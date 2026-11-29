@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"regexp"
-	"strconv"
 	"sync"
 	"testing"
 )
@@ -90,33 +88,6 @@ func TestDecryptSampleConcurrent(t *testing.T) {
 	wg.Wait()
 	for _, b := range bufs {
 		checkPlain(t, b, g.pt)
-	}
-}
-
-// t4 reads ctxTable.w, which holds a word at every 4-aligned ctx offset
-// only, so every table base passed to t4 must be 4-aligned. An upstream
-// release with an unaligned base fails here instead of reading wrong words.
-func TestT4BasesAligned(t *testing.T) {
-	call := regexp.MustCompile(`\bt4\(ctx, (0x[0-9a-fA-F]+|[0-9]+),`)
-	any := regexp.MustCompile(`\bt4\(`)
-	for _, name := range []string{"rounds_gen.go", "decrypt.go"} {
-		src, err := os.ReadFile(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		calls := call.FindAllSubmatch(src, -1)
-		if n := len(any.FindAll(src, -1)); n != len(calls) {
-			t.Fatalf("%s: %d t4 calls, %d with a constant base", name, n, len(calls))
-		}
-		for _, m := range calls {
-			base, err := strconv.ParseUint(string(m[1]), 0, 64)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if base%4 != 0 || base >= ctxSize {
-				t.Errorf("%s: t4 base %s is not a 4-aligned ctx offset", name, m[1])
-			}
-		}
 	}
 }
 

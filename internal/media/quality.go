@@ -129,11 +129,14 @@ func (d *Downloader) querySongQualities(ctx context.Context, storefront string, 
 	variants, _, err := retryValue(ctx, d.cfg.Download.MaxAttempts, retryBackoff, func(int) ([]variant, error) {
 		// The inventory lists ALAC among the codecs, so it reads the master
 		// playlist an ALAC download would.
-		master, _, err := d.resolveEnhancedHLS(ctx, storefront, song, "alac")
+		resolved, err := d.resolveEnhancedMaster(ctx, storefront, song, "alac", false)
 		if err != nil {
 			return nil, err
 		}
-		variants, err := fetchMasterVariants(ctx, d.http, master, d.requestGate)
+		if resolved.body != "" {
+			return parseMaster(resolved.body, resolved.url), nil
+		}
+		variants, err := fetchMasterVariants(ctx, d.http, resolved.url, d.requestGate)
 		if err != nil {
 			// The next attempt asks the wrapper again.
 			d.deviceManifests.forget(deviceManifestKey{storefront: storefront, songID: song.ID})

@@ -284,12 +284,128 @@ func TestAccountStorefrontIsReadOncePerToken(t *testing.T) {
 		return jsonResponse(http.StatusOK, `{"data":[{"id":"cn","type":"storefronts"}]}`)
 	})
 	ctx := context.Background()
-	for _, token := range []string{testUserToken, testUserToken, "another-token-value-01234"} {
+	for _, token := range []string{testUserToken, "another-token-value-01234", testUserToken, "another-token-value-01234"} {
 		if got, err := client.AccountStorefront(ctx, token); err != nil || got != "cn" {
 			t.Fatalf("AccountStorefront = (%q, %v)", got, err)
 		}
 	}
 	if len(*reqs) != 2 {
-		t.Fatalf("requests = %d, want one per distinct token", len(*reqs))
+		t.Fatalf("requests = %d, want one per distinct token without multi-account thrashing", len(*reqs))
+	}
+}
+
+func TestPlaybackRegionUnavailableNotTokenRejected(t *testing.T) {
+	for _, code := range []string{"3076", "3077"} {
+		client, _, _ := playbackClient(t, func(*http.Request) *http.Response {
+			return jsonResponse(http.StatusOK, `{"failureType":"`+code+`","customerMessage":"Not available in your country"}`)
+		})
+		_, err := client.WebPlayback(context.Background(), testUserToken, "1")
+		if err == nil {
+			t.Fatalf("failureType %s unexpectedly succeeded", code)
+		}
+		if IsUserTokenRejected(err) {
+			t.Fatalf("failureType %s should not mark user token rejected: %v", code, err)
+		}
+		if !IsRegionUnavailable(err) {
+			t.Fatalf("failureType %s should mark region unavailable: %v", code, err)
+		}
+	}
+}
+
+func TestSongLyricsFallsBackToLineTimedLyricsEndpoint(t *testing.T) {
+	var paths []string
+	client, _, _ := playbackClient(t, func(req *http.Request) *http.Response {
+		paths = append(paths, req.URL.Path)
+		if strings.HasSuffix(req.URL.Path, "/syllable-lyrics") {
+			return jsonResponse(http.StatusNotFound, `{"errors":[{"status":"404"}]}`)
+		}
+		return jsonResponse(http.StatusOK, `{"data":[{"attributes":{"ttml":"<tt><body><p begin=\"0:01.000\">hello</p></body></tt>"}}]}`)
+	})
+	got, err := client.SongLyrics(context.Background(), testUserToken, "us", "123", "en")
+	if err != nil || !strings.Contains(got, "hello") {
+		t.Fatalf("SongLyrics fallback = (%q, %v)", got, err)
+	}
+	if len(paths) != 2 || !strings.HasSuffix(paths[0], "/syllable-lyrics") || !strings.HasSuffix(paths[1], "/lyrics") {
+		t.Fatalf("paths = %v, want syllable-lyrics then lyrics", paths)
+	}
+}
+
+func TestSongLyricsFallbackSurfacesNonMissErrors(t *testing.T) {
+	t.Run("404 then 403 surfaces token rejection", func(t *testing.T) {
+		client, _, _ := playbackClient(t, func(req *http.Request) *http.Response {
+			if strings.HasSuffix(req.URL.Path, "/syllable-lyrics") {
+				return jsonResponse(http.StatusNotFound, `{"errors":[{"status":"404"}]}`)
+			}
+			return jsonResponse(http.StatusForbidden, `{"errors":[{"status":"403"}]}`)
+		})
+		_, err := client.SongLyrics(context.Background(), testUserToken, "us", "123", "en")
+		assertNoSecrets(t, err)
+		if !IsUserTokenRejected(err) || IsNotFound(err) {
+			t.Fatalf("SongLyrics 404->403 err = %v, want token-rejected 403", err)
+		}
+	})
+
+	t.Run("empty then 503 surfaces server error", func(t *testing.T) {
+		client, _, _ := playbackClient(t, func(req *http.Request) *http.Response {
+			if strings.HasSuffix(req.URL.Path, "/syllable-lyrics") {
+				return jsonResponse(http.StatusOK, `{"data":[]}`)
+			}
+			return jsonResponse(http.StatusServiceUnavailable, `{}`)
+		})
+		client.retryDelay = func(http.Header) time.Duration { return 0 }
+		_, err := client.SongLyrics(context.Background(), testUserToken, "us", "123", "en")
+		assertNoSecrets(t, err)
+		if err == nil || errors.Is(err, ErrNoLyrics) {
+			t.Fatalf("SongLyrics empty->503 err = %v, want 503 error", err)
+		}
+	})
+
+	t.Run("404 then empty preserves original 404", func(t *testing.T) {
+		client, _, _ := playbackClient(t, func(req *http.Request) *http.Response {
+			if strings.HasSuffix(req.URL.Path, "/syllable-lyrics") {
+				return jsonResponse(http.StatusNotFound, `{"errors":[{"status":"404"}]}`)
+			}
+			return jsonResponse(http.StatusOK, `{"data":[]}`)
+		})
+		_, err := client.SongLyrics(context.Background(), testUserToken, "us", "123", "en")
+		if !IsNotFound(err) {
+			t.Fatalf("SongLyrics 404->empty err = %v, want original 404", err)
+		}
+	})
+
+	t.Run("empty then 404 preserves original ErrNoLyrics", func(t *testing.T) {
+		client, _, _ := playbackClient(t, func(req *http.Request) *http.Response {
+			if strings.HasSuffix(req.URL.Path, "/syllable-lyrics") {
+				return jsonResponse(http.StatusOK, `{"data":[]}`)
+			}
+			return jsonResponse(http.StatusNotFound, `{"errors":[{"status":"404"}]}`)
+		})
+		_, err := client.SongLyrics(context.Background(), testUserToken, "us", "123", "en")
+		if !errors.Is(err, ErrNoLyrics) {
+			t.Fatalf("SongLyrics empty->404 err = %v, want original ErrNoLyrics", err)
+		}
+	})
+}
+
+func TestAppleCheckRedirectBlocksOffAllowlistWithAuth(t *testing.T) {
+	orig, _ := http.NewRequest(http.MethodGet, "https://amp-api.music.apple.com/v1/me/storefront", nil)
+	orig.Header.Set("Authorization", "Bearer jwt")
+	orig.Header.Set("Media-User-Token", "secret-mut")
+
+	evil, _ := http.NewRequest(http.MethodGet, "https://evil.example/steal", nil)
+	evil.Header.Set("Authorization", "Bearer jwt")
+	evil.Header.Set("Media-User-Token", "secret-mut")
+
+	if err := appleCheckRedirect(evil, []*http.Request{orig}); err == nil {
+		t.Fatal("appleCheckRedirect allowed redirect to evil.example with credentials")
+	}
+	if evil.Header.Get("Authorization") != "" || evil.Header.Get("Media-User-Token") != "" {
+		t.Fatal("appleCheckRedirect failed to strip credentials before rejecting")
+	}
+
+	okReq, _ := http.NewRequest(http.MethodGet, "https://api.music.apple.com/v1/catalog/us/songs/1", nil)
+	okReq.Header.Set("Authorization", "Bearer jwt")
+	if err := appleCheckRedirect(okReq, []*http.Request{orig}); err != nil {
+		t.Fatalf("appleCheckRedirect rejected allowed Apple host: %v", err)
 	}
 }

@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"amdl/internal/fairplay"
 	"amdl/internal/limits"
+	"github.com/AMDL-Web/amcore-go/fairplay"
 )
 
 // SampleDecrypter decrypts one FairPlay sample in place: the 16-byte-aligned

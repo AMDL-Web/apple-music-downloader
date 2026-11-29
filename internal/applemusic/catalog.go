@@ -32,22 +32,25 @@ type CatalogClient struct {
 	// every request.
 	webToken tokenCache
 
-	// accountMu guards the AccountStorefront answer for the token whose
-	// SHA-256 is accountKey.
-	accountMu         sync.Mutex
-	accountKey        [sha256.Size]byte
-	accountStorefront string
+	// accountMu guards the per-token AccountStorefront map keyed by SHA-256 of
+	// mediaUserToken so multi-account workloads never thrash a single slot.
+	accountMu          sync.RWMutex
+	accountStorefronts map[[sha256.Size]byte]string
 }
 
 // NewCatalogClient builds the client. It does no I/O; run RunTokenRefresher for
 // the process lifetime.
 func NewCatalogClient(cfg config.CatalogConfig, logger *slog.Logger) *CatalogClient {
 	c := &CatalogClient{
-		cfg:        cfg,
-		http:       &http.Client{Timeout: 30 * time.Second},
-		logger:     logger,
-		gate:       limits.NewRequestGate(cfg.MaxParallelRequests, config.CatalogRequestsPerSecond, config.CatalogRequestBurst),
-		retryDelay: defaultRetryDelay,
+		cfg: cfg,
+		http: &http.Client{
+			Timeout:       30 * time.Second,
+			CheckRedirect: appleCheckRedirect,
+		},
+		logger:             logger,
+		gate:               limits.NewRequestGate(cfg.MaxParallelRequests, config.CatalogRequestsPerSecond, config.CatalogRequestBurst),
+		retryDelay:         defaultRetryDelay,
+		accountStorefronts: make(map[[sha256.Size]byte]string),
 	}
 	c.webToken.fetch = c.scrapeWebToken
 	return c

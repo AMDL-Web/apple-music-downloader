@@ -2,7 +2,11 @@ package media
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -184,4 +188,101 @@ func TestSelectEnhancedStreamForgetsAManifestThatDoesNotLoad(t *testing.T) {
 	if _, ok := d.deviceManifests.get(deviceManifestKey{storefront: "cn", songID: "song-1"}); ok {
 		t.Fatal("the failed manifest is still cached")
 	}
+}
+
+func TestSelectEnhancedStreamWebShortcutAvoidsDoubleFetchAndFallsBackOnMedia404(t *testing.T) {
+	const webMasterBody = `#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-alac-stereo-96000-24",NAME="ALAC 96",SAMPLE-RATE="96000",BIT-DEPTH="24"
+#EXT-X-STREAM-INF:BANDWIDTH=4600000,AVERAGE-BANDWIDTH=3900000,CODECS="alac",AUDIO="audio-alac-stereo-96000-24"
+alac-96/media.m3u8
+`
+	const deviceMasterBody = `#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-alac-stereo-96000-24",NAME="ALAC 96",SAMPLE-RATE="96000",BIT-DEPTH="24"
+#EXT-X-STREAM-INF:BANDWIDTH=4600000,AVERAGE-BANDWIDTH=3900000,CODECS="alac",AUDIO="audio-alac-stereo-96000-24"
+device-alac-96/media.m3u8
+`
+	const mediaPlaylist = `#EXTM3U
+#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://key-c23"
+#EXT-X-MAP:URI="encrypted.mp4"
+`
+
+	var webMedia404 atomic.Bool
+	var webMasterHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/web/master.m3u8":
+			webMasterHits.Add(1)
+			_, _ = w.Write([]byte(webMasterBody))
+		case "/web/alac-96/media.m3u8":
+			if webMedia404.Load() {
+				http.NotFound(w, r)
+				return
+			}
+			_, _ = w.Write([]byte(mediaPlaylist))
+		case "/device/master.m3u8":
+			_, _ = w.Write([]byte(deviceMasterBody))
+		case "/device/device-alac-96/media.m3u8":
+			_, _ = w.Write([]byte(mediaPlaylist))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := config.Default()
+	cfg.Download.ALACMaxSampleRate = 96000
+	cfg.Download.ALACMaxBitDepth = 24
+	song := applemusic.Song{
+		ID:            "song-hires",
+		EnhancedHLS:   srv.URL + "/web/master.m3u8",
+		HiResLossless: true,
+	}
+
+	t.Run("web shortcut does not fetch web master twice", func(t *testing.T) {
+		webMedia404.Store(false)
+		webMasterHits.Store(0)
+		log := &callLog{}
+		d := newTestDownloader(&Downloader{
+			cfg:     cfg,
+			http:    srv.Client(),
+			wrapper: fakeDownloaderWrapper{status: readyWrapper, m3u8: srv.URL + "/device/master.m3u8", calls: log},
+		})
+		info, err := d.selectEnhancedStream(context.Background(), "us", song, "alac")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if webMasterHits.Load() != 1 {
+			t.Fatalf("web master fetches = %d, want 1", webMasterHits.Load())
+		}
+		if calls := len(log.with("wrapper m3u8 ")); calls != 0 {
+			t.Fatalf("wrapper.M3U8 calls = %d, want 0 when web shortcut succeeds", calls)
+		}
+		if info.SampleRate != 96000 || !strings.HasSuffix(info.MediaURI, "/web/alac-96/encrypted.mp4") {
+			t.Fatalf("selected = %+v, want web 96k rendition", info)
+		}
+	})
+
+	t.Run("falls back to wrapper device manifest when web media playlist 404s", func(t *testing.T) {
+		webMedia404.Store(true)
+		webMasterHits.Store(0)
+		log := &callLog{}
+		d := newTestDownloader(&Downloader{
+			cfg:     cfg,
+			http:    srv.Client(),
+			wrapper: fakeDownloaderWrapper{status: readyWrapper, m3u8: srv.URL + "/device/master.m3u8", calls: log},
+		})
+		info, err := d.selectEnhancedStream(context.Background(), "us", song, "alac")
+		if err != nil {
+			t.Fatalf("selectEnhancedStream did not fall back to wrapper: %v", err)
+		}
+		if webMasterHits.Load() != 1 {
+			t.Fatalf("web master fetches = %d, want 1", webMasterHits.Load())
+		}
+		if calls := len(log.with("wrapper m3u8 ")); calls != 1 {
+			t.Fatalf("wrapper.M3U8 calls = %d, want 1 fallback call", calls)
+		}
+		if info.SampleRate != 96000 || !strings.HasSuffix(info.MediaURI, "/device/device-alac-96/encrypted.mp4") {
+			t.Fatalf("selected = %+v, want device 96k rendition", info)
+		}
+	})
 }

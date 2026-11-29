@@ -3,20 +3,27 @@ package applemusic
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
+	"strings"
 	"time"
+
+	"github.com/AMDL-Web/amcore-go/ampapi"
 )
 
 var (
-	indexJSPattern = regexp.MustCompile(`/assets/index~[^"']+\.js`)
+	indexJSPattern = regexp.MustCompile(`/assets/index[~-][^"'\s]+\.js`)
 	jwtPattern     = regexp.MustCompile(`eyJ[A-Za-z0-9_\-=]+\.[A-Za-z0-9_\-=]+\.[A-Za-z0-9_\-=]+`)
 )
 
 // scrapeWebToken is webToken's fetch: it reads the web-player JWT out of
-// music.apple.com's JS bundle.
+// music.apple.com's JS bundle, matching both index~ and index- bundle names,
+// preferring WebPlayKid JWTs, and clamping cache TTL to the JWT's real exp.
 func (c *CatalogClient) scrapeWebToken(ctx context.Context) (string, time.Duration, error) {
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://music.apple.com", nil)
 	req.Header.Set("User-Agent", "Mozilla/5.0")
@@ -32,29 +39,83 @@ func (c *CatalogClient) scrapeWebToken(ctx context.Context) (string, time.Durati
 	if err != nil {
 		return "", 0, err
 	}
-	jsPath := indexJSPattern.FindString(string(body))
-	if jsPath == "" {
+	jsPaths := uniqueStrings(indexJSPattern.FindAllString(string(body), -1))
+	if len(jsPaths) == 0 {
 		return "", 0, fmt.Errorf("cannot find Apple Music index js")
 	}
-	req, _ = http.NewRequestWithContext(ctx, http.MethodGet, "https://music.apple.com"+jsPath, nil)
-	req.Header.Set("User-Agent", "Mozilla/5.0")
-	jsResp, err := c.doAppleRequest(ctx, req, false)
-	if err != nil {
-		return "", 0, err
+	var fallbackToken string
+	for _, jsPath := range jsPaths {
+		req, _ = http.NewRequestWithContext(ctx, http.MethodGet, "https://music.apple.com"+jsPath, nil)
+		req.Header.Set("User-Agent", "Mozilla/5.0")
+		jsResp, err := c.doAppleRequest(ctx, req, false)
+		if err != nil {
+			return "", 0, err
+		}
+		jsBody, readErr := readLimited(jsResp.Body, maxWebPlayerJSBytes)
+		jsResp.Body.Close()
+		if jsResp.StatusCode >= 300 {
+			return "", 0, fmt.Errorf("fetch Apple Music web player script failed: %s", jsResp.Status)
+		}
+		if readErr != nil {
+			return "", 0, readErr
+		}
+		candidates := jwtPattern.FindAllString(string(jsBody), -1)
+		for _, tok := range candidates {
+			if hasWebPlayKid(tok) {
+				return tok, clampTokenTTL(tok, c.cfg.TokenTTL()), nil
+			}
+			if fallbackToken == "" {
+				fallbackToken = tok
+			}
+		}
 	}
-	defer jsResp.Body.Close()
-	if jsResp.StatusCode >= 300 {
-		return "", 0, fmt.Errorf("fetch Apple Music web player script failed: %s", jsResp.Status)
-	}
-	jsBody, err := readLimited(jsResp.Body, maxWebPlayerJSBytes)
-	if err != nil {
-		return "", 0, err
-	}
-	token := jwtPattern.FindString(string(jsBody))
-	if token == "" {
+	if fallbackToken == "" {
 		return "", 0, fmt.Errorf("cannot find Apple Music authorization token")
 	}
-	return token, c.cfg.TokenTTL(), nil
+	return fallbackToken, clampTokenTTL(fallbackToken, c.cfg.TokenTTL()), nil
+}
+
+func uniqueStrings(in []string) []string {
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	return out
+}
+
+func hasWebPlayKid(tok string) bool {
+	head, _, ok := strings.Cut(tok, ".")
+	if !ok {
+		return false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(head)
+	if err != nil {
+		return false
+	}
+	var hdr struct {
+		Kid string `json:"kid"`
+	}
+	return json.Unmarshal(raw, &hdr) == nil && hdr.Kid == "WebPlayKid"
+}
+
+func clampTokenTTL(tok string, fallback time.Duration) time.Duration {
+	exp, ok := ampapi.ParseJWTExpiry(tok)
+	if !ok {
+		return fallback
+	}
+	remaining := time.Until(exp) - time.Hour
+	if remaining <= 0 {
+		return fallback
+	}
+	if fallback > 0 && fallback < remaining {
+		return fallback
+	}
+	return remaining
 }
 
 // tokenRefreshCheckInterval bounds how often the background refresher run by
@@ -122,6 +183,13 @@ type appleRequest struct {
 // the cached one), fetches another and sends r once more; any other status, a
 // second 401 included, goes back to the caller as-is.
 func (c *CatalogClient) doWithWebAuth(ctx context.Context, r appleRequest) (*http.Response, error) {
+	parsedURL, err := url.Parse(r.url)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateAppleAuthURL(parsedURL); err != nil {
+		return nil, err
+	}
 	send := func(token string) (*http.Response, error) {
 		var body io.Reader
 		if r.body != nil {
