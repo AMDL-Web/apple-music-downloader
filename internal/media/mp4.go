@@ -373,10 +373,11 @@ func (p *MP4Processor) writeMetadata(ctx context.Context, path string, song appl
 	}
 	tags.ItunesAlbumID = itunesTagID(ctx, "album_id", song.AlbumID)
 	tags.ItunesArtistID = itunesTagID(ctx, "artist_id", song.ArtistID)
+	catalogID := itunesTagID(ctx, "song_id", song.ID)
 	if p.cfg.Download.EmbedCover && len(cover) > 0 {
 		tags.Pictures = []*mp4tag.MP4Picture{{Format: mp4tag.ImageTypeAuto, Data: cover}}
 	}
-	return writeMP4Tags(path, tags)
+	return writeMP4TagsWithCatalogID(path, tags, catalogID)
 }
 
 // readInitSegment reads top-level boxes through the moov box that completes the
@@ -476,7 +477,7 @@ func collapseSampleEntries(init *mp4.InitSegment) {
 	}
 }
 
-// itunesTagID converts a catalog ID for go-mp4tag's int32 plID/atID fields.
+// itunesTagID converts a catalog ID for the int32 plID/atID/cnID fields.
 // Catalog IDs are approaching 2^31-1; an ID that no longer fits is left out of
 // the tags, which is logged at debug level so the omission is explainable.
 func itunesTagID(ctx context.Context, field, value string) int32 {

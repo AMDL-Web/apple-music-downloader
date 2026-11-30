@@ -386,9 +386,12 @@ func TestCodecRoundTripThroughRealEncryption(t *testing.T) {
 			if err := os.WriteFile(outPath, flat, 0o644); err != nil {
 				t.Fatal(err)
 			}
-			song := applemusic.Song{Name: "Test Track", ArtistName: "Test Artist", AlbumName: "Test Album", TrackNumber: 1}
+			song := applemusic.Song{ID: "149257852", Name: "Test Track", ArtistName: "Test Artist", AlbumName: "Test Album", AlbumID: "149257850", ArtistID: "123456", TrackNumber: 1}
 			if err := p.writeMetadata(ctx, outPath, song, "", nil); err != nil {
 				t.Fatalf("writeMetadata: %v", err)
+			}
+			if got := readMP4CatalogID(outPath); got != 149257852 {
+				t.Fatalf("readMP4CatalogID = %d, want 149257852", got)
 			}
 			tagged, err := os.ReadFile(outPath)
 			if err != nil {
