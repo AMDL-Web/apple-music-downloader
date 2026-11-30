@@ -1,0 +1,39 @@
+# REVIEW.md
+
+Review guidance for automated PR reviewers (Devin Review, Codex, etc.). Repository
+rules live in [AGENTS.md](AGENTS.md); this file defines what to flag, what to skip,
+and how to report findings.
+
+## What counts as a defect
+
+- Contract breakage: `internal/api/openapi.yaml` drift, undocumented config keys in
+  `configs/config.example.yaml`, DB migrations that drop or corrupt existing rows, or
+  unannounced output-path changes that force existing libraries to re-download.
+- Concurrency bugs, data races, leaked goroutines or file handles, and broken
+  cancellation/error propagation in the download pipeline, SSE streams, or wrapper host.
+- Behavior or documentation that disagrees with the changed code.
+- Real functional bugs that break normal usage for the intent of this PR.
+
+## Do not report
+
+- Anything CI already enforces: `gofmt`, `go vet`, `staticcheck`, unit/integration/race
+  tests, `govulncheck`, `tools/repocheck` (links, anchors, `path#Symbol` pointers,
+  OpenAPI parity, console CSS token checks), and `make node-test`.
+- Missing authentication or multi-user access control: single-user, unauthenticated
+  endpoints are intentional ([AGENTS.md](AGENTS.md#no-auth-on-purpose)).
+- Generated or historical files: `.github/release-notes/`, golden files updated on
+  purpose, lock files, and `docs/` pages marked `> Type: record`.
+- Pre-existing issues in code untouched by the PR: mention only as non-blocking notes.
+- Speculative edge cases or defensive hardening triggered only by rare inputs,
+  hypothetical races, or external service quirks: combine into one optional note, never
+  blocking severity.
+
+## How to report
+
+- Cite file path and line numbers as evidence; do not guess behavior from names.
+- Group same-class defects in one comment listing every affected location in the PR so
+  the author can fix them in one pass.
+- Do not repeat findings already posted on this PR; on re-reviews, inspect only the new
+  diff since the previous review.
+- Keep style or naming suggestions to at most three non-blocking items.
+- Start the summary with the number of actionable findings; if none, say so directly.

@@ -193,7 +193,7 @@ export const REASONS = {
   admin:
     "gh pr merge --admin bypasses branch protection, which needs the maintainer's approval for that specific bypass. Do report what blocks the merge (failing checks, missing reviews, open threads) and wait instead.",
   pushMain:
-    "main only changes through a reviewed pull request from dev. Do push to dev, or open a dev -> main pull request instead.",
+    "main only changes through a pull request with CI checks. Do push a feature branch and open a pull request to main instead.",
   signoff:
     "every commit needs a DCO Signed-off-by trailer. Do rerun the commit with -s (or --signoff) instead.",
   forceAdd:

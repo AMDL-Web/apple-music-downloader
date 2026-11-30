@@ -5,19 +5,14 @@
   // "how to upgrade"; Renovate itself runs only once the
   // https://github.com/apps/renovate GitHub App is installed on the repository.
   //
-  // Three easy pitfalls:
+  // Two easy pitfalls:
   //
-  // 1. Renovate always reads this config from the **default branch** (main). In
-  //    the official wording: "Renovate always uses the config from the
-  //    repository's default branch, even if that configuration specifies
-  //    baseBranchPatterns". So the file itself takes effect only once it is in
-  //    main, even though every PR it opens targets dev.
-  // 2. The :semanticPrefixFixDepsChoreOthers preset bundled in config:recommended
+  // 1. The :semanticPrefixFixDepsChoreOthers preset bundled in config:recommended
   //    labels gomod require dependencies as fix(deps), and
   //    .github/scripts/generate-changelog.js classifies by prefix, filing fix
   //    under "修复 | Fix". A dependency upgrade is not a bug fix, so the type is
   //    pinned explicitly below.
-  // 3. Every label listed in labels must already exist in the repository;
+  // 2. Every label listed in labels must already exist in the repository;
   //    Renovate will not create it for you.
 
   extends: [
@@ -26,12 +21,6 @@
     // Signed-off-by itself is less hassle.
     ":gitSignOff",
   ],
-
-  // Changes land on dev first, and a PR merges dev into main at release time.
-  // Dependency upgrades reach main with the next release and do not bypass the
-  // release process. Security updates are the exception; see the end of the
-  // file.
-  baseBranchPatterns: ["dev"],
 
   timezone: "Asia/Shanghai",
   // Open PRs during the 9 a.m. hour every Monday. Five-field cron; the leading *

@@ -351,13 +351,10 @@ service's own.
 
 ## Releases
 
-Two entry points, both of which run the full test suite, create the tag and GitHub
-Release, then cascade into `Docker Publish`:
-
-- Merging a `dev` → `main` pull request whose title carries a version (e.g.
-  `Release v1.2.0: …`). A merged PR without a parseable version fails the run rather than
-  silently skipping it.
-- Running the `Release` workflow manually with an explicit version — the fallback path.
+Releases are cut from `main` by running the `Release` workflow manually
+(`workflow_dispatch`) with an explicit version (e.g. `v2.1.0` or `v2.1.0-rc.1`).
+It runs the full test suite, creates the tag and GitHub Release, uploads the CLI
+and desktop packages, and cascades into `Docker Publish`.
 
 Pushing a tag does not trigger a release.
 

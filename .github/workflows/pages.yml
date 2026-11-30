@@ -1,9 +1,7 @@
 name: Pages
 
 # Build the website (make site) and publish it on GitHub
-# Pages at its custom domain. It follows the branch build.mjs#REF
-# names: dev until a release, main from then on
-# (apps/site/README.md#release-day).
+# Pages at its custom domain from main (matching build.mjs#REF).
 
 on:
   push:

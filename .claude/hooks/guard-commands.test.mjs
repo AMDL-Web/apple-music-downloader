@@ -38,7 +38,7 @@ test("pushes that land on main are blocked", () => {
     "git push origin main",
     "git push -u origin main",
     "git push origin HEAD:main",
-    "git push origin dev:main",
+    "git push origin feat/x:main",
     "git push origin :main",
     "git push origin +main",
     "git push origin refs/heads/main",
@@ -51,13 +51,13 @@ test("pushes that land on main are blocked", () => {
   ]);
 });
 
-test("pushes to dev and other branches are allowed", () => {
+test("pushes to feature and other branches are allowed", () => {
   expectAllowed([
     "git push",
     "git push origin",
-    "git push origin dev",
-    "git push -u origin HEAD:dev",
-    "git push origin main:dev",
+    "git push origin feat/foo",
+    "git push -u origin HEAD:feat/foo",
+    "git push origin main:chore/sync",
     "git push origin feature/main-menu",
     "git push origin claude/fix-main-loop",
     "git push --tags origin",

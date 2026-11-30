@@ -1,12 +1,12 @@
 name: CI
 
-# Build, test and scan every push to main and dev (work lands on dev directly)
-# and every pull request. Setup steps install the toolchain README.md lists
-# (Go, Node.js, ffmpeg); each check step then calls one Makefile target, so
-# `make check` locally runs what this workflow runs. Here `make cover` stands
-# for `make test` (the same tests, with a coverage summary), and it and
-# `make race` run as parallel jobs. The console's browser tests
-# (`make console-e2e`) run as their own job in the Playwright image.
+# Build, test and scan every push to main and every pull request. Setup steps
+# install the toolchain README.md lists (Go, Node.js, ffmpeg); each check step
+# then calls one Makefile target, so `make check` locally runs what this
+# workflow runs. Here `make cover` stands for `make test` (the same tests, with
+# a coverage summary), and it and `make race` run as parallel jobs. The
+# console's browser tests (`make console-e2e`) run as their own job in the
+# Playwright image.
 #
 # A change to only documentation, the website or the console skips the
 # Go jobs and runs the light one (changes job); Build and test still requires
@@ -14,10 +14,10 @@ name: CI
 
 on:
   push:
-    branches: [main, dev]
+    branches: [main]
   pull_request:
 
-# Pushes get one group per commit so every commit on main and dev keeps its own
+# Pushes get one group per commit so every commit on main keeps its own
 # verdict; pull requests share a group per ref and cancel superseded runs.
 concurrency:
   group: ci-${{ github.event_name == 'push' && github.sha || github.ref }}
@@ -168,11 +168,11 @@ jobs:
   # checks. It runs in the Playwright image, which has Chromium and is where
   # the screenshot baselines are made. It runs for a
   # change to the console, the API spec or the demo backend (changes job), and
-  # for every push to dev.
+  # for every push to main.
   console-e2e:
     name: Console browser tests
     needs: changes
-    if: needs.changes.outputs.console == 'true' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')
+    if: needs.changes.outputs.console == 'true' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     container:
       image: mcr.microsoft.com/playwright:v1.65.1-noble

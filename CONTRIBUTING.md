@@ -4,11 +4,12 @@ Thanks for helping. This page is the contributor workflow.
 
 ## Branches
 
-- `dev` is where work lands. Maintainers push small changes to it directly; base
-  your branch and your pull request on `dev`.
-- `main` is release-only and changes through a `dev` → `main` pull request. Don't
-  branch from `main`: the work ends up in the wrong place.
-- Keep up to date with `git fetch origin && git rebase origin/dev`.
+- `main` is the single integration branch and is protected by CI. Base your feature
+  branch (or worktree) and pull request on `origin/main`.
+- Keep up to date with `git fetch origin && git rebase origin/main` (or merge
+  `origin/main` into your branch).
+- Mark temporary or experimental pull requests with the `do-not-merge` label so CI
+  blocks accidental merges until the label is removed.
 
 ## Commits
 
@@ -45,7 +46,7 @@ git commit --amend -s --no-edit
 For several commits on your branch:
 
 ```sh
-git rebase --signoff origin/dev
+git rebase --signoff origin/main
 ```
 
 Pull requests are checked by the [DCO GitHub App](https://github.com/apps/dco) and
@@ -91,14 +92,15 @@ are contracts.
 ## Pull requests
 
 Fill in [the template](.github/pull_request_template.md): what and why, contract
-impact, how you verified it, and what you could not verify. Claude and Codex post
-automatic reviews (in Simplified Chinese); a maintainer decides what to act on.
+impact, how you verified it, and what you could not verify. Automated reviewers
+follow [REVIEW.md](REVIEW.md); resolve every review thread before merging.
 
 ## Releases
 
-Maintainers cut releases by merging the `dev` → `main` pull request with a `vX.Y.Z`
-version in its title, or by running the `Release` workflow with a version. Both
-create the GitHub Release and publish the multi-arch image to GHCR.
+Maintainers cut releases from `main` by running the `Release` workflow manually
+(`workflow_dispatch`) with an explicit `vX.Y.Z` (or `vX.Y.Z-rc.N`) version. It runs
+the CI gate, creates the tag and GitHub Release, attaches the CLI and desktop
+packages, and publishes the multi-arch image to GHCR.
 
 Release notes may be hand-written at `.github/release-notes/<version>.md` (English
 or Chinese); the workflow uses that file when it is non-empty and generates notes

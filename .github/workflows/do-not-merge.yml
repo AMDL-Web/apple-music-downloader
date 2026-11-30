@@ -1,0 +1,25 @@
+name: Do Not Merge
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, labeled, unlabeled]
+
+permissions: {}
+
+concurrency:
+  group: do-not-merge-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  # Experimental or temporary PRs carry the `do-not-merge` label so CI stays
+  # red and prevents accidental merges into main until the label is removed.
+  do-not-merge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions: {}
+    steps:
+      - name: Block merge
+        if: contains(github.event.pull_request.labels.*.name, 'do-not-merge')
+        run: |
+          echo "::error::This PR carries the do-not-merge label. Remove the label before merging."
+          exit 1
