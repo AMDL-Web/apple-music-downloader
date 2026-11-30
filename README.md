@@ -222,8 +222,9 @@ Finished files go under `download.downloads_dir` (`./data/downloads` with Compos
 albums and artists share one library, `library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}.
 {SongName}` by default: a track lands at one path however it was downloaded, and a file
 already there is skipped. Playlists and stations each have their own folder. All three
-path templates are built from variables such as `{AlbumArtist}`, `{AlbumName}` and
-`{SongName}`. Standalone covers and
+path templates are built from variables such as `{AlbumArtist}`, `{PrimaryAlbumArtist}`,
+`{AlbumName}`, `{ArtistName}` (the track performer, useful for compilation filenames) and
+`{SongName}`, with optional `download.artist_separator` for multi-artist formatting. Standalone covers and
 `.lrc` / `.ttml` lyrics files can be saved next to the audio. The templates, their
 variables and the sidecar options are documented in
 [`configs/config.example.yaml`](configs/config.example.yaml) and

@@ -123,6 +123,10 @@ func (c *CatalogClient) Album(ctx context.Context, storefront, id string) (Colle
 	if err != nil {
 		return Collection{}, err
 	}
+	var albumArtists []string
+	if !album.Attributes.IsCompilation {
+		albumArtists = artistNames(album.Relationships.Artists.Data)
+	}
 	var albumArtistID, albumArtistArtworkURL, albumArtistURL string
 	if len(album.Relationships.Artists.Data) > 0 {
 		albumArtist := album.Relationships.Artists.Data[0]
@@ -141,6 +145,7 @@ func (c *CatalogClient) Album(ctx context.Context, storefront, id string) (Colle
 		s.AlbumID = album.ID
 		s.AlbumName = firstNonEmpty(s.AlbumName, album.Attributes.Name)
 		s.AlbumArtist = album.Attributes.ArtistName
+		s.AlbumArtists = albumArtists
 		s.AlbumArtistID = albumArtistID
 		s.AlbumArtistArtworkURL = albumArtistArtworkURL
 		s.AlbumRelease = album.Attributes.ReleaseDate
@@ -173,7 +178,7 @@ func (c *CatalogClient) Album(ctx context.Context, storefront, id string) (Colle
 		}
 	}
 	return Collection{
-		ID: album.ID, Type: TypeAlbum, Name: album.Attributes.Name, Artist: album.Attributes.ArtistName,
+		ID: album.ID, Type: TypeAlbum, Name: album.Attributes.Name, Artist: album.Attributes.ArtistName, Artists: albumArtists,
 		ArtworkURL: album.Attributes.Artwork.URL, ArtworkColors: album.Attributes.Artwork.colors(),
 		ArtistID: albumArtistID, ArtistArtworkURL: albumArtistArtworkURL, ArtistURL: albumArtistURL,
 		ReleaseDate: album.Attributes.ReleaseDate, GenreNames: album.Attributes.GenreNames,
@@ -192,7 +197,8 @@ func (c *CatalogClient) Album(ctx context.Context, storefront, id string) (Colle
 func (c *CatalogClient) Playlist(ctx context.Context, storefront, id, mediaUserToken string) (Collection, error) {
 	var resp catalogPlaylistResponse
 	if err := c.get(ctx, fmt.Sprintf("%s/v1/catalog/%s/playlists/%s", ampAPIBase, storefront, id), url.Values{
-		"l": []string{c.cfg.Language},
+		"include[songs]": []string{"artists"},
+		"l":              []string{c.cfg.Language},
 	}, &resp); err != nil {
 		return Collection{}, err
 	}
@@ -370,13 +376,32 @@ func (c *CatalogClient) allTrackPages(ctx context.Context, first relationshipSon
 	tracks := append([]catalogSongData(nil), first.Data...)
 	for next := strings.TrimSpace(first.Next); next != ""; {
 		var page relationshipSongs
-		if err := c.get(ctx, c.catalogNextURL(next), nil, &page); err != nil {
+		if err := c.get(ctx, c.catalogNextURLWithParams(next, url.Values{"include": []string{"artists"}}), nil, &page); err != nil {
 			return nil, err
 		}
 		tracks = append(tracks, page.Data...)
 		next = strings.TrimSpace(page.Next)
 	}
 	return tracks, nil
+}
+
+func (c *CatalogClient) catalogNextURLWithParams(next string, defaults url.Values) string {
+	raw := c.catalogNextURL(next)
+	if len(defaults) == 0 {
+		return raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	q := u.Query()
+	for k, vals := range defaults {
+		if !q.Has(k) {
+			q[k] = vals
+		}
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
 }
 
 func (c *CatalogClient) allAlbumPages(ctx context.Context, first relationshipAlbums) ([]catalogAlbumData, error) {

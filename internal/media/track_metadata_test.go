@@ -42,8 +42,8 @@ func TestTrackMetadataResolverMergesResolvedAlbumWithoutRefetch(t *testing.T) {
 	}
 	downloader := newTestDownloader(&Downloader{cfg: config.Default(), catalog: catalog})
 	initial := applemusic.Song{
-		ID: "song-1", Name: "Old Song", AlbumID: "album-1", AlbumName: "Album",
-		AlbumArtist: "Album Artist", AlbumArtistID: "artist-1", AlbumArtworkURL: "album-art",
+		ID: "song-1", Name: "Old Song", Artists: []string{"Artist A", "Artist B"}, AlbumID: "album-1", AlbumName: "Album",
+		AlbumArtist: "Album Artist", AlbumArtists: []string{"Album Artist", "Guest Album Artist"}, AlbumArtistID: "artist-1", AlbumArtworkURL: "album-art",
 		AlbumArtistArtworkURL: "artist-art", AlbumRelease: "2026-01-01", Copyright: "Copyright",
 		RecordLabel: "Label", UPC: "123456", TrackCount: 10, DiscCount: 2, HasLyrics: true,
 	}
@@ -55,7 +55,7 @@ func TestTrackMetadataResolverMergesResolvedAlbumWithoutRefetch(t *testing.T) {
 	if got.Name != "Fresh Song" || got.HasLyrics {
 		t.Fatalf("refreshed fields = %q/hasLyrics=%v, want Fresh Song/false", got.Name, got.HasLyrics)
 	}
-	if got.AlbumArtist != "Album Artist" || got.AlbumArtistID != "artist-1" || got.AlbumArtworkURL != "album-art" || got.TrackCount != 10 || got.DiscCount != 2 || got.UPC != "123456" {
+	if got.AlbumArtist != "Album Artist" || len(got.AlbumArtists) != 2 || len(got.Artists) != 2 || got.AlbumArtistID != "artist-1" || got.AlbumArtworkURL != "album-art" || got.TrackCount != 10 || got.DiscCount != 2 || got.UPC != "123456" {
 		t.Fatalf("album fields were not preserved: %+v", got)
 	}
 	metadataCalls, albumCalls := idCounts(calls)

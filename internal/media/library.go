@@ -81,14 +81,14 @@ func albumSongNumbers(tracks []applemusic.Song) []int {
 // validateLibraryFormat). An album summary has them too, so a folder is known
 // without reading the album's tracks.
 func albumTemplateSong(album applemusic.Collection) applemusic.Song {
-	return applemusic.Song{AlbumName: album.Name, AlbumArtist: album.Artist, AlbumID: album.ID, AlbumRelease: album.ReleaseDate}
+	return applemusic.Song{AlbumName: album.Name, AlbumArtist: album.Artist, AlbumArtists: album.Artists, AlbumID: album.ID, AlbumRelease: album.ReleaseDate}
 }
 
 // libraryFolders expands the folder segments of the library template for
 // album, each sanitized on its own.
 func libraryFolders(cfg config.Config, album applemusic.Collection) []string {
 	segments := strings.Split(cfg.Download.LibraryPathFormat, "/")
-	ctx := pathTemplateContext{song: albumTemplateSong(album)}
+	ctx := pathTemplateContext{song: albumTemplateSong(album), artistSeparator: cfg.Download.ArtistSeparator}
 	folders := make([]string, 0, len(segments)-1)
 	for _, segment := range segments[:len(segments)-1] {
 		folders = append(folders, safeName(formatPattern(segment, ctx)))
@@ -117,17 +117,17 @@ func libraryTrackPathFor(cfg config.Config, p libraryPlacement, codec, quality s
 	if p.Index >= 1 && p.Index <= len(p.Album.Tracks) {
 		track = p.Album.Tracks[p.Index-1]
 	}
-	track.AlbumName, track.AlbumArtist, track.AlbumID, track.AlbumRelease = p.Album.Name, p.Album.Artist, p.Album.ID, p.Album.ReleaseDate
+	track.AlbumName, track.AlbumArtist, track.AlbumArtists, track.AlbumID, track.AlbumRelease = p.Album.Name, p.Album.Artist, p.Album.Artists, p.Album.ID, p.Album.ReleaseDate
 	segments := strings.Split(cfg.Download.LibraryPathFormat, "/")
-	name := safeName(formatPattern(segments[len(segments)-1], pathTemplateContext{song: track, collectionIndex: p.Number, codec: codec, quality: quality})) + ".m4a"
+	name := safeName(formatPattern(segments[len(segments)-1], pathTemplateContext{song: track, collectionIndex: p.Number, codec: codec, quality: quality, artistSeparator: cfg.Download.ArtistSeparator})) + ".m4a"
 	return filepath.Join(libraryAlbumDir(cfg, p.Album), name)
 }
 
 // libraryCoverDirs locates the standalone covers of album: cover.<ext> goes
 // into the deepest folder naming the album ({AlbumName} or {AlbumId}, which
 // the template must have), artist.<ext> into the deepest folder naming
-// {AlbumArtist}. artistDir is empty when no folder names the album artist, and
-// the artist cover is then skipped.
+// {AlbumArtist} or {PrimaryAlbumArtist}. artistDir is empty when no folder
+// names the album artist, and the artist cover is then skipped.
 func libraryCoverDirs(cfg config.Config, album applemusic.Collection) (albumDir, artistDir string) {
 	segments := strings.Split(cfg.Download.LibraryPathFormat, "/")
 	dirSegments := segments[:len(segments)-1]
@@ -136,7 +136,7 @@ func libraryCoverDirs(cfg config.Config, album applemusic.Collection) (albumDir,
 		if segmentReferences(segment, "AlbumName", "AlbumId") {
 			albumIdx = i
 		}
-		if segmentReferences(segment, "AlbumArtist") {
+		if segmentReferences(segment, "AlbumArtist", "PrimaryAlbumArtist") {
 			artistIdx = i
 		}
 	}
@@ -152,7 +152,7 @@ func libraryCoverDirs(cfg config.Config, album applemusic.Collection) (albumDir,
 // target built without a placement.
 func trackAlbum(song applemusic.Song) applemusic.Collection {
 	return applemusic.Collection{
-		ID: song.AlbumID, Name: song.AlbumName, Artist: firstNonEmpty(song.AlbumArtist, song.ArtistName),
+		ID: song.AlbumID, Name: song.AlbumName, Artist: firstNonEmpty(song.AlbumArtist, song.ArtistName), Artists: song.AlbumArtists,
 		ReleaseDate: firstNonEmpty(song.AlbumRelease, song.ReleaseDate),
 	}
 }

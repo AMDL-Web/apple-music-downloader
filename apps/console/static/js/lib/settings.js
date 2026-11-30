@@ -170,6 +170,14 @@ export const FIELDS = [
   { key: 'download.library_path_format', section: 'files', type: 'template', label: 'Library', help: 'Songs, albums and artists.', defaultValue: 'library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName}' },
   { key: 'download.playlist_path_format', section: 'files', type: 'template', label: 'Playlists', help: '{SongNumber} is the position in the playlist.', defaultValue: 'playlists/{PlaylistName}/{SongNumber:02d}. {SongName}' },
   { key: 'download.station_path_format', section: 'files', type: 'template', label: 'Stations', help: '{SongNumber} is the position in the station’s track list.', defaultValue: 'stations/{StationName}/{SongNumber:02d}. {SongName}' },
+  {
+    key: 'download.artist_separator',
+    section: 'files',
+    type: 'text',
+    label: 'Multi-artist separator',
+    help: 'Joins multiple artists in path templates, such as "; ", or leave blank to keep Apple’s wording.',
+    defaultValue: '',
+  },
   // Lyrics & artwork
   {
     key: 'download.cover_size',

@@ -22,6 +22,7 @@ type pathTemplateContext struct {
 	playlistID      string
 	codec           string
 	quality         string
+	artistSeparator string
 }
 
 // maxSegmentBytes caps one cleaned path segment. 255 bytes is the per-name
@@ -89,6 +90,7 @@ func outputPath(cfg config.Config, song applemusic.Song, collectionType applemus
 		playlistID:      playlistID,
 		codec:           codec,
 		quality:         quality,
+		artistSeparator: cfg.Download.ArtistSeparator,
 	}
 	segments := strings.Split(pathPattern(cfg, collectionType), "/")
 	parts := make([]string, 0, len(segments)+1)
@@ -162,7 +164,7 @@ func templateValue(key string, ctx pathTemplateContext) (string, bool) {
 	case "SongName":
 		return song.Name, true
 	case "ArtistName", "UrlArtistName":
-		return song.ArtistName, true
+		return formatArtistList(song.ArtistName, song.Artists, ctx.artistSeparator), true
 	case "ArtistId":
 		return song.ArtistID, true
 	case "AlbumName":
@@ -170,6 +172,11 @@ func templateValue(key string, ctx pathTemplateContext) (string, bool) {
 	case "AlbumId":
 		return song.AlbumID, true
 	case "AlbumArtist":
+		return formatArtistList(firstNonEmpty(song.AlbumArtist, song.ArtistName), song.AlbumArtists, ctx.artistSeparator), true
+	case "PrimaryAlbumArtist":
+		if len(song.AlbumArtists) > 0 && song.AlbumArtists[0] != "" {
+			return song.AlbumArtists[0], true
+		}
 		return firstNonEmpty(song.AlbumArtist, song.ArtistName), true
 	case "ReleaseDate":
 		return firstNonEmpty(song.AlbumRelease, song.ReleaseDate), true
@@ -223,6 +230,13 @@ func qualityLabel(info selectedMediaInfo) string {
 		return fmt.Sprintf("%dKbps", info.Bandwidth/1000)
 	}
 	return ""
+}
+
+func formatArtistList(fallback string, artists []string, sep string) string {
+	if sep != "" && len(artists) > 1 {
+		return strings.Join(artists, sep)
+	}
+	return fallback
 }
 
 func atoi(v string) int {
