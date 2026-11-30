@@ -160,6 +160,15 @@ func fakeAmdl(w http.ResponseWriter, r *http.Request) {
 		reply(http.StatusUnauthorized, map[string]any{"error": map[string]string{"code": "authentication_failed", "message": "wrong"}})
 	case "POST /api/v1/config/reload", "GET /api/v1/config":
 		reply(http.StatusOK, map[string]any{"config": map[string]any{}, "persisted": true})
+	case "GET /api/v1/downloads":
+		reply(http.StatusOK, client.DownloadList{})
+	case "GET /api/v1/downloads/events":
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		<-r.Context().Done()
 	case "POST /api/v1/downloads":
 		reply(http.StatusAccepted, domain.BatchSubmitResponse{Accepted: 1, Results: []domain.SubmitResult{
 			{Job: &domain.Job{ID: "j1", Type: "song", Status: domain.JobQueued, Title: "Elma"}}}})

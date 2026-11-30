@@ -62,6 +62,9 @@ func liveApp(t *testing.T, s mode.Settings) (*App, func(until func() bool)) {
 	t.Helper()
 	a, th := threadAppOn(t, s, testkit.Serve(t, http.HandlerFunc(fakeAmdl)), nil)
 	a.FlatBackdrop = false
+	// Let FollowFeed reach Live before the test takes frames, so the sidebar's
+	// connection status cannot flip mid-assertion.
+	th.Until(func() bool { return a.Store.Conn.Phase == client.Live })
 	// The flicker tests look at the frames between a request and its
 	// answer, so run stops at the first state where its condition holds.
 	return a, th.UntilExact
