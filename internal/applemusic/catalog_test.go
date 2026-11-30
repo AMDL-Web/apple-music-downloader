@@ -367,3 +367,29 @@ func TestStationDownloadableOnlyForTrackFormat(t *testing.T) {
 		}
 	}
 }
+
+func TestAlbumAndSongMapStructuredArtists(t *testing.T) {
+	client := newTestClient(t, enUS, routes(map[string]string{
+		"/v1/catalog/us/albums/alb-1": `{"data":[{"id":"alb-1","type":"albums","attributes":{"name":"How Deep Is Your Love","artistName":"Calvin Harris & Disciples","trackCount":1},"relationships":{"artists":{"data":[{"id":"a1","attributes":{"name":"Calvin Harris"}},{"id":"a2","attributes":{"name":"Disciples"}}]},"tracks":{"data":[{"id":"s1","type":"songs","attributes":{"name":"How Deep Is Your Love","artistName":"Calvin Harris & Disciples","trackNumber":1,"discNumber":1},"relationships":{"artists":{"data":[{"id":"a1","attributes":{"name":"Calvin Harris"}},{"id":"a2","attributes":{"name":"Disciples"}}]}}}]}}}]}`,
+		"/v1/catalog/us/songs/s1":     `{"data":[{"id":"s1","type":"songs","attributes":{"name":"How Deep Is Your Love","artistName":"Calvin Harris & Disciples","albumName":"How Deep Is Your Love"},"relationships":{"albums":{"data":[{"id":"alb-1","type":"albums","attributes":{"name":"How Deep Is Your Love","artistName":"Calvin Harris & Disciples"}}]},"artists":{"data":[{"id":"a1","attributes":{"name":"Calvin Harris"}},{"id":"a2","attributes":{"name":"Disciples"}}]}}}]}`}))
+
+	album, err := client.Album(context.Background(), "us", "alb-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantArtists := []string{"Calvin Harris", "Disciples"}
+	if !reflect.DeepEqual(album.Artists, wantArtists) {
+		t.Fatalf("album.Artists = %v, want %v", album.Artists, wantArtists)
+	}
+	if len(album.Tracks) != 1 || !reflect.DeepEqual(album.Tracks[0].Artists, wantArtists) || !reflect.DeepEqual(album.Tracks[0].AlbumArtists, wantArtists) {
+		t.Fatalf("album.Tracks[0] = %+v, want Artists and AlbumArtists %v", album.Tracks[0], wantArtists)
+	}
+
+	song, err := client.Song(context.Background(), "us", "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(song.Artists, wantArtists) || !reflect.DeepEqual(song.AlbumArtists, wantArtists) {
+		t.Fatalf("song Artists=%v AlbumArtists=%v, want %v", song.Artists, song.AlbumArtists, wantArtists)
+	}
+}

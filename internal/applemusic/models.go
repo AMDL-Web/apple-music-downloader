@@ -16,6 +16,7 @@ type Song struct {
 	ID               string
 	Name             string
 	ArtistName       string
+	Artists          []string
 	AlbumName        string
 	ComposerName     string
 	GenreNames       []string
@@ -40,6 +41,7 @@ type Song struct {
 	EnhancedHLS           string
 	AlbumID               string
 	AlbumArtist           string
+	AlbumArtists          []string
 	AlbumArtistID         string
 	AlbumArtistArtworkURL string
 	AlbumRelease          string
@@ -66,6 +68,7 @@ type Collection struct {
 	Type             URLType
 	Name             string
 	Artist           string
+	Artists          []string
 	ArtworkURL       string
 	ArtworkColors    ArtworkColors
 	ArtistID         string

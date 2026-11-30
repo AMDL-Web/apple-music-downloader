@@ -116,6 +116,7 @@ func TestValidateLibraryPathFormat(t *testing.T) {
 	accepted := []string{
 		"library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName}", // the default
 		"{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName}",
+		"{PrimaryAlbumArtist}/{AlbumName}/{SongNumber:02d}. {ArtistName} - {SongName}",
 		"{AlbumArtist}/{ReleaseYear} - {AlbumName} [{AlbumId}]/{SongNumber:02d}. {ArtistName} - {SongName}",
 		"music/{AlbumId}/{DiscNumber}-{TrackNumber:02d} {SongName} {ISRC}",
 		"{AlbumArtist} ({ReleaseDate})/{AlbumName}/{SongNumber} {UPC} {Copyright} {RecordLabel}",
@@ -152,6 +153,26 @@ func TestValidateLibraryPathFormat(t *testing.T) {
 		err := cfg.Validate()
 		if err == nil || !strings.Contains(err.Error(), "download.library_path_format") || !strings.Contains(err.Error(), want) {
 			t.Errorf("Validate() with library_path_format %q error = %v, want a rejection mentioning %q", format, err, want)
+		}
+	}
+}
+
+func TestValidateArtistSeparator(t *testing.T) {
+	for _, valid := range []string{"", "; ", ", ", " & ", " · "} {
+		cfg := Default()
+		cfg.Download.ArtistSeparator = valid
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("Validate() with artist_separator %q error = %v, want nil", valid, err)
+		}
+	}
+	for _, invalid := range []string{
+		"/", "\\", " / ", "<", ">", ":", `"`, "|", "?", "*", "\n", "\x7f",
+		strings.Repeat("a", maxArtistSeparatorBytes+1),
+	} {
+		cfg := Default()
+		cfg.Download.ArtistSeparator = invalid
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "download.artist_separator") {
+			t.Errorf("Validate() with artist_separator %q error = %v, want download.artist_separator error", invalid, err)
 		}
 	}
 }

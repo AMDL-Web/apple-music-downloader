@@ -29,6 +29,7 @@ func EnrichWithAlbum(song Song, album Collection) Song {
 		song.DiscCount = maxDisc(album.Tracks)
 	}
 	song.AlbumArtist = album.Artist
+	song.AlbumArtists = album.Artists
 	if song.ArtistURL == "" {
 		song.ArtistURL = album.ArtistURL
 	}
@@ -57,7 +58,7 @@ func (s Song) DisplayArtwork() (string, ArtworkColors) {
 
 func mapSong(raw catalogSongData) Song {
 	s := Song{
-		ID: raw.ID, Name: raw.Attributes.Name, ArtistName: raw.Attributes.ArtistName, AlbumName: raw.Attributes.AlbumName,
+		ID: raw.ID, Name: raw.Attributes.Name, ArtistName: raw.Attributes.ArtistName, Artists: artistNames(raw.Relationships.Artists.Data), AlbumName: raw.Attributes.AlbumName,
 		ComposerName: raw.Attributes.ComposerName, GenreNames: raw.Attributes.GenreNames, ReleaseDate: raw.Attributes.ReleaseDate,
 		TrackNumber: raw.Attributes.TrackNumber, DiscNumber: raw.Attributes.DiscNumber, ISRC: raw.Attributes.ISRC,
 		DurationInMillis: raw.Attributes.DurationInMillis,
@@ -72,6 +73,7 @@ func mapSong(raw catalogSongData) Song {
 		album := raw.Relationships.Albums.Data[0]
 		s.AlbumID = album.ID
 		s.AlbumArtist = album.Attributes.ArtistName
+		s.AlbumArtists = artistNames(album.Relationships.Artists.Data)
 		s.AlbumRelease = album.Attributes.ReleaseDate
 		s.AlbumArtworkURL = album.Attributes.Artwork.URL
 		s.AlbumArtworkColors = album.Attributes.Artwork.colors()
@@ -98,7 +100,7 @@ func mapAlbumSummary(raw catalogAlbumData) Collection {
 		artistURL = artist.Attributes.URL
 	}
 	return Collection{
-		ID: raw.ID, Type: TypeAlbum, Name: raw.Attributes.Name, Artist: raw.Attributes.ArtistName,
+		ID: raw.ID, Type: TypeAlbum, Name: raw.Attributes.Name, Artist: raw.Attributes.ArtistName, Artists: artistNames(raw.Relationships.Artists.Data),
 		ArtworkURL: raw.Attributes.Artwork.URL, ArtworkColors: raw.Attributes.Artwork.colors(),
 		ArtistID: artistID, ArtistArtworkURL: artistArtworkURL, ArtistURL: artistURL,
 		ReleaseDate: raw.Attributes.ReleaseDate, GenreNames: raw.Attributes.GenreNames,
@@ -179,4 +181,14 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+func artistNames(data []artistData) []string {
+	var names []string
+	for _, artist := range data {
+		if name := strings.TrimSpace(artist.Attributes.Name); name != "" {
+			names = append(names, name)
+		}
+	}
+	return names
 }

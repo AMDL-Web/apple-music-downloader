@@ -225,11 +225,15 @@ download:
   # or replaced with overwrite_existing.
   # When the key is absent, the value below applies.
   # Folder segments may use only literal text and the album's own values: {AlbumArtist},
-  # {AlbumName}, {AlbumId}, {ReleaseDate} (YYYY-MM-DD) and {ReleaseYear}, and at least one
-  # folder must name {AlbumName} or {AlbumId}, so one album is exactly one folder. Use
-  # {AlbumArtist}, not {ArtistName}: a track's artist can differ from its album's.
+  # {PrimaryAlbumArtist} (first credited album artist from Apple Music's artist list, falling back
+  # to {AlbumArtist} for compilations such as Various Artists), {AlbumName}, {AlbumId},
+  # {ReleaseDate} (YYYY-MM-DD) and {ReleaseYear}, and at least one folder must name {AlbumName} or
+  # {AlbumId}, so one album is exactly one folder. Use {AlbumArtist} or {PrimaryAlbumArtist}, not
+  # {ArtistName}, in folders: a track's artist can differ from its album's.
   # The file name may use those and the track's values: {SongNumber}, {SongName}, {SongId},
-  # {ArtistName} (the track's artist; {UrlArtistName} is an alias), {ArtistId}, {DiscNumber},
+  # {ArtistName} (the track's performer; useful on compilations such as
+  # "library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {ArtistName} - {SongName}";
+  # {UrlArtistName} is an alias), {ArtistId}, {DiscNumber},
   # {DiscCount}, {TrackNumber}, {TrackCount}, {UPC}, {Copyright}, {RecordLabel}. It must
   # contain {SongNumber}, or both {DiscNumber} and {TrackNumber}, so two tracks of an album
   # never share a name. The file name may also use {Codec} (for example "ALAC") and {Quality}
@@ -262,6 +266,12 @@ download:
   # playlist_path_format, with {StationName}/{StationId} for the station's name/id; {SongNumber}
   # is the 1-based position. When the key is absent, the value below applies. Runtime key.
   station_path_format: "stations/{StationName}/{SongNumber:02d}. {SongName}"
+  # string: separator used when joining multiple credited artists in output path template variables
+  # ({ArtistName} and {AlbumArtist}), for example "; " or ", ". Only applies when Apple returns
+  # structured multiple artists on the track or album, so single band names containing "&" stay intact.
+  # Applies to output path templates only, not embedded MP4 metadata tags.
+  # When left empty (the built-in setting), Apple's original artistName string is kept. Runtime key.
+  artist_separator: ""
   # string path: temporary media working directory. Relative paths are resolved from the backend working directory.
   # Default: data/tmp. All disk-backed per-track scratch and the flattened/verified/tagged file are
   # staged here and only the finished file is

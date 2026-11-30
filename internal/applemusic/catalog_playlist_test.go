@@ -130,17 +130,25 @@ func TestPlaylistLibraryLookupFailureIsNonFatal(t *testing.T) {
 
 func TestPlaylistWithoutTokenSkipsLibraryInclude(t *testing.T) {
 	var sawMediaToken bool
-	var gotInclude string
+	var gotInclude, gotIncludeSongs string
 	client := newTestClient(t, zhCN, func(req *http.Request) *http.Response {
 		sawMediaToken = req.Header.Get("Media-User-Token") != ""
 		gotInclude = req.URL.Query().Get("include")
-		return jsonResponse(http.StatusOK, `{"data":[{"id":"pl.1","type":"playlists","attributes":{"name":"Editorial","artwork":{"url":"catalog-art"}},"relationships":{"tracks":{"data":[]}}}]}`)
+		gotIncludeSongs = req.URL.Query().Get("include[songs]")
+		return jsonResponse(http.StatusOK, `{"data":[{"id":"pl.1","type":"playlists","attributes":{"name":"Editorial","artwork":{"url":"catalog-art"}},"relationships":{"tracks":{"data":[{"id":"song-1","type":"songs","attributes":{"name":"Collab","artistName":"Artist A & Artist B"},"relationships":{"artists":{"data":[{"id":"a1","attributes":{"name":"Artist A"}},{"id":"a2","attributes":{"name":"Artist B"}}]}}}]} }}]}`)
 	})
 
-	if _, err := client.Playlist(context.Background(), "cn", "pl.1", ""); err != nil {
+	playlist, err := client.Playlist(context.Background(), "cn", "pl.1", "")
+	if err != nil {
 		t.Fatal(err)
 	}
 	if sawMediaToken || gotInclude != "" {
 		t.Fatalf("tokenless playlist request leaked auth: header=%v include=%q", sawMediaToken, gotInclude)
+	}
+	if gotIncludeSongs != "artists" {
+		t.Fatalf("include[songs] = %q, want artists", gotIncludeSongs)
+	}
+	if len(playlist.Tracks) != 1 || !reflect.DeepEqual(playlist.Tracks[0].Artists, []string{"Artist A", "Artist B"}) {
+		t.Fatalf("playlist tracks = %+v", playlist.Tracks)
 	}
 }

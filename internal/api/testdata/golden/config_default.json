@@ -15,6 +15,7 @@
     "download": {
       "alac_max_bit_depth": 24,
       "alac_max_sample_rate": 192000,
+      "artist_separator": "",
       "check_integrity": true,
       "codec_alternative": true,
       "cover_format": "jpg",
