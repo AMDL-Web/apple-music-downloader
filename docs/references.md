@@ -35,11 +35,14 @@ fit a Go open-source backend with English docs.
 
 | Practice | Landed in | Status | Note |
 | --- | --- | --- | --- |
-| CI runs on the branch agents push to | `.github/workflows/ci.yml` | adopted | Push to `main` and `dev`, per-SHA groups on pushes, cancel-in-progress on PRs. |
+| CI runs on the branch agents land work on | `.github/workflows/ci.yml` | adopted | Push to `main`, per-SHA groups on pushes, cancel-in-progress on PRs. |
+| Single-main trunk workflow with gated feature-branch PRs | [CONTRIBUTING.md](../CONTRIBUTING.md#branches), [AGENTS.md](../AGENTS.md#work-and-commits) | adopted | Retired the legacy `dev` branch; releases are cut explicitly via `workflow_dispatch`. |
+| Automated PR review rules | [REVIEW.md](../REVIEW.md) | adopted | Defines contract red lines, CI-covered exclusions, and incremental re-review rules for Devin Review and other bots. |
+| `do-not-merge` label guard workflow | `.github/workflows/do-not-merge.yml` | adopted | Keeps temporary or experimental PRs targeting `main` from accidental merges. |
 | One named gate shared by CI and local runs | `Makefile` | adapted | `make check` instead of a shell runner; CI calls each target as its own step. |
 | Docker build before a release can tag | `.github/workflows/ci.yml` | adopted | Single-arch build without push. |
 | Contract drift test derived from the real router | internal/api route/OpenAPI parity test | adopted | Lands separately in internal/api. |
-| Verify Action with receipts, verifier and judge models | none | not adopting | Heavy for a repo where most work lands on `dev` directly. |
+| Verify Action with receipts, verifier and judge models | none | not adopting | Heavy for a Go repo whose CI already runs full unit, race, E2E, guest boot, and upgrade gates on every PR. |
 | Merge-message generator and merge-method hook | none | not adopting | The release flow and DCO already define merges. |
 | Path-based PR tiers and labels | none | not adopting | Same reason. |
 | Shrink-only baselines | none | not adopting | No legacy violations to freeze; `golangci-lint --new-from-rev` if needed. |

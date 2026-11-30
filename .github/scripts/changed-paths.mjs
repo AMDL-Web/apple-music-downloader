@@ -21,7 +21,7 @@ export const light = [
   /^apps\/(site|console)\//,
   /^(README|README\.zh-CN|CONTRIBUTING|GLOSSARY)\.md$/,
   /^LICENSE$/,
-  /(^|\/)(AGENTS|CLAUDE)\.md$/,
+  /(^|\/)(AGENTS|CLAUDE|REVIEW)\.md$/,
 ];
 
 // The jobs. `any` runs a job when a changed path matches one of its patterns;

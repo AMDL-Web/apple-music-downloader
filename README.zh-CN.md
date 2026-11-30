@@ -322,8 +322,8 @@ curl -N http://localhost:18080/api/v1/downloads/{job_id}/events
 `make dev` 不需要 wrapper：模拟模式读取真实的曲库数据、选择真实的媒体，然后模拟传输、解密和
 写文件，同时发布和真实下载相同的状态与事件。
 
-CI 在每次推送到 `main` 和 `dev` 以及每个拉取请求上运行 `make check` 的各个步骤，并构建 Docker
-镜像。开发在 `dev` 上进行；`main` 只通过发布用的拉取请求变更。每个提交都需要 DCO 签名
+CI 在每次推送到 `main` 以及每个拉取请求上运行 `make check` 的各个步骤，并构建 Docker
+镜像。所有改动从功能分支通过拉取请求经门禁验证后合入 `main`。每个提交都需要 DCO 签名
 （`git commit -s`），见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 许可证

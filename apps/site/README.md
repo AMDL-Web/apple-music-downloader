@@ -144,7 +144,7 @@ branch in `build.mjs#REF` that touches the site, the Makefile or the workflow ru
 and deploys the result; `gh workflow run pages.yml --ref <branch>` runs it by hand. The
 workflow refuses a branch other than the one `REF` names, so the page's install commands
 and repository links point at the branch it was built from. The `github-pages`
-environment lets `dev` and `main` deploy:
+environment lets `main` deploy:
 
 ```bash
 gh api repos/AMDL-Web/apple-music-downloader/environments/github-pages/deployment-branch-policies \
@@ -163,30 +163,16 @@ GitHub over HTTPS without checking GitHub's certificate (the zone's SSL mode Ful
 GitHub cannot issue a certificate for a proxied name, so Pages' own certificate and its
 Enforce HTTPS setting stay off.
 
-## Release day
+## Verifying a deploy
 
-The site follows `dev` until a release and `main` from the release on.
+The site always follows `main` (`build.mjs#REF = 'main'`). After a PR that touches
+`apps/site/**` merges to `main`:
 
-1. **Point the site at `main`.** One commit on `dev`, before the release PR:
-   `build.mjs#REF` becomes `'main'`, and `.github/workflows/pages.yml` runs on pushes to
-   `main` instead of `dev`. Everything temporary goes: the hero's
-   `<span class="prerelease">` (the 2.0 badge before the eyebrow) and its key
-   `hero.prereleaseBadge`, and the install section's 2.0 callout
-   (`.callout-prerelease` in `build.mjs` and the keys `install.prereleaseLabel` and
-   `install.prerelease`), in both content files and in `content/schema.json`, with their
-   rules in `static/site.css`; the rest of the eyebrow stays. Also drop the last sentence
-   of `hero.eyebrow`'s purpose in `content/schema.json`, which names
-   `hero.prereleaseBadge`. Every schema change goes into `DESIGN.md` 8.2 too (a test keeps
-   the two equal). Every temporary key and class carries the word `prerelease`, so
-   `rg -n "prerelease" apps/site` finds everything that must go, whatever the copy says.
-   From this commit on, pushes to `dev` no longer publish the site. Check:
-   `node --test apps/site/`, and `rg -n "prerelease" apps/site --glob '!*.md'` finds
-   nothing.
-2. **Merge the release PR.** Its push to `main` runs the Pages workflow. Check:
+1. **Watch the Pages workflow.**
    `gh run list --workflow pages.yml --branch main --limit 1`, then
    `timeout 900 gh run watch <run-id> --exit-status`; afterwards
    `curl -sI https://amdl.dev/en/` answers `200`.
-3. **Check the page's links.** Every link into the repository on the live page (the docs,
+2. **Check the page's links.** Every link into the repository on the live page (the docs,
    the install scripts, the Compose file) answers `200` and points at `main`, and the
    install script finds the release:
 

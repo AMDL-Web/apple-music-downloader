@@ -73,7 +73,7 @@ wins when they disagree, so details are not copied here.
 
 | Term | Meaning | Source |
 | --- | --- | --- |
-| dev, main | Work lands on `dev`; `main` changes only through the release PR | [CONTRIBUTING.md](CONTRIBUTING.md#branches) |
+| main | Single integration branch; every change lands through a gated PR from a feature branch | [CONTRIBUTING.md](CONTRIBUTING.md#branches) |
 | DCO sign-off | The `Signed-off-by` trailer every commit needs (`git commit -s`) | [CONTRIBUTING.md](CONTRIBUTING.md#sign-off-dco) |
 | Repo checks | Go tests that keep docs pointers honest | `tools/repocheck` |
 | Dev server | `make dev`: simulate mode on 127.0.0.1:18080 with data under `data/dev/` | `Makefile#dev` |

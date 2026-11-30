@@ -21,13 +21,18 @@ and don't report missing auth in a review.
 
 ## Work and commits
 
-- Work lands on `dev`; rebase onto `origin/dev`. Commits follow Conventional
-  Commits.
+- Work lands on `main` through a pull request from a feature branch or worktree based
+  on `origin/main`; never push to `main` directly or bypass branch protection.
+- Commits follow Conventional Commits and require a DCO sign-off (`git commit -s`).
+  Keep the maintainer's git identity and signing enabled.
+- Merge PRs only after `DCO`, `Build and test`, and automated review threads are
+  resolved, passing `--match-head-commit` to avoid racing a new push. Mark temporary
+  or experimental PRs with the `do-not-merge` label.
 - Everything in the repository is English (code, comments, docs, commit messages),
   except `README.zh-CN.md`, `apps/site/content/zh-CN.json` and release notes.
 - A DB schema change is a new migration that keeps every existing row. Before
-  applying one to a real database, describe its impact and get the maintainer's
-  confirmation.
+  applying one to a real database, cutting a release, or deleting remote resources,
+  describe its impact and get the maintainer's confirmation.
 
 ## Verification
 
@@ -45,3 +50,7 @@ Run what the change touches; the test layers and golden files are in
 | Dockerfile, dependencies | `make docker`, `make vuln` |
 
 Say what you could not verify and why.
+
+## Code review
+
+Automated PR review rules live in [REVIEW.md](REVIEW.md).

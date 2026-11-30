@@ -366,9 +366,9 @@ script tests.
 then simulates the transfer, decryption and file writes while publishing the same statuses
 and events as a real download.
 
-CI runs the `make check` steps on every push to `main` and `dev` and on every pull
-request, and builds the Docker image. Work lands on `dev`; `main` changes only through a
-release pull request. Every commit needs a DCO sign-off (`git commit -s`); see
+CI runs the `make check` steps on every push to `main` and on every pull request,
+and builds the Docker image. Work lands on `main` through pull requests from feature
+branches. Every commit needs a DCO sign-off (`git commit -s`); see
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
