@@ -645,6 +645,15 @@ func TestLibraryCoverDirsFollowTemplateVariables(t *testing.T) {
 			wantAlbum:  filepath.Join("downloads", "Album Artist", "Album"),
 			wantArtist: filepath.Join("downloads", "Album Artist"),
 		},
+		{
+			name:       "primary album artist folder holds the artist cover",
+			format:     "{PrimaryAlbumArtist}/{AlbumName}/{SongNumber:02d}. {ArtistName} - {SongName}",
+			wantAlbum:  filepath.Join("downloads", "Primary Artist", "Album"),
+			wantArtist: filepath.Join("downloads", "Primary Artist"),
+		},
+	}
+	albumWithArtists := applemusic.Collection{
+		ID: "a1", Name: "Album", Artist: "Album Artist", Artists: []string{"Primary Artist", "Featured Artist"}, ReleaseDate: "2024-05-17",
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -652,12 +661,112 @@ func TestLibraryCoverDirsFollowTemplateVariables(t *testing.T) {
 			cfg.Download.DownloadsDir = "downloads"
 			cfg.Download.LibraryPathFormat = tt.format
 
-			albumDir, artistDir := libraryCoverDirs(cfg, album)
+			target := album
+			if strings.Contains(tt.format, "{PrimaryAlbumArtist}") {
+				target = albumWithArtists
+			}
+			albumDir, artistDir := libraryCoverDirs(cfg, target)
 			if albumDir != tt.wantAlbum {
 				t.Fatalf("album cover dir = %q, want %q", albumDir, tt.wantAlbum)
 			}
 			if artistDir != tt.wantArtist {
 				t.Fatalf("artist cover dir = %q, want %q", artistDir, tt.wantArtist)
+			}
+		})
+	}
+}
+
+func TestArtistFormattingPrimaryAlbumArtistAndSeparator(t *testing.T) {
+	compilation := applemusic.Collection{
+		ID:     "comp-1",
+		Name:   "80's Pop Classics",
+		Artist: "Various Artists",
+		Tracks: []applemusic.Song{
+			{ID: "s1", Name: "Take On Me", ArtistName: "a-ha", TrackNumber: 1},
+		},
+	}
+	collab := applemusic.Collection{
+		ID:      "col-1",
+		Name:    "How Deep Is Your Love",
+		Artist:  "Calvin Harris & Disciples",
+		Artists: []string{"Calvin Harris", "Disciples"},
+		Tracks: []applemusic.Song{
+			{
+				ID:          "s1",
+				Name:        "How Deep Is Your Love",
+				ArtistName:  "Calvin Harris & Disciples",
+				Artists:     []string{"Calvin Harris", "Disciples"},
+				TrackNumber: 1,
+			},
+		},
+	}
+	band := applemusic.Collection{
+		ID:      "band-1",
+		Name:    "Bridge Over Troubled Water",
+		Artist:  "Simon & Garfunkel",
+		Artists: []string{"Simon & Garfunkel"},
+		Tracks: []applemusic.Song{
+			{
+				ID:          "s1",
+				Name:        "The Boxer",
+				ArtistName:  "Simon & Garfunkel",
+				Artists:     []string{"Simon & Garfunkel"},
+				TrackNumber: 1,
+			},
+		},
+	}
+
+	tests := []struct {
+		name      string
+		library   string
+		separator string
+		placement libraryPlacement
+		want      string
+	}{
+		{
+			name:      "compilation uses ArtistName per track",
+			library:   "{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {ArtistName} - {SongName}",
+			placement: libraryPlacement{Album: compilation, Index: 1, Number: 1},
+			want:      "downloads/Various Artists/80's Pop Classics/01. a-ha - Take On Me.m4a",
+		},
+		{
+			name:      "compilation PrimaryAlbumArtist falls back to AlbumArtist",
+			library:   "{PrimaryAlbumArtist}/{AlbumName}/{SongNumber:02d}. {ArtistName} - {SongName}",
+			separator: "; ",
+			placement: libraryPlacement{Album: compilation, Index: 1, Number: 1},
+			want:      "downloads/Various Artists/80's Pop Classics/01. a-ha - Take On Me.m4a",
+		},
+		{
+			name:      "multi-artist album grouped under primary artist with custom separator",
+			library:   "{PrimaryAlbumArtist}/{AlbumName}/{SongNumber:02d}. {ArtistName} - {SongName}",
+			separator: "; ",
+			placement: libraryPlacement{Album: collab, Index: 1, Number: 1},
+			want:      "downloads/Calvin Harris/How Deep Is Your Love/01. Calvin Harris; Disciples - How Deep Is Your Love.m4a",
+		},
+		{
+			name:      "multi-artist AlbumArtist also honors custom separator",
+			library:   "{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName}",
+			separator: ", ",
+			placement: libraryPlacement{Album: collab, Index: 1, Number: 1},
+			want:      "downloads/Calvin Harris, Disciples/How Deep Is Your Love/01. How Deep Is Your Love.m4a",
+		},
+		{
+			name:      "single band with ampersand is not split when separator is configured",
+			library:   "{PrimaryAlbumArtist}/{AlbumName}/{SongNumber:02d}. {ArtistName} - {SongName}",
+			separator: "; ",
+			placement: libraryPlacement{Album: band, Index: 1, Number: 1},
+			want:      "downloads/Simon & Garfunkel/Bridge Over Troubled Water/01. Simon & Garfunkel - The Boxer.m4a",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := config.Default()
+			cfg.Download.DownloadsDir = "downloads"
+			cfg.Download.LibraryPathFormat = tt.library
+			cfg.Download.ArtistSeparator = tt.separator
+			got := filepath.ToSlash(libraryTrackPath(cfg, tt.placement))
+			if got != tt.want {
+				t.Fatalf("path = %q, want %q", got, tt.want)
 			}
 		})
 	}

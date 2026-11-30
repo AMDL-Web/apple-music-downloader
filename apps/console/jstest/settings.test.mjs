@@ -92,8 +92,8 @@ test('retired section ids and fields open the section that holds them now', () =
 
 test('every runtime key belongs to exactly one of the nine sections, and the board leaves out Lyrics & artwork', () => {
   const counts = Object.fromEntries(SETTINGS_SECTIONS.map((s) => [s.id, FIELDS.filter((f) => f.section === s.id).length]));
-  assert.deepEqual(counts, { account: 4, quality: 5, files: 6, lyrics_artwork: 11, jobs: 8, library_sync: 4, hooks: 0, logging: 4, server: 6 });
-  assert.equal(FIELDS.length, 48);
+  assert.deepEqual(counts, { account: 4, quality: 5, files: 7, lyrics_artwork: 11, jobs: 8, library_sync: 4, hooks: 0, logging: 4, server: 6 });
+  assert.equal(FIELDS.length, 49);
   assert.deepEqual(BOARD_SECTIONS.map((s) => s.id), ['account', 'quality', 'files', 'jobs', 'library_sync', 'hooks', 'logging', 'server']);
   assert.deepEqual(SETTINGS_GROUPS.map((g) => [g.id, g.section]), [['wrapper', 'server'], ['simulate', 'server'], ['config_file', 'server']]);
   assert.equal(SETTINGS_SECTIONS.findIndex((s) => s.split), 5, 'the nav splits before Library sync');
@@ -228,6 +228,7 @@ test('parseNumberInput and changesLabel', () => {
 
 test('templateUnknownVars', () => {
   assert.deepEqual(templateUnknownVars('library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName}'), []);
+  assert.deepEqual(templateUnknownVars('library/{PrimaryAlbumArtist}/{AlbumName}/{SongNumber:02d}. {ArtistName} - {SongName}'), []);
   assert.deepEqual(templateUnknownVars('{Foo}/{SongName:02d}/{TrackNumber:2}/{Foo}'), ['{Foo}', '{SongName:02d}', '{TrackNumber:2}']);
   assert.deepEqual(templateUnknownVars('{TrackNumber:03d}'), ['{TrackNumber:03d}'], 'the backend pads only with :02d');
   assert.deepEqual(templateUnknownVars(''), []);
@@ -236,6 +237,7 @@ test('templateUnknownVars', () => {
 test('templateExample builds the sample track path the way the backend does', () => {
   const ex = (key) => templateExample(BY_KEY.get(key).defaultValue, templateKind(key));
   assert.equal(ex('download.library_path_format'), 'library/Frank Ocean/Blonde/01. Nikes.m4a');
+  assert.equal(templateExample('library/{PrimaryAlbumArtist}/{AlbumName}/{SongNumber:02d}. {ArtistName} - {SongName}'), 'library/Frank Ocean/Blonde/01. Frank Ocean - Nikes.m4a');
   assert.equal(ex('download.playlist_path_format'), 'playlists/Summer Mix/01. Nikes.m4a');
   assert.equal(ex('download.station_path_format'), 'stations/Frank Ocean Radio/01. Nikes.m4a');
   // Unknown variables stay; reserved characters become "_" per segment; an
