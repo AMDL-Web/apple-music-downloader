@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -754,5 +755,109 @@ func TestWriteMetadataCatalogIDEdgeCases(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+type largeMoovReaderAt struct {
+	prefix     []byte
+	freeOffset int64
+	freeSize   int64
+	suffix     []byte
+	totalSize  int64
+}
+
+func (r largeMoovReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	if off < 0 || off >= r.totalSize {
+		return 0, io.EOF
+	}
+	n := 0
+	for len(p) > 0 && off < r.totalSize {
+		switch {
+		case off < r.freeOffset:
+			k := copy(p, r.prefix[off:])
+			p, off, n = p[k:], off+int64(k), n+k
+		case off < r.freeOffset+8:
+			var hdr [8]byte
+			binary.BigEndian.PutUint32(hdr[:4], uint32(r.freeSize))
+			copy(hdr[4:8], "free")
+			k := copy(p, hdr[off-r.freeOffset:])
+			p, off, n = p[k:], off+int64(k), n+k
+		case off < r.freeOffset+r.freeSize:
+			rem := r.freeOffset + r.freeSize - off
+			k := len(p)
+			if int64(k) > rem {
+				k = int(rem)
+			}
+			clear(p[:k])
+			p, off, n = p[k:], off+int64(k), n+k
+		default:
+			sufOff := off - (r.freeOffset + r.freeSize)
+			k := copy(p, r.suffix[sufOff:])
+			p, off, n = p[k:], off+int64(k), n+k
+		}
+	}
+	return n, nil
+}
+
+func TestReadMP4CatalogIDAtomSkipsHugeMoovPayload(t *testing.T) {
+	const wantID int32 = 149257852
+	ftyp := mp4Box("ftyp", append([]byte("M4A \x00\x00\x00\x00M4A "), []byte("mp42")...))
+	mdat := mp4Box("mdat", []byte("audio"))
+	wantAtom := encodeCatalogIDAtom(wantID)
+	ilst := mp4Box("ilst", wantAtom)
+	meta := mp4Box("meta", append(fullBoxHeader(), ilst...))
+	udta := mp4Box("udta", meta)
+
+	const virtualFreeSize = 65 << 20
+	moovSize := int64(8) + virtualFreeSize + int64(len(udta))
+	var moovHdr [8]byte
+	binary.BigEndian.PutUint32(moovHdr[:4], uint32(moovSize))
+	copy(moovHdr[4:8], "moov")
+
+	prefix := append(append(ftyp, mdat...), moovHdr[:]...)
+	reader := largeMoovReaderAt{
+		prefix:     prefix,
+		freeOffset: int64(len(prefix)),
+		freeSize:   virtualFreeSize,
+		suffix:     udta,
+		totalSize:  int64(len(prefix)) + virtualFreeSize + int64(len(udta)),
+	}
+	got := readMP4CatalogIDAtomFromReader(reader, reader.totalSize)
+	if !bytes.Equal(got, wantAtom) {
+		t.Fatalf("readMP4CatalogIDAtomFromReader = %x, want %x", got, wantAtom)
+	}
+}
+
+func TestRewriteLyricsPreservesRaw64BitCatalogIDAtom(t *testing.T) {
+	const want64ID uint64 = 6814997425
+	var atom64 [32]byte
+	binary.BigEndian.PutUint32(atom64[0:4], 32)
+	copy(atom64[4:8], "cnID")
+	binary.BigEndian.PutUint32(atom64[8:12], 24)
+	copy(atom64[12:16], "data")
+	binary.BigEndian.PutUint32(atom64[16:20], 0x15)
+	binary.BigEndian.PutUint64(atom64[24:32], want64ID)
+
+	payload := bytes.Repeat([]byte("audio-payload-"), 256)
+	path := filepath.Join(t.TempDir(), "01. 64bit.m4a")
+	if err := os.WriteFile(path, metadataTestMP4(payload, false), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ok, err := writeMP4TagsFastWithCatalogIDAtom(path, &mp4tag.MP4Tags{
+		Title:  "64-bit ID Song",
+		Lyrics: "[00:01.00]old",
+	}, atom64[:])
+	if err != nil || !ok {
+		t.Fatalf("seed 64-bit cnID: ok=%v err=%v", ok, err)
+	}
+
+	if err := writeMP4Tags(path, &mp4tag.MP4Tags{Lyrics: "[00:01.00]updated"}); err != nil {
+		t.Fatalf("rewrite lyrics: %v", err)
+	}
+	if got := readMP4CatalogIDAtom(path); !bytes.Equal(got, atom64[:]) {
+		t.Fatalf("cnID atom after rewrite = %x, want %x", got, atom64[:])
+	}
+	if got := readTestMP4Tags(t, path); got.Lyrics != "[00:01.00]updated" || got.Title != "64-bit ID Song" {
+		t.Fatalf("tags after rewrite = %+v", got)
 	}
 }
