@@ -3,6 +3,8 @@ package media
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -16,9 +18,8 @@ import (
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/domain"
+	"github.com/AMDL-Web/amcore-go/widevine"
 	"github.com/Eyevinn/mp4ff/mp4"
-	widevine "github.com/iyear/gowidevine"
-	wvpb "github.com/iyear/gowidevine/widevinepb"
 )
 
 func TestExtractAACLCMedia(t *testing.T) {
@@ -73,9 +74,9 @@ func TestWidevineDecryptStreamsRealCENCToFlatFile(t *testing.T) {
 	iv := []byte("12345678")
 	kid := mp4.UUID([]byte("fedcba9876543210"))
 	fixture := buildEncryptedFixture(t, plain, key, iv, kid)
-	keys := []*widevine.Key{{
-		Type: wvpb.License_KeyContainer_CONTENT,
-		ID:   kid,
+	keys := []widevine.Key{{
+		Type: widevine.KeyTypeContent,
+		KID:  kid,
 		Key:  key,
 	}}
 
@@ -136,6 +137,119 @@ func TestWidevineDecryptStreamsRealCENCToFlatFile(t *testing.T) {
 		t.Fatal(err)
 	} else if len(fixDirs) != 0 {
 		t.Fatalf("AAC-LC streaming path created fix input intermediates: %v", fixDirs)
+	}
+}
+
+func TestWidevineDecryptMixedClearAndEncryptedFragments(t *testing.T) {
+	key := []byte("0123456789abcdef")
+	kid := mp4.UUID([]byte("fedcba9876543210"))
+
+	init := mp4.CreateEmptyInit()
+	trak := init.AddEmptyTrack(44100, "audio", "und")
+	entry := mp4.NewAudioSampleEntryBox("enca")
+	sinf := &mp4.SinfBox{}
+	sinf.AddChild(&mp4.FrmaBox{DataFormat: "mp4a"})
+	sinf.AddChild(&mp4.SchmBox{SchemeType: "cenc", SchemeVersion: 0x00010000})
+	schi := &mp4.SchiBox{}
+	schi.AddChild(&mp4.TencBox{
+		Version:                1,
+		DefaultIsProtected:     1,
+		DefaultPerSampleIVSize: 8,
+		DefaultKID:             kid,
+	})
+	sinf.AddChild(schi)
+	entry.AddChild(sinf)
+	trak.Mdia.Minf.Stbl.Stsd.AddChild(entry)
+
+	var in bytes.Buffer
+	if err := init.Encode(&in); err != nil {
+		t.Fatal(err)
+	}
+
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const sampleDur = 1024
+	var want [][]byte
+	var dt uint64
+
+	// Fragment 1: clear (no senc box).
+	clearFrag, err := mp4.CreateFragment(1, trak.Tkhd.TrackID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3 {
+		plain := []byte{0x20, byte(i), 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff}
+		want = append(want, plain)
+		clearFrag.AddFullSample(mp4.FullSample{
+			Sample:     mp4.NewSample(mp4.SyncSampleFlags, sampleDur, uint32(len(plain)), 0),
+			DecodeTime: dt,
+			Data:       bytes.Clone(plain),
+		})
+		dt += sampleDur
+	}
+	if err := clearFrag.Encode(&in); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fragment 2: CENC-encrypted with 8-byte per-sample IVs.
+	encFrag, err := mp4.CreateFragment(2, trak.Tkhd.TrackID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	senc := mp4.CreateSencBox()
+	senc.SetPerSampleIVSize(8)
+	for i := range 4 {
+		plain := []byte{0x20, byte(0x10 + i), 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14}
+		want = append(want, plain)
+		iv8 := []byte{0, 0, 0, 0, 0, 0, 0, byte(i + 1)}
+		var iv16 [aes.BlockSize]byte
+		copy(iv16[:], iv8)
+		ct := bytes.Clone(plain)
+		cipher.NewCTR(block, iv16[:]).XORKeyStream(ct, ct)
+		encFrag.AddFullSample(mp4.FullSample{
+			Sample:     mp4.NewSample(mp4.SyncSampleFlags, sampleDur, uint32(len(ct)), 0),
+			DecodeTime: dt,
+			Data:       ct,
+		})
+		if err := senc.AddSample(mp4.SencSample{IV: iv8}); err != nil {
+			t.Fatal(err)
+		}
+		dt += sampleDur
+	}
+	encFrag.Moof.Traf.AddChild(senc)
+	if err := encFrag.Encode(&in); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	keys := []widevine.Key{{Type: widevine.KeyTypeContent, KID: kid, Key: key}}
+	if err := decryptWidevineMP4ToWriter(context.Background(), bytes.NewReader(in.Bytes()), keys, &out); err != nil {
+		t.Fatalf("decryptWidevineMP4ToWriter on mixed clear+encrypted stream: %v", err)
+	}
+	decoded, err := mp4.DecodeFile(bytes.NewReader(out.Bytes()))
+	if err != nil {
+		t.Fatalf("DecodeFile: %v", err)
+	}
+	idx := 0
+	for _, seg := range decoded.Segments {
+		for _, frag := range seg.Fragments {
+			samples, err := frag.GetFullSamples(decoded.Init.Moov.Mvex.Trex)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, s := range samples {
+				if idx >= len(want) || !bytes.Equal(s.Data, want[idx]) {
+					t.Fatalf("sample %d mismatch: got %x, want %x", idx, s.Data, want[idx])
+				}
+				idx++
+			}
+		}
+	}
+	if idx != len(want) {
+		t.Fatalf("got %d samples, want %d", idx, len(want))
 	}
 }
 

@@ -13,7 +13,59 @@ import (
 	"time"
 
 	"amdl/internal/limits"
+	"github.com/AMDL-Web/amcore-go/ampapi"
 )
+
+const maxAppleRedirects = 5
+
+var allowedAppleAuthHosts = func() map[string]struct{} {
+	m := make(map[string]struct{}, len(ampapi.DefaultAllowedAPIHosts))
+	for _, h := range ampapi.DefaultAllowedAPIHosts {
+		m[strings.ToLower(h)] = struct{}{}
+	}
+	return m
+}()
+
+var sensitiveAppleHeaders = []string{
+	"Authorization",
+	"Media-User-Token",
+	"Music-User-Token",
+	"X-Apple-Music-User-Token",
+}
+
+func validateAppleAuthURL(u *url.URL) error {
+	if u == nil || !strings.EqualFold(u.Scheme, "https") {
+		return fmt.Errorf("%w: authenticated Apple request requires https", ampapi.ErrDisallowedURL)
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if _, ok := allowedAppleAuthHosts[host]; !ok {
+		return fmt.Errorf("%w: host %q is not an allowed Apple API host", ampapi.ErrDisallowedURL, host)
+	}
+	return nil
+}
+
+func appleCheckRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= maxAppleRedirects {
+		return fmt.Errorf("stopped after %d redirects", maxAppleRedirects)
+	}
+	hasAuth := false
+	for _, h := range sensitiveAppleHeaders {
+		if req.Header.Get(h) != "" || (len(via) > 0 && via[0].Header.Get(h) != "") {
+			hasAuth = true
+			break
+		}
+	}
+	if !hasAuth {
+		return nil
+	}
+	if err := validateAppleAuthURL(req.URL); err != nil {
+		for _, h := range sensitiveAppleHeaders {
+			req.Header.Del(h)
+		}
+		return err
+	}
+	return nil
+}
 
 // catalogRequestError is a non-2xx answer from an Apple JSON endpoint.
 // Error() is the short message job and lookup error text shows; the raw body

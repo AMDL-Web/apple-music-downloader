@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -16,6 +15,7 @@ import (
 	"amdl/internal/config"
 	"amdl/internal/logging"
 	"amdl/internal/sysproc"
+	ammp4 "github.com/AMDL-Web/amcore-go/mp4"
 	"github.com/Eyevinn/mp4ff/mp4"
 	"github.com/zhaarey/go-mp4tag"
 )
@@ -28,76 +28,17 @@ func newMP4Processor(cfg config.Config) *MP4Processor {
 	return &MP4Processor{cfg: cfg}
 }
 
-// prepareDecryptedInit rewrites an init segment for plaintext output: it converts
-// the encrypted sample entries (enca -> alac/mp4a/ec-3) and drops sinf/pssh via
-// mp4ff's DecryptInit, removes the encryption sample groups (seig) left in the
-// sample table, and collapses Apple's two identical (post-decryption) sample
-// entries down to one. The buffered reference path in the tests shares it with
-// streamDecryptToWriter, so the two emit an identical fragmented container.
+// prepareDecryptedInit delegates init segment encryption stripping and sample
+// entry collapsing to amcore-go/mp4.
 func prepareDecryptedInit(init *mp4.InitSegment) error {
-	if _, err := mp4.DecryptInit(init); err != nil {
-		return fmt.Errorf("decrypt init: %w", err)
-	}
-	for _, trak := range init.Moov.Traks {
-		if trak.Mdia != nil && trak.Mdia.Minf != nil && trak.Mdia.Minf.Stbl != nil {
-			stbl := trak.Mdia.Minf.Stbl
-			stbl.Children = filterEncryptionSampleGroups(stbl.Children)
-		}
-	}
-	// Apple Music encrypts with two identical sample entries (two IVs); after
-	// decryption they are identical, so collapse to a single entry and point
-	// every fragment at it.
-	collapseSampleEntries(init)
-	return nil
+	_, err := ammp4.PrepareInit(init)
+	return err
 }
 
-// encodeDecryptedFragment writes the fragment's plaintext sample data back into
-// its mdat, strips the per-fragment encryption boxes (senc/saiz/saio) and pssh,
-// fixes trun.data_offset for the removed bytes, and encodes the fragment to w.
-// len(decrypted) must equal the fragment's sample count. fi is used only for
-// error messages.
+// encodeDecryptedFragment delegates per-fragment encryption stripping,
+// trun.data_offset adjustment, and mdat encoding to amcore-go/mp4.
 func encodeDecryptedFragment(w io.Writer, fi int, frag *mp4.Fragment, decrypted [][]byte) error {
-	if frag.Mdat == nil {
-		return fmt.Errorf("fragment %d has no mdat box", fi)
-	}
-	// Keep the wrapper's per-sample reply buffers as separate mdat parts. mp4ff
-	// writes DataParts sequentially, so concatenating them into another
-	// fragment-sized []byte only increases the peak heap without changing the
-	// encoded container. Clear the encrypted payload first: Data and DataParts
-	// are mutually exclusive representations of the same mdat body.
-	frag.Mdat.Data = nil
-	frag.Mdat.DataParts = decrypted
-
-	// Strip per-fragment encryption boxes (senc/saiz/saio) and pssh, then shrink
-	// trun.data_offset by the removed byte count. mp4ff Encode does NOT recompute
-	// data_offset when it is already non-zero — leaving the pre-strip value makes
-	// the ffmpeg flatten read past the real mdat payload (observed as leading
-	// zeroed ALAC packets after flattening).
-	var bytesRemoved uint64
-	for _, traf := range frag.Moof.Trafs {
-		bytesRemoved += traf.RemoveEncryptionBoxes()
-		// Normalise the sample-description index to the single retained entry.
-		if traf.Tfhd != nil && traf.Tfhd.HasSampleDescriptionIndex() {
-			traf.Tfhd.SampleDescriptionIndex = 1
-		}
-	}
-	_, psshRemoved := frag.Moof.RemovePsshs()
-	bytesRemoved += psshRemoved
-	if bytesRemoved > math.MaxInt32 {
-		return fmt.Errorf("fragment %d removed too many bytes for trun.data_offset adjustment: %d", fi, bytesRemoved)
-	}
-	removed := int32(bytesRemoved)
-	for _, traf := range frag.Moof.Trafs {
-		for _, trun := range traf.Truns {
-			if trun.HasDataOffset() {
-				trun.DataOffset -= removed
-			}
-		}
-	}
-	if err := frag.Encode(w); err != nil {
-		return fmt.Errorf("encode fragment %d: %w", fi, err)
-	}
-	return nil
+	return ammp4.EncodeDecryptedFragment(w, fi, frag, decrypted)
 }
 
 // streamDecryptToWriter is the common fragment-at-a-time decrypt/remux loop.
@@ -379,101 +320,12 @@ func (p *MP4Processor) writeMetadata(ctx context.Context, path string, song appl
 	return writeMP4Tags(path, tags)
 }
 
-// readInitSegment reads top-level boxes through the moov box that completes the
-// initialization segment, tracking the running byte offset so subsequent
-// fragment boxes report the correct absolute positions (required for mdat
-// sample extraction).
 func readInitSegment(r io.Reader, offset uint64) (*mp4.InitSegment, uint64, error) {
-	init := mp4.NewMP4Init()
-	for {
-		box, err := mp4.DecodeBox(offset, r)
-		if err != nil {
-			return nil, offset, err
-		}
-		boxType := box.Type()
-		if init.Ftyp == nil && boxType != "ftyp" {
-			return nil, offset, fmt.Errorf("unexpected box type %s, expected ftyp", boxType)
-		}
-		init.AddChild(box)
-		offset += box.Size()
-		if boxType == "moov" {
-			return init, offset, nil
-		}
-	}
+	return ammp4.ReadInitSegment(r, offset)
 }
 
-// readNextFragment reads the next moof+mdat fragment. It returns (nil, offset,
-// nil) at end of stream.
 func readNextFragment(r io.Reader, offset uint64) (*mp4.Fragment, uint64, error) {
-	frag := mp4.NewFragment()
-	for {
-		box, err := mp4.DecodeBox(offset, r)
-		if errors.Is(err, io.EOF) {
-			return nil, offset, nil
-		}
-		if err != nil {
-			return nil, offset, err
-		}
-		boxType := box.Type()
-		offset += box.Size()
-		switch boxType {
-		case "moof", "emsg", "prft":
-			frag.AddChild(box)
-		case "mdat":
-			frag.AddChild(box)
-			if frag.Moof == nil {
-				return nil, offset, fmt.Errorf("mdat box without preceding moof (ends @ offset %d)", offset)
-			}
-			return frag, offset, nil
-		default:
-			// Ignore unexpected top-level boxes between fragments.
-		}
-	}
-}
-
-// filterEncryptionSampleGroups removes sbgp/sgpd boxes that describe encryption
-// key assignment (grouping type seig/seam), leaving other sample groups (e.g.
-// roll) untouched.
-func filterEncryptionSampleGroups(children []mp4.Box) []mp4.Box {
-	out := make([]mp4.Box, 0, len(children))
-	for _, child := range children {
-		switch box := child.(type) {
-		case *mp4.SbgpBox:
-			if box.GroupingType == "seig" || box.GroupingType == "seam" {
-				continue
-			}
-		case *mp4.SgpdBox:
-			if box.GroupingType == "seig" || box.GroupingType == "seam" {
-				continue
-			}
-		}
-		out = append(out, child)
-	}
-	return out
-}
-
-// collapseSampleEntries reduces a sample description table that holds multiple
-// (now identical, post-decryption) entries down to a single entry. Apple Music
-// ships two entries because two IVs are used to encrypt the track.
-func collapseSampleEntries(init *mp4.InitSegment) {
-	for _, trak := range init.Moov.Traks {
-		if trak.Mdia == nil || trak.Mdia.Minf == nil || trak.Mdia.Minf.Stbl == nil {
-			continue
-		}
-		stsd := trak.Mdia.Minf.Stbl.Stsd
-		if stsd == nil || len(stsd.Children) <= 1 {
-			continue
-		}
-		stsd.Children = stsd.Children[:1]
-		stsd.SampleCount = 1
-		if init.Moov.Mvex != nil && trak.Tkhd != nil {
-			for _, trex := range init.Moov.Mvex.Trexs {
-				if trex.TrackID == trak.Tkhd.TrackID {
-					trex.DefaultSampleDescriptionIndex = 1
-				}
-			}
-		}
-	}
+	return ammp4.ReadNextFragment(r, offset)
 }
 
 // itunesTagID converts a catalog ID for go-mp4tag's int32 plID/atID fields.

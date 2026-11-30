@@ -34,21 +34,39 @@ var errNoWebPlaybackAsset error = nonRetryableError("Apple Music webPlayback ret
 
 // playbackRejectedError is a play.* answer that carries a failureType instead
 // of a result, with HTTP 200. Apple answers failureType 2002 to a missing,
-// invalid or expired media-user-token.
+// invalid or expired media-user-token, and 3076/3077 when the track is
+// unavailable in the account's storefront/region.
 type playbackRejectedError struct {
-	endpoint    string
-	failureType string
+	endpoint        string
+	failureType     string
+	customerMessage string
 }
 
 func (e playbackRejectedError) Error() string {
+	if e.customerMessage != "" {
+		return fmt.Sprintf("Apple Music %s refused request (failureType %s): %s", e.endpoint, e.failureType, e.customerMessage)
+	}
 	return fmt.Sprintf("Apple Music %s refused the media-user-token (failureType %s)", e.endpoint, e.failureType)
 }
 
-// NonRetryable reports true: the same token gets the same answer.
+// NonRetryable reports true: the same token/track gets the same answer.
 func (playbackRejectedError) NonRetryable() bool { return true }
 
-// UserTokenRejected reports true: Apple named the token as the problem.
-func (playbackRejectedError) UserTokenRejected() bool { return true }
+// UserTokenRejected reports true only for failureType 2002 (expired/invalid
+// media-user-token), NOT for region-unavailability codes 3076/3077.
+func (e playbackRejectedError) UserTokenRejected() bool { return e.failureType == "2002" }
+
+// UnavailableInRegion reports true for failureType 3076 or 3077.
+func (e playbackRejectedError) UnavailableInRegion() bool {
+	return e.failureType == "3076" || e.failureType == "3077"
+}
+
+// IsRegionUnavailable reports whether err indicates track unavailability in
+// the account's storefront (Apple failureType 3076/3077).
+func IsRegionUnavailable(err error) bool {
+	var marker interface{ UnavailableInRegion() bool }
+	return errors.As(err, &marker) && marker.UnavailableInRegion()
+}
 
 // UserTokenRejected reports an HTTP 401 or 403, which doWithWebAuth returns
 // only after a freshly scraped web JWT was refused too.
@@ -74,8 +92,9 @@ func (c *CatalogClient) WebPlayback(ctx context.Context, mediaUserToken, adamID 
 		return "", err
 	}
 	var out struct {
-		FailureType json.RawMessage `json:"failureType"`
-		SongList    []struct {
+		FailureType     json.RawMessage `json:"failureType"`
+		CustomerMessage string          `json:"customerMessage"`
+		SongList        []struct {
 			HLSPlaylistURL string `json:"hls-playlist-url"`
 			Assets         []struct {
 				Flavor string `json:"flavor"`
@@ -87,7 +106,7 @@ func (c *CatalogClient) WebPlayback(ctx context.Context, mediaUserToken, adamID 
 		return "", fmt.Errorf("webPlayback: %w", err)
 	}
 	if failure := failureType(out.FailureType); failure != "" {
-		return "", playbackRejectedError{endpoint: "webPlayback", failureType: failure}
+		return "", playbackRejectedError{endpoint: "webPlayback", failureType: failure, customerMessage: out.CustomerMessage}
 	}
 	if len(out.SongList) == 0 {
 		return "", errNoWebPlaybackAsset
@@ -119,15 +138,16 @@ func (c *CatalogClient) License(ctx context.Context, mediaUserToken, adamID, cha
 		return "", err
 	}
 	var out struct {
-		FailureType json.RawMessage `json:"failureType"`
-		Status      int             `json:"status"`
-		License     string          `json:"license"`
+		FailureType     json.RawMessage `json:"failureType"`
+		CustomerMessage string          `json:"customerMessage"`
+		Status          int             `json:"status"`
+		License         string          `json:"license"`
 	}
 	if err := c.postPlayback(ctx, webLicenseURL, mediaUserToken, body, &out); err != nil {
 		return "", fmt.Errorf("acquireWebPlaybackLicense: %w", err)
 	}
 	if failure := failureType(out.FailureType); failure != "" {
-		return "", playbackRejectedError{endpoint: "acquireWebPlaybackLicense", failureType: failure}
+		return "", playbackRejectedError{endpoint: "acquireWebPlaybackLicense", failureType: failure, customerMessage: out.CustomerMessage}
 	}
 	if out.License == "" {
 		return "", fmt.Errorf("acquireWebPlaybackLicense: no license in the answer (status %d)", out.Status)
@@ -170,12 +190,30 @@ func (c *CatalogClient) SongLyrics(ctx context.Context, mediaUserToken, storefro
 		"extend":    {"ttmlLocalizations"},
 		"l[script]": {"en-Latn"},
 	}
-	endpoint := fmt.Sprintf("%s/v1/catalog/%s/songs/%s/syllable-lyrics", ampAPIBase, storefront, id)
+	doc, err := c.fetchSongLyricsEndpoint(ctx, mediaUserToken, fmt.Sprintf("%s/v1/catalog/%s/songs/%s/syllable-lyrics", ampAPIBase, storefront, id), params)
+	if err == nil {
+		return doc, nil
+	}
+	if IsNotFound(err) || errors.Is(err, ErrNoLyrics) {
+		fallback, fbErr := c.fetchSongLyricsEndpoint(ctx, mediaUserToken, fmt.Sprintf("%s/v1/catalog/%s/songs/%s/lyrics", ampAPIBase, storefront, id), params)
+		if fbErr == nil {
+			return fallback, nil
+		}
+		if !IsNotFound(fbErr) && !errors.Is(fbErr, ErrNoLyrics) {
+			return "", fbErr
+		}
+		return "", err
+	}
+	return "", err
+}
+
+func (c *CatalogClient) fetchSongLyricsEndpoint(ctx context.Context, mediaUserToken, endpoint string, params url.Values) (string, error) {
 	var out struct {
 		Data []struct {
 			Attributes struct {
 				TTMLLocalizations string `json:"ttmlLocalizations"`
 				Text              string `json:"text"`
+				TTML              string `json:"ttml"`
 			} `json:"attributes"`
 		} `json:"data"`
 	}
@@ -189,6 +227,9 @@ func (c *CatalogClient) SongLyrics(ctx context.Context, mediaUserToken, storefro
 	if attrs.TTMLLocalizations != "" {
 		return attrs.TTMLLocalizations, nil
 	}
+	if attrs.TTML != "" {
+		return attrs.TTML, nil
+	}
 	if attrs.Text != "" {
 		return attrs.Text, nil
 	}
@@ -196,17 +237,16 @@ func (c *CatalogClient) SongLyrics(ctx context.Context, mediaUserToken, storefro
 }
 
 // AccountStorefront returns the storefront of the account mediaUserToken
-// belongs to. The answer is kept for the last token asked about, so a
-// refreshed token is read once more.
+// belongs to, cached per SHA-256 token hash so concurrent multi-account
+// workloads never thrash a single slot.
 func (c *CatalogClient) AccountStorefront(ctx context.Context, mediaUserToken string) (string, error) {
 	key := sha256.Sum256([]byte(mediaUserToken))
-	c.accountMu.Lock()
-	if c.accountKey == key && c.accountStorefront != "" {
-		storefront := c.accountStorefront
-		c.accountMu.Unlock()
+	c.accountMu.RLock()
+	storefront := c.accountStorefronts[key]
+	c.accountMu.RUnlock()
+	if storefront != "" {
 		return storefront, nil
 	}
-	c.accountMu.Unlock()
 	var out struct {
 		Data []struct {
 			ID string `json:"id"`
@@ -218,9 +258,12 @@ func (c *CatalogClient) AccountStorefront(ctx context.Context, mediaUserToken st
 	if len(out.Data) == 0 || out.Data[0].ID == "" {
 		return "", errors.New("read the account storefront: Apple named none")
 	}
-	storefront := out.Data[0].ID
+	storefront = out.Data[0].ID
 	c.accountMu.Lock()
-	c.accountKey, c.accountStorefront = key, storefront
+	if c.accountStorefronts == nil {
+		c.accountStorefronts = make(map[[sha256.Size]byte]string)
+	}
+	c.accountStorefronts[key] = storefront
 	c.accountMu.Unlock()
 	return storefront, nil
 }

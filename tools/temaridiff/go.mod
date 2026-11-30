@@ -8,6 +8,7 @@ require (
 )
 
 require (
+	github.com/AMDL-Web/amcore-go v0.1.2 // indirect
 	github.com/ebitengine/purego v0.11.3 // indirect
 	golang.org/x/sys v0.49.0 // indirect
 )

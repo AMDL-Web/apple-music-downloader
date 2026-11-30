@@ -1,14 +1,12 @@
 package media
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 	"sync"
 
 	"amdl/internal/applemusic"
@@ -16,9 +14,9 @@ import (
 	"amdl/internal/jobs"
 	"amdl/internal/limits"
 
-	widevine "github.com/iyear/gowidevine"
-	wvpb "github.com/iyear/gowidevine/widevinepb"
-	"google.golang.org/protobuf/proto"
+	amhls "github.com/AMDL-Web/amcore-go/hls"
+	ammp4 "github.com/AMDL-Web/amcore-go/mp4"
+	"github.com/AMDL-Web/amcore-go/widevine"
 )
 
 type aacLCMedia struct {
@@ -32,80 +30,43 @@ func extractAACLCMedia(ctx context.Context, client *http.Client, playlistURL str
 	if err != nil {
 		return aacLCMedia{}, err
 	}
-	var media aacLCMedia
-	for _, rawLine := range strings.Split(body, "\n") {
-		line := strings.TrimSpace(rawLine)
-		if strings.HasPrefix(line, "#EXT-X-KEY:") {
-			keyURI := parseAttrs(strings.TrimPrefix(line, "#EXT-X-KEY:"))["URI"]
-			if keyURI != "" {
-				media.KeyURI = keyURI
-				parts := strings.SplitN(keyURI, ",", 2)
-				if len(parts) == 2 {
-					media.KID = parts[1]
-				}
-			}
-		}
-		if strings.HasPrefix(line, "#EXT-X-MAP:") {
-			mapURI := parseAttrs(strings.TrimPrefix(line, "#EXT-X-MAP:"))["URI"]
-			if mapURI != "" {
-				media.MediaURI = absURL(playlistURL, mapURI)
-			}
-		}
+	parsed, err := amhls.ParseAACLCMedia(body, playlistURL)
+	if err != nil {
+		return aacLCMedia{}, err
 	}
-	if media.MediaURI == "" {
-		return aacLCMedia{}, fmt.Errorf("aac-lc playlist has no EXT-X-MAP media URI")
-	}
-	if media.KeyURI == "" || media.KID == "" {
-		return aacLCMedia{}, fmt.Errorf("aac-lc playlist has no Widevine key URI")
-	}
-	if _, err := base64.StdEncoding.DecodeString(media.KID); err != nil {
-		return aacLCMedia{}, fmt.Errorf("decode aac-lc KID: %w", err)
-	}
-	return media, nil
+	return aacLCMedia{
+		MediaURI: parsed.MediaURI,
+		KeyURI:   parsed.KeyURI,
+		KID:      parsed.KID,
+	}, nil
 }
 
-func newWidevineSession(kidBase64 string) ([]byte, func([]byte) ([]*widevine.Key, error), error) {
-	deviceRaw, err := base64.StdEncoding.DecodeString(widevineDeviceBase64)
-	if err != nil {
-		return nil, nil, fmt.Errorf("decode embedded Widevine device: %w", err)
-	}
-	device, err := widevine.NewDevice(widevine.FromWVD(bytes.NewReader(deviceRaw)))
-	if err != nil {
-		return nil, nil, fmt.Errorf("load Widevine device: %w", err)
-	}
-	pssh, err := makeWidevinePSSH(kidBase64)
+func newWidevineSession(kidBase64 string) ([]byte, func([]byte) ([]widevine.Key, error), error) {
+	psshBox, err := makeWidevinePSSH(kidBase64)
 	if err != nil {
 		return nil, nil, err
 	}
-	challenge, parseLicense, err := widevine.NewCDM(device).GetLicenseChallenge(pssh, wvpb.LicenseType_AUTOMATIC, false)
+	psshData, err := widevine.ParsePSSH(psshBox)
+	if err != nil {
+		return nil, nil, fmt.Errorf("parse Widevine PSSH: %w", err)
+	}
+	dev, err := widevine.DefaultDevice()
+	if err != nil {
+		return nil, nil, fmt.Errorf("load Widevine device: %w", err)
+	}
+	sess, err := dev.NewSessionWithType(psshData, widevine.LicenseAutomatic)
 	if err != nil {
 		return nil, nil, fmt.Errorf("generate Widevine license challenge: %w", err)
 	}
-	return challenge, parseLicense, nil
+	return sess.Challenge, sess.ContentKeys, nil
 }
 
-func makeWidevinePSSH(kidBase64 string) (*widevine.PSSH, error) {
+func makeWidevinePSSH(kidBase64 string) ([]byte, error) {
 	kid, err := base64.StdEncoding.DecodeString(kidBase64)
 	if err != nil {
 		return nil, fmt.Errorf("decode Widevine KID: %w", err)
 	}
-	data, err := proto.Marshal(&wvpb.WidevinePsshData{KeyIds: [][]byte{kid}})
-	if err != nil {
-		return nil, fmt.Errorf("marshal Widevine PSSH data: %w", err)
-	}
-	systemID := []byte{0xed, 0xef, 0x8b, 0xa9, 0x79, 0xd6, 0x4a, 0xce, 0xa3, 0xc8, 0x27, 0xdc, 0xd5, 0x1d, 0x21, 0xed}
-	var box bytes.Buffer
-	_ = binary.Write(&box, binary.BigEndian, uint32(32+len(data)))
-	box.WriteString("pssh")
-	_ = binary.Write(&box, binary.BigEndian, uint32(0))
-	box.Write(systemID)
-	_ = binary.Write(&box, binary.BigEndian, uint32(len(data)))
-	box.Write(data)
-	pssh, err := widevine.NewPSSH(box.Bytes())
-	if err != nil {
-		return nil, fmt.Errorf("parse generated Widevine PSSH: %w", err)
-	}
-	return pssh, nil
+	return widevine.BuildPSSHBox(kid), nil
 }
 
 func decodeWidevineLicense(value string) ([]byte, error) {
@@ -116,7 +77,7 @@ func decodeWidevineLicense(value string) ([]byte, error) {
 	return license, nil
 }
 
-func parseWidevineLicenseKeys(licenseValue string, parseLicense func([]byte) ([]*widevine.Key, error)) ([]*widevine.Key, error) {
+func parseWidevineLicenseKeys(licenseValue string, parseLicense func([]byte) ([]widevine.Key, error)) ([]widevine.Key, error) {
 	license, err := decodeWidevineLicense(licenseValue)
 	if err != nil {
 		return nil, err
@@ -128,13 +89,38 @@ func parseWidevineLicenseKeys(licenseValue string, parseLicense func([]byte) ([]
 	return keys, nil
 }
 
-// decryptWidevineMP4ToWriter writes gowidevine's decrypted fragmented MP4
-// directly to its consumer, which in production is ffmpeg's stdin, so no
-// whole-track plaintext []byte or intermediate file exists beside the
-// still-encrypted retry buffer. Gowidevine v0.1.3 still decodes the input into
-// an in-memory MP4 box tree before it writes it.
-func decryptWidevineMP4ToWriter(raw io.Reader, keys []*widevine.Key, dst io.Writer) error {
-	if err := widevine.DecryptMP4Auto(raw, keys, dst); err != nil {
+// selectContentKey picks the first Widevine CONTENT key (falling back to the
+// first key with raw bytes if no explicit CONTENT key is marked).
+func selectContentKey(keys []widevine.Key) ([]byte, error) {
+	for _, k := range keys {
+		if k.Type == widevine.KeyTypeContent && len(k.Key) > 0 {
+			return k.Key, nil
+		}
+	}
+	for _, k := range keys {
+		if len(k.Key) > 0 {
+			return k.Key, nil
+		}
+	}
+	return nil, errors.New("Widevine license contained no content key")
+}
+
+// decryptWidevineMP4ToWriter streams CENC-encrypted fragmented MP4 from raw
+// through amcore-go/mp4 directly to dst (in production, ffmpeg's stdin) one
+// fragment at a time without buffering the whole track in RAM.
+func decryptWidevineMP4ToWriter(ctx context.Context, raw io.Reader, keys []widevine.Key, dst io.Writer) error {
+	contentKey, err := selectContentKey(keys)
+	if err != nil {
+		return fmt.Errorf("decrypt AAC-LC MP4: %w", err)
+	}
+	dec, err := ammp4.NewCENCDecrypter(contentKey)
+	if err != nil {
+		return fmt.Errorf("decrypt AAC-LC MP4: %w", err)
+	}
+	keyOf := func(_ int, _ bool) (ammp4.SampleDecrypter, error) { return dec, nil }
+	if err := ammp4.DecryptStream(ctx, raw, dst, keyOf, ammp4.StreamOptions{
+		Mode: ammp4.OutputPassthrough,
+	}); err != nil {
 		return fmt.Errorf("decrypt AAC-LC MP4: %w", err)
 	}
 	return nil
@@ -143,12 +129,12 @@ func decryptWidevineMP4ToWriter(raw io.Reader, keys []*widevine.Key, dst io.Writ
 func (p *MP4Processor) decryptWidevineToFlatFile(
 	ctx context.Context,
 	raw io.Reader,
-	keys []*widevine.Key,
+	keys []widevine.Key,
 	outPath string,
 	afterInput func(),
 ) error {
 	return p.produceToFlatFile(ctx, outPath, func(dst io.Writer) error {
-		return decryptWidevineMP4ToWriter(raw, keys, dst)
+		return decryptWidevineMP4ToWriter(ctx, raw, keys, dst)
 	}, afterInput)
 }
 

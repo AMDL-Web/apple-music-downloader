@@ -3,8 +3,6 @@ package wrapper
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	amwrapper "github.com/AMDL-Web/amcore-go/wrapper"
 )
 
 // ErrUnauthorized is a wrapper that answered 401 without a wrapper reply: the
@@ -68,11 +68,7 @@ func (t tokenTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 // GenerateKey returns a strong random key for wrapper.token: 32 random bytes,
 // base64url without padding.
 func GenerateKey() (string, error) {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(b), nil
+	return amwrapper.GenerateKey()
 }
 
 // workersDevHint ends an error of a wrapper at *.workers.dev that timed out or

@@ -19,6 +19,7 @@ import (
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/domain"
+	ammp4 "github.com/AMDL-Web/amcore-go/mp4"
 )
 
 // quickTestALAC writes a 24-bit stereo ALAC file of 12 seconds, long enough
@@ -52,16 +53,16 @@ func breakMiddleALACTerminator(t *testing.T, path string) int {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tracks, err := findALACRepairTracks(data)
-	if err != nil || len(tracks) != 1 {
-		t.Fatalf("ALAC tracks = %d, err %v", len(tracks), err)
+	layout, err := ammp4.InspectMP4Layout(bytes.NewReader(data), int64(len(data)))
+	if err != nil || len(layout.Tracks) != 1 || layout.Tracks[0].ALAC == nil {
+		t.Fatalf("ALAC tracks = %d, err %v", len(layout.Tracks), err)
 	}
-	track := tracks[0]
-	index := len(track.locs) / 2
-	loc := track.locs[index]
-	packet := data[loc.offset : loc.offset+int64(loc.size)]
-	bodyEnd := findALACBodyEndBit(packet, &track.params)
-	if bodyEnd < 0 || !alacEndTagAt(packet, bodyEnd) {
+	track := layout.Tracks[0]
+	index := len(track.Samples) / 2
+	loc := track.Samples[index]
+	packet := data[loc.Offset : loc.Offset+int64(loc.Size)]
+	bodyEnd := ammp4.FindALACBodyEndBit(packet, *track.ALAC)
+	if bodyEnd < 0 || !ammp4.HasALACEndTag(packet, bodyEnd) {
 		t.Fatalf("packet %d has no END element to break (body end %d)", index, bodyEnd)
 	}
 	for bit := bodyEnd; bit < bodyEnd+3; bit++ {
@@ -228,8 +229,8 @@ func quickTestAAC(t *testing.T, seconds int) string {
 type quickFixture struct {
 	path string
 	data []byte
-	moov boxRange
-	locs []alacPacketLoc
+	moov ammp4.BoxRange
+	locs []ammp4.SampleLocation
 }
 
 func loadQuickFixture(t *testing.T, path string) *quickFixture {
@@ -238,20 +239,18 @@ func loadQuickFixture(t *testing.T, path string) *quickFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	moov, _, err := topLevelBoxes(bytes.NewReader(data), int64(len(data)))
+	layout, err := ammp4.InspectMP4Layout(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	moovBytes := data[moov.start:moov.end]
-	tracks, err := findSoundTracks(moovBytes)
-	if err != nil || len(tracks) != 1 {
-		t.Fatalf("sound tracks = %d, err %v", len(tracks), err)
+	if len(layout.Tracks) != 1 {
+		t.Fatalf("sound tracks = %d", len(layout.Tracks))
 	}
-	locs, err := readALACPacketLocations(moovBytes, tracks[0].stbl)
-	if err != nil || len(locs) < 20 {
-		t.Fatalf("packets = %d, err %v", len(locs), err)
+	locs := layout.Tracks[0].Samples
+	if len(locs) < 20 {
+		t.Fatalf("packets = %d", len(locs))
 	}
-	return &quickFixture{path: path, data: data, moov: moov, locs: locs}
+	return &quickFixture{path: path, data: data, moov: layout.Moov, locs: locs}
 }
 
 // save writes the fixture's (possibly damaged) bytes to a new file and
@@ -269,7 +268,7 @@ func (f *quickFixture) save(t *testing.T, data []byte) string {
 // four-character box type inside the moov box.
 func (f *quickFixture) atom(t *testing.T, typ string, nth int) int {
 	t.Helper()
-	moov := f.data[f.moov.start:f.moov.end]
+	moov := f.data[f.moov.Start:f.moov.End]
 	from := 0
 	for {
 		i := bytes.Index(moov[from:], []byte(typ))
@@ -277,7 +276,7 @@ func (f *quickFixture) atom(t *testing.T, typ string, nth int) int {
 			t.Fatalf("no %q box #%d in moov", typ, nth)
 		}
 		if nth == 0 {
-			return int(f.moov.start) + from + i
+			return int(f.moov.Start) + from + i
 		}
 		nth--
 		from += i + len(typ)
@@ -292,9 +291,9 @@ func (f *quickFixture) damaged(apply func(data []byte)) []byte {
 }
 
 // garble overwrites a packet with bytes ffmpeg's decoders reject.
-func garble(data []byte, loc alacPacketLoc) {
-	for i := 0; i < loc.size; i++ {
-		data[loc.offset+int64(i)] = 0xFF
+func garble(data []byte, loc ammp4.SampleLocation) {
+	for i := 0; i < loc.Size; i++ {
+		data[loc.Offset+int64(i)] = 0xFF
 	}
 }
 
@@ -362,16 +361,16 @@ func TestQuickIntegrityWalksTopLevelBoxes(t *testing.T) {
 		{"64-bit size header cut short", appended(boxHeader("junk", 1)), "cut short"},
 		{"64-bit size beyond the file", appended(append(boxHeader("junk", 1), binary.BigEndian.AppendUint64(nil, 1<<40)...)), "runs past the end"},
 		{"box beyond the file", appended(boxHeader("junk", 1<<20)), "runs past the end"},
-		{"no moov box", func(d []byte) []byte { return d[:f.moov.start] }, "no moov box"},
+		{"no moov box", func(d []byte) []byte { return d[:f.moov.Start] }, "no moov box"},
 		{"empty file", func([]byte) []byte { return nil }, "no moov box"},
 		{"box running to the end of the file", appended(append(boxHeader("free", 0), make([]byte, 10)...)), ""},
 		{"64-bit sized box", appended(large("free", 4)), ""},
 		{"moov with a 64-bit size", func(d []byte) []byte {
-			head := binary.BigEndian.AppendUint64(boxHeader("moov", 1), uint64(f.moov.end-f.moov.start)+8)
-			return append(append(append([]byte(nil), d[:f.moov.start]...), head...), d[f.moov.body:]...)
+			head := binary.BigEndian.AppendUint64(boxHeader("moov", 1), uint64(f.moov.End-f.moov.Start)+8)
+			return append(append(append([]byte(nil), d[:f.moov.Start]...), head...), d[f.moov.Body:]...)
 		}, ""},
 		{"moov running to the end of the file", func(d []byte) []byte {
-			binary.BigEndian.PutUint32(d[f.moov.start:], 0)
+			binary.BigEndian.PutUint32(d[f.moov.Start:], 0)
 			return d
 		}, ""},
 	}
@@ -403,7 +402,7 @@ func TestQuickIntegrityRejectsAnUnparsableALACPacket(t *testing.T) {
 	f := loadQuickFixture(t, quickTestALAC(t))
 	index := len(f.locs) / 2
 	loc := f.locs[index]
-	path := f.save(t, f.damaged(func(d []byte) { d[loc.offset] = d[loc.offset]&0x1f | 0xA0 }))
+	path := f.save(t, f.damaged(func(d []byte) { d[loc.Offset] = d[loc.Offset]&0x1f | 0xA0 }))
 	p := quickTestProcessor()
 	if err := p.decodeTrackEnds(context.Background(), path); err != nil {
 		t.Fatalf("decoding the ends failed (%v); the damaged packet must sit outside them", err)
@@ -418,17 +417,17 @@ func TestQuickIntegrityRejectsAnUnparsableALACPacket(t *testing.T) {
 // Several packets without their END element are counted, and the first is named.
 func TestQuickIntegrityCountsUnterminatedALACPackets(t *testing.T) {
 	f := loadQuickFixture(t, quickTestALAC(t))
-	tracks, err := findALACRepairTracks(f.data)
-	if err != nil || len(tracks) != 1 {
-		t.Fatalf("ALAC tracks = %d, err %v", len(tracks), err)
+	layout, err := ammp4.InspectMP4Layout(bytes.NewReader(f.data), int64(len(f.data)))
+	if err != nil || len(layout.Tracks) != 1 || layout.Tracks[0].ALAC == nil {
+		t.Fatalf("ALAC tracks = %d, err %v", len(layout.Tracks), err)
 	}
-	params := tracks[0].params
+	params := *layout.Tracks[0].ALAC
 	first := len(f.locs) / 2
 	path := f.save(t, f.damaged(func(d []byte) {
 		for _, index := range []int{first, first + 3, first + 9} {
 			loc := f.locs[index]
-			packet := d[loc.offset : loc.offset+int64(loc.size)]
-			bodyEnd := findALACBodyEndBit(packet, &params)
+			packet := d[loc.Offset : loc.Offset+int64(loc.Size)]
+			bodyEnd := ammp4.FindALACBodyEndBit(packet, params)
 			for bit := bodyEnd; bit < bodyEnd+3; bit++ {
 				packet[bit/8] &^= 1 << uint(7-bit%8)
 			}
@@ -623,7 +622,7 @@ func TestQuickFailureOnARealCorruptFileFailsTheTrack(t *testing.T) {
 // integrity_overruled event.
 func TestQuickFalseAlarmOnARealFileIsClearedByTheFullDecode(t *testing.T) {
 	f := loadQuickFixture(t, quickTestALAC(t))
-	mdat := bytes.Index(f.data[:f.moov.start], []byte("mdat"))
+	mdat := bytes.Index(f.data[:f.moov.Start], []byte("mdat"))
 	if mdat < 0 {
 		t.Fatal("no mdat box")
 	}
