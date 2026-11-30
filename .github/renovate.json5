@@ -40,7 +40,9 @@
 
   // Keep one standing issue listing every pending, ignored and rate-limited
   // dependency update.
-  dependencyDashboard: true,
+  dependencyDashboard: {
+    enabled: true,
+  },
   // When an option is renamed upstream (e.g. baseBranches → baseBranchPatterns),
   // open a migration PR automatically.
   configMigration: true,
