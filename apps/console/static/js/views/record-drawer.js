@@ -151,7 +151,6 @@ function RecordBody({ kind, record, runs, reload, onClose }) {
   const active = Boolean(record.active_job_id);
   const tracks = Array.isArray(record.tracks) ? record.tracks : [];
   const name = recordTitle(record);
-  const res = kind === 'playlists' ? 'playlist' : 'album';
 
   const act = async (key, fn, done) => {
     setBusy(key);

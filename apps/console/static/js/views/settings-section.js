@@ -9,7 +9,6 @@ import { sectionFields, fieldDisabled } from '../lib/settings.js';
 import { SETTINGS_GROUPS } from '../lib/settings-sections.js';
 import { bytes, absTime } from '../lib/format.js';
 import { groupByDisk } from '../lib/storage.js';
-import { settingsHash } from '../lib/route.js';
 import { Notice, ErrorNote, SkeletonRows, Unavailable, Button, CopyButton, Icon } from '../ui/components.js';
 import { SettingsField } from './settings-fields.js';
 import { AccountPanel } from './settings-account.js';

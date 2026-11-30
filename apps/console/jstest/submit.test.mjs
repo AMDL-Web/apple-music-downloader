@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { scanLinks, removeLink } from '../static/js/lib/links.js';
-import { linkIssue, servedRegions, servedNote, submittable, downloadLabel, countLine, markCounts } from '../static/js/lib/submit-check.js';
+import { linkIssue, servedRegions, submittable, downloadLabel, countLine, markCounts } from '../static/js/lib/submit-check.js';
 import {
   chunk,
   resultView,

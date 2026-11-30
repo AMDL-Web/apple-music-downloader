@@ -4,7 +4,6 @@
 // sheet show. No DOM; the caller passes the network function.
 
 import { releaseYear, trackLength, kHz, count } from './format.js';
-import { parseLink } from './links.js';
 
 /**
  * Links looked up per paste: one submit request's worth (lib/submit.js

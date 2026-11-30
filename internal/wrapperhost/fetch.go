@@ -137,12 +137,16 @@ func Download(ctx context.Context, f Fetcher, p Asset, path string, report func(
 	return err
 }
 
-func downloadStream(ctx context.Context, f Fetcher, p Asset, path string, report func(Progress)) error {
+func downloadStream(ctx context.Context, f Fetcher, p Asset, path string, report func(Progress)) (err error) {
 	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer func() {
+		if cerr := file.Close(); err == nil {
+			err = cerr
+		}
+	}()
 	st, err := file.Stat()
 	if err != nil {
 		return err

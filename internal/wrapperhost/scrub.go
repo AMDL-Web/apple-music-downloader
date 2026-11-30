@@ -27,18 +27,21 @@ const maxCredentialLine = 4096
 // which frees its blocks without clearing them. A copy is "--login\n", one
 // line of at most maxCredentialLine bytes, then exactly the rest of
 // loginArgs. The guest must not be running.
-func scrubLogin(path string) (int, error) {
+func scrubLogin(path string) (found int, err error) {
 	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
 		return 0, err
 	}
-	defer f.Close()
+	defer func() {
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+	}()
 	head := []byte("--login\n")
 	tail := []byte("\n" + strings.Join(serveArgs(), "\n") + "\n")
 	const chunk = 1 << 20
 	overlap := len(head) + maxCredentialLine + len(tail)
 	buf := make([]byte, chunk+overlap)
-	found := 0
 	for off := int64(0); ; off += chunk {
 		n, err := f.ReadAt(buf, off)
 		if err != nil && err != io.EOF {

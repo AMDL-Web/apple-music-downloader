@@ -9,7 +9,7 @@
 // download-quality.js, download-results.js, download-confirm.js; the logic
 // is pure in lib/.
 
-import { html, useState, useEffect, useRef, useMemo, useCallback } from '../ui/preact.js';
+import { html, useState, useEffect, useRef, useMemo } from '../ui/preact.js';
 import { newDownloadUrls, buildHash } from '../lib/route.js';
 import { scanLinks, removeLink } from '../lib/links.js';
 import { handledUrls, resultRows, submitSummary } from '../lib/submit.js';

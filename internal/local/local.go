@@ -113,7 +113,7 @@ var ErrNoWrapper = errors.New("no wrapper address: the embedded backend needs on
 // as settings changed through the API, and set only the keys given.
 func (b Backend) WriteConfig() error {
 	path := b.ConfigPath()
-	cfg := config.Default()
+	var cfg config.Config
 	if _, err := os.Stat(path); err == nil {
 		var dropped []string
 		if cfg, dropped, err = config.LoadGenerated(path); err != nil {
