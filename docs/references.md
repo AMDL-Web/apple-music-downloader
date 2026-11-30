@@ -42,7 +42,7 @@ fit a Go open-source backend with English docs.
 | One named gate shared by CI and local runs | `Makefile` | adapted | `make check` instead of a shell runner; CI calls each target as its own step. |
 | Docker build before a release can tag | `.github/workflows/ci.yml` | adopted | Single-arch build without push. |
 | Contract drift test derived from the real router | internal/api route/OpenAPI parity test | adopted | Lands separately in internal/api. |
-| Verify Action with receipts, verifier and judge models | none | not adopting | Heavy for a Go repo whose CI already runs full unit, race, E2E, guest boot, and upgrade gates on every PR. |
+| Verify Action with receipts, verifier and judge models | none | not adopting | Heavy for a Go repo whose CI already runs path-scoped unit, race, E2E, guest boot, upgrade, and light checks on every PR. |
 | Merge-message generator and merge-method hook | none | not adopting | The release flow and DCO already define merges. |
 | Path-based PR tiers and labels | none | not adopting | Same reason. |
 | Shrink-only baselines | none | not adopting | No legacy violations to freeze; `golangci-lint --new-from-rev` if needed. |
