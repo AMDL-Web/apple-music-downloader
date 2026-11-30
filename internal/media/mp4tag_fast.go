@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 
@@ -33,25 +34,51 @@ var errUnsupportedMP4TagLayout = errors.New("MP4 box layout is unsupported by me
 // writeMP4Tags keeps go-mp4tag as the single implementation of the iTunes tag
 // format, but avoids its whole-file temporary copy for the layout emitted by
 // our ffmpeg flatten step. Unusual MP4 layouts retain the library's original,
-// fully compatible rewrite path.
+// fully compatible rewrite path. Any existing cnID atom on path is preserved.
 func writeMP4Tags(path string, tags *mp4tag.MP4Tags) error {
-	usedFastPath, err := writeMP4TagsFast(path, tags)
+	return writeMP4TagsWithCatalogID(path, tags, 0)
+}
+
+// writeMP4TagsWithCatalogID writes tags and, when catalogID > 0 (or already
+// present on path when catalogID <= 0), writes the iTunes cnID catalog track
+// ID atom inside moov.udta.meta.ilst. go-mp4tag rebuilds ilst from its known
+// struct fields and drops unknown atoms such as cnID, so preserving or
+// injecting cnID here keeps it across both initial tagging and lyrics rewrites.
+func writeMP4TagsWithCatalogID(path string, tags *mp4tag.MP4Tags, catalogID int32) error {
+	if catalogID <= 0 {
+		catalogID = readMP4CatalogID(path)
+	}
+	usedFastPath, err := writeMP4TagsFastWithCatalogID(path, tags, catalogID)
 	if err != nil {
 		return err
 	}
 	if usedFastPath {
 		return nil
 	}
-	return writeMP4TagsLegacy(path, tags)
+	return writeMP4TagsLegacyWithCatalogID(path, tags, catalogID)
 }
 
 func writeMP4TagsLegacy(path string, tags *mp4tag.MP4Tags) error {
+	return writeMP4TagsLegacyWithCatalogID(path, tags, 0)
+}
+
+func writeMP4TagsLegacyWithCatalogID(path string, tags *mp4tag.MP4Tags, catalogID int32) error {
 	track, err := mp4tag.Open(path)
 	if err != nil {
 		return err
 	}
-	defer track.Close()
-	return track.Write(tags, []string{})
+	writeErr := track.Write(tags, []string{})
+	closeErr := track.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if catalogID <= 0 {
+		return nil
+	}
+	return injectMP4CatalogIDFile(path, catalogID)
 }
 
 // writeMP4TagsFast rewrites only the final moov box when every media-data box
@@ -68,6 +95,10 @@ func writeMP4TagsLegacy(path string, tags *mp4tag.MP4Tags) error {
 // the real mdat-before-moov file (apart from irrelevant map iteration order),
 // while the potentially multi-gigabyte mdat is never read or copied.
 func writeMP4TagsFast(path string, tags *mp4tag.MP4Tags) (used bool, err error) {
+	return writeMP4TagsFastWithCatalogID(path, tags, 0)
+}
+
+func writeMP4TagsFastWithCatalogID(path string, tags *mp4tag.MP4Tags, catalogID int32) (used bool, err error) {
 	source, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
 		return false, err
@@ -161,16 +192,34 @@ func writeMP4TagsFast(path string, tags *mp4tag.MP4Tags) (used bool, err error) 
 		return false, errors.New("go-mp4tag produced an invalid metadata shell layout")
 	}
 
+	var moovBytes []byte
+	taggedSize := taggedMoov.size
+	if catalogID > 0 {
+		moovBytes = make([]byte, taggedMoov.size)
+		if _, err = io.ReadFull(io.NewSectionReader(taggedShell, taggedMoov.start, taggedMoov.size), moovBytes); err != nil {
+			return false, err
+		}
+		moovBytes, _, err = injectMP4CatalogID(moovBytes, catalogID)
+		if err != nil {
+			return false, err
+		}
+		taggedSize = int64(len(moovBytes))
+	}
+
 	// From this point the source may be partially changed if the filesystem
 	// reports an error, so signal used=true and never retry through the legacy
 	// whole-file writer on top of a possibly incomplete moov.
 	if _, err = source.Seek(moov.start, io.SeekStart); err != nil {
 		return true, err
 	}
-	if _, err = io.CopyN(source, io.NewSectionReader(taggedShell, taggedMoov.start, taggedMoov.size), taggedMoov.size); err != nil {
+	if catalogID > 0 {
+		if _, err = source.Write(moovBytes); err != nil {
+			return true, err
+		}
+	} else if _, err = io.CopyN(source, io.NewSectionReader(taggedShell, taggedMoov.start, taggedMoov.size), taggedMoov.size); err != nil {
 		return true, err
 	}
-	if err = source.Truncate(moov.start + taggedMoov.size); err != nil {
+	if err = source.Truncate(moov.start + taggedSize); err != nil {
 		return true, err
 	}
 	return true, nil
@@ -261,4 +310,412 @@ func metadataTailLayout(boxes []topLevelMP4Box, fileSize int64) (ftyp, moov topL
 		}
 	}
 	return ftyp, moov, true
+}
+
+const maxMetadataMoovBytes = 64 << 20
+
+// encodeCatalogIDAtom encodes the 28-byte iTunes cnID (catalog track ID) atom
+// using the same 32-bit big-endian integer data format as go-mp4tag's atID.
+func encodeCatalogIDAtom(catalogID int32) []byte {
+	var atom [28]byte
+	binary.BigEndian.PutUint32(atom[0:4], 28)
+	copy(atom[4:8], "cnID")
+	binary.BigEndian.PutUint32(atom[8:12], 20)
+	copy(atom[12:16], "data")
+	binary.BigEndian.PutUint32(atom[16:20], 0x15)
+	// bytes 20..24 are the 4-byte locale (all zeros).
+	binary.BigEndian.PutUint32(atom[24:28], uint32(catalogID))
+	return atom[:]
+}
+
+func readMP4CatalogID(path string) int32 {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	stat, err := f.Stat()
+	if err != nil {
+		return 0
+	}
+	boxes, err := readTopLevelMP4Boxes(f, stat.Size())
+	if err != nil {
+		return 0
+	}
+	for _, box := range boxes {
+		if box.typ != "moov" || box.headerSize != 8 || box.extendsToEOF || box.size > maxMetadataMoovBytes {
+			continue
+		}
+		moov := make([]byte, box.size)
+		if _, err := io.ReadFull(io.NewSectionReader(f, box.start, box.size), moov); err != nil {
+			return 0
+		}
+		return readCatalogIDFromMoov(moov)
+	}
+	return 0
+}
+
+func readCatalogIDFromMoov(moov []byte) int32 {
+	ilstStart, ilstEnd, err := findILSTBounds(moov)
+	if err != nil {
+		return 0
+	}
+	cnStart, cnEnd, hdr, ok, err := findMP4ChildBox(moov, ilstStart+8, ilstEnd, "cnID")
+	if err != nil || !ok || cnStart+hdr > cnEnd {
+		return 0
+	}
+	dataStart, dataEnd, dataHdr, ok, err := findMP4ChildBox(moov, cnStart+hdr, cnEnd, "data")
+	if err != nil || !ok || dataStart+dataHdr+8 > dataEnd {
+		return 0
+	}
+	payload := moov[dataStart+dataHdr+8 : dataEnd]
+	switch len(payload) {
+	case 4:
+		v := int32(binary.BigEndian.Uint32(payload))
+		if v > 0 {
+			return v
+		}
+	case 8:
+		v := int64(binary.BigEndian.Uint64(payload))
+		if v > 0 && v <= math.MaxInt32 {
+			return int32(v)
+		}
+	}
+	return 0
+}
+
+func injectMP4CatalogIDFile(path string, catalogID int32) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	stat, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return err
+	}
+	boxes, err := readTopLevelMP4Boxes(f, stat.Size())
+	if err != nil {
+		f.Close()
+		return err
+	}
+	var (
+		moov      topLevelMP4Box
+		moovCount int
+	)
+	for _, box := range boxes {
+		if box.typ == "moov" {
+			moov, moovCount = box, moovCount+1
+		}
+	}
+	if moovCount != 1 || moov.headerSize != 8 || moov.extendsToEOF || moov.size > maxMetadataMoovBytes {
+		f.Close()
+		return fmt.Errorf("%w: cannot inject cnID into moov layout", errUnsupportedMP4TagLayout)
+	}
+	moovBytes := make([]byte, moov.size)
+	if _, err = io.ReadFull(io.NewSectionReader(f, moov.start, moov.size), moovBytes); err != nil {
+		f.Close()
+		return err
+	}
+	updatedMoov, delta, err := injectMP4CatalogID(moovBytes, catalogID)
+	if err != nil {
+		f.Close()
+		return err
+	}
+	if delta != 0 {
+		if err = shiftMoovChunkOffsetsAfter(updatedMoov, uint64(moov.start+moov.size), delta); err != nil {
+			f.Close()
+			return err
+		}
+	}
+
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".mp4tag-cnid-*")
+	if err != nil {
+		f.Close()
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err = io.CopyN(tmp, io.NewSectionReader(f, 0, moov.start), moov.start); err != nil {
+		tmp.Close()
+		f.Close()
+		return err
+	}
+	if _, err = tmp.Write(updatedMoov); err != nil {
+		tmp.Close()
+		f.Close()
+		return err
+	}
+	tailStart := moov.start + moov.size
+	tailLen := stat.Size() - tailStart
+	if tailLen > 0 {
+		if _, err = io.CopyN(tmp, io.NewSectionReader(f, tailStart, tailLen), tailLen); err != nil {
+			tmp.Close()
+			f.Close()
+			return err
+		}
+	}
+	if err = tmp.Chmod(stat.Mode().Perm()); err != nil {
+		tmp.Close()
+		f.Close()
+		return err
+	}
+	if err = tmp.Sync(); err != nil {
+		tmp.Close()
+		f.Close()
+		return err
+	}
+	if err = tmp.Close(); err != nil {
+		f.Close()
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+	if err = os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+func injectMP4CatalogID(moov []byte, catalogID int32) ([]byte, int64, error) {
+	if catalogID <= 0 {
+		return moov, 0, nil
+	}
+	udtaStart, udtaEnd, udtaHdr, ok, err := findMP4ChildBox(moov, 8, len(moov), "udta")
+	if err != nil {
+		return nil, 0, err
+	}
+	if !ok || udtaHdr != 8 {
+		return nil, 0, fmt.Errorf("%w: missing 32-bit udta box", errUnsupportedMP4TagLayout)
+	}
+	metaStart, metaEnd, metaHdr, ok, err := findMP4ChildBox(moov, udtaStart+8, udtaEnd, "meta")
+	if err != nil {
+		return nil, 0, err
+	}
+	if !ok || metaHdr != 8 || metaStart+12 > metaEnd {
+		return nil, 0, fmt.Errorf("%w: missing 32-bit meta box", errUnsupportedMP4TagLayout)
+	}
+	ilstStart, ilstEnd, ilstHdr, ok, err := findMP4ChildBox(moov, metaStart+12, metaEnd, "ilst")
+	if err != nil {
+		return nil, 0, err
+	}
+	if !ok || ilstHdr != 8 {
+		return nil, 0, fmt.Errorf("%w: missing 32-bit ilst box", errUnsupportedMP4TagLayout)
+	}
+
+	atom := encodeCatalogIDAtom(catalogID)
+	type span struct{ start, end int }
+	var existing []span
+	for off := ilstStart + 8; off < ilstEnd; {
+		typ, boxEnd, _, err := nextMP4Box(moov, off, ilstEnd)
+		if err != nil {
+			return nil, 0, err
+		}
+		if typ == "cnID" {
+			existing = append(existing, span{start: off, end: boxEnd})
+		}
+		off = boxEnd
+	}
+
+	var updated []byte
+	switch len(existing) {
+	case 0:
+		updated = make([]byte, 0, len(moov)+len(atom))
+		updated = append(updated, moov[:ilstEnd]...)
+		updated = append(updated, atom...)
+		updated = append(updated, moov[ilstEnd:]...)
+	case 1:
+		s := existing[0]
+		updated = make([]byte, 0, len(moov)-(s.end-s.start)+len(atom))
+		updated = append(updated, moov[:s.start]...)
+		updated = append(updated, atom...)
+		updated = append(updated, moov[s.end:]...)
+	default:
+		// Strip duplicate cnID boxes and append one canonical atom at the end of ilst.
+		updated = make([]byte, 0, len(moov)+len(atom))
+		cursor := 0
+		for _, s := range existing {
+			updated = append(updated, moov[cursor:s.start]...)
+			cursor = s.end
+		}
+		updated = append(updated, moov[cursor:ilstEnd]...)
+		updated = append(updated, atom...)
+		updated = append(updated, moov[ilstEnd:]...)
+	}
+
+	delta := int64(len(updated)) - int64(len(moov))
+	if delta != 0 {
+		for _, pos := range []int{0, udtaStart, metaStart, ilstStart} {
+			cur := int64(binary.BigEndian.Uint32(updated[pos : pos+4]))
+			next := cur + delta
+			if next < 8 || next > math.MaxUint32 {
+				return nil, 0, fmt.Errorf("mp4 box size overflow after cnID injection")
+			}
+			binary.BigEndian.PutUint32(updated[pos:pos+4], uint32(next))
+		}
+	}
+	return updated, delta, nil
+}
+
+func findILSTBounds(moov []byte) (int, int, error) {
+	if len(moov) < 8 {
+		return 0, 0, errInvalidTopLevelMP4
+	}
+	udtaStart, udtaEnd, udtaHdr, ok, err := findMP4ChildBox(moov, 8, len(moov), "udta")
+	if err != nil || !ok {
+		return 0, 0, errInvalidTopLevelMP4
+	}
+	metaStart, metaEnd, metaHdr, ok, err := findMP4ChildBox(moov, udtaStart+udtaHdr, udtaEnd, "meta")
+	if err != nil || !ok || metaStart+metaHdr+4 > metaEnd {
+		return 0, 0, errInvalidTopLevelMP4
+	}
+	ilstStart, ilstEnd, ilstHdr, ok, err := findMP4ChildBox(moov, metaStart+metaHdr+4, metaEnd, "ilst")
+	if err != nil || !ok || ilstHdr != 8 {
+		return 0, 0, errInvalidTopLevelMP4
+	}
+	return ilstStart, ilstEnd, nil
+}
+
+func findMP4ChildBox(buf []byte, start, end int, target string) (boxStart, boxEnd, headerSize int, ok bool, err error) {
+	for off := start; off < end; {
+		typ, childEnd, hdr, err := nextMP4Box(buf, off, end)
+		if err != nil {
+			return 0, 0, 0, false, err
+		}
+		if typ == target {
+			return off, childEnd, hdr, true, nil
+		}
+		off = childEnd
+	}
+	return 0, 0, 0, false, nil
+}
+
+func nextMP4Box(buf []byte, off, end int) (typ string, boxEnd, headerSize int, err error) {
+	if off+8 > end {
+		return "", 0, 0, errInvalidTopLevelMP4
+	}
+	rawSize := binary.BigEndian.Uint32(buf[off : off+4])
+	typ = string(buf[off+4 : off+8])
+	switch rawSize {
+	case 0:
+		return typ, end, 8, nil
+	case 1:
+		if off+16 > end {
+			return "", 0, 0, errInvalidTopLevelMP4
+		}
+		ext := binary.BigEndian.Uint64(buf[off+8 : off+16])
+		if ext < 16 || ext > uint64(end-off) {
+			return "", 0, 0, errInvalidTopLevelMP4
+		}
+		return typ, off + int(ext), 16, nil
+	default:
+		if rawSize < 8 || int(rawSize) > end-off {
+			return "", 0, 0, errInvalidTopLevelMP4
+		}
+		return typ, off + int(rawSize), 8, nil
+	}
+}
+
+func shiftMoovChunkOffsetsAfter(moov []byte, moovEnd uint64, delta int64) error {
+	for off := 8; off < len(moov); {
+		typ, trakEnd, trakHdr, err := nextMP4Box(moov, off, len(moov))
+		if err != nil {
+			return err
+		}
+		if typ == "trak" {
+			mdiaStart, mdiaEnd, mdiaHdr, ok, err := findMP4ChildBox(moov, off+trakHdr, trakEnd, "mdia")
+			if err != nil {
+				return err
+			}
+			if ok {
+				minfStart, minfEnd, minfHdr, ok, err := findMP4ChildBox(moov, mdiaStart+mdiaHdr, mdiaEnd, "minf")
+				if err != nil {
+					return err
+				}
+				if ok {
+					stblStart, stblEnd, stblHdr, ok, err := findMP4ChildBox(moov, minfStart+minfHdr, minfEnd, "stbl")
+					if err != nil {
+						return err
+					}
+					if ok {
+						if err := shiftStblOffsetsAfter(moov, stblStart+stblHdr, stblEnd, moovEnd, delta); err != nil {
+							return err
+						}
+					}
+				}
+			}
+		}
+		off = trakEnd
+	}
+	return nil
+}
+
+func shiftStblOffsetsAfter(moov []byte, start, end int, moovEnd uint64, delta int64) error {
+	for off := start; off < end; {
+		typ, boxEnd, hdr, err := nextMP4Box(moov, off, end)
+		if err != nil {
+			return err
+		}
+		switch typ {
+		case "stco":
+			if hdr != 8 || off+16 > boxEnd {
+				return errInvalidTopLevelMP4
+			}
+			count := binary.BigEndian.Uint32(moov[off+12 : off+16])
+			if int64(off)+16+int64(count)*4 > int64(boxEnd) {
+				return errInvalidTopLevelMP4
+			}
+			for i := uint32(0); i < count; i++ {
+				entryOff := off + 16 + int(i)*4
+				cur := uint64(binary.BigEndian.Uint32(moov[entryOff : entryOff+4]))
+				if cur < moovEnd {
+					continue
+				}
+				next := int64(cur) + delta
+				if next < 0 || next > math.MaxUint32 {
+					return fmt.Errorf("stco offset overflow after cnID injection")
+				}
+				binary.BigEndian.PutUint32(moov[entryOff:entryOff+4], uint32(next))
+			}
+		case "co64":
+			if hdr != 8 || off+16 > boxEnd {
+				return errInvalidTopLevelMP4
+			}
+			count := binary.BigEndian.Uint32(moov[off+12 : off+16])
+			if int64(off)+16+int64(count)*8 > int64(boxEnd) {
+				return errInvalidTopLevelMP4
+			}
+			for i := uint32(0); i < count; i++ {
+				entryOff := off + 16 + int(i)*8
+				cur := binary.BigEndian.Uint64(moov[entryOff : entryOff+8])
+				if cur < moovEnd {
+					continue
+				}
+				var next uint64
+				if delta >= 0 {
+					if cur > math.MaxUint64-uint64(delta) {
+						return fmt.Errorf("co64 offset overflow after cnID injection")
+					}
+					next = cur + uint64(delta)
+				} else {
+					sub := uint64(-delta)
+					if cur < sub {
+						return fmt.Errorf("co64 offset underflow after cnID injection")
+					}
+					next = cur - sub
+				}
+				binary.BigEndian.PutUint64(moov[entryOff:entryOff+8], next)
+			}
+		}
+		off = boxEnd
+	}
+	return nil
 }

@@ -12,6 +12,7 @@ import (
 	"sort"
 	"testing"
 
+	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"github.com/zhaarey/go-mp4tag"
 )
@@ -580,5 +581,178 @@ func TestITunesTagIDFitsInt32(t *testing.T) {
 	}
 	if got := itunesTagID(ctx, "artist_id", ""); got != 0 {
 		t.Fatalf("itunesTagID(empty) = %d, want 0", got)
+	}
+}
+
+func TestWriteMP4TagsCatalogIDFastAndLegacyPaths(t *testing.T) {
+	const wantCatalogID int32 = 149257852
+	payload := bytes.Repeat([]byte("audio-payload-"), 256)
+
+	t.Run("tail-moov-fast-path", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "tail.m4a")
+		base := metadataTestMP4(payload, false)
+		if err := os.WriteFile(path, base, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		tags := &mp4tag.MP4Tags{
+			Title:          "Track",
+			ItunesAlbumID:  149257850,
+			ItunesArtistID: 654321,
+			Pictures: []*mp4tag.MP4Picture{{
+				Format: mp4tag.ImageTypeAuto,
+				Data:   append([]byte("\x89PNG"), []byte("cover")...),
+			}},
+		}
+		if err := writeMP4TagsWithCatalogID(path, tags, wantCatalogID); err != nil {
+			t.Fatalf("writeMP4TagsWithCatalogID: %v", err)
+		}
+		if got := readMP4CatalogID(path); got != wantCatalogID {
+			t.Fatalf("readMP4CatalogID = %d, want %d", got, wantCatalogID)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cnAtom := findTestMP4Box(raw, "moov", "udta", "meta", "ilst", "cnID")
+		if want := encodeCatalogIDAtom(wantCatalogID); !bytes.Equal(cnAtom, want) {
+			t.Fatalf("cnID atom = %x, want %x", cnAtom, want)
+		}
+		gotTags := readTestMP4Tags(t, path)
+		if gotTags.Title != "Track" || gotTags.ItunesAlbumID != 149257850 || gotTags.ItunesArtistID != 654321 || len(gotTags.Pictures) != 1 {
+			t.Fatalf("tags = %+v", gotTags)
+		}
+	})
+
+	t.Run("moov-before-mdat-legacy-path", func(t *testing.T) {
+		ftyp := mp4Box("ftyp", append([]byte("M4A \x00\x00\x00\x00M4A "), []byte("mp42")...))
+		moov := metadataTestMoov(len(payload), 0)
+		mediaOffset := uint32(len(ftyp) + len(moov) + 8)
+		moov = metadataTestMoov(len(payload), mediaOffset)
+		fixture := append(append(ftyp, moov...), mp4Box("mdat", payload)...)
+
+		path := filepath.Join(t.TempDir(), "faststart.m4a")
+		if err := os.WriteFile(path, fixture, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		tags := &mp4tag.MP4Tags{Title: "Faststart Track", ItunesAlbumID: 149257850}
+		if err := writeMP4TagsWithCatalogID(path, tags, wantCatalogID); err != nil {
+			t.Fatalf("writeMP4TagsWithCatalogID: %v", err)
+		}
+		if got := readMP4CatalogID(path); got != wantCatalogID {
+			t.Fatalf("readMP4CatalogID = %d, want %d", got, wantCatalogID)
+		}
+		written, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		boxes, err := readTopLevelMP4Boxes(bytes.NewReader(written), int64(len(written)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var mdat topLevelMP4Box
+		for _, box := range boxes {
+			if box.typ == "mdat" {
+				mdat = box
+			}
+		}
+		stco := findTestMP4Box(written, "moov", "trak", "mdia", "minf", "stbl", "stco")
+		if len(stco) < 20 {
+			t.Fatalf("invalid stco: %d bytes", len(stco))
+		}
+		if got, want := binary.BigEndian.Uint32(stco[16:20]), uint32(mdat.start+mdat.headerSize); got != want {
+			t.Fatalf("stco offset = %d, want mdat payload offset %d", got, want)
+		}
+		if got := readTestMP4Tags(t, path); got.Title != "Faststart Track" || got.ItunesAlbumID != 149257850 {
+			t.Fatalf("tags = %+v", got)
+		}
+	})
+}
+
+func TestRewriteLyricsPreservesCatalogID(t *testing.T) {
+	const wantCatalogID int32 = 987654321
+	payload := bytes.Repeat([]byte("audio-payload-"), 256)
+
+	for _, layout := range []string{"tail-moov", "moov-before-mdat"} {
+		t.Run(layout, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "01. Song.m4a")
+			var base []byte
+			if layout == "tail-moov" {
+				base = metadataTestMP4(payload, false)
+			} else {
+				ftyp := mp4Box("ftyp", append([]byte("M4A \x00\x00\x00\x00M4A "), []byte("mp42")...))
+				moov := metadataTestMoov(len(payload), 0)
+				moov = metadataTestMoov(len(payload), uint32(len(ftyp)+len(moov)+8))
+				base = append(append(ftyp, moov...), mp4Box("mdat", payload)...)
+			}
+			if err := os.WriteFile(path, base, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeMP4TagsWithCatalogID(path, &mp4tag.MP4Tags{
+				Title:         "Song",
+				ItunesAlbumID: 111222,
+				Lyrics:        "[00:01.00]old",
+			}, wantCatalogID); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeMP4Tags(path, &mp4tag.MP4Tags{Lyrics: "[00:01.00]updated"}); err != nil {
+				t.Fatalf("rewrite tags: %v", err)
+			}
+			if got := readMP4CatalogID(path); got != wantCatalogID {
+				t.Fatalf("readMP4CatalogID after lyrics rewrite = %d, want %d", got, wantCatalogID)
+			}
+			gotTags := readTestMP4Tags(t, path)
+			if gotTags.Lyrics != "[00:01.00]updated" || gotTags.Title != "Song" || gotTags.ItunesAlbumID != 111222 {
+				t.Fatalf("tags after rewrite = %+v", gotTags)
+			}
+		})
+	}
+}
+
+func TestWriteMetadataCatalogIDEdgeCases(t *testing.T) {
+	p := newMP4Processor(config.Default())
+	payload := bytes.Repeat([]byte("audio-payload-"), 128)
+	base := metadataTestMP4(payload, false)
+
+	cases := []struct {
+		name   string
+		songID string
+		wantID int32
+	}{
+		{name: "valid", songID: "149257852", wantID: 149257852},
+		{name: "empty", songID: "", wantID: 0},
+		{name: "non-numeric", songID: "l.song-1", wantID: 0},
+		{name: "int32-overflow", songID: "3000000000", wantID: 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "track.m4a")
+			if err := os.WriteFile(path, base, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			song := applemusic.Song{
+				ID:          tc.songID,
+				Name:        "Test Song",
+				ArtistName:  "Test Artist",
+				AlbumName:   "Test Album",
+				AlbumID:     "100000",
+				ArtistID:    "200000",
+				TrackNumber: 1,
+			}
+			if err := p.writeMetadata(context.Background(), path, song, "", nil); err != nil {
+				t.Fatalf("writeMetadata: %v", err)
+			}
+			if got := readMP4CatalogID(path); got != tc.wantID {
+				t.Fatalf("readMP4CatalogID = %d, want %d", got, tc.wantID)
+			}
+			if tc.wantID == 0 {
+				raw, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if cnAtom := findTestMP4Box(raw, "moov", "udta", "meta", "ilst", "cnID"); len(cnAtom) != 0 {
+					t.Fatalf("expected cnID atom to be omitted, got %x", cnAtom)
+				}
+			}
+		})
 	}
 }
