@@ -14,6 +14,8 @@ import (
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
+	"amdl/internal/domain"
+	"amdl/internal/jobs"
 )
 
 func TestTrackCoverURLs(t *testing.T) {
@@ -377,4 +379,94 @@ func treeContents(t *testing.T, root string) map[string]string {
 		t.Fatal(err)
 	}
 	return out
+}
+
+type coverRecordReporter struct {
+	jobs.RecordReporter
+	cover  domain.CoverState
+	artist domain.CoverState
+}
+
+func (r *coverRecordReporter) SetCoverStates(_ context.Context, _ domain.ResourceKind, _ string, cover, artist domain.CoverState) error {
+	r.cover, r.artist = cover, artist
+	return nil
+}
+
+func TestPlaylistCoverFolderEnrichesAlbumArtistsWhenTemplateUsesThem(t *testing.T) {
+	first := applemusic.Song{
+		ID:         "s1",
+		Name:       "How Deep Is Your Love",
+		ArtistName: "Calvin Harris & Disciples",
+		Artists:    []string{"Calvin Harris", "Disciples"},
+	}
+	resolved := resolvedCollection{
+		ID:         "pl.1",
+		Name:       "Mix",
+		ArtworkURL: "playlist-art",
+		Tracks:     []applemusic.Song{first},
+	}
+	parsed := applemusic.ParsedURL{Type: applemusic.TypePlaylist, Storefront: "us", ID: "pl.1"}
+	job := domain.Job{ID: "job-1", ResourceKind: domain.ResourcePlaylist, ResourceID: "pl.1"}
+
+	t.Run("PrimaryAlbumArtist folder enriches first track", func(t *testing.T) {
+		calls := &callLog{}
+		catalog := fakeDownloaderCatalog{
+			calls: calls,
+			songs: map[string]applemusic.Song{
+				"s1": {ID: "s1", Name: "How Deep Is Your Love", AlbumID: "alb-1", ArtistName: "Calvin Harris & Disciples", Artists: []string{"Calvin Harris", "Disciples"}},
+			},
+			albums: map[string]applemusic.Collection{
+				"alb-1": {
+					ID:      "alb-1",
+					Name:    "How Deep Is Your Love",
+					Artist:  "Calvin Harris & Disciples",
+					Artists: []string{"Calvin Harris", "Disciples"},
+					Tracks:  []applemusic.Song{{ID: "s1", TrackNumber: 1, DiscNumber: 1}},
+				},
+			},
+			cover: func(_ context.Context, url, format, _ string) ([]byte, error) {
+				return []byte(url + " " + format), nil
+			},
+		}
+		cfg := config.Default()
+		cfg.Download.DownloadsDir = t.TempDir()
+		cfg.Download.PlaylistPathFormat = "playlists/{PlaylistName}/{PrimaryAlbumArtist}/{SongNumber:02d}. {SongName}"
+		d := newTestDownloader(&Downloader{cfg: cfg, catalog: catalog})
+		rec := &coverRecordReporter{}
+		if err := d.saveRecordCovers(t.Context(), job, parsed, resolved, rec, &recordingReporter{}, false); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]string{"playlists/Mix/Calvin Harris/cover.jpg": "playlist-art jpg"}
+		if got := treeContents(t, cfg.Download.DownloadsDir); !maps.Equal(got, want) {
+			t.Fatalf("files = %v, want %v", got, want)
+		}
+		if rec.cover != domain.CoverDone {
+			t.Fatalf("cover state = %q, want done", rec.cover)
+		}
+	})
+
+	t.Run("default template skips metadata enrichment", func(t *testing.T) {
+		calls := &callLog{}
+		catalog := fakeDownloaderCatalog{
+			calls: calls,
+			cover: func(_ context.Context, url, format, _ string) ([]byte, error) {
+				return []byte(url + " " + format), nil
+			},
+		}
+		cfg := config.Default()
+		cfg.Download.DownloadsDir = t.TempDir()
+		d := newTestDownloader(&Downloader{cfg: cfg, catalog: catalog})
+		rec := &coverRecordReporter{}
+		if err := d.saveRecordCovers(t.Context(), job, parsed, resolved, rec, &recordingReporter{}, false); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]string{"playlists/Mix/cover.jpg": "playlist-art jpg"}
+		if got := treeContents(t, cfg.Download.DownloadsDir); !maps.Equal(got, want) {
+			t.Fatalf("files = %v, want %v", got, want)
+		}
+		songs, albums := idCounts(calls)
+		if len(songs) != 0 || len(albums) != 0 {
+			t.Fatalf("unexpected catalog lookups for default template: songs=%v albums=%v", songs, albums)
+		}
+	})
 }

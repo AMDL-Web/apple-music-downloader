@@ -120,7 +120,10 @@ func (c *CatalogClient) Album(ctx context.Context, storefront, id string) (Colle
 	if err != nil {
 		return Collection{}, err
 	}
-	albumArtists := artistNames(album.Relationships.Artists.Data)
+	var albumArtists []string
+	if !album.Attributes.IsCompilation {
+		albumArtists = artistNames(album.Relationships.Artists.Data)
+	}
 	var albumArtistID, albumArtistArtworkURL, albumArtistURL string
 	if len(album.Relationships.Artists.Data) > 0 {
 		albumArtist := album.Relationships.Artists.Data[0]
@@ -370,13 +373,32 @@ func (c *CatalogClient) allTrackPages(ctx context.Context, first relationshipSon
 	tracks := append([]catalogSongData(nil), first.Data...)
 	for next := strings.TrimSpace(first.Next); next != ""; {
 		var page relationshipSongs
-		if err := c.get(ctx, c.catalogNextURL(next), nil, &page); err != nil {
+		if err := c.get(ctx, c.catalogNextURLWithParams(next, url.Values{"include": []string{"artists"}}), nil, &page); err != nil {
 			return nil, err
 		}
 		tracks = append(tracks, page.Data...)
 		next = strings.TrimSpace(page.Next)
 	}
 	return tracks, nil
+}
+
+func (c *CatalogClient) catalogNextURLWithParams(next string, defaults url.Values) string {
+	raw := c.catalogNextURL(next)
+	if len(defaults) == 0 {
+		return raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	q := u.Query()
+	for k, vals := range defaults {
+		if !q.Has(k) {
+			q[k] = vals
+		}
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
 }
 
 func (c *CatalogClient) allAlbumPages(ctx context.Context, first relationshipAlbums) ([]catalogAlbumData, error) {

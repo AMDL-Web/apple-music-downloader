@@ -292,8 +292,9 @@ type albumAttributes struct {
 	ContentRating       string `json:"contentRating"`
 	IsMasteredForItunes bool   `json:"isMasteredForItunes"`
 	// IsSingle is a documented attribute of the Albums resource.
-	IsSingle bool   `json:"isSingle"`
-	URL      string `json:"url"`
+	IsSingle      bool   `json:"isSingle"`
+	IsCompilation bool   `json:"isCompilation"`
+	URL           string `json:"url"`
 	// AudioTraits is amp-api only, as on songs.
 	AudioTraits []string `json:"audioTraits"`
 	// InLibrary is as on songs.

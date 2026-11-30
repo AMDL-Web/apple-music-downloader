@@ -120,7 +120,7 @@ func TestAlbumFetchesAllTrackPages(t *testing.T) {
 	if got, want := album.Tracks[2].DiscCount, 2; got != want {
 		t.Fatalf("last track DiscCount = %d, want %d", got, want)
 	}
-	if len(paths) != 2 || paths[1] != "/v1/catalog/cn/albums/album-1/tracks?offset=1" {
+	if len(paths) != 2 || paths[1] != "/v1/catalog/cn/albums/album-1/tracks?include=artists&offset=1" {
 		t.Fatalf("request paths = %#v", paths)
 	}
 }
@@ -391,5 +391,56 @@ func TestAlbumAndSongMapStructuredArtists(t *testing.T) {
 	}
 	if !reflect.DeepEqual(song.Artists, wantArtists) || !reflect.DeepEqual(song.AlbumArtists, wantArtists) {
 		t.Fatalf("song Artists=%v AlbumArtists=%v, want %v", song.Artists, song.AlbumArtists, wantArtists)
+	}
+}
+
+func TestAlbumPagedTracksPreserveArtistsInclude(t *testing.T) {
+	var paths []string
+	client := newTestClient(t, enUS, func(req *http.Request) *http.Response {
+		paths = append(paths, req.URL.RequestURI())
+		switch req.URL.Path {
+		case "/v1/catalog/us/albums/alb-p":
+			return jsonResponse(http.StatusOK, `{"data":[{"id":"alb-p","type":"albums","attributes":{"name":"Paged","artistName":"Artist A","trackCount":2},"relationships":{"artists":{"data":[{"id":"a1","attributes":{"name":"Artist A"}}]},"tracks":{"data":[{"id":"s1","type":"songs","attributes":{"name":"Track 1","artistName":"Artist A","trackNumber":1,"discNumber":1},"relationships":{"artists":{"data":[{"id":"a1","attributes":{"name":"Artist A"}}]}}}],"next":"/v1/catalog/us/albums/alb-p/tracks?offset=1"}}}]}`)
+		case "/v1/catalog/us/albums/alb-p/tracks":
+			return jsonResponse(http.StatusOK, `{"data":[{"id":"s2","type":"songs","attributes":{"name":"Track 2","artistName":"Artist A & Artist B","trackNumber":2,"discNumber":1},"relationships":{"artists":{"data":[{"id":"a1","attributes":{"name":"Artist A"}},{"id":"a2","attributes":{"name":"Artist B"}}]}}}]}`)
+		default:
+			return jsonResponse(http.StatusNotFound, "unexpected: "+req.URL.RequestURI())
+		}
+	})
+
+	album, err := client.Album(context.Background(), "us", "alb-p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) != 2 || paths[1] != "/v1/catalog/us/albums/alb-p/tracks?include=artists&offset=1" {
+		t.Fatalf("paths = %#v", paths)
+	}
+	if len(album.Tracks) != 2 || !reflect.DeepEqual(album.Tracks[1].Artists, []string{"Artist A", "Artist B"}) {
+		t.Fatalf("page 2 track = %+v", album.Tracks)
+	}
+}
+
+func TestCompilationAlbumIgnoresAlbumArtistList(t *testing.T) {
+	client := newTestClient(t, enUS, routes(map[string]string{
+		"/v1/catalog/us/albums/comp-1": `{"data":[{"id":"comp-1","type":"albums","attributes":{"name":"80's Hits","artistName":"Various Artists","isCompilation":true,"trackCount":1},"relationships":{"artists":{"data":[{"id":"a1","attributes":{"name":"a-ha"}}]},"tracks":{"data":[{"id":"s1","type":"songs","attributes":{"name":"Take On Me","artistName":"a-ha & Morten Harket","trackNumber":1,"discNumber":1},"relationships":{"artists":{"data":[{"id":"a1","attributes":{"name":"a-ha"}},{"id":"a2","attributes":{"name":"Morten Harket"}}]}}}]}}}]}`,
+		"/v1/catalog/us/songs/s1":      `{"data":[{"id":"s1","type":"songs","attributes":{"name":"Take On Me","artistName":"a-ha & Morten Harket","albumName":"80's Hits"},"relationships":{"albums":{"data":[{"id":"comp-1","type":"albums","attributes":{"name":"80's Hits","artistName":"Various Artists","isCompilation":true},"relationships":{"artists":{"data":[{"id":"a1","attributes":{"name":"a-ha"}}]}}}]},"artists":{"data":[{"id":"a1","attributes":{"name":"a-ha"}},{"id":"a2","attributes":{"name":"Morten Harket"}}]}}}]}`}))
+
+	album, err := client.Album(context.Background(), "us", "comp-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if album.Artist != "Various Artists" || len(album.Artists) != 0 {
+		t.Fatalf("compilation album = Artist=%q Artists=%v, want Various Artists and empty Artists", album.Artist, album.Artists)
+	}
+	if len(album.Tracks) != 1 || len(album.Tracks[0].AlbumArtists) != 0 || !reflect.DeepEqual(album.Tracks[0].Artists, []string{"a-ha", "Morten Harket"}) {
+		t.Fatalf("compilation track = %+v", album.Tracks[0])
+	}
+
+	song, err := client.Song(context.Background(), "us", "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if song.AlbumArtist != "Various Artists" || len(song.AlbumArtists) != 0 || !reflect.DeepEqual(song.Artists, []string{"a-ha", "Morten Harket"}) {
+		t.Fatalf("compilation song = %+v", song)
 	}
 }

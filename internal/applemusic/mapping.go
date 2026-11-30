@@ -73,7 +73,9 @@ func mapSong(raw catalogSongData) Song {
 		album := raw.Relationships.Albums.Data[0]
 		s.AlbumID = album.ID
 		s.AlbumArtist = album.Attributes.ArtistName
-		s.AlbumArtists = artistNames(album.Relationships.Artists.Data)
+		if !album.Attributes.IsCompilation {
+			s.AlbumArtists = artistNames(album.Relationships.Artists.Data)
+		}
 		s.AlbumRelease = album.Attributes.ReleaseDate
 		s.AlbumArtworkURL = album.Attributes.Artwork.URL
 		s.AlbumArtworkColors = album.Attributes.Artwork.colors()
@@ -99,8 +101,12 @@ func mapAlbumSummary(raw catalogAlbumData) Collection {
 		artistArtworkURL = artist.Attributes.Artwork.URL
 		artistURL = artist.Attributes.URL
 	}
+	var artists []string
+	if !raw.Attributes.IsCompilation {
+		artists = artistNames(raw.Relationships.Artists.Data)
+	}
 	return Collection{
-		ID: raw.ID, Type: TypeAlbum, Name: raw.Attributes.Name, Artist: raw.Attributes.ArtistName, Artists: artistNames(raw.Relationships.Artists.Data),
+		ID: raw.ID, Type: TypeAlbum, Name: raw.Attributes.Name, Artist: raw.Attributes.ArtistName, Artists: artists,
 		ArtworkURL: raw.Attributes.Artwork.URL, ArtworkColors: raw.Attributes.Artwork.colors(),
 		ArtistID: artistID, ArtistArtworkURL: artistArtworkURL, ArtistURL: artistURL,
 		ReleaseDate: raw.Attributes.ReleaseDate, GenreNames: raw.Attributes.GenreNames,
