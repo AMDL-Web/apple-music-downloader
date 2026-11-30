@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseLink } from '../static/js/lib/links.js';
 import { createLookupQueue, previewFacts, qualitySpec, qualitySpecParts, qualityOverview, kindLabel, shortError, LOOKUP_CACHE_MAX, needsAttention, isPicked, differingTracks, slotName } from '../static/js/lib/lookup.js';
 
 const tick = () => new Promise((r) => setTimeout(r, 0));

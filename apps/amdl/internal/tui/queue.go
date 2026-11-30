@@ -116,7 +116,7 @@ func (m *model) queueKey(key string) (tea.Cmd, bool) {
 	}
 	ids := m.queuedIDs()
 	at := q.row(ids)
-	to := at
+	var to int
 	switch key {
 	case "up", "shift+up":
 		to = max(0, at-1)

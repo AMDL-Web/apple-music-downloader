@@ -98,7 +98,7 @@ export function jobItem(job) {
     id: `job-${job.id}`,
     group: 'Jobs',
     label: jobTitle(job),
-    sub: [jobSubtitle(job), typeLabel(job.type), status && status.label, dateTime(job.updated_at || job.created_at)].filter(Boolean).join(' · '),
+    sub: [jobSubtitle(job), typeLabel(job.type), status.label, dateTime(job.updated_at || job.created_at)].filter(Boolean).join(' · '),
     icon: 'music',
     hash: buildHash('queue', {}, job.id),
     dir: 'auto',

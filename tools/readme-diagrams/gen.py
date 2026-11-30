@@ -253,7 +253,7 @@ def architecture():
     s.group(40, 770, 440, 245, "Wrapper: Linux, user namespaces", anchor="end")
     s.group(520, 770, 480, 245, "Apple")
     WM = s.node(155, 830, "wrapper-manager v2\nrecommended", "draw")
-    ALT = s.node(365, 830, "bare wrapper-lite\nlog in: --login", "stopped")
+    s.node(365, 830, "bare wrapper-lite\nlog in: --login", "stopped")
     WL = s.node(155, 950, "wrapper-lite\naccount session", "draw")
     s.edge(curve(155, WM['bottom'], 155, WL['top'] - 1), "one per account", (155, 912))
     AMP = s.node(670, 830, "amp-api\n.music.apple.com", "publish")
