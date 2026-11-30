@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/db"
@@ -200,7 +201,13 @@ func (d *Downloader) saveRecordCovers(ctx context.Context, job domain.Job, parse
 		artist = ""
 		if cfg.SavePlaylistCover {
 			cover = domain.CoverDone
-			folder := collectionFolderPath(d.cfg, resolved.Tracks[0], parsed.Type, resolved.Name, resolved.ID)
+			first := resolved.Tracks[0]
+			if playlistFolderNeedsAlbumArtist(d.cfg.Download.PlaylistPathFormat) && first.AlbumArtist == "" && len(first.AlbumArtists) == 0 && first.ID != "" {
+				if enriched, err := newTrackMetadataResolver(d, parsed.Storefront).song(ctx, first, applemusic.TypePlaylist); err == nil && enriched.ID != "" {
+					first = enriched
+				}
+			}
+			folder := collectionFolderPath(d.cfg, first, parsed.Type, resolved.Name, resolved.ID)
 			if err := d.savePlaylistCover(ctx, resolved.ArtworkURL, folder, replace); err != nil {
 				cover = failed("playlist_cover", err)
 			}
@@ -230,6 +237,19 @@ func (d *Downloader) saveRecordCovers(ctx context.Context, job domain.Job, parse
 		logging.FromContext(ctx, d.logger).Error("record the cover states", "job_id", job.ID, "error", err)
 	}
 	return nil
+}
+
+func playlistFolderNeedsAlbumArtist(pattern string) bool {
+	segments := strings.Split(pattern, "/")
+	if len(segments) < 2 {
+		return false
+	}
+	for _, segment := range segments[:len(segments)-1] {
+		if segmentReferences(segment, "PrimaryAlbumArtist", "AlbumArtist") {
+			return true
+		}
+	}
+	return false
 }
 
 // isCatalogNotFound reports a catalog read Apple answered 404.

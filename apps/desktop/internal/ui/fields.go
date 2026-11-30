@@ -93,6 +93,8 @@ var configFields = []configField{
 		help: "{SongNumber} is the position in the playlist."},
 	{key: "download.station_path_format", section: "files", group: "File names", kind: fieldTemplate, confirm: true, label: "Stations",
 		help: "{SongNumber} is the position in the station’s track list."},
+	{key: "download.artist_separator", section: "files", group: "File names", kind: fieldText, label: "Multi-artist separator",
+		help: "Joins multiple artists in path templates, such as \"; \", or leave blank to keep Apple’s wording."},
 
 	{key: "download.cover_size", section: "lyrics_artwork", kind: fieldSelect, label: "Cover size",
 		help: "Smaller standard sizes are tried when Apple lacks this one.", options: []option{

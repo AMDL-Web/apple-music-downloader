@@ -167,6 +167,7 @@ type DownloadConfig struct {
 	LibraryPathFormat  string   `yaml:"library_path_format" json:"library_path_format"`
 	PlaylistPathFormat string   `yaml:"playlist_path_format" json:"playlist_path_format"`
 	StationPathFormat  string   `yaml:"station_path_format" json:"station_path_format"`
+	ArtistSeparator    string   `yaml:"artist_separator" json:"artist_separator"`
 	TempDir            string   `yaml:"temp_dir" json:"temp_dir"`
 	CoverSize          string   `yaml:"cover_size" json:"cover_size"`
 	CoverFormat        string   `yaml:"cover_format" json:"cover_format"`
@@ -270,6 +271,7 @@ func Default() Config {
 			LibraryPathFormat:       "library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName}",
 			PlaylistPathFormat:      "playlists/{PlaylistName}/{SongNumber:02d}. {SongName}",
 			StationPathFormat:       "stations/{StationName}/{SongNumber:02d}. {SongName}",
+			ArtistSeparator:         "",
 			TempDir:                 "data/tmp", CoverSize: "5000x5000", CoverFormat: "jpg",
 			EmbedCover: true, SaveAlbumCover: true, SaveArtistCover: true, SavePlaylistCover: true,
 			EmbedLyrics: true, LyricsFiles: []string{}, LyricsTiming: "line", LyricsExtras: []string{},

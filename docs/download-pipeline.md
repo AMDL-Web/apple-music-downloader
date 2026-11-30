@@ -303,12 +303,21 @@ The path comes from the
 track's placement: its album and its position in that album's
 track list (`internal/media#libraryTrackPath`).
 
-- Folder segments take only the album's own values (`{AlbumArtist}`, `{AlbumName}`,
+- Folder segments take only the album's own values (`{AlbumArtist}`, `{PrimaryAlbumArtist}`, `{AlbumName}`,
   `{AlbumId}`, `{ReleaseDate}`, `{ReleaseYear}`), and one of them must name `{AlbumName}`
   or `{AlbumId}`, so one album is exactly one folder, known from an album summary alone.
+  `{PrimaryAlbumArtist}` takes the first credited artist from Apple's structured artist
+  relationship and falls back to `{AlbumArtist}` (for example on "Various Artists" compilations)
+  without splitting band names containing `&`.
 - The file name is expanded from the album's own entry for the track, with the album's
   values, so a single song lands where its album's download puts it even when its own
-  song read names it differently.
+  song read names it differently. Use `{ArtistName}` in the file name when you want each
+  track's performer rather than `{AlbumArtist}` (for example on compilation albums:
+  `library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {ArtistName} - {SongName}`).
+- Optional `download.artist_separator` (empty by default) joins structured multi-artist
+  lists in `{ArtistName}` and `{AlbumArtist}` inside output path templates (for example
+  `"; "` turns two credited artists into `Calvin Harris; Disciples`, while leaving single
+  artist names such as `Simon & Garfunkel` and embedded MP4 tags unchanged).
 - `{SongNumber}` is the track's number in its album as released: Apple's track number,
   counting on across the disc boundary instead of restarting (disc 2 of a 12-track first
   disc starts at 13). A storefront can withhold a track from the album's track list (cn
@@ -384,7 +393,8 @@ one-off run that downloads every track of its feed.
 Cover destinations are located through the library template's folders
 (`internal/media#libraryCoverDirs`): the album cover goes into the deepest folder naming
 `{AlbumName}` or `{AlbumId}`, and the artist cover into the deepest folder naming
-`{AlbumArtist}` — if no folder names the album artist, the artist cover is skipped. Both
+`{AlbumArtist}` or `{PrimaryAlbumArtist}` — if no folder names the album artist, the artist
+cover is skipped. Both
 are the album's: the album artwork, and the album artist's picture, whichever job type
 wrote the track. The extension follows `download.cover_format`. Playlists and stations are
 flat directories: they can hold their own cover, but no album or artist covers are written

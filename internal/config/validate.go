@@ -62,7 +62,7 @@ var templateVariablePattern = regexp.MustCompile(`\{([A-Za-z]+)(?::[^}]*)?\}`)
 // album list) carries, so a library folder named only by them is known
 // without reading the album's tracks. Every track of an album shares them.
 var albumVariables = map[string]bool{
-	"AlbumArtist": true, "AlbumName": true, "AlbumId": true, "ReleaseDate": true, "ReleaseYear": true,
+	"AlbumArtist": true, "PrimaryAlbumArtist": true, "AlbumName": true, "AlbumId": true, "ReleaseDate": true, "ReleaseYear": true,
 }
 
 // trackVariables are the per-track variables internal/media expands. A
@@ -103,9 +103,9 @@ func validateLibraryFormat(key, format string) error {
 			case albumVariables[name]:
 				namesAlbum = namesAlbum || name == "AlbumName" || name == "AlbumId"
 			case name == "ArtistName" || name == "UrlArtistName" || name == "ArtistId":
-				return fmt.Errorf("%s folder %q uses {%s}: a track's artist can differ from its album's, so use {AlbumArtist}", key, segment, name)
+				return fmt.Errorf("%s folder %q uses {%s}: a track's artist can differ from its album's, so use {AlbumArtist} or {PrimaryAlbumArtist}", key, segment, name)
 			case trackVariables[name] || collectionVariables[name] || qualityVariables[name]:
-				return fmt.Errorf("%s folder %q uses {%s}: folders can use only {AlbumArtist}, {AlbumName}, {AlbumId}, {ReleaseDate} and {ReleaseYear}", key, segment, name)
+				return fmt.Errorf("%s folder %q uses {%s}: folders can use only {AlbumArtist}, {PrimaryAlbumArtist}, {AlbumName}, {AlbumId}, {ReleaseDate} and {ReleaseYear}", key, segment, name)
 			}
 		}
 	}
@@ -200,6 +200,9 @@ func (c Config) Validate() error {
 	if err := validateLibraryFormat("download.library_path_format", c.Download.LibraryPathFormat); err != nil {
 		return err
 	}
+	if err := validateArtistSeparator(c.Download.ArtistSeparator); err != nil {
+		return err
+	}
 	if c.Download.MaxRunningJobs > maxRunningJobsLimit {
 		return fmt.Errorf("download.max_running_jobs must be at most %d", maxRunningJobsLimit)
 	}
@@ -262,6 +265,23 @@ func (c Config) Validate() error {
 		if c.Simulate.MaxSpeedKBps < c.Simulate.MinSpeedKBps {
 			return fmt.Errorf("simulate.max_speed_kbps must be >= simulate.min_speed_kbps")
 		}
+	}
+	return nil
+}
+
+const maxArtistSeparatorBytes = 32
+
+func validateArtistSeparator(sep string) error {
+	if sep == "" {
+		return nil
+	}
+	if len(sep) > maxArtistSeparatorBytes {
+		return fmt.Errorf("download.artist_separator must be at most %d bytes", maxArtistSeparatorBytes)
+	}
+	if strings.ContainsFunc(sep, func(r rune) bool {
+		return r < 0x20 || r == 0x7f || strings.ContainsRune(`/\<>:"|?*`, r)
+	}) {
+		return fmt.Errorf("download.artist_separator cannot contain path separators, control characters, or reserved filename characters")
 	}
 	return nil
 }

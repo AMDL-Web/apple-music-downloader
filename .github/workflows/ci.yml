@@ -175,7 +175,7 @@ jobs:
     if: needs.changes.outputs.console == 'true' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')
     runs-on: ubuntu-latest
     container:
-      image: mcr.microsoft.com/playwright:v1.65.0-noble
+      image: mcr.microsoft.com/playwright:v1.65.1-noble
       options: --ipc=host
     timeout-minutes: 15
     # Screenshot comparisons stay off until baselines made in this image are

@@ -106,6 +106,9 @@ func mergeResolvedSong(song, initial applemusic.Song) applemusic.Song {
 	song.ID = firstNonEmpty(song.ID, initial.ID)
 	song.Name = firstNonEmpty(song.Name, initial.Name)
 	song.ArtistName = firstNonEmpty(song.ArtistName, initial.ArtistName)
+	if len(song.Artists) == 0 && len(initial.Artists) > 0 {
+		song.Artists = append([]string(nil), initial.Artists...)
+	}
 	song.AlbumName = firstNonEmpty(song.AlbumName, initial.AlbumName)
 	song.ComposerName = firstNonEmpty(song.ComposerName, initial.ComposerName)
 	if len(song.GenreNames) == 0 {
@@ -132,6 +135,9 @@ func mergeResolvedSong(song, initial applemusic.Song) applemusic.Song {
 	// Collection resolves have more authoritative album-wide values than the
 	// individual song relationship, especially disc and track totals.
 	song.AlbumArtist = firstNonEmpty(initial.AlbumArtist, song.AlbumArtist)
+	if len(initial.AlbumArtists) > 0 {
+		song.AlbumArtists = append([]string(nil), initial.AlbumArtists...)
+	}
 	song.AlbumArtistID = firstNonEmpty(initial.AlbumArtistID, song.AlbumArtistID)
 	song.AlbumArtworkURL = firstNonEmpty(initial.AlbumArtworkURL, song.AlbumArtworkURL)
 	song.AlbumArtistArtworkURL = firstNonEmpty(initial.AlbumArtistArtworkURL, song.AlbumArtistArtworkURL)

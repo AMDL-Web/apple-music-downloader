@@ -9,7 +9,7 @@ package config
 // JSON keys are named after the runtime download.* config keys they override
 // (TestDownloadOverridesCoverRuntimeDownloadKeys). Every other runtime
 // download key is deliberately absent and comes only from the runtime config
-// (overrideExclusions): directories, path templates, overwrite_existing,
+// (overrideExclusions): directories, path templates, artist_separator, overwrite_existing,
 // lyrics, covers, max_attempts, give_up_after_runs, check_integrity and
 // integrity_mode are install settings that Settings changes for every job,
 // and progress_event_interval_ms

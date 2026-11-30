@@ -29,7 +29,7 @@ func TestPlaylistFetchesAllTrackPages(t *testing.T) {
 	if got, want := trackIDs(playlist.Tracks), []string{"song-1", "song-2", "song-3"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("track IDs = %#v, want %#v", got, want)
 	}
-	if len(paths) != 2 || paths[1] != "/v1/catalog/cn/playlists/pl.1/tracks?offset=1" {
+	if len(paths) != 2 || paths[1] != "/v1/catalog/cn/playlists/pl.1/tracks?include=artists&offset=1" {
 		t.Fatalf("request paths = %#v", paths)
 	}
 }
@@ -130,17 +130,51 @@ func TestPlaylistLibraryLookupFailureIsNonFatal(t *testing.T) {
 
 func TestPlaylistWithoutTokenSkipsLibraryInclude(t *testing.T) {
 	var sawMediaToken bool
-	var gotInclude string
+	var gotInclude, gotIncludeSongs string
 	client := newTestClient(t, zhCN, func(req *http.Request) *http.Response {
 		sawMediaToken = req.Header.Get("Media-User-Token") != ""
 		gotInclude = req.URL.Query().Get("include")
-		return jsonResponse(http.StatusOK, `{"data":[{"id":"pl.1","type":"playlists","attributes":{"name":"Editorial","artwork":{"url":"catalog-art"}},"relationships":{"tracks":{"data":[]}}}]}`)
+		gotIncludeSongs = req.URL.Query().Get("include[songs]")
+		return jsonResponse(http.StatusOK, `{"data":[{"id":"pl.1","type":"playlists","attributes":{"name":"Editorial","artwork":{"url":"catalog-art"}},"relationships":{"tracks":{"data":[{"id":"song-1","type":"songs","attributes":{"name":"Collab","artistName":"Artist A & Artist B"},"relationships":{"artists":{"data":[{"id":"a1","attributes":{"name":"Artist A"}},{"id":"a2","attributes":{"name":"Artist B"}}]}}}]} }}]}`)
 	})
 
-	if _, err := client.Playlist(context.Background(), "cn", "pl.1", ""); err != nil {
+	playlist, err := client.Playlist(context.Background(), "cn", "pl.1", "")
+	if err != nil {
 		t.Fatal(err)
 	}
 	if sawMediaToken || gotInclude != "" {
 		t.Fatalf("tokenless playlist request leaked auth: header=%v include=%q", sawMediaToken, gotInclude)
+	}
+	if gotIncludeSongs != "artists" {
+		t.Fatalf("include[songs] = %q, want artists", gotIncludeSongs)
+	}
+	if len(playlist.Tracks) != 1 || !reflect.DeepEqual(playlist.Tracks[0].Artists, []string{"Artist A", "Artist B"}) {
+		t.Fatalf("playlist tracks = %+v", playlist.Tracks)
+	}
+}
+
+func TestPlaylistPagedTracksPreserveArtistsInclude(t *testing.T) {
+	var paths []string
+	client := newTestClient(t, zhCN, func(req *http.Request) *http.Response {
+		paths = append(paths, req.URL.RequestURI())
+		switch req.URL.Path {
+		case "/v1/catalog/cn/playlists/pl.p":
+			return jsonResponse(http.StatusOK, `{"data":[{"id":"pl.p","type":"playlists","attributes":{"name":"Mix","artwork":{"url":"art"}},"relationships":{"tracks":{"data":[{"id":"s1","type":"songs","attributes":{"name":"One","artistName":"Artist A"}}],"next":"/v1/catalog/cn/playlists/pl.p/tracks?offset=1"}}}]}`)
+		case "/v1/catalog/cn/playlists/pl.p/tracks":
+			return jsonResponse(http.StatusOK, `{"data":[{"id":"s2","type":"songs","attributes":{"name":"Two","artistName":"Artist A & Artist B"},"relationships":{"artists":{"data":[{"id":"a1","attributes":{"name":"Artist A"}},{"id":"a2","attributes":{"name":"Artist B"}}]}}}]}`)
+		default:
+			return jsonResponse(http.StatusNotFound, "unexpected: "+req.URL.RequestURI())
+		}
+	})
+
+	playlist, err := client.Playlist(context.Background(), "cn", "pl.p", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) != 2 || paths[1] != "/v1/catalog/cn/playlists/pl.p/tracks?include=artists&offset=1" {
+		t.Fatalf("paths = %#v", paths)
+	}
+	if len(playlist.Tracks) != 2 || !reflect.DeepEqual(playlist.Tracks[1].Artists, []string{"Artist A", "Artist B"}) {
+		t.Fatalf("page 2 playlist track = %+v", playlist.Tracks)
 	}
 }
