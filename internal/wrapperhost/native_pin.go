@@ -63,27 +63,27 @@ type NativePin struct {
 // CurrentNativePin prefers NativeManifestURL when it answers with a valid pin.
 var BuiltinNative = NativePin{
 	Repo:    NativeLiteRepo,
-	Tag:     "runtime-1ffdc349cd47",
-	Commit:  "1ffdc349cd47998b233d3c1fb4595212627f0a65",
-	BuiltAt: "2026-12-01T19:20:59Z",
+	Tag:     "runtime-ea6afb51cae5",
+	Commit:  "ea6afb51cae507f7b78815af4d8d3951402abcac",
+	BuiltAt: "2026-12-01T21:01:01Z",
 	Platforms: map[string]NativePlatformPin{
 		"darwin-arm64": {
 			Asset:  "native-runtime-darwin-arm64.zip",
-			URL:    "https://github.com/AMDL-Web/native-lite/releases/download/runtime-1ffdc349cd47/native-runtime-darwin-arm64.zip",
-			SHA256: "614d2d38a51841e773f6fb13d0cbfc239b33e0130e027fb121b0883cf7b868c8",
+			URL:    "https://github.com/AMDL-Web/native-lite/releases/download/runtime-ea6afb51cae5/native-runtime-darwin-arm64.zip",
+			SHA256: "8d2bad8e2bc6adb4efbc34226c11f58af32f169f584495ed5fcad6cd3f527242",
 			Size:   32862990,
 		},
 		"linux-amd64": {
 			Asset:  "native-runtime-linux-amd64.zip",
-			URL:    "https://github.com/AMDL-Web/native-lite/releases/download/runtime-1ffdc349cd47/native-runtime-linux-amd64.zip",
-			SHA256: "b716d1563ed463da84d319181706fc702f82d45d64db1ac79b027aafacee3b03",
+			URL:    "https://github.com/AMDL-Web/native-lite/releases/download/runtime-ea6afb51cae5/native-runtime-linux-amd64.zip",
+			SHA256: "0c9e9e83b24df94407a08ddf428d60b5beb08caf63a048780da40ad14f6860df",
 			Size:   30368817,
 		},
 		"windows-amd64": {
 			Asset:  "native-runtime-windows-amd64.zip",
-			URL:    "https://github.com/AMDL-Web/native-lite/releases/download/runtime-1ffdc349cd47/native-runtime-windows-amd64.zip",
-			SHA256: "6d8c99b129aeaed543e47d278abe04aa743675243fe44f5ca042a25396c90ce9",
-			Size:   32157581,
+			URL:    "https://github.com/AMDL-Web/native-lite/releases/download/runtime-ea6afb51cae5/native-runtime-windows-amd64.zip",
+			SHA256: "073d92196e8ecfe2487702145c176f24710f5fcf8e9422f90a13bbf161930b66",
+			Size:   32157658,
 		},
 	},
 }
