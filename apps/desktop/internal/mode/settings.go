@@ -46,11 +46,22 @@ type Settings struct {
 	Theme string `json:"theme,omitempty"`
 	// HideSidebar keeps the main window's sidebar closed.
 	HideSidebar bool `json:"hide_sidebar,omitempty"`
+	// AutoCheckUpdates checks for newer desktop releases in the background.
+	AutoCheckUpdates bool `json:"auto_check_updates"`
+	// AutoDownloadUpdates downloads and installs updates found in the
+	// background without asking; they apply on the next launch.
+	AutoDownloadUpdates bool `json:"auto_download_updates"`
+	// IncludePrereleases offers prerelease builds (such as -rc.1) alongside
+	// final releases.
+	IncludePrereleases bool `json:"include_prereleases,omitempty"`
+	// SkippedVersion is a version the user asked background update checks
+	// not to prompt for again.
+	SkippedVersion string `json:"skipped_version,omitempty"`
 }
 
 // DefaultSettings are a first launch's settings.
 func DefaultSettings() Settings {
-	return Settings{KeepAwake: true, Notify: true, Theme: "system"}
+	return Settings{KeepAwake: true, Notify: true, Theme: "system", AutoCheckUpdates: true}
 }
 
 const settingsFile = "settings.json"

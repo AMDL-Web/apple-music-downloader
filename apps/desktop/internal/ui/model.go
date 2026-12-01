@@ -15,6 +15,7 @@ import (
 	"amdl/apps/desktop/internal/motion"
 	"amdl/apps/desktop/internal/setup"
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/internal/updater"
 )
 
 // Screen is a page of the main window.
@@ -86,6 +87,8 @@ type App struct {
 	Act      Actions
 	// Setup checks and installs what standalone mode needs here.
 	Setup *setup.Setup
+	// Updater checks for and installs desktop app updates.
+	Updater *updater.Updater
 	// Theme overrides the system appearance for screenshots: "light",
 	// "dark", or "" to follow the settings.
 	Theme string

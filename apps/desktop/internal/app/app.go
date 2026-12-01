@@ -24,6 +24,7 @@ import (
 	"amdl/apps/desktop/internal/shell"
 	"amdl/apps/desktop/internal/store"
 	appui "amdl/apps/desktop/internal/ui"
+	"amdl/apps/desktop/internal/updater"
 	"amdl/internal/buildinfo"
 	"amdl/internal/client"
 	"amdl/internal/demo"
@@ -61,10 +62,11 @@ type App struct {
 
 	win *mygo.Window
 	// panel is the tray icon's open panel, or nil.
-	panel *mygo.Window
-	store *store.Store
-	shell *shell.Shell
-	view  *appui.App
+	panel   *mygo.Window
+	store   *store.Store
+	shell   *shell.Shell
+	updater *updater.Updater
+	view    *appui.App
 
 	// panelH is the height in DIPs the panel last fitted its content to,
 	// which the next one opens at, or 0 before the first.
@@ -139,6 +141,13 @@ func (a *App) ready() {
 		return setup.DiagnoseClient(ctx, c, address, buildinfo.Get().Version)
 	}
 	a.view.Setup = setup.New(a.post, deps)
+	upDeps := updater.SystemDeps()
+	if a.demo != nil || a.opts.Shots != "" {
+		upDeps = updater.DemoDeps("")
+	}
+	a.updater = updater.New(a.post, upDeps)
+	a.updater.ApplyPreferences(updaterPrefs(a.settings))
+	a.view.Updater = a.updater
 	a.view.Opaque = a.opaque()
 	a.appearance = appearanceOf(a.view)
 	mygo.Theme.SetSource(a.appearance)
@@ -191,6 +200,9 @@ func (a *App) ready() {
 		}
 	})
 	a.connect()
+	if a.updater != nil {
+		a.updater.Start()
+	}
 	if a.opts.Shots != "" {
 		go a.captureScreens(a.opts.Shots)
 	}
@@ -394,6 +406,9 @@ func (a *App) quit() {
 		return
 	}
 	a.quitting = true
+	if a.updater != nil {
+		a.updater.Close()
+	}
 	if a.store != nil {
 		a.store.Close()
 	}

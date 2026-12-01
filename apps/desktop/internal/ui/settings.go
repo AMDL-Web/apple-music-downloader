@@ -101,7 +101,7 @@ var settingsNav = [][]settingsPage{
 		{"library_sync", "Library sync", icSync}, {"hooks", "Hooks", icLink}, {"logging", "Logs", icClock},
 		{"server", "Server", icServer},
 	},
-	{{"connection", "Connection", icLaptop}, {"appearance", "Appearance", icSettings}, {"about", "About", icNote}},
+	{{"connection", "Connection", icLaptop}, {"appearance", "Appearance", icSettings}, {"updates", "Updates", icDown}, {"about", "About", icNote}},
 }
 
 var themeNames = []string{"system", "light", "dark"}
@@ -238,6 +238,8 @@ func (a *App) settingsSections(c *ui.Context, k *Tokens, width float32) {
 				a.settingsSection(c, k, p, func() { a.connectionSettings(c, k) })
 			case "appearance":
 				a.settingsSection(c, k, p, func() { a.appearanceSettings(c, k) })
+			case "updates":
+				a.settingsSection(c, k, p, func() { a.updatesSettings(c, k) })
 			case "about":
 				a.settingsSection(c, k, p, func() { a.aboutSettings(c, k) })
 			case "":
@@ -364,6 +366,9 @@ func (a *App) settingsNavItem(c *ui.Context, k *Tokens, p settingsPage) {
 // navMark is a page's mark in the navigation: the board and the section
 // heads carry the values, so the navigation shows only what needs a look.
 func (a *App) navMark(k *Tokens, page string) (*ui.SVG, ui.Color) {
+	if page == "updates" && a.Updater != nil && a.Updater.HasPrompt() {
+		return icDown, k.Accent
+	}
 	for key := range a.Store.Config.Failed {
 		for i := range configFields {
 			if configFields[i].key == key && configFields[i].section == page {
@@ -436,9 +441,20 @@ func field(c *ui.Context, k *Tokens, key string, value *string, placeholder stri
 // settingRow is a switch with its title and, where it has one, a fact the
 // title does not say.
 func settingRow(c *ui.Context, k *Tokens, key string, on *bool, title, help string) ui.Element {
+	return settingRowDisabled(c, k, key, on, title, help, false)
+}
+
+func settingRowDisabled(c *ui.Context, k *Tokens, key string, on *bool, title, help string, disabled bool) ui.Element {
 	var sw ui.Element
-	ui.Row(c).Gap(12).Padding(12, 16).Radius(radiusControl).Border(1, k.Line).AlignItems(ui.Center).Children(func() {
+	row := ui.Row(c).Gap(12).Padding(12, 16).Radius(radiusControl).Border(1, k.Line).AlignItems(ui.Center)
+	if disabled {
+		row.Opacity(0.5)
+	}
+	row.Children(func() {
 		sw = toggle(c, k, key, on, title)
+		if disabled {
+			sw.Disabled(true).Cursor(ui.CursorDefault)
+		}
 		ui.Column(c).Grow(1).Gap(2).Children(func() {
 			ui.Text(c, title).FontSize(13).FontWeight(600)
 			if help != "" {

@@ -238,6 +238,7 @@ jobs:
     name: Attach the desktop app
     needs: release
     uses: ./.github/workflows/desktop.yml
+    secrets: inherit
     permissions:
       contents: write
     with:
