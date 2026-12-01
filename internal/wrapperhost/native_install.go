@@ -97,11 +97,12 @@ func (h Home) stageNativeLite(ctx context.Context, f Fetcher, p NativePin, goos,
 	report(Progress{Phase: Unpacking})
 	short := p.Commit[:min(12, len(p.Commit))]
 	in := Installed{
-		ID:     short,
-		Commit: p.Commit,
-		SHA256: plat.SHA256,
-		Source: "release " + p.Tag,
-		At:     now,
+		ID:              short,
+		Commit:          p.Commit,
+		SHA256:          plat.SHA256,
+		Source:          "release " + p.Tag,
+		At:              now,
+		ProtocolVersion: p.ProtocolVersion,
 	}
 	if err := h.stageNativeTree(zipPath, goos, in); err != nil {
 		return Installed{}, "", err
@@ -123,10 +124,11 @@ func (h Home) ImportNativeLite(src, goos, goarch string, now time.Time) (Install
 		return Installed{}, err
 	}
 	in := Installed{
-		ID:     "import-" + sum[:12],
-		SHA256: sum,
-		Source: "import of " + filepath.Base(src),
-		At:     now,
+		ID:              "import-" + sum[:12],
+		SHA256:          sum,
+		Source:          "import of " + filepath.Base(src),
+		At:              now,
+		ProtocolVersion: NativeProtocolVersion,
 	}
 	if err := h.stageNativeTree(src, goos, in); err != nil {
 		return Installed{}, err
@@ -186,6 +188,7 @@ func (h Home) recordNativeLite(in Installed) (Installed, error) {
 	}
 	in.Kind = ManagerGuest
 	in.Runner = NativeLiteRunner
+	in.ProtocolVersion = NativeProtocolVersion
 	in.QEMU = ""
 	in.Lite = LitePin{}
 	in.Port = port

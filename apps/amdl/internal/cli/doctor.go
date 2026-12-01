@@ -208,7 +208,10 @@ func localCheck(dirs local.Dirs) check {
 	if st, err := service.Query(); err == nil {
 		c.Detail["service"] = st
 	}
-	if fix := localQEMUMissing(dirs); fix != "" {
+	if in, err := (wrapperhost.Home{Dir: dirs.WrapperDir()}).Current(); err == nil && in.NativeLiteIncompatible() {
+		c.Detail["needs_update"] = true
+		c.Hint = "the installed native-lite runtime uses an older protocol; run: amdl wrapper update (signed-in accounts are preserved)"
+	} else if fix := localQEMUMissing(dirs); fix != "" {
 		c.Hint = "the local wrapper is installed but QEMU is not found, so the backend runs no wrapper: " + fix
 		if wrapperhost.NativeLiteHost(runtime.GOOS, runtime.GOARCH) {
 			c.Detail["native_available"] = true
