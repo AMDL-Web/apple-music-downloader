@@ -54,15 +54,16 @@ func (m *Manager) SubmitBatch(ctx context.Context, urls []string, overrides *con
 
 // SubmitOptions are a batch's choices beyond its overrides.
 type SubmitOptions struct {
-	// ArtistInclude picks an artist link's albums: "all" (the default) or
-	// "albums", which leaves singles out.
+	// ArtistInclude picks an artist link's albums: domain.ArtistIncludeAll
+	// (the default), domain.ArtistIncludeAlbums or
+	// domain.ArtistIncludeSingles.
 	ArtistInclude string
 }
 
 // SubmitBatchWith is SubmitBatch with options.
 func (m *Manager) SubmitBatchWith(ctx context.Context, urls []string, overrides *config.DownloadOverrides, opts SubmitOptions) domain.BatchSubmitResponse {
 	if opts.ArtistInclude == "" {
-		opts.ArtistInclude = "all"
+		opts.ArtistInclude = domain.ArtistIncludeAll
 	}
 	results := make([]domain.SubmitResult, len(urls))
 
@@ -394,7 +395,7 @@ func (m *Manager) RetryRun(ctx context.Context, jobID string) (RecordDownloadRes
 		}
 		valid, key = v, canonicalKey(v.Type, v.Storefront, v.ID)
 	}
-	result := m.submitOne(ctx, job.Input, key, valid, job.Overrides, SubmitOptions{ArtistInclude: "all"}, now, false)
+	result := m.submitOne(ctx, job.Input, key, valid, job.Overrides, SubmitOptions{ArtistInclude: domain.ArtistIncludeAll}, now, false)
 	switch result.Status {
 	case domain.SubmitAccepted:
 		if result.Job == nil {

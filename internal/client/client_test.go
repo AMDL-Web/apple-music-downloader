@@ -205,6 +205,24 @@ func TestSubmitReturnsBatchOnRejection(t *testing.T) {
 	}
 }
 
+func TestSubmitWithSendsTheArtistsInclude(t *testing.T) {
+	var got map[string]any
+	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Errorf("decode body: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		fmt.Fprint(w, `{"accepted":1,"rejected":0,"results":[]}`)
+	}))
+	if _, err := c.SubmitWith(context.Background(), []string{"x"}, nil, SubmitOptions{Include: "singles"}); err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	if got["include"] != "singles" {
+		t.Fatalf("body = %v, want include singles", got)
+	}
+}
+
 func TestStreamParsesEventsAndResumes(t *testing.T) {
 	var gotCursor string
 	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

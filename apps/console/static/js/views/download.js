@@ -12,7 +12,7 @@
 import { html, useState, useEffect, useRef, useMemo } from '../ui/preact.js';
 import { newDownloadUrls, buildHash } from '../lib/route.js';
 import { scanLinks, removeLink } from '../lib/links.js';
-import { handledUrls, resultRows, submitSummary } from '../lib/submit.js';
+import { handledUrls, resultRows, submitSummary, groupRetryByInclude } from '../lib/submit.js';
 import { downloadLabel, servedRegions } from '../lib/submit-check.js';
 import { tokenState } from '../lib/user-token.js';
 import { optionDefaults, presetOverrides, presetValues, qualityText, linkQuality, dockQuality } from '../lib/overrides.js';
@@ -190,7 +190,7 @@ export function DownloadPage({ route }) {
    * download), a toast; returns false when nothing was submitted. `used`
    * are the overrides sent, which a retry sends again.
    */
-  const report = (pairs, fail, previewFor, keep = false, used = overrides) => {
+  const report = (pairs, fail, previewFor, keep = false, used = overrides, include = '') => {
     if (fail) {
       if (fail.kind === 'overrides') setRefusal(fail.message);
       else setFailure(fail.message);
@@ -199,7 +199,7 @@ export function DownloadPage({ route }) {
       app.toast({ message: fail ? fail.message : 'Nothing was submitted', role: 'danger' });
       return false;
     }
-    const rows = resultRows(pairs, previewFor);
+    const rows = resultRows(pairs, previewFor, include);
     setResults((r) => ({ rows: keep ? [...rows, ...r.rows.filter((x) => !rows.some((n) => n.url === x.url))] : rows, overrides: used }));
     const ids = rows.filter((r) => r.job).map((r) => r.job.id);
     app.toast({
@@ -297,16 +297,24 @@ export function DownloadPage({ route }) {
   const hits = useHitActions({ app, route, term, artistId, search, send: sendUrls, report, ask: askHit, setConfirm, clearNotes: () => (setFailure(''), setRefusal('')) });
 
   const retry = async (urls) => {
+    const groups = groupRetryByInclude(urls, results.rows);
     setRetrying((s) => new Set([...s, ...urls]));
-    const { pairs, fail } = await sendUrls(urls, results.overrides);
+    const allPairs = [];
+    const fresh = new Map();
+    let fail = null;
+    for (const g of groups) {
+      const res = await sendUrls(g.urls, results.overrides, g.include);
+      allPairs.push(...res.pairs);
+      for (const row of resultRows(res.pairs, previewOf, g.include)) fresh.set(row.url, row);
+      if (res.fail && !fail) fail = res.fail;
+    }
     setRetrying((s) => new Set([...s].filter((u) => !urls.includes(u))));
     if (fail) app.toast({ message: fail.message, role: 'danger' });
-    if (!pairs.length) return;
-    const fresh = new Map(resultRows(pairs, previewOf).map((r) => [r.url, r]));
+    if (!allPairs.length) return;
     const ids = [...fresh.values()].filter((r) => r.job).map((r) => r.job.id);
     if (ids.length && app.watchJobs) app.watchJobs(ids);
     setResults((r) => ({ ...r, rows: r.rows.map((row) => fresh.get(row.url) || row) }));
-    const done = handledUrls(pairs);
+    const done = handledUrls(allPairs);
     if (done.size) setText((t) => [...done].reduce(removeLink, t));
     app.toast({ message: submitSummary([...fresh.values()]), role: [...fresh.values()].some((r) => r.job) ? 'success' : 'warning' });
   };

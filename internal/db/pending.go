@@ -36,9 +36,10 @@ func scanPending(row jobScanner) (domain.PendingAdd, error) {
 // AddPending stores an add that needs a catalog read, one row per (kind,
 // catalog id). Adding an existing one re-arms it (pending, no attempts),
 // keeps the higher priority class, unpauses it unless the new add is paused,
-// and takes the new add's overrides and album hint when it has them. The
-// storefront the add is read in is the first one given: a later add keeps
-// it unless the row had none. It returns the stored row.
+// takes the new add's overrides and album hint when it has them, and unions
+// conflicting artist includes (albums + singles becomes all). The storefront
+// the add is read in is the first one given: a later add keeps it unless the
+// row had none. It returns the stored row.
 func (s *Store) AddPending(ctx context.Context, p domain.PendingAdd) (domain.PendingAdd, error) {
 	if p.Kind == "" || p.CatalogID == "" || p.Source == "" {
 		return domain.PendingAdd{}, fmt.Errorf("add pending: kind, catalog id and source are required")
@@ -58,7 +59,11 @@ func (s *Store) AddPending(ctx context.Context, p domain.PendingAdd) (domain.Pen
 				album_hint = CASE WHEN excluded.album_hint <> '' THEN excluded.album_hint ELSE album_hint END,
 				priority = MIN(priority, excluded.priority),
 				paused = paused AND excluded.paused,
-				include = CASE WHEN excluded.include <> '' THEN excluded.include ELSE include END,
+				include = CASE
+					WHEN include = '' THEN excluded.include
+					WHEN excluded.include = '' OR include = excluded.include THEN include
+					ELSE 'all'
+				END,
 				overrides = CASE WHEN excluded.overrides <> '' THEN excluded.overrides ELSE overrides END,
 				storefront = CASE WHEN storefront = '' THEN excluded.storefront ELSE storefront END,
 				attempts = 0, last_error = '', state = 'pending'`,
@@ -99,30 +104,97 @@ func (s *Store) ListPending(ctx context.Context, state domain.PendingAddState) (
 // other add will make it, as migration 8 left them (detachRunsOfMissingRecord).
 func (s *Store) DeletePending(ctx context.Context, id int64) error {
 	_, err := withTx(ctx, s.db, func(tx *sql.Tx) (struct{}, error) {
-		var kind, catalogID, albumHint string
-		if err := tx.QueryRowContext(ctx, `SELECT kind, catalog_id, album_hint FROM pending_adds WHERE id = ?`, id).
-			Scan(&kind, &catalogID, &albumHint); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return struct{}{}, ErrPendingNotFound
-			}
-			return struct{}{}, err
-		}
-		if err := requirePendingRow(tx.ExecContext(ctx, `DELETE FROM pending_adds WHERE id = ?`, id)); err != nil {
-			return struct{}{}, err
-		}
-		switch domain.PendingAddKind(kind) {
-		case domain.PendingAlbum:
-			return struct{}{}, detachRunsOfMissingRecord(ctx, tx, domain.ResourceAlbum, catalogID)
-		case domain.PendingPlaylist:
-			return struct{}{}, detachRunsOfMissingRecord(ctx, tx, domain.ResourcePlaylist, catalogID)
-		case domain.PendingSong:
-			if albumHint != "" {
-				return struct{}{}, detachRunsOfMissingRecord(ctx, tx, domain.ResourceAlbum, albumHint)
-			}
-		}
-		return struct{}{}, nil
+		return struct{}{}, deletePendingTx(ctx, tx, id)
 	})
 	return err
+}
+
+// CompletePending finishes a pending add after the resolver turns resolved into
+// records. When a concurrent AddPending widened an artist add's include or
+// changed the row's overrides or paused state while the catalog read was in
+// flight, it keeps the row pending (narrowing an unchanged-overrides artist
+// union to the unresolved complement) and reports remaining = true so the
+// resolver runs again.
+func (s *Store) CompletePending(ctx context.Context, resolved domain.PendingAdd) (bool, error) {
+	resOverrides, err := encodeOverrides(resolved.Overrides)
+	if err != nil {
+		return false, err
+	}
+	return withTx(ctx, s.db, func(tx *sql.Tx) (bool, error) {
+		var (
+			curInclude, curOverrides string
+			curPaused                bool
+		)
+		if err := tx.QueryRowContext(ctx, `SELECT include, overrides, paused FROM pending_adds WHERE id = ?`, resolved.ID).
+			Scan(&curInclude, &curOverrides, &curPaused); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return false, nil
+			}
+			return false, err
+		}
+		sameMeta := curOverrides == resOverrides && curPaused == resolved.Paused
+		if resolved.Kind == domain.PendingArtist {
+			norm := func(v string) string {
+				if v == "" {
+					return domain.ArtistIncludeAll
+				}
+				return v
+			}
+			curInc, resInc := norm(curInclude), norm(resolved.Include)
+			if curInc != resInc {
+				nextInc := curInc
+				if sameMeta && curInc == domain.ArtistIncludeAll {
+					switch resInc {
+					case domain.ArtistIncludeAlbums:
+						nextInc = domain.ArtistIncludeSingles
+					case domain.ArtistIncludeSingles:
+						nextInc = domain.ArtistIncludeAlbums
+					}
+				}
+				if _, err := tx.ExecContext(ctx, `UPDATE pending_adds SET include = ?, attempts = 0, last_error = '', state = 'pending' WHERE id = ?`,
+					nextInc, resolved.ID); err != nil {
+					return false, err
+				}
+				return true, nil
+			}
+		}
+		if !sameMeta {
+			if _, err := tx.ExecContext(ctx, `UPDATE pending_adds SET attempts = 0, last_error = '', state = 'pending' WHERE id = ?`,
+				resolved.ID); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
+		if err := deletePendingTx(ctx, tx, resolved.ID); err != nil && !errors.Is(err, ErrPendingNotFound) {
+			return false, err
+		}
+		return false, nil
+	})
+}
+
+func deletePendingTx(ctx context.Context, tx *sql.Tx, id int64) error {
+	var kind, catalogID, albumHint string
+	if err := tx.QueryRowContext(ctx, `SELECT kind, catalog_id, album_hint FROM pending_adds WHERE id = ?`, id).
+		Scan(&kind, &catalogID, &albumHint); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrPendingNotFound
+		}
+		return err
+	}
+	if err := requirePendingRow(tx.ExecContext(ctx, `DELETE FROM pending_adds WHERE id = ?`, id)); err != nil {
+		return err
+	}
+	switch domain.PendingAddKind(kind) {
+	case domain.PendingAlbum:
+		return detachRunsOfMissingRecord(ctx, tx, domain.ResourceAlbum, catalogID)
+	case domain.PendingPlaylist:
+		return detachRunsOfMissingRecord(ctx, tx, domain.ResourcePlaylist, catalogID)
+	case domain.PendingSong:
+		if albumHint != "" {
+			return detachRunsOfMissingRecord(ctx, tx, domain.ResourceAlbum, albumHint)
+		}
+	}
+	return nil
 }
 
 // detachRunsOfMissingRecord stores no record on the runs of kind/id when that

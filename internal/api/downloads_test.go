@@ -35,6 +35,54 @@ func TestCreateDownloadSplitsBatchAndDedupes(t *testing.T) {
 	}
 }
 
+// POST /downloads takes include for an artist link: the pending add it
+// queues carries it, and a value the API does not know is refused.
+func TestCreateDownloadPassesAnArtistsInclude(t *testing.T) {
+	tests := []struct {
+		include, want string
+	}{
+		{"", "all"},
+		{"all", "all"},
+		{"albums", "albums"},
+		{"singles", "singles"},
+	}
+	for _, tt := range tests {
+		server := newServer(t, Deps{})
+		body := `{"urls":["artist|us|9"]}`
+		if tt.include != "" {
+			body = `{"urls":["artist|us|9"],"include":"` + tt.include + `"}`
+		}
+		recorder := requestJSON(t, server.Routes(), http.MethodPost, "/api/v1/downloads", body)
+		if recorder.Code != http.StatusAccepted {
+			t.Fatalf("include %q: status = %d, body = %s", tt.include, recorder.Code, recorder.Body.String())
+		}
+		var pending struct {
+			Items []domain.PendingAdd `json:"items"`
+		}
+		pendingRecorder := requestJSON(t, server.Routes(), http.MethodGet, "/api/v1/library/pending", "")
+		if pendingRecorder.Code != http.StatusOK {
+			t.Fatalf("include %q: pending status = %d, body = %s", tt.include, pendingRecorder.Code, pendingRecorder.Body.String())
+		}
+		if err := json.Unmarshal(pendingRecorder.Body.Bytes(), &pending); err != nil {
+			t.Fatal(err)
+		}
+		if len(pending.Items) != 1 || pending.Items[0].Include != tt.want {
+			t.Fatalf("include %q: pending adds = %+v, want one with include %q", tt.include, pending.Items, tt.want)
+		}
+	}
+}
+
+func TestCreateDownloadRejectsAnUnknownInclude(t *testing.T) {
+	server := newServer(t, Deps{})
+	recorder := requestJSON(t, server.Routes(), http.MethodPost, "/api/v1/downloads", `{"urls":["artist|us|9"],"include":"eps"}`)
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	if body := recorder.Body.String(); !strings.Contains(body, "include must be all, albums or singles") {
+		t.Fatalf("body = %s, want the include rule", body)
+	}
+}
+
 func TestGetDownloadDerivesProgressFromItems(t *testing.T) {
 	server := newServer(t, Deps{})
 	ctx := context.Background()

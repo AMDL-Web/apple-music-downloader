@@ -41,9 +41,10 @@ function placeBy(button, items) {
  * onChoose(id). `label` names the button and the menu; `heading` titles the
  * sheet on a phone; `size` ('sm') and `disabled` style the button as Button's.
  * With `text` the button is a labelled secondary one (its `icon` first)
- * rather than the "…" glyph.
+ * rather than the "…" glyph; `caret` adds the downward chevron that says it
+ * opens a list of choices.
  */
-export function MenuButton({ label, title, heading, items, onChoose, className = '', size = '', disabled = false, text = '', icon = '' }) {
+export function MenuButton({ label, title, heading, items, onChoose, className = '', size = '', disabled = false, text = '', icon = '', caret = false }) {
   const [open, setOpen] = useState(null);
   const [headId] = useState(() => `menu-${++seq}-head`);
   const btn = useRef(null);
@@ -138,7 +139,7 @@ export function MenuButton({ label, title, heading, items, onChoose, className =
       ref=${btn}
       onKeyDown=${onButtonKey}
       onClick=${() => (open ? close(false) : show(false))}
-    >${text ? [icon ? html`<${Icon} key="i" name=${icon} />` : null, html`<span key="t">${text}</span>`] : html`<${Icon} name="more" />`}</button>`,
+    >${text ? [icon ? html`<${Icon} key="i" name=${icon} />` : null, html`<span key="t">${text}</span>`, caret ? html`<${Icon} key="c" name="chevron-down" size="sm" />` : null] : html`<${Icon} name="more" />`}</button>`,
     menu,
   ];
 }

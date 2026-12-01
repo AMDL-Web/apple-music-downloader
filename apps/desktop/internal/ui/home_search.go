@@ -11,10 +11,18 @@ import (
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/widgets"
 	"amdl/internal/client"
+	"amdl/internal/domain"
 )
 
-// confirmFor is how long "Download all" waits for its second click.
-const confirmFor = 4 * time.Second
+// artistDownloads are the parts of an artist's discography Download all
+// offers, each the include POST /downloads takes.
+var artistDownloads = []struct {
+	label, include string
+}{
+	{"All releases", domain.ArtistIncludeAll},
+	{"Albums only", domain.ArtistIncludeAlbums},
+	{"Singles & EPs only", domain.ArtistIncludeSingles},
+}
 
 // searchText is what the field searches for, and whether it is too long to.
 func (a *App) searchText() (term string, tooLong bool) {
@@ -568,8 +576,9 @@ func albumCount(ar *store.ArtistPages) string {
 	return plural(n, "album")
 }
 
-// downloadAll starts every album of the artist, after a second click: it
-// can be hundreds of tracks.
+// downloadAll queues an artist's releases: Download all opens the choices,
+// the whole discography or one part of it, each a step of its own since the
+// whole can be hundreds of tracks.
 func (a *App) downloadAll(c *ui.Context, k *Tokens, ar *store.ArtistPages) {
 	s := a.Store
 	if m, _ := s.HitMark(ar.Artist); m == store.MarkActive {
@@ -582,20 +591,23 @@ func (a *App) downloadAll(c *ui.Context, k *Tokens, ar *store.ArtistPages) {
 		pill(c, k, pillWait, nil, "Starting…")
 		return
 	}
-	armed := a.confirmAll == ar.ID && c.Now().Sub(a.confirmAt) < confirmFor
-	text, kind := "Download all", buttonPlain
-	if armed {
-		text, kind = "Start "+albumCount(ar)+"?", buttonPrimary
-		c.After(confirmFor - c.Now().Sub(a.confirmAt))
+	b := ui.ButtonBase(c).Height(34).PaddingX(12).Gap(6).Radius(radiusControl).AlignItems(ui.Center).Justify(ui.Center).
+		Background(k.Raise).Border(1, k.Line2).Label("Download all of the artist's releases, or only its albums or its singles and EPs")
+	if b.Hovered() {
+		b.Opacity(0.92)
 	}
-	if button(c, k, kind, text, icDown).Height(34).Label("Download every album of the artist").Clicked() {
-		if armed {
-			// The button stays armed until the answer replaces it.
-			a.download(ar.Artist)
-		} else {
-			a.confirmAll, a.confirmAt = ar.ID, c.Now()
+	b.PopoverMenuButton(func(m *ui.Menu) {
+		for _, choice := range artistDownloads {
+			if m.Item(choice.label).Chosen() {
+				s.SubmitHitWith(ar.Artist, nil, choice.include)
+			}
 		}
-	}
+	})
+	b.Cursor(ui.CursorPointer).Children(func() {
+		ui.Icon(c, icDown).FontSize(14).TextColor(k.Fg)
+		ui.Text(c, "Download all").FontSize(12.5).FontWeight(500).TextColor(k.Fg).SingleLine()
+		ui.Icon(c, icChevron).FontSize(12).TextColor(k.Muted)
+	})
 }
 
 // morePage is a group's "Show more", its loading line or its retry, one

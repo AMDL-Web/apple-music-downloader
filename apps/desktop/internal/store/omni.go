@@ -246,7 +246,7 @@ func (s *Store) Submit() {
 	}
 	o := &s.Omni
 	o.Submitting, o.SubmitSince = true, s.now()
-	s.submit(urls, nil, func(res domain.BatchSubmitResponse, err error) {
+	s.submit(urls, nil, client.SubmitOptions{}, func(res domain.BatchSubmitResponse, err error) {
 		o.Submitting = false
 		o.Result = &res
 		switch {
@@ -261,15 +261,15 @@ func (s *Store) Submit() {
 	})
 }
 
-// submit starts urls under overrides (nil: the backend's settings), adds
-// the jobs it created and hands the outcome to then on the UI thread.
-func (s *Store) submit(urls []string, overrides *config.DownloadOverrides, then func(domain.BatchSubmitResponse, error)) {
+// submit starts urls under overrides (nil: the backend's settings) and opts,
+// adds the jobs it created and hands the outcome to then on the UI thread.
+func (s *Store) submit(urls []string, overrides *config.DownloadOverrides, opts client.SubmitOptions, then func(domain.BatchSubmitResponse, error)) {
 	c, ctx := s.client, s.ctx
 	if c == nil {
 		return
 	}
 	go func() {
-		res, err := c.Submit(ctx, urls, overrides)
+		res, err := c.SubmitWith(ctx, urls, overrides, opts)
 		s.postIf(ctx, func() {
 			for _, r := range res.Results {
 				if r.Job != nil {

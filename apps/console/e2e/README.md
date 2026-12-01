@@ -25,6 +25,7 @@ starts it on a free port.
 |---|---|
 | `tests/shell.spec.mjs` | overview, primary navigation, library, command palette, phone tab bar |
 | `tests/download.spec.mjs` | search and start a download, a job running to done in Activity, the job drawer |
+| `tests/artist.spec.mjs` | an artist's Download all menu and the include it submits |
 | `tests/settings.spec.mjs` | settings edit and save, hooks add and edit, account log out and log in |
 | `tests/a11y.spec.mjs` | axe-core on the main pages in both themes; serious or critical violations fail |
 | `tests/screens.spec.mjs` | screenshot comparisons (see below) |

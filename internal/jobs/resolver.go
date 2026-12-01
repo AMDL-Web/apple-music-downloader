@@ -22,7 +22,9 @@ type Catalog interface {
 	// SongAlbumID is the catalog id of the album a song is placed in.
 	SongAlbumID(ctx context.Context, storefront, songID string) (string, error)
 	// ArtistAlbumIDs is the catalog ids of an artist's albums; include is
-	// "all" (every album the artist read returns) or "albums" (no singles).
+	// domain.ArtistIncludeAll (every album the artist read returns),
+	// domain.ArtistIncludeAlbums (no singles or EPs) or
+	// domain.ArtistIncludeSingles (only singles and EPs).
 	ArtistAlbumIDs(ctx context.Context, storefront, artistID, include string) ([]string, error)
 }
 
@@ -100,8 +102,12 @@ func (m *Manager) resolveOne(ctx context.Context, row domain.PendingAdd) {
 	for attempt := 1; ; attempt++ {
 		err := m.resolveRow(ctx, row)
 		if err == nil {
-			if err := m.store.DeletePending(ctx, row.ID); err != nil && !errors.Is(err, db.ErrPendingNotFound) {
-				logger.Error("delete a resolved pending add", "error", err)
+			remaining, err := m.store.CompletePending(ctx, row)
+			if err != nil {
+				logger.Error("complete a resolved pending add", "error", err)
+			}
+			if remaining {
+				m.resolveWake.broadcast()
 			}
 			m.pickWake.broadcast()
 			return
@@ -212,7 +218,7 @@ func (m *Manager) resolveRow(ctx context.Context, row domain.PendingAdd) error {
 		}
 		include := row.Include
 		if include == "" {
-			include = "all"
+			include = domain.ArtistIncludeAll
 		}
 		albumIDs, err := catalog.ArtistAlbumIDs(ctx, sf, row.CatalogID, include)
 		if err != nil {

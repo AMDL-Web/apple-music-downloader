@@ -159,20 +159,41 @@ export function seedJob(job, preview) {
   return out;
 }
 
+const INCLUDES = new Set(['all', 'albums', 'singles']);
+const sanitizeInclude = (v) => (typeof v === 'string' && INCLUDES.has(v) ? v : '');
+
 /**
- * Result rows for the page: [{url, view, job, deleted, preview}] where `job`
- * is the Job of an accepted URL, kept live by applyFeedToResults, and
+ * Result rows for the page: [{url, view, job, deleted, preview, include?}]
+ * where `job` is the Job of an accepted URL, kept live by applyFeedToResults,
  * `preview` the link's preview fields (previewOf(url), previewSeed), shown
- * until the job resolves.
+ * until the job resolves, and `include` an artist link's scope for Retry.
  */
-export function resultRows(pairs, previewOf = () => null) {
+export function resultRows(pairs, previewOf = () => null, include = '') {
+  const inc = sanitizeInclude(include);
   return pairs.map(({ url, result }) => ({
     url,
     view: result ? resultView(result) : { status: 'error', role: 'danger', icon: 'circle-x', label: 'No answer', message: 'The server did not report on this link', detail: '', retry: true },
     job: result && result.status === 'accepted' && result.job ? result.job : null,
     deleted: false,
     preview: previewSeed(previewOf(url)),
+    ...(inc ? { include: inc } : {}),
   }));
+}
+
+/**
+ * Groups URLs being retried by the `include` stored on their result row,
+ * keeping each group in URL order so a retry sends the same scope as the
+ * original submit.
+ */
+export function groupRetryByInclude(urls, rows) {
+  const byUrl = new Map((rows || []).map((r) => [r.url, sanitizeInclude(r.include)]));
+  const groups = new Map();
+  for (const url of urls || []) {
+    const inc = byUrl.get(url) || '';
+    if (!groups.has(inc)) groups.set(inc, []);
+    groups.get(inc).push(url);
+  }
+  return [...groups.entries()].map(([include, list]) => ({ include, urls: list }));
 }
 
 const time = (v) => {
@@ -275,7 +296,10 @@ export function parseStoredResults(raw) {
   try {
     const v = JSON.parse(raw);
     const rows = v && Array.isArray(v.rows)
-      ? v.rows.filter(isRow).map((r) => ({ url: r.url, view: r.view, job: r.job, deleted: r.deleted === true, preview: previewSeed(r.preview) }))
+      ? v.rows.filter(isRow).map((r) => {
+          const inc = sanitizeInclude(r.include);
+          return { url: r.url, view: r.view, job: r.job, deleted: r.deleted === true, preview: previewSeed(r.preview), ...(inc ? { include: inc } : {}) };
+        })
       : [];
     return rows.length ? { rows, overrides: sanitizeOverrides(v.overrides) } : null;
   } catch {

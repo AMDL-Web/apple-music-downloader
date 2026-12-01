@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -219,6 +220,8 @@ type fakeCatalog struct {
 	artistAlbums map[string][]string
 	err          error
 	calls        int
+	// includes are the include values the resolver asked for, in order.
+	includes []string
 }
 
 func (c *fakeCatalog) AccountStorefront(context.Context) (string, error) { return "cn", nil }
@@ -236,7 +239,8 @@ func (c *fakeCatalog) SongAlbumID(_ context.Context, storefront, songID string) 
 
 func (c *fakeCatalog) ArtistAlbumIDs(_ context.Context, _, artistID, include string) ([]string, error) {
 	c.calls++
-	if include != "all" {
+	c.includes = append(c.includes, include)
+	if !domain.ValidArtistInclude(include) {
 		return nil, errors.New("include = " + include)
 	}
 	return c.artistAlbums[artistID], nil
@@ -292,6 +296,88 @@ func TestResolverTurnsPendingAddsIntoRecords(t *testing.T) {
 	failed, _ := store.ListPending(ctx, domain.PendingAddFailed)
 	if len(failed) != 1 || failed[0].CatalogID != "444" || catalog.calls != 1 {
 		t.Fatalf("failed adds = %+v after %d reads, want song 444 failed after one read", failed, catalog.calls)
+	}
+}
+
+// An artist add's include reaches the catalog read: albums and singles each
+// ask the read for that part of the artist's releases.
+func TestResolverPassesTheArtistsInclude(t *testing.T) {
+	cfg := config.Default()
+	cfg.Download.MaxAttempts = 1
+	m, store := newRecordManager(t, keyedProcessor{}, cfg)
+	ctx := context.Background()
+	tests := []struct {
+		artistID, include string
+	}{{"9", domain.ArtistIncludeAlbums}, {"8", domain.ArtistIncludeSingles}}
+	for _, tt := range tests {
+		catalog := &fakeCatalog{artistAlbums: map[string][]string{tt.artistID: {tt.artistID + "01"}}}
+		m.SetCatalog(catalog)
+		resp := m.SubmitBatchWith(ctx, []string{"artist|us|" + tt.artistID}, nil, SubmitOptions{ArtistInclude: tt.include})
+		if resp.Accepted != 1 {
+			t.Fatalf("add = %+v, want artist %s accepted", resp, tt.artistID)
+		}
+		m.resolvePending(ctx)
+		if !slices.Equal(catalog.includes, []string{tt.include}) {
+			t.Fatalf("artist %s include reads = %v, want %q", tt.artistID, catalog.includes, tt.include)
+		}
+		if _, err := store.GetAlbum(ctx, tt.artistID+"01"); err != nil {
+			t.Fatalf("artist %s album = %v, want a record", tt.artistID, err)
+		}
+	}
+}
+
+type hookCatalog struct {
+	fakeCatalog
+	onArtist func(include string) []string
+}
+
+func (c *hookCatalog) ArtistAlbumIDs(_ context.Context, _, _ string, include string) ([]string, error) {
+	c.calls++
+	c.includes = append(c.includes, include)
+	return c.onArtist(include), nil
+}
+
+// A second submit with another include arriving while the resolver is reading
+// the artist is preserved: the first pass keeps the unresolved complement
+// pending and the next pass resolves it.
+func TestResolverPreservesInFlightArtistInclude(t *testing.T) {
+	cfg := config.Default()
+	cfg.Download.MaxAttempts = 1
+	m, store := newRecordManager(t, keyedProcessor{}, cfg)
+	ctx := context.Background()
+
+	submittedSecond := false
+	catalog := &hookCatalog{onArtist: func(include string) []string {
+		if include == domain.ArtistIncludeAlbums && !submittedSecond {
+			submittedSecond = true
+			resp := m.SubmitBatchWith(ctx, []string{"artist|us|77"}, nil, SubmitOptions{ArtistInclude: domain.ArtistIncludeSingles})
+			if resp.Accepted != 1 {
+				t.Errorf("in-flight singles add = %+v, want accepted", resp)
+			}
+		}
+		if include == domain.ArtistIncludeAlbums {
+			return []string{"7701"}
+		}
+		return []string{"7702"}
+	}}
+	m.SetCatalog(catalog)
+
+	if resp := m.SubmitBatchWith(ctx, []string{"artist|us|77"}, nil, SubmitOptions{ArtistInclude: domain.ArtistIncludeAlbums}); resp.Accepted != 1 {
+		t.Fatalf("albums add = %+v", resp)
+	}
+	m.resolvePending(ctx)
+	m.resolvePending(ctx)
+
+	if !slices.Equal(catalog.includes, []string{domain.ArtistIncludeAlbums, domain.ArtistIncludeSingles}) {
+		t.Fatalf("catalog reads = %v, want [albums singles]", catalog.includes)
+	}
+	for _, id := range []string{"7701", "7702"} {
+		if _, err := store.GetAlbum(ctx, id); err != nil {
+			t.Fatalf("album %s missing after two passes: %v", id, err)
+		}
+	}
+	if left, _ := store.ListPending(ctx, ""); len(left) != 0 {
+		t.Fatalf("pending left = %+v, want empty", left)
 	}
 }
 

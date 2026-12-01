@@ -12,6 +12,10 @@ type DownloadRequest struct {
 	// are rejected: a record downloads what it does not have, and a reset
 	// downloads again.
 	Overrides *config.DownloadOverrides `json:"overrides,omitempty"`
+	// Include picks an artist link's releases: "all" (the default), "albums"
+	// (full-length albums) or "singles" (singles and EPs). It is ignored for
+	// every other link type.
+	Include string `json:"include,omitempty"`
 }
 
 // MoveRequest is the body of POST /api/v1/downloads/{job_id}/move: where the

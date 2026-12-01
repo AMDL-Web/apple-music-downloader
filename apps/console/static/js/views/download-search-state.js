@@ -95,11 +95,12 @@ export function useSearch({ term, debounced, artistId, epoch, subscribeFeed }) {
 }
 
 /**
- * The page's side of the hits. download(hit) sends a song's, album's or playlist's url
- * alone through the page's `send` and `report` (its result joins the
+ * The page's side of the hits. download(hit, include) sends a song's, album's or
+ * playlist's url alone through the page's `send` and `report` (its result joins the
  * results), after the page's questions (`ask(hit, run, again)`, which
  * calls run(overrides)), and asks first through `setConfirm` for an artist,
- * whose url queues every album as an artist link does. again(hit, mark)
+ * whose url queues every album as an artist link does. include picks an
+ * artist's releases: 'all' (the default), 'albums' or 'singles'. again(hit, mark)
  * downloads a hit on disk again, replacing its files, after the page's
  * confirmation (a reset of its record, or another quality). openArtist(hit) opens the
  * artist over the results as a history entry (#/new?artist=), so Back, the
@@ -114,20 +115,26 @@ export function useSearch({ term, debounced, artistId, epoch, subscribeFeed }) {
  */
 export function useHitActions({ app, route, term, artistId, search, send, report, ask, setConfirm, clearNotes }) {
   const [busy, setBusy] = useState(() => new Set());
-  const sendHit = async (hit, overrides) => {
+  const sendHit = async (hit, overrides, include = '') => {
     if (busy.has(hit.url)) return;
     clearNotes();
     setBusy((b) => new Set(b).add(hit.url));
-    const { pairs, fail } = await send([hit.url], overrides);
+    const { pairs, fail } = await send([hit.url], overrides, include);
     setBusy((b) => new Set([...b].filter((u) => u !== hit.url)));
     if (pairs.length) search.recordSent(hit, pairs[0].result);
-    report(pairs, fail, () => hitPreview(hit), true, overrides);
+    report(pairs, fail, () => hitPreview(hit), true, overrides, include);
   };
-  const start = (hit, again = 0, mark = null) => {
+  const start = (hit, again = 0, mark = null, include = '') => {
     setConfirm(null);
-    if (!busy.has(hit.url)) ask(hit, (overrides) => sendHit(hit, overrides), again, mark);
+    if (!busy.has(hit.url)) ask(hit, (overrides) => sendHit(hit, overrides, include), again, mark);
   };
-  const download = (hit) => (hit.type === 'artist' ? setConfirm({ names: [hit.name], label: 'Download all', run: () => start(hit) }) : start(hit));
+  // The confirm's button names the part of the discography the choice queues
+  // (download-confirm.js).
+  const ARTIST_LABELS = { all: 'Download all', albums: 'Download albums', singles: 'Download singles & EPs' };
+  const download = (hit, include = '') => {
+    if (hit.type !== 'artist') return start(hit);
+    setConfirm({ names: [hit.name], label: ARTIST_LABELS[include] || ARTIST_LABELS.all, include, run: () => start(hit, 0, null, include) });
+  };
   const downloadAgain = (hit, mark) => start(hit, markedFiles(mark), mark);
 
   const opened = useRef(null);

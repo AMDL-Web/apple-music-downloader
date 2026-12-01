@@ -452,3 +452,69 @@ func TestRecordPinIsSetOnceAtAdd(t *testing.T) {
 		t.Fatalf("re-added pending = %+v, %v, want the first storefront kept", p, err)
 	}
 }
+
+func TestAddPendingMergesArtistIncludeAndCompletePreservesInFlightUpdate(t *testing.T) {
+	store := openStore(t)
+	ctx := context.Background()
+	now := mustTime(t, "2026-11-01T10:00:00Z")
+
+	// Submitting albums then singles unions to all (instead of overwriting).
+	a1, err := store.AddPending(ctx, domain.PendingAdd{Kind: domain.PendingArtist, CatalogID: "9", Source: domain.SourceManual, Include: domain.ArtistIncludeAlbums, AddedAt: now})
+	must(t, err)
+	if a1.Include != domain.ArtistIncludeAlbums {
+		t.Fatalf("first include = %q, want albums", a1.Include)
+	}
+	merged, err := store.AddPending(ctx, domain.PendingAdd{Kind: domain.PendingArtist, CatalogID: "9", Source: domain.SourceManual, Include: domain.ArtistIncludeSingles, AddedAt: now.Add(time.Second)})
+	must(t, err)
+	if merged.Include != domain.ArtistIncludeAll {
+		t.Fatalf("albums + singles = %q, want all", merged.Include)
+	}
+	// Narrowing all with albums keeps all.
+	kept, err := store.AddPending(ctx, domain.PendingAdd{Kind: domain.PendingArtist, CatalogID: "9", Source: domain.SourceManual, Include: domain.ArtistIncludeAlbums, AddedAt: now.Add(2 * time.Second)})
+	must(t, err)
+	if kept.Include != domain.ArtistIncludeAll {
+		t.Fatalf("all + albums = %q, want all", kept.Include)
+	}
+	// Completing the earlier albums snapshot while the row now holds all
+	// leaves the unresolved singles complement pending.
+	remaining, err := store.CompletePending(ctx, a1)
+	must(t, err)
+	if !remaining {
+		t.Fatalf("CompletePending(albums) remaining = false, want true")
+	}
+	rows, err := store.ListPending(ctx, domain.PendingAddPending)
+	must(t, err)
+	if len(rows) != 1 || rows[0].Include != domain.ArtistIncludeSingles {
+		t.Fatalf("after completing albums, pending = %+v, want one singles row", rows)
+	}
+	// Completing singles removes the row.
+	remaining, err = store.CompletePending(ctx, rows[0])
+	must(t, err)
+	if remaining {
+		t.Fatalf("CompletePending(singles) remaining = true, want false")
+	}
+	rows, err = store.ListPending(ctx, "")
+	must(t, err)
+	if len(rows) != 0 {
+		t.Fatalf("pending after final complete = %+v, want empty", rows)
+	}
+
+	// Overrides changed mid-flight also keep the row pending so the new
+	// overrides take effect on the next pass.
+	alac := []string{"alac"}
+	aac := []string{"aac"}
+	b1, err := store.AddPending(ctx, domain.PendingAdd{Kind: domain.PendingArtist, CatalogID: "10", Source: domain.SourceManual, Include: domain.ArtistIncludeAlbums, Overrides: &config.DownloadOverrides{QualityPriority: &alac}, AddedAt: now})
+	must(t, err)
+	_, err = store.AddPending(ctx, domain.PendingAdd{Kind: domain.PendingArtist, CatalogID: "10", Source: domain.SourceManual, Include: domain.ArtistIncludeSingles, Overrides: &config.DownloadOverrides{QualityPriority: &aac}, AddedAt: now.Add(time.Second)})
+	must(t, err)
+	remaining, err = store.CompletePending(ctx, b1)
+	must(t, err)
+	if !remaining {
+		t.Fatalf("CompletePending with changed overrides remaining = false, want true")
+	}
+	rows, err = store.ListPending(ctx, domain.PendingAddPending)
+	must(t, err)
+	if len(rows) != 1 || rows[0].Include != domain.ArtistIncludeAll {
+		t.Fatalf("after override change, pending = %+v, want all", rows)
+	}
+}

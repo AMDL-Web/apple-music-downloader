@@ -308,7 +308,8 @@ type PendingAdd struct {
 	Source    RecordSource `json:"source"`
 	Priority  int          `json:"priority"`
 	Paused    bool         `json:"paused"`
-	// Include is the artist filter (all or albums); empty for other kinds.
+	// Include is the artist filter: all, albums or singles; empty for other
+	// kinds.
 	Include string `json:"include,omitempty"`
 	// Overrides is the add's download overrides; nil for none. The records it
 	// becomes take them.
