@@ -721,3 +721,47 @@ func TestSetupCloseCancelsFFmpegDownloadAndPackageManagerCallsOnChanged(t *testi
 		t.Fatalf("package manager ffmpeg install changed=%d, want 1", changed)
 	}
 }
+
+func TestFFmpegVersionProbeRetriesAfterFailureAndDetectsInPlaceUpgrade(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "ffmpeg")
+	if err := os.WriteFile(bin, []byte("v7"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var calls atomic.Int32
+	h := newHarness(t, Deps{
+		GOOS:     "linux",
+		GOARCH:   "amd64",
+		LookPath: func(string) (string, error) { return "", errors.New("not found") },
+		Exists:   func(string) bool { return false },
+		Now:      clock(),
+		FFmpeg:   func(string) (string, string, error) { return bin, "system", nil },
+		FFmpegVersion: func(context.Context, string) (string, error) {
+			switch calls.Add(1) {
+			case 1:
+				return "", errors.New("transient error")
+			case 2:
+				return "7.0.2", nil
+			default:
+				return "8.1.4", nil
+			}
+		},
+	})
+
+	// Probe 1 fails: cache key must be cleared so the next Check retries.
+	h.Check("")
+	h.until(t, "probe 1 fail", func() bool { return calls.Load() == 1 && h.ffmpegVerKey == "" })
+
+	// Probe 2 succeeds with 7.0.2 (outdated).
+	h.Recheck()
+	h.Check("")
+	h.until(t, "probe 2 outdated", func() bool { return h.FFmpeg.Version == "7.0.2" && h.FFmpeg.Outdated })
+
+	// In-place upgrade replaces file at the same path (different size/mtime): re-probes to 8.1.4.
+	if err := os.WriteFile(bin, []byte("upgraded-v8-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.Recheck()
+	h.Check("")
+	h.until(t, "probe 3 upgraded", func() bool { return h.FFmpeg.Version == "8.1.4" && !h.FFmpeg.Outdated })
+}

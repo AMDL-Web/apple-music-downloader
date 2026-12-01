@@ -162,9 +162,13 @@ func (a *App) connectionSettings(c *ui.Context, k *Tokens) {
 	ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 		changed := d.RemoteURL != a.Settings.RemoteURL || d.WrapperAddress != a.wrapperNow() || d.FFmpeg != a.Settings.FFmpeg
 		if buttonOff(c, k, buttonPrimary, "Apply", nil, !changed).Clicked() {
+			prevFFmpeg := a.Settings.FFmpeg
 			next := a.Settings
 			next.RemoteURL, next.WrapperAddress, next.FFmpeg = d.RemoteURL, d.WrapperAddress, d.FFmpeg
 			a.Act.ApplySettings(next)
+			if a.Setup != nil && next.FFmpeg != prevFFmpeg {
+				a.Setup.CheckFFmpeg(next.FFmpeg)
+			}
 		}
 		if changed {
 			ui.Text(c, "Applying reconnects; downloads on the server keep going.").FontSize(11.5).TextColor(k.Faint)
@@ -475,11 +479,18 @@ func (a *App) ffmpegSettingsCard(c *ui.Context, k *Tokens, draft *string) {
 			}
 		case s.FFmpeg.InvalidOverride:
 			ui.Text(c, "Configured path was not found; edit or clear it and click Apply.").FontSize(11.5).TextColor(k.Bad).LineHeight(1.45)
-		case dl.State == setup.Failed && s.FFmpeg.State != setup.Ready:
+		case dl.State == setup.Failed:
 			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 				ui.Text(c, dl.Err).FontSize(11.5).TextColor(k.Bad).Grow(1).Shrink(1)
 				if dl.Available && button(c, k, buttonPlain, "Try again", nil).Clicked() {
 					s.DownloadFFmpeg()
+				}
+			})
+		case a.Settings.Mode == mode.Standalone && a.backendNeedsFFmpegRestart():
+			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.Text(c, "Restart AMDL to use this ffmpeg.").FontSize(11.5).TextColor(k.Muted).Grow(1).Shrink(1)
+				if button(c, k, buttonPlain, "Restart", nil).Clicked() {
+					a.Act.Reconnect()
 				}
 			})
 		case s.FFmpeg.State == setup.Missing && dl.Available:

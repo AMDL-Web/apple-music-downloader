@@ -111,4 +111,42 @@ func TestLocalBackendResolvesManagedFFmpegOnReResolve(t *testing.T) {
 	if b.FFmpeg != managedBin {
 		t.Fatalf("localBackend FFmpeg = %q, want %q", b.FFmpeg, managedBin)
 	}
+
+	// Demo/screenshot mode must not read managed FFmpeg from user data dir.
+	a.opts.Shots = t.TempDir()
+	if got := a.ffmpegDataDir(); got != "" {
+		t.Fatalf("Shots ffmpegDataDir = %q, want empty", got)
+	}
+	a.opts.Shots = ""
+
+	// Applying a new external wrapper captures b.Wrapper and clears wrapperApplied;
+	// refreshing FFmpeg for takeover keeps b.Wrapper intact.
+	a.settings.WrapperAddress = "http://127.0.0.1:41234"
+	a.settings.WrapperElsewhere = true
+	a.wrapperApplied = true
+	b2 := a.localBackend()
+	if b2.Wrapper != "http://127.0.0.1:41234" || a.wrapperApplied {
+		t.Fatalf("initial localBackend: Wrapper=%q wrapperApplied=%v", b2.Wrapper, a.wrapperApplied)
+	}
+	b2.FFmpeg = a.resolveFFmpegPath()
+	if b2.Wrapper != "http://127.0.0.1:41234" || b2.FFmpeg != managedBin {
+		t.Fatalf("after takeover refresh: Wrapper=%q FFmpeg=%q", b2.Wrapper, b2.FFmpeg)
+	}
+}
+
+func TestPostQueuesBeforeWindowReady(t *testing.T) {
+	a := &App{}
+	called := false
+	// Calling post before a.win exists must queue rather than panic on nil window.
+	a.post(func() { called = true })
+	a.postMu.Lock()
+	queued := len(a.pendingPosts)
+	a.postMu.Unlock()
+	if queued != 1 || called {
+		t.Fatalf("queued=%d called=%v, want 1 and false", queued, called)
+	}
+	a.markWindowReady() // nil win in unit test still marks ready and drains without panic
+	if !a.winReady {
+		t.Fatal("markWindowReady did not set winReady")
+	}
 }

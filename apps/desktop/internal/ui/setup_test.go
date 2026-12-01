@@ -599,4 +599,72 @@ func TestSettingsFFmpegCardDownloadAndOutdatedHint(t *testing.T) {
 	if !tt.HasText("ffmpeg 7.0.2 works, but 8 or later is recommended for 24-bit/96 kHz ALAC.") || !tt.HasText("Download 8.1.4 · 5.2 MB") {
 		t.Fatalf("settings outdated ffmpeg hint: %q", tt.Texts())
 	}
+
+	// Failed upgrade download still shows its error even while system ffmpeg is Ready.
+	a.Setup.FFmpegDL.State = setup.Failed
+	a.Setup.FFmpegDL.Err = "checksum mismatch"
+	tt.Frame()
+	if !tt.HasText("checksum mismatch") || !tt.HasText("Try again") {
+		t.Fatalf("settings failed upgrade should show error: %q", tt.Texts())
+	}
+
+	// After a successful upgrade while own backend still runs the old binary, offer Restart.
+	a.Setup.FFmpegDL.State = setup.Missing
+	a.Setup.FFmpegDL.Err = ""
+	a.Setup.FFmpeg = setup.Tool{State: setup.Ready, Path: "/data/ffmpeg/versions/v1/ffmpeg", Source: "downloaded", Version: "8.1.4"}
+	a.Store.Server.System = &client.SystemInfo{
+		Tools: []domain.Capability{{Name: "ffmpeg", Available: true, Path: "/usr/bin/ffmpeg"}},
+	}
+	tt.Frame()
+	if !tt.HasText("Restart AMDL to use this ffmpeg.") || !tt.HasText("Restart") {
+		t.Fatalf("settings upgrade mismatch should offer Restart: %q", tt.Texts())
+	}
+
+	// Clearing an invalid override and clicking Apply immediately re-checks FFmpeg and restores Download.
+	a.Settings.FFmpeg = "/missing/ffmpeg"
+	a.set.draft.FFmpeg = ""
+	a.Setup.CheckFFmpeg(a.Settings.FFmpeg)
+	tt.Frame()
+	if !a.Setup.FFmpeg.InvalidOverride || !tt.HasText("Configured path was not found") {
+		t.Fatalf("invalid override not shown in settings: %q", tt.Texts())
+	}
+	if err := tt.Click("Apply"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.Setup.FFmpeg.InvalidOverride || !tt.HasText("Download · 5.2 MB") {
+		t.Fatalf("after clearing invalid override via Apply: invalid=%v texts=%q", a.Setup.FFmpeg.InvalidOverride, tt.Texts())
+	}
+}
+
+func TestCanceledPackageInstallStillOffersDownloadAndSharedMissingLocalShowsService(t *testing.T) {
+	pin := ffmpeg.Pin{Tag: "ffmpeg-8.1.4-amdl.1", Version: "8.1.4"}
+	plat := ffmpeg.PlatformPin{Asset: "ff.zip", URL: "https://github.com/AMDL-Web/ffmpeg-builds/releases/download/t/ff.zip", SHA256: strings.Repeat("a", 64), Size: 5_200_000}
+
+	s := mode.DefaultSettings()
+	s.Mode = mode.Standalone
+	a, act, tt, _, _ := setupApp(t, s, mode.Standalone, func(d *setup.Deps) {
+		d.GOOS, d.GOARCH = "darwin", "arm64"
+		d.FFmpegPin = func(string, string) (ffmpeg.Pin, ffmpeg.PlatformPin, bool) { return pin, plat, true }
+		d.DownloadFFmpeg = func(context.Context, string, ffmpeg.Pin, ffmpeg.PlatformPin, func(wrapperhost.Progress)) (localffmpeg.Record, error) {
+			return localffmpeg.Record{Version: "8.1.4"}, nil
+		}
+	})
+	a.Setup.Run = &setup.Run{Tool: "ffmpeg", State: setup.Failed, Canceled: true, Command: "brew install ffmpeg"}
+	tt.Frame()
+	if !tt.HasText("Canceled") || !tt.HasText("Download") || !tt.HasText("Try again") {
+		t.Fatalf("canceled brew install should still offer Download: %q", tt.Texts())
+	}
+
+	// Shared backend with working custom ffmpeg shows its path even when local desktop discovery misses it.
+	a.Setup.Run = nil
+	a.Setup.FFmpeg = setup.Tool{State: setup.Missing}
+	act.shared = "PID 99 · amdl v2.1.2"
+	a.Store.Server.System = &client.SystemInfo{
+		Tools: []domain.Capability{{Name: "ffmpeg", Available: true, Path: "/opt/custom/bin/ffmpeg"}},
+	}
+	tt.Frame()
+	if !tt.HasText("/opt/custom/bin/ffmpeg · PID 99 · amdl v2.1.2") {
+		t.Fatalf("shared backend with custom ffmpeg should show its path: %q", tt.Texts())
+	}
 }

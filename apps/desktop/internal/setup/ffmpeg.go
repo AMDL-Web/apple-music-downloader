@@ -3,6 +3,8 @@ package setup
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"time"
 
 	"amdl/apps/desktop/internal/ffmpeg"
@@ -177,14 +179,23 @@ func (s *Setup) Close() {
 	s.CancelRun()
 }
 
-// probeFFmpegVersion queries path -version once per path off the UI thread so
-// Settings can show the active version and outdated-version guidance without
-// blocking frames.
-func (s *Setup) probeFFmpegVersion(path string) {
-	if path == "" || s.deps.FFmpegVersion == nil || s.ffmpegVerPath == path {
+func ffmpegFileKey(path string) string {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return path
+	}
+	return fmt.Sprintf("%s|%d|%d", path, fi.Size(), fi.ModTime().UnixNano())
+}
+
+// probeFFmpegVersion queries path -version once per file identity (path, size,
+// mtime) off the UI thread so Settings can show the active version and
+// outdated-version guidance without blocking frames, while picking up in-place
+// upgrades and retrying after failed probes.
+func (s *Setup) probeFFmpegVersion(path, key string) {
+	if path == "" || s.deps.FFmpegVersion == nil || s.ffmpegVerKey == key {
 		return
 	}
-	s.ffmpegVerPath = path
+	s.ffmpegVerKey = key
 	s.ffmpegVer = ""
 	s.ffmpegOutdated = false
 	go func() {
@@ -192,11 +203,16 @@ func (s *Setup) probeFFmpegVersion(path string) {
 		defer cancel()
 		v, err := s.deps.FFmpegVersion(ctx, path)
 		if err != nil || v == "" {
+			s.post(func() {
+				if s.ffmpegVerKey == key {
+					s.ffmpegVerKey = ""
+				}
+			})
 			return
 		}
 		outdated := ffmpeg.Outdated(v)
 		s.post(func() {
-			if s.ffmpegVerPath != path {
+			if s.ffmpegVerKey != key {
 				return
 			}
 			s.ffmpegVer = v

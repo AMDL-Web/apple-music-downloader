@@ -68,12 +68,17 @@ func (a *App) localBackend() local.Backend {
 		b.Wrapper = a.settings.WrapperAddress
 	}
 	a.wrapperApplied = false
-	if path, _, err := ffmpeg.Find(a.settings.FFmpeg, a.dirs.Resources, a.dirs.Data); err == nil {
-		b.FFmpeg = path
-	} else {
-		a.log.Warn("no ffmpeg; downloads will fail at remux", "error", err)
-	}
+	b.FFmpeg = a.resolveFFmpegPath()
 	return b
+}
+
+func (a *App) resolveFFmpegPath() string {
+	path, _, err := ffmpeg.Find(a.settings.FFmpeg, a.dirs.Resources, a.ffmpegDataDir())
+	if err != nil {
+		a.log.Warn("no ffmpeg; downloads will fail at remux", "error", err)
+		return ""
+	}
+	return path
 }
 
 // startOrAttach returns this computer's backend: another process's, named by
@@ -180,9 +185,10 @@ func (a *App) watchShared(gen int, b local.Backend, url string) {
 		if !replaceShared(rt, ok, url, &gone, time.Now()) {
 			continue
 		}
-		// Re-resolve localBackend on the UI thread before taking over so an
-		// ffmpeg downloaded while attached to the shared backend is picked up.
-		freshCh := make(chan local.Backend, 1)
+		// Refresh only FFmpeg on the UI thread before taking over so any
+		// ffmpeg downloaded while attached is picked up without discarding
+		// a pending b.Wrapper carried from the initial ApplySettings.
+		ffCh := make(chan string, 1)
 		aliveCh := make(chan bool, 1)
 		a.post(func() {
 			if a.gen != gen || a.quitting {
@@ -190,12 +196,12 @@ func (a *App) watchShared(gen int, b local.Backend, url string) {
 				return
 			}
 			aliveCh <- true
-			freshCh <- a.localBackend()
+			ffCh <- a.resolveFFmpegPath()
 		})
 		if !<-aliveCh {
 			return
 		}
-		b = <-freshCh
+		b.FFmpeg = <-ffCh
 		own, shared, err := startOrAttach(b)
 		done := make(chan bool, 1)
 		a.post(func() {

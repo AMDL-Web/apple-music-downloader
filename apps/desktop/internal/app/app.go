@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -87,6 +88,11 @@ type App struct {
 	menuSet, menuSidebar bool
 	// appearance is the theme source last handed to MyGo (syncAppearance).
 	appearance mygo.ThemeSource
+
+	// postMu guards early background callbacks posted before a.win is created.
+	postMu       sync.Mutex
+	winReady     bool
+	pendingPosts []func()
 }
 
 // Run runs the app until it quits.
@@ -128,14 +134,14 @@ func (a *App) ready() {
 	a.view.Motion = motion.New(a.post, filepath.Join(dirs.Cache, "motion"), a.log)
 	a.view.ScrollbarsAlways = scrollbarsAlways()
 	a.view.Capture = func() ([]byte, error) { return a.win.CapturePage() }
-	deps := setup.SystemDeps(dirs.Resources, dirs.Data, wrapperhost.Home{Dir: a.wrapperDir()},
+	ffDataDir := a.ffmpegDataDir()
+	deps := setup.SystemDeps(dirs.Resources, ffDataDir, wrapperhost.Home{Dir: a.wrapperDir()},
 		wrapperhost.Releases{Client: &http.Client{}}, func(ctx context.Context) (wrapperhost.Pin, error) {
 			pin, _, err := wrapperhost.CurrentPin(ctx, &http.Client{})
 			return pin, err
 		})
 	if a.demo != nil || a.opts.Shots != "" {
 		// Demo and screenshot runs never read or write managed FFmpeg files.
-		deps.DataDir = ""
 		deps.DownloadFFmpeg = nil
 		deps.FFmpegVersion = nil
 	}
@@ -185,6 +191,7 @@ func (a *App) ready() {
 			a.syncMenu()
 		}),
 	})
+	a.markWindowReady()
 	keepOnScreen(a.win)
 	mygo.Theme.OnUpdated(func() {
 		opaque := a.opaque()
@@ -272,11 +279,20 @@ func keepOnScreen(w *mygo.Window) {
 	}
 }
 
+// ffmpegDataDir returns the data directory used for managed FFmpeg lookup,
+// or "" in demo and screenshot runs so they never touch managed files on disk.
+func (a *App) ffmpegDataDir() string {
+	if a.demo != nil || a.opts.Shots != "" {
+		return ""
+	}
+	return a.dirs.Data
+}
+
 // findFFmpeg gives the motion covers the ffmpeg the settings lead to. In
 // remote mode the backend's own ffmpeg is on its machine, so motion covers
 // need one here too; without one the stills show.
 func (a *App) findFFmpeg() {
-	p, _, err := ffmpeg.Find(a.settings.FFmpeg, a.dirs.Resources, a.dirs.Data)
+	p, _, err := ffmpeg.Find(a.settings.FFmpeg, a.dirs.Resources, a.ffmpegDataDir())
 	if err != nil {
 		a.log.Info("no ffmpeg for motion covers", "error", err)
 	}
@@ -331,9 +347,37 @@ func appearanceOf(v *appui.App) mygo.ThemeSource {
 }
 
 // post runs fn on the UI thread, then refreshes what the shell shows, and
-// redraws the window.
+// redraws the window. Callbacks posted before the main window exists are
+// queued and flushed once markWindowReady runs.
 func (a *App) post(fn func()) {
-	a.win.Update(func() {
+	a.postMu.Lock()
+	if !a.winReady {
+		a.pendingPosts = append(a.pendingPosts, fn)
+		a.postMu.Unlock()
+		return
+	}
+	win := a.win
+	a.postMu.Unlock()
+	a.dispatchPost(win, fn)
+}
+
+func (a *App) markWindowReady() {
+	a.postMu.Lock()
+	a.winReady = true
+	win := a.win
+	queued := a.pendingPosts
+	a.pendingPosts = nil
+	a.postMu.Unlock()
+	if win == nil {
+		return
+	}
+	for _, fn := range queued {
+		a.dispatchPost(win, fn)
+	}
+}
+
+func (a *App) dispatchPost(win *mygo.Window, fn func()) {
+	win.Update(func() {
 		fn()
 		if a.shell != nil {
 			a.shell.Sync(a.store.Summary())

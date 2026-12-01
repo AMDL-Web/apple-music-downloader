@@ -56,6 +56,28 @@ func (a *App) ffmpegToolRow(c *ui.Context, k *Tokens) {
 		}, func() {
 			a.installHow(c, k, "ffmpeg", t.Install)
 		})
+	case run != nil && run.State == setup.Failed && t.State != setup.Ready && dl.Available && !t.InvalidOverride:
+		status := "Failed · " + run.Err
+		if run.Canceled {
+			status = "Canceled"
+		}
+		setupRow(c, k, "ffmpeg", setup.Failed, "ffmpeg", status, false, func() {
+			if button(c, k, buttonGhost, "Choose…", nil).Clicked() {
+				a.chooseFFmpeg()
+			}
+			if button(c, k, buttonGhost, "Try again", nil).Clicked() {
+				s.Install("ffmpeg", a.Settings.FFmpeg)
+			}
+			if button(c, k, buttonPlain, "Download", nil).Clicked() {
+				s.DismissRun()
+				s.DownloadFFmpeg()
+			}
+		}, func() {
+			a.commandBox(c, k, run.Command, nil)
+			if len(run.Lines) > 0 {
+				outputTail(c, k, run.Lines)
+			}
+		})
 	case t.State == setup.Missing && dl.Available && (run == nil || run.State != setup.Failed):
 		var body func()
 		if a.su.ffmpegAlt {

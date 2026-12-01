@@ -35,6 +35,9 @@ func (a *App) ApplySettings(s mode.Settings) {
 	}
 	if s.FFmpeg != prev.FFmpeg {
 		a.findFFmpeg()
+		if a.view != nil && a.view.Setup != nil {
+			a.view.Setup.CheckFFmpeg(s.FFmpeg)
+		}
 	}
 	if a.updater != nil && (s.AutoCheckUpdates != prev.AutoCheckUpdates ||
 		s.AutoDownloadUpdates != prev.AutoDownloadUpdates ||

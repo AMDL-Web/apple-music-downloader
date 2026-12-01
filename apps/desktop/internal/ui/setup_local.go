@@ -383,10 +383,11 @@ func (a *App) setupCode(c *ui.Context, k *Tokens) {
 
 // ffmpegRow is ffmpeg here, and whether the running backend uses it: one
 // downloaded or changed after our own backend started needs a restart, while a
-// shared backend shows the path that process currently uses.
+// shared backend shows the path that process currently uses even when desktop
+// local discovery does not find it.
 func (a *App) ffmpegRow(c *ui.Context, k *Tokens, applied bool) setup.State {
 	t := a.Setup.FFmpeg
-	if applied && t.State == setup.Ready && a.Setup.FFmpegDL.State != setup.Working {
+	if applied && a.Setup.FFmpegDL.State != setup.Working {
 		if sys := a.Store.Server.System; sys != nil {
 			cap, hasCap := toolCapability(sys.Tools, "ffmpeg")
 			if shared := a.Act.Shared(); shared != "" {
@@ -398,7 +399,7 @@ func (a *App) ffmpegRow(c *ui.Context, k *Tokens, applied bool) setup.State {
 					setupRow(c, k, "ffmpeg", setup.Ready, "ffmpeg", cap.Path+" · "+shared, true, nil, nil)
 					return setup.Ready
 				}
-			} else if !hasCap || !cap.Available || (cap.Path != "" && !sameToolPath(cap.Path, t.Path)) {
+			} else if a.backendNeedsFFmpegRestart() {
 				setupRow(c, k, "ffmpeg", setup.Missing, "ffmpeg", t.Path+" · restart to use it", true, func() {
 					if button(c, k, buttonPlain, "Restart", nil).Clicked() {
 						a.Act.Reconnect()
@@ -410,6 +411,25 @@ func (a *App) ffmpegRow(c *ui.Context, k *Tokens, applied bool) setup.State {
 	}
 	a.ffmpegToolRow(c, k)
 	return t.State
+}
+
+// backendNeedsFFmpegRestart reports whether the app's own running standalone
+// backend has no ffmpeg or is still running a different ffmpeg path than the
+// one desktop Setup currently resolved.
+func (a *App) backendNeedsFFmpegRestart() bool {
+	if a.Setup == nil || a.Act.Shared() != "" || a.Setup.FFmpegDL.State == setup.Working {
+		return false
+	}
+	t := a.Setup.FFmpeg
+	if t.State != setup.Ready {
+		return false
+	}
+	sys := a.Store.Server.System
+	if sys == nil {
+		return false
+	}
+	cap, hasCap := toolCapability(sys.Tools, "ffmpeg")
+	return !hasCap || !cap.Available || (cap.Path != "" && !sameToolPath(cap.Path, t.Path))
 }
 
 func toolCapability(tools []domain.Capability, name string) (domain.Capability, bool) {

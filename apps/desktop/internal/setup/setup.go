@@ -130,7 +130,7 @@ type Setup struct {
 	checked        time.Time
 	updateChecked  time.Time
 	testGen        int
-	ffmpegVerPath  string
+	ffmpegVerKey   string
 	ffmpegVer      string
 	ffmpegOutdated bool
 }
@@ -237,11 +237,12 @@ func (s *Setup) findFFmpeg(override string) Tool {
 				return t
 			}
 		}
-		if s.ffmpegVerPath == p && s.ffmpegVer != "" {
+		key := ffmpegFileKey(p)
+		if s.ffmpegVerKey == key && s.ffmpegVer != "" {
 			t.Version = s.ffmpegVer
 			t.Outdated = s.ffmpegOutdated
 		} else {
-			s.probeFFmpegVersion(p)
+			s.probeFFmpegVersion(p, key)
 		}
 		return t
 	}
