@@ -32,7 +32,11 @@ func (s *Server) createDownload(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, &req, true) {
 		return
 	}
-	s.submit(w, r, req.URLs, req.Overrides, jobs.SubmitOptions{}, false)
+	if !domain.ValidArtistInclude(req.Include) {
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "include must be all, albums or singles")
+		return
+	}
+	s.submit(w, r, req.URLs, req.Overrides, jobs.SubmitOptions{ArtistInclude: req.Include}, false)
 }
 
 // submit adds the links of POST /downloads and POST /library/add. With now,

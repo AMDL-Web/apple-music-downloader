@@ -37,7 +37,7 @@ by meaning.
 | `playlists get <playlist_id> [--storefront]` | `GET /playlists/{playlist_id}` | read |
 | `lookup <url>` | `POST /lookup` | read |
 | `quality <url>` | `POST /quality` | read |
-| `download <url>... [--codec] [--codec-fallback] [--max-sample-rate] [--max-bit-depth] [--wait\|--watch] [--timeout] [--progress-interval]` | `POST /downloads` | write |
+| `download <url>... [--codec] [--codec-fallback] [--max-sample-rate] [--max-bit-depth] [--include all\|albums\|singles] [--wait\|--watch] [--timeout] [--progress-interval]` | `POST /downloads` | write |
 | `jobs list [--status] [--type] [--q] [--sort] [--order] [--limit] [--offset]` | `GET /downloads` | read |
 | `jobs get <job_id> [--view summary\|full]` | `GET /downloads/{job_id}` | read |
 | `jobs watch [<job_id>] [--types] [--progress-interval] [--timeout]` | the job's event stream, or the overview feed | read |
@@ -46,7 +46,7 @@ by meaning.
 | `jobs delete <job_id>` | `DELETE /downloads/{job_id}?record=true` (a record's run deletes its record, as in the apps) | destructive |
 | `library list [--state] [--flag] [--source] [--q] [--sort] [--limit] [--offset]`, `library playlists [same]` | `GET /library/albums`, `GET /library/playlists` | read |
 | `library get <id>`, `library playlist <id>`, `library summary` | `GET /library/albums/{id}`, `GET /library/playlists/{id}`, `GET /library/summary` | read |
-| `library add --urls [--codecs] [--now] [--include all\|albums]` | `POST /library/add` | write |
+| `library add --urls [--codecs] [--now] [--include all\|albums\|singles]` | `POST /library/add` | write |
 | `library download <kind> <id> [--codec] [--songs] [--now]`, `library pause <kind> <id>`, `library resume <kind> <id>` | `POST /library/{kind}/{id}/download`, `…/pause`, `…/resume` | write |
 | `library reset <kind> <id> --what [--slot] [--songs] [--codecs] [--states]`, `library reset-all --what --filter <json> [--kind]` | `POST /library/{kind}/{id}/reset`, `POST /library/reset` | destructive |
 | `library delete <kind> <id>` | `DELETE /library/{kind}/{id}` | destructive |

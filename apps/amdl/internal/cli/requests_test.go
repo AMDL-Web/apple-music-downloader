@@ -80,6 +80,11 @@ func TestCommandsSendTheirRequests(t *testing.T) {
 			want: []string{"DELETE /api/v1/downloads/job_x?record=true"}},
 		{args: []string{"download", "https://music.apple.com/us/artist/x/1", "--watch", "--progress-interval", "20s"}, answer: pending,
 			want: []string{`POST /api/v1/downloads {"urls":["https://music.apple.com/us/artist/x/1"]}`}},
+		// An artist link's releases reach the body as include.
+		{args: []string{"download", "https://music.apple.com/us/artist/x/1", "--include", "singles"}, answer: pending,
+			want: []string{`POST /api/v1/downloads {"include":"singles","urls":["https://music.apple.com/us/artist/x/1"]}`}},
+		// Refused before anything is sent.
+		{args: []string{"download", "https://music.apple.com/us/artist/x/1", "--include", "eps"}},
 		{args: []string{"library", "check", "--kind", "albums", "--id", "1"},
 			want: []string{`POST /api/v1/library/check {"id":"1","kind":"albums"}`}},
 		// An account named by region, Apple ID or id reaches the route as

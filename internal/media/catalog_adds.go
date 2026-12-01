@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 
+	"amdl/internal/applemusic"
+	"amdl/internal/domain"
 	"amdl/internal/jobs"
 )
 
@@ -79,9 +81,10 @@ func (d *Downloader) SongAlbumID(ctx context.Context, storefront, songID string)
 	return song.AlbumID, nil
 }
 
-// ArtistAlbumIDs implements jobs.Catalog with the artist's album list: every
-// album the artist read returns for include "all", the ones that are not
-// singles for "albums".
+// ArtistAlbumIDs implements jobs.Catalog with the artist's album list:
+// include domain.ArtistIncludeAll keeps every album the artist read returns,
+// domain.ArtistIncludeAlbums only the full-length ones, and
+// domain.ArtistIncludeSingles only singles and EPs (singleOrEP).
 func (d *Downloader) ArtistAlbumIDs(ctx context.Context, storefront, artistID, include string) ([]string, error) {
 	artist, err := d.catalog.ArtistAlbums(ctx, storefront, artistID)
 	if err != nil {
@@ -89,10 +92,33 @@ func (d *Downloader) ArtistAlbumIDs(ctx context.Context, storefront, artistID, i
 	}
 	ids := make([]string, 0, len(artist.Albums))
 	for _, album := range artist.Albums {
-		if include == "albums" && album.IsSingle {
-			continue
+		switch include {
+		case domain.ArtistIncludeAlbums:
+			if singleOrEP(album) {
+				continue
+			}
+		case domain.ArtistIncludeSingles:
+			if !singleOrEP(album) {
+				continue
+			}
 		}
 		ids = append(ids, album.ID)
 	}
 	return ids, nil
+}
+
+// singleOrEP reports whether album is a single or an EP: what
+// domain.ArtistIncludeSingles adds and domain.ArtistIncludeAlbums leaves out.
+// attributes.isSingle is set on singles, but Apple does not set it on EPs —
+// an EP arrives as an ordinary album whose storefront title ends in " - EP"
+// (a single's title ends in " - Single", which is the second witness for a
+// single whose isSingle is missing). The title suffix is the only EP witness
+// the catalog API gives, so a release Apple titles without it reads as a
+// full-length album.
+func singleOrEP(album applemusic.Collection) bool {
+	if album.IsSingle {
+		return true
+	}
+	name := strings.ToLower(strings.TrimSpace(album.Name))
+	return strings.HasSuffix(name, " - single") || strings.HasSuffix(name, " - ep")
 }

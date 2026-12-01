@@ -479,7 +479,9 @@ curl -X POST http://localhost:18080/api/v1/downloads \
 ```
 
 `urls` is a list; each entry may itself hold several URLs separated by whitespace, commas
-or semicolons, up to 100 in all. Each URL is reported back in `results[]` with a `status`
+or semicolons, up to 100 in all. `include` picks an artist link's releases (`all`, the
+default, `albums` or `singles`; see below) and is ignored for every other link type. Each
+URL is reported back in `results[]` with a `status`
 and, unless it was accepted, an `error` object `{code, message, details?}`:
 
 | `status` | `error.code` |
@@ -511,8 +513,11 @@ read in its pinned storefront (`pinned_storefront`): the link's when an account 
 else the default account's, so a `jp` link downloads the `jp` track list with a `jp`
 account and the default account's list without one. The wrapper must serve the pinned
 storefront, else the link is `decryptor_unavailable` naming both. A station link is a one-off run read in
-its own storefront. An artist link adds every album the artist read returns; `POST
-/library/add` with `include: "albums"` leaves singles out.
+its own storefront. An artist link adds the releases `include` picks: every
+one the artist read returns (the default, `all`), only the full-length albums
+(`albums`), or only the singles and EPs (`singles`). A release counts as a
+single or an EP when Apple sets `isSingle` on it or titles it `… - Single` or
+`… - EP`: EPs carry no `isSingle`, so the title is their only witness.
 
 For album links carrying `?i=<song_id>`, `catalog.album_track_url_mode` decides the task
 type: `song` (default) treats it as a single-song job using the `i` parameter, `album`

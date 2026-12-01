@@ -351,7 +351,7 @@ type libraryAddRequest struct {
 	Overrides *config.DownloadOverrides `json:"overrides,omitempty"`
 	// Now moves each run the add queues to the front.
 	Now bool `json:"now,omitempty"`
-	// Include picks an artist link's albums: all or albums.
+	// Include picks an artist link's albums: all, albums or singles.
 	Include string `json:"include,omitempty"`
 }
 
@@ -362,8 +362,8 @@ func (s *Server) addToLibrary(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, &req, true) {
 		return
 	}
-	if req.Include != "" && req.Include != "all" && req.Include != "albums" {
-		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "include must be all or albums")
+	if !domain.ValidArtistInclude(req.Include) {
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "include must be all, albums or singles")
 		return
 	}
 	if len(req.Codecs) > 0 {

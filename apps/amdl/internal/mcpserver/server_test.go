@@ -170,7 +170,7 @@ func TestSearchThenDownloadInTwoCalls(t *testing.T) {
 	if isErr || url == "" {
 		t.Fatalf("search = %v", hits)
 	}
-	out, isErr := s.call(t, "start_download", map[string]any{"urls": []string{url}, "codec_priority": []string{"alac"}})
+	out, isErr := s.call(t, "start_download", map[string]any{"urls": []string{url}, "include": "singles", "codec_priority": []string{"alac"}})
 	acc := out["accepted"].([]any)
 	if isErr || len(acc) != 1 || acc[0].(map[string]any)["job_id"] != "job_a" || acc[0].(map[string]any)["resource"].(map[string]any)["id"] != "1" {
 		t.Fatalf("start_download = %v", out)
@@ -178,6 +178,9 @@ func TestSearchThenDownloadInTwoCalls(t *testing.T) {
 	body := submitted.Load().(map[string]any)
 	if body["overrides"].(map[string]any)["quality_priority"].([]any)[0] != "alac" {
 		t.Errorf("submitted = %v", body)
+	}
+	if body["include"] != "singles" {
+		t.Errorf("submitted include = %v, want singles", body["include"])
 	}
 }
 

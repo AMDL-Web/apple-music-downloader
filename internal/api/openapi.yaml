@@ -1718,7 +1718,8 @@ paths:
       description: |
         POST /api/v1/downloads with three more fields: codecs (the codec order
         of the main slots the add creates), now (each queued run starts next)
-        and include (an artist link's albums). The answer is the same.
+        and include (an artist link's albums, as DownloadRequest.include). The
+        answer is the same.
       operationId: addToLibrary
       requestBody:
         required: true
@@ -2259,7 +2260,10 @@ paths:
         album, an artist and a library playlist's songs become pending adds
         that the resolver reads into records (status pending, no job yet); a
         record whose every wanted track is done answers already_downloaded and
-        queues nothing; a station is a one-off run. Each download is a new
+        queues nothing; a station is a one-off run. An artist link's include
+        picks which of the artist's releases it adds: all (the default), or
+        albums or singles, which read the artist's album list and keep only the
+        full-length albums or only the singles and EPs. Each download is a new
         job. The optional overrides field is stored on the record and applies
         to its runs. The media-user-token is the account's, which amdl reads
         from the wrapper (never one from the request), and every enabled hooks.yaml entry that matches runs for
@@ -3922,6 +3926,14 @@ components:
             request adds. Omitted fields keep the current runtime configuration.
             They are stored on the record (the latest add's win) and copied into
             each of its runs, so they apply after a retry or a restart recovery.
+        include:
+          type: string
+          enum: [all, albums, singles]
+          default: all
+          description: >-
+            An artist link's releases: all of them, albums (the full-length
+            albums, leaving singles and EPs out) or singles (only the singles
+            and EPs). Ignored for every other link type.
     DownloadOverrides:
       type: object
       additionalProperties: false
@@ -5565,7 +5577,7 @@ components:
         paused: {type: boolean, description: Becomes paused records (the 1.x import).}
         include:
           type: string
-          enum: [all, albums]
+          enum: [all, albums, singles]
           description: An artist add's albums.
         overrides:
           $ref: '#/components/schemas/DownloadOverrides'
@@ -5668,9 +5680,12 @@ components:
           description: Each run the add queues starts next (priority 0).
         include:
           type: string
-          enum: [all, albums]
+          enum: [all, albums, singles]
           default: all
-          description: An artist link's albums; albums leaves singles out.
+          description: >-
+            An artist link's releases: all of them, albums (the full-length
+            albums, leaving singles and EPs out) or singles (only the singles
+            and EPs).
     RecordDownloadRequest:
       type: object
       additionalProperties: false

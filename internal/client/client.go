@@ -336,14 +336,27 @@ func (c *Client) Download(ctx context.Context, id string) (DownloadDetail, error
 	return d, err
 }
 
+// SubmitOptions are a submit's choices beyond its links and overrides.
+type SubmitOptions struct {
+	// Include picks an artist link's releases: "all" (the default),
+	// "albums" or "singles". It is ignored for every other link type.
+	Include string
+}
+
 // Submit posts a batch to POST /api/v1/downloads. When no URL was accepted
 // the backend answers with an error whose details are the batch result; Submit
 // returns that result alongside the APIError, so a caller can show each URL's
 // reason either way.
 func (c *Client) Submit(ctx context.Context, urls []string, overrides *config.DownloadOverrides) (domain.BatchSubmitResponse, error) {
+	return c.SubmitWith(ctx, urls, overrides, SubmitOptions{})
+}
+
+// SubmitWith is Submit with options, for a batch whose links need more than
+// urls and overrides.
+func (c *Client) SubmitWith(ctx context.Context, urls []string, overrides *config.DownloadOverrides, opts SubmitOptions) (domain.BatchSubmitResponse, error) {
 	var res domain.BatchSubmitResponse
 	err := c.do(ctx, http.MethodPost, "/api/v1/downloads", nil,
-		domain.DownloadRequest{URLs: urls, Overrides: overrides}, &res, http.StatusAccepted)
+		domain.DownloadRequest{URLs: urls, Overrides: overrides, Include: opts.Include}, &res, http.StatusAccepted)
 	var apiErr *APIError
 	if errors.As(err, &apiErr) && len(apiErr.Details) > 0 {
 		// A details body that is not a batch result leaves res empty, and the
