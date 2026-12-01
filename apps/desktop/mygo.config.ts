@@ -1,5 +1,18 @@
 // How MyGo's CLI packages the desktop app (`make desktop`, `make desktop-web`).
 // The fields are MyGo's: https://github.com/egoist/mygo/blob/main/docs/configuration.md
+//
+// Signed auto-updates (`mygo.Updater`) activate when MYGO_UPDATER_PUBLIC_KEY
+// or MYGO_UPDATER_PRIVATE_KEY is set: the Ed25519 private key holds the 32-byte
+// public key in its last 32 bytes, so CI only needs MYGO_UPDATER_PRIVATE_KEY.
+const updaterPublicKey = (() => {
+  const pub = process.env.MYGO_UPDATER_PUBLIC_KEY?.trim();
+  if (pub) return pub;
+  const priv = process.env.MYGO_UPDATER_PRIVATE_KEY?.trim();
+  if (!priv) return "";
+  const raw = Buffer.from(priv, "base64");
+  return raw.length === 64 ? raw.subarray(32).toString("base64") : "";
+})();
+
 export default {
   name: "AMDL",
   // The packages' file names: apart from the amdl command line's release
@@ -11,6 +24,14 @@ export default {
   version: process.env.DESKTOP_VERSION || "0.0.0",
   icon: "icon.png",
   out: "build",
+  ...(updaterPublicKey
+    ? {
+        updates: {
+          publicKey: updaterPublicKey,
+          github: "AMDL-Web/apple-music-downloader",
+        },
+      }
+    : {}),
   linux: {
     comment: "Download music from Apple Music",
     categories: ["AudioVideo", "Audio"],

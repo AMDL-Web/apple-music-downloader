@@ -9,6 +9,8 @@ import (
 	"amdl/apps/desktop/internal/ffmpeg"
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/setup"
+	"amdl/apps/desktop/internal/updater"
+	"amdl/internal/buildinfo"
 )
 
 // The app's own settings: where downloads run, and how the app looks and
@@ -270,8 +272,17 @@ func (a *App) appearanceSettings(c *ui.Context, k *Tokens) {
 }
 
 func (a *App) aboutSettings(c *ui.Context, k *Tokens) {
+	info := buildinfo.Get()
+	ver := updater.DisplayVersion(info.Version)
+	if a.Updater != nil && a.Updater.Current != "" {
+		ver = a.Updater.Current
+	}
+	if commit := shortCommit(info.Commit); commit != "" {
+		ver += " (" + commit + ")"
+	}
 	ui.Column(c).Gap(6).Children(func() {
 		display(c, "AMDL", 28)
+		mono(c, ver, 12).TextColor(k.Muted)
 		ui.Text(c, "Downloads music from Apple Music. Free software under the GNU AGPL 3.0.").TextColor(k.Muted)
 		ui.Text(c, "Built with MyGo (MIT). ffmpeg, when shipped with the app, is under the LGPL.").FontSize(12).TextColor(k.Faint)
 		ui.Text(c, "JetBrains Mono © 2020 The JetBrains Mono Project Authors, under the SIL Open Font License 1.1.").FontSize(12).TextColor(k.Faint)

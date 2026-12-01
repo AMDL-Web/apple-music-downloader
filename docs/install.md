@@ -117,6 +117,15 @@ it, optionally with the account's disk. The packages carry neither ffmpeg nor
 QEMU. The app keeps its settings beside the backend's files ([Where files go](#where-files-go)),
 which uninstalling the app leaves in place.
 
+The desktop app checks for updates under Settings › Updates, with options to check
+automatically, download updates in the background, and include prereleases. Releases
+built with an Ed25519 update signing key (`MYGO_UPDATER_PRIVATE_KEY` from
+`go tool mygo keygen`) attach signed update archives, delta patches, and per-platform
+`update-<os>-<arch>.json` manifests so writable installs (the Windows installer, Linux
+`.tar.gz` unpacked to a user folder, and writable macOS `.app` bundles) update in place
+and restart. System-wide installs such as the `.deb` package still check GitHub Releases
+and open the release page to upgrade through the package manager.
+
 `make desktop` builds the packages from a clone, for this machine or the
 `DESKTOP_PLATFORMS` given, into `apps/desktop/build/`. It needs Node.js, which MyGo's
 CLI reads `apps/desktop/mygo.config.ts` with; disk images are made on macOS only, and the

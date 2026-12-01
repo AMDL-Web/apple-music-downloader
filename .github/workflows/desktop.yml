@@ -83,6 +83,9 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
           PLATFORMS: ${{ matrix.platforms }}
+          GH_TOKEN: ${{ github.token }}
+          MYGO_UPDATER_PUBLIC_KEY: ${{ vars.MYGO_UPDATER_PUBLIC_KEY }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
         run: make desktop VERSION="$VERSION" DESKTOP_PLATFORMS="$PLATFORMS"
 
       - name: Collect the packages
@@ -90,25 +93,57 @@ jobs:
         env:
           FILES: ${{ matrix.files }}
           COUNT: ${{ matrix.count }}
+          PLATFORMS: ${{ matrix.platforms }}
+          SIGNED_UPDATES: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY != '' }}
         run: |
-          mkdir ../packages
+          set -eu
+          mkdir -p ../packages ../manifests
           # FILES holds globs, expanded here on purpose.
           # shellcheck disable=SC2086
           for f in $FILES; do
             if [ -f "$f" ]; then cp "$f" ../packages/; fi
           done
-          ls -l ../packages
           n=$(find ../packages -type f | wc -l)
           if [ "$n" -ne "$COUNT" ]; then
             echo "::error::$n packages, want $COUNT"
             exit 1
           fi
+          if [ "$SIGNED_UPDATES" = "true" ]; then
+            for plat in $(printf '%s' "$PLATFORMS" | tr ',' ' '); do
+              target=$(printf '%s' "$plat" | tr '/' '-')
+              manifest="$target/update-$target.json"
+              if [ ! -f "$manifest" ]; then
+                echo "::error::missing update manifest $manifest"
+                exit 1
+              fi
+              cp "$manifest" ../manifests/
+              found_archive=0
+              for archive in "$target"/*-"$target".tar.gz; do
+                if [ -f "$archive" ]; then
+                  cp "$archive" ../packages/
+                  found_archive=1
+                fi
+              done
+              if [ "$found_archive" -ne 1 ]; then
+                echo "::error::missing update archive for $target"
+                exit 1
+              fi
+              for delta in "$target"/*.delta; do
+                if [ -f "$delta" ]; then
+                  cp "$delta" ../packages/
+                fi
+              done
+            done
+          fi
+          ls -l ../packages ../manifests
 
       - name: Keep them with the run
         uses: actions/upload-artifact@v7
         with:
           name: desktop-${{ matrix.name }}
-          path: apps/desktop/packages/*
+          path: |
+            apps/desktop/packages/*
+            apps/desktop/manifests/*
           if-no-files-found: error
 
       - name: Upload to the release
@@ -116,7 +151,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
-        run: gh release upload "$VERSION" apps/desktop/packages/* --clobber --repo "$GITHUB_REPOSITORY"
+        run: |
+          set -eu
+          gh release upload "$VERSION" apps/desktop/packages/* --clobber --repo "$GITHUB_REPOSITORY"
+          manifests=""
+          for m in apps/desktop/manifests/*.json; do
+            if [ -f "$m" ]; then manifests="$manifests $m"; fi
+          done
+          if [ -n "$manifests" ]; then
+            # Upload manifests last so installed apps never read a manifest
+            # whose archive or delta is still uploading.
+            # shellcheck disable=SC2086
+            gh release upload "$VERSION" $manifests --clobber --repo "$GITHUB_REPOSITORY"
+          fi
 
   notes:
     name: Describe the desktop packages in the release notes

@@ -9,6 +9,7 @@ import (
 
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/internal/updater"
 	"amdl/apps/desktop/internal/widgets"
 	"amdl/internal/client"
 	"amdl/internal/format"
@@ -49,6 +50,7 @@ func (a *App) sidebar(c *ui.Context, k *Tokens, vib bool, w float32) {
 			ui.Spacer(c)
 			ui.Column(c).Children(func() {
 				a.nowSlot(c, k)
+				a.updateSlot(c, k)
 				a.serverCard(c, k)
 			})
 		})
@@ -245,6 +247,40 @@ func (a *App) serverState(k *Tokens) serverStatus {
 		st.fg, st.soft = k.Bad, k.BadSoft
 	}
 	return st
+}
+
+// updateSlot shows a compact card above the connection card when an
+// unskipped desktop update is available or installed and waiting for a
+// restart. Clicking opens Settings → Updates.
+func (a *App) updateSlot(c *ui.Context, k *Tokens) {
+	u := a.Updater
+	if u == nil || !u.HasPrompt() {
+		return
+	}
+	title, sub := "Update available", ""
+	if u.State == updater.PhaseReadyToRestart {
+		title = "Update ready"
+		sub = "Restart for v" + u.Installed
+	} else if u.Available != nil {
+		sub = "v" + u.Available.Version
+	}
+	card := ui.ButtonBase(c.Key("update-prompt")).Margin(0, 0, 8, 0).Padding(9, 10).Gap(10).Radius(radiusControl).
+		AlignItems(ui.Center).Justify(ui.Start).Label(title)
+	card.Background(sideFill(card, k, k.AccentSoft, k.Track))
+	if card.Clicked() {
+		a.GoSettings("updates")
+	}
+	card.Cursor(ui.CursorPointer).Children(func() {
+		ui.Box(c).Size(30, 30).Radius(radiusInner).Background(k.Accent).Center().Children(func() {
+			ui.Icon(c, icDown).FontSize(15).TextColor(k.AccentInk)
+		})
+		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+			ui.Text(c, title).FontSize(12.5).FontWeight(600).SingleLine().Ellipsis("…")
+			if sub != "" {
+				mono(c, sub, 10.5).TextColor(k.Accent).SingleLine().Ellipsis("…")
+			}
+		})
+	})
 }
 
 // serverCard says where downloads run and whether that place answers; it

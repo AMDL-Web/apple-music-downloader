@@ -8,7 +8,17 @@ import (
 
 	"amdl/apps/desktop/internal/mode"
 	appui "amdl/apps/desktop/internal/ui"
+	"amdl/apps/desktop/internal/updater"
 )
+
+func updaterPrefs(s mode.Settings) updater.Preferences {
+	return updater.Preferences{
+		AutoCheck:      s.AutoCheckUpdates,
+		AutoDownload:   s.AutoDownloadUpdates,
+		Prereleases:    s.IncludePrereleases,
+		SkippedVersion: s.SkippedVersion,
+	}
+}
 
 // The methods below implement ui.Actions.
 
@@ -25,6 +35,12 @@ func (a *App) ApplySettings(s mode.Settings) {
 	}
 	if s.FFmpeg != prev.FFmpeg {
 		a.findFFmpeg()
+	}
+	if a.updater != nil && (s.AutoCheckUpdates != prev.AutoCheckUpdates ||
+		s.AutoDownloadUpdates != prev.AutoDownloadUpdates ||
+		s.IncludePrereleases != prev.IncludePrereleases ||
+		s.SkippedVersion != prev.SkippedVersion) {
+		a.updater.ApplyPreferences(updaterPrefs(s))
 	}
 	if s.WrapperAddress != prev.WrapperAddress || s.WrapperElsewhere != prev.WrapperElsewhere {
 		a.wrapperApplied = true
