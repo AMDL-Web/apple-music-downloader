@@ -314,6 +314,12 @@ track list (`internal/media#libraryTrackPath`).
   song read names it differently. Use `{ArtistName}` in the file name when you want each
   track's performer rather than `{AlbumArtist}` (for example on compilation albums:
   `library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {ArtistName} - {SongName}`).
+- Optional `download.disc_folder_format` (empty by default) inserts a single-segment disc
+  subfolder under the album folder only when a library album spans multiple discs
+  (`discCount > 1`), such as `CD{DiscNumber}` (`CD1`, `CD2`) or `Disc {DiscNumber}`
+  (`Disc 1`, `Disc 2`). Single-disc albums stay flat, standalone album covers (`cover.*`)
+  stay in the parent album folder (matching Navidrome, Jellyfin, Emby and Plex), and
+  setting `disc_folder_format` also allows `{TrackNumber}` alone in the library file name.
 - Optional `download.artist_separator` (empty by default) joins structured multi-artist
   lists in `{ArtistName}` and `{AlbumArtist}` inside output path templates (for example
   `"; "` turns two credited artists into `Calvin Harris; Disciples`, while leaving single

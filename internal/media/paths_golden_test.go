@@ -771,3 +771,95 @@ func TestArtistFormattingPrimaryAlbumArtistAndSeparator(t *testing.T) {
 		})
 	}
 }
+
+func TestDiscFolderFormat(t *testing.T) {
+	singleDisc := applemusic.Collection{
+		ID: "a-single", Name: "Blonde", Artist: "Frank Ocean", Artists: []string{"Frank Ocean"},
+		Tracks: []applemusic.Song{
+			{ID: "s1", Name: "Nikes", ArtistName: "Frank Ocean", DiscNumber: 1, DiscCount: 1, TrackNumber: 1},
+		},
+	}
+	multiDisc := applemusic.Collection{
+		ID: "a-multi", Name: "The Wall", Artist: "Pink Floyd", Artists: []string{"Pink Floyd"},
+		Tracks: []applemusic.Song{
+			{ID: "d1t1", Name: "In the Flesh?", ArtistName: "Pink Floyd", DiscNumber: 1, DiscCount: 2, TrackNumber: 1},
+			{ID: "d2t1", Name: "Hey You", ArtistName: "Pink Floyd", DiscNumber: 2, DiscCount: 2, TrackNumber: 1},
+		},
+	}
+	cases := []struct {
+		name       string
+		library    string
+		discFolder string
+		placement  libraryPlacement
+		want       string
+	}{
+		{
+			name:       "single-disc album ignores disc_folder_format",
+			library:    "{PrimaryAlbumArtist}/{AlbumName}/{SongNumber:02d}. {ArtistName} - {SongName}",
+			discFolder: "CD{DiscNumber}",
+			placement:  albumPlacements(singleDisc)[0],
+			want:       "downloads/Frank Ocean/Blonde/01. Frank Ocean - Nikes.m4a",
+		},
+		{
+			name:       "multi-disc album stays flat when disc_folder_format is empty",
+			library:    "{PrimaryAlbumArtist}/{AlbumName}/{SongNumber:02d}. {ArtistName} - {SongName}",
+			discFolder: "",
+			placement:  albumPlacements(multiDisc)[1],
+			want:       "downloads/Pink Floyd/The Wall/02. Pink Floyd - Hey You.m4a",
+		},
+		{
+			name:       "multi-disc album creates CD1 and CD2 subfolders",
+			library:    "{PrimaryAlbumArtist}/{AlbumName}/{SongNumber:02d}. {ArtistName} - {SongName}",
+			discFolder: "CD{DiscNumber}",
+			placement:  albumPlacements(multiDisc)[0],
+			want:       "downloads/Pink Floyd/The Wall/CD1/01. Pink Floyd - In the Flesh_.m4a",
+		},
+		{
+			name:       "multi-disc album disc 2 with CD prefix and TrackNumber",
+			library:    "{PrimaryAlbumArtist}/{AlbumName}/{TrackNumber:02d}. {ArtistName} - {SongName}",
+			discFolder: "CD{DiscNumber}",
+			placement:  albumPlacements(multiDisc)[1],
+			want:       "downloads/Pink Floyd/The Wall/CD2/01. Pink Floyd - Hey You.m4a",
+		},
+		{
+			name:       "multi-disc album with Disc prefix and padded disc number",
+			library:    "{PrimaryAlbumArtist}/{AlbumName}/{TrackNumber:02d}. {SongName}",
+			discFolder: "Disc {DiscNumber:02d}",
+			placement:  albumPlacements(multiDisc)[1],
+			want:       "downloads/Pink Floyd/The Wall/Disc 02/01. Hey You.m4a",
+		},
+		{
+			name:       "multi-disc album with DiscCount variable",
+			library:    "{PrimaryAlbumArtist}/{AlbumName}/{TrackNumber:02d}. {SongName}",
+			discFolder: "Disc {DiscNumber} of {DiscCount}",
+			placement:  albumPlacements(multiDisc)[1],
+			want:       "downloads/Pink Floyd/The Wall/Disc 2 of 2/01. Hey You.m4a",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.Default()
+			cfg.Download.DownloadsDir = "downloads"
+			cfg.Download.LibraryPathFormat = tc.library
+			cfg.Download.DiscFolderFormat = tc.discFolder
+			got := filepath.ToSlash(libraryTrackPath(cfg, tc.placement))
+			if got != tc.want {
+				t.Fatalf("path = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	// Standalone album cover stays in the parent album folder rather than
+	// inside CD1/CD2, matching Navidrome, Jellyfin, Emby, and Plex.
+	cfg := config.Default()
+	cfg.Download.DownloadsDir = "downloads"
+	cfg.Download.LibraryPathFormat = "{PrimaryAlbumArtist}/{AlbumName}/{TrackNumber:02d}. {SongName}"
+	cfg.Download.DiscFolderFormat = "CD{DiscNumber}"
+	albumDir, artistDir := libraryCoverDirs(cfg, multiDisc)
+	if got := filepath.ToSlash(albumDir); got != "downloads/Pink Floyd/The Wall" {
+		t.Fatalf("albumDir = %q, want parent album folder downloads/Pink Floyd/The Wall", got)
+	}
+	if got := filepath.ToSlash(artistDir); got != "downloads/Pink Floyd" {
+		t.Fatalf("artistDir = %q, want downloads/Pink Floyd", got)
+	}
+}

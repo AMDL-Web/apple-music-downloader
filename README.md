@@ -224,7 +224,8 @@ albums and artists share one library, `library/{AlbumArtist}/{AlbumName}/{SongNu
 already there is skipped. Playlists and stations each have their own folder. All three
 path templates are built from variables such as `{AlbumArtist}`, `{PrimaryAlbumArtist}`,
 `{AlbumName}`, `{ArtistName}` (the track performer, useful for compilation filenames) and
-`{SongName}`, with optional `download.artist_separator` for multi-artist formatting. Standalone covers and
+`{SongName}`, with optional `download.disc_folder_format` for multi-disc subfolders
+(`CD1`, `Disc 1`, etc.) and `download.artist_separator` for multi-artist formatting. Standalone covers and
 `.lrc` / `.ttml` lyrics files can be saved next to the audio. The templates, their
 variables and the sidecar options are documented in
 [`configs/config.example.yaml`](configs/config.example.yaml) and

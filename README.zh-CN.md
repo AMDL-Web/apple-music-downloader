@@ -191,7 +191,7 @@ wrapper 还提供 Hi-Res ALAC 曲目的设备清单；歌词和 AAC-LC 许可证
 成品文件放在 `download.downloads_dir` 下（Compose 部署时是 `./data/downloads`）。单曲、专辑和
 艺人共用一个资料库，默认是 `library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName}`：
 同一首歌不管怎么下载都落在同一个路径，那里已有文件就跳过（`download.overwrite_existing` 打开时替换它）。歌单和电台各有自己的文件夹。
-三个路径模板都由 `{AlbumArtist}`、`{PrimaryAlbumArtist}`（主专辑艺人，避免多艺人合作专辑拆分目录）、`{AlbumName}`、`{ArtistName}`（单曲表演艺人，适合合辑文件名）和 `{SongName}` 等变量组成，并可通过 `download.artist_separator` 自定义多艺人分隔符。
+三个路径模板都由 `{AlbumArtist}`、`{PrimaryAlbumArtist}`（主专辑艺人，避免多艺人合作专辑拆分目录）、`{AlbumName}`、`{ArtistName}`（单曲表演艺人，适合合辑文件名）和 `{SongName}` 等变量组成，并可通过 `download.disc_folder_format` 为多碟专辑按碟分目录（如 `CD1`、`Disc 1`）、通过 `download.artist_separator` 自定义多艺人分隔符。
 独立封面和 `.lrc` / `.ttml` 歌词文件可以存到音频旁边。模板、可用变量和附属文件选项见
 [`configs/config.example.yaml`](configs/config.example.yaml) 与
 [docs/download-pipeline.md](docs/download-pipeline.md#output-paths)（英文）。

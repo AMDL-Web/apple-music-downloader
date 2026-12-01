@@ -80,6 +80,7 @@ const KEY_WORDS = {
   'library_sync.interval_minutes': 'poll interval',
   'download.give_up_after_runs': 'retry retries give up failed runs',
   'download.overwrite_existing': 'replace force overwrite skip existing',
+  'download.disc_folder_format': 'disc cd multi-disc subfolder folder',
   'download.artist_separator': 'artist separator delimiter split multi artist',
   'download.progress_event_interval_ms': 'throttle',
   'logging.level': 'verbose',

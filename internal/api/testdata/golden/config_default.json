@@ -20,6 +20,7 @@
       "codec_alternative": true,
       "cover_format": "jpg",
       "cover_size": "5000x5000",
+      "disc_folder_format": "",
       "downloads_dir": "data/downloads",
       "embed_cover": true,
       "embed_lyrics": true,
