@@ -368,7 +368,7 @@ marks it missing. Each download of a record is a run, which the API calls a job:
 | `GET /library/albums`, `GET /library/playlists` | List records: `state` (`none`, `partial`, `complete`), `flag` (`failed`, `given_up`, `missing`, `waiting`, `paused`, `unresolved`), `source`, `q`, `sort` (`added`, `name`, `artist`, `release`, `activity`), `limit` (max 500), `offset` |
 | `GET /library/albums/{id}`, `GET /library/playlists/{id}` | One record with `sources`, `in_apple_library`, `last_checked_at` and `tracks`, each with its `files` |
 | `GET /library/summary` | Records per state and flag, pending adds, the last check |
-| `POST /library/add` | `POST /downloads` plus `codecs`, `now` and `include` |
+| `POST /library/add` | `POST /downloads` plus `codecs` and `now` (`include` works on both) |
 | `POST /library/{kind}/{id}/download` | Queue the record's run now; `{codec}` adds another quality, `{now: true}` puts the run first |
 | `POST /library/{kind}/{id}/reset` | Download files, lyrics or covers again |
 | `POST /library/reset` | Reset every record a filter selects |

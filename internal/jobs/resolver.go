@@ -102,8 +102,12 @@ func (m *Manager) resolveOne(ctx context.Context, row domain.PendingAdd) {
 	for attempt := 1; ; attempt++ {
 		err := m.resolveRow(ctx, row)
 		if err == nil {
-			if err := m.store.DeletePending(ctx, row.ID); err != nil && !errors.Is(err, db.ErrPendingNotFound) {
-				logger.Error("delete a resolved pending add", "error", err)
+			remaining, err := m.store.CompletePending(ctx, row)
+			if err != nil {
+				logger.Error("complete a resolved pending add", "error", err)
+			}
+			if remaining {
+				m.resolveWake.broadcast()
 			}
 			m.pickWake.broadcast()
 			return

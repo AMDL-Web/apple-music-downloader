@@ -326,6 +326,61 @@ func TestResolverPassesTheArtistsInclude(t *testing.T) {
 	}
 }
 
+type hookCatalog struct {
+	fakeCatalog
+	onArtist func(include string) []string
+}
+
+func (c *hookCatalog) ArtistAlbumIDs(_ context.Context, _, _ string, include string) ([]string, error) {
+	c.calls++
+	c.includes = append(c.includes, include)
+	return c.onArtist(include), nil
+}
+
+// A second submit with another include arriving while the resolver is reading
+// the artist is preserved: the first pass keeps the unresolved complement
+// pending and the next pass resolves it.
+func TestResolverPreservesInFlightArtistInclude(t *testing.T) {
+	cfg := config.Default()
+	cfg.Download.MaxAttempts = 1
+	m, store := newRecordManager(t, keyedProcessor{}, cfg)
+	ctx := context.Background()
+
+	submittedSecond := false
+	catalog := &hookCatalog{onArtist: func(include string) []string {
+		if include == domain.ArtistIncludeAlbums && !submittedSecond {
+			submittedSecond = true
+			resp := m.SubmitBatchWith(ctx, []string{"artist|us|77"}, nil, SubmitOptions{ArtistInclude: domain.ArtistIncludeSingles})
+			if resp.Accepted != 1 {
+				t.Errorf("in-flight singles add = %+v, want accepted", resp)
+			}
+		}
+		if include == domain.ArtistIncludeAlbums {
+			return []string{"7701"}
+		}
+		return []string{"7702"}
+	}}
+	m.SetCatalog(catalog)
+
+	if resp := m.SubmitBatchWith(ctx, []string{"artist|us|77"}, nil, SubmitOptions{ArtistInclude: domain.ArtistIncludeAlbums}); resp.Accepted != 1 {
+		t.Fatalf("albums add = %+v", resp)
+	}
+	m.resolvePending(ctx)
+	m.resolvePending(ctx)
+
+	if !slices.Equal(catalog.includes, []string{domain.ArtistIncludeAlbums, domain.ArtistIncludeSingles}) {
+		t.Fatalf("catalog reads = %v, want [albums singles]", catalog.includes)
+	}
+	for _, id := range []string{"7701", "7702"} {
+		if _, err := store.GetAlbum(ctx, id); err != nil {
+			t.Fatalf("album %s missing after two passes: %v", id, err)
+		}
+	}
+	if left, _ := store.ListPending(ctx, ""); len(left) != 0 {
+		t.Fatalf("pending left = %+v, want empty", left)
+	}
+}
+
 // A record run reads the album, plans its due slots and reports each one.
 // A failed slot backs off 30 minutes and makes the run failed; the picker
 // does not queue the record again before the backoff ends.

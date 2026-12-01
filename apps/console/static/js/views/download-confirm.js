@@ -10,7 +10,7 @@ import { ConfirmDialog } from '../ui/dialogs.js';
 const SCOPES = {
   all: {
     title: (names) => (names.length === 1 ? `Download everything by ${names[0]}?` : `Download everything by ${names.length} artists?`),
-    note: "An artist link queues the artist's whole discography as one job: every album, often hundreds of tracks or more.",
+    note: "An artist link queues the artist's whole discography: every release, often hundreds of tracks or more.",
   },
   albums: {
     title: (names) => (names.length === 1 ? `Download every album by ${names[0]}?` : `Download every album by ${names.length} artists?`),

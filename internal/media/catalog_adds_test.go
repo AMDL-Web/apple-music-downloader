@@ -61,8 +61,8 @@ func TestSingleOrEPReadsTheTitleSuffix(t *testing.T) {
 	}{
 		{"a full album", applemusic.Collection{Name: "Midnights"}, false},
 		{"an isSingle album", applemusic.Collection{Name: "Midnights", IsSingle: true}, true},
-		{"an EP", applemusic.Collection{Name: "dont smile at me - EP"}, true},
-		{"a lowercase EP", applemusic.Collection{Name: "dont smile at me - ep"}, true},
+		{"an EP", applemusic.Collection{Name: "How Sweet - EP"}, true},
+		{"a lowercase EP", applemusic.Collection{Name: "How Sweet - ep"}, true},
 		{"an untitled single", applemusic.Collection{Name: "Some Song - Single"}, true},
 		{"a title that only mentions an EP", applemusic.Collection{Name: "An EP in the Title, But an Album"}, false},
 		{"an empty name", applemusic.Collection{}, false},

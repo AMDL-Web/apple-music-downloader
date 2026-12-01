@@ -122,7 +122,7 @@ export function useHitActions({ app, route, term, artistId, search, send, report
     const { pairs, fail } = await send([hit.url], overrides, include);
     setBusy((b) => new Set([...b].filter((u) => u !== hit.url)));
     if (pairs.length) search.recordSent(hit, pairs[0].result);
-    report(pairs, fail, () => hitPreview(hit), true, overrides);
+    report(pairs, fail, () => hitPreview(hit), true, overrides, include);
   };
   const start = (hit, again = 0, mark = null, include = '') => {
     setConfirm(null);

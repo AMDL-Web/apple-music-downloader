@@ -15,6 +15,7 @@ import {
   storedResults,
   parseStoredResults,
   seedJob,
+  groupRetryByInclude,
 } from '../static/js/lib/submit.js';
 
 const IGOR = 'https://music.apple.com/us/album/igor/1463409338';
@@ -315,4 +316,24 @@ test('a submitted row shows the preview until its job resolves', () => {
   assert.equal(resultRows([{ url: IGOR, result: null }])[0].preview, null);
   const text = storedResults({ rows, overrides: {} });
   assert.equal(parseStoredResults(text).rows[0].preview.title, 'IGOR');
+});
+
+test('artist include survives storage and groups retries by scope', () => {
+  const ARTIST_A = 'https://music.apple.com/us/artist/a/1';
+  const ARTIST_B = 'https://music.apple.com/us/artist/b/2';
+  const rowsA = resultRows([{ url: ARTIST_A, result: { url: ARTIST_A, status: 'error', error: { code: 'store_error', message: 'busy' } } }], () => null, 'singles');
+  const rowsB = resultRows([{ url: ARTIST_B, result: { url: ARTIST_B, status: 'error', error: { code: 'store_error', message: 'busy' } } }], () => null, 'albums');
+  const rowsC = resultRows([{ url: IGOR, result: { url: IGOR, status: 'error', error: { code: 'store_error', message: 'busy' } } }], () => null, 'bogus');
+  assert.equal(rowsA[0].include, 'singles');
+  assert.equal(rowsB[0].include, 'albums');
+  assert.equal('include' in rowsC[0], false, 'unknown include is dropped');
+
+  const combined = [...rowsA, ...rowsB, ...rowsC];
+  const restored = parseStoredResults(storedResults({ rows: combined, overrides: {} }));
+  assert.deepEqual(restored.rows, combined);
+  assert.deepEqual(groupRetryByInclude([ARTIST_A, IGOR, ARTIST_B], restored.rows), [
+    { include: 'singles', urls: [ARTIST_A] },
+    { include: '', urls: [IGOR] },
+    { include: 'albums', urls: [ARTIST_B] },
+  ]);
 });

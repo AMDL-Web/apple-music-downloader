@@ -1716,10 +1716,9 @@ paths:
       tags: [Library]
       summary: Add links to the library
       description: |
-        POST /api/v1/downloads with three more fields: codecs (the codec order
-        of the main slots the add creates), now (each queued run starts next)
-        and include (an artist link's albums, as DownloadRequest.include). The
-        answer is the same.
+        POST /api/v1/downloads with two more fields: codecs (the codec order
+        of the main slots the add creates) and now (each queued run starts
+        next); include works as on DownloadRequest. The answer is the same.
       operationId: addToLibrary
       requestBody:
         required: true

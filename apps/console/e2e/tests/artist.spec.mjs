@@ -31,3 +31,53 @@ test('an artist download all offers the parts of the discography', async ({ page
   expect(submitted[0].urls).toHaveLength(1);
   expect(submitted[0].urls[0]).toContain('/artist/');
 });
+
+// When a scoped artist submit fails with a retryable error, Retry in the
+// Submitted card keeps the same include instead of falling back to all.
+test('retrying a failed artist submit preserves its include', async ({ page }) => {
+  const submitted = [];
+  let failOnce = true;
+  await page.route('**/api/v1/downloads', async (route) => {
+    const req = route.request();
+    if (req.method() !== 'POST') return route.continue();
+    const body = req.postDataJSON();
+    submitted.push(body);
+    if (failOnce) {
+      failOnce = false;
+      return route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          error: {
+            code: 'store_error',
+            message: 'database is locked',
+            details: {
+              accepted: 0,
+              rejected: 1,
+              results: [{ url: body.urls[0], status: 'error', error: { code: 'store_error', message: 'database is locked' } }],
+            },
+          },
+        }),
+      });
+    }
+    return route.continue();
+  });
+
+  await open(page, '#/');
+  await page.getByRole('link', { name: 'New download' }).click();
+  await page.getByRole('textbox', { name: 'Search or paste links' }).fill('Mira Solenne');
+  const artists = page.getByRole('list', { name: 'Artists' });
+  await artists.getByRole('button', { name: /Mira Solenne/ }).click();
+
+  await page.getByRole('button', { name: 'Download all' }).click();
+  await page.getByRole('menuitem', { name: 'Singles & EPs only' }).click();
+  await page.getByRole('button', { name: 'Download singles & EPs' }).click();
+
+  const retry = page.getByRole('button', { name: 'Retry' });
+  await expect(retry).toBeVisible();
+  await retry.click();
+
+  await expect.poll(() => submitted.length).toBe(2);
+  expect(submitted[0].include).toBe('singles');
+  expect(submitted[1].include).toBe('singles');
+});
