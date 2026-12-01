@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -10,9 +11,12 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/ffmpeg"
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/setup"
 	"amdl/internal/client"
+	"amdl/internal/domain"
+	localffmpeg "amdl/internal/local/ffmpeg"
 	"amdl/internal/wrapperhost"
 )
 
@@ -482,5 +486,117 @@ func TestAReplacedGuestRestartsTheBackendOnce(t *testing.T) {
 	tt.Frame()
 	if act.reconnects != 1 || a.Setup.Guest.Replaced {
 		t.Fatalf("reconnects %d, replaced %v", act.reconnects, a.Setup.Guest.Replaced)
+	}
+}
+
+func TestSetupFFmpegDownloadFlowFallbackAndInvalidOverride(t *testing.T) {
+	pin := ffmpeg.Pin{Tag: "ffmpeg-8.1.4-amdl.1", Version: "8.1.4"}
+	plat := ffmpeg.PlatformPin{Asset: "ff.zip", URL: "https://github.com/AMDL-Web/ffmpeg-builds/releases/download/t/ff.zip", SHA256: strings.Repeat("a", 64), Size: 5_200_000}
+
+	a, act, tt, _, _ := setupApp(t, mode.DefaultSettings(), mode.Standalone, func(d *setup.Deps) {
+		d.GOOS, d.GOARCH = "darwin", "arm64"
+		d.FFmpegPin = func(string, string) (ffmpeg.Pin, ffmpeg.PlatformPin, bool) { return pin, plat, true }
+		d.DownloadFFmpeg = func(context.Context, string, ffmpeg.Pin, ffmpeg.PlatformPin, func(wrapperhost.Progress)) (localffmpeg.Record, error) {
+			return localffmpeg.Record{Version: "8.1.4"}, nil
+		}
+	})
+	tt.Frame()
+	if !tt.HasText("5.2 MB") || !tt.HasText("Download") || !tt.HasText("Other…") {
+		t.Fatalf("missing ffmpeg with pin: %q", tt.Texts())
+	}
+	if err := tt.Click("Other…"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("brew install ffmpeg") {
+		t.Fatalf("Other… did not reveal package-manager fallback: %q", tt.Texts())
+	}
+
+	// Downloading progress state mirrors Guest row.
+	a.Setup.FFmpegDL = setup.FFmpegDownload{
+		State:     setup.Working,
+		Available: true,
+		Size:      5_200_000,
+		Rate:      2_100_000,
+		Progress:  wrapperhost.Progress{Phase: wrapperhost.Downloading, Done: 2_600_000, Total: 5_200_000},
+	}
+	tt.Frame()
+	if !tt.HasText("2.6 / 5.2 MB") || !tt.HasText("2.1 MB/s") || !tt.HasText("Cancel") {
+		t.Fatalf("ffmpeg downloading: %q", tt.Texts())
+	}
+	a.Setup.FFmpegDL.Progress = wrapperhost.Progress{Phase: wrapperhost.Verifying, Done: 5_200_000, Total: 5_200_000}
+	tt.Frame()
+	if !tt.HasText("Checking sha256") || tt.HasText("Cancel") {
+		t.Fatalf("ffmpeg verifying: %q", tt.Texts())
+	}
+
+	// Download failure surfaces Try again, Choose…, and fallback install command.
+	a.Setup.FFmpegDL = setup.FFmpegDownload{State: setup.Failed, Available: true, Err: "network timeout"}
+	tt.Frame()
+	if !tt.HasText("network timeout") || !tt.HasText("Try again") || !tt.HasText("brew install ffmpeg") {
+		t.Fatalf("ffmpeg download failed: %q", tt.Texts())
+	}
+
+	// Invalid explicit override blocks Download and offers Clear path.
+	a.Settings.FFmpeg = "/nonexistent/ffmpeg"
+	a.Setup.FFmpegDL = setup.FFmpegDownload{State: setup.Missing, Available: true, Size: plat.Size}
+	a.Setup.FFmpeg = setup.Tool{State: setup.Missing, InvalidOverride: true, Err: "exec: not found"}
+	tt.Frame()
+	if !tt.HasText("Clear path") || !tt.HasText("exec: not found") {
+		t.Fatalf("invalid override row: %q", tt.Texts())
+	}
+	if err := tt.Click("Clear path"); err != nil {
+		t.Fatal(err)
+	}
+	if act.applied == nil || act.applied.FFmpeg != "" {
+		t.Fatalf("Clear path applied %+v", act.applied)
+	}
+}
+
+func TestSetupFFmpegDetectsBackendPathMismatchAndSharedBackend(t *testing.T) {
+	s := mode.DefaultSettings()
+	s.Mode = mode.Standalone
+	a, act, tt, _, _ := setupApp(t, s, mode.Standalone)
+	a.Setup.FFmpeg = setup.Tool{State: setup.Ready, Path: "/data/ffmpeg/versions/v1/ffmpeg", Source: "downloaded"}
+	a.Store.Server.System = &client.SystemInfo{
+		Tools: []domain.Capability{{Name: "ffmpeg", Available: true, Path: "/usr/bin/ffmpeg"}},
+	}
+	tt.Frame()
+	if !tt.HasText("/data/ffmpeg/versions/v1/ffmpeg · restart to use it") || !tt.HasText("Restart") {
+		t.Fatalf("own backend path mismatch should offer Restart: %q", tt.Texts())
+	}
+
+	// When attached to a shared backend, show the path that process uses without Restart.
+	act.shared = "PID 42 · amdl v2.1.2"
+	tt.Frame()
+	if !tt.HasText("/usr/bin/ffmpeg · PID 42 · amdl v2.1.2") || tt.HasText("restart to use it") {
+		t.Fatalf("shared backend ffmpeg row: %q", tt.Texts())
+	}
+}
+
+func TestSettingsFFmpegCardDownloadAndOutdatedHint(t *testing.T) {
+	pin := ffmpeg.Pin{Tag: "ffmpeg-8.1.4-amdl.1", Version: "8.1.4"}
+	plat := ffmpeg.PlatformPin{Asset: "ff.zip", URL: "https://github.com/AMDL-Web/ffmpeg-builds/releases/download/t/ff.zip", SHA256: strings.Repeat("a", 64), Size: 5_200_000}
+	s := mode.DefaultSettings()
+	s.Mode = mode.Standalone
+	a, _ := newTestApp(s)
+	a.Setup, _ = fakeSetup(func(func()) {}, func(d *setup.Deps) {
+		d.GOOS, d.GOARCH = "darwin", "arm64"
+		d.FFmpegPin = func(string, string) (ffmpeg.Pin, ffmpeg.PlatformPin, bool) { return pin, plat, true }
+		d.DownloadFFmpeg = func(context.Context, string, ffmpeg.Pin, ffmpeg.PlatformPin, func(wrapperhost.Progress)) (localffmpeg.Record, error) {
+			return localffmpeg.Record{Version: "8.1.4"}, nil
+		}
+	})
+	a.Setup.Check("")
+	a.GoSettings("connection")
+	tt := ui.NewTester(a.View, 1280, 1400)
+	if !tt.HasText("Download · 5.2 MB") {
+		t.Fatalf("settings missing ffmpeg should offer Download: %q", tt.Texts())
+	}
+
+	// Outdated system ffmpeg shows recommendation and optional upgrade download.
+	a.Setup.FFmpeg = setup.Tool{State: setup.Ready, Path: "/usr/bin/ffmpeg", Source: "system", Version: "7.0.2", Outdated: true}
+	tt.Frame()
+	if !tt.HasText("ffmpeg 7.0.2 works, but 8 or later is recommended for 24-bit/96 kHz ALAC.") || !tt.HasText("Download 8.1.4 · 5.2 MB") {
+		t.Fatalf("settings outdated ffmpeg hint: %q", tt.Texts())
 	}
 }

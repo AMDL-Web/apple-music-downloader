@@ -50,6 +50,9 @@ func (s *Setup) Install(tool string, ffmpegOverride string) {
 	if t == nil || len(t.Install.Args) == 0 || (s.Run != nil && s.Run.State == Working) {
 		return
 	}
+	if tool == "ffmpeg" && s.downloadingFFmpeg() {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), runLimit)
 	r := &Run{Tool: tool, Command: t.Install.Command, State: Working, Started: s.deps.Now(), cancel: cancel}
 	s.Run = r
@@ -109,7 +112,10 @@ func (s *Setup) Install(tool string, ffmpegOverride string) {
 				r.State = Ready
 			}
 			s.Recheck()
-			s.Check(ffmpegOverride)
+			s.Check(s.currentFFmpegOverride(ffmpegOverride))
+			if tool == "ffmpeg" && s.deps.OnFFmpegChanged != nil {
+				s.deps.OnFFmpegChanged()
+			}
 		})
 	}()
 }

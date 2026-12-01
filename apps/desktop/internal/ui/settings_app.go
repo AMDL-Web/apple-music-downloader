@@ -11,6 +11,8 @@ import (
 	"amdl/apps/desktop/internal/setup"
 	"amdl/apps/desktop/internal/updater"
 	"amdl/internal/buildinfo"
+	"amdl/internal/format"
+	"amdl/internal/wrapperhost"
 )
 
 // The app's own settings: where downloads run, and how the app looks and
@@ -155,14 +157,7 @@ func (a *App) connectionSettings(c *ui.Context, k *Tokens) {
 		})
 	}
 	if d.Mode == mode.Standalone {
-		card(c, k).Gap(6).Children(func() {
-			ui.Text(c, "ffmpeg").FontSize(12).FontWeight(600)
-			placeholder := "Not found"
-			if p, src, err := ffmpeg.Find("", a.Dirs.Resources); err == nil {
-				placeholder = fmt.Sprintf("%s · %s", src, p)
-			}
-			field(c, k, "ffmpeg", &d.FFmpeg, placeholder, true)
-		})
+		a.ffmpegSettingsCard(c, k, &d.FFmpeg)
 	}
 	ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 		changed := d.RemoteURL != a.Settings.RemoteURL || d.WrapperAddress != a.wrapperNow() || d.FFmpeg != a.Settings.FFmpeg
@@ -284,7 +279,7 @@ func (a *App) aboutSettings(c *ui.Context, k *Tokens) {
 		display(c, "AMDL", 28)
 		mono(c, ver, 12).TextColor(k.Muted)
 		ui.Text(c, "Downloads music from Apple Music. Free software under the GNU AGPL 3.0.").TextColor(k.Muted)
-		ui.Text(c, "Built with MyGo (MIT). ffmpeg, when shipped with the app, is under the LGPL.").FontSize(12).TextColor(k.Faint)
+		ui.Text(c, "Built with MyGo (MIT). Optional ffmpeg builds are under the LGPL 2.1+ (github.com/AMDL-Web/ffmpeg-builds).").FontSize(12).TextColor(k.Faint)
 		ui.Text(c, "JetBrains Mono © 2020 The JetBrains Mono Project Authors, under the SIL Open Font License 1.1.").FontSize(12).TextColor(k.Faint)
 		ui.Text(c, "Data: "+a.Dirs.Data).Font(MonoFont).FontSize(11.5).TextColor(k.Faint)
 		ui.Text(c, "Web console: "+a.consoleURL()).Font(MonoFont).FontSize(11.5).TextColor(k.Faint)
@@ -414,4 +409,104 @@ func guestStatus(g setup.Guest) (string, setup.State) {
 		return g.Installed.ID + " · " + commit[:min(12, len(commit))] + " available", setup.Ready
 	}
 	return g.Installed.ID, setup.Ready
+}
+
+// ffmpegSettingsCard shows the ffmpeg path override field in Standalone
+// Settings alongside the active source/version, outdated-version guidance,
+// and in-app download progress/controls reusing Setup's FFmpegDownload state.
+func (a *App) ffmpegSettingsCard(c *ui.Context, k *Tokens, draft *string) {
+	s := a.Setup
+	if s != nil && s.FFmpeg.State == setup.Unchecked {
+		s.CheckFFmpeg(a.Settings.FFmpeg)
+	}
+	card(c, k).Gap(8).Children(func() {
+		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Text(c, "ffmpeg").FontSize(12).FontWeight(600).Grow(1)
+			if s != nil && s.FFmpeg.State == setup.Ready {
+				meta := s.FFmpeg.Source
+				if s.FFmpeg.Version != "" {
+					if meta != "" {
+						meta += " · "
+					}
+					meta += s.FFmpeg.Version
+				}
+				if meta != "" {
+					mono(c, meta, 11.5).TextColor(k.Faint)
+				}
+			}
+		})
+		placeholder := "Not found"
+		if p, src, err := ffmpeg.Find("", a.Dirs.Resources, a.Dirs.Data); err == nil {
+			placeholder = fmt.Sprintf("%s · %s", src, p)
+		}
+		field(c, k, "ffmpeg", draft, placeholder, true)
+
+		if s == nil {
+			return
+		}
+		dl := s.FFmpegDL
+		switch {
+		case dl.State == setup.Working:
+			status, frac := "Downloading", -1.0
+			switch dl.Progress.Phase {
+			case wrapperhost.Downloading:
+				if dl.Size > 0 && dl.Progress.Done > 0 {
+					frac = float64(dl.Progress.Done) / float64(dl.Size)
+				}
+			case wrapperhost.Verifying:
+				status = "Checking sha256"
+			case wrapperhost.Unpacking:
+				status = "Unpacking"
+			}
+			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.Text(c, status).FontSize(12).TextColor(k.Muted).Grow(1)
+				if dl.Progress.Phase == wrapperhost.Downloading && button(c, k, buttonGhost, "Cancel", nil).Clicked() {
+					s.CancelFFmpegDownload()
+				}
+			})
+			ui.Progress(c, frac).Height(6)
+			if dl.Progress.Phase == wrapperhost.Downloading && dl.Size > 0 {
+				ui.Row(c).AlignItems(ui.Center).Children(func() {
+					mono(c, sizeOf(dl.Progress.Done, dl.Size), 11.5).TextColor(k.Muted).Grow(1)
+					if dl.Rate > 0 {
+						mono(c, format.Rate(dl.Rate), 11.5).TextColor(k.Muted)
+					}
+				})
+			}
+		case s.FFmpeg.InvalidOverride:
+			ui.Text(c, "Configured path was not found; edit or clear it and click Apply.").FontSize(11.5).TextColor(k.Bad).LineHeight(1.45)
+		case dl.State == setup.Failed && s.FFmpeg.State != setup.Ready:
+			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.Text(c, dl.Err).FontSize(11.5).TextColor(k.Bad).Grow(1).Shrink(1)
+				if dl.Available && button(c, k, buttonPlain, "Try again", nil).Clicked() {
+					s.DownloadFFmpeg()
+				}
+			})
+		case s.FFmpeg.State == setup.Missing && dl.Available:
+			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+				label := "Download"
+				if dl.Size > 0 {
+					label = "Download · " + format.Bytes(dl.Size)
+				}
+				if button(c, k, buttonPlain, label, nil).Clicked() {
+					s.DownloadFFmpeg()
+				}
+				ui.Text(c, "Minimal LGPL 2.1+ build, stored in AMDL's data folder.").FontSize(11.5).TextColor(k.Faint).Grow(1).Shrink(1)
+			})
+		case s.FFmpeg.State == setup.Ready && s.FFmpeg.Outdated:
+			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.Text(c, fmt.Sprintf("ffmpeg %s works, but %d or later is recommended for 24-bit/96 kHz ALAC.", s.FFmpeg.Version, ffmpeg.RecommendedMajor)).
+					FontSize(11.5).TextColor(k.Muted).Grow(1).Shrink(1).LineHeight(1.45)
+				if dl.Available && a.Settings.FFmpeg == "" {
+					label := "Download"
+					if dl.Version != "" && dl.Size > 0 {
+						label = fmt.Sprintf("Download %s · %s", dl.Version, format.Bytes(dl.Size))
+					}
+					if button(c, k, buttonPlain, label, nil).Clicked() {
+						s.DownloadFFmpeg()
+					}
+				}
+			})
+		}
+	})
 }

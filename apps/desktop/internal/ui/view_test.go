@@ -29,6 +29,8 @@ type fakeActions struct {
 	openedURL string
 	// starting is Starting's answer: the app's own backend starts.
 	starting bool
+	// shared is Shared's answer: another process runs the local backend.
+	shared string
 }
 
 func (f *fakeActions) ApplySettings(s mode.Settings)         { f.applied = &s }
@@ -43,7 +45,7 @@ func (f *fakeActions) ShowWindow()                       {}
 func (f *fakeActions) FitPanel(float32)                  {}
 func (f *fakeActions) Starting() bool                    { return f.starting }
 func (f *fakeActions) StartErr() string                  { return f.startErr }
-func (f *fakeActions) Shared() string                    { return "" }
+func (f *fakeActions) Shared() string                    { return f.shared }
 func (f *fakeActions) Reconnect()                        { f.reconnects++ }
 func (f *fakeActions) ChooseFile(string, func(string))   {}
 func (f *fakeActions) OpenURL(u string)                  { f.openedURL = u }

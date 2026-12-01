@@ -179,13 +179,16 @@ func ffmpegCheck(e *env, dirs local.Dirs) check {
 		name = cfg.Tools.FFmpeg
 	}
 	c.Detail["tools.ffmpeg"] = name
-	path, err := exec.LookPath(name)
+	path, managed, err := dirs.ResolveFFmpeg(name)
 	if err != nil {
 		c.Hint = media.InstallHint() + "; without root, put an ffmpeg binary in your home directory and set tools.ffmpeg to its full path"
 		return c
 	}
 	c.OK = true
 	c.Detail["path"] = path
+	if managed {
+		c.Detail["managed"] = true
+	}
 	if v, err := media.FFmpegVersion(e.ctx, path); err == nil {
 		c.Detail["version"] = v
 		if media.FFmpegOutdated(v) {

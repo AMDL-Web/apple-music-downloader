@@ -5,11 +5,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"amdl/internal/config"
+	localffmpeg "amdl/internal/local/ffmpeg"
 )
 
 func tempDirs(t *testing.T) Dirs {
@@ -143,5 +145,65 @@ func TestOneBackendPerDataDirectory(t *testing.T) {
 	}
 	if _, ok := Find(context.Background(), d); ok {
 		t.Error("the runtime file outlived Serve")
+	}
+}
+
+func TestWriteConfigUsesManagedFFmpegAndHealsStalePath(t *testing.T) {
+	d := tempDirs(t)
+	binName := localffmpeg.BinaryName(runtime.GOOS)
+	rel1 := "versions/ffmpeg-8.1.4-v1/" + binName
+	bin1 := filepath.Join(d.FFmpegDir(), filepath.FromSlash(rel1))
+	if err := os.MkdirAll(filepath.Dir(bin1), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bin1, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := localffmpeg.WriteRecord(d.Data, localffmpeg.Record{Version: "8.1.4", RelPath: rel1}); err != nil {
+		t.Fatal(err)
+	}
+
+	b := Backend{Dirs: d, Wrapper: "http://127.0.0.1:30020"}
+	if err := b.WriteConfig(); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(b.ConfigPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Tools.FFmpeg != bin1 {
+		t.Fatalf("first config tools.ffmpeg = %q, want %q", cfg.Tools.FFmpeg, bin1)
+	}
+
+	// Remove bin1 without replacing it: WriteConfig with empty FFmpeg resets
+	// the stale managed path to default "ffmpeg" rather than keeping a dead path.
+	if err := os.Remove(bin1); err != nil {
+		t.Fatal(err)
+	}
+	if err := (Backend{Dirs: d}).WriteConfig(); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = config.Load(b.ConfigPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Tools.FFmpeg != config.Default().Tools.FFmpeg {
+		t.Fatalf("after removing managed binary: tools.ffmpeg = %q, want %q", cfg.Tools.FFmpeg, config.Default().Tools.FFmpeg)
+	}
+
+	// Explicit non-managed custom path stays untouched when WriteConfig gets empty FFmpeg.
+	custom := filepath.Join(t.TempDir(), "custom-ffmpeg")
+	if err := (Backend{Dirs: d, FFmpeg: custom}).WriteConfig(); err != nil {
+		t.Fatal(err)
+	}
+	if err := (Backend{Dirs: d}).WriteConfig(); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = config.Load(b.ConfigPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Tools.FFmpeg != custom {
+		t.Fatalf("explicit custom path overwritten: got %q, want %q", cfg.Tools.FFmpeg, custom)
 	}
 }

@@ -4,11 +4,17 @@ package app
 
 import (
 	"context"
+	"io"
+	"log/slog"
+	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
+	"amdl/apps/desktop/internal/mode"
 	"amdl/internal/local"
+	localffmpeg "amdl/internal/local/ffmpeg"
 )
 
 func TestStandaloneAttachesOrRunsTheOneBackend(t *testing.T) {
@@ -72,5 +78,37 @@ func TestFollowsARestartingServiceBeforeTakingOver(t *testing.T) {
 	gone = time.Time{}
 	if !replaceShared(local.Runtime{URL: "http://127.0.0.1:52012"}, true, url, &gone, start) {
 		t.Fatal("kept following a backend that was replaced")
+	}
+}
+
+func TestLocalBackendResolvesManagedFFmpegOnReResolve(t *testing.T) {
+	root := t.TempDir()
+	dataDir := filepath.Join(root, "data")
+	a := &App{
+		log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		dirs: mode.Dirs{
+			Data:      dataDir,
+			Cache:     filepath.Join(root, "cache"),
+			Music:     filepath.Join(root, "music"),
+			Resources: filepath.Join(root, "resources"),
+		},
+		settings: mode.DefaultSettings(),
+	}
+	binName := localffmpeg.BinaryName(runtime.GOOS)
+	rel := "versions/ffmpeg-8.1.4-amdl.1/" + binName
+	managedBin := filepath.Join(localffmpeg.Dir(dataDir), filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(managedBin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(managedBin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := localffmpeg.WriteRecord(dataDir, localffmpeg.Record{Version: "8.1.4", RelPath: rel}); err != nil {
+		t.Fatal(err)
+	}
+
+	b := a.localBackend()
+	if b.FFmpeg != managedBin {
+		t.Fatalf("localBackend FFmpeg = %q, want %q", b.FFmpeg, managedBin)
 	}
 }

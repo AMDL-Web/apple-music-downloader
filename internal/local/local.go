@@ -25,6 +25,7 @@ import (
 	"amdl/configs"
 	"amdl/internal/buildinfo"
 	"amdl/internal/config"
+	localffmpeg "amdl/internal/local/ffmpeg"
 	"amdl/internal/server"
 	"amdl/internal/wrapper"
 	"amdl/internal/wrapperhost"
@@ -143,6 +144,16 @@ func (b Backend) WriteConfig() error {
 	}
 	if b.FFmpeg != "" {
 		cfg.Tools.FFmpeg = b.FFmpeg
+	} else {
+		isDefault := cfg.Tools.FFmpeg == "" || cfg.Tools.FFmpeg == config.Default().Tools.FFmpeg
+		isStaleManaged := localffmpeg.IsUnderDir(cfg.Tools.FFmpeg, b.Dirs.FFmpegDir()) && !exists(cfg.Tools.FFmpeg)
+		if isDefault || isStaleManaged {
+			if p, _, ok := b.Dirs.ManagedFFmpeg(); ok {
+				cfg.Tools.FFmpeg = p
+			} else if isStaleManaged {
+				cfg.Tools.FFmpeg = config.Default().Tools.FFmpeg
+			}
+		}
 	}
 	if err := cfg.Validate(); err != nil {
 		return err

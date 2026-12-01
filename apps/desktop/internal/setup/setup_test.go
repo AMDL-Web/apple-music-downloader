@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"amdl/apps/desktop/internal/ffmpeg"
+	localffmpeg "amdl/internal/local/ffmpeg"
 	"amdl/internal/wrapperhost"
 )
 
@@ -561,5 +563,161 @@ func TestNativeLiteInstallUpdateAndSwitch(t *testing.T) {
 	h2.until(t, "switch to native", func() bool { return h2.Guest.State != Working })
 	if h2.Guest.State != Ready || !h2.Guest.Installed.NativeLite() || h2.Guest.NativeAvailable(h2.NativeHost()) {
 		t.Fatalf("after SwitchToNative: %+v", h2.Guest)
+	}
+}
+
+func TestDownloadFFmpegLifecycleCancelStaleCallbackAndInvalidOverride(t *testing.T) {
+	pin := ffmpeg.Pin{
+		Repo:    ffmpeg.BuildsRepo,
+		Tag:     "ffmpeg-8.1.4-amdl.1",
+		Version: "8.1.4",
+		License: ffmpeg.LicenseName,
+	}
+	plat := ffmpeg.PlatformPin{
+		Asset:  "ffmpeg-8.1.4-darwin-arm64.zip",
+		URL:    "https://github.com/AMDL-Web/ffmpeg-builds/releases/download/ffmpeg-8.1.4-amdl.1/ffmpeg-8.1.4-darwin-arm64.zip",
+		SHA256: strings.Repeat("a", 64),
+		Size:   5 << 20,
+	}
+
+	var installed atomic.Bool
+	var changed int
+	var override string
+	firstStarted := make(chan struct{})
+	firstRelease := make(chan struct{})
+	var attempts atomic.Int32
+
+	h := newHarness(t, Deps{
+		GOOS:     "darwin",
+		GOARCH:   "arm64",
+		LookPath: func(string) (string, error) { return "", errors.New("not found") },
+		Exists:   func(string) bool { return false },
+		Now:      clock(),
+		FFmpeg: func(ov string) (string, string, error) {
+			if ov != "" {
+				return "", "settings", errors.New("missing override")
+			}
+			if installed.Load() {
+				return "/data/ffmpeg/versions/v1/ffmpeg", "downloaded", nil
+			}
+			return "", "system", ffmpeg.ErrNotFound
+		},
+		FFmpegPin: func(goos, goarch string) (ffmpeg.Pin, ffmpeg.PlatformPin, bool) {
+			if goos == "darwin" && goarch == "arm64" {
+				return pin, plat, true
+			}
+			return ffmpeg.Pin{}, ffmpeg.PlatformPin{}, false
+		},
+		CurrentFFmpegOverride: func() string { return override },
+		OnFFmpegChanged:       func() { changed++ },
+		DownloadFFmpeg: func(ctx context.Context, dataDir string, p ffmpeg.Pin, pl ffmpeg.PlatformPin, report func(wrapperhost.Progress)) (localffmpeg.Record, error) {
+			n := attempts.Add(1)
+			report(wrapperhost.Progress{Phase: wrapperhost.Downloading, Done: pl.Size / 2, Total: pl.Size})
+			if n == 1 {
+				close(firstStarted)
+				<-ctx.Done()
+				<-firstRelease
+				// Emit a stale progress callback after cancel to ensure gen rejects it.
+				report(wrapperhost.Progress{Phase: wrapperhost.Downloading, Done: 123, Total: pl.Size})
+				return localffmpeg.Record{}, ctx.Err()
+			}
+			report(wrapperhost.Progress{Phase: wrapperhost.Verifying, Done: pl.Size, Total: pl.Size})
+			report(wrapperhost.Progress{Phase: wrapperhost.Unpacking, Done: pl.Size, Total: pl.Size})
+			installed.Store(true)
+			return localffmpeg.Record{Version: p.Version, Tag: p.Tag}, nil
+		},
+	})
+
+	// Invalid explicit override blocks DownloadFFmpeg until cleared.
+	override = "/bad/ffmpeg"
+	h.Check(override)
+	if !h.FFmpeg.InvalidOverride || h.FFmpeg.State != Missing {
+		t.Fatalf("invalid override state: %+v", h.FFmpeg)
+	}
+	h.DownloadFFmpeg()
+	if h.FFmpegDL.State == Working {
+		t.Fatal("DownloadFFmpeg started despite invalid override")
+	}
+
+	// Clear override and start attempt 1, then cancel and immediately start attempt 2.
+	override = ""
+	h.Recheck()
+	h.Check("")
+	if !h.FFmpegDL.Available || h.FFmpegDL.Size != plat.Size {
+		t.Fatalf("FFmpegDL not ready: %+v", h.FFmpegDL)
+	}
+
+	h.DownloadFFmpeg()
+	<-firstStarted
+	h.CancelFFmpegDownload()
+	// Allow attempt 1 to complete in background while attempt 2 starts.
+	close(firstRelease)
+	h.until(t, "cancel attempt 1", func() bool { return h.FFmpegDL.State != Working })
+	if h.FFmpegDL.State != Missing || changed != 0 {
+		t.Fatalf("after cancel: dl=%+v changed=%d", h.FFmpegDL, changed)
+	}
+
+	// Attempt 2 succeeds and fires OnFFmpegChanged.
+	h.DownloadFFmpeg()
+	h.until(t, "download attempt 2", func() bool { return h.FFmpeg.State == Ready && h.FFmpegDL.State != Working })
+	if h.FFmpeg.Source != "downloaded" || changed != 1 {
+		t.Fatalf("after download: ffmpeg=%+v changed=%d", h.FFmpeg, changed)
+	}
+}
+
+func TestSetupCloseCancelsFFmpegDownloadAndPackageManagerCallsOnChanged(t *testing.T) {
+	started := make(chan struct{})
+	canceled := make(chan struct{})
+	pin := ffmpeg.Pin{Tag: "ffmpeg-8.1.4-amdl.1", Version: "8.1.4"}
+	plat := ffmpeg.PlatformPin{Asset: "a.zip", URL: "https://github.com/AMDL-Web/ffmpeg-builds/releases/download/t/a.zip", SHA256: strings.Repeat("b", 64), Size: 1024}
+
+	h := newHarness(t, Deps{
+		GOOS:     "darwin",
+		GOARCH:   "arm64",
+		LookPath: func(string) (string, error) { return "", errors.New("not found") },
+		Exists:   func(string) bool { return false },
+		Now:      clock(),
+		FFmpeg:   func(string) (string, string, error) { return "", "system", ffmpeg.ErrNotFound },
+		FFmpegPin: func(string, string) (ffmpeg.Pin, ffmpeg.PlatformPin, bool) {
+			return pin, plat, true
+		},
+		DownloadFFmpeg: func(ctx context.Context, _ string, _ ffmpeg.Pin, _ ffmpeg.PlatformPin, _ func(wrapperhost.Progress)) (localffmpeg.Record, error) {
+			close(started)
+			<-ctx.Done()
+			close(canceled)
+			return localffmpeg.Record{}, ctx.Err()
+		},
+	})
+	h.Check("")
+	h.DownloadFFmpeg()
+	<-started
+	h.Close()
+	select {
+	case <-canceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close did not cancel in-flight ffmpeg download")
+	}
+
+	// Package manager ffmpeg install also fires OnFFmpegChanged.
+	var changed int
+	h2 := newHarness(t, Deps{
+		GOOS: "darwin",
+		LookPath: func(name string) (string, error) {
+			if name == "brew" {
+				return "/opt/homebrew/bin/brew", nil
+			}
+			return "", errors.New("not found")
+		},
+		Exists:          func(string) bool { return false },
+		Now:             clock(),
+		FFmpeg:          func(string) (string, string, error) { return "", "system", ffmpeg.ErrNotFound },
+		Exec:            func(context.Context, []string, func(string)) error { return nil },
+		OnFFmpegChanged: func() { changed++ },
+	})
+	h2.Check("")
+	h2.Install("ffmpeg", "")
+	h2.until(t, "brew install ffmpeg", func() bool { return h2.Run != nil && h2.Run.State != Working })
+	if changed != 1 {
+		t.Fatalf("package manager ffmpeg install changed=%d, want 1", changed)
 	}
 }

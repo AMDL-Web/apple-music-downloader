@@ -2,6 +2,7 @@ package ui
 
 import (
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -380,31 +381,52 @@ func (a *App) setupCode(c *ui.Context, k *Tokens) {
 	})
 }
 
-// ffmpegRow is ffmpeg here, and whether the running backend has it: one
-// found after the backend started needs a restart.
+// ffmpegRow is ffmpeg here, and whether the running backend uses it: one
+// downloaded or changed after our own backend started needs a restart, while a
+// shared backend shows the path that process currently uses.
 func (a *App) ffmpegRow(c *ui.Context, k *Tokens, applied bool) setup.State {
 	t := a.Setup.FFmpeg
-	if applied && t.State == setup.Ready && a.Act.Shared() == "" {
-		if sys := a.Store.Server.System; sys != nil && !hasTool(sys.Tools, "ffmpeg") {
-			setupRow(c, k, "ffmpeg", setup.Missing, "ffmpeg", t.Path+" · restart to use it", true, func() {
-				if button(c, k, buttonPlain, "Restart", nil).Clicked() {
-					a.Act.Reconnect()
+	if applied && t.State == setup.Ready && a.Setup.FFmpegDL.State != setup.Working {
+		if sys := a.Store.Server.System; sys != nil {
+			cap, hasCap := toolCapability(sys.Tools, "ffmpeg")
+			if shared := a.Act.Shared(); shared != "" {
+				if hasCap && !cap.Available {
+					setupRow(c, k, "ffmpeg", setup.Missing, "ffmpeg", "Missing on "+shared, false, nil, nil)
+					return setup.Missing
 				}
-			}, nil)
-			return setup.Missing
+				if hasCap && cap.Path != "" {
+					setupRow(c, k, "ffmpeg", setup.Ready, "ffmpeg", cap.Path+" · "+shared, true, nil, nil)
+					return setup.Ready
+				}
+			} else if !hasCap || !cap.Available || (cap.Path != "" && !sameToolPath(cap.Path, t.Path)) {
+				setupRow(c, k, "ffmpeg", setup.Missing, "ffmpeg", t.Path+" · restart to use it", true, func() {
+					if button(c, k, buttonPlain, "Restart", nil).Clicked() {
+						a.Act.Reconnect()
+					}
+				}, nil)
+				return setup.Missing
+			}
 		}
 	}
-	a.toolRow(c, k, "ffmpeg", t, a.chooseFFmpeg)
+	a.ffmpegToolRow(c, k)
 	return t.State
 }
 
-func hasTool(tools []domain.Capability, name string) bool {
+func toolCapability(tools []domain.Capability, name string) (domain.Capability, bool) {
 	for _, t := range tools {
-		if t.Name == name && t.Available {
-			return true
+		if t.Name == name {
+			return t, true
 		}
 	}
-	return false
+	return domain.Capability{}, false
+}
+
+func sameToolPath(a, b string) bool {
+	ca, cb := filepath.Clean(a), filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(ca, cb)
+	}
+	return ca == cb
 }
 
 // folderRow is where downloads go and the room left there, as the running

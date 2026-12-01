@@ -128,11 +128,19 @@ func (a *App) ready() {
 	a.view.Motion = motion.New(a.post, filepath.Join(dirs.Cache, "motion"), a.log)
 	a.view.ScrollbarsAlways = scrollbarsAlways()
 	a.view.Capture = func() ([]byte, error) { return a.win.CapturePage() }
-	deps := setup.SystemDeps(dirs.Resources, wrapperhost.Home{Dir: a.wrapperDir()},
+	deps := setup.SystemDeps(dirs.Resources, dirs.Data, wrapperhost.Home{Dir: a.wrapperDir()},
 		wrapperhost.Releases{Client: &http.Client{}}, func(ctx context.Context) (wrapperhost.Pin, error) {
 			pin, _, err := wrapperhost.CurrentPin(ctx, &http.Client{})
 			return pin, err
 		})
+	if a.demo != nil || a.opts.Shots != "" {
+		// Demo and screenshot runs never read or write managed FFmpeg files.
+		deps.DataDir = ""
+		deps.DownloadFFmpeg = nil
+		deps.FFmpegVersion = nil
+	}
+	deps.CurrentFFmpegOverride = func() string { return a.settings.FFmpeg }
+	deps.OnFFmpegChanged = func() { a.findFFmpeg() }
 	deps.Diagnose = func(ctx context.Context, address string) setup.Server {
 		c, err := a.newClient(address)
 		if err != nil {
@@ -268,7 +276,7 @@ func keepOnScreen(w *mygo.Window) {
 // remote mode the backend's own ffmpeg is on its machine, so motion covers
 // need one here too; without one the stills show.
 func (a *App) findFFmpeg() {
-	p, _, err := ffmpeg.Find(a.settings.FFmpeg, a.dirs.Resources)
+	p, _, err := ffmpeg.Find(a.settings.FFmpeg, a.dirs.Resources, a.dirs.Data)
 	if err != nil {
 		a.log.Info("no ffmpeg for motion covers", "error", err)
 	}
@@ -406,6 +414,9 @@ func (a *App) quit() {
 		return
 	}
 	a.quitting = true
+	if a.view != nil && a.view.Setup != nil {
+		a.view.Setup.Close()
+	}
 	if a.updater != nil {
 		a.updater.Close()
 	}

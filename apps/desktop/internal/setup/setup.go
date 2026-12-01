@@ -18,6 +18,7 @@ import (
 
 	"amdl/apps/desktop/internal/ffmpeg"
 	"amdl/internal/buildinfo"
+	localffmpeg "amdl/internal/local/ffmpeg"
 	"amdl/internal/wrapperhost"
 )
 
@@ -53,23 +54,42 @@ type Install struct {
 type Tool struct {
 	State State
 	Path  string
-	// Source says where ffmpeg was found: built in, system or settings.
-	Source  string
-	Err     string
-	Install Install
+	// Source says where ffmpeg was found: built in, downloaded, system or settings.
+	Source string
+	// Version is the detected ffmpeg version (e.g. "8.1.4"), when known.
+	Version string
+	// Outdated is true when a detected ffmpeg is older than RecommendedMajor.
+	Outdated bool
+	// InvalidOverride is true when an explicit settings override failed lookup.
+	InvalidOverride bool
+	Err             string
+	Install         Install
 }
 
 // Deps are what Setup reaches outside the process through, replaced in
 // tests.
 type Deps struct {
-	GOOS   string
-	GOARCH string
+	GOOS    string
+	GOARCH  string
+	DataDir string
 	// LookPath finds a program on PATH; Exists reports a file.
 	LookPath func(string) (string, error)
 	Exists   func(string) bool
 	// FFmpeg finds ffmpeg as the app runs it, from the settings' override.
 	FFmpeg func(override string) (path, source string, err error)
-	Home   wrapperhost.Home
+	// FFmpegPin returns the compiled-in minimal LGPL FFmpeg pin for goos/goarch.
+	FFmpegPin func(goos, goarch string) (ffmpeg.Pin, ffmpeg.PlatformPin, bool)
+	// DownloadFFmpeg installs the pinned minimal LGPL FFmpeg under dataDir.
+	DownloadFFmpeg func(ctx context.Context, dataDir string, pin ffmpeg.Pin, plat ffmpeg.PlatformPin, report func(wrapperhost.Progress)) (localffmpeg.Record, error)
+	// FFmpegVersion probes path -version off the UI thread, when non-nil.
+	FFmpegVersion func(ctx context.Context, path string) (string, error)
+	// CurrentFFmpegOverride returns the app's current Settings.FFmpeg override
+	// on the UI thread so async completions recheck against current settings.
+	CurrentFFmpegOverride func() string
+	// OnFFmpegChanged runs on the UI thread when an ffmpeg install or download
+	// finishes, letting App refresh motion covers and setup state.
+	OnFFmpegChanged func()
+	Home            wrapperhost.Home
 	// NativeHost is whether this computer can run the wrapper natively
 	// without QEMU (wrapperhost.NativeHost).
 	NativeHost bool
@@ -92,8 +112,9 @@ type Setup struct {
 	post func(func())
 	deps Deps
 
-	FFmpeg Tool
-	QEMU   Tool
+	FFmpeg   Tool
+	FFmpegDL FFmpegDownload
+	QEMU     Tool
 	// Native is whether the wrapper runs, or would install to run, without
 	// QEMU (wrapperhost.Home.NativeNext); QEMU is then Ready and not shown.
 	Native bool
@@ -106,9 +127,12 @@ type Setup struct {
 	Server  Server
 	Testing string
 
-	checked       time.Time
-	updateChecked time.Time
-	testGen       int
+	checked        time.Time
+	updateChecked  time.Time
+	testGen        int
+	ffmpegVerPath  string
+	ffmpegVer      string
+	ffmpegOutdated bool
 }
 
 // New returns a Setup that hands background results to post, which runs a
@@ -126,20 +150,30 @@ func New(post func(func()), deps Deps) *Setup {
 }
 
 // SystemDeps are the real dependencies: this computer's files and programs,
-// with the app's resources for the built-in ffmpeg and home for the guest.
-func SystemDeps(resources string, home wrapperhost.Home, fetcher wrapperhost.Fetcher, pin func(context.Context) (wrapperhost.Pin, error)) Deps {
+// with the app's resources for the built-in ffmpeg, dataDir for app-managed
+// ffmpeg downloads, and home for the guest.
+func SystemDeps(resources, dataDir string, home wrapperhost.Home, fetcher wrapperhost.Fetcher, pin func(context.Context) (wrapperhost.Pin, error)) Deps {
 	return Deps{
 		GOOS:     runtime.GOOS,
 		GOARCH:   runtime.GOARCH,
+		DataDir:  dataDir,
 		LookPath: exec.LookPath,
 		Exists:   exists,
 		FFmpeg: func(override string) (string, string, error) {
-			p, src, err := ffmpeg.Find(override, resources)
+			p, src, err := ffmpeg.Find(override, resources, dataDir)
 			return p, src.String(), err
 		},
-		Home:       home,
-		NativeHost: wrapperhost.NativeHost(runtime.GOOS, runtime.GOARCH),
-		Pin:        pin,
+		FFmpegPin: func(goos, goarch string) (ffmpeg.Pin, ffmpeg.PlatformPin, bool) {
+			plat, ok := ffmpeg.BuiltinPin.Platform(goos, goarch)
+			return ffmpeg.BuiltinPin, plat, ok
+		},
+		DownloadFFmpeg: func(ctx context.Context, dir string, pin ffmpeg.Pin, plat ffmpeg.PlatformPin, report func(wrapperhost.Progress)) (localffmpeg.Record, error) {
+			return ffmpeg.Install(ctx, dir, pin, plat, report, ffmpeg.InstallOptions{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH})
+		},
+		FFmpegVersion: ffmpeg.Version,
+		Home:          home,
+		NativeHost:    wrapperhost.NativeHost(runtime.GOOS, runtime.GOARCH),
+		Pin:           pin,
 		NativePin: func(ctx context.Context) (wrapperhost.NativePin, error) {
 			p, _, err := wrapperhost.CurrentNativePin(ctx, &http.Client{}, runtime.GOOS, runtime.GOARCH)
 			return p, err
@@ -172,7 +206,8 @@ func (s *Setup) Check(ffmpegOverride string) {
 		return
 	}
 	s.checked = now
-	if !s.running("ffmpeg") {
+	s.refreshFFmpegPin()
+	if !s.running("ffmpeg") && !s.downloadingFFmpeg() {
 		s.FFmpeg = s.findFFmpeg(ffmpegOverride)
 	}
 	s.Native = s.deps.Home.NativeNext(s.deps.NativeHost)
@@ -194,11 +229,26 @@ func (s *Setup) running(tool string) bool {
 func (s *Setup) findFFmpeg(override string) Tool {
 	p, src, err := s.deps.FFmpeg(override)
 	if err == nil {
-		return Tool{State: Ready, Path: p, Source: src}
+		t := Tool{State: Ready, Path: p, Source: src}
+		if src == ffmpeg.Managed.String() && s.deps.DataDir != "" {
+			if rec, ok := ffmpeg.InstalledRecord(s.deps.DataDir); ok && rec.Version != "" {
+				t.Version = rec.Version
+				t.Outdated = ffmpeg.Outdated(rec.Version)
+				return t
+			}
+		}
+		if s.ffmpegVerPath == p && s.ffmpegVer != "" {
+			t.Version = s.ffmpegVer
+			t.Outdated = s.ffmpegOutdated
+		} else {
+			s.probeFFmpegVersion(p)
+		}
+		return t
 	}
 	t := Tool{State: Missing, Install: s.ffmpegInstall()}
 	if override != "" {
 		t.Err = err.Error()
+		t.InvalidOverride = true
 	}
 	return t
 }

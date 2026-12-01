@@ -114,8 +114,12 @@ computer, whose setup screen checks and installs what that needs (see
 [A wrapper amdl runs](#a-wrapper-amdl-runs)). Afterwards Settings › Connection shows
 that wrapper, offers its update when a newer guest is pinned, and stops or uninstalls
 it, optionally with the account's disk. The packages carry neither ffmpeg nor
-QEMU. The app keeps its settings beside the backend's files ([Where files go](#where-files-go)),
-which uninstalling the app leaves in place.
+QEMU; when ffmpeg is not already installed on the machine, the setup screen and
+Settings › Connection can download a minimal LGPL 2.1+ FFmpeg 8 build directly into
+AMDL's data folder (`ffmpeg/` under [Where files go](#where-files-go)), verified by
+SHA-256 and built from unmodified upstream source published alongside the binaries in
+[AMDL-Web/ffmpeg-builds](https://github.com/AMDL-Web/ffmpeg-builds/releases). The app
+keeps its settings beside the backend's files, which uninstalling the app leaves in place.
 
 The desktop app checks for updates under Settings › Updates, with options to check
 automatically, download updates in the background, and include prereleases. Releases

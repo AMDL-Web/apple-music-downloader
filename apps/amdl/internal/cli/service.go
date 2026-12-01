@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"os/exec"
 	"os/user"
 	"path/filepath"
 	"slices"
@@ -146,12 +145,12 @@ func serviceInstallCmd(*flag.FlagSet) func(e *env, args []string) error {
 			b.Wrapper = in.URL() // the service runs the local wrapper
 		}
 		// A service starts with a short PATH (launchd's is /usr/bin:/bin:…),
-		// so ffmpeg is pinned to where this shell finds it.
+		// so ffmpeg is pinned to where this shell or the managed install finds it.
 		ffmpeg, simulate := config.Default().Tools.FFmpeg, false
 		if cfg, err := config.Load(b.ConfigPath()); err == nil {
 			ffmpeg, simulate = cfg.Tools.FFmpeg, cfg.Simulate.Enabled
 		}
-		if p, err := exec.LookPath(ffmpeg); err == nil {
+		if p, _, err := dirs.ResolveFFmpeg(ffmpeg); err == nil {
 			b.FFmpeg = p
 		} else if !simulate {
 			return &cliError{Code: "ffmpeg_missing", exit: exitUnavailable,

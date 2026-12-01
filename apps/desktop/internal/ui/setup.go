@@ -50,6 +50,9 @@ type setupForm struct {
 	serverFrom time.Time
 	// consent names the tool whose install command shows with Run.
 	consent string
+	// ffmpegAlt expands the secondary package-manager install instructions on
+	// the ffmpeg row when in-app download is available.
+	ffmpegAlt bool
 	// bootSince is when the guest was first seen starting, for the time
 	// it has taken; bootMode is the managed mode it was seen in.
 	bootSince time.Time

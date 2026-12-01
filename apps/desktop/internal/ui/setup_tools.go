@@ -13,6 +13,104 @@ import (
 	"amdl/internal/wrapperhost"
 )
 
+// ffmpegToolRow is the setup checklist row for ffmpeg: prefers in-app download
+// of the minimal LGPL build when missing on a supported platform, while keeping
+// Choose… and package-manager installation available as secondary options and
+// handling invalid explicit path overrides first.
+func (a *App) ffmpegToolRow(c *ui.Context, k *Tokens) {
+	s := a.Setup
+	t := s.FFmpeg
+	dl := s.FFmpegDL
+	run := s.Run
+	if run != nil && run.Tool != "ffmpeg" {
+		run = nil
+	}
+	switch {
+	case dl.State == setup.Working:
+		a.ffmpegProgressRow(c, k, dl)
+	case run != nil && run.State == setup.Working:
+		a.toolRow(c, k, "ffmpeg", t, a.chooseFFmpeg)
+	case t.State == setup.Ready:
+		setupRow(c, k, "ffmpeg", setup.Ready, "ffmpeg", t.Path, true, nil, nil)
+	case t.State == setup.Missing && t.InvalidOverride:
+		status := t.Err
+		if status == "" {
+			status = "Configured path not found"
+		}
+		setupRow(c, k, "ffmpeg", setup.Failed, "ffmpeg", status, false, func() {
+			if button(c, k, buttonGhost, "Choose…", nil).Clicked() {
+				a.chooseFFmpeg()
+			}
+			if button(c, k, buttonPlain, "Clear path", nil).Clicked() {
+				a.clearFFmpeg()
+			}
+		}, nil)
+	case dl.State == setup.Failed && t.State != setup.Ready:
+		setupRow(c, k, "ffmpeg", setup.Failed, "ffmpeg", dl.Err, false, func() {
+			if button(c, k, buttonGhost, "Choose…", nil).Clicked() {
+				a.chooseFFmpeg()
+			}
+			if dl.Available && button(c, k, buttonPlain, "Try again", nil).Clicked() {
+				s.DownloadFFmpeg()
+			}
+		}, func() {
+			a.installHow(c, k, "ffmpeg", t.Install)
+		})
+	case t.State == setup.Missing && dl.Available && (run == nil || run.State != setup.Failed):
+		var body func()
+		if a.su.ffmpegAlt {
+			body = func() { a.installHow(c, k, "ffmpeg", t.Install) }
+		}
+		setupRow(c, k, "ffmpeg", setup.Missing, "ffmpeg", format.Bytes(dl.Size), true, func() {
+			if button(c, k, buttonGhost, "Choose…", nil).Clicked() {
+				a.chooseFFmpeg()
+			}
+			moreLabel := "Other…"
+			if a.su.ffmpegAlt {
+				moreLabel = "Hide"
+			}
+			if button(c, k, buttonGhost, moreLabel, nil).Clicked() {
+				a.su.ffmpegAlt = !a.su.ffmpegAlt
+			}
+			if button(c, k, buttonPlain, "Download", nil).Clicked() {
+				a.su.ffmpegAlt = false
+				s.DownloadFFmpeg()
+			}
+		}, body)
+	default:
+		a.toolRow(c, k, "ffmpeg", t, a.chooseFFmpeg)
+	}
+}
+
+func (a *App) ffmpegProgressRow(c *ui.Context, k *Tokens, dl setup.FFmpegDownload) {
+	status, frac := "Downloading", -1.0
+	switch dl.Progress.Phase {
+	case wrapperhost.Downloading:
+		if dl.Size > 0 && dl.Progress.Done > 0 {
+			frac = float64(dl.Progress.Done) / float64(dl.Size)
+		}
+	case wrapperhost.Verifying:
+		status = "Checking sha256"
+	case wrapperhost.Unpacking:
+		status = "Unpacking"
+	}
+	setupRow(c, k, "ffmpeg", setup.Working, "ffmpeg", status, false, func() {
+		if dl.Progress.Phase == wrapperhost.Downloading && button(c, k, buttonGhost, "Cancel", nil).Clicked() {
+			a.Setup.CancelFFmpegDownload()
+		}
+	}, func() {
+		ui.Progress(c, frac).Height(6)
+		if dl.Progress.Phase == wrapperhost.Downloading && dl.Size > 0 {
+			ui.Row(c).AlignItems(ui.Center).Children(func() {
+				mono(c, sizeOf(dl.Progress.Done, dl.Size), 12).TextColor(k.Muted).Grow(1)
+				if dl.Rate > 0 {
+					mono(c, format.Rate(dl.Rate), 12).TextColor(k.Muted)
+				}
+			})
+		}
+	})
+}
+
 // toolRow is ffmpeg or QEMU: found, or missing with its install command,
 // which runs only after Run, or under way with its output.
 func (a *App) toolRow(c *ui.Context, k *Tokens, name string, t setup.Tool, choose func()) {
@@ -210,6 +308,16 @@ func (a *App) chooseFFmpeg() {
 		a.Act.ApplySettings(next)
 		a.Setup.Recheck()
 	})
+}
+
+// clearFFmpeg removes an explicit ffmpeg path override so auto-discovery or
+// in-app download can take effect.
+func (a *App) clearFFmpeg() {
+	next := a.Settings
+	next.FFmpeg = ""
+	a.Act.ApplySettings(next)
+	a.Setup.Recheck()
+	a.Setup.Check("")
 }
 
 // startLocal applies standalone mode, with the wrapper the screen chose,
