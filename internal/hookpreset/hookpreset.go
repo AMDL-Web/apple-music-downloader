@@ -6,6 +6,9 @@
 package hookpreset
 
 import (
+	"crypto/md5"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -118,6 +121,14 @@ func jsonLiteral(s string) string {
 	return string(raw)
 }
 
+func subsonicSalt() (string, error) {
+	var buf [8]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf[:]), nil
+}
+
 // All is every preset, in the editor's order.
 var All = []Preset{
 	{ID: "ntfy", Name: "ntfy", Kind: Notify, Events: finishedOrFailed,
@@ -194,6 +205,32 @@ var All = []Preset{
 		build: func(v map[string]string) (Request, error) {
 			return Request{Method: http.MethodPost, URL: joinURL(v["server"], "/emby/Library/Refresh"),
 				Headers: map[string]string{"X-Emby-Token": v["key"]}}, nil
+		}},
+	{ID: "navidrome", Name: "Navidrome", Kind: Library, Events: finished,
+		Fields: []Field{
+			server("http://192.168.1.10:4533", ""),
+			{Key: "username", Label: "Admin username", Placeholder: "admin"},
+			{Key: "password", Label: "Password", Secret: true},
+		},
+		// Navidrome scans on GET /rest/startScan (Subsonic API 1.13+): salted
+		// MD5 token auth (u, t=md5(password+salt), s=salt) keeps the plaintext
+		// password out of hooks.yaml. Requires an admin account.
+		build: func(v map[string]string) (Request, error) {
+			salt, err := subsonicSalt()
+			if err != nil {
+				return Request{}, fmt.Errorf("generate Subsonic salt: %w", err)
+			}
+			token := md5.Sum([]byte(v["password"] + salt))
+			q := url.Values{
+				"u": {v["username"]},
+				"t": {hex.EncodeToString(token[:])},
+				"s": {salt},
+				"v": {"1.16.1"},
+				"c": {"amdl"},
+				"f": {"json"},
+			}
+			return Request{Method: http.MethodGet, URL: joinURL(v["server"], "/rest/startScan") + "?" + q.Encode(),
+				Headers: map[string]string{}}, nil
 		}},
 	{ID: "custom", Name: "Custom", Kind: Custom, Events: finished,
 		Fields: []Field{

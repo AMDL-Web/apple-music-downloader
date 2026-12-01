@@ -389,7 +389,7 @@ paths:
       description: >-
         Returns the presets PUT /hooks/{name} builds a webhook from with preset
         and values: notifications (ntfy, Bark, Telegram), library refreshes (Plex,
-        Jellyfin, Emby) and a custom request, each with the fields it asks for and
+        Jellyfin, Emby, Navidrome) and a custom request, each with the fields it asks for and
         the events a new hook of it runs on. Each builds the request its service
         documents.
       operationId: listHookPresets

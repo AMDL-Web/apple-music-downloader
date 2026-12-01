@@ -74,8 +74,9 @@ entries:
   #     X-Api-Key: "replace-with-your-api-key"
   #   # string, type webhook only: the preset the hooks API built this
   #   # request from (GET /api/v1/hooks/presets lists them: ntfy, bark,
-  #   # telegram, plex, jellyfin, emby, custom), for clients to show. The
-  #   # request itself is in url, method, headers and body; an unknown preset
+  #   # telegram, plex, jellyfin, emby, navidrome, custom), for clients to show.
+  #   # The request itself is in url, method, headers and body (preset: navidrome
+  #   # also checks the Subsonic JSON response body, f=json); an unknown preset
   #   # fails backend startup with an error naming this entry. Omitted = none.
   #   preset: ""
   #   # string, type webhook only: the request body, a Go text/template
