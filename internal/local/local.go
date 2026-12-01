@@ -78,8 +78,14 @@ type Backend struct {
 	Dirs Dirs
 	// Wrapper is the wrapper's address; empty keeps the one in config.yaml.
 	Wrapper string
-	// FFmpeg is the ffmpeg executable; empty keeps the configured one.
+	// FFmpeg is the ffmpeg executable written to config.yaml; empty keeps
+	// the configured one.
 	FFmpeg string
+	// RuntimeFFmpeg pins tools.ffmpeg for this process's backend (and across
+	// in-process restarts) without writing it into config.yaml. The desktop
+	// app uses it for its bundled ffmpeg so moving or removing the app does
+	// not leave a broken path in the shared config file.
+	RuntimeFFmpeg string
 	// LogOutput receives the backend's console log; nil discards it.
 	LogOutput io.Writer
 	// LogFile is the file LogOutput writes, recorded in the runtime file.
@@ -368,12 +374,13 @@ func (b Backend) run(ctx context.Context, ln net.Listener, logOut io.Writer, hos
 	addr := ln.Addr().String()
 	for {
 		err := server.Run(ctx, server.Options{
-			ConfigPath:  b.ConfigPath(),
-			HooksPath:   filepath.Join(b.Dirs.ServerDir(), "hooks.yaml"),
-			Listener:    ln,
-			LogOutput:   logOut,
-			Console:     b.Console,
-			WrapperHost: host,
+			ConfigPath:     b.ConfigPath(),
+			HooksPath:      filepath.Join(b.Dirs.ServerDir(), "hooks.yaml"),
+			Listener:       ln,
+			LogOutput:      logOut,
+			Console:        b.Console,
+			WrapperHost:    host,
+			FFmpegOverride: b.RuntimeFFmpeg,
 		})
 		if !errors.Is(err, server.ErrRestart) {
 			return err

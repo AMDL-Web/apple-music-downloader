@@ -110,7 +110,7 @@
     "more": "Also built in:",
     "desktop": {
       "tab": "Desktop app",
-      "caption": "Native app for macOS, Windows and Linux: a client of your AMDL server, or standalone with the backend inside. Its setup screen installs ffmpeg and the wrapper.",
+      "caption": "Native app for macOS, Windows and Linux: a client of your AMDL server, or standalone with the backend and ffmpeg inside; setup installs the wrapper.",
       "doc": "Read desktop guide",
       "label": "Desktop app album page showing Glass Weather mid-download with five of twelve tracks saved and the target library folder path."
     },

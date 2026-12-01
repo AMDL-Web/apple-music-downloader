@@ -185,10 +185,20 @@ dist-check: ## Build and render the release files as a release does, for a made-
 # go.mod tool) reads apps/desktop/mygo.config.ts, which needs Node.js, and
 # writes apps/desktop/build/<os>-<arch>/. Disk images need macOS and the
 # Windows installer NSIS; elsewhere the CLI skips them with a note.
+# By default `make desktop` stages the pinned minimal LGPL FFmpeg build under
+# apps/desktop/resources/<os>-<arch>/ so MyGo bundles it into each package;
+# set DESKTOP_BUNDLE_FFMPEG=0 to clean staged resources and build without it.
 DESKTOP_PLATFORMS ?= $(shell $(GO) env GOOS)/$(shell $(GO) env GOARCH)
+DESKTOP_BUNDLE_FFMPEG ?= 1
+FFMPEG_CACHE_DIR ?= apps/desktop/.cache/ffmpeg
 DESKTOP_MYGO = cd apps/desktop && DESKTOP_VERSION=$(patsubst v%,%,$(VERSION)) MYGO_LDFLAGS="$(LDFLAGS)" $(GO) tool mygo build
 
 desktop: ## Package the desktop app for DESKTOP_PLATFORMS (default: this machine) into apps/desktop/build/
+	@if [ "$(DESKTOP_BUNDLE_FFMPEG)" = "0" ]; then \
+		$(GO) run ./tools/fetchffmpeg -clean -platforms "$(DESKTOP_PLATFORMS)" -out apps/desktop/resources; \
+	else \
+		$(GO) run ./tools/fetchffmpeg -pin apps/desktop/ffmpeg-pin.json -platforms "$(DESKTOP_PLATFORMS)" -out apps/desktop/resources -cache "$(FFMPEG_CACHE_DIR)"; \
+	fi
 	$(DESKTOP_MYGO) -platform $(DESKTOP_PLATFORMS)
 
 desktop-web: ## Build the desktop app's browser demo into apps/desktop/build/web/

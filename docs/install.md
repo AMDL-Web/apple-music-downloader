@@ -113,9 +113,13 @@ On its first launch the app asks where downloads run: a server on your network, 
 computer, whose setup screen checks and installs what that needs (see
 [A wrapper amdl runs](#a-wrapper-amdl-runs)). Afterwards Settings › Connection shows
 that wrapper, offers its update when a newer guest is pinned, and stops or uninstalls
-it, optionally with the account's disk. The packages carry neither ffmpeg nor
-QEMU. The app keeps its settings beside the backend's files ([Where files go](#where-files-go)),
-which uninstalling the app leaves in place.
+it, optionally with the account's disk. Each desktop package bundles a minimal LGPL 2.1+
+build of FFmpeg 8.1.4 (`apps/desktop/ffmpeg-pin.json`; corresponding source archives at
+[AMDL-Web/ffmpeg-builds](https://github.com/AMDL-Web/ffmpeg-builds/releases/tag/ffmpeg-8.1.4-amdl.1)),
+scoped to the desktop app's own backend so it never overwrites `tools.ffmpeg` in the shared
+`config.yaml` used by the CLI or `amdl service`; QEMU is not bundled. The app keeps its
+settings beside the backend's files ([Where files go](#where-files-go)), which
+uninstalling the app leaves in place.
 
 The desktop app checks for updates under Settings › Updates, with options to check
 automatically, download updates in the background, and include prereleases. Releases
@@ -128,7 +132,9 @@ and open the release page to upgrade through the package manager.
 
 `make desktop` builds the packages from a clone, for this machine or the
 `DESKTOP_PLATFORMS` given, into `apps/desktop/build/`. It needs Node.js, which MyGo's
-CLI reads `apps/desktop/mygo.config.ts` with; disk images are made on macOS only, and the
+CLI reads `apps/desktop/mygo.config.ts` with, and fetches the pinned LGPL FFmpeg archive
+into `apps/desktop/resources/` before packaging (set `DESKTOP_BUNDLE_FFMPEG=0` to skip
+bundling and rely on `ffmpeg` on `PATH`); disk images are made on macOS only, and the
 Windows installer where NSIS is installed.
 
 ## ffmpeg

@@ -63,6 +63,10 @@ type Options struct {
 	// (internal/wrapperhost): the wrapper routes log in through it and
 	// wrapper status reports it. The caller points wrapper.address at it.
 	WrapperHost *wrapperhost.Supervisor
+	// FFmpegOverride, when set, pins tools.ffmpeg for this process without
+	// writing it into config.yaml, so an embedded app can run its bundled
+	// binary while leaving the shared file intact for CLI and service starts.
+	FFmpegOverride string
 }
 
 // loggedError is an error Run has already written to the configured log.
@@ -123,6 +127,10 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
+	ffmpegOverride := strings.TrimSpace(opts.FFmpegOverride)
+	if ffmpegOverride != "" {
+		cfg.Tools.FFmpeg = ffmpegOverride
+	}
 	logSystem, err := logging.NewTo(cfg.Logging, logOut)
 	if err != nil {
 		return fmt.Errorf("initialize logging: %w", err)
@@ -180,7 +188,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	// cfgStore is the live runtime config shared by the API layer and download
 	// pipeline. Process-wide concurrency pools are sized once from this startup
 	// snapshot; runtime-mutable fields are read when each job starts.
-	cfgStore := config.NewFileStore(cfg, opts.ConfigPath)
+	cfgStore := config.NewFileStoreWithFFmpeg(cfg, opts.ConfigPath, ffmpegOverride)
 	store.FollowDownloadsDir(func() string { return cfgStore.Get().Download.DownloadsDir })
 	// Resume checkpoints of records deleted or runs gone while the server was
 	// down: nothing resumes them.

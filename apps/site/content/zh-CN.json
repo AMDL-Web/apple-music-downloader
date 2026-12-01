@@ -110,7 +110,7 @@
     "more": "同时提供：",
     "desktop": {
       "tab": "桌面应用",
-      "caption": "适用于 macOS、Windows 与 Linux 的原生应用。既可连接远程 AMDL 服务端，也可内置后端独立运行，并引导安装 ffmpeg 与 wrapper。",
+      "caption": "适用于 macOS、Windows 与 Linux 的原生应用。既可连接远程 AMDL 服务端，也可内置后端与 ffmpeg 独立运行，并引导安装 wrapper。",
       "doc": "阅读桌面端指南",
       "label": "桌面应用的专辑页面，显示正在下载的 Glass Weather（12 首曲目已保存 5 首）以及目标保存目录路径。"
     },
