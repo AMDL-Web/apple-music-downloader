@@ -451,8 +451,8 @@ local files and talk to no server. `wrapper status`, `login`, `2fa` and `logout`
 commands: with a managed wrapper the backend logs in through the managed hub or guest, so they work as
 with a wrapper-manager, and they wait up to `internal/client#LoginWait`, longer than the backend spends on one (`internal/wrapperhost#LoginLimit`).
 
-`wrapper install` installs the native-lite runtime by default on supported hosts (`--qemu`
-forces the QEMU guest). `wrapper switch --native` migrates an existing QEMU or legacy
+`wrapper install` installs the native-lite runtime by default on supported hosts
+(`--qemu <path>` forces the QEMU guest). `wrapper switch --native` migrates an existing QEMU or legacy
 Linux native install to native-lite without losing signed-in accounts (backing up
 `data.img` to `data-qemu-backup.img`), and `wrapper switch --qemu` switches back.
 

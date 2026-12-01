@@ -250,8 +250,12 @@ func (s *Supervisor) stopLocked() {
 		s.fetching = nil
 	}
 	if hub := s.hub; hub != nil {
+		stale := s.onTemplatesStale
 		s.mu.Unlock()
 		hub.Stop()
+		if stale != nil {
+			stale()
+		}
 		s.mu.Lock()
 		if s.hub == hub {
 			s.hub = nil
@@ -379,6 +383,9 @@ func (s *Supervisor) startServingLocked() {
 			st.LastError = ""
 			st.Download = nil
 		})
+		if s.onTemplatesStale != nil {
+			s.onTemplatesStale()
+		}
 		return
 	}
 	accounts, err := 0, error(nil)

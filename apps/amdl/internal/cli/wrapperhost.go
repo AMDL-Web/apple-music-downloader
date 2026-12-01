@@ -121,7 +121,7 @@ func wrapperInstallCmd(update bool) func(fs *flag.FlagSet) func(e *env, args []s
 			}
 			// On supported platforms (darwin/arm64, linux/amd64, windows/amd64),
 			// fresh installs and native-lite updates use native-lite without QEMU.
-			useNativeLite := *qemuFlag == "" && ((update && cur.NativeLite()) || (!update && h.NativeNext(nativeHost())))
+			useNativeLite := *qemuFlag == "" && ((update && cur.NativeLite()) || (!update && h.NativeLiteNext(nativeHost())))
 			if useNativeLite {
 				pin, source, err := wrapperhost.CurrentNativePin(e.ctx, &http.Client{}, runtime.GOOS, runtime.GOARCH)
 				if err != nil {
@@ -245,19 +245,18 @@ func wrapperModeSwitchCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 			}
 			defer func() { _ = restore() }()
 
-			mig, err := h.MigrateAccountsToNativeLite(runtime.GOOS)
-			if err != nil {
-				return &cliError{Code: "migration_failed", exit: exitUnavailable, Message: err.Error()}
-			}
 			fetcher := wrapperhost.Releases{Client: &http.Client{}}
 			rep := e.installReport()
 			e.progressf("downloading the native-lite runtime (%d MB, commit %s, %s pin) and checking the sha256",
 				plat.Size>>20, pin.Commit[:12], source)
-			_, err = h.InstallNativeLite(e.ctx, fetcher, pin, runtime.GOOS, runtime.GOARCH, time.Now(), rep.report)
+			_, mig, err := h.SwitchToNativeLite(e.ctx, fetcher, pin, runtime.GOOS, runtime.GOARCH, time.Now(), func() {
+				rep.finish()
+				e.progressf("migrating signed-in accounts to native-lite")
+			}, rep.report)
 			rep.finish()
 			if err != nil {
-				return &cliError{Code: "wrapper_download_failed", exit: exitUnavailable, Message: err.Error(),
-					Hint: "run it again to resume"}
+				return &cliError{Code: "wrapper_switch_failed", exit: exitUnavailable, Message: err.Error(),
+					Hint: "the previous wrapper and accounts were left intact; run it again to retry"}
 			}
 			v := viewOf(h)
 			v.Migration = &mig

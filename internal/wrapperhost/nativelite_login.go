@@ -161,8 +161,18 @@ func prepareNativeAccountDir(dir, goos string) error {
 				if derr == nil && !srcInfo.ModTime().After(dstInfo.ModTime()) {
 					continue
 				}
-				_ = copyFile(src, dst, 0o600)
+				if err := copyFile(src, dst, 0o600); err != nil {
+					return fmt.Errorf("flatten macOS session database %s: %w", ent.Name(), err)
+				}
 			}
+			// Remove mpl_db after flattening: the macOS core loader copies
+			// files out of mpl_db into the account root on every start, which
+			// would otherwise overwrite live updates with the original copies.
+			if err := os.RemoveAll(mplDir); err != nil {
+				return fmt.Errorf("remove migrated mpl_db: %w", err)
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
 		}
 	}
 	return nil
@@ -355,13 +365,26 @@ type nativeLogin struct {
 	promptOnce sync.Once
 	abortOnce  sync.Once
 
-	mu       sync.Mutex
-	answered bool
-	lastErr  string
-	reply    hubReply
+	mu        sync.Mutex
+	answered  bool
+	verifying bool
+	lastErr   string
+	reply     hubReply
 }
 
 func (l *nativeLogin) markPrompted() { l.promptOnce.Do(func() { close(l.prompted) }) }
+
+// isParkedForCode reports whether l is waiting at the two-step prompt with no
+// verification attempt in flight (so starting over with fresh credentials can
+// safely abort and replace it).
+func (l *nativeLogin) isParkedForCode() bool {
+	if !isClosed(l.prompted) || isClosed(l.done) || isClosed(l.aborted) || isClosed(l.settled) {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.answered && !l.verifying
+}
 
 func (l *nativeLogin) setLastErr(msg string) {
 	l.mu.Lock()
@@ -461,10 +484,27 @@ func (h *nativeHub) handleLogin(w http.ResponseWriter, r *http.Request) {
 		hubFailure(http.StatusServiceUnavailable, "wrapper hub is stopping").write(w)
 		return
 	}
-	if _, pending := h.logins[id]; pending {
+	if prev, pending := h.logins[id]; pending {
+		if !prev.isParkedForCode() {
+			h.mu.Unlock()
+			hubFailure(http.StatusConflict, "login already pending for this account").write(w)
+			return
+		}
+		delete(h.logins, id)
 		h.mu.Unlock()
-		hubFailure(http.StatusConflict, "login already pending for this account").write(w)
-		return
+		prev.abort()
+		prev.waitSettled(nativeCancelWait)
+		h.mu.Lock()
+		if h.stopping {
+			h.mu.Unlock()
+			hubFailure(http.StatusServiceUnavailable, "wrapper hub is stopping").write(w)
+			return
+		}
+		if _, pending := h.logins[id]; pending {
+			h.mu.Unlock()
+			hubFailure(http.StatusConflict, "login already pending for this account").write(w)
+			return
+		}
 	}
 	existing := false
 	for _, a := range h.accounts {
@@ -648,7 +688,17 @@ func (h *nativeHub) submitLoginCode(ctx context.Context, id, code string) hubRep
 	if l == nil || !isClosed(l.prompted) || isClosed(l.aborted) || isClosed(l.settled) {
 		return hubFailure(http.StatusNotFound, "no pending login for this account, restart login without code")
 	}
+	l.mu.Lock()
+	if l.verifying {
+		l.mu.Unlock()
+		return hubFailure(http.StatusConflict, "two-step verification already in progress")
+	}
+	l.verifying = true
+	l.mu.Unlock()
 	if err := writeFileDurably(filepath.Join(l.stagingDir, "2fa.txt"), []byte(code+"\n"), 0o600); err != nil {
+		l.mu.Lock()
+		l.verifying = false
+		l.mu.Unlock()
 		return hubFailure(http.StatusInternalServerError, fmt.Sprintf("write 2fa code: %v", err))
 	}
 	return h.waitLogin(ctx, l, false)

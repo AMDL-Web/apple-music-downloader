@@ -233,7 +233,8 @@ Linux user namespaces: `amdl wrapper install` downloads the pinned self-containe
 `native-runtime-<os>-<arch>.zip` (~30 MB) from `internal/wrapperhost#NativeLiteRepo`,
 verifies its sha256 against `internal/wrapperhost#NativeManifestURL` (falling back to
 `internal/wrapperhost#BuiltinNative`), and runs its multi-account `native-lite-server`
-supervisor directly inside the backend. Pass `--qemu` to install the QEMU guest instead.
+supervisor directly inside the backend. Pass `--qemu <path>` (or run
+`amdl wrapper switch --qemu`) to install the QEMU guest instead.
 See [The native manager](#the-native-manager). An existing QEMU install stays in QEMU
 until you switch it with `amdl wrapper switch --native` (or Desktop Settings > Connection),
 which migrates signed-in accounts from `data.img` automatically without a fresh login and

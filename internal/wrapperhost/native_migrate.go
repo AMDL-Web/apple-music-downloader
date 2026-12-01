@@ -14,8 +14,8 @@ import (
 )
 
 const (
-	migrateMaxFileBytes  = 32 << 20
-	migrateMaxTotalBytes = 128 << 20
+	migrateMaxFileBytes  = 128 << 20
+	migrateMaxTotalBytes = 512 << 20
 )
 
 // MigrationResult describes accounts migrated into the native-lite account
@@ -39,20 +39,41 @@ func (h Home) NativeAvailable(goos, goarch string) bool {
 	return !in.NativeLite()
 }
 
+func (h Home) checkStoppedForMigration() error {
+	if st, err := h.ReadState(); err == nil {
+		if st.PID != 0 || st.Mode == "starting" || st.Mode == "serving" || st.Mode == "login" {
+			return errors.New("stop the local wrapper before migrating accounts to native-lite")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 // MigrateAccountsToNativeLite losslessly copies signed-in accounts from a
 // stopped QEMU data.img or a legacy Linux native/ wrapper-manager directory
 // into native-lite/, preserving the original store as a backup.
 func (h Home) MigrateAccountsToNativeLite(goos string) (MigrationResult, error) {
-	if st, err := h.ReadState(); err == nil {
-		if st.PID != 0 || st.Mode == "starting" || st.Mode == "serving" || st.Mode == "login" {
-			return MigrationResult{}, errors.New("stop the local wrapper before migrating accounts to native-lite")
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	res, finalize, _, err := h.stageMigrateAccounts(goos)
+	if err != nil {
 		return MigrationResult{}, err
 	}
+	if finalize != nil {
+		if err := finalize(); err != nil {
+			return MigrationResult{}, err
+		}
+	}
+	return res, nil
+}
 
+// stageMigrateAccounts copies accounts into native-lite/ and returns finalize
+// and rollback callbacks for moving the legacy store to its backup path.
+func (h Home) stageMigrateAccounts(goos string) (MigrationResult, func() error, func() error, error) {
+	if err := h.checkStoppedForMigration(); err != nil {
+		return MigrationResult{}, nil, nil, err
+	}
 	if err := os.MkdirAll(h.path(nativeLiteDir, "instances"), 0o700); err != nil {
-		return MigrationResult{}, err
+		return MigrationResult{}, nil, nil, err
 	}
 
 	// Prefer QEMU data.img when present; otherwise check legacy Linux native/.
@@ -63,7 +84,7 @@ func (h Home) MigrateAccountsToNativeLite(goos string) (MigrationResult, error) 
 	if st, err := os.Stat(legacyReg); err == nil && st.Mode().IsRegular() {
 		return h.migrateFromLegacyNative(goos)
 	}
-	return MigrationResult{}, nil
+	return MigrationResult{}, nil, nil, nil
 }
 
 // RestoreQEMUBackup restores a backed-up data-qemu-backup.img to data.img when
@@ -89,42 +110,50 @@ type registryEntry struct {
 	Name   string `json:"name"`
 }
 
-func (h Home) migrateFromQEMUDisk(goos string) (MigrationResult, error) {
+func (h Home) migrateFromQEMUDisk(goos string) (MigrationResult, func() error, func() error, error) {
 	imgPath := h.ImagePath()
+	backup := h.path(qemuBackupImageName)
+	finalize := func() error {
+		_ = os.Remove(backup)
+		if err := os.Rename(imgPath, backup); err != nil {
+			return fmt.Errorf("back up %s: %w", imgPath, err)
+		}
+		return nil
+	}
+	rollback := func() error {
+		return os.Rename(backup, imgPath)
+	}
+
 	f, err := os.Open(imgPath)
 	if err != nil {
-		return MigrationResult{}, err
+		return MigrationResult{}, nil, nil, err
 	}
 	st, err := f.Stat()
 	if err != nil {
 		f.Close()
-		return MigrationResult{}, err
+		return MigrationResult{}, nil, nil, err
 	}
 
 	rawReg, err := ext4.ReadFile(f, st.Size(), "/data/instances.json", 64<<10)
 	if errors.Is(err, fs.ErrNotExist) {
 		f.Close()
-		backup := h.path(qemuBackupImageName)
-		if err := os.Rename(imgPath, backup); err != nil {
-			return MigrationResult{}, err
-		}
-		return MigrationResult{FromRunner: "qemu", Accounts: 0, BackupPath: backup}, nil
+		return MigrationResult{FromRunner: "qemu", Accounts: 0, BackupPath: backup}, finalize, rollback, nil
 	}
 	if err != nil {
 		f.Close()
-		return MigrationResult{}, fmt.Errorf("read /data/instances.json from %s: %w", imgPath, err)
+		return MigrationResult{}, nil, nil, fmt.Errorf("read /data/instances.json from %s: %w", imgPath, err)
 	}
 	var srcEntries []registryEntry
 	if err := json.Unmarshal(rawReg, &srcEntries); err != nil {
 		f.Close()
-		return MigrationResult{}, fmt.Errorf("parse /data/instances.json: %w", err)
+		return MigrationResult{}, nil, nil, fmt.Errorf("parse /data/instances.json: %w", err)
 	}
 
 	stageDir := h.path(nativeLiteDir, "instances.migrating")
 	_ = os.RemoveAll(stageDir)
 	if err := os.MkdirAll(stageDir, 0o700); err != nil {
 		f.Close()
-		return MigrationResult{}, err
+		return MigrationResult{}, nil, nil, err
 	}
 
 	var migrated []registryEntry
@@ -142,15 +171,19 @@ func (h Home) migrateFromQEMUDisk(goos string) (MigrationResult, error) {
 			}
 			f.Close()
 			_ = os.RemoveAll(stageDir)
-			return MigrationResult{}, fmt.Errorf("extract account %s from %s: %w", id, imgPath, err)
+			return MigrationResult{}, nil, nil, fmt.Errorf("extract account %s from %s: %w", id, imgPath, err)
 		}
 		if err := prepareNativeAccountDir(dstAcct, goos); err != nil {
 			f.Close()
 			_ = os.RemoveAll(stageDir)
-			return MigrationResult{}, err
+			return MigrationResult{}, nil, nil, err
 		}
 		if entry.Name != "" {
-			_ = writeFileDurably(filepath.Join(dstAcct, "APPLE_ID"), []byte(entry.Name+"\n"), 0o600)
+			if err := writeFileDurably(filepath.Join(dstAcct, "APPLE_ID"), []byte(entry.Name+"\n"), 0o600); err != nil {
+				f.Close()
+				_ = os.RemoveAll(stageDir)
+				return MigrationResult{}, nil, nil, err
+			}
 		}
 		entry.ID = id
 		entry.Port = 0
@@ -161,33 +194,39 @@ func (h Home) migrateFromQEMUDisk(goos string) (MigrationResult, error) {
 
 	if err := h.commitMigratedAccounts(stageDir, migrated); err != nil {
 		_ = os.RemoveAll(stageDir)
-		return MigrationResult{}, err
+		return MigrationResult{}, nil, nil, err
 	}
 	_ = os.RemoveAll(stageDir)
-
-	backup := h.path(qemuBackupImageName)
-	_ = os.Remove(backup)
-	if err := os.Rename(imgPath, backup); err != nil {
-		return MigrationResult{}, fmt.Errorf("back up %s: %w", imgPath, err)
-	}
-	return MigrationResult{FromRunner: "qemu", Accounts: len(migrated), BackupPath: backup}, nil
+	return MigrationResult{FromRunner: "qemu", Accounts: len(migrated), BackupPath: backup}, finalize, rollback, nil
 }
 
-func (h Home) migrateFromLegacyNative(goos string) (MigrationResult, error) {
+func (h Home) migrateFromLegacyNative(goos string) (MigrationResult, func() error, func() error, error) {
 	legacyRoot := h.path(nativeDir)
+	backup := h.path("native-legacy-backup")
+	finalize := func() error {
+		_ = os.RemoveAll(backup)
+		if err := os.Rename(legacyRoot, backup); err != nil {
+			return fmt.Errorf("back up legacy native directory: %w", err)
+		}
+		return nil
+	}
+	rollback := func() error {
+		return os.Rename(backup, legacyRoot)
+	}
+
 	rawReg, err := os.ReadFile(filepath.Join(legacyRoot, "data", "instances.json"))
 	if err != nil {
-		return MigrationResult{}, err
+		return MigrationResult{}, nil, nil, err
 	}
 	var srcEntries []registryEntry
 	if err := json.Unmarshal(rawReg, &srcEntries); err != nil {
-		return MigrationResult{}, fmt.Errorf("parse legacy instances.json: %w", err)
+		return MigrationResult{}, nil, nil, fmt.Errorf("parse legacy instances.json: %w", err)
 	}
 
 	stageDir := h.path(nativeLiteDir, "instances.migrating")
 	_ = os.RemoveAll(stageDir)
 	if err := os.MkdirAll(stageDir, 0o700); err != nil {
-		return MigrationResult{}, err
+		return MigrationResult{}, nil, nil, err
 	}
 
 	var migrated []registryEntry
@@ -203,14 +242,17 @@ func (h Home) migrateFromLegacyNative(goos string) (MigrationResult, error) {
 		dstAcct := filepath.Join(stageDir, id)
 		if err := copyPrivateTree(srcAcct, dstAcct); err != nil {
 			_ = os.RemoveAll(stageDir)
-			return MigrationResult{}, fmt.Errorf("copy legacy account %s: %w", id, err)
+			return MigrationResult{}, nil, nil, fmt.Errorf("copy legacy account %s: %w", id, err)
 		}
 		if err := prepareNativeAccountDir(dstAcct, goos); err != nil {
 			_ = os.RemoveAll(stageDir)
-			return MigrationResult{}, err
+			return MigrationResult{}, nil, nil, err
 		}
 		if entry.Name != "" {
-			_ = writeFileDurably(filepath.Join(dstAcct, "APPLE_ID"), []byte(entry.Name+"\n"), 0o600)
+			if err := writeFileDurably(filepath.Join(dstAcct, "APPLE_ID"), []byte(entry.Name+"\n"), 0o600); err != nil {
+				_ = os.RemoveAll(stageDir)
+				return MigrationResult{}, nil, nil, err
+			}
 		}
 		entry.ID = id
 		entry.Port = 0
@@ -220,16 +262,10 @@ func (h Home) migrateFromLegacyNative(goos string) (MigrationResult, error) {
 
 	if err := h.commitMigratedAccounts(stageDir, migrated); err != nil {
 		_ = os.RemoveAll(stageDir)
-		return MigrationResult{}, err
+		return MigrationResult{}, nil, nil, err
 	}
 	_ = os.RemoveAll(stageDir)
-
-	backup := h.path("native-legacy-backup")
-	_ = os.RemoveAll(backup)
-	if err := os.Rename(legacyRoot, backup); err != nil {
-		return MigrationResult{}, fmt.Errorf("back up legacy native directory: %w", err)
-	}
-	return MigrationResult{FromRunner: NativeRunner, Accounts: len(migrated), BackupPath: backup}, nil
+	return MigrationResult{FromRunner: NativeRunner, Accounts: len(migrated), BackupPath: backup}, finalize, rollback, nil
 }
 
 func (h Home) commitMigratedAccounts(stageDir string, migrated []registryEntry) error {

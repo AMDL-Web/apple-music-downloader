@@ -20,36 +20,93 @@ const nativeUnpackTotalLimit = 512 << 20
 // InstallNativeLite downloads, verifies, and unpacks the pinned native-lite
 // runtime for goos/goarch. Signed-in accounts in native-lite/ survive updates.
 func (h Home) InstallNativeLite(ctx context.Context, f Fetcher, p NativePin, goos, goarch string, now time.Time, report func(Progress)) (Installed, error) {
-	plat, err := p.Platform(goos, goarch)
+	staged, zipPath, err := h.stageNativeLite(ctx, f, p, goos, goarch, now, report)
 	if err != nil {
 		return Installed{}, err
 	}
+	in, err := h.recordNativeLite(staged)
+	if err == nil {
+		_ = os.Remove(zipPath)
+	}
+	return in, err
+}
+
+// SwitchToNativeLite atomically switches a stopped QEMU or legacy Linux native
+// install to native-lite: it downloads and stages the runtime first, then
+// copies signed-in accounts, and only commits the backup rename and
+// installed.json once both succeed. Any failure leaves the existing runner,
+// assets, and account store untouched.
+func (h Home) SwitchToNativeLite(ctx context.Context, f Fetcher, p NativePin, goos, goarch string, now time.Time, onMigrating func(), report func(Progress)) (Installed, MigrationResult, error) {
+	if err := h.checkStoppedForMigration(); err != nil {
+		return Installed{}, MigrationResult{}, err
+	}
+	prev, prevErr := h.Current()
+	staged, zipPath, err := h.stageNativeLite(ctx, f, p, goos, goarch, now, report)
+	if err != nil {
+		return Installed{}, MigrationResult{}, err
+	}
+	cleanupStaged := func() {
+		if prevErr != nil || prev.ID != staged.ID {
+			_ = os.RemoveAll(h.nativeLiteRuntimeDir(staged))
+		}
+	}
+	if onMigrating != nil {
+		onMigrating()
+	}
+	mig, finalizeBackup, rollbackBackup, err := h.stageMigrateAccounts(goos)
+	if err != nil {
+		cleanupStaged()
+		return Installed{}, MigrationResult{}, err
+	}
+	if finalizeBackup != nil {
+		if err := finalizeBackup(); err != nil {
+			cleanupStaged()
+			return Installed{}, MigrationResult{}, err
+		}
+	}
+	in, err := h.recordNativeLite(staged)
+	if err != nil {
+		if rollbackBackup != nil {
+			_ = rollbackBackup()
+		}
+		cleanupStaged()
+		return Installed{}, MigrationResult{}, err
+	}
+	_ = os.Remove(zipPath)
+	return in, mig, nil
+}
+
+func (h Home) stageNativeLite(ctx context.Context, f Fetcher, p NativePin, goos, goarch string, now time.Time, report func(Progress)) (Installed, string, error) {
+	plat, err := p.Platform(goos, goarch)
+	if err != nil {
+		return Installed{}, "", err
+	}
 	if err := p.valid(goos, goarch); err != nil {
-		return Installed{}, err
+		return Installed{}, "", err
 	}
 	if err := h.prepare(); err != nil {
-		return Installed{}, err
+		return Installed{}, "", err
 	}
 	if report == nil {
 		report = func(Progress) {}
 	}
 	zipPath := h.path("download-native-" + plat.SHA256[:12] + ".zip")
 	if err := Download(ctx, f, plat.AssetInfo(), zipPath, report); err != nil {
-		return Installed{}, err
+		return Installed{}, "", err
 	}
 	report(Progress{Phase: Unpacking})
 	short := p.Commit[:min(12, len(p.Commit))]
-	in, err := h.unpackNativeLite(zipPath, goos, Installed{
+	in := Installed{
 		ID:     short,
 		Commit: p.Commit,
 		SHA256: plat.SHA256,
 		Source: "release " + p.Tag,
 		At:     now,
-	})
-	if err == nil {
-		_ = os.Remove(zipPath)
 	}
-	return in, err
+	if err := h.stageNativeTree(zipPath, goos, in); err != nil {
+		return Installed{}, "", err
+	}
+	return in, zipPath, nil
 }
 
 // ImportNativeLite installs a local native-runtime-<os>-<arch>.zip or extracted
@@ -65,12 +122,16 @@ func (h Home) ImportNativeLite(src, goos, goarch string, now time.Time) (Install
 	if err != nil {
 		return Installed{}, err
 	}
-	return h.unpackNativeLite(src, goos, Installed{
+	in := Installed{
 		ID:     "import-" + sum[:12],
 		SHA256: sum,
 		Source: "import of " + filepath.Base(src),
 		At:     now,
-	})
+	}
+	if err := h.stageNativeTree(src, goos, in); err != nil {
+		return Installed{}, err
+	}
+	return h.recordNativeLite(in)
 }
 
 // nativeLiteRuntimeDir returns the unpacked native-runtime directory for in.
@@ -78,16 +139,16 @@ func (h Home) nativeLiteRuntimeDir(in Installed) string {
 	return h.path("assets", in.ID)
 }
 
-func (h Home) unpackNativeLite(src, goos string, in Installed) (Installed, error) {
+func (h Home) stageNativeTree(src, goos string, in Installed) error {
 	dst := h.nativeLiteRuntimeDir(in)
 	tmp := dst + ".tmp"
 	_ = os.RemoveAll(tmp)
 	if err := os.MkdirAll(tmp, 0o700); err != nil {
-		return Installed{}, err
+		return err
 	}
 	if err := extractNativeTree(src, tmp, goos); err != nil {
 		_ = os.RemoveAll(tmp)
-		return Installed{}, err
+		return err
 	}
 	srvName := nativeServerBinary(goos)
 	sentinel := filepath.FromSlash(nativeSentinelFile(goos))
@@ -95,21 +156,21 @@ func (h Home) unpackNativeLite(src, goos string, in Installed) (Installed, error
 		st, err := os.Stat(filepath.Join(tmp, req))
 		if err != nil || !st.Mode().IsRegular() {
 			_ = os.RemoveAll(tmp)
-			return Installed{}, fmt.Errorf("%s has no %s; expected a native-runtime archive for %s", src, req, goos)
+			return fmt.Errorf("%s has no %s; expected a native-runtime archive for %s", src, req, goos)
 		}
 	}
 	if goos != "windows" {
 		if err := os.Chmod(filepath.Join(tmp, srvName), 0o755); err != nil {
 			_ = os.RemoveAll(tmp)
-			return Installed{}, err
+			return err
 		}
 	}
 	_ = os.RemoveAll(dst)
 	if err := os.Rename(tmp, dst); err != nil {
 		_ = os.RemoveAll(tmp)
-		return Installed{}, err
+		return err
 	}
-	return h.recordNativeLite(in)
+	return nil
 }
 
 func (h Home) recordNativeLite(in Installed) (Installed, error) {
@@ -193,7 +254,10 @@ func extractNativeTree(src, dst, goos string) error {
 			if total > nativeUnpackTotalLimit {
 				return fmt.Errorf("%s exceeds %d MB unpacked limit", src, nativeUnpackTotalLimit>>20)
 			}
-			target := filepath.Join(dst, filepath.FromSlash(clean))
+			target, ok := safeJoinUnder(dst, clean)
+			if !ok {
+				return fmt.Errorf("unsafe path %q in %s", relSlash, src)
+			}
 			if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 				return err
 			}
@@ -230,7 +294,10 @@ func extractNativeTree(src, dst, goos string) error {
 		if total > nativeUnpackTotalLimit {
 			return fmt.Errorf("%s exceeds %d MB unpacked limit", src, nativeUnpackTotalLimit>>20)
 		}
-		target := filepath.Join(dst, filepath.FromSlash(clean))
+		target, ok := safeJoinUnder(dst, clean)
+		if !ok {
+			return fmt.Errorf("unsafe path %q in %s", f.Name, src)
+		}
 		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 			return err
 		}
@@ -273,6 +340,28 @@ func cleanArchiveRel(name string) (string, bool) {
 		return "", false
 	}
 	return cleaned, true
+}
+
+// safeJoinUnder joins a slash-separated relative path under dst and confirms
+// the cleaned result stays strictly beneath dst (Zip Slip barrier).
+func safeJoinUnder(dst, relSlash string) (string, bool) {
+	if strings.Contains(relSlash, "..") {
+		return "", false
+	}
+	rel := filepath.FromSlash(relSlash)
+	if !filepath.IsLocal(rel) {
+		return "", false
+	}
+	base, err := filepath.Abs(dst)
+	if err != nil {
+		return "", false
+	}
+	target := filepath.Clean(filepath.Join(base, rel))
+	prefix := base + string(os.PathSeparator)
+	if !strings.HasPrefix(target, prefix) {
+		return "", false
+	}
+	return target, true
 }
 
 func isDirPath(p string) bool {

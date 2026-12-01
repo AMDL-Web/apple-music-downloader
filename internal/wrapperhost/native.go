@@ -39,10 +39,8 @@ func NativeHost(goos, goarch string) bool {
 	return NativeLiteHost(goos, goarch)
 }
 
-// NativeNext reports whether an install now gives a native wrapper: the host
-// can run one and no guest disk holds accounts. An install that runs in QEMU
-// keeps doing so until the user explicitly switches, so its accounts stay
-// where they are.
+// NativeNext reports whether an install now runs without QEMU: the host can
+// run natively and no QEMU guest disk holds accounts.
 func (h Home) NativeNext(host bool) bool {
 	if !host {
 		return false
@@ -52,6 +50,24 @@ func (h Home) NativeNext(host bool) bool {
 	}
 	_, err := os.Stat(h.ImagePath())
 	return errors.Is(err, os.ErrNotExist)
+}
+
+// NativeLiteNext reports whether a fresh install or ordinary update should use
+// native-lite directly (without migrating accounts): true only on a native-lite
+// host when neither a QEMU guest/disk nor a legacy Linux native wrapper/store
+// is present. Existing QEMU or legacy Linux native installs switch via
+// SwitchToNativeLite so signed-in accounts are migrated rather than dropped.
+func (h Home) NativeLiteNext(host bool) bool {
+	if !h.NativeNext(host) {
+		return false
+	}
+	if in, err := h.Current(); err == nil && !in.NativeLite() && in.Kind == ManagerGuest {
+		return false
+	}
+	if _, err := os.Stat(h.path(nativeDir, "data", "instances.json")); err == nil {
+		return false
+	}
+	return true
 }
 
 // NativeLite reports whether in runs native-lite-server processes directly

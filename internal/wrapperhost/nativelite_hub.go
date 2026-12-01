@@ -226,8 +226,6 @@ func (h *nativeHub) Stop() {
 	for _, l := range h.logins {
 		logins = append(logins, l)
 	}
-	accounts := make([]*nativeAccount, len(h.accounts))
-	copy(accounts, h.accounts)
 	h.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -239,6 +237,13 @@ func (h *nativeHub) Stop() {
 		l.abort()
 		l.waitSettled(5 * time.Second)
 	}
+	// Snapshot accounts only after HTTP requests and pending logins have
+	// settled (and h.stopping prevents new children from starting).
+	h.mu.Lock()
+	accounts := make([]*nativeAccount, len(h.accounts))
+	copy(accounts, h.accounts)
+	h.mu.Unlock()
+
 	var wg sync.WaitGroup
 	for _, a := range accounts {
 		a.end(true)
@@ -484,8 +489,14 @@ func (h *nativeHub) superviseAccount(a *nativeAccount) {
 				ticker.Stop()
 				exited = true
 			case <-ticker.C:
-				if _, ep, ok := h.probeChildStatus(port); ok && ep > 0 {
-					h.observeChildEpoch(a, ep)
+				if _, ep, ok := h.probeChildStatus(port); ok {
+					h.mu.Lock()
+					a.keyFails = 0
+					a.degraded = false
+					h.mu.Unlock()
+					if ep > 0 {
+						h.observeChildEpoch(a, ep)
+					}
 				}
 			}
 		}
@@ -640,6 +651,10 @@ func (h *nativeHub) upsertAccount(id, name, region string) {
 	h.regMu.Unlock()
 
 	h.mu.Lock()
+	if h.stopping {
+		h.mu.Unlock()
+		return
+	}
 	var acct *nativeAccount
 	for _, a := range h.accounts {
 		if a.id == id {
@@ -835,8 +850,12 @@ func (h *nativeHub) handleLogout(w http.ResponseWriter, r *http.Request) {
 		pending.waitSettled(nativeCancelWait)
 	}
 	h.stopAccountByID(targetID, true)
-	_ = os.RemoveAll(filepath.Join(h.instancesDir, targetID))
-	_ = os.RemoveAll(filepath.Join(h.instancesDir, targetID+".login"))
+	if dir, ok := safeJoinUnder(h.instancesDir, targetID); ok {
+		_ = os.RemoveAll(dir)
+	}
+	if loginDir, ok := safeJoinUnder(h.instancesDir, targetID+".login"); ok {
+		_ = os.RemoveAll(loginDir)
+	}
 
 	h.regMu.Lock()
 	entries, _ := readNativeRegistry(h.registryPath)
@@ -868,6 +887,11 @@ func (h *nativeHub) handleCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.mu.Lock()
+	if h.stopping {
+		h.mu.Unlock()
+		hubFailure(http.StatusServiceUnavailable, "wrapper hub is stopping").write(w)
+		return
+	}
 	var acct *nativeAccount
 	for _, a := range h.accounts {
 		if a.id == req.ID || (req.ID == "" && a.port != 0) {
@@ -959,16 +983,20 @@ func (h *nativeHub) forward(w http.ResponseWriter, method, route, rawQuery, adam
 		reply, err := h.callChild(a, a.slots, method, route, rawQuery, body)
 		if err != nil {
 			h.logLine(fmt.Sprintf("[native-lite %s] %s adamId=%s failed: %v", a.id[:8], route, adamID, err))
+			h.mu.Lock()
+			a.keyFails++
+			if a.keyFails >= hubDegradeThreshold {
+				a.degraded = true
+			}
+			h.mu.Unlock()
 			continue
 		}
 		code := hubReplyCode(reply)
 		if code == 0 {
-			if route == "/key" {
-				h.mu.Lock()
-				a.keyFails = 0
-				a.degraded = false
-				h.mu.Unlock()
-			}
+			h.mu.Lock()
+			a.keyFails = 0
+			a.degraded = false
+			h.mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(reply)
@@ -980,14 +1008,9 @@ func (h *nativeHub) forward(w http.ResponseWriter, method, route, rawQuery, adam
 			_, _ = w.Write(reply)
 			return
 		}
-		if route == "/key" && code >= 500 {
-			h.mu.Lock()
-			a.keyFails++
-			if a.keyFails >= hubDegradeThreshold {
-				a.degraded = true
-			}
-			h.mu.Unlock()
-		}
+		// Do not mark the account degraded on per-track HTTP 5xx responses:
+		// client retries of a single unplayable key must not poison healthy
+		// tracks on the same account.
 		last = reply
 	}
 	if last != nil {

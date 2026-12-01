@@ -106,6 +106,13 @@ func fakeNativeLite(args []string) {
 		})
 	})
 	mux.HandleFunc("/key", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("adamId") == "failkey" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 500,
+				"msg":  "key retrieval failed",
+			})
+			return
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"code": 0,
 			"data": map[string]any{"xor": 1},
@@ -342,6 +349,19 @@ func TestMigrateAccountsFromLegacyNativeAndExt4Helper(t *testing.T) {
 	if !isRegularFile(filepath.Join(dst, "account.sqlitedb")) {
 		t.Fatal("darwin migration did not flatten mpl_db/account.sqlitedb")
 	}
+	if _, err := os.Stat(filepath.Join(dst, "mpl_db")); !os.IsNotExist(err) {
+		t.Fatalf("darwin migration left stale mpl_db/ behind: err=%v", err)
+	}
+	// Editing the flattened database and re-running prepareNativeAccountDir must not roll it back.
+	if err := os.WriteFile(filepath.Join(dst, "account.sqlitedb"), []byte("live-updated"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareNativeAccountDir(dst, "darwin"); err != nil {
+		t.Fatal(err)
+	}
+	if got := readTrimmedFile(filepath.Join(dst, "account.sqlitedb")); got != "live-updated" {
+		t.Fatalf("account.sqlitedb rolled back to %q, want live-updated", got)
+	}
 
 	// 2. Verify extractExt4Dir against the repository's std4k ext4 fixture.
 	gz, err := os.Open(filepath.Join("..", "ext4", "testdata", "std4k.img.gz"))
@@ -375,4 +395,155 @@ func TestMigrateAccountsFromLegacyNativeAndExt4Helper(t *testing.T) {
 	if !isRegularFile(filepath.Join(extractDst, "a.db")) || !isRegularFile(filepath.Join(extractDst, "b.db")) {
 		t.Fatal("extractExt4Dir did not extract expected files from std4k.img")
 	}
+}
+
+func TestNativeLiteReviewRegressions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake server requires unix")
+	}
+	t.Run("atomic switch preserves old install on migration failure and download failure", func(t *testing.T) {
+		h := Home{Dir: filepath.Join(t.TempDir(), "wrapper")}
+		if err := os.MkdirAll(h.path("assets", "oldqemu"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeJSON(h.path("installed.json"), Installed{Kind: ManagerGuest, ID: "oldqemu", Port: 41234}); err != nil {
+			t.Fatal(err)
+		}
+		// Corrupt data.img so ext4 migration fails cleanly.
+		if err := os.WriteFile(h.ImagePath(), []byte("not-an-ext4-image"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		archive := fakeNativeRuntimeZip(t, "linux", []byte("#!/bin/sh\nexit 0\n"))
+		sum := sha256.Sum256(archive)
+		pin := NativePin{
+			Repo:   NativeLiteRepo,
+			Tag:    "runtime-deadbeef1234",
+			Commit: "deadbeef1234567890abcdef1234567890abcdef",
+			Platforms: map[string]NativePlatformPin{
+				"linux-amd64": {
+					Asset:  "native-runtime-linux-amd64.zip",
+					URL:    "https://example.invalid/native-runtime-linux-amd64.zip",
+					SHA256: hex.EncodeToString(sum[:]),
+					Size:   int64(len(archive)),
+				},
+			},
+		}
+		if _, _, err := h.SwitchToNativeLite(context.Background(), &fakeFetcher{body: archive}, pin, "linux", "amd64", time.Now(), nil, nil); err == nil {
+			t.Fatal("expected SwitchToNativeLite to fail on corrupt data.img")
+		}
+		cur, err := h.Current()
+		if err != nil || cur.ID != "oldqemu" || cur.NativeLite() {
+			t.Fatalf("failed switch altered active install: %+v err=%v", cur, err)
+		}
+		if !isRegularFile(h.ImagePath()) {
+			t.Fatal("failed switch moved data.img away")
+		}
+		if !isDirPath(h.path("assets", "oldqemu")) {
+			t.Fatal("failed switch pruned old runtime assets")
+		}
+		// Download failure must also leave data.img intact.
+		badPin := pin
+		badPin.Platforms = map[string]NativePlatformPin{
+			"linux-amd64": {
+				Asset:  "native-runtime-linux-amd64.zip",
+				URL:    "https://example.invalid/bad.zip",
+				SHA256: strings.Repeat("0", 64),
+				Size:   int64(len(archive)),
+			},
+		}
+		if _, _, err := h.SwitchToNativeLite(context.Background(), &fakeFetcher{body: archive}, badPin, "linux", "amd64", time.Now(), nil, nil); err == nil {
+			t.Fatal("expected SwitchToNativeLite to fail on checksum mismatch")
+		}
+		if !isRegularFile(h.ImagePath()) {
+			t.Fatal("failed download moved data.img away")
+		}
+	})
+
+	t.Run("legacy Linux native keeps NativeLiteNext false", func(t *testing.T) {
+		h := Home{Dir: filepath.Join(t.TempDir(), "wrapper")}
+		if err := os.MkdirAll(h.path(nativeDir, "data"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeJSON(h.path("installed.json"), Installed{Kind: ManagerGuest, ID: "legacynat", Runner: NativeRunner, Port: 41235}); err != nil {
+			t.Fatal(err)
+		}
+		if h.NativeLiteNext(true) {
+			t.Fatal("NativeLiteNext must return false for an installed legacy Linux native wrapper")
+		}
+	})
+
+	t.Run("per-key 500 retries do not degrade account, parked 2FA login can start over, and stop clears templates", func(t *testing.T) {
+		exe, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		script := []byte("#!/bin/sh\nAMDL_FAKE_NATIVE_LITE=1 exec '" + exe + "' \"$@\"\n")
+		archive := fakeNativeRuntimeZip(t, "linux", script)
+		zipPath := filepath.Join(t.TempDir(), "native-runtime-linux-amd64.zip")
+		if err := os.WriteFile(zipPath, archive, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		h := Home{Dir: filepath.Join(t.TempDir(), "wrapper")}
+		in, err := h.ImportNativeLite(zipPath, "linux", "amd64", time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		sup := newWatchedSupervisor(t, h, "", "", io.Discard)
+		sup.goos = "linux"
+		var staleCount atomic.Int32
+		sup.SetOnTemplatesStale(func() { staleCount.Add(1) })
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { sup.Run(ctx); close(done) }()
+		defer func() {
+			cancel()
+			<-done
+		}()
+		waitMode(t, sup, "serving")
+
+		// 1. Start a login -> parked at 2FA prompt.
+		first, err := sup.StartLogin(context.Background(), "retry@example.com", "pw1")
+		if err != nil || first.Status != wrapper.LoginStatusNeedsTwoStep {
+			t.Fatalf("first login = %+v err=%v, want needs_2fa", first, err)
+		}
+		// 2. Start over with fresh credentials for the SAME Apple ID without submitting code.
+		second, err := sup.StartLogin(context.Background(), "retry@example.com", "pw2")
+		if err != nil || second.Status != wrapper.LoginStatusNeedsTwoStep {
+			t.Fatalf("start-over login = %+v err=%v, want needs_2fa (not 409)", second, err)
+		}
+		res2, err := sup.SubmitTwoStepCode(context.Background(), second.LoginID, "123456")
+		if err != nil || res2.Status != wrapper.LoginStatusLoggedIn {
+			t.Fatalf("SubmitTwoStepCode after start-over: %+v err=%v", res2, err)
+		}
+
+		// 3. Hammer 5 failing /key calls (adamId=failkey -> code 500); account must remain healthy.
+		base := in.URL()
+		for i := 0; i < 5; i++ {
+			resp, err := http.Get(base + "/key?adamId=failkey&uri=skd://fail")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+		}
+		// Healthy /key must still succeed immediately on the same account.
+		resp, err := http.Get(base + "/key?adamId=12345&uri=skd://ok")
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if hubReplyCode(raw) != 0 {
+			t.Fatalf("healthy /key after 5 failing keys got %s, want code=0", string(raw))
+		}
+
+		// 4. Stopping and restarting the supervisor must invalidate cached templates.
+		beforeStop := staleCount.Load()
+		if err := h.SetEnabled(false); err != nil {
+			t.Fatal(err)
+		}
+		waitMode(t, sup, "stopped")
+		if staleCount.Load() <= beforeStop {
+			t.Fatalf("expected onTemplatesStale on hub stop (before=%d after=%d)", beforeStop, staleCount.Load())
+		}
+	})
 }

@@ -79,7 +79,7 @@ const reportEvery = 100 * time.Millisecond
 // hosts, or the QEMU manager guest otherwise), checks its sha256 and installs
 // it, resuming a download a failure or a cancel left.
 func (s *Setup) InstallGuest() {
-	if s.deps.Home.NativeNext(s.deps.NativeHost) {
+	if s.deps.Home.NativeLiteNext(s.deps.NativeHost) {
 		s.installNativeLite(false)
 		return
 	}
@@ -145,19 +145,18 @@ func (s *Setup) installNativeLite(migrate bool) {
 			resume, err = s.pauseGuest()
 		}
 		if err == nil {
-			in, err = s.deps.Home.InstallNativeLite(ctx, s.deps.Fetcher, npin, s.deps.GOOS, s.deps.GOARCH, s.deps.Now(), report)
-		}
-		if err == nil && migrate {
-			s.post(func() {
-				if g.State == Working {
-					g.Migrating = true
-				}
-			})
-			mig, migErr := s.deps.Home.MigrateAccountsToNativeLite(s.deps.GOOS)
-			if migErr != nil {
-				err = migErr
-			} else {
+			if migrate {
+				var mig wrapperhost.MigrationResult
+				in, mig, err = s.deps.Home.SwitchToNativeLite(ctx, s.deps.Fetcher, npin, s.deps.GOOS, s.deps.GOARCH, s.deps.Now(), func() {
+					s.post(func() {
+						if g.State == Working {
+							g.Migrating = true
+						}
+					})
+				}, report)
 				migrated = mig.Accounts
+			} else {
+				in, err = s.deps.Home.InstallNativeLite(ctx, s.deps.Fetcher, npin, s.deps.GOOS, s.deps.GOARCH, s.deps.Now(), report)
 			}
 		}
 		canceled := errors.Is(ctx.Err(), context.Canceled)
@@ -190,6 +189,7 @@ func (s *Setup) installGuest() {
 	ctx, cancel := context.WithCancel(context.Background())
 	g := &s.Guest
 	replaces := g.NeedsUpdate()
+	keepLegacyNative := g.Installed.Runner == wrapperhost.NativeRunner
 	*g = Guest{State: Working, Size: g.Size, Progress: wrapperhost.Progress{Phase: wrapperhost.Downloading}, cancel: cancel}
 	var last time.Time
 	report := func(p wrapperhost.Progress) {
@@ -221,7 +221,7 @@ func (s *Setup) installGuest() {
 					g.Size = size
 				}
 			})
-			in, err = s.deps.Home.Install(ctx, s.deps.Fetcher, pin, false, s.deps.Now(), report)
+			in, err = s.deps.Home.Install(ctx, s.deps.Fetcher, pin, keepLegacyNative, s.deps.Now(), report)
 		}
 		canceled := errors.Is(ctx.Err(), context.Canceled)
 		cancel()
