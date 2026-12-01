@@ -33,6 +33,10 @@ func TestMain(m *testing.M) {
 		fakeManager(os.Args[1:])
 		return
 	}
+	if os.Getenv("AMDL_FAKE_NATIVE_LITE") == "1" {
+		fakeNativeLite(os.Args[1:])
+		return
+	}
 	os.Exit(m.Run())
 }
 

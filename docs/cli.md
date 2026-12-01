@@ -443,13 +443,18 @@ that does not run on this machine's files there is no ffmpeg check here. `amdl s
 
 ## A wrapper amdl runs
 
-`amdl wrapper install|update|import|uninstall|start|stop|logs` manage a wrapper that the
-local backend runs, natively on Linux x86_64 and in a QEMU guest elsewhere
+`amdl wrapper install|update|switch|import|uninstall|start|stop|logs` manage a wrapper that the
+local backend runs, natively on macOS arm64, Linux x86_64 and Windows x86_64 and in a QEMU guest elsewhere
 (`internal/wrapperhost`); the steps, platforms and
 limits are in [install.md](install.md#a-wrapper-amdl-runs). These commands work on the
 local files and talk to no server. `wrapper status`, `login`, `2fa` and `logout` stay API
-commands: with a managed wrapper the backend logs in through the guest, so they work as
+commands: with a managed wrapper the backend logs in through the managed hub or guest, so they work as
 with a wrapper-manager, and they wait up to `internal/client#LoginWait`, longer than the backend spends on one (`internal/wrapperhost#LoginLimit`).
+
+`wrapper install` installs the native-lite runtime by default on supported hosts
+(`--qemu <path>` forces the QEMU guest). `wrapper switch --native` migrates an existing QEMU or legacy
+Linux native install to native-lite without losing signed-in accounts (backing up
+`data.img` to `data-qemu-backup.img`), and `wrapper switch --qemu` switches back.
 
 `wrapper install` and `update` download the guest. Their progress goes to stderr, never
 stdout, which keeps only the final JSON: one line rewritten in place on a terminal, else

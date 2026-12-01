@@ -32,29 +32,51 @@ const managerName = "wrapper-manager"
 // data.img it holds the accounts, so only a purge removes it.
 const nativeDir = "native"
 
-// NativeHost reports whether this machine can run the manager natively:
-// Linux on x86_64 with unprivileged user namespaces. It starts a short-lived
-// process to find out.
+// NativeHost reports whether this machine can run the local wrapper natively
+// without QEMU: darwin/arm64, linux/amd64, or windows/amd64 via native-lite
+// (requiring neither QEMU nor Linux user namespaces).
 func NativeHost(goos, goarch string) bool {
-	return goos == "linux" && goarch == "amd64" && userNamespaces() == nil
+	return NativeLiteHost(goos, goarch)
 }
 
-// NativeNext reports whether an install now gives a native manager: the host
-// can run one and no guest disk holds accounts. An install that runs in QEMU
-// keeps doing so, so its accounts stay where they are.
+// NativeNext reports whether an install now runs without QEMU: the host can
+// run natively and no QEMU guest disk holds accounts.
 func (h Home) NativeNext(host bool) bool {
 	if !host {
 		return false
 	}
-	if in, err := h.Current(); err == nil && in.Runner != NativeRunner && in.Kind == ManagerGuest {
+	if in, err := h.Current(); err == nil && !in.Native() && in.Kind == ManagerGuest {
 		return false
 	}
 	_, err := os.Stat(h.ImagePath())
 	return errors.Is(err, os.ErrNotExist)
 }
 
-// Native reports whether in runs as a process of this machine.
-func (in Installed) Native() bool { return in.Runner == NativeRunner }
+// NativeLiteNext reports whether a fresh install or ordinary update should use
+// native-lite directly (without migrating accounts): true only on a native-lite
+// host when neither a QEMU guest/disk nor a legacy Linux native wrapper/store
+// is present. Existing QEMU or legacy Linux native installs switch via
+// SwitchToNativeLite so signed-in accounts are migrated rather than dropped.
+func (h Home) NativeLiteNext(host bool) bool {
+	if !h.NativeNext(host) {
+		return false
+	}
+	if in, err := h.Current(); err == nil && !in.NativeLite() && in.Kind == ManagerGuest {
+		return false
+	}
+	if _, err := os.Stat(h.path(nativeDir, "data", "instances.json")); err == nil {
+		return false
+	}
+	return true
+}
+
+// NativeLite reports whether in runs native-lite-server processes directly
+// through the built-in multi-account hub.
+func (in Installed) NativeLite() bool { return in.Runner == NativeLiteRunner }
+
+// Native reports whether in runs as a process of this machine without QEMU
+// (either native-lite or the legacy Linux wrapper-manager runner).
+func (in Installed) Native() bool { return in.Runner == NativeRunner || in.Runner == NativeLiteRunner }
 
 // managerPath is the native manager binary of in.
 func (h Home) managerPath(in Installed) string { return h.path("assets", in.ID, managerName) }

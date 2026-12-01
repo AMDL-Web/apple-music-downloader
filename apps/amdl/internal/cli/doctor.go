@@ -210,6 +210,13 @@ func localCheck(dirs local.Dirs) check {
 	}
 	if fix := localQEMUMissing(dirs); fix != "" {
 		c.Hint = "the local wrapper is installed but QEMU is not found, so the backend runs no wrapper: " + fix
+		if wrapperhost.NativeLiteHost(runtime.GOOS, runtime.GOARCH) {
+			c.Detail["native_available"] = true
+			c.Hint = "native-lite runtime is available (no QEMU needed, keeps signed-in accounts); run: amdl wrapper switch --native"
+		}
+	} else if (wrapperhost.Home{Dir: dirs.WrapperDir()}).NativeAvailable(runtime.GOOS, runtime.GOARCH) {
+		c.Detail["native_available"] = true
+		c.Hint = "native-lite runtime is available (no QEMU needed, keeps signed-in accounts); run: amdl wrapper switch --native"
 	}
 	return c
 }

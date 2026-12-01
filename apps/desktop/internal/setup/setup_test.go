@@ -455,3 +455,111 @@ func TestUpdatePreservesManualStopAndResumesAfterFailure(t *testing.T) {
 		})
 	}
 }
+
+func nativeRuntimeZip(t *testing.T, goos, goarch, commit string) ([]byte, wrapperhost.NativePin) {
+	t.Helper()
+	var buf bytes.Buffer
+	z := zip.NewWriter(&buf)
+	files := map[string]string{
+		"native-runtime/native-lite-server":   "#!/bin/sh\nexit 0\n",
+		"native-runtime/runtime/wrapper-main": "fake-wrapper-main",
+	}
+	for name, content := range files {
+		w, err := z.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(buf.Bytes())
+	key := wrapperhost.NativePlatformKey(goos, goarch)
+	tag := "runtime-" + commit[:min(12, len(commit))]
+	asset := "native-runtime-" + key + ".zip"
+	return buf.Bytes(), wrapperhost.NativePin{
+		Repo:   wrapperhost.NativeLiteRepo,
+		Tag:    tag,
+		Commit: commit,
+		Platforms: map[string]wrapperhost.NativePlatformPin{
+			key: {
+				Asset:  asset,
+				URL:    "https://example.invalid/" + asset,
+				SHA256: hex.EncodeToString(sum[:]),
+				Size:   int64(buf.Len()),
+			},
+		},
+	}
+}
+
+func TestNativeLiteInstallUpdateAndSwitch(t *testing.T) {
+	body1, pin1 := nativeRuntimeZip(t, "darwin", "arm64", "1111111111111111111111111111111111111111")
+	body2, pin2 := nativeRuntimeZip(t, "darwin", "arm64", "2222222222222222222222222222222222222222")
+	current := pin1
+	f := &fetcher{body: body1}
+	now := time.Unix(1000, 0)
+	h := newHarness(t, Deps{
+		GOOS:       "darwin",
+		GOARCH:     "arm64",
+		NativeHost: true,
+		Now:        func() time.Time { now = now.Add(time.Second); return now },
+		Fetcher:    f,
+		NativePin:  func(context.Context) (wrapperhost.NativePin, error) { return current, nil },
+	})
+	h.Check("")
+	if !h.Native || h.QEMU.State != Ready || h.Guest.State != Missing {
+		t.Fatalf("native host check: native=%v qemu=%+v guest=%+v", h.Native, h.QEMU, h.Guest)
+	}
+	h.InstallGuest()
+	h.until(t, "native install", func() bool { return h.Guest.State != Working })
+	if h.Guest.State != Ready || !h.Guest.Installed.NativeLite() || h.Guest.Installed.Commit != pin1.Commit {
+		t.Fatalf("installed native runtime: %+v", h.Guest)
+	}
+	if h.Guest.UpdateAvailable() || h.Guest.NativeAvailable(h.NativeHost()) {
+		t.Fatalf("fresh native install should not report update or switch available: %+v", h.Guest)
+	}
+
+	// Update to newer native-lite commit.
+	current = pin2
+	f.body = body2
+	now = now.Add(updateEvery + time.Second)
+	h.CheckGuestUpdate()
+	h.until(t, "native update check", func() bool { return h.Guest.LatestNative.Commit == pin2.Commit })
+	if !h.Guest.UpdateAvailable() {
+		t.Fatalf("expected UpdateAvailable for newer native commit: %+v", h.Guest)
+	}
+	h.UpdateGuest()
+	h.until(t, "native update", func() bool { return h.Guest.State != Working })
+	if h.Guest.State != Ready || h.Guest.Installed.Commit != pin2.Commit || h.Guest.UpdateAvailable() {
+		t.Fatalf("after native update: %+v", h.Guest)
+	}
+
+	// SwitchToNative from an existing QEMU manager install.
+	qemuBody, qemuPin := guestZip(t)
+	h2 := newHarness(t, Deps{
+		GOOS:       "darwin",
+		GOARCH:     "arm64",
+		NativeHost: true,
+		Now:        clock(),
+		Fetcher:    &fetcher{body: qemuBody},
+		Pin:        func(context.Context) (wrapperhost.Pin, error) { return qemuPin, nil },
+		NativePin:  func(context.Context) (wrapperhost.NativePin, error) { return pin1, nil },
+	})
+	// Install QEMU first (explicitly via internal installGuest to simulate existing QEMU user).
+	h2.installGuest()
+	h2.until(t, "qemu install", func() bool { return h2.Guest.State != Working })
+	if h2.Guest.State != Ready || h2.Guest.Installed.NativeLite() || !h2.Guest.NativeAvailable(h2.NativeHost()) {
+		t.Fatalf("qemu install before switch: %+v", h2.Guest)
+	}
+	// Remove synthetic non-ext4 data.img so MigrateAccountsToNativeLite sees a clean empty disk.
+	_ = os.Remove(h2.deps.Home.ImagePath())
+	h2.deps.Fetcher = &fetcher{body: body1}
+	h2.SwitchToNative()
+	h2.until(t, "switch to native", func() bool { return h2.Guest.State != Working })
+	if h2.Guest.State != Ready || !h2.Guest.Installed.NativeLite() || h2.Guest.NativeAvailable(h2.NativeHost()) {
+		t.Fatalf("after SwitchToNative: %+v", h2.Guest)
+	}
+}

@@ -291,9 +291,10 @@ func (a *App) aboutSettings(c *ui.Context, k *Tokens) {
 	})
 }
 
-// guestManageRow is this computer's installed guest: its build, an update
-// when a newer one is pinned, stop, and uninstall. A guest not installed, or
-// being downloaded, shows as the setup screen shows it.
+// guestManageRow is this computer's installed wrapper runtime or guest: its
+// build, an update when a newer one is pinned, switching to native when
+// available, stop, and uninstall. One not installed, or being downloaded,
+// shows as the setup screen shows it.
 func (a *App) guestManageRow(c *ui.Context, k *Tokens) {
 	s := a.Setup
 	if s == nil {
@@ -303,7 +304,10 @@ func (a *App) guestManageRow(c *ui.Context, k *Tokens) {
 		s.Check(a.Settings.FFmpeg)
 	}
 	g := s.Guest
-	const title = "Wrapper guest"
+	title := "Wrapper guest"
+	if g.Installed.NativeLite() || s.Native {
+		title = "Wrapper runtime"
+	}
 	switch {
 	case g.Removing:
 		setupRow(c, k, "guest", setup.Working, title, "Removing", false, nil, func() { ui.Progress(c, -1).Height(6) })
@@ -317,6 +321,9 @@ func (a *App) guestManageRow(c *ui.Context, k *Tokens) {
 	w := a.Store.Server.Wrapper
 	running := w != nil && w.Managed != nil && w.Managed.Mode != "stopped"
 	setupRow(c, k, "guest", state, title, status, true, func() {
+		if g.NativeAvailable(s.NativeHost()) && button(c, k, buttonPlain, "Switch to native…", nil).Clicked() {
+			a.set.switchNative = true
+		}
 		if g.UpdateAvailable() && button(c, k, buttonPlain, "Update", nil).Clicked() {
 			s.UpdateGuest()
 		}
@@ -328,7 +335,33 @@ func (a *App) guestManageRow(c *ui.Context, k *Tokens) {
 			a.set.uninstall, a.set.purge = true, false
 		}
 	}, nil)
+	a.switchNativeDialog(c, k)
 	a.uninstallDialog(c, k)
+}
+
+// switchNativeDialog confirms switching this computer's wrapper from QEMU or
+// legacy native to the native-lite runtime, migrating signed-in accounts.
+func (a *App) switchNativeDialog(c *ui.Context, k *Tokens) {
+	f := &a.set
+	if !f.switchNative {
+		return
+	}
+	ui.DialogBase(c.Key("switch-native"), &f.switchNative, func(back, panel ui.Element) {
+		back.Background(ui.RGBA(0, 0, 0, 0.45))
+		panel.Width(440).Padding(padCard).Gap(12).Radius(radiusCard).Background(k.Raise).Border(1, k.Line2).Shadow(0, 18, 48, 0, ui.RGBA(0, 0, 0, 0.4))
+		ui.Text(c, "Switch to native runtime?").FontSize(15).FontWeight(650)
+		ui.Text(c, "Downloads the native runtime (~30 MB) and automatically copies your signed-in Apple Music accounts — no QEMU needed and no fresh sign-in required. Your existing disk is backed up as data-qemu-backup.img.").
+			FontSize(12.5).TextColor(k.Muted).LineHeight(1.45)
+		ui.Row(c).Gap(8).Justify(ui.End).Padding(6, 0, 0, 0).Children(func() {
+			if button(c, k, buttonPlain, "Cancel", nil).Clicked() {
+				f.switchNative = false
+			}
+			if button(c, k, buttonPrimary, "Switch", nil).Clicked() {
+				a.Setup.SwitchToNative()
+				f.switchNative = false
+			}
+		})
+	})
 }
 
 // uninstallDialog confirms removing this computer's wrapper, and asks
@@ -374,7 +407,11 @@ func guestStatus(g setup.Guest) (string, setup.State) {
 	case g.NeedsUpdate():
 		return g.Installed.ID + " · needs an update", setup.Missing
 	case g.UpdateAvailable():
-		return g.Installed.ID + " · " + g.Latest.Commit[:min(12, len(g.Latest.Commit))] + " available", setup.Ready
+		commit := g.Latest.Commit
+		if g.Installed.NativeLite() {
+			commit = g.LatestNative.Commit
+		}
+		return g.Installed.ID + " · " + commit[:min(12, len(commit))] + " available", setup.Ready
 	}
 	return g.Installed.ID, setup.Ready
 }

@@ -196,6 +196,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 		return fmt.Errorf("set up wrapper client: %w", err)
 	}
 	defer closeLogged(logger, "close wrapper client", wrapperClient.Close)
+	if opts.WrapperHost != nil {
+		opts.WrapperHost.SetOnTemplatesStale(wrapperClient.ClearTemplates)
+	}
 	wrapperSvc := wrapperService(wrapperClient, opts.WrapperHost)
 	tokens.UseEndpoint(usertoken.Endpoint{
 		Fetch:   wrapperClient.MusicToken,

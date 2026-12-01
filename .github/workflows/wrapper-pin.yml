@@ -36,6 +36,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node .github/scripts/wrapper-pin.mjs "$RUNNER_TEMP/wrapper-pin.json"
 
+      - name: Pin the newest native-lite runtimes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node .github/scripts/native-pin.mjs "$RUNNER_TEMP/native-lite-runtime.json"
+
       - name: Boot the candidate guest
         uses: ./.github/actions/guestboot
         with:
@@ -56,7 +61,8 @@ jobs:
             git switch --orphan wrapper-pins
           fi
           cp "$RUNNER_TEMP/wrapper-pin.json" wrapper-manager-guest.json
-          git add wrapper-manager-guest.json
-          if git diff --cached --quiet; then echo "the pin is current"; exit 0; fi
-          git commit -s -m "chore(wrapper): pin $(node -p "const p = require('./wrapper-manager-guest.json'); p.commit.slice(0, 12) + ' with lite ' + p.lite.commit.slice(0, 12)")"
+          cp "$RUNNER_TEMP/native-lite-runtime.json" native-lite-runtime.json
+          git add wrapper-manager-guest.json native-lite-runtime.json
+          if git diff --cached --quiet; then echo "the pins are current"; exit 0; fi
+          git commit -s -m "chore(wrapper): pin guest $(node -p "const p = require('./wrapper-manager-guest.json'); p.commit.slice(0, 12)") and native-lite $(node -p "require('./native-lite-runtime.json').tag")"
           git push origin wrapper-pins

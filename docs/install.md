@@ -237,11 +237,17 @@ amdl service install          # runs the backend, which runs the wrapper
 amdl wrapper login            # asks for the Apple ID, password and any two-step code
 ```
 
-On Linux x86_64 where `unshare -Ur true` succeeds, a new install needs no QEMU: amdl
-copies the `wrapper-manager` binary out of the guest's initramfs, the same pinned and
-checked build, and runs it as a process of this machine, which starts wrapper-lite with
-its rootless launcher. See [The native manager](#the-native-manager). An install that
-already runs in QEMU, with its accounts on `data.img`, stays in QEMU.
+On macOS arm64, Linux x86_64, and Windows x86_64, a new install needs no QEMU and no
+Linux user namespaces: `amdl wrapper install` downloads the pinned self-contained
+`native-runtime-<os>-<arch>.zip` (~30 MB) from `internal/wrapperhost#NativeLiteRepo`,
+verifies its sha256 against `internal/wrapperhost#NativeManifestURL` (falling back to
+`internal/wrapperhost#BuiltinNative`), and runs its multi-account `native-lite-server`
+supervisor directly inside the backend. Pass `--qemu <path>` (or run
+`amdl wrapper switch --qemu`) to install the QEMU guest instead.
+See [The native manager](#the-native-manager). An existing QEMU install stays in QEMU
+until you switch it with `amdl wrapper switch --native` (or Desktop Settings > Connection),
+which migrates signed-in accounts from `data.img` automatically without a fresh login and
+keeps a `data-qemu-backup.img` copy for `amdl wrapper switch --qemu` rollback.
 
 Everywhere else, `amdl wrapper install` needs QEMU (`qemu-system-x86_64`). Without it, it offers to run
 `brew install qemu` on macOS or `winget install --id SoftwareFreedomConservancy.QEMU -e`
@@ -294,12 +300,12 @@ desktop app), then `amdl config set wrapper.address=<address>` and
 
 | Host | Acceleration |
 | --- | --- |
-| Linux x86_64 with user namespaces | none needed: the manager runs natively (`accel` is `native`) |
-| Other Linux | KVM when `/dev/kvm` opens for you (the `kvm` group), else TCG |
-| Windows x64 | WHPX, which needs the *Windows Hypervisor Platform* feature, else TCG |
-| Intel Mac | HVF |
-| Apple Silicon Mac | TCG: the guest is x86_64, which HVF cannot run there |
-| Windows on ARM | not supported |
+| macOS arm64 (Apple Silicon) | none needed: runs natively (`accel` is `native`, no QEMU) |
+| Linux x86_64 | none needed: runs natively (`accel` is `native`, no QEMU or user namespaces) |
+| Windows x64 | none needed: runs natively (`accel` is `native`, no QEMU) |
+| Linux arm64 (QEMU) | KVM when `/dev/kvm` opens for you (the `kvm` group), else TCG |
+| Intel Mac (QEMU) | HVF |
+| Windows on ARM | not supported locally (use a remote wrapper) |
 
 TCG is plain emulation. Memory is sized at each guest restart as a base plus
 one allocation per logged-in account, capped by `internal/wrapperhost#MaxAccounts`.
@@ -319,17 +325,20 @@ travel over the loopback HTTP login API, never boot arguments.
 
 #### The native manager
 
-A native install keeps the manager binary in `assets/<id>/wrapper-manager` and runs it
-with `native/` under the wrapper directory as its working directory, so its registry
-is `native/data/instances.json`, account directories are under
-`native/data/wrapper/rootfs/data/instances/`, and the payload is in
-`native/data/wrapper/`. It listens on `127.0.0.1` at the port kept in `native.json`,
-which, like `native/`, survives an uninstall without purge. amdl stops it with SIGTERM,
-which stops each account's wrapper-lite, and kills it after 10 seconds; on Linux the
-kernel sends it SIGTERM when the backend dies. Memory is not reserved: each account's
-wrapper-lite is an ordinary process. To move a QEMU install to the native manager, run
-`amdl wrapper uninstall --purge` (which logs every account out), then
-`amdl wrapper install` and log in again.
+On macOS arm64, Linux x86_64, and Windows x86_64, a native-lite install unpacks its
+runtime into `assets/<id>/` and stores account state in `native-lite/` under the wrapper
+directory (`native-lite/instances.json` and `native-lite/instances/<id>/`). The backend
+hosts the multi-account HTTP hub directly on `127.0.0.1` at the port kept in
+`native.json` and supervises one `native-lite-server` child per logged-in account (up to
+`internal/wrapperhost#MaxAccounts`), decrypting all samples locally in Go from `/key`
+templates (`amcore-go`). Both `native.json` and `native-lite/` survive updates and
+uninstalls without `--purge`.
+
+To move an existing QEMU or legacy Linux rootless install to native-lite without signing
+in again, run `amdl wrapper switch --native` (or click **Switch to native…** in Desktop
+Settings > Connection). amdl reads existing accounts out of `data.img` via its built-in
+ext4 reader, copies them into `native-lite/instances/`, and backs up `data.img` as
+`data-qemu-backup.img`. Run `amdl wrapper switch --qemu` to roll back.
 
 Updating a bare-lite guest preserves its entire disk as an owner-only
 `data-lite-*.img` backup beside data.img, recorded in installed.json's legacy_disk.

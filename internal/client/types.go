@@ -86,6 +86,9 @@ type ManagedWrapper struct {
 	// Download is the host's download of the wrapper-lite payload, while
 	// mode is starting.
 	Download *WrapperDownload `json:"download,omitempty"`
+	// NativeAvailable is true when this host supports native-lite and an older
+	// QEMU or legacy native wrapper is currently installed.
+	NativeAvailable bool `json:"native_available,omitempty"`
 }
 
 // WrapperDownload is the WrapperDownload schema: a download's progress in bytes.

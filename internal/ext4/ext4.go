@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"sort"
 	"strings"
 )
 
@@ -79,6 +80,50 @@ type inode struct {
 	size  uint64
 	flags uint32
 	block [60]byte
+}
+
+// Entry describes a regular file or subdirectory inside an ext4 directory.
+type Entry struct {
+	Name  string
+	IsDir bool
+}
+
+// ReadDir returns the regular files and subdirectories in the directory at
+// name ("/" for the filesystem root), sorted by name. "." and ".." as well as
+// symbolic links and special files are omitted. A missing path is fs.ErrNotExist.
+func ReadDir(r io.ReaderAt, size int64, name string) ([]Entry, error) {
+	img, err := open(r, size)
+	if err != nil {
+		return nil, err
+	}
+	parts := strings.FieldsFunc(name, func(c rune) bool { return c == '/' })
+	if len(parts) > maxPathDepth {
+		return nil, fmt.Errorf("ext4: bad path %q", name)
+	}
+	ino := uint32(rootInode)
+	for i, part := range parts {
+		dir, err := img.inode(ino)
+		if err != nil {
+			return nil, err
+		}
+		if dir.mode&modeType != modeDir {
+			return nil, fmt.Errorf("%s: %w", "/"+strings.Join(parts[:i], "/"), fs.ErrNotExist)
+		}
+		if ino, err = img.lookup(dir, part); err != nil {
+			return nil, err
+		}
+		if ino == 0 {
+			return nil, fmt.Errorf("%s: %w", name, fs.ErrNotExist)
+		}
+	}
+	dir, err := img.inode(ino)
+	if err != nil {
+		return nil, err
+	}
+	if dir.mode&modeType != modeDir {
+		return nil, fmt.Errorf("%s: not a directory", name)
+	}
+	return img.list(dir)
 }
 
 // ReadFile returns the contents of the regular file at name, a slash-separated
@@ -342,35 +387,85 @@ func (img *image) walkBlockMap(ptrs []byte, size uint64, place func(logical, phy
 	return nil
 }
 
-// lookup returns the inode of the entry called name in dir, or 0. It scans
-// every block linearly, which also reads an htree-indexed directory: its
-// index blocks look like empty entries.
-func (img *image) lookup(dir inode, name string) (uint32, error) {
+// scanDir visits every non-empty directory entry in dir until visit returns
+// false or an error. It scans every block linearly, which also reads an
+// htree-indexed directory: its index blocks look like empty entries.
+func (img *image) scanDir(dir inode, visit func(ino uint32, name string) (bool, error)) error {
 	if dir.size > maxDirBytes {
-		return 0, fmt.Errorf("%w: directory of %d bytes", ErrTooLarge, dir.size)
+		return fmt.Errorf("%w: directory of %d bytes", ErrTooLarge, dir.size)
 	}
 	data, err := img.contents(dir)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	le := binary.LittleEndian
 	bs := int(img.blockSize)
 	for blk := 0; blk+bs <= len(data); blk += bs {
 		for off := 0; off < bs; {
 			if bs-off < 8 {
-				return 0, fmt.Errorf("%w: directory entry", ErrCorrupt)
+				return fmt.Errorf("%w: directory entry", ErrCorrupt)
 			}
 			e := data[blk+off:]
 			recLen := int(le.Uint16(e[4:]))
 			nameLen := int(e[6])
 			if recLen < 8 || recLen%4 != 0 || recLen > bs-off || nameLen > recLen-8 {
-				return 0, fmt.Errorf("%w: directory entry", ErrCorrupt)
+				return fmt.Errorf("%w: directory entry", ErrCorrupt)
 			}
-			if ino := le.Uint32(e[0:]); ino != 0 && string(e[8:8+nameLen]) == name {
-				return ino, nil
+			if ino := le.Uint32(e[0:]); ino != 0 && nameLen > 0 {
+				cont, err := visit(ino, string(e[8:8+nameLen]))
+				if err != nil {
+					return err
+				}
+				if !cont {
+					return nil
+				}
 			}
 			off += recLen
 		}
 	}
-	return 0, nil
+	return nil
+}
+
+// lookup returns the inode of the entry called name in dir, or 0.
+func (img *image) lookup(dir inode, name string) (uint32, error) {
+	var found uint32
+	err := img.scanDir(dir, func(ino uint32, entryName string) (bool, error) {
+		if entryName == name {
+			found = ino
+			return false, nil
+		}
+		return true, nil
+	})
+	return found, err
+}
+
+func (img *image) list(dir inode) ([]Entry, error) {
+	seen := map[string]struct{}{}
+	var out []Entry
+	err := img.scanDir(dir, func(ino uint32, name string) (bool, error) {
+		if name == "." || name == ".." || strings.ContainsRune(name, '/') {
+			return true, nil
+		}
+		if _, dup := seen[name]; dup {
+			return true, nil
+		}
+		child, err := img.inode(ino)
+		if err != nil {
+			return false, err
+		}
+		switch child.mode & modeType {
+		case modeDir:
+			seen[name] = struct{}{}
+			out = append(out, Entry{Name: name, IsDir: true})
+		case modeRegular:
+			seen[name] = struct{}{}
+			out = append(out, Entry{Name: name, IsDir: false})
+		}
+		return true, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
 }

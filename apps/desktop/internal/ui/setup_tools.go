@@ -104,12 +104,15 @@ func (a *App) installHow(c *ui.Context, k *Tokens, name string, in setup.Install
 	}
 }
 
-// guestRow is the wrapper guest: installed, or its download with progress,
-// which a cancel keeps for the next try.
+// guestRow is the wrapper runtime or guest: installed, or its download with
+// progress, which a cancel keeps for the next try.
 func (a *App) guestRow(c *ui.Context, k *Tokens) {
 	s := a.Setup
 	g := s.Guest
-	const title = "Wrapper guest"
+	title := "Wrapper guest"
+	if g.Installed.NativeLite() || s.Native {
+		title = "Wrapper runtime"
+	}
 	switch g.State {
 	case setup.Ready:
 		if g.NeedsUpdate() {
@@ -120,26 +123,38 @@ func (a *App) guestRow(c *ui.Context, k *Tokens) {
 			}, nil)
 			return
 		}
-		setupRow(c, k, "guest", setup.Ready, title, g.Installed.ID, true, nil, nil)
+		var act func()
+		if g.NativeAvailable(s.NativeHost()) {
+			act = func() {
+				if button(c, k, buttonPlain, "Switch to native…", nil).Clicked() {
+					s.SwitchToNative()
+				}
+			}
+		}
+		setupRow(c, k, "guest", setup.Ready, title, g.Installed.ID, true, act, nil)
 	case setup.Working:
 		status, frac := "Downloading", -1.0
-		switch g.Progress.Phase {
-		case wrapperhost.Downloading:
-			if g.Size > 0 && g.Progress.Done > 0 {
-				frac = float64(g.Progress.Done) / float64(g.Size)
+		if g.Migrating {
+			status = "Migrating accounts"
+		} else {
+			switch g.Progress.Phase {
+			case wrapperhost.Downloading:
+				if g.Size > 0 && g.Progress.Done > 0 {
+					frac = float64(g.Progress.Done) / float64(g.Size)
+				}
+			case wrapperhost.Verifying:
+				status = "Checking sha256"
+			case wrapperhost.Unpacking:
+				status = "Unpacking"
 			}
-		case wrapperhost.Verifying:
-			status = "Checking sha256"
-		case wrapperhost.Unpacking:
-			status = "Unpacking"
 		}
 		setupRow(c, k, "guest", setup.Working, title, status, false, func() {
-			if g.Progress.Phase == wrapperhost.Downloading && button(c, k, buttonGhost, "Cancel", nil).Clicked() {
+			if !g.Migrating && g.Progress.Phase == wrapperhost.Downloading && button(c, k, buttonGhost, "Cancel", nil).Clicked() {
 				s.CancelGuest()
 			}
 		}, func() {
 			ui.Progress(c, frac).Height(6)
-			if g.Progress.Phase == wrapperhost.Downloading {
+			if !g.Migrating && g.Progress.Phase == wrapperhost.Downloading {
 				ui.Row(c).AlignItems(ui.Center).Children(func() {
 					mono(c, sizeOf(g.Progress.Done, g.Size), 12).TextColor(k.Muted).Grow(1)
 					if g.Rate > 0 {
@@ -151,7 +166,7 @@ func (a *App) guestRow(c *ui.Context, k *Tokens) {
 	case setup.Failed:
 		setupRow(c, k, "guest", setup.Failed, title, g.Err, false, func() {
 			if button(c, k, buttonGhost, "Import…", nil).Clicked() {
-				a.Act.ChooseFile("Wrapper guest", func(p string) { s.ImportGuest(p) })
+				a.Act.ChooseFile(title, func(p string) { s.ImportGuest(p) })
 			}
 			if button(c, k, buttonPlain, "Try again", nil).Clicked() {
 				s.InstallGuest()

@@ -76,7 +76,7 @@ passes it on through `internal/api#Deps`, and the API leaves `/` and `/console/`
 | `internal/progress` | the clients' stage weights, stage bar, album bar and remaining-time estimate, kept equal to the console's by a test | |
 | `internal/format` | sizes, durations, rates and quality labels the clients show, and which qualities a download asks between | |
 | `internal/capability` | the one table of client capabilities (CLI command, MCP tool, safety) and the operations parsed from the embedded spec | hold behaviour; a capability without an operation runs in its client |
-| `internal/wrapperhost` | the wrapper amdl runs in a QEMU guest, or natively on Linux x86_64: pinned download of the guest AMDL-Web/wrapper publishes, QEMU arguments, the supervisor and its HTTP manager login | ship upstream's files or put a credential on a command line |
+| `internal/wrapperhost` | the wrapper amdl runs natively on macOS arm64, Linux x86_64 and Windows x86_64 (in-process multi-account `native-lite` hub) or in a QEMU guest elsewhere: pinned downloads from `AMDL-Web/native-lite` and `AMDL-Web/wrapper`, account migration, QEMU arguments, supervisor and HTTP login | ship upstream's files or put a credential on a command line |
 | `internal/demo` | a made-up backend held in memory behind an `http.RoundTripper`, for the products' browser demos | open a port or reach anything outside the process |
 | `internal/local` | the backend run inside a client's process (the desktop app, `amdl --server embedded`): its directories, its config, and the runtime file that lets a second client find it, and the lock that keeps one backend per data directory | |
 
@@ -90,9 +90,10 @@ v2](https://github.com/AMDL-Web/wrapper/tree/amdl/manager), which runs one
 wrapper-lite per account behind a single port (at most 10 accounts) and forwards each
 request to an account whose storefront can serve it. `internal/accounts` reads the
 accounts from `/status` into the `accounts` table; `internal/usertoken` picks the
-media-user-token of each. The managed wrapper (`internal/wrapperhost`) runs wrapper-manager in a QEMU
-guest with all accounts and the payload on one persistent disk, or, on Linux x86_64
-with user namespaces, the same manager binary natively with them in a directory. What the backend asks for:
+media-user-token of each. The managed wrapper (`internal/wrapperhost`) runs an in-process
+multi-account `native-lite` HTTP hub directly on macOS arm64, Linux x86_64 and Windows
+x86_64 (supervising one `native-lite-server` per account), or wrapper-manager in a QEMU
+guest on other hosts. What the backend asks for:
 
 - `/key`: for each FairPlay key URI, a white-box template (`ctx` and `state`). The client
   caches templates across jobs, and `internal/fairplay#Template` decrypts samples in

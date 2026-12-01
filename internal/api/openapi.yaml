@@ -3258,8 +3258,8 @@ components:
       type: object
       description: >-
         Present only when amdl runs the wrapper on this machine (amdl wrapper
-        install), in a QEMU guest or, on Linux x86_64, natively. While it
-        starts or is stopped,
+        install), natively (macOS arm64, Linux x86_64, Windows x86_64) or in a
+        QEMU guest. While it starts or is stopped,
         GET /wrapper/status answers 200 with ready false instead of 503.
       required: [mode, accel, accel_fallback, qemu, guest, login_residue]
       properties:
@@ -3268,7 +3268,7 @@ components:
           enum: [starting, serving, login, stopped, failed]
         accel:
           type: string
-          description: The QEMU accelerator in use, such as kvm, whpx, hvf or tcg (plain emulation), or native when the manager runs as a process of this machine without QEMU.
+          description: The QEMU accelerator in use, such as kvm, whpx, hvf or tcg (plain emulation), or native when the wrapper runs natively on this machine without QEMU.
         accel_fallback:
           type: boolean
           description: The chosen accelerator failed and the guest runs on tcg.
@@ -3277,7 +3277,7 @@ components:
           description: The QEMU binary that runs the guest; empty when accel is native.
         guest:
           type: string
-          description: The installed guest, named by the commit it was built from or as an import.
+          description: The installed guest or native-lite runtime, named by the commit it was built from or as an import.
         login_residue:
           type: boolean
           description: >-
@@ -3287,6 +3287,12 @@ components:
           type: string
         download:
           $ref: '#/components/schemas/WrapperDownload'
+        native_available:
+          type: boolean
+          description: >-
+            True when this host supports the native-lite runtime without QEMU
+            (macOS arm64, Linux x86_64, Windows x86_64) and an older QEMU or
+            legacy Linux native wrapper is currently installed.
     WrapperDownload:
       type: object
       description: >-

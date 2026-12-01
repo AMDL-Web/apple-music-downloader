@@ -163,6 +163,10 @@ type Managed struct {
 	// Download is set while mode is starting and the host downloads the
 	// wrapper-lite payload the guest installs, before the guest boots.
 	Download *Download `json:"download,omitempty"`
+	// NativeAvailable is true when this host supports native-lite (no QEMU or
+	// user namespaces required) and an older QEMU or legacy Linux native
+	// wrapper is currently installed.
+	NativeAvailable bool `json:"native_available,omitempty"`
 }
 
 // Download is a download's progress in bytes.

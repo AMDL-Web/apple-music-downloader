@@ -354,7 +354,7 @@ func (e *env) note(format string, a ...any) {
 // asksToConfirm lists the commands that are not destructive as a whole but
 // can ask before one step (installing QEMU, wrapper uninstall --purge), so
 // they take --yes too.
-var asksToConfirm = map[string]bool{"wrapper install": true, "wrapper update": true, "wrapper uninstall": true}
+var asksToConfirm = map[string]bool{"wrapper install": true, "wrapper update": true, "wrapper switch": true, "wrapper uninstall": true}
 
 func (e *env) confirm(what string) error {
 	if e.yes || e.dry {
