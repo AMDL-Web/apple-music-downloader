@@ -109,18 +109,39 @@ func libraryTrackPath(cfg config.Config, p libraryPlacement) string {
 	return libraryTrackPathFor(cfg, p, "", "")
 }
 
+// albumDiscCount reports the disc count of album, taking the highest disc
+// number or disc count across its track list and track itself.
+func albumDiscCount(album applemusic.Collection, track applemusic.Song) int {
+	highest := max(1, track.DiscNumber, track.DiscCount)
+	for _, t := range album.Tracks {
+		highest = max(highest, t.DiscNumber, t.DiscCount)
+	}
+	return highest
+}
+
 // libraryTrackPathFor is libraryTrackPath for one codec attempt: the file
 // name may name {Codec} and {Quality} (the folders may not, config
-// validateLibraryFormat).
+// validateLibraryFormat). When download.disc_folder_format is set and the
+// album spans more than one disc, a disc subfolder is inserted under the
+// album folder while standalone covers stay in the album folder itself.
 func libraryTrackPathFor(cfg config.Config, p libraryPlacement, codec, quality string) string {
 	var track applemusic.Song
 	if p.Index >= 1 && p.Index <= len(p.Album.Tracks) {
 		track = p.Album.Tracks[p.Index-1]
 	}
 	track.AlbumName, track.AlbumArtist, track.AlbumArtists, track.AlbumID, track.AlbumRelease = p.Album.Name, p.Album.Artist, p.Album.Artists, p.Album.ID, p.Album.ReleaseDate
+	discCount := albumDiscCount(p.Album, track)
+	if track.DiscCount < discCount {
+		track.DiscCount = discCount
+	}
 	segments := strings.Split(cfg.Download.LibraryPathFormat, "/")
 	name := safeName(formatPattern(segments[len(segments)-1], pathTemplateContext{song: track, collectionIndex: p.Number, codec: codec, quality: quality, artistSeparator: cfg.Download.ArtistSeparator})) + ".m4a"
-	return filepath.Join(libraryAlbumDir(cfg, p.Album), name)
+	dir := libraryAlbumDir(cfg, p.Album)
+	if cfg.Download.DiscFolderFormat != "" && discCount > 1 {
+		discDir := safeName(formatPattern(cfg.Download.DiscFolderFormat, pathTemplateContext{song: track}))
+		dir = filepath.Join(dir, discDir)
+	}
+	return filepath.Join(dir, name)
 }
 
 // libraryCoverDirs locates the standalone covers of album: cover.<ext> goes

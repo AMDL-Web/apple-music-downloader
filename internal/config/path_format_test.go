@@ -176,3 +176,50 @@ func TestValidateArtistSeparator(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateDiscFolderFormat(t *testing.T) {
+	for _, valid := range []string{
+		"",
+		"CD{DiscNumber}",
+		"CD{DiscNumber:02d}",
+		"Disc {DiscNumber}",
+		"Disc {DiscNumber:02d}",
+		"Disc {DiscNumber} of {DiscCount}",
+	} {
+		cfg := Default()
+		cfg.Download.DiscFolderFormat = valid
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("Validate() with disc_folder_format %q error = %v, want nil", valid, err)
+		}
+	}
+
+	// TrackNumber alone in library_path_format is valid once disc_folder_format
+	// separates discs into their own folders.
+	cfg := Default()
+	cfg.Download.DiscFolderFormat = "CD{DiscNumber}"
+	cfg.Download.LibraryPathFormat = "{PrimaryAlbumArtist}/{AlbumName}/{TrackNumber:02d}. {ArtistName} - {SongName}"
+	if err := cfg.Validate(); err != nil {
+		t.Errorf("Validate() with disc_folder_format and {TrackNumber} only error = %v, want nil", err)
+	}
+
+	rejected := map[string]string{
+		"CD1":                          "{DiscNumber}",
+		"Disc {DiscCount}":             "{DiscNumber}",
+		"CD/{DiscNumber}":              "path separators",
+		`CD\{DiscNumber}`:              "path separators",
+		"CD{DiscNumber:03d}":           ":02d",
+		"CD {AlbumName} {DiscNumber}":  "{AlbumName}",
+		"CD {SongNumber} {DiscNumber}": "{SongNumber}",
+		"CD:{DiscNumber}":              "reserved filename characters",
+		"CD\n{DiscNumber}":             "reserved filename characters",
+		strings.Repeat("a", maxDiscFolderFormatBytes) + "{DiscNumber}": "at most",
+	}
+	for invalid, want := range rejected {
+		cfg := Default()
+		cfg.Download.DiscFolderFormat = invalid
+		err := cfg.Validate()
+		if err == nil || !strings.Contains(err.Error(), "download.disc_folder_format") || !strings.Contains(err.Error(), want) {
+			t.Errorf("Validate() with disc_folder_format %q error = %v, want download.disc_folder_format error mentioning %q", invalid, err, want)
+		}
+	}
+}

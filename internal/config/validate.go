@@ -86,10 +86,11 @@ var qualityVariables = map[string]bool{"Quality": true, "Codec": true}
 
 // validateLibraryFormat checks download.library_path_format on top of
 // validatePathFormat. Folders are named by album-level variables only, so
-// one album is exactly one folder; the file name carries a position that is
-// unique within the album and nothing that depends on the collection, so one
-// track copy has one path per quality slot however it was downloaded.
-func validateLibraryFormat(key, format string) error {
+// one album is one folder (with optional disc subfolders when
+// download.disc_folder_format is set); the file name carries a position that
+// is unique within its folder and nothing that depends on the collection, so
+// one track copy has one path per quality slot however it was downloaded.
+func validateLibraryFormat(key, format string, hasDiscFolder bool) error {
 	segments := strings.Split(format, "/")
 	if len(segments) < 2 {
 		return fmt.Errorf("%s needs at least one folder before the file name, for example {AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName}", key)
@@ -124,7 +125,7 @@ func validateLibraryFormat(key, format string) error {
 	if used["Quality"] && !used["Codec"] {
 		return fmt.Errorf("%s file name uses {Quality} without {Codec}: two codecs can share a quality label, so name both", key)
 	}
-	if !used["SongNumber"] && !(used["DiscNumber"] && used["TrackNumber"]) {
+	if !used["SongNumber"] && !(used["TrackNumber"] && (used["DiscNumber"] || hasDiscFolder)) {
 		return fmt.Errorf("%s file name needs {SongNumber}, or both {DiscNumber} and {TrackNumber}, so two tracks of an album never share a name", key)
 	}
 	return nil
@@ -197,7 +198,10 @@ func (c Config) Validate() error {
 			return err
 		}
 	}
-	if err := validateLibraryFormat("download.library_path_format", c.Download.LibraryPathFormat); err != nil {
+	if err := validateDiscFolderFormat(c.Download.DiscFolderFormat); err != nil {
+		return err
+	}
+	if err := validateLibraryFormat("download.library_path_format", c.Download.LibraryPathFormat, c.Download.DiscFolderFormat != ""); err != nil {
 		return err
 	}
 	if err := validateArtistSeparator(c.Download.ArtistSeparator); err != nil {
@@ -269,7 +273,48 @@ func (c Config) Validate() error {
 	return nil
 }
 
-const maxArtistSeparatorBytes = 32
+const (
+	maxArtistSeparatorBytes  = 32
+	maxDiscFolderFormatBytes = 64
+)
+
+func validateDiscFolderFormat(format string) error {
+	if format == "" {
+		return nil
+	}
+	if len(format) > maxDiscFolderFormatBytes {
+		return fmt.Errorf("download.disc_folder_format must be at most %d bytes", maxDiscFolderFormatBytes)
+	}
+	if strings.ContainsAny(format, `/\`) {
+		return fmt.Errorf("download.disc_folder_format must be a single folder name without path separators")
+	}
+	for _, match := range formatSpecPattern.FindAllStringSubmatch(format, -1) {
+		if match[1] != "02d" {
+			return fmt.Errorf("download.disc_folder_format contains unsupported format spec %s: only :02d padding is applied", match[0])
+		}
+	}
+	hasDiscNumber := false
+	for _, match := range templateVariablePattern.FindAllStringSubmatch(format, -1) {
+		name := match[1]
+		switch {
+		case name == "DiscNumber":
+			hasDiscNumber = true
+		case name == "DiscCount":
+		case albumVariables[name] || trackVariables[name] || collectionVariables[name] || qualityVariables[name]:
+			return fmt.Errorf("download.disc_folder_format uses {%s}: disc folders can use only {DiscNumber} and {DiscCount}", name)
+		}
+	}
+	if !hasDiscNumber {
+		return fmt.Errorf("download.disc_folder_format must contain {DiscNumber}, for example CD{DiscNumber} or Disc {DiscNumber}")
+	}
+	literals := templateVariablePattern.ReplaceAllString(format, "")
+	if strings.ContainsFunc(literals, func(r rune) bool {
+		return r < 0x20 || r == 0x7f || strings.ContainsRune(`/\<>:"|?*`, r)
+	}) {
+		return fmt.Errorf("download.disc_folder_format cannot contain control characters or reserved filename characters")
+	}
+	return nil
+}
 
 func validateArtistSeparator(sep string) error {
 	if sep == "" {

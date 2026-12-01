@@ -171,6 +171,23 @@ export const FIELDS = [
   { key: 'download.playlist_path_format', section: 'files', type: 'template', label: 'Playlists', help: '{SongNumber} is the position in the playlist.', defaultValue: 'playlists/{PlaylistName}/{SongNumber:02d}. {SongName}' },
   { key: 'download.station_path_format', section: 'files', type: 'template', label: 'Stations', help: '{SongNumber} is the position in the station’s track list.', defaultValue: 'stations/{StationName}/{SongNumber:02d}. {SongName}' },
   {
+    key: 'download.disc_folder_format',
+    section: 'files',
+    type: 'select',
+    label: 'Multi-disc subfolder',
+    help: 'Inserted under the album folder only when an album has multiple discs; cover.jpg stays in the album folder.',
+    defaultValue: '',
+    options: [
+      { value: '', label: 'Off' },
+      { value: 'CD{DiscNumber}', label: 'CD1' },
+      { value: 'Disc {DiscNumber}', label: 'Disc 1' },
+      { value: 'CD{DiscNumber:02d}', label: 'CD01' },
+      { value: 'Disc {DiscNumber:02d}', label: 'Disc 01' },
+    ],
+    custom: true,
+    customPlaceholder: 'CD{DiscNumber} or Disc {DiscNumber}',
+  },
+  {
     key: 'download.artist_separator',
     section: 'files',
     type: 'text',

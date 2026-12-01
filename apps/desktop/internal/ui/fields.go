@@ -93,6 +93,11 @@ var configFields = []configField{
 		help: "{SongNumber} is the position in the playlist."},
 	{key: "download.station_path_format", section: "files", group: "File names", kind: fieldTemplate, confirm: true, label: "Stations",
 		help: "{SongNumber} is the position in the station’s track list."},
+	{key: "download.disc_folder_format", section: "files", group: "File names", kind: fieldSelect, label: "Multi-disc subfolder",
+		help: "Inserted under the album folder only when an album has multiple discs.", options: []option{
+			{"", "Off"}, {"CD{DiscNumber}", "CD1"}, {"Disc {DiscNumber}", "Disc 1"},
+			{"CD{DiscNumber:02d}", "CD01"}, {"Disc {DiscNumber:02d}", "Disc 01"},
+		}, custom: true, hint: "CD{DiscNumber} or Disc {DiscNumber}"},
 	{key: "download.artist_separator", section: "files", group: "File names", kind: fieldText, label: "Multi-artist separator",
 		help: "Joins multiple artists in path templates, such as \"; \", or leave blank to keep Apple’s wording."},
 

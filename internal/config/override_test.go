@@ -129,6 +129,7 @@ var overrideExclusions = map[string]bool{
 	"download.library_path_format":  true,
 	"download.playlist_path_format": true,
 	"download.station_path_format":  true,
+	"download.disc_folder_format":   true,
 	"download.artist_separator":     true,
 	"download.temp_dir":             true,
 	"download.cover_size":           true,

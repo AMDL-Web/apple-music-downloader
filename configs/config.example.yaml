@@ -235,8 +235,8 @@ download:
   # "library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {ArtistName} - {SongName}";
   # {UrlArtistName} is an alias), {ArtistId}, {DiscNumber},
   # {DiscCount}, {TrackNumber}, {TrackCount}, {UPC}, {Copyright}, {RecordLabel}. It must
-  # contain {SongNumber}, or both {DiscNumber} and {TrackNumber}, so two tracks of an album
-  # never share a name. The file name may also use {Codec} (for example "ALAC") and {Quality}
+  # contain {SongNumber}, both {DiscNumber} and {TrackNumber}, or {TrackNumber} alone when
+  # disc_folder_format is set, so two tracks of an album never share a name. The file name may also use {Codec} (for example "ALAC") and {Quality}
   # (for example "24-bit_96 kHz"), but {Quality} only together with {Codec}: aac and
   # aac-binaural share "256Kbps". Folders may not use them: every quality of an album shares
   # its folder. {Tag} and the playlist and station variables are rejected.
@@ -266,6 +266,14 @@ download:
   # playlist_path_format, with {StationName}/{StationId} for the station's name/id; {SongNumber}
   # is the 1-based position. When the key is absent, the value below applies. Runtime key.
   station_path_format: "stations/{StationName}/{SongNumber:02d}. {SongName}"
+  # string template: optional single-segment subfolder name inserted under the album folder for
+  # multi-disc library releases (disc count > 1), for example "CD{DiscNumber}" (CD1, CD2),
+  # "Disc {DiscNumber}" (Disc 1, Disc 2), or "CD{DiscNumber:02d}" (CD01, CD02). Single-disc
+  # albums and standalone album covers (cover.jpg) stay directly in the album folder. When
+  # non-empty, must contain {DiscNumber} and may also use {DiscCount}; it also lets
+  # library_path_format use {TrackNumber} without {DiscNumber}. Empty (default) disables disc
+  # subfolders. Runtime key.
+  disc_folder_format: ""
   # string: separator used when joining multiple credited artists in output path template variables
   # ({ArtistName} and {AlbumArtist}), for example "; " or ", ". Only applies when Apple returns
   # structured multiple artists on the track or album, so single band names containing "&" stay intact.
