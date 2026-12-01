@@ -167,13 +167,16 @@ export function BrowserShortcut() {
   </details>`;
 }
 
-/** Sends `urls` in chunks the backend accepts; returns {pairs, failure}. */
-export async function sendUrls(urls, ov) {
+/** Sends `urls` in chunks the backend accepts; `include` picks an artist link's releases; returns {pairs, failure}. */
+export async function sendUrls(urls, ov, include = '') {
   const pairs = [];
   let fail = null;
   for (const part of chunk(urls)) {
+    const body = { urls: part };
+    if (Object.keys(ov).length) body.overrides = ov;
+    if (include) body.include = include;
     try {
-      const resp = await createDownload(Object.keys(ov).length ? { urls: part, overrides: ov } : { urls: part });
+      const resp = await createDownload(body);
       pairs.push(...pairResults(part, resp.results));
     } catch (err) {
       const c = classifySubmitError(err);

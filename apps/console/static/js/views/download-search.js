@@ -3,7 +3,8 @@
 // Artists as tile walls (download-tiles.js), Songs as rows on a grouped
 // surface (download-songs.js). A section's Show more shows that group alone
 // under tabs, page after page (download-search-group.js); an artist opens
-// its albums in their place with Back and Download all.
+// its albums in their place with Back and Download all, whose menu picks the
+// artist's whole discography or only its albums or its singles and EPs.
 // ArrowDown from the text box enters the hits, the arrows move between
 // them, Return downloads or opens, Escape leaves. While a new term loads,
 // the last hits stay (dimmed) and the room never shrinks during a search,
@@ -16,6 +17,7 @@ import { artPalette, paletteStyle, artWidths } from '../lib/format.js';
 import { shownHits, hasMore, nextStop, hitKey, SEARCH_GROUPS, SEARCH_FIRST, SEARCH_MAX_TERM } from '../lib/search.js';
 import { shortError } from '../lib/lookup.js';
 import { Card, Button, Icon, Artwork, Skeleton, Notice } from '../ui/components.js';
+import { MenuButton } from '../ui/menu.js';
 import { AlbumTile, ArtistTile, SkeletonTiles } from './download-tiles.js';
 import { HitRow, SkeletonHits } from './download-songs.js';
 import { GroupView } from './download-search-group.js';
@@ -24,6 +26,14 @@ import { useLate } from '../ui/hooks.js';
 const ARTIST_ART = artWidths(120);
 // How long the hits stay over an artist whose albums have not answered.
 const ARTIST_HOLD_MS = 400;
+
+// What Download all offers over an artist: the whole discography, or the part
+// of it include names for POST /downloads.
+const ARTIST_DOWNLOADS = [
+  { id: 'all', label: 'All releases' },
+  { id: 'albums', label: 'Albums only' },
+  { id: 'singles', label: 'Singles & EPs only' },
+];
 
 // Placeholders per group while the first answer loads: a typical answer,
 // so the page is about its final height when the hits arrive.
@@ -106,7 +116,18 @@ function ArtistView({ artist, hit, row, onBack, onMore, onRetry, onDownloadAll }
         ${name ? html`<h2 class="new-artist-name" dir="auto">${name}</h2>` : html`<span class="skel skel-lh new-hit-skel-title"></span>`}
         <span class="new-artist-sub" dir=${shown && shown.genre ? 'auto' : undefined}>${shown && shown.genre ? shown.genre : 'Artist'}</span>
       </div>
-      <${Button} icon="download" className="new-artist-all" disabled=${!shown} onClick=${() => onDownloadAll(shown)}>Download all</${Button}>
+      <${MenuButton}
+        className="new-artist-all"
+        text="Download all"
+        icon="download"
+        caret
+        label="Download all"
+        title="Download all of the artist's releases, or only its albums or its singles and EPs"
+        heading=${name || undefined}
+        disabled=${!shown}
+        items=${ARTIST_DOWNLOADS}
+        onChoose=${(include) => onDownloadAll(shown, include)}
+      />
     </div>
     ${artist.status === 'error'
       ? html`<${FailNote} what="Couldn't load the albums" error=${artist.error} onRetry=${onRetry} />`
@@ -124,7 +145,8 @@ function ArtistView({ artist, hit, row, onBack, onMore, onRetry, onDownloadAll }
  * Props: s (useSearch), term, tooLong, inputRef (the text box arrows
  * return to), openHit (the artist hit an artist view was opened from, for
  * its head before the answer), focusArtist (focus its Back on open), row: {busy (urls being sent), jobHref(id),
- * onDownload(hit), onAgain(hit, mark), onOpenArtist(hit), markOf(hit)}, onBack, onDownloadAll(artistHit),
+ * onDownload(hit), onAgain(hit, mark), onOpenArtist(hit), markOf(hit)}, onBack,
+ * onDownloadAll(artistHit, include),
  * group (the group shown alone, '' for every group), onGroup(id) (show that
  * group alone), onAllResults() (every group again).
  */
