@@ -476,6 +476,13 @@ func (s *Store) HitMark(h client.SearchHit) (MarkState, string) {
 // SubmitHit downloads exactly h under overrides (nil: the backend's
 // settings).
 func (s *Store) SubmitHit(h client.SearchHit, overrides *config.DownloadOverrides) {
+	s.SubmitHitWith(h, overrides, "")
+}
+
+// SubmitHitWith is SubmitHit with an artist link's include (one of the
+// domain.ArtistInclude values; "" for the default): which of the artist's
+// releases the download adds.
+func (s *Store) SubmitHitWith(h client.SearchHit, overrides *config.DownloadOverrides, include string) {
 	key := HitKey(h)
 	q := &s.Search
 	if _, on := q.Starting[key]; on {
@@ -485,7 +492,7 @@ func (s *Store) SubmitHit(h client.SearchHit, overrides *config.DownloadOverride
 	if h.Type == "song" {
 		s.watchSong(h)
 	}
-	s.submit([]string{h.URL}, overrides, func(res domain.BatchSubmitResponse, err error) {
+	s.submit([]string{h.URL}, overrides, client.SubmitOptions{Include: include}, func(res domain.BatchSubmitResponse, err error) {
 		delete(q.Starting, key)
 		for _, r := range res.Results {
 			if r.Job != nil {

@@ -201,10 +201,6 @@ type App struct {
 	viewScroll bool
 	// texts keeps the words lists made, for the frames after (words).
 	texts texts
-	// confirmAll is the artist whose "Download all" waits for its second
-	// click since confirmAt.
-	confirmAll string
-	confirmAt  time.Time
 	// deleting is the job whose delete waits for its dialog's answer;
 	// deleteOpen keeps the dialog up.
 	deleting   *store.Job

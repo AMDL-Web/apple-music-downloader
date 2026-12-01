@@ -373,7 +373,7 @@ func (s *Store) AddApple(url, name string) {
 		return
 	}
 	l.Added[url] = ""
-	s.submit([]string{url}, nil, func(res domain.BatchSubmitResponse, err error) {
+	s.submit([]string{url}, nil, client.SubmitOptions{}, func(res domain.BatchSubmitResponse, err error) {
 		delete(l.Added, url)
 		switch {
 		case err != nil && res.Rejected == 0:
