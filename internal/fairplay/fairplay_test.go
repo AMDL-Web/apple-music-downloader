@@ -2,6 +2,7 @@ package fairplay
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -125,6 +126,25 @@ func TestParseTemplate(t *testing.T) {
 		{"register empty", edit(func(m map[string]any) { m["rax"] = "" }), true},
 		{"64-bit pointer register", edit(func(m map[string]any) { m["r9"] = "0x7f12345678ab" }), false},
 		{"missing register reads as zero", edit(func(m map[string]any) { delete(m, "rbp") }), false},
+		{"arm64 template", func() []byte {
+			x := make([]string, 31)
+			for i := range x {
+				x[i] = "0x0"
+			}
+			b, err := json.Marshal(map[string]any{
+				"arch":    "arm64",
+				"ctx":     base64.RawStdEncoding.EncodeToString(make([]byte, 0x8000)),
+				"frame":   base64.RawStdEncoding.EncodeToString(make([]byte, 0x20000)),
+				"x":       x,
+				"spBase":  "0x16f000000",
+				"ctxBase": "0x100000000",
+				"blkBase": "0x100010000",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return b
+		}(), false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

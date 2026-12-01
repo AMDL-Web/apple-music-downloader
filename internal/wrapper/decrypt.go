@@ -309,6 +309,13 @@ func newTemplateCache(limit int) *templateCache {
 	return &templateCache{limit: limit, entries: map[string]*templateEntry{}, lru: list.New()}
 }
 
+func (c *templateCache) clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries = map[string]*templateEntry{}
+	c.lru.Init()
+}
+
 // get returns key's decrypter, starting load on a miss. load's context carries
 // the values of the ctx that started it, such as its priority, and is
 // cancelled when every caller has stopped waiting. The channel load gets is
