@@ -140,6 +140,7 @@ type Instance struct {
 	Name     string `json:"name"`
 	Ready    bool   `json:"ready"`
 	Degraded bool   `json:"degraded"`
+	KeyEpoch uint64 `json:"keyEpoch,omitempty"`
 }
 
 // Managed describes a wrapper amdl runs on this machine, in a QEMU guest or
@@ -225,6 +226,12 @@ type Client struct {
 	templates   *templateCache
 	samples     *samplePool
 	retryDelays []time.Duration
+
+	// epochMu guards lastKeyEpoch and instanceEpochs, used to drop cached
+	// FairPlay templates when a native-lite backend rotates its playback lease.
+	epochMu        sync.Mutex
+	lastKeyEpoch   uint64
+	instanceEpochs map[string]uint64
 
 	logins loginBook
 
@@ -472,6 +479,7 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
+	c.observeKeyEpochs(body)
 	status := Status{
 		Ready:          true,
 		LoggedIn:       len(body.Regions) > 0,
@@ -494,11 +502,63 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 	return status, nil
 }
 
+// ClearTemplates drops all cached FairPlay key templates, including the pinned
+// prefetch template, so later decryptions fetch fresh templates from the
+// wrapper.
+func (c *Client) ClearTemplates() {
+	if c.templates != nil {
+		c.templates.clear()
+	}
+}
+
+// observeKeyEpochs clears cached FairPlay templates whenever a native-lite
+// wrapper (or any managed instance in a multi-account status reply) reports a
+// changed non-zero keyEpoch after a lease rotation or restart.
+func (c *Client) observeKeyEpochs(body statusBody) {
+	changed := false
+	c.epochMu.Lock()
+	if body.KeyEpoch != 0 {
+		if c.lastKeyEpoch != 0 && c.lastKeyEpoch != body.KeyEpoch {
+			changed = true
+		}
+		c.lastKeyEpoch = body.KeyEpoch
+	}
+	if body.Instances != nil {
+		seen := make(map[string]struct{}, len(*body.Instances))
+		for _, in := range *body.Instances {
+			if in.ID == "" {
+				continue
+			}
+			seen[in.ID] = struct{}{}
+			if in.KeyEpoch == 0 {
+				continue
+			}
+			if c.instanceEpochs == nil {
+				c.instanceEpochs = make(map[string]uint64, len(*body.Instances))
+			}
+			if prev := c.instanceEpochs[in.ID]; prev != 0 && prev != in.KeyEpoch {
+				changed = true
+			}
+			c.instanceEpochs[in.ID] = in.KeyEpoch
+		}
+		for id := range c.instanceEpochs {
+			if _, ok := seen[id]; !ok {
+				delete(c.instanceEpochs, id)
+			}
+		}
+	}
+	c.epochMu.Unlock()
+	if changed {
+		c.ClearTemplates()
+	}
+}
+
 type statusBody struct {
 	Regions     []string    `json:"regions"`
 	ClientCount *int        `json:"clientCount"`
 	Ready       *bool       `json:"ready"`
 	Instances   *[]Instance `json:"instances"`
+	KeyEpoch    uint64      `json:"keyEpoch"`
 	Name        string      `json:"name"`
 }
 

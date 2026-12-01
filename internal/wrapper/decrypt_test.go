@@ -390,3 +390,184 @@ func TestSamplePoolDecryptsEverySampleInPlace(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestStatusKeyEpochClearsTemplates(t *testing.T) {
+	const key = "skd://itunes.apple.com/p1/c6"
+	var (
+		mu       sync.Mutex
+		keyEpoch uint64 = 1
+		xorVal          = 0x5a
+		keyCalls        = map[string]int{}
+	)
+	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/status":
+			writeReply(w, 0, "SUCCESS", map[string]any{
+				"regions":  []string{"cn"},
+				"keyEpoch": keyEpoch,
+			})
+		case "/key":
+			uri := r.URL.Query().Get("uri")
+			keyCalls[uri]++
+			writeReply(w, 0, "SUCCESS", map[string]any{"xor": xorVal})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+
+	ctx := context.Background()
+	if _, err := c.Status(ctx); err != nil {
+		t.Fatalf("initial Status: %v", err)
+	}
+	if err := c.PrepareKeys(ctx, "101", []string{prefetchKeyURI, key}); err != nil {
+		t.Fatalf("PrepareKeys: %v", err)
+	}
+	// Same keyEpoch leaves both normal and pinned prefetch templates cached.
+	if _, err := c.Status(ctx); err != nil {
+		t.Fatalf("repeat Status: %v", err)
+	}
+	if err := c.PrepareKeys(ctx, "101", []string{prefetchKeyURI, key}); err != nil {
+		t.Fatalf("PrepareKeys after same epoch: %v", err)
+	}
+	mu.Lock()
+	if keyCalls[key] != 1 || keyCalls[prefetchKeyURI] != 1 {
+		t.Fatalf("unexpected refetch on unchanged epoch: %v", keyCalls)
+	}
+	// Rotate keyEpoch and key value; Status must clear the template cache.
+	keyEpoch = 2
+	xorVal = 0x33
+	mu.Unlock()
+
+	if _, err := c.Status(ctx); err != nil {
+		t.Fatalf("rotated Status: %v", err)
+	}
+	session, _ := c.NewDecryptSession(ctx, "101")
+	plain := []byte("0123456789abcdef")
+	for _, k := range []string{prefetchKeyURI, key} {
+		got, err := session.DecryptFragment(k, [][]byte{encrypt(plain, 0x33)})
+		if err != nil {
+			t.Fatalf("DecryptFragment(%s) after rotation: %v", k, err)
+		}
+		if string(got[0]) != string(plain) {
+			t.Fatalf("DecryptFragment(%s) = %q, want %q", k, got[0], plain)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if keyCalls[key] != 2 || keyCalls[prefetchKeyURI] != 2 {
+		t.Fatalf("keyCalls after rotation = %v, want 2 for each key", keyCalls)
+	}
+}
+
+func TestStatusInstanceKeyEpochClearsTemplates(t *testing.T) {
+	const key = "skd://itunes.apple.com/p2/c6"
+	var (
+		mu        sync.Mutex
+		instances = []map[string]any{
+			{"id": "acct-a", "region": "cn", "ready": true, "keyEpoch": 1},
+			{"id": "acct-b", "region": "us", "ready": true, "keyEpoch": 1},
+		}
+		keyCalls int
+	)
+	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/status":
+			writeReply(w, 0, "SUCCESS", map[string]any{
+				"regions":     []string{"cn", "us"},
+				"clientCount": len(instances),
+				"ready":       true,
+				"instances":   instances,
+			})
+		case "/key":
+			keyCalls++
+			writeReply(w, 0, "SUCCESS", map[string]any{"xor": 0x11})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+
+	ctx := context.Background()
+	if _, err := c.Status(ctx); err != nil {
+		t.Fatalf("Status 1: %v", err)
+	}
+	if err := c.PrepareKeys(ctx, "101", []string{key}); err != nil {
+		t.Fatalf("PrepareKeys 1: %v", err)
+	}
+	// Bumping one instance's keyEpoch invalidates the cache.
+	mu.Lock()
+	instances = []map[string]any{
+		{"id": "acct-a", "region": "cn", "ready": true, "keyEpoch": 2},
+	}
+	mu.Unlock()
+	if _, err := c.Status(ctx); err != nil {
+		t.Fatalf("Status 2: %v", err)
+	}
+	if err := c.PrepareKeys(ctx, "101", []string{key}); err != nil {
+		t.Fatalf("PrepareKeys 2: %v", err)
+	}
+	mu.Lock()
+	gotCalls := keyCalls
+	mu.Unlock()
+	if gotCalls != 2 {
+		t.Fatalf("/key calls = %d, want 2 after instance keyEpoch bump", gotCalls)
+	}
+	c.epochMu.Lock()
+	_, staleKept := c.instanceEpochs["acct-b"]
+	c.epochMu.Unlock()
+	if staleKept {
+		t.Fatal("removed instance acct-b was not pruned from instanceEpochs")
+	}
+}
+
+func TestClearTemplatesWhileFetchInFlight(t *testing.T) {
+	const key = "skd://itunes.apple.com/p3/c6"
+	var calls atomic.Int32
+	started := make(chan struct{})
+	release := make(chan struct{})
+	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		if n == 1 {
+			close(started)
+			<-release
+		}
+		writeReply(w, 0, "SUCCESS", map[string]any{"xor": int(n)})
+	}))
+
+	plain := []byte("0123456789abcdef")
+	done := make(chan error, 1)
+	go func() {
+		session, _ := c.NewDecryptSession(context.Background(), "101")
+		out, err := session.DecryptFragment(key, [][]byte{encrypt(plain, 1)})
+		if err != nil {
+			done <- err
+			return
+		}
+		if string(out[0]) != string(plain) {
+			done <- fmt.Errorf("first plaintext = %q, want %q", out[0], plain)
+			return
+		}
+		done <- nil
+	}()
+	<-started
+	c.ClearTemplates()
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("in-flight caller failed: %v", err)
+	}
+	// The stale in-flight result must not have been inserted into the cleared cache.
+	session, _ := c.NewDecryptSession(context.Background(), "101")
+	out, err := session.DecryptFragment(key, [][]byte{encrypt(plain, 2)})
+	if err != nil {
+		t.Fatalf("second DecryptFragment: %v", err)
+	}
+	if string(out[0]) != string(plain) {
+		t.Fatalf("second plaintext = %q, want %q", out[0], plain)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("/key calls = %d, want 2", got)
+	}
+}
