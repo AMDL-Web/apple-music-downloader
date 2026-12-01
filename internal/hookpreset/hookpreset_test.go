@@ -2,7 +2,10 @@ package hookpreset
 
 import (
 	"bytes"
+	"crypto/md5"
+	"encoding/hex"
 	"encoding/json"
+	"net/url"
 	"strings"
 	"testing"
 	"text/template"
@@ -116,6 +119,39 @@ func TestLibraryRefreshes(t *testing.T) {
 		if w.Method != c.method || w.URL != c.url || (w.Headers)[c.header] != c.value || w.Body != "" {
 			t.Errorf("%s write: %+v %v", c.id, w, w.Headers)
 		}
+	}
+
+	w := build(t, "navidrome", map[string]string{
+		"server":   "http://nas:4533/music/",
+		"username": "admin",
+		"password": "secret-password",
+	})
+	if w.Method != "GET" || w.Body != "" || len(w.Headers) != 0 {
+		t.Fatalf("navidrome write: %+v %v", w, w.Headers)
+	}
+	if strings.Contains(w.URL, "secret-password") {
+		t.Fatalf("navidrome URL leaked plaintext password: %s", w.URL)
+	}
+	u, err := url.Parse(w.URL)
+	if err != nil {
+		t.Fatalf("parse navidrome URL: %v", err)
+	}
+	if u.Scheme != "http" || u.Host != "nas:4533" || u.Path != "/music/rest/startScan" {
+		t.Fatalf("navidrome URL target = %s://%s%s", u.Scheme, u.Host, u.Path)
+	}
+	q := u.Query()
+	salt := q.Get("s")
+	if len(salt) < 6 {
+		t.Fatalf("navidrome salt %q is shorter than Subsonic's 6-char minimum", salt)
+	}
+	wantToken := md5.Sum([]byte("secret-password" + salt))
+	if q.Get("u") != "admin" || q.Get("t") != hex.EncodeToString(wantToken[:]) || q.Get("v") != "1.16.1" || q.Get("c") != "amdl" || q.Get("f") != "json" {
+		t.Fatalf("navidrome query = %v", q)
+	}
+	w2 := build(t, "navidrome", map[string]string{"server": "http://nas:4533", "username": "admin", "password": "secret-password"})
+	u2, _ := url.Parse(w2.URL)
+	if u2.Query().Get("s") == salt {
+		t.Errorf("two navidrome builds reused the same salt %q", salt)
 	}
 }
 

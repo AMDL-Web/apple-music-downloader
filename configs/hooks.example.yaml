@@ -74,7 +74,7 @@ entries:
   #     X-Api-Key: "replace-with-your-api-key"
   #   # string, type webhook only: the preset the hooks API built this
   #   # request from (GET /api/v1/hooks/presets lists them: ntfy, bark,
-  #   # telegram, plex, jellyfin, emby, custom), for clients to show. The
+  #   # telegram, plex, jellyfin, emby, navidrome, custom), for clients to show. The
   #   # request itself is in url, method, headers and body; an unknown preset
   #   # fails backend startup with an error naming this entry. Omitted = none.
   #   preset: ""

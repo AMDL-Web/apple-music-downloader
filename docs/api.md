@@ -1027,7 +1027,7 @@ apply to the next job event. `PUT /api/v1/hooks` sets the master switch. `PUT
 [automation.md](automation.md#job-hooks); an omitted field keeps its value, so a client can
 change a hook's events without sending its URL and tokens again. `GET /api/v1/hooks/presets`
 lists the services a webhook can be built for — ntfy, Bark and Telegram notifications, Plex,
-Jellyfin and Emby library refreshes, a custom request — with the fields each asks for and
+Jellyfin, Emby and Navidrome library refreshes, a custom request — with the fields each asks for and
 the events a new hook of it runs on. A write with `preset` and `values` has the backend
 build `url`, `method`, `headers` and `body` from them, as each service documents, and
 records the preset, which `GET` returns as the entry's `preset`; sending `preset` with any

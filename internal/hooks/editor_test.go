@@ -247,3 +247,37 @@ func TestEditorTestSendsTheWebhookOnce(t *testing.T) {
 		t.Errorf("the test sent %d requests, want 1 whatever max_attempts says", len(calls))
 	}
 }
+
+func TestNavidromeWebhookChecksSubsonicEnvelope(t *testing.T) {
+	cases := []struct {
+		name    string
+		body    string
+		wantErr string
+	}{
+		{"ok scan", `{"subsonic-response":{"status":"ok","version":"1.16.1","scanStatus":{"scanning":true,"count":42}}}`, ""},
+		{"wrong password on HTTP 200", `{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":40,"message":"Wrong username or password"}}}`, "subsonic error 40: Wrong username or password"},
+		{"non-admin user on HTTP 200", `{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":50,"message":"User is not authorized for the given operation"}}}`, "subsonic error 50: User is not authorized"},
+		{"failed without error object", `{"subsonic-response":{"status":"failed"}}`, `subsonic status "failed"`},
+		{"non-subsonic HTML 200", `<html><body>Login</body></html>`, "not a Subsonic JSON reply"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, c.body)
+			}))
+			defer server.Close()
+			entry := Entry{Name: "navidrome", Type: typeWebhook, Preset: "navidrome", Method: "GET", URL: server.URL, Events: []string{"job_finished"}}
+			err := (&webhookRunner{client: server.Client()}).Run(context.Background(), entry, samplePayload(entry))
+			if c.wantErr == "" {
+				if err != nil {
+					t.Fatalf("Run() error = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), c.wantErr) {
+				t.Fatalf("Run() error = %v, want substring %q", err, c.wantErr)
+			}
+		})
+	}
+}

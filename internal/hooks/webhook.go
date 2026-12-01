@@ -59,5 +59,41 @@ func (r *webhookRunner) Run(ctx context.Context, entry Entry, payload Payload) e
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("unexpected status %d", resp.StatusCode)
 	}
+	if entry.Preset == "navidrome" {
+		return checkSubsonicResponse(resp.Body)
+	}
+	return nil
+}
+
+// maxSubsonicResponseBytes caps the Subsonic status envelope read from a
+// library-scan response; /rest/startScan replies are a few hundred bytes.
+const maxSubsonicResponseBytes = 64 << 10
+
+// checkSubsonicResponse validates the JSON envelope Subsonic/Navidrome
+// endpoints return. Subsonic reports auth and permission failures (codes 40,
+// 50, etc.) inside an HTTP 200 response rather than a 4xx status.
+func checkSubsonicResponse(body io.Reader) error {
+	raw, err := io.ReadAll(io.LimitReader(body, maxSubsonicResponseBytes))
+	if err != nil {
+		return fmt.Errorf("read Navidrome response: %w", err)
+	}
+	var envelope struct {
+		Subsonic *struct {
+			Status string `json:"status"`
+			Error  *struct {
+				Code    int    `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		} `json:"subsonic-response"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err != nil || envelope.Subsonic == nil {
+		return fmt.Errorf("unexpected response from Navidrome (not a Subsonic JSON reply)")
+	}
+	if envelope.Subsonic.Status != "ok" {
+		if e := envelope.Subsonic.Error; e != nil && e.Message != "" {
+			return fmt.Errorf("subsonic error %d: %s", e.Code, e.Message)
+		}
+		return fmt.Errorf("subsonic status %q", envelope.Subsonic.Status)
+	}
 	return nil
 }
