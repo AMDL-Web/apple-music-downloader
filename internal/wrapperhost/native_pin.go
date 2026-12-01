@@ -26,9 +26,13 @@ const nativeLiteDir = "native-lite"
 // QEMU install migrates to native-lite, allowing rollback with --qemu.
 const qemuBackupImageName = "data-qemu-backup.img"
 
-// NativeManifestURL serves the current native-lite runtime pin as JSON, kept
-// on the wrapper-pins branch beside wrapper-manager-guest.json.
-const NativeManifestURL = "https://raw.githubusercontent.com/AMDL-Web/apple-music-downloader/wrapper-pins/native-lite-runtime.json"
+// NativeProtocolVersion is the native-lite CLI protocol version spoken by this
+// amdl build (via github.com/AMDL-Web/amcore-go/wrapperhost NativeHub).
+const NativeProtocolVersion = 2
+
+// NativeManifestURL serves the current protocol-v2 native-lite runtime pin as
+// JSON, kept on the wrapper-pins branch beside wrapper-manager-guest.json.
+const NativeManifestURL = "https://raw.githubusercontent.com/AMDL-Web/apple-music-downloader/wrapper-pins/native-lite-runtime-v2.json"
 
 // NativePlatformPin identifies one platform's self-contained native-runtime zip.
 type NativePlatformPin struct {
@@ -52,38 +56,41 @@ func (p NativePlatformPin) valid() error {
 
 // NativePin pins one AMDL-Web/native-lite release across its supported platforms.
 type NativePin struct {
-	Repo      string                       `json:"repo,omitempty"`
-	Tag       string                       `json:"tag"`
-	Commit    string                       `json:"commit"`
-	BuiltAt   string                       `json:"built_at,omitempty"`
-	Platforms map[string]NativePlatformPin `json:"platforms"`
+	ProtocolVersion int                          `json:"protocol_version"`
+	Repo            string                       `json:"repo,omitempty"`
+	Tag             string                       `json:"tag"`
+	Commit          string                       `json:"commit"`
+	BuiltAt         string                       `json:"built_at,omitempty"`
+	Platforms       map[string]NativePlatformPin `json:"platforms"`
 }
 
-// BuiltinNative is the fallback native-lite pin compiled into this amdl build.
-// CurrentNativePin prefers NativeManifestURL when it answers with a valid pin.
+// BuiltinNative is the fallback protocol-v2 native-lite pin compiled into this
+// amdl build. CurrentNativePin prefers NativeManifestURL when it answers with a
+// valid protocol-v2 pin.
 var BuiltinNative = NativePin{
-	Repo:    NativeLiteRepo,
-	Tag:     "runtime-ea6afb51cae5",
-	Commit:  "ea6afb51cae507f7b78815af4d8d3951402abcac",
-	BuiltAt: "2026-12-01T21:01:01Z",
+	ProtocolVersion: NativeProtocolVersion,
+	Repo:            NativeLiteRepo,
+	Tag:             "runtime-fcae52cfc1dd",
+	Commit:          "fcae52cfc1dd0d9b71021f050cd5ee5c48701324",
+	BuiltAt:         "2026-12-01T23:03:07Z",
 	Platforms: map[string]NativePlatformPin{
 		"darwin-arm64": {
 			Asset:  "native-runtime-darwin-arm64.zip",
-			URL:    "https://github.com/AMDL-Web/native-lite/releases/download/runtime-ea6afb51cae5/native-runtime-darwin-arm64.zip",
-			SHA256: "8d2bad8e2bc6adb4efbc34226c11f58af32f169f584495ed5fcad6cd3f527242",
-			Size:   32862990,
+			URL:    "https://github.com/AMDL-Web/native-lite/releases/download/runtime-fcae52cfc1dd/native-runtime-darwin-arm64.zip",
+			SHA256: "3e6083bf25e570780bc39b86053763b2a09f40cbfd25382c40355fa6ec50dc05",
+			Size:   32876622,
 		},
 		"linux-amd64": {
 			Asset:  "native-runtime-linux-amd64.zip",
-			URL:    "https://github.com/AMDL-Web/native-lite/releases/download/runtime-ea6afb51cae5/native-runtime-linux-amd64.zip",
-			SHA256: "0c9e9e83b24df94407a08ddf428d60b5beb08caf63a048780da40ad14f6860df",
-			Size:   30368817,
+			URL:    "https://github.com/AMDL-Web/native-lite/releases/download/runtime-fcae52cfc1dd/native-runtime-linux-amd64.zip",
+			SHA256: "9ca19f534fa0bef0fd2a6edecb3a3d94647d628b950d0e44d1f7b0448865a93c",
+			Size:   30388850,
 		},
 		"windows-amd64": {
 			Asset:  "native-runtime-windows-amd64.zip",
-			URL:    "https://github.com/AMDL-Web/native-lite/releases/download/runtime-ea6afb51cae5/native-runtime-windows-amd64.zip",
-			SHA256: "073d92196e8ecfe2487702145c176f24710f5fcf8e9422f90a13bbf161930b66",
-			Size:   32157658,
+			URL:    "https://github.com/AMDL-Web/native-lite/releases/download/runtime-fcae52cfc1dd/native-runtime-windows-amd64.zip",
+			SHA256: "47d26aaed62973c6c6b5fa76b0cd510822405c385744fe88a3e7a7d6ce3449c7",
+			Size:   32174544,
 		},
 	},
 }
@@ -115,6 +122,9 @@ func (p NativePin) Platform(goos, goarch string) (NativePlatformPin, error) {
 }
 
 func (p NativePin) valid(goos, goarch string) error {
+	if p.ProtocolVersion != NativeProtocolVersion {
+		return fmt.Errorf("unsupported native-lite protocol_version %d (want %d)", p.ProtocolVersion, NativeProtocolVersion)
+	}
 	if p.Tag == "" || len(p.Commit) < 12 {
 		return fmt.Errorf("the native-lite pin for commit %q is incomplete", p.Commit)
 	}

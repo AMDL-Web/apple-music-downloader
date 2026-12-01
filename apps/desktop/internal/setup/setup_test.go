@@ -481,9 +481,10 @@ func nativeRuntimeZip(t *testing.T, goos, goarch, commit string) ([]byte, wrappe
 	tag := "runtime-" + commit[:min(12, len(commit))]
 	asset := "native-runtime-" + key + ".zip"
 	return buf.Bytes(), wrapperhost.NativePin{
-		Repo:   wrapperhost.NativeLiteRepo,
-		Tag:    tag,
-		Commit: commit,
+		ProtocolVersion: wrapperhost.NativeProtocolVersion,
+		Repo:            wrapperhost.NativeLiteRepo,
+		Tag:             tag,
+		Commit:          commit,
 		Platforms: map[string]wrapperhost.NativePlatformPin{
 			key: {
 				Asset:  asset,
@@ -561,5 +562,50 @@ func TestNativeLiteInstallUpdateAndSwitch(t *testing.T) {
 	h2.until(t, "switch to native", func() bool { return h2.Guest.State != Working })
 	if h2.Guest.State != Ready || !h2.Guest.Installed.NativeLite() || h2.Guest.NativeAvailable(h2.NativeHost()) {
 		t.Fatalf("after SwitchToNative: %+v", h2.Guest)
+	}
+
+	// Existing v1 native-lite install (no protocol_version) is detected as NeedsUpdate
+	// + UpdateAvailable and updates in-place to v2 while keeping signed-in accounts.
+	dirV1 := filepath.Join(t.TempDir(), "wrapper")
+	if err := os.MkdirAll(filepath.Join(dirV1, "native-lite", "instances", "acct1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	acctTokPath := filepath.Join(dirV1, "native-lite", "instances", "acct1", "MUSIC_TOKEN")
+	if err := os.WriteFile(acctTokPath, []byte("keep-me\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v1Raw, _ := json.Marshal(wrapperhost.Installed{
+		Kind:   wrapperhost.ManagerGuest,
+		Runner: wrapperhost.NativeLiteRunner,
+		ID:     "ea6afb51cae5",
+		Commit: "ea6afb51cae507f7b78815af4d8d3951402abcac",
+		Port:   45678,
+	})
+	if err := os.WriteFile(filepath.Join(dirV1, "installed.json"), v1Raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h3 := newHarness(t, Deps{
+		Home:       wrapperhost.Home{Dir: dirV1},
+		GOOS:       "darwin",
+		GOARCH:     "arm64",
+		NativeHost: true,
+		Now:        clock(),
+		Fetcher:    &fetcher{body: body2},
+		NativePin:  func(context.Context) (wrapperhost.NativePin, error) { return pin2, nil },
+	})
+	h3.Check("")
+	if !h3.Guest.NeedsUpdate() || !h3.Guest.UpdateAvailable() {
+		t.Fatalf("v1 native-lite install should report NeedsUpdate + UpdateAvailable: %+v", h3.Guest)
+	}
+	h3.UpdateGuest()
+	h3.until(t, "v1 native-lite upgrade", func() bool { return h3.Guest.State != Working })
+	if h3.Guest.State != Ready || h3.Guest.NeedsUpdate() || h3.Guest.UpdateAvailable() || !h3.Guest.Replaced {
+		t.Fatalf("after v1 native-lite upgrade: %+v", h3.Guest)
+	}
+	if h3.Guest.Installed.ProtocolVersion != wrapperhost.NativeProtocolVersion || h3.Guest.Installed.Port != 45678 {
+		t.Fatalf("upgraded installed record = %+v", h3.Guest.Installed)
+	}
+	if got, err := os.ReadFile(acctTokPath); err != nil || string(got) != "keep-me\n" {
+		t.Fatalf("signed-in account token after v1->v2 upgrade = (%q, %v), want keep-me", string(got), err)
 	}
 }

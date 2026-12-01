@@ -328,11 +328,11 @@ func (g Guest) UpdateAvailable() bool {
 	return g.Latest.Commit != "" && (g.Latest.Commit != g.Installed.Commit || g.Latest.Lite.SHA256 != g.Installed.Lite.SHA256)
 }
 
-// NeedsUpdate reports an installed guest this build cannot run, such as a
-// bare-lite guest from before the manager: the backend runs no wrapper
-// until it updates.
+// NeedsUpdate reports an installed runtime this build cannot run, such as a
+// bare-lite guest from before the manager or a protocol-v1 native-lite runtime:
+// the backend runs no wrapper until it updates.
 func (g Guest) NeedsUpdate() bool {
-	return g.State == Ready && g.Installed.Kind != wrapperhost.ManagerGuest
+	return g.State == Ready && g.Installed.NeedsUpdate()
 }
 
 // CheckGuestUpdate reads the current pin, at most once every updateEvery.
@@ -379,6 +379,10 @@ const updateEvery = 10 * time.Minute
 // signed-in accounts, then restores its running state.
 func (s *Setup) UpdateGuest() {
 	if !s.Guest.UpdateAvailable() {
+		return
+	}
+	if s.Guest.Installed.NativeLite() {
+		s.installNativeLite(false)
 		return
 	}
 	s.InstallGuest()

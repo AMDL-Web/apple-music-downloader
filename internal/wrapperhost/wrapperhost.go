@@ -69,9 +69,26 @@ type Installed struct {
 	// QEMU is the emulator chosen at install (--qemu), else empty for
 	// FindQEMU at each start.
 	QEMU string `json:"qemu,omitempty"`
-	// Runner is NativeRunner when the manager runs as a process of this
-	// machine; empty for a QEMU guest.
+	// Runner is NativeLiteRunner for native-lite, NativeRunner for the legacy
+	// Linux wrapper-manager process, or empty for a QEMU guest.
 	Runner string `json:"runner,omitempty"`
+	// ProtocolVersion is the native-lite CLI protocol version of this installed
+	// runtime (NativeProtocolVersion == 2). Missing or older values on a
+	// native-lite install mark an incompatible protocol-v1 runtime.
+	ProtocolVersion int `json:"protocol_version,omitempty"`
+}
+
+// NativeLiteIncompatible reports whether in is a native-lite runtime built for
+// an older CLI protocol (such as v1) that this amdl build cannot run.
+func (in Installed) NativeLiteIncompatible() bool {
+	return in.NativeLite() && in.ProtocolVersion != NativeProtocolVersion
+}
+
+// NeedsUpdate reports whether in cannot be run by this amdl build without
+// updating the local wrapper first (a retired bare-lite guest or a
+// protocol-v1 native-lite runtime).
+func (in Installed) NeedsUpdate() bool {
+	return in.Kind != ManagerGuest || in.NativeLiteIncompatible()
 }
 
 // ErrNotInstalled means no guest has been installed.

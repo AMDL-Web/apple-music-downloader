@@ -32,6 +32,7 @@ type managedView struct {
 	URL             string                       `json:"url,omitempty"`
 	Enabled         *bool                        `json:"enabled,omitempty"`
 	State           *wrapperhost.State           `json:"state,omitempty"`
+	NeedsUpdate     bool                         `json:"needs_update,omitempty"`
 	NativeAvailable bool                         `json:"native_available,omitempty"`
 	Migration       *wrapperhost.MigrationResult `json:"migration,omitempty"`
 	Log             string                       `json:"log,omitempty"`
@@ -47,7 +48,11 @@ func viewOf(h wrapperhost.Home) managedView {
 	if in, err := h.Current(); err == nil {
 		on := h.Enabled() // meaningless without an installed guest, so absent then
 		v.Installed, v.URL, v.Enabled = &in, in.URL(), &on
+		v.NeedsUpdate = in.NeedsUpdate()
 		v.NativeAvailable = h.NativeAvailable(runtime.GOOS, runtime.GOARCH)
+		if in.NativeLiteIncompatible() {
+			v.Next = "the installed native-lite runtime uses an older protocol; run: amdl wrapper update (signed-in accounts are preserved)"
+		}
 		if in.Native() {
 			v.Accel = wrapperhost.NativeAccel
 		} else {
@@ -134,7 +139,7 @@ func wrapperInstallCmd(update bool) func(fs *flag.FlagSet) func(e *env, args []s
 				}
 				fetcher := wrapperhost.Releases{Client: &http.Client{}}
 				rep := e.installReport()
-				if curErr == nil && cur.NativeLite() && cur.SHA256 == plat.SHA256 {
+				if curErr == nil && cur.NativeLite() && !cur.NativeLiteIncompatible() && cur.SHA256 == plat.SHA256 {
 					e.note("the native-lite runtime from %s is already installed", pin.Commit[:12])
 				} else {
 					e.progressf("downloading the native-lite runtime (%d MB, commit %s, %s pin) and checking the sha256",
@@ -225,7 +230,7 @@ func wrapperModeSwitchCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 					Message: "native-lite is only supported on darwin/arm64, linux/amd64, and windows/amd64"}
 			}
 			cur, curErr := h.Current()
-			if curErr == nil && cur.NativeLite() {
+			if curErr == nil && cur.NativeLite() && !cur.NativeLiteIncompatible() {
 				v := viewOf(h)
 				v.Next = "already running on the native-lite runtime"
 				return e.out.result(v)

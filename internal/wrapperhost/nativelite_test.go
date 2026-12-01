@@ -2,6 +2,7 @@ package wrapperhost
 
 import (
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -24,15 +25,22 @@ import (
 	"amdl/internal/wrapper"
 )
 
-// fakeNativeLite stands in for native-lite-server during unit tests:
-//   - --login user:pass --code-from-file --base-dir <dir>: prompts for 2fa.txt,
-//     then writes MUSIC_TOKEN and STOREFRONT_ID and exits 0.
-//   - --base-dir <dir> --host 127.0.0.1 --port <p>: serves /status, /token,
-//     /key, /m3u8, and /crash (to simulate a crash/restart).
+// fakeNativeLite stands in for native-lite-server speaking CLI protocol v2:
+//   - --runtime-dir <dir> --base-dir <dir> --authenticate: reads JSON
+//     {"username","password"} from stdin, emits twoFactorRequired JSON on
+//     stdout, polls 2fa.txt, writes session files + authResult JSON, exits 0.
+//   - --runtime-dir <dir> --base-dir <dir> --host 127.0.0.1 --port <p>:
+//     serves /status, /token, /key, and /m3u8.
 func fakeNativeLite(args []string) {
-	var baseDir, port, login string
+	var runtimeDir, baseDir, port string
+	var authenticate bool
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
+		case "--runtime-dir":
+			if i+1 < len(args) {
+				runtimeDir = args[i+1]
+				i++
+			}
 		case "--base-dir":
 			if i+1 < len(args) {
 				baseDir = args[i+1]
@@ -43,36 +51,59 @@ func fakeNativeLite(args []string) {
 				port = args[i+1]
 				i++
 			}
-		case "--login":
-			if i+1 < len(args) {
-				login = args[i+1]
-				i++
-			}
+		case "--authenticate":
+			authenticate = true
+		case "--login", "--code-from-file":
+			// Protocol v1 flags must never be passed by a v2 host.
+			os.Exit(2)
 		}
 	}
-	if login != "" {
-		user := strings.SplitN(login, ":", 2)[0]
+	if runtimeDir == "" || baseDir == "" {
+		os.Exit(2)
+	}
+	if authenticate {
+		sc := bufio.NewScanner(os.Stdin)
+		if !sc.Scan() {
+			os.Exit(2)
+		}
+		var creds struct {
+			Username string `json:"username"`
+			Password string `json:"password"`
+		}
+		if err := json.Unmarshal(sc.Bytes(), &creds); err != nil || creds.Username == "" || creds.Password == "" {
+			os.Exit(2)
+		}
+		user := creds.Username
 		region := "cn"
 		if strings.Contains(user, "us") {
 			region = "us"
 		}
-		fmt.Println("waiting for 2fa verification code")
+		fmt.Println(`{"event":"twoFactorRequired","challenge":"trusted_device","timeoutSeconds":180}`)
 		codePath := filepath.Join(baseDir, "2fa.txt")
 		deadline := time.Now().Add(15 * time.Second)
 		for time.Now().Before(deadline) {
 			if raw, err := os.ReadFile(codePath); err == nil {
+				_ = os.Remove(codePath)
 				if strings.TrimSpace(string(raw)) == "123456" {
 					_ = os.WriteFile(filepath.Join(baseDir, "MUSIC_TOKEN"), []byte("tok-"+user+"\n"), 0o600)
 					_ = os.WriteFile(filepath.Join(baseDir, "STOREFRONT_ID"), []byte(region+"\n"), 0o600)
 					_ = os.WriteFile(filepath.Join(baseDir, "ANDROID_ID"), []byte("deadbeef\n"), 0o600)
+					ev, _ := json.Marshal(map[string]any{
+						"event":   "authResult",
+						"ok":      true,
+						"account": user,
+						"region":  region,
+					})
+					fmt.Println(string(ev))
 					os.Exit(0)
 				}
-				fmt.Println("authentication failed: bad 2fa code")
+				fmt.Println(`{"event":"authResult","ok":false,"reason":"bad 2fa code"}`)
 				os.Exit(1)
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
-		os.Exit(1)
+		fmt.Println(`{"event":"authResult","ok":false,"reason":"login timeout"}`)
+		os.Exit(124)
 	}
 
 	region := strings.TrimSpace(readTrimmedFile(filepath.Join(baseDir, "STOREFRONT_ID")))
@@ -160,9 +191,10 @@ func nativePinFor(zipBytes []byte, goos, goarch, commit string) NativePin {
 	sum := sha256.Sum256(zipBytes)
 	key := NativePlatformKey(goos, goarch)
 	return NativePin{
-		Repo:   NativeLiteRepo,
-		Tag:    "runtime-" + commit[:12],
-		Commit: commit,
+		ProtocolVersion: NativeProtocolVersion,
+		Repo:            NativeLiteRepo,
+		Tag:             "runtime-" + commit[:12],
+		Commit:          commit,
 		Platforms: map[string]NativePlatformPin{
 			key: {
 				Asset:  "native-runtime-" + key + ".zip",
@@ -288,7 +320,7 @@ func TestNativeLiteHubMultiAccountLifecycle(t *testing.T) {
 	}
 
 	// Verify /token returns account metadata for a specific instance.
-	aliceID := nativeInstanceID("alice-cn@example.com")
+	aliceID := InstanceID("alice-cn@example.com")
 	tok, err := h.InstanceToken(context.Background(), aliceID)
 	if err != nil {
 		t.Fatalf("InstanceToken: %v", err)
@@ -322,7 +354,7 @@ func TestNativeLiteHubMultiAccountLifecycle(t *testing.T) {
 func TestMigrateAccountsFromLegacyNativeAndExt4Helper(t *testing.T) {
 	// 1. Legacy Linux native/ directory migration.
 	h := Home{Dir: filepath.Join(t.TempDir(), "wrapper")}
-	acctID := nativeInstanceID("user@example.com")
+	acctID := InstanceID("user@example.com")
 	legacyAcct := h.path(nativeDir, "data", "wrapper", "rootfs", "data", "instances", acctID)
 	if err := os.MkdirAll(filepath.Join(legacyAcct, "mpl_db"), 0o700); err != nil {
 		t.Fatal(err)
@@ -416,9 +448,10 @@ func TestNativeLiteReviewRegressions(t *testing.T) {
 		archive := fakeNativeRuntimeZip(t, "linux", []byte("#!/bin/sh\nexit 0\n"))
 		sum := sha256.Sum256(archive)
 		pin := NativePin{
-			Repo:   NativeLiteRepo,
-			Tag:    "runtime-deadbeef1234",
-			Commit: "deadbeef1234567890abcdef1234567890abcdef",
+			ProtocolVersion: NativeProtocolVersion,
+			Repo:            NativeLiteRepo,
+			Tag:             "runtime-deadbeef1234",
+			Commit:          "deadbeef1234567890abcdef1234567890abcdef",
 			Platforms: map[string]NativePlatformPin{
 				"linux-amd64": {
 					Asset:  "native-runtime-linux-amd64.zip",
@@ -532,7 +565,10 @@ func TestNativeLiteReviewRegressions(t *testing.T) {
 		}
 		raw, _ := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
-		if hubReplyCode(raw) != 0 {
+		var env struct {
+			Code *int `json:"code"`
+		}
+		if err := json.Unmarshal(raw, &env); err != nil || env.Code == nil || *env.Code != 0 {
 			t.Fatalf("healthy /key after 5 failing keys got %s, want code=0", string(raw))
 		}
 
@@ -546,4 +582,209 @@ func TestNativeLiteReviewRegressions(t *testing.T) {
 			t.Fatalf("expected onTemplatesStale on hub stop (before=%d after=%d)", beforeStop, staleCount.Load())
 		}
 	})
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestNativePinProtocolV2ValidationAndFallback(t *testing.T) {
+	// 1. BuiltinNative must be a valid protocol-v2 pin on all three platforms.
+	if BuiltinNative.ProtocolVersion != NativeProtocolVersion {
+		t.Fatalf("BuiltinNative.ProtocolVersion = %d, want %d", BuiltinNative.ProtocolVersion, NativeProtocolVersion)
+	}
+	if BuiltinNative.Tag != "runtime-fcae52cfc1dd" {
+		t.Fatalf("BuiltinNative.Tag = %q, want runtime-fcae52cfc1dd", BuiltinNative.Tag)
+	}
+	for _, plat := range [][2]string{{"darwin", "arm64"}, {"linux", "amd64"}, {"windows", "amd64"}} {
+		if err := BuiltinNative.valid(plat[0], plat[1]); err != nil {
+			t.Fatalf("BuiltinNative.valid(%s, %s): %v", plat[0], plat[1], err)
+		}
+	}
+
+	// 2. Non-v2 pins (missing, v1, v3) are rejected by valid() and InstallNativeLite().
+	raw := fakeNativeRuntimeZip(t, "linux", []byte("#!/bin/sh\n"))
+	for _, badVer := range []int{0, 1, 3} {
+		p := nativePinFor(raw, "linux", "amd64", "11223344556677889900aabbccddeeff00112233")
+		p.ProtocolVersion = badVer
+		if err := p.valid("linux", "amd64"); err == nil {
+			t.Fatalf("NativePin with protocol_version=%d unexpectedly validated", badVer)
+		}
+		h := Home{Dir: filepath.Join(t.TempDir(), "wrapper")}
+		if _, err := h.InstallNativeLite(context.Background(), &fakeFetcher{body: raw}, p, "linux", "amd64", time.Now(), nil); err == nil {
+			t.Fatalf("InstallNativeLite unexpectedly accepted protocol_version=%d", badVer)
+		}
+	}
+
+	// 3. Remote 404 on native-lite-runtime-v2.json falls back cleanly to BuiltinNative v2.
+	var seenURL string
+	client404 := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			seenURL = r.URL.String()
+			return &http.Response{
+				StatusCode: http.StatusNotFound,
+				Status:     "404 Not Found",
+				Body:       io.NopCloser(strings.NewReader("not found")),
+				Header:     make(http.Header),
+			}, nil
+		}),
+	}
+	pin, source, err := CurrentNativePin(context.Background(), client404, "linux", "amd64")
+	if err != nil {
+		t.Fatalf("CurrentNativePin(404): %v", err)
+	}
+	if seenURL != NativeManifestURL {
+		t.Fatalf("requested URL = %q, want %q", seenURL, NativeManifestURL)
+	}
+	if source != "builtin" || pin.ProtocolVersion != NativeProtocolVersion || pin.Tag != BuiltinNative.Tag {
+		t.Fatalf("CurrentNativePin(404) = (%+v, %q), want builtin v2 %q", pin, source, BuiltinNative.Tag)
+	}
+
+	// 4. Remote v1 pin is rejected and falls back to BuiltinNative v2.
+	v1Pin := nativePinFor(raw, "linux", "amd64", "9999999999999999999999999999999999999999")
+	v1Pin.ProtocolVersion = 1
+	v1JSON, _ := json.Marshal(v1Pin)
+	clientV1 := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Status:     "200 OK",
+				Body:       io.NopCloser(bytes.NewReader(v1JSON)),
+				Header:     make(http.Header),
+			}, nil
+		}),
+	}
+	pin, source, err = CurrentNativePin(context.Background(), clientV1, "linux", "amd64")
+	if err != nil {
+		t.Fatalf("CurrentNativePin(v1): %v", err)
+	}
+	if source != "builtin" || pin.Commit != BuiltinNative.Commit {
+		t.Fatalf("CurrentNativePin(v1) = (%+v, %q), want fallback to builtin v2", pin, source)
+	}
+
+	// 5. Valid remote v2 pin is accepted with source == "manifest".
+	v2Pin := nativePinFor(raw, "linux", "amd64", "abcdef1234567890abcdef1234567890abcdef12")
+	v2JSON, _ := json.Marshal(v2Pin)
+	clientV2 := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Status:     "200 OK",
+				Body:       io.NopCloser(bytes.NewReader(v2JSON)),
+				Header:     make(http.Header),
+			}, nil
+		}),
+	}
+	pin, source, err = CurrentNativePin(context.Background(), clientV2, "linux", "amd64")
+	if err != nil {
+		t.Fatalf("CurrentNativePin(v2): %v", err)
+	}
+	if source != "manifest" || pin.Commit != v2Pin.Commit || pin.ProtocolVersion != NativeProtocolVersion {
+		t.Fatalf("CurrentNativePin(v2) = (%+v, %q), want manifest v2", pin, source)
+	}
+}
+
+func TestNativeLiteV1UpgradePreservesAccountsAndBootsV2(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake server requires unix")
+	}
+	h := Home{Dir: filepath.Join(t.TempDir(), "wrapper")}
+	if err := h.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	// Seed a legacy v1 native-lite installation (missing protocol_version) with an active signed-in account.
+	oldPort, err := freePort()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldID := "ea6afb51cae5"
+	if err := os.MkdirAll(h.path("assets", oldID), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	v1Installed := Installed{
+		Kind:   ManagerGuest,
+		Runner: NativeLiteRunner,
+		ID:     oldID,
+		Commit: "ea6afb51cae507f7b78815af4d8d3951402abcac",
+		SHA256: strings.Repeat("a", 64),
+		Source: "release runtime-ea6afb51cae5",
+		Port:   oldPort,
+	}
+	if err := writeJSON(h.path("installed.json"), v1Installed); err != nil {
+		t.Fatal(err)
+	}
+	acctID := InstanceID("alice-cn@example.com")
+	acctDir := h.path(nativeLiteDir, "instances", acctID)
+	if err := os.MkdirAll(acctDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(acctDir, "MUSIC_TOKEN"), []byte("tok-preserved\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(acctDir, "STOREFRONT_ID"), []byte("cn\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(acctDir, "APPLE_ID"), []byte("alice-cn@example.com\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(acctDir, "ANDROID_ID"), []byte("deadbeef\n"), 0o600)
+	if err := writeNativeRegistry(h.path(nativeLiteDir, "instances.json"), []registryEntry{
+		{ID: acctID, Name: "alice-cn@example.com", Region: "cn"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Inspecting v1 installed.json must report incompatible / NeedsUpdate, and NewSupervisor must refuse to run it.
+	cur, err := h.Current()
+	if err != nil {
+		t.Fatalf("Current(): %v", err)
+	}
+	if !cur.NativeLiteIncompatible() || !cur.NeedsUpdate() {
+		t.Fatalf("v1 installed record not detected as incompatible: %+v", cur)
+	}
+	if _, err := NewSupervisor(h, "", "", io.Discard); err == nil || !strings.Contains(err.Error(), "protocol v1") {
+		t.Fatalf("NewSupervisor(v1) err = %v, want protocol v1 upgrade error", err)
+	}
+
+	// 2. Upgrading via InstallNativeLite with a v2 pin replaces the runtime, preserves the port and signed-in accounts.
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := []byte("#!/bin/sh\nAMDL_FAKE_NATIVE_LITE=1 exec '" + exe + "' \"$@\"\n")
+	raw := fakeNativeRuntimeZip(t, "linux", script)
+	v2Pin := nativePinFor(raw, "linux", "amd64", "fcae52cfc1dd0d9b71021f050cd5ee5c48701324")
+	in2, err := h.InstallNativeLite(context.Background(), &fakeFetcher{body: raw}, v2Pin, "linux", "amd64", time.Now(), nil)
+	if err != nil {
+		t.Fatalf("InstallNativeLite(v2): %v", err)
+	}
+	if in2.ProtocolVersion != NativeProtocolVersion || in2.NativeLiteIncompatible() || in2.NeedsUpdate() {
+		t.Fatalf("upgraded record still incompatible: %+v", in2)
+	}
+	if in2.Port != oldPort {
+		t.Fatalf("upgraded port = %d, want preserved %d", in2.Port, oldPort)
+	}
+	if isDirPath(h.path("assets", oldID)) {
+		t.Fatalf("old v1 runtime dir %s was not pruned", oldID)
+	}
+	if got := readTrimmedFile(filepath.Join(acctDir, "MUSIC_TOKEN")); got != "tok-preserved" {
+		t.Fatalf("preserved account token = %q, want tok-preserved", got)
+	}
+
+	// 3. Supervisor boots the upgraded v2 runtime and immediately serves the preserved account without re-login.
+	sup := newWatchedSupervisor(t, h, "", "", io.Discard)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { sup.Run(ctx); close(done) }()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	waitMode(t, sup, "serving")
+
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		tok, err := h.InstanceToken(context.Background(), acctID)
+		if err == nil && tok.MusicToken == "tok-preserved" && tok.Region == "cn" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("preserved account did not come ready after v2 upgrade: tok=%+v err=%v", tok, err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }

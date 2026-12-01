@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"amdl/internal/ext4"
@@ -17,6 +18,8 @@ const (
 	migrateMaxFileBytes  = 128 << 20
 	migrateMaxTotalBytes = 512 << 20
 )
+
+var canonicalUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 // MigrationResult describes accounts migrated into the native-lite account
 // store from an older QEMU disk or legacy Linux wrapper-manager directory.
@@ -347,4 +350,132 @@ func copyPrivateTree(srcDir, dstDir string) error {
 		}
 		return copyFile(p, target, 0o600)
 	})
+}
+
+func writeFileDurably(path string, data []byte, perm os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if d, derr := os.Open(filepath.Dir(path)); derr == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return nil
+}
+
+func readNativeRegistry(path string) ([]registryEntry, error) {
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var entries []registryEntry
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return nil, err
+	}
+	return entries, nil
+}
+
+func writeNativeRegistry(path string, entries []registryEntry) error {
+	if entries == nil {
+		entries = []registryEntry{}
+	}
+	raw, err := json.MarshalIndent(entries, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileDurably(path, append(raw, '\n'), 0o600)
+}
+
+func isRegularFile(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.Mode().IsRegular()
+}
+
+func hasNativeSessionFiles(dir string) bool {
+	return isRegularFile(filepath.Join(dir, "MUSIC_TOKEN")) &&
+		isRegularFile(filepath.Join(dir, "STOREFRONT_ID"))
+}
+
+func readTrimmedFile(path string) string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(raw))
+}
+
+// prepareNativeAccountDir normalizes migrated account metadata from QEMU or
+// legacy Linux wrapper-manager layouts into native-lite's session directory
+// (ANDROID_ID <-> device-id, plus flat sqlitedb on darwin).
+func prepareNativeAccountDir(dir, goos string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	androidIDPath := filepath.Join(dir, "ANDROID_ID")
+	deviceIDPath := filepath.Join(dir, "device-id")
+	hasAndroid := isRegularFile(androidIDPath)
+	hasDevice := isRegularFile(deviceIDPath)
+	switch {
+	case hasAndroid && !hasDevice:
+		if id := readTrimmedFile(androidIDPath); id != "" {
+			_ = writeFileDurably(deviceIDPath, []byte(id), 0o600)
+		}
+	case hasDevice && !hasAndroid:
+		if id := readTrimmedFile(deviceIDPath); id != "" {
+			_ = writeFileDurably(androidIDPath, []byte(id+"\n"), 0o600)
+		}
+	}
+	if goos == "darwin" {
+		mplDir := filepath.Join(dir, "mpl_db")
+		if entries, err := os.ReadDir(mplDir); err == nil {
+			for _, ent := range entries {
+				if ent.IsDir() || !strings.Contains(ent.Name(), ".sqlitedb") {
+					continue
+				}
+				src := filepath.Join(mplDir, ent.Name())
+				dst := filepath.Join(dir, ent.Name())
+				srcInfo, serr := os.Stat(src)
+				if serr != nil || !srcInfo.Mode().IsRegular() {
+					continue
+				}
+				dstInfo, derr := os.Stat(dst)
+				if derr == nil && !srcInfo.ModTime().After(dstInfo.ModTime()) {
+					continue
+				}
+				if err := copyFile(src, dst, 0o600); err != nil {
+					return fmt.Errorf("flatten macOS session database %s: %w", ent.Name(), err)
+				}
+			}
+			// Remove mpl_db after flattening so subsequent boots never
+			// overwrite live database updates with the original copies.
+			if err := os.RemoveAll(mplDir); err != nil {
+				return fmt.Errorf("remove migrated mpl_db: %w", err)
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
 }

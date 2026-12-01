@@ -107,7 +107,10 @@ func (a *App) localApplied() bool {
 
 // guestUpdateReason is why the wrapper does not run while its guest needs
 // an update.
-const guestUpdateReason = "the guest needs an update; its account disk is kept, sign in again after"
+const (
+	guestUpdateReason      = "the guest needs an update; its account disk is kept, sign in again after"
+	nativeLiteUpdateReason = "the native-lite runtime needs an update; signed-in accounts are kept"
+)
 
 // restartsForReplacedGuest tells whether the backend is to start again
 // for a guest that replaced one it could not run: once the settings are
@@ -138,8 +141,12 @@ func (a *App) wrapperRow(c *ui.Context, k *Tokens, applied bool) setup.State {
 		setupRow(c, k, "wrapper", setup.Unchecked, title, "Not running", false, nil, nil)
 		return setup.Unchecked
 	case g.NeedsUpdate():
-		// Restarting runs nothing: the backend cannot run this guest.
-		setupRow(c, k, "wrapper", setup.Missing, title, "Not running · "+guestUpdateReason, false, func() {
+		// Restarting runs nothing: the backend cannot run this guest or runtime.
+		reason := guestUpdateReason
+		if g.Installed.NativeLite() {
+			reason = nativeLiteUpdateReason
+		}
+		setupRow(c, k, "wrapper", setup.Missing, title, "Not running · "+reason, false, func() {
 			if button(c, k, buttonPlain, "Update", nil).Clicked() {
 				a.Setup.UpdateGuest()
 			}

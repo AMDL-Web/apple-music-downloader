@@ -80,7 +80,7 @@ type Supervisor struct {
 	log     io.Writer
 	mu      sync.Mutex
 	g       *guest
-	hub     *nativeHub
+	hub     *nativeHubHandle
 	st      State
 	manager *wrapper.Client
 	wake    chan struct{}
@@ -139,6 +139,9 @@ func NewSupervisor(h Home, qemu, accel string, log io.Writer) (*Supervisor, erro
 	if in.Kind != ManagerGuest {
 		return nil, errors.New("the local wrapper needs a manager guest update; its account disk will be preserved; log in again after updating")
 	}
+	if in.NativeLiteIncompatible() {
+		return nil, fmt.Errorf("the installed native-lite runtime uses protocol v%d; run `amdl wrapper update` (or click Update in the desktop app) to upgrade to protocol v%d — signed-in accounts are preserved", max(in.ProtocolVersion, 1), NativeProtocolVersion)
+	}
 	manager, err := wrapper.NewClient(config.WrapperConfig{Address: in.URL(), TimeoutSeconds: 5, LoginTimeoutSeconds: int(LoginLimit() / time.Second)})
 	if err != nil {
 		return nil, err
@@ -185,7 +188,7 @@ func (s *Supervisor) setState(f func(*State)) {
 	switch {
 	case g != nil && !g.exited():
 		s.st.PID = g.cmd.Process.Pid
-	case hub != nil && !hub.exited():
+	case hub != nil && !hub.Exited():
 		s.st.PID = os.Getpid()
 	default:
 		s.st.PID = 0
@@ -228,7 +231,7 @@ func (s *Supervisor) Run(ctx context.Context) {
 			return
 		case !s.home.Enabled() || s.uninstalled():
 			s.stopLocked()
-		case s.in.NativeLite() && (s.hub == nil || s.hub.exited()):
+		case s.in.NativeLite() && (s.hub == nil || s.hub.Exited()):
 			s.startServingLocked()
 		case !s.in.NativeLite() && (s.g == nil || s.g.exited()):
 			s.startServingLocked()
@@ -362,14 +365,17 @@ func (s *Supervisor) startServingLocked() {
 	}
 	s.refreshLocked()
 	if s.in.NativeLite() {
-		hub, err := startNativeHub(nativeHubOpts{
-			RuntimeDir:    s.home.nativeLiteRuntimeDir(s.in),
-			DataDir:       s.home.path(nativeLiteDir),
-			GOOS:          s.goos,
-			Port:          s.in.Port,
-			Log:           s.log,
-			OnEpochChange: s.onTemplatesStale,
-		})
+		if s.in.NativeLiteIncompatible() {
+			s.failLocked(fmt.Errorf("the installed native-lite runtime uses protocol v%d; run `amdl wrapper update` to upgrade to protocol v%d — signed-in accounts are preserved", max(s.in.ProtocolVersion, 1), NativeProtocolVersion))
+			return
+		}
+		hub, err := startNativeHub(
+			s.home.nativeLiteRuntimeDir(s.in),
+			s.home.path(nativeLiteDir),
+			s.in.Port,
+			s.log,
+			s.onTemplatesStale,
+		)
 		if err != nil {
 			s.failLocked(err)
 			return
