@@ -88,13 +88,14 @@ var configFields = []configField{
 	{key: "download.temp_dir", section: "files", kind: fieldPath, label: "Temporary folder"},
 	{key: "download.overwrite_existing", section: "files", kind: fieldSwitch, label: "Overwrite existing files",
 		help: "Off keeps a file already at a track's path as its download."},
-	{key: "download.library_path_format", section: "files", group: "File names", kind: fieldTemplate, confirm: true, label: "Library"},
+	{key: "download.library_path_format", section: "files", group: "File names", kind: fieldTemplate, confirm: true, label: "Library",
+		help: "{SongNumber} counts across discs; {TrackNumber} restarts at 1 per disc."},
 	{key: "download.playlist_path_format", section: "files", group: "File names", kind: fieldTemplate, confirm: true, label: "Playlists",
 		help: "{SongNumber} is the position in the playlist."},
 	{key: "download.station_path_format", section: "files", group: "File names", kind: fieldTemplate, confirm: true, label: "Stations",
 		help: "{SongNumber} is the position in the station’s track list."},
 	{key: "download.disc_folder_format", section: "files", group: "File names", kind: fieldSelect, label: "Multi-disc subfolder",
-		help: "Inserted under the album folder only when an album has multiple discs.", options: []option{
+		help: "Multi-disc albums only; use {TrackNumber:02d} in Library to restart numbering per disc.", options: []option{
 			{"", "Off"}, {"CD{DiscNumber}", "CD1"}, {"Disc {DiscNumber}", "Disc 1"},
 			{"CD{DiscNumber:02d}", "CD01"}, {"Disc {DiscNumber:02d}", "Disc 01"},
 		}, custom: true, hint: "CD{DiscNumber} or Disc {DiscNumber}"},

@@ -167,7 +167,7 @@ export const FIELDS = [
     help: 'Off keeps a file already at a track’s path as its download.',
     defaultValue: false,
   },
-  { key: 'download.library_path_format', section: 'files', type: 'template', label: 'Library', help: 'Songs, albums and artists.', defaultValue: 'library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName}' },
+  { key: 'download.library_path_format', section: 'files', type: 'template', label: 'Library', help: 'Songs, albums and artists; {SongNumber} counts across discs and {TrackNumber} restarts at 1 per disc.', defaultValue: 'library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName}' },
   { key: 'download.playlist_path_format', section: 'files', type: 'template', label: 'Playlists', help: '{SongNumber} is the position in the playlist.', defaultValue: 'playlists/{PlaylistName}/{SongNumber:02d}. {SongName}' },
   { key: 'download.station_path_format', section: 'files', type: 'template', label: 'Stations', help: '{SongNumber} is the position in the station’s track list.', defaultValue: 'stations/{StationName}/{SongNumber:02d}. {SongName}' },
   {
@@ -175,7 +175,7 @@ export const FIELDS = [
     section: 'files',
     type: 'select',
     label: 'Multi-disc subfolder',
-    help: 'Inserted under the album folder only when an album has multiple discs; cover.jpg stays in the album folder.',
+    help: 'Multi-disc albums only; use {TrackNumber:02d} in Library to restart numbering per disc.',
     defaultValue: '',
     options: [
       { value: '', label: 'Off' },

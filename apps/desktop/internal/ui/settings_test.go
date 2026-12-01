@@ -157,7 +157,7 @@ func TestRefusedChangeStaysInItsField(t *testing.T) {
 
 	a, tt = filesApp(t)
 	refuse(a, tt)
-	clickFieldOf(t, tt, "Library")
+	clickFieldOf(t, tt, "{SongNumber} counts across discs; {TrackNumber} restarts at 1 per disc.")
 	tt.Key(0, ui.KeyEnd)
 	tt.Type("x")
 	tt.Frame()
