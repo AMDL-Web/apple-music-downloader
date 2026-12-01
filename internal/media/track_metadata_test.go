@@ -93,6 +93,53 @@ func TestTrackMetadataResolverPreservesArtistAlbumPlacement(t *testing.T) {
 	}
 }
 
+func TestTrackMetadataResolverCompilationClearsDefaultAlbumArtists(t *testing.T) {
+	calls := &callLog{}
+	catalog := fakeDownloaderCatalog{
+		calls: calls,
+		songs: map[string]applemusic.Song{
+			"song-1": {
+				ID:           "song-1",
+				Name:         "Collab Track",
+				ArtistName:   "Artist A & Artist B",
+				Artists:      []string{"Artist A", "Artist B"},
+				AlbumID:      "collab-album",
+				AlbumName:    "Collab Album",
+				AlbumArtist:  "Artist A & Artist B",
+				AlbumArtists: []string{"Artist A", "Artist B"},
+			},
+		},
+	}
+	downloader := newTestDownloader(&Downloader{cfg: config.Default(), catalog: catalog})
+	// Compilation album intentionally carries empty AlbumArtists so "Various Artists"
+	// stays intact; SongMetadata's default non-compilation album must not leak
+	// multi-artist AlbumArtists onto this compilation track.
+	initial := applemusic.Song{
+		ID:           "song-1",
+		Name:         "Collab Track",
+		AlbumID:      "compilation-album",
+		AlbumName:    "80's Pop Classics",
+		AlbumArtist:  "Various Artists",
+		AlbumArtists: nil,
+		TrackNumber:  3,
+		DiscNumber:   1,
+	}
+
+	got, err := newTrackMetadataResolver(downloader, "us").song(context.Background(), initial, applemusic.TypeAlbum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.AlbumID != "compilation-album" || got.AlbumArtist != "Various Artists" {
+		t.Fatalf("compilation album fields = %q / %q, want compilation-album / Various Artists", got.AlbumID, got.AlbumArtist)
+	}
+	if len(got.AlbumArtists) != 0 {
+		t.Fatalf("compilation AlbumArtists = %v, want empty (must not inherit default album's AlbumArtists)", got.AlbumArtists)
+	}
+	if len(got.Artists) != 2 {
+		t.Fatalf("track Artists = %v, want refreshed track artists preserved", got.Artists)
+	}
+}
+
 func TestTrackMetadataResolverCoalescesPlaylistAlbumReads(t *testing.T) {
 	albumWait := make(chan struct{})
 	albumStarted := make(chan struct{}, 1)

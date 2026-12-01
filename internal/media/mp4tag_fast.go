@@ -39,6 +39,18 @@ func writeMP4Tags(path string, tags *mp4tag.MP4Tags) error {
 	return writeMP4TagsWithCatalogID(path, tags, 0)
 }
 
+// multiValueArtistCustomKeys are replaced (rather than appended to) during a
+// full writeMetadata pass so re-tagging a file that already holds ARTISTS or
+// ALBUMARTISTS never duplicates tail values or leaves stale entries behind.
+var multiValueArtistCustomKeys = []string{"ARTISTS", "ALBUMARTISTS"}
+
+// writeMP4MetadataWithCatalogID is writeMP4TagsWithCatalogID for a full
+// metadata write: it replaces any pre-existing ARTISTS/ALBUMARTISTS freeform
+// atoms while preserving unrelated custom atoms and any existing cnID atom.
+func writeMP4MetadataWithCatalogID(path string, tags *mp4tag.MP4Tags, catalogID int32) error {
+	return writeMP4TagsWithOptions(path, tags, catalogID, multiValueArtistCustomKeys)
+}
+
 // writeMP4TagsWithCatalogID writes tags and, when catalogID > 0 (or an existing
 // cnID atom is already on path when catalogID <= 0), writes or preserves the
 // iTunes cnID catalog track ID atom inside moov.udta.meta.ilst. go-mp4tag
@@ -46,32 +58,68 @@ func writeMP4Tags(path string, tags *mp4tag.MP4Tags) error {
 // cnID, so preserving the raw cnID atom here keeps both 32-bit and 64-bit IDs
 // across initial tagging and lyrics rewrites without loading large moov boxes.
 func writeMP4TagsWithCatalogID(path string, tags *mp4tag.MP4Tags, catalogID int32) error {
+	return writeMP4TagsWithOptions(path, tags, catalogID, nil)
+}
+
+func writeMP4TagsWithOptions(path string, tags *mp4tag.MP4Tags, catalogID int32, replaceCustomKeys []string) error {
 	var cnIDAtom []byte
 	if catalogID > 0 {
 		cnIDAtom = encodeCatalogIDAtom(catalogID)
 	} else {
 		cnIDAtom = readMP4CatalogIDAtom(path)
 	}
-	usedFastPath, err := writeMP4TagsFastWithCatalogIDAtom(path, tags, cnIDAtom)
+	usedFastPath, err := writeMP4TagsFastWithOptions(path, tags, cnIDAtom, replaceCustomKeys)
 	if err != nil {
 		return err
 	}
 	if usedFastPath {
 		return nil
 	}
-	return writeMP4TagsLegacyWithCatalogIDAtom(path, tags, cnIDAtom)
+	return writeMP4TagsLegacyWithOptions(path, tags, cnIDAtom, replaceCustomKeys)
 }
 
 func writeMP4TagsLegacy(path string, tags *mp4tag.MP4Tags) error {
-	return writeMP4TagsLegacyWithCatalogIDAtom(path, tags, nil)
+	return writeMP4TagsLegacyWithOptions(path, tags, nil, nil)
 }
 
-func writeMP4TagsLegacyWithCatalogIDAtom(path string, tags *mp4tag.MP4Tags, cnIDAtom []byte) error {
+func writeMP4TagsLegacyWithOptions(path string, tags *mp4tag.MP4Tags, cnIDAtom []byte, replaceCustomKeys []string) error {
 	track, err := mp4tag.Open(path)
 	if err != nil {
 		return err
 	}
-	writeErr := track.Write(tags, []string{})
+	writeTags := tags
+	var delStrings []string
+	if len(replaceCustomKeys) > 0 {
+		existing, readErr := track.Read()
+		if readErr == nil && existing != nil && hasAnyCustomKey(existing, replaceCustomKeys) {
+			cloned := *tags
+			cloned.Custom = make(map[string]string, len(existing.Custom)+len(tags.Custom))
+			for k, v := range existing.Custom {
+				cloned.Custom[k] = v
+			}
+			cloned.OtherCustom = make(map[string][]string, len(existing.OtherCustom)+len(tags.OtherCustom))
+			for k, v := range existing.OtherCustom {
+				cloned.OtherCustom[k] = append([]string(nil), v...)
+			}
+			for _, key := range replaceCustomKeys {
+				delete(cloned.Custom, key)
+				delete(cloned.OtherCustom, key)
+			}
+			for k, v := range tags.Custom {
+				if v != "" {
+					cloned.Custom[k] = v
+				}
+			}
+			for k, v := range tags.OtherCustom {
+				if len(v) > 0 {
+					cloned.OtherCustom[k] = append([]string(nil), v...)
+				}
+			}
+			writeTags = &cloned
+			delStrings = []string{"allcustom", "allothercustom"}
+		}
+	}
+	writeErr := track.Write(writeTags, delStrings)
 	closeErr := track.Close()
 	if writeErr != nil {
 		return writeErr
@@ -83,6 +131,18 @@ func writeMP4TagsLegacyWithCatalogIDAtom(path string, tags *mp4tag.MP4Tags, cnID
 		return nil
 	}
 	return injectMP4CatalogIDAtomFile(path, cnIDAtom)
+}
+
+func hasAnyCustomKey(tags *mp4tag.MP4Tags, keys []string) bool {
+	for _, key := range keys {
+		if _, ok := tags.Custom[key]; ok {
+			return true
+		}
+		if _, ok := tags.OtherCustom[key]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // writeMP4TagsFast rewrites only the final moov box when every media-data box
@@ -99,10 +159,14 @@ func writeMP4TagsLegacyWithCatalogIDAtom(path string, tags *mp4tag.MP4Tags, cnID
 // the real mdat-before-moov file (apart from irrelevant map iteration order),
 // while the potentially multi-gigabyte mdat is never read or copied.
 func writeMP4TagsFast(path string, tags *mp4tag.MP4Tags) (used bool, err error) {
-	return writeMP4TagsFastWithCatalogIDAtom(path, tags, nil)
+	return writeMP4TagsFastWithOptions(path, tags, nil, nil)
 }
 
 func writeMP4TagsFastWithCatalogIDAtom(path string, tags *mp4tag.MP4Tags, cnIDAtom []byte) (used bool, err error) {
+	return writeMP4TagsFastWithOptions(path, tags, cnIDAtom, nil)
+}
+
+func writeMP4TagsFastWithOptions(path string, tags *mp4tag.MP4Tags, cnIDAtom []byte, replaceCustomKeys []string) (used bool, err error) {
 	source, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
 		return false, err
@@ -171,7 +235,7 @@ func writeMP4TagsFastWithCatalogIDAtom(path string, tags *mp4tag.MP4Tags, cnIDAt
 	// All potentially fallible tag parsing/serialization happens against the
 	// disposable shell. The real staging file remains untouched until a complete
 	// replacement moov has been produced and validated below.
-	if err = writeMP4TagsLegacy(shellPath, tags); err != nil {
+	if err = writeMP4TagsLegacyWithOptions(shellPath, tags, nil, replaceCustomKeys); err != nil {
 		if isMP4TagFormatError(err) {
 			return false, nil
 		}

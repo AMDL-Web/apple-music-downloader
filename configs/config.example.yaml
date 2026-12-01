@@ -274,11 +274,14 @@ download:
   # library_path_format use {TrackNumber} without {DiscNumber}. Empty (default) disables disc
   # subfolders. Runtime key.
   disc_folder_format: ""
-  # string: separator used when joining multiple credited artists in output path template variables
-  # ({ArtistName} and {AlbumArtist}), for example "; " or ", ". Only applies when Apple returns
-  # structured multiple artists on the track or album, so single band names containing "&" stay intact.
-  # Applies to output path templates only, not embedded MP4 metadata tags.
-  # When left empty (the built-in setting), Apple's original artistName string is kept. Runtime key.
+  # string: separator used when joining multiple credited artists in output path templates
+  # ({ArtistName}, {AlbumArtist}) and embedded M4A ©ART / aART metadata tags, for example "; "
+  # or ", ". Only applies when Apple returns structured multiple artists on the track or album,
+  # so single band names containing "&" stay intact and compilations keep "Various Artists".
+  # Regardless of this setting, tracks and albums with multiple structured artists also embed
+  # single-atom multi-value ARTISTS / ALBUMARTISTS iTunes freeform tags for Navidrome/TagLib
+  # and Jellyfin. When left empty (default), Apple's original artistName string is kept in
+  # paths and ©ART / aART tags. Runtime key.
   artist_separator: ""
   # string path: temporary media working directory. Relative paths are resolved from the backend working directory.
   # Default: data/tmp. All disk-backed per-track scratch and the flattened/verified/tagged file are

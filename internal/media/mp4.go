@@ -277,11 +277,24 @@ func toolDiagnostic(out []byte) string {
 // writeMetadata writes the track's tags, lyrics and (when embed_cover is on)
 // cover art into the MP4 at path.
 func (p *MP4Processor) writeMetadata(ctx context.Context, path string, song applemusic.Song, lyrics string, cover []byte) error {
+	rawAlbumArtist := firstNonEmpty(song.AlbumArtist, song.ArtistName)
+	artist := formatArtistList(song.ArtistName, song.Artists, p.cfg.Download.ArtistSeparator)
+	albumArtist := formatArtistList(rawAlbumArtist, song.AlbumArtists, p.cfg.Download.ArtistSeparator)
+	custom := map[string]string{
+		"PERFORMER":   song.ArtistName,
+		"RELEASETIME": song.ReleaseDate,
+		"ISRC":        song.ISRC,
+		"LABEL":       song.RecordLabel,
+		"UPC":         song.UPC,
+	}
+	otherCustom := map[string][]string{}
+	setMultiValueCustom(custom, otherCustom, "ARTISTS", song.Artists)
+	setMultiValueCustom(custom, otherCustom, "ALBUMARTISTS", song.AlbumArtists)
 	tags := &mp4tag.MP4Tags{
 		Title:       song.Name,
-		Artist:      song.ArtistName,
+		Artist:      artist,
 		Album:       song.AlbumName,
-		AlbumArtist: firstNonEmpty(song.AlbumArtist, song.ArtistName),
+		AlbumArtist: albumArtist,
 		Composer:    song.ComposerName,
 		CustomGenre: firstGenre(song.GenreNames),
 		Lyrics:      lyrics,
@@ -292,18 +305,13 @@ func (p *MP4Processor) writeMetadata(ctx context.Context, path string, song appl
 		Date:        firstNonEmpty(song.AlbumRelease, song.ReleaseDate),
 		Copyright:   song.Copyright,
 		Publisher:   song.RecordLabel,
-		Custom: map[string]string{
-			"PERFORMER":   song.ArtistName,
-			"RELEASETIME": song.ReleaseDate,
-			"ISRC":        song.ISRC,
-			"LABEL":       song.RecordLabel,
-			"UPC":         song.UPC,
-		},
+		Custom:      custom,
+		OtherCustom: otherCustom,
 	}
 	tags.TitleSort = song.Name
 	tags.ArtistSort = song.ArtistName
 	tags.AlbumSort = song.AlbumName
-	tags.AlbumArtistSort = firstNonEmpty(song.AlbumArtist, song.ArtistName)
+	tags.AlbumArtistSort = rawAlbumArtist
 	tags.ComposerSort = song.ComposerName
 	if song.ContentRating == "explicit" {
 		tags.ItunesAdvisory = mp4tag.ItunesAdvisoryExplicit
@@ -318,7 +326,24 @@ func (p *MP4Processor) writeMetadata(ctx context.Context, path string, song appl
 	if p.cfg.Download.EmbedCover && len(cover) > 0 {
 		tags.Pictures = []*mp4tag.MP4Picture{{Format: mp4tag.ImageTypeAuto, Data: cover}}
 	}
-	return writeMP4TagsWithCatalogID(path, tags, catalogID)
+	return writeMP4MetadataWithCatalogID(path, tags, catalogID)
+}
+
+// setMultiValueCustom writes key as a single iTunes freeform atom containing
+// one UTF-8 data sub-atom per value (MusicBrainz Picard / TagLib convention)
+// whenever values names more than one non-empty entry.
+func setMultiValueCustom(custom map[string]string, other map[string][]string, key string, values []string) {
+	var clean []string
+	for _, v := range values {
+		if v = strings.TrimSpace(v); v != "" {
+			clean = append(clean, v)
+		}
+	}
+	if len(clean) <= 1 {
+		return
+	}
+	custom[key] = clean[0]
+	other[key] = clean[1:]
 }
 
 func readInitSegment(r io.Reader, offset uint64) (*mp4.InitSegment, uint64, error) {

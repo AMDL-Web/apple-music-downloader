@@ -321,9 +321,13 @@ track list (`internal/media#libraryTrackPath`).
   stay in the parent album folder (matching Navidrome, Jellyfin, Emby and Plex), and
   setting `disc_folder_format` also allows `{TrackNumber}` alone in the library file name.
 - Optional `download.artist_separator` (empty by default) joins structured multi-artist
-  lists in `{ArtistName}` and `{AlbumArtist}` inside output path templates (for example
-  `"; "` turns two credited artists into `Calvin Harris; Disciples`, while leaving single
-  artist names such as `Simon & Garfunkel` and embedded MP4 tags unchanged).
+  lists in `{ArtistName}` and `{AlbumArtist}` output path templates as well as embedded
+  M4A `©ART` and `aART` tags (for example `"; "` turns two credited artists into
+  `Calvin Harris; Disciples`, while leaving single artist names such as `Simon & Garfunkel`,
+  compilations, and sort/performer tags unchanged). Whenever Apple returns multiple
+  structured artists, tagging also embeds single-atom multi-value `ARTISTS` and
+  `ALBUMARTISTS` iTunes freeform atoms (`----:com.apple.iTunes:ARTISTS` / `ALBUMARTISTS`)
+  for multi-artist indexers such as Navidrome and Jellyfin.
 - `{SongNumber}` is the track's number in its album as released: Apple's track number,
   counting on across the disc boundary instead of restarting (disc 2 of a 12-track first
   disc starts at 13). A storefront can withhold a track from the album's track list (cn

@@ -99,7 +99,7 @@ var configFields = []configField{
 			{"CD{DiscNumber:02d}", "CD01"}, {"Disc {DiscNumber:02d}", "Disc 01"},
 		}, custom: true, hint: "CD{DiscNumber} or Disc {DiscNumber}"},
 	{key: "download.artist_separator", section: "files", group: "File names", kind: fieldText, label: "Multi-artist separator",
-		help: "Joins multiple artists in path templates, such as \"; \", or leave blank to keep Apple’s wording."},
+		help: "Joins multiple artists in path templates and embedded M4A artist tags, such as \"; \", or leave blank to keep Apple’s wording."},
 
 	{key: "download.cover_size", section: "lyrics_artwork", kind: fieldSelect, label: "Cover size",
 		help: "Smaller standard sizes are tried when Apple lacks this one.", options: []option{
