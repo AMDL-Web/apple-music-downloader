@@ -11,7 +11,10 @@
 # QEMU the way amdl does (.github/actions/guestboot) and its manager answers: a
 # candidate that does not boot is never committed. wrapper-pin.json on that
 # branch pins upstream's unpatched guest for the 2.0 release candidates and is
-# no longer updated.
+# no longer updated. native-lite-runtime.json on wrapper-pins is frozen at the
+# last protocol v1 release for older amdl clients and is no longer updated;
+# protocol v2 runtimes from internal/wrapperhost#NativeLiteRepo are written to
+# native-lite-runtime-v2.json once published.
 name: wrapper-pin
 
 on:
@@ -36,10 +39,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node .github/scripts/wrapper-pin.mjs "$RUNNER_TEMP/wrapper-pin.json"
 
-      - name: Pin the newest native-lite runtimes
+      - name: Pin the newest native-lite v2 runtimes
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: node .github/scripts/native-pin.mjs "$RUNNER_TEMP/native-lite-runtime.json"
+        run: node .github/scripts/native-pin.mjs "$RUNNER_TEMP/native-lite-runtime-v2.json"
 
       - name: Boot the candidate guest
         uses: ./.github/actions/guestboot
@@ -61,8 +64,17 @@ jobs:
             git switch --orphan wrapper-pins
           fi
           cp "$RUNNER_TEMP/wrapper-pin.json" wrapper-manager-guest.json
-          cp "$RUNNER_TEMP/native-lite-runtime.json" native-lite-runtime.json
-          git add wrapper-manager-guest.json native-lite-runtime.json
+          git add wrapper-manager-guest.json
+          if [ -f "$RUNNER_TEMP/native-lite-runtime-v2.json" ]; then
+            cp "$RUNNER_TEMP/native-lite-runtime-v2.json" native-lite-runtime-v2.json
+            git add native-lite-runtime-v2.json
+          fi
           if git diff --cached --quiet; then echo "the pins are current"; exit 0; fi
-          git commit -s -m "chore(wrapper): pin guest $(node -p "const p = require('./wrapper-manager-guest.json'); p.commit.slice(0, 12)") and native-lite $(node -p "require('./native-lite-runtime.json').tag")"
+          guest_commit=$(node -p "require('./wrapper-manager-guest.json').commit.slice(0, 12)")
+          msg="chore(wrapper): pin guest ${guest_commit}"
+          if [ -f native-lite-runtime-v2.json ]; then
+            native_tag=$(node -p "require('./native-lite-runtime-v2.json').tag")
+            msg="${msg} and native-lite v2 ${native_tag}"
+          fi
+          git commit -s -m "$msg"
           git push origin wrapper-pins
