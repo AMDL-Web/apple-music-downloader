@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/store"
 	"amdl/internal/domain"
 )
 
@@ -42,6 +43,10 @@ func TestAWaitIsSaidOnce(t *testing.T) {
 	}
 	tt.SetSize(1280, 800)
 	a.OpenJob(a.heroJob().ID)
+	run(func() bool {
+		d := a.Store.Detail()
+		return a.Store.Search.Album.Status == store.SearchReady && d != nil && len(d.Items) > 0
+	})
 	settle()
 	texts = tt.Texts()
 	if !slices.Contains(texts, "Waiting") || slices.Contains(texts, "waiting for a download slot") {
