@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 )
 
 var webhookClient = &http.Client{}
@@ -41,7 +43,7 @@ func (r *webhookRunner) Run(ctx context.Context, entry Entry, payload Payload) e
 
 	req, err := http.NewRequestWithContext(ctx, method, entry.URL, body)
 	if err != nil {
-		return fmt.Errorf("build request: %w", err)
+		return fmt.Errorf("build request: %w", redactURLError(err))
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -52,7 +54,7 @@ func (r *webhookRunner) Run(ctx context.Context, entry Entry, payload Payload) e
 
 	resp, err := r.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("request: %w", err)
+		return fmt.Errorf("request: %w", redactURLError(err))
 	}
 	defer resp.Body.Close()
 
@@ -63,6 +65,24 @@ func (r *webhookRunner) Run(ctx context.Context, entry Entry, payload Payload) e
 		return checkSubsonicResponse(resp.Body)
 	}
 	return nil
+}
+
+// redactURLError strips paths, query parameters, and userinfo from any
+// *url.Error so transport failures logged, recorded in hook_failed events, or
+// returned by POST /hooks/{name}/test never leak URL-borne credentials (such
+// as Navidrome's Subsonic token/salt or a Telegram bot token).
+func redactURLError(err error) error {
+	var ue *url.Error
+	if !errors.As(err, &ue) {
+		return err
+	}
+	redacted := *ue
+	if u, parseErr := url.Parse(ue.URL); parseErr == nil && u.Scheme != "" && u.Host != "" {
+		redacted.URL = u.Scheme + "://" + u.Host
+	} else {
+		redacted.URL = "<redacted>"
+	}
+	return &redacted
 }
 
 // maxSubsonicResponseBytes caps the Subsonic status envelope read from a

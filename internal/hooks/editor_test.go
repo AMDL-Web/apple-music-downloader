@@ -281,3 +281,31 @@ func TestNavidromeWebhookChecksSubsonicEnvelope(t *testing.T) {
 		})
 	}
 }
+
+func TestWebhookTransportErrorsRedactURLCredentials(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	closedURL := server.URL
+	server.Close()
+
+	entry := Entry{
+		Name:   "navidrome",
+		Type:   typeWebhook,
+		Preset: "navidrome",
+		Method: "GET",
+		URL:    closedURL + "/rest/startScan?u=admin&t=deadbeef&s=saltsalt&v=1.16.1&c=amdl&f=json",
+		Events: []string{"job_finished"},
+	}
+	err := (&webhookRunner{client: server.Client()}).Run(context.Background(), entry, samplePayload(entry))
+	if err == nil {
+		t.Fatal("Run() error = nil against closed server, want transport error")
+	}
+	msg := err.Error()
+	for _, secret := range []string{"deadbeef", "saltsalt", "admin", "/rest/startScan"} {
+		if strings.Contains(msg, secret) {
+			t.Errorf("transport error leaked %q: %s", secret, msg)
+		}
+	}
+	if !strings.Contains(msg, closedURL) {
+		t.Errorf("transport error dropped origin %q: %s", closedURL, msg)
+	}
+}
