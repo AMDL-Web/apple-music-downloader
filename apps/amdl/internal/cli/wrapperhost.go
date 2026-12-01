@@ -26,14 +26,16 @@ func wrapperHome() (wrapperhost.Home, error) {
 
 // managedView is what the managed-wrapper commands print.
 type managedView struct {
-	Installed *wrapperhost.Installed `json:"installed,omitempty"`
-	QEMU      string                 `json:"qemu,omitempty"`
-	Accel     string                 `json:"accel,omitempty"`
-	URL       string                 `json:"url,omitempty"`
-	Enabled   *bool                  `json:"enabled,omitempty"`
-	State     *wrapperhost.State     `json:"state,omitempty"`
-	Log       string                 `json:"log,omitempty"`
-	Next      string                 `json:"next,omitempty"`
+	Installed       *wrapperhost.Installed       `json:"installed,omitempty"`
+	QEMU            string                       `json:"qemu,omitempty"`
+	Accel           string                       `json:"accel,omitempty"`
+	URL             string                       `json:"url,omitempty"`
+	Enabled         *bool                        `json:"enabled,omitempty"`
+	State           *wrapperhost.State           `json:"state,omitempty"`
+	NativeAvailable bool                         `json:"native_available,omitempty"`
+	Migration       *wrapperhost.MigrationResult `json:"migration,omitempty"`
+	Log             string                       `json:"log,omitempty"`
+	Next            string                       `json:"next,omitempty"`
 }
 
 // viewOf describes h; the log is named only while it exists.
@@ -45,6 +47,7 @@ func viewOf(h wrapperhost.Home) managedView {
 	if in, err := h.Current(); err == nil {
 		on := h.Enabled() // meaningless without an installed guest, so absent then
 		v.Installed, v.URL, v.Enabled = &in, in.URL(), &on
+		v.NativeAvailable = h.NativeAvailable(runtime.GOOS, runtime.GOARCH)
 		if in.Native() {
 			v.Accel = wrapperhost.NativeAccel
 		} else {
@@ -116,8 +119,39 @@ func wrapperInstallCmd(update bool) func(fs *flag.FlagSet) func(e *env, args []s
 			if update && curErr != nil {
 				return &cliError{Code: "not_installed", exit: exitNotFound, Message: curErr.Error(), Hint: "amdl wrapper install"}
 			}
-			// A manager that can run natively needs no QEMU (NativeNext).
-			native := *qemuFlag == "" && h.NativeNext(nativeHost())
+			// On supported platforms (darwin/arm64, linux/amd64, windows/amd64),
+			// fresh installs and native-lite updates use native-lite without QEMU.
+			useNativeLite := *qemuFlag == "" && ((update && cur.NativeLite()) || (!update && h.NativeNext(nativeHost())))
+			if useNativeLite {
+				pin, source, err := wrapperhost.CurrentNativePin(e.ctx, &http.Client{}, runtime.GOOS, runtime.GOARCH)
+				if err != nil {
+					return &cliError{Code: "wrapper_unavailable", exit: exitUnavailable, Message: err.Error(),
+						Hint: "download native-runtime-" + wrapperhost.NativePlatformKey(runtime.GOOS, runtime.GOARCH) + ".zip and run amdl wrapper import <zip>"}
+				}
+				plat, err := pin.Platform(runtime.GOOS, runtime.GOARCH)
+				if err != nil {
+					return &cliError{Code: "wrapper_unavailable", exit: exitUnavailable, Message: err.Error()}
+				}
+				fetcher := wrapperhost.Releases{Client: &http.Client{}}
+				rep := e.installReport()
+				if curErr == nil && cur.NativeLite() && cur.SHA256 == plat.SHA256 {
+					e.note("the native-lite runtime from %s is already installed", pin.Commit[:12])
+				} else {
+					e.progressf("downloading the native-lite runtime (%d MB, commit %s, %s pin) and checking the sha256",
+						plat.Size>>20, pin.Commit[:12], source)
+					_, err := h.InstallNativeLite(e.ctx, fetcher, pin, runtime.GOOS, runtime.GOARCH, time.Now(), rep.report)
+					rep.finish()
+					if err != nil {
+						return &cliError{Code: "wrapper_download_failed", exit: exitUnavailable, Message: err.Error(),
+							Hint: "run it again to resume, or download the native-runtime release asset and run amdl wrapper import <zip>"}
+					}
+				}
+				v := viewOf(h)
+				v.Next = "amdl service install (or restart the service) to run it, then amdl wrapper login"
+				return e.out.result(v)
+			}
+			// Legacy Linux native manager or QEMU guest path.
+			native := *qemuFlag == "" && curErr == nil && cur.Runner == wrapperhost.NativeRunner
 			qemu := ""
 			if !native {
 				if qemu, err = e.ensureQEMU(*qemuFlag); err != nil {
@@ -163,23 +197,166 @@ func wrapperInstallCmd(update bool) func(fs *flag.FlagSet) func(e *env, args []s
 				}
 			}
 			v := viewOf(h)
-			v.Next = "amdl service install (or restart the service) to run it, then amdl wrapper login"
+			if v.NativeAvailable {
+				v.Next = "native-lite runtime is available (no QEMU needed, keeps signed-in accounts); run: amdl wrapper switch --native"
+			} else {
+				v.Next = "amdl service install (or restart the service) to run it, then amdl wrapper login"
+			}
 			return e.out.result(v)
 		}
 	}
 }
 
-func wrapperImportCmd(*flag.FlagSet) func(e *env, args []string) error {
+func wrapperModeSwitchCmd(fs *flag.FlagSet) func(e *env, args []string) error {
+	toNative := fs.Bool("native", false, "switch to the native-lite runtime (no QEMU), migrating signed-in accounts")
+	toQEMU := fs.Bool("qemu", false, "switch back to QEMU, restoring any backed-up data.img")
+	qemuBin := fs.String("qemu-bin", "", "optional qemu-system-x86_64 path when switching to --qemu")
 	return func(e *env, args []string) error {
-		if len(args) != 1 {
-			return usageErr("usage: amdl wrapper import <manager-qemu-guest.zip|dir>")
+		if len(args) > 0 || (*toNative == *toQEMU) {
+			return usageErr("usage: amdl wrapper switch --native | --qemu [--qemu-bin path]")
 		}
 		h, err := wrapperHome()
 		if err != nil {
 			return err
 		}
-		native := h.NativeNext(nativeHost())
-		if _, err := h.Import(args[0], native, time.Now()); err != nil {
+		if *toNative {
+			if !nativeHost() {
+				return &cliError{Code: "unsupported", exit: exitInput,
+					Message: "native-lite is only supported on darwin/arm64, linux/amd64, and windows/amd64"}
+			}
+			cur, curErr := h.Current()
+			if curErr == nil && cur.NativeLite() {
+				v := viewOf(h)
+				v.Next = "already running on the native-lite runtime"
+				return e.out.result(v)
+			}
+			pin, source, err := wrapperhost.CurrentNativePin(e.ctx, &http.Client{}, runtime.GOOS, runtime.GOARCH)
+			if err != nil {
+				return &cliError{Code: "wrapper_unavailable", exit: exitUnavailable, Message: err.Error()}
+			}
+			plat, err := pin.Platform(runtime.GOOS, runtime.GOARCH)
+			if err != nil {
+				return &cliError{Code: "wrapper_unavailable", exit: exitUnavailable, Message: err.Error()}
+			}
+			restore, err := pauseLocalWrapper(h)
+			if err != nil {
+				return &cliError{Code: "wrapper_busy", exit: exitUnavailable, Message: err.Error(),
+					Hint: "stop the running wrapper (amdl wrapper stop) and run this again"}
+			}
+			defer func() { _ = restore() }()
+
+			mig, err := h.MigrateAccountsToNativeLite(runtime.GOOS)
+			if err != nil {
+				return &cliError{Code: "migration_failed", exit: exitUnavailable, Message: err.Error()}
+			}
+			fetcher := wrapperhost.Releases{Client: &http.Client{}}
+			rep := e.installReport()
+			e.progressf("downloading the native-lite runtime (%d MB, commit %s, %s pin) and checking the sha256",
+				plat.Size>>20, pin.Commit[:12], source)
+			_, err = h.InstallNativeLite(e.ctx, fetcher, pin, runtime.GOOS, runtime.GOARCH, time.Now(), rep.report)
+			rep.finish()
+			if err != nil {
+				return &cliError{Code: "wrapper_download_failed", exit: exitUnavailable, Message: err.Error(),
+					Hint: "run it again to resume"}
+			}
+			v := viewOf(h)
+			v.Migration = &mig
+			v.Next = "restart the backend/service to serve on native-lite; QEMU is no longer required"
+			return e.out.result(v)
+		}
+
+		// Switch back to QEMU.
+		qemu, err := e.ensureQEMU(*qemuBin)
+		if err != nil {
+			return err
+		}
+		pin, source, err := wrapperhost.CurrentPin(e.ctx, &http.Client{})
+		if err != nil {
+			return &cliError{Code: "wrapper_unavailable", exit: exitUnavailable, Message: err.Error()}
+		}
+		restore, err := pauseLocalWrapper(h)
+		if err != nil {
+			return &cliError{Code: "wrapper_busy", exit: exitUnavailable, Message: err.Error()}
+		}
+		defer func() { _ = restore() }()
+		if err := h.RestoreQEMUBackup(); err != nil {
+			return &cliError{Code: "migration_failed", exit: exitUnavailable, Message: err.Error()}
+		}
+		fetcher := wrapperhost.Releases{Client: &http.Client{}}
+		rep := e.installReport()
+		size := pin.Size
+		if !h.HasPayload(pin.Lite) {
+			size += pin.Lite.Size
+		}
+		e.progressf("downloading the wrapper guest (%d MB, commit %s, %s pin) and checking the sha256",
+			size>>20, pin.Commit[:12], source)
+		if _, err := h.Install(e.ctx, fetcher, pin, false, time.Now(), rep.report); err != nil {
+			rep.finish()
+			return &cliError{Code: "wrapper_download_failed", exit: exitUnavailable, Message: err.Error()}
+		}
+		rep.finish()
+		if *qemuBin != "" {
+			if err := h.SetQEMU(qemu); err != nil {
+				return err
+			}
+		}
+		v := viewOf(h)
+		v.Next = "restart the backend/service to serve in QEMU"
+		return e.out.result(v)
+	}
+}
+
+func pauseLocalWrapper(h wrapperhost.Home) (func() error, error) {
+	if _, err := h.Current(); err != nil {
+		return func() error { return nil }, nil
+	}
+	wasEnabled := h.Enabled()
+	if wasEnabled {
+		if err := h.SetEnabled(false); err != nil {
+			return nil, err
+		}
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		st, err := h.ReadState()
+		if err != nil {
+			if os.IsNotExist(err) {
+				break
+			}
+			if wasEnabled {
+				_ = h.SetEnabled(true)
+			}
+			return nil, err
+		}
+		if st.PID == 0 && (st.Mode == "stopped" || st.Mode == "") {
+			break
+		}
+		if time.Now().After(deadline) {
+			if wasEnabled {
+				_ = h.SetEnabled(true)
+			}
+			return nil, errors.New("the local wrapper did not stop within 30s")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return func() error {
+		if wasEnabled {
+			return h.SetEnabled(true)
+		}
+		return nil
+	}, nil
+}
+
+func wrapperImportCmd(*flag.FlagSet) func(e *env, args []string) error {
+	return func(e *env, args []string) error {
+		if len(args) != 1 {
+			return usageErr("usage: amdl wrapper import <native-runtime.zip|manager-qemu-guest.zip|dir>")
+		}
+		h, err := wrapperHome()
+		if err != nil {
+			return err
+		}
+		if _, err := h.ImportAuto(args[0], runtime.GOOS, runtime.GOARCH, time.Now()); err != nil {
 			return &cliError{Code: "invalid_request", exit: exitInput, Message: err.Error()}
 		}
 		v := viewOf(h)

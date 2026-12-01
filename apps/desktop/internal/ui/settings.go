@@ -59,6 +59,9 @@ type settingsForm struct {
 	// uninstall is the open confirmation of removing this computer's
 	// wrapper, and whether it deletes the account's disk too.
 	uninstall, purge bool
+	// switchNative is the open confirmation of switching this computer's
+	// wrapper from QEMU / legacy native to native-lite.
+	switchNative bool
 }
 
 // statusDelay is how long a request runs before the screen says it is under

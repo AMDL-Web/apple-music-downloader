@@ -35,8 +35,8 @@ Server-Sent Events 接口，以及同一端口上的网页控制台。它以容�
 `apps/amdl` 构建出 `amdl`，一个面向 agent 和脚本的 API 客户端：每个结果都是 stdout 上的
 JSON，错误以 JSON 写到 stderr，退出码区分失败类别，`amdl cli search "<任务>"` 能找到对应
 的命令。`amdl mcp` 把同样的能力作为 MCP 工具提供；在终端里直接运行 `amdl` 会打开给人用的交互界面，`make tui-web` 把它编译给浏览器，数据来自桌面演示版同一个虚构后端。没有单独部署服务器时，`amdl service install`
-会把后端作为登录即启动的后台服务跑在本机，`amdl wrapper install` 再给它配一个自己的 wrapper：
-由后端运行的 wrapper-manager（最多十个账户；Linux x86_64 上原生运行，其他系统在 QEMU 虚拟机里）（[docs/install.md](docs/install.md#a-wrapper-amdl-runs)）。
+会把后端作为登录即启动的后台服务跑在本机，`amdl wrapper install` 再给它配一个自己的 wrapper
+（最多十个账户；macOS arm64、Linux x86_64 与 Windows x86_64 上直接原生运行、无需 QEMU，其他架构在 QEMU 虚拟机里）（[docs/install.md](docs/install.md#a-wrapper-amdl-runs)）。
 详见 [docs/cli.md](docs/cli.md)。
 
 ### 官网
@@ -68,10 +68,7 @@ apps/desktop/internal 下，只归它用。每个版本都附带它的 macOS、W
 服务端需要准备：
 
 - Apple Music 订阅。
-- 一个 wrapper：保存 Apple Music 登录状态的上游服务。原生和 Docker 启动器跑在 Linux x86_64 上，
-  需要 user namespace（`unshare -Ur true` 必须能成功）；arm64 或没有 user namespace 的主机，
-  例如群晖 DSM，改用 wrapper-manager v2 的 QEMU 变体。见 [Wrapper](docs/deployment.md#the-wrapper)。
-  在 macOS、Windows 或 Linux 上用二进制安装时，也可以让 amdl 自己跑一个（`amdl wrapper install`）：Linux x86_64 上原生运行，其他系统在 QEMU 里。
+- 一个 wrapper：保存 Apple Music 登录状态的上游服务。在 macOS arm64、Linux x86_64 与 Windows x86_64 上使用二进制或桌面端时，amdl 可直接原生运行 wrapper（`amdl wrapper install`），无需 QEMU 或 Docker；其他架构自动回退到 QEMU。Docker/NAS 场景下，wrapper-manager v2 可跑在 Linux x86_64（需 user namespace）或通过 QEMU 变体跑在 arm64 / 群晖 DSM 上，见 [Wrapper](docs/deployment.md#the-wrapper)。
 - 带 Compose 的 Docker，或者 Go（版本见 [`go.mod`](go.mod)）加 `ffmpeg`。
 
 ## 快速开始
@@ -84,7 +81,7 @@ apps/desktop/internal 下，只归它用。每个版本都附带它的 macOS、W
 | 安装 | `curl -fsSL https://raw.githubusercontent.com/AMDL-Web/apple-music-downloader/main/deploy/install/install.sh \| sh`（PowerShell 见指南） | 复制 [`deploy/docker-compose.yml`](deploy/docker-compose.yml) |
 | 运行方式 | 登录即启动的后台服务：`amdl service install --wrapper <url>` | `docker compose up -d` |
 | ffmpeg | 自己安装；`amdl doctor` 会给出安装命令 | 镜像自带 |
-| wrapper | 用别处的，或让 amdl 跑一个（Linux x86_64 上原生运行，其他在 QEMU 里）：`amdl wrapper install`；[用模拟模式试用](docs/install.md#try-it-without-a-wrapper)时不需要 | 同一台机器上的 compose 服务 |
+| wrapper | 用别处的，或让 amdl 跑一个（macOS arm64 / Linux x86_64 / Windows x86_64 原生运行，其他在 QEMU 里）：`amdl wrapper install`；[用模拟模式试用](docs/install.md#try-it-without-a-wrapper)时不需要 | 同一台机器上的 compose 服务 |
 | 指南 | [docs/install.md](docs/install.md) | 下文和 [docs/deployment.md](docs/deployment.md) |
 
 本节下面讲 Docker 方式。仓库里的 [`deploy/docker-compose.yml`](deploy/docker-compose.yml) 用 GHCR 上的预构建镜像运行 amdl，两种

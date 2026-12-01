@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -75,12 +76,17 @@ type Supervisor struct {
 	home    Home
 	in      Installed
 	qemu    string
+	goos    string
 	log     io.Writer
 	mu      sync.Mutex
 	g       *guest
+	hub     *nativeHub
 	st      State
 	manager *wrapper.Client
 	wake    chan struct{}
+	// onTemplatesStale is invoked when a native-lite child restarts or rotates
+	// its keyEpoch so the backend drops cached FairPlay templates immediately.
+	onTemplatesStale func()
 	// fails counts serving boots in a row that did not reach serving, and
 	// failedAt is when the last one failed: the next waits a backoff.
 	fails    int
@@ -143,13 +149,21 @@ func NewSupervisor(h Home, qemu, accel string, log io.Writer) (*Supervisor, erro
 	if in.Native() {
 		qemu, accel = "", NativeAccel
 	}
-	s := &Supervisor{home: h, in: in, qemu: qemu, log: log, wake: make(chan struct{}, 1), run: context.Background(), manager: manager,
+	s := &Supervisor{home: h, in: in, qemu: qemu, goos: runtime.GOOS, log: log, wake: make(chan struct{}, 1), run: context.Background(), manager: manager,
 		fetcher: Releases{Client: &http.Client{}}}
 	s.st = State{Mode: "stopped", Port: in.Port, Accel: accel, QEMU: qemu}
 	if prev, err := h.ReadState(); err == nil {
 		reapStale(h.Dir, prev)
 	}
 	return s, nil
+}
+
+// SetOnTemplatesStale registers a callback fired whenever a managed native-lite
+// account restarts or reports a new keyEpoch.
+func (s *Supervisor) SetOnTemplatesStale(fn func()) {
+	s.mu.Lock()
+	s.onTemplatesStale = fn
+	s.mu.Unlock()
 }
 
 // URL is the wrapper address of the managed guest.
@@ -167,9 +181,13 @@ func (s *Supervisor) setState(f func(*State)) {
 	f(&s.st)
 	s.st.Updated = time.Now().UTC()
 	g := s.g
-	if g != nil && !g.exited() {
+	hub := s.hub
+	switch {
+	case g != nil && !g.exited():
 		s.st.PID = g.cmd.Process.Pid
-	} else {
+	case hub != nil && !hub.exited():
+		s.st.PID = os.Getpid()
+	default:
 		s.st.PID = 0
 	}
 	_ = writeJSON(s.home.path("state.json"), s.st) // readers fall back to "unknown"
@@ -182,8 +200,17 @@ func (s *Supervisor) setState(f func(*State)) {
 func (s *Supervisor) Managed() wrapper.Managed {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return wrapper.Managed{Mode: s.st.Mode, Accel: s.st.Accel, AccelFallback: s.st.AccelFallback, QEMU: s.st.QEMU,
-		Guest: s.in.ID, LoginResidue: s.st.LoginResidue, LastError: s.st.LastError, Download: s.st.Download}
+	return wrapper.Managed{
+		Mode:            s.st.Mode,
+		Accel:           s.st.Accel,
+		AccelFallback:   s.st.AccelFallback,
+		QEMU:            s.st.QEMU,
+		Guest:           s.in.ID,
+		LoginResidue:    s.st.LoginResidue,
+		LastError:       s.st.LastError,
+		Download:        s.st.Download,
+		NativeAvailable: s.home.NativeAvailable(s.goos, runtime.GOARCH),
+	}
 }
 
 // Run keeps the guest in the wanted state until ctx ends, then stops it.
@@ -201,7 +228,9 @@ func (s *Supervisor) Run(ctx context.Context) {
 			return
 		case !s.home.Enabled() || s.uninstalled():
 			s.stopLocked()
-		case s.g == nil || s.g.exited():
+		case s.in.NativeLite() && (s.hub == nil || s.hub.exited()):
+			s.startServingLocked()
+		case !s.in.NativeLite() && (s.g == nil || s.g.exited()):
 			s.startServingLocked()
 		}
 		s.mu.Unlock()
@@ -213,13 +242,20 @@ func (s *Supervisor) Run(ctx context.Context) {
 	}
 }
 
-// stopLocked cancels a payload download and powers the guest off, letting go
-// of s.mu while the guest syncs and powers off (shutdownWait at most), so
-// status reads do not wait on it.
+// stopLocked cancels a payload download and powers the guest or native hub
+// off, letting go of s.mu while waiting for exit so status reads do not block.
 func (s *Supervisor) stopLocked() {
 	if s.fetching != nil {
 		s.fetching()
 		s.fetching = nil
+	}
+	if hub := s.hub; hub != nil {
+		s.mu.Unlock()
+		hub.Stop()
+		s.mu.Lock()
+		if s.hub == hub {
+			s.hub = nil
+		}
 	}
 	if g := s.g; g != nil {
 		s.mu.Unlock()
@@ -321,6 +357,30 @@ func (s *Supervisor) startServingLocked() {
 		return
 	}
 	s.refreshLocked()
+	if s.in.NativeLite() {
+		hub, err := startNativeHub(nativeHubOpts{
+			RuntimeDir:    s.home.nativeLiteRuntimeDir(s.in),
+			DataDir:       s.home.path(nativeLiteDir),
+			GOOS:          s.goos,
+			Port:          s.in.Port,
+			Log:           s.log,
+			OnEpochChange: s.onTemplatesStale,
+		})
+		if err != nil {
+			s.failLocked(err)
+			return
+		}
+		s.hub = hub
+		s.fails = 0
+		s.setState(func(st *State) {
+			st.Mode = "serving"
+			st.Accel = NativeAccel
+			st.QEMU = ""
+			st.LastError = ""
+			st.Download = nil
+		})
+		return
+	}
 	accounts, err := 0, error(nil)
 	if !s.in.Native() {
 		accounts, err = s.home.accountCount()

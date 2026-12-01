@@ -1,0 +1,378 @@
+package wrapperhost
+
+import (
+	"archive/zip"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"amdl/internal/config"
+	"amdl/internal/wrapper"
+)
+
+// fakeNativeLite stands in for native-lite-server during unit tests:
+//   - --login user:pass --code-from-file --base-dir <dir>: prompts for 2fa.txt,
+//     then writes MUSIC_TOKEN and STOREFRONT_ID and exits 0.
+//   - --base-dir <dir> --host 127.0.0.1 --port <p>: serves /status, /token,
+//     /key, /m3u8, and /crash (to simulate a crash/restart).
+func fakeNativeLite(args []string) {
+	var baseDir, port, login string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--base-dir":
+			if i+1 < len(args) {
+				baseDir = args[i+1]
+				i++
+			}
+		case "--port":
+			if i+1 < len(args) {
+				port = args[i+1]
+				i++
+			}
+		case "--login":
+			if i+1 < len(args) {
+				login = args[i+1]
+				i++
+			}
+		}
+	}
+	if login != "" {
+		user := strings.SplitN(login, ":", 2)[0]
+		region := "cn"
+		if strings.Contains(user, "us") {
+			region = "us"
+		}
+		fmt.Println("waiting for 2fa verification code")
+		codePath := filepath.Join(baseDir, "2fa.txt")
+		deadline := time.Now().Add(15 * time.Second)
+		for time.Now().Before(deadline) {
+			if raw, err := os.ReadFile(codePath); err == nil {
+				if strings.TrimSpace(string(raw)) == "123456" {
+					_ = os.WriteFile(filepath.Join(baseDir, "MUSIC_TOKEN"), []byte("tok-"+user+"\n"), 0o600)
+					_ = os.WriteFile(filepath.Join(baseDir, "STOREFRONT_ID"), []byte(region+"\n"), 0o600)
+					_ = os.WriteFile(filepath.Join(baseDir, "ANDROID_ID"), []byte("deadbeef\n"), 0o600)
+					os.Exit(0)
+				}
+				fmt.Println("authentication failed: bad 2fa code")
+				os.Exit(1)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		os.Exit(1)
+	}
+
+	region := strings.TrimSpace(readTrimmedFile(filepath.Join(baseDir, "STOREFRONT_ID")))
+	if region == "" {
+		region = "cn"
+	}
+	tok := strings.TrimSpace(readTrimmedFile(filepath.Join(baseDir, "MUSIC_TOKEN")))
+	ln, err := net.Listen("tcp", "127.0.0.1:"+port)
+	if err != nil {
+		os.Exit(3)
+	}
+	var epoch atomic.Uint64
+	epoch.Store(1)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"regions":  []string{region},
+				"keyEpoch": epoch.Load(),
+			},
+		})
+	})
+	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"music_token": tok,
+				"region":      region,
+			},
+		})
+	})
+	mux.HandleFunc("/key", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{"xor": 1},
+		})
+	})
+	mux.HandleFunc("/m3u8", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{"m3u8": "#EXTM3U\n# region=" + region},
+		})
+	})
+	_ = http.Serve(ln, mux)
+}
+
+func fakeNativeRuntimeZip(t *testing.T, goos string, serverScript []byte) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	z := zip.NewWriter(&b)
+	entries := map[string][]byte{
+		"native-runtime/" + nativeServerBinary(goos): serverScript,
+		"native-runtime/" + nativeSentinelFile(goos): []byte("sentinel"),
+	}
+	for name, body := range entries {
+		hdr := &zip.FileHeader{Name: name, Method: zip.Deflate}
+		if isNativeExecutable(goos, strings.TrimPrefix(name, "native-runtime/")) {
+			hdr.SetMode(0o755)
+		} else {
+			hdr.SetMode(0o644)
+		}
+		w, err := z.CreateHeader(hdr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+func nativePinFor(zipBytes []byte, goos, goarch, commit string) NativePin {
+	sum := sha256.Sum256(zipBytes)
+	key := NativePlatformKey(goos, goarch)
+	return NativePin{
+		Repo:   NativeLiteRepo,
+		Tag:    "runtime-" + commit[:12],
+		Commit: commit,
+		Platforms: map[string]NativePlatformPin{
+			key: {
+				Asset:  "native-runtime-" + key + ".zip",
+				URL:    "https://github.com/AMDL-Web/native-lite/releases/download/runtime-" + commit[:12] + "/native-runtime-" + key + ".zip",
+				SHA256: hex.EncodeToString(sum[:]),
+				Size:   int64(len(zipBytes)),
+			},
+		},
+	}
+}
+
+func TestInstallAndImportNativeLite(t *testing.T) {
+	h := Home{Dir: filepath.Join(t.TempDir(), "wrapper")}
+	raw := fakeNativeRuntimeZip(t, "linux", []byte("#!/bin/sh\n"))
+	pin := nativePinFor(raw, "linux", "amd64", "11223344556677889900aabbccddeeff00112233")
+
+	in, err := h.InstallNativeLite(context.Background(), &fakeFetcher{body: raw}, pin, "linux", "amd64", time.Now(), nil)
+	if err != nil {
+		t.Fatalf("InstallNativeLite: %v", err)
+	}
+	if !in.NativeLite() || !in.Native() || in.Port == 0 || in.QEMU != "" {
+		t.Fatalf("unexpected installed record: %+v", in)
+	}
+	if h.NativeAvailable("linux", "amd64") {
+		t.Fatal("NativeAvailable should be false when native-lite is already installed")
+	}
+	srvPath := filepath.Join(h.nativeLiteRuntimeDir(in), "native-lite-server")
+	if st, err := os.Stat(srvPath); err != nil || (runtime.GOOS != "windows" && st.Mode()&0o111 == 0) {
+		t.Fatalf("native-lite-server stat = (%v, %v), want executable", st, err)
+	}
+
+	// Reinstall preserves the loopback port.
+	raw2 := fakeNativeRuntimeZip(t, "linux", []byte("#!/bin/sh\n# v2\n"))
+	pin2 := nativePinFor(raw2, "linux", "amd64", "aabbccddeeff00112233445566778899aabbccdd")
+	in2, err := h.InstallNativeLite(context.Background(), &fakeFetcher{body: raw2}, pin2, "linux", "amd64", time.Now(), nil)
+	if err != nil {
+		t.Fatalf("reinstall: %v", err)
+	}
+	if in2.Port != in.Port {
+		t.Fatalf("reinstall port = %d, want preserved %d", in2.Port, in.Port)
+	}
+
+	// Archive with path traversal is rejected.
+	var bad bytes.Buffer
+	zw := zip.NewWriter(&bad)
+	w, _ := zw.Create("../escape")
+	_, _ = w.Write([]byte("nope"))
+	_ = zw.Close()
+	badPath := filepath.Join(t.TempDir(), "bad.zip")
+	_ = os.WriteFile(badPath, bad.Bytes(), 0o600)
+	if _, err := h.ImportNativeLite(badPath, "linux", "amd64", time.Now()); err == nil {
+		t.Fatal("ImportNativeLite accepted zip with path traversal")
+	}
+}
+
+func TestNativeLiteHubMultiAccountLifecycle(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell wrapper script test runs on Unix")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := []byte("#!/bin/sh\nAMDL_FAKE_NATIVE_LITE=1 exec '" + exe + "' \"$@\"\n")
+	raw := fakeNativeRuntimeZip(t, "linux", script)
+	pin := nativePinFor(raw, "linux", "amd64", "11223344556677889900aabbccddeeff00112233")
+
+	h := Home{Dir: filepath.Join(t.TempDir(), "wrapper")}
+	in, err := h.InstallNativeLite(context.Background(), &fakeFetcher{body: raw}, pin, "linux", "amd64", time.Now(), nil)
+	if err != nil {
+		t.Fatalf("InstallNativeLite: %v", err)
+	}
+
+	sup := newWatchedSupervisor(t, h, "", "", io.Discard)
+	sup.goos = "linux"
+	var staleCount atomic.Int32
+	sup.SetOnTemplatesStale(func() { staleCount.Add(1) })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { sup.Run(ctx); close(done) }()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	waitMode(t, sup, "serving")
+	if m := sup.Managed(); m.Accel != NativeAccel || m.QEMU != "" || m.NativeAvailable {
+		t.Fatalf("Managed() = %+v, want accel=native qemu=\"\" native_available=false", m)
+	}
+
+	client, err := wrapper.NewClient(config.WrapperConfig{Address: in.URL(), TimeoutSeconds: 10, LoginTimeoutSeconds: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	// Log in two accounts (cn + us) through the 2FA flow.
+	for _, user := range []string{"alice-cn@example.com", "bob-us@example.com"} {
+		res, err := sup.StartLogin(context.Background(), user, "secret")
+		if err != nil {
+			t.Fatalf("StartLogin(%s): %v", user, err)
+		}
+		if res.Status != wrapper.LoginStatusNeedsTwoStep || res.LoginID == "" {
+			t.Fatalf("StartLogin(%s) = %+v, want needs_2fa", user, res)
+		}
+		res2, err := sup.SubmitTwoStepCode(context.Background(), res.LoginID, "123456")
+		if err != nil {
+			t.Fatalf("SubmitTwoStepCode(%s): %v", user, err)
+		}
+		if res2.Status != wrapper.LoginStatusLoggedIn {
+			t.Fatalf("SubmitTwoStepCode(%s) = %+v, want logged_in", user, res2)
+		}
+	}
+
+	// Verify /status lists both accounts and their regions.
+	st, err := client.Status(context.Background())
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if !st.Ready || !st.LoggedIn || !st.LoginSupported || len(st.Instances) != 2 {
+		t.Fatalf("Status = %+v, want 2 ready instances", st)
+	}
+
+	// Verify /token returns account metadata for a specific instance.
+	aliceID := nativeInstanceID("alice-cn@example.com")
+	tok, err := h.InstanceToken(context.Background(), aliceID)
+	if err != nil {
+		t.Fatalf("InstanceToken: %v", err)
+	}
+	if tok.MusicToken != "tok-alice-cn@example.com" || tok.Region != "cn" {
+		t.Fatalf("InstanceToken = %+v", tok)
+	}
+
+	// Verify /m3u8 proxies cleanly.
+	m3u8, err := client.M3U8(context.Background(), "0")
+	if err != nil || !strings.Contains(m3u8, "#EXTM3U") {
+		t.Fatalf("M3U8 = (%q, %v)", m3u8, err)
+	}
+
+	// Log out alice and confirm bob stays intact and onTemplatesStale fired.
+	if err := sup.Logout(context.Background(), aliceID); err != nil {
+		t.Fatalf("Logout(alice): %v", err)
+	}
+	if staleCount.Load() == 0 {
+		t.Fatal("expected onTemplatesStale callback after account logout")
+	}
+	st2, err := client.Status(context.Background())
+	if err != nil {
+		t.Fatalf("Status after logout: %v", err)
+	}
+	if len(st2.Instances) != 1 || st2.Instances[0].Name != "bob-us@example.com" {
+		t.Fatalf("Instances after logout = %+v, want only bob", st2.Instances)
+	}
+}
+
+func TestMigrateAccountsFromLegacyNativeAndExt4Helper(t *testing.T) {
+	// 1. Legacy Linux native/ directory migration.
+	h := Home{Dir: filepath.Join(t.TempDir(), "wrapper")}
+	acctID := nativeInstanceID("user@example.com")
+	legacyAcct := h.path(nativeDir, "data", "wrapper", "rootfs", "data", "instances", acctID)
+	if err := os.MkdirAll(filepath.Join(legacyAcct, "mpl_db"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(legacyAcct, "MUSIC_TOKEN"), []byte("tok-legacy\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(legacyAcct, "STOREFRONT_ID"), []byte("jp\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(legacyAcct, "ANDROID_ID"), []byte("abc123\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(legacyAcct, "mpl_db", "account.sqlitedb"), []byte("db"), 0o600)
+	_ = writeNativeRegistry(h.path(nativeDir, "data", "instances.json"), []registryEntry{
+		{ID: acctID, Name: "user@example.com", Region: "jp"},
+	})
+
+	res, err := h.MigrateAccountsToNativeLite("darwin")
+	if err != nil {
+		t.Fatalf("MigrateAccountsToNativeLite: %v", err)
+	}
+	if res.FromRunner != NativeRunner || res.Accounts != 1 {
+		t.Fatalf("MigrationResult = %+v, want from=native accounts=1", res)
+	}
+	dst := h.path(nativeLiteDir, "instances", acctID)
+	if got := readTrimmedFile(filepath.Join(dst, "device-id")); got != "abc123" {
+		t.Fatalf("device-id = %q, want abc123", got)
+	}
+	if !isRegularFile(filepath.Join(dst, "account.sqlitedb")) {
+		t.Fatal("darwin migration did not flatten mpl_db/account.sqlitedb")
+	}
+
+	// 2. Verify extractExt4Dir against the repository's std4k ext4 fixture.
+	gz, err := os.Open(filepath.Join("..", "ext4", "testdata", "std4k.img.gz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gz.Close()
+	zr, err := gzip.NewReader(gz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	imgBytes, err := io.ReadAll(zr)
+	_ = zr.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	imgFile := filepath.Join(t.TempDir(), "std4k.img")
+	if err := os.WriteFile(imgFile, imgBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(imgFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	extractDst := filepath.Join(t.TempDir(), "out")
+	var total int64
+	if err := extractExt4Dir(f, int64(len(imgBytes)), "/mpl_db", extractDst, &total); err != nil {
+		t.Fatalf("extractExt4Dir: %v", err)
+	}
+	if !isRegularFile(filepath.Join(extractDst, "a.db")) || !isRegularFile(filepath.Join(extractDst, "b.db")) {
+		t.Fatal("extractExt4Dir did not extract expected files from std4k.img")
+	}
+}

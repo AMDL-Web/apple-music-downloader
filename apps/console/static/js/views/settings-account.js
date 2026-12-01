@@ -54,6 +54,13 @@ export function AccountPanel() {
   const failure = mode === 'failed' ? managed.last_error || '' : null;
 
   return html`<div class="account">
+    ${managed && managed.native_available
+      ? html`<section class="account-block" aria-label="Native runtime">
+          <${Notice} role="info" icon="info">
+            <span>Native wrapper runtime is available on this machine (no QEMU needed, keeps signed-in accounts). Switch in Desktop Settings or run <code>amdl wrapper switch --native</code>.</span>
+          </${Notice}>
+        </section>`
+      : null}
     ${managed && managed.login_residue
       ? html`<p class="small account-residue"><${Icon} name="lock" size="sm" /><span>The guest's disk may still hold the last login's password until amdl clears it before the next start.</span></p>`
       : null}

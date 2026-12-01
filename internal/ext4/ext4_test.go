@@ -97,6 +97,57 @@ func TestReadFile(t *testing.T) {
 	}
 }
 
+func TestReadDir(t *testing.T) {
+	for _, image := range []string{"std4k", "std1k", "nocsum32", "modern4k", "ext2"} {
+		img := load(t, image)
+		entries, err := ReadDir(bytes.NewReader(img), int64(len(img)), "/mpl_db")
+		if err != nil {
+			t.Fatalf("%s /mpl_db: %v", image, err)
+		}
+		if len(entries) != 3 || entries[0] != (Entry{Name: "a.db"}) || entries[1] != (Entry{Name: "b.db"}) || entries[2] != (Entry{Name: "c.txt"}) {
+			t.Fatalf("%s /mpl_db = %+v, want [a.db b.db c.txt]", image, entries)
+		}
+		root, err := ReadDir(bytes.NewReader(img), int64(len(img)), "/")
+		if err != nil {
+			t.Fatalf("%s /: %v", image, err)
+		}
+		seen := map[string]bool{}
+		for _, e := range root {
+			seen[e.Name] = e.IsDir
+		}
+		if isDir, ok := seen["mpl_db"]; !ok || !isDir {
+			t.Fatalf("%s /: mpl_db entry = (%v, %v), want dir", image, ok, isDir)
+		}
+		if isDir, ok := seen["MUSIC_TOKEN"]; !ok || isDir {
+			t.Fatalf("%s /: MUSIC_TOKEN entry = (%v, %v), want file", image, ok, isDir)
+		}
+	}
+
+	std := load(t, "std4k")
+	if _, err := ReadDir(bytes.NewReader(std), int64(len(std)), "/nope"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("/nope: %v, want fs.ErrNotExist", err)
+	}
+	if _, err := ReadDir(bytes.NewReader(std), int64(len(std)), "/MUSIC_TOKEN"); err == nil {
+		t.Fatal("/MUSIC_TOKEN: expected error for non-directory")
+	}
+
+	big := load(t, "bigdir")
+	entries, err := ReadDir(bytes.NewReader(big), int64(len(big)), "/")
+	if err != nil {
+		t.Fatalf("bigdir /: %v", err)
+	}
+	found := false
+	for _, e := range entries {
+		if e.Name == "f01500" && !e.IsDir {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("bigdir /: missing f01500 among %d entries", len(entries))
+	}
+}
+
 func TestReadFileErrors(t *testing.T) {
 	std := load(t, "std4k")
 	inline := load(t, "inline")

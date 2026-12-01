@@ -23,11 +23,17 @@ type Guest struct {
 	// Rate is the download's speed in bytes per second, smoothed.
 	Rate float64
 	Err  string
-	// Latest is the guest the pin names now, once CheckGuestUpdate read
-	// it; an installed guest built from another commit can update to it.
-	Latest wrapperhost.Pin
+	// Latest is the QEMU guest the pin names now, once CheckGuestUpdate read
+	// it; LatestNative is the native-lite pin when running native-lite.
+	Latest       wrapperhost.Pin
+	LatestNative wrapperhost.NativePin
 	// Removing is an uninstall under way, as opposed to a download.
 	Removing bool
+	// Migrating is set while SwitchToNative copies existing accounts into the
+	// newly installed native-lite runtime.
+	Migrating bool
+	// Migrated is the number of accounts copied by the last SwitchToNative.
+	Migrated int
 	// Replaced is an install over a guest this build cannot run (NeedsUpdate):
 	// the backend that is running started without a wrapper, and starts
 	// again to run the new one.
@@ -51,9 +57,17 @@ func (s *Setup) checkGuest() {
 		s.Guest = Guest{State: Failed, Err: err.Error()}
 	}
 	if s.Guest.Size == 0 {
-		s.Guest.Size = wrapperhost.Builtin.Size
-		if !s.deps.Home.HasPayload(wrapperhost.Builtin.Lite) {
-			s.Guest.Size += wrapperhost.Builtin.Lite.Size
+		if s.Native {
+			if plat, err := wrapperhost.BuiltinNative.Platform(s.deps.GOOS, s.deps.GOARCH); err == nil && plat.Size > 0 {
+				s.Guest.Size = plat.Size
+			} else {
+				s.Guest.Size = 32 << 20
+			}
+		} else {
+			s.Guest.Size = wrapperhost.Builtin.Size
+			if !s.deps.Home.HasPayload(wrapperhost.Builtin.Lite) {
+				s.Guest.Size += wrapperhost.Builtin.Lite.Size
+			}
 		}
 	}
 }
@@ -61,10 +75,111 @@ func (s *Setup) checkGuest() {
 // reportEvery spaces the download progress handed to the UI thread.
 const reportEvery = 100 * time.Millisecond
 
-// InstallGuest downloads the current guest, checks its sha256 and installs
-// it, resuming a download a failure or a cancel left. Manager disks are
-// kept; a bare-lite disk is preserved separately for a fresh login.
-func (s *Setup) InstallGuest() { s.installGuest() }
+// InstallGuest downloads the current wrapper runtime (native-lite on supported
+// hosts, or the QEMU manager guest otherwise), checks its sha256 and installs
+// it, resuming a download a failure or a cancel left.
+func (s *Setup) InstallGuest() {
+	if s.deps.Home.NativeNext(s.deps.NativeHost) {
+		s.installNativeLite(false)
+		return
+	}
+	s.installGuest()
+}
+
+// SwitchToNative downloads the pinned native-lite runtime and migrates
+// existing signed-in accounts from the installed QEMU disk or legacy Linux
+// native directory without requiring a fresh login.
+func (s *Setup) SwitchToNative() {
+	if !s.deps.NativeHost {
+		return
+	}
+	s.installNativeLite(true)
+}
+
+// installNativeLite downloads and installs the native-lite runtime, optionally
+// migrating existing accounts from QEMU or legacy Linux native storage.
+func (s *Setup) installNativeLite(migrate bool) {
+	if s.Guest.State == Working {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	g := &s.Guest
+	replaces := g.NeedsUpdate() || migrate
+	*g = Guest{State: Working, Size: g.Size, Progress: wrapperhost.Progress{Phase: wrapperhost.Downloading}, cancel: cancel}
+	var last time.Time
+	report := func(p wrapperhost.Progress) {
+		now := s.deps.Now()
+		if p.Phase == wrapperhost.Downloading && p.Done < p.Total && now.Sub(last) < reportEvery {
+			return
+		}
+		last = now
+		s.post(func() {
+			if g.State == Working && g.cancel != nil {
+				g.update(p, now)
+			}
+		})
+	}
+	go func() {
+		var (
+			npin     wrapperhost.NativePin
+			plat     wrapperhost.NativePlatformPin
+			in       wrapperhost.Installed
+			resume   func() error
+			migrated int
+			err      error
+		)
+		if s.deps.NativePin == nil {
+			err = errors.New("no native-lite pin configured")
+		} else {
+			npin, err = s.deps.NativePin(ctx)
+		}
+		if err == nil {
+			plat, err = npin.Platform(s.deps.GOOS, s.deps.GOARCH)
+		}
+		if err == nil {
+			s.post(func() {
+				if g.State == Working {
+					g.Size = plat.Size
+				}
+			})
+			resume, err = s.pauseGuest()
+		}
+		if err == nil {
+			in, err = s.deps.Home.InstallNativeLite(ctx, s.deps.Fetcher, npin, s.deps.GOOS, s.deps.GOARCH, s.deps.Now(), report)
+		}
+		if err == nil && migrate {
+			s.post(func() {
+				if g.State == Working {
+					g.Migrating = true
+				}
+			})
+			mig, migErr := s.deps.Home.MigrateAccountsToNativeLite(s.deps.GOOS)
+			if migErr != nil {
+				err = migErr
+			} else {
+				migrated = mig.Accounts
+			}
+		}
+		canceled := errors.Is(ctx.Err(), context.Canceled)
+		cancel()
+		if resume != nil {
+			err = errors.Join(err, resume())
+		}
+		s.post(func() {
+			size := g.Size
+			switch {
+			case err == nil:
+				*g = Guest{State: Ready, Installed: in, Size: size, LatestNative: npin, Replaced: replaces, Migrated: migrated}
+				s.Recheck()
+			case canceled:
+				*g = Guest{Size: size}
+				s.checkGuest()
+			default:
+				*g = Guest{State: Failed, Err: err.Error(), Size: size}
+			}
+		})
+	}()
+}
 
 // installGuest stops the guest before replacing any files, then restores
 // whether it was enabled, including after a canceled or failed install.
@@ -106,7 +221,7 @@ func (s *Setup) installGuest() {
 					g.Size = size
 				}
 			})
-			in, err = s.deps.Home.Install(ctx, s.deps.Fetcher, pin, s.deps.Home.NativeNext(s.deps.NativeHost), s.deps.Now(), report)
+			in, err = s.deps.Home.Install(ctx, s.deps.Fetcher, pin, false, s.deps.Now(), report)
 		}
 		canceled := errors.Is(ctx.Err(), context.Canceled)
 		cancel()
@@ -155,7 +270,7 @@ func (s *Setup) CancelGuest() {
 	}
 }
 
-// ImportGuest installs a manager guest zip or a directory of its files.
+// ImportGuest installs a native-runtime or manager guest zip or directory.
 func (s *Setup) ImportGuest(path string) {
 	if s.Guest.State == Working {
 		return
@@ -166,7 +281,7 @@ func (s *Setup) ImportGuest(path string) {
 		resume, err := s.pauseGuest()
 		var in wrapperhost.Installed
 		if err == nil {
-			in, err = s.deps.Home.Import(path, s.deps.Home.NativeNext(s.deps.NativeHost), s.deps.Now())
+			in, err = s.deps.Home.ImportAuto(path, s.deps.GOOS, s.deps.GOARCH, s.deps.Now())
 		}
 		if resume != nil {
 			err = errors.Join(err, resume())
@@ -189,14 +304,28 @@ func (s *Setup) StartGuest() error { return s.deps.Home.SetEnabled(true) }
 // GuestLog is the guest's console log.
 func (s *Setup) GuestLog() string { return s.deps.Home.LogPath() }
 
-// UpdateAvailable reports whether the installed guest can update: always for
+// NativeAvailable reports whether this host can switch its installed QEMU or
+// legacy native wrapper to native-lite.
+func (g Guest) NativeAvailable(nativeHost bool) bool {
+	return g.State == Ready && nativeHost && !g.Installed.NativeLite()
+}
+
+// UpdateAvailable reports whether the installed runtime can update: always for
 // one this build cannot run (NeedsUpdate), whose update reads the pin itself,
-// and else when CheckGuestUpdate found a guest newer than the one installed,
-// or one that pins another wrapper-lite payload. A manager import with no
+// and else when CheckGuestUpdate found a build newer than the one installed,
+// or a guest that pins another wrapper-lite payload. A local import with no
 // commit is not compared.
 func (g Guest) UpdateAvailable() bool {
-	return g.NeedsUpdate() || g.State == Ready && g.Latest.Commit != "" &&
-		g.Installed.Commit != "" && (g.Latest.Commit != g.Installed.Commit || g.Latest.Lite.SHA256 != g.Installed.Lite.SHA256)
+	if g.NeedsUpdate() {
+		return true
+	}
+	if g.State != Ready || g.Installed.Commit == "" {
+		return false
+	}
+	if g.Installed.NativeLite() {
+		return g.LatestNative.Commit != "" && g.LatestNative.Commit != g.Installed.Commit
+	}
+	return g.Latest.Commit != "" && (g.Latest.Commit != g.Installed.Commit || g.Latest.Lite.SHA256 != g.Installed.Lite.SHA256)
 }
 
 // NeedsUpdate reports an installed guest this build cannot run, such as a
@@ -212,9 +341,25 @@ func (s *Setup) CheckGuestUpdate() {
 		return
 	}
 	s.updateChecked = s.deps.Now()
+	isNative := s.Guest.Installed.NativeLite()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
+		if isNative {
+			if s.deps.NativePin == nil {
+				return
+			}
+			npin, err := s.deps.NativePin(ctx)
+			if err != nil {
+				return
+			}
+			s.post(func() {
+				if s.Guest.State == Ready {
+					s.Guest.LatestNative = npin
+				}
+			})
+			return
+		}
 		pin, err := s.deps.Pin(ctx)
 		if err != nil {
 			return // no answer is no update; the next check asks again
@@ -230,13 +375,13 @@ func (s *Setup) CheckGuestUpdate() {
 // updateEvery spaces the reads of the current pin.
 const updateEvery = 10 * time.Minute
 
-// UpdateGuest installs the current guest over the one installed, keeping the
-// manager's disk, or setting aside a bare-lite disk, then restores its state.
+// UpdateGuest installs the current runtime over the one installed, keeping
+// signed-in accounts, then restores its running state.
 func (s *Setup) UpdateGuest() {
 	if !s.Guest.UpdateAvailable() {
 		return
 	}
-	s.installGuest()
+	s.InstallGuest()
 }
 
 // StopGuest stops the running guest; StartGuest lets it run again.

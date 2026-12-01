@@ -7,6 +7,7 @@ package setup
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -61,19 +62,22 @@ type Tool struct {
 // Deps are what Setup reaches outside the process through, replaced in
 // tests.
 type Deps struct {
-	GOOS string
+	GOOS   string
+	GOARCH string
 	// LookPath finds a program on PATH; Exists reports a file.
 	LookPath func(string) (string, error)
 	Exists   func(string) bool
 	// FFmpeg finds ffmpeg as the app runs it, from the settings' override.
 	FFmpeg func(override string) (path, source string, err error)
 	Home   wrapperhost.Home
-	// NativeHost is whether this computer can run the wrapper's manager
+	// NativeHost is whether this computer can run the wrapper natively
 	// without QEMU (wrapperhost.NativeHost).
 	NativeHost bool
-	// Pin names the guest download; Fetcher fetches it.
-	Pin     func(context.Context) (wrapperhost.Pin, error)
-	Fetcher wrapperhost.Fetcher
+	// Pin names the QEMU guest download; NativePin names the native-lite
+	// runtime manifest; Fetcher fetches either.
+	Pin       func(context.Context) (wrapperhost.Pin, error)
+	NativePin func(context.Context) (wrapperhost.NativePin, error)
+	Fetcher   wrapperhost.Fetcher
 	// Exec runs args to the end, writing what it prints to out.
 	Exec func(ctx context.Context, args []string, out func(string)) error
 	// Diagnose tests the amdl at address, as TestServer asks; nil tests it
@@ -126,6 +130,7 @@ func New(post func(func()), deps Deps) *Setup {
 func SystemDeps(resources string, home wrapperhost.Home, fetcher wrapperhost.Fetcher, pin func(context.Context) (wrapperhost.Pin, error)) Deps {
 	return Deps{
 		GOOS:     runtime.GOOS,
+		GOARCH:   runtime.GOARCH,
 		LookPath: exec.LookPath,
 		Exists:   exists,
 		FFmpeg: func(override string) (string, string, error) {
@@ -135,11 +140,19 @@ func SystemDeps(resources string, home wrapperhost.Home, fetcher wrapperhost.Fet
 		Home:       home,
 		NativeHost: wrapperhost.NativeHost(runtime.GOOS, runtime.GOARCH),
 		Pin:        pin,
-		Fetcher:    fetcher,
-		Exec:       execCommand,
-		Now:        time.Now,
+		NativePin: func(ctx context.Context) (wrapperhost.NativePin, error) {
+			p, _, err := wrapperhost.CurrentNativePin(ctx, &http.Client{}, runtime.GOOS, runtime.GOARCH)
+			return p, err
+		},
+		Fetcher: fetcher,
+		Exec:    execCommand,
+		Now:     time.Now,
 	}
 }
+
+// NativeHost reports whether this computer can run the native-lite wrapper
+// without QEMU.
+func (s *Setup) NativeHost() bool { return s.deps.NativeHost }
 
 func exists(p string) bool {
 	_, err := os.Stat(p)
