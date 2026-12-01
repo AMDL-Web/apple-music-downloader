@@ -86,7 +86,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           MYGO_UPDATER_PUBLIC_KEY: ${{ vars.MYGO_UPDATER_PUBLIC_KEY }}
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
-        run: make desktop VERSION="$VERSION" DESKTOP_PLATFORMS="$PLATFORMS"
+        run: make desktop VERSION="$VERSION" DESKTOP_PLATFORMS="$PLATFORMS" DESKTOP_FFMPEG_STRICT=1
 
       - name: Collect the packages
         working-directory: apps/desktop/build

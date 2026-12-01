@@ -190,6 +190,7 @@ dist-check: ## Build and render the release files as a release does, for a made-
 # set DESKTOP_BUNDLE_FFMPEG=0 to clean staged resources and build without it.
 DESKTOP_PLATFORMS ?= $(shell $(GO) env GOOS)/$(shell $(GO) env GOARCH)
 DESKTOP_BUNDLE_FFMPEG ?= 1
+DESKTOP_FFMPEG_STRICT ?= 0
 FFMPEG_CACHE_DIR ?= apps/desktop/.cache/ffmpeg
 DESKTOP_MYGO = cd apps/desktop && DESKTOP_VERSION=$(patsubst v%,%,$(VERSION)) MYGO_LDFLAGS="$(LDFLAGS)" $(GO) tool mygo build
 
@@ -197,7 +198,8 @@ desktop: ## Package the desktop app for DESKTOP_PLATFORMS (default: this machine
 	@if [ "$(DESKTOP_BUNDLE_FFMPEG)" = "0" ]; then \
 		$(GO) run ./tools/fetchffmpeg -clean -platforms "$(DESKTOP_PLATFORMS)" -out apps/desktop/resources; \
 	else \
-		$(GO) run ./tools/fetchffmpeg -pin apps/desktop/ffmpeg-pin.json -platforms "$(DESKTOP_PLATFORMS)" -out apps/desktop/resources -cache "$(FFMPEG_CACHE_DIR)"; \
+		strict=""; if [ "$(DESKTOP_FFMPEG_STRICT)" = "1" ]; then strict="-strict"; fi; \
+		$(GO) run ./tools/fetchffmpeg $$strict -pin apps/desktop/ffmpeg-pin.json -platforms "$(DESKTOP_PLATFORMS)" -out apps/desktop/resources -cache "$(FFMPEG_CACHE_DIR)"; \
 	fi
 	$(DESKTOP_MYGO) -platform $(DESKTOP_PLATFORMS)
 

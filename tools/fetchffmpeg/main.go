@@ -95,16 +95,34 @@ func main() {
 		outDir    = flag.String("out", "apps/desktop/resources", "resources root directory")
 		cacheDir  = flag.String("cache", "apps/desktop/.cache/ffmpeg", "directory to cache verified zip archives")
 		clean     = flag.Bool("clean", false, "remove staged ffmpeg resources for the requested platforms (or all) instead of fetching")
+		strict    = flag.Bool("strict", false, "fail when a requested non-web platform has no bundled FFmpeg pin")
 	)
 	flag.Parse()
 
-	if err := run(context.Background(), defaultFetcher(), *pinPath, *platforms, *outDir, *cacheDir, *clean); err != nil {
+	if err := run(context.Background(), defaultFetcher(), *pinPath, *platforms, *outDir, *cacheDir, *clean, *strict); err != nil {
 		fmt.Fprintf(os.Stderr, "fetchffmpeg: %v\n", err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, f *fetcher, pinPath, platformsArg, outDir, cacheDir string, clean bool) error {
+func isWebTarget(target string) bool {
+	return target == "web" || target == "js-wasm"
+}
+
+func dirsForTarget(target string) []string {
+	if isWebTarget(target) {
+		return nil
+	}
+	if target == "darwin-universal" {
+		// MyGo merges resources/darwin-arm64 and resources/darwin-amd64 into a
+		// universal macOS app bundle, so cleaning darwin/universal must clear
+		// both architecture directories as well.
+		return []string{"darwin-universal", "darwin-arm64", "darwin-amd64"}
+	}
+	return []string{target}
+}
+
+func run(ctx context.Context, f *fetcher, pinPath, platformsArg, outDir, cacheDir string, clean, strict bool) error {
 	targets, err := parsePlatforms(platformsArg)
 	if err != nil {
 		return err
@@ -120,12 +138,21 @@ func run(ctx context.Context, f *fetcher, pinPath, platformsArg, outDir, cacheDi
 		return err
 	}
 	for _, target := range targets {
-		if target == "web" {
+		if isWebTarget(target) {
 			continue
 		}
 		plat, ok := pin.Platforms[target]
 		if !ok {
-			return fmt.Errorf("platform %q is not pinned in %s", target, pinPath)
+			if strict {
+				return fmt.Errorf("platform %q is not pinned in %s", target, pinPath)
+			}
+			if err := cleanTargets(outDir, []string{target}); err != nil {
+				return fmt.Errorf("%s: clean stale resources: %w", target, err)
+			}
+			if f.stderr != nil {
+				fmt.Fprintf(f.stderr, "fetchffmpeg: %s has no bundled FFmpeg pin; building with system FFmpeg fallback\n", target)
+			}
+			continue
 		}
 		if err := f.stagePlatform(ctx, pin, target, plat, outDir, cacheDir); err != nil {
 			return fmt.Errorf("%s: %w", target, err)
@@ -139,11 +166,10 @@ func cleanTargets(outDir string, targets []string) error {
 		return os.RemoveAll(outDir)
 	}
 	for _, target := range targets {
-		if target == "web" {
-			continue
-		}
-		if err := os.RemoveAll(filepath.Join(outDir, target)); err != nil {
-			return err
+		for _, dir := range dirsForTarget(target) {
+			if err := os.RemoveAll(filepath.Join(outDir, dir)); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

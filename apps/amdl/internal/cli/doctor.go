@@ -42,13 +42,13 @@ func doctorCmd(*flag.FlagSet) func(e *env, args []string) error {
 		if err != nil {
 			return err
 		}
-		srv, onThisMachine := e.serverCheck(dirs)
+		srv, onThisMachine, runningFFmpeg := e.serverCheck(dirs)
 		checks := []check{srv}
 		if srv.Detail["simulate"] == true {
 			checks = append(checks, simulateCheck())
 		}
 		if onThisMachine {
-			checks = append(checks, ffmpegCheck(e, dirs))
+			checks = append(checks, ffmpegCheck(e, dirs, runningFFmpeg))
 		}
 		checks = append(checks, localCheck(dirs))
 		failed, hints := []string{}, []string{}
@@ -71,15 +71,16 @@ func doctorCmd(*flag.FlagSet) func(e *env, args []string) error {
 	}
 }
 
-// serverCheck reports the server a command would use, and whether that
-// server runs, or would run, on this machine's local files.
-func (e *env) serverCheck(dirs local.Dirs) (check, bool) {
+// serverCheck reports the server a command would use, whether that server
+// runs (or would run) on this machine's local files, and the ffmpeg path the
+// running local backend reports when attached to one.
+func (e *env) serverCheck(dirs local.Dirs) (check, bool, string) {
 	c := check{Name: "server", Required: true, Detail: map[string]any{}}
 	t, err := e.resolve()
 	if err != nil {
 		c.Detail["error"] = asCLIError(err).Message
 		c.Hint = "amdl context add <name> <url> for a server elsewhere, or amdl service install to run one here"
-		return c, true
+		return c, true, ""
 	}
 	rt, localUp := local.ReadRuntime(e.ctx, dirs)
 	if t.Embedded {
@@ -90,7 +91,7 @@ func (e *env) serverCheck(dirs local.Dirs) (check, bool) {
 			if !c.OK {
 				c.Hint = "the first --server embedded command needs --wrapper http://<host>:<port>"
 			}
-			return c, true
+			return c, true, ""
 		}
 		t.URL = rt.URL
 	}
@@ -98,14 +99,14 @@ func (e *env) serverCheck(dirs local.Dirs) (check, bool) {
 	cl, err := client.New(t.URL)
 	if err != nil {
 		c.Detail["error"] = err.Error()
-		return c, onThisMachine
+		return c, onThisMachine, ""
 	}
 	c.Detail["url"] = cl.Base()
 	raw, err := cl.Call(e.ctx, http.MethodGet, "/api/v1/system", nil, nil)
 	if err != nil {
 		c.Detail["error"] = asCLIError(err).Message
 		c.Hint = "is the backend running? amdl service status shows a local one"
-		return c, onThisMachine
+		return c, onThisMachine, ""
 	}
 	var sys struct {
 		Version  string              `json:"version"`
@@ -121,8 +122,12 @@ func (e *env) serverCheck(dirs local.Dirs) (check, bool) {
 	if sys.Simulate {
 		c.Detail["simulate"] = true
 	}
+	runningFFmpeg := ""
 	for _, tool := range sys.Tools {
 		c.Detail[tool.Name] = tool.Available
+		if onThisMachine && tool.Name == "ffmpeg" && tool.Available && tool.Path != "" {
+			runningFFmpeg = tool.Path
+		}
 		if !tool.Available && !sys.Simulate {
 			c.OK = false
 			c.Hint = tool.Name + " is missing on the server's host"
@@ -160,7 +165,7 @@ func (e *env) serverCheck(dirs local.Dirs) (check, bool) {
 			c.OK, c.Hint = false, what+": "+fix
 		}
 	}
-	return c, onThisMachine
+	return c, onThisMachine, runningFFmpeg
 }
 
 // simulateCheck warns that the server only pretends to download: records and
@@ -170,10 +175,26 @@ func simulateCheck() check {
 		Hint: "simulate mode is on: downloads finish without writing any file; turn it off with amdl config set simulate.enabled=false"}
 }
 
-// ffmpegCheck looks for the ffmpeg this machine's backend would run: the
-// local config's tools.ffmpeg, else the default.
-func ffmpegCheck(e *env, dirs local.Dirs) check {
+// ffmpegCheck looks for the ffmpeg this machine's backend runs: when attached
+// to a running local backend that already reports an executable ffmpeg (such
+// as the desktop app's bundled binary), check that executable; otherwise check
+// the local config's tools.ffmpeg or the default on PATH.
+func ffmpegCheck(e *env, dirs local.Dirs, runningFFmpeg string) check {
 	c := check{Name: "ffmpeg", Required: true, Detail: map[string]any{}}
+	if runningFFmpeg != "" {
+		if path, err := exec.LookPath(runningFFmpeg); err == nil {
+			c.OK = true
+			c.Detail["source"] = "running_backend"
+			c.Detail["path"] = path
+			if v, err := media.FFmpegVersion(e.ctx, path); err == nil {
+				c.Detail["version"] = v
+				if media.FFmpegOutdated(v) {
+					c.Hint = fmt.Sprintf("ffmpeg %s works, but %d or later is recommended: older versions can write an ALAC track's duration one partial frame short", v, media.RecommendedFFmpegMajor)
+				}
+			}
+			return c
+		}
+	}
 	name := config.Default().Tools.FFmpeg
 	if cfg, err := config.Load(local.Backend{Dirs: dirs}.ConfigPath()); err == nil {
 		name = cfg.Tools.FFmpeg

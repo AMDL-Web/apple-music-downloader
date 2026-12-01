@@ -122,7 +122,7 @@ func TestFetchCacheVerifyStageAndClean(t *testing.T) {
 	cacheDir := filepath.Join(root, "cache")
 	f := newTestFetcher(srv)
 
-	if err := run(context.Background(), f, pinPath, "linux/amd64,web", outDir, cacheDir, false); err != nil {
+	if err := run(context.Background(), f, pinPath, "linux/amd64,web,js/wasm", outDir, cacheDir, false, true); err != nil {
 		t.Fatalf("first run: %v", err)
 	}
 	if got := hits.Load(); got != 1 {
@@ -148,7 +148,7 @@ func TestFetchCacheVerifyStageAndClean(t *testing.T) {
 	}
 
 	// Second run reuses the verified cached ZIP without hitting HTTP.
-	if err := run(context.Background(), f, pinPath, "linux/amd64", outDir, cacheDir, false); err != nil {
+	if err := run(context.Background(), f, pinPath, "linux/amd64", outDir, cacheDir, false, true); err != nil {
 		t.Fatalf("second run: %v", err)
 	}
 	if got := hits.Load(); got != 1 {
@@ -160,7 +160,7 @@ func TestFetchCacheVerifyStageAndClean(t *testing.T) {
 	if err := os.WriteFile(cachedZip, []byte("corrupted"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := run(context.Background(), f, pinPath, "linux/amd64", outDir, cacheDir, false); err != nil {
+	if err := run(context.Background(), f, pinPath, "linux/amd64", outDir, cacheDir, false, true); err != nil {
 		t.Fatalf("third run after cache corruption: %v", err)
 	}
 	if got := hits.Load(); got != 2 {
@@ -168,7 +168,7 @@ func TestFetchCacheVerifyStageAndClean(t *testing.T) {
 	}
 
 	// -clean removes staged resources for the target platform.
-	if err := run(context.Background(), f, pinPath, "linux/amd64", outDir, cacheDir, true); err != nil {
+	if err := run(context.Background(), f, pinPath, "linux/amd64", outDir, cacheDir, true, false); err != nil {
 		t.Fatalf("clean run: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(outDir, "linux-amd64")); !os.IsNotExist(err) {
@@ -217,7 +217,7 @@ func TestFetchRejectsBadChecksumAndDisallowedRedirect(t *testing.T) {
 			},
 		},
 	})
-	if err := run(context.Background(), f, badHashPin, "darwin/arm64", filepath.Join(root, "out1"), filepath.Join(root, "cache1"), false); err == nil || !strings.Contains(err.Error(), "sha256 mismatch") {
+	if err := run(context.Background(), f, badHashPin, "darwin/arm64", filepath.Join(root, "out1"), filepath.Join(root, "cache1"), false, true); err == nil || !strings.Contains(err.Error(), "sha256 mismatch") {
 		t.Fatalf("bad checksum err = %v, want sha256 mismatch", err)
 	}
 
@@ -237,7 +237,7 @@ func TestFetchRejectsBadChecksumAndDisallowedRedirect(t *testing.T) {
 			},
 		},
 	})
-	if err := run(context.Background(), f, badRedirPin, "darwin/arm64", filepath.Join(root, "out2"), filepath.Join(root, "cache2"), false); err == nil || !strings.Contains(err.Error(), "disallowed host") {
+	if err := run(context.Background(), f, badRedirPin, "darwin/arm64", filepath.Join(root, "out2"), filepath.Join(root, "cache2"), false, true); err == nil || !strings.Contains(err.Error(), "disallowed host") {
 		t.Fatalf("bad redirect err = %v, want disallowed host", err)
 	}
 }
@@ -346,6 +346,50 @@ func TestRepoPinFileIsValid(t *testing.T) {
 		}
 		if err := f.validateURL(u); err != nil {
 			t.Fatalf("%s: url %q rejected: %v", target, plat.URL, err)
+		}
+	}
+}
+
+func TestUnpinnedTargetsFallbackAndUniversalClean(t *testing.T) {
+	root := t.TempDir()
+	pinPath := filepath.Join("..", "..", "apps", "desktop", "ffmpeg-pin.json")
+	outDir := filepath.Join(root, "resources")
+	cacheDir := filepath.Join(root, "cache")
+
+	// Seed prior split macOS resource directories as a split build would leave.
+	for _, dir := range []string{"darwin-arm64", "darwin-amd64", "linux-arm64"} {
+		if err := os.MkdirAll(filepath.Join(outDir, dir, "bin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var stderr bytes.Buffer
+	f := &fetcher{stderr: &stderr}
+
+	// Non-strict local build skips unpinned linux/arm64 and cleans stale resources.
+	if err := run(context.Background(), f, pinPath, "linux/arm64", outDir, cacheDir, false, false); err != nil {
+		t.Fatalf("non-strict linux/arm64: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(outDir, "linux-arm64")); !os.IsNotExist(err) {
+		t.Fatalf("stale linux-arm64 dir remained: %v", err)
+	}
+	if !strings.Contains(stderr.String(), "system FFmpeg fallback") {
+		t.Fatalf("stderr = %q, want fallback notice", stderr.String())
+	}
+
+	// Strict CI mode rejects unpinned linux/arm64.
+	if err := run(context.Background(), f, pinPath, "linux/arm64", outDir, cacheDir, false, true); err == nil || !strings.Contains(err.Error(), "not pinned") {
+		t.Fatalf("strict linux/arm64 err = %v, want not pinned", err)
+	}
+
+	// Cleaning darwin/universal removes both split macOS directories so MyGo does
+	// not try to merge differing BUILD_INFO.txt files.
+	if err := run(context.Background(), f, pinPath, "darwin/universal", outDir, cacheDir, true, false); err != nil {
+		t.Fatalf("clean darwin/universal: %v", err)
+	}
+	for _, dir := range []string{"darwin-arm64", "darwin-amd64"} {
+		if _, err := os.Stat(filepath.Join(outDir, dir)); !os.IsNotExist(err) {
+			t.Fatalf("%s remained after darwin/universal clean: %v", dir, err)
 		}
 	}
 }
