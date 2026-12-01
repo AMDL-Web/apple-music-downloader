@@ -385,6 +385,9 @@ func (u *Updater) Cancel() {
 	} else {
 		u.State = PhaseIdle
 	}
+	if u.Prefs.AutoCheck && u.CanCheck() {
+		u.schedule(u.deps.CheckInterval)
+	}
 }
 
 // Restart relaunches the app into the installed update.
@@ -577,6 +580,9 @@ func (u *Updater) beginInstall(rel *Release) {
 				if errors.Is(err, context.Canceled) {
 					u.Downloaded, u.Total = 0, 0
 					u.State = PhaseAvailable
+					if u.Prefs.AutoCheck && u.CanCheck() {
+						u.schedule(u.deps.CheckInterval)
+					}
 					return
 				}
 				u.State = PhaseFailed

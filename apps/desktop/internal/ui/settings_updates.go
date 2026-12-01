@@ -126,7 +126,7 @@ func (a *App) updateStatusCard(c *ui.Context, k *Tokens, u *updater.Updater) {
 		}
 		updateRow(c, k, updateGlyphNew, title, status, func() {
 			if u.CanInstall && rel != nil && rel.Install != nil {
-				if button(c, k, buttonPrimary, "Install & restart", nil).Clicked() {
+				if button(c, k, buttonPrimary, "Install update", nil).Clicked() {
 					u.Install()
 				}
 				if button(c, k, buttonPlain, "Release notes", nil).Clicked() {

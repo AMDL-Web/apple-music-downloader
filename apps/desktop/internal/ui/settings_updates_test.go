@@ -76,7 +76,7 @@ func TestSettingsUpdatesInstallAndRestartFlow(t *testing.T) {
 	if err := tt.Click("Check for updates"); err != nil {
 		t.Fatal(err)
 	}
-	drain(tt, func() bool { return tt.HasText("Install & restart") })
+	drain(tt, func() bool { return tt.HasText("Install update") })
 
 	if !tt.HasText("v2.2.0 is available") || !tt.HasText("Update available") {
 		t.Fatalf("expected available status and sidebar prompt: %q", tt.Texts())
@@ -88,7 +88,7 @@ func TestSettingsUpdatesInstallAndRestartFlow(t *testing.T) {
 		t.Fatalf("Release notes opened %q", act.openedURL)
 	}
 
-	if err := tt.Click("Install & restart"); err != nil {
+	if err := tt.Click("Install update"); err != nil {
 		t.Fatal(err)
 	}
 	drain(tt, func() bool { return tt.HasText("Cancel") })
@@ -202,8 +202,8 @@ func TestSettingsUpdatesReadOnlyInstallOpensRelease(t *testing.T) {
 		tt.Frame()
 	}
 
-	if tt.HasText("Install & restart") || !tt.HasText("Open release") {
-		t.Fatalf("read-only install should show Open release, not Install & restart: %q", tt.Texts())
+	if tt.HasText("Install update") || !tt.HasText("Open release") {
+		t.Fatalf("read-only install should show Open release, not Install update: %q", tt.Texts())
 	}
 	if err := tt.Click("Open release"); err != nil {
 		t.Fatal(err)

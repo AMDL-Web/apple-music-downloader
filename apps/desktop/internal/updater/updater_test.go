@@ -280,6 +280,44 @@ func TestFallbackCheckForReadOnlyInstall(t *testing.T) {
 	})
 }
 
+func TestCancelReschedulesAutomaticChecks(t *testing.T) {
+	var checks atomic.Int32
+	installStarted := make(chan struct{}, 1)
+	h := newHarness(t, Deps{
+		Enabled:        func() bool { return true },
+		CurrentVersion: func() string { return "2.1.2" },
+		FirstDelay:     5 * time.Millisecond,
+		CheckInterval:  10 * time.Millisecond,
+		Check: func(context.Context) (*Release, error) {
+			n := checks.Add(1)
+			if n == 1 {
+				return &Release{
+					Version: "2.2.0",
+					Install: func(ctx context.Context, _ func(int64, int64)) error {
+						installStarted <- struct{}{}
+						<-ctx.Done()
+						return ctx.Err()
+					},
+				}, nil
+			}
+			return nil, nil
+		},
+	})
+
+	h.onUI(func(u *Updater) {
+		u.ApplyPreferences(Preferences{AutoCheck: true})
+		u.Start()
+	})
+	h.waitFor(t, func(u *Updater) bool { return u.State == PhaseAvailable })
+
+	h.onUI(func(u *Updater) { u.Install() })
+	<-installStarted
+	h.onUI(func(u *Updater) { u.Cancel() })
+
+	// After cancelling, automatic checks resume and pick up the next result.
+	h.waitFor(t, func(u *Updater) bool { return u.State == PhaseUpToDate && checks.Load() >= 2 })
+}
+
 func TestDevBuildSkipsChecksAndExplainsOnManualCheck(t *testing.T) {
 	h := newHarness(t, Deps{
 		Enabled:        func() bool { return false },
