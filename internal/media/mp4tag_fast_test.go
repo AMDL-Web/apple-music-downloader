@@ -861,3 +861,325 @@ func TestRewriteLyricsPreservesRaw64BitCatalogIDAtom(t *testing.T) {
 		t.Fatalf("tags after rewrite = %+v", got)
 	}
 }
+
+type rawFreeformAtom struct {
+	mean   string
+	name   string
+	values []string
+	types  []uint32
+}
+
+// readRawFreeformAtoms parses moov.udta.meta.ilst directly from raw MP4 bytes
+// so tests verify exact atom count, namespace, UTF-8 data types, and value
+// order independently of go-mp4tag's own reader.
+func readRawFreeformAtoms(t *testing.T, path string) []rawFreeformAtom {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ilst := findTestMP4Box(raw, "moov", "udta", "meta", "ilst")
+	if len(ilst) < 8 {
+		t.Fatalf("missing ilst box in %s", path)
+	}
+	var atoms []rawFreeformAtom
+	for off := 8; off < len(ilst); {
+		typ, boxEnd, hdr, err := nextMP4Box(ilst, off, len(ilst))
+		if err != nil {
+			t.Fatalf("parse ilst child at %d: %v", off, err)
+		}
+		if typ == "----" {
+			var atom rawFreeformAtom
+			for c := off + hdr; c < boxEnd; {
+				ctyp, cend, chdr, err := nextMP4Box(ilst, c, boxEnd)
+				if err != nil {
+					t.Fatalf("parse ---- child at %d: %v", c, err)
+				}
+				payload := ilst[c+chdr : cend]
+				switch ctyp {
+				case "mean":
+					if len(payload) < 4 {
+						t.Fatalf("short mean box: %x", payload)
+					}
+					atom.mean = string(payload[4:])
+				case "name":
+					if len(payload) < 4 {
+						t.Fatalf("short name box: %x", payload)
+					}
+					atom.name = string(payload[4:])
+				case "data":
+					if len(payload) < 8 {
+						t.Fatalf("short data box: %x", payload)
+					}
+					atom.types = append(atom.types, binary.BigEndian.Uint32(payload[:4]))
+					atom.values = append(atom.values, string(payload[8:]))
+				}
+				c = cend
+			}
+			atoms = append(atoms, atom)
+		}
+		off = boxEnd
+	}
+	return atoms
+}
+
+func readRawAtomUTF8(t *testing.T, raw []byte, atomType string) string {
+	t.Helper()
+	box := findTestMP4Box(raw, "moov", "udta", "meta", "ilst", atomType)
+	if len(box) < 24 {
+		t.Fatalf("missing or short %q atom: %x", atomType, box)
+	}
+	dataBox := findTestMP4Box(box[8:], "data")
+	if len(dataBox) < 16 {
+		t.Fatalf("missing or short data box inside %q: %x", atomType, box)
+	}
+	return string(dataBox[16:])
+}
+
+func findRawFreeformAtoms(atoms []rawFreeformAtom, name string) []rawFreeformAtom {
+	var matched []rawFreeformAtom
+	for _, a := range atoms {
+		if a.name == name {
+			matched = append(matched, a)
+		}
+	}
+	return matched
+}
+
+func assertSingleFreeformAtom(t *testing.T, atoms []rawFreeformAtom, name string, want []string) {
+	t.Helper()
+	matched := findRawFreeformAtoms(atoms, name)
+	if len(want) == 0 {
+		if len(matched) != 0 {
+			t.Fatalf("found %d %q freeform atom(s) %+v, want none", len(matched), name, matched)
+		}
+		return
+	}
+	if len(matched) != 1 {
+		t.Fatalf("found %d %q freeform atoms, want exactly 1: %+v", len(matched), name, matched)
+	}
+	got := matched[0]
+	if got.mean != "com.apple.iTunes" {
+		t.Fatalf("%q mean = %q, want com.apple.iTunes", name, got.mean)
+	}
+	if len(got.values) != len(want) {
+		t.Fatalf("%q data values = %q, want %q", name, got.values, want)
+	}
+	for i := range want {
+		if got.types[i] != 1 {
+			t.Fatalf("%q data[%d] type = %d, want 1 (UTF-8)", name, i, got.types[i])
+		}
+		if got.values[i] != want[i] {
+			t.Fatalf("%q data[%d] = %q, want %q", name, i, got.values[i], want[i])
+		}
+	}
+}
+
+func TestWriteMetadataMultiArtistTagsAndSeparator(t *testing.T) {
+	payload := bytes.Repeat([]byte("audio-payload-"), 256)
+	for _, layout := range []struct {
+		name      string
+		moovFirst bool
+	}{
+		{name: "tail-moov-fast", moovFirst: false},
+		{name: "front-moov-legacy", moovFirst: true},
+	} {
+		t.Run(layout.name, func(t *testing.T) {
+			base := metadataTestMP4(payload, layout.moovFirst)
+
+			t.Run("default separator keeps Apple credit and writes multi-data ARTISTS and ALBUMARTISTS", func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "track.m4a")
+				if err := os.WriteFile(path, base, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				p := newMP4Processor(config.Default())
+				song := applemusic.Song{
+					ID:           "149257852",
+					Name:         "360",
+					ArtistName:   "Charli xcx, Robyn & Yung Lean",
+					Artists:      []string{"Charli xcx", "Robyn", "Yung Lean"},
+					AlbumName:    "Brat",
+					AlbumArtist:  "Charli xcx & Robyn",
+					AlbumArtists: []string{"Charli xcx", "Robyn"},
+					TrackNumber:  1,
+				}
+				if err := p.writeMetadata(context.Background(), path, song, "[00:01.00]old", nil); err != nil {
+					t.Fatalf("writeMetadata: %v", err)
+				}
+				got := readTestMP4Tags(t, path)
+				if got.Artist != "Charli xcx, Robyn & Yung Lean" || got.AlbumArtist != "Charli xcx & Robyn" {
+					t.Fatalf("default tags = Artist:%q AlbumArtist:%q", got.Artist, got.AlbumArtist)
+				}
+				atoms := readRawFreeformAtoms(t, path)
+				assertSingleFreeformAtom(t, atoms, "ARTISTS", []string{"Charli xcx", "Robyn", "Yung Lean"})
+				assertSingleFreeformAtom(t, atoms, "ALBUMARTISTS", []string{"Charli xcx", "Robyn"})
+
+				// Two consecutive lyrics-only rewrites must preserve multi-data atoms and cnID without duplicating values.
+				for _, lrc := range []string{"[00:01.00]rev1", "[00:01.00]rev2"} {
+					if err := writeMP4Tags(path, &mp4tag.MP4Tags{Lyrics: lrc}); err != nil {
+						t.Fatalf("rewrite lyrics %q: %v", lrc, err)
+					}
+				}
+				atomsAfter := readRawFreeformAtoms(t, path)
+				assertSingleFreeformAtom(t, atomsAfter, "ARTISTS", []string{"Charli xcx", "Robyn", "Yung Lean"})
+				assertSingleFreeformAtom(t, atomsAfter, "ALBUMARTISTS", []string{"Charli xcx", "Robyn"})
+				if gotID := readMP4CatalogID(path); gotID != 149257852 {
+					t.Fatalf("cnID after lyrics rewrites = %d, want 149257852", gotID)
+				}
+			})
+
+			t.Run("configured separator formats ©ART and aART while preserving sort and performer", func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "track.m4a")
+				if err := os.WriteFile(path, base, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				cfg := config.Default()
+				cfg.Download.ArtistSeparator = "; "
+				p := newMP4Processor(cfg)
+				song := applemusic.Song{
+					ID:           "149257853",
+					Name:         "360",
+					ArtistName:   "Charli xcx, Robyn & Yung Lean",
+					Artists:      []string{"Charli xcx", "Robyn", "Yung Lean"},
+					AlbumName:    "Brat",
+					AlbumArtist:  "Charli xcx & Robyn",
+					AlbumArtists: []string{"Charli xcx", "Robyn"},
+					TrackNumber:  1,
+				}
+				if err := p.writeMetadata(context.Background(), path, song, "", nil); err != nil {
+					t.Fatalf("writeMetadata: %v", err)
+				}
+				got := readTestMP4Tags(t, path)
+				if got.Artist != "Charli xcx; Robyn; Yung Lean" {
+					t.Fatalf("Artist = %q, want Charli xcx; Robyn; Yung Lean", got.Artist)
+				}
+				if got.AlbumArtist != "Charli xcx; Robyn" {
+					t.Fatalf("AlbumArtist = %q, want Charli xcx; Robyn", got.AlbumArtist)
+				}
+				if got.Custom["PERFORMER"] != "Charli xcx, Robyn & Yung Lean" {
+					t.Fatalf("PERFORMER mutated: %q", got.Custom["PERFORMER"])
+				}
+				raw, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if gotSoar := readRawAtomUTF8(t, raw, "soar"); gotSoar != "Charli xcx, Robyn & Yung Lean" {
+					t.Fatalf("soar = %q, want original Apple credit", gotSoar)
+				}
+				if gotSoaa := readRawAtomUTF8(t, raw, "soaa"); gotSoaa != "Charli xcx & Robyn" {
+					t.Fatalf("soaa = %q, want original Apple album credit", gotSoaa)
+				}
+				atoms := readRawFreeformAtoms(t, path)
+				assertSingleFreeformAtom(t, atoms, "ARTISTS", []string{"Charli xcx", "Robyn", "Yung Lean"})
+				assertSingleFreeformAtom(t, atoms, "ALBUMARTISTS", []string{"Charli xcx", "Robyn"})
+			})
+
+			t.Run("single band with ampersand and compilation album stay intact", func(t *testing.T) {
+				cfg := config.Default()
+				cfg.Download.ArtistSeparator = "; "
+				p := newMP4Processor(cfg)
+
+				bandPath := filepath.Join(t.TempDir(), "band.m4a")
+				if err := os.WriteFile(bandPath, base, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				bandSong := applemusic.Song{
+					ID:           "100",
+					Name:         "The Boxer",
+					ArtistName:   "Simon & Garfunkel",
+					Artists:      []string{"Simon & Garfunkel"},
+					AlbumName:    "Bridge Over Troubled Water",
+					AlbumArtist:  "Simon & Garfunkel",
+					AlbumArtists: []string{"Simon & Garfunkel"},
+				}
+				if err := p.writeMetadata(context.Background(), bandPath, bandSong, "", nil); err != nil {
+					t.Fatalf("writeMetadata band: %v", err)
+				}
+				gotBand := readTestMP4Tags(t, bandPath)
+				if gotBand.Artist != "Simon & Garfunkel" || gotBand.AlbumArtist != "Simon & Garfunkel" {
+					t.Fatalf("band tags = Artist:%q AlbumArtist:%q", gotBand.Artist, gotBand.AlbumArtist)
+				}
+				bandAtoms := readRawFreeformAtoms(t, bandPath)
+				assertSingleFreeformAtom(t, bandAtoms, "ARTISTS", nil)
+				assertSingleFreeformAtom(t, bandAtoms, "ALBUMARTISTS", nil)
+
+				compPath := filepath.Join(t.TempDir(), "comp.m4a")
+				if err := os.WriteFile(compPath, base, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				compSong := applemusic.Song{
+					ID:           "101",
+					Name:         "Take On Me",
+					ArtistName:   "a-ha & Morten Harket",
+					Artists:      []string{"a-ha", "Morten Harket"},
+					AlbumName:    "80's Pop Classics",
+					AlbumArtist:  "Various Artists",
+					AlbumArtists: nil,
+				}
+				if err := p.writeMetadata(context.Background(), compPath, compSong, "", nil); err != nil {
+					t.Fatalf("writeMetadata compilation: %v", err)
+				}
+				gotComp := readTestMP4Tags(t, compPath)
+				if gotComp.Artist != "a-ha; Morten Harket" || gotComp.AlbumArtist != "Various Artists" {
+					t.Fatalf("compilation tags = Artist:%q AlbumArtist:%q", gotComp.Artist, gotComp.AlbumArtist)
+				}
+				compAtoms := readRawFreeformAtoms(t, compPath)
+				assertSingleFreeformAtom(t, compAtoms, "ARTISTS", []string{"a-ha", "Morten Harket"})
+				assertSingleFreeformAtom(t, compAtoms, "ALBUMARTISTS", nil)
+			})
+
+			t.Run("full re-tag replaces ARTISTS cleanly without duplicating values or dropping unrelated custom atoms", func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "retag.m4a")
+				if err := os.WriteFile(path, base, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				// Seed an unrelated multi-value custom atom and initial ARTISTS.
+				if err := writeMP4TagsWithCatalogID(path, &mp4tag.MP4Tags{
+					Title:       "Seed",
+					Custom:      map[string]string{"KEEPME": "v1", "ARTISTS": "Old1"},
+					OtherCustom: map[string][]string{"KEEPME": {"v2"}, "ARTISTS": {"Old2", "Old3"}},
+				}, 999); err != nil {
+					t.Fatalf("seed tags: %v", err)
+				}
+
+				p := newMP4Processor(config.Default())
+				// Re-tag from 3 old artists to 2 new artists.
+				if err := p.writeMetadata(context.Background(), path, applemusic.Song{
+					ID:           "999",
+					Name:         "Retagged",
+					ArtistName:   "Alpha & Beta",
+					Artists:      []string{"Alpha", "Beta"},
+					AlbumName:    "Album",
+					AlbumArtist:  "Alpha & Beta",
+					AlbumArtists: []string{"Alpha", "Beta"},
+				}, "", nil); err != nil {
+					t.Fatalf("retag 3->2: %v", err)
+				}
+				atoms := readRawFreeformAtoms(t, path)
+				assertSingleFreeformAtom(t, atoms, "ARTISTS", []string{"Alpha", "Beta"})
+				assertSingleFreeformAtom(t, atoms, "ALBUMARTISTS", []string{"Alpha", "Beta"})
+				assertSingleFreeformAtom(t, atoms, "KEEPME", []string{"v1", "v2"})
+
+				// Re-tag from 2 artists down to 1 artist: ARTISTS and ALBUMARTISTS must be removed.
+				if err := p.writeMetadata(context.Background(), path, applemusic.Song{
+					ID:           "999",
+					Name:         "Solo",
+					ArtistName:   "Alpha",
+					Artists:      []string{"Alpha"},
+					AlbumName:    "Album",
+					AlbumArtist:  "Alpha",
+					AlbumArtists: []string{"Alpha"},
+				}, "", nil); err != nil {
+					t.Fatalf("retag 2->1: %v", err)
+				}
+				atomsSolo := readRawFreeformAtoms(t, path)
+				assertSingleFreeformAtom(t, atomsSolo, "ARTISTS", nil)
+				assertSingleFreeformAtom(t, atomsSolo, "ALBUMARTISTS", nil)
+				assertSingleFreeformAtom(t, atomsSolo, "KEEPME", []string{"v1", "v2"})
+				if gotID := readMP4CatalogID(path); gotID != 999 {
+					t.Fatalf("cnID after retags = %d, want 999", gotID)
+				}
+			})
+		})
+	}
+}

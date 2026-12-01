@@ -157,6 +157,13 @@ func mergeResolvedSong(song, initial applemusic.Song) applemusic.Song {
 func preserveCollectionTrackContext(song, initial applemusic.Song) applemusic.Song {
 	song.AlbumID = firstNonEmpty(initial.AlbumID, song.AlbumID)
 	song.AlbumName = firstNonEmpty(initial.AlbumName, song.AlbumName)
+	song.AlbumArtist = firstNonEmpty(initial.AlbumArtist, song.AlbumArtist)
+	if initial.AlbumID != "" || initial.AlbumArtist != "" || len(initial.AlbumArtists) > 0 {
+		// Keep the collection album's own structured album artist list,
+		// including an empty list on compilations so a multi-artist default
+		// album from SongMetadata cannot leak onto "Various Artists".
+		song.AlbumArtists = append([]string(nil), initial.AlbumArtists...)
+	}
 	song.ArtworkURL = firstNonEmpty(initial.ArtworkURL, song.ArtworkURL)
 	if initial.TrackNumber > 0 {
 		song.TrackNumber = initial.TrackNumber

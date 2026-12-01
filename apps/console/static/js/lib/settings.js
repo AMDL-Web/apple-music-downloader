@@ -192,7 +192,7 @@ export const FIELDS = [
     section: 'files',
     type: 'text',
     label: 'Multi-artist separator',
-    help: 'Joins multiple artists in path templates, such as "; ", or leave blank to keep Apple’s wording.',
+    help: 'Joins multiple artists in path templates and embedded M4A artist tags, such as "; ", or leave blank to keep Apple’s wording.',
     defaultValue: '',
   },
   // Lyrics & artwork
