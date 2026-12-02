@@ -410,8 +410,8 @@ func markButton(c *ui.Context, k *Tokens, text string, kind pillKind, ic *ui.SVG
 	return b
 }
 
-func explicitBadge(c *ui.Context, k *Tokens) {
-	ui.Box(c).Size(15, 15).Radius(radiusInner).Background(k.Faint.Alpha(0.35)).Center().Children(func() {
+func explicitBadge(c *ui.Context, k *Tokens) ui.Element {
+	return ui.Box(c).Size(15, 15).Radius(radiusInner).Background(k.Faint.Alpha(0.35)).Center().Children(func() {
 		ui.Text(c, "E").FontSize(9.5).FontWeight(700).TextColor(k.Fg)
 	})
 }

@@ -93,24 +93,34 @@ func (a *App) collectionHero(c *ui.Context, k *Tokens, l heroLayout, h heroSpec)
 		h.cover(l.cover)
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).MinHeight(l.cover).Gap(12).Justify(ui.SpaceBetween).Children(func() {
 			ui.Column(c).Gap(12).Children(func() {
-				a.flyLabel(label(c, k, h.kicker).TextColor(hc.label), h.kicker, hc.label)
+				kickerEl := label(c.Key("kicker:"+h.kicker), k, h.kicker).TextColor(hc.label)
+				a.restFadeTransition(kickerEl)
+				a.flyLabel(kickerEl, h.kicker, hc.label)
 				size := l.titleSize(c, h.title)
-				a.flyText(c, display(c, titleBreak(c, h.title, size, l.width), size).TextColor(hc.title).MaxLines(2).Ellipsis("…"), partTitle, displaySpan(h.title, size), hc.title, l.width)
+				titleEl := display(c.Key("title:"+h.title), titleBreak(c, h.title, size, l.width), size).TextColor(hc.title).MaxLines(2).Ellipsis("…")
+				a.restFadeTransition(titleEl)
+				a.flyText(c, titleEl, partTitle, displaySpan(h.title, size), hc.title, l.width)
 				ui.Row(c).Gap(10).AlignItems(ui.Center).Wrap().Children(func() {
 					if h.artist != "" {
 						ink := hc.title.Mix(hc.meta, 0.4)
-						a.flyText(c, ui.Text(c, h.artist).FontSize(heroArtist).TextColor(ink).SingleLine().Ellipsis("…").Shrink(1), partArtist, ui.Span{Text: h.artist, Size: heroArtist}, ink, l.width)
+						artistEl := ui.Text(c.Key("artist:"+h.artist), h.artist).FontSize(heroArtist).TextColor(ink).SingleLine().Ellipsis("…").Shrink(1)
+						a.restFadeTransition(artistEl)
+						a.flyText(c, artistEl, partArtist, ui.Span{Text: h.artist, Size: heroArtist}, ink, l.width)
 					}
 					if h.quality != "" || h.tags != nil {
 						var quality ui.Element
-						row := ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+						row := ui.Row(c.Key("tags")).Gap(10).AlignItems(ui.Center)
+						a.restFadeTransition(row)
+						row.Children(func() {
 							if h.quality != "" {
 								quality = a.qualityTag(c, k, h.quality, h.hi, hc.meta)
 							}
 							if h.tags != nil {
-								rest := ui.Row(c).Gap(10).AlignItems(ui.Center).Children(h.tags)
+								rest := ui.Row(c.Key("tags-rest")).Gap(10).AlignItems(ui.Center).Children(h.tags)
 								if a.tagFlies() {
 									a.flyFade(rest)
+								} else {
+									a.restFadeTransition(rest)
 								}
 							}
 						})
@@ -138,8 +148,12 @@ func (a *App) collectionHero(c *ui.Context, k *Tokens, l heroLayout, h heroSpec)
 // once. In a flight the tag is the flight's (flyTags).
 func (a *App) qualityTag(c *ui.Context, k *Tokens, q string, hi bool, fg ui.Color) ui.Element {
 	el := tag(c.Key("quality:"+q), k, q, hi, fg)
-	if a.PageMotion && !a.fly.moving {
-		el.Transition(swapMotion(el, fadeOut))
+	if a.PageMotion {
+		if a.fly.moving {
+			el.Transition(ui.ElementTransition{Duration: -1, Colors: true})
+		} else {
+			el.Transition(swapMotion(el, fadeOut))
+		}
 	}
 	return el
 }
@@ -171,4 +185,26 @@ func swapMotion(el ui.Element, gone ui.Motion) ui.ElementTransition {
 		return ui.ElementTransition{Animation: &switchIn, Enter: &gone, Exit: &gone}
 	}
 	return ui.ElementTransition{Animation: &switchOut, Exit: &gone}
+}
+
+// fadeSwapMotion fades el in and out in place without animating layout
+// position or size, matching swapMotion's out-then-in timing.
+func fadeSwapMotion(el ui.Element) ui.ElementTransition {
+	t := swapMotion(el, fadeOut)
+	t.Colors = true
+	return t
+}
+
+// restFadeTransition registers a fade transition on el at rest while keeping
+// it registered without Enter/Exit during flights so pressing Back never
+// triggers exit ghosts underneath the flight.
+func (a *App) restFadeTransition(el ui.Element) {
+	if !a.PageMotion {
+		return
+	}
+	if a.fly.moving {
+		el.Transition(ui.ElementTransition{Duration: -1, Colors: true})
+		return
+	}
+	el.Transition(fadeSwapMotion(el))
 }

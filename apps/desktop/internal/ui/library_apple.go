@@ -236,6 +236,7 @@ func (a *App) openAppleAlbum(it domain.AppleLibraryItem) {
 			Resource: a.Store.RecordMark(domain.ResourceAlbum, it.CatalogID)}
 	}
 	a.OpenAlbum(h)
+	a.fromLibraryAlbum = true
 }
 
 // appleControl is an Apple tile's control, as a search tile's: the check

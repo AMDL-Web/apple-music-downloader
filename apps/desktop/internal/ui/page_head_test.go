@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"fmt"
+	"image"
 	"strings"
 	"testing"
 	"time"
@@ -201,4 +203,402 @@ func TestTheNextAlbumShowsNoneOfTheLastOnesFigures(t *testing.T) {
 	if r := s.Search.Album.Run; r.Size != 0 || r.Took != 0 || r.Storefront != "" {
 		t.Errorf("the page of %s carries the last record's figures: %+v", demoAlbum.Name, r)
 	}
+}
+
+// When an album's release track count is not yet known (0 on the opening hit),
+// TRACKS renders "—" (or "done / —" for a partial download) instead of "0" or
+// falling back to the partial count, and updates once SearchReady arrives.
+func TestUnknownTrackCountShowsDashUntilSearchReady(t *testing.T) {
+	a, _ := newTestApp(remoteSettings())
+	a.PageMotion = false
+	s := a.Store
+	h := client.SearchHit{
+		Type:       "album",
+		ID:         "1888043177",
+		Name:       "Oshi No Ko Vol.3",
+		ArtistName: "Takuro Iga",
+		URL:        "https://music.apple.com/cn/album/oshi-no-ko-vol-3/1888043177",
+	}
+	a.OpenAlbum(h)
+	s.Search.Album.Status = store.SearchLoading
+	tt := stillTester(a.View, 1280, 800)
+	tt.Frame()
+	dashes := 0
+	for _, txt := range tt.Texts() {
+		if txt == "0" {
+			t.Fatalf("unknown album TRACKS rendered 0 instead of —: %q", tt.Texts())
+		}
+		if txt == "—" {
+			dashes++
+		}
+	}
+	if dashes != 4 {
+		t.Fatalf("expected 4 '—' figures (RELEASED/GENRE/LENGTH/TRACKS), got %d in %q", dashes, tt.Texts())
+	}
+
+	// Partial record without ReleaseTrackCount should show "1 / —", not "1".
+	h.Resource = &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: h.ID, State: domain.RecordComplete, TracksDone: 1, TracksWanted: 1}
+	a.OpenAlbum(h)
+	s.Search.Album.Status = store.SearchLoading
+	tt.Frame()
+	if got := valueUnder(t, tt, "TRACKS"); got != "1 / —" {
+		t.Fatalf("partial unknown album TRACKS before SearchReady = %q, want 1 / —", got)
+	}
+
+	tracks := make([]client.AlbumTrack, 48)
+	for i := range tracks {
+		tracks[i] = client.AlbumTrack{ID: fmt.Sprintf("t-%d", i+1), TrackNumber: i + 1, DiscNumber: 1, Name: "Track", DurationMS: 120_000}
+	}
+	s.Search.Album.Status = store.SearchReady
+	s.Search.Album.Album = client.Album{
+		ID: h.ID, Title: h.Name, ArtistName: h.ArtistName, ReleaseDate: "2026-04-08", Genre: "Anime",
+		TrackCount: 48, DiscCount: 1, Tracks: tracks,
+	}
+	tt.Frame()
+	if got := valueUnder(t, tt, "TRACKS"); got != "1 / 48" {
+		t.Fatalf("partial album TRACKS after SearchReady = %q, want 1 / 48", got)
+	}
+}
+
+// On SearchReady at rest, newly arriving quality tags, heroStat values, and the
+// tracklist fade in smoothly rather than snapping at full opacity on frame 1.
+func TestSearchReadyFadesInNewTagsStatsAndTracklist(t *testing.T) {
+	a, _ := newTestApp(remoteSettings())
+	a.PageMotion = true
+	a.Screen = ScreenAlbum
+	s := a.Store
+	h := client.SearchHit{
+		Type: "album", ID: "1888043177", Name: "Oshi No Ko Vol.3", ArtistName: "Takuro Iga",
+		URL: "https://music.apple.com/cn/album/oshi-no-ko-vol-3/1888043177", TrackCount: 48,
+	}
+	a.OpenAlbum(h)
+	s.Search.Album.Status = store.SearchLoading
+	tt := ui.NewTester(a.View, 1280, 800)
+	tt.SetScale(1)
+	tt.SetDark(true)
+	// Wait for initial opening flight to settle while SearchLoading (skeleton).
+	tt.Advance(800 * time.Millisecond)
+	tt.Frame()
+	if tt.HasText("Track Title") || tt.HasText("Apple Music did not answer") {
+		t.Fatalf("unexpected non-skeleton state before SearchReady: %q", tt.Texts())
+	}
+
+	tracks := make([]client.AlbumTrack, 8)
+	for i := range tracks {
+		tracks[i] = client.AlbumTrack{ID: fmt.Sprintf("t-%d", i+1), TrackNumber: i + 1, DiscNumber: 1, Name: "Track Title", DurationMS: 180_000}
+	}
+	s.Search.Album.Status = store.SearchReady
+	s.Search.Album.Album = client.Album{
+		ID: h.ID, Title: h.Name, ArtistName: h.ArtistName, ReleaseDate: "2026-04-08", Genre: "Anime",
+		AudioTraits: []string{"lossless"}, TrackCount: 48, DiscCount: 1, Tracks: tracks,
+	}
+	// Frame 1 on SearchReady: switchIn has a 55ms delay so newly entering
+	// elements (Lossless tag, 2026, Anime, 24 min, Track Title) are laid out
+	// but still hidden while skeleton/dashes fade out via switchOut.
+	tt.Frame()
+	tagsRect, ok := tt.Find("Lossless")
+	if !ok {
+		t.Fatal("Lossless tag missing from layout after SearchReady")
+	}
+	yearRect, ok := tt.Find("2026")
+	if !ok {
+		t.Fatal("2026 stat missing from layout after SearchReady")
+	}
+	trackRect, ok := tt.Find("Track Title")
+	if !ok {
+		t.Fatal("Track Title missing from layout after SearchReady")
+	}
+	earlySnap := cloneRGBAForTest(tt.Image())
+
+	// Also verify TRACKS ("48" both before and after SearchReady) did NOT fade out/in.
+	tracksRect, ok := tt.Find("48")
+	if !ok {
+		t.Fatal("48 TRACKS stat missing after SearchReady")
+	}
+
+	// After transition completes, all three new regions have visibly faded in,
+	// while the unchanged TRACKS region stayed constant.
+	tt.Advance(500 * time.Millisecond)
+	tt.Frame()
+	settledImg := tt.Image()
+
+	if regionDiffPixels(earlySnap, settledImg, tagsRect) == 0 {
+		t.Error("Lossless tag snapped immediately on SearchReady instead of fading in")
+	}
+	if regionDiffPixels(earlySnap, settledImg, yearRect) == 0 {
+		t.Error("Released year stat snapped immediately on SearchReady instead of fading in")
+	}
+	if regionDiffPixels(earlySnap, settledImg, trackRect) == 0 {
+		t.Error("Tracklist snapped immediately on SearchReady instead of fading in")
+	}
+	if d := regionDiffPixels(earlySnap, settledImg, tracksRect); d != 0 {
+		t.Errorf("unchanged TRACKS stat changed pixels (%d) across SearchReady", d)
+	}
+}
+
+// When a tag row already exists (e.g. Explicit badge before SearchReady),
+// newly added tags (Lossless, Dolby Atmos) fade in individually.
+func TestExistingTagRowFadesInNewlyAddedTags(t *testing.T) {
+	a, _ := newTestApp(remoteSettings())
+	a.PageMotion = true
+	a.Screen = ScreenAlbum
+	s := a.Store
+	h := client.SearchHit{
+		Type: "album", ID: "1888043177", Name: "Oshi No Ko Vol.3", ArtistName: "Takuro Iga",
+		URL: "https://music.apple.com/cn/album/oshi-no-ko-vol-3/1888043177", ContentRating: "explicit", TrackCount: 8,
+	}
+	a.OpenAlbum(h)
+	s.Search.Album.Status = store.SearchLoading
+	tt := ui.NewTester(a.View, 1280, 800)
+	tt.SetScale(1)
+	tt.SetDark(true)
+	tt.Advance(800 * time.Millisecond)
+	tt.Frame()
+
+	s.Search.Album.Status = store.SearchReady
+	s.Search.Album.Album = client.Album{
+		ID: h.ID, Title: h.Name, ArtistName: h.ArtistName, ReleaseDate: "2026-04-08", Genre: "Anime",
+		AudioTraits: []string{"lossless", "atmos"}, ContentRating: "explicit", TrackCount: 8, DiscCount: 1,
+		Tracks: []client.AlbumTrack{{ID: "t-1", DiscNumber: 1, TrackNumber: 1, Name: "Track 1", DurationMS: 120_000}},
+	}
+	tt.Frame()
+	atmosRect, ok := tt.Find("Dolby Atmos")
+	if !ok {
+		t.Fatal("Dolby Atmos tag missing from layout after SearchReady")
+	}
+	early := cloneRGBAForTest(tt.Image())
+	tt.Advance(500 * time.Millisecond)
+	tt.Frame()
+	settled := tt.Image()
+	if regionDiffPixels(early, settled, atmosRect) == 0 {
+		t.Error("Dolby Atmos tag snapped immediately inside existing tag row")
+	}
+}
+
+// Pressing Back from a settled album page must not leave extra exit ghosts
+// stacked underneath when restFadeTransition turns off during flight.
+func TestBackFromRestingAlbumCreatesNoExitGhosts(t *testing.T) {
+	a, run := demoApp(t)
+	a.PageMotion = true
+	s := a.Store
+	run(func() bool { return s.Loaded })
+	a.Go(ScreenQueue)
+	tt := ui.NewTester(a.View, 1280, 800)
+	tt.SetScale(1)
+	tt.Frame()
+	a.OpenAlbum(demoAlbum)
+	run(func() bool { tt.Frame(); return s.Search.Album.Status == store.SearchReady })
+	tt.Advance(800 * time.Millisecond)
+	tt.Frame()
+
+	a.Back()
+	tt.Frame()
+	if !a.fly.moving {
+		t.Fatal("expected flight to be moving on first Back frame")
+	}
+	// Advance across the entire flightBack duration; must settle cleanly with no lingering album texts.
+	tt.Advance(900 * time.Millisecond)
+	tt.Frame()
+	if a.Screen != ScreenQueue {
+		t.Fatalf("screen after Back = %v, want Queue", a.Screen)
+	}
+	if tt.HasText("RELEASED") {
+		t.Errorf("lingering album stat after Back settled: %q", tt.Texts())
+	}
+}
+
+// Opening a partial single-track album with TrackCount 0 initially binds the
+// completed single-track job; once SearchReady resolves the full album,
+// followAlbumJob closes the auto-bound job so the page shows MarkPartial ("1 / 48")
+// and "Download the rest", while OpenJob keeps the explicit job detail view.
+// Also verifies WithheldCount is not subtracted twice from len(Album.Tracks).
+func TestPartialAlbumReevaluatesAutoBoundJobAndWithheldTracksOnSearchReady(t *testing.T) {
+	a, run := demoApp(t)
+	s := a.Store
+	run(func() bool { return s.Loaded })
+
+	// 1. Single-song partial album (TrackCount 0 at open) re-evaluates on SearchReady.
+	done := jobOf(s, "920005", domain.JobCompleted)
+	if done == nil {
+		t.Fatal("demo has no completed download of 920005")
+	}
+	h := client.SearchHit{
+		Type: "album", ID: "920005", Name: "Orchard Lights",
+		URL:      "https://music.apple.com/us/album/orchard-lights/920005",
+		Resource: &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: "920005", State: domain.RecordComplete, TracksDone: 1, TracksWanted: 1},
+	}
+	a.OpenAlbum(h)
+	run(func() bool { return s.Search.Album.Status == store.SearchReady })
+	tt := stillTester(a.View, 1280, 800)
+	tt.Frame()
+	if s.Detail() != nil {
+		t.Errorf("auto-bound single-track job stayed open after SearchReady revealed partial album")
+	}
+	if !tt.HasText("Download the rest") {
+		t.Errorf("expected Download the rest after SearchReady on partial album, got %q", tt.Texts())
+	}
+
+	// Explicit OpenJob must keep the job view even for a partial record, and
+	// clicking "Download again" on a completed single-track run must open the
+	// replacement confirmation sheet rather than queuing remaining tracks.
+	oneJob := domain.Job{
+		ID: "j-one-song", Type: "album", Status: domain.JobCompleted,
+		Input:        "https://music.apple.com/us/album/orchard-lights/920005",
+		ResourceKind: domain.ResourceAlbum, ResourceID: "920005",
+		Title: "Orchard Lights", ArtistName: "Harbor", TotalItems: 1, CompletedItems: 1,
+	}
+	s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{oneJob}})
+	a.OpenJob(oneJob.ID)
+	run(func() bool { return s.Search.Album.Status == store.SearchReady })
+	s.Search.Album.Hit.Resource = &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: "920005", State: domain.RecordComplete, TracksDone: 1, TracksWanted: 1, WantedAll: false}
+	tt.Frame()
+	if s.Detail() == nil || s.Detail().ID != oneJob.ID {
+		t.Errorf("OpenJob did not keep explicit job view open")
+	}
+	if err := tt.Click("Download Orchard Lights again"); err != nil {
+		t.Fatalf("missing Download again on completed job view: %v", err)
+	}
+	if a.asking == nil || !a.asking.open || a.asking.again != store.MarkDone {
+		t.Errorf("completed single-track job Download again did not open replacement sheet: %+v", a.asking)
+	}
+	a.asking = nil
+
+	// A failed whole-album download started from the album page keeps its detail
+	// panel and Retry button open even though MarkOf reads MarkPartial.
+	a.OpenAlbum(demoAlbum)
+	run(func() bool { return s.Search.Album.Status == store.SearchReady })
+	wholeJob := domain.Job{
+		ID: "j-whole-fail", Type: "album", Status: domain.JobRunning,
+		Input: demoAlbum.URL, ResourceKind: domain.ResourceAlbum, ResourceID: demoAlbum.ID,
+		Title: demoAlbum.Name, ArtistName: demoAlbum.ArtistName, TotalItems: 9,
+	}
+	s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{wholeJob}})
+	tt.Frame()
+	if s.Detail() == nil || s.Detail().ID != wholeJob.ID {
+		t.Fatalf("album page did not follow started whole-album job: %v", s.Detail())
+	}
+	wholeJob.Status = domain.JobFailed
+	wholeJob.CompletedItems, wholeJob.FailedItems = 1, 8
+	s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{wholeJob}})
+	s.Search.Album.Hit.Resource = &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: demoAlbum.ID, State: domain.RecordPartial, TracksDone: 1, TracksWanted: 9, WantedAll: true}
+	tt.Frame()
+	if s.Detail() == nil || s.Detail().ID != wholeJob.ID {
+		t.Errorf("failed whole-album download lost its detail view: %v", s.Detail())
+	}
+	if !tt.HasText("Retry") {
+		t.Errorf("failed whole-album download lost Retry button: %q", tt.Texts())
+	}
+
+	// 2. WithheldCount must not be subtracted twice when total comes from len(Album.Tracks).
+	h2 := client.SearchHit{
+		Type: "album", ID: "withheld-50", Name: "Withheld Album",
+		URL: "https://music.apple.com/us/album/withheld/withheld-50",
+		Resource: &domain.ResourceMark{
+			Kind: domain.ResourceAlbum, ID: "withheld-50", State: domain.RecordComplete,
+			TracksDone: 46, TracksWanted: 46, WithheldCount: 2,
+		},
+	}
+	a.OpenAlbum(h2)
+	avail := make([]client.AlbumTrack, 48)
+	for i := range avail {
+		avail[i] = client.AlbumTrack{ID: fmt.Sprintf("w-%d", i+1), DiscNumber: 1, TrackNumber: i + 1, Name: "Track", DurationMS: 100_000}
+	}
+	s.Search.Album.Status = store.SearchReady
+	s.Search.Album.Album = client.Album{ID: h2.ID, Title: h2.Name, TrackCount: 48, DiscCount: 1, Tracks: avail}
+	tt.Frame()
+	if got := valueUnder(t, tt, "TRACKS"); got != "46 / 48" {
+		t.Errorf("TRACKS with 2 withheld of 50 (48 available, 46 done) = %q, want 46 / 48", got)
+	}
+	if !tt.HasText("Download the rest") {
+		t.Errorf("expected Download the rest when 46 of 48 available tracks are done, got %q", tt.Texts())
+	}
+}
+
+// Opening an album from Apple Library ignores its saved-song subset count so
+// all four hero stats start as "—" and fade in on the exact same SearchReady
+// transition timeline.
+func TestAppleLibraryAlbumFadesAllFourHeroStatsTogether(t *testing.T) {
+	a, _ := newTestApp(remoteSettings())
+	a.PageMotion = true
+	a.Screen = ScreenLibrary
+	s := a.Store
+	a.openAppleAlbum(domain.AppleLibraryItem{
+		Kind:       "albums",
+		ID:         "l.1888043177",
+		CatalogID:  "1888043177",
+		URL:        "https://music.apple.com/cn/album/oshi-no-ko-vol-3/1888043177",
+		Name:       "Oshi No Ko Vol.3",
+		ArtistName: "Takuro Iga",
+		TrackCount: 1,
+	})
+	s.Search.Album.Status = store.SearchLoading
+	tt := ui.NewTester(a.View, 1280, 800)
+	tt.SetScale(1)
+	tt.SetDark(true)
+	tt.Advance(800 * time.Millisecond)
+	tt.Frame()
+	for _, txt := range tt.Texts() {
+		if txt == "1" {
+			t.Fatalf("Library album leaked subset track count 1 while loading: %q", tt.Texts())
+		}
+	}
+
+	tracks := make([]client.AlbumTrack, 48)
+	for i := range tracks {
+		tracks[i] = client.AlbumTrack{ID: fmt.Sprintf("t-%d", i+1), DiscNumber: 1, TrackNumber: i + 1, Name: "Track", DurationMS: 140_000}
+	}
+	s.Search.Album.Status = store.SearchReady
+	s.Search.Album.Album = client.Album{
+		ID: "1888043177", Title: "Oshi No Ko Vol.3", ArtistName: "Takuro Iga",
+		ReleaseDate: "2026-04-08", Genre: "Anime", TrackCount: 48, DiscCount: 1, Tracks: tracks,
+	}
+	tt.Frame()
+	yearRect, ok1 := tt.Find("2026")
+	genreRect, ok2 := tt.Find("Anime")
+	lengthRect, ok3 := tt.Find("112")
+	tracksLabel, ok4 := tt.Find("TRACKS")
+	if !ok1 || !ok2 || !ok3 || !ok4 {
+		t.Fatalf("missing stats after SearchReady: %v %v %v %v in %q", ok1, ok2, ok3, ok4, tt.Texts())
+	}
+	// Avoid matching track #48 in the lower tracklist; locate the TRACKS figure box directly under TRACKS.
+	tracksRect := ui.Rect{X: tracksLabel.X, Y: yearRect.Y, W: 44, H: yearRect.H}
+	early := cloneRGBAForTest(tt.Image())
+
+	tt.Advance(80 * time.Millisecond)
+	tt.Frame()
+	mid := cloneRGBAForTest(tt.Image())
+
+	tt.Advance(500 * time.Millisecond)
+	tt.Frame()
+	settled := tt.Image()
+
+	for name, r := range map[string]ui.Rect{"RELEASED": yearRect, "GENRE": genreRect, "LENGTH": lengthRect, "TRACKS": tracksRect} {
+		if regionDiffPixels(early, mid, r) == 0 {
+			t.Errorf("%s stat did not start fading in by 80ms", name)
+		}
+		if regionDiffPixels(mid, settled, r) == 0 {
+			t.Errorf("%s stat snapped too early before settling", name)
+		}
+	}
+}
+
+func cloneRGBAForTest(src *image.RGBA) *image.RGBA {
+	dst := image.NewRGBA(src.Rect)
+	copy(dst.Pix, src.Pix)
+	return dst
+}
+
+func regionDiffPixels(a, b *image.RGBA, r ui.Rect) int {
+	x0, y0 := max(int(r.X)-2, a.Rect.Min.X), max(int(r.Y)-2, a.Rect.Min.Y)
+	x1, y1 := min(int(r.X+r.W)+2, a.Rect.Max.X), min(int(r.Y+r.H)+2, a.Rect.Max.Y)
+	diffs := 0
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			ca, cb := a.RGBAAt(x, y), b.RGBAAt(x, y)
+			if ca != cb {
+				diffs++
+			}
+		}
+	}
+	return diffs
 }
