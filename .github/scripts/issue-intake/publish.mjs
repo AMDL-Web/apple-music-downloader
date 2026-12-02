@@ -332,7 +332,23 @@ export async function publishIssueOutcome({
     }
 
     let t3Handoff = null;
-    let targetProgress = outcome.kind === 'handoff' ? 'intake: handoff' : 'intake: waiting-user';
+    const handoffMode =
+      outcome.kind === 'handoff'
+        ? (normalizedDossier?.mode === 'implement' ? 'implement' : 'research')
+        : null;
+    let targetProgress =
+      outcome.kind === 'handoff'
+        ? (handoffMode === 'research' ? 'intake: researching' : 'intake: handoff')
+        : 'intake: waiting-user';
+
+    let labels = await syncIntakeLabels({
+      repoFullName,
+      issueNumber,
+      currentLabels: liveLabels,
+      targetProgress,
+      token,
+      fetchImpl,
+    });
 
     if (outcome.kind === 'handoff') {
       t3Handoff = await dispatchT3HandoffWebhook({
@@ -340,6 +356,7 @@ export async function publishIssueOutcome({
         webhookSecret: t3WebhookSecret,
         payload: {
           event: 'issue_handoff',
+          handoffMode,
           opId,
           repo: repoFullName,
           issueNumber,
@@ -353,26 +370,36 @@ export async function publishIssueOutcome({
         fetchImpl,
       });
       if (!t3Handoff.sent) {
-        targetProgress = 'intake: needs-human';
+        const currentAfterFirstSync = [
+          ...liveLabels.filter((l) => !labels.removed.includes(l)),
+          ...labels.added,
+        ];
+        const fallbackLabels = await syncIntakeLabels({
+          repoFullName,
+          issueNumber,
+          currentLabels: currentAfterFirstSync,
+          targetProgress: 'intake: needs-human',
+          token,
+          fetchImpl,
+        });
+        labels = {
+          added: [...new Set([...labels.added, ...fallbackLabels.added])],
+          removed: [...new Set([...labels.removed, ...fallbackLabels.removed])],
+        };
       }
     }
 
-    const labels = await syncIntakeLabels({
-      repoFullName,
-      issueNumber,
-      currentLabels: liveLabels,
-      targetProgress,
-      token,
-      fetchImpl,
-    });
-
     return {
       action: outcome.kind,
+      handoffMode,
       opId,
       postedCommentId,
       labels,
       t3Handoff,
-      reasonCode: outcome.kind === 'handoff' ? (t3Handoff?.code ?? 'HANDOFF_DONE') : 'REPLY_POSTED',
+      reasonCode:
+        outcome.kind === 'handoff'
+          ? (t3Handoff?.code ?? (handoffMode === 'research' ? 'HANDOFF_RESEARCH_DONE' : 'HANDOFF_DONE'))
+          : 'REPLY_POSTED',
     };
   }
 

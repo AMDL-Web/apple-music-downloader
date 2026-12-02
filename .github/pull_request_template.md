@@ -1,25 +1,29 @@
-## What and why
+## Summary & Behavior Changes
 
-<!-- One or two sentences: what changes and the reason. Link the issue if there is one. -->
+<!-- One sentence on what this PR does and why, followed by concrete Before -> After behavior changes and any intentional non-goals. Link the issue (`Fixes #...`). -->
 
-## Contract impact
+- **Before**:
+- **After**:
+- **Out of scope / unchanged**:
 
-<!-- Tick what this changes; each ticked line needs the matching update in this PR. -->
+## Key Changes
 
-- [ ] None of the below
-- [ ] API: `internal/api/openapi.yaml`, handler, tests, `docs/api.md`, README API table
-- [ ] Config keys: full comment in `configs/config.example.yaml`
-- [ ] DB schema: row-preserving migration, impact described below
-- [ ] Output paths or file names: called out as a breaking change
-- [ ] Mirrors to update outside this repo (iOS app, amdl-web): listed here as follow-ups
+| Area / File | What changed | Why |
+| --- | --- | --- |
+| `path/to/file` | Concise description | Reason |
 
-## Verification
+## UI / Visual Evidence
 
-- [ ] `make check` (or the narrower targets for this change: name them)
-- [ ] Live check with `make dev` (API, SSE or pipeline changes): commands and results
-- [ ] Docs updated in this PR (`rg` for the changed symbols, keys and rule words)
-- [ ] Every commit signed off (`git commit -s`)
+<!-- Required whenever this PR changes `apps/console`, `apps/desktop`, `apps/site`, or any user-visible UI. Embed before/after or key-state screenshots directly here (or in a PR comment). Delete this section if there are no UI changes. -->
 
-## Not verified
+## Contract & Risk Impact
 
-<!-- What you could not check and why, e.g. a real download needs a logged-in wrapper. -->
+<!-- List ONLY affected contracts (API/OpenAPI, config keys, DB migration, output paths/filenames, external mirrors, breaking changes). Write `None` if unaffected. -->
+
+- None
+
+## Verification & Review Focus
+
+- **Verified**: <!-- Exact commands run (`make verify`, `make console-e2e`, `make node-test`, etc.) and outcomes -->
+- **Not verified**: <!-- Anything that could not be tested locally and why -->
+- **Review focus**: <!-- 1–3 files, invariants, or edge cases reviewers should inspect first -->
