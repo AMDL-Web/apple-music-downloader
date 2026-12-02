@@ -54,12 +54,15 @@ test('renderReleaseNotes omits Docker reference when docker=false and supports i
     baseTag: 'v2.2.0-rc.2',
     prerelease: true,
     docker: false,
-    notesText: '# v2.2.0-rc.3\n\nQuick desktop polish build.',
+    notesText: '# v2.2.0-rc.3\n\n## Desktop app improvements\n\nQuick desktop polish build.',
     notesDir,
     ffmpegPinPath: pinPath,
   });
 
+  assert.match(out, /## Desktop app improvements/);
   assert.match(out, /Quick desktop polish build\./);
+  assert.match(out, new RegExp(FOOTER_MARKER));
+  assert.match(out, /## Packages & Install · 安装包与说明/);
   assert.doesNotMatch(out, /ghcr\.io/);
   assert.match(out, /--version v2\.2\.0-rc\.3/);
 });

@@ -55,6 +55,9 @@ jobs:
     name: Prepare release
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: read
     outputs:
       version: ${{ steps.meta.outputs.version }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
@@ -67,6 +70,9 @@ jobs:
       - name: Resolve version and release track
         id: meta
         env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          GITHUB_REF_FULL: ${{ github.ref }}
           INPUT_VERSION: ${{ github.event.inputs.version }}
           INPUT_RUN_GATES: ${{ github.event.inputs.run_gates }}
           INPUT_PUBLISH_DOCKER: ${{ github.event.inputs.publish_docker }}
@@ -91,8 +97,26 @@ jobs:
             RUN_GATES=true
           elif [ "$INPUT_RUN_GATES" = "true" ]; then
             RUN_GATES=true
-          else
+          elif [ "$INPUT_RUN_GATES" = "false" ]; then
             RUN_GATES=false
+          else
+            # run_gates=auto on a prerelease/RC: skip duplicate gates when the
+            # commit already passed "Build and test" OR is on branch-protected
+            # main with no failed "Build and test" check (e.g. dispatched right
+            # after merging a green PR while main's push CI is still running).
+            checks_json=$(gh api "repos/$REPO/commits/$SOURCE_SHA/check-runs?check_name=Build%20and%20test&per_page=20" 2>/dev/null || echo '{"check_runs":[]}')
+            passed_gate=$(printf '%s' "$checks_json" | jq -r '[.check_runs[] | select(.status == "completed" and .conclusion == "success")] | length')
+            failed_gate=$(printf '%s' "$checks_json" | jq -r '[.check_runs[] | select(.status == "completed" and .conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral")] | length')
+            if [ "$passed_gate" -gt 0 ]; then
+              echo "Build and test already passed on $SOURCE_SHA; fast-tracking RC."
+              RUN_GATES=false
+            elif [ "$GITHUB_REF_FULL" = "refs/heads/main" ] && [ "$failed_gate" -eq 0 ]; then
+              echo "Dispatching RC from branch-protected main with no failed Build and test check; fast-tracking RC."
+              RUN_GATES=false
+            else
+              echo "::notice::No passing Build and test check on $SOURCE_SHA (ref=$GITHUB_REF_FULL, failed=$failed_gate); running release gates."
+              RUN_GATES=true
+            fi
           fi
 
           if [ "$PRERELEASE" = "false" ]; then
@@ -575,7 +599,7 @@ jobs:
   packaging:
     name: Publish to the Homebrew tap and the Scoop bucket
     needs: [prepare, publish]
-    if: vars.PACKAGING_PUBLISH == 'true' && needs.prepare.outputs.prerelease != 'true'
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.publish.result == 'success' && vars.PACKAGING_PUBLISH == 'true' && needs.prepare.outputs.prerelease != 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -608,10 +632,12 @@ jobs:
 
   # Build and push the multi-arch image to GHCR once the release is published
   # (always on for stable releases; opt-in via publish_docker=true for RCs).
+  # Use !cancelled() + explicit needs results so intentionally skipped RC gates
+  # upstream of publish do not transitively skip an opted-in Docker build.
   docker:
     name: Publish Docker image
     needs: [prepare, publish]
-    if: needs.prepare.outputs.publish_docker == 'true'
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.publish.result == 'success' && needs.prepare.outputs.publish_docker == 'true' }}
     uses: ./.github/workflows/docker-publish.yml
     permissions:
       contents: read

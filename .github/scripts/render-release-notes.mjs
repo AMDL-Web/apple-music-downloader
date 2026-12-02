@@ -89,9 +89,10 @@ function loadFfmpegPin(pinPath) {
   };
 }
 
-function hasDownloadsFooter(body) {
-  return body.includes(FOOTER_MARKER) ||
-    /^## (?:Desktop app|Packages & Install)/m.test(body);
+function hasDownloadsFooter(body, { checkLegacyHeadings = true } = {}) {
+  if (body.includes(FOOTER_MARKER)) return true;
+  if (!checkLegacyHeadings) return false;
+  return /^## (?:Desktop app|Packages & Install(?:\s*·.*)?)\s*$/m.test(body);
 }
 
 function renderDownloadsFooter({ version, prerelease, docker = true, repo, ffmpeg }) {
@@ -141,8 +142,10 @@ function renderReleaseNotes({
 }) {
   const notesPath = path.join(notesDir, `${version}.md`);
   let body = '';
+  let fromRepoFile = false;
   if (fs.existsSync(notesPath)) {
     body = fs.readFileSync(notesPath, 'utf8').trim();
+    fromRepoFile = Boolean(body);
   }
 
   if (!body && notesText && notesText.trim()) {
@@ -155,7 +158,7 @@ function renderReleaseNotes({
     body = generateMd(classified, version, baseTag || null, false, `https://github.com/${repo}`).trim();
   }
 
-  if (hasDownloadsFooter(body)) {
+  if (hasDownloadsFooter(body, { checkLegacyHeadings: fromRepoFile })) {
     return body + '\n';
   }
 

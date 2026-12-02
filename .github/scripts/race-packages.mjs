@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 // packages land on opposite shards without hardcoding a closed package list.
 // Any package not listed gets DEFAULT_WEIGHT and distributes evenly.
 export const PACKAGE_WEIGHTS = {
-  'amdl/internal/api': 105,
+  'amdl/internal/api': 165,
   'amdl/internal/jobs': 100,
   'amdl/internal/db': 45,
   'amdl/apps/desktop/internal/artwork': 44,
