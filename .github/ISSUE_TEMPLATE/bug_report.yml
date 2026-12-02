@@ -45,6 +45,7 @@ body:
         - macOS (Intel / x86_64)
         - Windows (x86_64)
         - Docker / NAS
+        - Not applicable (Website / Docs)
         - Other
     validations:
       required: true
@@ -53,8 +54,8 @@ body:
     id: version
     attributes:
       label: AMDL version or commit
-      description: "Run `amdl version` (or `amdl --version`), check `GET /api/v1/system`, or check the Desktop App / Web Console version."
-      placeholder: "e.g. v2.1.2 or commit 0528b6bf"
+      description: "Run `amdl version` (or `amdl --version`), check `GET /api/v1/system`, or check the Desktop App / Web Console version. Enter `N/A` for website or documentation issues."
+      placeholder: "e.g. v2.1.2, commit 0528b6bf, or N/A"
     validations:
       required: true
 
@@ -90,8 +91,16 @@ body:
   - type: textarea
     id: logs
     attributes:
-      label: Logs, `amdl doctor` output, or screenshots
+      label: Logs or `amdl doctor` output
       description: "Paste relevant command output (such as `amdl doctor`), server/console logs, or JSON error output. Redact any credentials or account details."
       render: shell
+    validations:
+      required: false
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Screenshots or additional context
+      description: "Attach screenshots, screen recordings, or any extra details that help reproduce or explain the issue."
     validations:
       required: false
