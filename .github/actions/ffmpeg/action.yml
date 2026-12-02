@@ -5,8 +5,9 @@ description: >-
   takes 15 to 40 seconds, so `start` runs it in the background while the job
   checks out and compiles, and `wait` (before the tests) blocks until it is
   done, for at most ten minutes. To avoid third-party apt repo flakes and slow
-  Azure mirrors, apt-get is scoped strictly to Ubuntu's own sources and falls
-  back from azure.archive.ubuntu.com to archive.ubuntu.com on retry.
+  cloud mirrors (such as EC2/Azure mirrorlists), apt-get is scoped strictly to
+  Ubuntu's own sources and switches to official archive.ubuntu.com mirrors on
+  retry.
 
 inputs:
   phase:
@@ -28,9 +29,9 @@ runs:
           rm -rf "$src_dir"
           mkdir -p "$src_dir"
           apt_opts=(
-            -o Acquire::http::Timeout=30
-            -o Acquire::https::Timeout=30
-            -o Acquire::Retries=3
+            -o Acquire::http::Timeout=15
+            -o Acquire::https::Timeout=15
+            -o Acquire::Retries=2
             -o Acquire::ForceIPv4=true
             -o Dpkg::Lock::Timeout=60
           )
@@ -42,25 +43,32 @@ runs:
               sudo dpkg --configure -a || true
             fi
 
+            fallback_uri=""
+            if [ "$attempt" -eq 2 ]; then
+              fallback_uri="http://archive.ubuntu.com/ubuntu/"
+            elif [ "$attempt" -eq 3 ]; then
+              fallback_uri="http://us.archive.ubuntu.com/ubuntu/"
+            fi
+
             src_args=()
             if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
               rm -f "$src_dir"/*
               cp /etc/apt/sources.list.d/ubuntu.sources "$src_dir/ubuntu.sources"
-              if [ "$attempt" -gt 1 ]; then
-                sed -i "s|azure\.archive\.ubuntu\.com|archive.ubuntu.com|g" "$src_dir/ubuntu.sources"
+              if [ -n "$fallback_uri" ]; then
+                sed -i "/security\.ubuntu\.com/!s|^URIs:.*|URIs: ${fallback_uri}|" "$src_dir/ubuntu.sources"
               fi
               src_args=(-o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts="$src_dir")
             elif [ -f /etc/apt/sources.list ]; then
               rm -f "$src_dir"/*
               cp /etc/apt/sources.list "$src_dir/sources.list"
-              if [ "$attempt" -gt 1 ]; then
-                sed -i "s|azure\.archive\.ubuntu\.com|archive.ubuntu.com|g" "$src_dir/sources.list"
+              if [ -n "$fallback_uri" ]; then
+                sed -i "/security\.ubuntu\.com/!s|https\?://[^ ]*/ubuntu/\?|${fallback_uri}|g" "$src_dir/sources.list"
               fi
               src_args=(-o Dir::Etc::sourcelist="$src_dir/sources.list" -o Dir::Etc::sourceparts="-")
             fi
 
-            if timeout --kill-after=10 150 sudo -E apt-get "${apt_opts[@]}" "${src_args[@]}" update -q &&
-              timeout --kill-after=10 150 sudo -E apt-get "${apt_opts[@]}" "${src_args[@]}" install -y -q --no-install-recommends ffmpeg; then
+            if timeout --kill-after=10 90 sudo -E apt-get "${apt_opts[@]}" "${src_args[@]}" update -q &&
+              timeout --kill-after=10 150 sudo -E apt-get "${apt_opts[@]}" "${src_args[@]}" install -y -q --no-install-recommends --fix-missing ffmpeg; then
               rc=0
               break
             fi
