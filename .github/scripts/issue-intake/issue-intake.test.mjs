@@ -31,6 +31,7 @@ import {
 } from './outbound-guard.mjs';
 import {
   dispatchT3HandoffWebhook,
+  isImmediateLivePr,
   publishIssueOutcome,
   publishPrMerged,
   publishReleaseCallbacks,
@@ -818,4 +819,97 @@ test('dual-track handoff: routes research proposals to intake: researching and s
   assert.equal(impl.webhookBody?.handoffMode, 'implement');
   assert.equal(impl.webhookBody?.dossier?.mode, 'implement');
   assert.ok(impl.events.indexOf('label:intake: handoff') < impl.events.indexOf('webhook'));
+});
+
+test('pr-merged callback: posts deterministic milestone reply and distinguishes immediate-live repo PRs from release-bound PRs', async () => {
+  assert.equal(isImmediateLivePr([{ filename: '.github/ISSUE_TEMPLATE/bug_report.yml' }, { filename: 'docs/cli.md' }]), true);
+  assert.equal(isImmediateLivePr([{ filename: '.github/ISSUE_TEMPLATE/bug_report.yml' }, { filename: 'internal/jobs/jobs.go' }]), false);
+  assert.equal(isImmediateLivePr([]), false);
+  assert.equal(isImmediateLivePr(Array.from({ length: 100 }, () => ({ filename: 'docs/a.md' }))), false);
+
+  const runMerge = async ({ prFiles, issueTitle, existingComments = [] }) => {
+    const postedBodies = [];
+    const addedLabels = [];
+    const fetchImpl = async (url, init = {}) => {
+      const u = String(url);
+      const method = (init.method || 'GET').toUpperCase();
+      if (u.includes('/pulls/163/files')) {
+        return new Response(JSON.stringify(prFiles), { status: 200 });
+      }
+      if (u.includes('/issues/162/comments') && method === 'GET') {
+        return new Response(JSON.stringify(existingComments), { status: 200 });
+      }
+      if (u.includes('/issues/162/comments') && method === 'POST') {
+        const body = JSON.parse(String(init.body || '{}')).body || '';
+        postedBodies.push(body);
+        return new Response(JSON.stringify({ id: 700 + postedBodies.length }), { status: 201 });
+      }
+      if (u.includes('/issues/162/labels') && method === 'POST') {
+        const labels = JSON.parse(String(init.body || '{}')).labels || [];
+        addedLabels.push(...labels);
+        return new Response(JSON.stringify(labels.map((name) => ({ name }))), { status: 200 });
+      }
+      if (u.includes('/labels/') && method === 'GET') {
+        return new Response(JSON.stringify({ name: 'exists' }), { status: 200 });
+      }
+      if (u.endsWith('/issues/162') && method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            number: 162,
+            state: 'closed',
+            title: issueTitle,
+            body: '',
+            labels: [{ name: 'intake: handoff' }],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 200 });
+    };
+
+    const res = await publishPrMerged({
+      repoFullName: REPO_FULL_NAME,
+      prNumber: 163,
+      prTitle: 'chore(github): add issue templates',
+      prBody: 'Fixes #162',
+      mergeCommitSha: 'aa1452281234567890',
+      merged: true,
+      baseRef: 'main',
+      baseRepoFullName: REPO_FULL_NAME,
+      token: 'tok',
+      fetchImpl,
+    });
+    return { res, postedBodies, addedLabels };
+  };
+
+  // Immediate-live repo/template PR (zh) -> immediate live message + intake: done
+  const immediate = await runMerge({
+    prFiles: [{ filename: '.github/ISSUE_TEMPLATE/bug_report.yml' }],
+    issueTitle: '添加 issue 模版',
+  });
+  assert.equal(immediate.res.updatedIssues.length, 1);
+  assert.equal(immediate.res.updatedIssues[0].immediateLive, true);
+  assert.equal(immediate.res.updatedIssues[0].targetProgress, 'intake: done');
+  assert.deepEqual(immediate.addedLabels, ['intake: done']);
+  assert.equal(immediate.postedBodies.length, 1);
+  assert.match(immediate.postedBodies[0], /合入 `main` 并立即生效/);
+
+  // Idempotent rerun with existing milestone comment posts zero duplicate comments
+  const rerun = await runMerge({
+    prFiles: [{ filename: '.github/ISSUE_TEMPLATE/bug_report.yml' }],
+    issueTitle: '添加 issue 模版',
+    existingComments: [{ id: 701, user: { login: BOT_LOGIN }, body: immediate.postedBodies[0] }],
+  });
+  assert.equal(rerun.postedBodies.length, 0);
+
+  // Release-bound Go/product PR (en) -> waiting for next formal release + intake: merged-pending-release
+  const releaseBound = await runMerge({
+    prFiles: [{ filename: 'internal/jobs/jobs.go' }],
+    issueTitle: 'Fix retry race condition',
+  });
+  assert.equal(releaseBound.res.updatedIssues[0].immediateLive, false);
+  assert.equal(releaseBound.res.updatedIssues[0].targetProgress, 'intake: merged-pending-release');
+  assert.deepEqual(releaseBound.addedLabels, ['intake: merged-pending-release']);
+  assert.equal(releaseBound.postedBodies.length, 1);
+  assert.match(releaseBound.postedBodies[0], /ships in a formal release/);
 });

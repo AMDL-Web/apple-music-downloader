@@ -422,11 +422,33 @@ export async function publishIssueOutcome({
   };
 }
 
+const IMMEDIATE_LIVE_REPO_PATTERNS = [
+  /^\.github\/(ISSUE_TEMPLATE\/|pull_request_template\.md$|workflows\/|scripts\/|actions\/|release-notes\/|release\.yml$|renovate\.json5$)/,
+  /^docs\//,
+  /^\.claude\//,
+  /^(README|README\.zh-CN|CONTRIBUTING|GLOSSARY|SECURITY|LICENSE)(\.md)?$/,
+  /(^|\/)(AGENTS|CLAUDE|REVIEW)\.md$/,
+];
+
+export function isImmediateLiveRepoPath(filePath) {
+  const norm = String(filePath ?? '').trim();
+  if (!norm) return false;
+  return IMMEDIATE_LIVE_REPO_PATTERNS.some((re) => re.test(norm));
+}
+
+export function isImmediateLivePr(changedFiles) {
+  if (!Array.isArray(changedFiles) || changedFiles.length === 0 || changedFiles.length >= 100) {
+    return false;
+  }
+  return changedFiles.every((f) => isImmediateLiveRepoPath(typeof f === 'string' ? f : f?.filename));
+}
+
 export async function publishPrMerged({
   repoFullName = REPO_FULL_NAME,
   prNumber,
   prTitle = '',
   prBody = '',
+  mergeCommitSha = '',
   merged = false,
   baseRef = 'main',
   baseRepoFullName = repoFullName,
@@ -438,21 +460,78 @@ export async function publishPrMerged({
     return { updatedIssues: [] };
   }
   const issueNumbers = parseClosingIssues(`${prTitle}\n${prBody}`, repoFullName);
+  if (issueNumbers.length === 0) return { updatedIssues: [] };
+
+  let immediateLive = false;
+  const filesRes = await githubRest(`/repos/${repoFullName}/pulls/${prNumber}/files?per_page=100`, {
+    token,
+    fetchImpl,
+  });
+  if (filesRes.ok && Array.isArray(filesRes.json)) {
+    immediateLive = isImmediateLivePr(filesRes.json);
+  }
+
+  const shortSha = String(mergeCommitSha || '').trim().slice(0, 8);
+  const shaSuffixZh = shortSha ? `（\`${shortSha}\`）` : '';
+  const shaSuffixEn = shortSha ? ` (\`${shortSha}\`)` : '';
+
   const updatedIssues = [];
   for (const num of issueNumbers) {
     const issueRes = await githubRest(`/repos/${repoFullName}/issues/${num}`, { token, fetchImpl });
     if (!issueRes.ok || !issueRes.json || issueRes.json.pull_request) continue;
-    const currentLabels = (issueRes.json.labels ?? []).map((l) => (typeof l === 'string' ? l : l?.name ?? '')).filter(Boolean);
+    const issue = issueRes.json;
+    const currentLabels = (issue.labels ?? []).map((l) => (typeof l === 'string' ? l : l?.name ?? '')).filter(Boolean);
     if (currentLabels.includes('intake: paused')) continue;
+
+    const comments = await listAllIssueComments(repoFullName, num, token, fetchImpl);
+    const opId = buildDeterministicOpId([repoFullName, num, 'pr-merged', prNumber, shortSha || 'head']);
+    const isZh = /[\u4e00-\u9fff]/.test(`${issue.title ?? ''} ${issue.body ?? ''}`);
+    const replyBody = immediateLive
+      ? isZh
+        ? `该改动已通过 #${prNumber}${shaSuffixZh} 合入 \`main\` 并立即生效。`
+        : `This change has been merged to \`main\` in #${prNumber}${shaSuffixEn} and is now live.`
+      : isZh
+        ? `该改动已通过 #${prNumber}${shaSuffixZh} 合入 \`main\`，待下一个正式版本发布后我们会在此自动通知你。`
+        : `This change has been merged to \`main\` in #${prNumber}${shaSuffixEn}. We'll follow up here automatically once it ships in a formal release.`;
+
+    const hardGate = runDeterministicOutboundGate({
+      replyMarkdown: replyBody,
+      opKind: 'milestone',
+      opId,
+      existingLabels: currentLabels,
+      botReplyCount: countBotReplies(comments),
+    });
+
+    let postedCommentId = null;
+    if (hardGate.passed && !hasExistingOpComment(comments, 'milestone', opId)) {
+      const postRes = await githubRest(`/repos/${repoFullName}/issues/${num}/comments`, {
+        token,
+        method: 'POST',
+        body: { body: hardGate.renderedComment },
+        fetchImpl,
+      });
+      if (postRes.ok) {
+        postedCommentId = postRes.json?.id ?? null;
+      }
+    }
+
+    const targetProgress = immediateLive ? 'intake: done' : 'intake: merged-pending-release';
     const synced = await syncIntakeLabels({
       repoFullName,
       issueNumber: num,
       currentLabels,
-      targetProgress: 'intake: merged-pending-release',
+      targetProgress,
       token,
       fetchImpl,
     });
-    updatedIssues.push({ issueNumber: num, prNumber, labels: synced });
+    updatedIssues.push({
+      issueNumber: num,
+      prNumber,
+      immediateLive,
+      postedCommentId,
+      targetProgress,
+      labels: synced,
+    });
   }
   return { updatedIssues };
 }
@@ -649,6 +728,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       prNumber: pr.number,
       prTitle: pr.title ?? '',
       prBody: pr.body ?? '',
+      mergeCommitSha: pr.merge_commit_sha ?? '',
       merged: Boolean(pr.merged),
       baseRef: pr.base?.ref ?? '',
       baseRepoFullName: pr.base?.repo?.full_name ?? '',
