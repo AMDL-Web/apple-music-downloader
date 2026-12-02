@@ -2,6 +2,8 @@ package ui
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -210,5 +212,49 @@ func TestSettingsUpdatesReadOnlyInstallOpensRelease(t *testing.T) {
 	}
 	if act.openedURL != "https://example.test/v2.2.0" {
 		t.Fatalf("Open release opened %q", act.openedURL)
+	}
+}
+
+func TestSettingsUpdatesFailedCheckShowsFriendlyError(t *testing.T) {
+	a, act := newTestApp(remoteSettings())
+	u := updater.New(func(fn func()) { fn() }, updater.Deps{
+		Enabled:        func() bool { return true },
+		CurrentVersion: func() string { return "2.2.0-rc.2" },
+		Check: func(context.Context) (*updater.Release, error) {
+			return nil, errors.New("mygo: checking for updates: GET https://github.com/AMDL-Web/apple-music-downloader/releases/latest/download/update-darwin-arm64.json: 404 Not Found")
+		},
+	})
+	t.Cleanup(u.Close)
+	a.Updater = u
+	a.GoSettings("updates")
+	tt := stillTester(a.View, 1280, 900)
+	for range 4 {
+		tt.Frame()
+	}
+
+	if err := tt.Click("Check for updates"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if tt.HasText("Try again") {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	texts := strings.Join(tt.Texts(), "\n")
+	if strings.Contains(texts, "mygo:") || strings.Contains(texts, "https://") {
+		t.Fatalf("raw updater error leaked to UI:\n%s", texts)
+	}
+	if !tt.HasText("Enable Include prereleases") || !tt.HasText("Releases") {
+		t.Fatalf("expected friendly prerelease 404 hint and Releases button, got:\n%s", texts)
+	}
+	if err := tt.Click("Releases"); err != nil {
+		t.Fatal(err)
+	}
+	if act.openedURL != "https://github.com/AMDL-Web/apple-music-downloader/releases" {
+		t.Fatalf("Releases opened %q", act.openedURL)
 	}
 }
