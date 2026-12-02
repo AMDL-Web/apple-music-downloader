@@ -548,3 +548,107 @@ func TestSearchEscapeUnwindAndRegionMenuIsolation(t *testing.T) {
 		t.Errorf("Down from 2-region switch did not enter results grid")
 	}
 }
+
+func TestSearchSevenCompleteAlbumsStayOneRenderedRowAt960(t *testing.T) {
+	// Verify gridCellWidth never exceeds width under MyGo's left-to-right
+	// float32 wrap accumulation across widths and column counts.
+	for _, gap := range []float32{tileGap, songGap} {
+		for w := float32(280); w <= 1200; w += 7 {
+			for cols := 1; cols <= 12; cols++ {
+				cell := gridCellWidth(w, gap, cols)
+				if cell <= 0 {
+					continue
+				}
+				sum := cell
+				for i := 1; i < cols; i++ {
+					sum += gap
+					sum += cell
+				}
+				if sum > w {
+					t.Fatalf("gridCellWidth(%.1f, %.1f, %d) = %g -> accumulated %g > %.1f", w, gap, cols, cell, sum, w)
+				}
+			}
+		}
+	}
+
+	assertSingleRenderedRow := func(t *testing.T, tt *ui.Tester, labels []string) {
+		t.Helper()
+		first, ok := tt.Find(labels[0])
+		if !ok {
+			t.Fatalf("missing first tile %q", labels[0])
+		}
+		for _, lbl := range labels[1:] {
+			r, ok := tt.Find(lbl)
+			if !ok {
+				t.Fatalf("missing tile %q", lbl)
+			}
+			if r.Y != first.Y {
+				t.Fatalf("tile %q wrapped onto another row: y=%.2f, want %.2f (same row as %q)", lbl, r.Y, first.Y, labels[0])
+			}
+		}
+	}
+
+	// 1. Focused Albums group with exactly 7 complete albums at 960 DIPs.
+	a, tt := gridSearchApp(7, 0, 0, 0)
+	a.focusGroup("albums")
+	tt.Frame()
+	if a.searchWidth != 960 || tileGridColumns(a.searchWidth, 7) != 7 {
+		t.Fatalf("unexpected layout: width=%.1f cols=%d", a.searchWidth, tileGridColumns(a.searchWidth, 7))
+	}
+	albumLabels := make([]string, 7)
+	for i := range albumLabels {
+		albumLabels[i] = fmt.Sprintf("Album %d", i)
+	}
+	assertSingleRenderedRow(t, tt, albumLabels)
+
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	if a.searchSel != "album:Album-0" {
+		t.Fatalf("Down selected %q, want album:Album-0", a.searchSel)
+	}
+	tt.Key(0, ui.KeyEnd)
+	tt.Frame()
+	if a.searchSel != "album:Album-6" {
+		t.Fatalf("End selected %q, want album:Album-6", a.searchSel)
+	}
+	tt.Key(0, ui.KeyUp)
+	tt.Frame()
+	if !tt.Focused("Albums") {
+		t.Fatalf("Up from 7th album on single row did not focus Albums tab (sel=%q)", a.searchSel)
+	}
+
+	// 2. Artist detail view with exactly 7 complete albums at 960 DIPs.
+	a2, tt2 := gridSearchApp(2, 0, 0, 1)
+	releases := make([]client.SearchHit, 7)
+	releaseLabels := make([]string, 7)
+	for i := range releases {
+		releaseLabels[i] = fmt.Sprintf("Release %d", i)
+		releases[i] = client.SearchHit{Type: "album", ID: fmt.Sprintf("aa-%d", i), Name: releaseLabels[i], ArtistName: "Utada"}
+	}
+	tt2.Key(0, ui.KeyDown)
+	tt2.Frame()
+	tt2.Key(0, ui.KeyEnd)
+	tt2.Frame()
+	tt2.Key(0, ui.KeyEnter)
+	tt2.Frame()
+	a2.Store.Search.Artist.Status = store.SearchReady
+	a2.Store.Search.Artist.Albums = client.HitGroup{Items: releases}
+	tt2.Frame()
+	assertSingleRenderedRow(t, tt2, releaseLabels)
+
+	tt2.Key(0, ui.KeyDown)
+	tt2.Frame()
+	if a2.searchSel != "album:aa-0" {
+		t.Fatalf("Down in 7-album artist view selected %q, want album:aa-0", a2.searchSel)
+	}
+	tt2.Key(0, ui.KeyEnd)
+	tt2.Frame()
+	if a2.searchSel != "album:aa-6" {
+		t.Fatalf("End in 7-album artist view selected %q, want album:aa-6", a2.searchSel)
+	}
+	tt2.Key(0, ui.KeyUp)
+	tt2.Frame()
+	if !tt2.Focused("Back to the results") {
+		t.Fatalf("Up from 7th artist album on single row did not focus Results button (sel=%q)", a2.searchSel)
+	}
+}
