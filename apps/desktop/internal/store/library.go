@@ -59,13 +59,16 @@ func (r Record) Failed() bool {
 	return r.TracksFailed+r.TracksGivenUp+r.TracksMissing > 0 || (r.Catalog != "" && r.Catalog != domain.CatalogOK)
 }
 
-// TrackCount is the album's track count where the record knows it, else
-// its wanted tracks.
+// TrackCount is the album's release track count where known, or its wanted
+// tracks for a playlist or resolved whole-album record; 0 when unknown.
 func (r Record) TrackCount() int {
 	if r.ReleaseTrackCount > 0 {
 		return r.ReleaseTrackCount
 	}
-	return r.TracksWanted
+	if r.Ref.Kind == domain.ResourcePlaylist || (r.WantedAll && r.ResolvedAt) {
+		return r.TracksWanted
+	}
+	return 0
 }
 
 // Link is the record's Apple Music link.

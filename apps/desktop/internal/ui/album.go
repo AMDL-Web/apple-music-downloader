@@ -50,26 +50,39 @@ func (a *App) pageTracks(c *ui.Context, k *Tokens, j *store.Job, accent ui.Color
 		if j != nil {
 			items = s.JobItems(j.ID)
 		}
+		state := "skeleton"
 		switch {
 		case p.ID != "" && p.Status == store.SearchReady:
-			a.albumTracks(c, k, j, items, accent, bar)
+			state = "ready"
 		case len(items) > 0:
-			a.trackList(c, k, items, accent, bar)
+			state = "items"
 		case p.ID != "" && p.Status == store.SearchFailed && j == nil:
-			searchFailed(c, k, p.Err, s.RetryAlbum)
-		default:
-			n := p.Hit.TrackCount
-			if j != nil && j.TotalItems > 0 {
-				n = j.TotalItems
-			}
-			for i := range min(max(n, 6), 14) {
-				ui.Row(c.Key(i)).Height(trackHeight).PaddingX(4).Gap(16).AlignItems(ui.Center).Children(func() {
-					ui.Row(c).Width(trackNumber).Justify(ui.End).Children(func() { skeleton(c, k, 18, 10) })
-					ui.Column(c).Grow(1).Children(func() { skeleton(c, k, float32(140+(i*53)%160), 10) })
-					skeleton(c, k, 32, 10)
-				})
-			}
+			state = "failed"
 		}
+		pane := ui.Column(c.Key(state)).Grow(1).MinHeight(0)
+		a.restFadeTransition(pane)
+		pane.Children(func() {
+			switch state {
+			case "ready":
+				a.albumTracks(c, k, j, items, accent, bar)
+			case "items":
+				a.trackList(c, k, items, accent, bar)
+			case "failed":
+				searchFailed(c, k, p.Err, s.RetryAlbum)
+			default:
+				n := p.Hit.TrackCount
+				if j != nil && j.TotalItems > 0 {
+					n = j.TotalItems
+				}
+				for i := range min(max(n, 6), 14) {
+					ui.Row(c.Key(i)).Height(trackHeight).PaddingX(4).Gap(16).AlignItems(ui.Center).Children(func() {
+						ui.Row(c).Width(trackNumber).Justify(ui.End).Children(func() { skeleton(c, k, 18, 10) })
+						ui.Column(c).Grow(1).Children(func() { skeleton(c, k, float32(140+(i*53)%160), 10) })
+						skeleton(c, k, 32, 10)
+					})
+				}
+			}
+		})
 	})
 }
 
@@ -114,7 +127,7 @@ func (a *App) albumTracks(c *ui.Context, k *Tokens, j *store.Job, items []domain
 		mark = jobMark(j)
 	} else {
 		var job string
-		if mark, job = s.HitMark(p.Hit); mark != store.MarkNone {
+		if mark, job = s.HitMark(a.albumPageHit(p)); mark != store.MarkNone {
 			items = s.JobItems(job)
 			run = s.Job(job)
 		}
@@ -160,6 +173,23 @@ type albumFacts struct {
 	motionPal Palette
 }
 
+// albumPageHit returns p.Hit enriched with the resolved release track count once
+// SearchReady, adding back WithheldCount when tracks come from len(p.Album.Tracks)
+// (available tracks) so MarkTotal never subtracts withheld tracks twice.
+func (a *App) albumPageHit(p *store.AlbumPage) client.SearchHit {
+	h := p.Hit
+	if p.Status == store.SearchReady && len(p.Album.Tracks) > 0 {
+		tracks := len(p.Album.Tracks)
+		if r := a.Store.HitRecord(h); r != nil && r.WithheldCount > 0 {
+			tracks += r.WithheldCount
+		}
+		if tracks > h.TrackCount {
+			h.TrackCount = tracks
+		}
+	}
+	return h
+}
+
 func albumOf(p *store.AlbumPage) albumFacts {
 	h := p.Hit
 	f := albumFacts{title: h.Name, artist: h.ArtistName, artwork: h.ArtworkURL, genre: h.Genre, traits: h.AudioTraits,
@@ -200,19 +230,30 @@ func albumOf(p *store.AlbumPage) albumFacts {
 }
 
 // heroStat is one figure of the head's band: its name over its value,
-// smaller in a compact head, where four figures share less room.
-func heroStat(c *ui.Context, k *Tokens, hc heroColors, l heroLayout, name, value, unit string) ui.Element {
+// smaller in a compact head, where four figures share less room. At rest
+// outside a live download, value changes fade out-then-in in place while
+// live telemetry counters update immediately.
+func (a *App) heroStat(c *ui.Context, k *Tokens, hc heroColors, l heroLayout, name, value, unit string, live bool) ui.Element {
 	size := float32(22)
 	if l.compact {
 		size = 18
 	}
+	valKey := "live"
+	if !live {
+		valKey = value + "\x00" + unit
+	}
 	return ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(2).Children(func() {
-		label(c, k, name).TextColor(hc.meta.Alpha(0.8))
-		ui.Row(c).AlignItems(ui.Baseline).Children(func() {
-			mono(c, value, size).FontWeight(600).TextColor(hc.title).SingleLine().Ellipsis("…").Shrink(1)
-			if unit != "" {
-				mono(c, unit, 14).TextColor(hc.meta.Alpha(0.8))
-			}
+		lbl := label(c.Key("lbl:"+name), k, name).TextColor(hc.meta.Alpha(0.8))
+		a.restFadeTransition(lbl)
+		ui.Box(c.Key("val")).FillWidth().Children(func() {
+			row := ui.Row(c.Key(valKey)).AlignItems(ui.Baseline)
+			a.restFadeTransition(row)
+			row.Children(func() {
+				mono(c, value, size).FontWeight(600).TextColor(hc.title).SingleLine().Ellipsis("…").Shrink(1)
+				if unit != "" {
+					mono(c, unit, 14).TextColor(hc.meta.Alpha(0.8))
+				}
+			})
 		})
 	})
 }
