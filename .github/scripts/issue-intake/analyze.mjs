@@ -390,6 +390,7 @@ async function loadPiSdk(piSdkDir) {
 }
 
 async function runAnalyzeCli() {
+  const startedAtMs = Date.now();
   const { values } = parseArgs({
     options: {
       'amdl-root': { type: 'string', required: true },
@@ -815,8 +816,15 @@ async function runAnalyzeCli() {
       JSON.stringify(updatedCaseSummary, null, 2),
     );
 
+    const totalTokens =
+      typeof stats.tokens?.total === 'number'
+        ? stats.tokens.total
+        : typeof stats.totalTokens === 'number'
+          ? stats.totalTokens
+          : null;
     const outcomePayload = {
       repo: repoFullName,
+      runId: process.env.GITHUB_RUN_ID ?? '',
       issueNumber,
       issueTitle: sanitizeUntrustedField(issue.title, 240),
       latestHumanCommentId: latestHumanId,
@@ -834,8 +842,13 @@ async function runAnalyzeCli() {
       revisionAttempted,
       restoredSummary: restored.restored,
       stats: {
+        model: values.model,
+        thinking: values.thinking,
+        durationMs: Math.max(0, Date.now() - startedAtMs),
         toolCalls: stats.toolCalls ?? [...toolCounts.values()].reduce((a, b) => a + b, 0),
-        costUsd: typeof stats.cost === 'number' ? Math.round(stats.cost * 10_000) / 10_000 : null,
+        imageCount: fetchedImages.images.length,
+        tokens: totalTokens,
+        costUsd: typeof stats.cost === 'number' && stats.cost > 0 ? Math.round(stats.cost * 10_000) / 10_000 : null,
       },
       generatedAt: new Date().toISOString(),
     };

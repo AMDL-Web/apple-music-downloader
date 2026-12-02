@@ -209,10 +209,93 @@ export function sha256Hex(input) {
   return crypto.createHash('sha256').update(String(input ?? '')).digest('hex');
 }
 
-export function renderPublicComment(bodyMarkdown, opKind, opId) {
+function formatDurationLabel(durationMs, isZh) {
+  const ms = Number(durationMs);
+  if (!Number.isFinite(ms) || ms <= 0) return '';
+  const sec = ms / 1000;
+  if (sec < 60) {
+    const rounded = sec < 10 ? sec.toFixed(1) : String(Math.round(sec));
+    return isZh ? `${rounded} 秒` : `${rounded}s`;
+  }
+  const min = (sec / 60).toFixed(1);
+  return isZh ? `${min} 分钟` : `${min}m`;
+}
+
+function formatTokenCount(tokens) {
+  const n = Number(tokens);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k tokens`;
+  return `${Math.round(n)} tokens`;
+}
+
+export function formatTelemetryFooter({
+  repoFullName = REPO_FULL_NAME,
+  runId = '',
+  language = 'zh',
+  model = '',
+  thinking = '',
+  durationMs = null,
+  toolCalls = null,
+  imageCount = 0,
+  tokens = null,
+  costUsd = null,
+  modeLabel = '',
+} = {}) {
+  const isZh = language === 'zh';
+  const parts = [];
+
+  const cleanRunId = String(runId ?? '').trim();
+  if (/^\d+$/.test(cleanRunId)) {
+    const runUrl = `https://github.com/${repoFullName}/actions/runs/${cleanRunId}`;
+    parts.push(isZh ? `[运行记录](${runUrl})` : `[Workflow run](${runUrl})`);
+  }
+
+  const cleanModel = cleanText(model).trim();
+  const cleanThinking = cleanText(thinking).trim();
+  if (cleanModel) {
+    if (cleanThinking) {
+      parts.push(isZh ? `${cleanModel}（thinking ${cleanThinking}）` : `${cleanModel} (thinking ${cleanThinking})`);
+    } else {
+      parts.push(cleanModel);
+    }
+  } else if (modeLabel) {
+    parts.push(cleanText(modeLabel).trim());
+  }
+
+  const dur = formatDurationLabel(durationMs, isZh);
+  if (dur) parts.push(dur);
+
+  const tools = Number(toolCalls);
+  if (Number.isFinite(tools) && tools > 0) {
+    parts.push(isZh ? `${Math.round(tools)} 次工具调用` : `${Math.round(tools)} tool call${Math.round(tools) === 1 ? '' : 's'}`);
+  }
+
+  const imgs = Number(imageCount);
+  if (Number.isFinite(imgs) && imgs > 0) {
+    parts.push(isZh ? `${Math.round(imgs)} 张截图` : `${Math.round(imgs)} image${Math.round(imgs) === 1 ? '' : 's'}`);
+  }
+
+  const cost = Number(costUsd);
+  const tokLabel = formatTokenCount(tokens);
+  if (Number.isFinite(cost) && cost > 0) {
+    const formatted = cost < 0.01 ? cost.toFixed(4) : cost.toFixed(2);
+    parts.push(isZh ? `约 $${formatted}` : `~$${formatted}`);
+  } else if (tokLabel) {
+    parts.push(tokLabel);
+  }
+
+  if (parts.length === 0) return '';
+  return `<sub>${parts.join(' · ')}</sub>`;
+}
+
+export function renderPublicComment(bodyMarkdown, opKind, opId, footer = '') {
   const prefix = opKind === 'milestone' ? OP_MILESTONE_PREFIX : OP_REPLY_PREFIX;
   const cleanBody = neutralizeHtmlComments(cleanText(bodyMarkdown)).trim();
-  return `${cleanBody}\n\n${prefix}${opId}${OP_SUFFIX}`;
+  const cleanFooter = neutralizeHtmlComments(cleanText(footer)).trim();
+  const sections = [cleanBody];
+  if (cleanFooter) sections.push(cleanFooter);
+  sections.push(`${prefix}${opId}${OP_SUFFIX}`);
+  return sections.join('\n\n');
 }
 
 export function countBotReplies(comments) {

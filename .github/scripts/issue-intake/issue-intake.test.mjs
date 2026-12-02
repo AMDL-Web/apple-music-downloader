@@ -15,6 +15,7 @@ import {
   detectSecrets,
   extractIssueImageUrls,
   fetchTrustedIssueImages,
+  formatTelemetryFooter,
   hasExistingOpComment,
   isNoopFollowup,
   parseAmcoreVersion,
@@ -1064,4 +1065,50 @@ test('multimodal issue images: extracts trusted GitHub attachments, blocks SSRF/
     fetched.skipped.map((s) => s.reason),
     ['redirect_untrusted_host', 'invalid_image_magic', 'untrusted_source_url'],
   );
+});
+
+test('telemetry footer: formats bilingual Actions run metadata cleanly and preserves op-id marker order', () => {
+  const zhFooter = formatTelemetryFooter({
+    repoFullName: REPO_FULL_NAME,
+    runId: '46804666615',
+    language: 'zh',
+    model: 'gemini-4-hydrogen',
+    thinking: 'medium',
+    durationMs: 31_400,
+    toolCalls: 6,
+    imageCount: 1,
+    costUsd: 0.1234,
+  });
+  assert.equal(
+    zhFooter,
+    '<sub>[运行记录](https://github.com/AMDL-Web/apple-music-downloader/actions/runs/46804666615) · gemini-4-hydrogen（thinking medium） · 31 秒 · 6 次工具调用 · 1 张截图 · 约 $0.12</sub>',
+  );
+
+  const enFooter = formatTelemetryFooter({
+    repoFullName: REPO_FULL_NAME,
+    runId: '46804666615',
+    language: 'en',
+    model: 'gemini-4-hydrogen',
+    thinking: 'low',
+    durationMs: 90_000,
+    toolCalls: 3,
+    tokens: 12_500,
+  });
+  assert.equal(
+    enFooter,
+    '<sub>[Workflow run](https://github.com/AMDL-Web/apple-music-downloader/actions/runs/46804666615) · gemini-4-hydrogen (thinking low) · 1.5m · 3 tool calls · 12.5k tokens</sub>',
+  );
+
+  // Non-numeric runId is ignored safely (never constructs untrusted URLs)
+  const relFooter = formatTelemetryFooter({
+    repoFullName: REPO_FULL_NAME,
+    runId: 'evil/../123',
+    language: 'zh',
+    modeLabel: 'Release 自动化',
+  });
+  assert.equal(relFooter, '<sub>Release 自动化</sub>');
+
+  const rendered = renderPublicComment('Hello', 'reply', 'abc123', zhFooter);
+  assert.ok(rendered.indexOf('Hello') < rendered.indexOf('<sub>'));
+  assert.ok(rendered.indexOf('<sub>') < rendered.indexOf('<!-- intake-op:reply:abc123 -->'));
 });
