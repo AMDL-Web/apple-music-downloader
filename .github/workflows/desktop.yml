@@ -3,9 +3,10 @@ name: Desktop
 # Package the desktop app (make desktop): two macOS disk images, the Windows
 # installer, and the Linux archive and Debian package. They are not signed
 # (ad hoc on macOS) until there is a signing account. release.yml calls this
-# once the Release exists and the packages are uploaded to it, with a section
-# about opening them added to its notes. Run by hand with upload off, it
-# keeps them as the run's artifacts only: a rehearsal that needs no tag.
+# in parallel with the release gates (with upload=false and ref=source_sha),
+# then verifies and uploads all platform artifacts atomically in its publish
+# job. Run by hand via workflow_dispatch to rehearse (upload=false) or upload
+# directly to an existing release tag (upload=true).
 on:
   workflow_call:
     inputs:
@@ -16,10 +17,25 @@ on:
         required: false
         type: boolean
         default: true
+      ref:
+        description: 'Git ref or commit SHA to build (defaults to version tag when uploading, else triggering ref)'
+        required: false
+        type: string
+        default: ''
+      commit:
+        description: 'Optional short commit SHA stamped into buildinfo'
+        required: false
+        type: string
+        default: ''
+      build_date:
+        description: 'Optional UTC RFC3339 build timestamp stamped into buildinfo'
+        required: false
+        type: string
+        default: ''
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to stamp (e.g. v2.0.0-rc.3)'
+        description: 'Version to stamp (e.g. v2.2.0-pre.1)'
         required: true
         type: string
       upload:
@@ -52,22 +68,21 @@ jobs:
         run: |
           # The shape release.yml accepts.
           if ! printf '%s' "$VERSION" | grep -qxE 'v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?'; then
-            echo "::error::Version \"$VERSION\" is not vX.Y.Z (an optional suffix like -rc.1 is allowed)."
+            echo "::error::Version \"$VERSION\" is not vX.Y.Z (an optional suffix like -pre.1 or -rc.1 is allowed)."
             exit 1
           fi
 
       - name: Checkout source
         uses: actions/checkout@v7
         with:
-          # An upload builds the release's tag; a rehearsal the chosen branch.
-          ref: ${{ inputs.upload && inputs.version || github.ref }}
+          ref: ${{ inputs.ref || (inputs.upload && inputs.version) || github.ref }}
           fetch-depth: 1
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: ./.github/actions/go
         with:
-          go-version-file: go.mod
-          cache: true
+          name: desktop
+          scope: desktop-${{ matrix.name }}
 
       # MyGo's CLI evaluates apps/desktop/mygo.config.ts with Node.js.
       - name: Set up Node.js
@@ -75,18 +90,44 @@ jobs:
         with:
           node-version: '26'
 
+      # Cache the verified FFmpeg pin archives; tools/fetchffmpeg still verifies
+      # exact byte size and SHA-256 on every hit before extracting.
+      - name: Cache bundled FFmpeg archives
+        uses: actions/cache@v6
+        with:
+          path: apps/desktop/.cache/ffmpeg
+          key: desktop-ffmpeg-v1-${{ matrix.name }}-${{ hashFiles('apps/desktop/ffmpeg-pin.json') }}
+
       - name: Install NSIS
         if: matrix.name == 'Windows'
-        run: sudo apt-get update && sudo apt-get install -y nsis 7zip
+        run: |
+          set -eu
+          export DEBIAN_FRONTEND=noninteractive
+          apt_opts=(
+            -o Acquire::http::Timeout=15
+            -o Acquire::https::Timeout=15
+            -o Acquire::Retries=3
+            -o Acquire::ForceIPv4=true
+            -o Acquire::Languages=none
+          )
+          sudo -E apt-get "${apt_opts[@]}" update -q
+          sudo -E apt-get "${apt_opts[@]}" install -y -q --no-install-recommends nsis 7zip
 
       - name: Package
         env:
           VERSION: ${{ inputs.version }}
+          COMMIT: ${{ inputs.commit }}
+          BUILD_DATE: ${{ inputs.build_date }}
           PLATFORMS: ${{ matrix.platforms }}
           GH_TOKEN: ${{ github.token }}
           MYGO_UPDATER_PUBLIC_KEY: ${{ vars.MYGO_UPDATER_PUBLIC_KEY }}
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
-        run: make desktop VERSION="$VERSION" DESKTOP_PLATFORMS="$PLATFORMS" DESKTOP_FFMPEG_STRICT=1
+        run: |
+          set -eu
+          args=(VERSION="$VERSION" DESKTOP_PLATFORMS="$PLATFORMS" DESKTOP_FFMPEG_STRICT=1)
+          if [ -n "$COMMIT" ]; then args+=(COMMIT="$COMMIT"); fi
+          if [ -n "$BUILD_DATE" ]; then args+=(BUILD_DATE="$BUILD_DATE"); fi
+          make desktop "${args[@]}"
 
       - name: Collect the packages
         working-directory: apps/desktop/build
@@ -97,13 +138,14 @@ jobs:
           SIGNED_UPDATES: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY != '' }}
         run: |
           set -eu
-          mkdir -p ../packages ../manifests
+          rm -rf ../out
+          mkdir -p ../out/packages ../out/manifests
           # FILES holds globs, expanded here on purpose.
           # shellcheck disable=SC2086
           for f in $FILES; do
-            if [ -f "$f" ]; then cp "$f" ../packages/; fi
+            if [ -f "$f" ]; then cp "$f" ../out/packages/; fi
           done
-          n=$(find ../packages -type f | wc -l)
+          n=$(find ../out/packages -type f | wc -l)
           if [ "$n" -ne "$COUNT" ]; then
             echo "::error::$n packages, want $COUNT"
             exit 1
@@ -116,11 +158,11 @@ jobs:
                 echo "::error::missing update manifest $manifest"
                 exit 1
               fi
-              cp "$manifest" ../manifests/
+              cp "$manifest" ../out/manifests/
               found_archive=0
               for archive in "$target"/*-"$target".tar.gz; do
                 if [ -f "$archive" ]; then
-                  cp "$archive" ../packages/
+                  cp "$archive" ../out/packages/
                   found_archive=1
                 fi
               done
@@ -130,12 +172,12 @@ jobs:
               fi
               for delta in "$target"/*.delta; do
                 if [ -f "$delta" ]; then
-                  cp "$delta" ../packages/
+                  cp "$delta" ../out/packages/
                 fi
               done
             done
           fi
-          ls -l ../packages ../manifests
+          ls -l ../out/packages ../out/manifests
 
       - name: Verify bundled FFmpeg in packages
         env:
@@ -172,7 +214,7 @@ jobs:
               for arch in arm64 amd64; do
                 want_lipo=arm64
                 if [ "$arch" = "amd64" ]; then want_lipo=x86_64; fi
-                dmg=$(find apps/desktop/packages -maxdepth 1 -name "*-${arch}.dmg" | head -n 1)
+                dmg=$(find apps/desktop/out/packages -maxdepth 1 -name "*-${arch}.dmg" | head -n 1)
                 if [ -z "$dmg" ]; then
                   echo "::error::missing macOS DMG for $arch"
                   exit 1
@@ -199,7 +241,7 @@ jobs:
                 hdiutil detach "$WORK/mnt" >/dev/null
                 rmdir "$WORK/mnt"
                 if [ "$SIGNED_UPDATES" = "true" ]; then
-                  arc=$(find apps/desktop/packages -maxdepth 1 -name "*-darwin-${arch}.tar.gz" | head -n 1)
+                  arc=$(find apps/desktop/out/packages -maxdepth 1 -name "*-darwin-${arch}.tar.gz" | head -n 1)
                   test -f "$arc"
                   check_tar_entries "$arc" \
                     "Contents/Resources/bin/ffmpeg" \
@@ -210,8 +252,8 @@ jobs:
               done
               ;;
             Linux)
-              tgz=$(find apps/desktop/packages -maxdepth 1 -name "*-linux-amd64.tar.gz" | head -n 1)
-              deb=$(find apps/desktop/packages -maxdepth 1 -name "*.deb" | head -n 1)
+              tgz=$(find apps/desktop/out/packages -maxdepth 1 -name "*-linux-amd64.tar.gz" | head -n 1)
+              deb=$(find apps/desktop/out/packages -maxdepth 1 -name "*.deb" | head -n 1)
               test -f "$tgz"
               test -f "$deb"
 
@@ -236,7 +278,7 @@ jobs:
               done
               ;;
             Windows)
-              exe=$(find apps/desktop/packages -maxdepth 1 -name "*-setup-*.exe" | head -n 1)
+              exe=$(find apps/desktop/out/packages -maxdepth 1 -name "*-setup-*.exe" | head -n 1)
               test -f "$exe"
               sevenz=$(command -v 7z || command -v 7zz)
               listing="$WORK/nsis.list"
@@ -253,7 +295,7 @@ jobs:
                 fi
               done
               if [ "$SIGNED_UPDATES" = "true" ]; then
-                arc=$(find apps/desktop/packages -maxdepth 1 -name "*-windows-amd64.tar.gz" | head -n 1)
+                arc=$(find apps/desktop/out/packages -maxdepth 1 -name "*-windows-amd64.tar.gz" | head -n 1)
                 test -f "$arc"
                 check_tar_entries "$arc" \
                   "bin/ffmpeg.exe" \
@@ -273,9 +315,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: desktop-${{ matrix.name }}
-          path: |
-            apps/desktop/packages/*
-            apps/desktop/manifests/*
+          path: apps/desktop/out
           if-no-files-found: error
 
       - name: Upload to the release
@@ -285,9 +325,9 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           set -eu
-          gh release upload "$VERSION" apps/desktop/packages/* --clobber --repo "$GITHUB_REPOSITORY"
+          gh release upload "$VERSION" apps/desktop/out/packages/* --clobber --repo "$GITHUB_REPOSITORY"
           manifests=""
-          for m in apps/desktop/manifests/*.json; do
+          for m in apps/desktop/out/manifests/*.json; do
             if [ -f "$m" ]; then manifests="$manifests $m"; fi
           done
           if [ -n "$manifests" ]; then
@@ -296,37 +336,3 @@ jobs:
             # shellcheck disable=SC2086
             gh release upload "$VERSION" $manifests --clobber --repo "$GITHUB_REPOSITORY"
           fi
-
-  notes:
-    name: Describe the desktop packages in the release notes
-    needs: build
-    if: inputs.upload
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Add the section
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version }}
-        run: |
-          set -eu
-          gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json body --jq .body > notes.md
-          # A rerun finds the section already there.
-          if grep -qx '## Desktop app' notes.md; then
-            echo "The notes already describe the desktop packages."
-            exit 0
-          fi
-          # The link follows the tag, whose install.md describes these packages.
-          sed "s|@VERSION@|$VERSION|" >> notes.md <<'EOF'
-
-          ## Desktop app
-
-          `amdl-desktop-*` are the desktop app for macOS (`.dmg`, Apple silicon `arm64` or Intel `amd64`), Windows (`-setup-*.exe`) and Linux (`.deb` or `.tar.gz`). Each package bundles a minimal LGPL 2.1+ build of FFmpeg 8.1.4 (corresponding source archives: [AMDL-Web/ffmpeg-builds](https://github.com/AMDL-Web/ffmpeg-builds/releases/tag/ffmpeg-8.1.4-amdl.1)). The packages are not signed yet, so each system asks once:
-
-          - **macOS**: drag AMDL to Applications and open it. When macOS says it cannot check the app, open System Settings › Privacy & Security and choose Open Anyway, or run `xattr -dr com.apple.quarantine /Applications/AMDL.app`.
-          - **Windows**: when SmartScreen stops the installer, choose More info › Run anyway.
-
-          [docs/install.md](https://github.com/AMDL-Web/apple-music-downloader/blob/@VERSION@/docs/install.md#the-desktop-app) has the details.
-          EOF
-          gh release edit "$VERSION" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
