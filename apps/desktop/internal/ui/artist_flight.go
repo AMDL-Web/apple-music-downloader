@@ -172,11 +172,11 @@ func (a *App) openArtist(h client.SearchHit, pick ui.Rect, srcPx int) {
 	s.OpenArtistHit(h)
 }
 
-func (a *App) closeArtist(keyed bool) {
+func (a *App) closeArtist() {
 	s := a.Store
 	ar := s.Search.Artist
 	a.searchSel = store.HitKey(ar.Artist)
-	a.searchReveal, a.searchKeyed = true, keyed
+	a.searchReveal, a.searchKeyed = true, false
 	f := &a.artistFly
 	if !a.PageMotion || ar.ID == "" {
 		f.reset()

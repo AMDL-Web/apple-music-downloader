@@ -412,7 +412,7 @@ func (a *App) artistView(c *ui.Context, k *Tokens, ar *store.ArtistPages, sel *c
 	s := a.Store
 	ui.Column(c).Gap(16).Children(func() {
 		if button(c, k, buttonGhost, "Results", icBack).Label("Back to the results").AlignSelf(ui.Start).Clicked() && s.Search.Artist.ID != "" {
-			a.closeArtist(false)
+			a.closeArtist()
 			return
 		}
 		ui.Row(c).Gap(20).AlignItems(ui.Center).Children(func() {
@@ -511,7 +511,7 @@ func (a *App) searchKeys(c *ui.Context) {
 	c.OnShortcut(0, ui.KeyEscape, func() {
 		switch {
 		case s.Search.Artist.ID != "":
-			a.closeArtist(true)
+			a.closeArtist()
 		case s.Search.Focus != "":
 			a.focusGroup("")
 		case a.searchSel != "":
