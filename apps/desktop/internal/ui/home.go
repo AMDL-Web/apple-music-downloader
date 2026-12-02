@@ -67,30 +67,33 @@ func (a *App) home(c *ui.Context, k *Tokens, page float32) {
 				a.homeField(c, k, fieldW)
 			})
 			if !docked {
+				a.artistFly.reset()
 				return
 			}
 			bottom := float32(32)
 			if a.dockShown() {
 				bottom = dockBottom + dockHeight + 24
 			}
-			results := a.scrollArea(c, "home-body", 0, func() {
-				ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(32, 0, bottom, 0).Children(func() {
-					switch {
-					case len(s.Omni.Links) > 0:
+			switch {
+			case len(s.Omni.Links) > 0:
+				a.artistFly.reset()
+				results := a.scrollArea(c, "home-body", 0, func() {
+					ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(32, 0, bottom, 0).Children(func() {
 						a.linkCards(c, k, fieldW)
-					case long:
+					})
+				}).Grow(1).FillWidth()
+				a.flyEdge(results)
+			case long:
+				a.artistFly.reset()
+				results := a.scrollArea(c, "home-body", 0, func() {
+					ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(32, 0, bottom, 0).Children(func() {
 						searchMessage(c, k, icSearch, "Too long to search", fmt.Sprintf("Search looks at the first %d characters.", store.SearchMaxTerm))
-					default:
-						a.searchBody(c, k, width)
-					}
-				})
-			}).Grow(1).FillWidth()
-			if len(s.Omni.Links) == 0 && !long {
-				results.Transition(a.dockMotion(c))
+					})
+				}).Grow(1).FillWidth()
+				a.flyEdge(results)
+			default:
+				a.searchStage(c, k, width, bottom)
 			}
-			// The album page's lower panel flies from the results' top and
-			// back, clear of the tiles.
-			a.flyEdge(results)
 		})
 		if a.dockShown() {
 			a.dock(c, k, min(width, 600))
@@ -328,6 +331,11 @@ func (a *App) homePalette() Palette {
 		}
 	}
 	if len(s.Omni.Links) == 0 {
+		if s.Search.Artist.ID != "" {
+			if p := hitPalette(s.Search.Artist.Artist); p.OK {
+				return p
+			}
+		}
 		for _, h := range s.Search.ShownHits() {
 			if p := hitPalette(h); p.OK {
 				return p
