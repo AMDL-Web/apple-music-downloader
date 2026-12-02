@@ -1,31 +1,51 @@
 name: Release
 
 # Cut a release manually via workflow_dispatch from main (or a chosen ref) with
-# an explicit version (e.g. "v2.2.0" or "v2.2.0-rc.1").
+# an explicit version (e.g. "v2.2.0" or "v2.2.0-rc.3").
 #
-# Pipeline:
-#   1. prepare: validate version, freeze commit/build_date, check tag absence
-#      and new commits, and render the complete bilingual release notes once
-#      (including dynamic FFmpeg pin metadata).
-#   2. Parallel fan-out: run the CI gate (unit, test, race — with ffmpeg and
-#      shared Go caches), cross-compile CLI binaries (make dist), and build all
-#      desktop packages (desktop.yml) concurrently from github.sha.
-#   3. publish: verify every CLI, desktop, and signed-update artifact, create a
-#      Draft release at github.sha, upload packages first and update-*.json
-#      manifests last, verify attached assets, then publish atomically.
-#   4. Post-publish: build/push the multi-arch Docker image (docker-publish.yml)
-#      and, for stable releases when enabled, update Homebrew tap & Scoop bucket.
+# Tracks:
+#   - Stable (vX.Y.Z): always runs the full parallel CI gate (unit, test,
+#     2-shard race), builds CLI + desktop packages concurrently, verifies all
+#     artifacts on a Draft release before publishing atomically, and pushes the
+#     multi-arch Docker image (+ tap/bucket when enabled).
+#   - Prerelease / RC (vX.Y.Z-rc.N): fast-tracks by default — skips duplicate
+#     CI gates (main is branch-protected by Build and test) and skips Docker
+#     image publishing unless requested via workflow_dispatch inputs, cutting
+#     end-to-end RC turnaround to ~2 minutes with no prep PR required.
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to release (e.g. v2.2.0 or v2.2.0-rc.1)'
+        description: 'Version to release (e.g. v2.2.0 or v2.2.0-rc.3)'
         required: true
         type: string
       base_tag:
         description: 'Base tag for the changelog (optional; defaults to latest release/tag)'
         required: false
         type: string
+      run_gates:
+        description: 'Run CI gates during release (auto: always true for stable, false for prerelease/RC)'
+        required: false
+        type: choice
+        default: auto
+        options:
+          - auto
+          - 'true'
+          - 'false'
+      publish_docker:
+        description: 'Build and push multi-arch Docker image (auto: always true for stable, false for prerelease/RC)'
+        required: false
+        type: choice
+        default: auto
+        options:
+          - auto
+          - 'true'
+          - 'false'
+      notes:
+        description: 'Optional release notes override when .github/release-notes/<version>.md does not exist'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -35,17 +55,27 @@ jobs:
     name: Prepare release
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: read
     outputs:
       version: ${{ steps.meta.outputs.version }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
+      run_gates: ${{ steps.meta.outputs.run_gates }}
+      publish_docker: ${{ steps.meta.outputs.publish_docker }}
       commit: ${{ steps.meta.outputs.commit }}
       build_date: ${{ steps.meta.outputs.build_date }}
       base_tag: ${{ steps.base.outputs.base_tag }}
     steps:
-      - name: Resolve version and build identity
+      - name: Resolve version and release track
         id: meta
         env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          GITHUB_REF_FULL: ${{ github.ref }}
           INPUT_VERSION: ${{ github.event.inputs.version }}
+          INPUT_RUN_GATES: ${{ github.event.inputs.run_gates }}
+          INPUT_PUBLISH_DOCKER: ${{ github.event.inputs.publish_docker }}
           SOURCE_SHA: ${{ github.sha }}
         run: |
           set -eu
@@ -59,14 +89,57 @@ jobs:
             *-*) PRERELEASE=true ;;
             *) PRERELEASE=false ;;
           esac
+
+          if [ "$PRERELEASE" = "false" ]; then
+            if [ "$INPUT_RUN_GATES" = "false" ]; then
+              echo "::notice::Stable releases always run the full CI gate; ignoring run_gates=false."
+            fi
+            RUN_GATES=true
+          elif [ "$INPUT_RUN_GATES" = "true" ]; then
+            RUN_GATES=true
+          elif [ "$INPUT_RUN_GATES" = "false" ]; then
+            RUN_GATES=false
+          else
+            # run_gates=auto on a prerelease/RC: skip duplicate gates when the
+            # commit already passed "Build and test" OR is on branch-protected
+            # main with no failed "Build and test" check (e.g. dispatched right
+            # after merging a green PR while main's push CI is still running).
+            checks_json=$(gh api "repos/$REPO/commits/$SOURCE_SHA/check-runs?check_name=Build%20and%20test&per_page=20" 2>/dev/null || echo '{"check_runs":[]}')
+            passed_gate=$(printf '%s' "$checks_json" | jq -r '[.check_runs[] | select(.status == "completed" and .conclusion == "success")] | length')
+            failed_gate=$(printf '%s' "$checks_json" | jq -r '[.check_runs[] | select(.status == "completed" and .conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral")] | length')
+            if [ "$passed_gate" -gt 0 ]; then
+              echo "Build and test already passed on $SOURCE_SHA; fast-tracking RC."
+              RUN_GATES=false
+            elif [ "$GITHUB_REF_FULL" = "refs/heads/main" ] && [ "$failed_gate" -eq 0 ]; then
+              echo "Dispatching RC from branch-protected main with no failed Build and test check; fast-tracking RC."
+              RUN_GATES=false
+            else
+              echo "::notice::No passing Build and test check on $SOURCE_SHA (ref=$GITHUB_REF_FULL, failed=$failed_gate); running release gates."
+              RUN_GATES=true
+            fi
+          fi
+
+          if [ "$PRERELEASE" = "false" ]; then
+            if [ "$INPUT_PUBLISH_DOCKER" = "false" ]; then
+              echo "::notice::Stable releases always publish the Docker image; ignoring publish_docker=false."
+            fi
+            PUBLISH_DOCKER=true
+          elif [ "$INPUT_PUBLISH_DOCKER" = "true" ]; then
+            PUBLISH_DOCKER=true
+          else
+            PUBLISH_DOCKER=false
+          fi
+
           BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           {
             echo "version=$VERSION"
             echo "prerelease=$PRERELEASE"
+            echo "run_gates=$RUN_GATES"
+            echo "publish_docker=$PUBLISH_DOCKER"
             echo "commit=${SOURCE_SHA:0:8}"
             echo "build_date=$BUILD_DATE"
           } >> "$GITHUB_OUTPUT"
-          echo "Preparing $VERSION (prerelease=$PRERELEASE, sha=$SOURCE_SHA)"
+          echo "Preparing $VERSION (prerelease=$PRERELEASE, run_gates=$RUN_GATES, publish_docker=$PUBLISH_DOCKER, sha=$SOURCE_SHA)"
 
       - name: Checkout source
         uses: actions/checkout@v7
@@ -102,7 +175,7 @@ jobs:
             BASE_TAG="$INPUT_BASE_TAG"
           elif [ "$PRERELEASE" = "true" ]; then
             # For prereleases, compare against the newest reachable v* tag so
-            # pre.2 diffs cleanly against pre.1 (and pre.1 diffs against the
+            # rc.2 diffs cleanly against rc.1 (and rc.1 diffs against the
             # previous stable release).
             BASE_TAG=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)
           fi
@@ -127,12 +200,23 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
           BASE_TAG: ${{ steps.base.outputs.base_tag }}
           PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          PUBLISH_DOCKER: ${{ steps.meta.outputs.publish_docker }}
+          INPUT_NOTES: ${{ github.event.inputs.notes }}
           REPO: ${{ github.repository }}
         run: |
           set -eu
-          args=(--version "$VERSION" --prerelease "$PRERELEASE" --repo "$REPO" --out release-notes.md)
+          args=(
+            --version "$VERSION"
+            --prerelease "$PRERELEASE"
+            --docker "$PUBLISH_DOCKER"
+            --repo "$REPO"
+            --out release-notes.md
+          )
           if [ -n "$BASE_TAG" ]; then
             args+=(--base "$BASE_TAG")
+          fi
+          if [ -n "$INPUT_NOTES" ]; then
+            args+=(--notes "$INPUT_NOTES")
           fi
           node .github/scripts/render-release-notes.mjs "${args[@]}"
           cat release-notes.md
@@ -147,6 +231,7 @@ jobs:
   gate-unit:
     name: Gate · Build and checks
     needs: prepare
+    if: needs.prepare.outputs.run_gates == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -193,6 +278,7 @@ jobs:
   gate-test:
     name: Gate · Tests
     needs: prepare
+    if: needs.prepare.outputs.run_gates == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -229,10 +315,17 @@ jobs:
         run: make test
 
   gate-race:
-    name: Gate · Race detector
+    name: Gate · Race detector (${{ matrix.shard }})
     needs: prepare
+    if: needs.prepare.outputs.run_gates == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { shard: '1/2', cache_scope: race-1 }
+          - { shard: '2/2', cache_scope: race-2 }
     steps:
       - name: Checkout source
         uses: actions/checkout@v7
@@ -249,7 +342,7 @@ jobs:
         uses: ./.github/actions/go
         with:
           name: race
-          scope: race
+          scope: ${{ matrix.cache_scope }}
           save: 'false'
 
       - name: Set up Node.js
@@ -264,10 +357,12 @@ jobs:
           save: 'false'
 
       - name: Race detector
-        run: make race
+        env:
+          RACE_SHARD: ${{ matrix.shard }}
+        run: make race RACE_SHARD="$RACE_SHARD"
 
-  # Cross-compile the amdl CLI/server binaries in parallel with the gates and
-  # desktop builds, reusing CI's warm `dist` build cache.
+  # Cross-compile the amdl CLI/server binaries in parallel with desktop builds
+  # (and gates when enabled), reusing CI's warm `dist` build cache.
   binaries:
     name: Build amdl binaries
     needs: prepare
@@ -316,8 +411,8 @@ jobs:
           path: dist
           if-no-files-found: error
 
-  # Build all desktop packages in parallel with the gates and CLI binaries;
-  # publish uploads them atomically alongside the CLI archives.
+  # Build all desktop packages in parallel with CLI binaries (and gates when
+  # enabled); publish uploads them atomically alongside the CLI archives.
   desktop:
     name: Build desktop app
     needs: prepare
@@ -333,10 +428,20 @@ jobs:
 
   # Create a Draft release, verify every staged CLI, desktop, and signed-update
   # artifact, upload packages first and update-*.json manifests last, then
-  # publish atomically once every check passes.
+  # publish atomically once every required dependency succeeds.
   publish:
     name: Verify and publish GitHub Release
     needs: [prepare, gate-unit, gate-test, gate-race, binaries, desktop]
+    if: >-
+      ${{
+        !cancelled() &&
+        needs.prepare.result == 'success' &&
+        needs.binaries.result == 'success' &&
+        needs.desktop.result == 'success' &&
+        (needs.gate-unit.result == 'success' || (needs.gate-unit.result == 'skipped' && needs.prepare.outputs.run_gates == 'false')) &&
+        (needs.gate-test.result == 'success' || (needs.gate-test.result == 'skipped' && needs.prepare.outputs.run_gates == 'false')) &&
+        (needs.gate-race.result == 'success' || (needs.gate-race.result == 'skipped' && needs.prepare.outputs.run_gates == 'false'))
+      }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -494,7 +599,7 @@ jobs:
   packaging:
     name: Publish to the Homebrew tap and the Scoop bucket
     needs: [prepare, publish]
-    if: vars.PACKAGING_PUBLISH == 'true' && needs.prepare.outputs.prerelease != 'true'
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.publish.result == 'success' && vars.PACKAGING_PUBLISH == 'true' && needs.prepare.outputs.prerelease != 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -525,10 +630,14 @@ jobs:
           publish AMDL-Web/homebrew-tap out/amdl.rb Formula/amdl.rb
           publish AMDL-Web/scoop-bucket out/amdl.json bucket/amdl.json
 
-  # Build and push the multi-arch image to GHCR once the release is published.
+  # Build and push the multi-arch image to GHCR once the release is published
+  # (always on for stable releases; opt-in via publish_docker=true for RCs).
+  # Use !cancelled() + explicit needs results so intentionally skipped RC gates
+  # upstream of publish do not transitively skip an opted-in Docker build.
   docker:
     name: Publish Docker image
     needs: [prepare, publish]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.publish.result == 'success' && needs.prepare.outputs.publish_docker == 'true' }}
     uses: ./.github/workflows/docker-publish.yml
     permissions:
       contents: read

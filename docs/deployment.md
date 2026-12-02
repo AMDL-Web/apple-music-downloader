@@ -352,10 +352,16 @@ service's own.
 ## Releases
 
 Releases are cut from `main` by running the `Release` workflow manually
-(`workflow_dispatch`) with an explicit version (e.g. `v2.2.0` or `v2.2.0-rc.1`).
-It runs the CI gate, CLI cross-builds, and desktop packaging in parallel from the
-selected commit, verifies all binaries, installers, and signed update manifests on
-a draft release before publishing atomically, and then cascades into `Docker Publish`.
+(`workflow_dispatch`) with an explicit version (e.g. `v2.2.0` or `v2.2.0-rc.3`):
+
+- **Stable releases** run the full parallel CI gate (with a 2-shard race
+  detector), CLI cross-builds, and desktop packaging from the selected commit,
+  verify all binaries, installers, and signed update manifests on a draft
+  release before publishing atomically, and then cascade into `Docker Publish`.
+- **Prereleases / RCs** fast-track directly from `main` with no prep PR needed:
+  by default (`run_gates=auto`, `publish_docker=auto`), they skip duplicate CI
+  gates and Docker image publishing (opt in with `run_gates=true` or
+  `publish_docker=true`, or trigger `Docker Publish` manually against the tag).
 
 Pushing a tag does not trigger a release.
 
@@ -367,11 +373,13 @@ first:
 .github/release-notes/<version>.md
 ```
 
-`v2.2.0-rc.1` uses `.github/release-notes/v2.2.0-rc.1.md`. Only when that file is
-missing or empty does the workflow fall back to generating a bilingual changelog
-from commits via `.github/scripts/generate-changelog.js`. In both cases,
-`render-release-notes.mjs` appends the bilingual packages and bundled-FFmpeg footer
-derived from `apps/desktop/ffmpeg-pin.json`.
+`v2.2.0-rc.1` uses `.github/release-notes/v2.2.0-rc.1.md`. When that file is
+missing or empty, the workflow uses an optional `notes` dispatch input or falls
+back to generating a bilingual changelog from commits via
+`.github/scripts/generate-changelog.js`. In every case,
+`render-release-notes.mjs` appends the bilingual packages and bundled-FFmpeg
+footer derived from `apps/desktop/ffmpeg-pin.json` (omitting the Docker image
+reference when `publish_docker` is disabled).
 
 `Docker Publish` builds linux/amd64 + linux/arm64 and pushes to
 `ghcr.io/amdl-web/apple-music-downloader` with tags `{version}`, `{major}.{minor}`
