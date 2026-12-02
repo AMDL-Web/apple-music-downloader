@@ -1,0 +1,540 @@
+#!/usr/bin/env node
+// Trusted publish script for AMDL-Web/apple-music-downloader (`lyjw131[bot]`).
+// The ONLY job/script granted a short-lived `issues: write` App token and
+// T3 Handoff Webhook credentials. Runs zero LLM loops.
+
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+
+import {
+  INTAKE_LABEL_SPECS,
+  MAX_PUBLIC_REPLIES,
+  PROGRESS_LABELS,
+  REPO_FULL_NAME,
+  buildDeterministicOpId,
+  countBotReplies,
+  githubRest,
+  hasExistingOpComment,
+  latestHumanCommentId,
+  listAllIssueComments,
+  parseClosingIssues,
+  quote,
+  signHmacSha256,
+} from './common.mjs';
+import { runDeterministicOutboundGate } from './outbound-guard.mjs';
+
+export async function ensureLabelExists(repoFullName, labelName, token, fetchImpl = globalThis.fetch) {
+  const spec = INTAKE_LABEL_SPECS[labelName];
+  if (!spec) return;
+  const createRes = await githubRest(`/repos/${repoFullName}/labels`, {
+    token,
+    method: 'POST',
+    body: { name: labelName, color: spec.color, description: spec.description },
+    fetchImpl,
+  });
+  if (createRes.status === 422) {
+    await githubRest(`/repos/${repoFullName}/labels/${encodeURIComponent(labelName)}`, {
+      token,
+      method: 'PATCH',
+      body: { color: spec.color, description: spec.description },
+      fetchImpl,
+    });
+  }
+}
+
+export async function syncIntakeLabels({
+  repoFullName,
+  issueNumber,
+  currentLabels,
+  targetProgress,
+  addFlags = [],
+  token,
+  fetchImpl = globalThis.fetch,
+}) {
+  const currentSet = new Set(currentLabels);
+  const toAdd = [];
+  if (targetProgress && !currentSet.has(targetProgress)) toAdd.push(targetProgress);
+  for (const flag of addFlags) {
+    if (flag && !currentSet.has(flag)) toAdd.push(flag);
+  }
+  const toRemove = [];
+  if (targetProgress) {
+    for (const lbl of currentLabels) {
+      if (PROGRESS_LABELS.has(lbl) && lbl !== targetProgress) {
+        toRemove.push(lbl);
+      }
+    }
+  }
+
+  for (const lbl of toAdd) {
+    await ensureLabelExists(repoFullName, lbl, token, fetchImpl);
+  }
+  if (toAdd.length > 0) {
+    const addRes = await githubRest(`/repos/${repoFullName}/issues/${issueNumber}/labels`, {
+      token,
+      method: 'POST',
+      body: { labels: toAdd },
+      fetchImpl,
+    });
+    if (!addRes.ok) {
+      throw new Error(`Failed adding labels [${toAdd.join(', ')}] on #${issueNumber}: HTTP ${addRes.status}`);
+    }
+  }
+  for (const lbl of toRemove) {
+    const delRes = await githubRest(
+      `/repos/${repoFullName}/issues/${issueNumber}/labels/${encodeURIComponent(lbl)}`,
+      { token, method: 'DELETE', fetchImpl },
+    );
+    if (!delRes.ok && delRes.status !== 404) {
+      throw new Error(`Failed removing label ${quote(lbl)} on #${issueNumber}: HTTP ${delRes.status}`);
+    }
+  }
+  return { added: toAdd, removed: toRemove };
+}
+
+export async function dispatchT3HandoffWebhook({
+  webhookUrl,
+  webhookSecret,
+  payload,
+  fetchImpl = globalThis.fetch,
+}) {
+  if (!webhookUrl) {
+    return { sent: false, reason: 'T3_HANDOFF_WEBHOOK_URL not configured.' };
+  }
+  const rawBody = JSON.stringify(payload);
+  const headers = {
+    'content-type': 'application/json',
+    'user-agent': 'amdl-issue-intake',
+    'x-amdl-intake-event': 'issue_handoff',
+    'x-amdl-intake-delivery': payload.opId,
+  };
+  if (webhookSecret) {
+    headers['x-amdl-intake-signature-256'] = signHmacSha256(rawBody, webhookSecret);
+  }
+  const res = await fetchImpl(webhookUrl, {
+    method: 'POST',
+    headers,
+    body: rawBody,
+    signal: AbortSignal.timeout(20_000),
+  });
+  const text = await res.text();
+  if (!res.ok) {
+    return { sent: false, status: res.status, reason: `HTTP ${res.status} ${text.slice(0, 200)}` };
+  }
+  return { sent: true, status: res.status, reason: 'ok' };
+}
+
+export async function publishIssueOutcome({
+  repoFullName = REPO_FULL_NAME,
+  issueNumber,
+  outcomePayload = null,
+  triagePayload = null,
+  token,
+  t3WebhookUrl = '',
+  t3WebhookSecret = '',
+  fetchImpl = globalThis.fetch,
+}) {
+  const issueRes = await githubRest(`/repos/${repoFullName}/issues/${issueNumber}`, { token, fetchImpl });
+  if (!issueRes.ok || !issueRes.json) {
+    throw new Error(`Failed reading live issue #${issueNumber}: HTTP ${issueRes.status}`);
+  }
+  const liveIssue = issueRes.json;
+  const liveLabels = (liveIssue.labels ?? []).map((l) => (typeof l === 'string' ? l : l?.name ?? '')).filter(Boolean);
+  const liveLabelsLower = new Set(liveLabels.map((l) => l.toLowerCase()));
+
+  if (liveLabelsLower.has('intake: paused')) {
+    return { action: 'aborted_paused', postedCommentId: null, labels: { added: [], removed: [] }, t3Handoff: null };
+  }
+
+  // Case 1: Early triage escalation (harm / secret leak / budget exhausted / rate limited)
+  if (!outcomePayload && triagePayload) {
+    const targetProgress = triagePayload.targetLabel || 'intake: needs-human';
+    const labels = await syncIntakeLabels({
+      repoFullName,
+      issueNumber,
+      currentLabels: liveLabels,
+      targetProgress,
+      addFlags: triagePayload.addFlags ?? [],
+      token,
+      fetchImpl,
+    });
+    return {
+      action: `triage_${triagePayload.verdict}`,
+      postedCommentId: null,
+      labels,
+      t3Handoff: null,
+      reason: triagePayload.reason,
+    };
+  }
+
+  const outcome = outcomePayload?.outcome;
+  if (!outcome) {
+    const labels = await syncIntakeLabels({
+      repoFullName,
+      issueNumber,
+      currentLabels: liveLabels,
+      targetProgress: 'intake: needs-human',
+      token,
+      fetchImpl,
+    });
+    return {
+      action: 'analyze_missing_outcome',
+      postedCommentId: null,
+      labels,
+      t3Handoff: null,
+      reason: 'Layer 1 analysis did not produce an outcome artifact; escalated to needs-human.',
+    };
+  }
+
+  const liveComments = await listAllIssueComments(repoFullName, issueNumber, token, fetchImpl);
+  const liveLatestHumanId = latestHumanCommentId(liveComments);
+  const expectedHumanId = Number(outcomePayload.latestHumanCommentId ?? 0);
+  const liveBotReplyCount = countBotReplies(liveComments);
+
+  // Stale-reply guard: if a human posted a newer comment while Pi was running, do NOT post stale reply
+  if ((outcome.kind === 'reply' || outcome.kind === 'handoff') && liveLatestHumanId > expectedHumanId) {
+    return {
+      action: 'aborted_stale_comment',
+      postedCommentId: null,
+      labels: { added: [], removed: [] },
+      t3Handoff: null,
+      reason: `Newer human comment (${liveLatestHumanId}) arrived after analysis watermark (${expectedHumanId}); skipping stale reply.`,
+    };
+  }
+
+  let postedCommentId = null;
+  let targetProgress = 'intake: needs-human';
+  let t3Handoff = null;
+  const opId = buildDeterministicOpId([repoFullName, issueNumber, outcome.kind, expectedHumanId, liveBotReplyCount + 1]);
+
+  if ((outcome.kind === 'reply' || outcome.kind === 'handoff') && outcome.replyMarkdown) {
+    const hardGate = runDeterministicOutboundGate({
+      replyMarkdown: outcome.replyMarkdown,
+      opKind: 'reply',
+      opId,
+      existingLabels: liveLabels,
+      botReplyCount: liveBotReplyCount,
+      maxPublicReplies: MAX_PUBLIC_REPLIES,
+    });
+    if (!hardGate.passed) {
+      const labels = await syncIntakeLabels({
+        repoFullName,
+        issueNumber,
+        currentLabels: liveLabels,
+        targetProgress: 'intake: needs-human',
+        token,
+        fetchImpl,
+      });
+      return {
+        action: 'blocked_hard_gate',
+        postedCommentId: null,
+        labels,
+        t3Handoff: null,
+        reason: hardGate.violations.join('; '),
+      };
+    }
+
+    if (hasExistingOpComment(liveComments, 'reply', opId)) {
+      console.log(`[publish] Idempotent skip: comment with opId=${opId} already exists on #${issueNumber}.`);
+    } else {
+      const postRes = await githubRest(`/repos/${repoFullName}/issues/${issueNumber}/comments`, {
+        token,
+        method: 'POST',
+        body: { body: hardGate.renderedComment },
+        fetchImpl,
+      });
+      if (!postRes.ok) {
+        throw new Error(`Failed posting comment on #${issueNumber}: HTTP ${postRes.status} ${postRes.raw.slice(0, 200)}`);
+      }
+      postedCommentId = postRes.json?.id ?? null;
+    }
+
+    targetProgress = outcome.kind === 'handoff' ? 'intake: handoff' : 'intake: waiting-user';
+  }
+
+  const labels = await syncIntakeLabels({
+    repoFullName,
+    issueNumber,
+    currentLabels: liveLabels,
+    targetProgress,
+    token,
+    fetchImpl,
+  });
+
+  if (outcome.kind === 'handoff') {
+    t3Handoff = await dispatchT3HandoffWebhook({
+      webhookUrl: t3WebhookUrl,
+      webhookSecret: t3WebhookSecret,
+      payload: {
+        event: 'issue_handoff',
+        opId,
+        repo: repoFullName,
+        issueNumber,
+        issueTitle: outcomePayload.issueTitle ?? liveIssue.title,
+        issueUrl: liveIssue.html_url ?? `https://github.com/${repoFullName}/issues/${issueNumber}`,
+        language: outcome.language,
+        baseline: outcomePayload.baseline ?? null,
+        dossier: outcome.handoffDossier ?? {
+          goal: outcome.reason,
+          affectedFiles: outcome.citedRefs ?? [],
+          evidence: outcome.updatedSummary ?? '',
+          suggestedApproach: '',
+        },
+        sentAt: new Date().toISOString(),
+      },
+      fetchImpl,
+    });
+  }
+
+  return {
+    action: outcome.kind,
+    opId,
+    postedCommentId,
+    labels,
+    t3Handoff,
+    reason: outcome.reason,
+  };
+}
+
+export async function publishPrMerged({
+  repoFullName = REPO_FULL_NAME,
+  prNumber,
+  prTitle = '',
+  prBody = '',
+  merged = false,
+  token,
+  fetchImpl = globalThis.fetch,
+}) {
+  if (!merged) return { updatedIssues: [] };
+  const issueNumbers = parseClosingIssues(`${prTitle}\n${prBody}`, repoFullName);
+  const updatedIssues = [];
+  for (const num of issueNumbers) {
+    const issueRes = await githubRest(`/repos/${repoFullName}/issues/${num}`, { token, fetchImpl });
+    if (!issueRes.ok || !issueRes.json || issueRes.json.pull_request) continue;
+    const currentLabels = (issueRes.json.labels ?? []).map((l) => (typeof l === 'string' ? l : l?.name ?? '')).filter(Boolean);
+    if (currentLabels.includes('intake: paused')) continue;
+    const synced = await syncIntakeLabels({
+      repoFullName,
+      issueNumber: num,
+      currentLabels,
+      targetProgress: 'intake: merged-pending-release',
+      token,
+      fetchImpl,
+    });
+    updatedIssues.push({ issueNumber: num, prNumber, labels: synced });
+  }
+  return { updatedIssues };
+}
+
+export function defaultAncestorChecker(repoDir, commitSha, tagName) {
+  try {
+    execFileSync('git', ['-C', repoDir, 'merge-base', '--is-ancestor', commitSha, tagName], {
+      stdio: 'ignore',
+      timeout: 10_000,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function publishReleaseCallbacks({
+  repoFullName = REPO_FULL_NAME,
+  repoDir,
+  tagName,
+  releaseUrl,
+  draft = false,
+  prerelease = false,
+  token,
+  ancestorChecker = defaultAncestorChecker,
+  fetchImpl = globalThis.fetch,
+}) {
+  if (draft || prerelease || !tagName) {
+    return { notified: [], skipped: ['Draft or prerelease skipped.'] };
+  }
+
+  const listRes = await githubRest(
+    `/repos/${repoFullName}/issues?state=all&labels=${encodeURIComponent('intake: merged-pending-release')}&per_page=100`,
+    { token, fetchImpl },
+  );
+  if (!listRes.ok || !Array.isArray(listRes.json)) {
+    throw new Error(`Failed listing merged-pending-release issues: HTTP ${listRes.status}`);
+  }
+
+  const notified = [];
+  const skipped = [];
+
+  for (const issue of listRes.json) {
+    if (issue.pull_request) continue;
+    const num = issue.number;
+    const labels = (issue.labels ?? []).map((l) => (typeof l === 'string' ? l : l?.name ?? '')).filter(Boolean);
+    if (labels.includes('intake: paused')) {
+      skipped.push(`#${num}: paused`);
+      continue;
+    }
+
+    // Find merged PR(s) referenced in the issue timeline
+    const tlRes = await githubRest(`/repos/${repoFullName}/issues/${num}/timeline?per_page=100`, { token, fetchImpl });
+    if (!tlRes.ok || !Array.isArray(tlRes.json)) {
+      skipped.push(`#${num}: timeline HTTP ${tlRes.status}`);
+      continue;
+    }
+
+    const candidatePrs = new Set();
+    for (const ev of tlRes.json) {
+      const prNum = ev?.source?.issue?.pull_request ? ev.source.issue.number : null;
+      if (prNum) candidatePrs.add(prNum);
+    }
+
+    let matchedPr = null;
+    let matchedSha = null;
+    for (const prNum of candidatePrs) {
+      const prRes = await githubRest(`/repos/${repoFullName}/pulls/${prNum}`, { token, fetchImpl });
+      if (!prRes.ok || !prRes.json?.merged || !prRes.json?.merge_commit_sha) continue;
+      const sha = prRes.json.merge_commit_sha;
+      if (ancestorChecker(repoDir, sha, tagName)) {
+        matchedPr = prNum;
+        matchedSha = sha;
+        break;
+      }
+    }
+
+    if (!matchedSha) {
+      skipped.push(`#${num}: no merged PR commit verified as ancestor of ${tagName}`);
+      continue;
+    }
+
+    const comments = await listAllIssueComments(repoFullName, num, token, fetchImpl);
+    const opId = buildDeterministicOpId([repoFullName, num, 'release', tagName, matchedSha.slice(0, 12)]);
+    const isZh = /[\u4e00-\u9fff]/.test(`${issue.title ?? ''} ${issue.body ?? ''}`);
+    const replyBody = isZh
+      ? `该修复（#${matchedPr}，\`${matchedSha.slice(0, 8)}\`）已包含在正式版本 **\`${tagName}\`** 中发布：${releaseUrl}\n\n更新到 \`${tagName}\` 后若仍有问题，欢迎直接在本 Issue 下回复。`
+      : `The fix (#${matchedPr}, \`${matchedSha.slice(0, 8)}\`) is now included in release **\`${tagName}\`**: ${releaseUrl}\n\nPlease update to \`${tagName}\` and let us know if anything still needs attention.`;
+
+    const hardGate = runDeterministicOutboundGate({
+      replyMarkdown: replyBody,
+      opKind: 'milestone',
+      opId,
+      existingLabels: labels,
+      botReplyCount: countBotReplies(comments),
+    });
+    if (!hardGate.passed) {
+      skipped.push(`#${num}: hard gate blocked (${hardGate.violations.join('; ')})`);
+      continue;
+    }
+
+    if (!hasExistingOpComment(comments, 'milestone', opId)) {
+      const postRes = await githubRest(`/repos/${repoFullName}/issues/${num}/comments`, {
+        token,
+        method: 'POST',
+        body: { body: hardGate.renderedComment },
+        fetchImpl,
+      });
+      if (!postRes.ok) {
+        skipped.push(`#${num}: comment POST HTTP ${postRes.status}`);
+        continue;
+      }
+    }
+
+    await syncIntakeLabels({
+      repoFullName,
+      issueNumber: num,
+      currentLabels: labels,
+      targetProgress: 'intake: done',
+      token,
+      fetchImpl,
+    });
+    notified.push({ issueNumber: num, prNumber: matchedPr, mergeCommitSha: matchedSha, tagName });
+  }
+
+  return { notified, skipped };
+}
+
+function appendStepSummary(lines) {
+  const summaryPath = process.env.GITHUB_STEP_SUMMARY;
+  if (!summaryPath) return;
+  fs.appendFileSync(summaryPath, `${lines.join('\n')}\n`);
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const { values } = parseArgs({
+    options: {
+      mode: { type: 'string', required: true },
+      'issue-number': { type: 'string', default: '' },
+      outcome: { type: 'string', default: '' },
+      triage: { type: 'string', default: '' },
+      event: { type: 'string', default: process.env.GITHUB_EVENT_PATH ?? '' },
+      'repo-dir': { type: 'string', default: '.' },
+    },
+  });
+
+  const repoFullName = process.env.GITHUB_REPOSITORY || REPO_FULL_NAME;
+  const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '';
+  if (!token) {
+    console.error('[publish] Missing GH_TOKEN.');
+    process.exit(1);
+  }
+
+  if (values.mode === 'issue') {
+    const outcomePayload = values.outcome && fs.existsSync(values.outcome)
+      ? JSON.parse(fs.readFileSync(values.outcome, 'utf8'))
+      : null;
+    const triagePayload = values.triage && fs.existsSync(values.triage)
+      ? JSON.parse(fs.readFileSync(values.triage, 'utf8'))
+      : null;
+    const issueNumber = Number(values['issue-number'] || outcomePayload?.issueNumber || triagePayload?.issueNumber || 0);
+    const res = await publishIssueOutcome({
+      repoFullName,
+      issueNumber,
+      outcomePayload,
+      triagePayload,
+      token,
+      t3WebhookUrl: process.env.T3_HANDOFF_WEBHOOK_URL ?? '',
+      t3WebhookSecret: process.env.T3_HANDOFF_WEBHOOK_SECRET ?? '',
+    });
+    console.log(`[publish] mode=issue issue=#${issueNumber} action=${res.action} commentId=${res.postedCommentId ?? 'none'} added=${JSON.stringify(res.labels.added)} removed=${JSON.stringify(res.labels.removed)}`);
+    appendStepSummary([
+      `### AMDL Issue Intake Publish (#${issueNumber})`,
+      `- **Action**: \`${res.action}\``,
+      `- **Comment ID**: \`${res.postedCommentId ?? 'none'}\``,
+      `- **Labels**: +[${res.labels.added.join(', ')}] / -[${res.labels.removed.join(', ')}]`,
+      ...(res.t3Handoff ? [`- **T3 Handoff Webhook**: sent=${res.t3Handoff.sent} (${res.t3Handoff.reason})`] : []),
+      ...(res.reason ? [`- **Reason**: ${res.reason}`] : []),
+    ]);
+  } else if (values.mode === 'pr-merged') {
+    const payload = JSON.parse(fs.readFileSync(values.event, 'utf8'));
+    const pr = payload.pull_request ?? {};
+    const res = await publishPrMerged({
+      repoFullName,
+      prNumber: pr.number,
+      prTitle: pr.title ?? '',
+      prBody: pr.body ?? '',
+      merged: Boolean(pr.merged),
+      token,
+    });
+    console.log(`[publish] mode=pr-merged pr=#${pr.number} updated=${JSON.stringify(res.updatedIssues)}`);
+  } else if (values.mode === 'release') {
+    const payload = JSON.parse(fs.readFileSync(values.event, 'utf8'));
+    const rel = payload.release ?? {};
+    const res = await publishReleaseCallbacks({
+      repoFullName,
+      repoDir: values['repo-dir'],
+      tagName: rel.tag_name ?? '',
+      releaseUrl: rel.html_url ?? '',
+      draft: Boolean(rel.draft),
+      prerelease: Boolean(rel.prerelease),
+      token,
+    });
+    console.log(`[publish] mode=release tag=${quote(rel.tag_name)} notified=${res.notified.length} skipped=${res.skipped.length}`);
+    appendStepSummary([
+      `### AMDL Release Callback (${rel.tag_name ?? 'unknown'})`,
+      `- **Notified Issues**: ${res.notified.map((n) => `#${n.issueNumber} (PR #${n.prNumber})`).join(', ') || 'none'}`,
+      `- **Skipped**: ${res.skipped.join('; ') || 'none'}`,
+    ]);
+  } else {
+    console.error(`[publish] Unknown mode: ${values.mode}`);
+    process.exit(1);
+  }
+}

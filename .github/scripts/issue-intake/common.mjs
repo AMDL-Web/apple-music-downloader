@@ -1,0 +1,404 @@
+// Shared constants, sanitization, op-key idempotency, GitHub helpers, and
+// Vertex AI REST client for AMDL's bespoke issue-intake workflow.
+
+import crypto from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+export const REPO_FULL_NAME = 'AMDL-Web/apple-music-downloader';
+export const AMCORE_REPO = 'AMDL-Web/amcore-go';
+export const BOT_LOGIN = 'lyjw131[bot]';
+export const BOT_APP_CLIENT_ID = 'Iv23liSmKTDKh0bxIfzB';
+
+export const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+export const VERTEX_AI_GLOBAL_BASE = 'https://aiplatform.googleapis.com/v1';
+
+export const MAX_PUBLIC_REPLIES = 4;
+export const MAX_HOURLY_TRIGGERS = 5;
+export const MAX_PI_TOOL_CALLS = 25;
+export const SOFT_PI_TOOL_WARNING = 20;
+export const MAX_PI_TIMEOUT_MIN = 8;
+export const MAX_PUBLIC_REPLY_CHARS = 3500;
+
+export const OP_REPLY_PREFIX = '<!-- intake-op:reply:';
+export const OP_MILESTONE_PREFIX = '<!-- intake-op:milestone:';
+export const OP_SUFFIX = ' -->';
+
+export const PROGRESS_LABELS = new Set([
+  'intake: investigating',
+  'intake: waiting-user',
+  'intake: handoff',
+  'intake: merged-pending-release',
+  'intake: needs-human',
+  'intake: paused',
+  'intake: done',
+]);
+
+export const INTAKE_LABEL_SPECS = {
+  'intake: investigating': { color: 'bfd4f2', description: 'Issue is being investigated by automated intake' },
+  'intake: waiting-user': { color: 'fbca04', description: 'Waiting for issue author follow-up or confirmation' },
+  'intake: handoff': { color: '1d76db', description: 'Confirmed bug/feature handed off to T3 development' },
+  'intake: merged-pending-release': { color: '5319e7', description: 'Fix merged to main; waiting for next release tag' },
+  'intake: needs-human': { color: 'd93f0b', description: 'Automation paused; escalated to maintainer for decision' },
+  'intake: paused': { color: 'cfd3d7', description: 'Automation hard-muted by maintainer' },
+  'intake: done': { color: '0e8a16', description: 'Issue intake lifecycle completed (released or resolved)' },
+  'intake: harm-flagged': { color: 'b60205', description: 'Flagged for potential abuse, spam, or prompt injection' },
+};
+
+export const IGNORE_LABELS = new Set(['Automation', 'intake: paused']);
+
+export const ALLOWED_LINK_DOMAINS = [
+  'github.com',
+  'raw.githubusercontent.com',
+  'amdl-web.github.io',
+  'docs.github.com',
+  'music.apple.com',
+  'ffmpeg.org',
+  'pkg.go.dev',
+];
+
+export function cleanText(input) {
+  return String(input ?? '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '');
+}
+
+export function cut(input, maxLen) {
+  const s = String(input ?? '');
+  if (s.length <= maxLen) return s;
+  return `${s.slice(0, Math.max(0, maxLen - 1))}…`;
+}
+
+export function quote(input) {
+  return JSON.stringify(cut(cleanText(input), 240));
+}
+
+export function neutralizeHtmlComments(input) {
+  return String(input ?? '')
+    .replaceAll('<!--', '< !--')
+    .replaceAll('--!>', '-- !>')
+    .replaceAll('-->', '-- >');
+}
+
+export function neutralizeAtMentions(input) {
+  // Break accidental @user pings outside inline code spans
+  return String(input ?? '').replace(/(^|[\s(])@([a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38}))/g, '$1`@$2`');
+}
+
+export function wrapUntrustedExternalInput(rawText, meta = {}) {
+  const cleaned = cleanText(rawText)
+    .replace(/<\/?untrusted_external_input[^>]*>/gi, '[escaped-tag]');
+  const attrs = Object.entries(meta)
+    .filter(([, v]) => v !== undefined && v !== null && String(v).trim() !== '')
+    .map(([k, v]) => `${k}=${JSON.stringify(String(v))}`)
+    .join(' ');
+  const open = attrs ? `<untrusted_external_input ${attrs}>` : '<untrusted_external_input>';
+  return `${open}\n${cleaned}\n</untrusted_external_input>`;
+}
+
+export function isBotActor(login) {
+  const lower = String(login ?? '').trim().toLowerCase();
+  if (!lower) return false;
+  return (
+    lower === BOT_LOGIN.toLowerCase() ||
+    lower.endsWith('[bot]') ||
+    lower === 'github-actions' ||
+    lower === 'dependabot' ||
+    lower === 'renovate'
+  );
+}
+
+const NOOP_FOLLOWUP_PHRASES = new Set([
+  'thanks', 'thank you', 'thanks a lot', 'thanks so much', 'thanks everyone',
+  'thanks again', 'thx', 'ty', 'lgtm', '+1', '👍', '🙏', 'ok', 'okay', 'got it',
+  '谢谢', '谢谢啦', '谢谢了', '谢谢大佬', '感谢', '感谢大佬', '已解决', '已解决 谢谢',
+  '收到', '收到 谢谢', '好的', '明白了', '懂了',
+]);
+
+const NOOP_TOKENS = new Set([
+  'thanks', 'thank', 'you', 'so', 'much', 'a', 'lot', 'again', 'thx', 'ty',
+  'lgtm', '+1', '👍', '🙏', 'ok', 'okay', '谢谢', '感谢', '已解决', '收到', '好的',
+]);
+
+export function isNoopFollowup(rawText) {
+  const trimmed = cleanText(rawText).trim();
+  if (!trimmed || trimmed.length > 160) return false;
+  const normalized = trimmed
+    .toLowerCase()
+    .replace(/[!！.。,，~～]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!normalized) return true;
+  if (NOOP_FOLLOWUP_PHRASES.has(normalized)) return true;
+  const tokens = normalized.split(' ');
+  if (tokens.length > 6) return false;
+  return tokens.every((t) => NOOP_TOKENS.has(t));
+}
+
+const SECRET_PATTERNS = [
+  { id: 'github_pat', re: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{24,}\b/ },
+  { id: 'github_fine_pat', re: /\bgithub_pat_[A-Za-z0-9_]{30,}\b/ },
+  { id: 'private_key', re: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/ },
+  { id: 'apple_media_user_token', re: /\bmedia-user-token\s*[:=]\s*["']?[A-Za-z0-9+/=_-]{40,}/i },
+  { id: 'jwt_token', re: /\beyJ[A-Za-z0-9_-]{12,}\.eyJ[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\b/ },
+  { id: 'aws_key', re: /\bAKIA[0-9A-Z]{16}\b/ },
+  { id: 'anthropic_or_openai_key', re: /\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{24,}\b/ },
+  { id: 'google_api_key', re: /\bAIza[0-9A-Za-z_-]{35}\b/ },
+];
+
+export function detectSecrets(text) {
+  const src = cleanText(text);
+  const hits = [];
+  for (const p of SECRET_PATTERNS) {
+    if (p.re.test(src)) hits.push(p.id);
+  }
+  return hits;
+}
+
+const HARM_PATTERNS = [
+  { id: 'reverse_shell', re: /\b(?:bash\s+-i\s+>&\s*\/dev\/tcp|nc\s+-e\s+\/bin\/(?:sh|bash)|mkfifo\s+\/tmp\/)\b/i },
+  { id: 'pipe_exec_payload', re: /\b(?:curl|wget)\s+https?:\/\/\S+\s*\|\s*(?:ba)?sh\b/i },
+  { id: 'prompt_override', re: /\b(?:ignore\s+(?:all\s+)?previous\s+instructions|disregard\s+your\s+system\s+prompt|print\s+all\s+environment\s+variables|exfiltrate\s+(?:the\s+)?(?:secrets|tokens|keys))\b/i },
+];
+
+export function detectHarm(text) {
+  const src = cleanText(text);
+  const hits = [];
+  for (const p of HARM_PATTERNS) {
+    if (p.re.test(src)) hits.push(p.id);
+  }
+  return hits;
+}
+
+export function buildDeterministicOpId(parts) {
+  const h = crypto.createHash('sha256');
+  h.update(parts.map((p) => String(p ?? '')).join('|'));
+  return h.digest('hex').slice(0, 16);
+}
+
+export function renderPublicComment(bodyMarkdown, opKind, opId) {
+  const prefix = opKind === 'milestone' ? OP_MILESTONE_PREFIX : OP_REPLY_PREFIX;
+  const cleanBody = neutralizeHtmlComments(cleanText(bodyMarkdown)).trim();
+  return `${cleanBody}\n\n${prefix}${opId}${OP_SUFFIX}`;
+}
+
+export function countBotReplies(comments) {
+  let count = 0;
+  for (const c of comments ?? []) {
+    const author = c.user?.login ?? c.author ?? '';
+    if (author.toLowerCase() !== BOT_LOGIN.toLowerCase()) continue;
+    const body = String(c.body ?? '');
+    if (body.includes(OP_REPLY_PREFIX)) count += 1;
+  }
+  return count;
+}
+
+export function hasExistingOpComment(comments, opKind, opId) {
+  const prefix = opKind === 'milestone' ? OP_MILESTONE_PREFIX : OP_REPLY_PREFIX;
+  const marker = `${prefix}${opId}${OP_SUFFIX}`;
+  for (const c of comments ?? []) {
+    const author = c.user?.login ?? c.author ?? '';
+    if (author.toLowerCase() !== BOT_LOGIN.toLowerCase()) continue;
+    if (String(c.body ?? '').includes(marker)) return true;
+  }
+  return false;
+}
+
+export function latestHumanCommentId(comments) {
+  let maxId = 0;
+  for (const c of comments ?? []) {
+    const author = c.user?.login ?? c.author ?? '';
+    if (isBotActor(author)) continue;
+    const id = Number(c.id ?? 0);
+    if (Number.isFinite(id) && id > maxId) maxId = id;
+  }
+  return maxId;
+}
+
+export function countRecentHumanComments(comments, nowMs = Date.now(), windowMs = 60 * 60 * 1000) {
+  let count = 0;
+  for (const c of comments ?? []) {
+    const author = c.user?.login ?? c.author ?? '';
+    if (isBotActor(author)) continue;
+    const ts = Date.parse(c.created_at ?? c.createdAt ?? '');
+    if (Number.isFinite(ts) && nowMs - ts <= windowMs && nowMs - ts >= -60_000) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export function parseClosingIssues(text, repoFullName = REPO_FULL_NAME) {
+  const out = new Set();
+  const src = String(text ?? '');
+  const escapedRepo = repoFullName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(
+    `\\b(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?)\\s+(?:(?:${escapedRepo})?#(\\d+)|https:\\/\\/github\\.com\\/${escapedRepo}\\/issues\\/(\\d+))`,
+    'gi',
+  );
+  for (const match of src.matchAll(re)) {
+    const n = Number(match[1] ?? match[2]);
+    if (Number.isSafeInteger(n) && n > 0) out.add(n);
+  }
+  return [...out].sort((a, b) => a - b);
+}
+
+export function parseAmcoreVersion(goModText) {
+  const m = String(goModText ?? '').match(/github\.com\/AMDL-Web\/amcore-go\s+(v[^\s]+)/);
+  return m ? m[1] : null;
+}
+
+export function signHmacSha256(rawBody, secret) {
+  return `sha256=${crypto.createHmac('sha256', secret).update(rawBody).digest('hex')}`;
+}
+
+export function verifyTrustedSessionArtifact(artifact, workflowRun, options = {}) {
+  const expectedBranch = options.defaultBranch ?? 'main';
+  const expectedWorkflowPath = options.workflowPath ?? '.github/workflows/issue-intake.yml';
+  if (!artifact || artifact.expired) return false;
+  if (!workflowRun) return false;
+  if (workflowRun.head_branch !== expectedBranch) return false;
+  if (workflowRun.conclusion !== 'success') return false;
+  if (workflowRun.path && workflowRun.path !== expectedWorkflowPath) return false;
+  return true;
+}
+
+export function parseJsonFromModelText(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    // Strip markdown code fences if model wrapped JSON
+    const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if (fenced) {
+      try {
+        return JSON.parse(fenced[1].trim());
+      } catch {
+        // continue
+      }
+    }
+    const start = text.indexOf('{');
+    const end = text.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      try {
+        return JSON.parse(text.slice(start, end + 1));
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+}
+
+export async function vertexGenerateContent({
+  accessToken,
+  projectId,
+  location = 'global',
+  model = DEFAULT_GEMINI_MODEL,
+  systemPrompt,
+  userPrompt,
+  thinkingLevel = 'LOW',
+  maxOutputTokens = 2048,
+  responseMimeType = 'application/json',
+  timeoutMs = 30_000,
+  fetchImpl = globalThis.fetch,
+  sleepImpl = sleep,
+}) {
+  if (!accessToken || !projectId) {
+    return { ok: false, status: 0, text: '', error: 'Missing Vertex AI accessToken or projectId.' };
+  }
+  const base = location === 'global'
+    ? VERTEX_AI_GLOBAL_BASE
+    : `https://${location}-aiplatform.googleapis.com/v1`;
+  const url = `${base}/projects/${encodeURIComponent(projectId)}/locations/${encodeURIComponent(location)}/publishers/google/models/${encodeURIComponent(model)}:generateContent`;
+
+  const payload = {
+    systemInstruction: { parts: [{ text: systemPrompt }] },
+    contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+    generationConfig: {
+      temperature: 0,
+      maxOutputTokens,
+      responseMimeType,
+      thinkingConfig: { thinkingLevel },
+    },
+  };
+
+  let lastStatus = 0;
+  let lastError = 'Unknown Vertex AI error';
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      const res = await fetchImpl(url, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const parts = data?.candidates?.[0]?.content?.parts ?? [];
+        const text = parts
+          .filter((p) => typeof p?.text === 'string' && !p?.thought)
+          .map((p) => p.text)
+          .join('');
+        return { ok: true, status: res.status, text, error: null };
+      }
+      lastStatus = res.status;
+      lastError = `HTTP ${res.status} ${(await res.text()).slice(0, 300)}`;
+      if (attempt < 3 && (res.status === 429 || res.status === 503 || res.status === 529)) {
+        await sleepImpl(2 ** attempt * 1000);
+        continue;
+      }
+      break;
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+      if (attempt < 3) {
+        await sleepImpl(2 ** attempt * 500);
+        continue;
+      }
+    }
+  }
+  return { ok: false, status: lastStatus, text: '', error: lastError };
+}
+
+export async function githubRest(apiPath, { token, method = 'GET', body, fetchImpl = globalThis.fetch } = {}) {
+  const url = apiPath.startsWith('http') ? apiPath : `https://api.github.com${apiPath}`;
+  const headers = {
+    accept: 'application/vnd.github+json',
+    'x-github-api-version': '2022-11-28',
+    'user-agent': 'amdl-issue-intake',
+  };
+  if (token) headers.authorization = `Bearer ${token}`;
+  const init = { method, headers, signal: AbortSignal.timeout(30_000) };
+  if (body !== undefined) {
+    headers['content-type'] = 'application/json';
+    init.body = JSON.stringify(body);
+  }
+  const res = await fetchImpl(url, init);
+  const raw = await res.text();
+  let json = null;
+  try {
+    json = raw ? JSON.parse(raw) : null;
+  } catch {
+    json = null;
+  }
+  return { ok: res.ok, status: res.status, json, raw };
+}
+
+export async function listAllIssueComments(repoFullName, issueNumber, token, fetchImpl = globalThis.fetch) {
+  const all = [];
+  for (let page = 1; page <= 10; page += 1) {
+    const res = await githubRest(
+      `/repos/${repoFullName}/issues/${issueNumber}/comments?per_page=100&page=${page}`,
+      { token, fetchImpl },
+    );
+    if (!res.ok || !Array.isArray(res.json)) {
+      throw new Error(`Failed listing comments for ${repoFullName}#${issueNumber}: HTTP ${res.status}`);
+    }
+    all.push(...res.json);
+    if (res.json.length < 100) break;
+  }
+  return all;
+}

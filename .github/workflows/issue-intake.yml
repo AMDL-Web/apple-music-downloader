@@ -1,0 +1,349 @@
+name: Issue Intake
+
+# Bespoke Layer 0.5 + Layer 1 automated issue intake for AMDL.
+# - Layer 0.5 (`triage`) and Layer 1 (`analyze` via Pi SDK + Vertex
+#   `google-vertex/gemini-4-hydrogen` over keyless GCP WIF OIDC) run with
+#   read-only GitHub permissions and zero access to the bot private key or
+#   T3 handoff webhook secret.
+# - `publish` is the sole job that mints a minimal `lyjw131[bot]` token
+#   (`issues: write` only) to post replies, sync `intake: *` labels, and
+#   dispatch HMAC-signed handoff dossiers to T3 Code.
+# - `pr_merged` marks `Fixes #N` issues as `intake: merged-pending-release`;
+#   `release_callback` verifies `git merge-base --is-ancestor` on formal
+#   releases and posts a budget-exempt version notice.
+
+on:
+  issues:
+    types: [opened, edited]
+  issue_comment:
+    types: [created]
+  pull_request:
+    types: [closed]
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: "Issue number to process through Layer 0.5 -> Layer 1 -> Publish"
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: issue-intake-${{ github.event.issue.number || inputs.issue_number || github.event.pull_request.number || github.event.release.tag_name || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  triage:
+    name: Layer 0.5 Triage
+    if: ${{ github.event_name == 'issues' || github.event_name == 'issue_comment' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      actions: read
+      id-token: write
+    outputs:
+      issue_number: ${{ steps.run.outputs.issue_number }}
+      verdict: ${{ steps.run.outputs.verdict }}
+      should_analyze: ${{ steps.run.outputs.should_analyze }}
+      should_publish: ${{ steps.run.outputs.should_publish }}
+    steps:
+      - name: Checkout trusted main branch
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+
+      - name: Authenticate to Vertex AI via keyless GCP OIDC
+        id: gcp_auth
+        if: ${{ vars.GCP_WIF_PROVIDER != '' && vars.GCP_SERVICE_ACCOUNT != '' }}
+        continue-on-error: true
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/cloud-platform
+
+      - name: Run Layer 0.5 fast triage
+        id: run
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VERTEX_ACCESS_TOKEN: ${{ steps.gcp_auth.outputs.access_token }}
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          GCP_LOCATION: global
+          GEMINI_MODEL: gemini-4-hydrogen
+        run: |
+          env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+            node .github/scripts/issue-intake/triage.mjs \
+              --event "$GITHUB_EVENT_PATH" \
+              --event-name "$GITHUB_EVENT_NAME" \
+              --issue-number "${{ inputs.issue_number }}" \
+              --debounce-sec "${{ github.event_name == 'issue_comment' && '25' || '0' }}" \
+              --session-cache-dir "$RUNNER_TEMP/triage-session" \
+              --out "$RUNNER_TEMP/triage/triage-result.json"
+
+      - name: Upload triage artifact
+        if: ${{ steps.run.outputs.should_analyze == 'true' || steps.run.outputs.should_publish == 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: intake-triage-${{ steps.run.outputs.issue_number }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/triage/triage-result.json
+          retention-days: 3
+
+  analyze:
+    name: Layer 1 Pi Analysis
+    needs: [triage]
+    if: ${{ needs.triage.outputs.should_analyze == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: read
+      actions: read
+      id-token: write
+    steps:
+      - name: Checkout trusted AMDL main with tags
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch release tags and clone pinned amcore-go read-only
+        run: |
+          git fetch --tags --quiet
+          amcore_ver=$(node -e "import('node:fs').then(fs => { const m = fs.readFileSync('go.mod','utf8').match(/github\\.com\\/AMDL-Web\\/amcore-go\\s+(v[^\\s]+)/); process.stdout.write(m ? m[1] : ''); })")
+          if [ -n "$amcore_ver" ]; then
+            git clone --quiet --filter=blob:none --branch "$amcore_ver" --depth 1 https://github.com/AMDL-Web/amcore-go "$RUNNER_TEMP/amcore-go" || \
+              git clone --quiet --filter=blob:none --depth 1 https://github.com/AMDL-Web/amcore-go "$RUNNER_TEMP/amcore-go"
+          else
+            git clone --quiet --filter=blob:none --depth 1 https://github.com/AMDL-Web/amcore-go "$RUNNER_TEMP/amcore-go"
+          fi
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Download Go module cache for offline bwrap tests
+        run: go mod download
+
+      - name: Install bubblewrap sandbox and AppArmor profile
+        run: |
+          sudo timeout -k 10 180 sh -c 'apt-get update -qq && apt-get install -y -qq --no-install-recommends bubblewrap unzip ripgrep > /dev/null'
+          if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
+            printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/bwrap > /dev/null
+            sudo apparmor_parser -r /etc/apparmor.d/bwrap
+          fi
+          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net --clearenv /bin/true
+
+      - name: Install pinned Pi SDK
+        run: |
+          rm -rf "$RUNNER_TEMP/pi"
+          npm install --userconfig /dev/null --registry https://registry.npmjs.org/ --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/pi" "@earendil-works/pi-coding-agent@1.7.0"
+
+      - name: Download triage artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: intake-triage-${{ needs.triage.outputs.issue_number }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/triage
+
+      - name: Mint Vertex AI access token (for clean independent outbound audit)
+        id: vertex_token
+        if: ${{ vars.GCP_WIF_PROVIDER != '' && vars.GCP_SERVICE_ACCOUNT != '' }}
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/cloud-platform
+
+      - name: Authenticate to Vertex AI via keyless OIDC ADC (for Pi SDK)
+        if: ${{ vars.GCP_WIF_PROVIDER != '' && vars.GCP_SERVICE_ACCOUNT != '' }}
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Run Layer 1 stateful Pi analysis + dual outbound guard
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PI_SDK_DIR: ${{ runner.temp }}/pi
+          GOOGLE_CLOUD_PROJECT: ${{ vars.GCP_PROJECT_ID }}
+          GOOGLE_CLOUD_LOCATION: global
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          GCP_LOCATION: global
+          VERTEX_ACCESS_TOKEN: ${{ steps.vertex_token.outputs.access_token }}
+          GEMINI_MODEL: gemini-4-hydrogen
+          PI_THINKING: low
+        run: |
+          env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+            node .github/scripts/issue-intake/analyze.mjs \
+              --amdl-root "$GITHUB_WORKSPACE" \
+              --amcore-root "$RUNNER_TEMP/amcore-go" \
+              --triage-in "$RUNNER_TEMP/triage/triage-result.json" \
+              --outcome-out "$RUNNER_TEMP/outcome/outcome.json" \
+              --session-out-dir "$RUNNER_TEMP/session-out" \
+              --transcript-out "$RUNNER_TEMP/outcome/transcript.jsonl"
+
+      - name: Upload persistent Pi session artifact (90 days)
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: intake-session-${{ needs.triage.outputs.issue_number }}
+          path: ${{ runner.temp }}/session-out
+          retention-days: 90
+          overwrite: true
+          if-no-files-found: ignore
+
+      - name: Upload outcome and transcript artifact
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: intake-outcome-${{ needs.triage.outputs.issue_number }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/outcome
+          retention-days: 7
+          if-no-files-found: ignore
+
+  publish:
+    name: Publish as lyjw131[bot]
+    needs: [triage, analyze]
+    if: ${{ always() && !cancelled() && (needs.triage.outputs.should_publish == 'true' || needs.triage.outputs.should_analyze == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout trusted main branch
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+
+      - name: Download analyze outcome artifact
+        if: ${{ needs.triage.outputs.should_analyze == 'true' }}
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: intake-outcome-${{ needs.triage.outputs.issue_number }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/outcome
+
+      - name: Download triage artifact
+        if: ${{ needs.triage.outputs.should_publish == 'true' }}
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: intake-triage-${{ needs.triage.outputs.issue_number }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/triage
+
+      - name: Mint minimal lyjw131[bot] token (issues:write only)
+        id: app
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: Iv23liSmKTDKh0bxIfzB
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          permission-issues: write
+
+      - name: Publish comment, labels, and optional T3 handoff
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          T3_HANDOFF_WEBHOOK_URL: ${{ secrets.T3_HANDOFF_WEBHOOK_URL }}
+          T3_HANDOFF_WEBHOOK_SECRET: ${{ secrets.T3_HANDOFF_WEBHOOK_SECRET }}
+        run: |
+          node .github/scripts/issue-intake/publish.mjs \
+            --mode issue \
+            --issue-number "${{ needs.triage.outputs.issue_number }}" \
+            --outcome "$RUNNER_TEMP/outcome/outcome.json" \
+            --triage "$RUNNER_TEMP/triage/triage-result.json"
+
+  pr_merged:
+    name: Mark Issues Pending Release
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.merged == true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout trusted main branch
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+
+      - name: Mint minimal lyjw131[bot] token (issues:write only)
+        id: app
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: Iv23liSmKTDKh0bxIfzB
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          permission-issues: write
+
+      - name: Mark closing issues merged-pending-release
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          node .github/scripts/issue-intake/publish.mjs \
+            --mode pr-merged \
+            --event "$GITHUB_EVENT_PATH"
+
+  release_callback:
+    name: Release Version Callback
+    if: ${{ github.event_name == 'release' && github.event.release.draft == false && github.event.release.prerelease == false }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout trusted main with full history and tags
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch release tags
+        run: git fetch --tags --quiet
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+
+      - name: Mint minimal lyjw131[bot] token (issues:write only)
+        id: app
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: Iv23liSmKTDKh0bxIfzB
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          permission-issues: write
+
+      - name: Verify merge-base ancestry and post release callbacks
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          node .github/scripts/issue-intake/publish.mjs \
+            --mode release \
+            --repo-dir "$GITHUB_WORKSPACE" \
+            --event "$GITHUB_EVENT_PATH"
