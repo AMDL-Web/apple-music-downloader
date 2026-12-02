@@ -1,6 +1,6 @@
 # Release Notes Guide
 
-Curated release notes live in `.github/release-notes/<version>.md` (for example `v2.2.0-pre.1.md`).
+Curated release notes live in `.github/release-notes/<version>.md` (for example `v2.2.0-rc.1.md`).
 When that file is non-empty, `.github/scripts/render-release-notes.mjs` publishes it as the GitHub Release body and appends the bilingual **Packages & Install** footer automatically (reading the bundled FFmpeg pin from `apps/desktop/ffmpeg-pin.json`).
 
 ## Writing Style

@@ -352,7 +352,7 @@ service's own.
 ## Releases
 
 Releases are cut from `main` by running the `Release` workflow manually
-(`workflow_dispatch`) with an explicit version (e.g. `v2.2.0` or `v2.2.0-pre.1`).
+(`workflow_dispatch`) with an explicit version (e.g. `v2.2.0` or `v2.2.0-rc.1`).
 It runs the CI gate, CLI cross-builds, and desktop packaging in parallel from the
 selected commit, verifies all binaries, installers, and signed update manifests on
 a draft release before publishing atomically, and then cascades into `Docker Publish`.
@@ -367,7 +367,7 @@ first:
 .github/release-notes/<version>.md
 ```
 
-`v2.2.0-pre.1` uses `.github/release-notes/v2.2.0-pre.1.md`. Only when that file is
+`v2.2.0-rc.1` uses `.github/release-notes/v2.2.0-rc.1.md`. Only when that file is
 missing or empty does the workflow fall back to generating a bilingual changelog
 from commits via `.github/scripts/generate-changelog.js`. In both cases,
 `render-release-notes.mjs` appends the bilingual packages and bundled-FFmpeg footer

@@ -3,7 +3,7 @@ name: Desktop
 # Package the desktop app (make desktop): two macOS disk images, the Windows
 # installer, and the Linux archive and Debian package. They are not signed
 # (ad hoc on macOS) until there is a signing account. release.yml calls this
-# in parallel with the release gates (with upload=false and ref=source_sha),
+# in parallel with the release gates (with upload=false, building github.sha),
 # then verifies and uploads all platform artifacts atomically in its publish
 # job. Run by hand via workflow_dispatch to rehearse (upload=false) or upload
 # directly to an existing release tag (upload=true).
@@ -17,11 +17,6 @@ on:
         required: false
         type: boolean
         default: true
-      ref:
-        description: 'Git ref or commit SHA to build (defaults to version tag when uploading, else triggering ref)'
-        required: false
-        type: string
-        default: ''
       commit:
         description: 'Optional short commit SHA stamped into buildinfo'
         required: false
@@ -35,7 +30,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to stamp (e.g. v2.2.0-pre.1)'
+        description: 'Version to stamp (e.g. v2.2.0-rc.1)'
         required: true
         type: string
       upload:
@@ -75,7 +70,7 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref || (inputs.upload && inputs.version) || github.ref }}
+          ref: ${{ inputs.upload && inputs.version || github.sha }}
           fetch-depth: 1
 
       - name: Set up Go
