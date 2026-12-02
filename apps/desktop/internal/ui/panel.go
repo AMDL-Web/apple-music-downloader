@@ -160,11 +160,12 @@ func (a *App) panelNow(c *ui.Context, k *Tokens, j *store.Job) {
 	t1, t2 := k.Fg, k.Muted
 	card := ui.ButtonBase(c.Key("now")).Padding(8).Gap(12).Radius(radiusControl).AlignItems(ui.Center).Justify(ui.Start).Label("Downloading now")
 	if pal.OK {
-		deep := pal.Bg.Mix(ui.Hex("#05104b"), 0.6)
-		card.LinearGradient(ui.LinearGradient{Angle: 135, Stops: []ui.GradientStop{{Color: pal.Bg.Alpha(0.55), At: 0}, {Color: deep.Alpha(0.55), At: 1}}})
-		under := k.Raise.Mix(pal.Bg, 0.55)
-		t1, t2 = Readable(pal.Text1, under, k), Readable(pal.Text2, under, k)
-		accent = Readable(pal.Text1, under, k).Mix(accent, 0.3)
+		light, deep := backdropColors(k.Raise, pal.Bg, 0.55, ui.Hex("#05104b"), 0.6, 0.55, k.Dark, false)
+		card.LinearGradient(ui.LinearGradient{Angle: 135, Stops: []ui.GradientStop{{Color: light.Alpha(0.55), At: 0}, {Color: deep.Alpha(0.55), At: 1}}})
+		topBg, botBg := k.Raise.Mix(light, 0.55), k.Raise.Mix(deep, 0.55)
+		t1 = ReadableOn(pal.Text1, k, k.Raise, topBg, botBg)
+		t2 = ReadableOn(pal.Text2, k, k.Raise, topBg, botBg)
+		accent = t1.Mix(accent, 0.3)
 	} else {
 		card.Background(k.Raise2)
 	}
