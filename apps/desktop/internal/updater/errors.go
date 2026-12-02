@@ -3,12 +3,16 @@ package updater
 import (
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
+	"io"
 	"io/fs"
 	"net"
 	"net/url"
 	"os"
 	"strings"
+	"syscall"
 	"unicode"
 )
 
@@ -51,12 +55,21 @@ func formatUpdateError(err error, stage errStage, current string, prereleases bo
 
 	var synErr *json.SyntaxError
 	var typeErr *json.UnmarshalTypeError
-	if errors.As(err, &synErr) || errors.As(err, &typeErr) {
+	var syn2Err *jsontext.SyntacticError
+	var sem2Err *jsonv2.SemanticError
+	if errors.As(err, &synErr) || errors.As(err, &typeErr) || errors.As(err, &syn2Err) || errors.As(err, &sem2Err) {
 		return "Received an invalid update manifest. Try again later or open Releases."
 	}
 
 	raw := strings.TrimSpace(err.Error())
 	lower := strings.ToLower(raw)
+
+	if errors.Is(err, syscall.ENOSPC) ||
+		strings.Contains(lower, "no space left") ||
+		strings.Contains(lower, "disk full") ||
+		strings.Contains(lower, "not enough space") {
+		return "Not enough free disk space to install the update. Free some space and try again."
+	}
 
 	switch {
 	case hasHTTPStatus(lower, "404"):
@@ -90,8 +103,7 @@ func formatUpdateError(err error, stage errStage, current string, prereleases bo
 		(strings.Contains(lower, "downloaded ") && strings.Contains(lower, " want ")):
 		return "Update package verification failed. Open Releases to download manually."
 
-	case strings.Contains(lower, "cannot write next to the app") ||
-		strings.Contains(lower, "permission denied") ||
+	case strings.Contains(lower, "permission denied") ||
 		strings.Contains(lower, "read-only file system"):
 		return "Cannot write to the app folder. Move AMDL to a writable folder or download from Releases."
 
@@ -134,11 +146,13 @@ func isNetworkError(err error, lower string) bool {
 	if errors.As(err, &urlErr) || errors.As(err, &netErr) {
 		return true
 	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
 	return strings.Contains(lower, "no such host") ||
 		strings.Contains(lower, "connection refused") ||
 		strings.Contains(lower, "connection reset") ||
-		strings.Contains(lower, "network is unreachable") ||
-		strings.Contains(lower, "eof")
+		strings.Contains(lower, "network is unreachable")
 }
 
 func hasHTTPStatus(lower, code string) bool {

@@ -3,12 +3,14 @@ package updater
 import (
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io/fs"
 	"net"
 	"net/url"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -47,6 +49,11 @@ func TestFormatUpdateError(t *testing.T) {
 	if !errors.As(errJSON, &synErr) {
 		t.Fatalf("expected *json.SyntaxError, got %T", errJSON)
 	}
+	errJSONv2Trunc := jsonv2.UnmarshalRead(strings.NewReader("{"), &struct{}{})
+	var manifestShape struct {
+		Size int64 `json:"size"`
+	}
+	errJSONv2Type := jsonv2.UnmarshalRead(strings.NewReader(`{"size":"oops"}`), &manifestShape)
 
 	tests := []struct {
 		name        string
@@ -151,6 +158,20 @@ func TestFormatUpdateError(t *testing.T) {
 			wantSub: "invalid update manifest",
 		},
 		{
+			name:    "json v2 truncated manifest",
+			err:     fmt.Errorf("mygo: checking for updates: %w", errJSONv2Trunc),
+			stage:   stageCheck,
+			current: "v2.1.2",
+			wantSub: "invalid update manifest",
+		},
+		{
+			name:    "json v2 invalid field type",
+			err:     fmt.Errorf("mygo: checking for updates: %w", errJSONv2Type),
+			stage:   stageCheck,
+			current: "v2.1.2",
+			wantSub: "invalid update manifest",
+		},
+		{
 			name:    "incomplete manifest",
 			err:     errors.New("mygo: checking for updates: incomplete manifest"),
 			stage:   stageCheck,
@@ -177,6 +198,14 @@ func TestFormatUpdateError(t *testing.T) {
 			stage:   stageInstall,
 			current: "v2.1.2",
 			wantSub: "Cannot write to the app folder",
+		},
+		{
+			name:    "disk full during staging",
+			err:     fmt.Errorf("mygo: installing the update: cannot write next to the app: %w", syscall.ENOSPC),
+			stage:   stageInstall,
+			current: "v2.1.2",
+			wantSub: "Not enough free disk space",
+			forbid:  []string{"writable folder"},
 		},
 		{
 			name:    "appimage cannot self-update",
