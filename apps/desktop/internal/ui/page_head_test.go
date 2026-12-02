@@ -438,11 +438,55 @@ func TestPartialAlbumReevaluatesAutoBoundJobAndWithheldTracksOnSearchReady(t *te
 		t.Errorf("expected Download the rest after SearchReady on partial album, got %q", tt.Texts())
 	}
 
-	// Explicit OpenJob must keep the job view even for a partial record.
-	a.OpenJob(done.ID)
+	// Explicit OpenJob must keep the job view even for a partial record, and
+	// clicking "Download again" on a completed single-track run must open the
+	// replacement confirmation sheet rather than queuing remaining tracks.
+	oneJob := domain.Job{
+		ID: "j-one-song", Type: "album", Status: domain.JobCompleted,
+		Input:        "https://music.apple.com/us/album/orchard-lights/920005",
+		ResourceKind: domain.ResourceAlbum, ResourceID: "920005",
+		Title: "Orchard Lights", ArtistName: "Harbor", TotalItems: 1, CompletedItems: 1,
+	}
+	s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{oneJob}})
+	a.OpenJob(oneJob.ID)
+	run(func() bool { return s.Search.Album.Status == store.SearchReady })
+	s.Search.Album.Hit.Resource = &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: "920005", State: domain.RecordComplete, TracksDone: 1, TracksWanted: 1, WantedAll: false}
 	tt.Frame()
-	if s.Detail() == nil || s.Detail().ID != done.ID {
+	if s.Detail() == nil || s.Detail().ID != oneJob.ID {
 		t.Errorf("OpenJob did not keep explicit job view open")
+	}
+	if err := tt.Click("Download Orchard Lights again"); err != nil {
+		t.Fatalf("missing Download again on completed job view: %v", err)
+	}
+	if a.asking == nil || !a.asking.open || a.asking.again != store.MarkDone {
+		t.Errorf("completed single-track job Download again did not open replacement sheet: %+v", a.asking)
+	}
+	a.asking = nil
+
+	// A failed whole-album download started from the album page keeps its detail
+	// panel and Retry button open even though MarkOf reads MarkPartial.
+	a.OpenAlbum(demoAlbum)
+	run(func() bool { return s.Search.Album.Status == store.SearchReady })
+	wholeJob := domain.Job{
+		ID: "j-whole-fail", Type: "album", Status: domain.JobRunning,
+		Input: demoAlbum.URL, ResourceKind: domain.ResourceAlbum, ResourceID: demoAlbum.ID,
+		Title: demoAlbum.Name, ArtistName: demoAlbum.ArtistName, TotalItems: 9,
+	}
+	s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{wholeJob}})
+	tt.Frame()
+	if s.Detail() == nil || s.Detail().ID != wholeJob.ID {
+		t.Fatalf("album page did not follow started whole-album job: %v", s.Detail())
+	}
+	wholeJob.Status = domain.JobFailed
+	wholeJob.CompletedItems, wholeJob.FailedItems = 1, 8
+	s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{wholeJob}})
+	s.Search.Album.Hit.Resource = &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: demoAlbum.ID, State: domain.RecordPartial, TracksDone: 1, TracksWanted: 9, WantedAll: true}
+	tt.Frame()
+	if s.Detail() == nil || s.Detail().ID != wholeJob.ID {
+		t.Errorf("failed whole-album download lost its detail view: %v", s.Detail())
+	}
+	if !tt.HasText("Retry") {
+		t.Errorf("failed whole-album download lost Retry button: %q", tt.Texts())
 	}
 
 	// 2. WithheldCount must not be subtracted twice when total comes from len(Album.Tracks).
@@ -467,6 +511,74 @@ func TestPartialAlbumReevaluatesAutoBoundJobAndWithheldTracksOnSearchReady(t *te
 	}
 	if !tt.HasText("Download the rest") {
 		t.Errorf("expected Download the rest when 46 of 48 available tracks are done, got %q", tt.Texts())
+	}
+}
+
+// Opening an album from Apple Library ignores its saved-song subset count so
+// all four hero stats start as "—" and fade in on the exact same SearchReady
+// transition timeline.
+func TestAppleLibraryAlbumFadesAllFourHeroStatsTogether(t *testing.T) {
+	a, _ := newTestApp(remoteSettings())
+	a.PageMotion = true
+	a.Screen = ScreenLibrary
+	s := a.Store
+	a.openAppleAlbum(domain.AppleLibraryItem{
+		Kind:       "albums",
+		ID:         "l.1888043177",
+		CatalogID:  "1888043177",
+		URL:        "https://music.apple.com/cn/album/oshi-no-ko-vol-3/1888043177",
+		Name:       "Oshi No Ko Vol.3",
+		ArtistName: "Takuro Iga",
+		TrackCount: 1,
+	})
+	s.Search.Album.Status = store.SearchLoading
+	tt := ui.NewTester(a.View, 1280, 800)
+	tt.SetScale(1)
+	tt.SetDark(true)
+	tt.Advance(800 * time.Millisecond)
+	tt.Frame()
+	for _, txt := range tt.Texts() {
+		if txt == "1" {
+			t.Fatalf("Library album leaked subset track count 1 while loading: %q", tt.Texts())
+		}
+	}
+
+	tracks := make([]client.AlbumTrack, 48)
+	for i := range tracks {
+		tracks[i] = client.AlbumTrack{ID: fmt.Sprintf("t-%d", i+1), DiscNumber: 1, TrackNumber: i + 1, Name: "Track", DurationMS: 140_000}
+	}
+	s.Search.Album.Status = store.SearchReady
+	s.Search.Album.Album = client.Album{
+		ID: "1888043177", Title: "Oshi No Ko Vol.3", ArtistName: "Takuro Iga",
+		ReleaseDate: "2026-04-08", Genre: "Anime", TrackCount: 48, DiscCount: 1, Tracks: tracks,
+	}
+	tt.Frame()
+	yearRect, ok1 := tt.Find("2026")
+	genreRect, ok2 := tt.Find("Anime")
+	lengthRect, ok3 := tt.Find("112")
+	tracksLabel, ok4 := tt.Find("TRACKS")
+	if !ok1 || !ok2 || !ok3 || !ok4 {
+		t.Fatalf("missing stats after SearchReady: %v %v %v %v in %q", ok1, ok2, ok3, ok4, tt.Texts())
+	}
+	// Avoid matching track #48 in the lower tracklist; locate the TRACKS figure box directly under TRACKS.
+	tracksRect := ui.Rect{X: tracksLabel.X, Y: yearRect.Y, W: 44, H: yearRect.H}
+	early := cloneRGBAForTest(tt.Image())
+
+	tt.Advance(80 * time.Millisecond)
+	tt.Frame()
+	mid := cloneRGBAForTest(tt.Image())
+
+	tt.Advance(500 * time.Millisecond)
+	tt.Frame()
+	settled := tt.Image()
+
+	for name, r := range map[string]ui.Rect{"RELEASED": yearRect, "GENRE": genreRect, "LENGTH": lengthRect, "TRACKS": tracksRect} {
+		if regionDiffPixels(early, mid, r) == 0 {
+			t.Errorf("%s stat did not start fading in by 80ms", name)
+		}
+		if regionDiffPixels(mid, settled, r) == 0 {
+			t.Errorf("%s stat snapped too early before settling", name)
+		}
 	}
 }
 

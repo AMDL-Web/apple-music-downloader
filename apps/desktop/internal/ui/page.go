@@ -28,6 +28,7 @@ func (a *App) OpenAlbum(h client.SearchHit) { a.openAlbumFrom(h, store.PageSourc
 func (a *App) openAlbumFrom(h client.SearchHit, from store.PageSource) {
 	s := a.Store
 	a.openedByJob = false
+	a.fromLibraryAlbum = false
 	ref := domain.ResourceRef{Kind: store.PageKind(h), ID: h.ID}
 	s.OpenAlbumFrom(h, from)
 	job := s.AlbumJob(ref.Kind, ref.ID)
@@ -55,6 +56,7 @@ func (a *App) openAlbumFrom(h client.SearchHit, from store.PageSource) {
 func (a *App) OpenJob(id string) {
 	s := a.Store
 	a.openedByJob = true
+	a.fromLibraryAlbum = false
 	h, album := s.JobAlbum(s.Job(id))
 	a.openPage(domain.ResourceRef{Kind: store.PageKind(h), ID: h.ID}, id)
 	if album {
@@ -101,10 +103,13 @@ func (a *App) followAlbumJob() {
 		return
 	}
 	if !a.openedByJob && p.Status == store.SearchReady {
-		if j := s.Detail(); j != nil && j.Status.IsTerminal() {
-			if mark, _ := s.HitMark(a.albumPageHit(p)); mark == store.MarkPartial {
-				s.CloseDetail()
-				return
+		if j := s.Detail(); j != nil && j.Status == domain.JobCompleted {
+			hit := a.albumPageHit(p)
+			if r := s.HitRecord(hit); r != nil && !r.WantedAll {
+				if mark, _ := s.HitMark(hit); mark == store.MarkPartial {
+					s.CloseDetail()
+					return
+				}
 			}
 		}
 	}
@@ -392,9 +397,13 @@ func (a *App) pageFigures(c *ui.Context, l heroLayout, p *store.AlbumPage, j *st
 	}
 	hit := a.albumPageHit(p)
 	mark, _ := s.HitMark(hit)
-	total := max(f.tracks, p.Hit.TrackCount)
+	displayTracks := max(f.tracks, p.Hit.TrackCount)
+	if a.fromLibraryAlbum && p.Status != store.SearchReady {
+		displayTracks = 0
+	}
+	total := displayTracks
 	r := s.HitRecord(hit)
-	unknownAlbumTotal := r != nil && r.Kind == domain.ResourceAlbum && !r.WantedAll && hit.TrackCount == 0
+	unknownAlbumTotal := r != nil && r.Kind == domain.ResourceAlbum && !r.WantedAll && displayTracks == 0
 	if mark == store.MarkDone && r != nil {
 		doneTotal := store.MarkTotal(r, hit.TrackCount)
 		if unknownAlbumTotal {
@@ -494,7 +503,10 @@ func (a *App) regionFigure(c *ui.Context, l heroLayout, sf string) figure {
 // while live: the page going out shows them as they were.
 func (a *App) pageActions(c *ui.Context, k *Tokens, p *store.AlbumPage, j *store.Job, hc heroColors, live bool) {
 	s := a.Store
-	h := a.albumPageHit(p)
+	h := p.Hit
+	if j == nil {
+		h = a.albumPageHit(p)
+	}
 	clicked := func(b ui.Element) bool { return b.Clicked() && live }
 	// A start that answers within a frame keeps the buttons as they were.
 	since, starting := s.Search.Starting[store.HitKey(h)]

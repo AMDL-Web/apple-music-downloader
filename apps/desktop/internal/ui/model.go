@@ -126,11 +126,14 @@ type App struct {
 	// album screen pushes the one it was opened from.
 	trail []Screen
 	// pageKey is the album and download the album screen last opened on,
-	// albumSeen the album's download as it was then (followAlbumJob), and
-	// openedByJob records whether the screen was opened directly via OpenJob.
-	pageKey     string
-	albumSeen   string
-	openedByJob bool
+	// albumSeen the album's download as it was then (followAlbumJob),
+	// openedByJob records whether the screen was opened directly via OpenJob,
+	// and fromLibraryAlbum marks an album opened from the Apple Library tab
+	// whose Hit.TrackCount is a saved-song subset count until SearchReady.
+	pageKey          string
+	albumSeen        string
+	openedByJob      bool
+	fromLibraryAlbum bool
 	// fly is the album page's way in and out.
 	fly flight
 	// tune is how the album page grows, which the tuning panel changes.

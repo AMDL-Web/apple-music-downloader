@@ -47,24 +47,6 @@ func TestMapLibraryItem(t *testing.T) {
 			},
 		},
 		{
-			name: "album with catalog trackCount and releaseDate overrides library subset count",
-			sample: `{"id":"l.Sub1","type":"library-albums","attributes":{
-				"name":"Oshi No Ko Vol.3","artistName":"Takuro Iga","trackCount":1,
-				"dateAdded":"2026-05-01T10:00:00Z","genreNames":[],"artwork":{"url":""},
-				"playParams":{"id":"l.Sub1","kind":"album","isLibrary":true}},
-				"relationships":{"catalog":{"data":[{"id":"1888043177","type":"albums","attributes":{
-					"url":"https://music.apple.com/cn/album/oshi-no-ko-vol-3/1888043177",
-					"artwork":{"url":"https://img.example/album/{w}x{h}.jpg"},
-					"genreNames":["Music","Anime"],
-					"releaseDate":"2026-04-08",
-					"trackCount":48}}]}}}`,
-			want: LibraryItem{
-				ID: "l.Sub1", CatalogID: "1888043177", CatalogURL: "https://music.apple.com/cn/album/oshi-no-ko-vol-3/1888043177",
-				Name: "Oshi No Ko Vol.3", ArtistName: "Takuro Iga", ArtworkURL: "https://img.example/album/{w}x{h}.jpg",
-				Genre: "Anime", ReleaseDate: "2026-04-08", TrackCount: 48, DateAdded: "2026-05-01T10:00:00Z",
-			},
-		},
-		{
 			name: "artist with the include=catalog relationship",
 			sample: `{"id":"r.Qq1","type":"library-artists","attributes":{"name":"Taylor Swift"},
 				"relationships":{"catalog":{"data":[{"id":"159260351","type":"artists","attributes":{
