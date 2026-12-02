@@ -1,35 +1,32 @@
 name: Bug report
-description: Report a reproducible problem in AMDL (CLI, server, web console, desktop app, or docs)
+description: Report a problem in AMDL (screenshots welcome)
 title: "[Bug]: "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting a bug! Please check [the documentation](https://github.com/AMDL-Web/apple-music-downloader/blob/main/docs/README.md) and existing issues first.
-        **Never paste secrets** (`media-user-token`, Apple ID passwords, 2FA codes, cookies, or private keys) into an issue.
+        Thanks for reporting a bug! **Never paste secrets** (`media-user-token`, Apple ID passwords, 2FA codes, or cookies).
 
   - type: textarea
     id: summary
     attributes:
       label: What happened?
-      description: A concise summary of the bug.
-      placeholder: Briefly describe what went wrong.
+      description: Briefly describe the problem — you can paste screenshots directly here.
+      placeholder: Describe what went wrong or drop a screenshot...
     validations:
       required: true
 
   - type: dropdown
     id: surface
     attributes:
-      label: Product / surface
-      description: Which part of AMDL are you using?
+      label: Where are you seeing this?
       options:
-        - CLI / TUI (apps/amdl)
-        - Server / API (amdl serve)
-        - Web Console (apps/console)
-        - Desktop App (apps/desktop)
-        - Docker / Compose
-        - Website / Documentation (apps/site, docs/)
+        - Desktop App
+        - Web Console
+        - CLI / Server (amdl)
+        - Website / Docs
+        - Not sure
     validations:
       required: true
 
@@ -37,70 +34,20 @@ body:
     id: os
     attributes:
       label: Operating system
-      description: Where is AMDL running?
       options:
-        - Linux (x86_64)
-        - Linux (arm64)
-        - macOS (Apple Silicon / arm64)
-        - macOS (Intel / x86_64)
-        - Windows (x86_64)
-        - Docker / NAS
-        - Not applicable (Website / Docs)
+        - macOS
+        - Windows
+        - Linux
+        - Docker
         - Other
     validations:
-      required: true
-
-  - type: input
-    id: version
-    attributes:
-      label: AMDL version or commit
-      description: "Run `amdl version` (or `amdl --version`), check `GET /api/v1/system`, or check the Desktop App / Web Console version. Enter `N/A` for website or documentation issues."
-      placeholder: "e.g. v2.1.2, commit 0528b6bf, or N/A"
-    validations:
-      required: true
-
-  - type: input
-    id: wrapper
-    attributes:
-      label: Wrapper and FFmpeg setup
-      description: "Optional. How is the wrapper running (e.g. `amdl wrapper install`, `wrapper-manager v2` in Docker, remote wrapper, or simulate mode) and what `ffmpeg` version is installed?"
-      placeholder: "e.g. amdl wrapper install (native), ffmpeg 8.1.4"
-    validations:
       required: false
 
   - type: textarea
-    id: steps
+    id: details
     attributes:
-      label: Steps to reproduce
-      description: Exact commands, API requests, or UI actions needed to trigger the issue.
-      placeholder: |
-        1. Start `amdl serve` / open Desktop App...
-        2. Run `amdl ...` or click ...
-        3. Observe error ...
-    validations:
-      required: true
-
-  - type: textarea
-    id: expected_actual
-    attributes:
-      label: Expected vs. actual behavior
-      description: What did you expect to happen, and what happened instead?
-    validations:
-      required: true
-
-  - type: textarea
-    id: logs
-    attributes:
-      label: Logs or `amdl doctor` output
-      description: "Paste relevant command output (such as `amdl doctor`), server/console logs, or JSON error output. Redact any credentials or account details."
-      render: shell
-    validations:
-      required: false
-
-  - type: textarea
-    id: context
-    attributes:
-      label: Screenshots or additional context
-      description: "Attach screenshots, screen recordings, or any extra details that help reproduce or explain the issue."
+      label: Version, logs, or extra details
+      description: Optional. Share your version, steps if non-obvious, or logs (redact any credentials).
+      placeholder: Optional — leave blank if the summary/screenshot already shows the issue.
     validations:
       required: false

@@ -442,3 +442,240 @@ export async function listAllIssueComments(repoFullName, issueNumber, token, fet
   }
   return all;
 }
+
+const TRUSTED_IMAGE_SOURCE_HOSTS = new Set([
+  'user-images.githubusercontent.com',
+  'private-user-images.githubusercontent.com',
+  'camo.githubusercontent.com',
+]);
+
+const TRUSTED_IMAGE_REDIRECT_HOSTS = new Set([
+  'user-images.githubusercontent.com',
+  'private-user-images.githubusercontent.com',
+  'objects.githubusercontent.com',
+  'camo.githubusercontent.com',
+  'raw.githubusercontent.com',
+]);
+
+export function isTrustedIssueImageUrl(rawUrl, { allowRedirectCdn = false } = {}) {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl ?? '').trim());
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host === 'github.com') {
+    return parsed.pathname.startsWith('/user-attachments/assets/');
+  }
+  if (host === 'raw.githubusercontent.com') {
+    return parsed.pathname.toLowerCase().startsWith('/amdl-web/');
+  }
+  if (TRUSTED_IMAGE_SOURCE_HOSTS.has(host)) {
+    return true;
+  }
+  if (allowRedirectCdn) {
+    if (TRUSTED_IMAGE_REDIRECT_HOSTS.has(host)) {
+      return true;
+    }
+    // GitHub user-attachments 302s to github-production-user-asset-*.s3.amazonaws.com
+    if (
+      host.startsWith('github-production-user-asset-') &&
+      host.endsWith('.s3.amazonaws.com') &&
+      /^[a-z0-9-]+\.s3\.amazonaws\.com$/.test(host)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function extractIssueImageUrls(markdownTexts, maxCount = 4) {
+  const texts = Array.isArray(markdownTexts) ? markdownTexts : [markdownTexts];
+  const seen = new Set();
+  const urls = [];
+  const patterns = [
+    /!\[[^\]]{0,200}\]\((https:\/\/[^\s)]+)\)/g,
+    /<img\b[^>]{0,400}\bsrc=["'](https:\/\/[^"'\s]+)["']/gi,
+  ];
+
+  for (const raw of texts) {
+    const text = String(raw ?? '');
+    for (const re of patterns) {
+      re.lastIndex = 0;
+      let match;
+      while ((match = re.exec(text)) !== null) {
+        const candidate = match[1];
+        if (!candidate || seen.has(candidate)) continue;
+        if (!isTrustedIssueImageUrl(candidate)) continue;
+        seen.add(candidate);
+        urls.push(candidate);
+        if (urls.length >= maxCount) return urls;
+      }
+    }
+  }
+  return urls;
+}
+
+export function detectImageMimeFromBytes(buf) {
+  if (!buf || buf.length < 12) return null;
+  if (
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    buf[0] === 0x52 &&
+    buf[1] === 0x49 &&
+    buf[2] === 0x46 &&
+    buf[3] === 0x46 &&
+    buf[8] === 0x57 &&
+    buf[9] === 0x45 &&
+    buf[10] === 0x42 &&
+    buf[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  if (
+    buf[0] === 0x47 &&
+    buf[1] === 0x49 &&
+    buf[2] === 0x46 &&
+    buf[3] === 0x38 &&
+    (buf[4] === 0x39 || buf[4] === 0x37) &&
+    buf[5] === 0x61
+  ) {
+    return 'image/gif';
+  }
+  return null;
+}
+
+async function readResponseBytesCapped(res, maxBytes) {
+  const cl = Number(res.headers?.get?.('content-length') ?? 0);
+  if (Number.isFinite(cl) && cl > maxBytes) {
+    return null;
+  }
+  if (!res.body || typeof res.body.getReader !== 'function') {
+    const ab = await res.arrayBuffer();
+    if (ab.byteLength === 0 || ab.byteLength > maxBytes) return null;
+    return Buffer.from(ab);
+  }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return total > 0 ? Buffer.concat(chunks, total) : null;
+}
+
+export async function fetchTrustedIssueImages(
+  urls,
+  { maxImages = 4, maxBytes = 4 * 1024 * 1024, timeoutMs = 15_000, fetchImpl = globalThis.fetch } = {},
+) {
+  const images = [];
+  const loadedUrls = [];
+  const skipped = [];
+
+  for (const startUrl of (urls ?? []).slice(0, maxImages)) {
+    if (!isTrustedIssueImageUrl(startUrl)) {
+      skipped.push({ url: startUrl, reason: 'untrusted_source_url' });
+      continue;
+    }
+
+    let currentUrl = startUrl;
+    let finalRes = null;
+    let failedReason = null;
+
+    for (let hop = 0; hop < 4; hop += 1) {
+      let res;
+      try {
+        res = await fetchImpl(currentUrl, {
+          method: 'GET',
+          redirect: 'manual',
+          headers: { 'user-agent': 'amdl-issue-intake' },
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+      } catch (err) {
+        failedReason = `fetch_error:${err instanceof Error ? err.message : String(err)}`;
+        break;
+      }
+
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers?.get?.('location');
+        if (!loc) {
+          failedReason = `redirect_missing_location_${res.status}`;
+          break;
+        }
+        let nextUrl;
+        try {
+          nextUrl = new URL(loc, currentUrl).toString();
+        } catch {
+          failedReason = 'redirect_invalid_url';
+          break;
+        }
+        if (!isTrustedIssueImageUrl(nextUrl, { allowRedirectCdn: true })) {
+          failedReason = 'redirect_untrusted_host';
+          break;
+        }
+        currentUrl = nextUrl;
+        continue;
+      }
+
+      if (!res.ok) {
+        failedReason = `http_${res.status}`;
+        break;
+      }
+      finalRes = res;
+      break;
+    }
+
+    if (!finalRes) {
+      skipped.push({ url: startUrl, reason: failedReason ?? 'too_many_redirects' });
+      continue;
+    }
+
+    const bytes = await readResponseBytesCapped(finalRes, maxBytes);
+    if (!bytes) {
+      skipped.push({ url: startUrl, reason: 'empty_or_exceeds_max_bytes' });
+      continue;
+    }
+    const mimeType = detectImageMimeFromBytes(bytes);
+    if (!mimeType) {
+      skipped.push({ url: startUrl, reason: 'invalid_image_magic' });
+      continue;
+    }
+    images.push({
+      type: 'image',
+      data: bytes.toString('base64'),
+      mimeType,
+    });
+    loadedUrls.push(startUrl);
+  }
+
+  return { images, loadedUrls, skipped };
+}

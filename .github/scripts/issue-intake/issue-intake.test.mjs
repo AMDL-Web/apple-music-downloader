@@ -13,6 +13,8 @@ import {
   countBotReplies,
   detectHarm,
   detectSecrets,
+  extractIssueImageUrls,
+  fetchTrustedIssueImages,
   hasExistingOpComment,
   isNoopFollowup,
   parseAmcoreVersion,
@@ -995,4 +997,71 @@ test('pr-merged callback: posts deterministic milestone reply and distinguishes 
   const errorFallback = await runMergeWithVertex('', 500);
   assert.equal(errorFallback.res.updatedIssues[0].replySource, 'template_fallback');
   assert.equal(errorFallback.posted.length, 1);
+});
+
+test('multimodal issue images: extracts trusted GitHub attachments, blocks SSRF/untrusted redirects, and validates PNG magic bytes', async () => {
+  const sampleMd = [
+    '<img width="1305" height="823" alt="image" src="https://github.com/user-attachments/assets/f02d4a3c-14e1-43ed-86a9-1d74200e013a" />',
+    '![evil](https://evil.example.com/ssrf.png)',
+    '![local](http://127.0.0.1:8080/secret.png)',
+    '![md](https://user-images.githubusercontent.com/12345/shot.png)',
+  ].join('\n');
+
+  const urls = extractIssueImageUrls(sampleMd, 4);
+  assert.deepEqual(urls, [
+    'https://user-images.githubusercontent.com/12345/shot.png',
+    'https://github.com/user-attachments/assets/f02d4a3c-14e1-43ed-86a9-1d74200e013a',
+  ]);
+
+  const tinyPng = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    'base64',
+  );
+
+  const fetchImpl = async (url) => {
+    const parsed = new URL(String(url));
+    if (parsed.hostname === 'github.com' && parsed.pathname.startsWith('/user-attachments/assets/f02d4a3c')) {
+      return new Response('', {
+        status: 302,
+        headers: {
+          location: 'https://github-production-user-asset-6210df.s3.amazonaws.com/300701323/f02d4a3c.png',
+        },
+      });
+    }
+    if (parsed.hostname === 'github-production-user-asset-6210df.s3.amazonaws.com') {
+      return new Response(tinyPng, { status: 200, headers: { 'content-type': 'image/png' } });
+    }
+    if (parsed.hostname === 'user-images.githubusercontent.com' && parsed.pathname === '/12345/evil-redirect.png') {
+      return new Response('', {
+        status: 302,
+        headers: { location: 'https://169.254.169.254/latest/meta-data/' },
+      });
+    }
+    if (parsed.hostname === 'user-images.githubusercontent.com' && parsed.pathname === '/12345/not-image.png') {
+      return new Response('<html>not a png</html>', { status: 200 });
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  const fetched = await fetchTrustedIssueImages(
+    [
+      'https://github.com/user-attachments/assets/f02d4a3c-14e1-43ed-86a9-1d74200e013a',
+      'https://user-images.githubusercontent.com/12345/evil-redirect.png',
+      'https://user-images.githubusercontent.com/12345/not-image.png',
+      'https://evil.example.com/blocked.png',
+    ],
+    { fetchImpl },
+  );
+
+  assert.equal(fetched.images.length, 1);
+  assert.equal(fetched.images[0].type, 'image');
+  assert.equal(fetched.images[0].mimeType, 'image/png');
+  assert.equal(fetched.images[0].data, tinyPng.toString('base64'));
+  assert.deepEqual(fetched.loadedUrls, [
+    'https://github.com/user-attachments/assets/f02d4a3c-14e1-43ed-86a9-1d74200e013a',
+  ]);
+  assert.deepEqual(
+    fetched.skipped.map((s) => s.reason),
+    ['redirect_untrusted_host', 'invalid_image_magic', 'untrusted_source_url'],
+  );
 });
