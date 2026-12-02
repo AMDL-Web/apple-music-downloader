@@ -5,7 +5,9 @@ description: >-
   immutable per dependency change) from GOCACHE (daily-rotated per mode/scope
   and saved only by designated trusted jobs) prevents per-commit cache churn
   from hitting GitHub's 10 GB repository cache limit and evicting release,
-  macOS, and BuildKit caches.
+  macOS, and BuildKit caches. Extra tool caches (such as staticcheck) use their
+  own cache step so they never alter the shared GOCACHE path list / version
+  hash across jobs.
 
 inputs:
   name:
@@ -36,7 +38,7 @@ inputs:
     default: go.sum
   extra-cache-paths:
     description: >-
-      Optional newline-separated extra directories to include alongside
+      Optional newline-separated extra directories to cache separately from
       GOCACHE (for example ~/.cache/staticcheck).
     default: ''
 
@@ -56,7 +58,6 @@ runs:
         SAVE_INPUT: ${{ inputs.save }}
         EVENT_NAME: ${{ github.event_name }}
         MOD_SUM_PATH: ${{ inputs.mod-sum-path }}
-        EXTRA_PATHS: ${{ inputs.extra-cache-paths }}
       run: |
         set -eu
         gomodcache=$(go env GOMODCACHE)
@@ -87,12 +88,6 @@ runs:
           echo "day=$day"
           echo "mod_hash=$mod_hash"
           echo "should_save=$should_save"
-          echo "build_paths<<EOF_PATHS"
-          printf '%s\n' "$gocache"
-          if [ -n "$EXTRA_PATHS" ]; then
-            printf '%s\n' "$EXTRA_PATHS"
-          fi
-          echo "EOF_PATHS"
         } >> "$GITHUB_OUTPUT"
 
     - name: Cache Go modules
@@ -117,7 +112,7 @@ runs:
       if: steps.meta.outputs.should_save == 'true'
       uses: actions/cache@v6
       with:
-        path: ${{ steps.meta.outputs.build_paths }}
+        path: ${{ steps.meta.outputs.gocache }}
         key: go-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-${{ inputs.scope || github.job }}-${{ steps.meta.outputs.mod_hash }}-${{ steps.meta.outputs.day }}
         restore-keys: |
           go-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-${{ inputs.scope || github.job }}-${{ steps.meta.outputs.mod_hash }}-
@@ -128,9 +123,29 @@ runs:
       if: steps.meta.outputs.should_save != 'true'
       uses: actions/cache/restore@v6
       with:
-        path: ${{ steps.meta.outputs.build_paths }}
+        path: ${{ steps.meta.outputs.gocache }}
         key: go-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-${{ inputs.scope || github.job }}-${{ steps.meta.outputs.mod_hash }}-${{ steps.meta.outputs.day }}
         restore-keys: |
           go-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-${{ inputs.scope || github.job }}-${{ steps.meta.outputs.mod_hash }}-
           go-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-${{ inputs.scope || github.job }}-
           go-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-
+
+    - name: Cache extra Go tool directories
+      if: inputs.extra-cache-paths != '' && steps.meta.outputs.should_save == 'true'
+      uses: actions/cache@v6
+      with:
+        path: ${{ inputs.extra-cache-paths }}
+        key: go-extra-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-${{ inputs.scope || github.job }}-${{ steps.meta.outputs.mod_hash }}-${{ steps.meta.outputs.day }}
+        restore-keys: |
+          go-extra-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-${{ inputs.scope || github.job }}-${{ steps.meta.outputs.mod_hash }}-
+          go-extra-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-${{ inputs.scope || github.job }}-
+
+    - name: Restore extra Go tool directories
+      if: inputs.extra-cache-paths != '' && steps.meta.outputs.should_save != 'true'
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ inputs.extra-cache-paths }}
+        key: go-extra-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-${{ inputs.scope || github.job }}-${{ steps.meta.outputs.mod_hash }}-${{ steps.meta.outputs.day }}
+        restore-keys: |
+          go-extra-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-${{ inputs.scope || github.job }}-${{ steps.meta.outputs.mod_hash }}-
+          go-extra-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-${{ inputs.scope || github.job }}-

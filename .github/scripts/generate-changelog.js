@@ -103,12 +103,13 @@ function parseArgs(args) {
   return { tagName, latest, withHash, withCommitizen, outputOnly, skeleton, help };
 }
 
-function callGit(args, trim = true) {
+function callGit(args, trim = true, cwd = undefined) {
   try {
     const output = execFileSync('git', args, {
       encoding: 'utf-8',
       stdio: ['pipe', 'pipe', 'pipe'],
       maxBuffer: 10 * 1024 * 1024,
+      ...(cwd ? { cwd } : {}),
     });
     return trim ? output.trim() : output;
   } catch {
@@ -124,10 +125,10 @@ function getCurrentTag() {
   return callGit(['describe', '--tags', '--match', 'v*']) || null;
 }
 
-function parseCategory(message, trailers = '') {
+function parseCategory(message, trailers = '', body = '') {
   const m = message.match(CONVENTIONAL_PREFIX);
   // A breaking change is listed whatever its type, build! included.
-  if ((m && m.groups.breaking) || BREAKING_TRAILER.test(trailers || '')) {
+  if ((m && m.groups.breaking) || BREAKING_TRAILER.test(trailers || '') || BREAKING_TRAILER.test(body || '')) {
     return 'breaking';
   }
   if (IGNORE_PREFIXES.test(message)) {
@@ -170,13 +171,14 @@ function parseGitLog(output) {
   if (fields.at(-1) === '') fields.pop();
 
   for (let i = 0; i + 4 < fields.length; i += 5) {
-    const trailers = fields[i + 4];
+    const [trailers, body = ''] = fields[i + 4].split('\x1f');
     commits.push({
       hash: fields[i],
       author: fields[i + 1],
       email: fields[i + 2],
       message: fields[i + 3],
       trailers,
+      body,
       coAuthors: parseCoAuthors(trailers),
     });
   }
@@ -184,12 +186,15 @@ function parseGitLog(output) {
   return commits;
 }
 
-function getCommits(latest = null) {
+function getCommits(latest = null, cwd = undefined) {
   const args = [
     'log',
     '--no-show-signature',
     '-z',
-    '--format=%H%x00%aN%x00%aE%x00%s%x00%(trailers:key=Co-authored-by,key=BREAKING CHANGE,key=BREAKING-CHANGE)',
+    // Keep Git's parsed Co-authored-by trailers separate from the raw body via
+    // ASCII unit separator (\x1f) so space-separated `BREAKING CHANGE:` footers
+    // (which Git's trailer parser omits) are still detected cleanly.
+    '--format=%H%x00%aN%x00%aE%x00%s%x00%(trailers:key=Co-authored-by,key=BREAKING-CHANGE)%x1f%b',
   ];
 
   if (latest) {
@@ -198,7 +203,7 @@ function getCommits(latest = null) {
     args.push('-n', '50', 'HEAD');
   }
 
-  return parseGitLog(callGit(args, false));
+  return parseGitLog(callGit(args, false, cwd));
 }
 
 // Turns a git identity into a changelog credit. "@" is added only when the
@@ -277,7 +282,7 @@ function classifyCommits(commits, withCommitizen = false) {
     // Version-bump commits made by CI are not release content.
     if (/^chore:\s*update\s+version\s+to\s+.+/i.test(commit.message)) continue;
 
-    const category = parseCategory(commit.message, commit.trailers);
+    const category = parseCategory(commit.message, commit.trailers, commit.body);
     if (!category) continue;
 
     const match = commit.message.match(CONVENTIONAL_PREFIX);

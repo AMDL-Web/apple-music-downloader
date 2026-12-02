@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 
 import {
@@ -7,6 +11,7 @@ import {
   formatAuthors,
   generateMd,
   generateSkeletonMd,
+  getCommits,
   parseCoAuthors,
   parseCategory,
   parseGitLog,
@@ -50,8 +55,29 @@ test('parseGitLog keeps the primary author, trailers, and parsed co-authors', ()
     email: 'Alice@users.noreply.github.com',
     message: 'feat: add release notes',
     trailers: 'Co-authored-by: Bob <Bob@users.noreply.github.com>\n',
+    body: '',
     coAuthors: [{ author: 'Bob', email: 'Bob@users.noreply.github.com' }],
   }]);
+});
+
+test('getCommits detects space-separated BREAKING CHANGE footers from a real git commit', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'amdl-gitlog-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const git = (args) => execFileSync('git', args, { cwd: dir, stdio: 'pipe' });
+  git(['init', '-q']);
+  git(['config', 'user.name', 'Alice']);
+  git(['config', 'user.email', 'Alice@users.noreply.github.com']);
+  git(['config', 'commit.gpgsign', 'false']);
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'hello\n');
+  git(['add', 'a.txt']);
+  git(['commit', '-q', '-m', 'feat(api): remove old field', '-m', 'BREAKING CHANGE: clients must migrate\n\nCo-authored-by: Codex <codex@openai.com>']);
+
+  const commits = getCommits(null, dir);
+  assert.equal(commits.length, 1);
+  const classified = classifyCommits(commits);
+  assert.equal(classified.categories.breaking.length, 1);
+  assert.equal(classified.categories.feat.length, 0);
+  assert.deepEqual(classified.contributors, ['@Alice', '@codex']);
 });
 
 test('formatAuthors maps GitHub users, Codex, Claude, and bot identities cleanly', () => {

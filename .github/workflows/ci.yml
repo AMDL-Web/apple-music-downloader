@@ -188,6 +188,10 @@ jobs:
     # CONSOLE_E2E_SCREENSHOTS: '1' here.
     env:
       HOME: /root
+      # Match the ubuntu-latest host Go cache paths so actions/cache's path-list
+      # version hash matches the shared `plain` cache saved by host jobs.
+      GOMODCACHE: /home/runner/go/pkg/mod
+      GOCACHE: /home/runner/.cache/go-build
     defaults:
       run:
         working-directory: apps/console/e2e
