@@ -50,7 +50,9 @@ func (a *App) ApplySettings(s mode.Settings) {
 		(s.Mode == mode.Standalone && s.FFmpeg != prev.FFmpeg) {
 		a.connect()
 	}
-	a.shell.Sync(a.store.Summary())
+	if a.shell != nil {
+		a.shell.Sync(a.store.Summary())
+	}
 }
 
 // TestServer tests a remote backend's address off the UI thread.
@@ -136,8 +138,8 @@ func (a *App) ShowWindow() {
 
 // FitPanel sizes the tray panel to the height its content laid out.
 func (a *App) FitPanel(height float32) {
+	a.panelH = int(math.Ceil(float64(height)))
 	if a.panel != nil {
-		a.panelH = int(math.Ceil(float64(height)))
 		a.panel.SetContentSize(appui.PanelWidth, a.panelH)
 	}
 }

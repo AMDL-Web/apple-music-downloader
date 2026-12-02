@@ -105,6 +105,7 @@ export function runDeterministicOutboundGate({
   replyMarkdown,
   opKind = 'reply',
   opId,
+  footer = '',
   existingLabels = [],
   botReplyCount = 0,
   maxPublicReplies = MAX_PUBLIC_REPLIES,
@@ -148,7 +149,7 @@ export function runDeterministicOutboundGate({
     return { passed: false, violations, renderedComment: null };
   }
 
-  const renderedComment = renderPublicComment(trimmed, opKind, opId);
+  const renderedComment = renderPublicComment(trimmed, opKind, opId, footer);
   return { passed: true, violations: [], renderedComment };
 }
 

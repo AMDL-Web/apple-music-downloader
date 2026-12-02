@@ -59,16 +59,27 @@ func (a *App) searchShots(shot func(name string, setup func(), settle time.Durat
 	shot("23-search-song", search("夜に駆ける"), 6*time.Second)
 	shot("24-search-none", search("zqxjvw kqqp xxyz"), 6*time.Second)
 	shot("25-search-light", func() { a.view.Theme = "light"; search("Yorushika")() }, 3*time.Second)
-	shot("26-search-compact", func() { a.view.Theme = a.opts.Theme; a.win.SetContentSize(820, 560) }, 3*time.Second)
-	a.post(func() { a.win.SetContentSize(1280, 800) })
+	shot("26-search-compact", func() { a.view.Theme = a.opts.Theme; a.setShotSize(820, 560) }, 3*time.Second)
+	a.post(func() { a.setShotSize(a.shotW, a.shotH) })
 	// Home with nothing typed: the field waits at the page's optical center.
 	shot("27-home-empty", func() { a.view.Theme = a.opts.Theme; a.store.SetOmniText(""); a.view.Go(appui.ScreenHome) }, 2*time.Second)
 	shot("28-home-empty-light", func() { a.view.Theme = "light" }, 2*time.Second)
-	shot("29-home-empty-compact", func() { a.view.Theme = a.opts.Theme; a.win.SetContentSize(820, 560) }, 2500*time.Millisecond)
+	shot("29-home-empty-compact", func() { a.view.Theme = a.opts.Theme; a.setShotSize(820, 560) }, 2500*time.Millisecond)
 	// The sidebar closed: the traffic lights and its button over the page.
-	shot("30-sidebar-hidden", func() { a.win.SetContentSize(1280, 800); a.view.ToggleSidebar() }, 2*time.Second)
+	// Set HideSidebar directly rather than toggling, so narrow -size runs
+	// (where the sidebar auto-collapses) keep it closed and never persist it.
+	var prevHideSidebar bool
+	shot("30-sidebar-hidden", func() {
+		a.setShotSize(a.shotW, a.shotH)
+		prevHideSidebar = a.view.Settings.HideSidebar
+		a.view.Settings.HideSidebar = true
+	}, 2*time.Second)
 	shot("31-sidebar-hidden-light", func() { a.view.Theme = "light"; a.store.SetOmniText("Yorushika") }, 5*time.Second)
-	a.post(func() { a.view.Theme = a.opts.Theme; a.store.SetOmniText(""); a.view.ToggleSidebar() })
+	a.post(func() {
+		a.view.Theme = a.opts.Theme
+		a.store.SetOmniText("")
+		a.view.Settings.HideSidebar = prevHideSidebar
+	})
 }
 
 // openAlbum opens the album screen of the shown hit with id.
@@ -93,19 +104,28 @@ func (a *App) albumShots(shot func(name string, setup func(), settle time.Durati
 	time.Sleep(6 * time.Second)
 	shot("37-album-discs", a.openAlbum("1736076981"), 5*time.Second)
 	shot("38-album-discs-light", func() { a.view.Theme = "light" }, 2*time.Second)
-	shot("39-album-discs-compact", func() { a.view.Theme = a.opts.Theme; a.win.SetContentSize(820, 560) }, 3*time.Second)
+	shot("39-album-discs-compact", func() { a.view.Theme = a.opts.Theme; a.setShotSize(820, 560) }, 3*time.Second)
 	shot("40-album-discs-compact-light", func() { a.view.Theme = "light" }, 2*time.Second)
-	a.post(func() { a.view.Theme = a.opts.Theme; a.win.SetContentSize(1280, 800); a.view.Back() })
+	a.post(func() { a.view.Theme = a.opts.Theme; a.setShotSize(a.shotW, a.shotH); a.view.Back() })
 }
 
 // shotAlbumID is shotAlbum's catalog id.
 const shotAlbumID = "1858184006"
 
 // keys presses keys, one after another, in a render of the main view.
+// A fresh Tester keeps keyboard focus out of the omni text field so window
+// keys (Down, End, Enter, Escape) reach the search list, matching headed mode.
 func (a *App) keys(keys ...ui.Key) {
-	tt := ui.NewTester(a.view.View, 1280, 800)
-	for _, k := range keys {
-		tt.Key(0, k)
-		tt.Frame()
+	press := func() {
+		tt := ui.NewTester(a.view.View, a.shotW, a.shotH)
+		for _, k := range keys {
+			tt.Key(0, k)
+			tt.Frame()
+		}
 	}
+	if a.headless != nil {
+		a.withFastShaders(press)
+		return
+	}
+	press()
 }

@@ -15,5 +15,5 @@ func (a *App) libraryShots(shot func(name string, setup func(), settle time.Dura
 		shot([]string{"43-library-apple-songs", "44-library-apple-playlists"}[i], func() { a.view.AppleKind(kind) }, 2*time.Second)
 	}
 	shot("45-library-light", func() { a.view.Theme = "light"; a.view.AppleKind(store.AppleKinds[0]) }, 2*time.Second)
-	a.view.Theme = a.opts.Theme
+	a.post(func() { a.view.Theme = a.opts.Theme })
 }
