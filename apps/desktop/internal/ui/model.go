@@ -126,9 +126,11 @@ type App struct {
 	// album screen pushes the one it was opened from.
 	trail []Screen
 	// pageKey is the album and download the album screen last opened on,
-	// and albumSeen the album's download as it was then (followAlbumJob).
-	pageKey   string
-	albumSeen string
+	// albumSeen the album's download as it was then (followAlbumJob), and
+	// openedByJob records whether the screen was opened directly via OpenJob.
+	pageKey     string
+	albumSeen   string
+	openedByJob bool
 	// fly is the album page's way in and out.
 	fly flight
 	// tune is how the album page grows, which the tuning panel changes.

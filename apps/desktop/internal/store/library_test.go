@@ -229,3 +229,34 @@ func TestAKindChosenBackShowsItsLastListAtOnce(t *testing.T) {
 	}
 	settle(func() bool { return l.AppleStatus == SearchReady && len(l.Apple.Items) == 12 })
 }
+
+func TestRecordTrackCountDistinguishesUnknownPartialAlbums(t *testing.T) {
+	partialUnresolved := Record{
+		Ref:    domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "1"},
+		Rollup: domain.Rollup{TracksWanted: 1, TracksDone: 1},
+	}
+	if got := partialUnresolved.TrackCount(); got != 0 {
+		t.Errorf("partial unresolved album TrackCount = %d, want 0", got)
+	}
+	partialKnown := partialUnresolved
+	partialKnown.ReleaseTrackCount = 48
+	if got := partialKnown.TrackCount(); got != 48 {
+		t.Errorf("partial known album TrackCount = %d, want 48", got)
+	}
+	wholeResolved := Record{
+		Ref:        domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "2"},
+		ResolvedAt: true,
+		WantedAll:  true,
+		Rollup:     domain.Rollup{TracksWanted: 10},
+	}
+	if got := wholeResolved.TrackCount(); got != 10 {
+		t.Errorf("whole resolved album TrackCount = %d, want 10", got)
+	}
+	playlist := Record{
+		Ref:    domain.ResourceRef{Kind: domain.ResourcePlaylist, ID: "pl.1"},
+		Rollup: domain.Rollup{TracksWanted: 25},
+	}
+	if got := playlist.TrackCount(); got != 25 {
+		t.Errorf("playlist TrackCount = %d, want 25", got)
+	}
+}

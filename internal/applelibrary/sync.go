@@ -137,7 +137,7 @@ func (p *passRun) sync(ctx context.Context) error {
 		st := p.e.kindState(ctx, string(kind))
 		var err error
 		switch {
-		case p.mode == ModeFull || st.FullAt == nil:
+		case p.mode == ModeFull || st.FullAt == nil || (kind == applemusic.LibraryAlbums && st.CatalogVersion < albumsCatalogVersion):
 			err = p.fullKind(ctx, kind)
 		case kind == applemusic.LibraryPlaylists:
 			// The whole list is a page or two and shows creations, renames,
@@ -216,7 +216,11 @@ func (p *passRun) fullKind(ctx context.Context, kind applemusic.LibraryKind) err
 			"kind", kind, "total_before", startTotal, "total_after", endTotal)
 	}
 	now := p.e.now().UTC()
-	return p.e.saveKindState(ctx, string(kind), kindState{Total: endTotal, FullAt: &now, Capped: !complete})
+	next := kindState{Total: endTotal, FullAt: &now, Capped: !complete}
+	if kind == applemusic.LibraryAlbums {
+		next.CatalogVersion = albumsCatalogVersion
+	}
+	return p.e.saveKindState(ctx, string(kind), next)
 }
 
 // capped records that a page cap cut list short in this pass and warns the

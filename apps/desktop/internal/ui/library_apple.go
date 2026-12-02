@@ -213,7 +213,7 @@ func (a *App) appleHit(kind string, it domain.AppleLibraryItem) (client.SearchHi
 		typ, rk = "playlist", domain.ResourcePlaylist
 	}
 	return client.SearchHit{Type: typ, ID: it.CatalogID, Name: it.Name, ArtistName: it.ArtistName, ArtworkURL: it.ArtworkURL, URL: it.URL,
-		TrackCount: it.TrackCount, Resource: a.Store.Library.Mark(rk, it.CatalogID)}, true
+		Genre: it.Genre, ReleaseDate: it.ReleaseDate, TrackCount: it.TrackCount, Resource: a.Store.Library.Mark(rk, it.CatalogID)}, true
 }
 
 // appleFrom is the name a flight from an Apple tile's cover goes by: its
@@ -233,7 +233,7 @@ func (a *App) openAppleAlbum(it domain.AppleLibraryItem) {
 	h, ok := a.appleHit("albums", it)
 	if !ok {
 		h = client.SearchHit{Type: "album", ID: it.CatalogID, Name: it.Name, ArtistName: it.ArtistName, ArtworkURL: it.ArtworkURL,
-			Resource: a.Store.RecordMark(domain.ResourceAlbum, it.CatalogID)}
+			Genre: it.Genre, ReleaseDate: it.ReleaseDate, Resource: a.Store.RecordMark(domain.ResourceAlbum, it.CatalogID)}
 	}
 	a.OpenAlbum(h)
 }

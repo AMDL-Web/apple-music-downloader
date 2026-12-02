@@ -27,19 +27,20 @@ func (a *App) OpenAlbum(h client.SearchHit) { a.openAlbumFrom(h, store.PageSourc
 // openAlbumFrom is OpenAlbum reading the songs from from.
 func (a *App) openAlbumFrom(h client.SearchHit, from store.PageSource) {
 	s := a.Store
+	a.openedByJob = false
 	ref := domain.ResourceRef{Kind: store.PageKind(h), ID: h.ID}
+	s.OpenAlbumFrom(h, from)
 	job := s.AlbumJob(ref.Kind, ref.ID)
 	// A run is the page only of an album whose record wants it whole: of one
 	// downloaded in part, the run holds just the songs added by hand, queued
 	// or finished (1 of 1), so the page shows the album and its record's
 	// share, with the rest to add.
 	if s.Job(job) != nil {
-		if mark, _ := s.HitMark(h); mark == store.MarkPartial {
+		if mark, _ := s.HitMark(a.albumPageHit(&s.Search.Album)); mark == store.MarkPartial {
 			job = ""
 		}
 	}
 	a.openPage(ref, job)
-	s.OpenAlbumFrom(h, from)
 	if job != "" {
 		s.OpenDetail(job)
 	} else {
@@ -53,6 +54,7 @@ func (a *App) openAlbumFrom(h client.SearchHit, from store.PageSource) {
 // screen it was opened from.
 func (a *App) OpenJob(id string) {
 	s := a.Store
+	a.openedByJob = true
 	h, album := s.JobAlbum(s.Job(id))
 	a.openPage(domain.ResourceRef{Kind: store.PageKind(h), ID: h.ID}, id)
 	if album {
@@ -97,6 +99,14 @@ func (a *App) followAlbumJob() {
 	p := &s.Search.Album
 	if p.ID == "" {
 		return
+	}
+	if !a.openedByJob && p.Status == store.SearchReady {
+		if j := s.Detail(); j != nil && j.Status.IsTerminal() {
+			if mark, _ := s.HitMark(a.albumPageHit(p)); mark == store.MarkPartial {
+				s.CloseDetail()
+				return
+			}
+		}
 	}
 	if id := s.AlbumJob(p.Kind(), p.ID); id != a.albumSeen {
 		a.albumSeen = id
@@ -282,18 +292,21 @@ func (a *App) pageHead(c *ui.Context, k *Tokens, l heroLayout, p *store.AlbumPag
 	if len(hints) > 0 || f.explicit {
 		h.tags = func() {
 			for _, q := range hints {
-				tag(c, k, q, q == "Hi-Res Lossless", hc.meta)
+				el := tag(c.Key("tag:"+q), k, q, q == "Hi-Res Lossless", hc.meta)
+				a.restFadeTransition(el)
 			}
 			if f.explicit {
-				explicitBadge(c, k)
+				el := explicitBadge(c.Key("explicit"), k)
+				a.restFadeTransition(el)
 			}
 		}
 	}
 	figs := a.pageFigures(c, l, p, j, f)
+	live := j != nil && !j.Status.IsTerminal()
 	h.band = func() {
 		ui.Row(c).Gap(heroGap).MaxWidth(heroBand).Children(func() {
 			for _, x := range figs {
-				heroStat(c, k, hc, l, x.name, x.value, x.unit)
+				a.heroStat(c, k, hc, l, x.name, x.value, x.unit, live)
 			}
 		})
 		if j != nil {
@@ -343,7 +356,13 @@ func (a *App) pageFigures(c *ui.Context, l heroLayout, p *store.AlbumPage, j *st
 	}
 	where := a.regionFigure(c, l, a.pageRegion(p, j))
 	count := func(done, total int) figure {
-		if total > 0 && done >= total {
+		if total <= 0 {
+			if done > 0 {
+				return figure{"Tracks", fmt.Sprintf("%d / —", done), ""}
+			}
+			return figure{"Tracks", "—", ""}
+		}
+		if done >= total {
 			return figure{"Tracks", strconv.Itoa(total), ""}
 		}
 		return figure{"Tracks", fmt.Sprintf("%d / %d", done, max(total, done)), ""}
@@ -371,15 +390,29 @@ func (a *App) pageFigures(c *ui.Context, l heroLayout, p *store.AlbumPage, j *st
 	case p.ID == "":
 		return []figure{size(0), took(0), where, count(0, 0)}
 	}
-	mark, _ := s.HitMark(p.Hit)
+	hit := a.albumPageHit(p)
+	mark, _ := s.HitMark(hit)
 	total := max(f.tracks, p.Hit.TrackCount)
-	r := s.HitRecord(p.Hit)
+	r := s.HitRecord(hit)
+	unknownAlbumTotal := r != nil && r.Kind == domain.ResourceAlbum && !r.WantedAll && hit.TrackCount == 0
 	if mark == store.MarkDone && r != nil {
-		return []figure{size(p.Run.Size), took(p.Run.Took), where, count(r.TracksDone, store.MarkTotal(r, total))}
+		doneTotal := store.MarkTotal(r, hit.TrackCount)
+		if unknownAlbumTotal {
+			doneTotal = 0
+		}
+		return []figure{size(p.Run.Size), took(p.Run.Took), where, count(r.TracksDone, doneTotal)}
 	}
-	n := figure{"Tracks", strconv.Itoa(total), ""}
+	tracksVal := "—"
+	if total > 0 {
+		tracksVal = strconv.Itoa(total)
+	}
+	n := figure{"Tracks", tracksVal, ""}
 	if mark == store.MarkPartial && r != nil {
-		n = count(r.TracksDone, store.MarkTotal(r, total))
+		partialTotal := store.MarkTotal(r, hit.TrackCount)
+		if unknownAlbumTotal {
+			partialTotal = 0
+		}
+		n = count(r.TracksDone, partialTotal)
 	}
 	length := figure{"Length", "—", ""}
 	if m := int(f.length.Round(time.Minute) / time.Minute); m > 0 {
@@ -411,7 +444,7 @@ func (a *App) pageNeedsRun(p *store.AlbumPage, j *store.Job) bool {
 	if j != nil || p.ID == "" || p.Status != store.SearchReady {
 		return false
 	}
-	mark, _ := a.Store.HitMark(p.Hit)
+	mark, _ := a.Store.HitMark(a.albumPageHit(p))
 	return mark == store.MarkDone
 }
 
@@ -461,7 +494,7 @@ func (a *App) regionFigure(c *ui.Context, l heroLayout, sf string) figure {
 // while live: the page going out shows them as they were.
 func (a *App) pageActions(c *ui.Context, k *Tokens, p *store.AlbumPage, j *store.Job, hc heroColors, live bool) {
 	s := a.Store
-	h := p.Hit
+	h := a.albumPageHit(p)
 	clicked := func(b ui.Element) bool { return b.Clicked() && live }
 	// A start that answers within a frame keeps the buttons as they were.
 	since, starting := s.Search.Starting[store.HitKey(h)]

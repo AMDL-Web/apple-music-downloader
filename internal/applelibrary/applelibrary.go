@@ -161,6 +161,11 @@ type Tracks struct {
 // not cached.
 var ErrPlaylistNotFound = errors.New("playlist not in the cached Apple library")
 
+// albumsCatalogVersion bumps when library-album mapping changes (e.g.
+// enriching cached albums with catalog track_count/release_date) so an
+// incremental pass triggers a one-time full refresh of albums.
+const albumsCatalogVersion = 1
+
 // kindState is persisted per kind under the meta key "kind:<kind>".
 type kindState struct {
 	Total  int        `json:"total"`
@@ -168,6 +173,9 @@ type kindState struct {
 	// Capped is set when the last full read hit its page cap: the cache holds
 	// the first pages only.
 	Capped bool `json:"capped,omitempty"`
+	// CatalogVersion tracks which album catalog mapping version produced the
+	// cached rows for kind.
+	CatalogVersion int `json:"catalog_version,omitempty"`
 }
 
 // Meta keys of apple_library_meta.

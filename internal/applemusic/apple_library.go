@@ -100,10 +100,13 @@ type libraryResource struct {
 		Catalog struct {
 			Data []struct {
 				ID         string `json:"id"`
+				Type       string `json:"type"`
 				Attributes struct {
-					URL        string   `json:"url"`
-					Artwork    artwork  `json:"artwork"`
-					GenreNames []string `json:"genreNames"`
+					URL         string   `json:"url"`
+					Artwork     artwork  `json:"artwork"`
+					GenreNames  []string `json:"genreNames"`
+					ReleaseDate string   `json:"releaseDate"`
+					TrackCount  int      `json:"trackCount"`
 				} `json:"attributes"`
 			} `json:"data"`
 		} `json:"catalog"`
@@ -196,10 +199,17 @@ func mapLibraryItem(raw libraryResource) LibraryItem {
 		CatalogID: firstNonEmpty(a.PlayParams.CatalogID, a.PlayParams.GlobalID),
 	}
 	if catalog := raw.Relationships.Catalog.Data; len(catalog) > 0 {
+		cat := catalog[0].Attributes
 		item.CatalogID = firstNonEmpty(item.CatalogID, catalog[0].ID)
-		item.CatalogURL = catalog[0].Attributes.URL
-		item.ArtworkURL = firstNonEmpty(item.ArtworkURL, catalog[0].Attributes.Artwork.URL)
-		item.Genre = firstNonEmpty(item.Genre, PrimaryGenre(catalog[0].Attributes.GenreNames))
+		item.CatalogURL = cat.URL
+		item.ArtworkURL = firstNonEmpty(item.ArtworkURL, cat.Artwork.URL)
+		item.Genre = firstNonEmpty(item.Genre, PrimaryGenre(cat.GenreNames))
+		item.ReleaseDate = firstNonEmpty(item.ReleaseDate, cat.ReleaseDate)
+		// For library albums, attributes.trackCount is only how many tracks the user
+		// added to their library; prefer the catalog release's trackCount when present.
+		if cat.TrackCount > 0 && (catalog[0].Type == "" || catalog[0].Type == "albums") {
+			item.TrackCount = cat.TrackCount
+		}
 	}
 	return item
 }

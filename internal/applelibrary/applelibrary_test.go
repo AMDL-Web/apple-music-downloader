@@ -435,3 +435,32 @@ func isUnavailable(err error, reason string) bool {
 	var u UnavailableError
 	return errors.As(err, &u) && u.Reason == reason
 }
+
+// An existing album cache synced before albumsCatalogVersion runs a one-time
+// full album pass during incremental sync so catalog track counts refresh,
+// then returns to incremental head reads.
+func TestLegacyAlbumCacheTriggersOneTimeCatalogRefresh(t *testing.T) {
+	e, apple, _ := newEngine(t, testToken)
+	ctx := context.Background()
+	if _, err := e.SyncNow(ctx, ModeFull); err != nil {
+		t.Fatal(err)
+	}
+	now := e.now().UTC()
+	if err := e.saveKindState(ctx, string(applemusic.LibraryAlbums), kindState{Total: 1, FullAt: &now, CatalogVersion: 0}); err != nil {
+		t.Fatal(err)
+	}
+	apple.set(applemusic.LibraryAlbums,
+		applemusic.LibraryItem{ID: "l.1", CatalogID: "900", CatalogURL: "https://music.apple.com/cn/album/x/900", Name: "Album", ArtistName: "Artist", TrackCount: 48},
+	)
+	run, err := e.SyncNow(ctx, ModeIncremental)
+	if err != nil || !run.OK {
+		t.Fatalf("incremental sync after legacy cache = %+v, %v", run, err)
+	}
+	page, err := e.List(ctx, Query{Kind: string(applemusic.LibraryAlbums), Sort: "added", Limit: 10})
+	if err != nil || len(page.Items) != 1 || page.Items[0].TrackCount != 48 {
+		t.Fatalf("refreshed albums = %+v, err = %v", page.Items, err)
+	}
+	if st := e.kindState(ctx, string(applemusic.LibraryAlbums)); st.CatalogVersion != albumsCatalogVersion {
+		t.Fatalf("CatalogVersion = %d, want %d", st.CatalogVersion, albumsCatalogVersion)
+	}
+}
