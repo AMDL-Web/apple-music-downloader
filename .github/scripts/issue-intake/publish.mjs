@@ -22,6 +22,7 @@ import {
   countBotReplies,
   cut,
   extractIssueImageUrls,
+  formatTelemetryFooter,
   githubRest,
   hasExistingOpComment,
   isBotActor,
@@ -147,6 +148,7 @@ export async function publishIssueOutcome({
   outcomePayload = null,
   triagePayload = null,
   isManualDispatch = false,
+  runId = '',
   token,
   t3WebhookUrl = '',
   t3WebhookSecret = '',
@@ -303,10 +305,25 @@ export async function publishIssueOutcome({
       return { action: 'blocked_missing_audit', postedCommentId: null, labels, t3Handoff: null, reasonCode: 'MISSING_OR_MISMATCHED_AUDIT_DIGEST' };
     }
 
+    const stats = outcomePayload.stats ?? {};
+    const footer = formatTelemetryFooter({
+      repoFullName,
+      runId: runId || outcomePayload.runId || '',
+      language: outcome.language === 'en' ? 'en' : 'zh',
+      model: stats.model || DEFAULT_GEMINI_MODEL,
+      thinking: stats.thinking || '',
+      durationMs: stats.durationMs,
+      toolCalls: stats.toolCalls,
+      imageCount: stats.imageCount,
+      tokens: stats.tokens,
+      costUsd: stats.costUsd,
+    });
+
     const hardGate = runDeterministicOutboundGate({
       replyMarkdown: replyText,
       opKind: 'reply',
       opId,
+      footer,
       existingLabels: liveLabels,
       botReplyCount: liveBotReplyCount,
       maxPublicReplies: MAX_PUBLIC_REPLIES,
@@ -540,6 +557,7 @@ export async function publishPrMerged({
   merged = false,
   baseRef = 'main',
   baseRepoFullName = repoFullName,
+  runId = '',
   token,
   vertexAccessToken = '',
   gcpProjectId = '',
@@ -592,6 +610,7 @@ export async function publishPrMerged({
     let hardGate = null;
 
     if (!hasExistingOpComment(comments, 'milestone', opId) && vertexAccessToken && gcpProjectId) {
+      const draftStartedAt = Date.now();
       const drafted = await draftPrMergedReply({
         issue,
         prNumber,
@@ -606,11 +625,21 @@ export async function publishPrMerged({
         model: geminiModel,
         fetchImpl,
       });
+      const draftDurationMs = Math.max(0, Date.now() - draftStartedAt);
       if (drafted) {
+        const vertexFooter = formatTelemetryFooter({
+          repoFullName,
+          runId,
+          language: isZh ? 'zh' : 'en',
+          model: geminiModel,
+          thinking: 'low',
+          durationMs: draftDurationMs,
+        });
         const draftGate = runDeterministicOutboundGate({
           replyMarkdown: drafted,
           opKind: 'milestone',
           opId,
+          footer: vertexFooter,
           existingLabels: currentLabels,
           botReplyCount: countBotReplies(comments),
         });
@@ -626,10 +655,17 @@ export async function publishPrMerged({
     }
 
     if (!hardGate) {
+      const templateFooter = formatTelemetryFooter({
+        repoFullName,
+        runId,
+        language: isZh ? 'zh' : 'en',
+        modeLabel: isZh ? 'PR 合并自动化' : 'Merge automation',
+      });
       hardGate = runDeterministicOutboundGate({
         replyMarkdown: fallbackReply,
         opKind: 'milestone',
         opId,
+        footer: templateFooter,
         existingLabels: currentLabels,
         botReplyCount: countBotReplies(comments),
       });
@@ -689,6 +725,7 @@ export async function publishReleaseCallbacks({
   releaseUrl,
   draft = false,
   prerelease = false,
+  runId = '',
   token,
   ancestorChecker = defaultAncestorChecker,
   fetchImpl = globalThis.fetch,
@@ -762,10 +799,18 @@ export async function publishReleaseCallbacks({
       ? `该修复（#${matchedPr}，\`${matchedSha.slice(0, 8)}\`）已包含在正式版本 **\`${tagName}\`** 中发布：${safeReleaseUrl}\n\n更新到 \`${tagName}\` 后若仍有问题，欢迎直接在本 Issue 下回复。`
       : `The fix (#${matchedPr}, \`${matchedSha.slice(0, 8)}\`) is now included in release **\`${tagName}\`**: ${safeReleaseUrl}\n\nPlease update to \`${tagName}\` and let us know if anything still needs attention.`;
 
+    const releaseFooter = formatTelemetryFooter({
+      repoFullName,
+      runId,
+      language: isZh ? 'zh' : 'en',
+      modeLabel: isZh ? 'Release 自动化' : 'Release automation',
+    });
+
     const hardGate = runDeterministicOutboundGate({
       replyMarkdown: replyBody,
       opKind: 'milestone',
       opId,
+      footer: releaseFooter,
       existingLabels: labels,
       botReplyCount: countBotReplies(comments),
     });
@@ -841,6 +886,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       outcomePayload,
       triagePayload,
       isManualDispatch: values['event-name'] === 'workflow_dispatch',
+      runId: process.env.GITHUB_RUN_ID ?? '',
       token,
       t3WebhookUrl: process.env.T3_HANDOFF_WEBHOOK_URL ?? '',
       t3WebhookSecret: process.env.T3_HANDOFF_WEBHOOK_SECRET ?? '',
@@ -866,6 +912,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       merged: Boolean(pr.merged),
       baseRef: pr.base?.ref ?? '',
       baseRepoFullName: pr.base?.repo?.full_name ?? '',
+      runId: process.env.GITHUB_RUN_ID ?? '',
       token,
       vertexAccessToken: process.env.VERTEX_ACCESS_TOKEN ?? '',
       gcpProjectId: process.env.GCP_PROJECT_ID ?? '',
@@ -883,6 +930,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       releaseUrl: rel.html_url ?? '',
       draft: Boolean(rel.draft),
       prerelease: Boolean(rel.prerelease),
+      runId: process.env.GITHUB_RUN_ID ?? '',
       token,
     });
     console.log(`[publish] mode=release tag=${quote(rel.tag_name)} notified=${res.notified.length} skipped=${res.skipped.length}`);
