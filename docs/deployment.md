@@ -352,22 +352,26 @@ service's own.
 ## Releases
 
 Releases are cut from `main` by running the `Release` workflow manually
-(`workflow_dispatch`) with an explicit version (e.g. `v2.1.0` or `v2.1.0-rc.1`).
-It runs the full test suite, creates the tag and GitHub Release, uploads the CLI
-and desktop packages, and cascades into `Docker Publish`.
+(`workflow_dispatch`) with an explicit version (e.g. `v2.2.0` or `v2.2.0-rc.1`).
+It runs the CI gate, CLI cross-builds, and desktop packaging in parallel from the
+selected commit, verifies all binaries, installers, and signed update manifests on
+a draft release before publishing atomically, and then cascades into `Docker Publish`.
 
 Pushing a tag does not trigger a release.
 
-Release notes are read from the repository first:
+Release notes are rendered in one pass by `.github/scripts/render-release-notes.mjs`,
+reading curated bilingual (English + Simplified Chinese) notes from the repository
+first:
 
 ```text
 .github/release-notes/<version>.md
 ```
 
-`v1.4.0` uses `.github/release-notes/v1.4.0.md`. Only when that file is missing or empty
-does the workflow fall back to generating a changelog from commits, via
-`.github/scripts/generate-changelog.js`. Generated entries list the commit author plus any
-`Co-authored-by` collaborators, deduplicated.
+`v2.2.0-rc.1` uses `.github/release-notes/v2.2.0-rc.1.md`. Only when that file is
+missing or empty does the workflow fall back to generating a bilingual changelog
+from commits via `.github/scripts/generate-changelog.js`. In both cases,
+`render-release-notes.mjs` appends the bilingual packages and bundled-FFmpeg footer
+derived from `apps/desktop/ffmpeg-pin.json`.
 
 `Docker Publish` builds linux/amd64 + linux/arm64 and pushes to
 `ghcr.io/amdl-web/apple-music-downloader` with tags `{version}`, `{major}.{minor}`

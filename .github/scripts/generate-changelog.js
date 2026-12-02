@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { execFileSync, execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,38 +7,46 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const changelogPath = path.join(__dirname, '..', '..', 'CHANGELOG.md');
 
-const BREAKING = '破坏性变更 | Breaking';
+const SECTIONS = [
+  { key: 'breaking', en: 'Breaking Changes', zh: '破坏性变更' },
+  { key: 'feat', en: 'New Features', zh: '新增功能' },
+  { key: 'fix', en: 'Fixes', zh: '问题修复' },
+  { key: 'improved', en: 'Improvements', zh: '体验与性能优化' },
+  { key: 'docs', en: 'Documentation', zh: '文档更新' },
+  { key: 'maintenance', en: 'Maintenance & CI', zh: '工程与 CI' },
+];
 
 const typeMap = {
-  feat: '新增 | New',
-  fix: '修复 | Fix',
-  refactor: '改进 | Improved',
-  perf: '改进 | Improved',
-  rft: '改进 | Improved',
-  docs: '文档 | Docs',
-  doc: '文档 | Docs',
-  style: '其他 | Other',
-  build: '其他 | Other',
-  ci: '自动化 | CI',
-  test: '其他 | Other',
-  chore: '其他 | Other',
+  feat: 'feat',
+  fix: 'fix',
+  refactor: 'improved',
+  perf: 'improved',
+  rft: 'improved',
+  docs: 'docs',
+  doc: 'docs',
+  ci: 'maintenance',
+  test: 'maintenance',
+  chore: 'maintenance',
+  style: 'maintenance',
+  build: 'maintenance',
 };
 
 // Commits without a Conventional Commits prefix are classified by keyword.
 const chineseKeywords = {
-  '新增': '新增 | New',
-  '修复': '修复 | Fix',
-  '更新': '改进 | Improved',
-  '改进': '改进 | Improved',
-  '优化': '改进 | Improved',
-  '重构': '改进 | Improved',
-  '文档': '文档 | Docs',
+  '新增': 'feat',
+  '修复': 'fix',
+  '更新': 'improved',
+  '改进': 'improved',
+  '优化': 'improved',
+  '重构': 'improved',
+  '文档': 'docs',
 };
 
 const IGNORE_PREFIXES = /^(?:build|style|debug)\s*(?:\([^)]*\))*!?:\s*/;
 
 // type, optional (scope), optional "!" marking a breaking change.
-const CONVENTIONAL_PREFIX = /^(?<prefix>\w+)(?:\([\w\-]+\))?(?<breaking>!)?:\s*/;
+const CONVENTIONAL_PREFIX = /^(?<prefix>\w+)(?:\((?<scope>[^)]+)\))?(?<breaking>!)?:\s*/;
+const BREAKING_TRAILER = /^BREAKING[ -]CHANGE:\s*/im;
 
 const USAGE = `
 Usage: node generate-changelog.js [options]
@@ -46,9 +54,10 @@ Usage: node generate-changelog.js [options]
 Options:
   --tag, -t <tag>                release tag name
   --base, --latest, -b <tag>     base tag to compare from
-  -wh, --with-hash               show commit hashes
+  -wh, --with-hash               append short commit hash links
   -wc, --with-commitizen         keep the Conventional Commits prefix
-  --output-only                  print the changelog only (for CI)
+  --output-only                  print the changelog to stdout without writing CHANGELOG.md
+  --skeleton                     print a bilingual release-notes drafting skeleton to stdout
   -h, --help                     show this help
 `;
 
@@ -62,6 +71,7 @@ function parseArgs(args) {
   let withHash = false;
   let withCommitizen = false;
   let outputOnly = false;
+  let skeleton = false;
   let help = false;
 
   for (let i = 0; i < args.length; i++) {
@@ -81,6 +91,8 @@ function parseArgs(args) {
       withCommitizen = true;
     } else if (arg === '--output-only') {
       outputOnly = true;
+    } else if (arg === '--skeleton') {
+      skeleton = true;
     } else if (arg === '--help' || arg === '-h') {
       help = true;
     } else {
@@ -88,27 +100,16 @@ function parseArgs(args) {
     }
   }
 
-  return { tagName, latest, withHash, withCommitizen, outputOnly, help };
+  return { tagName, latest, withHash, withCommitizen, outputOnly, skeleton, help };
 }
 
-function callCommand(command) {
-  try {
-    return execSync(command, { encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
-  } catch (e) {
-    try {
-      return execSync(command, { encoding: 'gbk', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
-    } catch {
-      return '';
-    }
-  }
-}
-
-function callGit(args, trim = true) {
+function callGit(args, trim = true, cwd = undefined) {
   try {
     const output = execFileSync('git', args, {
       encoding: 'utf-8',
       stdio: ['pipe', 'pipe', 'pipe'],
       maxBuffer: 10 * 1024 * 1024,
+      ...(cwd ? { cwd } : {}),
     });
     return trim ? output.trim() : output;
   } catch {
@@ -124,17 +125,19 @@ function getCurrentTag() {
   return callGit(['describe', '--tags', '--match', 'v*']) || null;
 }
 
-function parseCategory(message) {
+function parseCategory(message, trailers = '', body = '') {
   const m = message.match(CONVENTIONAL_PREFIX);
   // A breaking change is listed whatever its type, build! included.
-  if (m && m.groups.breaking) return BREAKING;
+  if ((m && m.groups.breaking) || BREAKING_TRAILER.test(trailers || '') || BREAKING_TRAILER.test(body || '')) {
+    return 'breaking';
+  }
   if (IGNORE_PREFIXES.test(message)) {
     return null;
   }
 
   if (m) {
     const prefix = m.groups.prefix.toLowerCase();
-    return typeMap[prefix] || '其他 | Other';
+    return typeMap[prefix] || 'maintenance';
   }
 
   for (const [keyword, category] of Object.entries(chineseKeywords)) {
@@ -143,7 +146,7 @@ function parseCategory(message) {
     }
   }
 
-  return '其他 | Other';
+  return 'maintenance';
 }
 
 function parseCoAuthors(trailers = '') {
@@ -168,24 +171,30 @@ function parseGitLog(output) {
   if (fields.at(-1) === '') fields.pop();
 
   for (let i = 0; i + 4 < fields.length; i += 5) {
+    const [trailers, body = ''] = fields[i + 4].split('\x1f');
     commits.push({
       hash: fields[i],
       author: fields[i + 1],
       email: fields[i + 2],
       message: fields[i + 3],
-      coAuthors: parseCoAuthors(fields[i + 4]),
+      trailers,
+      body,
+      coAuthors: parseCoAuthors(trailers),
     });
   }
 
   return commits;
 }
 
-function getCommits(latest = null) {
+function getCommits(latest = null, cwd = undefined) {
   const args = [
     'log',
     '--no-show-signature',
     '-z',
-    '--format=%H%x00%aN%x00%aE%x00%s%x00%(trailers:key=Co-authored-by)',
+    // Keep Git's parsed Co-authored-by trailers separate from the raw body via
+    // ASCII unit separator (\x1f) so space-separated `BREAKING CHANGE:` footers
+    // (which Git's trailer parser omits) are still detected cleanly.
+    '--format=%H%x00%aN%x00%aE%x00%s%x00%(trailers:key=Co-authored-by,key=BREAKING-CHANGE)%x1f%b',
   ];
 
   if (latest) {
@@ -194,35 +203,49 @@ function getCommits(latest = null) {
     args.push('-n', '50', 'HEAD');
   }
 
-  return parseGitLog(callGit(args, false));
+  return parseGitLog(callGit(args, false, cwd));
 }
 
 // Turns a git identity into a changelog credit. "@" is added only when the
-// identity maps reliably to a GitHub account: prefixing a display name such as
-// "Yangjunwei Liang" would make GitHub mention the unrelated account
-// @Yangjunwei.
+// identity maps reliably to a GitHub user account: prefixing a display name
+// such as "Yangjunwei Liang" or a "[bot]" login would produce broken or
+// unrelated mentions.
 function formatAuthor(author, email) {
-  const mail = (email || '').toLowerCase();
-  if (author.toLowerCase() === 'codex' && mail === 'noreply@openai.com') {
+  const name = (author || '').trim();
+  const mail = (email || '').trim().toLowerCase();
+
+  if ((name.toLowerCase() === 'codex' || mail === 'codex@openai.com') &&
+      (mail === 'noreply@openai.com' || mail === 'codex@openai.com')) {
     return '@codex';
   }
   // Any Claude model name ("Claude Opus 5.5", "Claude") credits @claude.
-  if (/^claude\b/i.test(author) && mail === 'noreply@anthropic.com') {
+  if (/^claude\b/i.test(name) && mail === 'noreply@anthropic.com') {
     return '@claude';
   }
 
-  // GitHub noreply addresses carry the login: "123+LOGIN@users.noreply.github.com"
-  // for web-flow commits, or the older "LOGIN@users.noreply.github.com".
+  // GitHub App bot noreply addresses (e.g. "341015624+lyjw-antigravity[bot]@users.noreply.github.com").
+  // Keep a human-readable model display name when present (e.g. "Gemini 4 Neon");
+  // otherwise keep the plain bot login without an invalid "@...[bot]" mention.
+  const botNoreply = /^(?:\d+\+)?([A-Za-z0-9-]+)\[bot\]@users\.noreply\.github\.com$/i.exec(mail);
+  if (botNoreply) {
+    if (name && !/\[bot\]$/i.test(name)) {
+      return name;
+    }
+    return `${botNoreply[1]}[bot]`;
+  }
+
+  // GitHub user noreply addresses carry the login: "123+LOGIN@users.noreply.github.com"
+  // or the older "LOGIN@users.noreply.github.com".
   const noreply = /^(?:\d+\+)?([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)@users\.noreply\.github\.com$/.exec(email || '');
   if (noreply) {
     return `@${noreply[1]}`;
   }
   // A name shaped like a GitHub login, from a non-bot address, is assumed to
   // be that login.
-  if (/^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(author) && !/^no-?reply@/i.test(email || '')) {
-    return `@${author}`;
+  if (/^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(name) && !/^no-?reply@/i.test(mail)) {
+    return `@${name}`;
   }
-  return author;
+  return name;
 }
 
 function formatAuthors(authors = []) {
@@ -234,7 +257,7 @@ function formatAuthors(authors = []) {
 
     const formatted = formatAuthor(identity.author, identity.email);
     const key = formatted.toLowerCase();
-    if (seen.has(key)) continue;
+    if (!key || seen.has(key)) continue;
 
     seen.add(key);
     formattedAuthors.push(formatted);
@@ -243,30 +266,28 @@ function formatAuthors(authors = []) {
   return formattedAuthors.join(', ');
 }
 
-function classifyCommits(commits, withCommitizen = false) {
-  const result = {
-    [BREAKING]: [],
-    '新增 | New': [],
-    '修复 | Fix': [],
-    '改进 | Improved': [],
-    '文档 | Docs': [],
-    '其他 | Other': [],
-    '自动化 | CI': [],
-  };
+function extractPrNumber(message) {
+  const m = /\(#(\d+)\)\s*$/.exec(message || '');
+  return m ? m[1] : null;
+}
 
-  const contributors = new Set();
+function classifyCommits(commits, withCommitizen = false) {
+  const categories = Object.fromEntries(SECTIONS.map((s) => [s.key, []]));
+  const contributorMap = new Map();
+  const prIndex = new Map();
 
   for (const commit of commits) {
     if (commit.message.includes('[skip changelog]')) continue;
-    
-    // Version-bump commits made by CI are not release content.
-    if (commit.message.match(/^chore:\s*update\s+version\s+to\s+.+/i)) continue;
 
-    const category = parseCategory(commit.message);
+    // Version-bump commits made by CI are not release content.
+    if (/^chore:\s*update\s+version\s+to\s+.+/i.test(commit.message)) continue;
+
+    const category = parseCategory(commit.message, commit.trailers, commit.body);
     if (!category) continue;
 
+    const match = commit.message.match(CONVENTIONAL_PREFIX);
+    const scope = match?.groups?.scope?.trim() || null;
     let message = commit.message;
-
     if (!withCommitizen) {
       message = message.replace(CONVENTIONAL_PREFIX, '');
     }
@@ -276,84 +297,168 @@ function classifyCommits(commits, withCommitizen = false) {
       ...(commit.coAuthors || []),
     ];
 
-    for (const author of authors) {
-      if (author.author && author.author !== 'web-flow') {
-        contributors.add(formatAuthor(author.author, author.email));
+    for (const identity of authors) {
+      if (identity.author && identity.author !== 'web-flow') {
+        const formatted = formatAuthor(identity.author, identity.email);
+        const key = formatted.toLowerCase();
+        if (key && !contributorMap.has(key)) {
+          contributorMap.set(key, formatted);
+        }
       }
     }
 
-    result[category].push({
+    const pr = extractPrNumber(commit.message);
+    const shortHash = (commit.hash || '').slice(0, 8);
+    if (pr && prIndex.has(pr)) {
+      const existing = prIndex.get(pr);
+      existing.hashes.push(shortHash);
+      existing.authors.push(...authors);
+      continue;
+    }
+
+    const entry = {
       message,
+      scope,
+      pr,
       authors,
-      hash: commit.hash.slice(0, 8),
-    });
+      hash: shortHash,
+      hashes: shortHash ? [shortHash] : [],
+    };
+    if (pr) prIndex.set(pr, entry);
+    categories[category].push(entry);
   }
 
-  return { categories: result, contributors: Array.from(contributors) };
+  return { categories, contributors: Array.from(contributorMap.values()) };
 }
 
 function getGitHubRepoUrl() {
-  try {
-    const remoteUrl = callCommand('git remote get-url origin');
-    if (!remoteUrl) return null;
-    
-    // git@github.com:owner/repo.git or https://github.com/owner/repo.git
-    let repoPath = remoteUrl;
-    if (repoPath.startsWith('git@')) {
-      repoPath = repoPath.replace('git@github.com:', 'https://github.com/');
-    }
-    repoPath = repoPath.replace('.git', '');
-    return repoPath;
-  } catch {
-    return null;
+  const remoteUrl = callGit(['remote', 'get-url', 'origin']);
+  if (!remoteUrl) return null;
+
+  let repoPath = remoteUrl;
+  if (repoPath.startsWith('git@github.com:')) {
+    repoPath = repoPath.replace('git@github.com:', 'https://github.com/');
   }
+  return repoPath.replace(/\.git$/, '');
 }
 
-function generateMd(classifiedData, tagName, latest, withHash = false) {
-  const { categories } = classifiedData;
-  const now = new Date().toLocaleDateString('zh-CN');
+function formatEntryLine(item, { withHash = false, repoUrl = null } = {}) {
+  let text = item.message;
+  if (item.scope && !text.startsWith(`${item.scope}:`)) {
+    text = `**${item.scope}**: ${text}`;
+  }
+  let line = `- ${text}`;
+  if (withHash && item.hash) {
+    if (repoUrl) {
+      line += ` ([${item.hash}](${repoUrl}/commit/${item.hash}))`;
+    } else {
+      line += ` (${item.hash})`;
+    }
+  }
+  return line;
+}
+
+function generateMd(classifiedData, tagName, latest, withHash = false, repoUrl = getGitHubRepoUrl()) {
+  const { categories, contributors } = classifiedData;
+  const now = new Date().toISOString().slice(0, 10);
   const lines = [];
-  const repoUrl = getGitHubRepoUrl();
 
-  if (tagName) {
-    lines.push(`## ${tagName}`);
-  } else {
-    lines.push(`## 📝 更新日志 (${now})`);
-  }
-
-  if (latest && repoUrl) {
-    const endTag = tagName || 'HEAD';
-    lines.push(`> [${latest}...${endTag}](${repoUrl}/compare/${latest}...${endTag})`);
-  } else if (latest) {
-    lines.push(`> ${latest} ... HEAD`);
-  }
+  lines.push(tagName ? `# ${tagName}` : `# Changelog (${now})`);
   lines.push('');
 
-  const order = [BREAKING, '新增 | New', '修复 | Fix', '改进 | Improved', '文档 | Docs', '自动化 | CI', '其他 | Other'];
-  for (const category of order) {
-    if (categories[category].length === 0) continue;
+  const nav = ['[English](#english)', '[简体中文](#简体中文)'];
+  if (latest && repoUrl) {
+    const endTag = tagName || 'HEAD';
+    nav.push(`[Full Changelog](${repoUrl}/compare/${latest}...${endTag})`);
+  } else if (latest) {
+    nav.push(`\`${latest}...${tagName || 'HEAD'}\``);
+  }
+  lines.push(nav.join(' · '));
+  lines.push('');
 
-    lines.push(`### ${category}`);
+  // English section
+  lines.push('## English');
+  lines.push('');
+  for (const section of SECTIONS) {
+    const items = categories[section.key] || [];
+    if (items.length === 0) continue;
+    lines.push(`### ${section.en}`);
     lines.push('');
-
-    for (const item of categories[category]) {
-      let line = `* ${item.message}`;
-      /*if (withHash && repoUrl) {
-        line += ` ([${item.hash}](${repoUrl}/commit/${item.hash}))`;
-      } else if (withHash) {
-        line += ` (${item.hash})`;
-      }*/
-      const authors = formatAuthors(item.authors);
-      if (authors) {
-        line += ` ${authors}`;
-      }
-      lines.push(line);
+    for (const item of items) {
+      lines.push(formatEntryLine(item, { withHash, repoUrl }));
     }
-
+    lines.push('');
+  }
+  if (contributors.length > 0) {
+    lines.push(`**Contributors:** ${contributors.join(', ')}`);
     lines.push('');
   }
 
-  return lines.join('\n');
+  lines.push('---');
+  lines.push('');
+
+  // Simplified Chinese section
+  lines.push('## 简体中文');
+  lines.push('');
+  lines.push('> 以下条目由提交记录自动汇总，保留原始提交标题以便对照查阅。');
+  lines.push('');
+  for (const section of SECTIONS) {
+    const items = categories[section.key] || [];
+    if (items.length === 0) continue;
+    lines.push(`### ${section.zh}`);
+    lines.push('');
+    for (const item of items) {
+      lines.push(formatEntryLine(item, { withHash, repoUrl }));
+    }
+    lines.push('');
+  }
+  if (contributors.length > 0) {
+    lines.push(`**贡献者：** ${contributors.join('、')}`);
+    lines.push('');
+  }
+
+  return lines.join('\n').trimEnd() + '\n';
+}
+
+function generateSkeletonMd(classifiedData, tagName, latest, repoUrl = getGitHubRepoUrl()) {
+  const { categories, contributors } = classifiedData;
+  const endTag = tagName || 'vX.Y.Z';
+  const compare = latest && repoUrl
+    ? ` · [Full Changelog](${repoUrl}/compare/${latest}...${endTag})`
+    : '';
+  const allItems = SECTIONS.flatMap((s) => (categories[s.key] || []).map((item) => ({ section: s.key, ...item })));
+  const bullets = allItems.length > 0
+    ? allItems.map((i) => `- <!-- [${i.section}] --> ${i.message}`).join('\n')
+    : '- <!-- Summarize the main user-visible change -->';
+
+  return [
+    `# ${endTag}`,
+    '',
+    `[English](#english) · [简体中文](#简体中文)${compare}`,
+    '',
+    '## English',
+    '',
+    '<!-- 1-2 plain sentences describing what this release changes for users. -->',
+    '',
+    '### Highlights',
+    '',
+    bullets,
+    '',
+    contributors.length > 0 ? `**Contributors:** ${contributors.join(', ')}` : '',
+    '',
+    '---',
+    '',
+    '## 简体中文',
+    '',
+    '<!-- 用 1–2 句自然语言概括本版本给用户带来的核心变化。 -->',
+    '',
+    '### 重点变化',
+    '',
+    bullets,
+    '',
+    contributors.length > 0 ? `**贡献者：** ${contributors.join('、')}` : '',
+    '',
+  ].filter((line, idx, arr) => !(line === '' && arr[idx - 1] === '')).join('\n');
 }
 
 function writeToFile(content, append = false) {
@@ -377,54 +482,57 @@ function main() {
     console.log(USAGE);
     return;
   }
-  const { tagName, latest, withHash, withCommitizen, outputOnly } = options;
+  const { tagName, latest, withHash, withCommitizen, outputOnly, skeleton } = options;
 
   const resolvedLatest = latest || getLatestTag();
   const resolvedTagName = tagName || getCurrentTag();
 
-  if (!outputOnly) {
+  if (!outputOnly && !skeleton) {
     console.log('📊 Generating changelog...');
-    if (resolvedLatest) {
-      console.log(`📌 From: ${resolvedLatest}`);
-    }
-    if (resolvedTagName) {
-      console.log(`🏷️  To: ${resolvedTagName}`);
-    }
+    if (resolvedLatest) console.log(`📌 From: ${resolvedLatest}`);
+    if (resolvedTagName) console.log(`🏷️  To: ${resolvedTagName}`);
     console.log('');
   }
 
   const commits = getCommits(resolvedLatest);
   if (commits.length === 0) {
-    if (!outputOnly) {
+    if (!outputOnly && !skeleton) {
       console.log('⚠️  No commits found');
     }
     return;
   }
 
   const grouped = classifyCommits(commits, withCommitizen);
-  const markdown = generateMd(grouped, resolvedTagName, resolvedLatest, withHash);
+  const markdown = skeleton
+    ? generateSkeletonMd(grouped, resolvedTagName, resolvedLatest)
+    : generateMd(grouped, resolvedTagName, resolvedLatest, withHash);
+
+  if (outputOnly || skeleton) {
+    process.stdout.write(markdown);
+    return;
+  }
 
   writeToFile(markdown, !!resolvedLatest);
-
-  if (outputOnly) {
-    console.log(markdown);
-  } else {
-    console.log('✅ Changelog updated: CHANGELOG.md');
-    console.log('\n' + markdown);
-  }
+  console.log('✅ Changelog updated: CHANGELOG.md');
+  console.log('\n' + markdown);
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) main();
 
 export {
+  SECTIONS,
   UsageError,
   classifyCommits,
+  extractPrNumber,
   parseArgs,
   parseCategory,
   formatAuthor,
   formatAuthors,
   generateMd,
+  generateSkeletonMd,
+  getCommits,
+  getGitHubRepoUrl,
   parseCoAuthors,
   parseGitLog,
 };

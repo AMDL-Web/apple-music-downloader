@@ -98,13 +98,17 @@ follow [REVIEW.md](REVIEW.md); resolve every review thread before merging.
 ## Releases
 
 Maintainers cut releases from `main` by running the `Release` workflow manually
-(`workflow_dispatch`) with an explicit `vX.Y.Z` (or `vX.Y.Z-rc.N`) version. It runs
-the CI gate, creates the tag and GitHub Release, attaches the CLI and desktop
-packages, and publishes the multi-arch image to GHCR.
+(`workflow_dispatch`) with an explicit `vX.Y.Z` (or `vX.Y.Z-pre.1` / `vX.Y.Z-rc.N`)
+version. It runs the CI gate jobs, CLI cross-builds, and desktop packages in
+parallel from the target commit, verifies every staged binary and signed update
+manifest on a draft release before publishing atomically, and then publishes the
+multi-arch image to GHCR.
 
-Release notes may be hand-written at `.github/release-notes/<version>.md` (English
-or Chinese); the workflow uses that file when it is non-empty and generates notes
-otherwise. Each entry lists its commit author and every `Co-authored-by`
-contributor, deduplicated, as `@username` when the account is known:
-`Codex <noreply@openai.com>` is `@codex`, and any `Claude … <noreply@anthropic.com>`
-co-author is `@claude`.
+Release notes are written bilingually (English and Simplified Chinese) at
+`.github/release-notes/<version>.md` (see `.github/release-notes/README.md`).
+`.github/scripts/render-release-notes.mjs` uses that file when it is non-empty,
+falls back to `.github/scripts/generate-changelog.js` otherwise, and appends the
+bilingual packages & bundled-FFmpeg footer from `apps/desktop/ffmpeg-pin.json`.
+Generated entries deduplicate contributors as `@username` when the account is
+known (`Codex <codex@openai.com>` / `<noreply@openai.com>` as `@codex`, any
+`Claude … <noreply@anthropic.com>` co-author as `@claude`).

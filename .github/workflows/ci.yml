@@ -8,9 +8,9 @@ name: CI
 # console's browser tests (`make console-e2e`) run as their own job in the
 # Playwright image.
 #
-# A change to only documentation, the website or the console skips the
-# Go jobs and runs the light one (changes job); Build and test still requires
-# whichever of the two the paths call for.
+# A change to only documentation, the website, the console, or issue-intake
+# skips the Go jobs and runs the light one (changes job); Build and test still
+# requires whichever of the two the paths call for.
 
 on:
   push:
@@ -84,6 +84,10 @@ jobs:
 
       - name: Set up Go
         uses: ./.github/actions/go
+        with:
+          name: plain
+          scope: plain
+          extra-cache-paths: ~/.cache/staticcheck
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
@@ -159,6 +163,7 @@ jobs:
         uses: ./.github/actions/ffmpeg
         with:
           phase: wait
+          save: ${{ matrix.target == 'cover' && 'auto' || 'false' }}
 
       - name: Test
         run: make ${{ matrix.target }}
@@ -183,6 +188,10 @@ jobs:
     # CONSOLE_E2E_SCREENSHOTS: '1' here.
     env:
       HOME: /root
+      # Match the ubuntu-latest host Go cache paths so actions/cache's path-list
+      # version hash matches the shared `plain` cache saved by host jobs.
+      GOMODCACHE: /home/runner/go/pkg/mod
+      GOCACHE: /home/runner/.cache/go-build
     defaults:
       run:
         working-directory: apps/console/e2e
@@ -194,6 +203,10 @@ jobs:
 
       - name: Set up Go
         uses: ./.github/actions/go
+        with:
+          name: plain
+          scope: plain
+          save: 'false'
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
@@ -216,13 +229,13 @@ jobs:
           path: apps/console/e2e/out/
           retention-days: 14
 
-  # For a change to only documentation, the website or the console: the
-  # checks that can see it. The repository checks (tools/repocheck: links,
-  # paths, the console's static files and the docs against the code), the
-  # console's Go tests, any other Go test that reads a console or docs file
-  # (tools/repocheck TestLightPathsReadByGoTestsAreCovered keeps that list
-  # complete), the Node tests of the scripts, console and website, and a
-  # build that compiles what the console embeds.
+  # For a change to only documentation, the website, the console, or
+  # issue-intake: the checks that can see it. The repository checks
+  # (tools/repocheck: links, paths, the console's static files and the docs
+  # against the code), the console's Go tests, any other Go test that reads a
+  # console or docs file (tools/repocheck TestLightPathsReadByGoTestsAreCovered
+  # keeps that list complete), the Node tests of the scripts, console and
+  # website, and a build that compiles what the console embeds.
   light:
     name: Light checks
     needs: changes
@@ -237,6 +250,10 @@ jobs:
 
       - name: Set up Go
         uses: ./.github/actions/go
+        with:
+          name: plain
+          scope: plain
+          save: 'false'
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
@@ -334,20 +351,19 @@ jobs:
           fetch-depth: 1
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: ./.github/actions/go
         with:
-          go-version-file: go.mod
-          cache: true
-          cache-dependency-path: |
-            go.sum
-            tools/temaridiff/go.sum
+          name: temaridiff
+          scope: temaridiff
+          mod-scope: temaridiff
+          mod-sum-path: tools/temaridiff/go.sum
 
       - name: Compare with upstream Temari
         run: make temaridiff
 
-  # The release's binaries job runs only after the tag and the Release exist,
-  # so a broken cross-build or render would publish a release without assets.
-  # This builds and renders them for a made-up version on every push.
+  # The release's binaries job runs during Release, so a broken cross-build or
+  # render would fail a release. This builds and renders them for a made-up
+  # version on every push and warms the shared `dist` build cache.
   dist:
     name: Release files
     needs: changes
@@ -362,6 +378,9 @@ jobs:
 
       - name: Set up Go
         uses: ./.github/actions/go
+        with:
+          name: dist
+          scope: dist
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
@@ -388,6 +407,10 @@ jobs:
 
       - name: Set up Go
         uses: ./.github/actions/go
+        with:
+          name: plain
+          scope: plain
+          save: 'false'
 
       - name: Start the build on the previous release's files
         env:
@@ -417,7 +440,9 @@ jobs:
           echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
       # Single-arch and never pushed: this only proves deploy/server/Dockerfile
-      # and .dockerignore still produce an image before a release tag depends on it.
+      # and .dockerignore still produce an image before a release tag depends on
+      # it. Only main pushes export the Buildx cache so PRs do not churn the
+      # repository cache quota or spend 15-20s uploading blobs.
       - name: Build image
         uses: docker/build-push-action@v7
         with:
@@ -429,7 +454,5 @@ jobs:
             VERSION=dev
             COMMIT=${{ steps.build.outputs.commit }}
             BUILD_DATE=${{ steps.build.outputs.date }}
-          cache-from: type=gha
-          # Fork pull requests may only read the cache; a failed export must
-          # not fail a build that succeeded.
-          cache-to: type=gha,mode=max,ignore-error=true
+          cache-from: type=gha,scope=ci-amd64
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,scope=ci-amd64,mode=max,ignore-error=true' || '' }}

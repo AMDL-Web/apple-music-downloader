@@ -11,10 +11,24 @@
 .vscode
 .DS_Store
 
-# Local runtime data, tests and docs.
+# Local runtime data, tests, docs, and non-server apps.
+# Keep embedded Markdown (apps/amdl/skill/SKILL.md), console static files,
+# internal/api/openapi.yaml, example configs, and the server entrypoint.
 data/
 test/
 docs/
+apps/desktop/
+apps/site/
+apps/console/e2e/
+apps/console/jstest/
+/README.md
+/README.zh-CN.md
+/CONTRIBUTING.md
+/GLOSSARY.md
+/AGENTS.md
+/CLAUDE.md
+/REVIEW.md
+/CHANGELOG.md
 
 # Keys never go into the image; mount them as a volume when needed.
 keys/

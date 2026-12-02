@@ -1,24 +1,45 @@
-name: Set up Go with a build cache
+name: Set up Go with split module and build caches
 description: >-
-  Installs the Go in go.mod and restores the module and build caches, saving
-  them again under this commit's key when the job succeeds. setup-go's own cache
-  is keyed on go.sum, so it is written once per dependency change and goes
-  stale, which leaves every test binary and package to compile again; this one
-  is written on every run and restored from the newest earlier entry.
+  Installs the Go version in go.mod and restores separate module (GOMODCACHE)
+  and build (GOCACHE) caches. Splitting GOMODCACHE (keyed on go.sum and
+  immutable per dependency change) from GOCACHE (daily-rotated per mode/scope
+  and saved only by designated trusted jobs) prevents per-commit cache churn
+  from hitting GitHub's 10 GB repository cache limit and evicting release,
+  macOS, and BuildKit caches. Extra tool caches (such as staticcheck) use their
+  own cache step so they never alter the shared GOCACHE path list / version
+  hash across jobs.
 
 inputs:
   name:
     description: >-
-      Which cache family: plain for ordinary builds and tests, race for -race
-      (its objects differ), so one family's entries do not push out another's.
+      Build cache family (plain, cover, race, dist, desktop) so incompatible
+      build objects do not overwrite or evict each other.
     default: plain
   scope:
     description: >-
-      Which job or matrix shard writes the entry. Jobs on one commit would
-      otherwise share a key, and actions/cache never overwrites an existing
-      key, so the first job to finish (often one that only builds) would win
-      and the test shards would restore binaries they do not need. Empty uses
-      the job id; matrix jobs pass their target and strategy.job-index.
+      Build cache scope within the family. Defaults to the job id; jobs that
+      share a family (such as CI dist and Release binaries, or restore-only
+      jobs reading plain) pass an explicit scope.
+    default: ''
+  save:
+    description: >-
+      Whether to save caches on success: auto saves only on non-PR runs
+      (push to main, workflow_dispatch, schedule); true always saves; false
+      restores only (zero post-job upload overhead).
+    default: auto
+  mod-scope:
+    description: >-
+      Module cache scope. Defaults to root (go.sum); secondary Go modules such
+      as tools/temaridiff pass a distinct scope and mod-sum-path.
+    default: root
+  mod-sum-path:
+    description: >-
+      Dependency lockfile path hashed into the GOMODCACHE key.
+    default: go.sum
+  extra-cache-paths:
+    description: >-
+      Optional newline-separated extra directories to cache separately from
+      GOCACHE (for example ~/.cache/staticcheck).
     default: ''
 
 runs:
@@ -30,14 +51,101 @@ runs:
         go-version-file: go.mod
         cache: false
 
-    - name: Restore the Go caches
+    - name: Compute Go cache paths and keys
+      id: meta
+      shell: bash
+      env:
+        SAVE_INPUT: ${{ inputs.save }}
+        EVENT_NAME: ${{ github.event_name }}
+        MOD_SUM_PATH: ${{ inputs.mod-sum-path }}
+      run: |
+        set -eu
+        gomodcache=$(go env GOMODCACHE)
+        gocache=$(go env GOCACHE)
+        goversion=$(go env GOVERSION)
+        day=$(date -u +%Y-%m-%d)
+
+        if [ "$SAVE_INPUT" = "true" ]; then
+          should_save=true
+        elif [ "$SAVE_INPUT" = "false" ]; then
+          should_save=false
+        elif [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "pull_request_target" ]; then
+          should_save=false
+        else
+          should_save=true
+        fi
+
+        if command -v sha256sum >/dev/null 2>&1; then
+          mod_hash=$(sha256sum "$MOD_SUM_PATH" | awk '{print $1}')
+        else
+          mod_hash=$(shasum -a 256 "$MOD_SUM_PATH" | awk '{print $1}')
+        fi
+
+        {
+          echo "gomodcache=$gomodcache"
+          echo "gocache=$gocache"
+          echo "goversion=$goversion"
+          echo "day=$day"
+          echo "mod_hash=$mod_hash"
+          echo "should_save=$should_save"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Cache Go modules
+      if: steps.meta.outputs.should_save == 'true'
       uses: actions/cache@v6
       with:
-        path: |
-          ~/go/pkg/mod
-          ~/.cache/go-build
-        key: go-${{ runner.os }}-${{ inputs.name }}-${{ inputs.scope || github.job }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+        path: ${{ steps.meta.outputs.gomodcache }}
+        key: go-mod-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.mod-scope }}-${{ steps.meta.outputs.mod_hash }}
         restore-keys: |
-          go-${{ runner.os }}-${{ inputs.name }}-${{ inputs.scope || github.job }}-${{ hashFiles('go.sum') }}-
-          go-${{ runner.os }}-${{ inputs.name }}-${{ inputs.scope || github.job }}-
-          go-${{ runner.os }}-${{ inputs.name }}-
+          go-mod-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.mod-scope }}-
+
+    - name: Restore Go modules
+      if: steps.meta.outputs.should_save != 'true'
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ steps.meta.outputs.gomodcache }}
+        key: go-mod-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.mod-scope }}-${{ steps.meta.outputs.mod_hash }}
+        restore-keys: |
+          go-mod-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.mod-scope }}-
+
+    - name: Cache Go build
+      if: steps.meta.outputs.should_save == 'true'
+      uses: actions/cache@v6
+      with:
+        path: ${{ steps.meta.outputs.gocache }}
+        key: go-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-${{ inputs.scope || github.job }}-${{ steps.meta.outputs.mod_hash }}-${{ steps.meta.outputs.day }}
+        restore-keys: |
+          go-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-${{ inputs.scope || github.job }}-${{ steps.meta.outputs.mod_hash }}-
+          go-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-${{ inputs.scope || github.job }}-
+          go-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-
+
+    - name: Restore Go build
+      if: steps.meta.outputs.should_save != 'true'
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ steps.meta.outputs.gocache }}
+        key: go-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-${{ inputs.scope || github.job }}-${{ steps.meta.outputs.mod_hash }}-${{ steps.meta.outputs.day }}
+        restore-keys: |
+          go-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-${{ inputs.scope || github.job }}-${{ steps.meta.outputs.mod_hash }}-
+          go-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-${{ inputs.scope || github.job }}-
+          go-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-
+
+    - name: Cache extra Go tool directories
+      if: inputs.extra-cache-paths != '' && steps.meta.outputs.should_save == 'true'
+      uses: actions/cache@v6
+      with:
+        path: ${{ inputs.extra-cache-paths }}
+        key: go-extra-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-${{ inputs.scope || github.job }}-${{ steps.meta.outputs.mod_hash }}-${{ steps.meta.outputs.day }}
+        restore-keys: |
+          go-extra-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-${{ inputs.scope || github.job }}-${{ steps.meta.outputs.mod_hash }}-
+          go-extra-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-${{ inputs.scope || github.job }}-
+
+    - name: Restore extra Go tool directories
+      if: inputs.extra-cache-paths != '' && steps.meta.outputs.should_save != 'true'
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ inputs.extra-cache-paths }}
+        key: go-extra-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-${{ inputs.scope || github.job }}-${{ steps.meta.outputs.mod_hash }}-${{ steps.meta.outputs.day }}
+        restore-keys: |
+          go-extra-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-${{ inputs.scope || github.job }}-${{ steps.meta.outputs.mod_hash }}-
+          go-extra-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.goversion }}-${{ inputs.name }}-${{ inputs.scope || github.job }}-

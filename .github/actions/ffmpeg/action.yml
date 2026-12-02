@@ -1,39 +1,90 @@
 name: ffmpeg
 description: >-
   The media tests that remux, decode or integrity-check real audio skip when
-  ffmpeg is not on PATH, and the runner image does not ship it. The install
-  takes 15 to 40 seconds, so `start` runs it in the background while the job
-  checks out and compiles, and `wait` (before the tests) blocks until it is
-  done, for at most ten minutes. To avoid third-party apt repo flakes and slow
-  cloud mirrors (such as EC2/Azure mirrorlists), apt-get is scoped strictly to
-  Ubuntu's own sources and switches to official archive.ubuntu.com mirrors on
-  retry.
+  ffmpeg is not on PATH, and the runner image does not ship it. `start`
+  restores a weekly cache of verified Ubuntu .deb archives (never dpkg state,
+  so apt still checks every package against the signed Ubuntu index) and runs
+  apt-get in the background while Go and Node set up; `wait` blocks until it
+  is ready (and saves the .deb cache when `save` is enabled).
 
 inputs:
   phase:
     description: start or wait
     required: true
+  save:
+    description: >-
+      Whether the `wait` phase should save downloaded .deb packages to the
+      weekly cache: auto saves on non-PR runs; true always saves; false
+      restores only.
+    default: 'false'
 
 runs:
   using: composite
   steps:
+    - name: Resolve Ubuntu cache key
+      id: os
+      shell: bash
+      env:
+        SAVE_INPUT: ${{ inputs.save }}
+        EVENT_NAME: ${{ github.event_name }}
+      run: |
+        set -eu
+        codename=$(. /etc/os-release && printf '%s' "${VERSION_CODENAME:-ubuntu}")
+        week=$(date -u +%G-W%V)
+        if [ "$SAVE_INPUT" = "true" ]; then
+          should_save=true
+        elif [ "$SAVE_INPUT" = "false" ]; then
+          should_save=false
+        elif [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "pull_request_target" ]; then
+          should_save=false
+        else
+          should_save=true
+        fi
+        {
+          echo "codename=$codename"
+          echo "week=$week"
+          echo "should_save=$should_save"
+          echo "deb_dir=$RUNNER_TEMP/ffmpeg-debs"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Restore cached ffmpeg .deb archives
+      id: restore
+      if: inputs.phase == 'start'
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ steps.os.outputs.deb_dir }}
+        key: apt-ffmpeg-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.os.outputs.codename }}-${{ steps.os.outputs.week }}
+        restore-keys: |
+          apt-ffmpeg-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.os.outputs.codename }}-
+
     - name: Install ffmpeg in the background
       if: inputs.phase == 'start'
       shell: bash
+      env:
+        DEB_DIR: ${{ steps.os.outputs.deb_dir }}
+        CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
       run: |
-        rm -f "$RUNNER_TEMP/ffmpeg.rc"
+        rm -f "$RUNNER_TEMP/ffmpeg.rc" "$RUNNER_TEMP/ffmpeg.cache-hit"
+        if [ "$CACHE_HIT" = "true" ]; then
+          touch "$RUNNER_TEMP/ffmpeg.cache-hit"
+        fi
+        mkdir -p "$DEB_DIR/partial"
         nohup setsid bash -c '
           set -u
           export DEBIAN_FRONTEND=noninteractive
+          deb_dir="$DEB_DIR"
           src_dir="$RUNNER_TEMP/ffmpeg-apt-sources"
           rm -rf "$src_dir"
-          mkdir -p "$src_dir"
+          mkdir -p "$src_dir" "$deb_dir/partial"
           apt_opts=(
             -o Acquire::http::Timeout=15
             -o Acquire::https::Timeout=15
             -o Acquire::Retries=2
             -o Acquire::ForceIPv4=true
+            -o Acquire::Languages=none
             -o Dpkg::Lock::Timeout=60
+            -o Dir::Cache::archives="$deb_dir"
+            -o APT::Keep-Downloaded-Packages=true
           )
 
           rc=1
@@ -44,10 +95,16 @@ runs:
             fi
 
             fallback_uri=""
+            update_timeout=45
+            install_timeout=90
             if [ "$attempt" -eq 2 ]; then
               fallback_uri="http://archive.ubuntu.com/ubuntu/"
+              update_timeout=60
+              install_timeout=120
             elif [ "$attempt" -eq 3 ]; then
               fallback_uri="http://us.archive.ubuntu.com/ubuntu/"
+              update_timeout=90
+              install_timeout=150
             fi
 
             src_args=()
@@ -67,20 +124,23 @@ runs:
               src_args=(-o Dir::Etc::sourcelist="$src_dir/sources.list" -o Dir::Etc::sourceparts="-")
             fi
 
-            if timeout --kill-after=10 90 sudo -E apt-get "${apt_opts[@]}" "${src_args[@]}" update -q &&
-              timeout --kill-after=10 150 sudo -E apt-get "${apt_opts[@]}" "${src_args[@]}" install -y -q --no-install-recommends --fix-missing ffmpeg; then
+            if timeout --kill-after=10 "$update_timeout" sudo -E apt-get "${apt_opts[@]}" "${src_args[@]}" update -q &&
+              timeout --kill-after=10 "$install_timeout" sudo -E apt-get "${apt_opts[@]}" "${src_args[@]}" install -y -q --no-install-recommends --fix-missing ffmpeg; then
               rc=0
               break
             fi
             echo "ffmpeg install attempt $attempt failed" >&2
-            sleep 5
+            sleep 3
           done
           rm -rf "$src_dir"
           echo $rc >"$RUNNER_TEMP/ffmpeg.rc"' >"$RUNNER_TEMP/ffmpeg.log" 2>&1 &
 
     - name: Wait for ffmpeg
+      id: wait
       if: inputs.phase == 'wait'
       shell: bash
+      env:
+        DEB_DIR: ${{ steps.os.outputs.deb_dir }}
       run: |
         for _ in $(seq 600); do
           [ -f "$RUNNER_TEMP/ffmpeg.rc" ] && break
@@ -91,5 +151,20 @@ runs:
           tail -40 "$RUNNER_TEMP/ffmpeg.log" || true
           exit 1
         fi
+        # Clean apt lock/partial metadata so the cached directory holds only complete .deb files.
+        sudo rm -rf "$DEB_DIR/partial" "$DEB_DIR/lock" || true
+        if [ -f "$RUNNER_TEMP/ffmpeg.cache-hit" ]; then
+          echo "need_save=false" >> "$GITHUB_OUTPUT"
+        else
+          echo "need_save=true" >> "$GITHUB_OUTPUT"
+        fi
         ffmpeg -version | head -1
         ffprobe -version | head -1
+
+    - name: Save ffmpeg .deb cache
+      if: inputs.phase == 'wait' && steps.os.outputs.should_save == 'true' && steps.wait.outputs.need_save == 'true'
+      uses: actions/cache/save@v6
+      continue-on-error: true
+      with:
+        path: ${{ steps.os.outputs.deb_dir }}
+        key: apt-ffmpeg-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.os.outputs.codename }}-${{ steps.os.outputs.week }}
