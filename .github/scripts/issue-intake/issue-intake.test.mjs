@@ -34,10 +34,13 @@ import {
 } from './outbound-guard.mjs';
 import {
   dispatchT3HandoffWebhook,
+  extractPrVisualEvidence,
   isImmediateLivePr,
+  isTrustedPrPreviewImageUrl,
   publishIssueOutcome,
   publishPrMerged,
   publishReleaseCallbacks,
+  stripVisualEvidenceSection,
 } from './publish.mjs';
 import {
   filterGrepOutput,
@@ -1111,4 +1114,134 @@ test('telemetry footer: formats bilingual Actions run metadata cleanly and prese
   const rendered = renderPublicComment('Hello', 'reply', 'abc123', zhFooter);
   assert.ok(rendered.indexOf('Hello') < rendered.indexOf('<sub>'));
   assert.ok(rendered.indexOf('<sub>') < rendered.indexOf('<!-- intake-op:reply:abc123 -->'));
+});
+
+test('pr-merged visual evidence & Vertex budget: allows path-scoped AMDL R2 previews, carries Before/After table, and uses 2048/LOW budget', async () => {
+  const customBase = 'https://previews.amdl.dev/amdl/issue-169';
+  const legacyR2Base = 'https://pub-6c6181df19ce4bb58f13ad3ae94e8396.r2.dev/amdl/issue-169';
+  assert.equal(isTrustedPrPreviewImageUrl(`${customBase}/before.png`), true);
+  assert.equal(isTrustedPrPreviewImageUrl(`${legacyR2Base}/before.png`), true);
+  assert.equal(isTrustedPrPreviewImageUrl('https://previews.amdl.dev/other/a.png'), false);
+  assert.equal(isTrustedPrPreviewImageUrl('https://evil.previews.amdl.dev/amdl/a.png'), false);
+  assert.equal(isTrustedPrPreviewImageUrl('https://pub-6c6181df19ce4bb58f13ad3ae94e8396.r2.dev/other/a.png'), false);
+  assert.equal(isTrustedPrPreviewImageUrl(`${customBase}/../other/a.png`), false);
+  assert.equal(isTrustedPrPreviewImageUrl(`${customBase}/before.png?x=1`), false);
+  assert.equal(isTrustedPrPreviewImageUrl('https://other-bucket.r2.dev/amdl/a.png'), false);
+
+  // Outbound link gate allows only /amdl/ paths on exact preview hosts
+  assert.deepEqual(findUnwhitelistedLinks(`![ok](${customBase}/after.png)`), []);
+  assert.deepEqual(findUnwhitelistedLinks(`![ok-legacy](${legacyR2Base}/after.png)`), []);
+  assert.equal(findUnwhitelistedLinks('![bad](https://previews.amdl.dev/private/a.png)').length, 1);
+  assert.equal(findUnwhitelistedLinks('![bad-sub](https://evil.previews.amdl.dev/amdl/a.png)').length, 1);
+  assert.equal(findUnwhitelistedLinks('![bad](https://pub-6c6181df19ce4bb58f13ad3ae94e8396.r2.dev/private/a.png)').length, 1);
+  assert.equal(findUnwhitelistedLinks('![bad](https://other-bucket.r2.dev/amdl/a.png)').length, 1);
+
+  const prBody = [
+    '## Summary & Behavior Changes',
+    'Fix hero text contrast on bright covers. Fixes #169.',
+    '',
+    '## UI / Visual Evidence',
+    '',
+    '| Surface | Before | After |',
+    '| --- | --- | --- |',
+    `| Detail (dark) | ![Before detail](${customBase}/b1.png) | ![After detail](${customBase}/a1.png) |`,
+    `| Queue (running) | ![Before queue](${legacyR2Base}/b2.png) | ![After queue](${legacyR2Base}/a2.png) |`,
+    `| Panel (dark) | ![Before panel](${customBase}/b3.png) | ![After panel](${customBase}/a3.png) |`,
+    '| Evil row | ![evil](https://evil.example.invalid/x.png) | ![evil2](https://other.r2.dev/amdl/y.png) |',
+    '',
+    '## Verification',
+    '- make verify passed',
+  ].join('\n');
+
+  assert.doesNotMatch(stripVisualEvidenceSection(prBody), /previews\.amdl\.dev|pub-6c6181df19ce4bb58f13ad3ae94e8396/);
+  assert.match(stripVisualEvidenceSection(prBody), /make verify passed/);
+
+  const extracted = extractPrVisualEvidence(prBody, { isZh: true });
+  assert.match(extracted, /\*\*修复前后对比\*\*/);
+  assert.match(extracted, /b1\.png/);
+  assert.match(extracted, /a1\.png/);
+  assert.match(extracted, /<details>\n<summary>查看更多对比图（另外 2 组）<\/summary>/);
+  assert.match(extracted, /b3\.png/);
+  assert.doesNotMatch(extracted, /evil\.example\.invalid/);
+  assert.doesNotMatch(extracted, /other\.r2\.dev/);
+
+  let capturedVertexBody = null;
+  const posted = [];
+  const fetchImpl = async (url, init = {}) => {
+    const u = String(url);
+    const method = (init.method || 'GET').toUpperCase();
+    if (new URL(u).hostname === 'aiplatform.googleapis.com') {
+      capturedVertexBody = JSON.parse(String(init.body || '{}'));
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              finishReason: 'STOP',
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      replyMarkdown:
+                        '该问题已通过 #171（`d213472d`）合入 `main`：修复了亮色封面在深色模式下背景光晕偏亮、导致标题和详情文字可读性下降的问题，并同步收紧了托盘卡片的对比度计算。改动将随下一个正式版本发布，届时会在此自动通知你。',
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+          usageMetadata: { promptTokenCount: 900, candidatesTokenCount: 120, thoughtsTokenCount: 280, totalTokenCount: 1300 },
+        }),
+        { status: 200 },
+      );
+    }
+    if (u.includes('/pulls/171/files')) {
+      return new Response(JSON.stringify([{ filename: 'apps/desktop/internal/ui/theme.go' }]), { status: 200 });
+    }
+    if (u.includes('/issues/169/comments') && method === 'GET') {
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+    if (u.includes('/issues/169/comments') && method === 'POST') {
+      posted.push(JSON.parse(String(init.body || '{}')).body || '');
+      return new Response(JSON.stringify({ id: 888 }), { status: 201 });
+    }
+    if (u.includes('/issues/169/labels') && method === 'POST') {
+      return new Response(JSON.stringify([{ name: 'intake: merged-pending-release' }]), { status: 200 });
+    }
+    if (u.includes('/labels/') && method === 'GET') {
+      return new Response(JSON.stringify({ name: 'exists' }), { status: 200 });
+    }
+    if (u.endsWith('/issues/169') && method === 'GET') {
+      return new Response(
+        JSON.stringify({ number: 169, state: 'closed', title: '文字与背景对比度过低', body: '', labels: [] }),
+        { status: 200 },
+      );
+    }
+    return new Response('{}', { status: 200 });
+  };
+
+  const res = await publishPrMerged({
+    repoFullName: REPO_FULL_NAME,
+    prNumber: 171,
+    prTitle: 'fix(desktop): preserve hero and panel text contrast on bright covers',
+    prBody,
+    mergeCommitSha: 'd213472d0000',
+    merged: true,
+    baseRef: 'main',
+    baseRepoFullName: REPO_FULL_NAME,
+    runId: '46822956553',
+    token: 'tok',
+    vertexAccessToken: 'fake-vertex-tok',
+    gcpProjectId: 'demo-proj',
+    fetchImpl,
+  });
+
+  assert.equal(capturedVertexBody?.generationConfig?.maxOutputTokens, 2048);
+  assert.equal(capturedVertexBody?.generationConfig?.thinkingConfig?.thinkingLevel, 'LOW');
+  assert.equal(res.updatedIssues[0].replySource, 'vertex');
+  assert.equal(posted.length, 1);
+  assert.match(posted[0], /修复了亮色封面在深色模式下/);
+  assert.match(posted[0], /\*\*修复前后对比\*\*/);
+  assert.match(posted[0], /b1\.png/);
+  assert.match(posted[0], /gemini-4-hydrogen（thinking low）/);
+  assert.match(posted[0], /1\.3k tokens/);
 });

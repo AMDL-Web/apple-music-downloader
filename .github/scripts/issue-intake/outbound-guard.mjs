@@ -12,6 +12,8 @@ import {
   DEFAULT_GEMINI_MODEL,
   MAX_PUBLIC_REPLIES,
   MAX_PUBLIC_REPLY_CHARS,
+  PR_PREVIEW_IMAGE_HOSTS,
+  PR_PREVIEW_IMAGE_PATH_PREFIX,
   cleanText,
   cut,
   detectHarm,
@@ -83,6 +85,10 @@ export function findUnwhitelistedLinks(text, allowedDomains = ALLOWED_LINK_DOMAI
       continue;
     }
     const host = parsed.hostname.toLowerCase();
+    if (PR_PREVIEW_IMAGE_HOSTS.some((h) => host.endsWith(`.${h}`))) {
+      bad.push(host);
+      continue;
+    }
     const hostAllowed = allowedDomains.some((d) => {
       const dom = d.toLowerCase();
       return host === dom || host.endsWith(`.${dom}`);
@@ -95,6 +101,11 @@ export function findUnwhitelistedLinks(text, allowedDomains = ALLOWED_LINK_DOMAI
       const p = parsed.pathname.toLowerCase();
       if (!ALLOWED_GITHUB_OWNER_PREFIXES.some((prefix) => p.startsWith(prefix))) {
         bad.push(`github.com${cut(parsed.pathname, 40)}`);
+      }
+    } else if (PR_PREVIEW_IMAGE_HOSTS.includes(host)) {
+      const p = parsed.pathname.toLowerCase();
+      if (!p.startsWith(PR_PREVIEW_IMAGE_PATH_PREFIX) || raw.includes('..') || raw.includes('\\') || p.includes('..') || parsed.search || parsed.hash) {
+        bad.push(`${host}${cut(parsed.pathname, 40)}`);
       }
     }
   }

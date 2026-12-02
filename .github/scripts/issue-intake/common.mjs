@@ -62,6 +62,12 @@ export const IGNORE_LABELS = new Set([
   'intake: done',
 ]);
 
+export const PR_PREVIEW_IMAGE_HOSTS = [
+  'previews.amdl.dev',
+  'pub-6c6181df19ce4bb58f13ad3ae94e8396.r2.dev',
+];
+export const PR_PREVIEW_IMAGE_PATH_PREFIX = '/amdl/';
+
 export const ALLOWED_LINK_DOMAINS = [
   'github.com',
   'amdl-web.github.io',
@@ -69,6 +75,7 @@ export const ALLOWED_LINK_DOMAINS = [
   'music.apple.com',
   'ffmpeg.org',
   'pkg.go.dev',
+  ...PR_PREVIEW_IMAGE_HOSTS,
 ];
 
 export const ALLOWED_GITHUB_OWNER_PREFIXES = ['/amdl-web/', '/lyjw131/', '/egoist/'];
@@ -461,12 +468,25 @@ export async function vertexGenerateContent({
       });
       if (res.ok) {
         const data = await res.json();
-        const parts = data?.candidates?.[0]?.content?.parts ?? [];
+        const cand = data?.candidates?.[0] ?? null;
+        const parts = cand?.content?.parts ?? [];
         const text = parts
           .filter((p) => typeof p?.text === 'string' && !p?.thought)
           .map((p) => p.text)
           .join('');
-        return { ok: true, status: res.status, text, error: null };
+        const finishReason = typeof cand?.finishReason === 'string' ? cand.finishReason : null;
+        const um = data?.usageMetadata ?? null;
+        const total = Number(um?.totalTokenCount ?? 0);
+        const input = Number(um?.promptTokenCount ?? 0);
+        const output = (Number(um?.candidatesTokenCount ?? 0) || 0) + (Number(um?.thoughtsTokenCount ?? 0) || 0);
+        const usage = um
+          ? {
+              input: Number.isFinite(input) ? input : 0,
+              output: Number.isFinite(output) ? output : 0,
+              total: Number.isFinite(total) && total > 0 ? total : input + output,
+            }
+          : null;
+        return { ok: true, status: res.status, text, finishReason, usage, error: null };
       }
       lastStatus = res.status;
       lastError = `HTTP ${res.status} ${(await res.text()).slice(0, 300)}`;
@@ -483,7 +503,7 @@ export async function vertexGenerateContent({
       }
     }
   }
-  return { ok: false, status: lastStatus, text: '', error: lastError };
+  return { ok: false, status: lastStatus, text: '', finishReason: null, usage: null, error: lastError };
 }
 
 export async function githubRest(apiPath, { token, method = 'GET', body, fetchImpl = globalThis.fetch } = {}) {
