@@ -139,7 +139,8 @@ func (f *artistFlight) onStage(box ui.Rect) bool {
 func (a *App) openArtist(h client.SearchHit, pick ui.Rect, srcPx int) {
 	s := a.Store
 	q := &s.Search
-	a.searchSel, a.searchReveal = "", false
+	a.searchSel, a.searchReveal, a.searchKeyed = "", false, false
+	a.backKeyed, a.focusArtistBack = false, false
 	if st := a.scrolls["home-artist"]; st != nil {
 		st.Y = 0
 	}
@@ -172,11 +173,15 @@ func (a *App) openArtist(h client.SearchHit, pick ui.Rect, srcPx int) {
 	s.OpenArtistHit(h)
 }
 
-func (a *App) closeArtist() {
+func (a *App) closeArtist(keyed bool) {
 	s := a.Store
 	ar := s.Search.Artist
+	a.backKeyed, a.focusArtistBack = false, false
 	a.searchSel = store.HitKey(ar.Artist)
-	a.searchReveal, a.searchKeyed = true, false
+	a.searchReveal, a.searchKeyed = true, keyed
+	if keyed {
+		a.requestGridFocus()
+	}
 	f := &a.artistFly
 	if !a.PageMotion || ar.ID == "" {
 		f.reset()

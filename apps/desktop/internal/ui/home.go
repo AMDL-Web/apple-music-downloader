@@ -53,6 +53,7 @@ func (a *App) home(c *ui.Context, k *Tokens, page float32) {
 		padX = 20
 	}
 	width := max(min(page-2*padX, homeMaxWidth), 280)
+	a.searchWidth = width
 	fieldW := min(width, fieldMaxWidth)
 	ui.Box(c).Grow(1).MinHeight(0).Children(func() {
 		ui.Column(c.Key("home")).Absolute().Top(0).Left(0).Right(0).Bottom(0).AlignItems(ui.Center).Children(func() {
@@ -117,9 +118,9 @@ func (a *App) dockMotion(c *ui.Context) ui.ElementTransition {
 
 // homeField is the one field: paste links to download, or type words to
 // search Apple Music. Return acts on the chosen result, Cmd+Return starts
-// the links, and the arrows move through the results while it keeps the
-// keyboard. It grows with its text, and its bottom edge drags it taller or
-// shorter.
+// the links, and Down moves keyboard focus into the results grid while
+// Left/Right edit text normally. It grows with its text, and its bottom
+// edge drags it taller or shorter.
 func (a *App) homeField(c *ui.Context, k *Tokens, width float32) {
 	s := a.Store
 	o := &s.Omni
@@ -189,6 +190,7 @@ func (a *App) homeField(c *ui.Context, k *Tokens, width float32) {
 		fits, textY := float32(0), float32(10)
 		// A click in the field's room around its text puts the caret in.
 		if box.Clicked() {
+			a.searchKeyed = false
 			a.field.Focus(c)
 		}
 		box.Children(func() {
@@ -228,6 +230,7 @@ func (a *App) homeField(c *ui.Context, k *Tokens, width float32) {
 			if in.Changed() {
 				s.SetOmniText(a.fieldTxt)
 				a.searchSel = ""
+				a.searchKeyed = false
 			}
 			if o.Text == "" {
 				ui.Row(c).PaddingX(7).PaddingY(3).Margin(0, 6, 0, 0).Radius(radiusInner).Border(1, k.Line2).Children(func() {
@@ -271,8 +274,9 @@ func (a *App) homeField(c *ui.Context, k *Tokens, width float32) {
 	})
 }
 
-// fieldKey takes the keys the field would otherwise edit with: Return and
-// the arrows over search results, Cmd+Return to start the links.
+// fieldKey takes the keys the field hands to search results: Return and
+// Down enter the results grid, Cmd+Return starts the links, while Left,
+// Right and Up stay with the text editor.
 func (a *App) fieldKey(key ui.TextKey) bool {
 	s := a.Store
 	term, long := a.searchText()
@@ -291,11 +295,7 @@ func (a *App) fieldKey(key ui.TextKey) bool {
 		a.actOnHit()
 		return true
 	case key.Key == ui.KeyDown:
-		a.moveHit(1)
-		return true
-	case key.Key == ui.KeyUp:
-		a.moveHit(-1)
-		return true
+		return a.downFromField()
 	}
 	return false
 }
@@ -304,7 +304,8 @@ func (a *App) fieldKey(key ui.TextKey) bool {
 func (a *App) clearField() {
 	a.Store.SetOmniText("")
 	a.searchSel = ""
-	a.focusField = true
+	a.searchKeyed = false
+	a.requestFieldFocus()
 }
 
 // homeKeys are home's window keys, for when the keyboard is out of the

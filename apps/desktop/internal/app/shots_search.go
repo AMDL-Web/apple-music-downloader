@@ -20,9 +20,9 @@ func (a *App) searchShots(shot func(name string, setup func(), settle time.Durat
 		}
 	}
 	shot("14-search", search("Yorushika"), 6*time.Second)
-	// A render of the same view takes the keys, as the window does once
-	// the keyboard has left the field.
-	shot("15-search-keys", func() { a.keys(ui.KeyDown, ui.KeyDown, ui.KeyDown) }, 3*time.Second)
+	// Enter the results grid with Down, then move horizontally across the
+	// first row of albums with Right.
+	shot("15-search-keys", func() { a.keys(ui.KeyDown, ui.KeyRight, ui.KeyRight) }, 3*time.Second)
 	shot("16-search-artist", func() { a.keys(ui.KeyEnd, ui.KeyEnter) }, 6*time.Second)
 	shot("17-search-back", func() { a.keys(ui.KeyEscape) }, 2*time.Second)
 	shot("18-search-jp", search("星街すいせい"), 6*time.Second)
@@ -33,8 +33,9 @@ func (a *App) searchShots(shot func(name string, setup func(), settle time.Durat
 		for i, h := range a.store.Search.ShownHits() {
 			if h.Type == "album" && h.ID == shotAlbumID {
 				keys := make([]ui.Key, i+1)
-				for j := range keys {
-					keys[j] = ui.KeyDown
+				keys[0] = ui.KeyDown
+				for j := 1; j < len(keys); j++ {
+					keys[j] = ui.KeyRight
 				}
 				a.keys(keys...)
 				break
@@ -112,20 +113,21 @@ func (a *App) albumShots(shot func(name string, setup func(), settle time.Durati
 // shotAlbumID is shotAlbum's catalog id.
 const shotAlbumID = "1858184006"
 
-// keys presses keys, one after another, in a render of the main view.
-// A fresh Tester keeps keyboard focus out of the omni text field so window
-// keys (Down, End, Enter, Escape) reach the search list, matching headed mode.
+// keys presses keys, one after another, against the main view. In headless
+// mode it drives the live Tester directly so focus transitions stay in sync.
 func (a *App) keys(keys ...ui.Key) {
-	press := func() {
-		tt := ui.NewTester(a.view.View, a.shotW, a.shotH)
-		for _, k := range keys {
-			tt.Key(0, k)
-			tt.Frame()
-		}
-	}
-	if a.headless != nil {
-		a.withFastShaders(press)
+	if a.headless != nil && a.headless.tt != nil {
+		a.withFastShaders(func() {
+			for _, k := range keys {
+				a.headless.tt.Key(0, k)
+				a.headless.tt.Frame()
+			}
+		})
 		return
 	}
-	press()
+	tt := ui.NewTester(a.view.View, a.shotW, a.shotH)
+	for _, k := range keys {
+		tt.Key(0, k)
+		tt.Frame()
+	}
 }

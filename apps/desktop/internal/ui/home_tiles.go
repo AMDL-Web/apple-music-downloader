@@ -34,13 +34,20 @@ func tileColumns(width float32) int { return tileFit(width, tileMin) }
 
 func tileFit(width, min float32) int { return max(3, int((width+tileGap)/(min+tileGap))) }
 
-// tileSize is the width of count tiles' tile when a row of them fills
-// width; count 0 is a row of any number.
-func tileSize(width float32, count int) float32 {
+// tileGridColumns is how many tiles a row of tileGrid holds at width; count > 0
+// is a whole group's length, which may fit snug on a single row.
+func tileGridColumns(width float32, count int) int {
 	n := tileColumns(width)
 	if count > n && count <= tileFit(width, tileSnug) {
 		n = count
 	}
+	return n
+}
+
+// tileSize is the width of count tiles' tile when a row of them fills
+// width; count 0 is a row of any number.
+func tileSize(width float32, count int) float32 {
+	n := tileGridColumns(width, count)
 	return (width - float32(n-1)*tileGap) / float32(n)
 }
 
@@ -98,6 +105,7 @@ func (a *App) hitTile(c *ui.Context, k *Tokens, h client.SearchHit, key string, 
 			if open.Clicked() {
 				switch h.Type {
 				case "artist":
+					a.artistOpenedByKeys = open.FocusVisible()
 					a.openArtist(h, open.Bounds(), int(2*size))
 				case "album", "playlist":
 					a.openingFrom("hit:" + hk)

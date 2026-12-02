@@ -25,13 +25,16 @@ func (a *App) searchRegion(c *ui.Context, k *Tokens) {
 	sel := max(slices.Index(regions, s.SearchRegion()), 0)
 	prev := sel
 	if len(regions) == 2 {
-		segmented(c, k, "search-region", &sel, labels, nil)
+		track, _ := segmented(c, k, "search-region", &sel, labels, nil)
+		track.FocusGroup(ui.Horizontal)
+		track.OnShortcut(0, ui.KeyUp, a.requestFieldFocus)
+		track.OnShortcut(0, ui.KeyDown, func() { a.enterResults(false) })
 	} else {
 		regionMenu(c, k, &sel, labels)
 	}
 	if sel != prev {
 		s.SetSearchRegion(regions[sel])
-		a.focusField = true
+		a.requestFieldFocus()
 	}
 }
 

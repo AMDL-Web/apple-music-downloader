@@ -40,6 +40,14 @@ func (a *App) searchStage(c *ui.Context, k *Tokens, width, bottom float32) {
 	a.artistFlightQ(c, stage)
 	inArtist := q.Artist.ID != ""
 	stage.Children(func() {
+		grid := ui.Box(c.Key("grid-focus")).Absolute().Top(0).Left(0).Size(0, 0).TabStop(false).FocusRing(false).Bind(&a.gridFocus)
+		a.bindGridKeys(grid)
+		if a.focusGrid {
+			a.focusGrid = false
+			a.gridFocus.Focus(c)
+		} else if grid.FocusLeft() {
+			a.searchKeyed = false
+		}
 		if a.artistFly.showResults(inArtist) {
 			layer := a.scrollArea(c, "home-body", 0, func() {
 				ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(32, 0, bottom, 0).Children(func() {
@@ -347,6 +355,7 @@ func (a *App) focusGroup(group string) {
 	}
 	a.Store.FocusGroup(group)
 	a.searchSel = ""
+	a.searchKeyed = false
 	a.groupsMoved = true
 	if st := a.scrolls["home-body"]; st != nil {
 		// Into a tab from near the top, the page glides there as the group
@@ -388,7 +397,9 @@ func (a *App) regionRow(c *ui.Context, k *Tokens) {
 	})
 }
 
-// groupPills are the tabs of groupTabs, one segmented track.
+// groupPills are the tabs of groupTabs, one horizontal segmented track:
+// Left/Right switch tabs, Up returns to the search field, and Down/Enter
+// enter the active tab's results grid.
 func (a *App) groupPills(c *ui.Context, k *Tokens, q *store.Search) {
 	groups := append([]string{""}, store.SearchGroups...)
 	names := make([]string, len(groups))
@@ -400,7 +411,23 @@ func (a *App) groupPills(c *ui.Context, k *Tokens, q *store.Search) {
 	}
 	sel := max(slices.Index(groups, q.Focus), 0)
 	prev := sel
-	segmented(c, k, "tabs", &sel, names, nil)
+	track, active := segmented(c, k, "tabs", &sel, names, nil)
+	track.FocusGroup(ui.Horizontal).Bind(&a.tabsTrack)
+	track.OnShortcut(0, ui.KeyUp, a.requestFieldFocus)
+	track.OnShortcut(0, ui.KeyDown, func() { a.enterResults(false) })
+	track.OnShortcut(0, ui.KeyEnter, func() { a.enterResults(false) })
+	if active.Valid() {
+		active.Bind(&a.activeTab)
+		if a.focusTabs {
+			a.focusTabs = false
+			a.activeTab.Focus(c)
+		} else if sel != prev || !track.FocusWithin() || active.Pressed() || active.Clicked() {
+			a.tabsKeyed = false
+		}
+		if active.Focused() && !active.FocusVisible() && a.tabsKeyed {
+			focusRing(active, radiusFull)
+		}
+	}
 	if sel != prev {
 		a.focusGroup(groups[sel])
 	}
@@ -411,8 +438,22 @@ func (a *App) groupPills(c *ui.Context, k *Tokens, q *store.Search) {
 func (a *App) artistView(c *ui.Context, k *Tokens, ar *store.ArtistPages, sel *client.SearchHit, width float32) {
 	s := a.Store
 	ui.Column(c).Gap(16).Children(func() {
-		if button(c, k, buttonGhost, "Results", icBack).Label("Back to the results").AlignSelf(ui.Start).Clicked() && s.Search.Artist.ID != "" {
-			a.closeArtist()
+		back := button(c, k, buttonGhost, "Results", icBack).Label("Back to the results").AlignSelf(ui.Start).Bind(&a.artistBack)
+		back.OnShortcut(0, ui.KeyUp, a.requestFieldFocus)
+		back.OnShortcut(0, ui.KeyDown, func() { a.enterResults(false) })
+		if a.focusArtistBack {
+			a.focusArtistBack = false
+			a.artistBack.Focus(c)
+		} else if !back.Focused() || back.Pressed() {
+			a.backKeyed = false
+		}
+		if back.Focused() && !back.FocusVisible() && a.backKeyed {
+			focusRing(back, radiusControl)
+		}
+		if back.Clicked() && s.Search.Artist.ID != "" {
+			keyed := back.FocusVisible() || a.backKeyed
+			a.backKeyed = false
+			a.closeArtist(keyed)
 			return
 		}
 		ui.Row(c).Gap(20).AlignItems(ui.Center).Children(func() {
@@ -465,16 +506,185 @@ func (a *App) chosenHit(hits []client.SearchHit) *client.SearchHit {
 	return nil
 }
 
-// keyedRing reports whether the hit the keys chose shows its ring: while
-// the field keeps the keyboard, or nothing has it. Once Tab moves the
-// keyboard on, the control that has it shows the one ring.
+// keyedRing reports whether the hit the keys chose shows its ring: only
+// while the results grid itself holds keyboard focus and no artist flight
+// is in progress, so at most one focus ring is ever shown.
 func (a *App) keyedRing(c *ui.Context) bool {
-	return a.searchKeyed && (a.field.Focused(c) || !c.Root().FocusWithin())
+	return a.searchKeyed && !a.artistFly.moving && a.gridFocus.Focused(c)
 }
 
-// moveHit picks the hit by steps after the chosen one, in reading order;
-// before any is chosen, Down picks the first and Up the last.
-func (a *App) moveHit(by int) {
+// requestFieldFocus moves keyboard focus to home's search field and clears
+// competing search-bar/grid focus flags.
+func (a *App) requestFieldFocus() {
+	a.focusField = true
+	a.focusGrid = false
+	a.focusTabs = false
+	a.focusArtistBack = false
+	a.tabsKeyed = false
+	a.backKeyed = false
+}
+
+// requestGridFocus moves keyboard focus into the results grid browsing
+// anchor so only the chosen result card shows a focus ring.
+func (a *App) requestGridFocus() {
+	a.focusGrid = true
+	a.focusField = false
+	a.focusTabs = false
+	a.focusArtistBack = false
+	a.tabsKeyed = false
+	a.backKeyed = false
+}
+
+// enterTabs moves keyboard focus up from the first row of results to the
+// active group tab.
+func (a *App) enterTabs() {
+	a.searchSel = ""
+	a.searchKeyed = false
+	a.focusTabs = true
+	a.tabsKeyed = true
+	a.focusField = false
+	a.focusGrid = false
+	a.focusArtistBack = false
+	a.backKeyed = false
+}
+
+// enterArtistBack moves keyboard focus up from the first row of an artist's
+// albums to the Results back button.
+func (a *App) enterArtistBack() {
+	a.searchSel = ""
+	a.searchKeyed = false
+	a.focusArtistBack = true
+	a.backKeyed = true
+	a.focusField = false
+	a.focusGrid = false
+	a.focusTabs = false
+	a.tabsKeyed = false
+}
+
+// enterResults focuses the results grid and picks either the remembered hit
+// (when keepChosen is true and it is still shown) or the first shown hit.
+func (a *App) enterResults(keepChosen bool) bool {
+	hits := a.Store.Search.ShownHits()
+	if len(hits) == 0 {
+		return false
+	}
+	if !keepChosen || a.chosenHit(hits) == nil {
+		a.searchSel = store.HitKey(hits[0])
+	}
+	a.searchReveal, a.searchKeyed = true, true
+	a.requestGridFocus()
+	return true
+}
+
+// downFromField handles Down while the search field has focus: enters the
+// results grid when hits are shown, or moves to the top bar when the active
+// tab has no hits.
+func (a *App) downFromField() bool {
+	q := &a.Store.Search
+	if q.Artist.ID != "" {
+		if a.enterResults(true) {
+			return true
+		}
+		a.enterArtistBack()
+		return true
+	}
+	if a.enterResults(true) {
+		return true
+	}
+	if q.Result != nil && !store.NoHits(q.Result) {
+		a.enterTabs()
+		return true
+	}
+	return false
+}
+
+// searchSection describes one rendered grid of hits and its exact column
+// count at the current results width.
+type searchSection struct {
+	items []client.SearchHit
+	cols  int
+}
+
+func (a *App) resultsWidth() float32 {
+	if a.searchWidth > 0 {
+		return a.searchWidth
+	}
+	return homeMaxWidth
+}
+
+// searchSections returns the currently rendered result grids in vertical
+// order with the exact column counts matching tileGrid and songGrid.
+func (a *App) searchSections() []searchSection {
+	q := &a.Store.Search
+	w := a.resultsWidth()
+	if q.Artist.ID != "" {
+		items := q.Artist.Albums.Items
+		if len(items) == 0 {
+			return nil
+		}
+		count := 0
+		if q.Artist.Albums.NextOffset == 0 {
+			count = len(items)
+		}
+		return []searchSection{{items: items, cols: tileGridColumns(w, count)}}
+	}
+	if q.Result == nil {
+		return nil
+	}
+	if q.Focus != "" {
+		hg := store.HitGroup(q.Result, q.Focus)
+		if hg == nil || len(hg.Items) == 0 {
+			return nil
+		}
+		cols := songColumns(w)
+		if q.Focus != "songs" {
+			count := 0
+			if hg.NextOffset == 0 {
+				count = len(hg.Items)
+			}
+			cols = tileGridColumns(w, count)
+		}
+		return []searchSection{{items: hg.Items, cols: cols}}
+	}
+	var out []searchSection
+	for _, g := range store.SearchGroups {
+		hg := store.HitGroup(q.Result, g)
+		if hg == nil || len(hg.Items) == 0 {
+			continue
+		}
+		items := hg.Items
+		if n, ok := q.Overview[g]; ok && n < len(items) {
+			items = items[:n]
+		}
+		cols := tileColumns(w)
+		if g == "songs" {
+			cols = songColumns(w)
+		}
+		out = append(out, searchSection{items: items, cols: cols})
+	}
+	return out
+}
+
+// mapGridCol projects column col in a fromCols-wide grid onto the
+// horizontally aligned column in a toCols-wide grid.
+func mapGridCol(col, fromCols, toCols int) int {
+	if fromCols <= 1 || toCols <= 1 {
+		return 0
+	}
+	if fromCols == toCols {
+		return min(max(col, 0), toCols-1)
+	}
+	return min(((2*col+1)*toCols)/(2*fromCols), toCols-1)
+}
+
+func (a *App) selectHit(h client.SearchHit) {
+	a.searchSel = store.HitKey(h)
+	a.searchReveal, a.searchKeyed = true, true
+	a.requestGridFocus()
+}
+
+// moveHitX steps horizontally through shown results in reading order.
+func (a *App) moveHitX(dx int) {
 	hits := a.Store.Search.ShownHits()
 	if len(hits) == 0 {
 		return
@@ -483,59 +693,175 @@ func (a *App) moveHit(by int) {
 	for j := range hits {
 		if store.HitKey(hits[j]) == a.searchSel {
 			i = j
+			break
 		}
 	}
 	switch {
-	case i < 0 && by < 0:
+	case i < 0 && dx < 0:
 		i = len(hits) - 1
 	case i < 0:
 		i = 0
 	default:
-		i += by
+		i = min(max(i+dx, 0), len(hits)-1)
 	}
-	a.searchSel = store.HitKey(hits[min(max(i, 0), len(hits)-1)])
-	a.searchReveal, a.searchKeyed = true, true
+	a.selectHit(hits[i])
 }
 
-// searchKeys are the search's window keys, for when the keyboard is out of
-// the field (fieldKey takes them in it): the arrows, Home and End, Return,
-// and Escape, which leaves an artist, then a group shown alone, then
-// forgets the chosen hit, then clears the field.
+// moveHitY steps vertically by the rendered grid's column count, crossing
+// between stacked overview groups with aligned columns and moving up from
+// the first row into the top group tabs (or the artist view's Results button).
+func (a *App) moveHitY(dy int) {
+	q := &a.Store.Search
+	sections := a.searchSections()
+	if len(sections) == 0 {
+		if dy < 0 {
+			if q.Artist.ID != "" {
+				a.enterArtistBack()
+			} else if q.Result != nil && !store.NoHits(q.Result) {
+				a.enterTabs()
+			}
+		}
+		return
+	}
+	secIdx, itemIdx := -1, -1
+	for si, sec := range sections {
+		for ii := range sec.items {
+			if store.HitKey(sec.items[ii]) == a.searchSel {
+				secIdx, itemIdx = si, ii
+				break
+			}
+		}
+		if secIdx >= 0 {
+			break
+		}
+	}
+	if secIdx < 0 {
+		if dy > 0 {
+			a.selectHit(sections[0].items[0])
+			return
+		}
+		if q.Artist.ID != "" {
+			a.enterArtistBack()
+			return
+		}
+		last := sections[len(sections)-1]
+		a.selectHit(last.items[len(last.items)-1])
+		return
+	}
+	sec := sections[secIdx]
+	row, col := itemIdx/sec.cols, itemIdx%sec.cols
+	rows := (len(sec.items) + sec.cols - 1) / sec.cols
+	if dy > 0 {
+		if row+1 < rows {
+			nextIdx := min((row+1)*sec.cols+col, len(sec.items)-1)
+			a.selectHit(sec.items[nextIdx])
+			return
+		}
+		if secIdx+1 < len(sections) {
+			next := sections[secIdx+1]
+			targetCol := mapGridCol(col, sec.cols, next.cols)
+			rowLen := min(next.cols, len(next.items))
+			a.selectHit(next.items[min(targetCol, rowLen-1)])
+			return
+		}
+		a.selectHit(sec.items[itemIdx])
+		return
+	}
+	if row > 0 {
+		a.selectHit(sec.items[(row-1)*sec.cols+col])
+		return
+	}
+	if secIdx > 0 {
+		prev := sections[secIdx-1]
+		prevLastRow := (len(prev.items) - 1) / prev.cols
+		rowStart := prevLastRow * prev.cols
+		rowLen := len(prev.items) - rowStart
+		targetCol := mapGridCol(col, sec.cols, prev.cols)
+		a.selectHit(prev.items[rowStart+min(targetCol, rowLen-1)])
+		return
+	}
+	if q.Artist.ID != "" {
+		a.enterArtistBack()
+		return
+	}
+	a.enterTabs()
+}
+
+// jumpHit jumps to the first (last == false) or last (last == true) shown hit.
+func (a *App) jumpHit(last bool) {
+	hits := a.Store.Search.ShownHits()
+	if len(hits) == 0 {
+		return
+	}
+	if last {
+		a.selectHit(hits[len(hits)-1])
+		return
+	}
+	a.selectHit(hits[0])
+}
+
+// bindGridKeys attaches 2D grid navigation shortcuts to the results grid
+// focus anchor so they only run while browsing results, never competing
+// with text inputs, group tabs, region selects, or popover menus.
+func (a *App) bindGridKeys(grid ui.Element) {
+	grid.OnShortcut(0, ui.KeyDown, func() { a.moveHitY(1) })
+	grid.OnShortcut(0, ui.KeyUp, func() { a.moveHitY(-1) })
+	grid.OnShortcut(0, ui.KeyRight, func() { a.moveHitX(1) })
+	grid.OnShortcut(0, ui.KeyLeft, func() { a.moveHitX(-1) })
+	grid.OnShortcut(0, ui.KeyHome, func() { a.jumpHit(false) })
+	grid.OnShortcut(0, ui.KeyEnd, func() { a.jumpHit(true) })
+	grid.OnShortcut(0, ui.KeyEnter, a.actOnHit)
+}
+
+// searchKeys are the search's window keys: layered Escape unwind from
+// anywhere (behind overlays/menus), plus grid entry shortcuts when nothing
+// in the window currently has focus.
 func (a *App) searchKeys(c *ui.Context) {
 	s := a.Store
-	c.OnShortcut(0, ui.KeyDown, func() { a.moveHit(1) })
-	c.OnShortcut(0, ui.KeyUp, func() { a.moveHit(-1) })
-	c.OnShortcut(0, ui.KeyHome, func() { a.searchSel = ""; a.moveHit(1) })
-	c.OnShortcut(0, ui.KeyEnd, func() { a.searchSel = ""; a.moveHit(-1) })
-	c.OnShortcut(0, ui.KeyEnter, a.actOnHit)
+	if !c.Root().FocusWithin() {
+		c.OnShortcut(0, ui.KeyDown, func() { a.moveHitY(1) })
+		c.OnShortcut(0, ui.KeyUp, func() { a.moveHitY(-1) })
+		c.OnShortcut(0, ui.KeyRight, func() { a.moveHitX(1) })
+		c.OnShortcut(0, ui.KeyLeft, func() { a.moveHitX(-1) })
+		c.OnShortcut(0, ui.KeyHome, func() { a.jumpHit(false) })
+		c.OnShortcut(0, ui.KeyEnd, func() { a.jumpHit(true) })
+		c.OnShortcut(0, ui.KeyEnter, a.actOnHit)
+	}
 	c.OnShortcut(0, ui.KeyEscape, func() {
 		switch {
 		case s.Search.Artist.ID != "":
-			a.closeArtist()
+			a.closeArtist(a.artistOpenedByKeys)
 		case s.Search.Focus != "":
 			a.focusGroup("")
+			a.requestFieldFocus()
 		case a.searchSel != "":
 			a.searchSel = ""
+			a.searchKeyed = false
+			a.requestFieldFocus()
+		case a.tabsTrack.FocusWithin(c):
+			a.requestFieldFocus()
 		default:
 			a.clearField()
 		}
 	})
 }
 
-// actOnHit is Return: the first press picks the first hit, then an album,
-// a playlist or an artist opens, as a click does, and a song downloads.
+// actOnHit is Return: the first press picks the first hit and enters the
+// results grid, then an album, a playlist or an artist opens, as a click
+// does, and a song downloads.
 func (a *App) actOnHit() {
 	s := a.Store
 	hits := s.Search.ShownHits()
 	h := a.chosenHit(hits)
 	if h == nil {
 		if len(hits) > 0 {
-			a.searchSel, a.searchReveal, a.searchKeyed = store.HitKey(hits[0]), true, true
+			a.selectHit(hits[0])
 		}
 		return
 	}
 	switch h.Type {
 	case "artist":
+		a.artistOpenedByKeys = true
 		a.openArtist(*h, ui.Rect{}, 0)
 		return
 	case "album", "playlist":

@@ -47,22 +47,24 @@ func TestFieldKeysActOnTheResults(t *testing.T) {
 	if !tt.Focused(fieldLabel) || !tt.HasText("Elma") || !tt.HasText("Hitchcock") {
 		t.Fatalf("focused %v, texts %q", tt.Focused(fieldLabel), tt.Texts())
 	}
-	// Return picks the first result, albums first; Down the next.
+	// Return picks the first result and moves focus to the results grid;
+	// Down steps vertically into the next group (songs).
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
-	if a.searchSel != store.HitKey(album) {
-		t.Errorf("Return chose %q, want the album", a.searchSel)
+	if a.searchSel != store.HitKey(album) || tt.Focused(fieldLabel) {
+		t.Errorf("Return chose %q (field focused %v), want the album with focus out of field", a.searchSel, tt.Focused(fieldLabel))
 	}
 	tt.Key(0, ui.KeyDown)
 	tt.Frame()
-	if a.searchSel != store.HitKey(song) || s.Omni.Text != "yorushika" {
-		t.Errorf("Down chose %q and left %q in the field", a.searchSel, s.Omni.Text)
+	if a.searchSel != store.HitKey(song) || s.Omni.Text != "yorushika" || tt.Focused(fieldLabel) {
+		t.Errorf("Down chose %q, field focused %v, text %q", a.searchSel, tt.Focused(fieldLabel), s.Omni.Text)
 	}
-	// Escape forgets the choice, then clears the field.
+	// Escape forgets the choice and returns focus to the field; a second
+	// Escape clears the field.
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
-	if a.searchSel != "" || s.Omni.Text != "yorushika" {
-		t.Errorf("first Escape: chosen %q, text %q", a.searchSel, s.Omni.Text)
+	if a.searchSel != "" || s.Omni.Text != "yorushika" || !tt.Focused(fieldLabel) {
+		t.Errorf("first Escape: chosen %q, text %q, field focused %v", a.searchSel, s.Omni.Text, tt.Focused(fieldLabel))
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
