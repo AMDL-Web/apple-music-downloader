@@ -5,16 +5,15 @@ name: Issue Intake
 #   `google-vertex/gemini-4-hydrogen` over keyless GCP WIF OIDC) run with
 #   read-only GitHub permissions and zero access to the bot private key or
 #   T3 handoff webhook secret.
+# - Public artifacts NEVER store raw Pi transcripts or raw issue bodies;
+#   only minimal schema-validated `case-summary.json` and audited `outcome.json`.
 # - `publish` is the sole job that mints a minimal `lyjw131[bot]` token
-#   (`issues: write` only) to post replies, sync `intake: *` labels, and
-#   dispatch HMAC-signed handoff dossiers to T3 Code.
-# - `pr_merged` marks `Fixes #N` issues as `intake: merged-pending-release`;
-#   `release_callback` verifies `git merge-base --is-ancestor` on formal
-#   releases and posts a budget-exempt version notice.
+#   (`issues: write` only) to post audited replies, sync `intake: *` labels,
+#   and dispatch HMAC-signed handoff dossiers to T3 Code (which NEVER auto-merges).
 
 on:
   issues:
-    types: [opened, edited]
+    types: [opened]
   issue_comment:
     types: [created]
   pull_request:
@@ -24,7 +23,7 @@ on:
   workflow_dispatch:
     inputs:
       issue_number:
-        description: "Issue number to process through Layer 0.5 -> Layer 1 -> Publish"
+        description: "Positive integer issue number to process through Layer 0.5 -> Layer 1 -> Publish"
         required: true
         type: string
 
@@ -81,17 +80,19 @@ jobs:
           GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
           GCP_LOCATION: global
           GEMINI_MODEL: gemini-4-hydrogen
+          INPUT_ISSUE_NUMBER: ${{ inputs.issue_number }}
+          DEBOUNCE_SEC: ${{ github.event_name == 'issue_comment' && '25' || '0' }}
         run: |
+          rm -f "$GITHUB_WORKSPACE"/gha-creds-*.json
           env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
             node .github/scripts/issue-intake/triage.mjs \
               --event "$GITHUB_EVENT_PATH" \
               --event-name "$GITHUB_EVENT_NAME" \
-              --issue-number "${{ inputs.issue_number }}" \
-              --debounce-sec "${{ github.event_name == 'issue_comment' && '25' || '0' }}" \
+              --debounce-sec "$DEBOUNCE_SEC" \
               --session-cache-dir "$RUNNER_TEMP/triage-session" \
               --out "$RUNNER_TEMP/triage/triage-result.json"
 
-      - name: Upload triage artifact
+      - name: Upload minimal triage artifact
         if: ${{ steps.run.outputs.should_analyze == 'true' || steps.run.outputs.should_publish == 'true' }}
         uses: actions/upload-artifact@v7
         with:
@@ -123,10 +124,7 @@ jobs:
           git fetch --tags --quiet
           amcore_ver=$(node -e "import('node:fs').then(fs => { const m = fs.readFileSync('go.mod','utf8').match(/github\\.com\\/AMDL-Web\\/amcore-go\\s+(v[^\\s]+)/); process.stdout.write(m ? m[1] : ''); })")
           if [ -n "$amcore_ver" ]; then
-            git clone --quiet --filter=blob:none --branch "$amcore_ver" --depth 1 https://github.com/AMDL-Web/amcore-go "$RUNNER_TEMP/amcore-go" || \
-              git clone --quiet --filter=blob:none --depth 1 https://github.com/AMDL-Web/amcore-go "$RUNNER_TEMP/amcore-go"
-          else
-            git clone --quiet --filter=blob:none --depth 1 https://github.com/AMDL-Web/amcore-go "$RUNNER_TEMP/amcore-go"
+            git clone --quiet --filter=blob:none --branch "$amcore_ver" --depth 1 https://github.com/AMDL-Web/amcore-go "$RUNNER_TEMP/amcore-go"
           fi
 
       - uses: actions/setup-node@v7
@@ -150,10 +148,10 @@ jobs:
           fi
           bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net --clearenv /bin/true
 
-      - name: Install pinned Pi SDK
+      - name: Install pinned Pi SDK (install scripts disabled)
         run: |
           rm -rf "$RUNNER_TEMP/pi"
-          npm install --userconfig /dev/null --registry https://registry.npmjs.org/ --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/pi" "@earendil-works/pi-coding-agent@1.7.0"
+          npm install --ignore-scripts --userconfig /dev/null --registry https://registry.npmjs.org/ --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/pi" "@earendil-works/pi-coding-agent@1.7.0"
 
       - name: Download triage artifact
         uses: actions/download-artifact@v8
@@ -178,7 +176,19 @@ jobs:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
 
-      - name: Run Layer 1 stateful Pi analysis + dual outbound guard
+      - name: Move GCP ADC file out of workspace before sandboxed analysis
+        if: ${{ env.GOOGLE_APPLICATION_CREDENTIALS != '' }}
+        run: |
+          if [ -f "$GOOGLE_APPLICATION_CREDENTIALS" ]; then
+            mv "$GOOGLE_APPLICATION_CREDENTIALS" "$RUNNER_TEMP/gcp-adc.json"
+            chmod 600 "$RUNNER_TEMP/gcp-adc.json"
+            echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/gcp-adc.json" >> "$GITHUB_ENV"
+            echo "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE=$RUNNER_TEMP/gcp-adc.json" >> "$GITHUB_ENV"
+            echo "GOOGLE_GHA_CREDS_PATH=$RUNNER_TEMP/gcp-adc.json" >> "$GITHUB_ENV"
+          fi
+          rm -f "$GITHUB_WORKSPACE"/gha-creds-*.json
+
+      - name: Run Layer 1 Pi analysis + dual outbound guard
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PI_SDK_DIR: ${{ runner.temp }}/pi
@@ -196,25 +206,24 @@ jobs:
               --amcore-root "$RUNNER_TEMP/amcore-go" \
               --triage-in "$RUNNER_TEMP/triage/triage-result.json" \
               --outcome-out "$RUNNER_TEMP/outcome/outcome.json" \
-              --session-out-dir "$RUNNER_TEMP/session-out" \
-              --transcript-out "$RUNNER_TEMP/outcome/transcript.jsonl"
+              --session-out-dir "$RUNNER_TEMP/session-out"
 
-      - name: Upload persistent Pi session artifact (90 days)
+      - name: Upload minimal case summary artifact (90 days, no raw session logs)
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: intake-session-${{ needs.triage.outputs.issue_number }}
-          path: ${{ runner.temp }}/session-out
+          path: ${{ runner.temp }}/session-out/case-summary.json
           retention-days: 90
           overwrite: true
           if-no-files-found: ignore
 
-      - name: Upload outcome and transcript artifact
+      - name: Upload audited outcome artifact (no raw transcript)
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: intake-outcome-${{ needs.triage.outputs.issue_number }}-${{ github.run_id }}
-          path: ${{ runner.temp }}/outcome
+          path: ${{ runner.temp }}/outcome/outcome.json
           retention-days: 7
           if-no-files-found: ignore
 
@@ -267,16 +276,18 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           T3_HANDOFF_WEBHOOK_URL: ${{ secrets.T3_HANDOFF_WEBHOOK_URL }}
           T3_HANDOFF_WEBHOOK_SECRET: ${{ secrets.T3_HANDOFF_WEBHOOK_SECRET }}
+          ISSUE_NUMBER: ${{ needs.triage.outputs.issue_number }}
         run: |
           node .github/scripts/issue-intake/publish.mjs \
             --mode issue \
-            --issue-number "${{ needs.triage.outputs.issue_number }}" \
+            --issue-number "$ISSUE_NUMBER" \
+            --event-name "$GITHUB_EVENT_NAME" \
             --outcome "$RUNNER_TEMP/outcome/outcome.json" \
             --triage "$RUNNER_TEMP/triage/triage-result.json"
 
   pr_merged:
     name: Mark Issues Pending Release
-    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.merged == true }}
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.merged == true && github.event.pull_request.base.ref == 'main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

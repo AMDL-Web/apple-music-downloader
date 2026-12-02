@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // Trusted publish script for AMDL-Web/apple-music-downloader (`lyjw131[bot]`).
 // The ONLY job/script granted a short-lived `issues: write` App token and
-// T3 Handoff Webhook credentials. Runs zero LLM loops.
+// T3 Handoff Webhook credentials. Runs zero LLM loops and enforces strict
+// cryptographic audit digest binding, live state locks, stable idempotent op
+// keys, and fail-closed HMAC webhook dispatch.
 
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -9,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import {
+  IGNORE_LABELS,
   INTAKE_LABEL_SPECS,
   MAX_PUBLIC_REPLIES,
   PROGRESS_LABELS,
@@ -21,9 +24,15 @@ import {
   listAllIssueComments,
   parseClosingIssues,
   quote,
+  sanitizeUntrustedField,
   signHmacSha256,
 } from './common.mjs';
-import { runDeterministicOutboundGate } from './outbound-guard.mjs';
+import {
+  auditHandoffDossier,
+  computeAuditPayloadDigest,
+  normalizeHandoffDossier,
+  runDeterministicOutboundGate,
+} from './outbound-guard.mjs';
 
 export async function ensureLabelExists(repoFullName, labelName, token, fetchImpl = globalThis.fetch) {
   const spec = INTAKE_LABEL_SPECS[labelName];
@@ -100,8 +109,8 @@ export async function dispatchT3HandoffWebhook({
   payload,
   fetchImpl = globalThis.fetch,
 }) {
-  if (!webhookUrl) {
-    return { sent: false, reason: 'T3_HANDOFF_WEBHOOK_URL not configured.' };
+  if (!webhookUrl || !webhookSecret) {
+    return { sent: false, code: 'WEBHOOK_CONFIG_MISSING' };
   }
   const rawBody = JSON.stringify(payload);
   const headers = {
@@ -109,21 +118,19 @@ export async function dispatchT3HandoffWebhook({
     'user-agent': 'amdl-issue-intake',
     'x-amdl-intake-event': 'issue_handoff',
     'x-amdl-intake-delivery': payload.opId,
+    'x-amdl-intake-signature-256': signHmacSha256(rawBody, webhookSecret),
   };
-  if (webhookSecret) {
-    headers['x-amdl-intake-signature-256'] = signHmacSha256(rawBody, webhookSecret);
-  }
   const res = await fetchImpl(webhookUrl, {
     method: 'POST',
     headers,
     body: rawBody,
+    redirect: 'error',
     signal: AbortSignal.timeout(20_000),
   });
-  const text = await res.text();
   if (!res.ok) {
-    return { sent: false, status: res.status, reason: `HTTP ${res.status} ${text.slice(0, 200)}` };
+    return { sent: false, status: res.status, code: `WEBHOOK_HTTP_${res.status}` };
   }
-  return { sent: true, status: res.status, reason: 'ok' };
+  return { sent: true, status: res.status, code: 'WEBHOOK_SENT' };
 }
 
 export async function publishIssueOutcome({
@@ -131,24 +138,56 @@ export async function publishIssueOutcome({
   issueNumber,
   outcomePayload = null,
   triagePayload = null,
+  isManualDispatch = false,
   token,
   t3WebhookUrl = '',
   t3WebhookSecret = '',
   fetchImpl = globalThis.fetch,
 }) {
+  // Verify outcome payload binding (prevent cross-repo/cross-issue artifact confusion)
+  if (outcomePayload) {
+    if (
+      String(outcomePayload.repo ?? '').toLowerCase() !== repoFullName.toLowerCase() ||
+      Number(outcomePayload.issueNumber) !== Number(issueNumber)
+    ) {
+      return {
+        action: 'aborted_payload_mismatch',
+        postedCommentId: null,
+        labels: { added: [], removed: [] },
+        t3Handoff: null,
+        reasonCode: 'OUTCOME_BINDING_MISMATCH',
+      };
+    }
+  }
+
   const issueRes = await githubRest(`/repos/${repoFullName}/issues/${issueNumber}`, { token, fetchImpl });
+  if (issueRes.status === 404 || issueRes.status === 410) {
+    return { action: 'aborted_not_found', postedCommentId: null, labels: { added: [], removed: [] }, t3Handoff: null, reasonCode: 'ISSUE_NOT_FOUND' };
+  }
   if (!issueRes.ok || !issueRes.json) {
     throw new Error(`Failed reading live issue #${issueNumber}: HTTP ${issueRes.status}`);
   }
   const liveIssue = issueRes.json;
-  const liveLabels = (liveIssue.labels ?? []).map((l) => (typeof l === 'string' ? l : l?.name ?? '')).filter(Boolean);
-  const liveLabelsLower = new Set(liveLabels.map((l) => l.toLowerCase()));
-
-  if (liveLabelsLower.has('intake: paused')) {
-    return { action: 'aborted_paused', postedCommentId: null, labels: { added: [], removed: [] }, t3Handoff: null };
+  if (liveIssue.pull_request) {
+    return { action: 'aborted_pull_request', postedCommentId: null, labels: { added: [], removed: [] }, t3Handoff: null, reasonCode: 'TARGET_IS_PR' };
+  }
+  if (liveIssue.state !== 'open') {
+    return { action: 'aborted_closed', postedCommentId: null, labels: { added: [], removed: [] }, t3Handoff: null, reasonCode: 'ISSUE_NOT_OPEN' };
   }
 
-  // Case 1: Early triage escalation (harm / secret leak / budget exhausted / rate limited)
+  const liveLabels = (liveIssue.labels ?? []).map((l) => (typeof l === 'string' ? l : l?.name ?? '')).filter(Boolean);
+  if (liveLabels.includes('intake: paused')) {
+    return { action: 'aborted_paused', postedCommentId: null, labels: { added: [], removed: [] }, t3Handoff: null, reasonCode: 'LABEL_PAUSED' };
+  }
+  if (!isManualDispatch) {
+    for (const lbl of liveLabels) {
+      if (IGNORE_LABELS.has(lbl)) {
+        return { action: 'aborted_locked_label', postedCommentId: null, labels: { added: [], removed: [] }, t3Handoff: null, reasonCode: 'LABEL_LOCKED' };
+      }
+    }
+  }
+
+  // Case 1: Early triage escalation/rejection (harm / junk / secret leak / budget / rate limit)
   if (!outcomePayload && triagePayload) {
     const targetProgress = triagePayload.targetLabel || 'intake: needs-human';
     const labels = await syncIntakeLabels({
@@ -165,7 +204,7 @@ export async function publishIssueOutcome({
       postedCommentId: null,
       labels,
       t3Handoff: null,
-      reason: triagePayload.reason,
+      reasonCode: `TRIAGE_${String(triagePayload.verdict ?? 'ESCALATED').toUpperCase()}`,
     };
   }
 
@@ -184,7 +223,7 @@ export async function publishIssueOutcome({
       postedCommentId: null,
       labels,
       t3Handoff: null,
-      reason: 'Layer 1 analysis did not produce an outcome artifact; escalated to needs-human.',
+      reasonCode: 'ANALYZE_MISSING_OUTCOME',
     };
   }
 
@@ -193,25 +232,71 @@ export async function publishIssueOutcome({
   const expectedHumanId = Number(outcomePayload.latestHumanCommentId ?? 0);
   const liveBotReplyCount = countBotReplies(liveComments);
 
-  // Stale-reply guard: if a human posted a newer comment while Pi was running, do NOT post stale reply
+  // Stale-reply guard: if a human posted a newer comment while Pi was running, abort with zero writes
   if ((outcome.kind === 'reply' || outcome.kind === 'handoff') && liveLatestHumanId > expectedHumanId) {
     return {
       action: 'aborted_stale_comment',
       postedCommentId: null,
       labels: { added: [], removed: [] },
       t3Handoff: null,
-      reason: `Newer human comment (${liveLatestHumanId}) arrived after analysis watermark (${expectedHumanId}); skipping stale reply.`,
+      reasonCode: 'STALE_COMMENT_WATERMARK',
     };
   }
 
-  let postedCommentId = null;
-  let targetProgress = 'intake: needs-human';
-  let t3Handoff = null;
-  const opId = buildDeterministicOpId([repoFullName, issueNumber, outcome.kind, expectedHumanId, liveBotReplyCount + 1]);
+  // Stable idempotency key bound to event identity (NOT liveBotReplyCount, preventing duplicate comments on rerun!)
+  const opId = buildDeterministicOpId([repoFullName, issueNumber, outcome.kind, expectedHumanId]);
 
-  if ((outcome.kind === 'reply' || outcome.kind === 'handoff') && outcome.replyMarkdown) {
+  // Strict mandatory audit verification for BOTH reply and handoff (closes Critical #1 bypass — zero fallbacks!)
+  if (outcome.kind === 'reply' || outcome.kind === 'handoff') {
+    const replyText = typeof outcome.replyMarkdown === 'string' ? outcome.replyMarkdown.trim() : '';
+    const normalizedDossier = outcome.kind === 'handoff' ? normalizeHandoffDossier(outcome.handoffDossier) : null;
+
+    if (!replyText) {
+      const labels = await syncIntakeLabels({
+        repoFullName,
+        issueNumber,
+        currentLabels: liveLabels,
+        targetProgress: 'intake: needs-human',
+        token,
+        fetchImpl,
+      });
+      return { action: 'blocked_missing_reply', postedCommentId: null, labels, t3Handoff: null, reasonCode: 'MISSING_REPLY_MARKDOWN' };
+    }
+
+    if (outcome.kind === 'handoff') {
+      const dossierCheck = auditHandoffDossier(normalizedDossier, outcomePayload.issueTitle ?? liveIssue.title);
+      if (!normalizedDossier || !dossierCheck.passed) {
+        const labels = await syncIntakeLabels({
+          repoFullName,
+          issueNumber,
+          currentLabels: liveLabels,
+          targetProgress: 'intake: needs-human',
+          token,
+          fetchImpl,
+        });
+        return { action: 'blocked_invalid_dossier', postedCommentId: null, labels, t3Handoff: null, reasonCode: 'INVALID_HANDOFF_DOSSIER' };
+      }
+    }
+
+    const expectedDigest = computeAuditPayloadDigest({
+      kind: outcome.kind,
+      replyMarkdown: replyText,
+      handoffDossier: normalizedDossier,
+    });
+    if (!outcomePayload.guardAudit?.ok || outcomePayload.guardAudit?.payloadDigest !== expectedDigest) {
+      const labels = await syncIntakeLabels({
+        repoFullName,
+        issueNumber,
+        currentLabels: liveLabels,
+        targetProgress: 'intake: needs-human',
+        token,
+        fetchImpl,
+      });
+      return { action: 'blocked_missing_audit', postedCommentId: null, labels, t3Handoff: null, reasonCode: 'MISSING_OR_MISMATCHED_AUDIT_DIGEST' };
+    }
+
     const hardGate = runDeterministicOutboundGate({
-      replyMarkdown: outcome.replyMarkdown,
+      replyMarkdown: replyText,
       opKind: 'reply',
       opId,
       existingLabels: liveLabels,
@@ -227,15 +312,10 @@ export async function publishIssueOutcome({
         token,
         fetchImpl,
       });
-      return {
-        action: 'blocked_hard_gate',
-        postedCommentId: null,
-        labels,
-        t3Handoff: null,
-        reason: hardGate.violations.join('; '),
-      };
+      return { action: 'blocked_hard_gate', postedCommentId: null, labels, t3Handoff: null, reasonCode: 'HARD_GATE_BLOCKED' };
     }
 
+    let postedCommentId = null;
     if (hasExistingOpComment(liveComments, 'reply', opId)) {
       console.log(`[publish] Idempotent skip: comment with opId=${opId} already exists on #${issueNumber}.`);
     } else {
@@ -246,55 +326,72 @@ export async function publishIssueOutcome({
         fetchImpl,
       });
       if (!postRes.ok) {
-        throw new Error(`Failed posting comment on #${issueNumber}: HTTP ${postRes.status} ${postRes.raw.slice(0, 200)}`);
+        throw new Error(`Failed posting comment on #${issueNumber}: HTTP ${postRes.status}`);
       }
       postedCommentId = postRes.json?.id ?? null;
     }
 
-    targetProgress = outcome.kind === 'handoff' ? 'intake: handoff' : 'intake: waiting-user';
+    let t3Handoff = null;
+    let targetProgress = outcome.kind === 'handoff' ? 'intake: handoff' : 'intake: waiting-user';
+
+    if (outcome.kind === 'handoff') {
+      t3Handoff = await dispatchT3HandoffWebhook({
+        webhookUrl: t3WebhookUrl,
+        webhookSecret: t3WebhookSecret,
+        payload: {
+          event: 'issue_handoff',
+          opId,
+          repo: repoFullName,
+          issueNumber,
+          issueTitle: sanitizeUntrustedField(outcomePayload.issueTitle ?? liveIssue.title, 240),
+          issueUrl: liveIssue.html_url ?? `https://github.com/${repoFullName}/issues/${issueNumber}`,
+          language: outcome.language,
+          baseline: outcomePayload.baseline ?? null,
+          dossier: normalizedDossier,
+          sentAt: new Date().toISOString(),
+        },
+        fetchImpl,
+      });
+      if (!t3Handoff.sent) {
+        targetProgress = 'intake: needs-human';
+      }
+    }
+
+    const labels = await syncIntakeLabels({
+      repoFullName,
+      issueNumber,
+      currentLabels: liveLabels,
+      targetProgress,
+      token,
+      fetchImpl,
+    });
+
+    return {
+      action: outcome.kind,
+      opId,
+      postedCommentId,
+      labels,
+      t3Handoff,
+      reasonCode: outcome.kind === 'handoff' ? (t3Handoff?.code ?? 'HANDOFF_DONE') : 'REPLY_POSTED',
+    };
   }
 
+  // Default: needs_human (zero outbound comment, zero webhook)
   const labels = await syncIntakeLabels({
     repoFullName,
     issueNumber,
     currentLabels: liveLabels,
-    targetProgress,
+    targetProgress: 'intake: needs-human',
     token,
     fetchImpl,
   });
-
-  if (outcome.kind === 'handoff') {
-    t3Handoff = await dispatchT3HandoffWebhook({
-      webhookUrl: t3WebhookUrl,
-      webhookSecret: t3WebhookSecret,
-      payload: {
-        event: 'issue_handoff',
-        opId,
-        repo: repoFullName,
-        issueNumber,
-        issueTitle: outcomePayload.issueTitle ?? liveIssue.title,
-        issueUrl: liveIssue.html_url ?? `https://github.com/${repoFullName}/issues/${issueNumber}`,
-        language: outcome.language,
-        baseline: outcomePayload.baseline ?? null,
-        dossier: outcome.handoffDossier ?? {
-          goal: outcome.reason,
-          affectedFiles: outcome.citedRefs ?? [],
-          evidence: outcome.updatedSummary ?? '',
-          suggestedApproach: '',
-        },
-        sentAt: new Date().toISOString(),
-      },
-      fetchImpl,
-    });
-  }
-
   return {
-    action: outcome.kind,
+    action: 'needs_human',
     opId,
-    postedCommentId,
+    postedCommentId: null,
     labels,
-    t3Handoff,
-    reason: outcome.reason,
+    t3Handoff: null,
+    reasonCode: 'ESCALATED_NEEDS_HUMAN',
   };
 }
 
@@ -304,10 +401,15 @@ export async function publishPrMerged({
   prTitle = '',
   prBody = '',
   merged = false,
+  baseRef = 'main',
+  baseRepoFullName = repoFullName,
   token,
   fetchImpl = globalThis.fetch,
 }) {
   if (!merged) return { updatedIssues: [] };
+  if (baseRef !== 'main' || String(baseRepoFullName).toLowerCase() !== repoFullName.toLowerCase()) {
+    return { updatedIssues: [] };
+  }
   const issueNumbers = parseClosingIssues(`${prTitle}\n${prBody}`, repoFullName);
   const updatedIssues = [];
   for (const num of issueNumbers) {
@@ -330,7 +432,7 @@ export async function publishPrMerged({
 
 export function defaultAncestorChecker(repoDir, commitSha, tagName) {
   try {
-    execFileSync('git', ['-C', repoDir, 'merge-base', '--is-ancestor', commitSha, tagName], {
+    execFileSync('git', ['-C', repoDir, 'merge-base', '--is-ancestor', commitSha, `refs/tags/${tagName}`], {
       stdio: 'ignore',
       timeout: 10_000,
     });
@@ -351,8 +453,8 @@ export async function publishReleaseCallbacks({
   ancestorChecker = defaultAncestorChecker,
   fetchImpl = globalThis.fetch,
 }) {
-  if (draft || prerelease || !tagName) {
-    return { notified: [], skipped: ['Draft or prerelease skipped.'] };
+  if (draft || prerelease || !tagName || !/^v[0-9A-Za-z._-]+$/.test(tagName)) {
+    return { notified: [], skipped: ['Draft, prerelease, or invalid tag skipped.'] };
   }
 
   const listRes = await githubRest(
@@ -375,43 +477,50 @@ export async function publishReleaseCallbacks({
       continue;
     }
 
-    // Find merged PR(s) referenced in the issue timeline
     const tlRes = await githubRest(`/repos/${repoFullName}/issues/${num}/timeline?per_page=100`, { token, fetchImpl });
     if (!tlRes.ok || !Array.isArray(tlRes.json)) {
       skipped.push(`#${num}: timeline HTTP ${tlRes.status}`);
       continue;
     }
 
+    // Only accept same-repo PRs that explicitly close this issue via Fixes/Closes/Resolves
     const candidatePrs = new Set();
     for (const ev of tlRes.json) {
-      const prNum = ev?.source?.issue?.pull_request ? ev.source.issue.number : null;
-      if (prNum) candidatePrs.add(prNum);
+      const srcIssue = ev?.source?.issue;
+      if (!srcIssue?.pull_request) continue;
+      const srcRepo = String(srcIssue.repository?.full_name ?? '').toLowerCase();
+      if (srcRepo && srcRepo !== repoFullName.toLowerCase()) continue;
+      if (srcIssue.number) candidatePrs.add(srcIssue.number);
     }
 
     let matchedPr = null;
     let matchedSha = null;
     for (const prNum of candidatePrs) {
       const prRes = await githubRest(`/repos/${repoFullName}/pulls/${prNum}`, { token, fetchImpl });
-      if (!prRes.ok || !prRes.json?.merged || !prRes.json?.merge_commit_sha) continue;
-      const sha = prRes.json.merge_commit_sha;
-      if (ancestorChecker(repoDir, sha, tagName)) {
+      const pr = prRes.json;
+      if (!prRes.ok || !pr?.merged || !pr?.merge_commit_sha) continue;
+      if (pr.base?.ref !== 'main') continue;
+      const closing = parseClosingIssues(`${pr.title ?? ''}\n${pr.body ?? ''}`, repoFullName);
+      if (!closing.includes(num)) continue;
+      if (ancestorChecker(repoDir, pr.merge_commit_sha, tagName)) {
         matchedPr = prNum;
-        matchedSha = sha;
+        matchedSha = pr.merge_commit_sha;
         break;
       }
     }
 
     if (!matchedSha) {
-      skipped.push(`#${num}: no merged PR commit verified as ancestor of ${tagName}`);
+      skipped.push(`#${num}: no verified closing PR commit in ${tagName}`);
       continue;
     }
 
     const comments = await listAllIssueComments(repoFullName, num, token, fetchImpl);
     const opId = buildDeterministicOpId([repoFullName, num, 'release', tagName, matchedSha.slice(0, 12)]);
     const isZh = /[\u4e00-\u9fff]/.test(`${issue.title ?? ''} ${issue.body ?? ''}`);
+    const safeReleaseUrl = `https://github.com/${repoFullName}/releases/tag/${encodeURIComponent(tagName)}`;
     const replyBody = isZh
-      ? `该修复（#${matchedPr}，\`${matchedSha.slice(0, 8)}\`）已包含在正式版本 **\`${tagName}\`** 中发布：${releaseUrl}\n\n更新到 \`${tagName}\` 后若仍有问题，欢迎直接在本 Issue 下回复。`
-      : `The fix (#${matchedPr}, \`${matchedSha.slice(0, 8)}\`) is now included in release **\`${tagName}\`**: ${releaseUrl}\n\nPlease update to \`${tagName}\` and let us know if anything still needs attention.`;
+      ? `该修复（#${matchedPr}，\`${matchedSha.slice(0, 8)}\`）已包含在正式版本 **\`${tagName}\`** 中发布：${safeReleaseUrl}\n\n更新到 \`${tagName}\` 后若仍有问题，欢迎直接在本 Issue 下回复。`
+      : `The fix (#${matchedPr}, \`${matchedSha.slice(0, 8)}\`) is now included in release **\`${tagName}\`**: ${safeReleaseUrl}\n\nPlease update to \`${tagName}\` and let us know if anything still needs attention.`;
 
     const hardGate = runDeterministicOutboundGate({
       replyMarkdown: replyBody,
@@ -421,7 +530,7 @@ export async function publishReleaseCallbacks({
       botReplyCount: countBotReplies(comments),
     });
     if (!hardGate.passed) {
-      skipped.push(`#${num}: hard gate blocked (${hardGate.violations.join('; ')})`);
+      skipped.push(`#${num}: hard gate blocked`);
       continue;
     }
 
@@ -466,6 +575,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       outcome: { type: 'string', default: '' },
       triage: { type: 'string', default: '' },
       event: { type: 'string', default: process.env.GITHUB_EVENT_PATH ?? '' },
+      'event-name': { type: 'string', default: process.env.GITHUB_EVENT_NAME ?? '' },
       'repo-dir': { type: 'string', default: '.' },
     },
   });
@@ -490,18 +600,19 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       issueNumber,
       outcomePayload,
       triagePayload,
+      isManualDispatch: values['event-name'] === 'workflow_dispatch',
       token,
       t3WebhookUrl: process.env.T3_HANDOFF_WEBHOOK_URL ?? '',
       t3WebhookSecret: process.env.T3_HANDOFF_WEBHOOK_SECRET ?? '',
     });
-    console.log(`[publish] mode=issue issue=#${issueNumber} action=${res.action} commentId=${res.postedCommentId ?? 'none'} added=${JSON.stringify(res.labels.added)} removed=${JSON.stringify(res.labels.removed)}`);
+    console.log(`[publish] mode=issue issue=#${issueNumber} action=${res.action} code=${res.reasonCode ?? 'OK'} commentId=${res.postedCommentId ?? 'none'} added=${JSON.stringify(res.labels.added)} removed=${JSON.stringify(res.labels.removed)}`);
     appendStepSummary([
       `### AMDL Issue Intake Publish (#${issueNumber})`,
       `- **Action**: \`${res.action}\``,
+      `- **Code**: \`${res.reasonCode ?? 'OK'}\``,
       `- **Comment ID**: \`${res.postedCommentId ?? 'none'}\``,
       `- **Labels**: +[${res.labels.added.join(', ')}] / -[${res.labels.removed.join(', ')}]`,
-      ...(res.t3Handoff ? [`- **T3 Handoff Webhook**: sent=${res.t3Handoff.sent} (${res.t3Handoff.reason})`] : []),
-      ...(res.reason ? [`- **Reason**: ${res.reason}`] : []),
+      ...(res.t3Handoff ? [`- **T3 Handoff**: sent=\`${res.t3Handoff.sent}\` (\`${res.t3Handoff.code}\`)`] : []),
     ]);
   } else if (values.mode === 'pr-merged') {
     const payload = JSON.parse(fs.readFileSync(values.event, 'utf8'));
@@ -512,6 +623,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       prTitle: pr.title ?? '',
       prBody: pr.body ?? '',
       merged: Boolean(pr.merged),
+      baseRef: pr.base?.ref ?? '',
+      baseRepoFullName: pr.base?.repo?.full_name ?? '',
       token,
     });
     console.log(`[publish] mode=pr-merged pr=#${pr.number} updated=${JSON.stringify(res.updatedIssues)}`);
@@ -529,9 +642,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     });
     console.log(`[publish] mode=release tag=${quote(rel.tag_name)} notified=${res.notified.length} skipped=${res.skipped.length}`);
     appendStepSummary([
-      `### AMDL Release Callback (${rel.tag_name ?? 'unknown'})`,
-      `- **Notified Issues**: ${res.notified.map((n) => `#${n.issueNumber} (PR #${n.prNumber})`).join(', ') || 'none'}`,
-      `- **Skipped**: ${res.skipped.join('; ') || 'none'}`,
+      `### AMDL Release Callback (\`${rel.tag_name ?? 'unknown'}\`)`,
+      `- **Notified**: ${res.notified.map((n) => `#${n.issueNumber} (PR #${n.prNumber})`).join(', ') || 'none'}`,
+      `- **Skipped count**: ${res.skipped.length}`,
     ]);
   } else {
     console.error(`[publish] Unknown mode: ${values.mode}`);
