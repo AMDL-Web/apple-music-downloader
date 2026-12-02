@@ -28,22 +28,40 @@ function makeTempFixture(t) {
 
 test('renderReleaseNotes uses hand-written notes and appends dynamic bilingual footer', (t) => {
   const { notesDir, pinPath } = makeTempFixture(t);
-  fs.writeFileSync(path.join(notesDir, 'v2.2.0-pre.1.md'), '# v2.2.0-pre.1\n\n## English\n\nHello.\n\n## 简体中文\n\n你好。\n');
+  fs.writeFileSync(path.join(notesDir, 'v2.2.0-rc.1.md'), '# v2.2.0-rc.1\n\n## English\n\nHello.\n\n## 简体中文\n\n你好。\n');
 
   const out = renderReleaseNotes({
-    version: 'v2.2.0-pre.1',
+    version: 'v2.2.0-rc.1',
     baseTag: 'v2.1.2',
     prerelease: true,
+    docker: true,
     notesDir,
     ffmpegPinPath: pinPath,
   });
 
-  assert.match(out, /^# v2\.2\.0-pre\.1/);
+  assert.match(out, /^# v2\.2\.0-rc\.1/);
   assert.match(out, new RegExp(FOOTER_MARKER));
   assert.match(out, /FFmpeg 8\.1\.4/);
   assert.match(out, /ffmpeg-8\.1\.4-amdl\.1/);
-  assert.match(out, /ghcr\.io\/amdl-web\/apple-music-downloader:2\.2\.0-pre\.1/);
-  assert.match(out, /--version v2\.2\.0-pre\.1/);
+  assert.match(out, /ghcr\.io\/amdl-web\/apple-music-downloader:2\.2\.0-rc\.1/);
+  assert.match(out, /--version v2\.2\.0-rc\.1/);
+});
+
+test('renderReleaseNotes omits Docker reference when docker=false and supports inline notes override', (t) => {
+  const { notesDir, pinPath } = makeTempFixture(t);
+  const out = renderReleaseNotes({
+    version: 'v2.2.0-rc.3',
+    baseTag: 'v2.2.0-rc.2',
+    prerelease: true,
+    docker: false,
+    notesText: '# v2.2.0-rc.3\n\nQuick desktop polish build.',
+    notesDir,
+    ffmpegPinPath: pinPath,
+  });
+
+  assert.match(out, /Quick desktop polish build\./);
+  assert.doesNotMatch(out, /ghcr\.io/);
+  assert.match(out, /--version v2\.2\.0-rc\.3/);
 });
 
 test('renderReleaseNotes falls back to bilingual generated changelog when notes file is missing', (t) => {
@@ -55,7 +73,7 @@ test('renderReleaseNotes falls back to bilingual generated changelog when notes 
     notesDir,
     ffmpegPinPath: pinPath,
     commits: [
-      { hash: 'abcdef1234567890', author: 'LYJW131', email: '153256373+LYJW131@users.noreply.github.com', message: 'feat(desktop): add updates (#143)', trailers: '', coAuthors: [] },
+      { hash: 'abcdef1234567890', author: 'LYJW131', email: '153256373+LYJW131@users.noreply.github.com', message: 'feat(desktop): add updates (#143)', trailers: '', body: '', coAuthors: [] },
     ],
   });
 
@@ -79,14 +97,17 @@ test('renderReleaseNotes does not duplicate footer if notes already contain one'
   assert.doesNotMatch(out, /## Packages & Install/);
 });
 
-test('parseArgs validates required version and prerelease values', () => {
+test('parseArgs validates required version, booleans, and optional notes', () => {
   assert.throws(() => parseArgs([]), UsageError);
   assert.throws(() => parseArgs(['--version', '2.2.0']), UsageError);
   assert.throws(() => parseArgs(['--version', 'v2.2.0', '--prerelease', 'maybe']), UsageError);
-  assert.deepEqual(parseArgs(['--version', 'v2.2.0-pre.1', '--base', 'v2.1.2']), {
-    version: 'v2.2.0-pre.1',
-    baseTag: 'v2.1.2',
+  assert.throws(() => parseArgs(['--version', 'v2.2.0', '--docker', 'maybe']), UsageError);
+  assert.deepEqual(parseArgs(['--version', 'v2.2.0-rc.3', '--base', 'v2.2.0-rc.2', '--docker', 'false', '--notes', 'Quick RC']), {
+    version: 'v2.2.0-rc.3',
+    baseTag: 'v2.2.0-rc.2',
     prerelease: true,
+    docker: false,
+    notesText: 'Quick RC',
     repo: 'AMDL-Web/apple-music-downloader',
     notesDir: '.github/release-notes',
     ffmpegPinPath: 'apps/desktop/ffmpeg-pin.json',

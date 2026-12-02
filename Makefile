@@ -101,10 +101,17 @@ cover: ## Run the Go tests with coverage across packages and print a summary
 # A list that comes out empty fails, because an empty list would make
 # `go test` run the current directory.
 RACE_SKIP = ^amdl/apps/desktop/internal/(ui|golden)$$
+RACE_SHARD ?=
 
-race: ## Run the Go tests under the race detector (all but the desktop ui and golden packages)
-	@pkgs="$$($(GO) list ./... | grep -Ev '$(RACE_SKIP)')" && test -n "$$pkgs" || { echo "race: no packages" >&2; exit 1; }; \
-	echo "$(GO) test -race <every package but the desktop ui and golden>"; \
+race: ## Run the Go tests under the race detector (set RACE_SHARD=1/2 to run one balanced shard)
+	@all_pkgs="$$($(GO) list ./... | grep -Ev '$(RACE_SKIP)')" && test -n "$$all_pkgs" || { echo "race: no packages" >&2; exit 1; }; \
+	if [ -n "$(RACE_SHARD)" ]; then \
+		pkgs="$$(printf '%s\n' "$$all_pkgs" | node .github/scripts/race-packages.mjs "$(RACE_SHARD)")" && test -n "$$pkgs" || { echo "race: shard $(RACE_SHARD) selected no packages" >&2; exit 1; }; \
+		echo "$(GO) test -race <shard $(RACE_SHARD)>"; \
+	else \
+		pkgs="$$all_pkgs"; \
+		echo "$(GO) test -race <every package but the desktop ui and golden>"; \
+	fi; \
 	$(GO) test -race $$pkgs
 
 lint: ## Run staticcheck (checks in staticcheck.conf)

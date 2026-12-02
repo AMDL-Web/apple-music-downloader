@@ -121,7 +121,7 @@ jobs:
   # Every Go test (`make test`: unit, integration and the amdl end-to-end
   # scripts) with a coverage summary on the run page (display only: no
   # threshold, and it never fails a run), and the same tests under the race
-  # detector, as two parallel jobs.
+  # detector split across two balanced shards, all running in parallel.
   test:
     name: ${{ matrix.name }}
     needs: changes
@@ -129,12 +129,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
-      # Keep the other job running so one run shows every failure.
+      # Keep the other jobs running so one run shows every failure.
       fail-fast: false
       matrix:
         include:
-          - { name: Tests, target: cover }
-          - { name: Race detector, target: race }
+          - { name: Tests, target: cover, cache_name: cover, cache_scope: cover, race_shard: '' }
+          - { name: 'Race detector (1/2)', target: race, cache_name: race, cache_scope: race-1, race_shard: '1/2' }
+          - { name: 'Race detector (2/2)', target: race, cache_name: race, cache_scope: race-2, race_shard: '2/2' }
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -149,8 +150,8 @@ jobs:
       - name: Set up Go
         uses: ./.github/actions/go
         with:
-          name: ${{ matrix.target }}
-          scope: ${{ matrix.target }}
+          name: ${{ matrix.cache_name }}
+          scope: ${{ matrix.cache_scope }}
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
@@ -166,7 +167,9 @@ jobs:
           save: ${{ matrix.target == 'cover' && 'auto' || 'false' }}
 
       - name: Test
-        run: make ${{ matrix.target }}
+        env:
+          RACE_SHARD: ${{ matrix.race_shard }}
+        run: make ${{ matrix.target }} RACE_SHARD="$RACE_SHARD"
 
   # The console's browser tests (apps/console/e2e): Playwright against the real
   # embedded console and the in-memory demo backend, with axe accessibility

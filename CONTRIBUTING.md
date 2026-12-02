@@ -98,17 +98,24 @@ follow [REVIEW.md](REVIEW.md); resolve every review thread before merging.
 ## Releases
 
 Maintainers cut releases from `main` by running the `Release` workflow manually
-(`workflow_dispatch`) with an explicit `vX.Y.Z` (or `vX.Y.Z-pre.1` / `vX.Y.Z-rc.N`)
-version. It runs the CI gate jobs, CLI cross-builds, and desktop packages in
-parallel from the target commit, verifies every staged binary and signed update
-manifest on a draft release before publishing atomically, and then publishes the
-multi-arch image to GHCR.
+(`workflow_dispatch`) with an explicit `vX.Y.Z` (or `vX.Y.Z-rc.N`) version:
+
+- **Stable releases (`vX.Y.Z`)**: run the full parallel CI gate (including the
+  2-shard race detector), cross-build CLI and desktop packages from `github.sha`,
+  verify every staged binary and signed update manifest on a draft release before
+  publishing atomically, and publish the multi-arch image to GHCR.
+- **Prereleases / RCs (`vX.Y.Z-rc.N`)**: fast-track directly from `main` with no
+  prep PR required (no need to bump `internal/api/openapi.yaml` unless the API
+  changed). By default (`auto`), RCs skip duplicate CI gates (relying on `main`'s
+  `Build and test` protection) and skip Docker image publishing; pass
+  `run_gates=true` or `publish_docker=true` to opt in for a specific RC.
 
 Release notes are written bilingually (English and Simplified Chinese) at
 `.github/release-notes/<version>.md` (see `.github/release-notes/README.md`).
 `.github/scripts/render-release-notes.mjs` uses that file when it is non-empty,
-falls back to `.github/scripts/generate-changelog.js` otherwise, and appends the
-bilingual packages & bundled-FFmpeg footer from `apps/desktop/ffmpeg-pin.json`.
-Generated entries deduplicate contributors as `@username` when the account is
-known (`Codex <codex@openai.com>` / `<noreply@openai.com>` as `@codex`, any
+falls back to an optional `notes` workflow input or
+`.github/scripts/generate-changelog.js` otherwise, and appends the bilingual
+packages & bundled-FFmpeg footer from `apps/desktop/ffmpeg-pin.json`. Generated
+entries deduplicate contributors as `@username` when the account is known
+(`Codex <codex@openai.com>` / `<noreply@openai.com>` as `@codex`, any
 `Claude … <noreply@anthropic.com>` co-author as `@claude`).
