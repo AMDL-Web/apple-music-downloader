@@ -1,0 +1,39 @@
+name: Do Not Merge Review Sync
+
+# When a human maintainer submits or dismisses a review on an auto-opened
+# issue-intake / `lyjw131[bot]` PR, re-run the `do-not-merge` check bound to
+# the PR's head SHA so the required status check updates automatically.
+on:
+  pull_request_review:
+    types: [submitted, dismissed]
+
+permissions: {}
+
+concurrency:
+  group: do-not-merge-review-sync-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  sync-review-gate:
+    if: >-
+      startsWith(github.event.pull_request.head.ref, 'intake/') ||
+      contains(github.event.pull_request.labels.*.name, 'intake: auto-pr') ||
+      github.event.pull_request.user.login == 'lyjw131[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: write
+      pull-requests: read
+    steps:
+      - name: Checkout trusted main branch
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Re-run do-not-merge check on PR head SHA
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node .github/scripts/issue-intake/review-gate.mjs sync
