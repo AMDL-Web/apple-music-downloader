@@ -43,6 +43,7 @@ import {
   validateGoTestArgs,
 } from './sandbox-guard.mjs';
 import { validateCaseSummarySchema } from './session-store.mjs';
+import { evaluateReviewGate, isAutoIntakePr } from './review-gate.mjs';
 import { runTriage } from './triage.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -535,4 +536,163 @@ test('publish: blocks unaudited/missing-reply handoff, enforces live locks, idem
     'Title',
   );
   assert.equal(badDossier.passed, false);
+});
+
+test('review-gate: blocks do-not-merge label and enforces human maintainer approval on auto-intake/bot PRs', () => {
+  const headSha = '1111111111111111111111111111111111111111';
+  const oldSha = '0000000000000000000000000000000000000000';
+
+  const stdPr = {
+    draft: false,
+    user: { login: 'LYJW131', type: 'User' },
+    head: { ref: 'feat/normal-change', sha: headSha },
+    labels: [],
+  };
+  assert.equal(isAutoIntakePr(stdPr), false);
+  assert.equal(evaluateReviewGate({ pr: stdPr, reviews: [] }).reasonCode, 'STANDARD_PR_PASS');
+
+  const dnmPr = { ...stdPr, labels: [{ name: 'do-not-merge' }] };
+  assert.equal(evaluateReviewGate({ pr: dnmPr, reviews: [] }).reasonCode, 'DO_NOT_MERGE_LABEL');
+
+  const botDraftPr = {
+    draft: true,
+    user: { login: 'lyjw131[bot]', type: 'Bot' },
+    head: { ref: 'intake/issue-154-templates', sha: headSha },
+    labels: [{ name: 'intake: auto-pr' }],
+  };
+  assert.equal(isAutoIntakePr(botDraftPr), true);
+  assert.equal(evaluateReviewGate({ pr: botDraftPr, reviews: [] }).reasonCode, 'AUTO_PR_DRAFT');
+
+  const botReadyPr = { ...botDraftPr, draft: false };
+  assert.equal(evaluateReviewGate({ pr: botReadyPr, reviews: [] }).reasonCode, 'AUTO_PR_REVIEW_REQUIRED');
+
+  // Bot approval and outsider approval must NOT pass
+  const botAndOutsiderReviews = [
+    {
+      id: 1,
+      user: { login: 'devin-ai-integration[bot]', type: 'Bot' },
+      author_association: 'CONTRIBUTOR',
+      state: 'APPROVED',
+      commit_id: headSha,
+      submitted_at: '2026-12-02T01:00:00Z',
+    },
+    {
+      id: 2,
+      user: { login: 'random-user', type: 'User' },
+      author_association: 'NONE',
+      state: 'APPROVED',
+      commit_id: headSha,
+      submitted_at: '2026-12-02T01:01:00Z',
+    },
+  ];
+  assert.equal(
+    evaluateReviewGate({ pr: botReadyPr, reviews: botAndOutsiderReviews }).reasonCode,
+    'AUTO_PR_REVIEW_REQUIRED',
+  );
+
+  // Stale approval on previous commit must be rejected
+  const staleReview = [
+    {
+      id: 3,
+      user: { login: 'LYJW131', type: 'User' },
+      author_association: 'MEMBER',
+      state: 'APPROVED',
+      commit_id: oldSha,
+      submitted_at: '2026-12-02T01:02:00Z',
+    },
+  ];
+  assert.equal(
+    evaluateReviewGate({ pr: botReadyPr, reviews: staleReview }).reasonCode,
+    'AUTO_PR_STALE_APPROVAL',
+  );
+
+  // Read-only collaborator permission must be rejected when permissions map is provided
+  const readOnlyCollab = [
+    {
+      id: 4,
+      user: { login: 'triage-user', type: 'User' },
+      author_association: 'COLLABORATOR',
+      state: 'APPROVED',
+      commit_id: headSha,
+      submitted_at: '2026-12-02T01:03:00Z',
+    },
+  ];
+  assert.equal(
+    evaluateReviewGate({
+      pr: botReadyPr,
+      reviews: readOnlyCollab,
+      approverPermissions: { 'triage-user': 'read' },
+    }).reasonCode,
+    'AUTO_PR_REVIEW_REQUIRED',
+  );
+
+  // Valid human maintainer approval on current head + subsequent COMMENTED passes
+  const validReviews = [
+    {
+      id: 5,
+      user: { login: 'LYJW131', type: 'User' },
+      author_association: 'MEMBER',
+      state: 'APPROVED',
+      commit_id: headSha,
+      submitted_at: '2026-12-02T01:04:00Z',
+    },
+    {
+      id: 6,
+      user: { login: 'LYJW131', type: 'User' },
+      author_association: 'MEMBER',
+      state: 'COMMENTED',
+      commit_id: headSha,
+      submitted_at: '2026-12-02T01:05:00Z',
+    },
+  ];
+  const pass = evaluateReviewGate({ pr: botReadyPr, reviews: validReviews, expectedHeadSha: headSha });
+  assert.equal(pass.ok, true);
+  assert.equal(pass.reasonCode, 'AUTO_PR_APPROVED');
+  assert.deepEqual(pass.approvers, ['LYJW131']);
+
+  // Another maintainer requesting changes blocks merge even with an approval
+  const withChangesRequested = [
+    ...validReviews,
+    {
+      id: 7,
+      user: { login: 'ImJingLan', type: 'User' },
+      author_association: 'MEMBER',
+      state: 'CHANGES_REQUESTED',
+      commit_id: headSha,
+      submitted_at: '2026-12-02T01:06:00Z',
+    },
+  ];
+  assert.equal(
+    evaluateReviewGate({ pr: botReadyPr, reviews: withChangesRequested }).reasonCode,
+    'AUTO_PR_CHANGES_REQUESTED',
+  );
+
+  // Dismissed approval revokes pass
+  const dismissedReviews = [
+    ...validReviews,
+    {
+      id: 8,
+      user: { login: 'LYJW131', type: 'User' },
+      author_association: 'MEMBER',
+      state: 'DISMISSED',
+      commit_id: headSha,
+      submitted_at: '2026-12-02T01:07:00Z',
+    },
+  ];
+  assert.equal(
+    evaluateReviewGate({ pr: botReadyPr, reviews: dismissedReviews }).reasonCode,
+    'AUTO_PR_REVIEW_REQUIRED',
+  );
+
+  // Human self-approval on an intake/* branch must NOT pass
+  const humanIntakePr = {
+    draft: false,
+    user: { login: 'LYJW131', type: 'User' },
+    head: { ref: 'intake/issue-154-manual', sha: headSha },
+    labels: [],
+  };
+  assert.equal(
+    evaluateReviewGate({ pr: humanIntakePr, reviews: validReviews }).reasonCode,
+    'AUTO_PR_REVIEW_REQUIRED',
+  );
 });

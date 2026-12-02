@@ -2,7 +2,14 @@ name: Do Not Merge
 
 on:
   pull_request:
-    types: [opened, reopened, synchronize, labeled, unlabeled]
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - labeled
+      - unlabeled
+      - ready_for_review
+      - converted_to_draft
 
 permissions: {}
 
@@ -11,15 +18,34 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Experimental or temporary PRs carry the `do-not-merge` label so CI stays
-  # red and prevents accidental merges into main until the label is removed.
+  # Required check on `main`:
+  # 1. Blocks any PR carrying the `do-not-merge` label.
+  # 2. Blocks auto-opened issue-intake / `lyjw131[bot]` PRs (`intake/*`,
+  #    `intake: auto-pr`, or author `lyjw131[bot]`) until they are Ready for
+  #    Review AND carry at least one non-bot human maintainer APPROVED review
+  #    on the current head commit.
   do-not-merge:
     runs-on: ubuntu-latest
     timeout-minutes: 3
-    permissions: {}
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
-      - name: Block merge
-        if: contains(github.event.pull_request.labels.*.name, 'do-not-merge')
+      - name: Checkout trusted main branch
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Evaluate merge & review gate
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HAS_DO_NOT_MERGE_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'do-not-merge') }}
         run: |
-          echo "::error::This PR carries the do-not-merge label. Remove the label before merging."
-          exit 1
+          if [ -f .github/scripts/issue-intake/review-gate.mjs ]; then
+            node .github/scripts/issue-intake/review-gate.mjs check
+          elif [ "$HAS_DO_NOT_MERGE_LABEL" = "true" ]; then
+            echo "::error::This PR carries the do-not-merge label. Remove the label before merging."
+            exit 1
+          fi
