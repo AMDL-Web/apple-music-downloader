@@ -49,11 +49,18 @@ Run what the change touches; the test layers and golden files are in
 | --- | --- |
 | Any Go code | the package's tests, then `make verify` |
 | Concurrency (jobs, media pools, events, SSE) | `make race` |
+| Desktop UI (`apps/desktop`) | `go run ./apps/desktop -data <tmp> -wrapper <addr> -theme dark\|light -shots <dir> [-submit <url>]` (or `-demo` if no wrapper is reachable) |
 | Web console | `make console-e2e` |
 | Docs | `go test ./tools/repocheck/` |
 | Scripts, hooks, release tooling | `make node-test` |
 | Decryption, wrapper guest, upgrades | `make temaridiff`, `make guestboot`, `make upgradecheck` |
 | Dockerfile, dependencies | `make docker`, `make vuln` |
+
+### UI reproduction & Before/After comparison
+
+- Whenever reproducing or fixing a user-visible UI bug in `apps/desktop`, `apps/console`, or `apps/site`, capture **real Before screenshots on unmodified `origin/main`** first and **real After screenshots on your branch** — never substitute synthetic/fake placeholder artwork when reproducing real cover-art, contrast, or layout bugs if a live wrapper or real asset is available.
+- For `apps/desktop` (native MyGO UI; rendering is cross-platform consistent aside from macOS sidebar vibrancy), run with an isolated `-data` directory and `-shots <dir>` (plus `-wrapper <addr> -submit "<apple-music-url>"` when a wrapper is available) to capture `Window.CapturePage()` PNGs in both dark and light themes where relevant, then clean up temporary data directories.
+- Present a side-by-side **Before | After** image comparison table in the PR's `## UI / Visual Evidence` section (or PR comment).
 
 Say what you could not verify and why.
 
