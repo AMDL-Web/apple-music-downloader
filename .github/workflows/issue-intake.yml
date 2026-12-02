@@ -297,6 +297,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      id-token: write
     steps:
       - name: Checkout trusted main branch
         uses: actions/checkout@v7
@@ -308,6 +309,17 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: "26"
+
+      - name: Authenticate to Vertex AI via keyless GCP OIDC (optional natural merge summary)
+        id: gcp_auth
+        if: ${{ vars.GCP_WIF_PROVIDER != '' && vars.GCP_SERVICE_ACCOUNT != '' }}
+        continue-on-error: true
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/cloud-platform
 
       - name: Mint minimal lyjw131[bot] token (issues:write, pull_requests:read)
         id: app
@@ -321,6 +333,10 @@ jobs:
       - name: Notify closing issues and sync release status
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
+          VERTEX_ACCESS_TOKEN: ${{ steps.gcp_auth.outputs.access_token }}
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          GCP_LOCATION: global
+          GEMINI_MODEL: gemini-4-hydrogen
         run: |
           node .github/scripts/issue-intake/publish.mjs \
             --mode pr-merged \
