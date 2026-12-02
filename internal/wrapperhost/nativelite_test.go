@@ -593,8 +593,8 @@ func TestNativePinProtocolV2ValidationAndFallback(t *testing.T) {
 	if BuiltinNative.ProtocolVersion != NativeProtocolVersion {
 		t.Fatalf("BuiltinNative.ProtocolVersion = %d, want %d", BuiltinNative.ProtocolVersion, NativeProtocolVersion)
 	}
-	if BuiltinNative.Tag != "runtime-fcae52cfc1dd" {
-		t.Fatalf("BuiltinNative.Tag = %q, want runtime-fcae52cfc1dd", BuiltinNative.Tag)
+	if BuiltinNative.Tag != "runtime-3320bd6aa8a7" {
+		t.Fatalf("BuiltinNative.Tag = %q, want runtime-3320bd6aa8a7", BuiltinNative.Tag)
 	}
 	for _, plat := range [][2]string{{"darwin", "arm64"}, {"linux", "amd64"}, {"windows", "amd64"}} {
 		if err := BuiltinNative.valid(plat[0], plat[1]); err != nil {
@@ -747,7 +747,7 @@ func TestNativeLiteV1UpgradePreservesAccountsAndBootsV2(t *testing.T) {
 	}
 	script := []byte("#!/bin/sh\nAMDL_FAKE_NATIVE_LITE=1 exec '" + exe + "' \"$@\"\n")
 	raw := fakeNativeRuntimeZip(t, "linux", script)
-	v2Pin := nativePinFor(raw, "linux", "amd64", "fcae52cfc1dd0d9b71021f050cd5ee5c48701324")
+	v2Pin := nativePinFor(raw, "linux", "amd64", "3320bd6aa8a748d08c73da7a46241e5b1dad818d")
 	in2, err := h.InstallNativeLite(context.Background(), &fakeFetcher{body: raw}, v2Pin, "linux", "amd64", time.Now(), nil)
 	if err != nil {
 		t.Fatalf("InstallNativeLite(v2): %v", err)
