@@ -1,0 +1,57 @@
+name: Feature request
+description: Suggest a new capability or improvement for AMDL
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for suggesting an improvement! Please search existing issues first to see if a similar request is already open or implemented.
+
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Affected product / surface
+      description: Select one or more AMDL components this request applies to.
+      multiple: true
+      options:
+        - CLI / TUI / MCP (apps/amdl)
+        - Server / API / Pipeline (amdl serve)
+        - Web Console (apps/console)
+        - Desktop App (apps/desktop)
+        - Docker / Packaging / Installers
+        - Website / Documentation (apps/site, docs/)
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What problem are you trying to solve, or what workflow is currently missing or awkward?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe how you would like AMDL to behave (CLI flags, config keys, API behavior, output paths, or UI changes).
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or workarounds
+      description: Any workarounds you currently use or alternative approaches you considered.
+    validations:
+      required: false
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Links, screenshots, or references to related issues or PRs.
+    validations:
+      required: false
