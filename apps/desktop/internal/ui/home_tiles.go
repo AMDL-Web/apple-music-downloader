@@ -87,7 +87,7 @@ func (a *App) hitTile(c *ui.Context, k *Tokens, h client.SearchHit, key string, 
 		art.Children(func() {
 			open := tileOpen(c, size, radius, h.Name)
 			if on {
-				if a.keyedRing(c) {
+				if a.keyedRing(c) && !a.artistFly.moving {
 					focusRing(open, radius)
 				}
 				if a.searchReveal && !a.artistFly.moving {

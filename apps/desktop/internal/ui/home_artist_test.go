@@ -1,7 +1,9 @@
 package ui
 
 import (
+	"bytes"
 	"encoding/json"
+	"image"
 	"net/http"
 	"sync"
 	"testing"
@@ -281,5 +283,99 @@ func TestArtistFlightScrolledOffStageFallsBackAndPushSnaps(t *testing.T) {
 	a.OpenJob("job-1")
 	if a.artistFly.moving {
 		t.Fatal("expected leaving ScreenHome via push to snap artist flight")
+	}
+}
+
+// Leaving an artist view with Escape after opening it keeps the artist as the
+// keyboard starting point without lighting a focus ring, matching Back from an
+// album; arrow keys still ring the chosen tile once pressed, and no ring paints
+// while the avatar flight is moving.
+func TestArtistEscapeAfterClickLeavesNoFocusRing(t *testing.T) {
+	artist := client.SearchHit{
+		Type:              "artist",
+		ID:                "3",
+		Name:              "Utada",
+		Genre:             "J-Pop",
+		ArtworkBgColor:    "3a2614",
+		ArtworkTextColor1: "ffffff",
+	}
+	a, _ := newTestApp(remoteSettings())
+	a.PageMotion = true
+	s := a.Store
+	s.SetOmniText("utada")
+	s.WantSearch("utada")
+	s.Search.Result = &client.SearchResult{
+		Artists: &client.HitGroup{Items: []client.SearchHit{artist}},
+	}
+	s.Search.Status = store.SearchReady
+	s.Search.Focus = "artists"
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	tt.SetScale(1)
+	tt.Advance(time.Second)
+
+	tileRect, ok := tt.Find("Utada")
+	if !ok {
+		t.Fatalf("artist tile not found in %q", tt.Texts())
+	}
+	// Sample a box slightly wider than the circular avatar so any focus ring
+	// (2 DIP wide, 1 DIP offset) sits cleanly inside.
+	pad := 10
+	ringBox := image.Rect(
+		max(0, int(tileRect.X)-pad),
+		max(0, int(tileRect.Y)-pad),
+		min(1280, int(tileRect.X+tileRect.W)+pad),
+		min(800, int(tileRect.Y+tileRect.H)+pad),
+	)
+	shot := func() []byte {
+		tt.Frame()
+		img := tt.Image()
+		return bytes.Clone(img.SubImage(ringBox).(*image.RGBA).Pix)
+	}
+	unringed := shot()
+
+	// Click the artist tile with the pointer and wait for forward flight to settle.
+	if err := tt.Click("Utada"); err != nil {
+		t.Fatalf("click artist: %v", err)
+	}
+	for range 90 {
+		tt.Advance(filmFrame)
+		if !a.artistFly.moving {
+			break
+		}
+	}
+	if a.artistFly.moving || a.artistFly.q != 1 {
+		t.Fatalf("forward flight did not settle: moving=%v q=%v", a.artistFly.moving, a.artistFly.q)
+	}
+
+	// Return with Escape and wait for reverse flight to settle.
+	tt.Key(0, ui.KeyEscape)
+	for range 90 {
+		tt.Advance(filmFrame)
+		if !a.artistFly.moving {
+			break
+		}
+	}
+	if a.artistFly.moving || a.artistFly.q != 0 {
+		t.Fatalf("reverse flight did not settle: moving=%v q=%v", a.artistFly.moving, a.artistFly.q)
+	}
+	if a.searchSel != store.HitKey(artist) {
+		t.Fatalf("searchSel = %q, want %q", a.searchSel, store.HitKey(artist))
+	}
+	if a.searchKeyed {
+		t.Fatal("Escape from artist view set searchKeyed=true; expected no focus ring")
+	}
+	if !bytes.Equal(shot(), unringed) {
+		t.Fatal("Escape from artist view left a focus ring on the artist avatar")
+	}
+
+	// Arrow navigation still rings the chosen artist tile once used.
+	tt.Key(0, ui.KeyDown)
+	tt.Advance(100 * time.Millisecond)
+	if !a.searchKeyed {
+		t.Fatal("KeyDown did not set searchKeyed=true")
+	}
+	if bytes.Equal(shot(), unringed) {
+		t.Fatal("KeyDown did not draw the keyboard focus ring on the artist avatar")
 	}
 }
