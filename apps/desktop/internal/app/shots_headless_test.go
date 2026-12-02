@@ -1,0 +1,181 @@
+//go:build !js
+
+package app
+
+import (
+	"image/png"
+	"io"
+	"log/slog"
+	"math"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	appui "amdl/apps/desktop/internal/ui"
+)
+
+func TestParseShotSize(t *testing.T) {
+	for _, tc := range []struct {
+		in      string
+		w, h    int
+		wantErr bool
+	}{
+		{"", defaultShotWidth, defaultShotHeight, false},
+		{"  ", defaultShotWidth, defaultShotHeight, false},
+		{"1280x800", 1280, 800, false},
+		{"1346X844", 1346, 844, false},
+		{" 820×560 ", 820, 560, false},
+		{"320x240", 320, 240, false},
+		{"1280", 0, 0, true},
+		{"1280x", 0, 0, true},
+		{"0x800", 0, 0, true},
+		{"319x240", 0, 0, true},
+		{"1280x239", 0, 0, true},
+		{"9000x800", 0, 0, true},
+		{"abcxdef", 0, 0, true},
+	} {
+		w, h, err := parseShotSize(tc.in)
+		if (err != nil) != tc.wantErr {
+			t.Errorf("parseShotSize(%q) err = %v, wantErr %v", tc.in, err, tc.wantErr)
+			continue
+		}
+		if !tc.wantErr && (w != tc.w || h != tc.h) {
+			t.Errorf("parseShotSize(%q) = (%d, %d), want (%d, %d)", tc.in, w, h, tc.w, tc.h)
+		}
+	}
+}
+
+func TestParseShotScale(t *testing.T) {
+	for _, tc := range []struct {
+		in       float64
+		explicit bool
+		want     float32
+		wantErr  bool
+	}{
+		{0, false, defaultShotScale, false},
+		{0, true, 0, true},
+		{1e-50, true, 0, true},
+		{0.1, true, 0, true},
+		{0.25, true, 0.25, false},
+		{1, true, 1, false},
+		{1.5, true, 1.5, false},
+		{2, true, 2, false},
+		{4, true, 4, false},
+		{-1, true, 0, true},
+		{4.5, true, 0, true},
+		{math.NaN(), true, 0, true},
+		{math.Inf(1), true, 0, true},
+	} {
+		got, err := parseShotScale(tc.in, tc.explicit)
+		if (err != nil) != tc.wantErr {
+			t.Errorf("parseShotScale(%v, %v) err = %v, wantErr %v", tc.in, tc.explicit, err, tc.wantErr)
+			continue
+		}
+		if !tc.wantErr && got != tc.want {
+			t.Errorf("parseShotScale(%v, %v) = %v, want %v", tc.in, tc.explicit, got, tc.want)
+		}
+	}
+}
+
+func TestRunValidatesHeadlessFlags(t *testing.T) {
+	if err := Run(Options{Headless: true}); err == nil {
+		t.Fatal("expected error when -headless is set without -shots")
+	}
+	if err := Run(Options{Headless: true, Shots: t.TempDir(), Size: "bad"}); err == nil {
+		t.Fatal("expected error for invalid -size")
+	}
+	if err := Run(Options{Headless: true, Shots: t.TempDir(), Scale: -2, ScaleSet: true}); err == nil {
+		t.Fatal("expected error for invalid -scale")
+	}
+	if err := Run(Options{Headless: true, Shots: t.TempDir(), Scale: 0, ScaleSet: true}); err == nil {
+		t.Fatal("expected error for explicit -scale 0")
+	}
+	if err := Run(Options{Shots: t.TempDir(), Size: "640x480"}); err == nil {
+		t.Fatal("expected error for headed -size below window minimum 820x560")
+	}
+}
+
+func TestHeadlessCapturesExactSizeAndPanel(t *testing.T) {
+	dir := t.TempDir()
+	a := &App{
+		opts:      Options{Demo: true, Theme: "dark", Shots: dir, Headless: true, Size: "1346x844", Scale: 1, ScaleSet: true},
+		shotW:     1346,
+		shotH:     844,
+		shotScale: 1,
+		quitCh:    make(chan struct{}),
+		log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	a.headless = newHeadlessLoop(a.shotW, a.shotH, a.shotScale)
+	if err := a.initView(); err != nil {
+		t.Fatalf("initView: %v", err)
+	}
+	if a.view.FlatBackdrop || !a.view.EdgeFades {
+		t.Fatal("headless capture must keep real backdrop and edge-fade shaders enabled by default")
+	}
+	// Skip CPU-interpreted shaders inside unit tests so `-race` runs stay fast;
+	// production -headless runs keep real shaders enabled during captureMain.
+	a.view.FlatBackdrop, a.view.EdgeFades = true, false
+
+	var capErr error
+	done := make(chan struct{})
+	a.headless.run(a, func() {
+		a.connect()
+		go func() {
+			defer close(done)
+			defer a.quitShots()
+
+			deadline := time.Now().Add(10 * time.Second)
+			for time.Now().Before(deadline) {
+				var loaded bool
+				a.headless.do(func() { loaded = a.store.Loaded || a.startErr != "" })
+				if loaded {
+					break
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+
+			a.runShotSetup(func() { a.view.Go(appui.ScreenQueue) })
+			if err := a.captureMain(filepath.Join(dir, "queue-dark.png")); err != nil {
+				capErr = err
+				return
+			}
+			a.runShotSetup(func() { a.view.Theme = "light"; a.setShotSize(820, 560) })
+			if err := a.captureMain(filepath.Join(dir, "queue-light-compact.png")); err != nil {
+				capErr = err
+				return
+			}
+			if err := a.capturePanelHeadless(filepath.Join(dir, "panel.png"), 150*time.Millisecond); err != nil {
+				capErr = err
+				return
+			}
+		}()
+	})
+	<-done
+	a.quit()
+
+	if capErr != nil {
+		t.Fatalf("headless capture failed: %v", capErr)
+	}
+	checkPNGSize := func(name string, wantW, wantH int) {
+		t.Helper()
+		f, err := os.Open(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatalf("open %s: %v", name, err)
+		}
+		defer f.Close()
+		cfg, err := png.DecodeConfig(f)
+		if err != nil {
+			t.Fatalf("decode %s: %v", name, err)
+		}
+		if cfg.Width != wantW || (wantH > 0 && cfg.Height != wantH) {
+			t.Errorf("%s dimensions = %dx%d, want %dx%d", name, cfg.Width, cfg.Height, wantW, wantH)
+		}
+		if wantH == 0 && cfg.Height <= 0 {
+			t.Errorf("%s height = %d, want > 0", name, cfg.Height)
+		}
+	}
+	checkPNGSize("queue-dark.png", 1346, 844)
+	checkPNGSize("queue-light-compact.png", 820, 560)
+	checkPNGSize("panel.png", appui.PanelWidth, 0)
+}

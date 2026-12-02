@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"image/png"
@@ -20,21 +21,23 @@ import (
 // shotTimeout bounds the wait for the first job list before capturing.
 const shotTimeout = 45 * time.Second
 
-// captureScreens walks the screens and writes each as a PNG into dir with
-// Window.CapturePage, which renders the view without screen recording
-// rights, then quits. It runs on its own goroutine.
-func (a *App) captureScreens(dir string) {
+// captureScreens walks the screens and writes each as a PNG into dir, using
+// Window.CapturePage in headed mode or ui.Tester in -headless mode, then quits.
+// It runs on its own goroutine.
+func (a *App) captureScreens(dir string) error {
+	defer a.quitShots()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		a.log.Error("shots", "error", err)
-		mygo.App.Quit()
-		return
+		return err
 	}
+	var errs []error
 	if err := renderSetupShots(dir, a.dirs); err != nil {
 		a.log.Error("setup shots", "error", err)
+		errs = append(errs, fmt.Errorf("setup shots: %w", err))
 	}
-	// The window keeps the size it last had; the shots compare with
-	// boards drawn at 1280×800.
-	a.post(func() { a.win.SetContentSize(1280, 800) })
+	// The window keeps the size it last had; the shots compare at the chosen
+	// size (1280×800 by default).
+	a.post(func() { a.setShotSize(a.shotW, a.shotH) })
 	loaded := make(chan bool, 1)
 	deadline := time.Now().Add(shotTimeout)
 	for time.Now().Before(deadline) {
@@ -52,26 +55,26 @@ func (a *App) captureScreens(dir string) {
 	// moving names the shots whose motion cover plays.
 	moving := map[string]bool{"07-home": true, "13-detail-done": true}
 	shot := func(name string, setup func(), settle time.Duration) {
-		a.post(setup)
+		a.runShotSetup(setup)
 		time.Sleep(settle)
-		img, err := a.win.CapturePage()
-		if err != nil {
-			a.log.Error("capture", "shot", name, "error", err)
-			return
-		}
 		path := filepath.Join(dir, name+".png")
-		if err := os.WriteFile(path, img, 0o644); err != nil {
+		if err := a.captureMain(path); err != nil {
 			a.log.Error("capture", "shot", name, "error", err)
+			errs = append(errs, fmt.Errorf("shot %s: %w", name, err))
 			return
 		}
 		fmt.Println("wrote", path)
 		if moving[name] {
-			a.motionStrip(dir, name)
+			if err := a.motionStrip(dir, name); err != nil {
+				errs = append(errs, fmt.Errorf("motion %s: %w", name, err))
+			}
 		}
 	}
 	// The test album downloads in well under a minute: the shots of a
 	// download under way go first, while it still runs.
-	a.shotPanel(filepath.Join(dir, "09-panel.png"))
+	if err := a.shotPanel(filepath.Join(dir, "09-panel.png")); err != nil {
+		errs = append(errs, fmt.Errorf("shot panel: %w", err))
+	}
 	shot("01-queue", func() { a.view.Go(appui.ScreenQueue) }, 1500*time.Millisecond)
 	var job string
 	shot("02-detail", func() {
@@ -83,12 +86,12 @@ func (a *App) captureScreens(dir string) {
 		a.view.OpenJob(job)
 	}, 3*time.Second)
 	shot("04-light", func() { a.view.Theme = "light"; a.view.Go(appui.ScreenQueue) }, 2000*time.Millisecond)
-	shot("05-compact", func() { a.view.Theme = a.opts.Theme; a.win.SetContentSize(820, 560) }, 2500*time.Millisecond)
+	shot("05-compact", func() { a.view.Theme = a.opts.Theme; a.setShotSize(820, 560) }, 2500*time.Millisecond)
 	shot("16-compact-light", func() { a.view.Theme = "light" }, 2000*time.Millisecond)
 	shot("17-files-compact", func() { a.view.Theme = a.opts.Theme; a.view.GoSettings("files") }, 1500*time.Millisecond)
 	shot("03-settings", func() {
 		a.view.Theme = a.opts.Theme
-		a.win.SetContentSize(1280, 800)
+		a.setShotSize(a.shotW, a.shotH)
 		a.view.GoSettings("connection")
 	}, 1500*time.Millisecond)
 	// A lookup only reads the catalog; the music video shows the row of a
@@ -117,31 +120,36 @@ func (a *App) captureScreens(dir string) {
 	shot("13-detail-done", func() { a.view.Theme = a.opts.Theme; a.view.OpenJob(job) }, 3*time.Second)
 	a.searchShots(shot)
 	time.Sleep(500 * time.Millisecond)
-	mygo.App.Quit()
+	return errors.Join(errs...)
 }
 
 // motionStrip renders the view as it stands without a window, half a
 // second of playback apart, with its motion cover playing: the window shows
 // stills where the desktop asks for less motion, and a render has
 // preferences of its own.
-func (a *App) motionStrip(dir, name string) {
+func (a *App) motionStrip(dir, name string) error {
 	var tt *ui.Tester
+	var errs []error
 	step := func(d time.Duration, path string) {
 		done := make(chan error, 1)
-		a.post(func() {
+		if !a.tryPost(func() {
 			if tt == nil {
-				tt = ui.NewTester(a.view.View, 1280, 800)
-				tt.SetScale(2)
+				tt = ui.NewTester(a.view.View, a.shotW, a.shotH)
+				tt.SetScale(a.shotScale)
 			}
+			tt.SetDark(a.headlessDark())
 			tt.Advance(d)
 			if path == "" {
 				done <- nil
 				return
 			}
 			done <- writePNG(path, tt.Image())
-		})
+		}) {
+			done <- errors.New("ui loop stopped during motion capture")
+		}
 		if err := <-done; err != nil {
 			a.log.Error("render", "path", path, "error", err)
+			errs = append(errs, err)
 		}
 	}
 	step(0, "") // asks for the player
@@ -155,6 +163,7 @@ func (a *App) motionStrip(dir, name string) {
 		}
 		step(0, filepath.Join(dir, fmt.Sprintf("%s-motion-%d.png", name, i)))
 	}
+	return errors.Join(errs...)
 }
 
 func writePNG(path string, img image.Image) error {
@@ -174,7 +183,15 @@ func writePNG(path string, img image.Image) error {
 const shotAlbum = "https://music.apple.com/cn/album/1858184006"
 
 // shotPanel opens the tray panel, writes it to path and closes it.
-func (a *App) shotPanel(path string) {
+func (a *App) shotPanel(path string) error {
+	if a.headless != nil {
+		if err := a.capturePanelHeadless(path, 1500*time.Millisecond); err != nil {
+			a.log.Error("capture", "shot", "panel", "error", err)
+			return err
+		}
+		fmt.Println("wrote", path)
+		return nil
+	}
 	opened := make(chan *mygo.Window, 1)
 	a.post(func() {
 		if a.panel == nil {
@@ -184,7 +201,7 @@ func (a *App) shotPanel(path string) {
 	})
 	p := <-opened
 	if p == nil {
-		return
+		return nil
 	}
 	time.Sleep(2500 * time.Millisecond)
 	img, err := p.CapturePage()
@@ -202,6 +219,7 @@ func (a *App) shotPanel(path string) {
 		}
 	})
 	time.Sleep(500 * time.Millisecond)
+	return err
 }
 
 // waitFinished waits, up to two minutes, until job id has stopped.
