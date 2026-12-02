@@ -1,0 +1,54 @@
+name: Feature request
+description: Suggest a new feature, enhancement, or workflow improvement for AMDL.
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for suggesting an improvement. You may write in English or Chinese.
+        See the [documentation](https://github.com/AMDL-Web/apple-music-downloader/blob/main/docs/README.md) and [contributing guidelines](https://github.com/AMDL-Web/apple-music-downloader/blob/main/CONTRIBUTING.md) for current capabilities and project conventions.
+
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Target product
+      description: Which part of AMDL does this request apply to?
+      multiple: true
+      options:
+        - Server / API / Pipeline (apps/amdl, internal/)
+        - CLI / TUI / MCP (apps/amdl)
+        - Web Console (apps/console)
+        - Desktop App (apps/desktop)
+        - Docker / Packaging
+        - Website (apps/site)
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary and use case
+      description: What problem are you trying to solve, or what workflow is currently missing?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe the expected behavior, configuration, CLI/API change, or UI change you would like to see.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Mention any workarounds, job hooks, or alternative designs you have considered.
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Add examples, mockups, screenshots, or links to related issues.

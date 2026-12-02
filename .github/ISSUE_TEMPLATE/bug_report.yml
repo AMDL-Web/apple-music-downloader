@@ -1,0 +1,125 @@
+name: Bug report
+description: Report a reproducible problem in AMDL (server, CLI, web console, desktop app, or packaging).
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. You may write in English or Chinese.
+        Please check the [documentation](https://github.com/AMDL-Web/apple-music-downloader/blob/main/docs/README.md) and [contributing guidelines](https://github.com/AMDL-Web/apple-music-downloader/blob/main/CONTRIBUTING.md) first, and **remove any tokens, cookies, or passwords** before pasting logs or screenshots.
+
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Affected product
+      description: Which part of AMDL is affected?
+      multiple: true
+      options:
+        - Server / CLI (apps/amdl)
+        - Web Console (apps/console)
+        - Desktop App (apps/desktop)
+        - Docker / Packaging
+        - Website (apps/site)
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: Describe the problem clearly and concisely.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: List the exact steps, commands, or Apple Music URL type (song, album, playlist, artist, station) needed to reproduce the issue.
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What did you expect to happen?
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: What happened instead?
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: AMDL version
+      description: Release tag, commit SHA, Docker image tag, or output of `amdl version`.
+      placeholder: e.g. v2.1.2
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: OS and architecture
+      placeholder: e.g. macOS 15 arm64, Ubuntu 24.04 x86_64, Windows 11 x86_64, Synology DSM 7
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install_method
+    attributes:
+      label: Installation method
+      options:
+        - Desktop app
+        - Binary / amdl service
+        - Docker / Compose
+        - Built from source
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: wrapper
+    attributes:
+      label: Wrapper setup
+      description: Select your wrapper setup if the issue involves downloads, accounts, or lyrics.
+      options:
+        - Managed native wrapper (amdl wrapper install / desktop setup)
+        - Managed QEMU wrapper
+        - External wrapper-manager v2
+        - External wrapper-lite
+        - Simulate mode (no wrapper)
+        - Not applicable / unknown
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or diagnostic output
+      description: Paste relevant error messages, logs, or `amdl doctor` output (redact any secrets first).
+      render: text
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context or screenshots
+      description: Add screenshots, config snippets (redacted), or any other helpful details.
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched existing issues and redacted any tokens, cookies, or passwords from logs and screenshots.
+          required: true

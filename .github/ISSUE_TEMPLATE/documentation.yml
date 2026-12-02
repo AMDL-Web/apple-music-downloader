@@ -1,0 +1,33 @@
+name: Documentation improvement
+description: Report missing, unclear, or outdated documentation.
+labels:
+  - documentation
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Help us keep the docs accurate and easy to follow. You may write in English or Chinese.
+        Browse the docs index in [docs/README.md](https://github.com/AMDL-Web/apple-music-downloader/blob/main/docs/README.md) and contribution workflow in [CONTRIBUTING.md](https://github.com/AMDL-Web/apple-music-downloader/blob/main/CONTRIBUTING.md).
+
+  - type: input
+    id: location
+    attributes:
+      label: Documentation page or file
+      description: File path (e.g. `docs/install.md`, `README.md`) or website URL.
+      placeholder: e.g. docs/deployment.md#the-wrapper
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What needs improvement?
+      description: Explain what is missing, outdated, or confusing.
+    validations:
+      required: true
+
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: Suggested change
+      description: Optionally share proposed wording, examples, or additional context.

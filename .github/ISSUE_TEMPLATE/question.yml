@@ -1,0 +1,39 @@
+name: Question / support request
+description: Ask a usage, configuration, or deployment question about AMDL.
+labels:
+  - question
+body:
+  - type: markdown
+    attributes:
+      value: |
+        You may write in English or Chinese.
+        Before opening an issue, consider checking the [documentation](https://github.com/AMDL-Web/apple-music-downloader/blob/main/docs/README.md) or [GitHub Discussions](https://github.com/AMDL-Web/apple-music-downloader/discussions). Please redact any tokens, cookies, or passwords before posting config or logs.
+
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Related product
+      description: Which part of AMDL is your question about?
+      multiple: true
+      options:
+        - Server / CLI (apps/amdl)
+        - Web Console (apps/console)
+        - Desktop App (apps/desktop)
+        - Docker / Compose / Wrapper
+        - Configuration / Hooks / Automation
+    validations:
+      required: true
+
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+      description: Describe what you are trying to do and where you got stuck.
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment and context
+      description: Share your AMDL version (`amdl version`), OS, installation method, and any relevant redacted config or `amdl doctor` output.

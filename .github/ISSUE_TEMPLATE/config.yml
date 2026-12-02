@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Discussions
+    url: https://github.com/AMDL-Web/apple-music-downloader/discussions
+    about: Ask general questions, share setups, or discuss ideas with the community.
+  - name: Documentation
+    url: https://github.com/AMDL-Web/apple-music-downloader/blob/main/docs/README.md
+    about: Browse installation, deployment, CLI, API, and configuration guides.
+  - name: Contributing Guidelines
+    url: https://github.com/AMDL-Web/apple-music-downloader/blob/main/CONTRIBUTING.md
+    about: Read branch, commit (DCO), test, and pull request conventions before contributing.
