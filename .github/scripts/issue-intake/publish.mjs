@@ -21,8 +21,10 @@ import {
   cleanText,
   countBotReplies,
   cut,
+  extractIssueImageUrls,
   githubRest,
   hasExistingOpComment,
+  isBotActor,
   latestHumanCommentId,
   listAllIssueComments,
   parseClosingIssues,
@@ -357,6 +359,13 @@ export async function publishIssueOutcome({
     });
 
     if (outcome.kind === 'handoff') {
+      const issueImageUrls = extractIssueImageUrls(
+        [
+          liveIssue.body ?? '',
+          ...liveComments.filter((c) => !isBotActor(c.user?.login ?? '')).map((c) => c.body ?? ''),
+        ],
+        4,
+      );
       t3Handoff = await dispatchT3HandoffWebhook({
         webhookUrl: t3WebhookUrl,
         webhookSecret: t3WebhookSecret,
@@ -368,6 +377,7 @@ export async function publishIssueOutcome({
           issueNumber,
           issueTitle: sanitizeUntrustedField(outcomePayload.issueTitle ?? liveIssue.title, 240),
           issueUrl: liveIssue.html_url ?? `https://github.com/${repoFullName}/issues/${issueNumber}`,
+          issueImageUrls,
           language: outcome.language,
           baseline: outcomePayload.baseline ?? null,
           dossier: normalizedDossier,
