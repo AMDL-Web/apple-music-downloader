@@ -187,6 +187,24 @@ type App struct {
 	searchSel    string
 	searchReveal bool
 	searchKeyed  bool
+	// gridFocus holds keyboard focus while browsing search results so
+	// arrow keys navigate the 2D grid without keeping a second focus ring
+	// on the search field. tabsTrack/activeTab and artistBack connect the
+	// top bar into the same vertical flow; tabsKeyed/backKeyed show their
+	// focus ring when entered via Up even if focus arrived after a click.
+	gridFocus          ui.Handle
+	tabsTrack          ui.Handle
+	activeTab          ui.Handle
+	artistBack         ui.Handle
+	focusGrid          bool
+	focusTabs          bool
+	focusArtistBack    bool
+	tabsKeyed          bool
+	backKeyed          bool
+	artistOpenedByKeys bool
+	// searchWidth is the results container's last laid-out width, in DIPs,
+	// so 2D grid navigation uses the exact rendered column count.
+	searchWidth float32
 	// keys are the window shortcuts' actions (shortcuts).
 	keys struct{ toggle, field, home, queue, library, settings, tune func() }
 	// groupsAt is when the search last changed tab, which groupsMoved asks
@@ -272,7 +290,7 @@ func (a *App) Go(s Screen) {
 		a.Store.CloseLibrary()
 	}
 	if s == ScreenHome {
-		a.focusField = true
+		a.requestFieldFocus()
 	}
 	if s == ScreenSettings && a.Settings.Mode == "" && a.set.pin == "" {
 		// With nothing set up, Connection is where Settings opens; once
@@ -331,7 +349,7 @@ func (a *App) Back() {
 		if a.Screen == ScreenAlbum {
 			a.revealAlbum()
 		}
-		a.focusField = true
+		a.requestFieldFocus()
 	}
 	a.Screen = to
 }

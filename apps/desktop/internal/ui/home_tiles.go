@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -34,14 +35,43 @@ func tileColumns(width float32) int { return tileFit(width, tileMin) }
 
 func tileFit(width, min float32) int { return max(3, int((width+tileGap)/(min+tileGap))) }
 
-// tileSize is the width of count tiles' tile when a row of them fills
-// width; count 0 is a row of any number.
-func tileSize(width float32, count int) float32 {
+// tileGridColumns is how many tiles a row of tileGrid holds at width; count > 0
+// is a whole group's length, which may fit snug on a single row.
+func tileGridColumns(width float32, count int) int {
 	n := tileColumns(width)
 	if count > n && count <= tileFit(width, tileSnug) {
 		n = count
 	}
-	return (width - float32(n-1)*tileGap) / float32(n)
+	return n
+}
+
+// gridCellWidth returns the largest float32 width for cols cells separated by
+// gap whose running float32 sum never exceeds width, matching flex Wrap's
+// left-to-right accumulation so float32 rounding never wraps the last cell onto
+// a new row.
+func gridCellWidth(width, gap float32, cols int) float32 {
+	if cols <= 1 {
+		return width
+	}
+	w := (width - float32(cols-1)*gap) / float32(cols)
+	fits := func(cell float32) bool {
+		sum := cell
+		for i := 1; i < cols; i++ {
+			sum += gap
+			sum += cell
+		}
+		return sum <= width
+	}
+	for w > 0 && !fits(w) {
+		w = math.Nextafter32(w, 0)
+	}
+	return w
+}
+
+// tileSize is the width of count tiles' tile when a row of them fills
+// width; count 0 is a row of any number.
+func tileSize(width float32, count int) float32 {
+	return gridCellWidth(width, tileGap, tileGridColumns(width, count))
 }
 
 // songGap is the room between song cards.
@@ -98,6 +128,7 @@ func (a *App) hitTile(c *ui.Context, k *Tokens, h client.SearchHit, key string, 
 			if open.Clicked() {
 				switch h.Type {
 				case "artist":
+					a.artistOpenedByKeys = open.FocusVisible()
 					a.openArtist(h, open.Bounds(), int(2*size))
 				case "album", "playlist":
 					a.openingFrom("hit:" + hk)
@@ -330,7 +361,7 @@ func (m markLook) copy(c *ui.Context) ui.Element {
 // songGrid lays songs out as cards, rows filling width.
 func (a *App) songGrid(c *ui.Context, k *Tokens, hits []client.SearchHit, sel *client.SearchHit, width float32) {
 	cols := songColumns(width)
-	cw := (width - songGap*float32(cols-1)) / float32(cols)
+	cw := gridCellWidth(width, songGap, cols)
 	ui.Row(c).Width(width).Wrap().Gap(songGap).Children(func() {
 		for i, h := range hits {
 			a.songCard(c, k, h, a.tileKey("songs", i), sel, cw)

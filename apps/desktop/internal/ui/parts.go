@@ -205,16 +205,16 @@ func buttonRoom(c *ui.Context, k *Tokens, kind buttonKind, text, room string, ic
 // segmented is the design's segmented control, every switch between
 // options in the app: a capsule track whose chosen segment is filled, as
 // the search's tabs. colors may tint a segment's label, as Failed in red.
-func segmented(c *ui.Context, k *Tokens, key string, selected *int, labels []string, colors map[int]ui.Color) {
-	segmentedRoom(c, k, key, selected, labels, labels, colors)
+func segmented(c *ui.Context, k *Tokens, key string, selected *int, labels []string, colors map[int]ui.Color) (track, active ui.Element) {
+	return segmentedRoom(c, k, key, selected, labels, labels, colors)
 }
 
 // segmentedRoom is segmented for labels that carry a number: each segment
 // keeps the room of its room label, the widest the label gets, in tabular
 // digits, so a count changing moves neither the other segments nor the
 // track's edge.
-func segmentedRoom(c *ui.Context, k *Tokens, key string, selected *int, labels, room []string, colors map[int]ui.Color) {
-	segmentedTips(c, k, key, selected, labels, room, colors, nil)
+func segmentedRoom(c *ui.Context, k *Tokens, key string, selected *int, labels, room []string, colors map[int]ui.Color) (track, active ui.Element) {
+	return segmentedTips(c, k, key, selected, labels, room, colors, nil)
 }
 
 // segmentSlide is how the fill goes from the segment left to the one
@@ -224,10 +224,11 @@ var segmentSlide = ui.Animation{Spring: ui.SpringOptions{Duration: 300 * time.Mi
 // segmentedTips is segmentedRoom with a tooltip on each segment that has
 // one in tips. The fill is painted on the track, under the labels, and
 // slides to the chosen segment's box as the last frame laid it out; a
-// segment not laid out yet fills itself.
-func segmentedTips(c *ui.Context, k *Tokens, key string, selected *int, labels, room []string, colors map[int]ui.Color, tips []string) {
+// segment not laid out yet fills itself. It returns the track and the
+// currently selected segment.
+func segmentedTips(c *ui.Context, k *Tokens, key string, selected *int, labels, room []string, colors map[int]ui.Color, tips []string) (track, active ui.Element) {
 	s := ui.SegmentedBase(c.Key(key), selected, len(labels))
-	track := s.Track.Height(groupRow).Padding(3).Gap(4).Radius(radiusFull).Background(k.Wash).AlignItems(ui.Center)
+	track = s.Track.Height(groupRow).Padding(3).Gap(4).Radius(radiusFull).Background(k.Wash).AlignItems(ui.Center)
 	var chosen ui.Rect
 	track.Children(func() {
 		for i, l := range labels {
@@ -241,6 +242,7 @@ func segmentedTips(c *ui.Context, k *Tokens, key string, selected *int, labels, 
 			}
 			switch {
 			case i == *selected:
+				active = seg
 				fg = k.PillInk
 				if chosen = seg.LayoutBounds(); chosen.W <= 0 {
 					seg.Background(k.Pill)
@@ -267,6 +269,7 @@ func segmentedTips(c *ui.Context, k *Tokens, key string, selected *int, labels, 
 			p.Fill(ui.Rect{X: r.X + x, Y: r.Y + y, W: w, H: h}, k.Pill, radiusFull)
 		})
 	}
+	return track, active
 }
 
 // toggle is a switch in the design's look.
