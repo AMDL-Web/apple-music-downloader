@@ -308,7 +308,7 @@ test('triage: locked labels, deleted issue, issues.edited, reject_junk, and fail
     vertexAccessToken: 'tok',
     gcpProjectId: 'proj',
     fetchImpl: async (url) => {
-      if (String(url).includes('aiplatform.googleapis.com')) {
+      if (new URL(String(url)).hostname === 'aiplatform.googleapis.com') {
         return new Response('rate limited', { status: 429 });
       }
       return mkFetch({ title: 'Valid question', body: 'How to set ALAC?' })(url);
@@ -327,7 +327,7 @@ test('triage: locked labels, deleted issue, issues.edited, reject_junk, and fail
     vertexAccessToken: 'tok',
     gcpProjectId: 'proj',
     fetchImpl: async (url) => {
-      if (String(url).includes('aiplatform.googleapis.com')) {
+      if (new URL(String(url)).hostname === 'aiplatform.googleapis.com') {
         return new Response(
           JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({ verdict: 'reject_junk', tightenedAudit: false, reason: 'Off-topic meme' }) }] } }] }),
           { status: 200 },
@@ -407,7 +407,7 @@ test('publish: blocks unaudited/missing-reply handoff, enforces live locks, idem
     fetchImpl: mkFetch({}),
   });
   assert.equal(unaudited.action, 'blocked_missing_reply');
-  assert.equal(calls.filter((c) => c.u.includes('t3.example.test')).length, 0);
+  assert.equal(calls.filter((c) => new URL(c.u).hostname === 't3.example.test').length, 0);
   assert.equal(calls.filter((c) => c.u.includes('/comments') && c.method === 'POST').length, 0);
 
   // 2. Closed or locked issue aborts with ZERO writes
