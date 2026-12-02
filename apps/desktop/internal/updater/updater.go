@@ -490,7 +490,7 @@ func (u *Updater) finishCheck(manual bool, rel *Release, err error) {
 	if err != nil {
 		if manual {
 			u.State = PhaseFailed
-			u.Err = err.Error()
+			u.Err = formatUpdateError(err, stageCheck, u.Current, u.Prefs.Prereleases)
 		}
 		if u.Prefs.AutoCheck && u.CanCheck() {
 			u.schedule(u.deps.RetryInterval)
@@ -586,7 +586,7 @@ func (u *Updater) beginInstall(rel *Release) {
 					return
 				}
 				u.State = PhaseFailed
-				u.Err = err.Error()
+				u.Err = formatUpdateError(err, stageInstall, u.Current, u.Prefs.Prereleases)
 				if u.Prefs.AutoCheck && u.CanCheck() {
 					u.schedule(u.deps.RetryInterval)
 				}
