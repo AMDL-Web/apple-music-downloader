@@ -99,7 +99,7 @@ func paletteBackdrop(k *Tokens, pal Palette, home bool) widgets.Backdrop {
 	}
 	b := widgets.Backdrop{Ground: k.Ground, Strength: strength, Height: height}
 	if pal.OK {
-		b.Light, b.Deep = pal.Bg, pal.Bg.Mix(ui.Hex("#05081f"), 0.65)
+		b.Light, b.Deep = backdropColors(k.Ground, pal.Bg, strength, ui.Hex("#05081f"), 0.65, min(strength*1.45, 1), k.Dark, true)
 	}
 	return b
 }
@@ -112,18 +112,36 @@ type heroColors struct {
 }
 
 func heroColorsFor(pal Palette, k *Tokens) heroColors {
-	under := k.Ground
-	if pal.OK {
-		under = k.Ground.Mix(pal.Bg, 0.45)
-	}
 	h := heroColors{title: k.Fg, meta: k.Muted, label: k.Accent, accent: AccentFor(pal, k), ink: k.Ink}
-	if pal.OK {
-		h.title = Readable(pal.Text1, under, k)
-		h.meta = Readable(pal.Text2, under, k)
-		h.label = Readable(pal.Text3, under, k)
-		if deep := pal.Bg.Mix(ui.Hex("#05081f"), 0.6); Contrast(deep, h.title) >= 4.5 {
-			h.ink = deep
+	if !pal.OK {
+		return h
+	}
+	b := paletteBackdrop(k, pal, false)
+	da := min(b.Strength*1.45, 1)
+	lightBg := b.Ground.Mix(b.Light, b.Strength)
+	deepBg := b.Ground.Mix(b.Deep, da)
+	bothBg := lightBg.Mix(b.Deep, da)
+	samples := [4]ui.Color{b.Ground, lightBg, deepBg, bothBg}
+	h.title = ReadableOn(pal.Text1, k, samples[:]...)
+	// Stat labels and units render hc.meta at 0.8 alpha over the backdrop.
+	h.meta = readableWithAlpha(pal.Text2, 0.8, k, samples[:]...)
+	h.label = ReadableOn(pal.Text3, k, samples[:]...)
+	inkOK := func(ink ui.Color) bool {
+		if Contrast(ink, h.title) < 4.5 {
+			return false
 		}
+		// artButton drops to 0.92 opacity on hover, blending with the backdrop.
+		for _, bg := range samples {
+			if Contrast(bg.Mix(ink, 0.92), bg.Mix(h.title, 0.92)) < 4.5 {
+				return false
+			}
+		}
+		return true
+	}
+	if deep := pal.Bg.Mix(ui.Hex("#05081f"), 0.6); inkOK(deep) {
+		h.ink = deep
+	} else if !inkOK(h.ink) {
+		h.ink = ReadableOn(h.ink, k, h.title)
 	}
 	return h
 }

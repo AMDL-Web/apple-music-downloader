@@ -172,14 +172,95 @@ func Contrast(a, b ui.Color) float64 {
 // Readable returns fg when it reads at 4.5:1 on bg, else whichever of the
 // theme's text colors reads better.
 func Readable(fg, bg ui.Color, k *Tokens) ui.Color {
-	if fg.A != 0 && Contrast(fg, bg) >= 4.5 {
+	return ReadableOn(fg, k, bg)
+}
+
+// ReadableOn returns fg when it reads at 4.5:1 across every background in
+// bgs, else whichever of the theme's text colors has the stronger worst-case
+// contrast. Translucent fg colors are composited over each bg before measuring.
+func ReadableOn(fg ui.Color, k *Tokens, bgs ...ui.Color) ui.Color {
+	if len(bgs) == 0 {
+		return k.Fg
+	}
+	minContrast := func(c ui.Color) float64 {
+		best := math.MaxFloat64
+		for _, bg := range bgs {
+			eff := c
+			if c.A < 255 {
+				eff = bg.Mix(c.Alpha(1), float32(c.A)/255)
+			}
+			if r := Contrast(eff, bg); r < best {
+				best = r
+			}
+		}
+		return best
+	}
+	if fg.A != 0 && minContrast(fg) >= 4.5 {
 		return fg
 	}
 	light, dark := DarkTokens.Fg, LightTokens.Fg
-	if Contrast(light, bg) >= Contrast(dark, bg) {
+	if minContrast(light) >= minContrast(dark) {
 		return light
 	}
 	return dark
+}
+
+// readableWithAlpha checks fg at alpha against bgs and returns the opaque fg
+// when it stays at 4.5:1, else the theme fallback from ReadableOn.
+func readableWithAlpha(fg ui.Color, alpha float32, k *Tokens, bgs ...ui.Color) ui.Color {
+	if fg.A == 0 {
+		return ReadableOn(fg, k, bgs...)
+	}
+	scaled := fg.Alpha(float32(fg.A) / 255 * alpha)
+	if got := ReadableOn(scaled, k, bgs...); got == scaled {
+		return fg
+	} else {
+		return got
+	}
+}
+
+// Dark backdrops keep the canvas dark enough for light text (including Muted
+// controls such as the title bar's back button even with shader dither); light
+// backdrops stay bright enough for dark text.
+const (
+	darkBackdropMaxLum  = 0.045
+	lightBackdropMinLum = 0.320
+)
+
+// backdropColors derives the light and deep tint colors over ground so the
+// resulting backdrop stays within the theme's readable luminance range.
+func backdropColors(ground, bg ui.Color, strength float32, deepTarget ui.Color, deepMix, deepStrength float32, dark, overlap bool) (light, deep ui.Color) {
+	if bg.A == 0 {
+		return bg, ui.Color{}
+	}
+	fits := func(c ui.Color) bool {
+		d := c.Mix(deepTarget, deepMix)
+		lightBg := ground.Mix(c, strength)
+		deepBg := ground.Mix(d, deepStrength)
+		lp, dp := luminance(lightBg), luminance(deepBg)
+		bp := lp
+		if overlap {
+			bp = luminance(lightBg.Mix(d, deepStrength))
+		}
+		if dark {
+			return lp <= darkBackdropMaxLum && dp <= darkBackdropMaxLum && bp <= darkBackdropMaxLum
+		}
+		return lp >= lightBackdropMinLum && dp >= lightBackdropMinLum && bp >= lightBackdropMinLum
+	}
+	if fits(bg) {
+		return bg, bg.Mix(deepTarget, deepMix)
+	}
+	lo, hi := float32(0), float32(1)
+	for range 16 {
+		mid := (lo + hi) / 2
+		if fits(ground.Mix(bg, mid)) {
+			lo = mid
+		} else {
+			hi = mid
+		}
+	}
+	light = ground.Mix(bg, lo)
+	return light, light.Mix(deepTarget, deepMix)
 }
 
 // AccentFor is the color an album's progress bars take: the first of its
