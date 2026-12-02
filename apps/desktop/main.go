@@ -17,9 +17,17 @@ func main() {
 	flag.StringVar(&opts.Wrapper, "wrapper", "", "run the backend here with this wrapper, without saving it")
 	flag.StringVar(&opts.Theme, "theme", "", "force light or dark")
 	flag.StringVar(&opts.Shots, "shots", "", "capture every screen into this directory, then quit")
+	flag.BoolVar(&opts.Headless, "headless", false, "with -shots, render screens offscreen without opening a window")
+	flag.StringVar(&opts.Size, "size", "", "with -shots, live capture size as WxH in DIPs (default 1280x800; staged setup shots keep fixed sizes)")
+	flag.Float64Var(&opts.Scale, "scale", 2, "with -headless, live capture pixel scale factor in [0.25, 4] (default 2)")
 	flag.StringVar(&opts.Submit, "submit", "", "with -shots, download this link first")
 	flag.BoolVar(&opts.Demo, "demo", false, "run on a made-up backend in memory, as the browser build does")
 	flag.Parse()
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "scale" {
+			opts.ScaleSet = true
+		}
+	})
 	// A browser has nothing else to run on.
 	opts.Demo = opts.Demo || runtime.GOOS == "js"
 	if err := app.Run(opts); err != nil {

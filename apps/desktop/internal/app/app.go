@@ -6,6 +6,7 @@ package app
 import (
 	"cmp"
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"os"
@@ -43,6 +44,16 @@ type Options struct {
 	Theme string
 	// Shots captures every screen into this directory as PNGs, then quits.
 	Shots string
+	// Headless renders -shots offscreen via MyGo's ui.Tester without opening
+	// a window, avoiding window-manager resizing or focus stealing.
+	Headless bool
+	// Size sets the default live capture size in DIPs as "WxH" (default 1280x800).
+	Size string
+	// Scale sets the live capture pixel scale factor for -headless (default 2).
+	Scale float64
+	// ScaleSet reports whether Scale was explicitly provided (so 0 is rejected
+	// instead of falling back to the default).
+	ScaleSet bool
 	// Submit downloads this link once the list loads, before the shots.
 	Submit string
 	// Demo runs the app on a made-up backend in memory (package demo), as
@@ -52,10 +63,14 @@ type Options struct {
 
 // App is the running desktop app. Its fields belong to the UI thread.
 type App struct {
-	opts     Options
-	log      *slog.Logger
-	dirs     mode.Dirs
-	settings mode.Settings
+	opts      Options
+	shotW     int
+	shotH     int
+	shotScale float32
+	headless  *headlessLoop
+	log       *slog.Logger
+	dirs      mode.Dirs
+	settings  mode.Settings
 	// wrapperApplied is set when Apply changed the wrapper address: the next
 	// start of this computer's backend writes it to config.yaml.
 	wrapperApplied bool
@@ -75,13 +90,15 @@ type App struct {
 	// standaloneBackend is the backend standalone mode runs or uses.
 	standaloneBackend
 	// demo is the backend the demo runs on, or nil.
-	demo     *demo.Backend
-	starting bool
-	startErr string
+	demo       *demo.Backend
+	demoCancel context.CancelFunc
+	starting   bool
+	startErr   string
 	// gen counts connections, so a backend that finishes starting after the
 	// settings changed again is stopped instead of used.
 	gen      int
 	quitting bool
+	quitCh   chan struct{}
 	// menuSet is set once the menu bar is installed, with the sidebar's
 	// state its item names in menuSidebar (syncMenu).
 	menuSet, menuSidebar bool
@@ -91,7 +108,32 @@ type App struct {
 
 // Run runs the app until it quits.
 func Run(opts Options) error {
-	a := &App{opts: opts, log: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))}
+	shotW, shotH, err := parseShotSize(opts.Size)
+	if err != nil {
+		return err
+	}
+	shotScale, err := parseShotScale(opts.Scale, opts.ScaleSet)
+	if err != nil {
+		return err
+	}
+	if opts.Headless {
+		if opts.Shots == "" {
+			return errors.New("-headless requires -shots")
+		}
+		if runtime.GOOS == "js" {
+			return errors.New("-headless is not supported in the browser build")
+		}
+	} else if opts.Size != "" && (shotW < minHeadedWidth || shotH < minHeadedHeight) {
+		return errors.New("headed -size must be at least 820x560; use -headless for smaller captures")
+	}
+	a := &App{
+		opts:      opts,
+		shotW:     shotW,
+		shotH:     shotH,
+		shotScale: shotScale,
+		quitCh:    make(chan struct{}),
+		log:       slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
+	}
 	mygo.App.SetName("AMDL")
 	if opts.DataDir != "" {
 		// A test run downloads under its own directory too, not into the
@@ -101,16 +143,17 @@ func Run(opts Options) error {
 		mygo.App.SetPath(mygo.PathCache, filepath.Join(opts.DataDir, "cache"))
 		mygo.App.SetPath(mygo.PathLogs, filepath.Join(opts.DataDir, "logs"))
 	}
+	if opts.Headless {
+		return a.runHeadless()
+	}
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { a.quit() })
 	mygo.App.WhenReady(a.ready)
 	return mygo.App.Run()
 }
 
-func (a *App) ready() {
+func (a *App) initView() error {
 	if err := a.load(); err != nil {
-		mygo.Dialog.Error("AMDL cannot start", err.Error())
-		mygo.App.Quit()
-		return
+		return err
 	}
 	if err := appui.RegisterFonts(); err != nil {
 		// The system's monospace face stands in; the app still works.
@@ -127,7 +170,6 @@ func (a *App) ready() {
 	a.view = &appui.App{Store: a.store, Art: art, Settings: a.settings, Dirs: dirs, Act: a, Theme: a.opts.Theme, Demo: a.demo != nil, PageMotion: a.opts.Shots == "", EdgeFades: true}
 	a.view.Motion = motion.New(a.post, filepath.Join(dirs.Cache, "motion"), a.log)
 	a.view.ScrollbarsAlways = scrollbarsAlways()
-	a.view.Capture = func() ([]byte, error) { return a.win.CapturePage() }
 	deps := setup.SystemDeps(dirs.Resources, wrapperhost.Home{Dir: a.wrapperDir()},
 		wrapperhost.Releases{Client: &http.Client{}}, func(ctx context.Context) (wrapperhost.Pin, error) {
 			pin, _, err := wrapperhost.CurrentPin(ctx, &http.Client{})
@@ -150,7 +192,6 @@ func (a *App) ready() {
 	a.view.Updater = a.updater
 	a.view.Opaque = a.opaque()
 	a.appearance = appearanceOf(a.view)
-	mygo.Theme.SetSource(a.appearance)
 	a.findFFmpeg()
 	switch {
 	case a.settings.Mode == "":
@@ -161,10 +202,25 @@ func (a *App) ready() {
 	default:
 		a.view.FocusField()
 	}
+	return nil
+}
+
+func (a *App) ready() {
+	if err := a.initView(); err != nil {
+		mygo.Dialog.Error("AMDL cannot start", err.Error())
+		mygo.App.Quit()
+		return
+	}
+	a.view.Capture = func() ([]byte, error) { return a.win.CapturePage() }
+	mygo.Theme.SetSource(a.appearance)
+	winW, winH := defaultShotWidth, defaultShotHeight
+	if a.opts.Shots != "" {
+		winW, winH = a.shotW, a.shotH
+	}
 	a.win = mygo.NewWindow(mygo.WindowOptions{
 		Title:           "AMDL",
-		Width:           1280,
-		Height:          800,
+		Width:           winW,
+		Height:          winH,
 		MinWidth:        820,
 		MinHeight:       560,
 		StateKey:        "main",
@@ -204,7 +260,7 @@ func (a *App) ready() {
 		a.updater.Start()
 	}
 	if a.opts.Shots != "" {
-		go a.captureScreens(a.opts.Shots)
+		go func() { _ = a.captureScreens(a.opts.Shots) }()
 	}
 }
 
@@ -213,8 +269,10 @@ func (a *App) ready() {
 // backend and keeps its settings in memory.
 func (a *App) load() error {
 	if a.opts.Demo {
+		ctx, cancel := context.WithCancel(context.Background())
+		a.demoCancel = cancel
 		a.demo = demo.New(time.Now)
-		a.demo.Start(context.Background())
+		a.demo.Start(ctx)
 		a.settings = mode.DefaultSettings()
 		a.settings.Mode, a.settings.RemoteURL = mode.Remote, demo.Address
 		return nil
@@ -325,6 +383,15 @@ func appearanceOf(v *appui.App) mygo.ThemeSource {
 // post runs fn on the UI thread, then refreshes what the shell shows, and
 // redraws the window.
 func (a *App) post(fn func()) {
+	_ = a.tryPost(fn)
+}
+
+// tryPost queues fn on the UI thread and reports whether it was accepted.
+// In headless mode it returns false once the UI loop has exited.
+func (a *App) tryPost(fn func()) bool {
+	if a.headless != nil {
+		return a.headless.tryPost(fn)
+	}
 	a.win.Update(func() {
 		fn()
 		if a.shell != nil {
@@ -334,6 +401,14 @@ func (a *App) post(fn func()) {
 			a.panel.Invalidate()
 		}
 	})
+	return true
+}
+
+func (a *App) stopCh() <-chan struct{} {
+	if a.headless != nil {
+		return a.headless.done
+	}
+	return a.quitCh
 }
 
 // togglePanel opens the tray icon's panel next to the icon, or closes it.
@@ -367,6 +442,9 @@ func (a *App) togglePanel() {
 }
 
 func (a *App) showWindow() {
+	if a.win == nil {
+		return
+	}
 	a.win.Show()
 	a.win.Focus()
 }
@@ -406,6 +484,9 @@ func (a *App) quit() {
 		return
 	}
 	a.quitting = true
+	if a.quitCh != nil {
+		close(a.quitCh)
+	}
 	if a.updater != nil {
 		a.updater.Close()
 	}
@@ -424,5 +505,8 @@ func (a *App) quit() {
 		// The backend saves its state and stops its workers; unfinished
 		// jobs resume on the next launch.
 		a.stopBackend(a.backend)
+	}
+	if a.demoCancel != nil {
+		a.demoCancel()
 	}
 }

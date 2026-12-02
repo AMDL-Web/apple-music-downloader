@@ -49,7 +49,7 @@ Run what the change touches; the test layers and golden files are in
 | --- | --- |
 | Any Go code | the package's tests, then `make verify` |
 | Concurrency (jobs, media pools, events, SSE) | `make race` |
-| Desktop UI (`apps/desktop`) | `go run ./apps/desktop -data <tmp> -wrapper <addr> -theme dark\|light -shots <dir> [-submit <url>]` (or `-demo` if no wrapper is reachable) |
+| Desktop UI (`apps/desktop`) | `go run ./apps/desktop -headless -size <WxH> -scale <S> -data <tmp> -wrapper <addr> -theme dark\|light -shots <dir> [-submit <url>]` (or `-demo` if no wrapper is reachable) |
 | Web console | `make console-e2e` |
 | Docs | `go test ./tools/repocheck/` |
 | Scripts, hooks, release tooling | `make node-test` |
@@ -59,7 +59,11 @@ Run what the change touches; the test layers and golden files are in
 ### UI reproduction & Before/After comparison
 
 - Whenever reproducing or fixing a user-visible UI bug in `apps/desktop`, `apps/console`, or `apps/site`, capture **real Before screenshots on unmodified `origin/main`** first and **real After screenshots on your branch** — never substitute synthetic/fake placeholder artwork when reproducing real cover-art, contrast, or layout bugs if a live wrapper or real asset is available.
-- For `apps/desktop` (native MyGO UI; rendering is cross-platform consistent aside from macOS sidebar vibrancy), run with an isolated `-data` directory and `-shots <dir>` (plus `-wrapper <addr> -submit "<apple-music-url>"` when a wrapper is available) to capture `Window.CapturePage()` PNGs in both dark and light themes where relevant, then clean up temporary data directories.
+- For `apps/desktop` (native MyGO UI; rendering is cross-platform consistent aside from macOS sidebar vibrancy):
+  - **Default to headless offscreen rendering** (`-headless -size <WxH> -scale <S> -shots <dir>`) with an isolated `-data` directory (plus `-wrapper <addr> -submit "<apple-music-url>"` when a wrapper is available). Headless mode drives the real backend and real artwork without opening a window, avoiding tiling window managers distorting aspect ratios or stealing focus.
+  - **Match the reported bug image's aspect ratio and zoom**: pick `-size <WxH>` (and `-scale`, e.g., `1` or `2`) to match the bug screenshot's proportions/framing as closely as possible (default `1280x800` when no bug screenshot was provided), and keep Before/After shots at identical dimensions and zoom.
+  - Use headed mode (omit `-headless`) only when investigating OS window-manager, native titlebar/traffic-lights, tray flyout, vibrancy, or compositor-specific bugs.
+  - Clean up temporary `-data` and screenshot directories after uploading/inspecting.
 - Present a side-by-side **Before | After** image comparison table in the PR's `## UI / Visual Evidence` section (or PR comment).
 
 Say what you could not verify and why.

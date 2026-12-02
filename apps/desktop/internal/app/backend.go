@@ -128,7 +128,7 @@ func (a *App) startLocal(gen int, old *ownBackend) {
 			a.stopBackend(old)
 		}
 		own, shared, err := startOrAttach(b)
-		a.post(func() {
+		posted := a.tryPost(func() {
 			if gen != a.gen || a.quitting {
 				if own != nil {
 					go a.stopBackend(own)
@@ -143,6 +143,9 @@ func (a *App) startLocal(gen int, old *ownBackend) {
 			}
 			a.useLocal(gen, b, own, shared)
 		})
+		if !posted && own != nil {
+			a.stopBackend(own)
+		}
 	}()
 }
 
@@ -174,11 +177,25 @@ func (a *App) useLocal(gen int, b local.Backend, own *ownBackend, shared local.R
 // its own, so the queue carries on while the app is open.
 func (a *App) watchShared(gen int, b local.Backend, url string) {
 	var gone time.Time
+	stop := a.stopCh()
 	for {
-		time.Sleep(sharedPoll)
+		timer := time.NewTimer(sharedPoll)
+		select {
+		case <-stop:
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
 		current := make(chan bool, 1)
-		a.post(func() { current <- a.gen == gen && !a.quitting })
-		if !<-current {
+		if !a.tryPost(func() { current <- a.gen == gen && !a.quitting }) {
+			return
+		}
+		select {
+		case ok := <-current:
+			if !ok {
+				return
+			}
+		case <-stop:
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -189,7 +206,7 @@ func (a *App) watchShared(gen int, b local.Backend, url string) {
 		}
 		own, shared, err := startOrAttach(b)
 		done := make(chan bool, 1)
-		a.post(func() {
+		posted := a.tryPost(func() {
 			if a.gen != gen || a.quitting {
 				if own != nil {
 					go a.stopBackend(own)
@@ -207,7 +224,18 @@ func (a *App) watchShared(gen int, b local.Backend, url string) {
 			a.useLocal(gen, b, own, shared)
 			done <- true
 		})
-		if <-done {
+		if !posted {
+			if own != nil {
+				a.stopBackend(own)
+			}
+			return
+		}
+		select {
+		case finished := <-done:
+			if finished {
+				return
+			}
+		case <-stop:
 			return
 		}
 	}
