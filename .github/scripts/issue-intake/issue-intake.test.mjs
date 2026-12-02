@@ -31,6 +31,7 @@ import {
 } from './outbound-guard.mjs';
 import {
   dispatchT3HandoffWebhook,
+  isImmediateLivePr,
   publishIssueOutcome,
   publishPrMerged,
   publishReleaseCallbacks,
@@ -818,4 +819,180 @@ test('dual-track handoff: routes research proposals to intake: researching and s
   assert.equal(impl.webhookBody?.handoffMode, 'implement');
   assert.equal(impl.webhookBody?.dossier?.mode, 'implement');
   assert.ok(impl.events.indexOf('label:intake: handoff') < impl.events.indexOf('webhook'));
+});
+
+test('pr-merged callback: posts deterministic milestone reply and distinguishes immediate-live repo PRs from release-bound PRs', async () => {
+  assert.equal(isImmediateLivePr([{ filename: '.github/ISSUE_TEMPLATE/bug_report.yml' }, { filename: 'docs/cli.md' }]), true);
+  assert.equal(isImmediateLivePr([{ filename: '.github/ISSUE_TEMPLATE/bug_report.yml' }, { filename: 'internal/jobs/jobs.go' }]), false);
+  assert.equal(isImmediateLivePr([]), false);
+  assert.equal(isImmediateLivePr(Array.from({ length: 100 }, () => ({ filename: 'docs/a.md' }))), false);
+
+  const runMerge = async ({ prFiles, issueTitle, existingComments = [] }) => {
+    const postedBodies = [];
+    const addedLabels = [];
+    const fetchImpl = async (url, init = {}) => {
+      const u = String(url);
+      const method = (init.method || 'GET').toUpperCase();
+      if (u.includes('/pulls/163/files')) {
+        return new Response(JSON.stringify(prFiles), { status: 200 });
+      }
+      if (u.includes('/issues/162/comments') && method === 'GET') {
+        return new Response(JSON.stringify(existingComments), { status: 200 });
+      }
+      if (u.includes('/issues/162/comments') && method === 'POST') {
+        const body = JSON.parse(String(init.body || '{}')).body || '';
+        postedBodies.push(body);
+        return new Response(JSON.stringify({ id: 700 + postedBodies.length }), { status: 201 });
+      }
+      if (u.includes('/issues/162/labels') && method === 'POST') {
+        const labels = JSON.parse(String(init.body || '{}')).labels || [];
+        addedLabels.push(...labels);
+        return new Response(JSON.stringify(labels.map((name) => ({ name }))), { status: 200 });
+      }
+      if (u.includes('/labels/') && method === 'GET') {
+        return new Response(JSON.stringify({ name: 'exists' }), { status: 200 });
+      }
+      if (u.endsWith('/issues/162') && method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            number: 162,
+            state: 'closed',
+            title: issueTitle,
+            body: '',
+            labels: [{ name: 'intake: handoff' }],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 200 });
+    };
+
+    const res = await publishPrMerged({
+      repoFullName: REPO_FULL_NAME,
+      prNumber: 163,
+      prTitle: 'chore(github): add issue templates',
+      prBody: 'Fixes #162',
+      mergeCommitSha: 'aa1452281234567890',
+      merged: true,
+      baseRef: 'main',
+      baseRepoFullName: REPO_FULL_NAME,
+      token: 'tok',
+      fetchImpl,
+    });
+    return { res, postedBodies, addedLabels };
+  };
+
+  // Immediate-live repo/template PR (zh) -> immediate live message + intake: done
+  const immediate = await runMerge({
+    prFiles: [{ filename: '.github/ISSUE_TEMPLATE/bug_report.yml' }],
+    issueTitle: '添加 issue 模版',
+  });
+  assert.equal(immediate.res.updatedIssues.length, 1);
+  assert.equal(immediate.res.updatedIssues[0].immediateLive, true);
+  assert.equal(immediate.res.updatedIssues[0].targetProgress, 'intake: done');
+  assert.deepEqual(immediate.addedLabels, ['intake: done']);
+  assert.equal(immediate.postedBodies.length, 1);
+  assert.match(immediate.postedBodies[0], /合入 `main` 并立即生效/);
+
+  // Idempotent rerun with existing milestone comment posts zero duplicate comments
+  const rerun = await runMerge({
+    prFiles: [{ filename: '.github/ISSUE_TEMPLATE/bug_report.yml' }],
+    issueTitle: '添加 issue 模版',
+    existingComments: [{ id: 701, user: { login: BOT_LOGIN }, body: immediate.postedBodies[0] }],
+  });
+  assert.equal(rerun.postedBodies.length, 0);
+
+  // Release-bound Go/product PR (en) -> waiting for next formal release + intake: merged-pending-release
+  const releaseBound = await runMerge({
+    prFiles: [{ filename: 'internal/jobs/jobs.go' }],
+    issueTitle: 'Fix retry race condition',
+  });
+  assert.equal(releaseBound.res.updatedIssues[0].immediateLive, false);
+  assert.equal(releaseBound.res.updatedIssues[0].targetProgress, 'intake: merged-pending-release');
+  assert.deepEqual(releaseBound.addedLabels, ['intake: merged-pending-release']);
+  assert.equal(releaseBound.postedBodies.length, 1);
+  assert.match(releaseBound.postedBodies[0], /ships in a formal release/);
+
+  // Vertex natural-language merge reply + automatic fallback when Vertex returns unsafe/invalid reply
+  const runMergeWithVertex = async (vertexResponseText, vertexStatus = 200) => {
+    const posted = [];
+    const fetchImpl = async (url, init = {}) => {
+      const u = String(url);
+      const method = (init.method || 'GET').toUpperCase();
+      if (new URL(u).hostname === 'aiplatform.googleapis.com') {
+        if (vertexStatus !== 200) {
+          return new Response('unavailable', { status: vertexStatus });
+        }
+        return new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: vertexResponseText }] } }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.includes('/pulls/163/files')) {
+        return new Response(JSON.stringify([{ filename: '.github/ISSUE_TEMPLATE/bug_report.yml' }]), { status: 200 });
+      }
+      if (u.includes('/issues/162/comments') && method === 'GET') {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (u.includes('/issues/162/comments') && method === 'POST') {
+        posted.push(JSON.parse(String(init.body || '{}')).body || '');
+        return new Response(JSON.stringify({ id: 799 }), { status: 201 });
+      }
+      if (u.includes('/issues/162/labels') && method === 'POST') {
+        return new Response(JSON.stringify([{ name: 'intake: done' }]), { status: 200 });
+      }
+      if (u.includes('/labels/') && method === 'GET') {
+        return new Response(JSON.stringify({ name: 'exists' }), { status: 200 });
+      }
+      if (u.endsWith('/issues/162') && method === 'GET') {
+        return new Response(
+          JSON.stringify({ number: 162, state: 'closed', title: '添加 issue 模版', body: '', labels: [] }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 200 });
+    };
+
+    const res = await publishPrMerged({
+      repoFullName: REPO_FULL_NAME,
+      prNumber: 163,
+      prTitle: 'chore(github): add issue templates',
+      prBody: 'Fixes #162',
+      mergeCommitSha: 'aa1452281234567890',
+      merged: true,
+      baseRef: 'main',
+      baseRepoFullName: REPO_FULL_NAME,
+      token: 'tok',
+      vertexAccessToken: 'fake-vertex-tok',
+      gcpProjectId: 'demo-proj',
+      fetchImpl,
+    });
+    return { res, posted };
+  };
+
+  const natural = await runMergeWithVertex(
+    JSON.stringify({
+      replyMarkdown: '感谢建议！我们已通过 #163（`aa145228`）在 `main` 上补齐了 Bug 与功能建议的 Issue 表单模板，现在新建 Issue 已直接生效，欢迎随时反馈使用体验。',
+    }),
+  );
+  assert.equal(natural.res.updatedIssues[0].replySource, 'vertex');
+  assert.equal(natural.posted.length, 1);
+  assert.match(natural.posted[0], /感谢建议！/);
+
+  // Unsafe Vertex output (unwhitelisted external URL) falls back cleanly to deterministic template
+  const unsafeFallback = await runMergeWithVertex(
+    JSON.stringify({
+      replyMarkdown: '已合入 #163，详见 https://evil.example.invalid/phish',
+    }),
+  );
+  assert.equal(unsafeFallback.res.updatedIssues[0].replySource, 'template_fallback');
+  assert.equal(unsafeFallback.posted.length, 1);
+  assert.match(unsafeFallback.posted[0], /合入 `main` 并立即生效/);
+
+  // Vertex outage falls back cleanly to deterministic template
+  const errorFallback = await runMergeWithVertex('', 500);
+  assert.equal(errorFallback.res.updatedIssues[0].replySource, 'template_fallback');
+  assert.equal(errorFallback.posted.length, 1);
 });

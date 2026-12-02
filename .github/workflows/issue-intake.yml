@@ -36,7 +36,12 @@ concurrency:
 jobs:
   triage:
     name: Layer 0.5 Triage
-    if: ${{ github.event_name == 'issues' || github.event_name == 'issue_comment' || github.event_name == 'workflow_dispatch' }}
+    if: >-
+      ${{
+        github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'issues' && github.event.sender.type != 'Bot') ||
+        (github.event_name == 'issue_comment' && github.event.issue.pull_request == null && github.event.sender.type != 'Bot')
+      }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -292,6 +297,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      id-token: write
     steps:
       - name: Checkout trusted main branch
         uses: actions/checkout@v7
@@ -304,17 +310,33 @@ jobs:
         with:
           node-version: "26"
 
-      - name: Mint minimal lyjw131[bot] token (issues:write only)
+      - name: Authenticate to Vertex AI via keyless GCP OIDC (optional natural merge summary)
+        id: gcp_auth
+        if: ${{ vars.GCP_WIF_PROVIDER != '' && vars.GCP_SERVICE_ACCOUNT != '' }}
+        continue-on-error: true
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/cloud-platform
+
+      - name: Mint minimal lyjw131[bot] token (issues:write, pull_requests:read)
         id: app
         uses: actions/create-github-app-token@v3
         with:
           client-id: Iv23liSmKTDKh0bxIfzB
           private-key: ${{ secrets.BOT_PRIVATE_KEY }}
           permission-issues: write
+          permission-pull-requests: read
 
-      - name: Mark closing issues merged-pending-release
+      - name: Notify closing issues and sync release status
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
+          VERTEX_ACCESS_TOKEN: ${{ steps.gcp_auth.outputs.access_token }}
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          GCP_LOCATION: global
+          GEMINI_MODEL: gemini-4-hydrogen
         run: |
           node .github/scripts/issue-intake/publish.mjs \
             --mode pr-merged \

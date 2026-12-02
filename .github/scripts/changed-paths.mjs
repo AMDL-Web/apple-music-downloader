@@ -16,6 +16,8 @@ import { fileURLToPath } from 'node:url';
 // embedded (apps/amdl/skill), so the list names the documents, not *.md.
 export const light = [
   /^docs\//,
+  /^\.github\/ISSUE_TEMPLATE\//,
+  /^\.github\/pull_request_template\.md$/,
   /^\.github\/release-notes\//,
   /^\.claude\//,
   /^apps\/(site|console)\//,
