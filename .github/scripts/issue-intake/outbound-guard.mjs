@@ -154,6 +154,8 @@ export function runDeterministicOutboundGate({
 
 export function normalizeHandoffDossier(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rawMode = String(raw.mode ?? '').trim().toLowerCase();
+  const mode = rawMode === 'implement' ? 'implement' : 'research';
   const goal = sanitizeUntrustedField(raw.goal ?? '', 300);
   const evidence = sanitizeUntrustedField(raw.evidence ?? '', 700);
   const suggestedApproach = sanitizeUntrustedField(raw.suggestedApproach ?? '', 500);
@@ -164,15 +166,25 @@ export function normalizeHandoffDossier(raw) {
         .filter((f) => f && !f.includes('..') && !f.startsWith('/') && REPO_REL_PATH_RE.test(f))
         .slice(0, 15)
     : [];
+  const openQuestions = Array.isArray(raw.openQuestions)
+    ? raw.openQuestions
+        .filter((q) => typeof q === 'string')
+        .map((q) => sanitizeUntrustedField(q, 160))
+        .filter(Boolean)
+        .slice(0, 5)
+    : [];
 
   if (!goal || !evidence) return null;
-  return { goal, affectedFiles, evidence, suggestedApproach };
+  return { mode, goal, affectedFiles, evidence, suggestedApproach, openQuestions };
 }
 
 export function auditHandoffDossier(dossier, issueTitle = '') {
   const violations = [];
   if (!dossier || typeof dossier !== 'object') {
     return { passed: false, violations: ['Handoff dossier is missing or invalid.'] };
+  }
+  if (dossier.mode !== undefined && dossier.mode !== 'implement' && dossier.mode !== 'research') {
+    violations.push(`Handoff dossier has invalid mode: ${cut(String(dossier.mode), 40)}`);
   }
   if (!String(dossier.goal ?? '').trim()) {
     violations.push('Handoff dossier missing required non-empty goal.');
@@ -194,6 +206,7 @@ export function auditHandoffDossier(dossier, issueTitle = '') {
     ['evidence', dossier.evidence ?? ''],
     ['suggestedApproach', dossier.suggestedApproach ?? ''],
     ['affectedFiles', Array.isArray(dossier.affectedFiles) ? dossier.affectedFiles.join('\n') : ''],
+    ['openQuestions', Array.isArray(dossier.openQuestions) ? dossier.openQuestions.join('\n') : ''],
   ];
 
   for (const [name, raw] of fields) {

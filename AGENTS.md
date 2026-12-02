@@ -33,6 +33,12 @@ and don't report missing auth in a review.
 - A DB schema change is a new migration that keeps every existing row. Before
   applying one to a real database, cutting a release, or deleting remote resources,
   describe its impact and get the maintainer's confirmation.
+- Follow `.github/pull_request_template.md` for every PR description: lead with a
+  concise Before -> After summary of behavior changes, summarize touched files in
+  the `Key Changes` table, list only genuinely affected contract/risk items (no
+  empty checkbox lists), state verified/unverified checks and 1–3 review focus
+  points, and attach rendered screenshots (in the PR body or a PR comment) whenever
+  a change touches user-visible UI (`apps/console`, `apps/desktop`, `apps/site`).
 
 ## Verification
 

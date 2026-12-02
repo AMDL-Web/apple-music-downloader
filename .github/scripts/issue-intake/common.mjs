@@ -26,6 +26,7 @@ export const OP_SUFFIX = ' -->';
 export const PROGRESS_LABELS = new Set([
   'intake: investigating',
   'intake: waiting-user',
+  'intake: researching',
   'intake: handoff',
   'intake: merged-pending-release',
   'intake: needs-human',
@@ -37,7 +38,8 @@ export const PROGRESS_LABELS = new Set([
 export const INTAKE_LABEL_SPECS = {
   'intake: investigating': { color: 'bfd4f2', description: 'Issue is being investigated by automated intake' },
   'intake: waiting-user': { color: 'fbca04', description: 'Waiting for issue author follow-up or confirmation' },
-  'intake: handoff': { color: '1d76db', description: 'Confirmed bug/feature handed off to T3 development' },
+  'intake: researching': { color: '006b75', description: 'Large feature or design proposal under maintainer-bound research' },
+  'intake: handoff': { color: '1d76db', description: 'Confirmed scoped bug/feature handed off to T3 development' },
   'intake: merged-pending-release': { color: '5319e7', description: 'Fix merged to main; waiting for next release tag' },
   'intake: needs-human': { color: 'd93f0b', description: 'Automation paused; escalated to maintainer for decision' },
   'intake: rejected': { color: 'e4e669', description: 'Off-topic, spam, or junk issue rejected by automated intake' },
@@ -54,6 +56,7 @@ export const IGNORE_LABELS = new Set([
   'intake: harm-flagged',
   'intake: needs-human',
   'intake: rejected',
+  'intake: researching',
   'intake: handoff',
   'intake: merged-pending-release',
   'intake: done',
