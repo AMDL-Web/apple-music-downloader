@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"io/fs"
+	"strings"
 	"sync"
 	"sync/atomic"
 )
@@ -24,8 +25,13 @@ type Store struct {
 	// path is the backing config file; empty for in-memory stores. saveMu
 	// serializes Reload, UpdateAndSave and Saved so a file read, a file write
 	// and a snapshot swap never interleave with another one.
-	path   string
-	saveMu sync.Mutex
+	path string
+	// ffmpegOverride pins tools.ffmpeg in memory for the running process
+	// without writing it to config.yaml, so an embedded app can run its
+	// bundled binary while leaving the shared file intact for CLI and service
+	// starts.
+	ffmpegOverride string
+	saveMu         sync.Mutex
 }
 
 // NewStore returns an in-memory Store holding cfg.
@@ -38,8 +44,17 @@ func NewStore(cfg Config) *Store {
 // NewFileStore returns a Store holding cfg and backed by the config file at
 // path.
 func NewFileStore(cfg Config, path string) *Store {
-	s := NewStore(cfg)
-	s.path = path
+	return NewFileStoreWithFFmpeg(cfg, path, "")
+}
+
+// NewFileStoreWithFFmpeg returns a Store backed by path whose live
+// tools.ffmpeg is pinned to ffmpegOverride for the life of the process.
+// config.yaml keeps its own tools.ffmpeg and PendingRestart does not report
+// tools.ffmpeg while the override is active.
+func NewFileStoreWithFFmpeg(cfg Config, path, ffmpegOverride string) *Store {
+	ffmpegOverride = strings.TrimSpace(ffmpegOverride)
+	s := &Store{path: path, ffmpegOverride: ffmpegOverride}
+	s.Set(cfg)
 	return s
 }
 
@@ -61,6 +76,9 @@ func (s *Store) Get() Config {
 
 // Set replaces the snapshot without touching the backing file.
 func (s *Store) Set(cfg Config) {
+	if s.ffmpegOverride != "" {
+		cfg.Tools.FFmpeg = s.ffmpegOverride
+	}
 	s.current.Store(&cfg)
 }
 
@@ -136,7 +154,15 @@ func (s *Store) Saved() Config {
 // Saved or UpdateAndSave) differs from the running one, in Config order:
 // changes that apply when the backend starts again.
 func (s *Store) PendingRestart(saved Config) []string {
-	return changedKeys(s.Get(), saved, func(key string) bool { return !isRuntime(key) })
+	return changedKeys(s.Get(), saved, func(key string) bool {
+		if isRuntime(key) {
+			return false
+		}
+		if s.ffmpegOverride != "" && key == "tools.ffmpeg" {
+			return false
+		}
+		return true
+	})
 }
 
 // readLocked returns base with the fields keep accepts replaced by the

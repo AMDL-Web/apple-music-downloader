@@ -4,10 +4,15 @@ package app
 
 import (
 	"context"
+	"io"
+	"log/slog"
+	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
+	"amdl/apps/desktop/internal/mode"
 	"amdl/internal/local"
 )
 
@@ -72,5 +77,49 @@ func TestFollowsARestartingServiceBeforeTakingOver(t *testing.T) {
 	gone = time.Time{}
 	if !replaceShared(local.Runtime{URL: "http://127.0.0.1:52012"}, true, url, &gone, start) {
 		t.Fatal("kept following a backend that was replaced")
+	}
+}
+
+func TestLocalBackendScopesBundledFFmpegToProcess(t *testing.T) {
+	root := t.TempDir()
+	resources := filepath.Join(root, "resources")
+	binDir := filepath.Join(resources, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	binName := "ffmpeg"
+	if runtime.GOOS == "windows" {
+		binName += ".exe"
+	}
+	bundled := filepath.Join(binDir, binName)
+	if err := os.WriteFile(bundled, []byte("stub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	custom := filepath.Join(root, "custom-"+binName)
+	if err := os.WriteFile(custom, []byte("stub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	a := &App{
+		dirs: mode.Dirs{
+			Data:      filepath.Join(root, "data"),
+			Cache:     filepath.Join(root, "cache"),
+			Music:     filepath.Join(root, "music"),
+			Resources: resources,
+		},
+		log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+
+	// Bundled ffmpeg stays process-scoped (RuntimeFFmpeg) so config.yaml is not polluted.
+	b := a.localBackend()
+	if b.RuntimeFFmpeg != bundled || b.FFmpeg != "" {
+		t.Fatalf("bundled localBackend: FFmpeg=%q RuntimeFFmpeg=%q, want FFmpeg=\"\" RuntimeFFmpeg=%q", b.FFmpeg, b.RuntimeFFmpeg, bundled)
+	}
+
+	// An explicit settings override is written as b.FFmpeg.
+	a.settings.FFmpeg = custom
+	b = a.localBackend()
+	if b.FFmpeg != custom || b.RuntimeFFmpeg != "" {
+		t.Fatalf("override localBackend: FFmpeg=%q RuntimeFFmpeg=%q, want FFmpeg=%q RuntimeFFmpeg=\"\"", b.FFmpeg, b.RuntimeFFmpeg, custom)
 	}
 }

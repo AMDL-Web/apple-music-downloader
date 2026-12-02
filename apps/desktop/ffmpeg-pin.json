@@ -1,0 +1,54 @@
+{
+  "version": "8.1.4",
+  "release": "ffmpeg-8.1.4-amdl.1",
+  "license": "LGPL-2.1-or-later",
+  "source_url": "https://github.com/AMDL-Web/ffmpeg-builds/releases/tag/ffmpeg-8.1.4-amdl.1",
+  "platforms": {
+    "darwin-arm64": {
+      "asset": "ffmpeg-8.1.4-darwin-arm64.zip",
+      "url": "https://github.com/AMDL-Web/ffmpeg-builds/releases/download/ffmpeg-8.1.4-amdl.1/ffmpeg-8.1.4-darwin-arm64.zip",
+      "sha256": "27f98911261f73733f2bf3aa9eab454a144a0b265681836d465883fa3e34e2b7",
+      "size": 2608337,
+      "binary": "ffmpeg",
+      "license_files": [
+        "COPYING.LGPLv2.1",
+        "BUILD_INFO.txt"
+      ]
+    },
+    "darwin-amd64": {
+      "asset": "ffmpeg-8.1.4-darwin-amd64.zip",
+      "url": "https://github.com/AMDL-Web/ffmpeg-builds/releases/download/ffmpeg-8.1.4-amdl.1/ffmpeg-8.1.4-darwin-amd64.zip",
+      "sha256": "139e25835d6da232bd5f05042df12aeb6b8793c5d42f6bb55e89ad1773fbbdc2",
+      "size": 2874841,
+      "binary": "ffmpeg",
+      "license_files": [
+        "COPYING.LGPLv2.1",
+        "BUILD_INFO.txt"
+      ]
+    },
+    "linux-amd64": {
+      "asset": "ffmpeg-8.1.4-linux-amd64.zip",
+      "url": "https://github.com/AMDL-Web/ffmpeg-builds/releases/download/ffmpeg-8.1.4-amdl.1/ffmpeg-8.1.4-linux-amd64.zip",
+      "sha256": "e07101c1e926ec799886719b5766834552530ea3bb024125e38a92d5a6ba7f95",
+      "size": 3371884,
+      "binary": "ffmpeg",
+      "license_files": [
+        "COPYING.LGPLv2.1",
+        "LICENSE.zlib",
+        "BUILD_INFO.txt"
+      ]
+    },
+    "windows-amd64": {
+      "asset": "ffmpeg-8.1.4-windows-amd64.zip",
+      "url": "https://github.com/AMDL-Web/ffmpeg-builds/releases/download/ffmpeg-8.1.4-amdl.1/ffmpeg-8.1.4-windows-amd64.zip",
+      "sha256": "fef8be23723c2bfc5d67075be0f517d188051b5e295a6992637621cc970f0809",
+      "size": 3214073,
+      "binary": "ffmpeg.exe",
+      "license_files": [
+        "COPYING.LGPLv2.1",
+        "LICENSE.zlib",
+        "BUILD_INFO.txt"
+      ]
+    }
+  }
+}

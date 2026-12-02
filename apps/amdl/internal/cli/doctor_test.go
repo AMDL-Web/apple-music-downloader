@@ -1,12 +1,18 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"amdl/internal/local"
 )
 
 type doctorCheck struct {
@@ -90,5 +96,41 @@ func TestDoctor(t *testing.T) {
 			}
 			c.check(t, checks, errHint)
 		})
+	}
+}
+
+// When attached to a running local backend that provides a process-scoped
+// ffmpeg (such as the desktop app's bundled binary), ffmpegCheck uses that
+// executable instead of failing when PATH has no ffmpeg.
+func TestDoctorFFmpegCheckUsesRunningBackend(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	root := t.TempDir()
+	dirs := local.Dirs{
+		Data:  filepath.Join(root, "data"),
+		Cache: filepath.Join(root, "cache"),
+		Music: filepath.Join(root, "music"),
+	}
+	name := "ffmpeg"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	bundled := filepath.Join(root, "bundle", "bin", name)
+	if err := os.MkdirAll(filepath.Dir(bundled), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bundled, []byte("stub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	e := &env{ctx: context.Background()}
+	got := ffmpegCheck(e, dirs, bundled)
+	if !got.OK || got.Detail["path"] != bundled || got.Detail["source"] != "running_backend" {
+		t.Fatalf("ffmpegCheck with running backend = %+v, want OK with path %q", got, bundled)
+	}
+
+	// Without a running backend path, missing PATH ffmpeg still fails.
+	missing := ffmpegCheck(e, dirs, "")
+	if missing.OK {
+		t.Fatalf("ffmpegCheck without running backend or PATH = %+v, want failure", missing)
 	}
 }

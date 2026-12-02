@@ -57,8 +57,8 @@ build and preview it.
 `apps/desktop` is a native app for macOS, Windows and Linux, drawn with
 [MyGo](https://github.com/egoist/mygo)'s native UI. It runs either as a client of a remote
 server or as a standalone backend that runs the pipeline in-process and talks to a wrapper:
-one on this computer, which the app's setup screen installs with ffmpeg, and QEMU where
-the manager cannot run natively, as `amdl wrapper install` does, or one on another machine. Standalone mode runs the backend through `internal/local` on a loopback port, or
+one on this computer, which the app's setup screen installs (plus QEMU where
+the manager cannot run natively, as `amdl wrapper install` does), or one on another machine. Release packages bundle a minimal LGPL 2.1+ FFmpeg 8.1.4 build, while source builds fall back to a system `ffmpeg` if none is staged. Standalone mode runs the backend through `internal/local` on a loopback port, or
 uses the one this computer already runs, such as `amdl service`, so the app and the command
 line share one backend and one download history; the app's own packages sit under
 apps/desktop/internal, private to it. Each release attaches unsigned packages of it for
