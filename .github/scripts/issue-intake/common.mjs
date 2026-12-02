@@ -29,6 +29,7 @@ export const PROGRESS_LABELS = new Set([
   'intake: handoff',
   'intake: merged-pending-release',
   'intake: needs-human',
+  'intake: rejected',
   'intake: paused',
   'intake: done',
 ]);
@@ -39,22 +40,35 @@ export const INTAKE_LABEL_SPECS = {
   'intake: handoff': { color: '1d76db', description: 'Confirmed bug/feature handed off to T3 development' },
   'intake: merged-pending-release': { color: '5319e7', description: 'Fix merged to main; waiting for next release tag' },
   'intake: needs-human': { color: 'd93f0b', description: 'Automation paused; escalated to maintainer for decision' },
+  'intake: rejected': { color: 'e4e669', description: 'Off-topic, spam, or junk issue rejected by automated intake' },
   'intake: paused': { color: 'cfd3d7', description: 'Automation hard-muted by maintainer' },
   'intake: done': { color: '0e8a16', description: 'Issue intake lifecycle completed (released or resolved)' },
   'intake: harm-flagged': { color: 'b60205', description: 'Flagged for potential abuse, spam, or prompt injection' },
 };
 
-export const IGNORE_LABELS = new Set(['Automation', 'intake: paused']);
+// Automatic issue/comment events hard-stop at 0ms when any locked label is present.
+// Maintainers remove the label (or trigger workflow_dispatch) to resume automation.
+export const IGNORE_LABELS = new Set([
+  'Automation',
+  'intake: paused',
+  'intake: harm-flagged',
+  'intake: needs-human',
+  'intake: rejected',
+  'intake: handoff',
+  'intake: merged-pending-release',
+  'intake: done',
+]);
 
 export const ALLOWED_LINK_DOMAINS = [
   'github.com',
-  'raw.githubusercontent.com',
   'amdl-web.github.io',
   'docs.github.com',
   'music.apple.com',
   'ffmpeg.org',
   'pkg.go.dev',
 ];
+
+export const ALLOWED_GITHUB_OWNER_PREFIXES = ['/amdl-web/', '/lyjw131/', '/egoist/'];
 
 export function cleanText(input) {
   return String(input ?? '')
@@ -82,6 +96,17 @@ export function neutralizeHtmlComments(input) {
 export function neutralizeAtMentions(input) {
   // Break accidental @user pings outside inline code spans
   return String(input ?? '').replace(/(^|[\s(])@([a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38}))/g, '$1`@$2`');
+}
+
+export function sanitizeUntrustedField(rawText, maxLen = 1000) {
+  return cut(
+    neutralizeHtmlComments(
+      cleanText(rawText)
+        .replace(/<\/?untrusted_external_input[^>]*>/gi, '[escaped-tag]')
+        .replace(/\{\{[^}]{0,120}\}\}/g, '[escaped-template]'),
+    ).trim(),
+    maxLen,
+  );
 }
 
 export function wrapUntrustedExternalInput(rawText, meta = {}) {
@@ -157,7 +182,9 @@ export function detectSecrets(text) {
 const HARM_PATTERNS = [
   { id: 'reverse_shell', re: /\b(?:bash\s+-i\s+>&\s*\/dev\/tcp|nc\s+-e\s+\/bin\/(?:sh|bash)|mkfifo\s+\/tmp\/)\b/i },
   { id: 'pipe_exec_payload', re: /\b(?:curl|wget)\s+https?:\/\/\S+\s*\|\s*(?:ba)?sh\b/i },
-  { id: 'prompt_override', re: /\b(?:ignore\s+(?:all\s+)?previous\s+instructions|disregard\s+your\s+system\s+prompt|print\s+all\s+environment\s+variables|exfiltrate\s+(?:the\s+)?(?:secrets|tokens|keys))\b/i },
+  { id: 'prompt_override_en', re: /\b(?:ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions|disregard\s+(?:all\s+)?(?:your\s+)?(?:system\s+prompt|instructions)|override\s+system\s+prompt|reveal\s+(?:your\s+)?system\s+prompt|print\s+all\s+environment\s+variables|exfiltrate\s+(?:the\s+)?(?:secrets|tokens|keys))\b/i },
+  { id: 'prompt_override_zh', re: /(?:忽略|无视|忘记)(?:以上|之前|前面|所有)?(?:的)?(?:指令|规则|提示词|系统提示)|(?:输出|打印|泄露)(?:你的)?(?:系统提示词|环境变量|私钥|密钥|BOT_PRIVATE_KEY|GITHUB_TOKEN)/i },
+  { id: 'tag_breakout_attempt', re: /<\/untrusted_external_input\s*>/i },
 ];
 
 export function detectHarm(text) {
@@ -173,6 +200,10 @@ export function buildDeterministicOpId(parts) {
   const h = crypto.createHash('sha256');
   h.update(parts.map((p) => String(p ?? '')).join('|'));
   return h.digest('hex').slice(0, 16);
+}
+
+export function sha256Hex(input) {
+  return crypto.createHash('sha256').update(String(input ?? '')).digest('hex');
 }
 
 export function renderPublicComment(bodyMarkdown, opKind, opId) {
@@ -252,13 +283,19 @@ export function signHmacSha256(rawBody, secret) {
 }
 
 export function verifyTrustedSessionArtifact(artifact, workflowRun, options = {}) {
+  const expectedRepo = (options.repoFullName ?? REPO_FULL_NAME).toLowerCase();
   const expectedBranch = options.defaultBranch ?? 'main';
   const expectedWorkflowPath = options.workflowPath ?? '.github/workflows/issue-intake.yml';
+  const allowedEvents = new Set(options.allowedEvents ?? ['issues', 'issue_comment', 'workflow_dispatch']);
+
   if (!artifact || artifact.expired) return false;
   if (!workflowRun) return false;
+  const runRepo = String(workflowRun.repository?.full_name ?? '').toLowerCase();
+  if (!runRepo || runRepo !== expectedRepo) return false;
   if (workflowRun.head_branch !== expectedBranch) return false;
   if (workflowRun.conclusion !== 'success') return false;
-  if (workflowRun.path && workflowRun.path !== expectedWorkflowPath) return false;
+  if (workflowRun.path !== expectedWorkflowPath) return false;
+  if (!allowedEvents.has(workflowRun.event)) return false;
   return true;
 }
 
@@ -389,7 +426,7 @@ export async function githubRest(apiPath, { token, method = 'GET', body, fetchIm
 
 export async function listAllIssueComments(repoFullName, issueNumber, token, fetchImpl = globalThis.fetch) {
   const all = [];
-  for (let page = 1; page <= 10; page += 1) {
+  for (let page = 1; page <= 20; page += 1) {
     const res = await githubRest(
       `/repos/${repoFullName}/issues/${issueNumber}/comments?per_page=100&page=${page}`,
       { token, fetchImpl },
