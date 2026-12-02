@@ -161,6 +161,38 @@ func TestArtistPagesOpenPageOnAndCache(t *testing.T) {
 	}
 }
 
+func TestOpenArtistHitPreservesMetadataDuringLoad(t *testing.T) {
+	s, _ := newTestStore(t)
+	offlineClient(t, s)
+	artist := hit("artist", "42")
+	artist.Name = "Utada"
+	artist.Genre = "J-Pop"
+	artist.ArtworkURL = "https://example.com/{w}x{h}.jpg"
+	artist.ArtworkBgColor = "3a2614"
+
+	s.OpenArtistHit(artist)
+	a := &s.Search.Artist
+	if a.Status != SearchLoading || a.Artist.Name != "Utada" || a.Artist.ArtworkBgColor != "3a2614" {
+		t.Fatalf("during load: status=%v artist=%+v", a.Status, a.Artist)
+	}
+	s.applyArtist(a.gen, "42", client.ArtistAlbums{}, errors.New("upstream_error"), false)
+	if a.Status != SearchFailed || a.Artist.Name != "Utada" {
+		t.Fatalf("after fail: status=%v artist=%+v", a.Status, a.Artist)
+	}
+	s.RetryArtist()
+	if a.Status != SearchLoading || a.Artist.Name != "Utada" {
+		t.Fatalf("after retry: status=%v artist=%+v", a.Status, a.Artist)
+	}
+	// A response lacking artist artwork or colors preserves the hit's metadata.
+	s.applyArtist(a.gen, "42", client.ArtistAlbums{
+		Artist: client.SearchHit{Type: "artist", ID: "42", Name: "Utada Hikaru", ArtworkURL: artist.ArtworkURL},
+		Albums: *group(0, hit("album", "a1")),
+	}, nil, false)
+	if a.Status != SearchReady || a.Artist.Name != "Utada Hikaru" || a.Artist.ArtworkURL != artist.ArtworkURL || a.Artist.ArtworkBgColor != artist.ArtworkBgColor {
+		t.Fatalf("after ready: status=%v artist=%+v", a.Status, a.Artist)
+	}
+}
+
 func TestHitMarkReadsTheRecordWithTheNewestNews(t *testing.T) {
 	s, _ := newTestStore(t)
 	h := hit("album", "1")

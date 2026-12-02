@@ -90,7 +90,7 @@ func (a *App) hitTile(c *ui.Context, k *Tokens, h client.SearchHit, key string, 
 				if a.keyedRing(c) {
 					focusRing(open, radius)
 				}
-				if a.searchReveal && !a.viewSwapping(c) {
+				if a.searchReveal && !a.artistFly.moving {
 					open.ScrollIntoView()
 					a.searchReveal = false
 				}
@@ -98,7 +98,7 @@ func (a *App) hitTile(c *ui.Context, k *Tokens, h client.SearchHit, key string, 
 			if open.Clicked() {
 				switch h.Type {
 				case "artist":
-					a.openArtist(h)
+					a.openArtist(h, open.Bounds(), int(2*size))
 				case "album", "playlist":
 					a.openingFrom("hit:" + hk)
 					a.OpenAlbum(h)
@@ -112,6 +112,9 @@ func (a *App) hitTile(c *ui.Context, k *Tokens, h client.SearchHit, key string, 
 			// goes, so the tile has it when the cover lands (flyCover).
 			open.Cursor(ui.CursorPointer).Children(func() {
 				cover := widgets.Cover{Image: a.Art.Get(h.ArtworkURL, int(2*size)), Placeholder: hitPalette(h).Bg, Size: size, Radius: radius, Color: 1}.Show(c)
+				if round {
+					a.artistFlySource(cover, from, int(2*size))
+				}
 				a.flySource(cover, from, partCover, "", radius)
 			})
 			if round {

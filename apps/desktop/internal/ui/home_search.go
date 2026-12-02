@@ -30,16 +30,49 @@ func (a *App) searchText() (term string, tooLong bool) {
 	return store.SearchTerm(o.Text, len(o.Links) > 0)
 }
 
-// searchBody is home's answer to words: the tabs, Overview and the four
+// searchStage hosts the search results and the inline artist view inside
+// home's scroll area, flying the artist's avatar between them on open/close.
+func (a *App) searchStage(c *ui.Context, k *Tokens, width, bottom float32) {
+	q := &a.Store.Search
+	stage := ui.Box(c.Key("search-stage")).Grow(1).FillWidth().Clip()
+	stage.Transition(a.dockMotion(c))
+	a.flyEdge(stage)
+	a.artistFlightQ(c, stage)
+	inArtist := q.Artist.ID != ""
+	stage.Children(func() {
+		if a.artistFly.showResults(inArtist) {
+			layer := a.scrollArea(c, "home-body", 0, func() {
+				ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(32, 0, bottom, 0).Children(func() {
+					a.resultsBody(c, k, width)
+				})
+			}).Absolute().Top(0).Left(0).Right(0).Bottom(0)
+			a.styleArtistResults(layer)
+		}
+		if a.artistFly.showArtist(inArtist) {
+			layer := a.scrollArea(c, "home-artist", 0, func() {
+				ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(32, 0, bottom, 0).Children(func() {
+					a.artistBody(c, k, width)
+				})
+			}).Absolute().Top(0).Left(0).Right(0).Bottom(0)
+			a.styleArtistView(layer)
+		}
+		a.artistFlyOverlay(c, stage)
+	})
+}
+
+// resultsBody is home's answer to words: the tabs, Overview and the four
 // groups, over the first of the catalog's albums, songs, playlists and
-// artists, or one group of them page after page; or one artist's albums,
-// or the state that stands for them. A group shown alone with no hits
-// answers inside its tab, never as the whole search, so the tabs stay to
-// leave it by; "Nothing found" is for every group empty.
-func (a *App) searchBody(c *ui.Context, k *Tokens, width float32) {
+// artists, or one group of them page after page, or the state that stands
+// for them. A group shown alone with no hits answers inside its tab, never
+// as the whole search, so the tabs stay to leave it by; "Nothing found" is
+// for every group empty.
+func (a *App) resultsBody(c *ui.Context, k *Tokens, width float32) {
 	s := a.Store
 	q := &s.Search
-	sel := a.chosenHit(q.ShownHits())
+	var sel *client.SearchHit
+	if q.Artist.ID == "" {
+		sel = a.chosenHit(q.ShownHits())
+	}
 	if a.groupsMoved {
 		a.groupsAt, a.groupsMoved = c.Now(), false
 	}
@@ -62,85 +95,44 @@ func (a *App) searchBody(c *ui.Context, k *Tokens, width float32) {
 			c.After(time.Millisecond)
 		}
 	}()
-	a.followView(c, q.Artist.ID)
 	// A quick answer shows in place of the last: the results dim only once
 	// the read is slow. The first search's skeleton is the screen's layout,
 	// there from the frame the field rises (dockMotion).
-	body := ui.Column(c).Width(width)
+	body := ui.Column(c).Width(width).Gap(32)
 	if q.Stale && !q.Sent.IsZero() && waited(c, q.Status == store.SearchLoading, q.Sent) {
 		body.Opacity(0.5)
 	}
-	// The results and an artist's albums are views of their own: one
-	// fades out where it is, then the search goes to its top and the other
-	// rises in (followView), so the two never show over each other.
-	view := "results"
-	if q.Artist.ID != "" {
-		view = "artist"
-	}
 	body.Children(func() {
-		ui.Column(c.Key(view)).FillWidth().Gap(32).Transition(a.viewMotion(c)).Children(func() {
-			switch {
-			case q.Artist.ID != "":
-				a.artistView(c, k, sel, width)
-			case q.Status == store.SearchFailed:
-				a.regionRow(c, k)
-				searchFailed(c, k, q.Err, s.RetrySearch)
-			case q.Result == nil:
-				a.groupTabs(c, k)
-				skeletonGroups(c, k, width)
-			case store.NoHits(q.Result):
-				a.regionRow(c, k)
-				searchMessage(c, k, icSearch, "Nothing found for “"+q.Term+"”", "")
-			default:
-				a.groupTabs(c, k)
-				a.searchGroups(c, k, focus, sel, width)
-			}
-		})
+		switch {
+		case q.Status == store.SearchFailed:
+			a.regionRow(c, k)
+			searchFailed(c, k, q.Err, s.RetrySearch)
+		case q.Result == nil:
+			a.groupTabs(c, k)
+			skeletonGroups(c, k, width)
+		case store.NoHits(q.Result):
+			a.regionRow(c, k)
+			searchMessage(c, k, icSearch, "Nothing found for “"+q.Term+"”", "")
+		default:
+			a.groupTabs(c, k)
+			a.searchGroups(c, k, focus, sel, width)
+		}
 	})
 }
 
-// viewSwap is how long the view going out takes to fade, after which the
-// one coming in rises in.
-var (
-	viewSwap     = groupFade.Duration
-	viewRiseLate = ui.Animation{Duration: groupEase.Duration, Ease: ui.EaseOut, Delay: viewSwap}
-)
-
-// followView notes the search switching between the results and artist's
-// albums, and once the view going out has faded, scrolls to what the one
-// coming in shows first: an artist's top, or the results' tile of the
-// artist left (searchReveal, in hitTile).
-func (a *App) followView(c *ui.Context, artist string) {
-	if artist != a.viewArtist {
-		a.viewArtist, a.viewAt, a.viewScroll = artist, c.Now(), true
+func (a *App) artistBody(c *ui.Context, k *Tokens, width float32) {
+	q := &a.Store.Search
+	ar := &q.Artist
+	if ar.ID == "" && a.artistFly.leaving.ID != "" {
+		ar = &a.artistFly.leaving
 	}
-	if a.viewSwapping(c) {
-		c.After(viewSwap - c.Now().Sub(a.viewAt))
-		return
+	var sel *client.SearchHit
+	if q.Artist.ID != "" {
+		sel = a.chosenHit(ar.Albums.Items)
 	}
-	if a.viewScroll {
-		a.viewScroll = false
-		if st := a.scrolls["home-body"]; st != nil && artist != "" {
-			st.Y = 0
-		}
-	}
-}
-
-// viewSwapping reports whether the view going out still fades.
-func (a *App) viewSwapping(c *ui.Context) bool {
-	return a.PageMotion && c.Now().Sub(a.viewAt) < viewSwap
-}
-
-// viewMotion is the Transition of the search's view: the one coming in
-// rises in once the one going out has faded; that one fades out.
-func (a *App) viewMotion(c *ui.Context) ui.ElementTransition {
-	if !a.PageMotion {
-		return ui.ElementTransition{}
-	}
-	if a.viewSwapping(c) {
-		return ui.ElementTransition{Animation: &viewRiseLate, Enter: &riseIn, Exit: &fadeOut}
-	}
-	return ui.ElementTransition{Animation: &groupFade, Exit: &fadeOut}
+	ui.Column(c).Width(width).Gap(32).Children(func() {
+		a.artistView(c, k, ar, sel, width)
+	})
 }
 
 // groupRow is the height of a group's title row and of the tabs; loadAhead
@@ -149,14 +141,11 @@ const groupRow, loadAhead = 30, 600
 
 func groupTitle(g string) string { return strings.ToUpper(g[:1]) + g[1:] }
 
-// The motion of a new answer in the same tab, and of the results and an
-// artist's albums taking each other's place (viewMotion); a change of tab
-// is a switch (switch_motion.go).
+// The motion of a new answer in the same tab; a change of tab is a
+// switch (switch_motion.go).
 var (
-	groupEase = ui.Animation{Duration: 320 * time.Millisecond, Ease: ui.EaseInOut}
 	groupFade = ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut}
 	fadeOut   = ui.Motion{}
-	riseIn    = ui.Motion{Y: 12}
 )
 
 // tabChange reports whether the search changed tab within switchSettle.
@@ -329,7 +318,7 @@ func (a *App) groupMore(c *ui.Context, k *Tokens, g string) {
 			}
 		}
 	})
-	if q.More[g] == store.PageIdle && !q.Stale {
+	if q.More[g] == store.PageIdle && !q.Stale && q.Artist.ID == "" && !a.artistFly.moving {
 		if st := a.scrolls["home-body"]; st == nil || st.MaxY-st.Y < loadAhead {
 			s.MoreSearch(g)
 		}
@@ -419,18 +408,17 @@ func (a *App) groupPills(c *ui.Context, k *Tokens, q *store.Search) {
 
 // artistView is the open artist: its round cover, name and Download all
 // over its albums.
-func (a *App) artistView(c *ui.Context, k *Tokens, sel *client.SearchHit, width float32) {
+func (a *App) artistView(c *ui.Context, k *Tokens, ar *store.ArtistPages, sel *client.SearchHit, width float32) {
 	s := a.Store
-	ar := &s.Search.Artist
 	ui.Column(c).Gap(16).Children(func() {
-		if button(c, k, buttonGhost, "Results", icBack).Label("Back to the results").AlignSelf(ui.Start).Clicked() {
-			a.searchSel, a.searchReveal, a.searchKeyed = store.HitKey(ar.Artist), true, false
-			s.OpenArtist("")
+		if button(c, k, buttonGhost, "Results", icBack).Label("Back to the results").AlignSelf(ui.Start).Clicked() && s.Search.Artist.ID != "" {
+			a.closeArtist(false)
 			return
 		}
 		ui.Row(c).Gap(20).AlignItems(ui.Center).Children(func() {
 			h := ar.Artist
-			widgets.Cover{Image: a.Art.Get(h.ArtworkURL, 192), Placeholder: hitPalette(h).Bg, Size: 96, Radius: radiusFull, Color: 1}.Show(c)
+			cover := widgets.Cover{Image: a.artistAvatarImage(h), Placeholder: hitPalette(h).Bg, Size: 96, Radius: radiusFull, Color: 1}.Show(c)
+			a.artistFlyDest(cover)
 			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
 				name := firstNonEmptyStr(h.Name, "Artist")
 				display(c, name, 26).SingleLine().Ellipsis("…")
@@ -523,9 +511,7 @@ func (a *App) searchKeys(c *ui.Context) {
 	c.OnShortcut(0, ui.KeyEscape, func() {
 		switch {
 		case s.Search.Artist.ID != "":
-			a.searchSel = store.HitKey(s.Search.Artist.Artist)
-			a.searchReveal, a.searchKeyed = true, true
-			s.OpenArtist("")
+			a.closeArtist(true)
 		case s.Search.Focus != "":
 			a.focusGroup("")
 		case a.searchSel != "":
@@ -550,7 +536,7 @@ func (a *App) actOnHit() {
 	}
 	switch h.Type {
 	case "artist":
-		a.openArtist(*h)
+		a.openArtist(*h, ui.Rect{}, 0)
 		return
 	case "album", "playlist":
 		a.openingFrom("hit:" + store.HitKey(*h))
@@ -560,11 +546,6 @@ func (a *App) actOnHit() {
 	if m, _ := s.HitMark(*h); m != store.MarkActive {
 		a.download(*h)
 	}
-}
-
-func (a *App) openArtist(h client.SearchHit) {
-	a.searchSel, a.searchReveal = "", false
-	a.Store.OpenArtist(h.ID)
 }
 
 // albumCount is the albums read of an artist, "+" while more are left.

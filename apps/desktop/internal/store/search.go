@@ -356,9 +356,24 @@ func (q *Search) ShownHits() []client.SearchHit {
 }
 
 // OpenArtist shows the artist's albums instead of the hits; "" goes back.
-func (s *Store) OpenArtist(id string) {
+func (s *Store) OpenArtist(id string) { s.openArtist(id, client.SearchHit{}) }
+
+// OpenArtistHit shows hit's albums instead of the hits, keeping hit's
+// metadata on the header while the albums load.
+func (s *Store) OpenArtistHit(h client.SearchHit) {
+	if h.ID == "" {
+		s.OpenArtist("")
+		return
+	}
+	s.openArtist(h.ID, h)
+}
+
+func (s *Store) openArtist(id string, h client.SearchHit) {
 	a := &s.Search.Artist
 	if id == a.ID && a.Status != SearchIdle {
+		if a.Artist.ID == "" && h.ID != "" {
+			a.Artist = h
+		}
 		return
 	}
 	a.gen++
@@ -367,23 +382,27 @@ func (s *Store) OpenArtist(id string) {
 		return
 	}
 	if e, ok := a.cache.get(s.searchKey(id)); ok {
-		a.ID, a.Status, a.Artist, a.Albums, a.Err, a.More = id, SearchReady, e.Artist, e.Albums, "", PageIdle
+		artist := e.Artist
+		if artist.ID == "" && h.ID != "" {
+			artist = h
+		}
+		a.ID, a.Status, a.Artist, a.Albums, a.Err, a.More = id, SearchReady, artist, e.Albums, "", PageIdle
 		return
 	}
-	s.firstArtistPage(id)
+	s.firstArtistPage(id, h)
 }
 
 // RetryArtist reads the artist's first page again after an error.
 func (s *Store) RetryArtist() {
 	if a := &s.Search.Artist; a.Status == SearchFailed && a.ID != "" {
 		a.gen++
-		s.firstArtistPage(a.ID)
+		s.firstArtistPage(a.ID, a.Artist)
 	}
 }
 
-func (s *Store) firstArtistPage(id string) {
+func (s *Store) firstArtistPage(id string, h client.SearchHit) {
 	a := &s.Search.Artist
-	a.ID, a.Status, a.Artist, a.Albums, a.Err, a.More = id, SearchLoading, client.SearchHit{}, client.HitGroup{}, "", PageIdle
+	a.ID, a.Status, a.Artist, a.Albums, a.Err, a.More = id, SearchLoading, h, client.HitGroup{}, "", PageIdle
 	c, ctx, gen, storefront := s.client, s.ctx, a.gen, s.searchStorefront()
 	if c == nil {
 		a.Status, a.Err = SearchFailed, "Not connected to a server"
@@ -426,7 +445,22 @@ func (s *Store) applyArtist(gen int, id string, r client.ArtistAlbums, err error
 	case more:
 		a.Albums, a.More = *appendPage(&a.Albums, &r.Albums), PageIdle
 	default:
-		a.Status, a.Artist, a.Albums = SearchReady, r.Artist, *appendPage(nil, &r.Albums)
+		artist := r.Artist
+		if artist.ID == "" && a.Artist.ID != "" {
+			artist = a.Artist
+		} else {
+			if artist.ArtworkURL == "" {
+				artist.ArtworkURL = a.Artist.ArtworkURL
+			}
+			if artist.ArtworkBgColor == "" && a.Artist.ArtworkBgColor != "" {
+				artist.ArtworkBgColor = a.Artist.ArtworkBgColor
+				artist.ArtworkTextColor1 = a.Artist.ArtworkTextColor1
+				artist.ArtworkTextColor2 = a.Artist.ArtworkTextColor2
+				artist.ArtworkTextColor3 = a.Artist.ArtworkTextColor3
+				artist.ArtworkTextColor4 = a.Artist.ArtworkTextColor4
+			}
+		}
+		a.Status, a.Artist, a.Albums = SearchReady, artist, *appendPage(nil, &r.Albums)
 	}
 	a.cache.put(s.searchKey(id), client.ArtistAlbums{Storefront: r.Storefront, Artist: a.Artist, Albums: a.Albums})
 }

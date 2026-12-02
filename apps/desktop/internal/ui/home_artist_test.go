@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -60,5 +61,225 @@ func TestArtistDownloadAllOffersThePartsOfTheDiscography(t *testing.T) {
 	}
 	if urls, _ := body["urls"].([]any); len(urls) != 1 || urls[0] != artist.URL {
 		t.Fatalf("submitted %v, want the artist's link", body)
+	}
+}
+
+func TestArtistFlightAndBackdropPalette(t *testing.T) {
+	artist := client.SearchHit{
+		Type:              "artist",
+		ID:                "3",
+		Name:              "Utada",
+		Genre:             "J-Pop",
+		URL:               "https://music.apple.com/cn/artist/utada/3",
+		ArtworkBgColor:    "3a2614",
+		ArtworkTextColor1: "ffffff",
+	}
+	album := client.SearchHit{
+		Type:              "album",
+		ID:                "10",
+		Name:              "First Love",
+		ArtistName:        "Utada",
+		ArtworkBgColor:    "102030",
+		ArtworkTextColor1: "eeeeee",
+	}
+	a, _ := newTestApp(remoteSettings())
+	a.PageMotion = true
+	s := a.Store
+	s.SetOmniText("utada")
+	s.WantSearch("utada")
+	s.Search.Result = &client.SearchResult{
+		Albums:  &client.HitGroup{Items: []client.SearchHit{album}},
+		Artists: &client.HitGroup{Items: []client.SearchHit{artist}},
+	}
+	s.Search.Status = store.SearchReady
+	s.Search.Focus = "artists"
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	tt.SetScale(1)
+	tt.Advance(time.Second)
+
+	if err := tt.Click("Utada"); err != nil {
+		t.Fatalf("click artist: %v", err)
+	}
+	tt.Frame()
+	if !a.artistFly.moving {
+		t.Fatal("expected artist flight to start after clicking artist tile")
+	}
+	// Pre-populated artist metadata renders immediately even while SearchLoading.
+	if s.Search.Artist.Artist.Name != "Utada" {
+		t.Fatalf("expected pre-populated artist hit, got %+v", s.Search.Artist.Artist)
+	}
+	// homePalette prefers the artist's own ArtworkColors over the first album's.
+	s.Search.Artist.Status = store.SearchReady
+	s.Search.Artist.Albums = client.HitGroup{Items: []client.SearchHit{album}}
+	if pal := a.homePalette(); !pal.OK || pal.Bg != hitPalette(artist).Bg {
+		t.Fatalf("homePalette() = %+v, want artist palette %+v", pal, hitPalette(artist))
+	}
+
+	sawActive := false
+	var srcW, dstW float32
+	for range 90 {
+		tt.Advance(filmFrame)
+		if a.artistFly.active() {
+			sawActive = true
+			srcW, dstW = a.artistFly.src.W, a.artistFly.dst.W
+		}
+		if !a.artistFly.moving {
+			break
+		}
+	}
+	if !sawActive {
+		t.Fatal("expected artist flight to activate shared circular avatar flight")
+	}
+	if a.artistFly.moving || a.artistFly.q != 1 {
+		t.Fatalf("artist flight did not settle: moving=%v q=%v", a.artistFly.moving, a.artistFly.q)
+	}
+	if srcW <= dstW || dstW <= 0 {
+		t.Fatalf("expected tile avatar (%.1f) larger than header avatar (%.1f)", srcW, dstW)
+	}
+
+	// Returning via Results runs the reverse flight back to q=0.
+	if err := tt.Click("Results"); err != nil {
+		t.Fatalf("click Results: %v", err)
+	}
+	tt.Frame()
+	if !a.artistFly.moving {
+		t.Fatal("expected reverse artist flight after clicking Results")
+	}
+	sawReverse := false
+	for range 90 {
+		tt.Advance(filmFrame)
+		if a.artistFly.out && a.artistFly.active() {
+			sawReverse = true
+		}
+		if !a.artistFly.moving {
+			break
+		}
+	}
+	if !sawReverse {
+		t.Fatal("expected reverse artist flight to fly avatar back to search tile")
+	}
+	if a.artistFly.moving || a.artistFly.q != 0 {
+		t.Fatalf("reverse flight did not settle: moving=%v q=%v", a.artistFly.moving, a.artistFly.q)
+	}
+
+	// Fallback: when artist lacks ArtworkColors, homePalette falls back to first album.
+	artistNoPal := artist
+	artistNoPal.ArtworkBgColor, artistNoPal.ArtworkTextColor1 = "", ""
+	s.Search.Artist = store.ArtistPages{
+		ID:     artistNoPal.ID,
+		Status: store.SearchReady,
+		Artist: artistNoPal,
+		Albums: client.HitGroup{Items: []client.SearchHit{album}},
+	}
+	if pal := a.homePalette(); !pal.OK || pal.Bg != hitPalette(album).Bg {
+		t.Fatalf("homePalette fallback = %+v, want album palette %+v", pal, hitPalette(album))
+	}
+}
+
+func TestArtistFlightCancelsOnSearchChange(t *testing.T) {
+	artist := client.SearchHit{Type: "artist", ID: "3", Name: "Utada"}
+	a, _ := newTestApp(remoteSettings())
+	a.PageMotion = true
+	s := a.Store
+	s.SetOmniText("utada")
+	s.WantSearch("utada")
+	s.Search.Result = &client.SearchResult{Artists: &client.HitGroup{Items: []client.SearchHit{artist}}}
+	s.Search.Status = store.SearchReady
+	s.Search.Focus = "artists"
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	tt.Advance(time.Second)
+	if err := tt.Click("Utada"); err != nil {
+		t.Fatalf("click artist: %v", err)
+	}
+	tt.Frame()
+	tt.Advance(5 * filmFrame)
+	if !a.artistFly.moving {
+		t.Fatal("expected artist flight in progress")
+	}
+	s.SetOmniText("yorushika")
+	s.WantSearch("yorushika")
+	tt.Frame()
+	if a.artistFly.moving || a.artistFly.q != 0 {
+		t.Fatalf("expected flight to cancel on search change, got moving=%v q=%v", a.artistFly.moving, a.artistFly.q)
+	}
+}
+
+func TestArtistFlightScrolledOffStageFallsBackAndPushSnaps(t *testing.T) {
+	artist := client.SearchHit{Type: "artist", ID: "3", Name: "Utada", Genre: "J-Pop"}
+	albums := make([]client.SearchHit, 20)
+	for i := range albums {
+		albums[i] = client.SearchHit{Type: "album", ID: string(rune('a' + i)), Name: "Album", ArtistName: "Utada"}
+	}
+	a, _ := newTestApp(remoteSettings())
+	a.PageMotion = true
+	s := a.Store
+	s.SetOmniText("utada")
+	s.WantSearch("utada")
+	s.Search.Result = &client.SearchResult{Artists: &client.HitGroup{Items: []client.SearchHit{artist}}}
+	s.Search.Status = store.SearchReady
+	s.Search.Focus = "artists"
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	tt.Advance(time.Second)
+
+	if err := tt.Click("Utada"); err != nil {
+		t.Fatalf("click artist: %v", err)
+	}
+	tt.Frame()
+	// Fading layer controls must stay unfocusable during flight.
+	tt.Key(0, ui.KeyTab)
+	tt.Frame()
+	if tt.Focused("Overview") || tt.Focused("Results") {
+		t.Fatalf("fading flight layer took focus during transition")
+	}
+	for range 90 {
+		tt.Advance(filmFrame)
+		if !a.artistFly.moving {
+			break
+		}
+	}
+	s.Search.Artist.Status = store.SearchReady
+	s.Search.Artist.Albums = client.HitGroup{Items: albums}
+	tt.Frame()
+
+	// Scroll the artist header avatar completely off the top of the stage.
+	if st := a.scrolls["home-artist"]; st == nil {
+		t.Fatal("missing home-artist scroll state")
+	} else {
+		st.Y = 400
+	}
+	tt.Frame()
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if !a.artistFly.moving {
+		t.Fatal("expected reverse fade transition on Escape")
+	}
+	for range 90 {
+		tt.Advance(filmFrame)
+		if a.artistFly.out && a.artistFly.active() {
+			t.Fatal("expected off-stage artist header avatar to crossfade rather than fly from offscreen")
+		}
+		if !a.artistFly.moving {
+			break
+		}
+	}
+	if a.artistFly.moving || a.artistFly.q != 0 {
+		t.Fatalf("expected reverse transition to settle, got moving=%v q=%v", a.artistFly.moving, a.artistFly.q)
+	}
+
+	// Leaving ScreenHome via push snaps an in-progress flight immediately.
+	if err := tt.Click("Utada"); err != nil {
+		t.Fatalf("click artist again: %v", err)
+	}
+	tt.Frame()
+	tt.Advance(4 * filmFrame)
+	if !a.artistFly.moving {
+		t.Fatal("expected flight in progress before push")
+	}
+	a.OpenJob("job-1")
+	if a.artistFly.moving {
+		t.Fatal("expected leaving ScreenHome via push to snap artist flight")
 	}
 }

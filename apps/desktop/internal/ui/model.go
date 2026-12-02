@@ -201,12 +201,9 @@ type App struct {
 	// groupsMoreAt is when each group shown alone began to read its next
 	// page (groupMore).
 	groupsMoreAt map[string]time.Time
-	// viewArtist is the artist whose albums the search shows, "" for the
-	// results, since viewAt; viewScroll waits for the view going out to
-	// fade before the search scrolls (followView).
-	viewArtist string
-	viewAt     time.Time
-	viewScroll bool
+	// artistFly moves an artist's avatar between its search tile and the
+	// inline artist header while the two views crossfade.
+	artistFly artistFlight
 	// texts keeps the words lists made, for the frames after (words).
 	texts texts
 	// deleting is the job whose delete waits for its dialog's answer;
@@ -265,6 +262,9 @@ func (a *App) Go(s Screen) {
 	if s != ScreenAlbum {
 		a.Store.CloseDetail()
 	}
+	if s != ScreenHome {
+		a.artistFly.snap()
+	}
 	a.fly.instant = true
 	a.trail = nil
 	a.Screen = s
@@ -284,6 +284,9 @@ func (a *App) Go(s Screen) {
 // push shows s, which Back leaves for the screen shown now. Setup is left
 // behind: Back never returns to it.
 func (a *App) push(s Screen) {
+	if a.Screen == ScreenHome && s != ScreenHome {
+		a.artistFly.snap()
+	}
 	if a.Screen != s && a.Screen != ScreenSetup {
 		a.trail = append(a.trail, a.Screen)
 	}
