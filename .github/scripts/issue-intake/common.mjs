@@ -73,7 +73,10 @@ export function quote(input) {
 }
 
 export function neutralizeHtmlComments(input) {
-  return String(input ?? '').replace(/<!--/g, '< !--').replace(/-->/g, '-- >');
+  return String(input ?? '')
+    .replaceAll('<!--', '< !--')
+    .replaceAll('--!>', '-- !>')
+    .replaceAll('-->', '-- >');
 }
 
 export function neutralizeAtMentions(input) {

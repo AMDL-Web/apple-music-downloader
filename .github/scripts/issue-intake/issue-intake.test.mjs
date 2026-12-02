@@ -66,6 +66,10 @@ test('common: no-op follow-up, harm, secret, closing-issue, and go.mod parsing',
 
   const sig = signHmacSha256('{"hello":"world"}', 'topsecret');
   assert.match(sig, /^sha256=[0-9a-f]{64}$/);
+
+  const neutralized = renderPublicComment('<!-- bad --> and --!>', 'reply', 'op1');
+  assert.ok(!neutralized.includes('<!-- bad -->'));
+  assert.ok(!neutralized.includes('--!>'));
 });
 
 test('common: verifyTrustedSessionArtifact enforces main branch, success, and workflow path', () => {
