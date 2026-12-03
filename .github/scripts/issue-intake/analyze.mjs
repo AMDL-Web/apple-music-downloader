@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Layer 1 Pi SDK analyzer for AMDL-Web/apple-music-downloader.
-// Uses keyless GCP WIF ADC (`google-vertex/gemini-4-hydrogen`), restores ONLY
+// Uses keyless GCP WIF ADC (`google-vertex/gemini-4-hydrogen` or `gemini-4-neon`), restores ONLY
 // schema-validated `case-summary.json` (wrapped as untrusted data — never raw
 // Pi sessions in public artifacts), reads AMDL + pinned `amcore-go` read-only,
 // optionally runs `go test` inside offline `bwrap`, and enforces mandatory
@@ -401,7 +401,7 @@ async function runAnalyzeCli() {
       'pi-sdk-dir': { type: 'string', default: process.env.PI_SDK_DIR ?? '' },
       provider: { type: 'string', default: process.env.PI_PROVIDER || 'google-vertex' },
       model: { type: 'string', default: process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL },
-      thinking: { type: 'string', default: process.env.PI_THINKING || 'low' },
+      thinking: { type: 'string', default: process.env.PI_THINKING || 'medium' },
     },
   });
 

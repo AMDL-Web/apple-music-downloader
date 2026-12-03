@@ -1,8 +1,9 @@
 name: Issue Intake
 
 # Bespoke Layer 0.5 + Layer 1 automated issue intake for AMDL.
-# - Layer 0.5 (`triage`) and Layer 1 (`analyze` via Pi SDK + Vertex
-#   `google-vertex/gemini-4-hydrogen` over keyless GCP WIF OIDC) run with
+# - Layer 0.5 (`triage`, `gemini-4-hydrogen`) and Layer 1 (`analyze` via Pi SDK +
+#   Vertex `google-vertex/gemini-4-hydrogen` or `google-vertex/gemini-4-neon`
+#   by triage complexity, over keyless GCP WIF OIDC) run with
 #   read-only GitHub permissions and zero access to the bot private key or
 #   T3 handoff webhook secret.
 # - Public artifacts NEVER store raw Pi transcripts or raw issue bodies;
@@ -52,6 +53,9 @@ jobs:
     outputs:
       issue_number: ${{ steps.run.outputs.issue_number }}
       verdict: ${{ steps.run.outputs.verdict }}
+      complexity: ${{ steps.run.outputs.complexity }}
+      analyze_model: ${{ steps.run.outputs.analyze_model }}
+      analyze_thinking: ${{ steps.run.outputs.analyze_thinking }}
       should_analyze: ${{ steps.run.outputs.should_analyze }}
       should_publish: ${{ steps.run.outputs.should_publish }}
     steps:
@@ -202,8 +206,8 @@ jobs:
           GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
           GCP_LOCATION: global
           VERTEX_ACCESS_TOKEN: ${{ steps.vertex_token.outputs.access_token }}
-          GEMINI_MODEL: gemini-4-hydrogen
-          PI_THINKING: low
+          GEMINI_MODEL: ${{ needs.triage.outputs.analyze_model || 'gemini-4-hydrogen' }}
+          PI_THINKING: ${{ needs.triage.outputs.analyze_thinking || 'medium' }}
         run: |
           env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
             node .github/scripts/issue-intake/analyze.mjs \

@@ -51,7 +51,7 @@ import {
 } from './sandbox-guard.mjs';
 import { validateCaseSummarySchema } from './session-store.mjs';
 import { evaluateReviewGate, isAutoIntakePr } from './review-gate.mjs';
-import { runTriage } from './triage.mjs';
+import { resolveAnalyzeTarget, runTriage } from './triage.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..', '..', '..');
@@ -347,6 +347,85 @@ test('triage: locked labels, deleted issue, issues.edited, reject_junk, and fail
   assert.equal(junkRes.verdict, 'reject_junk');
   assert.equal(junkRes.targetLabel, 'intake: rejected');
   assert.equal(junkRes.shouldAnalyze, false);
+});
+
+test('triage: complexity routing maps simple/fallback to gemini-4-hydrogen (medium) and complex to gemini-4-neon (medium)', async () => {
+  assert.deepEqual(resolveAnalyzeTarget('simple'), {
+    analyzeModel: 'gemini-4-hydrogen',
+    analyzeThinking: 'medium',
+  });
+  assert.deepEqual(resolveAnalyzeTarget('complex'), {
+    analyzeModel: 'gemini-4-neon',
+    analyzeThinking: 'medium',
+  });
+  assert.deepEqual(resolveAnalyzeTarget(undefined), {
+    analyzeModel: 'gemini-4-hydrogen',
+    analyzeThinking: 'medium',
+  });
+
+  const runWithComplexity = async (modelPayload) =>
+    runTriage({
+      issueNumber: 180,
+      eventName: 'issues',
+      eventPayload: { action: 'opened', sender: { login: 'alice' } },
+      githubToken: 'tok',
+      vertexAccessToken: 'tok',
+      gcpProjectId: 'proj',
+      fetchImpl: async (url) => {
+        const u = String(url);
+        if (new URL(u).hostname === 'aiplatform.googleapis.com') {
+          return new Response(
+            JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(modelPayload) }] } }] }),
+            { status: 200 },
+          );
+        }
+        if (u.includes('/comments')) return new Response(JSON.stringify([]), { status: 200 });
+        return new Response(
+          JSON.stringify({
+            number: 180,
+            state: 'open',
+            title: 'Issue title',
+            body: 'Issue body',
+            user: { login: 'alice' },
+            labels: [],
+          }),
+          { status: 200 },
+        );
+      },
+    });
+
+  const simpleRes = await runWithComplexity({
+    verdict: 'proceed',
+    complexity: 'simple',
+    tightenedAudit: false,
+    reason: 'Config question',
+  });
+  assert.equal(simpleRes.verdict, 'proceed');
+  assert.equal(simpleRes.complexity, 'simple');
+  assert.equal(simpleRes.analyzeModel, 'gemini-4-hydrogen');
+  assert.equal(simpleRes.analyzeThinking, 'medium');
+
+  const complexRes = await runWithComplexity({
+    verdict: 'proceed',
+    complexity: 'complex',
+    tightenedAudit: false,
+    reason: 'Cross-surface decryption race',
+  });
+  assert.equal(complexRes.verdict, 'proceed');
+  assert.equal(complexRes.complexity, 'complex');
+  assert.equal(complexRes.analyzeModel, 'gemini-4-neon');
+  assert.equal(complexRes.analyzeThinking, 'medium');
+
+  const fallbackRes = await runWithComplexity({
+    verdict: 'proceed',
+    complexity: 'unknown_value',
+    tightenedAudit: false,
+    reason: 'Invalid complexity falls back safely',
+  });
+  assert.equal(fallbackRes.verdict, 'proceed');
+  assert.equal(fallbackRes.complexity, 'simple');
+  assert.equal(fallbackRes.analyzeModel, 'gemini-4-hydrogen');
+  assert.equal(fallbackRes.analyzeThinking, 'medium');
 });
 
 test('publish: blocks unaudited/missing-reply handoff, enforces live locks, idempotent rerun, and strict PR/release matching', async () => {
