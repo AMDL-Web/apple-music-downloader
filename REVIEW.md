@@ -13,6 +13,7 @@ and how to report findings.
   cancellation/error propagation in the download pipeline, SSE streams, or wrapper host.
 - Behavior or documentation that disagrees with the changed code.
 - Real functional bugs that break normal usage for the intent of this PR.
+- Desktop containers with `restFadeTransition` and dynamic `c.Key(...)`: check every state transition and flag cases where two states that both render real content use different keys, causing the container to unmount and flicker out-then-in.
 
 ## Do not report
 

@@ -582,6 +582,148 @@ func TestAppleLibraryAlbumFadesAllFourHeroStatsTogether(t *testing.T) {
 	}
 }
 
+// When opening an album download record that already has job items before
+// SearchReady arrives, transitioning from the items tracklist to the ready
+// album tracklist must not fade out and fade back in (flicker), and existing
+// hero elements (title, artist, quality tag, existing stats) must stay steady
+// while only newly resolved fields fade in.
+func TestSearchReadyDoesNotFlickerExistingJobTracks(t *testing.T) {
+	cases := []struct {
+		name      string
+		jobStatus domain.JobStatus
+		openByJob bool
+		items     []domain.JobItem
+		tracks    []client.AlbumTrack
+		trackFind string
+		newTag    string
+	}{
+		{
+			name:      "completed album record",
+			jobStatus: domain.JobCompleted,
+			items: []domain.JobItem{{
+				ID: "item-1", JobID: "j-kao", Index: 1, Title: "Kao", AdamID: "t-1",
+				Status: domain.ItemCompleted, DurationMS: 243_000, Codec: "alac", BitDepth: 24, SampleRate: 96000, FileSize: 102_100_000,
+			}},
+			tracks: []client.AlbumTrack{
+				{ID: "t-1", DiscNumber: 1, TrackNumber: 1, Name: "Kao", DurationMS: 243_000},
+			},
+			trackFind: "alac 24/96 · 102.1 MB",
+			newTag:    "E",
+		},
+		{
+			name:      "running album record",
+			jobStatus: domain.JobRunning,
+			openByJob: true,
+			items: []domain.JobItem{
+				{
+					ID: "item-1", JobID: "j-kao", Index: 1, Title: "Kao", AdamID: "t-1",
+					Status: domain.ItemCompleted, DurationMS: 243_000, Codec: "alac", BitDepth: 24, SampleRate: 96000, FileSize: 102_100_000,
+				},
+				{
+					ID: "item-2", JobID: "j-kao", Index: 2, Title: "Kao (Inst.)", AdamID: "t-2",
+					Status: domain.ItemQueued, DurationMS: 243_000,
+				},
+			},
+			tracks: []client.AlbumTrack{
+				{ID: "t-1", DiscNumber: 1, TrackNumber: 1, Name: "Kao", DurationMS: 243_000},
+				{ID: "t-2", DiscNumber: 1, TrackNumber: 2, Name: "Kao (Inst.)", DurationMS: 243_000},
+			},
+			trackFind: "alac 24/96 · 102.1 MB",
+			newTag:    "E",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := newTestApp(remoteSettings())
+			a.PageMotion = true
+			a.Screen = ScreenAlbum
+			s := a.Store
+			total := len(tc.tracks)
+			h := client.SearchHit{
+				Type: "album", ID: "1888043178", Name: "Kao", ArtistName: "Ave Mujica",
+				URL: "https://music.apple.com/cn/album/kao/1888043178", TrackCount: total,
+				Resource: &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: "1888043178", State: domain.RecordComplete, TracksDone: 1, TracksWanted: total, WantedAll: true},
+			}
+			job := domain.Job{
+				ID: "j-kao", Type: "album", Status: tc.jobStatus,
+				Input: h.URL, ResourceKind: domain.ResourceAlbum, ResourceID: h.ID,
+				Title: h.Name, ArtistName: h.ArtistName, TotalItems: total, CompletedItems: 1,
+				Storefront: "cn",
+			}
+			s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{job}})
+			s.Job("j-kao").Items = tc.items
+			if tc.openByJob {
+				a.OpenJob("j-kao")
+			} else {
+				a.OpenAlbum(h)
+			}
+			s.Search.Album.Status = store.SearchLoading
+
+			tt := ui.NewTester(a.View, 1280, 800)
+			tt.SetScale(1)
+			tt.SetDark(true)
+			// Settle the initial opening state while SearchLoading (showing items tracklist).
+			tt.Advance(800 * time.Millisecond)
+			tt.Frame()
+
+			trackRect, ok := tt.Find(tc.trackFind)
+			if !ok {
+				t.Fatalf("job item subtitle %q missing before SearchReady: %q", tc.trackFind, tt.Texts())
+			}
+			titleRect, ok1 := tt.Find("Kao")
+			artistRect, ok2 := tt.Find("Ave Mujica")
+			qualityRect, ok3 := tt.Find("ALAC 24-bit · 96 kHz")
+			tracksLabel, ok4 := tt.Find("TRACKS")
+			sizeLabel, ok5 := tt.Find("SIZE")
+			if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 {
+				t.Fatalf("missing hero elements before SearchReady: %v %v %v %v %v in %q", ok1, ok2, ok3, ok4, ok5, tt.Texts())
+			}
+			// Locate the TRACKS stat figure directly under the TRACKS label (avoiding track #1 in the tracklist).
+			tracksStatRect := ui.Rect{X: tracksLabel.X, Y: sizeLabel.Y + sizeLabel.H + 2, W: 44, H: 26}
+			beforeSnap := cloneRGBAForTest(tt.Image())
+
+			s.Search.Album.Status = store.SearchReady
+			s.Search.Album.Album = client.Album{
+				ID: h.ID, Title: h.Name, ArtistName: h.ArtistName, ReleaseDate: "2025-04-23", Genre: "Anime",
+				AudioTraits: []string{"lossless"}, ContentRating: "explicit", TrackCount: total, DiscCount: 1,
+				Tracks: tc.tracks,
+			}
+			// Sample at 60ms (middle of a swapOut/swapIn fade): existing track row and
+			// unchanged hero elements must stay completely steady (0 changed pixels).
+			tt.Frame()
+			tt.Advance(60 * time.Millisecond)
+			tt.Frame()
+			midSnap := cloneRGBAForTest(tt.Image())
+
+			steadyRegions := map[string]ui.Rect{
+				"track row":   trackRect,
+				"album title": titleRect,
+				"artist":      artistRect,
+				"quality tag": qualityRect,
+				"TRACKS stat": tracksStatRect,
+			}
+			for label, r := range steadyRegions {
+				if d := regionDiffPixels(beforeSnap, midSnap, r); d != 0 {
+					t.Errorf("existing %s flickered/changed pixels (%d) across SearchReady at 60ms", label, d)
+				}
+			}
+
+			// Verify newly resolved tag still arrives and fades in cleanly.
+			newRect, ok := tt.Find(tc.newTag)
+			if !ok {
+				t.Fatalf("newly resolved tag %q missing after SearchReady: %q", tc.newTag, tt.Texts())
+			}
+			earlyNew := cloneRGBAForTest(midSnap)
+			tt.Advance(500 * time.Millisecond)
+			tt.Frame()
+			if regionDiffPixels(earlyNew, tt.Image(), newRect) == 0 {
+				t.Errorf("newly resolved %q tag snapped immediately instead of fading in", tc.newTag)
+			}
+		})
+	}
+}
+
 func cloneRGBAForTest(src *image.RGBA) *image.RGBA {
 	dst := image.NewRGBA(src.Rect)
 	copy(dst.Pix, src.Pix)

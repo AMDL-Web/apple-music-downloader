@@ -59,7 +59,14 @@ func (a *App) pageTracks(c *ui.Context, k *Tokens, j *store.Job, accent ui.Color
 		case p.ID != "" && p.Status == store.SearchFailed && j == nil:
 			state = "failed"
 		}
-		pane := ui.Column(c.Key(state)).Grow(1).MinHeight(0)
+		// Both "items" and "ready" render the real tracklist; share one pane key
+		// so SearchReady enriches the existing rows in place instead of fading
+		// the whole list out and back in.
+		paneKey := state
+		if paneKey == "items" || paneKey == "ready" {
+			paneKey = "tracks"
+		}
+		pane := ui.Column(c.Key(paneKey)).Grow(1).MinHeight(0)
 		a.restFadeTransition(pane)
 		pane.Children(func() {
 			switch state {

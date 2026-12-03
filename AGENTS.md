@@ -65,6 +65,7 @@ Run what the change touches; the test layers and golden files are in
   - Use headed mode (omit `-headless`) only when investigating OS window-manager, native titlebar/traffic-lights, tray flyout, vibrancy, or compositor-specific bugs.
   - Clean up temporary `-data` and screenshot directories after uploading/inspecting.
 - Present a side-by-side **Before | After** image comparison table in the PR's `## UI / Visual Evidence` section (or PR comment).
+- When modifying desktop loading transitions, fades, or `c.Key(...)` on a transitioning container, in addition to settled Before/After screenshots, add a unit test with `PageMotion = true` sampling pixels mid-transition (~`60ms`) across both "placeholder -> ready" and "existing local data -> async enrichment" paths.
 
 Say what you could not verify and why.
 
