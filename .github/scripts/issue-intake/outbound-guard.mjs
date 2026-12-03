@@ -266,16 +266,22 @@ export async function runModelOutboundAudit({
   accessToken,
   projectId,
   location = 'global',
+  fallbackAccessToken = '',
+  fallbackProjectId = '',
+  fallbackLocation = 'global',
+  preferFallback = false,
   model = DEFAULT_GEMINI_MODEL,
   skipModel = false,
   fetchImpl = globalThis.fetch,
+  sleepImpl = undefined,
 }) {
   const payloadDigest = computeAuditPayloadDigest({ kind, replyMarkdown: proposedReply, handoffDossier });
 
   if (skipModel) {
     return { passed: true, verdict: 'passed', reasonCodes: [], violations: [], payloadDigest };
   }
-  if (!accessToken || !projectId) {
+  const hasCreds = Boolean((accessToken && projectId) || (fallbackAccessToken && fallbackProjectId));
+  if (!hasCreds) {
     return {
       passed: false,
       verdict: 'unavailable',
@@ -341,6 +347,14 @@ export async function runModelOutboundAudit({
     accessToken,
     projectId,
     location,
+    fallback: fallbackAccessToken && fallbackProjectId
+      ? {
+          accessToken: fallbackAccessToken,
+          projectId: fallbackProjectId,
+          location: fallbackLocation || location,
+        }
+      : null,
+    preferFallback,
     model,
     systemPrompt,
     userPrompt,
@@ -348,6 +362,7 @@ export async function runModelOutboundAudit({
     maxOutputTokens: 512,
     responseMimeType: 'application/json',
     fetchImpl,
+    ...(sleepImpl ? { sleepImpl } : {}),
   });
 
   if (!res.ok) {

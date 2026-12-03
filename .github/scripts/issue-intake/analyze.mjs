@@ -10,6 +10,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
@@ -18,6 +19,9 @@ import {
   MAX_PI_TIMEOUT_MIN,
   MAX_PI_TOOL_CALLS,
   MAX_PUBLIC_REPLIES,
+  PI_RETRY_BASE_DELAY_MS,
+  PI_RETRY_MAX_ATTEMPTS,
+  PI_RETRY_MAX_DELAY_MS,
   REPO_FULL_NAME,
   SOFT_PI_TOOL_WARNING,
   buildDeterministicOpId,
@@ -28,6 +32,7 @@ import {
   fetchTrustedIssueImages,
   githubRest,
   isBotActor,
+  isRateLimitOrOverloadError,
   latestHumanCommentId,
   listAllIssueComments,
   neutralizeAtMentions,
@@ -35,6 +40,7 @@ import {
   parseAmcoreVersion,
   quote,
   sanitizeUntrustedField,
+  summarizeProviderError,
   wrapUntrustedExternalInput,
 } from './common.mjs';
 import {
@@ -281,9 +287,14 @@ export async function enforceOutcomeAudit({
   vertexAccessToken,
   gcpProjectId,
   gcpLocation = 'global',
+  fallbackVertexAccessToken = '',
+  fallbackGcpProjectId = '',
+  fallbackGcpLocation = 'global',
+  preferFallbackVertex = false,
   model = DEFAULT_GEMINI_MODEL,
   skipModel = false,
   fetchImpl = globalThis.fetch,
+  sleepImpl = undefined,
 }) {
   if (!candidate) {
     return { ok: false, stage: 'missing_outcome', reasonCodes: ['MISSING_OUTCOME'], payloadDigest: null };
@@ -342,9 +353,14 @@ export async function enforceOutcomeAudit({
     accessToken: vertexAccessToken,
     projectId: gcpProjectId,
     location: gcpLocation,
+    fallbackAccessToken: fallbackVertexAccessToken,
+    fallbackProjectId: fallbackGcpProjectId,
+    fallbackLocation: fallbackGcpLocation,
+    preferFallback: preferFallbackVertex,
     model,
     skipModel,
     fetchImpl,
+    ...(sleepImpl ? { sleepImpl } : {}),
   });
 
   if (!audit.passed) {
@@ -368,6 +384,173 @@ export async function enforceOutcomeAudit({
       handoffDossier: candidate.kind === 'handoff' ? candidate.handoffDossier : null,
     }),
   };
+}
+
+export function createVertexFailoverController({
+  primary = {},
+  fallback = {},
+  preferFallback = false,
+  env = process.env,
+  fileExists = fs.existsSync,
+  logger = console.log,
+} = {}) {
+  const hasFallbackAdc = Boolean(fallback.credentialsPath && fileExists(fallback.credentialsPath));
+  const hasFallbackProject = Boolean(fallback.projectId);
+  const canFailover = hasFallbackProject && hasFallbackAdc;
+  let usingFallback = false;
+
+  const applyEnvFor = (target) => {
+    if (target.projectId) {
+      env.GOOGLE_CLOUD_PROJECT = target.projectId;
+      env.GCLOUD_PROJECT = target.projectId;
+      env.GCP_PROJECT = target.projectId;
+    }
+    if (target.location) {
+      env.GOOGLE_CLOUD_LOCATION = target.location;
+    }
+    if (target.credentialsPath && fileExists(target.credentialsPath)) {
+      env.GOOGLE_APPLICATION_CREDENTIALS = target.credentialsPath;
+      env.CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE = target.credentialsPath;
+    }
+  };
+
+  const activateFallback = (trigger = 'rate_limit') => {
+    if (usingFallback || !canFailover) return false;
+    usingFallback = true;
+    applyEnvFor({
+      projectId: fallback.projectId,
+      location: fallback.location || primary.location || 'global',
+      credentialsPath: fallback.credentialsPath,
+    });
+    logger(`[analyze] Switching Vertex AI target to fallback project (${fallback.projectId}) trigger=${trigger}.`);
+    return true;
+  };
+
+  if (preferFallback && canFailover) {
+    activateFallback('triage_429');
+  }
+
+  return {
+    get canFailover() {
+      return canFailover;
+    },
+    get usingFallback() {
+      return usingFallback;
+    },
+    activateFallback,
+    maybeFailoverOnError(rawError, trigger = 'pi_429') {
+      if (usingFallback || !canFailover) return false;
+      if (!isRateLimitOrOverloadError(rawError)) return false;
+      return activateFallback(trigger);
+    },
+  };
+}
+
+export function validateSubmittedOutcomeInput(input) {
+  const sanitized = sanitizeOutcome(input);
+  if (!sanitized) {
+    return {
+      ok: false,
+      sanitized: null,
+      errorText: 'Invalid outcome: kind, language, non-empty reason, and updatedSummary are required. Fix the fields and call submit_outcome again.',
+    };
+  }
+  if ((sanitized.kind === 'reply' || sanitized.kind === 'handoff') && !sanitized.replyMarkdown) {
+    return {
+      ok: false,
+      sanitized: null,
+      errorText: `Invalid outcome: non-empty replyMarkdown is required when kind="${sanitized.kind}". Call submit_outcome again with replyMarkdown.`,
+    };
+  }
+  if (sanitized.kind === 'handoff' && !sanitized.handoffDossier) {
+    return {
+      ok: false,
+      sanitized: null,
+      errorText: 'Invalid outcome: valid handoffDossier (mode, non-empty goal, repo-relative affectedFiles, non-empty evidence) is required when kind="handoff". Call submit_outcome again.',
+    };
+  }
+  return { ok: true, sanitized, errorText: null };
+}
+
+export function classifyAnalyzeFallbackReason({
+  timedOut = false,
+  lastStopReason = null,
+  lastProviderError = '',
+} = {}) {
+  if (timedOut) return 'ANALYZE_TIMEOUT';
+  if (lastStopReason === 'error') {
+    const detail = summarizeProviderError(lastProviderError, 160);
+    return detail ? `ANALYZE_PROVIDER_ERROR:${detail}` : 'ANALYZE_PROVIDER_ERROR';
+  }
+  if (lastStopReason && lastStopReason !== 'stop') {
+    return `ANALYZE_NO_OUTCOME:${cleanText(lastStopReason).trim()}`;
+  }
+  return 'ANALYZE_NO_OUTCOME';
+}
+
+export async function runAnalysisPrompts({
+  runPrompt,
+  setActiveTools = () => {},
+  initialPrompt,
+  images = [],
+  isSubmitted,
+  isTimedOut,
+  getTurnState,
+  maxInspectCalls = MAX_PI_TOOL_CALLS,
+  deadlineMs,
+  now = Date.now,
+  sleepImpl = sleep,
+  logger = console.log,
+  errorCooldownMs = 15_000,
+  nudgeTimeoutCapMs = 180_000,
+  minRemainingForFollowupMs = 20_000,
+}) {
+  const initialTimeoutMs = Math.max(1_000, deadlineMs - now());
+  await runPrompt(
+    initialPrompt,
+    initialTimeoutMs,
+    images.length > 0 ? { images } : undefined,
+  );
+
+  // If the first pass ended on an exhausted provider error (e.g. Vertex 429 burst),
+  // cool down briefly so DSQ/quota can refill, then issue one recovery turn.
+  if (!isSubmitted() && !isTimedOut()) {
+    const state = getTurnState();
+    const remMs = deadlineMs - now();
+    if (state.stopReason === 'error' && remMs >= minRemainingForFollowupMs) {
+      const cooldownMs = Math.min(errorCooldownMs, Math.max(0, remMs - minRemainingForFollowupMs));
+      logger(
+        `[analyze] Prompt 1 ended with provider error (${state.providerError || 'unknown'}); cooling down ${cooldownMs}ms before recovery attempt.`,
+      );
+      if (cooldownMs > 0) await sleepImpl(cooldownMs);
+      if (state.inspectCalls >= maxInspectCalls) {
+        setActiveTools(['submit_outcome']);
+      }
+      const recoveryTimeoutMs = Math.min(nudgeTimeoutCapMs, Math.max(1_000, deadlineMs - now()));
+      await runPrompt(
+        'The previous turn ended due to a transient provider error. Continue from your verified findings above and call `submit_outcome` once ready.',
+        recoveryTimeoutMs,
+      );
+    }
+  }
+
+  // If the model stopped normally (or hit length) without calling `submit_outcome`,
+  // disable all read/search tools so the follow-up nudge can only call `submit_outcome`.
+  if (!isSubmitted() && !isTimedOut()) {
+    const state = getTurnState();
+    const remMs = deadlineMs - now();
+    if (state.stopReason !== 'error' && remMs >= minRemainingForFollowupMs) {
+      logger(
+        `[analyze] No outcome submitted after turn (stopReason=${state.stopReason ?? 'none'} raw=${state.rawStopReason ?? 'none'} tools=${state.inspectCalls}); restricting active tools to submit_outcome and nudging.`,
+      );
+      setActiveTools(['submit_outcome']);
+      const nudgeTimeoutMs = Math.min(nudgeTimeoutCapMs, Math.max(1_000, deadlineMs - now()));
+      await runPrompt(
+        'You have not called `submit_outcome` yet. All read/search tools are now disabled. Call `submit_outcome` immediately with your verified findings rather than replying with plain text.',
+        nudgeTimeoutMs,
+      );
+    }
+  }
 }
 
 async function loadPiSdk(piSdkDir) {
@@ -410,6 +593,29 @@ async function runAnalyzeCli() {
   const vertexAccessToken = process.env.VERTEX_ACCESS_TOKEN ?? '';
   const gcpProjectId = process.env.GCP_PROJECT_ID ?? process.env.GOOGLE_CLOUD_PROJECT ?? '';
   const gcpLocation = process.env.GCP_LOCATION || process.env.GOOGLE_CLOUD_LOCATION || 'global';
+  const fallbackVertexAccessToken = process.env.VERTEX_FALLBACK_ACCESS_TOKEN ?? '';
+  const fallbackGcpProjectId = process.env.GCP_FALLBACK_PROJECT_ID ?? '';
+  const fallbackGcpLocation = process.env.GCP_FALLBACK_LOCATION || gcpLocation;
+  const fallbackGcpCredentials = process.env.GCP_FALLBACK_CREDENTIALS ?? '';
+  const preferFallbackGcp =
+    String(process.env.PREFER_FALLBACK_GCP ?? '').toLowerCase() === 'true' ||
+    Boolean(triage.preferFallbackGcp);
+
+  const vertexFailover = createVertexFailoverController({
+    primary: {
+      projectId: gcpProjectId,
+      location: gcpLocation,
+      credentialsPath: process.env.GOOGLE_APPLICATION_CREDENTIALS ?? '',
+      accessToken: vertexAccessToken,
+    },
+    fallback: {
+      projectId: fallbackGcpProjectId,
+      location: fallbackGcpLocation,
+      credentialsPath: fallbackGcpCredentials,
+      accessToken: fallbackVertexAccessToken,
+    },
+    preferFallback: preferFallbackGcp,
+  });
 
   const triage = JSON.parse(fs.readFileSync(values['triage-in'], 'utf8'));
   const issueNumber = Number(triage.issueNumber);
@@ -551,6 +757,13 @@ async function runAnalyzeCli() {
       description: 'Submit your final structured intake outcome (reply, handoff, or needs_human) once you have verified the facts.',
       parameters: OUTCOME_SCHEMA,
       execute: async (_id, input) => {
+        const validation = validateSubmittedOutcomeInput(input);
+        if (!validation.ok) {
+          return {
+            content: [{ type: 'text', text: validation.errorText }],
+            isError: true,
+          };
+        }
         submittedRaw = input;
         return {
           content: [{ type: 'text', text: 'Outcome recorded.' }],
@@ -635,9 +848,19 @@ async function runAnalyzeCli() {
     sessionManager: SessionManager.inMemory(amdlRoot),
     settingsManager: SettingsManager.inMemory({
       compaction: { enabled: true },
-      retry: { enabled: true, maxRetries: 3 },
+      retry: {
+        enabled: true,
+        maxRetries: PI_RETRY_MAX_ATTEMPTS,
+        baseDelayMs: PI_RETRY_BASE_DELAY_MS,
+        maxAgentDelayMs: PI_RETRY_MAX_DELAY_MS,
+      },
     }),
   });
+
+  let lastAssistantStopReason = null;
+  let lastAssistantRawStopReason = null;
+  let lastProviderError = '';
+  let retryCount = 0;
 
   session.subscribe((event) => {
     if (event.type === 'tool_execution_start' && event.toolName) {
@@ -646,6 +869,42 @@ async function runAnalyzeCli() {
       if (!softNudgeSent && inspectCalls === SOFT_PI_TOOL_WARNING) {
         softNudgeSent = true;
         console.log(`[pi] Soft tool budget (${SOFT_PI_TOOL_WARNING}/${MAX_PI_TOOL_CALLS}) reached.`);
+      }
+      return;
+    }
+    if (event.type === 'tool_execution_end' && event.isError) {
+      const detail = event.toolName === 'submit_outcome'
+        ? ` detail=${quote(summarizeProviderError(event.result?.content?.[0]?.text ?? '', 120))}`
+        : '';
+      console.log(`[pi] tool_error tool=${quote(event.toolName)}${detail}`);
+      return;
+    }
+    if (event.type === 'auto_retry_start') {
+      retryCount += 1;
+      console.log(
+        `[pi] retry=${event.attempt}/${event.maxAttempts} delayMs=${event.delayMs} err=${quote(summarizeProviderError(event.errorMessage))}`,
+      );
+      vertexFailover.maybeFailoverOnError(event.errorMessage, 'pi_retry_429');
+      return;
+    }
+    if (event.type === 'auto_retry_end') {
+      const errSuffix = event.finalError ? ` err=${quote(summarizeProviderError(event.finalError))}` : '';
+      console.log(`[pi] retry_end success=${Boolean(event.success)} attempts=${event.attempt ?? 0}${errSuffix}`);
+      return;
+    }
+    if (event.type === 'message_end' && event.message?.role === 'assistant') {
+      const msg = event.message;
+      lastAssistantStopReason = msg.stopReason ?? null;
+      lastAssistantRawStopReason = msg.rawStopReason ?? null;
+      lastProviderError = msg.errorMessage ? summarizeProviderError(msg.errorMessage) : '';
+      if (lastAssistantStopReason === 'error' || lastAssistantStopReason === 'aborted' || lastAssistantStopReason === 'length') {
+        const errSuffix = lastProviderError ? ` err=${quote(lastProviderError)}` : '';
+        console.log(
+          `[pi] assistant_stop reason=${lastAssistantStopReason} raw=${lastAssistantRawStopReason ?? 'none'}${errSuffix}`,
+        );
+        if (lastAssistantStopReason === 'error') {
+          vertexFailover.maybeFailoverOnError(msg.errorMessage ?? lastProviderError, 'pi_error_429');
+        }
       }
     }
   });
@@ -678,6 +937,8 @@ async function runAnalyzeCli() {
     );
   }
 
+  const analysisDeadlineMs = startedAtMs + MAX_PI_TIMEOUT_MIN * 60_000;
+
   try {
     const initialPrompt = buildTurnUserPrompt({
       issue,
@@ -690,17 +951,22 @@ async function runAnalyzeCli() {
     const imageNotice = fetchedImages.images.length > 0
       ? `\n\n[${fetchedImages.images.length} trusted GitHub issue screenshot(s) attached to this message as untrusted visual evidence. Inspect them carefully alongside the source code.]`
       : '';
-    await runBoundedPrompt(
-      `${initialPrompt}${imageNotice}`,
-      MAX_PI_TIMEOUT_MIN * 60_000,
-      fetchedImages.images.length > 0 ? { images: fetchedImages.images } : undefined,
-    );
-    if (!submittedRaw && !timedOut) {
-      await runBoundedPrompt(
-        'You have not called `submit_outcome` yet. Call `submit_outcome` now with your verified findings.',
-        60_000,
-      );
-    }
+    await runAnalysisPrompts({
+      runPrompt: runBoundedPrompt,
+      setActiveTools: (names) => session.setActiveToolsByName?.(names),
+      initialPrompt: `${initialPrompt}${imageNotice}`,
+      images: fetchedImages.images,
+      isSubmitted: () => Boolean(submittedRaw),
+      isTimedOut: () => timedOut,
+      getTurnState: () => ({
+        stopReason: lastAssistantStopReason,
+        rawStopReason: lastAssistantRawStopReason,
+        providerError: lastProviderError,
+        inspectCalls,
+      }),
+      maxInspectCalls: MAX_PI_TOOL_CALLS,
+      deadlineMs: analysisDeadlineMs,
+    });
 
     let candidate = sanitizeOutcome(submittedRaw);
 
@@ -720,6 +986,10 @@ async function runAnalyzeCli() {
         vertexAccessToken,
         gcpProjectId,
         gcpLocation,
+        fallbackVertexAccessToken,
+        fallbackGcpProjectId,
+        fallbackGcpLocation,
+        preferFallbackVertex: vertexFailover.usingFallback,
         model: values.model,
       });
       console.log(`[outbound-guard] attempt=1 ok=${guardAuditLog.ok} stage=${guardAuditLog.stage} codes=${JSON.stringify(guardAuditLog.reasonCodes)}`);
@@ -735,12 +1005,14 @@ async function runAnalyzeCli() {
       if (canReviseReply) {
         revisionAttempted = true;
         submittedRaw = null;
+        session.setActiveToolsByName?.(['submit_outcome']);
+        const revisionTimeoutMs = Math.min(180_000, Math.max(60_000, analysisDeadlineMs - Date.now()));
         await runBoundedPrompt(
           [
             `The independent Outbound Guard rejected \`replyMarkdown\` with fixed reason code(s): ${guardAuditLog.reasonCodes.join(', ')}.`,
             'Revise ONLY `replyMarkdown` to resolve those code(s) while keeping your verified facts and baseline accurate, then call `submit_outcome` again.',
           ].join('\n'),
-          90_000,
+          revisionTimeoutMs,
         );
         const revised = sanitizeOutcome(submittedRaw);
         if (revised && revised.replyMarkdown) {
@@ -763,6 +1035,10 @@ async function runAnalyzeCli() {
             vertexAccessToken,
             gcpProjectId,
             gcpLocation,
+            fallbackVertexAccessToken,
+            fallbackGcpProjectId,
+            fallbackGcpLocation,
+            preferFallbackVertex: vertexFailover.usingFallback,
             model: values.model,
           });
           console.log(`[outbound-guard] attempt=2 ok=${guardAuditLog.ok} stage=${guardAuditLog.stage} codes=${JSON.stringify(guardAuditLog.reasonCodes)}`);
@@ -786,7 +1062,11 @@ async function runAnalyzeCli() {
       kind: 'needs_human',
       language: /[\u4e00-\u9fff]/.test(String(issue.title ?? '')) ? 'zh' : 'en',
       replyMarkdown: null,
-      reason: timedOut ? 'ANALYZE_TIMEOUT' : 'ANALYZE_NO_OUTCOME',
+      reason: classifyAnalyzeFallbackReason({
+        timedOut,
+        lastStopReason: lastAssistantStopReason,
+        lastProviderError,
+      }),
       citedRefs: [],
       handoffDossier: null,
       updatedSummary: restored.caseSummary?.summary ?? '',
@@ -847,6 +1127,9 @@ async function runAnalyzeCli() {
         durationMs: Math.max(0, Date.now() - startedAtMs),
         toolCalls: stats.toolCalls ?? [...toolCounts.values()].reduce((a, b) => a + b, 0),
         imageCount: fetchedImages.images.length,
+        retries: retryCount,
+        lastStopReason: lastAssistantStopReason,
+        usedFallbackGcp: vertexFailover.usingFallback,
         tokens: totalTokens,
         costUsd: typeof stats.cost === 'number' && stats.cost > 0 ? Math.round(stats.cost * 10_000) / 10_000 : null,
       },
@@ -854,7 +1137,7 @@ async function runAnalyzeCli() {
     };
     fs.mkdirSync(path.dirname(values['outcome-out']), { recursive: true });
     fs.writeFileSync(values['outcome-out'], JSON.stringify(outcomePayload, null, 2));
-    console.log(`[analyze] done issue=#${issueNumber} kind=${finalOutcome?.kind} tools=${outcomePayload.stats.toolCalls} restored=${restored.restored} revised=${revisionAttempted}`);
+    console.log(`[analyze] done issue=#${issueNumber} kind=${finalOutcome?.kind} reason=${quote(finalOutcome?.reason ?? '')} tools=${outcomePayload.stats.toolCalls} retries=${retryCount} fallbackGcp=${vertexFailover.usingFallback} restored=${restored.restored} revised=${revisionAttempted}`);
   }
 }
 

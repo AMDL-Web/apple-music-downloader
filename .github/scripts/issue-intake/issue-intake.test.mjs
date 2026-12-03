@@ -5,7 +5,13 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { enforceOutcomeAudit } from './analyze.mjs';
+import {
+  classifyAnalyzeFallbackReason,
+  createVertexFailoverController,
+  enforceOutcomeAudit,
+  runAnalysisPrompts,
+  validateSubmittedOutcomeInput,
+} from './analyze.mjs';
 import {
   BOT_LOGIN,
   REPO_FULL_NAME,
@@ -18,11 +24,15 @@ import {
   formatTelemetryFooter,
   hasExistingOpComment,
   isNoopFollowup,
+  isRateLimitOrOverloadError,
   parseAmcoreVersion,
   parseClosingIssues,
+  parseRetryAfterMs,
   renderPublicComment,
   signHmacSha256,
+  summarizeProviderError,
   verifyTrustedSessionArtifact,
+  vertexGenerateContent,
 } from './common.mjs';
 import {
   auditHandoffDossier,
@@ -315,6 +325,7 @@ test('triage: locked labels, deleted issue, issues.edited, reject_junk, and fail
     githubToken: 'tok',
     vertexAccessToken: 'tok',
     gcpProjectId: 'proj',
+    sleepImpl: async () => {},
     fetchImpl: async (url) => {
       if (new URL(String(url)).hostname === 'aiplatform.googleapis.com') {
         return new Response('rate limited', { status: 429 });
@@ -334,6 +345,7 @@ test('triage: locked labels, deleted issue, issues.edited, reject_junk, and fail
     githubToken: 'tok',
     vertexAccessToken: 'tok',
     gcpProjectId: 'proj',
+    sleepImpl: async () => {},
     fetchImpl: async (url) => {
       if (new URL(String(url)).hostname === 'aiplatform.googleapis.com') {
         return new Response(
@@ -1053,6 +1065,7 @@ test('pr-merged callback: posts deterministic milestone reply and distinguishes 
       vertexAccessToken: 'fake-vertex-tok',
       gcpProjectId: 'demo-proj',
       fetchImpl,
+      sleepImpl: async () => {},
     });
     return { res, posted };
   };
@@ -1323,4 +1336,305 @@ test('pr-merged visual evidence & Vertex budget: allows path-scoped AMDL R2 prev
   assert.match(posted[0], /b1\.png/);
   assert.match(posted[0], /gemini-4-hydrogen（thinking low）/);
   assert.match(posted[0], /1\.3k tokens/);
+});
+
+test('common: summarizeProviderError unwraps nested Vertex JSON and redacts secrets; vertexGenerateContent retries transient 429/5xx with Retry-After', async () => {
+  const nested429 = JSON.stringify({
+    error: {
+      message: JSON.stringify({
+        error: {
+          code: 429,
+          message: 'Resource exhausted. Please refer to https://cloud.google.com/vertex-ai/generative-ai/docs/error-code-429',
+          status: 'RESOURCE_EXHAUSTED',
+        },
+      }),
+      code: 429,
+      status: '',
+    },
+  });
+  assert.equal(summarizeProviderError(nested429), 'HTTP 429 RESOURCE_EXHAUSTED');
+  assert.equal(
+    summarizeProviderError('Provider failed at https://example.com/path with transient error'),
+    'Provider failed at [url] with transient error',
+  );
+  assert.equal(
+    summarizeProviderError('Leaked key AIzaSyD12345678901234567890123456789012'),
+    '[redacted provider error]',
+  );
+
+  assert.equal(parseRetryAfterMs('12'), 12_000);
+  assert.equal(parseRetryAfterMs('0'), 1_000);
+  assert.equal(parseRetryAfterMs('999', 45_000), 45_000);
+  assert.equal(parseRetryAfterMs('not-a-date'), null);
+
+  const sleeps = [];
+  let calls = 0;
+  const res = await vertexGenerateContent({
+    accessToken: 'tok',
+    projectId: 'proj',
+    systemPrompt: 'sys',
+    userPrompt: 'usr',
+    sleepImpl: async (ms) => {
+      sleeps.push(ms);
+    },
+    fetchImpl: async () => {
+      calls += 1;
+      if (calls === 1) return new Response('rate limited', { status: 429, headers: { 'retry-after': '7' } });
+      if (calls === 2) return new Response('bad gateway', { status: 502 });
+      if (calls === 3) return new Response('overloaded', { status: 503 });
+      if (calls === 4) return new Response('rate limited again', { status: 429 });
+      return new Response(
+        JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"ok":true}' }] }, finishReason: 'STOP' }] }),
+        { status: 200 },
+      );
+    },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(calls, 5);
+  assert.deepEqual(sleeps, [7_000, 8_000, 16_000, 32_000]);
+});
+
+test('analyze: validateSubmittedOutcomeInput rejects incomplete submissions and classifyAnalyzeFallbackReason distinguishes provider errors', () => {
+  assert.equal(validateSubmittedOutcomeInput({ kind: 'reply', language: 'zh', reason: '   ', updatedSummary: 'x', replyMarkdown: 'hi' }).ok, false);
+  assert.equal(validateSubmittedOutcomeInput({ kind: 'reply', language: 'zh', reason: 'ok', updatedSummary: 'x', replyMarkdown: '' }).ok, false);
+  assert.equal(
+    validateSubmittedOutcomeInput({ kind: 'handoff', language: 'zh', reason: 'bug', updatedSummary: 'x', replyMarkdown: 'verified' }).ok,
+    false,
+  );
+  assert.equal(
+    validateSubmittedOutcomeInput({ kind: 'reply', language: 'zh', reason: 'answered', updatedSummary: 'explained', replyMarkdown: '这是 7 阶段进度条。' }).ok,
+    true,
+  );
+  assert.equal(
+    validateSubmittedOutcomeInput({ kind: 'needs_human', language: 'zh', reason: 'ambiguous', updatedSummary: 'escalated' }).ok,
+    true,
+  );
+
+  assert.equal(classifyAnalyzeFallbackReason({ timedOut: true, lastStopReason: 'error', lastProviderError: '429' }), 'ANALYZE_TIMEOUT');
+  assert.equal(
+    classifyAnalyzeFallbackReason({ timedOut: false, lastStopReason: 'error', lastProviderError: '{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}' }),
+    'ANALYZE_PROVIDER_ERROR:HTTP 429 RESOURCE_EXHAUSTED',
+  );
+  assert.equal(classifyAnalyzeFallbackReason({ timedOut: false, lastStopReason: 'length' }), 'ANALYZE_NO_OUTCOME:length');
+  assert.equal(classifyAnalyzeFallbackReason({ timedOut: false, lastStopReason: 'stop' }), 'ANALYZE_NO_OUTCOME');
+});
+
+test('analyze: runAnalysisPrompts handles 429 cooldown recovery, submit-only tool restriction on plain-text stop, and avoids bogus nudge after double provider error', async () => {
+  // 1. Prompt 1 ends on provider error -> cools down -> recovery succeeds without restricting read tools (under tool cap)
+  {
+    let submitted = false;
+    let state = { stopReason: null, rawStopReason: null, providerError: '', inspectCalls: 8 };
+    const prompts = [];
+    const sleeps = [];
+    const toolChanges = [];
+    await runAnalysisPrompts({
+      initialPrompt: 'initial',
+      deadlineMs: 1_000_000,
+      now: () => 100_000,
+      sleepImpl: async (ms) => {
+        sleeps.push(ms);
+      },
+      logger: () => {},
+      setActiveTools: (names) => toolChanges.push(names),
+      isSubmitted: () => submitted,
+      isTimedOut: () => false,
+      getTurnState: () => state,
+      runPrompt: async (text, timeoutMs) => {
+        prompts.push({ text, timeoutMs });
+        if (prompts.length === 1) {
+          state = { stopReason: 'error', rawStopReason: null, providerError: 'HTTP 429 RESOURCE_EXHAUSTED', inspectCalls: 12 };
+        } else {
+          state = { stopReason: 'toolUse', rawStopReason: 'STOP', providerError: '', inspectCalls: 12 };
+          submitted = true;
+        }
+      },
+    });
+    assert.equal(submitted, true);
+    assert.equal(prompts.length, 2);
+    assert.deepEqual(sleeps, [15_000]);
+    assert.deepEqual(toolChanges, []);
+    assert.match(prompts[1].text, /transient provider error/);
+    assert.equal(prompts[1].timeoutMs, 180_000);
+  }
+
+  // 2. Prompt 1 ends with stopReason=stop (plain text) -> no error cooldown, restricts active tools to submit_outcome, nudges with 180s cap
+  {
+    let submitted = false;
+    let state = { stopReason: null, rawStopReason: null, providerError: '', inspectCalls: 0 };
+    const prompts = [];
+    const sleeps = [];
+    const toolChanges = [];
+    await runAnalysisPrompts({
+      initialPrompt: 'initial',
+      deadlineMs: 1_000_000,
+      now: () => 100_000,
+      sleepImpl: async (ms) => {
+        sleeps.push(ms);
+      },
+      logger: () => {},
+      setActiveTools: (names) => toolChanges.push(names),
+      isSubmitted: () => submitted,
+      isTimedOut: () => false,
+      getTurnState: () => state,
+      runPrompt: async (text, timeoutMs) => {
+        prompts.push({ text, timeoutMs });
+        if (prompts.length === 1) {
+          state = { stopReason: 'stop', rawStopReason: 'STOP', providerError: '', inspectCalls: 5 };
+        } else {
+          submitted = true;
+        }
+      },
+    });
+    assert.equal(submitted, true);
+    assert.equal(prompts.length, 2);
+    assert.deepEqual(sleeps, []);
+    assert.deepEqual(toolChanges, [['submit_outcome']]);
+    assert.match(prompts[1].text, /All read\/search tools are now disabled/);
+    assert.equal(prompts[1].timeoutMs, 180_000);
+  }
+
+  // 3. Prompt 1 ends on provider error AND recovery also ends on provider error -> does NOT run a 3rd plain-text nudge
+  {
+    let state = { stopReason: null, rawStopReason: null, providerError: '', inspectCalls: 25 };
+    const prompts = [];
+    const toolChanges = [];
+    await runAnalysisPrompts({
+      initialPrompt: 'initial',
+      deadlineMs: 1_000_000,
+      now: () => 100_000,
+      sleepImpl: async () => {},
+      logger: () => {},
+      setActiveTools: (names) => toolChanges.push(names),
+      isSubmitted: () => false,
+      isTimedOut: () => false,
+      getTurnState: () => state,
+      runPrompt: async (text) => {
+        prompts.push(text);
+        state = { stopReason: 'error', rawStopReason: null, providerError: 'HTTP 429 RESOURCE_EXHAUSTED', inspectCalls: 25 };
+      },
+    });
+    assert.equal(prompts.length, 2);
+    assert.deepEqual(toolChanges, [['submit_outcome']]);
+  }
+});
+
+test('failover: vertexGenerateContent, triage, and Pi failover controller immediately switch from primary to fallback on 429', async () => {
+  assert.equal(isRateLimitOrOverloadError('{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}'), true);
+  assert.equal(isRateLimitOrOverloadError('HTTP 503 service temporarily unavailable'), true);
+  assert.equal(isRateLimitOrOverloadError('HTTP 400 INVALID_ARGUMENT'), false);
+
+  // 1. vertexGenerateContent: primary 429 -> immediate 500ms switch to fallback project & token
+  const seenCalls = [];
+  const sleeps = [];
+  const vRes = await vertexGenerateContent({
+    accessToken: 'primary-tok',
+    projectId: 'small-proj',
+    location: 'global',
+    fallback: { accessToken: 'fallback-tok', projectId: 'big-proj', location: 'global' },
+    systemPrompt: 'sys',
+    userPrompt: 'usr',
+    sleepImpl: async (ms) => {
+      sleeps.push(ms);
+    },
+    fetchImpl: async (url, init) => {
+      seenCalls.push({ url: String(url), auth: init.headers.authorization });
+      if (String(url).includes('/small-proj/')) {
+        return new Response('RESOURCE_EXHAUSTED', { status: 429 });
+      }
+      return new Response(
+        JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"ok":true}' }] }, finishReason: 'STOP' }] }),
+        { status: 200 },
+      );
+    },
+  });
+  assert.equal(vRes.ok, true);
+  assert.equal(vRes.usedFallback, true);
+  assert.deepEqual(sleeps, [500]);
+  assert.equal(seenCalls.length, 2);
+  assert.ok(seenCalls[0].url.includes('/small-proj/'));
+  assert.equal(seenCalls[0].auth, 'Bearer primary-tok');
+  assert.ok(seenCalls[1].url.includes('/big-proj/'));
+  assert.equal(seenCalls[1].auth, 'Bearer fallback-tok');
+
+  // 2. triage propagates preferFallbackGcp=true when Layer 0.5 hits 429 on primary
+  const triageRes = await runTriage({
+    issueNumber: 191,
+    eventName: 'issues',
+    eventPayload: { action: 'opened', sender: { login: 'alice' } },
+    githubToken: 'gh-tok',
+    vertexAccessToken: 'primary-tok',
+    gcpProjectId: 'small-proj',
+    fallbackVertexAccessToken: 'fallback-tok',
+    fallbackGcpProjectId: 'big-proj',
+    sleepImpl: async () => {},
+    fetchImpl: async (url) => {
+      const u = String(url);
+      if (u.includes('/small-proj/')) return new Response('rate limited', { status: 429 });
+      if (u.includes('/big-proj/')) {
+        return new Response(
+          JSON.stringify({
+            candidates: [{
+              content: {
+                parts: [{ text: JSON.stringify({ verdict: 'proceed', complexity: 'simple', tightenedAudit: false, reason: 'Valid question' }) }],
+              },
+            }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.includes('/comments')) return new Response(JSON.stringify([]), { status: 200 });
+      return new Response(
+        JSON.stringify({ number: 191, state: 'open', title: 'Progress bar question', body: 'How does it split?', user: { login: 'alice' }, labels: [] }),
+        { status: 200 },
+      );
+    },
+  });
+  assert.equal(triageRes.verdict, 'proceed');
+  assert.equal(triageRes.preferFallbackGcp, true);
+
+  // 3. createVertexFailoverController: switches env on 429, ignores non-rate-limit 400, requires existing ADC file
+  const mockEnv = {
+    GOOGLE_CLOUD_PROJECT: 'small-proj',
+    GOOGLE_CLOUD_LOCATION: 'global',
+    GOOGLE_APPLICATION_CREDENTIALS: '/tmp/primary.json',
+  };
+  const ctrl = createVertexFailoverController({
+    primary: { projectId: 'small-proj', location: 'global', credentialsPath: '/tmp/primary.json' },
+    fallback: { projectId: 'big-proj', location: 'global', credentialsPath: '/tmp/fallback.json' },
+    env: mockEnv,
+    fileExists: (p) => p === '/tmp/fallback.json',
+    logger: () => {},
+  });
+  assert.equal(ctrl.canFailover, true);
+  assert.equal(ctrl.usingFallback, false);
+  assert.equal(ctrl.maybeFailoverOnError('HTTP 400 INVALID_ARGUMENT'), false);
+  assert.equal(ctrl.usingFallback, false);
+  assert.equal(ctrl.maybeFailoverOnError('{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}'), true);
+  assert.equal(ctrl.usingFallback, true);
+  assert.equal(mockEnv.GOOGLE_CLOUD_PROJECT, 'big-proj');
+  assert.equal(mockEnv.GOOGLE_APPLICATION_CREDENTIALS, '/tmp/fallback.json');
+
+  // Missing fallback ADC file disables Pi ADC failover (prevents 403 project/ADC mismatch)
+  const noAdcCtrl = createVertexFailoverController({
+    primary: { projectId: 'small-proj', location: 'global', credentialsPath: '/tmp/primary.json' },
+    fallback: { projectId: 'big-proj', location: 'global', credentialsPath: '/tmp/missing.json', accessToken: 'tok' },
+    env: {},
+    fileExists: () => false,
+    logger: () => {},
+  });
+  assert.equal(noAdcCtrl.canFailover, false);
+
+  // preferFallback=true activates fallback up front before first Pi request
+  const preEnv = { GOOGLE_CLOUD_PROJECT: 'small-proj', GOOGLE_APPLICATION_CREDENTIALS: '/tmp/primary.json' };
+  const preCtrl = createVertexFailoverController({
+    primary: { projectId: 'small-proj', location: 'global', credentialsPath: '/tmp/primary.json' },
+    fallback: { projectId: 'big-proj', location: 'global', credentialsPath: '/tmp/fallback.json' },
+    preferFallback: true,
+    env: preEnv,
+    fileExists: (p) => p === '/tmp/fallback.json',
+    logger: () => {},
+  });
+  assert.equal(preCtrl.usingFallback, true);
+  assert.equal(preEnv.GOOGLE_CLOUD_PROJECT, 'big-proj');
+  assert.equal(preEnv.GOOGLE_APPLICATION_CREDENTIALS, '/tmp/fallback.json');
 });
