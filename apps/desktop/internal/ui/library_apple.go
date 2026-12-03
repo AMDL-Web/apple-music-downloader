@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -39,6 +40,9 @@ func (a *App) appleList(c *ui.Context, k *Tokens) {
 	l := &s.Library
 	f := &a.lib
 	ui.Row(c).Padding(0, libraryPadX, 10, libraryPadX).Gap(8).AlignItems(ui.Center).Children(func() {
+		if idx := slices.Index(store.AppleKinds, l.AppleKind); idx >= 0 {
+			f.apple = idx
+		}
 		prev := f.apple
 		segmented(c, k, "apple", &f.apple, []string{"Albums", "Songs", "Playlists"}, nil)
 		if f.apple != prev {
@@ -212,8 +216,12 @@ func (a *App) appleHit(kind string, it domain.AppleLibraryItem) (client.SearchHi
 	if kind == "playlists" {
 		typ, rk = "playlist", domain.ResourcePlaylist
 	}
+	m := a.Store.Library.Mark(rk, it.CatalogID)
+	if m == nil {
+		m = it.Resource
+	}
 	return client.SearchHit{Type: typ, ID: it.CatalogID, Name: it.Name, ArtistName: it.ArtistName, ArtworkURL: it.ArtworkURL, URL: it.URL,
-		TrackCount: it.TrackCount, Resource: a.Store.Library.Mark(rk, it.CatalogID)}, true
+		TrackCount: it.TrackCount, Resource: m}, true
 }
 
 // appleFrom is the name a flight from an Apple tile's cover goes by: its
@@ -359,10 +367,17 @@ func appleAccountLabels(on []client.AppleLibraryAccountStatus) (labels, names []
 }
 
 // appleRow is an Apple library song: its cover, title, artist and album,
-// and its Add.
+// and its Add or downloaded state.
 func (a *App) appleRow(c *ui.Context, k *Tokens, it domain.AppleLibraryItem) {
 	ui.Row(c.Key(it.ID)).Padding(8, libraryPadX).Gap(12).AlignItems(ui.Center).BorderWidth(0, 0, 1, 0).BorderColor(k.Line).Children(func() {
-		widgets.Cover{Image: a.Art.Get(it.ArtworkURL, 80), Placeholder: k.Track, Size: 40, Radius: radiusInner, Color: 1}.Show(c)
+		ui.Box(c).Size(40, 40).Shrink(0).Children(func() {
+			widgets.Cover{Image: a.Art.Get(it.ArtworkURL, 80), Placeholder: k.Track, Size: 40, Radius: radiusInner, Color: 1}.Show(c)
+			if it.ArtworkURL == "" {
+				ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().PassThrough().Children(func() {
+					ui.Icon(c, icNote).FontSize(14).TextColor(k.Faint)
+				})
+			}
+		})
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
 			ui.Text(c, it.Name).FontSize(13).FontWeight(600).SingleLine().Ellipsis("…")
 			var parts []string
@@ -375,17 +390,32 @@ func (a *App) appleRow(c *ui.Context, k *Tokens, it domain.AppleLibraryItem) {
 				ui.Text(c, sub).FontSize(12).TextColor(k.Muted).SingleLine().Ellipsis("…")
 			}
 		})
-		a.appleAdd(c, k, it.URL, it.Name)
+		a.appleAdd(c, k, it)
 	})
 }
 
-// appleAdd is an Apple item's Add, or what its add became.
-func (a *App) appleAdd(c *ui.Context, k *Tokens, url, name string) {
-	if url == "" {
+// appleAdd is an Apple song's Add, its record state when amdl already knows it,
+// or what its add became.
+func (a *App) appleAdd(c *ui.Context, k *Tokens, it domain.AppleLibraryItem) {
+	if it.URL == "" {
+		ui.Text(c, "No catalog link").FontSize(12).TextColor(k.Faint).SingleLine()
 		return
 	}
 	s := a.Store
-	st, sent := s.Library.Added[url]
+	if mark, _ := store.MarkOf(s.Latest(it.Resource), true, 0); mark != store.MarkNone {
+		switch mark {
+		case store.MarkDone:
+			pill(c, k, pillOK, icCheck, "In Library")
+			return
+		case store.MarkActive:
+			pill(c, k, pillRun, icDown, "In the queue")
+			return
+		case store.MarkPaused:
+			pill(c, k, pillWait, icPause, "Paused")
+			return
+		}
+	}
+	st, sent := s.Library.Added[it.URL]
 	switch {
 	case sent && st == "":
 		pill(c, k, pillWait, nil, "Adding…")
@@ -396,8 +426,8 @@ func (a *App) appleAdd(c *ui.Context, k *Tokens, url, name string) {
 	case st == domain.SubmitAlreadyDownloaded:
 		pill(c, k, pillOK, icCheck, "In Library")
 	default:
-		if button(c, k, buttonPlain, "Add", icPlus).Label("Add " + name).Clicked() {
-			s.AddApple(url, name)
+		if button(c, k, buttonPlain, "Add", icPlus).Label("Add " + it.Name).Clicked() {
+			s.AddApple(it.URL, it.Name)
 		}
 	}
 }

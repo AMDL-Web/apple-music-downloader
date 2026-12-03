@@ -82,7 +82,7 @@ func TestAFailedAlbumDownloadOpensOnItsAlbum(t *testing.T) {
 	a.OpenJob(failed.ID)
 	run(func() bool { return s.Search.Album.Status == store.SearchReady && len(s.Detail().Items) > 0 })
 	tt := stillTester(a.View, 1280, 800)
-	for _, want := range []string{"Tidal Rooms", "Seaglass", "Retry", "Delete", "ACTIVITY", "Failed", "Saved"} {
+	for _, want := range []string{"Tidal Rooms", "Seaglass", "Retry", "Remove", "ACTIVITY", "Failed", "Saved"} {
 		if !tt.HasText(want) {
 			t.Errorf("no %q on a failed download's page: %q", want, tt.Texts())
 		}

@@ -292,7 +292,7 @@ func (a *App) Go(s Screen) {
 	if s == ScreenHome {
 		a.requestFieldFocus()
 	}
-	if s == ScreenSettings && a.Settings.Mode == "" && a.set.pin == "" {
+	if s == ScreenSettings && a.Settings.Mode == "" && !a.set.pinSet {
 		// With nothing set up, Connection is where Settings opens; once
 		// there, the page scrolls freely.
 		a.showSection("connection")

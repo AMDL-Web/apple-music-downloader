@@ -135,9 +135,9 @@ func (s *Store) lookup(ctx context.Context, c *client.Client, l *Link) {
 			case err == nil:
 				l.State, l.Lookup = LinkReady, res
 			case client.ErrorCode(err) == "invalid_request":
-				l.State, l.Err = LinkUnsupported, err.Error()
+				l.State, l.Err = LinkUnsupported, Reason(err)
 			default:
-				l.State, l.Err = LinkFailed, err.Error()
+				l.State, l.Err = LinkFailed, Reason(err)
 			}
 		})
 	}()

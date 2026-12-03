@@ -55,4 +55,5 @@ var (
 	icNote     = icon(`<path d="M6 12V4l7-1.5V10"/><circle cx="4.5" cy="12" r="1.6"/><circle cx="11.5" cy="10" r="1.6"/>`)
 	icVideo    = icon(`<rect x="2" y="4" width="12" height="8" rx="1.5"/><path d="M7 6.5v3l2.5-1.5z"/>`)
 	icPause    = icon(`<path d="M6 4.5v7M10 4.5v7"/>`)
+	icInfo     = icon(`<circle cx="8" cy="8" r="5.5"/><path d="M8 7.5v3.5M8 5h.01"/>`)
 )

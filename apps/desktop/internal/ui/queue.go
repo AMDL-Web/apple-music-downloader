@@ -265,7 +265,11 @@ func (a *App) queueScreen(c *ui.Context, k *Tokens, compact bool) {
 	a.flyEdge(top)
 	top.Children(func() {
 		display(c, "Queue", 22).SingleLine()
-		segmentedRoom(c, k, "tabs", &a.Tab, tabs, room, map[int]ui.Color{int(store.TabFailed): k.Bad})
+		var tabColors map[int]ui.Color
+		if s.QueueCount(store.TabFailed) > 0 {
+			tabColors = map[int]ui.Color{int(store.TabFailed): k.Bad}
+		}
+		segmentedRoom(c, k, "tabs", &a.Tab, tabs, room, tabColors)
 		ui.Spacer(c)
 		// As tall as a button whatever it holds, so Done's Download missing
 		// moves nothing.
@@ -414,9 +418,7 @@ func (a *App) jobRow(c *ui.Context, k *Tokens, j *store.Job, compact bool, place
 		s.WantTracks(j)
 	}
 	row := ui.Row(c.Key(j.ID)).Padding(10, 18).Gap(14).AlignItems(ui.Center).BorderWidth(0, 0, 1, 0).BorderColor(k.Line).Focusable().Label(j.Name())
-	if s.Selection[j.ID] {
-		row.Background(k.AccentSoft)
-	} else if row.Hovered() {
+	if row.Hovered() {
 		row.Background(k.Track.Alpha(0.5))
 	}
 	if running {
@@ -426,12 +428,8 @@ func (a *App) jobRow(c *ui.Context, k *Tokens, j *store.Job, compact bool, place
 		place(row)
 	}
 	if row.Clicked() {
-		if row.ClickModifiers()&ui.Cmd != 0 {
-			s.Select(j.ID, true)
-		} else {
-			a.openingFrom("row:" + j.ID)
-			a.OpenJob(j.ID)
-		}
+		a.openingFrom("row:" + j.ID)
+		a.OpenJob(j.ID)
 	}
 	row.ContextMenu(func(m *ui.Menu) { a.jobMenu(m, j) })
 	row.Children(func() {

@@ -52,7 +52,7 @@ func TestSettingsStayInPlaceAcrossABackendRestart(t *testing.T) {
 			}
 			// The user has been reading it: the navigation's pin is gone,
 			// as after a scroll.
-			a.set.pin = ""
+			a.set.pin, a.set.pinSet = "", false
 			at := func() float32 { return a.set.tops[section] - a.set.areaTop }
 			before := at()
 			restartBackend(tt, a, live, func(when string) {

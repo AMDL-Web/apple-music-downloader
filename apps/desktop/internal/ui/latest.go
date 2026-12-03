@@ -108,7 +108,14 @@ func (a *App) recentWall(c *ui.Context, k *Tokens, finished []*store.Job, hero *
 	}
 	ui.Column(c).Padding(0, 28, 10, 28).Gap(8).Children(func() {
 		// The covers need no title; the count says how many more there are.
-		if done := a.Store.Count(store.TabDone); done > shown {
+		// Prefer the deduplicated record count from Queue.Summary when read so
+		// multi-run albums are not double-counted; fall back to job counts
+		// before the summary arrives.
+		done := a.Store.Count(store.TabDone)
+		if a.Store.Queue.Summary != nil {
+			done = a.Store.QueueCount(store.TabDone)
+		}
+		if done > shown {
 			ui.Row(c).Children(func() {
 				ui.Spacer(c)
 				mono(c, fmt.Sprintf("%d downloaded", done), 11).TextColor(k.Muted)

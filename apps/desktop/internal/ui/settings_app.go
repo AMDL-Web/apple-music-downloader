@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"runtime"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -150,7 +151,7 @@ func (a *App) connectionSettings(c *ui.Context, k *Tokens) {
 				return
 			}
 			ui.Column(c).Padding(padCard).Gap(14).Children(func() {
-				address(&d.WrapperAddress, "Address", "It has no password, so open its port to this computer only.")
+				address(&d.WrapperAddress, "Address", "Keep this address on your local network, or set a Wrapper key below.")
 			})
 		})
 	}
@@ -263,7 +264,11 @@ func (a *App) appearanceSettings(c *ui.Context, k *Tokens) {
 		}
 	})
 	on := a.Settings.Notify
-	if settingRow(c, k, "notify", &on, "Notify when a download finishes or fails", "On macOS, only in the packaged app.").Changed() {
+	notifyHelp := ""
+	if runtime.GOOS == "darwin" {
+		notifyHelp = "On macOS, only in the packaged app."
+	}
+	if settingRow(c, k, "notify", &on, "Notify when a download finishes or fails", notifyHelp).Changed() {
 		next := a.Settings
 		next.Notify = on
 		a.set.draft.Notify = on
