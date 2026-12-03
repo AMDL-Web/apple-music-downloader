@@ -639,10 +639,15 @@ export async function draftPrMergedReply({
   accessToken = '',
   projectId = '',
   location = 'global',
+  fallbackAccessToken = '',
+  fallbackProjectId = '',
+  fallbackLocation = 'global',
   model = DEFAULT_GEMINI_MODEL,
   fetchImpl = globalThis.fetch,
+  sleepImpl = undefined,
 }) {
-  if (!accessToken || !projectId) {
+  const hasCreds = Boolean((accessToken && projectId) || (fallbackAccessToken && fallbackProjectId));
+  if (!hasCreds) {
     return { ok: false, replyMarkdown: null, usage: null, finishReason: null, reason: 'missing_vertex_credentials' };
   }
   const isZh = /[\u4e00-\u9fff]/.test(`${issue?.title ?? ''} ${issue?.body ?? ''}`);
@@ -690,6 +695,13 @@ export async function draftPrMergedReply({
     accessToken,
     projectId,
     location,
+    fallback: fallbackAccessToken && fallbackProjectId
+      ? {
+          accessToken: fallbackAccessToken,
+          projectId: fallbackProjectId,
+          location: fallbackLocation || location,
+        }
+      : null,
     model,
     systemPrompt,
     userPrompt,
@@ -698,6 +710,7 @@ export async function draftPrMergedReply({
     thinkingLevel: 'LOW',
     timeoutMs: 30_000,
     fetchImpl,
+    ...(sleepImpl ? { sleepImpl } : {}),
   });
   if (!res.ok) {
     return {
@@ -759,8 +772,12 @@ export async function publishPrMerged({
   vertexAccessToken = '',
   gcpProjectId = '',
   gcpLocation = 'global',
+  fallbackVertexAccessToken = '',
+  fallbackGcpProjectId = '',
+  fallbackGcpLocation = 'global',
   geminiModel = DEFAULT_GEMINI_MODEL,
   fetchImpl = globalThis.fetch,
+  sleepImpl = undefined,
 }) {
   if (!merged) return { updatedIssues: [] };
   if (baseRef !== 'main' || String(baseRepoFullName).toLowerCase() !== repoFullName.toLowerCase()) {
@@ -822,8 +839,12 @@ export async function publishPrMerged({
         accessToken: vertexAccessToken,
         projectId: gcpProjectId,
         location: gcpLocation,
+        fallbackAccessToken: fallbackVertexAccessToken,
+        fallbackProjectId: fallbackGcpProjectId,
+        fallbackLocation: fallbackGcpLocation,
         model: geminiModel,
         fetchImpl,
+        ...(sleepImpl ? { sleepImpl } : {}),
       });
       const draftDurationMs = Math.max(0, Date.now() - draftStartedAt);
       if (draftRes.ok && draftRes.replyMarkdown) {
@@ -1135,6 +1156,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       vertexAccessToken: process.env.VERTEX_ACCESS_TOKEN ?? '',
       gcpProjectId: process.env.GCP_PROJECT_ID ?? '',
       gcpLocation: process.env.GCP_LOCATION ?? 'global',
+      fallbackVertexAccessToken: process.env.VERTEX_FALLBACK_ACCESS_TOKEN ?? '',
+      fallbackGcpProjectId: process.env.GCP_FALLBACK_PROJECT_ID ?? '',
+      fallbackGcpLocation: process.env.GCP_FALLBACK_LOCATION ?? 'global',
       geminiModel: process.env.GEMINI_MODEL ?? DEFAULT_GEMINI_MODEL,
     });
     console.log(`[publish] mode=pr-merged pr=#${pr.number} updated=${JSON.stringify(res.updatedIssues)}`);

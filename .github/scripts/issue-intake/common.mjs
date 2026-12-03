@@ -17,7 +17,13 @@ export const MAX_PUBLIC_REPLIES = 4;
 export const MAX_HOURLY_TRIGGERS = 5;
 export const MAX_PI_TOOL_CALLS = 25;
 export const SOFT_PI_TOOL_WARNING = 20;
-export const MAX_PI_TIMEOUT_MIN = 8;
+export const MAX_PI_TIMEOUT_MIN = 10;
+export const PI_RETRY_MAX_ATTEMPTS = 6;
+export const PI_RETRY_BASE_DELAY_MS = 4000;
+export const PI_RETRY_MAX_DELAY_MS = 45_000;
+export const VERTEX_MAX_ATTEMPTS = 5;
+export const VERTEX_RETRY_BASE_DELAY_MS = 4000;
+export const VERTEX_RETRY_MAX_DELAY_MS = 45_000;
 export const MAX_PUBLIC_REPLY_CHARS = 3500;
 
 export const OP_REPLY_PREFIX = '<!-- intake-op:reply:';
@@ -421,10 +427,92 @@ export function parseJsonFromModelText(raw) {
   }
 }
 
+export function parseRetryAfterMs(headerValue, maxDelayMs = VERTEX_RETRY_MAX_DELAY_MS) {
+  const raw = String(headerValue ?? '').trim();
+  if (!raw) return null;
+  const seconds = Number(raw);
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.min(maxDelayMs, Math.max(1000, Math.round(seconds * 1000)));
+  }
+  const ts = Date.parse(raw);
+  if (Number.isFinite(ts)) {
+    const delta = ts - Date.now();
+    if (delta > 0) return Math.min(maxDelayMs, Math.max(1000, delta));
+  }
+  return null;
+}
+
+export function summarizeProviderError(rawError, maxLen = 140) {
+  let cur = typeof rawError === 'string' ? rawError.trim() : rawError instanceof Error ? rawError.message : String(rawError ?? '').trim();
+  if (!cur) return '';
+
+  let code = null;
+  let status = '';
+  let message = '';
+
+  for (let depth = 0; depth < 3; depth += 1) {
+    let parsed = null;
+    try {
+      parsed = JSON.parse(cur);
+    } catch {
+      break;
+    }
+    const errObj = parsed && typeof parsed === 'object' ? (parsed.error && typeof parsed.error === 'object' ? parsed.error : parsed) : null;
+    if (!errObj) break;
+    if (typeof errObj.code === 'number' || (typeof errObj.code === 'string' && /^\d{3}$/.test(errObj.code))) {
+      code = Number(errObj.code);
+    }
+    if (typeof errObj.status === 'string' && errObj.status.trim()) {
+      status = errObj.status.trim();
+    }
+    if (typeof errObj.message === 'string' && errObj.message.trim()) {
+      const nextMsg = errObj.message.trim();
+      message = nextMsg;
+      if (nextMsg.startsWith('{') && nextMsg !== cur) {
+        cur = nextMsg;
+        continue;
+      }
+    }
+    break;
+  }
+
+  let summary = '';
+  if (code && status) {
+    summary = `HTTP ${code} ${status}`;
+  } else if (code && message) {
+    summary = `HTTP ${code} ${message}`;
+  } else if (status && message) {
+    summary = `${status}: ${message}`;
+  } else {
+    summary = message || status || cur;
+  }
+
+  summary = cleanText(summary)
+    .replace(/https?:\/\/\S+/gi, '[url]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (detectSecrets(summary).length > 0) {
+    return '[redacted provider error]';
+  }
+  return cut(summary, maxLen);
+}
+
+const VERTEX_RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504, 529]);
+const VERTEX_FAILOVER_STATUSES = new Set([429, 503, 529]);
+
+export function isRateLimitOrOverloadError(rawError) {
+  const summary = summarizeProviderError(rawError, 240);
+  const raw = cleanText(typeof rawError === 'string' ? rawError : rawError instanceof Error ? rawError.message : String(rawError ?? ''));
+  const combined = `${summary} ${raw}`;
+  return /\b(?:429|503|529)\b|RESOURCE_EXHAUSTED|ResourceExhausted|too many requests|rate.?limit|overloaded|high demand|at capacity/i.test(combined);
+}
+
 export async function vertexGenerateContent({
   accessToken,
   projectId,
   location = 'global',
+  fallback = null,
+  preferFallback = false,
   model = DEFAULT_GEMINI_MODEL,
   systemPrompt,
   userPrompt,
@@ -432,16 +520,35 @@ export async function vertexGenerateContent({
   maxOutputTokens = 2048,
   responseMimeType = 'application/json',
   timeoutMs = 30_000,
+  maxAttempts = VERTEX_MAX_ATTEMPTS,
+  baseRetryDelayMs = VERTEX_RETRY_BASE_DELAY_MS,
+  maxRetryDelayMs = VERTEX_RETRY_MAX_DELAY_MS,
   fetchImpl = globalThis.fetch,
   sleepImpl = sleep,
 }) {
-  if (!accessToken || !projectId) {
-    return { ok: false, status: 0, text: '', error: 'Missing Vertex AI accessToken or projectId.' };
+  const primaryTarget = accessToken && projectId
+    ? { accessToken, projectId, location: location || 'global', isFallback: false }
+    : null;
+  const fallbackTarget = fallback?.accessToken && fallback?.projectId
+    ? {
+        accessToken: fallback.accessToken,
+        projectId: fallback.projectId,
+        location: fallback.location || location || 'global',
+        isFallback: true,
+      }
+    : null;
+
+  let activeTarget = preferFallback && fallbackTarget ? fallbackTarget : primaryTarget ?? fallbackTarget;
+  if (!activeTarget) {
+    return { ok: false, status: 0, text: '', finishReason: null, usage: null, usedFallback: false, error: 'Missing Vertex AI accessToken or projectId.' };
   }
-  const base = location === 'global'
-    ? VERTEX_AI_GLOBAL_BASE
-    : `https://${location}-aiplatform.googleapis.com/v1`;
-  const url = `${base}/projects/${encodeURIComponent(projectId)}/locations/${encodeURIComponent(location)}/publishers/google/models/${encodeURIComponent(model)}:generateContent`;
+
+  const buildUrl = (target) => {
+    const base = target.location === 'global'
+      ? VERTEX_AI_GLOBAL_BASE
+      : `https://${target.location}-aiplatform.googleapis.com/v1`;
+    return `${base}/projects/${encodeURIComponent(target.projectId)}/locations/${encodeURIComponent(target.location)}/publishers/google/models/${encodeURIComponent(model)}:generateContent`;
+  };
 
   const payload = {
     systemInstruction: { parts: [{ text: systemPrompt }] },
@@ -454,15 +561,16 @@ export async function vertexGenerateContent({
     },
   };
 
+  const attempts = Math.max(1, Number(maxAttempts) || VERTEX_MAX_ATTEMPTS);
   let lastStatus = 0;
   let lastError = 'Unknown Vertex AI error';
-  for (let attempt = 1; attempt <= 3; attempt += 1) {
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
-      const res = await fetchImpl(url, {
+      const res = await fetchImpl(buildUrl(activeTarget), {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          authorization: `Bearer ${accessToken}`,
+          authorization: `Bearer ${activeTarget.accessToken}`,
         },
         body: JSON.stringify(payload),
         signal: AbortSignal.timeout(timeoutMs),
@@ -487,24 +595,31 @@ export async function vertexGenerateContent({
               total: Number.isFinite(total) && total > 0 ? total : input + output,
             }
           : null;
-        return { ok: true, status: res.status, text, finishReason, usage, error: null };
+        return { ok: true, status: res.status, text, finishReason, usage, usedFallback: activeTarget.isFallback, error: null };
       }
       lastStatus = res.status;
       lastError = `HTTP ${res.status} ${(await res.text()).slice(0, 300)}`;
-      if (attempt < 3 && (res.status === 429 || res.status === 503 || res.status === 529)) {
-        await sleepImpl(2 ** attempt * 1000);
+      if (attempt < attempts && !activeTarget.isFallback && fallbackTarget && VERTEX_FAILOVER_STATUSES.has(res.status)) {
+        activeTarget = fallbackTarget;
+        await sleepImpl(500);
+        continue;
+      }
+      if (attempt < attempts && VERTEX_RETRYABLE_STATUSES.has(res.status)) {
+        const retryAfterMs = parseRetryAfterMs(res.headers?.get?.('retry-after'), maxRetryDelayMs);
+        const backoffMs = Math.min(maxRetryDelayMs, baseRetryDelayMs * 2 ** (attempt - 1));
+        await sleepImpl(retryAfterMs ?? backoffMs);
         continue;
       }
       break;
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);
-      if (attempt < 3) {
-        await sleepImpl(2 ** attempt * 500);
+      if (attempt < attempts) {
+        await sleepImpl(Math.min(16_000, 1000 * 2 ** (attempt - 1)));
         continue;
       }
     }
   }
-  return { ok: false, status: lastStatus, text: '', finishReason: null, usage: null, error: lastError };
+  return { ok: false, status: lastStatus, text: '', finishReason: null, usage: null, usedFallback: activeTarget.isFallback, error: lastError };
 }
 
 export async function githubRest(apiPath, { token, method = 'GET', body, fetchImpl = globalThis.fetch } = {}) {
