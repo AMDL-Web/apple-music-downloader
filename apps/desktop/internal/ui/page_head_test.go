@@ -582,6 +582,63 @@ func TestAppleLibraryAlbumFadesAllFourHeroStatsTogether(t *testing.T) {
 	}
 }
 
+// When opening an album download record that already has job items before
+// SearchReady arrives, transitioning from the items tracklist to the ready
+// album tracklist must not fade out and fade back in (flicker).
+func TestSearchReadyDoesNotFlickerExistingJobTracks(t *testing.T) {
+	a, _ := newTestApp(remoteSettings())
+	a.PageMotion = true
+	a.Screen = ScreenAlbum
+	s := a.Store
+	h := client.SearchHit{
+		Type: "album", ID: "1888043178", Name: "Kao", ArtistName: "Ave Mujica",
+		URL: "https://music.apple.com/cn/album/kao/1888043178", TrackCount: 1,
+		Resource: &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: "1888043178", State: domain.RecordComplete, TracksDone: 1, TracksWanted: 1, WantedAll: true},
+	}
+	job := domain.Job{
+		ID: "j-kao", Type: "album", Status: domain.JobCompleted,
+		Input: h.URL, ResourceKind: domain.ResourceAlbum, ResourceID: h.ID,
+		Title: h.Name, ArtistName: h.ArtistName, TotalItems: 1, CompletedItems: 1,
+	}
+	s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{job}})
+	s.Job("j-kao").Items = []domain.JobItem{{
+		ID: "item-1", JobID: "j-kao", Index: 1, Title: "Kao", AdamID: "t-1",
+		Status: domain.ItemCompleted, DurationMS: 243_000, Codec: "alac", BitDepth: 24, SampleRate: 96000, FileSize: 102_100_000,
+	}}
+	a.OpenAlbum(h)
+	s.Search.Album.Status = store.SearchLoading
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	tt.SetScale(1)
+	tt.SetDark(true)
+	// Settle the initial opening state while SearchLoading (showing items tracklist).
+	tt.Advance(800 * time.Millisecond)
+	tt.Frame()
+
+	trackRect, ok := tt.Find("alac 24/96 · 102.1 MB")
+	if !ok {
+		t.Fatalf("job item subtitle missing before SearchReady: %q", tt.Texts())
+	}
+	beforeSnap := cloneRGBAForTest(tt.Image())
+
+	s.Search.Album.Status = store.SearchReady
+	s.Search.Album.Album = client.Album{
+		ID: h.ID, Title: h.Name, ArtistName: h.ArtistName, ReleaseDate: "2025-04-23", Genre: "Anime",
+		AudioTraits: []string{"lossless"}, TrackCount: 1, DiscCount: 1,
+		Tracks: []client.AlbumTrack{{ID: "t-1", DiscNumber: 1, TrackNumber: 1, Name: "Kao", DurationMS: 243_000}},
+	}
+	// Advance to the middle of a swapOut/swapIn fade (60ms): if the tracklist
+	// pane unmounted and faded out-then-in, the track row would be nearly invisible here.
+	tt.Frame()
+	tt.Advance(60 * time.Millisecond)
+	tt.Frame()
+	midSnap := cloneRGBAForTest(tt.Image())
+
+	if d := regionDiffPixels(beforeSnap, midSnap, trackRect); d != 0 {
+		t.Errorf("existing track row flickered/changed pixels (%d) across SearchReady", d)
+	}
+}
+
 func cloneRGBAForTest(src *image.RGBA) *image.RGBA {
 	dst := image.NewRGBA(src.Rect)
 	copy(dst.Pix, src.Pix)
