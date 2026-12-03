@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-// Partitions a newline-separated list of Go packages (read from stdin) into
-// balanced, deterministic, non-overlapping shards for parallel `go test -race`
-// runs in CI and Release workflows.
+// Partitions a newline-separated list of Go packages (or top-level Go test
+// names with `--tests`) read from stdin into balanced, deterministic,
+// non-overlapping shards for parallel `go test -race` runs in CI and Release.
 //
 // Usage:
 //   go list ./... | grep -Ev "$RACE_SKIP" | node .github/scripts/race-packages.mjs 1/2
+//   go test -list '^Test' amdl/internal/api | grep '^Test' | node .github/scripts/race-packages.mjs --tests 1/2
 import { fileURLToPath } from 'node:url';
 
 // Relative race-detector weights measured on ubuntu-latest so the slowest
@@ -25,7 +26,29 @@ export const PACKAGE_WEIGHTS = {
   'amdl/internal/media': 12,
 };
 
+// Relative race-detector weights for the slowest top-level tests in
+// amdl/internal/api (which runs sequentially on one core and otherwise
+// dominates CI wall time). Any unlisted test gets DEFAULT_TEST_WEIGHT.
+export const API_TEST_WEIGHTS = {
+  TestRecordActionsKeepSurfacesConsistent: 84,
+  TestUpdateConfigRejectsBadInput: 57,
+  TestCatalogRoutesRefuseBadParameters: 41,
+  TestStuckAndUnseenStatesClear: 36,
+  TestJSONEndpointsRejectTrailingValues: 26,
+  TestCatalogRoutesMapUpstreamFailures: 26,
+  TestWrapperLoginResponses: 18,
+  TestWrapperTwoStepResponses: 13,
+  TestJSONEndpointsRejectOversizedBodies: 13,
+  TestWrapperLogoutResponses: 9,
+  TestCreateDownloadPassesAnArtistsInclude: 9,
+  TestWrapperLoginValidatesRequiredFields: 9,
+  TestQualityEndpointErrors: 7,
+  TestLookupStationAndArtist: 7,
+  TestAlbumCarriesItsAnimatedCoverWhenItCanBeRead: 7,
+};
+
 const DEFAULT_WEIGHT = 2;
+const DEFAULT_TEST_WEIGHT = 4;
 
 export function parseShardSpec(spec) {
   const m = /^(\d+)\/(\d+)$/.exec(String(spec || '').trim());
@@ -40,28 +63,32 @@ export function parseShardSpec(spec) {
   return { index, total };
 }
 
-// partition returns `total` deterministic, disjoint arrays whose union is the
-// deduplicated sorted set of input packages, balanced by longest-processing-
-// time-first (LPT) scheduling.
-export function partition(packages, total) {
-  const unique = Array.from(new Set(packages.map((p) => p.trim()).filter(Boolean)));
-  const weighted = unique.map((pkg) => ({
-    pkg,
-    weight: PACKAGE_WEIGHTS[pkg] ?? DEFAULT_WEIGHT,
+function lptPartition(items, total, weights, defaultWeight) {
+  const unique = Array.from(new Set(items.map((p) => p.trim()).filter(Boolean)));
+  const weighted = unique.map((item) => ({
+    item,
+    weight: weights[item] ?? defaultWeight,
   }));
-  weighted.sort((a, b) => (b.weight - a.weight) || (a.pkg < b.pkg ? -1 : a.pkg > b.pkg ? 1 : 0));
+  weighted.sort((a, b) => (b.weight - a.weight) || (a.item < b.item ? -1 : a.item > b.item ? 1 : 0));
 
-  const shards = Array.from({ length: total }, () => ({ load: 0, pkgs: [] }));
-  for (const item of weighted) {
+  const shards = Array.from({ length: total }, () => ({ load: 0, items: [] }));
+  for (const entry of weighted) {
     let best = 0;
     for (let i = 1; i < shards.length; i++) {
       if (shards[i].load < shards[best].load) best = i;
     }
-    shards[best].pkgs.push(item.pkg);
-    shards[best].load += item.weight;
+    shards[best].items.push(entry.item);
+    shards[best].load += entry.weight;
   }
 
-  return shards.map((s) => s.pkgs.sort());
+  return shards.map((s) => s.items.sort());
+}
+
+// partition returns `total` deterministic, disjoint arrays whose union is the
+// deduplicated sorted set of input packages, balanced by longest-processing-
+// time-first (LPT) scheduling.
+export function partition(packages, total) {
+  return lptPartition(packages, total, PACKAGE_WEIGHTS, DEFAULT_WEIGHT);
 }
 
 export function selectShard(packages, spec) {
@@ -69,8 +96,37 @@ export function selectShard(packages, spec) {
   return partition(packages, total)[index - 1];
 }
 
+// partitionTests balances top-level Go test names (`Test*`) across `total`
+// deterministic, disjoint shards.
+export function partitionTests(testNames, total) {
+  const topLevel = testNames
+    .map((t) => t.trim())
+    .filter((t) => /^Test[A-Za-z0-9_]*$/.test(t));
+  return lptPartition(topLevel, total, API_TEST_WEIGHTS, DEFAULT_TEST_WEIGHT);
+}
+
+function escapeRegex(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// selectTestRegex returns an anchored Go `-run` pattern `^(TestA|TestB|...)$`
+// for the requested shard. Go splits `-run` by `/` so anchoring matches each
+// selected top-level test and all its subtests without prefix collisions.
+export function selectTestRegex(testNames, spec) {
+  const { index, total } = parseShardSpec(spec);
+  const selected = partitionTests(testNames, total)[index - 1];
+  if (selected.length === 0) return '';
+  return `^(${selected.map(escapeRegex).join('|')})$`;
+}
+
 if (process.argv[1] && process.argv[1] === fileURLToPath(import.meta.url)) {
-  const spec = process.argv[2];
+  const args = process.argv.slice(2);
+  let testsMode = false;
+  if (args[0] === '--tests') {
+    testsMode = true;
+    args.shift();
+  }
+  const spec = args[0];
   let shardSpec;
   try {
     shardSpec = parseShardSpec(spec);
@@ -81,10 +137,22 @@ if (process.argv[1] && process.argv[1] === fileURLToPath(import.meta.url)) {
 
   let input = '';
   for await (const chunk of process.stdin) input += chunk;
-  const pkgs = selectShard(input.split('\n'), `${shardSpec.index}/${shardSpec.total}`);
-  if (pkgs.length === 0) {
-    console.error(`race-packages: shard ${spec} selected no packages`);
-    process.exit(1);
+  const lines = input.split('\n');
+  const normalizedSpec = `${shardSpec.index}/${shardSpec.total}`;
+
+  if (testsMode) {
+    const regex = selectTestRegex(lines, normalizedSpec);
+    if (!regex) {
+      console.error(`race-packages: test shard ${spec} selected no tests`);
+      process.exit(1);
+    }
+    process.stdout.write(regex + '\n');
+  } else {
+    const pkgs = selectShard(lines, normalizedSpec);
+    if (pkgs.length === 0) {
+      console.error(`race-packages: shard ${spec} selected no packages`);
+      process.exit(1);
+    }
+    process.stdout.write(pkgs.join('\n') + '\n');
   }
-  process.stdout.write(pkgs.join('\n') + '\n');
 }

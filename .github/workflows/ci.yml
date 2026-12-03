@@ -38,11 +38,23 @@ jobs:
       go: ${{ steps.paths.outputs.go }}
       guestboot: ${{ steps.paths.outputs.guestboot }}
       console: ${{ steps.paths.outputs.console }}
+      heavy_runner: ${{ steps.runner.outputs.heavy_runner }}
+      use_blacksmith: ${{ steps.runner.outputs.use_blacksmith }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
           fetch-depth: 1
+
+      - name: Select heavy Linux runner
+        id: runner
+        uses: ./.github/actions/runner-select
+        with:
+          enabled: ${{ vars.BLACKSMITH_ENABLED }}
+          budget-minutes: ${{ vars.BLACKSMITH_BUDGET_MINUTES }}
+          org: ${{ github.repository_owner }}
+          org-token: ${{ secrets.BLACKSMITH_ORG_TOKEN }}
+          is-fork: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
 
       - name: Classify the changed paths
         id: paths
@@ -121,21 +133,25 @@ jobs:
   # Every Go test (`make test`: unit, integration and the amdl end-to-end
   # scripts) with a coverage summary on the run page (display only: no
   # threshold, and it never fails a run), and the same tests under the race
-  # detector split across two balanced shards, all running in parallel.
+  # detector split across four balanced shards (two test-level halves of
+  # amdl/internal/api on Blacksmith 4vCPU, and two package shards of the rest
+  # on free GitHub ubuntu-latest), all running in parallel.
   test:
     name: ${{ matrix.name }}
     needs: changes
     if: needs.changes.outputs.go == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.heavy && needs.changes.outputs.heavy_runner || 'ubuntu-latest' }}
     timeout-minutes: 25
     strategy:
       # Keep the other jobs running so one run shows every failure.
       fail-fast: false
       matrix:
         include:
-          - { name: Tests, target: cover, cache_name: cover, cache_scope: cover, race_shard: '' }
-          - { name: 'Race detector (1/2)', target: race, cache_name: race, cache_scope: race-1, race_shard: '1/2' }
-          - { name: 'Race detector (2/2)', target: race, cache_name: race, cache_scope: race-2, race_shard: '2/2' }
+          - { name: Tests, target: cover, cache_name: cover, cache_scope: cover, race_shard: '', heavy: true }
+          - { name: 'Race detector (api 1/2)', target: race, cache_name: race, cache_scope: race-api-1, race_shard: 'api:1/2', heavy: true }
+          - { name: 'Race detector (api 2/2)', target: race, cache_name: race, cache_scope: race-api-2, race_shard: 'api:2/2', heavy: true }
+          - { name: 'Race detector (other 1/2)', target: race, cache_name: race, cache_scope: race-other-1, race_shard: 'other:1/2', heavy: false }
+          - { name: 'Race detector (other 2/2)', target: race, cache_name: race, cache_scope: race-other-2, race_shard: 'other:2/2', heavy: false }
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -159,12 +175,14 @@ jobs:
           node-version: '26'
 
       # The media tests that remux, decode or integrity-check real audio skip
-      # when ffmpeg is not on PATH; the runner image does not ship it.
+      # when ffmpeg is not on PATH; the runner image does not ship it. Save on
+      # one heavy leg (Blacksmith) and one ubuntu-latest leg so both runner
+      # caches stay warm.
       - name: Wait for ffmpeg
         uses: ./.github/actions/ffmpeg
         with:
           phase: wait
-          save: ${{ matrix.target == 'cover' && 'auto' || 'false' }}
+          save: ${{ (matrix.target == 'cover' || matrix.race_shard == 'other:1/2') && 'auto' || 'false' }}
 
       - name: Test
         env:
@@ -181,7 +199,7 @@ jobs:
     name: Console browser tests
     needs: changes
     if: needs.changes.outputs.console == 'true' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
-    runs-on: ubuntu-latest
+    runs-on: ${{ needs.changes.outputs.heavy_runner }}
     container:
       image: mcr.microsoft.com/playwright:v1.65.1-noble
       options: --ipc=host
@@ -424,7 +442,7 @@ jobs:
     name: Docker build
     needs: changes
     if: needs.changes.outputs.go == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ needs.changes.outputs.heavy_runner }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -432,6 +450,7 @@ jobs:
           fetch-depth: 1
 
       - name: Set up Docker Buildx
+        if: needs.changes.outputs.use_blacksmith != 'true'
         uses: docker/setup-buildx-action@v4
 
       # The same build args as docker-publish.yml, so the ldflags path is
@@ -444,9 +463,24 @@ jobs:
 
       # Single-arch and never pushed: this only proves deploy/server/Dockerfile
       # and .dockerignore still produce an image before a release tag depends on
-      # it. Only main pushes export the Buildx cache so PRs do not churn the
-      # repository cache quota or spend 15-20s uploading blobs.
+      # it. On Blacksmith, Sticky Disk persists BuildKit layers locally; on the
+      # GitHub fallback, only main pushes export the Buildx cache so PRs do not
+      # churn the repository cache quota or spend 15-20s uploading blobs.
+      - name: Build image (Blacksmith)
+        if: needs.changes.outputs.use_blacksmith == 'true'
+        uses: useblacksmith/build-push-action@v2
+        with:
+          context: .
+          file: deploy/server/Dockerfile
+          platforms: linux/amd64
+          push: false
+          build-args: |
+            VERSION=dev
+            COMMIT=${{ steps.build.outputs.commit }}
+            BUILD_DATE=${{ steps.build.outputs.date }}
+
       - name: Build image
+        if: needs.changes.outputs.use_blacksmith != 'true'
         uses: docker/build-push-action@v7
         with:
           context: .

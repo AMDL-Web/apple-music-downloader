@@ -1,0 +1,120 @@
+name: Select heavy Linux runner
+description: >-
+  Routes heavy Linux CI/Release jobs to Blacksmith 4vCPU runners while monthly
+  free-tier quota remains, and automatically falls back to GitHub's free
+  ubuntu-latest runner on fork PRs, manual kill switch, quota exhaustion, or
+  quota check failure.
+
+inputs:
+  enabled:
+    description: >-
+      Optional repo variable (vars.BLACKSMITH_ENABLED). Set to 'false' to
+      force ubuntu-latest without editing workflows.
+    default: ''
+  budget-minutes:
+    description: >-
+      Optional monthly 2vCPU-equivalent minute cap (vars.BLACKSMITH_BUDGET_MINUTES).
+      Defaults to 2800 (leaving a 200-minute safety buffer under Blacksmith's
+      3000-minute free tier).
+    default: ''
+  org:
+    description: Blacksmith organization slug.
+    required: true
+  org-token:
+    description: >-
+      Optional Blacksmith organization token (secrets.BLACKSMITH_ORG_TOKEN)
+      for automatic month-to-date usage checks via `blacksmith usage`.
+    default: ''
+  is-fork:
+    description: "'true' for pull requests from external forks."
+    default: 'false'
+
+outputs:
+  heavy_runner:
+    description: Runner label for heavy Linux jobs.
+    value: ${{ steps.decide.outputs.heavy_runner }}
+  use_blacksmith:
+    description: "'true' when routing heavy Linux jobs to Blacksmith."
+    value: ${{ steps.decide.outputs.use_blacksmith }}
+  reason:
+    description: Human-readable routing reason.
+    value: ${{ steps.decide.outputs.reason }}
+
+runs:
+  using: composite
+  steps:
+    - name: Restore Blacksmith CLI cache
+      if: inputs.org-token != '' && inputs.enabled != 'false' && inputs.is-fork != 'true'
+      uses: actions/cache@v6
+      with:
+        path: ~/.local/share/blacksmith-cli
+        key: blacksmith-cli-v1-${{ runner.os }}-${{ runner.arch }}
+
+    - name: Query Blacksmith month-to-date usage
+      id: usage
+      if: inputs.org-token != '' && inputs.enabled != 'false' && inputs.is-fork != 'true'
+      shell: bash
+      env:
+        BLACKSMITH_DISABLE_AUTO_UPDATE: '1'
+        BLACKSMITH_ORG: ${{ inputs.org }}
+        ORG_TOKEN: ${{ inputs.org-token }}
+      run: |
+        set -u
+        usage_file="$RUNNER_TEMP/blacksmith-usage.json"
+        rm -f "$usage_file"
+        cleanup() { rm -f "$HOME/.blacksmith/credentials"; }
+        trap cleanup EXIT
+
+        bin_dir="$HOME/.local/share/blacksmith-cli"
+        bin="$bin_dir/blacksmith"
+        mkdir -p "$bin_dir"
+
+        if [ ! -x "$bin" ]; then
+          url="https://clireleases.blacksmith.sh/cli/latest/linux/amd64/blacksmith"
+          if ! curl -fsSL --max-time 20 "$url" -o "$bin.tmp" ||
+             ! curl -fsSL --max-time 10 "${url}.sha256" -o "$bin.sha256"; then
+            echo "::warning::Failed to download Blacksmith CLI; falling back to ubuntu-latest."
+            echo "error=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          expected=$(awk '{print $1}' "$bin.sha256")
+          actual=$(sha256sum "$bin.tmp" | awk '{print $1}')
+          rm -f "$bin.sha256"
+          if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+            echo "::warning::Blacksmith CLI checksum mismatch; falling back to ubuntu-latest."
+            rm -f "$bin.tmp"
+            echo "error=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          chmod +x "$bin.tmp"
+          mv "$bin.tmp" "$bin"
+        fi
+
+        if ! printf '%s' "$ORG_TOKEN" | timeout 15 "$bin" auth login --api-token - --non-interactive --organization "$BLACKSMITH_ORG" >/dev/null 2>&1; then
+          echo "::warning::Blacksmith CLI auth failed; falling back to ubuntu-latest."
+          echo "error=true" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        month_start=$(date -u +%Y-%m-01T00:00:00Z)
+        now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+        if ! timeout 15 "$bin" usage --org "$BLACKSMITH_ORG" --start-time "$month_start" --end-time "$now" --format json > "$usage_file" 2>/dev/null; then
+          echo "::warning::Blacksmith usage query failed; falling back to ubuntu-latest."
+          echo "error=true" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        echo "file=$usage_file" >> "$GITHUB_OUTPUT"
+        echo "error=false" >> "$GITHUB_OUTPUT"
+
+    - name: Decide heavy Linux runner
+      id: decide
+      shell: bash
+      env:
+        BLACKSMITH_ENABLED: ${{ inputs.enabled }}
+        BLACKSMITH_BUDGET_MINUTES: ${{ inputs.budget-minutes }}
+        IS_FORK: ${{ inputs.is-fork }}
+        HAS_TOKEN: ${{ inputs.org-token != '' }}
+        USAGE_FILE: ${{ steps.usage.outputs.file }}
+        USAGE_ERROR: ${{ steps.usage.outputs.error == 'true' }}
+      run: node .github/scripts/select-runner.mjs
