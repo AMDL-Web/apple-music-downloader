@@ -10,6 +10,7 @@ export const BOT_LOGIN = 'lyjw131[bot]';
 export const BOT_APP_CLIENT_ID = 'Iv23liSmKTDKh0bxIfzB';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+export const COMPLEX_GEMINI_MODEL = 'gemini-4-neon';
 export const VERTEX_AI_GLOBAL_BASE = 'https://aiplatform.googleapis.com/v1';
 
 export const MAX_PUBLIC_REPLIES = 4;
