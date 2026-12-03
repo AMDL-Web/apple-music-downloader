@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { parseShardSpec, partition, selectShard } from './race-packages.mjs';
+import {
+  parseShardSpec,
+  partition,
+  partitionTests,
+  selectShard,
+  selectTestRegex,
+} from './race-packages.mjs';
 
 const SAMPLE_PKGS = [
   'amdl/apps/amdl',
@@ -22,6 +28,19 @@ const SAMPLE_PKGS = [
   'amdl/internal/server',
   'amdl/internal/wrapperhost',
   'amdl/tools/repocheck',
+];
+
+const SAMPLE_API_TESTS = [
+  'TestRecordActionsKeepSurfacesConsistent',
+  'TestUpdateConfigRejectsBadInput',
+  'TestCatalogRoutesRefuseBadParameters',
+  'TestStuckAndUnseenStatesClear',
+  'TestJSONEndpointsRejectTrailingValues',
+  'TestCatalogRoutesMapUpstreamFailures',
+  'TestWrapperLogin',
+  'TestWrapperLoginResponses',
+  'TestRestartSystem',
+  'TestHooksListingHidesSecrets',
 ];
 
 test('partition covers every package once with zero overlap and zero gaps', () => {
@@ -54,6 +73,29 @@ test('partition is deterministic regardless of input order and deduplicates blan
     partition(['', ...SAMPLE_PKGS, 'amdl/internal/api', '  '], 2),
     partition(reversed, 2),
   );
+});
+
+test('partitionTests covers every top-level test once and ignores non-test lines', () => {
+  const noisy = ['ok  \tamdl/internal/api\t0.01s', '', ...SAMPLE_API_TESTS, 'BenchmarkFoo', 'ExampleBar'];
+  const shards = partitionTests(noisy, 2);
+  assert.equal(shards.length, 2);
+  const combined = [...shards[0], ...shards[1]];
+  assert.equal(new Set(combined).size, SAMPLE_API_TESTS.length);
+  assert.deepEqual(combined.sort(), [...SAMPLE_API_TESTS].sort());
+  // The two heaviest tests land on opposite shards.
+  const s0HasTop = shards[0].includes('TestRecordActionsKeepSurfacesConsistent');
+  const s0HasSecond = shards[0].includes('TestUpdateConfigRejectsBadInput');
+  assert.notEqual(s0HasTop, s0HasSecond);
+});
+
+test('selectTestRegex anchors test names so prefix-similar tests do not collide', () => {
+  const r1 = new RegExp(selectTestRegex(SAMPLE_API_TESTS, '1/2'));
+  const r2 = new RegExp(selectTestRegex(SAMPLE_API_TESTS, '2/2'));
+  for (const name of SAMPLE_API_TESTS) {
+    const m1 = r1.test(name);
+    const m2 = r2.test(name);
+    assert.notEqual(m1, m2, `test ${name} matched shard1=${m1} shard2=${m2}`);
+  }
 });
 
 test('parseShardSpec validates index/total format and bounds', () => {

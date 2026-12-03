@@ -103,16 +103,28 @@ cover: ## Run the Go tests with coverage across packages and print a summary
 RACE_SKIP = ^amdl/apps/desktop/internal/(ui|golden)$$
 RACE_SHARD ?=
 
-race: ## Run the Go tests under the race detector (set RACE_SHARD=1/2 to run one balanced shard)
+race: ## Run the Go tests under the race detector (set RACE_SHARD=1/2, api:1/2, or other:1/2)
 	@all_pkgs="$$($(GO) list ./... | grep -Ev '$(RACE_SKIP)')" && test -n "$$all_pkgs" || { echo "race: no packages" >&2; exit 1; }; \
-	if [ -n "$(RACE_SHARD)" ]; then \
-		pkgs="$$(printf '%s\n' "$$all_pkgs" | node .github/scripts/race-packages.mjs "$(RACE_SHARD)")" && test -n "$$pkgs" || { echo "race: shard $(RACE_SHARD) selected no packages" >&2; exit 1; }; \
-		echo "$(GO) test -race <shard $(RACE_SHARD)>"; \
-	else \
-		pkgs="$$all_pkgs"; \
-		echo "$(GO) test -race <every package but the desktop ui and golden>"; \
-	fi; \
-	$(GO) test -race $$pkgs
+	spec="$(RACE_SHARD)"; \
+	case "$$spec" in \
+		"") \
+			echo "$(GO) test -race <every package but the desktop ui and golden>"; \
+			$(GO) test -race $$all_pkgs ;; \
+		api:*) \
+			sub="$${spec#api:}"; \
+			regex="$$($(GO) test -list '^Test' amdl/internal/api | grep '^Test' | node .github/scripts/race-packages.mjs --tests "$$sub")" && test -n "$$regex" || { echo "race: shard $$spec selected no tests" >&2; exit 1; }; \
+			echo "$(GO) test -race <shard $$spec>"; \
+			$(GO) test -race -run "$$regex" amdl/internal/api ;; \
+		other:*) \
+			sub="$${spec#other:}"; \
+			pkgs="$$(printf '%s\n' "$$all_pkgs" | grep -vx 'amdl/internal/api' | node .github/scripts/race-packages.mjs "$$sub")" && test -n "$$pkgs" || { echo "race: shard $$spec selected no packages" >&2; exit 1; }; \
+			echo "$(GO) test -race <shard $$spec>"; \
+			$(GO) test -race $$pkgs ;; \
+		*) \
+			pkgs="$$(printf '%s\n' "$$all_pkgs" | node .github/scripts/race-packages.mjs "$$spec")" && test -n "$$pkgs" || { echo "race: shard $$spec selected no packages" >&2; exit 1; }; \
+			echo "$(GO) test -race <shard $$spec>"; \
+			$(GO) test -race $$pkgs ;; \
+	esac
 
 lint: ## Run staticcheck (checks in staticcheck.conf)
 	$(GO) run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION) ./...
