@@ -66,6 +66,8 @@ jobs:
       commit: ${{ steps.meta.outputs.commit }}
       build_date: ${{ steps.meta.outputs.build_date }}
       base_tag: ${{ steps.base.outputs.base_tag }}
+      heavy_runner: ${{ steps.runner.outputs.heavy_runner }}
+      use_blacksmith: ${{ steps.runner.outputs.use_blacksmith }}
     steps:
       - name: Resolve version and release track
         id: meta
@@ -160,6 +162,15 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: '26'
+
+      - name: Select heavy Linux runner
+        id: runner
+        uses: ./.github/actions/runner-select
+        with:
+          enabled: ${{ vars.BLACKSMITH_ENABLED }}
+          budget-minutes: ${{ vars.BLACKSMITH_BUDGET_MINUTES }}
+          org: ${{ github.repository_owner }}
+          org-token: ${{ secrets.BLACKSMITH_ORG_TOKEN }}
 
       - name: Resolve base tag and verify new commits
         id: base
@@ -279,7 +290,7 @@ jobs:
     name: Gate · Tests
     needs: prepare
     if: needs.prepare.outputs.run_gates == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ needs.prepare.outputs.heavy_runner }}
     timeout-minutes: 25
     steps:
       - name: Checkout source
@@ -315,17 +326,19 @@ jobs:
         run: make test
 
   gate-race:
-    name: Gate · Race detector (${{ matrix.shard }})
+    name: Gate · Race detector (${{ matrix.name }})
     needs: prepare
     if: needs.prepare.outputs.run_gates == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.heavy && needs.prepare.outputs.heavy_runner || 'ubuntu-latest' }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { shard: '1/2', cache_scope: race-1 }
-          - { shard: '2/2', cache_scope: race-2 }
+          - { name: 'api 1/2', shard: 'api:1/2', cache_scope: race-api-1, heavy: true }
+          - { name: 'api 2/2', shard: 'api:2/2', cache_scope: race-api-2, heavy: true }
+          - { name: 'other 1/2', shard: 'other:1/2', cache_scope: race-other-1, heavy: false }
+          - { name: 'other 2/2', shard: 'other:2/2', cache_scope: race-other-2, heavy: false }
     steps:
       - name: Checkout source
         uses: actions/checkout@v7
@@ -647,3 +660,5 @@ jobs:
       latest: ${{ needs.prepare.outputs.prerelease != 'true' }}
       commit: ${{ needs.prepare.outputs.commit }}
       build_date: ${{ needs.prepare.outputs.build_date }}
+      runner: ${{ needs.prepare.outputs.heavy_runner }}
+      use_blacksmith: ${{ needs.prepare.outputs.use_blacksmith == 'true' }}
