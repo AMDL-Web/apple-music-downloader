@@ -588,6 +588,9 @@ async function runAnalyzeCli() {
     },
   });
 
+  const triage = JSON.parse(fs.readFileSync(values['triage-in'], 'utf8'));
+  const issueNumber = Number(triage.issueNumber);
+
   const repoFullName = process.env.GITHUB_REPOSITORY || REPO_FULL_NAME;
   const githubToken = process.env.GITHUB_TOKEN ?? '';
   const vertexAccessToken = process.env.VERTEX_ACCESS_TOKEN ?? '';
@@ -599,7 +602,7 @@ async function runAnalyzeCli() {
   const fallbackGcpCredentials = process.env.GCP_FALLBACK_CREDENTIALS ?? '';
   const preferFallbackGcp =
     String(process.env.PREFER_FALLBACK_GCP ?? '').toLowerCase() === 'true' ||
-    Boolean(triage.preferFallbackGcp);
+    Boolean(triage?.preferFallbackGcp);
 
   const vertexFailover = createVertexFailoverController({
     primary: {
@@ -617,8 +620,6 @@ async function runAnalyzeCli() {
     preferFallback: preferFallbackGcp,
   });
 
-  const triage = JSON.parse(fs.readFileSync(values['triage-in'], 'utf8'));
-  const issueNumber = Number(triage.issueNumber);
   const amdlRoot = path.resolve(values['amdl-root']);
   const amcoreRoot = values['amcore-root'] && fs.existsSync(values['amcore-root'])
     ? path.resolve(values['amcore-root'])
