@@ -9,15 +9,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	sysvideo "github.com/egoist/mygo/ui/video"
 )
 
 // hls serves motion covers as Apple's CDN does: a master playlist with one
@@ -79,17 +78,19 @@ func (h *hls) asked(cover string) int {
 	return h.hits[cover+".master.m3u8"]
 }
 
-// video is a decoder of numbered frames, 100 ms each, whose number is the
-// red of every pixel; it tells when it closes. broken ones decode nothing.
-type video struct {
-	broken bool
-	n      int
-	once   sync.Once
-	closed chan struct{}
+// fakeVideo is a decoder of numbered frames, 100 ms each, whose number is the
+// red of every pixel; it tells when it closes. broken ones decode nothing;
+// failAfter makes Next fail after that many frames.
+type fakeVideo struct {
+	broken    bool
+	failAfter int
+	n         int
+	once      sync.Once
+	closed    chan struct{}
 }
 
-func (v *video) Next() (ui.VideoFrame, error) {
-	if v.broken {
+func (v *fakeVideo) Next() (ui.VideoFrame, error) {
+	if v.broken || (v.failAfter > 0 && v.n >= v.failAfter) {
 		return ui.VideoFrame{}, errors.New("not a video")
 	}
 	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
@@ -100,16 +101,16 @@ func (v *video) Next() (ui.VideoFrame, error) {
 	return ui.VideoFrame{Image: img, Duration: 100 * time.Millisecond}, nil
 }
 
-func (v *video) Rewind() error { v.n = 0; return nil }
+func (v *fakeVideo) Rewind() error { v.n = 0; return nil }
 
-func (v *video) Close() error {
+func (v *fakeVideo) Close() error {
 	v.once.Do(func() { close(v.closed) })
 	return nil
 }
 
 // waitClosed fails unless v closes within a few seconds: a player closes
 // its decoder on a goroutine of its own.
-func waitClosed(t *testing.T, v *video, what string) {
+func waitClosed(t *testing.T, v *fakeVideo, what string) {
 	t.Helper()
 	select {
 	case <-v.closed:
@@ -118,7 +119,7 @@ func waitClosed(t *testing.T, v *video, what string) {
 	}
 }
 
-func isClosed(v *video) bool {
+func isClosed(v *fakeVideo) bool {
 	select {
 	case <-v.closed:
 		return true
@@ -129,41 +130,51 @@ func isClosed(v *video) bool {
 
 // fakes is a cache of covers from an hls server, on a clock the test
 // moves, whose posts the test runs as the UI thread would, and whose
-// decoders are videos, or a real ffmpeg's when real.
+// openFile hook creates in-memory VideoPlayers backed by fakeVideo.
 type fakes struct {
 	*Cache
-	posted chan func()
-	clock  time.Time
-	mu     sync.Mutex
-	videos []*video
-	broken bool
+	posted    chan func()
+	clock     time.Time
+	mu        sync.Mutex
+	videos    []*fakeVideo
+	broken    bool
+	failAfter int
+	openErr   error
 }
 
-func newFakes(t *testing.T, real bool) *fakes {
+func newFakes(t *testing.T) *fakes {
 	f := &fakes{posted: make(chan func(), 64), clock: time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)}
 	f.Cache = New(func(fn func()) { f.posted <- fn }, t.TempDir(), nil)
 	// No proxy between the test and its server.
 	f.http = &http.Client{Timeout: 10 * time.Second}
 	f.now = func() time.Time { return f.clock }
-	if !real {
-		f.decoder = func(string, string, int, int, float64) (ui.VideoDecoder, error) {
-			f.mu.Lock()
-			defer f.mu.Unlock()
-			v := &video{broken: f.broken, closed: make(chan struct{})}
-			f.videos = append(f.videos, v)
-			return v, nil
+	f.openFile = func(string) (*ui.VideoPlayer, error) {
+		f.mu.Lock()
+		openErr, broken, failAfter := f.openErr, f.broken, f.failAfter
+		f.mu.Unlock()
+		if openErr != nil {
+			return nil, openErr
 		}
-		f.SetFFmpeg("ffmpeg")
+		v := &fakeVideo{broken: broken, failAfter: failAfter, closed: make(chan struct{})}
+		f.mu.Lock()
+		f.videos = append(f.videos, v)
+		f.mu.Unlock()
+		p, err := ui.NewVideoPlayer(v)
+		if err != nil {
+			_ = v.Close()
+			return nil, err
+		}
+		return p, nil
 	}
-	t.Cleanup(func() { f.SetFFmpeg("") })
+	t.Cleanup(func() { f.Close() })
 	return f
 }
 
 // started is the decoders started so far.
-func (f *fakes) started() []*video {
+func (f *fakes) started() []*fakeVideo {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]*video(nil), f.videos...)
+	return append([]*fakeVideo(nil), f.videos...)
 }
 
 // ready asks for master, as each frame showing it does, until its player
@@ -196,26 +207,29 @@ func (f *fakes) settle(t *testing.T) {
 	}
 }
 
-var fakeMedia = []byte("the file of a rendition, which only a real ffmpeg reads")
+var fakeMedia = []byte("the file of a rendition, which only a real system video engine reads")
 
 // A cover asked for again and again before it plays, by every frame of the
 // queue hero and of the album page at their sizes, is fetched once and has
-// one decoder; every view then shows that one player.
+// one player; every view then shows that one muted player.
 func TestEveryViewOfACoverShowsOnePlayer(t *testing.T) {
-	h, f := newHLS(t, fakeMedia), newFakes(t, false)
+	h, f := newHLS(t, fakeMedia), newFakes(t)
 	m := h.master("a")
 	for range 20 {
 		f.Get(m, 392)
 		f.Get(m, 496)
 	}
 	p := f.ready(t, m)
+	if !p.Muted() {
+		t.Errorf("motion cover player is not muted; system video players need SetMuted(true) to pause offscreen")
+	}
 	for _, px := range []int{392, 496, 512} {
 		if got := f.Get(m, px); got != p {
 			t.Errorf("at %d px the cover has player %p, not %p", px, got, p)
 		}
 	}
 	if n := len(f.started()); n != 1 {
-		t.Errorf("%d decoders started for one cover", n)
+		t.Errorf("%d players started for one cover", n)
 	}
 	if n := h.asked("a"); n != 1 {
 		t.Errorf("the cover's playlist was fetched %d times", n)
@@ -225,11 +239,11 @@ func TestEveryViewOfACoverShowsOnePlayer(t *testing.T) {
 	}
 }
 
-// Covers turned off while one is fetched: the fetch stops, and once
-// SetFFmpeg returns nothing writes into the cache's directory, which may be
+// Closing the cache while a cover is fetched: the fetch stops, and once
+// Close returns nothing writes into the cache's directory, which may be
 // going away, as a test's is when it ends.
-func TestTurningCoversOffStopsAFetchUnderWay(t *testing.T) {
-	h, f := newHLS(t, fakeMedia), newFakes(t, false)
+func TestClosingStopsAFetchUnderWay(t *testing.T) {
+	h, f := newHLS(t, fakeMedia), newFakes(t)
 	h.mu.Lock()
 	h.stall, h.stalled = make(chan struct{}), make(chan struct{}, 4)
 	h.mu.Unlock()
@@ -240,22 +254,25 @@ func TestTurningCoversOffStopsAFetchUnderWay(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the cover was never fetched")
 	}
-	f.SetFFmpeg("")
+	f.Close()
 	des, err := os.ReadDir(f.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, de := range des {
-		t.Errorf("turned off, the cache still writes %s into its directory", de.Name())
+		t.Errorf("closed, the cache still writes %s into its directory", de.Name())
 	}
 	if n := len(f.started()); n != 0 {
-		t.Errorf("turned off, the cache started %d decoders", n)
+		t.Errorf("closed, the cache started %d players", n)
+	}
+	if f.Get(h.master("b"), 512) != nil || h.asked("b") != 0 {
+		t.Errorf("closed, the cache fetched another cover")
 	}
 }
 
 // A fourth cover playing stops the one shown longest ago, and only it.
 func TestAFourthCoverStopsTheOneShownLongestAgo(t *testing.T) {
-	h, f := newHLS(t, fakeMedia), newFakes(t, false)
+	h, f := newHLS(t, fakeMedia), newFakes(t)
 	players := map[string]*ui.VideoPlayer{}
 	for _, c := range []string{"a", "b", "c", "d"} {
 		players[c] = f.ready(t, h.master(c))
@@ -280,7 +297,7 @@ func TestAFourthCoverStopsTheOneShownLongestAgo(t *testing.T) {
 // its player for up to five minutes; after that it starts over in a new
 // one, and the old one's decoder stops.
 func TestACoverAwayKeepsItsPlayerForFiveMinutes(t *testing.T) {
-	h, f := newHLS(t, fakeMedia), newFakes(t, false)
+	h, f := newHLS(t, fakeMedia), newFakes(t)
 	m := h.master("a")
 	p := f.ready(t, m)
 	f.clock = f.clock.Add(4*time.Minute + 59*time.Second)
@@ -303,7 +320,7 @@ func TestACoverAwayKeepsItsPlayerForFiveMinutes(t *testing.T) {
 // A player out of the view holds its frame and, shown again, goes on from
 // there, however long it was gone: what keeping a player lets a cover do.
 func TestAPlayerShownAgainGoesOnFromItsFrame(t *testing.T) {
-	p, err := ui.NewVideoPlayer(&video{closed: make(chan struct{})})
+	p, err := ui.NewVideoPlayer(&fakeVideo{closed: make(chan struct{})})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -343,24 +360,23 @@ func TestAPlayerShownAgainGoesOnFromItsFrame(t *testing.T) {
 }
 
 // A cover that cannot play leaves the still, without a crash, and is not
-// fetched again on every frame: without an ffmpeg nothing is fetched; one
-// that will not start, a video that will not decode or a cover the CDN no
+// fetched again on every frame: an unsupported media system stops fetching
+// covers altogether; a video that will not decode or a cover the CDN no
 // longer has is tried again only after a while.
 func TestACoverThatCannotPlayLeavesTheStill(t *testing.T) {
-	t.Run("no ffmpeg", func(t *testing.T) {
-		h, f := newHLS(t, fakeMedia), newFakes(t, false)
-		f.SetFFmpeg("")
-		if f.Get(h.master("a"), 512) != nil || f.Has(h.master("a")) || h.asked("a") != 0 {
-			t.Errorf("without an ffmpeg, a cover played or was fetched (%d times)", h.asked("a"))
+	t.Run("unsupported system video", func(t *testing.T) {
+		h, f := newHLS(t, fakeMedia), newFakes(t)
+		f.openErr = sysvideo.ErrUnsupported
+		f.Get(h.master("a"), 512)
+		f.settle(t)
+		if f.Has(h.master("a")) || f.Get(h.master("b"), 512) != nil || h.asked("b") != 0 {
+			t.Errorf("after ErrUnsupported, another cover was fetched (%d times)", h.asked("b"))
 		}
 	})
 	for _, c := range []struct {
 		name  string
 		setup func(h *hls, f *fakes)
 	}{
-		{"an ffmpeg that will not start", func(h *hls, f *fakes) {
-			f.SetFFmpeg(filepath.Join(f.dir, "no-ffmpeg"))
-		}},
 		{"a video that will not decode", func(h *hls, f *fakes) {
 			f.broken = true
 		}},
@@ -369,8 +385,7 @@ func TestACoverThatCannotPlayLeavesTheStill(t *testing.T) {
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			real := strings.Contains(c.name, "ffmpeg")
-			h, f := newHLS(t, fakeMedia), newFakes(t, real)
+			h, f := newHLS(t, fakeMedia), newFakes(t)
 			c.setup(h, f)
 			m := h.master("a")
 			f.Get(m, 512)
@@ -403,58 +418,51 @@ func TestACoverThatCannotPlayLeavesTheStill(t *testing.T) {
 	}
 }
 
-// Another ffmpeg, as Settings picks, stops the players of the last one.
-func TestAnotherFFmpegStopsThePlayers(t *testing.T) {
-	h, f := newHLS(t, fakeMedia), newFakes(t, false)
-	f.ready(t, h.master("a"))
-	f.SetFFmpeg("another-ffmpeg")
-	waitClosed(t, f.started()[0], "the player of the last ffmpeg")
-	if f.Has(h.master("a")) {
-		t.Errorf("the cover still has a player")
+// A player that opens fine and then reports an asynchronous decoding error
+// (as a system video player does when a codec is missing) is closed, dropped
+// from Has, and backed off instead of retrying every frame.
+func TestAsyncPlaybackErrorDropsPlayerAndBacksOff(t *testing.T) {
+	h, f := newHLS(t, fakeMedia), newFakes(t)
+	f.failAfter = 1
+	m := h.master("a")
+	p := f.ready(t, m)
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Video(c, p).Size(4, 4)
+	}, 4, 4)
+	deadline := time.Now().Add(5 * time.Second)
+	for p.Err() == nil && time.Now().Before(deadline) {
+		tt.Advance(100 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
+	}
+	if p.Err() == nil {
+		t.Fatal("player never reported its async error")
+	}
+	if f.Has(m) {
+		t.Errorf("Has still reports true after async playback error")
+	}
+	if got := f.Get(m, 512); got != nil {
+		t.Errorf("Get returned errored player %p, want nil", got)
+	}
+	waitClosed(t, f.started()[0], "the errored player")
+	if h.asked("a") != 1 {
+		t.Errorf("fetched %d times during backoff, want 1", h.asked("a"))
 	}
 }
 
-// With a real ffmpeg, the process of the cover a fourth one stops exits.
-func TestAStoppedCoversFFmpegExits(t *testing.T) {
-	ff, err := exec.LookPath("ffmpeg")
-	if err != nil || runtime.GOOS == "windows" {
-		t.Skip("no ffmpeg, or no ps to count its processes")
+// StopAll closes active players (e.g. when hiding the window to the tray)
+// while allowing covers to open again once the window returns.
+func TestStopAllStopsPlayersAndAllowsResume(t *testing.T) {
+	h, f := newHLS(t, fakeMedia), newFakes(t)
+	m := h.master("a")
+	first := f.ready(t, m)
+	f.StopAll()
+	waitClosed(t, f.started()[0], "the player stopped by StopAll")
+	if f.Has(m) {
+		t.Errorf("the cover still has a player after StopAll")
 	}
-	clip := filepath.Join(t.TempDir(), "clip.mp4")
-	if out, err := exec.Command(ff, "-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=10", "-t", "1", "-c:v", "mpeg4", "-pix_fmt", "yuv420p", clip).CombinedOutput(); err != nil {
-		t.Fatalf("making a clip: %v: %s", err, out)
-	}
-	media, err := os.ReadFile(clip)
-	if err != nil {
-		t.Fatal(err)
-	}
-	h, f := newHLS(t, media), newFakes(t, true)
-	f.SetFFmpeg(ff)
-	// running counts the ffmpeg processes decoding from the cache's files.
-	running := func() int {
-		out, err := exec.Command("ps", "-A", "-o", "command=").Output()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return strings.Count(string(out), f.dir+string(filepath.Separator))
-	}
-	for _, c := range []string{"a", "b", "c"} {
-		f.ready(t, h.master(c))
-		f.clock = f.clock.Add(time.Second)
-	}
-	if n := running(); n != 3 {
-		t.Fatalf("%d ffmpeg processes for three covers", n)
-	}
-	f.ready(t, h.master("d"))
-	deadline := time.Now().Add(5 * time.Second)
-	for running() != 3 && time.Now().Before(deadline) {
-		time.Sleep(50 * time.Millisecond)
-	}
-	if n := running(); n != 3 {
-		t.Errorf("%d ffmpeg processes after a fourth cover stopped the first", n)
-	}
-	if f.Has(h.master("a")) {
-		t.Errorf("the first cover still has a player")
+	second := f.ready(t, m)
+	if second == first {
+		t.Errorf("resumed cover returned the closed player")
 	}
 }
 

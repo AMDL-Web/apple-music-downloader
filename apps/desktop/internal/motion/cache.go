@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -19,15 +20,15 @@ import (
 
 	"github.com/egoist/mygo/netproxy"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/video"
 )
 
 const (
-	// idleClose is how long a player nobody showed keeps its ffmpeg,
-	// blocked on the pipe. The player holds its frame meanwhile, as
-	// ui.Video moves a video on only while it shows, so a cover shown
-	// again within it, back from Settings or a hidden window, plays on.
+	// idleClose is how long a player nobody showed stays open, held paused by
+	// MyGo while offscreen. The player keeps its frame meanwhile, so a cover
+	// shown again within it, back from Settings or a hidden window, resumes.
 	idleClose = 5 * time.Minute
-	// maxPlayers bounds the ffmpeg processes running at once.
+	// maxPlayers bounds the system video players kept open at once.
 	maxPlayers = 3
 	// retryAfter is how long a cover that failed waits to be tried again.
 	retryAfter = 5 * time.Minute
@@ -38,27 +39,28 @@ const (
 )
 
 // Cache hands out players of motion covers, fetching each rendition once
-// into its directory. Use Get and SetFFmpeg on the UI thread.
+// into its directory and playing it with MyGo's system video engine. Use
+// Get, Has, StopAll and Close on the UI thread.
 type Cache struct {
-	post   func(func())
-	dir    string
-	http   *http.Client
-	log    *slog.Logger
-	ffmpeg string
+	post func(func())
+	dir  string
+	http *http.Client
+	log  *slog.Logger
 
-	entries map[key]*entry
-	slots   chan struct{}
-	sweepAt bool
-	// stop ends the fetches and starts of the current ffmpeg's players,
-	// which loads counts: SetFFmpeg waits for them, so that nothing writes
-	// into dir or starts an ffmpeg once it returns.
+	entries     map[key]*entry
+	slots       chan struct{}
+	sweepAt     bool
+	closed      bool
+	unsupported bool
+	// stop ends the fetches and opens under way, which loads counts: Close
+	// waits for them so nothing writes into dir once it returns.
 	ctx   context.Context
 	stop  context.CancelFunc
 	loads sync.WaitGroup
 
-	// now and decoder are time.Now and newDecoder but in tests.
-	now     func() time.Time
-	decoder func(ffmpeg, file string, w, h int, fps float64) (ui.VideoDecoder, error)
+	// now and openFile are time.Now and video.Open, overridable in tests.
+	now      func() time.Time
+	openFile func(file string) (*ui.VideoPlayer, error)
 }
 
 type key struct {
@@ -74,43 +76,31 @@ type entry struct {
 }
 
 // New returns a cache keeping renditions in dir, which hands players to
-// the UI thread with post. It decodes nothing until SetFFmpeg names an
-// ffmpeg.
+// the UI thread with post.
 func New(post func(func()), dir string, log *slog.Logger) *Cache {
 	if log == nil {
 		log = slog.Default()
 	}
 	c := &Cache{
 		post: post, dir: dir, log: log,
-		http:    &http.Client{Transport: netproxy.Transport(), Timeout: time.Minute},
-		entries: map[key]*entry{},
-		slots:   make(chan struct{}, 2),
-		now:     time.Now,
-		decoder: func(ffmpeg, file string, w, h int, fps float64) (ui.VideoDecoder, error) {
-			d, err := newDecoder(ffmpeg, file, w, h, fps)
-			if err != nil {
-				return nil, err
-			}
-			return d, nil
-		},
+		http:     &http.Client{Transport: netproxy.Transport(), Timeout: time.Minute},
+		entries:  map[key]*entry{},
+		slots:    make(chan struct{}, 2),
+		now:      time.Now,
+		openFile: video.Open,
 	}
 	c.ctx, c.stop = context.WithCancel(context.Background())
 	go trimDir(dir, dirLimit)
 	return c
 }
 
-// SetFFmpeg sets the ffmpeg that decodes the covers; "" turns them off,
-// as quitting does. Players of another ffmpeg stop, and the fetches and
-// starts under way for them stop too: once it returns, nothing writes into
-// the cache's directory until a cover is asked for again.
-func (c *Cache) SetFFmpeg(path string) {
-	if path == c.ffmpeg {
-		return
-	}
+// Close stops all active motion cover players and waits for any in-flight
+// fetches to finish so nothing writes into the cache directory after Close
+// returns. Call on the UI thread when shutting down.
+func (c *Cache) Close() {
+	c.closed = true
 	c.stop()
 	c.loads.Wait()
-	c.ctx, c.stop = context.WithCancel(context.Background())
-	c.ffmpeg = path
 	for k, e := range c.entries {
 		if e.player != nil {
 			e.player.Close()
@@ -120,9 +110,12 @@ func (c *Cache) SetFFmpeg(path string) {
 }
 
 // StopAll closes all active motion cover players and cancels in-flight loads
-// while keeping the configured ffmpeg path so covers resume when shown again.
+// while keeping the cache usable so covers resume when shown again.
 // Call on the UI thread (for example when hiding the main window to the tray).
 func (c *Cache) StopAll() {
+	if c.closed {
+		return
+	}
 	c.stop()
 	c.ctx, c.stop = context.WithCancel(context.Background())
 	for k, e := range c.entries {
@@ -143,12 +136,12 @@ func bucket(px int) int {
 	return 1080
 }
 
-// Get returns a looping player of the motion cover whose master playlist
-// is master, at least px pixels on its shorter side; nil until it is
-// ready, without an ffmpeg, or after it failed. Views call it every frame
-// they show the cover: a player not asked for in idleClose stops.
+// Get returns a looping muted player of the motion cover whose master
+// playlist is master, at least px pixels on its shorter side; nil until it
+// opens, when closed/unsupported, or after it failed. Views call it every
+// frame they show the cover: a player not asked for in idleClose stops.
 func (c *Cache) Get(master string, px int) *ui.VideoPlayer {
-	if master == "" || c.ffmpeg == "" {
+	if master == "" || c.closed || c.unsupported || runtime.GOOS == "js" || c.dir == "" {
 		return nil
 	}
 	now := c.now()
@@ -160,26 +153,41 @@ func (c *Cache) Get(master string, px int) *ui.VideoPlayer {
 		c.entries[k] = e
 	}
 	e.used = now
-	if e.player != nil || e.loading || (!e.failedAt.IsZero() && now.Sub(e.failedAt) < retryAfter) {
+	if e.player != nil {
+		if err := e.player.Err(); err != nil {
+			c.log.Info("motion cover not played", "master", master, "error", err)
+			e.player.Close()
+			e.player = nil
+			e.failedAt = now
+			return nil
+		}
 		return e.player
 	}
+	if e.loading || (!e.failedAt.IsZero() && now.Sub(e.failedAt) < retryAfter) {
+		return nil
+	}
 	e.loading = true
-	ctx, ffmpeg := c.ctx, c.ffmpeg
+	ctx := c.ctx
 	c.loads.Add(1)
 	go func() {
-		p, err := c.load(ctx, k, ffmpeg)
+		p, err := c.load(ctx, k)
 		c.post(func() {
 			e.loading = false
 			switch {
-			case c.entries[k] != e:
-				// Dropped while it opened, or stopped by SetFFmpeg.
+			case c.closed || c.entries[k] != e:
+				// Dropped while it opened, or stopped by Close/StopAll.
 				if p != nil {
 					p.Close()
 				}
+			case errors.Is(err, video.ErrUnsupported):
+				c.unsupported = true
+				e.failedAt = c.now()
+				c.log.Info("motion covers unsupported on this system", "error", err)
 			case err != nil:
 				e.failedAt = c.now()
 				c.log.Info("motion cover not played", "master", master, "error", err)
 			default:
+				p.SetLoop(true).SetMuted(true)
 				e.player = p
 				// The view may have left while it opened: the sweep stops it
 				// in time even if nothing asks again.
@@ -190,10 +198,11 @@ func (c *Cache) Get(master string, px int) *ui.VideoPlayer {
 	return nil
 }
 
-// Has reports whether a player of master is ready, without asking for one.
+// Has reports whether a player of master has a decoded frame ready to show,
+// without asking for one.
 func (c *Cache) Has(master string) bool {
 	for k, e := range c.entries {
-		if k.master == master && e.player != nil {
+		if k.master == master && e.player != nil && e.player.Ready() && e.player.Err() == nil {
 			return true
 		}
 	}
@@ -213,6 +222,11 @@ func (c *Cache) sweep(now time.Time) {
 				e.player.Close()
 			}
 			delete(c.entries, k)
+		case e.player != nil && e.player.Err() != nil:
+			c.log.Info("motion cover not played", "master", k.master, "error", e.player.Err())
+			e.player.Close()
+			e.player = nil
+			e.failedAt = now
 		case e.player != nil:
 			live = append(live, k)
 		}
@@ -234,8 +248,8 @@ func (c *Cache) sweep(now time.Time) {
 }
 
 // load opens k's player in one of the slots unless ctx ends first, and is
-// done with the directory and the decoder once it returns.
-func (c *Cache) load(ctx context.Context, k key, ffmpeg string) (*ui.VideoPlayer, error) {
+// done with the directory once it returns.
+func (c *Cache) load(ctx context.Context, k key) (*ui.VideoPlayer, error) {
 	defer c.loads.Done()
 	select {
 	case c.slots <- struct{}{}:
@@ -243,7 +257,7 @@ func (c *Cache) load(ctx context.Context, k key, ffmpeg string) (*ui.VideoPlayer
 		return nil, ctx.Err()
 	}
 	defer func() { <-c.slots }()
-	p, err := c.open(ctx, k, ffmpeg)
+	p, err := c.open(ctx, k)
 	if err == nil && ctx.Err() != nil {
 		// Stopped as it started: nothing will show it.
 		p.Close()
@@ -252,9 +266,9 @@ func (c *Cache) load(ctx context.Context, k key, ffmpeg string) (*ui.VideoPlayer
 	return p, err
 }
 
-// open fetches the rendition for k when it is not cached yet and starts a
-// player of it.
-func (c *Cache) open(ctx context.Context, k key, ffmpeg string) (*ui.VideoPlayer, error) {
+// open fetches the rendition for k when it is not cached yet and opens a
+// system video player on the cached file.
+func (c *Cache) open(ctx context.Context, k key) (*ui.VideoPlayer, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	base, err := url.Parse(k.master)
@@ -273,33 +287,10 @@ func (c *Cache) open(ctx context.Context, k key, ffmpeg string) (*ui.VideoPlayer
 	if err != nil {
 		return nil, err
 	}
-	w, h := outSize(v, k.px)
-	d, err := c.decoder(ffmpeg, file, w, h, v.FrameRate)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	p, err := ui.NewVideoPlayer(d)
-	if err != nil {
-		// A decoder that did not play is dropped whatever closing reports.
-		if cl, ok := d.(io.Closer); ok {
-			_ = cl.Close()
-		}
-		return nil, err
-	}
-	return p.SetLoop(true), nil
-}
-
-// outSize is the decoded size: px on the shorter side, the rendition's
-// shape, even numbers as encoders want.
-func outSize(v Variant, px int) (w, h int) {
-	even := func(n float64) int { return max(2, int(n/2+0.5)*2) }
-	if v.Width <= 0 || v.Height <= 0 {
-		return even(float64(px)), even(float64(px))
-	}
-	if v.Width <= v.Height {
-		return even(float64(px)), even(float64(px) * float64(v.Height) / float64(v.Width))
-	}
-	return even(float64(px) * float64(v.Width) / float64(v.Height)), even(float64(px))
+	return c.openFile(file)
 }
 
 // file returns the cached copy of v, fetching it first when there is none.
