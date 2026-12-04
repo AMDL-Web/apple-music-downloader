@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"amdl/apps/desktop/internal/region"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/format"
 )
@@ -77,21 +78,21 @@ func DiagnoseClient(ctx context.Context, c *client.Client, address, mine string)
 	sv := Server{Address: address, State: Failed}
 	start := time.Now()
 	if _, err := c.Health(ctx); err != nil {
-		sv.Reach = Line{Failed, "No answer · " + short(err)}
+		sv.Reach = Line{Failed, locales.SetupServerNoAnswer(short(err))}
 		return sv
 	}
 	sys, err := c.System(ctx)
 	sv.Taken = time.Since(start)
 	if err != nil {
-		sv.Reach = Line{Failed, "Not an amdl server · " + short(err)}
+		sv.Reach = Line{Failed, locales.SetupServerNotAMDL(short(err))}
 		return sv
 	}
 	sv.State = Ready
 	sv.Reach = Line{Ready, fmt.Sprintf("amdl %s · %d ms", sys.Version, sv.Taken.Milliseconds())}
 	if !Compatible(sys.Version, mine) {
-		sv.Reach = Line{Failed, fmt.Sprintf("amdl %s · this app needs amdl %d", sys.Version, major(mine))}
+		sv.Reach = Line{Failed, locales.SetupServerNeedsMajor(sys.Version, major(mine))}
 	}
-	sv.FFmpeg = Line{Failed, "Missing"}
+	sv.FFmpeg = Line{Failed, locales.SettingsFactMissing()}
 	for _, t := range sys.Tools {
 		if t.Name == "ffmpeg" && t.Available {
 			sv.FFmpeg = Line{Ready, t.Path}
@@ -101,11 +102,11 @@ func DiagnoseClient(ctx context.Context, c *client.Client, address, mine string)
 	ws, err := c.WrapperStatus(ctx)
 	switch {
 	case err != nil:
-		sv.Account = Line{Failed, "No wrapper · " + short(err)}
+		sv.Account = Line{Failed, locales.SetupServerNoWrapper(short(err))}
 	case !ws.Ready:
-		sv.Account = Line{Working, "Wrapper starting"}
+		sv.Account = Line{Working, locales.SetupServerWrapperStarting()}
 	case !ws.LoggedIn:
-		sv.Account = Line{Missing, "Not signed in"}
+		sv.Account = Line{Missing, locales.SetupNotSignedIn()}
 	default:
 		// A backend older than the accounts list says the regions.
 		list, _ := c.ListAccounts(ctx)
@@ -129,7 +130,7 @@ func AccountText(accounts []client.Account, regions []string) string {
 		}
 	}
 	if len(parts) == 0 {
-		return "Signed in"
+		return locales.StatusSignedIn()
 	}
 	return strings.Join(parts, ", ")
 }
@@ -151,9 +152,9 @@ func FolderLine(st client.Storage) Line {
 	case st.Error != "":
 		return Line{Failed, st.Path + " · " + st.Error}
 	case st.TotalBytes > 0 && st.FreeBytes < lowSpace:
-		return Line{Missing, st.Path + " · " + format.Bytes(st.FreeBytes) + " free"}
+		return Line{Missing, locales.SetupFolderFree(st.Path, format.Bytes(st.FreeBytes))}
 	case st.TotalBytes > 0:
-		return Line{Ready, st.Path + " · " + format.Bytes(st.FreeBytes) + " free"}
+		return Line{Ready, locales.SetupFolderFree(st.Path, format.Bytes(st.FreeBytes))}
 	}
 	return Line{Ready, st.Path}
 }

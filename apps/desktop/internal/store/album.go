@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"time"
 
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -186,7 +187,7 @@ func (s *Store) readAlbum() {
 	p := &s.Search.Album
 	p.Status, p.Err = SearchLoading, ""
 	if s.client == nil {
-		p.Status, p.Err = SearchFailed, "Not connected to a server"
+		p.Status, p.Err = SearchFailed, locales.StoreNotConnected()
 		return
 	}
 	read, ctx, gen, id, storefront := s.pageRead(), s.ctx, p.gen, p.ID, p.Storefront

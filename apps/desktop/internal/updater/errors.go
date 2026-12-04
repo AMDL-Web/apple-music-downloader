@@ -14,6 +14,8 @@ import (
 	"strings"
 	"syscall"
 	"unicode"
+
+	"amdl/apps/desktop/locales"
 )
 
 type errStage int
@@ -44,13 +46,13 @@ func formatUpdateError(err error, stage errStage, current string, prereleases bo
 
 	if isTimeoutError(err) {
 		if stage == stageInstall {
-			return "Update download timed out. Check your connection and try again."
+			return locales.UpdaterErrDownloadTimeout()
 		}
-		return "Update check timed out. Check your connection and try again."
+		return locales.UpdaterErrCheckTimeout()
 	}
 
 	if errors.Is(err, fs.ErrPermission) || os.IsPermission(err) {
-		return "Cannot write to the app folder. Move AMDL to a writable folder or download from Releases."
+		return locales.UpdaterErrCannotWrite()
 	}
 
 	var synErr *json.SyntaxError
@@ -58,7 +60,7 @@ func formatUpdateError(err error, stage errStage, current string, prereleases bo
 	var syn2Err *jsontext.SyntacticError
 	var sem2Err *jsonv2.SemanticError
 	if errors.As(err, &synErr) || errors.As(err, &typeErr) || errors.As(err, &syn2Err) || errors.As(err, &sem2Err) {
-		return "Received an invalid update manifest. Try again later or open Releases."
+		return locales.UpdaterErrInvalidManifest()
 	}
 
 	raw := strings.TrimSpace(err.Error())
@@ -68,59 +70,59 @@ func formatUpdateError(err error, stage errStage, current string, prereleases bo
 		strings.Contains(lower, "no space left") ||
 		strings.Contains(lower, "disk full") ||
 		strings.Contains(lower, "not enough space") {
-		return "Not enough free disk space to install the update. Free some space and try again."
+		return locales.UpdaterErrNoDiskSpace()
 	}
 
 	switch {
 	case hasHTTPStatus(lower, "404"):
 		if stage == stageInstall {
-			return "Update package was not found (HTTP 404). Open Releases to download manually."
+			return locales.UpdaterErrPackageNotFound()
 		}
 		if isPrerelease(current) && !prereleases {
-			return "The latest stable release has no auto-update manifest. Enable Include prereleases or open Releases."
+			return locales.UpdaterErrNoStableManifest()
 		}
-		return "No auto-update manifest found for this release (HTTP 404). Open Releases to check manually."
+		return locales.UpdaterErrNoManifest()
 
 	case hasHTTPStatus(lower, "429") || strings.Contains(lower, "rate limit"):
-		return "GitHub rate limit reached (HTTP 429). Try again later or open Releases."
+		return locales.UpdaterErrRateLimit()
 
 	case hasHTTPStatus(lower, "403"):
-		return "Update request was refused by GitHub (HTTP 403). Try again later or open Releases."
+		return locales.UpdaterErrRefused()
 
 	case hasHTTPStatus(lower, "500") || hasHTTPStatus(lower, "502") || hasHTTPStatus(lower, "503") || hasHTTPStatus(lower, "504"):
-		return "Update server is temporarily unavailable. Try again later."
+		return locales.UpdaterErrServerUnavailable()
 
 	case strings.Contains(lower, "stalled"):
-		return "Download stalled because the connection stopped sending data. Try again."
+		return locales.UpdaterErrStalled()
 
 	case strings.Contains(lower, "incomplete manifest") || strings.Contains(lower, "unexpected end of json"):
-		return "Received an invalid update manifest. Try again later or open Releases."
+		return locales.UpdaterErrInvalidManifest()
 
 	case strings.Contains(lower, "signature") ||
 		strings.Contains(lower, "public key") ||
 		strings.Contains(lower, "checksum") ||
 		strings.Contains(lower, "digest") ||
 		(strings.Contains(lower, "downloaded ") && strings.Contains(lower, " want ")):
-		return "Update package verification failed. Open Releases to download manually."
+		return locales.UpdaterErrVerifyFailed()
 
 	case strings.Contains(lower, "permission denied") ||
 		strings.Contains(lower, "read-only file system"):
-		return "Cannot write to the app folder. Move AMDL to a writable folder or download from Releases."
+		return locales.UpdaterErrCannotWrite()
 
 	case strings.Contains(lower, "only app bundles can update themselves") ||
 		strings.Contains(lower, "appimages cannot update themselves"):
-		return "This installation cannot update itself. Download the new version from Releases."
+		return locales.UpdaterErrCannotSelfUpdate()
 
 	case strings.Contains(lower, "updates need https"):
-		return "Update feed must use HTTPS."
+		return locales.UpdaterErrHTTPSRequired()
 
 	case strings.Contains(lower, "tls:") ||
 		strings.Contains(lower, "x509:") ||
 		strings.Contains(lower, "certificate"):
-		return "Secure connection to GitHub failed. Check your system clock or proxy."
+		return locales.UpdaterErrTLSFailed()
 
 	case isNetworkError(err, lower):
-		return "Could not reach GitHub. Check your internet connection or proxy and try again."
+		return locales.UpdaterErrNetworkFailed()
 	}
 
 	return sanitizeUpdateError(raw, stage)
@@ -175,9 +177,9 @@ func sanitizeUpdateError(raw string, stage errStage) string {
 	s = strings.TrimSpace(s)
 	if s == "" {
 		if stage == stageInstall {
-			return "Could not install the update."
+			return locales.UpdaterErrInstallGeneric()
 		}
-		return "Could not check for updates."
+		return locales.UpdaterErrCheckGeneric()
 	}
 	r := []rune(s)
 	r[0] = unicode.ToUpper(r[0])

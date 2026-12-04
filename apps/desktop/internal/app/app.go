@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/i18n"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/artwork"
@@ -26,6 +28,7 @@ import (
 	"amdl/apps/desktop/internal/store"
 	appui "amdl/apps/desktop/internal/ui"
 	"amdl/apps/desktop/internal/updater"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/buildinfo"
 	"amdl/internal/client"
 	"amdl/internal/demo"
@@ -42,6 +45,9 @@ type Options struct {
 	Remote, Wrapper string
 	// Theme forces "light" or "dark".
 	Theme string
+	// Lang forces a BCP 47 UI language tag (or pseudo-locale such as en-XA)
+	// for this run without persisting it.
+	Lang string
 	// Shots captures every screen into this directory as PNGs, then quits.
 	Shots string
 	// Headless renders -shots offscreen via MyGo's ui.Tester without opening
@@ -100,8 +106,9 @@ type App struct {
 	quitting bool
 	quitCh   chan struct{}
 	// menuSet is set once the menu bar is installed, with the sidebar's
-	// state its item names in menuSidebar (syncMenu).
+	// state and locale its items name in menuSidebar and menuLocale (syncMenu).
 	menuSet, menuSidebar bool
+	menuLocale           string
 	// appearance is the theme source last handed to MyGo (syncAppearance).
 	appearance mygo.ThemeSource
 }
@@ -115,6 +122,13 @@ func Run(opts Options) error {
 	shotScale, err := parseShotScale(opts.Scale, opts.ScaleSet)
 	if err != nil {
 		return err
+	}
+	if opts.Lang != "" {
+		tag := i18n.Normalize(opts.Lang)
+		if tag == "" {
+			return fmt.Errorf("invalid -lang %q: want a BCP 47 tag (e.g. en, zh-Hans, zh-Hant, ja) or pseudo-locale (en-XA)", opts.Lang)
+		}
+		_ = os.Setenv("MYGO_LOCALE", tag)
 	}
 	if opts.Headless {
 		if opts.Shots == "" {
@@ -207,7 +221,7 @@ func (a *App) initView() error {
 
 func (a *App) ready() {
 	if err := a.initView(); err != nil {
-		mygo.Dialog.Error("AMDL cannot start", err.Error())
+		mygo.Dialog.Error(locales.AppCannotStart(), err.Error())
 		mygo.App.Quit()
 		return
 	}
@@ -237,6 +251,16 @@ func (a *App) ready() {
 	mygo.Theme.OnUpdated(func() {
 		opaque := a.opaque()
 		a.post(func() { a.view.Opaque = opaque })
+	})
+	mygo.App.OnLocaleChanged(func(string) {
+		a.post(func() {
+			a.view.ClearTextCache()
+			a.syncMenu()
+			if a.shell != nil {
+				a.shell.RebuildMenu()
+				a.shell.Sync(a.store.Summary())
+			}
+		})
 	})
 	a.shell = shell.New(shell.Options{
 		Open:      a.showWindow,

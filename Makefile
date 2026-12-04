@@ -25,7 +25,7 @@ DEV_DIR := data/dev
 DEV_LISTEN := 127.0.0.1:18080
 DOCKER_IMAGE ?= amdl-backend:dev
 
-.PHONY: help build run dev fmt fmt-check vet tui-web test test-short cover race lint vuln node-test verify check console-e2e temaridiff guestboot upgradecheck docker dist dist-check desktop desktop-web site
+.PHONY: help build run dev fmt fmt-check vet i18n-check tui-web test test-short cover race lint vuln node-test verify check console-e2e temaridiff guestboot upgradecheck docker dist dist-check desktop desktop-web site
 
 help: ## List the targets
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{ printf "  %-13s %s\n", $$1, $$2 }'
@@ -137,10 +137,13 @@ node-test: ## Run the Node tests for release tooling, the guard hook, console JS
 	@if [ -z "$(strip $(NODE_TESTS))" ]; then echo "node-test: no *.test.mjs files found"; exit 1; fi
 	node --test $(NODE_TESTS)
 
-# The quick local gate: what to run before a commit.
-verify: fmt-check vet lint test node-test ## Format, vet, staticcheck, the Go tests and the Node tests
+i18n-check: ## Check desktop i18n catalogs for missing keys and placeholder mismatches
+	cd apps/desktop && $(GO) tool mygo i18n check
 
-check: fmt-check build vet lint tui-web test race vuln node-test ## The CI gate: everything above, in CI's order (CI runs test and race as parallel jobs)
+# The quick local gate: what to run before a commit.
+verify: fmt-check vet i18n-check lint test node-test ## Format, vet, i18n check, staticcheck, the Go tests and the Node tests
+
+check: fmt-check build vet i18n-check lint tui-web test race vuln node-test ## The CI gate: everything above, in CI's order (CI runs test and race as parallel jobs)
 
 # The console's browser tests (apps/console/e2e/README.md): Playwright against
 # the real embedded console and the in-memory demo backend. Needs Node.js and

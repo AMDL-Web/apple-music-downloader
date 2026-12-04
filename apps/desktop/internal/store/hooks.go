@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 )
 
@@ -28,7 +29,7 @@ func (s *Store) SetHooksEnabled(on bool) {
 		h, err := c.SetHooksEnabled(ctx, on)
 		s.postIf(ctx, func() {
 			if err != nil {
-				s.setNotice("Hooks did not change: "+Reason(err), true)
+				s.setNotice(locales.StoreHooksDidNotChange(Reason(err)), true)
 				s.refreshServer()
 				return
 			}
@@ -75,7 +76,7 @@ func (s *Store) SwitchHook(name string, on bool) {
 	}
 	s.PutHook(name, client.HookWrite{Enabled: &on}, func(reason string) {
 		if reason != "" {
-			s.setNotice(name+" did not change: "+reason, true)
+			s.setNotice(locales.StoreHookDidNotChange(name, reason), true)
 			s.refreshServer()
 		}
 	})
@@ -91,14 +92,14 @@ func (s *Store) DeleteHook(name string) {
 		err := c.DeleteHook(ctx, name)
 		s.postIf(ctx, func() {
 			if err != nil {
-				s.setNotice(name+" was not deleted: "+Reason(err), true)
+				s.setNotice(locales.StoreHookNotDeleted(name, Reason(err)), true)
 				return
 			}
 			if h := s.Server.Hooks; h != nil {
 				h.Entries = slices.DeleteFunc(h.Entries, func(x client.HookEntry) bool { return x.Name == name })
 			}
 			delete(s.HookTests, name)
-			s.setNotice("Deleted "+name, false)
+			s.setNotice(locales.StoreDeletedItem(name), false)
 		})
 	}()
 }
@@ -125,7 +126,7 @@ func (s *Store) TestHook(name string) {
 			s.HookTests[name] = HookTest{HookTest: r, At: s.now()}
 			if !r.Succeeded {
 				// The row has room for the start of the reason only.
-				s.setNotice("Test of "+name+" failed: "+r.Error, true)
+				s.setNotice(locales.StoreHookTestFailed(name, r.Error), true)
 			}
 		})
 	}()

@@ -14,6 +14,7 @@ import (
 	"amdl/apps/desktop/internal/setup"
 	"amdl/apps/desktop/internal/store"
 	appui "amdl/apps/desktop/internal/ui"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 	"amdl/internal/wrapperhost"
@@ -43,6 +44,8 @@ func (shotActions) Shared() string                         { return "" }
 func (shotActions) Reconnect()                             {}
 func (shotActions) ChooseFile(string, func(string))        {}
 func (shotActions) OpenURL(string)                         {}
+func (shotActions) ChosenLocale() string                   { return "" }
+func (shotActions) SetLocale(string)                       {}
 
 // setupStage is one state of the setup screen: the settings it opens on,
 // the mode it shows, and what to set or click once it is built.
@@ -105,14 +108,14 @@ var setupStages = []setupStage{
 	{name: "03-consent", show: mode.Standalone, stage: func(_ *appui.App, s *setup.Setup, tt *ui.Tester) {
 		s.FFmpeg = setup.Tool{State: setup.Ready, Path: ffmpegPath, Source: "system"}
 		tt.Frame()
-		_ = tt.Click("Install…") // QEMU's, the first
+		_ = tt.Click(locales.ActionInstallEllipsis()) // QEMU's, the first
 	}},
 	{name: "03b-consent-winget", show: mode.Standalone, stage: func(_ *appui.App, s *setup.Setup, tt *ui.Tester) {
 		s.FFmpeg = setup.Tool{State: setup.Ready, Path: `C:\Users\someone\AppData\Local\Microsoft\WinGet\Links\ffmpeg.exe`, Source: "system"}
 		cmd := "winget install --id SoftwareFreedomConservancy.QEMU -e --accept-package-agreements --accept-source-agreements --disable-interactivity"
 		s.QEMU = setup.Tool{State: setup.Missing, Install: setup.Install{Command: cmd, Args: []string{"winget.exe"}}}
 		tt.Frame()
-		_ = tt.Click("Install…")
+		_ = tt.Click(locales.ActionInstallEllipsis())
 	}},
 	{name: "04-installing", show: mode.Standalone, stage: func(_ *appui.App, s *setup.Setup, _ *ui.Tester) {
 		s.FFmpeg = setup.Tool{State: setup.Ready, Path: ffmpegPath, Source: "system"}
@@ -159,7 +162,7 @@ var setupStages = []setupStage{
 		tools(s)
 		v.Store.Server.Wrapper = managed("serving", "tcg", true, false)
 		storage(&v.Store.Server)
-		typeInto(tt, "Password", "not-a-real-password")
+		typeInto(tt, locales.AccountPassword(), "not-a-real-password")
 		tt.Key(ui.Shift, ui.KeyTab) // back to the Apple ID field; its row is titled the same
 		tt.Type("someone@icloud.com")
 		v.Store.Login.Busy, v.Store.Login.Since = true, tt.Now()
@@ -177,7 +180,7 @@ var setupStages = []setupStage{
 		v.Store.Server.Wrapper = managed("serving", "tcg", true, false)
 		v.Store.Login.LoginID = "staged"
 		storage(&v.Store.Server)
-		typeInto(tt, "6-digit code", "123456")
+		typeInto(tt, locales.AccountSixDigitCode(), "123456")
 		v.Store.Login.Busy, v.Store.Login.Since = true, tt.Now()
 		tt.Frame()
 		tt.Advance(3 * time.Second)
@@ -194,7 +197,7 @@ var setupStages = []setupStage{
 	{name: "14-elsewhere", show: mode.Standalone, stage: func(_ *appui.App, s *setup.Setup, tt *ui.Tester) {
 		s.FFmpeg = setup.Tool{State: setup.Ready, Path: ffmpegPath, Source: "system"}
 		tt.Frame()
-		_ = tt.Click("Another machine")
+		_ = tt.Click(locales.SettingsWrapperAnotherMachine())
 	}},
 	{name: "15-remote", settings: remoteAddr, show: mode.Remote, stage: func(_ *appui.App, s *setup.Setup, _ *ui.Tester) {
 		s.Server = setup.Server{Address: "http://192.168.3.5:18570", State: setup.Ready,
@@ -244,6 +247,7 @@ func renderSetupShots(dir string, dirs mode.Dirs) error {
 					Act: st.act, Theme: theme, Setup: s, NoMotion: true}
 				v.OpenSetup(st.show)
 				tt := ui.NewTester(v.View, size[0], size[1])
+				tt.SetLocale(locales.Current())
 				tt.SetScale(2)
 				tt.Frame()
 				if st.stage != nil {
@@ -282,10 +286,11 @@ func renderSetupShots(dir string, dirs mode.Dirs) error {
 			}
 			v.GoSettings("connection")
 			tt := ui.NewTester(v.View, 1280, 800)
+			tt.SetLocale(locales.Current())
 			tt.SetScale(2)
 			tt.Frame()
 			if name == "uninstall" {
-				if err := tt.Click("Uninstall…"); err != nil {
+				if err := tt.Click(locales.ActionUninstallEllipsis()); err != nil {
 					return err
 				}
 				tt.Frame()
@@ -318,6 +323,7 @@ func renderSetupShots(dir string, dirs mode.Dirs) error {
 			v.Store.Config.Values = map[string]any{"catalog": map[string]any{"default_storefront": "cn", "language": "zh-Hans_CN"}}
 			v.GoSettings("account")
 			tt := ui.NewTester(v.View, 1280, 800)
+			tt.SetLocale(locales.Current())
 			tt.SetScale(2)
 			tt.Frame()
 			tt.Frame()

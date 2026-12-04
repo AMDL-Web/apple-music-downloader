@@ -16,6 +16,7 @@ import (
 	"amdl/apps/desktop/internal/setup"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/updater"
+	"amdl/apps/desktop/locales"
 )
 
 // Screen is a page of the main window.
@@ -73,6 +74,11 @@ type Actions interface {
 	ChooseFile(title string, done func(path string))
 	// OpenURL opens a web page in the browser.
 	OpenURL(url string)
+	// ChosenLocale returns the explicit locale chosen by the user, or "" while
+	// following the system language.
+	ChosenLocale() string
+	// SetLocale switches the app's UI language at once ("" follows the system).
+	SetLocale(tag string)
 }
 
 // App is the main window's view and the state of its screens. Use it on the
@@ -227,8 +233,10 @@ type App struct {
 	// artistFly moves an artist's avatar between its search tile and the
 	// inline artist header while the two views crossfade.
 	artistFly artistFlight
-	// texts keeps the words lists made, for the frames after (words).
-	texts texts
+	// texts keeps the words lists made, for the frames after (words),
+	// scoped to textsLocale so locale switches never show stale cached strings.
+	texts       texts
+	textsLocale string
 	// deleting is the job whose delete waits for its dialog's answer;
 	// deleteOpen keeps the dialog up.
 	deleting   *store.Job
@@ -364,3 +372,19 @@ func (a *App) FocusField() { a.Go(ScreenHome) }
 
 // PanelClosed forgets the tray panel's size, so the next one fits again.
 func (a *App) PanelClosed() { a.panelH = 0 }
+
+// ClearTextCache drops cached per-frame formatted strings, e.g. when the UI
+// language changes.
+func (a *App) ClearTextCache() {
+	a.texts = texts{}
+	a.textsLocale = ""
+}
+
+// syncTextsLocale clears cached per-frame formatted strings automatically when
+// the active UI locale changes.
+func (a *App) syncTextsLocale() {
+	if loc := locales.Current(); a.textsLocale != loc {
+		a.texts = texts{}
+		a.textsLocale = loc
+	}
+}

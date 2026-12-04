@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	appui "amdl/apps/desktop/internal/ui"
+	"amdl/apps/desktop/locales"
 )
 
 const (
@@ -186,6 +187,7 @@ func (h *headlessLoop) render(a *App, fast bool) {
 func (h *headlessLoop) run(a *App, onStart func()) {
 	a.withFastShaders(func() {
 		h.tt = ui.NewTester(a.view.View, h.w, h.h)
+		h.tt.SetLocale(locales.Current())
 		h.tt.SetScale(h.scale)
 		h.dark = a.headlessDark()
 		h.tt.SetDark(h.dark)
@@ -338,6 +340,7 @@ func (a *App) capturePanelHeadless(path string, settle time.Duration) error {
 	// and measures the fitted height via FitPanel.
 	ok := a.headless.do(func() {
 		pt = ui.NewTester(a.view.Panel, appui.PanelWidth, cmp.Or(a.panelH, 460))
+		pt.SetLocale(locales.Current())
 		pt.SetScale(a.shotScale)
 		pt.SetDark(a.headlessDark())
 		pt.Frame()

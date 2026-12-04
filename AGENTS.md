@@ -34,7 +34,8 @@ without first checking official APIs and live responses
 - Commits follow Conventional Commits with DCO sign-off (`git commit -s`); keep
   the maintainer's git identity and signing enabled.
 - Everything in the repository is English, except `README.zh-CN.md`,
-  `apps/site/content/zh-CN.json`, and release notes.
+  `apps/site/content/zh-CN.json`, `apps/desktop/locales/*.json`, and release
+  notes.
 - A DB schema change must preserve every existing row. Confirm impact with the
   maintainer before migrating a real DB, cutting a release, or deleting remote
   resources.

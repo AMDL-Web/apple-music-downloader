@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo"
 
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/format"
 )
 
@@ -38,12 +39,14 @@ type Options struct {
 type Shell struct {
 	opts  Options
 	tray  *mygo.Tray
+	menu  *mygo.Menu
 	awake func()
 
-	shownTitle string
-	shownStep  int
-	shownDark  bool
-	shownBadge int
+	shownTitle  string
+	shownLocale string
+	shownStep   int
+	shownDark   bool
+	shownBadge  int
 }
 
 // ringSteps quantizes the tray ring, so the icon is redrawn only when the
@@ -57,11 +60,7 @@ func New(opts Options) *Shell {
 		opts.Log = slog.Default()
 	}
 	s := &Shell{opts: opts, shownStep: -1, shownBadge: -1}
-	items := []*mygo.MenuItem{{Label: "Open AMDL", Click: func(*mygo.MenuItem, *mygo.Window) { opts.Open() }}}
-	if runtime.GOOS == "linux" {
-		items = append(items, &mygo.MenuItem{Label: "Downloads", Click: func(*mygo.MenuItem, *mygo.Window) { opts.Panel() }})
-	}
-	menu := mygo.NewMenu(append(items, mygo.Separator(), &mygo.MenuItem{Role: mygo.RoleQuit}))
+	s.menu = s.buildMenu()
 	topts := mygo.TrayOptions{
 		ID:             "amdl",
 		Icon:           RingIcon(0, color.NRGBA{A: 255}, 32),
@@ -70,7 +69,7 @@ func New(opts Options) *Shell {
 	}
 	if runtime.GOOS == "linux" {
 		// AppIndicator shows only menus and reports no clicks.
-		topts.Menu = menu
+		topts.Menu = s.menu
 	}
 	tray, err := mygo.NewTray(topts)
 	if err != nil {
@@ -85,12 +84,28 @@ func New(opts Options) *Shell {
 		// panel.
 		tray.OnClick(opts.Panel)
 		tray.OnRightClick(func() {
-			tray.SetMenu(menu)
+			tray.SetMenu(s.menu)
 			defer tray.SetMenu(nil)
 			tray.PopUpMenu()
 		})
 	}
 	return s
+}
+
+func (s *Shell) buildMenu() *mygo.Menu {
+	items := []*mygo.MenuItem{{Label: locales.ActionOpenAMDL(), Click: func(*mygo.MenuItem, *mygo.Window) { s.opts.Open() }}}
+	if runtime.GOOS == "linux" {
+		items = append(items, &mygo.MenuItem{Label: locales.TrayDownloads(), Click: func(*mygo.MenuItem, *mygo.Window) { s.opts.Panel() }})
+	}
+	return mygo.NewMenu(append(items, mygo.Separator(), &mygo.MenuItem{Role: mygo.RoleQuit}))
+}
+
+// RebuildMenu refreshes the tray's menu labels for the current UI language.
+func (s *Shell) RebuildMenu() {
+	s.menu = s.buildMenu()
+	if s.tray != nil && runtime.GOOS == "linux" {
+		s.tray.SetMenu(s.menu)
+	}
 }
 
 // Tray is the tray icon, or nil without one.
@@ -116,8 +131,9 @@ func (s *Shell) Sync(sum store.Summary) {
 		now = float64(pct) / 100
 		title = fmt.Sprintf("%d%%", pct)
 	}
-	if title != s.shownTitle {
-		s.shownTitle = title
+	loc := locales.Current()
+	if title != s.shownTitle || loc != s.shownLocale {
+		s.shownTitle, s.shownLocale = title, loc
 		// The menu bar keeps digits the same width, so the item only grows
 		// when the number gains a digit.
 		s.tray.SetTitle(title)
@@ -151,17 +167,17 @@ func (s *Shell) Sync(sum store.Summary) {
 func toolTip(sum store.Summary) string {
 	if sum.Running == 0 {
 		if sum.Queued > 0 {
-			return fmt.Sprintf("AMDL · %d queued", sum.Queued)
+			return locales.TrayTooltipQueued(sum.Queued)
 		}
 		return "AMDL"
 	}
-	return fmt.Sprintf("AMDL · %d downloading · %d of %d tracks", sum.Running, sum.TracksDone, sum.TracksTotal)
+	return locales.TrayTooltipDownloading(sum.Running, sum.TracksDone, sum.TracksTotal)
 }
 
 func (s *Shell) syncAwake(want bool) {
 	switch {
 	case want && s.awake == nil:
-		s.awake = mygo.Power.KeepAwake("Downloading music", false)
+		s.awake = mygo.Power.KeepAwake(locales.TrayKeepAwakeReason(), false)
 	case !want && s.awake != nil:
 		s.awake()
 		s.awake = nil
@@ -211,16 +227,12 @@ func notification(j *store.Job) (title, body string) {
 	if j.Status == "failed" {
 		reason := strings.TrimSpace(j.Error)
 		if reason == "" {
-			reason = fmt.Sprintf("%d of %d tracks failed.", j.FailedItems, j.TotalItems)
+			reason = locales.NotifyDownloadFailedFallback(j.FailedItems, j.TotalItems)
 		}
-		return "Download failed", j.Name() + " — " + reason
-	}
-	parts := []string{fmt.Sprintf("%d tracks", j.TotalItems)}
-	if j.TotalItems == 1 {
-		parts[0] = "1 track"
+		return locales.NotifyDownloadFailedTitle(), j.Name() + " — " + reason
 	}
 	if b := j.Bytes(); b > 0 {
-		parts = append(parts, format.Bytes(b))
+		return locales.NotifyDownloadedTitleWithSize(j.TotalItems, format.Bytes(b)), j.Name() + " — " + j.By()
 	}
-	return "Downloaded · " + strings.Join(parts, " · "), j.Name() + " — " + j.By()
+	return locales.NotifyDownloadedTitle(j.TotalItems), j.Name() + " — " + j.By()
 }
