@@ -204,7 +204,9 @@ func (a *App) panelMini(c *ui.Context, k *Tokens, j *store.Job) {
 				}
 				mono(c, state, 10.5).TextColor(k.Muted)
 			})
-			widgets.StageBar{Stages: j.Stages, Color: AccentFor(pal, k), Track: k.Track, Height: 3, Running: !queued}.Show(c, "mini")
+			al, resolving := a.jobAlbum(j)
+			widgets.AlbumBar{Album: al, Completed: k.OK, Skipped: k.Skip, Failed: k.Bad, Cancelled: k.Muted, Working: AccentFor(pal, k),
+				Live: k.Fg.Alpha(0.32), Track: k.Track, Resolving: resolving && !queued, Height: 3}.Show(c, "mini")
 		})
 	})
 }

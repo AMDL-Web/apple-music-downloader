@@ -1,0 +1,93 @@
+package widgets
+
+import (
+	"image/color"
+	"math"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"amdl/internal/progress"
+)
+
+func TestStageSegmentWidthsFitAndKeepEqualTrailingSegments(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		w, h, gap float32
+	}{
+		{"hero", 600, 10, 3},
+		{"detail wide", 300, 6, 2},
+		{"detail narrow", 100, 6, 2},
+		{"very narrow", 40, 6, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := stageSegmentWidths(tc.w, tc.gap, max(tc.h, 4))
+			sum := tc.gap * float32(progress.StageCount-1)
+			for _, sw := range ws {
+				if sw <= 0 {
+					t.Fatalf("non-positive width in %v", ws)
+				}
+				sum += sw
+			}
+			if math.Abs(float64(sum-tc.w)) > 0.01 {
+				t.Errorf("total width = %.3f, want %.3f (segments %v)", sum, tc.w, ws)
+			}
+			for s := progress.StageRemux; s < progress.StageCount; s++ {
+				if math.Abs(float64(ws[s]-ws[progress.StageDecrypt])) > 0.001 {
+					t.Errorf("stage %d width %.3f != decrypt width %.3f", s, ws[s], ws[progress.StageDecrypt])
+				}
+			}
+			avail := tc.w - tc.gap*float32(progress.StageCount-1)
+			wantMin := min(max(tc.h, 4), avail/float32(progress.StageCount))
+			for i, sw := range ws {
+				if sw+0.001 < wantMin {
+					t.Errorf("stage %d width %.3f < floor %.3f", i, sw, wantMin)
+				}
+			}
+		})
+	}
+}
+
+func TestStageBarPartialFillDoesNotInflateNarrowSegments(t *testing.T) {
+	const (
+		width  = 600
+		height = 10
+		gap    = 3
+		padX   = 10
+	)
+	bar := StageBar{
+		Stages: progress.Stages{1, 0.25, 0.09, 0.09, 0.09, 0.09, 0.09},
+		Color:  toUI(red),
+		Track:  toUI(grey),
+		Height: height,
+		Gap:    gap,
+	}
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Row(c).Padding(0, padX).Children(func() {
+			ui.Box(c).Width(width).Children(func() { bar.Show(c, "bar") })
+		})
+	}, width+padX*2, height)
+	tt.SetScale(1)
+	tt.Advance(2 * time.Second)
+	img := tt.Image()
+	at := func(x float32) color.RGBA { return img.RGBAAt(int(x), height/2) }
+
+	ws := stageSegmentWidths(width, gap, max(height, 4))
+	x := float32(padX)
+	for i, sw := range ws {
+		if i == int(progress.StageResolve) {
+			if got := at(x + sw*0.5); !same(got, red) {
+				t.Errorf("resolve mid = %v, want filled %v", got, red)
+			}
+		}
+		if i >= int(progress.StageDecrypt) {
+			// A 9% fill must leave the right half of each trailing segment on
+			// the empty track color rather than clamping to 100%.
+			if got := at(x + sw*0.75); !same(got, grey) {
+				t.Errorf("stage %d right half = %v, want track %v", i, got, grey)
+			}
+		}
+		x += sw + gap
+	}
+}

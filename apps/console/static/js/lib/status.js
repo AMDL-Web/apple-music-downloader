@@ -265,14 +265,15 @@ const STAGE_LABELS = { resolve: 'Resolve', download: 'Download', decrypt: 'Decry
 /**
  * Each stage's share of a track's wall time, which sets the width of its
  * segment: the measured shares of a typical ALAC track on a home connection.
- * Download dominates and depends on the network; resolve and decrypt take
- * about a tenth each and the finishing steps a sliver. They add up to 1: they
- * size the stage segments, and the drawer's album bar weights its overall
- * progress with them (lib/album-progress.js). The Go clients use the same
- * values (internal/progress#Weights); TestWeightsMatchConsole in
- * tools/repocheck keeps them equal.
+ * Download dominates and depends on the network; decrypt (key prefetched
+ * during download) and the four finishing steps measure under 1% each, so all
+ * five share one equal floor. They add up to 1: they size the stage segments,
+ * and the drawer's album bar weights its overall progress with them
+ * (lib/album-progress.js). The Go clients use the same values
+ * (internal/progress#Weights); TestWeightsMatchConsole in tools/repocheck
+ * keeps them equal.
  */
-export const STAGE_WEIGHTS = Object.freeze({ resolve: 0.13, download: 0.8, decrypt: 0.02, remux: 0.0125, verify: 0.0125, tag: 0.0125, save: 0.0125 });
+export const STAGE_WEIGHTS = Object.freeze({ resolve: 0.13, download: 0.8, decrypt: 0.014, remux: 0.014, verify: 0.014, tag: 0.014, save: 0.014 });
 
 /**
  * The seven pipeline stages of one item. Download and decrypt carry their

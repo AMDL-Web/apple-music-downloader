@@ -63,17 +63,41 @@ func albumProgress(c *ui.Context, k *Tokens, j *store.Job, key string, h float32
 // its counters: done tracks, then failed ones, of total; empty (as al) while
 // there is no total.
 func countsBar(done, failed, total int, al progress.Album) progress.Album {
+	return outcomeCountsBar(done, 0, failed, 0, total, false, al)
+}
+
+// outcomeCountsBar builds a counter-only AlbumBar preserving completed,
+// skipped, failed and cancelled colors in outcome order. A job that failed
+// before listing any tracks renders a full failed bar.
+func outcomeCountsBar(completed, skipped, failed, cancelled, total int, failedJob bool, al progress.Album) progress.Album {
 	if total <= 0 {
+		if failedJob {
+			return progress.Album{
+				Total: 1, Lit: 1, Failed: 1, Done: 1, Live: 1,
+				Runs: []progress.Run{{Status: domain.ItemFailed, Share: 1}},
+			}
+		}
 		return al
 	}
 	share := func(n int) float64 { return float64(n) / float64(total) }
-	out := progress.Album{Total: total, Lit: done + failed, OnDisk: done, Failed: failed,
-		Done: share(done + failed), Live: share(done + failed), Percent: int(math.Round(share(done) * 100))}
-	if done > 0 {
-		out.Runs = append(out.Runs, progress.Run{Status: domain.ItemCompleted, Share: share(done)})
+	onDisk := completed + skipped
+	lit := onDisk + failed + cancelled
+	doneShare := min(1, share(lit))
+	out := progress.Album{
+		Total: total, Lit: lit, OnDisk: onDisk, Failed: failed,
+		Done: doneShare, Live: doneShare, Percent: int(math.Round(min(1, share(onDisk)) * 100)),
+	}
+	if completed > 0 {
+		out.Runs = append(out.Runs, progress.Run{Status: domain.ItemCompleted, Share: share(completed)})
+	}
+	if skipped > 0 {
+		out.Runs = append(out.Runs, progress.Run{Status: domain.ItemSkipped, Share: share(skipped)})
 	}
 	if failed > 0 {
 		out.Runs = append(out.Runs, progress.Run{Status: domain.ItemFailed, Share: share(failed)})
+	}
+	if cancelled > 0 {
+		out.Runs = append(out.Runs, progress.Run{Status: domain.ItemCancelled, Share: share(cancelled)})
 	}
 	if total > 1 && total <= progress.TickMax {
 		out.Ticks = total

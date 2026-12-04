@@ -12,7 +12,6 @@ import (
 	"amdl/apps/desktop/internal/widgets"
 	"amdl/internal/client"
 	"amdl/internal/domain"
-	"amdl/internal/progress"
 )
 
 // queueRow is one row of the queue below Up next: a record, shown as its
@@ -61,17 +60,9 @@ func (a *App) recordRow(c *ui.Context, k *Tokens, r *store.Record, compact bool)
 			a.rowSub(c, k, a.recordSub(r), a.recordRegion(r))
 		})
 		ui.Column(c).Width(220).Gap(6).Children(func() {
-			f := 0.0
-			if r.TracksWanted > 0 {
-				f = float64(r.TracksDone) / float64(r.TracksWanted)
-			}
-			var st progress.Stages
-			for i := range st {
-				st[i] = f
-			}
-			bar := widgets.StageBar{Stages: st, Color: AccentFor(pal, k), Track: k.Track, Failed: r.TracksFailed+r.TracksGivenUp > 0, Bad: k.Bad,
-				Finished: r.State == domain.RecordComplete, Done: k.Fg.Alpha(0.85)}
-			bar.Show(c, "bar")
+			al := a.countsAlbum(r.TracksDone, 0, r.TracksFailed+r.TracksGivenUp, 0, r.TracksWanted, failedOf(r) && r.TracksWanted == 0)
+			widgets.AlbumBar{Album: al, Completed: k.OK, Skipped: k.Skip, Failed: k.Bad, Cancelled: k.Muted, Working: AccentFor(pal, k),
+				Live: k.Fg.Alpha(0.32), Track: k.Track}.Show(c, "bar")
 			ui.Row(c).Children(func() {
 				count := "—"
 				if r.TracksWanted > 0 {

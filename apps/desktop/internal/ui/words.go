@@ -9,6 +9,7 @@ import (
 	"amdl/internal/client"
 	"amdl/internal/domain"
 	"amdl/internal/format"
+	"amdl/internal/progress"
 )
 
 // words keeps what one function made of each input, so a frame showing the
@@ -51,6 +52,44 @@ type texts struct {
 	recordNote words[recordNoteKey]
 	region     words[string]
 	recordFrom words[domain.ResourceRef]
+	countsBars map[countsBarKey]progress.Album
+}
+
+type countsBarKey struct {
+	completed, skipped, failed, cancelled, total int
+	failedJob                                    bool
+}
+
+// countsAlbum caches outcomeCountsBar so queue and record rows draw AlbumBar
+// without allocating a Runs slice on every frame.
+func (a *App) countsAlbum(completed, skipped, failed, cancelled, total int, failedJob bool) progress.Album {
+	if total <= 0 && !failedJob {
+		return progress.Album{}
+	}
+	k := countsBarKey{completed: completed, skipped: skipped, failed: failed, cancelled: cancelled, total: total, failedJob: failedJob}
+	if al, ok := a.texts.countsBars[k]; ok {
+		return al
+	}
+	if a.texts.countsBars == nil || len(a.texts.countsBars) >= wordsMax {
+		a.texts.countsBars = make(map[countsBarKey]progress.Album)
+	}
+	al := outcomeCountsBar(completed, skipped, failed, cancelled, total, failedJob, progress.Album{})
+	a.texts.countsBars[k] = al
+	return al
+}
+
+// jobAlbum returns the job's AlbumBar model (falling back to cached counters
+// until all tracks arrive) and whether the job is still resolving tracks.
+func (a *App) jobAlbum(j *store.Job) (al progress.Album, resolving bool) {
+	al = j.Album()
+	if al.Total == 0 || len(j.Items) < j.TotalItems {
+		if j.TotalItems > 0 || j.Status == domain.JobFailed {
+			al = a.countsAlbum(j.CompletedItems, j.SkippedItems, j.FailedItems, j.CancelledItems, j.TotalItems, j.Status == domain.JobFailed)
+		} else {
+			resolving = j.Status == domain.JobQueued || j.Status == domain.JobRunning
+		}
+	}
+	return al, resolving
 }
 
 type rowSubKey struct {

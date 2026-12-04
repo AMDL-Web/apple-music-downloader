@@ -451,9 +451,9 @@ func (a *App) jobRow(c *ui.Context, k *Tokens, j *store.Job, compact bool, place
 			a.rowSub(c, k, a.jobSubtitle(j), a.region(j.Storefront))
 		})
 		ui.Column(c).Width(220).Gap(6).Children(func() {
-			bar := widgets.StageBar{Stages: j.Stages, Color: accent, Track: k.Track, Running: running, Still: a.scrolling(c),
-				Failed: j.Status == domain.JobFailed, Bad: k.Bad, Finished: j.Status == domain.JobCompleted, Done: k.Fg.Alpha(0.85)}
-			bar.Show(c, "bar")
+			al, resolving := a.jobAlbum(j)
+			widgets.AlbumBar{Album: al, Completed: k.OK, Skipped: k.Skip, Failed: k.Bad, Cancelled: k.Muted, Working: accent,
+				Live: k.Fg.Alpha(0.32), Track: k.Track, Resolving: resolving && running, Still: a.scrolling(c)}.Show(c, "bar")
 			ui.Row(c).Children(func() {
 				mono(c, a.jobCount(j), 11).TextColor(k.Muted)
 				ui.Spacer(c)

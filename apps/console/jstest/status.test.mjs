@@ -193,16 +193,16 @@ test('stage segments are weighted by their share of a track run', () => {
   const segs = stageSegments({ status: 'decrypting', progress: { resolved: true, download: 1, decrypt: 0.3 } });
   assert.deepEqual(
     segs.map((s) => [s.key, s.weight]),
-    [['resolve', 0.13], ['download', 0.8], ['decrypt', 0.02], ['remux', 0.0125], ['verify', 0.0125], ['tag', 0.0125], ['save', 0.0125]],
+    [['resolve', 0.13], ['download', 0.8], ['decrypt', 0.014], ['remux', 0.014], ['verify', 0.014], ['tag', 0.014], ['save', 0.014]],
   );
   const total = Object.values(STAGE_WEIGHTS).reduce((a, w) => a + w, 0);
   assert.ok(Math.abs(total - 1) < 1e-9, `weights add up to ${total}`);
   assert.deepEqual(Object.keys(STAGE_WEIGHTS), segs.map((s) => s.key), 'one weight per stage, in pipeline order');
   for (const [k, w] of Object.entries(STAGE_WEIGHTS)) {
     if (k !== 'download') assert.ok(STAGE_WEIGHTS.download > w, `download outweighs ${k}`);
-    if (!['download', 'resolve', 'decrypt'].includes(k)) {
-      assert.ok(STAGE_WEIGHTS.decrypt > w, `decrypt outweighs ${k}`);
-      assert.equal(w, STAGE_WEIGHTS.remux, `the four stages after decrypt are equally wide, ${k} too`);
+    if (!['download', 'resolve'].includes(k)) {
+      assert.ok(STAGE_WEIGHTS.resolve > w, `resolve outweighs ${k}`);
+      assert.equal(w, STAGE_WEIGHTS.decrypt, `the five post-download stages are equally wide, ${k} too`);
     }
   }
   assert.ok(Object.isFrozen(STAGE_WEIGHTS));

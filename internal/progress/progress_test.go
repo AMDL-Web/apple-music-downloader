@@ -24,20 +24,23 @@ func near(t *testing.T, got, want float64) {
 	}
 }
 
-// The stage bar draws the four stages after decrypt at one width.
+// The stage bar draws the five post-download stages at one equal width.
 func TestWeightsSumToOneAndTheShortStagesMatch(t *testing.T) {
 	sum := 0.0
 	for _, w := range Weights {
 		sum += w
 	}
 	near(t, sum, 1)
-	for s := StageVerify; s < StageCount; s++ {
-		if Weights[s] != Weights[StageRemux] {
-			t.Errorf("weight of stage %d = %v, want %v like remux", s, Weights[s], Weights[StageRemux])
+	for s := StageRemux; s < StageCount; s++ {
+		if Weights[s] != Weights[StageDecrypt] {
+			t.Errorf("weight of stage %d = %v, want %v like decrypt", s, Weights[s], Weights[StageDecrypt])
 		}
 	}
-	if Weights[StageDecrypt] <= Weights[StageRemux] {
-		t.Errorf("decrypt weight %v is not wider than the stages after it (%v)", Weights[StageDecrypt], Weights[StageRemux])
+	if Weights[StageResolve] <= Weights[StageDecrypt] {
+		t.Errorf("resolve weight %v is not wider than the post-download stages (%v)", Weights[StageResolve], Weights[StageDecrypt])
+	}
+	if Weights[StageDownload] <= Weights[StageResolve] {
+		t.Errorf("download weight %v is not wider than resolve (%v)", Weights[StageDownload], Weights[StageResolve])
 	}
 }
 

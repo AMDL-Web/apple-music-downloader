@@ -72,22 +72,74 @@ type stageDraw struct {
 	current progress.Stage
 	reduce  bool
 	phase   stripePhase
+	p       *ui.Painter
+	seg     ui.Rect
+	fillW   float32
+	fillCol ui.Color
+	stripe  bool
 	fn      func(*ui.Painter, ui.Rect)
+	fillFn  func()
 }
 
 func newStageDraw() *stageDraw {
 	d := &stageDraw{}
-	d.fn = d.draw
+	d.fn, d.fillFn = d.draw, d.fillSeg
 	return d
+}
+
+// stageSegmentWidths splits totalW minus inter-segment gaps across the seven
+// stages using progress.Weights, lifting any short segment to minW and
+// redistributing the remaining budget proportionally among unpinned stages so
+// the segments always sum to totalW without overflowing.
+func stageSegmentWidths(totalW, gap, minW float32) [progress.StageCount]float32 {
+	var out [progress.StageCount]float32
+	avail := totalW - gap*float32(progress.StageCount-1)
+	if avail <= 0 {
+		return out
+	}
+	floor := min(minW, avail/float32(progress.StageCount))
+	var pinned [progress.StageCount]bool
+	for {
+		rem := avail
+		remW := 0.0
+		for i, w := range progress.Weights {
+			if pinned[i] {
+				rem -= floor
+			} else {
+				remW += w
+			}
+		}
+		changed := false
+		for i, w := range progress.Weights {
+			if pinned[i] {
+				out[i] = floor
+				continue
+			}
+			sw := float32(0)
+			if remW > 0 {
+				sw = rem * float32(w/remW)
+			}
+			if sw < floor {
+				pinned[i] = true
+				out[i] = floor
+				changed = true
+			} else {
+				out[i] = sw
+			}
+		}
+		if !changed {
+			return out
+		}
+	}
 }
 
 func (d *stageDraw) draw(p *ui.Painter, r ui.Rect) {
 	b, h, gap, current := &d.b, d.h, d.gap, d.current
-	avail := r.W - gap*float32(progress.StageCount-1)
+	widths := stageSegmentWidths(r.W, gap, max(h, 4))
 	x := r.X
 	radius := min(h/2, 2.5)
-	for i, w := range progress.Weights {
-		sw := max(avail*float32(w), 3)
+	d.p = p
+	for i, sw := range widths {
 		seg := ui.Rect{X: x, Y: r.Y, W: sw, H: h}
 		x += sw + gap
 		p.Fill(seg, b.Track, radius)
@@ -107,13 +159,24 @@ func (d *stageDraw) draw(p *ui.Painter, r ui.Rect) {
 		if f <= 0.001 {
 			continue
 		}
-		done := ui.Rect{X: seg.X, Y: seg.Y, W: max(seg.W*min(f, 1), min(seg.W, h)), H: h}
-		p.Fill(done, color, radius)
-		if b.Running && progress.Stage(i) == current && current < progress.StageCount {
-			stripes(p, done, radius, d.phase.shift(p.Now(), d.reduce))
-			if !d.reduce {
-				p.AnimationFrameRate(30)
-			}
+		d.seg = seg
+		d.fillW = seg.W * min(f, 1)
+		d.fillCol = color
+		d.stripe = b.Running && progress.Stage(i) == current && current < progress.StageCount
+		p.Clip(seg, radius, d.fillFn)
+	}
+	d.p = nil
+}
+
+// fillSeg paints the proportional fill of d.seg inside its rounded clip so
+// partial fills never inflate narrow segments to 100%.
+func (d *stageDraw) fillSeg() {
+	done := ui.Rect{X: d.seg.X, Y: d.seg.Y, W: d.fillW, H: d.seg.H}
+	d.p.Fill(done, d.fillCol, 0)
+	if d.stripe {
+		stripes(d.p, done, 0, d.phase.shift(d.p.Now(), d.reduce))
+		if !d.reduce {
+			d.p.AnimationFrameRate(30)
 		}
 	}
 }
