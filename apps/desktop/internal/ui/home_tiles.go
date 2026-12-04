@@ -11,6 +11,7 @@ import (
 
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/widgets"
+	"amdl/internal/applemusic"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 	"amdl/internal/format"
@@ -143,6 +144,9 @@ func (a *App) hitTile(c *ui.Context, k *Tokens, h client.SearchHit, key string, 
 			// goes, so the tile has it when the cover lands (flyCover).
 			open.Cursor(ui.CursorPointer).Children(func() {
 				cover := widgets.Cover{Image: a.Art.Get(h.ArtworkURL, int(2*size)), Placeholder: hitPalette(h).Bg, Size: size, Radius: radius, Color: 1}.Show(c)
+				if !k.Dark {
+					cover.Border(1, k.Line)
+				}
 				if round {
 					a.artistFlySource(cover, from, int(2*size))
 				}
@@ -224,7 +228,8 @@ func (a *App) tileControl(c *ui.Context, k *Tokens, h client.SearchHit, shown bo
 	startedAt, starting := s.Search.Starting[hk]
 	// The glyph changes only when the start is slow, as a pill's does.
 	wait := waited(c, starting, startedAt)
-	b := tileCorner(c)
+	b := ui.ButtonBase(c.Key("control")).Height(tileControlSize).MinWidth(tileControlSize).Radius(radiusFull).Center().
+		Absolute().Right(8).Bottom(8)
 	pointed := b.Hovered()
 	look := markLook{ic: icDown, fg: k.Fg, glass: true}
 	switch {
@@ -242,7 +247,9 @@ func (a *App) tileControl(c *ui.Context, k *Tokens, h client.SearchHit, shown bo
 		total := store.MarkTotal(r, h.TrackCount)
 		b.Label(fmt.Sprintf("%s: %d of %d tracks downloaded, download the rest", h.Name, r.TracksDone, total))
 		if pointed {
-			b.Tooltip(fmt.Sprintf("%d of %d downloaded", r.TracksDone, total))
+			b.Tooltip(fmt.Sprintf("%d of %d downloaded — download the rest", r.TracksDone, total))
+		} else if total > 0 {
+			look.text = fmt.Sprintf("%d/%d", r.TracksDone, total)
 		}
 		look.interactive = true
 	case mark == store.MarkDone:
@@ -261,6 +268,11 @@ func (a *App) tileControl(c *ui.Context, k *Tokens, h client.SearchHit, shown bo
 	}
 	// Only the download button waits for the pointer; a mark, and the
 	// button of an album partly downloaded, stays.
+	if look.text != "" {
+		b.PaddingX(10)
+	} else {
+		b.Width(tileControlSize)
+	}
 	look.show(b, mark != store.MarkNone || shown || starting, mark == store.MarkNone)
 	if a.fliesFrom(from) && look.op >= 0.01 {
 		a.flySourceBadge(b, from, partMark, func() ui.Element { return look.copy(c) })
@@ -293,6 +305,7 @@ type markLook struct {
 	bg                 ui.Color
 	glass, interactive bool
 	ic                 *ui.SVG
+	text               string
 	fg                 ui.Color
 	op                 float32
 	// check is how much an album in the library shows its check over the
@@ -329,6 +342,10 @@ func (m markLook) style(el ui.Element) {
 }
 
 func (m markLook) glyph(c *ui.Context) {
+	if m.text != "" {
+		mono(c, m.text, 11).FontWeight(700).TextColor(m.fg).SingleLine()
+		return
+	}
 	if m.ic == nil {
 		ui.Text(c, "…").FontSize(13).FontWeight(700).TextColor(m.fg)
 		return
@@ -349,7 +366,12 @@ func (m markLook) doneCheck(c *ui.Context) {
 
 // copy builds the control again as it looks, for the flight to carry.
 func (m markLook) copy(c *ui.Context) ui.Element {
-	el := ui.Box(c).Size(tileControlSize, tileControlSize).Radius(radiusFull).Center().Opacity(m.op)
+	el := ui.Box(c).Height(tileControlSize).MinWidth(tileControlSize).Radius(radiusFull).Center().Opacity(m.op)
+	if m.text != "" {
+		el.PaddingX(9)
+	} else {
+		el.Width(tileControlSize)
+	}
 	m.style(el)
 	el.Children(func() {
 		m.glyph(c)
@@ -391,54 +413,82 @@ func (a *App) songCard(c *ui.Context, k *Tokens, h client.SearchHit, key string,
 		}
 	}
 	card.Children(func() {
-		cover := widgets.Cover{Image: a.Art.Get(h.ArtworkURL, 96), Placeholder: hitPalette(h).Bg, Size: songHeight - 2*padTile, Radius: radiusControl, Color: 1}.Show(c)
-		a.flySource(cover, "song:"+hk, partCover, "", radiusControl)
-		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(3).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, h.Name).FontSize(13).FontWeight(600).Ellipsis("…").SingleLine().Shrink(1)
-				if h.ContentRating == "explicit" {
-					explicitBadge(c, k)
-				}
-			})
-			ui.Text(c, a.songLine(h)).FontSize(12).TextColor(k.Muted).Ellipsis("…").SingleLine()
-		})
 		mark, job := s.HitMark(h)
+		openBtn := ui.ButtonBase(c.Key("open")).Grow(1).Shrink(1).MinWidth(0).Gap(12).AlignItems(ui.Center).Justify(ui.Start).
+			Label("Open " + h.Name).Cursor(ui.CursorPointer)
+		if openBtn.Clicked() {
+			a.openingFrom("song:" + hk)
+			a.openSongCard(h, mark, job)
+		}
+		openBtn.Children(func() {
+			cover := widgets.Cover{Image: a.Art.Get(h.ArtworkURL, 96), Placeholder: hitPalette(h).Bg, Size: songHeight - 2*padTile, Radius: radiusControl, Color: 1}.Show(c)
+			if !k.Dark {
+				cover.Border(1, k.Line)
+			}
+			a.flySource(cover, "song:"+hk, partCover, "", radiusControl)
+			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(3).Children(func() {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, h.Name).FontSize(13).FontWeight(600).Ellipsis("…").SingleLine().Shrink(1)
+					if h.ContentRating == "explicit" {
+						explicitBadge(c, k)
+					}
+				})
+				ui.Text(c, a.songLine(h)).FontSize(12).TextColor(k.Muted).Ellipsis("…").SingleLine()
+			})
+		})
 		startedAt, startingOn := s.Search.Starting[hk]
+		wait := waited(c, startingOn, startedAt)
+		act := ui.ButtonBase(c.Key("action")).Size(32, 32).Radius(radiusFull).Center().Shrink(0).
+			Transition(ui.ElementTransition{Colors: true, Animation: &orderMotion})
+		var ic *ui.SVG
+		fg := k.Fg
 		switch {
 		case mark == store.MarkDone:
-			if markButton(c, k, "In library", pillOK, icCheck).Clicked() {
+			act.Background(k.OK).Label("In library: open the download").Tooltip("In library")
+			ic, fg = icCheck, ui.RGB(255, 255, 255)
+			if act.Clicked() {
 				a.openingFrom("song:" + hk)
 				a.openSongPlace(h, job)
 			}
 		case mark == store.MarkPaused:
-			if markButton(c, k, "Paused", pillWait, icPause).Label("Paused: resume").Clicked() {
+			bg := k.Raise2
+			if act.Hovered() {
+				bg = k.Track
+			}
+			act.Background(bg).Label("Paused: resume").Tooltip("Paused — click to resume")
+			ic = icPause
+			if act.Clicked() {
 				a.download(h)
 			}
 		case mark == store.MarkActive:
-			if markButton(c, k, "In the queue", pillRun, icDown).Clicked() {
+			act.Background(k.Accent).Label("In the queue: open the download").Tooltip("In the queue")
+			ic, fg = icDown, k.AccentInk
+			if act.Clicked() {
 				a.openingFrom("song:" + hk)
 				a.OpenJob(job)
 			}
-		case waited(c, startingOn, startedAt):
-			pill(c, k, pillWait, nil, "Starting…")
+		case wait:
+			act.Background(k.Raise2).Label("Starting…").Tooltip("Starting…")
+			fg = k.Muted
 		default:
-			dl := ui.ButtonBase(c.Key("download")).Size(32, 32).Radius(radiusFull).Center().Background(k.Raise2).Label("Download " + h.Name)
-			if dl.Hovered() {
-				dl.Background(k.Track)
+			bg := k.Raise2
+			if act.Hovered() {
+				bg = k.Track
 			}
-			if dl.Clicked() {
+			act.Background(bg).Label("Download " + h.Name).Tooltip("Download")
+			ic = icDown
+			if act.Clicked() && !startingOn {
 				a.download(h)
 			}
-			dl.Cursor(ui.CursorPointer).Children(func() { ui.Icon(c, icDown).FontSize(15).TextColor(k.Fg) })
 		}
+		act.Cursor(ui.CursorPointer).Children(func() {
+			if ic == nil {
+				ui.Text(c, "…").FontSize(13).FontWeight(700).TextColor(fg)
+				return
+			}
+			ui.Icon(c, ic).FontSize(15).TextColor(fg)
+		})
 	})
-}
-
-// markButton is a hit's library or queue mark, which opens its job.
-func markButton(c *ui.Context, k *Tokens, text string, kind pillKind, ic *ui.SVG) ui.Element {
-	b := ui.ButtonBase(c.Key("mark")).Radius(radiusInner).Label(text + ": open the download")
-	b.Cursor(ui.CursorPointer).Children(func() { pill(c, k, kind, ic, text) })
-	return b
 }
 
 func explicitBadge(c *ui.Context, k *Tokens) ui.Element {
@@ -575,6 +625,30 @@ func skeletonTiles(c *ui.Context, k *Tokens, width float32, n int) {
 			})
 		}
 	})
+}
+
+// openSongCard opens a clicked song card's active job, downloaded place, or
+// parent album page when its URL carries an album id, else downloads it.
+func (a *App) openSongCard(h client.SearchHit, mark store.MarkState, job string) {
+	switch mark {
+	case store.MarkActive:
+		if job != "" {
+			a.OpenJob(job)
+			return
+		}
+	case store.MarkDone:
+		a.openSongPlace(h, job)
+		return
+	}
+	if u, err := applemusic.ParseWithAlbumTrackMode(h.URL, "album"); err == nil && u.Type == applemusic.TypeAlbum && u.ID != "" {
+		a.OpenAlbum(client.SearchHit{
+			Type: "album", ID: u.ID, Name: firstNonEmptyStr(h.AlbumName, h.Name), ArtistName: h.ArtistName,
+			ArtworkURL: h.ArtworkURL, ArtworkBgColor: h.ArtworkBgColor, ArtworkTextColor1: h.ArtworkTextColor1,
+			ArtworkTextColor2: h.ArtworkTextColor2, ArtworkTextColor3: h.ArtworkTextColor3, ArtworkTextColor4: h.ArtworkTextColor4,
+		})
+		return
+	}
+	a.download(h)
 }
 
 // openSongPlace opens what a song in the library opens: the run this app

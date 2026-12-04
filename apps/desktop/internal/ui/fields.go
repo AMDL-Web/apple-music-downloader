@@ -68,7 +68,7 @@ var configFields = []configField{
 		custom:  true, pattern: regexp.MustCompile(`^[A-Za-z]{2,3}([-_][A-Za-z0-9]+)*$`), hint: "A language tag, as ko-KR"},
 
 	{key: "download.quality_priority", section: "quality", kind: fieldList, label: "Codec priority",
-		help: "AAC is always tried last.", min: 1, options: []option{
+		help: "Drag or use arrows to reorder, and +/− to enable codecs. AAC is always tried last.", min: 1, options: []option{
 			{"alac", "ALAC (lossless)"}, {"ec3", "Dolby Atmos (E-AC-3)"}, {"ac3", "Dolby Digital (AC-3)"},
 			{"aac", "AAC (Enhanced HLS)"}, {"aac-binaural", "AAC binaural"}, {"aac-downmix", "AAC Dolby downmix"},
 		}},
@@ -143,7 +143,8 @@ var configFields = []configField{
 	{key: "download.integrity_mode", section: "jobs", kind: fieldSelect, label: "Integrity check",
 		help: "Quick checks every ALAC packet and decodes only the ends.", options: []option{{"full", "Full"}, {"quick", "Quick"}}},
 
-	{key: "library_sync.enabled", section: "library_sync", kind: fieldSwitch, label: "Watch my library"},
+	{key: "library_sync.enabled", section: "library_sync", kind: fieldSwitch, label: "Watch my library",
+		help: "Automatically downloads new albums added to accounts with Library sync turned on in Account."},
 	{key: "library_sync.interval_minutes", section: "library_sync", kind: fieldNumber, label: "Check every",
 		help: "A check is usually one Apple request.", min: 1, max: 1440, unit: "min"},
 	{key: "apple_library.sync_interval_minutes", section: "library_sync", kind: fieldNumber, label: "Sync Apple library every",

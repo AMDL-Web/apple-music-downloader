@@ -273,6 +273,12 @@ func (a *App) pageHead(c *ui.Context, k *Tokens, l heroLayout, p *store.AlbumPag
 		kind, h.title, h.artist = j.Kind(), j.Name(), j.By()
 	}
 	h.kicker = kind
+	if h.artist != "" && kind != "Playlist" && kind != "Station" {
+		artistName := h.artist
+		h.onArtist = func() {
+			a.searchArtistName(artistName)
+		}
+	}
 	artwork := f.artwork
 	if j != nil && j.ArtworkURL != "" {
 		artwork = j.ArtworkURL
@@ -516,6 +522,21 @@ func (a *App) pageActions(c *ui.Context, k *Tokens, p *store.AlbumPage, j *store
 		h = a.albumPageHit(p)
 	}
 	clicked := func(b ui.Element) bool { return b.Clicked() && live }
+	if link := a.pageURL(p, j); link != "" {
+		copied := a.copiedURL == link && !a.copiedAt.IsZero() && c.Now().Sub(a.copiedAt) < 1500*time.Millisecond
+		if copied {
+			c.After(1500*time.Millisecond - c.Now().Sub(a.copiedAt))
+		}
+		ic, lbl := icLink, "Copy link"
+		if copied {
+			ic, lbl = icCheck, "Copied"
+		}
+		cb := button(c, k, buttonOnArt, "", ic).Label(lbl).Tooltip(lbl)
+		if clicked(cb) {
+			a.Act.CopyText(link)
+			a.copiedURL, a.copiedAt = link, c.Now()
+		}
+	}
 	// A start that answers within a frame keeps the buttons as they were.
 	since, starting := s.Search.Starting[store.HitKey(h)]
 	wait := p.ID != "" && waited(c, starting, since)
@@ -593,4 +614,23 @@ func (a *App) titleActions(c *ui.Context, k *Tokens, live bool) {
 		hc = hc.eased(c)
 	}
 	a.pageActions(c, k, p, j, hc, live)
+}
+
+// pageURL returns the Apple Music URL of the open album/playlist/job, or "".
+func (a *App) pageURL(p *store.AlbumPage, j *store.Job) string {
+	if p != nil && p.Hit.URL != "" {
+		return p.Hit.URL
+	}
+	if j != nil && strings.HasPrefix(j.Input, "http") {
+		return j.Input
+	}
+	return ""
+}
+
+// searchArtistName jumps to Home and searches Apple Music for artist.
+func (a *App) searchArtistName(artist string) {
+	a.Store.SetOmniText(artist)
+	a.Store.WantSearch(artist)
+	a.Store.OpenArtist("")
+	a.Go(ScreenHome)
 }

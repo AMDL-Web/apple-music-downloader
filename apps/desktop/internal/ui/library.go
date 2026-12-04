@@ -11,7 +11,8 @@ import (
 // libraryForm is the Library screen's own state: its Apple list as the
 // segmented control holds it.
 type libraryForm struct {
-	apple int
+	apple  int
+	filter string
 	// kindAt is when another kind or account was chosen (switchMotion).
 	kindAt time.Time
 	// appleLists are the places of the Apple lists, by kind, and addedAt

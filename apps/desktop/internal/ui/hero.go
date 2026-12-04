@@ -74,6 +74,7 @@ type heroSpec struct {
 	cover         func(size float32) ui.Element
 	kicker, title string
 	artist        string
+	onArtist      func()
 	quality       string
 	hi            bool
 	tags, band    func()
@@ -103,9 +104,24 @@ func (a *App) collectionHero(c *ui.Context, k *Tokens, l heroLayout, h heroSpec)
 				ui.Row(c).Gap(10).AlignItems(ui.Center).Wrap().Children(func() {
 					if h.artist != "" {
 						ink := hc.title.Mix(hc.meta, 0.4)
-						artistEl := ui.Text(c.Key("artist:"+h.artist), h.artist).FontSize(heroArtist).TextColor(ink).SingleLine().Ellipsis("…").Shrink(1)
-						a.restFadeTransition(artistEl)
-						a.flyText(c, artistEl, partArtist, ui.Span{Text: h.artist, Size: heroArtist}, ink, l.width)
+						if h.onArtist != nil {
+							btn := ui.ButtonBase(c.Key("artist-btn")).Radius(radiusInner).Label("Search " + h.artist).Tooltip("Search " + h.artist).Cursor(ui.CursorPointer)
+							if btn.Hovered() {
+								ink = hc.title
+							}
+							if btn.Clicked() {
+								h.onArtist()
+							}
+							btn.Children(func() {
+								artistEl := ui.Text(c.Key("artist:"+h.artist), h.artist).FontSize(heroArtist).TextColor(ink).SingleLine().Ellipsis("…").Shrink(1)
+								a.restFadeTransition(artistEl)
+								a.flyText(c, artistEl, partArtist, ui.Span{Text: h.artist, Size: heroArtist}, ink, l.width)
+							})
+						} else {
+							artistEl := ui.Text(c.Key("artist:"+h.artist), h.artist).FontSize(heroArtist).TextColor(ink).SingleLine().Ellipsis("…").Shrink(1)
+							a.restFadeTransition(artistEl)
+							a.flyText(c, artistEl, partArtist, ui.Span{Text: h.artist, Size: heroArtist}, ink, l.width)
+						}
 					}
 					if h.quality != "" || h.tags != nil {
 						var quality ui.Element
