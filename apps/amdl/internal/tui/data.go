@@ -117,8 +117,10 @@ func (b *tuiBatcher[T]) push(item T) {
 		batch := b.pending
 		b.pending = nil
 		b.lastFlush = now
-		b.mu.Unlock()
+		// Deliver under the lock so a concurrent timer flush cannot hand an
+		// older batch over after this one (see flush).
 		b.deliver(batch)
+		b.mu.Unlock()
 		return
 	}
 	if b.timer == nil {
@@ -145,8 +147,11 @@ func (b *tuiBatcher[T]) flush() {
 	batch := b.pending
 	b.pending = nil
 	b.lastFlush = time.Now()
-	b.mu.Unlock()
+	// Deliver under the lock: a snapshot, detail or state change calls flush
+	// and then posts itself, so it must not overtake a timer flush that has
+	// already taken older items but not yet handed them over.
 	b.deliver(batch)
+	b.mu.Unlock()
 }
 
 func (b *tuiBatcher[T]) stop() {
