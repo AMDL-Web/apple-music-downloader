@@ -24,6 +24,6 @@
 
 ## Verification & Review Focus
 
-- **Verified**: <!-- Exact commands run (`make verify`, `make console-e2e`, `make node-test`, etc.) and outcomes -->
+- **Verified**: <!-- Exact commands run (`make verify`, `make console-e2e`, `make node-test`, etc.) and outcomes. If touching Apple Music catalog/metadata semantics, note the native Apple API endpoints/fields checked and live samples verified (or why a local heuristic/deviation was chosen). -->
 - **Not verified**: <!-- Anything that could not be tested locally and why -->
 - **Review focus**: <!-- 1–3 files, invariants, or edge cases reviewers should inspect first -->
