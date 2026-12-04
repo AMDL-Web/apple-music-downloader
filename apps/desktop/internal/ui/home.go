@@ -289,6 +289,11 @@ func (a *App) fieldKey(key ui.TextKey) bool {
 			a.actOnHit()
 		}
 		return true
+	case key.Key == ui.KeyEnter && key.Mods == 0 && len(s.Omni.Links) > 0 && !strings.Contains(s.Omni.Text, "\n"):
+		if len(s.Startable()) > 0 {
+			s.Submit()
+		}
+		return true
 	case !search || key.Mods != 0:
 		return false
 	case key.Key == ui.KeyEnter:

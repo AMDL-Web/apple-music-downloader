@@ -46,6 +46,7 @@ func (a *App) sidebar(c *ui.Context, k *Tokens, vib bool, w float32) {
 				if a.Store.AppleLibraryOn() {
 					a.navItem(c, k, ScreenLibrary, icShelf, "Library", "")
 				}
+				a.navItem(c, k, ScreenSettings, icSettings, "Settings", "")
 			})
 			ui.Spacer(c)
 			ui.Column(c).Children(func() {
@@ -290,11 +291,7 @@ func (a *App) serverCard(c *ui.Context, k *Tokens) {
 	st := a.serverState(k)
 	card := ui.ButtonBase(c.Key("server")).Padding(9, 10).Gap(10).Radius(radiusControl).AlignItems(ui.Center).Justify(ui.Start).
 		Label("Connection settings")
-	rest := k.Wash
-	if a.navScreen() == ScreenSettings {
-		rest = k.Track
-	}
-	card.Background(sideFill(card, k, rest, k.Track))
+	card.Background(sideFill(card, k, k.Wash, k.Track))
 	if card.Clicked() {
 		a.GoSettings("connection")
 	}

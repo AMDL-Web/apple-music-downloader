@@ -30,8 +30,11 @@ func (a *App) accountList(c *ui.Context, k *Tokens, canAdd bool) {
 				a.set.login.adding = true
 			}
 			ui.Spacer(c)
-			for _, h := range []string{"Library sync", "Apple library"} {
-				ui.Text(c, h).FontSize(11.5).FontWeight(600).TextColor(k.Faint).Width(accountSwitchWidth).TextAlign(ui.Center).SingleLine()
+			for _, h := range []struct{ title, tip string }{
+				{"Library sync", "Automatically download new albums added to this Apple Music library"},
+				{"Apple library", "Browse this account's Apple Music library in the Library tab"},
+			} {
+				ui.Text(c, h.title).FontSize(11.5).FontWeight(600).TextColor(k.Faint).Width(accountSwitchWidth).TextAlign(ui.Center).SingleLine().Tooltip(h.tip)
 			}
 			ui.Box(c).Size(28, 28)
 		})

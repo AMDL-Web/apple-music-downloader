@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -39,6 +40,7 @@ func (a *App) appleList(c *ui.Context, k *Tokens) {
 	s := a.Store
 	l := &s.Library
 	f := &a.lib
+	items := filterAppleItems(l.Apple.Items, f.filter)
 	ui.Row(c).Padding(0, libraryPadX, 10, libraryPadX).Gap(8).AlignItems(ui.Center).Children(func() {
 		if idx := slices.Index(store.AppleKinds, l.AppleKind); idx >= 0 {
 			f.apple = idx
@@ -46,10 +48,21 @@ func (a *App) appleList(c *ui.Context, k *Tokens) {
 		prev := f.apple
 		segmented(c, k, "apple", &f.apple, []string{"Albums", "Songs", "Playlists"}, nil)
 		if f.apple != prev {
+			f.filter = ""
 			s.SetAppleKind(store.AppleKinds[f.apple])
 			f.kindAt = c.Now()
 		}
+		if l.AppleStatus == store.SearchReady && len(l.Apple.Items) > 0 {
+			total := max(l.Apple.Total, len(l.Apple.Items))
+			noun := appleKindNoun(l.AppleKind, total)
+			count := fmt.Sprintf("%d %s", total, noun)
+			if strings.TrimSpace(f.filter) != "" {
+				count = fmt.Sprintf("%d of %d %s", len(items), total, noun)
+			}
+			mono(c, count, 11.5).TextColor(k.Muted).SingleLine()
+		}
 		ui.Spacer(c)
+		a.appleFilterField(c, k, l.AppleKind)
 		a.appleAccounts(c, k)
 	})
 	// What the list of the kind and account shows changes as a switch
@@ -62,6 +75,8 @@ func (a *App) appleList(c *ui.Context, k *Tokens) {
 		state = "reading"
 	case len(l.Apple.Items) == 0:
 		state = "empty"
+	case len(items) == 0:
+		state = "nomatch"
 	}
 	shown := ui.Column(c.Key(l.AppleKind + "/" + l.AppleAccount + "/" + state)).Grow(1).MinHeight(0)
 	t := a.switchMotion(c, shown, f.kindAt)
@@ -75,12 +90,78 @@ func (a *App) appleList(c *ui.Context, k *Tokens) {
 			searchMessage(c, k, icWarn, "Your Apple Music library is not available", l.AppleErr)
 		case "empty":
 			searchMessage(c, k, icLibrary, "Nothing here", "")
+		case "nomatch":
+			searchMessage(c, k, icSearch, "No matches for “"+strings.TrimSpace(f.filter)+"”", "")
 		case "list":
 			if l.AppleKind == "songs" {
-				a.appleSongs(c, k, l.Apple.Items)
+				a.appleSongs(c, k, items)
 				return
 			}
-			a.appleGrid(c, k, l.Apple.Items)
+			a.appleGrid(c, k, items)
+		}
+	})
+}
+
+func appleKindNoun(kind string, n int) string {
+	switch kind {
+	case "songs":
+		if n == 1 {
+			return "song"
+		}
+		return "songs"
+	case "playlists":
+		if n == 1 {
+			return "playlist"
+		}
+		return "playlists"
+	default:
+		if n == 1 {
+			return "album"
+		}
+		return "albums"
+	}
+}
+
+func filterAppleItems(items []domain.AppleLibraryItem, q string) []domain.AppleLibraryItem {
+	q = strings.ToLower(strings.TrimSpace(q))
+	if q == "" {
+		return items
+	}
+	out := make([]domain.AppleLibraryItem, 0, len(items))
+	for _, it := range items {
+		if strings.Contains(strings.ToLower(it.Name), q) ||
+			strings.Contains(strings.ToLower(it.ArtistName), q) ||
+			strings.Contains(strings.ToLower(it.AlbumName), q) {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+func (a *App) appleFilterField(c *ui.Context, k *Tokens, kind string) {
+	f := &a.lib
+	ph := "Filter " + kind + "…"
+	if kind == "" {
+		ph = "Filter library…"
+	}
+	box := ui.Row(c.Key("apple-filter-box")).Width(210).Height(30).PaddingX(10).Gap(6).Radius(radiusControl).
+		Background(k.Raise).Border(1, k.Line).AlignItems(ui.Center)
+	box.Children(func() {
+		ui.Icon(c, icSearch).FontSize(13).TextColor(k.Faint)
+		in := ui.TextInputBase(c.Key("apple-filter"), &f.filter).Grow(1).Shrink(1).MinWidth(0).
+			Placeholder(ph).Label(ph).FontSize(12.5).FocusRing(false)
+		if in.Focused() {
+			focusRing(box, radiusControl)
+		}
+		if f.filter != "" {
+			clr := ui.ButtonBase(c.Key("apple-filter-clear")).Size(18, 18).Radius(radiusFull).Center().Label("Clear filter").Cursor(ui.CursorPointer)
+			if clr.Hovered() {
+				clr.Background(k.Track)
+			}
+			if clr.Clicked() {
+				f.filter = ""
+			}
+			clr.Children(func() { ui.Icon(c, icCross).FontSize(10).TextColor(k.Muted) })
 		}
 	})
 }
@@ -147,11 +228,23 @@ func appleLibraryOnly(kind string, it domain.AppleLibraryItem) bool {
 // tracks, its title on up to two lines, its artist or curator, and its one
 // control in the cover's corner (appleControl).
 func (a *App) appleTile(c *ui.Context, k *Tokens, kind string, it domain.AppleLibraryItem, size float32) {
+	name, sub := it.Name, it.ArtistName
+	if kind == "albums" {
+		var ak string
+		ak, name = store.AlbumKind(it.Name)
+		if ak != "Album" {
+			if sub != "" {
+				sub += " · " + ak
+			} else {
+				sub = ak
+			}
+		}
+	}
 	ui.Column(c.Key(it.ID)).Width(size).Gap(10).Children(func() {
 		art := ui.Box(c.Key("art")).Size(size, size)
 		hover := art.Hovered()
 		art.Children(func() {
-			open := tileOpen(c, size, radiusCover, it.Name)
+			open := tileOpen(c, size, radiusCover, name)
 			from := a.appleFrom(kind, it)
 			if act := a.appleOpen(kind, it); act != nil {
 				if open.Clicked() {
@@ -164,6 +257,9 @@ func (a *App) appleTile(c *ui.Context, k *Tokens, kind string, it domain.AppleLi
 			}
 			open.Children(func() {
 				cover := widgets.Cover{Image: a.Art.Get(it.ArtworkURL, int(2*size)), Placeholder: k.Track, Size: size, Radius: radiusCover, Color: 1}.Show(c)
+				if !k.Dark {
+					cover.Border(1, k.Line)
+				}
 				a.flySource(cover, from, partCover, "", radiusCover)
 				if it.ArtworkURL == "" {
 					ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().PassThrough().Children(func() {
@@ -174,8 +270,8 @@ func (a *App) appleTile(c *ui.Context, k *Tokens, kind string, it domain.AppleLi
 			a.appleControl(c, k, kind, it, hover)
 		})
 		ui.Column(c).Gap(3).Children(func() {
-			tileTitle(c, it.Name, 2).MaxWidth(size)
-			tileSub(c, k, it.ArtistName, size)
+			tileTitle(c, name, 2).MaxWidth(size)
+			tileSub(c, k, sub, size)
 		})
 	})
 }

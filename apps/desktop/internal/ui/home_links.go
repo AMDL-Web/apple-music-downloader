@@ -9,6 +9,8 @@ import (
 
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/widgets"
+	"amdl/internal/client"
+	"amdl/internal/domain"
 )
 
 // The dock, the glass bar that starts the pasted links.
@@ -34,11 +36,26 @@ func (a *App) linkCards(c *ui.Context, k *Tokens, width float32) {
 func (a *App) linkCard(c *ui.Context, k *Tokens, l *store.Link, width float32) {
 	s := a.Store
 	lk := l.Lookup
+	open := a.linkOpenAction(l)
 	ui.Row(c.Key(l.URL)).Width(width).Padding(padTile).PaddingEnd(10).Gap(12).Radius(radiusTile).AlignItems(ui.Center).
 		Background(k.Raise).Border(1, k.Line).Children(func() {
 		pal := ParsePalette(lk.ArtworkBgColor, lk.ArtworkTextColor1, lk.ArtworkTextColor2, lk.ArtworkTextColor3, lk.ArtworkTextColor4)
 		if l.State == store.LinkReady {
-			widgets.Cover{Image: a.Art.Get(lk.ArtworkURL, 128), Placeholder: pal.Bg, Size: 64, Radius: radiusControl, Color: 1}.Show(c)
+			drawCover := func() {
+				cover := widgets.Cover{Image: a.Art.Get(lk.ArtworkURL, 128), Placeholder: pal.Bg, Size: 64, Radius: radiusControl, Color: 1}.Show(c)
+				if !k.Dark {
+					cover.Border(1, k.Line)
+				}
+			}
+			if open != nil {
+				btn := ui.ButtonBase(c.Key("open-cover")).Size(64, 64).Radius(radiusControl).Label("Open " + title(l)).Tooltip("Open " + title(l)).Cursor(ui.CursorPointer)
+				if btn.Clicked() {
+					open()
+				}
+				btn.Children(drawCover)
+			} else {
+				drawCover()
+			}
 		} else {
 			ic := icLink
 			if strings.Contains(l.URL, "/music-video/") {
@@ -73,7 +90,15 @@ func (a *App) linkCard(c *ui.Context, k *Tokens, l *store.Link, width float32) {
 		case s.Running(l) != nil:
 			pill(c, k, pillWarn, icWarn, "Already running")
 		case s.Held(l):
-			pill(c, k, pillOK, icCheck, "In your library")
+			if open != nil {
+				btn := ui.ButtonBase(c.Key("open-held")).Radius(radiusInner).Label("Open " + title(l) + " in library").Tooltip("Open to view or download again").Cursor(ui.CursorPointer)
+				if btn.Clicked() {
+					open()
+				}
+				btn.Children(func() { pill(c, k, pillWait, icCheck, "In your library") })
+			} else {
+				pill(c, k, pillWait, icCheck, "In your library")
+			}
 		case refused(s, l) != "":
 			pill(c, k, pillBad, icCross, "Refused")
 		default:
@@ -88,6 +113,41 @@ func (a *App) linkCard(c *ui.Context, k *Tokens, l *store.Link, width float32) {
 		}
 		rm.Cursor(ui.CursorPointer).Children(func() { ui.Icon(c, icCross).FontSize(13).TextColor(k.Muted) })
 	})
+}
+
+// linkOpenAction returns an action that opens a resolved link card's album or
+// playlist page (or a downloaded song's album page), or nil when none applies.
+func (a *App) linkOpenAction(l *store.Link) func() {
+	if l.State != store.LinkReady {
+		return nil
+	}
+	lk := l.Lookup
+	switch lk.Type {
+	case "album", "playlist":
+		if lk.ID == "" {
+			return nil
+		}
+		hit := client.SearchHit{
+			Type: lk.Type, ID: lk.ID, Name: lk.Title, ArtistName: firstNonEmptyStr(lk.ArtistName, lk.CuratorName),
+			URL: l.URL, ArtworkURL: lk.ArtworkURL, ArtworkBgColor: lk.ArtworkBgColor,
+			ArtworkTextColor1: lk.ArtworkTextColor1, ArtworkTextColor2: lk.ArtworkTextColor2,
+			ArtworkTextColor3: lk.ArtworkTextColor3, ArtworkTextColor4: lk.ArtworkTextColor4,
+			TrackCount: lk.TrackCount, ContentRating: lk.ContentRating, Resource: lk.Resource,
+		}
+		return func() { a.OpenAlbum(hit) }
+	case "song":
+		if lk.Resource != nil && lk.Resource.Kind == domain.ResourceAlbum && lk.Resource.ID != "" {
+			hit := client.SearchHit{
+				Type: "album", ID: lk.Resource.ID, Name: lk.Title, ArtistName: lk.ArtistName,
+				ArtworkURL: lk.ArtworkURL, ArtworkBgColor: lk.ArtworkBgColor,
+				ArtworkTextColor1: lk.ArtworkTextColor1, ArtworkTextColor2: lk.ArtworkTextColor2,
+				ArtworkTextColor3: lk.ArtworkTextColor3, ArtworkTextColor4: lk.ArtworkTextColor4,
+				Resource: lk.Resource,
+			}
+			return func() { a.OpenAlbum(hit) }
+		}
+	}
+	return nil
 }
 
 func title(l *store.Link) string {

@@ -304,6 +304,57 @@ func (a *App) codecRow(c *ui.Context, k *Tokens, f *configField, box ui.Element,
 			ui.Box(c).Width(14)
 		}
 		ui.Text(c, label).FontSize(12.5).TextColor(col).Grow(1).Shrink(1).SingleLine().Ellipsis("…")
+		if use && len(on) > 1 {
+			moveBtn := func(key, lbl string, ic *ui.SVG, by int, disabled bool) {
+				b := ui.ButtonBase(c.Key(key)).Size(22, 22).Radius(radiusInner).Center().
+					Label(lbl).Tooltip(lbl).Disabled(disabled)
+				if disabled {
+					b.Opacity(0.3)
+				} else {
+					b.Cursor(ui.CursorPointer)
+					if b.Hovered() {
+						b.Background(k.Track)
+					}
+					if b.Clicked() {
+						if next, _, ok := moveCodec(on, off, v, by, f.min); ok {
+							a.Store.SetConfig(f.key, next)
+						}
+					}
+				}
+				b.Children(func() { ui.Icon(c, ic).FontSize(12).TextColor(k.Muted) })
+			}
+			moveBtn("up-"+v, "Move "+label+" up", icChevronUp, -1, i == 0)
+			moveBtn("down-"+v, "Move "+label+" down", icChevron, 1, i == len(on)-1)
+		}
+		canRemove := len(on) > f.min
+		togLabel := "Enable " + label
+		togIcon := icPlus
+		togDisabled := false
+		if use {
+			togLabel = "Disable " + label
+			togIcon = icMinus
+			togDisabled = !canRemove
+		}
+		tog := ui.ButtonBase(c.Key("toggle-"+v)).Size(22, 22).Radius(radiusInner).Center().
+			Label(togLabel).Tooltip(togLabel).Disabled(togDisabled)
+		if togDisabled {
+			tog.Opacity(0.35)
+		} else {
+			tog.Cursor(ui.CursorPointer)
+			if tog.Hovered() {
+				tog.Background(k.Track)
+			}
+			if tog.Clicked() {
+				if use {
+					next := slices.DeleteFunc(slices.Clone(on), func(x string) bool { return x == v })
+					a.Store.SetConfig(f.key, next)
+				} else {
+					next := append(slices.Clone(on), v)
+					a.Store.SetConfig(f.key, next)
+				}
+			}
+		}
+		tog.Children(func() { ui.Icon(c, togIcon).FontSize(12).TextColor(k.Muted) })
 		ui.Icon(c, icGrip).FontSize(13).TextColor(k.Faint)
 	})
 }

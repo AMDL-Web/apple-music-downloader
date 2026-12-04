@@ -134,6 +134,8 @@ type App struct {
 	albumSeen        string
 	openedByJob      bool
 	fromLibraryAlbum bool
+	copiedURL        string
+	copiedAt         time.Time
 	// fly is the album page's way in and out.
 	fly flight
 	// tune is how the album page grows, which the tuning panel changes.

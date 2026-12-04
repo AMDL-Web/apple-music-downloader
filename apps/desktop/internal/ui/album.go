@@ -380,21 +380,23 @@ func waiting(it *domain.JobItem) bool {
 	return it != nil && (it.Status == domain.ItemQueued || it.Status == domain.ItemResolving || it.Status == domain.ItemWaitingDownload)
 }
 
-// trackDownload downloads one song of the album alone; it shows while its
-// row is pointed at.
+// trackDownload downloads one song of the album alone; it sits faint at rest
+// and rises to full strength when its row or button is pointed at.
 func (a *App) trackDownload(c *ui.Context, k *Tokens, th client.SearchHit, shown bool) {
 	b := ui.ButtonBase(c.Key("download")).Size(trackControl, trackControl).Radius(radiusFull).Center().Label("Download " + th.Name)
-	if b.Hovered() {
+	hovered := b.Hovered()
+	switch {
+	case hovered:
 		b.Background(k.Track)
-	} else {
+	case shown:
 		b.Background(k.Raise2)
 	}
-	show := float32(0)
-	if shown {
+	show := float32(0.28)
+	if shown || hovered {
 		show = 1
 	}
 	op := b.AnimateWith("shown", show, 120*time.Millisecond, ui.EaseOut)
-	b.Opacity(op).Hidden(op < 0.01)
+	b.Opacity(op)
 	if b.Clicked() {
 		a.download(th)
 	}
