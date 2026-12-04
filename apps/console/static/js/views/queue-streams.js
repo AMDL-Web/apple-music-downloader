@@ -10,7 +10,7 @@
 import { useState, useEffect, useRef } from '../ui/preact.js';
 import { listAlbumRecords, listPlaylistRecords, listDownloads } from '../api.js';
 import { cached, remember } from '../lib/cache.js';
-import { tabStreams, streamQuery, appendItems, patchStream, dropFromStream, recordOnTab, stationOnTab, STREAM_PAGE } from '../lib/queue-rows.js';
+import { tabStreams, streamQuery, appendItems, patchStream, dropFromStream, recordOnTab, stationOnTab, exhausted, STREAM_PAGE } from '../lib/queue-rows.js';
 
 const REFRESH_MS = 1500;
 
@@ -115,14 +115,48 @@ export function useQueueStreams(app, filters, listKey, key) {
     const tab = filters.tab;
     const reads = new Set(names);
     const off = app.subscribeFeed((batch) => {
-      // Record news, a station run that ended and a finished disk check read the lists again.
-      const news = batch.some(
-        (m) =>
-          m.type === 'resource_updated' ||
-          m.type === 'resource_deleted' ||
-          (m.type === 'check_updated' && m.check && m.check.finished_at) ||
-          (m.type === 'download_upserted' && m.job && !m.job.resource && !['queued', 'running'].includes(m.job.status)),
-      );
+      // Only trigger a full stream reload when an event cannot be resolved
+      // completely in place (active search query, finished disk check,
+      // membership change on a paginated stream, or deletion on a non-exhausted
+      // stream). Progress updates to an already-visible record patch in place
+      // without re-fetching every loaded page every 1.5 s.
+      const curStreams = held.current.key === listKey ? held.current.streams : {};
+      let needsReload = false;
+      for (const m of batch) {
+        if (m.type === 'check_updated' && m.check && m.check.finished_at) {
+          needsReload = true;
+        } else if (m.type === 'resource_updated') {
+          if (!m.resource) {
+            needsReload = true;
+            continue;
+          }
+          const name = m.resource_kind === 'playlist' ? 'playlists' : 'albums';
+          if (!reads.has(name)) continue;
+          if (filters.q) {
+            needsReload = true;
+            continue;
+          }
+          const st = curStreams[name];
+          const existed = Boolean(st && st.items.some((x) => x.id === m.resource.id));
+          const belongs = recordOnTab(m.resource, tab);
+          if (existed !== belongs) needsReload = true;
+        } else if (m.type === 'resource_deleted') {
+          const name = m.resource_kind === 'playlist' ? 'playlists' : 'albums';
+          if (reads.has(name) && !exhausted(curStreams[name])) needsReload = true;
+        } else if (m.type === 'download_upserted' && m.job && !m.job.resource && !['queued', 'running'].includes(m.job.status)) {
+          if (!reads.has('stations') || (filters.type === 'station' && m.job.type !== 'station')) continue;
+          if (filters.q) {
+            needsReload = true;
+            continue;
+          }
+          const st = curStreams.stations;
+          const existed = Boolean(st && st.items.some((x) => x.id === m.job.id));
+          const belongs = stationOnTab(m.job, tab);
+          if (existed !== belongs) needsReload = true;
+        } else if (m.type === 'download_deleted' && reads.has('stations')) {
+          if (!exhausted(curStreams.stations)) needsReload = true;
+        }
+      }
       setState((s) => {
         let streams = s.streams;
         for (const m of batch) {
@@ -148,7 +182,7 @@ export function useQueueStreams(app, filters, listKey, key) {
         return streams === s.streams || s.key !== listKey ? s : { ...s, streams };
       });
       // At most one read per REFRESH_MS while news keeps coming.
-      if (!news || timer.current) return;
+      if (!needsReload || timer.current) return;
       timer.current = setTimeout(() => {
         timer.current = null;
         reload();

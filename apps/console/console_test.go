@@ -1,6 +1,9 @@
 package console
 
 import (
+	"bytes"
+	"compress/gzip"
+	"io"
 	"io/fs"
 	"maps"
 	"net/http"
@@ -441,5 +444,133 @@ func TestLoginWaitMatchesTheGoClient(t *testing.T) {
 	ms, _ := strconv.Atoi(m[1]) // the pattern only matches digits
 	if got := time.Duration(ms) * time.Millisecond; got != client.LoginWait {
 		t.Fatalf("LOGIN_TIMEOUT_MS is %v, client.LoginWait %v: a login to a wrapper amdl runs outlasts the shorter one", got, client.LoginWait)
+	}
+}
+
+func TestVersionedImmutableAssetsAndModulepreload(t *testing.T) {
+	rec := get(t, mounted(), http.MethodGet, "/console/", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /console/ = %d, want 200", rec.Code)
+	}
+	html := rec.Body.String()
+	m := regexp.MustCompile(`src="v/([0-9a-f]{12})/js/main\.js"`).FindStringSubmatch(html)
+	if m == nil {
+		t.Fatalf("index.html did not rewrite js/main.js under v/<12-hex>/")
+	}
+	hash := m[1]
+	// Versioned stylesheets, scripts, and modulepreload hints must all resolve with immutable caching.
+	preloadRe := regexp.MustCompile(`<link rel="modulepreload" href="v/` + hash + `/([^"]+)">`)
+	preloads := preloadRe.FindAllStringSubmatch(html, -1)
+	if len(preloads) < 20 {
+		t.Fatalf("expected full reachable JS modulepreload graph (>=20), got %d", len(preloads))
+	}
+	seen := map[string]bool{}
+	for _, p := range preloads {
+		if seen[p[1]] {
+			t.Errorf("duplicate modulepreload for %s", p[1])
+		}
+		seen[p[1]] = true
+	}
+	if !seen["js/app.js"] || !seen[vendorFile] || !seen["js/api.js"] {
+		t.Errorf("modulepreload graph missing core modules: app=%v vendor=%v api=%v", seen["js/app.js"], seen[vendorFile], seen["js/api.js"])
+	}
+	if seen["js/main.js"] {
+		t.Errorf("js/main.js should not duplicate itself as a modulepreload link")
+	}
+
+	// Valid versioned assets are immutable; stale hash and versioned index.html are 404 no-store.
+	for _, assetPath := range []string{"js/main.js", "css/tokens.css", vendorFile} {
+		r := get(t, mounted(), http.MethodGet, "/console/v/"+hash+"/"+assetPath, nil)
+		if r.Code != http.StatusOK {
+			t.Fatalf("GET versioned %s = %d, want 200", assetPath, r.Code)
+		}
+		if got := r.Result().Header.Get("Cache-Control"); got != "public, max-age=31536000, immutable" {
+			t.Errorf("GET versioned %s Cache-Control = %q, want immutable", assetPath, got)
+		}
+		assertSecurityHeaders(t, r)
+	}
+	for _, bad := range []string{
+		"/v/000000000000/js/main.js",
+		"/v/" + hash + "/index.html",
+		"/v/" + hash + "/",
+		"/v/" + hash + "/../console.go",
+	} {
+		r := get(t, Handler(), http.MethodGet, bad, nil)
+		if r.Code != http.StatusNotFound {
+			t.Errorf("GET %s = %d, want 404", bad, r.Code)
+		}
+		if got := r.Result().Header.Get("Cache-Control"); got != "no-store" {
+			t.Errorf("GET %s Cache-Control = %q, want no-store", bad, got)
+		}
+		assertSecurityHeaders(t, r)
+	}
+}
+
+func TestPrecompressedGzipNegotiation(t *testing.T) {
+	plain := get(t, mounted(), http.MethodGet, "/console/js/app.js", nil)
+	if plain.Code != http.StatusOK {
+		t.Fatalf("plain GET = %d, want 200", plain.Code)
+	}
+	if got := plain.Result().Header.Get("Content-Encoding"); got != "" {
+		t.Errorf("plain response set Content-Encoding = %q", got)
+	}
+	if got := plain.Result().Header.Get("Vary"); got != "Accept-Encoding" {
+		t.Errorf("plain response Vary = %q, want Accept-Encoding", got)
+	}
+
+	gz := get(t, mounted(), http.MethodGet, "/console/js/app.js", map[string]string{"Accept-Encoding": "br, gzip;q=0.8"})
+	if gz.Code != http.StatusOK {
+		t.Fatalf("gzip GET = %d, want 200", gz.Code)
+	}
+	if got := gz.Result().Header.Get("Content-Encoding"); got != "gzip" {
+		t.Fatalf("gzip Content-Encoding = %q, want gzip", got)
+	}
+	if gz.Body.Len() >= plain.Body.Len() {
+		t.Errorf("gzip body (%d) was not smaller than identity (%d)", gz.Body.Len(), plain.Body.Len())
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(gz.Body.Bytes()))
+	if err != nil {
+		t.Fatalf("open gzip body: %v", err)
+	}
+	decoded, err := io.ReadAll(zr)
+	_ = zr.Close()
+	if err != nil {
+		t.Fatalf("read gzip body: %v", err)
+	}
+	if !bytes.Equal(decoded, plain.Body.Bytes()) {
+		t.Errorf("gunzipped body differs from identity body")
+	}
+
+	gzETag := gz.Result().Header.Get("ETag")
+	plainETag := plain.Result().Header.Get("ETag")
+	if gzETag == "" || gzETag == plainETag {
+		t.Errorf("gzip ETag %q should differ from plain ETag %q", gzETag, plainETag)
+	}
+	// Conditional GET with gzip ETag returns 304.
+	notMod := get(t, mounted(), http.MethodGet, "/console/js/app.js", map[string]string{
+		"Accept-Encoding": "gzip",
+		"If-None-Match":   gzETag,
+	})
+	if notMod.Code != http.StatusNotModified {
+		t.Errorf("gzip If-None-Match = %d, want 304", notMod.Code)
+	}
+	// q=0 disables gzip.
+	rejected := get(t, mounted(), http.MethodGet, "/console/js/app.js", map[string]string{"Accept-Encoding": "gzip;q=0"})
+	if got := rejected.Result().Header.Get("Content-Encoding"); got != "" {
+		t.Errorf("gzip;q=0 returned Content-Encoding = %q, want identity", got)
+	}
+	// Range requests always fall back to uncompressed identity bytes.
+	ranged := get(t, mounted(), http.MethodGet, "/console/js/app.js", map[string]string{
+		"Accept-Encoding": "gzip",
+		"Range":           "bytes=0-15",
+	})
+	if ranged.Code != http.StatusPartialContent {
+		t.Errorf("Range GET = %d, want 206", ranged.Code)
+	}
+	if got := ranged.Result().Header.Get("Content-Encoding"); got != "" {
+		t.Errorf("Range GET returned Content-Encoding = %q, want identity", got)
+	}
+	if !bytes.Equal(ranged.Body.Bytes(), plain.Body.Bytes()[:16]) {
+		t.Errorf("Range GET body %q != first 16 bytes %q", ranged.Body.Bytes(), plain.Body.Bytes()[:16])
 	}
 }

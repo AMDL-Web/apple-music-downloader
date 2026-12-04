@@ -18,12 +18,23 @@ const flipKey = (el) => (el.dataset.sortId != null ? el.dataset.sortId : el.data
 
 const flipEls = (c) => Array.from(c.querySelectorAll('[data-sort-id], [data-sort-flip]'));
 
+const VIEWPORT_MARGIN_PX = 200;
+
+function inViewport(top, bottom) {
+  const vh = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 0;
+  if (!vh) return true;
+  return bottom >= -VIEWPORT_MARGIN_PX && top <= vh + VIEWPORT_MARGIN_PX;
+}
+
 // Where each moving element is drawn now, relative to the container.
 export function snapshot(c) {
   if (!c || reducedMotion()) return null;
   const top = c.getBoundingClientRect().top;
   const map = new Map();
-  for (const el of flipEls(c)) map.set(flipKey(el), el.getBoundingClientRect().top - top);
+  for (const el of flipEls(c)) {
+    const r = el.getBoundingClientRect();
+    map.set(flipKey(el), { top: r.top - top, visible: inViewport(r.top, r.bottom) });
+  }
   // A box as drawn: its rect under its ::before's transform, which may be mid-way.
   for (const el of c.querySelectorAll('[data-sort-box]')) {
     const r = el.getBoundingClientRect();
@@ -114,7 +125,7 @@ export function playFlip(c, snap) {
     el.style.transition = 'none';
     el.style.transform = '';
   }
-  const moved = [];
+  const moved = new Set();
   let slot = null;
   for (const el of els) {
     // The slot is empty space: it appears where it lands, and its own
@@ -125,10 +136,12 @@ export function playFlip(c, snap) {
     }
     const first = snap.get(flipKey(el));
     if (first == null) continue;
-    const dy = first - (el.getBoundingClientRect().top - top);
+    const r = el.getBoundingClientRect();
+    if (!first.visible && !inViewport(r.top, r.bottom)) continue;
+    const dy = first.top - (r.top - top);
     if (Math.abs(dy) < 0.5) continue;
     el.style.transform = `translateY(${dy}px)`;
-    moved.push(el);
+    moved.add(el);
   }
   // A list's box grows or shrinks with its rows instead of jumping.
   const boxes = [];
@@ -143,7 +156,7 @@ export function playFlip(c, snap) {
     if (Math.abs(dy) >= 0.5 || Math.abs(first.height - r.height) >= 0.5) boxes.push(el);
   }
   void c.offsetHeight;
-  for (const el of els) el.style.transition = moved.includes(el) ? `transform ${MOVE_MS}ms ${EASE}` : '';
+  for (const el of els) el.style.transition = moved.has(el) ? `transform ${MOVE_MS}ms ${EASE}` : '';
   for (const el of moved) el.style.transform = '';
   for (const el of boxes) boxTo(el, 0, 1, MOVE_MS);
   if (slot && slot.getAnimations) {
