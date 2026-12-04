@@ -99,12 +99,17 @@ function Activity({ activity, paused }) {
 }
 
 /** The closed Details: when it ran, the job id, Activity and hooks. */
-export function DetailsSection({ job, activity, hooks }) {
+export function DetailsSection({ job, activity, hooks, onOpen }) {
   const now = useClock(job.status === 'running' ? 1000 : 0);
   const started = job.started_at ? Date.parse(job.started_at) : null;
   const finished = job.finished_at ? Date.parse(job.finished_at) : null;
   const duration = started ? (finished || (job.status === 'running' ? now : null)) - started : null;
-  return html`<details class="drawer-section drawer-details">
+  return html`<details
+    class="drawer-section drawer-details"
+    onToggle=${(e) => {
+      if (e.currentTarget.open && onOpen) onOpen();
+    }}
+  >
     <summary class="section-title">Details</summary>
     <div class="drawer-details-body">
       <dl class="drawer-times">

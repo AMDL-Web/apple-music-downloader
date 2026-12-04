@@ -22,6 +22,11 @@ test('feed messages replace counts and only move the cursor forward', () => {
   s = applyFeedMessage(s, { type: 'download_upserted', event_id: 12, status_counts: counts({ running: 1, total: 1 }) });
   assert.equal(s.cursor, 12);
   assert.equal(s.counts.running, 1);
+  const sameCounts = applyFeedMessage(s, { type: 'download_upserted', event_id: 13, status_counts: counts({ running: 1, total: 1 }) });
+  assert.equal(sameCounts.cursor, 13);
+  assert.equal(sameCounts.counts, s.counts, 'unchanged status_counts keeps the counts object reference stable');
+  const unchanged = applyFeedMessage(sameCounts, { type: 'download_upserted', event_id: 13, status_counts: counts({ running: 1, total: 1 }) });
+  assert.equal(unchanged, sameCounts, 'unchanged counts and cursor returns the same state');
   const replay = applyFeedMessage(s, { type: 'download_upserted', event_id: 11, status_counts: counts({ total: 1 }) });
   assert.equal(replay.cursor, 12);
 });

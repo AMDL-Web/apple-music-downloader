@@ -33,11 +33,16 @@ function useRecordIds(app) {
   useEffect(() => {
     let live = true;
     const all = async (list) => {
-      const out = [];
-      for (let page = 0; page < MARK_PAGES; page++) {
-        const r = await list({ limit: 500, offset: page * 500 });
-        out.push(...r.items.map((x) => x.id));
-        if (out.length >= r.total) break;
+      const first = await list({ limit: 500, offset: 0 });
+      const out = first.items.map((x) => x.id);
+      if (out.length >= first.total) return out;
+      const pages = Math.min(MARK_PAGES, Math.ceil(first.total / 500));
+      for (let base = 1; base < pages; base += 4) {
+        const batch = [];
+        for (let p = base; p < Math.min(pages, base + 4); p++) batch.push(list({ limit: 500, offset: p * 500 }));
+        const results = await Promise.all(batch);
+        for (const r of results) out.push(...r.items.map((x) => x.id));
+        if (out.length >= first.total) break;
       }
       return out;
     };
@@ -52,7 +57,38 @@ function useRecordIds(app) {
   const timer = useRef(null);
   useEffect(() => {
     const off = app.subscribeFeed((batch) => {
-      if (!batch.some((m) => m.type === 'resource_updated' || m.type === 'resource_deleted')) return;
+      let fallback = false;
+      const toAdd = [];
+      const toDelete = [];
+      for (const m of batch) {
+        if (m.type === 'resource_updated') {
+          const id = (m.resource && m.resource.id) || m.resource_id;
+          if (id) toAdd.push(id);
+          else fallback = true;
+        } else if (m.type === 'resource_deleted') {
+          if (m.resource_id) toDelete.push(m.resource_id);
+          else fallback = true;
+        }
+      }
+      if (toAdd.length > 0 || toDelete.length > 0) {
+        setIds((prev) => {
+          let next = null;
+          for (const id of toAdd) {
+            if (!(next || prev).has(id)) {
+              next = next || new Set(prev);
+              next.add(id);
+            }
+          }
+          for (const id of toDelete) {
+            if ((next || prev).has(id)) {
+              next = next || new Set(prev);
+              next.delete(id);
+            }
+          }
+          return next || prev;
+        });
+      }
+      if (!fallback) return;
       clearTimeout(timer.current);
       timer.current = setTimeout(() => setStamp((n) => n + 1), REFRESH_MS);
     });
@@ -61,7 +97,19 @@ function useRecordIds(app) {
       clearTimeout(timer.current);
     };
   }, []);
-  return [ids, () => setStamp((n) => n + 1)];
+  const markId = (id) => {
+    if (!id) {
+      setStamp((n) => n + 1);
+      return;
+    }
+    setIds((prev) => {
+      if (prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+  };
+  return [ids, markId];
 }
 
 /** The default account's sync status, polled while a sync runs. */
@@ -129,7 +177,9 @@ export function AppleLibrary({ filters }) {
     }
     setSent((m) => new Map(m).set(url, { busy: false, view: result ? resultView(result) : null }));
     if (result && result.job && result.job.id && app.watchJobs) app.watchJobs([result.job.id]);
-    reloadIds();
+    const recId = result && result.job && result.job.resource && result.job.resource.id;
+    if (recId) reloadIds(recId);
+    else if (result) reloadIds();
   };
   const sync = async () => {
     try {

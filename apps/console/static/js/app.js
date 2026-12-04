@@ -177,7 +177,7 @@ export function App() {
 
   const { toasts, toast, dismissToast, toastsRef, toastsHeld } = useToasts(route);
 
-  const { feed, conn, epoch, retryRef, subscribeFeed, watchJobs, unwatchJobs, announce, liveText } = useFeed({ toast, route });
+  const { counts, conn, epoch, retryFeed, subscribeFeed, watchJobs, unwatchJobs, announce, liveText } = useFeed({ toast, route });
   useOfflineToasts(conn, toasts, dismissToast, toastsHeld);
   // A record change the feed does not carry (a pause, resume or removal
   // with no run): views that list records read them again on it.
@@ -212,7 +212,6 @@ export function App() {
   const simulate = sys ? Boolean(sys.simulate) : Boolean(cfg && cfg.simulate && cfg.simulate.enabled);
   const defaultStorefront = sys && typeof sys.default_storefront === 'string' ? sys.default_storefront : '';
 
-  const counts = feed.counts;
   const running = counts ? counts.running : 0;
   // An open Settings section leads its tab's title: "Storage & files · Settings · AMDL".
   const askedSection = route.page === 'settings' && (settingsSection(route.params) || settingsField(route.params)) ? sectionById(settingsSection(route.params), settingsField(route.params)).label : '';
@@ -369,9 +368,9 @@ export function App() {
       defaultStorefront,
       setLeaveGuard,
       resumeLeave,
-      retryFeed: () => retryRef.current(),
+      retryFeed,
     }),
-    [navigate, toast, watchJobs, unwatchJobs, announce, subscribeFeed, counts, conn, epoch, recordsStamp, recordsChanged, simulate, defaultStorefront, setLeaveGuard, resumeLeave],
+    [navigate, toast, watchJobs, unwatchJobs, announce, subscribeFeed, counts, conn, epoch, recordsStamp, recordsChanged, simulate, defaultStorefront, setLeaveGuard, resumeLeave, retryFeed],
   );
 
   // One page with its head: the shown one, or the pending one, unseen and
@@ -385,7 +384,7 @@ export function App() {
         ${r.page === 'settings' ? html`<div class="page-actions"><${KeysToggle} /></div>` : null}
         ${r.page === 'logs' ? html`<div class="page-actions"><a class="btn btn-ghost btn-icon" href=${settingsHash('logging')} aria-label="Log settings" title="Log settings"><${Icon} name="settings" /></a></div>` : null}
       </div>
-      <${Banners} conn=${conn} onRetry=${() => retryRef.current()} />
+      <${Banners} conn=${conn} onRetry=${retryFeed} />
       ${pageFor(r)}
     </div>`;
   };
@@ -397,7 +396,7 @@ export function App() {
       <div class="main-col">
         <header class="topbar">
           <div class="topbar-right">
-            <${ConnectionIndicator} conn=${conn} onRetry=${() => retryRef.current()} />
+            <${ConnectionIndicator} conn=${conn} onRetry=${retryFeed} />
             ${simulate ? html`<${SimulateTag} />` : null}
             <button type="button" class="search-trigger" onClick=${() => setOverlay('palette')} aria-label="Search, paste a link or run a command" aria-keyshortcuts="Meta+K Control+K">
               <${Icon} name="search" />

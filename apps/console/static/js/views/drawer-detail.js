@@ -2,7 +2,7 @@
 // replaying persisted history into Activity and tracking progress live,
 // with feed-driven reopens after the stream ends.
 
-import { useState, useEffect, useRef } from '../ui/preact.js';
+import { useState, useEffect, useRef, useCallback } from '../ui/preact.js';
 import { getDownload, jobStreamUrl, parseData } from '../api.js';
 import { isTerminal } from '../lib/status.js';
 import { detailFromSnapshot, applyJobEvents, mergeSnapshot } from '../lib/store.js';
@@ -10,12 +10,14 @@ import { StreamClient, claimSecondary, releaseSecondary, createCoalescer } from 
 
 /**
  * Snapshot, SSE stream and feed resync for JobDrawer:
- * {detail, error, streamEnded, refetch, reopen, detailRef, jobIdRef}.
+ * {detail, error, streamEnded, refetch, reopen, requestHistory, detailRef, jobIdRef}.
  */
 export function useDrawerDetail({ jobId, app }) {
   const [detail, setDetail] = useState(null);
   const [error, setError] = useState(null);
   const [streamKey, setStreamKey] = useState(0);
+  const [streamActive, setStreamActive] = useState(false);
+  const [historyRequested, setHistoryRequested] = useState(false);
   const [streamEnded, setStreamEnded] = useState(false);
   const detailRef = useRef(null);
   detailRef.current = detail;
@@ -45,22 +47,37 @@ export function useDrawerDetail({ jobId, app }) {
   // them; JobDrawer marks it stale meanwhile.
   useEffect(() => {
     setError(null);
+    setStreamActive(false);
+    setHistoryRequested(false);
     setStreamEnded(false);
     refetch();
   }, [jobId]);
 
-  // Start the per-job stream once the snapshot (and its cursor) is known.
+  const requestHistory = useCallback(() => {
+    setHistoryRequested(true);
+    setStreamActive(true);
+  }, []);
+
+  // Once the snapshot for this jobId arrives, open the per-job stream right
+  // away for active jobs. For an already-terminal job, defer the history
+  // replay until the user expands the collapsed Details section.
   const loaded = Boolean(detail && detail.job && detail.job.id === jobId);
+  const loadedTerminal = Boolean(loaded && isTerminal(detail.job.status));
   useEffect(() => {
-    if (!loaded) return undefined;
-    setStreamEnded(false);
+    if (!loaded) return;
+    if (!loadedTerminal || historyRequested) setStreamActive(true);
+    else setStreamEnded(true);
+  }, [loaded, loadedTerminal, historyRequested, jobId]);
+
+  useEffect(() => {
+    if (!loaded || !streamActive) return undefined;
+    const openedTerminal = Boolean(detailRef.current && detailRef.current.job && isTerminal(detailRef.current.job.status));
+    const startCursor = historyRequested ? null : (detailRef.current && detailRef.current.cursor) ?? null;
+    if (!openedTerminal) setStreamEnded(false);
     const coalescer = createCoalescer((batch) => setDetail((d) => (d && d.job && d.job.id === jobId ? applyJobEvents(d, batch) : d)), 100);
-    // From the start, not from the snapshot's cursor: the events at or before
-    // it only fill Activity (lib/store.js applyJobEvents), which is how a job
-    // opened after it finished still shows what happened.
     const client = new StreamClient({
       url: jobStreamUrl(jobId),
-      cursor: null,
+      cursor: startCursor,
       onEvent: (ev) => {
         const data = parseData(ev);
         if (data) coalescer.push(data);
@@ -69,11 +86,11 @@ export function useDrawerDetail({ jobId, app }) {
         coalescer.flushNow();
         setStreamEnded(true);
         if (status === 404) setError({ status: 404, message: 'This job was deleted.' });
-        else refetch();
+        else if (!openedTerminal) refetch();
       },
       onClose: () => {
         coalescer.flushNow();
-        refetch();
+        if (!openedTerminal) refetch();
       },
     });
     claimSecondary(client);
@@ -83,7 +100,7 @@ export function useDrawerDetail({ jobId, app }) {
       client.stop();
       releaseSecondary(client);
     };
-  }, [loaded, jobId, streamKey]);
+  }, [loaded, streamActive, jobId, streamKey, historyRequested]);
 
   // A finished job's stream ends (204), so later changes made elsewhere reach
   // the drawer only through the overview feed: a delete, or a retry that starts
@@ -96,7 +113,10 @@ export function useDrawerDetail({ jobId, app }) {
     reopening.current = true;
     refetch().then((body) => {
       reopening.current = false;
-      if (always || (body && body.job && !isTerminal(body.job.status))) setStreamKey((k) => k + 1);
+      if (always || (body && body.job && !isTerminal(body.job.status))) {
+        setStreamActive(true);
+        setStreamKey((k) => k + 1);
+      }
     });
   };
   useEffect(
@@ -134,5 +154,5 @@ export function useDrawerDetail({ jobId, app }) {
     return () => clearTimeout(t);
   }, [detail && detail.needsRefetch]);
 
-  return { detail, error, streamEnded, refetch, reopen, detailRef, jobIdRef };
+  return { detail, error, streamEnded, refetch, reopen, requestHistory, detailRef, jobIdRef };
 }

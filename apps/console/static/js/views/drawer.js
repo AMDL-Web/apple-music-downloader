@@ -47,7 +47,7 @@ const FOCUSABLE = 'a[href], button:not([disabled]), summary, input:not([disabled
 
 export function JobDrawer({ jobId, onClose }) {
   const app = useApp();
-  const { detail, error, streamEnded, refetch, reopen, detailRef, jobIdRef } = useDrawerDetail({ jobId, app });
+  const { detail, error, streamEnded, refetch, reopen, requestHistory, detailRef, jobIdRef } = useDrawerDetail({ jobId, app });
   const panel = useRef(null);
 
   // Focus moves into the dialog, Tab stays inside it.
@@ -152,6 +152,7 @@ export function JobDrawer({ jobId, onClose }) {
                   streamEnded=${streamEnded}
                   onChanged=${() => reopen(true)}
                   onDelete=${() => setDeleting('ask')}
+                  onDetailsOpen=${requestHistory}
                   app=${app}
                 />`}
       </div>
@@ -175,7 +176,7 @@ export function JobDrawer({ jobId, onClose }) {
   </div>`;
 }
 
-function DrawerBody({ detail, stale, streamEnded, onChanged, onDelete, app }) {
+function DrawerBody({ detail, stale, streamEnded, onChanged, onDelete, onDetailsOpen, app }) {
   const { job, items, hooks, activity } = detail;
   const unresolved = isUnresolved(job);
   // A link that failed before Apple named anything reads as in the queue row
@@ -242,7 +243,7 @@ function DrawerBody({ detail, stale, streamEnded, onChanged, onDelete, app }) {
 
     ${job.status === 'completed' ? html`<${FilesSection} items=${items} />` : null}
 
-    <${DetailsSection} job=${job} activity=${activity} hooks=${hooks} />
+    <${DetailsSection} job=${job} activity=${activity} hooks=${hooks} onOpen=${onDetailsOpen} />
   </div>`;
 }
 
