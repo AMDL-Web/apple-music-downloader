@@ -11,7 +11,7 @@ func TestCleanupStaleTempRemovesOnlyDownloaderArtifacts(t *testing.T) {
 
 	// Downloader scratch artifacts (files and ffmpeg working dirs) that a crash
 	// could have left behind.
-	stale := []string{"raw-abc.mp4", "dec-xyz.mp4", "flat-1.m4a"}
+	stale := []string{"raw-abc.mp4", "dec-xyz.mp4", "flat-1.m4a", ".mp4tag-shell-999"}
 	staleDirs := []string{"fix-9", "check-2"}
 	// Unrelated content and resumable checkpoints must survive. Recovered jobs
 	// need the latter after startup cleanup has run.

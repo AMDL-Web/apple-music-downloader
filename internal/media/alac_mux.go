@@ -26,6 +26,7 @@ type alacInlineCheck struct {
 	verified        bool
 	err             error
 	repairedPackets int
+	sampleCount     int
 }
 
 type alacMuxResult struct {
@@ -833,6 +834,7 @@ func (s *alacMuxSink) finalizePureGo() (alacMuxResult, error) {
 	if s.verifyALAC {
 		check.verified = true
 		check.repairedPackets = s.repairedPackets
+		check.sampleCount = len(s.sampleSizes)
 		switch {
 		case s.parseErrSample > 0:
 			check.err = fmt.Errorf("mp4: ALAC packet %d of %d does not parse", s.parseErrSample, len(s.sampleSizes))

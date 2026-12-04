@@ -9,11 +9,12 @@ import (
 
 // tempArtifactPrefixes are the basename prefixes of scratch files and
 // directories under Download.TempDir: the flattened/tagged staging files the
-// pipeline creates (flat-), and leftovers of earlier builds (raw- encrypted
-// downloads, dec- decrypt output, fix- and check- ffmpeg working dirs).
-// Resumable encrypted downloads use the separate resume- prefix and
-// intentionally survive startup cleanup so RecoverUnfinished can continue them.
-var tempArtifactPrefixes = []string{"raw-", "dec-", "flat-", "fix-", "check-"}
+// pipeline creates (flat-), fast tail-moov tag shells (.mp4tag-shell-), and
+// leftovers of earlier builds (raw- encrypted downloads, dec- decrypt output,
+// fix- and check- ffmpeg working dirs). Resumable encrypted downloads use the
+// separate resume- prefix and intentionally survive startup cleanup so
+// RecoverUnfinished can continue them.
+var tempArtifactPrefixes = []string{"raw-", "dec-", "flat-", "fix-", "check-", ".mp4tag-shell-"}
 
 // CleanupStaleTemp removes leftover downloader scratch files and directories
 // from a previous run under dir. It only touches entries whose names match the

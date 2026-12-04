@@ -2,7 +2,9 @@ package media
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strconv"
 
@@ -64,4 +66,60 @@ func (p *MP4Processor) decodeTrackEnds(ctx context.Context, path string) error {
 // to amcore-go/mp4.
 func checkSampleLayout(ctx context.Context, path string) error {
 	return ammp4.VerifyMP4FileLayout(ctx, path)
+}
+
+// checkMP4ContainerLayout verifies the written MP4's top-level box layout,
+// moov sample tables, ALAC magic cookie, sample count and mdat sample bounds
+// using header/moov reads only (never re-reading mdat payload bytes). When
+// pure-Go ALAC muxing already verified every packet's bitstream inline, this
+// closes the gap in quick mode by still independently confirming on disk that
+// the finalized container and sample offsets are intact.
+func checkMP4ContainerLayout(path string, expectedSamples int) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	layout, err := ammp4.InspectMP4Layout(f, info.Size())
+	if err != nil {
+		return err
+	}
+	if len(layout.Tracks) == 0 {
+		return errors.New("mp4: no audio track")
+	}
+	for _, track := range layout.Tracks {
+		if len(track.Samples) == 0 {
+			return fmt.Errorf("mp4: %s sample table has no samples", track.Format)
+		}
+		if expectedSamples > 0 && len(layout.Tracks) == 1 && len(track.Samples) != expectedSamples {
+			return fmt.Errorf("mp4: %s sample table lists %d samples, muxed %d", track.Format, len(track.Samples), expectedSamples)
+		}
+		for i, loc := range track.Samples {
+			if !sampleInsideAnyBox(layout.Mdats, loc) {
+				return fmt.Errorf("mp4: %s sample %d of %d (offset %d, %d bytes) lies outside the media data; the file is truncated or mis-offset",
+					track.Format, i+1, len(track.Samples), loc.Offset, loc.Size)
+			}
+		}
+	}
+	return nil
+}
+
+func sampleInsideAnyBox(boxes []ammp4.BoxRange, loc ammp4.SampleLocation) bool {
+	if loc.Size < 0 {
+		return false
+	}
+	end := loc.Offset + int64(loc.Size)
+	if end < loc.Offset {
+		return false
+	}
+	for _, box := range boxes {
+		if loc.Offset >= box.Body && end <= box.End {
+			return true
+		}
+	}
+	return false
 }
