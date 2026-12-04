@@ -41,7 +41,7 @@ type queueDrag struct {
 	press        string
 	grabX, grabY float32
 	seen         bool
-	rows         ui.Element
+	rows         ui.Handle
 	running      int
 	landed       string
 	land         ui.Pose
@@ -99,8 +99,8 @@ func (a *App) upNext(c *ui.Context, k *Tokens, running, queued []*store.Job, com
 				}
 			}
 		})
-		box := ui.Box(c.Key("up-next-rows"))
-		d.rows, d.running = box, len(running)
+		box := ui.Box(c.Key("up-next-rows")).Bind(&d.rows)
+		d.running = len(running)
 		if d.item != "" {
 			_, py, _ := box.PointerPosition()
 			d.order = placeJob(d.order, d.item, py-d.grabY+queueRow/2, len(running))
@@ -192,9 +192,11 @@ func (a *App) settleQueueDrag(c *ui.Context, list ui.Element) {
 		return
 	}
 	at := slices.Index(d.order, d.item)
-	px, py, _ := d.rows.PointerPosition()
-	d.land = ui.Pose{X: px - d.grabX, Y: py - d.grabY - float32(d.running+at)*queueRow}
-	d.landed, d.landAt = d.item, c.Now()
+	if rows := c.Resolve(d.rows); rows.Valid() {
+		px, py, _ := rows.PointerPosition()
+		d.land = ui.Pose{X: px - d.grabX, Y: py - d.grabY - float32(d.running+at)*queueRow}
+		d.landed, d.landAt = d.item, c.Now()
+	}
 	if dropped && string(v) == d.item {
 		a.Store.MoveJob(d.item, at)
 	}
