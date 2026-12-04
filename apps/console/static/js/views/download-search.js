@@ -135,7 +135,7 @@ function Groups({ data, loading, row, onGroup }) {
   });
 }
 
-function ArtistView({ artist, hit, row, onBack, onMore, onRetry, onSelectShelf, onDownloadAll }) {
+function ArtistView({ artist, hit, backLabel = 'Results', row, onBack, onMore, onRetry, onSelectShelf, onDownloadAll }) {
   const shown = artist.artist || hit;
   const palette = shown ? artPalette(shown) : null;
   const name = shown ? shown.name : '';
@@ -149,7 +149,7 @@ function ArtistView({ artist, hit, row, onBack, onMore, onRetry, onSelectShelf, 
   const menuItems = menuOpts.map((o) => ({ id: o.id, label: artistMenuLabel(o) }));
   return html`<div class="new-artist">
     <div class=${palette ? 'new-artist-head has-palette' : 'new-artist-head'} style=${paletteStyle(palette)}>
-      <${Button} variant="ghost" size="sm" icon="chevron-left" className="new-artist-back" data-hit-primary onClick=${onBack}>Results</${Button}>
+      <${Button} variant="ghost" size="sm" icon="chevron-left" className="new-artist-back" data-hit-primary onClick=${onBack}>${backLabel}</${Button}>
       ${shown
         ? html`<${Artwork} url=${shown.artwork_url} bg=${palette && palette.bg} px=${240} widths=${ARTIST_ART} sizes="(max-width: 639px) 88px, 120px" className="new-artist-art" />`
         : html`<span class="art new-artist-art"><${Skeleton} kind="tile" /></span>`}
@@ -238,7 +238,7 @@ export function SearchCard({ s, term, tooLong, inputRef, openHit, focusArtist, r
   const view = viewing ? `artist:${artist.id}` : group;
   const floorView = useRef(view);
   useLayoutEffect(() => {
-    if (!term) {
+    if (!term && !viewing) {
       if (floor) setFloor(0);
       return;
     }
@@ -351,6 +351,7 @@ export function SearchCard({ s, term, tooLong, inputRef, openHit, focusArtist, r
     content = html`<${ArtistView}
       artist=${artist}
       hit=${openHit}
+      backLabel=${term ? 'Results' : 'Back'}
       row=${row}
       onBack=${onBack}
       onMore=${s.artistMore}

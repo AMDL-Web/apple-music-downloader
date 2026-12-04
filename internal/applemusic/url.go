@@ -29,7 +29,23 @@ type ParsedURL struct {
 	TrackID string `json:"track_id,omitempty"`
 }
 
-var storefrontPattern = regexp.MustCompile(`^[a-z]{2}$`)
+var (
+	storefrontPattern = regexp.MustCompile(`^[a-z]{2}$`)
+	catalogIDPattern  = regexp.MustCompile(`^[0-9]{1,20}$`)
+)
+
+// ArtistIDFromURL returns the numeric Apple Music catalog artist id carried by
+// an artist page URL (https://music.apple.com/{sf}/artist/{slug}/{id}), or "".
+func ArtistIDFromURL(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	u, err := ParseWithAlbumTrackMode(raw, "album")
+	if err != nil || u.Type != TypeArtist || !catalogIDPattern.MatchString(u.ID) {
+		return ""
+	}
+	return u.ID
+}
 
 const (
 	appleMusicHost          = "music.apple.com"

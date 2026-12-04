@@ -83,8 +83,14 @@ func (c *CatalogClient) Search(ctx context.Context, storefront, term string, typ
 	}
 	if slices.Contains(types, SearchSongs) {
 		// A song hit's album (artist, name, release) places it in the
-		// library, at no extra request.
-		params.Set("include[songs]", "albums")
+		// library, and its artist gives clients an exact catalog artist id,
+		// at no extra request.
+		params.Set("include[songs]", "albums,artists")
+	}
+	if slices.Contains(types, SearchAlbums) {
+		// An album hit's artist gives clients an exact catalog artist id so
+		// clicking the artist opens their page directly without searching.
+		params.Set("include[albums]", "artists")
 	}
 	if offset > 0 {
 		params.Set("offset", strconv.Itoa(offset))

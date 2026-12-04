@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/widgets"
+	"amdl/internal/applemusic"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -247,7 +249,8 @@ func recordHit(r store.Record) client.SearchHit {
 	if r.Ref.Kind == domain.ResourcePlaylist {
 		typ = "playlist"
 	}
-	return client.SearchHit{Type: typ, ID: r.Ref.ID, Name: r.Name, ArtistName: r.By, ArtworkURL: r.Artwork.URL,
+	return client.SearchHit{Type: typ, ID: r.Ref.ID, Name: r.Name, ArtistName: r.By,
+		ArtistID: cmp.Or(r.ArtistID, applemusic.ArtistIDFromURL(r.ArtistURL)), ArtworkURL: r.Artwork.URL,
 		ArtworkBgColor: c.Bg, ArtworkTextColor1: c.Text1, ArtworkTextColor2: c.Text2, ArtworkTextColor3: c.Text3, ArtworkTextColor4: c.Text4,
 		TrackCount: r.TrackCount(), Resource: r.Mark()}
 }

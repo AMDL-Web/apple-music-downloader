@@ -20,6 +20,7 @@ type albumResponse struct {
 	URL                string   `json:"url"`
 	Title              string   `json:"title"`
 	ArtistName         string   `json:"artist_name,omitempty"`
+	ArtistID           string   `json:"artist_id,omitempty"`
 	ArtistURL          string   `json:"artist_url,omitempty"`
 	ArtworkURL         string   `json:"artwork_url,omitempty"`
 	ArtworkBgColor     string   `json:"artwork_bg_color,omitempty"`
@@ -156,7 +157,7 @@ func (s *Server) albumMotion(ctx context.Context, storefront, id string) func() 
 func newAlbumResponse(storefront, id string, album applemusic.Collection) albumResponse {
 	resp := albumResponse{
 		Storefront: storefront, ID: id, URL: hitURL(applemusic.TypeAlbum, storefront, id, album.URL),
-		Title: album.Name, ArtistName: album.Artist, ArtistURL: album.ArtistURL,
+		Title: album.Name, ArtistName: album.Artist, ArtistID: cmp.Or(album.ArtistID, applemusic.ArtistIDFromURL(album.ArtistURL)), ArtistURL: album.ArtistURL,
 		ArtworkURL: album.ArtworkURL, ArtworkBgColor: album.ArtworkColors.BgColor,
 		ArtworkTextColor1: album.ArtworkColors.TextColor1, ArtworkTextColor2: album.ArtworkColors.TextColor2,
 		ArtworkTextColor3: album.ArtworkColors.TextColor3, ArtworkTextColor4: album.ArtworkColors.TextColor4,

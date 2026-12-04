@@ -16,6 +16,7 @@ import { artPalette, paletteStyle, artWidths, trackLength, count } from '../lib/
 import { recordTitle, recordSub, recordArt, recordPalette, recordView, trackState, slotQuality, audioView, slotStates, hasExtraSlots, extraCodecs, runSlot, recordHasWork, trackCountText, kindWord, commonQuality, resetNote } from '../lib/records.js';
 import { slotChoices, CHOICE_LABEL } from '../lib/download-ask.js';
 import { buildHash } from '../lib/route.js';
+import { artistIdFromUrl } from '../lib/links.js';
 import { useApp, Artwork, Badge, Button, Empty, ErrorNote, SkeletonRows, StatusText, Chip, Icon } from '../ui/components.js';
 import { ConfirmDialog } from '../ui/dialogs.js';
 import { MenuButton } from '../ui/menu.js';
@@ -185,12 +186,17 @@ function RecordBody({ kind, record, runs, reload, onClose }) {
     }
   };
   const doneTracks = record.tracks_done || 0;
+  const artistId = kind === 'albums' ? record.artist_id || artistIdFromUrl(record.artist_url) : '';
   return html`<div class="drawer-body">
     <header class="drawer-head" style=${paletteStyle(palette)}>
       <${Artwork} url=${recordArt(record)} bg=${palette && palette.bg} px=${240} widths=${HEAD_ART} sizes="(max-width: 639px) 88px, 112px" className="art-64" eager />
       <div class="drawer-head-text">
         <h2 id="drawer-title" class=${record.name ? 'drawer-title' : 'drawer-title is-unresolved'} dir="auto">${name}</h2>
-        ${sub ? html`<p class="drawer-artist" dir="auto">${sub}</p>` : null}
+        ${sub
+          ? artistId
+            ? html`<a class="drawer-artist" href=${buildHash('new', { artist: artistId })} title=${`Open ${sub}`} dir="auto">${sub}</a>`
+            : html`<p class="drawer-artist" dir="auto">${sub}</p>`
+          : null}
         ${meta ? html`<p class="drawer-meta">${meta}</p>` : null}
         ${qualities ? html`<p class="drawer-meta drawer-summary">${qualities}</p>` : null}
         <div class="drawer-badges">

@@ -29,9 +29,10 @@ var AppleKinds = []string{"albums", "songs", "playlists"}
 
 // Record is one row of a record list: an album or a playlist record.
 type Record struct {
-	Ref      domain.ResourceRef
-	Name, By string
-	Artwork  domain.Artwork
+	Ref                 domain.ResourceRef
+	Name, By            string
+	ArtistID, ArtistURL string
+	Artwork             domain.Artwork
 	// Storefront is the one its runs read it in, empty for the default
 	// account's.
 	Storefront  string
@@ -258,7 +259,7 @@ func readRecords(ctx context.Context, c *client.Client, kind domain.ResourceKind
 }
 
 func albumRecord(a client.AlbumRecord) Record {
-	return Record{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: a.ID}, Name: a.Name, By: a.ArtistName, Artwork: a.Artwork,
+	return Record{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: a.ID}, Name: a.Name, By: a.ArtistName, ArtistID: a.ArtistID, ArtistURL: a.ArtistURL, Artwork: a.Artwork,
 		Storefront: a.PinnedStorefront, ResolvedAt: a.ResolvedAt != nil, Catalog: a.CatalogState, Paused: a.Paused, ActiveJobID: a.ActiveJobID,
 		Rollup: a.Rollup, WithheldCount: a.WithheldCount, WantedAll: a.WantedAll, ReleaseTrackCount: a.ReleaseTrackCount, ActivityAt: a.ActivityAt}
 }

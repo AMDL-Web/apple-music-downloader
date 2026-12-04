@@ -81,3 +81,21 @@ test('retrying a failed artist submit preserves its include', async ({ page }) =
   expect(submitted[0].include).toBe('singles');
   expect(submitted[1].include).toBe('singles');
 });
+
+// Direct artist routes (#/new?artist=<id>) open the exact artist by ID without
+// running a name search (so same-name artists like LiSA vs LISA never collide).
+test('opening an artist directly by id does not run a name search', async ({ page }) => {
+  const searches = [];
+  const artistCalls = [];
+  page.on('request', (req) => {
+    const u = new URL(req.url());
+    if (req.method() === 'GET' && u.pathname === '/api/v1/search') searches.push(u.search);
+    if (req.method() === 'GET' && /^\/api\/v1\/artists\/[^/]+\/albums$/.test(u.pathname)) artistCalls.push(u.pathname);
+  });
+
+  await open(page, '#/new?artist=910001');
+  await expect(page.getByRole('heading', { name: 'Mira Solenne' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Back' })).toBeVisible();
+  expect(artistCalls).toContain('/api/v1/artists/910001/albums');
+  expect(searches).toHaveLength(0);
+});

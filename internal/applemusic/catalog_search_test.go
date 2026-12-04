@@ -40,9 +40,13 @@ func TestSearchMapsTheRecordedResponse(t *testing.T) {
 	if q.Get("term") != "Taylor Swift" || q.Get("types") != "songs,albums,playlists,artists" || q.Get("limit") != "2" || q.Get("l") != "zh-Hans_CN" || q.Has("offset") {
 		t.Fatalf("query = %v", q)
 	}
-	// A song hit's album places it in the library; it comes in the same request.
-	if q.Get("include[songs]") != "albums" {
-		t.Fatalf("include[songs] = %q, want albums", q.Get("include[songs]"))
+	// A song hit's album places it in the library, and song/album artist
+	// relationships supply exact catalog artist ids in the same request.
+	if q.Get("include[songs]") != "albums,artists" {
+		t.Fatalf("include[songs] = %q, want albums,artists", q.Get("include[songs]"))
+	}
+	if q.Get("include[albums]") != "artists" {
+		t.Fatalf("include[albums] = %q, want artists", q.Get("include[albums]"))
 	}
 
 	if got := []string{res.Songs[0].ID, res.Songs[1].ID}; !reflect.DeepEqual(got, []string{"6814997425", "6775527443"}) || len(res.Songs) != 2 {

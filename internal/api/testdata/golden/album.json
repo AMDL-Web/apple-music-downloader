@@ -1,5 +1,6 @@
 {
   "apple_digital_master": true,
+  "artist_id": "42",
   "artist_name": "Some Artist",
   "artist_url": "https://music.apple.com/cn/artist/some-artist/42",
   "artwork_bg_color": "101010",
