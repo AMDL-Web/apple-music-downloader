@@ -17,14 +17,33 @@ import (
 	"amdl/internal/domain"
 )
 
-// An artist's split download button follows the active native Apple Music shelf
-// pill while keeping the full dropdown menu on the chevron, and both paths ask
-// for confirmation before queuing a bulk artist download.
+// An artist's download button follows the active native Apple Music shelf pill
+// and asks for confirmation before queuing a bulk artist download.
 func TestArtistDownloadAllOffersThePartsOfTheDiscography(t *testing.T) {
 	artist := client.SearchHit{Type: "artist", ID: "9", Name: "Ado", URL: "https://music.apple.com/cn/artist/ado/9"}
 	var mu sync.Mutex
 	var submitted map[string]any
 	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/artists/9/albums": func(w http.ResponseWriter, r *http.Request) {
+			inc := r.URL.Query().Get("include")
+			if inc == "" {
+				inc = domain.ArtistIncludeAll
+			}
+			testkit.Reply(w, http.StatusOK, client.ArtistAlbums{
+				Storefront:   "cn",
+				Artist:       artist,
+				Include:      inc,
+				PrimaryTotal: 73,
+				Sections: []client.ArtistSection{
+					{ID: domain.ArtistIncludeAlbums, Label: "Albums", Count: 6},
+					{ID: domain.ArtistIncludeSingles, Label: "Singles & EPs", Count: 60},
+					{ID: domain.ArtistIncludeLive, Label: "Live", Count: 6},
+					{ID: domain.ArtistIncludeCompilations, Label: "Compilations", Count: 1},
+					{ID: domain.ArtistIncludeAppearsOn, Label: "Appears On", Count: 14},
+				},
+				Albums: client.HitGroup{Items: []client.SearchHit{{Type: "album", ID: "90", Name: "Zanmu", ArtistName: artist.Name, ReleaseKind: inc}}},
+			})
+		},
 		"POST /api/v1/downloads": func(w http.ResponseWriter, r *http.Request) {
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
@@ -39,28 +58,15 @@ func TestArtistDownloadAllOffersThePartsOfTheDiscography(t *testing.T) {
 	s := a.Store
 	s.SetOmniText("ado")
 	s.WantSearch("ado")
-	s.Search.Artist = store.ArtistPages{
-		ID:           artist.ID,
-		Include:      domain.ArtistIncludeAll,
-		PrimaryTotal: 73,
-		Sections: []client.ArtistSection{
-			{ID: domain.ArtistIncludeAlbums, Label: "Albums", Count: 6},
-			{ID: domain.ArtistIncludeSingles, Label: "Singles & EPs", Count: 60},
-			{ID: domain.ArtistIncludeLive, Label: "Live", Count: 6},
-			{ID: domain.ArtistIncludeCompilations, Label: "Compilations", Count: 1},
-			{ID: domain.ArtistIncludeAppearsOn, Label: "Appears On", Count: 14},
-		},
-		Status: store.SearchReady,
-		Artist: artist,
-		Albums: client.HitGroup{Items: []client.SearchHit{{Type: "album", ID: "90", Name: "Zanmu", ArtistName: artist.Name, ReleaseKind: domain.ArtistIncludeAlbums}}},
-	}
+	s.OpenArtistHit(artist)
+	run(func() bool { return s.Search.Artist.Status == store.SearchReady })
 	tt := ui.NewTester(a.View, 1280, 800)
 	a.FocusField()
 	tt.Frame()
 
-	// Primary button reflects the active shelf ("All" -> "Download all (73)") and opens confirmation.
-	if err := tt.Click("Download all (73)"); err != nil {
-		t.Fatalf("no primary split button: %v in %q", err, tt.Texts())
+	// Primary button reflects the active shelf ("All" -> "Download") and opens confirmation.
+	if err := tt.Click("Download"); err != nil {
+		t.Fatalf("no download button: %v in %q", err, tt.Texts())
 	}
 	tt.Frame()
 	if !a.artistConfirmOpen {
@@ -74,16 +80,20 @@ func TestArtistDownloadAllOffersThePartsOfTheDiscography(t *testing.T) {
 		t.Fatal("Cancel did not close confirmation dialog")
 	}
 
-	// Dropdown chevron keeps all available shelves even while viewing All.
-	if err := tt.Click("Choose shelf to download"); err != nil {
-		t.Fatalf("no dropdown chevron: %v in %q", err, tt.Texts())
+	// Switching to Singles & EPs pill updates the download button to that shelf.
+	if err := tt.Click("Singles & EPs"); err != nil {
+		t.Fatalf("click Singles & EPs pill: %v in %q", err, tt.Texts())
 	}
-	if err := tt.ChooseMenuItem("Singles & EPs only (60)"); err != nil {
-		t.Fatalf("%v in %q", err, tt.Menu())
+	run(func() bool {
+		return s.Search.Artist.Include == domain.ArtistIncludeSingles && !s.Search.Artist.Switching
+	})
+	tt.Frame()
+	if err := tt.Click("Download singles & EPs"); err != nil {
+		t.Fatalf("no singles download button: %v in %q", err, tt.Texts())
 	}
 	tt.Frame()
 	if !a.artistConfirmOpen || a.artistConfirm.include != domain.ArtistIncludeSingles {
-		t.Fatalf("menu choice confirm = open:%v include:%q, want singles", a.artistConfirmOpen, a.artistConfirm.include)
+		t.Fatalf("confirm = open:%v include:%q, want singles", a.artistConfirmOpen, a.artistConfirm.include)
 	}
 	if err := tt.Click("Download singles & EPs"); err != nil {
 		t.Fatalf("confirm singles: %v in %q", err, tt.Texts())
@@ -153,8 +163,36 @@ func TestArtistShelfPillsHideEmptyAndSyncSplitButton(t *testing.T) {
 		return s.Search.Artist.Include == domain.ArtistIncludeAlbums && !s.Search.Artist.Switching
 	})
 	tt.Frame()
-	if _, ok := tt.Find("Download albums (7)"); !ok {
-		t.Fatalf("expected split button to sync to Download albums (7), got %q", tt.Texts())
+	if _, ok := tt.Find("Download albums"); !ok {
+		t.Fatalf("expected download button to sync to Download albums, got %q", tt.Texts())
+	}
+
+	// Hovering a shelf pill does not show a count tooltip.
+	singlesRect, ok := tt.Find("Singles & EPs")
+	if !ok {
+		t.Fatalf("Singles & EPs pill not found in %q", tt.Texts())
+	}
+	tt.Move(singlesRect.X+singlesRect.W/2, singlesRect.Y+singlesRect.H/2)
+	tt.Advance(time.Second)
+	if tt.HasText("34 singles & EPs") {
+		t.Fatalf("unexpected hover tooltip on artist shelf pill: %q", tt.Texts())
+	}
+
+	// Shelf pills sit below the download button, right-aligned, with their
+	// bottom edge aligned to the circular avatar's bottom edge.
+	dlRect, ok := tt.Find("Download albums")
+	if !ok {
+		t.Fatalf("download button not found in %q", tt.Texts())
+	}
+	if singlesRect.Y <= dlRect.Y+dlRect.H {
+		t.Fatalf("expected shelf pills (y=%.1f) below download button (bottom=%.1f)", singlesRect.Y, dlRect.Y+dlRect.H)
+	}
+	if avatarBottom := a.artistFly.dst.Y + a.artistFly.dst.H; avatarBottom > 0 {
+		// Segment text sits inside a 30px track (3px padding + ~4px vertical centering).
+		pillsBottom := singlesRect.Y + singlesRect.H
+		if pillsBottom > avatarBottom+1 || avatarBottom-pillsBottom > 8 {
+			t.Fatalf("expected shelf pills bottom (%.1f) aligned near avatar bottom (%.1f)", pillsBottom, avatarBottom)
+		}
 	}
 }
 
