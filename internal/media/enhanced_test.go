@@ -1,17 +1,21 @@
 package media
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/domain"
+	"amdl/internal/wrapper"
 )
 
 func TestSelectEnhancedMediaDoesNotDownloadEncryptedMedia(t *testing.T) {
@@ -106,5 +110,61 @@ func TestSelectEnhancedMediaDoesNotDownloadEncryptedMedia(t *testing.T) {
 	}
 	if len(selected.raw) != 0 {
 		t.Fatalf("download retained %d bytes in memory, want 0", len(selected.raw))
+	}
+}
+
+func TestEnhancedKeySourceFallbackAndFresh(t *testing.T) {
+	var (
+		gotURIs     []string
+		invalidated []string
+		logBuf      bytes.Buffer
+	)
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	d := &Downloader{
+		logger: logger,
+		wrapper: fakeDownloaderWrapper{
+			key: func(_ context.Context, _ string, keyURI string) (wrapper.SampleDecrypter, error) {
+				gotURIs = append(gotURIs, keyURI)
+				return identitySampleDecrypter{}, nil
+			},
+			invalidateKey: func(keyURI string) {
+				invalidated = append(invalidated, keyURI)
+			},
+		},
+	}
+	m := realMedia{d: d}
+	keyOf := m.enhancedKeySource(context.Background(), "song-1", []string{"skd://k1"})
+
+	// Normal lookup for descIndex 1 uses keys[0] without warning or invalidation.
+	if _, err := keyOf(1, false); err != nil {
+		t.Fatalf("keyOf(1, false): %v", err)
+	}
+	if logBuf.Len() != 0 {
+		t.Fatalf("unexpected warn log on valid descIndex: %s", logBuf.String())
+	}
+
+	// Out-of-range descIndex falls back to keys[0] and logs a warning.
+	if _, err := keyOf(2, false); err != nil {
+		t.Fatalf("keyOf(2, false): %v", err)
+	}
+	if !strings.Contains(logBuf.String(), "decrypted them with the first key") {
+		t.Fatalf("missing fallback warning log, got: %q", logBuf.String())
+	}
+
+	// fresh=true invalidates before fetching from the wrapper.
+	if _, err := keyOf(1, true); err != nil {
+		t.Fatalf("keyOf(1, true): %v", err)
+	}
+	if len(invalidated) != 1 || invalidated[0] != "skd://k1" {
+		t.Fatalf("invalidated = %v, want [skd://k1]", invalidated)
+	}
+	if len(gotURIs) != 3 || gotURIs[0] != "skd://k1" || gotURIs[1] != "skd://k1" || gotURIs[2] != "skd://k1" {
+		t.Fatalf("Key URIs = %v, want 3x skd://k1", gotURIs)
+	}
+
+	// Empty key list returns an error rather than calling the wrapper.
+	emptyKeyOf := m.enhancedKeySource(context.Background(), "song-1", nil)
+	if _, err := emptyKeyOf(1, false); err == nil {
+		t.Fatal("empty key list succeeded, want error")
 	}
 }

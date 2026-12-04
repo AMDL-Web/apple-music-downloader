@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -21,6 +22,9 @@ import (
 	"amdl/internal/domain"
 	"amdl/internal/limits"
 	"amdl/internal/wrapper"
+
+	"github.com/Eyevinn/mp4ff/aac"
+	"github.com/Eyevinn/mp4ff/mp4"
 )
 
 func TestDownloadPublishesWaitingUntilGlobalPermitIsGranted(t *testing.T) {
@@ -223,26 +227,57 @@ func TestMediaInFlightBackpressureAndDownloadFailureRelease(t *testing.T) {
 	}
 }
 
+func minimalFragmentedMP4(t *testing.T) []byte {
+	t.Helper()
+	init := mp4.CreateEmptyInit()
+	init.AddEmptyTrack(44100, "audio", "und")
+	if err := init.Moov.Trak.SetAACDescriptor(aac.AAClc, 44100); err != nil {
+		t.Fatal(err)
+	}
+	frag, err := mp4.CreateFragment(1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frag.AddFullSample(mp4.FullSample{
+		Sample: mp4.Sample{Flags: 0x02000000, Dur: 1024, Size: 16},
+		Data:   make([]byte, 16),
+	})
+	var buf bytes.Buffer
+	if err := init.Encode(&buf); err != nil {
+		t.Fatal(err)
+	}
+	if err := frag.Encode(&buf); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
 func TestDecryptLimitIsGlobalAndCanceledWaiterDoesNotEnter(t *testing.T) {
 	cfg := config.Default()
 	cfg.Download.TempDir = t.TempDir()
+	if runtime.GOOS != "windows" {
+		cfg.Tools.FFmpeg = writePipeTestCommand(t, "cat >/dev/null")
+	}
 	rawPath := cfg.Download.TempDir + "/raw.mp4"
-	if err := os.WriteFile(rawPath, []byte("invalid but sufficient to reach decrypt session"), 0o600); err != nil {
+	if err := os.WriteFile(rawPath, minimalFragmentedMP4(t), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	entered, allow := make(chan struct{}, 2), make(chan struct{}, 1)
-	w := fakeDownloaderWrapper{session: func(ctx context.Context, _ string) (wrapper.DecryptSession, error) {
+	w := fakeDownloaderWrapper{key: func(ctx context.Context, _, _ string) (wrapper.SampleDecrypter, error) {
 		entered <- struct{}{}
 		select {
 		case <-allow:
-			return identityDecryptSession{}, nil
+			return identitySampleDecrypter{}, nil
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
 	}}
 	base := newTestDownloader(&Downloader{cfg: cfg, wrapper: w}).withConfig(cfg)
 	base.decryptLimit = limits.NewSemaphore(1)
-	selected := selectedDownloadMedia{encryptedMedia: encryptedMedia{rawPath: rawPath}}
+	selected := selectedDownloadMedia{
+		info:           selectedMediaInfo{Keys: []string{"skd://test"}},
+		encryptedMedia: encryptedMedia{rawPath: rawPath},
+	}
 	call := func(ctx context.Context, d *Downloader) error {
 		return d.downloadEnhancedCodec(ctx, domain.Job{ID: "job"}, &domain.JobItem{ID: "item"}, applemusic.Song{ID: "song"},
 			"alac", trackLyrics{}, nil, cfg.Download.TempDir+"/out.m4a", selected, &recordingReporter{}, func(domain.ItemStatus, string, func(*domain.ItemProgress)) {}, nil)

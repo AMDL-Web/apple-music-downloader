@@ -5,53 +5,58 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
-	"sync"
+	"strings"
 	"testing"
 )
 
-// wrapper-lite answers /key and /m3u8 one at a time behind one mutex, so the
-// client keeps the rest of a burst waiting on its own side.
-func TestKeyAndM3U8ShareOnePlaybackLimit(t *testing.T) {
-	gate := make(chan struct{})
-	inFlight := newCounts()
+func TestStatusJSONContractPreservesAPIFields(t *testing.T) {
 	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		inFlight.add("playback", 1)
-		<-gate
-		inFlight.add("playback", -1)
-		writeReply(w, 0, "SUCCESS", map[string]any{"xor": 1, "m3u8": "#EXTM3U"})
+		writeReply(w, 0, "SUCCESS", map[string]any{
+			"regions":      []string{"us"},
+			"clientCount":  1,
+			"ready":        true,
+			"keyEpoch":     7,
+			"name":         "user@example.com",
+			"capabilities": map[string]any{"key": true, "keyFormats": []string{"aes128cbc"}},
+			"instances":    []map[string]any{{"id": "acct-1", "region": "us", "name": "user@example.com", "ready": true}},
+		})
 	}))
-	waits := watchPermitWaits(c)
-	var wg sync.WaitGroup
-	for i := range 8 {
-		wg.Go(func() {
-			if _, err := c.M3U8(context.Background(), fmt.Sprint(i)); err != nil {
-				t.Error(err)
-			}
-		})
-		wg.Go(func() {
-			session, _ := c.NewDecryptSession(context.Background(), "1")
-			if _, err := session.DecryptFragment(fmt.Sprintf("skd://k%d", i), [][]byte{make([]byte, 16)}); err != nil {
-				t.Error(err)
-			}
-		})
+	st, err := c.Status(context.Background())
+	if err != nil {
+		t.Fatal(err)
 	}
-	// The burst is all in: every permit is taken, the wrapper holds them, and
-	// the rest waits on the client's side. 8 manifests share one manifest
-	// permit, and the 8 keys and the manifest holding it share the playback
-	// permits.
-	inFlight.await(t, "playback", playbackRequestLimit)
-	waits.await(t, c.manifestLimit, 8-manifestRequestLimit)
-	waits.await(t, c.playbackLimit, 8+manifestRequestLimit-playbackRequestLimit)
-	close(gate)
-	wg.Wait()
-	if p := inFlight.max("playback"); p > playbackRequestLimit {
-		t.Fatalf("peak /key + /m3u8 requests in flight = %d, want at most %d", p, playbackRequestLimit)
+	st.Managed = &Managed{
+		Mode:            "serving",
+		Accel:           "native",
+		Guest:           "runtime-abc",
+		Download:        &Download{DoneBytes: 10, TotalBytes: 20},
+		NativeAvailable: true,
+	}
+	raw, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"ready", "logged_in", "regions", "login_supported", "managed"} {
+		if _, ok := decoded[want]; !ok {
+			t.Fatalf("status JSON missing %q: %s", want, raw)
+		}
+	}
+	for _, forbidden := range []string{"instances", "capabilities", "keyEpoch", "name"} {
+		if _, ok := decoded[forbidden]; ok {
+			t.Fatalf("status JSON leaked internal field %q: %s", forbidden, raw)
+		}
+	}
+	if !strings.Contains(string(raw), `"done_bytes":10`) || !strings.Contains(string(raw), `"total_bytes":20`) {
+		t.Fatalf("status JSON missing managed download fields: %s", raw)
 	}
 }
 

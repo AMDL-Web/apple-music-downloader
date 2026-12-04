@@ -11,12 +11,12 @@ import (
 	"slices"
 	"testing"
 
-	"amdl/internal/config"
+	ammp4 "github.com/AMDL-Web/amcore-go/mp4"
 	"github.com/Eyevinn/mp4ff/mp4"
 )
 
-// These tests run the production container code (readInitSegment,
-// prepareDecryptedInit, encodeDecryptedFragment, streamDecryptToWriter) on
+// These tests run the production container code (ammp4.ReadInitSegment,
+// ammp4.PrepareInit, ammp4.EncodeDecryptedFragment, ammp4.DecryptStream) on
 // ffmpeg-made fragmented MP4s. The decrypt-and-decode differential test is
 // mp4_codec_roundtrip_test.go.
 
@@ -41,9 +41,11 @@ func fragmentedAAC(t *testing.T, seconds string, extra ...string) []byte {
 	return raw
 }
 
-// identityDecrypt hands the samples back unchanged: the input is plaintext,
-// or only the container is under test.
-func identityDecrypt(_ string, samples [][]byte) ([][]byte, error) { return samples, nil }
+// identityKeySource returns a SampleDecrypter that leaves samples unchanged:
+// the input is plaintext, or only the container is under test.
+func identityKeySource(_ int, _ bool) (ammp4.SampleDecrypter, error) {
+	return ammp4.SampleDecrypterFunc(func([]byte, ammp4.SampleEncryption) error { return nil }), nil
+}
 
 // [regression] An init segment may carry optional boxes (here a free box)
 // between ftyp and moov; the stream decrypt reads through them to the moov
@@ -57,14 +59,15 @@ func TestStreamDecryptAcceptsOptionalInitBoxesBeforeMoov(t *testing.T) {
 	free := []byte{0, 0, 0, 8, 'f', 'r', 'e', 'e'}
 	withFree := append(append(append([]byte{}, raw[:ftypSize]...), free...), raw[ftypSize:]...)
 
-	init, _, err := readInitSegment(bytes.NewReader(withFree), 0)
+	init, _, err := ammp4.ReadInitSegment(bytes.NewReader(withFree), 0)
 	if err != nil || init.Moov == nil {
-		t.Fatalf("readInitSegment with a free box before moov = %v (moov %v)", err, init != nil && init.Moov != nil)
+		t.Fatalf("ReadInitSegment with a free box before moov = %v (moov %v)", err, init != nil && init.Moov != nil)
 	}
-	p := newMP4Processor(config.Config{})
 	var out bytes.Buffer
-	if err := p.streamDecryptToWriter(context.Background(), bytes.NewReader(withFree), &out, []string{"key"}, identityDecrypt, nil); err != nil {
-		t.Fatalf("streamDecryptToWriter: %v", err)
+	if err := ammp4.DecryptStream(context.Background(), bytes.NewReader(withFree), &out, identityKeySource, ammp4.StreamOptions{
+		Mode: ammp4.OutputPassthrough,
+	}); err != nil {
+		t.Fatalf("DecryptStream: %v", err)
 	}
 	dir := t.TempDir()
 	in, flat := filepath.Join(dir, "in.mp4"), filepath.Join(dir, "out.mp4")
@@ -92,7 +95,7 @@ func TestDecryptedContainerStripsEncryptionStructure(t *testing.T) {
 		"-encryption_key", "76a6c65c5ea762046bd749a2e632ccbb",
 		"-encryption_kid", "a7e61c373e219033c21091fa607bf3b8")
 	r := bufio.NewReader(bytes.NewReader(raw))
-	init, offset, err := readInitSegment(r, 0)
+	init, offset, err := ammp4.ReadInitSegment(r, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +111,7 @@ func TestDecryptedContainerStripsEncryptionStructure(t *testing.T) {
 	init.Moov.Mvex.Trexs[0].DefaultSampleDescriptionIndex = 2
 	trex := init.Moov.Mvex.Trexs[0]
 
-	if err := prepareDecryptedInit(init); err != nil {
+	if _, err := ammp4.PrepareInit(init); err != nil {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
@@ -117,7 +120,7 @@ func TestDecryptedContainerStripsEncryptionStructure(t *testing.T) {
 	}
 	for fi := 0; ; fi++ {
 		var frag *mp4.Fragment
-		frag, offset, err = readNextFragment(r, offset)
+		frag, offset, err = ammp4.ReadNextFragment(r, offset)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -132,7 +135,7 @@ func TestDecryptedContainerStripsEncryptionStructure(t *testing.T) {
 		for i, s := range full {
 			samples[i] = s.Data
 		}
-		if err := encodeDecryptedFragment(&out, fi, frag, samples); err != nil {
+		if err := ammp4.EncodeDecryptedFragment(&out, fi, frag, samples); err != nil {
 			t.Fatal(err)
 		}
 	}
