@@ -1032,7 +1032,7 @@ func artistActionLabel(include string) string {
 	case domain.ArtistIncludeAppearsOn:
 		return "Download appears on"
 	default:
-		return "Download all"
+		return "Download"
 	}
 }
 

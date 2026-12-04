@@ -64,8 +64,8 @@ func TestArtistDownloadAllOffersThePartsOfTheDiscography(t *testing.T) {
 	a.FocusField()
 	tt.Frame()
 
-	// Primary button reflects the active shelf ("All" -> "Download all") and opens confirmation.
-	if err := tt.Click("Download all"); err != nil {
+	// Primary button reflects the active shelf ("All" -> "Download") and opens confirmation.
+	if err := tt.Click("Download"); err != nil {
 		t.Fatalf("no download button: %v in %q", err, tt.Texts())
 	}
 	tt.Frame()
