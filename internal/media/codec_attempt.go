@@ -197,6 +197,26 @@ func (r *trackRun) fetch(ctx context.Context, attempt *codecAttempt, n int, set 
 		attempt.aacLC = download
 		return nil
 	}
+	// When the output path does not depend on codec/quality (the default
+	// template on playlists/stations where early placement skip did not run)
+	// and an existing file would be adopted, check disk BEFORE requesting the
+	// device manifest (/m3u8) or HLS playlists.
+	if !r.target.replace && !d.cfg.Download.OverwriteExisting &&
+		(r.target.fixedPath != "" || (!r.target.extra && !fileNamesQuality(pathPattern(d.cfg, r.target.collectionType)))) {
+		prePath := r.target.outputPath(d.cfg, r.song, attempt.codec, "")
+		if _, exists := r.media.statOutput(prePath); exists {
+			prevCodec := item.Codec
+			item.Codec = ""
+			skip, err := r.claimOutput(ctx, prePath, "")
+			if skip || err != nil {
+				attempt.outPath = prePath
+				attempt.skipped = skip
+				return err
+			}
+			r.output.release()
+			item.Codec = prevCodec
+		}
+	}
 	d.setItemAttempt(ctx, r.reporter, item, "download", n, attempts, fmt.Sprintf("Selecting %s (%d/%d)", codecName, n, attempts))
 	selectStart := time.Now()
 	selected, err := d.selectEnhancedMedia(ctx, r.job, item, r.song, attempt.codec, r.reporter, set)

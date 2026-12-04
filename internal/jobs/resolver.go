@@ -28,6 +28,12 @@ type Catalog interface {
 	ArtistAlbumIDs(ctx context.Context, storefront, artistID, include string) ([]string, error)
 }
 
+// SongAlbumBatchCatalog is an optional extension of Catalog that resolves
+// multiple song IDs to their parent album IDs in batched catalog requests.
+type SongAlbumBatchCatalog interface {
+	SongAlbumIDs(ctx context.Context, storefront string, songIDs []string) (map[string]string, error)
+}
+
 // SetCatalog wires the reads the resolver needs. Without it, adds that need a
 // catalog read (songs without their album, artists) stay pending.
 func (m *Manager) SetCatalog(c Catalog) {
@@ -70,8 +76,10 @@ func (m *Manager) resolver(ctx context.Context, interval time.Duration) {
 	}
 }
 
-// resolvePending resolves the pending adds one at a time, oldest first within
-// each priority class.
+// resolvePending resolves the pending adds, oldest first within each priority
+// class. When multiple PendingSong rows lack an AlbumHint and the catalog
+// supports SongAlbumBatchCatalog, their album IDs are pre-fetched in batches
+// grouped by storefront before walking the rows.
 func (m *Manager) resolvePending(ctx context.Context) {
 	rows, err := m.store.ListPending(ctx, domain.PendingAddPending)
 	if err != nil {
@@ -80,11 +88,59 @@ func (m *Manager) resolvePending(ctx context.Context) {
 		}
 		return
 	}
+	m.prefetchPendingSongAlbums(ctx, rows)
 	for _, row := range rows {
 		if ctx.Err() != nil {
 			return
 		}
 		m.resolveOne(ctx, row)
+	}
+}
+
+func (m *Manager) prefetchPendingSongAlbums(ctx context.Context, rows []domain.PendingAdd) {
+	catalog := m.catalogReads()
+	batch, ok := catalog.(SongAlbumBatchCatalog)
+	if !ok {
+		return
+	}
+	var defaultSF string
+	var defaultLoaded bool
+	byStorefront := make(map[string][]int)
+	for i, row := range rows {
+		if row.Kind != domain.PendingSong || row.AlbumHint != "" || row.CatalogID == "" {
+			continue
+		}
+		sf := row.Storefront
+		if sf == "" {
+			if !defaultLoaded {
+				var err error
+				defaultSF, err = catalog.AccountStorefront(ctx)
+				defaultLoaded = true
+				if err != nil {
+					return
+				}
+			}
+			sf = defaultSF
+		}
+		byStorefront[sf] = append(byStorefront[sf], i)
+	}
+	for sf, idxs := range byStorefront {
+		if len(idxs) <= 1 || ctx.Err() != nil {
+			continue
+		}
+		songIDs := make([]string, 0, len(idxs))
+		for _, idx := range idxs {
+			songIDs = append(songIDs, rows[idx].CatalogID)
+		}
+		albumIDs, err := batch.SongAlbumIDs(ctx, sf, songIDs)
+		if err != nil || len(albumIDs) == 0 {
+			continue
+		}
+		for _, idx := range idxs {
+			if albumID := albumIDs[rows[idx].CatalogID]; albumID != "" {
+				rows[idx].AlbumHint = albumID
+			}
+		}
 	}
 }
 

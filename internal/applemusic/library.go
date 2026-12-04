@@ -6,10 +6,14 @@ import (
 	"fmt"
 	"net/url"
 	"strconv"
+	"strings"
 )
 
 // maxLibraryPageLimit is Apple's per-request ceiling for library collections.
-const maxLibraryPageLimit = 100
+const (
+	maxLibraryPageLimit      = 100
+	maxLibraryAlbumBatchSize = 25
+)
 
 // LibrarySong is one song in the signed-in user's library, carrying the
 // library album it belongs to.
@@ -130,4 +134,48 @@ func (c *CatalogClient) LibraryAlbumCatalogURL(ctx context.Context, mediaUserTok
 		return "", false, nil
 	}
 	return resp.Data[0].Attributes.URL, true, nil
+}
+
+// LibraryAlbumsCatalogURLs resolves multiple library album IDs in chunks via
+// GET /v1/me/library/albums?ids=...&include=catalog. Each ID present in Apple's
+// response appears in the returned map — with its catalog URL when it has a
+// catalog counterpart, or "" when the library album has none. IDs whose chunk
+// failed (or that Apple omitted) are absent from the returned map so callers
+// can fall back to LibraryAlbumCatalogURL per album for exact error handling.
+func (c *CatalogClient) LibraryAlbumsCatalogURLs(ctx context.Context, mediaUserToken string, libraryAlbumIDs []string) (map[string]string, error) {
+	if mediaUserToken == "" {
+		return nil, fmt.Errorf("reading the library requires a media-user-token")
+	}
+	unique := dedupeNonEmpty(libraryAlbumIDs)
+	out := make(map[string]string, len(unique))
+	if len(unique) == 0 {
+		return out, nil
+	}
+	endpoint := ampAPIBase + "/v1/me/library/albums"
+	for start := 0; start < len(unique); start += maxLibraryAlbumBatchSize {
+		chunk := unique[start:min(start+maxLibraryAlbumBatchSize, len(unique))]
+		params := url.Values{}
+		params.Set("ids", strings.Join(chunk, ","))
+		params.Set("include", "catalog")
+		var resp libraryListResponse
+		if err := c.getWithUserToken(ctx, endpoint, params, mediaUserToken, &resp); err != nil {
+			if ctx.Err() != nil || IsUserTokenRejected(err) {
+				return nil, err
+			}
+			// Leave this chunk absent so the caller falls back per album and
+			// preserves exact per-album retry / non-retryable tracking.
+			continue
+		}
+		for _, raw := range resp.Data {
+			if raw.ID == "" {
+				continue
+			}
+			catalogURL := ""
+			if catalog := raw.Relationships.Catalog.Data; len(catalog) > 0 {
+				catalogURL = catalog[0].Attributes.URL
+			}
+			out[raw.ID] = catalogURL
+		}
+	}
+	return out, nil
 }

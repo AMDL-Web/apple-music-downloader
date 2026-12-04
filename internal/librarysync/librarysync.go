@@ -34,6 +34,7 @@ import (
 	"amdl/internal/config"
 	"amdl/internal/domain"
 	"amdl/internal/jobs"
+	"amdl/internal/limits"
 	"amdl/internal/usertoken"
 )
 
@@ -256,6 +257,7 @@ func (w *Watcher) RunOnce(ctx context.Context, accountID string) {
 }
 
 func (w *Watcher) runOnce(ctx context.Context, st *accountState, region string) {
+	ctx = limits.WithPriority(ctx, limits.BackgroundPriority)
 	token := w.tokens.Account(w.cfg.Get(), st.id).Value
 	if token == "" {
 		// Not an error worth repeating every tick: nothing is broken, the

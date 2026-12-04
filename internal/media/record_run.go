@@ -114,8 +114,29 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 		return err
 	}
 	if plan.Scope == jobs.ScopeLyrics {
+		var needMeta []applemusic.Song
 		for _, run := range runs {
 			run.lyricsOnly = true
+			if !run.initial.HasLyrics {
+				needMeta = append(needMeta, run.initial)
+			}
+		}
+		if len(needMeta) > 1 && len(runs) > 0 {
+			runs[0].metadata.prefetchSongs(ctx, needMeta)
+		}
+	} else if len(runs) > 1 {
+		// Batch-prefetch song metadata (and playlist albums) only for tracks
+		// that will not be immediately adopted from disk.
+		metadata := runs[0].metadata
+		needed := make([]applemusic.Song, 0, len(runs))
+		for _, run := range runs {
+			if !run.isAlreadyOnDisk() {
+				needed = append(needed, run.initial)
+			}
+		}
+		prefetched := metadata.prefetchSongs(ctx, needed)
+		if parsed.Type == applemusic.TypePlaylist && len(prefetched) > 1 {
+			metadata.prefetchAlbums(ctx, prefetched)
 		}
 	}
 	log := logging.FromContext(ctx, d.logger)
@@ -482,7 +503,23 @@ func (r *trackRun) reportLyrics(ctx context.Context, err error) {
 func (r *trackRun) refreshLyrics(ctx context.Context) error {
 	set := r.stageSetter(ctx)
 	set(domain.ItemResolving, "resolving metadata", nil)
-	if err := r.resolveMetadata(ctx); err != nil {
+	if r.initial.ID != "" && r.initial.HasLyrics {
+		// Record runs just fetched fresh track metadata via resolveRecord; when
+		// it already reports HasLyrics, reuse it directly rather than issuing a
+		// redundant per-track SongMetadata request. Tracks with HasLyrics=false
+		// still refresh through SongMetadata in case Apple added lyrics.
+		r.song = r.initial
+		r.item.Title = firstNonEmpty(r.song.Name, r.item.Title)
+		r.item.Artist = firstNonEmpty(r.song.ArtistName, r.item.Artist)
+		r.item.Album = firstNonEmpty(r.song.AlbumName, r.item.Album)
+		if r.song.DurationInMillis > 0 {
+			r.item.DurationMS = r.song.DurationInMillis
+		}
+		r.item.ArtworkURL = firstNonEmpty(r.song.ArtworkURL, r.song.AlbumArtworkURL, r.item.ArtworkURL)
+		r.item.HasLyrics = r.song.HasLyrics
+		markResolved(&r.item.Progress)
+		_ = r.reporter.UpdateItem(ctx, &r.item)
+	} else if err := r.resolveMetadata(ctx); err != nil {
 		return err
 	}
 	path := r.target.fixedPath

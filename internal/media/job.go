@@ -186,6 +186,25 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 		return err
 	}
 	metadata := newTrackMetadataResolver(d, parsed.Storefront)
+	if parsed.Type != applemusic.TypeSong && len(tracks) > 1 {
+		backend := d.backend()
+		needed := make([]applemusic.Song, 0, len(tracks))
+		for i := range tracks {
+			if finished[i] {
+				continue
+			}
+			if outPath, ok := targets[i].earlySkipPath(d.cfg, tracks[i]); ok {
+				if _, exists := backend.statOutput(outPath); exists {
+					continue
+				}
+			}
+			needed = append(needed, tracks[i])
+		}
+		prefetched := metadata.prefetchSongs(ctx, needed)
+		if (parsed.Type == applemusic.TypePlaylist || parsed.Type == applemusic.TypeStation) && len(prefetched) > 1 {
+			metadata.prefetchAlbums(ctx, prefetched)
+		}
+	}
 
 	log := logging.FromContext(ctx, d.logger)
 	return runTrackTasksBounded(ctx, log, len(tracks), finished, d.trackLookaheadLimit(), false, func(trackCtx context.Context, i int) error {

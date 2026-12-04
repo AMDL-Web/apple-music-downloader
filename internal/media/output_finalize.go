@@ -52,8 +52,18 @@ func (r *trackRun) handleExistingOutput(ctx context.Context, outPath string) (bo
 func (r *trackRun) adoptExisting(ctx context.Context, outPath string, size int64) {
 	item := &r.item
 	r.media.discardCheckpoint(r.owner, outPath)
-	if codec, same := adoptedCodec(r.media.outputEntry(outPath), item.Codec); !same {
+	info := r.media.outputInfo(outPath)
+	if item.Codec == "" && info.codec != "" {
+		item.Codec = info.codec
+		item.BitDepth = info.bitDepth
+		item.SampleRate = info.sampleRate
+		item.Bitrate = info.bitrate
+		r.quality = info.quality
+	} else if codec, same := adoptedCodec(info.entry, item.Codec); !same {
 		item.Codec, item.BitDepth, item.SampleRate, item.Bitrate, r.quality = codec, 0, 0, 0, ""
+		if codec == "alac" && info.bitDepth > 0 && info.sampleRate > 0 {
+			item.BitDepth, item.SampleRate, r.quality = info.bitDepth, info.sampleRate, info.quality
+		}
 	}
 	item.OutputPath = domain.AbsolutePath(outPath)
 	item.Status = domain.ItemSkipped
@@ -122,6 +132,7 @@ type trackOutput struct {
 	reporter jobs.Reporter
 	song     applemusic.Song
 	codec    string
+	quality  string
 	lyrics   trackLyrics
 	cover    []byte
 	staged   stagedFile
@@ -199,6 +210,10 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 	// at outPath is replaced in the same rename.
 	staged := out.staged
 	staged.codec = out.codec
+	staged.quality = out.quality
+	staged.bitDepth = out.item.BitDepth
+	staged.sampleRate = out.item.SampleRate
+	staged.bitrate = out.item.Bitrate
 	commitStart := time.Now()
 	size, err := backend.commit(staged, out.outPath)
 	if out.timings != nil {

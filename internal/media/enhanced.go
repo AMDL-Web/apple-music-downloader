@@ -315,7 +315,8 @@ func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, 
 
 	return d.finalizeTrackOutput(ctx, backend, trackOutput{
 		job: job, item: item, reporter: reporter, song: song, codec: codec,
-		lyrics: lyrics, cover: cover, staged: staged, outPath: outPath,
+		quality: qualityLabel(selected.info),
+		lyrics:  lyrics, cover: cover, staged: staged, outPath: outPath,
 		labels: enhancedOutputLabels, allowALACRepair: codec == "alac",
 		timings: timings,
 	}, set)

@@ -14,8 +14,17 @@ type albumMetadataResult struct {
 	err   error
 }
 
-// trackMetadataResolver lives for one job. It keeps the intentional per-track
-// song refresh while coalescing album enrichment shared by playlist tracks.
+type songBatchCatalog interface {
+	SongsBatch(ctx context.Context, storefront string, ids []string) (map[string]applemusic.Song, error)
+}
+
+type albumBatchCatalog interface {
+	AlbumsBatch(ctx context.Context, storefront string, ids []string) (map[string]applemusic.Collection, error)
+}
+
+// trackMetadataResolver lives for one job. It batches song and album reads when
+// the underlying catalog supports batch endpoints, while keeping per-track
+// fallback and coalescing album enrichment shared by playlist tracks.
 // Album and artist jobs already carry that enrichment in their resolved track
 // values, so those paths never read the same album again here.
 type trackMetadataResolver struct {
@@ -23,6 +32,7 @@ type trackMetadataResolver struct {
 	storefront string
 
 	mu     sync.Mutex
+	songs  map[string]applemusic.Song
 	albums map[string]*albumMetadataResult
 }
 
@@ -30,8 +40,100 @@ func newTrackMetadataResolver(d *Downloader, storefront string) *trackMetadataRe
 	return &trackMetadataResolver{
 		downloader: d,
 		storefront: storefront,
+		songs:      make(map[string]applemusic.Song),
 		albums:     make(map[string]*albumMetadataResult),
 	}
+}
+
+// prefetchSongs batch-fetches song metadata in chunks of 64 when the catalog
+// supports SongsBatch. Failures are best-effort and leave individual tracks to
+// fall back through SongMetadata with normal retry reporting.
+func (r *trackMetadataResolver) prefetchSongs(ctx context.Context, tracks []applemusic.Song) []applemusic.Song {
+	if len(tracks) <= 1 || r.downloader == nil || r.downloader.catalog == nil {
+		return nil
+	}
+	bc, ok := r.downloader.catalog.(songBatchCatalog)
+	if !ok {
+		return nil
+	}
+	r.mu.Lock()
+	ids := make([]string, 0, len(tracks))
+	seen := make(map[string]struct{}, len(tracks))
+	for _, t := range tracks {
+		if t.ID == "" {
+			continue
+		}
+		if _, cached := r.songs[t.ID]; cached {
+			continue
+		}
+		if _, dup := seen[t.ID]; dup {
+			continue
+		}
+		seen[t.ID] = struct{}{}
+		ids = append(ids, t.ID)
+	}
+	r.mu.Unlock()
+	if len(ids) <= 1 {
+		return nil
+	}
+	fetched, err := bc.SongsBatch(ctx, r.storefront, ids)
+	if len(fetched) == 0 || (err != nil && ctx.Err() != nil) {
+		return nil
+	}
+	out := make([]applemusic.Song, 0, len(fetched))
+	r.mu.Lock()
+	for id, s := range fetched {
+		r.songs[id] = s
+		out = append(out, s)
+	}
+	r.mu.Unlock()
+	return out
+}
+
+// prefetchAlbums batch-fetches albums in chunks of 12 (for playlists/stations
+// whose tracks need album enrichment) when the catalog supports AlbumsBatch.
+func (r *trackMetadataResolver) prefetchAlbums(ctx context.Context, songs []applemusic.Song) {
+	if len(songs) <= 1 || r.downloader == nil || r.downloader.catalog == nil {
+		return
+	}
+	bc, ok := r.downloader.catalog.(albumBatchCatalog)
+	if !ok {
+		return
+	}
+	r.mu.Lock()
+	ids := make([]string, 0, len(songs))
+	seen := make(map[string]struct{}, len(songs))
+	for _, s := range songs {
+		if s.AlbumID == "" {
+			continue
+		}
+		if _, cached := r.albums[s.AlbumID]; cached {
+			continue
+		}
+		if _, dup := seen[s.AlbumID]; dup {
+			continue
+		}
+		seen[s.AlbumID] = struct{}{}
+		ids = append(ids, s.AlbumID)
+	}
+	r.mu.Unlock()
+	if len(ids) <= 1 {
+		return
+	}
+	fetched, err := bc.AlbumsBatch(ctx, r.storefront, ids)
+	if len(fetched) == 0 || (err != nil && ctx.Err() != nil) {
+		return
+	}
+	r.mu.Lock()
+	for id, alb := range fetched {
+		if _, exists := r.albums[id]; exists {
+			continue
+		}
+		done := make(chan struct{})
+		close(done)
+		r.albums[id] = &albumMetadataResult{done: done, album: alb}
+	}
+	r.mu.Unlock()
 }
 
 func (r *trackMetadataResolver) song(ctx context.Context, initial applemusic.Song, collectionType applemusic.URLType) (applemusic.Song, error) {
@@ -43,12 +145,18 @@ func (r *trackMetadataResolver) song(ctx context.Context, initial applemusic.Son
 		return initial, nil
 	}
 
-	// CatalogClient owns the process-wide Apple request gate; do not layer a
-	// second metadata limiter here or a track could hold one global resource
-	// while waiting for another.
-	song, err := r.downloader.catalog.SongMetadata(ctx, r.storefront, initial.ID)
-	if err != nil {
-		return applemusic.Song{}, err
+	r.mu.Lock()
+	song, prefetched := r.songs[initial.ID]
+	r.mu.Unlock()
+	if !prefetched {
+		// CatalogClient owns the process-wide Apple request gate; do not layer a
+		// second metadata limiter here or a track could hold one global resource
+		// while waiting for another.
+		var err error
+		song, err = r.downloader.catalog.SongMetadata(ctx, r.storefront, initial.ID)
+		if err != nil {
+			return applemusic.Song{}, err
+		}
 	}
 	song = mergeResolvedSong(song, initial)
 	if collectionType == applemusic.TypeAlbum || collectionType == applemusic.TypeArtist {

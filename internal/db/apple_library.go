@@ -78,29 +78,121 @@ func appleLibraryFingerprint(it domain.AppleLibraryItem) string {
 // item's.
 func (s *Store) UpsertAppleLibraryItems(ctx context.Context, accountID, kind string, items []domain.AppleLibraryItem, runID string, setOrder bool) (AppleLibraryUpsert, error) {
 	var out AppleLibraryUpsert
+	if len(items) == 0 {
+		return out, nil
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return out, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	stamp := formatTime(now())
+
+	type existingRow struct {
+		fp         string
+		addOrder   int64
+		artworkURL string
+	}
+	existing := make(map[string]existingRow, len(items))
+	uniqueIDs := make([]string, 0, len(items))
+	seenLookup := make(map[string]struct{}, len(items))
+	for _, it := range items {
+		if _, dup := seenLookup[it.ID]; dup {
+			continue
+		}
+		seenLookup[it.ID] = struct{}{}
+		uniqueIDs = append(uniqueIDs, it.ID)
+	}
+	for start := 0; start < len(uniqueIDs); start += 500 {
+		chunk := uniqueIDs[start:min(start+500, len(uniqueIDs))]
+		args := make([]any, 0, len(chunk)+2)
+		args = append(args, accountID, kind)
+		for _, id := range chunk {
+			args = append(args, id)
+		}
+		rows, err := tx.QueryContext(ctx,
+			`SELECT item_id, fingerprint, add_order, artwork_url FROM apple_library_items WHERE account_id=? AND kind=? AND item_id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")+`)`,
+			args...)
+		if err != nil {
+			return out, err
+		}
+		for rows.Next() {
+			var id string
+			var row existingRow
+			if err := rows.Scan(&id, &row.fp, &row.addOrder, &row.artworkURL); err != nil {
+				rows.Close()
+				return out, err
+			}
+			existing[id] = row
+		}
+		if err := rows.Close(); err != nil {
+			return out, err
+		}
+	}
+
+	type upsertEntry struct {
+		item domain.AppleLibraryItem
+		fp   string
+	}
+	var seenOnlyIDs []string
+	var toUpsert []upsertEntry
+	seenOnlySet := make(map[string]struct{}, len(items))
 	for _, it := range items {
 		fp := appleLibraryFingerprint(it)
-		var oldFP string
-		err := tx.QueryRowContext(ctx, `SELECT fingerprint FROM apple_library_items WHERE account_id=? AND kind=? AND item_id=?`, accountID, kind, it.ID).Scan(&oldFP)
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
+		old, exists := existing[it.ID]
+		if !exists {
 			out.Added++
-		case err != nil:
-			return out, err
-		case oldFP != fp:
-			out.Changed++
+			existing[it.ID] = existingRow{fp: fp, addOrder: it.AddOrder, artworkURL: it.ArtworkURL}
+			toUpsert = append(toUpsert, upsertEntry{item: it, fp: fp})
+			continue
 		}
+		if old.fp != fp {
+			out.Changed++
+			nextOrder := old.addOrder
+			if setOrder {
+				nextOrder = it.AddOrder
+			}
+			existing[it.ID] = existingRow{fp: fp, addOrder: nextOrder, artworkURL: it.ArtworkURL}
+			toUpsert = append(toUpsert, upsertEntry{item: it, fp: fp})
+			continue
+		}
+		if (setOrder && old.addOrder != it.AddOrder) || old.artworkURL != it.ArtworkURL {
+			nextOrder := old.addOrder
+			if setOrder {
+				nextOrder = it.AddOrder
+			}
+			existing[it.ID] = existingRow{fp: fp, addOrder: nextOrder, artworkURL: it.ArtworkURL}
+			toUpsert = append(toUpsert, upsertEntry{item: it, fp: fp})
+			continue
+		}
+		if _, dup := seenOnlySet[it.ID]; !dup {
+			seenOnlySet[it.ID] = struct{}{}
+			seenOnlyIDs = append(seenOnlyIDs, it.ID)
+		}
+	}
+
+	// Bulk-touch seen_run on completely unchanged rows in chunked IN statements
+	// so steady-state full syncs avoid rewriting every column and index.
+	for start := 0; start < len(seenOnlyIDs); start += 500 {
+		chunk := seenOnlyIDs[start:min(start+500, len(seenOnlyIDs))]
+		args := make([]any, 0, len(chunk)+3)
+		args = append(args, runID, accountID, kind)
+		for _, id := range chunk {
+			args = append(args, id)
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE apple_library_items SET seen_run=? WHERE account_id=? AND kind=? AND item_id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")+`)`,
+			args...); err != nil {
+			return out, err
+		}
+	}
+
+	if len(toUpsert) > 0 {
+		stamp := formatTime(now())
 		orderUpdate := `add_order`
 		if setOrder {
 			orderUpdate = `excluded.add_order`
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO apple_library_items (account_id,`+appleLibraryColumns+`,fingerprint,seen_run,updated_at)
+		stmt, err := tx.PrepareContext(ctx, `INSERT INTO apple_library_items (account_id,`+appleLibraryColumns+`,fingerprint,seen_run,updated_at)
 			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(account_id,kind,item_id) DO UPDATE SET catalog_id=excluded.catalog_id, url=excluded.url, name=excluded.name,
 				artist_name=excluded.artist_name, album_name=excluded.album_name, artwork_url=excluded.artwork_url,
@@ -109,11 +201,19 @@ func (s *Store) UpsertAppleLibraryItems(ctx context.Context, accountID, kind str
 				disc_number=excluded.disc_number, date_added=excluded.date_added, last_modified=excluded.last_modified,
 				version_hash=excluded.version_hash, playlist_kind=excluded.playlist_kind, add_order=`+orderUpdate+`,
 				fingerprint=excluded.fingerprint, seen_run=excluded.seen_run,
-				updated_at=CASE WHEN fingerprint=excluded.fingerprint THEN updated_at ELSE excluded.updated_at END`,
-			accountID, kind, it.ID, it.CatalogID, it.URL, it.Name, it.ArtistName, it.AlbumName, it.ArtworkURL, it.Description,
-			it.Genre, it.ReleaseDate, it.TrackCount, it.DurationMS, it.TrackNumber, it.DiscNumber, it.DateAdded,
-			it.LastModified, it.VersionHash, it.PlaylistKind, it.AddOrder, fp, runID, stamp); err != nil {
+				updated_at=CASE WHEN fingerprint=excluded.fingerprint THEN updated_at ELSE excluded.updated_at END`)
+		if err != nil {
 			return out, err
+		}
+		defer stmt.Close()
+		for _, entry := range toUpsert {
+			it := entry.item
+			if _, err := stmt.ExecContext(ctx,
+				accountID, kind, it.ID, it.CatalogID, it.URL, it.Name, it.ArtistName, it.AlbumName, it.ArtworkURL, it.Description,
+				it.Genre, it.ReleaseDate, it.TrackCount, it.DurationMS, it.TrackNumber, it.DiscNumber, it.DateAdded,
+				it.LastModified, it.VersionHash, it.PlaylistKind, it.AddOrder, entry.fp, runID, stamp); err != nil {
+				return out, err
+			}
 		}
 	}
 	return out, tx.Commit()

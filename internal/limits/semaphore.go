@@ -12,6 +12,11 @@ import (
 type priorityKey struct{}
 type subpriorityKey struct{}
 
+// BackgroundPriority is the lowest priority rank for background sync tasks so
+// they never outrank interactive API requests (untagged) or active download
+// jobs (tagged with their creation timestamp) when shared pools are contended.
+const BackgroundPriority int64 = math.MaxInt64 - 1
+
 // WithPriority tags ctx so every pool Acquire made through it competes at the
 // given rank: lower values win contended permits first, equal values keep
 // their arrival order. The jobs manager stamps each running job's context

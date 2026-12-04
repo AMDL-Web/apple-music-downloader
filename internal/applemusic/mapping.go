@@ -57,12 +57,15 @@ func (s Song) DisplayArtwork() (string, ArtworkColors) {
 }
 
 func mapSong(raw catalogSongData) Song {
+	hasTimeSynced := raw.Attributes.HasTimeSyncedLyrics != nil && *raw.Attributes.HasTimeSyncedLyrics
+	plainLyricsOnly := raw.Attributes.HasLyrics && raw.Attributes.HasTimeSyncedLyrics != nil && !*raw.Attributes.HasTimeSyncedLyrics
 	s := Song{
 		ID: raw.ID, Name: raw.Attributes.Name, ArtistName: raw.Attributes.ArtistName, Artists: artistNames(raw.Relationships.Artists.Data), AlbumName: raw.Attributes.AlbumName,
 		ComposerName: raw.Attributes.ComposerName, GenreNames: raw.Attributes.GenreNames, ReleaseDate: raw.Attributes.ReleaseDate,
 		TrackNumber: raw.Attributes.TrackNumber, DiscNumber: raw.Attributes.DiscNumber, ISRC: raw.Attributes.ISRC,
 		DurationInMillis: raw.Attributes.DurationInMillis,
-		ContentRating:    raw.Attributes.ContentRating, HasLyrics: raw.Attributes.HasLyrics || raw.Attributes.HasTimeSyncedLyrics,
+		ContentRating:    raw.Attributes.ContentRating, HasLyrics: raw.Attributes.HasLyrics || hasTimeSynced,
+		PlainLyricsOnly:    plainLyricsOnly,
 		AppleDigitalMaster: raw.Attributes.IsAppleDigitalMaster,
 		HiResLossless:      slices.Contains(raw.Attributes.AudioTraits, "hi-res-lossless"),
 		AudioTraits:        raw.Attributes.AudioTraits, URL: raw.Attributes.URL,
