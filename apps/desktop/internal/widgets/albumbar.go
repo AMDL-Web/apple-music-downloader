@@ -20,7 +20,9 @@ type AlbumBar struct {
 	Live, Track ui.Color
 	// Resolving draws moving stripes while the job has no tracks yet.
 	Resolving bool
-	Height    float32
+	// Still holds resolving stripes in place while scrolling or transitioning.
+	Still  bool
+	Height float32
 }
 
 // albumCellMin is the narrowest a cell may be: below it the bar is drawn
@@ -39,7 +41,7 @@ func (b AlbumBar) Show(c *ui.Context, key any) ui.Element {
 	// The solid fill eases out to its new end, so a newly lit cell sweeps in.
 	d.done = el.AnimateTo("done", float32(b.Album.Done), stageAnimation)
 	d.b, d.h = b, h
-	d.reduce = c.Preferences().ReduceMotion
+	d.reduce = b.Still || c.Preferences().ReduceMotion
 	el.Draw(d.fn)
 	return el
 }

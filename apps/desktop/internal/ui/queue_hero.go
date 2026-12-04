@@ -12,7 +12,7 @@ import (
 )
 
 // hero is the band of the download under way: the cover, the album in big
-// type, its stage bar and the percent, all in the album's colors.
+// type, its album bar and the percent, all in the album's colors.
 func (a *App) hero(c *ui.Context, k *Tokens, j *store.Job, compact bool) {
 	size := float32(heroCover)
 	var video *ui.VideoPlayer
@@ -41,7 +41,9 @@ func (a *App) hero(c *ui.Context, k *Tokens, j *store.Job, compact bool) {
 		names.Children(func() {
 			ui.Column(c).Gap(10).Children(func() { a.heroNames(c, k, j, "", hc, compact, a.heroNamesW[heroNow]) })
 			ui.Column(c).MaxWidth(600).Gap(6).Margin(6, 0, 0, 0).Children(func() {
-				widgets.StageBar{Stages: j.Stages, Color: hc.accent, Track: k.Track, Height: 10, Gap: 3, Running: true, Still: a.scrolling(c)}.Show(c, "hero-bar")
+				al, resolving := a.jobAlbum(j)
+				widgets.AlbumBar{Album: al, Completed: k.OK, Skipped: k.Skip, Failed: k.Bad, Cancelled: k.Muted, Working: hc.accent,
+					Live: hc.title.Alpha(0.38), Track: hc.title.Alpha(0.16), Resolving: resolving, Still: a.scrolling(c), Height: 10}.Show(c, "hero-bar")
 				ui.Row(c).Children(func() {
 					mono(c, a.heroProgressText(j), 11.5).TextColor(hc.meta)
 					ui.Spacer(c)

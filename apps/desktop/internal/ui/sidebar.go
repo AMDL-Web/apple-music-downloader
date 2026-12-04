@@ -370,7 +370,9 @@ func (a *App) nowCard(c *ui.Context, k *Tokens, j *store.Job) {
 				line += " · " + format.Rate(sp)
 			}
 			mono(c, line, 10.5).TextColor(k.Muted).Margin(0, 0, 4, 0)
-			widgets.StageBar{Stages: j.Stages, Color: accent, Track: k.Track, Height: 3, Running: true, Still: a.scrolling(c)}.Show(c, "now-bar")
+			al, resolving := a.jobAlbum(j)
+			widgets.AlbumBar{Album: al, Completed: k.OK, Skipped: k.Skip, Failed: k.Bad, Cancelled: k.Muted, Working: accent,
+				Live: k.Fg.Alpha(0.32), Track: k.Track, Resolving: resolving, Still: a.scrolling(c), Height: 3}.Show(c, "now-bar")
 		})
 	})
 }
