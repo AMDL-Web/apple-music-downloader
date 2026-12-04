@@ -126,42 +126,9 @@ func (m *Manager) DownloadRecord(ctx context.Context, r RecordDownload) (RecordD
 	return RecordDownloadResult{}, nil
 }
 
-// requestSlots adds the codec slot to the asked-for tracks of a record.
+// requestSlots adds the codec slot to the asked-for tracks of a record in one transaction.
 func (m *Manager) requestSlots(ctx context.Context, r RecordDownload, now time.Time) error {
-	songs := r.SongIDs
-	if len(songs) == 0 {
-		files, err := m.store.ListFiles(ctx, r.Kind, r.ID)
-		if err != nil {
-			return err
-		}
-		for _, f := range files {
-			if f.Slot == domain.SlotMain {
-				songs = append(songs, f.SongID)
-			}
-		}
-	}
-	var firstErr error
-	took := 0
-	for _, song := range songs {
-		err := m.store.RequestSlot(ctx, domain.FileKey{OwnerKind: r.Kind, OwnerID: r.ID, SongID: song, Slot: r.Codec}, now)
-		switch {
-		case err == nil:
-			took++
-		case errors.Is(err, db.ErrMainNotDone), errors.Is(err, db.ErrQualityPresent), errors.Is(err, db.ErrFileNotFound):
-			if firstErr == nil || errors.Is(firstErr, db.ErrFileNotFound) {
-				firstErr = err
-			}
-		default:
-			return err
-		}
-	}
-	if took == 0 {
-		if firstErr == nil || errors.Is(firstErr, db.ErrFileNotFound) {
-			return db.ErrMainNotDone
-		}
-		return firstErr
-	}
-	return nil
+	return m.store.RequestSlots(ctx, r.Kind, r.ID, r.SongIDs, r.Codec, now)
 }
 
 // ResetSelection is a reset of every record a filter selects (POST
@@ -193,25 +160,15 @@ func (m *Manager) ResetMany(ctx context.Context, sel ResetSelection) (ResetSelec
 	}
 	var refs []domain.ResourceRef
 	for _, kind := range sel.Kinds {
-		switch kind {
-		case domain.ResourceAlbum:
-			items, _, err := m.store.ListAlbums(ctx, filter)
-			if err != nil {
-				return out, err
-			}
-			for _, it := range items {
-				refs = append(refs, domain.ResourceRef{Kind: kind, ID: it.Record.ID})
-			}
-		case domain.ResourcePlaylist:
-			items, _, err := m.store.ListPlaylists(ctx, filter)
-			if err != nil {
-				return out, err
-			}
-			for _, it := range items {
-				refs = append(refs, domain.ResourceRef{Kind: kind, ID: it.Record.ID})
-			}
-		default:
+		if kind != domain.ResourceAlbum && kind != domain.ResourcePlaylist {
 			return out, fmt.Errorf("unknown record kind %q", kind)
+		}
+		ids, err := m.store.ListRecordIDs(ctx, kind, filter)
+		if err != nil {
+			return out, err
+		}
+		for _, id := range ids {
+			refs = append(refs, domain.ResourceRef{Kind: kind, ID: id})
 		}
 	}
 	for _, ref := range refs {

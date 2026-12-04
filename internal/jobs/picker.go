@@ -67,50 +67,56 @@ func (m *Manager) pickOnce(ctx context.Context) {
 }
 
 // pickRecords queues a run for each record of a list ListEligibleRecords
-// read before m.mu, rechecking each under it.
+// read before m.mu, rechecking each under a per-record lock so long picker
+// passes never stall concurrent API operations (Cancel, Move, Delete).
 func (m *Manager) pickRecords(ctx context.Context, refs []db.RecordRef, now time.Time) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	for _, ref := range refs {
 		if ctx.Err() != nil {
 			return
 		}
-		if b, held := m.backoff[recordKey{ref.Kind, ref.ID}]; held && (b.givenUp || now.Before(b.until)) {
-			continue
-		}
-		// The list was read before m.mu: a Pause since then has stopped the
-		// record's run, so without this check the record would get a new one.
-		if st, err := m.recordStatus(ctx, ref.Kind, ref.ID); err != nil || st.paused || st.catalog != domain.CatalogOK {
-			continue
-		}
-		// A run that ended since may have done the work the list saw, so
-		// without this check the record would get an empty run.
-		if needs, err := m.store.RecordNeedsRun(ctx, ref.Kind, ref.ID, now); err != nil || !needs {
-			continue
-		}
-		job, created, err := m.queueRecordRunLocked(ctx, ref.Kind, ref.ID, m.pickTrigger(ctx, ref), nil)
-		switch {
-		case errors.Is(err, ErrQueueFull):
+		if queueFull := m.pickOne(ctx, ref, now); queueFull {
 			return
-		case err != nil:
-			m.logger.Error("queue a run for a record", "resource_kind", ref.Kind, "resource_id", ref.ID, "error", err)
-		case created:
-			m.logger.Info("job queued", "job_id", job.ID, "resource_kind", ref.Kind, "resource_id", ref.ID, "trigger", job.Trigger)
 		}
 	}
+}
+
+func (m *Manager) pickOne(ctx context.Context, ref db.RecordRef, now time.Time) (queueFull bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.waiting.admitted() >= m.capacity {
+		return true
+	}
+	if b, held := m.backoff[recordKey{ref.Kind, ref.ID}]; held && (b.givenUp || now.Before(b.until)) {
+		return false
+	}
+	// The list was read before m.mu: a Pause since then has stopped the
+	// record's run, so without this check the record would get a new one.
+	if st, err := m.recordStatus(ctx, ref.Kind, ref.ID); err != nil || st.paused || st.catalog != domain.CatalogOK {
+		return false
+	}
+	// A run that ended since may have done the work the list saw, so
+	// without this check the record would get an empty run.
+	if needs, err := m.store.RecordNeedsRun(ctx, ref.Kind, ref.ID, now); err != nil || !needs {
+		return false
+	}
+	job, created, err := m.queueRecordRunLocked(ctx, ref.Kind, ref.ID, m.pickTrigger(ctx, ref), nil)
+	switch {
+	case errors.Is(err, ErrQueueFull):
+		return true
+	case err != nil:
+		m.logger.Error("queue a run for a record", "resource_kind", ref.Kind, "resource_id", ref.ID, "error", err)
+	case created:
+		m.logger.Info("job queued", "job_id", job.ID, "resource_kind", ref.Kind, "resource_id", ref.ID, "trigger", job.Trigger)
+	}
+	return false
 }
 
 // pickTrigger is the trigger of a run the picker queues: retry when a slot
 // of the record failed before, else what the record's class says it was
 // added by.
 func (m *Manager) pickTrigger(ctx context.Context, ref db.RecordRef) domain.RunTrigger {
-	files, err := m.store.ListFiles(ctx, ref.Kind, ref.ID)
-	if err == nil {
-		for _, f := range files {
-			if f.AudioState == domain.AudioFailed {
-				return domain.TriggerRetry
-			}
-		}
+	if hasFailed, err := m.store.HasFailedFile(ctx, ref.Kind, ref.ID); err == nil && hasFailed {
+		return domain.TriggerRetry
 	}
 	if ref.Priority >= domain.PriorityAuto {
 		return domain.TriggerLibrarySync

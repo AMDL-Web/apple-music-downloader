@@ -33,6 +33,23 @@ func scanPending(row jobScanner) (domain.PendingAdd, error) {
 	return p, nil
 }
 
+const upsertPendingSQL = `INSERT INTO pending_adds(kind, catalog_id, album_hint, source, priority, paused, include, overrides, added_at, state, storefront)
+	VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+	ON CONFLICT(kind, catalog_id) DO UPDATE SET
+		album_hint = CASE WHEN excluded.album_hint <> '' THEN excluded.album_hint ELSE album_hint END,
+		priority = MIN(priority, excluded.priority),
+		paused = paused AND excluded.paused,
+		include = CASE
+			WHEN include = '' THEN excluded.include
+			WHEN excluded.include = '' OR include = excluded.include THEN include
+			WHEN include = 'raw' OR excluded.include = 'raw' THEN 'raw'
+			WHEN include = 'appears_on' OR excluded.include = 'appears_on' THEN 'raw'
+			ELSE 'all'
+		END,
+		overrides = CASE WHEN excluded.overrides <> '' THEN excluded.overrides ELSE overrides END,
+		storefront = CASE WHEN storefront = '' THEN excluded.storefront ELSE storefront END,
+		attempts = 0, last_error = '', state = 'pending'`
+
 // AddPending stores an add that needs a catalog read, one row per (kind,
 // catalog id). Adding an existing one re-arms it (pending, no attempts),
 // keeps the higher priority class, unpauses it unless the new add is paused,
@@ -53,27 +70,48 @@ func (s *Store) AddPending(ctx context.Context, p domain.PendingAdd) (domain.Pen
 		return domain.PendingAdd{}, err
 	}
 	return withTx(ctx, s.db, func(tx *sql.Tx) (domain.PendingAdd, error) {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO pending_adds(kind, catalog_id, album_hint, source, priority, paused, include, overrides, added_at, state, storefront)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
-			ON CONFLICT(kind, catalog_id) DO UPDATE SET
-				album_hint = CASE WHEN excluded.album_hint <> '' THEN excluded.album_hint ELSE album_hint END,
-				priority = MIN(priority, excluded.priority),
-				paused = paused AND excluded.paused,
-				include = CASE
-					WHEN include = '' THEN excluded.include
-					WHEN excluded.include = '' OR include = excluded.include THEN include
-					WHEN include = 'raw' OR excluded.include = 'raw' THEN 'raw'
-					WHEN include = 'appears_on' OR excluded.include = 'appears_on' THEN 'raw'
-					ELSE 'all'
-				END,
-				overrides = CASE WHEN excluded.overrides <> '' THEN excluded.overrides ELSE overrides END,
-				storefront = CASE WHEN storefront = '' THEN excluded.storefront ELSE storefront END,
-				attempts = 0, last_error = '', state = 'pending'`,
+		if _, err := tx.ExecContext(ctx, upsertPendingSQL,
 			string(p.Kind), p.CatalogID, p.AlbumHint, string(p.Source), p.Priority, p.Paused, p.Include, overrides, formatTime(p.AddedAt), p.Storefront); err != nil {
 			return domain.PendingAdd{}, fmt.Errorf("add pending %s %s: %w", p.Kind, p.CatalogID, err)
 		}
 		return scanPending(tx.QueryRowContext(ctx, `SELECT `+pendingColumns+` FROM pending_adds WHERE kind = ? AND catalog_id = ?`, string(p.Kind), p.CatalogID))
 	})
+}
+
+// AddPendingBatch upserts all adds in one transaction with a prepared statement.
+func (s *Store) AddPendingBatch(ctx context.Context, adds []domain.PendingAdd) error {
+	if len(adds) == 0 {
+		return nil
+	}
+	encoded := make([]string, len(adds))
+	for i := range adds {
+		if adds[i].Kind == "" || adds[i].CatalogID == "" || adds[i].Source == "" {
+			return fmt.Errorf("add pending: kind, catalog id and source are required")
+		}
+		var err error
+		if encoded[i], err = encodeOverrides(adds[i].Overrides); err != nil {
+			return err
+		}
+	}
+	_, err := withTx(ctx, s.db, func(tx *sql.Tx) (struct{}, error) {
+		stmt, err := tx.PrepareContext(ctx, upsertPendingSQL)
+		if err != nil {
+			return struct{}{}, err
+		}
+		defer stmt.Close()
+		for i, p := range adds {
+			if p.Priority == 0 {
+				p.Priority = domain.PriorityManual
+			}
+			sf := strings.ToLower(strings.TrimSpace(p.Storefront))
+			if _, err := stmt.ExecContext(ctx,
+				string(p.Kind), p.CatalogID, p.AlbumHint, string(p.Source), p.Priority, p.Paused, p.Include, encoded[i], formatTime(p.AddedAt), sf); err != nil {
+				return struct{}{}, fmt.Errorf("add pending %s %s: %w", p.Kind, p.CatalogID, err)
+			}
+		}
+		return struct{}{}, nil
+	})
+	return err
 }
 
 // ListPending returns the pending adds in state, oldest first; an empty state

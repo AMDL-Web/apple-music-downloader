@@ -69,3 +69,28 @@ func TestFileStoreWithFFmpegOverride(t *testing.T) {
 		t.Fatalf("PendingRestart after wrapper.address change = %v, want [wrapper.address]", pending)
 	}
 }
+
+func TestSavedCacheReflectsDiskChanges(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	disk := Default()
+	disk.Wrapper.Address = "http://127.0.0.1:20020"
+	if err := saveConfig(path, disk); err != nil {
+		t.Fatal(err)
+	}
+	store := NewFileStore(disk, path)
+	if got := store.Saved().Wrapper.Address; got != "http://127.0.0.1:20020" {
+		t.Fatalf("first Saved() = %q, want 20020", got)
+	}
+	// Second read hits cache cleanly.
+	if got := store.Saved().Wrapper.Address; got != "http://127.0.0.1:20020" {
+		t.Fatalf("cached Saved() = %q, want 20020", got)
+	}
+	// External edit to disk changes size/mtime and invalidates the cache.
+	disk.Wrapper.Address = "http://127.0.0.1:200210"
+	if err := saveConfig(path, disk); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.Saved().Wrapper.Address; got != "http://127.0.0.1:200210" {
+		t.Fatalf("Saved() after external edit = %q, want 200210", got)
+	}
+}

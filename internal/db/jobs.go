@@ -75,6 +75,19 @@ func (s *Store) CreateJob(ctx context.Context, job domain.Job) error {
 	return err
 }
 
+// jobBaseColumns selects all persisted columns of runs j without the four
+// per-row correlated run_items count subqueries. Batch readers pair it with
+// fillJobItemCounts so a 50-row page computes item counters in one grouped
+// query instead of 200 correlated scans.
+const jobBaseColumns = `j.id, j.input, j.type, j.storefront, j.title, j.artwork_url, j.artist_name, j.artist_url, j.curator_name, j.release_date, j.genre,
+	j.artwork_bg_color, j.artwork_text_color1, j.artwork_text_color2, j.artwork_text_color3, j.artwork_text_color4,
+	j.motion_artwork_url, j.motion_artwork_tall_url,
+	j.motion_artwork_bg_color, j.motion_artwork_text_color1, j.motion_artwork_text_color2, j.motion_artwork_text_color3, j.motion_artwork_text_color4,
+	j.motion_artwork_tall_bg_color, j.motion_artwork_tall_text_color1, j.motion_artwork_tall_text_color2, j.motion_artwork_tall_text_color3, j.motion_artwork_tall_text_color4,
+	j.canonical_key, j.overrides, j.status, j.queue_order, j.total_items,
+	COALESCE(j.resource_kind, ''), COALESCE(j.resource_id, ''), j.trigger, j.priority, j.plan,
+	j.error, j.started_at, j.finished_at, j.created_at, j.updated_at`
+
 // jobColumns is the select list of every query that feeds scanJob, over
 // "runs j". The four item counters are derived from run_items here and nowhere
 // else, so every Job the store returns carries current counters.
@@ -169,7 +182,25 @@ func (s *Store) SetJobMotionArtwork(ctx context.Context, id string, art domain.M
 
 // GetJob returns the job with id, or an error wrapping sql.ErrNoRows.
 func (s *Store) GetJob(ctx context.Context, id string) (domain.Job, error) {
-	return scanJob(s.db.QueryRowContext(ctx, `SELECT `+jobColumns+` FROM runs j WHERE j.id=?`, id))
+	job, scanErr := scanJobBase(s.db.QueryRowContext(ctx, `SELECT `+jobBaseColumns+` FROM runs j WHERE j.id=?`, id))
+	if scanErr != nil && !errors.Is(scanErr, ErrCorruptOverrides) {
+		return domain.Job{}, scanErr
+	}
+	jobs := []domain.Job{job}
+	if err := s.fillJobItemCounts(ctx, jobs); err != nil {
+		return domain.Job{}, err
+	}
+	return jobs[0], scanErr
+}
+
+// GetJobStatus returns only the persisted status of job id (or sql.ErrNoRows),
+// avoiding item-count scans and JSON override decoding on SSE wake hot paths.
+func (s *Store) GetJobStatus(ctx context.Context, id string) (domain.JobStatus, error) {
+	var status string
+	if err := s.db.QueryRowContext(ctx, `SELECT status FROM runs WHERE id=?`, id).Scan(&status); err != nil {
+		return "", err
+	}
+	return domain.JobStatus(status), nil
 }
 
 // JobListFilter controls GET /downloads listing: pagination, status and type
@@ -314,7 +345,46 @@ func (s *Store) ListJobs(ctx context.Context, filter JobListFilter) ([]domain.Jo
 	if err := s.db.QueryRowContext(ctx, countQuery, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
+	if total == 0 {
+		return make([]domain.Job, 0), 0, nil
+	}
+	out, err := s.queryJobsPage(ctx, filter, where, args)
+	if err != nil {
+		return nil, 0, err
+	}
+	return out, total, nil
+}
 
+// ListJobsWithCounts returns a page of matching jobs, per-status counts, and
+// the matching total in one grouped count query instead of scanning runs twice.
+func (s *Store) ListJobsWithCounts(ctx context.Context, filter JobListFilter) ([]domain.Job, map[domain.JobStatus]int, int, error) {
+	filter.Normalize()
+	where, args := filter.whereClause()
+
+	counts, total, err := s.countJobsByStatusWhere(ctx, where, args)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	if total == 0 {
+		return make([]domain.Job, 0), counts, 0, nil
+	}
+	out, err := s.queryJobsPage(ctx, filter, where, args)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	return out, counts, total, nil
+}
+
+// ListRunningJobs returns up to limit currently running jobs without running a
+// separate COUNT(*) query.
+func (s *Store) ListRunningJobs(ctx context.Context, limit int) ([]domain.Job, error) {
+	filter := JobListFilter{Statuses: []domain.JobStatus{domain.JobRunning}, Limit: limit}
+	filter.Normalize()
+	where, args := filter.whereClause()
+	return s.queryJobsPage(ctx, filter, where, args)
+}
+
+func (s *Store) queryJobsPage(ctx context.Context, filter JobListFilter, where string, args []any) ([]domain.Job, error) {
 	orderDir := "DESC"
 	if filter.Order == JobListOrderAsc {
 		orderDir = "ASC"
@@ -329,7 +399,9 @@ func (s *Store) ListJobs(ctx context.Context, filter JobListFilter) ([]domain.Jo
 		orderBy = "CASE WHEN j.status = '" + string(domain.JobQueued) + "' THEN 0 ELSE 1 END, " +
 			"CASE WHEN j.status = '" + string(domain.JobQueued) + "' THEN j.queue_order END " + orderDir
 	}
-	listArgs := append(args, filter.Limit, filter.Offset)
+	listArgs := make([]any, 0, len(args)+2)
+	listArgs = append(listArgs, args...)
+	listArgs = append(listArgs, filter.Limit, filter.Offset)
 	// Jobs submitted together share created_at (and often updated_at), and job
 	// ids are random, so the tie-break is the insert order (rowid): a batch
 	// lists in submission order in either direction, and the order is total, so
@@ -337,21 +409,27 @@ func (s *Store) ListJobs(ctx context.Context, filter JobListFilter) ([]domain.Jo
 	// submitted or updated between two page requests still shifts the offsets,
 	// as with any offset paging. rowid is stable here because the store never
 	// runs VACUUM and jobs is not WITHOUT ROWID.
-	rows, err := s.db.QueryContext(ctx, `SELECT `+jobColumns+` FROM runs j`+where+` ORDER BY `+orderBy+`, j.rowid ASC LIMIT ? OFFSET ?`,
+	rows, err := s.db.QueryContext(ctx, `SELECT `+jobBaseColumns+` FROM runs j`+where+` ORDER BY `+orderBy+`, j.rowid ASC LIMIT ? OFFSET ?`,
 		listArgs...)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	defer rows.Close()
 	out := make([]domain.Job, 0)
 	for rows.Next() {
-		job, err := scanJob(rows)
+		job, err := scanJobBase(rows)
 		if err != nil && !errors.Is(err, ErrCorruptOverrides) {
-			return nil, 0, err
+			return nil, err
 		}
 		out = append(out, job)
 	}
-	return out, total, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.fillJobItemCounts(ctx, out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // CountJobsByStatus returns the number of jobs in each persisted status after
@@ -360,24 +438,85 @@ func (s *Store) ListJobs(ctx context.Context, filter JobListFilter) ([]domain.Jo
 // stable zero-valued response shape.
 func (s *Store) CountJobsByStatus(ctx context.Context, filter JobListFilter) (map[domain.JobStatus]int, error) {
 	where, args := filter.whereClause()
+	counts, _, err := s.countJobsByStatusWhere(ctx, where, args)
+	return counts, err
+}
+
+func (s *Store) countJobsByStatusWhere(ctx context.Context, where string, args []any) (map[domain.JobStatus]int, int, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT j.status, COUNT(*) FROM runs j`+where+` GROUP BY j.status`, args...)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 
 	counts := make(map[domain.JobStatus]int)
+	total := 0
 	for rows.Next() {
 		var (
 			status domain.JobStatus
 			count  int
 		)
 		if err := rows.Scan(&status, &count); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		counts[status] = count
+		total += count
 	}
-	return counts, rows.Err()
+	return counts, total, rows.Err()
+}
+
+// fillJobItemCounts populates CompletedItems, SkippedItems, FailedItems and
+// CancelledItems for jobs in a single grouped query per 500 jobs.
+func (s *Store) fillJobItemCounts(ctx context.Context, jobs []domain.Job) error {
+	if len(jobs) == 0 {
+		return nil
+	}
+	byID := make(map[string]int, len(jobs))
+	for i := range jobs {
+		byID[jobs[i].ID] = i
+	}
+	const chunk = 500
+	for start := 0; start < len(jobs); start += chunk {
+		end := min(start+chunk, len(jobs))
+		args := make([]any, end-start)
+		for i := start; i < end; i++ {
+			args[i-start] = jobs[i].ID
+		}
+		rows, err := s.db.QueryContext(ctx, `SELECT job_id, status, COUNT(*) FROM run_items WHERE job_id IN (`+placeholders(len(args))+`) GROUP BY job_id, status`, args...)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var (
+				jobID, status string
+				n             int
+			)
+			if err := rows.Scan(&jobID, &status, &n); err != nil {
+				rows.Close()
+				return err
+			}
+			idx, ok := byID[jobID]
+			if !ok {
+				continue
+			}
+			switch domain.ItemStatus(status) {
+			case domain.ItemCompleted:
+				jobs[idx].CompletedItems += n
+			case domain.ItemSkipped, domain.ItemUnavailable:
+				jobs[idx].SkippedItems += n
+			case domain.ItemFailed:
+				jobs[idx].FailedItems += n
+			case domain.ItemCancelled:
+				jobs[idx].CancelledItems += n
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+	}
+	return nil
 }
 
 // DeleteJob removes a terminal (completed/failed/cancelled) job together with
@@ -433,7 +572,7 @@ func deleteRun(ctx context.Context, tx *sql.Tx, id string) (domain.Event, error)
 // the running jobs, then the queued ones, each in run order (queue_order,
 // then insertion).
 func (s *Store) ListRecoverableJobs(ctx context.Context) ([]domain.Job, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+jobColumns+` FROM runs j WHERE j.status IN (?,?)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+jobBaseColumns+` FROM runs j WHERE j.status IN (?,?)
 		ORDER BY CASE WHEN j.status = ? THEN 0 ELSE 1 END, j.queue_order ASC, j.rowid ASC`,
 		string(domain.JobQueued), string(domain.JobRunning), string(domain.JobRunning))
 	if err != nil {
@@ -442,17 +581,55 @@ func (s *Store) ListRecoverableJobs(ctx context.Context) ([]domain.Job, error) {
 	defer rows.Close()
 	out := make([]domain.Job, 0)
 	for rows.Next() {
-		job, err := scanJob(rows)
+		job, err := scanJobBase(rows)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, job)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.fillJobItemCounts(ctx, out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 type jobScanner interface {
 	Scan(dest ...any) error
+}
+
+// scanJobBase reads one row selected with jobBaseColumns. With
+// ErrCorruptOverrides it still returns the rest of the row.
+func scanJobBase(row jobScanner) (domain.Job, error) {
+	var job domain.Job
+	var overrides, status, created, updated, resourceKind, trigger string
+	var started, finished sql.NullString
+	var queueOrder int64
+	err := row.Scan(&job.ID, &job.Input, &job.Type, &job.Storefront, &job.Title, &job.ArtworkURL, &job.ArtistName, &job.ArtistURL, &job.CuratorName, &job.ReleaseDate, &job.Genre,
+		&job.ArtworkBgColor, &job.ArtworkTextColor1, &job.ArtworkTextColor2, &job.ArtworkTextColor3, &job.ArtworkTextColor4,
+		&job.MotionArtworkURL, &job.MotionArtworkTallURL,
+		&job.MotionArtworkBgColor, &job.MotionArtworkTextColor1, &job.MotionArtworkTextColor2, &job.MotionArtworkTextColor3, &job.MotionArtworkTextColor4,
+		&job.MotionArtworkTallBgColor, &job.MotionArtworkTallTextColor1, &job.MotionArtworkTallTextColor2, &job.MotionArtworkTallTextColor3, &job.MotionArtworkTallTextColor4,
+		&job.CanonicalKey, &overrides, &status, &queueOrder, &job.TotalItems,
+		&resourceKind, &job.ResourceID, &trigger, &job.Priority, &job.Plan,
+		&job.Error, &started, &finished, &created, &updated)
+	if err == nil {
+		var decodeErr error
+		if job.Overrides, decodeErr = decodeOverrides(overrides); decodeErr != nil {
+			err = fmt.Errorf("job %s: %w", job.ID, decodeErr)
+		}
+	}
+	job.Status = domain.JobStatus(status)
+	job.ResourceKind = domain.ResourceKind(resourceKind)
+	job.Trigger = domain.RunTrigger(trigger)
+	job.QueueOrder = &queueOrder
+	job.StartedAt = parseOptionalTime(started)
+	job.FinishedAt = parseOptionalTime(finished)
+	job.CreatedAt = parseTime(created)
+	job.UpdatedAt = parseTime(updated)
+	return job, err
 }
 
 // scanJob reads one row selected with jobColumns. With ErrCorruptOverrides

@@ -2,17 +2,57 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 	"time"
 
 	"amdl/internal/domain"
 )
 
-func (s *Store) CreateItem(ctx context.Context, item domain.JobItem) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO run_items(id,job_id,adam_id,kind,idx,title,artist,album,duration_ms,artwork_url,has_lyrics,lyrics_status,status,download_progress,decrypt_progress,download_bytes,progress_resolved,progress_remuxed,progress_verified,progress_tagged,progress_saved,codec,bit_depth,sample_rate,bitrate,file_size,retry_kind,attempt,max_attempts,status_message,output_path,error,slot,owner_kind,owner_id,created_at,updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, item.ID, item.JobID, item.AdamID, item.Kind, item.Index, item.Title, item.Artist, item.Album, item.DurationMS, item.ArtworkURL, item.HasLyrics, string(item.LyricsStatus),
+const insertItemSQL = `INSERT INTO run_items(id,job_id,adam_id,kind,idx,title,artist,album,duration_ms,artwork_url,has_lyrics,lyrics_status,status,download_progress,decrypt_progress,download_bytes,progress_resolved,progress_remuxed,progress_verified,progress_tagged,progress_saved,codec,bit_depth,sample_rate,bitrate,file_size,retry_kind,attempt,max_attempts,status_message,output_path,error,slot,owner_kind,owner_id,created_at,updated_at)
+	VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+
+const updateItemSQL = `UPDATE run_items SET title=?,artist=?,album=?,duration_ms=?,artwork_url=?,has_lyrics=?,lyrics_status=?,status=?,download_progress=?,decrypt_progress=?,download_bytes=?,progress_resolved=?,progress_remuxed=?,progress_verified=?,progress_tagged=?,progress_saved=?,codec=?,bit_depth=?,sample_rate=?,bitrate=?,file_size=?,retry_kind=?,attempt=?,max_attempts=?,status_message=?,output_path=?,error=?,updated_at=? WHERE id=?`
+
+func itemInsertArgs(item domain.JobItem) []any {
+	return []any{
+		item.ID, item.JobID, item.AdamID, item.Kind, item.Index, item.Title, item.Artist, item.Album, item.DurationMS, item.ArtworkURL, item.HasLyrics, string(item.LyricsStatus),
 		string(item.Status), item.Progress.Download, item.Progress.Decrypt, item.Progress.DownloadBytes, item.Progress.Resolved, item.Progress.Remuxed, item.Progress.Verified, item.Progress.Tagged, item.Progress.Saved,
-		item.Codec, item.BitDepth, item.SampleRate, item.Bitrate, item.FileSize, item.RetryKind, item.Attempt, item.MaxAttempts, item.StatusMessage, item.OutputPath, item.Error, itemSlot(item.Slot), string(item.OwnerKind), item.OwnerID, formatTime(item.CreatedAt), formatTime(item.UpdatedAt))
+		item.Codec, item.BitDepth, item.SampleRate, item.Bitrate, item.FileSize, item.RetryKind, item.Attempt, item.MaxAttempts, item.StatusMessage, item.OutputPath, item.Error, itemSlot(item.Slot), string(item.OwnerKind), item.OwnerID, formatTime(item.CreatedAt), formatTime(item.UpdatedAt),
+	}
+}
+
+func itemUpdateArgs(item domain.JobItem) []any {
+	return []any{
+		item.Title, item.Artist, item.Album, item.DurationMS, item.ArtworkURL, item.HasLyrics, string(item.LyricsStatus), string(item.Status),
+		item.Progress.Download, item.Progress.Decrypt, item.Progress.DownloadBytes, item.Progress.Resolved, item.Progress.Remuxed, item.Progress.Verified, item.Progress.Tagged, item.Progress.Saved,
+		item.Codec, item.BitDepth, item.SampleRate, item.Bitrate, item.FileSize, item.RetryKind, item.Attempt, item.MaxAttempts, item.StatusMessage, item.OutputPath, item.Error, formatTime(item.UpdatedAt), item.ID,
+	}
+}
+
+func (s *Store) CreateItem(ctx context.Context, item domain.JobItem) error {
+	_, err := s.db.ExecContext(ctx, insertItemSQL, itemInsertArgs(item)...)
+	return err
+}
+
+// CreateItems inserts items in one transaction using a prepared statement.
+func (s *Store) CreateItems(ctx context.Context, items []domain.JobItem) error {
+	if len(items) == 0 {
+		return nil
+	}
+	_, err := withTx(ctx, s.db, func(tx *sql.Tx) (struct{}, error) {
+		stmt, err := tx.PrepareContext(ctx, insertItemSQL)
+		if err != nil {
+			return struct{}{}, err
+		}
+		defer stmt.Close()
+		for _, item := range items {
+			if _, err := stmt.ExecContext(ctx, itemInsertArgs(item)...); err != nil {
+				return struct{}{}, err
+			}
+		}
+		return struct{}{}, nil
+	})
 	return err
 }
 
@@ -24,11 +64,52 @@ func itemSlot(slot string) string {
 }
 
 func (s *Store) UpdateItem(ctx context.Context, item domain.JobItem) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE run_items SET title=?,artist=?,album=?,duration_ms=?,artwork_url=?,has_lyrics=?,lyrics_status=?,status=?,download_progress=?,decrypt_progress=?,download_bytes=?,progress_resolved=?,progress_remuxed=?,progress_verified=?,progress_tagged=?,progress_saved=?,codec=?,bit_depth=?,sample_rate=?,bitrate=?,file_size=?,retry_kind=?,attempt=?,max_attempts=?,status_message=?,output_path=?,error=?,updated_at=? WHERE id=?`,
-		item.Title, item.Artist, item.Album, item.DurationMS, item.ArtworkURL, item.HasLyrics, string(item.LyricsStatus), string(item.Status),
-		item.Progress.Download, item.Progress.Decrypt, item.Progress.DownloadBytes, item.Progress.Resolved, item.Progress.Remuxed, item.Progress.Verified, item.Progress.Tagged, item.Progress.Saved,
-		item.Codec, item.BitDepth, item.SampleRate, item.Bitrate, item.FileSize, item.RetryKind, item.Attempt, item.MaxAttempts, item.StatusMessage, item.OutputPath, item.Error, formatTime(item.UpdatedAt), item.ID)
+	_, err := s.db.ExecContext(ctx, updateItemSQL, itemUpdateArgs(item)...)
 	return err
+}
+
+// UpdateItemAndAddEvent persists an item update and its corresponding event in
+// one SQLite transaction, halving WAL commit overhead during track progress and
+// terminal writes.
+func (s *Store) UpdateItemAndAddEvent(ctx context.Context, item domain.JobItem, event domain.Event) (domain.Event, error) {
+	return withTx(ctx, s.db, func(tx *sql.Tx) (domain.Event, error) {
+		if _, err := tx.ExecContext(ctx, updateItemSQL, itemUpdateArgs(item)...); err != nil {
+			return domain.Event{}, err
+		}
+		return addEvent(ctx, tx, event)
+	})
+}
+
+// CancelUnfinishedItemsWithEvents cancels every unfinished item of jobID in a
+// single bulk UPDATE and persists all accompanying events in the same
+// transaction, returning the stored events with their assigned ids.
+func (s *Store) CancelUnfinishedItemsWithEvents(ctx context.Context, jobID, statusMessage string, updatedAt time.Time, events []domain.Event) ([]domain.Event, error) {
+	return withTx(ctx, s.db, func(tx *sql.Tx) ([]domain.Event, error) {
+		if err := cancelUnfinishedItems(ctx, tx, jobID, statusMessage, updatedAt); err != nil {
+			return nil, err
+		}
+		if len(events) == 0 {
+			return nil, nil
+		}
+		stmt, err := tx.PrepareContext(ctx, `INSERT INTO run_events(job_id,item_id,type,phase,message,payload,created_at) VALUES(?,?,?,?,?,?,?)`)
+		if err != nil {
+			return nil, err
+		}
+		defer stmt.Close()
+		stored := make([]domain.Event, len(events))
+		for i, ev := range events {
+			if ev.CreatedAt.IsZero() {
+				ev.CreatedAt = updatedAt
+			}
+			res, err := stmt.ExecContext(ctx, ev.JobID, ev.ItemID, string(ev.Type), ev.Phase, ev.Message, string(ev.Payload), formatTime(ev.CreatedAt))
+			if err != nil {
+				return nil, err
+			}
+			ev.ID, _ = res.LastInsertId()
+			stored[i] = ev
+		}
+		return stored, nil
+	})
 }
 
 // ResetItems returns the items itemIDs of jobID that have not finished (i.e.
@@ -82,6 +163,23 @@ func cancelUnfinishedItems(ctx context.Context, x execer, jobID, statusMessage s
 func (s *Store) DeleteItem(ctx context.Context, id string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM run_items WHERE id=?`, id)
 	return err
+}
+
+// DeleteItems removes all item rows in ids in chunked statements.
+func (s *Store) DeleteItems(ctx context.Context, ids []string) error {
+	const chunk = 500
+	for len(ids) > 0 {
+		batch := ids[:min(chunk, len(ids))]
+		ids = ids[len(batch):]
+		args := make([]any, len(batch))
+		for i, id := range batch {
+			args[i] = id
+		}
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM run_items WHERE id IN (`+placeholders(len(batch))+`)`, args...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ItemProgress returns the items of each of jobIDs with only what a job's

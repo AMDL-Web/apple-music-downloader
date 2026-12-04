@@ -5,11 +5,17 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
+	"amdl/internal/db"
 	"amdl/internal/domain"
 )
+
+// checkDirWorkers bounds parallel os.ReadDir calls during a disk check so
+// network/HDD shares get concurrent I/O without exhausting file descriptors.
+const checkDirWorkers = 24
 
 // ErrCheckRunning refuses a disk check while another runs.
 var ErrCheckRunning = errors.New("a disk check is running")
@@ -117,34 +123,115 @@ func (m *Manager) runCheck(run domain.CheckRun, req CheckRequest) {
 		finish(domain.CheckAbortedFailed)
 		return
 	}
-	var missing []domain.FileKey
-	for i, f := range files {
-		if _, err := os.Stat(f.Path); errors.Is(err, fs.ErrNotExist) {
-			missing = append(missing, f.Key)
-		}
-		run.Checked, run.Missing = i+1, len(missing)
-		if run.Checked%checkProgressEvery == 0 {
-			m.check.set(run)
-		}
-	}
+	missing := m.scanMissingFiles(files, &run)
 	if !req.Force && len(missing)*2 > len(files) {
 		finish(domain.CheckAbortedTooManyMissing)
 		return
 	}
 	now := time.Now().UTC()
-	changed := map[domain.ResourceRef]bool{}
-	defer func() {
-		for ref := range changed {
-			m.recordChanged(ctx, ref.Kind, ref.ID)
-		}
-	}()
-	for _, key := range missing {
-		if _, err := m.store.MarkFileMissing(ctx, key, now); err != nil {
-			m.logger.Error("mark a missing file", "check_id", run.ID, "song_id", key.SongID, "error", err)
-			finish(domain.CheckAbortedFailed)
-			return
-		}
-		changed[domain.ResourceRef{Kind: key.OwnerKind, ID: key.OwnerID}] = true
+	changed, err := m.store.MarkFilesMissing(ctx, missing, now)
+	if err != nil {
+		m.logger.Error("mark missing files", "check_id", run.ID, "count", len(missing), "error", err)
+		finish(domain.CheckAbortedFailed)
+		return
 	}
+	m.recordsChanged(ctx, changed)
 	finish("")
+}
+
+// scanMissingFiles groups files by parent directory and scans directories in
+// parallel using os.ReadDir, falling back to os.Stat for symlinks, unreadable
+// directories, and non-matching entries (for case-insensitive filesystems).
+func (m *Manager) scanMissingFiles(files []db.DoneFile, run *domain.CheckRun) []domain.FileKey {
+	if len(files) == 0 {
+		return nil
+	}
+	type dirGroup struct {
+		dir   string
+		files []db.DoneFile
+	}
+	byDir := make(map[string]int)
+	groups := make([]dirGroup, 0)
+	for _, f := range files {
+		dir := filepath.Dir(f.Path)
+		idx, ok := byDir[dir]
+		if !ok {
+			idx = len(groups)
+			byDir[dir] = idx
+			groups = append(groups, dirGroup{dir: dir})
+		}
+		groups[idx].files = append(groups[idx].files, f)
+	}
+
+	workers := min(checkDirWorkers, len(groups))
+	jobsCh := make(chan dirGroup, len(groups))
+	for _, g := range groups {
+		jobsCh <- g
+	}
+	close(jobsCh)
+
+	var (
+		mu          sync.Mutex
+		missing     []domain.FileKey
+		checked     int
+		lastPublish int
+		wg          sync.WaitGroup
+	)
+	for range workers {
+		wg.Go(func() {
+			for g := range jobsCh {
+				dirMissing := scanDirGroup(g.dir, g.files)
+				mu.Lock()
+				checked += len(g.files)
+				if len(dirMissing) > 0 {
+					missing = append(missing, dirMissing...)
+				}
+				run.Checked, run.Missing = checked, len(missing)
+				if checked-lastPublish >= checkProgressEvery {
+					lastPublish = checked
+					snapshot := *run
+					mu.Unlock()
+					m.check.set(snapshot)
+					continue
+				}
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	run.Checked, run.Missing = len(files), len(missing)
+	return missing
+}
+
+func scanDirGroup(dir string, files []db.DoneFile) []domain.FileKey {
+	entries, dirErr := os.ReadDir(dir)
+	var missing []domain.FileKey
+	if dirErr != nil {
+		if errors.Is(dirErr, fs.ErrNotExist) {
+			missing = make([]domain.FileKey, len(files))
+			for i, f := range files {
+				missing[i] = f.Key
+			}
+			return missing
+		}
+		for _, f := range files {
+			if _, err := os.Stat(f.Path); errors.Is(err, fs.ErrNotExist) {
+				missing = append(missing, f.Key)
+			}
+		}
+		return missing
+	}
+	present := make(map[string]fs.FileMode, len(entries))
+	for _, entry := range entries {
+		present[entry.Name()] = entry.Type()
+	}
+	for _, f := range files {
+		if typ, ok := present[filepath.Base(f.Path)]; ok && typ&fs.ModeSymlink == 0 {
+			continue
+		}
+		if _, err := os.Stat(f.Path); errors.Is(err, fs.ErrNotExist) {
+			missing = append(missing, f.Key)
+		}
+	}
+	return missing
 }

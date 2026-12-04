@@ -140,8 +140,11 @@ func (m *Manager) admittedLocked(ctx context.Context, job domain.Job) {
 		logging.FromContext(ctx, m.logger).Error("record job_queued event", "job_id", job.ID, "error", err)
 	}
 	// Ordering between the job_queued hook and a later terminal hook is best
-	// effort only: both are independent async deliveries.
-	m.hooks.DispatchRun(string(domain.EventJobQueued), job, nil, m.hookRun(ctx, job, nil))
+	// effort only: both are independent async deliveries. Skip hookRun DB
+	// lookups when hooks are disabled or no entry subscribes to job_queued.
+	if m.hooks.WouldDispatch(string(domain.EventJobQueued), job) {
+		m.hooks.DispatchRun(string(domain.EventJobQueued), job, nil, m.hookRun(ctx, job, nil))
+	}
 	m.waiting.add(job.ID, false)
 	m.wake.broadcast()
 }
@@ -556,6 +559,24 @@ func (m *Manager) recordChanged(ctx context.Context, kind domain.ResourceKind, i
 	}
 	if m.hub != nil {
 		m.hub.Publish(ev)
+	}
+}
+
+// recordsChanged records record_changed events for all refs in one transaction
+// and publishes them to the hub. Call it without m.mu held.
+func (m *Manager) recordsChanged(ctx context.Context, refs []domain.ResourceRef) {
+	if len(refs) == 0 {
+		return
+	}
+	events, err := m.store.AddRecordChanges(context.WithoutCancel(ctx), refs)
+	if err != nil {
+		logging.FromContext(ctx, m.logger).Warn("record batch record changes for the feed", "count", len(refs), "error", err)
+		return
+	}
+	if m.hub != nil {
+		for _, ev := range events {
+			m.hub.Publish(ev)
+		}
 	}
 }
 

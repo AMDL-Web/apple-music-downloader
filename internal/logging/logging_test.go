@@ -324,3 +324,44 @@ func TestStoreQueryMatchesMessageAndAttributes(t *testing.T) {
 		t.Fatal("timed out waiting for the matching live entry")
 	}
 }
+
+// Concurrent Subscribe and append must deliver a strictly contiguous sequence
+// across backlog -> live with neither gaps nor duplicates.
+func TestSubscribeConcurrentAppendsHaveNoGapsOrDuplicates(t *testing.T) {
+	store := NewStore(1024)
+	for range 50 {
+		store.append(Entry{Time: time.Now(), Level: "info", Message: "seed"})
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 200 {
+			store.append(Entry{Time: time.Now(), Level: "info", Message: "live"})
+		}
+	}()
+	backlog, live, stop := store.Subscribe(Filter{After: 10})
+	defer stop()
+	<-done
+
+	var last uint64 = 10
+	for _, e := range backlog {
+		if e.Sequence != last+1 {
+			t.Fatalf("backlog sequence jump: prev=%d got=%d", last, e.Sequence)
+		}
+		last = e.Sequence
+	}
+	for last < 250 {
+		select {
+		case e, ok := <-live:
+			if !ok {
+				t.Fatalf("live channel closed early at seq %d", last)
+			}
+			if e.Sequence != last+1 {
+				t.Fatalf("live sequence jump: prev=%d got=%d", last, e.Sequence)
+			}
+			last = e.Sequence
+		case <-time.After(time.Second):
+			t.Fatalf("timed out at seq %d, want 250", last)
+		}
+	}
+}
