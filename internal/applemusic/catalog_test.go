@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 
 	"amdl/internal/config"
@@ -262,6 +263,68 @@ func TestArtistAlbumsFetchesIncludedAlbumsAndNextPages(t *testing.T) {
 	}
 	if len(paths) != 2 || paths[1] != "/v1/catalog/cn/artists/artist-1/albums?offset=2" {
 		t.Fatalf("request paths = %#v", paths)
+	}
+}
+
+func TestArtistDiscographyFetchesNativeViewsAndPagesWithLimit100(t *testing.T) {
+	var viewsParam string
+	var nextQuery string
+	serve := routes(map[string]string{
+		"/v1/catalog/cn/artists/ado": `{
+			"data": [{
+				"id": "ado",
+				"type": "artists",
+				"attributes": {"name": "Ado", "genreNames": ["J-Pop"], "url": "https://music.apple.com/cn/artist/ado/ado"},
+				"views": {
+					"full-albums": {"data": [{"id": "a1", "type": "albums", "attributes": {"name": "Zanmu", "releaseDate": "2024-07-10"}}]},
+					"singles": {"data": [{"id": "s1", "type": "albums", "attributes": {"name": "Show - Single", "releaseDate": "2023-09-06", "isSingle": true}}], "next": "/v1/catalog/cn/artists/ado/view/singles?offset=1"},
+					"live-albums": {"data": []},
+					"compilation-albums": {"data": [{"id": "c1", "type": "albums", "attributes": {"name": "Ado's Best Adobum", "releaseDate": "2025-04-09", "isCompilation": true}}]},
+					"appears-on-albums": {"data": [{"id": "g1", "type": "albums", "attributes": {"name": "Guest", "releaseDate": "2025-05-01"}}]}
+				}
+			}]
+		}`,
+		"/v1/catalog/cn/artists/ado/view/singles": `{
+			"data": [{"id": "s2", "type": "albums", "attributes": {"name": "ninelie EP", "releaseDate": "2025-02-01"}}]
+		}`,
+	})
+	client := newTestClient(t, config.CatalogConfig{Language: "zh-Hans-CN"}, func(req *http.Request) *http.Response {
+		switch req.URL.Path {
+		case "/v1/catalog/cn/artists/ado":
+			viewsParam = req.URL.Query().Get("views")
+		case "/v1/catalog/cn/artists/ado/view/singles":
+			nextQuery = req.URL.RawQuery
+		}
+		return serve(req)
+	})
+
+	disc, err := client.ArtistDiscography(context.Background(), "cn", "ado")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if viewsParam != artistDiscographyViewsParam {
+		t.Fatalf("views query = %q, want %q", viewsParam, artistDiscographyViewsParam)
+	}
+	if nextQuery == "" || !strings.Contains(nextQuery, "limit=100") {
+		t.Fatalf("next view query = %q, want limit=100", nextQuery)
+	}
+	// Empty live-albums is omitted; 4 non-empty shelves remain in canonical order.
+	var secIDs []string
+	for _, s := range disc.Sections {
+		secIDs = append(secIDs, s.ID)
+	}
+	if want := []string{"albums", "singles", "compilations", "appears_on"}; !reflect.DeepEqual(secIDs, want) {
+		t.Fatalf("section IDs = %v, want %v", secIDs, want)
+	}
+	// Primary shelves ("all") exclude appears_on and sort newest first.
+	if got, want := albumIDs(disc.AlbumsFor("all")), []string{"c1", "s2", "a1", "s1"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("all IDs = %v, want %v", got, want)
+	}
+	if got, want := albumIDs(disc.AlbumsFor("singles")), []string{"s1", "s2"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("singles IDs = %v, want %v", got, want)
+	}
+	if got, want := albumIDs(disc.AlbumsFor("appears_on")), []string{"g1"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("appears_on IDs = %v, want %v", got, want)
 	}
 }
 

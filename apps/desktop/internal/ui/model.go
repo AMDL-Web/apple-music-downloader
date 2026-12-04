@@ -165,6 +165,9 @@ type App struct {
 
 	queue ui.ListState
 	lib   libraryForm
+
+	artistConfirmOpen bool
+	artistConfirm     artistDownloadConfirm
 	// field is home's field, and fieldTxt its text, which follows the
 	// store's Omni.Text.
 	field    ui.Handle

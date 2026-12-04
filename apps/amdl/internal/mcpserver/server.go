@@ -362,7 +362,7 @@ var (
 var customSchemas = map[string]map[string]any{
 	"start_download": obj(map[string]any{
 		"urls":            withDescription(strs, "Apple Music links: songs, albums, playlists, stations or artists, such as the url of a search hit."),
-		"include":         withDescription(map[string]any{"type": "string", "enum": []string{"all", "albums", "singles"}}, "For an artist link, which of its releases to download: all (default), albums (full-length albums only) or singles (singles and EPs only)."),
+		"include":         withDescription(map[string]any{"type": "string", "enum": []string{"all", "albums", "singles", "live", "compilations", "appears_on", "raw"}}, "For an artist link, which Apple Music shelf to download: all (default, the four primary shelves excluding appears_on), albums, singles, live, compilations, appears_on, or raw (Apple's unfiltered /artists/{id}/albums list including alternate editions and guest credits)."),
 		"codec_priority":  withDescription(strs, "Codec order for this download, such as [\"alac\",\"aac\"]; omit for the server's setting."),
 		"codec_fallback":  withDescription(toggle, "Fall back to the next codec when one is unavailable; omit for the server's setting."),
 		"max_sample_rate": map[string]any{"type": "integer", "description": "Highest ALAC sample rate in Hz."},

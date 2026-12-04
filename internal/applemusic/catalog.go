@@ -7,12 +7,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"amdl/internal/config"
+	"amdl/internal/domain"
 	"amdl/internal/limits"
 )
 
@@ -370,6 +372,148 @@ func (c *CatalogClient) ArtistAlbums(ctx context.Context, storefront, id string)
 		Artist: Artist{ID: raw.ID, Name: raw.Attributes.Name, URL: raw.Attributes.URL, ArtworkURL: raw.Attributes.Artwork.URL, ArtworkColors: raw.Attributes.Artwork.colors()},
 		Albums: albums,
 	}, nil
+}
+
+// artistViewSpec pairs a domain include key with its Apple Music artist view.
+type artistViewSpec struct {
+	include string
+	view    ArtistView
+}
+
+var artistViewSpecs = []artistViewSpec{
+	{domain.ArtistIncludeAlbums, ArtistViewFullAlbums},
+	{domain.ArtistIncludeSingles, ArtistViewSingles},
+	{domain.ArtistIncludeLive, ArtistViewLiveAlbums},
+	{domain.ArtistIncludeCompilations, ArtistViewCompilationAlbums},
+	{domain.ArtistIncludeAppearsOn, ArtistViewAppearsOnAlbums},
+}
+
+const artistDiscographyViewsParam = "full-albums,singles,live-albums,compilation-albums,appears-on-albums"
+
+// ArtistDiscography reads an artist and all five native Apple Music shelves
+// (full-albums, singles, live-albums, compilation-albums, appears-on-albums)
+// in one initial request, then pages any shelf with a next link concurrently
+// using limit=100. Only non-empty shelves appear in Sections.
+func (c *CatalogClient) ArtistDiscography(ctx context.Context, storefront, id string) (ArtistDiscography, error) {
+	var resp catalogArtistResponse
+	if err := c.get(ctx, fmt.Sprintf("%s/v1/catalog/%s/artists/%s", ampAPIBase, storefront, id), url.Values{
+		"views": []string{artistDiscographyViewsParam},
+		"l":     []string{c.cfg.Language},
+	}, &resp); err != nil {
+		return ArtistDiscography{}, err
+	}
+	if len(resp.Data) == 0 {
+		return ArtistDiscography{}, fmt.Errorf("artist %s not found", id)
+	}
+	raw := resp.Data[0]
+
+	type shelfResult struct {
+		albums []Collection
+		err    error
+	}
+	results := make([]shelfResult, len(artistViewSpecs))
+	var wg sync.WaitGroup
+	for i, spec := range artistViewSpecs {
+		first, ok := raw.Views[string(spec.view)]
+		if !ok || (len(first.Data) == 0 && strings.TrimSpace(first.Next) == "") {
+			continue
+		}
+		wg.Go(func() {
+			rawAlbums, err := c.allViewAlbumPages(ctx, first)
+			if err != nil {
+				results[i].err = err
+				return
+			}
+			albums := make([]Collection, 0, len(rawAlbums))
+			seen := make(map[string]struct{}, len(rawAlbums))
+			for _, rawAlbum := range rawAlbums {
+				if rawAlbum.Type != "albums" {
+					continue
+				}
+				if _, exists := seen[rawAlbum.ID]; exists {
+					continue
+				}
+				seen[rawAlbum.ID] = struct{}{}
+				col := mapAlbumSummary(rawAlbum)
+				col.ReleaseKind = spec.include
+				albums = append(albums, col)
+			}
+			results[i].albums = albums
+		})
+	}
+	wg.Wait()
+
+	sections := make([]ArtistSection, 0, len(artistViewSpecs))
+	for i, spec := range artistViewSpecs {
+		if results[i].err != nil {
+			return ArtistDiscography{}, results[i].err
+		}
+		if len(results[i].albums) > 0 {
+			sections = append(sections, ArtistSection{ID: spec.include, Albums: results[i].albums})
+		}
+	}
+	return ArtistDiscography{
+		Artist:   mapArtist(raw),
+		Sections: sections,
+	}, nil
+}
+
+// AlbumsFor returns the releases selected by include: a single native shelf, or
+// for "all"/empty the deduplicated union of the four primary shelves (albums,
+// singles, live, compilations — excluding appears_on) ordered newest first.
+func (d ArtistDiscography) AlbumsFor(include string) []Collection {
+	if include != "" && include != domain.ArtistIncludeAll {
+		for _, sec := range d.Sections {
+			if sec.ID == include {
+				return append([]Collection(nil), sec.Albums...)
+			}
+		}
+		return nil
+	}
+	var out []Collection
+	seen := make(map[string]struct{})
+	for _, sec := range d.Sections {
+		if sec.ID == domain.ArtistIncludeAppearsOn {
+			continue
+		}
+		for _, al := range sec.Albums {
+			if _, ok := seen[al.ID]; ok {
+				continue
+			}
+			seen[al.ID] = struct{}{}
+			out = append(out, al)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].ReleaseDate > out[j].ReleaseDate
+	})
+	return out
+}
+
+// PrimaryCount returns the deduplicated release count across the four primary
+// shelves (what ArtistIncludeAll selects).
+func (d ArtistDiscography) PrimaryCount() int {
+	return len(d.AlbumsFor(domain.ArtistIncludeAll))
+}
+
+func (c *CatalogClient) allViewAlbumPages(ctx context.Context, first relationshipAlbums) ([]catalogAlbumData, error) {
+	albums := append([]catalogAlbumData(nil), first.Data...)
+	defaults := url.Values{"limit": []string{"100"}}
+	if c.cfg.Language != "" {
+		defaults.Set("l", c.cfg.Language)
+	}
+	for next := strings.TrimSpace(first.Next); next != ""; {
+		var page relationshipAlbums
+		if err := c.get(ctx, c.catalogNextURLWithParams(next, defaults), nil, &page); err != nil {
+			if IsNotFound(err) {
+				break
+			}
+			return nil, err
+		}
+		albums = append(albums, page.Data...)
+		next = strings.TrimSpace(page.Next)
+	}
+	return albums, nil
 }
 
 func (c *CatalogClient) allTrackPages(ctx context.Context, first relationshipSongs) ([]catalogSongData, error) {

@@ -8,7 +8,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -59,6 +58,10 @@ type searchHit struct {
 	ContentRating      string             `json:"content_rating,omitempty"`
 	AppleDigitalMaster bool               `json:"apple_digital_master,omitempty"`
 	AudioTraits        []string           `json:"audio_traits,omitempty"`
+	// ReleaseKind is the Apple Music artist shelf this release came from
+	// ("albums", "singles", "live", "compilations", "appears_on"), when read
+	// from an artist's native views.
+	ReleaseKind string `json:"release_kind,omitempty"`
 	// InAppleLibrary is whether the hit is in the user's Apple Music account
 	// library; absent when that is not known (markAppleLibrary).
 	InAppleLibrary *bool `json:"in_apple_library,omitempty"`
@@ -82,11 +85,28 @@ type searchResponse struct {
 	Artists    *hitGroup `json:"artists,omitempty"`
 }
 
-type artistAlbumsResponse struct {
-	Storefront string     `json:"storefront"`
-	Artist     *searchHit `json:"artist"`
-	Albums     hitGroup   `json:"albums"`
+type artistSection struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Count int    `json:"count"`
 }
+
+type artistAlbumsResponse struct {
+	Storefront   string          `json:"storefront"`
+	Artist       *searchHit      `json:"artist"`
+	Include      string          `json:"include,omitempty"`
+	PrimaryTotal int             `json:"primary_total,omitempty"`
+	Sections     []artistSection `json:"sections,omitempty"`
+	Albums       hitGroup        `json:"albums"`
+}
+
+type cachedDiscography struct {
+	disc      applemusic.ArtistDiscography
+	expiresAt time.Time
+}
+
+const artistCacheTTL = 60 * time.Second
+const artistCacheMax = 32
 
 func (h *searchHit) setArtwork(url string, colors applemusic.ArtworkColors) {
 	h.ArtworkURL = url
@@ -113,7 +133,7 @@ func albumHit(storefront string, album applemusic.Collection) *searchHit {
 		ID: album.ID, Type: applemusic.TypeAlbum, Name: album.Name, URL: hitURL(applemusic.TypeAlbum, storefront, album.ID, album.URL),
 		ArtistName: album.Artist, ReleaseDate: album.ReleaseDate, Genre: applemusic.PrimaryGenre(album.GenreNames),
 		TrackCount: album.TrackCount, ContentRating: album.ContentRating, AppleDigitalMaster: album.AppleDigitalMaster,
-		AudioTraits: album.AudioTraits,
+		AudioTraits: album.AudioTraits, ReleaseKind: album.ReleaseKind,
 	}
 	h.setArtwork(album.ArtworkURL, album.ArtworkColors)
 	return h
@@ -224,8 +244,9 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
-// artistAlbums answers GET /artists/{artist_id}/albums: the artist and one
-// page of its albums, the list an artist download takes.
+// artistAlbums answers GET /artists/{artist_id}/albums: the artist, its
+// non-empty native Apple Music shelves, and one page of releases for include
+// (default "all": the four primary shelves excluding appears_on).
 func (s *Server) artistAlbums(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("artist_id")
 	if !catalogIDPattern.MatchString(id) {
@@ -238,36 +259,121 @@ func (s *Server) artistAlbums(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, CodeInvalidRequest, err.Error())
 		return
 	}
+	include := strings.ToLower(strings.TrimSpace(q.Get("include")))
+	if !domain.ValidArtistInclude(include) {
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, artistIncludeError)
+		return
+	}
+	if include == "" {
+		include = domain.ArtistIncludeAll
+	}
 	limit, offset, err := parseBrowsePage(q, artistAlbumsDefaultLimit, artistAlbumsMaxLimit)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, CodeInvalidRequest, err.Error())
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), searchTimeout)
+	ctx, cancel := context.WithTimeout(r.Context(), lookupTimeout)
 	defer cancel()
-	var (
-		wg        sync.WaitGroup
-		artist    applemusic.Artist
-		artistErr error
-	)
-	wg.Go(func() { artist, artistErr = s.catalog.Artist(ctx, storefront, id) })
-	page, err := s.catalog.ArtistAlbumsPage(ctx, storefront, id, limit, offset)
-	wg.Wait()
-	if err == nil {
-		err = artistErr
-	}
-	if err != nil {
-		s.writeCatalogError(ctx, w, r, err, searchTimeout, nil, "artist albums failed", "artist_id", id, "storefront", storefront)
+	if include == domain.ArtistIncludeRaw {
+		artist, err := s.catalog.Artist(ctx, storefront, id)
+		if err != nil {
+			s.writeCatalogError(ctx, w, r, err, lookupTimeout, nil, "artist albums failed", "artist_id", id, "storefront", storefront)
+			return
+		}
+		page, err := s.catalog.ArtistAlbumsPage(ctx, storefront, id, limit, offset)
+		if err != nil {
+			s.writeCatalogError(ctx, w, r, err, lookupTimeout, nil, "artist albums failed", "artist_id", id, "storefront", storefront)
+			return
+		}
+		resp := artistAlbumsResponse{
+			Storefront: storefront,
+			Artist:     artistHit(storefront, artist),
+			Include:    include,
+			Albums:     hitGroup{Items: make([]*searchHit, 0, len(page.Albums)), NextOffset: page.NextOffset},
+		}
+		for _, album := range page.Albums {
+			resp.Albums.Items = append(resp.Albums.Items, albumHit(storefront, album))
+		}
+		s.markAppleLibrary(r.Context(), storefront, applemusic.SearchArtists, []*searchHit{resp.Artist}, nil)
+		s.markAppleLibrary(r.Context(), storefront, applemusic.SearchAlbums, resp.Albums.Items, nil)
+		s.markResources(r.Context(), resp.Albums.Items)
+		writeJSON(w, http.StatusOK, resp)
 		return
 	}
-	resp := artistAlbumsResponse{Storefront: storefront, Artist: artistHit(storefront, artist), Albums: hitGroup{Items: []*searchHit{}, NextOffset: page.NextOffset}}
-	for _, album := range page.Albums {
+	disc, err := s.artistDiscography(ctx, storefront, id)
+	if err != nil {
+		s.writeCatalogError(ctx, w, r, err, lookupTimeout, nil, "artist albums failed", "artist_id", id, "storefront", storefront)
+		return
+	}
+	allForInclude := disc.AlbumsFor(include)
+	var slice []applemusic.Collection
+	nextOffset := 0
+	if offset < len(allForInclude) {
+		end := min(offset+limit, len(allForInclude))
+		slice = allForInclude[offset:end]
+		if end < len(allForInclude) {
+			nextOffset = end
+		}
+	}
+	sections := make([]artistSection, 0, len(disc.Sections))
+	for _, sec := range disc.Sections {
+		if len(sec.Albums) == 0 {
+			continue
+		}
+		sections = append(sections, artistSection{
+			ID:    sec.ID,
+			Label: domain.ArtistSectionLabel(sec.ID),
+			Count: len(sec.Albums),
+		})
+	}
+	resp := artistAlbumsResponse{
+		Storefront:   storefront,
+		Artist:       artistHit(storefront, disc.Artist),
+		Include:      include,
+		PrimaryTotal: disc.PrimaryCount(),
+		Sections:     sections,
+		Albums:       hitGroup{Items: make([]*searchHit, 0, len(slice)), NextOffset: nextOffset},
+	}
+	for _, album := range slice {
 		resp.Albums.Items = append(resp.Albums.Items, albumHit(storefront, album))
 	}
 	s.markAppleLibrary(r.Context(), storefront, applemusic.SearchArtists, []*searchHit{resp.Artist}, nil)
 	s.markAppleLibrary(r.Context(), storefront, applemusic.SearchAlbums, resp.Albums.Items, nil)
 	s.markResources(r.Context(), resp.Albums.Items)
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) artistDiscography(ctx context.Context, storefront, id string) (applemusic.ArtistDiscography, error) {
+	key := storefront + ":" + id
+	now := time.Now()
+	s.artistCacheMu.Lock()
+	if entry, ok := s.artistCache[key]; ok && now.Before(entry.expiresAt) {
+		s.artistCacheMu.Unlock()
+		return entry.disc, nil
+	}
+	s.artistCacheMu.Unlock()
+
+	disc, err := s.catalog.ArtistDiscography(ctx, storefront, id)
+	if err != nil {
+		return applemusic.ArtistDiscography{}, err
+	}
+	s.artistCacheMu.Lock()
+	if s.artistCache == nil {
+		s.artistCache = make(map[string]cachedDiscography)
+	}
+	if len(s.artistCache) >= artistCacheMax {
+		for k, v := range s.artistCache {
+			if !now.Before(v.expiresAt) {
+				delete(s.artistCache, k)
+			}
+		}
+		if len(s.artistCache) >= artistCacheMax {
+			clear(s.artistCache)
+		}
+	}
+	s.artistCache[key] = cachedDiscography{disc: disc, expiresAt: now.Add(artistCacheTTL)}
+	s.artistCacheMu.Unlock()
+	return disc, nil
 }
 
 // parseSearchTypes reads types, a subset of songs, albums, playlists and

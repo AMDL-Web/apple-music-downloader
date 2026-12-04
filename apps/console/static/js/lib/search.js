@@ -190,17 +190,21 @@ export function createSearcher({ search, onChange = () => {}, cache = new Map() 
 }
 
 /**
- * An artist's albums, page by page. `load(id, query, signal)` returns a
- * promise of an ArtistAlbumsResponse for query {offset?, limit}.
+ * An artist's releases across Apple Music's native shelves, page by page.
+ * `load(id, query, signal)` returns a promise of an ArtistAlbumsResponse for
+ * query {include?, offset?, limit}.
  *
- * - open(id): shows that artist (a cached one at once); '' closes it.
- * - more(): reads the next page.
+ * - open(id): shows that artist on 'all' (a cached one at once); '' closes it.
+ * - select(include): switches to another native shelf, keeping the artist head
+ *   and shelf pills visible while loading.
+ * - more(): reads the next page of the active shelf.
  * - retry(): reads the first page again after an error.
- * - state(): {id, status: 'idle'|'loading'|'ready'|'error', artist, albums,
- *   error, more: '' | 'loading' | 'error'}.
+ * - state(): {id, include, primaryTotal, sections, switching, status, artist,
+ *   albums, error, more}.
  */
 export function createArtistPages({ load, onChange = () => {}, cache = new Map() }) {
-  let st = { id: '', status: 'idle', artist: null, albums: null, error: null, more: '' };
+  const empty = () => ({ id: '', include: 'all', primaryTotal: 0, sections: [], switching: false, status: 'idle', artist: null, albums: null, error: null, more: '' });
+  let st = empty();
   let ctrl = null;
   let disposed = false;
   const set = (next) => {
@@ -211,26 +215,34 @@ export function createArtistPages({ load, onChange = () => {}, cache = new Map()
     if (ctrl) ctrl.abort();
     ctrl = null;
   };
+  const cacheKey = (id, include) => `${id}\0${include || 'all'}`;
+  const queryOf = (include, extra = {}) => (include && include !== 'all' ? { include, ...extra } : extra);
 
-  function first(id) {
+  function first(id, include = 'all', switching = false) {
     abort();
     const mine = new AbortController();
     ctrl = mine;
-    set({ id, status: 'loading', artist: null, albums: null, error: null, more: '' });
+    if (switching) {
+      set({ ...st, id, include, switching: true, error: null, more: '' });
+    } else {
+      set({ ...empty(), id, include, status: 'loading' });
+    }
     Promise.resolve()
-      .then(unlessAborted(mine.signal, () => load(id, { limit: ARTIST_PAGE }, mine.signal)))
+      .then(unlessAborted(mine.signal, () => load(id, queryOf(include, { limit: ARTIST_PAGE }), mine.signal)))
       .then(
         (resp) => {
           if (ctrl !== mine || mine.signal.aborted) return;
           ctrl = null;
-          const entry = { artist: resp.artist, albums: appendPage(null, resp.albums) };
-          remember(cache, id, entry);
-          set({ id, status: 'ready', ...entry, error: null, more: '' });
+          const sections = Array.isArray(resp.sections) && resp.sections.length ? resp.sections : switching ? st.sections : [];
+          const primaryTotal = typeof resp.primary_total === 'number' && (resp.primary_total > 0 || sections.length) ? resp.primary_total : switching ? st.primaryTotal : 0;
+          const entry = { artist: resp.artist || st.artist, albums: appendPage(null, resp.albums), sections, primaryTotal };
+          remember(cache, cacheKey(id, include), entry);
+          set({ id, include, switching: false, status: 'ready', ...entry, error: null, more: '' });
         },
         (error) => {
           if (ctrl !== mine || mine.signal.aborted || ABORTED(error)) return;
           ctrl = null;
-          set({ id, status: 'error', artist: null, albums: null, error, more: '' });
+          set({ ...st, id, include, switching: false, status: 'error', error, more: '' });
         },
       );
   }
@@ -241,33 +253,58 @@ export function createArtistPages({ load, onChange = () => {}, cache = new Map()
       if (want === st.id && st.status !== 'idle') return;
       abort();
       if (!want) {
-        set({ id: '', status: 'idle', artist: null, albums: null, error: null, more: '' });
+        set(empty());
         return;
       }
-      if (cache.has(want)) {
-        const entry = cache.get(want);
-        set({ id: want, status: 'ready', ...entry, error: null, more: '' });
+      const key = cacheKey(want, 'all');
+      if (cache.has(key)) {
+        const entry = cache.get(key);
+        set({ id: want, include: 'all', switching: false, status: 'ready', ...entry, error: null, more: '' });
         return;
       }
-      first(want);
+      first(want, 'all', false);
+    },
+    select(include) {
+      if (!st.id) return;
+      const want = include || 'all';
+      if (want === st.include && !st.switching && st.status === 'ready') return;
+      const key = cacheKey(st.id, want);
+      if (cache.has(key)) {
+        const entry = cache.get(key);
+        set({
+          id: st.id,
+          include: want,
+          switching: false,
+          status: 'ready',
+          artist: entry.artist || st.artist,
+          albums: entry.albums,
+          sections: entry.sections.length ? entry.sections : st.sections,
+          primaryTotal: entry.primaryTotal || st.primaryTotal,
+          error: null,
+          more: '',
+        });
+        return;
+      }
+      first(st.id, want, st.status === 'ready');
     },
     retry() {
-      if (st.id && st.status === 'error') first(st.id);
+      if (st.id && st.status === 'error') first(st.id, st.include || 'all', false);
     },
     more() {
-      if (st.status !== 'ready' || !st.albums || !st.albums.next_offset || ctrl) return;
+      if (st.status !== 'ready' || st.switching || !st.albums || !st.albums.next_offset || ctrl) return;
       const id = st.id;
+      const include = st.include || 'all';
       const mine = new AbortController();
       ctrl = mine;
       set({ ...st, more: 'loading' });
       Promise.resolve()
-        .then(unlessAborted(mine.signal, () => load(id, { offset: st.albums.next_offset, limit: ARTIST_PAGE }, mine.signal)))
+        .then(unlessAborted(mine.signal, () => load(id, queryOf(include, { offset: st.albums.next_offset, limit: ARTIST_PAGE }), mine.signal)))
         .then(
           (resp) => {
             if (ctrl !== mine || mine.signal.aborted) return;
             ctrl = null;
-            const entry = { artist: st.artist, albums: appendPage(st.albums, resp.albums) };
-            remember(cache, id, entry);
+            const entry = { artist: st.artist, albums: appendPage(st.albums, resp.albums), sections: st.sections, primaryTotal: st.primaryTotal };
+            remember(cache, cacheKey(id, include), entry);
             set({ ...st, ...entry, more: '' });
           },
           (error) => {

@@ -144,6 +144,19 @@ func (c *catalog) ArtistAlbums(_ context.Context, _, id string) (applemusic.Arti
 	return applemusic.ArtistAlbums{}, errNotFound{"artist " + id}
 }
 
+func (c *catalog) ArtistDiscography(_ context.Context, _, id string) (applemusic.ArtistDiscography, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if artist, ok := c.artists[id]; ok {
+		var sections []applemusic.ArtistSection
+		if len(artist.Albums) > 0 {
+			sections = []applemusic.ArtistSection{{ID: "albums", Albums: artist.Albums}}
+		}
+		return applemusic.ArtistDiscography{Artist: artist.Artist, Sections: sections}, nil
+	}
+	return applemusic.ArtistDiscography{}, errNotFound{"artist " + id}
+}
+
 func (c *catalog) Artist(context.Context, string, string) (applemusic.Artist, error) {
 	return applemusic.Artist{}, nil
 }

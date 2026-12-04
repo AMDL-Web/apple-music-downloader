@@ -80,6 +80,7 @@ type Catalog interface {
 	Playlist(context.Context, string, string, string) (applemusic.Collection, error)
 	StationTracks(context.Context, string, string, string) (applemusic.Collection, error)
 	ArtistAlbums(context.Context, string, string) (applemusic.ArtistAlbums, error)
+	ArtistDiscography(context.Context, string, string) (applemusic.ArtistDiscography, error)
 	Artist(context.Context, string, string) (applemusic.Artist, error)
 	FetchCover(context.Context, []string, string, string) ([]byte, error)
 	MotionArtworkViaWebToken(context.Context, string, string) (applemusic.MotionArtwork, error)

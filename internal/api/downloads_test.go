@@ -45,6 +45,10 @@ func TestCreateDownloadPassesAnArtistsInclude(t *testing.T) {
 		{"all", "all"},
 		{"albums", "albums"},
 		{"singles", "singles"},
+		{"live", "live"},
+		{"compilations", "compilations"},
+		{"appears_on", "appears_on"},
+		{"raw", "raw"},
 	}
 	for _, tt := range tests {
 		server := newServer(t, Deps{})
@@ -78,7 +82,7 @@ func TestCreateDownloadRejectsAnUnknownInclude(t *testing.T) {
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
 	}
-	if body := recorder.Body.String(); !strings.Contains(body, "include must be all, albums or singles") {
+	if body := recorder.Body.String(); !strings.Contains(body, artistIncludeError) {
 		t.Fatalf("body = %s, want the include rule", body)
 	}
 }

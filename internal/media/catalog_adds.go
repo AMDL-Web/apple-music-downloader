@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 
-	"amdl/internal/applemusic"
 	"amdl/internal/domain"
 	"amdl/internal/jobs"
 )
@@ -81,44 +80,32 @@ func (d *Downloader) SongAlbumID(ctx context.Context, storefront, songID string)
 	return song.AlbumID, nil
 }
 
-// ArtistAlbumIDs implements jobs.Catalog with the artist's album list:
-// include domain.ArtistIncludeAll keeps every album the artist read returns,
-// domain.ArtistIncludeAlbums only the full-length ones, and
-// domain.ArtistIncludeSingles only singles and EPs (singleOrEP).
+// ArtistAlbumIDs implements jobs.Catalog with the artist's native Apple Music
+// shelves: include selects a single shelf (albums, singles, live, compilations,
+// appears_on), "all"/empty selects the deduplicated union of the four primary
+// shelves (excluding appears_on), and "raw" reads Apple's unfiltered
+// /artists/{id}/albums relationship directly (alternate editions and guest
+// credits included).
 func (d *Downloader) ArtistAlbumIDs(ctx context.Context, storefront, artistID, include string) ([]string, error) {
-	artist, err := d.catalog.ArtistAlbums(ctx, storefront, artistID)
+	if include == domain.ArtistIncludeRaw {
+		artist, err := d.catalog.ArtistAlbums(ctx, storefront, artistID)
+		if err != nil {
+			return nil, err
+		}
+		ids := make([]string, 0, len(artist.Albums))
+		for _, album := range artist.Albums {
+			ids = append(ids, album.ID)
+		}
+		return ids, nil
+	}
+	disc, err := d.catalog.ArtistDiscography(ctx, storefront, artistID)
 	if err != nil {
 		return nil, err
 	}
-	ids := make([]string, 0, len(artist.Albums))
-	for _, album := range artist.Albums {
-		switch include {
-		case domain.ArtistIncludeAlbums:
-			if singleOrEP(album) {
-				continue
-			}
-		case domain.ArtistIncludeSingles:
-			if !singleOrEP(album) {
-				continue
-			}
-		}
+	albums := disc.AlbumsFor(include)
+	ids := make([]string, 0, len(albums))
+	for _, album := range albums {
 		ids = append(ids, album.ID)
 	}
 	return ids, nil
-}
-
-// singleOrEP reports whether album is a single or an EP: what
-// domain.ArtistIncludeSingles adds and domain.ArtistIncludeAlbums leaves out.
-// attributes.isSingle is set on singles, but Apple does not set it on EPs —
-// an EP arrives as an ordinary album whose storefront title ends in " - EP"
-// (a single's title ends in " - Single", which is the second witness for a
-// single whose isSingle is missing). The title suffix is the only EP witness
-// the catalog API gives, so a release Apple titles without it reads as a
-// full-length album.
-func singleOrEP(album applemusic.Collection) bool {
-	if album.IsSingle {
-		return true
-	}
-	name := strings.ToLower(strings.TrimSpace(album.Name))
-	return strings.HasSuffix(name, " - single") || strings.HasSuffix(name, " - ep")
 }

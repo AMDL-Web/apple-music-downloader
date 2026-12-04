@@ -100,6 +100,7 @@ func (a *App) View(c *ui.Context) {
 	})
 	a.deleteDialog(c, k)
 	a.removeDialog(c, k)
+	a.artistConfirmDialog(c, k)
 	a.downloadSheet(c, k)
 	a.hookDialog(c, k)
 	a.toast(c, k)

@@ -96,15 +96,16 @@ func (stubProcessor) ProcessJob(context.Context, domain.Job, jobs.Reporter) erro
 // fakeCatalog records the reads POST /lookup makes and answers from its
 // fields; a read whose result is unset fails the test.
 type fakeCatalog struct {
-	t        *testing.T
-	song     *applemusic.Song
-	album    *applemusic.Collection
-	playlist *applemusic.Collection
-	station  *applemusic.StationInfo
-	artist   *applemusic.Artist
-	search   *applemusic.SearchResults
-	albums   *applemusic.AlbumPage
-	err      error
+	t           *testing.T
+	song        *applemusic.Song
+	album       *applemusic.Collection
+	playlist    *applemusic.Collection
+	station     *applemusic.StationInfo
+	artist      *applemusic.Artist
+	search      *applemusic.SearchResults
+	albums      *applemusic.AlbumPage
+	discography *applemusic.ArtistDiscography
+	err         error
 	// mu guards calls: GET /artists/{id}/albums reads the artist and the
 	// albums page at once.
 	mu    sync.Mutex
@@ -172,6 +173,23 @@ func (f *fakeCatalog) ArtistAlbumsPage(_ context.Context, storefront, id string,
 		return applemusic.AlbumPage{}, f.missing(err, "artist albums")
 	}
 	return *f.albums, nil
+}
+
+func (f *fakeCatalog) ArtistDiscography(_ context.Context, storefront, id string) (applemusic.ArtistDiscography, error) {
+	if err := f.record("artist discography", storefront, id); err != nil {
+		return applemusic.ArtistDiscography{}, err
+	}
+	if f.discography != nil {
+		return *f.discography, nil
+	}
+	if f.artist != nil && f.albums != nil {
+		var sections []applemusic.ArtistSection
+		if len(f.albums.Albums) > 0 {
+			sections = []applemusic.ArtistSection{{ID: domain.ArtistIncludeAlbums, Albums: f.albums.Albums}}
+		}
+		return applemusic.ArtistDiscography{Artist: *f.artist, Sections: sections}, nil
+	}
+	return applemusic.ArtistDiscography{}, f.missing(nil, "artist discography")
 }
 
 func (f *fakeCatalog) missing(err error, what string) error {

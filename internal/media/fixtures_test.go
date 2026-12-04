@@ -183,10 +183,11 @@ type fakeDownloaderCatalog struct {
 	// hold the read; its error is returned.
 	albumHook func(ctx context.Context, id string) error
 
-	playlist     applemusic.Collection
-	station      applemusic.Collection
-	stationErr   error
-	artistAlbums applemusic.ArtistAlbums
+	playlist          applemusic.Collection
+	station           applemusic.Collection
+	stationErr        error
+	artistAlbums      applemusic.ArtistAlbums
+	artistDiscography applemusic.ArtistDiscography
 	// resolveErr fails every collection read: album, playlist, station, artist.
 	resolveErr error
 
@@ -268,6 +269,21 @@ func (f fakeDownloaderCatalog) ArtistAlbums(_ context.Context, storefront, id st
 		return applemusic.ArtistAlbums{}, f.resolveErr
 	}
 	return f.artistAlbums, nil
+}
+
+func (f fakeDownloaderCatalog) ArtistDiscography(_ context.Context, storefront, id string) (applemusic.ArtistDiscography, error) {
+	f.calls.add("artist discography " + storefront + "/" + id)
+	if f.resolveErr != nil {
+		return applemusic.ArtistDiscography{}, f.resolveErr
+	}
+	if len(f.artistDiscography.Sections) > 0 || f.artistDiscography.ID != "" {
+		return f.artistDiscography, nil
+	}
+	var sections []applemusic.ArtistSection
+	if len(f.artistAlbums.Albums) > 0 {
+		sections = []applemusic.ArtistSection{{ID: domain.ArtistIncludeAlbums, Albums: f.artistAlbums.Albums}}
+	}
+	return applemusic.ArtistDiscography{Artist: f.artistAlbums.Artist, Sections: sections}, nil
 }
 
 func (f fakeDownloaderCatalog) Artist(_ context.Context, storefront, id string) (applemusic.Artist, error) {

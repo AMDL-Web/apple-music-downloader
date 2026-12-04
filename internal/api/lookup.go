@@ -26,6 +26,7 @@ type CatalogService interface {
 	Artist(ctx context.Context, storefront, id string) (applemusic.Artist, error)
 	Search(ctx context.Context, storefront, term string, types []applemusic.SearchType, limit, offset int, mediaUserToken string) (applemusic.SearchResults, error)
 	ArtistAlbumsPage(ctx context.Context, storefront, id string, limit, offset int) (applemusic.AlbumPage, error)
+	ArtistDiscography(ctx context.Context, storefront, id string) (applemusic.ArtistDiscography, error)
 }
 
 // lookupTimeout bounds one lookup: the album and playlist reads page through

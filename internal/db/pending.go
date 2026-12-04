@@ -62,6 +62,8 @@ func (s *Store) AddPending(ctx context.Context, p domain.PendingAdd) (domain.Pen
 				include = CASE
 					WHEN include = '' THEN excluded.include
 					WHEN excluded.include = '' OR include = excluded.include THEN include
+					WHEN include = 'raw' OR excluded.include = 'raw' THEN 'raw'
+					WHEN include = 'appears_on' OR excluded.include = 'appears_on' THEN 'raw'
 					ELSE 'all'
 				END,
 				overrides = CASE WHEN excluded.overrides <> '' THEN excluded.overrides ELSE overrides END,

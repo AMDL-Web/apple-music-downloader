@@ -47,6 +47,9 @@ type SearchHit struct {
 	ContentRating      string   `json:"content_rating,omitempty"`
 	AppleDigitalMaster bool     `json:"apple_digital_master,omitempty"`
 	AudioTraits        []string `json:"audio_traits,omitempty"`
+	// ReleaseKind is the Apple Music artist shelf this release came from
+	// ("albums", "singles", "live", "compilations", "appears_on").
+	ReleaseKind string `json:"release_kind,omitempty"`
 	// InAppleLibrary is whether the item is in the user's Apple Music account
 	// library; nil when the backend cannot tell.
 	InAppleLibrary *bool `json:"in_apple_library,omitempty"`
@@ -73,18 +76,29 @@ type SearchResult struct {
 	Artists    *HitGroup `json:"artists,omitempty"`
 }
 
-// ArtistAlbums is the ArtistAlbumsResponse schema: the artist and one page of
-// its albums.
-type ArtistAlbums struct {
-	Storefront string    `json:"storefront"`
-	Artist     SearchHit `json:"artist"`
-	Albums     HitGroup  `json:"albums"`
+// ArtistSection is one non-empty native Apple Music shelf on an artist page.
+type ArtistSection struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Count int    `json:"count"`
 }
 
-// PageQuery is the storefront and page of GET /api/v1/artists/{id}/albums;
+// ArtistAlbums is the ArtistAlbumsResponse schema: the artist, its non-empty
+// native shelves, and one page of its releases for Include.
+type ArtistAlbums struct {
+	Storefront   string          `json:"storefront"`
+	Artist       SearchHit       `json:"artist"`
+	Include      string          `json:"include,omitempty"`
+	PrimaryTotal int             `json:"primary_total,omitempty"`
+	Sections     []ArtistSection `json:"sections,omitempty"`
+	Albums       HitGroup        `json:"albums"`
+}
+
+// PageQuery is the storefront, shelf include and page of GET /api/v1/artists/{id}/albums;
 // zero fields take the backend's defaults (25 albums, at most 100).
 type PageQuery struct {
 	Storefront    string
+	Include       string
 	Limit, Offset int
 }
 
@@ -92,6 +106,9 @@ func (q PageQuery) values() url.Values {
 	v := url.Values{}
 	if q.Storefront != "" {
 		v.Set("storefront", q.Storefront)
+	}
+	if q.Include != "" && q.Include != domain.ArtistIncludeAll {
+		v.Set("include", q.Include)
 	}
 	if q.Limit > 0 {
 		v.Set("limit", strconv.Itoa(q.Limit))

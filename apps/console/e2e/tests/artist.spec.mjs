@@ -17,7 +17,7 @@ test('an artist download all offers the parts of the discography', async ({ page
 
   const all = page.getByRole('button', { name: 'Download all' });
   await expect(all).toBeVisible();
-  await all.click();
+  await page.getByRole('button', { name: 'Choose shelf to download' }).click();
   await page.getByRole('menuitem', { name: 'Singles & EPs only' }).click();
 
   // The question names what the choice queues, and its button says so.
@@ -69,7 +69,7 @@ test('retrying a failed artist submit preserves its include', async ({ page }) =
   const artists = page.getByRole('list', { name: 'Artists' });
   await artists.getByRole('button', { name: /Mira Solenne/ }).click();
 
-  await page.getByRole('button', { name: 'Download all' }).click();
+  await page.getByRole('button', { name: 'Choose shelf to download' }).click();
   await page.getByRole('menuitem', { name: 'Singles & EPs only' }).click();
   await page.getByRole('button', { name: 'Download singles & EPs' }).click();
 

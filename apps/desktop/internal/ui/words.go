@@ -170,12 +170,12 @@ func (a *App) hitFrom(h client.SearchHit) string {
 	})
 }
 
-type tileFactsKey struct{ typ, genre, artist, name, date string }
+type tileFactsKey struct{ typ, genre, artist, name, date, kind string }
 
 // tileLine is a tile's facts joined, made once for what they say.
 func (a *App) tileLine(h client.SearchHit) string {
-	return a.texts.facts.of(tileFactsKey{h.Type, h.Genre, h.ArtistName, h.Name, h.ReleaseDate}, func(k tileFactsKey) string {
-		return strings.Join(tileFacts(client.SearchHit{Type: k.typ, Genre: k.genre, ArtistName: k.artist, Name: k.name, ReleaseDate: k.date}), " · ")
+	return a.texts.facts.of(tileFactsKey{h.Type, h.Genre, h.ArtistName, h.Name, h.ReleaseDate, h.ReleaseKind}, func(k tileFactsKey) string {
+		return strings.Join(tileFacts(client.SearchHit{Type: k.typ, Genre: k.genre, ArtistName: k.artist, Name: k.name, ReleaseDate: k.date, ReleaseKind: k.kind}), " · ")
 	})
 }
 

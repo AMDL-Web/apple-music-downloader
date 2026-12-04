@@ -98,7 +98,11 @@ type Collection struct {
 	AudioTraits []string
 	// IsSingle (attributes.isSingle) is filled for album summaries.
 	IsSingle bool
-	Tracks   []Song
+	// ReleaseKind is the Apple Music artist shelf this release belongs to
+	// ("albums", "singles", "live", "compilations", "appears_on"), when read
+	// from an artist's native views.
+	ReleaseKind string
+	Tracks      []Song
 }
 
 type Artist struct {
@@ -135,6 +139,32 @@ func (s StationInfo) Downloadable() bool { return s.Format == "tracks" }
 type ArtistAlbums struct {
 	Artist
 	Albums []Collection
+}
+
+// ArtistView is one of Apple Music's native artist catalog views.
+type ArtistView string
+
+const (
+	ArtistViewFullAlbums        ArtistView = "full-albums"
+	ArtistViewSingles           ArtistView = "singles"
+	ArtistViewLiveAlbums        ArtistView = "live-albums"
+	ArtistViewCompilationAlbums ArtistView = "compilation-albums"
+	ArtistViewAppearsOnAlbums   ArtistView = "appears-on-albums"
+)
+
+// ArtistSection is one non-empty native Apple Music shelf on an artist page.
+type ArtistSection struct {
+	// ID is the domain include key: albums, singles, live, compilations or appears_on.
+	ID     string
+	Albums []Collection
+}
+
+// ArtistDiscography holds an artist and its releases grouped by Apple Music's
+// five native artist views (full-albums, singles, live-albums,
+// compilation-albums and appears-on-albums).
+type ArtistDiscography struct {
+	Artist
+	Sections []ArtistSection
 }
 
 type catalogSongResponse struct {
@@ -385,9 +415,10 @@ type relationshipArtists struct {
 }
 
 type artistData struct {
-	ID            string              `json:"id"`
-	Attributes    artistAttributes    `json:"attributes"`
-	Relationships artistRelationships `json:"relationships"`
+	ID            string                        `json:"id"`
+	Attributes    artistAttributes              `json:"attributes"`
+	Relationships artistRelationships           `json:"relationships"`
+	Views         map[string]relationshipAlbums `json:"views"`
 }
 
 type artistAttributes struct {
