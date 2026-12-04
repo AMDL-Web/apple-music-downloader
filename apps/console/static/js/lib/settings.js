@@ -325,6 +325,14 @@ export const FIELDS = [
     ],
   },
   {
+    key: 'download.media_cdn_ip',
+    section: 'jobs',
+    type: 'text',
+    label: 'Apple media CDN IP',
+    help: 'Optional IPv4 or IPv6 edge address for Apple’s media CDN; leave blank to use DNS.',
+    defaultValue: '',
+  },
+  {
     key: 'catalog.motion_artwork_enabled',
     section: 'lyrics_artwork',
     type: 'switch',

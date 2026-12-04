@@ -423,6 +423,18 @@ func searchResultsCacheBytes(v any) int64 {
 	return n
 }
 
+func songSliceCacheBytes(v any) int64 {
+	songs, ok := v.([]Song)
+	if !ok {
+		return 256
+	}
+	n := int64(128)
+	for _, s := range songs {
+		n += songCacheBytes(s)
+	}
+	return n
+}
+
 func cloneStrings(in []string) []string {
 	if len(in) == 0 {
 		return in
@@ -510,4 +522,15 @@ func cloneSearchResults(r SearchResults) SearchResults {
 		r.InLibrary = inLib
 	}
 	return r
+}
+
+func cloneSongSlice(in []Song) []Song {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]Song, len(in))
+	for i, s := range in {
+		out[i] = cloneSong(s)
+	}
+	return out
 }

@@ -189,3 +189,32 @@ test('openingText: links brought in replace the draft, a draft holding them stay
   assert.equal(openingText(draft, []), draft);
   assert.equal(openingText('', [IGOR, MIDNIGHTS]), `${IGOR}\n${MIDNIGHTS}`);
 });
+
+test('isrc: inputs parse, normalize, extract, deduplicate and remove alongside Apple Music links', () => {
+  assert.deepEqual(parseLink('ISRC:us-ug1-19-01472'), {
+    url: 'isrc:USUG11901472',
+    kind: 'song',
+    storefront: '',
+    id: 'USUG11901472',
+    trackId: null,
+    private: false,
+    noStorefront: false,
+  });
+  assert.deepEqual(parseLink('isrc:JP:JPP302300157'), {
+    url: 'isrc:jp:JPP302300157',
+    kind: 'song',
+    storefront: 'jp',
+    id: 'JPP302300157',
+    trackId: null,
+    private: false,
+    noStorefront: false,
+  });
+  assert.equal(parseLink('isrc:bad'), null);
+  assert.equal(parseLink('isrc:usa:USUG11901472'), null);
+
+  const mixed = `Check isrc:us-ug1-19-01472 and ${IGOR} then ISRC:USUG11901472 and isrc:jp:JPP302300157.`;
+  assert.deepEqual(extractLinks(mixed), ['isrc:USUG11901472', IGOR, 'isrc:jp:JPP302300157']);
+  assert.equal(duplicateCount(mixed), 1);
+  assert.deepEqual(pastedLinks('isrc:USUG11901472\nhttps://example.com/a'), ['isrc:USUG11901472', 'https://example.com/a']);
+  assert.equal(removeLink('isrc:us-ug1-19-01472\n' + IGOR, 'isrc:USUG11901472'), IGOR);
+});

@@ -13,6 +13,7 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 
+	"amdl/internal/applemusic"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 	"amdl/internal/format"
@@ -336,12 +337,16 @@ func unescape(line string) string {
 	return line
 }
 
-// linksIn returns the Apple Music links in a line, or nil when it has none.
+// linksIn returns the Apple Music links and isrc: inputs in a line, or nil when it has none.
 func linksIn(line string) []string {
 	var out []string
 	for _, f := range strings.FieldsFunc(line, func(r rune) bool { return r == ' ' || r == ',' || r == ';' || r == '\t' }) {
 		if strings.HasPrefix(f, "https://music.apple.com/") || strings.HasPrefix(f, "http://music.apple.com/") || strings.HasPrefix(f, "music.apple.com/") {
 			out = append(out, f)
+			continue
+		}
+		if parsed, ok, err := applemusic.ParseISRC(f); ok && err == nil {
+			out = append(out, parsed.Canonical())
 		}
 	}
 	return out

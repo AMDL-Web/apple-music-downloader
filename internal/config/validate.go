@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/netip"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -227,6 +228,9 @@ func (c Config) Validate() error {
 	default:
 		return fmt.Errorf("download.integrity_mode must be full or quick")
 	}
+	if err := validateMediaCDNIP(c.Download.MediaCDNIP); err != nil {
+		return err
+	}
 	if !coverSizePattern.MatchString(c.Download.CoverSize) {
 		return fmt.Errorf("download.cover_size must be {width}x{height} in pixels, for example 5000x5000")
 	}
@@ -327,6 +331,20 @@ func validateArtistSeparator(sep string) error {
 		return r < 0x20 || r == 0x7f || strings.ContainsRune(`/\<>:"|?*`, r)
 	}) {
 		return fmt.Errorf("download.artist_separator cannot contain path separators, control characters, or reserved filename characters")
+	}
+	return nil
+}
+
+func validateMediaCDNIP(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	if strings.TrimSpace(raw) != raw {
+		return fmt.Errorf("download.media_cdn_ip must be a valid IPv4 or IPv6 address without surrounding spaces, for example 17.253.85.134")
+	}
+	addr, err := netip.ParseAddr(raw)
+	if err != nil || addr.Zone() != "" || addr.IsUnspecified() {
+		return fmt.Errorf("download.media_cdn_ip must be a valid IPv4 or IPv6 address without port or zone, for example 17.253.85.134")
 	}
 	return nil
 }

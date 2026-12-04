@@ -56,18 +56,19 @@ var errTransferStalled = errors.New("transfer stalled")
 
 // newHTTPClient returns the client for Apple's media CDN with default pool sizing.
 func newHTTPClient() *http.Client {
-	return newHTTPClientFor(16)
+	return newHTTPClientFor(16, nil)
 }
 
 // newHTTPClientFor returns the HTTP/1.1 keep-alive client for Apple's media
 // CDN, sizing the idle connection pool for maxParallel concurrent downloads and
-// deprioritizing edge IPs that drop or stall transfers. It has no
+// deprioritizing edge IPs that drop or stall transfers (or pinning Apple's
+// media CDN hostnames to cdnIP when configured). It has no
 // Client.Timeout, which would also bound reading the body: connecting, the TLS
 // handshake and waiting for response headers are bounded by the transport, a
 // stalled body by mediaStallTimeout, and playlist requests by
 // playlistRequestTimeout (see downloadText).
-func newHTTPClientFor(maxParallel int) *http.Client {
-	return &http.Client{Transport: newMediaTransport(maxParallel)}
+func newHTTPClientFor(maxParallel int, cdnIP func() string) *http.Client {
+	return &http.Client{Transport: newMediaTransport(maxParallel, cdnIP)}
 }
 
 func drainResponseBody(body io.Reader) {

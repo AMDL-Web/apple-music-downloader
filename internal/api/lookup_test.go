@@ -280,3 +280,46 @@ func TestCatalogRateLimitReturns429AndRetryAfter(t *testing.T) {
 		}
 	})
 }
+
+func TestLookupISRCResolvesPrimarySongAndRejectsInvalidOrMissing(t *testing.T) {
+	song := applemusic.Song{
+		ID: "1445304939", Name: "Cut To The Feeling", ArtistName: "Carly Rae Jepsen", ArtistID: "284363062",
+		ArtistURL: "https://music.apple.com/us/artist/carly-rae-jepsen/284363062",
+		AlbumName: "Cut To The Feeling - Single", AlbumID: "1445304934",
+		ArtworkURL: "https://is1.mzstatic.com/art/{w}x{h}bb.jpg", ArtworkColors: palette,
+		ReleaseDate: "2017-04-10", GenreNames: []string{"Pop", "Music"}, DurationInMillis: 207959,
+		AudioTraits: []string{"lossless", "lossy-stereo"},
+	}
+	catalog := &fakeCatalog{t: t, isrcSongs: []applemusic.Song{song}}
+	srv := newLookupServer(t, catalog, func(c *config.Config) { c.Catalog.DefaultStorefront = "us" })
+
+	rec := requestJSON(t, srv, http.MethodPost, "/api/v1/lookup", `{"url":" isrc:us-um7-17-03861 "}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	got := decodeLookup(t, rec.Body.Bytes())
+	if got["type"] != "song" || got["storefront"] != "us" || got["id"] != "1445304939" || got["album_id"] != "1445304934" || got["title"] != "Cut To The Feeling" {
+		t.Fatalf("lookup isrc = %v", got)
+	}
+	if want := []string{"isrc us/USUM71703861"}; !reflect.DeepEqual(catalog.calls, want) {
+		t.Fatalf("catalog calls = %v, want %v", catalog.calls, want)
+	}
+
+	// Explicit storefront isrc:jp:...
+	recJP := requestJSON(t, srv, http.MethodPost, "/api/v1/lookup", `{"url":"isrc:jp:JPP302300157"}`)
+	if recJP.Code != http.StatusOK {
+		t.Fatalf("jp status = %d, body %s", recJP.Code, recJP.Body.String())
+	}
+	if gotJP := decodeLookup(t, recJP.Body.Bytes()); gotJP["storefront"] != "jp" {
+		t.Fatalf("jp storefront = %v", gotJP)
+	}
+
+	// Invalid ISRC -> 400 invalid_request.
+	recBad := requestJSON(t, srv, http.MethodPost, "/api/v1/lookup", `{"url":"isrc:bad"}`)
+	assertErrorCode(t, recBad, http.StatusBadRequest, CodeInvalidRequest)
+
+	// Unmatched ISRC -> 404 catalog_not_found with details.link.
+	emptySrv := newLookupServer(t, &fakeCatalog{t: t, isrcSongs: nil}, func(c *config.Config) { c.Catalog.DefaultStorefront = "us" })
+	recNF := requestJSON(t, emptySrv, http.MethodPost, "/api/v1/lookup", `{"url":"isrc:XX0000000000"}`)
+	assertLookupErrorLink(t, recNF, http.StatusNotFound, CodeCatalogNotFound, "song")
+}

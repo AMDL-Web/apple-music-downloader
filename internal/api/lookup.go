@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"amdl/internal/applemusic"
+	"amdl/internal/config"
 	"amdl/internal/domain"
 	"amdl/internal/logging"
 )
@@ -22,6 +23,7 @@ import (
 // *applemusic.CatalogClient implements it.
 type CatalogService interface {
 	SongMetadata(ctx context.Context, storefront, id string) (applemusic.Song, error)
+	SongsByISRC(ctx context.Context, storefront, isrc string) ([]applemusic.Song, error)
 	Album(ctx context.Context, storefront, id string) (applemusic.Collection, error)
 	Playlist(ctx context.Context, storefront, id, mediaUserToken string) (applemusic.Collection, error)
 	Station(ctx context.Context, storefront, id string) (applemusic.StationInfo, error)
@@ -105,6 +107,35 @@ func (s *Server) lookupLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := s.currentConfig()
+	if parsedISRC, isISRC, err := applemusic.ParseISRC(input); isISRC {
+		if err != nil {
+			writeError(w, http.StatusBadRequest, CodeInvalidRequest, err.Error())
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), lookupTimeout)
+		defer cancel()
+		sf, readSF := s.lookupISRCStorefront(ctx, cfg, parsedISRC.Storefront)
+		if readSF == "" {
+			writeError(w, http.StatusBadRequest, CodeInvalidRequest, "cannot determine storefront for ISRC lookup; specify isrc:<storefront>:<code> or configure catalog.default_storefront")
+			return
+		}
+		errDetails := map[string]any{"link": lookupLinkFields{Input: input, Type: applemusic.TypeSong, Storefront: sf, ID: parsedISRC.ISRC}}
+		songs, err := s.catalog.SongsByISRC(ctx, readSF, parsedISRC.ISRC)
+		if err != nil {
+			s.writeCatalogError(ctx, w, r, err, lookupTimeout, errDetails, "lookup failed", "link", input)
+			return
+		}
+		if len(songs) == 0 {
+			s.writeCatalogError(ctx, w, r, applemusic.ErrISRCNotFound(readSF, parsedISRC.ISRC), lookupTimeout, errDetails, "lookup failed", "link", input)
+			return
+		}
+		song := songs[0]
+		resp := songLookupResponse(song)
+		resp.lookupLinkFields = lookupLinkFields{Input: input, Type: applemusic.TypeSong, Storefront: sf, ID: song.ID}
+		resp.Resource = s.resourceMark(r.Context(), applemusic.TypeSong, song.ID)
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
 	parsed, err := applemusic.ParseWithAlbumTrackMode(input, cfg.Catalog.AlbumTrackURLMode)
 	if err != nil {
 		// Same split as the submission validator: a bad mode is the server's
@@ -197,6 +228,33 @@ func (s *Server) writeCatalogError(ctx context.Context, w http.ResponseWriter, r
 	writeErrorDetails(w, http.StatusBadGateway, CodeUpstreamError, "read Apple Music catalog: "+err.Error(), details)
 }
 
+func (s *Server) lookupISRCStorefront(ctx context.Context, cfg config.Config, explicit string) (reported, read string) {
+	if explicit != "" {
+		r := s.readStorefront(ctx, applemusic.ParsedURL{Type: applemusic.TypeSong, Storefront: explicit})
+		return explicit, r.Storefront
+	}
+	sf := s.defaultStorefront(cfg)
+	if s.accountStorefront != nil {
+		if account, err := s.accountStorefront(ctx); err == nil && account != "" {
+			sf = account
+		}
+	}
+	return sf, sf
+}
+
+func songLookupResponse(song applemusic.Song) lookupResponse {
+	var resp lookupResponse
+	resp.Title, resp.ArtistName, resp.ArtistID, resp.ArtistURL, resp.AlbumName, resp.AlbumID = song.Name, song.ArtistName, song.ArtistID, song.ArtistURL, song.AlbumName, song.AlbumID
+	if resp.ArtistID == "" {
+		resp.ArtistID = applemusic.ArtistIDFromURL(song.ArtistURL)
+	}
+	resp.setArtwork(song.DisplayArtwork())
+	resp.ReleaseDate, resp.Genre = song.ReleaseDate, applemusic.PrimaryGenre(song.GenreNames)
+	resp.TrackCount, resp.DurationMS = 1, song.DurationInMillis
+	resp.ContentRating, resp.AppleDigitalMaster, resp.AudioTraits = song.ContentRating, song.AppleDigitalMaster, song.AudioTraits
+	return resp
+}
+
 // previewLink reads the catalog metadata of parsed, filling the display fields
 // the way the job pipeline fills a job's (internal/media resolveCollection),
 // but from the lightest read that has them.
@@ -208,14 +266,7 @@ func (s *Server) previewLink(ctx context.Context, parsed applemusic.ParsedURL, m
 		if err != nil {
 			return resp, err
 		}
-		resp.Title, resp.ArtistName, resp.ArtistID, resp.ArtistURL, resp.AlbumName, resp.AlbumID = song.Name, song.ArtistName, song.ArtistID, song.ArtistURL, song.AlbumName, song.AlbumID
-		if resp.ArtistID == "" {
-			resp.ArtistID = applemusic.ArtistIDFromURL(song.ArtistURL)
-		}
-		resp.setArtwork(song.DisplayArtwork())
-		resp.ReleaseDate, resp.Genre = song.ReleaseDate, applemusic.PrimaryGenre(song.GenreNames)
-		resp.TrackCount, resp.DurationMS = 1, song.DurationInMillis
-		resp.ContentRating, resp.AppleDigitalMaster, resp.AudioTraits = song.ContentRating, song.AppleDigitalMaster, song.AudioTraits
+		resp = songLookupResponse(song)
 	case applemusic.TypeAlbum:
 		album, err := s.catalog.Album(ctx, parsed.Storefront, parsed.ID)
 		if err != nil {

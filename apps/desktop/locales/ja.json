@@ -572,6 +572,8 @@
   "fieldCheckIntegrityHelp": "既知の ALAC の問題も自動修復します。",
   "fieldIntegrityModeLabel": "整合性チェック方式",
   "fieldIntegrityModeHelp": "クイックは全 ALAC パケットを確認し、先頭と末尾のみデコードします。",
+  "fieldMediaCDNIPLabel": "Apple メディア CDN IP",
+  "fieldMediaCDNIPHelp": "Apple メディア CDN の IPv4/IPv6 エッジアドレスを任意で指定します。空欄の場合は DNS を使用します。",
   "fieldOptFull": "フル",
   "fieldOptQuick": "クイック",
   "fieldLibrarySyncEnabledLabel": "ライブラリを自動監視",

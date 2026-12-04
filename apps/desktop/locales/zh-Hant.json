@@ -572,6 +572,8 @@
   "fieldCheckIntegrityHelp": "同時修復已知的 ALAC 問題。",
   "fieldIntegrityModeLabel": "完整性檢查模式",
   "fieldIntegrityModeHelp": "快速模式檢查每個 ALAC 封包，僅解碼首尾片段。",
+  "fieldMediaCDNIPLabel": "Apple 媒體 CDN IP",
+  "fieldMediaCDNIPHelp": "可選填 Apple 媒體 CDN 節點的 IPv4/IPv6 位址（如 17.253.85.134）；留空則使用系統 DNS。",
   "fieldOptFull": "完整",
   "fieldOptQuick": "快速",
   "fieldLibrarySyncEnabledLabel": "監控我的資料庫",

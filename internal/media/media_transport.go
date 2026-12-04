@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -40,14 +42,16 @@ type mediaTransport struct {
 	transport    *http.Transport
 	baseDial     dialContextFunc
 	lookupIPAddr lookupIPAddrFunc
+	cdnIP        func() string
 	now          func() time.Time
 	badIPTTL     time.Duration
 
-	mu     sync.Mutex
-	badIPs map[string]time.Time // "host|ip" -> expiry
+	mu        sync.Mutex
+	lastCDNIP string
+	badIPs    map[string]time.Time // "host|ip" -> expiry
 }
 
-func newMediaTransport(maxParallel int) *mediaTransport {
+func newMediaTransport(maxParallel int, cdnIP func() string) *mediaTransport {
 	if maxParallel <= 0 {
 		maxParallel = 1
 	}
@@ -65,22 +69,25 @@ func newMediaTransport(maxParallel int) *mediaTransport {
 	transport.MaxIdleConnsPerHost = max(32, maxParallel*2)
 	transport.IdleConnTimeout = 90 * time.Second
 
-	return newMediaTransportWith(transport, dialer.DialContext, net.DefaultResolver.LookupIPAddr)
+	return newMediaTransportWith(transport, dialer.DialContext, net.DefaultResolver.LookupIPAddr, cdnIP)
 }
 
 func newMediaTransportWith(
 	transport *http.Transport,
 	baseDial dialContextFunc,
 	lookup lookupIPAddrFunc,
+	cdnIP func() string,
 ) *mediaTransport {
 	mt := &mediaTransport{
 		transport:    transport,
 		baseDial:     baseDial,
 		lookupIPAddr: lookup,
+		cdnIP:        cdnIP,
 		now:          time.Now,
 		badIPTTL:     mediaBadIPTTL,
 		badIPs:       make(map[string]time.Time),
 	}
+	mt.lastCDNIP = mt.currentCDNIP()
 	mt.transport.DialContext = mt.dialContext
 	return mt
 }
@@ -90,6 +97,7 @@ func (mt *mediaTransport) CloseIdleConnections() {
 }
 
 func (mt *mediaTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	mt.syncCDNIP()
 	host := canonicalHost(req.URL.Hostname())
 	var peerIP atomic.Pointer[string]
 	trace := &httptrace.ClientTrace{
@@ -178,6 +186,16 @@ func (mt *mediaTransport) dialContext(ctx context.Context, network, addr string)
 		return mt.baseDial(ctx, network, addr)
 	}
 	canonHost := canonicalHost(host)
+	if override := mt.currentCDNIP(); override != "" && isAppleMediaCDNHost(canonHost) {
+		parsed, parseErr := netip.ParseAddr(override)
+		if parseErr != nil || parsed.Zone() != "" || parsed.IsUnspecified() {
+			return nil, fmt.Errorf("invalid download.media_cdn_ip %q", override)
+		}
+		// Dial the pinned edge IP directly. Go's http.Transport keeps the
+		// original hostname from req.URL for both TLS SNI verification and
+		// the HTTP Host header.
+		return mt.baseDial(ctx, network, net.JoinHostPort(parsed.String(), port))
+	}
 	if !mt.hasBadIPForHost(canonHost) {
 		// Fast path: no degraded edges known for host, preserve stdlib Happy
 		// Eyeballs and default DNS resolution directly.
@@ -266,7 +284,48 @@ func failedDialIP(err error) string {
 }
 
 func canonicalHost(host string) string {
-	return strings.ToLower(strings.TrimSpace(host))
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+}
+
+// isAppleMediaCDNHost reports whether host is an Apple media CDN hostname
+// eligible for download.media_cdn_ip pinning. Scoping to Apple's media CDN
+// hosts keeps HTTP proxy dials (which DialContext sees under the proxy's own
+// hostname) and any unrelated host untouched.
+func isAppleMediaCDNHost(host string) bool {
+	switch canonicalHost(host) {
+	case "aod.itunes.apple.com",
+		"aod-ssl.itunes.apple.com",
+		"audio.itunes.apple.com",
+		"audio-ssl.itunes.apple.com",
+		"mvod.itunes.apple.com":
+		return true
+	default:
+		return false
+	}
+}
+
+func (mt *mediaTransport) currentCDNIP() string {
+	if mt.cdnIP == nil {
+		return ""
+	}
+	return strings.TrimSpace(mt.cdnIP())
+}
+
+// syncCDNIP detects runtime changes to download.media_cdn_ip, clearing tracked
+// bad edges and evicting idle keep-alive sockets so the next request dials the
+// updated edge (or reverts to DNS) without waiting for a restart.
+func (mt *mediaTransport) syncCDNIP() {
+	ip := mt.currentCDNIP()
+	mt.mu.Lock()
+	changed := ip != mt.lastCDNIP
+	if changed {
+		mt.lastCDNIP = ip
+		clear(mt.badIPs)
+	}
+	mt.mu.Unlock()
+	if changed && mt.transport != nil {
+		mt.transport.CloseIdleConnections()
+	}
 }
 
 func badIPKey(host, ip string) string {

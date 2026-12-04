@@ -29,6 +29,9 @@ const STOREFRONT = /^[a-z]{2}$/;
 const CANDIDATE = /(?<![\w.@-])(?:https?:\/\/)?(?:[a-z0-9-]+\.)*(?:music|itunes)\.apple\.com\/(?:(?!https?:\/\/)[^\s<>"'`()[\]{}|\\^,])+/gi;
 // Sentence punctuation and Markdown emphasis after a link.
 const TRAILING = /[.;:!?*_~]+$/;
+// ISO 3901 ISRC input: isrc:<code> or isrc:<storefront>:<code>, with optional hyphens.
+const ISRC_RE = /^isrc:(?:([a-z]{2}):)?([a-z]{2}-?[a-z0-9]{3}-?\d{2}-?\d{5})$/i;
+const ISRC_CANDIDATE = /(?<![\w.@-])isrc:(?:[a-z]{2}:)?[a-z]{2}-?[a-z0-9]{3}-?\d{2}-?\d{5}(?![\w-])/gi;
 
 function toUrl(raw) {
   const s = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
@@ -70,6 +73,20 @@ export function parseLink(input, opts = {}) {
   if (typeof input !== 'string') return null;
   const raw = input.trim();
   if (!raw) return null;
+  const isrcMatch = ISRC_RE.exec(raw);
+  if (isrcMatch) {
+    const storefront = isrcMatch[1] ? isrcMatch[1].toLowerCase() : '';
+    const id = isrcMatch[2].replace(/-/g, '').toUpperCase();
+    return {
+      url: storefront ? `isrc:${storefront}:${id}` : `isrc:${id}`,
+      kind: 'song',
+      storefront,
+      id,
+      trackId: null,
+      private: false,
+      noStorefront: false,
+    };
+  }
   const u = toUrl(raw);
   if (!u) return null;
   const host = ALIAS_HOSTS.get(u.hostname) || u.hostname;
@@ -130,8 +147,18 @@ export function extractLinks(text, fallback = '') {
   const seen = new Set();
   const out = [];
   const storefront = pasteStorefront(text, fallback);
+  const found = [];
   for (const m of text.matchAll(CANDIDATE)) {
-    const link = parseLink(m[0].replace(TRAILING, ''), { storefront });
+    found.push({ start: m.index, raw: m[0].replace(TRAILING, '') });
+  }
+  for (const m of text.matchAll(ISRC_CANDIDATE)) {
+    const end = m.index + m[0].length;
+    if (found.some((s) => m.index < s.start + s.raw.length && s.start < end)) continue;
+    found.push({ start: m.index, raw: m[0] });
+  }
+  found.sort((a, b) => a.start - b.start);
+  for (const item of found) {
+    const link = parseLink(item.raw, { storefront });
     if (!link || seen.has(link.url)) continue;
     seen.add(link.url);
     out.push(link.url);
@@ -154,6 +181,11 @@ function spans(text, storefront) {
   const out = [];
   for (const m of text.matchAll(CANDIDATE)) {
     out.push({ start: m.index, raw: m[0].replace(TRAILING, ''), apple: true });
+  }
+  for (const m of text.matchAll(ISRC_CANDIDATE)) {
+    const end = m.index + m[0].length;
+    if (out.some((s) => m.index < s.start + s.raw.length && s.start < end)) continue;
+    out.push({ start: m.index, raw: m[0], apple: true });
   }
   for (const m of text.matchAll(OTHER_URL)) {
     const end = m.index + m[0].length;

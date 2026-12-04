@@ -83,6 +83,7 @@ const KEY_WORDS = {
   'download.disc_folder_format': 'disc cd multi-disc subfolder folder',
   'download.artist_separator': 'artist separator delimiter split multi artist',
   'download.progress_event_interval_ms': 'throttle',
+  'download.media_cdn_ip': 'cdn ip edge dns aod host',
   'logging.level': 'verbose',
 };
 const fieldWords = (f) => `${TYPE_WORDS[f.type] || ''} ${KEY_WORDS[f.key] || ''}`;

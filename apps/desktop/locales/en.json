@@ -1546,6 +1546,8 @@
   "fieldCheckIntegrityHelp": "Also repairs known ALAC issues.",
   "fieldIntegrityModeLabel": "Integrity check",
   "fieldIntegrityModeHelp": "Quick checks every ALAC packet and decodes only the ends.",
+  "fieldMediaCDNIPLabel": "Apple media CDN IP",
+  "fieldMediaCDNIPHelp": "Optional IPv4 or IPv6 edge address for Apple's media CDN; leave blank to use DNS.",
   "fieldOptFull": "Full",
   "fieldOptQuick": "Quick",
   "fieldLibrarySyncEnabledLabel": "Watch my library",

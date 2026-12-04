@@ -487,3 +487,23 @@ func TestWatchAccountsSkipsRedrawWhenUnchanged(t *testing.T) {
 		t.Errorf("changed WatchAccounts poll skipped redraw; want redraw")
 	}
 }
+
+func TestFindLinksExtractsAndNormalizesISRC(t *testing.T) {
+	got := FindLinks("Try ISRC:us-ug1-19-01472, https://music.apple.com/us/album/igor/1463409338, isrc:USUG11901472 and isrc:JP:JPP302300157.")
+	want := []string{
+		"isrc:USUG11901472",
+		"https://music.apple.com/us/album/igor/1463409338",
+		"isrc:jp:JPP302300157",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("FindLinks = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("FindLinks[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+	if bad := FindLinks("isrc:bad isrc:12345"); len(bad) != 0 {
+		t.Fatalf("FindLinks accepted invalid ISRC: %v", bad)
+	}
+}

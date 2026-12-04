@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"amdl/apps/desktop/locales"
+	"amdl/internal/applemusic"
 	"amdl/internal/client"
 	"amdl/internal/config"
 	"amdl/internal/domain"
@@ -64,16 +65,19 @@ type Link struct {
 	Err string
 }
 
-// linkPattern finds Apple Music links in pasted text.
-var linkPattern = regexp.MustCompile(`https?://(?:[a-z0-9-]+\.)*music\.apple\.com/[^\s"'<>]+`)
+// linkPattern finds Apple Music links and isrc: tokens in pasted text.
+var linkPattern = regexp.MustCompile(`(?i)https?://(?:[a-z0-9-]+\.)*music\.apple\.com/[^\s"'<>]+|\bisrc:(?:[a-z]{2}:)?[a-z]{2}-?[a-z0-9]{3}-?\d{2}-?\d{5}\b`)
 
-// FindLinks returns the Apple Music links in text, in order, without
-// repeats.
+// FindLinks returns the Apple Music links and isrc: inputs in text, in order,
+// without repeats.
 func FindLinks(text string) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, m := range linkPattern.FindAllString(text, -1) {
 		m = strings.TrimRight(m, ".,;)")
+		if parsed, ok, err := applemusic.ParseISRC(m); ok && err == nil {
+			m = parsed.Canonical()
+		}
 		if !seen[m] {
 			seen[m] = true
 			out = append(out, m)

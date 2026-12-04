@@ -184,6 +184,10 @@ type DownloadConfig struct {
 	ALACMaxBitDepth    int      `yaml:"alac_max_bit_depth" json:"alac_max_bit_depth"`
 	CheckIntegrity     bool     `yaml:"check_integrity" json:"check_integrity"`
 	IntegrityMode      string   `yaml:"integrity_mode" json:"integrity_mode"`
+	// MediaCDNIP pins Apple's media CDN hostnames (aod/audio/mvod.itunes.apple.com)
+	// to a specific IPv4 or IPv6 edge address while preserving TLS SNI and the
+	// HTTP Host header. Empty uses normal DNS resolution.
+	MediaCDNIP string `yaml:"media_cdn_ip" json:"media_cdn_ip"`
 }
 
 const (
@@ -279,6 +283,7 @@ func Default() Config {
 			EmbedLyrics: true, LyricsFiles: []string{}, LyricsTiming: "line", LyricsExtras: []string{},
 			ALACMaxSampleRate: 192000, ALACMaxBitDepth: 24, CheckIntegrity: true,
 			IntegrityMode: IntegrityModeQuick,
+			MediaCDNIP:    "",
 		},
 		Tools:    ToolsConfig{FFmpeg: "ffmpeg"},
 		Simulate: SimulateConfig{Enabled: false, MinSpeedKBps: 512, MaxSpeedKBps: 4096},

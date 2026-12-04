@@ -12,6 +12,7 @@ import (
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
+	"amdl/internal/domain"
 	"amdl/internal/jobs"
 	"amdl/internal/limits"
 	"amdl/internal/logging"
@@ -81,6 +82,7 @@ type Downloader struct {
 // artwork from; *applemusic.CatalogClient is the production one.
 type Catalog interface {
 	SongMetadata(context.Context, string, string) (applemusic.Song, error)
+	SongsByISRC(context.Context, string, string) ([]applemusic.Song, error)
 	Album(context.Context, string, string) (applemusic.Collection, error)
 	Playlist(context.Context, string, string, string) (applemusic.Collection, error)
 	StationTracks(context.Context, string, string, string) (applemusic.Collection, error)
@@ -123,9 +125,10 @@ const maxParallelCrossFSCommits = 3
 // shares it with the media requests.
 func NewDownloaderFrom(store *config.Store, tokens *usertoken.Provider, catalog Catalog, wrapperClient Wrapper, tools *ToolChecker, logger *slog.Logger) *Downloader {
 	cfg := store.Get()
+	cdnIP := func() string { return store.Get().Download.MediaCDNIP }
 	d := &Downloader{
 		store: store, cfg: cfg, tokens: tokens, catalog: catalog, wrapper: wrapperClient, tools: tools,
-		http: newHTTPClientFor(cfg.Download.MaxParallelDownloads), mp4: newMP4Processor(cfg),
+		http: newHTTPClientFor(cfg.Download.MaxParallelDownloads, cdnIP), mp4: newMP4Processor(cfg),
 		covers: newCoverCache(catalog), logger: logger,
 		downloadLimit:    limits.NewSemaphore(cfg.Download.MaxParallelDownloads),
 		decryptLimit:     limits.NewSemaphore(config.MaxParallelDecrypts),
@@ -197,6 +200,9 @@ func (d *Downloader) ValidateRequest(ctx context.Context, url string) (jobs.Vali
 }
 
 func (d *Downloader) validateRequest(ctx context.Context, url string) (jobs.ValidationResult, error) {
+	if parsedISRC, isISRC, err := applemusic.ParseISRC(url); isISRC {
+		return d.validateISRCRequest(ctx, parsedISRC, err)
+	}
 	parsed, err := applemusic.ParseWithAlbumTrackMode(url, d.cfg.Catalog.AlbumTrackURLMode)
 	if err != nil {
 		if strings.Contains(err.Error(), "album_track_url_mode") {
@@ -221,6 +227,52 @@ func (d *Downloader) validateRequest(ctx context.Context, url string) (jobs.Vali
 		}
 	}
 	return result, nil
+}
+
+func (d *Downloader) validateISRCRequest(ctx context.Context, parsed applemusic.ParsedISRC, parseErr error) (jobs.ValidationResult, error) {
+	if parseErr != nil {
+		return jobs.ValidationResult{}, &jobs.RequestError{Code: "invalid_url", Message: parseErr.Error(), Cause: parseErr}
+	}
+	var storefront, readSF string
+	if parsed.Storefront != "" {
+		storefront = parsed.Storefront
+		readSF = parsed.Storefront
+		if sf, which, ok := d.requestStorefront(ctx, applemusic.TypeSong, parsed.Storefront); ok {
+			if err := d.validateStorefront(ctx, sf, which); err != nil {
+				return jobs.ValidationResult{}, err
+			}
+			readSF = sf
+		}
+	} else {
+		sf, err := d.AccountStorefront(ctx)
+		if err != nil {
+			return jobs.ValidationResult{}, &jobs.RequestError{Code: "invalid_configuration", Message: err.Error(), Cause: err}
+		}
+		if !d.cfg.Simulate.Enabled {
+			if err := d.validateStorefront(ctx, sf, "the account storefront"); err != nil {
+				return jobs.ValidationResult{}, err
+			}
+		}
+		storefront, readSF = sf, sf
+	}
+	songs, err := d.catalog.SongsByISRC(ctx, readSF, parsed.ISRC)
+	if err != nil {
+		if applemusic.IsNotFound(err) {
+			return jobs.ValidationResult{}, &jobs.RequestError{Code: domain.SubmitCodeCatalogNotFound, Message: err.Error(), Cause: err}
+		}
+		return jobs.ValidationResult{}, err
+	}
+	if len(songs) == 0 {
+		nf := applemusic.ErrISRCNotFound(readSF, parsed.ISRC)
+		return jobs.ValidationResult{}, &jobs.RequestError{Code: domain.SubmitCodeCatalogNotFound, Message: nf.Error(), Cause: nf}
+	}
+	song := songs[0]
+	return jobs.ValidationResult{
+		Type:       string(applemusic.TypeSong),
+		Storefront: storefront,
+		ID:         song.ID,
+		AlbumID:    song.AlbumID,
+	}, nil
 }
 
 // requestStorefront is the storefront a submitted link's run reads in: for
