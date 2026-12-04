@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"strings"
 	"time"
 
@@ -9,6 +8,7 @@ import (
 
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/widgets"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/format"
 )
 
@@ -39,11 +39,11 @@ func (a *App) latestHero(c *ui.Context, k *Tokens, j *store.Job, compact bool) {
 			a.heroNamesW[heroLatest] = w
 		}
 		names.Children(func() {
-			when := ""
+			kicker := locales.LatestDownload()
 			if j.FinishedAt != nil {
-				when = " · finished " + dayClock(*j.FinishedAt, c.Now())
+				kicker = locales.LatestDownloadFinished(dayClock(*j.FinishedAt, c.Now()))
 			}
-			a.heroNames(c, k, j, "Latest download"+when, hc, compact, a.heroNamesW[heroLatest])
+			a.heroNames(c, k, j, kicker, hc, compact, a.heroNamesW[heroLatest])
 		})
 		if compact {
 			return
@@ -65,11 +65,11 @@ func (a *App) latestHero(c *ui.Context, k *Tokens, j *store.Job, compact bool) {
 					}
 				}
 				if dir == "" {
-					details(artButton(c, "Details", hc.title, hc.ink))
+					details(artButton(c, locales.ActionDetails(), hc.title, hc.ink))
 					return
 				}
-				details(button(c, k, buttonOnArt, "Details", nil))
-				if artButton(c, revealLabel, hc.title, hc.ink).Clicked() {
+				details(button(c, k, buttonOnArt, locales.ActionDetails(), nil))
+				if artButton(c, revealLabel(), hc.title, hc.ink).Clicked() {
 					a.Act.Reveal(dir)
 				}
 			})
@@ -118,7 +118,7 @@ func (a *App) recentWall(c *ui.Context, k *Tokens, finished []*store.Job, hero *
 		if done > shown {
 			ui.Row(c).Children(func() {
 				ui.Spacer(c)
-				mono(c, fmt.Sprintf("%d downloaded", done), 11).TextColor(k.Muted)
+				metaText(c, locales.LatestDownloadedCount(done), 11).TextColor(k.Muted)
 			})
 		}
 		ui.Row(c).Gap(wallGap).Padding(2, 0, 4, 0).Children(func() {
@@ -179,11 +179,11 @@ func dayClock(t, now time.Time) string {
 	}
 	switch {
 	case same(t, now):
-		return "today " + format.Clock(t)
+		return locales.TimeTodayAt(format.Clock(t))
 	case same(t, now.AddDate(0, 0, -1)):
-		return "yesterday " + format.Clock(t)
+		return locales.TimeYesterdayAt(format.Clock(t))
 	case t.Year() == now.Year():
-		return t.Format("Jan 2")
+		return locales.FormatDateShortUS(t)
 	}
-	return t.Format("Jan 2, 2006")
+	return locales.FormatDateMedium(t)
 }

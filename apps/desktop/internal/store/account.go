@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 )
 
@@ -95,7 +96,7 @@ func (s *Store) loginStep(path string, body any) {
 				l.LoginID = ans.LoginID
 			default:
 				*l = Login{}
-				s.setNotice("Signed in to Apple Music", false)
+				s.setNotice(locales.StoreSignedIn(), false)
 			}
 			s.refreshAccounts()
 		})
@@ -118,7 +119,7 @@ func (s *Store) Logout(user string) {
 				s.Login.Err, s.Login.Code = Reason(err), client.ErrorCode(err)
 				return
 			}
-			s.setNotice("Signed out of Apple Music", false)
+			s.setNotice(locales.StoreSignedOut(), false)
 			s.refreshAccounts()
 		})
 	}()
@@ -209,7 +210,7 @@ func (s *Store) updateAccount(id string, p client.AccountPatch, revert func()) {
 			s.accountOps--
 			if err != nil {
 				revert()
-				s.setNotice("The account did not change: "+Reason(err), true)
+				s.setNotice(locales.StoreAccountDidNotChange(Reason(err)), true)
 			} else if a := s.account(id); a != nil {
 				*a = got
 			}
@@ -231,12 +232,12 @@ func (s *Store) DeleteAccount(id, label string) {
 		s.postIf(ctx, func() {
 			s.accountOps--
 			if err != nil {
-				s.setNotice(label+" was not removed: "+Reason(err), true)
+				s.setNotice(locales.StoreAccountNotRemoved(label, Reason(err)), true)
 				s.refreshServer()
 				return
 			}
 			s.Server.Accounts = slices.DeleteFunc(s.Server.Accounts, func(a client.Account) bool { return a.ID == id })
-			s.setNotice("Removed "+label, false)
+			s.setNotice(locales.StoreRemovedItem(label), false)
 			s.refreshAccounts()
 		})
 	}()

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"amdl/apps/desktop/internal/ffmpeg"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/buildinfo"
 	"amdl/internal/wrapperhost"
 )
@@ -281,12 +282,12 @@ func (s *Setup) ffmpegInstall() Install {
 		if s.has("brew") {
 			return s.install("brew install ffmpeg", true)
 		}
-		return s.install("install Homebrew from https://brew.sh, then brew install ffmpeg", false)
+		return s.install(locales.SetupInstallHintHomebrew(), false)
 	case "windows":
 		if s.has("winget") {
 			return s.install("winget install --id Gyan.FFmpeg -e", true)
 		}
-		return s.install("install ffmpeg from https://ffmpeg.org/download.html", false)
+		return s.install(locales.SetupInstallHintFFmpeg(), false)
 	}
 	for _, w := range []struct{ manager, cmd string }{
 		{"apt-get", "sudo apt-get install ffmpeg"},
@@ -298,5 +299,5 @@ func (s *Setup) ffmpegInstall() Install {
 			return s.install(w.cmd, false)
 		}
 	}
-	return s.install("install ffmpeg from https://ffmpeg.org/download.html", false)
+	return s.install(locales.SetupInstallHintFFmpeg(), false)
 }

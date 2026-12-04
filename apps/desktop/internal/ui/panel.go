@@ -9,6 +9,7 @@ import (
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/widgets"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 	"amdl/internal/format"
@@ -25,6 +26,7 @@ const panelMiniRows = 2
 // downloading now, today's count, the free space, the next jobs, and the
 // way into the app.
 func (a *App) Panel(c *ui.Context) {
+	a.syncTextsLocale()
 	k := a.tokens(c)
 	applyTheme(c, k)
 	s := a.Store
@@ -48,13 +50,13 @@ func (a *App) Panel(c *ui.Context) {
 			a.panelNow(c, k, sum.Now)
 		}
 		ui.Grid(c).Columns(2).Gap(8).Children(func() {
-			smallCard(c, k, "today", "Today", func() {
-				bigValue(c, k, fmt.Sprint(sum.TracksToday), "tracks", 22)
-				mono(c, plural(sum.CompletedToday, "download")+" finished", 10.5).TextColor(k.Muted)
+			smallCard(c, k, "today", locales.PanelToday(), func() {
+				bigValue(c, k, fmt.Sprint(sum.TracksToday), locales.PanelTracksUnit(), 22)
+				metaText(c, locales.PanelDownloadsFinished(sum.CompletedToday), 10.5).TextColor(k.Muted)
 			})
-			title := "Disk"
+			title := locales.PanelDisk()
 			if a.Settings.Mode == mode.Remote {
-				title = "Server disk"
+				title = locales.PanelServerDisk()
 			}
 			smallCard(c, k, "disk", title, func() {
 				st := s.Server.DownloadsStorage()
@@ -63,7 +65,7 @@ func (a *App) Panel(c *ui.Context) {
 					return
 				}
 				v, unit := format.Scale(float64(st.FreeBytes))
-				bigValue(c, k, format.Number(v, 2), unit+" free", 22)
+				bigValue(c, k, format.Number(v, 2), locales.PanelFreeUnit(unit), 22)
 				meter(c, k, 1-float64(st.FreeBytes)/float64(st.TotalBytes), 5)
 			})
 		})
@@ -79,7 +81,7 @@ func (a *App) Panel(c *ui.Context) {
 			shown++
 		}
 		ui.Row(c).Gap(8).Margin(2, 0, 0, 0).Children(func() {
-			if button(c, k, buttonPlain, "Paste link "+shortcutLabel, nil).Grow(1).Clicked() {
+			if button(c, k, buttonPlain, locales.PanelPasteLink(shortcutLabel), nil).Grow(1).Clicked() {
 				a.Act.ShowWindow()
 				a.FocusField()
 			}
@@ -88,7 +90,7 @@ func (a *App) Panel(c *ui.Context) {
 				a.Act.ShowWindow()
 			}
 			b.Cursor(ui.CursorPointer).Children(func() {
-				ui.Text(c, "Open AMDL").FontSize(12.5).FontWeight(700).TextColor(k.PillInk)
+				ui.Text(c, locales.ActionOpenAMDL()).FontSize(12.5).FontWeight(700).TextColor(k.PillInk)
 			})
 		})
 	})
@@ -112,25 +114,30 @@ func (a *App) panelHead(c *ui.Context, k *Tokens, sum store.Summary) {
 		switch {
 		case sum.Running > 0:
 			bigValue(c, k, fmt.Sprint(sum.Running), "", 30)
-			ui.Text(c, "downloading").FontWeight(600)
+			ui.Text(c, locales.PanelDownloading()).FontWeight(600)
 		case sum.Queued > 0:
 			bigValue(c, k, fmt.Sprint(sum.Queued), "", 30)
-			ui.Text(c, "queued").FontWeight(600)
+			ui.Text(c, locales.PanelQueued()).FontWeight(600)
 		default:
-			display(c, "All done", 24).SingleLine()
+			display(c, locales.PanelAllDone(), 24).SingleLine()
 		}
 		ui.Spacer(c)
-		where := "Server"
-		if a.Settings.Mode == mode.Standalone {
-			where = "Local"
-		}
+		local := a.Settings.Mode == mode.Standalone
 		switch a.Store.Conn.Phase {
 		case client.Live:
-			pill(c, k, pillOK, icCheck, where+" live")
+			if local {
+				pill(c, k, pillOK, icCheck, locales.PanelLocalLive())
+			} else {
+				pill(c, k, pillOK, icCheck, locales.PanelServerLive())
+			}
 		case client.Offline:
-			pill(c, k, pillBad, icCross, where+" offline")
+			if local {
+				pill(c, k, pillBad, icCross, locales.PanelLocalOffline())
+			} else {
+				pill(c, k, pillBad, icCross, locales.PanelServerOffline())
+			}
 		default:
-			pill(c, k, pillWait, nil, "Connecting…")
+			pill(c, k, pillWait, nil, locales.SidebarConnecting())
 		}
 	})
 }
@@ -141,14 +148,14 @@ func (a *App) panelChips(c *ui.Context, k *Tokens, sum store.Summary) {
 		if sp := j.ShownSpeed(c.Now()); sp > 0 {
 			chip(c, k, format.Rate(sp), ui.Color{})
 		}
-		if r := format.Remaining(j.Remaining); r != "" {
-			chip(c, k, r+" left", ui.Color{})
+		if r := locales.FormatRemaining(j.Remaining); r != "" {
+			chip(c, k, locales.PanelTimeLeft(r), ui.Color{})
 		}
 		if q := jobQuality(j); q != "" {
 			chip(c, k, q, ui.Color{})
 		}
 		if sum.FailedToday > 0 {
-			chip(c, k, fmt.Sprintf("%d failed today", sum.FailedToday), k.Bad)
+			chip(c, k, locales.PanelFailedToday(sum.FailedToday), k.Bad)
 		}
 	})
 }
@@ -158,7 +165,7 @@ func (a *App) panelNow(c *ui.Context, k *Tokens, j *store.Job) {
 	pal := jobPalette(j, false)
 	accent := AccentFor(pal, k)
 	t1, t2 := k.Fg, k.Muted
-	card := ui.ButtonBase(c.Key("now")).Padding(8).Gap(12).Radius(radiusControl).AlignItems(ui.Center).Justify(ui.Start).Label("Downloading now")
+	card := ui.ButtonBase(c.Key("now")).Padding(8).Gap(12).Radius(radiusControl).AlignItems(ui.Center).Justify(ui.Start).Label(locales.SidebarDownloadingNow())
 	if pal.OK {
 		light, deep := backdropColors(k.Raise, pal.Bg, 0.55, ui.Hex("#05104b"), 0.6, 0.55, k.Dark, false)
 		card.LinearGradient(ui.LinearGradient{Angle: 135, Stops: []ui.GradientStop{{Color: light.Alpha(0.55), At: 0}, {Color: deep.Alpha(0.55), At: 1}}})
@@ -198,11 +205,11 @@ func (a *App) panelMini(c *ui.Context, k *Tokens, j *store.Job) {
 			ui.Row(c).Children(func() {
 				mono(c, j.By(), 10.5).TextColor(k.Muted).Shrink(1).Ellipsis("…")
 				ui.Spacer(c)
-				state := "queued"
+				state := locales.PanelQueuedLower()
 				if !queued {
 					state = fmt.Sprintf("%d/%d · %d%%", j.Done(), j.TotalItems, j.Percent())
 				}
-				mono(c, state, 10.5).TextColor(k.Muted)
+				metaText(c, state, 10.5).TextColor(k.Muted)
 			})
 			al, resolving := a.jobAlbum(j)
 			widgets.AlbumBar{Album: al, Completed: k.OK, Skipped: k.Skip, Failed: k.Bad, Cancelled: k.Muted, Working: AccentFor(pal, k),

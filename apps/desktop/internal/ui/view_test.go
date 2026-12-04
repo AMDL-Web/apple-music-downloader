@@ -29,6 +29,8 @@ type fakeActions struct {
 	openedURL string
 	// starting is Starting's answer: the app's own backend starts.
 	starting bool
+	// chosenLocale records the locale passed to SetLocale.
+	chosenLocale string
 }
 
 func (f *fakeActions) ApplySettings(s mode.Settings)         { f.applied = &s }
@@ -47,6 +49,8 @@ func (f *fakeActions) Shared() string                    { return "" }
 func (f *fakeActions) Reconnect()                        { f.reconnects++ }
 func (f *fakeActions) ChooseFile(string, func(string))   {}
 func (f *fakeActions) OpenURL(u string)                  { f.openedURL = u }
+func (f *fakeActions) ChosenLocale() string              { return f.chosenLocale }
+func (f *fakeActions) SetLocale(tag string)              { f.chosenLocale = tag }
 
 // stillTester is a Tester of view in a w×h window whose desktop asks for
 // less motion from the first frame on. A Tester renders each frame in

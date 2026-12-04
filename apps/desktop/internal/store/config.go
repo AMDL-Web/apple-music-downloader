@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 )
 
@@ -232,7 +233,7 @@ func (s *Store) RestartServer() {
 		s.postIf(ctx, func() {
 			if err != nil {
 				cf.Restarting = false
-				s.setNotice("The server did not restart: "+Reason(err), true)
+				s.setNotice(locales.StoreServerDidNotRestart(Reason(err)), true)
 				return
 			}
 			// WatchConfig reads again; until the backend answers, its reads
@@ -255,10 +256,10 @@ func (s *Store) ResetLibrarySync(account string) {
 		_, err := c.ResetLibrarySync(ctx, account)
 		s.postIf(ctx, func() {
 			if err != nil {
-				s.setNotice("Library sync did not start over: "+Reason(err), true)
+				s.setNotice(locales.StoreLibrarySyncResetFailed(Reason(err)), true)
 				return
 			}
-			s.setNotice("Library sync starts over from now", false)
+			s.setNotice(locales.StoreLibrarySyncResetDone(), false)
 			s.refreshServer()
 		})
 	}()
@@ -271,7 +272,7 @@ func Reason(err error) string {
 		return apiErr.Message
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		return "the backend did not answer in time"
+		return locales.StoreBackendTimeout()
 	}
 	return err.Error()
 }

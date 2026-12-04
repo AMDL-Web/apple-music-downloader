@@ -11,6 +11,7 @@ import (
 
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/widgets"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/applemusic"
 	"amdl/internal/client"
 	"amdl/internal/domain"
@@ -73,13 +74,13 @@ func (a *App) recordRow(c *ui.Context, k *Tokens, r *store.Record, compact bool)
 				mono(c, count, 11).TextColor(k.Muted)
 				ui.Spacer(c)
 				note, col := a.recordNote(r, k, last)
-				mono(c, note, 11).TextColor(col).Ellipsis("…")
+				metaText(c, note, 11).TextColor(col).Ellipsis("…")
 			})
 		})
 		if !compact {
 			ui.Row(c).Width(pillColumn).AlignItems(ui.Center).Children(func() { a.recordPill(c, k, *r) })
 		}
-		more := ui.ButtonBase(c.Key("more")).Size(28, 28).Radius(radiusControl).Center().Label("More actions")
+		more := ui.ButtonBase(c.Key("more")).Size(28, 28).Radius(radiusControl).Center().Label(locales.ActionMoreActions())
 		col := k.Faint
 		if more.Hovered() {
 			more.Background(k.Track)
@@ -148,13 +149,14 @@ func (a *App) recordNote(r *store.Record, k *Tokens, last *store.Job) (string, u
 		}
 		return a.texts.recordNote.of(recordNoteKey{r.TracksFailed, r.TracksGivenUp, r.TracksMissing, 0}, func(n recordNoteKey) string {
 			var parts []string
-			for _, p := range []struct {
-				n    int
-				word string
-			}{{n.failed, "failed"}, {n.givenUp, "given up"}, {n.missing, "missing"}} {
-				if p.n > 0 {
-					parts = append(parts, fmt.Sprintf("%d %s", p.n, p.word))
-				}
+			if n.failed > 0 {
+				parts = append(parts, locales.RecordFailedCount(n.failed))
+			}
+			if n.givenUp > 0 {
+				parts = append(parts, locales.RecordGivenUpCount(n.givenUp))
+			}
+			if n.missing > 0 {
+				parts = append(parts, locales.RecordMissingCount(n.missing))
 			}
 			return strings.Join(parts, " · ")
 		}), col
@@ -210,7 +212,7 @@ func recordName(r store.Record) string {
 		}
 		return r.Name
 	}
-	return "Not read yet · " + r.Ref.ID
+	return locales.RecordNotReadYetID(r.Ref.ID)
 }
 
 // recordPill is a record's state: in the queue wins, then paused, then
@@ -218,27 +220,27 @@ func recordName(r store.Record) string {
 func (a *App) recordPill(c *ui.Context, k *Tokens, r store.Record) {
 	switch {
 	case r.ActiveJobID != "":
-		pill(c, k, pillRun, icDown, "In the queue")
+		pill(c, k, pillRun, icDown, locales.TileInQueue())
 	case r.Paused && r.State != domain.RecordComplete:
-		pill(c, k, pillWait, icPause, "Paused")
+		pill(c, k, pillWait, icPause, locales.TilePaused())
 	case r.Catalog == domain.CatalogGone:
-		pill(c, k, pillWarn, icWarn, "Gone from Apple")
+		pill(c, k, pillWarn, icWarn, locales.RecordStatusGoneFromApple())
 	case r.Catalog == domain.CatalogNotInStorefront:
-		pill(c, k, pillWarn, icWarn, "Not in your region")
+		pill(c, k, pillWarn, icWarn, locales.RecordStatusNotInRegion())
 	case r.TracksFailed+r.TracksGivenUp > 0:
-		pill(c, k, pillBad, icCross, "Failed")
+		pill(c, k, pillBad, icCross, locales.QueueStatusFailed())
 	case r.TracksMissing > 0:
-		pill(c, k, pillWarn, icWarn, "Missing")
+		pill(c, k, pillWarn, icWarn, locales.RecordStatusMissing())
 	case r.State == domain.RecordComplete:
-		pill(c, k, pillOK, icCheck, "Done")
+		pill(c, k, pillOK, icCheck, locales.QueueStatusDone())
 	case r.State == domain.RecordPartial:
 		pill(c, k, pillWait, nil, a.texts.rowCount.of(rowCountKey{total: r.TracksWanted, done: r.TracksDone, percent: -1}, func(n rowCountKey) string {
-			return fmt.Sprintf("%d of %d", n.done, n.total)
+			return locales.SidebarTracksProgress(n.done, n.total)
 		}))
 	case !r.ResolvedAt:
-		pill(c, k, pillWait, icClock, "Not read yet")
+		pill(c, k, pillWait, icClock, locales.RecordStatusNotReadYet())
 	default:
-		pill(c, k, pillWait, nil, "Not downloaded")
+		pill(c, k, pillWait, nil, locales.RecordStatusNotDownloaded())
 	}
 }
 
@@ -308,17 +310,17 @@ func (a *App) rowMenu(m *ui.Menu, r *store.Record, j *store.Job) {
 		from = "row:" + j.ID
 	}
 	if (r != nil && (r.Ref.Kind == domain.ResourceAlbum || r.Ref.Kind == domain.ResourcePlaylist)) || j != nil || (r != nil && s.LastRun(r.Ref) != nil) {
-		if m.Item("Show details").Chosen() {
+		if m.Item(locales.RecordMenuShowDetails()).Chosen() {
 			a.showDetails(r, j, from)
 		}
 	}
 	if j != nil && j.Status == domain.JobQueued {
 		if q := s.Queued(); len(q) > 1 {
 			at := slices.Index(q, j)
-			if at > 0 && m.Item("Run next").Chosen() {
+			if at > 0 && m.Item(locales.RecordMenuRunNext()).Chosen() {
 				s.MoveJob(j.ID, 0)
 			}
-			if at >= 0 && at < len(q)-1 && m.Item("Run last").Chosen() {
+			if at >= 0 && at < len(q)-1 && m.Item(locales.RecordMenuRunLast()).Chosen() {
 				s.MoveJob(j.ID, len(q)-1)
 			}
 		}
@@ -329,31 +331,31 @@ func (a *App) rowMenu(m *ui.Menu, r *store.Record, j *store.Job) {
 	}
 	switch {
 	case live && r != nil:
-		if m.Item("Pause").Chosen() {
+		if m.Item(locales.ActionPause()).Chosen() {
 			s.Pause(r.Ref)
 		}
 	case live:
-		if m.Item("Cancel").Chosen() {
+		if m.Item(locales.ActionCancel()).Chosen() {
 			s.Cancel(j.ID)
 		}
 	case r != nil && r.Paused && r.State != domain.RecordComplete:
-		if m.Item("Resume").Chosen() {
+		if m.Item(locales.ActionResume()).Chosen() {
 			s.Resume(r.Ref)
 		}
 	case r != nil && failedOf(r):
-		if m.Item("Retry").Chosen() {
+		if m.Item(locales.ActionRetry()).Chosen() {
 			s.DownloadRecord(r.Ref, name)
 		}
 	case r != nil && r.State != domain.RecordComplete:
-		if m.Item("Download").Chosen() {
+		if m.Item(locales.ActionDownload()).Chosen() {
 			s.DownloadRecord(r.Ref, name)
 		}
 	case r == nil && j != nil && (j.Status == domain.JobFailed || j.Status == domain.JobCancelled):
-		if m.Item("Retry").Chosen() {
+		if m.Item(locales.ActionRetry()).Chosen() {
 			s.Retry(j.ID)
 		}
 	}
-	if r != nil && !live && r.TracksDone > 0 && m.Item("Download again").Chosen() {
+	if r != nil && !live && r.TracksDone > 0 && m.Item(locales.ActionDownloadAgain()).Chosen() {
 		s.Reset(r.Ref, nil, nil, name)
 	}
 	run := j
@@ -361,12 +363,12 @@ func (a *App) rowMenu(m *ui.Menu, r *store.Record, j *store.Job) {
 		run = s.LastRun(r.Ref)
 	}
 	if run != nil {
-		if dir := a.revealDir(run); dir != "" && m.Item(revealLabel).Chosen() {
+		if dir := a.revealDir(run); dir != "" && m.Item(revealLabel()).Chosen() {
 			a.Act.Reveal(dir)
 		}
 	}
 	m.Separator()
-	if m.Item("Copy link").Chosen() {
+	if m.Item(locales.ActionCopyLink()).Chosen() {
 		if r != nil {
 			a.Act.CopyText(r.Link())
 		} else {
@@ -376,13 +378,13 @@ func (a *App) rowMenu(m *ui.Menu, r *store.Record, j *store.Job) {
 	switch {
 	case r != nil && !live:
 		m.Separator()
-		if m.Item("Remove from amdl…").Chosen() {
+		if m.Item(locales.RecordMenuRemoveFromAMDL()).Chosen() {
 			rr := *r
 			a.removing, a.removeOpen = &rr, true
 		}
 	case r == nil && j != nil && j.Status.IsTerminal():
 		m.Separator()
-		if m.Item("Delete…").Chosen() {
+		if m.Item(locales.ActionDelete() + "…").Chosen() {
 			a.askDelete(j)
 		}
 	}
@@ -397,13 +399,13 @@ func (a *App) removeDialog(c *ui.Context, k *Tokens) {
 	ui.DialogBase(c.Key("remove"), &a.removeOpen, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.45))
 		panel.Width(440).Padding(padCard).Gap(12).Radius(radiusCard).Background(k.Raise).Border(1, k.Line2).Shadow(0, 18, 48, 0, ui.RGBA(0, 0, 0, 0.4))
-		ui.Text(c, "Remove “"+clip(recordName(*r), 48)+"” from amdl?").FontSize(15).FontWeight(650).MaxLines(2).Ellipsis("…")
-		ui.Text(c, "The files stay.").FontSize(12.5).TextColor(k.Muted).LineHeight(1.5)
+		ui.Text(c, locales.RecordRemoveTitle(clip(recordName(*r), 48))).FontSize(15).FontWeight(650).MaxLines(2).Ellipsis("…")
+		ui.Text(c, locales.RecordRemoveBody()).FontSize(12.5).TextColor(k.Muted).LineHeight(1.5)
 		ui.Row(c).Gap(8).Justify(ui.End).Padding(6, 0, 0, 0).Children(func() {
-			if button(c, k, buttonPlain, "Cancel", nil).Clicked() {
+			if button(c, k, buttonPlain, locales.ActionCancel(), nil).Clicked() {
 				a.removeOpen = false
 			}
-			ok := button(c, k, buttonPrimary, "Remove", nil)
+			ok := button(c, k, buttonPrimary, locales.ActionRemove(), nil)
 			ok.Background(k.Bad)
 			if ok.Clicked() {
 				a.Store.RemoveRecord(r.Ref, recordName(*r))
@@ -421,7 +423,7 @@ func (a *App) removeDialog(c *ui.Context, k *Tokens) {
 func (a *App) missingBar(c *ui.Context, k *Tokens) {
 	s := a.Store
 	if sum := s.Queue.Summary; sum != nil && sum.Albums.Flags[store.FilterMissing]+sum.Playlists.Flags[store.FilterMissing] > 0 {
-		if button(c, k, buttonPlain, "Download missing", icDown).Clicked() {
+		if button(c, k, buttonPlain, locales.RecordDownloadMissing(), icDown).Clicked() {
 			s.ResetFlagged(store.FilterMissing)
 		}
 	}
@@ -429,16 +431,7 @@ func (a *App) missingBar(c *ui.Context, k *Tokens) {
 
 // ago is how long ago t was, in the largest unit.
 func ago(t time.Time) string {
-	d := time.Since(t)
-	switch {
-	case d < time.Minute:
-		return "just now"
-	case d < time.Hour:
-		return fmt.Sprintf("%d min ago", int(d.Minutes()))
-	case d < 24*time.Hour:
-		return fmt.Sprintf("%d h ago", int(d.Hours()))
-	}
-	return t.Local().Format("2 Jan")
+	return locales.FormatAgo(t)
 }
 
 // failedAdds are the links the backend could not read into records, at
@@ -446,7 +439,7 @@ func ago(t time.Time) string {
 func (a *App) failedAdds(c *ui.Context, k *Tokens, failed []domain.PendingAdd) {
 	s := a.Store
 	ui.Column(c).Padding(10, 18, 10, 18).Gap(6).Children(func() {
-		ui.Text(c, fmt.Sprintf("Couldn’t add · %d", len(failed))).FontSize(12).FontWeight(650).TextColor(k.Bad)
+		ui.Text(c, locales.RecordCouldntAddCount(len(failed))).FontSize(12).FontWeight(650).TextColor(k.Bad)
 		for _, p := range failed {
 			ui.Row(c.Key(p.ID)).Padding(8, 12).Gap(12).Radius(radiusControl).Background(k.BadSoft).AlignItems(ui.Center).Children(func() {
 				ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
@@ -460,10 +453,10 @@ func (a *App) failedAdds(c *ui.Context, k *Tokens, failed []domain.PendingAdd) {
 						ui.Text(c, p.LastError).FontSize(12).TextColor(k.Muted).SingleLine().Ellipsis("…")
 					}
 				})
-				if button(c, k, buttonPlain, "Try again", nil).Clicked() {
+				if button(c, k, buttonPlain, locales.ActionTryAgain(), nil).Clicked() {
 					s.RetryAdd(p.ID)
 				}
-				if button(c, k, buttonGhost, "Remove", nil).Label("Remove this add").Clicked() {
+				if button(c, k, buttonGhost, locales.ActionRemove(), nil).Label(locales.RecordRemoveAddLabel()).Clicked() {
 					s.DropAdd(p.ID)
 				}
 			})
@@ -476,9 +469,9 @@ func (a *App) failedAdds(c *ui.Context, k *Tokens, failed []domain.PendingAdd) {
 func queueFailed(c *ui.Context, k *Tokens, why string, retry func()) {
 	ui.Column(c).Height(260).Center().Gap(8).Children(func() {
 		ui.Icon(c, icWarn).FontSize(26).TextColor(k.Bad)
-		ui.Text(c, "The queue could not be read").FontSize(15).FontWeight(650)
+		ui.Text(c, locales.RecordQueueCouldNotRead()).FontSize(15).FontWeight(650)
 		ui.Text(c, why).FontSize(12.5).TextColor(k.Muted).MaxWidth(420).TextAlign(ui.Center).MaxLines(3).Ellipsis("…")
-		if button(c, k, buttonPlain, "Try again", nil).Clicked() {
+		if button(c, k, buttonPlain, locales.ActionTryAgain(), nil).Clicked() {
 			retry()
 		}
 	})
@@ -487,11 +480,11 @@ func queueFailed(c *ui.Context, k *Tokens, why string, retry func()) {
 func pendingWord(k domain.PendingAddKind) string {
 	switch k {
 	case domain.PendingSong:
-		return "Song"
+		return locales.KindSong()
 	case domain.PendingArtist:
-		return "Artist"
+		return locales.KindArtist()
 	case domain.PendingPlaylist:
-		return "Playlist"
+		return locales.KindPlaylist()
 	}
-	return "Album"
+	return locales.KindAlbum()
 }

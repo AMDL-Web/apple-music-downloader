@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -286,12 +287,12 @@ func (s *Store) HitRecord(h client.SearchHit) *domain.ResourceMark {
 // Pause stops record ref: its run is cancelled with its partial downloads
 // kept, and nothing queues it until Resume.
 func (s *Store) Pause(ref domain.ResourceRef) {
-	s.markAction(ref, (*client.Client).PauseRecord, "Paused")
+	s.markAction(ref, (*client.Client).PauseRecord, locales.StorePaused())
 }
 
 // Resume lets record ref download again.
 func (s *Store) Resume(ref domain.ResourceRef) {
-	s.markAction(ref, (*client.Client).ResumeRecord, "Resumed")
+	s.markAction(ref, (*client.Client).ResumeRecord, locales.StoreResumed())
 }
 
 // markAction runs a record action that answers the record's mark, and
@@ -352,9 +353,9 @@ func (s *Store) Reset(ref domain.ResourceRef, songs, codecs []string, name strin
 				mark := s.Records.marks[ref]
 				mark.Kind, mark.ID, mark.ActiveJobID = ref.Kind, ref.ID, job.ID
 				s.Records.marks[ref] = mark
-				s.setNotice("Downloading "+name+" again", false)
+				s.setNotice(locales.StoreDownloadingAgain(name), false)
 			default:
-				s.setNotice(name+" waits to download again", false)
+				s.setNotice(locales.StoreWaitsToDownloadAgain(name), false)
 			}
 			s.recordsChanged()
 		})
@@ -366,9 +367,9 @@ func (s *Store) Reset(ref domain.ResourceRef, songs, codecs []string, name strin
 func runAnswerNotice(a client.RunAnswer) string {
 	switch a.Status {
 	case "already_downloaded":
-		return "Already in your library"
+		return locales.StoreAlreadyInLibrary()
 	case "waiting":
-		return "Waits for its next try"
+		return locales.StoreWaitsForNextTry()
 	}
 	return ""
 }

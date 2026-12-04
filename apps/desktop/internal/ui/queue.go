@@ -7,6 +7,7 @@ import (
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/widgets"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 	"amdl/internal/format"
@@ -229,15 +230,28 @@ func (a *App) queueScreen(c *ui.Context, k *Tokens, compact bool) {
 	if _, h := c.Size(); h >= wallShort {
 		a.recentWall(c, k, finished, latest, compact)
 	}
-	tabs := []string{"All", fmt.Sprintf("Active · %d", s.QueueCount(store.TabActive)), fmt.Sprintf("Done · %d", s.QueueCount(store.TabDone)),
-		fmt.Sprintf("Failed · %d", s.QueueCount(store.TabFailed))}
+	activeCount := s.QueueCount(store.TabActive)
+	doneCount := s.QueueCount(store.TabDone)
+	failedCount := s.QueueCount(store.TabFailed)
+	tabs := []string{
+		locales.QueueTabAll(),
+		locales.QueueTabActive(fmt.Sprint(activeCount)),
+		locales.QueueTabDone(fmt.Sprint(doneCount)),
+		locales.QueueTabFailed(fmt.Sprint(failedCount)),
+	}
 	// Each count keeps the room of two digits, so a count going from 9 to 10
 	// moves no tab.
-	room := []string{"All", "Active · 00", "Done · 00", "Failed · 00"}
-	for i, t := range tabs {
-		if len(t) > len(room[i]) {
-			room[i] = t
+	roomCount := func(n int) string {
+		if n >= 100 {
+			return fmt.Sprint(n)
 		}
+		return "00"
+	}
+	room := []string{
+		locales.QueueTabAll(),
+		locales.QueueTabActive(roomCount(activeCount)),
+		locales.QueueTabDone(roomCount(doneCount)),
+		locales.QueueTabFailed(roomCount(failedCount)),
 	}
 	// All and Active lead with Up next, in the order the jobs run; the rows
 	// below follow, newest activity first.
@@ -264,7 +278,7 @@ func (a *App) queueScreen(c *ui.Context, k *Tokens, compact bool) {
 	// The list's top, which the album page's lower panel flies from.
 	a.flyEdge(top)
 	top.Children(func() {
-		display(c, "Queue", 22).SingleLine()
+		display(c, locales.NavQueue(), 22).SingleLine()
 		var tabColors map[int]ui.Color
 		if s.QueueCount(store.TabFailed) > 0 {
 			tabColors = map[int]ui.Color{int(store.TabFailed): k.Bad}
@@ -278,7 +292,7 @@ func (a *App) queueScreen(c *ui.Context, k *Tokens, compact bool) {
 			case tab == store.TabDone:
 				a.missingBar(c, k)
 			case !compact && !upNext && len(rows) > 0:
-				ui.Text(c, "Newest first").FontSize(12).TextColor(k.Muted)
+				ui.Text(c, locales.QueueNewestFirst()).FontSize(12).TextColor(k.Muted)
 			}
 		})
 	})
@@ -350,8 +364,8 @@ func (a *App) queueList(c *ui.Context, k *Tokens, tab store.Tab, rows []store.Qu
 			switch {
 			case i >= head+len(rows):
 				ui.Row(c.Key("more")).Height(44).Gap(10).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "Could not load more.").FontSize(12).TextColor(k.Bad)
-					if button(c, k, buttonGhost, "Try again", nil).Clicked() {
+					ui.Text(c, locales.SearchCouldNotLoadMore()).FontSize(12).TextColor(k.Bad)
+					if button(c, k, buttonGhost, locales.ActionTryAgain(), nil).Clicked() {
 						s.MoreQueue(tab)
 					}
 				})
@@ -363,10 +377,10 @@ func (a *App) queueList(c *ui.Context, k *Tokens, tab store.Tab, rows []store.Qu
 				a.failedAdds(c, k, adds)
 			default:
 				ui.Row(c).Padding(18, 18, 6, 18).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "Earlier").FontSize(12).FontWeight(650).TextColor(k.Muted)
+					ui.Text(c, locales.QueueEarlier()).FontSize(12).FontWeight(650).TextColor(k.Muted)
 					ui.Spacer(c)
 					if !compact {
-						ui.Text(c, "Newest first").FontSize(12).TextColor(k.Faint)
+						ui.Text(c, locales.QueueNewestFirst()).FontSize(12).TextColor(k.Faint)
 					}
 				})
 			}
@@ -456,7 +470,7 @@ func (a *App) jobRow(c *ui.Context, k *Tokens, j *store.Job, compact bool, place
 				mono(c, a.jobCount(j), 11).TextColor(k.Muted)
 				ui.Spacer(c)
 				note, col := rowNote(j, k, a.jobQualityText(j), compact)
-				mono(c, note, 11).TextColor(col).Ellipsis("…")
+				metaText(c, note, 11).TextColor(col).Ellipsis("…")
 			})
 		})
 		if !compact {
@@ -465,7 +479,7 @@ func (a *App) jobRow(c *ui.Context, k *Tokens, j *store.Job, compact bool, place
 			ui.Row(c).Width(pillColumn).AlignItems(ui.Center).Children(func() { statusPill(c, k, j) })
 		}
 		// PopoverMenu would open only for the secondary button.
-		more := ui.ButtonBase(c.Key("more")).Size(28, 28).Radius(radiusControl).Center().Label("More actions")
+		more := ui.ButtonBase(c.Key("more")).Size(28, 28).Radius(radiusControl).Center().Label(locales.ActionMoreActions())
 		col := k.Faint
 		if more.Hovered() {
 			more.Background(k.Track)
@@ -479,10 +493,10 @@ func (a *App) jobRow(c *ui.Context, k *Tokens, j *store.Job, compact bool, place
 func rowSubtitle(j *store.Job) string {
 	parts := []string{j.By()}
 	if j.By() != j.Type {
-		parts = append(parts, j.Kind())
+		parts = append(parts, locales.MediaKind(j.Kind()))
 	}
 	if j.Status == domain.JobCompleted && j.FinishedAt != nil {
-		parts = append(parts, "finished "+format.Clock(*j.FinishedAt))
+		parts = append(parts, locales.QueueFinishedAt(format.Clock(*j.FinishedAt)))
 	}
 	return strings.Join(parts, " · ")
 }
@@ -507,15 +521,15 @@ func rowNote(j *store.Job, k *Tokens, quality string, compact bool) (string, ui.
 		if !compact {
 			return "", k.Muted
 		}
-		return "waiting for a worker", k.Muted
+		return locales.QueueWaitingForWorker(), k.Muted
 	case domain.JobFailed:
 		e := j.Error
 		if e == "" {
-			e = fmt.Sprintf("%d failed", j.FailedItems)
+			e = locales.QueueFailedCount(j.FailedItems)
 		}
 		return e, k.Bad
 	case domain.JobCancelled:
-		return "cancelled", k.Muted
+		return locales.QueueCancelledLower(), k.Muted
 	}
 	return quality, k.Muted
 }
@@ -523,21 +537,21 @@ func rowNote(j *store.Job, k *Tokens, quality string, compact bool) (string, ui.
 func statusPill(c *ui.Context, k *Tokens, j *store.Job) {
 	switch j.Phase() {
 	case store.PhaseQueued:
-		pill(c, k, pillWait, icClock, "Queued")
+		pill(c, k, pillWait, icClock, locales.QueueStatusQueued())
 	case store.PhaseResolving:
-		pill(c, k, pillRun, icSearch, "Resolving")
+		pill(c, k, pillRun, icSearch, locales.QueueStatusResolving())
 	case store.PhaseDownloading:
-		pill(c, k, pillRun, icDown, "Downloading")
+		pill(c, k, pillRun, icDown, locales.QueueStatusDownloading())
 	case store.PhaseDecrypting:
-		pill(c, k, pillRun, icLock, "Decrypting")
+		pill(c, k, pillRun, icLock, locales.QueueStatusDecrypting())
 	case store.PhaseFinishing:
-		pill(c, k, pillRun, icNote, "Tagging")
+		pill(c, k, pillRun, icNote, locales.QueueStatusTagging())
 	case store.PhaseDone:
-		pill(c, k, pillOK, icCheck, "Done")
+		pill(c, k, pillOK, icCheck, locales.QueueStatusDone())
 	case store.PhaseFailed:
-		pill(c, k, pillBad, icCross, "Failed")
+		pill(c, k, pillBad, icCross, locales.QueueStatusFailed())
 	case store.PhaseCancelled:
-		pill(c, k, pillWait, icCross, "Cancelled")
+		pill(c, k, pillWait, icCross, locales.QueueStatusCancelled())
 	}
 }
 
@@ -578,13 +592,13 @@ func (a *App) deleteDialog(c *ui.Context, k *Tokens) {
 	ui.DialogBase(c.Key("delete"), &a.deleteOpen, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.45))
 		panel.Width(440).Padding(padCard).Gap(12).Radius(radiusCard).Background(k.Raise).Border(1, k.Line2).Shadow(0, 18, 48, 0, ui.RGBA(0, 0, 0, 0.4))
-		ui.Text(c, "Delete “"+clip(j.Name(), 48)+"”?").FontSize(15).FontWeight(650).MaxLines(2).Ellipsis("…")
-		ui.Text(c, "The download and its history leave the queue. Files already saved stay on disk.").FontSize(12.5).TextColor(k.Muted).LineHeight(1.5)
+		ui.Text(c, locales.QueueDeleteTitle(clip(j.Name(), 48))).FontSize(15).FontWeight(650).MaxLines(2).Ellipsis("…")
+		ui.Text(c, locales.QueueDeleteBody()).FontSize(12.5).TextColor(k.Muted).LineHeight(1.5)
 		ui.Row(c).Gap(8).Justify(ui.End).Padding(6, 0, 0, 0).Children(func() {
-			if button(c, k, buttonPlain, "Cancel", nil).Clicked() {
+			if button(c, k, buttonPlain, locales.ActionCancel(), nil).Clicked() {
 				a.deleteOpen = false
 			}
-			ok := button(c, k, buttonPrimary, "Delete", nil)
+			ok := button(c, k, buttonPrimary, locales.ActionDelete(), nil)
 			ok.Background(k.Bad)
 			if ok.Clicked() {
 				a.Store.Delete(j.ID)
@@ -601,16 +615,16 @@ func (a *App) deleteDialog(c *ui.Context, k *Tokens) {
 // which pauses the record, Cancel for a station's.
 func cancelWord(j *store.Job) string {
 	if j.ResourceID != "" {
-		return "Pause"
+		return locales.ActionPause()
 	}
-	return "Cancel"
+	return locales.ActionCancel()
 }
 
 // retryWord is what starting a stopped run again is called: Resume for a
 // record's cancelled run, which its pause cancelled, else Retry.
 func retryWord(j *store.Job) string {
 	if j.ResourceID != "" && j.Status == domain.JobCancelled {
-		return "Resume"
+		return locales.ActionResume()
 	}
-	return "Retry"
+	return locales.ActionRetry()
 }

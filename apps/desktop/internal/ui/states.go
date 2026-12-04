@@ -1,13 +1,13 @@
 package ui
 
 import (
-	"fmt"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/format"
 )
@@ -41,10 +41,10 @@ func (a *App) loadingState(c *ui.Context, k *Tokens) {
 			})
 		})
 		ui.Row(c).Padding(14, 18, 10, 18).Gap(10).AlignItems(ui.Center).Children(func() {
-			display(c, "Queue", 22)
-			text := "Connecting…"
+			display(c, locales.NavQueue(), 22)
+			text := locales.SidebarConnecting()
 			if a.Act.Starting() {
-				text = "Starting the backend…"
+				text = locales.StateStartingBackend()
 			}
 			pill(c, k, pillWait, nil, text)
 		})
@@ -65,23 +65,23 @@ func (a *App) loadingState(c *ui.Context, k *Tokens) {
 func (a *App) offlineBanner(c *ui.Context, k *Tokens) {
 	s := a.Store
 	where := hostOf(a.Settings.RemoteURL)
-	name := "the server"
+	heading := locales.StateCantReachServer()
 	if a.Settings.Mode == mode.Standalone {
-		name, where = "the backend", "this computer"
+		heading, where = locales.StateCantReachBackend(), locales.StateThisComputerLower()
 	}
 	ui.Column(c).Margin(10, 18, 0, 18).Padding(padCard).Gap(8).Radius(radiusCard).Background(k.BadSoft).Children(func() {
-		ui.Text(c, "Can’t reach "+name).FontWeight(600).TextColor(k.Bad)
-		msg := "No answer from " + where + "."
+		ui.Text(c, heading).FontWeight(600).TextColor(k.Bad)
+		msg := locales.StateNoAnswerFrom(where)
 		if wait := s.Conn.RetryAt.Sub(c.Now()); wait > 0 {
-			msg += fmt.Sprintf(" Trying again in %d s.", int(wait.Seconds()+0.99))
+			msg += " " + locales.StateTryingAgainIn(int(wait.Seconds()+0.99))
 			c.After(time.Second)
 		}
 		if !s.LastLive.IsZero() {
-			msg += " The list below is from " + format.Clock(s.LastLive) + " and may be out of date."
+			msg += " " + locales.StateListFromTime(format.Clock(s.LastLive))
 		}
 		ui.Text(c, msg).FontSize(12.5)
 		ui.Row(c).Gap(8).Children(func() {
-			if button(c, k, buttonPlain, "Change server", nil).Clicked() {
+			if button(c, k, buttonPlain, locales.StateChangeServer(), nil).Clicked() {
 				a.GoSettings("connection")
 			}
 		})
@@ -91,9 +91,9 @@ func (a *App) offlineBanner(c *ui.Context, k *Tokens) {
 // startFailed explains why the standalone backend did not start.
 func (a *App) startFailed(c *ui.Context, k *Tokens) {
 	ui.Column(c).Margin(18).Padding(padCard).Gap(8).Radius(radiusCard).Background(k.BadSoft).Children(func() {
-		ui.Text(c, "The backend on this computer did not start").FontWeight(600).TextColor(k.Bad)
+		ui.Text(c, locales.StateBackendDidNotStart()).FontWeight(600).TextColor(k.Bad)
 		ui.Text(c, a.Act.StartErr()).FontSize(12.5).Font(MonoFont)
-		if button(c, k, buttonPlain, "Check setup", nil).AlignSelf(ui.Start).Clicked() {
+		if button(c, k, buttonPlain, locales.ActionCheckSetup(), nil).AlignSelf(ui.Start).Clicked() {
 			a.OpenSetup(a.Settings.Mode)
 		}
 	})
@@ -112,10 +112,10 @@ func (a *App) emptyQueue(c *ui.Context, k *Tokens, quiet bool) {
 	if quiet {
 		ui.Column(c).Grow(1).Center().Gap(6).Padding(24).Children(func() {
 			if a.narrowTab() {
-				ui.Text(c, "Nothing here").FontSize(15).FontWeight(650)
+				ui.Text(c, locales.LibraryNothingHere()).FontSize(15).FontWeight(650)
 				return
 			}
-			ui.Text(c, "Nothing downloading").FontSize(15).FontWeight(650)
+			ui.Text(c, locales.StateNothingDownloading()).FontSize(15).FontWeight(650)
 		})
 		return
 	}
@@ -132,11 +132,11 @@ func (a *App) emptyQueue(c *ui.Context, k *Tokens, quiet bool) {
 			}
 		})
 		if a.narrowTab() {
-			display(c, "Nothing here", 24)
+			display(c, locales.LibraryNothingHere(), 24)
 			return
 		}
-		display(c, "Nothing downloading", 24)
-		if button(c, k, buttonPrimary, "New download", nil).Height(36).PaddingX(16).Clicked() {
+		display(c, locales.StateNothingDownloading(), 24)
+		if button(c, k, buttonPrimary, locales.StateNewDownload(), nil).Height(36).PaddingX(16).Clicked() {
 			a.FocusField()
 		}
 	})
@@ -152,12 +152,12 @@ func (a *App) unreachable(c *ui.Context, k *Tokens) bool {
 		a.startFailed(c, k)
 	case s.Client() == nil:
 		ui.Column(c).Grow(1).Center().Gap(12).Children(func() {
-			text := "Not connected"
+			text := locales.SidebarNotConnected()
 			if a.Act.Starting() {
-				text = "Starting the backend…"
+				text = locales.StateStartingBackend()
 			}
 			pill(c, k, pillWait, nil, text)
-			if a.Settings.Mode == "" && button(c, k, buttonPrimary, "Set up AMDL", nil).Clicked() {
+			if a.Settings.Mode == "" && button(c, k, buttonPrimary, locales.StateSetUpAMDL(), nil).Clicked() {
 				a.OpenSetup("")
 			}
 		})

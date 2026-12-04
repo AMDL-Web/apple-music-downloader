@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/config"
 	"amdl/internal/wrapper"
@@ -32,23 +33,23 @@ func TestServer(ctx context.Context, c *client.Client) []Check {
 	start := time.Now()
 	h, err := c.Health(ctx)
 	if err != nil {
-		return append(checks, Check{Text: "No answer from " + c.Base(), Note: shortErr(err)})
+		return append(checks, Check{Text: locales.ConnNoAnswerFrom(c.Base()), Note: shortErr(err)})
 	}
-	checks = append(checks, Check{OK: h.Status == "ok", Text: "Reached the server", Note: h.Status, Taken: time.Since(start)})
+	checks = append(checks, Check{OK: h.Status == "ok", Text: locales.ConnReachedServer(), Note: h.Status, Taken: time.Since(start)})
 	start = time.Now()
 	sys, err := c.System(ctx)
 	if err != nil {
-		return append(checks, Check{Text: "Could not read the server's version", Note: shortErr(err)})
+		return append(checks, Check{Text: locales.ConnCouldNotReadVersion(), Note: shortErr(err)})
 	}
 	note := "amdl " + sys.Version
 	if sys.Simulate {
-		note += " · simulate mode"
+		note = locales.ConnSimulateMode(sys.Version)
 	}
-	checks = append(checks, Check{OK: true, Text: "It is an amdl server", Note: note, Taken: time.Since(start)})
+	checks = append(checks, Check{OK: true, Text: locales.ConnIsAMDLServer(), Note: note, Taken: time.Since(start)})
 	start = time.Now()
 	ws, err := c.WrapperStatus(ctx)
 	if err != nil {
-		return append(checks, Check{Text: "The server cannot reach its wrapper", Note: shortErr(err)})
+		return append(checks, Check{Text: locales.ConnServerCannotReachWrapper(), Note: shortErr(err)})
 	}
 	return append(checks, accountCheck(ws.Ready, ws.LoggedIn, ws.Regions, ws.LoginSupported, time.Since(start)))
 }
@@ -70,10 +71,10 @@ func TestWrapper(ctx context.Context, address string) []Check {
 	st, err := w.Status(ctx)
 	taken := time.Since(start)
 	if err != nil {
-		return []Check{{Text: "No answer from the wrapper", Note: shortErr(err)}}
+		return []Check{{Text: locales.ConnNoAnswerWrapper(), Note: shortErr(err)}}
 	}
 	return []Check{
-		{OK: true, Text: "Reached the wrapper", Taken: taken},
+		{OK: true, Text: locales.ConnReachedWrapper(), Taken: taken},
 		accountCheck(st.Ready, st.LoggedIn, st.Regions, st.LoginSupported, 0),
 	}
 }
@@ -85,11 +86,11 @@ func accountCheck(ready, signedIn bool, regions []string, manager bool, taken ti
 	}
 	switch {
 	case !ready:
-		return Check{Text: "The wrapper is still starting", Note: kind, Taken: taken}
+		return Check{Text: locales.ConnWrapperStarting(), Note: kind, Taken: taken}
 	case !signedIn:
-		return Check{Text: "No account is signed in on the wrapper", Note: kind, Taken: taken}
+		return Check{Text: locales.ConnNoAccountWrapper(), Note: kind, Taken: taken}
 	}
-	return Check{OK: true, Text: "An account is signed in · storefronts " + strings.Join(regions, ", "), Note: kind, Taken: taken}
+	return Check{OK: true, Text: locales.ConnAccountSignedInStorefronts(strings.Join(regions, ", ")), Note: kind, Taken: taken}
 }
 
 func shortErr(err error) string {

@@ -20,6 +20,7 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"amdl/apps/desktop/locales"
 	"amdl/internal/buildinfo"
 )
 
@@ -339,15 +340,15 @@ func (u *Updater) CheckNow() {
 	}
 	if u.Demo {
 		u.State = PhaseFailed
-		u.Err = "Update checks are unavailable in the demo."
+		u.Err = locales.UpdaterErrDemoUnavailable()
 		return
 	}
 	if !u.CanCheck() {
 		u.State = PhaseFailed
 		if u.IsDev() {
-			u.Err = "Automatic updates are unavailable in development builds."
+			u.Err = locales.UpdaterErrDevUnavailable()
 		} else {
-			u.Err = "Updates are not configured for this build."
+			u.Err = locales.UpdaterErrNotConfigured()
 		}
 		return
 	}

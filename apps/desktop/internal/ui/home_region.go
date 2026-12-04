@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/region"
+	"amdl/apps/desktop/locales"
 )
 
 // searchRegion switches the storefront the catalog is searched in, at the
@@ -43,7 +44,7 @@ func (a *App) searchRegion(c *ui.Context, k *Tokens) {
 func regionMenu(c *ui.Context, k *Tokens, sel *int, labels []string) {
 	cur := labels[*sel]
 	m := ui.SelectBase(c.Key("search-region"), &cur)
-	trigger := m.Trigger.Height(groupRow).PaddingX(14).Gap(6).Radius(radiusFull).Background(k.Wash).AlignItems(ui.Center).Label("Region")
+	trigger := m.Trigger.Height(groupRow).PaddingX(14).Gap(6).Radius(radiusFull).Background(k.Wash).AlignItems(ui.Center).Label(locales.HomeRegionLabel())
 	if m.Open() || trigger.Hovered() {
 		trigger.Background(k.Track)
 	}

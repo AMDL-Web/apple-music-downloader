@@ -5,6 +5,7 @@ import (
 
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/setup"
+	"amdl/apps/desktop/locales"
 )
 
 // setupRemote is a remote amdl's checklist. It only reports: what the
@@ -24,7 +25,7 @@ func (a *App) setupRemote(c *ui.Context, k *Tokens) {
 	card(c, k).Padding(0).Gap(0).Dividers(1, k.Line).Children(func() {
 		ui.Row(c).Padding(12, 16).Gap(8).AlignItems(ui.Center).Children(func() {
 			in := field(c, k, "setup-server", &f.serverAddr, "http://192.168.3.5:18570", true)
-			test := buttonOff(c, k, buttonPlain, "Test connection", nil, slow || f.serverAddr == "")
+			test := buttonOff(c, k, buttonPlain, locales.ActionTestConnection(), nil, slow || f.serverAddr == "")
 			if (test.Clicked() || in.Submitted()) && !testing && f.serverAddr != "" {
 				f.serverFrom = c.Now()
 				s.TestServer(f.serverAddr)
@@ -38,19 +39,19 @@ func (a *App) setupRemote(c *ui.Context, k *Tokens) {
 			}
 			list.Children(func() {
 				if slow {
-					setupRow(c, k, "server", setup.Working, "Server", "Testing", false, nil, nil)
+					setupRow(c, k, "server", setup.Working, locales.SetupServer(), locales.SetupTesting(), false, nil, nil)
 				} else {
-					remoteRow(c, k, "server", "Server", sv.Reach, true)
+					remoteRow(c, k, "server", locales.SetupServer(), sv.Reach, true)
 				}
 				if sv.State != setup.Ready {
 					return
 				}
-				remoteRow(c, k, "account", "Apple ID", sv.Account, true)
+				remoteRow(c, k, "account", locales.AccountAppleID(), sv.Account, true)
 				remoteRow(c, k, "ffmpeg", "ffmpeg", sv.FFmpeg, true)
-				remoteRow(c, k, "folder", "Folder", sv.Folder, true)
+				remoteRow(c, k, "folder", locales.SetupFolder(), sv.Folder, true)
 			})
 		case slow:
-			setupRow(c, k, "server", setup.Working, "Server", "Testing", false, nil, nil)
+			setupRow(c, k, "server", setup.Working, locales.SetupServer(), locales.SetupTesting(), false, nil, nil)
 		}
 	})
 	if !tested {
@@ -65,13 +66,13 @@ func (a *App) setupRemote(c *ui.Context, k *Tokens) {
 	}
 	setupFoot(c, k, ready, total, func() {
 		if a.Settings.Mode == mode.Remote && a.Settings.RemoteURL == f.serverAddr {
-			if button(c, k, buttonPrimary, "Done", nil).Height(36).PaddingX(18).Clicked() {
+			if button(c, k, buttonPrimary, locales.ActionDone(), nil).Height(36).PaddingX(18).Clicked() {
 				a.closeSetup()
 			}
 			return
 		}
 		usable := sv.Reach.State == setup.Ready && !slow
-		if buttonOff(c, k, buttonPrimary, "Use this server", nil, !usable).Height(36).PaddingX(18).Clicked() {
+		if buttonOff(c, k, buttonPrimary, locales.SetupUseThisServer(), nil, !usable).Height(36).PaddingX(18).Clicked() {
 			next := a.Settings
 			next.Mode, next.RemoteURL = mode.Remote, f.serverAddr
 			a.Act.ApplySettings(next)
@@ -90,10 +91,10 @@ func remoteRow(c *ui.Context, k *Tokens, key, title string, l setup.Line, requir
 	}
 	// Paths and versions in the monospace face; a folder is a path whatever
 	// its state.
-	mono := key == "folder" || (st == setup.Ready && key != "account")
+	mono := key == "ffmpeg" && st == setup.Ready
 	var action func()
 	if required && st != setup.Ready && st != setup.Unchecked {
-		action = func() { pill(c, k, pillWarn, nil, "On the server") }
+		action = func() { pill(c, k, pillWarn, nil, locales.SetupOnTheServer()) }
 	}
 	setupRow(c, k, key, st, title, l.Text, mono, action, nil)
 }

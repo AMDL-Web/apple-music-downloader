@@ -2,9 +2,9 @@ package store
 
 import (
 	"encoding/json"
-	"fmt"
 	"strings"
 
+	"amdl/apps/desktop/locales"
 	"amdl/internal/domain"
 	"amdl/internal/format"
 )
@@ -27,9 +27,9 @@ func describe(j *Job, e domain.Event) (text string, kind ActivityKind, ok bool) 
 	if e.ItemID != "" {
 		_ = json.Unmarshal(e.Payload, &it) // a payload without these fields names no track
 	}
-	track := "A track"
+	track := locales.ActivityATrack()
 	if it.Index > 0 {
-		track = fmt.Sprintf("Track %d", it.Index)
+		track = locales.ActivityTrackNum(it.Index)
 	}
 	detail := func(s string) string {
 		s = strings.TrimSpace(s)
@@ -40,65 +40,65 @@ func describe(j *Job, e domain.Event) (text string, kind ActivityKind, ok bool) 
 	}
 	switch e.Type {
 	case domain.EventJobQueued:
-		return "Queued", ActivityInfo, true
+		return locales.ActivityQueued(), ActivityInfo, true
 	case domain.EventJobStarted:
-		return "Started", ActivityInfo, true
+		return locales.ActivityStarted(), ActivityInfo, true
 	case domain.EventJobRecovered:
-		return "Picked up again after a restart", ActivityInfo, true
+		return locales.ActivityRecoveredAfterRestart(), ActivityInfo, true
 	case domain.EventResolvedInput:
 		var dj domain.Job
 		if json.Unmarshal(e.Payload, &dj) == nil && dj.TotalItems > 0 {
-			return fmt.Sprintf("Found %d tracks", dj.TotalItems), ActivityInfo, true
+			return locales.ActivityFoundTracks(dj.TotalItems), ActivityInfo, true
 		}
-		return "Link resolved", ActivityInfo, true
+		return locales.ActivityLinkResolved(), ActivityInfo, true
 	case domain.EventMotionArtworkResolved:
-		return "Motion cover found", ActivityInfo, true
+		return locales.ActivityMotionCoverFound(), ActivityInfo, true
 	case domain.EventStandaloneCoverFailed:
-		return "Cover not available" + detail(e.Message), ActivityWarn, true
+		return locales.ActivityCoverUnavailable() + detail(e.Message), ActivityWarn, true
 	case domain.EventItemCompleted:
 		if it.FileSize > 0 {
-			return fmt.Sprintf("%s saved · %s", track, format.Bytes(it.FileSize)), ActivityDone, true
+			return locales.ActivityTrackSavedSize(track, format.Bytes(it.FileSize)), ActivityDone, true
 		}
-		return track + " saved", ActivityDone, true
+		return locales.ActivityTrackSaved(track), ActivityDone, true
 	case domain.EventItemSkipped:
-		return track + " already on disk", ActivityDone, true
+		return locales.ActivityTrackAlreadyOnDisk(track), ActivityDone, true
 	case domain.EventItemUnavailable:
-		return track + " is not offered" + detail(firstNonEmpty(it.Error, e.Message)), ActivityWarn, true
+		return locales.ActivityTrackNotOffered(track) + detail(firstNonEmpty(it.Error, e.Message)), ActivityWarn, true
 	case domain.EventLyricsRefreshed:
-		return track + ": lyrics written", ActivityDone, true
+		return locales.ActivityTrackLyricsWritten(track), ActivityDone, true
 	case domain.EventItemFailed:
-		return track + " failed" + detail(firstNonEmpty(it.Error, e.Message)), ActivityFailed, true
+		return locales.ActivityTrackFailed(track) + detail(firstNonEmpty(it.Error, e.Message)), ActivityFailed, true
 	case domain.EventCodecSelected:
 		if q := format.Quality(it.Codec, it.BitDepth, it.Rate, 0); q != "" && it.Index == 1 {
-			return "Picked " + q, ActivityInfo, true
+			return locales.ActivityPickedQuality(q), ActivityInfo, true
 		}
 		return "", 0, false
 	case domain.EventCodecFallback:
-		return track + " falls back to another codec" + detail(e.Message), ActivityWarn, true
+		return locales.ActivityTrackCodecFallback(track) + detail(e.Message), ActivityWarn, true
 	case domain.EventCodecFailed:
-		return track + ": " + strings.ToUpper(e.Phase) + " failed" + detail(e.Message), ActivityWarn, true
+		return locales.ActivityTrackPhaseFailed(track, strings.ToUpper(e.Phase)) + detail(e.Message), ActivityWarn, true
 	case domain.EventALACRepaired:
-		return track + " repaired after the integrity check", ActivityInfo, true
+		return locales.ActivityTrackALACRepaired(track), ActivityInfo, true
 	case domain.EventIntegrityOverruled:
-		return track + " kept: a full decode passed what the quick check flagged", ActivityInfo, true
+		return locales.ActivityTrackIntegrityOverruled(track), ActivityInfo, true
 	case domain.EventOperationRetry:
-		return track + ": retrying" + detail(e.Message), ActivityWarn, true
+		return locales.ActivityTrackRetrying(track) + detail(e.Message), ActivityWarn, true
 	case domain.EventOperationExhausted:
-		return track + ": gave up" + detail(e.Message), ActivityFailed, true
+		return locales.ActivityTrackGaveUp(track) + detail(e.Message), ActivityFailed, true
 	case domain.EventOperationRecovered:
-		return track + " recovered", ActivityInfo, true
+		return locales.ActivityTrackRecovered(track), ActivityInfo, true
 	case domain.EventHookStarted:
-		return "Hook " + e.Phase + " started", ActivityInfo, true
+		return locales.ActivityHookStarted(e.Phase), ActivityInfo, true
 	case domain.EventHookSucceeded:
-		return "Hook " + e.Phase + " finished", ActivityDone, true
+		return locales.ActivityHookFinished(e.Phase), ActivityDone, true
 	case domain.EventHookFailed:
-		return "Hook " + e.Phase + " failed" + detail(e.Message), ActivityFailed, true
+		return locales.ActivityHookFailed(e.Phase) + detail(e.Message), ActivityFailed, true
 	case domain.EventJobFinished:
-		return "Finished", ActivityDone, true
+		return locales.ActivityFinished(), ActivityDone, true
 	case domain.EventJobFailed:
-		return "Failed" + detail(firstNonEmpty(e.Message, j.Error)), ActivityFailed, true
+		return locales.ActivityFailed() + detail(firstNonEmpty(e.Message, j.Error)), ActivityFailed, true
 	case domain.EventJobCancelled:
-		return "Cancelled", ActivityWarn, true
+		return locales.ActivityCancelled(), ActivityWarn, true
 	}
 	return "", 0, false
 }

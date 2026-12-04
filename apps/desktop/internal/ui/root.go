@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/locales"
 )
 
 // shortcutLabel names the field's shortcut as the platform writes it.
@@ -28,6 +29,7 @@ const (
 
 // View builds the main window.
 func (a *App) View(c *ui.Context) {
+	a.syncTextsLocale()
 	k := a.tokens(c)
 	applyTheme(c, k)
 	a.shortcuts(c)
@@ -213,7 +215,7 @@ func (a *App) toast(c *ui.Context, k *Tokens) {
 	}
 	switch age := c.Now().Sub(n.At); {
 	case waited(c, a.dropping != "", a.dropSince):
-		n.Text, ic, col = "Looking up the link…", icLink, k.Accent
+		n.Text, ic, col = locales.ToastLookingUpLink(), icLink, k.Accent
 	case n.Text == "" || age > 4*time.Second:
 		return
 	default:

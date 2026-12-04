@@ -7,6 +7,7 @@ import (
 
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/widgets"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 )
 
@@ -481,7 +482,7 @@ func (a *App) artistFlyOverlay(c *ui.Context, stage ui.Element) {
 		guard.Children(func() {
 			again := ui.ButtonBase(c.Key("reopen-artist")).Absolute().
 				Left(f.src.X-o.X).Top(f.src.Y-o.Y).Size(f.src.W, f.src.H).
-				Label("Open again").Cursor(ui.CursorPointer)
+				Label(locales.ActionOpenAgain()).Cursor(ui.CursorPointer)
 			if again.Clicked() {
 				a.reopenArtist()
 			}

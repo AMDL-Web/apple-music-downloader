@@ -9,6 +9,7 @@ import (
 
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/setup"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -38,12 +39,12 @@ func (a *App) setupLocal(c *ui.Context, k *Tokens) {
 		}
 	}
 	card(c, k).Padding(0).Gap(0).Dividers(1, k.Line).Children(func() {
-		setupSection(c, k, "Wrapper", func() {
+		setupSection(c, k, locales.SettingsWrapper(), func() {
 			place := 0
 			if f.elsewhere {
 				place = 1
 			}
-			segmented(c, k, "wrapper-place", &place, []string{"This computer", "Another machine"}, nil)
+			segmented(c, k, "wrapper-place", &place, []string{locales.SidebarThisComputer(), locales.SettingsWrapperAnotherMachine()}, nil)
 			if place == 1 && !f.elsewhere {
 				f.wrapperAuto = true
 			}
@@ -61,7 +62,7 @@ func (a *App) setupLocal(c *ui.Context, k *Tokens) {
 			count(a.wrapperRow(c, k, applied))
 		}
 		count(a.accountRow(c, k, applied))
-		setupSection(c, k, "Downloads", nil)
+		setupSection(c, k, locales.SetupDownloads(), nil)
 		count(a.ffmpegRow(c, k, applied))
 		a.folderRow(c, k, applied)
 	})
@@ -74,18 +75,18 @@ func (a *App) setupLocal(c *ui.Context, k *Tokens) {
 			} else {
 				ok = ok && s.QEMU.State == setup.Ready && s.Guest.State == setup.Ready
 			}
-			if !ok && button(c, k, buttonPlain, "Finish later", nil).Height(36).PaddingX(18).Clicked() {
+			if !ok && button(c, k, buttonPlain, locales.SetupFinishLater(), nil).Height(36).PaddingX(18).Clicked() {
 				a.Go(ScreenHome)
 			}
-			if buttonOff(c, k, buttonPrimary, "Start", nil, !ok).Height(36).PaddingX(18).Clicked() {
+			if buttonOff(c, k, buttonPrimary, locales.ActionStart(), nil, !ok).Height(36).PaddingX(18).Clicked() {
 				a.startLocal()
 			}
 		case ready == total:
-			if button(c, k, buttonPrimary, "Open AMDL", nil).Height(36).PaddingX(18).Clicked() {
+			if button(c, k, buttonPrimary, locales.ActionOpenAMDL(), nil).Height(36).PaddingX(18).Clicked() {
 				a.Go(ScreenHome)
 			}
 		default:
-			if button(c, k, buttonPlain, "Finish later", nil).Height(36).PaddingX(18).Clicked() {
+			if button(c, k, buttonPlain, locales.SetupFinishLater(), nil).Height(36).PaddingX(18).Clicked() {
 				a.Go(ScreenHome)
 			}
 		}
@@ -105,13 +106,6 @@ func (a *App) localApplied() bool {
 	return a.Settings.WrapperAddress != "" && a.Settings.WrapperAddress == f.wrapperAddr
 }
 
-// guestUpdateReason is why the wrapper does not run while its guest needs
-// an update.
-const (
-	guestUpdateReason      = "the guest needs an update; its account disk is kept, sign in again after"
-	nativeLiteUpdateReason = "the native-lite runtime needs an update; signed-in accounts are kept"
-)
-
 // restartsForReplacedGuest tells whether the backend is to start again
 // for a guest that replaced one it could not run: once the settings are
 // applied, while it does not start already, and while it runs no wrapper
@@ -124,9 +118,9 @@ func (a *App) restartsForReplacedGuest(applied bool) bool {
 // wrapperRow is the guest running under this computer's backend.
 func (a *App) wrapperRow(c *ui.Context, k *Tokens, applied bool) setup.State {
 	f := &a.su
-	const title = "Wrapper"
+	title := locales.SettingsWrapper()
 	restart := func() {
-		if button(c, k, buttonPlain, "Restart", nil).Clicked() {
+		if button(c, k, buttonPlain, locales.ActionRestart(), nil).Clicked() {
 			a.Act.Reconnect()
 		}
 	}
@@ -138,22 +132,22 @@ func (a *App) wrapperRow(c *ui.Context, k *Tokens, applied bool) setup.State {
 	}
 	switch {
 	case !applied:
-		setupRow(c, k, "wrapper", setup.Unchecked, title, "Not running", false, nil, nil)
+		setupRow(c, k, "wrapper", setup.Unchecked, title, locales.SetupNotRunning(), false, nil, nil)
 		return setup.Unchecked
 	case g.NeedsUpdate():
 		// Restarting runs nothing: the backend cannot run this guest or runtime.
-		reason := guestUpdateReason
+		reason := locales.SetupGuestUpdateReason()
 		if g.Installed.NativeLite() {
-			reason = nativeLiteUpdateReason
+			reason = locales.SetupNativeUpdateReason()
 		}
-		setupRow(c, k, "wrapper", setup.Missing, title, "Not running · "+reason, false, func() {
-			if button(c, k, buttonPlain, "Update", nil).Clicked() {
+		setupRow(c, k, "wrapper", setup.Missing, title, locales.SetupNotRunningReason(reason), false, func() {
+			if button(c, k, buttonPlain, locales.ActionUpdate(), nil).Clicked() {
 				a.Setup.UpdateGuest()
 			}
 		}, nil)
 		return setup.Missing
 	case a.Act.Starting():
-		setupRow(c, k, "wrapper", setup.Working, title, "Starting AMDL", false, nil, nil)
+		setupRow(c, k, "wrapper", setup.Working, title, locales.SetupStartingAMDL(), false, nil, nil)
 		return setup.Working
 	case a.Act.StartErr() != "":
 		// The backend itself did not start, often for a reason that is not the
@@ -167,16 +161,16 @@ func (a *App) wrapperRow(c *ui.Context, k *Tokens, applied bool) setup.State {
 		if g.State == setup.Ready && a.Setup.QEMU.State != setup.Missing {
 			act = restart
 		}
-		setupRow(c, k, "wrapper", setup.Missing, title, "Not running", false, act, nil)
+		setupRow(c, k, "wrapper", setup.Missing, title, locales.SetupNotRunning(), false, act, nil)
 		return setup.Missing
 	case w == nil:
 		setupRow(c, k, "wrapper", setup.Checking, title, "", false, nil, nil)
 		return setup.Checking
 	case w.Managed == nil && a.Act.Shared() != "":
-		setupRow(c, k, "wrapper", setup.Failed, title, "Not run by "+a.Act.Shared()+" · restart it", false, nil, nil)
+		setupRow(c, k, "wrapper", setup.Failed, title, locales.SetupNotRunByShared(a.Act.Shared()), false, nil, nil)
 		return setup.Failed
 	case w.Managed == nil:
-		setupRow(c, k, "wrapper", setup.Missing, title, "Not running", false, restart, nil)
+		setupRow(c, k, "wrapper", setup.Missing, title, locales.SetupNotRunning(), false, restart, nil)
 		return setup.Missing
 	}
 	m := w.Managed
@@ -185,17 +179,17 @@ func (a *App) wrapperRow(c *ui.Context, k *Tokens, applied bool) setup.State {
 	}
 	accel := strings.ToUpper(m.Accel)
 	if m.AccelFallback {
-		accel += " fallback"
+		accel = locales.SetupAccelFallback(accel)
 	}
 	switch {
 	case m.Mode == "serving" && w.Ready:
-		setupRow(c, k, "wrapper", setup.Ready, title, "Serving · "+accel, false, nil, nil)
+		setupRow(c, k, "wrapper", setup.Ready, title, locales.SetupServingAccel(accel), false, nil, nil)
 		return setup.Ready
 	case m.Mode == "stopped":
-		setupRow(c, k, "wrapper", setup.Missing, title, "Stopped", false, func() {
+		setupRow(c, k, "wrapper", setup.Missing, title, locales.SetupStopped(), false, func() {
 			// With no guest installed the wrapper stays stopped until the
 			// guest row's download installs one.
-			if a.Setup.Guest.State == setup.Ready && button(c, k, buttonPlain, "Start", nil).Clicked() {
+			if a.Setup.Guest.State == setup.Ready && button(c, k, buttonPlain, locales.ActionStart(), nil).Clicked() {
 				_ = a.Setup.StartGuest() // a failure shows as the row staying stopped
 				a.Store.WatchServerWithin(0)
 			}
@@ -203,7 +197,7 @@ func (a *App) wrapperRow(c *ui.Context, k *Tokens, applied bool) setup.State {
 		return setup.Missing
 	case m.Mode == "failed":
 		setupRow(c, k, "wrapper", setup.Failed, title, m.LastError, false, func() {
-			if button(c, k, buttonGhost, "Log", nil).Clicked() {
+			if button(c, k, buttonGhost, locales.SetupLog(), nil).Clicked() {
 				a.Act.Reveal(a.Setup.GuestLog())
 			}
 		}, nil)
@@ -211,15 +205,15 @@ func (a *App) wrapperRow(c *ui.Context, k *Tokens, applied bool) setup.State {
 	}
 	if d := downloading(w); d != nil {
 		frac := float64(d.DoneBytes) / float64(d.TotalBytes)
-		setupRow(c, k, "wrapper", setup.Working, title, "Downloading wrapper-lite", false, nil, func() {
+		setupRow(c, k, "wrapper", setup.Working, title, locales.SetupDownloadingWrapperLite(), false, nil, func() {
 			ui.Progress(c, frac).Height(6)
 			mono(c, sizeOf(d.DoneBytes, d.TotalBytes), 12).TextColor(k.Muted)
 		})
 		return setup.Working
 	}
-	status := "Starting · " + accel
+	status := locales.SetupStartingAccel(accel)
 	if m.Mode == "login" {
-		status = "Signing in · " + accel
+		status = locales.SetupSigningInAccel(accel)
 	}
 	elapsed := c.Now().Sub(f.bootSince)
 	c.After(time.Second - elapsed%time.Second)
@@ -234,34 +228,34 @@ func (a *App) wrapperRow(c *ui.Context, k *Tokens, applied bool) setup.State {
 func (a *App) wrapperAddressRow(c *ui.Context, k *Tokens, applied bool) setup.State {
 	f := &a.su
 	slow := waited(c, f.wrapperTesting, f.wrapperFrom)
-	st, status := setup.Missing, "Not tested"
+	st, status := setup.Missing, locales.SetupNotTested()
 	var restart func()
 	switch {
 	case applied && a.Act.StartErr() != "":
 		st, status = setup.Failed, a.Act.StartErr()
 		restart = func() {
-			if button(c, k, buttonPlain, "Restart", nil).Clicked() {
+			if button(c, k, buttonPlain, locales.ActionRestart(), nil).Clicked() {
 				a.Act.Reconnect()
 			}
 		}
 	case slow:
-		st, status = setup.Working, "Testing"
+		st, status = setup.Working, locales.SetupTesting()
 	case len(f.wrapperChecks) > 0 && f.wrapperChecks[0].OK:
-		st, status = setup.Ready, "Reached"
+		st, status = setup.Ready, locales.SetupReached()
 		if n := f.wrapperChecks[len(f.wrapperChecks)-1].Note; n != "" {
 			status += " · " + n
 		}
 	case len(f.wrapperChecks) > 0:
 		st, status = setup.Failed, f.wrapperChecks[0].Text
 	}
-	setupRow(c, k, "wrapper-address", st, "Wrapper", status, false, restart, func() {
+	setupRow(c, k, "wrapper-address", st, locales.SettingsWrapper(), status, false, restart, func() {
 		ui.Row(c).Gap(8).Children(func() {
 			in := field(c, k, "setup-wrapper", &f.wrapperAddr, "http://192.168.3.5:30020", true)
 			in.Grow(1)
 			if in.Changed() {
 				f.wrapperChecks = nil
 			}
-			test := buttonOff(c, k, buttonPlain, "Test connection", nil, slow || f.wrapperAddr == "")
+			test := buttonOff(c, k, buttonPlain, locales.ActionTestConnection(), nil, slow || f.wrapperAddr == "")
 			auto := f.wrapperAuto && f.wrapperTested != f.wrapperAddr
 			f.wrapperAuto = false
 			if (auto || test.Clicked() || in.Submitted()) && !f.wrapperTesting && f.wrapperAddr != "" {
@@ -289,7 +283,7 @@ func (a *App) wrapperReached() bool {
 // accountRow is the Apple ID the wrapper has signed in, and the sign-in
 // itself, two-step code included, where the wrapper takes it over the API.
 func (a *App) accountRow(c *ui.Context, k *Tokens, applied bool) setup.State {
-	const title = "Apple ID"
+	title := locales.AccountAppleID()
 	w := a.Store.Server.Wrapper
 	l := &a.Store.Login
 	if !applied || w == nil || !w.Ready {
@@ -302,23 +296,23 @@ func (a *App) accountRow(c *ui.Context, k *Tokens, applied bool) setup.State {
 			setupRow(c, k, "account", st, title, ch.Text, false, nil, nil)
 			return st
 		}
-		setupRow(c, k, "account", setup.Unchecked, title, "Not signed in", false, nil, nil)
+		setupRow(c, k, "account", setup.Unchecked, title, locales.SetupNotSignedIn(), false, nil, nil)
 		return setup.Unchecked
 	}
 	if w.LoggedIn {
-		setupRow(c, k, "account", setup.Ready, title, setup.AccountText(a.Store.Server.Accounts, w.Regions), true, nil, nil)
+		setupRow(c, k, "account", setup.Ready, title, setup.AccountText(a.Store.Server.Accounts, w.Regions), false, nil, nil)
 		return setup.Ready
 	}
 	if !w.LoginSupported {
-		setupRow(c, k, "account", setup.Missing, title, "Sign in on the wrapper's machine", false, nil, nil)
+		setupRow(c, k, "account", setup.Missing, title, locales.SetupSignInOnWrapperMachine(), false, nil, nil)
 		return setup.Missing
 	}
-	st, status := setup.Missing, "Not signed in"
+	st, status := setup.Missing, locales.SetupNotSignedIn()
 	switch {
 	case l.LoginID != "":
-		st, status = setup.Working, "Code sent to your devices"
+		st, status = setup.Working, locales.SetupCodeSent()
 	case waited(c, l.Busy, l.Since):
-		st, status = setup.Working, "Signing in"
+		st, status = setup.Working, locales.SetupSigningIn()
 	}
 	setupRow(c, k, "account", st, title, status, false, nil, func() {
 		if l.LoginID != "" {
@@ -338,21 +332,21 @@ func (a *App) setupCredentials(c *ui.Context, k *Tokens) {
 	l := &a.Store.Login
 	wait := waited(c, l.Busy, l.Since)
 	ui.Row(c).Gap(8).Children(func() {
-		user := field(c, k, "setup-apple-id", &f.user, "Apple ID", false).Disabled(wait)
-		box, pass := fieldBox(c, k, "setup-password", &f.pass, "Password", false)
+		user := field(c, k, "setup-apple-id", &f.user, locales.AccountAppleID(), false).Disabled(wait)
+		box, pass := fieldBox(c, k, "setup-password", &f.pass, locales.AccountPassword(), false)
 		pass.Password().Disabled(wait)
 		box.Grow(1)
 		filled := f.user != "" && f.pass != ""
 		// As on the Account page: Cancel shows once the login is slow, before
 		// the button, which stays put, and stops the login on its way.
-		if wait && button(c, k, buttonGhost, "Cancel", nil).Height(32).Clicked() {
+		if wait && button(c, k, buttonGhost, locales.ActionCancel(), nil).Height(32).Clicked() {
 			a.Store.CancelLogin()
 		}
-		text := "Log in"
+		text := locales.ActionLogIn()
 		if wait {
-			text = "Logging in…"
+			text = locales.ActionLoggingIn()
 		}
-		if (buttonRoom(c, k, buttonPrimary, text, "Logging in…", nil, !filled || wait).Height(32).Clicked() || pass.Submitted() || user.Submitted()) && filled && !l.Busy {
+		if (buttonRoom(c, k, buttonPrimary, text, locales.ActionLoggingIn(), nil, !filled || wait).Height(32).Clicked() || pass.Submitted() || user.Submitted()) && filled && !l.Busy {
 			a.Store.StartLogin(f.user, f.pass)
 			f.sent = true
 		}
@@ -364,23 +358,23 @@ func (a *App) setupCode(c *ui.Context, k *Tokens) {
 	l := &a.Store.Login
 	wait := waited(c, l.Busy, l.Since)
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-		box, in := fieldBox(c, k, "setup-code", &f.code, "6-digit code", true)
+		box, in := fieldBox(c, k, "setup-code", &f.code, locales.AccountSixDigitCode(), true)
 		box.Grow(0).Width(160)
 		in.Disabled(wait)
-		text := "Verify"
+		text := locales.ActionVerify()
 		if wait {
-			text = "Verifying…"
+			text = locales.ActionVerifying()
 		}
 		ready := sixDigits(f.code)
-		if (buttonRoom(c, k, buttonPrimary, text, "Verifying…", nil, !ready || wait).Height(32).Clicked() || in.Submitted()) && ready && !l.Busy {
+		if (buttonRoom(c, k, buttonPrimary, text, locales.ActionVerifying(), nil, !ready || wait).Height(32).Clicked() || in.Submitted()) && ready && !l.Busy {
 			a.Store.SubmitCode(f.code)
 			f.sent = true
 		}
-		again := "Start over"
+		again := locales.ActionStartOver()
 		if wait {
-			again = "Cancel"
+			again = locales.ActionCancel()
 		}
-		if buttonRoom(c, k, buttonGhost, again, "Start over", nil, false).Height(32).Clicked() {
+		if buttonRoom(c, k, buttonGhost, again, locales.ActionStartOver(), nil, false).Height(32).Clicked() {
 			a.Store.CancelLogin()
 			f.code = ""
 		}
@@ -393,8 +387,8 @@ func (a *App) ffmpegRow(c *ui.Context, k *Tokens, applied bool) setup.State {
 	t := a.Setup.FFmpeg
 	if applied && t.State == setup.Ready && a.Act.Shared() == "" {
 		if sys := a.Store.Server.System; sys != nil && !hasTool(sys.Tools, "ffmpeg") {
-			setupRow(c, k, "ffmpeg", setup.Missing, "ffmpeg", t.Path+" · restart to use it", true, func() {
-				if button(c, k, buttonPlain, "Restart", nil).Clicked() {
+			setupRow(c, k, "ffmpeg", setup.Missing, "ffmpeg", locales.SetupRestartToUse(t.Path), false, func() {
+				if button(c, k, buttonPlain, locales.ActionRestart(), nil).Clicked() {
 					a.Act.Reconnect()
 				}
 			}, nil)
@@ -417,7 +411,7 @@ func hasTool(tools []domain.Capability, name string) bool {
 // folderRow is where downloads go and the room left there, as the running
 // backend reports it.
 func (a *App) folderRow(c *ui.Context, k *Tokens, applied bool) {
-	const title = "Folder"
+	title := locales.SetupFolder()
 	var st client.Storage
 	if sys := a.Store.Server.System; applied && sys != nil {
 		for _, s := range sys.Storage {
@@ -431,8 +425,8 @@ func (a *App) folderRow(c *ui.Context, k *Tokens, applied bool) {
 		return
 	}
 	line := setup.FolderLine(st)
-	setupRow(c, k, "folder", line.State, title, line.Text, true, func() {
-		if button(c, k, buttonGhost, "Change…", nil).Clicked() {
+	setupRow(c, k, "folder", line.State, title, line.Text, false, func() {
+		if button(c, k, buttonGhost, locales.ActionChangeEllipsis(), nil).Clicked() {
 			a.Act.ChooseFolder(st.Path, func(dir string) { a.Store.SetConfig("download.downloads_dir", dir) })
 		}
 	}, nil)

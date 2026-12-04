@@ -4,6 +4,7 @@ import (
 	"slices"
 	"sort"
 
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -111,7 +112,7 @@ func (s *Store) applyMove(gen int, j domain.Job, err error) {
 	case err == nil:
 		s.upsert(j)
 	case client.ErrorCode(err) == "job_not_queued":
-		s.setNotice("The queue changed, so nothing moved", true)
+		s.setNotice(locales.StoreQueueChanged(), true)
 		s.readQueue()
 	default:
 		s.setNotice(err.Error(), true)

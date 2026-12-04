@@ -6,6 +6,7 @@ import (
 
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/widgets"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/domain"
 	"amdl/internal/format"
 	"github.com/egoist/mygo/ui"
@@ -45,9 +46,9 @@ func (a *App) hero(c *ui.Context, k *Tokens, j *store.Job, compact bool) {
 				widgets.AlbumBar{Album: al, Completed: k.OK, Skipped: k.Skip, Failed: k.Bad, Cancelled: k.Muted, Working: hc.accent,
 					Live: hc.title.Alpha(0.38), Track: hc.title.Alpha(0.16), Resolving: resolving, Still: a.scrolling(c), Height: 10}.Show(c, "hero-bar")
 				ui.Row(c).Children(func() {
-					mono(c, a.heroProgressText(j), 11.5).TextColor(hc.meta)
+					metaText(c, a.heroProgressText(j), 11.5).TextColor(hc.meta)
 					ui.Spacer(c)
-					mono(c, a.heroRateText(c, j), 11.5).TextColor(hc.meta)
+					metaText(c, a.heroRateText(c, j), 11.5).TextColor(hc.meta)
 				})
 			})
 		})
@@ -79,7 +80,7 @@ func (a *App) hero(c *ui.Context, k *Tokens, j *store.Job, compact bool) {
 				if button(c, k, buttonOnArt, cancelWord(j), nil).Clicked() {
 					a.Store.Cancel(j.ID)
 				}
-				if artButton(c, "Details", hc.title, hc.ink).Clicked() {
+				if artButton(c, locales.ActionDetails(), hc.title, hc.ink).Clicked() {
 					a.openingFrom(heroFrom(j))
 					a.OpenJob(j.ID)
 				}
@@ -151,7 +152,7 @@ func (a *App) heroNames(c *ui.Context, k *Tokens, j *store.Job, kicker string, h
 			}
 			if n := a.heroTrackCount(j); n > 0 {
 				// The page has no place for it: it fades with the queue.
-				tag(c, k, plural(n, "track"), false, hc.meta)
+				tag(c, k, locales.CountTracks(n), false, hc.meta)
 			}
 		})
 	})
@@ -171,7 +172,7 @@ func (a *App) heroTrackCount(j *store.Job) int {
 }
 
 func (a *App) heroProgressText(j *store.Job) string {
-	parts := []string{fmt.Sprintf("%d of %s", j.Done(), plural(j.TotalItems, "track"))}
+	parts := []string{locales.QueueHeroProgress(j.Done(), locales.CountTracks(j.TotalItems))}
 	var down, dec int
 	for _, it := range j.Items {
 		switch it.Status {
@@ -182,13 +183,13 @@ func (a *App) heroProgressText(j *store.Job) string {
 		}
 	}
 	if down > 0 {
-		parts = append(parts, fmt.Sprintf("downloading %d", down))
+		parts = append(parts, locales.QueueHeroDownloadingCount(down))
 	}
 	if dec > 0 {
-		parts = append(parts, fmt.Sprintf("decrypting %d", dec))
+		parts = append(parts, locales.QueueHeroDecryptingCount(dec))
 	}
 	if j.TotalItems == 0 {
-		return "resolving the link"
+		return locales.QueueHeroResolvingLink()
 	}
 	return strings.Join(parts, " · ")
 }
@@ -196,10 +197,10 @@ func (a *App) heroProgressText(j *store.Job) string {
 func (a *App) heroRateText(c *ui.Context, j *store.Job) string {
 	var parts []string
 	if sp := j.ShownSpeed(c.Now()); sp > 0 {
-		parts = append(parts, "avg "+format.Rate(sp))
+		parts = append(parts, locales.QueueHeroAvgRate(format.Rate(sp)))
 	}
-	if r := format.Remaining(j.Remaining); r != "" {
-		parts = append(parts, r+" left")
+	if r := locales.FormatRemaining(j.Remaining); r != "" {
+		parts = append(parts, locales.PanelTimeLeft(r))
 	}
 	return strings.Join(parts, " · ")
 }
@@ -209,7 +210,7 @@ func (a *App) heroRateText(c *ui.Context, j *store.Job) string {
 // album page's. Another job's cover is another element, which takes
 // nothing over from this one, as its motion cover fading out.
 func (a *App) heroCover(c *ui.Context, j *store.Job, show func() ui.Element) {
-	b := ui.ButtonBase(c.Key("hero-cover:" + j.ID)).Label("Open " + j.Name())
+	b := ui.ButtonBase(c.Key("hero-cover:" + j.ID)).Label(locales.TileOpenItem(j.Name()))
 	lift := b.AnimateTo("lift", pick[float32](b.Hovered(), 1, 0), ui.Snappy)
 	if b.Clicked() {
 		a.openingFrom(heroFrom(j))

@@ -4,6 +4,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/config"
 	"amdl/internal/domain"
@@ -126,17 +127,18 @@ func (a *App) downloadSheet(c *ui.Context, k *Tokens) {
 	ui.DialogBase(c.Key("download"), &d.open, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.45))
 		panel.Width(420).Padding(padCard).Gap(16).Radius(radiusCard).Background(k.Raise).Border(1, k.Line2).Shadow(0, 18, 48, 0, ui.RGBA(0, 0, 0, 0.4))
-		title := "Download “" + clip(hitName(d.hit), 44) + "”"
+		name := clip(hitName(d.hit), 44)
+		title := locales.DownloadSheetTitle(name)
 		if d.again == store.MarkDone {
-			title += " again"
+			title = locales.DownloadSheetTitleAgain(name)
 		}
 		ui.Text(c, title).FontSize(15).FontWeight(650).MaxLines(2).Ellipsis("…")
 		if d.codecs != nil {
 			ui.Column(c).Gap(8).Children(func() {
-				label(c, k, "Quality")
+				label(c, k, locales.DownloadSheetQuality())
 				names := make([]string, len(d.codecs))
 				for i, cd := range d.codecs {
-					names[i] = format.CodecName(cd)
+					names[i] = downloadCodecName(cd)
 				}
 				// A row, so the track is as wide as its choices.
 				ui.Row(c).Children(func() { segmented(c, k, "codec", &d.codec, names, nil) })
@@ -145,21 +147,21 @@ func (a *App) downloadSheet(c *ui.Context, k *Tokens) {
 		switch d.again {
 		case store.MarkPartial:
 			ui.Column(c).Gap(8).Children(func() {
-				label(c, k, "In your library")
+				label(c, k, locales.DownloadSheetInLibrary())
 				ui.Row(c).Children(func() {
-					segmented(c, k, "all", &d.all, []string{"Missing tracks", "All tracks"}, nil)
+					segmented(c, k, "all", &d.all, []string{locales.DownloadSheetMissingTracks(), locales.DownloadSheetAllTracks()}, nil)
 				})
 			})
 		case store.MarkDone:
-			ui.Text(c, "Replaces the downloaded files.").FontSize(13).TextColor(k.Muted)
+			ui.Text(c, locales.DownloadSheetReplacesFiles()).FontSize(13).TextColor(k.Muted)
 		}
 		ui.Row(c).Gap(8).Justify(ui.End).Padding(4, 0, 0, 0).Children(func() {
-			if button(c, k, buttonPlain, "Cancel", nil).Clicked() {
+			if button(c, k, buttonPlain, locales.ActionCancel(), nil).Clicked() {
 				d.open = false
 			}
-			text := "Download"
+			text := locales.ActionDownload()
 			if d.replaces() {
-				text = "Download again"
+				text = locales.ActionDownloadAgain()
 			}
 			if button(c, k, buttonPrimary, text, icDown).Clicked() {
 				a.start(d)
@@ -169,5 +171,18 @@ func (a *App) downloadSheet(c *ui.Context, k *Tokens) {
 	})
 	if !d.open {
 		a.asking = nil
+	}
+}
+
+func downloadCodecName(cd string) string {
+	switch cd {
+	case "alac":
+		return locales.QualityLossless()
+	case "ec3":
+		return locales.QualityDolbyAtmos()
+	case "ac3":
+		return "Dolby Digital"
+	default:
+		return locales.CodecName(cd)
 	}
 }

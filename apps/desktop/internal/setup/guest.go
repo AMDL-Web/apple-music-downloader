@@ -3,10 +3,10 @@ package setup
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"time"
 
+	"amdl/apps/desktop/locales"
 	"amdl/internal/wrapperhost"
 )
 
@@ -129,7 +129,7 @@ func (s *Setup) installNativeLite(migrate bool) {
 			err      error
 		)
 		if s.deps.NativePin == nil {
-			err = errors.New("no native-lite pin configured")
+			err = errors.New(locales.SetupErrNoNativePin())
 		} else {
 			npin, err = s.deps.NativePin(ctx)
 		}
@@ -410,7 +410,7 @@ func (s *Setup) waitStopped() error {
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("the wrapper did not stop within %s", stopWait)
+			return errors.New(locales.SetupErrWrapperDidNotStop(stopWait.String()))
 		}
 		time.Sleep(200 * time.Millisecond)
 	}

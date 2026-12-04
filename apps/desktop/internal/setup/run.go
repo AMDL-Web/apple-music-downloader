@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"amdl/apps/desktop/locales"
 	"amdl/internal/sysproc"
 )
 
@@ -85,7 +86,7 @@ func (s *Setup) Install(tool string, ffmpegOverride string) {
 		err := s.deps.Exec(ctx, args, out)
 		canceled := errors.Is(ctx.Err(), context.Canceled)
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			err = errors.New("did not finish within 30 minutes")
+			err = errors.New(locales.SetupErrDidNotFinish())
 		}
 		cancel()
 		mu.Lock()

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -473,16 +474,16 @@ func (s *Store) Following(id string) bool { return s.followers[id] != nil }
 // Cancel asks the backend to cancel job id, which for a record's run
 // pauses the record.
 func (s *Store) Cancel(id string) {
-	done := "Cancelled"
+	done := locales.StoreCancelled()
 	if j := s.byID[id]; j != nil && j.ResourceID != "" {
-		done = "Paused"
+		done = locales.StorePaused()
 	}
 	s.act(id, done, (*client.Client).Cancel)
 }
 
 // Delete asks the backend to delete finished job id; the feed then drops
 // it.
-func (s *Store) Delete(id string) { s.act(id, "Deleted", (*client.Client).Delete) }
+func (s *Store) Delete(id string) { s.act(id, locales.StoreDeleted(), (*client.Client).Delete) }
 
 // Retry asks the backend to download job id's download again, as a new
 // job the detail screen moves to when it showed id.
@@ -502,7 +503,7 @@ func (s *Store) Retry(id string) {
 				if s.DetailID == id {
 					s.OpenDetail(a.Job.ID)
 				}
-				s.setNotice("Queued again", false)
+				s.setNotice(locales.StoreQueuedAgain(), false)
 			default:
 				s.setNotice(runAnswerNotice(a), false)
 			}

@@ -1,11 +1,16 @@
 // Package region names Apple Music storefronts, the lower-case ISO 3166
-// codes the backend reports an account's region in, in English, the app's
+// codes the backend reports an account's region in, in the app's active UI
 // language.
 package region
 
 import (
 	"strings"
 	"sync"
+
+	"golang.org/x/text/language"
+	"golang.org/x/text/language/display"
+
+	"amdl/apps/desktop/locales"
 )
 
 // names are the storefronts Apple Music serves, as code:name pairs.
@@ -31,12 +36,14 @@ const names = "ae:United Arab Emirates|ag:Antigua and Barbuda|ai:Anguilla|al:Alb
 	"za:South Africa|zm:Zambia|zw:Zimbabwe"
 
 var (
-	once  sync.Once
-	table map[string]string
+	once      sync.Once
+	table     map[string]string
+	locMu     sync.RWMutex
+	locTables = map[string]map[string]string{}
 )
 
-// Name is the region code names, "Japan" for jp, or the code in capitals
-// for one it does not know; "" for "".
+// Name is the region code names, "Japan" for jp (or localized in the active UI
+// language), or the code in capitals for one it does not know; "" for "".
 func Name(code string) string {
 	code = strings.ToLower(strings.TrimSpace(code))
 	if code == "" {
@@ -49,10 +56,50 @@ func Name(code string) string {
 			table[k] = v
 		}
 	})
+	if loc := locales.Current(); loc != "" && loc != "en" && !strings.HasPrefix(loc, "en-") {
+		if n := localizedName(loc, code); n != "" {
+			return n
+		}
+	}
 	if n, ok := table[code]; ok {
 		return n
 	}
 	return strings.ToUpper(code)
+}
+
+func localizedName(loc, code string) string {
+	locMu.RLock()
+	m := locTables[loc]
+	locMu.RUnlock()
+	if m == nil {
+		m = buildLocaleTable(loc)
+		locMu.Lock()
+		locTables[loc] = m
+		locMu.Unlock()
+	}
+	return m[code]
+}
+
+func buildLocaleTable(loc string) map[string]string {
+	out := make(map[string]string, len(table))
+	tag, err := language.Parse(loc)
+	if err != nil {
+		return out
+	}
+	namer := display.Regions(tag)
+	if namer == nil {
+		return out
+	}
+	for code := range table {
+		reg, err := language.ParseRegion(strings.ToUpper(code))
+		if err != nil {
+			continue
+		}
+		if name := namer.Name(reg); name != "" && !strings.EqualFold(name, code) {
+			out[code] = name
+		}
+	}
+	return out
 }
 
 // Label names an account by its Apple ID and region: "a@icloud.com ·

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 	"amdl/internal/format"
@@ -52,7 +53,43 @@ type texts struct {
 	recordNote words[recordNoteKey]
 	region     words[string]
 	recordFrom words[domain.ResourceRef]
+	tileLabel  words[tileLabelKey]
 	countsBars map[countsBarKey]progress.Album
+}
+
+type tileLabelKey struct {
+	kind uint8
+	name string
+}
+
+const (
+	tileLabelDownload uint8 = iota
+	tileLabelOpen
+	tileLabelInQueue
+	tileLabelPaused
+	tileLabelInLibraryAgain
+	tileLabelStarting
+)
+
+func (a *App) tileActionLabel(kind uint8, name string) string {
+	return a.texts.tileLabel.of(tileLabelKey{kind: kind, name: name}, func(k tileLabelKey) string {
+		switch k.kind {
+		case tileLabelDownload:
+			return locales.TileDownloadItem(k.name)
+		case tileLabelOpen:
+			return locales.TileOpenItem(k.name)
+		case tileLabelInQueue:
+			return locales.TileInQueueLabel(k.name)
+		case tileLabelPaused:
+			return locales.TilePausedResumeLabel(k.name)
+		case tileLabelInLibraryAgain:
+			return locales.TileInLibraryAgainLabel(k.name)
+		case tileLabelStarting:
+			return locales.TileStartingDownload(k.name)
+		default:
+			return k.name
+		}
+	})
 }
 
 type countsBarKey struct {

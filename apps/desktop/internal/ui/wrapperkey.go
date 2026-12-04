@@ -3,6 +3,7 @@ package ui
 import (
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/locales"
 	"amdl/internal/wrapper"
 )
 
@@ -31,7 +32,7 @@ func (a *App) wrapperKeyCard(c *ui.Context, k *Tokens) {
 	if f == nil {
 		return
 	}
-	label(c, k, "Wrapper key")
+	label(c, k, locales.WrapperKeyLabel())
 	ui.Column(c.Key("wrapper-key")).Padding(4, padCard).Radius(radiusCard).Background(k.Raise).Children(func() {
 		a.fieldRow(c, k, f)
 	})

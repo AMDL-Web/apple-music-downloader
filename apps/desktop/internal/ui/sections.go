@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/format"
 )
 
@@ -30,8 +31,13 @@ func (a *App) backendSection(c *ui.Context, k *Tokens, id string) {
 	}
 }
 
-// unfieldedLabels name the keys Settings sets outside configFields.
-var unfieldedLabels = map[string]string{"wrapper.address": "Wrapper address"}
+// unfieldedLabel names the keys Settings sets outside configFields.
+func unfieldedLabel(key string) string {
+	if key == "wrapper.address" {
+		return locales.SettingsWrapperAddressLabel()
+	}
+	return ""
+}
 
 // pendingLabels are the labels of the keys in pending, in its order; a key
 // with no label keeps its dotted name.
@@ -39,12 +45,12 @@ func pendingLabels(pending []string) []string {
 	out := make([]string, 0, len(pending))
 	for _, key := range pending {
 		label := key
-		if l, ok := unfieldedLabels[key]; ok {
+		if l := unfieldedLabel(key); l != "" {
 			label = l
 		}
 		for i := range configFields {
 			if configFields[i].key == key {
-				label = configFields[i].label
+				label = configFields[i].Label()
 			}
 		}
 		out = append(out, label)
@@ -67,7 +73,7 @@ func (a *App) sectionFields(c *ui.Context, k *Tokens, id string) {
 	}
 	if cf.Values == nil {
 		if cf.Err != "" {
-			ui.Text(c, "The settings could not be read: "+cf.Err).FontSize(12.5).TextColor(k.Bad)
+			ui.Text(c, locales.SettingsCouldNotRead(cf.Err)).FontSize(12.5).TextColor(k.Bad)
 			return
 		}
 		card(c, k).Gap(12).Children(func() {
@@ -95,7 +101,7 @@ func (a *App) sectionFields(c *ui.Context, k *Tokens, id string) {
 			continue
 		}
 		if g != "" {
-			label(c, k, g).Padding(6, 0, 0, 0)
+			label(c, k, fieldGroupLabel(g)).Padding(6, 0, 0, 0)
 		}
 		ui.Column(c.Key("fields-"+g)).Padding(4, padCard).Radius(radiusCard).Background(k.Raise).Dividers(1, k.Line).Children(func() {
 			for _, f := range in {
@@ -144,24 +150,24 @@ func (a *App) facts(c *ui.Context, k *Tokens, id string) {
 	switch id {
 	case "jobs":
 		if sys != nil {
-			add(fact{label: "Decrypt slots", value: fmt.Sprint(sys.Pools.Decrypts), from: fromBuild})
-			add(fact{label: "Wrapper requests at once", value: fmt.Sprint(sys.Pools.WrapperRequests), from: fromBuild})
+			add(fact{label: locales.SettingsFactDecryptSlots(), value: fmt.Sprint(sys.Pools.Decrypts), from: fromBuild})
+			add(fact{label: locales.SettingsFactWrapperReqs(), value: fmt.Sprint(sys.Pools.WrapperRequests), from: fromBuild})
 		}
 	case "server":
 		if sys != nil {
-			add(fact{label: "Version", value: versionText(sys.Version, sys.Commit), from: fromRun, mono: true})
-			add(fact{label: "Started", value: sys.StartedAt.Local().Format("2 Jan 2006 15:04"), from: fromRun})
+			add(fact{label: locales.SettingsFactVersion(), value: versionText(sys.Version, sys.Commit), from: fromRun, mono: true})
+			add(fact{label: locales.SettingsFactStarted(), value: locales.FormatDateTime(sys.StartedAt.Local()), from: fromRun})
 			for _, t := range sys.Tools {
 				if t.Available {
 					add(fact{label: t.Name, value: t.Path, mono: true})
 				} else {
-					add(fact{label: t.Name, value: "Missing"})
+					add(fact{label: t.Name, value: locales.SettingsFactMissing()})
 				}
 			}
 		}
 		if st != nil {
-			add(fact{label: "Listen address", value: st.Listen, mono: true})
-			add(fact{label: "Database", value: st.DatabasePath, mono: true})
+			add(fact{label: locales.SettingsFactListenAddr(), value: st.Listen, mono: true})
+			add(fact{label: locales.SettingsFactDatabase(), value: st.DatabasePath, mono: true})
 		}
 	}
 	if len(fs) == 0 {
@@ -179,9 +185,9 @@ func (a *App) facts(c *ui.Context, k *Tokens, id string) {
 				}
 				switch f.from {
 				case fromBuild:
-					chip(c, k, "Built in", ui.Color{}).Shrink(0)
+					chip(c, k, locales.SettingsBuiltIn(), ui.Color{}).Shrink(0)
 				case fromConfig:
-					ui.Row(c).Shrink(0).Gap(4).AlignItems(ui.Center).Tooltip("Set in config.yaml; restart to change").Children(func() {
+					ui.Row(c).Shrink(0).Gap(4).AlignItems(ui.Center).Tooltip(locales.SettingsConfigTooltip()).Children(func() {
 						ui.Icon(c, icLock).FontSize(11).TextColor(k.Faint)
 						mono(c, "config.yaml", 10.5).TextColor(k.Faint)
 					})
@@ -203,9 +209,9 @@ func (a *App) folderState(c *ui.Context, k *Tokens, key string) {
 		switch {
 		case st == nil:
 		case st.Error != "":
-			ui.Text(c, "Can't read this folder: "+st.Error).FontSize(11.5).TextColor(k.Warn).SingleLine().Ellipsis("…")
+			ui.Text(c, locales.SettingsCantReadFolder(st.Error)).FontSize(11.5).TextColor(k.Warn).SingleLine().Ellipsis("…")
 		case st.TotalBytes > 0:
-			ui.Text(c, format.Bytes(st.FreeBytes)+" free of "+format.Bytes(st.TotalBytes)).FontSize(11.5).TextColor(k.Faint)
+			ui.Text(c, locales.SettingsFreeOfTotal(format.Bytes(st.FreeBytes), format.Bytes(st.TotalBytes))).FontSize(11.5).TextColor(k.Faint)
 		}
 	})
 }
@@ -227,26 +233,26 @@ func (a *App) configFile(c *ui.Context, k *Tokens) {
 	if cf.Values == nil {
 		return
 	}
-	label(c, k, "Configuration file").Padding(6, 0, 0, 0)
+	label(c, k, locales.SettingsConfigFile()).Padding(6, 0, 0, 0)
 	ui.Column(c).Padding(padCard).Gap(10).Radius(radiusCard).Background(k.Raise).Children(func() {
 		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 			ui.Column(c).Grow(1).Shrink(1).Gap(3).Children(func() {
-				ui.Text(c, "Reload from file").FontSize(13).FontWeight(600)
+				ui.Text(c, locales.SettingsReloadFromFile()).FontSize(13).FontWeight(600)
 				if !cf.Persisted {
-					ui.Text(c, "This backend keeps no config.yaml: changes last until it restarts.").FontSize(11.5).TextColor(k.Faint)
+					ui.Text(c, locales.SettingsNoConfigFile()).FontSize(11.5).TextColor(k.Faint)
 				}
 			})
 			wait := waited(c, cf.Reloading, cf.ReloadSince)
-			text := "Reload"
+			text := locales.ActionReload()
 			if wait {
-				text = "Reloading…"
+				text = locales.ActionReloading()
 			}
-			if buttonRoom(c, k, buttonPlain, text, "Reloading…", nil, wait).Clicked() && !cf.Reloading {
+			if buttonRoom(c, k, buttonPlain, text, locales.ActionReloading(), nil, wait).Clicked() && !cf.Reloading {
 				a.Store.ReloadConfig()
 			}
 		})
 		if cf.ReloadErr != "" {
-			ui.Text(c, "config.yaml was not used: "+cf.ReloadErr).FontSize(12).TextColor(k.Bad).LineHeight(1.45)
+			ui.Text(c, locales.SettingsConfigNotUsed(cf.ReloadErr)).FontSize(12).TextColor(k.Bad).LineHeight(1.45)
 		}
 	})
 }
@@ -254,15 +260,15 @@ func (a *App) configFile(c *ui.Context, k *Tokens) {
 // logsCard is the backend's errors of the last day, by hour.
 func logsCard(c *ui.Context, k *Tokens, sv *store.Server, span int) ui.Element {
 	e := sv.Errors
-	return moleCard(c, k, "logs", span, k.TileSettings, icClock, "Logs", ui.Color{}, []string{"24 h"}, func() {
+	return moleCard(c, k, "logs", span, k.TileSettings, icClock, locales.SettingsNavLogging(), ui.Color{}, []string{locales.SettingsLogs24h()}, func() {
 		switch {
 		case e == nil:
 			bigValue(c, k, "—", "", 34)
-			cardFoot(c, k, "The backend did not say")
+			cardFoot(c, k, locales.SettingsLogsNoSay())
 			return
 		case e.Off:
-			display(c, "Off", 24)
-			cardFoot(c, k, "logging.buffer_size is 0 · config.yaml")
+			display(c, locales.SettingsLogsOff(), 24)
+			cardFoot(c, k, locales.SettingsLogsBufferZero())
 			return
 		}
 		n := fmt.Sprint(len(e.Times))
@@ -270,9 +276,9 @@ func logsCard(c *ui.Context, k *Tokens, sv *store.Server, span int) ui.Element {
 			n += "+"
 		}
 		if len(e.Times) == 0 {
-			bigValue(c, k, "No errors", "", 34)
+			bigValue(c, k, locales.SettingsLogsNoErrors(), "", 34)
 		} else {
-			bigValue(c, k, n, "errors", 34)
+			bigValue(c, k, n, locales.SettingsLogsErrorsUnit(), 34)
 		}
 		var per [24]float64
 		top := 1.0
@@ -289,28 +295,14 @@ func logsCard(c *ui.Context, k *Tokens, sv *store.Server, span int) ui.Element {
 		}
 		bars(c, k, vals, 24, k.Bad)
 		if e.Last != "" {
-			cardFoot(c, k, "Last: "+e.Last)
+			cardFoot(c, k, locales.SettingsLogsLastError(e.Last))
 		} else {
-			cardFoot(c, k, "Nothing went wrong in the last day")
+			cardFoot(c, k, locales.SettingsLogsNothingWrong())
 		}
 	})
 }
 
 // codecName is a codec of download.quality_priority in a word.
 func codecName(v string) string {
-	switch v {
-	case "alac":
-		return "ALAC"
-	case "ec3":
-		return "Atmos"
-	case "ac3":
-		return "AC-3"
-	case "aac":
-		return "AAC"
-	case "aac-binaural":
-		return "AAC binaural"
-	case "aac-downmix":
-		return "AAC downmix"
-	}
-	return v
+	return locales.CodecName(v)
 }

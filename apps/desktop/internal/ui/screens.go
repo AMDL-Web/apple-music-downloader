@@ -2,6 +2,8 @@ package ui
 
 import (
 	"github.com/egoist/mygo/ui"
+
+	"amdl/apps/desktop/locales"
 )
 
 // screenLayer is a screen's layer over the main column, by which it keeps
@@ -61,7 +63,7 @@ func (a *App) flightGuard(c *ui.Context) {
 		o := guard.LayoutBounds()
 		guard.Children(func() {
 			again := ui.ButtonBase(c.Key("reopen")).Absolute().Left(src.box.X-o.X).Top(src.box.Y-o.Y).Size(src.box.W, src.box.H).
-				Label("Open again").Cursor(ui.CursorPointer)
+				Label(locales.ActionOpenAgain()).Cursor(ui.CursorPointer)
 			if again.Clicked() {
 				a.reopen()
 			}

@@ -3,12 +3,15 @@ package app
 import (
 	"context"
 	"math"
+	"os"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/i18n"
 
 	"amdl/apps/desktop/internal/mode"
 	appui "amdl/apps/desktop/internal/ui"
 	"amdl/apps/desktop/internal/updater"
+	"amdl/apps/desktop/locales"
 )
 
 func updaterPrefs(s mode.Settings) updater.Preferences {
@@ -116,7 +119,7 @@ func (a *App) ChooseFile(title string, done func(string)) {
 func (a *App) ChooseFolder(start string, done func(string)) {
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Parent: a.win, Title: "Download folder", DefaultPath: start, Directory: true, CreateDirectories: true,
+			Parent: a.win, Title: locales.DialogDownloadFolder(), DefaultPath: start, Directory: true, CreateDirectories: true,
 		})
 		if err != nil {
 			a.log.Warn("folder chooser", "error", err)
@@ -142,4 +145,21 @@ func (a *App) FitPanel(height float32) {
 	if a.panel != nil {
 		a.panel.SetContentSize(appui.PanelWidth, a.panelH)
 	}
+}
+
+// ChosenLocale returns the language explicitly chosen by the user, or "" while
+// following the system language.
+func (a *App) ChosenLocale() string {
+	if a.headless != nil {
+		return i18n.Normalize(os.Getenv("MYGO_LOCALE"))
+	}
+	return mygo.App.ChosenLocale()
+}
+
+// SetLocale switches the app's UI language at once ("" follows the system).
+func (a *App) SetLocale(tag string) {
+	if a.headless != nil {
+		return
+	}
+	mygo.App.SetLocale(tag)
 }

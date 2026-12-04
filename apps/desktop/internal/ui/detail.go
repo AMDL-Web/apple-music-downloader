@@ -12,6 +12,7 @@ import (
 
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/widgets"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/domain"
 	"amdl/internal/format"
 	"amdl/internal/progress"
@@ -43,13 +44,13 @@ func albumProgress(c *ui.Context, k *Tokens, j *store.Job, key string, h float32
 		ui.Row(c).Gap(8).Children(func() {
 			switch {
 			case resolving:
-				mono(c, "Resolving tracks", size).TextColor(text)
+				metaText(c, locales.DetailResolvingTracks(), size).TextColor(text)
 			default:
-				count := fmt.Sprintf("%d / %d finished", done, total)
+				count := locales.DetailFinishedCount(done, total)
 				if failed > 0 {
-					count += fmt.Sprintf(" · %d failed", failed)
+					count = locales.DetailFinishedCountFailed(done, total, failed)
 				}
-				mono(c, count, size).TextColor(text)
+				metaText(c, count, size).TextColor(text)
 				ui.Spacer(c)
 				if !short || page {
 					mono(c, fmt.Sprintf("%d%%", a.Percent), size).TextColor(text)
@@ -255,15 +256,15 @@ func trackSub(it *domain.JobItem) string {
 	switch {
 	case it.Attempt > 1 && it.MaxAttempts > 0 && it.Status != domain.ItemCompleted:
 		if q == "" {
-			return fmt.Sprintf("retry %d of %d", it.Attempt, it.MaxAttempts)
+			return locales.TrackSubRetry(it.Attempt, it.MaxAttempts)
 		}
-		return fmt.Sprintf("%s → retry %d of %d", q, it.Attempt, it.MaxAttempts)
+		return locales.TrackSubCodecRetry(q, it.Attempt, it.MaxAttempts)
 	case it.FileSize > 0:
 		return q + " · " + format.Bytes(it.FileSize)
 	case it.StatusMessage != "" && it.Status == domain.ItemFailed:
 		return it.StatusMessage
 	case it.Status == domain.ItemResolving:
-		return "fetching metadata, cover, lyrics"
+		return locales.TrackSubFetchingMeta()
 	}
 	return q
 }
@@ -280,23 +281,23 @@ func stateLabel(it *domain.JobItem) (ic *ui.SVG, text string, working bool) {
 	}
 	switch it.Status {
 	case domain.ItemQueued, domain.ItemWaitingDownload:
-		return icClock, "Waiting", false
+		return icClock, locales.TrackStateWaiting(), false
 	case domain.ItemResolving:
-		return icSearch, "Preparing", true
+		return icSearch, locales.TrackStatePreparing(), true
 	case domain.ItemDownloading:
-		return icDown, pct(it.Progress.Download, "Download"), true
+		return icDown, pct(it.Progress.Download, locales.TrackStateDownload()), true
 	case domain.ItemWaitingDecrypt:
-		return icLock, "Waiting", false
+		return icLock, locales.TrackStateWaiting(), false
 	case domain.ItemDecrypting:
-		return icLock, pct(it.Progress.Decrypt, "Decrypt"), true
+		return icLock, pct(it.Progress.Decrypt, locales.TrackStateDecrypt()), true
 	case domain.ItemRemuxing:
-		return icNote, "Remux", true
+		return icNote, locales.TrackStateRemux(), true
 	case domain.ItemTagging:
-		return icNote, "Tagging", true
+		return icNote, locales.TrackStateTagging(), true
 	case domain.ItemSaving:
-		return icNote, "Saving", true
+		return icNote, locales.TrackStateSaving(), true
 	}
-	return icNote, "Working", true
+	return icNote, locales.TrackStateWorking(), true
 }
 
 func trackState(c *ui.Context, k *Tokens, it *domain.JobItem) {
@@ -306,15 +307,15 @@ func trackState(c *ui.Context, k *Tokens, it *domain.JobItem) {
 	}
 	switch it.Status {
 	case domain.ItemCompleted:
-		show(icCheck, "Saved", k.OK)
+		show(icCheck, locales.TrackStateSaved(), k.OK)
 	case domain.ItemSkipped:
-		show(icCheck, "On disk", k.Skip)
+		show(icCheck, locales.TrackStateOnDisk(), k.Skip)
 	case domain.ItemUnavailable:
-		show(icCross, "Not offered", k.Skip)
+		show(icCross, locales.TrackStateNotOffered(), k.Skip)
 	case domain.ItemFailed:
-		show(icCross, "Failed", k.Bad)
+		show(icCross, locales.TrackStateFailed(), k.Bad)
 	case domain.ItemCancelled:
-		show(icCross, "Cancelled", k.Muted)
+		show(icCross, locales.TrackStateCancelled(), k.Muted)
 	default:
 		ic, text, working := stateLabel(it)
 		col := k.Muted
@@ -327,7 +328,7 @@ func trackState(c *ui.Context, k *Tokens, it *domain.JobItem) {
 
 func (a *App) activity(c *ui.Context, k *Tokens, j *store.Job, width float32) {
 	ui.Column(c).Width(width).Padding(16, 20).Gap(4).BorderWidth(0, 0, 0, 1).BorderColor(k.Line).Children(func() {
-		label(c, k, "Activity").Margin(0, 0, 6, 0)
+		label(c, k, locales.DetailActivity()).Margin(0, 0, 6, 0)
 		a.scrollArea(c, "activity", scrollGutter, func() {
 			for i, ev := range j.Activity {
 				ui.Row(c.Key(i)).FillWidth().Gap(10).PaddingY(6).AlignItems(ui.Start).Children(func() {
@@ -347,7 +348,7 @@ func (a *App) activity(c *ui.Context, k *Tokens, j *store.Job, width float32) {
 		}).Grow(1)
 		if dir := savedDir(j); dir != "" {
 			ui.Column(c).Gap(4).Padding(10, 0, 0, 0).BorderWidth(1, 0, 0, 0).BorderColor(k.Line).Children(func() {
-				label(c, k, "Saved to")
+				label(c, k, locales.DetailSavedTo())
 				ui.Text(c, dir).Font(MonoFont).FontSize(11).TextColor(k.Muted)
 			})
 		}
@@ -355,15 +356,15 @@ func (a *App) activity(c *ui.Context, k *Tokens, j *store.Job, width float32) {
 }
 
 // revealLabel names the file manager as the platform does.
-var revealLabel = func() string {
+func revealLabel() string {
 	switch runtime.GOOS {
 	case "darwin":
-		return "Reveal in Finder"
+		return locales.ActionRevealFinder()
 	case "windows":
-		return "Show in Explorer"
+		return locales.ActionShowExplorer()
 	}
-	return "Show in folder"
-}()
+	return locales.ActionShowFolder()
+}
 
 // detailInk is how much of the ink the album screen's lower half mixes into
 // the ground, and detailGround the color that makes.

@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"math"
 	"runtime"
 	"slices"
@@ -9,6 +8,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"amdl/apps/desktop/locales"
 )
 
 // The codec list's rows have one height at fixed steps, so where a codec
@@ -33,10 +34,12 @@ var (
 )
 
 // moveHint tells assistive technology how the keyboard moves a codec.
-var moveHint = map[bool]string{
-	true:  "Drag it, or press Option-Up or Option-Down, to move it.",
-	false: "Drag it, or press Alt+Up or Alt+Down, to move it.",
-}[runtime.GOOS == "darwin"]
+func moveHint() string {
+	if runtime.GOOS == "darwin" {
+		return locales.FieldOrderHintMac()
+	}
+	return locales.FieldOrderHintOther()
+}
 
 // codecDrag is the codec a row of the codec list drags.
 type codecDrag string
@@ -162,7 +165,7 @@ func (a *App) orderField(c *ui.Context, k *Tokens, f *configField, saved []strin
 	labelOf := func(v string) string {
 		for _, o := range f.options {
 			if valueText(o.value) == v {
-				return o.label
+				return o.Label()
 			}
 		}
 		return v
@@ -193,7 +196,7 @@ func (a *App) orderField(c *ui.Context, k *Tokens, f *configField, saved []strin
 	box.Children(func() {
 		blk := ui.Box(c.Key("in-use")).Absolute().Top(0).Left(0).Right(0).Radius(radiusMenu).Border(1, k.Line)
 		blk.Height(blk.AnimateTo("height", b.onH, orderMotion))
-		ui.Text(c.Key("not-used"), "Not used").FontSize(11.5).TextColor(k.Faint).
+		ui.Text(c.Key("not-used"), locales.FieldNotUsed()).FontSize(11.5).TextColor(k.Faint).
 			Absolute().Top(b.onH + 9).Left(0).Transition(orderSlide)
 		line := k.Line2
 		if d.item != "" && slices.Contains(off, d.item) {
@@ -244,11 +247,11 @@ func (a *App) codecRow(c *ui.Context, k *Tokens, f *configField, box ui.Element,
 	b := blocksFor(len(on), len(off))
 	row := ui.Row(c.Key("codec-"+v)).Absolute().Top(b.top(use, i)).Left(padControl).Right(padControl).Height(orderRow).
 		PaddingX(12).Gap(10).Radius(radiusControl).AlignItems(ui.Center).Background(k.Raise2).Border(1, k.Line).
-		Focusable().Label(label).Description(moveHint).Cursor(ui.CursorGrab).Transition(orderSlide).Drag(codecDrag(v))
+		Focusable().Label(label).Description(moveHint()).Cursor(ui.CursorGrab).Transition(orderSlide).Drag(codecDrag(v))
 	if use {
-		row.Value(fmt.Sprintf("%d of %d in use", i+1, len(on)))
+		row.Value(locales.FieldOrderInUse(i+1, len(on)))
 	} else {
-		row.Value("Not used")
+		row.Value(locales.FieldNotUsed())
 	}
 	if row.Pressed() {
 		if d.press != v {
@@ -323,15 +326,15 @@ func (a *App) codecRow(c *ui.Context, k *Tokens, f *configField, box ui.Element,
 				}
 				b.Children(func() { ui.Icon(c, ic).FontSize(12).TextColor(k.Muted) })
 			}
-			moveBtn("up-"+v, "Move "+label+" up", icChevronUp, -1, i == 0)
-			moveBtn("down-"+v, "Move "+label+" down", icChevron, 1, i == len(on)-1)
+			moveBtn("up-"+v, locales.FieldOrderMoveUp(label), icChevronUp, -1, i == 0)
+			moveBtn("down-"+v, locales.FieldOrderMoveDown(label), icChevron, 1, i == len(on)-1)
 		}
 		canRemove := len(on) > f.min
-		togLabel := "Enable " + label
+		togLabel := locales.FieldOrderEnable(label)
 		togIcon := icPlus
 		togDisabled := false
 		if use {
-			togLabel = "Disable " + label
+			togLabel = locales.FieldOrderDisable(label)
 			togIcon = icMinus
 			togDisabled = !canRemove
 		}

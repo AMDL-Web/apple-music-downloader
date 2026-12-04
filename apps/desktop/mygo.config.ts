@@ -24,6 +24,10 @@ export default {
   version: process.env.DESKTOP_VERSION || "0.0.0",
   icon: "icon.png",
   out: "build",
+  i18n: {
+    dir: "locales",
+    source: "en",
+  },
   ...(updaterPublicKey
     ? {
         updates: {

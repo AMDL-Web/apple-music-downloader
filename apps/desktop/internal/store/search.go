@@ -7,6 +7,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/config"
 	"amdl/internal/domain"
@@ -169,7 +170,7 @@ func (s *Store) WantSearch(term string) {
 		return
 	}
 	if s.client == nil {
-		q.Term, q.Status, q.Result, q.Stale, q.Err, q.More = term, SearchFailed, nil, false, "Not connected to a server", nil
+		q.Term, q.Status, q.Result, q.Stale, q.Err, q.More = term, SearchFailed, nil, false, locales.StoreNotConnected(), nil
 		return
 	}
 	// The list keeps its height while typing pauses.
@@ -197,7 +198,7 @@ func (s *Store) startSearch(term string) {
 	q.Term, q.Status, q.Stale, q.Err, q.More, q.Sent = term, SearchLoading, q.Result != nil, "", nil, s.now()
 	c, ctx, gen, storefront := s.client, s.ctx, q.gen, s.searchStorefront()
 	if c == nil {
-		q.Status, q.Stale, q.Err = SearchFailed, false, "Not connected to a server"
+		q.Status, q.Stale, q.Err = SearchFailed, false, locales.StoreNotConnected()
 		return
 	}
 	go func() {
@@ -475,7 +476,7 @@ func (s *Store) firstArtistPage(id, storefront, include string, h client.SearchH
 	}
 	c, ctx, gen, sf := s.client, s.ctx, a.gen, cmp.Or(storefront, s.searchStorefront())
 	if c == nil {
-		a.Status, a.Switching, a.Err = SearchFailed, false, "Not connected to a server"
+		a.Status, a.Switching, a.Err = SearchFailed, false, locales.StoreNotConnected()
 		return
 	}
 	go func() {
@@ -638,13 +639,13 @@ func (s *Store) SubmitHitWith(h client.SearchHit, overrides *config.DownloadOver
 func submitNotice(r domain.SubmitResult, name string) string {
 	switch {
 	case r.Status == domain.SubmitAlreadyDownloaded:
-		return name + " is already in your library"
+		return locales.StoreItemAlreadyInLibrary(name)
 	case r.Status == domain.SubmitPending:
-		return "Adding " + name
+		return locales.StoreAddingItem(name)
 	case r.Job == nil:
-		return name + " waits to download"
+		return locales.StoreItemWaitsToDownload(name)
 	}
-	return "Downloading " + name
+	return locales.StoreDownloadingItem(name)
 }
 
 // lru is a small most-recently-used cache.

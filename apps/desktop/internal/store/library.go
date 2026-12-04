@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -447,7 +448,7 @@ func (s *Store) SyncApple() {
 					}
 				}
 			}
-			s.setNotice("Syncing your Apple Music library", false)
+			s.setNotice(locales.StoreSyncingLibrary(), false)
 		})
 	}()
 }
@@ -488,7 +489,7 @@ func (s *Store) DownloadRecord(ref domain.ResourceRef, name string) {
 				s.setNotice(err.Error(), true)
 			case a.Job != nil:
 				s.upsert(*a.Job)
-				s.setNotice("Downloading "+name, false)
+				s.setNotice(locales.StoreDownloadingItem(name), false)
 			default:
 				s.setNotice(runAnswerNotice(a), false)
 			}
@@ -505,7 +506,7 @@ func (s *Store) RemoveRecord(ref domain.ResourceRef, name string) {
 			s.post(func() { s.forgetRecord(ref) })
 		}
 		return err
-	}, "Removed "+name)
+	}, locales.StoreRemovedItem(name))
 }
 
 // ResetFlagged downloads again every slot in the state flag names (failed,
@@ -522,9 +523,9 @@ func (s *Store) ResetFlagged(flag string) {
 			case err != nil:
 				s.setNotice(err.Error(), true)
 			case skipped > 0:
-				s.setNotice(plural(n, "record")+" reset, "+plural(skipped, "record")+" skipped while downloading", false)
+				s.setNotice(locales.StoreRecordsResetSkipped(locales.CountRecords(n), locales.CountRecords(skipped)), false)
 			default:
-				s.setNotice(plural(n, "record")+" reset", false)
+				s.setNotice(locales.StoreRecordsReset(locales.CountRecords(n)), false)
 			}
 			s.recordsChanged()
 		})
@@ -533,7 +534,7 @@ func (s *Store) ResetFlagged(flag string) {
 
 // RetryAdd reads a failed add again; DropAdd forgets it.
 func (s *Store) RetryAdd(id int64) {
-	s.pendingAction(func(c *client.Client) error { return c.RetryPending(s.ctx, id) }, "Adding again")
+	s.pendingAction(func(c *client.Client) error { return c.RetryPending(s.ctx, id) }, locales.StoreAddingAgain())
 }
 
 // DropAdd forgets a failed add.

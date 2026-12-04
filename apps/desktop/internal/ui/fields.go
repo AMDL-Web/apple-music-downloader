@@ -1,6 +1,10 @@
 package ui
 
-import "regexp"
+import (
+	"regexp"
+
+	"amdl/apps/desktop/locales"
+)
 
 // The backend's runtime configuration in Settings: one field per key of GET
 // /api/v1/config, in the web console's sections and words
@@ -30,8 +34,16 @@ const (
 // option is a value a select, list or set offers. Numbers are float64, as
 // JSON decodes the configuration.
 type option struct {
-	value any
-	label string
+	value   any
+	label   string
+	labelFn func() string
+}
+
+func (o option) Label() string {
+	if o.labelFn != nil {
+		return o.labelFn()
+	}
+	return o.label
 }
 
 // configField is one runtime key in Settings. wrapper.address has none: the
@@ -39,141 +51,202 @@ type option struct {
 type configField struct {
 	key, section, group string
 	kind                fieldKind
-	label, help         string
+	labelFn, helpFn     func() string
 	options             []option
 	min, max            int
 	unit                string
+	unitFn              func() string
 	// custom lets a select take any other value that pattern matches.
 	custom  bool
 	pattern *regexp.Regexp
-	hint    string
+	hintFn  func() string
 	// confirm asks before a change applies.
 	confirm bool
 }
 
-// restartHelp ends the help of a key that applies when the backend starts
-// again (x-applies: restart in the API contract).
-const restartHelp = "Applies after a restart."
+func (f *configField) Label() string {
+	if f.labelFn != nil {
+		return f.labelFn()
+	}
+	return f.key
+}
+
+func (f *configField) Help() string {
+	if f.helpFn != nil {
+		return f.helpFn()
+	}
+	return ""
+}
+
+func (f *configField) Hint() string {
+	if f.hintFn != nil {
+		return f.hintFn()
+	}
+	return ""
+}
+
+func (f *configField) Unit() string {
+	if f.unitFn != nil {
+		return f.unitFn()
+	}
+	return f.unit
+}
+
+func fieldGroupLabel(g string) string {
+	switch g {
+	case "File names":
+		return locales.FieldGroupFileNames()
+	case "Lyrics":
+		return locales.FieldGroupLyrics()
+	case "Wrapper":
+		return locales.FieldGroupWrapper()
+	case "Simulate":
+		return locales.FieldGroupSimulate()
+	default:
+		return g
+	}
+}
 
 var configFields = []configField{
 	// Shown in Connection (wrapperKeyCard).
-	{key: "wrapper.token", section: "connection", kind: fieldToken, label: "Key"},
+	{key: "wrapper.token", section: "connection", kind: fieldToken, labelFn: locales.FieldWrapperTokenLabel},
 	// Shown only while no account is known (fieldHidden).
-	{key: "catalog.default_storefront", section: "account", kind: fieldSelect, label: "Storefront",
-		options: []option{{"cn", "China (CN)"}, {"us", "United States (US)"}, {"jp", "Japan (JP)"}, {"gb", "United Kingdom (GB)"}, {"hk", "Hong Kong (HK)"}, {"tw", "Taiwan (TW)"}},
-		custom:  true, pattern: regexp.MustCompile(`^[a-z]{2}$`), hint: "Two lowercase letters, as de"},
-	{key: "catalog.language", section: "account", kind: fieldSelect, label: "Catalog language",
-		help:    "Names in tags and folders, so a change downloads albums again. " + restartHelp,
-		options: []option{{"zh-Hans_CN", "Chinese, Simplified"}, {"en-US", "English (US)"}, {"ja-JP", "Japanese"}, {"zh-Hant_TW", "Chinese, Traditional"}},
-		custom:  true, pattern: regexp.MustCompile(`^[A-Za-z]{2,3}([-_][A-Za-z0-9]+)*$`), hint: "A language tag, as ko-KR"},
-
-	{key: "download.quality_priority", section: "quality", kind: fieldList, label: "Codec priority",
-		help: "Drag or use arrows to reorder, and +/− to enable codecs. AAC is always tried last.", min: 1, options: []option{
-			{"alac", "ALAC (lossless)"}, {"ec3", "Dolby Atmos (E-AC-3)"}, {"ac3", "Dolby Digital (AC-3)"},
-			{"aac", "AAC (Enhanced HLS)"}, {"aac-binaural", "AAC binaural"}, {"aac-downmix", "AAC Dolby downmix"},
-		}},
-	{key: "download.codec_alternative", section: "quality", kind: fieldSwitch, label: "Fall back to the next codec"},
-	{key: "download.alac_max_sample_rate", section: "quality", kind: fieldSelect, label: "Highest ALAC sample rate",
+	{key: "catalog.default_storefront", section: "account", kind: fieldSelect, labelFn: locales.FieldStorefrontLabel,
 		options: []option{
-			{44100.0, "44.1 kHz"}, {48000.0, "48 kHz"}, {88200.0, "88.2 kHz"}, {96000.0, "96 kHz"}, {176400.0, "176.4 kHz"}, {192000.0, "192 kHz"},
-		}},
-	{key: "download.alac_max_bit_depth", section: "quality", kind: fieldSelect, label: "Highest ALAC bit depth",
-		options: []option{{16.0, "16-bit"}, {24.0, "24-bit"}}},
-	{key: "catalog.album_track_url_mode", section: "quality", kind: fieldSelect, label: "When an album link points to one track",
+			{value: "cn", labelFn: locales.FieldStorefrontCN},
+			{value: "us", labelFn: locales.FieldStorefrontUS},
+			{value: "jp", labelFn: locales.FieldStorefrontJP},
+			{value: "gb", labelFn: locales.FieldStorefrontGB},
+			{value: "hk", labelFn: locales.FieldStorefrontHK},
+			{value: "tw", labelFn: locales.FieldStorefrontTW},
+		},
+		custom: true, pattern: regexp.MustCompile(`^[a-z]{2}$`), hintFn: locales.FieldStorefrontHint},
+	{key: "catalog.language", section: "account", kind: fieldSelect, labelFn: locales.FieldCatalogLangLabel,
+		helpFn: locales.FieldCatalogLangHelp,
 		options: []option{
-			{"song", "Download that track"}, {"album", "Download the whole album"},
+			{value: "zh-Hans_CN", labelFn: locales.FieldCatalogLangZhHans},
+			{value: "en-US", labelFn: locales.FieldCatalogLangEnUS},
+			{value: "ja-JP", labelFn: locales.FieldCatalogLangJaJP},
+			{value: "zh-Hant_TW", labelFn: locales.FieldCatalogLangZhHant},
+		},
+		custom: true, pattern: regexp.MustCompile(`^[A-Za-z]{2,3}([-_][A-Za-z0-9]+)*$`), hintFn: locales.FieldCatalogLangHint},
+
+	{key: "download.quality_priority", section: "quality", kind: fieldList, labelFn: locales.FieldQualityPriorityLabel,
+		helpFn: locales.FieldQualityPriorityHelp, min: 1, options: []option{
+			{value: "alac", labelFn: locales.FieldOptALAC},
+			{value: "ec3", labelFn: locales.FieldOptEC3},
+			{value: "ac3", labelFn: locales.FieldOptAC3},
+			{value: "aac", labelFn: locales.FieldOptAAC},
+			{value: "aac-binaural", labelFn: locales.FieldOptAACBinaural},
+			{value: "aac-downmix", labelFn: locales.FieldOptAACDownmix},
+		}},
+	{key: "download.codec_alternative", section: "quality", kind: fieldSwitch, labelFn: locales.FieldCodecAltLabel},
+	{key: "download.alac_max_sample_rate", section: "quality", kind: fieldSelect, labelFn: locales.FieldALACRateLabel,
+		options: []option{
+			{value: 44100.0, label: "44.1 kHz"}, {value: 48000.0, label: "48 kHz"}, {value: 88200.0, label: "88.2 kHz"},
+			{value: 96000.0, label: "96 kHz"}, {value: 176400.0, label: "176.4 kHz"}, {value: 192000.0, label: "192 kHz"},
+		}},
+	{key: "download.alac_max_bit_depth", section: "quality", kind: fieldSelect, labelFn: locales.FieldALACDepthLabel,
+		options: []option{{value: 16.0, label: "16-bit"}, {value: 24.0, label: "24-bit"}}},
+	{key: "catalog.album_track_url_mode", section: "quality", kind: fieldSelect, labelFn: locales.FieldAlbumTrackModeLabel,
+		options: []option{
+			{value: "song", labelFn: locales.FieldOptTrackOnly},
+			{value: "album", labelFn: locales.FieldOptWholeAlbum},
 		}},
 
-	{key: "download.downloads_dir", section: "files", kind: fieldPath, confirm: true, label: "Downloads folder"},
-	{key: "download.temp_dir", section: "files", kind: fieldPath, label: "Temporary folder"},
-	{key: "download.overwrite_existing", section: "files", kind: fieldSwitch, label: "Overwrite existing files",
-		help: "Off keeps a file already at a track's path as its download."},
-	{key: "download.library_path_format", section: "files", group: "File names", kind: fieldTemplate, confirm: true, label: "Library",
-		help: "{SongNumber} counts across discs; {TrackNumber} restarts at 1 per disc."},
-	{key: "download.playlist_path_format", section: "files", group: "File names", kind: fieldTemplate, confirm: true, label: "Playlists",
-		help: "{SongNumber} is the position in the playlist."},
-	{key: "download.station_path_format", section: "files", group: "File names", kind: fieldTemplate, confirm: true, label: "Stations",
-		help: "{SongNumber} is the position in the station’s track list."},
-	{key: "download.disc_folder_format", section: "files", group: "File names", kind: fieldSelect, label: "Multi-disc subfolder",
-		help: "Multi-disc albums only; use {TrackNumber:02d} in Library to restart numbering per disc.", options: []option{
-			{"", "Off"}, {"CD{DiscNumber}", "CD1"}, {"Disc {DiscNumber}", "Disc 1"},
-			{"CD{DiscNumber:02d}", "CD01"}, {"Disc {DiscNumber:02d}", "Disc 01"},
-		}, custom: true, hint: "CD{DiscNumber} or Disc {DiscNumber}"},
-	{key: "download.artist_separator", section: "files", group: "File names", kind: fieldText, label: "Multi-artist separator",
-		help: "Joins multiple artists in path templates and embedded M4A artist tags, such as \"; \", or leave blank to keep Apple’s wording."},
+	{key: "download.downloads_dir", section: "files", kind: fieldPath, confirm: true, labelFn: locales.FieldDownloadsDirLabel},
+	{key: "download.temp_dir", section: "files", kind: fieldPath, labelFn: locales.FieldTempDirLabel},
+	{key: "download.overwrite_existing", section: "files", kind: fieldSwitch, labelFn: locales.FieldOverwriteLabel,
+		helpFn: locales.FieldOverwriteHelp},
+	{key: "download.library_path_format", section: "files", group: "File names", kind: fieldTemplate, confirm: true, labelFn: locales.FieldLibraryPathLabel,
+		helpFn: locales.FieldLibraryPathHelp},
+	{key: "download.playlist_path_format", section: "files", group: "File names", kind: fieldTemplate, confirm: true, labelFn: locales.FieldPlaylistPathLabel,
+		helpFn: locales.FieldPlaylistPathHelp},
+	{key: "download.station_path_format", section: "files", group: "File names", kind: fieldTemplate, confirm: true, labelFn: locales.FieldStationPathLabel,
+		helpFn: locales.FieldStationPathHelp},
+	{key: "download.disc_folder_format", section: "files", group: "File names", kind: fieldSelect, labelFn: locales.FieldDiscFolderLabel,
+		helpFn: locales.FieldDiscFolderHelp, options: []option{
+			{value: "", labelFn: locales.StatusOff}, {value: "CD{DiscNumber}", label: "CD1"}, {value: "Disc {DiscNumber}", label: "Disc 1"},
+			{value: "CD{DiscNumber:02d}", label: "CD01"}, {value: "Disc {DiscNumber:02d}", label: "Disc 01"},
+		}, custom: true, hintFn: locales.FieldDiscFolderHint},
+	{key: "download.artist_separator", section: "files", group: "File names", kind: fieldText, labelFn: locales.FieldArtistSepLabel,
+		helpFn: locales.FieldArtistSepHelp},
 
-	{key: "download.cover_size", section: "lyrics_artwork", kind: fieldSelect, label: "Cover size",
-		help: "Smaller standard sizes are tried when Apple lacks this one.", options: []option{
-			{"5000x5000", "5000 × 5000 px"}, {"3000x3000", "3000 × 3000 px"}, {"1400x1400", "1400 × 1400 px"},
-			{"600x600", "600 × 600 px"}, {"300x300", "300 × 300 px"},
+	{key: "download.cover_size", section: "lyrics_artwork", kind: fieldSelect, labelFn: locales.FieldCoverSizeLabel,
+		helpFn: locales.FieldCoverSizeHelp, options: []option{
+			{value: "5000x5000", label: "5000 × 5000 px"}, {value: "3000x3000", label: "3000 × 3000 px"}, {value: "1400x1400", label: "1400 × 1400 px"},
+			{value: "600x600", label: "600 × 600 px"}, {value: "300x300", label: "300 × 300 px"},
 		}, custom: true, pattern: regexp.MustCompile(`^[1-9][0-9]*x[1-9][0-9]*$`),
-		hint: "Width x height in whole pixels, as 2000x2000"},
-	{key: "download.cover_format", section: "lyrics_artwork", kind: fieldSelect, label: "Cover format",
-		options: []option{{"jpg", "JPEG (.jpg)"}, {"jpeg", "JPEG (.jpeg)"}, {"png", "PNG (.png)"}}},
-	{key: "download.embed_cover", section: "lyrics_artwork", kind: fieldSwitch, label: "Embed the cover in each track"},
-	{key: "download.save_album_cover", section: "lyrics_artwork", kind: fieldSwitch, label: "Save an album cover file"},
-	{key: "download.save_artist_cover", section: "lyrics_artwork", kind: fieldSwitch, label: "Save an artist picture file",
-		help: "Only when the path has an artist folder."},
-	{key: "download.save_playlist_cover", section: "lyrics_artwork", kind: fieldSwitch, label: "Save a playlist cover file"},
-	{key: "catalog.motion_artwork_enabled", section: "lyrics_artwork", kind: fieldSwitch, label: "Look up animated covers",
-		help: "One extra request per album; it never holds up a download."},
-	{key: "download.embed_lyrics", section: "lyrics_artwork", group: "Lyrics", kind: fieldSwitch, label: "Embed lyrics in each track"},
-	{key: "download.lyrics_files", section: "lyrics_artwork", group: "Lyrics", kind: fieldSet, label: "Lyrics files next to each track",
-		options: []option{{"lrc", "LRC"}, {"ttml", "TTML"}}},
-	{key: "download.lyrics_timing", section: "lyrics_artwork", group: "Lyrics", kind: fieldSelect, label: "Lyrics timing",
-		options: []option{{"line", "Line by line"}, {"word", "Word by word"}}},
-	{key: "download.lyrics_extras", section: "lyrics_artwork", group: "Lyrics", kind: fieldSet, label: "Extra lines in LRC",
-		help:    "The translation is in the catalog language.",
-		options: []option{{"translation", "Translation"}, {"pronunciation", "Romanization"}}},
-
-	{key: "download.max_running_jobs", section: "jobs", kind: fieldNumber, label: "Jobs at once",
-		help: restartHelp, min: 1, max: 32},
-	{key: "download.max_parallel_downloads", section: "jobs", kind: fieldNumber, label: "Parallel track downloads",
-		help: restartHelp, min: 1, max: 64},
-	{key: "catalog.max_parallel_requests", section: "jobs", kind: fieldNumber, label: "Apple requests at once",
-		help: restartHelp, min: 1, max: 64},
-	{key: "download.max_attempts", section: "jobs", kind: fieldNumber, label: "Tries per file",
-		min: 1, max: 10},
-	{key: "download.give_up_after_runs", section: "jobs", kind: fieldNumber, label: "Give up on a track after",
-		help: "Failed downloads; 0 never gives up.", min: 0, max: 20, unit: "runs"},
-	{key: "download.progress_event_interval_ms", section: "jobs", kind: fieldNumber, label: "Progress updates every",
-		help: "0: one update per percent.", min: 0, max: 10000, unit: "ms"},
-	{key: "download.check_integrity", section: "jobs", kind: fieldSwitch, label: "Check file integrity",
-		help: "Also repairs known ALAC issues."},
-	{key: "download.integrity_mode", section: "jobs", kind: fieldSelect, label: "Integrity check",
-		help: "Quick checks every ALAC packet and decodes only the ends.", options: []option{{"full", "Full"}, {"quick", "Quick"}}},
-
-	{key: "library_sync.enabled", section: "library_sync", kind: fieldSwitch, label: "Watch my library",
-		help: "Automatically downloads new albums added to accounts with Library sync turned on in Account."},
-	{key: "library_sync.interval_minutes", section: "library_sync", kind: fieldNumber, label: "Check every",
-		help: "A check is usually one Apple request.", min: 1, max: 1440, unit: "min"},
-	{key: "apple_library.sync_interval_minutes", section: "library_sync", kind: fieldNumber, label: "Sync Apple library every",
-		help: "0 turns it off.", min: 0, max: 1440, unit: "min"},
-	{key: "apple_library.full_sync_hours", section: "library_sync", kind: fieldNumber, label: "Full Apple library sync every",
-		help: "0 turns it off.", min: 0, max: 720, unit: "h"},
-
-	{key: "logging.level", section: "logging", kind: fieldSelect, label: "Log level",
+		hintFn: locales.FieldCoverSizeHint},
+	{key: "download.cover_format", section: "lyrics_artwork", kind: fieldSelect, labelFn: locales.FieldCoverFormatLabel,
+		options: []option{{value: "jpg", label: "JPEG (.jpg)"}, {value: "jpeg", label: "JPEG (.jpeg)"}, {value: "png", label: "PNG (.png)"}}},
+	{key: "download.embed_cover", section: "lyrics_artwork", kind: fieldSwitch, labelFn: locales.FieldEmbedCoverLabel},
+	{key: "download.save_album_cover", section: "lyrics_artwork", kind: fieldSwitch, labelFn: locales.FieldSaveAlbumCoverLabel},
+	{key: "download.save_artist_cover", section: "lyrics_artwork", kind: fieldSwitch, labelFn: locales.FieldSaveArtistCoverLabel,
+		helpFn: locales.FieldSaveArtistCoverHelp},
+	{key: "download.save_playlist_cover", section: "lyrics_artwork", kind: fieldSwitch, labelFn: locales.FieldSavePlaylistCoverLabel},
+	{key: "catalog.motion_artwork_enabled", section: "lyrics_artwork", kind: fieldSwitch, labelFn: locales.FieldMotionArtworkLabel,
+		helpFn: locales.FieldMotionArtworkHelp},
+	{key: "download.embed_lyrics", section: "lyrics_artwork", group: "Lyrics", kind: fieldSwitch, labelFn: locales.FieldEmbedLyricsLabel},
+	{key: "download.lyrics_files", section: "lyrics_artwork", group: "Lyrics", kind: fieldSet, labelFn: locales.FieldLyricsFilesLabel,
+		options: []option{{value: "lrc", label: "LRC"}, {value: "ttml", label: "TTML"}}},
+	{key: "download.lyrics_timing", section: "lyrics_artwork", group: "Lyrics", kind: fieldSelect, labelFn: locales.FieldLyricsTimingLabel,
+		options: []option{{value: "line", labelFn: locales.FieldOptLineByLine}, {value: "word", labelFn: locales.FieldOptWordByWord}}},
+	{key: "download.lyrics_extras", section: "lyrics_artwork", group: "Lyrics", kind: fieldSet, labelFn: locales.FieldLyricsExtrasLabel,
+		helpFn: locales.FieldLyricsExtrasHelp,
 		options: []option{
-			{"debug", "Debug"}, {"info", "Info"}, {"warn", "Warn"}, {"error", "Error"},
+			{value: "translation", labelFn: locales.FieldOptTranslation},
+			{value: "pronunciation", labelFn: locales.FieldOptRomanization},
 		}},
-	{key: "logging.access_log", section: "logging", kind: fieldSwitch, label: "HTTP access log"},
-	{key: "logging.console", section: "logging", kind: fieldSwitch, label: "Log to the terminal",
-		help: restartHelp},
-	{key: "logging.buffer_size", section: "logging", kind: fieldNumber, label: "Log entries kept",
-		help: "0 keeps none. " + restartHelp, min: 0, max: 100000},
 
-	{key: "wrapper.timeout_seconds", section: "server", group: "Wrapper", kind: fieldNumber, label: "Wrapper request timeout",
-		help: restartHelp, min: 1, unit: "s"},
-	{key: "wrapper.login_timeout_seconds", section: "server", group: "Wrapper", kind: fieldNumber, label: "Login request timeout",
-		help: restartHelp, min: 1, unit: "s"},
-	{key: "catalog.token_cache_ttl_hours", section: "server", group: "Wrapper", kind: fieldNumber, label: "Web token lifetime",
-		help: restartHelp, min: 1, unit: "h"},
+	{key: "download.max_running_jobs", section: "jobs", kind: fieldNumber, labelFn: locales.FieldMaxJobsLabel,
+		helpFn: locales.FieldRestartHelp, min: 1, max: 32},
+	{key: "download.max_parallel_downloads", section: "jobs", kind: fieldNumber, labelFn: locales.FieldMaxParallelDownloadsLabel,
+		helpFn: locales.FieldRestartHelp, min: 1, max: 64},
+	{key: "catalog.max_parallel_requests", section: "jobs", kind: fieldNumber, labelFn: locales.FieldMaxParallelRequestsLabel,
+		helpFn: locales.FieldRestartHelp, min: 1, max: 64},
+	{key: "download.max_attempts", section: "jobs", kind: fieldNumber, labelFn: locales.FieldMaxAttemptsLabel,
+		min: 1, max: 10},
+	{key: "download.give_up_after_runs", section: "jobs", kind: fieldNumber, labelFn: locales.FieldGiveUpRunsLabel,
+		helpFn: locales.FieldGiveUpRunsHelp, min: 0, max: 20, unitFn: locales.FieldUnitRuns},
+	{key: "download.progress_event_interval_ms", section: "jobs", kind: fieldNumber, labelFn: locales.FieldProgressIntervalLabel,
+		helpFn: locales.FieldProgressIntervalHelp, min: 0, max: 10000, unit: "ms"},
+	{key: "download.check_integrity", section: "jobs", kind: fieldSwitch, labelFn: locales.FieldCheckIntegrityLabel,
+		helpFn: locales.FieldCheckIntegrityHelp},
+	{key: "download.integrity_mode", section: "jobs", kind: fieldSelect, labelFn: locales.FieldIntegrityModeLabel,
+		helpFn: locales.FieldIntegrityModeHelp, options: []option{{value: "full", labelFn: locales.FieldOptFull}, {value: "quick", labelFn: locales.FieldOptQuick}}},
 
-	{key: "simulate.enabled", section: "server", group: "Simulate", kind: fieldSwitch, label: "Simulate mode"},
-	{key: "simulate.min_speed_kbps", section: "server", group: "Simulate", kind: fieldNumber, label: "Slowest simulated speed",
-		help: "At least 1.", min: 1, unit: "KB/s"},
-	{key: "simulate.max_speed_kbps", section: "server", group: "Simulate", kind: fieldNumber, label: "Fastest simulated speed",
-		help: "At least the slowest speed.", min: 1, unit: "KB/s"},
+	{key: "library_sync.enabled", section: "library_sync", kind: fieldSwitch, labelFn: locales.FieldLibrarySyncEnabledLabel,
+		helpFn: locales.FieldLibrarySyncEnabledHelp},
+	{key: "library_sync.interval_minutes", section: "library_sync", kind: fieldNumber, labelFn: locales.FieldLibrarySyncIntervalLabel,
+		helpFn: locales.FieldLibrarySyncIntervalHelp, min: 1, max: 1440, unitFn: locales.FieldUnitMin},
+	{key: "apple_library.sync_interval_minutes", section: "library_sync", kind: fieldNumber, labelFn: locales.FieldAppleSyncIntervalLabel,
+		helpFn: locales.FieldZeroTurnsOffHelp, min: 0, max: 1440, unitFn: locales.FieldUnitMin},
+	{key: "apple_library.full_sync_hours", section: "library_sync", kind: fieldNumber, labelFn: locales.FieldAppleFullSyncLabel,
+		helpFn: locales.FieldZeroTurnsOffHelp, min: 0, max: 720, unitFn: locales.FieldUnitHour},
+
+	{key: "logging.level", section: "logging", kind: fieldSelect, labelFn: locales.FieldLogLevelLabel,
+		options: []option{
+			{value: "debug", label: "Debug"}, {value: "info", label: "Info"}, {value: "warn", label: "Warn"}, {value: "error", label: "Error"},
+		}},
+	{key: "logging.access_log", section: "logging", kind: fieldSwitch, labelFn: locales.FieldAccessLogLabel},
+	{key: "logging.console", section: "logging", kind: fieldSwitch, labelFn: locales.FieldLogConsoleLabel,
+		helpFn: locales.FieldRestartHelp},
+	{key: "logging.buffer_size", section: "logging", kind: fieldNumber, labelFn: locales.FieldLogBufferLabel,
+		helpFn: locales.FieldLogBufferHelp, min: 0, max: 100000},
+
+	{key: "wrapper.timeout_seconds", section: "server", group: "Wrapper", kind: fieldNumber, labelFn: locales.FieldWrapperTimeoutLabel,
+		helpFn: locales.FieldRestartHelp, min: 1, unitFn: locales.FieldUnitSec},
+	{key: "wrapper.login_timeout_seconds", section: "server", group: "Wrapper", kind: fieldNumber, labelFn: locales.FieldLoginTimeoutLabel,
+		helpFn: locales.FieldRestartHelp, min: 1, unitFn: locales.FieldUnitSec},
+	{key: "catalog.token_cache_ttl_hours", section: "server", group: "Wrapper", kind: fieldNumber, labelFn: locales.FieldTokenTTLLabel,
+		helpFn: locales.FieldRestartHelp, min: 1, unitFn: locales.FieldUnitHour},
+
+	{key: "simulate.enabled", section: "server", group: "Simulate", kind: fieldSwitch, labelFn: locales.FieldSimulateEnabledLabel},
+	{key: "simulate.min_speed_kbps", section: "server", group: "Simulate", kind: fieldNumber, labelFn: locales.FieldSimMinSpeedLabel,
+		helpFn: locales.FieldSimMinSpeedHelp, min: 1, unit: "KB/s"},
+	{key: "simulate.max_speed_kbps", section: "server", group: "Simulate", kind: fieldNumber, labelFn: locales.FieldSimMaxSpeedLabel,
+		helpFn: locales.FieldSimMaxSpeedHelp, min: 1, unit: "KB/s"},
 }
 
 // fieldsOf are the section's fields, in order.

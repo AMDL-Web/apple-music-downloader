@@ -3,10 +3,10 @@ package store
 import (
 	"context"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/config"
 	"amdl/internal/domain"
@@ -256,7 +256,7 @@ func (s *Store) Submit() {
 			s.setNotice(batchNotice(res), false)
 			o.Text, o.Links, o.Result = "", nil, nil
 		default:
-			s.setNotice(batchNotice(res)+", "+plural(res.Rejected, "link")+" refused", res.Accepted == 0)
+			s.setNotice(locales.StoreBatchRefused(batchNotice(res), locales.CountLinks(res.Rejected)), res.Accepted == 0)
 		}
 	})
 }
@@ -298,20 +298,13 @@ func batchNotice(res domain.BatchSubmitResponse) string {
 	}
 	var parts []string
 	if started > 0 || adding+have == 0 {
-		parts = append(parts, plural(started, "download")+" started")
+		parts = append(parts, locales.StoreBatchStarted(locales.CountDownloads(started)))
 	}
 	if adding > 0 {
-		parts = append(parts, plural(adding, "link")+" being added")
+		parts = append(parts, locales.StoreBatchAdding(locales.CountLinks(adding)))
 	}
 	if have > 0 {
-		parts = append(parts, plural(have, "link")+" already downloaded")
+		parts = append(parts, locales.StoreBatchAlreadyDownloaded(locales.CountLinks(have)))
 	}
 	return strings.Join(parts, ", ")
-}
-
-func plural(n int, word string) string {
-	if n == 1 {
-		return "1 " + word
-	}
-	return strconv.Itoa(n) + " " + word + "s"
 }

@@ -269,3 +269,5 @@ func (actions) Shared() string                         { return "" }
 func (actions) Reconnect()                             {}
 func (actions) ChooseFile(string, func(string))        {}
 func (actions) OpenURL(string)                         {}
+func (actions) ChosenLocale() string                   { return "" }
+func (actions) SetLocale(string)                       {}

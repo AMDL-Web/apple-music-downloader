@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	appui "amdl/apps/desktop/internal/ui"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -101,7 +102,7 @@ func (a *App) captureScreens(dir string) error {
 		a.store.SetOmniText(shotAlbum + "\nhttps://music.apple.com/cn/album/halo-ep/1818784232\nhttps://music.apple.com/cn/music-video/clip/1")
 	}, 4*time.Second)
 	shot("08-status", func() { a.store.SetOmniText(""); a.view.GoSettings("") }, 3*time.Second)
-	for _, page := range []string{"account", "quality", "files", "lyrics_artwork", "jobs", "library_sync", "hooks", "logging", "server"} {
+	for _, page := range []string{"account", "quality", "files", "lyrics_artwork", "jobs", "library_sync", "hooks", "logging", "server", "appearance"} {
 		shot("14-settings-"+page, func() { a.view.GoSettings(page) }, 1500*time.Millisecond)
 	}
 	shot("10-new-light", func() {
@@ -135,6 +136,7 @@ func (a *App) motionStrip(dir, name string) error {
 		if !a.tryPost(func() {
 			if tt == nil {
 				tt = ui.NewTester(a.view.View, a.shotW, a.shotH)
+				tt.SetLocale(locales.Current())
 				tt.SetScale(a.shotScale)
 			}
 			tt.SetDark(a.headlessDark())

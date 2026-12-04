@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -10,6 +9,7 @@ import (
 
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/widgets"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -127,7 +127,7 @@ func (a *App) resultsBody(c *ui.Context, k *Tokens, width float32) {
 			skeletonGroups(c, k, width)
 		case store.NoHits(q.Result):
 			a.regionRow(c, k)
-			searchMessage(c, k, icSearch, "Nothing found for “"+q.Term+"”", "")
+			searchMessage(c, k, icSearch, locales.SearchNothingFound(q.Term), "")
 		default:
 			a.groupTabs(c, k)
 			a.searchGroups(c, k, focus, sel, width)
@@ -154,7 +154,23 @@ func (a *App) artistBody(c *ui.Context, k *Tokens, width float32) {
 // is how far from the end of a group shown alone its next page is read.
 const groupRow, loadAhead = 30, 600
 
-func groupTitle(g string) string { return strings.ToUpper(g[:1]) + g[1:] }
+func groupTitle(g string) string {
+	switch g {
+	case "albums":
+		return locales.SearchGroupAlbums()
+	case "songs":
+		return locales.SearchGroupSongs()
+	case "playlists":
+		return locales.SearchGroupPlaylists()
+	case "artists":
+		return locales.SearchGroupArtists()
+	default:
+		if g == "" {
+			return ""
+		}
+		return strings.ToUpper(g[:1]) + g[1:]
+	}
+}
 
 // The motion of a new answer in the same tab; a change of tab is a
 // switch (switch_motion.go).
@@ -255,7 +271,7 @@ func (a *App) searchGroups(c *ui.Context, k *Tokens, focus string, sel *client.S
 			case hg != nil && hg.NextOffset > 0:
 				skeletonTiles(c, k, width, 5)
 			default:
-				searchMessage(c, k, icSearch, "No "+g+" for “"+q.Term+"”", "")
+				searchMessage(c, k, icSearch, locales.SearchNoGroupForTerm(strings.ToLower(groupTitle(g)), q.Term), "")
 			}
 			if hg != nil && hg.NextOffset > 0 {
 				a.groupMore(c, k, g)
@@ -281,7 +297,7 @@ func overviewCount(g string, width float32) int {
 // groupHead is a group's title in the overview, which opens its tab.
 func (a *App) groupHead(c *ui.Context, k *Tokens, g string) {
 	head := ui.ButtonBase(c.Key("head")).Height(groupRow).Gap(4).AlignItems(ui.Center).AlignSelf(ui.Start).
-		Label("See all " + g)
+		Label(locales.SearchSeeAllGroup(strings.ToLower(groupTitle(g))))
 	head.Transition(a.titleMotion(c, head))
 	col := k.Faint
 	if head.Hovered() {
@@ -321,11 +337,11 @@ func (a *App) groupMore(c *ui.Context, k *Tokens, g string) {
 		switch q.More[g] {
 		case store.PageLoading:
 			if waited(c, true, a.groupsMoreAt[g]) {
-				ui.Text(c, "Loading more…").FontSize(12).TextColor(k.Muted)
+				ui.Text(c, locales.SearchLoadingMore()).FontSize(12).TextColor(k.Muted)
 			}
 		case store.PageFailed:
-			ui.Text(c, "Could not load more.").FontSize(12).TextColor(k.Bad)
-			if button(c, k, buttonGhost, "Try again", nil).Clicked() {
+			ui.Text(c, locales.SearchCouldNotLoadMore()).FontSize(12).TextColor(k.Bad)
+			if button(c, k, buttonGhost, locales.ActionTryAgain(), nil).Clicked() {
 				s.MoreSearch(g)
 			}
 		}
@@ -408,7 +424,7 @@ func (a *App) groupPills(c *ui.Context, k *Tokens, q *store.Search) {
 	groups := append([]string{""}, store.SearchGroups...)
 	names := make([]string, len(groups))
 	for i, g := range groups {
-		names[i] = "Overview"
+		names[i] = locales.SearchOverview()
 		if g != "" {
 			names[i] = groupTitle(g)
 		}
@@ -448,12 +464,12 @@ func (a *App) artistView(c *ui.Context, k *Tokens, ar *store.ArtistPages, sel *c
 		curInclude = activeArtistInclude(ar, opts)
 	}
 	ui.Column(c).Gap(16).Children(func() {
-		backText, backLabel := "Results", "Back to the results"
+		backText, backLabel := locales.NavResults(), locales.SearchBackToResults()
 		if s.Search.Term == "" {
 			if len(s.Omni.Links) > 0 {
-				backText, backLabel = "Links", "Back to the links"
+				backText, backLabel = locales.NavLinks(), locales.SearchBackToLinks()
 			} else {
-				backText, backLabel = "Home", "Back to Home"
+				backText, backLabel = locales.NavHome(), locales.SearchBackToHome()
 			}
 		}
 		back := button(c, k, buttonGhost, backText, icBack).Label(backLabel).AlignSelf(ui.Start).Bind(&a.artistBack)
@@ -479,7 +495,7 @@ func (a *App) artistView(c *ui.Context, k *Tokens, ar *store.ArtistPages, sel *c
 			cover := widgets.Cover{Image: a.artistAvatarImage(h), Placeholder: hitPalette(h).Bg, Size: 96, Radius: radiusFull, Color: 1}.Show(c)
 			a.artistFlyDest(cover)
 			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
-				name := firstNonEmptyStr(h.Name, "Artist")
+				name := firstNonEmptyStr(h.Name, locales.ArtistDefaultName())
 				display(c, name, 26).SingleLine().Ellipsis("…")
 				facts := []string{}
 				if h.Genre != "" {
@@ -515,7 +531,7 @@ func (a *App) artistView(c *ui.Context, k *Tokens, ar *store.ArtistPages, sel *c
 			skeletonTiles(c, k, width, 5)
 			return
 		}
-		searchMessage(c, k, icLibrary, "No releases in "+domain.ArtistSectionLabel(curInclude), "")
+		searchMessage(c, k, icLibrary, locales.ArtistNoReleasesIn(locales.ArtistSectionLabel(curInclude, domain.ArtistSectionLabel(curInclude))), "")
 		return
 	}
 	gridWrap := ui.Column(c).Gap(14)
@@ -936,7 +952,7 @@ func artistShelfOptions(ar *store.ArtistPages) []artistShelfOption {
 	if ar.PrimaryTotal > 0 {
 		opts = append(opts, artistShelfOption{
 			id:    domain.ArtistIncludeAll,
-			label: domain.ArtistSectionLabel(domain.ArtistIncludeAll),
+			label: locales.ArtistSectionLabel(domain.ArtistIncludeAll, domain.ArtistSectionLabel(domain.ArtistIncludeAll)),
 			count: ar.PrimaryTotal,
 		})
 	}
@@ -944,10 +960,11 @@ func artistShelfOptions(ar *store.ArtistPages) []artistShelfOption {
 		if sec.Count <= 0 {
 			continue
 		}
-		label := sec.Label
-		if label == "" {
-			label = domain.ArtistSectionLabel(sec.ID)
+		fallback := sec.Label
+		if fallback == "" {
+			fallback = domain.ArtistSectionLabel(sec.ID)
 		}
+		label := locales.ArtistSectionLabel(sec.ID, fallback)
 		opts = append(opts, artistShelfOption{
 			id:    sec.ID,
 			label: label,
@@ -985,20 +1002,17 @@ func artistHasAppearsOn(ar *store.ArtistPages) bool {
 func shelfCountText(include string, n int) string {
 	switch include {
 	case domain.ArtistIncludeAlbums:
-		return plural(n, "album")
+		return locales.CountAlbums(n)
 	case domain.ArtistIncludeSingles:
-		if n == 1 {
-			return "1 single or EP"
-		}
-		return fmt.Sprintf("%d singles & EPs", n)
+		return locales.CountSinglesAndEPs(n)
 	case domain.ArtistIncludeLive:
-		return plural(n, "live album")
+		return locales.CountLiveAlbums(n)
 	case domain.ArtistIncludeCompilations:
-		return plural(n, "compilation")
+		return locales.CountCompilations(n)
 	case domain.ArtistIncludeAppearsOn:
-		return plural(n, "appearance")
+		return locales.CountAppearances(n)
 	default:
-		return plural(n, "release")
+		return locales.CountReleases(n)
 	}
 }
 
@@ -1014,25 +1028,25 @@ func albumCount(ar *store.ArtistPages) string {
 	}
 	n := len(ar.Albums.Items)
 	if ar.Albums.NextOffset > 0 {
-		return fmt.Sprintf("%d+ releases", n)
+		return locales.CountReleasesPlus(n)
 	}
-	return plural(n, "release")
+	return locales.CountReleases(n)
 }
 
 func artistActionLabel(include string) string {
 	switch include {
 	case domain.ArtistIncludeAlbums:
-		return "Download albums"
+		return locales.ArtistDownloadAlbums()
 	case domain.ArtistIncludeSingles:
-		return "Download singles & EPs"
+		return locales.ArtistDownloadSingles()
 	case domain.ArtistIncludeLive:
-		return "Download live"
+		return locales.ArtistDownloadLive()
 	case domain.ArtistIncludeCompilations:
-		return "Download compilations"
+		return locales.ArtistDownloadCompilations()
 	case domain.ArtistIncludeAppearsOn:
-		return "Download appears on"
+		return locales.ArtistDownloadAppearsOn()
 	default:
-		return "Download"
+		return locales.ActionDownload()
 	}
 }
 
@@ -1041,13 +1055,13 @@ func artistActionLabel(include string) string {
 func (a *App) downloadAll(c *ui.Context, k *Tokens, ar *store.ArtistPages) {
 	s := a.Store
 	if m, _ := s.HitMark(ar.Artist); m == store.MarkActive {
-		pill(c, k, pillRun, icDown, "In the queue")
+		pill(c, k, pillRun, icDown, locales.TileInQueue())
 		return
 	}
 	// A start that answers within a frame keeps the button as it was.
 	since, starting := s.Search.Starting[store.HitKey(ar.Artist)]
 	if waited(c, starting, since) {
-		pill(c, k, pillWait, nil, "Starting…")
+		pill(c, k, pillWait, nil, locales.LinkStarting())
 		return
 	}
 	opts := artistShelfOptions(ar)
@@ -1081,60 +1095,60 @@ func (a *App) askArtistDownload(artist client.SearchHit, include string, count i
 }
 
 func artistConfirmCopy(d artistDownloadConfirm) (title, body, confirmBtn string) {
-	name := firstNonEmptyStr(d.artist.Name, "this artist")
+	name := firstNonEmptyStr(d.artist.Name, locales.ArtistThisArtist())
 	switch d.include {
 	case domain.ArtistIncludeAlbums:
 		if d.count > 0 {
-			title = fmt.Sprintf("Download %s by %s?", shelfCountText(d.include, d.count), name)
+			title = locales.ArtistConfirmCountTitle(shelfCountText(d.include, d.count), name)
 		} else {
-			title = fmt.Sprintf("Download every album by %s?", name)
+			title = locales.ArtistConfirmAlbumsAllTitle(name)
 		}
-		body = "Queues only full-length albums from Apple Music's Albums shelf."
-		confirmBtn = "Download albums"
+		body = locales.ArtistConfirmAlbumsBody()
+		confirmBtn = locales.ArtistDownloadAlbums()
 	case domain.ArtistIncludeSingles:
 		if d.count > 0 {
-			title = fmt.Sprintf("Download %s by %s?", shelfCountText(d.include, d.count), name)
+			title = locales.ArtistConfirmCountTitle(shelfCountText(d.include, d.count), name)
 		} else {
-			title = fmt.Sprintf("Download every single and EP by %s?", name)
+			title = locales.ArtistConfirmSinglesAllTitle(name)
 		}
-		body = "Queues only releases from Apple Music's Singles & EPs shelf."
-		confirmBtn = "Download singles & EPs"
+		body = locales.ArtistConfirmSinglesBody()
+		confirmBtn = locales.ArtistDownloadSingles()
 	case domain.ArtistIncludeLive:
 		if d.count > 0 {
-			title = fmt.Sprintf("Download %s by %s?", shelfCountText(d.include, d.count), name)
+			title = locales.ArtistConfirmCountTitle(shelfCountText(d.include, d.count), name)
 		} else {
-			title = fmt.Sprintf("Download every live album by %s?", name)
+			title = locales.ArtistConfirmLiveAllTitle(name)
 		}
-		body = "Queues only releases from Apple Music's Live shelf."
-		confirmBtn = "Download live"
+		body = locales.ArtistConfirmLiveBody()
+		confirmBtn = locales.ArtistDownloadLive()
 	case domain.ArtistIncludeCompilations:
 		if d.count > 0 {
-			title = fmt.Sprintf("Download %s by %s?", shelfCountText(d.include, d.count), name)
+			title = locales.ArtistConfirmCountTitle(shelfCountText(d.include, d.count), name)
 		} else {
-			title = fmt.Sprintf("Download every compilation by %s?", name)
+			title = locales.ArtistConfirmCompilationsAllTitle(name)
 		}
-		body = "Queues only releases from Apple Music's Compilations shelf."
-		confirmBtn = "Download compilations"
+		body = locales.ArtistConfirmCompilationsBody()
+		confirmBtn = locales.ArtistDownloadCompilations()
 	case domain.ArtistIncludeAppearsOn:
 		if d.count > 0 {
-			title = fmt.Sprintf("Download %s by %s?", shelfCountText(d.include, d.count), name)
+			title = locales.ArtistConfirmCountTitle(shelfCountText(d.include, d.count), name)
 		} else {
-			title = fmt.Sprintf("Download every appearance by %s?", name)
+			title = locales.ArtistConfirmAppearsOnAllTitle(name)
 		}
-		body = "Queues only releases from Apple Music's Appears On shelf."
-		confirmBtn = "Download appears on"
+		body = locales.ArtistConfirmAppearsOnBody()
+		confirmBtn = locales.ArtistDownloadAppearsOn()
 	default:
 		if d.count > 0 {
-			title = fmt.Sprintf("Download all %s by %s?", shelfCountText(domain.ArtistIncludeAll, d.count), name)
+			title = locales.ArtistConfirmAllCountTitle(shelfCountText(domain.ArtistIncludeAll, d.count), name)
 		} else {
-			title = fmt.Sprintf("Download everything by %s?", name)
+			title = locales.ArtistConfirmEverythingTitle(name)
 		}
 		if d.hasAppearsOn {
-			body = "Queues all releases across the artist's primary shelves (Albums, Singles & EPs, Live, and Compilations), leaving Appears On out."
+			body = locales.ArtistConfirmAllBodyExcluding()
 		} else {
-			body = "Queues all releases across the artist's primary Apple Music shelves."
+			body = locales.ArtistConfirmAllBodyAll()
 		}
-		confirmBtn = "Download all"
+		confirmBtn = locales.ArtistDownloadAll()
 	}
 	return title, body, confirmBtn
 }
@@ -1152,7 +1166,7 @@ func (a *App) artistConfirmDialog(c *ui.Context, k *Tokens) {
 		ui.Text(c, title).FontSize(15).FontWeight(650).MaxLines(2).Ellipsis("…")
 		ui.Text(c, body).FontSize(12.5).TextColor(k.Muted).LineHeight(1.5)
 		ui.Row(c).Gap(8).Justify(ui.End).Padding(6, 0, 0, 0).Children(func() {
-			if button(c, k, buttonPlain, "Cancel", nil).Clicked() {
+			if button(c, k, buttonPlain, locales.ActionCancel(), nil).Clicked() {
 				a.artistConfirmOpen = false
 			}
 			if button(c, k, buttonPrimary, confirmBtn, nil).Clicked() {
@@ -1172,14 +1186,14 @@ func morePage(c *ui.Context, k *Tokens, key string, more bool, st store.PageStat
 	ui.Row(c.Key(key + "-more")).Height(30).Gap(10).AlignItems(ui.Center).Children(func() {
 		switch st {
 		case store.PageLoading:
-			ui.Text(c, "Loading more…").FontSize(12).TextColor(k.Muted)
+			ui.Text(c, locales.SearchLoadingMore()).FontSize(12).TextColor(k.Muted)
 		case store.PageFailed:
-			ui.Text(c, "Could not load more.").FontSize(12).TextColor(k.Bad)
-			if button(c, k, buttonGhost, "Try again", nil).Clicked() {
+			ui.Text(c, locales.SearchCouldNotLoadMore()).FontSize(12).TextColor(k.Bad)
+			if button(c, k, buttonGhost, locales.ActionTryAgain(), nil).Clicked() {
 				load()
 			}
 		default:
-			if button(c, k, buttonGhost, "Show more", nil).Clicked() {
+			if button(c, k, buttonGhost, locales.ActionShowMore(), nil).Clicked() {
 				load()
 			}
 		}
@@ -1201,9 +1215,9 @@ func searchMessage(c *ui.Context, k *Tokens, ic *ui.SVG, title, help string) {
 func searchFailed(c *ui.Context, k *Tokens, why string, retry func()) {
 	ui.Column(c).Height(260).Center().Gap(8).Children(func() {
 		ui.Icon(c, icWarn).FontSize(26).TextColor(k.Bad)
-		ui.Text(c, "Apple Music did not answer").FontSize(15).FontWeight(650)
+		ui.Text(c, locales.SearchAppleNoAnswer()).FontSize(15).FontWeight(650)
 		ui.Text(c, why).FontSize(12.5).TextColor(k.Muted).MaxWidth(420).TextAlign(ui.Center).MaxLines(3).Ellipsis("…")
-		if button(c, k, buttonPlain, "Try again", nil).Clicked() {
+		if button(c, k, buttonPlain, locales.ActionTryAgain(), nil).Clicked() {
 			retry()
 		}
 	})

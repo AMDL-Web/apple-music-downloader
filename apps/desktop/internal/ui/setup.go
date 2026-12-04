@@ -1,13 +1,13 @@
 package ui
 
 import (
-	"fmt"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/setup"
+	"amdl/apps/desktop/locales"
 )
 
 // The setup screen: where downloads run, then a checklist of what that mode
@@ -18,9 +18,6 @@ import (
 
 // setupWidth is the setup column's width.
 const setupWidth = 600
-
-// demoNoLocal is why the demo offers no backend of this computer.
-const demoNoLocal = "Not in the demo"
 
 // statusLine is the height of a row's one-line status, whichever face it is
 // in.
@@ -121,8 +118,8 @@ func (a *App) setupHead(c *ui.Context, k *Tokens) {
 		ui.Box(c).Size(44, 44).Radius(radiusControl + padControl).Background(k.TileHome).Center().Children(func() {
 			ui.Icon(c, icNote).FontSize(22).TextColor(ui.RGB(255, 255, 255))
 		})
-		display(c, "Set up AMDL", 28).Grow(1)
-		if !a.su.first && button(c, k, buttonPlain, "Close", nil).Clicked() {
+		display(c, locales.SetupTitle(), 28).Grow(1)
+		if !a.su.first && button(c, k, buttonPlain, locales.ActionClose(), nil).Clicked() {
 			a.closeSetup()
 		}
 	})
@@ -133,7 +130,7 @@ func (a *App) setupModes(c *ui.Context, k *Tokens) {
 	f := &a.su
 	ui.Column(c).Gap(10).Children(func() {
 		if f.mode == "" {
-			label(c, k, "Where downloads run")
+			label(c, k, locales.SetupWhereRun())
 		}
 		ui.Row(c).Gap(14).Children(func() {
 			card := func(m mode.Kind, ic *ui.SVG, title string) {
@@ -164,7 +161,7 @@ func (a *App) setupModes(c *ui.Context, k *Tokens) {
 					ui.Column(c).Grow(1).Shrink(1).Gap(2).Children(func() {
 						ui.Text(c, title).FontSize(14).FontWeight(650).SingleLine()
 						if off {
-							ui.Text(c, demoNoLocal).FontSize(12).TextColor(k.Muted).SingleLine()
+							ui.Text(c, locales.SetupDemoNoLocal()).FontSize(12).TextColor(k.Muted).SingleLine()
 						}
 					})
 					if on {
@@ -174,8 +171,8 @@ func (a *App) setupModes(c *ui.Context, k *Tokens) {
 					}
 				})
 			}
-			card(mode.Remote, icServer, "A server on my network")
-			card(mode.Standalone, icLaptop, "This computer")
+			card(mode.Remote, icServer, locales.SettingsModeRemote())
+			card(mode.Standalone, icLaptop, locales.SidebarThisComputer())
 		})
 	})
 }
@@ -247,9 +244,9 @@ func setupGlyph(c *ui.Context, k *Tokens, st setup.State) {
 // and the screen's button.
 func setupFoot(c *ui.Context, k *Tokens, ready, total int, buttons func()) {
 	ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-		text := "Ready"
+		text := locales.SetupReady()
 		if ready < total {
-			text = fmt.Sprintf("%d of %d ready", ready, total)
+			text = locales.SetupOfReady(ready, total)
 		}
 		ui.Text(c, text).FontSize(12).TextColor(k.Faint).Grow(1)
 		buttons()
@@ -266,10 +263,10 @@ func (a *App) commandBox(c *ui.Context, k *Tokens, cmd string, run func()) {
 		ui.Text(c, cmd).Font(MonoFont).FontSize(12).LineHeight(1.5).PaddingY(6).Grow(1).Shrink(1).MinWidth(0)
 		// The buttons sit padControl inside the box, so they take the next
 		// radius in.
-		if button(c, k, buttonGhost, "Copy", nil).Height(32).Radius(radiusInner).AlignSelf(ui.Center).Clicked() {
+		if button(c, k, buttonGhost, locales.ActionCopy(), nil).Height(32).Radius(radiusInner).AlignSelf(ui.Center).Clicked() {
 			a.Act.CopyText(cmd)
 		}
-		if run != nil && button(c, k, buttonPrimary, "Run", nil).Height(32).Radius(radiusInner).AlignSelf(ui.Center).Clicked() {
+		if run != nil && button(c, k, buttonPrimary, locales.ActionRun(), nil).Height(32).Radius(radiusInner).AlignSelf(ui.Center).Clicked() {
 			run()
 		}
 	})

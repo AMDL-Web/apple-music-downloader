@@ -4,6 +4,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
+
+	"amdl/apps/desktop/locales"
 )
 
 // heroLayout is the head of the album screen: the cover's side, the
@@ -105,7 +107,7 @@ func (a *App) collectionHero(c *ui.Context, k *Tokens, l heroLayout, h heroSpec)
 					if h.artist != "" {
 						ink := hc.title.Mix(hc.meta, 0.4)
 						if h.onArtist != nil {
-							btn := ui.ButtonBase(c.Key("artist-btn")).Radius(radiusInner).Label("Open " + h.artist).Tooltip("Open " + h.artist).Cursor(ui.CursorPointer)
+							btn := ui.ButtonBase(c.Key("artist-btn")).Radius(radiusInner).Label(locales.TileOpenItem(h.artist)).Tooltip(locales.TileOpenItem(h.artist)).Cursor(ui.CursorPointer)
 							if btn.Hovered() {
 								ink = hc.title
 							}

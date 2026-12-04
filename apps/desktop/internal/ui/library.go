@@ -5,6 +5,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -48,7 +49,7 @@ func (a *App) libraryScreen(c *ui.Context, k *Tokens, compact bool) {
 	// light of the screen left fades over it as over the title bar, with no
 	// edge where the bar ends.
 	ui.Row(c).Padding(14, 18, 10, 18).Gap(12).AlignItems(ui.Center).Children(func() {
-		display(c, "Library", 22).SingleLine()
+		display(c, locales.NavLibrary(), 22).SingleLine()
 		ui.Spacer(c)
 		a.appleSyncBar(c, k, compact)
 	})

@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -11,6 +10,7 @@ import (
 	"amdl/apps/desktop/internal/region"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/widgets"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -23,10 +23,10 @@ func (a *App) appleSyncBar(c *ui.Context, k *Tokens, compact bool) {
 	syncing := st != nil && st.Current != nil
 	if !compact {
 		if st != nil && st.LastSync != nil && st.LastSync.FinishedAt != nil {
-			ui.Text(c, "Synced "+ago(*st.LastSync.FinishedAt)).FontSize(12).TextColor(k.Muted).SingleLine()
+			ui.Text(c, locales.LibrarySyncedAgo(ago(*st.LastSync.FinishedAt))).FontSize(12).TextColor(k.Muted).SingleLine()
 		}
 	}
-	if buttonOff(c, k, buttonPlain, "Sync now", icSync, syncing).Label("Sync your Apple Music library").Clicked() && !syncing {
+	if buttonOff(c, k, buttonPlain, locales.LibrarySyncNow(), icSync, syncing).Label(locales.LibrarySyncNowLabel()).Clicked() && !syncing {
 		s.SyncApple()
 	}
 }
@@ -63,7 +63,7 @@ func (a *App) appleList(c *ui.Context, k *Tokens) {
 			f.apple = idx
 		}
 		prev := f.apple
-		segmented(c, k, "apple", &f.apple, []string{"Albums", "Songs", "Playlists"}, nil)
+		segmented(c, k, "apple", &f.apple, []string{locales.SearchGroupAlbums(), locales.SearchGroupSongs(), locales.SearchGroupPlaylists()}, nil)
 		if f.apple != prev {
 			a.beginAppleCrossfade(c)
 			f.filter = ""
@@ -71,12 +71,11 @@ func (a *App) appleList(c *ui.Context, k *Tokens) {
 		}
 		if l.AppleStatus == store.SearchReady && len(l.Apple.Items) > 0 {
 			total := max(l.Apple.Total, len(l.Apple.Items))
-			noun := appleKindNoun(l.AppleKind, total)
-			count := fmt.Sprintf("%d %s", total, noun)
+			count := appleKindCount(l.AppleKind, total)
 			if strings.TrimSpace(f.filter) != "" {
-				count = fmt.Sprintf("%d of %d %s", len(filterAppleItems(l.Apple.Items, f.filter)), total, noun)
+				count = locales.LibraryCountFiltered(len(filterAppleItems(l.Apple.Items, f.filter)), count)
 			}
-			mono(c, count, 11.5).TextColor(k.Muted).SingleLine()
+			metaText(c, count, 11.5).TextColor(k.Muted).SingleLine()
 		}
 		ui.Spacer(c)
 		a.appleFilterField(c, k, l.AppleKind)
@@ -161,11 +160,11 @@ func (a *App) appleList(c *ui.Context, k *Tokens) {
 		shown.Children(func() {
 			switch state {
 			case "failed":
-				searchMessage(c, k, icWarn, "Your Apple Music library is not available", l.AppleErr)
+				searchMessage(c, k, icWarn, locales.LibraryUnavailable(), l.AppleErr)
 			case "empty":
-				searchMessage(c, k, icLibrary, "Nothing here", "")
+				searchMessage(c, k, icLibrary, locales.LibraryNothingHere(), "")
 			case "nomatch":
-				searchMessage(c, k, icSearch, "No matches for “"+strings.TrimSpace(f.filter)+"”", "")
+				searchMessage(c, k, icSearch, locales.LibraryNoMatches(strings.TrimSpace(f.filter)), "")
 			case "list":
 				if l.AppleKind == "songs" {
 					a.appleSongsFor(c, k, l.AppleAccount, items, false)
@@ -177,23 +176,14 @@ func (a *App) appleList(c *ui.Context, k *Tokens) {
 	})
 }
 
-func appleKindNoun(kind string, n int) string {
+func appleKindCount(kind string, n int) string {
 	switch kind {
 	case "songs":
-		if n == 1 {
-			return "song"
-		}
-		return "songs"
+		return locales.CountSongs(n)
 	case "playlists":
-		if n == 1 {
-			return "playlist"
-		}
-		return "playlists"
+		return locales.CountPlaylists(n)
 	default:
-		if n == 1 {
-			return "album"
-		}
-		return "albums"
+		return locales.CountAlbums(n)
 	}
 }
 
@@ -215,9 +205,16 @@ func filterAppleItems(items []domain.AppleLibraryItem, q string) []domain.AppleL
 
 func (a *App) appleFilterField(c *ui.Context, k *Tokens, kind string) {
 	f := &a.lib
-	ph := "Filter " + kind + "…"
-	if kind == "" {
-		ph = "Filter library…"
+	var ph string
+	switch kind {
+	case "albums":
+		ph = locales.LibraryFilterAlbums()
+	case "songs":
+		ph = locales.LibraryFilterSongs()
+	case "playlists":
+		ph = locales.LibraryFilterPlaylists()
+	default:
+		ph = locales.LibraryFilterDefault()
 	}
 	box := ui.Row(c.Key("apple-filter-box")).Width(210).Height(30).PaddingX(10).Gap(6).Radius(radiusControl).
 		Background(k.Raise).Border(1, k.Line).AlignItems(ui.Center)
@@ -229,7 +226,7 @@ func (a *App) appleFilterField(c *ui.Context, k *Tokens, kind string) {
 			focusRing(box, radiusControl)
 		}
 		if f.filter != "" {
-			clr := ui.ButtonBase(c.Key("apple-filter-clear")).Size(18, 18).Radius(radiusFull).Center().Label("Clear filter").Cursor(ui.CursorPointer)
+			clr := ui.ButtonBase(c.Key("apple-filter-clear")).Size(18, 18).Radius(radiusFull).Center().Label(locales.LibraryClearFilter()).Cursor(ui.CursorPointer)
 			if clr.Hovered() {
 				clr.Background(k.Track)
 			}
@@ -336,10 +333,11 @@ func (a *App) appleTile(c *ui.Context, k *Tokens, kind string, it domain.AppleLi
 		var ak string
 		ak, name = store.AlbumKind(it.Name)
 		if ak != "Album" {
+			disp := locales.MediaKind(ak)
 			if sub != "" {
-				sub += " · " + ak
+				sub += " · " + disp
 			} else {
-				sub = ak
+				sub = disp
 			}
 		}
 	}
@@ -468,15 +466,15 @@ func (a *App) appleControl(c *ui.Context, k *Tokens, kind string, it domain.Appl
 	}
 	switch {
 	case it.CatalogID != "" && l.Kept[it.CatalogID]:
-		b := tileCorner(c).Tooltip("In Library")
+		b := tileCorner(c).Tooltip(locales.LibraryInLibraryBadge())
 		if kind == "albums" {
-			b.Label("In Library: open it").Cursor(ui.CursorPointer)
+			b.Label(locales.LibraryInLibraryOpenLabel()).Cursor(ui.CursorPointer)
 			if b.Clicked() {
 				a.openingFrom(a.appleFrom(kind, it))
 				a.openAppleAlbum(it)
 			}
 		} else {
-			b.Label("In Library")
+			b.Label(locales.LibraryInLibraryBadge())
 		}
 		done.show(b, true, false)
 		done.fill(c, b)
@@ -491,13 +489,13 @@ func (a *App) appleControl(c *ui.Context, k *Tokens, kind string, it domain.Appl
 	switch {
 	case sent && st == "" && waited(c, true, a.lib.addedAt[it.URL]):
 		// The button changes only when the add is slow, as a pill does.
-		b.Label("Adding " + it.Name)
+		b.Label(locales.TileAddingItem(it.Name))
 		look.ic = nil
 	case sent && st == "":
-		b.Label("Add " + it.Name).Cursor(ui.CursorPointer)
+		b.Label(locales.TileAddItem(it.Name)).Cursor(ui.CursorPointer)
 		look.interactive = true
 	case st == domain.SubmitAccepted:
-		b.Label(it.Name + " is in the queue").Tooltip("In the queue")
+		b.Label(locales.TileInQueueLabel(it.Name)).Tooltip(locales.TileInQueue())
 		look = markLook{bg: k.Accent, fg: k.AccentInk, ic: icDown}
 		// As a search tile's mark of a download under way, it opens the page.
 		if kind == "albums" && it.CatalogID != "" {
@@ -508,13 +506,13 @@ func (a *App) appleControl(c *ui.Context, k *Tokens, kind string, it domain.Appl
 			}
 		}
 	case st == domain.SubmitPending:
-		b.Label("Adding " + it.Name).Tooltip("Adding")
+		b.Label(locales.TileAddingItem(it.Name)).Tooltip(locales.LibraryAdding())
 		look = markLook{bg: k.Raise2, fg: k.Fg, ic: icClock}
 	case st == domain.SubmitAlreadyDownloaded:
-		b.Label(it.Name + " is in your library").Tooltip("In Library")
+		b.Label(locales.TileInLibraryItemLabel(it.Name)).Tooltip(locales.LibraryInLibraryBadge())
 		look = done
 	default:
-		b.Label("Add " + it.Name).Cursor(ui.CursorPointer)
+		b.Label(locales.TileAddItem(it.Name)).Cursor(ui.CursorPointer)
 		look.interactive, wait = true, true
 		if b.Clicked() {
 			if a.lib.addedAt == nil {
@@ -562,7 +560,7 @@ func appleAccountLabels(on []client.AppleLibraryAccountStatus) (labels, names []
 	for i, e := range on {
 		text := region.Name(e.Region)
 		if text == "" || seen[text] > 1 {
-			text = region.Label(e.Name, "", fmt.Sprintf("Account %d", i+1))
+			text = region.Label(e.Name, "", locales.LibraryAccountFallback(i+1))
 		}
 		labels, names = append(labels, text), append(names, e.Name)
 	}
@@ -601,35 +599,35 @@ func (a *App) appleRow(c *ui.Context, k *Tokens, it domain.AppleLibraryItem) {
 // or what its add became.
 func (a *App) appleAdd(c *ui.Context, k *Tokens, it domain.AppleLibraryItem) {
 	if it.URL == "" {
-		ui.Text(c, "No catalog link").FontSize(12).TextColor(k.Faint).SingleLine()
+		ui.Text(c, locales.LibraryNoCatalogLink()).FontSize(12).TextColor(k.Faint).SingleLine()
 		return
 	}
 	s := a.Store
 	if mark, _ := store.MarkOf(s.Latest(it.Resource), true, 0); mark != store.MarkNone {
 		switch mark {
 		case store.MarkDone:
-			pill(c, k, pillOK, icCheck, "In Library")
+			pill(c, k, pillOK, icCheck, locales.LibraryInLibraryBadge())
 			return
 		case store.MarkActive:
-			pill(c, k, pillRun, icDown, "In the queue")
+			pill(c, k, pillRun, icDown, locales.TileInQueue())
 			return
 		case store.MarkPaused:
-			pill(c, k, pillWait, icPause, "Paused")
+			pill(c, k, pillWait, icPause, locales.TilePaused())
 			return
 		}
 	}
 	st, sent := s.Library.Added[it.URL]
 	switch {
 	case sent && st == "":
-		pill(c, k, pillWait, nil, "Adding…")
+		pill(c, k, pillWait, nil, locales.LibraryAddingEllipsis())
 	case st == domain.SubmitAccepted:
-		pill(c, k, pillRun, icDown, "In the queue")
+		pill(c, k, pillRun, icDown, locales.TileInQueue())
 	case st == domain.SubmitPending:
-		pill(c, k, pillWait, icClock, "Adding")
+		pill(c, k, pillWait, icClock, locales.LibraryAdding())
 	case st == domain.SubmitAlreadyDownloaded:
-		pill(c, k, pillOK, icCheck, "In Library")
+		pill(c, k, pillOK, icCheck, locales.LibraryInLibraryBadge())
 	default:
-		if button(c, k, buttonPlain, "Add", icPlus).Label("Add " + it.Name).Clicked() {
+		if button(c, k, buttonPlain, locales.ActionAdd(), icPlus).Label(locales.TileAddItem(it.Name)).Clicked() {
 			s.AddApple(it.URL, it.Name)
 		}
 	}
