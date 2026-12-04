@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/internal/client"
+	"amdl/internal/domain"
 )
 
 // libraryForm is the Library screen's own state: its Apple list as the
@@ -13,10 +14,22 @@ import (
 type libraryForm struct {
 	apple  int
 	filter string
-	// kindAt is when another kind or account was chosen (switchMotion).
-	kindAt time.Time
-	// appleLists are the places of the Apple lists, by kind, and addedAt
-	// when each Apple item's Add was clicked, by URL.
+	// lastState is the previous rendered state ("reading", "list", ...) so
+	// only an initial async load ("reading" -> "list") fades in.
+	lastState string
+	fadeInAt  time.Time
+	// shown* records the last rendered list so switching tabs or accounts can
+	// crossfade from a live underlay (leave*) without MyGo's exit ghost
+	// resetting ui.List scroll state.
+	shownAccount string
+	shownKind    string
+	shownItems   []domain.AppleLibraryItem
+	leaveAccount string
+	leaveKind    string
+	leaveItems   []domain.AppleLibraryItem
+	leaveAt      time.Time
+	// appleLists are the places of the Apple lists, by account and kind,
+	// and addedAt when each Apple item's Add was clicked, by URL.
 	appleLists map[string]*ui.ListState
 	addedAt    map[string]time.Time
 }
