@@ -260,10 +260,11 @@ func TestMediaHTTPClientBoundsConnectionNotTransfer(t *testing.T) {
 	if client.Timeout != 0 {
 		t.Fatalf("media client Timeout = %v, want none", client.Timeout)
 	}
-	transport, ok := client.Transport.(*http.Transport)
+	rt, ok := client.Transport.(*rotatingMediaTransport)
 	if !ok {
-		t.Fatalf("transport = %T, want *http.Transport", client.Transport)
+		t.Fatalf("transport = %T, want *rotatingMediaTransport", client.Transport)
 	}
+	transport := rt.current.transport
 	if transport.TLSHandshakeTimeout <= 0 || transport.ResponseHeaderTimeout <= 0 || transport.DialContext == nil {
 		t.Fatalf("transport timeouts: tls=%v header=%v dial set=%v, want all bounded",
 			transport.TLSHandshakeTimeout, transport.ResponseHeaderTimeout, transport.DialContext != nil)
