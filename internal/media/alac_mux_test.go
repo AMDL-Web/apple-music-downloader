@@ -365,7 +365,9 @@ func TestALACProgressiveMuxAppleShapedInit(t *testing.T) {
 	}{
 		{name: "44.1k-16bit", sampleRate: 44100, bitDepth: 16, sampleFmt: "s16p", wantRate: 44100},
 		{name: "48k-24bit", sampleRate: 48000, bitDepth: 24, sampleFmt: "s32p", wantRate: 48000},
+		{name: "88.2k-24bit", sampleRate: 88200, bitDepth: 24, sampleFmt: "s32p", wantRate: 44100},
 		{name: "96k-24bit", sampleRate: 96000, bitDepth: 24, sampleFmt: "s32p", wantRate: 48000},
+		{name: "176.4k-24bit", sampleRate: 176400, bitDepth: 24, sampleFmt: "s32p", wantRate: 44100},
 		{name: "192k-24bit", sampleRate: 192000, bitDepth: 24, sampleFmt: "s32p", wantRate: 48000},
 	}
 	for _, tc := range cases {
@@ -834,6 +836,89 @@ func TestALACProgressiveMuxCorruptPacketSurfacesInlineError(t *testing.T) {
 	}, config.IntegrityModeQuick)
 	if verifyErr == nil || verifyErr.Error() != res.check.err.Error() {
 		t.Fatalf("verify quick = %v, want %v", verifyErr, res.check.err)
+	}
+}
+
+func TestALACQuickVerifyChecksContainerLayoutAfterInlinePass(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not available")
+	}
+	plain := generateFragmentedALAC(t, "2", 48000, "s32p", "500000")
+	tmp := t.TempDir()
+	outPath := filepath.Join(tmp, "pure-go.m4a")
+	cfg := config.Default()
+	cfg.Tools.FFmpeg = filepath.Join(tmp, "no-such-ffmpeg")
+	proc := newMP4Processor(cfg)
+
+	res, err := proc.produceToFlatALACFile(context.Background(), outPath, true,
+		func(dst io.Writer, check func([][]byte) bool, onFlush func()) error {
+			return ammp4.DecryptStream(context.Background(), bytes.NewReader(plain), dst, identityKeySource, ammp4.StreamOptions{
+				Mode:    ammp4.OutputPassthrough,
+				Check:   check,
+				OnFlush: onFlush,
+			})
+		}, nil)
+	if err != nil {
+		t.Fatalf("produceToFlatALACFile: %v", err)
+	}
+	if !res.usedPureGo || !res.check.verified || res.check.err != nil || res.check.sampleCount == 0 {
+		t.Fatalf("unexpected inline check result: %+v", res.check)
+	}
+
+	d := newTestDownloader(&Downloader{cfg: cfg, mp4: proc})
+	media := realMedia{d: d}
+
+	// Intact container passes header-only quick layout check without invoking ffmpeg.
+	okCheck := res.check
+	if err := media.verify(context.Background(), stagedFile{path: outPath, alacCheck: &okCheck}, config.IntegrityModeQuick); err != nil {
+		t.Fatalf("verify quick on intact file: %v", err)
+	}
+
+	// Sample-count mismatch between inline muxer accounting and on-disk moov is caught.
+	wrongCount := res.check
+	wrongCount.sampleCount++
+	if err := media.verify(context.Background(), stagedFile{path: outPath, alacCheck: &wrongCount}, config.IntegrityModeQuick); err == nil || !strings.Contains(err.Error(), "muxed") {
+		t.Fatalf("verify quick with wrong sampleCount = %v, want sample count mismatch", err)
+	}
+
+	// Corrupted stco chunk offset pointing outside mdat is caught even when inline check passed.
+	f, err := os.Open(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := mp4ff.DecodeFile(f)
+	_ = f.Close()
+	if err != nil {
+		t.Fatalf("DecodeFile: %v", err)
+	}
+	decoded.Moov.Traks[0].Mdia.Minf.Stbl.Stco.ChunkOffset[0] = 0x7fffffff
+	badOffsetPath := filepath.Join(tmp, "bad-offset.m4a")
+	badFile, err := os.Create(badOffsetPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := decoded.Encode(badFile); err != nil {
+		_ = badFile.Close()
+		t.Fatal(err)
+	}
+	if err := badFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := media.verify(context.Background(), stagedFile{path: badOffsetPath, alacCheck: &okCheck}, config.IntegrityModeQuick); err == nil || !strings.Contains(err.Error(), "lies outside the media data") {
+		t.Fatalf("verify quick with out-of-bounds stco = %v, want out-of-bounds error", err)
+	}
+
+	// Truncated container is caught on disk even when inline check passed.
+	raw, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	truncPath := filepath.Join(tmp, "truncated.m4a")
+	if err := os.WriteFile(truncPath, raw[:len(raw)-32], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := media.verify(context.Background(), stagedFile{path: truncPath, alacCheck: &okCheck}, config.IntegrityModeQuick); err == nil {
+		t.Fatal("verify quick passed on truncated file")
 	}
 }
 

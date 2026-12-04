@@ -429,7 +429,10 @@ func (m realMedia) decryptAACLC(ctx context.Context, req decryptRequest, hooks d
 func (m realMedia) verify(ctx context.Context, staged stagedFile, mode string) error {
 	if mode == config.IntegrityModeQuick {
 		if staged.alacCheck != nil && staged.alacCheck.verified {
-			return staged.alacCheck.err
+			if staged.alacCheck.err != nil {
+				return staged.alacCheck.err
+			}
+			return checkMP4ContainerLayout(staged.path, staged.alacCheck.sampleCount)
 		}
 		return m.d.mp4.checkIntegrityQuick(ctx, staged.path)
 	}
