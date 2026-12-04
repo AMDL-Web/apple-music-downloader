@@ -370,8 +370,10 @@ type fakeDownloaderWrapper struct {
 	// keys, when set, answers PrefetchKeys (needed false) and PrepareKeys
 	// (needed true).
 	keys func(ctx context.Context, songID string, keys []string, needed bool) error
-	// session, when set, answers NewDecryptSession.
-	session func(ctx context.Context, songID string) (wrapper.DecryptSession, error)
+	// key, when set, answers Key.
+	key func(ctx context.Context, songID, keyURI string) (wrapper.SampleDecrypter, error)
+	// invalidateKey, when set, records InvalidateKey calls.
+	invalidateKey func(keyURI string)
 
 	calls *callLog
 }
@@ -405,11 +407,17 @@ func (f fakeDownloaderWrapper) WebPlayback(context.Context, string) (string, err
 	return f.webPlayback, f.webPlaybackErr
 }
 
-func (f fakeDownloaderWrapper) NewDecryptSession(ctx context.Context, songID string) (wrapper.DecryptSession, error) {
-	if f.session != nil {
-		return f.session(ctx, songID)
+func (f fakeDownloaderWrapper) Key(ctx context.Context, songID, keyURI string) (wrapper.SampleDecrypter, error) {
+	if f.key != nil {
+		return f.key(ctx, songID, keyURI)
 	}
-	return identityDecryptSession{}, nil
+	return identitySampleDecrypter{}, nil
+}
+
+func (f fakeDownloaderWrapper) InvalidateKey(keyURI string) {
+	if f.invalidateKey != nil {
+		f.invalidateKey(keyURI)
+	}
 }
 
 func (f fakeDownloaderWrapper) PrefetchKeys(ctx context.Context, songID string, keys []string) error {
@@ -431,15 +439,11 @@ func (f fakeDownloaderWrapper) License(context.Context, string, string, string) 
 	return f.license, nil
 }
 
-// identityDecryptSession returns each sample unchanged, standing in for a
+// identitySampleDecrypter leaves each sample unchanged, standing in for a
 // wrapper that "decrypts" test fixtures that were never encrypted.
-type identityDecryptSession struct{}
+type identitySampleDecrypter struct{}
 
-func (identityDecryptSession) DecryptFragment(_ string, samples [][]byte) ([][]byte, error) {
-	return samples, nil
-}
-
-func (identityDecryptSession) Close() error { return nil }
+func (identitySampleDecrypter) DecryptSample([]byte) {}
 
 // recordingReporter is the package's one jobs.Reporter. It records every
 // write in order (items, added, removed, events, motionArtwork) and keeps

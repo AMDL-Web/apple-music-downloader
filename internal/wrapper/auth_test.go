@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"amdl/internal/config"
+
+	amwrapper "github.com/AMDL-Web/amcore-go/wrapper"
 )
 
 // keyGateway answers like a gateway in front of a wrapper: 401 without the
@@ -67,14 +69,15 @@ func TestWrapperTokenIsSentAndARefusalIsUnauthorized(t *testing.T) {
 	token = "wrong-key"
 	mu.Unlock()
 	_, err = c.Status(ctx)
-	if !errors.Is(err, ErrUnauthorized) || !strings.Contains(err.Error(), "wrapper.token") {
+	if !errors.Is(err, ErrUnauthorized) || !strings.Contains(err.Error(), "wrapper token") {
 		t.Fatalf("status with a wrong key = %v, want ErrUnauthorized", err)
 	}
 	if strings.Contains(err.Error(), "wrong-key") {
 		t.Fatal("the error quotes the key")
 	}
-	if retryable(err) {
-		t.Fatal("a refused key is retried")
+	var nonRetryable interface{ NonRetryable() bool }
+	if !errors.As(err, &nonRetryable) || !nonRetryable.NonRetryable() {
+		t.Fatal("a refused key must be non-retryable")
 	}
 
 	mu.Lock()
@@ -159,11 +162,12 @@ func TestWorkersDevHint(t *testing.T) {
 		{"http://amdl-wrapper.example.workers.dev", true},
 		{"http://wrapper.example.com", false},
 	} {
-		c, err := NewClient(config.WrapperConfig{Address: tc.address, TimeoutSeconds: 2})
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr.DialContext = dial
+		c, err := NewClient(config.WrapperConfig{Address: tc.address, TimeoutSeconds: 2}, amwrapper.WithHTTPClient(&http.Client{Transport: tr}))
 		if err != nil {
 			t.Fatal(err)
 		}
-		c.http.Transport.(*http.Transport).DialContext = dial
 		_, err = c.Status(context.Background())
 		_ = c.Close()
 		if err == nil {
@@ -172,9 +176,6 @@ func TestWorkersDevHint(t *testing.T) {
 		if got := strings.Contains(err.Error(), "custom domain"); got != tc.hint {
 			t.Errorf("%s: %v; hint %v, want %v", tc.address, err, got, tc.hint)
 		}
-	}
-	if !isWorkersDev("x.workers.dev.") || isWorkersDev("workers.dev.example.com") {
-		t.Error("isWorkersDev")
 	}
 }
 

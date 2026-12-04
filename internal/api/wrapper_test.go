@@ -54,8 +54,8 @@ func TestWrapperStatusReportsTheKey(t *testing.T) {
 	refused := newServer(t, Deps{Wrapper: &fakeWrapperService{statusErr: fmt.Errorf("wrapper /status: %w", wrapper.ErrUnauthorized)}})
 	recorder := requestJSON(t, refused.Routes(), http.MethodGet, "/api/v1/wrapper/status", "")
 	assertErrorCode(t, recorder, http.StatusServiceUnavailable, "wrapper_unauthorized")
-	if !strings.Contains(recorder.Body.String(), "wrapper.token") {
-		t.Fatalf("the error does not point at wrapper.token: %s", recorder.Body.String())
+	if !strings.Contains(recorder.Body.String(), "wrapper token") {
+		t.Fatalf("the error does not point at wrapper token: %s", recorder.Body.String())
 	}
 	cfg := config.Default()
 	cfg.Wrapper.Token = "static-key-value"

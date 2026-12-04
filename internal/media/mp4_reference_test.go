@@ -2,10 +2,8 @@ package media
 
 // The buffered MP4 reference path: parse every sample into memory, decrypt,
 // re-encapsulate and flatten through a temp file. Production streams one
-// fragment at a time (streamDecryptToFlatFile); the round-trip tests decrypt
-// and encode with this path in one shot and compare the two, and both share
-// prepareDecryptedInit and encodeDecryptedFragment, so the plaintext fragment
-// construction cannot drift.
+// fragment at a time via amcore-go/mp4.DecryptStream; the round-trip tests
+// decrypt and encode with this path in one shot and compare the two.
 
 import (
 	"bufio"
@@ -19,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	ammp4 "github.com/AMDL-Web/amcore-go/mp4"
 	"github.com/Eyevinn/mp4ff/mp4"
 )
 
@@ -52,7 +51,7 @@ func (p *MP4Processor) extractSong(_ context.Context, raw io.Reader, codec strin
 	// underlying *os.File; a bytes.Reader passed by tests is wrapped harmlessly.
 	r := bufio.NewReaderSize(raw, 1<<20)
 	var offset uint64
-	init, offset, err := readInitSegment(r, offset)
+	init, offset, err := ammp4.ReadInitSegment(r, offset)
 	if err != nil {
 		return songInfo{}, fmt.Errorf("read init segment: %w", err)
 	}
@@ -76,7 +75,7 @@ func (p *MP4Processor) extractSong(_ context.Context, raw io.Reader, codec strin
 	)
 	for {
 		var frag *mp4.Fragment
-		frag, offset, err = readNextFragment(r, offset)
+		frag, offset, err = ammp4.ReadNextFragment(r, offset)
 		if err != nil {
 			return songInfo{}, fmt.Errorf("read fragment: %w", err)
 		}
@@ -126,7 +125,7 @@ func (p *MP4Processor) encapsulate(_ context.Context, info songInfo, decrypted [
 		return nil, fmt.Errorf("decrypted sample count mismatch: got %d, want %d", len(decrypted), len(info.Samples))
 	}
 
-	if err := prepareDecryptedInit(info.init); err != nil {
+	if _, err := ammp4.PrepareInit(info.init); err != nil {
 		return nil, err
 	}
 	var buf bytes.Buffer
@@ -137,7 +136,7 @@ func (p *MP4Processor) encapsulate(_ context.Context, info songInfo, decrypted [
 	sampleIdx := 0
 	for fi, frag := range info.fragments {
 		n := info.fragSampleCounts[fi]
-		if err := encodeDecryptedFragment(&buf, fi, frag, decrypted[sampleIdx:sampleIdx+n]); err != nil {
+		if err := ammp4.EncodeDecryptedFragment(&buf, fi, frag, decrypted[sampleIdx:sampleIdx+n]); err != nil {
 			return nil, err
 		}
 		sampleIdx += n
@@ -146,33 +145,6 @@ func (p *MP4Processor) encapsulate(_ context.Context, info songInfo, decrypted [
 		return nil, fmt.Errorf("consumed %d of %d decrypted samples", sampleIdx, len(decrypted))
 	}
 	return buf.Bytes(), nil
-}
-
-// streamDecryptToFile reads the encrypted fragmented MP4 from r one fragment at
-// a time, decrypts each fragment's samples via decrypt, and writes the plaintext
-// fragmented MP4 to outPath. Only a single fragment's samples are held in memory
-// at once, so peak memory is independent of track length. All samples in a
-// fragment share one key, selected by the fragment's tfhd sample-description
-// index (falling back to the trex default). onProgress, if non-nil, is called
-// after each fragment with the number of encrypted input bytes consumed so far.
-func (p *MP4Processor) streamDecryptToFile(
-	ctx context.Context,
-	r io.Reader,
-	outPath string,
-	keys []string,
-	decrypt func(key string, samples [][]byte) ([][]byte, error),
-	onProgress func(consumed uint64),
-) error {
-	out, err := os.Create(outPath)
-	if err != nil {
-		return err
-	}
-	streamErr := p.streamDecryptToWriter(ctx, r, out, keys, decrypt, onProgress)
-	closeErr := out.Close()
-	if streamErr != nil {
-		return streamErr
-	}
-	return closeErr
 }
 
 // flattenToFile flattens the fragmented MP4 in song into a regular progressive

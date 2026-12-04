@@ -147,18 +147,18 @@ representations. AAC-LC's in-memory transfer never resumes; its retry starts ove
 All pools are process-wide, shared across every job, sized at startup, and not shared
 between backend replicas. The three config keys need a restart to change; the rest are
 fixed sizes in `internal/config` (`MaxParallelDecrypts`, `MaxParallelWrapperRequests`,
-`CatalogRequestsPerSecond`, `CatalogRequestBurst`) and `internal/wrapper`
-(`playbackRequestLimit`, `manifestRequestLimit`). A `/key` or `/m3u8` gives up after
-waiting 10 wrapper request timeouts for its permits (`playbackWaitTimeouts`), however
-often higher-priority requests overtake it.
+`CatalogRequestsPerSecond`, `CatalogRequestBurst`) and `amcore-go/wrapper`
+(`DefaultPlaybackLimit`, `DefaultManifestLimit`, wired by `internal/wrapper#NewClient`).
+A `/key` or `/m3u8` gives up after waiting 10 wrapper request timeouts for its permits,
+however often higher-priority requests overtake it.
 
 The wrapper pools are small because of how wrapper-lite serves HTTP: a fixed set of
 threads, each held by one connection until that connection has been idle for 30 seconds.
 A request sent on a connection beyond them is not read until one idles out, which takes
-as long as the default request timeout. The client therefore keeps no more connections
-than the wrapper permits plus one `/status` call (`internal/wrapper#connectionLimit`),
-which leaves a thread for another client, and closes an idle one after a few seconds
-(`internal/wrapper#idleConnectionTimeout`).
+as long as the default request timeout. The `amcore-go/wrapper` client therefore keeps
+no more connections than the wrapper permits plus one `/status` call
+(`DefaultConnectionLimit`), which leaves a thread for another client, and closes an idle
+one after a few seconds (`DefaultIdleConnTimeout`).
 
 | Pool | Size | Bounds |
 | --- | ---: | --- |
@@ -182,7 +182,8 @@ its in-flight permit, its keys are fetched in the background while its media dow
 track whose keys are not in yet stays `waiting_decrypt`, without a decrypt permit, until
 they are. The fetch belongs to the codec attempt, so a transfer retry does not ask
 again. A key fetched ahead of need waits in the manifest lane behind every queued
-`/m3u8` of its job and older jobs (`internal/wrapper#Client.withKeyPermits`): a track
+`/m3u8` of its job and older jobs (`internal/wrapper#Client.PrefetchKeys` /
+`internal/wrapper#Client.PrepareKeys` over `amcore-go/wrapper`): a track
 cannot start its download before its stream is chosen, and its key is only needed once
 that download ends. When the track's download ends first, the decrypt stage's wait takes
 the key out of that lane to compete at the track's own rank. An album's tracks then

@@ -97,7 +97,8 @@ type Wrapper interface {
 	M3U8(context.Context, string) (string, error)
 	Lyrics(context.Context, string, wrapper.LyricsRequestOptions) (string, error)
 	WebPlayback(context.Context, string) (string, error)
-	NewDecryptSession(context.Context, string) (wrapper.DecryptSession, error)
+	Key(context.Context, string, string) (wrapper.SampleDecrypter, error)
+	InvalidateKey(string)
 	PrefetchKeys(context.Context, string, []string) error
 	PrepareKeys(context.Context, string, []string) error
 	License(context.Context, string, string, string) (string, error)

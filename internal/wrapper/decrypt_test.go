@@ -1,7 +1,6 @@
 package wrapper
 
 import (
-	"amdl/internal/config"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -15,6 +14,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"amdl/internal/config"
+
+	amwrapper "github.com/AMDL-Web/amcore-go/wrapper"
 )
 
 func TestDecryptFragmentReusesTemplatesAcrossSessions(t *testing.T) {
@@ -46,25 +49,70 @@ func TestDecryptFragmentReusesTemplatesAcrossSessions(t *testing.T) {
 	}
 }
 
+func TestKeyAndInvalidateKey(t *testing.T) {
+	const key = "skd://itunes.apple.com/p1/c6"
+	var calls atomic.Int32
+	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		writeReply(w, 0, "SUCCESS", map[string]any{"xor": int(n)})
+	}))
+
+	ctx := context.Background()
+	plain := []byte("0123456789abcdef")
+
+	dec1, err := c.Key(ctx, "101", key)
+	if err != nil {
+		t.Fatalf("Key 1: %v", err)
+	}
+	buf := encrypt(plain, 1)
+	dec1.DecryptSample(buf)
+	if !bytes.Equal(buf, plain) {
+		t.Fatalf("decrypted 1 = %q, want %q", buf, plain)
+	}
+
+	// Second call hits the cache without contacting the wrapper.
+	if _, err := c.Key(ctx, "101", key); err != nil {
+		t.Fatalf("Key 2: %v", err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("/key calls before invalidate = %d, want 1", got)
+	}
+
+	// InvalidateKey evicts the entry so the next Key fetches a fresh template.
+	c.InvalidateKey(key)
+	dec2, err := c.Key(ctx, "101", key)
+	if err != nil {
+		t.Fatalf("Key 3: %v", err)
+	}
+	buf = encrypt(plain, 2)
+	dec2.DecryptSample(buf)
+	if !bytes.Equal(buf, plain) {
+		t.Fatalf("decrypted 2 = %q, want %q", buf, plain)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("/key calls after invalidate = %d, want 2", got)
+	}
+}
+
 // A track's keys fetched ahead by PrepareKeys are what its decrypt session
 // uses: the session sends no /key of its own.
 func TestPrepareKeysWarmsTheSessionsTemplates(t *testing.T) {
 	const key = "skd://itunes.apple.com/p1/c6"
-	keys := &fakeWrapper{xor: map[string]int{key: 0x5a, prefetchKeyURI: 0x11}}
+	keys := &fakeWrapper{xor: map[string]int{key: 0x5a, amwrapper.PrefetchKeyURI: 0x11}}
 	c := newTestClient(t, keys)
 
-	if err := c.PrepareKeys(context.Background(), "101", []string{prefetchKeyURI, key, "", key}); err != nil {
+	if err := c.PrepareKeys(context.Background(), "101", []string{amwrapper.PrefetchKeyURI, key, "", key}); err != nil {
 		t.Fatalf("PrepareKeys: %v", err)
 	}
 	session, _ := c.NewDecryptSession(context.Background(), "101")
 	plain := []byte("0123456789abcdef")
-	for k, x := range map[string]byte{prefetchKeyURI: 0x11, key: 0x5a} {
+	for k, x := range map[string]byte{amwrapper.PrefetchKeyURI: 0x11, key: 0x5a} {
 		got, err := session.DecryptFragment(k, [][]byte{encrypt(plain, x)})
 		if err != nil || string(got[0]) != string(plain) {
 			t.Fatalf("DecryptFragment(%s) = %q, %v", k, got, err)
 		}
 	}
-	for _, k := range []string{prefetchKeyURI, key} {
+	for _, k := range []string{amwrapper.PrefetchKeyURI, key} {
 		if n := keys.callCount(k); n != 1 {
 			t.Fatalf("/key calls for %s = %d, want 1", k, n)
 		}
@@ -100,12 +148,13 @@ func TestBuiltInParserDecryptsTheGoldenSample(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	session, _ := c.NewDecryptSession(context.Background(), "1720704575")
-	got, err := session.DecryptFragment(key, [][]byte{read("ct")})
+	dec, err := c.Key(context.Background(), "1720704575", key)
 	if err != nil {
-		t.Fatalf("DecryptFragment: %v", err)
+		t.Fatalf("Key: %v", err)
 	}
-	if !bytes.Equal(got[0], read("pt")) {
+	sample := read("ct")
+	dec.DecryptSample(sample)
+	if !bytes.Equal(sample, read("pt")) {
 		t.Fatal("plaintext differs from the golden plaintext")
 	}
 }
@@ -124,39 +173,15 @@ func TestDecryptFragmentRejectsAFragmentWithoutKey(t *testing.T) {
 func TestPrefetchKeyIsFetchedOnceForAdamIDZero(t *testing.T) {
 	var calls atomic.Int32
 	var adamIDs sync.Map
-	gate := make(chan struct{})
 	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		adamIDs.Store(r.URL.Query().Get("adamId"), true)
-		<-gate
 		writeReply(w, 0, "SUCCESS", map[string]any{"xor": 7})
-	}))
-	c.templates = newTemplateCache(1)
-	waiting := watchTemplateWaits(c)
+	}), amwrapper.WithTemplateCacheSize(1))
 
-	var wg sync.WaitGroup
-	errs := make(chan error, 20)
-	for i := range 20 {
-		wg.Go(func() {
-			session, _ := c.NewDecryptSession(context.Background(), fmt.Sprint(1000+i))
-			_, err := session.DecryptFragment(prefetchKeyURI, [][]byte{make([]byte, 16)})
-			errs <- err
-		})
-	}
-	// Every session waits for the one fetch before the wrapper answers it.
-	waiting.await(t, prefetchKeyURI, 20)
-	close(gate)
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	// Fill the one-entry cache with other keys; the prefetch template stays.
-	session, _ := c.NewDecryptSession(context.Background(), "1")
-	for _, key := range []string{"skd://a", "skd://b", prefetchKeyURI} {
-		if _, err := session.DecryptFragment(key, [][]byte{make([]byte, 16)}); err != nil {
+	// Fill the one-entry cache with other keys; the prefetch template stays pinned.
+	for _, key := range []string{amwrapper.PrefetchKeyURI, "skd://a", "skd://b", amwrapper.PrefetchKeyURI} {
+		if _, err := c.Key(context.Background(), "1", key); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -175,7 +200,7 @@ func TestKeyTemplateRetries(t *testing.T) {
 	tests := []struct {
 		name      string
 		fail      func(w http.ResponseWriter)
-		failures  int // replies that fail before one succeeds
+		failures  int
 		wantCalls int
 		wantErr   bool
 		wantCode  int
@@ -209,7 +234,7 @@ func TestKeyTemplateRetries(t *testing.T) {
 				w.WriteHeader(http.StatusInternalServerError)
 				writeReply(w, 500, "internal error", nil)
 			},
-			failures: 99, wantCalls: len(keyRetryDelays) + 1, wantErr: true, wantCode: 500,
+			failures: 99, wantCalls: 4, wantErr: true, wantCode: 500,
 		},
 	}
 	for _, tt := range tests {
@@ -222,14 +247,13 @@ func TestKeyTemplateRetries(t *testing.T) {
 				}
 				ok(w)
 			}))
-			session, _ := c.NewDecryptSession(context.Background(), "1")
-			_, err := session.DecryptFragment("skd://k", [][]byte{make([]byte, 16)})
+			_, err := c.Key(context.Background(), "1", "skd://k")
 			if got := int(calls.Load()); got != tt.wantCalls {
 				t.Fatalf("/key calls = %d, want %d", got, tt.wantCalls)
 			}
 			if !tt.wantErr {
 				if err != nil {
-					t.Fatalf("DecryptFragment: %v", err)
+					t.Fatalf("Key: %v", err)
 				}
 				return
 			}
@@ -250,12 +274,11 @@ func TestFailedTemplateFetchIsNotCached(t *testing.T) {
 		}
 		writeReply(w, 0, "SUCCESS", map[string]any{"xor": 1})
 	}))
-	session, _ := c.NewDecryptSession(context.Background(), "1")
-	if _, err := session.DecryptFragment("skd://k", [][]byte{make([]byte, 16)}); err == nil {
-		t.Fatal("first DecryptFragment succeeded, want the 400 reply")
+	if _, err := c.Key(context.Background(), "1", "skd://k"); err == nil {
+		t.Fatal("first Key succeeded, want the 400 reply")
 	}
-	if _, err := session.DecryptFragment("skd://k", [][]byte{make([]byte, 16)}); err != nil {
-		t.Fatalf("second DecryptFragment: %v", err)
+	if _, err := c.Key(context.Background(), "1", "skd://k"); err != nil {
+		t.Fatalf("second Key: %v", err)
 	}
 	if n := calls.Load(); n != 2 {
 		t.Fatalf("/key calls = %d, want 2", n)
@@ -264,11 +287,9 @@ func TestFailedTemplateFetchIsNotCached(t *testing.T) {
 
 func TestTemplateCacheEvictsTheLeastRecentlyUsedKey(t *testing.T) {
 	keys := &fakeWrapper{xor: map[string]int{"skd://a": 1, "skd://b": 2, "skd://c": 3}}
-	c := newTestClient(t, keys)
-	c.templates = newTemplateCache(2)
-	session, _ := c.NewDecryptSession(context.Background(), "1")
+	c := newTestClient(t, keys, amwrapper.WithTemplateCacheSize(2))
 	for _, key := range []string{"skd://a", "skd://b", "skd://a", "skd://c", "skd://a", "skd://b"} {
-		if _, err := session.DecryptFragment(key, [][]byte{make([]byte, 16)}); err != nil {
+		if _, err := c.Key(context.Background(), "1", key); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -277,118 +298,6 @@ func TestTemplateCacheEvictsTheLeastRecentlyUsedKey(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("/key calls = %v, want %v (b evicted when c arrived)", got, want)
 	}
-}
-
-func TestCancelledCallerDoesNotFailOthersWaitingForTheSameKey(t *testing.T) {
-	arrived := make(chan struct{})
-	release := make(chan struct{})
-	var calls atomic.Int32
-	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if calls.Add(1) == 1 {
-			close(arrived)
-		}
-		<-release
-		writeReply(w, 0, "SUCCESS", map[string]any{"xor": 9})
-	}))
-	waiting := watchTemplateWaits(c)
-	plain := []byte("0123456789abcdef")
-
-	ctx, cancel := context.WithCancel(context.Background())
-	first := make(chan error, 1)
-	go func() {
-		session, _ := c.NewDecryptSession(ctx, "1")
-		_, err := session.DecryptFragment("skd://k", [][]byte{encrypt(plain, 9)})
-		first <- err
-	}()
-	<-arrived
-	second := make(chan []byte, 1)
-	go func() {
-		session, _ := c.NewDecryptSession(context.Background(), "2")
-		out, err := session.DecryptFragment("skd://k", [][]byte{encrypt(plain, 9)})
-		if err != nil {
-			t.Errorf("waiting caller: %v", err)
-			second <- nil
-			return
-		}
-		second <- out[0]
-	}()
-	// Cancel only once the second caller waits too: the fetch ends when
-	// nobody is left waiting for it.
-	waiting.await(t, "skd://k", 2)
-	cancel()
-	if err := <-first; !errors.Is(err, context.Canceled) {
-		t.Fatalf("cancelled caller = %v, want context.Canceled", err)
-	}
-	close(release)
-	if got := <-second; string(got) != string(plain) {
-		t.Fatalf("waiting caller plaintext = %q, want %q", got, plain)
-	}
-	if n := calls.Load(); n != 1 {
-		t.Fatalf("/key calls = %d, want the one shared fetch", n)
-	}
-}
-
-func TestSplitSamples(t *testing.T) {
-	sizes := func(chunks [][][]byte) []int {
-		var out []int
-		for _, chunk := range chunks {
-			out = append(out, len(chunk))
-		}
-		return out
-	}
-	samples := func(n, size int) [][]byte {
-		out := make([][]byte, n)
-		for i := range out {
-			out[i] = make([]byte, size)
-		}
-		return out
-	}
-	tests := []struct {
-		name    string
-		samples [][]byte
-		parts   int
-		want    []int // samples per chunk
-	}{
-		{name: "even split", samples: samples(8, 64<<10), parts: 4, want: []int{2, 2, 2, 2}},
-		{name: "fewer samples than parts", samples: samples(3, 64<<10), parts: 8, want: []int{1, 1, 1}},
-		{name: "too little data to split", samples: samples(40, 1<<10), parts: 8, want: []int{40}},
-		{name: "one worker", samples: samples(8, 64<<10), parts: 1, want: []int{8}},
-		{name: "chunks of at least minChunkBytes", samples: samples(16, 8<<10), parts: 8, want: []int{4, 4, 4, 4}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := sizes(splitSamples(tt.samples, tt.parts)); !reflect.DeepEqual(got, tt.want) {
-				t.Fatalf("chunk sizes = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestSamplePoolDecryptsEverySampleInPlace(t *testing.T) {
-	pool := newSamplePool(4)
-	var wg sync.WaitGroup
-	for round := range 8 {
-		wg.Go(func() {
-			x := byte(round + 1)
-			plain := make([][]byte, 300)
-			cipher := make([][]byte, len(plain))
-			for i := range plain {
-				plain[i] = make([]byte, (i*733+round*97)%9000)
-				for j := range plain[i] {
-					plain[i][j] = byte(i + j)
-				}
-				cipher[i] = encrypt(plain[i], x)
-			}
-			pool.decrypt(xorTemplate(x), cipher)
-			for i := range plain {
-				if string(cipher[i]) != string(plain[i]) {
-					t.Errorf("round %d sample %d (%d bytes) not decrypted", round, i, len(plain[i]))
-					return
-				}
-			}
-		})
-	}
-	wg.Wait()
 }
 
 func TestStatusKeyEpochClearsTemplates(t *testing.T) {
@@ -421,18 +330,18 @@ func TestStatusKeyEpochClearsTemplates(t *testing.T) {
 	if _, err := c.Status(ctx); err != nil {
 		t.Fatalf("initial Status: %v", err)
 	}
-	if err := c.PrepareKeys(ctx, "101", []string{prefetchKeyURI, key}); err != nil {
+	if err := c.PrepareKeys(ctx, "101", []string{amwrapper.PrefetchKeyURI, key}); err != nil {
 		t.Fatalf("PrepareKeys: %v", err)
 	}
 	// Same keyEpoch leaves both normal and pinned prefetch templates cached.
 	if _, err := c.Status(ctx); err != nil {
 		t.Fatalf("repeat Status: %v", err)
 	}
-	if err := c.PrepareKeys(ctx, "101", []string{prefetchKeyURI, key}); err != nil {
+	if err := c.PrepareKeys(ctx, "101", []string{amwrapper.PrefetchKeyURI, key}); err != nil {
 		t.Fatalf("PrepareKeys after same epoch: %v", err)
 	}
 	mu.Lock()
-	if keyCalls[key] != 1 || keyCalls[prefetchKeyURI] != 1 {
+	if keyCalls[key] != 1 || keyCalls[amwrapper.PrefetchKeyURI] != 1 {
 		t.Fatalf("unexpected refetch on unchanged epoch: %v", keyCalls)
 	}
 	// Rotate keyEpoch and key value; Status must clear the template cache.
@@ -443,20 +352,21 @@ func TestStatusKeyEpochClearsTemplates(t *testing.T) {
 	if _, err := c.Status(ctx); err != nil {
 		t.Fatalf("rotated Status: %v", err)
 	}
-	session, _ := c.NewDecryptSession(ctx, "101")
 	plain := []byte("0123456789abcdef")
-	for _, k := range []string{prefetchKeyURI, key} {
-		got, err := session.DecryptFragment(k, [][]byte{encrypt(plain, 0x33)})
+	for _, k := range []string{amwrapper.PrefetchKeyURI, key} {
+		dec, err := c.Key(ctx, "101", k)
 		if err != nil {
-			t.Fatalf("DecryptFragment(%s) after rotation: %v", k, err)
+			t.Fatalf("Key(%s) after rotation: %v", k, err)
 		}
-		if string(got[0]) != string(plain) {
-			t.Fatalf("DecryptFragment(%s) = %q, want %q", k, got[0], plain)
+		got := encrypt(plain, 0x33)
+		dec.DecryptSample(got)
+		if string(got) != string(plain) {
+			t.Fatalf("Key(%s) = %q, want %q", k, got, plain)
 		}
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if keyCalls[key] != 2 || keyCalls[prefetchKeyURI] != 2 {
+	if keyCalls[key] != 2 || keyCalls[amwrapper.PrefetchKeyURI] != 2 {
 		t.Fatalf("keyCalls after rotation = %v, want 2 for each key", keyCalls)
 	}
 }
@@ -515,12 +425,6 @@ func TestStatusInstanceKeyEpochClearsTemplates(t *testing.T) {
 	if gotCalls != 2 {
 		t.Fatalf("/key calls = %d, want 2 after instance keyEpoch bump", gotCalls)
 	}
-	c.epochMu.Lock()
-	_, staleKept := c.instanceEpochs["acct-b"]
-	c.epochMu.Unlock()
-	if staleKept {
-		t.Fatal("removed instance acct-b was not pruned from instanceEpochs")
-	}
 }
 
 func TestClearTemplatesWhileFetchInFlight(t *testing.T) {
@@ -540,14 +444,15 @@ func TestClearTemplatesWhileFetchInFlight(t *testing.T) {
 	plain := []byte("0123456789abcdef")
 	done := make(chan error, 1)
 	go func() {
-		session, _ := c.NewDecryptSession(context.Background(), "101")
-		out, err := session.DecryptFragment(key, [][]byte{encrypt(plain, 1)})
+		dec, err := c.Key(context.Background(), "101", key)
 		if err != nil {
 			done <- err
 			return
 		}
-		if string(out[0]) != string(plain) {
-			done <- fmt.Errorf("first plaintext = %q, want %q", out[0], plain)
+		out := encrypt(plain, 1)
+		dec.DecryptSample(out)
+		if string(out) != string(plain) {
+			done <- fmt.Errorf("first plaintext = %q, want %q", out, plain)
 			return
 		}
 		done <- nil
@@ -559,13 +464,14 @@ func TestClearTemplatesWhileFetchInFlight(t *testing.T) {
 		t.Fatalf("in-flight caller failed: %v", err)
 	}
 	// The stale in-flight result must not have been inserted into the cleared cache.
-	session, _ := c.NewDecryptSession(context.Background(), "101")
-	out, err := session.DecryptFragment(key, [][]byte{encrypt(plain, 2)})
+	dec, err := c.Key(context.Background(), "101", key)
 	if err != nil {
-		t.Fatalf("second DecryptFragment: %v", err)
+		t.Fatalf("second Key: %v", err)
 	}
-	if string(out[0]) != string(plain) {
-		t.Fatalf("second plaintext = %q, want %q", out[0], plain)
+	out := encrypt(plain, 2)
+	dec.DecryptSample(out)
+	if string(out) != string(plain) {
+		t.Fatalf("second plaintext = %q, want %q", out, plain)
 	}
 	if got := calls.Load(); got != 2 {
 		t.Fatalf("/key calls = %d, want 2", got)

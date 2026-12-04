@@ -19,6 +19,7 @@ import (
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/domain"
+	ammp4 "github.com/AMDL-Web/amcore-go/mp4"
 	"github.com/Eyevinn/mp4ff/mp4"
 )
 
@@ -195,34 +196,23 @@ func TestCodecRoundTripThroughRealEncryption(t *testing.T) {
 			}
 			t.Logf("encapsulated size: %d bytes", len(out))
 
-			// streamDecryptToFile is the seekable reference for the shared
-			// fragment-at-a-time writer used by the production pipe path below.
-			// Assert that it remains byte-identical to buffered encapsulation before
-			// separately comparing the pipe output at the decoded-audio level.
-			streamedPath := filepath.Join(tmp, "streamed.mp4")
-			fragIdx := 0
-			streamErr := p.streamDecryptToFile(ctx, bytes.NewReader(fixture.raw), streamedPath, []string{"unused-key"},
-				func(_ string, samples [][]byte) ([][]byte, error) {
-					ivs := fixture.fragmentIVs[fragIdx]
-					fragIdx++
-					got := make([][]byte, len(samples))
-					for i := range samples {
-						got[i] = decryptCTR(t, key, ivs[i], samples[i])
-					}
-					return got, nil
-				}, nil)
-			if streamErr != nil {
-				t.Fatalf("streamDecryptToFile: %v", streamErr)
-			}
-			if fragIdx != len(fixture.fragmentIVs) {
-				t.Fatalf("streaming decrypted %d fragments, want %d", fragIdx, len(fixture.fragmentIVs))
-			}
-			streamed, err := os.ReadFile(streamedPath)
+			// amcore-go/mp4.DecryptStream is the fragment-at-a-time producer used
+			// by the production pipe path below. Assert that it remains
+			// byte-identical to buffered encapsulation before separately comparing
+			// the pipe output at the decoded-audio level.
+			cencDec, err := ammp4.NewCENCDecrypter(key)
 			if err != nil {
-				t.Fatal(err)
+				t.Fatalf("NewCENCDecrypter: %v", err)
 			}
-			if !bytes.Equal(streamed, out) {
-				t.Fatalf("streamed output (%d bytes) differs from buffered encapsulate (%d bytes)", len(streamed), len(out))
+			cencKeySource := func(_ int, _ bool) (ammp4.SampleDecrypter, error) { return cencDec, nil }
+			var streamedBuf bytes.Buffer
+			if err := ammp4.DecryptStream(ctx, bytes.NewReader(fixture.raw), &streamedBuf, cencKeySource, ammp4.StreamOptions{
+				Mode: ammp4.OutputPassthrough,
+			}); err != nil {
+				t.Fatalf("DecryptStream: %v", err)
+			}
+			if !bytes.Equal(streamedBuf.Bytes(), out) {
+				t.Fatalf("streamed output (%d bytes) differs from buffered encapsulate (%d bytes)", streamedBuf.Len(), len(out))
 			}
 
 			flat, err := p.fixEncapsulate(ctx, out)
@@ -261,23 +251,19 @@ func TestCodecRoundTripThroughRealEncryption(t *testing.T) {
 					t.Fatal(err)
 				}
 				flatPath := filepath.Join(tmp, "checkpoint-flat.m4a")
-				fragIdx := 0
 				phases := []domain.ItemStatus{domain.ItemDecrypting}
-				flatErr := p.streamDecryptToFlatFile(ctx, reader, flatPath, []string{"unused-key"},
-					func(_ string, samples [][]byte) ([][]byte, error) {
-						ivs := fixture.fragmentIVs[fragIdx]
-						fragIdx++
-						got := make([][]byte, len(samples))
-						for i := range samples {
-							got[i] = decryptCTR(t, key, ivs[i], samples[i])
-						}
-						return got, nil
-					}, nil, func() {
-						phases = append(phases, domain.ItemRemuxing)
+				var progressCalls int
+				flatErr := p.produceToFlatFile(ctx, flatPath, func(dst io.Writer) error {
+					return ammp4.DecryptStream(ctx, reader, dst, cencKeySource, ammp4.StreamOptions{
+						Mode:       ammp4.OutputPassthrough,
+						OnProgress: func(uint64) { progressCalls++ },
 					})
+				}, func() {
+					phases = append(phases, domain.ItemRemuxing)
+				})
 				closeErr := reader.Close()
 				if flatErr != nil {
-					t.Fatalf("streamDecryptToFlatFile: %v", flatErr)
+					t.Fatalf("produceToFlatFile(DecryptStream): %v", flatErr)
 				}
 				phases = append(phases, domain.ItemSaving)
 				wantPhases := []domain.ItemStatus{domain.ItemDecrypting, domain.ItemRemuxing, domain.ItemSaving}
@@ -287,8 +273,8 @@ func TestCodecRoundTripThroughRealEncryption(t *testing.T) {
 				if closeErr != nil {
 					t.Fatalf("close encrypted input: %v", closeErr)
 				}
-				if fragIdx != len(fixture.fragmentIVs) {
-					t.Fatalf("decrypted %d fragments, want %d", fragIdx, len(fixture.fragmentIVs))
+				if progressCalls != len(fixture.fragmentIVs) {
+					t.Fatalf("OnProgress called %d times, want %d fragments", progressCalls, len(fixture.fragmentIVs))
 				}
 				flatBytes, err := os.ReadFile(flatPath)
 				if err != nil {
@@ -317,8 +303,11 @@ func TestCodecRoundTripThroughRealEncryption(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				err = p.streamDecryptToFlatFile(ctx, failureReader, filepath.Join(tmp, "checkpoint-decrypt-failure.m4a"), []string{"unused-key"},
-					func(_ string, _ [][]byte) ([][]byte, error) { return nil, decryptErr }, nil, nil)
+				err = p.produceToFlatFile(ctx, filepath.Join(tmp, "checkpoint-decrypt-failure.m4a"), func(dst io.Writer) error {
+					return ammp4.DecryptStream(ctx, failureReader, dst, func(_ int, _ bool) (ammp4.SampleDecrypter, error) {
+						return nil, decryptErr
+					}, ammp4.StreamOptions{Mode: ammp4.OutputPassthrough})
+				}, nil)
 				_ = failureReader.Close()
 				if !errors.Is(err, decryptErr) {
 					t.Fatalf("decrypt failure error = %v, want wrapped %v", err, decryptErr)
@@ -342,8 +331,9 @@ func TestCodecRoundTripThroughRealEncryption(t *testing.T) {
 				}
 				done := make(chan error, 1)
 				go func() {
-					done <- failProcessor.streamDecryptToFlatFile(ctx, failReader, filepath.Join(tmp, "checkpoint-must-fail.m4a"), []string{"unused-key"},
-						func(_ string, samples [][]byte) ([][]byte, error) { return samples, nil }, nil, nil)
+					done <- failProcessor.produceToFlatFile(ctx, filepath.Join(tmp, "checkpoint-must-fail.m4a"), func(dst io.Writer) error {
+						return ammp4.DecryptStream(ctx, failReader, dst, identityKeySource, ammp4.StreamOptions{Mode: ammp4.OutputPassthrough})
+					}, nil)
 				}()
 				select {
 				case err := <-done:
@@ -353,7 +343,7 @@ func TestCodecRoundTripThroughRealEncryption(t *testing.T) {
 					}
 				case <-time.After(2 * time.Second):
 					_ = failReader.Close()
-					t.Fatal("streamDecryptToFlatFile blocked after ffmpeg exited")
+					t.Fatal("produceToFlatFile(DecryptStream) blocked after ffmpeg exited")
 				}
 			})
 

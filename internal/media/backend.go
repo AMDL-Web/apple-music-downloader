@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -11,8 +12,10 @@ import (
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/limits"
+	"amdl/internal/logging"
 	"amdl/internal/wrapper"
 
+	ammp4 "github.com/AMDL-Web/amcore-go/mp4"
 	"github.com/AMDL-Web/amcore-go/widevine"
 	"github.com/zhaarey/go-mp4tag"
 )
@@ -316,28 +319,58 @@ func (m realMedia) decrypt(ctx context.Context, req decryptRequest, hooks decryp
 	if req.codec == "aac-lc" {
 		return m.decryptAACLC(ctx, req, hooks)
 	}
-	session, err := m.d.wrapper.NewDecryptSession(ctx, req.songID)
-	if err != nil {
-		return fmt.Errorf("open decrypt session: %w", err)
+	if hooks.ready != nil {
+		hooks.ready()
 	}
-	hooks.ready()
 	onProgress := func(consumed uint64) {
 		if req.size > 0 && hooks.progress != nil {
 			hooks.progress(float64(consumed) / float64(req.size))
 		}
 	}
-	// mp4ff parses one fragment, the wrapper returns one plaintext fragment,
-	// and DataParts writes those samples directly into ffmpeg's stdin without
-	// another concatenation or a whole-track intermediate.
-	streamErr := m.d.mp4.streamDecryptToFlatFile(ctx, req.input, req.staged.path, req.keys, session.DecryptFragment, onProgress, hooks.afterInput)
-	closeErr := session.Close()
-	if streamErr != nil {
-		return fmt.Errorf("decrypt and flatten media: %w", streamErr)
-	}
-	if closeErr != nil {
-		return fmt.Errorf("close decrypt session: %w", closeErr)
+	keyOf := m.enhancedKeySource(ctx, req.songID, req.keys)
+	// amcore-go/mp4 streams one fragment at a time directly into ffmpeg's stdin
+	// without buffering a whole-track plaintext copy in memory or on disk.
+	err := m.d.mp4.produceToFlatFile(ctx, req.staged.path, func(dst io.Writer) error {
+		return ammp4.DecryptStream(ctx, req.input, dst, keyOf, ammp4.StreamOptions{
+			Mode:       ammp4.OutputPassthrough,
+			OnProgress: onProgress,
+			Workers:    config.MaxParallelDecrypts,
+		})
+	}, hooks.afterInput)
+	if err != nil {
+		return fmt.Errorf("decrypt and flatten media: %w", err)
 	}
 	return nil
+}
+
+func (m realMedia) enhancedKeySource(ctx context.Context, songID string, keys []string) ammp4.KeySource {
+	return func(descIndex int, fresh bool) (ammp4.SampleDecrypter, error) {
+		keyIndex := max(0, descIndex-1)
+		if keyIndex >= len(keys) {
+			// No key for this sample description: the first key is the only
+			// guess, and the wrong one decrypts to garbage without an error.
+			if len(keys) > 0 {
+				logging.FromContext(ctx, m.d.logger).Warn("fragments name a sample description the stream has no key for; decrypted them with the first key",
+					"sample_description", descIndex, "keys", len(keys))
+			}
+			keyIndex = 0
+		}
+		keyURI := ""
+		if len(keys) > 0 {
+			keyURI = keys[keyIndex]
+		}
+		if keyURI == "" {
+			return nil, errors.New("wrapper decrypt: fragment has no key URI")
+		}
+		if fresh {
+			m.d.wrapper.InvalidateKey(keyURI)
+		}
+		dec, err := m.d.wrapper.Key(ctx, songID, keyURI)
+		if err != nil {
+			return nil, err
+		}
+		return ammp4.NewFairPlayDecrypter(dec)
+	}
 }
 
 func (m realMedia) prepareAACLCKeys(ctx context.Context, songID string, media aacLCMedia) ([]widevine.Key, error) {
