@@ -38,6 +38,13 @@ export function presetGroups(presets) {
   return known.filter((g) => g.presets.length);
 }
 
+/** Balanced column count (up to 3) for a preset group's button grid: 1 -> 1, 2 or 4 -> 2 (avoids a 3+1 orphan row), else 3. */
+export function presetGridCols(count) {
+  if (count <= 1) return 1;
+  if (count === 2 || count === 4) return 2;
+  return 3;
+}
+
 /** The values a preset's fields start with: a choice field its default (else its first choice), the rest empty. */
 export function presetValues(preset) {
   const out = {};

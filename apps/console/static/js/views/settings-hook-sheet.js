@@ -6,7 +6,7 @@
 // address and keys again; Replace… points the hook at a service anew.
 
 import { html, useEffect, useRef, useState } from '../ui/preact.js';
-import { HOOK_EVENTS, HOOK_TYPES, entryPreset, freeName, hookWrite, presetGroups, presetValues, toggleEvent, toggleType } from '../lib/hook-presets.js';
+import { HOOK_EVENTS, HOOK_TYPES, entryPreset, freeName, hookWrite, presetGridCols, presetGroups, presetValues, toggleEvent, toggleType } from '../lib/hook-presets.js';
 import { getHookPresets, putHook } from '../api.js';
 import { Button, ErrorNote, Segmented } from '../ui/components.js';
 import { Dialog } from '../ui/dialogs.js';
@@ -44,7 +44,7 @@ export function PresetGrid({ presets, error, onRetry, onPick, disabled, scope = 
     ${presetGroups(presets).map(
       (g) => html`<div key=${g.id} class="hook-preset-group" role="group" aria-labelledby=${`hook-kind-${scope}-${g.id}`}>
         <span class="hook-preset-label" id=${`hook-kind-${scope}-${g.id}`}>${g.label}</span>
-        <div class="hook-preset-grid">
+        <div class="hook-preset-grid" style=${{ '--cols': String(presetGridCols(g.presets.length)) }}>
           ${g.presets.map(
             (p) => html`<${Button} key=${p.id} className="hook-preset" data-preset=${p.id} disabled=${disabled} onClick=${() => onPick(p)}>${p.name}</${Button}>`,
           )}
