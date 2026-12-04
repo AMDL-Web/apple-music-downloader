@@ -59,13 +59,13 @@ func newHTTPClient() *http.Client {
 	return newHTTPClientFor(16)
 }
 
-// newHTTPClientFor returns the client for Apple's media CDN, sizing the idle
-// connection pool for maxParallel concurrent downloads and rotating past CDN
-// edges that send HTTP/2 RST_STREAM errors. It has no Client.Timeout, which
-// would also bound reading the body: connecting, the TLS handshake and waiting
-// for response headers are bounded by the transport, a stalled body by
-// mediaStallTimeout, and playlist requests by playlistRequestTimeout (see
-// downloadText).
+// newHTTPClientFor returns the HTTP/1.1 keep-alive client for Apple's media
+// CDN, sizing the idle connection pool for maxParallel concurrent downloads and
+// deprioritizing edge IPs that drop or stall transfers. It has no
+// Client.Timeout, which would also bound reading the body: connecting, the TLS
+// handshake and waiting for response headers are bounded by the transport, a
+// stalled body by mediaStallTimeout, and playlist requests by
+// playlistRequestTimeout (see downloadText).
 func newHTTPClientFor(maxParallel int) *http.Client {
 	return &http.Client{Transport: newMediaTransport(maxParallel)}
 }
