@@ -1,6 +1,7 @@
 package media
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -40,23 +41,50 @@ const (
 	transportDialTimeout           = 30 * time.Second
 	transportTLSHandshakeTimeout   = 15 * time.Second
 	transportResponseHeaderTimeout = 30 * time.Second
+
+	// transferBufferBytes sizes the body read chunk and checkpoint write buffer
+	// so high-throughput media transfers avoid per-32 KiB syscall churn.
+	transferBufferBytes = 256 << 10
+	// maxDrainResponseBytes caps how much of an unread non-2xx response body is
+	// drained before closing so HTTP/1.1 keep-alive connections can be reused
+	// without spending unbounded time on a large error body.
+	maxDrainResponseBytes int64 = 64 << 10
 )
 
 // errTransferStalled is the cause of a media request cancelled because its
 // body stopped arriving for longer than the stall timeout.
 var errTransferStalled = errors.New("transfer stalled")
 
-// newHTTPClient returns the client for Apple's media CDN. It has no
+// newHTTPClient returns the client for Apple's media CDN with default pool sizing.
+func newHTTPClient() *http.Client {
+	return newHTTPClientFor(16)
+}
+
+// newHTTPClientFor returns the client for Apple's media CDN, sizing the idle
+// connection pool for maxParallel concurrent downloads. It has no
 // Client.Timeout, which would also bound reading the body: connecting, the TLS
 // handshake and waiting for response headers are bounded by the transport, a
 // stalled body by mediaStallTimeout, and playlist requests by
 // playlistRequestTimeout (see downloadText).
-func newHTTPClient() *http.Client {
+func newHTTPClientFor(maxParallel int) *http.Client {
+	if maxParallel <= 0 {
+		maxParallel = 1
+	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DialContext = (&net.Dialer{Timeout: transportDialTimeout, KeepAlive: 30 * time.Second}).DialContext
 	transport.TLSHandshakeTimeout = transportTLSHandshakeTimeout
 	transport.ResponseHeaderTimeout = transportResponseHeaderTimeout
+	transport.MaxIdleConns = max(128, maxParallel*4)
+	transport.MaxIdleConnsPerHost = max(32, maxParallel*2)
+	transport.IdleConnTimeout = 90 * time.Second
 	return &http.Client{Transport: transport}
+}
+
+func drainResponseBody(body io.Reader) {
+	if body == nil {
+		return
+	}
+	_, _ = io.CopyN(io.Discard, body, maxDrainResponseBytes)
 }
 
 // downloadText fetches a playlist or manifest. The whole request, body
@@ -82,6 +110,7 @@ func downloadText(ctx context.Context, client *http.Client, uri string, gates ..
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
+		drainResponseBody(resp.Body)
 		return "", fmt.Errorf("download %s failed: %s", uri, resp.Status)
 	}
 	raw, err := readAllLimited(resp.Body, maxPlaylistBytes)
@@ -190,6 +219,12 @@ func downloadToCheckpoint(ctx context.Context, client *http.Client, uri, dir, ow
 			sink.discard()
 			transfer.meta = resumeMetadata{}
 			continue
+		}
+		if err == nil {
+			// Clean completion writes the Complete:true metadata right after
+			// close(), so skip the redundant Complete:false metadata write from
+			// close()'s final sync callback.
+			sink.onSynced = nil
 		}
 		closeErr := sink.close()
 		if err != nil {
@@ -311,6 +346,7 @@ func (t *rangeTransfer) attempt(ctx context.Context) error {
 		total = parsedTotal
 		rangeStart, rangeEnd = start, end
 	case offset > 0 && resp.StatusCode == http.StatusRequestedRangeNotSatisfiable:
+		drainResponseBody(resp.Body)
 		// The held bytes may already be the whole object: accept that only when
 		// the server's total matches and the object did not change.
 		parsedTotal, ok := parseUnsatisfiedContentRange(resp.Header.Get("Content-Range"))
@@ -333,6 +369,7 @@ func (t *rangeTransfer) attempt(ctx context.Context) error {
 		t.meta = resumeMetadata{}
 		total = responseContentLength(resp.Header)
 	case offset > 0:
+		drainResponseBody(resp.Body)
 		return fmt.Errorf("download %s range request failed: %s", t.uri, resp.Status)
 	case resp.StatusCode == http.StatusPartialContent:
 		start, end, parsedTotal, ok := parseContentRange(resp.Header.Get("Content-Range"))
@@ -342,6 +379,7 @@ func (t *rangeTransfer) attempt(ctx context.Context) error {
 		total = parsedTotal
 		rangeStart, rangeEnd = start, end
 	case resp.StatusCode >= 300:
+		drainResponseBody(resp.Body)
 		return fmt.Errorf("download %s failed: %s", t.uri, resp.Status)
 	default:
 		total = responseContentLength(resp.Header)
@@ -380,16 +418,23 @@ func (t *rangeTransfer) attempt(ctx context.Context) error {
 // with errTransferStalled, which the read then reports.
 func (t *rangeTransfer) readBody(reqCtx context.Context, cancel context.CancelCauseFunc, body io.Reader, total int64) (resumable bool, err error) {
 	var stallTimer *time.Timer
+	var resetInterval time.Duration
+	var lastReset time.Time
 	if t.stall > 0 {
 		stallTimer = time.AfterFunc(t.stall, func() { cancel(errTransferStalled) })
 		defer stallTimer.Stop()
+		resetInterval = min(t.stall/4, time.Second)
+		lastReset = time.Now()
 	}
-	chunk := make([]byte, 32*1024)
+	chunk := make([]byte, transferBufferBytes)
 	for {
 		n, readErr := body.Read(chunk)
 		if n > 0 {
 			if stallTimer != nil {
-				stallTimer.Reset(t.stall)
+				if now := time.Now(); resetInterval <= 0 || now.Sub(lastReset) >= resetInterval {
+					stallTimer.Reset(t.stall)
+					lastReset = now
+				}
 			}
 			if _, err := t.sink.Write(chunk[:n]); err != nil {
 				return false, err
@@ -449,6 +494,7 @@ const checkpointSyncBytes = 16 << 20
 type fileSink struct {
 	path string
 	f    *os.File
+	bw   *bufio.Writer
 	n    int64
 	// syncEvery fsyncs the file once this many bytes were appended since the
 	// last sync; zero syncs only on close.
@@ -480,6 +526,7 @@ func (s *fileSink) open() error {
 		return err
 	}
 	s.f = f
+	s.bw = bufio.NewWriterSize(f, transferBufferBytes)
 	return nil
 }
 
@@ -487,14 +534,16 @@ func (s *fileSink) Write(p []byte) (int, error) {
 	if err := s.open(); err != nil {
 		return 0, err
 	}
-	n, err := s.f.Write(p)
+	n, err := s.bw.Write(p)
 	s.n += int64(n)
 	s.unsynced += int64(n)
 	if err == nil && s.syncEvery > 0 && s.unsynced >= s.syncEvery {
-		if err = s.f.Sync(); err == nil {
-			s.synced()
-		} else {
-			s.syncFailed = true
+		if err = s.bw.Flush(); err == nil {
+			if err = s.f.Sync(); err == nil {
+				s.synced()
+			} else {
+				s.syncFailed = true
+			}
 		}
 	}
 	return n, err
@@ -514,6 +563,9 @@ func (s *fileSink) Truncate() error {
 	if s.f == nil {
 		return nil
 	}
+	if s.bw != nil {
+		s.bw.Reset(s.f)
+	}
 	return s.f.Truncate(0)
 }
 
@@ -522,6 +574,7 @@ func (s *fileSink) discard() {
 	if s.f != nil {
 		_ = s.f.Close()
 		s.f = nil
+		s.bw = nil
 	}
 	s.n, s.unsynced = 0, 0
 	cleanupResumableDownload(s.path)
@@ -534,9 +587,21 @@ func (s *fileSink) close() error {
 		return nil
 	}
 	f := s.f
+	bw := s.bw
 	s.f = nil
-	syncErr := f.Sync()
+	s.bw = nil
+	var flushErr error
+	if bw != nil {
+		flushErr = bw.Flush()
+	}
+	var syncErr error
+	if flushErr == nil {
+		syncErr = f.Sync()
+	}
 	closeErr := f.Close()
+	if flushErr != nil {
+		return flushErr
+	}
 	if syncErr != nil {
 		return syncErr
 	}

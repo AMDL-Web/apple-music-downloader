@@ -74,6 +74,7 @@ func (c *CatalogClient) fetchCoverOnce(ctx context.Context, artworkURL, format, 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
+		drainBody(resp.Body)
 		return nil, fmt.Errorf("cover request failed: %s", resp.Status)
 	}
 	return readLimited(resp.Body, maxArtworkBytes)

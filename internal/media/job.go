@@ -41,7 +41,9 @@ func (d *Downloader) ProcessJob(ctx context.Context, job domain.Job, reporter jo
 		}
 	}
 	jobDownloader := d.withConfig(cfg)
-	jobDownloader.covers = newCoverCache(jobDownloader.catalog)
+	if jobDownloader.covers == nil {
+		jobDownloader.covers = newCoverCache(jobDownloader.catalog)
+	}
 	jobDownloader.standaloneCoverState = newStandaloneCoverState()
 	if job.ResourceID != "" {
 		err = jobDownloader.processRecordRun(ctx, job, reporter)
@@ -186,7 +188,7 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 	metadata := newTrackMetadataResolver(d, parsed.Storefront)
 
 	log := logging.FromContext(ctx, d.logger)
-	return runTrackTasks(ctx, log, len(tracks), finished, false, func(trackCtx context.Context, i int) error {
+	return runTrackTasksBounded(ctx, log, len(tracks), finished, d.trackLookaheadLimit(), false, func(trackCtx context.Context, i int) error {
 		return d.runLogged(trackCtx, d.newTrackRun(job, items[i], tracks[i], targets[i], metadata, reporter))
 	})
 }
@@ -260,8 +262,16 @@ func (d *Downloader) trackTargets(parsed applemusic.ParsedURL, resolved resolved
 // the rest of an album. A panicking task is logged with its stack and counts as
 // that task's error.
 func runTrackTasks(ctx context.Context, log *slog.Logger, total int, finished []bool, cancelOnError bool, task func(context.Context, int) error) error {
+	return runTrackTasksBounded(ctx, log, total, finished, 0, cancelOnError, task)
+}
+
+func runTrackTasksBounded(ctx context.Context, log *slog.Logger, total int, finished []bool, maxConcurrent int, cancelOnError bool, task func(context.Context, int) error) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
+	var sem chan struct{}
+	if maxConcurrent > 0 && maxConcurrent < total {
+		sem = make(chan struct{}, maxConcurrent)
+	}
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var firstErr error
@@ -285,8 +295,21 @@ func runTrackTasks(ctx context.Context, log *slog.Logger, total int, finished []
 			stopped = err
 			break
 		}
+		if sem != nil {
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				stopped = ctx.Err()
+			}
+			if stopped != nil {
+				break
+			}
+		}
 		trackCtx := limits.WithSubpriority(ctx, int64(i))
 		wg.Go(func() {
+			if sem != nil {
+				defer func() { <-sem }()
+			}
 			defer func() {
 				if p := recover(); p != nil {
 					log.Error("track task panicked", "index", i, "panic", p, "stack", string(debug.Stack()))

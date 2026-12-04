@@ -21,15 +21,18 @@ const quickDecodeSeconds = 5
 //     the file, which catches a truncated file or a stale data offset.
 //   - Every ALAC packet parses and closes with an END element, as ffmpeg's
 //     decoder requires. This is the defect repairALACTerminators patches, and
-//     it can sit in any single packet of a track.
-//   - ffmpeg decodes the first and last quickDecodeSeconds cleanly, which
-//     catches wrong keys or garbage that spoils every frame.
-//
-// AAC and Dolby tracks get the first and last check only, so damage confined
-// to the middle of a lossy track passes.
+//     it can sit in any single packet of a track; because every ALAC frame is
+//     entropy-parsed end to end in Go, ALAC tracks skip the redundant ffmpeg
+//     ends decode below.
+//   - For non-ALAC (AAC and Dolby) tracks, ffmpeg decodes the first and last
+//     quickDecodeSeconds cleanly, which catches wrong keys or garbage that
+//     spoils every frame; damage confined to the middle of a lossy track passes.
 func (p *MP4Processor) checkIntegrityQuick(ctx context.Context, path string) error {
 	if err := checkSampleLayout(ctx, path); err != nil {
 		return err
+	}
+	if isALACOnlyMP4(path) {
+		return nil
 	}
 	return p.decodeTrackEnds(ctx, path)
 }

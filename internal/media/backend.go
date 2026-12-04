@@ -10,8 +10,10 @@ import (
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
+	"amdl/internal/limits"
 	"amdl/internal/wrapper"
 
+	"github.com/AMDL-Web/amcore-go/widevine"
 	"github.com/zhaarey/go-mp4tag"
 )
 
@@ -59,6 +61,9 @@ type mediaBackend interface {
 	// prepareKeys returns once the stream's keys are fetched, joining a fetch
 	// already in flight: the decrypt phase needs them now.
 	prepareKeys(ctx context.Context, songID string, keys []string) error
+	// prepareAACLCKeys acquires and parses the Widevine license keys for an
+	// AAC-LC track before a CPU decrypt permit is held.
+	prepareAACLCKeys(ctx context.Context, songID string, media aacLCMedia) ([]widevine.Key, error)
 	// decrypt decrypts req's input into the staged file, remuxing it into a
 	// progressive MP4 on the way.
 	decrypt(ctx context.Context, req decryptRequest, hooks decryptHooks) error
@@ -186,9 +191,10 @@ type decryptRequest struct {
 	size   int64
 	staged stagedFile
 	// keys are the enhanced codec's key URIs; aacLC carries AAC-LC's
-	// Widevine key.
-	keys  []string
-	aacLC aacLCMedia
+	// Widevine metadata and aacLCKeys carries pre-fetched Widevine keys.
+	keys      []string
+	aacLC     aacLCMedia
+	aacLCKeys []widevine.Key
 }
 
 // decryptHooks let the pipeline publish the decrypt stage's transitions at
@@ -321,18 +327,26 @@ func (m realMedia) decrypt(ctx context.Context, req decryptRequest, hooks decryp
 	return nil
 }
 
+func (m realMedia) prepareAACLCKeys(ctx context.Context, songID string, media aacLCMedia) ([]widevine.Key, error) {
+	challenge, parseLicense, err := newWidevineSession(media.KID)
+	if err != nil {
+		return nil, err
+	}
+	license, err := m.d.aacLCLicense(ctx, songID, base64.StdEncoding.EncodeToString(challenge), media.KeyURI)
+	if err != nil {
+		return nil, fmt.Errorf("request AAC-LC license: %w", err)
+	}
+	return parseWidevineLicenseKeys(license, parseLicense)
+}
+
 func (m realMedia) decryptAACLC(ctx context.Context, req decryptRequest, hooks decryptHooks) error {
-	challenge, parseLicense, err := newWidevineSession(req.aacLC.KID)
-	if err != nil {
-		return err
-	}
-	license, err := m.d.aacLCLicense(ctx, req.songID, base64.StdEncoding.EncodeToString(challenge), req.aacLC.KeyURI)
-	if err != nil {
-		return fmt.Errorf("request AAC-LC license: %w", err)
-	}
-	keys, err := parseWidevineLicenseKeys(license, parseLicense)
-	if err != nil {
-		return err
+	keys := req.aacLCKeys
+	if len(keys) == 0 {
+		var err error
+		keys, err = m.prepareAACLCKeys(ctx, req.songID, req.aacLC)
+		if err != nil {
+			return err
+		}
 	}
 	hooks.ready()
 	if err := m.d.mp4.decryptWidevineToFlatFile(ctx, req.input, keys, req.staged.path, hooks.afterInput); err != nil {
@@ -387,6 +401,9 @@ func (m realMedia) tag(ctx context.Context, staged stagedFile, song applemusic.S
 }
 
 func (m realMedia) rewriteLyrics(ctx context.Context, path, lyrics string) error {
+	if existing, ok := readMP4Lyrics(path); ok && existing == lyrics {
+		return nil
+	}
 	staged, cleanup, err := m.stage(encryptedMedia{})
 	if err != nil {
 		return err
@@ -401,11 +418,19 @@ func (m realMedia) rewriteLyrics(ctx context.Context, path, lyrics string) error
 	if err := writeMP4Tags(staged.path, &mp4tag.MP4Tags{Lyrics: lyrics}); err != nil {
 		return err
 	}
-	return finalizeToOutput(staged.path, path)
+	var commitLimit *limits.Semaphore
+	if m.d != nil {
+		commitLimit = m.d.commitLimit
+	}
+	return finalizeToOutputWithLimit(staged.path, path, commitLimit)
 }
 
 func (m realMedia) commit(staged stagedFile, outPath string) (int64, error) {
-	if err := finalizeToOutput(staged.path, outPath); err != nil {
+	var commitLimit *limits.Semaphore
+	if m.d != nil {
+		commitLimit = m.d.commitLimit
+	}
+	if err := finalizeToOutputWithLimit(staged.path, outPath, commitLimit); err != nil {
 		return 0, err
 	}
 	return outputFileSize(outPath), nil

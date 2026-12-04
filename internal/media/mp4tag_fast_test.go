@@ -1183,3 +1183,57 @@ func TestWriteMetadataMultiArtistTagsAndSeparator(t *testing.T) {
 		})
 	}
 }
+
+func TestRewriteLyricsSkipsUnchangedTrackAndUpdatesOnChange(t *testing.T) {
+	base := metadataTestMP4(bytes.Repeat([]byte("audio-data-"), 4096), false)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "track.m4a")
+	if err := os.WriteFile(path, base, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const initialLyrics = "[00:01.00]Hello\n[00:02.00]World"
+	if err := writeMP4Tags(path, &mp4tag.MP4Tags{Title: "Song", Lyrics: initialLyrics}); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := readMP4Lyrics(path); !ok || got != initialLyrics {
+		t.Fatalf("readMP4Lyrics = (%q, %v), want (%q, true)", got, ok, initialLyrics)
+	}
+
+	cfg := config.Default()
+	cfg.Download.TempDir = t.TempDir()
+	d := newTestDownloader(&Downloader{cfg: cfg})
+	m := realMedia{d: d}
+
+	beforeInfo, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.rewriteLyrics(context.Background(), path, initialLyrics); err != nil {
+		t.Fatalf("rewriteLyrics no-op: %v", err)
+	}
+	afterNoop, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(beforeInfo, afterNoop) {
+		t.Fatal("rewriteLyrics rewrote the file even though embedded lyrics matched")
+	}
+
+	const updatedLyrics = "[00:01.00]Updated\n[00:02.00]Lyrics"
+	if err := m.rewriteLyrics(context.Background(), path, updatedLyrics); err != nil {
+		t.Fatalf("rewriteLyrics update: %v", err)
+	}
+	afterUpdate, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.SameFile(beforeInfo, afterUpdate) {
+		t.Fatal("rewriteLyrics did not replace the file when lyrics changed")
+	}
+	if got, ok := readMP4Lyrics(path); !ok || got != updatedLyrics {
+		t.Fatalf("readMP4Lyrics after update = (%q, %v), want (%q, true)", got, ok, updatedLyrics)
+	}
+	if gotTitle := readTestMP4Tags(t, path).Title; gotTitle != "Song" {
+		t.Fatalf("title after rewriteLyrics = %q, want Song", gotTitle)
+	}
+}

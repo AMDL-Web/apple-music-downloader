@@ -226,7 +226,7 @@ func (c *CatalogClient) doWithWebAuth(ctx context.Context, r appleRequest) (*htt
 	if resp.StatusCode != http.StatusUnauthorized {
 		return resp, nil
 	}
-	resp.Body.Close()
+	drainAndClose(resp.Body)
 
 	c.webToken.invalidate(token)
 	token, err = c.webToken.get(ctx)
