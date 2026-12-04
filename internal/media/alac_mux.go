@@ -951,12 +951,54 @@ func (s *alacMuxSink) buildProgressiveMoov() (*mp4ff.MoovBox, error) {
 	moov := mp4ff.NewMoovBox()
 	moov.AddChild(&mvhd)
 	moov.AddChild(trak)
+	hasUdta := false
 	for _, child := range inMoov.Children {
 		if child.Type() == "udta" {
+			hasUdta = true
+			if udta, ok := child.(*mp4ff.UdtaBox); ok {
+				ensureUdtaMetadataShell(udta)
+			}
 			moov.AddChild(child)
 		}
 	}
+	if !hasUdta {
+		moov.AddChild(newMetadataUdtaBox())
+	}
 	return moov, nil
+}
+
+func newMetadataUdtaBox() *mp4ff.UdtaBox {
+	udta := &mp4ff.UdtaBox{}
+	udta.AddChild(newMetadataMetaBox())
+	return udta
+}
+
+func newMetadataMetaBox() *mp4ff.MetaBox {
+	hdlr := &mp4ff.HdlrBox{HandlerType: "mdir"}
+	hdlr.Reserved[0] = binary.BigEndian.Uint32([]byte("appl"))
+	meta := mp4ff.CreateMetaBox(0, hdlr)
+	meta.AddChild(&mp4ff.IlstBox{})
+	return meta
+}
+
+func ensureUdtaMetadataShell(udta *mp4ff.UdtaBox) {
+	var meta *mp4ff.MetaBox
+	for _, child := range udta.Children {
+		if box, ok := child.(*mp4ff.MetaBox); ok {
+			meta = box
+			break
+		}
+	}
+	if meta == nil {
+		udta.AddChild(newMetadataMetaBox())
+		return
+	}
+	for _, child := range meta.Children {
+		if child.Type() == "ilst" {
+			return
+		}
+	}
+	meta.AddChild(&mp4ff.IlstBox{})
 }
 
 func mulDivRound(val, num, den uint64) uint64 {

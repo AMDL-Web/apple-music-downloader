@@ -213,6 +213,107 @@ func TestALACProgressiveMuxBitExactParity(t *testing.T) {
 	}
 }
 
+func stripMoovUdtaForTest(t testing.TB, raw []byte) []byte {
+	t.Helper()
+	f, err := mp4ff.DecodeFile(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("DecodeFile before stripping udta: %v", err)
+	}
+	children := f.Init.Moov.Children[:0]
+	for _, child := range f.Init.Moov.Children {
+		if child.Type() != "udta" {
+			children = append(children, child)
+		}
+	}
+	f.Init.Moov.Children = children
+	var out bytes.Buffer
+	if err := f.Encode(&out); err != nil {
+		t.Fatalf("encode stream without udta: %v", err)
+	}
+	return out.Bytes()
+}
+
+func TestALACProgressiveMuxAddsMetadataShellWhenInitLacksUdta(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not available")
+	}
+	plain := stripMoovUdtaForTest(t, generateFragmentedALAC(t, "2", 44100, "s16p", "500000"))
+
+	tmp := t.TempDir()
+	outPath := filepath.Join(tmp, "no-input-udta.m4a")
+	cfg := config.Default()
+	cfg.Tools.FFmpeg = filepath.Join(tmp, "no-such-ffmpeg")
+	proc := newMP4Processor(cfg)
+	res, err := proc.produceToFlatALACFile(context.Background(), outPath, true,
+		func(dst io.Writer, check func([][]byte) bool, onFlush func()) error {
+			return ammp4.DecryptStream(context.Background(), bytes.NewReader(plain), dst, identityKeySource, ammp4.StreamOptions{
+				Mode:    ammp4.OutputPassthrough,
+				Check:   check,
+				OnFlush: onFlush,
+			})
+		}, nil)
+	if err != nil {
+		t.Fatalf("produceToFlatALACFile: %v", err)
+	}
+	if !res.usedPureGo || !res.check.verified || res.check.err != nil {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+
+	f, err := os.Open(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := mp4ff.DecodeFile(f)
+	_ = f.Close()
+	if err != nil {
+		t.Fatalf("DecodeFile(output): %v", err)
+	}
+	var udta *mp4ff.UdtaBox
+	for _, child := range decoded.Moov.Children {
+		if box, ok := child.(*mp4ff.UdtaBox); ok {
+			udta = box
+		}
+	}
+	if udta == nil {
+		t.Fatal("output moov has no udta metadata shell")
+	}
+	var meta *mp4ff.MetaBox
+	for _, child := range udta.Children {
+		if box, ok := child.(*mp4ff.MetaBox); ok {
+			meta = box
+		}
+	}
+	if meta == nil {
+		t.Fatal("output moov.udta has no meta box")
+	}
+	hasIlst := false
+	for _, child := range meta.Children {
+		if child.Type() == "ilst" {
+			hasIlst = true
+		}
+	}
+	if !hasIlst {
+		t.Fatal("output moov.udta.meta has no ilst box")
+	}
+
+	song := applemusic.Song{ID: "1490555703", Name: "nameless story", ArtistName: "岸田教団&THE明星ロケッツ", AlbumName: "nameless story EP", TrackNumber: 1}
+	if err := proc.writeMetadata(context.Background(), outPath, song, "[00:01.00]hello", nil); err != nil {
+		t.Fatalf("writeMetadata on output whose input init lacked udta: %v", err)
+	}
+	mp4f, err := mp4tag.Open(outPath)
+	if err != nil {
+		t.Fatalf("mp4tag.Open after metadata write: %v", err)
+	}
+	tags, err := mp4f.Read()
+	_ = mp4f.Close()
+	if err != nil {
+		t.Fatalf("mp4tag.Read after metadata write: %v", err)
+	}
+	if tags.Title != song.Name || tags.Lyrics != "[00:01.00]hello" {
+		t.Fatalf("unexpected tags: title=%q lyrics=%q", tags.Title, tags.Lyrics)
+	}
+}
+
 func TestALACProgressiveMuxInlineTerminatorRepair(t *testing.T) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not available")
