@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/domain"
@@ -251,7 +252,7 @@ func (p *keyPrefetch) end() {
 // fetched media one fragment at a time straight into ffmpeg, then verifies,
 // tags and commits the result (finalizeTrackOutput). The encrypted input is
 // the fetch phase's checkpoint in temp_dir.
-func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, item *domain.JobItem, song applemusic.Song, codec string, lyrics trackLyrics, cover []byte, outPath string, selected selectedDownloadMedia, reporter jobs.Reporter, set publishStage) error {
+func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, item *domain.JobItem, song applemusic.Song, codec string, lyrics trackLyrics, cover []byte, outPath string, selected selectedDownloadMedia, reporter jobs.Reporter, set publishStage, timings *trackTimings) error {
 	backend := d.backend()
 	input, inputSize, closeInput, err := selected.open()
 	if err != nil {
@@ -270,7 +271,11 @@ func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, 
 	// transfer started. A failed key is left to the session, which fetches the
 	// keys the fragments use and reports what went wrong.
 	set(domain.ItemWaitingDecrypt, "waiting for decryption key", nil)
+	keyStart := time.Now()
 	_ = backend.prepareKeys(ctx, song.ID, selected.info.Keys)
+	if timings != nil {
+		timings.keyWait += time.Since(keyStart)
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -280,6 +285,7 @@ func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, 
 		return err
 	}
 	set(domain.ItemDecrypting, "opening decrypt session", startDecrypt)
+	decStart := time.Now()
 	err = func() error {
 		defer releaseDecrypt()
 		return backend.decrypt(ctx, decryptRequest{
@@ -298,6 +304,9 @@ func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, 
 			afterInput: func() { set(domain.ItemRemuxing, "remuxing", decryptFrac(1)) },
 		})
 	}()
+	if timings != nil {
+		timings.decrypt += time.Since(decStart)
+	}
 	if err != nil {
 		return err
 	}
@@ -308,5 +317,6 @@ func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, 
 		job: job, item: item, reporter: reporter, song: song, codec: codec,
 		lyrics: lyrics, cover: cover, staged: staged, outPath: outPath,
 		labels: enhancedOutputLabels, allowALACRepair: codec == "alac",
+		timings: timings,
 	}, set)
 }

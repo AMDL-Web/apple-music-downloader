@@ -91,14 +91,26 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 	if len(plan.Slots) == 0 {
 		return nil
 	}
+	var (
+		coverDone   chan error
+		cancelCover context.CancelFunc
+	)
 	if plan.Scope == jobs.ScopeAudio {
-		if err := d.saveRecordCovers(ctx, job, parsed, resolved, record, reporter, false); err != nil {
-			return err
-		}
+		var coverCtx context.Context
+		coverCtx, cancelCover = context.WithCancel(ctx)
+		defer cancelCover()
+		coverDone = make(chan error, 1)
+		go func() {
+			coverDone <- d.saveRecordCovers(coverCtx, job, parsed, resolved, record, reporter, false)
+		}()
 	}
 
 	runs, err := d.slotRuns(job, plan, items, parsed, resolved, record, reporter)
 	if err != nil {
+		if cancelCover != nil {
+			cancelCover()
+			<-coverDone
+		}
 		return err
 	}
 	if plan.Scope == jobs.ScopeLyrics {
@@ -107,7 +119,7 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 		}
 	}
 	log := logging.FromContext(ctx, d.logger)
-	return runTrackTasks(ctx, log, len(runs), make([]bool, len(runs)), false, func(trackCtx context.Context, i int) error {
+	runErr := runTrackTasksBounded(ctx, log, len(runs), make([]bool, len(runs)), d.trackLookaheadLimit(), false, func(trackCtx context.Context, i int) error {
 		err := d.runLogged(trackCtx, runs[i])
 		if errors.As(err, new(slotUnavailableError)) {
 			// Not offered is an outcome, not a failure of the run.
@@ -115,6 +127,12 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 		}
 		return err
 	})
+	if coverDone != nil {
+		if coverErr := <-coverDone; runErr == nil && coverErr != nil {
+			return coverErr
+		}
+	}
+	return runErr
 }
 
 // resolveRecord makes the run's required read of its record and stores it

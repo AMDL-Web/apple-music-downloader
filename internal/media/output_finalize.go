@@ -10,12 +10,14 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 	"unicode/utf8"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/domain"
 	"amdl/internal/jobs"
+	"amdl/internal/limits"
 )
 
 // handleExistingOutput looks at outPath before anything is downloaded to it.
@@ -128,6 +130,7 @@ type trackOutput struct {
 	// allowALACRepair lets a failed integrity check try repairing malformed
 	// ALAC packet terminators before giving up.
 	allowALACRepair bool
+	timings         *trackTimings
 }
 
 // finalizeTrackOutput verifies, writes the lyrics sidecars, tags and commits a
@@ -137,6 +140,7 @@ type trackOutput struct {
 func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBackend, out trackOutput, set publishStage) error {
 	set(domain.ItemSaving, out.labels.saving, nil)
 	if d.cfg.Download.CheckIntegrity {
+		verifyStart := time.Now()
 		if err := d.verifyStaged(ctx, backend, out); err != nil {
 			if !out.allowALACRepair {
 				return fmt.Errorf("%s: %w", out.labels.integrityFailed, err)
@@ -146,6 +150,9 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 			if err := d.repairALACOutput(ctx, backend, out); err != nil {
 				return err
 			}
+		}
+		if out.timings != nil {
+			out.timings.verify += time.Since(verifyStart)
 		}
 		set(domain.ItemSaving, out.labels.verified, markVerified)
 	}
@@ -178,8 +185,12 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 		embedded = out.lyrics.lrc
 	}
 	set(domain.ItemTagging, out.labels.tagging, nil)
+	tagStart := time.Now()
 	if err := backend.tag(ctx, out.staged, out.song, embedded, out.cover); err != nil {
 		return fmt.Errorf("%s: %w", out.labels.tagFailed, err)
+	}
+	if out.timings != nil {
+		out.timings.tag += time.Since(tagStart)
 	}
 	set(domain.ItemTagging, out.labels.tagged, markTagged)
 	// Only ever expose a complete, tagged file at outPath (see
@@ -188,7 +199,11 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 	// at outPath is replaced in the same rename.
 	staged := out.staged
 	staged.codec = out.codec
+	commitStart := time.Now()
 	size, err := backend.commit(staged, out.outPath)
+	if out.timings != nil {
+		out.timings.commit += time.Since(commitStart)
+	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", out.labels.commitErr, err)
 	}
@@ -359,9 +374,19 @@ const maxStagingNameLen = 255
 // os.CreateTemp (0600) and ffmpeg, so without this the download could inherit an
 // owner-only mode instead of the world-readable one the direct-write path used.
 func finalizeToOutput(src, dst string) error {
+	return finalizeToOutputWithLimit(src, dst, nil)
+}
+
+func finalizeToOutputWithLimit(src, dst string, commitLimit *limits.Semaphore) error {
 	if err := os.Rename(src, dst); err != nil {
 		if !errors.Is(err, syscall.EXDEV) {
 			return err
+		}
+		if commitLimit != nil {
+			release, acqErr := commitLimit.Acquire(context.Background())
+			if acqErr == nil {
+				defer release()
+			}
 		}
 		if err := copyIntoPlace(src, dst); err != nil {
 			return err
@@ -483,6 +508,8 @@ func copyFile(src, dst string) error {
 		_ = out.Close()
 		return err
 	}
+	fadviseDontNeed(in)
+	fadviseDontNeed(out)
 	return out.Close()
 }
 

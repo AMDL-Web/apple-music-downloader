@@ -44,11 +44,8 @@ type CatalogClient struct {
 // the process lifetime.
 func NewCatalogClient(cfg config.CatalogConfig, logger *slog.Logger) *CatalogClient {
 	c := &CatalogClient{
-		cfg: cfg,
-		http: &http.Client{
-			Timeout:       30 * time.Second,
-			CheckRedirect: appleCheckRedirect,
-		},
+		cfg:                cfg,
+		http:               newCatalogHTTPClient(cfg.MaxParallelRequests),
 		logger:             logger,
 		gate:               limits.NewRequestGate(cfg.MaxParallelRequests, config.CatalogRequestsPerSecond, config.CatalogRequestBurst),
 		retryDelay:         defaultRetryDelay,
@@ -56,6 +53,21 @@ func NewCatalogClient(cfg config.CatalogConfig, logger *slog.Logger) *CatalogCli
 	}
 	c.webToken.fetch = c.scrapeWebToken
 	return c
+}
+
+func newCatalogHTTPClient(maxParallel int) *http.Client {
+	if maxParallel <= 0 {
+		maxParallel = 1
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConns = max(128, maxParallel*4)
+	transport.MaxIdleConnsPerHost = max(32, maxParallel*2)
+	transport.IdleConnTimeout = 90 * time.Second
+	return &http.Client{
+		Timeout:       30 * time.Second,
+		Transport:     transport,
+		CheckRedirect: appleCheckRedirect,
+	}
 }
 
 // RequestGate exposes the process-wide Apple small-request gate owned by this

@@ -133,6 +133,7 @@ func (g *RequestGate) DoWith429Retry(ctx context.Context, client *http.Client, r
 			return resp, nil
 		}
 		if resp.Body != nil {
+			_, _ = io.CopyN(io.Discard, resp.Body, 64<<10)
 			_ = resp.Body.Close()
 		}
 		req = next

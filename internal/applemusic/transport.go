@@ -202,7 +202,25 @@ const (
 	// maxErrorBodyExcerptBytes is how much of a non-2xx body a
 	// catalogRequestError keeps for log lines.
 	maxErrorBodyExcerptBytes int64 = 2048
+	// maxDrainResponseBytes caps how much of an unread non-2xx response body is
+	// drained before closing so HTTP/1.1 keep-alive connections can be reused.
+	maxDrainResponseBytes int64 = 64 << 10
 )
+
+func drainBody(r io.Reader) {
+	if r == nil {
+		return
+	}
+	_, _ = io.CopyN(io.Discard, r, maxDrainResponseBytes)
+}
+
+func drainAndClose(body io.ReadCloser) {
+	if body == nil {
+		return
+	}
+	drainBody(body)
+	_ = body.Close()
+}
 
 // ampAPIBase is the host every catalog read goes to.
 const ampAPIBase = "https://amp-api.music.apple.com"
@@ -235,6 +253,7 @@ func decodeCatalogResponse(resp *http.Response, out any) error {
 		// The body is only an excerpt for the error's UpstreamBody; a failed
 		// read leaves it shorter and changes nothing else.
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyExcerptBytes))
+		drainBody(resp.Body)
 		requestPath := ""
 		if resp.Request != nil && resp.Request.URL != nil {
 			requestPath = resp.Request.URL.Path

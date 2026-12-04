@@ -9,6 +9,8 @@ import (
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/wrapper"
+
+	"github.com/AMDL-Web/amcore-go/widevine"
 )
 
 // simulatedMedia is the simulate-mode backend. Catalog metadata and enhanced
@@ -99,6 +101,10 @@ func (simulatedMedia) prefetchKeys(context.Context, string, []string) error { re
 // waiting_decrypt as a real one does before it decrypts.
 func (simulatedMedia) prepareKeys(ctx context.Context, _ string, _ []string) error {
 	return simulatePause(ctx, simulatedKeyPause)
+}
+
+func (simulatedMedia) prepareAACLCKeys(ctx context.Context, _ string, _ aacLCMedia) ([]widevine.Key, error) {
+	return nil, simulatePause(ctx, simulatedKeyPause)
 }
 
 func (m simulatedMedia) decrypt(ctx context.Context, req decryptRequest, hooks decryptHooks) error {

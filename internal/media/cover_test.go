@@ -84,6 +84,94 @@ func TestCoverCacheCoalescesConcurrentFetches(t *testing.T) {
 	})
 }
 
+func TestCoverCacheSharesWaiterCancellationSafely(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		upstreamCanceled := make(chan struct{}, 1)
+		catalog, calls := coverCatalog(func(ctx context.Context, _, _, _ string) ([]byte, error) {
+			select {
+			case <-ctx.Done():
+				upstreamCanceled <- struct{}{}
+				return nil, ctx.Err()
+			case <-release:
+				return []byte("shared-art"), nil
+			}
+		})
+		cache := newCoverCache(catalog)
+
+		ctx1, cancel1 := context.WithCancel(t.Context())
+		ctx2, cancel2 := context.WithCancel(t.Context())
+		defer cancel2()
+
+		err1 := make(chan error, 1)
+		type res struct {
+			data []byte
+			err  error
+		}
+		res2 := make(chan res, 1)
+		go func() {
+			_, err := cache.fetch(ctx1, []string{"art-shared"}, "jpg", "5000x5000")
+			err1 <- err
+		}()
+		go func() {
+			data, err := cache.fetch(ctx2, []string{"art-shared"}, "jpg", "5000x5000")
+			res2 <- res{data: data, err: err}
+		}()
+		synctest.Wait()
+
+		// Cancelling the first waiter must not cancel the shared fetch while
+		// another waiter still needs it.
+		cancel1()
+		if err := <-err1; !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled waiter err = %v, want context.Canceled", err)
+		}
+		synctest.Wait()
+		select {
+		case <-upstreamCanceled:
+			t.Fatal("upstream fetch was canceled while a second waiter was still waiting")
+		default:
+		}
+
+		close(release)
+		r2 := <-res2
+		if r2.err != nil || !bytes.Equal(r2.data, []byte("shared-art")) {
+			t.Fatalf("surviving waiter = %q, %v; want shared-art", r2.data, r2.err)
+		}
+		if got := calls.count("cover art-shared jpg 5000x5000"); got != 1 {
+			t.Fatalf("cover requests = %d, want 1", got)
+		}
+	})
+
+	synctest.Test(t, func(t *testing.T) {
+		upstreamCanceled := make(chan struct{}, 1)
+		catalog, _ := coverCatalog(func(ctx context.Context, _, _, _ string) ([]byte, error) {
+			<-ctx.Done()
+			upstreamCanceled <- struct{}{}
+			return nil, ctx.Err()
+		})
+		cache := newCoverCache(catalog)
+
+		ctx1, cancel1 := context.WithCancel(t.Context())
+		ctx2, cancel2 := context.WithCancel(t.Context())
+		done := make(chan error, 2)
+		for _, ctx := range []context.Context{ctx1, ctx2} {
+			go func() {
+				_, err := cache.fetch(ctx, []string{"art-abort"}, "jpg", "5000x5000")
+				done <- err
+			}()
+		}
+		synctest.Wait()
+		cancel1()
+		cancel2()
+		for range 2 {
+			if err := <-done; !errors.Is(err, context.Canceled) {
+				t.Fatalf("waiter err = %v, want context.Canceled", err)
+			}
+		}
+		<-upstreamCanceled
+	})
+}
+
 func TestCoverCacheSharesFallbackCandidate(t *testing.T) {
 	catalog, calls := coverCatalog(func(_ context.Context, url, _, _ string) ([]byte, error) {
 		if url == "track-art" {

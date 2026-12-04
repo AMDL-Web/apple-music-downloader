@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime/debug"
+	"time"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
@@ -121,6 +122,22 @@ type trackRun struct {
 	enriched bool
 	cover    []byte
 	lyrics   trackLyrics
+	timings  trackTimings
+}
+
+// trackTimings records per-stage wall durations for debug performance
+// telemetry emitted when a track finishes.
+type trackTimings struct {
+	startedAt    time.Time
+	resolve      time.Duration
+	selectStream time.Duration
+	enrich       time.Duration
+	keyWait      time.Duration
+	download     time.Duration
+	decrypt      time.Duration
+	verify       time.Duration
+	tag          time.Duration
+	commit       time.Duration
 }
 
 func (d *Downloader) newTrackRun(job domain.Job, item domain.JobItem, initial applemusic.Song, target trackTarget, metadata *trackMetadataResolver, reporter jobs.Reporter) *trackRun {
@@ -138,7 +155,11 @@ func (d *Downloader) newTrackRun(job domain.Job, item domain.JobItem, initial ap
 // record run, reports the slot's outcome. A panic anywhere in the pipeline
 // fails this item instead of the process.
 func (r *trackRun) run(ctx context.Context) (err error) {
-	defer r.output.release()
+	r.timings.startedAt = time.Now()
+	defer func() {
+		r.cover = nil
+		r.output.release()
+	}()
 	defer func() {
 		if p := recover(); p != nil {
 			logging.FromContext(ctx, r.d.logger).Error("track pipeline panicked",
@@ -242,9 +263,11 @@ func (r *trackRun) process(ctx context.Context) error {
 	}
 	set := r.stageSetter(ctx)
 	set(domain.ItemResolving, "resolving metadata", nil)
+	resolveStart := time.Now()
 	if err := r.resolveMetadata(ctx); err != nil {
 		return err
 	}
+	r.timings.resolve += time.Since(resolveStart)
 	r.saveStandaloneCovers(ctx)
 	if err := r.media.requireTools(ctx); err != nil {
 		return err
@@ -384,12 +407,14 @@ func (r *trackRun) enrich(ctx context.Context, resume func()) error {
 	if r.enriched {
 		return nil
 	}
+	start := time.Now()
 	if err := r.fetchCover(ctx); err != nil {
 		return err
 	}
 	if err := r.fetchLyrics(ctx); err != nil {
 		return err
 	}
+	r.timings.enrich += time.Since(start)
 	r.enriched = true
 	resume()
 	return nil

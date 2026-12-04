@@ -455,15 +455,33 @@ func TestQuickIntegrityStopsWhenCancelled(t *testing.T) {
 	}
 }
 
-// ffmpeg that is not installed fails the check; an integrity check that cannot
-// run must never pass a file.
+// ffmpeg that is not installed fails the check on codecs that decode track ends
+// with ffmpeg; an integrity check that cannot run must never pass a file.
 func TestQuickIntegrityFailsWhenFFmpegIsMissing(t *testing.T) {
-	path := quickTestALACOf(t, 2)
+	path := quickTestAAC(t, 2)
 	cfg := config.Default()
 	cfg.Tools.FFmpeg = "amdl-no-such-ffmpeg"
 	err := newMP4Processor(cfg).checkIntegrityQuick(context.Background(), path)
 	if !errors.Is(err, exec.ErrNotFound) {
 		t.Fatalf("quick check without ffmpeg = %v, want exec.ErrNotFound", err)
+	}
+}
+
+// ALAC-only files are already checked packet-by-packet by VerifyMP4FileLayout
+// (container + stbl + full Rice scan + END tag), so quick mode does not spawn
+// ffmpeg and still rejects corrupted packets.
+func TestQuickIntegrityALACSkipsFFmpegAndRejectsCorrupt(t *testing.T) {
+	path := quickTestALACOf(t, 2)
+	cfg := config.Default()
+	cfg.Tools.FFmpeg = "amdl-no-such-ffmpeg"
+	p := newMP4Processor(cfg)
+	if err := p.checkIntegrityQuick(context.Background(), path); err != nil {
+		t.Fatalf("quick check on clean ALAC without ffmpeg = %v, want nil", err)
+	}
+	f := loadQuickFixture(t, path)
+	corrupt := f.save(t, f.damaged(func(d []byte) { garble(d, f.locs[0]) }))
+	if err := p.checkIntegrityQuick(context.Background(), corrupt); err == nil {
+		t.Fatal("quick check passed a garbled ALAC packet without ffmpeg")
 	}
 }
 

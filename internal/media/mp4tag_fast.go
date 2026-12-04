@@ -455,6 +455,94 @@ func readMP4CatalogIDAtomFromReader(r io.ReaderAt, fileSize int64) []byte {
 	return nil
 }
 
+const maxReadableLyricsAtomBytes = 4 << 20
+
+// readMP4Lyrics reads the embedded iTunes lyrics atom (moov.udta.meta.ilst.©lyr)
+// directly via ReadAt without loading the full moov box or embedded artwork.
+// ok is true when the file's MP4 box structure was read cleanly (returning ""
+// when no ©lyr atom is present); ok is false on unreadable/non-standard layouts.
+func readMP4Lyrics(path string) (lyrics string, ok bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", false
+	}
+	defer f.Close()
+	stat, err := f.Stat()
+	if err != nil {
+		return "", false
+	}
+	boxes, err := readTopLevelMP4Boxes(f, stat.Size())
+	if err != nil {
+		return "", false
+	}
+	var (
+		moov    topLevelMP4Box
+		hasMoov bool
+	)
+	for _, box := range boxes {
+		if box.typ == "moov" {
+			moov, hasMoov = box, true
+			break
+		}
+	}
+	if !hasMoov {
+		return "", false
+	}
+	udtaStart, udtaEnd, udtaHdr, found, err := findMP4ChildBoxAt(f, moov.start+moov.headerSize, moov.start+moov.size, "udta")
+	if err != nil {
+		return "", false
+	}
+	if !found {
+		return "", true
+	}
+	metaStart, metaEnd, metaHdr, found, err := findMP4ChildBoxAt(f, udtaStart+udtaHdr, udtaEnd, "meta")
+	if err != nil {
+		return "", false
+	}
+	if !found {
+		return "", true
+	}
+	if metaStart+metaHdr+4 > metaEnd {
+		return "", false
+	}
+	ilstStart, ilstEnd, ilstHdr, found, err := findMP4ChildBoxAt(f, metaStart+metaHdr+4, metaEnd, "ilst")
+	if err != nil {
+		return "", false
+	}
+	if !found {
+		return "", true
+	}
+	// iTunes lyrics atom type is ISO-8859-1 "©lyr" (0xA9, 'l', 'y', 'r').
+	lyrStart, lyrEnd, lyrHdr, found, err := findMP4ChildBoxAt(f, ilstStart+ilstHdr, ilstEnd, "\xa9lyr")
+	if err != nil {
+		return "", false
+	}
+	if !found {
+		return "", true
+	}
+	dataStart, dataEnd, dataHdr, found, err := findMP4ChildBoxAt(f, lyrStart+lyrHdr, lyrEnd, "data")
+	if err != nil || !found {
+		return "", false
+	}
+	payloadStart := dataStart + dataHdr + 8
+	if payloadStart > dataEnd || dataEnd-payloadStart > maxReadableLyricsAtomBytes {
+		return "", false
+	}
+	var typeBuf [4]byte
+	if _, err := f.ReadAt(typeBuf[:], dataStart+dataHdr); err != nil {
+		return "", false
+	}
+	// Type 1 is UTF-8 text; let non-UTF-8 encodings fall through to go-mp4tag.
+	if binary.BigEndian.Uint32(typeBuf[:]) != 1 {
+		return "", false
+	}
+	buf := make([]byte, dataEnd-payloadStart)
+	if _, err := io.ReadFull(io.NewSectionReader(f, payloadStart, int64(len(buf))), buf); err != nil {
+		return "", false
+	}
+	return string(buf), true
+}
+
 func findMP4ChildBoxAt(r io.ReaderAt, start, end int64, target string) (boxStart, boxEnd, headerSize int64, ok bool, err error) {
 	for off := start; off < end; {
 		if end-off < 8 {

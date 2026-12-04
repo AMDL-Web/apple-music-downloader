@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"amdl/internal/applemusic"
+	"amdl/internal/sysproc"
 )
 
 type coverCacheKey struct {
@@ -18,6 +19,8 @@ type coverCacheKey struct {
 type coverCacheResult struct {
 	key      coverCacheKey
 	done     chan struct{}
+	cancel   context.CancelFunc
+	waiters  int
 	data     []byte
 	err      error
 	complete bool
@@ -28,11 +31,24 @@ type coverFetcher interface {
 	FetchCover(context.Context, []string, string, string) ([]byte, error)
 }
 
-const defaultCoverCacheBytes int64 = 64 << 20
+const (
+	defaultCoverCacheBytes     int64 = 24 << 20
+	constrainedCoverCacheBytes int64 = 12 << 20
+	constrainedCgroupThreshold int64 = 768 << 20
+)
 
-// coverCache is scoped to one download job. Successful artwork bytes remain
-// immutable and are shared by embedded and standalone cover consumers;
-// failures are removed so the normal retry envelope can make another request.
+func coverCacheLimitBytes() int64 {
+	if limit, ok := sysproc.CgroupMemoryLimit(); ok && limit <= constrainedCgroupThreshold {
+		return constrainedCoverCacheBytes
+	}
+	return defaultCoverCacheBytes
+}
+
+// coverCache deduplicates and bounds artwork fetches across jobs. Successful
+// artwork bytes remain immutable and are shared by embedded and standalone
+// cover consumers; failures are removed so retries can try again. In-flight
+// fetches stay alive as long as at least one waiter remains, so cancelling one
+// job never aborts another job waiting on the same cover.
 type coverCache struct {
 	fetcher coverFetcher
 
@@ -44,7 +60,7 @@ type coverCache struct {
 }
 
 func newCoverCache(fetcher coverFetcher) *coverCache {
-	return newCoverCacheWithLimit(fetcher, defaultCoverCacheBytes)
+	return newCoverCacheWithLimit(fetcher, coverCacheLimitBytes())
 }
 
 func newCoverCacheWithLimit(fetcher coverFetcher, maxBytes int64) *coverCache {
@@ -71,6 +87,9 @@ func (c *coverCache) fetch(ctx context.Context, artworkURLs []string, format, si
 			return data, nil
 		}
 		lastErr = err
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 	}
 	if !tried {
 		return nil, fmt.Errorf("no artwork url available")
@@ -79,31 +98,42 @@ func (c *coverCache) fetch(ctx context.Context, artworkURLs []string, format, si
 }
 
 func (c *coverCache) fetchOne(ctx context.Context, key coverCacheKey) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	c.mu.Lock()
 	if pending, ok := c.results[key]; ok {
-		if pending.complete && pending.element != nil {
-			c.lru.MoveToBack(pending.element)
+		if pending.complete {
+			if pending.element != nil {
+				c.lru.MoveToBack(pending.element)
+			}
+			data, err := pending.data, pending.err
+			c.mu.Unlock()
+			return data, err
 		}
+		pending.waiters++
 		c.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-pending.done:
-			return pending.data, pending.err
-		}
+		return c.wait(ctx, pending)
 	}
-	pending := &coverCacheResult{key: key, done: make(chan struct{})}
+	fetchCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	pending := &coverCacheResult{key: key, done: make(chan struct{}), cancel: cancel, waiters: 1}
 	c.results[key] = pending
 	c.mu.Unlock()
 
-	data, err := c.fetcher.FetchCover(ctx, []string{key.url}, key.format, key.size)
+	go c.runFetch(fetchCtx, pending)
+	return c.wait(ctx, pending)
+}
+
+func (c *coverCache) runFetch(fetchCtx context.Context, pending *coverCacheResult) {
+	defer pending.cancel()
+	data, err := c.fetcher.FetchCover(fetchCtx, []string{pending.key.url}, pending.key.format, pending.key.size)
 	c.mu.Lock()
 	pending.data = data
 	pending.err = err
 	pending.complete = true
 	if err != nil {
-		if c.results[key] == pending {
-			delete(c.results, key)
+		if c.results[pending.key] == pending {
+			delete(c.results, pending.key)
 		}
 	} else {
 		pending.element = c.lru.PushBack(pending)
@@ -112,7 +142,21 @@ func (c *coverCache) fetchOne(ctx context.Context, key coverCacheKey) ([]byte, e
 	}
 	close(pending.done)
 	c.mu.Unlock()
-	return data, err
+}
+
+func (c *coverCache) wait(ctx context.Context, pending *coverCacheResult) ([]byte, error) {
+	select {
+	case <-pending.done:
+		return pending.data, pending.err
+	case <-ctx.Done():
+		c.mu.Lock()
+		pending.waiters--
+		if pending.waiters == 0 && !pending.complete {
+			pending.cancel()
+		}
+		c.mu.Unlock()
+		return nil, ctx.Err()
+	}
 }
 
 func (c *coverCache) evict() {
