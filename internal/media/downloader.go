@@ -54,6 +54,7 @@ type Downloader struct {
 	decryptLimit  *limits.Semaphore
 	inFlightLimit *limits.Semaphore
 	commitLimit   *limits.Semaphore
+	segmentPool   *segmentPool
 	requestGate   *limits.RequestGate
 	// deviceManifests is shared like the limiters above: a manifest one job
 	// asked the wrapper for serves every other job.
@@ -130,6 +131,7 @@ func NewDownloaderFrom(store *config.Store, tokens *usertoken.Provider, catalog 
 		decryptLimit:     limits.NewSemaphore(config.MaxParallelDecrypts),
 		inFlightLimit:    limits.NewSemaphore(cfg.Download.MaxParallelDownloads + config.MaxParallelDecrypts),
 		commitLimit:      limits.NewSemaphore(maxParallelCrossFSCommits),
+		segmentPool:      newSegmentPool(cfg.Download.MaxParallelDownloads),
 		deviceManifests:  newDeviceManifestCache(),
 		lyricsTokens:     newLyricsTokenState(),
 		simulatedOutputs: newOutputSet(),
