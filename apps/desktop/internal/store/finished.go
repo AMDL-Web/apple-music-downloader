@@ -11,6 +11,10 @@ import (
 // last first, each record once by its latest run: the queue shows it large
 // while nothing downloads, and the ones before it as a row of covers.
 func (s *Store) Finished() []*Job {
+	key := s.jobsStamp()
+	if s.finishedValid && s.finishedKey == key {
+		return s.finishedCache
+	}
 	var out []*Job
 	for _, j := range s.Jobs {
 		if j.Status == domain.JobCompleted {
@@ -20,18 +24,29 @@ func (s *Store) Finished() []*Job {
 	// The feed lists jobs by creation, so a job retried long after it was
 	// added would otherwise sit far down.
 	sort.SliceStable(out, func(a, b int) bool { return finishedAt(out[a]).After(finishedAt(out[b])) })
-	// The queue reads this every frame: the runs are compared in place
-	// rather than by a key built for each.
 	kept := out[:0]
-next:
-	for _, j := range out {
-		for _, k := range kept {
-			if sameTarget(j, k) {
-				continue next
+	if len(out) > 8 {
+		seen := make(map[string]struct{}, len(out))
+		for _, j := range out {
+			t := j.Target()
+			if _, ok := seen[t]; ok {
+				continue
 			}
+			seen[t] = struct{}{}
+			kept = append(kept, j)
 		}
-		kept = append(kept, j)
+	} else {
+	next:
+		for _, j := range out {
+			for _, k := range kept {
+				if sameTarget(j, k) {
+					continue next
+				}
+			}
+			kept = append(kept, j)
+		}
 	}
+	s.finishedKey, s.finishedValid, s.finishedCache = key, true, kept
 	return kept
 }
 
@@ -62,13 +77,23 @@ func finishedAt(j *Job) time.Time {
 
 // WantTracks reads the tracks of j, which the feed lists without them,
 // once: the latest download shows its quality, size and folder from them.
+// Concurrency is bounded by tracksSem so fast scrolling never bursts hundreds
+// of simultaneous GET /downloads/{id} requests.
 func (s *Store) WantTracks(j *Job) {
 	if len(j.Items) > 0 || s.tracksRead[j.ID] || s.client == nil {
 		return
 	}
 	s.tracksRead[j.ID] = true
-	id, c, ctx := j.ID, s.client, s.ctx
+	id, c, ctx, sem := j.ID, s.client, s.ctx, s.tracksSem
 	go func() {
+		if sem != nil {
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+		}
 		d, err := c.Download(ctx, id)
 		s.postIf(ctx, func() {
 			// The hero leaves its facts out rather than show an error.

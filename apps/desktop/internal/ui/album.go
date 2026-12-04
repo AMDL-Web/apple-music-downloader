@@ -121,9 +121,19 @@ func runListed(j *store.Job, items []domain.JobItem) bool {
 	return j.Type == "song" || j.TotalItems > 0 && len(items) >= j.TotalItems
 }
 
-// albumTracks lists the album's songs by disc: in the state the page's
-// download gives each, else the album's mark through a download the feed
-// does not hold, and a song's own download.
+// albumListState resets the virtualized album track list's scroll state when
+// switching to a different album or job.
+func (a *App) albumListState(key string) *ui.ListState {
+	if a.albumListKey != key {
+		a.albumListKey = key
+		a.albumList = ui.ListState{}
+	}
+	return &a.albumList
+}
+
+// albumTracks lists the album's songs by disc using a virtualized ui.List so
+// long albums and playlists only build visible rows each frame, with O(1)
+// AdamID lookup into the active job's items.
 func (a *App) albumTracks(c *ui.Context, k *Tokens, j *store.Job, items []domain.JobItem, accent ui.Color, bar float32) {
 	s := a.Store
 	p := &s.Search.Album
@@ -140,27 +150,86 @@ func (a *App) albumTracks(c *ui.Context, k *Tokens, j *store.Job, items []domain
 		}
 	}
 	listed := runListed(run, items)
-	lines := make([]trackMark, len(al.Tracks))
-	for i, t := range al.Tracks {
-		lines[i].mark, lines[i].item = s.TrackMark(t, mark, items)
+	var byAdam map[string]*domain.JobItem
+	if len(items) > 0 {
+		byAdam = make(map[string]*domain.JobItem, len(items))
+		for i := range items {
+			if id := items[i].AdamID; id != "" {
+				if _, exists := byAdam[id]; !exists {
+					byAdam[id] = &items[i]
+				}
+			}
+		}
+	}
+	itemOf := func(id string) *domain.JobItem {
+		if byAdam == nil {
+			return nil
+		}
+		return byAdam[id]
 	}
 	discs := al.DiscCount > 1
 	still := a.listStill(c)
-	a.scrollArea(c, "album", scrollGutter, func() {
+	st := a.scrollState(c, "album")
+	listState := a.albumListState("album:" + p.ID)
+
+	type albumRow struct {
+		disc  int
+		first bool
+		track int
+	}
+	var rows []albumRow
+	count := len(al.Tracks)
+	if discs {
+		rows = make([]albumRow, 0, len(al.Tracks)+al.DiscCount)
 		for i, t := range al.Tracks {
-			if discs && (i == 0 || t.DiscNumber != al.Tracks[i-1].DiscNumber) {
-				top := float32(4)
-				if i > 0 {
-					top = 18
-				}
-				ui.Row(c.Key(fmt.Sprint("disc", t.DiscNumber))).Height(28).PaddingStart(trackLead).Margin(top, 0, 2, 0).AlignItems(ui.Center).Children(func() {
-					label(c, k, fmt.Sprintf("Disc %d", t.DiscNumber))
-				})
+			if i == 0 || t.DiscNumber != al.Tracks[i-1].DiscNumber {
+				rows = append(rows, albumRow{disc: t.DiscNumber, first: i == 0, track: -1})
 			}
-			nextLit := i+1 < len(lines) && lines[i+1].lit()
-			a.trackLine(c, k, t, al.ArtistName, mark, listed, lines[i], nextLit, accent, bar, still)
+			rows = append(rows, albumRow{track: i})
 		}
-	}).Grow(1)
+		count = len(rows)
+	}
+
+	ui.Box(c.Key("album-area")).Grow(1).MinHeight(0).Children(func() {
+		list := ui.List(c.Key("album"), listState, count, func(idx int) {
+			ui.Column(c).FillWidth().Padding(0, scrollGutter, 0, 0).Children(func() {
+				if discs {
+					r := rows[idx]
+					if r.track < 0 {
+						top := float32(18)
+						if r.first {
+							top = 4
+						}
+						ui.Row(c.Key(fmt.Sprint("disc", r.disc))).Height(28).PaddingStart(trackLead).Margin(top, 0, 2, 0).AlignItems(ui.Center).Children(func() {
+							label(c, k, fmt.Sprintf("Disc %d", r.disc))
+						})
+						return
+					}
+					idx = r.track
+				}
+				t := al.Tracks[idx]
+				var m trackMark
+				m.mark, m.item = s.TrackMarkWith(t, mark, itemOf(t.ID))
+				nextLit := false
+				if idx+1 < len(al.Tracks) {
+					if nit := itemOf(al.Tracks[idx+1].ID); nit != nil && trackLit(nit) {
+						nextLit = true
+					}
+				}
+				a.trackLine(c, k, t, al.ArtistName, mark, listed, m, nextLit, accent, bar, still)
+			})
+		}).Absolute().Top(0).Left(0).Right(0).Bottom(0).ItemKey(func(idx int) any {
+			if discs {
+				r := rows[idx]
+				if r.track < 0 {
+					return fmt.Sprint("disc", r.disc)
+				}
+				return al.Tracks[r.track].ID
+			}
+			return al.Tracks[idx].ID
+		}).TrackScroll(st)
+		a.fadeEdges(list, st)
+	})
 }
 
 // albumFacts are what the album screen shows of an album: the album once

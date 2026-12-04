@@ -166,16 +166,26 @@ func stageWidth(page float32) float32 {
 	return min(max((page-640)*0.5, 100), 300)
 }
 
-// trackList lists a download's own tracks, as the album's songs are
-// listed until the album is read, or where it is not an album's.
+// trackList lists a download's own tracks using a virtualized ui.List, as
+// the album's songs are listed until the album is read, or where it is not
+// an album's.
 func (a *App) trackList(c *ui.Context, k *Tokens, items []domain.JobItem, accent ui.Color, bar float32) {
 	still := a.listStill(c)
-	a.scrollArea(c, "album", scrollGutter, func() {
-		for i := range items {
-			next := i+1 < len(items) && trackLit(&items[i+1])
-			a.trackRow(c, k, &items[i], accent, bar, next, still)
-		}
-	}).Grow(1)
+	st := a.scrollState(c, "album")
+	listKey := "items"
+	if len(items) > 0 {
+		listKey = "items:" + items[0].JobID
+	}
+	listState := a.albumListState(listKey)
+	ui.Box(c.Key("album-area")).Grow(1).MinHeight(0).Children(func() {
+		list := ui.List(c.Key("album"), listState, len(items), func(i int) {
+			ui.Column(c).FillWidth().Padding(0, scrollGutter, 0, 0).Children(func() {
+				next := i+1 < len(items) && trackLit(&items[i+1])
+				a.trackRow(c, k, &items[i], accent, bar, next, still)
+			})
+		}).Absolute().Top(0).Left(0).Right(0).Bottom(0).ItemKey(func(i int) any { return items[i].ID }).TrackScroll(st)
+		a.fadeEdges(list, st)
+	})
 }
 
 // itemRunning reports whether a track is in the pipeline now.

@@ -65,7 +65,7 @@ func newDecoder(ffmpeg, file string, w, h int, fps float64) (*decoder, error) {
 }
 
 func (d *decoder) start() error {
-	cmd := exec.Command(d.ffmpeg, "-nostdin", "-v", "error", "-stream_loop", "-1", "-i", d.file,
+	cmd := exec.Command(d.ffmpeg, "-nostdin", "-threads", "2", "-v", "error", "-stream_loop", "-1", "-i", d.file,
 		"-an", "-vf", "scale="+strconv.Itoa(d.w)+":"+strconv.Itoa(d.h), "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1")
 	sysproc.NoConsole(cmd)
 	out, err := cmd.StdoutPipe()

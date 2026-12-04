@@ -10,7 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	_ "image/jpeg"
+	"image/jpeg"
 	_ "image/png"
 	"io"
 	"log/slog"
@@ -427,34 +427,51 @@ func (c *Cache) load(ctx context.Context, url string) (ui.ImageSource, int, erro
 	if err := ctx.Err(); err != nil {
 		return nil, status, err
 	}
-	img, err := decode(data)
+	img, resized, err := decodeAndFit(data)
 	if err != nil {
 		return nil, status, err
 	}
-	c.disk.put(keyOf(url), data)
+	if len(resized) > 0 {
+		c.disk.put(keyOf(url), resized)
+	} else {
+		c.disk.put(keyOf(url), data)
+	}
 	return img, status, nil
 }
 
 // decode decodes a cover, no larger than maxSide on its longer side.
 func decode(data []byte) (ui.ImageSource, error) {
+	img, _, err := decodeAndFit(data)
+	return img, err
+}
+
+// decodeAndFit decodes a cover, scaling down images larger than maxSide on
+// their longer side and returning a JPEG-encoded resized copy when smaller
+// than the original upload so the disk cache skips future downscaling.
+func decodeAndFit(data []byte) (ui.ImageSource, []byte, error) {
 	img, err := ui.DecodeImage(data)
 	b, ok := img.(*ui.Bitmap)
 	if err != nil || !ok {
-		return img, err
+		return img, nil, err
 	}
 	w, h := b.Size()
 	if max(w, h) <= maxSide {
-		return img, nil
+		return img, nil, nil
 	}
 	src, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		// A format only the view decodes shows at its own size.
-		return img, nil
+		return img, nil, nil
 	}
 	f := float64(maxSide) / float64(max(w, h))
 	dst := image.NewRGBA(image.Rect(0, 0, max(1, int(float64(w)*f)), max(1, int(float64(h)*f))))
 	draw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Src, nil)
-	return ui.NewBitmap(dst), nil
+	var buf bytes.Buffer
+	var resized []byte
+	if jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 90}) == nil && buf.Len() < len(data) {
+		resized = buf.Bytes()
+	}
+	return ui.NewBitmap(dst), resized, nil
 }
 
 // part is what a download that gave up had received of a picture, and the
@@ -586,6 +603,22 @@ func (c *Cache) sweep(now time.Time) {
 		c.bytes -= c.entries[k].bytes
 		delete(c.entries, k)
 	}
+}
+
+// ReleaseDecoded drops all decoded covers from RAM and cancels queued or
+// in-flight fetches, keeping the disk cache intact so reopening a hidden window
+// decodes from disk. Call on the UI thread (for example when hiding to tray).
+func (c *Cache) ReleaseDecoded() {
+	c.queue = nil
+	c.pumpNext = false
+	for k, e := range c.entries {
+		if e.cancel != nil {
+			e.cancel()
+			e.cancel = nil
+		}
+		delete(c.entries, k)
+	}
+	c.bytes = 0
 }
 
 // decodedBytes is what img takes decoded: four bytes a pixel, and a third

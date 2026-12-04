@@ -410,8 +410,8 @@ func (a *App) hookDialog(c *ui.Context, k *Tokens) {
 			if picking {
 				return
 			}
-			verb := map[bool]string{true: "Add", false: "Save"}[d.editing == ""]
-			adding := map[bool]string{true: "Adding…", false: "Saving…"}[d.editing == ""]
+			verb := pick(d.editing == "", "Add", "Save")
+			adding := pick(d.editing == "", "Adding…", "Saving…")
 			slow := waited(c, d.busy, d.since)
 			if slow {
 				verb = adding

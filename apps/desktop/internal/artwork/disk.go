@@ -3,6 +3,7 @@ package artwork
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -11,10 +12,15 @@ import (
 	"time"
 )
 
-// diskLimit is how much the disk cache keeps; the oldest-used covers go
-// first. Apple's CDN lets covers be cached for half a year, so a cover is
-// fetched once and read from here on later launches.
-const diskLimit = 256 << 20
+const (
+	// diskLimit is how much the disk cache keeps; the oldest-used covers go
+	// first. Apple's CDN lets covers be cached for half a year, so a cover is
+	// fetched once and read from here on later launches.
+	diskLimit = 256 << 20
+	// touchEvery throttles mtime updates on disk cache hits so scrolling does
+	// not churn filesystem metadata on every read.
+	touchEvery = time.Hour
+)
 
 // diskCache keeps fetched cover bytes, one file per URL. A nil *diskCache
 // keeps nothing.
@@ -58,12 +64,22 @@ func (d *diskCache) get(url string) ([]byte, bool) {
 		return nil, false
 	}
 	p := d.path(url)
-	data, err := os.ReadFile(p)
+	f, err := os.Open(p)
 	if err != nil {
 		return nil, false
 	}
-	now := time.Now()
-	_ = os.Chtimes(p, now, now) // marks it used for trim
+	info, statErr := f.Stat()
+	data, err := io.ReadAll(f)
+	_ = f.Close()
+	if err != nil {
+		return nil, false
+	}
+	if statErr == nil {
+		now := time.Now()
+		if now.Sub(info.ModTime()) >= touchEvery {
+			_ = os.Chtimes(p, now, now) // marks it used for trim
+		}
+	}
 	return data, true
 }
 

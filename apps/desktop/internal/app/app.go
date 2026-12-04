@@ -249,10 +249,19 @@ func (a *App) ready() {
 	a.store.SetNotifier(a.shell)
 	a.win.OnClose(func(e *mygo.CloseEvent) {
 		// With a tray icon, closing the window keeps downloads and their
-		// notifications going; the tray's Quit ends the app.
+		// notifications going; the tray's Quit ends the app. Release decoded
+		// artwork and stop motion video players while the window is hidden.
 		if !a.quitting && a.shell.HasTray() {
 			e.PreventDefault()
 			a.win.Hide()
+			if a.view != nil {
+				if a.view.Art != nil {
+					a.view.Art.ReleaseDecoded()
+				}
+				if a.view.Motion != nil {
+					a.view.Motion.StopAll()
+				}
+			}
 		}
 	})
 	a.connect()
