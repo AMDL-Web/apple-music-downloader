@@ -109,20 +109,15 @@ func TestALACProgressiveMuxBitExactParity(t *testing.T) {
 			keyOf := cencKeySourceForFixture(t, key)
 
 			tmp := t.TempDir()
-			refPath := filepath.Join(tmp, "ref-ffmpeg.m4a")
+			plainPath := filepath.Join(tmp, "plain-source.m4a")
 			purePath := filepath.Join(tmp, "pure-go.m4a")
+			if err := os.WriteFile(plainPath, plain, 0o644); err != nil {
+				t.Fatal(err)
+			}
 
 			refCfg := config.Default()
 			refCfg.Tools.FFmpeg = "ffmpeg"
 			refProc := newMP4Processor(refCfg)
-
-			if err := refProc.produceToFlatFile(context.Background(), refPath, func(dst io.Writer) error {
-				return ammp4.DecryptStream(context.Background(), bytes.NewReader(fixture.raw), dst, keyOf, ammp4.StreamOptions{
-					Mode: ammp4.OutputPassthrough,
-				})
-			}, nil); err != nil {
-				t.Fatalf("ffmpeg reference flatten: %v", err)
-			}
 
 			// Point Tools.FFmpeg at a nonexistent binary to prove zero ffmpeg invocations.
 			pureCfg := config.Default()
@@ -158,14 +153,16 @@ func TestALACProgressiveMuxBitExactParity(t *testing.T) {
 				t.Fatalf("full ffmpeg integrity check(pure-go): %v", err)
 			}
 
-			wantPCM := decodePCMSHA256(t, refPath)
+			// Compare against the unencrypted ground-truth source (ffmpeg 6.1's
+			// pipe remuxer can drop the trailing partial frame on 192 kHz ALAC).
+			wantPCM := decodePCMSHA256(t, plainPath)
 			gotPCM := decodePCMSHA256(t, purePath)
 			if gotPCM != wantPCM {
 				t.Fatalf("PCM SHA-256 mismatch: got %x, want %x", gotPCM, wantPCM)
 			}
 
 			// Verify random-access seeking parity (stts/stsc/stsz/stco accuracy).
-			wantSeekPCM := decodePCMSHA256(t, refPath, "-ss", "1.0")
+			wantSeekPCM := decodePCMSHA256(t, plainPath, "-ss", "1.0")
 			gotSeekPCM := decodePCMSHA256(t, purePath, "-ss", "1.0")
 			if gotSeekPCM != wantSeekPCM {
 				t.Fatalf("seeked PCM SHA-256 mismatch: got %x, want %x", gotSeekPCM, wantSeekPCM)
