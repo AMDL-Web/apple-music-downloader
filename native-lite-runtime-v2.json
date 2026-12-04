@@ -1,27 +1,27 @@
 {
   "repo": "AMDL-Web/native-lite",
   "protocol_version": 2,
-  "tag": "runtime-3320bd6aa8a7",
-  "commit": "3320bd6aa8a748d08c73da7a46241e5b1dad818d",
-  "built_at": "2026-12-02T01:23:29Z",
+  "tag": "runtime-02fec7928808",
+  "commit": "02fec7928808ac59113e51e146f449d70a98aa3c",
+  "built_at": "2026-12-04T08:22:09Z",
   "platforms": {
     "darwin-arm64": {
       "asset": "native-runtime-darwin-arm64.zip",
-      "url": "https://github.com/AMDL-Web/native-lite/releases/download/runtime-3320bd6aa8a7/native-runtime-darwin-arm64.zip",
-      "sha256": "8c23954e18d728aca0d49c338ff24578956e3b4ca5ff572f1b8dbeab06b2662c",
-      "size": 32877639
+      "url": "https://github.com/AMDL-Web/native-lite/releases/download/runtime-02fec7928808/native-runtime-darwin-arm64.zip",
+      "sha256": "f778d4a0c0149cb07d7c8554b43135f09fbdaad3fe27eaec9ce9e9a708dc0478",
+      "size": 33038922
     },
     "linux-amd64": {
       "asset": "native-runtime-linux-amd64.zip",
-      "url": "https://github.com/AMDL-Web/native-lite/releases/download/runtime-3320bd6aa8a7/native-runtime-linux-amd64.zip",
-      "sha256": "7ab83742483460ff30e50692b47ad6bc66892ab118a7c70cc1edaf87b4ca4432",
-      "size": 30388846
+      "url": "https://github.com/AMDL-Web/native-lite/releases/download/runtime-02fec7928808/native-runtime-linux-amd64.zip",
+      "sha256": "e4cdb4e1c77838b2eb21a405042b5d9c8b9718b5fb7d71155197c7a1cd9e1cb6",
+      "size": 30536718
     },
     "windows-amd64": {
       "asset": "native-runtime-windows-amd64.zip",
-      "url": "https://github.com/AMDL-Web/native-lite/releases/download/runtime-3320bd6aa8a7/native-runtime-windows-amd64.zip",
-      "sha256": "0efe63e639eb9d6fa7308ca3c8dd989df03bd761d9f59926bd1b3493969d3ce8",
-      "size": 32174540
+      "url": "https://github.com/AMDL-Web/native-lite/releases/download/runtime-02fec7928808/native-runtime-windows-amd64.zip",
+      "sha256": "f3af359c35fdce4a5b4ad4f29a82b5aeb2655c8108f099e355cca5ad7adadddf",
+      "size": 32337255
     }
   }
 }
