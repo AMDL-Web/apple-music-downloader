@@ -62,8 +62,9 @@ type mediaBackend interface {
 	stage(media encryptedMedia) (staged stagedFile, cleanup func(), err error)
 	// prefetchKeys fetches the decryption keys of an enhanced codec's stream
 	// while its media downloads, behind the stream selections still waiting
-	// for the wrapper (wrapper.Client.PrefetchKeys).
-	prefetchKeys(ctx context.Context, songID string, keys []string) error
+	// for the wrapper (wrapper.Client.PrefetchKeys). warmed reports whether the
+	// backend actually cached the keys so prepareKeys will not block.
+	prefetchKeys(ctx context.Context, songID string, keys []string) (warmed bool, err error)
 	// prepareKeys returns once the stream's keys are fetched, joining a fetch
 	// already in flight: the decrypt phase needs them now.
 	prepareKeys(ctx context.Context, songID string, keys []string) error
@@ -307,11 +308,14 @@ func (m realMedia) stage(encryptedMedia) (stagedFile, func(), error) {
 	return stagedFile{path: path}, func() { _ = os.Remove(path) }, nil
 }
 
-func (m realMedia) prefetchKeys(ctx context.Context, songID string, keys []string) error {
+func (m realMedia) prefetchKeys(ctx context.Context, songID string, keys []string) (bool, error) {
 	if len(keys) == 0 {
-		return nil
+		return true, nil
 	}
-	return m.d.wrapper.PrefetchKeys(ctx, songID, keys)
+	if err := m.d.wrapper.PrefetchKeys(ctx, songID, keys); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (m realMedia) prepareKeys(ctx context.Context, songID string, keys []string) error {

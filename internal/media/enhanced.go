@@ -12,6 +12,7 @@ import (
 	"amdl/internal/applemusic"
 	"amdl/internal/domain"
 	"amdl/internal/jobs"
+	"amdl/internal/limits"
 	"amdl/internal/logging"
 	"github.com/AMDL-Web/amcore-go/ampapi"
 )
@@ -161,6 +162,22 @@ func (d *Downloader) resolveEnhancedMaster(ctx context.Context, storefront strin
 	return resolvedMaster{url: master}, nil
 }
 
+// acquirePermit takes a permit from sem, calling onWait only when no permit
+// is immediately available so uncontended tracks do not emit a spurious
+// waiting state transition.
+func acquirePermit(ctx context.Context, sem *limits.Semaphore, onWait func()) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if release, ok := sem.TryAcquire(); ok {
+		return release, nil
+	}
+	if onWait != nil {
+		onWait()
+	}
+	return sem.Acquire(ctx)
+}
+
 // downloadSelectedEnhancedMedia is the enhanced codec's fetch phase: it waits
 // for the in-flight and download permits and transfers the still-encrypted
 // media, fetching the stream's keys in the background through keys once it
@@ -175,13 +192,13 @@ func (d *Downloader) downloadSelectedEnhancedMedia(ctx context.Context, selected
 		p := clampFrac(float64(done) / float64(total))
 		set(domain.ItemDownloading, fmt.Sprintf("%s download %.0f%%", codecName, p*100), downloadProgress(done, p))
 	}
-	set(domain.ItemWaitingDownload, "waiting for download slot", nil)
-	releaseInFlight, err := d.inFlightLimit.Acquire(ctx)
+	waitDownload := func() { set(domain.ItemWaitingDownload, "waiting for download slot", nil) }
+	releaseInFlight, err := acquirePermit(ctx, d.inFlightLimit, waitDownload)
 	if err != nil {
 		return selectedDownloadMedia{}, err
 	}
 	keys.start(ctx, d, selected.songID, selected.info.Keys)
-	releaseDownload, err := d.downloadLimit.Acquire(ctx)
+	releaseDownload, err := acquirePermit(ctx, d.downloadLimit, waitDownload)
 	if err != nil {
 		releaseInFlight()
 		return selectedDownloadMedia{}, err
@@ -218,6 +235,9 @@ type keyPrefetch struct {
 	stop context.CancelFunc
 	// failed is set by the fetch's goroutine when the fetch fails.
 	failed *atomic.Bool
+	// warmed is set once prefetchKeys finishes and reports the backend warmed
+	// its key cache, so decrypt does not flash waiting_decrypt unnecessarily.
+	warmed *atomic.Bool
 }
 
 // start fetches keys for songID in the background unless a fetch of the same
@@ -229,15 +249,28 @@ func (p *keyPrefetch) start(ctx context.Context, d *Downloader, songID string, k
 	}
 	p.end()
 	ctx, cancel := context.WithCancel(ctx)
-	failed := new(atomic.Bool)
-	p.keys, p.stop, p.failed = keys, cancel, failed
+	failed, warmed := new(atomic.Bool), new(atomic.Bool)
+	p.keys, p.stop, p.failed, p.warmed = keys, cancel, failed, warmed
 	backend, log := d.backend(), logging.FromContext(ctx, d.logger)
 	go func() {
-		if err := backend.prefetchKeys(ctx, songID, keys); err != nil && ctx.Err() == nil {
-			failed.Store(true)
-			log.Warn("key prefetch failed; the decrypt stage asks again", "song_id", songID, "error", err)
+		ok, err := backend.prefetchKeys(ctx, songID, keys)
+		if err != nil {
+			if ctx.Err() == nil {
+				failed.Store(true)
+				log.Warn("key prefetch failed; the decrypt stage asks again", "song_id", songID, "error", err)
+			}
+			return
+		}
+		if ok {
+			warmed.Store(true)
 		}
 	}()
+}
+
+// ready reports whether a background prefetch for these exact keys has already
+// warmed the backend's key cache.
+func (p *keyPrefetch) ready(keys []string) bool {
+	return p != nil && p.warmed != nil && p.warmed.Load() && slices.Equal(p.keys, keys)
 }
 
 // end stops the fetch if it still runs. Keys already fetched stay cached.
@@ -252,7 +285,7 @@ func (p *keyPrefetch) end() {
 // fetched media one fragment at a time straight into ffmpeg, then verifies,
 // tags and commits the result (finalizeTrackOutput). The encrypted input is
 // the fetch phase's checkpoint in temp_dir.
-func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, item *domain.JobItem, song applemusic.Song, codec string, lyrics trackLyrics, cover []byte, outPath string, selected selectedDownloadMedia, reporter jobs.Reporter, set publishStage, timings *trackTimings) error {
+func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, item *domain.JobItem, song applemusic.Song, codec string, lyrics trackLyrics, cover []byte, outPath string, selected selectedDownloadMedia, keys *keyPrefetch, reporter jobs.Reporter, set publishStage, timings *trackTimings) error {
 	backend := d.backend()
 	input, inputSize, closeInput, err := selected.open()
 	if err != nil {
@@ -268,19 +301,24 @@ func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, 
 
 	// Wait for the keys before taking a decrypt slot, so a track counts as
 	// decrypting only while it decrypts. This usually joins the fetch the
-	// transfer started. A failed key is left to the session, which fetches the
-	// keys the fragments use and reports what went wrong.
-	set(domain.ItemWaitingDecrypt, "waiting for decryption key", nil)
-	keyStart := time.Now()
-	_ = backend.prepareKeys(ctx, song.ID, selected.info.Keys)
-	if timings != nil {
-		timings.keyWait += time.Since(keyStart)
+	// transfer started; once that prefetch has already warmed the cache, skip
+	// both the waiting_decrypt transition and the redundant prepareKeys call.
+	// A failed key is left to the session, which fetches the keys the fragments
+	// use and reports what went wrong.
+	if len(selected.info.Keys) > 0 && !keys.ready(selected.info.Keys) {
+		set(domain.ItemWaitingDecrypt, "waiting for decryption key", nil)
+		keyStart := time.Now()
+		_ = backend.prepareKeys(ctx, song.ID, selected.info.Keys)
+		if timings != nil {
+			timings.keyWait += time.Since(keyStart)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	set(domain.ItemWaitingDecrypt, "waiting for decrypt slot", nil)
-	releaseDecrypt, err := d.decryptLimit.Acquire(ctx)
+	releaseDecrypt, err := acquirePermit(ctx, d.decryptLimit, func() {
+		set(domain.ItemWaitingDecrypt, "waiting for decrypt slot", nil)
+	})
 	if err != nil {
 		return err
 	}

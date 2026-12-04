@@ -137,6 +137,20 @@ func NewSemaphore(limit int) *Semaphore {
 	return &Semaphore{limit: limit}
 }
 
+// TryAcquire immediately takes one permit when capacity is free and no waiter
+// is already queued ahead of it. Otherwise it returns (nil, false) without
+// blocking.
+func (s *Semaphore) TryAcquire() (func(), bool) {
+	s.mu.Lock()
+	if s.inUse < s.limit && s.waiters.Len() == 0 {
+		s.inUse++
+		s.mu.Unlock()
+		return s.releaseFunc(), true
+	}
+	s.mu.Unlock()
+	return nil, false
+}
+
 // Acquire waits for one permit and returns an idempotent release function.
 // Canceled waiters are removed without consuming capacity.
 func (s *Semaphore) Acquire(ctx context.Context) (func(), error) {

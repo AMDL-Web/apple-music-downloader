@@ -105,8 +105,17 @@ func (simulatedMedia) stage(media encryptedMedia) (stagedFile, func(), error) {
 	return stagedFile{size: media.size}, func() {}, nil
 }
 
-// prefetchKeys has no wrapper to ask.
-func (simulatedMedia) prefetchKeys(context.Context, string, []string) error { return nil }
+// prefetchKeys pauses for simulatedKeyPause in parallel with the simulated
+// download, mirroring real key prefetching during transfer.
+func (simulatedMedia) prefetchKeys(ctx context.Context, _ string, keys []string) (bool, error) {
+	if len(keys) == 0 {
+		return true, nil
+	}
+	if err := simulatePause(ctx, simulatedKeyPause); err != nil {
+		return false, err
+	}
+	return true, nil
+}
 
 // prepareKeys pauses for the key, so a simulated track waits for it in
 // waiting_decrypt as a real one does before it decrypts.

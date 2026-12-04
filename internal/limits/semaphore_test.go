@@ -205,6 +205,43 @@ func TestSemaphorePriorityCancellationDoesNotLeakPermit(t *testing.T) {
 	})
 }
 
+func TestSemaphoreTryAcquire(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sem := NewSemaphore(1)
+		release, ok := sem.TryAcquire()
+		if !ok || release == nil {
+			t.Fatal("TryAcquire failed on an idle semaphore")
+		}
+		if _, ok := sem.TryAcquire(); ok {
+			t.Fatal("TryAcquire succeeded while the only permit was held")
+		}
+		// Queue a waiter, then release; the queued waiter must claim the permit
+		// and a concurrent TryAcquire must not bypass it.
+		waiter := acquireInBackground(sem, context.Background())
+		if _, ok := sem.TryAcquire(); ok {
+			t.Fatal("TryAcquire bypassed a full semaphore with a queued waiter")
+		}
+		release()
+		// Release must be idempotent.
+		release()
+		synctest.Wait()
+		select {
+		case waiterRelease := <-waiter:
+			if _, ok := sem.TryAcquire(); ok {
+				t.Fatal("TryAcquire succeeded while the waiter held the permit")
+			}
+			waiterRelease()
+		default:
+			t.Fatal("queued waiter was not granted after TryAcquire release")
+		}
+		release2, ok := sem.TryAcquire()
+		if !ok || release2 == nil {
+			t.Fatal("TryAcquire failed after the semaphore became idle again")
+		}
+		release2()
+	})
+}
+
 func TestPriorityFromContext(t *testing.T) {
 	t.Parallel()
 	if _, ok := PriorityFromContext(context.Background()); ok {

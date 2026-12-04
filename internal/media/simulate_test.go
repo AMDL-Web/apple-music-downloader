@@ -173,12 +173,17 @@ func simulateTrackSelectsRealMedia(t *testing.T, serverURL string, encryptedMedi
 		}
 	}
 	for _, status := range []domain.ItemStatus{
-		domain.ItemResolving, domain.ItemWaitingDownload, domain.ItemDownloading,
-		domain.ItemWaitingDecrypt, domain.ItemDecrypting,
+		domain.ItemResolving, domain.ItemDownloading,
+		domain.ItemDecrypting,
 		domain.ItemRemuxing, domain.ItemSaving, domain.ItemTagging,
 	} {
 		if !seenStatuses[string(status)] {
 			t.Errorf("missing item_progress event for status %q", status)
+		}
+	}
+	for _, unexpected := range []domain.ItemStatus{domain.ItemWaitingDownload, domain.ItemWaitingDecrypt} {
+		if seenStatuses[string(unexpected)] {
+			t.Errorf("uncontended simulated track unexpectedly emitted %q", unexpected)
 		}
 	}
 	if !sawDownloadedBytes {

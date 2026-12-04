@@ -173,12 +173,12 @@ func (d *Downloader) fetchAACLCMedia(ctx context.Context, job domain.Job, item *
 		"codec_id": "aac-lc", "bitrate": aacLCBandwidth, "attempt": item.Attempt, "max_attempts": item.MaxAttempts,
 	})})
 
-	set(domain.ItemWaitingDownload, "waiting for download slot", nil)
-	releaseInFlight, err := d.inFlightLimit.Acquire(ctx)
+	waitDownload := func() { set(domain.ItemWaitingDownload, "waiting for download slot", nil) }
+	releaseInFlight, err := acquirePermit(ctx, d.inFlightLimit, waitDownload)
 	if err != nil {
 		return aacLCDownload{}, err
 	}
-	releaseDownload, err := d.downloadLimit.Acquire(ctx)
+	releaseDownload, err := acquirePermit(ctx, d.downloadLimit, waitDownload)
 	if err != nil {
 		releaseInFlight()
 		return aacLCDownload{}, err
@@ -239,8 +239,9 @@ func (d *Downloader) decryptAACLC(ctx context.Context, job domain.Job, item *dom
 		return err
 	}
 
-	set(domain.ItemWaitingDecrypt, "waiting for decrypt slot", nil)
-	releaseDecrypt, err := d.decryptLimit.Acquire(ctx)
+	releaseDecrypt, err := acquirePermit(ctx, d.decryptLimit, func() {
+		set(domain.ItemWaitingDecrypt, "waiting for decrypt slot", nil)
+	})
 	if err != nil {
 		return err
 	}

@@ -16,8 +16,9 @@ import (
 	"amdl/internal/domain"
 )
 
-// sseCoalesceInterval bounds how frequently high-rate SSE bursts trigger UI
-// redraws (leading edge posts immediately; bursts coalesce at ~30 Hz).
+// sseCoalesceInterval bounds how frequently SSE updates trigger UI redraws
+// (~30 Hz cap) and coalesces rapid back-to-back stage transitions so brief
+// intermediate states do not flash on screen.
 const sseCoalesceInterval = 33 * time.Millisecond
 
 // tracksConcurrency bounds background GET /downloads/{id} calls launched by
@@ -53,18 +54,19 @@ type decodedJobEvent struct {
 	job  *domain.Job
 }
 
-// sseBatcher coalesces bursts of decoded SSE items off the UI thread with
-// leading-edge delivery (zero added latency on isolated events) and ~30 Hz
-// trailing flushes during high-rate bursts.
+// sseBatcher coalesces decoded SSE items off the UI thread with trailing-edge
+// delivery (~30 Hz cap during bursts). Deferring delivery by one coalesce
+// window lets rapid back-to-back stage transitions (such as a brief wait
+// immediately followed by the active stage) collapse into a single UI update
+// instead of flashing the transient state for one full coalesce interval.
 type sseBatcher[T any] struct {
 	interval time.Duration
 	deliver  func([]T)
 
-	mu        sync.Mutex
-	pending   []T
-	lastFlush time.Time
-	timer     *time.Timer
-	stopped   bool
+	mu      sync.Mutex
+	pending []T
+	timer   *time.Timer
+	stopped bool
 }
 
 func newSSEBatcher[T any](interval time.Duration, deliver func([]T)) *sseBatcher[T] {
@@ -78,23 +80,8 @@ func (b *sseBatcher[T]) push(item T) {
 		return
 	}
 	b.pending = append(b.pending, item)
-	now := time.Now()
-	if b.timer == nil && (b.lastFlush.IsZero() || now.Sub(b.lastFlush) >= b.interval) {
-		batch := b.pending
-		b.pending = nil
-		b.lastFlush = now
-		// Deliver under the lock so a concurrent timer flush cannot hand an
-		// older batch over after this one (see flush).
-		b.deliver(batch)
-		b.mu.Unlock()
-		return
-	}
 	if b.timer == nil {
-		wait := b.interval - now.Sub(b.lastFlush)
-		if wait < time.Millisecond {
-			wait = time.Millisecond
-		}
-		b.timer = time.AfterFunc(wait, b.flush)
+		b.timer = time.AfterFunc(b.interval, b.flush)
 	}
 	b.mu.Unlock()
 }
@@ -112,7 +99,6 @@ func (b *sseBatcher[T]) flush() {
 	}
 	batch := b.pending
 	b.pending = nil
-	b.lastFlush = time.Now()
 	// Deliver under the lock: a snapshot, detail or state change calls flush
 	// and then posts itself, so it must not overtake a timer flush that has
 	// already taken older items but not yet handed them over.
