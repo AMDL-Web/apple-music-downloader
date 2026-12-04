@@ -45,6 +45,6 @@ without first checking official APIs and live responses
   [docs/agent-rules/apple-music-api.md](docs/agent-rules/apple-music-api.md)
 - **Verification commands, PR format & merge gates**:
   [docs/agent-rules/verification.md](docs/agent-rules/verification.md)
-- **UI reproduction & Before/After screenshots** (`apps/desktop`, `apps/console`, `apps/site`):
+- **UI reproduction & Before/After screenshots** (`apps/desktop`, `apps/console`, `apps/site`, and backend-driven UI catalogs such as `internal/hookpreset`):
   [docs/agent-rules/ui-verification.md](docs/agent-rules/ui-verification.md)
 - **Automated PR review rules**: [REVIEW.md](REVIEW.md)

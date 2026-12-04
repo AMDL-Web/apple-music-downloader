@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  presetGridCols,
   presetGroups,
   presetValues,
   missingValue,
@@ -39,6 +40,13 @@ const CUSTOM = {
   ],
 };
 const PLEX = { id: 'plex', name: 'Plex', kind: 'library', events: ['job_finished'], fields: [] };
+
+test('presetGridCols avoids 3+1 orphan rows while capping at 3 columns', () => {
+  assert.deepEqual(
+    [0, 1, 2, 3, 4, 5, 6, 7].map((n) => presetGridCols(n)),
+    [1, 1, 2, 3, 2, 3, 3, 3],
+  );
+});
 
 test('presets group by kind in the editor’s order', () => {
   assert.deepEqual(
