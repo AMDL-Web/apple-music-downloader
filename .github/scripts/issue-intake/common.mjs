@@ -24,6 +24,9 @@ export const PI_RETRY_MAX_DELAY_MS = 45_000;
 export const VERTEX_MAX_ATTEMPTS = 5;
 export const VERTEX_RETRY_BASE_DELAY_MS = 4000;
 export const VERTEX_RETRY_MAX_DELAY_MS = 45_000;
+export const GITHUB_RETRY_MAX_ATTEMPTS = 4;
+export const GITHUB_RETRY_BASE_DELAY_MS = 1000;
+export const GITHUB_RETRY_MAX_DELAY_MS = 15_000;
 export const MAX_PUBLIC_REPLY_CHARS = 3500;
 
 export const OP_REPLY_PREFIX = '<!-- intake-op:reply:';
@@ -622,36 +625,89 @@ export async function vertexGenerateContent({
   return { ok: false, status: lastStatus, text: '', finishReason: null, usage: null, usedFallback: activeTarget.isFallback, error: lastError };
 }
 
-export async function githubRest(apiPath, { token, method = 'GET', body, fetchImpl = globalThis.fetch } = {}) {
-  const url = apiPath.startsWith('http') ? apiPath : `https://api.github.com${apiPath}`;
-  const headers = {
-    accept: 'application/vnd.github+json',
-    'x-github-api-version': '2022-11-28',
-    'user-agent': 'amdl-issue-intake',
-  };
-  if (token) headers.authorization = `Bearer ${token}`;
-  const init = { method, headers, signal: AbortSignal.timeout(30_000) };
-  if (body !== undefined) {
-    headers['content-type'] = 'application/json';
-    init.body = JSON.stringify(body);
-  }
-  const res = await fetchImpl(url, init);
-  const raw = await res.text();
-  let json = null;
-  try {
-    json = raw ? JSON.parse(raw) : null;
-  } catch {
-    json = null;
-  }
-  return { ok: res.ok, status: res.status, json, raw };
+const GITHUB_RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
+const GITHUB_IDEMPOTENT_METHODS = new Set(['GET', 'HEAD', 'PUT', 'DELETE', 'PATCH']);
+
+export function isRetryableHttpStatus(status, retryAfterHeader = null) {
+  if (GITHUB_RETRYABLE_STATUSES.has(status)) return true;
+  if (status === 403 && Boolean(String(retryAfterHeader ?? '').trim())) return true;
+  return false;
 }
 
-export async function listAllIssueComments(repoFullName, issueNumber, token, fetchImpl = globalThis.fetch) {
+export async function githubRest(
+  apiPath,
+  {
+    token,
+    method = 'GET',
+    body,
+    retryable,
+    maxAttempts = GITHUB_RETRY_MAX_ATTEMPTS,
+    baseRetryDelayMs = GITHUB_RETRY_BASE_DELAY_MS,
+    maxRetryDelayMs = GITHUB_RETRY_MAX_DELAY_MS,
+    timeoutMs = 30_000,
+    fetchImpl = globalThis.fetch,
+    sleepImpl = sleep,
+  } = {},
+) {
+  const url = apiPath.startsWith('http') ? apiPath : `https://api.github.com${apiPath}`;
+  const upperMethod = String(method || 'GET').toUpperCase();
+  const canRetry = retryable ?? GITHUB_IDEMPOTENT_METHODS.has(upperMethod);
+  const attempts = canRetry ? Math.max(1, Number(maxAttempts) || GITHUB_RETRY_MAX_ATTEMPTS) : 1;
+
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    const headers = {
+      accept: 'application/vnd.github+json',
+      'x-github-api-version': '2022-11-28',
+      'user-agent': 'amdl-issue-intake',
+    };
+    if (token) headers.authorization = `Bearer ${token}`;
+    const init = { method: upperMethod, headers, signal: AbortSignal.timeout(timeoutMs) };
+    if (body !== undefined) {
+      headers['content-type'] = 'application/json';
+      init.body = JSON.stringify(body);
+    }
+
+    try {
+      const res = await fetchImpl(url, init);
+      const retryAfter = res.headers?.get?.('retry-after') ?? null;
+      const raw = await res.text();
+      if (!res.ok && attempt < attempts && isRetryableHttpStatus(res.status, retryAfter)) {
+        const retryAfterMs = parseRetryAfterMs(retryAfter, maxRetryDelayMs);
+        const backoffMs = Math.min(maxRetryDelayMs, baseRetryDelayMs * 2 ** (attempt - 1));
+        await sleepImpl(retryAfterMs ?? backoffMs);
+        continue;
+      }
+      let json = null;
+      try {
+        json = raw ? JSON.parse(raw) : null;
+      } catch {
+        json = null;
+      }
+      return { ok: res.ok, status: res.status, json, raw, retryAfter };
+    } catch (err) {
+      if (attempt < attempts) {
+        const backoffMs = Math.min(maxRetryDelayMs, baseRetryDelayMs * 2 ** (attempt - 1));
+        await sleepImpl(backoffMs);
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw new Error(`githubRest exhausted attempts for ${upperMethod} ${apiPath}`);
+}
+
+export async function listAllIssueComments(
+  repoFullName,
+  issueNumber,
+  token,
+  fetchImpl = globalThis.fetch,
+  sleepImpl = sleep,
+) {
   const all = [];
   for (let page = 1; page <= 20; page += 1) {
     const res = await githubRest(
       `/repos/${repoFullName}/issues/${issueNumber}/comments?per_page=100&page=${page}`,
-      { token, fetchImpl },
+      { token, fetchImpl, sleepImpl },
     );
     if (!res.ok || !Array.isArray(res.json)) {
       throw new Error(`Failed listing comments for ${repoFullName}#${issueNumber}: HTTP ${res.status}`);

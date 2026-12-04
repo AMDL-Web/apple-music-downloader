@@ -26,7 +26,7 @@ jobs:
   #    on the current head commit.
   do-not-merge:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
@@ -39,6 +39,7 @@ jobs:
           persist-credentials: false
 
       - name: Evaluate merge & review gate
+        timeout-minutes: 2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HAS_DO_NOT_MERGE_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'do-not-merge') }}

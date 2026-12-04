@@ -20,7 +20,7 @@ jobs:
       contains(github.event.pull_request.labels.*.name, 'intake: auto-pr') ||
       github.event.pull_request.user.login == 'lyjw131[bot]'
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: write
@@ -34,6 +34,7 @@ jobs:
           persist-credentials: false
 
       - name: Re-run do-not-merge check on PR head SHA
+        timeout-minutes: 2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node .github/scripts/issue-intake/review-gate.mjs sync

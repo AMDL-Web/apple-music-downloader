@@ -7,6 +7,7 @@
 
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
@@ -29,12 +30,14 @@ import {
   githubRest,
   hasExistingOpComment,
   isBotActor,
+  isRetryableHttpStatus,
   latestHumanCommentId,
   listAllIssueComments,
   neutralizeAtMentions,
   neutralizeHtmlComments,
   parseClosingIssues,
   parseJsonFromModelText,
+  parseRetryAfterMs,
   quote,
   sanitizeUntrustedField,
   signHmacSha256,
@@ -48,14 +51,16 @@ import {
   runDeterministicOutboundGate,
 } from './outbound-guard.mjs';
 
-export async function ensureLabelExists(repoFullName, labelName, token, fetchImpl = globalThis.fetch) {
+export async function ensureLabelExists(repoFullName, labelName, token, fetchImpl = globalThis.fetch, sleepImpl = sleep) {
   const spec = INTAKE_LABEL_SPECS[labelName];
   if (!spec) return;
   const createRes = await githubRest(`/repos/${repoFullName}/labels`, {
     token,
     method: 'POST',
+    retryable: true,
     body: { name: labelName, color: spec.color, description: spec.description },
     fetchImpl,
+    sleepImpl,
   });
   if (createRes.status === 422) {
     await githubRest(`/repos/${repoFullName}/labels/${encodeURIComponent(labelName)}`, {
@@ -63,6 +68,7 @@ export async function ensureLabelExists(repoFullName, labelName, token, fetchImp
       method: 'PATCH',
       body: { color: spec.color, description: spec.description },
       fetchImpl,
+      sleepImpl,
     });
   }
 }
@@ -75,6 +81,7 @@ export async function syncIntakeLabels({
   addFlags = [],
   token,
   fetchImpl = globalThis.fetch,
+  sleepImpl = sleep,
 }) {
   const currentSet = new Set(currentLabels);
   const toAdd = [];
@@ -92,14 +99,16 @@ export async function syncIntakeLabels({
   }
 
   for (const lbl of toAdd) {
-    await ensureLabelExists(repoFullName, lbl, token, fetchImpl);
+    await ensureLabelExists(repoFullName, lbl, token, fetchImpl, sleepImpl);
   }
   if (toAdd.length > 0) {
     const addRes = await githubRest(`/repos/${repoFullName}/issues/${issueNumber}/labels`, {
       token,
       method: 'POST',
+      retryable: true,
       body: { labels: toAdd },
       fetchImpl,
+      sleepImpl,
     });
     if (!addRes.ok) {
       throw new Error(`Failed adding labels [${toAdd.join(', ')}] on #${issueNumber}: HTTP ${addRes.status}`);
@@ -108,7 +117,7 @@ export async function syncIntakeLabels({
   for (const lbl of toRemove) {
     const delRes = await githubRest(
       `/repos/${repoFullName}/issues/${issueNumber}/labels/${encodeURIComponent(lbl)}`,
-      { token, method: 'DELETE', fetchImpl },
+      { token, method: 'DELETE', fetchImpl, sleepImpl },
     );
     if (!delRes.ok && delRes.status !== 404) {
       throw new Error(`Failed removing label ${quote(lbl)} on #${issueNumber}: HTTP ${delRes.status}`);
@@ -117,11 +126,74 @@ export async function syncIntakeLabels({
   return { added: toAdd, removed: toRemove };
 }
 
+export async function postOpCommentIdempotent({
+  repoFullName = REPO_FULL_NAME,
+  issueNumber,
+  opKind = 'reply',
+  opId,
+  body,
+  token,
+  maxAttempts = 3,
+  baseRetryDelayMs = 1000,
+  maxRetryDelayMs = 8000,
+  fetchImpl = globalThis.fetch,
+  sleepImpl = sleep,
+}) {
+  const attempts = Math.max(1, Number(maxAttempts) || 3);
+  let lastStatus = 0;
+
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    if (attempt > 1) {
+      // Re-check live comments before retrying POST so a timed-out/502'd write
+      // that actually committed on GitHub never creates a duplicate comment.
+      const refreshed = await listAllIssueComments(repoFullName, issueNumber, token, fetchImpl, sleepImpl);
+      if (hasExistingOpComment(refreshed, opKind, opId)) {
+        return { ok: true, status: 200, commentId: null, alreadyExists: true };
+      }
+    }
+
+    try {
+      const postRes = await githubRest(`/repos/${repoFullName}/issues/${issueNumber}/comments`, {
+        token,
+        method: 'POST',
+        retryable: false,
+        body: { body },
+        fetchImpl,
+        sleepImpl,
+      });
+      if (postRes.ok) {
+        return { ok: true, status: postRes.status, commentId: postRes.json?.id ?? null, alreadyExists: false };
+      }
+      lastStatus = postRes.status;
+      if (attempt < attempts && isRetryableHttpStatus(postRes.status, postRes.retryAfter)) {
+        const retryAfterMs = parseRetryAfterMs(postRes.retryAfter, maxRetryDelayMs);
+        const backoffMs = Math.min(maxRetryDelayMs, baseRetryDelayMs * 2 ** (attempt - 1));
+        await sleepImpl(retryAfterMs ?? backoffMs);
+        continue;
+      }
+      return { ok: false, status: postRes.status, commentId: null, alreadyExists: false };
+    } catch (err) {
+      if (attempt < attempts) {
+        const backoffMs = Math.min(maxRetryDelayMs, baseRetryDelayMs * 2 ** (attempt - 1));
+        await sleepImpl(backoffMs);
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  return { ok: false, status: lastStatus, commentId: null, alreadyExists: false };
+}
+
 export async function dispatchT3HandoffWebhook({
   webhookUrl,
   webhookSecret,
   payload,
+  maxAttempts = 3,
+  baseRetryDelayMs = 1000,
+  maxRetryDelayMs = 8000,
   fetchImpl = globalThis.fetch,
+  sleepImpl = sleep,
 }) {
   if (!webhookUrl || !webhookSecret) {
     return { sent: false, code: 'WEBHOOK_CONFIG_MISSING' };
@@ -134,17 +206,40 @@ export async function dispatchT3HandoffWebhook({
     'x-amdl-intake-delivery': payload.opId,
     'x-amdl-intake-signature-256': signHmacSha256(rawBody, webhookSecret),
   };
-  const res = await fetchImpl(webhookUrl, {
-    method: 'POST',
-    headers,
-    body: rawBody,
-    redirect: 'error',
-    signal: AbortSignal.timeout(20_000),
-  });
-  if (!res.ok) {
-    return { sent: false, status: res.status, code: `WEBHOOK_HTTP_${res.status}` };
+  const attempts = Math.max(1, Number(maxAttempts) || 3);
+  let lastStatus = 0;
+
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      const res = await fetchImpl(webhookUrl, {
+        method: 'POST',
+        headers,
+        body: rawBody,
+        redirect: 'error',
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (res.ok) {
+        return { sent: true, status: res.status, code: 'WEBHOOK_SENT' };
+      }
+      lastStatus = res.status;
+      const retryAfter = res.headers?.get?.('retry-after') ?? null;
+      if (attempt < attempts && isRetryableHttpStatus(res.status, retryAfter)) {
+        const retryAfterMs = parseRetryAfterMs(retryAfter, maxRetryDelayMs);
+        const backoffMs = Math.min(maxRetryDelayMs, baseRetryDelayMs * 2 ** (attempt - 1));
+        await sleepImpl(retryAfterMs ?? backoffMs);
+        continue;
+      }
+      return { sent: false, status: res.status, code: `WEBHOOK_HTTP_${res.status}` };
+    } catch {
+      if (attempt < attempts) {
+        const backoffMs = Math.min(maxRetryDelayMs, baseRetryDelayMs * 2 ** (attempt - 1));
+        await sleepImpl(backoffMs);
+        continue;
+      }
+      return { sent: false, status: lastStatus, code: 'WEBHOOK_NETWORK_ERROR' };
+    }
   }
-  return { sent: true, status: res.status, code: 'WEBHOOK_SENT' };
+  return { sent: false, status: lastStatus, code: lastStatus ? `WEBHOOK_HTTP_${lastStatus}` : 'WEBHOOK_NETWORK_ERROR' };
 }
 
 export async function publishIssueOutcome({
@@ -158,6 +253,7 @@ export async function publishIssueOutcome({
   t3WebhookUrl = '',
   t3WebhookSecret = '',
   fetchImpl = globalThis.fetch,
+  sleepImpl = sleep,
 }) {
   // Verify outcome payload binding (prevent cross-repo/cross-issue artifact confusion)
   if (outcomePayload) {
@@ -175,7 +271,7 @@ export async function publishIssueOutcome({
     }
   }
 
-  const issueRes = await githubRest(`/repos/${repoFullName}/issues/${issueNumber}`, { token, fetchImpl });
+  const issueRes = await githubRest(`/repos/${repoFullName}/issues/${issueNumber}`, { token, fetchImpl, sleepImpl });
   if (issueRes.status === 404 || issueRes.status === 410) {
     return { action: 'aborted_not_found', postedCommentId: null, labels: { added: [], removed: [] }, t3Handoff: null, reasonCode: 'ISSUE_NOT_FOUND' };
   }
@@ -225,24 +321,19 @@ export async function publishIssueOutcome({
 
   const outcome = outcomePayload?.outcome;
   if (!outcome) {
-    const labels = await syncIntakeLabels({
-      repoFullName,
-      issueNumber,
-      currentLabels: liveLabels,
-      targetProgress: 'intake: needs-human',
-      token,
-      fetchImpl,
-    });
+    // Missing analyze outcome indicates an upstream workflow/artifact infra failure,
+    // not a maintainer-decision escalation. Leave issue labels untouched so automation
+    // is not permanently locked with `intake: needs-human`.
     return {
       action: 'analyze_missing_outcome',
       postedCommentId: null,
-      labels,
+      labels: { added: [], removed: [] },
       t3Handoff: null,
       reasonCode: 'ANALYZE_MISSING_OUTCOME',
     };
   }
 
-  const liveComments = await listAllIssueComments(repoFullName, issueNumber, token, fetchImpl);
+  const liveComments = await listAllIssueComments(repoFullName, issueNumber, token, fetchImpl, sleepImpl);
   const liveLatestHumanId = latestHumanCommentId(liveComments);
   const expectedHumanId = Number(outcomePayload.latestHumanCommentId ?? 0);
   const liveBotReplyCount = countBotReplies(liveComments);
@@ -349,16 +440,23 @@ export async function publishIssueOutcome({
     if (hasExistingOpComment(liveComments, 'reply', opId)) {
       console.log(`[publish] Idempotent skip: comment with opId=${opId} already exists on #${issueNumber}.`);
     } else {
-      const postRes = await githubRest(`/repos/${repoFullName}/issues/${issueNumber}/comments`, {
+      const postRes = await postOpCommentIdempotent({
+        repoFullName,
+        issueNumber,
+        opKind: 'reply',
+        opId,
+        body: hardGate.renderedComment,
         token,
-        method: 'POST',
-        body: { body: hardGate.renderedComment },
         fetchImpl,
+        sleepImpl,
       });
       if (!postRes.ok) {
         throw new Error(`Failed posting comment on #${issueNumber}: HTTP ${postRes.status}`);
       }
-      postedCommentId = postRes.json?.id ?? null;
+      if (postRes.alreadyExists) {
+        console.log(`[publish] Idempotent recovery: comment with opId=${opId} already committed on #${issueNumber}.`);
+      }
+      postedCommentId = postRes.commentId;
     }
 
     let t3Handoff = null;
@@ -406,6 +504,7 @@ export async function publishIssueOutcome({
           sentAt: new Date().toISOString(),
         },
         fetchImpl,
+        sleepImpl,
       });
       if (!t3Handoff.sent) {
         const currentAfterFirstSync = [
@@ -419,6 +518,7 @@ export async function publishIssueOutcome({
           targetProgress: 'intake: needs-human',
           token,
           fetchImpl,
+          sleepImpl,
         });
         labels = {
           added: [...new Set([...labels.added, ...fallbackLabels.added])],
@@ -911,14 +1011,18 @@ export async function publishPrMerged({
 
     let postedCommentId = null;
     if (hardGate.passed && !hasExistingOpComment(comments, 'milestone', opId)) {
-      const postRes = await githubRest(`/repos/${repoFullName}/issues/${num}/comments`, {
+      const postRes = await postOpCommentIdempotent({
+        repoFullName,
+        issueNumber: num,
+        opKind: 'milestone',
+        opId,
+        body: hardGate.renderedComment,
         token,
-        method: 'POST',
-        body: { body: hardGate.renderedComment },
         fetchImpl,
+        sleepImpl: sleepImpl ?? sleep,
       });
       if (postRes.ok) {
-        postedCommentId = postRes.json?.id ?? null;
+        postedCommentId = postRes.commentId;
       }
     }
 
@@ -1059,14 +1163,22 @@ export async function publishReleaseCallbacks({
     }
 
     if (!hasExistingOpComment(comments, 'milestone', opId)) {
-      const postRes = await githubRest(`/repos/${repoFullName}/issues/${num}/comments`, {
-        token,
-        method: 'POST',
-        body: { body: hardGate.renderedComment },
-        fetchImpl,
-      });
-      if (!postRes.ok) {
-        skipped.push(`#${num}: comment POST HTTP ${postRes.status}`);
+      try {
+        const postRes = await postOpCommentIdempotent({
+          repoFullName,
+          issueNumber: num,
+          opKind: 'milestone',
+          opId,
+          body: hardGate.renderedComment,
+          token,
+          fetchImpl,
+        });
+        if (!postRes.ok) {
+          skipped.push(`#${num}: comment POST HTTP ${postRes.status}`);
+          continue;
+        }
+      } catch (err) {
+        skipped.push(`#${num}: comment POST network error (${err instanceof Error ? err.message : String(err)})`);
         continue;
       }
     }
@@ -1139,6 +1251,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       `- **Labels**: +[${res.labels.added.join(', ')}] / -[${res.labels.removed.join(', ')}]`,
       ...(res.t3Handoff ? [`- **T3 Handoff**: sent=\`${res.t3Handoff.sent}\` (\`${res.t3Handoff.code}\`)`] : []),
     ]);
+    if (res.reasonCode === 'ANALYZE_MISSING_OUTCOME') {
+      console.error(`[publish] Missing analyze outcome artifact for #${issueNumber}; failing publish without locking issue labels.`);
+      process.exit(1);
+    }
   } else if (values.mode === 'pr-merged') {
     const payload = JSON.parse(fs.readFileSync(values.event, 'utf8'));
     const pr = payload.pull_request ?? {};

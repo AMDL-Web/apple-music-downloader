@@ -44,7 +44,7 @@ jobs:
         (github.event_name == 'issue_comment' && github.event.issue.pull_request == null && github.event.sender.type != 'Bot')
       }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
       contents: read
       issues: read
@@ -99,6 +99,7 @@ jobs:
 
       - name: Run Layer 0.5 fast triage
         id: run
+        timeout-minutes: 3
         env:
           GITHUB_TOKEN: ${{ github.token }}
           VERTEX_ACCESS_TOKEN: ${{ steps.gcp_auth.outputs.access_token }}
@@ -122,6 +123,7 @@ jobs:
 
       - name: Upload minimal triage artifact
         if: ${{ steps.run.outputs.should_analyze == 'true' || steps.run.outputs.should_publish == 'true' }}
+        timeout-minutes: 3
         uses: actions/upload-artifact@v7
         with:
           name: intake-triage-${{ steps.run.outputs.issue_number }}-${{ github.run_id }}
@@ -131,9 +133,9 @@ jobs:
   analyze:
     name: Layer 1 Pi Analysis
     needs: [triage]
-    if: ${{ needs.triage.outputs.should_analyze == 'true' }}
+    if: ${{ needs.triage.result == 'success' && needs.triage.outputs.should_analyze == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     permissions:
       contents: read
       issues: read
@@ -253,6 +255,7 @@ jobs:
           rm -f "$GITHUB_WORKSPACE"/gha-creds-*.json
 
       - name: Run Layer 1 Pi analysis + dual outbound guard
+        timeout-minutes: 12
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PI_SDK_DIR: ${{ runner.temp }}/pi
@@ -299,9 +302,18 @@ jobs:
   publish:
     name: Publish as lyjw131[bot]
     needs: [triage, analyze]
-    if: ${{ always() && !cancelled() && (needs.triage.outputs.should_publish == 'true' || needs.triage.outputs.should_analyze == 'true') }}
+    if: >-
+      ${{
+        always() &&
+        !cancelled() &&
+        needs.triage.result == 'success' &&
+        (
+          (needs.triage.outputs.should_publish == 'true' && needs.triage.outputs.should_analyze != 'true') ||
+          (needs.triage.outputs.should_analyze == 'true' && needs.analyze.result == 'success')
+        )
+      }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -318,7 +330,7 @@ jobs:
 
       - name: Download analyze outcome artifact
         if: ${{ needs.triage.outputs.should_analyze == 'true' }}
-        continue-on-error: true
+        timeout-minutes: 3
         uses: actions/download-artifact@v8
         with:
           name: intake-outcome-${{ needs.triage.outputs.issue_number }}-${{ github.run_id }}
@@ -326,7 +338,7 @@ jobs:
 
       - name: Download triage artifact
         if: ${{ needs.triage.outputs.should_publish == 'true' }}
-        continue-on-error: true
+        timeout-minutes: 3
         uses: actions/download-artifact@v8
         with:
           name: intake-triage-${{ needs.triage.outputs.issue_number }}-${{ github.run_id }}
@@ -341,6 +353,7 @@ jobs:
           permission-issues: write
 
       - name: Publish comment, labels, and optional T3 handoff
+        timeout-minutes: 3
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           T3_HANDOFF_WEBHOOK_URL: ${{ secrets.T3_HANDOFF_WEBHOOK_URL }}
@@ -358,7 +371,7 @@ jobs:
     name: Mark Issues Pending Release
     if: ${{ github.event_name == 'pull_request' && github.event.pull_request.merged == true && github.event.pull_request.base.ref == 'main' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
       contents: read
       id-token: write
@@ -410,6 +423,7 @@ jobs:
           permission-pull-requests: read
 
       - name: Notify closing issues and sync release status
+        timeout-minutes: 3
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           VERTEX_ACCESS_TOKEN: ${{ steps.gcp_auth.outputs.access_token }}
@@ -428,7 +442,7 @@ jobs:
     name: Release Version Callback
     if: ${{ github.event_name == 'release' && github.event.release.draft == false && github.event.release.prerelease == false }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -455,6 +469,7 @@ jobs:
           permission-issues: write
 
       - name: Verify merge-base ancestry and post release callbacks
+        timeout-minutes: 3
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
         run: |
