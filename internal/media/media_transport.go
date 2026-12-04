@@ -2,6 +2,7 @@ package media
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"net"
@@ -14,124 +15,81 @@ import (
 )
 
 const (
-	// mediaBadIPTTL is how long a CDN edge IP that sent HTTP/2 RST_STREAM
-	// errors is deprioritized behind other resolved IPs for the same host.
-	mediaBadIPTTL = 2 * time.Minute
-	// mediaRotateCooldown bounds how frequently peer stream resets for a host
-	// rotate the active http.Transport so concurrent tracks hitting a bad edge
-	// together trigger one rotation instead of a storm of fresh pools.
-	mediaRotateCooldown = 5 * time.Second
-	maxTrackedBadIPs    = 64
+	// mediaBadIPTTL is how long a CDN edge IP that failed a connection, stalled,
+	// or dropped a transfer mid-body is deprioritized behind other resolved IPs
+	// for the same host.
+	mediaBadIPTTL    = 2 * time.Minute
+	maxTrackedBadIPs = 64
 )
-
-type mediaTransportGen struct {
-	transport *http.Transport
-	active    atomic.Int64
-	retired   atomic.Bool
-	closeOnce sync.Once
-}
-
-func (g *mediaTransportGen) release() {
-	if g.active.Add(-1) == 0 && g.retired.Load() {
-		g.closeIdle()
-	}
-}
-
-func (g *mediaTransportGen) retire() {
-	g.retired.Store(true)
-	if g.active.Load() == 0 {
-		g.closeIdle()
-	}
-}
-
-func (g *mediaTransportGen) closeIdle() {
-	g.closeOnce.Do(func() {
-		g.transport.CloseIdleConnections()
-	})
-}
 
 type dialContextFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 type lookupIPAddrFunc func(ctx context.Context, host string) ([]net.IPAddr, error)
 
-// rotatingMediaTransport wraps *http.Transport so peer-initiated HTTP/2 stream
-// resets (such as CDN edges repeatedly sending RST_STREAM INTERNAL_ERROR) do
-// not pin every retry and concurrent track to the same broken HTTP/2 TCP
-// connection. When a peer stream error is observed, the offending peer IP is
-// deprioritized for that host and the active transport generation is rotated so
-// subsequent requests and retries dial a fresh connection to a healthy edge.
-// In-flight requests on the previous generation finish normally and close its
-// idle connections once drained.
-type rotatingMediaTransport struct {
-	buildTransport func(dial dialContextFunc) *http.Transport
-	baseDial       dialContextFunc
-	lookupIPAddr   lookupIPAddrFunc
-	now            func() time.Time
-	badIPTTL       time.Duration
-	rotateCooldown time.Duration
+// mediaTransport wraps an HTTP/1.1 keep-alive *http.Transport for Apple's media
+// CDN and tracks recently-failed edge IPs per host.
+//
+// Large concurrent media transfers deliberately stay on HTTP/1.1 (matching
+// internal/wrapperhost/ranges.go): HTTP/2 multiplexes every track and retry
+// onto one TCP connection per host, exposing all parallel tracks to single-TCP
+// head-of-line blocking and pinning retries to regional CDN edges that emit
+// RST_STREAM INTERNAL_ERROR. With HTTP/1.1, each concurrent download uses its
+// own keep-alive TCP connection, Go's Transport automatically discards any
+// connection whose body read fails mid-stream, and retries immediately dial a
+// fresh connection while deprioritizing recently-failed edge IPs.
+type mediaTransport struct {
+	transport    *http.Transport
+	baseDial     dialContextFunc
+	lookupIPAddr lookupIPAddrFunc
+	now          func() time.Time
+	badIPTTL     time.Duration
 
-	mu         sync.Mutex
-	current    *mediaTransportGen
-	badIPs     map[string]time.Time // "host|ip" -> expiry
-	lastRotate map[string]time.Time // host -> last rotation time
+	mu     sync.Mutex
+	badIPs map[string]time.Time // "host|ip" -> expiry
 }
 
-func newMediaTransport(maxParallel int) *rotatingMediaTransport {
+func newMediaTransport(maxParallel int) *mediaTransport {
 	if maxParallel <= 0 {
 		maxParallel = 1
 	}
 	dialer := &net.Dialer{Timeout: transportDialTimeout, KeepAlive: 30 * time.Second}
-	return newRotatingMediaTransport(
-		func(dial dialContextFunc) *http.Transport {
-			transport := http.DefaultTransport.(*http.Transport).Clone()
-			transport.DialContext = dial
-			transport.TLSHandshakeTimeout = transportTLSHandshakeTimeout
-			transport.ResponseHeaderTimeout = transportResponseHeaderTimeout
-			transport.MaxIdleConns = max(128, maxParallel*4)
-			transport.MaxIdleConnsPerHost = max(32, maxParallel*2)
-			transport.IdleConnTimeout = 90 * time.Second
-			return transport
-		},
-		dialer.DialContext,
-		net.DefaultResolver.LookupIPAddr,
-	)
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	// Disable HTTP/2 while still offering http/1.1 in ALPN (matching
+	// internal/wrapperhost/ranges.go) so every concurrent media transfer gets
+	// its own pooled TCP keep-alive connection.
+	transport.ForceAttemptHTTP2 = false
+	transport.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+	transport.TLSClientConfig = &tls.Config{NextProtos: []string{"http/1.1"}}
+	transport.TLSHandshakeTimeout = transportTLSHandshakeTimeout
+	transport.ResponseHeaderTimeout = transportResponseHeaderTimeout
+	transport.MaxIdleConns = max(128, maxParallel*4)
+	transport.MaxIdleConnsPerHost = max(32, maxParallel*2)
+	transport.IdleConnTimeout = 90 * time.Second
+
+	return newMediaTransportWith(transport, dialer.DialContext, net.DefaultResolver.LookupIPAddr)
 }
 
-func newRotatingMediaTransport(
-	build func(dial dialContextFunc) *http.Transport,
+func newMediaTransportWith(
+	transport *http.Transport,
 	baseDial dialContextFunc,
 	lookup lookupIPAddrFunc,
-) *rotatingMediaTransport {
-	rt := &rotatingMediaTransport{
-		buildTransport: build,
-		baseDial:       baseDial,
-		lookupIPAddr:   lookup,
-		now:            time.Now,
-		badIPTTL:       mediaBadIPTTL,
-		rotateCooldown: mediaRotateCooldown,
-		badIPs:         make(map[string]time.Time),
-		lastRotate:     make(map[string]time.Time),
+) *mediaTransport {
+	mt := &mediaTransport{
+		transport:    transport,
+		baseDial:     baseDial,
+		lookupIPAddr: lookup,
+		now:          time.Now,
+		badIPTTL:     mediaBadIPTTL,
+		badIPs:       make(map[string]time.Time),
 	}
-	rt.current = &mediaTransportGen{transport: rt.buildTransport(rt.dialContext)}
-	return rt
+	mt.transport.DialContext = mt.dialContext
+	return mt
 }
 
-func (rt *rotatingMediaTransport) acquireGen() *mediaTransportGen {
-	rt.mu.Lock()
-	gen := rt.current
-	gen.active.Add(1)
-	rt.mu.Unlock()
-	return gen
+func (mt *mediaTransport) CloseIdleConnections() {
+	mt.transport.CloseIdleConnections()
 }
 
-func (rt *rotatingMediaTransport) CloseIdleConnections() {
-	rt.mu.Lock()
-	gen := rt.current
-	rt.mu.Unlock()
-	gen.transport.CloseIdleConnections()
-}
-
-func (rt *rotatingMediaTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	gen := rt.acquireGen()
+func (mt *mediaTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	host := canonicalHost(req.URL.Hostname())
 	var peerIP atomic.Pointer[string]
 	trace := &httptrace.ClientTrace{
@@ -144,22 +102,23 @@ func (rt *rotatingMediaTransport) RoundTrip(req *http.Request) (*http.Response, 
 		},
 	}
 	tracedReq := req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
-	resp, err := gen.transport.RoundTrip(tracedReq)
+	resp, err := mt.transport.RoundTrip(tracedReq)
 	if err != nil {
-		if req.Context().Err() == nil && isHTTP2PeerStreamError(err) {
-			rt.onPeerStreamError(host, loadAtomicString(&peerIP), gen)
+		if !isCallerCanceled(req.Context()) {
+			ip := loadAtomicString(&peerIP)
+			if ip == "" {
+				ip = failedDialIP(err)
+			}
+			mt.markBadIP(host, ip)
 		}
-		gen.release()
 		return nil, err
 	}
 	if resp.Body == nil {
-		gen.release()
 		return resp, nil
 	}
-	resp.Body = &streamWatchingBody{
+	resp.Body = &edgeWatchingBody{
 		ReadCloser: resp.Body,
-		rt:         rt,
-		gen:        gen,
+		mt:         mt,
 		host:       host,
 		peerIP:     loadAtomicString(&peerIP),
 		reqCtx:     req.Context(),
@@ -167,77 +126,71 @@ func (rt *rotatingMediaTransport) RoundTrip(req *http.Request) (*http.Response, 
 	return resp, nil
 }
 
-type streamWatchingBody struct {
+type edgeWatchingBody struct {
 	io.ReadCloser
-	rt       *rotatingMediaTransport
-	gen      *mediaTransportGen
+	mt       *mediaTransport
 	host     string
 	peerIP   string
 	reqCtx   context.Context
 	reported bool
-	closeEnd sync.Once
 }
 
-func (b *streamWatchingBody) Read(p []byte) (int, error) {
+func (b *edgeWatchingBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
 	if err != nil && err != io.EOF && !b.reported {
-		if b.reqCtx.Err() == nil && isHTTP2PeerStreamError(err) {
+		if !isCallerCanceled(b.reqCtx) {
 			b.reported = true
-			b.rt.onPeerStreamError(b.host, b.peerIP, b.gen)
+			b.mt.markBadIP(b.host, b.peerIP)
 		}
 	}
 	return n, err
 }
 
-func (b *streamWatchingBody) Close() error {
-	err := b.ReadCloser.Close()
-	b.closeEnd.Do(b.gen.release)
-	return err
-}
-
-func (rt *rotatingMediaTransport) onPeerStreamError(host, ip string, failedGen *mediaTransportGen) {
-	now := rt.now()
-	var retired *mediaTransportGen
-
-	rt.mu.Lock()
-	rt.pruneLocked(now)
-	if host != "" && ip != "" {
-		rt.badIPs[badIPKey(host, ip)] = now.Add(rt.badIPTTL)
+func (mt *mediaTransport) markBadIP(host, ip string) {
+	if host == "" || ip == "" {
+		return
 	}
-	if rt.current == failedGen {
-		last := rt.lastRotate[host]
-		if last.IsZero() || now.Sub(last) >= rt.rotateCooldown {
-			retired = rt.current
-			rt.current = &mediaTransportGen{transport: rt.buildTransport(rt.dialContext)}
-			rt.lastRotate[host] = now
+	now := mt.now()
+	mt.mu.Lock()
+	for k, exp := range mt.badIPs {
+		if !now.Before(exp) {
+			delete(mt.badIPs, k)
 		}
 	}
-	rt.mu.Unlock()
-
-	if retired != nil {
-		retired.retire()
+	if len(mt.badIPs) >= maxTrackedBadIPs {
+		clear(mt.badIPs)
+	}
+	key := badIPKey(host, ip)
+	exp, existed := mt.badIPs[key]
+	newlyDegraded := !existed || !now.Before(exp)
+	mt.badIPs[key] = now.Add(mt.badIPTTL)
+	mt.mu.Unlock()
+	if newlyDegraded && mt.transport != nil {
+		// Evict any idle keep-alive sockets still pointing at the newly
+		// degraded edge so retries dial fresh through dialContext.
+		mt.transport.CloseIdleConnections()
 	}
 }
 
-func (rt *rotatingMediaTransport) dialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+func (mt *mediaTransport) dialContext(ctx context.Context, network, addr string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil || net.ParseIP(host) != nil {
-		return rt.baseDial(ctx, network, addr)
+		return mt.baseDial(ctx, network, addr)
 	}
 	canonHost := canonicalHost(host)
-	if !rt.hasBadIPForHost(canonHost) {
+	if !mt.hasBadIPForHost(canonHost) {
 		// Fast path: no degraded edges known for host, preserve stdlib Happy
 		// Eyeballs and default DNS resolution directly.
-		return rt.baseDial(ctx, network, addr)
+		return mt.baseDial(ctx, network, addr)
 	}
 
-	addrs, err := rt.lookupIPAddr(ctx, host)
+	addrs, err := mt.lookupIPAddr(ctx, host)
 	if err != nil || len(addrs) == 0 {
-		return rt.baseDial(ctx, network, addr)
+		return mt.baseDial(ctx, network, addr)
 	}
-	ordered := rt.orderIPs(canonHost, network, addrs)
+	ordered := mt.orderIPs(canonHost, network, addrs)
 	if len(ordered) == 0 {
-		return rt.baseDial(ctx, network, addr)
+		return mt.baseDial(ctx, network, addr)
 	}
 
 	var lastErr error
@@ -246,23 +199,26 @@ func (rt *rotatingMediaTransport) dialContext(ctx context.Context, network, addr
 			return nil, ctx.Err()
 		}
 		target := net.JoinHostPort(ipAddr.String(), port)
-		conn, dialErr := rt.baseDial(ctx, network, target)
+		conn, dialErr := mt.baseDial(ctx, network, target)
 		if dialErr == nil {
 			return conn, nil
+		}
+		if !isCallerCanceled(ctx) {
+			mt.markBadIP(canonHost, ipAddr.IP.String())
 		}
 		lastErr = dialErr
 	}
 	return nil, lastErr
 }
 
-func (rt *rotatingMediaTransport) hasBadIPForHost(host string) bool {
-	now := rt.now()
+func (mt *mediaTransport) hasBadIPForHost(host string) bool {
+	now := mt.now()
 	prefix := host + "|"
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
-	for k, exp := range rt.badIPs {
+	mt.mu.Lock()
+	defer mt.mu.Unlock()
+	for k, exp := range mt.badIPs {
 		if !now.Before(exp) {
-			delete(rt.badIPs, k)
+			delete(mt.badIPs, k)
 			continue
 		}
 		if strings.HasPrefix(k, prefix) {
@@ -272,57 +228,41 @@ func (rt *rotatingMediaTransport) hasBadIPForHost(host string) bool {
 	return false
 }
 
-func (rt *rotatingMediaTransport) orderIPs(host, network string, addrs []net.IPAddr) []net.IPAddr {
-	now := rt.now()
-	rt.mu.Lock()
+func (mt *mediaTransport) orderIPs(host, network string, addrs []net.IPAddr) []net.IPAddr {
+	now := mt.now()
+	mt.mu.Lock()
 	var healthy, degraded []net.IPAddr
 	for _, a := range addrs {
 		if !ipMatchesNetwork(network, a.IP) {
 			continue
 		}
 		key := badIPKey(host, a.IP.String())
-		if exp, bad := rt.badIPs[key]; bad && now.Before(exp) {
+		if exp, bad := mt.badIPs[key]; bad && now.Before(exp) {
 			degraded = append(degraded, a)
 		} else {
 			healthy = append(healthy, a)
 		}
 	}
-	rt.mu.Unlock()
+	mt.mu.Unlock()
 	return append(healthy, degraded...)
 }
 
-func (rt *rotatingMediaTransport) pruneLocked(now time.Time) {
-	for k, exp := range rt.badIPs {
-		if !now.Before(exp) {
-			delete(rt.badIPs, k)
-		}
+// isCallerCanceled reports whether ctx ended due to caller cancellation or
+// deadline rather than our own transfer-stall watchdog. A stalled edge should
+// still be deprioritized; a user-cancelled job should not penalize a healthy IP.
+func isCallerCanceled(ctx context.Context) bool {
+	if ctx == nil || ctx.Err() == nil {
+		return false
 	}
-	if len(rt.badIPs) > maxTrackedBadIPs {
-		clear(rt.badIPs)
-	}
-	for h, t := range rt.lastRotate {
-		if now.Sub(t) > rt.badIPTTL {
-			delete(rt.lastRotate, h)
-		}
-	}
+	return !errors.Is(context.Cause(ctx), errTransferStalled)
 }
 
-// isHTTP2PeerStreamError reports whether err is a peer-initiated HTTP/2 stream
-// reset (such as INTERNAL_ERROR, ENHANCE_YOUR_CALM, or REFUSED_STREAM). Go's
-// bundled net/http HTTP/2 StreamError type is unexported, so we match its
-// stable error format while excluding client-initiated CANCEL and NO_ERROR.
-func isHTTP2PeerStreamError(err error) bool {
-	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return false
+func failedDialIP(err error) string {
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Addr != nil {
+		return remoteAddrIP(opErr.Addr.String())
 	}
-	msg := err.Error()
-	if !strings.Contains(msg, "stream error:") {
-		return false
-	}
-	if strings.Contains(msg, "; CANCEL") || strings.Contains(msg, "; NO_ERROR") {
-		return false
-	}
-	return true
+	return ""
 }
 
 func canonicalHost(host string) string {
