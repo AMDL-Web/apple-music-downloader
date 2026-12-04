@@ -2,6 +2,8 @@ package wrapperhost
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -270,12 +272,16 @@ func (d parts) chunk(ctx context.Context, src RangeSource, c span, prog *progres
 }
 
 // assemble joins the whole parts into path, as far as they are contiguous
-// from byte 0, and returns how many bytes that is.
-func (d parts) assemble(whole []span, path string) (int64, error) {
+// from byte 0, computing SHA-256 inline while streaming so Download avoids
+// re-reading the assembled file from disk.
+func (d parts) assemble(whole []span, path string) (int64, string, error) {
 	out, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
+	h := sha256.New()
+	dst := io.MultiWriter(out, h)
+	buf := make([]byte, 256<<10)
 	pos := int64(0)
 	for _, s := range whole {
 		if s.end <= pos {
@@ -284,16 +290,19 @@ func (d parts) assemble(whole []span, path string) (int64, error) {
 		if s.start > pos {
 			break
 		}
-		if err := d.copyPart(out, s, pos); err != nil {
+		if err := d.copyPart(dst, s, pos, buf); err != nil {
 			out.Close()
-			return pos, err
+			return pos, "", err
 		}
 		pos = s.end
 	}
-	return pos, out.Close()
+	if err := out.Close(); err != nil {
+		return pos, "", err
+	}
+	return pos, hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func (d parts) copyPart(out io.Writer, s span, from int64) error {
+func (d parts) copyPart(out io.Writer, s span, from int64, buf []byte) error {
 	f, err := os.Open(filepath.Join(d.dir, s.name()))
 	if err != nil {
 		return err
@@ -302,65 +311,66 @@ func (d parts) copyPart(out io.Writer, s span, from int64) error {
 	if _, err := f.Seek(from-s.start, io.SeekStart); err != nil {
 		return err
 	}
-	_, err = io.Copy(out, f)
+	_, err = io.CopyBuffer(out, f, buf)
 	return err
 }
 
 // downloadRanges fetches p into path over several connections. It reports
 // false, with no error, when the single stream should do it: the fetcher
 // cannot serve ranges, the file is small, or the server ignores Range.
-func downloadRanges(ctx context.Context, f Fetcher, p Asset, path string, report func(Progress)) (bool, error) {
+// When it returns true with no error, shaHex is the assembled file's SHA-256.
+func downloadRanges(ctx context.Context, f Fetcher, p Asset, path string, report func(Progress)) (bool, string, error) {
 	rf, ok := f.(RangeFetcher)
 	if !ok || p.Size < 2*chunkSize {
-		return false, nil
+		return false, "", nil
 	}
 	if st, err := os.Stat(path); err == nil && st.Size() == p.Size {
-		return false, nil // already whole; Download only checks it
+		return false, "", nil // already whole; Download only checks it
 	}
 	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
 	defer cancel()
 	d := parts{dir: path + ".parts", size: p.Size}
 	if err := os.MkdirAll(d.dir, 0o700); err != nil {
-		return false, err
+		return false, "", err
 	}
 	// A partial file the single stream left is a valid prefix: adopt it.
 	if st, err := os.Stat(path); err == nil && st.Size() > 0 && st.Size() < p.Size {
 		if err := os.Rename(path, filepath.Join(d.dir, span{0, st.Size()}.name())); err != nil {
-			return false, err
+			return false, "", err
 		}
 	}
 	whole, err := d.scan()
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	plan := d.missing(whole)
 	have, err := d.prepare(plan, whole)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	prog := &progress{done: have, total: p.Size, report: report}
 	report(Progress{Downloading, have, p.Size})
 	if len(plan) > 0 {
 		src, err := rf.Ranges(ctx, p)
 		if err != nil {
-			return false, err
+			return false, "", err
 		}
 		defer src.Close()
 		if err := d.fetch(ctx, src, plan, prog); err != nil {
 			if errors.Is(err, ErrNoRange) {
 				// Keep what a stream can continue from: the parts from byte 0.
-				_, _ = d.assemble(whole, path) // best effort; the stream starts over without it
-				return false, nil
+				_, _, _ = d.assemble(whole, path) // best effort; the stream starts over without it
+				return false, "", nil
 			}
-			return false, err
+			return false, "", err
 		}
 		if whole, err = d.scan(); err != nil {
-			return false, err
+			return false, "", err
 		}
 	}
-	n, err := d.assemble(whole, path)
+	n, shaHex, err := d.assemble(whole, path)
 	if err == nil && n != p.Size {
 		err = fmt.Errorf("the parts hold %d of %d bytes", n, p.Size)
 	}
-	return err == nil, err
+	return err == nil, shaHex, err
 }

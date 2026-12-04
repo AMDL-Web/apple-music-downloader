@@ -1,7 +1,10 @@
 package jobview
 
 import (
+	"encoding/json"
+	"reflect"
 	"testing"
+	"time"
 
 	"amdl/internal/client"
 	"amdl/internal/domain"
@@ -43,5 +46,54 @@ func TestSummaryAlbumProgressSeparatesEndedFromDone(t *testing.T) {
 	a := Summary(d)["album_progress"].(AlbumProgress)
 	if a.Total != 4 || a.Finished != 4 || a.Done != 1 || a.Failed != 1 {
 		t.Errorf("album_progress = %+v, want total 4, finished 4, done 1, failed 1", a)
+	}
+}
+
+func TestRowMatchesJobJSONProjection(t *testing.T) {
+	now := time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC)
+	prog := 0.75
+	j := domain.Job{
+		ID:             "job_42",
+		Type:           "album",
+		Status:         domain.JobCompleted,
+		Title:          "Test Album",
+		ArtistName:     "Artist",
+		Input:          "https://music.apple.com/us/album/x/1",
+		ResourceKind:   domain.ResourceAlbum,
+		ResourceID:     "1",
+		TotalItems:     10,
+		CompletedItems: 9,
+		SkippedItems:   1,
+		Progress:       &prog,
+		CreatedAt:      now,
+		FinishedAt:     &now,
+		ArtworkBgColor: "112233",
+	}
+	got, err := json.Marshal(Row(j))
+	if err != nil {
+		t.Fatal(err)
+	}
+	full := jobMap(j)
+	wantMap := map[string]any{}
+	for _, k := range []string{"id", "type", "status", "title", "artist_name", "curator_name", "input", "resource",
+		"total_items", "completed_items", "skipped_items", "failed_items", "cancelled_items",
+		"progress", "error", "created_at", "finished_at"} {
+		if v, ok := full[k]; ok {
+			wantMap[k] = v
+		}
+	}
+	want, err := json.Marshal(wantMap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotDecoded, wantDecoded map[string]any
+	if err := json.Unmarshal(got, &gotDecoded); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(want, &wantDecoded); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(gotDecoded, wantDecoded) {
+		t.Fatalf("Row JSON mismatch:\n got: %s\nwant: %s", got, want)
 	}
 }

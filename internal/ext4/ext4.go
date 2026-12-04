@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -55,12 +56,33 @@ const (
 	modeType        = 0xf000
 	modeDir         = 0x4000
 	modeRegular     = 0x8000
+	ftUnknown       = 0
+	ftRegFile       = 1
+	ftDir           = 2
 	extentMagic     = 0xf30a
 	maxExtentDepth  = 5
 	// maxDirBytes bounds a directory read into memory.
 	maxDirBytes  = 16 << 20
 	maxPathDepth = 64
 )
+
+// FS is an open read-only ext4 filesystem image that caches its parsed
+// superblock, group descriptor inode table locations, and resolved directory
+// inodes across multiple ReadDir and ReadFile calls. It is not safe for
+// concurrent use.
+type FS struct {
+	img *image
+}
+
+// Open parses the superblock of an ext4 image in r (of length size) and
+// returns a reusable FS handle for reading multiple directories and files.
+func Open(r io.ReaderAt, size int64) (*FS, error) {
+	img, err := open(r, size)
+	if err != nil {
+		return nil, err
+	}
+	return &FS{img: img}, nil
+}
 
 type image struct {
 	r              io.ReaderAt
@@ -73,6 +95,12 @@ type image struct {
 	inodeSize      int64
 	descSize       int64
 	groups         uint64
+	hasFiletype    bool
+	groupTables    map[uint64]uint64
+	inodes         map[uint32]inode
+	dirCache       map[string]uint32
+	dirIndex       map[uint32]map[string]uint32
+	dirEntries     map[uint32][]Entry
 }
 
 type inode struct {
@@ -92,29 +120,23 @@ type Entry struct {
 // name ("/" for the filesystem root), sorted by name. "." and ".." as well as
 // symbolic links and special files are omitted. A missing path is fs.ErrNotExist.
 func ReadDir(r io.ReaderAt, size int64, name string) ([]Entry, error) {
-	img, err := open(r, size)
+	fsys, err := Open(r, size)
 	if err != nil {
 		return nil, err
 	}
+	return fsys.ReadDir(name)
+}
+
+// ReadDir lists the regular files and subdirectories at name on this open FS.
+func (fsys *FS) ReadDir(name string) ([]Entry, error) {
+	img := fsys.img
 	parts := strings.FieldsFunc(name, func(c rune) bool { return c == '/' })
 	if len(parts) > maxPathDepth {
 		return nil, fmt.Errorf("ext4: bad path %q", name)
 	}
-	ino := uint32(rootInode)
-	for i, part := range parts {
-		dir, err := img.inode(ino)
-		if err != nil {
-			return nil, err
-		}
-		if dir.mode&modeType != modeDir {
-			return nil, fmt.Errorf("%s: %w", "/"+strings.Join(parts[:i], "/"), fs.ErrNotExist)
-		}
-		if ino, err = img.lookup(dir, part); err != nil {
-			return nil, err
-		}
-		if ino == 0 {
-			return nil, fmt.Errorf("%s: %w", name, fs.ErrNotExist)
-		}
+	ino, err := img.resolveDir(parts, name)
+	if err != nil {
+		return nil, err
 	}
 	dir, err := img.inode(ino)
 	if err != nil {
@@ -123,7 +145,7 @@ func ReadDir(r io.ReaderAt, size int64, name string) ([]Entry, error) {
 	if dir.mode&modeType != modeDir {
 		return nil, fmt.Errorf("%s: not a directory", name)
 	}
-	return img.list(dir)
+	return img.list(ino, dir)
 }
 
 // ReadFile returns the contents of the regular file at name, a slash-separated
@@ -131,29 +153,37 @@ func ReadDir(r io.ReaderAt, size int64, name string) ([]Entry, error) {
 // over max bytes is ErrTooLarge. A missing path is fs.ErrNotExist. Symbolic
 // links are not followed.
 func ReadFile(r io.ReaderAt, size int64, name string, max int64) ([]byte, error) {
-	img, err := open(r, size)
+	fsys, err := Open(r, size)
 	if err != nil {
 		return nil, err
 	}
+	return fsys.ReadFile(name, max)
+}
+
+// ReadFile reads the regular file at name on this open FS.
+func (fsys *FS) ReadFile(name string, max int64) ([]byte, error) {
+	img := fsys.img
 	parts := strings.FieldsFunc(name, func(c rune) bool { return c == '/' })
 	if len(parts) == 0 || len(parts) > maxPathDepth {
 		return nil, fmt.Errorf("ext4: bad path %q", name)
 	}
-	ino := uint32(rootInode)
-	for i, part := range parts {
-		dir, err := img.inode(ino)
-		if err != nil {
-			return nil, err
-		}
-		if dir.mode&modeType != modeDir {
-			return nil, fmt.Errorf("%s: %w", "/"+strings.Join(parts[:i], "/"), fs.ErrNotExist)
-		}
-		if ino, err = img.lookup(dir, part); err != nil {
-			return nil, err
-		}
-		if ino == 0 {
-			return nil, fmt.Errorf("%s: %w", name, fs.ErrNotExist)
-		}
+	parentIno, err := img.resolveDir(parts[:len(parts)-1], name)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := img.inode(parentIno)
+	if err != nil {
+		return nil, err
+	}
+	if dir.mode&modeType != modeDir {
+		return nil, fmt.Errorf("%s: %w", "/"+strings.Join(parts[:len(parts)-1], "/"), fs.ErrNotExist)
+	}
+	ino, err := img.lookup(parentIno, dir, parts[len(parts)-1])
+	if err != nil {
+		return nil, err
+	}
+	if ino == 0 {
+		return nil, fmt.Errorf("%s: %w", name, fs.ErrNotExist)
 	}
 	f, err := img.inode(ino)
 	if err != nil {
@@ -166,6 +196,42 @@ func ReadFile(r io.ReaderAt, size int64, name string, max int64) ([]byte, error)
 		return nil, fmt.Errorf("%s: %d bytes: %w", name, f.size, ErrTooLarge)
 	}
 	return img.contents(f)
+}
+
+func (img *image) resolveDir(parts []string, fullName string) (uint32, error) {
+	if len(parts) == 0 {
+		return rootInode, nil
+	}
+	fullKey := strings.Join(parts, "/")
+	if ino, ok := img.dirCache[fullKey]; ok {
+		return ino, nil
+	}
+	ino := uint32(rootInode)
+	start := 0
+	for k := len(parts) - 1; k > 0; k-- {
+		if cached, ok := img.dirCache[strings.Join(parts[:k], "/")]; ok {
+			ino = cached
+			start = k
+			break
+		}
+	}
+	for i := start; i < len(parts); i++ {
+		dir, err := img.inode(ino)
+		if err != nil {
+			return 0, err
+		}
+		if dir.mode&modeType != modeDir {
+			return 0, fmt.Errorf("%s: %w", "/"+strings.Join(parts[:i], "/"), fs.ErrNotExist)
+		}
+		if ino, err = img.lookup(ino, dir, parts[i]); err != nil {
+			return 0, err
+		}
+		if ino == 0 {
+			return 0, fmt.Errorf("%s: %w", fullName, fs.ErrNotExist)
+		}
+		img.dirCache[strings.Join(parts[:i+1], "/")] = ino
+	}
+	return ino, nil
 }
 
 func open(r io.ReaderAt, size int64) (*image, error) {
@@ -194,6 +260,11 @@ func open(r io.ReaderAt, size int64) (*image, error) {
 		inodesPerGroup: le.Uint32(sb[0x28:]),
 		inodeSize:      128,
 		descSize:       32,
+		groupTables:    map[uint64]uint64{},
+		inodes:         map[uint32]inode{},
+		dirCache:       map[string]uint32{},
+		dirIndex:       map[uint32]map[string]uint32{},
+		dirEntries:     map[uint32][]Entry{},
 	}
 	if le.Uint32(sb[0x4c:]) >= 1 {
 		img.inodeSize = int64(le.Uint16(sb[0x58:]))
@@ -202,6 +273,7 @@ func open(r io.ReaderAt, size int64) (*image, error) {
 	if extra := incompat &^ incompatKnown; extra != 0 {
 		return nil, fmt.Errorf("%w: incompat 0x%x", ErrUnsupported, extra)
 	}
+	img.hasFiletype = incompat&incompatFiletype != 0
 	if incompat&incompat64Bit != 0 {
 		img.blocks |= uint64(le.Uint32(sb[0x150:])) << 32
 		img.descSize = int64(le.Uint16(sb[0xfe:]))
@@ -243,26 +315,37 @@ func (img *image) inode(ino uint32) (inode, error) {
 	if ino == 0 || ino > img.inodesCount {
 		return inode{}, fmt.Errorf("%w: inode %d", ErrCorrupt, ino)
 	}
+	if cached, ok := img.inodes[ino]; ok {
+		return cached, nil
+	}
 	group := uint64(ino-1) / uint64(img.inodesPerGroup)
 	index := int64(ino-1) % int64(img.inodesPerGroup)
 	if group >= img.groups {
 		return inode{}, fmt.Errorf("%w: inode %d", ErrCorrupt, ino)
 	}
-	gdt := int64(img.firstDataBlock+1)*img.blockSize + int64(group)*img.descSize
-	desc, err := img.read(gdt, img.descSize)
-	if err != nil {
-		return inode{}, err
-	}
 	le := binary.LittleEndian
-	table := uint64(le.Uint32(desc[0x08:]))
-	if img.descSize >= 64 {
-		table |= uint64(le.Uint32(desc[0x28:])) << 32
+	table, cached := img.groupTables[group]
+	if !cached {
+		gdt := int64(img.firstDataBlock+1)*img.blockSize + int64(group)*img.descSize
+		desc, err := img.read(gdt, img.descSize)
+		if err != nil {
+			return inode{}, err
+		}
+		table = uint64(le.Uint32(desc[0x08:]))
+		if img.descSize >= 64 {
+			table |= uint64(le.Uint32(desc[0x28:])) << 32
+		}
+		if table >= img.blocks {
+			return inode{}, fmt.Errorf("%w: inode table of group %d", ErrCorrupt, group)
+		}
+		img.groupTables[group] = table
 	}
-	if table >= img.blocks {
-		return inode{}, fmt.Errorf("%w: inode table of group %d", ErrCorrupt, group)
+	var raw [128]byte
+	off := int64(table)*img.blockSize + index*img.inodeSize
+	if off < 0 || off > img.size || int64(len(raw)) > img.size-off {
+		return inode{}, ErrCorrupt
 	}
-	raw, err := img.read(int64(table)*img.blockSize+index*img.inodeSize, 128)
-	if err != nil {
+	if _, err := img.r.ReadAt(raw[:], off); err != nil && err != io.EOF {
 		return inode{}, err
 	}
 	in := inode{
@@ -271,6 +354,9 @@ func (img *image) inode(ino uint32) (inode, error) {
 		flags: le.Uint32(raw[0x20:]),
 	}
 	copy(in.block[:], raw[0x28:0x28+60])
+	if len(img.inodes) < 4096 {
+		img.inodes[ino] = in
+	}
 	return in, nil
 }
 
@@ -283,17 +369,32 @@ func (img *image) contents(in inode) ([]byte, error) {
 		return nil, fmt.Errorf("%w: file of %d bytes in a %d-byte image", ErrCorrupt, in.size, img.size)
 	}
 	out := make([]byte, in.size)
+	bs := uint64(img.blockSize)
+	maxBlocks := uint64(img.size / img.blockSize)
 	place := func(logical, physical, count uint64) error {
-		for i := uint64(0); i < count; i++ {
-			at := (logical + i) * uint64(img.blockSize)
-			if at >= in.size {
-				return nil
-			}
-			b, err := img.block(physical + i)
-			if err != nil {
-				return err
-			}
-			copy(out[at:], b)
+		if count == 0 {
+			return nil
+		}
+		at := logical * bs
+		if at >= in.size {
+			return nil
+		}
+		// Clip count to the blocks that overlap [at, in.size).
+		remBytes := in.size - at
+		needBlocks := (remBytes + bs - 1) / bs
+		if count > needBlocks {
+			count = needBlocks
+		}
+		if physical >= img.blocks || count > img.blocks-physical || physical > maxBlocks || count > maxBlocks-physical {
+			return fmt.Errorf("%w: block %d", ErrCorrupt, physical)
+		}
+		readBytes := min(count*bs, remBytes)
+		physOff := int64(physical) * img.blockSize
+		if physOff < 0 || int64(readBytes) > img.size-physOff {
+			return fmt.Errorf("%w: block %d", ErrCorrupt, physical)
+		}
+		if _, err := img.r.ReadAt(out[at:at+readBytes], physOff); err != nil && err != io.EOF {
+			return err
 		}
 		return nil
 	}
@@ -390,7 +491,7 @@ func (img *image) walkBlockMap(ptrs []byte, size uint64, place func(logical, phy
 // scanDir visits every non-empty directory entry in dir until visit returns
 // false or an error. It scans every block linearly, which also reads an
 // htree-indexed directory: its index blocks look like empty entries.
-func (img *image) scanDir(dir inode, visit func(ino uint32, name string) (bool, error)) error {
+func (img *image) scanDir(dir inode, visit func(ino uint32, fileType byte, name string) (bool, error)) error {
 	if dir.size > maxDirBytes {
 		return fmt.Errorf("%w: directory of %d bytes", ErrTooLarge, dir.size)
 	}
@@ -412,7 +513,7 @@ func (img *image) scanDir(dir inode, visit func(ino uint32, name string) (bool, 
 				return fmt.Errorf("%w: directory entry", ErrCorrupt)
 			}
 			if ino := le.Uint32(e[0:]); ino != 0 && nameLen > 0 {
-				cont, err := visit(ino, string(e[8:8+nameLen]))
+				cont, err := visit(ino, e[7], string(e[8:8+nameLen]))
 				if err != nil {
 					return err
 				}
@@ -427,26 +528,74 @@ func (img *image) scanDir(dir inode, visit func(ino uint32, name string) (bool, 
 }
 
 // lookup returns the inode of the entry called name in dir, or 0.
-func (img *image) lookup(dir inode, name string) (uint32, error) {
+func (img *image) lookup(dirIno uint32, dir inode, name string) (uint32, error) {
+	if idx, ok := img.dirIndex[dirIno]; ok {
+		return idx[name], nil
+	}
+	const maxCachedEntries = 16384
+	idx := map[string]uint32{}
+	cacheable := true
 	var found uint32
-	err := img.scanDir(dir, func(ino uint32, entryName string) (bool, error) {
-		if entryName == name {
+	err := img.scanDir(dir, func(ino uint32, _ byte, entryName string) (bool, error) {
+		if _, dup := idx[entryName]; !dup {
+			if len(idx) < maxCachedEntries {
+				idx[entryName] = ino
+			} else {
+				cacheable = false
+			}
+		}
+		if entryName == name && found == 0 {
 			found = ino
-			return false, nil
+			if !cacheable {
+				return false, nil
+			}
 		}
 		return true, nil
 	})
-	return found, err
+	if err != nil {
+		if found != 0 {
+			return found, nil
+		}
+		return 0, err
+	}
+	if cacheable {
+		img.dirIndex[dirIno] = idx
+	}
+	return found, nil
 }
 
-func (img *image) list(dir inode) ([]Entry, error) {
+func (img *image) list(dirIno uint32, dir inode) ([]Entry, error) {
+	if cached, ok := img.dirEntries[dirIno]; ok {
+		return slices.Clone(cached), nil
+	}
+	const maxCachedEntries = 16384
 	seen := map[string]struct{}{}
+	idx := map[string]uint32{}
+	cacheIndex := true
 	var out []Entry
-	err := img.scanDir(dir, func(ino uint32, name string) (bool, error) {
+	err := img.scanDir(dir, func(ino uint32, fileType byte, name string) (bool, error) {
+		if _, dup := idx[name]; !dup {
+			if len(idx) < maxCachedEntries {
+				idx[name] = ino
+			} else {
+				cacheIndex = false
+			}
+		}
 		if name == "." || name == ".." || strings.ContainsRune(name, '/') {
 			return true, nil
 		}
 		if _, dup := seen[name]; dup {
+			return true, nil
+		}
+		if img.hasFiletype && fileType != ftUnknown {
+			switch fileType {
+			case ftDir:
+				seen[name] = struct{}{}
+				out = append(out, Entry{Name: name, IsDir: true})
+			case ftRegFile:
+				seen[name] = struct{}{}
+				out = append(out, Entry{Name: name, IsDir: false})
+			}
 			return true, nil
 		}
 		child, err := img.inode(ino)
@@ -467,5 +616,9 @@ func (img *image) list(dir inode) ([]Entry, error) {
 		return nil, err
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	if cacheIndex {
+		img.dirIndex[dirIno] = idx
+		img.dirEntries[dirIno] = slices.Clone(out)
+	}
 	return out, nil
 }

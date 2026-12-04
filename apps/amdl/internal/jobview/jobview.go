@@ -113,20 +113,40 @@ func dropPalette(v any) any {
 	return v
 }
 
-// rowKeys are the Job fields a list row keeps; resource names the record a
-// run downloads for.
-var rowKeys = []string{"id", "type", "status", "title", "artist_name", "curator_name", "input", "resource",
-	"total_items", "completed_items", "skipped_items", "failed_items", "cancelled_items",
-	"progress", "error", "created_at", "finished_at"}
-
-// Row is a job cut down to what a list needs.
+// Row is a job cut down to what a list needs, built directly from j's fields
+// without a json.Marshal->Unmarshal round-trip.
 func Row(j domain.Job) map[string]any {
-	full := jobMap(j)
-	out := make(map[string]any, len(rowKeys))
-	for _, k := range rowKeys {
-		if v, ok := full[k]; ok {
-			out[k] = v
-		}
+	out := make(map[string]any, 17)
+	out["id"] = j.ID
+	out["type"] = j.Type
+	out["status"] = j.Status
+	if j.Title != "" {
+		out["title"] = j.Title
+	}
+	if j.ArtistName != "" {
+		out["artist_name"] = j.ArtistName
+	}
+	if j.CuratorName != "" {
+		out["curator_name"] = j.CuratorName
+	}
+	out["input"] = j.Input
+	if j.ResourceID != "" {
+		out["resource"] = domain.ResourceRef{Kind: j.ResourceKind, ID: j.ResourceID}
+	}
+	out["total_items"] = j.TotalItems
+	out["completed_items"] = j.CompletedItems
+	out["skipped_items"] = j.SkippedItems
+	out["failed_items"] = j.FailedItems
+	out["cancelled_items"] = j.CancelledItems
+	if j.Progress != nil {
+		out["progress"] = *j.Progress
+	}
+	if j.Error != "" {
+		out["error"] = j.Error
+	}
+	out["created_at"] = j.CreatedAt
+	if j.FinishedAt != nil {
+		out["finished_at"] = *j.FinishedAt
 	}
 	return out
 }

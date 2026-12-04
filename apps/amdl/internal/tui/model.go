@@ -302,6 +302,14 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 		return tea.Batch(m.onSnapshot(msg.list), m.commitHeader())
 	case feedMsg:
 		return m.onFeed(msg.m)
+	case feedBatchMsg:
+		var cmds []tea.Cmd
+		for _, fm := range msg.ms {
+			if cmd := m.onFeed(fm); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+		}
+		return tea.Batch(cmds...)
 	case connMsg:
 		was := m.conn.Phase
 		m.conn = msg.s
@@ -321,6 +329,19 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 			jobview.Apply(st.detail, st.index, msg.ev)
 			st.job = st.detail.Job
 			st.rate.Add(m.now(), progress.JobStages(st.job, st.detail.Items).Weighted())
+		}
+		return nil
+	case eventBatchMsg:
+		var touched *jobState
+		for _, ev := range msg.evs {
+			if st := m.jobs[ev.JobID]; st != nil && st.detail != nil {
+				jobview.Apply(st.detail, st.index, ev)
+				st.job = st.detail.Job
+				touched = st
+			}
+		}
+		if touched != nil {
+			touched.rate.Add(m.now(), progress.JobStages(touched.job, touched.detail.Items).Weighted())
 		}
 		return nil
 	case followedMsg:
