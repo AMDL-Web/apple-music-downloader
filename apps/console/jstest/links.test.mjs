@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseLink, extractLinks, scanLinks, removeLink, duplicateCount, pasteStorefront, mergeLinks, openingText, pastedLinks, LINK_KINDS } from '../static/js/lib/links.js';
+import { parseLink, artistIdFromUrl, extractLinks, scanLinks, removeLink, duplicateCount, pasteStorefront, mergeLinks, openingText, pastedLinks, LINK_KINDS } from '../static/js/lib/links.js';
 
 const IGOR = 'https://music.apple.com/us/album/igor/1463409338';
 const MIDNIGHTS = 'https://music.apple.com/us/album/midnights/1650841512';
@@ -57,6 +57,16 @@ test('links the backend would refuse are kind unknown', () => {
   assert.equal(parseLink('https://music.apple.com/us/curator/apple-music/976439548').kind, 'unknown', 'unsupported type');
   assert.equal(parseLink('https://classical.music.apple.com/us/station/x/ra.1').kind, 'unknown', 'Classical has no stations');
   assert.equal(parseLink('https://music.apple.com/library/albums/l.abc').storefront, '');
+});
+
+test('artistIdFromUrl extracts only numeric catalog artist ids', () => {
+  assert.equal(artistIdFromUrl('https://music.apple.com/cn/artist/mygo/1653702916'), '1653702916');
+  assert.equal(artistIdFromUrl('https://music.apple.com/us/artist/lisa/573943518?l=en-US'), '573943518');
+  assert.equal(artistIdFromUrl('https://itunes.apple.com/us/artist/lisa/id573943518'), '573943518');
+  assert.equal(artistIdFromUrl('https://music.apple.com/WebObjects/MZStore.woa/wa/viewCollaboration?cc=us&ids=1352449404-2715720'), '');
+  assert.equal(artistIdFromUrl(IGOR), '');
+  assert.equal(artistIdFromUrl('https://music.apple.com/us/artist/foo/not-digits'), '');
+  assert.equal(artistIdFromUrl(''), '');
 });
 
 test('parseLink returns null for anything that is not an Apple Music link', () => {

@@ -1,12 +1,15 @@
 package ui
 
 import (
+	"net/http"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/internal/testkit"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -95,14 +98,15 @@ func TestSearchPartialBadgeAndClickableSongCard(t *testing.T) {
 func TestAlbumPageCopyLinkAndArtistJump(t *testing.T) {
 	a, act := newTestApp(remoteSettings())
 	hit := client.SearchHit{
-		Type: "album", ID: "123", Name: "Elma", ArtistName: "Yorushika",
+		Type: "album", ID: "123", Name: "Elma", ArtistName: "Yorushika", ArtistID: "123456789",
 		URL: "https://music.apple.com/cn/album/elma/123",
 	}
 	a.OpenAlbum(hit)
 	a.Store.Search.Album.Status = store.SearchReady
 	a.Store.Search.Album.Album = client.Album{
-		ID: "123", Title: "Elma", ArtistName: "Yorushika",
-		Tracks: []client.AlbumTrack{{ID: "t1", TrackNumber: 1, Name: "Track 1", URL: "https://music.apple.com/cn/song/t1"}},
+		Storefront: "cn", ID: "123", Title: "Elma", ArtistName: "Yorushika", ArtistID: "123456789",
+		ArtistURL: "https://music.apple.com/cn/artist/yorushika/123456789",
+		Tracks:    []client.AlbumTrack{{ID: "t1", TrackNumber: 1, Name: "Track 1", URL: "https://music.apple.com/cn/song/t1"}},
 	}
 	tt := ui.NewTester(a.View, 1280, 800)
 	tt.Frame()
@@ -113,12 +117,156 @@ func TestAlbumPageCopyLinkAndArtistJump(t *testing.T) {
 	if act.copied != hit.URL {
 		t.Errorf("copied = %q, want %q", act.copied, hit.URL)
 	}
-	if err := tt.Click("Search Yorushika"); err != nil {
+	if _, ok := tt.Find("Search Yorushika"); ok {
+		t.Fatal("artist button still labeled 'Search Yorushika'; expected 'Open Yorushika'")
+	}
+	if err := tt.Click("Open Yorushika"); err != nil {
 		t.Fatalf("click artist name: %v", err)
 	}
 	tt.Frame()
-	if a.Screen != ScreenHome || a.Store.Omni.Text != "Yorushika" {
-		t.Errorf("after artist click: screen=%v omni=%q", a.Screen, a.Store.Omni.Text)
+	if a.Screen != ScreenHome || a.Store.Search.Artist.ID != "123456789" {
+		t.Errorf("after artist click: screen=%v artistID=%q, want ScreenHome and 123456789", a.Screen, a.Store.Search.Artist.ID)
+	}
+	if a.Store.Omni.Text != "" || a.Store.Search.Term != "" {
+		t.Errorf("artist click unexpectedly populated search: omni=%q term=%q", a.Store.Omni.Text, a.Store.Search.Term)
+	}
+}
+
+// Clicking an artist on an album page must navigate directly by exact Apple
+// Music catalog artist ID (distinguishing e.g. LiSA 573943518 from LISA
+// 1583908668) without running a name search.
+func TestAlbumPageArtistJumpDistinguishesSameNameArtistsByID(t *testing.T) {
+	var mu sync.Mutex
+	var searchCalls int
+	var artistPaths []string
+	var artistStorefronts []string
+	lisa := client.SearchHit{
+		Type: "artist", ID: "573943518", Name: "LiSA", Genre: "Anime",
+		URL: "https://music.apple.com/us/artist/lisa/573943518",
+	}
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/search": func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			searchCalls++
+			mu.Unlock()
+			testkit.Reply(w, http.StatusOK, client.SearchResult{Term: r.URL.Query().Get("term"), Storefront: "us"})
+		},
+		"GET /api/v1/artists/573943518/albums": func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			artistPaths = append(artistPaths, r.URL.Path)
+			artistStorefronts = append(artistStorefronts, r.URL.Query().Get("storefront"))
+			mu.Unlock()
+			testkit.Reply(w, http.StatusOK, client.ArtistAlbums{
+				Storefront:   "us",
+				Artist:       lisa,
+				Include:      domain.ArtistIncludeAll,
+				PrimaryTotal: 1,
+				Sections:     []client.ArtistSection{{ID: domain.ArtistIncludeAlbums, Label: "Albums", Count: 1}},
+				Albums: client.HitGroup{Items: []client.SearchHit{{
+					Type: "album", ID: "1538286722", Name: "LEO-NiNE", ArtistName: "LiSA", ArtistID: "573943518",
+				}}},
+			})
+		},
+	})
+	a.OpenAlbum(client.SearchHit{
+		Type: "album", ID: "1538286722", Name: "LEO-NiNE", ArtistName: "LiSA",
+		URL: "https://music.apple.com/us/album/leo-nine/1538286722",
+	})
+	a.Store.Search.Album.Status = store.SearchReady
+	a.Store.Search.Album.Album = client.Album{
+		Storefront: "us", ID: "1538286722", Title: "LEO-NiNE", ArtistName: "LiSA",
+		ArtistID: "573943518", ArtistURL: "https://music.apple.com/us/artist/lisa/573943518",
+		Tracks: []client.AlbumTrack{{ID: "t1", TrackNumber: 1, Name: "Gurenge", ArtistName: "LiSA"}},
+	}
+	tt := ui.NewTester(a.View, 1280, 800)
+	tt.Frame()
+	if err := tt.Click("Open LiSA"); err != nil {
+		t.Fatalf("click Open LiSA: %v in %q", err, tt.Texts())
+	}
+	run(func() bool { return a.Store.Search.Artist.Status == store.SearchReady })
+	tt.Frame()
+
+	mu.Lock()
+	gotSearch, gotPaths, gotSFs := searchCalls, slices.Clone(artistPaths), slices.Clone(artistStorefronts)
+	mu.Unlock()
+	if gotSearch != 0 {
+		t.Fatalf("search calls = %d, want 0 (must open artist directly by ID)", gotSearch)
+	}
+	if !slices.Equal(gotPaths, []string{"/api/v1/artists/573943518/albums"}) {
+		t.Fatalf("artist paths = %v, want [/api/v1/artists/573943518/albums]", gotPaths)
+	}
+	if !slices.Equal(gotSFs, []string{"us"}) {
+		t.Fatalf("artist storefronts = %v, want [us]", gotSFs)
+	}
+	if !tt.HasText("LEO-NiNE") || !tt.HasText("Home") {
+		t.Fatalf("expected artist page with Home back button, got %q", tt.Texts())
+	}
+	// Escape closes the direct artist view back to Home cleanly.
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if a.Store.Search.Artist.ID != "" {
+		t.Fatalf("after Escape: artist ID = %q, want empty", a.Store.Search.Artist.ID)
+	}
+}
+
+// Compilations ("Various Artists") have no single catalog artist ID, so the
+// artist label stays plain text instead of falling back to an ambiguous search.
+func TestAlbumPageArtistWithoutIDIsNotClickable(t *testing.T) {
+	a, _ := newTestApp(remoteSettings())
+	a.OpenAlbum(client.SearchHit{
+		Type: "album", ID: "1440812619", Name: "NOW That's What I Call Disney 3", ArtistName: "Various Artists",
+		URL: "https://music.apple.com/us/album/1440812619",
+	})
+	a.Store.Search.Album.Status = store.SearchReady
+	a.Store.Search.Album.Album = client.Album{
+		Storefront: "us", ID: "1440812619", Title: "NOW That's What I Call Disney 3", ArtistName: "Various Artists",
+	}
+	tt := ui.NewTester(a.View, 1280, 800)
+	tt.Frame()
+	if _, ok := tt.Find("Open Various Artists"); ok {
+		t.Fatal("compilation album without artist ID should not render an Open button")
+	}
+	if _, ok := tt.Find("Search Various Artists"); ok {
+		t.Fatal("compilation album without artist ID should not render a Search button")
+	}
+	if !tt.HasText("Various Artists") {
+		t.Fatalf("missing plain artist label in %q", tt.Texts())
+	}
+}
+
+// A pasted artist link card opens that artist's page directly by ID and hides
+// the link download dock while the artist view is open; Back returns to Links.
+func TestPastedArtistLinkOpensByIDAndReturnsToLinks(t *testing.T) {
+	a, _ := newTestApp(remoteSettings())
+	a.Screen = ScreenHome
+	const link = "https://music.apple.com/cn/artist/mygo/1653702916"
+	a.Store.SetOmniText(link)
+	a.Store.Omni.Links[0].State = store.LinkReady
+	a.Store.Omni.Links[0].Lookup = client.Lookup{
+		Type: "artist", ID: "1653702916", Title: "MyGO!!!!!", ArtistName: "MyGO!!!!!",
+		ArtistID: "1653702916", ArtistURL: link, Storefront: "cn", Genre: "Anime",
+	}
+	tt := ui.NewTester(a.View, 1280, 800)
+	tt.Frame()
+	if err := tt.Click("Open MyGO!!!!!"); err != nil {
+		t.Fatalf("click pasted artist cover: %v in %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if a.Store.Search.Artist.ID != "1653702916" {
+		t.Fatalf("artist ID = %q, want 1653702916", a.Store.Search.Artist.ID)
+	}
+	if a.dockShown() {
+		t.Fatal("link download dock should hide while viewing an artist page")
+	}
+	if err := tt.Click("Links"); err != nil {
+		t.Fatalf("click Links back button: %v in %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if a.Store.Search.Artist.ID != "" {
+		t.Fatalf("after clicking Links: artist ID = %q, want empty", a.Store.Search.Artist.ID)
+	}
+	if !a.dockShown() {
+		t.Fatal("link download dock should reappear after returning to Links")
 	}
 }
 

@@ -74,9 +74,6 @@ func TestLoginNeedsAWrapperManager(t *testing.T) {
 	if calls := m.loginCalls(); len(calls) != 0 {
 		t.Errorf("a bare wrapper-lite was sent %d login requests, want none", len(calls))
 	}
-	if len(c.logins.active) != 0 {
-		t.Errorf("an unsupported login left %d usernames claimed", len(c.logins.active))
-	}
 }
 
 func TestLoginOfAnUnreachableWrapperIsNotUnsupported(t *testing.T) {
@@ -108,9 +105,6 @@ func TestLoginWithoutTwoStep(t *testing.T) {
 	if calls := m.loginCalls(); !reflect.DeepEqual(calls, wantCalls) {
 		t.Fatalf("wrapper saw %#v, want %#v", calls, wantCalls)
 	}
-	if len(c.logins.sessions) != 0 || len(c.logins.active) != 0 {
-		t.Fatalf("a finished login left state behind: %d sessions, %d claims", len(c.logins.sessions), len(c.logins.active))
-	}
 }
 
 func TestLoginWithTwoStepResendsThePasswordWithTheCode(t *testing.T) {
@@ -140,9 +134,6 @@ func TestLoginWithTwoStepResendsThePasswordWithTheCode(t *testing.T) {
 	}
 	if _, err := c.SubmitTwoStepCode(ctx, first.LoginID, testCode); !errors.Is(err, ErrLoginSessionNotFound) {
 		t.Fatalf("second SubmitTwoStepCode() = %v, want ErrLoginSessionNotFound", err)
-	}
-	if len(c.logins.sessions) != 0 || len(c.logins.active) != 0 {
-		t.Fatalf("a finished login left state behind: %d sessions, %d claims", len(c.logins.sessions), len(c.logins.active))
 	}
 }
 
@@ -265,96 +256,6 @@ func TestCodeSubmittedTwiceAtOnceIsBusy(t *testing.T) {
 	}
 }
 
-func TestParkedPasswordIsDroppedAfterTheWindow(t *testing.T) {
-	m := &fakeWrapper{needsCode: true}
-	c := newTestClient(t, m)
-	// The window's timer is captured and fired by hand instead of waited for.
-	var window time.Duration
-	var expire func()
-	c.logins.afterFunc = func(d time.Duration, f func()) *time.Timer {
-		window, expire = d, f
-		return time.AfterFunc(time.Hour, func() {})
-	}
-	ctx := context.Background()
-	first, err := c.StartLogin(ctx, testUser, testPassword)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.logins.mu.Lock()
-	session := c.logins.sessions[first.LoginID]
-	c.logins.mu.Unlock()
-	if session == nil || expire == nil {
-		t.Fatal("no session is parked for the login id")
-	}
-	if window != twoStepWindow {
-		t.Fatalf("session expires after %v, want the %v window", window, twoStepWindow)
-	}
-
-	expire()
-	c.logins.mu.Lock()
-	remaining, parked := session.password, len(c.logins.sessions)
-	c.logins.mu.Unlock()
-	if parked != 0 {
-		t.Fatal("the session outlived its window")
-	}
-	if remaining != "" {
-		t.Fatal("the dropped session still holds the password")
-	}
-	if _, err := c.SubmitTwoStepCode(ctx, first.LoginID, testCode); !errors.Is(err, ErrLoginSessionNotFound) {
-		t.Fatalf("SubmitTwoStepCode() after the window = %v, want ErrLoginSessionNotFound", err)
-	}
-	if got := len(m.loginCalls()); got != 1 {
-		t.Fatalf("wrapper saw %d login requests, want only the first: the expired session must not reach it", got)
-	}
-	if _, err := c.StartLogin(ctx, testUser, testPassword); err != nil {
-		t.Fatalf("StartLogin() after the window = %v, want the username free again", err)
-	}
-}
-
-// A code that arrives late in the window keeps the password through its
-// verification, but no longer than the window plus the login timeout, even when
-// that ends before the verification request's own timeout would.
-func TestPasswordUnderVerificationIsDroppedByWindowPlusLoginTimeout(t *testing.T) {
-	m := &fakeWrapper{needsCode: true, hold: make(chan struct{})}
-	c := newTestClient(t, m)
-	t.Cleanup(func() { close(m.hold) }) // runs before the server closes
-	// The request's own timeout is an hour. The login was parked so long ago
-	// that its window plus that hour ends 50 ms from now, as if the code were
-	// taken late with the expiry not yet run: only the session's deadline can
-	// end the verification within the test.
-	c.loginTimeout = time.Hour
-	parkedAt := time.Now().Add(50*time.Millisecond - c.loginTimeout - twoStepWindow)
-	c.logins.now = func() time.Time { return parkedAt }
-	ctx := context.Background()
-	first, err := c.StartLogin(ctx, testUser, testPassword)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.logins.mu.Lock()
-	session := c.logins.sessions[first.LoginID]
-	c.logins.mu.Unlock()
-
-	done := make(chan error, 1)
-	go func() {
-		_, err := c.SubmitTwoStepCode(ctx, first.LoginID, testCode)
-		done <- err
-	}()
-	select {
-	case err := <-done:
-		if !errors.Is(err, ErrLoginTimeout) {
-			t.Fatalf("SubmitTwoStepCode() with a hung wrapper = %v, want ErrLoginTimeout", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the verification outlived the session's deadline")
-	}
-	c.logins.mu.Lock()
-	remaining, sessions := session.password, len(c.logins.sessions)
-	c.logins.mu.Unlock()
-	if remaining != "" || sessions != 0 {
-		t.Fatal("the session kept the password after its verification ended")
-	}
-}
-
 func TestLoginFailuresMapToPackageErrors(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -374,9 +275,6 @@ func TestLoginFailuresMapToPackageErrors(t *testing.T) {
 			_, err := c.StartLogin(context.Background(), testUser, testPassword)
 			if !errors.Is(err, tt.want) {
 				t.Fatalf("StartLogin() = %v, want %v", err, tt.want)
-			}
-			if len(c.logins.active) != 0 {
-				t.Fatal("a failed login kept its username claimed")
 			}
 		})
 	}

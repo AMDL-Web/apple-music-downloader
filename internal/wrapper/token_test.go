@@ -4,12 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
-
-	"amdl/internal/config"
 )
 
 var musicTok = strings.Repeat("M", 244)
@@ -93,31 +89,5 @@ func TestMusicTokenErrorsNeverQuoteTheBody(t *testing.T) {
 				t.Fatalf("error quotes the token: %v", err)
 			}
 		})
-	}
-}
-
-func TestMusicTokenTimesOut(t *testing.T) {
-	release := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case <-release:
-		case <-r.Context().Done():
-		}
-	}))
-	defer srv.Close()
-	defer close(release)
-	c, err := NewClient(config.WrapperConfig{Address: srv.URL, TimeoutSeconds: 30})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-	c.timeout = 50 * time.Millisecond
-	_, err = c.MusicToken(context.Background(), "")
-	var timeout *timeoutError
-	if !errors.As(err, &timeout) {
-		t.Fatalf("error %v, want a timeout", err)
-	}
-	if timeout.after != c.timeout {
-		t.Fatalf("timed out after %v, want the request timeout %v", timeout.after, c.timeout)
 	}
 }

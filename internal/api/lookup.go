@@ -49,6 +49,7 @@ type lookupResponse struct {
 	lookupLinkFields
 	Title               string   `json:"title"`
 	ArtistName          string   `json:"artist_name,omitempty"`
+	ArtistID            string   `json:"artist_id,omitempty"`
 	ArtistURL           string   `json:"artist_url,omitempty"`
 	CuratorName         string   `json:"curator_name,omitempty"`
 	AlbumName           string   `json:"album_name,omitempty"`
@@ -195,7 +196,10 @@ func (s *Server) previewLink(ctx context.Context, parsed applemusic.ParsedURL, m
 		if err != nil {
 			return resp, err
 		}
-		resp.Title, resp.ArtistName, resp.ArtistURL, resp.AlbumName = song.Name, song.ArtistName, song.ArtistURL, song.AlbumName
+		resp.Title, resp.ArtistName, resp.ArtistID, resp.ArtistURL, resp.AlbumName = song.Name, song.ArtistName, song.ArtistID, song.ArtistURL, song.AlbumName
+		if resp.ArtistID == "" {
+			resp.ArtistID = applemusic.ArtistIDFromURL(song.ArtistURL)
+		}
 		resp.setArtwork(song.DisplayArtwork())
 		resp.ReleaseDate, resp.Genre = song.ReleaseDate, applemusic.PrimaryGenre(song.GenreNames)
 		resp.TrackCount, resp.DurationMS = 1, song.DurationInMillis
@@ -205,7 +209,10 @@ func (s *Server) previewLink(ctx context.Context, parsed applemusic.ParsedURL, m
 		if err != nil {
 			return resp, err
 		}
-		resp.Title, resp.ArtistName, resp.ArtistURL = album.Name, album.Artist, album.ArtistURL
+		resp.Title, resp.ArtistName, resp.ArtistID, resp.ArtistURL = album.Name, album.Artist, album.ArtistID, album.ArtistURL
+		if resp.ArtistID == "" {
+			resp.ArtistID = applemusic.ArtistIDFromURL(album.ArtistURL)
+		}
 		resp.setArtwork(album.ArtworkURL, album.ArtworkColors)
 		resp.ReleaseDate, resp.Genre = album.ReleaseDate, applemusic.PrimaryGenre(album.GenreNames)
 		resp.TrackCount = len(album.Tracks)
@@ -238,7 +245,7 @@ func (s *Server) previewLink(ctx context.Context, parsed applemusic.ParsedURL, m
 		if err != nil {
 			return resp, err
 		}
-		resp.Title, resp.ArtistName, resp.ArtistURL = artist.Name, artist.Name, artist.URL
+		resp.Title, resp.ArtistName, resp.ArtistID, resp.ArtistURL = artist.Name, artist.Name, artist.ID, artist.URL
 		resp.setArtwork(artist.ArtworkURL, artist.ArtworkColors)
 		resp.Genre = applemusic.PrimaryGenre(artist.GenreNames)
 	default:

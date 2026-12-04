@@ -66,7 +66,7 @@ func (a *App) searchStage(c *ui.Context, k *Tokens, width, bottom float32) {
 		} else if grid.FocusLeft() {
 			a.searchKeyed = false
 		}
-		if a.artistFly.showResults(inArtist) {
+		if a.artistFly.showResults(inArtist) && q.Term != "" {
 			layer := a.scrollArea(c, "home-body", 0, func() {
 				ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(32, 0, bottom, 0).Children(func() {
 					a.resultsBody(c, k, width)
@@ -469,7 +469,15 @@ func (a *App) groupPills(c *ui.Context, k *Tokens, q *store.Search) {
 func (a *App) artistView(c *ui.Context, k *Tokens, ar *store.ArtistPages, sel *client.SearchHit, width float32) {
 	s := a.Store
 	ui.Column(c).Gap(16).Children(func() {
-		back := button(c, k, buttonGhost, locales.NavResults(), icBack).Label(locales.SearchBackToResults()).AlignSelf(ui.Start).Bind(&a.artistBack)
+		backText, backLabel := locales.NavResults(), locales.SearchBackToResults()
+		if s.Search.Term == "" {
+			if len(s.Omni.Links) > 0 {
+				backText, backLabel = locales.NavLinks(), locales.SearchBackToLinks()
+			} else {
+				backText, backLabel = locales.NavHome(), locales.SearchBackToHome()
+			}
+		}
+		back := button(c, k, buttonGhost, backText, icBack).Label(backLabel).AlignSelf(ui.Start).Bind(&a.artistBack)
 		back.OnShortcut(0, ui.KeyUp, a.requestFieldFocus)
 		back.OnShortcut(0, ui.KeyDown, func() { a.enterResults(false) })
 		if a.focusArtistBack {

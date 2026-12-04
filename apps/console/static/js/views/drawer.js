@@ -24,6 +24,7 @@ import { drawerSummary, codecNote, isNotFound, rowView } from '../lib/jobview.js
 import { jobStatusView, isTerminal, isPausedRun } from '../lib/status.js';
 import { jobAllows, actionDone, actionError, retryToast, openRecordLabel } from '../lib/jobactions.js';
 import { buildHash, parseHash, recordHash } from '../lib/route.js';
+import { artistIdFromUrl } from '../lib/links.js';
 import { useDrawerDetail } from './drawer-detail.js';
 import { AlbumProgress, TrackList } from './drawer-tracks.js';
 import { FailureNotice, FilesSection, DetailsSection } from './drawer-info.js';
@@ -212,9 +213,11 @@ function DrawerBody({ detail, stale, streamEnded, onChanged, onDelete, onDetails
         <h2 id="drawer-title" class=${unresolved && !lost ? 'drawer-title is-unresolved' : 'drawer-title'} dir="auto">${title}</h2>
         ${lost && lostRow.sub ? html`<p class="drawer-meta drawer-input" dir="auto">${lostRow.sub}</p>` : null}
         ${sub
-          ? safeHttpUrl(job.artist_url)
-            ? html`<a class="drawer-artist" href=${safeHttpUrl(job.artist_url)} target="_blank" rel="noopener noreferrer" dir="auto">${sub}</a>`
-            : html`<p class="drawer-artist" dir="auto">${sub}</p>`
+          ? artistIdFromUrl(job.artist_url)
+            ? html`<a class="drawer-artist" href=${buildHash('new', { artist: artistIdFromUrl(job.artist_url) })} title=${`Open ${sub}`} dir="auto">${sub}</a>`
+            : safeHttpUrl(job.artist_url)
+              ? html`<a class="drawer-artist" href=${safeHttpUrl(job.artist_url)} target="_blank" rel="noopener noreferrer" dir="auto">${sub}</a>`
+              : html`<p class="drawer-artist" dir="auto">${sub}</p>`
           : null}
         ${meta ? html`<p class="drawer-meta">${meta}</p>` : null}
         ${summary ? html`<p class="drawer-meta drawer-summary" title=${summaryTitle}>${summary}</p>` : null}

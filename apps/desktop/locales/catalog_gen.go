@@ -747,6 +747,16 @@ func (msgs Messages) NavResults() string {
 	return Catalog.Format(msgs.locale, "navResults", nil)
 }
 
+// NavLinks says "Links"
+// in the language the app shows.
+func NavLinks() string { return In(i18n.Locale()).NavLinks() }
+
+// NavLinks says "Links"
+// in the language of msgs.
+func (msgs Messages) NavLinks() string {
+	return Catalog.Format(msgs.locale, "navLinks", nil)
+}
+
 // SidebarHide says "Hide the sidebar"
 // in the language the app shows.
 func SidebarHide() string { return In(i18n.Locale()).SidebarHide() }
@@ -2125,6 +2135,26 @@ func (msgs Messages) SearchBackToResults() string {
 	return Catalog.Format(msgs.locale, "searchBackToResults", nil)
 }
 
+// SearchBackToLinks says "Back to the links"
+// in the language the app shows.
+func SearchBackToLinks() string { return In(i18n.Locale()).SearchBackToLinks() }
+
+// SearchBackToLinks says "Back to the links"
+// in the language of msgs.
+func (msgs Messages) SearchBackToLinks() string {
+	return Catalog.Format(msgs.locale, "searchBackToLinks", nil)
+}
+
+// SearchBackToHome says "Back to Home"
+// in the language the app shows.
+func SearchBackToHome() string { return In(i18n.Locale()).SearchBackToHome() }
+
+// SearchBackToHome says "Back to Home"
+// in the language of msgs.
+func (msgs Messages) SearchBackToHome() string {
+	return Catalog.Format(msgs.locale, "searchBackToHome", nil)
+}
+
 // SearchAppleNoAnswer says "Apple Music did not answer"
 // in the language the app shows.
 func SearchAppleNoAnswer() string { return In(i18n.Locale()).SearchAppleNoAnswer() }
@@ -3341,16 +3371,6 @@ func LatestDownloadedCount(count int) string { return In(i18n.Locale()).LatestDo
 // in the language of msgs.
 func (msgs Messages) LatestDownloadedCount(count int) string {
 	return Catalog.Format(msgs.locale, "latestDownloadedCount", map[string]any{"count": count})
-}
-
-// HeroSearchArtist says "Search {artist}"
-// in the language the app shows.
-func HeroSearchArtist(artist string) string { return In(i18n.Locale()).HeroSearchArtist(artist) }
-
-// HeroSearchArtist says "Search {artist}"
-// in the language of msgs.
-func (msgs Messages) HeroSearchArtist(artist string) string {
-	return Catalog.Format(msgs.locale, "heroSearchArtist", map[string]any{"artist": artist})
 }
 
 // AlbumDiscNumber says "Disc {disc}"

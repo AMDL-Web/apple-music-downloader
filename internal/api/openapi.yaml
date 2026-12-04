@@ -4831,6 +4831,9 @@ components:
             artist_name:
               type: string
               description: Song or album artist; for an artist link the artist's own name. Absent for playlists and stations.
+            artist_id:
+              type: string
+              description: Primary Apple Music catalog artist id, when the catalog reports one. Absent for playlists, stations and compilations without an artist id.
             artist_url:
               type: string
               description: That artist's own music.apple.com page, when the catalog reports one. Absent for playlists and stations.
@@ -5022,6 +5025,9 @@ components:
               type: string
               const: song
             artist_name: {type: string}
+            artist_id:
+              type: string
+              description: Primary Apple Music catalog artist id, when included by the catalog.
             album_name: {type: string}
             release_date:
               type: string
@@ -5046,6 +5052,9 @@ components:
               type: string
               const: album
             artist_name: {type: string}
+            artist_id:
+              type: string
+              description: Primary Apple Music catalog artist id, when included by the catalog.
             release_date:
               type: string
               description: YYYY-MM-DD.
@@ -5152,6 +5161,9 @@ components:
         title:
           type: string
         artist_name: {type: string}
+        artist_id:
+          type: string
+          description: Primary Apple Music catalog artist id, when the catalog reports one.
         artist_url:
           type: string
           description: The artist's own music.apple.com page, when the catalog reports one.

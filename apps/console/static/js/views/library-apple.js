@@ -248,7 +248,7 @@ function AppleRow({ it, kind, ids, sent, add, open, onOpen }) {
   const libraryOnly = kind === 'playlists' && !it.catalog_id;
   let action = null;
   if (rec) action = html`<a class="btn btn-ghost btn-sm apple-mark" href=${recordHash(kind, rec)}><${Icon} name="circle-check" /><span>In Library</span></a>`;
-  else if (kind === 'artists' && it.catalog_id) action = html`<a class="btn btn-secondary btn-sm" href=${buildHash('new', { q: it.name, artist: it.catalog_id })}><${Icon} name="chevron-right" /><span>Albums</span></a>`;
+  else if (kind === 'artists' && it.catalog_id) action = html`<a class="btn btn-secondary btn-sm" href=${buildHash('new', { artist: it.catalog_id })}><${Icon} name="chevron-right" /><span>Albums</span></a>`;
   else if (libraryOnly) action = html`<${Button} size="sm" icon=${open ? 'chevron-up' : 'chevron-down'} aria-expanded=${String(open)} onClick=${onOpen}>Tracks</${Button}>`;
   else if (s && s.view) action = html`<span class="status-text" data-role=${s.view.role}><${Icon} name=${s.view.icon} size="sm" /><span>${s.view.label}</span></span>`;
   else if (it.url) action = html`<${Button} size="sm" icon="plus" aria-busy=${s && s.busy ? 'true' : undefined} disabled=${Boolean(s && s.busy)} onClick=${() => add(it.url, it.name)}>Add</${Button}>`;

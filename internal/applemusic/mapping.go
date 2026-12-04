@@ -104,6 +104,8 @@ func mapAlbumSummary(raw catalogAlbumData) Collection {
 		artistArtworkURL = artist.Attributes.Artwork.URL
 		artistURL = artist.Attributes.URL
 	}
+	artistURL = firstNonEmpty(artistURL, raw.Attributes.ArtistURL)
+	artistID = firstNonEmpty(artistID, ArtistIDFromURL(artistURL))
 	var artists []string
 	if !raw.Attributes.IsCompilation {
 		artists = artistNames(raw.Relationships.Artists.Data)

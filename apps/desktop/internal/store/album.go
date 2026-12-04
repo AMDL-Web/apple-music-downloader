@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"amdl/apps/desktop/locales"
+	"amdl/internal/applemusic"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -140,7 +141,7 @@ func (s *Store) JobAlbum(j *Job) (client.SearchHit, bool) {
 		return client.SearchHit{}, false
 	}
 	id, kind := j.ResourceID, j.ResourceKind
-	h := client.SearchHit{Type: typ, ID: id, Name: j.Title, URL: j.Input, ArtistName: j.ArtistName, ArtworkURL: j.ArtworkURL,
+	h := client.SearchHit{Type: typ, ID: id, Name: j.Title, URL: j.Input, ArtistName: j.ArtistName, ArtistID: applemusic.ArtistIDFromURL(j.ArtistURL), ArtworkURL: j.ArtworkURL,
 		ArtworkBgColor: j.ArtworkBgColor, ArtworkTextColor1: j.ArtworkTextColor1, ArtworkTextColor2: j.ArtworkTextColor2,
 		ArtworkTextColor3: j.ArtworkTextColor3, ArtworkTextColor4: j.ArtworkTextColor4, TrackCount: j.TotalItems}
 	h.Resource = s.RecordMark(kind, id)

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"cmp"
 	"strings"
 
 	"github.com/egoist/mygo/plugins/glass"
@@ -9,6 +10,7 @@ import (
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
+	"amdl/internal/applemusic"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -128,9 +130,14 @@ func (a *App) linkOpenAction(l *store.Link) func() {
 		if lk.ID == "" {
 			return nil
 		}
+		artistID := ""
+		if lk.Type == "album" {
+			artistID = cmp.Or(lk.ArtistID, applemusic.ArtistIDFromURL(lk.ArtistURL))
+		}
 		hit := client.SearchHit{
 			Type: lk.Type, ID: lk.ID, Name: lk.Title, ArtistName: firstNonEmptyStr(lk.ArtistName, lk.CuratorName),
-			URL: l.URL, ArtworkURL: lk.ArtworkURL, ArtworkBgColor: lk.ArtworkBgColor,
+			ArtistID: artistID,
+			URL:      l.URL, ArtworkURL: lk.ArtworkURL, ArtworkBgColor: lk.ArtworkBgColor,
 			ArtworkTextColor1: lk.ArtworkTextColor1, ArtworkTextColor2: lk.ArtworkTextColor2,
 			ArtworkTextColor3: lk.ArtworkTextColor3, ArtworkTextColor4: lk.ArtworkTextColor4,
 			TrackCount: lk.TrackCount, ContentRating: lk.ContentRating, Resource: lk.Resource,
@@ -140,6 +147,7 @@ func (a *App) linkOpenAction(l *store.Link) func() {
 		if lk.Resource != nil && lk.Resource.Kind == domain.ResourceAlbum && lk.Resource.ID != "" {
 			hit := client.SearchHit{
 				Type: "album", ID: lk.Resource.ID, Name: lk.Title, ArtistName: lk.ArtistName,
+				ArtistID:   cmp.Or(lk.ArtistID, applemusic.ArtistIDFromURL(lk.ArtistURL)),
 				ArtworkURL: lk.ArtworkURL, ArtworkBgColor: lk.ArtworkBgColor,
 				ArtworkTextColor1: lk.ArtworkTextColor1, ArtworkTextColor2: lk.ArtworkTextColor2,
 				ArtworkTextColor3: lk.ArtworkTextColor3, ArtworkTextColor4: lk.ArtworkTextColor4,
@@ -147,6 +155,19 @@ func (a *App) linkOpenAction(l *store.Link) func() {
 			}
 			return func() { a.OpenAlbum(hit) }
 		}
+	case "artist":
+		if lk.ID == "" {
+			return nil
+		}
+		hit := client.SearchHit{
+			Type: "artist", ID: lk.ID, Name: firstNonEmptyStr(lk.Title, lk.ArtistName),
+			URL: firstNonEmptyStr(lk.ArtistURL, l.URL), Genre: lk.Genre,
+			ArtworkURL: lk.ArtworkURL, ArtworkBgColor: lk.ArtworkBgColor,
+			ArtworkTextColor1: lk.ArtworkTextColor1, ArtworkTextColor2: lk.ArtworkTextColor2,
+			ArtworkTextColor3: lk.ArtworkTextColor3, ArtworkTextColor4: lk.ArtworkTextColor4,
+		}
+		sf := lk.Storefront
+		return func() { a.openArtistDirect(hit, sf) }
 	}
 	return nil
 }
@@ -222,9 +243,10 @@ func refused(s *store.Store, l *store.Link) string {
 	return ""
 }
 
-// dockShown reports whether home shows the dock: while links are pasted.
+// dockShown reports whether home shows the dock: while links are pasted and
+// no artist page is open over them.
 func (a *App) dockShown() bool {
-	return a.Screen == ScreenHome && len(a.Store.Omni.Links) > 0
+	return a.Screen == ScreenHome && len(a.Store.Omni.Links) > 0 && a.Store.Search.Artist.ID == ""
 }
 
 // dock is the glass bar over home's cards: what will start on the left,

@@ -13,7 +13,17 @@ import (
 
 	"amdl/internal/config"
 	"amdl/internal/limits"
+
+	amwrapper "github.com/AMDL-Web/amcore-go/wrapper"
 )
+
+const replyNeedsTwoStep = 2
+
+type loginBody struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+	Code     string `json:"code,omitempty"`
+}
 
 // writeReply writes a wrapper-lite envelope with HTTP 200, as wrapper-lite
 // answers every handled request.
@@ -28,15 +38,19 @@ func writeReply(w http.ResponseWriter, code int, msg string, data any) {
 
 // newTestClient is a client of a wrapper served by handler on a real local
 // listener. Key retries do not wait.
-func newTestClient(t *testing.T, handler http.Handler) *Client {
+func newTestClient(t *testing.T, handler http.Handler, extra ...ClientOption) *Client {
 	t.Helper()
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
-	c, err := NewClient(config.WrapperConfig{Address: srv.URL, TimeoutSeconds: 5}, WithTemplateParser(parseXOR))
+	opts := []ClientOption{
+		WithTemplateParser(parseXOR),
+		amwrapper.WithRetryDelays([]time.Duration{0, 0, 0}),
+	}
+	opts = append(opts, extra...)
+	c, err := NewClient(config.WrapperConfig{Address: srv.URL, TimeoutSeconds: 5}, opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.retryDelays = make([]time.Duration, len(keyRetryDelays))
 	t.Cleanup(func() { _ = c.Close() })
 	return c
 }
@@ -97,22 +111,6 @@ func (c *counts) add(k any, delta int) int {
 	return c.n[k]
 }
 
-// set sets k to v.
-func (c *counts) set(k any, v int) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.n[k] = v
-	c.peak[k] = max(c.peak[k], v)
-	close(c.changed)
-	c.changed = make(chan struct{})
-}
-
-func (c *counts) max(k any) int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.peak[k]
-}
-
 // await returns once k is at least want. The 5 s limit only turns a hang
 // into a failure; nothing waits for time to pass.
 func (c *counts) await(t *testing.T, k any, want int) {
@@ -133,61 +131,29 @@ func (c *counts) await(t *testing.T, k any, want int) {
 	}
 }
 
-// watchPermitWaits counts, per semaphore of c, the requests that queued for a
-// permit because none was free.
-func watchPermitWaits(c *Client) *counts {
-	w := newCounts()
-	c.permitWaited = func(sem *limits.Semaphore) { w.add(sem, 1) }
-	return w
-}
-
-// watchTemplateWaits counts, per key URI, the callers waiting for its
-// template fetch. Set it after any replacement of c.templates.
-func watchTemplateWaits(c *Client) *counts {
-	w := newCounts()
-	c.templates.waiting = func(key string, waiters int) { w.set(key, waiters) }
-	return w
-}
-
 // fakeWrapper is the wrapper the tests talk to. It answers like
-// wrapper-manager v2 (or, with bare, like a wrapper-lite without login API):
-//
-//   - /status, /login and /logout run a login state machine: every reply is
-//     HTTP 200 with a {code, msg, data} envelope, code 2 asks for a two-step
-//     code, and a code is accepted only for an account whose first phase
-//     asked for one;
-//   - /key answers the template xor holds for its uri, and refuses any other
-//     uri; with xor nil every /key and /m3u8 gets a template of 1;
-//   - with serial, /key and /m3u8 are answered one at a time in the order they
-//     arrived, as wrapper-lite does behind its mutex, the first held until
-//     holdFirst is closed.
-//
-// The zero value is ready to use; set the fields before the first request.
+// wrapper-manager v2 (or, with bare, like a wrapper-lite without login API).
 type fakeWrapper struct {
 	bare      bool
 	needsCode bool
-	// hold, when set, blocks every /login that carries a code until it is closed.
-	hold chan struct{}
-	// stall, when set, blocks every /login without a code until it is closed
-	// or the client goes away.
-	stall chan struct{}
-	// reply, when set for a username, answers that account's /login.
-	reply    map[string][2]any
-	accounts map[string]bool
+	hold      chan struct{}
+	stall     chan struct{}
+	reply     map[string][2]any
+	accounts  map[string]bool
 
 	xor       map[string]int
 	serial    bool
 	holdFirst chan struct{}
 
 	init sync.Once
-	ev   *counts // "/login" (logins seen), "gone" (stalled logins whose client left), "arrived" (/key and /m3u8)
+	ev   *counts
 
 	mu       sync.Mutex
 	pending  map[string]bool
 	logins   []loginBody
 	logouts  []string
 	keyCalls map[string]int
-	order    []string // "path adamId" of every /key and /m3u8, in arrival order
+	order    []string
 	busy     bool
 	queue    []chan struct{}
 }
@@ -213,13 +179,6 @@ func (f *fakeWrapper) callCount(uri string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.keyCalls[uri]
-}
-
-// served lists the /key and /m3u8 requests in the order they arrived.
-func (f *fakeWrapper) served() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return slices.Clone(f.order)
 }
 
 func (f *fakeWrapper) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -286,7 +245,6 @@ func (f *fakeWrapper) servePlayback(w http.ResponseWriter, r *http.Request) {
 	writeReply(w, 0, "SUCCESS", map[string]any{"xor": x})
 }
 
-// next hands the serial turn to the request that arrived next.
 func (f *fakeWrapper) next() {
 	f.mu.Lock()
 	defer f.mu.Unlock()

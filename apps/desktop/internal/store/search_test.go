@@ -143,9 +143,9 @@ func TestArtistPagesOpenPageOnAndCache(t *testing.T) {
 	if a.Status != SearchLoading {
 		t.Fatalf("status %v", a.Status)
 	}
-	s.applyArtist(a.gen, "7", domain.ArtistIncludeAll, client.ArtistAlbums{Artist: hit("artist", "7"), Albums: *group(25, hit("album", "a"))}, nil, false)
+	s.applyArtist(a.gen, "7", "", domain.ArtistIncludeAll, client.ArtistAlbums{Artist: hit("artist", "7"), Albums: *group(25, hit("album", "a"))}, nil, false)
 	s.MoreArtist()
-	s.applyArtist(a.gen, "7", domain.ArtistIncludeAll, client.ArtistAlbums{Albums: *group(0, hit("album", "b"))}, nil, true)
+	s.applyArtist(a.gen, "7", "", domain.ArtistIncludeAll, client.ArtistAlbums{Albums: *group(0, hit("album", "b"))}, nil, true)
 	if a.Status != SearchReady || ids(s.Search.ShownHits()) != "a,b" || a.Artist.ID != "7" {
 		t.Fatalf("status %v albums %s artist %q", a.Status, ids(s.Search.ShownHits()), a.Artist.ID)
 	}
@@ -155,7 +155,7 @@ func TestArtistPagesOpenPageOnAndCache(t *testing.T) {
 		t.Errorf("cached artist: status %v albums %s", a.Status, ids(a.Albums.Items))
 	}
 	s.OpenArtist("8")
-	s.applyArtist(a.gen, "8", domain.ArtistIncludeAll, client.ArtistAlbums{}, errors.New("upstream_error"), false)
+	s.applyArtist(a.gen, "8", "", domain.ArtistIncludeAll, client.ArtistAlbums{}, errors.New("upstream_error"), false)
 	if a.Status != SearchFailed {
 		t.Errorf("failed artist: status %v", a.Status)
 	}
@@ -175,7 +175,7 @@ func TestOpenArtistHitPreservesMetadataDuringLoad(t *testing.T) {
 	if a.Status != SearchLoading || a.Artist.Name != "Utada" || a.Artist.ArtworkBgColor != "3a2614" {
 		t.Fatalf("during load: status=%v artist=%+v", a.Status, a.Artist)
 	}
-	s.applyArtist(a.gen, "42", domain.ArtistIncludeAll, client.ArtistAlbums{}, errors.New("upstream_error"), false)
+	s.applyArtist(a.gen, "42", "", domain.ArtistIncludeAll, client.ArtistAlbums{}, errors.New("upstream_error"), false)
 	if a.Status != SearchFailed || a.Artist.Name != "Utada" {
 		t.Fatalf("after fail: status=%v artist=%+v", a.Status, a.Artist)
 	}
@@ -184,7 +184,7 @@ func TestOpenArtistHitPreservesMetadataDuringLoad(t *testing.T) {
 		t.Fatalf("after retry: status=%v artist=%+v", a.Status, a.Artist)
 	}
 	// A response lacking artist artwork or colors preserves the hit's metadata.
-	s.applyArtist(a.gen, "42", domain.ArtistIncludeAll, client.ArtistAlbums{
+	s.applyArtist(a.gen, "42", "", domain.ArtistIncludeAll, client.ArtistAlbums{
 		Artist: client.SearchHit{Type: "artist", ID: "42", Name: "Utada Hikaru", ArtworkURL: artist.ArtworkURL},
 		Albums: *group(0, hit("album", "a1")),
 	}, nil, false)

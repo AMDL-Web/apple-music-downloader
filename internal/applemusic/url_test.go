@@ -52,6 +52,26 @@ func TestParseWithAlbumTrackModeRejects(t *testing.T) {
 	}
 }
 
+func TestArtistIDFromURL(t *testing.T) {
+	tests := []struct {
+		raw, want string
+	}{
+		{"https://music.apple.com/cn/artist/mygo/1653702916", "1653702916"},
+		{"https://music.apple.com/us/artist/lisa/573943518?l=en-US", "573943518"},
+		{"https://music.apple.com/us/artist/1583908668", "1583908668"},
+		{"https://classical.music.apple.com/de/artist/foo/123456789", "123456789"},
+		{"https://music.apple.com/WebObjects/MZStore.woa/wa/viewCollaboration?cc=us&ids=1352449404-2715720", ""},
+		{"https://music.apple.com/us/album/foo/123456789", ""},
+		{"https://music.apple.com/us/artist/foo/not-digits", ""},
+		{"", ""},
+	}
+	for _, tt := range tests {
+		if got := ArtistIDFromURL(tt.raw); got != tt.want {
+			t.Errorf("ArtistIDFromURL(%q) = %q, want %q", tt.raw, got, tt.want)
+		}
+	}
+}
+
 // FuzzParseWithAlbumTrackMode checks that any accepted link names a two-letter
 // storefront, a known type and a non-empty id, and keeps the raw input.
 func FuzzParseWithAlbumTrackMode(f *testing.F) {

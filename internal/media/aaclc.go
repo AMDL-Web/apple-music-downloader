@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"amdl/internal/applemusic"
+	"amdl/internal/config"
 	"amdl/internal/domain"
 	"amdl/internal/jobs"
 	"amdl/internal/limits"
@@ -120,7 +121,8 @@ func decryptWidevineMP4ToWriter(ctx context.Context, raw io.Reader, keys []widev
 	}
 	keyOf := func(_ int, _ bool) (ammp4.SampleDecrypter, error) { return dec, nil }
 	if err := ammp4.DecryptStream(ctx, raw, dst, keyOf, ammp4.StreamOptions{
-		Mode: ammp4.OutputPassthrough,
+		Mode:    ammp4.OutputPassthrough,
+		Workers: config.MaxParallelDecrypts,
 	}); err != nil {
 		return fmt.Errorf("decrypt AAC-LC MP4: %w", err)
 	}

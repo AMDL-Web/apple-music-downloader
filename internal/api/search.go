@@ -50,6 +50,7 @@ type searchHit struct {
 	ArtworkTextColor3  string             `json:"artwork_text_color3,omitempty"`
 	ArtworkTextColor4  string             `json:"artwork_text_color4,omitempty"`
 	ArtistName         string             `json:"artist_name,omitempty"`
+	ArtistID           string             `json:"artist_id,omitempty"`
 	AlbumName          string             `json:"album_name,omitempty"`
 	ReleaseDate        string             `json:"release_date,omitempty"`
 	Genre              string             `json:"genre,omitempty"`
@@ -120,7 +121,7 @@ func (h *searchHit) setArtwork(url string, colors applemusic.ArtworkColors) {
 func songHit(storefront string, song applemusic.Song) *searchHit {
 	h := &searchHit{
 		ID: song.ID, Type: applemusic.TypeSong, Name: song.Name, URL: hitURL(applemusic.TypeSong, storefront, song.ID, song.URL),
-		ArtistName: song.ArtistName, AlbumName: song.AlbumName, ReleaseDate: song.ReleaseDate,
+		ArtistName: song.ArtistName, ArtistID: song.ArtistID, AlbumName: song.AlbumName, ReleaseDate: song.ReleaseDate,
 		Genre: applemusic.PrimaryGenre(song.GenreNames), DurationMS: song.DurationInMillis,
 		ContentRating: song.ContentRating, AppleDigitalMaster: song.AppleDigitalMaster, AudioTraits: song.AudioTraits,
 	}
@@ -131,7 +132,7 @@ func songHit(storefront string, song applemusic.Song) *searchHit {
 func albumHit(storefront string, album applemusic.Collection) *searchHit {
 	h := &searchHit{
 		ID: album.ID, Type: applemusic.TypeAlbum, Name: album.Name, URL: hitURL(applemusic.TypeAlbum, storefront, album.ID, album.URL),
-		ArtistName: album.Artist, ReleaseDate: album.ReleaseDate, Genre: applemusic.PrimaryGenre(album.GenreNames),
+		ArtistName: album.Artist, ArtistID: album.ArtistID, ReleaseDate: album.ReleaseDate, Genre: applemusic.PrimaryGenre(album.GenreNames),
 		TrackCount: album.TrackCount, ContentRating: album.ContentRating, AppleDigitalMaster: album.AppleDigitalMaster,
 		AudioTraits: album.AudioTraits, ReleaseKind: album.ReleaseKind,
 	}

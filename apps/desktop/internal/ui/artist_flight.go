@@ -178,13 +178,17 @@ func (a *App) closeArtist(keyed bool) {
 	s := a.Store
 	ar := s.Search.Artist
 	a.backKeyed, a.focusArtistBack = false, false
-	a.searchSel = store.HitKey(ar.Artist)
-	a.searchReveal, a.searchKeyed = true, keyed
-	if keyed {
-		a.requestGridFocus()
+	if s.Search.Term != "" {
+		a.searchSel = store.HitKey(ar.Artist)
+		a.searchReveal, a.searchKeyed = true, keyed
+		if keyed {
+			a.requestGridFocus()
+		}
+	} else {
+		a.searchSel, a.searchReveal, a.searchKeyed = "", false, false
 	}
 	f := &a.artistFly
-	if !a.PageMotion || ar.ID == "" {
+	if !a.PageMotion || ar.ID == "" || s.Search.Term == "" {
 		f.reset()
 		s.OpenArtist("")
 		return

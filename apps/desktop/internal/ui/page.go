@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"cmp"
 	"fmt"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
+	"amdl/internal/applemusic"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 	"amdl/internal/format"
@@ -275,9 +277,10 @@ func (a *App) pageHead(c *ui.Context, k *Tokens, l heroLayout, p *store.AlbumPag
 	}
 	h.kicker = locales.MediaKind(kind)
 	if h.artist != "" && kind != "Playlist" && kind != "Station" {
-		artistName := h.artist
-		h.onArtist = func() {
-			a.searchArtistName(artistName)
+		if artistHit, sf, ok := a.pageArtist(p, j, h.artist); ok {
+			h.onArtist = func() {
+				a.openArtistDirect(artistHit, sf)
+			}
 		}
 	}
 	artwork := f.artwork
@@ -632,10 +635,52 @@ func (a *App) pageURL(p *store.AlbumPage, j *store.Job) string {
 	return ""
 }
 
-// searchArtistName jumps to Home and searches Apple Music for artist.
-func (a *App) searchArtistName(artist string) {
-	a.Store.SetOmniText(artist)
-	a.Store.WantSearch(artist)
-	a.Store.OpenArtist("")
+// pageArtist resolves the exact Apple Music catalog artist for the open album
+// or job page so clicking the artist opens that artist's page directly by ID
+// instead of running an ambiguous name search (e.g. LiSA vs LISA).
+func (a *App) pageArtist(p *store.AlbumPage, j *store.Job, name string) (client.SearchHit, string, bool) {
+	var id, artistURL, sf string
+	if p != nil && p.ID != "" {
+		if p.Kind() == domain.ResourcePlaylist {
+			return client.SearchHit{}, "", false
+		}
+		if p.Status == store.SearchReady {
+			id = cmp.Or(p.Album.ArtistID, applemusic.ArtistIDFromURL(p.Album.ArtistURL))
+			artistURL = p.Album.ArtistURL
+			sf = p.Album.Storefront
+		}
+		id = cmp.Or(id, p.Hit.ArtistID)
+		sf = cmp.Or(sf, p.Storefront)
+	}
+	if j != nil && j.Type != "playlist" && j.Type != "station" {
+		id = cmp.Or(id, applemusic.ArtistIDFromURL(j.ArtistURL))
+		if id == "" && j.Type == "artist" {
+			id = applemusic.ArtistIDFromURL(j.Input)
+		}
+		artistURL = cmp.Or(artistURL, j.ArtistURL)
+		sf = cmp.Or(sf, j.Storefront)
+	}
+	if id == "" {
+		return client.SearchHit{}, "", false
+	}
+	sf = cmp.Or(sf, store.LinkStorefront(artistURL))
+	return client.SearchHit{Type: "artist", ID: id, Name: name, URL: artistURL}, sf, true
+}
+
+// openArtistDirect jumps to Home and opens artist h directly by its exact
+// Apple Music catalog ID, without overwriting Omni or running a name search.
+func (a *App) openArtistDirect(h client.SearchHit, storefront string) {
+	if h.ID == "" {
+		return
+	}
+	a.searchSel, a.searchReveal, a.searchKeyed = "", false, false
+	a.backKeyed, a.focusArtistBack = false, false
+	if st := a.scrolls["home-artist"]; st != nil {
+		st.Y = 0
+	}
+	a.artistFly.reset()
+	a.artistFly.instant = true
+	a.Store.OpenArtistIn(h, storefront)
 	a.Go(ScreenHome)
+	a.focusField = false
 }

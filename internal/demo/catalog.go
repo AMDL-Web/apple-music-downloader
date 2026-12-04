@@ -203,7 +203,7 @@ func (a *album) hit() client.SearchHit {
 	return client.SearchHit{
 		ID: a.id, Type: "album", Name: a.title, URL: a.url(), ArtworkURL: a.artwork(),
 		ArtworkBgColor: a.bg, ArtworkTextColor1: a.fg, ArtworkTextColor2: "ffffff",
-		ArtistName: a.artist.name, ReleaseDate: a.releaseDate(), Genre: a.artist.genre,
+		ArtistName: a.artist.name, ArtistID: a.artist.id, ReleaseDate: a.releaseDate(), Genre: a.artist.genre,
 		TrackCount: len(a.tracks), AudioTraits: a.traits(),
 	}
 }
@@ -213,7 +213,7 @@ func (s song) hit() client.SearchHit {
 	return client.SearchHit{
 		ID: s.id, Type: "song", Name: a.tracks[s.index], URL: s.url(), ArtworkURL: a.artwork(),
 		ArtworkBgColor: a.bg, ArtworkTextColor1: a.fg, ArtworkTextColor2: "ffffff",
-		ArtistName: a.artist.name, AlbumName: a.title, ReleaseDate: a.releaseDate(), Genre: a.artist.genre,
+		ArtistName: a.artist.name, ArtistID: a.artist.id, AlbumName: a.title, ReleaseDate: a.releaseDate(), Genre: a.artist.genre,
 		DurationMS: durationMS(s.id), AudioTraits: a.traits(),
 	}
 }
@@ -238,7 +238,7 @@ func (a *artist) albums() []*album {
 
 func (a *album) detail() client.Album {
 	out := client.Album{
-		Storefront: "us", ID: a.id, URL: a.url(), Title: a.title, ArtistName: a.artist.name, ArtistURL: a.artist.url(),
+		Storefront: "us", ID: a.id, URL: a.url(), Title: a.title, ArtistName: a.artist.name, ArtistID: a.artist.id, ArtistURL: a.artist.url(),
 		ArtworkURL: a.artwork(), ArtworkBgColor: a.bg, ArtworkTextColor1: a.fg, ArtworkTextColor2: "ffffff",
 		ReleaseDate: a.releaseDate(), Genre: a.artist.genre, TrackCount: len(a.tracks), DiscCount: 1,
 		AudioTraits: a.traits(),

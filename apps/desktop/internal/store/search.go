@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 	"time"
@@ -106,6 +107,7 @@ type Search struct {
 // pages of releases read so far for the selected Include shelf.
 type ArtistPages struct {
 	ID           string
+	Storefront   string
 	Include      string
 	PrimaryTotal int
 	Sections     []client.ArtistSection
@@ -362,28 +364,37 @@ func (q *Search) ShownHits() []client.SearchHit {
 }
 
 // OpenArtist shows the artist's albums instead of the hits; "" goes back.
-func (s *Store) OpenArtist(id string) { s.openArtist(id, client.SearchHit{}) }
+func (s *Store) OpenArtist(id string) { s.openArtist(id, client.SearchHit{}, "") }
 
 // OpenArtistHit shows hit's albums instead of the hits, keeping hit's
 // metadata on the header while the albums load.
-func (s *Store) OpenArtistHit(h client.SearchHit) {
+func (s *Store) OpenArtistHit(h client.SearchHit) { s.OpenArtistIn(h, "") }
+
+// OpenArtistIn opens hit's artist page directly by catalog ID in storefront
+// ("" uses the active search storefront), keeping hit's metadata while albums load.
+func (s *Store) OpenArtistIn(h client.SearchHit, storefront string) {
 	if h.ID == "" {
 		s.OpenArtist("")
 		return
 	}
-	s.openArtist(h.ID, h)
+	s.openArtist(h.ID, h, storefront)
 }
 
-func (s *Store) artistCacheKey(id, include string) string {
+func (s *Store) artistCacheKey(id, include, storefront string) string {
 	if include == "" {
 		include = domain.ArtistIncludeAll
 	}
-	return s.searchKey(id + "\x00" + include)
+	sf := strings.ToLower(strings.TrimSpace(storefront))
+	if sf == "" {
+		sf = s.SearchRegion()
+	}
+	return sf + "\x00" + id + "\x00" + include
 }
 
-func (s *Store) openArtist(id string, h client.SearchHit) {
+func (s *Store) openArtist(id string, h client.SearchHit, storefront string) {
 	a := &s.Search.Artist
-	if id == a.ID && a.Status != SearchIdle {
+	storefront = strings.ToLower(strings.TrimSpace(storefront))
+	if id == a.ID && storefront == a.Storefront && a.Status != SearchIdle {
 		if a.Artist.ID == "" && h.ID != "" {
 			a.Artist = h
 		}
@@ -395,16 +406,16 @@ func (s *Store) openArtist(id string, h client.SearchHit) {
 		return
 	}
 	include := domain.ArtistIncludeAll
-	if e, ok := a.cache.get(s.artistCacheKey(id, include)); ok {
+	if e, ok := a.cache.get(s.artistCacheKey(id, include, storefront)); ok {
 		artist := e.Artist
 		if artist.ID == "" && h.ID != "" {
 			artist = h
 		}
-		a.ID, a.Include, a.PrimaryTotal, a.Sections = id, include, e.PrimaryTotal, e.Sections
+		a.ID, a.Storefront, a.Include, a.PrimaryTotal, a.Sections = id, storefront, include, e.PrimaryTotal, e.Sections
 		a.Status, a.Switching, a.Artist, a.Albums, a.Err, a.More = SearchReady, false, artist, e.Albums, "", PageIdle
 		return
 	}
-	s.firstArtistPage(id, include, h, false)
+	s.firstArtistPage(id, storefront, include, h, false)
 }
 
 // SelectArtistInclude switches the open artist's active Apple Music shelf
@@ -427,7 +438,7 @@ func (s *Store) SelectArtistInclude(include string) {
 	}
 	a.gen++
 	a.Include, a.Err, a.More = include, "", PageIdle
-	if e, ok := a.cache.get(s.artistCacheKey(a.ID, include)); ok {
+	if e, ok := a.cache.get(s.artistCacheKey(a.ID, include, a.Storefront)); ok {
 		a.Status, a.Switching, a.Albums = SearchReady, false, e.Albums
 		if len(e.Sections) > 0 {
 			a.Sections = e.Sections
@@ -437,7 +448,7 @@ func (s *Store) SelectArtistInclude(include string) {
 		}
 		return
 	}
-	s.firstArtistPage(a.ID, include, a.Artist, a.Status == SearchReady)
+	s.firstArtistPage(a.ID, a.Storefront, include, a.Artist, a.Status == SearchReady)
 }
 
 // RetryArtist reads the artist's current shelf again after an error.
@@ -448,29 +459,29 @@ func (s *Store) RetryArtist() {
 		if include == "" {
 			include = domain.ArtistIncludeAll
 		}
-		s.firstArtistPage(a.ID, include, a.Artist, false)
+		s.firstArtistPage(a.ID, a.Storefront, include, a.Artist, false)
 	}
 }
 
-func (s *Store) firstArtistPage(id, include string, h client.SearchHit, switching bool) {
+func (s *Store) firstArtistPage(id, storefront, include string, h client.SearchHit, switching bool) {
 	a := &s.Search.Artist
 	if include == "" {
 		include = domain.ArtistIncludeAll
 	}
-	a.ID, a.Include, a.Artist, a.Err, a.More = id, include, h, "", PageIdle
+	a.ID, a.Storefront, a.Include, a.Artist, a.Err, a.More = id, storefront, include, h, "", PageIdle
 	if switching {
 		a.Switching = true
 	} else {
 		a.Status, a.Switching, a.PrimaryTotal, a.Sections, a.Albums = SearchLoading, false, 0, nil, client.HitGroup{}
 	}
-	c, ctx, gen, storefront := s.client, s.ctx, a.gen, s.searchStorefront()
+	c, ctx, gen, sf := s.client, s.ctx, a.gen, cmp.Or(storefront, s.searchStorefront())
 	if c == nil {
 		a.Status, a.Switching, a.Err = SearchFailed, false, locales.StoreNotConnected()
 		return
 	}
 	go func() {
-		r, err := c.ArtistAlbums(ctx, id, client.PageQuery{Storefront: storefront, Include: include, Limit: ArtistPage})
-		s.postIf(ctx, func() { s.applyArtist(gen, id, include, r, err, false) })
+		r, err := c.ArtistAlbums(ctx, id, client.PageQuery{Storefront: sf, Include: include, Limit: ArtistPage})
+		s.postIf(ctx, func() { s.applyArtist(gen, id, storefront, include, r, err, false) })
 	}()
 }
 
@@ -485,16 +496,16 @@ func (s *Store) MoreArtist() {
 	if include == "" {
 		include = domain.ArtistIncludeAll
 	}
-	c, ctx, gen, id, offset, storefront := s.client, s.ctx, a.gen, a.ID, a.Albums.NextOffset, s.searchStorefront()
+	c, ctx, gen, id, storefront, offset, sf := s.client, s.ctx, a.gen, a.ID, a.Storefront, a.Albums.NextOffset, cmp.Or(a.Storefront, s.searchStorefront())
 	go func() {
-		r, err := c.ArtistAlbums(ctx, id, client.PageQuery{Storefront: storefront, Include: include, Limit: ArtistPage, Offset: offset})
-		s.postIf(ctx, func() { s.applyArtist(gen, id, include, r, err, true) })
+		r, err := c.ArtistAlbums(ctx, id, client.PageQuery{Storefront: sf, Include: include, Limit: ArtistPage, Offset: offset})
+		s.postIf(ctx, func() { s.applyArtist(gen, id, storefront, include, r, err, true) })
 	}()
 }
 
 // applyArtist takes a page of the artist opened at gen; more adds it to the
 // albums shown instead of replacing them.
-func (s *Store) applyArtist(gen int, id, include string, r client.ArtistAlbums, err error, more bool) {
+func (s *Store) applyArtist(gen int, id, storefront, include string, r client.ArtistAlbums, err error, more bool) {
 	a := &s.Search.Artist
 	if a.gen != gen || a.ID != id {
 		return
@@ -532,7 +543,7 @@ func (s *Store) applyArtist(gen int, id, include string, r client.ArtistAlbums, 
 		}
 		a.Status, a.Switching, a.Artist, a.Albums = SearchReady, false, artist, *appendPage(nil, &r.Albums)
 	}
-	a.cache.put(s.artistCacheKey(id, include), client.ArtistAlbums{
+	a.cache.put(s.artistCacheKey(id, include, storefront), client.ArtistAlbums{
 		Storefront:   r.Storefront,
 		Artist:       a.Artist,
 		Include:      include,
