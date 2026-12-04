@@ -303,8 +303,16 @@ func waitMode(t *testing.T, s *Supervisor, mode string) {
 
 func TestTokenPrefixesAreRedacted(t *testing.T) {
 	_, _, log := runFake(t)
-	if got := log.String(); !strings.Contains(got, "(dev=<redacted> music=<redacted>)") || strings.Contains(got, "synthetic-dev-prefix") || strings.Contains(got, "synthetic-music-prefix") {
-		t.Fatal("console token prefixes were not redacted")
+	deadline := time.Now().Add(15 * time.Second)
+	for !strings.Contains(log.String(), "token cache loaded") {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for token cache log line; got:\n%s", log.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	got := log.String()
+	if !strings.Contains(got, "(dev=<redacted> music=<redacted>)") || strings.Contains(got, "synthetic-dev-prefix") || strings.Contains(got, "synthetic-music-prefix") {
+		t.Fatalf("console token prefixes were not redacted: %s", got)
 	}
 }
 
