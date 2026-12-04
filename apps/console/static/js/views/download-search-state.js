@@ -38,7 +38,7 @@ export function useSearch({ term, debounced, artistId, epoch, subscribeFeed }) {
     [],
   );
   useEffect(() => searcher.current.run(debounced), [debounced]);
-  useEffect(() => artists.current.open(term ? artistId || '' : ''), [artistId, Boolean(term)]);
+  useEffect(() => artists.current.open(artistId || ''), [artistId]);
   // After a feed resync a failed search or artist runs again.
   const firstEpoch = useRef(epoch);
   useEffect(() => {

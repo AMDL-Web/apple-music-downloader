@@ -136,6 +136,7 @@ type Lookup struct {
 	TrackID             string   `json:"track_id,omitempty"`
 	Title               string   `json:"title"`
 	ArtistName          string   `json:"artist_name,omitempty"`
+	ArtistID            string   `json:"artist_id,omitempty"`
 	ArtistURL           string   `json:"artist_url,omitempty"`
 	CuratorName         string   `json:"curator_name,omitempty"`
 	AlbumName           string   `json:"album_name,omitempty"`

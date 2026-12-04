@@ -52,7 +52,7 @@ func TestLookupAlbumReturnsLinkAndJobRowMetadata(t *testing.T) {
 	}
 	want := map[string]any{
 		"input": "https://music.apple.com/us/album/igor/1463409338", "type": "album", "storefront": "us", "id": "1463409338",
-		"title": "IGOR", "artist_name": "Tyler, The Creator", "artist_url": "https://music.apple.com/us/artist/420368335",
+		"title": "IGOR", "artist_name": "Tyler, The Creator", "artist_id": "420368335", "artist_url": "https://music.apple.com/us/artist/420368335",
 		"artwork_url": "https://is1.mzstatic.com/a/{w}x{h}bb.jpg", "artwork_bg_color": "101010",
 		"artwork_text_color1": "f1f1f1", "artwork_text_color2": "e2e2e2", "artwork_text_color3": "d3d3d3", "artwork_text_color4": "c4c4c4",
 		"release_date": "2019-05-17", "genre": "Hip-Hop/Rap", "track_count": float64(12),

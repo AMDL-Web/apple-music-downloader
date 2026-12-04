@@ -675,7 +675,7 @@ func (a *App) openSongCard(h client.SearchHit, mark store.MarkState, job string)
 	}
 	if u, err := applemusic.ParseWithAlbumTrackMode(h.URL, "album"); err == nil && u.Type == applemusic.TypeAlbum && u.ID != "" {
 		a.OpenAlbum(client.SearchHit{
-			Type: "album", ID: u.ID, Name: firstNonEmptyStr(h.AlbumName, h.Name), ArtistName: h.ArtistName,
+			Type: "album", ID: u.ID, Name: firstNonEmptyStr(h.AlbumName, h.Name), ArtistName: h.ArtistName, ArtistID: h.ArtistID,
 			ArtworkURL: h.ArtworkURL, ArtworkBgColor: h.ArtworkBgColor, ArtworkTextColor1: h.ArtworkTextColor1,
 			ArtworkTextColor2: h.ArtworkTextColor2, ArtworkTextColor3: h.ArtworkTextColor3, ArtworkTextColor4: h.ArtworkTextColor4,
 		})
@@ -692,7 +692,7 @@ func (a *App) openSongPlace(h client.SearchHit, job string) {
 		return
 	}
 	if r := a.Store.HitRecord(h); r != nil && r.Kind == domain.ResourceAlbum {
-		a.OpenAlbum(client.SearchHit{Type: "album", ID: r.ID, Name: h.AlbumName, ArtistName: h.ArtistName, ArtworkURL: h.ArtworkURL,
+		a.OpenAlbum(client.SearchHit{Type: "album", ID: r.ID, Name: h.AlbumName, ArtistName: h.ArtistName, ArtistID: h.ArtistID, ArtworkURL: h.ArtworkURL,
 			ArtworkBgColor: h.ArtworkBgColor, ArtworkTextColor1: h.ArtworkTextColor1, ArtworkTextColor2: h.ArtworkTextColor2,
 			ArtworkTextColor3: h.ArtworkTextColor3, ArtworkTextColor4: h.ArtworkTextColor4, Resource: r})
 	}

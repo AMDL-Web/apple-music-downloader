@@ -51,7 +51,7 @@ export function DownloadPage({ route }) {
   // A link without a storefront borrows another link's, else the server's
   // catalog.default_storefront (GET /system), '' until that has loaded.
   const storefront = app.defaultStorefront;
-  const [text, setText] = useDraft({ app, incoming, storefront });
+  const [text, setText] = useDraft({ app, incoming, storefront, directArtist: Boolean(route.params.artist && !route.params.q) });
   const entries = useMemo(() => scanLinks(text, storefront), [text, storefront]);
   // Typing settles once it pauses; a paste (more than a character at once)
   // settles at once, so its links are looked up without waiting.
@@ -59,7 +59,8 @@ export function DownloadPage({ route }) {
   // Words and no link: the box searches the catalog.
   const { term, tooLong } = searchTerm(text, entries);
   const searching = Boolean(term) || tooLong;
-  const artistId = term ? route.params.artist || '' : '';
+  const artistId = !entries.length && !tooLong ? route.params.artist || '' : '';
+  const showSearch = searching || Boolean(artistId);
   const search = useSearch({ term, debounced: useDebounced(term, SEARCH_DEBOUNCE_MS), artistId, epoch: app.epoch, subscribeFeed: app.subscribeFeed });
   // The submit error under the button (failure) belongs to the text it was
   // sent from and to the connection it failed on: an edit or a reconnect
@@ -361,7 +362,7 @@ export function DownloadPage({ route }) {
     const link = e && e.link;
     return link ? (link.kind === 'album' && link.trackId && trackMode !== 'album' ? 'song' : link.kind) : 'item';
   };
-  const count = searching ? searchCountLine(search.search, search.artist.status !== 'idle' ? search.artist : null, hits.group) : linkCount;
+  const count = showSearch ? searchCountLine(search.search, search.artist.status !== 'idle' ? search.artist : null, hits.group) : linkCount;
   const label = busy ? 'Submitting…' : downloadLabel(sendable.map(kindOf), entries.length > 0, allowed.length > 0);
 
   // Under 640 px the dock is fixed above the tab bar; the page keeps room
@@ -377,11 +378,11 @@ export function DownloadPage({ route }) {
 
   // Docked: anything in the box or below it. Empty: the field alone, with
   // the browser shortcut under it.
-  const docked = Boolean(text.trim()) || entries.length > 0 || results.rows.length > 0;
+  const docked = Boolean(text.trim()) || entries.length > 0 || results.rows.length > 0 || Boolean(artistId);
   const view = artistId ? 'artist' : searching ? 'search' : entries.length ? 'links' : 'none';
   // The stage takes its glow from the first cover that has a palette.
   const firstPalette = (list) => list.map((x) => artPalette(x)).find(Boolean);
-  const palette = searching
+  const palette = showSearch
     ? firstPalette([...(search.artist.artist ? [search.artist.artist] : []), ...shownHits(search.search.data)])
     : firstPalette(entries.map((e) => previewOf(e.url)).filter(Boolean));
   const tint = palette ? palette.bg : '';
@@ -416,7 +417,7 @@ export function DownloadPage({ route }) {
       />
       <p id="new-status" class="sr-only" role="status" aria-live="polite">${count}</p>
     </div>
-    ${searching
+    ${showSearch
       ? html`<${SearchCard}
           s=${search}
           term=${term}

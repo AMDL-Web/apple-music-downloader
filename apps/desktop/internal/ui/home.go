@@ -43,7 +43,8 @@ func (a *App) home(c *ui.Context, k *Tokens, page float32) {
 	s.WantSearch(term)
 	// A download's sheet reads the server's codec priority (download).
 	s.WatchConfig()
-	docked := strings.TrimSpace(s.Omni.Text) != ""
+	inArtist := s.Search.Artist.ID != ""
+	docked := strings.TrimSpace(s.Omni.Text) != "" || inArtist
 	if docked != a.docked {
 		a.docked, a.dockedAt = docked, c.Now()
 	}
@@ -76,6 +77,8 @@ func (a *App) home(c *ui.Context, k *Tokens, page float32) {
 				bottom = dockBottom + dockHeight + 24
 			}
 			switch {
+			case inArtist:
+				a.searchStage(c, k, width, bottom)
 			case len(s.Omni.Links) > 0:
 				a.artistFly.reset()
 				results := a.scrollArea(c, "home-body", 0, func() {
@@ -229,6 +232,10 @@ func (a *App) homeField(c *ui.Context, k *Tokens, width float32) {
 			}
 			if in.Changed() {
 				s.SetOmniText(a.fieldTxt)
+				if s.Search.Artist.ID != "" {
+					s.OpenArtist("")
+					a.artistFly.reset()
+				}
 				a.searchSel = ""
 				a.searchKeyed = false
 			}
@@ -308,6 +315,8 @@ func (a *App) fieldKey(key ui.TextKey) bool {
 // clearField empties the field and keeps the keyboard in it.
 func (a *App) clearField() {
 	a.Store.SetOmniText("")
+	a.Store.OpenArtist("")
+	a.artistFly.reset()
 	a.searchSel = ""
 	a.searchKeyed = false
 	a.requestFieldFocus()
@@ -319,15 +328,25 @@ func (a *App) clearField() {
 func (a *App) homeKeys(c *ui.Context) {
 	s := a.Store
 	c.OnShortcut(ui.Cmd, ui.KeyEnter, s.Submit)
-	if term, long := a.searchText(); term != "" && !long {
+	if term, long := a.searchText(); (term != "" && !long) || s.Search.Artist.ID != "" {
 		a.searchKeys(c)
 	}
 }
 
-// homePalette is the album color home is lit by: the first pasted link's,
-// else the first result's.
+// homePalette is the album color home is lit by: the open artist's, else the
+// first pasted link's, else the first result's.
 func (a *App) homePalette() Palette {
 	s := a.Store
+	if s.Search.Artist.ID != "" {
+		if p := hitPalette(s.Search.Artist.Artist); p.OK {
+			return p
+		}
+		for _, h := range s.Search.Artist.Albums.Items {
+			if p := hitPalette(h); p.OK {
+				return p
+			}
+		}
+	}
 	for _, l := range s.Omni.Links {
 		if l.State == store.LinkReady {
 			lk := l.Lookup
@@ -337,11 +356,6 @@ func (a *App) homePalette() Palette {
 		}
 	}
 	if len(s.Omni.Links) == 0 {
-		if s.Search.Artist.ID != "" {
-			if p := hitPalette(s.Search.Artist.Artist); p.OK {
-				return p
-			}
-		}
 		for _, h := range s.Search.ShownHits() {
 			if p := hitPalette(h); p.OK {
 				return p

@@ -23,8 +23,9 @@ let draft = '';
  * with the box's links joined to it (into the draft alone once the page has
  * gone).
  */
-export function useDraft({ app, incoming, storefront }) {
+export function useDraft({ app, incoming, storefront, directArtist = false }) {
   const [start] = useState(() => {
+    if (directArtist && !incoming.length) return { text: '', replaced: '' };
     const text = openingText(draft, incoming, storefront);
     return { text, replaced: text !== draft && draft.trim() ? draft : '' };
   });
@@ -85,6 +86,14 @@ export function useAddressSync({ app, route, incoming, text, settled, storefront
   // ?q= -> text.
   const wroteQ = useTermParam({ app, qParam: route.params.q || '', text, storefront, edit });
 
+  // Direct ?artist= (without ?q=) clears any previous search text so the
+  // requested artist page opens directly by ID instead of running a search.
+  const artistParam = route.params.artist || '';
+  const qParam = route.params.q || '';
+  useEffect(() => {
+    if (artistParam && !qParam && text) edit('');
+  }, [artistParam, qParam]);
+
   // text -> ?url=: the links follow the text, so a reload keeps them, also
   // after the address lost them (n, the sidebar and the palette open bare
   // #/new). When only the address changed and it holds links the text does
@@ -98,8 +107,8 @@ export function useAddressSync({ app, route, incoming, text, settled, storefront
     const found = scanLinks(settled, storefront);
     const urls = found.map((e) => e.url);
     const q = searchTerm(settled, found).term;
-    // An open artist belongs to the term it was found with.
-    const artist = q && q === (r.params.q || '') ? r.params.artist : undefined;
+    // An open artist stays while neither links nor a changed search term replaced it.
+    const artist = !urls.length && q === (r.params.q || '') ? r.params.artist : undefined;
     // A group shown alone stays as the words change.
     const group = q ? r.params.group : undefined;
     const inParam = newDownloadUrls(r.params);
@@ -108,6 +117,7 @@ export function useAddressSync({ app, route, incoming, text, settled, storefront
     if (sameList(urls, inParam) && q === (r.params.q || '') && artist === r.params.artist && group === r.params.group) return;
     if (!textMoved && scanLinks(inParam.join('\n'), storefront).some((e) => !urls.includes(e.url))) return;
     if (!textMoved && r.params.q && r.params.q !== q) return;
+    if (!textMoved && r.params.artist && !r.params.q && q) return;
     wroteQ.current = q;
     app.navigate(buildHash('new', { ...r.params, url: urls.join('\n'), q, artist, group }, r.jobId), { replace: true });
   }, [settled, urlParam, route.params.q, storefront]);

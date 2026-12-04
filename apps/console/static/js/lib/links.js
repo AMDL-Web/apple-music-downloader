@@ -252,3 +252,9 @@ export function mergeLinks(text, urls, fallback = '') {
   const head = text.replace(/\s+$/, '');
   return head ? `${head}\n${add.join('\n')}` : add.join('\n');
 }
+
+/** Numeric Apple Music catalog artist id from an artist page URL, or ''. */
+export function artistIdFromUrl(input) {
+  const link = parseLink(input);
+  return link && link.kind === 'artist' && /^\d{1,20}$/.test(link.id) ? link.id : '';
+}

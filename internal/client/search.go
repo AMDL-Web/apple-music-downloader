@@ -39,6 +39,7 @@ type SearchHit struct {
 	ArtworkTextColor3  string   `json:"artwork_text_color3,omitempty"`
 	ArtworkTextColor4  string   `json:"artwork_text_color4,omitempty"`
 	ArtistName         string   `json:"artist_name,omitempty"`
+	ArtistID           string   `json:"artist_id,omitempty"`
 	AlbumName          string   `json:"album_name,omitempty"`
 	ReleaseDate        string   `json:"release_date,omitempty"`
 	Genre              string   `json:"genre,omitempty"`
@@ -148,6 +149,7 @@ type Album struct {
 	URL                string   `json:"url"`
 	Title              string   `json:"title"`
 	ArtistName         string   `json:"artist_name,omitempty"`
+	ArtistID           string   `json:"artist_id,omitempty"`
 	ArtistURL          string   `json:"artist_url,omitempty"`
 	ArtworkURL         string   `json:"artwork_url,omitempty"`
 	ArtworkBgColor     string   `json:"artwork_bg_color,omitempty"`

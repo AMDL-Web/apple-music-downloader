@@ -282,6 +282,7 @@ func (c *CatalogClient) buildAlbumCollection(ctx context.Context, album catalogA
 		albumArtistURL = albumArtist.Attributes.URL
 	}
 	albumArtistURL = firstNonEmpty(albumArtistURL, album.Attributes.ArtistURL)
+	albumArtistID = firstNonEmpty(albumArtistID, ArtistIDFromURL(albumArtistURL))
 	tracks := make([]Song, 0, len(rawTracks))
 	discCount := 0
 	for _, raw := range rawTracks {
@@ -598,6 +599,11 @@ func (c *CatalogClient) ArtistDiscography(ctx context.Context, storefront, id st
 				seen[rawAlbum.ID] = struct{}{}
 				col := mapAlbumSummary(rawAlbum)
 				col.ReleaseKind = spec.include
+				if col.ArtistID == "" && spec.include != domain.ArtistIncludeAppearsOn && !rawAlbum.Attributes.IsCompilation &&
+					strings.EqualFold(strings.TrimSpace(col.Artist), strings.TrimSpace(raw.Attributes.Name)) {
+					col.ArtistID = raw.ID
+					col.ArtistURL = firstNonEmpty(col.ArtistURL, raw.Attributes.URL)
+				}
 				albums = append(albums, col)
 			}
 			results[i].albums = albums
