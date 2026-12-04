@@ -1,7 +1,24 @@
 # UI Reproduction and Visual Evidence
 
 Rules for reproducing and verifying user-visible UI changes in `apps/desktop`,
-`apps/console`, and `apps/site`.
+`apps/console`, `apps/site`, and backend catalogs rendered dynamically by them.
+
+## Backend-driven UI surfaces & dynamic grids
+
+- Treat changes to backend data sources rendered dynamically by UI surfaces —
+  such as hook presets (`internal/hookpreset`), settings options/schemas, status
+  domains, or filter tabs — as **user-visible UI changes**, even when no file
+  under `apps/desktop/` or `apps/console/` is edited.
+- Never skip visual verification on the assumption that "the frontend renders it
+  dynamically". Render and inspect **every consuming surface** (both
+  `apps/desktop` and `apps/console`, including empty states and add/edit
+  dialogs) with Before/After screenshots.
+- For multi-column button or card grids fed by dynamic lists, verify row balance
+  against the live item count across full-page and constrained modal/compact
+  widths: avoid leaving a lone trailing item when a balanced column count fits
+  (e.g., `2+2` instead of `3+1` for 4 items, full width for 1 item), keep
+  `apps/desktop` and `apps/console` layout behavior aligned, and cover the grid
+  layout with unit tests.
 
 ## Before / After screenshots
 

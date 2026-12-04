@@ -14,7 +14,7 @@
 
 ## UI / Visual Evidence
 
-<!-- Required whenever this PR changes `apps/console`, `apps/desktop`, `apps/site`, or any user-visible UI. Embed before/after or key-state screenshots directly here (or in a PR comment). Delete this section if there are no UI changes. -->
+<!-- Required whenever this PR changes `apps/console`, `apps/desktop`, `apps/site`, or any user-visible UI (including backend-driven catalogs such as `internal/hookpreset`). Embed before/after or key-state screenshots directly here (or in a PR comment). Delete this section if there are no UI changes. -->
 
 ## Contract & Risk Impact
 
