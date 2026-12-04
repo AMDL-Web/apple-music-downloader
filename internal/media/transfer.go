@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -61,23 +60,14 @@ func newHTTPClient() *http.Client {
 }
 
 // newHTTPClientFor returns the client for Apple's media CDN, sizing the idle
-// connection pool for maxParallel concurrent downloads. It has no
-// Client.Timeout, which would also bound reading the body: connecting, the TLS
-// handshake and waiting for response headers are bounded by the transport, a
-// stalled body by mediaStallTimeout, and playlist requests by
-// playlistRequestTimeout (see downloadText).
+// connection pool for maxParallel concurrent downloads and rotating past CDN
+// edges that send HTTP/2 RST_STREAM errors. It has no Client.Timeout, which
+// would also bound reading the body: connecting, the TLS handshake and waiting
+// for response headers are bounded by the transport, a stalled body by
+// mediaStallTimeout, and playlist requests by playlistRequestTimeout (see
+// downloadText).
 func newHTTPClientFor(maxParallel int) *http.Client {
-	if maxParallel <= 0 {
-		maxParallel = 1
-	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.DialContext = (&net.Dialer{Timeout: transportDialTimeout, KeepAlive: 30 * time.Second}).DialContext
-	transport.TLSHandshakeTimeout = transportTLSHandshakeTimeout
-	transport.ResponseHeaderTimeout = transportResponseHeaderTimeout
-	transport.MaxIdleConns = max(128, maxParallel*4)
-	transport.MaxIdleConnsPerHost = max(32, maxParallel*2)
-	transport.IdleConnTimeout = 90 * time.Second
-	return &http.Client{Transport: transport}
+	return &http.Client{Transport: newMediaTransport(maxParallel)}
 }
 
 func drainResponseBody(body io.Reader) {
