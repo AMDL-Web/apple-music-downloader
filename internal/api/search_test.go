@@ -17,7 +17,7 @@ import (
 func sampleSearch() *applemusic.SearchResults {
 	return &applemusic.SearchResults{
 		Songs: []applemusic.Song{{
-			ID: "6814997425", Name: "Patient Zero", ArtistName: "Taylor Swift", AlbumName: "The Life of a Showgirl: The Encore",
+			ID: "6814997425", Name: "Patient Zero", ArtistName: "Taylor Swift", AlbumName: "The Life of a Showgirl: The Encore", AlbumID: "6814997249",
 			URL:        "https://music.apple.com/us/album/patient-zero/6814997249?i=6814997425&l=zh-Hans-CN",
 			ArtworkURL: "https://is1-ssl.mzstatic.com/a/{w}x{h}bb.jpg", ArtworkColors: palette,
 			ReleaseDate: "2026-09-24", GenreNames: []string{"Pop", "Music"}, DurationInMillis: 225868,
@@ -67,7 +67,7 @@ func TestSearchReturnsOneGroupPerType(t *testing.T) {
 				"url":         "https://music.apple.com/us/song/patient-zero/6814997425",
 				"artwork_url": "https://is1-ssl.mzstatic.com/a/{w}x{h}bb.jpg", "artwork_bg_color": "101010",
 				"artwork_text_color1": "f1f1f1", "artwork_text_color2": "e2e2e2", "artwork_text_color3": "d3d3d3", "artwork_text_color4": "c4c4c4",
-				"artist_name": "Taylor Swift", "album_name": "The Life of a Showgirl: The Encore", "release_date": "2026-09-24",
+				"artist_name": "Taylor Swift", "album_name": "The Life of a Showgirl: The Encore", "album_id": "6814997249", "release_date": "2026-09-24",
 				"genre": "Pop", "duration_ms": float64(225868), "content_rating": "explicit", "apple_digital_master": true,
 				"audio_traits": []any{"atmos", "lossless", "lossy-stereo", "spatial"},
 			}},

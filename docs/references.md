@@ -118,3 +118,16 @@ page in `apps/console/skins/`.
 | hls.js for motion covers outside Safari | none | not adopting | The console plays the single MP4 behind Apple's HLS (`apps/console/static/js/lib/motion.js`), which every browser plays; Safari falls back to the HLS itself. |
 | Sparklines in KPI tiles | none | not adopting | Throughput history has its own chart from `/stats`; tiles stay single numbers. |
 | Favicon status dot | none | not adopting | It would need color literals outside the token file; the tab title carries the running count. |
+
+## Third-party API integration feedback
+
+Lessons from external headless consumers of `/api/v1/`.
+
+| Practice | Landed in | Status | Note |
+| --- | --- | --- | --- |
+| Expose catalog `album_id` on song search hits and song lookups (from [octo-fiesta-AMDL](https://github.com/ajglas/octo-fiesta-AMDL/tree/feat/apple-music-provider)) | `internal/api/search.go`, `internal/api/lookup.go`, `internal/api/openapi.yaml` | adopted | `Song.AlbumID` was already fetched via `include[songs]=albums` / `include=albums`; exposing it removes title/artist guesswork for album-mode clients. |
+| Forward upstream Apple `429` + `Retry-After` as `429 upstream_rate_limited` instead of flattening to `502` | `internal/applemusic/transport.go`, `internal/api/lookup.go`, `internal/api/errors.go` | adopted | Lets clients back off cleanly on throttling without guessing from generic 502s. |
+| Short TTL cache (60s) + singleflight coalescing on `CatalogClient.Search` | `internal/applemusic/catalog_search.go`, `internal/applemusic/cache.go` | adapted | Reuses the existing byte-bounded `catalogCache` (errors are not cached); dynamic local `resource` marks are still attached after cache hit. |
+| iTunes Search/Lookup fallback when `amp-api` fails | none | not adopting | Violates native Apple Music API alignment; iTunes lacks playlists, audio traits and digital master flags and enforces stricter rate limits. |
+| Global serial gate (`1` concurrent catalog request) on the server | none | not adopting | `internal/limits` already coordinates rate limiting and 429 cooldowns; serializing all catalog reads hurts console browsing. |
+| Return 2xx for `duplicate_active` on `POST /api/v1/downloads` | none | not adopting | The batch contract already surfaces `existing_job_id` in `error.details.results` when zero URLs are accepted; keeping 422 preserves clear semantics. |

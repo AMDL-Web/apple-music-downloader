@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
@@ -71,7 +72,7 @@ func TestLookupAlbumReturnsLinkAndJobRowMetadata(t *testing.T) {
 func TestLookupAlbumTrackLinkFollowsTrackMode(t *testing.T) {
 	const link = "https://music.apple.com/us/album/igor/1463409338?i=1463409349"
 	song := &applemusic.Song{
-		ID: "1463409349", Name: "EARFQUAKE", ArtistName: "Tyler, The Creator", AlbumName: "IGOR",
+		ID: "1463409349", Name: "EARFQUAKE", ArtistName: "Tyler, The Creator", AlbumName: "IGOR", AlbumID: "1463409338",
 		AlbumArtworkURL: "album-art", AlbumArtworkColors: palette, ReleaseDate: "2019-05-17",
 		GenreNames: []string{"Hip-Hop/Rap"}, DurationInMillis: 190067, ContentRating: "explicit",
 	}
@@ -82,7 +83,7 @@ func TestLookupAlbumTrackLinkFollowsTrackMode(t *testing.T) {
 	}
 	got := decodeLookup(t, recorder.Body.Bytes())
 	for key, want := range map[string]any{
-		"type": "song", "id": "1463409349", "track_id": "1463409349", "title": "EARFQUAKE", "album_name": "IGOR",
+		"type": "song", "id": "1463409349", "track_id": "1463409349", "title": "EARFQUAKE", "album_name": "IGOR", "album_id": "1463409338",
 		"artwork_url": "album-art", "artwork_bg_color": "101010", "track_count": float64(1), "duration_ms": float64(190067),
 	} {
 		if got[key] != want {
@@ -252,4 +253,30 @@ func assertLookupErrorLink(t *testing.T, recorder *httptest.ResponseRecorder, st
 	if string(details.Link.Type) != wantType || details.Link.Storefront != "us" || details.Link.ID == "" || details.Link.Input == "" {
 		t.Fatalf("details.link = %+v, want type %s", details.Link, wantType)
 	}
+}
+
+type rateLimitedError struct{ delay time.Duration }
+
+func (rateLimitedError) Error() string               { return "Apple Music request failed: 429 Too Many Requests" }
+func (rateLimitedError) RateLimited() bool           { return true }
+func (e rateLimitedError) RetryDelay() time.Duration { return e.delay }
+
+func TestCatalogRateLimitReturns429AndRetryAfter(t *testing.T) {
+	t.Run("lookup with Retry-After", func(t *testing.T) {
+		srv := newLookupServer(t, &fakeCatalog{t: t, err: fmt.Errorf("wrap: %w", rateLimitedError{delay: 1500 * time.Millisecond})}, nil)
+		recorder := requestJSON(t, srv, http.MethodPost, "/api/v1/lookup", `{"url":"https://music.apple.com/us/album/igor/1463409338"}`)
+		assertLookupErrorLink(t, recorder, http.StatusTooManyRequests, CodeUpstreamRateLimited, "album")
+		if got := recorder.Header().Get("Retry-After"); got != "2" {
+			t.Fatalf("Retry-After = %q, want %q", got, "2")
+		}
+	})
+
+	t.Run("search without Retry-After", func(t *testing.T) {
+		srv := newLookupServer(t, &fakeCatalog{t: t, err: rateLimitedError{}}, nil)
+		recorder := requestJSON(t, srv, http.MethodGet, "/api/v1/search?term=igor", "")
+		assertErrorCode(t, recorder, http.StatusTooManyRequests, CodeUpstreamRateLimited)
+		if got := recorder.Header().Get("Retry-After"); got != "" {
+			t.Fatalf("Retry-After = %q, want empty", got)
+		}
+	})
 }

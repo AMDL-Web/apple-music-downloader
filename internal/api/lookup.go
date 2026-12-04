@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -53,6 +55,7 @@ type lookupResponse struct {
 	ArtistURL           string   `json:"artist_url,omitempty"`
 	CuratorName         string   `json:"curator_name,omitempty"`
 	AlbumName           string   `json:"album_name,omitempty"`
+	AlbumID             string   `json:"album_id,omitempty"`
 	ArtworkURL          string   `json:"artwork_url,omitempty"`
 	ArtworkBgColor      string   `json:"artwork_bg_color,omitempty"`
 	ArtworkTextColor1   string   `json:"artwork_text_color1,omitempty"`
@@ -154,11 +157,12 @@ func (s *Server) readStorefront(ctx context.Context, parsed applemusic.ParsedURL
 
 // writeCatalogError answers a failed catalog read bounded by ctx: 504
 // upstream_timeout when that bound ran out, 404 catalog_not_found when Apple
-// has no such id, else 502 upstream_error. The response carries only
-// err.Error(); a raw upstream body an Apple error holds stays in the log line,
-// which is skipped when the client has gone away (the console aborts a search
-// the person typed past). A missing id is the caller's input, not an upstream
-// fault, so it logs at Info.
+// has no such id, 429 upstream_rate_limited (with Retry-After when Apple sent
+// one) when Apple throttled the request, else 502 upstream_error. The response
+// carries only err.Error(); a raw upstream body an Apple error holds stays in
+// the log line, which is skipped when the client has gone away (the console
+// aborts a search the person typed past). A missing id is the caller's input,
+// not an upstream fault, so it logs at Info.
 func (s *Server) writeCatalogError(ctx context.Context, w http.ResponseWriter, r *http.Request, err error, timeout time.Duration, details any, logMsg string, logAttrs ...any) {
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		writeErrorDetails(w, http.StatusGatewayTimeout, CodeUpstreamTimeout,
@@ -166,6 +170,7 @@ func (s *Server) writeCatalogError(ctx context.Context, w http.ResponseWriter, r
 		return
 	}
 	notFound := applemusic.IsNotFound(err)
+	retryAfter, rateLimited := applemusic.IsRateLimited(err)
 	if r.Context().Err() == nil {
 		attrs := append(logAttrs, "error", err)
 		if body := logging.UpstreamBody(err); body != "" && !notFound {
@@ -182,6 +187,13 @@ func (s *Server) writeCatalogError(ctx context.Context, w http.ResponseWriter, r
 		writeErrorDetails(w, http.StatusNotFound, CodeCatalogNotFound, "read Apple Music catalog: "+err.Error(), details)
 		return
 	}
+	if rateLimited {
+		if retryAfter > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(retryAfter.Seconds())))))
+		}
+		writeErrorDetails(w, http.StatusTooManyRequests, CodeUpstreamRateLimited, "read Apple Music catalog: "+err.Error(), details)
+		return
+	}
 	writeErrorDetails(w, http.StatusBadGateway, CodeUpstreamError, "read Apple Music catalog: "+err.Error(), details)
 }
 
@@ -196,7 +208,7 @@ func (s *Server) previewLink(ctx context.Context, parsed applemusic.ParsedURL, m
 		if err != nil {
 			return resp, err
 		}
-		resp.Title, resp.ArtistName, resp.ArtistID, resp.ArtistURL, resp.AlbumName = song.Name, song.ArtistName, song.ArtistID, song.ArtistURL, song.AlbumName
+		resp.Title, resp.ArtistName, resp.ArtistID, resp.ArtistURL, resp.AlbumName, resp.AlbumID = song.Name, song.ArtistName, song.ArtistID, song.ArtistURL, song.AlbumName, song.AlbumID
 		if resp.ArtistID == "" {
 			resp.ArtistID = applemusic.ArtistIDFromURL(song.ArtistURL)
 		}

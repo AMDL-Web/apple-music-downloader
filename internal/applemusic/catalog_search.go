@@ -2,6 +2,8 @@ package applemusic
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/url"
 	"slices"
@@ -70,7 +72,38 @@ type searchGroup[T any] struct {
 // refuses because of the token is asked again without it, so the token never
 // fails a search. A song hit carries its album's values (Song.AlbumArtist,
 // AlbumRelease and AlbumID), read in the same request.
+func searchCacheID(term string, types []SearchType, limit, offset int, mediaUserToken string) string {
+	sorted := make([]string, 0, len(types))
+	for _, t := range types {
+		sorted = append(sorted, string(t))
+	}
+	slices.Sort(sorted)
+	sorted = slices.Compact(sorted)
+	tokenHash := ""
+	if mediaUserToken != "" {
+		sum := sha256.Sum256([]byte(mediaUserToken))
+		tokenHash = hex.EncodeToString(sum[:16])
+	}
+	return fmt.Sprintf("q=%s\x00t=%s\x00l=%d\x00o=%d\x00u=%s", term, strings.Join(sorted, ","), limit, offset, tokenHash)
+}
+
 func (c *CatalogClient) Search(ctx context.Context, storefront, term string, types []SearchType, limit, offset int, mediaUserToken string) (SearchResults, error) {
+	key := catalogCacheKey{
+		kind:       "search",
+		storefront: storefront,
+		language:   c.cfg.Language,
+		id:         searchCacheID(term, types, limit, offset, mediaUserToken),
+	}
+	val, err := c.cache.do(ctx, key, searchCacheTTL, searchResultsCacheBytes, func(fetchCtx context.Context) (any, error) {
+		return c.fetchSearch(fetchCtx, storefront, term, types, limit, offset, mediaUserToken)
+	})
+	if err != nil {
+		return SearchResults{}, err
+	}
+	return cloneSearchResults(val.(SearchResults)), nil
+}
+
+func (c *CatalogClient) fetchSearch(ctx context.Context, storefront, term string, types []SearchType, limit, offset int, mediaUserToken string) (SearchResults, error) {
 	names := make([]string, 0, len(types))
 	for _, t := range types {
 		names = append(names, string(t))

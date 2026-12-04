@@ -106,6 +106,22 @@ func IsNotFound(err error) bool {
 // NotFound reports whether Apple answered 404.
 func (e catalogRequestError) NotFound() bool { return e.statusCode == http.StatusNotFound }
 
+// IsRateLimited reports whether err, or an error it wraps, is Apple answering
+// 429 Too Many Requests, along with any Retry-After delay Apple sent.
+func IsRateLimited(err error) (time.Duration, bool) {
+	var marker interface {
+		RateLimited() bool
+		RetryDelay() time.Duration
+	}
+	if errors.As(err, &marker) && marker.RateLimited() {
+		return marker.RetryDelay(), true
+	}
+	return 0, false
+}
+
+// RateLimited reports whether Apple answered 429.
+func (e catalogRequestError) RateLimited() bool { return e.statusCode == http.StatusTooManyRequests }
+
 // UpstreamBody exposes the raw response body excerpt for log lines. It stays
 // out of Error() because that text is persisted in job and item errors and
 // returned in API responses.
