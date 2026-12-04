@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -12,6 +13,11 @@ import (
 	"amdl/internal/client"
 	"amdl/internal/config"
 	"amdl/internal/domain"
+)
+
+const (
+	tuiBatchInterval  = 50 * time.Millisecond // ~20 Hz coalesce during SSE bursts
+	lookupConcurrency = 4
 )
 
 // Messages from the backend, sent to the program by the goroutines below or
@@ -22,13 +28,15 @@ type (
 		wrapper *client.WrapperStatus
 		err     error
 	}
-	snapshotMsg struct{ list client.DownloadList }
-	feedMsg     struct{ m domain.DownloadFeedMessage }
-	connMsg     struct{ s client.ConnState }
-	detailMsg   struct{ d client.DownloadDetail }
-	eventMsg    struct{ ev domain.Event }
-	followedMsg struct{ id string }
-	lookupMsg   struct {
+	snapshotMsg   struct{ list client.DownloadList }
+	feedMsg       struct{ m domain.DownloadFeedMessage }
+	feedBatchMsg  struct{ ms []domain.DownloadFeedMessage }
+	connMsg       struct{ s client.ConnState }
+	detailMsg     struct{ d client.DownloadDetail }
+	eventMsg      struct{ ev domain.Event }
+	eventBatchMsg struct{ evs []domain.Event }
+	followedMsg   struct{ id string }
+	lookupMsg     struct {
 		gen     int
 		links   []string
 		lookups []lookupResult
@@ -80,17 +88,99 @@ func (b *bus) send(msg tea.Msg) {
 	}
 }
 
-// connect reads what the header shows.
+// tuiBatcher coalesces high-rate SSE messages at ~20 Hz while delivering
+// isolated events on the leading edge with zero added latency.
+type tuiBatcher[T any] struct {
+	interval time.Duration
+	deliver  func([]T)
+
+	mu        sync.Mutex
+	pending   []T
+	lastFlush time.Time
+	timer     *time.Timer
+	stopped   bool
+}
+
+func newTUIBatcher[T any](interval time.Duration, deliver func([]T)) *tuiBatcher[T] {
+	return &tuiBatcher[T]{interval: interval, deliver: deliver}
+}
+
+func (b *tuiBatcher[T]) push(item T) {
+	b.mu.Lock()
+	if b.stopped {
+		b.mu.Unlock()
+		return
+	}
+	b.pending = append(b.pending, item)
+	now := time.Now()
+	if b.timer == nil && (b.lastFlush.IsZero() || now.Sub(b.lastFlush) >= b.interval) {
+		batch := b.pending
+		b.pending = nil
+		b.lastFlush = now
+		b.mu.Unlock()
+		b.deliver(batch)
+		return
+	}
+	if b.timer == nil {
+		wait := b.interval - now.Sub(b.lastFlush)
+		if wait < time.Millisecond {
+			wait = time.Millisecond
+		}
+		b.timer = time.AfterFunc(wait, b.flush)
+	}
+	b.mu.Unlock()
+}
+
+func (b *tuiBatcher[T]) flush() {
+	b.mu.Lock()
+	if b.timer != nil {
+		b.timer.Stop()
+		b.timer = nil
+	}
+	if b.stopped || len(b.pending) == 0 {
+		b.pending = nil
+		b.mu.Unlock()
+		return
+	}
+	batch := b.pending
+	b.pending = nil
+	b.lastFlush = time.Now()
+	b.mu.Unlock()
+	b.deliver(batch)
+}
+
+func (b *tuiBatcher[T]) stop() {
+	b.mu.Lock()
+	b.stopped = true
+	if b.timer != nil {
+		b.timer.Stop()
+		b.timer = nil
+	}
+	b.pending = nil
+	b.mu.Unlock()
+}
+
+// connect reads what the header shows concurrently.
 func connect(ctx context.Context, c *client.Client) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		sys, err := c.System(ctx)
-		if err != nil {
-			return connectedMsg{err: err}
+		var (
+			sys    client.SystemInfo
+			sysErr error
+			w      client.WrapperStatus
+			wErr   error
+			wg     sync.WaitGroup
+		)
+		wg.Add(2)
+		go func() { defer wg.Done(); sys, sysErr = c.System(ctx) }()
+		go func() { defer wg.Done(); w, wErr = c.WrapperStatus(ctx) }()
+		wg.Wait()
+		if sysErr != nil {
+			return connectedMsg{err: sysErr}
 		}
 		msg := connectedMsg{system: sys}
-		if w, err := c.WrapperStatus(ctx); err == nil {
+		if wErr == nil {
 			msg.wrapper = &w
 		}
 		return msg
@@ -99,31 +189,71 @@ func connect(ctx context.Context, c *client.Client) tea.Cmd {
 
 // followFeed keeps the job list current for the life of ctx.
 func followFeed(ctx context.Context, c *client.Client, b *bus) {
+	batcher := newTUIBatcher[domain.DownloadFeedMessage](tuiBatchInterval, func(ms []domain.DownloadFeedMessage) {
+		b.send(feedBatchMsg{ms})
+	})
+	defer batcher.stop()
 	c.FollowFeed(ctx, client.FeedHandlers{
-		Snapshot: func(l client.DownloadList) { b.send(snapshotMsg{l}) },
-		Message:  func(m domain.DownloadFeedMessage) { b.send(feedMsg{m}) },
-		State:    func(s client.ConnState) { b.send(connMsg{s}) },
+		Snapshot: func(l client.DownloadList) {
+			batcher.flush()
+			b.send(snapshotMsg{l})
+		},
+		Message: func(m domain.DownloadFeedMessage) {
+			batcher.push(m)
+		},
+		State: func(s client.ConnState) {
+			batcher.flush()
+			b.send(connMsg{s})
+		},
 	})
 }
 
 // followJob streams one job's items until it is finished.
 func followJob(ctx context.Context, c *client.Client, b *bus, id string) {
-	_ = c.FollowJob(ctx, id, client.JobHandlers{ // the feed reports how the job ended
-		Detail: func(d client.DownloadDetail) { b.send(detailMsg{d}) },
-		Event:  func(ev domain.Event) { b.send(eventMsg{ev}) },
+	batcher := newTUIBatcher[domain.Event](tuiBatchInterval, func(evs []domain.Event) {
+		b.send(eventBatchMsg{evs})
 	})
+	_ = c.FollowJob(ctx, id, client.JobHandlers{ // the feed reports how the job ended
+		Detail: func(d client.DownloadDetail) {
+			batcher.flush()
+			b.send(detailMsg{d})
+		},
+		Event: func(ev domain.Event) {
+			batcher.push(ev)
+		},
+	})
+	batcher.flush()
+	batcher.stop()
 	b.send(followedMsg{id})
 }
 
 func lookupLinks(ctx context.Context, c *client.Client, gen int, links []string) tea.Cmd {
 	return func() tea.Msg {
 		out := make([]lookupResult, len(links))
-		for i, l := range links {
-			lctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-			res, err := c.Lookup(lctx, l)
-			cancel()
-			out[i] = lookupResult{link: l, l: res, err: err}
+		if len(links) <= 1 {
+			for i, l := range links {
+				lctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+				res, err := c.Lookup(lctx, l)
+				cancel()
+				out[i] = lookupResult{link: l, l: res, err: err}
+			}
+			return lookupMsg{gen: gen, links: links, lookups: out}
 		}
+		sem := make(chan struct{}, min(lookupConcurrency, len(links)))
+		var wg sync.WaitGroup
+		for i, l := range links {
+			wg.Add(1)
+			go func(idx int, link string) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				lctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+				res, err := c.Lookup(lctx, link)
+				cancel()
+				out[idx] = lookupResult{link: link, l: res, err: err}
+			}(i, l)
+		}
+		wg.Wait()
 		return lookupMsg{gen: gen, links: links, lookups: out}
 	}
 }

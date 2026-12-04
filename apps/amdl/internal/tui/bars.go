@@ -111,34 +111,48 @@ func albumBar(t theme, w int, a progress.Album, accent color.Color) string {
 		}
 		return accent
 	}
-	// at is the glyph of the bar at fraction x of its length.
-	at := func(x float64) string {
+	// kindOf classifies fraction x into a glyph and color so adjacent cells
+	// with the same style are rendered in one lipgloss run instead of per cell.
+	kindOf := func(x float64) (string, color.Color) {
 		edge := 0.0
 		for _, r := range a.Runs {
 			edge += r.Share
 			if x < edge-1e-9 {
-				return t.style(outcome(r.Status)).Render(glyphDone)
+				return glyphDone, outcome(r.Status)
 			}
 		}
 		if x < a.Live-1e-9 {
-			return t.style(t.soft(accent)).Render(glyphLive)
+			return glyphLive, t.soft(accent)
 		}
-		return t.style(t.faint).Render(glyphTodo)
+		return glyphTodo, t.faint
 	}
 	var b strings.Builder
-	if cells == 0 {
-		for i := 0; i < w; i++ {
-			b.WriteString(at((float64(i) + 0.5) / float64(w)))
+	writeSpan := func(lo, hi, denom int) {
+		if lo >= hi {
+			return
 		}
+		curGlyph, curCol := kindOf((float64(lo) + 0.5) / float64(denom))
+		runLen := 1
+		for i := lo + 1; i < hi; i++ {
+			g, col := kindOf((float64(i) + 0.5) / float64(denom))
+			if g == curGlyph && col == curCol {
+				runLen++
+				continue
+			}
+			b.WriteString(t.style(curCol).Render(strings.Repeat(curGlyph, runLen)))
+			curGlyph, curCol, runLen = g, col, 1
+		}
+		b.WriteString(t.style(curCol).Render(strings.Repeat(curGlyph, runLen)))
+	}
+	if cells == 0 {
+		writeSpan(0, w, w)
 		return b.String()
 	}
 	avail := w - (cells - 1)
 	for c := 0; c < cells; c++ {
 		lo := int(math.Round(float64(c) * float64(avail) / float64(cells)))
 		hi := int(math.Round(float64(c+1) * float64(avail) / float64(cells)))
-		for i := lo; i < hi; i++ {
-			b.WriteString(at((float64(i) + 0.5) / float64(avail)))
-		}
+		writeSpan(lo, hi, avail)
 		if c < cells-1 {
 			b.WriteByte(' ')
 		}

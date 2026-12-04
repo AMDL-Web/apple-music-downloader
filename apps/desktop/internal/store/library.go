@@ -277,7 +277,7 @@ func playlistRecord(p client.PlaylistRecord) Record {
 // record pages run concurrently to avoid serial round-trip stalls on large libraries.
 func (l *Library) readApple(s *Store, gen int) {
 	c, ctx, kind, account := s.client, s.ctx, l.AppleKind, l.AppleAccount
-	if l.Apple.Items == nil {
+	if l.AppleStatus != SearchReady {
 		l.AppleStatus, l.AppleErr = SearchLoading, ""
 	}
 	go func() {

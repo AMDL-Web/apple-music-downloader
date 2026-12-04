@@ -137,7 +137,12 @@ func (h Home) migrateFromQEMUDisk(goos string) (MigrationResult, func() error, f
 		return MigrationResult{}, nil, nil, err
 	}
 
-	rawReg, err := ext4.ReadFile(f, st.Size(), "/data/instances.json", 64<<10)
+	fsys, err := ext4.Open(f, st.Size())
+	if err != nil {
+		f.Close()
+		return MigrationResult{}, nil, nil, fmt.Errorf("open ext4 image %s: %w", imgPath, err)
+	}
+	rawReg, err := fsys.ReadFile("/data/instances.json", 64<<10)
 	if errors.Is(err, fs.ErrNotExist) {
 		f.Close()
 		return MigrationResult{FromRunner: "qemu", Accounts: 0, BackupPath: backup}, finalize, rollback, nil
@@ -168,7 +173,7 @@ func (h Home) migrateFromQEMUDisk(goos string) (MigrationResult, func() error, f
 		}
 		srcAcct := "/data/wrapper/rootfs/data/instances/" + id
 		dstAcct := filepath.Join(stageDir, id)
-		if err := extractExt4Dir(f, st.Size(), srcAcct, dstAcct, &totalBytes); err != nil {
+		if err := extractExt4Dir(fsys, srcAcct, dstAcct, &totalBytes); err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				continue
 			}
@@ -297,8 +302,8 @@ func (h Home) commitMigratedAccounts(stageDir string, migrated []registryEntry) 
 	return writeNativeRegistry(regPath, existing)
 }
 
-func extractExt4Dir(f *os.File, imgSize int64, srcDir, dstDir string, totalBytes *int64) error {
-	entries, err := ext4.ReadDir(f, imgSize, srcDir)
+func extractExt4Dir(fsys *ext4.FS, srcDir, dstDir string, totalBytes *int64) error {
+	entries, err := fsys.ReadDir(srcDir)
 	if err != nil {
 		return err
 	}
@@ -309,12 +314,12 @@ func extractExt4Dir(f *os.File, imgSize int64, srcDir, dstDir string, totalBytes
 		srcChild := path.Join(srcDir, e.Name)
 		dstChild := filepath.Join(dstDir, e.Name)
 		if e.IsDir {
-			if err := extractExt4Dir(f, imgSize, srcChild, dstChild, totalBytes); err != nil {
+			if err := extractExt4Dir(fsys, srcChild, dstChild, totalBytes); err != nil {
 				return err
 			}
 			continue
 		}
-		data, err := ext4.ReadFile(f, imgSize, srcChild, migrateMaxFileBytes)
+		data, err := fsys.ReadFile(srcChild, migrateMaxFileBytes)
 		if err != nil {
 			return err
 		}
@@ -322,11 +327,31 @@ func extractExt4Dir(f *os.File, imgSize int64, srcDir, dstDir string, totalBytes
 		if *totalBytes > migrateMaxTotalBytes {
 			return fmt.Errorf("account data exceeds %d MB migration limit", migrateMaxTotalBytes>>20)
 		}
-		if err := writeFileDurably(dstChild, data, 0o600); err != nil {
+		if err := writeStagedFile(dstChild, data, 0o600); err != nil {
 			return err
 		}
 	}
+	// Sync the directory once after staging all its files instead of per file.
+	if d, derr := os.Open(dstDir); derr == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
 	return nil
+}
+
+func writeStagedFile(path string, data []byte, perm os.FileMode) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 
 func copyPrivateTree(srcDir, dstDir string) error {

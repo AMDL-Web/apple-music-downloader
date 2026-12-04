@@ -220,3 +220,66 @@ func FuzzReadFile(f *testing.F) {
 		_, _ = read(img, "/mpl_db/b.db", 1<<20)
 	})
 }
+
+type countingReaderAt struct {
+	r     io.ReaderAt
+	calls int
+}
+
+func (c *countingReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	c.calls++
+	return c.r.ReadAt(p, off)
+}
+
+func TestOpenReusableFSAndFastPaths(t *testing.T) {
+	std := load(t, "std4k")
+	cr := &countingReaderAt{r: bytes.NewReader(std)}
+	efs, err := Open(cr, int64(len(std)))
+	if err != nil {
+		t.Fatalf("Open(std4k): %v", err)
+	}
+	for _, p := range tree {
+		got, err := efs.ReadFile(p, 4<<20)
+		if err != nil {
+			t.Fatalf("ReadFile(%s): %v", p, err)
+		}
+		sum := sha256.Sum256(got)
+		if want := files[p]; len(got) != want.size || hex.EncodeToString(sum[:]) != want.sha256 {
+			t.Fatalf("ReadFile(%s): %d bytes sha256 %x, want %d bytes %s", p, len(got), sum, want.size, want.sha256)
+		}
+	}
+	// Directory entries cached by Open should serve repeated ReadDir with zero I/O.
+	if _, err := efs.ReadDir("/mpl_db"); err != nil {
+		t.Fatalf("first ReadDir(/mpl_db): %v", err)
+	}
+	before := cr.calls
+	entries, err := efs.ReadDir("/mpl_db")
+	if err != nil {
+		t.Fatalf("cached ReadDir(/mpl_db): %v", err)
+	}
+	if len(entries) != 3 {
+		t.Fatalf("cached ReadDir(/mpl_db) = %d entries, want 3", len(entries))
+	}
+	if cr.calls != before {
+		t.Fatalf("cached ReadDir(/mpl_db) performed %d ReadAt calls, want 0", cr.calls-before)
+	}
+
+	// bigdir has 3000+ files in /; the dirent file_type fast path avoids reading
+	// an inode per entry.
+	big := load(t, "bigdir")
+	bigCR := &countingReaderAt{r: bytes.NewReader(big)}
+	bigFS, err := Open(bigCR, int64(len(big)))
+	if err != nil {
+		t.Fatalf("Open(bigdir): %v", err)
+	}
+	bigEntries, err := bigFS.ReadDir("/")
+	if err != nil {
+		t.Fatalf("bigdir ReadDir(/): %v", err)
+	}
+	if len(bigEntries) < 3000 {
+		t.Fatalf("bigdir ReadDir(/) = %d entries, want >= 3000", len(bigEntries))
+	}
+	if bigCR.calls > 200 {
+		t.Fatalf("bigdir ReadDir(/) performed %d ReadAt calls, expected file_type fast path (< 200)", bigCR.calls)
+	}
+}
