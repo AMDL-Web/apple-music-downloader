@@ -107,6 +107,28 @@ func TestTheAppleTabReachesEveryItemOfALongLibrary(t *testing.T) {
 	}
 }
 
+func TestSwitchingBackToCachedEmptyAppleKindStaysReady(t *testing.T) {
+	f := &appleCopy{albums: 5, songs: 0}
+	s, settle := live(t, f)
+	l := &s.Library
+	s.OpenLibrary()
+	settle(func() bool { return l.AppleStatus == SearchReady && l.Apple.Kind == "albums" })
+
+	s.SetAppleKind("songs")
+	settle(func() bool { return l.AppleStatus == SearchReady && l.Apple.Kind == "songs" })
+	// Simulate JSON decoding an empty list as a nil slice.
+	l.appleRead[l.AppleAccount+"\x00songs"] = client.AppleLibraryPage{Kind: "songs"}
+
+	s.SetAppleKind("albums")
+	if l.AppleStatus != SearchReady {
+		t.Fatalf("cached albums dropped out of SearchReady: %v", l.AppleStatus)
+	}
+	s.SetAppleKind("songs")
+	if l.AppleStatus != SearchReady {
+		t.Errorf("cached empty songs tab dropped to %v instead of staying SearchReady", l.AppleStatus)
+	}
+}
+
 // appleKeep serves an Apple library of one album, 1490555698, and no record
 // of it, and answers an add of it as the backend answers one whose record
 // needs no run: accepted, with no job. The read of the records can be held.

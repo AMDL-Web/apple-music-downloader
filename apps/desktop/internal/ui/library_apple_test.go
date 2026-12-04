@@ -2,9 +2,11 @@ package ui
 
 import (
 	"fmt"
+	"image"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/testkit"
 	"amdl/internal/client"
+	"amdl/internal/demo"
 	"amdl/internal/domain"
 )
 
@@ -404,5 +407,327 @@ func TestAnAppleAlbumOpenedFromTheLibraryOffersItsDownload(t *testing.T) {
 				t.Errorf("no %q on the page of an album opened from the Library: %q", c.want, tt.Texts())
 			}
 		})
+	}
+}
+
+// Switching between cached Library tabs (Albums, Playlists, Songs) with
+// PageMotion enabled must not flash blank ground mid-transition (~60ms),
+// must not snap a scrolled list back to Y=0 on exit or return, must keep
+// scroll state across background async refreshes, and must smoothly fade in
+// on an initial load from "reading" -> "list".
+func TestLibraryTabSwitchNoFlashAndKeepsScroll(t *testing.T) {
+	artIDs := []string{"920001", "920002", "920003", "920004", "920005", "920006", "920007", "920008"}
+	makeItems := func(prefix string, n, offset int) []domain.AppleLibraryItem {
+		out := make([]domain.AppleLibraryItem, n)
+		for i := range n {
+			id := strconv.Itoa(9100000 + offset*1000 + i)
+			artID := artIDs[(i+offset*3)%len(artIDs)]
+			out[i] = domain.AppleLibraryItem{
+				ID:         prefix + "." + id,
+				CatalogID:  id,
+				URL:        "https://music.apple.com/us/album/x/" + id,
+				Name:       fmt.Sprintf("%s %03d", prefix, i),
+				ArtistName: fmt.Sprintf("Artist %d", i%10),
+				ArtworkURL: demo.Address + "/art/" + artID + "/{w}x{h}bb.{f}",
+			}
+		}
+		return out
+	}
+	albums := makeItems("Album", 60, 0)
+	playlists := makeItems("Playlist", 40, 1)
+	songs := makeItems("Song", 40, 2)
+
+	songsGate := make(chan struct{})
+	var gateMu sync.Mutex
+	playlistsGate := make(chan struct{})
+	close(playlistsGate)
+	getGate := func(ch *chan struct{}) <-chan struct{} {
+		gateMu.Lock()
+		defer gateMu.Unlock()
+		return *ch
+	}
+	pageOf := func(kind string, items []domain.AppleLibraryItem, gate *chan struct{}) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if gate != nil {
+				<-getGate(gate)
+			}
+			q := r.URL.Query()
+			off, _ := strconv.Atoi(q.Get("offset"))
+			limit, _ := strconv.Atoi(q.Get("limit"))
+			limit = min(max(limit, 1), 200)
+			off = min(off, len(items))
+			testkit.Reply(w, http.StatusOK, client.AppleLibraryPage{
+				Kind:   kind,
+				Items:  items[off:min(off+limit, len(items))],
+				Total:  len(items),
+				Offset: off,
+			})
+		}
+	}
+
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/apple-library/albums":    pageOf("albums", albums, nil),
+		"GET /api/v1/apple-library/playlists": pageOf("playlists", playlists, &playlistsGate),
+		"GET /api/v1/apple-library/songs":     pageOf("songs", songs, &songsGate),
+	})
+	a.Theme = "light"
+	a.PageMotion = true
+	s := a.Store
+	run(func() bool { return s.Loaded })
+	a.Go(ScreenLibrary)
+	tt := ui.NewTester(a.View, 1280, 800)
+	tt.SetScale(1)
+	tt.Frame()
+	run(func() bool { return s.Library.AppleStatus == store.SearchReady })
+	// Wait for demo cover artwork to decode so luminance reflects real covers.
+	run(func() bool {
+		tt.Frame()
+		for _, id := range artIDs {
+			if a.Art.Get(demo.Address+"/art/"+id+"/{w}x{h}bb.{f}", 400) == nil {
+				return false
+			}
+		}
+		return true
+	})
+	tt.Advance(500 * time.Millisecond)
+
+	meanLum := func(img *image.RGBA) float64 {
+		var sum float64
+		var cnt int
+		for y := 150; y < 780; y += 4 {
+			for x := 240; x < 1240; x += 4 {
+				o := img.PixOffset(x, y)
+				sum += 0.2126*float64(img.Pix[o]) + 0.7152*float64(img.Pix[o+1]) + 0.0722*float64(img.Pix[o+2])
+				cnt++
+			}
+		}
+		return sum / float64(cnt)
+	}
+
+	// Path 1 ("placeholder / reading -> ready"): first visit to Songs waits in
+	// "reading", then fades in smoothly around ~60ms once items arrive.
+	if err := tt.Click("Songs"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if s.Library.AppleStatus == store.SearchReady {
+		t.Fatal("expected uncached Songs tab to wait in reading state")
+	}
+	emptyLum := meanLum(tt.Image())
+	close(songsGate)
+	run(func() bool { return s.Library.AppleStatus == store.SearchReady && s.Library.AppleKind == "songs" })
+	tt.Frame()
+	tt.Advance(60 * time.Millisecond)
+	midSongImg := cloneRGBAForTest(tt.Image())
+	tt.Advance(400 * time.Millisecond)
+	settledSongImg := cloneRGBAForTest(tt.Image())
+	songRect, ok := tt.Find("Song 000")
+	if !ok {
+		t.Fatalf("Song 000 not shown after Songs loaded: %q", tt.Texts())
+	}
+	if regionDiffPixels(midSongImg, settledSongImg, songRect) == 0 {
+		t.Error("expected initial reading -> list load of Songs to still be fading in at ~60ms")
+	}
+	if emptyLum < 220 {
+		t.Fatalf("unexpected non-light empty ground luminance %.1f", emptyLum)
+	}
+
+	// Populate Playlists cache, then scroll Playlists down by 90px.
+	if err := tt.Click("Playlists"); err != nil {
+		t.Fatal(err)
+	}
+	run(func() bool { return s.Library.AppleStatus == store.SearchReady && s.Library.AppleKind == "playlists" })
+	tt.Advance(500 * time.Millisecond)
+	tt.Scroll(700, 500, 0, 90)
+	// Move pointer off tiles and let overlay scrollbar fade out so baseline
+	// pixels reflect only the scrolled grid.
+	tt.Move(10, 10)
+	tt.Advance(1200 * time.Millisecond)
+	scrolledPlaylists := cloneRGBAForTest(tt.Image())
+	playlistsLum := meanLum(scrolledPlaylists)
+	scrollKey := "apple-" + appleListKey(s.Library.AppleAccount, "playlists")
+	if got := a.scrolls[scrollKey].Y; abs32(got-90) > 1 {
+		t.Fatalf("expected Playlists scrolled to ~90px, got %.1f", got)
+	}
+
+	// Path 2 ("existing cached data -> switch + async refresh"):
+	// Hold the background refresh for Playlists so we test both the live
+	// crossfade switch and the later async refresh arriving over live content.
+	gateMu.Lock()
+	playlistsGate = make(chan struct{})
+	gateMu.Unlock()
+
+	contentRect := ui.Rect{X: 240, Y: 160, W: 980, H: 600}
+
+	// Switch Playlists -> Albums: on the click frame (+0ms) the live Playlists
+	// underlay stays at its exact Y=90 scroll position (zero jump to Y=0), at
+	// +60ms the two lists dissolve smoothly without a blank-white trough, and
+	// after libraryCrossfade the underlay unmounts cleanly.
+	if err := tt.Click("Albums"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("Album 000") {
+		t.Fatalf("switch Playlists -> Albums did not mount Albums on click frame: %q", tt.Texts())
+	}
+	if diff := regionDiffPixels(scrolledPlaylists, tt.Image(), contentRect); diff != 0 {
+		t.Errorf("click frame shifted scrolled Playlists content by %d pixels (scroll jump to Y=0)", diff)
+	}
+	tt.Advance(60 * time.Millisecond)
+	midP2A := cloneRGBAForTest(tt.Image())
+	if lum := meanLum(midP2A); lum > playlistsLum+20 {
+		t.Errorf("Playlists -> Albums flashed toward blank ground at 60ms (lum=%.1f, baseline=%.1f, empty=%.1f)", lum, playlistsLum, emptyLum)
+	}
+	if got := a.scrolls[scrollKey].Y; abs32(got-90) > 1 {
+		t.Errorf("Playlists scroll drifted during exit crossfade: got %.1f, want 90", got)
+	}
+	run(func() bool { return s.Library.AppleStatus == store.SearchReady && s.Library.AppleKind == "albums" })
+	tt.Advance(200 * time.Millisecond)
+	settledAlbums := cloneRGBAForTest(tt.Image())
+	if tt.HasText("Playlist 000") || len(a.lib.leaveItems) != 0 {
+		t.Fatalf("Playlists underlay stayed mounted after crossfade settled: leave=%d texts=%q", len(a.lib.leaveItems), tt.Texts())
+	}
+	if regionDiffPixels(midP2A, scrolledPlaylists, contentRect) == 0 || regionDiffPixels(midP2A, settledAlbums, contentRect) == 0 {
+		t.Error("expected Playlists -> Albums at 60ms to be mid-crossfade between Playlists and Albums")
+	}
+
+	// Switch Albums -> Playlists (cached, with async refresh held open):
+	// no white flash at +0ms/+32ms/+60ms and exact Y=90 scroll preserved.
+	if err := tt.Click("Playlists"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("Playlist 000") {
+		t.Fatalf("switch Albums -> Playlists did not mount Playlists on click frame: %q", tt.Texts())
+	}
+	for _, dt := range []time.Duration{0, 32 * time.Millisecond, 28 * time.Millisecond} {
+		if dt > 0 {
+			tt.Advance(dt)
+		}
+		lum := meanLum(tt.Image())
+		if lum > playlistsLum+20 {
+			t.Errorf("Albums -> Playlists flashed toward blank ground (lum=%.1f, baseline=%.1f, empty=%.1f)", lum, playlistsLum, emptyLum)
+		}
+		if got := a.scrolls[scrollKey].Y; abs32(got-90) > 1 {
+			t.Errorf("Playlists scroll drifted mid-switch: got %.1f, want 90", got)
+		}
+	}
+	tt.Advance(200 * time.Millisecond)
+	if tt.HasText("Album 000") {
+		t.Fatalf("Albums underlay stayed mounted after returning to Playlists: %q", tt.Texts())
+	}
+
+	// Release the background refresh ("existing local data -> async enrichment"):
+	// pixels and scroll position remain steady (~60ms after refresh arrives).
+	beforeRefresh := cloneRGBAForTest(tt.Image())
+	close(playlistsGate)
+	tt.Advance(60 * time.Millisecond)
+	run(func() bool { return s.Library.AppleStatus == store.SearchReady })
+	tt.Advance(60 * time.Millisecond)
+	if got := a.scrolls[scrollKey].Y; abs32(got-90) > 1 {
+		t.Errorf("Playlists scroll jumped after async refresh: got %.1f, want 90", got)
+	}
+	if lum := meanLum(tt.Image()); lum > playlistsLum+20 {
+		t.Errorf("async refresh flashed toward blank ground: lum=%.1f, baseline=%.1f", lum, playlistsLum)
+	}
+	if diff := regionDiffPixels(beforeRefresh, tt.Image(), contentRect); diff != 0 {
+		t.Errorf("unchanged async refresh altered %d content pixels", diff)
+	}
+
+	// ReduceMotion disables the crossfade underlay and swaps immediately.
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	if err := tt.Click("Albums"); err != nil {
+		t.Fatal(err)
+	}
+	if tt.HasText("Playlist 000") || !tt.HasText("Album 000") || len(a.lib.leaveItems) != 0 {
+		t.Fatalf("ReduceMotion switch mounted underlay: leave=%d texts=%q", len(a.lib.leaveItems), tt.Texts())
+	}
+	tt.SetPreferences(ui.Preferences{})
+	if err := tt.Click("Playlists"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(200 * time.Millisecond)
+
+	// Switching tabs while a zero-match filter is active must clear the filter
+	// and never flash "No matches" on the new tab.
+	a.lib.filter = "no-such-item-anywhere"
+	tt.Frame()
+	if !tt.HasText("No matches for “no-such-item-anywhere”") {
+		t.Fatalf("expected nomatch message before switching tabs: %q", tt.Texts())
+	}
+	if err := tt.Click("Albums"); err != nil {
+		t.Fatal(err)
+	}
+	if tt.HasText("No matches") || !tt.HasText("Album 000") {
+		t.Fatalf("switching tabs with active zero-match filter showed stale state: %q", tt.Texts())
+	}
+}
+
+// Each Apple Music account keeps its own Library scroll position per kind.
+func TestLibraryScrollStateIsScopedPerAccount(t *testing.T) {
+	makeItems := func(prefix string, n int) []domain.AppleLibraryItem {
+		out := make([]domain.AppleLibraryItem, n)
+		for i := range n {
+			id := strconv.Itoa(9200000 + i)
+			out[i] = domain.AppleLibraryItem{
+				ID:         prefix + "." + id,
+				CatalogID:  id,
+				Name:       fmt.Sprintf("%s %03d", prefix, i),
+				ArtistName: "Artist",
+			}
+		}
+		return out
+	}
+	cnPlaylists := makeItems("CN Playlist", 40)
+	jpPlaylists := makeItems("JP Playlist", 40)
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/apple-library/status": func(w http.ResponseWriter, r *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.AppleLibraryStatus{Accounts: []client.AppleLibraryAccountStatus{
+				{AccountID: "cn", Name: "cn@example.com", Region: "cn", Default: true, Enabled: true, Available: true},
+				{AccountID: "jp", Name: "jp@example.com", Region: "jp", Enabled: true, Available: true},
+			}})
+		},
+		"GET /api/v1/apple-library/playlists": func(w http.ResponseWriter, r *http.Request) {
+			items := cnPlaylists
+			if r.URL.Query().Get("account") == "jp" {
+				items = jpPlaylists
+			}
+			testkit.Reply(w, http.StatusOK, client.AppleLibraryPage{Kind: "playlists", Items: items, Total: len(items)})
+		},
+	})
+	s := a.Store
+	run(func() bool { return s.Loaded })
+	a.Go(ScreenLibrary)
+	a.AppleKind("playlists")
+	tt := ui.NewTester(a.View, 1280, 800)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Frame()
+	run(func() bool { return s.Library.AppleStatus == store.SearchReady && s.Library.AppleAccount == "cn" })
+	tt.Frame()
+
+	tt.Scroll(700, 500, 0, 120)
+	tt.Frame()
+	cnKey := "apple-" + appleListKey("cn", "playlists")
+	jpKey := "apple-" + appleListKey("jp", "playlists")
+	if got := a.scrolls[cnKey].Y; abs32(got-120) > 1 {
+		t.Fatalf("expected CN playlists scrolled to ~120, got %.1f", got)
+	}
+
+	if err := tt.Click("Japan"); err != nil {
+		t.Fatal(err)
+	}
+	run(func() bool { return s.Library.AppleStatus == store.SearchReady && s.Library.AppleAccount == "jp" })
+	tt.Frame()
+	if got := a.scrolls[jpKey].Y; got != 0 {
+		t.Errorf("JP playlists inherited CN scroll offset: got %.1f, want 0", got)
+	}
+	if !tt.HasText("JP Playlist 000") {
+		t.Errorf("JP playlists top item missing: %q", tt.Texts())
+	}
+
+	if err := tt.Click("China"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if got := a.scrolls[cnKey].Y; abs32(got-120) > 1 {
+		t.Errorf("CN playlists lost its scroll offset after switching back: got %.1f, want 120", got)
 	}
 }
