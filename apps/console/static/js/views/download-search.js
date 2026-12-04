@@ -16,7 +16,7 @@ import { html, useState, useRef, useLayoutEffect } from '../ui/preact.js';
 import { artPalette, paletteStyle, artWidths } from '../lib/format.js';
 import { shownHits, hasMore, nextStop, hitKey, SEARCH_GROUPS, SEARCH_FIRST, SEARCH_MAX_TERM } from '../lib/search.js';
 import { shortError } from '../lib/lookup.js';
-import { Card, Button, Icon, Artwork, Skeleton, Notice } from '../ui/components.js';
+import { Card, Button, Icon, Artwork, Skeleton, Notice, Segmented } from '../ui/components.js';
 import { MenuButton } from '../ui/menu.js';
 import { AlbumTile, ArtistTile, SkeletonTiles } from './download-tiles.js';
 import { HitRow, SkeletonHits } from './download-songs.js';
@@ -27,13 +27,46 @@ const ARTIST_ART = artWidths(120);
 // How long the hits stay over an artist whose albums have not answered.
 const ARTIST_HOLD_MS = 400;
 
-// What Download all offers over an artist: the whole discography, or the part
-// of it include names for POST /downloads.
-const ARTIST_DOWNLOADS = [
-  { id: 'all', label: 'All releases' },
-  { id: 'albums', label: 'Albums only' },
-  { id: 'singles', label: 'Singles & EPs only' },
+// Fallback choices when a backend omits native shelf metadata.
+const FALLBACK_ARTIST_SHELVES = [
+  { id: 'all', label: 'All', count: 0 },
+  { id: 'albums', label: 'Albums', count: 0 },
+  { id: 'singles', label: 'Singles & EPs', count: 0 },
 ];
+
+function artistShelfOptions(artist) {
+  const sections = Array.isArray(artist.sections) ? artist.sections.filter((s) => s && s.count > 0) : [];
+  if (!sections.length) return [];
+  const opts = [];
+  if (artist.primaryTotal > 0) opts.push({ id: 'all', label: 'All', count: artist.primaryTotal });
+  for (const s of sections) opts.push({ id: s.id, label: s.label || s.id, count: s.count });
+  return opts;
+}
+
+function artistActionLabel(include, count) {
+  const base =
+    {
+      albums: 'Download albums',
+      singles: 'Download singles & EPs',
+      live: 'Download live',
+      compilations: 'Download compilations',
+      appears_on: 'Download appears on',
+    }[include] || 'Download all';
+  return count > 0 ? `${base} (${count})` : base;
+}
+
+function artistMenuLabel(o) {
+  const base =
+    {
+      all: 'All releases',
+      albums: 'Albums only',
+      singles: 'Singles & EPs only',
+      live: 'Live only',
+      compilations: 'Compilations only',
+      appears_on: 'Appears On only',
+    }[o.id] || o.label;
+  return o.count > 0 ? `${base} (${o.count})` : base;
+}
 
 // Placeholders per group while the first answer loads: a typical answer,
 // so the page is about its final height when the hits arrive.
@@ -102,10 +135,18 @@ function Groups({ data, loading, row, onGroup }) {
   });
 }
 
-function ArtistView({ artist, hit, row, onBack, onMore, onRetry, onDownloadAll }) {
+function ArtistView({ artist, hit, row, onBack, onMore, onRetry, onSelectShelf, onDownloadAll }) {
   const shown = artist.artist || hit;
   const palette = shown ? artPalette(shown) : null;
   const name = shown ? shown.name : '';
+  const opts = artistShelfOptions(artist);
+  const curInclude = opts.some((o) => o.id === artist.include) ? artist.include : opts[0] ? opts[0].id : artist.include || 'all';
+  const curOpt = opts.find((o) => o.id === curInclude);
+  const curCount = curOpt ? curOpt.count : 0;
+  const menuOpts = opts.length ? opts : FALLBACK_ARTIST_SHELVES;
+  const hasAppearsOn = opts.some((o) => o.id === 'appears_on');
+  const primaryLabel = artistActionLabel(curInclude, curCount);
+  const menuItems = menuOpts.map((o) => ({ id: o.id, label: artistMenuLabel(o) }));
   return html`<div class="new-artist">
     <div class=${palette ? 'new-artist-head has-palette' : 'new-artist-head'} style=${paletteStyle(palette)}>
       <${Button} variant="ghost" size="sm" icon="chevron-left" className="new-artist-back" data-hit-primary onClick=${onBack}>Results</${Button}>
@@ -116,26 +157,46 @@ function ArtistView({ artist, hit, row, onBack, onMore, onRetry, onDownloadAll }
         ${name ? html`<h2 class="new-artist-name" dir="auto">${name}</h2>` : html`<span class="skel skel-lh new-hit-skel-title"></span>`}
         <span class="new-artist-sub" dir=${shown && shown.genre ? 'auto' : undefined}>${shown && shown.genre ? shown.genre : 'Artist'}</span>
       </div>
-      <${MenuButton}
-        className="new-artist-all"
-        text="Download all"
-        icon="download"
-        caret
-        label="Download all"
-        title="Download all of the artist's releases, or only its albums or its singles and EPs"
-        heading=${name || undefined}
-        disabled=${!shown}
-        items=${ARTIST_DOWNLOADS}
-        onChoose=${(include) => onDownloadAll(shown, include)}
-      />
+      <div class="new-artist-all new-artist-split">
+        <${Button}
+          icon="download"
+          className="new-artist-split-primary"
+          disabled=${!shown}
+          onClick=${() => shown && onDownloadAll(shown, curInclude, curCount, hasAppearsOn)}
+        >${primaryLabel}</${Button}>
+        <${MenuButton}
+          className="new-artist-split-menu"
+          text=""
+          caret
+          label="Choose shelf to download"
+          title="Choose which shelf to download"
+          heading=${name || undefined}
+          disabled=${!shown}
+          items=${menuItems}
+          onChoose=${(inc) => {
+            const chosen = menuOpts.find((o) => o.id === inc);
+            onDownloadAll(shown, inc, chosen ? chosen.count : 0, hasAppearsOn);
+          }}
+        />
+      </div>
     </div>
+    ${artist.status === 'ready' && opts.length > 1
+      ? html`<div class="new-artist-shelves">
+          <${Segmented}
+            label="Artist shelves"
+            value=${curInclude}
+            options=${opts.map((o) => ({ value: o.id, label: o.label }))}
+            onChange=${(inc) => onSelectShelf && onSelectShelf(inc)}
+          />
+        </div>`
+      : null}
     ${artist.status === 'error'
       ? html`<${FailNote} what="Couldn't load the albums" error=${artist.error} onRetry=${onRetry} />`
       : artist.status === 'ready'
-        ? html`<ul class="wall new-wall" data-kind="album" aria-label=${`Albums by ${name}`}>
+        ? html`<ul class=${artist.switching ? 'wall new-wall is-switching' : 'wall new-wall'} data-kind="album" aria-label=${`Albums by ${name}`}>
             ${artist.albums.items.map((a) => html`<${AlbumTile} key=${hitKey(a)} hit=${a} row=${row} />`)}
           </ul>
-          ${artist.albums.items.length === 0 ? html`<p class="new-search-note">Apple Music lists no albums for this artist here.</p>` : null}
+          ${artist.albums.items.length === 0 ? html`<p class="new-search-note">Apple Music lists no releases in this shelf for this artist.</p>` : null}
           ${artist.albums.next_offset ? html`<${MoreRow} state=${artist.more} label="Show more albums" onMore=${onMore} />` : null}`
         : html`<${SkeletonTiles} n=${SEARCH_FIRST} kind="album" />`}
   </div>`;
@@ -294,6 +355,7 @@ export function SearchCard({ s, term, tooLong, inputRef, openHit, focusArtist, r
       onBack=${onBack}
       onMore=${s.artistMore}
       onRetry=${s.artistRetry}
+      onSelectShelf=${s.artistSelect}
       onDownloadAll=${onDownloadAll}
     />`;
   } else if (!loading && search.status === 'error') {

@@ -1390,6 +1390,15 @@ paths:
             type: string
             pattern: '^[0-9]{1,20}$'
         - $ref: '#/components/parameters/BrowseStorefront'
+        - name: include
+          in: query
+          description: >-
+            Which Apple Music shelf to list: all (default, the four primary shelves
+            excluding appears_on), albums, singles, live, compilations or appears_on.
+          schema:
+            type: string
+            enum: [all, albums, singles, live, compilations, appears_on, raw]
+            default: all
         - name: limit
           in: query
           description: Albums per page; default 25, maximum 100.
@@ -3933,12 +3942,12 @@ components:
             each of its runs, so they apply after a retry or a restart recovery.
         include:
           type: string
-          enum: [all, albums, singles]
+          enum: [all, albums, singles, live, compilations, appears_on, raw]
           default: all
           description: >-
-            An artist link's releases: all of them, albums (the full-length
-            albums, leaving singles and EPs out) or singles (only the singles
-            and EPs). Ignored for every other link type.
+            An artist link's releases by Apple Music native shelf: all (the four
+            primary shelves excluding appears_on), albums, singles, live,
+            compilations or appears_on. Ignored for every other link type.
     DownloadOverrides:
       type: object
       additionalProperties: false
@@ -5052,6 +5061,10 @@ components:
               description: True when the catalog marks the album isMasteredForItunes; absent otherwise.
             audio_traits:
               $ref: '#/components/schemas/AudioTraits'
+            release_kind:
+              type: string
+              enum: [albums, singles, live, compilations, appears_on]
+              description: Native Apple Music artist shelf this release belongs to, when read from an artist view.
     SearchPlaylist:
       allOf:
         - $ref: '#/components/schemas/SearchHit'
@@ -5082,6 +5095,18 @@ components:
         seen include lossless, hi-res-lossless, lossy-stereo, atmos and
         spatial. A hint of what the catalog offers; POST /api/v1/quality reads what a download
         gets. Absent when the catalog sends none.
+    ArtistSection:
+      type: object
+      required: [id, label, count]
+      properties:
+        id:
+          type: string
+          enum: [albums, singles, live, compilations, appears_on]
+        label:
+          type: string
+        count:
+          type: integer
+          minimum: 1
     ArtistAlbumsResponse:
       type: object
       required: [storefront, artist, albums]
@@ -5091,6 +5116,18 @@ components:
           description: The storefront read, lowercase.
         artist:
           $ref: '#/components/schemas/SearchArtist'
+        include:
+          type: string
+          enum: [all, albums, singles, live, compilations, appears_on, raw]
+        primary_total:
+          type: integer
+          minimum: 0
+          description: Total deduplicated releases across the four primary shelves (what include=all selects).
+        sections:
+          type: array
+          items:
+            $ref: '#/components/schemas/ArtistSection'
+          description: Non-empty native Apple Music shelves on this artist page, in display order.
         albums:
           $ref: '#/components/schemas/SearchAlbumGroup'
     AlbumResponse:
@@ -5585,7 +5622,7 @@ components:
         paused: {type: boolean, description: Becomes paused records (the 1.x import).}
         include:
           type: string
-          enum: [all, albums, singles]
+          enum: [all, albums, singles, live, compilations, appears_on, raw]
           description: An artist add's albums.
         overrides:
           $ref: '#/components/schemas/DownloadOverrides'
@@ -5688,7 +5725,7 @@ components:
           description: Each run the add queues starts next (priority 0).
         include:
           type: string
-          enum: [all, albums, singles]
+          enum: [all, albums, singles, live, compilations, appears_on, raw]
           default: all
           description: >-
             An artist link's releases: all of them, albums (the full-length

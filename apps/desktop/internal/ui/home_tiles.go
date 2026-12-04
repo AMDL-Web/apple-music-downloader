@@ -460,13 +460,46 @@ func tileFacts(h client.SearchHit) []string {
 	if h.ArtistName != "" {
 		out = append(out, h.ArtistName)
 	}
-	if kind, _ := store.AlbumKind(h.Name); h.Type == "album" && kind != "Album" {
-		out = append(out, kind)
+	if h.Type == "album" {
+		if label := releaseKindBadge(h); label != "" {
+			out = append(out, label)
+		}
 	}
 	if len(h.ReleaseDate) >= 4 {
 		out = append(out, h.ReleaseDate[:4])
 	}
 	return out
+}
+
+// releaseKindBadge returns a concise release-type tag for an album tile.
+// When the backend provided the native Apple Music shelf (ReleaseKind), it
+// takes precedence over title-suffix heuristics so Live albums, Compilations,
+// Appears On and un-hyphenated EPs (e.g. "ninelie EP") are labeled accurately.
+func releaseKindBadge(h client.SearchHit) string {
+	switch h.ReleaseKind {
+	case domain.ArtistIncludeAlbums:
+		return ""
+	case domain.ArtistIncludeSingles:
+		if kind, _ := store.AlbumKind(h.Name); kind == "EP" {
+			return "EP"
+		}
+		if strings.HasSuffix(strings.ToLower(strings.TrimSpace(h.Name)), " ep") {
+			return "EP"
+		}
+		return "Single"
+	case domain.ArtistIncludeLive:
+		return "Live"
+	case domain.ArtistIncludeCompilations:
+		return "Compilation"
+	case domain.ArtistIncludeAppearsOn:
+		// Appears On only renders inside its dedicated shelf and already carries
+		// the primary artist name, so repeating "Appears On" truncates the year.
+		return ""
+	}
+	if kind, _ := store.AlbumKind(h.Name); kind != "Album" {
+		return kind
+	}
+	return ""
 }
 
 // hitName is what a hit is called: an album's title without its kind's

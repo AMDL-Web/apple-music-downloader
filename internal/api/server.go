@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"amdl/internal/config"
@@ -93,6 +94,8 @@ type Server struct {
 	accountStorefront func(ctx context.Context) (string, error)
 	tokens            *usertoken.Provider
 	console           http.Handler
+	artistCacheMu     sync.Mutex
+	artistCache       map[string]cachedDiscography
 	hooks             HooksService
 	// wrapperManaged and restart are Deps.WrapperManaged and Deps.Restart.
 	wrapperManaged bool

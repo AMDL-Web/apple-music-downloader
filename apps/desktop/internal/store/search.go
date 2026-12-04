@@ -101,14 +101,19 @@ type Search struct {
 	songReading int
 }
 
-// ArtistPages is one artist and the pages of its albums read so far.
+// ArtistPages is one artist, its non-empty native Apple Music shelves, and the
+// pages of releases read so far for the selected Include shelf.
 type ArtistPages struct {
-	ID     string
-	Status SearchStatus
-	Artist client.SearchHit
-	Albums client.HitGroup
-	Err    string
-	More   PageState
+	ID           string
+	Include      string
+	PrimaryTotal int
+	Sections     []client.ArtistSection
+	Status       SearchStatus
+	Switching    bool
+	Artist       client.SearchHit
+	Albums       client.HitGroup
+	Err          string
+	More         PageState
 
 	gen   int
 	cache *lru[client.ArtistAlbums]
@@ -368,6 +373,13 @@ func (s *Store) OpenArtistHit(h client.SearchHit) {
 	s.openArtist(h.ID, h)
 }
 
+func (s *Store) artistCacheKey(id, include string) string {
+	if include == "" {
+		include = domain.ArtistIncludeAll
+	}
+	return s.searchKey(id + "\x00" + include)
+}
+
 func (s *Store) openArtist(id string, h client.SearchHit) {
 	a := &s.Search.Artist
 	if id == a.ID && a.Status != SearchIdle {
@@ -381,56 +393,107 @@ func (s *Store) openArtist(id string, h client.SearchHit) {
 		*a = ArtistPages{cache: a.cache, gen: a.gen}
 		return
 	}
-	if e, ok := a.cache.get(s.searchKey(id)); ok {
+	include := domain.ArtistIncludeAll
+	if e, ok := a.cache.get(s.artistCacheKey(id, include)); ok {
 		artist := e.Artist
 		if artist.ID == "" && h.ID != "" {
 			artist = h
 		}
-		a.ID, a.Status, a.Artist, a.Albums, a.Err, a.More = id, SearchReady, artist, e.Albums, "", PageIdle
+		a.ID, a.Include, a.PrimaryTotal, a.Sections = id, include, e.PrimaryTotal, e.Sections
+		a.Status, a.Switching, a.Artist, a.Albums, a.Err, a.More = SearchReady, false, artist, e.Albums, "", PageIdle
 		return
 	}
-	s.firstArtistPage(id, h)
+	s.firstArtistPage(id, include, h, false)
 }
 
-// RetryArtist reads the artist's first page again after an error.
+// SelectArtistInclude switches the open artist's active Apple Music shelf
+// ("all", "albums", "singles", "live", "compilations", "appears_on"), keeping
+// the artist header and shelf pills visible while another shelf loads.
+func (s *Store) SelectArtistInclude(include string) {
+	a := &s.Search.Artist
+	if a.ID == "" {
+		return
+	}
+	if include == "" {
+		include = domain.ArtistIncludeAll
+	}
+	cur := a.Include
+	if cur == "" {
+		cur = domain.ArtistIncludeAll
+	}
+	if include == cur && !a.Switching && a.Status == SearchReady {
+		return
+	}
+	a.gen++
+	a.Include, a.Err, a.More = include, "", PageIdle
+	if e, ok := a.cache.get(s.artistCacheKey(a.ID, include)); ok {
+		a.Status, a.Switching, a.Albums = SearchReady, false, e.Albums
+		if len(e.Sections) > 0 {
+			a.Sections = e.Sections
+		}
+		if e.PrimaryTotal > 0 {
+			a.PrimaryTotal = e.PrimaryTotal
+		}
+		return
+	}
+	s.firstArtistPage(a.ID, include, a.Artist, a.Status == SearchReady)
+}
+
+// RetryArtist reads the artist's current shelf again after an error.
 func (s *Store) RetryArtist() {
 	if a := &s.Search.Artist; a.Status == SearchFailed && a.ID != "" {
 		a.gen++
-		s.firstArtistPage(a.ID, a.Artist)
+		include := a.Include
+		if include == "" {
+			include = domain.ArtistIncludeAll
+		}
+		s.firstArtistPage(a.ID, include, a.Artist, false)
 	}
 }
 
-func (s *Store) firstArtistPage(id string, h client.SearchHit) {
+func (s *Store) firstArtistPage(id, include string, h client.SearchHit, switching bool) {
 	a := &s.Search.Artist
-	a.ID, a.Status, a.Artist, a.Albums, a.Err, a.More = id, SearchLoading, h, client.HitGroup{}, "", PageIdle
+	if include == "" {
+		include = domain.ArtistIncludeAll
+	}
+	a.ID, a.Include, a.Artist, a.Err, a.More = id, include, h, "", PageIdle
+	if switching {
+		a.Switching = true
+	} else {
+		a.Status, a.Switching, a.PrimaryTotal, a.Sections, a.Albums = SearchLoading, false, 0, nil, client.HitGroup{}
+	}
 	c, ctx, gen, storefront := s.client, s.ctx, a.gen, s.searchStorefront()
 	if c == nil {
-		a.Status, a.Err = SearchFailed, "Not connected to a server"
+		a.Status, a.Switching, a.Err = SearchFailed, false, "Not connected to a server"
 		return
 	}
 	go func() {
-		r, err := c.ArtistAlbums(ctx, id, client.PageQuery{Storefront: storefront, Limit: ArtistPage})
-		s.postIf(ctx, func() { s.applyArtist(gen, id, r, err, false) })
+		r, err := c.ArtistAlbums(ctx, id, client.PageQuery{Storefront: storefront, Include: include, Limit: ArtistPage})
+		s.postIf(ctx, func() { s.applyArtist(gen, id, include, r, err, false) })
 	}()
 }
 
-// MoreArtist reads the artist's next page of albums.
+// MoreArtist reads the artist's next page of releases for the selected shelf.
 func (s *Store) MoreArtist() {
 	a := &s.Search.Artist
-	if a.Status != SearchReady || a.Albums.NextOffset == 0 || a.More == PageLoading || s.client == nil {
+	if a.Status != SearchReady || a.Switching || a.Albums.NextOffset == 0 || a.More == PageLoading || s.client == nil {
 		return
 	}
 	a.More = PageLoading
+	include := a.Include
+	if include == "" {
+		include = domain.ArtistIncludeAll
+	}
 	c, ctx, gen, id, offset, storefront := s.client, s.ctx, a.gen, a.ID, a.Albums.NextOffset, s.searchStorefront()
 	go func() {
-		r, err := c.ArtistAlbums(ctx, id, client.PageQuery{Storefront: storefront, Limit: ArtistPage, Offset: offset})
-		s.postIf(ctx, func() { s.applyArtist(gen, id, r, err, true) })
+		r, err := c.ArtistAlbums(ctx, id, client.PageQuery{Storefront: storefront, Include: include, Limit: ArtistPage, Offset: offset})
+		s.postIf(ctx, func() { s.applyArtist(gen, id, include, r, err, true) })
 	}()
 }
 
 // applyArtist takes a page of the artist opened at gen; more adds it to the
 // albums shown instead of replacing them.
-func (s *Store) applyArtist(gen int, id string, r client.ArtistAlbums, err error, more bool) {
+func (s *Store) applyArtist(gen int, id, include string, r client.ArtistAlbums, err error, more bool) {
 	a := &s.Search.Artist
 	if a.gen != gen || a.ID != id {
 		return
@@ -440,7 +503,7 @@ func (s *Store) applyArtist(gen int, id string, r client.ArtistAlbums, err error
 		a.More = PageFailed
 		return
 	case err != nil:
-		a.Status, a.Err = SearchFailed, err.Error()
+		a.Status, a.Switching, a.Err = SearchFailed, false, err.Error()
 		return
 	case more:
 		a.Albums, a.More = *appendPage(&a.Albums, &r.Albums), PageIdle
@@ -460,9 +523,22 @@ func (s *Store) applyArtist(gen int, id string, r client.ArtistAlbums, err error
 				artist.ArtworkTextColor4 = a.Artist.ArtworkTextColor4
 			}
 		}
-		a.Status, a.Artist, a.Albums = SearchReady, artist, *appendPage(nil, &r.Albums)
+		if len(r.Sections) > 0 {
+			a.Sections = r.Sections
+		}
+		if r.PrimaryTotal > 0 || len(r.Sections) > 0 {
+			a.PrimaryTotal = r.PrimaryTotal
+		}
+		a.Status, a.Switching, a.Artist, a.Albums = SearchReady, false, artist, *appendPage(nil, &r.Albums)
 	}
-	a.cache.put(s.searchKey(id), client.ArtistAlbums{Storefront: r.Storefront, Artist: a.Artist, Albums: a.Albums})
+	a.cache.put(s.artistCacheKey(id, include), client.ArtistAlbums{
+		Storefront:   r.Storefront,
+		Artist:       a.Artist,
+		Include:      include,
+		PrimaryTotal: a.PrimaryTotal,
+		Sections:     a.Sections,
+		Albums:       a.Albums,
+	})
 }
 
 // MarkState is how a hit stands in amdl's records.

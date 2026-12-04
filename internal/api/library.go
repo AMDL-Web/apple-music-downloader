@@ -363,7 +363,7 @@ func (s *Server) addToLibrary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !domain.ValidArtistInclude(req.Include) {
-		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "include must be all, albums or singles")
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, artistIncludeError)
 		return
 	}
 	if len(req.Codecs) > 0 {

@@ -14,14 +14,29 @@ import (
 	"amdl/internal/domain"
 )
 
-// artistDownloads are the parts of an artist's discography Download all
-// offers, each the include POST /downloads takes.
-var artistDownloads = []struct {
-	label, include string
-}{
-	{"All releases", domain.ArtistIncludeAll},
-	{"Albums only", domain.ArtistIncludeAlbums},
-	{"Singles & EPs only", domain.ArtistIncludeSingles},
+// artistShelfOption is one pill in an artist's native Apple Music shelf bar
+// and one choice in the download dropdown.
+type artistShelfOption struct {
+	id, label string
+	count     int
+}
+
+// artistDownloadConfirm holds the pending confirmation for a batch artist
+// download so a single click on the split button cannot accidentally queue
+// dozens of releases.
+type artistDownloadConfirm struct {
+	artist       client.SearchHit
+	include      string
+	count        int
+	hasAppearsOn bool
+}
+
+// fallbackArtistDownloads is used only when a server response carries no
+// native shelf metadata (e.g. legacy tests or older backends).
+var fallbackArtistDownloads = []artistShelfOption{
+	{id: domain.ArtistIncludeAll, label: "All"},
+	{id: domain.ArtistIncludeAlbums, label: "Albums"},
+	{id: domain.ArtistIncludeSingles, label: "Singles & EPs"},
 }
 
 // searchText is what the field searches for, and whether it is too long to.
@@ -485,13 +500,47 @@ func (a *App) artistView(c *ui.Context, k *Tokens, ar *store.ArtistPages, sel *c
 		skeletonTiles(c, k, width, 5)
 		return
 	}
-	if len(ar.Albums.Items) == 0 {
-		searchMessage(c, k, icLibrary, "No albums", "")
-		return
-	}
-	ui.Column(c).Gap(14).Children(func() {
-		a.tileGrid(c, k, "album", ar.Albums.Items, ar.Albums.NextOffset == 0, sel, width)
-		morePage(c, k, "artist", ar.Albums.NextOffset > 0, ar.More, s.MoreArtist)
+	opts := artistShelfOptions(ar)
+	curInclude := activeArtistInclude(ar, opts)
+	ui.Column(c).Gap(16).Children(func() {
+		if len(opts) > 1 {
+			labels := make([]string, len(opts))
+			tips := make([]string, len(opts))
+			selIdx := 0
+			for i, o := range opts {
+				labels[i] = o.label
+				if o.count > 0 {
+					tips[i] = shelfCountText(o.id, o.count)
+				}
+				if o.id == curInclude {
+					selIdx = i
+				}
+			}
+			prev := selIdx
+			ui.Row(c).AlignItems(ui.Center).Children(func() {
+				segmentedTips(c, k, "artist-shelf", &selIdx, labels, labels, nil, tips)
+			})
+			if selIdx != prev && selIdx >= 0 && selIdx < len(opts) && s.Search.Artist.ID != "" {
+				a.searchSel = ""
+				s.SelectArtistInclude(opts[selIdx].id)
+			}
+		}
+		if len(ar.Albums.Items) == 0 {
+			if ar.Switching {
+				skeletonTiles(c, k, width, 5)
+				return
+			}
+			searchMessage(c, k, icLibrary, "No releases in "+domain.ArtistSectionLabel(curInclude), "")
+			return
+		}
+		gridWrap := ui.Column(c).Gap(14)
+		if ar.Switching {
+			gridWrap.Opacity(0.5)
+		}
+		gridWrap.Children(func() {
+			a.tileGrid(c, k, "album", ar.Albums.Items, ar.Albums.NextOffset == 0, sel, width)
+			morePage(c, k, "artist", ar.Albums.NextOffset > 0, ar.More, s.MoreArtist)
+		})
 	})
 }
 
@@ -874,18 +923,150 @@ func (a *App) actOnHit() {
 	}
 }
 
-// albumCount is the albums read of an artist, "+" while more are left.
-func albumCount(ar *store.ArtistPages) string {
-	n := len(ar.Albums.Items)
-	if ar.Albums.NextOffset > 0 {
-		return fmt.Sprintf("%d+ albums", n)
+// artistShelfOptions builds the dynamic, non-empty shelf options for an artist:
+// "All" (the four primary shelves) followed by each non-empty native Apple Music
+// shelf returned by the backend. Empty shelves are omitted.
+func artistShelfOptions(ar *store.ArtistPages) []artistShelfOption {
+	if len(ar.Sections) == 0 {
+		return nil
 	}
-	return plural(n, "album")
+	opts := make([]artistShelfOption, 0, len(ar.Sections)+1)
+	if ar.PrimaryTotal > 0 {
+		opts = append(opts, artistShelfOption{
+			id:    domain.ArtistIncludeAll,
+			label: domain.ArtistSectionLabel(domain.ArtistIncludeAll),
+			count: ar.PrimaryTotal,
+		})
+	}
+	for _, sec := range ar.Sections {
+		if sec.Count <= 0 {
+			continue
+		}
+		label := sec.Label
+		if label == "" {
+			label = domain.ArtistSectionLabel(sec.ID)
+		}
+		opts = append(opts, artistShelfOption{
+			id:    sec.ID,
+			label: label,
+			count: sec.Count,
+		})
+	}
+	return opts
 }
 
-// downloadAll queues an artist's releases: Download all opens the choices,
-// the whole discography or one part of it, each a step of its own since the
-// whole can be hundreds of tracks.
+func activeArtistInclude(ar *store.ArtistPages, opts []artistShelfOption) string {
+	inc := ar.Include
+	if inc == "" {
+		inc = domain.ArtistIncludeAll
+	}
+	if len(opts) == 0 {
+		return inc
+	}
+	for _, o := range opts {
+		if o.id == inc {
+			return inc
+		}
+	}
+	return opts[0].id
+}
+
+func artistHasAppearsOn(ar *store.ArtistPages) bool {
+	for _, sec := range ar.Sections {
+		if sec.ID == domain.ArtistIncludeAppearsOn && sec.Count > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func shelfCountText(include string, n int) string {
+	switch include {
+	case domain.ArtistIncludeAlbums:
+		return plural(n, "album")
+	case domain.ArtistIncludeSingles:
+		if n == 1 {
+			return "1 single or EP"
+		}
+		return fmt.Sprintf("%d singles & EPs", n)
+	case domain.ArtistIncludeLive:
+		return plural(n, "live album")
+	case domain.ArtistIncludeCompilations:
+		return plural(n, "compilation")
+	case domain.ArtistIncludeAppearsOn:
+		return plural(n, "appearance")
+	default:
+		return plural(n, "release")
+	}
+}
+
+// albumCount describes the number of releases in the artist's currently active
+// shelf (or loaded pages when section metadata is absent).
+func albumCount(ar *store.ArtistPages) string {
+	opts := artistShelfOptions(ar)
+	cur := activeArtistInclude(ar, opts)
+	for _, o := range opts {
+		if o.id == cur && o.count > 0 {
+			return shelfCountText(cur, o.count)
+		}
+	}
+	n := len(ar.Albums.Items)
+	if ar.Albums.NextOffset > 0 {
+		return fmt.Sprintf("%d+ releases", n)
+	}
+	return plural(n, "release")
+}
+
+func artistActionLabel(include string, count int) string {
+	var base string
+	switch include {
+	case domain.ArtistIncludeAlbums:
+		base = "Download albums"
+	case domain.ArtistIncludeSingles:
+		base = "Download singles & EPs"
+	case domain.ArtistIncludeLive:
+		base = "Download live"
+	case domain.ArtistIncludeCompilations:
+		base = "Download compilations"
+	case domain.ArtistIncludeAppearsOn:
+		base = "Download appears on"
+	default:
+		base = "Download all"
+	}
+	if count > 0 {
+		return fmt.Sprintf("%s (%d)", base, count)
+	}
+	return base
+}
+
+func artistMenuLabel(o artistShelfOption) string {
+	var base string
+	switch o.id {
+	case domain.ArtistIncludeAll:
+		base = "All releases"
+	case domain.ArtistIncludeAlbums:
+		base = "Albums only"
+	case domain.ArtistIncludeSingles:
+		base = "Singles & EPs only"
+	case domain.ArtistIncludeLive:
+		base = "Live only"
+	case domain.ArtistIncludeCompilations:
+		base = "Compilations only"
+	case domain.ArtistIncludeAppearsOn:
+		base = "Appears On only"
+	default:
+		base = o.label
+	}
+	if o.count > 0 {
+		return fmt.Sprintf("%s (%d)", base, o.count)
+	}
+	return base
+}
+
+// downloadAll renders a split download button on the artist header: the
+// primary left half follows the currently active shelf pill (and opens a
+// confirmation dialog to prevent accidental bulk queues), while the right
+// chevron menu retains direct access to every available shelf.
 func (a *App) downloadAll(c *ui.Context, k *Tokens, ar *store.ArtistPages) {
 	s := a.Store
 	if m, _ := s.HitMark(ar.Artist); m == store.MarkActive {
@@ -898,22 +1079,149 @@ func (a *App) downloadAll(c *ui.Context, k *Tokens, ar *store.ArtistPages) {
 		pill(c, k, pillWait, nil, "Starting…")
 		return
 	}
-	b := ui.ButtonBase(c).Height(34).PaddingX(12).Gap(6).Radius(radiusControl).AlignItems(ui.Center).Justify(ui.Center).
-		Background(k.Raise).Border(1, k.Line2).Label("Download all of the artist's releases, or only its albums or its singles and EPs")
-	if b.Hovered() {
-		b.Opacity(0.92)
-	}
-	b.PopoverMenuButton(func(m *ui.Menu) {
-		for _, choice := range artistDownloads {
-			if m.Item(choice.label).Chosen() {
-				s.SubmitHitWith(ar.Artist, nil, choice.include)
-			}
+	opts := artistShelfOptions(ar)
+	cur := activeArtistInclude(ar, opts)
+	curCount := 0
+	for _, o := range opts {
+		if o.id == cur {
+			curCount = o.count
+			break
 		}
+	}
+	menuOpts := opts
+	if len(menuOpts) == 0 {
+		menuOpts = fallbackArtistDownloads
+	}
+	hasAppearsOn := artistHasAppearsOn(ar)
+
+	ui.Row(c.Key("artist-dl-split")).Height(34).Radius(radiusControl).Background(k.Raise).Border(1, k.Line2).AlignItems(ui.Center).Clip().Children(func() {
+		primaryLabel := artistActionLabel(cur, curCount)
+		mainBtn := ui.ButtonBase(c.Key("artist-dl-primary")).Height(34).PaddingX(12).Gap(6).AlignItems(ui.Center).Justify(ui.Center).
+			Label(primaryLabel).Tooltip("Queue " + strings.ToLower(primaryLabel) + " (asks for confirmation)")
+		if mainBtn.Hovered() {
+			mainBtn.Background(k.Track)
+		}
+		if mainBtn.Clicked() {
+			a.askArtistDownload(ar.Artist, cur, curCount, hasAppearsOn)
+		}
+		mainBtn.Cursor(ui.CursorPointer).Children(func() {
+			ui.Icon(c, icDown).FontSize(14).TextColor(k.Fg)
+			ui.Text(c, primaryLabel).FontSize(12.5).FontWeight(500).FontFeatures("tnum").TextColor(k.Fg).SingleLine()
+		})
+
+		ui.Box(c).Width(1).Height(20).Background(k.Line2)
+
+		menuBtn := ui.ButtonBase(c.Key("artist-dl-menu")).Width(30).Height(34).AlignItems(ui.Center).Justify(ui.Center).
+			Label("Choose shelf to download").Tooltip("Choose which shelf to download")
+		if menuBtn.Hovered() {
+			menuBtn.Background(k.Track)
+		}
+		menuBtn.PopoverMenuButton(func(m *ui.Menu) {
+			for _, choice := range menuOpts {
+				if m.Item(artistMenuLabel(choice)).Chosen() {
+					a.askArtistDownload(ar.Artist, choice.id, choice.count, hasAppearsOn)
+				}
+			}
+		})
+		menuBtn.Cursor(ui.CursorPointer).Children(func() {
+			ui.Icon(c, icChevron).FontSize(12).TextColor(k.Muted)
+		})
 	})
-	b.Cursor(ui.CursorPointer).Children(func() {
-		ui.Icon(c, icDown).FontSize(14).TextColor(k.Fg)
-		ui.Text(c, "Download all").FontSize(12.5).FontWeight(500).TextColor(k.Fg).SingleLine()
-		ui.Icon(c, icChevron).FontSize(12).TextColor(k.Muted)
+}
+
+func (a *App) askArtistDownload(artist client.SearchHit, include string, count int, hasAppearsOn bool) {
+	if include == "" {
+		include = domain.ArtistIncludeAll
+	}
+	a.artistConfirm = artistDownloadConfirm{
+		artist:       artist,
+		include:      include,
+		count:        count,
+		hasAppearsOn: hasAppearsOn,
+	}
+	a.artistConfirmOpen = true
+}
+
+func artistConfirmCopy(d artistDownloadConfirm) (title, body, confirmBtn string) {
+	name := firstNonEmptyStr(d.artist.Name, "this artist")
+	switch d.include {
+	case domain.ArtistIncludeAlbums:
+		if d.count > 0 {
+			title = fmt.Sprintf("Download %s by %s?", shelfCountText(d.include, d.count), name)
+		} else {
+			title = fmt.Sprintf("Download every album by %s?", name)
+		}
+		body = "Queues only full-length albums from Apple Music's Albums shelf."
+		confirmBtn = "Download albums"
+	case domain.ArtistIncludeSingles:
+		if d.count > 0 {
+			title = fmt.Sprintf("Download %s by %s?", shelfCountText(d.include, d.count), name)
+		} else {
+			title = fmt.Sprintf("Download every single and EP by %s?", name)
+		}
+		body = "Queues only releases from Apple Music's Singles & EPs shelf."
+		confirmBtn = "Download singles & EPs"
+	case domain.ArtistIncludeLive:
+		if d.count > 0 {
+			title = fmt.Sprintf("Download %s by %s?", shelfCountText(d.include, d.count), name)
+		} else {
+			title = fmt.Sprintf("Download every live album by %s?", name)
+		}
+		body = "Queues only releases from Apple Music's Live shelf."
+		confirmBtn = "Download live"
+	case domain.ArtistIncludeCompilations:
+		if d.count > 0 {
+			title = fmt.Sprintf("Download %s by %s?", shelfCountText(d.include, d.count), name)
+		} else {
+			title = fmt.Sprintf("Download every compilation by %s?", name)
+		}
+		body = "Queues only releases from Apple Music's Compilations shelf."
+		confirmBtn = "Download compilations"
+	case domain.ArtistIncludeAppearsOn:
+		if d.count > 0 {
+			title = fmt.Sprintf("Download %s by %s?", shelfCountText(d.include, d.count), name)
+		} else {
+			title = fmt.Sprintf("Download every appearance by %s?", name)
+		}
+		body = "Queues only releases from Apple Music's Appears On shelf."
+		confirmBtn = "Download appears on"
+	default:
+		if d.count > 0 {
+			title = fmt.Sprintf("Download all %s by %s?", shelfCountText(domain.ArtistIncludeAll, d.count), name)
+		} else {
+			title = fmt.Sprintf("Download everything by %s?", name)
+		}
+		if d.hasAppearsOn {
+			body = "Queues all releases across the artist's primary shelves (Albums, Singles & EPs, Live, and Compilations), leaving Appears On out."
+		} else {
+			body = "Queues all releases across the artist's primary Apple Music shelves."
+		}
+		confirmBtn = "Download all"
+	}
+	return title, body, confirmBtn
+}
+
+// artistConfirmDialog confirms a batch artist download before queuing it.
+func (a *App) artistConfirmDialog(c *ui.Context, k *Tokens) {
+	if !a.artistConfirmOpen || a.artistConfirm.artist.ID == "" {
+		return
+	}
+	d := a.artistConfirm
+	title, body, confirmBtn := artistConfirmCopy(d)
+	ui.DialogBase(c.Key("artist-confirm"), &a.artistConfirmOpen, func(back, panel ui.Element) {
+		back.Background(ui.RGBA(0, 0, 0, 0.45))
+		panel.Width(440).Padding(padCard).Gap(12).Radius(radiusCard).Background(k.Raise).Border(1, k.Line2).Shadow(0, 18, 48, 0, ui.RGBA(0, 0, 0, 0.4))
+		ui.Text(c, title).FontSize(15).FontWeight(650).MaxLines(2).Ellipsis("…")
+		ui.Text(c, body).FontSize(12.5).TextColor(k.Muted).LineHeight(1.5)
+		ui.Row(c).Gap(8).Justify(ui.End).Padding(6, 0, 0, 0).Children(func() {
+			if button(c, k, buttonPlain, "Cancel", nil).Clicked() {
+				a.artistConfirmOpen = false
+			}
+			if button(c, k, buttonPrimary, confirmBtn, nil).Clicked() {
+				a.Store.SubmitHitWith(d.artist, nil, d.include)
+				a.artistConfirmOpen = false
+			}
+		})
 	})
 }
 

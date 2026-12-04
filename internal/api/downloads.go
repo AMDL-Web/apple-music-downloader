@@ -24,6 +24,8 @@ const maxBatchSubmitURLs = 100
 // whitespace, commas, and semicolons (ASCII and full-width variants).
 var urlSplitPattern = regexp.MustCompile(`[\r\n\s,;，；]+`)
 
+const artistIncludeError = "include must be all, albums, singles, live, compilations, appears_on or raw"
+
 func (s *Server) createDownload(w http.ResponseWriter, r *http.Request) {
 	var req domain.DownloadRequest
 	// Unknown fields are rejected rather than ignored: a typo inside
@@ -33,7 +35,7 @@ func (s *Server) createDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !domain.ValidArtistInclude(req.Include) {
-		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "include must be all, albums or singles")
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, artistIncludeError)
 		return
 	}
 	s.submit(w, r, req.URLs, req.Overrides, jobs.SubmitOptions{ArtistInclude: req.Include}, false)

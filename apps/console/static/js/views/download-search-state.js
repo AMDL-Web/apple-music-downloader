@@ -81,6 +81,7 @@ export function useSearch({ term, debounced, artistId, epoch, subscribeFeed }) {
     retry: () => searcher.current.retry(),
     artistMore: () => artists.current.more(),
     artistRetry: () => artists.current.retry(),
+    artistSelect: (include) => artists.current.select(include),
     runNow: () => searcher.current.run(term),
     markOf,
     /** Takes a submit's or a reset's result for a hit into its mark at once. */
@@ -130,10 +131,25 @@ export function useHitActions({ app, route, term, artistId, search, send, report
   };
   // The confirm's button names the part of the discography the choice queues
   // (download-confirm.js).
-  const ARTIST_LABELS = { all: 'Download all', albums: 'Download albums', singles: 'Download singles & EPs' };
-  const download = (hit, include = '') => {
+  const ARTIST_LABELS = {
+    all: 'Download all',
+    albums: 'Download albums',
+    singles: 'Download singles & EPs',
+    live: 'Download live',
+    compilations: 'Download compilations',
+    appears_on: 'Download appears on',
+  };
+  const download = (hit, include = '', count = 0, hasAppearsOn = false) => {
     if (hit.type !== 'artist') return start(hit);
-    setConfirm({ names: [hit.name], label: ARTIST_LABELS[include] || ARTIST_LABELS.all, include, run: () => start(hit, 0, null, include) });
+    const inc = include || 'all';
+    setConfirm({
+      names: [hit.name],
+      label: ARTIST_LABELS[inc] || ARTIST_LABELS.all,
+      include: inc,
+      count,
+      hasAppearsOn,
+      run: () => start(hit, 0, null, inc),
+    });
   };
   const downloadAgain = (hit, mark) => start(hit, markedFiles(mark), mark);
 

@@ -479,8 +479,9 @@ curl -X POST http://localhost:18080/api/v1/downloads \
 ```
 
 `urls` is a list; each entry may itself hold several URLs separated by whitespace, commas
-or semicolons, up to 100 in all. `include` picks an artist link's releases (`all`, the
-default, `albums` or `singles`; see below) and is ignored for every other link type. Each
+or semicolons, up to 100 in all. `include` picks an artist link's Apple Music shelf (`all`,
+the default, `albums`, `singles`, `live`, `compilations`, `appears_on`, or `raw`; see below)
+and is ignored for every other link type. Each
 URL is reported back in `results[]` with a `status`
 and, unless it was accepted, an `error` object `{code, message, details?}`:
 
@@ -513,11 +514,13 @@ read in its pinned storefront (`pinned_storefront`): the link's when an account 
 else the default account's, so a `jp` link downloads the `jp` track list with a `jp`
 account and the default account's list without one. The wrapper must serve the pinned
 storefront, else the link is `decryptor_unavailable` naming both. A station link is a one-off run read in
-its own storefront. An artist link adds the releases `include` picks: every
-one the artist read returns (the default, `all`), only the full-length albums
-(`albums`), or only the singles and EPs (`singles`). A release counts as a
-single or an EP when Apple sets `isSingle` on it or titles it `… - Single` or
-`… - EP`: EPs carry no `isSingle`, so the title is their only witness.
+its own storefront. An artist link adds the releases `include` picks from Apple Music's
+native artist views: `all` (the default, the deduplicated union of the four primary shelves
+`full-albums`, `singles`, `live-albums`, and `compilation-albums`, excluding `appears-on-albums`),
+`albums` (`full-albums`), `singles` (`singles`), `live` (`live-albums`), `compilations`
+(`compilation-albums`), `appears_on` (`appears-on-albums`), or `raw` (API/CLI/MCP only —
+Apple's unfiltered `/artists/{id}/albums` relationship, alternate editions and guest credits
+included).
 
 For album links carrying `?i=<song_id>`, `catalog.album_track_url_mode` decides the task
 type: `song` (default) treats it as a single-song job using the `i` parameter, `album`

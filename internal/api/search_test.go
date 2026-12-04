@@ -4,11 +4,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
-	"slices"
 	"testing"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
+	"amdl/internal/domain"
 )
 
 // sampleSearch is a catalog search as applemusic.Search maps Apple's answer:
@@ -159,27 +159,59 @@ func TestHitURLsDownloadTheHit(t *testing.T) {
 	}
 }
 
-func TestArtistAlbumsReturnsTheArtistAndOnePage(t *testing.T) {
+func TestArtistAlbumsReturnsTheArtistAndNativeShelves(t *testing.T) {
 	catalog := &fakeCatalog{t: t,
-		artist: &applemusic.Artist{ID: "159260351", Name: "Taylor Swift", URL: "https://music.apple.com/us/artist/taylor-swift/159260351", GenreNames: []string{"Pop"}},
-		albums: &applemusic.AlbumPage{Albums: sampleSearch().Albums, NextOffset: 3},
+		discography: &applemusic.ArtistDiscography{
+			Artist: applemusic.Artist{ID: "159260351", Name: "Ado", URL: "https://music.apple.com/cn/artist/ado/159260351", GenreNames: []string{"J-Pop"}},
+			Sections: []applemusic.ArtistSection{
+				{ID: domain.ArtistIncludeAlbums, Albums: []applemusic.Collection{
+					{ID: "a1", Name: "Zanmu", ReleaseDate: "2024-07-10", TrackCount: 16, ReleaseKind: domain.ArtistIncludeAlbums},
+				}},
+				{ID: domain.ArtistIncludeSingles, Albums: []applemusic.Collection{
+					{ID: "s1", Name: "Show - Single", ReleaseDate: "2025-01-10", TrackCount: 1, IsSingle: true, ReleaseKind: domain.ArtistIncludeSingles},
+					{ID: "s2", Name: "Rule - Single", ReleaseDate: "2024-07-05", TrackCount: 1, IsSingle: true, ReleaseKind: domain.ArtistIncludeSingles},
+				}},
+				{ID: domain.ArtistIncludeLive, Albums: []applemusic.Collection{
+					{ID: "l1", Name: "Mars Live", ReleaseDate: "2024-04-10", TrackCount: 20, ReleaseKind: domain.ArtistIncludeLive},
+				}},
+				{ID: domain.ArtistIncludeAppearsOn, Albums: []applemusic.Collection{
+					{ID: "g1", Name: "Guest - Single", ReleaseDate: "2025-02-01", TrackCount: 1, ReleaseKind: domain.ArtistIncludeAppearsOn},
+				}},
+			},
+		},
 	}
-	recorder := requestJSON(t, newLookupServer(t, catalog, nil), http.MethodGet, "/api/v1/artists/159260351/albums?storefront=us&limit=2&offset=1", "")
+	srv := newLookupServer(t, catalog, nil)
+
+	// Default include=all returns primary shelves (4 items, excluding appears_on), paged by limit/offset, and lists all 4 non-empty sections.
+	recorder := requestJSON(t, srv, http.MethodGet, "/api/v1/artists/159260351/albums?storefront=cn&limit=2&offset=1", "")
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, body %s", recorder.Code, recorder.Body.String())
-	}
-	calls := slices.Clone(catalog.calls)
-	slices.Sort(calls)
-	if want := []string{"artist albums us/159260351 2+1", "artist us/159260351"}; !reflect.DeepEqual(calls, want) {
-		t.Fatalf("catalog calls = %v, want %v", calls, want)
 	}
 	got := decodeBody(t, recorder.Body.Bytes())
 	artist, _ := got["artist"].(map[string]any)
 	albums, _ := got["albums"].(map[string]any)
-	if got["storefront"] != "us" || artist["name"] != "Taylor Swift" || artist["type"] != "artist" || artist["genre"] != "Pop" || albums["next_offset"] != float64(3) {
+	sections, _ := got["sections"].([]any)
+	if got["storefront"] != "cn" || artist["name"] != "Ado" || got["include"] != "all" || got["primary_total"] != float64(4) || albums["next_offset"] != float64(3) {
 		t.Fatalf("response = %v", got)
 	}
-	if items, _ := albums["items"].([]any); len(items) != 1 || items[0].(map[string]any)["track_count"] != float64(16) {
+	if len(sections) != 4 {
+		t.Fatalf("sections = %v, want 4 non-empty shelves", sections)
+	}
+	if items, _ := albums["items"].([]any); len(items) != 2 || items[0].(map[string]any)["id"] != "a1" || items[0].(map[string]any)["release_kind"] != "albums" {
 		t.Fatalf("albums = %v", albums)
+	}
+
+	// Filtering to appears_on serves only the appears_on shelf (from cache without re-reading catalog).
+	recApp := requestJSON(t, srv, http.MethodGet, "/api/v1/artists/159260351/albums?storefront=cn&include=appears_on", "")
+	if recApp.Code != http.StatusOK {
+		t.Fatalf("appears_on status = %d, body %s", recApp.Code, recApp.Body.String())
+	}
+	gotApp := decodeBody(t, recApp.Body.Bytes())
+	itemsApp, _ := gotApp["albums"].(map[string]any)["items"].([]any)
+	if len(itemsApp) != 1 || itemsApp[0].(map[string]any)["id"] != "g1" {
+		t.Fatalf("appears_on items = %v", itemsApp)
+	}
+	if len(catalog.calls) != 1 {
+		t.Fatalf("catalog calls = %v, want 1 (second request should hit artist cache)", catalog.calls)
 	}
 }

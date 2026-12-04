@@ -558,6 +558,34 @@
   grid-area: all;
 }
 
+.new-artist-split {
+  display: inline-flex;
+  align-items: stretch;
+}
+
+.new-artist-split-primary {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  border-right: 0;
+}
+
+.new-artist-split-menu {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  padding-inline: var(--s-2);
+}
+
+.new-artist-shelves {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.new-wall.is-switching {
+  opacity: 0.5;
+  transition: opacity 150ms ease;
+}
+
 /* With a touch target Show more is 44 px tall: the head keeps that room
    while the placeholders show, so the sections do not move when it
    arrives. */

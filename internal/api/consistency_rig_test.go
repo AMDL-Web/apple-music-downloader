@@ -337,6 +337,10 @@ func (c *simCatalog) ArtistAlbumsPage(context.Context, string, string, int, int)
 	return applemusic.AlbumPage{}, errors.New("not served")
 }
 
+func (c *simCatalog) ArtistDiscography(context.Context, string, string) (applemusic.ArtistDiscography, error) {
+	return applemusic.ArtistDiscography{}, errors.New("not served")
+}
+
 // rig is a real backend over a temp store with simProcessor, served on a
 // test HTTP server, with one overview-feed subscriber that folds every
 // message into what a client holds.

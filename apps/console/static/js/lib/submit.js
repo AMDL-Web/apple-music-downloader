@@ -159,7 +159,7 @@ export function seedJob(job, preview) {
   return out;
 }
 
-const INCLUDES = new Set(['all', 'albums', 'singles']);
+const INCLUDES = new Set(['all', 'albums', 'singles', 'live', 'compilations', 'appears_on', 'raw']);
 const sanitizeInclude = (v) => (typeof v === 'string' && INCLUDES.has(v) ? v : '');
 
 /**
