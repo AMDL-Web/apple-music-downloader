@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -154,7 +155,7 @@ func (a *App) albumTracks(c *ui.Context, k *Tokens, j *store.Job, items []domain
 					top = 18
 				}
 				ui.Row(c.Key(fmt.Sprint("disc", t.DiscNumber))).Height(28).PaddingStart(trackLead).Margin(top, 0, 2, 0).AlignItems(ui.Center).Children(func() {
-					label(c, k, fmt.Sprintf("Disc %d", t.DiscNumber))
+					label(c, k, locales.AlbumDiscNumber(t.DiscNumber))
 				})
 			}
 			nextLit := i+1 < len(lines) && lines[i+1].lit()
@@ -232,7 +233,7 @@ func albumOf(p *store.AlbumPage) albumFacts {
 	if len(date) >= 4 {
 		f.year = date[:4]
 	}
-	f.title = firstNonEmptyStr(f.title, "Album")
+	f.title = firstNonEmptyStr(f.title, locales.KindAlbum())
 	return f
 }
 
@@ -256,9 +257,9 @@ func (a *App) heroStat(c *ui.Context, k *Tokens, hc heroColors, l heroLayout, na
 			row := ui.Row(c.Key(valKey)).AlignItems(ui.Baseline)
 			a.restFadeTransition(row)
 			row.Children(func() {
-				mono(c, value, size).FontWeight(600).TextColor(hc.title).SingleLine().Ellipsis("…").Shrink(1)
+				metaText(c, value, size).FontWeight(600).TextColor(hc.title).SingleLine().Ellipsis("…").Shrink(1)
 				if unit != "" {
-					mono(c, unit, 14).TextColor(hc.meta.Alpha(0.8))
+					metaText(c, unit, 14).TextColor(hc.meta.Alpha(0.8))
 				}
 			})
 		})
@@ -327,11 +328,11 @@ func (a *App) trackLine(c *ui.Context, k *Tokens, t client.AlbumTrack, albumArti
 				case m.item != nil:
 					trackState(c, k, m.item)
 				case m.mark == store.MarkDone:
-					stateWord(c, icCheck, "On disk", k.OK)
+					stateWord(c, icCheck, locales.TrackStateOnDisk(), k.OK)
 				case queued || m.mark == store.MarkActive && waiting(m.item):
-					stateWord(c, icClock, "Waiting", k.Muted)
+					stateWord(c, icClock, locales.TrackStateWaiting(), k.Muted)
 				case m.mark == store.MarkActive:
-					stateWord(c, icDown, "In the queue", k.Accent)
+					stateWord(c, icDown, locales.TileInQueue(), k.Accent)
 				case wait:
 					ui.Text(c, "…").FontSize(13).FontWeight(700).TextColor(k.Muted)
 				case th.URL != "":
@@ -356,7 +357,7 @@ func trackNames(c *ui.Context, k *Tokens, title string, explicit bool, sub strin
 			}
 		})
 		if sub != "" {
-			mono(c, sub, 11).TextColor(k.Muted).Ellipsis("…")
+			metaText(c, sub, 11).TextColor(k.Muted).Ellipsis("…")
 		}
 	})
 }
@@ -383,7 +384,7 @@ func waiting(it *domain.JobItem) bool {
 // trackDownload downloads one song of the album alone; it sits faint at rest
 // and rises to full strength when its row or button is pointed at.
 func (a *App) trackDownload(c *ui.Context, k *Tokens, th client.SearchHit, shown bool) {
-	b := ui.ButtonBase(c.Key("download")).Size(trackControl, trackControl).Radius(radiusFull).Center().Label("Download " + th.Name)
+	b := ui.ButtonBase(c.Key("download")).Size(trackControl, trackControl).Radius(radiusFull).Center().Label(locales.TileDownloadItem(th.Name))
 	hovered := b.Hovered()
 	switch {
 	case hovered:

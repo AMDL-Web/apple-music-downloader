@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"runtime"
 	"strings"
 	"time"
@@ -9,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/locales"
 )
 
 // Home's layout, in DIPs.
@@ -88,7 +88,7 @@ func (a *App) home(c *ui.Context, k *Tokens, page float32) {
 				a.artistFly.reset()
 				results := a.scrollArea(c, "home-body", 0, func() {
 					ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(32, 0, bottom, 0).Children(func() {
-						searchMessage(c, k, icSearch, "Too long to search", fmt.Sprintf("Search looks at the first %d characters.", store.SearchMaxTerm))
+						searchMessage(c, k, icSearch, locales.HomeTooLongTitle(), locales.HomeTooLongBody(store.SearchMaxTerm))
 					})
 				}).Grow(1).FillWidth()
 				a.flyEdge(results)
@@ -152,7 +152,7 @@ func (a *App) homeField(c *ui.Context, k *Tokens, width float32) {
 		// which the field follows at once.
 		dragging, moved := false, false
 		if o.Text != "" {
-			edge = ui.Box(c.Key("edge")).Absolute().Left(0).Right(0).Bottom(-4).Height(10).Cursor(ui.CursorResizeNS).Label("Field height")
+			edge = ui.Box(c.Key("edge")).Absolute().Left(0).Right(0).Bottom(-4).Height(10).Cursor(ui.CursorResizeNS).Label(locales.HomeFieldHeight())
 			// Dragged holds from the press on; only a move sets a height, so
 			// a click, or a double click's first, leaves the field fitting,
 			// and its second fits it as the field moves elsewhere.
@@ -203,15 +203,15 @@ func (a *App) homeField(c *ui.Context, k *Tokens, width float32) {
 				ui.Icon(c, ic).FontSize(20).TextColor(col)
 			})
 			a.fieldTxt = o.Text
-			hint := "Paste links or search Apple Music"
+			hint := locales.HomePlaceholder()
 			if over {
-				hint = "Drop to download"
+				hint = locales.HomeDropToDownload()
 			}
 			// The room above and below the text is margin: padding would
 			// scroll with it, and a scrolled field show a cut line against
 			// its border.
 			in := ui.TextAreaBase(c.Key("field"), &a.fieldTxt).Grow(1).Shrink(1).MinWidth(0).Bind(&a.field).
-				Placeholder(hint).Label("Paste links or search Apple Music").
+				Placeholder(hint).Label(locales.HomePlaceholder()).
 				MarginY(textY).FontSize(22).FontWeight(500).LineHeight(1.27)
 			// Laid out at its whole height at once, the text shows as the
 			// field opens to it, and neither scrolls nor moves meanwhile.
@@ -239,7 +239,7 @@ func (a *App) homeField(c *ui.Context, k *Tokens, width float32) {
 				return
 			}
 			// Level with the icon well, where one line centers it.
-			clear := ui.ButtonBase(c.Key("clear")).Size(32, 32).Shrink(0).Margin(8, 8, 0, 0).Radius(radiusFull).Center().Label("Clear the field")
+			clear := ui.ButtonBase(c.Key("clear")).Size(32, 32).Shrink(0).Margin(8, 8, 0, 0).Radius(radiusFull).Center().Label(locales.HomeClearField())
 			if clear.Hovered() {
 				clear.Background(k.Track)
 			} else {

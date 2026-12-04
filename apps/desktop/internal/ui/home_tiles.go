@@ -11,6 +11,7 @@ import (
 
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/widgets"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/applemusic"
 	"amdl/internal/client"
 	"amdl/internal/domain"
@@ -234,20 +235,20 @@ func (a *App) tileControl(c *ui.Context, k *Tokens, h client.SearchHit, shown bo
 	look := markLook{ic: icDown, fg: k.Fg, glass: true}
 	switch {
 	case wait:
-		b.Label("Starting the download of " + h.Name)
+		b.Label(a.tileActionLabel(tileLabelStarting, h.Name))
 		look.ic = nil
 	case mark == store.MarkActive:
-		b.Label(h.Name + " is in the queue").Tooltip("In the queue")
+		b.Label(a.tileActionLabel(tileLabelInQueue, h.Name)).Tooltip(locales.TileInQueue())
 		look = markLook{bg: k.Accent, fg: k.AccentInk, ic: icDown}
 	case mark == store.MarkPaused:
-		b.Label(h.Name + " is paused: resume").Tooltip("Paused")
+		b.Label(a.tileActionLabel(tileLabelPaused, h.Name)).Tooltip(locales.TilePaused())
 		look = markLook{bg: k.Raise2, fg: k.Fg, ic: icPause, interactive: true}
 	case mark == store.MarkPartial:
 		r := s.HitRecord(h)
 		total := store.MarkTotal(r, h.TrackCount)
-		b.Label(fmt.Sprintf("%s: %d of %d tracks downloaded, download the rest", h.Name, r.TracksDone, total))
+		b.Label(locales.TilePartialLabel(h.Name, r.TracksDone, total))
 		if pointed {
-			b.Tooltip(fmt.Sprintf("%d of %d downloaded — download the rest", r.TracksDone, total))
+			b.Tooltip(locales.TilePartialTip(r.TracksDone, total))
 		} else if total > 0 {
 			look.text = fmt.Sprintf("%d/%d", r.TracksDone, total)
 		}
@@ -255,15 +256,15 @@ func (a *App) tileControl(c *ui.Context, k *Tokens, h client.SearchHit, shown bo
 	case mark == store.MarkDone:
 		// The check gives way to the download again button under the
 		// pointer, crossing over (doneCheck) rather than at once.
-		b.Label(h.Name + " is in your library: download again")
+		b.Label(a.tileActionLabel(tileLabelInLibraryAgain, h.Name))
 		if pointed {
-			b.Tooltip("Download again")
+			b.Tooltip(locales.ActionDownloadAgain())
 		}
 		look.interactive = true
 		look.check = b.AnimateWith("check", map[bool]float32{true: 0, false: 1}[pointed], 120*time.Millisecond, ui.EaseOut)
 		look.ok = k.OK
 	default:
-		b.Label("Download " + h.Name)
+		b.Label(a.tileActionLabel(tileLabelDownload, h.Name))
 		look.interactive = true
 	}
 	// Only the download button waits for the pointer; a mark, and the
@@ -415,7 +416,7 @@ func (a *App) songCard(c *ui.Context, k *Tokens, h client.SearchHit, key string,
 	card.Children(func() {
 		mark, job := s.HitMark(h)
 		openBtn := ui.ButtonBase(c.Key("open")).Grow(1).Shrink(1).MinWidth(0).Gap(12).AlignItems(ui.Center).Justify(ui.Start).
-			Label("Open " + h.Name).Cursor(ui.CursorPointer)
+			Label(a.tileActionLabel(tileLabelOpen, h.Name)).Cursor(ui.CursorPointer)
 		if openBtn.Clicked() {
 			a.openingFrom("song:" + hk)
 			a.openSongCard(h, mark, job)
@@ -444,7 +445,7 @@ func (a *App) songCard(c *ui.Context, k *Tokens, h client.SearchHit, key string,
 		fg := k.Fg
 		switch {
 		case mark == store.MarkDone:
-			act.Background(k.OK).Label("In library: open the download").Tooltip("In library")
+			act.Background(k.OK).Label(locales.TileInLibraryOpenLabel()).Tooltip(locales.TileInLibrary())
 			ic, fg = icCheck, ui.RGB(255, 255, 255)
 			if act.Clicked() {
 				a.openingFrom("song:" + hk)
@@ -455,27 +456,27 @@ func (a *App) songCard(c *ui.Context, k *Tokens, h client.SearchHit, key string,
 			if act.Hovered() {
 				bg = k.Track
 			}
-			act.Background(bg).Label("Paused: resume").Tooltip("Paused — click to resume")
+			act.Background(bg).Label(a.tileActionLabel(tileLabelPaused, h.Name)).Tooltip(locales.TilePausedClickResumeTip())
 			ic = icPause
 			if act.Clicked() {
 				a.download(h)
 			}
 		case mark == store.MarkActive:
-			act.Background(k.Accent).Label("In the queue: open the download").Tooltip("In the queue")
+			act.Background(k.Accent).Label(locales.TileInQueueOpenLabel()).Tooltip(locales.TileInQueue())
 			ic, fg = icDown, k.AccentInk
 			if act.Clicked() {
 				a.openingFrom("song:" + hk)
 				a.OpenJob(job)
 			}
 		case wait:
-			act.Background(k.Raise2).Label("Starting…").Tooltip("Starting…")
+			act.Background(k.Raise2).Label(locales.LinkStarting()).Tooltip(locales.LinkStarting())
 			fg = k.Muted
 		default:
 			bg := k.Raise2
 			if act.Hovered() {
 				bg = k.Track
 			}
-			act.Background(bg).Label("Download " + h.Name).Tooltip("Download")
+			act.Background(bg).Label(a.tileActionLabel(tileLabelDownload, h.Name)).Tooltip(locales.ActionDownload())
 			ic = icDown
 			if act.Clicked() && !startingOn {
 				a.download(h)
@@ -531,23 +532,23 @@ func releaseKindBadge(h client.SearchHit) string {
 		return ""
 	case domain.ArtistIncludeSingles:
 		if kind, _ := store.AlbumKind(h.Name); kind == "EP" {
-			return "EP"
+			return locales.KindEP()
 		}
 		if strings.HasSuffix(strings.ToLower(strings.TrimSpace(h.Name)), " ep") {
-			return "EP"
+			return locales.KindEP()
 		}
-		return "Single"
+		return locales.KindSingle()
 	case domain.ArtistIncludeLive:
-		return "Live"
+		return locales.KindLive()
 	case domain.ArtistIncludeCompilations:
-		return "Compilation"
+		return locales.KindCompilation()
 	case domain.ArtistIncludeAppearsOn:
 		// Appears On only renders inside its dedicated shelf and already carries
 		// the primary artist name, so repeating "Appears On" truncates the year.
 		return ""
 	}
 	if kind, _ := store.AlbumKind(h.Name); kind != "Album" {
-		return kind
+		return locales.MediaKind(kind)
 	}
 	return ""
 }
@@ -597,16 +598,35 @@ func qualityHints(traits []string) []string {
 	return out
 }
 
+func localizeQualityHint(h string) string {
+	switch h {
+	case "Hi-Res Lossless":
+		return locales.QualityHiResLossless()
+	case "Lossless":
+		return locales.QualityLossless()
+	case "Dolby Atmos":
+		return locales.QualityDolbyAtmos()
+	default:
+		return h
+	}
+}
+
 // shortHints is the chip on a tile's cover: the best quality in short, and
 // Atmos beside it on a tile wide enough.
 func shortHints(traits []string, size float32) string {
-	short := map[string]string{"Hi-Res Lossless": "Hi-Res", "Lossless": "Lossless", "Dolby Atmos": "Atmos"}
 	hints := qualityHints(traits)
 	if len(hints) > 1 && size < 180 {
 		hints = hints[:1]
 	}
 	for i, h := range hints {
-		hints[i] = short[h]
+		switch h {
+		case "Hi-Res Lossless":
+			hints[i] = locales.QualityHiRes()
+		case "Lossless":
+			hints[i] = locales.QualityLossless()
+		case "Dolby Atmos":
+			hints[i] = locales.QualityAtmos()
+		}
 	}
 	return strings.Join(hints, " · ")
 }

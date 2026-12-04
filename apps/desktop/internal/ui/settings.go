@@ -9,6 +9,7 @@ import (
 
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/locales"
 )
 
 // settingsForm is the Settings screen's state between frames.
@@ -89,24 +90,25 @@ func waited(c *ui.Context, active bool, since time.Time) bool {
 
 // settingsPage is a page of Settings' navigation.
 type settingsPage struct {
-	id, label string
-	icon      *ui.SVG
+	id    string
+	label func() string
+	icon  *ui.SVG
 }
 
 // settingsNav lists the pages in groups: the status board, the backend's
 // nine sections in the web console's order and ids
 // (apps/console/static/js/lib/settings-sections.js), then the app's own.
 var settingsNav = [][]settingsPage{
-	{{"", "Status", icSystem}},
+	{{"", locales.SettingsNavStatus, icSystem}},
 	{
-		{"account", "Account", icPerson}, {"quality", "Quality", icNote}, {"files", "Storage & files", icDisk},
-		{"lyrics_artwork", "Lyrics & artwork", icLibrary}, {"jobs", "Jobs", icQueue},
+		{"account", locales.SettingsNavAccount, icPerson}, {"quality", locales.SettingsNavQuality, icNote}, {"files", locales.SettingsNavFiles, icDisk},
+		{"lyrics_artwork", locales.SettingsNavLyricsArtwork, icLibrary}, {"jobs", locales.SettingsNavJobs, icQueue},
 	},
 	{
-		{"library_sync", "Library sync", icSync}, {"hooks", "Hooks", icLink}, {"logging", "Logs", icClock},
-		{"server", "Server", icServer},
+		{"library_sync", locales.SettingsNavLibrarySync, icSync}, {"hooks", locales.SettingsNavHooks, icLink}, {"logging", locales.SettingsNavLogging, icClock},
+		{"server", locales.SettingsNavServer, icServer},
 	},
-	{{"connection", "Connection", icLaptop}, {"appearance", "Appearance", icSettings}, {"updates", "Updates", icDown}, {"about", "About", icInfo}},
+	{{"connection", locales.SettingsNavConnection, icLaptop}, {"appearance", locales.SettingsNavAppearance, icSettings}, {"updates", locales.SettingsNavUpdates, icDown}, {"about", locales.SettingsNavAbout, icInfo}},
 }
 
 var themeNames = []string{"system", "light", "dark"}
@@ -137,7 +139,7 @@ func (a *App) settings(c *ui.Context, k *Tokens) {
 		}
 	}
 	ui.Row(c).Padding(0, 18).Height(44).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, "Settings").FontSize(15).FontWeight(600)
+		ui.Text(c, locales.NavSettings()).FontSize(15).FontWeight(600)
 	})
 	ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
 		ui.Scroll(c.Key("settings-nav")).Width(196).BorderWidth(0, 1, 0, 0).BorderColor(k.Line).TrackScroll(a.scrollState(c, "settings-nav")).Children(func() {
@@ -147,7 +149,7 @@ func (a *App) settings(c *ui.Context, k *Tokens) {
 						ui.Box(c.Key(g)).Height(1).Background(k.Line).Margin(8, 6)
 					}
 					if g == len(settingsNav)-1 {
-						ui.Text(c, "This app").FontSize(11).FontWeight(600).TextColor(k.Faint).Padding(0, 10, 4, 10)
+						ui.Text(c, locales.SettingsNavThisApp()).FontSize(11).FontWeight(600).TextColor(k.Faint).Padding(0, 10, 4, 10)
 					}
 					for _, p := range group {
 						a.settingsNavItem(c, k, p)
@@ -201,12 +203,12 @@ func (a *App) restartBar(c *ui.Context, k *Tokens, width float32) {
 			Radius(radiusFull).AlignItems(ui.Center).Material(glass.Glass{}).Border(1, k.Line)
 		bar.Shadow(0, 18, 40, -14, ui.RGBA(0, 0, 0, 0.4))
 		bar.Children(func() {
-			ui.Text(c, "Restart to apply "+names).FontSize(13).FontWeight(600).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
-			text := "Restart"
+			ui.Text(c, locales.SettingsRestartToApply(names)).FontSize(13).FontWeight(600).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
+			text := locales.ActionRestart()
 			if cf.Restarting {
-				text = "Restarting…"
+				text = locales.ActionRestarting()
 			}
-			if buttonRoom(c, k, buttonPrimary, text, "Restarting…", nil, cf.Restarting).Clicked() && !cf.Restarting {
+			if buttonRoom(c, k, buttonPrimary, text, locales.ActionRestarting(), nil, cf.Restarting).Clicked() && !cf.Restarting {
 				s.RestartServer()
 			}
 		})
@@ -235,7 +237,7 @@ func (a *App) settingsSections(c *ui.Context, k *Tokens, width float32) {
 	f.laid, f.full = true, full
 	for g, group := range settingsNav {
 		if g == len(settingsNav)-1 {
-			label(c, k, "This app").Margin(8, 0, -24, 0)
+			label(c, k, locales.SettingsNavThisApp()).Margin(8, 0, -24, 0)
 		}
 		for _, p := range group {
 			switch p.id {
@@ -274,7 +276,7 @@ func (a *App) settingsSection(c *ui.Context, k *Tokens, p settingsPage, body fun
 	sec.Children(func() {
 		ui.Row(c).Height(28).Gap(10).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, p.icon).FontSize(16).TextColor(k.Muted)
-			display(c, p.label, 20).SingleLine()
+			display(c, p.label(), 20).SingleLine()
 		})
 		body()
 	})
@@ -344,7 +346,8 @@ func (a *App) followSections(c *ui.Context) {
 
 func (a *App) settingsNavItem(c *ui.Context, k *Tokens, p settingsPage) {
 	f := &a.set
-	it := ui.ButtonBase(c.Key("nav-" + p.id)).Height(30).PaddingX(10).Gap(9).Radius(radiusControl).AlignItems(ui.Center).Label(p.label)
+	title := p.label()
+	it := ui.ButtonBase(c.Key("nav-" + p.id)).Height(30).PaddingX(10).Gap(9).Radius(radiusControl).AlignItems(ui.Center).Label(title)
 	col, w := k.Muted, 500
 	if p.id == f.page {
 		it.Background(k.Raise2)
@@ -361,7 +364,7 @@ func (a *App) settingsNavItem(c *ui.Context, k *Tokens, p settingsPage) {
 	}
 	it.Cursor(ui.CursorPointer).Children(func() {
 		ui.Icon(c, p.icon).FontSize(14).TextColor(col)
-		ui.Text(c, p.label).FontSize(13).FontWeight(w).TextColor(col).Grow(1).SingleLine()
+		ui.Text(c, title).FontSize(13).FontWeight(w).TextColor(col).Grow(1).SingleLine()
 		if ic, mark := a.navMark(k, p.id); ic != nil {
 			ui.Icon(c, ic).FontSize(13).TextColor(mark)
 		}

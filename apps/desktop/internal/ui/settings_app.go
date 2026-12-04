@@ -2,15 +2,18 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"runtime"
 	"time"
 
+	"github.com/egoist/mygo/i18n"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/ffmpeg"
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/setup"
 	"amdl/apps/desktop/internal/updater"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/buildinfo"
 )
 
@@ -59,25 +62,25 @@ func (a *App) connectionSettings(c *ui.Context, k *Tokens) {
 					ui.Icon(c, ic).FontSize(22).TextColor(col)
 					ui.Text(c, title).FontSize(14).FontWeight(650)
 					if off {
-						ui.Text(c, demoNoLocal).FontSize(12).TextColor(k.Muted)
+						ui.Text(c, locales.SetupDemoNoLocal()).FontSize(12).TextColor(k.Muted)
 					}
 				})
 			}
-			modeCard(mode.Remote, icServer, "A server on my network")
-			modeCard(mode.Standalone, icLaptop, "This computer")
+			modeCard(mode.Remote, icServer, locales.SettingsModeRemote())
+			modeCard(mode.Standalone, icLaptop, locales.SidebarThisComputer())
 		})
 	})
 	if d.Mode == "" {
 		return
 	}
-	actionRow(c, k, "Setup checks", "Check setup…", func() { a.OpenSetup(a.Settings.Mode) })
+	actionRow(c, k, locales.SettingsSetupChecks(), locales.ActionCheckSetupEllipsis(), func() { a.OpenSetup(a.Settings.Mode) })
 	here := d.Mode == mode.Standalone && a.Settings.Mode == mode.Standalone
 	if shared := a.Act.Shared(); shared != "" && here {
 		ui.Row(c).Padding(10, 14).Gap(10).Radius(radiusControl).Background(k.AccentSoft).AlignItems(ui.Start).Children(func() {
 			ui.Icon(c, icLaptop).FontSize(16).TextColor(k.Accent)
 			ui.Column(c).Grow(1).Shrink(1).Gap(3).Children(func() {
-				ui.Text(c, "Using the backend already running on this computer").FontSize(12.5).FontWeight(650)
-				ui.Text(c, shared+" · the settings below apply when the app runs the backend itself").
+				ui.Text(c, locales.SettingsUsingSharedTitle()).FontSize(12.5).FontWeight(650)
+				ui.Text(c, locales.SettingsUsingSharedSub(shared)).
 					FontSize(12).TextColor(k.Muted).LineHeight(1.5)
 			})
 		})
@@ -95,11 +98,11 @@ func (a *App) connectionSettings(c *ui.Context, k *Tokens) {
 				}
 				// The button says it is testing in its own room, so the field
 				// beside it keeps its width.
-				text := "Test connection"
+				text := locales.ActionTestConnection()
 				if slow {
-					text = "Testing…"
+					text = locales.ActionTesting()
 				}
-				if buttonRoom(c, k, buttonPlain, text, "Test connection", nil, slow || *addr == "").Clicked() && !f.testing {
+				if buttonRoom(c, k, buttonPlain, text, locales.ActionTestConnection(), nil, slow || *addr == "").Clicked() && !f.testing {
 					a.runTest(*addr, c.Now())
 				}
 			})
@@ -118,7 +121,7 @@ func (a *App) connectionSettings(c *ui.Context, k *Tokens) {
 		}
 	}
 	if d.Mode != mode.Standalone {
-		card(c, k).Gap(14).Children(func() { address(&d.RemoteURL, "Server address", "") })
+		card(c, k).Gap(14).Children(func() { address(&d.RemoteURL, locales.SettingsServerAddress(), "") })
 	} else {
 		// Where the wrapper runs, as the setup screen asks it: this
 		// computer's guest shows how it runs and has no address to type;
@@ -130,12 +133,12 @@ func (a *App) connectionSettings(c *ui.Context, k *Tokens) {
 			elsewhere = w.Managed == nil && a.Act.Shared() == ""
 		}
 		card(c, k).Padding(0).Gap(0).Dividers(1, k.Line).Children(func() {
-			setupSection(c, k, "Wrapper", func() {
+			setupSection(c, k, locales.SettingsWrapper(), func() {
 				place := 0
 				if elsewhere {
 					place = 1
 				}
-				segmented(c, k, "settings-wrapper-place", &place, []string{"This computer", "Another machine"}, nil)
+				segmented(c, k, "settings-wrapper-place", &place, []string{locales.SidebarThisComputer(), locales.SettingsWrapperAnotherMachine()}, nil)
 				if (place == 1) != elsewhere {
 					a.OpenSetup(mode.Standalone)
 					a.su.elsewhere = place == 1
@@ -151,14 +154,14 @@ func (a *App) connectionSettings(c *ui.Context, k *Tokens) {
 				return
 			}
 			ui.Column(c).Padding(padCard).Gap(14).Children(func() {
-				address(&d.WrapperAddress, "Address", "Keep this address on your local network, or set a Wrapper key below.")
+				address(&d.WrapperAddress, locales.SettingsWrapperAddress(), locales.SettingsWrapperAddressHelp())
 			})
 		})
 	}
 	if d.Mode == mode.Standalone {
 		card(c, k).Gap(6).Children(func() {
 			ui.Text(c, "ffmpeg").FontSize(12).FontWeight(600)
-			placeholder := "Not found"
+			placeholder := locales.SettingsNotFound()
 			if p, src, err := ffmpeg.Find("", a.Dirs.Resources); err == nil {
 				placeholder = fmt.Sprintf("%s · %s", src, p)
 			}
@@ -167,13 +170,13 @@ func (a *App) connectionSettings(c *ui.Context, k *Tokens) {
 	}
 	ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 		changed := d.RemoteURL != a.Settings.RemoteURL || d.WrapperAddress != a.wrapperNow() || d.FFmpeg != a.Settings.FFmpeg
-		if buttonOff(c, k, buttonPrimary, "Apply", nil, !changed).Clicked() {
+		if buttonOff(c, k, buttonPrimary, locales.ActionApply(), nil, !changed).Clicked() {
 			next := a.Settings
 			next.RemoteURL, next.WrapperAddress, next.FFmpeg = d.RemoteURL, d.WrapperAddress, d.FFmpeg
 			a.Act.ApplySettings(next)
 		}
 		if changed {
-			ui.Text(c, "Applying reconnects; downloads on the server keep going.").FontSize(11.5).TextColor(k.Faint)
+			ui.Text(c, locales.SettingsApplyNote()).FontSize(11.5).TextColor(k.Faint)
 		}
 	})
 	if d.Mode == a.Settings.Mode {
@@ -181,8 +184,8 @@ func (a *App) connectionSettings(c *ui.Context, k *Tokens) {
 	}
 	if d.Mode == mode.Standalone {
 		on := a.Settings.KeepAwake
-		if settingRow(c, k, "awake", &on, "Keep the computer awake while downloading",
-			"Closing a laptop's lid still sleeps it; unfinished downloads pick up again on the next launch.").Changed() {
+		if settingRow(c, k, "awake", &on, locales.SettingsKeepAwakeTitle(),
+			locales.SettingsKeepAwakeHelp()).Changed() {
 			next := a.Settings
 			next.KeepAwake = on
 			a.Act.ApplySettings(next)
@@ -245,17 +248,17 @@ func (a *App) checkList(c *ui.Context, k *Tokens, checks []mode.Check) {
 					}
 					note += fmt.Sprintf("%d ms", ch.Taken.Round(time.Millisecond).Milliseconds())
 				}
-				mono(c, note, 11).TextColor(k.Faint)
+				metaText(c, note, 11).TextColor(k.Faint)
 			})
 		}
 	})
 }
 
 func (a *App) appearanceSettings(c *ui.Context, k *Tokens) {
-	ui.Column(c).Gap(8).Children(func() {
+	ui.Row(c).Gap(12).Padding(12, 16).Radius(radiusControl).Border(1, k.Line).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, locales.SettingsThemeLabel()).FontSize(13).FontWeight(600).Grow(1)
 		theme := a.set.theme
-		// A row, so the track is as wide as its choices.
-		ui.Row(c).Children(func() { segmented(c, k, "theme", &a.set.theme, []string{"System", "Light", "Dark"}, nil) })
+		segmented(c, k, "theme", &a.set.theme, []string{locales.SettingsThemeSystem(), locales.SettingsThemeLight(), locales.SettingsThemeDark()}, nil)
 		if a.set.theme != theme {
 			next := a.Settings
 			next.Theme = themeNames[a.set.theme]
@@ -263,17 +266,112 @@ func (a *App) appearanceSettings(c *ui.Context, k *Tokens) {
 			a.Act.ApplySettings(next)
 		}
 	})
+	a.languageSettingRow(c, k)
 	on := a.Settings.Notify
 	notifyHelp := ""
 	if runtime.GOOS == "darwin" {
-		notifyHelp = "On macOS, only in the packaged app."
+		notifyHelp = locales.SettingsNotifyMacHelp()
 	}
-	if settingRow(c, k, "notify", &on, "Notify when a download finishes or fails", notifyHelp).Changed() {
+	if settingRow(c, k, "notify", &on, locales.SettingsNotifyTitle(), notifyHelp).Changed() {
 		next := a.Settings
 		next.Notify = on
 		a.set.draft.Notify = on
 		a.Act.ApplySettings(next)
 	}
+}
+
+type languageChoice struct {
+	tag   string
+	label string
+}
+
+func languageChoices() []languageChoice {
+	return []languageChoice{
+		{tag: "", label: locales.SettingsLanguageSystem()},
+		{tag: "en", label: "English"},
+		{tag: "zh-Hans", label: "简体中文"},
+		{tag: "zh-Hant", label: "繁體中文"},
+		{tag: "ja", label: "日本語"},
+	}
+}
+
+func (a *App) languageSettingRow(c *ui.Context, k *Tokens) {
+	choices := languageChoices()
+	chosen := ""
+	if a.Act != nil {
+		chosen = a.Act.ChosenLocale()
+	}
+	cur := choices[0].label
+	if chosen != "" {
+		if i18n.IsPseudo(chosen) {
+			cur = chosen
+		} else {
+			tag := chosen
+			matched := false
+			for _, ch := range choices {
+				if ch.tag == tag {
+					cur = ch.label
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				if resolved := i18n.Match([]string{tag}, locales.Supported); resolved != "" {
+					for _, ch := range choices {
+						if ch.tag == resolved {
+							cur = ch.label
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+	width := float32(0)
+	for _, ch := range choices {
+		w, _ := c.MeasureText(0, ui.Span{Text: ch.label, Size: 12.5})
+		width = max(width, w)
+	}
+	if w, _ := c.MeasureText(0, ui.Span{Text: cur, Size: 12.5}); w > width {
+		width = w
+	}
+	width = float32(math.Ceil(float64(width + 2*fieldPadX + 8 + 12 + 2)))
+	ui.Row(c).Gap(12).Padding(12, 16).Radius(radiusControl).Border(1, k.Line).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, locales.SettingsLanguageLabel()).FontSize(13).FontWeight(600).Grow(1)
+		sel := ui.SelectBase(c.Key("app-language"), &cur)
+		trigger := sel.Trigger.Width(width).Height(32).PaddingX(10).Gap(8).Radius(radiusControl).Background(k.Raise2).Border(1, k.Line2).
+			AlignItems(ui.Center).Justify(ui.SpaceBetween).Label(locales.SettingsLanguageLabel())
+		if sel.Open() {
+			trigger.Border(1, k.Accent)
+		}
+		trigger.Cursor(ui.CursorPointer).Children(func() {
+			ui.Text(c, cur).FontSize(12.5).SingleLine()
+			ui.Icon(c, icChevron).FontSize(12).TextColor(k.Muted)
+		})
+		sel.Popup(func(panel ui.Element) {
+			panel.MinWidth(width).Padding(padControl).Gap(1).Radius(radiusMenu).Background(k.Raise2).Border(1, k.Line2).Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.3))
+			for _, ch := range choices {
+				item := sel.Item(ch.label).Height(28).PaddingX(10).Radius(radiusControl).AlignItems(ui.Center)
+				col := k.Fg
+				switch {
+				case item.Highlighted():
+					item.Background(k.Accent)
+					col = k.AccentInk
+				case ch.label == cur:
+					item.Background(k.Raise)
+				}
+				item.Cursor(ui.CursorPointer).Children(func() { ui.Text(c, ch.label).FontSize(12.5).TextColor(col).SingleLine() })
+			}
+		})
+		if trigger.Changed() && a.Act != nil {
+			for _, ch := range choices {
+				if ch.label == cur {
+					a.Act.SetLocale(ch.tag)
+					break
+				}
+			}
+		}
+	})
 }
 
 func (a *App) aboutSettings(c *ui.Context, k *Tokens) {
@@ -288,11 +386,11 @@ func (a *App) aboutSettings(c *ui.Context, k *Tokens) {
 	ui.Column(c).Gap(6).Children(func() {
 		display(c, "AMDL", 28)
 		mono(c, ver, 12).TextColor(k.Muted)
-		ui.Text(c, "Downloads music from Apple Music. Free software under the GNU AGPL 3.0.").TextColor(k.Muted)
-		ui.Text(c, "Built with MyGo (MIT). Bundled FFmpeg 8.1.4 is licensed under the LGPL 2.1 or later (github.com/AMDL-Web/ffmpeg-builds).").FontSize(12).TextColor(k.Faint)
-		ui.Text(c, "JetBrains Mono © 2020 The JetBrains Mono Project Authors, under the SIL Open Font License 1.1.").FontSize(12).TextColor(k.Faint)
-		ui.Text(c, "Data: "+a.Dirs.Data).Font(MonoFont).FontSize(11.5).TextColor(k.Faint)
-		ui.Text(c, "Web console: "+a.consoleURL()).Font(MonoFont).FontSize(11.5).TextColor(k.Faint)
+		ui.Text(c, locales.AboutDesc()).TextColor(k.Muted)
+		ui.Text(c, locales.AboutLicenses()).FontSize(12).TextColor(k.Faint)
+		ui.Text(c, locales.AboutFontLicense()).FontSize(12).TextColor(k.Faint)
+		metaText(c, locales.AboutDataDir(a.Dirs.Data), 11.5).TextColor(k.Faint)
+		metaText(c, locales.AboutWebConsole(a.consoleURL()), 11.5).TextColor(k.Faint)
 	})
 }
 
@@ -309,13 +407,13 @@ func (a *App) guestManageRow(c *ui.Context, k *Tokens) {
 		s.Check(a.Settings.FFmpeg)
 	}
 	g := s.Guest
-	title := "Wrapper guest"
+	title := locales.GuestTitle()
 	if g.Installed.NativeLite() || s.Native {
-		title = "Wrapper runtime"
+		title = locales.GuestRuntimeTitle()
 	}
 	switch {
 	case g.Removing:
-		setupRow(c, k, "guest", setup.Working, title, "Removing", false, nil, func() { ui.Progress(c, -1).Height(6) })
+		setupRow(c, k, "guest", setup.Working, title, locales.GuestRemoving(), false, nil, func() { ui.Progress(c, -1).Height(6) })
 		return
 	case g.State != setup.Ready:
 		a.guestRow(c, k)
@@ -325,18 +423,18 @@ func (a *App) guestManageRow(c *ui.Context, k *Tokens) {
 	status, state := guestStatus(g)
 	w := a.Store.Server.Wrapper
 	running := w != nil && w.Managed != nil && w.Managed.Mode != "stopped"
-	setupRow(c, k, "guest", state, title, status, true, func() {
-		if g.NativeAvailable(s.NativeHost()) && button(c, k, buttonPlain, "Switch to native…", nil).Clicked() {
+	setupRow(c, k, "guest", state, title, status, !g.NeedsUpdate() && !g.UpdateAvailable(), func() {
+		if g.NativeAvailable(s.NativeHost()) && button(c, k, buttonPlain, locales.ActionSwitchToNativeEllipsis(), nil).Clicked() {
 			a.set.switchNative = true
 		}
-		if g.UpdateAvailable() && button(c, k, buttonPlain, "Update", nil).Clicked() {
+		if g.UpdateAvailable() && button(c, k, buttonPlain, locales.ActionUpdate(), nil).Clicked() {
 			s.UpdateGuest()
 		}
-		if running && button(c, k, buttonPlain, "Stop", nil).Clicked() {
+		if running && button(c, k, buttonPlain, locales.ActionStop(), nil).Clicked() {
 			_ = s.StopGuest() // a failure shows as the wrapper still serving
 			a.Store.WatchServerWithin(0)
 		}
-		if button(c, k, buttonGhost, "Uninstall…", nil).Clicked() {
+		if button(c, k, buttonGhost, locales.ActionUninstallEllipsis(), nil).Clicked() {
 			a.set.uninstall, a.set.purge = true, false
 		}
 	}, nil)
@@ -354,14 +452,14 @@ func (a *App) switchNativeDialog(c *ui.Context, k *Tokens) {
 	ui.DialogBase(c.Key("switch-native"), &f.switchNative, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.45))
 		panel.Width(440).Padding(padCard).Gap(12).Radius(radiusCard).Background(k.Raise).Border(1, k.Line2).Shadow(0, 18, 48, 0, ui.RGBA(0, 0, 0, 0.4))
-		ui.Text(c, "Switch to native runtime?").FontSize(15).FontWeight(650)
-		ui.Text(c, "Downloads the native runtime (~30 MB) and automatically copies your signed-in Apple Music accounts — no QEMU needed and no fresh sign-in required. Your existing disk is backed up as data-qemu-backup.img.").
+		ui.Text(c, locales.GuestSwitchNativeTitle()).FontSize(15).FontWeight(650)
+		ui.Text(c, locales.GuestSwitchNativeBody()).
 			FontSize(12.5).TextColor(k.Muted).LineHeight(1.45)
 		ui.Row(c).Gap(8).Justify(ui.End).Padding(6, 0, 0, 0).Children(func() {
-			if button(c, k, buttonPlain, "Cancel", nil).Clicked() {
+			if button(c, k, buttonPlain, locales.ActionCancel(), nil).Clicked() {
 				f.switchNative = false
 			}
-			if button(c, k, buttonPrimary, "Switch", nil).Clicked() {
+			if button(c, k, buttonPrimary, locales.ActionSwitch(), nil).Clicked() {
 				a.Setup.SwitchToNative()
 				f.switchNative = false
 			}
@@ -379,22 +477,22 @@ func (a *App) uninstallDialog(c *ui.Context, k *Tokens) {
 	ui.DialogBase(c.Key("uninstall"), &f.uninstall, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.45))
 		panel.Width(440).Padding(padCard).Gap(12).Radius(radiusCard).Background(k.Raise).Border(1, k.Line2).Shadow(0, 18, 48, 0, ui.RGBA(0, 0, 0, 0.4))
-		ui.Text(c, "Uninstall the wrapper?").FontSize(15).FontWeight(650)
-		ui.Text(c, "Downloads stop until a wrapper is installed again.").FontSize(12.5).TextColor(k.Muted)
+		ui.Text(c, locales.GuestUninstallTitle()).FontSize(15).FontWeight(650)
+		ui.Text(c, locales.GuestUninstallBody()).FontSize(12.5).TextColor(k.Muted)
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			toggle(c, k, "purge", &f.purge, "Also log out the account")
+			toggle(c, k, "purge", &f.purge, locales.GuestAlsoLogOut())
 			// The label flips the switch too, as a checkbox's does.
 			label := ui.Box(c.Key("purge-label")).Cursor(ui.CursorPointer)
-			label.Children(func() { ui.Text(c, "Also log out the account").FontSize(12.5) })
+			label.Children(func() { ui.Text(c, locales.GuestAlsoLogOut()).FontSize(12.5) })
 			if label.Clicked() {
 				f.purge = !f.purge
 			}
 		})
 		ui.Row(c).Gap(8).Justify(ui.End).Padding(6, 0, 0, 0).Children(func() {
-			if button(c, k, buttonPlain, "Cancel", nil).Clicked() {
+			if button(c, k, buttonPlain, locales.ActionCancel(), nil).Clicked() {
 				f.uninstall = false
 			}
-			ok := button(c, k, buttonPrimary, "Uninstall", nil)
+			ok := button(c, k, buttonPrimary, locales.ActionUninstall(), nil)
 			ok.Background(k.Bad)
 			if ok.Clicked() {
 				a.Setup.UninstallGuest(f.purge)
@@ -410,13 +508,13 @@ func (a *App) uninstallDialog(c *ui.Context, k *Tokens) {
 func guestStatus(g setup.Guest) (string, setup.State) {
 	switch {
 	case g.NeedsUpdate():
-		return g.Installed.ID + " · needs an update", setup.Missing
+		return locales.GuestNeedsUpdate(g.Installed.ID), setup.Missing
 	case g.UpdateAvailable():
 		commit := g.Latest.Commit
 		if g.Installed.NativeLite() {
 			commit = g.LatestNative.Commit
 		}
-		return g.Installed.ID + " · " + commit[:min(12, len(commit))] + " available", setup.Ready
+		return locales.GuestCommitAvailable(g.Installed.ID, commit[:min(12, len(commit))]), setup.Ready
 	}
 	return g.Installed.ID, setup.Ready
 }

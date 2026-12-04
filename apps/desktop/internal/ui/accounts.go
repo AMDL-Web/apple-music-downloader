@@ -1,19 +1,19 @@
 package ui
 
 import (
-	"fmt"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/region"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/format"
 )
 
 // accountSwitchWidth is the room of each switch column of the account
 // list, its heading's included.
-const accountSwitchWidth = 96
+const accountSwitchWidth = 104
 
 // accountLabel names an account: its Apple ID and region, either alone, or
 // its id when the backend knows neither yet.
@@ -26,13 +26,13 @@ func (a *App) accountList(c *ui.Context, k *Tokens, canAdd bool) {
 	list := a.Store.Server.Accounts
 	ui.Column(c.Key("account-list")).Padding(4, padCard).Radius(radiusCard).Background(k.Raise).Dividers(1, k.Line).Children(func() {
 		ui.Row(c.Key("account-head")).Height(44).Gap(12).AlignItems(ui.Center).Children(func() {
-			if canAdd && button(c, k, buttonPlain, "Add account", icPlus).Clicked() {
+			if canAdd && button(c, k, buttonPlain, locales.AccountAdd(), icPlus).Clicked() {
 				a.set.login.adding = true
 			}
 			ui.Spacer(c)
 			for _, h := range []struct{ title, tip string }{
-				{"Library sync", "Automatically download new albums added to this Apple Music library"},
-				{"Apple library", "Browse this account's Apple Music library in the Library tab"},
+				{locales.AccountLibrarySync(), locales.AccountLibrarySyncTip()},
+				{locales.AccountAppleLibrary(), locales.AccountAppleLibraryTip()},
 			} {
 				ui.Text(c, h.title).FontSize(11.5).FontWeight(600).TextColor(k.Faint).Width(accountSwitchWidth).TextAlign(ui.Center).SingleLine().Tooltip(h.tip)
 			}
@@ -49,12 +49,12 @@ func (a *App) accountListRow(c *ui.Context, k *Tokens, acc client.Account, isDef
 	name := accountLabel(acc)
 	id := acc.ID
 	ui.Row(c.Key("account-" + id)).Height(52).Gap(12).AlignItems(ui.Center).Children(func() {
-		dot, state, fg := k.OK, "Active", k.Fg
+		dot, state, fg := k.OK, locales.AccountStatusActive(), k.Fg
 		switch {
 		case acc.State != client.AccountActive:
-			dot, state, fg = k.Faint, "Missing", k.Muted
+			dot, state, fg = k.Faint, locales.AccountStatusMissing(), k.Muted
 		case acc.NeedsLogin:
-			dot, state = k.Warn, "Needs login"
+			dot, state = k.Warn, locales.AccountStatusNeedsLogin()
 		}
 		ui.Box(c).Size(8, 8).Radius(radiusFull).Background(dot).Shrink(0).Label(state).Tooltip(state)
 		ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -63,29 +63,29 @@ func (a *App) accountListRow(c *ui.Context, k *Tokens, acc client.Account, isDef
 				t.Font(MonoFont).FontSize(12)
 			}
 			if isDefault {
-				chip(c, k, "Default", ui.Color{}).Shrink(0)
+				chip(c, k, locales.AccountDefault(), ui.Color{}).Shrink(0)
 			}
 			if acc.NeedsLogin {
-				if canAdd && button(c, k, buttonPlain, "Log in again", nil).Label("Log in "+name+" again").Clicked() {
+				if canAdd && button(c, k, buttonPlain, locales.AccountLogInAgain(), nil).Label(locales.AccountLogInAgainLabel(name)).Clicked() {
 					a.set.login.adding, a.set.login.user = true, acc.Name
 				}
 			}
 		})
 		ui.Row(c).Width(accountSwitchWidth).Justify(ui.Center).Children(func() {
 			on := acc.LibrarySync
-			toggle(c, k, "sync-"+id, &on, "Library sync for "+name)
+			toggle(c, k, "sync-"+id, &on, locales.AccountLibrarySyncFor(name))
 			if on != acc.LibrarySync {
 				s.SetAccountLibrarySync(id, on)
 			}
 		})
 		ui.Row(c).Width(accountSwitchWidth).Justify(ui.Center).Children(func() {
 			on := acc.AppleLibrary
-			toggle(c, k, "apple-"+id, &on, "Apple library for "+name)
+			toggle(c, k, "apple-"+id, &on, locales.AccountAppleLibraryFor(name))
 			if on != acc.AppleLibrary {
 				s.SetAccountAppleLibrary(id, on)
 			}
 		})
-		more := ui.ButtonBase(c.Key("more-"+id)).Size(28, 28).Radius(radiusControl).Center().Label("More actions for " + name)
+		more := ui.ButtonBase(c.Key("more-"+id)).Size(28, 28).Radius(radiusControl).Center().Label(locales.AccountMoreActionsFor(name))
 		col := k.Faint
 		if more.Hovered() {
 			more.Background(k.Track)
@@ -94,15 +94,15 @@ func (a *App) accountListRow(c *ui.Context, k *Tokens, acc client.Account, isDef
 		first := acc.Default || acc.Position == 0
 		more.PopoverMenuButton(func(m *ui.Menu) {
 			if !first {
-				if m.Item("Make default").Chosen() {
+				if m.Item(locales.AccountMakeDefault()).Chosen() {
 					s.SetDefaultAccount(id)
 				}
 				m.Separator()
 			}
-			if m.Item("Remove…").Chosen() {
-				a.set.edit.confirm = &pendingChange{open: true, danger: true, verb: "Remove",
-					title: "Remove " + name + "?",
-					body:  "The account is logged out. Downloaded files stay.",
+			if m.Item(locales.AccountRemoveEllipsis()).Chosen() {
+				a.set.edit.confirm = &pendingChange{open: true, danger: true, verb: locales.ActionRemove(),
+					title: locales.AccountRemoveTitle(name),
+					body:  locales.AccountRemoveBody(),
 					apply: func() { s.DeleteAccount(id, name) },
 				}
 			}
@@ -135,11 +135,11 @@ func syncText(e client.LibrarySyncAccount) string {
 	case e.LastError != "":
 		return e.LastError
 	case e.LastPollAt == nil:
-		return "Not polled yet"
+		return locales.AccountNotPolledYet()
 	case e.LastSubmitted == 0:
-		return "Last pass " + format.Clock(*e.LastPollAt) + " · nothing new"
+		return locales.AccountLastPassNothing(format.Clock(*e.LastPollAt))
 	}
-	return "Last pass " + format.Clock(*e.LastPollAt) + " · " + plural(e.LastSubmitted, "album") + " queued"
+	return locales.AccountLastPassQueued(format.Clock(*e.LastPollAt), locales.CountAlbums(e.LastSubmitted))
 }
 
 // syncLabel names a library sync entry's account.
@@ -153,19 +153,19 @@ func (a *App) syncAccounts(c *ui.Context, k *Tokens) {
 	shown := syncShown(a.Store.Server.Sync)
 	startOver := func(e client.LibrarySyncAccount) {
 		id := e.AccountID
-		body := "Albums you added before now won't be downloaded."
+		body := locales.AccountSyncResetBody()
 		if len(shown) > 1 {
-			body = "Albums " + syncLabel(e) + " added before now won't be downloaded."
+			body = locales.AccountSyncResetAccountBody(syncLabel(e))
 		}
 		a.set.edit.confirm = &pendingChange{open: true,
-			title: "Start library sync over from now?", verb: "Start over", danger: true,
+			title: locales.AccountSyncResetTitle(), verb: locales.ActionStartOver(), danger: true,
 			body:  body,
 			apply: func() { a.Store.ResetLibrarySync(id) },
 		}
 	}
 	if len(shown) == 1 {
 		if e := shown[0]; e.AnchorSize > 0 {
-			actionRow(c, k, "Forget the albums seen so far and watch from now on", "Start over from now…", func() { startOver(e) })
+			actionRow(c, k, locales.AccountSyncResetDesc(), locales.AccountSyncResetBtn(), func() { startOver(e) })
 		}
 		return
 	}
@@ -184,7 +184,7 @@ func (a *App) syncAccounts(c *ui.Context, k *Tokens) {
 				// Every row keeps the button's room, so the lines end in a
 				// column.
 				anchored := e.AnchorSize > 0
-				b := buttonOff(c, k, buttonGhost, "Start over…", nil, !anchored).Label("Start over " + syncLabel(e))
+				b := buttonOff(c, k, buttonGhost, locales.ActionStartOverEllipsis(), nil, !anchored).Label(locales.AccountStartOverFor(syncLabel(e)))
 				if !anchored {
 					b.Invisible()
 				}
@@ -202,7 +202,7 @@ func (a *App) syncAccounts(c *ui.Context, k *Tokens) {
 func syncFoot(shown []client.LibrarySyncAccount) string {
 	switch len(shown) {
 	case 0:
-		return "Off for every account"
+		return locales.AccountSyncOffAll()
 	case 1:
 		return syncText(shown[0])
 	}
@@ -217,12 +217,12 @@ func syncFoot(shown []client.LibrarySyncAccount) string {
 		}
 		queued += e.LastSubmitted
 	}
-	n := fmt.Sprintf("%d accounts", len(shown))
+	n := locales.CountAccounts(len(shown))
 	switch {
 	case last == nil:
-		return n + " · not polled yet"
+		return locales.AccountSyncCountNotPolled(n)
 	case queued == 0:
-		return n + " · last pass " + format.Clock(*last) + " · nothing new"
+		return locales.AccountSyncCountNothing(n, format.Clock(*last))
 	}
-	return n + " · last pass " + format.Clock(*last) + " · " + plural(queued, "album") + " queued"
+	return locales.AccountSyncCountQueued(n, format.Clock(*last), locales.CountAlbums(queued))
 }

@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo/plugins/glass"
@@ -9,6 +8,7 @@ import (
 
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/widgets"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -48,7 +48,8 @@ func (a *App) linkCard(c *ui.Context, k *Tokens, l *store.Link, width float32) {
 				}
 			}
 			if open != nil {
-				btn := ui.ButtonBase(c.Key("open-cover")).Size(64, 64).Radius(radiusControl).Label("Open " + title(l)).Tooltip("Open " + title(l)).Cursor(ui.CursorPointer)
+				lbl := locales.LinkOpen(title(l))
+				btn := ui.ButtonBase(c.Key("open-cover")).Size(64, 64).Radius(radiusControl).Label(lbl).Tooltip(lbl).Cursor(ui.CursorPointer)
 				if btn.Clicked() {
 					open()
 				}
@@ -73,38 +74,38 @@ func (a *App) linkCard(c *ui.Context, k *Tokens, l *store.Link, width float32) {
 					explicitBadge(c, k)
 				}
 			})
-			mono(c, meta, 11).TextColor(k.Faint).Ellipsis("…").SingleLine()
+			metaText(c, meta, 11).TextColor(k.Faint).Ellipsis("…").SingleLine()
 			if why := refused(s, l); why != "" {
 				ui.Text(c, why).FontSize(12).TextColor(k.Bad).Ellipsis("…").SingleLine()
 			}
 		})
 		switch {
 		case l.State == store.LinkPending && s.Client() == nil:
-			pill(c, k, pillWait, nil, "Not connected")
+			pill(c, k, pillWait, nil, locales.LinkNotConnected())
 		case l.State == store.LinkPending:
-			pill(c, k, pillWait, nil, "Looking up…")
+			pill(c, k, pillWait, nil, locales.LinkLookingUp())
 		case l.State == store.LinkUnsupported:
-			pill(c, k, pillBad, icCross, "Not supported")
+			pill(c, k, pillBad, icCross, locales.LinkNotSupported())
 		case l.State == store.LinkFailed:
-			pill(c, k, pillBad, icCross, "Not found")
+			pill(c, k, pillBad, icCross, locales.LinkNotFound())
 		case s.Running(l) != nil:
-			pill(c, k, pillWarn, icWarn, "Already running")
+			pill(c, k, pillWarn, icWarn, locales.LinkAlreadyRunning())
 		case s.Held(l):
 			if open != nil {
-				btn := ui.ButtonBase(c.Key("open-held")).Radius(radiusInner).Label("Open " + title(l) + " in library").Tooltip("Open to view or download again").Cursor(ui.CursorPointer)
+				btn := ui.ButtonBase(c.Key("open-held")).Radius(radiusInner).Label(locales.LinkOpenInLibrary(title(l))).Tooltip(locales.LinkOpenInLibraryTip()).Cursor(ui.CursorPointer)
 				if btn.Clicked() {
 					open()
 				}
-				btn.Children(func() { pill(c, k, pillWait, icCheck, "In your library") })
+				btn.Children(func() { pill(c, k, pillWait, icCheck, locales.LinkInYourLibrary()) })
 			} else {
-				pill(c, k, pillWait, icCheck, "In your library")
+				pill(c, k, pillWait, icCheck, locales.LinkInYourLibrary())
 			}
 		case refused(s, l) != "":
-			pill(c, k, pillBad, icCross, "Refused")
+			pill(c, k, pillBad, icCross, locales.LinkRefused())
 		default:
-			pill(c, k, pillOK, icCheck, "Ready")
+			pill(c, k, pillOK, icCheck, locales.LinkReady())
 		}
-		rm := ui.ButtonBase(c.Key("remove")).Size(28, 28).Radius(radiusFull).Center().Label("Remove " + title(l))
+		rm := ui.ButtonBase(c.Key("remove")).Size(28, 28).Radius(radiusFull).Center().Label(locales.LinkRemove(title(l)))
 		if rm.Hovered() {
 			rm.Background(k.Track)
 		}
@@ -178,17 +179,17 @@ func linkText(l *store.Link) (title, meta string) {
 		switch l.State {
 		case store.LinkUnsupported:
 			if strings.Contains(l.URL, "/music-video/") {
-				return "Music video", u
+				return locales.LinkMusicVideo(), u
 			}
-			return "Not a downloadable link", u
+			return locales.LinkNotDownloadable(), u
 		case store.LinkFailed:
 			errText := strings.TrimPrefix(l.Err, "read Apple Music catalog: ")
 			if errText == "" {
-				errText = "Could not look it up"
+				errText = locales.LinkCouldNotLookUp()
 			}
 			return u, errText
 		}
-		return "Looking up…", u
+		return locales.LinkLookingUp(), u
 	}
 	parts := []string{}
 	if by := firstNonEmptyStr(lk.ArtistName, lk.CuratorName); by != "" {
@@ -198,9 +199,9 @@ func linkText(l *store.Link) (title, meta string) {
 	if kind == "album" {
 		kind, title = store.AlbumKind(title)
 	}
-	parts = append(parts, kind)
+	parts = append(parts, locales.MediaKind(kind))
 	if lk.TrackCount > 0 {
-		parts = append(parts, plural(lk.TrackCount, "track"))
+		parts = append(parts, locales.CountTracks(lk.TrackCount))
 	}
 	parts = append(parts, lk.Storefront)
 	return title, strings.Join(parts, " · ")
@@ -271,34 +272,34 @@ func (a *App) dock(c *ui.Context, k *Tokens, width float32) {
 				ui.Text(c, summaryText(kinds, tracks)).FontSize(13.5).FontWeight(650).SingleLine().Ellipsis("…")
 				var notes []string
 				if running > 0 {
-					notes = append(notes, fmt.Sprintf("%d already running", running))
+					notes = append(notes, locales.LinkSummaryAlreadyRunning(running))
 				}
 				if held > 0 {
-					notes = append(notes, fmt.Sprintf("%d in your library", held))
+					notes = append(notes, locales.LinkSummaryInLibrary(held))
 				}
 				if unsupported > 0 {
-					notes = append(notes, fmt.Sprintf("%d not supported", unsupported))
+					notes = append(notes, locales.LinkSummaryNotSupported(unsupported))
 				}
 				if failed > 0 {
-					notes = append(notes, fmt.Sprintf("%d not found", failed))
+					notes = append(notes, locales.LinkSummaryNotFound(failed))
 				}
 				if pending := len(s.Omni.Links) - len(start) - running - unsupported - failed - held; pending > 0 {
-					notes = append(notes, fmt.Sprintf("%d not ready", pending))
+					notes = append(notes, locales.LinkSummaryNotReady(pending))
 				}
 				if len(notes) > 0 {
-					mono(c, strings.Join(notes, " · "), 11).TextColor(k.Muted).SingleLine().Ellipsis("…")
+					metaText(c, strings.Join(notes, " · "), 11).TextColor(k.Muted).SingleLine().Ellipsis("…")
 				}
 			})
 			ui.Spacer(c)
-			text := "Download"
+			text := locales.ActionDownload()
 			if n := len(start); n > 0 {
-				text = "Download " + summaryNoun(kinds, n)
+				text = locales.LinkDownloadWithNoun(summaryNoun(kinds, n))
 			}
 			// A submit that answers within a frame shows no Starting… and no
 			// dimmed button.
 			wait := waited(c, s.Omni.Submitting, s.Omni.SubmitSince)
 			if wait {
-				text = "Starting…"
+				text = locales.LinkStarting()
 			}
 			ready := len(start) > 0 && !wait
 			// A minimum width keeps the button's edge still as its words change.
@@ -327,11 +328,11 @@ func summaryText(kinds map[string]int, tracks int) string {
 		n += v
 	}
 	if n == 0 {
-		return "Nothing ready to start"
+		return locales.LinkNothingReady()
 	}
 	s := summaryNoun(kinds, n)
 	if tracks > 0 {
-		s += " · " + plural(tracks, "track")
+		return locales.LinkSummaryWithTracks(s, locales.CountTracks(tracks))
 	}
 	return s
 }
@@ -341,17 +342,10 @@ func summaryText(kinds map[string]int, tracks int) string {
 func summaryNoun(kinds map[string]int, n int) string {
 	if len(kinds) == 1 {
 		for t := range kinds {
-			return plural(n, t)
+			return locales.CountByType(t, n)
 		}
 	}
-	return plural(n, "link")
-}
-
-func plural(n int, word string) string {
-	if n == 1 {
-		return "1 " + word
-	}
-	return fmt.Sprintf("%d %ss", n, word)
+	return locales.CountLinks(n)
 }
 
 func firstNonEmptyStr(s ...string) string {

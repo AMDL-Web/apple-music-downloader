@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/locales"
 )
 
 // queueRow is a job row's height in the queue. Up next places its rows by
@@ -22,10 +23,12 @@ const queueRow = 65
 var queueSlide = ui.ElementTransition{Position: true, Animation: &orderMotion}
 
 // queueHint tells assistive technology how the keyboard moves a queued job.
-var queueHint = map[bool]string{
-	true:  "Drag it, or press Option-Up or Option-Down, to change when it runs.",
-	false: "Drag it, or press Alt+Up or Alt+Down, to change when it runs.",
-}[runtime.GOOS == "darwin"]
+func queueHint() string {
+	if runtime.GOOS == "darwin" {
+		return locales.QueueOrderHintMac()
+	}
+	return locales.QueueOrderHintOther()
+}
 
 // jobDrag is the queued job a row of Up next drags.
 type jobDrag string
@@ -85,15 +88,15 @@ func (a *App) upNext(c *ui.Context, k *Tokens, running, queued []*store.Job, com
 		ui.Row(c).Padding(14, 18, 6, 18).Gap(8).AlignItems(ui.Center).Children(func() {
 			switch {
 			case len(running) > 0 && len(order) > 0:
-				ui.Text(c, "Active").FontSize(12).FontWeight(650).TextColor(k.Muted)
-				mono(c, fmt.Sprintf("%d running · %d queued", len(running), len(order)), 11).TextColor(k.Faint)
+				ui.Text(c, locales.QueueOrderActive()).FontSize(12).FontWeight(650).TextColor(k.Muted)
+				metaText(c, locales.QueueOrderRunningQueued(len(running), len(order)), 11).TextColor(k.Faint)
 			case len(running) > 0:
-				ui.Text(c, "Downloading").FontSize(12).FontWeight(650).TextColor(k.Muted)
+				ui.Text(c, locales.QueueOrderDownloading()).FontSize(12).FontWeight(650).TextColor(k.Muted)
 				if len(running) > 1 {
 					mono(c, fmt.Sprint(len(running)), 11).TextColor(k.Faint)
 				}
 			default:
-				ui.Text(c, "Up next").FontSize(12).FontWeight(650).TextColor(k.Muted)
+				ui.Text(c, locales.QueueOrderUpNext()).FontSize(12).FontWeight(650).TextColor(k.Muted)
 				if len(order) > 0 {
 					mono(c, fmt.Sprint(len(order)), 11).TextColor(k.Faint)
 				}
@@ -139,7 +142,7 @@ func (a *App) upNext(c *ui.Context, k *Tokens, running, queued []*store.Job, com
 func (a *App) queuedRow(c *ui.Context, k *Tokens, row ui.Element, id string, i, running int, order []string) {
 	s, d := a.Store, &a.qd
 	row.Absolute().Top(float32(running+i) * queueRow).Left(0).Right(0).Height(queueRow).Transition(queueSlide).
-		Drag(jobDrag(id)).Cursor(ui.CursorGrab).Value(fmt.Sprintf("%d of %d in the queue", i+1, len(order))).Description(queueHint)
+		Drag(jobDrag(id)).Cursor(ui.CursorGrab).Value(locales.QueueOrderPosition(i+1, len(order))).Description(queueHint())
 	if row.Pressed() {
 		if d.press != id {
 			x, y, _ := row.PointerPosition()

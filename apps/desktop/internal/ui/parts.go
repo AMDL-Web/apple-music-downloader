@@ -5,10 +5,24 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"amdl/apps/desktop/locales"
 )
 
-// label is the design's small caps label: 11 px, uppercase, spaced out.
+// isCJK reports whether the active UI language is CJK (Chinese, Japanese, or Korean).
+func isCJK(c *ui.Context) bool {
+	if c != nil && c.Locale() != "" {
+		return locales.IsCJK(c.Locale())
+	}
+	return locales.IsCJK(locales.Current())
+}
+
+// label is the design's small caps label: 11 px, uppercase, spaced out in
+// Latin locales; CJK locales keep natural casing and tighter tracking.
 func label(c *ui.Context, k *Tokens, s string) ui.Element {
+	if isCJK(c) {
+		return ui.Text(c, s).FontSize(11).FontWeight(600).LetterSpacing(0.2).TextColor(k.Faint).SingleLine()
+	}
 	return ui.Text(c, strings.ToUpper(s)).FontSize(11).FontWeight(600).LetterSpacing(0.77).TextColor(k.Faint).SingleLine()
 }
 
@@ -18,14 +32,30 @@ func mono(c *ui.Context, s string, size float32) ui.Element {
 	return ui.Text(c, s).Font(MonoFont).FontSize(size).FontWeight(500).FontFeatures("tnum").SingleLine()
 }
 
-// display is a big title in the system font's heaviest weight, tracked
-// tight.
+// metaText sets short metadata or status prose with tabular digits: monospace
+// in Latin locales, and the system UI face in CJK locales so glyphs render
+// natively without falling back out of JetBrains Mono.
+func metaText(c *ui.Context, s string, size float32) ui.Element {
+	if isCJK(c) {
+		return ui.Text(c, s).FontSize(size).FontWeight(500).FontFeatures("tnum").SingleLine()
+	}
+	return mono(c, s, size)
+}
+
+// display is a big title in the system font's heaviest weight, tracked tight
+// in Latin locales and neutral in CJK locales so glyphs do not crowd.
 func display(c *ui.Context, s string, size float32) ui.Element {
+	if isCJK(c) {
+		return ui.Text(c, s).FontSize(size).FontWeight(700).LineHeight(1.12)
+	}
 	return ui.Text(c, s).FontSize(size).FontWeight(800).LetterSpacing(-0.02 * size).LineHeight(1.05)
 }
 
 // displaySpan is s set as display sets it, to measure.
 func displaySpan(s string, size float32) ui.Span {
+	if locales.IsCJK(locales.Current()) {
+		return ui.Span{Text: s, Size: size, Weight: 700}
+	}
 	return ui.Span{Text: s, Size: size, Weight: 800, LetterSpacing: -0.02 * size}
 }
 
@@ -103,7 +133,7 @@ func tagBox(c *ui.Context, k *Tokens, gold float32, fg ui.Color) (el ui.Element,
 
 // tagText is what a tag says, in ink.
 func tagText(c *ui.Context, s string, ink ui.Color) ui.Element {
-	return mono(c, s, 10).FontWeight(600).TextColor(ink)
+	return metaText(c, s, 10).FontWeight(600).TextColor(ink)
 }
 
 // chip is the Mole card's small tag at the right of a heading.
@@ -112,7 +142,7 @@ func chip(c *ui.Context, k *Tokens, s string, fg ui.Color) ui.Element {
 		fg = k.Muted
 	}
 	return ui.Row(c).PaddingX(7).PaddingY(2).Radius(radiusInner).Background(k.Track).Children(func() {
-		mono(c, s, 11).FontWeight(600).TextColor(fg).SingleLine().Ellipsis("…").Shrink(1)
+		metaText(c, s, 11).FontWeight(600).TextColor(fg).SingleLine().Ellipsis("…").Shrink(1)
 	})
 }
 

@@ -8,17 +8,24 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 )
 
 // hookEvents and hookTypes are the events and job types a hook runs on, in
 // the order the editor offers them.
 var (
-	hookEvents = []struct{ id, label string }{
-		{"job_finished", "Finished"}, {"job_failed", "Failed"}, {"job_cancelled", "Cancelled"}, {"job_queued", "Queued"},
+	hookEvents = []struct {
+		id    string
+		label func() string
+	}{
+		{"job_finished", locales.HookEventFinished}, {"job_failed", locales.HookEventFailed}, {"job_cancelled", locales.HookEventCancelled}, {"job_queued", locales.HookEventQueued},
 	}
-	hookTypes = []struct{ id, label string }{
-		{"song", "Songs"}, {"album", "Albums"}, {"playlist", "Playlists"}, {"artist", "Artists"}, {"station", "Stations"},
+	hookTypes = []struct {
+		id    string
+		label func() string
+	}{
+		{"song", locales.HookTypeSongs}, {"album", locales.HookTypeAlbums}, {"playlist", locales.HookTypePlaylists}, {"artist", locales.HookTypeArtists}, {"station", locales.HookTypeStations},
 	}
 )
 
@@ -74,14 +81,14 @@ func (a *App) hookList(c *ui.Context, k *Tokens) {
 		// "Run hooks" names first.
 		ui.Row(c.Key("hooks-on-row")).Reverse().Gap(12).PaddingY(12).AlignItems(ui.Center).Children(func() {
 			on := h.Enabled
-			toggle(c, k, "hooks-on", &on, "Run hooks")
+			toggle(c, k, "hooks-on", &on, locales.HookRunHooks())
 			if on != h.Enabled {
 				a.Store.SetHooksEnabled(on)
 			}
-			if len(h.Entries) > 0 && len(a.Store.Server.HookPresets) > 0 && button(c, k, buttonPlain, "Add hook", icPlus).Clicked() {
+			if len(h.Entries) > 0 && len(a.Store.Server.HookPresets) > 0 && button(c, k, buttonPlain, locales.HookAddHook(), icPlus).Clicked() {
 				a.openHookSheet(nil, "")
 			}
-			ui.Text(c, "Run hooks").FontSize(13).FontWeight(600).Grow(1)
+			ui.Text(c, locales.HookRunHooks()).FontSize(13).FontWeight(600).Grow(1)
 		})
 		if len(h.Entries) == 0 {
 			if len(a.Store.Server.HookPresets) > 0 {
@@ -112,14 +119,14 @@ func (a *App) hookRow(c *ui.Context, k *Tokens, h *client.Hooks, e *client.HookE
 				name.TextColor(k.Faint)
 			}
 			sub, col := a.hookSubtitle(c, k, e, p, command)
-			mono(c, sub, 11).TextColor(col).SingleLine().Ellipsis("…")
+			metaText(c, sub, 11).TextColor(col).SingleLine().Ellipsis("…")
 		})
 		ui.Row(c).Gap(6).Shrink(4).MinWidth(0).Children(func() {
 			// One chip for the events, so a narrow row cuts one label.
 			var events []string
 			for _, ev := range hookEvents {
 				if slices.Contains(e.Events, ev.id) {
-					events = append(events, ev.label)
+					events = append(events, ev.label())
 				}
 			}
 			chip(c, k, strings.Join(events, " · "), ui.Color{}).Shrink(1).MinWidth(0)
@@ -133,7 +140,7 @@ func (a *App) hookRow(c *ui.Context, k *Tokens, h *client.Hooks, e *client.HookE
 		// One width for either kind of row, so the chips end in a line.
 		ui.Row(c).Width(hookControls).Gap(10).AlignItems(ui.Center).Justify(ui.End).Children(func() {
 			if command {
-				ui.Row(c).Gap(5).AlignItems(ui.Center).Label("Edited in hooks.yaml").Children(func() {
+				ui.Row(c).Gap(5).AlignItems(ui.Center).Label(locales.HookEditedInYAML()).Children(func() {
 					ui.Icon(c, icLock).FontSize(12).TextColor(k.Faint)
 					mono(c, "hooks.yaml", 11).TextColor(k.Faint)
 				})
@@ -149,15 +156,15 @@ func (a *App) hookRow(c *ui.Context, k *Tokens, h *client.Hooks, e *client.HookE
 const hookControls = 150
 
 func (a *App) webhookControls(c *ui.Context, k *Tokens, e *client.HookEntry) {
-	if button(c, k, buttonGhost, "Test", nil).Label("Send a test of " + e.Name).Clicked() {
+	if button(c, k, buttonGhost, locales.ActionTest(), nil).Label(locales.HookTestLabel(e.Name)).Clicked() {
 		a.Store.TestHook(e.Name)
 	}
 	on := e.Enabled
-	toggle(c, k, "on-"+e.Name, &on, e.Name+" on")
+	toggle(c, k, "on-"+e.Name, &on, locales.HookToggleOn(e.Name))
 	if on != e.Enabled {
 		a.Store.SwitchHook(e.Name, on)
 	}
-	more := ui.ButtonBase(c.Key("more-"+e.Name)).Size(28, 28).Radius(radiusControl).Center().Label("More actions for " + e.Name)
+	more := ui.ButtonBase(c.Key("more-"+e.Name)).Size(28, 28).Radius(radiusControl).Center().Label(locales.AccountMoreActionsFor(e.Name))
 	col := k.Faint
 	if more.Hovered() {
 		more.Background(k.Track)
@@ -166,14 +173,14 @@ func (a *App) webhookControls(c *ui.Context, k *Tokens, e *client.HookEntry) {
 	name := e.Name
 	entry := *e
 	more.PopoverMenuButton(func(m *ui.Menu) {
-		if m.Item("Edit…").Chosen() {
+		if m.Item(locales.HookEditEllipsis()).Chosen() {
 			a.openHookSheet(&entry, "")
 		}
 		m.Separator()
-		if m.Item("Delete…").Chosen() {
-			a.set.edit.confirm = &pendingChange{open: true, danger: true, verb: "Delete",
-				title: "Delete “" + name + "”?",
-				body:  "It leaves hooks.yaml and runs no more.",
+		if m.Item(locales.HookDeleteEllipsis()).Chosen() {
+			a.set.edit.confirm = &pendingChange{open: true, danger: true, verb: locales.ActionDelete(),
+				title: locales.HookDeleteTitle(name),
+				body:  locales.HookDeleteBody(),
 				apply: func() { a.Store.DeleteHook(name) },
 			}
 		}
@@ -187,17 +194,17 @@ func (a *App) hookSubtitle(c *ui.Context, k *Tokens, e *client.HookEntry, p clie
 	if t, ok := a.Store.HookTests[e.Name]; ok {
 		switch {
 		case t.Running && waited(c, true, t.At):
-			return "Sending a test…", k.Muted
+			return locales.HookSendingTest(), k.Muted
 		case !t.Running && c.Now().Sub(t.At) < hookTestShown:
 			c.After(hookTestShown - c.Now().Sub(t.At))
 			if t.Succeeded {
-				return "Test sent", k.OK
+				return locales.HookTestSent(), k.OK
 			}
-			return "Test failed: " + t.Error, k.Bad
+			return locales.HookTestFailed(t.Error), k.Bad
 		}
 	}
 	if command {
-		return "Command", k.Muted
+		return locales.HookCommand(), k.Muted
 	}
 	host := strings.TrimPrefix(strings.TrimPrefix(e.Origin, "https://"), "http://")
 	if strings.EqualFold(e.Name, p.Name) || p.Kind == "custom" {
@@ -235,7 +242,7 @@ func (a *App) hookPreset(id string) client.HookPreset {
 	if p, ok := a.findPreset(id); ok {
 		return p
 	}
-	return client.HookPreset{ID: "custom", Name: "Custom", Kind: "custom"}
+	return client.HookPreset{ID: "custom", Name: locales.HookCustom(), Kind: "custom"}
 }
 
 // typesLabel names the job types a hook is limited to, "" for all of them.
@@ -246,7 +253,7 @@ func typesLabel(types []string) string {
 	var names []string
 	for _, t := range hookTypes {
 		if slices.Contains(types, t.id) {
-			names = append(names, t.label)
+			names = append(names, t.label())
 		}
 	}
 	return strings.Join(names, ", ")
@@ -257,7 +264,7 @@ func (a *App) presetGrid(c *ui.Context, k *Tokens, pick func(id string)) {
 	groups := []struct {
 		label string
 		kind  string
-	}{{"Notify", "notify"}, {"Refresh a library", "library"}, {"Other", "custom"}}
+	}{{locales.HookGroupNotify(), "notify"}, {locales.HookGroupRefresh(), "library"}, {locales.HookGroupOther(), "custom"}}
 	ui.Column(c).Gap(14).Children(func() {
 		for _, g := range groups {
 			ui.Column(c).Gap(8).Children(func() {
@@ -369,7 +376,7 @@ func (a *App) hookDialog(c *ui.Context, k *Tokens) {
 		picking := d.preset == "" && (d.editing == "" || d.replace)
 		ui.Row(c).Height(28).Gap(6).AlignItems(ui.Center).Children(func() {
 			if d.preset != "" && (d.editing == "" || d.replace) || picking && d.replace {
-				b := ui.ButtonBase(c.Key("hook-back")).Size(28, 28).Radius(radiusControl).Center().Label("Back")
+				b := ui.ButtonBase(c.Key("hook-back")).Size(28, 28).Radius(radiusControl).Center().Label(locales.ActionBack())
 				if b.Hovered() {
 					b.Background(k.Track)
 				}
@@ -392,14 +399,16 @@ func (a *App) hookDialog(c *ui.Context, k *Tokens) {
 			// The reason a save failed sits beside the buttons, so it
 			// grows nothing.
 			ui.Text(c, d.err).FontSize(12).TextColor(k.Bad).MaxLines(2).Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
-			if button(c, k, buttonPlain, "Cancel", nil).Clicked() {
+			if button(c, k, buttonPlain, locales.ActionCancel(), nil).Clicked() {
 				d.open = false
 			}
 			if picking {
 				return
 			}
-			verb := map[bool]string{true: "Add", false: "Save"}[d.editing == ""]
-			adding := map[bool]string{true: "Adding…", false: "Saving…"}[d.editing == ""]
+			verb, adding := locales.ActionSave(), locales.FieldSaving()
+			if d.editing == "" {
+				verb, adding = locales.ActionAdd(), locales.LibraryAddingEllipsis()
+			}
 			slow := waited(c, d.busy, d.since)
 			if slow {
 				verb = adding
@@ -421,7 +430,7 @@ func (a *App) hookSheetTitle(d *hookSheet) string {
 	if p, ok := a.findPreset(d.preset); ok {
 		return p.Name
 	}
-	return "Add hook"
+	return locales.HookAddHook()
 }
 
 // hookForm is the sheet's fields: the name of a new hook, the service's
@@ -431,7 +440,7 @@ func (a *App) hookForm(c *ui.Context, k *Tokens, d *hookSheet) {
 	ui.Column(c).Gap(14).Children(func() {
 		if d.editing == "" {
 			ui.Column(c).Gap(6).Children(func() {
-				formLabel("Name")
+				formLabel(locales.HookName())
 				field(c, k, "hook-name", &d.name, "", true)
 			})
 		}
@@ -441,8 +450,8 @@ func (a *App) hookForm(c *ui.Context, k *Tokens, d *hookSheet) {
 			ui.Row(c).Gap(10).Padding(8, 8, 8, 12).Radius(radiusControl).Background(k.Raise2).Border(1, k.Line).AlignItems(ui.Center).Children(func() {
 				ic, tile := hookLook(k, p.Kind, false)
 				ui.Icon(c, ic).FontSize(14).TextColor(tile)
-				mono(c, p.Name+" · "+strings.TrimPrefix(strings.TrimPrefix(e.Origin, "https://"), "http://"), 12).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
-				if button(c, k, buttonGhost, "Replace…", nil).Clicked() {
+				metaText(c, p.Name+" · "+strings.TrimPrefix(strings.TrimPrefix(e.Origin, "https://"), "http://"), 12).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
+				if button(c, k, buttonGhost, locales.ActionReplaceEllipsis(), nil).Clicked() {
 					d.replace, d.preset = true, ""
 				}
 			})
@@ -476,10 +485,10 @@ func (a *App) hookForm(c *ui.Context, k *Tokens, d *hookSheet) {
 			}
 		}
 		ui.Column(c).Gap(8).Children(func() {
-			formLabel("Runs when a download")
+			formLabel(locales.HookRunsWhen())
 			ui.Row(c).Gap(6).Wrap().Children(func() {
 				for _, ev := range hookEvents {
-					if choiceChip(c, k, "ev-"+ev.id, ev.label, d.events[ev.id]) {
+					if choiceChip(c, k, "ev-"+ev.id, ev.label(), d.events[ev.id]) {
 						on := !d.events[ev.id]
 						// A queued download is a hook of its own: the
 						// backend runs one entry once per download.
@@ -492,14 +501,14 @@ func (a *App) hookForm(c *ui.Context, k *Tokens, d *hookSheet) {
 			})
 		})
 		ui.Column(c).Gap(8).Children(func() {
-			formLabel("For")
+			formLabel(locales.HookFor())
 			ui.Row(c).Gap(6).Wrap().Children(func() {
 				all := len(d.types) == 0
-				if choiceChip(c, k, "type-all", "All", all) {
+				if choiceChip(c, k, "type-all", locales.HookAll(), all) {
 					d.types = map[string]bool{}
 				}
 				for _, t := range hookTypes {
-					if choiceChip(c, k, "type-"+t.id, t.label, d.types[t.id]) {
+					if choiceChip(c, k, "type-"+t.id, t.label(), d.types[t.id]) {
 						if d.types[t.id] {
 							delete(d.types, t.id)
 						} else {
@@ -561,10 +570,10 @@ func (a *App) saveHook(d *hookSheet) {
 		name = strings.TrimSpace(d.name)
 		switch {
 		case name == "":
-			d.err = "Name is needed"
+			d.err = locales.HookErrNameNeeded()
 			return
 		case a.freeHookName(name) != name:
-			d.err = "A hook is named " + name
+			d.err = locales.HookErrDuplicateName(name)
 			return
 		}
 	}
@@ -575,7 +584,7 @@ func (a *App) saveHook(d *hookSheet) {
 		}
 	}
 	if len(w.Events) == 0 {
-		d.err = "Pick when it runs"
+		d.err = locales.HookErrPickEvent()
 		return
 	}
 	types := []string{}
@@ -588,7 +597,7 @@ func (a *App) saveHook(d *hookSheet) {
 	if d.editing == "" || d.replace {
 		p, ok := a.findPreset(d.preset)
 		if !ok {
-			d.err = "Pick a service"
+			d.err = locales.HookErrPickService()
 			return
 		}
 		// The backend builds the request from the values and says what is

@@ -12,6 +12,7 @@ import (
 	"amdl/apps/desktop/internal/region"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/widgets"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 	"amdl/internal/format"
@@ -143,15 +144,15 @@ func (a *App) backLabel() string {
 			return clip(s.Search.Artist.Artist.Name, 28)
 		}
 		if s.Search.Term != "" {
-			return "Results"
+			return locales.NavResults()
 		}
-		return "Home"
+		return locales.NavHome()
 	case ScreenSettings:
-		return "Settings"
+		return locales.NavSettings()
 	case ScreenLibrary:
-		return "Library"
+		return locales.NavLibrary()
 	}
-	return "Queue"
+	return locales.NavQueue()
 }
 
 // clip cuts s to n characters, an ellipsis last.
@@ -223,7 +224,7 @@ func (a *App) albumScreen(c *ui.Context, k *Tokens, page float32) {
 	// the order they are built, and the head's parts fly over the panel.
 	// Opaque, so the backdrop, which lights the head, ends under it.
 	lower := ui.Row(c).Absolute().Top(l.height()).Left(0).Right(0).Bottom(0).AlignItems(ui.Stretch).
-		Background(detailGround(k)).BorderWidth(1, 0, 0, 0).BorderColor(k.Line).Label("Tracks")
+		Background(detailGround(k)).BorderWidth(1, 0, 0, 0).BorderColor(k.Line).Label(locales.AlbumTracksLabel())
 	a.flyPanel(lower, k)
 	accent := hc.accent
 	lower.Children(func() {
@@ -272,7 +273,7 @@ func (a *App) pageHead(c *ui.Context, k *Tokens, l heroLayout, p *store.AlbumPag
 	default:
 		kind, h.title, h.artist = j.Kind(), j.Name(), j.By()
 	}
-	h.kicker = kind
+	h.kicker = locales.MediaKind(kind)
 	if h.artist != "" && kind != "Playlist" && kind != "Station" {
 		artistName := h.artist
 		h.onArtist = func() {
@@ -286,7 +287,7 @@ func (a *App) pageHead(c *ui.Context, k *Tokens, l heroLayout, p *store.AlbumPag
 	h.cover = func(size float32) ui.Element {
 		tone, dim, shadow, jump := a.flyCover()
 		return widgets.Cover{Image: a.Art.Get(artwork, 512), Placeholder: pal.Bg, Size: size, Radius: radiusCover, Color: tone, Dim: dim, Jump: jump,
-			Shadow: shadow, Video: video, Place: a.placeCover}.Show(c).Label("Artwork")
+			Shadow: shadow, Video: video, Place: a.placeCover}.Show(c).Label(locales.AlbumArtworkLabel())
 	}
 	// What the download made of it, once known, stands for what the album
 	// offers.
@@ -298,12 +299,12 @@ func (a *App) pageHead(c *ui.Context, k *Tokens, l heroLayout, p *store.AlbumPag
 	if it != nil {
 		h.quality, h.hi = format.LongQuality(it.Codec, it.BitDepth, it.SampleRate), isHiRes(format.Quality(it.Codec, it.BitDepth, it.SampleRate, 0))
 	} else if hints = qualityHints(f.traits); len(hints) > 0 {
-		h.quality, h.hi, hints = hints[0], hints[0] == "Hi-Res Lossless", hints[1:]
+		h.quality, h.hi, hints = localizeQualityHint(hints[0]), hints[0] == "Hi-Res Lossless", hints[1:]
 	}
 	if len(hints) > 0 || f.explicit {
 		h.tags = func() {
 			for _, q := range hints {
-				el := tag(c.Key("tag:"+q), k, q, q == "Hi-Res Lossless", hc.meta)
+				el := tag(c.Key("tag:"+q), k, localizeQualityHint(q), q == "Hi-Res Lossless", hc.meta)
 				a.restFadeTransition(el)
 			}
 			if f.explicit {
@@ -354,40 +355,40 @@ func (a *App) pageFigures(c *ui.Context, l heroLayout, p *store.AlbumPage, j *st
 	s := a.Store
 	size := func(n int64) figure {
 		if n <= 0 {
-			return figure{"Size", "—", ""}
+			return figure{locales.AlbumFigureSize(), "—", ""}
 		}
 		num, unit, _ := strings.Cut(format.Bytes(n), " ")
-		return figure{"Size", num, " " + unit}
+		return figure{locales.AlbumFigureSize(), num, " " + unit}
 	}
 	took := func(d time.Duration) figure {
 		if d <= 0 {
-			return figure{"Total time", "—", ""}
+			return figure{locales.AlbumFigureTotalTime(), "—", ""}
 		}
-		return figure{"Total time", format.Duration(d), ""}
+		return figure{locales.AlbumFigureTotalTime(), format.Duration(d), ""}
 	}
 	where := a.regionFigure(c, l, a.pageRegion(p, j))
 	count := func(done, total int) figure {
 		if total <= 0 {
 			if done > 0 {
-				return figure{"Tracks", fmt.Sprintf("%d / —", done), ""}
+				return figure{locales.AlbumFigureTracks(), fmt.Sprintf("%d / —", done), ""}
 			}
-			return figure{"Tracks", "—", ""}
+			return figure{locales.AlbumFigureTracks(), "—", ""}
 		}
 		if done >= total {
-			return figure{"Tracks", strconv.Itoa(total), ""}
+			return figure{locales.AlbumFigureTracks(), strconv.Itoa(total), ""}
 		}
-		return figure{"Tracks", fmt.Sprintf("%d / %d", done, max(total, done)), ""}
+		return figure{locales.AlbumFigureTracks(), fmt.Sprintf("%d / %d", done, max(total, done)), ""}
 	}
 	switch {
 	case j != nil && !j.Status.IsTerminal():
 		b := j.Transferred()
-		out := []figure{size(b), {"Speed", "—", ""}, {"Left", "—", ""}}
+		out := []figure{size(b), {locales.AlbumFigureSpeed(), "—", ""}, {locales.AlbumFigureLeft(), "—", ""}}
 		if sp := j.ShownSpeed(c.Now()); sp > 0 {
 			v, u := format.Scale(sp)
-			out[1] = figure{"Speed", format.Number(v, 1), " " + u + "/s"}
+			out[1] = figure{locales.AlbumFigureSpeed(), format.Number(v, 1), " " + u + "/s"}
 		}
-		if r := format.Remaining(j.Remaining); r != "" {
-			out[2] = figure{"Left", r, ""}
+		if r := locales.FormatRemaining(j.Remaining); r != "" {
+			out[2] = figure{locales.AlbumFigureLeft(), r, ""}
 		}
 		done, total := jobTracks(j)
 		return append(out, count(done, total))
@@ -429,7 +430,7 @@ func (a *App) pageFigures(c *ui.Context, l heroLayout, p *store.AlbumPage, j *st
 	if total > 0 {
 		tracksVal = strconv.Itoa(total)
 	}
-	n := figure{"Tracks", tracksVal, ""}
+	n := figure{locales.AlbumFigureTracks(), tracksVal, ""}
 	if mark == store.MarkPartial && r != nil {
 		partialTotal := store.MarkTotal(r, hit.TrackCount)
 		if unknownAlbumTotal {
@@ -437,18 +438,18 @@ func (a *App) pageFigures(c *ui.Context, l heroLayout, p *store.AlbumPage, j *st
 		}
 		n = count(r.TracksDone, partialTotal)
 	}
-	length := figure{"Length", "—", ""}
+	length := figure{locales.AlbumFigureLength(), "—", ""}
 	if m := int(f.length.Round(time.Minute) / time.Minute); m > 0 {
-		length = figure{"Length", strconv.Itoa(m), " min"}
+		length = figure{locales.AlbumFigureLength(), strconv.Itoa(m), locales.AlbumFigureMinUnit()}
 	}
 	if p.Kind() == domain.ResourcePlaylist {
 		artists := "—"
 		if f.artists > 0 {
 			artists = strconv.Itoa(f.artists)
 		}
-		return []figure{{"Artists", artists, ""}, length, where, n}
+		return []figure{{locales.AlbumFigureArtists(), artists, ""}, length, where, n}
 	}
-	return []figure{{"Released", firstNonEmptyStr(f.year, "—"), ""}, {"Genre", firstNonEmptyStr(f.genre, "—"), ""}, length, n}
+	return []figure{{locales.AlbumFigureReleased(), firstNonEmptyStr(f.year, "—"), ""}, {locales.AlbumFigureGenre(), firstNonEmptyStr(f.genre, "—"), ""}, length, n}
 }
 
 // jobTracks is how many of a run's tracks are on disk and how many it
@@ -497,17 +498,21 @@ func (a *App) pageRegion(p *store.AlbumPage, j *store.Job) string {
 // "—" for none; never an ellipsis.
 func (a *App) regionFigure(c *ui.Context, l heroLayout, sf string) figure {
 	if sf == "" {
-		return figure{"Region", "—", ""}
+		return figure{locales.AlbumFigureRegion(), "—", ""}
 	}
 	size, band := float32(22), min(float32(heroBand), l.width)
 	if l.compact {
 		size = 18
 	}
 	name := region.Name(sf)
-	if w, _ := c.MeasureText(0, ui.Span{Text: name, Font: MonoFont, Size: size, Weight: 600}); w > (band-3*heroGap)/4 {
+	span := ui.Span{Text: name, Size: size, Weight: 600}
+	if !isCJK(c) {
+		span.Font = MonoFont
+	}
+	if w, _ := c.MeasureText(0, span); w > (band-3*heroGap)/4 {
 		name = strings.ToUpper(sf)
 	}
-	return figure{"Region", name, ""}
+	return figure{locales.AlbumFigureRegion(), name, ""}
 }
 
 // pageActions are what the record's state lets be done, at the title bar's
@@ -527,9 +532,9 @@ func (a *App) pageActions(c *ui.Context, k *Tokens, p *store.AlbumPage, j *store
 		if copied {
 			c.After(1500*time.Millisecond - c.Now().Sub(a.copiedAt))
 		}
-		ic, lbl := icLink, "Copy link"
+		ic, lbl := icLink, locales.ActionCopyLink()
 		if copied {
-			ic, lbl = icCheck, "Copied"
+			ic, lbl = icCheck, locales.ActionCopied()
 		}
 		cb := button(c, k, buttonOnArt, "", ic).Label(lbl).Tooltip(lbl)
 		if clicked(cb) {
@@ -541,7 +546,7 @@ func (a *App) pageActions(c *ui.Context, k *Tokens, p *store.AlbumPage, j *store
 	since, starting := s.Search.Starting[store.HitKey(h)]
 	wait := p.ID != "" && waited(c, starting, since)
 	again := func() {
-		if clicked(buttonOff(c, k, buttonOnArt, "Download again", nil, wait).Label("Download "+h.Name+" again")) && !starting {
+		if clicked(buttonOff(c, k, buttonOnArt, locales.ActionDownloadAgain(), nil, wait).Label(locales.AlbumDownloadAgainLabel(h.Name))) && !starting {
 			a.download(h)
 		}
 	}
@@ -554,26 +559,26 @@ func (a *App) pageActions(c *ui.Context, k *Tokens, p *store.AlbumPage, j *store
 		case mark == store.MarkDone:
 			again()
 		case mark == store.MarkPartial:
-			if clicked(artButton(c, "Download the rest", hc.title, hc.ink).Label("Download the rest of "+h.Name)) && !starting {
+			if clicked(artButton(c, locales.AlbumDownloadRest(), hc.title, hc.ink).Label(locales.AlbumDownloadRestLabel(h.Name))) && !starting {
 				a.download(h)
 			}
 		case mark == store.MarkActive:
 			// The record names a run the store does not hold.
-			pill(c, k, pillRun, icDown, "In the queue")
+			pill(c, k, pillRun, icDown, locales.TileInQueue())
 		case mark == store.MarkPaused:
-			if clicked(button(c, k, buttonOnArt, "Resume", nil).Label("Resume " + h.Name)) {
+			if clicked(button(c, k, buttonOnArt, locales.ActionResume(), nil).Label(locales.AlbumResumeLabel(h.Name))) {
 				a.download(h)
 			}
 		case wait:
-			pill(c, k, pillWait, nil, "Starting…")
+			pill(c, k, pillWait, nil, locales.LinkStarting())
 		default:
-			if clicked(artButton(c, "Download", hc.title, hc.ink).Label("Download "+h.Name)) && !starting {
+			if clicked(artButton(c, locales.ActionDownload(), hc.title, hc.ink).Label(locales.TileDownloadItem(h.Name))) && !starting {
 				a.download(h)
 			}
 		}
 		return
 	}
-	if dir := a.revealDir(j); dir != "" && clicked(button(c, k, buttonOnArt, revealLabel, nil)) {
+	if dir := a.revealDir(j); dir != "" && clicked(button(c, k, buttonOnArt, revealLabel(), nil)) {
 		a.Act.Reveal(dir)
 	}
 	switch j.Status {
@@ -591,9 +596,9 @@ func (a *App) pageActions(c *ui.Context, k *Tokens, p *store.AlbumPage, j *store
 		}
 	}
 	if j.Status.IsTerminal() {
-		word, lbl := "Delete", "Delete this download"
+		word, lbl := locales.ActionDelete(), locales.AlbumDeleteDownloadLabel()
 		if j.ResourceID != "" {
-			word, lbl = "Remove", "Remove from amdl"
+			word, lbl = locales.ActionRemove(), locales.AlbumRemoveFromAMDLLabel()
 		}
 		if clicked(button(c, k, buttonOnArt, word, nil).Label(lbl)) {
 			a.askDeleteRun(j)

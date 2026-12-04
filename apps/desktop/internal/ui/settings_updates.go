@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/updater"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/buildinfo"
 	"amdl/internal/format"
 )
@@ -19,8 +20,8 @@ func (a *App) updatesSettings(c *ui.Context, k *Tokens) {
 
 	if skipped := strings.TrimPrefix(strings.TrimSpace(a.Settings.SkippedVersion), "v"); skipped != "" {
 		ui.Row(c.Key("update-skipped")).Padding(10, 16).Gap(12).Radius(radiusControl).Border(1, k.Line).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "Skipped v"+skipped+" for background checks").FontSize(12.5).TextColor(k.Muted).Grow(1).Shrink(1)
-			if button(c, k, buttonGhost, "Clear", nil).Clicked() {
+			ui.Text(c, locales.UpdatesSkippedMsg(skipped)).FontSize(12.5).TextColor(k.Muted).Grow(1).Shrink(1)
+			if button(c, k, buttonGhost, locales.ActionClear(), nil).Clicked() {
 				next := a.Settings
 				next.SkippedVersion = ""
 				a.set.draft.SkippedVersion = ""
@@ -31,8 +32,8 @@ func (a *App) updatesSettings(c *ui.Context, k *Tokens) {
 
 	autoCheck := a.Settings.AutoCheckUpdates
 	if settingRow(c, k, "auto-check-updates", &autoCheck,
-		"Check for updates automatically",
-		"Checks shortly after launch and once a day in the background.").Changed() {
+		locales.UpdatesAutoCheckTitle(),
+		locales.UpdatesAutoCheckHelp()).Changed() {
 		next := a.Settings
 		next.AutoCheckUpdates = autoCheck
 		a.set.draft.AutoCheckUpdates = autoCheck
@@ -41,12 +42,12 @@ func (a *App) updatesSettings(c *ui.Context, k *Tokens) {
 
 	autoDownload := a.Settings.AutoDownloadUpdates
 	downloadOff := !a.Settings.AutoCheckUpdates || (u != nil && !u.CanInstall)
-	downloadHelp := "Downloads and installs updates found in the background; they apply on the next launch."
+	downloadHelp := locales.UpdatesAutoDownloadHelp()
 	if u != nil && !u.CanInstall && !u.Demo {
-		downloadHelp = "Available for writable installs (Windows installer, Linux tarball, macOS app)."
+		downloadHelp = locales.UpdatesAutoDownloadUnavailableHelp()
 	}
 	if settingRowDisabled(c, k, "auto-download-updates", &autoDownload,
-		"Download updates automatically", downloadHelp, downloadOff).Changed() {
+		locales.UpdatesAutoDownloadTitle(), downloadHelp, downloadOff).Changed() {
 		next := a.Settings
 		next.AutoDownloadUpdates = autoDownload
 		a.set.draft.AutoDownloadUpdates = autoDownload
@@ -55,8 +56,8 @@ func (a *App) updatesSettings(c *ui.Context, k *Tokens) {
 
 	pre := a.Settings.IncludePrereleases
 	if settingRow(c, k, "include-prereleases", &pre,
-		"Include prereleases",
-		"Offer release candidates and beta builds before final releases.").Changed() {
+		locales.UpdatesPrereleasesTitle(),
+		locales.UpdatesPrereleasesHelp()).Changed() {
 		next := a.Settings
 		next.IncludePrereleases = pre
 		a.set.draft.IncludePrereleases = pre
@@ -72,8 +73,8 @@ func (a *App) updateStatusCard(c *ui.Context, k *Tokens, u *updater.Updater) {
 	title := "AMDL " + updater.DisplayVersion(version)
 
 	if u == nil {
-		updateRow(c, k, updateGlyphIdle, title, "Ready to check for updates.", func() {
-			if button(c, k, buttonPlain, "Releases", nil).Clicked() {
+		updateRow(c, k, updateGlyphIdle, title, locales.UpdatesReady(), func() {
+			if button(c, k, buttonPlain, locales.ActionReleases(), nil).Clicked() {
 				a.Act.OpenURL(updater.ReleaseURL(updater.DefaultRepo, ""))
 			}
 		}, nil)
@@ -83,29 +84,29 @@ func (a *App) updateStatusCard(c *ui.Context, k *Tokens, u *updater.Updater) {
 	switch u.State {
 	case updater.PhaseChecking:
 		slow := waited(c, true, u.CheckedSince)
-		status := "Checking for updates…"
-		label := "Checking…"
+		status := locales.UpdatesChecking()
+		label := locales.UpdatesCheckingShort()
 		glyph := updateGlyphSpin
 		if !slow {
-			status = "Ready to check for updates."
-			label = "Check for updates"
+			status = locales.UpdatesReady()
+			label = locales.UpdatesCheckNow()
 			glyph = updateGlyphIdle
 		}
 		updateRow(c, k, glyph, title, status, func() {
-			buttonRoom(c, k, buttonPlain, label, "Check for updates", nil, true)
+			buttonRoom(c, k, buttonPlain, label, locales.UpdatesCheckNow(), nil, true)
 		}, nil)
 
 	case updater.PhaseUpToDate:
-		status := "Up to date"
+		status := locales.UpdatesUpToDate()
 		if !u.CheckedAt.IsZero() {
 			if c.Now().Sub(u.CheckedAt) < time.Minute {
-				status += " · checked just now"
+				status = locales.UpdatesUpToDateJustNow()
 			} else {
-				status += " · checked at " + format.Clock(u.CheckedAt)
+				status = locales.UpdatesUpToDateAt(format.Clock(u.CheckedAt))
 			}
 		}
 		updateRow(c, k, updateGlyphOK, title, status, func() {
-			if buttonRoom(c, k, buttonPlain, "Check for updates", "Check for updates", nil, false).Clicked() {
+			if buttonRoom(c, k, buttonPlain, locales.UpdatesCheckNow(), locales.UpdatesCheckNow(), nil, false).Clicked() {
 				u.CheckNow()
 			}
 		}, nil)
@@ -117,27 +118,31 @@ func (a *App) updateStatusCard(c *ui.Context, k *Tokens, u *updater.Updater) {
 			ver = rel.Version
 		}
 		skipped := ver != "" && strings.TrimPrefix(strings.TrimSpace(a.Settings.SkippedVersion), "v") == ver
-		status := "v" + ver + " is available"
-		if skipped {
-			status += " · skipped"
-		}
-		if !u.CanInstall {
-			status += " · update with your package manager or download the release"
+		var status string
+		switch {
+		case skipped && !u.CanInstall:
+			status = locales.UpdatesAvailableSkippedManual(ver)
+		case skipped:
+			status = locales.UpdatesAvailableSkipped(ver)
+		case !u.CanInstall:
+			status = locales.UpdatesAvailableManual(ver)
+		default:
+			status = locales.UpdatesAvailable(ver)
 		}
 		updateRow(c, k, updateGlyphNew, title, status, func() {
 			if u.CanInstall && rel != nil && rel.Install != nil {
-				if button(c, k, buttonPrimary, "Install update", nil).Clicked() {
+				if button(c, k, buttonPrimary, locales.UpdatesInstall(), nil).Clicked() {
 					u.Install()
 				}
-				if button(c, k, buttonPlain, "Release notes", nil).Clicked() {
+				if button(c, k, buttonPlain, locales.ActionReleaseNotes(), nil).Clicked() {
 					a.Act.OpenURL(u.ReleaseURL())
 				}
 			} else {
-				if button(c, k, buttonPrimary, "Open release", nil).Clicked() {
+				if button(c, k, buttonPrimary, locales.ActionOpenRelease(), nil).Clicked() {
 					a.Act.OpenURL(u.ReleaseURL())
 				}
 			}
-			if ver != "" && !skipped && button(c, k, buttonGhost, "Skip", nil).Clicked() {
+			if ver != "" && !skipped && button(c, k, buttonGhost, locales.ActionSkip(), nil).Clicked() {
 				next := a.Settings
 				next.SkippedVersion = ver
 				a.set.draft.SkippedVersion = ver
@@ -150,14 +155,14 @@ func (a *App) updateStatusCard(c *ui.Context, k *Tokens, u *updater.Updater) {
 		if u.Available != nil {
 			ver = u.Available.Version
 		}
-		status := "Downloading v" + ver + "…"
+		status := locales.UpdatesDownloading(ver)
 		frac := -1.0
 		if u.Total > 0 {
 			frac = min(max(float64(u.Downloaded)/float64(u.Total), 0), 1)
-			status = "Downloading v" + ver + " · " + format.Bytes(u.Downloaded) + " of " + format.Bytes(u.Total)
+			status = locales.UpdatesDownloadingProgress(ver, format.Bytes(u.Downloaded), format.Bytes(u.Total))
 		}
 		updateRow(c, k, updateGlyphSpin, title, status, func() {
-			if button(c, k, buttonGhost, "Cancel", nil).Clicked() {
+			if button(c, k, buttonGhost, locales.ActionCancel(), nil).Clicked() {
 				u.Cancel()
 			}
 		}, func() {
@@ -165,9 +170,9 @@ func (a *App) updateStatusCard(c *ui.Context, k *Tokens, u *updater.Updater) {
 		})
 
 	case updater.PhaseReadyToRestart:
-		status := "v" + u.Installed + " is installed · restart AMDL to finish updating"
+		status := locales.UpdatesInstalledRestart(u.Installed)
 		updateRow(c, k, updateGlyphOK, title, status, func() {
-			if button(c, k, buttonPrimary, "Restart now", nil).Clicked() {
+			if button(c, k, buttonPrimary, locales.UpdatesRestartNow(), nil).Clicked() {
 				u.Restart()
 			}
 		}, nil)
@@ -175,20 +180,20 @@ func (a *App) updateStatusCard(c *ui.Context, k *Tokens, u *updater.Updater) {
 	case updater.PhaseFailed:
 		status := u.Err
 		if status == "" {
-			status = "Could not check for updates."
+			status = locales.UpdatesCheckFailed()
 		}
 		updateRow(c, k, updateGlyphBad, title, status, func() {
 			switch {
 			case u.Available != nil && u.CanInstall && u.Available.Install != nil:
-				if button(c, k, buttonPlain, "Try again", nil).Clicked() {
+				if button(c, k, buttonPlain, locales.ActionTryAgain(), nil).Clicked() {
 					u.Install()
 				}
 			case u.CanCheck():
-				if button(c, k, buttonPlain, "Try again", nil).Clicked() {
+				if button(c, k, buttonPlain, locales.ActionTryAgain(), nil).Clicked() {
 					u.CheckNow()
 				}
 			}
-			if button(c, k, buttonGhost, "Releases", nil).Clicked() {
+			if button(c, k, buttonGhost, locales.ActionReleases(), nil).Clicked() {
 				a.Act.OpenURL(u.ReleaseURL())
 			}
 		}, nil)
@@ -197,20 +202,20 @@ func (a *App) updateStatusCard(c *ui.Context, k *Tokens, u *updater.Updater) {
 		var status string
 		switch {
 		case u.Demo:
-			status = "Automatic updates are unavailable in the demo."
+			status = locales.UpdatesDemoUnavailable()
 		case u.IsDev():
-			status = "Development build · automatic updates are unavailable."
+			status = locales.UpdatesDevUnavailable()
 		case !u.CanInstall:
-			status = "Installed outside a writable folder · checks notify you of new releases."
+			status = locales.UpdatesReadOnlyFolder()
 		default:
-			status = "Ready to check for updates."
+			status = locales.UpdatesReady()
 		}
 		updateRow(c, k, updateGlyphIdle, title, status, func() {
 			if u.CanCheck() {
-				if buttonRoom(c, k, buttonPlain, "Check for updates", "Check for updates", nil, false).Clicked() {
+				if buttonRoom(c, k, buttonPlain, locales.UpdatesCheckNow(), locales.UpdatesCheckNow(), nil, false).Clicked() {
 					u.CheckNow()
 				}
-			} else if button(c, k, buttonPlain, "Releases", nil).Clicked() {
+			} else if button(c, k, buttonPlain, locales.ActionReleases(), nil).Clicked() {
 				a.Act.OpenURL(u.ReleaseURL())
 			}
 		}, nil)

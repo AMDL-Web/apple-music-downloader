@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/format"
 )
@@ -106,19 +107,22 @@ func moleCard(c *ui.Context, k *Tokens, key string, span int, tile ui.Color, ic 
 
 // cardFoot is a card's last lines of detail, two at most.
 func cardFoot(c *ui.Context, k *Tokens, s string) {
-	ui.Text(c, s).Font(MonoFont).FontSize(11.5).FontWeight(500).LineHeight(1.45).TextColor(k.Muted).MaxLines(2).Ellipsis("…")
+	t := ui.Text(c, s).FontSize(11.5).FontWeight(500).FontFeatures("tnum").LineHeight(1.45).TextColor(k.Muted).MaxLines(2).Ellipsis("…")
+	if !isCJK(c) {
+		t.Font(MonoFont)
+	}
 }
 
 func (a *App) healthCard(c *ui.Context, k *Tokens, sv *store.Server, span int) ui.Element {
-	word, col, glow := "All good", k.OK, k.Accent
+	word, col, glow := locales.StatusAllGood(), k.OK, k.Accent
 	var problems []string
 	switch {
 	case sv.Health == nil:
-		word, col, glow = "Unreachable", k.Bad, k.Bad
+		word, col, glow = locales.StatusUnreachable(), k.Bad, k.Bad
 		problems = append(problems, sv.HealthErr)
 	default:
 		if sv.Health.DatabaseError != "" {
-			problems = append(problems, "database: "+sv.Health.DatabaseError)
+			problems = append(problems, locales.StatusDatabaseErr(sv.Health.DatabaseError))
 		}
 		if p := accountState(sv.Wrapper, sv.WrapperErr).problem; p != "" {
 			problems = append(problems, p)
@@ -126,24 +130,24 @@ func (a *App) healthCard(c *ui.Context, k *Tokens, sv *store.Server, span int) u
 		if sv.System != nil {
 			for _, t := range sv.System.Tools {
 				if !t.Available {
-					problems = append(problems, t.Name+" is missing")
+					problems = append(problems, locales.StatusToolMissing(t.Name))
 				}
 			}
 		}
 		if sv.Health.Status != "ok" || len(problems) > 0 {
-			word, col, glow = "Needs a look", k.Warn, k.Warn
+			word, col, glow = locales.StatusNeedsLook(), k.Warn, k.Warn
 		}
 	}
 	var chips []string
-	foot := "Database, wrapper and ffmpeg all answer"
+	foot := locales.StatusAllAnswer()
 	if sv.System != nil {
 		chips = []string{sv.System.Version, shortCommit(sv.System.Commit)}
-		foot += " · up " + uptime(sv.System.UptimeSeconds)
+		foot = locales.StatusAllAnswerUptime(uptime(sv.System.UptimeSeconds))
 	}
 	if len(problems) > 0 {
 		foot = strings.Join(problems, " · ")
 	}
-	return moleCard(c, k, "health", span, k.TileSystem, icCheck, "Server", col, chips, func() {
+	return moleCard(c, k, "health", span, k.TileSystem, icCheck, locales.SettingsNavServer(), col, chips, func() {
 		ui.Row(c).Gap(18).AlignItems(ui.Center).Children(func() {
 			display(c, word, 44).SingleLine()
 			ui.Spacer(c)
@@ -183,16 +187,16 @@ func planet(c *ui.Context, k *Tokens, glow ui.Color) {
 func (a *App) workersCard(c *ui.Context, k *Tokens, sv *store.Server, span int) ui.Element {
 	var chips []string
 	if sv.System != nil {
-		chips = []string{fmt.Sprintf("queue %d / %d", sv.System.Jobs.QueueDepth, sv.System.Jobs.QueueCapacity)}
+		chips = []string{locales.StatusQueueDepth(sv.System.Jobs.QueueDepth, sv.System.Jobs.QueueCapacity)}
 	}
-	return moleCard(c, k, "workers", span, k.TileQueue, icQueue, "Jobs", ui.Color{}, chips, func() {
+	return moleCard(c, k, "workers", span, k.TileQueue, icQueue, locales.SettingsNavJobs(), ui.Color{}, chips, func() {
 		if sv.System == nil {
 			bigValue(c, k, "—", "", 34)
-			cardFoot(c, k, "The backend did not say")
+			cardFoot(c, k, locales.SettingsLogsNoSay())
 			return
 		}
 		j := sv.System.Jobs
-		bigValue(c, k, fmt.Sprint(j.Active), fmt.Sprintf("of %d busy", j.Workers), 34)
+		bigValue(c, k, fmt.Sprint(j.Active), locales.StatusOfBusy(j.Workers), 34)
 		vals := make([]float64, len(sv.Active))
 		for i, v := range sv.Active {
 			vals[i] = float64(v) / float64(max(j.Workers, 1))
@@ -204,19 +208,19 @@ func (a *App) workersCard(c *ui.Context, k *Tokens, sv *store.Server, span int) 
 			ui.Box(c).Height(barsHeight)
 		}
 		p := sv.System.Pools
-		cardFoot(c, k, fmt.Sprintf("Pools %d download · %d decrypt · %d wrapper", p.Downloads, p.Decrypts, p.WrapperRequests))
+		cardFoot(c, k, locales.StatusPools(p.Downloads, p.Decrypts, p.WrapperRequests))
 	})
 }
 
 func (a *App) downloadedCard(c *ui.Context, k *Tokens, sv *store.Server, span int) ui.Element {
-	chips := []string{fmt.Sprintf("%d days", store.StatsDays)}
+	chips := []string{locales.StatusDays(store.StatsDays)}
 	if first := strs(a.Store.Config.Value("download.quality_priority")); len(first) > 0 {
-		chips = append([]string{codecName(first[0]) + " first"}, chips...)
+		chips = append([]string{locales.StatusCodecFirst(codecName(first[0]))}, chips...)
 	}
-	return moleCard(c, k, "downloaded", span, k.TileLibrary, icNote, "Quality", ui.Color{}, chips, func() {
+	return moleCard(c, k, "downloaded", span, k.TileLibrary, icNote, locales.SettingsNavQuality(), ui.Color{}, chips, func() {
 		if sv.Stats == nil {
 			bigValue(c, k, "—", "", 34)
-			cardFoot(c, k, "This backend keeps no statistics")
+			cardFoot(c, k, locales.StatusNoStats())
 			return
 		}
 		tracks, failed, written := 0, 0, int64(0)
@@ -227,15 +231,15 @@ func (a *App) downloadedCard(c *ui.Context, k *Tokens, sv *store.Server, span in
 			written += d.BytesWritten
 			top = max(top, d.TracksCompleted)
 		}
-		bigValue(c, k, fmt.Sprint(tracks), "tracks", 34)
+		bigValue(c, k, fmt.Sprint(tracks), locales.PanelTracksUnit(), 34)
 		vals := make([]float64, len(sv.Stats.Daily))
 		for i, d := range sv.Stats.Daily {
 			vals[i] = float64(d.TracksCompleted) / float64(top)
 		}
 		bars(c, k, vals, len(vals), k.TileLibrary)
-		foot := format.Bytes(written) + " written"
+		foot := locales.StatusWritten(format.Bytes(written))
 		if failed > 0 {
-			foot += " · " + plural(failed, "job") + " failed"
+			foot = locales.StatusWrittenFailed(format.Bytes(written), locales.CountJobs(failed))
 		}
 		cardFoot(c, k, foot)
 	})
@@ -282,10 +286,10 @@ func (a *App) filesCard(c *ui.Context, k *Tokens, sv *store.Server, span int) ui
 	if st != nil && st.TotalBytes > 0 {
 		total = format.Bytes(st.TotalBytes)
 	}
-	return moleCard(c, k, "files", span, k.TileDisk, icDisk, "Storage & files", ui.Color{}, []string{total}, func() {
+	return moleCard(c, k, "files", span, k.TileDisk, icDisk, locales.SettingsNavFiles(), ui.Color{}, []string{total}, func() {
 		if st == nil || st.Error != "" || st.TotalBytes == 0 {
 			bigValue(c, k, "—", "", 34)
-			why := "The backend did not say"
+			why := locales.SettingsLogsNoSay()
 			if st != nil && st.Error != "" {
 				why = st.Error
 			}
@@ -293,12 +297,12 @@ func (a *App) filesCard(c *ui.Context, k *Tokens, sv *store.Server, span int) ui
 			return
 		}
 		v, unit := format.Scale(float64(st.FreeBytes))
-		bigValue(c, k, format.Number(v, 2), unit+" free", 34)
+		bigValue(c, k, format.Number(v, 2), locales.PanelFreeUnit(unit), 34)
 		used := 1 - float64(st.FreeBytes)/float64(st.TotalBytes)
 		meter(c, k, used, 8)
-		foot := fmt.Sprintf("%s · %d%% used", st.Path, int(used*100+0.5))
+		foot := locales.StatusUsed(st.Path, int(used*100+0.5))
 		if t := sv.TempStorage(); t != nil && t.Error == "" && (t.TotalBytes != st.TotalBytes || t.FreeBytes != st.FreeBytes) {
-			foot += " · temporary folder " + format.Bytes(t.FreeBytes) + " free"
+			foot = locales.StatusTempFree(foot, format.Bytes(t.FreeBytes))
 		}
 		cardFoot(c, k, foot)
 	})
@@ -342,7 +346,7 @@ type account struct {
 // as the other clients say it.
 func accountState(w *client.WrapperStatus, err string) account {
 	if w == nil {
-		return account{word: "Unreachable", state: "No answer", kind: pillBad, icon: icCross, note: err, problem: "the wrapper does not answer"}
+		return account{word: locales.StatusUnreachable(), state: locales.StatusNoAnswer(), kind: pillBad, icon: icCross, note: err, problem: locales.StatusWrapperNoAnswer()}
 	}
 	st := wrapperWords(w)
 	st.problem, _ = w.Problem()
@@ -354,36 +358,36 @@ func wrapperWords(w *client.WrapperStatus) account {
 		switch m.Mode {
 		case "starting":
 			if d := m.Download; d != nil && d.TotalBytes > 0 {
-				return account{word: "Downloading", state: "Downloading", kind: pillWait, note: "wrapper-lite · " + sizeOf(d.DoneBytes, d.TotalBytes)}
+				return account{word: locales.SetupDownloading(), state: locales.SetupDownloading(), kind: pillWait, note: "wrapper-lite · " + sizeOf(d.DoneBytes, d.TotalBytes)}
 			}
-			return account{word: "Starting", state: "Booting", kind: pillWait}
+			return account{word: locales.StatusStarting(), state: locales.StatusBooting(), kind: pillWait}
 		case "login":
-			return account{word: "Logging in", state: "Logging in", kind: pillWait}
+			return account{word: locales.StatusLoggingIn(), state: locales.StatusLoggingIn(), kind: pillWait}
 		case "stopped":
-			return account{word: "Stopped", state: "Not running", kind: pillWarn, icon: icWarn, note: "Start it with amdl wrapper start"}
+			return account{word: locales.SetupStopped(), state: locales.SetupNotRunning(), kind: pillWarn, icon: icWarn, note: locales.StatusStartWrapperHint()}
 		case "failed":
-			note := "See amdl wrapper logs"
+			note := locales.StatusSeeWrapperLogs()
 			if m.LastError != "" {
 				note = m.LastError + " · amdl wrapper logs"
 			}
-			return account{word: "Failed", state: "Not running", kind: pillBad, icon: icCross, note: note}
+			return account{word: locales.QueueStatusFailed(), state: locales.SetupNotRunning(), kind: pillBad, icon: icCross, note: note}
 		}
 	}
 	switch {
 	case !w.Ready:
-		return account{word: "Starting", state: "Not ready", kind: pillWait, note: "The wrapper answers but is not ready yet"}
+		return account{word: locales.StatusStarting(), state: locales.StatusNotReady(), kind: pillWait, note: locales.StatusWrapperNotReady()}
 	case !w.LoggedIn:
-		note := "Log in on the wrapper's own machine"
+		note := locales.StatusLogInWrapperMachine()
 		if w.LoginSupported {
-			note = "Log in so downloads can be decrypted"
+			note = locales.StatusLogInToDecrypt()
 		}
-		return account{word: "Signed out", state: "No account", kind: pillWarn, icon: icWarn, note: note, signIn: w.LoginSupported}
+		return account{word: locales.StatusSignedOut(), state: locales.StatusNoAccount(), kind: pillWarn, icon: icWarn, note: note, signIn: w.LoginSupported}
 	}
-	note := "Signed in"
+	note := locales.StatusSignedIn()
 	if len(w.Regions) > 0 {
-		note = "Storefronts " + strings.ToUpper(strings.Join(w.Regions, ", "))
+		note = locales.StatusStorefronts(strings.ToUpper(strings.Join(w.Regions, ", ")))
 	}
-	return account{word: "Signed in", state: "Ready", kind: pillOK, icon: icCheck, note: note}
+	return account{word: locales.StatusSignedIn(), state: locales.SetupReady(), kind: pillOK, icon: icCheck, note: note}
 }
 
 // wrapperKind names the wrapper: one amdl runs here, or wrapper-manager or
@@ -394,9 +398,9 @@ func wrapperKind(w *client.WrapperStatus) string {
 		return ""
 	case w.Managed != nil:
 		if w.Managed.AccelFallback || w.Managed.Accel == "tcg" {
-			return "local wrapper · emulated"
+			return locales.StatusLocalWrapperEmulated()
 		}
-		return "local wrapper"
+		return locales.StatusLocalWrapper()
 	case w.LoginSupported:
 		return "wrapper-manager"
 	}
@@ -406,7 +410,7 @@ func wrapperKind(w *client.WrapperStatus) string {
 func (a *App) accountCard(c *ui.Context, k *Tokens, sv *store.Server, span int) ui.Element {
 	w := sv.Wrapper
 	st := accountState(w, sv.WrapperErr)
-	return moleCard(c, k, "account", span, k.TileSettings, icPerson, "Account", ui.Color{}, []string{wrapperKind(w)}, func() {
+	return moleCard(c, k, "account", span, k.TileSettings, icPerson, locales.SettingsNavAccount(), ui.Color{}, []string{wrapperKind(w)}, func() {
 		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 			display(c, st.word, 24).SingleLine()
 			pill(c, k, st.kind, st.icon, st.state)
@@ -420,7 +424,7 @@ func (a *App) accountCard(c *ui.Context, k *Tokens, sv *store.Server, span int) 
 					}
 					ui.Row(c.Key(acc.ID)).Height(28).PaddingX(10).Gap(7).Radius(radiusControl).Background(k.Raise2).Border(1, k.Line2).AlignItems(ui.Center).Children(func() {
 						ui.Box(c).Size(6, 6).Radius(radiusFull).Background(col)
-						mono(c, accountLabel(acc), 12).SingleLine().Ellipsis("…")
+						metaText(c, accountLabel(acc), 12).SingleLine().Ellipsis("…")
 					})
 				}
 			})
@@ -450,19 +454,19 @@ func syncCard(c *ui.Context, k *Tokens, sv *store.Server, span int) ui.Element {
 	l := sv.Sync
 	var chips []string
 	if l != nil && l.IntervalMinutes > 0 {
-		chips = []string{fmt.Sprintf("%d min", l.IntervalMinutes)}
+		chips = []string{locales.StatusIntervalMin(l.IntervalMinutes)}
 	}
-	return moleCard(c, k, "sync", span, k.TileSystem, icSync, "Library sync", ui.Color{}, chips, func() {
+	return moleCard(c, k, "sync", span, k.TileSystem, icSync, locales.SettingsNavLibrarySync(), ui.Color{}, chips, func() {
 		if l == nil {
 			display(c, "—", 24)
-			cardFoot(c, k, "This backend has no library sync")
+			cardFoot(c, k, locales.StatusNoLibrarySync())
 			return
 		}
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 			if l.Enabled {
-				display(c, "On", 24)
+				display(c, locales.StatusOn(), 24)
 			} else {
-				display(c, "Off", 24)
+				display(c, locales.StatusOff(), 24)
 			}
 		})
 		if l.Enabled {
@@ -477,12 +481,12 @@ func hooksCard(c *ui.Context, k *Tokens, sv *store.Server, span int) ui.Element 
 	if h != nil {
 		chips = []string{fmt.Sprint(len(h.Entries))}
 	}
-	return moleCard(c, k, "hooks", span, k.TileQueue, icLink, "Hooks", ui.Color{}, chips, func() {
+	return moleCard(c, k, "hooks", span, k.TileQueue, icLink, locales.SettingsNavHooks(), ui.Color{}, chips, func() {
 		if h == nil || len(h.Entries) == 0 || !h.Enabled {
-			display(c, "None", 24)
-			foot := "No hooks"
+			display(c, locales.StatusNone(), 24)
+			foot := locales.StatusNoHooks()
 			if h != nil && len(h.Entries) > 0 {
-				foot = "Hooks are switched off"
+				foot = locales.StatusHooksOff()
 			}
 			cardFoot(c, k, foot)
 			return
@@ -500,9 +504,9 @@ func hooksCard(c *ui.Context, k *Tokens, sv *store.Server, span int) ui.Element 
 			}
 		}
 		if ran > 0 {
-			display(c, fmt.Sprintf("%d ran", ran), 24)
+			display(c, locales.StatusRanCount(ran), 24)
 		} else {
-			display(c, "Idle", 24)
+			display(c, locales.StatusIdle(), 24)
 		}
 		if len(parts) == 0 {
 			names := make([]string, 0, len(h.Entries))
@@ -536,12 +540,5 @@ func shortCommit(s string) string {
 
 // uptime writes how long the backend has run: "19 min", "5 h", "3 days".
 func uptime(secs int64) string {
-	switch d := time.Duration(secs) * time.Second; {
-	case d < time.Hour:
-		return fmt.Sprintf("%d min", int(d.Minutes()))
-	case d < 48*time.Hour:
-		return fmt.Sprintf("%d h", int(d.Hours()))
-	default:
-		return fmt.Sprintf("%d days", int(d.Hours()/24))
-	}
+	return locales.FormatUptime(secs)
 }

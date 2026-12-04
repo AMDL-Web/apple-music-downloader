@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -100,7 +101,7 @@ func (a *App) dropZone(c *ui.Context, k *Tokens) {
 				ui.Box(c).Size(44, 44).Radius(radiusFull).Background(k.AccentSoft).Center().Children(func() {
 					ui.Icon(c, icLink).FontSize(22).TextColor(k.Accent)
 				})
-				ui.Text(c, "Drop to download").FontSize(15).FontWeight(650)
+				ui.Text(c, locales.HomeDropToDownload()).FontSize(15).FontWeight(650)
 			})
 	})
 }

@@ -4,6 +4,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/locales"
 )
 
 // loginForm is what the Account section's form holds between frames. The
@@ -52,14 +53,14 @@ func (a *App) accountSession(c *ui.Context, k *Tokens) {
 		ui.Row(c.Key("native-available")).Padding(10, 14).Gap(10).Radius(radiusControl).Background(k.AccentSoft).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, icLaptop).FontSize(16).TextColor(k.Accent)
 			ui.Column(c).Grow(1).Shrink(1).Gap(2).Children(func() {
-				ui.Text(c, "Native wrapper runtime available").FontSize(12.5).FontWeight(650)
-				note := "Run Apple Music decryption natively without QEMU — signed-in accounts migrate automatically."
+				ui.Text(c, locales.AccountNativeBannerTitle()).FontSize(12.5).FontWeight(650)
+				note := locales.AccountNativeBannerBody()
 				if a.Setup == nil || !a.Setup.NativeHost() || a.Act.Shared() != "" {
-					note += " Run amdl wrapper switch --native on the server host."
+					note += " " + locales.AccountNativeBannerHostHint()
 				}
 				ui.Text(c, note).FontSize(12).TextColor(k.Muted).LineHeight(1.45)
 			})
-			if a.Setup != nil && a.Setup.NativeHost() && a.Act.Shared() == "" && button(c, k, buttonPlain, "Switch to native…", nil).Clicked() {
+			if a.Setup != nil && a.Setup.NativeHost() && a.Act.Shared() == "" && button(c, k, buttonPlain, locales.ActionSwitchToNativeEllipsis(), nil).Clicked() {
 				a.showSection("connection")
 				a.set.switchNative = true
 			}
@@ -101,10 +102,10 @@ func (a *App) credentials(c *ui.Context, k *Tokens, another bool) {
 	f := &a.set.login
 	l := &a.Store.Login
 	wait := waited(c, l.Busy, l.Since)
-	ui.Text(c, "Log in with the Apple ID that has the Apple Music subscription").FontSize(13).FontWeight(600)
+	ui.Text(c, locales.AccountLoginPrompt()).FontSize(13).FontWeight(600)
 	ui.Row(c).Gap(8).Children(func() {
-		user := field(c, k, "apple-id", &f.user, "Apple ID", false).Disabled(wait)
-		box, pass := fieldBox(c, k, "password", &f.pass, "Password", false)
+		user := field(c, k, "apple-id", &f.user, locales.AccountAppleID(), false).Disabled(wait)
+		box, pass := fieldBox(c, k, "password", &f.pass, locales.AccountPassword(), false)
 		pass.Password().Disabled(wait)
 		box.Grow(1)
 		filled := f.user != "" && f.pass != ""
@@ -112,7 +113,7 @@ func (a *App) credentials(c *ui.Context, k *Tokens, another bool) {
 		// next one, or closes the form for one more account. Like the
 		// button's text, it shows once the step is slow, so an answer within
 		// a frame moves nothing; it sits before the button, which stays put.
-		if (wait || another) && button(c, k, buttonGhost, "Cancel", nil).Height(32).Clicked() {
+		if (wait || another) && button(c, k, buttonGhost, locales.ActionCancel(), nil).Height(32).Clicked() {
 			if l.Busy {
 				a.Store.CancelLogin()
 			} else {
@@ -120,11 +121,11 @@ func (a *App) credentials(c *ui.Context, k *Tokens, another bool) {
 				l.Err, l.Code = "", ""
 			}
 		}
-		text := "Log in"
+		text := locales.ActionLogIn()
 		if wait {
-			text = "Logging in…"
+			text = locales.ActionLoggingIn()
 		}
-		if (buttonRoom(c, k, buttonPrimary, text, "Logging in…", nil, !filled || wait).Height(32).Clicked() || pass.Submitted() || user.Submitted()) && filled && !l.Busy {
+		if (buttonRoom(c, k, buttonPrimary, text, locales.ActionLoggingIn(), nil, !filled || wait).Height(32).Clicked() || pass.Submitted() || user.Submitted()) && filled && !l.Busy {
 			a.Store.StartLogin(f.user, f.pass)
 			f.sent = true
 		}
@@ -135,27 +136,27 @@ func (a *App) codeStep(c *ui.Context, k *Tokens) {
 	f := &a.set.login
 	l := &a.Store.Login
 	wait := waited(c, l.Busy, l.Since)
-	ui.Text(c, "Enter the code Apple sent to your devices").FontSize(13).FontWeight(600)
+	ui.Text(c, locales.AccountCodePrompt()).FontSize(13).FontWeight(600)
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-		box, in := fieldBox(c, k, "code", &f.code, "6-digit code", true)
+		box, in := fieldBox(c, k, "code", &f.code, locales.AccountSixDigitCode(), true)
 		box.Grow(0).Width(160)
 		in.Disabled(wait)
-		text := "Verify"
+		text := locales.ActionVerify()
 		if wait {
-			text = "Verifying…"
+			text = locales.ActionVerifying()
 		}
 		ready := sixDigits(f.code)
-		if (buttonRoom(c, k, buttonPrimary, text, "Verifying…", nil, !ready || wait).Height(32).Clicked() || in.Submitted()) && ready && !l.Busy {
+		if (buttonRoom(c, k, buttonPrimary, text, locales.ActionVerifying(), nil, !ready || wait).Height(32).Clicked() || in.Submitted()) && ready && !l.Busy {
 			a.Store.SubmitCode(f.code)
 			f.sent = true
 		}
 		// While the code is checked, Cancel ends that check; either way the
 		// next login starts from the password.
-		again := "Start over"
+		again := locales.ActionStartOver()
 		if wait {
-			again = "Cancel"
+			again = locales.ActionCancel()
 		}
-		if buttonRoom(c, k, buttonGhost, again, "Start over", nil, false).Height(32).Clicked() {
+		if buttonRoom(c, k, buttonGhost, again, locales.ActionStartOver(), nil, false).Height(32).Clicked() {
 			a.Store.CancelLogin()
 			f.code = ""
 		}
@@ -169,8 +170,8 @@ func (a *App) signedIn(c *ui.Context, k *Tokens) {
 	l := &a.Store.Login
 	wait := waited(c, l.Busy, l.Since)
 	ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, "An account is logged in.").FontSize(13).Grow(1)
-		if buttonOff(c, k, buttonPlain, "Log out…", nil, wait).Clicked() {
+		ui.Text(c, locales.AccountLoggedIn()).FontSize(13).Grow(1)
+		if buttonOff(c, k, buttonPlain, locales.ActionLogOutEllipsis(), nil, wait).Clicked() {
 			f.logout, f.logoutAsk, f.logoutOpen = "", true, true
 		}
 	})
@@ -187,22 +188,22 @@ func (a *App) logoutDialog(c *ui.Context, k *Tokens) {
 	ui.DialogBase(c.Key("logout"), &f.logoutOpen, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.45))
 		panel.Width(440).Padding(padCard).Gap(12).Radius(radiusCard).Background(k.Raise).Border(1, k.Line2).Shadow(0, 18, 48, 0, ui.RGBA(0, 0, 0, 0.4))
-		title := "Log out of Apple Music?"
+		title := locales.AccountLogOutTitle()
 		if named {
-			title = "Log out " + f.logout + "?"
+			title = locales.AccountLogOutUserTitle(f.logout)
 		}
 		ui.Text(c, title).FontSize(15).FontWeight(650)
-		ui.Text(c, "Downloads stop until an account logs in again.").FontSize(12.5).TextColor(k.Muted)
+		ui.Text(c, locales.AccountLogOutBody()).FontSize(12.5).TextColor(k.Muted)
 		var submitted bool
 		if !named {
-			in := field(c, k, "logout-id", &f.logout, "Apple ID", false)
+			in := field(c, k, "logout-id", &f.logout, locales.AccountAppleID(), false)
 			submitted = in.Submitted()
 		}
 		ui.Row(c).Gap(8).Justify(ui.End).Padding(6, 0, 0, 0).Children(func() {
-			if button(c, k, buttonPlain, "Cancel", nil).Clicked() {
+			if button(c, k, buttonPlain, locales.ActionCancel(), nil).Clicked() {
 				f.logoutOpen = false
 			}
-			ok := buttonOff(c, k, buttonPrimary, "Log out", nil, f.logout == "")
+			ok := buttonOff(c, k, buttonPrimary, locales.ActionLogOut(), nil, f.logout == "")
 			ok.Background(k.Bad)
 			if (ok.Clicked() || submitted) && f.logout != "" {
 				a.Store.Logout(f.logout)
@@ -217,17 +218,17 @@ func (a *App) logoutDialog(c *ui.Context, k *Tokens) {
 func loginError(code, reason string) string {
 	switch code {
 	case "authentication_failed":
-		return "Apple did not accept the Apple ID, the password or the code."
+		return locales.LoginErrInvalid()
 	case "already_logged_in":
-		return "This account is already logged in."
+		return locales.LoginErrAlreadyIn()
 	case "login_pending":
-		return "A login for this account is already under way."
+		return locales.LoginErrInProgress()
 	case "login_not_found":
-		return "The login expired. Start again."
+		return locales.LoginErrExpired()
 	case "login_unsupported":
-		return "This wrapper logs in only on its own machine."
+		return locales.LoginErrLocalOnly()
 	case "wrapper_unavailable":
-		return "The local wrapper is stopped. Start it with amdl wrapper start."
+		return locales.LoginErrWrapperStopped()
 	}
 	return reason
 }

@@ -11,6 +11,7 @@ import (
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/updater"
 	"amdl/apps/desktop/internal/widgets"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/format"
 )
@@ -41,12 +42,12 @@ func (a *App) sidebar(c *ui.Context, k *Tokens, vib bool, w float32) {
 			// (sidebarToggle), which drags the window.
 			ui.Box(c).Height(controlsBand(c.TitleBar())).Margin(0, -10, -6, -10).DragWindow()
 			ui.Column(c).Gap(2).Children(func() {
-				a.navItem(c, k, ScreenHome, icHome, "Home", "")
-				a.navItem(c, k, ScreenQueue, icQueue, "Queue", countText(a.Store.Count(store.TabActive)))
+				a.navItem(c, k, ScreenHome, icHome, "home", locales.NavHome(), "")
+				a.navItem(c, k, ScreenQueue, icQueue, "queue", locales.NavQueue(), countText(a.Store.Count(store.TabActive)))
 				if a.Store.AppleLibraryOn() {
-					a.navItem(c, k, ScreenLibrary, icShelf, "Library", "")
+					a.navItem(c, k, ScreenLibrary, icShelf, "library", locales.NavLibrary(), "")
 				}
-				a.navItem(c, k, ScreenSettings, icSettings, "Settings", "")
+				a.navItem(c, k, ScreenSettings, icSettings, "settings", locales.NavSettings(), "")
 			})
 			ui.Spacer(c)
 			ui.Column(c).Children(func() {
@@ -93,9 +94,9 @@ const toggleSize = 28
 // opens and closes under it, as the system apps' does.
 func (a *App) sidebarToggle(c *ui.Context, k *Tokens) {
 	bar := c.TitleBar()
-	label := "Hide the sidebar"
+	label := locales.SidebarHide()
 	if !a.SidebarShown() {
-		label = "Show the sidebar"
+		label = locales.SidebarShow()
 	}
 	top := (controlsBand(bar) - toggleSize) / 2
 	b := ui.ButtonBase(c.Key("sidebar-toggle")).Size(toggleSize, toggleSize).Radius(radiusControl).Center().
@@ -165,9 +166,9 @@ func countText(n int) string {
 
 // navItem is a section of the sidebar: its icon bare, as Settings' own
 // navigation draws them, and its reading.
-func (a *App) navItem(c *ui.Context, k *Tokens, s Screen, ic *ui.SVG, name, reading string) {
+func (a *App) navItem(c *ui.Context, k *Tokens, s Screen, ic *ui.SVG, key, name, reading string) {
 	on := a.navScreen() == s
-	item := ui.ButtonBase(c.Key(name)).Height(30).PaddingX(10).Gap(10).Radius(radiusControl).AlignItems(ui.Center).Justify(ui.Start).Label(name)
+	item := ui.ButtonBase(c.Key(key)).Height(30).PaddingX(10).Gap(10).Radius(radiusControl).AlignItems(ui.Center).Justify(ui.Start).Label(name)
 	// Under the pointer a row takes the faint wash, selected the stronger
 	// one, so the two never look alike.
 	rest, hover := ui.Transparent, k.Wash
@@ -213,32 +214,32 @@ type serverStatus struct {
 }
 
 func (a *App) serverState(k *Tokens) serverStatus {
-	st := serverStatus{icon: icServer, word: "Live", tone: toneOK}
+	st := serverStatus{icon: icServer, word: locales.SidebarLive(), tone: toneOK}
 	switch a.Settings.Mode {
 	case mode.Remote:
 		st.host = hostOf(a.Settings.RemoteURL)
 	case mode.Standalone:
-		st.icon, st.host = icLaptop, "This computer"
+		st.icon, st.host = icLaptop, locales.SidebarThisComputer()
 		if a.Act.Shared() != "" {
-			st.word = "Shared"
+			st.word = locales.SidebarShared()
 		}
 	default:
-		st.host, st.word, st.tone = "Not connected", "Set up", toneBad
+		st.host, st.word, st.tone = locales.SidebarNotConnected(), locales.SidebarSetUp(), toneBad
 	}
 	switch {
 	case st.tone == toneBad:
 	case a.Act.StartErr() != "":
-		st.word, st.tone = "Did not start", toneBad
+		st.word, st.tone = locales.SidebarDidNotStart(), toneBad
 	case a.Act.Starting():
-		st.word, st.tone = "Starting…", toneWait
+		st.word, st.tone = locales.SidebarStarting(), toneWait
 	case a.Store.Conn.Phase == client.Offline:
-		st.word, st.tone = "Offline", toneBad
+		st.word, st.tone = locales.SidebarOffline(), toneBad
 	case a.Store.Conn.Phase == client.Connecting:
-		st.word, st.tone = "Connecting…", toneWait
+		st.word, st.tone = locales.SidebarConnecting(), toneWait
 	case slices.ContainsFunc(a.Store.Server.Accounts, func(acc client.Account) bool { return acc.NeedsLogin }):
-		st.word, st.tone = "Account needs login", toneWait
+		st.word, st.tone = locales.SidebarAccountNeedsLogin(), toneWait
 	case a.Store.Server.Health != nil && a.Store.Server.Health.Status != "ok":
-		st.word, st.tone = "Check", toneWait
+		st.word, st.tone = locales.SidebarCheck(), toneWait
 	}
 	st.fg, st.soft = k.OK, k.OKSoft
 	switch st.tone {
@@ -258,10 +259,10 @@ func (a *App) updateSlot(c *ui.Context, k *Tokens) {
 	if u == nil || !u.HasPrompt() {
 		return
 	}
-	title, sub := "Update available", ""
+	title, sub := locales.SidebarUpdateAvailable(), ""
 	if u.State == updater.PhaseReadyToRestart {
-		title = "Update ready"
-		sub = "Restart for v" + u.Installed
+		title = locales.SidebarUpdateReady()
+		sub = locales.SidebarRestartForVersion(u.Installed)
 	} else if u.Available != nil {
 		sub = "v" + u.Available.Version
 	}
@@ -278,7 +279,7 @@ func (a *App) updateSlot(c *ui.Context, k *Tokens) {
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
 			ui.Text(c, title).FontSize(12.5).FontWeight(600).SingleLine().Ellipsis("…")
 			if sub != "" {
-				mono(c, sub, 10.5).TextColor(k.Accent).SingleLine().Ellipsis("…")
+				metaText(c, sub, 10.5).TextColor(k.Accent).SingleLine().Ellipsis("…")
 			}
 		})
 	})
@@ -290,7 +291,7 @@ func (a *App) updateSlot(c *ui.Context, k *Tokens) {
 func (a *App) serverCard(c *ui.Context, k *Tokens) {
 	st := a.serverState(k)
 	card := ui.ButtonBase(c.Key("server")).Padding(9, 10).Gap(10).Radius(radiusControl).AlignItems(ui.Center).Justify(ui.Start).
-		Label("Connection settings")
+		Label(locales.SidebarConnectionSettings())
 	card.Background(sideFill(card, k, k.Wash, k.Track))
 	if card.Clicked() {
 		a.GoSettings("connection")
@@ -305,7 +306,7 @@ func (a *App) serverCard(c *ui.Context, k *Tokens) {
 			if st.tone != toneOK {
 				word = st.fg
 			}
-			mono(c, st.word, 10.5).TextColor(word).SingleLine()
+			metaText(c, st.word, 10.5).TextColor(word).SingleLine()
 		})
 	})
 }
@@ -350,7 +351,7 @@ func (a *App) nowSlot(c *ui.Context, k *Tokens) {
 func (a *App) nowCard(c *ui.Context, k *Tokens, j *store.Job) {
 	pal := jobPalette(j, false)
 	accent := AccentFor(pal, k)
-	card := ui.ButtonBase(c.Key("now")).Height(nowHeight).Padding(8).Gap(10).Radius(radiusControl).AlignItems(ui.Center).Justify(ui.Start).Label("Downloading now")
+	card := ui.ButtonBase(c.Key("now")).Height(nowHeight).Padding(8).Gap(10).Radius(radiusControl).AlignItems(ui.Center).Justify(ui.Start).Label(locales.SidebarDownloadingNow())
 	card.Background(sideFill(card, k, k.Wash, k.Track))
 	a.flySourceCard(card, "now:"+j.ID, radiusControl)
 	if card.Clicked() {
@@ -362,11 +363,11 @@ func (a *App) nowCard(c *ui.Context, k *Tokens, j *store.Job) {
 		a.flySourceCoverShown(cover, "now:"+j.ID, radiusInner)
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
 			ui.Text(c, j.Name()).FontSize(12).FontWeight(600).Ellipsis("…").SingleLine()
-			line := fmt.Sprintf("%d of %d", j.Done(), j.TotalItems)
+			line := locales.SidebarTracksProgress(j.Done(), j.TotalItems)
 			if sp := j.ShownSpeed(c.Now()); sp > 0 {
 				line += " · " + format.Rate(sp)
 			}
-			mono(c, line, 10.5).TextColor(k.Muted).Margin(0, 0, 4, 0)
+			metaText(c, line, 10.5).TextColor(k.Muted).Margin(0, 0, 4, 0)
 			al, resolving := a.jobAlbum(j)
 			widgets.AlbumBar{Album: al, Completed: k.OK, Skipped: k.Skip, Failed: k.Bad, Cancelled: k.Muted, Working: accent,
 				Live: k.Fg.Alpha(0.32), Track: k.Track, Resolving: resolving, Still: a.scrolling(c), Height: 3}.Show(c, "now-bar")
