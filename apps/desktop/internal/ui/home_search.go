@@ -1019,26 +1019,21 @@ func albumCount(ar *store.ArtistPages) string {
 	return plural(n, "release")
 }
 
-func artistActionLabel(include string, count int) string {
-	var base string
+func artistActionLabel(include string) string {
 	switch include {
 	case domain.ArtistIncludeAlbums:
-		base = "Download albums"
+		return "Download albums"
 	case domain.ArtistIncludeSingles:
-		base = "Download singles & EPs"
+		return "Download singles & EPs"
 	case domain.ArtistIncludeLive:
-		base = "Download live"
+		return "Download live"
 	case domain.ArtistIncludeCompilations:
-		base = "Download compilations"
+		return "Download compilations"
 	case domain.ArtistIncludeAppearsOn:
-		base = "Download appears on"
+		return "Download appears on"
 	default:
-		base = "Download all"
+		return "Download all"
 	}
-	if count > 0 {
-		return fmt.Sprintf("%s (%d)", base, count)
-	}
-	return base
 }
 
 // downloadAll renders the artist header download button following the currently
@@ -1066,8 +1061,8 @@ func (a *App) downloadAll(c *ui.Context, k *Tokens, ar *store.ArtistPages) {
 	}
 	hasAppearsOn := artistHasAppearsOn(ar)
 
-	primaryLabel := artistActionLabel(cur, curCount)
-	if button(c, k, buttonPlain, primaryLabel, icDown).Clicked() {
+	primaryLabel := artistActionLabel(cur)
+	if button(c, k, buttonPlain, primaryLabel, nil).Clicked() {
 		a.askArtistDownload(ar.Artist, cur, curCount, hasAppearsOn)
 	}
 }

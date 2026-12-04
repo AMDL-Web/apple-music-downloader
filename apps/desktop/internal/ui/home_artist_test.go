@@ -64,9 +64,9 @@ func TestArtistDownloadAllOffersThePartsOfTheDiscography(t *testing.T) {
 	a.FocusField()
 	tt.Frame()
 
-	// Primary button reflects the active shelf ("All" -> "Download all (73)") and opens confirmation.
-	if err := tt.Click("Download all (73)"); err != nil {
-		t.Fatalf("no primary split button: %v in %q", err, tt.Texts())
+	// Primary button reflects the active shelf ("All" -> "Download all") and opens confirmation.
+	if err := tt.Click("Download all"); err != nil {
+		t.Fatalf("no download button: %v in %q", err, tt.Texts())
 	}
 	tt.Frame()
 	if !a.artistConfirmOpen {
@@ -88,7 +88,7 @@ func TestArtistDownloadAllOffersThePartsOfTheDiscography(t *testing.T) {
 		return s.Search.Artist.Include == domain.ArtistIncludeSingles && !s.Search.Artist.Switching
 	})
 	tt.Frame()
-	if err := tt.Click("Download singles & EPs (60)"); err != nil {
+	if err := tt.Click("Download singles & EPs"); err != nil {
 		t.Fatalf("no singles download button: %v in %q", err, tt.Texts())
 	}
 	tt.Frame()
@@ -163,8 +163,8 @@ func TestArtistShelfPillsHideEmptyAndSyncSplitButton(t *testing.T) {
 		return s.Search.Artist.Include == domain.ArtistIncludeAlbums && !s.Search.Artist.Switching
 	})
 	tt.Frame()
-	if _, ok := tt.Find("Download albums (7)"); !ok {
-		t.Fatalf("expected download button to sync to Download albums (7), got %q", tt.Texts())
+	if _, ok := tt.Find("Download albums"); !ok {
+		t.Fatalf("expected download button to sync to Download albums, got %q", tt.Texts())
 	}
 
 	// Hovering a shelf pill does not show a count tooltip.
@@ -180,7 +180,7 @@ func TestArtistShelfPillsHideEmptyAndSyncSplitButton(t *testing.T) {
 
 	// Shelf pills sit below the download button, right-aligned, with their
 	// bottom edge aligned to the circular avatar's bottom edge.
-	dlRect, ok := tt.Find("Download albums (7)")
+	dlRect, ok := tt.Find("Download albums")
 	if !ok {
 		t.Fatalf("download button not found in %q", tt.Texts())
 	}
