@@ -1,6 +1,14 @@
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
+import {
+  GITHUB_RETRY_BASE_DELAY_MS,
+  GITHUB_RETRY_MAX_ATTEMPTS,
+  GITHUB_RETRY_MAX_DELAY_MS,
+  isRetryableHttpStatus,
+  parseRetryAfterMs,
+} from './common.mjs';
+
 export const AUTO_PR_LABEL = 'intake: auto-pr';
 export const AUTO_PR_BRANCH_PREFIX = 'intake/';
 export const AUTO_PR_BOT_LOGIN = 'lyjw131[bot]';
@@ -158,25 +166,59 @@ export function evaluateReviewGate({ pr, reviews = [], expectedHeadSha = '', app
   };
 }
 
-async function ghApi(url, { method = 'GET', token } = {}) {
-  const res = await fetch(url, {
-    method,
-    redirect: 'error',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: 'application/vnd.github+json',
-      'X-GitHub-Api-Version': '2022-11-28',
-      'User-Agent': 'amdl-review-gate/1.0',
-    },
-  });
-  const text = await res.text();
-  let data = null;
-  try {
-    data = text ? JSON.parse(text) : null;
-  } catch {
-    data = { raw: text };
+export async function ghApi(
+  url,
+  {
+    method = 'GET',
+    token,
+    maxAttempts = GITHUB_RETRY_MAX_ATTEMPTS,
+    baseRetryDelayMs = GITHUB_RETRY_BASE_DELAY_MS,
+    maxRetryDelayMs = GITHUB_RETRY_MAX_DELAY_MS,
+    timeoutMs = 30_000,
+    fetchImpl = globalThis.fetch,
+    sleepImpl = sleep,
+  } = {},
+) {
+  const attempts = Math.max(1, Number(maxAttempts) || GITHUB_RETRY_MAX_ATTEMPTS);
+
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      const res = await fetchImpl(url, {
+        method,
+        redirect: 'error',
+        signal: AbortSignal.timeout(timeoutMs),
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28',
+          'User-Agent': 'amdl-review-gate/1.0',
+        },
+      });
+      const retryAfter = res.headers?.get?.('retry-after') ?? null;
+      const text = await res.text();
+      if (!res.ok && attempt < attempts && isRetryableHttpStatus(res.status, retryAfter)) {
+        const retryAfterMs = parseRetryAfterMs(retryAfter, maxRetryDelayMs);
+        const backoffMs = Math.min(maxRetryDelayMs, baseRetryDelayMs * 2 ** (attempt - 1));
+        await sleepImpl(retryAfterMs ?? backoffMs);
+        continue;
+      }
+      let data = null;
+      try {
+        data = text ? JSON.parse(text) : null;
+      } catch {
+        data = { raw: text };
+      }
+      return { status: res.status, ok: res.ok, data };
+    } catch (err) {
+      if (attempt < attempts) {
+        const backoffMs = Math.min(maxRetryDelayMs, baseRetryDelayMs * 2 ** (attempt - 1));
+        await sleepImpl(backoffMs);
+        continue;
+      }
+      throw err;
+    }
   }
-  return { status: res.status, ok: res.ok, data };
+  throw new Error(`ghApi exhausted attempts for ${method} ${url}`);
 }
 
 async function listAllReviews(repo, prNumber, token) {

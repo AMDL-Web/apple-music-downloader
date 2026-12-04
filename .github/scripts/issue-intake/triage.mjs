@@ -83,7 +83,11 @@ export async function runTriage({
   }
 
   // Fetch authoritative live issue state and full comment thread
-  const issueRes = await githubRest(`/repos/${repoFullName}/issues/${issueNumber}`, { token: githubToken, fetchImpl });
+  const issueRes = await githubRest(`/repos/${repoFullName}/issues/${issueNumber}`, {
+    token: githubToken,
+    fetchImpl,
+    ...(sleepImpl ? { sleepImpl } : {}),
+  });
   if (issueRes.status === 404 || issueRes.status === 410) {
     return { verdict: 'ignore', reason: `Issue #${issueNumber} not found or deleted (HTTP ${issueRes.status}).`, shouldAnalyze: false, shouldPublish: false };
   }
@@ -109,7 +113,7 @@ export async function runTriage({
     return { verdict: 'ignore', reason: 'Issue carries intake: paused.', shouldAnalyze: false, shouldPublish: false };
   }
 
-  const comments = await listAllIssueComments(repoFullName, issueNumber, githubToken, fetchImpl);
+  const comments = await listAllIssueComments(repoFullName, issueNumber, githubToken, fetchImpl, sleepImpl);
   const botReplyCount = countBotReplies(comments);
   const latestHumanId = latestHumanCommentId(comments);
 

@@ -22,9 +22,11 @@ import {
   extractIssueImageUrls,
   fetchTrustedIssueImages,
   formatTelemetryFooter,
+  githubRest,
   hasExistingOpComment,
   isNoopFollowup,
   isRateLimitOrOverloadError,
+  isRetryableHttpStatus,
   parseAmcoreVersion,
   parseClosingIssues,
   parseRetryAfterMs,
@@ -47,6 +49,7 @@ import {
   extractPrVisualEvidence,
   isImmediateLivePr,
   isTrustedPrPreviewImageUrl,
+  postOpCommentIdempotent,
   publishIssueOutcome,
   publishPrMerged,
   publishReleaseCallbacks,
@@ -60,7 +63,7 @@ import {
   validateGoTestArgs,
 } from './sandbox-guard.mjs';
 import { validateCaseSummarySchema } from './session-store.mjs';
-import { evaluateReviewGate, isAutoIntakePr } from './review-gate.mjs';
+import { evaluateReviewGate, ghApi, isAutoIntakePr } from './review-gate.mjs';
 import { resolveAnalyzeTarget, runTriage } from './triage.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1637,4 +1640,253 @@ test('failover: vertexGenerateContent, triage, and Pi failover controller immedi
   assert.equal(preCtrl.usingFallback, true);
   assert.equal(preEnv.GOOGLE_CLOUD_PROJECT, 'big-proj');
   assert.equal(preEnv.GOOGLE_APPLICATION_CREDENTIALS, '/tmp/fallback.json');
+});
+
+test('resilience: githubRest, ghApi, idempotent comment POST, webhook retry, and missing-outcome non-locking behavior', async () => {
+  assert.equal(isRetryableHttpStatus(502), true);
+  assert.equal(isRetryableHttpStatus(503), true);
+  assert.equal(isRetryableHttpStatus(429), true);
+  assert.equal(isRetryableHttpStatus(403, '5'), true);
+  assert.equal(isRetryableHttpStatus(403, null), false);
+  assert.equal(isRetryableHttpStatus(404), false);
+
+  // 1. githubRest retries transient GET 502 / 429 (with Retry-After) / network errors
+  {
+    const sleeps = [];
+    let calls = 0;
+    const res = await githubRest('/repos/AMDL-Web/apple-music-downloader/issues/198', {
+      token: 'tok',
+      sleepImpl: async (ms) => sleeps.push(ms),
+      fetchImpl: async () => {
+        calls += 1;
+        if (calls === 1) return new Response('Bad Gateway', { status: 502 });
+        if (calls === 2) return new Response('Rate limited', { status: 429, headers: { 'retry-after': '3' } });
+        if (calls === 3) throw new TypeError('fetch failed');
+        return new Response(JSON.stringify({ number: 198 }), { status: 200 });
+      },
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.json?.number, 198);
+    assert.equal(calls, 4);
+    assert.deepEqual(sleeps, [1000, 3000, 4000]);
+  }
+
+  // 2. githubRest does NOT blindly retry non-idempotent POST by default, unless retryable: true
+  {
+    let defaultPostCalls = 0;
+    const res = await githubRest('/repos/AMDL-Web/apple-music-downloader/issues/198/comments', {
+      token: 'tok',
+      method: 'POST',
+      body: { body: 'hi' },
+      sleepImpl: async () => {},
+      fetchImpl: async () => {
+        defaultPostCalls += 1;
+        return new Response('Bad Gateway', { status: 502 });
+      },
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.status, 502);
+    assert.equal(defaultPostCalls, 1);
+
+    let retryablePostCalls = 0;
+    const labelRes = await githubRest('/repos/AMDL-Web/apple-music-downloader/issues/198/labels', {
+      token: 'tok',
+      method: 'POST',
+      retryable: true,
+      body: { labels: ['intake: waiting-user'] },
+      sleepImpl: async () => {},
+      fetchImpl: async () => {
+        retryablePostCalls += 1;
+        if (retryablePostCalls === 1) return new Response('Service Unavailable', { status: 503 });
+        return new Response(JSON.stringify([{ name: 'intake: waiting-user' }]), { status: 200 });
+      },
+    });
+    assert.equal(labelRes.ok, true);
+    assert.equal(retryablePostCalls, 2);
+  }
+
+  // 3. postOpCommentIdempotent: if first POST hits 502 after server actually committed, re-check prevents duplicate
+  {
+    const opId = 'deadbeef12345678';
+    const rendered = renderPublicComment('Verified response', 'reply', opId);
+    let postCalls = 0;
+    let listCalls = 0;
+    const recovered = await postOpCommentIdempotent({
+      repoFullName: REPO_FULL_NAME,
+      issueNumber: 198,
+      opKind: 'reply',
+      opId,
+      body: rendered,
+      token: 'tok',
+      sleepImpl: async () => {},
+      fetchImpl: async (_url, init = {}) => {
+        if ((init.method || 'GET').toUpperCase() === 'POST') {
+          postCalls += 1;
+          return new Response('Bad Gateway', { status: 502 });
+        }
+        listCalls += 1;
+        return new Response(
+          JSON.stringify([{ id: 555, user: { login: BOT_LOGIN }, body: rendered }]),
+          { status: 200 },
+        );
+      },
+    });
+    assert.equal(recovered.ok, true);
+    assert.equal(recovered.alreadyExists, true);
+    assert.equal(postCalls, 1);
+    assert.equal(listCalls, 1);
+  }
+
+  // 4. postOpCommentIdempotent: if comment did NOT commit after transient network error, retries POST once
+  {
+    const opId = 'cafebabe12345678';
+    const rendered = renderPublicComment('Verified response', 'reply', opId);
+    let postCalls = 0;
+    const retried = await postOpCommentIdempotent({
+      repoFullName: REPO_FULL_NAME,
+      issueNumber: 198,
+      opKind: 'reply',
+      opId,
+      body: rendered,
+      token: 'tok',
+      sleepImpl: async () => {},
+      fetchImpl: async (_url, init = {}) => {
+        if ((init.method || 'GET').toUpperCase() === 'POST') {
+          postCalls += 1;
+          if (postCalls === 1) throw new TypeError('socket hang up');
+          return new Response(JSON.stringify({ id: 888 }), { status: 201 });
+        }
+        return new Response(JSON.stringify([]), { status: 200 });
+      },
+    });
+    assert.equal(retried.ok, true);
+    assert.equal(retried.alreadyExists, false);
+    assert.equal(retried.commentId, 888);
+    assert.equal(postCalls, 2);
+  }
+
+  // 5. Missing analyze outcome MUST NOT lock the issue with `intake: needs-human`
+  {
+    const mutatingCalls = [];
+    const missing = await publishIssueOutcome({
+      issueNumber: 198,
+      outcomePayload: null,
+      triagePayload: null,
+      token: 'tok',
+      sleepImpl: async () => {},
+      fetchImpl: async (url, init = {}) => {
+        const method = (init.method || 'GET').toUpperCase();
+        if (method !== 'GET') mutatingCalls.push({ method, url: String(url) });
+        return new Response(
+          JSON.stringify({ number: 198, state: 'open', title: '[Feature]: desktop i18n', labels: [] }),
+          { status: 200 },
+        );
+      },
+    });
+    assert.equal(missing.action, 'analyze_missing_outcome');
+    assert.equal(missing.reasonCode, 'ANALYZE_MISSING_OUTCOME');
+    assert.deepEqual(missing.labels, { added: [], removed: [] });
+    assert.deepEqual(mutatingCalls, []);
+  }
+
+  // 6. dispatchT3HandoffWebhook retries 502/network errors and fails fast on 401
+  {
+    let hookCalls = 0;
+    const okHook = await dispatchT3HandoffWebhook({
+      webhookUrl: 'https://t3.example.test/webhook',
+      webhookSecret: 'sec',
+      payload: { opId: 'op-1' },
+      sleepImpl: async () => {},
+      fetchImpl: async () => {
+        hookCalls += 1;
+        if (hookCalls === 1) return new Response('Bad Gateway', { status: 502 });
+        if (hookCalls === 2) throw new Error('ETIMEDOUT');
+        return new Response('{"ok":true}', { status: 202 });
+      },
+    });
+    assert.equal(okHook.sent, true);
+    assert.equal(hookCalls, 3);
+
+    let authFailCalls = 0;
+    const badAuth = await dispatchT3HandoffWebhook({
+      webhookUrl: 'https://t3.example.test/webhook',
+      webhookSecret: 'sec',
+      payload: { opId: 'op-2' },
+      sleepImpl: async () => {},
+      fetchImpl: async () => {
+        authFailCalls += 1;
+        return new Response('Unauthorized', { status: 401 });
+      },
+    });
+    assert.equal(badAuth.sent, false);
+    assert.equal(badAuth.code, 'WEBHOOK_HTTP_401');
+    assert.equal(authFailCalls, 1);
+
+    let netFailCalls = 0;
+    const netFail = await dispatchT3HandoffWebhook({
+      webhookUrl: 'https://t3.example.test/webhook',
+      webhookSecret: 'sec',
+      payload: { opId: 'op-3' },
+      sleepImpl: async () => {},
+      fetchImpl: async () => {
+        netFailCalls += 1;
+        throw new Error('ECONNRESET');
+      },
+    });
+    assert.equal(netFail.sent, false);
+    assert.equal(netFail.code, 'WEBHOOK_NETWORK_ERROR');
+    assert.equal(netFailCalls, 3);
+  }
+
+  // 7. review-gate ghApi retries transient 502 / network errors and does not retry 404
+  {
+    let calls = 0;
+    const okRes = await ghApi('https://api.github.com/repos/AMDL-Web/apple-music-downloader/pulls/1', {
+      token: 'tok',
+      sleepImpl: async () => {},
+      fetchImpl: async () => {
+        calls += 1;
+        if (calls === 1) return new Response('Bad Gateway', { status: 502 });
+        if (calls === 2) throw new TypeError('network reset');
+        return new Response(JSON.stringify({ number: 1 }), { status: 200 });
+      },
+    });
+    assert.equal(okRes.ok, true);
+    assert.equal(calls, 3);
+
+    let notFoundCalls = 0;
+    const nfRes = await ghApi('https://api.github.com/repos/AMDL-Web/apple-music-downloader/pulls/99999', {
+      token: 'tok',
+      sleepImpl: async () => {},
+      fetchImpl: async () => {
+        notFoundCalls += 1;
+        return new Response('Not Found', { status: 404 });
+      },
+    });
+    assert.equal(nfRes.ok, false);
+    assert.equal(nfRes.status, 404);
+    assert.equal(notFoundCalls, 1);
+  }
+});
+
+test('workflows: issue-intake and do-not-merge guard upstream job results and buffer control-plane timeouts', () => {
+  const intakeYml = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'issue-intake.yml'), 'utf8');
+  const publishBlock = intakeYml.slice(intakeYml.indexOf('\n  publish:\n'), intakeYml.indexOf('\n  pr_merged:\n'));
+  assert.match(publishBlock, /needs\.triage\.result == 'success'/);
+  assert.match(publishBlock, /needs\.analyze\.result == 'success'/);
+  assert.doesNotMatch(publishBlock, /continue-on-error:\s*true/);
+  assert.match(publishBlock, /timeout-minutes:\s*15/);
+
+  const analyzeBlock = intakeYml.slice(intakeYml.indexOf('\n  analyze:\n'), intakeYml.indexOf('\n  publish:\n'));
+  assert.match(analyzeBlock, /needs\.triage\.result == 'success'/);
+  assert.match(analyzeBlock, /timeout-minutes:\s*25/);
+
+  const triageBlock = intakeYml.slice(intakeYml.indexOf('\n  triage:\n'), intakeYml.indexOf('\n  analyze:\n'));
+  assert.match(triageBlock, /timeout-minutes:\s*15/);
+
+  const dnmYml = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'do-not-merge.yml'), 'utf8');
+  assert.match(dnmYml, /timeout-minutes:\s*10/);
+
+  const dnmSyncYml = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'do-not-merge-review-sync.yml'), 'utf8');
+  assert.match(dnmSyncYml, /timeout-minutes:\s*10/);
 });
