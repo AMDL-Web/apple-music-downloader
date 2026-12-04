@@ -280,7 +280,7 @@ func TestDecryptLimitIsGlobalAndCanceledWaiterDoesNotEnter(t *testing.T) {
 	}
 	call := func(ctx context.Context, d *Downloader) error {
 		return d.downloadEnhancedCodec(ctx, domain.Job{ID: "job"}, &domain.JobItem{ID: "item"}, applemusic.Song{ID: "song"},
-			"alac", trackLyrics{}, nil, cfg.Download.TempDir+"/out.m4a", selected, &recordingReporter{}, func(domain.ItemStatus, string, func(*domain.ItemProgress)) {}, nil)
+			"alac", trackLyrics{}, nil, cfg.Download.TempDir+"/out.m4a", selected, nil, &recordingReporter{}, func(domain.ItemStatus, string, func(*domain.ItemProgress)) {}, nil)
 	}
 	firstDone := make(chan error, 1)
 	go func() { firstDone <- call(context.Background(), base.withConfig(cfg)) }()
@@ -350,11 +350,13 @@ func TestKeysAreFetchedDuringTheDownloadAndAwaitedBeforeDecrypting(t *testing.T)
 		media selectedDownloadMedia
 		err   error
 	}
+	keys := &keyPrefetch{}
+	defer keys.end()
 	downloaded := make(chan result, 1)
 	go func() {
 		media, err := d.downloadSelectedEnhancedMedia(context.Background(),
 			selectedDownloadMedia{info: selectedMediaInfo{MediaURI: server.URL, Keys: []string{"skd://k"}}, songID: "song"},
-			"alac", "job-keys", "out.m4a", &keyPrefetch{}, func(domain.ItemStatus, string, func(*domain.ItemProgress)) {})
+			"alac", "job-keys", "out.m4a", keys, func(domain.ItemStatus, string, func(*domain.ItemProgress)) {})
 		downloaded <- result{media, err}
 	}()
 	select {
@@ -382,7 +384,7 @@ func TestKeysAreFetchedDuringTheDownloadAndAwaitedBeforeDecrypting(t *testing.T)
 	decryptDone := make(chan error, 1)
 	go func() {
 		decryptDone <- d.downloadEnhancedCodec(context.Background(), domain.Job{ID: "job-keys"}, &domain.JobItem{ID: "item"},
-			applemusic.Song{ID: "song"}, "alac", trackLyrics{}, nil, cfg.Download.TempDir+"/out.m4a", got.media, &recordingReporter{},
+			applemusic.Song{ID: "song"}, "alac", trackLyrics{}, nil, cfg.Download.TempDir+"/out.m4a", got.media, keys, &recordingReporter{},
 			func(status domain.ItemStatus, message string, _ func(*domain.ItemProgress)) {
 				mu.Lock()
 				seen = append(seen, string(status)+": "+message)
@@ -592,6 +594,129 @@ func waitForPrefetches(t *testing.T, rec *prefetchRecorder, n int) {
 	synctest.Wait()
 	if got := len(rec.started()); got < n {
 		t.Fatalf("key prefetches = %d, want %d", got, n)
+	}
+}
+
+// Uncontended tracks with pre-warmed keys must not emit spurious
+// waiting_download or waiting_decrypt transitions between active stages.
+func TestUncontendedStagesSkipWaitingTransitions(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("media"))
+	}))
+	defer server.Close()
+
+	keysWarmed := make(chan struct{})
+	w := fakeDownloaderWrapper{keys: func(_ context.Context, _ string, _ []string, needed bool) error {
+		if !needed {
+			select {
+			case <-keysWarmed:
+			default:
+				close(keysWarmed)
+			}
+		}
+		return nil
+	}}
+	cfg := config.Default()
+	cfg.Download.TempDir = t.TempDir()
+	cfg.Download.MaxParallelDownloads = 2
+	d := (newTestDownloader(&Downloader{cfg: cfg, wrapper: w, http: server.Client()})).withConfig(cfg)
+	d.decryptLimit = limits.NewSemaphore(2)
+
+	var dlStatuses []domain.ItemStatus
+	keys := &keyPrefetch{}
+	defer keys.end()
+	got, err := d.downloadSelectedEnhancedMedia(
+		context.Background(),
+		selectedDownloadMedia{info: selectedMediaInfo{MediaURI: server.URL, Keys: []string{"skd://k"}}, songID: "song"},
+		"alac", "job-uncontended", "out.m4a", keys,
+		func(status domain.ItemStatus, _ string, _ func(*domain.ItemProgress)) {
+			dlStatuses = append(dlStatuses, status)
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer got.release()
+	if got.rawPath != "" {
+		defer func() { _ = os.Remove(got.rawPath) }()
+	}
+	if slices.Contains(dlStatuses, domain.ItemWaitingDownload) {
+		t.Fatalf("uncontended download published waiting_download: %v", dlStatuses)
+	}
+	if len(dlStatuses) == 0 || dlStatuses[0] != domain.ItemDownloading {
+		t.Fatalf("download statuses = %v, want first status downloading", dlStatuses)
+	}
+
+	// Wait for the background key prefetch to finish marking keys.warmed.
+	select {
+	case <-keysWarmed:
+	case <-time.After(time.Second):
+		t.Fatal("key prefetch did not complete")
+	}
+	deadline := time.Now().Add(time.Second)
+	for !keys.ready([]string{"skd://k"}) && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if !keys.ready([]string{"skd://k"}) {
+		t.Fatal("keyPrefetch never became ready after successful prefetch")
+	}
+
+	var decStatuses []domain.ItemStatus
+	// The bytes are not a real stream; reaching decrypt without waiting_decrypt
+	// is what this verifies.
+	_ = d.downloadEnhancedCodec(
+		context.Background(), domain.Job{ID: "job-uncontended"}, &domain.JobItem{ID: "item"},
+		applemusic.Song{ID: "song"}, "alac", trackLyrics{}, nil, cfg.Download.TempDir+"/out.m4a",
+		got, keys, &recordingReporter{},
+		func(status domain.ItemStatus, _ string, _ func(*domain.ItemProgress)) {
+			decStatuses = append(decStatuses, status)
+		}, nil,
+	)
+	if slices.Contains(decStatuses, domain.ItemWaitingDecrypt) {
+		t.Fatalf("uncontended decrypt with warmed keys published waiting_decrypt: %v", decStatuses)
+	}
+	if len(decStatuses) == 0 || decStatuses[0] != domain.ItemDecrypting {
+		t.Fatalf("decrypt statuses = %v, want first status decrypting", decStatuses)
+	}
+
+	// When the decrypt pool IS contended, waiting_decrypt must still be published
+	// even if keys are already warmed.
+	held, err := d.decryptLimit.Acquire(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	held2, err := d.decryptLimit.Acquire(context.Background())
+	if err != nil {
+		held()
+		t.Fatal(err)
+	}
+	contended := make(chan domain.ItemStatus, 8)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = d.downloadEnhancedCodec(
+			context.Background(), domain.Job{ID: "job-uncontended"}, &domain.JobItem{ID: "item2"},
+			applemusic.Song{ID: "song"}, "alac", trackLyrics{}, nil, cfg.Download.TempDir+"/out2.m4a",
+			got, keys, &recordingReporter{},
+			func(status domain.ItemStatus, _ string, _ func(*domain.ItemProgress)) {
+				contended <- status
+			}, nil,
+		)
+	}()
+	select {
+	case st := <-contended:
+		if st != domain.ItemWaitingDecrypt {
+			t.Fatalf("first contended decrypt status = %q, want waiting_decrypt", st)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("contended decrypt did not publish waiting_decrypt")
+	}
+	held()
+	held2()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("contended decrypt did not finish after slot release")
 	}
 }
 

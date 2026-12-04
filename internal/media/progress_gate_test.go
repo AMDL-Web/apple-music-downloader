@@ -203,15 +203,21 @@ func TestCoalescingNeverSwallowsStateTransitionsOrTheFinalValue(t *testing.T) {
 	if lastTerminal < 0 {
 		t.Fatal("the item never reached a terminal event")
 	}
-	// Every pipeline state must survive coalescing, including the two waiting
-	// states, which exist only to be seen.
+	// Every entered pipeline state must survive coalescing. Uncontended tracks
+	// with prefetched keys go straight through active stages without flashing
+	// waiting_download or waiting_decrypt.
 	for _, status := range []domain.ItemStatus{
-		domain.ItemResolving, domain.ItemWaitingDownload, domain.ItemDownloading,
-		domain.ItemWaitingDecrypt, domain.ItemDecrypting,
+		domain.ItemResolving, domain.ItemDownloading,
+		domain.ItemDecrypting,
 		domain.ItemRemuxing, domain.ItemSaving, domain.ItemTagging,
 	} {
 		if !seenStatuses[string(status)] {
 			t.Errorf("state %q was coalesced away; only progress within a state may be delayed", status)
+		}
+	}
+	for _, unexpected := range []domain.ItemStatus{domain.ItemWaitingDownload, domain.ItemWaitingDecrypt} {
+		if seenStatuses[string(unexpected)] {
+			t.Errorf("uncontended track unexpectedly emitted %q", unexpected)
 		}
 	}
 
@@ -289,6 +295,43 @@ func TestLastPublishedProgressMatchesFinalItemState(t *testing.T) {
 	}
 	if last.Progress.Download != 1 || last.Progress.Decrypt != 1 || !last.Progress.Saved {
 		t.Fatalf("last published snapshot = %+v, want a fully finished breakdown", last.Progress)
+	}
+}
+
+// When a track actually enters waiting_download or waiting_decrypt, the time
+// gate must publish those transitions immediately rather than withholding them.
+func TestCoalescingNeverSwallowsWaitingTransitions(t *testing.T) {
+	base := &recordingReporter{}
+	gate, _ := newTestGate(base, time.Hour)
+	run := &trackRun{
+		job:      domain.Job{ID: "job-1"},
+		item:     domain.JobItem{ID: "item-1", JobID: "job-1", Status: domain.ItemResolving},
+		base:     base,
+		reporter: gate,
+		gate:     gate,
+	}
+	set := run.stageSetter(context.Background())
+	set(domain.ItemResolving, "resolving", nil)
+	set(domain.ItemWaitingDownload, "waiting for download slot", nil)
+	set(domain.ItemDownloading, "downloading 10%", downloadProgress(100, 0.10))
+	set(domain.ItemDownloading, "downloading 20%", downloadProgress(200, 0.20)) // withheld by 1h gate
+	set(domain.ItemWaitingDecrypt, "waiting for decrypt slot", nil)
+	set(domain.ItemDecrypting, "decrypting", startDecrypt)
+
+	var phases []string
+	for _, ev := range base.events {
+		if ev.Type == eventItemProgress {
+			phases = append(phases, ev.Phase)
+		}
+	}
+	want := []string{"resolving", "waiting_download", "downloading", "waiting_decrypt", "decrypting"}
+	if len(phases) != len(want) {
+		t.Fatalf("phases = %v, want %v", phases, want)
+	}
+	for i := range want {
+		if phases[i] != want[i] {
+			t.Fatalf("phases[%d] = %q, want %q (all: %v)", i, phases[i], want[i], phases)
+		}
 	}
 }
 

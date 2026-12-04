@@ -96,7 +96,7 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 		if codec == "aac-lc" {
 			return struct{}{}, d.decryptAACLC(ctx, r.job, item, r.song, attempt.aacLC, r.lyrics, r.cover, attempt.outPath, r.reporter, set, &r.timings)
 		}
-		return struct{}{}, d.downloadEnhancedCodec(ctx, r.job, item, r.song, codec, r.lyrics, r.cover, attempt.outPath, attempt.enhanced, r.reporter, set, &r.timings)
+		return struct{}{}, d.downloadEnhancedCodec(ctx, r.job, item, r.song, codec, r.lyrics, r.cover, attempt.outPath, attempt.enhanced, &attempt.keys, r.reporter, set, &r.timings)
 	}, func(failure retryFailure) {
 		discardFailedOutput()
 		d.setRetryFailure(ctx, r.reporter, item, "decrypt", codecName, failure)
