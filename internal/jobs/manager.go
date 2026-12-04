@@ -81,11 +81,12 @@ type Manager struct {
 	// lifecycle makes worker shutdown observable. In particular, callers must
 	// not close the store or processor dependencies until Shutdown/Wait says
 	// every worker (including an in-flight ProcessJob) has returned.
-	lifecycleMu  sync.Mutex
-	started      bool
-	workerCancel context.CancelCauseFunc
-	workerDone   chan struct{}
-	workerWG     sync.WaitGroup
+	lifecycleMu   sync.Mutex
+	started       bool
+	startedAtomic atomic.Bool
+	workerCancel  context.CancelCauseFunc
+	workerDone    chan struct{}
+	workerWG      sync.WaitGroup
 }
 
 func NewManager(store *db.Store, hub *events.Hub, processor Processor, workers int, logger *slog.Logger) *Manager {
@@ -159,6 +160,16 @@ func (m *Manager) FinalizeInFlight(jobID string) bool {
 	return m.cancels[jobID] != nil || m.finalizing[jobID]
 }
 
+// HasActiveJobs reports whether the manager has any job actively running, or
+// has not been started yet (in which case callers should inspect the store
+// directly, e.g. in tests that seed running rows without starting workers).
+func (m *Manager) HasActiveJobs() bool {
+	if m == nil || !m.startedAtomic.Load() {
+		return true
+	}
+	return m.active.Load() > 0
+}
+
 // Start runs the worker pool, the picker and the resolver until Shutdown or
 // until ctx ends.
 func (m *Manager) Start(ctx context.Context) {
@@ -169,6 +180,7 @@ func (m *Manager) Start(ctx context.Context) {
 	}
 	workerCtx, cancel := context.WithCancelCause(ctx)
 	m.started = true
+	m.startedAtomic.Store(true)
 	m.workerCancel = cancel
 	m.workerWG.Add(m.workers + 2)
 	m.lifecycleMu.Unlock()

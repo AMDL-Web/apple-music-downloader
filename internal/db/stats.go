@@ -121,9 +121,11 @@ func (s *Store) Stats(ctx context.Context, now time.Time, days int) (Stats, erro
 
 // notLyricsItemSQL keeps run item i out of the track figures when its run
 // was a lyrics reset (its plan's scope is internal/jobs#ScopeLyrics): it
-// refreshed lyrics, it downloaded no track.
-const notLyricsItemSQL = `NOT EXISTS (SELECT 1 FROM runs r WHERE r.id = i.job_id AND r.plan <> '' AND json_valid(r.plan)
-	AND json_extract(r.plan, '$.scope') = 'lyrics')`
+// refreshed lyrics, it downloaded no track. Using a non-correlated NOT IN lets
+// SQLite evaluate json_extract(plan) once per run instead of once per item row;
+// runs.id is PRIMARY KEY NOT NULL so NOT IN has no NULL ambiguity.
+const notLyricsItemSQL = `i.job_id NOT IN (SELECT id FROM runs WHERE plan <> '' AND json_valid(plan)
+	AND json_extract(plan, '$.scope') = 'lyrics')`
 
 func (s *Store) statsTotals(ctx context.Context) (StatsTotals, error) {
 	completed, skipped, failed := string(domain.ItemCompleted), string(domain.ItemSkipped), string(domain.ItemFailed)

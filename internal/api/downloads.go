@@ -124,18 +124,13 @@ func (s *Server) listDownloads(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, "read event cursor", err)
 		return
 	}
-	jobs, total, err := s.store.ListJobs(r.Context(), filter)
+	jobs, counts, total, err := s.store.ListJobsWithCounts(r.Context(), filter)
 	if err != nil {
 		writeStoreError(w, "list jobs", err)
 		return
 	}
 	if err := s.fillProgress(r.Context(), jobs); err != nil {
 		writeStoreError(w, "read item progress", err)
-		return
-	}
-	counts, err := s.store.CountJobsByStatus(r.Context(), filter)
-	if err != nil {
-		writeStoreError(w, "count jobs", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

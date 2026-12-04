@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime/debug"
+	"time"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
@@ -121,6 +122,22 @@ type trackRun struct {
 	enriched bool
 	cover    []byte
 	lyrics   trackLyrics
+	timings  trackTimings
+}
+
+// trackTimings records per-stage wall durations for debug performance
+// telemetry emitted when a track finishes.
+type trackTimings struct {
+	startedAt    time.Time
+	resolve      time.Duration
+	selectStream time.Duration
+	enrich       time.Duration
+	keyWait      time.Duration
+	download     time.Duration
+	decrypt      time.Duration
+	verify       time.Duration
+	tag          time.Duration
+	commit       time.Duration
 }
 
 func (d *Downloader) newTrackRun(job domain.Job, item domain.JobItem, initial applemusic.Song, target trackTarget, metadata *trackMetadataResolver, reporter jobs.Reporter) *trackRun {
@@ -138,7 +155,11 @@ func (d *Downloader) newTrackRun(job domain.Job, item domain.JobItem, initial ap
 // record run, reports the slot's outcome. A panic anywhere in the pipeline
 // fails this item instead of the process.
 func (r *trackRun) run(ctx context.Context) (err error) {
-	defer r.output.release()
+	r.timings.startedAt = time.Now()
+	defer func() {
+		r.cover = nil
+		r.output.release()
+	}()
 	defer func() {
 		if p := recover(); p != nil {
 			logging.FromContext(ctx, r.d.logger).Error("track pipeline panicked",
@@ -192,6 +213,12 @@ func (r *trackRun) publish(ctx context.Context) {
 	r.lastStatus = r.item.Status
 	r.lastProgress = r.item.Progress
 	r.gate.emitted()
+	if pub, ok := r.base.(itemProgressPublisher); ok {
+		_ = pub.PublishItemProgress(ctx, &r.item, func() domain.Event {
+			return itemProgressEvent(r.job.ID, r.item)
+		})
+		return
+	}
 	_ = r.base.UpdateItem(ctx, &r.item)
 	_ = r.base.Event(ctx, itemProgressEvent(r.job.ID, r.item))
 }
@@ -236,15 +263,72 @@ func (r *trackRun) stageSetter(ctx context.Context) publishStage {
 
 func (r *trackRun) maxAttempts() int { return r.d.cfg.Download.MaxAttempts }
 
+// earlySkipPath returns the track's final output path before resolveMetadata
+// when it is already completely determined (a fixed path, or a non-extra
+// placed library track whose template does not name {Codec} or {Quality}) and
+// an existing file would be adopted rather than overwritten.
+func (t trackTarget) earlySkipPath(cfg config.Config, initial applemusic.Song) (string, bool) {
+	if t.replace || cfg.Download.OverwriteExisting {
+		return "", false
+	}
+	if t.fixedPath != "" {
+		return t.fixedPath, true
+	}
+	if t.placement == nil || t.extra {
+		return "", false
+	}
+	if fileNamesQuality(pathPattern(cfg, t.collectionType)) {
+		return "", false
+	}
+	return t.outputPath(cfg, initial, "", ""), true
+}
+
+func (r *trackRun) earlySkipPath() (string, bool) {
+	return r.target.earlySkipPath(r.d.cfg, r.initial)
+}
+
+// isAlreadyOnDisk reports whether this track qualifies for early skip-existing
+// and already has a file at its target path. Callers use it to omit already
+// downloaded tracks from batch metadata prefetches.
+func (r *trackRun) isAlreadyOnDisk() bool {
+	outPath, ok := r.earlySkipPath()
+	if !ok {
+		return false
+	}
+	_, exists := r.media.statOutput(outPath)
+	return exists
+}
+
 func (r *trackRun) process(ctx context.Context) error {
 	if r.lyricsOnly {
 		return r.refreshLyrics(ctx)
 	}
 	set := r.stageSetter(ctx)
+	// Fast skip-existing: when the target path is known from placement (or a
+	// fixed slot path) and a finished file is already on disk, adopt it before
+	// fetching per-track metadata, manifests, covers or lyrics.
+	if outPath, ok := r.earlySkipPath(); ok {
+		if _, exists := r.media.statOutput(outPath); exists {
+			r.song = r.initial
+			if r.slot == nil {
+				r.saveStandaloneCovers(ctx)
+			}
+			skipped, err := r.claimOutput(ctx, outPath, "")
+			if err != nil {
+				return err
+			}
+			r.output.release()
+			if skipped {
+				return nil
+			}
+		}
+	}
 	set(domain.ItemResolving, "resolving metadata", nil)
+	resolveStart := time.Now()
 	if err := r.resolveMetadata(ctx); err != nil {
 		return err
 	}
+	r.timings.resolve += time.Since(resolveStart)
 	r.saveStandaloneCovers(ctx)
 	if err := r.media.requireTools(ctx); err != nil {
 		return err
@@ -384,12 +468,14 @@ func (r *trackRun) enrich(ctx context.Context, resume func()) error {
 	if r.enriched {
 		return nil
 	}
+	start := time.Now()
 	if err := r.fetchCover(ctx); err != nil {
 		return err
 	}
 	if err := r.fetchLyrics(ctx); err != nil {
 		return err
 	}
+	r.timings.enrich += time.Since(start)
 	r.enriched = true
 	resume()
 	return nil

@@ -29,6 +29,10 @@ type Song struct {
 	ISRC             string
 	ContentRating    string
 	HasLyrics        bool
+	// PlainLyricsOnly is true when Apple explicitly reported hasLyrics=true
+	// and hasTimeSyncedLyrics=false, letting lyrics fetchers skip the
+	// syllable-lyrics 404 and request /lyrics directly.
+	PlainLyricsOnly bool
 	// AppleDigitalMaster is attributes.isAppleDigitalMaster.
 	AppleDigitalMaster bool
 	ArtworkURL         string
@@ -291,7 +295,7 @@ type songAttributes struct {
 	ISRC                 string            `json:"isrc"`
 	ContentRating        string            `json:"contentRating"`
 	IsAppleDigitalMaster bool              `json:"isAppleDigitalMaster"`
-	HasTimeSyncedLyrics  bool              `json:"hasTimeSyncedLyrics"`
+	HasTimeSyncedLyrics  *bool             `json:"hasTimeSyncedLyrics"`
 	HasLyrics            bool              `json:"hasLyrics"`
 	Artwork              artwork           `json:"artwork"`
 	ExtendedAssetURLs    extendedAssetURLs `json:"extendedAssetUrls"`

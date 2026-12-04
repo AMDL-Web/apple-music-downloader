@@ -208,22 +208,44 @@ type RecordRef struct {
 // by priority class then age: not paused, catalog state ok, no queued or
 // running run, and either unresolved or with a wanted, available track whose
 // slot is pending or failed and due at now.
+//
+// The query drives due-slot lookups from idx_files_due(audio_state, next_attempt_at)
+// via due_owners so completed libraries with zero due slots avoid per-record
+// correlated scans over files and tracks.
 func (s *Store) ListEligibleRecords(ctx context.Context, now time.Time) ([]RecordRef, error) {
 	stamp := formatTime(now)
-	rows, err := s.db.QueryContext(ctx, `SELECT 'album', a.id, a.priority, a.added_at FROM albums a
-			WHERE a.paused = 0 AND a.catalog_state = 'ok'
-			AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.resource_kind = 'album' AND r.resource_id = a.id AND r.status IN ('queued','running'))
-			AND (a.resolved_at IS NULL OR EXISTS (SELECT 1 FROM files f JOIN tracks t ON t.album_id = f.owner_id AND t.song_id = f.song_id
-				WHERE f.owner_kind = 'album' AND f.owner_id = a.id AND t.wanted = 1 AND t.availability = 'available'
-				AND (f.audio_state = 'pending' OR (f.audio_state = 'failed' AND (f.next_attempt_at IS NULL OR f.next_attempt_at <= ?)))))
-		UNION ALL
-		SELECT 'playlist', p.id, p.priority, p.added_at FROM playlists p
-			WHERE p.paused = 0 AND p.catalog_state = 'ok'
-			AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.resource_kind = 'playlist' AND r.resource_id = p.id AND r.status IN ('queued','running'))
-			AND (p.resolved_at IS NULL OR EXISTS (SELECT 1 FROM files f JOIN playlist_tracks t ON t.playlist_id = f.owner_id AND t.song_id = f.song_id
-				WHERE f.owner_kind = 'playlist' AND f.owner_id = p.id AND t.removed_at IS NULL AND t.availability = 'available'
-				AND (f.audio_state = 'pending' OR (f.audio_state = 'failed' AND (f.next_attempt_at IS NULL OR f.next_attempt_at <= ?)))))
-		ORDER BY 3, 4, 2`, stamp, stamp)
+	rows, err := s.db.QueryContext(ctx, `WITH due_owners(kind, id) AS (
+			SELECT DISTINCT f.owner_kind, f.owner_id FROM files f WHERE f.audio_state = 'pending'
+			UNION
+			SELECT DISTINCT f.owner_kind, f.owner_id FROM files f WHERE f.audio_state = 'failed' AND (f.next_attempt_at IS NULL OR f.next_attempt_at <= ?)
+		),
+		eligible(kind, id, priority, added_at) AS (
+			SELECT 'album', a.id, a.priority, a.added_at FROM albums a
+				WHERE a.paused = 0 AND a.catalog_state = 'ok' AND a.resolved_at IS NULL
+				AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.resource_kind = 'album' AND r.resource_id = a.id AND r.status IN ('queued','running'))
+			UNION
+			SELECT 'album', a.id, a.priority, a.added_at FROM due_owners d
+				JOIN albums a ON d.kind = 'album' AND a.id = d.id
+				WHERE a.paused = 0 AND a.catalog_state = 'ok'
+				AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.resource_kind = 'album' AND r.resource_id = a.id AND r.status IN ('queued','running'))
+				AND EXISTS (SELECT 1 FROM files f JOIN tracks t ON t.album_id = f.owner_id AND t.song_id = f.song_id
+					WHERE f.owner_kind = 'album' AND f.owner_id = a.id AND t.wanted = 1 AND t.availability = 'available'
+					AND (f.audio_state = 'pending' OR (f.audio_state = 'failed' AND (f.next_attempt_at IS NULL OR f.next_attempt_at <= ?))))
+			UNION
+			SELECT 'playlist', p.id, p.priority, p.added_at FROM playlists p
+				WHERE p.paused = 0 AND p.catalog_state = 'ok' AND p.resolved_at IS NULL
+				AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.resource_kind = 'playlist' AND r.resource_id = p.id AND r.status IN ('queued','running'))
+			UNION
+			SELECT 'playlist', p.id, p.priority, p.added_at FROM due_owners d
+				JOIN playlists p ON d.kind = 'playlist' AND p.id = d.id
+				WHERE p.paused = 0 AND p.catalog_state = 'ok'
+				AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.resource_kind = 'playlist' AND r.resource_id = p.id AND r.status IN ('queued','running'))
+				AND EXISTS (SELECT 1 FROM files f JOIN playlist_tracks t ON t.playlist_id = f.owner_id AND t.song_id = f.song_id
+					WHERE f.owner_kind = 'playlist' AND f.owner_id = p.id AND t.removed_at IS NULL AND t.availability = 'available'
+					AND (f.audio_state = 'pending' OR (f.audio_state = 'failed' AND (f.next_attempt_at IS NULL OR f.next_attempt_at <= ?))))
+		)
+		SELECT kind, id, priority, added_at FROM eligible
+		ORDER BY 3, 4, 2`, stamp, stamp, stamp)
 	if err != nil {
 		return nil, err
 	}

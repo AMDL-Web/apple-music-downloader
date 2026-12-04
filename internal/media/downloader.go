@@ -53,10 +53,14 @@ type Downloader struct {
 	downloadLimit *limits.Semaphore
 	decryptLimit  *limits.Semaphore
 	inFlightLimit *limits.Semaphore
+	commitLimit   *limits.Semaphore
 	requestGate   *limits.RequestGate
 	// deviceManifests is shared like the limiters above: a manifest one job
 	// asked the wrapper for serves every other job.
 	deviceManifests *deviceManifestCache
+	// lyricsTokens remembers recently validated media-user-tokens across jobs
+	// so genuine lyrics 404s avoid falling back to the wrapper twice.
+	lyricsTokens *lyricsTokenState
 	// simulatedOutputs is shared like the limiters above: what one simulated
 	// job committed counts as on disk for every later job.
 	simulatedOutputs *outputSet
@@ -105,6 +109,11 @@ func NewDownloader(store *config.Store, tokens *usertoken.Provider, catalog *app
 	return NewDownloaderFrom(store, tokens, catalog, wrapperClient, tools, logger)
 }
 
+// maxParallelCrossFSCommits bounds concurrent cross-filesystem file copies
+// from temp_dir to downloads_dir so spinning-disk/NAS volumes see sequential
+// writes instead of N-way seek thrashing.
+const maxParallelCrossFSCommits = 3
+
 // NewDownloaderFrom is NewDownloader over any Catalog and Wrapper, so tests
 // can run the real pipeline against fakes. A catalog that also answers
 // Apple's playback requests (as *applemusic.CatalogClient does) serves the
@@ -114,11 +123,14 @@ func NewDownloaderFrom(store *config.Store, tokens *usertoken.Provider, catalog 
 	cfg := store.Get()
 	d := &Downloader{
 		store: store, cfg: cfg, tokens: tokens, catalog: catalog, wrapper: wrapperClient, tools: tools,
-		http: newHTTPClient(), mp4: newMP4Processor(cfg), logger: logger,
+		http: newHTTPClientFor(cfg.Download.MaxParallelDownloads), mp4: newMP4Processor(cfg),
+		covers: newCoverCache(catalog), logger: logger,
 		downloadLimit:    limits.NewSemaphore(cfg.Download.MaxParallelDownloads),
 		decryptLimit:     limits.NewSemaphore(config.MaxParallelDecrypts),
 		inFlightLimit:    limits.NewSemaphore(cfg.Download.MaxParallelDownloads + config.MaxParallelDecrypts),
+		commitLimit:      limits.NewSemaphore(maxParallelCrossFSCommits),
 		deviceManifests:  newDeviceManifestCache(),
+		lyricsTokens:     newLyricsTokenState(),
 		simulatedOutputs: newOutputSet(),
 		background:       &sync.WaitGroup{},
 	}
@@ -164,9 +176,15 @@ func (d *Downloader) withConfig(cfg config.Config) *Downloader {
 	clone := *d
 	clone.cfg = cfg
 	clone.mp4 = newMP4Processor(cfg)
-	clone.covers = nil
 	clone.standaloneCoverState = nil
 	return &clone
+}
+
+// trackLookaheadLimit bounds how many track goroutines one job runs at once so
+// large playlists do not spawn hundreds of goroutines pinning covers and
+// queuing metadata requests far ahead of the download/decrypt pools.
+func (d *Downloader) trackLookaheadLimit() int {
+	return max(d.cfg.Download.MaxParallelDownloads+config.MaxParallelDecrypts+4, 8)
 }
 
 // ValidateRequest implements jobs.Processor: it parses url and checks that the

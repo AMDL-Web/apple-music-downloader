@@ -228,10 +228,11 @@
   font-weight: var(--w-medium);
 }
 
-/* Three a row at one width, so the groups line up. */
+/* Up to three a row at one width; 1 takes the full row and 2 or 4 split into
+   two columns so a group does not leave a lone trailing button. */
 .hook-preset-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--cols, 3), minmax(0, 1fr));
   gap: var(--s-2);
 }
 

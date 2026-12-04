@@ -246,7 +246,7 @@ func (p *MP4Processor) streamDecryptToFlatFile(
 // carries ffmpeg's own diagnostics, capped at maxToolDiagnosticBytes, because
 // it becomes the item's error and the only clue to what was wrong.
 func (p *MP4Processor) checkIntegrityFile(ctx context.Context, path string) error {
-	cmd := exec.CommandContext(ctx, p.cfg.Tools.FFmpeg, "-y", "-v", "error", "-i", path, "-c:a", "pcm_s16le", "-f", "null", "/dev/null")
+	cmd := exec.CommandContext(ctx, p.cfg.Tools.FFmpeg, "-nostdin", "-y", "-v", "error", "-threads", "1", "-i", path, "-c:a", "pcm_s16le", "-f", "null", "/dev/null")
 	sysproc.NoConsole(cmd)
 	out, err := cmd.CombinedOutput()
 	diagnostic := toolDiagnostic(out)

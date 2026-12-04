@@ -261,7 +261,7 @@ func (a *App) tileControl(c *ui.Context, k *Tokens, h client.SearchHit, shown bo
 			b.Tooltip(locales.ActionDownloadAgain())
 		}
 		look.interactive = true
-		look.check = b.AnimateWith("check", map[bool]float32{true: 0, false: 1}[pointed], 120*time.Millisecond, ui.EaseOut)
+		look.check = b.AnimateWith("check", pick[float32](pointed, 0, 1), 120*time.Millisecond, ui.EaseOut)
 		look.ok = k.OK
 	default:
 		b.Label(a.tileActionLabel(tileLabelDownload, h.Name))
@@ -321,7 +321,7 @@ func (m *markLook) show(b ui.Element, shown, wait bool) {
 	m.style(b)
 	m.op = 1
 	if wait {
-		m.op = b.AnimateWith("shown", map[bool]float32{true: 1, false: 0}[shown], 120*time.Millisecond, ui.EaseOut)
+		m.op = b.AnimateWith("shown", pick[float32](shown, 1, 0), 120*time.Millisecond, ui.EaseOut)
 	}
 	b.Opacity(m.op).Hidden(m.op < 0.01)
 }

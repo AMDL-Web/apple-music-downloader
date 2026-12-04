@@ -113,10 +113,11 @@ where in a file each sits:
   file.
 
 `full` decodes the whole track with ffmpeg. `quick` (default) checks every sample's
-position against the mdat boxes, parses every ALAC packet in Go down to its END element
-(what ffmpeg's decoder requires), and decodes only the first and last 5 seconds with
-ffmpeg. On a 24-bit/96 kHz ALAC track it costs a quarter to a third of the CPU of `full`;
-damage confined to the middle of an AAC or Dolby track passes it.
+position against the mdat boxes; for ALAC tracks it parses every ALAC packet in Go down to
+its END element (what ffmpeg's decoder requires), skipping the redundant ffmpeg ends decode;
+for AAC and Dolby tracks it decodes the first and last 5 seconds with ffmpeg (damage
+confined to the middle of a lossy track passes it). On a 24-bit/96 kHz ALAC track it costs
+a fraction of the CPU of `full`.
 
 A `quick` failure counts only once a full decode confirms it
 (`internal/media#Downloader.verifyStaged`). When the decode passes, the file is kept and

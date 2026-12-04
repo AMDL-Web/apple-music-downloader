@@ -360,11 +360,12 @@ download:
   check_integrity: true
   # enum: full, quick. How check_integrity checks each track; ignored when it is false.
   # full decodes the whole track with ffmpeg. quick costs a fraction of that CPU on hi-res ALAC: it checks
-  # that every sample lies inside the file's media data, that every ALAC packet parses and ends with a
-  # clean END element (the defect the ALAC repair fixes), and decodes only the first and last 5 seconds
-  # with ffmpeg. A quick failure is confirmed with a full decode before it counts; if the decode passes,
-  # the file is kept and an integrity_overruled event is recorded. Damage confined to the middle of an
-  # AAC or Dolby track passes quick. A change takes effect for newly started jobs, without a restart.
+  # that every sample lies inside the file's media data, parses every ALAC packet in Go down to its clean
+  # END element (the defect the ALAC repair fixes, without spawning ffmpeg for ALAC), and decodes the first
+  # and last 5 seconds with ffmpeg for AAC and Dolby tracks. A quick failure is confirmed with a full decode
+  # before it counts; if the decode passes, the file is kept and an integrity_overruled event is recorded.
+  # Damage confined to the middle of an AAC or Dolby track passes quick. A change takes effect for newly
+  # started jobs, without a restart.
   # Absent: quick. Default: quick.
   integrity_mode: "quick"
 

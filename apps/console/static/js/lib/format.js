@@ -446,6 +446,10 @@ export function darkArtColor(hex) {
 const darkArtText = (bg, text) =>
   parseHex(text) && luminance(text) > luminance(bg) && contrastRatio(bg, text) >= 4.5 ? `#${text}` : 'var(--on-art-light)';
 
+const ART_PALETTE_CAP = 512;
+const artPaletteCache = new Map();
+const paletteStyleCache = new WeakMap();
+
 /**
  * The palette to paint behind and over a job's artwork. With `motion` the
  * square motion asset's own palette is used; Apple pairs each asset with its
@@ -456,19 +460,31 @@ export function artPalette(job, motion = false) {
   if (!job) return null;
   const p = motion ? 'motion_artwork_' : 'artwork_';
   const bg = job[`${p}bg_color`];
+  if (!bg) return null;
+  const t1 = job[`${p}text_color1`] || '';
+  const t2 = job[`${p}text_color2`] || '';
+  const t3 = job[`${p}text_color3`] || '';
+  const key = `${bg}|${t1}|${t2}|${t3}`;
+  if (artPaletteCache.has(key)) return artPaletteCache.get(key);
   if (!parseHex(bg)) return null;
-  const texts = [1, 2, 3].map((n) => job[`${p}text_color${n}`]);
   const out = {
     bg: `#${bg}`,
-    text1: artTextColor(bg, texts[0]),
-    text2: artTextColor(bg, texts[1]),
-    text3: artTextColor(bg, texts[2]),
+    text1: artTextColor(bg, t1 || undefined),
+    text2: artTextColor(bg, t2 || undefined),
+    text3: artTextColor(bg, t3 || undefined),
   };
   const dark = darkArtColor(bg);
   if (dark) {
-    const [text1, text2, text3] = texts.map((t) => darkArtText(dark, t));
-    out.dark = { bg: `#${dark}`, text1, text2, text3 };
+    out.dark = Object.freeze({
+      bg: `#${dark}`,
+      text1: darkArtText(dark, t1 || undefined),
+      text2: darkArtText(dark, t2 || undefined),
+      text3: darkArtText(dark, t3 || undefined),
+    });
   }
+  Object.freeze(out);
+  if (artPaletteCache.size >= ART_PALETTE_CAP) artPaletteCache.delete(artPaletteCache.keys().next().value);
+  artPaletteCache.set(key, out);
   return out;
 }
 
@@ -479,9 +495,13 @@ export function artPalette(job, motion = false) {
  */
 export function paletteStyle(palette) {
   if (!palette) return undefined;
+  const cached = paletteStyleCache.get(palette);
+  if (cached) return cached;
   const d = palette.dark;
   const v = (k) => (d ? `light-dark(${palette[k]}, ${d[k]})` : palette[k]);
-  return { '--art-bg': v('bg'), '--art-t1': v('text1'), '--art-t2': v('text2'), '--art-t3': v('text3') };
+  const style = Object.freeze({ '--art-bg': v('bg'), '--art-t1': v('text1'), '--art-t2': v('text2'), '--art-t3': v('text3') });
+  paletteStyleCache.set(palette, style);
+  return style;
 }
 
 /** Year of an Apple release date ("2022-10-21" -> "2022"), or ''. */

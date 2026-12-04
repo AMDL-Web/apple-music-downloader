@@ -46,16 +46,42 @@ export function useQueueFacts(app) {
     };
   }, [stamp, app.epoch, app.recordsStamp]);
   const timer = useRef(null);
+  // Track each record's count-relevant signature (state + failure/missing flags)
+  // so track-by-track progress updates during an active run do not re-query all
+  // five summary endpoints every 1.5 s while the tab counts cannot have changed.
+  const seenRecords = useRef(new Map());
   useEffect(() => {
+    seenRecords.current.clear();
+  }, [app.epoch]);
+  useEffect(() => {
+    const recordSig = (r) => `${r.state || ''}|${r.tracks_failed || 0}|${r.tracks_given_up || 0}|${r.tracks_missing || 0}|${r.catalog_state || ''}`;
     const off = app.subscribeFeed((batch) => {
-      const news = batch.some(
-        (m) =>
-          m.type === 'resource_updated' ||
-          m.type === 'resource_deleted' ||
+      let news = false;
+      for (const m of batch) {
+        if (m.type === 'resource_updated') {
+          const r = m.resource;
+          if (!r || !r.id) {
+            news = true;
+            continue;
+          }
+          const k = `${m.resource_kind || 'album'}:${r.id}`;
+          const sig = recordSig(r);
+          if (seenRecords.current.get(k) !== sig) {
+            seenRecords.current.set(k, sig);
+            if (seenRecords.current.size > 2000) seenRecords.current.delete(seenRecords.current.keys().next().value);
+            news = true;
+          }
+        } else if (m.type === 'resource_deleted') {
+          if (m.resource_id) seenRecords.current.delete(`${m.resource_kind || 'album'}:${m.resource_id}`);
+          news = true;
+        } else if (
           m.type === 'download_deleted' ||
           (m.type === 'check_updated' && m.check && m.check.finished_at) ||
-          (m.type === 'download_upserted' && m.job && !m.job.resource && !['running'].includes(m.job.status)),
-      );
+          (m.type === 'download_upserted' && m.job && !m.job.resource && !['running'].includes(m.job.status))
+        ) {
+          news = true;
+        }
+      }
       // At most one read per REFRESH_MS while news keeps coming.
       if (!news || timer.current) return;
       timer.current = setTimeout(() => {

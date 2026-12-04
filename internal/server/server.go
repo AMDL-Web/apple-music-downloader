@@ -33,6 +33,7 @@ import (
 	"amdl/internal/librarysync"
 	"amdl/internal/logging"
 	"amdl/internal/media"
+	"amdl/internal/sysproc"
 	"amdl/internal/usertoken"
 	"amdl/internal/wrapper"
 	"amdl/internal/wrapperhost"
@@ -137,6 +138,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 	}
 	slog.SetDefault(logSystem.Logger)
 	logger := logSystem.Logger.With("component", "main")
+	if soft, limit, ok := sysproc.ApplyCgroupMemoryLimit(); ok {
+		logger.Info("applied cgroup memory limit", "soft_limit_bytes", soft, "cgroup_limit_bytes", limit)
+	}
 	defer func() {
 		if err != nil && !errors.Is(err, ErrRestart) {
 			logger.Error("amdl backend stopped on error", "error", err)

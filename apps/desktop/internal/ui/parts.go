@@ -302,6 +302,13 @@ func segmentedTips(c *ui.Context, k *Tokens, key string, selected *int, labels, 
 	return track, active
 }
 
+func pick[T any](cond bool, t, f T) T {
+	if cond {
+		return t
+	}
+	return f
+}
+
 // toggle is a switch in the design's look.
 func toggle(c *ui.Context, k *Tokens, key string, on *bool, name string) ui.Element {
 	sw := ui.SwitchBase(c.Key(key), on).Width(34).Height(20).Radius(radiusFull).Label(name)
@@ -311,7 +318,7 @@ func toggle(c *ui.Context, k *Tokens, key string, on *bool, name string) ui.Elem
 		track = k.Accent
 	}
 	sw.Background(sw.AnimateColor("track", track, ui.Snappy))
-	x := sw.AnimateTo("knob", map[bool]float32{true: 16, false: 2}[*on], ui.Snappy)
+	x := sw.AnimateTo("knob", pick[float32](*on, 16, 2), ui.Snappy)
 	sw.Cursor(ui.CursorPointer).Children(func() {
 		ui.Box(c).Size(16, 16).Radius(radiusFull).Background(ui.RGB(255, 255, 255)).Absolute().Top(2).Left(x)
 	})

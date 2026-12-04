@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"sync"
+	"time"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/domain"
@@ -154,10 +155,14 @@ type aacLCDownload struct {
 // still-encrypted stream into memory. Kept separate from decryptAACLC so a
 // decrypt-phase retry can reuse these bytes instead of re-hitting the CDN. The
 // in-flight permit is returned held, in releaseInFlight.
-func (d *Downloader) fetchAACLCMedia(ctx context.Context, job domain.Job, item *domain.JobItem, song applemusic.Song, reporter jobs.Reporter, set publishStage) (aacLCDownload, error) {
+func (d *Downloader) fetchAACLCMedia(ctx context.Context, job domain.Job, item *domain.JobItem, song applemusic.Song, reporter jobs.Reporter, set publishStage, timings *trackTimings) (aacLCDownload, error) {
 	backend := d.backend()
 	set(domain.ItemResolving, "requesting AAC-LC WebPlayback asset", nil)
+	selectStart := time.Now()
 	media, err := backend.resolveAACLC(ctx, song.ID)
+	if timings != nil {
+		timings.selectStream += time.Since(selectStart)
+	}
 	if err != nil {
 		return aacLCDownload{}, err
 	}
@@ -177,6 +182,7 @@ func (d *Downloader) fetchAACLCMedia(ctx context.Context, job domain.Job, item *
 		return aacLCDownload{}, err
 	}
 	set(domain.ItemDownloading, "downloading encrypted AAC-LC media", startDownload)
+	dlStart := time.Now()
 	encrypted, err := func() (encryptedMedia, error) {
 		defer releaseDownload()
 		return backend.fetch(ctx, fetchRequest{
@@ -189,6 +195,9 @@ func (d *Downloader) fetchAACLCMedia(ctx context.Context, job domain.Job, item *
 			}
 		})
 	}()
+	if timings != nil {
+		timings.download += time.Since(dlStart)
+	}
 	if err != nil {
 		releaseInFlight()
 		return aacLCDownload{}, fmt.Errorf("download encrypted AAC-LC media: %w", err)
@@ -198,11 +207,10 @@ func (d *Downloader) fetchAACLCMedia(ctx context.Context, job domain.Job, item *
 }
 
 // decryptAACLC takes the already-downloaded encrypted bytes from
-// fetchAACLCMedia, acquires the license, decrypts straight into ffmpeg and
-// finalizes the file. On retry this re-runs without downloading media again.
-// Gowidevine still retains the decoded media boxes until it has emitted the
-// track.
-func (d *Downloader) decryptAACLC(ctx context.Context, job domain.Job, item *domain.JobItem, song applemusic.Song, download aacLCDownload, lyrics trackLyrics, cover []byte, outPath string, reporter jobs.Reporter, set publishStage) error {
+// fetchAACLCMedia, acquires the license before claiming a CPU decrypt slot,
+// decrypts straight into ffmpeg and finalizes the file. On retry this re-runs
+// without downloading media again.
+func (d *Downloader) decryptAACLC(ctx context.Context, job domain.Job, item *domain.JobItem, song applemusic.Song, download aacLCDownload, lyrics trackLyrics, cover []byte, outPath string, reporter jobs.Reporter, set publishStage, timings *trackTimings) error {
 	backend := d.backend()
 	// Flatten, verify, and tag on temp storage, then move the finished file to
 	// its final path, same as downloadEnhancedCodec (see finalizeToOutput).
@@ -217,24 +225,37 @@ func (d *Downloader) decryptAACLC(ctx context.Context, job domain.Job, item *dom
 	}
 	defer closeInput()
 
+	// Acquire the Widevine license over the network BEFORE claiming a CPU
+	// decrypt slot so network latency never holds back parallel decryptions.
+	set(domain.ItemWaitingDecrypt, "acquiring Widevine license", nil)
+	keyStart := time.Now()
+	aacLCKeys, err := backend.prepareAACLCKeys(ctx, song.ID, download.media)
+	if timings != nil {
+		timings.keyWait += time.Since(keyStart)
+	}
+	if err != nil {
+		return err
+	}
+
 	set(domain.ItemWaitingDecrypt, "waiting for decrypt slot", nil)
 	releaseDecrypt, err := d.decryptLimit.Acquire(ctx)
 	if err != nil {
 		return err
 	}
-	set(domain.ItemDecrypting, "acquiring Widevine license", startDecrypt)
+	set(domain.ItemDecrypting, "decrypting AAC-LC", startDecrypt)
 	// afterInput is the successful producer boundary, while this defer covers
-	// license, producer, stdin, ffmpeg-start, and cancellation failures. Keep a
-	// local once even though Semaphore's release is itself idempotent: ownership
-	// is explicit here and future limiter implementations cannot over-release.
+	// producer, stdin, ffmpeg-start, and cancellation failures. Keep a local
+	// once even though Semaphore's release is itself idempotent: ownership is
+	// explicit here and future limiter implementations cannot over-release.
 	var releaseDecryptOnce sync.Once
 	releaseDecryptPermit := func() { releaseDecryptOnce.Do(releaseDecrypt) }
 	defer releaseDecryptPermit()
+	decStart := time.Now()
 	err = backend.decrypt(ctx, decryptRequest{
-		codec: "aac-lc", songID: song.ID, input: input, size: inputSize, staged: staged, aacLC: download.media,
+		codec: "aac-lc", songID: song.ID, input: input, size: inputSize, staged: staged, aacLC: download.media, aacLCKeys: aacLCKeys,
 	}, decryptHooks{
-		// AAC-LC decrypts in one gowidevine pass with no intermediate byte count
-		// to report, so the decrypt meter jumps straight from 0 to 1 at the
+		// AAC-LC decrypts in one pass with no intermediate byte count to
+		// report, so the decrypt meter jumps straight from 0 to 1 at the
 		// remux boundary below rather than sweeping.
 		ready: func() { set(domain.ItemDecrypting, "decrypting AAC-LC", nil) },
 		afterInput: func() {
@@ -246,6 +267,9 @@ func (d *Downloader) decryptAACLC(ctx context.Context, job domain.Job, item *dom
 			set(domain.ItemRemuxing, "remuxing AAC-LC", decryptFrac(1))
 		},
 	})
+	if timings != nil {
+		timings.decrypt += time.Since(decStart)
+	}
 	if err != nil {
 		return err
 	}
@@ -256,7 +280,8 @@ func (d *Downloader) decryptAACLC(ctx context.Context, job domain.Job, item *dom
 	// WebPlayback asset has no udta box, so tagging would otherwise fail.
 	return d.finalizeTrackOutput(ctx, backend, trackOutput{
 		job: job, item: item, reporter: reporter, song: song, codec: "aac-lc",
-		lyrics: lyrics, cover: cover, staged: staged, outPath: outPath,
-		labels: aacLCOutputLabels,
+		quality: aacLCQualityLabel,
+		lyrics:  lyrics, cover: cover, staged: staged, outPath: outPath,
+		labels: aacLCOutputLabels, timings: timings,
 	}, set)
 }

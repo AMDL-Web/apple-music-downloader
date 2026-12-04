@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"amdl/internal/domain"
 	"amdl/internal/logging"
@@ -93,9 +94,9 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 		attempts := clampAttempts(maxAttempts)
 		d.setItemAttempt(ctx, r.reporter, item, "decrypt", n, attempts, fmt.Sprintf("Decrypting %s (%d/%d)", codecName, n, attempts))
 		if codec == "aac-lc" {
-			return struct{}{}, d.decryptAACLC(ctx, r.job, item, r.song, attempt.aacLC, r.lyrics, r.cover, attempt.outPath, r.reporter, set)
+			return struct{}{}, d.decryptAACLC(ctx, r.job, item, r.song, attempt.aacLC, r.lyrics, r.cover, attempt.outPath, r.reporter, set, &r.timings)
 		}
-		return struct{}{}, d.downloadEnhancedCodec(ctx, r.job, item, r.song, codec, r.lyrics, r.cover, attempt.outPath, attempt.enhanced, r.reporter, set)
+		return struct{}{}, d.downloadEnhancedCodec(ctx, r.job, item, r.song, codec, r.lyrics, r.cover, attempt.outPath, attempt.enhanced, r.reporter, set, &r.timings)
 	}, func(failure retryFailure) {
 		discardFailedOutput()
 		d.setRetryFailure(ctx, r.reporter, item, "decrypt", codecName, failure)
@@ -147,6 +148,22 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 			"item_id", item.ID, "adam_id", item.AdamID, "title", item.Title,
 			"codec", codec, "fallback_from", fallbackCodec(codecs, index))
 	}
+	if !r.timings.startedAt.IsZero() {
+		logging.FromContext(ctx, d.logger).Debug("track timings",
+			"job_id", r.job.ID, "item_id", item.ID, "adam_id", item.AdamID,
+			"codec", codec, "bytes", item.FileSize,
+			"total_ms", time.Since(r.timings.startedAt).Milliseconds(),
+			"resolve_ms", r.timings.resolve.Milliseconds(),
+			"select_ms", r.timings.selectStream.Milliseconds(),
+			"enrich_ms", r.timings.enrich.Milliseconds(),
+			"key_wait_ms", r.timings.keyWait.Milliseconds(),
+			"download_ms", r.timings.download.Milliseconds(),
+			"decrypt_ms", r.timings.decrypt.Milliseconds(),
+			"verify_ms", r.timings.verify.Milliseconds(),
+			"tag_ms", r.timings.tag.Milliseconds(),
+			"commit_ms", r.timings.commit.Milliseconds())
+	}
+	r.cover = nil
 	r.output.release()
 	return true, nil
 }
@@ -173,15 +190,37 @@ func (r *trackRun) fetch(ctx context.Context, attempt *codecAttempt, n int, set 
 		}); err != nil {
 			return err
 		}
-		download, err := d.fetchAACLCMedia(ctx, r.job, item, r.song, r.reporter, set)
+		download, err := d.fetchAACLCMedia(ctx, r.job, item, r.song, r.reporter, set, &r.timings)
 		if err != nil {
 			return err
 		}
 		attempt.aacLC = download
 		return nil
 	}
+	// When the output path does not depend on codec/quality (the default
+	// template on playlists/stations where early placement skip did not run)
+	// and an existing file would be adopted, check disk BEFORE requesting the
+	// device manifest (/m3u8) or HLS playlists.
+	if !r.target.replace && !d.cfg.Download.OverwriteExisting &&
+		(r.target.fixedPath != "" || (!r.target.extra && !fileNamesQuality(pathPattern(d.cfg, r.target.collectionType)))) {
+		prePath := r.target.outputPath(d.cfg, r.song, attempt.codec, "")
+		if _, exists := r.media.statOutput(prePath); exists {
+			prevCodec := item.Codec
+			item.Codec = ""
+			skip, err := r.claimOutput(ctx, prePath, "")
+			if skip || err != nil {
+				attempt.outPath = prePath
+				attempt.skipped = skip
+				return err
+			}
+			r.output.release()
+			item.Codec = prevCodec
+		}
+	}
 	d.setItemAttempt(ctx, r.reporter, item, "download", n, attempts, fmt.Sprintf("Selecting %s (%d/%d)", codecName, n, attempts))
+	selectStart := time.Now()
 	selected, err := d.selectEnhancedMedia(ctx, r.job, item, r.song, attempt.codec, r.reporter, set)
+	r.timings.selectStream += time.Since(selectStart)
 	if err != nil {
 		return err
 	}
@@ -196,7 +235,9 @@ func (r *trackRun) fetch(ctx context.Context, attempt *codecAttempt, n int, set 
 	}); err != nil {
 		return err
 	}
+	dlStart := time.Now()
 	selected, err = d.downloadSelectedEnhancedMedia(ctx, selected, attempt.codec, r.owner, attempt.outPath, &attempt.keys, set)
+	r.timings.download += time.Since(dlStart)
 	if err != nil {
 		return err
 	}

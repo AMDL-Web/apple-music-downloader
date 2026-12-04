@@ -10,8 +10,10 @@ import (
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
+	"amdl/internal/limits"
 	"amdl/internal/wrapper"
 
+	"github.com/AMDL-Web/amcore-go/widevine"
 	"github.com/zhaarey/go-mp4tag"
 )
 
@@ -26,6 +28,9 @@ type mediaBackend interface {
 	coverArt(ctx context.Context, urls []string, format, size string) ([]byte, error)
 	// lyrics fetches the raw TTML document for a song.
 	lyrics(ctx context.Context, songID string, opts wrapper.LyricsRequestOptions) (string, error)
+	// lyricsPlain fetches plain/line lyrics directly when Apple reported
+	// hasLyrics=true and hasTimeSyncedLyrics=false, skipping /syllable-lyrics.
+	lyricsPlain(ctx context.Context, songID, language string) (string, error)
 	// requireTools fails when an external tool the backend needs is missing.
 	requireTools(ctx context.Context) error
 
@@ -45,9 +50,9 @@ type mediaBackend interface {
 	// A file there is complete (finalizeToOutput), so a track run may adopt
 	// it (handleExistingOutput).
 	statOutput(outPath string) (size int64, ok bool)
-	// outputEntry is the audio sample entry type of the finished track at
-	// outPath (readSampleEntry), or "" when it cannot be read.
-	outputEntry(outPath string) string
+	// outputInfo reads the container-level codec and quality metadata of the
+	// finished track at outPath using headers only.
+	outputInfo(outPath string) adoptedAudioInfo
 
 	// stage creates the scratch file a codec attempt flattens, verifies and
 	// tags before it is committed; cleanup removes whatever is left of it.
@@ -59,6 +64,9 @@ type mediaBackend interface {
 	// prepareKeys returns once the stream's keys are fetched, joining a fetch
 	// already in flight: the decrypt phase needs them now.
 	prepareKeys(ctx context.Context, songID string, keys []string) error
+	// prepareAACLCKeys acquires and parses the Widevine license keys for an
+	// AAC-LC track before a CPU decrypt permit is held.
+	prepareAACLCKeys(ctx context.Context, songID string, media aacLCMedia) ([]widevine.Key, error)
 	// decrypt decrypts req's input into the staged file, remuxing it into a
 	// progressive MP4 on the way.
 	decrypt(ctx context.Context, req decryptRequest, hooks decryptHooks) error
@@ -173,9 +181,13 @@ type stagedFile struct {
 	path string
 	// size is the simulated file size; the real backend stats the result.
 	size int64
-	// codec is the track's codec, which a simulated commit records for its
-	// file (simulatedMedia.outputEntry).
-	codec string
+	// codec and quality metadata are recorded on simulated commits so a later
+	// adoption preserves the exact quality without re-selecting the manifest.
+	codec      string
+	quality    string
+	bitDepth   int
+	sampleRate int
+	bitrate    int
 }
 
 type decryptRequest struct {
@@ -186,9 +198,10 @@ type decryptRequest struct {
 	size   int64
 	staged stagedFile
 	// keys are the enhanced codec's key URIs; aacLC carries AAC-LC's
-	// Widevine key.
-	keys  []string
-	aacLC aacLCMedia
+	// Widevine metadata and aacLCKeys carries pre-fetched Widevine keys.
+	keys      []string
+	aacLC     aacLCMedia
+	aacLCKeys []widevine.Key
 }
 
 // decryptHooks let the pipeline publish the decrypt stage's transitions at
@@ -221,11 +234,18 @@ func (m realMedia) coverArt(ctx context.Context, urls []string, format, size str
 // wrapper.
 func (m realMedia) lyrics(ctx context.Context, songID string, opts wrapper.LyricsRequestOptions) (string, error) {
 	if opts.Syllable {
-		if doc, handled, err := m.d.lyricsInProcess(ctx, songID, opts.Language); handled {
+		if doc, handled, err := m.d.lyricsInProcess(ctx, songID, opts.Language, false); handled {
 			return doc, err
 		}
 	}
 	return m.d.wrapper.Lyrics(ctx, songID, opts)
+}
+
+func (m realMedia) lyricsPlain(ctx context.Context, songID, language string) (string, error) {
+	if doc, handled, err := m.d.lyricsInProcess(ctx, songID, language, true); handled {
+		return doc, err
+	}
+	return m.d.wrapper.Lyrics(ctx, songID, wrapper.LyricsRequestOptions{Language: language, Syllable: false})
 }
 
 func (m realMedia) requireTools(ctx context.Context) error {
@@ -263,10 +283,9 @@ func (m realMedia) discardOutput(outPath string) { cleanupFailedOutput(outPath) 
 
 func (realMedia) statOutput(outPath string) (int64, bool) { return statDiskOutput(outPath) }
 
-func (realMedia) outputEntry(outPath string) string {
+func (realMedia) outputInfo(outPath string) adoptedAudioInfo {
 	// An unreadable file is adopted all the same, with its quality unknown.
-	entry, _ := readSampleEntry(outPath)
-	return entry
+	return readAdoptedAudioInfo(outPath)
 }
 
 func (m realMedia) stage(encryptedMedia) (stagedFile, func(), error) {
@@ -321,18 +340,26 @@ func (m realMedia) decrypt(ctx context.Context, req decryptRequest, hooks decryp
 	return nil
 }
 
+func (m realMedia) prepareAACLCKeys(ctx context.Context, songID string, media aacLCMedia) ([]widevine.Key, error) {
+	challenge, parseLicense, err := newWidevineSession(media.KID)
+	if err != nil {
+		return nil, err
+	}
+	license, err := m.d.aacLCLicense(ctx, songID, base64.StdEncoding.EncodeToString(challenge), media.KeyURI)
+	if err != nil {
+		return nil, fmt.Errorf("request AAC-LC license: %w", err)
+	}
+	return parseWidevineLicenseKeys(license, parseLicense)
+}
+
 func (m realMedia) decryptAACLC(ctx context.Context, req decryptRequest, hooks decryptHooks) error {
-	challenge, parseLicense, err := newWidevineSession(req.aacLC.KID)
-	if err != nil {
-		return err
-	}
-	license, err := m.d.aacLCLicense(ctx, req.songID, base64.StdEncoding.EncodeToString(challenge), req.aacLC.KeyURI)
-	if err != nil {
-		return fmt.Errorf("request AAC-LC license: %w", err)
-	}
-	keys, err := parseWidevineLicenseKeys(license, parseLicense)
-	if err != nil {
-		return err
+	keys := req.aacLCKeys
+	if len(keys) == 0 {
+		var err error
+		keys, err = m.prepareAACLCKeys(ctx, req.songID, req.aacLC)
+		if err != nil {
+			return err
+		}
 	}
 	hooks.ready()
 	if err := m.d.mp4.decryptWidevineToFlatFile(ctx, req.input, keys, req.staged.path, hooks.afterInput); err != nil {
@@ -387,6 +414,9 @@ func (m realMedia) tag(ctx context.Context, staged stagedFile, song applemusic.S
 }
 
 func (m realMedia) rewriteLyrics(ctx context.Context, path, lyrics string) error {
+	if existing, ok := readMP4Lyrics(path); ok && existing == lyrics {
+		return nil
+	}
 	staged, cleanup, err := m.stage(encryptedMedia{})
 	if err != nil {
 		return err
@@ -401,11 +431,19 @@ func (m realMedia) rewriteLyrics(ctx context.Context, path, lyrics string) error
 	if err := writeMP4Tags(staged.path, &mp4tag.MP4Tags{Lyrics: lyrics}); err != nil {
 		return err
 	}
-	return finalizeToOutput(staged.path, path)
+	var commitLimit *limits.Semaphore
+	if m.d != nil {
+		commitLimit = m.d.commitLimit
+	}
+	return finalizeToOutputWithLimit(staged.path, path, commitLimit)
 }
 
 func (m realMedia) commit(staged stagedFile, outPath string) (int64, error) {
-	if err := finalizeToOutput(staged.path, outPath); err != nil {
+	var commitLimit *limits.Semaphore
+	if m.d != nil {
+		commitLimit = m.d.commitLimit
+	}
+	if err := finalizeToOutputWithLimit(staged.path, outPath, commitLimit); err != nil {
 		return 0, err
 	}
 	return outputFileSize(outPath), nil

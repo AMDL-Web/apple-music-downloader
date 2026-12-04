@@ -269,12 +269,10 @@ func (a *App) presetGrid(c *ui.Context, k *Tokens, pick func(id string)) {
 		for _, g := range groups {
 			ui.Column(c).Gap(8).Children(func() {
 				label(c, k, g.label)
-				// Three a row, one width, so the rows line up; a kind with
-				// one service gives it the whole row.
-				cols := 3
-				if n := countPresets(a.Store.Server.HookPresets, g.kind); n == 1 {
-					cols = 1
-				}
+				// Up to three a row, one width; 1 takes the full row and 2 or 4
+				// split into two columns so a group does not leave a lone
+				// trailing button (e.g. 2+2 instead of 3+1).
+				cols := presetGridCols(countPresets(a.Store.Server.HookPresets, g.kind))
 				ui.Grid(c).Columns(cols).Gap(8).Children(func() {
 					for _, p := range a.Store.Server.HookPresets {
 						if p.Kind != g.kind {
@@ -310,6 +308,20 @@ func countPresets(presets []client.HookPreset, kind string) int {
 		}
 	}
 	return n
+}
+
+// presetGridCols picks a balanced column count (up to 3) for a preset group:
+// 1 spans the full row, 2 or 4 use two columns (avoiding a 3+1 orphan row),
+// and all other counts use three columns.
+func presetGridCols(n int) int {
+	switch {
+	case n <= 1:
+		return 1
+	case n == 2 || n == 4:
+		return 2
+	default:
+		return 3
+	}
 }
 
 // openHookSheet opens the sheet editing e, or adding a hook of preset
@@ -405,10 +417,8 @@ func (a *App) hookDialog(c *ui.Context, k *Tokens) {
 			if picking {
 				return
 			}
-			verb, adding := locales.ActionSave(), locales.FieldSaving()
-			if d.editing == "" {
-				verb, adding = locales.ActionAdd(), locales.LibraryAddingEllipsis()
-			}
+			verb := pick(d.editing == "", locales.ActionAdd(), locales.ActionSave())
+			adding := pick(d.editing == "", locales.LibraryAddingEllipsis(), locales.FieldSaving())
 			slow := waited(c, d.busy, d.since)
 			if slow {
 				verb = adding

@@ -155,13 +155,20 @@ func (s *Store) JobAlbum(j *Job) (client.SearchHit, bool) {
 
 // albumMoved reads record ref's album or playlist again where the record
 // changed: the open page at once, so its songs' states follow, a cached one
-// when it opens next.
+// when it opens next. While an active job of ref is held locally, the open
+// page already reads every track's live state from the job's items, so the
+// catalog refetch waits until the run settles instead of firing on every track.
 func (s *Store) albumMoved(ref domain.ResourceRef) {
 	p := &s.Search.Album
 	id := ref.ID
 	p.cache.dropIf(func(k string) bool { return albumKeyOf(k) == id })
 	if p.ID != id || p.Kind() != ref.Kind || p.Status != SearchReady || s.client == nil {
 		return
+	}
+	if m, ok := s.Records.marks[ref]; ok && m.ActiveJobID != "" {
+		if j := s.byID[m.ActiveJobID]; j != nil && !j.Status.IsTerminal() {
+			return
+		}
 	}
 	read, ctx, gen, storefront := s.pageRead(), s.ctx, p.gen, p.Storefront
 	go func() {
@@ -297,6 +304,12 @@ func (s *Store) TrackMark(t client.AlbumTrack, albumMark MarkState, items []doma
 			break
 		}
 	}
+	return s.TrackMarkWith(t, albumMark, item)
+}
+
+// TrackMarkWith is TrackMark when the caller has already resolved the
+// matching JobItem by AdamID in O(1).
+func (s *Store) TrackMarkWith(t client.AlbumTrack, albumMark MarkState, item *domain.JobItem) (MarkState, *domain.JobItem) {
 	if item != nil {
 		switch item.Status {
 		case domain.ItemCompleted, domain.ItemSkipped:

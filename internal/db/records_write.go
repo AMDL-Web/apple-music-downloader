@@ -76,10 +76,17 @@ func (s *Store) AddAlbum(ctx context.Context, add AlbumAdd) (domain.Album, error
 				return domain.Album{}, err
 			}
 		}
-		for _, songID := range add.SongIDs {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO tracks(album_id, song_id, wanted) VALUES(?, ?, 1)
-				ON CONFLICT(album_id, song_id) DO UPDATE SET wanted = 1`, add.ID, songID); err != nil {
-				return domain.Album{}, fmt.Errorf("want song %s of album %s: %w", songID, add.ID, err)
+		if len(add.SongIDs) > 0 {
+			stmt, err := tx.PrepareContext(ctx, `INSERT INTO tracks(album_id, song_id, wanted) VALUES(?, ?, 1)
+				ON CONFLICT(album_id, song_id) DO UPDATE SET wanted = 1`)
+			if err != nil {
+				return domain.Album{}, err
+			}
+			defer stmt.Close()
+			for _, songID := range add.SongIDs {
+				if _, err := stmt.ExecContext(ctx, add.ID, songID); err != nil {
+					return domain.Album{}, fmt.Errorf("want song %s of album %s: %w", songID, add.ID, err)
+				}
 			}
 		}
 		if err := ensureMainSlots(ctx, tx, domain.ResourceAlbum, add.ID, stamp); err != nil {
@@ -221,17 +228,28 @@ func (s *Store) ApplyAlbumRead(ctx context.Context, read AlbumRead) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE tracks SET availability = 'unavailable' WHERE album_id = ?`, a.ID); err != nil {
 			return struct{}{}, err
 		}
-		for i, t := range read.Tracks {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO tracks(album_id, song_id, disc_number, track_number, song_number, name, artist_name,
+		if len(read.Tracks) > 0 {
+			var wantedAll bool
+			if err := tx.QueryRowContext(ctx, `SELECT wanted_all FROM albums WHERE id = ?`, a.ID).Scan(&wantedAll); err != nil {
+				return struct{}{}, err
+			}
+			stmt, err := tx.PrepareContext(ctx, `INSERT INTO tracks(album_id, song_id, disc_number, track_number, song_number, name, artist_name,
 					duration_ms, has_lyrics, isrc, wanted, availability, list_position)
-				VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT wanted_all FROM albums WHERE id = ?), 'available', ?)
+				VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'available', ?)
 				ON CONFLICT(album_id, song_id) DO UPDATE SET disc_number = excluded.disc_number, track_number = excluded.track_number,
 					song_number = excluded.song_number, name = excluded.name, artist_name = excluded.artist_name,
 					duration_ms = excluded.duration_ms, has_lyrics = excluded.has_lyrics, isrc = excluded.isrc,
-					availability = 'available', list_position = excluded.list_position`,
-				a.ID, t.SongID, t.DiscNumber, t.TrackNumber, t.SongNumber, t.Name, t.ArtistName, t.DurationMS, t.HasLyrics, t.ISRC,
-				a.ID, i+1); err != nil {
-				return struct{}{}, fmt.Errorf("store track %s of album %s: %w", t.SongID, a.ID, err)
+					availability = 'available', list_position = excluded.list_position`)
+			if err != nil {
+				return struct{}{}, err
+			}
+			defer stmt.Close()
+			for i, t := range read.Tracks {
+				if _, err := stmt.ExecContext(ctx,
+					a.ID, t.SongID, t.DiscNumber, t.TrackNumber, t.SongNumber, t.Name, t.ArtistName, t.DurationMS, t.HasLyrics, t.ISRC,
+					wantedAll, i+1); err != nil {
+					return struct{}{}, fmt.Errorf("store track %s of album %s: %w", t.SongID, a.ID, err)
+				}
 			}
 		}
 		if err := ensureMainSlots(ctx, tx, domain.ResourceAlbum, a.ID, stamp); err != nil {
@@ -275,23 +293,30 @@ func (s *Store) ApplyPlaylistRead(ctx context.Context, read PlaylistRead) error 
 		if _, err := tx.ExecContext(ctx, `UPDATE playlist_tracks SET removed_at = COALESCE(removed_at, ?) WHERE playlist_id = ?`, stamp, p.ID); err != nil {
 			return struct{}{}, err
 		}
-		for i, t := range read.Tracks {
-			availability := t.Availability
-			if availability == "" {
-				availability = domain.Available
-			}
-			position := t.Position
-			if position == 0 {
-				position = i + 1
-			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO playlist_tracks(playlist_id, song_id, position, name, artist_name, album_name,
+		if len(read.Tracks) > 0 {
+			stmt, err := tx.PrepareContext(ctx, `INSERT INTO playlist_tracks(playlist_id, song_id, position, name, artist_name, album_name,
 					duration_ms, has_lyrics, availability, removed_at)
 				VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
 				ON CONFLICT(playlist_id, song_id) DO UPDATE SET position = excluded.position, name = excluded.name,
 					artist_name = excluded.artist_name, album_name = excluded.album_name, duration_ms = excluded.duration_ms,
-					has_lyrics = excluded.has_lyrics, availability = excluded.availability, removed_at = NULL`,
-				p.ID, t.SongID, position, t.Name, t.ArtistName, t.AlbumName, t.DurationMS, t.HasLyrics, string(availability)); err != nil {
-				return struct{}{}, fmt.Errorf("store track %s of playlist %s: %w", t.SongID, p.ID, err)
+					has_lyrics = excluded.has_lyrics, availability = excluded.availability, removed_at = NULL`)
+			if err != nil {
+				return struct{}{}, err
+			}
+			defer stmt.Close()
+			for i, t := range read.Tracks {
+				availability := t.Availability
+				if availability == "" {
+					availability = domain.Available
+				}
+				position := t.Position
+				if position == 0 {
+					position = i + 1
+				}
+				if _, err := stmt.ExecContext(ctx,
+					p.ID, t.SongID, position, t.Name, t.ArtistName, t.AlbumName, t.DurationMS, t.HasLyrics, string(availability)); err != nil {
+					return struct{}{}, fmt.Errorf("store track %s of playlist %s: %w", t.SongID, p.ID, err)
+				}
 			}
 		}
 		if err := ensureMainSlots(ctx, tx, domain.ResourcePlaylist, p.ID, stamp); err != nil {

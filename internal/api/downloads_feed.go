@@ -53,12 +53,15 @@ const feedProgressJobs = 64
 // action and snapshot) on every wake and re-drain tick. A write error (client
 // gone) ends the loop. The feed never ends on its own.
 func (s *Server) runDownloadsFeed(ctx context.Context, sink sseSink, lastID int64, wake <-chan struct{}, ticks streamTicks) {
-	write := func(msg domain.DownloadFeedMessage) error {
+	writeWith := func(emit func(id, name string, data []byte) error, msg domain.DownloadFeedMessage) error {
 		raw, err := json.Marshal(msg)
 		if err != nil {
 			return fmt.Errorf("encode feed message: %w", err)
 		}
-		return sink.send(strconv.FormatInt(msg.EventID, 10), msg.Type, raw)
+		return emit(strconv.FormatInt(msg.EventID, 10), msg.Type, raw)
+	}
+	write := func(msg domain.DownloadFeedMessage) error {
+		return writeWith(sink.send, msg)
 	}
 	drain := func() error {
 		for {
@@ -109,54 +112,66 @@ func (s *Server) runDownloadsFeed(ctx context.Context, sink sseSink, lastID int6
 			// Send in ascending per-job cursor order so Last-Event-ID only moves
 			// forward and a mid-page disconnect never skips a later message.
 			sort.Slice(order, func(i, j int) bool { return latest[order[i]].eventID < latest[order[j]].eventID })
-			for _, jobID := range order {
-				pending := latest[jobID]
-				if pending.record != nil {
-					msg, err := s.recordMessage(ctx, pending.record.ResourceKind, pending.record.ResourceID, pending.eventID, statusCounts)
+			var retryPage bool
+			batchErr := sendSSEBatch(sink, func(emit func(id, name string, data []byte) error) error {
+				for _, jobID := range order {
+					pending := latest[jobID]
+					if pending.record != nil {
+						msg, err := s.recordMessage(ctx, pending.record.ResourceKind, pending.record.ResourceID, pending.eventID, statusCounts)
+						if err != nil {
+							retryPage = true
+							return nil // as for a job snapshot: retry this page on the next wake
+						}
+						if err := writeWith(emit, msg); err != nil {
+							return err
+						}
+						lastID = pending.eventID
+						continue
+					}
+					if pending.deleted {
+						if err := writeWith(emit, domain.DownloadFeedMessage{Type: "download_deleted", JobID: jobID, EventID: pending.eventID, StatusCounts: statusCounts}); err != nil {
+							return err
+						}
+						lastID = pending.eventID
+						continue
+					}
+					snap, err := s.jobSnapshot(ctx, jobID)
+					if errors.Is(err, sql.ErrNoRows) {
+						// The job is gone although its latest event here is not the
+						// tombstone: the tombstone is in a later page, or an event was
+						// filed after it (a motion artwork lookup racing the delete).
+						// Say so now; a later tombstone repeats it, and clients apply
+						// download_deleted idempotently.
+						if err := writeWith(emit, domain.DownloadFeedMessage{Type: "download_deleted", JobID: jobID, EventID: pending.eventID, StatusCounts: statusCounts}); err != nil {
+							return err
+						}
+						lastID = pending.eventID
+						continue
+					}
 					if err != nil {
-						return nil // as for a job snapshot: retry this page on the next wake
+						// A transient store error must not advance the cursor past a
+						// milestone that may never repeat (e.g. job_finished). Stop
+						// this round; the next wake or tick retries the same page.
+						retryPage = true
+						return nil
 					}
-					if err := write(msg); err != nil {
+					if err := writeWith(emit, domain.DownloadFeedMessage{Type: "download_upserted", Job: snap, EventID: pending.eventID, StatusCounts: statusCounts}); err != nil {
 						return err
+					}
+					if msg, ok := s.resourceMessage(ctx, snap, pending.eventID, statusCounts); ok {
+						if err := writeWith(emit, msg); err != nil {
+							return err
+						}
 					}
 					lastID = pending.eventID
-					continue
 				}
-				if pending.deleted {
-					if err := write(domain.DownloadFeedMessage{Type: "download_deleted", JobID: jobID, EventID: pending.eventID, StatusCounts: statusCounts}); err != nil {
-						return err
-					}
-					lastID = pending.eventID
-					continue
-				}
-				snap, err := s.jobSnapshot(ctx, jobID)
-				if errors.Is(err, sql.ErrNoRows) {
-					// The job is gone although its latest event here is not the
-					// tombstone: the tombstone is in a later page, or an event was
-					// filed after it (a motion artwork lookup racing the delete).
-					// Say so now; a later tombstone repeats it, and clients apply
-					// download_deleted idempotently.
-					if err := write(domain.DownloadFeedMessage{Type: "download_deleted", JobID: jobID, EventID: pending.eventID, StatusCounts: statusCounts}); err != nil {
-						return err
-					}
-					lastID = pending.eventID
-					continue
-				}
-				if err != nil {
-					// A transient store error must not advance the cursor past a
-					// milestone that may never repeat (e.g. job_finished). Stop
-					// this round; the next wake or tick retries the same page.
-					return nil
-				}
-				if err := write(domain.DownloadFeedMessage{Type: "download_upserted", Job: snap, EventID: pending.eventID, StatusCounts: statusCounts}); err != nil {
-					return err
-				}
-				if msg, ok := s.resourceMessage(ctx, snap, pending.eventID, statusCounts); ok {
-					if err := write(msg); err != nil {
-						return err
-					}
-				}
-				lastID = pending.eventID
+				return nil
+			})
+			if batchErr != nil {
+				return batchErr
+			}
+			if retryPage {
+				return nil
 			}
 			if len(events) < streamEventPageSize {
 				return nil
@@ -169,8 +184,18 @@ func (s *Server) runDownloadsFeed(ctx context.Context, sink sseSink, lastID int6
 	// resuming from it misses nothing.
 	sent := map[string]float64{}
 	pushProgress := func() error {
-		running, _, err := s.store.ListJobs(ctx, db.JobListFilter{Statuses: []domain.JobStatus{domain.JobRunning}, Limit: feedProgressJobs})
-		if err != nil || s.fillProgress(ctx, running) != nil {
+		if !s.manager.HasActiveJobs() && len(sent) == 0 {
+			return nil
+		}
+		running, err := s.store.ListRunningJobs(ctx, feedProgressJobs)
+		if err != nil {
+			return nil // the next tick tries again
+		}
+		if len(running) == 0 {
+			clear(sent)
+			return nil
+		}
+		if s.fillProgress(ctx, running) != nil {
 			return nil // the next tick tries again
 		}
 		live := make(map[string]bool, len(running))
@@ -198,14 +223,16 @@ func (s *Server) runDownloadsFeed(ctx context.Context, sink sseSink, lastID int6
 			total += count
 		}
 		statusCounts := makeJobStatusCounts(counts, total)
-		for i := range moved {
-			job := moved[i]
-			if err := write(domain.DownloadFeedMessage{Type: "download_upserted", Job: &job, EventID: lastID, StatusCounts: statusCounts}); err != nil {
-				return err
+		return sendSSEBatch(sink, func(emit func(id, name string, data []byte) error) error {
+			for i := range moved {
+				job := moved[i]
+				if err := writeWith(emit, domain.DownloadFeedMessage{Type: "download_upserted", Job: &job, EventID: lastID, StatusCounts: statusCounts}); err != nil {
+					return err
+				}
+				sent[job.ID] = *job.Progress
 			}
-			sent[job.ID] = *job.Progress
-		}
-		return nil
+			return nil
+		})
 	}
 
 	// pushCheck sends check_updated when the disk check moved since it was

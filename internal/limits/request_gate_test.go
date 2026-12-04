@@ -297,3 +297,92 @@ func TestDefaultRetryDelay(t *testing.T) {
 		t.Fatalf("100 fallback delays were all %v; jitter is not random", seen)
 	}
 }
+
+func TestRequestGateRateWaitDoesNotStarveNonRateLimited(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// Single concurrency slot and 1 req/s burst 1: take the lone token so
+		// the next rate-limited caller must wait a full second.
+		gate := NewRequestGate(1, 1, 1)
+		release, err := gate.Acquire(context.Background(), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		release()
+
+		rateDone := make(chan error, 1)
+		go func() {
+			rel, err := gate.Acquire(context.Background(), true)
+			if err == nil {
+				rel()
+			}
+			rateDone <- err
+		}()
+		synctest.Wait()
+
+		// While the rate-limited caller is sleeping on the token bucket, an
+		// unthrottled caller (artwork/manifest) must obtain the concurrency
+		// permit immediately rather than waiting behind the 1s sleep.
+		started := time.Now()
+		unthrottled, err := gate.Acquire(context.Background(), false)
+		if err != nil {
+			t.Fatalf("non-rate-limited Acquire failed: %v", err)
+		}
+		unthrottled()
+		if elapsed := time.Since(started); elapsed != 0 {
+			t.Fatalf("non-rate-limited Acquire waited %v behind rate-limited sleep, want 0", elapsed)
+		}
+
+		if err := <-rateDone; err != nil {
+			t.Fatalf("rate-limited Acquire failed: %v", err)
+		}
+		if elapsed := time.Since(started); elapsed != time.Second {
+			t.Fatalf("rate-limited Acquire waited %v, want 1s", elapsed)
+		}
+	})
+}
+
+func TestRequestGateHostScoped429Cooldown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate := NewRequestGate(2, 1000, 1000)
+		var hostACalls int
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Hostname() == "amp-api.music.apple.com" {
+				hostACalls++
+				if hostACalls == 1 {
+					return &http.Response{StatusCode: http.StatusTooManyRequests, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("limited"))}, nil
+				}
+			}
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("ok"))}, nil
+		})}
+
+		// Trigger a 500ms cooldown on amp-api; wait for the retry goroutine to
+		// enter the host-scoped cooldown.
+		retryDone := make(chan time.Duration, 1)
+		go func() {
+			start := time.Now()
+			req, _ := http.NewRequest(http.MethodGet, "https://amp-api.music.apple.com/v1/catalog/us/songs/1", nil)
+			resp, err := gate.DoWith429Retry(context.Background(), client, req, true, func(http.Header) time.Duration { return 500 * time.Millisecond })
+			if err == nil {
+				resp.Body.Close()
+			}
+			retryDone <- time.Since(start)
+		}()
+		synctest.Wait()
+
+		// An unrelated host (artwork CDN) must not wait on amp-api's 429.
+		otherStart := time.Now()
+		otherReq, _ := http.NewRequest(http.MethodGet, "https://is1-ssl.mzstatic.com/image/thumb/cover.jpg", nil)
+		resp, err := gate.Do(context.Background(), client, otherReq, false)
+		if err != nil {
+			t.Fatalf("other-host Do failed: %v", err)
+		}
+		resp.Body.Close()
+		if elapsed := time.Since(otherStart); elapsed != 0 {
+			t.Fatalf("other host waited %v on amp-api cooldown, want 0", elapsed)
+		}
+
+		if elapsed := <-retryDone; elapsed != 500*time.Millisecond {
+			t.Fatalf("amp-api retry waited %v, want 500ms", elapsed)
+		}
+	})
+}

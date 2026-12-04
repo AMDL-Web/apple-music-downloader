@@ -192,3 +192,57 @@ func TestAddOutcomeKeepsAnchorOnlyWhenTheAddFailed(t *testing.T) {
 		})
 	}
 }
+
+type batchFakeLibrary struct {
+	*fakeLibrary
+	batchCalls  int
+	singleCalls []string
+	omitFromBat map[string]bool
+}
+
+func (b *batchFakeLibrary) LibraryAlbumsCatalogURLs(_ context.Context, _ string, ids []string) (map[string]string, error) {
+	b.batchCalls++
+	out := make(map[string]string, len(ids))
+	for _, id := range ids {
+		if b.omitFromBat[id] {
+			continue
+		}
+		out[id] = b.catalog[id]
+	}
+	return out, nil
+}
+
+func (b *batchFakeLibrary) LibraryAlbumCatalogURL(ctx context.Context, token, id string) (string, bool, error) {
+	b.singleCalls = append(b.singleCalls, id)
+	return b.fakeLibrary.LibraryAlbumCatalogURL(ctx, token, id)
+}
+
+func TestSubmitAlbumsUsesBatchLookupWithSingleFallback(t *testing.T) {
+	songs, catalog := library(200, nil)
+	// l.album2 has no catalog counterpart (empty string in batch).
+	delete(catalog, "l.album2")
+	lib := &batchFakeLibrary{
+		fakeLibrary: &fakeLibrary{songs: songs, catalog: catalog},
+		omitFromBat: map[string]bool{"l.album1": true},
+	}
+	// 3 new albums: l.album0 (batched), l.album1 (omitted -> single fallback), l.album2 (batched empty -> skipped).
+	store := &fakeStore{anchor: toEntries(songs[3 : 3+anchorSize])}
+	submitter := &fakeSubmitter{}
+	w := newWatcher(t, lib.fakeLibrary, store, submitter, nil)
+	w.library = lib
+
+	w.RunOnce(context.Background(), testAccount)
+
+	if lib.batchCalls != 1 {
+		t.Fatalf("batch calls = %d, want 1", lib.batchCalls)
+	}
+	if !slices.Equal(lib.singleCalls, []string{"l.album1"}) {
+		t.Fatalf("single fallback calls = %v, want only omitted [l.album1]", lib.singleCalls)
+	}
+	if len(submitter.batches) != 1 || !slices.Equal(submitter.batches[0], []string{"l.album0", "l.album1"}) {
+		t.Fatalf("submitted batches = %v, want [[l.album0 l.album1]]", submitter.batches)
+	}
+	if store.anchor[0].SongID != "i.song0" {
+		t.Fatalf("anchor head = %q, want i.song0", store.anchor[0].SongID)
+	}
+}

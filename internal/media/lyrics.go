@@ -47,10 +47,18 @@ func isLyricsNotFound(err error) bool {
 
 // fetchLyricsDocument asks for the word-timed document, which also carries
 // line timing, the translation and the romanization (realMedia.lyrics: from
-// Apple directly or from the wrapper). A song without synced lyrics has no
-// such document at the wrapper, and only its line-timed request (syllable=0)
-// falls back to Apple's plain text, so a wrapper miss asks once more that way.
-func fetchLyricsDocument(ctx context.Context, media mediaBackend, songID string, cfg config.Config) (string, error) {
+// Apple directly or from the wrapper). When plainOnly is true (Apple
+// explicitly reported hasLyrics=true and hasTimeSyncedLyrics=false), it skips
+// the word-timed request and asks for plain/line lyrics directly. Otherwise,
+// a wrapper 404 asks once more with syllable=0.
+func fetchLyricsDocument(ctx context.Context, media mediaBackend, songID string, cfg config.Config, plainOnly bool) (string, error) {
+	if plainOnly {
+		doc, err := media.lyricsPlain(ctx, songID, cfg.Catalog.Language)
+		if isLyricsNotFound(err) {
+			return "", lyricsNotFoundError{err}
+		}
+		return doc, err
+	}
 	doc, err := media.lyrics(ctx, songID, lyricsRequest(cfg, true))
 	if isLyricsNotFound(err) {
 		doc, err = media.lyrics(ctx, songID, lyricsRequest(cfg, false))
@@ -79,7 +87,7 @@ func (r *trackRun) fetchLyrics(ctx context.Context) error {
 	attempts := clampAttempts(r.maxAttempts())
 	doc, lyricsAttempts, err := retryValue(ctx, r.maxAttempts(), retryBackoff, func(attempt int) (string, error) {
 		d.setItemAttempt(ctx, r.reporter, item, "lyrics", attempt, attempts, fmt.Sprintf("Fetching lyrics (%d/%d)", attempt, attempts))
-		return fetchLyricsDocument(ctx, r.media, r.song.ID, d.cfg)
+		return fetchLyricsDocument(ctx, r.media, r.song.ID, d.cfg, r.song.PlainLyricsOnly)
 	}, func(failure retryFailure) {
 		d.setRetryFailure(ctx, r.reporter, item, "lyrics", "lyrics", failure)
 		d.emitRetryEvent(ctx, r.reporter, r.job.ID, item, "lyrics", "", failure)

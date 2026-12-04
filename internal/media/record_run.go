@@ -91,23 +91,56 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 	if len(plan.Slots) == 0 {
 		return nil
 	}
+	var (
+		coverDone   chan error
+		cancelCover context.CancelFunc
+	)
 	if plan.Scope == jobs.ScopeAudio {
-		if err := d.saveRecordCovers(ctx, job, parsed, resolved, record, reporter, false); err != nil {
-			return err
-		}
+		var coverCtx context.Context
+		coverCtx, cancelCover = context.WithCancel(ctx)
+		defer cancelCover()
+		coverDone = make(chan error, 1)
+		go func() {
+			coverDone <- d.saveRecordCovers(coverCtx, job, parsed, resolved, record, reporter, false)
+		}()
 	}
 
 	runs, err := d.slotRuns(job, plan, items, parsed, resolved, record, reporter)
 	if err != nil {
+		if cancelCover != nil {
+			cancelCover()
+			<-coverDone
+		}
 		return err
 	}
 	if plan.Scope == jobs.ScopeLyrics {
+		var needMeta []applemusic.Song
 		for _, run := range runs {
 			run.lyricsOnly = true
+			if !run.initial.HasLyrics {
+				needMeta = append(needMeta, run.initial)
+			}
+		}
+		if len(needMeta) > 1 && len(runs) > 0 {
+			runs[0].metadata.prefetchSongs(ctx, needMeta)
+		}
+	} else if len(runs) > 1 {
+		// Batch-prefetch song metadata (and playlist albums) only for tracks
+		// that will not be immediately adopted from disk.
+		metadata := runs[0].metadata
+		needed := make([]applemusic.Song, 0, len(runs))
+		for _, run := range runs {
+			if !run.isAlreadyOnDisk() {
+				needed = append(needed, run.initial)
+			}
+		}
+		prefetched := metadata.prefetchSongs(ctx, needed)
+		if parsed.Type == applemusic.TypePlaylist && len(prefetched) > 1 {
+			metadata.prefetchAlbums(ctx, prefetched)
 		}
 	}
 	log := logging.FromContext(ctx, d.logger)
-	return runTrackTasks(ctx, log, len(runs), make([]bool, len(runs)), false, func(trackCtx context.Context, i int) error {
+	runErr := runTrackTasksBounded(ctx, log, len(runs), make([]bool, len(runs)), d.trackLookaheadLimit(), false, func(trackCtx context.Context, i int) error {
 		err := d.runLogged(trackCtx, runs[i])
 		if errors.As(err, new(slotUnavailableError)) {
 			// Not offered is an outcome, not a failure of the run.
@@ -115,6 +148,12 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 		}
 		return err
 	})
+	if coverDone != nil {
+		if coverErr := <-coverDone; runErr == nil && coverErr != nil {
+			return coverErr
+		}
+	}
+	return runErr
 }
 
 // resolveRecord makes the run's required read of its record and stores it
@@ -464,7 +503,23 @@ func (r *trackRun) reportLyrics(ctx context.Context, err error) {
 func (r *trackRun) refreshLyrics(ctx context.Context) error {
 	set := r.stageSetter(ctx)
 	set(domain.ItemResolving, "resolving metadata", nil)
-	if err := r.resolveMetadata(ctx); err != nil {
+	if r.initial.ID != "" && r.initial.HasLyrics {
+		// Record runs just fetched fresh track metadata via resolveRecord; when
+		// it already reports HasLyrics, reuse it directly rather than issuing a
+		// redundant per-track SongMetadata request. Tracks with HasLyrics=false
+		// still refresh through SongMetadata in case Apple added lyrics.
+		r.song = r.initial
+		r.item.Title = firstNonEmpty(r.song.Name, r.item.Title)
+		r.item.Artist = firstNonEmpty(r.song.ArtistName, r.item.Artist)
+		r.item.Album = firstNonEmpty(r.song.AlbumName, r.item.Album)
+		if r.song.DurationInMillis > 0 {
+			r.item.DurationMS = r.song.DurationInMillis
+		}
+		r.item.ArtworkURL = firstNonEmpty(r.song.ArtworkURL, r.song.AlbumArtworkURL, r.item.ArtworkURL)
+		r.item.HasLyrics = r.song.HasLyrics
+		markResolved(&r.item.Progress)
+		_ = r.reporter.UpdateItem(ctx, &r.item)
+	} else if err := r.resolveMetadata(ctx); err != nil {
 		return err
 	}
 	path := r.target.fixedPath

@@ -216,8 +216,16 @@ func TestSettingsUpdatesReadOnlyInstallOpensRelease(t *testing.T) {
 }
 
 func TestSettingsUpdatesFailedCheckShowsFriendlyError(t *testing.T) {
+	var mu sync.Mutex
+	var pending []func()
+	post := func(fn func()) {
+		mu.Lock()
+		pending = append(pending, fn)
+		mu.Unlock()
+	}
+
 	a, act := newTestApp(remoteSettings())
-	u := updater.New(func(fn func()) { fn() }, updater.Deps{
+	u := updater.New(post, updater.Deps{
 		Enabled:        func() bool { return true },
 		CurrentVersion: func() string { return "2.2.0-rc.2" },
 		Check: func(context.Context) (*updater.Release, error) {
@@ -237,6 +245,13 @@ func TestSettingsUpdatesFailedCheckShowsFriendlyError(t *testing.T) {
 	}
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
+		mu.Lock()
+		fns := pending
+		pending = nil
+		mu.Unlock()
+		for _, fn := range fns {
+			fn()
+		}
 		tt.Frame()
 		if tt.HasText("Try again") {
 			break

@@ -4,7 +4,7 @@
 
 import { useState, useEffect, useRef, useCallback } from './preact.js';
 import { listDownloads, feedStreamUrl, parseData } from '../api.js';
-import { applyFeedMessage, EMPTY_COUNTS, FEED_TYPES } from '../lib/store.js';
+import { applyFeedMessage, countsEqual, EMPTY_COUNTS, FEED_TYPES } from '../lib/store.js';
 import { StreamClient, createCoalescer, backoffDelay, isOlderCursor, EPOCH_AFTER_MS } from '../lib/stream.js';
 import { jobTitle, typeLabel, isUnresolved } from '../lib/format.js';
 import { rowView } from '../lib/jobview.js';
@@ -18,12 +18,16 @@ const ANNOUNCE_GAP_MS = 5000;
  * {feed, counts, conn, epoch, retryRef, retryFeed, subscribeFeed, watchJobs, unwatchJobs, announce, liveText}.
  */
 export function useFeed({ toast, route }) {
-  const [feed, setFeed] = useState({ counts: null, cursor: null });
+  // Keep cursor in a ref and only hold counts in React state so progress ticks
+  // that leave status counts unchanged do not trigger a full App() re-render.
+  const feedRef = useRef({ counts: null, cursor: null });
+  const [counts, setCounts] = useState(null);
   const [conn, setConn] = useState({ state: 'connecting', retryAt: null, downSince: null });
   const [epoch, setEpoch] = useState(0);
   const [liveText, setLiveText] = useState('');
   const listeners = useRef(new Set());
   const retryRef = useRef(() => {});
+  const retryFeed = useCallback(() => retryRef.current(), []);
   const lastStatus = useRef(new Map());
   const announceQueue = useRef([]);
   const announceTimer = useRef(null);
@@ -140,13 +144,22 @@ export function useFeed({ toast, route }) {
       }
     };
     const coalescer = createCoalescer((batch) => {
-      setFeed((f) => batch.reduce(applyFeedMessage, f));
+      const prev = feedRef.current;
+      const next = batch.reduce(applyFeedMessage, prev);
+      feedRef.current = next;
+      if (next.counts !== prev.counts) setCounts(next.counts);
       for (const fn of listeners.current) fn(batch);
       noteTransitions(batch);
     }, 100);
     const refreshCounts = () =>
       listDownloads({ limit: 1 }).then(
-        (body) => setFeed((f) => ({ ...f, counts: { ...EMPTY_COUNTS, ...body.status_counts } })),
+        (body) => {
+          const merged = { ...EMPTY_COUNTS, ...body.status_counts };
+          if (!countsEqual(feedRef.current.counts, merged)) {
+            feedRef.current = { ...feedRef.current, counts: merged };
+            setCounts(merged);
+          }
+        },
         () => {},
       );
     // The backend's database was replaced: forget what belongs to the old one,
@@ -166,7 +179,10 @@ export function useFeed({ toast, route }) {
         const body = await listDownloads({ limit: 1 });
         if (stopped) return;
         for (const j of body.downloads || []) lastStatus.current.set(j.id, j.status);
-        setFeed({ counts: { ...EMPTY_COUNTS, ...body.status_counts }, cursor: body.event_cursor ?? null });
+        const merged = { ...EMPTY_COUNTS, ...body.status_counts };
+        const nextCounts = countsEqual(feedRef.current.counts, merged) ? feedRef.current.counts : merged;
+        feedRef.current = { counts: nextCounts, cursor: body.event_cursor ?? null };
+        setCounts(nextCounts);
         // The first snapshot failed, so the pages that loaded with it did too.
         if (downSince !== null) setEpoch((e) => e + 1);
         client = new StreamClient({
@@ -229,5 +245,5 @@ export function useFeed({ toast, route }) {
     };
   }, []);
 
-  return { feed, counts: feed.counts, conn, epoch, retryRef, retryFeed: () => retryRef.current(), subscribeFeed, watchJobs, unwatchJobs, announce, liveText };
+  return { feed: feedRef.current, counts, conn, epoch, retryRef, retryFeed, subscribeFeed, watchJobs, unwatchJobs, announce, liveText };
 }

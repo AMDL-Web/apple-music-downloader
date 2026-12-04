@@ -6,6 +6,20 @@ import { isNewerCursor } from './stream.js';
 
 export const EMPTY_COUNTS = Object.freeze({ queued: 0, running: 0, completed: 0, failed: 0, cancelled: 0, total: 0 });
 
+/** Whether two status-count objects hold identical numbers. */
+export function countsEqual(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.queued === b.queued &&
+    a.running === b.running &&
+    a.completed === b.completed &&
+    a.failed === b.failed &&
+    a.cancelled === b.cancelled &&
+    a.total === b.total
+  );
+}
+
 /**
  * The overview feed's message types (DownloadFeedMessage in the API spec):
  * jobs, and the records and the disk check their runs change. The feed
@@ -16,13 +30,18 @@ export const FEED_TYPES = new Set(['download_upserted', 'download_deleted', 'res
 /**
  * Applies one DownloadFeedMessage to the global feed state
  * {counts, cursor}. status_counts on the feed are always global.
+ * Leaves `counts` (and `state`) reference-equal when values did not change.
  */
 export function applyFeedMessage(state, msg) {
   if (!msg || typeof msg !== 'object') return state;
-  const next = { ...state };
-  if (msg.status_counts) next.counts = { ...EMPTY_COUNTS, ...msg.status_counts };
-  if (isNewerCursor(state.cursor, msg.event_id)) next.cursor = msg.event_id;
-  return next;
+  let counts = state.counts;
+  if (msg.status_counts) {
+    const merged = { ...EMPTY_COUNTS, ...msg.status_counts };
+    if (!countsEqual(state.counts, merged)) counts = merged;
+  }
+  const cursor = isNewerCursor(state.cursor, msg.event_id) ? msg.event_id : state.cursor;
+  if (counts === state.counts && cursor === state.cursor) return state;
+  return { ...state, counts, cursor };
 }
 
 const time = (v) => {
@@ -100,12 +119,21 @@ const ACTIVITY_LIMIT = 200;
 /** Per-track and per-codec events the track list already shows; Activity keeps the rest. */
 const QUIET_EVENTS = new Set(['item_progress', 'item_completed', 'item_skipped', 'item_unavailable', 'codec_selected']);
 
-/** Activity with `ev` added in id order; a quiet event or one already held leaves it as is. */
-function addActivity(activity, ev) {
-  if (QUIET_EVENTS.has(ev.type) || activity.some((a) => a.id === ev.id)) return activity;
-  const entry = { id: ev.id, type: ev.type, phase: ev.phase, message: ev.message, item_id: ev.item_id, created_at: ev.created_at };
-  const next = [...activity, entry];
-  next.sort((a, b) => Number(a.id) - Number(b.id));
+/** Merges a batch of new activity entries in id order, capped at ACTIVITY_LIMIT. */
+function mergeActivity(activity, added) {
+  if (added.length === 0) return activity;
+  let sorted = true;
+  let prev = activity.length > 0 ? Number(activity[activity.length - 1].id) : -Infinity;
+  for (let i = 0; i < added.length; i++) {
+    const id = Number(added[i].id);
+    if (id < prev) {
+      sorted = false;
+      break;
+    }
+    prev = id;
+  }
+  const next = activity.concat(added);
+  if (!sorted) next.sort((a, b) => Number(a.id) - Number(b.id));
   return next.length > ACTIVITY_LIMIT ? next.slice(next.length - ACTIVITY_LIMIT) : next;
 }
 
@@ -150,15 +178,27 @@ function itemCounts(items) {
 export function applyJobEvents(state, events) {
   let s = state;
   let items = null;
+  let itemIndex = null;
   let hooks = null;
-  let activity = null;
+  let activityIds = null;
+  const addedActivity = [];
+  const collectActivity = (ev) => {
+    if (QUIET_EVENTS.has(ev.type)) return;
+    if (!activityIds) {
+      activityIds = new Set();
+      for (const a of s.activity) activityIds.add(a.id);
+    }
+    if (activityIds.has(ev.id)) return;
+    activityIds.add(ev.id);
+    addedActivity.push({ id: ev.id, type: ev.type, phase: ev.phase, message: ev.message, item_id: ev.item_id, created_at: ev.created_at });
+  };
   for (const ev of events) {
     if (!ev) continue;
     // At or before the cursor: the snapshot already holds its effect, so a
     // replayed event (the stream opens from the start for the history) only
     // fills Activity.
     if (!isNewerCursor(s.cursor, ev.id)) {
-      activity = addActivity(activity || s.activity, ev);
+      collectActivity(ev);
       continue;
     }
     s = { ...s, cursor: ev.id };
@@ -172,9 +212,13 @@ export function applyJobEvents(state, events) {
     }
     if (REFETCH_EVENTS.has(ev.type)) s = { ...s, needsRefetch: true };
     if (ev.item_id && payload && payload.id === ev.item_id) {
-      items = items || s.items.slice();
-      const i = items.findIndex((it) => it.id === ev.item_id);
-      if (i >= 0) items[i] = { ...items[i], ...withoutMessage(payload) };
+      if (!items) {
+        items = s.items.slice();
+        itemIndex = new Map();
+        for (let k = 0; k < items.length; k++) itemIndex.set(items[k].id, k);
+      }
+      const i = itemIndex.get(ev.item_id);
+      if (i !== undefined) items[i] = { ...items[i], ...withoutMessage(payload) };
       else s = { ...s, needsRefetch: true };
     }
     if (HOOK_STATUS[ev.type]) {
@@ -188,11 +232,11 @@ export function applyJobEvents(state, events) {
         else hooks.push(entry);
       }
     }
-    activity = addActivity(activity || s.activity, ev);
+    collectActivity(ev);
   }
   if (items) s = { ...s, items, job: s.job && { ...s.job, ...itemCounts(items) } };
   if (hooks) s = { ...s, hooks };
-  if (activity && activity !== s.activity) s = { ...s, activity };
+  if (addedActivity.length > 0) s = { ...s, activity: mergeActivity(s.activity, addedActivity) };
   return s;
 }
 

@@ -9,6 +9,8 @@ import (
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/wrapper"
+
+	"github.com/AMDL-Web/amcore-go/widevine"
 )
 
 // simulatedMedia is the simulate-mode backend. Catalog metadata and enhanced
@@ -45,6 +47,10 @@ func (simulatedMedia) lyrics(context.Context, string, wrapper.LyricsRequestOptio
 	return simulatedLyricsTTML, nil
 }
 
+func (simulatedMedia) lyricsPlain(context.Context, string, string) (string, error) {
+	return simulatedLyricsTTML, nil
+}
+
 func (simulatedMedia) requireTools(context.Context) error { return nil }
 
 func (simulatedMedia) resolveAACLC(context.Context, string) (aacLCMedia, error) {
@@ -75,13 +81,20 @@ func (m simulatedMedia) statOutput(outPath string) (int64, bool) {
 	return statDiskOutput(outPath)
 }
 
-// outputEntry is the entry type of a simulated commit's codec, as its file
-// would carry, else a real file's.
-func (m simulatedMedia) outputEntry(outPath string) string {
+// outputInfo returns the metadata of a simulated commit, or falls back to
+// reading a real file on disk.
+func (m simulatedMedia) outputInfo(outPath string) adoptedAudioInfo {
 	if f, ok := m.outputs.lookup(outPath); ok {
-		return sampleEntryKinds[f.codec]
+		return adoptedAudioInfo{
+			entry:      sampleEntryKinds[f.codec],
+			codec:      f.codec,
+			quality:    f.quality,
+			bitDepth:   f.bitDepth,
+			sampleRate: f.sampleRate,
+			bitrate:    f.bitrate,
+		}
 	}
-	return realMedia{}.outputEntry(outPath)
+	return realMedia{}.outputInfo(outPath)
 }
 
 func (simulatedMedia) rewriteLyrics(ctx context.Context, _, _ string) error {
@@ -99,6 +112,10 @@ func (simulatedMedia) prefetchKeys(context.Context, string, []string) error { re
 // waiting_decrypt as a real one does before it decrypts.
 func (simulatedMedia) prepareKeys(ctx context.Context, _ string, _ []string) error {
 	return simulatePause(ctx, simulatedKeyPause)
+}
+
+func (simulatedMedia) prepareAACLCKeys(ctx context.Context, _ string, _ aacLCMedia) ([]widevine.Key, error) {
+	return nil, simulatePause(ctx, simulatedKeyPause)
 }
 
 func (m simulatedMedia) decrypt(ctx context.Context, req decryptRequest, hooks decryptHooks) error {
@@ -148,7 +165,14 @@ func (simulatedMedia) tag(ctx context.Context, _ stagedFile, _ applemusic.Song, 
 }
 
 func (m simulatedMedia) commit(staged stagedFile, outPath string) (int64, error) {
-	m.outputs.add(outPath, staged.size, staged.codec)
+	m.outputs.add(outPath, simulatedOutput{
+		size:       staged.size,
+		codec:      staged.codec,
+		quality:    staged.quality,
+		bitDepth:   staged.bitDepth,
+		sampleRate: staged.sampleRate,
+		bitrate:    staged.bitrate,
+	})
 	return staged.size, nil
 }
 

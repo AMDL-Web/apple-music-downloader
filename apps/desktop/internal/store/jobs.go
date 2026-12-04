@@ -316,6 +316,7 @@ func (s *Store) ApplySnapshot(l client.DownloadList) {
 		}
 	}
 	s.sortJobs()
+	s.bumpJobs()
 	for _, j := range s.Jobs {
 		if j.Status == domain.JobRunning {
 			s.follow(j, false)
@@ -324,6 +325,15 @@ func (s *Store) ApplySnapshot(l client.DownloadList) {
 }
 
 func (s *Store) applyMessage(m domain.DownloadFeedMessage) {
+	dm := decodedFeedMsg{msg: m}
+	if m.Type == "resource_updated" {
+		dm.rec, dm.hasRec = decodeFeedResource(m)
+	}
+	s.applyDecodedMessage(dm)
+}
+
+func (s *Store) applyDecodedMessage(dm decodedFeedMsg) {
+	m := dm.msg
 	s.Counts = m.StatusCounts
 	switch m.Type {
 	case "download_upserted":
@@ -333,7 +343,9 @@ func (s *Store) applyMessage(m domain.DownloadFeedMessage) {
 	case "download_deleted":
 		s.remove(m.JobID)
 	case "resource_updated":
-		s.applyResource(m)
+		if dm.hasRec {
+			s.applyDecodedResource(dm.rec)
+		}
 	case "resource_deleted":
 		if m.ResourceKind != "" && m.ResourceID != "" {
 			s.forgetRecord(domain.ResourceRef{Kind: m.ResourceKind, ID: m.ResourceID})
@@ -355,6 +367,7 @@ func (s *Store) upsert(dj domain.Job) *Job {
 		j.Job = dj
 	}
 	j.recompute(s.now())
+	s.bumpJobs()
 	s.noteStatus(j)
 	if j.Status == domain.JobRunning {
 		s.follow(j, false)
@@ -408,6 +421,7 @@ func (s *Store) remove(id string) {
 			break
 		}
 	}
+	s.bumpJobs()
 }
 
 // sortJobs orders the jobs newest first; jobs created together keep the
@@ -435,6 +449,7 @@ func (s *Store) applyDetail(id string, d client.DownloadDetail) {
 	j.Hooks = d.Hooks
 	j.snapshotCursor = d.EventCursor
 	j.recompute(s.now())
+	s.bumpJobs()
 }
 
 // logActivity puts a in the job's activity log in its event's place,
@@ -454,7 +469,35 @@ func (j *Job) logActivity(a Activity) {
 	}
 }
 
+func decodeJobEvent(id string, e domain.Event) decodedJobEvent {
+	de := decodedJobEvent{ev: e}
+	if len(e.Payload) == 0 {
+		return de
+	}
+	if e.ItemID != "" {
+		var it domain.JobItem
+		if json.Unmarshal(e.Payload, &it) == nil && it.ID != "" {
+			de.item = &it
+		}
+		return de
+	}
+	switch e.Type {
+	case domain.EventJobQueued, domain.EventJobStarted, domain.EventJobRecovered,
+		domain.EventResolvedInput, domain.EventJobFinished, domain.EventJobFailed, domain.EventJobCancelled:
+		var dj domain.Job
+		if json.Unmarshal(e.Payload, &dj) == nil && dj.ID == id {
+			de.job = &dj
+		}
+	}
+	return de
+}
+
 func (s *Store) applyEvent(id string, e domain.Event) {
+	s.applyDecodedEvent(id, decodeJobEvent(id, e))
+}
+
+func (s *Store) applyDecodedEvent(id string, de decodedJobEvent) {
+	e := de.ev
 	j := s.byID[id]
 	if j == nil {
 		return
@@ -466,23 +509,19 @@ func (s *Store) applyEvent(id string, e domain.Event) {
 		return // history older than the snapshot the store holds
 	}
 	if e.ItemID != "" {
-		var it domain.JobItem
-		if json.Unmarshal(e.Payload, &it) != nil || it.ID == "" {
+		if de.item == nil {
 			return
 		}
-		j.setItem(it)
+		j.setItem(*de.item)
 		j.recompute(s.now())
+		s.bumpJobs()
 		return
 	}
-	switch e.Type {
-	case domain.EventJobQueued, domain.EventJobStarted, domain.EventJobRecovered,
-		domain.EventResolvedInput, domain.EventJobFinished, domain.EventJobFailed, domain.EventJobCancelled:
-		var dj domain.Job
-		if json.Unmarshal(e.Payload, &dj) == nil && dj.ID == id {
-			j.Job = dj
-			j.recompute(s.now())
-			s.noteStatus(j)
-		}
+	if de.job != nil {
+		j.Job = *de.job
+		j.recompute(s.now())
+		s.bumpJobs()
+		s.noteStatus(j)
 	}
 }
 
@@ -594,6 +633,7 @@ func (s *Store) Summary() Summary {
 	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	weighted := 0.0
 	var today []*Job
+	var todayIdx map[string]int
 	for _, j := range s.Jobs {
 		switch j.Status {
 		case domain.JobRunning:
@@ -608,14 +648,29 @@ func (s *Store) Summary() Summary {
 				continue
 			}
 			at := -1
-			for i, k := range today {
-				if sameTarget(j, k) {
+			if len(today) >= 8 {
+				if todayIdx == nil {
+					todayIdx = make(map[string]int, len(today)+8)
+					for i, k := range today {
+						todayIdx[k.Target()] = i
+					}
+				}
+				if i, ok := todayIdx[j.Target()]; ok {
 					at = i
-					break
+				}
+			} else {
+				for i, k := range today {
+					if sameTarget(j, k) {
+						at = i
+						break
+					}
 				}
 			}
 			switch {
 			case at < 0:
+				if todayIdx != nil {
+					todayIdx[j.Target()] = len(today)
+				}
 				today = append(today, j)
 			case j.FinishedAt.After(*today[at].FinishedAt):
 				today[at] = j

@@ -1,7 +1,7 @@
 // Logs: level, component and text filters, job_id/request_id filter chips,
 // a live tail with pause, expandable rows, and follow-bottom scrolling.
 
-import { html, useState, useEffect, useRef, useLayoutEffect } from '../ui/preact.js';
+import { html, useState, useEffect, useRef, useLayoutEffect, useCallback, useMemo } from '../ui/preact.js';
 import { listLogs, listDownloads, getDownload, logStreamUrl, parseData } from '../api.js';
 import { shortId, count, linkLabel } from '../lib/format.js';
 import { logLevelView } from '../lib/status.js';
@@ -33,9 +33,14 @@ function useJobNames(app, filterJobId) {
       (body) => {
         if (!live) return;
         setNames((m) => {
-          const next = new Map(m);
-          for (const job of body.downloads || []) if (!next.has(job.id)) next.set(job.id, name(job));
-          return next;
+          let next = null;
+          for (const job of body.downloads || []) {
+            if (!m.has(job.id)) {
+              next = next || new Map(m);
+              next.set(job.id, name(job));
+            }
+          }
+          return next || m;
         });
       },
       () => {},
@@ -44,9 +49,15 @@ function useJobNames(app, filterJobId) {
       const fresh = batch.filter((msg) => msg.type === 'download_upserted' && msg.job);
       if (fresh.length === 0) return;
       setNames((m) => {
-        const next = new Map(m);
-        for (const msg of fresh) next.set(msg.job.id, name(msg.job));
-        return next;
+        let next = null;
+        for (const msg of fresh) {
+          const title = name(msg.job);
+          if ((next || m).get(msg.job.id) !== title) {
+            next = next || new Map(m);
+            next.set(msg.job.id, title);
+          }
+        }
+        return next || m;
       });
     });
     return () => {
@@ -108,7 +119,10 @@ export function LogsPage({ route }) {
   // One Tab stop for the whole list (roving tabindex): the row last focused,
   // else the newest. Up and Down (and j and k) move between rows.
   const [activeSeq, setActiveSeq] = useState(null);
-  const tabSeq = activeSeq !== null && logs.entries.some((e) => e.sequence === activeSeq) ? activeSeq : logs.entries.length ? logs.entries[logs.entries.length - 1].sequence : null;
+  const tabSeq = useMemo(() => {
+    if (activeSeq !== null && logs.entries.some((e) => e.sequence === activeSeq)) return activeSeq;
+    return logs.entries.length ? logs.entries[logs.entries.length - 1].sequence : null;
+  }, [activeSeq, logs.entries]);
   const onRowKey = (e) => {
     const keys = { ArrowDown: 1, ArrowUp: -1, Home: -Infinity, End: Infinity };
     if (!(e.key in keys) || e.metaKey || e.ctrlKey || e.altKey || !e.target.closest('.log-line, .attr-chip')) return;
@@ -126,9 +140,14 @@ export function LogsPage({ route }) {
 
   const key = `${filters.levels.join(',')}|${filters.component}|${filters.job_id}|${filters.request_id}|${filters.q}|${app.epoch}`;
 
-  const setParams = (patch) => {
-    app.navigate(buildHash('logs', logParams({ ...filters, ...patch })), { replace: true });
-  };
+  const filtersRef = useRef(filters);
+  filtersRef.current = filters;
+  const setParams = useCallback(
+    (patch) => {
+      app.navigate(buildHash('logs', logParams({ ...filtersRef.current, ...patch })), { replace: true });
+    },
+    [app.navigate],
+  );
 
   useEffect(() => {
     if (q !== filters.q) setParams({ q });
@@ -234,13 +253,16 @@ export function LogsPage({ route }) {
     const levels = has ? filters.levels.filter((l) => l !== level) : LOG_LEVELS.filter((l) => l === level || filters.levels.includes(l));
     if (levels.length) setParams({ levels });
   };
-  const toggleRow = (seq) =>
-    setExpanded((s) => {
-      const n = new Set(s);
-      if (n.has(seq)) n.delete(seq);
-      else n.add(seq);
-      return n;
-    });
+  const toggleRow = useCallback(
+    (seq) =>
+      setExpanded((s) => {
+        const n = new Set(s);
+        if (n.has(seq)) n.delete(seq);
+        else n.add(seq);
+        return n;
+      }),
+    [],
+  );
   const filtered = filters.component || filters.job_id || filters.request_id || filters.q || filters.levels.join(',') !== 'info,warn,error';
   const clear = () => {
     setQInput('');
@@ -269,18 +291,19 @@ export function LogsPage({ route }) {
             ? `Showing the latest ${count(LOG_CAP)} records; ${count(logs.dropped)} older ones were dropped from this view.`
             : 'Older records were evicted from the in-memory buffer.'}</p>`
         : null,
-      ...logs.entries.map(
-        (e) => html`<${LogRow}
+      ...logs.entries.map((e) => {
+        const jid = e.attributes && typeof e.attributes.job_id === 'string' ? e.attributes.job_id : '';
+        return html`<${LogRow}
           key=${`${logs.gen}:${e.sequence}`}
           entry=${e}
           open=${expanded.has(e.sequence)}
           stop=${e.sequence === tabSeq}
-          names=${names}
-          onToggle=${() => toggleRow(e.sequence)}
-          onFilter=${(patch) => setParams(patch)}
+          jobName=${jid ? names.get(jid) || '' : ''}
+          onToggle=${toggleRow}
+          onFilter=${setParams}
           narrow=${narrow}
-        />`,
-      ),
+        />`;
+      }),
     ];
 
   return html`<div class="page page-logs" data-pending=${loading ? '' : undefined}>

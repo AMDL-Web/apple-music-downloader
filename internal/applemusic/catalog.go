@@ -38,24 +38,43 @@ type CatalogClient struct {
 	// mediaUserToken so multi-account workloads never thrash a single slot.
 	accountMu          sync.RWMutex
 	accountStorefronts map[[sha256.Size]byte]string
+	accountFlight      *flightGroup[[sha256.Size]byte, string]
+
+	// cache deduplicates and bounds process-wide catalog metadata reads
+	// (songs, albums, artists, motion artwork).
+	cache *catalogCache
 }
 
 // NewCatalogClient builds the client. It does no I/O; run RunTokenRefresher for
 // the process lifetime.
 func NewCatalogClient(cfg config.CatalogConfig, logger *slog.Logger) *CatalogClient {
 	c := &CatalogClient{
-		cfg: cfg,
-		http: &http.Client{
-			Timeout:       30 * time.Second,
-			CheckRedirect: appleCheckRedirect,
-		},
+		cfg:                cfg,
+		http:               newCatalogHTTPClient(cfg.MaxParallelRequests),
 		logger:             logger,
 		gate:               limits.NewRequestGate(cfg.MaxParallelRequests, config.CatalogRequestsPerSecond, config.CatalogRequestBurst),
 		retryDelay:         defaultRetryDelay,
 		accountStorefronts: make(map[[sha256.Size]byte]string),
+		accountFlight:      newFlightGroup[[sha256.Size]byte, string](),
+		cache:              newCatalogCache(),
 	}
 	c.webToken.fetch = c.scrapeWebToken
 	return c
+}
+
+func newCatalogHTTPClient(maxParallel int) *http.Client {
+	if maxParallel <= 0 {
+		maxParallel = 1
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConns = max(128, maxParallel*4)
+	transport.MaxIdleConnsPerHost = max(32, maxParallel*2)
+	transport.IdleConnTimeout = 90 * time.Second
+	return &http.Client{
+		Timeout:       30 * time.Second,
+		Transport:     transport,
+		CheckRedirect: appleCheckRedirect,
+	}
 }
 
 // RequestGate exposes the process-wide Apple small-request gate owned by this
@@ -81,46 +100,172 @@ func (c *CatalogClient) Song(ctx context.Context, storefront, id string) (Song, 
 	return song, nil
 }
 
+const (
+	// maxCatalogSongBatchSize and maxCatalogAlbumBatchSize bound multi-id
+	// catalog batch requests so decoded JSON spikes stay modest on 512 MiB NAS
+	// hosts while still collapsing per-track/per-album HTTP round-trips.
+	maxCatalogSongBatchSize  = 64
+	maxCatalogAlbumBatchSize = 12
+)
+
 // SongMetadata reads the song resource without following its album
 // relationship. Collection downloads already hold album metadata from their
 // resolve phase, so they use this lighter request and merge that existing
 // context instead of downloading the same album once per track.
 func (c *CatalogClient) SongMetadata(ctx context.Context, storefront, id string) (Song, error) {
-	var resp catalogSongResponse
-	params := url.Values{
-		"include": []string{"albums,artists"},
-		// extendedAssetUrls carries enhancedHls.
-		"extend": []string{"extendedAssetUrls"},
-		"l":      []string{c.cfg.Language},
-	}
-	if err := c.get(ctx, fmt.Sprintf("%s/v1/catalog/%s/songs/%s", ampAPIBase, storefront, id), params, &resp); err != nil {
+	key := catalogCacheKey{kind: "song", storefront: storefront, language: c.cfg.Language, id: id}
+	val, err := c.cache.do(ctx, key, songCacheTTL, songCacheBytes, func(fetchCtx context.Context) (any, error) {
+		var resp catalogSongResponse
+		params := url.Values{
+			"include": []string{"albums,artists"},
+			// extendedAssetUrls carries enhancedHls.
+			"extend": []string{"extendedAssetUrls"},
+			"l":      []string{c.cfg.Language},
+		}
+		if err := c.get(fetchCtx, fmt.Sprintf("%s/v1/catalog/%s/songs/%s", ampAPIBase, storefront, id), params, &resp); err != nil {
+			return Song{}, err
+		}
+		if len(resp.Data) == 0 {
+			return Song{}, fmt.Errorf("song %s not found", id)
+		}
+		return mapSong(resp.Data[0]), nil
+	})
+	if err != nil {
 		return Song{}, err
 	}
-	if len(resp.Data) == 0 {
-		return Song{}, fmt.Errorf("song %s not found", id)
+	return cloneSong(val.(Song)), nil
+}
+
+// SongsBatch reads multiple catalog songs in bounded chunks (64 IDs per
+// request), serving already-cached songs from the process-wide catalog cache
+// and populating the cache for every returned song. Missing IDs are simply
+// omitted from the returned map so callers can fall back per song when needed.
+func (c *CatalogClient) SongsBatch(ctx context.Context, storefront string, ids []string) (map[string]Song, error) {
+	unique := dedupeNonEmpty(ids)
+	out := make(map[string]Song, len(unique))
+	if len(unique) == 0 {
+		return out, nil
 	}
-	return mapSong(resp.Data[0]), nil
+	missing := make([]string, 0, len(unique))
+	for _, id := range unique {
+		key := catalogCacheKey{kind: "song", storefront: storefront, language: c.cfg.Language, id: id}
+		if cached, ok := c.cache.get(key); ok {
+			out[id] = cloneSong(cached.(Song))
+			continue
+		}
+		missing = append(missing, id)
+	}
+	endpoint := fmt.Sprintf("%s/v1/catalog/%s/songs", ampAPIBase, storefront)
+	for start := 0; start < len(missing); start += maxCatalogSongBatchSize {
+		chunk := missing[start:min(start+maxCatalogSongBatchSize, len(missing))]
+		var resp catalogSongResponse
+		params := url.Values{
+			"ids":     []string{strings.Join(chunk, ",")},
+			"include": []string{"albums,artists"},
+			"extend":  []string{"extendedAssetUrls"},
+			"l":       []string{c.cfg.Language},
+		}
+		if err := c.get(ctx, endpoint, params, &resp); err != nil {
+			if IsNotFound(err) {
+				// None of the IDs in this chunk exist in this storefront; leave
+				// them omitted so per-track callers surface the exact 404.
+				continue
+			}
+			return out, err
+		}
+		for _, raw := range resp.Data {
+			if raw.ID == "" {
+				continue
+			}
+			s := mapSong(raw)
+			key := catalogCacheKey{kind: "song", storefront: storefront, language: c.cfg.Language, id: s.ID}
+			c.cache.put(key, s, songCacheBytes(s), songCacheTTL)
+			out[s.ID] = cloneSong(s)
+		}
+	}
+	return out, nil
 }
 
 // Album reads a catalog album with every page of its tracks, each carrying the
 // album-level fields (album artist, release, label, disc and track totals).
 func (c *CatalogClient) Album(ctx context.Context, storefront, id string) (Collection, error) {
-	var resp catalogAlbumResponse
-	if err := c.get(ctx, fmt.Sprintf("%s/v1/catalog/%s/albums/%s", ampAPIBase, storefront, id), url.Values{
-		"include":        []string{"tracks,artists,record-labels"},
-		"include[songs]": []string{"artists"},
-		// artistUrl is the only extended attribute Apple documents as available
-		// to a third party on Albums, and it is a second source for the artist
-		// page below — the included artist resource may not always carry one.
-		"extend": []string{"artistUrl"},
-		"l":      []string{c.cfg.Language},
-	}, &resp); err != nil {
+	key := catalogCacheKey{kind: "album", storefront: storefront, language: c.cfg.Language, id: id}
+	val, err := c.cache.do(ctx, key, albumCacheTTL, collectionCacheBytes, func(fetchCtx context.Context) (any, error) {
+		var resp catalogAlbumResponse
+		if err := c.get(fetchCtx, fmt.Sprintf("%s/v1/catalog/%s/albums/%s", ampAPIBase, storefront, id), url.Values{
+			"include":        []string{"tracks,artists"},
+			"include[songs]": []string{"artists"},
+			// artistUrl is the only extended attribute Apple documents as available
+			// to a third party on Albums, and it is a second source for the artist
+			// page below — the included artist resource may not always carry one.
+			"extend": []string{"artistUrl"},
+			"l":      []string{c.cfg.Language},
+		}, &resp); err != nil {
+			return Collection{}, err
+		}
+		if len(resp.Data) == 0 {
+			return Collection{}, fmt.Errorf("album %s not found", id)
+		}
+		return c.buildAlbumCollection(fetchCtx, resp.Data[0])
+	})
+	if err != nil {
 		return Collection{}, err
 	}
-	if len(resp.Data) == 0 {
-		return Collection{}, fmt.Errorf("album %s not found", id)
+	return cloneCollection(val.(Collection)), nil
+}
+
+// AlbumsBatch reads multiple catalog albums in bounded chunks (12 IDs per
+// request), paging any album whose track relationship continues across pages
+// and populating the process-wide catalog cache.
+func (c *CatalogClient) AlbumsBatch(ctx context.Context, storefront string, ids []string) (map[string]Collection, error) {
+	unique := dedupeNonEmpty(ids)
+	out := make(map[string]Collection, len(unique))
+	if len(unique) == 0 {
+		return out, nil
 	}
-	album := resp.Data[0]
+	missing := make([]string, 0, len(unique))
+	for _, id := range unique {
+		key := catalogCacheKey{kind: "album", storefront: storefront, language: c.cfg.Language, id: id}
+		if cached, ok := c.cache.get(key); ok {
+			out[id] = cloneCollection(cached.(Collection))
+			continue
+		}
+		missing = append(missing, id)
+	}
+	endpoint := fmt.Sprintf("%s/v1/catalog/%s/albums", ampAPIBase, storefront)
+	for start := 0; start < len(missing); start += maxCatalogAlbumBatchSize {
+		chunk := missing[start:min(start+maxCatalogAlbumBatchSize, len(missing))]
+		var resp catalogAlbumResponse
+		params := url.Values{
+			"ids":            []string{strings.Join(chunk, ",")},
+			"include":        []string{"tracks,artists"},
+			"include[songs]": []string{"artists"},
+			"extend":         []string{"artistUrl"},
+			"l":              []string{c.cfg.Language},
+		}
+		if err := c.get(ctx, endpoint, params, &resp); err != nil {
+			if IsNotFound(err) {
+				continue
+			}
+			return out, err
+		}
+		for _, rawAlbum := range resp.Data {
+			if rawAlbum.ID == "" {
+				continue
+			}
+			col, err := c.buildAlbumCollection(ctx, rawAlbum)
+			if err != nil {
+				return out, err
+			}
+			key := catalogCacheKey{kind: "album", storefront: storefront, language: c.cfg.Language, id: col.ID}
+			c.cache.put(key, col, collectionCacheBytes(col), albumCacheTTL)
+			out[col.ID] = cloneCollection(col)
+		}
+	}
+	return out, nil
+}
+
+func (c *CatalogClient) buildAlbumCollection(ctx context.Context, album catalogAlbumData) (Collection, error) {
 	rawTracks, err := c.allTrackPages(ctx, album.Relationships.Tracks)
 	if err != nil {
 		return Collection{}, err
@@ -187,6 +332,23 @@ func (c *CatalogClient) Album(ctx context.Context, storefront, id string) (Colle
 		ContentRating: album.Attributes.ContentRating, AppleDigitalMaster: album.Attributes.IsMasteredForItunes,
 		AudioTraits: album.Attributes.AudioTraits, TrackCount: album.Attributes.TrackCount, Tracks: tracks,
 	}, nil
+}
+
+func dedupeNonEmpty(ids []string) []string {
+	seen := make(map[string]struct{}, len(ids))
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
 }
 
 // Playlist fetches a catalog playlist. The fetch itself never carries the
@@ -573,14 +735,21 @@ func (c *CatalogClient) catalogNextURL(next string) string {
 
 // Artist reads a catalog artist's name, page, genres and artwork.
 func (c *CatalogClient) Artist(ctx context.Context, storefront, id string) (Artist, error) {
-	var resp catalogArtistResponse
-	if err := c.get(ctx, fmt.Sprintf("%s/v1/catalog/%s/artists/%s", ampAPIBase, storefront, id), url.Values{
-		"l": []string{c.cfg.Language},
-	}, &resp); err != nil {
+	key := catalogCacheKey{kind: "artist", storefront: storefront, language: c.cfg.Language, id: id}
+	val, err := c.cache.do(ctx, key, artistCacheTTL, artistCacheBytes, func(fetchCtx context.Context) (any, error) {
+		var resp catalogArtistResponse
+		if err := c.get(fetchCtx, fmt.Sprintf("%s/v1/catalog/%s/artists/%s", ampAPIBase, storefront, id), url.Values{
+			"l": []string{c.cfg.Language},
+		}, &resp); err != nil {
+			return Artist{}, err
+		}
+		if len(resp.Data) == 0 {
+			return Artist{}, fmt.Errorf("artist %s not found", id)
+		}
+		return mapArtist(resp.Data[0]), nil
+	})
+	if err != nil {
 		return Artist{}, err
 	}
-	if len(resp.Data) == 0 {
-		return Artist{}, fmt.Errorf("artist %s not found", id)
-	}
-	return mapArtist(resp.Data[0]), nil
+	return cloneArtist(val.(Artist)), nil
 }

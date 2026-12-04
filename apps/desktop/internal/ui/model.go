@@ -169,8 +169,10 @@ type App struct {
 	scrollSeen map[string]float32
 	scrolledAt time.Time
 
-	queue ui.ListState
-	lib   libraryForm
+	queue        ui.ListState
+	albumList    ui.ListState
+	albumListKey string
+	lib          libraryForm
 
 	artistConfirmOpen bool
 	artistConfirm     artistDownloadConfirm

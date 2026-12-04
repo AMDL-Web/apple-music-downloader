@@ -294,6 +294,7 @@ func TestFetchAACLCMediaCodecSelectedCarriesRESTItemSnapshot(t *testing.T) {
 		applemusic.Song{ID: "song-1"},
 		reporter,
 		func(domain.ItemStatus, string, func(*domain.ItemProgress)) {},
+		nil,
 	); err != nil {
 		t.Fatal(err)
 	} else {

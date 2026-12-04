@@ -182,6 +182,13 @@ func failureType(raw json.RawMessage) string {
 // song without lyrics, a token from another storefront and a rejected token
 // all get Apple's 404 (IsNotFound); an answer with no document is ErrNoLyrics.
 func (c *CatalogClient) SongLyrics(ctx context.Context, mediaUserToken, storefront, id, language string) (string, error) {
+	return c.SongLyricsWithHint(ctx, mediaUserToken, storefront, id, language, false)
+}
+
+// SongLyricsWithHint is SongLyrics with a catalog hint: when plainOnly is true
+// (Apple explicitly reported hasLyrics=true and hasTimeSyncedLyrics=false), it
+// skips the guaranteed 404 on /syllable-lyrics and queries /lyrics directly.
+func (c *CatalogClient) SongLyricsWithHint(ctx context.Context, mediaUserToken, storefront, id, language string, plainOnly bool) (string, error) {
 	if language == "" {
 		language = "en"
 	}
@@ -189,6 +196,9 @@ func (c *CatalogClient) SongLyrics(ctx context.Context, mediaUserToken, storefro
 		"l[lyrics]": {language},
 		"extend":    {"ttmlLocalizations"},
 		"l[script]": {"en-Latn"},
+	}
+	if plainOnly {
+		return c.fetchSongLyricsEndpoint(ctx, mediaUserToken, fmt.Sprintf("%s/v1/catalog/%s/songs/%s/lyrics", ampAPIBase, storefront, id), params)
 	}
 	doc, err := c.fetchSongLyricsEndpoint(ctx, mediaUserToken, fmt.Sprintf("%s/v1/catalog/%s/songs/%s/syllable-lyrics", ampAPIBase, storefront, id), params)
 	if err == nil {
@@ -238,32 +248,50 @@ func (c *CatalogClient) fetchSongLyricsEndpoint(ctx context.Context, mediaUserTo
 
 // AccountStorefront returns the storefront of the account mediaUserToken
 // belongs to, cached per SHA-256 token hash so concurrent multi-account
-// workloads never thrash a single slot.
+// workloads never thrash a single slot. Concurrent misses on the same token
+// coalesce into one upstream request.
 func (c *CatalogClient) AccountStorefront(ctx context.Context, mediaUserToken string) (string, error) {
 	key := sha256.Sum256([]byte(mediaUserToken))
 	c.accountMu.RLock()
 	storefront := c.accountStorefronts[key]
+	flight := c.accountFlight
 	c.accountMu.RUnlock()
 	if storefront != "" {
 		return storefront, nil
 	}
-	var out struct {
-		Data []struct {
-			ID string `json:"id"`
-		} `json:"data"`
+	if flight == nil {
+		c.accountMu.Lock()
+		if c.accountFlight == nil {
+			c.accountFlight = newFlightGroup[[sha256.Size]byte, string]()
+		}
+		flight = c.accountFlight
+		c.accountMu.Unlock()
 	}
-	if err := c.getWithUserToken(ctx, ampAPIBase+"/v1/me/storefront", nil, mediaUserToken, &out); err != nil {
-		return "", fmt.Errorf("read the account storefront: %w", err)
-	}
-	if len(out.Data) == 0 || out.Data[0].ID == "" {
-		return "", errors.New("read the account storefront: Apple named none")
-	}
-	storefront = out.Data[0].ID
-	c.accountMu.Lock()
-	if c.accountStorefronts == nil {
-		c.accountStorefronts = make(map[[sha256.Size]byte]string)
-	}
-	c.accountStorefronts[key] = storefront
-	c.accountMu.Unlock()
-	return storefront, nil
+	return flight.do(ctx, key, func(fetchCtx context.Context) (string, error) {
+		c.accountMu.RLock()
+		cached := c.accountStorefronts[key]
+		c.accountMu.RUnlock()
+		if cached != "" {
+			return cached, nil
+		}
+		var out struct {
+			Data []struct {
+				ID string `json:"id"`
+			} `json:"data"`
+		}
+		if err := c.getWithUserToken(fetchCtx, ampAPIBase+"/v1/me/storefront", nil, mediaUserToken, &out); err != nil {
+			return "", fmt.Errorf("read the account storefront: %w", err)
+		}
+		if len(out.Data) == 0 || out.Data[0].ID == "" {
+			return "", errors.New("read the account storefront: Apple named none")
+		}
+		sf := out.Data[0].ID
+		c.accountMu.Lock()
+		if c.accountStorefronts == nil {
+			c.accountStorefronts = make(map[[sha256.Size]byte]string)
+		}
+		c.accountStorefronts[key] = sf
+		c.accountMu.Unlock()
+		return sf, nil
+	})
 }

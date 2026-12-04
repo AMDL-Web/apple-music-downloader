@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"amdl/apps/desktop/locales"
@@ -271,7 +272,8 @@ func playlistRecord(p client.PlaylistRecord) Record {
 }
 
 // readApple reads the Apple tab's list, its sync status and the ids of
-// every record, which mark the items amdl keeps.
+// every record, which mark the items amdl keeps. List pages and album/playlist
+// record pages run concurrently to avoid serial round-trip stalls on large libraries.
 func (l *Library) readApple(s *Store, gen int) {
 	c, ctx, kind, account := s.client, s.ctx, l.AppleKind, l.AppleAccount
 	if l.Apple.Items == nil {
@@ -282,20 +284,37 @@ func (l *Library) readApple(s *Store, gen int) {
 		if stErr == nil {
 			account = appleAccountOf(st, account)
 		}
-		page, err := readAppleList(ctx, c, kind, account)
-		kept := map[string]bool{}
-		marks := map[domain.ResourceRef]*domain.ResourceMark{}
-		for _, kind := range []domain.ResourceKind{domain.ResourceAlbum, domain.ResourcePlaylist} {
-			for p := 0; p < appleMarkPages; p++ {
-				rows, total, err := readRecords(ctx, c, kind, client.RecordQuery{Limit: appleMarkPerPage, Offset: p * appleMarkPerPage})
-				for _, r := range rows {
-					kept[r.Ref.ID] = true
-					marks[r.Ref] = r.Mark()
-				}
-				if err != nil || (p+1)*appleMarkPerPage >= total {
-					break
-				}
-			}
+		var (
+			page   client.AppleLibraryPage
+			err    error
+			albums []Record
+			plists []Record
+			wg     sync.WaitGroup
+		)
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			page, err = readAppleList(ctx, c, kind, account)
+		}()
+		go func() {
+			defer wg.Done()
+			albums = readAllRecords(ctx, c, domain.ResourceAlbum)
+		}()
+		go func() {
+			defer wg.Done()
+			plists = readAllRecords(ctx, c, domain.ResourcePlaylist)
+		}()
+		wg.Wait()
+
+		kept := make(map[string]bool, len(albums)+len(plists))
+		marks := make(map[domain.ResourceRef]*domain.ResourceMark, len(albums)+len(plists))
+		for _, r := range albums {
+			kept[r.Ref.ID] = true
+			marks[r.Ref] = r.Mark()
+		}
+		for _, r := range plists {
+			kept[r.Ref.ID] = true
+			marks[r.Ref] = r.Mark()
 		}
 		s.postIf(ctx, func() {
 			if l.gen != gen {
@@ -326,21 +345,84 @@ func (l *Library) readApple(s *Store, gen int) {
 	}()
 }
 
-// readAppleList reads all of the Apple library's list of kind, a page at
-// a time, up to applePages of them.
+// readAllRecords reads up to appleMarkPages of records of kind, fetching
+// remaining pages after page 0 concurrently in batches of 4.
+func readAllRecords(ctx context.Context, c *client.Client, kind domain.ResourceKind) []Record {
+	first, total, err := readRecords(ctx, c, kind, client.RecordQuery{Limit: appleMarkPerPage, Offset: 0})
+	if err != nil || len(first) == 0 || len(first) >= total {
+		return first
+	}
+	step := len(first)
+	pages := min(appleMarkPages, (total+step-1)/step)
+	out := make([]Record, 0, min(total, pages*step))
+	out = append(out, first...)
+	for base := 1; base < pages; base += 4 {
+		end := min(pages, base+4)
+		batch := make([][]Record, end-base)
+		errs := make([]error, end-base)
+		var wg sync.WaitGroup
+		for p := base; p < end; p++ {
+			wg.Add(1)
+			go func(p, idx int) {
+				defer wg.Done()
+				rows, _, rerr := readRecords(ctx, c, kind, client.RecordQuery{Limit: appleMarkPerPage, Offset: p * step})
+				batch[idx], errs[idx] = rows, rerr
+			}(p, p-base)
+		}
+		wg.Wait()
+		for i, rows := range batch {
+			out = append(out, rows...)
+			if errs[i] != nil {
+				return out
+			}
+		}
+	}
+	return out
+}
+
+// readAppleList reads all of the Apple library's list of kind, up to
+// applePages of them, fetching remaining pages concurrently in batches of 4
+// while preserving strict offset order.
 func readAppleList(ctx context.Context, c *client.Client, kind, account string) (client.AppleLibraryPage, error) {
 	page, err := c.AppleLibrary(ctx, kind, client.AppleLibraryQuery{Limit: applePage, Account: account})
-	for p := 1; err == nil && p < applePages && len(page.Items) < page.Total; p++ {
-		more, err := c.AppleLibrary(ctx, kind, client.AppleLibraryQuery{Limit: applePage, Offset: len(page.Items), Account: account})
-		if err != nil {
-			return page, err
+	if err != nil || len(page.Items) == 0 || len(page.Items) >= page.Total {
+		return page, err
+	}
+	step := len(page.Items)
+	pages := min(applePages, (page.Total+step-1)/step)
+	items := make([]domain.AppleLibraryItem, len(page.Items), min(page.Total, pages*step))
+	copy(items, page.Items)
+	for base := 1; base < pages; base += 4 {
+		end := min(pages, base+4)
+		batch := make([]client.AppleLibraryPage, end-base)
+		errs := make([]error, end-base)
+		var wg sync.WaitGroup
+		for p := base; p < end; p++ {
+			wg.Add(1)
+			go func(p, idx int) {
+				defer wg.Done()
+				more, rerr := c.AppleLibrary(ctx, kind, client.AppleLibraryQuery{Limit: applePage, Offset: p * step, Account: account})
+				batch[idx], errs[idx] = more, rerr
+			}(p, p-base)
 		}
-		if len(more.Items) == 0 {
+		wg.Wait()
+		for i, more := range batch {
+			if errs[i] != nil {
+				page.Items = items
+				return page, errs[i]
+			}
+			if len(more.Items) == 0 {
+				page.Items = items
+				return page, nil
+			}
+			items = append(items, more.Items...)
+		}
+		if len(items) >= page.Total {
 			break
 		}
-		page.Items = append(page.Items, more.Items...)
 	}
-	return page, err
+	page.Items = items
+	return page, nil
 }
 
 // SyncApple asks the backend to read the shown account's Apple library

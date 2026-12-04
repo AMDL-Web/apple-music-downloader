@@ -80,6 +80,26 @@ func (d *Downloader) SongAlbumID(ctx context.Context, storefront, songID string)
 	return song.AlbumID, nil
 }
 
+// SongAlbumIDs implements jobs.SongAlbumBatchCatalog using SongsBatch when the
+// underlying catalog supports batch reads.
+func (d *Downloader) SongAlbumIDs(ctx context.Context, storefront string, songIDs []string) (map[string]string, error) {
+	bc, ok := d.catalog.(songBatchCatalog)
+	if !ok {
+		return nil, nil
+	}
+	songs, err := bc.SongsBatch(ctx, storefront, songIDs)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(songs))
+	for id, s := range songs {
+		if s.AlbumID != "" {
+			out[id] = s.AlbumID
+		}
+	}
+	return out, nil
+}
+
 // ArtistAlbumIDs implements jobs.Catalog with the artist's native Apple Music
 // shelves: include selects a single shelf (albums, singles, live, compilations,
 // appears_on), "all"/empty selects the deduplicated union of the four primary

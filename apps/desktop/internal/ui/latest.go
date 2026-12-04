@@ -137,7 +137,7 @@ func coverKey(j *store.Job) string { return j.Type + "\x00" + j.Name() + "\x00" 
 func (a *App) wallCover(c *ui.Context, k *Tokens, j *store.Job, size float32) {
 	t := ui.ButtonBase(c.Key(j.ID)).Size(size, size).Label(j.Name())
 	hover := t.Hovered()
-	lift := t.AnimateTo("lift", map[bool]float32{true: 1, false: 0}[hover], ui.Snappy)
+	lift := t.AnimateTo("lift", pick[float32](hover, 1, 0), ui.Snappy)
 	if t.Clicked() {
 		a.openingFrom("wall:" + j.ID)
 		a.OpenJob(j.ID)

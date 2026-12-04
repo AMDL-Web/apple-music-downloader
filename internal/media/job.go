@@ -41,7 +41,9 @@ func (d *Downloader) ProcessJob(ctx context.Context, job domain.Job, reporter jo
 		}
 	}
 	jobDownloader := d.withConfig(cfg)
-	jobDownloader.covers = newCoverCache(jobDownloader.catalog)
+	if jobDownloader.covers == nil {
+		jobDownloader.covers = newCoverCache(jobDownloader.catalog)
+	}
 	jobDownloader.standaloneCoverState = newStandaloneCoverState()
 	if job.ResourceID != "" {
 		err = jobDownloader.processRecordRun(ctx, job, reporter)
@@ -184,9 +186,28 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 		return err
 	}
 	metadata := newTrackMetadataResolver(d, parsed.Storefront)
+	if parsed.Type != applemusic.TypeSong && len(tracks) > 1 {
+		backend := d.backend()
+		needed := make([]applemusic.Song, 0, len(tracks))
+		for i := range tracks {
+			if finished[i] {
+				continue
+			}
+			if outPath, ok := targets[i].earlySkipPath(d.cfg, tracks[i]); ok {
+				if _, exists := backend.statOutput(outPath); exists {
+					continue
+				}
+			}
+			needed = append(needed, tracks[i])
+		}
+		prefetched := metadata.prefetchSongs(ctx, needed)
+		if (parsed.Type == applemusic.TypePlaylist || parsed.Type == applemusic.TypeStation) && len(prefetched) > 1 {
+			metadata.prefetchAlbums(ctx, prefetched)
+		}
+	}
 
 	log := logging.FromContext(ctx, d.logger)
-	return runTrackTasks(ctx, log, len(tracks), finished, false, func(trackCtx context.Context, i int) error {
+	return runTrackTasksBounded(ctx, log, len(tracks), finished, d.trackLookaheadLimit(), false, func(trackCtx context.Context, i int) error {
 		return d.runLogged(trackCtx, d.newTrackRun(job, items[i], tracks[i], targets[i], metadata, reporter))
 	})
 }
@@ -260,8 +281,16 @@ func (d *Downloader) trackTargets(parsed applemusic.ParsedURL, resolved resolved
 // the rest of an album. A panicking task is logged with its stack and counts as
 // that task's error.
 func runTrackTasks(ctx context.Context, log *slog.Logger, total int, finished []bool, cancelOnError bool, task func(context.Context, int) error) error {
+	return runTrackTasksBounded(ctx, log, total, finished, 0, cancelOnError, task)
+}
+
+func runTrackTasksBounded(ctx context.Context, log *slog.Logger, total int, finished []bool, maxConcurrent int, cancelOnError bool, task func(context.Context, int) error) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
+	var sem chan struct{}
+	if maxConcurrent > 0 && maxConcurrent < total {
+		sem = make(chan struct{}, maxConcurrent)
+	}
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var firstErr error
@@ -285,8 +314,21 @@ func runTrackTasks(ctx context.Context, log *slog.Logger, total int, finished []
 			stopped = err
 			break
 		}
+		if sem != nil {
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				stopped = ctx.Err()
+			}
+			if stopped != nil {
+				break
+			}
+		}
 		trackCtx := limits.WithSubpriority(ctx, int64(i))
 		wg.Go(func() {
+			if sem != nil {
+				defer func() { <-sem }()
+			}
 			defer func() {
 				if p := recover(); p != nil {
 					log.Error("track task panicked", "index", i, "panic", p, "stack", string(debug.Stack()))
@@ -336,6 +378,9 @@ func syncJobItems(ctx context.Context, job domain.Job, tracks []applemusic.Song,
 
 	items := make([]domain.JobItem, len(tracks))
 	finished := make([]bool, len(tracks))
+	batch, hasBatch := reporter.(itemBatchReporter)
+	var toCreateIdx []int
+	var toCreate []domain.JobItem
 	for i, track := range tracks {
 		if prev, ok := takePrevious(track.ID); ok {
 			indexChanged := prev.Index != i+1
@@ -365,15 +410,38 @@ func syncJobItems(ctx context.Context, job domain.Job, tracks []applemusic.Song,
 			ArtworkURL: firstNonEmpty(track.ArtworkURL, track.AlbumArtworkURL), HasLyrics: track.HasLyrics,
 			Status: domain.ItemQueued,
 		}
+		if hasBatch {
+			toCreateIdx = append(toCreateIdx, i)
+			toCreate = append(toCreate, items[i])
+			continue
+		}
 		if err := reporter.AddItem(ctx, &items[i]); err != nil {
 			return nil, nil, err
 		}
 	}
+	if hasBatch && len(toCreate) > 0 {
+		if err := batch.AddItems(ctx, toCreate); err != nil {
+			return nil, nil, err
+		}
+		for j, idx := range toCreateIdx {
+			items[idx] = toCreate[j]
+		}
+	}
+	var staleIDs []string
 	for _, leftover := range previousByAdamID {
 		for _, stale := range leftover {
+			if hasBatch {
+				staleIDs = append(staleIDs, stale.ID)
+				continue
+			}
 			if err := reporter.RemoveItem(ctx, stale.ID); err != nil {
 				return nil, nil, err
 			}
+		}
+	}
+	if hasBatch && len(staleIDs) > 0 {
+		if err := batch.RemoveItems(ctx, staleIDs); err != nil {
+			return nil, nil, err
 		}
 	}
 	return items, finished, nil
