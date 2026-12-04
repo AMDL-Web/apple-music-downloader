@@ -370,3 +370,53 @@ func TestASongsRunLeavesItsAlbumToAdd(t *testing.T) {
 		t.Errorf("the album hit of a whole-album run reads %v %q, want active j", m, id)
 	}
 }
+
+func TestDecodeFeedResourceAcceptsRawJSONAndTypedRecords(t *testing.T) {
+	raw := json.RawMessage(`{"id":"123","name":"Test Album","artist_name":"Artist","state":"partial","tracks_done":2,"tracks_wanted":10}`)
+	r, ok := decodeFeedResource(domain.DownloadFeedMessage{
+		Type:         "resource_updated",
+		ResourceKind: domain.ResourceAlbum,
+		ResourceID:   "123",
+		Resource:     raw,
+	})
+	if !ok || r.Ref.ID != "123" || r.Name != "Test Album" || r.TracksDone != 2 {
+		t.Fatalf("raw decode = (%+v, %v)", r, ok)
+	}
+	r2, ok := decodeFeedResource(domain.DownloadFeedMessage{
+		Type:         "resource_updated",
+		ResourceKind: domain.ResourcePlaylist,
+		ResourceID:   "pl.1",
+		Resource:     client.PlaylistRecord{ID: "pl.1", Name: "Mix"},
+	})
+	if !ok || r2.Ref.Kind != domain.ResourcePlaylist || r2.Name != "Mix" {
+		t.Fatalf("typed decode = (%+v, %v)", r2, ok)
+	}
+}
+
+func TestDerivedListCachesInvalidateOnMutations(t *testing.T) {
+	s, _ := newTestStore(t)
+	now := time.Now()
+	s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{
+		{ID: "j1", Status: domain.JobCompleted, FinishedAt: &now},
+		{ID: "j2", Status: domain.JobQueued, CreatedAt: now},
+	}})
+	f1 := s.Finished()
+	f2 := s.Finished()
+	if len(f1) != 1 || &f1[0] != &f2[0] {
+		t.Fatalf("expected cached Finished slice across unchanged reads")
+	}
+	q1 := s.Queued()
+	q2 := s.Queued()
+	if len(q1) != 1 || &q1[0] != &q2[0] {
+		t.Fatalf("expected cached Queued slice across unchanged reads")
+	}
+	// In-place job mutation must still invalidate the cache.
+	s.byID["j2"].Status = domain.JobCompleted
+	s.byID["j2"].FinishedAt = &now
+	if got := s.Finished(); len(got) != 2 {
+		t.Fatalf("Finished after in-place mutation = %d, want 2", len(got))
+	}
+	if got := s.Queued(); len(got) != 0 {
+		t.Fatalf("Queued after in-place mutation = %d, want 0", len(got))
+	}
+}

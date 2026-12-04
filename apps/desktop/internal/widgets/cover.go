@@ -84,7 +84,11 @@ func (cv Cover) face(c *ui.Context, size, radius float32) ui.Element {
 	if k := min(max(cv.Shadow, 0), 1); k > 0 {
 		box.Shadow(0, k*size/8, k*size/3, 0, ui.RGBA(0, 0, 0, 0.45*k))
 	}
-	video := box.AnimateWith("video", map[bool]float32{true: 1, false: 0}[cv.Video != nil], coverSwap, ui.EaseInOut)
+	videoTarget := float32(0)
+	if cv.Video != nil {
+		videoTarget = 1
+	}
+	video := box.AnimateWith("video", videoTarget, coverSwap, ui.EaseInOut)
 	// The player that showed last, which a fade out shows.
 	player := ui.Local(box, "player", func() *ui.VideoPlayer { return nil })
 	switch {

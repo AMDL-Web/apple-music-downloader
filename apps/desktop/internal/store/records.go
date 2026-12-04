@@ -23,18 +23,55 @@ func (r *Records) reset() {
 	*r = Records{marks: map[domain.ResourceRef]domain.ResourceMark{}, gone: map[domain.ResourceRef]bool{}}
 }
 
-// applyResource keeps a resource_updated message's record as its newest
-// mark, reads the open album again when its tracks moved on, and moves the
-// record's row in the queue.
-func (s *Store) applyResource(m domain.DownloadFeedMessage) {
+// decodeFeedResource parses a resource_updated message's Resource into a
+// typed Record. When FollowFeed captured Resource as json.RawMessage (or a
+// caller supplied a typed record), no intermediate Marshal round-trip occurs.
+func decodeFeedResource(m domain.DownloadFeedMessage) (Record, bool) {
 	if m.ResourceKind == "" || m.ResourceID == "" || m.Resource == nil {
-		return
+		return Record{}, false
 	}
-	raw, err := json.Marshal(m.Resource)
-	if err != nil {
-		return
+	switch v := m.Resource.(type) {
+	case client.AlbumRecord:
+		r := albumRecord(v)
+		r.Ref.ID = m.ResourceID
+		return r, true
+	case *client.AlbumRecord:
+		if v == nil {
+			return Record{}, false
+		}
+		r := albumRecord(*v)
+		r.Ref.ID = m.ResourceID
+		return r, true
+	case client.PlaylistRecord:
+		r := playlistRecord(v)
+		r.Ref.ID = m.ResourceID
+		return r, true
+	case *client.PlaylistRecord:
+		if v == nil {
+			return Record{}, false
+		}
+		r := playlistRecord(*v)
+		r.Ref.ID = m.ResourceID
+		return r, true
+	}
+	var raw []byte
+	switch v := m.Resource.(type) {
+	case json.RawMessage:
+		raw = v
+	case *json.RawMessage:
+		if v == nil {
+			return Record{}, false
+		}
+		raw = *v
+	default:
+		var err error
+		raw, err = json.Marshal(m.Resource)
+		if err != nil {
+			return Record{}, false
+		}
 	}
 	var r Record
+	var err error
 	switch m.ResourceKind {
 	case domain.ResourceAlbum:
 		var a client.AlbumRecord
@@ -45,13 +82,20 @@ func (s *Store) applyResource(m domain.DownloadFeedMessage) {
 		err = json.Unmarshal(raw, &p)
 		r = playlistRecord(p)
 	default:
-		return
+		return Record{}, false
 	}
 	if err != nil {
 		// A record the store cannot read keeps its last mark.
-		return
+		return Record{}, false
 	}
 	r.Ref.ID = m.ResourceID
+	return r, true
+}
+
+// applyDecodedResource keeps a resource_updated message's decoded record as its
+// newest mark, reads the open album again when its tracks moved on, and moves
+// the record's row in the queue.
+func (s *Store) applyDecodedResource(r Record) {
 	s.putMark(*r.Mark())
 	s.Queue.recordFeed(s, r)
 }
@@ -66,6 +110,7 @@ func (s *Store) putMark(mark domain.ResourceMark) {
 	if had && old == mark {
 		return
 	}
+	s.bumpJobs()
 	if ref.Kind == domain.ResourceAlbum || ref.Kind == domain.ResourcePlaylist {
 		s.albumMoved(ref)
 	}
@@ -81,6 +126,7 @@ func (s *Store) forgetRecord(ref domain.ResourceRef) {
 	s.Records.gone[ref] = true
 	delete(s.Library.Kept, ref.ID)
 	delete(s.Library.Marks, ref)
+	s.bumpJobs()
 	s.Queue.dropRecord(ref)
 	if ref.Kind == domain.ResourceAlbum || ref.Kind == domain.ResourcePlaylist {
 		s.albumMoved(ref)
@@ -117,6 +163,7 @@ func (s *Store) noteSubmitted(res domain.BatchSubmitResponse) {
 		mark.Kind, mark.ID, mark.ActiveJobID = r.Resource.Kind, r.Resource.ID, job
 		s.Records.marks[*r.Resource] = mark
 		delete(s.Records.gone, *r.Resource)
+		s.bumpJobs()
 	}
 }
 

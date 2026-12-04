@@ -322,6 +322,57 @@ func TestAnOversizedCoverIsDecodedSmaller(t *testing.T) {
 	}
 }
 
+func TestReleaseDecodedClearsMemoryAndDiskTouchIsThrottled(t *testing.T) {
+	dir := t.TempDir()
+	img := pngBytes(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(img) }))
+	t.Cleanup(srv.Close)
+
+	posted := make(chan func(), 8)
+	c := NewWith(func(fn func()) { posted <- fn }, http.DefaultTransport).WithDisk(dir)
+	u := srv.URL + "/cover/{w}x{h}bb.jpg"
+	c.Get(u, 128)
+	run := func() {
+		for {
+			select {
+			case fn := <-posted:
+				fn()
+			default:
+				return
+			}
+		}
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for c.Get(u, 128) == nil && time.Now().Before(deadline) {
+		run()
+		time.Sleep(5 * time.Millisecond)
+	}
+	if c.bytes == 0 || c.Get(u, 128) == nil {
+		t.Fatalf("expected cover decoded in cache, bytes=%d", c.bytes)
+	}
+	// Disk cache hit within touchEvery leaves mtime untouched.
+	p := c.disk.path(keyOf(URL(u, 128)))
+	old := time.Now().Add(-10 * time.Minute).Truncate(time.Second)
+	if err := os.Chtimes(p, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := c.disk.get(keyOf(URL(u, 128))); !ok {
+		t.Fatal("expected disk cache hit")
+	}
+	st, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.ModTime().Equal(old) {
+		t.Errorf("disk mtime changed within throttle window: got %v, want %v", st.ModTime(), old)
+	}
+
+	c.ReleaseDecoded()
+	if c.bytes != 0 || len(c.entries) != 0 {
+		t.Fatalf("ReleaseDecoded left bytes=%d entries=%d", c.bytes, len(c.entries))
+	}
+}
+
 // A cover whose first load failed, as a request the network dropped, is
 // tried again while its view keeps showing it, and shows once it loads.
 func TestACoverThatFailedOnceShowsWhenItLoads(t *testing.T) {

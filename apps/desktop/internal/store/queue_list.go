@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"sort"
+	"sync"
 	"time"
 
 	"amdl/internal/client"
@@ -192,6 +193,10 @@ func (s *Store) QueueRows(t Tab) (rows []QueueRow, more bool) {
 	if t == TabActive {
 		return nil, false
 	}
+	jk := s.jobsStamp()
+	if ce := &s.queueRowsCache[t]; ce.valid && ce.jobsKey == jk && ce.queueVer == s.queueVer {
+		return ce.rows, ce.more
+	}
 	l := &s.Queue.tabs[t]
 	var edge time.Time
 	for i := range l.streams {
@@ -222,6 +227,7 @@ func (s *Store) QueueRows(t Tab) (rows []QueueRow, more bool) {
 		}
 	}
 	sort.SliceStable(rows, func(a, b int) bool { return rows[a].at().After(rows[b].at()) })
+	s.queueRowsCache[t] = queueRowsCacheEntry{jobsKey: jk, queueVer: s.queueVer, rows: rows, more: more, valid: true}
 	return rows, more
 }
 
@@ -290,7 +296,10 @@ func (s *Store) MoreQueue(t Tab) {
 	c, ctx, view := s.client, s.ctx, l.views[pick]
 	go func() {
 		items, total, err := readStream(ctx, c, pick, t, offset, queuePage)
-		s.postIf(ctx, func() { l.applyMore(view, pick, offset, items, total, err) })
+		s.postIf(ctx, func() {
+			l.applyMore(view, pick, offset, items, total, err)
+			s.bumpQueue()
+		})
 	}()
 }
 
@@ -351,10 +360,20 @@ func (q *QueueList) readTab(s *Store, t Tab) {
 	}
 	go func() {
 		var streams [streamCount]queueStream
-		var err error
+		var errs [streamCount]error
+		var wg sync.WaitGroup
 		for i := range streams {
-			streams[i], err = readStreamPages(ctx, c, i, t, want[i])
-			if err != nil {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				streams[idx], errs[idx] = readStreamPages(ctx, c, idx, t, want[idx])
+			}(i)
+		}
+		wg.Wait()
+		var err error
+		for _, e := range errs {
+			if e != nil {
+				err = e
 				break
 			}
 		}
@@ -378,6 +397,7 @@ func (q *QueueList) readTab(s *Store, t Tab) {
 					l.views[i]++
 				}
 				l.read, l.Status, l.Err = true, SearchReady, ""
+				s.bumpQueue()
 			}
 			s.noteLoaded()
 			if l.again {
@@ -427,6 +447,7 @@ func (s *Store) SeedQueue(records []Record) {
 			}
 		}
 	}
+	s.bumpQueue()
 }
 
 // RetryQueue reads tab t again after its first read failed.
@@ -506,20 +527,45 @@ func (q *QueueList) count(s *Store) {
 	}
 	q.countBusy = true
 	go func() {
-		sum, sumErr := c.LibrarySummary(ctx)
-		adds, addsErr := c.PendingAdds(ctx)
-		failed, failedErr := 0, error(nil)
-		for _, kind := range []domain.ResourceKind{domain.ResourceAlbum, domain.ResourcePlaylist} {
-			_, n, err := readRecords(ctx, c, kind, client.RecordQuery{Flag: failedFlags, Limit: 1})
-			failed += n
-			failedErr = firstErr(failedErr, err)
-		}
-		stations := map[domain.JobStatus]int{}
-		for _, st := range []domain.JobStatus{domain.JobCompleted, domain.JobFailed} {
-			l, err := c.Downloads(ctx, client.ListQuery{NoRecord: true, Status: []domain.JobStatus{st}, Limit: 1})
-			stations[st] = l.Total
-			failedErr = firstErr(failedErr, err)
-		}
+		var (
+			sum     client.LibrarySummary
+			sumErr  error
+			adds    []domain.PendingAdd
+			addsErr error
+			failedA int
+			failedP int
+			errA    error
+			errP    error
+			doneSt  int
+			failSt  int
+			errDone error
+			errFail error
+			wg      sync.WaitGroup
+		)
+		wg.Add(6)
+		go func() { defer wg.Done(); sum, sumErr = c.LibrarySummary(ctx) }()
+		go func() { defer wg.Done(); adds, addsErr = c.PendingAdds(ctx) }()
+		go func() {
+			defer wg.Done()
+			_, failedA, errA = readRecords(ctx, c, domain.ResourceAlbum, client.RecordQuery{Flag: failedFlags, Limit: 1})
+		}()
+		go func() {
+			defer wg.Done()
+			_, failedP, errP = readRecords(ctx, c, domain.ResourcePlaylist, client.RecordQuery{Flag: failedFlags, Limit: 1})
+		}()
+		go func() {
+			defer wg.Done()
+			l, err := c.Downloads(ctx, client.ListQuery{NoRecord: true, Status: []domain.JobStatus{domain.JobCompleted}, Limit: 1})
+			doneSt, errDone = l.Total, err
+		}()
+		go func() {
+			defer wg.Done()
+			l, err := c.Downloads(ctx, client.ListQuery{NoRecord: true, Status: []domain.JobStatus{domain.JobFailed}, Limit: 1})
+			failSt, errFail = l.Total, err
+		}()
+		wg.Wait()
+		failed := failedA + failedP
+		failedErr := firstErr(errA, firstErr(errP, firstErr(errDone, errFail)))
 		s.postIf(ctx, func() {
 			q.countBusy, q.countsIn = false, true
 			s.noteLoaded()
@@ -535,8 +581,8 @@ func (q *QueueList) count(s *Store) {
 				}
 			}
 			if sumErr == nil && addsErr == nil && failedErr == nil {
-				q.done = sum.Albums.States[domain.RecordComplete] + sum.Playlists.States[domain.RecordComplete] + stations[domain.JobCompleted]
-				q.failed = failed + stations[domain.JobFailed] + len(q.Adds)
+				q.done = sum.Albums.States[domain.RecordComplete] + sum.Playlists.States[domain.RecordComplete] + doneSt
+				q.failed = failed + failSt + len(q.Adds)
 				q.counted = true
 			}
 			if q.countAgain {
@@ -618,6 +664,7 @@ func (q *QueueList) recordFeed(s *Store, r Record) {
 			moved = true
 		}
 	}
+	s.bumpQueue()
 	if moved {
 		q.count(s)
 	}
@@ -659,6 +706,7 @@ func (q *QueueList) runFeed(s *Store, j *Job, gone bool) {
 			moved = true
 		}
 	}
+	s.bumpQueue()
 	if moved || gone || j.Status.IsTerminal() {
 		q.count(s)
 	}

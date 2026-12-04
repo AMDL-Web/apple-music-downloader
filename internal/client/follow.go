@@ -105,9 +105,18 @@ func (c *Client) FollowFeed(ctx context.Context, h FeedHandlers) {
 				state(ConnState{Phase: Live})
 			},
 			func(ev Event) {
-				var msg domain.DownloadFeedMessage
+				// Capture Resource as json.RawMessage so consumers unmarshal it
+				// directly into a typed record without an intermediate map[string]any
+				// and Marshal->Unmarshal round-trip.
+				var rawResource json.RawMessage
+				msg := domain.DownloadFeedMessage{Resource: &rawResource}
 				if json.Unmarshal([]byte(ev.Data), &msg) != nil {
 					return
+				}
+				if len(rawResource) > 0 && string(rawResource) != "null" {
+					msg.Resource = rawResource
+				} else {
+					msg.Resource = nil
 				}
 				if msg.EventID > cursor {
 					cursor = msg.EventID

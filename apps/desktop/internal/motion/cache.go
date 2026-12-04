@@ -119,6 +119,20 @@ func (c *Cache) SetFFmpeg(path string) {
 	}
 }
 
+// StopAll closes all active motion cover players and cancels in-flight loads
+// while keeping the configured ffmpeg path so covers resume when shown again.
+// Call on the UI thread (for example when hiding the main window to the tray).
+func (c *Cache) StopAll() {
+	c.stop()
+	c.ctx, c.stop = context.WithCancel(context.Background())
+	for k, e := range c.entries {
+		if e.player != nil {
+			e.player.Close()
+		}
+		delete(c.entries, k)
+	}
+}
+
 // bucket rounds a size up, so views of nearly one size share a player.
 func bucket(px int) int {
 	for _, b := range []int{256, 384, 512, 768, 1024} {

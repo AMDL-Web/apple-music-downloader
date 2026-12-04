@@ -267,7 +267,7 @@ func (a *App) homeField(c *ui.Context, k *Tokens, width float32) {
 			// A grip shows where the edge drags while the pointer is near.
 			shown := box.Hovered() || edge.Hovered() || dragging
 			grip := ui.Row(c.Key("grip")).Absolute().Left(0).Right(0).Bottom(4).Justify(ui.Center).PassThrough()
-			grip.Opacity(grip.AnimateTo("shown", map[bool]float32{true: 1, false: 0}[shown], ui.Snappy)).Children(func() {
+			grip.Opacity(grip.AnimateTo("shown", pick[float32](shown, 1, 0), ui.Snappy)).Children(func() {
 				ui.Box(c).Size(28, 4).Radius(radiusFull).Background(k.Line2)
 			})
 		}

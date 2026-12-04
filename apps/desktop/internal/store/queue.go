@@ -19,6 +19,10 @@ type queueMove struct {
 // lowest queue_order first. A move waiting for its answer already shows in
 // its new place.
 func (s *Store) Queued() []*Job {
+	key := s.jobsStamp()
+	if s.queuedValid && s.queuedKey == key {
+		return s.queuedCache
+	}
 	var out []*Job
 	for _, j := range s.Jobs {
 		if j.Status == domain.JobQueued {
@@ -27,22 +31,22 @@ func (s *Store) Queued() []*Job {
 	}
 	sort.SliceStable(out, func(a, b int) bool { return runsBefore(out[a], out[b]) })
 	m := s.move
-	if m == nil {
-		return out
-	}
-	at := make(map[string]int, len(m.order))
-	for i, id := range m.order {
-		at[id] = i
-	}
-	// A job queued since the move goes after those it placed.
-	sort.SliceStable(out, func(a, b int) bool {
-		ia, oka := at[out[a].ID]
-		ib, okb := at[out[b].ID]
-		if oka && okb {
-			return ia < ib
+	if m != nil {
+		at := make(map[string]int, len(m.order))
+		for i, id := range m.order {
+			at[id] = i
 		}
-		return oka && !okb
-	})
+		// A job queued since the move goes after those it placed.
+		sort.SliceStable(out, func(a, b int) bool {
+			ia, oka := at[out[a].ID]
+			ib, okb := at[out[b].ID]
+			if oka && okb {
+				return ia < ib
+			}
+			return oka && !okb
+		})
+	}
+	s.queuedKey, s.queuedValid, s.queuedCache = key, true, out
 	return out
 }
 
@@ -89,6 +93,7 @@ func (s *Store) MoveJob(id string, to int) {
 	}
 	s.moveGen++
 	s.move = &queueMove{gen: s.moveGen, order: order}
+	s.bumpJobs()
 	gen, c, ctx := s.moveGen, s.client, s.ctx
 	go func() {
 		j, err := c.Move(ctx, id, req)
@@ -100,6 +105,7 @@ func (s *Store) applyMove(gen int, j domain.Job, err error) {
 	// A later move keeps its order on screen until its own answer.
 	if s.move != nil && s.move.gen == gen {
 		s.move = nil
+		s.bumpJobs()
 	}
 	switch {
 	case err == nil:

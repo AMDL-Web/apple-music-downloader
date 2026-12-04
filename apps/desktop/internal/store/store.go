@@ -8,11 +8,122 @@ package store
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
+
+// sseCoalesceInterval bounds how frequently high-rate SSE bursts trigger UI
+// redraws (leading edge posts immediately; bursts coalesce at ~30 Hz).
+const sseCoalesceInterval = 33 * time.Millisecond
+
+// tracksConcurrency bounds background GET /downloads/{id} calls launched by
+// WantTracks when scrolling rapidly through completed queue rows.
+const tracksConcurrency = 4
+
+type jobsKey struct {
+	ver   uint64
+	len   int
+	hash  uint64
+	first *Job
+	last  *Job
+	move  *queueMove
+}
+
+type queueRowsCacheEntry struct {
+	jobsKey  jobsKey
+	queueVer uint64
+	rows     []QueueRow
+	more     bool
+	valid    bool
+}
+
+type decodedFeedMsg struct {
+	msg    domain.DownloadFeedMessage
+	rec    Record
+	hasRec bool
+}
+
+type decodedJobEvent struct {
+	ev   domain.Event
+	item *domain.JobItem
+	job  *domain.Job
+}
+
+// sseBatcher coalesces bursts of decoded SSE items off the UI thread with
+// leading-edge delivery (zero added latency on isolated events) and ~30 Hz
+// trailing flushes during high-rate bursts.
+type sseBatcher[T any] struct {
+	interval time.Duration
+	deliver  func([]T)
+
+	mu        sync.Mutex
+	pending   []T
+	lastFlush time.Time
+	timer     *time.Timer
+	stopped   bool
+}
+
+func newSSEBatcher[T any](interval time.Duration, deliver func([]T)) *sseBatcher[T] {
+	return &sseBatcher[T]{interval: interval, deliver: deliver}
+}
+
+func (b *sseBatcher[T]) push(item T) {
+	b.mu.Lock()
+	if b.stopped {
+		b.mu.Unlock()
+		return
+	}
+	b.pending = append(b.pending, item)
+	now := time.Now()
+	if b.timer == nil && (b.lastFlush.IsZero() || now.Sub(b.lastFlush) >= b.interval) {
+		batch := b.pending
+		b.pending = nil
+		b.lastFlush = now
+		b.mu.Unlock()
+		b.deliver(batch)
+		return
+	}
+	if b.timer == nil {
+		wait := b.interval - now.Sub(b.lastFlush)
+		if wait < time.Millisecond {
+			wait = time.Millisecond
+		}
+		b.timer = time.AfterFunc(wait, b.flush)
+	}
+	b.mu.Unlock()
+}
+
+func (b *sseBatcher[T]) flush() {
+	b.mu.Lock()
+	if b.timer != nil {
+		b.timer.Stop()
+		b.timer = nil
+	}
+	if b.stopped || len(b.pending) == 0 {
+		b.pending = nil
+		b.mu.Unlock()
+		return
+	}
+	batch := b.pending
+	b.pending = nil
+	b.lastFlush = time.Now()
+	b.mu.Unlock()
+	b.deliver(batch)
+}
+
+func (b *sseBatcher[T]) stop() {
+	b.mu.Lock()
+	b.stopped = true
+	if b.timer != nil {
+		b.timer.Stop()
+		b.timer = nil
+	}
+	b.pending = nil
+	b.mu.Unlock()
+}
 
 // Notifier hears about jobs that finished while the app watched.
 type Notifier interface {
@@ -99,6 +210,18 @@ type Store struct {
 	notified  map[string]domain.JobStatus
 	// tracksRead names the jobs whose tracks WantTracks read.
 	tracksRead map[string]bool
+	tracksSem  chan struct{}
+
+	// Monotonic versions and derived per-frame caches (UI-thread only).
+	jobsVer        uint64
+	queueVer       uint64
+	finishedKey    jobsKey
+	finishedValid  bool
+	finishedCache  []*Job
+	queuedKey      jobsKey
+	queuedValid    bool
+	queuedCache    []*Job
+	queueRowsCache [TabFailed + 1]queueRowsCacheEntry
 }
 
 // Notice is a short message about an action's outcome.
@@ -121,6 +244,12 @@ func (s *Store) reset() {
 	s.Jobs, s.byID, s.Counts, s.move = nil, map[string]*Job{}, domain.JobStatusCounts{}, nil
 	s.Selection, s.DetailID = map[string]bool{}, ""
 	s.followers, s.histories, s.notified, s.tracksRead = map[string]context.CancelFunc{}, map[string]bool{}, map[string]domain.JobStatus{}, map[string]bool{}
+	s.tracksSem = make(chan struct{}, tracksConcurrency)
+	s.jobsVer++
+	s.queueVer++
+	s.finishedValid, s.finishedCache = false, nil
+	s.queuedValid, s.queuedCache = false, nil
+	s.queueRowsCache = [TabFailed + 1]queueRowsCacheEntry{}
 	s.Omni.reset()
 	s.Search.reset()
 	s.Server, s.Config, s.Login, s.accountOps = Server{}, Config{}, Login{}, 0
@@ -128,6 +257,33 @@ func (s *Store) reset() {
 	s.Records.reset()
 	s.Queue.reset()
 	s.Library.reset()
+}
+
+func (s *Store) bumpJobs()  { s.jobsVer++ }
+func (s *Store) bumpQueue() { s.queueVer++ }
+
+func (s *Store) jobsStamp() jobsKey {
+	var h uint64 = 14695981039346656037
+	const prime uint64 = 1099511628211
+	for _, j := range s.Jobs {
+		h = (h ^ uint64(len(j.ID)) ^ (uint64(len(j.Status)) << 16)) * prime
+		if n := len(j.Status); n > 0 {
+			h = (h ^ uint64(j.Status[0]) ^ (uint64(j.Status[n-1]) << 8)) * prime
+		}
+		if j.QueueOrder != nil {
+			h = (h ^ uint64(*j.QueueOrder) ^ 0x9e3779b97f4a7c15) * prime
+		}
+		h = (h ^ uint64(j.UpdatedAt.UnixNano())) * prime
+		if j.FinishedAt != nil {
+			h = (h ^ uint64(j.FinishedAt.UnixNano())) * prime
+		}
+	}
+	k := jobsKey{ver: s.jobsVer, len: len(s.Jobs), hash: h, move: s.move}
+	if len(s.Jobs) > 0 {
+		k.first = s.Jobs[0]
+		k.last = s.Jobs[len(s.Jobs)-1]
+	}
+	return k
 }
 
 // SetClock replaces the clock the store stamps requests with, which a test
@@ -163,11 +319,33 @@ func (s *Store) Connect(c *client.Client) {
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	ctx := s.ctx
-	go c.FollowFeed(ctx, client.FeedHandlers{
-		Snapshot: func(l client.DownloadList) { s.postIf(ctx, func() { s.ApplySnapshot(l) }) },
-		Message:  func(m domain.DownloadFeedMessage) { s.postIf(ctx, func() { s.applyMessage(m) }) },
-		State:    func(st client.ConnState) { s.postIf(ctx, func() { s.setConn(st) }) },
-	})
+	go func() {
+		batcher := newSSEBatcher[decodedFeedMsg](sseCoalesceInterval, func(batch []decodedFeedMsg) {
+			s.postIf(ctx, func() {
+				for _, dm := range batch {
+					s.applyDecodedMessage(dm)
+				}
+			})
+		})
+		defer batcher.stop()
+		c.FollowFeed(ctx, client.FeedHandlers{
+			Snapshot: func(l client.DownloadList) {
+				batcher.flush()
+				s.postIf(ctx, func() { s.ApplySnapshot(l) })
+			},
+			Message: func(m domain.DownloadFeedMessage) {
+				dm := decodedFeedMsg{msg: m}
+				if m.Type == "resource_updated" {
+					dm.rec, dm.hasRec = decodeFeedResource(m)
+				}
+				batcher.push(dm)
+			},
+			State: func(st client.ConnState) {
+				batcher.flush()
+				s.postIf(ctx, func() { s.setConn(st) })
+			},
+		})
+	}()
 }
 
 // Close stops all background work.
@@ -243,11 +421,25 @@ func (s *Store) follow(j *Job, history bool) {
 	s.followers[j.ID], s.histories[j.ID] = cancel, history
 	id, c := j.ID, s.client
 	go func() {
+		batcher := newSSEBatcher[decodedJobEvent](sseCoalesceInterval, func(batch []decodedJobEvent) {
+			s.postIf(ctx, func() {
+				for _, de := range batch {
+					s.applyDecodedEvent(id, de)
+				}
+			})
+		})
 		err := c.FollowJob(ctx, id, client.JobHandlers{
 			FromStart: history,
-			Detail:    func(d client.DownloadDetail) { s.postIf(ctx, func() { s.applyDetail(id, d) }) },
-			Event:     func(e domain.Event) { s.postIf(ctx, func() { s.applyEvent(id, e) }) },
+			Detail: func(d client.DownloadDetail) {
+				batcher.flush()
+				s.postIf(ctx, func() { s.applyDetail(id, d) })
+			},
+			Event: func(e domain.Event) {
+				batcher.push(decodeJobEvent(id, e))
+			},
 		})
+		batcher.flush()
+		batcher.stop()
 		s.postIf(ctx, func() {
 			delete(s.followers, id)
 			delete(s.histories, id)

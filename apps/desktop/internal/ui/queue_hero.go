@@ -210,7 +210,7 @@ func (a *App) heroRateText(c *ui.Context, j *store.Job) string {
 // nothing over from this one, as its motion cover fading out.
 func (a *App) heroCover(c *ui.Context, j *store.Job, show func() ui.Element) {
 	b := ui.ButtonBase(c.Key("hero-cover:" + j.ID)).Label("Open " + j.Name())
-	lift := b.AnimateTo("lift", map[bool]float32{true: 1, false: 0}[b.Hovered()], ui.Snappy)
+	lift := b.AnimateTo("lift", pick[float32](b.Hovered(), 1, 0), ui.Snappy)
 	if b.Clicked() {
 		a.openingFrom(heroFrom(j))
 		a.OpenJob(j.ID)
