@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -30,16 +29,6 @@ type artistDownloadConfirm struct {
 	include      string
 	count        int
 	hasAppearsOn bool
-}
-
-// fallbackArtistDownloads is used only when a server response carries no
-// native shelf metadata (e.g. legacy tests or older backends).
-func fallbackArtistDownloads() []artistShelfOption {
-	return []artistShelfOption{
-		{id: domain.ArtistIncludeAll, label: locales.ArtistShelfAll()},
-		{id: domain.ArtistIncludeAlbums, label: locales.ArtistShelfAlbums()},
-		{id: domain.ArtistIncludeSingles, label: locales.ArtistShelfSingles()},
-	}
 }
 
 // searchText is what the field searches for, and whether it is too long to.
@@ -468,6 +457,12 @@ func (a *App) groupPills(c *ui.Context, k *Tokens, q *store.Search) {
 // over its albums.
 func (a *App) artistView(c *ui.Context, k *Tokens, ar *store.ArtistPages, sel *client.SearchHit, width float32) {
 	s := a.Store
+	var opts []artistShelfOption
+	var curInclude string
+	if ar.Status == store.SearchReady {
+		opts = artistShelfOptions(ar)
+		curInclude = activeArtistInclude(ar, opts)
+	}
 	ui.Column(c).Gap(16).Children(func() {
 		backText, backLabel := locales.NavResults(), locales.SearchBackToResults()
 		if s.Search.Term == "" {
@@ -509,10 +504,17 @@ func (a *App) artistView(c *ui.Context, k *Tokens, ar *store.ArtistPages, sel *c
 				if ar.Status == store.SearchReady {
 					facts = append(facts, albumCount(ar))
 				}
-				ui.Text(c, strings.Join(facts, " · ")).FontSize(13).TextColor(k.Muted).SingleLine()
+				ui.Text(c, strings.Join(facts, " · ")).FontSize(13).TextColor(k.Muted).SingleLine().Ellipsis("…")
 			})
 			if ar.Status == store.SearchReady {
-				a.downloadAll(c, k, ar)
+				if len(opts) > 1 {
+					ui.Column(c).Height(96).AlignItems(ui.End).Justify(ui.End).Gap(10).Children(func() {
+						a.downloadAll(c, k, ar)
+						a.artistShelfPills(c, k, opts, curInclude)
+					})
+				} else {
+					a.downloadAll(c, k, ar)
+				}
 			}
 		})
 	})
@@ -524,48 +526,40 @@ func (a *App) artistView(c *ui.Context, k *Tokens, ar *store.ArtistPages, sel *c
 		skeletonTiles(c, k, width, 5)
 		return
 	}
-	opts := artistShelfOptions(ar)
-	curInclude := activeArtistInclude(ar, opts)
-	ui.Column(c).Gap(16).Children(func() {
-		if len(opts) > 1 {
-			labels := make([]string, len(opts))
-			tips := make([]string, len(opts))
-			selIdx := 0
-			for i, o := range opts {
-				labels[i] = o.label
-				if o.count > 0 {
-					tips[i] = shelfCountText(o.id, o.count)
-				}
-				if o.id == curInclude {
-					selIdx = i
-				}
-			}
-			prev := selIdx
-			ui.Row(c).AlignItems(ui.Center).Children(func() {
-				segmentedTips(c, k, "artist-shelf", &selIdx, labels, labels, nil, tips)
-			})
-			if selIdx != prev && selIdx >= 0 && selIdx < len(opts) && s.Search.Artist.ID != "" {
-				a.searchSel = ""
-				s.SelectArtistInclude(opts[selIdx].id)
-			}
-		}
-		if len(ar.Albums.Items) == 0 {
-			if ar.Switching {
-				skeletonTiles(c, k, width, 5)
-				return
-			}
-			searchMessage(c, k, icLibrary, locales.ArtistNoReleasesIn(locales.ArtistSectionLabel(curInclude, domain.ArtistSectionLabel(curInclude))), "")
+	if len(ar.Albums.Items) == 0 {
+		if ar.Switching {
+			skeletonTiles(c, k, width, 5)
 			return
 		}
-		gridWrap := ui.Column(c).Gap(14)
-		if ar.Switching {
-			gridWrap.Opacity(0.5)
-		}
-		gridWrap.Children(func() {
-			a.tileGrid(c, k, "album", ar.Albums.Items, ar.Albums.NextOffset == 0, sel, width)
-			morePage(c, k, "artist", ar.Albums.NextOffset > 0, ar.More, s.MoreArtist)
-		})
+		searchMessage(c, k, icLibrary, locales.ArtistNoReleasesIn(locales.ArtistSectionLabel(curInclude, domain.ArtistSectionLabel(curInclude))), "")
+		return
+	}
+	gridWrap := ui.Column(c).Gap(14)
+	if ar.Switching {
+		gridWrap.Opacity(0.5)
+	}
+	gridWrap.Children(func() {
+		a.tileGrid(c, k, "album", ar.Albums.Items, ar.Albums.NextOffset == 0, sel, width)
+		morePage(c, k, "artist", ar.Albums.NextOffset > 0, ar.More, s.MoreArtist)
 	})
+}
+
+func (a *App) artistShelfPills(c *ui.Context, k *Tokens, opts []artistShelfOption, curInclude string) {
+	s := a.Store
+	labels := make([]string, len(opts))
+	selIdx := 0
+	for i, o := range opts {
+		labels[i] = o.label
+		if o.id == curInclude {
+			selIdx = i
+		}
+	}
+	prev := selIdx
+	segmented(c, k, "artist-shelf", &selIdx, labels, nil)
+	if selIdx != prev && selIdx >= 0 && selIdx < len(opts) && s.Search.Artist.ID != "" {
+		a.searchSel = ""
+		s.SelectArtistInclude(opts[selIdx].id)
+	}
 }
 
 // chosenHit is the hit Return acts on: the one picked with the arrows or a
@@ -1039,56 +1033,25 @@ func albumCount(ar *store.ArtistPages) string {
 	return locales.CountReleases(n)
 }
 
-func artistActionLabel(include string, count int) string {
-	var base string
+func artistActionLabel(include string) string {
 	switch include {
 	case domain.ArtistIncludeAlbums:
-		base = locales.ArtistDownloadAlbums()
+		return locales.ArtistDownloadAlbums()
 	case domain.ArtistIncludeSingles:
-		base = locales.ArtistDownloadSingles()
+		return locales.ArtistDownloadSingles()
 	case domain.ArtistIncludeLive:
-		base = locales.ArtistDownloadLive()
+		return locales.ArtistDownloadLive()
 	case domain.ArtistIncludeCompilations:
-		base = locales.ArtistDownloadCompilations()
+		return locales.ArtistDownloadCompilations()
 	case domain.ArtistIncludeAppearsOn:
-		base = locales.ArtistDownloadAppearsOn()
+		return locales.ArtistDownloadAppearsOn()
 	default:
-		base = locales.ArtistDownloadAll()
+		return locales.ActionDownload()
 	}
-	if count > 0 {
-		return fmt.Sprintf("%s (%d)", base, count)
-	}
-	return base
 }
 
-func artistMenuLabel(o artistShelfOption) string {
-	var base string
-	switch o.id {
-	case domain.ArtistIncludeAll:
-		base = locales.ArtistMenuAll()
-	case domain.ArtistIncludeAlbums:
-		base = locales.ArtistMenuAlbumsOnly()
-	case domain.ArtistIncludeSingles:
-		base = locales.ArtistMenuSinglesOnly()
-	case domain.ArtistIncludeLive:
-		base = locales.ArtistMenuLiveOnly()
-	case domain.ArtistIncludeCompilations:
-		base = locales.ArtistMenuCompilationsOnly()
-	case domain.ArtistIncludeAppearsOn:
-		base = locales.ArtistMenuAppearsOnOnly()
-	default:
-		base = o.label
-	}
-	if o.count > 0 {
-		return fmt.Sprintf("%s (%d)", base, o.count)
-	}
-	return base
-}
-
-// downloadAll renders a split download button on the artist header: the
-// primary left half follows the currently active shelf pill (and opens a
-// confirmation dialog to prevent accidental bulk queues), while the right
-// chevron menu retains direct access to every available shelf.
+// downloadAll renders the artist header download button following the currently
+// active shelf pill and opening a confirmation dialog before queuing bulk work.
 func (a *App) downloadAll(c *ui.Context, k *Tokens, ar *store.ArtistPages) {
 	s := a.Store
 	if m, _ := s.HitMark(ar.Artist); m == store.MarkActive {
@@ -1110,45 +1073,12 @@ func (a *App) downloadAll(c *ui.Context, k *Tokens, ar *store.ArtistPages) {
 			break
 		}
 	}
-	menuOpts := opts
-	if len(menuOpts) == 0 {
-		menuOpts = fallbackArtistDownloads()
-	}
 	hasAppearsOn := artistHasAppearsOn(ar)
 
-	ui.Row(c.Key("artist-dl-split")).Height(34).Radius(radiusControl).Background(k.Raise).Border(1, k.Line2).AlignItems(ui.Center).Clip().Children(func() {
-		primaryLabel := artistActionLabel(cur, curCount)
-		mainBtn := ui.ButtonBase(c.Key("artist-dl-primary")).Height(34).PaddingX(12).Gap(6).AlignItems(ui.Center).Justify(ui.Center).
-			Label(primaryLabel).Tooltip(locales.ArtistQueueActionTip(strings.ToLower(primaryLabel)))
-		if mainBtn.Hovered() {
-			mainBtn.Background(k.Track)
-		}
-		if mainBtn.Clicked() {
-			a.askArtistDownload(ar.Artist, cur, curCount, hasAppearsOn)
-		}
-		mainBtn.Cursor(ui.CursorPointer).Children(func() {
-			ui.Icon(c, icDown).FontSize(14).TextColor(k.Fg)
-			ui.Text(c, primaryLabel).FontSize(12.5).FontWeight(500).FontFeatures("tnum").TextColor(k.Fg).SingleLine()
-		})
-
-		ui.Box(c).Width(1).Height(20).Background(k.Line2)
-
-		menuBtn := ui.ButtonBase(c.Key("artist-dl-menu")).Width(30).Height(34).AlignItems(ui.Center).Justify(ui.Center).
-			Label(locales.ArtistChooseShelf()).Tooltip(locales.ArtistChooseShelfTip())
-		if menuBtn.Hovered() {
-			menuBtn.Background(k.Track)
-		}
-		menuBtn.PopoverMenuButton(func(m *ui.Menu) {
-			for _, choice := range menuOpts {
-				if m.Item(artistMenuLabel(choice)).Chosen() {
-					a.askArtistDownload(ar.Artist, choice.id, choice.count, hasAppearsOn)
-				}
-			}
-		})
-		menuBtn.Cursor(ui.CursorPointer).Children(func() {
-			ui.Icon(c, icChevron).FontSize(12).TextColor(k.Muted)
-		})
-	})
+	primaryLabel := artistActionLabel(cur)
+	if button(c, k, buttonPlain, primaryLabel, nil).Clicked() {
+		a.askArtistDownload(ar.Artist, cur, curCount, hasAppearsOn)
+	}
 }
 
 func (a *App) askArtistDownload(artist client.SearchHit, include string, count int, hasAppearsOn bool) {

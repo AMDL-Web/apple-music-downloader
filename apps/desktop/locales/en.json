@@ -626,22 +626,6 @@
   "artistDownloadCompilations": "Download compilations",
   "artistDownloadAppearsOn": "Download appears on",
   "artistDownloadAll": "Download all",
-  "artistMenuAll": "All releases",
-  "artistMenuAlbumsOnly": "Albums only",
-  "artistMenuSinglesOnly": "Singles & EPs only",
-  "artistMenuLiveOnly": "Live only",
-  "artistMenuCompilationsOnly": "Compilations only",
-  "artistMenuAppearsOnOnly": "Appears On only",
-  "artistQueueActionTip": "Queue {action} (asks for confirmation)",
-  "@artistQueueActionTip": {
-    "placeholders": {
-      "action": {
-        "type": "String"
-      }
-    }
-  },
-  "artistChooseShelf": "Choose shelf to download",
-  "artistChooseShelfTip": "Choose which shelf to download",
   "artistConfirmCountTitle": "Download {items} by {name}?",
   "@artistConfirmCountTitle": {
     "placeholders": {
