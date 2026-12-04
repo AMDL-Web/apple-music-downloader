@@ -237,11 +237,8 @@ func (a *App) hitMotion(c *ui.Context, el ui.Element) ui.ElementTransition {
 func (a *App) searchGroups(c *ui.Context, k *Tokens, focus string, sel *client.SearchHit, width float32) {
 	s := a.Store
 	q := &s.Search
-	type built struct {
-		el      ui.Element
-		leaving bool
-	}
-	var groups [4]built
+	var groupEls [4]ui.Element
+	var groupLeaving [4]bool
 	n := 0
 	for _, g := range store.SearchGroups {
 		hg := store.HitGroup(q.Result, g)
@@ -272,11 +269,11 @@ func (a *App) searchGroups(c *ui.Context, k *Tokens, focus string, sel *client.S
 				a.groupMore(c, k, g)
 			}
 		})
-		groups[n] = built{el, leaving}
+		groupEls[n], groupLeaving[n] = el, leaving
 		n++
 	}
-	for _, b := range groups[:n] {
-		b.el.Transition(a.groupMotion(c, b.el, b.leaving))
+	for i := range n {
+		groupEls[i].Transition(a.groupMotion(c, groupEls[i], groupLeaving[i]))
 	}
 }
 
