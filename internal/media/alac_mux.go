@@ -157,23 +157,25 @@ type alacMuxSink struct {
 	mode alacMuxMode
 
 	// Incremental top-level MP4 box parser state.
-	state       alacBoxState
-	inOffset    uint64
-	hdrBuf      [16]byte
-	hdrPos      int
-	hdrNeed     int
-	boxStart    uint64
-	boxHdrLen   uint64
-	boxSize     uint64
-	boxType     string
-	boxRem      uint64
-	boxBuf      []byte
-	initRaw     []byte
-	initFtyp    *mp4ff.FtypBox
-	initMoov    *mp4ff.MoovBox
-	trex        *mp4ff.TrexBox
-	alacParams  ammp4.ALACParams
-	hasInitMoov bool
+	state      alacBoxState
+	inOffset   uint64
+	hdrBuf     [16]byte
+	hdrPos     int
+	hdrNeed    int
+	boxStart   uint64
+	boxHdrLen  uint64
+	boxSize    uint64
+	boxType    string
+	boxRem     uint64
+	boxBuf     []byte
+	initRaw    []byte
+	initFtyp   *mp4ff.FtypBox
+	initMoov   *mp4ff.MoovBox
+	trex       *mp4ff.TrexBox
+	alacParams ammp4.ALACParams
+	// alacSampleRate is the magic cookie's sample rate in Hz.
+	alacSampleRate uint32
+	hasInitMoov    bool
 
 	// Pending moof state for the immediately following mdat box.
 	moofOffset   uint64
@@ -360,11 +362,12 @@ func (s *alacMuxSink) handleMetaBox() error {
 			}
 			s.initMoov = moov
 			s.hasInitMoov = true
-			params, trex, eligible := inspectProgressiveALACInit(s.initFtyp, moov)
+			params, rate, trex, eligible := inspectProgressiveALACInit(s.initFtyp, moov)
 			if !eligible {
 				return s.startFFmpegFallback(nil)
 			}
 			s.alacParams = params
+			s.alacSampleRate = rate
 			s.trex = trex
 			return s.beginPureGoOutput()
 		case "free", "skip", "wide":
@@ -396,38 +399,38 @@ func (s *alacMuxSink) handleMetaBox() error {
 	}
 }
 
-func inspectProgressiveALACInit(ftyp *mp4ff.FtypBox, moov *mp4ff.MoovBox) (ammp4.ALACParams, *mp4ff.TrexBox, bool) {
+func inspectProgressiveALACInit(ftyp *mp4ff.FtypBox, moov *mp4ff.MoovBox) (ammp4.ALACParams, uint32, *mp4ff.TrexBox, bool) {
 	if ftyp == nil || moov == nil || moov.Mvhd == nil || len(moov.Traks) != 1 {
-		return ammp4.ALACParams{}, nil, false
+		return ammp4.ALACParams{}, 0, nil, false
 	}
 	trak := moov.Traks[0]
 	if trak == nil || trak.Tkhd == nil || trak.Edts != nil {
-		return ammp4.ALACParams{}, nil, false
+		return ammp4.ALACParams{}, 0, nil, false
 	}
 	if trak.Mdia == nil || trak.Mdia.Mdhd == nil || trak.Mdia.Mdhd.Timescale == 0 || trak.Mdia.Hdlr == nil {
-		return ammp4.ALACParams{}, nil, false
+		return ammp4.ALACParams{}, 0, nil, false
 	}
 	if trak.Mdia.Hdlr.HandlerType != "soun" {
-		return ammp4.ALACParams{}, nil, false
+		return ammp4.ALACParams{}, 0, nil, false
 	}
 	minf := trak.Mdia.Minf
 	if minf == nil || minf.Stbl == nil || minf.Stbl.Stsd == nil {
-		return ammp4.ALACParams{}, nil, false
+		return ammp4.ALACParams{}, 0, nil, false
 	}
 	stbl := minf.Stbl
 	if len(stbl.Sbgps) > 0 || len(stbl.Sgpds) > 0 {
-		return ammp4.ALACParams{}, nil, false
+		return ammp4.ALACParams{}, 0, nil, false
 	}
 	if len(stbl.Stsd.Children) != 1 {
-		return ammp4.ALACParams{}, nil, false
+		return ammp4.ALACParams{}, 0, nil, false
 	}
 	entry, ok := stbl.Stsd.Children[0].(*mp4ff.AudioSampleEntryBox)
 	if !ok || entry.Type() != "alac" {
-		return ammp4.ALACParams{}, nil, false
+		return ammp4.ALACParams{}, 0, nil, false
 	}
-	params, err := extractALACParamsFromAudioEntry(entry)
+	params, rate, err := extractALACParamsFromAudioEntry(entry)
 	if err != nil {
-		return ammp4.ALACParams{}, nil, false
+		return ammp4.ALACParams{}, 0, nil, false
 	}
 	var trex *mp4ff.TrexBox
 	if moov.Mvex != nil {
@@ -441,18 +444,20 @@ func inspectProgressiveALACInit(ftyp *mp4ff.FtypBox, moov *mp4ff.MoovBox) (ammp4
 			trex = moov.Mvex.Trexs[0]
 		}
 	}
-	return params, trex, true
+	return params, rate, trex, true
 }
 
-func extractALACParamsFromAudioEntry(entry *mp4ff.AudioSampleEntryBox) (ammp4.ALACParams, error) {
+// extractALACParamsFromAudioEntry returns the decoder parameters and the
+// sample rate in Hz (0 when the cookie omits it) of the entry's magic cookie.
+func extractALACParamsFromAudioEntry(entry *mp4ff.AudioSampleEntryBox) (ammp4.ALACParams, uint32, error) {
 	var raw bytes.Buffer
 	if err := entry.Encode(&raw); err != nil {
-		return ammp4.ALACParams{}, err
+		return ammp4.ALACParams{}, 0, err
 	}
 	data := raw.Bytes()
 	// SampleEntry box header (8) + AudioSampleEntry fixed header (28).
 	if len(data) < 36 {
-		return ammp4.ALACParams{}, errors.New("alac sample entry too short")
+		return ammp4.ALACParams{}, 0, errors.New("alac sample entry too short")
 	}
 	if body, ok := findChildAtomBody(data[36:], "alac"); ok {
 		return parseALACMagicCookie(body)
@@ -462,7 +467,7 @@ func extractALACParamsFromAudioEntry(entry *mp4ff.AudioSampleEntryBox) (ammp4.AL
 			return parseALACMagicCookie(body)
 		}
 	}
-	return ammp4.ALACParams{}, errors.New("missing alac config atom")
+	return ammp4.ALACParams{}, 0, errors.New("missing alac config atom")
 }
 
 func findChildAtomBody(data []byte, typ string) ([]byte, bool) {
@@ -493,9 +498,9 @@ func findChildAtomBody(data []byte, typ string) ([]byte, bool) {
 	return nil, false
 }
 
-func parseALACMagicCookie(cookie []byte) (ammp4.ALACParams, error) {
+func parseALACMagicCookie(cookie []byte) (ammp4.ALACParams, uint32, error) {
 	if len(cookie) < 24 {
-		return ammp4.ALACParams{}, errors.New("alac config atom too short")
+		return ammp4.ALACParams{}, 0, errors.New("alac config atom too short")
 	}
 	params := ammp4.ALACParams{
 		MaxSamplesPerFrame: binary.BigEndian.Uint32(cookie[4:8]),
@@ -506,9 +511,13 @@ func parseALACMagicCookie(cookie []byte) (ammp4.ALACParams, error) {
 		Channels:           cookie[13],
 	}
 	if params.MaxSamplesPerFrame == 0 || params.SampleSize == 0 || params.Channels == 0 {
-		return ammp4.ALACParams{}, errors.New("invalid alac config atom")
+		return ammp4.ALACParams{}, 0, errors.New("invalid alac config atom")
 	}
-	return params, nil
+	var rate uint32
+	if len(cookie) >= 28 {
+		rate = binary.BigEndian.Uint32(cookie[24:28])
+	}
+	return params, rate, nil
 }
 
 func (s *alacMuxSink) beginPureGoOutput() error {
@@ -907,8 +916,12 @@ func (s *alacMuxSink) buildProgressiveMoov() (*mp4ff.MoovBox, error) {
 		SampleSize:   s.sampleSizes,
 	}
 
+	stsd := inTrak.Mdia.Minf.Stbl.Stsd
+	if entry, ok := stsd.Children[0].(*mp4ff.AudioSampleEntryBox); ok {
+		normalizeALACSampleEntry(entry, s.alacParams.SampleSize, s.alacSampleRate)
+	}
 	stbl := mp4ff.NewStblBox()
-	stbl.AddChild(inTrak.Mdia.Minf.Stbl.Stsd)
+	stbl.AddChild(stsd)
 	stbl.AddChild(stts)
 	stbl.AddChild(stsc)
 	stbl.AddChild(stsz)
@@ -999,6 +1012,25 @@ func ensureUdtaMetadataShell(udta *mp4ff.UdtaBox) {
 		}
 	}
 	meta.AddChild(&mp4ff.IlstBox{})
+}
+
+// normalizeALACSampleEntry rewrites the AudioSampleEntry's sample size and
+// sample rate fields the way the ffmpeg remux this muxer replaces did. Apple's
+// fragmented init segments always declare 16 bits, and 1 Hz for rates above
+// 65535; decoders take the real values from the alac magic cookie, but readers
+// that look only at the sample entry would report 24-bit/96 kHz ALAC as
+// 16-bit/1 Hz. ffmpeg writes the cookie's bit depth and halves a rate that
+// does not fit the 16-bit integer part (96 and 192 kHz become 48000).
+func normalizeALACSampleEntry(entry *mp4ff.AudioSampleEntryBox, bitDepth uint8, sampleRate uint32) {
+	if bitDepth > 0 {
+		entry.SampleSize = uint16(bitDepth)
+	}
+	if sampleRate > 0 {
+		for sampleRate > math.MaxUint16 {
+			sampleRate /= 2
+		}
+		entry.SampleRate = uint16(sampleRate)
+	}
 }
 
 func mulDivRound(val, num, den uint64) uint64 {

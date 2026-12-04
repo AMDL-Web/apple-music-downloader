@@ -314,6 +314,139 @@ func TestALACProgressiveMuxAddsMetadataShellWhenInitLacksUdta(t *testing.T) {
 	}
 }
 
+// appleShapeInitForTest rewrites an ffmpeg-made fragmented ALAC stream's init
+// segment into the shape Apple Music serves (seen on live 16/44.1, 24/48,
+// 24/96 and 24/192 downloads): moov.udta holds only a "swre" box with no meta,
+// and the AudioSampleEntry declares 16 bits and, above 65535 Hz, 1 Hz. The
+// ffmpeg-made fixture instead carries udta.meta.ilst(©too) and the real values.
+func appleShapeInitForTest(t testing.TB, raw []byte, sampleRate int) []byte {
+	t.Helper()
+	f, err := mp4ff.DecodeFile(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("DecodeFile: %v", err)
+	}
+	swreRaw := append([]byte{0, 0, 0, 20, 's', 'w', 'r', 'e'}, []byte("U\xc41.25.36.42")...)
+	swre, err := mp4ff.DecodeBox(0, bytes.NewReader(swreRaw))
+	if err != nil {
+		t.Fatalf("decode swre: %v", err)
+	}
+	udta := &mp4ff.UdtaBox{}
+	udta.AddChild(swre)
+	children := f.Init.Moov.Children[:0]
+	for _, child := range f.Init.Moov.Children {
+		if child.Type() != "udta" {
+			children = append(children, child)
+		}
+	}
+	f.Init.Moov.Children = append(children, udta)
+	entry := f.Init.Moov.Traks[0].Mdia.Minf.Stbl.Stsd.Children[0].(*mp4ff.AudioSampleEntryBox)
+	entry.SampleSize = 16
+	entry.SampleRate = uint16(sampleRate)
+	if sampleRate > 65535 {
+		entry.SampleRate = 1
+	}
+	var out bytes.Buffer
+	if err := f.Encode(&out); err != nil {
+		t.Fatalf("encode Apple-shaped stream: %v", err)
+	}
+	return out.Bytes()
+}
+
+func TestALACProgressiveMuxAppleShapedInit(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not available")
+	}
+	cases := []struct {
+		name       string
+		sampleRate int
+		bitDepth   int
+		sampleFmt  string
+		wantRate   uint16
+	}{
+		{name: "44.1k-16bit", sampleRate: 44100, bitDepth: 16, sampleFmt: "s16p", wantRate: 44100},
+		{name: "48k-24bit", sampleRate: 48000, bitDepth: 24, sampleFmt: "s32p", wantRate: 48000},
+		{name: "96k-24bit", sampleRate: 96000, bitDepth: 24, sampleFmt: "s32p", wantRate: 48000},
+		{name: "192k-24bit", sampleRate: 192000, bitDepth: 24, sampleFmt: "s32p", wantRate: 48000},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := generateFragmentedALAC(t, "2", tc.sampleRate, tc.sampleFmt, "500000")
+			plain := appleShapeInitForTest(t, raw, tc.sampleRate)
+			tmp := t.TempDir()
+			srcPath := filepath.Join(tmp, "source.m4a")
+			outPath := filepath.Join(tmp, "apple-shaped.m4a")
+			if err := os.WriteFile(srcPath, raw, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			cfg := config.Default()
+			cfg.Tools.FFmpeg = filepath.Join(tmp, "no-such-ffmpeg")
+			proc := newMP4Processor(cfg)
+			res, err := proc.produceToFlatALACFile(context.Background(), outPath, true,
+				func(dst io.Writer, check func([][]byte) bool, onFlush func()) error {
+					return ammp4.DecryptStream(context.Background(), bytes.NewReader(plain), dst, identityKeySource, ammp4.StreamOptions{
+						Mode:    ammp4.OutputPassthrough,
+						Check:   check,
+						OnFlush: onFlush,
+					})
+				}, nil)
+			if err != nil {
+				t.Fatalf("produceToFlatALACFile: %v", err)
+			}
+			if !res.usedPureGo || !res.check.verified || res.check.err != nil {
+				t.Fatalf("unexpected result: %+v", res)
+			}
+
+			f, err := os.Open(outPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			decoded, err := mp4ff.DecodeFile(f)
+			_ = f.Close()
+			if err != nil {
+				t.Fatalf("DecodeFile(output): %v", err)
+			}
+			entry := decoded.Moov.Traks[0].Mdia.Minf.Stbl.Stsd.Children[0].(*mp4ff.AudioSampleEntryBox)
+			if int(entry.SampleSize) != tc.bitDepth || entry.SampleRate != tc.wantRate {
+				t.Fatalf("sample entry = %d bits / %d Hz, want %d / %d (ffmpeg remux parity)", entry.SampleSize, entry.SampleRate, tc.bitDepth, tc.wantRate)
+			}
+			var types []string
+			for _, child := range decoded.Moov.Children {
+				if udta, ok := child.(*mp4ff.UdtaBox); ok {
+					for _, c := range udta.Children {
+						types = append(types, c.Type())
+					}
+				}
+			}
+			if strings.Join(types, ",") != "swre,meta" {
+				t.Fatalf("output udta children = %v, want [swre meta]", types)
+			}
+
+			song := applemusic.Song{ID: "123456789", Name: "Apple Shaped", ArtistName: "Artist", AlbumName: "Album", TrackNumber: 1}
+			if err := proc.writeMetadata(context.Background(), outPath, song, "[00:00.50]hello", nil); err != nil {
+				t.Fatalf("writeMetadata: %v", err)
+			}
+			mp4f, err := mp4tag.Open(outPath)
+			if err != nil {
+				t.Fatalf("mp4tag.Open: %v", err)
+			}
+			tags, err := mp4f.Read()
+			_ = mp4f.Close()
+			if err != nil {
+				t.Fatalf("mp4tag.Read: %v", err)
+			}
+			if tags.Title != song.Name || tags.Lyrics != "[00:00.50]hello" {
+				t.Fatalf("unexpected tags: title=%q lyrics=%q", tags.Title, tags.Lyrics)
+			}
+			if info := readAdoptedAudioInfo(outPath); info.sampleRate != tc.sampleRate || info.bitDepth != tc.bitDepth {
+				t.Fatalf("readAdoptedAudioInfo = %+v, want rate=%d depth=%d", info, tc.sampleRate, tc.bitDepth)
+			}
+			if got, want := decodePCMSHA256(t, outPath), decodePCMSHA256(t, srcPath); got != want {
+				t.Fatalf("PCM SHA-256 mismatch: got %x, want %x", got, want)
+			}
+		})
+	}
+}
+
 func TestALACProgressiveMuxInlineTerminatorRepair(t *testing.T) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not available")
@@ -327,7 +460,7 @@ func TestALACProgressiveMuxInlineTerminatorRepair(t *testing.T) {
 		t.Fatalf("DecodeFile: %v", err)
 	}
 	alacEntry := f.Init.Moov.Traks[0].Mdia.Minf.Stbl.Stsd.Children[0].(*mp4ff.AudioSampleEntryBox)
-	params, err := extractALACParamsFromAudioEntry(alacEntry)
+	params, _, err := extractALACParamsFromAudioEntry(alacEntry)
 	if err != nil {
 		t.Fatalf("extractALACParamsFromAudioEntry: %v", err)
 	}
