@@ -23,8 +23,9 @@ func InstanceID(username string) string {
 
 type nativeHubHandle struct{}
 
-func (*nativeHubHandle) Exited() bool { return true }
-func (*nativeHubHandle) Stop()        {}
+func (*nativeHubHandle) Done() <-chan struct{} { return nil }
+func (*nativeHubHandle) Exited() bool          { return true }
+func (*nativeHubHandle) Stop()                 {}
 
 func startNativeHub(string, string, int, io.Writer, func()) (*nativeHubHandle, error) {
 	return nil, errors.New("native-lite hub is not supported on this platform")

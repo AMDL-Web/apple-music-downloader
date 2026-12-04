@@ -120,7 +120,7 @@ func Download(ctx context.Context, f Fetcher, p Asset, path string, report func(
 	if report == nil {
 		report = func(Progress) {}
 	}
-	ranged, err := downloadRanges(ctx, f, p, path, report)
+	ranged, assembledSHA, err := downloadRanges(ctx, f, p, path, report)
 	if err != nil {
 		return err
 	}
@@ -130,7 +130,14 @@ func Download(ctx context.Context, f Fetcher, p Asset, path string, report func(
 		}
 	}
 	report(Progress{Phase: Verifying, Done: p.Size, Total: p.Size})
-	err = verify(path, p)
+	if ranged && assembledSHA != "" {
+		if assembledSHA != p.SHA256 {
+			_ = os.Truncate(path, 0) // a bad download is not worth resuming
+			err = fmt.Errorf("%w: got %d bytes with sha256 %s, want %d bytes with %s", ErrChecksum, p.Size, assembledSHA, p.Size, p.SHA256)
+		}
+	} else {
+		err = verify(path, p)
+	}
 	if err == nil || errors.Is(err, ErrChecksum) {
 		_ = os.RemoveAll(path + ".parts") // whole, or bad and not worth resuming
 	}

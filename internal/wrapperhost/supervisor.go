@@ -212,7 +212,7 @@ func (s *Supervisor) Managed() wrapper.Managed {
 		LoginResidue:    s.st.LoginResidue,
 		LastError:       s.st.LastError,
 		Download:        s.st.Download,
-		NativeAvailable: s.home.NativeAvailable(s.goos, runtime.GOARCH),
+		NativeAvailable: NativeLiteHost(s.goos, runtime.GOARCH) && !s.in.NativeLite(),
 	}
 }
 
@@ -233,15 +233,25 @@ func (s *Supervisor) Run(ctx context.Context) {
 			s.stopLocked()
 		case s.in.NativeLite() && (s.hub == nil || s.hub.Exited()):
 			s.startServingLocked()
-		case !s.in.NativeLite() && (s.g == nil || s.g.exited()):
+		case !s.in.NativeLite() && (s.g == nil || (s.g.exited() && s.st.Mode != "starting")):
 			s.startServingLocked()
 		}
+		var exited <-chan struct{}
+		switch {
+		case s.hub != nil && !s.hub.Exited():
+			exited = s.hub.Done()
+		case s.g != nil && s.st.Mode == "serving" && !s.g.exited():
+			exited = s.g.done
+		}
 		s.mu.Unlock()
+		timer := time.NewTimer(pollEvery)
 		select {
 		case <-ctx.Done():
 		case <-s.wake:
-		case <-time.After(pollEvery):
+		case <-exited:
+		case <-timer.C:
 		}
+		timer.Stop()
 	}
 }
 
@@ -451,9 +461,10 @@ func (s *Supervisor) startLocked(ctx context.Context, start func() (*guest, erro
 		return
 	}
 	s.g = g
+	port := s.in.Port
 	s.setState(func(st *State) { st.Mode, st.Download = "starting", nil })
 	go func() {
-		err := g.waitReady(ctx, s.in.Port, readyTimeout)
+		err := g.waitReady(ctx, port, readyTimeout)
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if s.g != g {
@@ -475,6 +486,7 @@ func (s *Supervisor) startLocked(ctx context.Context, start func() (*guest, erro
 		}
 		s.fails = 0
 		s.setState(func(st *State) { st.Mode, st.LastError = "serving", "" })
+		s.poke()
 	}()
 }
 

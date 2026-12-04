@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"amdl/internal/config"
+	"amdl/internal/ext4"
 	"amdl/internal/wrapper"
 )
 
@@ -419,9 +420,13 @@ func TestMigrateAccountsFromLegacyNativeAndExt4Helper(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
+	efs, err := ext4.Open(f, int64(len(imgBytes)))
+	if err != nil {
+		t.Fatalf("ext4.Open: %v", err)
+	}
 	extractDst := filepath.Join(t.TempDir(), "out")
 	var total int64
-	if err := extractExt4Dir(f, int64(len(imgBytes)), "/mpl_db", extractDst, &total); err != nil {
+	if err := extractExt4Dir(efs, "/mpl_db", extractDst, &total); err != nil {
 		t.Fatalf("extractExt4Dir: %v", err)
 	}
 	if !isRegularFile(filepath.Join(extractDst, "a.db")) || !isRegularFile(filepath.Join(extractDst, "b.db")) {

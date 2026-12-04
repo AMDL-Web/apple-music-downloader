@@ -116,7 +116,7 @@ func (e *env) resolve() (target, error) {
 	if ctxs.Current != "" {
 		if u, ok := ctxs.Servers[ctxs.Current]; ok {
 			current := target{URL: u, From: "context", Name: ctxs.Current}
-			if e.dry || !onThisMachine(u) || probe(e.ctx, u) {
+			if e.dry || !onThisMachine(u) || !e.hasAlternateLocalRuntime(u) || probe(e.ctx, u) {
 				return current, nil
 			}
 			if t, ok := e.thisMachine(); ok {
@@ -135,6 +135,18 @@ func (e *env) resolve() (target, error) {
 	return target{}, &cliError{Code: "server_not_configured", exit: exitUnavailable,
 		Message: "no amdl server named and none answers at " + defaultURL,
 		Hint:    "amdl context add <name> http://<host>:<port>, or pass --server"}
+}
+
+// hasAlternateLocalRuntime reports whether this machine has a runtime.json
+// pointing at a different URL than current, so probing current can actually
+// fall back to it; avoids an unnecessary loopback /health RTT otherwise.
+func (e *env) hasAlternateLocalRuntime(current string) bool {
+	dirs, err := local.DefaultDirs()
+	if err != nil {
+		return false
+	}
+	rtURL := local.RuntimeFileURL(dirs)
+	return rtURL != "" && rtURL != current
 }
 
 // thisMachine is the backend running on this machine, such as the desktop

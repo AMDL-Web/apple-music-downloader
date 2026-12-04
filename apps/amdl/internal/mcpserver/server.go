@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -720,31 +721,50 @@ func (h handlers) waitForJob(ctx context.Context, req *mcp.CallToolRequest, args
 // health, the wrapper, its accounts and the library watcher. A section that fails carries
 // its error instead.
 func (h handlers) getStatus(ctx context.Context, _ *mcp.CallToolRequest, _ map[string]any) (any, error) {
-	out := map[string]any{}
-	section := func(name, path string) {
+	fetchSection := func(path string) any {
 		raw, err := h.c.Call(ctx, http.MethodGet, path, nil, nil)
 		if err != nil {
 			var api *client.APIError
 			if errors.As(err, &api) && len(raw) == 0 {
-				out[name] = map[string]any{"error": map[string]any{"code": api.Code, "message": api.Message}}
-				return
+				return map[string]any{"error": map[string]any{"code": api.Code, "message": api.Message}}
 			}
-			out[name] = map[string]any{"error": map[string]any{"code": "server_unreachable", "message": err.Error()}}
-			return
+			return map[string]any{"error": map[string]any{"code": "server_unreachable", "message": err.Error()}}
 		}
-		out[name] = raw
+		return raw
 	}
-	section("system", "/api/v1/system")
-	if _, ok := out["system"].(json.RawMessage); !ok {
+	sys := fetchSection("/api/v1/system")
+	if _, ok := sys.(json.RawMessage); !ok {
 		return nil, errors.New("the amdl server does not answer at " + h.c.Base())
 	}
-	h2, err := h.c.Health(ctx)
-	if err == nil {
-		out["health"] = h2
+	var (
+		healthVal   any
+		healthOK    bool
+		wrapperVal  any
+		accountsVal any
+		syncVal     any
+		wg          sync.WaitGroup
+	)
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		if h2, err := h.c.Health(ctx); err == nil {
+			healthVal, healthOK = h2, true
+		}
+	}()
+	go func() { defer wg.Done(); wrapperVal = fetchSection("/api/v1/wrapper/status") }()
+	go func() { defer wg.Done(); accountsVal = fetchSection("/api/v1/accounts") }()
+	go func() { defer wg.Done(); syncVal = fetchSection("/api/v1/library-sync") }()
+	wg.Wait()
+
+	out := map[string]any{
+		"system":       sys,
+		"wrapper":      wrapperVal,
+		"accounts":     accountsVal,
+		"library_sync": syncVal,
 	}
-	section("wrapper", "/api/v1/wrapper/status")
-	section("accounts", "/api/v1/accounts")
-	section("library_sync", "/api/v1/library-sync")
+	if healthOK {
+		out["health"] = healthVal
+	}
 	return out, nil
 }
 

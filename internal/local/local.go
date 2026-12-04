@@ -196,6 +196,20 @@ type Runtime struct {
 
 func runtimePath(d Dirs) string { return filepath.Join(d.ServerDir(), "runtime.json") }
 
+// RuntimeFileURL returns the URL recorded in server/runtime.json without
+// probing its health endpoint, or "" when no valid runtime file exists.
+func RuntimeFileURL(d Dirs) string {
+	raw, err := os.ReadFile(runtimePath(d))
+	if err != nil {
+		return ""
+	}
+	var r Runtime
+	if json.Unmarshal(raw, &r) != nil {
+		return ""
+	}
+	return r.URL
+}
+
 // ReadRuntime returns the runtime file and whether the backend it names
 // answers its health check.
 func ReadRuntime(ctx context.Context, d Dirs) (Runtime, bool) {
