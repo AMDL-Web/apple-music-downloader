@@ -27,6 +27,9 @@ type AppleLibraryItem struct {
 	LastModified string `json:"last_modified,omitempty"`
 	// PlaylistKind is favorites, own, editorial, replay or shared.
 	PlaylistKind string `json:"playlist_kind,omitempty"`
+	// Resource is amdl's record mark for this item when known (albums, playlists,
+	// and songs).
+	Resource *ResourceMark `json:"resource,omitempty"`
 	// VersionHash is Apple's playParams.versionHash of a playlist the user
 	// does not own; the sync re-reads the track list when it changes.
 	VersionHash string `json:"-"`

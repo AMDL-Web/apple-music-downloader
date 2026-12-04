@@ -105,6 +105,9 @@ func (a *App) fieldOff(f *configField) bool {
 	case "download.integrity_mode":
 		on, _ := cf.Value("download.check_integrity").(bool)
 		return !on
+	case "library_sync.interval_minutes":
+		on, _ := cf.Value("library_sync.enabled").(bool)
+		return !on
 	}
 	return false
 }

@@ -391,6 +391,14 @@ func (a *App) pageFigures(c *ui.Context, l heroLayout, p *store.AlbumPage, j *st
 			d = j.FinishedAt.Sub(*j.StartedAt)
 		}
 		done, total := jobTracks(j)
+		if j.Status == domain.JobCompleted && p.ID != "" {
+			hit := a.albumPageHit(p)
+			if r := s.HitRecord(hit); r != nil {
+				if full := store.MarkTotal(r, hit.TrackCount); full > total {
+					done, total = r.TracksDone, full
+				}
+			}
+		}
 		return []figure{size(j.Bytes()), took(d), where, count(done, total)}
 	case p.ID == "":
 		return []figure{size(0), took(0), where, count(0, 0)}
@@ -561,8 +569,14 @@ func (a *App) pageActions(c *ui.Context, k *Tokens, p *store.AlbumPage, j *store
 			again()
 		}
 	}
-	if j.Status.IsTerminal() && clicked(button(c, k, buttonOnArt, "Delete", nil).Label("Delete this download")) {
-		a.askDeleteRun(j)
+	if j.Status.IsTerminal() {
+		word, lbl := "Delete", "Delete this download"
+		if j.ResourceID != "" {
+			word, lbl = "Remove", "Remove from amdl"
+		}
+		if clicked(button(c, k, buttonOnArt, word, nil).Label(lbl)) {
+			a.askDeleteRun(j)
+		}
 	}
 }
 

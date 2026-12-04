@@ -149,13 +149,25 @@ func (a *App) heroNames(c *ui.Context, k *Tokens, j *store.Job, kicker string, h
 			if q := jobQuality(j); q != "" {
 				a.flySourceTag(tag(c, k, q, isHiRes(q), hc.meta), from, q, isHiRes(q), hc.meta)
 			}
-			if j.TotalItems > 0 {
-				n := plural(j.TotalItems, "track")
+			if n := a.heroTrackCount(j); n > 0 {
 				// The page has no place for it: it fades with the queue.
-				tag(c, k, n, false, hc.meta)
+				tag(c, k, plural(n, "track"), false, hc.meta)
 			}
 		})
 	})
+}
+
+// heroTrackCount returns the track count shown on the hero tag: for a completed
+// record run (such as a "Download the rest" follow-up run), prefer the full
+// record track count so the hero agrees with the queue row below it.
+func (a *App) heroTrackCount(j *store.Job) int {
+	n := j.TotalItems
+	if j.Status == domain.JobCompleted && j.ResourceID != "" {
+		if r := a.rowRecord(j); r != nil {
+			n = max(n, r.TrackCount(), r.TracksDone)
+		}
+	}
+	return n
 }
 
 func (a *App) heroProgressText(j *store.Job) string {

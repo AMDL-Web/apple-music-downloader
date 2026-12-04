@@ -195,20 +195,21 @@ func TestScrollingHoldsTheStripes(t *testing.T) {
 func TestARunPagesDeleteRemovesItsRecord(t *testing.T) {
 	now := time.Now()
 	for _, tc := range []struct {
-		job  domain.Job
-		want string
+		job    domain.Job
+		button string
+		want   string
 	}{
 		{domain.Job{ID: "r", Type: "album", Status: domain.JobCompleted, Title: "Glass Weather", ResourceKind: domain.ResourceAlbum, ResourceID: "7", CreatedAt: now, FinishedAt: &now},
-			"Remove “Glass Weather” from amdl?"},
+			"Remove from amdl", "Remove “Glass Weather” from amdl?"},
 		{domain.Job{ID: "s", Type: "station", Status: domain.JobCompleted, Title: "Chill Radio", CreatedAt: now, FinishedAt: &now},
-			"Delete “Chill Radio”?"},
+			"Delete this download", "Delete “Chill Radio”?"},
 	} {
 		a, _ := newTestApp(remoteSettings())
 		openFixture(a, &store.Job{Job: tc.job})
 		tt := ui.NewTester(a.View, 1280, 800)
 		tt.Frame()
-		if err := tt.Click("Delete this download"); err != nil {
-			t.Fatalf("%s: no Delete: %v in %q", tc.job.Type, err, tt.Texts())
+		if err := tt.Click(tc.button); err != nil {
+			t.Fatalf("%s: no %q: %v in %q", tc.job.Type, tc.button, err, tt.Texts())
 		}
 		tt.Frame()
 		if !tt.HasText(tc.want) {
@@ -244,7 +245,7 @@ func TestAPartAlbumOpensItsRecordsPageNotItsRun(t *testing.T) {
 		a.OpenAlbum(client.SearchHit{Type: "album", ID: "7", Name: "Glass Weather", URL: "https://music.apple.com/us/album/x/7", TrackCount: 6, Resource: &mark})
 		tt := ui.NewTester(a.View, 1280, 800)
 		tt.Frame()
-		if got := tt.HasText("Delete this download") || tt.HasText("Cancel"); got == tc.part {
+		if got := tt.HasText("Remove from amdl") || tt.HasText("Delete this download") || tt.HasText("Cancel"); got == tc.part {
 			t.Errorf("%s: the run's page shows %v, want %v: %q", tc.name, got, !tc.part, tt.Texts())
 		}
 		share := false

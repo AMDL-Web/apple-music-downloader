@@ -4521,6 +4521,9 @@ components:
           type: string
           enum: [favorites, own, editorial, replay, shared]
           description: Playlists. favorites is Favorite Songs; shared is someone else's playlist.
+        resource:
+          $ref: '#/components/schemas/ResourceMark'
+          description: Record mark when amdl already holds this album, playlist, or song.
     AppleLibraryTracks:
       type: object
       required: [playlist_id, items, total]

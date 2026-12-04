@@ -83,9 +83,20 @@ func (a *App) upNext(c *ui.Context, k *Tokens, running, queued []*store.Job, com
 	}
 	ui.Column(c.Key("up-next")).Children(func() {
 		ui.Row(c).Padding(14, 18, 6, 18).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "Up next").FontSize(12).FontWeight(650).TextColor(k.Muted)
-			if len(order) > 0 {
-				mono(c, fmt.Sprint(len(order)), 11).TextColor(k.Faint)
+			switch {
+			case len(running) > 0 && len(order) > 0:
+				ui.Text(c, "Active").FontSize(12).FontWeight(650).TextColor(k.Muted)
+				mono(c, fmt.Sprintf("%d running · %d queued", len(running), len(order)), 11).TextColor(k.Faint)
+			case len(running) > 0:
+				ui.Text(c, "Downloading").FontSize(12).FontWeight(650).TextColor(k.Muted)
+				if len(running) > 1 {
+					mono(c, fmt.Sprint(len(running)), 11).TextColor(k.Faint)
+				}
+			default:
+				ui.Text(c, "Up next").FontSize(12).FontWeight(650).TextColor(k.Muted)
+				if len(order) > 0 {
+					mono(c, fmt.Sprint(len(order)), 11).TextColor(k.Faint)
+				}
 			}
 		})
 		box := ui.Box(c.Key("up-next-rows"))

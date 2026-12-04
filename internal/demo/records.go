@@ -417,21 +417,27 @@ func (b *Backend) appleList(w http.ResponseWriter, r *http.Request) {
 	var items []domain.AppleLibraryItem
 	switch kind {
 	case "albums":
+		b.mu.Lock()
 		for n, i := range appleAlbums {
 			a := albums[i]
+			m, _ := b.albumMark(a)
 			items = append(items, domain.AppleLibraryItem{ID: "l." + a.id, CatalogID: a.id, URL: a.url(), Name: a.title, ArtistName: a.artist.name,
 				ArtworkURL: a.artwork(), Genre: a.artist.genre, ReleaseDate: a.releaseDate(), TrackCount: len(a.tracks),
-				DateAdded: t.Add(-time.Duration(n) * 24 * time.Hour).Format(time.RFC3339)})
+				DateAdded: t.Add(-time.Duration(n) * 24 * time.Hour).Format(time.RFC3339), Resource: m})
 		}
+		b.mu.Unlock()
 	case "songs":
+		b.mu.Lock()
 		for _, i := range appleAlbums[:2] {
 			a := albums[i]
 			for k := range min(6, len(a.tracks)) {
 				id := songID(a, k)
 				items = append(items, domain.AppleLibraryItem{ID: "i." + id, CatalogID: id, URL: a.url() + "?i=" + id, Name: a.tracks[k],
-					ArtistName: a.artist.name, AlbumName: a.title, ArtworkURL: a.artwork(), DurationMS: durationMS(id), TrackNumber: k + 1})
+					ArtistName: a.artist.name, AlbumName: a.title, ArtworkURL: a.artwork(), DurationMS: durationMS(id), TrackNumber: k + 1,
+					Resource: b.songMark(id)})
 			}
 		}
+		b.mu.Unlock()
 	case "playlists":
 		p := playlists[0]
 		items = append(items,

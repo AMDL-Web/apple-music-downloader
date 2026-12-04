@@ -14,8 +14,10 @@ type loginForm struct {
 	// sent is set when a step left, and ends with its answer (settle).
 	sent bool
 	// logout is the Apple ID typed to log out an account the wrapper does
-	// not name; logoutOpen shows its dialog.
+	// not name; logoutOpen shows its dialog and logoutAsk keeps the input
+	// visible while the user types.
 	logout     string
+	logoutAsk  bool
 	logoutOpen bool
 	// adding shows the login while accounts are logged in, until one more
 	// is.
@@ -169,7 +171,7 @@ func (a *App) signedIn(c *ui.Context, k *Tokens) {
 	ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, "An account is logged in.").FontSize(13).Grow(1)
 		if buttonOff(c, k, buttonPlain, "Log out…", nil, wait).Clicked() {
-			f.logout, f.logoutOpen = "", true
+			f.logout, f.logoutAsk, f.logoutOpen = "", true, true
 		}
 	})
 }
@@ -181,7 +183,7 @@ func (a *App) logoutDialog(c *ui.Context, k *Tokens) {
 	if !f.logoutOpen {
 		return
 	}
-	named := f.logout != ""
+	named := !f.logoutAsk && f.logout != ""
 	ui.DialogBase(c.Key("logout"), &f.logoutOpen, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.45))
 		panel.Width(440).Padding(padCard).Gap(12).Radius(radiusCard).Background(k.Raise).Border(1, k.Line2).Shadow(0, 18, 48, 0, ui.RGBA(0, 0, 0, 0.4))
@@ -191,8 +193,10 @@ func (a *App) logoutDialog(c *ui.Context, k *Tokens) {
 		}
 		ui.Text(c, title).FontSize(15).FontWeight(650)
 		ui.Text(c, "Downloads stop until an account logs in again.").FontSize(12.5).TextColor(k.Muted)
+		var submitted bool
 		if !named {
-			field(c, k, "logout-id", &f.logout, "Apple ID", false)
+			in := field(c, k, "logout-id", &f.logout, "Apple ID", false)
+			submitted = in.Submitted()
 		}
 		ui.Row(c).Gap(8).Justify(ui.End).Padding(6, 0, 0, 0).Children(func() {
 			if button(c, k, buttonPlain, "Cancel", nil).Clicked() {
@@ -200,7 +204,7 @@ func (a *App) logoutDialog(c *ui.Context, k *Tokens) {
 			}
 			ok := buttonOff(c, k, buttonPrimary, "Log out", nil, f.logout == "")
 			ok.Background(k.Bad)
-			if ok.Clicked() && f.logout != "" {
+			if (ok.Clicked() || submitted) && f.logout != "" {
 				a.Store.Logout(f.logout)
 				f.logoutOpen = false
 			}

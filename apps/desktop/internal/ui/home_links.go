@@ -122,7 +122,11 @@ func linkText(l *store.Link) (title, meta string) {
 			}
 			return "Not a downloadable link", u
 		case store.LinkFailed:
-			return "Could not look it up", l.Err
+			errText := strings.TrimPrefix(l.Err, "read Apple Music catalog: ")
+			if errText == "" {
+				errText = "Could not look it up"
+			}
+			return u, errText
 		}
 		return "Looking up…", u
 	}
@@ -172,11 +176,13 @@ func (a *App) dock(c *ui.Context, k *Tokens, width float32) {
 		tracks += l.Lookup.TrackCount
 		kinds[l.Lookup.Type]++
 	}
-	var running, unsupported, held int
+	var running, unsupported, failed, held int
 	for _, l := range s.Omni.Links {
 		switch {
-		case l.State == store.LinkUnsupported || l.State == store.LinkFailed:
+		case l.State == store.LinkUnsupported:
 			unsupported++
+		case l.State == store.LinkFailed:
+			failed++
 		case s.Running(l) != nil:
 			running++
 		case s.Held(l):
@@ -213,7 +219,10 @@ func (a *App) dock(c *ui.Context, k *Tokens, width float32) {
 				if unsupported > 0 {
 					notes = append(notes, fmt.Sprintf("%d not supported", unsupported))
 				}
-				if pending := len(s.Omni.Links) - len(start) - running - unsupported - held; pending > 0 {
+				if failed > 0 {
+					notes = append(notes, fmt.Sprintf("%d not found", failed))
+				}
+				if pending := len(s.Omni.Links) - len(start) - running - unsupported - failed - held; pending > 0 {
 					notes = append(notes, fmt.Sprintf("%d not ready", pending))
 				}
 				if len(notes) > 0 {

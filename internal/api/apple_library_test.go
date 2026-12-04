@@ -11,6 +11,8 @@ import (
 	"amdl/internal/applelibrary"
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
+	"amdl/internal/db"
+	"amdl/internal/domain"
 	"amdl/internal/usertoken"
 )
 
@@ -226,5 +228,63 @@ func TestSearchMarksHitsInTheAppleLibrary(t *testing.T) {
 		if _, has := got[group].(map[string]any)["items"].([]any)[0].(map[string]any)["in_apple_library"]; has {
 			t.Fatalf("%s hit carries in_apple_library without a token or cache", group)
 		}
+	}
+}
+
+func TestAppleLibraryListMarksDownloadedResources(t *testing.T) {
+	server, engine, _ := newAppleLibraryServer(t, mutToken)
+	ctx := context.Background()
+	if _, err := engine.SyncNow(ctx, applelibrary.ModeFull); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
+	if _, err := server.store.AddAlbum(ctx, db.AlbumAdd{ID: "6814997249", WantedAll: true, Source: domain.SourceManual, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.store.ApplyAlbumRead(ctx, db.AlbumRead{
+		Album:      domain.Album{ID: "6814997249", Name: "Encore", ArtistName: "Taylor Swift", ReleaseTrackCount: 1},
+		Tracks:     []domain.Track{{SongID: "1000", Name: "Song 000", DiscNumber: 1, TrackNumber: 1, SongNumber: 1}},
+		Storefront: "cn",
+		Now:        now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	slot := domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "6814997249", SongID: "1000", Slot: domain.SlotMain}
+	if err := server.store.ClaimPath(ctx, slot, "/music/Encore/01.m4a", "run-1", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.store.MarkFileDone(ctx, slot, db.FileOutcome{Codec: "alac", RunID: "run-1", Now: now}); err != nil {
+		t.Fatal(err)
+	}
+
+	handler := server.Routes()
+
+	// Songs: catalog song 1000 is downloaded; catalog song 1001 is not.
+	rec := requestJSON(t, handler, http.MethodGet, "/api/v1/apple-library/songs?sort=name&order=asc&limit=5", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("songs = %d %s", rec.Code, rec.Body)
+	}
+	items := decodeBody(t, rec.Body.Bytes())["items"].([]any)
+	song0 := items[0].(map[string]any)
+	res, ok := song0["resource"].(map[string]any)
+	if !ok || res["id"] != "6814997249" || res["song_state"] != "done" || res["state"] != "complete" {
+		t.Fatalf("song 1000 resource = %v", song0["resource"])
+	}
+	if _, has := items[1].(map[string]any)["resource"]; has {
+		t.Fatalf("undownloaded song 1001 carried resource: %v", items[1])
+	}
+
+	// Albums: catalog album 6814997249 is complete; uploaded album has no mark.
+	rec = requestJSON(t, handler, http.MethodGet, "/api/v1/apple-library/albums?sort=name", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("albums = %d %s", rec.Code, rec.Body)
+	}
+	albums := decodeBody(t, rec.Body.Bytes())["items"].([]any)
+	ares, ok := albums[0].(map[string]any)["resource"].(map[string]any)
+	if !ok || ares["id"] != "6814997249" || ares["state"] != "complete" {
+		t.Fatalf("album 6814997249 resource = %v", albums[0])
+	}
+	if _, has := albums[1].(map[string]any)["resource"]; has {
+		t.Fatalf("uploaded album carried resource: %v", albums[1])
 	}
 }

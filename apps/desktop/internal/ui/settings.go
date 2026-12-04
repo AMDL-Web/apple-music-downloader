@@ -22,12 +22,14 @@ type settingsForm struct {
 	tops    map[string]float32
 	areaTop float32
 	laidY   float32
-	// pin is a section held at the top until the user scrolls, while the
-	// sections above it may still grow as their state arrives; pinY is
-	// where it put the scroll last. gliding is a navigation click's smooth
-	// scroll to it, which glideTo is the end of.
-	pin  string
-	pinY float32
+	// pin is a section held at the top until the user scrolls (while pinSet
+	// is true, allowing "" to pin Status), while the sections above it may
+	// still grow as their state arrives; pinY is where it put the scroll last.
+	// gliding is a navigation click's smooth scroll to it, which glideTo is
+	// the end of.
+	pin    string
+	pinSet bool
+	pinY   float32
 	// pinOff is how far below the pinned section's top the page stays: 0
 	// for the navigation's pin, where the user had scrolled for a pin that
 	// holds their place across a reconnect.
@@ -104,7 +106,7 @@ var settingsNav = [][]settingsPage{
 		{"library_sync", "Library sync", icSync}, {"hooks", "Hooks", icLink}, {"logging", "Logs", icClock},
 		{"server", "Server", icServer},
 	},
-	{{"connection", "Connection", icLaptop}, {"appearance", "Appearance", icSettings}, {"updates", "Updates", icDown}, {"about", "About", icNote}},
+	{{"connection", "Connection", icLaptop}, {"appearance", "Appearance", icSettings}, {"updates", "Updates", icDown}, {"about", "About", icInfo}},
 }
 
 var themeNames = []string{"system", "light", "dark"}
@@ -119,7 +121,7 @@ func (a *App) GoSettings(page string) {
 // there until the user scrolls.
 func (a *App) showSection(id string) {
 	f := &a.set
-	f.page, f.pin, f.pinY, f.pinOff, f.gliding = id, id, -1, 0, false
+	f.page, f.pin, f.pinSet, f.pinY, f.pinOff, f.gliding = id, id, true, -1, 0, false
 }
 
 func (a *App) settings(c *ui.Context, k *Tokens) {
@@ -222,13 +224,13 @@ func (a *App) settingsSections(c *ui.Context, k *Tokens, width float32) {
 	down := s.Server.Read.IsZero() && a.unreachable(c, k)
 	f := &a.set
 	full := !down && !s.Server.Read.IsZero()
-	if f.laid && full != f.full && f.page != "" && f.pin == "" {
+	if f.laid && full != f.full && f.page != "" && !f.pinSet {
 		// Where the user is, as the last frame laid the page out.
 		var off float32
 		if st, top := a.scrolls["settings"], f.tops[f.page]; st != nil {
 			off = st.Y - (f.laidY + top - f.areaTop - settingsPinRoom)
 		}
-		f.pin, f.pinY, f.pinOff, f.gliding = f.page, -1, off, false
+		f.pin, f.pinSet, f.pinY, f.pinOff, f.gliding = f.page, true, -1, off, false
 	}
 	f.laid, f.full = true, full
 	for g, group := range settingsNav {
@@ -290,12 +292,12 @@ func (a *App) followSections(c *ui.Context) {
 	// last one laid the sections, at laidY.
 	laid := f.laidY
 	defer func() { f.laidY = st.Y }()
-	if f.pin != "" {
+	if f.pinSet {
 		top, ok := f.tops[f.pin]
 		switch {
 		case f.pinY >= 0 && st.Y != f.pinY && st.MaxY == f.pinMax:
 			// The user scrolled: the pin lets go.
-			f.pin = ""
+			f.pin, f.pinSet = "", false
 		case !ok:
 			// Not laid out yet: the next frame places it.
 			c.Invalidate()
@@ -351,7 +353,7 @@ func (a *App) settingsNavItem(c *ui.Context, k *Tokens, p settingsPage) {
 		it.Background(k.Raise)
 	}
 	if it.Clicked() {
-		f.page, f.pin, f.pinY, f.pinOff = p.id, p.id, -1, 0
+		f.page, f.pin, f.pinSet, f.pinY, f.pinOff = p.id, p.id, true, -1, 0
 		if st, top := a.scrolls["settings"], f.tops[p.id]; st != nil {
 			f.gliding, f.glideTo = true, max(0, min(f.laidY+top-f.areaTop-settingsPinRoom, st.MaxY))
 			st.ScrollTo(0, f.glideTo, ui.Smooth)

@@ -9,6 +9,7 @@ import (
 
 	"amdl/internal/applelibrary"
 	"amdl/internal/applemusic"
+	"amdl/internal/domain"
 )
 
 // AppleLibraryService is the cache of each account's Apple Music library and
@@ -84,7 +85,40 @@ func (s *Server) appleLibraryList(w http.ResponseWriter, r *http.Request) {
 		writeAppleLibraryError(w, err, "list apple library")
 		return
 	}
+	s.markAppleLibraryItems(r.Context(), kind, page.Items)
 	writeJSON(w, http.StatusOK, page)
+}
+
+func (s *Server) markAppleLibraryItems(ctx context.Context, kind string, items []domain.AppleLibraryItem) {
+	var typ applemusic.URLType
+	switch kind {
+	case string(applemusic.LibraryAlbums):
+		typ = applemusic.TypeAlbum
+	case string(applemusic.LibraryPlaylists):
+		typ = applemusic.TypePlaylist
+	case string(applemusic.LibrarySongs):
+		typ = applemusic.TypeSong
+	default:
+		return
+	}
+	var ids []string
+	for _, it := range items {
+		if it.CatalogID != "" {
+			ids = append(ids, it.CatalogID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	marks, err := s.resourceMarks(ctx, typ, ids)
+	if err != nil {
+		return
+	}
+	for i := range items {
+		if m, ok := marks[items[i].CatalogID]; ok {
+			items[i].Resource = &m
+		}
+	}
 }
 
 // appleLibraryPlaylistTracks answers GET
