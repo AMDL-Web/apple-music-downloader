@@ -10,7 +10,20 @@ import (
 
 type mp4AudioEntry struct {
 	codec      string
+	bitDepth   int
 	sampleRate int
+}
+
+// adoptedAudioInfo carries the container-level codec and quality metadata read
+// from an existing output file (or simulated commit) via header-only ReadAt,
+// allowing early skip-existing adoption without fetching catalog/manifest metadata.
+type adoptedAudioInfo struct {
+	entry      string
+	codec      string
+	quality    string
+	bitDepth   int
+	sampleRate int
+	bitrate    int
 }
 
 // readMP4AudioEntries walks only MP4 box headers (moov → trak → mdia →
@@ -171,9 +184,46 @@ func readTrakAudioEntries(r io.ReaderAt, start, end int64) ([]mp4AudioEntry, err
 			}
 			entry.sampleRate = int(binary.BigEndian.Uint16(rateBuf[:2]))
 		}
+		// ALAC stores its exact bit depth and 32-bit sample rate (needed for
+		// 88.2/96/192 kHz where the 16-bit AudioSampleEntry field overflows)
+		// inside the 36-byte child "alac" magic cookie box.
+		if entry.codec == "alac" && eStart+eHdr+28 < eEnd {
+			if bitDepth, rate, ok := readALACCookie(r, eStart+eHdr+28, eEnd); ok {
+				entry.bitDepth = bitDepth
+				entry.sampleRate = rate
+			}
+		}
 		out = append(out, entry)
 	}
 	return out, nil
+}
+
+func readALACCookie(r io.ReaderAt, start, end int64) (bitDepth, sampleRate int, ok bool) {
+	for _, base := range []int64{start, start + 16} {
+		if base >= end {
+			continue
+		}
+		cStart, cEnd, cHdr, found, err := findMP4ChildBoxAt(r, base, end, "alac")
+		if err != nil || !found {
+			continue
+		}
+		// FullBox (4 bytes version/flags) + 24-byte ALACSpecificConfig:
+		// bitDepth at payload+9, sampleRate (uint32) at payload+24..28.
+		payload := cStart + cHdr
+		if payload+28 > cEnd {
+			continue
+		}
+		var cfg [28]byte
+		if _, err := r.ReadAt(cfg[:], payload); err != nil {
+			continue
+		}
+		bd := int(cfg[9])
+		sr := int(binary.BigEndian.Uint32(cfg[24:28]))
+		if bd > 0 && sr > 0 {
+			return bd, sr, true
+		}
+	}
+	return 0, 0, false
 }
 
 // readSampleRate is the sample rate in Hz that the audio sample entry of the
@@ -201,17 +251,37 @@ func readSampleRate(path string) (int, error) {
 // ("alac", "mp4a", "ec-3" or "ac-3"), reading box headers only, as
 // readSampleRate does.
 func readSampleEntry(path string) (string, error) {
+	info := readAdoptedAudioInfo(path)
+	if info.entry == "" {
+		return "", errors.New("no audio sample entry")
+	}
+	return info.entry, nil
+}
+
+// readAdoptedAudioInfo reads the audio sample entry and (for ALAC) exact bit
+// depth / sample rate from path using box headers only.
+func readAdoptedAudioInfo(path string) adoptedAudioInfo {
 	entries, err := readMP4AudioEntries(path)
 	if err != nil {
-		return "", err
+		return adoptedAudioInfo{}
 	}
 	for _, entry := range entries {
 		switch entry.codec {
-		case "alac", "mp4a", "ec-3", "ac-3":
-			return entry.codec, nil
+		case "alac":
+			info := adoptedAudioInfo{entry: "alac", codec: "alac", bitDepth: entry.bitDepth, sampleRate: entry.sampleRate}
+			if entry.bitDepth > 0 && entry.sampleRate > 0 {
+				info.quality = fmt.Sprintf("%d-bit/%d kHz", entry.bitDepth, entry.sampleRate/1000)
+			}
+			return info
+		case "ec-3":
+			return adoptedAudioInfo{entry: "ec-3", codec: "ec3", sampleRate: entry.sampleRate}
+		case "ac-3":
+			return adoptedAudioInfo{entry: "ac-3", codec: "ac3", sampleRate: entry.sampleRate}
+		case "mp4a":
+			return adoptedAudioInfo{entry: "mp4a", sampleRate: entry.sampleRate}
 		}
 	}
-	return "", errors.New("no audio sample entry")
+	return adoptedAudioInfo{}
 }
 
 // isALACOnlyMP4 reports whether path has at least one sound track and every

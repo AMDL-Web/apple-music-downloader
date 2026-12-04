@@ -299,6 +299,58 @@ func TestResolverTurnsPendingAddsIntoRecords(t *testing.T) {
 	}
 }
 
+type batchFakeCatalog struct {
+	fakeCatalog
+	batchCalls int
+	omit       map[string]bool
+}
+
+func (b *batchFakeCatalog) SongAlbumIDs(_ context.Context, _ string, songIDs []string) (map[string]string, error) {
+	b.batchCalls++
+	out := make(map[string]string, len(songIDs))
+	for _, id := range songIDs {
+		if b.omit[id] {
+			continue
+		}
+		if alb := b.songAlbum[id]; alb != "" {
+			out[id] = alb
+		}
+	}
+	return out, nil
+}
+
+func TestResolverBatchesPendingSongAlbumReads(t *testing.T) {
+	cfg := config.Default()
+	cfg.Download.MaxAttempts = 1
+	m, store := newRecordManager(t, keyedProcessor{}, cfg)
+	ctx := context.Background()
+	cat := &batchFakeCatalog{
+		fakeCatalog: fakeCatalog{
+			songAlbum: map[string]string{"s1": "a1", "s2": "a1", "s3": "a2"},
+		},
+		omit: map[string]bool{"s3": true},
+	}
+	m.SetCatalog(cat)
+	if resp := m.SubmitBatch(ctx, []string{"song|us|s1", "song|us|s2", "song|us|s3"}, nil); resp.Accepted != 3 {
+		t.Fatalf("adds = %+v", resp)
+	}
+	m.resolvePending(ctx)
+
+	if pending, _ := store.ListPending(ctx, ""); len(pending) != 0 {
+		t.Fatalf("pending left = %+v, want none", pending)
+	}
+	if cat.batchCalls != 1 {
+		t.Fatalf("batchCalls = %d, want 1", cat.batchCalls)
+	}
+	// Only s3 (omitted from batch) should fall back to single SongAlbumID.
+	if cat.calls != 1 {
+		t.Fatalf("single fallback calls = %d, want 1 (for omitted s3)", cat.calls)
+	}
+	fileState(t, store, "a1", "s1", domain.SlotMain)
+	fileState(t, store, "a1", "s2", domain.SlotMain)
+	fileState(t, store, "a2", "s3", domain.SlotMain)
+}
+
 // An artist add's include reaches the catalog read: albums and singles each
 // ask the read for that part of the artist's releases.
 func TestResolverPassesTheArtistsInclude(t *testing.T) {

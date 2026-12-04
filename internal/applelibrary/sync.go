@@ -9,11 +9,13 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/db"
 	"amdl/internal/domain"
+	"amdl/internal/limits"
 )
 
 // Bounds of one pass. A list that reaches a page cap is a partial result for
@@ -32,10 +34,15 @@ const (
 	// staleTracksAfter is the age after which a full pass re-reads a
 	// playlist's tracks even though its version did not change.
 	staleTracksAfter = 7 * 24 * time.Hour
-	// maxStaleRefresh bounds those safety-net re-reads per full pass, and
-	// maxTrackRefresh every track-list read per pass.
-	maxStaleRefresh = 20
-	maxTrackRefresh = 60
+	// maxStaleRefresh bounds those safety-net re-reads per full pass.
+	// playlistTrackWorkers and fullPageWorkers bound parallel page/playlist
+	// workers so syncs finish quickly without flooding Apple's request gate.
+	maxStaleRefresh      = 20
+	playlistTrackWorkers = 4
+	fullPageWorkers      = 4
+	// playlistDeadlineReserve leaves time at the end of a pass so playlist
+	// refreshes stop gracefully before hitting the pass deadline.
+	playlistDeadlineReserve = 15 * time.Second
 )
 
 // maxTrackPages is the page cap of one playlist's track list; maxPages is the
@@ -52,6 +59,7 @@ type passRun struct {
 	e          *Engine
 	token      string
 	storefront string
+	mu         sync.Mutex
 	run        *Run
 	mode       string
 }
@@ -59,6 +67,7 @@ type passRun struct {
 // pass runs the claimed pass to the end, records it and frees the slot.
 func (e *Engine) pass(ctx context.Context, token string) Run {
 	defer e.passes.Done()
+	ctx = limits.WithPriority(ctx, limits.BackgroundPriority)
 	e.mu.Lock()
 	cur := *e.running
 	e.mu.Unlock()
@@ -116,80 +125,243 @@ func (e *Engine) pass(ctx context.Context, token string) Run {
 	return copied
 }
 
+func (p *passRun) recordRequest() int {
+	p.mu.Lock()
+	p.run.Requests++
+	reqs := p.run.Requests
+	p.mu.Unlock()
+	return reqs
+}
+
 func (p *passRun) progress(kind string, pages int) {
+	p.mu.Lock()
+	reqs := p.run.Requests
+	p.mu.Unlock()
 	p.e.mu.Lock()
 	if p.e.running != nil {
 		p.e.running.Kind = kind
 		p.e.running.PagesRead += pages
-		p.e.running.Requests = p.run.Requests
+		p.e.running.Requests = reqs
 	}
 	p.e.mu.Unlock()
 }
 
 func (p *passRun) sync(ctx context.Context) error {
 	sf, err := p.e.apple.AccountStorefront(ctx, p.token)
-	p.run.Requests++
+	p.recordRequest()
 	if err != nil {
 		return err
 	}
 	p.storefront = sf
-	for _, kind := range applemusic.LibraryKinds {
-		st := p.e.kindState(ctx, string(kind))
-		var err error
-		switch {
-		case p.mode == ModeFull || st.FullAt == nil:
-			err = p.fullKind(ctx, kind)
-		case kind == applemusic.LibraryPlaylists:
-			// The whole list is a page or two and shows creations, renames,
-			// deletions and version changes at once.
-			err = p.fullKind(ctx, kind)
-		case kind == applemusic.LibraryArtists:
-			err = p.artistsTotal(ctx, st)
-		default:
-			err = p.headKind(ctx, kind, st)
+
+	// Sync all four library kinds concurrently; each kind writes disjoint rows
+	// (keyed by kind) and shares Apple's process-wide RequestGate at background
+	// priority.
+	syncCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var wg sync.WaitGroup
+	var errMu sync.Mutex
+	var firstErr error
+	recordErr := func(err error) {
+		errMu.Lock()
+		if firstErr == nil {
+			firstErr = err
+			cancel(err)
 		}
-		if err != nil {
-			return fmt.Errorf("%s: %w", kind, err)
-		}
+		errMu.Unlock()
 	}
-	return p.refreshTracks(ctx)
+	for _, kind := range applemusic.LibraryKinds {
+		wg.Go(func() {
+			if err := p.syncKind(syncCtx, kind); err != nil {
+				recordErr(fmt.Errorf("%s: %w", kind, err))
+			}
+		})
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return firstErr
+	}
+	if err := p.refreshTracks(ctx); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	sort.Strings(p.run.Capped)
+	p.mu.Unlock()
+	return nil
+}
+
+func (p *passRun) syncKind(ctx context.Context, kind applemusic.LibraryKind) error {
+	st := p.e.kindState(ctx, string(kind))
+	switch {
+	case p.mode == ModeFull || st.FullAt == nil:
+		return p.fullKind(ctx, kind)
+	case kind == applemusic.LibraryPlaylists:
+		// The whole list is a page or two and shows creations, renames,
+		// deletions and version changes at once.
+		return p.fullKind(ctx, kind)
+	case kind == applemusic.LibraryArtists:
+		return p.artistsTotal(ctx, st)
+	default:
+		return p.headKind(ctx, kind, st)
+	}
 }
 
 func (p *passRun) read(ctx context.Context, kind applemusic.LibraryKind, offset, limit int) (applemusic.LibraryPage, error) {
 	page, err := p.e.apple.LibraryItems(ctx, p.token, kind, true, offset, limit)
-	p.run.Requests++
+	p.recordRequest()
 	p.progress(string(kind), 1)
 	return page, err
 }
 
+func (p *passRun) mapPageItems(kind applemusic.LibraryKind, page applemusic.LibraryPage, startTotal, offset int) []domain.AppleLibraryItem {
+	items := make([]domain.AppleLibraryItem, 0, len(page.Items))
+	for i, raw := range page.Items {
+		it := p.item(kind, raw)
+		switch kind {
+		case applemusic.LibrarySongs, applemusic.LibraryAlbums:
+			// Newest first: the first item of the first page gets the highest
+			// number.
+			it.AddOrder = int64(startTotal - offset - i)
+		case applemusic.LibraryPlaylists:
+			it.AddOrder = playlistOrder(it)
+		}
+		items = append(items, it)
+	}
+	return items
+}
+
 // fullKind reads every page of kind and removes the rows it did not see,
-// when the read was complete and consistent.
+// when the read was complete and consistent. Page 0 learns meta.total so the
+// remaining pages can be fetched concurrently while preserving the exact
+// minTotal == maxTotal consistency guard before any unseen row is deleted.
 func (p *passRun) fullKind(ctx context.Context, kind applemusic.LibraryKind) error {
-	offset, startTotal, endTotal := 0, -1, 0
-	complete := false
-	for pages := 0; pages < maxPages[kind]; pages++ {
+	pageCap := maxPages[kind]
+	if pageCap <= 0 {
+		return nil
+	}
+	page0, err := p.read(ctx, kind, 0, pageSize)
+	if err != nil {
+		return err
+	}
+	startTotal := page0.Total
+	minTotal, maxTotal, endTotal := startTotal, startTotal, startTotal
+	if err := p.upsert(ctx, kind, p.mapPageItems(kind, page0, startTotal, 0), true); err != nil {
+		return err
+	}
+	pagesRead := 1
+	offset := len(page0.Items)
+	complete := !page0.HasMore || len(page0.Items) == 0
+
+	if !complete && pagesRead < pageCap && startTotal > len(page0.Items) && len(page0.Items) > 0 {
+		step := len(page0.Items)
+		var planned []int
+		for off := step; off < startTotal && len(planned) < pageCap-pagesRead; off += step {
+			planned = append(planned, off)
+		}
+		if len(planned) > 0 {
+			workers := min(fullPageWorkers, len(planned))
+			jobs := make(chan int, len(planned))
+			for _, off := range planned {
+				jobs <- off
+			}
+			close(jobs)
+
+			fetchCtx, cancel := context.WithCancelCause(ctx)
+			defer cancel(nil)
+			var (
+				wg         sync.WaitGroup
+				stateMu    sync.Mutex
+				firstErr   error
+				tailOffset = -1
+				tailLen    int
+				tailMore   bool
+			)
+			for range workers {
+				wg.Go(func() {
+					for off := range jobs {
+						if fetchCtx.Err() != nil {
+							return
+						}
+						page, err := p.read(fetchCtx, kind, off, pageSize)
+						if err != nil {
+							if applemusic.IsNotFound(err) {
+								// The library shrank mid-sync past off; mark
+								// totals inconsistent so unseen rows are not
+								// deleted without failing the entire pass.
+								stateMu.Lock()
+								minTotal = -1
+								if off > tailOffset {
+									tailOffset = off
+									tailLen = 0
+									tailMore = false
+								}
+								stateMu.Unlock()
+								return
+							}
+							stateMu.Lock()
+							if firstErr == nil {
+								firstErr = err
+								cancel(err)
+							}
+							stateMu.Unlock()
+							return
+						}
+						if err := p.upsert(fetchCtx, kind, p.mapPageItems(kind, page, startTotal, off), true); err != nil {
+							stateMu.Lock()
+							if firstErr == nil {
+								firstErr = err
+								cancel(err)
+							}
+							stateMu.Unlock()
+							return
+						}
+						stateMu.Lock()
+						if page.Total < minTotal {
+							minTotal = page.Total
+						}
+						if page.Total > maxTotal {
+							maxTotal = page.Total
+						}
+						if off > tailOffset {
+							tailOffset = off
+							tailLen = len(page.Items)
+							tailMore = page.HasMore
+							endTotal = page.Total
+						}
+						stateMu.Unlock()
+					}
+				})
+			}
+			wg.Wait()
+			if firstErr != nil {
+				return firstErr
+			}
+			pagesRead += len(planned)
+			if tailOffset >= 0 {
+				offset = tailOffset + tailLen
+				if !tailMore || tailLen == 0 {
+					complete = true
+				}
+			}
+		}
+	}
+
+	// Sequential tail handles either endpoints that omit meta.total or a
+	// library that grew slightly while reading.
+	for !complete && pagesRead < pageCap {
 		page, err := p.read(ctx, kind, offset, pageSize)
 		if err != nil {
 			return err
 		}
-		if startTotal < 0 {
-			startTotal = page.Total
+		pagesRead++
+		if page.Total < minTotal {
+			minTotal = page.Total
+		}
+		if page.Total > maxTotal {
+			maxTotal = page.Total
 		}
 		endTotal = page.Total
-		items := make([]domain.AppleLibraryItem, 0, len(page.Items))
-		for i, raw := range page.Items {
-			it := p.item(kind, raw)
-			switch kind {
-			case applemusic.LibrarySongs, applemusic.LibraryAlbums:
-				// Newest first: the first item of the first page gets the
-				// highest number.
-				it.AddOrder = int64(startTotal - offset - i)
-			case applemusic.LibraryPlaylists:
-				it.AddOrder = playlistOrder(it)
-			}
-			items = append(items, it)
-		}
-		if err := p.upsert(ctx, kind, items, true); err != nil {
+		if err := p.upsert(ctx, kind, p.mapPageItems(kind, page, startTotal, offset), true); err != nil {
 			return err
 		}
 		offset += len(page.Items)
@@ -198,22 +370,25 @@ func (p *passRun) fullKind(ctx context.Context, kind applemusic.LibraryKind) err
 			break
 		}
 	}
+
 	switch {
 	case !complete:
 		// Without every page there is no telling a removed row from one past
 		// the cap, so nothing is removed.
-		p.capped(string(kind), "the rest of the list is not cached", "kind", kind, "pages", maxPages[kind], "apple_total", endTotal)
-	case startTotal == endTotal:
+		p.capped(string(kind), "the rest of the list is not cached", "kind", kind, "pages", pageCap, "apple_total", endTotal)
+	case minTotal == maxTotal && minTotal == startTotal:
 		p.uncapped(string(kind))
 		removed, err := p.e.store.DeleteAppleLibraryUnseen(ctx, p.e.account, string(kind), p.run.ID)
 		if err != nil {
 			return err
 		}
+		p.mu.Lock()
 		p.run.Removed += int(removed)
+		p.mu.Unlock()
 	default:
 		p.uncapped(string(kind))
 		p.e.logger.Info("apple library changed during the read; removals wait for the next full sync",
-			"kind", kind, "total_before", startTotal, "total_after", endTotal)
+			"kind", kind, "total_before", startTotal, "total_min", minTotal, "total_max", maxTotal, "total_after", endTotal)
 	}
 	now := p.e.now().UTC()
 	return p.e.saveKindState(ctx, string(kind), kindState{Total: endTotal, FullAt: &now, Capped: !complete})
@@ -222,7 +397,9 @@ func (p *passRun) fullKind(ctx context.Context, kind applemusic.LibraryKind) err
 // capped records that a page cap cut list short in this pass and warns the
 // first time it does, until the list is read whole again.
 func (p *passRun) capped(list, consequence string, attrs ...any) {
+	p.mu.Lock()
 	p.run.Capped = append(p.run.Capped, list)
+	p.mu.Unlock()
 	p.e.mu.Lock()
 	first := !p.e.capNoted[list]
 	p.e.capNoted[list] = true
@@ -327,13 +504,17 @@ func (p *passRun) reconcileTotal(ctx context.Context, kind applemusic.LibraryKin
 
 func (p *passRun) upsert(ctx context.Context, kind applemusic.LibraryKind, items []domain.AppleLibraryItem, setOrder bool) error {
 	res, err := p.e.store.UpsertAppleLibraryItems(ctx, p.e.account, string(kind), items, p.run.ID, setOrder)
+	p.mu.Lock()
 	p.run.Added += res.Added
 	p.run.Changed += res.Changed
+	p.mu.Unlock()
 	return err
 }
 
 // refreshTracks re-reads the track lists of playlists whose version changed
-// since their tracks were read, and on a full pass also the stalest lists.
+// since their tracks were read, and on a full pass also the stalest lists,
+// using bounded concurrent workers and stopping gracefully if the pass
+// deadline approaches.
 func (p *passRun) refreshTracks(ctx context.Context) error {
 	states, err := p.e.store.AppleLibraryPlaylistStates(ctx, p.e.account)
 	if err != nil {
@@ -351,19 +532,61 @@ func (p *passRun) refreshTracks(ctx context.Context) error {
 	}
 	sort.Slice(stale, func(i, j int) bool { return stale[i].TracksReadAt < stale[j].TracksReadAt })
 	todo := append(changed, stale[:min(len(stale), maxStaleRefresh)]...)
-	if len(todo) > maxTrackRefresh {
-		p.e.logger.Info("apple library: more playlists to read than one pass reads; the rest follow next pass",
-			"pending", len(todo), "this_pass", maxTrackRefresh)
-		todo = todo[:maxTrackRefresh]
+	if len(todo) == 0 {
+		return nil
 	}
+
+	deadline, hasDeadline := ctx.Deadline()
+	workers := min(playlistTrackWorkers, len(todo))
+	queue := make(chan db.AppleLibraryPlaylistState, len(todo))
 	for _, st := range todo {
-		if err := p.playlistTracks(ctx, st); err != nil {
-			if applemusic.IsNotFound(err) {
-				// Deleted since the list was read; the next list read drops it.
-				continue
+		queue <- st
+	}
+	close(queue)
+
+	trackCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var (
+		wg       sync.WaitGroup
+		errMu    sync.Mutex
+		firstErr error
+		deferred int
+	)
+	for range workers {
+		wg.Go(func() {
+			for st := range queue {
+				if trackCtx.Err() != nil {
+					return
+				}
+				if hasDeadline && time.Until(deadline) < playlistDeadlineReserve {
+					errMu.Lock()
+					deferred++
+					errMu.Unlock()
+					continue
+				}
+				if err := p.playlistTracks(trackCtx, st); err != nil {
+					if applemusic.IsNotFound(err) {
+						// Deleted since the list was read; the next list read drops it.
+						continue
+					}
+					errMu.Lock()
+					if firstErr == nil {
+						firstErr = err
+						cancel(err)
+					}
+					errMu.Unlock()
+					return
+				}
 			}
-			return err
-		}
+		})
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return firstErr
+	}
+	if deferred > 0 {
+		p.e.logger.Info("apple library: pass deadline approached; remaining playlists follow next pass",
+			"deferred", deferred, "total", len(todo))
 	}
 	return nil
 }
@@ -382,7 +605,7 @@ func (p *passRun) playlistTracks(ctx context.Context, st db.AppleLibraryPlaylist
 			break
 		}
 		page, err := p.e.apple.LibraryPlaylistTracks(ctx, p.token, st.ID, offset, pageSize)
-		p.run.Requests++
+		p.recordRequest()
 		p.progress("playlist_tracks", 1)
 		if err != nil {
 			return err

@@ -2,11 +2,89 @@ package media
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"sync"
+	"time"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/logging"
 )
+
+const (
+	// tokenLyricsFreshTTL is how long a media-user-token that recently
+	// succeeded on Apple's lyrics endpoint is trusted to distinguish genuine
+	// missing-lyrics 404s from a stale/rejected token.
+	tokenLyricsFreshTTL     = 5 * time.Minute
+	maxConsecutiveLyrics404 = 3
+)
+
+type tokenLyricsRecord struct {
+	lastOK time.Time
+	misses int
+}
+
+// lyricsTokenState tracks recently validated media-user-tokens across jobs so
+// genuine lyrics 404s do not trigger a 2x wrapper fallback waterfall once the
+// current token has proven accepted by Apple's lyrics endpoint.
+type lyricsTokenState struct {
+	mu      sync.Mutex
+	records map[[sha256.Size]byte]tokenLyricsRecord
+}
+
+func newLyricsTokenState() *lyricsTokenState {
+	return &lyricsTokenState{records: make(map[[sha256.Size]byte]tokenLyricsRecord)}
+}
+
+func (s *lyricsTokenState) noteOK(token string) {
+	if s == nil || token == "" {
+		return
+	}
+	key := sha256.Sum256([]byte(token))
+	s.mu.Lock()
+	if s.records == nil {
+		s.records = make(map[[sha256.Size]byte]tokenLyricsRecord)
+	}
+	s.records[key] = tokenLyricsRecord{lastOK: time.Now(), misses: 0}
+	s.mu.Unlock()
+}
+
+func (s *lyricsTokenState) forget(token string) {
+	if s == nil || token == "" {
+		return
+	}
+	key := sha256.Sum256([]byte(token))
+	s.mu.Lock()
+	delete(s.records, key)
+	s.mu.Unlock()
+}
+
+// trustMiss reports whether token recently succeeded on SongLyrics and has not
+// hit too many consecutive 404s, meaning a 404 is almost certainly a song
+// without lyrics rather than a rejected token.
+func (s *lyricsTokenState) trustMiss(token string) bool {
+	if s == nil || token == "" {
+		return false
+	}
+	key := sha256.Sum256([]byte(token))
+	now := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.records[key]
+	if !ok || now.Sub(rec.lastOK) >= tokenLyricsFreshTTL {
+		delete(s.records, key)
+		return false
+	}
+	rec.misses++
+	if rec.misses >= maxConsecutiveLyrics404 {
+		// Re-probe via wrapper after several consecutive misses in case the
+		// token was revoked mid-session.
+		delete(s.records, key)
+		return false
+	}
+	s.records[key] = rec
+	return true
+}
 
 // playbackClient sends the lyrics, WebPlayback and license requests that
 // wrapper-lite would otherwise make for us with the account's
@@ -18,15 +96,21 @@ import (
 // A failed in-process request goes to the wrapper only when Apple refused the
 // token (applemusic.IsUserTokenRejected): amdl's copy may be older than the
 // token the wrapper has in memory, which still works. Lyrics also go
-// to the wrapper on a 404, because Apple answers a rejected token there with
-// the same 404 as a song without lyrics, and on an account storefront that
-// cannot be read. Every other failure (Apple 5xx, 429, a timeout) is returned
-// for the pipeline's retries: the wrapper would meet it too.
+// to the wrapper on a 404 when the token has not yet been proven valid for
+// lyrics (or after consecutive misses), because Apple answers a rejected token
+// there with the same 404 as a song without lyrics, and on an account
+// storefront that cannot be read. Every other failure (Apple 5xx, 429, a
+// timeout) is returned for the pipeline's retries: the wrapper would meet it
+// too.
 type playbackClient interface {
 	AccountStorefront(ctx context.Context, mediaUserToken string) (string, error)
 	SongLyrics(ctx context.Context, mediaUserToken, storefront, id, language string) (string, error)
 	WebPlayback(ctx context.Context, mediaUserToken, adamID string) (string, error)
 	License(ctx context.Context, mediaUserToken, adamID, challenge, uri string) (string, error)
+}
+
+type hintedLyricsClient interface {
+	SongLyricsWithHint(ctx context.Context, mediaUserToken, storefront, id, language string, plainOnly bool) (string, error)
 }
 
 // inProcessToken is the media-user-token for an in-process request, or ""
@@ -40,7 +124,7 @@ func (d *Downloader) inProcessToken() string {
 
 // lyricsInProcess fetches songID's lyrics document from Apple. handled is
 // false when the wrapper should be asked instead.
-func (d *Downloader) lyricsInProcess(ctx context.Context, songID, language string) (doc string, handled bool, err error) {
+func (d *Downloader) lyricsInProcess(ctx context.Context, songID, language string, plainOnly bool) (doc string, handled bool, err error) {
 	token := d.inProcessToken()
 	if token == "" {
 		return "", false, nil
@@ -53,11 +137,23 @@ func (d *Downloader) lyricsInProcess(ctx context.Context, songID, language strin
 		d.noteWrapperFallback(ctx, "lyrics", songID, err)
 		return "", false, nil
 	}
-	doc, err = d.playback.SongLyrics(ctx, token, storefront, songID, language)
+	if hinted, ok := d.playback.(hintedLyricsClient); ok && plainOnly {
+		doc, err = hinted.SongLyricsWithHint(ctx, token, storefront, songID, language, true)
+	} else {
+		doc, err = d.playback.SongLyrics(ctx, token, storefront, songID, language)
+	}
 	switch {
 	case err == nil:
+		d.lyricsTokens.noteOK(token)
 		return doc, true, nil
-	case applemusic.IsNotFound(err), errors.Is(err, applemusic.ErrNoLyrics), applemusic.IsUserTokenRejected(err):
+	case applemusic.IsUserTokenRejected(err):
+		d.lyricsTokens.forget(token)
+		d.noteWrapperFallback(ctx, "lyrics", songID, err)
+		return "", false, nil
+	case applemusic.IsNotFound(err), errors.Is(err, applemusic.ErrNoLyrics):
+		if d.lyricsTokens.trustMiss(token) {
+			return "", true, lyricsNotFoundError{err}
+		}
 		d.noteWrapperFallback(ctx, "lyrics", songID, err)
 		return "", false, nil
 	default:
@@ -72,6 +168,7 @@ func (d *Downloader) webPlaybackURL(ctx context.Context, songID string) (string,
 		if err == nil || !applemusic.IsUserTokenRejected(err) {
 			return playlistURL, err
 		}
+		d.lyricsTokens.forget(token)
 		d.noteWrapperFallback(ctx, "webPlayback", songID, err)
 	}
 	return d.wrapper.WebPlayback(ctx, songID)
@@ -85,6 +182,7 @@ func (d *Downloader) aacLCLicense(ctx context.Context, songID, challenge, keyURI
 		if err == nil || !applemusic.IsUserTokenRejected(err) {
 			return license, err
 		}
+		d.lyricsTokens.forget(token)
 		d.noteWrapperFallback(ctx, "license", songID, err)
 	}
 	return d.wrapper.License(ctx, songID, challenge, keyURI)

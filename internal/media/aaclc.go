@@ -280,7 +280,8 @@ func (d *Downloader) decryptAACLC(ctx context.Context, job domain.Job, item *dom
 	// WebPlayback asset has no udta box, so tagging would otherwise fail.
 	return d.finalizeTrackOutput(ctx, backend, trackOutput{
 		job: job, item: item, reporter: reporter, song: song, codec: "aac-lc",
-		lyrics: lyrics, cover: cover, staged: staged, outPath: outPath,
+		quality: aacLCQualityLabel,
+		lyrics:  lyrics, cover: cover, staged: staged, outPath: outPath,
 		labels: aacLCOutputLabels, timings: timings,
 	}, set)
 }

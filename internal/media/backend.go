@@ -28,6 +28,9 @@ type mediaBackend interface {
 	coverArt(ctx context.Context, urls []string, format, size string) ([]byte, error)
 	// lyrics fetches the raw TTML document for a song.
 	lyrics(ctx context.Context, songID string, opts wrapper.LyricsRequestOptions) (string, error)
+	// lyricsPlain fetches plain/line lyrics directly when Apple reported
+	// hasLyrics=true and hasTimeSyncedLyrics=false, skipping /syllable-lyrics.
+	lyricsPlain(ctx context.Context, songID, language string) (string, error)
 	// requireTools fails when an external tool the backend needs is missing.
 	requireTools(ctx context.Context) error
 
@@ -47,9 +50,9 @@ type mediaBackend interface {
 	// A file there is complete (finalizeToOutput), so a track run may adopt
 	// it (handleExistingOutput).
 	statOutput(outPath string) (size int64, ok bool)
-	// outputEntry is the audio sample entry type of the finished track at
-	// outPath (readSampleEntry), or "" when it cannot be read.
-	outputEntry(outPath string) string
+	// outputInfo reads the container-level codec and quality metadata of the
+	// finished track at outPath using headers only.
+	outputInfo(outPath string) adoptedAudioInfo
 
 	// stage creates the scratch file a codec attempt flattens, verifies and
 	// tags before it is committed; cleanup removes whatever is left of it.
@@ -178,9 +181,13 @@ type stagedFile struct {
 	path string
 	// size is the simulated file size; the real backend stats the result.
 	size int64
-	// codec is the track's codec, which a simulated commit records for its
-	// file (simulatedMedia.outputEntry).
-	codec string
+	// codec and quality metadata are recorded on simulated commits so a later
+	// adoption preserves the exact quality without re-selecting the manifest.
+	codec      string
+	quality    string
+	bitDepth   int
+	sampleRate int
+	bitrate    int
 }
 
 type decryptRequest struct {
@@ -227,11 +234,18 @@ func (m realMedia) coverArt(ctx context.Context, urls []string, format, size str
 // wrapper.
 func (m realMedia) lyrics(ctx context.Context, songID string, opts wrapper.LyricsRequestOptions) (string, error) {
 	if opts.Syllable {
-		if doc, handled, err := m.d.lyricsInProcess(ctx, songID, opts.Language); handled {
+		if doc, handled, err := m.d.lyricsInProcess(ctx, songID, opts.Language, false); handled {
 			return doc, err
 		}
 	}
 	return m.d.wrapper.Lyrics(ctx, songID, opts)
+}
+
+func (m realMedia) lyricsPlain(ctx context.Context, songID, language string) (string, error) {
+	if doc, handled, err := m.d.lyricsInProcess(ctx, songID, language, true); handled {
+		return doc, err
+	}
+	return m.d.wrapper.Lyrics(ctx, songID, wrapper.LyricsRequestOptions{Language: language, Syllable: false})
 }
 
 func (m realMedia) requireTools(ctx context.Context) error {
@@ -269,10 +283,9 @@ func (m realMedia) discardOutput(outPath string) { cleanupFailedOutput(outPath) 
 
 func (realMedia) statOutput(outPath string) (int64, bool) { return statDiskOutput(outPath) }
 
-func (realMedia) outputEntry(outPath string) string {
+func (realMedia) outputInfo(outPath string) adoptedAudioInfo {
 	// An unreadable file is adopted all the same, with its quality unknown.
-	entry, _ := readSampleEntry(outPath)
-	return entry
+	return readAdoptedAudioInfo(outPath)
 }
 
 func (m realMedia) stage(encryptedMedia) (stagedFile, func(), error) {

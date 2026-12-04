@@ -126,31 +126,26 @@ func playlistCollection(playlist applemusic.Collection) resolvedCollection {
 
 // resolveSong reads a single song. Its song read carries the stream
 // (extendedAssetUrls) the album's track entries lack, so that read stays the
-// track; the album read adds the album-wide values and, with place, the
-// song's position for its library path.
+// track; with place, the album read adds the album-wide values and the song's
+// position for its library path. Without place (quality queries), SongMetadata
+// already carries everything needed so the extra album round-trip is skipped.
 func (d *Downloader) resolveSong(ctx context.Context, storefront, id string, place bool) (applemusic.Song, []libraryPlacement, error) {
 	song, err := d.catalog.SongMetadata(ctx, storefront, id)
 	if err != nil {
 		return applemusic.Song{}, nil, err
 	}
-	if song.AlbumID == "" {
-		if place {
-			return applemusic.Song{}, nil, placementError{fmt.Sprintf("song %s has no album to place it in", song.ID)}
-		}
+	if !place {
 		return song, nil, nil
+	}
+	if song.AlbumID == "" {
+		return applemusic.Song{}, nil, placementError{fmt.Sprintf("song %s has no album to place it in", song.ID)}
 	}
 	album, err := d.catalog.Album(ctx, storefront, song.AlbumID)
 	if err != nil {
-		if place {
-			return applemusic.Song{}, nil, fmt.Errorf("read album %s to place song %s: %w", song.AlbumID, song.ID, err)
-		}
-		return song, nil, nil
+		return applemusic.Song{}, nil, fmt.Errorf("read album %s to place song %s: %w", song.AlbumID, song.ID, err)
 	}
 	if len(album.Tracks) > 0 {
 		song = applemusic.EnrichWithAlbum(song, album)
-	}
-	if !place {
-		return song, nil, nil
 	}
 	placement, ok := placeInAlbum(album, song.ID)
 	if !ok {
@@ -159,16 +154,35 @@ func (d *Downloader) resolveSong(ctx context.Context, storefront, id string, pla
 	return song, []libraryPlacement{placement}, nil
 }
 
-// artistTracks reads every album of an artist. Each track is placed in its
-// own album, so an album credited to another artist (a compilation, a
-// collaboration) lands under that album's artist.
+// artistTracks reads every album of an artist, batching album fetches when the
+// catalog supports AlbumsBatch while preserving exact album order. Each track
+// is placed in its own album, so an album credited to another artist (a
+// compilation, a collaboration) lands under that album's artist.
 func (d *Downloader) artistTracks(ctx context.Context, storefront string, albums []applemusic.Collection) ([]applemusic.Song, []libraryPlacement, error) {
+	var batched map[string]applemusic.Collection
+	if len(albums) > 1 {
+		if bc, ok := d.catalog.(albumBatchCatalog); ok {
+			ids := make([]string, 0, len(albums))
+			for _, summary := range albums {
+				if summary.ID != "" {
+					ids = append(ids, summary.ID)
+				}
+			}
+			if got, err := bc.AlbumsBatch(ctx, storefront, ids); err == nil {
+				batched = got
+			}
+		}
+	}
 	tracks := make([]applemusic.Song, 0)
 	placements := make([]libraryPlacement, 0)
 	for _, summary := range albums {
-		album, err := d.catalog.Album(ctx, storefront, summary.ID)
-		if err != nil {
-			return nil, nil, err
+		album, ok := batched[summary.ID]
+		if !ok {
+			var err error
+			album, err = d.catalog.Album(ctx, storefront, summary.ID)
+			if err != nil {
+				return nil, nil, err
+			}
 		}
 		// Keep the complete track list of every album. A catalog song may be
 		// related to more than one album with the same Adam ID; artist downloads

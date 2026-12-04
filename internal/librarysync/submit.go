@@ -59,9 +59,34 @@ func (w *Watcher) submitAlbums(ctx context.Context, st *accountState, token, reg
 	catalogIDs := make([]string, 0, len(order))
 	libraryIDs := make([]string, 0, len(order))
 	seen := map[string]bool{}
+
+	// Optional batch lookup for library albums via GET /v1/me/library/albums?ids=...&include=catalog.
+	// Any album omitted from the batch response (e.g. a chunk failed) falls back
+	// to per-album LibraryAlbumCatalogURL so per-album retry/giveUp tracking is exact.
+	type batchLibrary interface {
+		LibraryAlbumsCatalogURLs(ctx context.Context, mediaUserToken string, libraryAlbumIDs []string) (map[string]string, error)
+	}
+	var batchURLs map[string]string
+	if len(order) > 1 {
+		if bl, ok := w.library.(batchLibrary); ok {
+			if urls, err := bl.LibraryAlbumsCatalogURLs(ctx, token, order); err == nil {
+				batchURLs = urls
+			}
+		}
+	}
+
 	for _, albumID := range order {
 		info := albums[albumID]
-		catalogURL, ok, err := w.library.LibraryAlbumCatalogURL(ctx, token, albumID)
+		var (
+			catalogURL string
+			ok         bool
+			err        error
+		)
+		if batched, hit := batchURLs[albumID]; hit {
+			catalogURL, ok = batched, batched != ""
+		} else {
+			catalogURL, ok, err = w.library.LibraryAlbumCatalogURL(ctx, token, albumID)
+		}
 		if err != nil {
 			if st.giveUpOnAlbum(albumID, err) {
 				st.logger.Warn("library album lookup keeps failing with a client error; skipping it",

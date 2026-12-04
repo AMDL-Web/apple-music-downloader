@@ -29,21 +29,25 @@ type outputSet struct {
 
 // simulatedOutput is one simulated commit.
 type simulatedOutput struct {
-	size  int64
-	codec string
+	size       int64
+	codec      string
+	quality    string
+	bitDepth   int
+	sampleRate int
+	bitrate    int
 }
 
 func newOutputSet() *outputSet { return &outputSet{files: make(map[string]simulatedOutput)} }
 
 func outputKey(path string) string { return filepath.Clean(domain.AbsolutePath(path)) }
 
-func (s *outputSet) add(path string, size int64, codec string) {
+func (s *outputSet) add(path string, out simulatedOutput) {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.files[outputKey(path)] = simulatedOutput{size: size, codec: codec}
+	s.files[outputKey(path)] = out
 }
 
 func (s *outputSet) stat(path string) (int64, bool) {

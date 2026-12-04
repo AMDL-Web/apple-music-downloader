@@ -58,6 +58,9 @@ type Downloader struct {
 	// deviceManifests is shared like the limiters above: a manifest one job
 	// asked the wrapper for serves every other job.
 	deviceManifests *deviceManifestCache
+	// lyricsTokens remembers recently validated media-user-tokens across jobs
+	// so genuine lyrics 404s avoid falling back to the wrapper twice.
+	lyricsTokens *lyricsTokenState
 	// simulatedOutputs is shared like the limiters above: what one simulated
 	// job committed counts as on disk for every later job.
 	simulatedOutputs *outputSet
@@ -127,6 +130,7 @@ func NewDownloaderFrom(store *config.Store, tokens *usertoken.Provider, catalog 
 		inFlightLimit:    limits.NewSemaphore(cfg.Download.MaxParallelDownloads + config.MaxParallelDecrypts),
 		commitLimit:      limits.NewSemaphore(maxParallelCrossFSCommits),
 		deviceManifests:  newDeviceManifestCache(),
+		lyricsTokens:     newLyricsTokenState(),
 		simulatedOutputs: newOutputSet(),
 		background:       &sync.WaitGroup{},
 	}
