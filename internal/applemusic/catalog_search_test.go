@@ -2,11 +2,13 @@ package applemusic
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 // recordedCatalog answers every request with the recorded amp-api response in
@@ -311,5 +313,72 @@ func TestSearchDoesNotRetryOtherErrors(t *testing.T) {
 	}
 	if len(*reqs) != 1 {
 		t.Fatalf("requests = %d, want 1", len(*reqs))
+	}
+}
+
+func TestSearchCachesHitsAndSeparatesTokens(t *testing.T) {
+	calls := 0
+	client, _, _ := playbackClient(t, func(req *http.Request) *http.Response {
+		calls++
+		return jsonResponse(http.StatusOK, inLibrarySearchBody)
+	})
+
+	first, err := client.Search(context.Background(), "us", "x", []SearchType{SearchSongs, SearchAlbums}, 5, 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Mutating the returned slices/maps must not corrupt the cached entry.
+	first.Songs[0].Name = "mutated"
+
+	// Reordered types still hit the same cache entry.
+	second, err := client.Search(context.Background(), "us", "x", []SearchType{SearchAlbums, SearchSongs}, 5, 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("upstream calls = %d, want 1 (second search should hit cache)", calls)
+	}
+	if second.Songs[0].Name == "mutated" {
+		t.Fatal("cached SearchResults was mutated through a previous caller's slice")
+	}
+
+	// A search carrying a media-user-token uses a separate cache key.
+	if _, err := client.Search(context.Background(), "us", "x", []SearchType{SearchSongs, SearchAlbums}, 5, 0, testUserToken); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 {
+		t.Fatalf("upstream calls after tokenized search = %d, want 2", calls)
+	}
+}
+
+func TestSearchDoesNotCacheErrors(t *testing.T) {
+	calls := 0
+	client, _, _ := playbackClient(t, func(*http.Request) *http.Response {
+		calls++
+		if calls == 1 {
+			return jsonResponse(http.StatusServiceUnavailable, `{}`)
+		}
+		return jsonResponse(http.StatusOK, `{"results":{"songs":{"data":[{"id":"s1","type":"songs","attributes":{"name":"Hit"}}]}}}`)
+	})
+
+	if _, err := client.Search(context.Background(), "us", "x", []SearchType{SearchSongs}, 5, 0, ""); err == nil {
+		t.Fatal("first search unexpectedly succeeded")
+	}
+	res, err := client.Search(context.Background(), "us", "x", []SearchType{SearchSongs}, 5, 0, "")
+	if err != nil {
+		t.Fatalf("second search after transient error failed: %v", err)
+	}
+	if len(res.Songs) != 1 || calls != 2 {
+		t.Fatalf("songs = %d, calls = %d, want 1 song in 2 calls", len(res.Songs), calls)
+	}
+}
+
+func TestIsRateLimitedReportsRetryDelay(t *testing.T) {
+	err429 := catalogRequestError{statusCode: http.StatusTooManyRequests, retryAfter: 12 * time.Second}
+	if delay, ok := IsRateLimited(fmt.Errorf("wrapped: %w", err429)); !ok || delay != 12*time.Second {
+		t.Fatalf("IsRateLimited(429) = (%v, %v), want (12s, true)", delay, ok)
+	}
+	if _, ok := IsRateLimited(catalogRequestError{statusCode: http.StatusNotFound}); ok {
+		t.Fatal("IsRateLimited(404) = true, want false")
 	}
 }

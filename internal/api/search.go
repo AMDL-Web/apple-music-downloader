@@ -52,6 +52,7 @@ type searchHit struct {
 	ArtistName         string             `json:"artist_name,omitempty"`
 	ArtistID           string             `json:"artist_id,omitempty"`
 	AlbumName          string             `json:"album_name,omitempty"`
+	AlbumID            string             `json:"album_id,omitempty"`
 	ReleaseDate        string             `json:"release_date,omitempty"`
 	Genre              string             `json:"genre,omitempty"`
 	TrackCount         int                `json:"track_count,omitempty"`
@@ -121,7 +122,7 @@ func (h *searchHit) setArtwork(url string, colors applemusic.ArtworkColors) {
 func songHit(storefront string, song applemusic.Song) *searchHit {
 	h := &searchHit{
 		ID: song.ID, Type: applemusic.TypeSong, Name: song.Name, URL: hitURL(applemusic.TypeSong, storefront, song.ID, song.URL),
-		ArtistName: song.ArtistName, ArtistID: song.ArtistID, AlbumName: song.AlbumName, ReleaseDate: song.ReleaseDate,
+		ArtistName: song.ArtistName, ArtistID: song.ArtistID, AlbumName: song.AlbumName, AlbumID: song.AlbumID, ReleaseDate: song.ReleaseDate,
 		Genre: applemusic.PrimaryGenre(song.GenreNames), DurationMS: song.DurationInMillis,
 		ContentRating: song.ContentRating, AppleDigitalMaster: song.AppleDigitalMaster, AudioTraits: song.AudioTraits,
 	}

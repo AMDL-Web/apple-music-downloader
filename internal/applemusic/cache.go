@@ -14,6 +14,7 @@ const (
 	constrainedCatalogCacheBytes int64 = 8 << 20
 	constrainedCgroupThreshold   int64 = 768 << 20
 
+	searchCacheTTL        = 60 * time.Second
 	songCacheTTL          = 2 * time.Minute
 	albumCacheTTL         = 2 * time.Minute
 	artistCacheTTL        = 5 * time.Minute
@@ -397,6 +398,31 @@ func motionCacheBytes(v any) int64 {
 	return int64(256 + len(m.Square) + len(m.Tall))
 }
 
+func searchResultsCacheBytes(v any) int64 {
+	r, ok := v.(SearchResults)
+	if !ok {
+		return 1024
+	}
+	n := int64(256)
+	for _, s := range r.Songs {
+		n += songCacheBytes(s)
+	}
+	for _, a := range r.Albums {
+		n += collectionCacheBytes(a)
+	}
+	for _, p := range r.Playlists {
+		n += collectionCacheBytes(p)
+	}
+	for _, a := range r.Artists {
+		n += artistCacheBytes(a)
+	}
+	n += int64(len(r.NextOffset) * 32)
+	for _, m := range r.InLibrary {
+		n += int64(32 + len(m)*32)
+	}
+	return n
+}
+
 func cloneStrings(in []string) []string {
 	if len(in) == 0 {
 		return in
@@ -431,4 +457,57 @@ func cloneCollection(c Collection) Collection {
 func cloneArtist(a Artist) Artist {
 	a.GenreNames = cloneStrings(a.GenreNames)
 	return a
+}
+
+func cloneSearchResults(r SearchResults) SearchResults {
+	if len(r.Songs) > 0 {
+		songs := make([]Song, len(r.Songs))
+		for i, s := range r.Songs {
+			songs[i] = cloneSong(s)
+		}
+		r.Songs = songs
+	}
+	if len(r.Albums) > 0 {
+		albums := make([]Collection, len(r.Albums))
+		for i, a := range r.Albums {
+			albums[i] = cloneCollection(a)
+		}
+		r.Albums = albums
+	}
+	if len(r.Playlists) > 0 {
+		playlists := make([]Collection, len(r.Playlists))
+		for i, p := range r.Playlists {
+			playlists[i] = cloneCollection(p)
+		}
+		r.Playlists = playlists
+	}
+	if len(r.Artists) > 0 {
+		artists := make([]Artist, len(r.Artists))
+		for i, a := range r.Artists {
+			artists[i] = cloneArtist(a)
+		}
+		r.Artists = artists
+	}
+	if r.NextOffset != nil {
+		next := make(map[SearchType]int, len(r.NextOffset))
+		for k, v := range r.NextOffset {
+			next[k] = v
+		}
+		r.NextOffset = next
+	}
+	if r.InLibrary != nil {
+		inLib := make(map[SearchType]map[string]bool, len(r.InLibrary))
+		for group, ids := range r.InLibrary {
+			if ids == nil {
+				continue
+			}
+			cp := make(map[string]bool, len(ids))
+			for id, in := range ids {
+				cp[id] = in
+			}
+			inLib[group] = cp
+		}
+		r.InLibrary = inLib
+	}
+	return r
 }

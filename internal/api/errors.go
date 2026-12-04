@@ -66,6 +66,8 @@ const (
 	CodeInvalidHook         ErrorCode = "invalid_hook"
 	CodeInvalidHooksFile    ErrorCode = "invalid_hooks_file"
 	CodeNoURLsAccepted      ErrorCode = "no_urls_accepted"
+	// 429
+	CodeUpstreamRateLimited ErrorCode = "upstream_rate_limited"
 	// 500
 	CodeInternalError ErrorCode = "internal_error"
 	CodeStoreError    ErrorCode = "store_error"

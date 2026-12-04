@@ -824,6 +824,20 @@ paths:
           $ref: '#/components/responses/AccountNotFound'
         '413':
           $ref: '#/components/responses/JSONBodyTooLarge'
+        '429':
+          description: >-
+            upstream_rate_limited; Apple throttled the catalog read. Retry-After
+            is forwarded in seconds when Apple sent one. details.link carries the
+            parsed link.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying, when Apple sent one.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/StoreError'
     delete:
@@ -916,6 +930,20 @@ paths:
           $ref: '#/components/responses/AccountNotFound'
         '413':
           $ref: '#/components/responses/JSONBodyTooLarge'
+        '429':
+          description: >-
+            upstream_rate_limited; Apple throttled the catalog read. Retry-After
+            is forwarded in seconds when Apple sent one. details.link carries the
+            parsed link.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying, when Apple sent one.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/StoreError'
     delete:
@@ -1272,6 +1300,20 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '413':
           $ref: '#/components/responses/JSONBodyTooLarge'
+        '429':
+          description: >-
+            upstream_rate_limited; Apple throttled the catalog read. Retry-After
+            is forwarded in seconds when Apple sent one. details.link carries the
+            parsed link.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying, when Apple sent one.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/InternalError'
         '502':
@@ -1358,6 +1400,19 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: >-
+            upstream_rate_limited; Apple throttled the catalog read. Retry-After
+            is forwarded in seconds when Apple sent one.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying, when Apple sent one.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '502':
           description: upstream_error; the catalog read failed (Apple refuses an unknown storefront).
           content:
@@ -1423,6 +1478,19 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: catalog_not_found; Apple answered 404 for the artist id.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: >-
+            upstream_rate_limited; Apple throttled the catalog read. Retry-After
+            is forwarded in seconds when Apple sent one.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying, when Apple sent one.
+              schema:
+                type: integer
           content:
             application/json:
               schema:
@@ -1527,6 +1595,19 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: >-
+            upstream_rate_limited; Apple throttled the catalog read. Retry-After
+            is forwarded in seconds when Apple sent one.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying, when Apple sent one.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '502':
           description: upstream_error; the catalog read failed.
           content:
@@ -1579,6 +1660,19 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: catalog_not_found; Apple answered 404 for the playlist id.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: >-
+            upstream_rate_limited; Apple throttled the catalog read. Retry-After
+            is forwarded in seconds when Apple sent one.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying, when Apple sent one.
+              schema:
+                type: integer
           content:
             application/json:
               schema:
@@ -2618,6 +2712,20 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '413':
           $ref: '#/components/responses/JSONBodyTooLarge'
+        '429':
+          description: >-
+            upstream_rate_limited; Apple throttled the catalog read. Retry-After
+            is forwarded in seconds when Apple sent one. details.link carries the
+            parsed link.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying, when Apple sent one.
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/StoreError'
   /api/v1/downloads/{job_id}/events:
@@ -3046,7 +3154,9 @@ components:
         track's first quality done), quality_present (the first quality is that
         codec or of unknown quality), check_running; 413 request_too_large; 422
         invalid_overrides, config_key_not_mutable, invalid_config, invalid_hook,
-        invalid_hooks_file, no_urls_accepted; 500 internal_error, store_error
+        invalid_hooks_file, no_urls_accepted; 429 upstream_rate_limited (Apple
+        throttled the catalog read; Retry-After is forwarded when Apple sent
+        one); 500 internal_error, store_error
         (retrying may succeed); 501 login_unsupported; 502 upstream_error; 503 queue_full,
         wrapper_unavailable, wrapper_unauthorized (the wrapper's gateway refused
         wrapper.token), feature_unavailable (the process keeps no log
@@ -3088,6 +3198,7 @@ components:
         - invalid_hook
         - invalid_hooks_file
         - no_urls_accepted
+        - upstream_rate_limited
         - internal_error
         - store_error
         - login_unsupported
@@ -4845,6 +4956,9 @@ components:
             album_name:
               type: string
               description: The album a song belongs to. Song links only.
+            album_id:
+              type: string
+              description: Apple Music catalog album id the song belongs to, when included by the catalog. Song links only.
             artwork_url:
               type: string
               description: >-
@@ -5029,6 +5143,9 @@ components:
               type: string
               description: Primary Apple Music catalog artist id, when included by the catalog.
             album_name: {type: string}
+            album_id:
+              type: string
+              description: Apple Music catalog album id the song belongs to, when included by the catalog.
             release_date:
               type: string
               description: YYYY-MM-DD.
