@@ -135,8 +135,13 @@ func TestArtistShelfPillsHideEmptyAndSyncSplitButton(t *testing.T) {
 
 	tt := ui.NewTester(a.View, 1280, 800)
 	tt.Frame()
-	if _, ok := tt.Find("Live"); ok {
-		t.Fatalf("empty Live shelf should be hidden in %q", tt.Texts())
+	// Assert exact shelf pills (avoid matching the sidebar's "Live" connection badge).
+	opts := artistShelfOptions(&s.Search.Artist)
+	if len(opts) != 3 || opts[0].id != domain.ArtistIncludeAll || opts[1].id != domain.ArtistIncludeAlbums || opts[2].id != domain.ArtistIncludeSingles {
+		t.Fatalf("shelf options = %+v, want [all albums singles]", opts)
+	}
+	if _, ok := tt.Find("Compilations"); ok {
+		t.Fatalf("empty Compilations shelf should be hidden in %q", tt.Texts())
 	}
 	if _, ok := tt.Find("Appears On"); ok {
 		t.Fatalf("empty Appears On shelf should be hidden in %q", tt.Texts())
