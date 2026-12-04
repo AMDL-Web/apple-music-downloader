@@ -13,6 +13,14 @@ and how to report findings.
   cancellation/error propagation in the download pipeline, SSE streams, or wrapper host.
 - Behavior or documentation that disagrees with the changed code.
 - Real functional bugs that break normal usage for the intent of this PR.
+- Unverified Apple Music heuristics: inferring catalog semantics (such as release
+  classification, artist shelves, editions, or media traits) via title suffixes,
+  regexes, or client-side guesswork—or claiming "Apple's API does not provide X"
+  based only on a single already-wired endpoint—without checking native `amp-api` /
+  Apple Music API `views`, relationships, or attributes (see
+  [docs/agent-rules/apple-music-api.md](docs/agent-rules/apple-music-api.md)). Do not
+  flag documented, live-verified trade-offs where the PR explains why a native view
+  or field was deliberately not used.
 - Desktop containers with `restFadeTransition` and dynamic `c.Key(...)`: check every state transition and flag cases where two states that both render real content use different keys, causing the container to unmount and flicker out-then-in.
 
 ## Do not report
