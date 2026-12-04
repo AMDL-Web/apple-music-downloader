@@ -211,12 +211,15 @@ func (a *App) heroRateText(c *ui.Context, j *store.Job) string {
 // nothing over from this one, as its motion cover fading out.
 func (a *App) heroCover(c *ui.Context, j *store.Job, show func() ui.Element) {
 	b := ui.ButtonBase(c.Key("hero-cover:" + j.ID)).Label(locales.TileOpenItem(j.Name()))
-	lift := b.AnimateTo("lift", pick[float32](b.Hovered(), 1, 0), ui.Snappy)
+	scale := float32(1)
+	if b.Hovered() {
+		scale = 1.02
+	}
 	if b.Clicked() {
 		a.openingFrom(heroFrom(j))
 		a.OpenJob(j.ID)
 	}
-	b.AlignSelf(ui.Center).Cursor(ui.CursorPointer).Scale(1+0.02*lift, 1+0.02*lift).Children(func() {
+	b.AlignSelf(ui.Center).Cursor(ui.CursorPointer).AnimatePose(ui.Pose{Scale: scale}, ui.Snappy).Children(func() {
 		a.flySourceCover(show(), heroFrom(j), radiusCover, 1, 0, 1)
 	})
 }

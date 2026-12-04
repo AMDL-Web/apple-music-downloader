@@ -40,14 +40,13 @@ func (a *App) recordRow(c *ui.Context, k *Tokens, r *store.Record, compact bool)
 	if last != nil && last.Status == domain.JobCompleted {
 		s.WantTracks(last)
 	}
-	row := ui.Row(c.Key(from)).Padding(10, 18).Gap(14).AlignItems(ui.Center).BorderWidth(0, 0, 1, 0).BorderColor(k.Line).Focusable().Label(recordName(*r))
-	if row.Hovered() {
-		row.Background(k.Track.Alpha(0.5))
-	}
+	row := ui.Row(c.Key(a.rowKey(from))).Padding(10, 18).Gap(14).AlignItems(ui.Center).BorderWidth(0, 0, 1, 0).BorderColor(k.Line).Focusable().Label(recordName(*r))
+	paintRowHover(row, k.Track.Alpha(0.5), 0)
 	if row.Clicked() {
 		a.showDetails(r, nil, from)
 	}
-	row.ContextMenu(func(m *ui.Menu) { a.rowMenu(m, r, nil) })
+	menu := func(m *ui.Menu) { a.rowMenu(m, r, nil) }
+	row.ContextMenu(menu)
 	row.Children(func() {
 		color, dim := float32(0.35), float32(0.2)
 		switch {
@@ -57,7 +56,9 @@ func (a *App) recordRow(c *ui.Context, k *Tokens, r *store.Record, compact bool)
 			dim = 0.3
 		}
 		cover := a.rowCover(c, k, r.Artwork.URL, pal, color, dim)
-		a.flySourceCover(cover, from, radiusInner, color, dim, 0)
+		if a.fly.from != "" {
+			a.flySourceCover(cover, from, radiusInner, color, dim, 0)
+		}
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
 			ui.Text(c, recordName(*r)).FontSize(13.5).FontWeight(600).Ellipsis("…").SingleLine()
 			a.rowSub(c, k, a.recordSub(r), a.recordRegion(r))
@@ -80,13 +81,13 @@ func (a *App) recordRow(c *ui.Context, k *Tokens, r *store.Record, compact bool)
 		if !compact {
 			ui.Row(c).Width(pillColumn).AlignItems(ui.Center).Children(func() { a.recordPill(c, k, *r) })
 		}
-		more := ui.ButtonBase(c.Key("more")).Size(28, 28).Radius(radiusControl).Center().Label(locales.ActionMoreActions())
+		more := ui.ButtonBase(c.Key("more")).Size(28, 28).Radius(radiusControl).Center().Label(a.moreActionsLabel())
 		col := k.Faint
 		if more.Hovered() {
 			more.Background(k.Track)
 			col = k.Fg
 		}
-		more.PopoverMenuButton(func(m *ui.Menu) { a.rowMenu(m, r, nil) })
+		more.PopoverMenuButton(menu)
 		more.Cursor(ui.CursorPointer).Children(func() { ui.Icon(c, icMore).FontSize(16).TextColor(col) })
 	})
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -85,17 +86,22 @@ func (s *Store) WatchAccounts() {
 	c, ctx := s.client, s.ctx
 	go func() {
 		v, err := c.ListAccounts(ctx)
-		s.postIf(ctx, func() {
+		s.postMaybeIf(ctx, func() bool {
 			s.accountsReading, s.accountsRead = false, s.now()
 			// A change on its way keeps the list it made; a failed read
 			// keeps the last one.
 			if err != nil || s.accountOps > 0 {
-				return
+				return false
 			}
-			s.Server.Accounts = v.Accounts
-			if s.Server.Accounts == nil {
-				s.Server.Accounts = []client.Account{}
+			next := v.Accounts
+			if next == nil {
+				next = []client.Account{}
 			}
+			if s.Server.Accounts != nil && slices.Equal(s.Server.Accounts, next) {
+				return false
+			}
+			s.Server.Accounts = next
+			return true
 		})
 	}()
 }

@@ -186,16 +186,8 @@ func (a *App) watchShared(gen int, b local.Backend, url string) {
 			return
 		case <-timer.C:
 		}
-		current := make(chan bool, 1)
-		if !a.tryPost(func() { current <- a.gen == gen && !a.quitting }) {
-			return
-		}
-		select {
-		case ok := <-current:
-			if !ok {
-				return
-			}
-		case <-stop:
+		ok := false
+		if !a.runOnMain(func() { ok = a.gen == gen && !a.quitting }) || !ok {
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

@@ -50,11 +50,27 @@ type texts struct {
 	gridKey  words[gridKey]
 	// recordNote is a record row's failed tracks, region a storefront's
 	// tag.
-	recordNote words[recordNoteKey]
-	region     words[string]
-	recordFrom words[domain.ResourceRef]
-	tileLabel  words[tileLabelKey]
-	countsBars map[countsBarKey]progress.Album
+	recordNote  words[recordNoteKey]
+	region      words[string]
+	recordFrom  words[domain.ResourceRef]
+	tileLabel   words[tileLabelKey]
+	countsBars  map[countsBarKey]progress.Album
+	rowKeys     map[string]any
+	moreActions string
+}
+
+// rowKey returns a pre-boxed any key for s so c.Key(a.rowKey(...)) does not
+// heap-allocate a string interface header for every visible row on every frame.
+func (a *App) rowKey(s string) any {
+	if k, ok := a.texts.rowKeys[s]; ok {
+		return k
+	}
+	if a.texts.rowKeys == nil || len(a.texts.rowKeys) >= wordsMax {
+		a.texts.rowKeys = make(map[string]any)
+	}
+	var k any = s
+	a.texts.rowKeys[s] = k
+	return k
 }
 
 type tileLabelKey struct {
@@ -288,4 +304,13 @@ type gridKey struct {
 // tileKey is the key of a grid's i'th tile, made once.
 func (a *App) tileKey(group string, i int) string {
 	return a.texts.gridKey.of(gridKey{group, i}, func(k gridKey) string { return k.group + strconv.Itoa(k.i) })
+}
+
+// moreActionsLabel caches the "More actions" row button label per locale so
+// rendering a list of rows does not format it on every row every frame.
+func (a *App) moreActionsLabel() string {
+	if a.texts.moreActions == "" {
+		a.texts.moreActions = locales.ActionMoreActions()
+	}
+	return a.texts.moreActions
 }

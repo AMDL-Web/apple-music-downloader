@@ -277,8 +277,8 @@ func segmentedTips(c *ui.Context, k *Tokens, key string, selected *int, labels, 
 				if chosen = seg.LayoutBounds(); chosen.W <= 0 {
 					seg.Background(k.Pill)
 				}
-			case seg.Hovered():
-				seg.Background(k.Track)
+			default:
+				paintHoverBg(seg, ui.Transparent, k.Track, ui.Transparent, radiusFull)
 			}
 			fg = seg.AnimateColor("ink", fg, segmentSlide)
 			// Each segment keeps the width of its widest label.
@@ -307,6 +307,34 @@ func pick[T any](cond bool, t, f T) T {
 		return t
 	}
 	return f
+}
+
+// paintHoverBg paints an element's resting, hover, and pressed fills inside a
+// Draw callback so MyGo resolves pointer hover in its paint-only fast path
+// (repaintFrame) instead of rebuilding and re-laying out the whole window.
+func paintHoverBg(el ui.Element, rest, hover, down ui.Color, radius float32) {
+	el.Draw(func(p *ui.Painter, r ui.Rect) {
+		col := rest
+		switch {
+		case down.A > 0 && el.Pressed():
+			col = down
+		case hover.A > 0 && hover != rest && el.Hovered():
+			col = hover
+		}
+		if col.A > 0 {
+			p.Fill(r, col, radius)
+		}
+	})
+}
+
+// paintRowHover paints a list row's translucent hover highlight in the paint
+// pass, inset past its bottom divider and optional left accent stripe.
+func paintRowHover(row ui.Element, col ui.Color, leftInset float32) {
+	row.Draw(func(p *ui.Painter, r ui.Rect) {
+		if row.Hovered() {
+			p.Fill(ui.Rect{X: r.X + leftInset, Y: r.Y, W: max(0, r.W-leftInset), H: max(0, r.H-1)}, col, 0)
+		}
+	})
 }
 
 // toggle is a switch in the design's look.

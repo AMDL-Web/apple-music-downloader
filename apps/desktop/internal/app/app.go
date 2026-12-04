@@ -176,6 +176,7 @@ func (a *App) initView() error {
 	dirs := a.dirs
 
 	a.store = store.New(a.post, nil)
+	a.store.SetQuietPost(a.postMaybe)
 	art := artwork.New(a.post).WithDisk(filepath.Join(dirs.Cache, "artwork"))
 	if a.demo != nil {
 		art = artwork.NewWith(a.post, a.demo.Transport())
@@ -419,22 +420,59 @@ func (a *App) post(fn func()) {
 	_ = a.tryPost(fn)
 }
 
-// tryPost queues fn on the UI thread and reports whether it was accepted.
-// In headless mode it returns false once the UI loop has exited.
+// tryPost queues fn on the UI thread, refreshes what the shell shows, and
+// redraws the window. In headless mode it returns false once the UI loop has
+// exited.
 func (a *App) tryPost(fn func()) bool {
 	if a.headless != nil {
 		return a.headless.tryPost(fn)
 	}
 	a.win.Update(func() {
 		fn()
-		if a.shell != nil {
-			a.shell.Sync(a.store.Summary())
-		}
-		if a.panel != nil {
-			a.panel.Invalidate()
-		}
+		a.afterStoreChange()
 	})
 	return true
+}
+
+// runOnMain runs fn on the UI thread without requesting a window redraw.
+// It reports false once the UI loop has shut down.
+func (a *App) runOnMain(fn func()) bool {
+	if a.headless != nil {
+		return a.headless.do(fn)
+	}
+	ran := false
+	mygo.RunOnMain(func() {
+		ran = true
+		fn()
+	})
+	return ran
+}
+
+// postMaybe runs fn on the UI thread without unconditionally redrawing; it
+// invalidates the window and refreshes the shell only when fn reports a
+// visible state change.
+func (a *App) postMaybe(fn func() bool) {
+	if a.headless != nil {
+		_ = a.headless.tryPost(func() { _ = fn() })
+		return
+	}
+	mygo.RunOnMain(func() {
+		if fn() {
+			a.afterStoreChange()
+			if a.win != nil {
+				a.win.Invalidate()
+			}
+		}
+	})
+}
+
+func (a *App) afterStoreChange() {
+	if a.shell != nil {
+		a.shell.Sync(a.store.Summary())
+	}
+	if a.panel != nil {
+		a.panel.Invalidate()
+	}
 }
 
 func (a *App) stopCh() <-chan struct{} {

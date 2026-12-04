@@ -286,3 +286,134 @@ func TestASongRunsPageLeavesTheOtherSongsOfItsAlbumOffTheQueue(t *testing.T) {
 		t.Errorf("the run's own song does not show its progress: %q", tt.Texts())
 	}
 }
+
+// Activity logs with hundreds of entries are virtualized by ui.List so only the
+// visible rows are built per frame.
+func TestDetailActivityListVirtualizesManyEvents(t *testing.T) {
+	a, _ := newTestApp(remoteSettings())
+	a.Settings.HideSidebar = true
+	now := time.Now()
+	j := detailFixture(now)
+	j.Activity = make([]store.Activity, 500)
+	for i := range j.Activity {
+		j.Activity[i] = store.Activity{
+			At:   now.Add(-time.Duration(i) * time.Second),
+			Text: fmt.Sprintf("Event number %03d", i),
+			Kind: store.ActivityInfo,
+		}
+	}
+	openFixture(a, j)
+	tt := stillTester(detailView(a), 1280, 800)
+	if !tt.HasText("Event number 000") {
+		t.Fatalf("first activity row missing: %q", tt.Texts())
+	}
+	if tt.HasText("Event number 499") {
+		t.Errorf("offscreen activity row 499 was built; activity list is not virtualized")
+	}
+}
+
+// Hovering sidebar navigation items and queue rows paints hover fills inside
+// Draw callbacks (without breaking visual hover feedback), and hovering the
+// queue hero cover drives its scale via AnimatePose in paint-only frames.
+func TestHoverPaintsSidebarQueueRowAndAnimatesHeroPose(t *testing.T) {
+	a, _ := newTestApp(remoteSettings())
+	a.Screen = ScreenQueue
+	a.Opaque = true
+	now := time.Now()
+	done1 := now.Add(-time.Minute)
+	done2 := now.Add(-2 * time.Minute)
+	a.Store.ApplySnapshot(client.DownloadList{
+		StatusCounts: domain.JobStatusCounts{Completed: 1, Failed: 1, Total: 2},
+		Downloads: []domain.Job{
+			{
+				ID: "j1", Type: "album", Status: domain.JobCompleted,
+				Title: "Hero Album", ArtistName: "Artist",
+				TotalItems: 8, CompletedItems: 8, CreatedAt: done1, FinishedAt: &done1,
+			},
+			{
+				ID: "j2", Type: "album", Status: domain.JobFailed,
+				Title: "Second Queue Row", ArtistName: "Artist", Error: "network error",
+				TotalItems: 8, FailedItems: 8, CreatedAt: done2, FinishedAt: &done2,
+			},
+		},
+	})
+	a.Store.SeedQueue(nil)
+
+	builds := 0
+	tt := stillTester(func(c *ui.Context) {
+		builds++
+		a.View(c)
+	}, 1280, 800)
+	tt.Frame()
+
+	sample := func(x, y float32) [4]uint8 {
+		img := tt.Image()
+		o := img.PixOffset(int(x), int(y))
+		return [4]uint8{img.Pix[o], img.Pix[o+1], img.Pix[o+2], img.Pix[o+3]}
+	}
+
+	nav, ok := tt.Find("Home")
+	if !ok {
+		t.Fatalf("sidebar Home item not found in %q", tt.Texts())
+	}
+	navRest := sample(nav.X+nav.W-6, nav.Y+nav.H/2)
+	tt.Move(nav.X+nav.W-6, nav.Y+nav.H/2)
+	navHover := sample(nav.X+nav.W-6, nav.Y+nav.H/2)
+	if navHover == navRest {
+		t.Errorf("sidebar Home hover pixel did not change: rest=%v hover=%v", navRest, navHover)
+	}
+
+	row, ok := tt.Find("Second Queue Row")
+	if !ok {
+		t.Fatalf("queue row not found in %q", tt.Texts())
+	}
+	// Sample inside the row (past its padding, clear of the trailing more button).
+	rowX, rowY := row.X+row.W-60, row.Y+row.H/2
+	rowRest := sample(rowX, rowY)
+	tt.Move(rowX, rowY)
+	rowHover := sample(rowX, rowY)
+	if rowHover == rowRest {
+		t.Errorf("queue row hover pixel did not change at (%.0f, %.0f) in %+v: rest=%v hover=%v", rowX, rowY, row, rowRest, rowHover)
+	}
+
+	// Hovering the hero cover starts an AnimatePose spring; advancing frames
+	// settles the pose in repaintFrame without rebuilding App.View.
+	coverLabel := "Open Hero Album"
+	hero, ok := tt.Find(coverLabel)
+	if !ok {
+		t.Fatalf("hero cover %q not found in %q", coverLabel, tt.Texts())
+	}
+	tt.Move(hero.X+hero.W/2, hero.Y+hero.H/2)
+	builds = 0
+	tt.Advance(50 * time.Millisecond)
+	if builds != 0 {
+		t.Errorf("hero cover AnimatePose rebuilt View %d times during Advance, want 0 (paint-only pose frames)", builds)
+	}
+}
+
+// Hiding the window pauses the periodic ServerEvery timer so the hidden app
+// does not wake up and rebuild View every 15s; showing it resumes polling.
+func TestWindowHiddenPausesServerPolling(t *testing.T) {
+	a, _ := newTestApp(remoteSettings())
+	a.Screen = ScreenQueue
+
+	builds := 0
+	tt := stillTester(func(c *ui.Context) {
+		builds++
+		a.View(c)
+	}, 1280, 800)
+
+	tt.SetWindowHidden(true)
+	builds = 0
+	tt.Advance(2 * store.ServerEvery)
+	if builds != 0 {
+		t.Errorf("hidden window rebuilt View %d times over 2*ServerEvery, want 0", builds)
+	}
+
+	tt.SetWindowHidden(false)
+	builds = 0
+	tt.Advance(store.ServerEvery + time.Second)
+	if builds == 0 {
+		t.Errorf("shown window did not resume ServerEvery polling")
+	}
+}

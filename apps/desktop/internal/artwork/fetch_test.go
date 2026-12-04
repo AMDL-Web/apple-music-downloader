@@ -424,3 +424,36 @@ func TestACoverThatFailedOnceShowsWhenItLoads(t *testing.T) {
 		t.Errorf("after %v the cover that failed once still does not show", retryFirst)
 	}
 }
+
+// Covers that have scrolled offscreen past shownLately release their CPU RGBA
+// pixels on sweep while staying cached (GPU texture + compressed bytes), whereas
+// covers shown in the last frame keep their CPU pixels intact.
+func TestOffscreenCoversReleaseCPUPixelsOnSweep(t *testing.T) {
+	img := pngBytes(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write(img)
+	}))
+	t.Cleanup(srv.Close)
+	posted := make(chan func(), 16)
+	c := NewWith(func(fn func()) { posted <- fn }, http.DefaultTransport)
+	clock := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
+	c.now = func() time.Time { return clock }
+
+	oldTpl := srv.URL + "/old/{w}x{h}bb.jpg"
+	curTpl := srv.URL + "/cur/{w}x{h}bb.jpg"
+	getOnce(t, c, posted, oldTpl, 100)
+
+	clock = clock.Add(shownLately + time.Second)
+	getOnce(t, c, posted, curTpl, 100)
+	c.Get(curTpl, 100) // marks curTpl as shown in the current frame
+	c.sweep(clock)
+
+	oldKey := coverKey{keyOf(oldTpl), bucket(100)}
+	curKey := coverKey{keyOf(curTpl), bucket(100)}
+	if !c.entries[oldKey].pixelsReleased {
+		t.Errorf("offscreen cover did not release CPU pixels on sweep")
+	}
+	if c.entries[curKey].pixelsReleased {
+		t.Errorf("currently visible cover released CPU pixels prematurely")
+	}
+}

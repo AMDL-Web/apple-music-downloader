@@ -220,9 +220,11 @@ func (a *App) restartBar(c *ui.Context, k *Tokens, width float32) {
 // backend that cannot be read says so once, in place of its sections.
 func (a *App) settingsSections(c *ui.Context, k *Tokens, width float32) {
 	s := a.Store
-	s.WatchServer()
-	s.WatchConfig()
-	c.After(store.ServerEvery)
+	if !c.WindowHidden() {
+		s.WatchServer()
+		s.WatchConfig()
+		c.After(store.ServerEvery)
+	}
 	down := s.Server.Read.IsZero() && a.unreachable(c, k)
 	f := &a.set
 	full := !down && !s.Server.Read.IsZero()
@@ -352,8 +354,8 @@ func (a *App) settingsNavItem(c *ui.Context, k *Tokens, p settingsPage) {
 	if p.id == f.page {
 		it.Background(k.Raise2)
 		col, w = k.Fg, 600
-	} else if it.Hovered() {
-		it.Background(k.Raise)
+	} else {
+		paintHoverBg(it, ui.Transparent, k.Raise, ui.Transparent, radiusControl)
 	}
 	if it.Clicked() {
 		f.page, f.pin, f.pinSet, f.pinY, f.pinOff = p.id, p.id, true, -1, 0
