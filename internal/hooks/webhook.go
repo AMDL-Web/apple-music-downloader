@@ -9,9 +9,16 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"time"
 )
 
-var webhookClient = &http.Client{}
+var webhookClient = func() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConns = 64
+	transport.MaxIdleConnsPerHost = 16
+	transport.IdleConnTimeout = 90 * time.Second
+	return &http.Client{Transport: transport}
+}()
 
 type webhookRunner struct {
 	client *http.Client
@@ -59,11 +66,13 @@ func (r *webhookRunner) Run(ctx context.Context, entry Entry, payload Payload) e
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_, _ = io.CopyN(io.Discard, resp.Body, maxSubsonicResponseBytes)
 		return fmt.Errorf("unexpected status %d", resp.StatusCode)
 	}
 	if entry.Preset == "navidrome" {
 		return checkSubsonicResponse(resp.Body)
 	}
+	_, _ = io.CopyN(io.Discard, resp.Body, maxSubsonicResponseBytes)
 	return nil
 }
 

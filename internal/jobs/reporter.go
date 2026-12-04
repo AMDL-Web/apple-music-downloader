@@ -28,6 +28,22 @@ func (m *Manager) AddItem(ctx context.Context, item *domain.JobItem) error {
 	return m.store.CreateItem(ctx, *item)
 }
 
+// AddItems inserts items in one transaction, populating timestamps and missing IDs.
+func (m *Manager) AddItems(ctx context.Context, items []domain.JobItem) error {
+	if len(items) == 0 {
+		return nil
+	}
+	now := time.Now().UTC()
+	for i := range items {
+		items[i].CreatedAt = now
+		items[i].UpdatedAt = now
+		if items[i].ID == "" {
+			items[i].ID = ids.NewID("item")
+		}
+	}
+	return m.store.CreateItems(ctx, items)
+}
+
 func (m *Manager) UpdateItem(ctx context.Context, item *domain.JobItem) error {
 	item.UpdatedAt = time.Now().UTC()
 	return m.store.UpdateItem(ctx, *item)
@@ -35,6 +51,11 @@ func (m *Manager) UpdateItem(ctx context.Context, item *domain.JobItem) error {
 
 func (m *Manager) RemoveItem(ctx context.Context, itemID string) error {
 	return m.store.DeleteItem(ctx, itemID)
+}
+
+// RemoveItems removes all items in itemIDs in batched statements.
+func (m *Manager) RemoveItems(ctx context.Context, itemIDs []string) error {
+	return m.store.DeleteItems(ctx, itemIDs)
 }
 
 func (m *Manager) ListItems(ctx context.Context, jobID string) ([]domain.JobItem, error) {
@@ -50,5 +71,36 @@ func (m *Manager) Event(ctx context.Context, ev domain.Event) error {
 		return err
 	}
 	m.hub.Publish(stored)
+	return nil
+}
+
+// PublishItemProgress updates item (stamping UpdatedAt first so buildEvent
+// marshals the exact persisted timestamp) and records its event in one SQLite
+// transaction, then publishes the stored event to the hub.
+func (m *Manager) PublishItemProgress(ctx context.Context, item *domain.JobItem, buildEvent func() domain.Event) error {
+	item.UpdatedAt = time.Now().UTC()
+	ev := buildEvent()
+	if len(ev.Payload) == 0 && ev.Message != "" {
+		ev.Payload, _ = json.Marshal(map[string]string{"message": ev.Message})
+	}
+	stored, err := m.store.UpdateItemAndAddEvent(ctx, *item, ev)
+	if err != nil {
+		return err
+	}
+	m.hub.Publish(stored)
+	return nil
+}
+
+// CancelUnfinishedItemsWithEvents cancels all unfinished items of jobID in one
+// bulk UPDATE and persists all accompanying events in the same transaction,
+// publishing each stored event to the hub.
+func (m *Manager) CancelUnfinishedItemsWithEvents(ctx context.Context, jobID, message string, updatedAt time.Time, events []domain.Event) error {
+	stored, err := m.store.CancelUnfinishedItemsWithEvents(ctx, jobID, message, updatedAt, events)
+	if err != nil {
+		return err
+	}
+	for _, ev := range stored {
+		m.hub.Publish(ev)
+	}
 	return nil
 }

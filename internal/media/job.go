@@ -359,6 +359,9 @@ func syncJobItems(ctx context.Context, job domain.Job, tracks []applemusic.Song,
 
 	items := make([]domain.JobItem, len(tracks))
 	finished := make([]bool, len(tracks))
+	batch, hasBatch := reporter.(itemBatchReporter)
+	var toCreateIdx []int
+	var toCreate []domain.JobItem
 	for i, track := range tracks {
 		if prev, ok := takePrevious(track.ID); ok {
 			indexChanged := prev.Index != i+1
@@ -388,15 +391,38 @@ func syncJobItems(ctx context.Context, job domain.Job, tracks []applemusic.Song,
 			ArtworkURL: firstNonEmpty(track.ArtworkURL, track.AlbumArtworkURL), HasLyrics: track.HasLyrics,
 			Status: domain.ItemQueued,
 		}
+		if hasBatch {
+			toCreateIdx = append(toCreateIdx, i)
+			toCreate = append(toCreate, items[i])
+			continue
+		}
 		if err := reporter.AddItem(ctx, &items[i]); err != nil {
 			return nil, nil, err
 		}
 	}
+	if hasBatch && len(toCreate) > 0 {
+		if err := batch.AddItems(ctx, toCreate); err != nil {
+			return nil, nil, err
+		}
+		for j, idx := range toCreateIdx {
+			items[idx] = toCreate[j]
+		}
+	}
+	var staleIDs []string
 	for _, leftover := range previousByAdamID {
 		for _, stale := range leftover {
+			if hasBatch {
+				staleIDs = append(staleIDs, stale.ID)
+				continue
+			}
 			if err := reporter.RemoveItem(ctx, stale.ID); err != nil {
 				return nil, nil, err
 			}
+		}
+	}
+	if hasBatch && len(staleIDs) > 0 {
+		if err := batch.RemoveItems(ctx, staleIDs); err != nil {
+			return nil, nil, err
 		}
 	}
 	return items, finished, nil

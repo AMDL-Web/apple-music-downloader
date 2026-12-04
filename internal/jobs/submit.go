@@ -250,14 +250,16 @@ func (m *Manager) addLibraryPlaylist(ctx context.Context, url, playlistID string
 		pin = m.pinFor(a.Region)
 	}
 	skipped := 0
+	adds := make([]domain.PendingAdd, 0, len(tracks))
 	for _, track := range tracks {
 		if track.CatalogID == "" {
 			skipped++
 			continue
 		}
-		if _, err := m.AddPending(ctx, domain.PendingAdd{Kind: domain.PendingSong, CatalogID: track.CatalogID, Source: domain.SourceManual, Overrides: overrides, Storefront: pin, AddedAt: now}); err != nil {
-			return storeFailure(url, "add pending", err), true
-		}
+		adds = append(adds, domain.PendingAdd{Kind: domain.PendingSong, CatalogID: track.CatalogID, Source: domain.SourceManual, Overrides: overrides, Storefront: pin, AddedAt: now})
+	}
+	if err := m.AddPendingBatch(ctx, adds); err != nil {
+		return storeFailure(url, "add pending", err), true
 	}
 	if skipped > 0 {
 		logging.FromContext(ctx, m.logger).Info("library playlist songs without a catalog id skipped", "playlist_id", playlistID, "skipped", skipped)

@@ -3,9 +3,11 @@ package config
 import (
 	"errors"
 	"io/fs"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // Store holds the live configuration shared by every component that must
@@ -32,6 +34,13 @@ type Store struct {
 	// starts.
 	ffmpegOverride string
 	saveMu         sync.Mutex
+	// savedCache avoids re-reading and re-parsing config.yaml on repeated
+	// Saved() calls (e.g. GET /config or /system) when the file's mtime and
+	// size have not changed. Guarded by saveMu.
+	savedCached  bool
+	savedModTime time.Time
+	savedSize    int64
+	savedCfg     Config
 }
 
 // NewStore returns an in-memory Store holding cfg.
@@ -111,6 +120,7 @@ func (s *Store) UpdateAndSave(mutate func(current Config) (Config, error)) (Conf
 		if err := saveEditableFields(s.path, updated); err != nil {
 			return Config{}, err
 		}
+		s.savedCached = false
 	}
 	copyFields(&live, updated, isRuntime)
 	s.Set(live)
@@ -126,6 +136,7 @@ func (s *Store) UpdateAndSave(mutate func(current Config) (Config, error)) (Conf
 func (s *Store) Reload() error {
 	s.saveMu.Lock()
 	defer s.saveMu.Unlock()
+	s.savedCached = false
 	cfg, err := s.readLocked(s.Get(), isRuntime, false)
 	if err != nil {
 		return err
@@ -143,10 +154,27 @@ func (s *Store) Saved() Config {
 	s.saveMu.Lock()
 	defer s.saveMu.Unlock()
 	live := s.Get()
-	saved, err := s.readLocked(live, func(key string) bool { return !isRuntime(key) }, false)
-	if err != nil {
+	if s.path == "" {
 		return live
 	}
+	info, err := os.Stat(s.path)
+	if err != nil {
+		s.savedCached = false
+		return live
+	}
+	if !s.savedCached || !info.ModTime().Equal(s.savedModTime) || info.Size() != s.savedSize {
+		loaded, err := Load(s.path)
+		if err != nil {
+			s.savedCached = false
+			return live
+		}
+		s.savedCfg = loaded
+		s.savedModTime = info.ModTime()
+		s.savedSize = info.Size()
+		s.savedCached = true
+	}
+	saved := live
+	copyFields(&saved, s.savedCfg, func(key string) bool { return !isRuntime(key) })
 	return saved
 }
 

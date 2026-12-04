@@ -31,31 +31,46 @@ func recordTable(kind domain.ResourceKind) (string, error) {
 // up or missing. A track whose main slot no codec offers (unavailable) is
 // not counted: it can never be done, and would hold the record partial for
 // good. Its one parameter is the record id.
+//
+// Each query uses a single LEFT JOIN grouped by song_id instead of five
+// correlated EXISTS probes per track.
 var rollupCountsSQL = map[domain.ResourceKind]string{
 	domain.ResourceAlbum: `SELECT COUNT(*),
-			COALESCE(SUM(EXISTS(SELECT 1 FROM files f WHERE f.owner_kind = 'album' AND f.owner_id = t.album_id AND f.song_id = t.song_id
-				AND f.slot = 'main' AND f.audio_state = 'done')), 0),
-			COALESCE(SUM(EXISTS(SELECT 1 FROM files f WHERE f.owner_kind = 'album' AND f.owner_id = t.album_id AND f.song_id = t.song_id
-				AND f.audio_state = 'failed')), 0),
-			COALESCE(SUM(EXISTS(SELECT 1 FROM files f WHERE f.owner_kind = 'album' AND f.owner_id = t.album_id AND f.song_id = t.song_id
-				AND f.audio_state = 'given_up')), 0),
-			COALESCE(SUM(EXISTS(SELECT 1 FROM files f WHERE f.owner_kind = 'album' AND f.owner_id = t.album_id AND f.song_id = t.song_id
-				AND f.audio_state = 'missing')), 0)
-		FROM tracks t WHERE t.album_id = ? AND t.wanted = 1 AND t.availability = 'available'
-			AND NOT EXISTS (SELECT 1 FROM files f WHERE f.owner_kind = 'album' AND f.owner_id = t.album_id AND f.song_id = t.song_id
-				AND f.slot = 'main' AND f.audio_state = 'unavailable')`,
+			COALESCE(SUM(is_done), 0),
+			COALESCE(SUM(is_failed), 0),
+			COALESCE(SUM(is_given_up), 0),
+			COALESCE(SUM(is_missing), 0)
+		FROM (
+			SELECT
+				MAX(CASE WHEN f.slot = 'main' AND f.audio_state = 'done' THEN 1 ELSE 0 END) AS is_done,
+				MAX(CASE WHEN f.audio_state = 'failed' THEN 1 ELSE 0 END) AS is_failed,
+				MAX(CASE WHEN f.audio_state = 'given_up' THEN 1 ELSE 0 END) AS is_given_up,
+				MAX(CASE WHEN f.audio_state = 'missing' THEN 1 ELSE 0 END) AS is_missing,
+				MAX(CASE WHEN f.slot = 'main' AND f.audio_state = 'unavailable' THEN 1 ELSE 0 END) AS is_unavail
+			FROM tracks t
+			LEFT JOIN files f ON f.owner_kind = 'album' AND f.owner_id = t.album_id AND f.song_id = t.song_id
+			WHERE t.album_id = ? AND t.wanted = 1 AND t.availability = 'available'
+			GROUP BY t.song_id
+		)
+		WHERE is_unavail = 0`,
 	domain.ResourcePlaylist: `SELECT COUNT(*),
-			COALESCE(SUM(EXISTS(SELECT 1 FROM files f WHERE f.owner_kind = 'playlist' AND f.owner_id = t.playlist_id AND f.song_id = t.song_id
-				AND f.slot = 'main' AND f.audio_state = 'done')), 0),
-			COALESCE(SUM(EXISTS(SELECT 1 FROM files f WHERE f.owner_kind = 'playlist' AND f.owner_id = t.playlist_id AND f.song_id = t.song_id
-				AND f.audio_state = 'failed')), 0),
-			COALESCE(SUM(EXISTS(SELECT 1 FROM files f WHERE f.owner_kind = 'playlist' AND f.owner_id = t.playlist_id AND f.song_id = t.song_id
-				AND f.audio_state = 'given_up')), 0),
-			COALESCE(SUM(EXISTS(SELECT 1 FROM files f WHERE f.owner_kind = 'playlist' AND f.owner_id = t.playlist_id AND f.song_id = t.song_id
-				AND f.audio_state = 'missing')), 0)
-		FROM playlist_tracks t WHERE t.playlist_id = ? AND t.removed_at IS NULL AND t.availability = 'available'
-			AND NOT EXISTS (SELECT 1 FROM files f WHERE f.owner_kind = 'playlist' AND f.owner_id = t.playlist_id AND f.song_id = t.song_id
-				AND f.slot = 'main' AND f.audio_state = 'unavailable')`,
+			COALESCE(SUM(is_done), 0),
+			COALESCE(SUM(is_failed), 0),
+			COALESCE(SUM(is_given_up), 0),
+			COALESCE(SUM(is_missing), 0)
+		FROM (
+			SELECT
+				MAX(CASE WHEN f.slot = 'main' AND f.audio_state = 'done' THEN 1 ELSE 0 END) AS is_done,
+				MAX(CASE WHEN f.audio_state = 'failed' THEN 1 ELSE 0 END) AS is_failed,
+				MAX(CASE WHEN f.audio_state = 'given_up' THEN 1 ELSE 0 END) AS is_given_up,
+				MAX(CASE WHEN f.audio_state = 'missing' THEN 1 ELSE 0 END) AS is_missing,
+				MAX(CASE WHEN f.slot = 'main' AND f.audio_state = 'unavailable' THEN 1 ELSE 0 END) AS is_unavail
+			FROM playlist_tracks t
+			LEFT JOIN files f ON f.owner_kind = 'playlist' AND f.owner_id = t.playlist_id AND f.song_id = t.song_id
+			WHERE t.playlist_id = ? AND t.removed_at IS NULL AND t.availability = 'available'
+			GROUP BY t.song_id
+		)
+		WHERE is_unavail = 0`,
 }
 
 // computeRollup derives a record's rollup from its tracks and files. The

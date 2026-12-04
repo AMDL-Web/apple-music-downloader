@@ -251,6 +251,24 @@ func (m *Manager) AddPending(ctx context.Context, p domain.PendingAdd) (domain.P
 	return stored, nil
 }
 
+// AddPendingBatch stores all adds in one transaction and wakes the resolver once.
+func (m *Manager) AddPendingBatch(ctx context.Context, adds []domain.PendingAdd) error {
+	if len(adds) == 0 {
+		return nil
+	}
+	now := time.Now().UTC()
+	for i := range adds {
+		if adds[i].AddedAt.IsZero() {
+			adds[i].AddedAt = now
+		}
+	}
+	if err := m.store.AddPendingBatch(ctx, adds); err != nil {
+		return err
+	}
+	m.resolveWake.broadcast()
+	return nil
+}
+
 // RetryPending re-arms a failed pending add and wakes the resolver.
 func (m *Manager) RetryPending(ctx context.Context, id int64) error {
 	if err := m.store.RetryPending(ctx, id); err != nil {

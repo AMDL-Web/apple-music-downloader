@@ -457,3 +457,33 @@ func TestConcurrentDispatchAndShutdownDoesNotRace(t *testing.T) {
 	d.Shutdown(context.Background())
 	wg.Wait()
 }
+
+func TestWouldDispatchFastPath(t *testing.T) {
+	var nilDisp *Dispatcher
+	if nilDisp.WouldDispatch("job_finished", domain.Job{Type: "album"}) {
+		t.Fatal("nil dispatcher must report false")
+	}
+	disabled := NewDispatcher(Config{Enabled: false, Entries: []Entry{
+		{Name: "h", Type: "webhook", Events: []string{"job_finished"}, URL: "http://example.test"},
+	}}, nil, discardLogger())
+	if disabled.WouldDispatch("job_finished", domain.Job{Type: "album"}) {
+		t.Fatal("disabled dispatcher must report false")
+	}
+	enabled := NewDispatcher(Config{Enabled: true, Entries: []Entry{
+		{Name: "song-only", Type: "webhook", Events: []string{"job_finished"}, JobTypes: []string{"song"}, URL: "http://example.test"},
+		{Name: "artist-only", Type: "webhook", Events: []string{"job_failed"}, JobTypes: []string{"artist"}, URL: "http://example.test"},
+	}}, nil, discardLogger())
+	if enabled.WouldDispatch("job_queued", domain.Job{Type: "album"}) {
+		t.Fatal("unmatched event must report false")
+	}
+	// Album records may carry individual songs, so WouldDispatch conservatively returns true.
+	if !enabled.WouldDispatch("job_finished", domain.Job{Type: "album", ResourceKind: domain.ResourceAlbum}) {
+		t.Fatal("album job must match song-scoped hook conservatively")
+	}
+	if enabled.WouldDispatch("job_finished", domain.Job{Type: "playlist", ResourceKind: domain.ResourcePlaylist}) {
+		t.Fatal("playlist job must not match song-only hook")
+	}
+	if !enabled.WouldDispatch("job_failed", domain.Job{Type: "album", Trigger: domain.TriggerArtist}) {
+		t.Fatal("artist-triggered job must match artist-scoped hook")
+	}
+}

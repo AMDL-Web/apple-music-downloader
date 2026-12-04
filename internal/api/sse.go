@@ -77,6 +77,39 @@ type sseSink interface {
 	keepalive() error
 }
 
+// sseBatchSink is an optional sseSink extension that buffers a drained page of
+// SSE frames and flushes the HTTP response once at the end of the batch.
+type sseBatchSink interface {
+	sseSink
+	sendBuffered(id, name string, data []byte) error
+	flush() error
+}
+
+// sendSSEBatch runs fn with an emit function that buffers frames on sinks that
+// support batching and flushes once when fn returns with at least one frame
+// written (even if an error occurred midway after writing earlier frames).
+func sendSSEBatch(sink sseSink, fn func(emit func(id, name string, data []byte) error) error) error {
+	batch, ok := sink.(sseBatchSink)
+	if !ok {
+		return fn(sink.send)
+	}
+	wrote := false
+	err := fn(func(id, name string, data []byte) error {
+		if err := batch.sendBuffered(id, name, data); err != nil {
+			return err
+		}
+		wrote = true
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if wrote {
+		return batch.flush()
+	}
+	return nil
+}
+
 // sseStream writes Server-Sent Events to one client.
 type sseStream struct {
 	w  io.Writer
@@ -101,11 +134,21 @@ func startSSE(w http.ResponseWriter) (*sseStream, error) {
 	return stream, nil
 }
 
-// send writes one named event; data must be a single line (compact JSON).
+// send writes one named event and flushes immediately; data must be a single line (compact JSON).
 func (s *sseStream) send(id, name string, data []byte) error {
-	if _, err := fmt.Fprintf(s.w, "id: %s\nevent: %s\ndata: %s\n\n", id, name, data); err != nil {
+	if err := s.sendBuffered(id, name, data); err != nil {
 		return err
 	}
+	return s.rc.Flush()
+}
+
+// sendBuffered writes one named event without flushing yet; call flush after a batch.
+func (s *sseStream) sendBuffered(id, name string, data []byte) error {
+	_, err := fmt.Fprintf(s.w, "id: %s\nevent: %s\ndata: %s\n\n", id, name, data)
+	return err
+}
+
+func (s *sseStream) flush() error {
 	return s.rc.Flush()
 }
 

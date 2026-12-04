@@ -37,11 +37,32 @@ func (d *Downloader) reportCodecFailed(ctx context.Context, reporter jobs.Report
 	})})
 }
 
+// Optional fast-path capabilities implemented by *jobs.Manager. Using type
+// assertions keeps jobs.Reporter minimal so test fakes need not implement them.
+type itemProgressPublisher interface {
+	PublishItemProgress(ctx context.Context, item *domain.JobItem, buildEvent func() domain.Event) error
+}
+
+type itemBulkCanceller interface {
+	CancelUnfinishedItemsWithEvents(ctx context.Context, jobID, message string, updatedAt time.Time, events []domain.Event) error
+}
+
+type itemBatchReporter interface {
+	AddItems(ctx context.Context, items []domain.JobItem) error
+	RemoveItems(ctx context.Context, itemIDs []string) error
+}
+
 func (d *Downloader) setItemAttempt(ctx context.Context, reporter jobs.Reporter, item *domain.JobItem, kind string, attempt, maximum int, message string) {
 	item.RetryKind = kind
 	item.Attempt = attempt
 	item.MaxAttempts = maximum
 	item.StatusMessage = message
+	// On the first attempt, surrounding stage transitions persist the item;
+	// skipping a standalone UpdateItem avoids 4-5 extra SQLite transactions per
+	// track on the happy path while retries (attempt > 1) still persist eagerly.
+	if attempt <= 1 {
+		return
+	}
 	_ = reporter.UpdateItem(ctx, item)
 }
 
@@ -147,6 +168,19 @@ func (d *Downloader) persistTerminal(ctx context.Context, reporter jobs.Reporter
 				"status", string(item.Status), "write", what, "first_error", firstErr)
 		}
 	}
+	target := reporter
+	if gate, ok := reporter.(*progressGate); ok {
+		if ctx.Err() == nil {
+			gate.flush(ctx)
+		}
+		target = gate.Reporter
+	}
+	if pub, ok := target.(itemProgressPublisher); ok {
+		write("item_and_event", func(ctx context.Context) error {
+			return pub.PublishItemProgress(ctx, item, event)
+		})
+		return
+	}
 	write("item", func(ctx context.Context) error { return reporter.UpdateItem(ctx, item) })
 	write("event", func(ctx context.Context) error { return reporter.Event(ctx, event()) })
 }
@@ -197,6 +231,30 @@ func (d *Downloader) cancelUnfinishedItems(ctx context.Context, jobID string, re
 	cancel()
 	if err != nil {
 		logging.FromContext(ctx, d.logger).Error("list items of cancelled job", "job_id", jobID, "error", err)
+		return
+	}
+	if bulk, ok := reporter.(itemBulkCanceller); ok {
+		now := time.Now().UTC()
+		events := make([]domain.Event, 0, len(items))
+		for i := range items {
+			switch items[i].Status {
+			case domain.ItemCompleted, domain.ItemSkipped, domain.ItemUnavailable, domain.ItemFailed, domain.ItemCancelled:
+				continue
+			}
+			items[i].Status = domain.ItemCancelled
+			items[i].StatusMessage = cancelledMessage
+			items[i].UpdatedAt = now
+			events = append(events, itemProgressEvent(jobID, items[i]))
+		}
+		if len(events) == 0 {
+			return
+		}
+		writeCtx, writeCancel := context.WithTimeout(context.WithoutCancel(ctx), terminalWriteTimeout)
+		err := bulk.CancelUnfinishedItemsWithEvents(writeCtx, jobID, cancelledMessage, now, events)
+		writeCancel()
+		if err != nil {
+			logging.FromContext(ctx, d.logger).Error("cancel unfinished items of cancelled job", "job_id", jobID, "count", len(events), "error", err)
+		}
 		return
 	}
 	for i := range items {

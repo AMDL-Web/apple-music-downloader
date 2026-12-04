@@ -48,6 +48,49 @@ func (s *Store) AddRecordChange(ctx context.Context, kind domain.ResourceKind, i
 	})
 }
 
+// AddRecordChanges persists one deduplicated record_changed event per ref in a
+// single transaction.
+func (s *Store) AddRecordChanges(ctx context.Context, refs []domain.ResourceRef) ([]domain.Event, error) {
+	if len(refs) == 0 {
+		return nil, nil
+	}
+	payloads := make([][]byte, len(refs))
+	for i, ref := range refs {
+		raw, err := json.Marshal(domain.RecordChange{ResourceKind: ref.Kind, ResourceID: ref.ID})
+		if err != nil {
+			return nil, err
+		}
+		payloads[i] = raw
+	}
+	return withTx(ctx, s.db, func(tx *sql.Tx) ([]domain.Event, error) {
+		del, err := tx.PrepareContext(ctx, `DELETE FROM run_events WHERE job_id = '' AND type = ? AND payload = ?`)
+		if err != nil {
+			return nil, err
+		}
+		defer del.Close()
+		ins, err := tx.PrepareContext(ctx, `INSERT INTO run_events(job_id,item_id,type,phase,message,payload,created_at) VALUES('', '', ?, '', '', ?, ?)`)
+		if err != nil {
+			return nil, err
+		}
+		defer ins.Close()
+		stampTime := now()
+		stamp := formatTime(stampTime)
+		events := make([]domain.Event, len(refs))
+		for i, payload := range payloads {
+			if _, err := del.ExecContext(ctx, string(domain.EventRecordChanged), string(payload)); err != nil {
+				return nil, err
+			}
+			res, err := ins.ExecContext(ctx, string(domain.EventRecordChanged), string(payload), stamp)
+			if err != nil {
+				return nil, err
+			}
+			id, _ := res.LastInsertId()
+			events[i] = domain.Event{ID: id, Type: domain.EventRecordChanged, Payload: payload, CreatedAt: stampTime}
+		}
+		return events, nil
+	})
+}
+
 // LatestEventID returns the id of the most recent event recorded for jobID, or
 // 0 if none exist yet. It is the cursor handed to a client alongside a job
 // snapshot, so a stream resumed from it skips history the snapshot already

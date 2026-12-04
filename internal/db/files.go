@@ -72,3 +72,12 @@ func (s *Store) ListFiles(ctx context.Context, kind domain.ResourceKind, ownerID
 	}
 	return out, rows.Err()
 }
+
+// HasFailedFile reports whether any slot of record kind/ownerID is currently in
+// audio_state = 'failed'.
+func (s *Store) HasFailedFile(ctx context.Context, kind domain.ResourceKind, ownerID string) (bool, error) {
+	var has bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM files WHERE owner_kind = ? AND owner_id = ? AND audio_state = 'failed')`,
+		string(kind), ownerID).Scan(&has)
+	return has, err
+}

@@ -438,7 +438,7 @@ func (m *Manager) persistTerminal(ctx context.Context, job domain.Job, eventType
 // terminal status and its event, and never while holding m.mu (Dispatch is
 // non-blocking, but the store read here should not extend the lock).
 func (m *Manager) dispatchHooks(ctx context.Context, job domain.Job) {
-	if hookEvent := hookEventForStatus(job.Status); hookEvent != "" {
+	if hookEvent := hookEventForStatus(job.Status); hookEvent != "" && m.hooks.WouldDispatch(hookEvent, job) {
 		items, err := m.store.ListItems(ctx, job.ID)
 		if err != nil {
 			// The hook still fires: its job counters are right, and a

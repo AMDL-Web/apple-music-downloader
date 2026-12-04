@@ -173,6 +173,35 @@ func listedEntry(entry Entry) ListedEntry {
 	return out
 }
 
+// WouldDispatch reports whether any enabled hook entry could match event for
+// job. Callers can check it before loading job items or record context when
+// hooks are disabled or no entry subscribes to event/job type. Nil-safe.
+func (d *Dispatcher) WouldDispatch(event string, job domain.Job) bool {
+	if d == nil {
+		return false
+	}
+	cfg := d.cfg.Load()
+	if !cfg.Enabled || len(cfg.Entries) == 0 {
+		return false
+	}
+	jobTypes := make([]string, 0, 3)
+	jobTypes = append(jobTypes, job.Type)
+	// Album records whose tracks were added individually also match "song"
+	// hooks; include "song" conservatively so WouldDispatch never skips a match.
+	if job.ResourceKind == domain.ResourceAlbum || job.Type == string(domain.ResourceAlbum) {
+		jobTypes = append(jobTypes, "song")
+	}
+	if job.Trigger == domain.TriggerArtist {
+		jobTypes = append(jobTypes, "artist")
+	}
+	for _, e := range cfg.Entries {
+		if e.IsEnabled() && e.MatchesEvent(event) && slices.ContainsFunc(jobTypes, e.MatchesJobType) {
+			return true
+		}
+	}
+	return false
+}
+
 // Dispatch is DispatchRun for a run with no record.
 func (d *Dispatcher) Dispatch(event string, job domain.Job, items []domain.JobItem) {
 	d.DispatchRun(event, job, items, RunContext{})

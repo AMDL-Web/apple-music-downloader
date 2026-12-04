@@ -33,16 +33,24 @@ const streamEventPageSize = 512
 // and the finalize mark after its removal, wrongly concluding exhausted
 // while hook events are still coming.
 func (s *Server) eventsExhausted(ctx context.Context, jobID string) bool {
-	job, err := s.store.GetJob(ctx, jobID)
+	// Fast path: while a worker, finalize sequence, or post-download hook is
+	// active, the job cannot be deleted or exhausted, so skip SQLite entirely.
+	if s.manager.FinalizeInFlight(jobID) || s.manager.HooksPending(jobID) {
+		return false
+	}
+	status, err := s.store.GetJobStatus(ctx, jobID)
 	if errors.Is(err, sql.ErrNoRows) {
 		// A successful DELETE publishes a final job_deleted tombstone after
 		// removing the row. Once the backlog drain has consumed that event there
 		// can be no future per-job events, so an already-open stream must close.
 		return true
 	}
-	if forDisplay(err) != nil || !job.Status.IsTerminal() {
+	if err != nil || !status.IsTerminal() {
 		return false
 	}
+	// Re-check strictly in FinalizeInFlight -> HooksPending order after
+	// observing a terminal status, closing the race where a queued job ran to
+	// completion between the fast-path check and GetJobStatus.
 	return !s.manager.FinalizeInFlight(jobID) && !s.manager.HooksPending(jobID)
 }
 
@@ -57,7 +65,7 @@ func (s *Server) jobEvents(w http.ResponseWriter, r *http.Request) {
 		writeCursorError(w, err)
 		return
 	}
-	if _, err := s.store.GetJob(r.Context(), id); forDisplay(err) != nil {
+	if _, err := s.store.GetJobStatus(r.Context(), id); err != nil {
 		writeJobLookupError(w, id, err)
 		return
 	}
@@ -98,17 +106,22 @@ func (s *Server) jobEvents(w http.ResponseWriter, r *http.Request) {
 // when eventsExhausted reports that no event can follow.
 func (s *Server) runJobEventStream(ctx context.Context, sink sseSink, jobID string, lastID int64, backlog []domain.Event, wake <-chan struct{}, ticks streamTicks) {
 	send := func(events []domain.Event) error {
-		for _, ev := range events {
-			raw, err := json.Marshal(ev)
-			if err != nil {
-				return fmt.Errorf("encode event %d: %w", ev.ID, err)
-			}
-			if err := sink.send(strconv.FormatInt(ev.ID, 10), string(ev.Type), raw); err != nil {
-				return err
-			}
-			lastID = ev.ID
+		if len(events) == 0 {
+			return nil
 		}
-		return nil
+		return sendSSEBatch(sink, func(emit func(id, name string, data []byte) error) error {
+			for _, ev := range events {
+				raw, err := json.Marshal(ev)
+				if err != nil {
+					return fmt.Errorf("encode event %d: %w", ev.ID, err)
+				}
+				if err := emit(strconv.FormatInt(ev.ID, 10), string(ev.Type), raw); err != nil {
+					return err
+				}
+				lastID = ev.ID
+			}
+			return nil
+		})
 	}
 	// drain sends every stored event after lastID. complete is false when a
 	// store read failed: the stream stays open and the next wake or tick

@@ -215,6 +215,7 @@ func (m *Manager) PlanRun(ctx context.Context, job domain.Job) (Plan, error) {
 	downloadsDir := m.config().Download.DownloadsDir
 	plan.Slots = make([]PlannedSlot, 0, len(due))
 	reused := map[string]bool{}
+	var toCreate []domain.JobItem
 	for _, slot := range due {
 		f := slot.File
 		completed := f.CompletedAt != nil && f.Path != ""
@@ -239,12 +240,13 @@ func (m *Manager) PlanRun(ctx context.Context, job domain.Job) (Plan, error) {
 				Title: slot.Name, Artist: slot.ArtistName, DurationMS: slot.DurationMS, Status: domain.ItemQueued,
 				Slot: f.Slot, OwnerKind: f.OwnerKind, OwnerID: f.OwnerID, CreatedAt: now, UpdatedAt: now,
 			}
-			if err := m.store.CreateItem(ctx, item); err != nil {
-				return Plan{}, fmt.Errorf("create item for %s/%s: %w", f.SongID, f.Slot, err)
-			}
+			toCreate = append(toCreate, item)
 			planned.ItemID = item.ID
 		}
 		plan.Slots = append(plan.Slots, planned)
+	}
+	if err := m.store.CreateItems(ctx, toCreate); err != nil {
+		return Plan{}, fmt.Errorf("create %d planned items: %w", len(toCreate), err)
 	}
 	if err := m.settleUnplannedItems(ctx, job.ID, items, reused, now); err != nil {
 		return Plan{}, err
@@ -266,17 +268,18 @@ func (m *Manager) PlanRun(ctx context.Context, job domain.Job) (Plan, error) {
 // backoff, not in the plan, and its failure stays the run's), and one left
 // mid-download is removed, as its slot is no longer the run's to download.
 func (m *Manager) settleUnplannedItems(ctx context.Context, jobID string, items []domain.JobItem, reused map[string]bool, now time.Time) error {
-	var reset []string
+	var reset, remove []string
 	for _, item := range items {
 		switch {
 		case reused[item.ID]:
 			reset = append(reset, item.ID)
 		case item.Status != domain.ItemCompleted && item.Status != domain.ItemSkipped && item.Status != domain.ItemUnavailable &&
 			item.Status != domain.ItemFailed && item.Status != domain.ItemCancelled:
-			if err := m.store.DeleteItem(ctx, item.ID); err != nil {
-				return fmt.Errorf("remove item %s: %w", item.ID, err)
-			}
+			remove = append(remove, item.ID)
 		}
+	}
+	if err := m.store.DeleteItems(ctx, remove); err != nil {
+		return fmt.Errorf("remove %d unplanned items: %w", len(remove), err)
 	}
 	return m.store.ResetItems(ctx, jobID, reset, now)
 }
@@ -428,21 +431,19 @@ func (m *Manager) settleRecordRun(ctx context.Context, job domain.Job, stopped b
 		// give up slots the run never tried.
 		cause = errors.New(runErr.Error())
 	}
-	if plan.Scope == ScopeAudio {
-		for _, slot := range plan.Slots {
-			f, err := m.store.GetFile(ctx, slot.FileKey)
-			if err != nil {
-				if !errors.Is(err, db.ErrFileNotFound) {
-					logger.Error("read a planned slot", "song_id", slot.SongID, "slot", slot.Slot, "error", err)
-				}
-				continue
-			}
-			if f.AudioState != domain.AudioPending && f.AudioState != domain.AudioRunning {
-				continue
-			}
-			if _, err := m.SlotFailed(ctx, job.ID, slot.FileKey, cause); err != nil {
-				logger.Error("fail a slot the run left", "song_id", slot.SongID, "slot", slot.Slot, "error", err)
-			}
+	if plan.Scope == ScopeAudio && len(plan.Slots) > 0 {
+		keys := make([]domain.FileKey, len(plan.Slots))
+		for i, slot := range plan.Slots {
+			keys[i] = slot.FileKey
+		}
+		if _, err := m.store.FailPendingOrRunningFiles(ctx, keys, db.FileFailure{
+			Error:        cause.Error(),
+			RunID:        job.ID,
+			Now:          now,
+			GiveUpAfter:  m.config().Download.GiveUpAfterRuns,
+			NonRetryable: IsNonRetryable(cause),
+		}); err != nil {
+			logger.Error("fail slots the run left unfinished", "count", len(keys), "error", err)
 		}
 	}
 	release()

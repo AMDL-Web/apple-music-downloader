@@ -74,10 +74,14 @@ func OpenWith(path string, opts Options) (*Store, error) {
 	}
 	// WAL avoids a full journal+fsync cycle per statement; NORMAL still syncs
 	// at WAL checkpoints, which is durable enough for resumable download state.
+	// cache_size=-8000 caps the SQLite page cache at ~8 MiB so larger libraries
+	// stop thrashing the default 2 MiB cache while staying safe inside 512 MiB
+	// containers.
 	for _, pragma := range []string{
 		`PRAGMA journal_mode=WAL`,
 		`PRAGMA synchronous=NORMAL`,
 		`PRAGMA busy_timeout=5000`,
+		`PRAGMA cache_size=-8000`,
 	} {
 		if _, err := database.Exec(pragma); err != nil {
 			_ = database.Close()

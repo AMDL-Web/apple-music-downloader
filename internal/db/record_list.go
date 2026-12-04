@@ -115,6 +115,38 @@ func (s *Store) ListPlaylists(ctx context.Context, f RecordFilter) ([]RecordList
 	return listRecords(ctx, s.db, domain.ResourcePlaylist, playlistColumns, f, scanPlaylist)
 }
 
+// ListRecordIDs returns only the ids of records of kind matching f, skipping
+// COUNT(*), ActiveJobID/ActivityAt subqueries and JSON artwork/override decoding.
+func (s *Store) ListRecordIDs(ctx context.Context, kind domain.ResourceKind, f RecordFilter) ([]string, error) {
+	table, err := recordTable(kind)
+	if err != nil {
+		return nil, err
+	}
+	where, args, err := recordWhere(kind, f)
+	if err != nil {
+		return nil, err
+	}
+	query := `SELECT r.id FROM ` + table + ` r` + where
+	if f.Limit > 0 {
+		query += ` LIMIT ? OFFSET ?`
+		args = append(args, f.Limit, f.Offset)
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 func listRecords[T any](ctx context.Context, q *sql.DB, kind domain.ResourceKind, columns string, f RecordFilter,
 	scan func(jobScanner) (T, error)) ([]RecordListItem[T], int, error) {
 	table, err := recordTable(kind)

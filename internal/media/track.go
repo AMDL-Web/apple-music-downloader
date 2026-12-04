@@ -213,6 +213,12 @@ func (r *trackRun) publish(ctx context.Context) {
 	r.lastStatus = r.item.Status
 	r.lastProgress = r.item.Progress
 	r.gate.emitted()
+	if pub, ok := r.base.(itemProgressPublisher); ok {
+		_ = pub.PublishItemProgress(ctx, &r.item, func() domain.Event {
+			return itemProgressEvent(r.job.ID, r.item)
+		})
+		return
+	}
 	_ = r.base.UpdateItem(ctx, &r.item)
 	_ = r.base.Event(ctx, itemProgressEvent(r.job.ID, r.item))
 }
