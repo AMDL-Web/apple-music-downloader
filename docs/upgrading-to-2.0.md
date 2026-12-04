@@ -423,7 +423,7 @@ only affect unusual titles; the last two only templates that use `{SongNumber}` 
 
 Back up `amdl.db` first: the upgrade rewrites the 1.x tables and cannot be undone
 except from that copy. The first start runs the migrations, each in its own transaction
-(schema version 9, `PRAGMA user_version`):
+(schema version 10, `PRAGMA user_version`):
 
 - every 1.x job becomes a run in `runs`, keeping its id, type, values and
   timestamps; `started_at` and `finished_at` are backfilled from its events
@@ -467,8 +467,13 @@ except from that copy. The first start runs the migrations, each in its own tran
   each album or playlist record that holds a track no codec offers: that track no
   longer counts as wanted, so a record whose other tracks are all downloaded reads
   `complete` instead of staying `partial`. No row is added or removed.
+- migration 10 adds a materialized `runs.scope` column (backfilled from `runs.plan` JSON)
+  and ten query indexes across `runs`, `run_items`, `run_events`, `albums`, `playlists`,
+  `apple_library_items`, and `check_runs` for listing, stats, SSE milestone polling,
+  disk-check lookup, and Apple library pruning. Every existing row is preserved untouched,
+  and only the new `runs.scope` column is populated.
 
 A database written by a 2.0 release candidate (schema 2 to 5) is refused with a
 message; move it aside and start again. A 1.x build opening the migrated file finds no
-`jobs` table and starts with an empty one (inferred, not tested); release candidates rc.8
-to rc.10 refuse it as newer, and rc.11 already reads it.
+`jobs` table and starts with an empty one (inferred, not tested); earlier 2.x builds on
+schema 6 to 9 refuse a schema 10 database as newer.

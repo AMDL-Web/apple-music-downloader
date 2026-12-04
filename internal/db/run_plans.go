@@ -145,9 +145,10 @@ func (s *Store) ActiveRunID(ctx context.Context, kind domain.ResourceKind, id st
 	return runID, err == nil, err
 }
 
-// SetRunPlan stores the plan a run made (runs.plan).
+// SetRunPlan stores the plan a run made (runs.plan) and keeps runs.scope in
+// sync with the plan's scope field.
 func (s *Store) SetRunPlan(ctx context.Context, runID, plan string) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE runs SET plan = ? WHERE id = ?`, plan, runID)
+	res, err := s.db.ExecContext(ctx, `UPDATE runs SET plan = ?, scope = ? WHERE id = ?`, plan, planScope(plan), runID)
 	return requireJobRow(res, err)
 }
 

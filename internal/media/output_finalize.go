@@ -152,8 +152,13 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 	set(domain.ItemSaving, out.labels.saving, nil)
 	if d.cfg.Download.CheckIntegrity {
 		verifyStart := time.Now()
+		if out.staged.alacCheck != nil && out.staged.alacCheck.repairedPackets > 0 {
+			payload, _ := json.Marshal(map[string]any{"patched_packets": out.staged.alacCheck.repairedPackets})
+			_ = out.reporter.Event(ctx, domain.Event{JobID: out.job.ID, ItemID: out.item.ID, Type: domain.EventALACRepaired, Phase: out.codec, Payload: payload})
+		}
 		if err := d.verifyStaged(ctx, backend, out); err != nil {
-			if !out.allowALACRepair {
+			alreadyRepairedInline := out.staged.alacCheck != nil && out.staged.alacCheck.verified
+			if !out.allowALACRepair || alreadyRepairedInline {
 				return fmt.Errorf("%s: %w", out.labels.integrityFailed, err)
 			}
 			// The repair re-verifies, so reaching the mark below still means

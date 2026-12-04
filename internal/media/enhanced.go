@@ -297,11 +297,15 @@ func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, 
 			progress: func(p float64) {
 				set(domain.ItemDecrypting, fmt.Sprintf("decrypting %.0f%%", clampFrac(p)*100), decryptFrac(p))
 			},
-			// The decrypted input has reached EOF and ffmpeg is now flushing the
+			// The decrypted input has reached EOF and the remuxer is now flushing the
 			// progressive MP4 trailer. Publish remuxing inside that real window.
 			// Decrypt is done by definition here, whether or not the meter got
 			// to say so.
 			afterInput: func() { set(domain.ItemRemuxing, "remuxing", decryptFrac(1)) },
+			alacChecked: func(check alacInlineCheck) {
+				c := check
+				staged.alacCheck = &c
+			},
 		})
 	}()
 	if timings != nil {

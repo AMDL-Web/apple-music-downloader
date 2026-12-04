@@ -46,7 +46,7 @@ func (p *MP4Processor) produceToFlatFile(
 		return errors.New("nil streamed flatten producer")
 	}
 	cmd := exec.CommandContext(ctx, p.cfg.Tools.FFmpeg,
-		"-y", "-f", "mp4", "-i", "pipe:0",
+		"-y", "-threads", "1", "-f", "mp4", "-i", "pipe:0",
 		"-fflags", "+bitexact", "-map_metadata", "0",
 		"-c:a", "copy", "-c:v", "copy", "-f", "mp4", "-brand", "M4A ", outPath)
 	sysproc.NoConsole(cmd)

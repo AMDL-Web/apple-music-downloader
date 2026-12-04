@@ -191,6 +191,9 @@ type stagedFile struct {
 	bitDepth   int
 	sampleRate int
 	bitrate    int
+	// alacCheck carries the inline ALAC bitstream verification and terminator
+	// repair result produced during pure-Go progressive ALAC muxing.
+	alacCheck *alacInlineCheck
 }
 
 type decryptRequest struct {
@@ -219,6 +222,9 @@ type decryptHooks struct {
 	// afterInput runs once the decrypted stream has been handed to the remuxer
 	// in full, while the remuxer is still writing its trailer.
 	afterInput func()
+	// alacChecked, when set, receives the inline ALAC bitstream verification
+	// and repair result produced by the pure-Go ALAC muxer.
+	alacChecked func(alacInlineCheck)
 }
 
 // realMedia is the production backend.
@@ -328,7 +334,26 @@ func (m realMedia) decrypt(ctx context.Context, req decryptRequest, hooks decryp
 		}
 	}
 	keyOf := m.enhancedKeySource(ctx, req.songID, req.keys)
-	// amcore-go/mp4 streams one fragment at a time directly into ffmpeg's stdin
+	if req.codec == "alac" {
+		res, err := m.d.mp4.produceToFlatALACFile(ctx, req.staged.path, m.cfg().Download.CheckIntegrity,
+			func(dst io.Writer, check func([][]byte) bool, onFlush func()) error {
+				return ammp4.DecryptStream(ctx, req.input, dst, keyOf, ammp4.StreamOptions{
+					Mode:       ammp4.OutputPassthrough,
+					Check:      check,
+					OnFlush:    onFlush,
+					OnProgress: onProgress,
+					Workers:    config.MaxParallelDecrypts,
+				})
+			}, hooks.afterInput)
+		if err != nil {
+			return fmt.Errorf("decrypt and flatten media: %w", err)
+		}
+		if res.usedPureGo && res.check.verified && hooks.alacChecked != nil {
+			hooks.alacChecked(res.check)
+		}
+		return nil
+	}
+	// Non-ALAC codecs stream one fragment at a time directly into ffmpeg's stdin
 	// without buffering a whole-track plaintext copy in memory or on disk.
 	err := m.d.mp4.produceToFlatFile(ctx, req.staged.path, func(dst io.Writer) error {
 		return ammp4.DecryptStream(ctx, req.input, dst, keyOf, ammp4.StreamOptions{
@@ -403,6 +428,9 @@ func (m realMedia) decryptAACLC(ctx context.Context, req decryptRequest, hooks d
 
 func (m realMedia) verify(ctx context.Context, staged stagedFile, mode string) error {
 	if mode == config.IntegrityModeQuick {
+		if staged.alacCheck != nil && staged.alacCheck.verified {
+			return staged.alacCheck.err
+		}
 		return m.d.mp4.checkIntegrityQuick(ctx, staged.path)
 	}
 	return m.d.mp4.checkIntegrityFile(ctx, staged.path)
