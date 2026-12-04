@@ -7,6 +7,17 @@ name: Desktop
 # then verifies and uploads all platform artifacts atomically in its publish
 # job. Run by hand via workflow_dispatch to rehearse (upload=false) or upload
 # directly to an existing release tag (upload=true).
+#
+# macOS runner routing:
+#   1. select-macos probes whether a repository self-hosted macOS runner
+#      ([self-hosted, macOS, amdl-macos]) is online (via MACOS_RUNNER_PROBE_TOKEN
+#      with Administration: Read-only). Offline, missing token, disabled via
+#      vars.MACOS_SELF_HOSTED_ENABLED=false, or any API error falls back
+#      immediately to GitHub's macos-latest without queuing.
+#   2. Even if pre-flight selects the self-hosted runner, build-macos-selfhosted
+#      uses continue-on-error: true and exports `built=true` only after final
+#      artifact/release upload; any failure or timeout triggers build-macos on
+#      macos-latest automatically so releases never stall or fail on host issues.
 on:
   workflow_call:
     inputs:
@@ -43,9 +54,58 @@ permissions:
   contents: read
 
 jobs:
+  select-macos:
+    name: Select macOS runner
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      use_self_hosted: ${{ steps.pick.outputs.use_self_hosted }}
+      macos_runner: ${{ steps.pick.outputs.macos_runner }}
+      reason: ${{ steps.pick.outputs.reason }}
+    steps:
+      - name: Checkout runner selector
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/scripts/select-macos-runner.mjs
+          sparse-checkout-cone-mode: false
+          fetch-depth: 1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+
+      - name: Probe self-hosted macOS runner availability
+        id: pick
+        env:
+          MACOS_SELF_HOSTED_ENABLED: ${{ vars.MACOS_SELF_HOSTED_ENABLED }}
+          IS_OFFICIAL_REPO: ${{ github.repository == 'AMDL-Web/apple-music-downloader' }}
+          IS_ALLOWED_EVENT: ${{ github.event_name == 'workflow_call' || github.event_name == 'workflow_dispatch' }}
+          HAS_TOKEN: ${{ secrets.MACOS_RUNNER_PROBE_TOKEN != '' }}
+          MACOS_RUNNER_PROBE_TOKEN: ${{ secrets.MACOS_RUNNER_PROBE_TOKEN }}
+        run: |
+          set -eu
+          runners_file=""
+          probe_error=false
+          if [ "$HAS_TOKEN" = "true" ] && [ "$IS_OFFICIAL_REPO" = "true" ] && [ "$IS_ALLOWED_EVENT" = "true" ]; then
+            runners_file=$(mktemp)
+            if ! curl -fsS --connect-timeout 5 --max-time 15 \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer $MACOS_RUNNER_PROBE_TOKEN" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runners?per_page=100" \
+              -o "$runners_file"; then
+              probe_error=true
+            fi
+          fi
+          RUNNERS_FILE="$runners_file" PROBE_ERROR="$probe_error" \
+            node .github/scripts/select-macos-runner.mjs
+          rm -f "$runners_file"
+
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     permissions:
       contents: write
     strategy:
@@ -53,281 +113,90 @@ jobs:
       matrix:
         include:
           # count is how many packages the row makes; files finds them.
-          - { name: macOS, os: macos-latest, platforms: 'darwin/arm64,darwin/amd64', files: '*/*.dmg', count: 2 }
           - { name: Windows, os: ubuntu-latest, platforms: windows/amd64, files: '*/*-setup-*.exe', count: 1 }
           - { name: Linux, os: ubuntu-latest, platforms: linux/amd64, files: '*/*.tar.gz */*.deb', count: 2 }
     steps:
-      - name: Check the version
-        env:
-          VERSION: ${{ inputs.version }}
-        run: |
-          # The shape release.yml accepts.
-          if ! printf '%s' "$VERSION" | grep -qxE 'v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?'; then
-            echo "::error::Version \"$VERSION\" is not vX.Y.Z (an optional suffix like -pre.1 or -rc.1 is allowed)."
-            exit 1
-          fi
-
       - name: Checkout source
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.upload && inputs.version || github.sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 1
 
-      - name: Set up Go
-        uses: ./.github/actions/go
+      - name: Build and verify desktop packages
+        uses: ./.github/actions/desktop-build
         with:
-          name: desktop
-          scope: desktop-${{ matrix.name }}
+          target-os: ${{ matrix.name }}
+          platforms: ${{ matrix.platforms }}
+          files: ${{ matrix.files }}
+          count: ${{ matrix.count }}
+          version: ${{ inputs.version }}
+          commit: ${{ inputs.commit }}
+          build-date: ${{ inputs.build_date }}
+          upload: ${{ inputs.upload }}
+          gh-token: ${{ github.token }}
+          mygo-updater-public-key: ${{ vars.MYGO_UPDATER_PUBLIC_KEY }}
+          mygo-updater-private-key: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
 
-      # MyGo's CLI evaluates apps/desktop/mygo.config.ts with Node.js.
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
+  build-macos-selfhosted:
+    name: macOS (self-hosted)
+    needs: select-macos
+    if: ${{ needs.select-macos.outputs.use_self_hosted == 'true' }}
+    runs-on: [self-hosted, macOS, amdl-macos]
+    timeout-minutes: 15
+    continue-on-error: true
+    permissions:
+      contents: write
+    outputs:
+      built: ${{ steps.desktop.outputs.built }}
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
         with:
-          node-version: '26'
+          ref: ${{ github.sha }}
+          fetch-depth: 1
 
-      # Cache the verified FFmpeg pin archives; tools/fetchffmpeg still verifies
-      # exact byte size and SHA-256 on every hit before extracting.
-      - name: Cache bundled FFmpeg archives
-        uses: actions/cache@v6
+      - name: Build and verify desktop packages
+        id: desktop
+        uses: ./.github/actions/desktop-build
         with:
-          path: apps/desktop/.cache/ffmpeg
-          key: desktop-ffmpeg-v1-${{ matrix.name }}-${{ hashFiles('apps/desktop/ffmpeg-pin.json') }}
+          target-os: macOS
+          platforms: 'darwin/arm64,darwin/amd64'
+          files: '*/*.dmg'
+          count: '2'
+          version: ${{ inputs.version }}
+          commit: ${{ inputs.commit }}
+          build-date: ${{ inputs.build_date }}
+          upload: ${{ inputs.upload }}
+          gh-token: ${{ github.token }}
+          mygo-updater-public-key: ${{ vars.MYGO_UPDATER_PUBLIC_KEY }}
+          mygo-updater-private-key: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
 
-      - name: Install NSIS
-        if: matrix.name == 'Windows'
-        run: |
-          set -eu
-          export DEBIAN_FRONTEND=noninteractive
-          apt_opts=(
-            -o Acquire::http::Timeout=15
-            -o Acquire::https::Timeout=15
-            -o Acquire::Retries=3
-            -o Acquire::ForceIPv4=true
-            -o Acquire::Languages=none
-          )
-          sudo -E apt-get "${apt_opts[@]}" update -q
-          sudo -E apt-get "${apt_opts[@]}" install -y -q --no-install-recommends nsis 7zip
-
-      - name: Package
-        env:
-          VERSION: ${{ inputs.version }}
-          COMMIT: ${{ inputs.commit }}
-          BUILD_DATE: ${{ inputs.build_date }}
-          PLATFORMS: ${{ matrix.platforms }}
-          GH_TOKEN: ${{ github.token }}
-          MYGO_UPDATER_PUBLIC_KEY: ${{ vars.MYGO_UPDATER_PUBLIC_KEY }}
-          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
-        run: |
-          set -eu
-          args=(VERSION="$VERSION" DESKTOP_PLATFORMS="$PLATFORMS" DESKTOP_FFMPEG_STRICT=1)
-          if [ -n "$COMMIT" ]; then args+=(COMMIT="$COMMIT"); fi
-          if [ -n "$BUILD_DATE" ]; then args+=(BUILD_DATE="$BUILD_DATE"); fi
-          make desktop "${args[@]}"
-
-      - name: Collect the packages
-        working-directory: apps/desktop/build
-        env:
-          FILES: ${{ matrix.files }}
-          COUNT: ${{ matrix.count }}
-          PLATFORMS: ${{ matrix.platforms }}
-          SIGNED_UPDATES: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY != '' }}
-        run: |
-          set -eu
-          rm -rf ../out
-          mkdir -p ../out/packages ../out/manifests
-          # FILES holds globs, expanded here on purpose.
-          # shellcheck disable=SC2086
-          for f in $FILES; do
-            if [ -f "$f" ]; then cp "$f" ../out/packages/; fi
-          done
-          n=$(find ../out/packages -type f | wc -l)
-          if [ "$n" -ne "$COUNT" ]; then
-            echo "::error::$n packages, want $COUNT"
-            exit 1
-          fi
-          if [ "$SIGNED_UPDATES" = "true" ]; then
-            for plat in $(printf '%s' "$PLATFORMS" | tr ',' ' '); do
-              target=$(printf '%s' "$plat" | tr '/' '-')
-              manifest="$target/update-$target.json"
-              if [ ! -f "$manifest" ]; then
-                echo "::error::missing update manifest $manifest"
-                exit 1
-              fi
-              cp "$manifest" ../out/manifests/
-              found_archive=0
-              for archive in "$target"/*-"$target".tar.gz; do
-                if [ -f "$archive" ]; then
-                  cp "$archive" ../out/packages/
-                  found_archive=1
-                fi
-              done
-              if [ "$found_archive" -ne 1 ]; then
-                echo "::error::missing update archive for $target"
-                exit 1
-              fi
-              for delta in "$target"/*.delta; do
-                if [ -f "$delta" ]; then
-                  cp "$delta" ../out/packages/
-                fi
-              done
-            done
-          fi
-          ls -l ../out/packages ../out/manifests
-
-      - name: Verify bundled FFmpeg in packages
-        env:
-          TARGET_OS: ${{ matrix.name }}
-          SIGNED_UPDATES: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY != '' }}
-        run: |
-          set -eu
-          EXPECTED_VER=$(jq -r .version apps/desktop/ffmpeg-pin.json)
-          WORK=$(mktemp -d)
-          cleanup() {
-            if [ -d "$WORK/mnt" ] && command -v hdiutil >/dev/null 2>&1; then
-              hdiutil detach -force "$WORK/mnt" >/dev/null 2>&1 || true
-            fi
-            rm -rf "$WORK"
-          }
-          trap cleanup EXIT
-
-          check_tar_entries() {
-            archive="$1"
-            shift
-            listing="$WORK/tar.list"
-            tar -tzf "$archive" > "$listing"
-            for want in "$@"; do
-              if ! grep -Fq "$want" "$listing"; then
-                echo "::error::missing $want in $archive"
-                exit 1
-              fi
-            done
-          }
-
-          case "$TARGET_OS" in
-            macOS)
-              host_arch=$(uname -m)
-              for arch in arm64 amd64; do
-                want_lipo=arm64
-                if [ "$arch" = "amd64" ]; then want_lipo=x86_64; fi
-                dmg=$(find apps/desktop/out/packages -maxdepth 1 -name "*-${arch}.dmg" | head -n 1)
-                if [ -z "$dmg" ]; then
-                  echo "::error::missing macOS DMG for $arch"
-                  exit 1
-                fi
-                mkdir -p "$WORK/mnt"
-                hdiutil attach -nobrowse -readonly -mountpoint "$WORK/mnt" "$dmg" >/dev/null
-                app="$WORK/mnt/AMDL.app"
-                ff="$app/Contents/Resources/bin/ffmpeg"
-                test -x "$ff"
-                got_lipo=$(lipo -archs "$ff")
-                if [ "$got_lipo" != "$want_lipo" ]; then
-                  echo "::error::$dmg: ffmpeg arch is $got_lipo, want $want_lipo"
-                  exit 1
-                fi
-                codesign --verify --strict "$ff"
-                codesign --verify --deep --strict "$app"
-                if [ "$host_arch" = "$want_lipo" ]; then
-                  "$ff" -version | grep -Fq "$EXPECTED_VER"
-                  "$ff" -L 2>&1 | grep -qi "Lesser General Public"
-                fi
-                for lf in COPYING.LGPLv2.1 BUILD_INFO.txt SOURCE.txt; do
-                  test -s "$app/Contents/Resources/licenses/ffmpeg/$lf"
-                done
-                hdiutil detach "$WORK/mnt" >/dev/null
-                rmdir "$WORK/mnt"
-                if [ "$SIGNED_UPDATES" = "true" ]; then
-                  arc=$(find apps/desktop/out/packages -maxdepth 1 -name "*-darwin-${arch}.tar.gz" | head -n 1)
-                  test -f "$arc"
-                  check_tar_entries "$arc" \
-                    "Contents/Resources/bin/ffmpeg" \
-                    "Contents/Resources/licenses/ffmpeg/COPYING.LGPLv2.1" \
-                    "Contents/Resources/licenses/ffmpeg/BUILD_INFO.txt" \
-                    "Contents/Resources/licenses/ffmpeg/SOURCE.txt"
-                fi
-              done
-              ;;
-            Linux)
-              tgz=$(find apps/desktop/out/packages -maxdepth 1 -name "*-linux-amd64.tar.gz" | head -n 1)
-              deb=$(find apps/desktop/out/packages -maxdepth 1 -name "*.deb" | head -n 1)
-              test -f "$tgz"
-              test -f "$deb"
-
-              mkdir -p "$WORK/tgz" "$WORK/deb"
-              tar -xzf "$tgz" -C "$WORK/tgz"
-              ff=$(find "$WORK/tgz" -path "*/bin/ffmpeg" -type f | head -n 1)
-              test -x "$ff"
-              "$ff" -version | grep -Fq "$EXPECTED_VER"
-              "$ff" -L 2>&1 | grep -qi "Lesser General Public"
-              base_dir=$(dirname "$(dirname "$ff")")
-              for lf in COPYING.LGPLv2.1 LICENSE.zlib BUILD_INFO.txt SOURCE.txt; do
-                test -s "$base_dir/licenses/ffmpeg/$lf"
-              done
-
-              dpkg-deb -x "$deb" "$WORK/deb"
-              deb_ff="$WORK/deb/opt/amdl-desktop/bin/ffmpeg"
-              test -x "$deb_ff"
-              "$deb_ff" -version | grep -Fq "$EXPECTED_VER"
-              "$deb_ff" -L 2>&1 | grep -qi "Lesser General Public"
-              for lf in COPYING.LGPLv2.1 LICENSE.zlib BUILD_INFO.txt SOURCE.txt; do
-                test -s "$WORK/deb/opt/amdl-desktop/licenses/ffmpeg/$lf"
-              done
-              ;;
-            Windows)
-              exe=$(find apps/desktop/out/packages -maxdepth 1 -name "*-setup-*.exe" | head -n 1)
-              test -f "$exe"
-              sevenz=$(command -v 7z || command -v 7zz)
-              listing="$WORK/nsis.list"
-              "$sevenz" l -slt "$exe" | tr '\\' '/' > "$listing"
-              for want in \
-                "bin/ffmpeg.exe" \
-                "licenses/ffmpeg/COPYING.LGPLv2.1" \
-                "licenses/ffmpeg/LICENSE.zlib" \
-                "licenses/ffmpeg/BUILD_INFO.txt" \
-                "licenses/ffmpeg/SOURCE.txt"; do
-                if ! grep -Fq "$want" "$listing"; then
-                  echo "::error::missing $want in $exe"
-                  exit 1
-                fi
-              done
-              if [ "$SIGNED_UPDATES" = "true" ]; then
-                arc=$(find apps/desktop/out/packages -maxdepth 1 -name "*-windows-amd64.tar.gz" | head -n 1)
-                test -f "$arc"
-                check_tar_entries "$arc" \
-                  "bin/ffmpeg.exe" \
-                  "licenses/ffmpeg/COPYING.LGPLv2.1" \
-                  "licenses/ffmpeg/LICENSE.zlib" \
-                  "licenses/ffmpeg/BUILD_INFO.txt" \
-                  "licenses/ffmpeg/SOURCE.txt"
-              fi
-              ;;
-            *)
-              echo "::error::unexpected TARGET_OS: $TARGET_OS"
-              exit 1
-              ;;
-          esac
-
-      - name: Keep them with the run
-        uses: actions/upload-artifact@v7
+  build-macos:
+    name: macOS
+    needs: [select-macos, build-macos-selfhosted]
+    if: ${{ !cancelled() && (needs.select-macos.outputs.use_self_hosted != 'true' || needs.build-macos-selfhosted.outputs.built != 'true') }}
+    runs-on: macos-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
         with:
-          name: desktop-${{ matrix.name }}
-          path: apps/desktop/out
-          if-no-files-found: error
+          ref: ${{ github.sha }}
+          fetch-depth: 1
 
-      - name: Upload to the release
-        if: inputs.upload
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version }}
-        run: |
-          set -eu
-          gh release upload "$VERSION" apps/desktop/out/packages/* --clobber --repo "$GITHUB_REPOSITORY"
-          manifests=""
-          for m in apps/desktop/out/manifests/*.json; do
-            if [ -f "$m" ]; then manifests="$manifests $m"; fi
-          done
-          if [ -n "$manifests" ]; then
-            # Upload manifests last so installed apps never read a manifest
-            # whose archive or delta is still uploading.
-            # shellcheck disable=SC2086
-            gh release upload "$VERSION" $manifests --clobber --repo "$GITHUB_REPOSITORY"
-          fi
+      - name: Build and verify desktop packages
+        uses: ./.github/actions/desktop-build
+        with:
+          target-os: macOS
+          platforms: 'darwin/arm64,darwin/amd64'
+          files: '*/*.dmg'
+          count: '2'
+          version: ${{ inputs.version }}
+          commit: ${{ inputs.commit }}
+          build-date: ${{ inputs.build_date }}
+          upload: ${{ inputs.upload }}
+          gh-token: ${{ github.token }}
+          mygo-updater-public-key: ${{ vars.MYGO_UPDATER_PUBLIC_KEY }}
+          mygo-updater-private-key: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
