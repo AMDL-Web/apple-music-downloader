@@ -20,7 +20,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/artwork"
-	"amdl/apps/desktop/internal/ffmpeg"
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/motion"
 	"amdl/apps/desktop/internal/setup"
@@ -206,7 +205,6 @@ func (a *App) initView() error {
 	a.view.Updater = a.updater
 	a.view.Opaque = a.opaque()
 	a.appearance = appearanceOf(a.view)
-	a.findFFmpeg()
 	switch {
 	case a.settings.Mode == "":
 		a.view.OpenSetup("")
@@ -353,17 +351,6 @@ func keepOnScreen(w *mygo.Window) {
 	if x != b.X || y != b.Y {
 		w.SetPosition(x, y)
 	}
-}
-
-// findFFmpeg gives the motion covers the ffmpeg the settings lead to. In
-// remote mode the backend's own ffmpeg is on its machine, so motion covers
-// need one here too; without one the stills show.
-func (a *App) findFFmpeg() {
-	p, _, err := ffmpeg.Find(a.settings.FFmpeg, a.dirs.Resources)
-	if err != nil {
-		a.log.Info("no ffmpeg for motion covers", "error", err)
-	}
-	a.view.Motion.SetFFmpeg(p)
 }
 
 // vibrancy is the window's material, which shows through the sidebar (as
@@ -527,9 +514,9 @@ func (a *App) quit() {
 		a.store.Close()
 	}
 	if a.view != nil && a.view.Motion != nil {
-		// Stops the covers' ffmpegs, and the fetches under way, which
-		// would leave a part of a rendition behind.
-		a.view.Motion.SetFFmpeg("")
+		// Stops active motion cover players and in-flight fetches so no
+		// partial rendition file is left behind.
+		a.view.Motion.Close()
 	}
 	if a.shell != nil {
 		a.shell.Close()

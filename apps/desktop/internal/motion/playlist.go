@@ -1,7 +1,7 @@
 // Package motion plays Apple Music's animated covers: it reads the HLS
 // master playlist a job carries via amcore-go/hls, fetches one rendition sized
-// for the view into the cache once, and decodes it with ffmpeg into frames for
-// ui.VideoPlayer, looping from the local file.
+// for the view into the cache once, and opens the local file with MyGo's
+// system video player (ui/video), looping muted from disk.
 package motion
 
 import (
@@ -48,9 +48,9 @@ func ParseMaster(text string, base *url.URL) []Variant {
 }
 
 // Pick chooses the rendition to show at least px pixels on its shorter
-// side: among H.264 renditions when there are any (every ffmpeg build
-// decodes them), the smallest that is big enough, the best encoded of
-// those; the largest when none is big enough.
+// side: among H.264 renditions when there are any (every desktop media
+// framework decodes them out of the box), the smallest that is big enough,
+// the best encoded of those; the largest when none is big enough.
 func Pick(vs []Variant, px int) (Variant, bool) {
 	if len(vs) == 0 {
 		return Variant{}, false

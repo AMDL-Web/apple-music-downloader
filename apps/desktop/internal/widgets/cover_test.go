@@ -2,6 +2,7 @@ package widgets
 
 import (
 	"bytes"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
@@ -115,5 +116,48 @@ func TestTheStillAndTheMotionCoverDissolveQuickly(t *testing.T) {
 	tt.Advance(200 * time.Millisecond)
 	if g := px(150, 100).G; g > 5 {
 		t.Errorf("350 ms after the video came, the still still shows green %d through it: the swap is not short", g)
+	}
+}
+
+// failingRedVideo delivers one red frame and then reports a decode error.
+type failingRedVideo struct{ n int }
+
+func (f *failingRedVideo) Next() (ui.VideoFrame, error) {
+	if f.n > 0 {
+		return ui.VideoFrame{}, errors.New("decode failed")
+	}
+	f.n++
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	for i := range 4 {
+		img.Set(i%2, i/2, color.RGBA{255, 0, 0, 255})
+	}
+	return ui.VideoFrame{Image: img, Duration: 50 * time.Millisecond}, nil
+}
+
+func (f *failingRedVideo) Rewind() error { return nil }
+
+// When a video player hits an asynchronous decode error, Cover fades back to
+// its still placeholder rather than freezing on a broken player.
+func TestCoverFadesBackToStillOnVideoError(t *testing.T) {
+	p, err := ui.NewVideoPlayer(&failingRedVideo{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	tt := ui.NewTester(func(c *ui.Context) {
+		Cover{Placeholder: ui.Hex("#0000ff"), Size: 40, Video: p}.Show(c)
+	}, 40, 40)
+	redness := func() uint8 { img := tt.Image(); return img.Pix[img.PixOffset(20, 20)] }
+	deadline := time.Now().Add(5 * time.Second)
+	for p.Err() == nil && time.Now().Before(deadline) {
+		tt.Advance(60 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
+	}
+	if p.Err() == nil {
+		t.Fatal("video player never reported its decode error")
+	}
+	tt.Advance(time.Second)
+	if r := redness(); r > 5 {
+		t.Errorf("after video error, cover still shows red %d instead of falling back to still", r)
 	}
 }

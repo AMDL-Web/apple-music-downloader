@@ -36,9 +36,6 @@ func (a *App) ApplySettings(s mode.Settings) {
 			a.log.Error("settings not saved", "error", err)
 		}
 	}
-	if s.FFmpeg != prev.FFmpeg {
-		a.findFFmpeg()
-	}
 	if a.updater != nil && (s.AutoCheckUpdates != prev.AutoCheckUpdates ||
 		s.AutoDownloadUpdates != prev.AutoDownloadUpdates ||
 		s.IncludePrereleases != prev.IncludePrereleases ||

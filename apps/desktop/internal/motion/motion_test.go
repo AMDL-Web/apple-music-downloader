@@ -1,12 +1,9 @@
 package motion
 
 import (
-	"bytes"
-	"io"
 	"net/url"
 	"strings"
 	"testing"
-	"time"
 )
 
 // appleMaster is part of the master playlist of the test album's square
@@ -97,27 +94,5 @@ func TestParseAttrsKeepsQuotedCommas(t *testing.T) {
 	a := parseAttrs(`BANDWIDTH=1,CODECS="avc1.64001f,mp4a.40.2",RESOLUTION=2x4`)
 	if a["CODECS"] != "avc1.64001f,mp4a.40.2" || a["RESOLUTION"] != "2x4" || a["BANDWIDTH"] != "1" {
 		t.Fatalf("attrs = %v", a)
-	}
-}
-
-func TestOutSizeKeepsTheShape(t *testing.T) {
-	// The tall cover's 664x886 rendition at 384 wide: 886/664*384 = 512.4.
-	if w, h := outSize(Variant{Width: 664, Height: 886}, 384); w != 384 || h != 512 {
-		t.Fatalf("outSize = %dx%d, want 384x512", w, h)
-	}
-}
-
-func TestFrameReaderReadsWholeFrames(t *testing.T) {
-	// Two 2×1 RGBA frames, then half of a third.
-	raw := bytes.Repeat([]byte{1, 2, 3, 4}, 2*2+1)
-	f := newFrameReader(bytes.NewReader(raw), 2, 1, 40*time.Millisecond)
-	for i := 0; i < 2; i++ {
-		fr, err := f.Next()
-		if err != nil || fr.Duration != 40*time.Millisecond || fr.Image.Bounds().Dx() != 2 {
-			t.Fatalf("frame %d: %+v, %v", i, fr, err)
-		}
-	}
-	if _, err := f.Next(); err != io.EOF {
-		t.Fatalf("a cut frame: %v, want io.EOF", err)
 	}
 }

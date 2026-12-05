@@ -84,15 +84,18 @@ func (cv Cover) face(c *ui.Context, size, radius float32) ui.Element {
 	if k := min(max(cv.Shadow, 0), 1); k > 0 {
 		box.Shadow(0, k*size/8, k*size/3, 0, ui.RGBA(0, 0, 0, 0.45*k))
 	}
+	active := cv.Video != nil && cv.Video.Err() == nil
+	ready := active && cv.Video.Ready()
 	videoTarget := float32(0)
-	if cv.Video != nil {
+	if ready {
 		videoTarget = 1
 	}
 	video := box.AnimateWith("video", videoTarget, coverSwap, ui.EaseInOut)
-	// The player that showed last, which a fade out shows.
+	// The player that showed last, which a fade out shows, or the one
+	// warming up so ui.Video un-holds it to decode its first frame.
 	player := ui.Local(box, "player", func() *ui.VideoPlayer { return nil })
 	switch {
-	case cv.Video != nil:
+	case active:
 		*player = cv.Video
 	case video < 0.001:
 		*player = nil
@@ -118,7 +121,7 @@ func (cv Cover) face(c *ui.Context, size, radius float32) ui.Element {
 		still, moving = video, 1-video
 	}
 	round := radius
-	if *player != nil {
+	if *player != nil && video > 0.001 {
 		box.Clip()
 		round = 0
 	}
@@ -134,6 +137,9 @@ func (cv Cover) face(c *ui.Context, size, radius float32) ui.Element {
 		}
 		if *player != nil {
 			away(ui.Video(c, *player).Fill().Fit(ui.Cover).Opacity(video).Absolute().Top(0).Left(0), size, moving)
+			if active && ((!ready && (*player).Ready() && (*player).Err() == nil) || (*player).Err() != nil) {
+				c.Invalidate()
+			}
 		}
 	})
 	return box
