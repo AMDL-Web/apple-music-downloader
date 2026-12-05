@@ -2,6 +2,7 @@ package applemusic
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -149,4 +150,92 @@ func TestRunTokenRefresher(t *testing.T) {
 			t.Fatal("RunTokenRefresher returned while a refresh was still in flight")
 		}
 	})
+}
+
+func TestWarmWebTokenPopulatesCacheAndCoalesces(t *testing.T) {
+	client := newTestCatalogClient(config.CatalogConfig{TokenCacheTTLHours: 12}, slog.Default())
+	var fetches atomic.Int32
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	client.webToken.fetch = func(ctx context.Context) (string, time.Duration, error) {
+		if fetches.Add(1) == 1 {
+			close(entered)
+		}
+		<-release
+		return "warmed-jwt", time.Hour, nil
+	}
+
+	warmDone := make(chan struct{})
+	go func() {
+		client.WarmWebToken(context.Background())
+		close(warmDone)
+	}()
+
+	<-entered
+	getDone := make(chan string, 1)
+	go func() {
+		tok, err := client.webToken.get(context.Background())
+		if err != nil {
+			t.Errorf("concurrent get failed: %v", err)
+		}
+		getDone <- tok
+	}()
+
+	close(release)
+	<-warmDone
+	if got := <-getDone; got != "warmed-jwt" {
+		t.Fatalf("concurrent get = %q, want %q", got, "warmed-jwt")
+	}
+	// Subsequent read hits the warmed cache without scraping again.
+	if got, err := client.webToken.get(context.Background()); err != nil || got != "warmed-jwt" {
+		t.Fatalf("second get = (%q, %v), want (%q, nil)", got, err, "warmed-jwt")
+	}
+	if got := fetches.Load(); got != 1 {
+		t.Fatalf("fetches = %d, want 1", got)
+	}
+}
+
+func TestWarmWebTokenSwallowsErrorAndAllowsRetry(t *testing.T) {
+	client := newTestCatalogClient(config.CatalogConfig{TokenCacheTTLHours: 12}, slog.Default())
+	var fetches atomic.Int32
+	client.webToken.fetch = func(ctx context.Context) (string, time.Duration, error) {
+		if fetches.Add(1) == 1 {
+			return "", 0, errors.New("offline")
+		}
+		return "recovered-jwt", time.Hour, nil
+	}
+
+	client.WarmWebToken(context.Background())
+	if _, ok := client.webToken.current(); ok {
+		t.Fatal("cache should remain empty after failed warmup")
+	}
+	tok, err := client.webToken.get(context.Background())
+	if err != nil || tok != "recovered-jwt" {
+		t.Fatalf("retry get = (%q, %v), want (%q, nil)", tok, err, "recovered-jwt")
+	}
+}
+
+func TestWarmWebTokenRespectsContextCancel(t *testing.T) {
+	client := newTestCatalogClient(config.CatalogConfig{TokenCacheTTLHours: 12}, slog.Default())
+	entered := make(chan struct{})
+	client.webToken.fetch = func(ctx context.Context) (string, time.Duration, error) {
+		close(entered)
+		<-ctx.Done()
+		return "", 0, ctx.Err()
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		client.WarmWebToken(ctx)
+		close(done)
+	}()
+
+	<-entered
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("WarmWebToken did not return after context cancellation")
+	}
 }

@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"amdl/configs"
@@ -331,6 +332,13 @@ func Run(ctx context.Context, opts Options) (err error) {
 	background.Go(func() { accountService.Run(backgroundCtx) })
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpServer.Serve(listener) }()
+	// Warm the scraped web-player JWT asynchronously after the HTTP listener is
+	// serving, so the first catalog/search request does not block on scraping
+	// music.apple.com. Skip in simulate mode and `go test` binaries so offline
+	// runs and unit tests stay isolated.
+	if !cfg.Simulate.Enabled && !testing.Testing() {
+		background.Go(func() { catalog.WarmWebToken(backgroundCtx) })
+	}
 	if opts.Console != nil {
 		logger.Info("amdl backend listening", "addr", listener.Addr().String(), "console", consoleURL(listener.Addr().String()))
 	} else {
