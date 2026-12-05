@@ -136,6 +136,15 @@ func tagText(c *ui.Context, s string, ink ui.Color) ui.Element {
 	return metaText(c, s, 10).FontWeight(600).TextColor(ink)
 }
 
+// tagSpan is s set as tagText sets it, to measure.
+func tagSpan(c *ui.Context, s string) ui.Span {
+	span := ui.Span{Text: s, Size: 10, Weight: 600, Features: "tnum"}
+	if !isCJK(c) {
+		span.Font = MonoFont
+	}
+	return span
+}
+
 // chip is the Mole card's small tag at the right of a heading.
 func chip(c *ui.Context, k *Tokens, s string, fg ui.Color) ui.Element {
 	if fg.A == 0 {

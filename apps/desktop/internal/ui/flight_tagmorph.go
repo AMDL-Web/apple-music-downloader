@@ -103,12 +103,22 @@ func tagMorph(c *ui.Context, from, to string, t float32, ink ui.Color) {
 	matchTagWords(a, b)
 	matchTagSeps(a, b)
 	measure := func(s string) float32 {
-		w, _ := c.MeasureText(0, ui.Span{Text: s, Font: MonoFont, Size: 10, Weight: 600, Features: "tnum"})
+		w, _ := c.MeasureText(0, tagSpan(c, s))
 		return w
 	}
-	// A mark after the runes keeps a space they end in measured.
+	// A mark after the runes keeps a space they end in measured; strings
+	// without a trailing space are measured directly so proportional fonts do
+	// not pick up kerning against the sentinel bar.
 	bar := measure("|")
-	width := func(s string) float32 { return measure(s+"|") - bar }
+	width := func(s string) float32 {
+		if s == "" {
+			return 0
+		}
+		if strings.HasSuffix(s, " ") {
+			return measure(s+"|") - bar
+		}
+		return measure(s)
+	}
 	// x is where piece i of ps begins in its own tag, text.
 	x := func(ps []tagPiece, text string, i int) float32 { return width(string([]rune(text)[:ps[i].at])) }
 	// place is where piece i of ps, which says own, is t of the way from
@@ -157,7 +167,7 @@ func tagMorph(c *ui.Context, from, to string, t float32, ink ui.Color) {
 		if trimmed = strings.TrimRight(trimmed, " "); trimmed == "" {
 			return
 		}
-		ui.Row(c.Key(key)).Absolute().Left(left).Top(0).Bottom(0).Width(width(trimmed) + 2).AlignItems(ui.Center).Opacity(op).
+		ui.Row(c.Key(key)).Absolute().Left(left).Top(0).Bottom(0).Width(measure(trimmed) + 2).AlignItems(ui.Center).Opacity(op).
 			Children(func() { tagText(c, trimmed, ink) })
 	}
 	// gapAt is where the glyph of separator i of ps, which says own, is
