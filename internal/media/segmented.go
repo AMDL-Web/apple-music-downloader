@@ -1029,7 +1029,6 @@ func (t *rangeTransfer) readSegmented(
 										return false, wErr
 									}
 								}
-								got = want
 								progress.advance(primaryIdx, want)
 								primaryHedgedWin = true
 								break
@@ -1064,7 +1063,6 @@ func (t *rangeTransfer) readSegmented(
 										return false, wErr
 									}
 								}
-								got = want
 								progress.advance(primaryIdx, want)
 								primaryHedgedWin = true
 								break
