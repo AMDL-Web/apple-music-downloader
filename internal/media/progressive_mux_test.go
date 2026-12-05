@@ -551,7 +551,7 @@ func TestALACProgressiveMuxInlineTerminatorRepair(t *testing.T) {
 	d := newTestDownloader(&Downloader{cfg: cfg, mp4: proc})
 	reporter := &recordingReporter{}
 	checkCopy := res.check
-	staged := stagedFile{path: outPath, alacCheck: &checkCopy}
+	staged := stagedFile{path: outPath, inlineCheck: &checkCopy}
 	item := &domain.JobItem{ID: "item-1", Codec: "alac"}
 	finalPath := filepath.Join(cfg.Download.DownloadsDir, "01. Repaired.m4a")
 	if err := d.finalizeTrackOutput(context.Background(), sidecarOnlyMedia{realMedia{d: d}}, trackOutput{
@@ -773,7 +773,7 @@ func TestALACProgressiveMuxWrongKeyRefreshesViaPlausibility(t *testing.T) {
 		},
 	})
 	stagedPath := filepath.Join(tmp, "refreshed.m4a")
-	var gotCheck alacInlineCheck
+	var gotCheck inlineAudioCheck
 	err = (realMedia{d: d}).decrypt(context.Background(), decryptRequest{
 		codec:  "alac",
 		songID: "song-1",
@@ -782,7 +782,7 @@ func TestALACProgressiveMuxWrongKeyRefreshesViaPlausibility(t *testing.T) {
 		staged: stagedFile{path: stagedPath},
 		keys:   []string{"skd://stale-key"},
 	}, decryptHooks{
-		alacChecked: func(c alacInlineCheck) { gotCheck = c },
+		inlineChecked: func(c inlineAudioCheck) { gotCheck = c },
 	})
 	if err != nil {
 		t.Fatalf("realMedia.decrypt with stale key: %v", err)
@@ -857,8 +857,8 @@ func TestALACProgressiveMuxCorruptPacketSurfacesInlineError(t *testing.T) {
 	d := newTestDownloader(&Downloader{cfg: cfg, mp4: proc})
 	checkCopy := res.check
 	verifyErr := (realMedia{d: d}).verify(context.Background(), stagedFile{
-		path:      filepath.Join(tmp, "does-not-exist.m4a"),
-		alacCheck: &checkCopy,
+		path:        filepath.Join(tmp, "does-not-exist.m4a"),
+		inlineCheck: &checkCopy,
 	}, config.IntegrityModeQuick)
 	if verifyErr == nil || verifyErr.Error() != res.check.err.Error() {
 		t.Fatalf("verify quick = %v, want %v", verifyErr, res.check.err)
@@ -896,14 +896,14 @@ func TestALACQuickVerifyChecksContainerLayoutAfterInlinePass(t *testing.T) {
 
 	// Intact container passes header-only quick layout check without invoking ffmpeg.
 	okCheck := res.check
-	if err := media.verify(context.Background(), stagedFile{path: outPath, alacCheck: &okCheck}, config.IntegrityModeQuick); err != nil {
+	if err := media.verify(context.Background(), stagedFile{path: outPath, inlineCheck: &okCheck}, config.IntegrityModeQuick); err != nil {
 		t.Fatalf("verify quick on intact file: %v", err)
 	}
 
 	// Sample-count mismatch between inline muxer accounting and on-disk moov is caught.
 	wrongCount := res.check
 	wrongCount.sampleCount++
-	if err := media.verify(context.Background(), stagedFile{path: outPath, alacCheck: &wrongCount}, config.IntegrityModeQuick); err == nil || !strings.Contains(err.Error(), "muxed") {
+	if err := media.verify(context.Background(), stagedFile{path: outPath, inlineCheck: &wrongCount}, config.IntegrityModeQuick); err == nil || !strings.Contains(err.Error(), "muxed") {
 		t.Fatalf("verify quick with wrong sampleCount = %v, want sample count mismatch", err)
 	}
 
@@ -930,7 +930,7 @@ func TestALACQuickVerifyChecksContainerLayoutAfterInlinePass(t *testing.T) {
 	if err := badFile.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := media.verify(context.Background(), stagedFile{path: badOffsetPath, alacCheck: &okCheck}, config.IntegrityModeQuick); err == nil || !strings.Contains(err.Error(), "lies outside the media data") {
+	if err := media.verify(context.Background(), stagedFile{path: badOffsetPath, inlineCheck: &okCheck}, config.IntegrityModeQuick); err == nil || !strings.Contains(err.Error(), "lies outside the media data") {
 		t.Fatalf("verify quick with out-of-bounds stco = %v, want out-of-bounds error", err)
 	}
 
@@ -943,7 +943,7 @@ func TestALACQuickVerifyChecksContainerLayoutAfterInlinePass(t *testing.T) {
 	if err := os.WriteFile(truncPath, raw[:len(raw)-32], 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := media.verify(context.Background(), stagedFile{path: truncPath, alacCheck: &okCheck}, config.IntegrityModeQuick); err == nil {
+	if err := media.verify(context.Background(), stagedFile{path: truncPath, inlineCheck: &okCheck}, config.IntegrityModeQuick); err == nil {
 		t.Fatal("verify quick passed on truncated file")
 	}
 }
@@ -1221,10 +1221,14 @@ func TestProgressiveMuxWidevineAACLCWithoutFFmpeg(t *testing.T) {
 
 	outPath := filepath.Join(tmp, "widevine-aaclc.m4a")
 	afterCalled := false
-	if err := pureProc.decryptWidevineToFlatFile(context.Background(), bytes.NewReader(fixture.raw), keys, outPath, func() {
+	res, err := pureProc.decryptWidevineToFlatFile(context.Background(), bytes.NewReader(fixture.raw), keys, outPath, true, func() {
 		afterCalled = true
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("decryptWidevineToFlatFile without ffmpeg: %v", err)
+	}
+	if !res.usedPureGo || !res.check.verified || res.check.err != nil || res.check.sampleCount == 0 {
+		t.Fatalf("unexpected Widevine AAC-LC inline check: %+v", res)
 	}
 	if !afterCalled {
 		t.Fatal("afterInput callback not invoked")

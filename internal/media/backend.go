@@ -192,9 +192,10 @@ type stagedFile struct {
 	bitDepth   int
 	sampleRate int
 	bitrate    int
-	// alacCheck carries the inline ALAC bitstream verification and terminator
-	// repair result produced during pure-Go progressive ALAC muxing.
-	alacCheck *alacInlineCheck
+	// inlineCheck carries the inline bitstream verification (and ALAC
+	// terminator repair when applicable) produced during pure-Go progressive
+	// muxing.
+	inlineCheck *inlineAudioCheck
 }
 
 type decryptRequest struct {
@@ -223,9 +224,9 @@ type decryptHooks struct {
 	// afterInput runs once the decrypted stream has been handed to the remuxer
 	// in full, while the remuxer is still writing its trailer.
 	afterInput func()
-	// alacChecked, when set, receives the inline ALAC bitstream verification
-	// and repair result produced by the pure-Go ALAC muxer.
-	alacChecked func(alacInlineCheck)
+	// inlineChecked, when set, receives the inline bitstream verification and
+	// optional ALAC repair result produced by the pure-Go progressive muxer.
+	inlineChecked func(inlineAudioCheck)
 }
 
 // realMedia is the production backend.
@@ -338,8 +339,8 @@ func (m realMedia) decrypt(ctx context.Context, req decryptRequest, hooks decryp
 		}
 	}
 	keyOf := m.enhancedKeySource(ctx, req.songID, req.keys)
-	verifyALAC := req.codec == "alac" && m.cfg().Download.CheckIntegrity
-	res, err := m.d.mp4.produceToFlatAudioFile(ctx, req.staged.path, verifyALAC,
+	verifyInline := m.cfg().Download.CheckIntegrity
+	res, err := m.d.mp4.produceToFlatAudioFile(ctx, req.staged.path, verifyInline,
 		func(dst io.Writer, check func([][]byte) bool, onFlush func()) error {
 			return ammp4.DecryptStream(ctx, req.input, dst, keyOf, ammp4.StreamOptions{
 				Mode:       ammp4.OutputPassthrough,
@@ -352,8 +353,8 @@ func (m realMedia) decrypt(ctx context.Context, req decryptRequest, hooks decryp
 	if err != nil {
 		return fmt.Errorf("decrypt and flatten media: %w", err)
 	}
-	if res.usedPureGo && res.check.verified && hooks.alacChecked != nil {
-		hooks.alacChecked(res.check)
+	if res.usedPureGo && res.check.verified && hooks.inlineChecked != nil {
+		hooks.inlineChecked(res.check)
 	}
 	return nil
 }
@@ -410,19 +411,24 @@ func (m realMedia) decryptAACLC(ctx context.Context, req decryptRequest, hooks d
 		}
 	}
 	hooks.ready()
-	if err := m.d.mp4.decryptWidevineToFlatFile(ctx, req.input, keys, req.staged.path, hooks.afterInput); err != nil {
+	verifyInline := m.cfg().Download.CheckIntegrity
+	res, err := m.d.mp4.decryptWidevineToFlatFile(ctx, req.input, keys, req.staged.path, verifyInline, hooks.afterInput)
+	if err != nil {
 		return fmt.Errorf("normalize AAC-LC container: %w", err)
+	}
+	if res.usedPureGo && res.check.verified && hooks.inlineChecked != nil {
+		hooks.inlineChecked(res.check)
 	}
 	return nil
 }
 
 func (m realMedia) verify(ctx context.Context, staged stagedFile, mode string) error {
 	if mode == config.IntegrityModeQuick {
-		if staged.alacCheck != nil && staged.alacCheck.verified {
-			if staged.alacCheck.err != nil {
-				return staged.alacCheck.err
+		if staged.inlineCheck != nil && staged.inlineCheck.verified {
+			if staged.inlineCheck.err != nil {
+				return staged.inlineCheck.err
 			}
-			return checkMP4ContainerLayout(staged.path, staged.alacCheck.sampleCount)
+			return checkMP4ContainerLayout(staged.path, staged.inlineCheck.sampleCount)
 		}
 		return m.d.mp4.checkIntegrityQuick(ctx, staged.path)
 	}

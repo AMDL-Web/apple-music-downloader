@@ -147,12 +147,12 @@ func (p *MP4Processor) decryptWidevineToFlatFile(
 	raw io.Reader,
 	keys []widevine.Key,
 	outPath string,
+	verifyInline bool,
 	afterInput func(),
-) error {
-	_, err := p.produceToFlatAudioFile(ctx, outPath, false, func(dst io.Writer, check func([][]byte) bool, onFlush func()) error {
+) (progressiveMuxResult, error) {
+	return p.produceToFlatAudioFile(ctx, outPath, verifyInline, func(dst io.Writer, check func([][]byte) bool, onFlush func()) error {
 		return decryptWidevineMP4Stream(ctx, raw, keys, dst, check, onFlush)
 	}, afterInput)
-	return err
 }
 
 // aacLCBandwidth is the bitrate of every AAC-LC WebPlayback asset, whose media
@@ -278,10 +278,14 @@ func (d *Downloader) decryptAACLC(ctx context.Context, job domain.Job, item *dom
 		afterInput: func() {
 			// Decryption has consumed the immutable retry buffer: release both
 			// permits before the container's final flush and publish remuxing
-			// until ffmpeg exits.
+			// until the remuxer finishes.
 			releaseDecryptPermit()
 			download.release()
 			set(domain.ItemRemuxing, "remuxing AAC-LC", decryptFrac(1))
+		},
+		inlineChecked: func(check inlineAudioCheck) {
+			c := check
+			staged.inlineCheck = &c
 		},
 	})
 	if timings != nil {
