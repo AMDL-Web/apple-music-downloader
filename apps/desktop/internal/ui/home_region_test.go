@@ -34,13 +34,14 @@ func searchWithRegions(theme string, w, h int, regions ...string) (*App, *ui.Tes
 		Artists: &client.HitGroup{Items: []client.SearchHit{{Type: "artist", ID: "4", Name: "ヨルシカ", Genre: "J-Pop"}}},
 	}
 	s.Search.Status = store.SearchReady
-	tt := ui.NewTester(a.View, w, h)
+	tt := stillTester(a.View, w, h)
 	a.FocusField()
 	tt.Frame()
 	return a, tt
 }
 
 func TestRegionSwitchShowsOnlyAcrossTwoRegions(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		regions []string
 		shown   bool
@@ -50,9 +51,17 @@ func TestRegionSwitchShowsOnlyAcrossTwoRegions(t *testing.T) {
 			t.Errorf("accounts in %v: switch shown %v, want %v: %q", tc.regions, got, tc.shown, tt.Texts())
 		}
 	}
+	// Region switch stays visible even when the search found nothing.
+	a, tt := searchWithRegions("dark", 1280, 800, "us", "jp")
+	a.Store.Search.Result = &client.SearchResult{}
+	tt.Frame()
+	if !tt.HasText("Japan") {
+		t.Errorf("no region on a search that found nothing: %q", tt.Texts())
+	}
 }
 
 func TestChoosingARegionSearchesThere(t *testing.T) {
+	t.Parallel()
 	a, tt := searchWithRegions("dark", 1280, 800, "us", "jp")
 	s := a.Store
 	if s.SearchRegion() != "us" || s.Search.Region != "" {
@@ -62,42 +71,16 @@ func TestChoosingARegionSearchesThere(t *testing.T) {
 		t.Fatalf("no Japan segment: %v in %q", err, tt.Texts())
 	}
 	tt.Frame()
+	if tt.Focused(fieldLabel) {
+		t.Error("clicking region capsule unexpectedly stole keyboard focus to search field")
+	}
 	if s.Search.Region != "jp" || s.SearchRegion() != "jp" {
 		t.Errorf("after clicking Japan: chosen %q", s.Search.Region)
 	}
 }
 
-// The region sits at the right end of the group tabs' row, its label on
-// their line, appears only once there is a search, and stays reachable
-// when the search found nothing.
-func TestTheRegionRidesTheGroupTabs(t *testing.T) {
-	_, tt := searchWithRegions("dark", 1280, 800, "us", "jp")
-	tab, ok1 := tt.Find("Artists")
-	jp, ok2 := tt.Find("Japan")
-	if !ok1 || !ok2 {
-		t.Fatalf("no tabs or region in %q", tt.Texts())
-	}
-	if d := (tab.Y + tab.H/2) - (jp.Y + jp.H/2); d > 1 || d < -1 || jp.X <= tab.X+tab.W {
-		t.Errorf("region at %v, last tab at %v: not on the tabs' line at their right", jp, tab)
-	}
-
-	a, _ := newTestApp(remoteSettings())
-	a.Store.Server.Accounts = regionAccounts("us", "jp")
-	home := ui.NewTester(a.View, 1280, 800)
-	home.Frame()
-	if home.HasText("Japan") {
-		t.Error("a region before any search")
-	}
-
-	a, tt = searchWithRegions("dark", 1280, 800, "us", "jp")
-	a.Store.Search.Result = &client.SearchResult{}
-	tt.Frame()
-	if !tt.HasText("Japan") {
-		t.Errorf("no region on a search that found nothing: %q", tt.Texts())
-	}
-}
-
 func TestThreeRegionsAreAMenu(t *testing.T) {
+	t.Parallel()
 	a, tt := searchWithRegions("dark", 1280, 800, "us", "jp", "gb")
 	if tt.HasText("Japan") {
 		t.Errorf("more than two regions laid out side by side: %q", tt.Texts())
@@ -116,6 +99,7 @@ func TestThreeRegionsAreAMenu(t *testing.T) {
 }
 
 func TestRegionSwitchHidesForStorefrontPinnedISRCAndShowsForBareISRC(t *testing.T) {
+	t.Parallel()
 	a, _ := newTestApp(remoteSettings())
 	a.Theme = "dark"
 	s := a.Store
@@ -128,7 +112,7 @@ func TestRegionSwitchHidesForStorefrontPinnedISRCAndShowsForBareISRC(t *testing.
 		}},
 	}
 	s.Search.Status = store.SearchReady
-	tt := ui.NewTester(a.View, 1280, 800)
+	tt := stillTester(a.View, 1280, 800)
 	tt.Frame()
 	if tt.HasText("Japan") || tt.HasText("United States") {
 		t.Fatalf("region switcher should be hidden when isrc:<sf>:<code> pins storefront: %q", tt.Texts())

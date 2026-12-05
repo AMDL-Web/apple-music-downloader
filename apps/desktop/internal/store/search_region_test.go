@@ -52,6 +52,7 @@ func nextRequest(t *testing.T, got <-chan string) string {
 }
 
 func TestSearchRegionsAreTheLoggedInAccountsRegionsDefaultFirst(t *testing.T) {
+	t.Parallel()
 	s, _ := newTestStore(t)
 	if r := s.SearchRegions(); len(r) != 0 || s.SearchRegion() != "" {
 		t.Errorf("no accounts: %v %q", r, s.SearchRegion())
@@ -76,6 +77,7 @@ func TestSearchRegionsAreTheLoggedInAccountsRegionsDefaultFirst(t *testing.T) {
 }
 
 func TestSearchSendsTheRegionChosenAndRerunsTheWords(t *testing.T) {
+	t.Parallel()
 	s, _ := newTestStore(t)
 	s.Server.Accounts = accountsIn("us", "jp")
 	got := requestsTo(t, s)
@@ -100,6 +102,7 @@ func TestSearchSendsTheRegionChosenAndRerunsTheWords(t *testing.T) {
 }
 
 func TestSearchKeepsEachRegionsAnswer(t *testing.T) {
+	t.Parallel()
 	s, _ := newTestStore(t)
 	s.Server.Accounts = accountsIn("us", "jp")
 	offlineClient(t, s)
@@ -118,6 +121,7 @@ func TestSearchKeepsEachRegionsAnswer(t *testing.T) {
 }
 
 func TestArtistAndAlbumPagesReadInTheRegionOfTheSearch(t *testing.T) {
+	t.Parallel()
 	s, _ := newTestStore(t)
 	s.Server.Accounts = accountsIn("us", "jp")
 	got := requestsTo(t, s)
@@ -139,6 +143,7 @@ func TestArtistAndAlbumPagesReadInTheRegionOfTheSearch(t *testing.T) {
 }
 
 func TestLinkStorefront(t *testing.T) {
+	t.Parallel()
 	for link, want := range map[string]string{
 		"https://music.apple.com/jp/album/x/42": "jp",
 		"https://music.apple.com/US/song/1":     "us",
@@ -153,6 +158,7 @@ func TestLinkStorefront(t *testing.T) {
 }
 
 func TestSearchISRCStorefrontPrecedenceAndRegionSwitch(t *testing.T) {
+	t.Parallel()
 	s, _ := newTestStore(t)
 	s.Server.Accounts = accountsIn("us", "jp")
 	got := requestsTo(t, s)

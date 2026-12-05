@@ -50,6 +50,7 @@ func getOnce(t *testing.T, c *Cache, posted chan func(), tpl string, px int) {
 // Apple's CDN refuses Go's default User-Agent for a size it has not
 // rendered, so a cover request says it is a browser from the web player.
 func TestACoverRequestLooksLikeTheWebPlayers(t *testing.T) {
+	t.Parallel()
 	img := pngBytes(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.Contains(r.UserAgent(), "Safari") || r.Referer() != "https://music.apple.com/" {
@@ -71,6 +72,7 @@ func TestACoverRequestLooksLikeTheWebPlayers(t *testing.T) {
 // A cover whose size is refused, as a generated playlist cover's 512, shows
 // at a smaller size the CDN serves.
 func TestARefusedSizeFallsBackToASmallerOne(t *testing.T) {
+	t.Parallel()
 	img := pngBytes(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, "/512x512") {
@@ -92,6 +94,7 @@ func TestARefusedSizeFallsBackToASmallerOne(t *testing.T) {
 // A cover fetched once is read from the disk cache by a later launch,
 // without the network.
 func TestACoverFetchedOnceComesFromDiskAfterARestart(t *testing.T) {
+	t.Parallel()
 	img := pngBytes(t)
 	var mu sync.Mutex
 	hits := 0
@@ -119,6 +122,7 @@ func TestACoverFetchedOnceComesFromDiskAfterARestart(t *testing.T) {
 
 // Trimming keeps the most recently used covers within the limit.
 func TestTrimDropsTheLeastRecentlyUsedFirst(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	d := &diskCache{dir: dir}
 	now := time.Now()
@@ -145,6 +149,7 @@ func TestTrimDropsTheLeastRecentlyUsedFirst(t *testing.T) {
 // shows, is still decoded when its screen opens again: it shows in the
 // first frame, not after a fetch.
 func TestACoverShownAgainLaterIsStillDecoded(t *testing.T) {
+	t.Parallel()
 	img := pngBytes(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(img) }))
 	t.Cleanup(srv.Close)
@@ -168,6 +173,7 @@ func TestACoverShownAgainLaterIsStillDecoded(t *testing.T) {
 // Past the bound, the covers shown longest ago are released first, and one
 // shown just now stays.
 func TestCoversPastTheBoundGoLeastLatelyShownFirst(t *testing.T) {
+	t.Parallel()
 	img := pngBytes(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(img) }))
 	t.Cleanup(srv.Close)
@@ -196,6 +202,7 @@ func TestCoversPastTheBoundGoLeastLatelyShownFirst(t *testing.T) {
 // A size the CDN refused is not asked of it again once a smaller one came:
 // the next launch reads that one from the disk.
 func TestARefusedSizeIsReadFromDiskNextTime(t *testing.T) {
+	t.Parallel()
 	img := pngBytes(t)
 	var mu sync.Mutex
 	var asked []string
@@ -230,6 +237,7 @@ func TestARefusedSizeIsReadFromDiskNextTime(t *testing.T) {
 // two signatures, and it is fetched and decoded once, the next launch
 // reading it from the disk.
 func TestAPresignedCoverIsOnePictureWhateverItsSignature(t *testing.T) {
+	t.Parallel()
 	img := pngBytes(t)
 	var mu sync.Mutex
 	hits := 0
@@ -264,6 +272,7 @@ func TestAPresignedCoverIsOnePictureWhateverItsSignature(t *testing.T) {
 // minutes ago when a fetch lands past the bound, and it stays, as does
 // every cover of that last frame; one shown before that goes.
 func TestCoversOfTheLastFrameStayWhileTheWindowRests(t *testing.T) {
+	t.Parallel()
 	img := pngBytes(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(img) }))
 	t.Cleanup(srv.Close)
@@ -305,8 +314,9 @@ func TestCoversOfTheLastFrameStayWhileTheWindowRests(t *testing.T) {
 // A picture uploaded larger than any view shows, as a private playlist's
 // cover, is decoded at maxSide.
 func TestAnOversizedCoverIsDecodedSmaller(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
-	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 3000, 2000))); err != nil {
+	if err := (&png.Encoder{CompressionLevel: png.NoCompression}).Encode(&buf, image.NewRGBA(image.Rect(0, 0, 1203, 802))); err != nil {
 		t.Fatal(err)
 	}
 	img, err := decode(buf.Bytes())
@@ -323,6 +333,7 @@ func TestAnOversizedCoverIsDecodedSmaller(t *testing.T) {
 }
 
 func TestReleaseDecodedClearsMemoryAndDiskTouchIsThrottled(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	img := pngBytes(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(img) }))
@@ -331,22 +342,7 @@ func TestReleaseDecodedClearsMemoryAndDiskTouchIsThrottled(t *testing.T) {
 	posted := make(chan func(), 8)
 	c := NewWith(func(fn func()) { posted <- fn }, http.DefaultTransport).WithDisk(dir)
 	u := srv.URL + "/cover/{w}x{h}bb.jpg"
-	c.Get(u, 128)
-	run := func() {
-		for {
-			select {
-			case fn := <-posted:
-				fn()
-			default:
-				return
-			}
-		}
-	}
-	deadline := time.Now().Add(2 * time.Second)
-	for c.Get(u, 128) == nil && time.Now().Before(deadline) {
-		run()
-		time.Sleep(5 * time.Millisecond)
-	}
+	getOnce(t, c, posted, u, 128)
 	if c.bytes == 0 || c.Get(u, 128) == nil {
 		t.Fatalf("expected cover decoded in cache, bytes=%d", c.bytes)
 	}
@@ -376,6 +372,7 @@ func TestReleaseDecodedClearsMemoryAndDiskTouchIsThrottled(t *testing.T) {
 // A cover whose first load failed, as a request the network dropped, is
 // tried again while its view keeps showing it, and shows once it loads.
 func TestACoverThatFailedOnceShowsWhenItLoads(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 2, 2)))
 	var mu sync.Mutex
@@ -429,6 +426,7 @@ func TestACoverThatFailedOnceShowsWhenItLoads(t *testing.T) {
 // pixels on sweep while staying cached (GPU texture + compressed bytes), whereas
 // covers shown in the last frame keep their CPU pixels intact.
 func TestOffscreenCoversReleaseCPUPixelsOnSweep(t *testing.T) {
+	t.Parallel()
 	img := pngBytes(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write(img)

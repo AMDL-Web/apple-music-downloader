@@ -13,6 +13,7 @@ import (
 // reads report the same retry classification as every other catalog read: a 4xx
 // stops retries at once, a 5xx stays retryable and carries Apple's Retry-After.
 func TestAppleEndpointsClassifyRetries(t *testing.T) {
+	t.Parallel()
 	endpoints := []struct {
 		name string
 		path string // the request that answers with the status under test

@@ -27,6 +27,7 @@ var flightPrefixPattern = regexp.MustCompile(`^[a-z]+:$`)
 // openingFrom/flySource/from constructors and ensures every prefix is listed
 // in transitionGateCoveredPrefixes of transition_gate_test.go.
 func TestDesktopOpeningFromSourcesCoveredByTransitionGate(t *testing.T) {
+	t.Parallel()
 	uiDir := filepath.Join("..", "..", "apps", "desktop", "internal", "ui")
 	entries, err := os.ReadDir(uiDir)
 	if err != nil {
@@ -148,6 +149,7 @@ func collectFlightPrefixes(node ast.Node, file string, out map[string]string) {
 // (not gated behind `if b.From == nil`), so palettes arriving mid-flight ease
 // smoothly and continue across the flight-to-rest boundary.
 func TestDesktopBackdropKeepsSingleStableKeyAndFlightEase(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join("..", "..", "apps", "desktop", "internal", "widgets", "backdrop.go")
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, path, nil, 0)
@@ -258,6 +260,7 @@ func isBackdropFromNilCond(expr ast.Expr) bool {
 // fly.moving, preventing SearchReady fades from being disabled during the
 // opening grow spring tail.
 func TestDesktopAlbumSwapFadesDoNotGateOnRawFlyMoving(t *testing.T) {
+	t.Parallel()
 	uiDir := filepath.Join("..", "..", "apps", "desktop", "internal", "ui")
 	files := []string{"hero.go", "album.go", "page.go"}
 	fset := token.NewFileSet()

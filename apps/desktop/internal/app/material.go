@@ -1,3 +1,5 @@
+//go:build windows
+
 package app
 
 // systemBackdrop reports whether Windows major.build draws the window

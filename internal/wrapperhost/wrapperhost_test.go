@@ -17,6 +17,7 @@ import (
 )
 
 func TestArgs(t *testing.T) {
+	t.Parallel()
 	o := RunOpts{Accel: "whpx", Kernel: "/k", Initrd: "/i", Image: "/a,b/data.img", HostPort: 52011, GuestPort: 8080,
 		MemoryMB: 512, CPUs: 2, ArgsFile: "/s/login-args"}
 	// The manager guest on WHPX, without credentials on the kernel command line,
@@ -40,6 +41,7 @@ func TestArgs(t *testing.T) {
 }
 
 func TestAccel(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		goos, goarch string
 		kvm          bool
@@ -56,6 +58,7 @@ func TestAccel(t *testing.T) {
 }
 
 func TestFindQEMU(t *testing.T) {
+	t.Parallel()
 	none := func(string) (string, error) { return "", errors.New("not found") }
 	at := func(paths ...string) func(string) bool {
 		return func(p string) bool {
@@ -137,6 +140,7 @@ func pinFor(body []byte, commit string) Pin {
 }
 
 func TestDownloadResumesAndVerifies(t *testing.T) {
+	t.Parallel()
 	body := bytes.Repeat([]byte("abc"), 1000)
 	path := filepath.Join(t.TempDir(), "a.zip")
 	os.WriteFile(path, body[:1200], 0o600)
@@ -158,6 +162,7 @@ func TestDownloadResumesAndVerifies(t *testing.T) {
 }
 
 func TestInstallReportsEachStep(t *testing.T) {
+	t.Parallel()
 	h := Home{Dir: filepath.Join(t.TempDir(), "wrapper")}
 	art := fakeArtifact(t, "", "empty image")
 	p := pinFor(art, "bde3335f47a30518")
@@ -188,6 +193,7 @@ func TestInstallReportsEachStep(t *testing.T) {
 }
 
 func TestInstallFetchesThePayloadToo(t *testing.T) {
+	t.Parallel()
 	h := Home{Dir: filepath.Join(t.TempDir(), "wrapper")}
 	art := fakeArtifact(t, "", "empty image")
 	p := pinFor(art, "bde3335f47a30518")
@@ -223,6 +229,7 @@ func TestInstallFetchesThePayloadToo(t *testing.T) {
 }
 
 func TestInstallKeepsTheAccount(t *testing.T) {
+	t.Parallel()
 	h := Home{Dir: filepath.Join(t.TempDir(), "wrapper")}
 	now := time.Date(2026, 10, 30, 0, 0, 0, 0, time.UTC)
 	first := fakeArtifact(t, "", "empty image")
@@ -274,6 +281,7 @@ func TestInstallKeepsTheAccount(t *testing.T) {
 }
 
 func TestImportRejectsAnUnrelatedZip(t *testing.T) {
+	t.Parallel()
 	h := Home{Dir: filepath.Join(t.TempDir(), "wrapper")}
 	var b bytes.Buffer
 	z := zip.NewWriter(&b)
@@ -292,6 +300,7 @@ type roundTrip func(*http.Request) (*http.Response, error)
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestCurrentPin(t *testing.T) {
+	t.Parallel()
 	down := &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) { return nil, errors.New("offline") })}
 	if p, src, err := CurrentPin(context.Background(), down); err != nil || src != "builtin" || p != Builtin {
 		t.Errorf("offline: %v %s %v", p, src, err)
@@ -313,6 +322,7 @@ func TestCurrentPin(t *testing.T) {
 }
 
 func TestPinRequiresManagerArtifactAndPayload(t *testing.T) {
+	t.Parallel()
 	for _, change := range []func(*Pin){func(p *Pin) { p.Artifact = "qemu-assets" }, func(p *Pin) { p.Commit = "short" }, func(p *Pin) { p.SHA256 = "bad" }, func(p *Pin) { p.Size = 0 },
 		func(p *Pin) { p.Lite = LitePin{} }, func(p *Pin) { p.Lite.Artifact = "wrapper-lite-qemu-linux-x86_64" }, func(p *Pin) { p.Lite.SHA256 = "bad" }} {
 		p := Builtin
@@ -327,6 +337,7 @@ func TestPinRequiresManagerArtifactAndPayload(t *testing.T) {
 }
 
 func TestCurrentPinRejectsBareLiteManifest(t *testing.T) {
+	t.Parallel()
 	c := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"commit":"old","run_id":2,"artifact_id":99,"sha256":"` + strings.Repeat("a", 64) + `","size":5}`)), Request: r}, nil
 	})}
@@ -336,6 +347,7 @@ func TestCurrentPinRejectsBareLiteManifest(t *testing.T) {
 }
 
 func TestInstallAndImportRecordThePayloadPin(t *testing.T) {
+	t.Parallel()
 	h := Home{Dir: filepath.Join(t.TempDir(), "wrapper")}
 	art := fakeArtifact(t, "", "[]")
 	pin := pinFor(art, "bde3335f47a30518")

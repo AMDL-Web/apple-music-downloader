@@ -10,6 +10,7 @@ import (
 const stationTracksBody = `{"data":[{"id":"ra.1","type":"stations","attributes":{"name":"My Station","isLive":false,"artwork":{"url":"station-art"},"playParams":{"format":"tracks"}}}]}`
 
 func TestStationTracksResolvesTracksFormat(t *testing.T) {
+	t.Parallel()
 	var gotMediaToken, nextTracksMethod, nextTracksLimit string
 	nextTracks := fixture(t, "catalog/station-next-tracks.json")
 	client := newTestClient(t, enUS, func(req *http.Request) *http.Response {
@@ -51,6 +52,7 @@ func TestStationTracksResolvesTracksFormat(t *testing.T) {
 // A live station and a missing media-user-token are both refused from the
 // station resource alone: neither may reach next-tracks.
 func TestStationTracksRefusesBeforeNextTracks(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name, id, station, mediaToken string
 	}{
@@ -74,6 +76,7 @@ func TestStationTracksRefusesBeforeNextTracks(t *testing.T) {
 }
 
 func TestStationNextTracksRetriesOnce401ThenSucceeds(t *testing.T) {
+	t.Parallel()
 	var nextTracksCalls int
 	client := newTestClient(t, enUS, func(req *http.Request) *http.Response {
 		if resp, ok := scrapeResponse(req); ok {

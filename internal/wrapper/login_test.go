@@ -19,6 +19,7 @@ const (
 )
 
 func TestStatusReadsBothWrapperFormats(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		data map[string]any
@@ -62,6 +63,7 @@ func TestStatusReadsBothWrapperFormats(t *testing.T) {
 }
 
 func TestLoginNeedsAWrapperManager(t *testing.T) {
+	t.Parallel()
 	m := &fakeWrapper{bare: true}
 	c := newTestClient(t, m)
 	ctx := context.Background()
@@ -77,6 +79,7 @@ func TestLoginNeedsAWrapperManager(t *testing.T) {
 }
 
 func TestLoginOfAnUnreachableWrapperIsNotUnsupported(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.NotFoundHandler())
 	address := srv.URL
 	srv.Close()
@@ -92,6 +95,7 @@ func TestLoginOfAnUnreachableWrapperIsNotUnsupported(t *testing.T) {
 }
 
 func TestLoginWithoutTwoStep(t *testing.T) {
+	t.Parallel()
 	m := &fakeWrapper{}
 	c := newTestClient(t, m)
 	got, err := c.StartLogin(context.Background(), testUser, testPassword)
@@ -108,6 +112,7 @@ func TestLoginWithoutTwoStep(t *testing.T) {
 }
 
 func TestLoginWithTwoStepResendsThePasswordWithTheCode(t *testing.T) {
+	t.Parallel()
 	m := &fakeWrapper{needsCode: true}
 	c := newTestClient(t, m)
 	ctx := context.Background()
@@ -138,6 +143,7 @@ func TestLoginWithTwoStepResendsThePasswordWithTheCode(t *testing.T) {
 }
 
 func TestWrongCodeEndsTheLogin(t *testing.T) {
+	t.Parallel()
 	m := &fakeWrapper{needsCode: true}
 	c := newTestClient(t, m)
 	ctx := context.Background()
@@ -157,6 +163,7 @@ func TestWrongCodeEndsTheLogin(t *testing.T) {
 }
 
 func TestANewLoginReplacesOneWaitingForItsCode(t *testing.T) {
+	t.Parallel()
 	m := &fakeWrapper{needsCode: true}
 	c := newTestClient(t, m)
 	ctx := context.Background()
@@ -181,6 +188,7 @@ func TestANewLoginReplacesOneWaitingForItsCode(t *testing.T) {
 }
 
 func TestALoginWhileACodeIsVerifiedIsPending(t *testing.T) {
+	t.Parallel()
 	m := &fakeWrapper{needsCode: true, hold: make(chan struct{})}
 	c := newTestClient(t, m)
 	ctx := context.Background()
@@ -204,6 +212,7 @@ func TestALoginWhileACodeIsVerifiedIsPending(t *testing.T) {
 }
 
 func TestACanceledLoginFreesTheAccount(t *testing.T) {
+	t.Parallel()
 	m := &fakeWrapper{stall: make(chan struct{})}
 	c := newTestClient(t, m)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -234,6 +243,7 @@ func TestACanceledLoginFreesTheAccount(t *testing.T) {
 }
 
 func TestCodeSubmittedTwiceAtOnceIsBusy(t *testing.T) {
+	t.Parallel()
 	m := &fakeWrapper{needsCode: true, hold: make(chan struct{})}
 	c := newTestClient(t, m)
 	ctx := context.Background()
@@ -257,6 +267,7 @@ func TestCodeSubmittedTwiceAtOnceIsBusy(t *testing.T) {
 }
 
 func TestLoginFailuresMapToPackageErrors(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		reply [2]any
@@ -281,6 +292,7 @@ func TestLoginFailuresMapToPackageErrors(t *testing.T) {
 }
 
 func TestConnectionDroppedMidLoginIsATimeout(t *testing.T) {
+	t.Parallel()
 	// wrapper-manager closes the connection without a reply once a request has
 	// run 60 seconds, even when the login then succeeds.
 	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -301,6 +313,7 @@ func TestConnectionDroppedMidLoginIsATimeout(t *testing.T) {
 }
 
 func TestLogout(t *testing.T) {
+	t.Parallel()
 	m := &fakeWrapper{accounts: map[string]bool{testUser: true}}
 	c := newTestClient(t, m)
 	ctx := context.Background()

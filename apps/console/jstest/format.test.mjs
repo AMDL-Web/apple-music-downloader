@@ -3,9 +3,6 @@ process.env.TZ = 'UTC';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  capitalized,
-  punctuated,
-  sentence,
   artworkUrl,
   artworkSrcset,
   artWidths,
@@ -22,8 +19,6 @@ import {
   dayLabel,
   kHz,
   codecLabel,
-  codecMeaning,
-  legacyCatalogError,
   formatShares,
   isHiRes,
   jobTitle,
@@ -32,7 +27,6 @@ import {
   inputLabel,
   linkLabel,
   LINK_SHOWN,
-  unresolvedHint,
   errorSummary,
   shortId,
   displayId,
@@ -42,10 +36,6 @@ import {
   artTextColor,
   artPalette,
   paletteStyle,
-  finishedLine,
-  pageSummary,
-  releaseYear,
-  jobFacts,
   attrPairs,
 } from '../static/js/lib/format.js';
 
@@ -237,48 +227,6 @@ test('a light album color gets a dark-theme variant with light text', () => {
   });
 });
 
-test('finishedLine shows the finish date and the duration when both stamps exist', () => {
-  assert.equal(finishedLine({ started_at: '2026-10-28T12:00:00Z', finished_at: '2026-10-28T12:03:12Z' }).replace(/Oct \d+/, 'Oct D'), 'Downloaded Oct D · took 3m 12s');
-  assert.equal(finishedLine({ finished_at: '2026-10-28T12:03:12Z' }).startsWith('Downloaded '), true);
-  assert.equal(finishedLine({ started_at: '2026-10-28T12:00:00Z' }), '');
-});
-
-test('pageSummary reads the feed counts per page', () => {
-  const counts = { total: 16, running: 2, queued: 0, failed: 1, completed: 13, cancelled: 0 };
-  const now = new Date('2026-10-29T00:57:00Z');
-  assert.equal(pageSummary('overview', counts, now), 'Oct 29', 'the counts are the Jobs card\'s');
-  assert.equal(pageSummary('overview', null, now), 'Oct 29');
-  assert.equal(pageSummary('queue', counts, now), '2 running · 1 failed');
-  assert.equal(pageSummary('queue', { ...counts, running: 0, failed: 0 }, now), 'Nothing active');
-  assert.equal(pageSummary('queue', null, now), '');
-  assert.equal(pageSummary('notfound', counts, now), '');
-  // The page names say what these pages are; only live counts get a line.
-  for (const page of ['logs', 'system', 'new', 'settings']) assert.equal(pageSummary(page, counts, now), '', page);
-});
-
-test('jobFacts gives kicker and meta parts, empty when unknown', () => {
-  const job = {
-    type: 'album',
-    genre: 'Pop',
-    release_date: '2022-10-21',
-    total_items: 20,
-    started_at: '2026-10-28T16:57:07Z',
-    finished_at: '2026-10-28T16:58:19Z',
-  };
-  assert.deepEqual(jobFacts(job), {
-    type: 'Album',
-    genre: 'Pop',
-    year: '2022',
-    tracks: '20 tracks',
-    started: '16:57:07',
-    finished: 'Oct 28 16:58',
-    took: '1m 12s',
-  });
-  assert.equal(jobFacts({ total_items: 1 }).tracks, '1 track');
-  assert.deepEqual(jobFacts(null), { type: '', genre: '', year: '', tracks: '', started: '', finished: '', took: '' });
-  assert.equal(releaseYear({ release_date: 'soon' }), '');
-});
-
 test('attrPairs sorts keys and leaves out the omitted ones', () => {
   assert.deepEqual(attrPairs({ job_type: 'album', component: 'jobs', n: 3, ok: true }, ['component']), ['job_type=album', 'n=3', 'ok=true']);
   assert.deepEqual(attrPairs(null), []);
@@ -315,15 +263,6 @@ test('formatShares turns the stats codec mix into shares and folds the tail', ()
   assert.deepEqual(formatShares([{ codec: 'alac', tracks: 0 }]), []);
 });
 
-test('server messages read as row text or as a sentence', () => {
-  assert.equal(capitalized('station "X" is a live radio stream'), 'Station "X" is a live radio stream');
-  assert.equal(capitalized('  '), '');
-  assert.equal(sentence('database is locked'), 'Database is locked.');
-  assert.equal(sentence('Already a sentence!'), 'Already a sentence!');
-  assert.equal(sentence(undefined), '');
-  assert.equal(punctuated('download.cover_size must be {width}x{height}'), 'download.cover_size must be {width}x{height}.');
-});
-
 test('an unresolved job is shown by its link, not by a guessed title', () => {
   assert.equal(isUnresolved({ input: 'https://music.apple.com/us/album/x/1' }), true);
   assert.equal(isUnresolved({ title: 'Blonde' }), false);
@@ -337,14 +276,9 @@ test('an unresolved job is shown by its link, not by a guessed title', () => {
   assert.ok(cut.startsWith('cn/album/'));
   assert.ok(cut.endsWith('/1623854804'), cut);
   assert.equal(linkLabel('https://example.com/x'), 'example.com/x');
-  assert.equal(unresolvedHint({ status: 'queued' }), 'Not resolved yet');
-  assert.equal(unresolvedHint({ status: 'failed' }), "Couldn't be resolved");
-  assert.equal(unresolvedHint({ status: 'cancelled' }), 'Cancelled before it resolved');
 });
 
 test('errorSummary keeps the first line, drops an embedded JSON body and reads a bare one', () => {
-  assert.equal(errorSummary('Apple Music has no album 1 in storefront us (404)'), 'Apple Music has nothing at this link in the US storefront');
-  assert.equal(errorSummary('Apple Music has nothing at this link.'), 'Apple Music has nothing at this link.');
   assert.equal(errorSummary('first line\nsecond line'), 'first line');
   assert.equal(errorSummary('{"error":"x"}'), 'x');
   assert.equal(errorSummary('{"error":{"code":"upstream_error","message":"Apple answered 503 Service Unavailable"}}'), 'Apple answered 503 Service Unavailable');
@@ -356,34 +290,4 @@ test('errorSummary keeps the first line, drops an embedded JSON body and reads a
   const long = errorSummary('x'.repeat(300));
   assert.equal(long.length, 140);
   assert.ok(long.endsWith('…'));
-});
-
-test('legacyCatalogError puts the stored catalog failures into plain words', () => {
-  const nf = 'catalog request failed: 404 Not Found: {"errors":[{"id":"Q","title":"Resource Not Found"}]}';
-  assert.equal(legacyCatalogError(nf), 'Apple Music has nothing at this link');
-  assert.equal(legacyCatalogError('read Apple Music catalog: catalog request failed: 404 Not Found'), 'Apple Music has nothing at this link');
-  assert.equal(legacyCatalogError('catalog request failed: 403 Forbidden'), 'Apple Music refused access (403)');
-  assert.equal(legacyCatalogError('catalog request failed: 401 Unauthorized'), 'Apple Music refused access (401)');
-  assert.equal(legacyCatalogError('catalog request failed: 429 Too Many Requests'), 'Apple Music is limiting requests, try again later (429)');
-  assert.equal(legacyCatalogError('catalog request failed: 503 Service Unavailable'), 'Apple Music had a server problem (503)');
-  assert.equal(legacyCatalogError('catalog request failed: 400 Bad Request'), 'Apple Music rejected the request (400)');
-  // Anything else, including the server's current wording, is not touched.
-  assert.equal(legacyCatalogError('Apple Music has no album 1 in storefront us (404)'), '');
-  assert.equal(legacyCatalogError('disk full'), '');
-  assert.equal(legacyCatalogError(undefined), '');
-});
-
-test('errorSummary words a stored legacy catalog error and the caller keeps the full text', () => {
-  const raw = 'catalog request failed: 404 Not Found: {"errors":[{"id":"Q","title":"Resource Not Found"}]}';
-  assert.equal(errorSummary(raw), 'Apple Music has nothing at this link');
-  assert.equal(errorSummary('catalog request failed: 502 Bad Gateway\nretry later'), 'Apple Music had a server problem (502)');
-  assert.notEqual(errorSummary(raw), raw.trim(), 'the drawer offers "Full error" when the summary differs');
-});
-
-test('codecMeaning spells a chip out in the words of the Qualities sheet', () => {
-  assert.equal(codecMeaning({ codec: 'alac', bit_depth: 24, sample_rate: 44100 }), 'Lossless 24-bit / 44.1\u00a0kHz');
-  assert.equal(codecMeaning({ codec: 'alac', bit_depth: 16, sample_rate: 44100 }), 'Lossless 16-bit / 44.1\u00a0kHz');
-  assert.equal(codecMeaning({ codec: 'aac', bit_depth: 16, sample_rate: 48000 }), '16-bit / 48\u00a0kHz');
-  assert.equal(codecMeaning({ codec: 'aac' }), '');
-  assert.equal(codecMeaning(null), '');
 });

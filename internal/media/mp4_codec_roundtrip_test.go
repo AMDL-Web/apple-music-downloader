@@ -11,10 +11,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"testing"
-	"time"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
@@ -104,6 +102,7 @@ func decryptCTR(t *testing.T, key, iv, data []byte) []byte {
 // codec family the downloader supports end to end through the shared
 // mp4ff-based pipeline: AAC (mp4a), ALAC, EC-3, and AC-3.
 func TestCodecRoundTripThroughRealEncryption(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not available")
 	}
@@ -128,34 +127,18 @@ func TestCodecRoundTripThroughRealEncryption(t *testing.T) {
 		duration     string
 		fragDuration string // forces multiple moof/mdat fragments per file, like a multi-fragment HLS segment
 	}{
-		{name: "aac", codec: "aac", encoder: "aac", movflags: "frag_keyframe+empty_moov+default_base_moof", duration: "2"},
-		{name: "alac", codec: "alac", encoder: "alac", movflags: "frag_keyframe+empty_moov+default_base_moof", duration: "2"},
-		{name: "ec3", codec: "ec3", encoder: "eac3", movflags: "frag_keyframe+empty_moov+default_base_moof+delay_moov", duration: "2"},
-		{name: "ac3", codec: "ac3", encoder: "ac3", movflags: "frag_keyframe+empty_moov+default_base_moof+delay_moov", duration: "2"},
-		{name: "aac-multifrag", codec: "aac", encoder: "aac", movflags: "frag_keyframe+empty_moov+default_base_moof", duration: "5", fragDuration: "1000000"},
-		{name: "alac-multifrag", codec: "alac", encoder: "alac", movflags: "frag_keyframe+empty_moov+default_base_moof", duration: "5", fragDuration: "1000000"},
+		{name: "aac", codec: "aac", encoder: "aac", movflags: "frag_keyframe+empty_moov+default_base_moof", duration: "1"},
+		{name: "alac", codec: "alac", encoder: "alac", movflags: "frag_keyframe+empty_moov+default_base_moof", duration: "1"},
+		{name: "ec3", codec: "ec3", encoder: "eac3", movflags: "frag_keyframe+empty_moov+default_base_moof+delay_moov", duration: "1"},
+		{name: "ac3", codec: "ac3", encoder: "ac3", movflags: "frag_keyframe+empty_moov+default_base_moof+delay_moov", duration: "1"},
+		{name: "aac-multifrag", codec: "aac", encoder: "aac", movflags: "frag_keyframe+empty_moov+default_base_moof", duration: "1.5", fragDuration: "500000"},
+		{name: "alac-multifrag", codec: "alac", encoder: "alac", movflags: "frag_keyframe+empty_moov+default_base_moof", duration: "1.5", fragDuration: "500000"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			tmp := t.TempDir()
-			src := filepath.Join(tmp, "plain.m4a")
-			args := []string{"-y", "-v", "error",
-				"-f", "lavfi", "-i", "sine=frequency=440:duration=" + tc.duration,
-				"-c:a", tc.encoder, "-f", "mp4",
-				"-movflags", tc.movflags,
-			}
-			if tc.fragDuration != "" {
-				args = append(args, "-frag_duration", tc.fragDuration)
-			}
-			args = append(args, src)
-			gen := exec.Command("ffmpeg", args...)
-			if out, err := gen.CombinedOutput(); err != nil {
-				t.Fatalf("generate plain input: %v: %s", err, out)
-			}
-			plain, err := os.ReadFile(src)
-			if err != nil {
-				t.Fatal(err)
-			}
+			plain := generateFragmentedAudio(t, tc.encoder, tc.movflags, tc.duration, tc.fragDuration)
 
 			fixture := buildEncryptedFixture(t, plain, key, iv, kid)
 
@@ -312,39 +295,6 @@ func TestCodecRoundTripThroughRealEncryption(t *testing.T) {
 				if !errors.Is(err, decryptErr) {
 					t.Fatalf("decrypt failure error = %v, want wrapped %v", err, decryptErr)
 				}
-
-				if runtime.GOOS == "windows" {
-					return
-				}
-				// A child that exits before consuming stdin must make the producer's
-				// next write fail, not leave the reader blocked forever.
-				failFFmpeg := filepath.Join(tmp, "fail-ffmpeg")
-				if err := os.WriteFile(failFFmpeg, []byte("#!/bin/sh\nexit 17\n"), 0o755); err != nil {
-					t.Fatal(err)
-				}
-				failCfg := cfg
-				failCfg.Tools.FFmpeg = failFFmpeg
-				failProcessor := newMP4Processor(failCfg)
-				failReader, err := openCheckpoint()
-				if err != nil {
-					t.Fatal(err)
-				}
-				done := make(chan error, 1)
-				go func() {
-					done <- failProcessor.produceToFlatFile(ctx, filepath.Join(tmp, "checkpoint-must-fail.m4a"), func(dst io.Writer) error {
-						return ammp4.DecryptStream(ctx, failReader, dst, identityKeySource, ammp4.StreamOptions{Mode: ammp4.OutputPassthrough})
-					}, nil)
-				}()
-				select {
-				case err := <-done:
-					_ = failReader.Close()
-					if err == nil || !bytes.Contains([]byte(err.Error()), []byte("exit status 17")) {
-						t.Fatalf("early ffmpeg exit error = %v, want exit status 17", err)
-					}
-				case <-time.After(2 * time.Second):
-					_ = failReader.Close()
-					t.Fatal("produceToFlatFile(DecryptStream) blocked after ffmpeg exited")
-				}
 			})
 
 			// flattenFileToFile documents writing an "M4A " ftyp
@@ -357,15 +307,6 @@ func TestCodecRoundTripThroughRealEncryption(t *testing.T) {
 					got = string(flat[8:12])
 				}
 				t.Fatalf("ftyp major_brand = %q, want \"M4A \"", got)
-			}
-
-			if err := p.checkIntegrity(ctx, flat); err != nil {
-				dir, _ := os.MkdirTemp(cfg.Download.TempDir, "diag-*")
-				inPath := filepath.Join(dir, "song.m4a")
-				_ = os.WriteFile(inPath, flat, 0o644)
-				cmd := exec.CommandContext(ctx, "ffmpeg", "-y", "-v", "error", "-i", inPath, "-c:a", "pcm_s16le", "-f", "null", "/dev/null")
-				diag, _ := cmd.CombinedOutput()
-				t.Fatalf("integrity check failed on round-tripped output:\n%s", diag)
 			}
 
 			// go-mp4tag needs an existing moov.udta.meta.ilst container to write

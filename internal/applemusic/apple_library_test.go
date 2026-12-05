@@ -11,6 +11,7 @@ import (
 // The samples below are small hand-written trims of /v1/me/library responses:
 // only the fields mapLibraryItem reads, in the shapes amp-api sends them.
 func TestMapLibraryItem(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		sample string
@@ -109,6 +110,7 @@ func TestMapLibraryItem(t *testing.T) {
 }
 
 func TestLibraryItemsReadsAPageAndAsksForTheCatalogOfAlbumsAndArtists(t *testing.T) {
+	t.Parallel()
 	var last *http.Request
 	client, _, _ := playbackClient(t, func(req *http.Request) *http.Response {
 		last = req

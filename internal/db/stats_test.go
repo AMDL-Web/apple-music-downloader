@@ -11,6 +11,7 @@ import (
 )
 
 func TestStats(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	ctx := context.Background()
 	at := func(s string) time.Time {
@@ -104,6 +105,7 @@ func TestStats(t *testing.T) {
 }
 
 func TestStatsEmptyStore(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.FixedZone("UTC+9", 9*3600))
 	got, err := store.Stats(context.Background(), now, 3)
@@ -125,6 +127,7 @@ func TestStatsEmptyStore(t *testing.T) {
 }
 
 func TestStatsWindowQueriesUseTypeCreatedIndex(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	for name, q := range map[string]struct {
 		sql  string

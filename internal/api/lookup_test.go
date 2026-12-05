@@ -39,6 +39,7 @@ func decodeLookup(t *testing.T, body []byte) map[string]any {
 var palette = applemusic.ArtworkColors{BgColor: "101010", TextColor1: "f1f1f1", TextColor2: "e2e2e2", TextColor3: "d3d3d3", TextColor4: "c4c4c4"}
 
 func TestLookupAlbumReturnsLinkAndJobRowMetadata(t *testing.T) {
+	t.Parallel()
 	catalog := &fakeCatalog{t: t, album: &applemusic.Collection{
 		ID: "1463409338", Name: "IGOR", Artist: "Tyler, The Creator", ArtistURL: "https://music.apple.com/us/artist/420368335",
 		ArtworkURL: "https://is1.mzstatic.com/a/{w}x{h}bb.jpg", ArtworkColors: palette,
@@ -70,6 +71,7 @@ func TestLookupAlbumReturnsLinkAndJobRowMetadata(t *testing.T) {
 // An album link with ?i= follows catalog.album_track_url_mode like a
 // submission, and reports the track either way.
 func TestLookupAlbumTrackLinkFollowsTrackMode(t *testing.T) {
+	t.Parallel()
 	const link = "https://music.apple.com/us/album/igor/1463409338?i=1463409349"
 	song := &applemusic.Song{
 		ID: "1463409349", Name: "EARFQUAKE", ArtistName: "Tyler, The Creator", AlbumName: "IGOR", AlbumID: "1463409338",
@@ -106,6 +108,7 @@ func TestLookupAlbumTrackLinkFollowsTrackMode(t *testing.T) {
 // A lookup reads private playlist covers with the wrapper's token and never
 // echoes it.
 func TestLookupPlaylistUsesTheWrapperTokenButNeverEchoesIt(t *testing.T) {
+	t.Parallel()
 	secret := strings.Repeat("S", 200)
 	playlist := &applemusic.Collection{Name: "Mix", Artist: "Apple Music Hip-Hop", ArtworkURL: "pl-art", Tracks: make([]applemusic.Song, 50)}
 	catalog := &fakeCatalog{t: t, playlist: playlist}
@@ -138,6 +141,7 @@ func TestLookupPlaylistUsesTheWrapperTokenButNeverEchoesIt(t *testing.T) {
 // download is, so a us link on a cn account previews the cn release; the
 // response keeps the link's storefront. A station is read in its own.
 func TestLookupReadsInTheAccountStorefront(t *testing.T) {
+	t.Parallel()
 	catalog := &fakeCatalog{t: t, album: &applemusic.Collection{ID: "1463409338", Name: "IGOR", Tracks: make([]applemusic.Song, 9)},
 		station: &applemusic.StationInfo{Name: "Chill Station", Format: "tracks"}}
 	cfg := config.Default()
@@ -156,6 +160,7 @@ func TestLookupReadsInTheAccountStorefront(t *testing.T) {
 }
 
 func TestLookupStationAndArtist(t *testing.T) {
+	t.Parallel()
 	station := &fakeCatalog{t: t, station: &applemusic.StationInfo{Name: "Chill Station", ArtworkURL: "st-art", Format: "tracks"}}
 	recorder := requestJSON(t, newLookupServer(t, station, nil), http.MethodPost, "/api/v1/lookup",
 		`{"url":"https://music.apple.com/us/station/chill/ra.123"}`)
@@ -180,6 +185,7 @@ func TestLookupStationAndArtist(t *testing.T) {
 }
 
 func TestLookupRejectsLinksItCannotDownload(t *testing.T) {
+	t.Parallel()
 	catalog := &fakeCatalog{t: t}
 	handler := newLookupServer(t, catalog, nil)
 	recorder := requestJSON(t, handler, http.MethodPost, "/api/v1/lookup",
@@ -205,6 +211,7 @@ func TestLookupRejectsLinksItCannotDownload(t *testing.T) {
 }
 
 func TestLookupCatalogFailures(t *testing.T) {
+	t.Parallel()
 	const link = `{"url":"https://music.apple.com/us/album/igor/1463409338"}`
 	upstream := &fakeCatalog{t: t, err: errors.New("catalog request failed: 500 Internal Server Error")}
 	recorder := requestJSON(t, newLookupServer(t, upstream, nil), http.MethodPost, "/api/v1/lookup", link)
@@ -216,6 +223,7 @@ func TestLookupCatalogFailures(t *testing.T) {
 }
 
 func TestLookupMissingIDIsNotFoundAndNoWarning(t *testing.T) {
+	t.Parallel()
 	const link = `{"url":"https://music.apple.com/us/album/igor/1463409338"}`
 	for _, tt := range []struct {
 		err      error
@@ -262,6 +270,7 @@ func (rateLimitedError) RateLimited() bool           { return true }
 func (e rateLimitedError) RetryDelay() time.Duration { return e.delay }
 
 func TestCatalogRateLimitReturns429AndRetryAfter(t *testing.T) {
+	t.Parallel()
 	t.Run("lookup with Retry-After", func(t *testing.T) {
 		srv := newLookupServer(t, &fakeCatalog{t: t, err: fmt.Errorf("wrap: %w", rateLimitedError{delay: 1500 * time.Millisecond})}, nil)
 		recorder := requestJSON(t, srv, http.MethodPost, "/api/v1/lookup", `{"url":"https://music.apple.com/us/album/igor/1463409338"}`)
@@ -282,6 +291,7 @@ func TestCatalogRateLimitReturns429AndRetryAfter(t *testing.T) {
 }
 
 func TestLookupISRCResolvesPrimarySongAndRejectsInvalidOrMissing(t *testing.T) {
+	t.Parallel()
 	song := applemusic.Song{
 		ID: "1445304939", Name: "Cut To The Feeling", ArtistName: "Carly Rae Jepsen", ArtistID: "284363062",
 		ArtistURL: "https://music.apple.com/us/artist/carly-rae-jepsen/284363062",

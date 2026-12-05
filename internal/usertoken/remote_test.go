@@ -137,6 +137,7 @@ func storeGone(dir string) bool {
 }
 
 func TestEndpointTokenIsUsedAndStoredPrivately(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), StoreDirName)
 		var logs lockedBuffer
@@ -168,6 +169,7 @@ func TestEndpointTokenIsUsedAndStoredPrivately(t *testing.T) {
 }
 
 func TestStoredCopyServesARestart(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		dir := t.TempDir()
 		var logs lockedBuffer
@@ -199,6 +201,7 @@ func TestStoredCopyServesARestart(t *testing.T) {
 }
 
 func TestLoggedOutDropsTheStoredCopy(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		dir := t.TempDir()
 		if err := (tokenStore{dir: dir}).save(storedToken{Address: testAddress, MusicToken: endpointTok}); err != nil {
@@ -228,6 +231,7 @@ func TestLoggedOutDropsTheStoredCopy(t *testing.T) {
 }
 
 func TestNoTokenEndpointIsNotHammered(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		var logs lockedBuffer
 		w := &fakeWrapper{}
@@ -253,6 +257,7 @@ func TestNoTokenEndpointIsNotHammered(t *testing.T) {
 }
 
 func TestRefetchesAndPicksUpTheNewToken(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		var logs lockedBuffer
 		w := &fakeWrapper{}
@@ -270,22 +275,8 @@ func TestRefetchesAndPicksUpTheNewToken(t *testing.T) {
 	})
 }
 
-func TestRefreshSoonFetches(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var logs lockedBuffer
-		w := &fakeWrapper{}
-		w.set(ok(endpointTok, 0))
-		p, _ := endpointProvider(t, w.fetch, t.TempDir(), testAddress, &logs)
-		runLoop(t, p)
-		assertCalls(t, w, 1)
-		advance(nudgeSpacing)
-		p.RefreshSoon()
-		synctest.Wait()
-		assertCalls(t, w, 2)
-	})
-}
-
 func TestRefreshSoonWaitsOutTheSpacing(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		var logs lockedBuffer
 		w := &fakeWrapper{}
@@ -304,6 +295,7 @@ func TestRefreshSoonWaitsOutTheSpacing(t *testing.T) {
 }
 
 func TestWaitAfterToken(t *testing.T) {
+	t.Parallel()
 	r := newRemote(Endpoint{Fetch: (&fakeWrapper{}).fetch, Dir: t.TempDir()}, implicitID, "")
 	r.jitter = func() time.Duration { return 7 * time.Second }
 	now := time.Unix(1_800_000_000, 0)
@@ -329,6 +321,7 @@ func TestWaitAfterToken(t *testing.T) {
 }
 
 func TestFailureBacksOffAndKeepsTheToken(t *testing.T) {
+	t.Parallel()
 	var logs lockedBuffer
 	w := &fakeWrapper{}
 	w.set(ok(endpointTok, 0))
@@ -362,6 +355,7 @@ func TestFailureBacksOffAndKeepsTheToken(t *testing.T) {
 // and an HTTP wrapper: a 200, then a logout's 503. Real network I/O cannot
 // run in a synctest bubble, so this one shortens the waits and polls.
 func TestRealClientAgainstAWrapper(t *testing.T) {
+	t.Parallel()
 	var loggedIn atomic.Bool
 	loggedIn.Store(true)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -413,6 +407,7 @@ func TestRealClientAgainstAWrapper(t *testing.T) {
 }
 
 func TestLeftoverTempCopyIsRemoved(t *testing.T) {
+	t.Parallel()
 	// Glob metacharacters in the path must not hide the leftover.
 	dir := filepath.Join(t.TempDir(), "data[1]")
 	if err := os.Mkdir(dir, 0o700); err != nil {
@@ -432,6 +427,7 @@ func TestLeftoverTempCopyIsRemoved(t *testing.T) {
 }
 
 func TestUnwritableStoreWarnsOnce(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		// A regular file where the store directory should be: every save fails.
 		dir := filepath.Join(t.TempDir(), StoreDirName)

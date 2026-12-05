@@ -20,6 +20,7 @@ func writeFullConfig(t *testing.T, path string, cfg Config) {
 }
 
 func TestEnsureFileBootstrapsFromCombinedExample(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
 
@@ -71,6 +72,7 @@ func TestEnsureFileBootstrapsFromCombinedExample(t *testing.T) {
 // A 1.x runtime.yaml next to config.yaml is neither merged nor moved: its
 // values never reach the config, and the file is left for the operator.
 func TestEnsureFileIgnoresLegacyRuntimeFile(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "config.yaml")
 	runtimePath := filepath.Join(dir, "runtime.yaml")
@@ -94,6 +96,7 @@ func TestEnsureFileIgnoresLegacyRuntimeFile(t *testing.T) {
 }
 
 func TestSaveConfigRoundTripUsesOwnerOnlyPermissions(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(path, []byte("old"), 0o644); err != nil {
 		t.Fatal(err)
@@ -133,6 +136,7 @@ func TestSaveConfigRoundTripUsesOwnerOnlyPermissions(t *testing.T) {
 }
 
 func TestSaveConfigUsesRandomAtomicTempFile(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
 	victim := filepath.Join(dir, "victim.txt")
@@ -153,6 +157,7 @@ func TestSaveConfigUsesRandomAtomicTempFile(t *testing.T) {
 // A save writes the runtime and restart fields; file-only fields keep their
 // value on disk, and only runtime fields reach the running snapshot.
 func TestStoreUpdateAndSaveKeepsFileOnlyFieldsOnDisk(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	disk := Default()
 	disk.Server.Listen = "127.0.0.1:19000"
@@ -194,6 +199,7 @@ func TestStoreUpdateAndSaveKeepsFileOnlyFieldsOnDisk(t *testing.T) {
 }
 
 func TestStoreReloadAppliesOnlyRuntimeFieldsAndKeepsLastGoodSnapshot(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	base := Default()
 	base.Wrapper.Address = "http://running-wrapper:12340"
@@ -234,6 +240,7 @@ func TestStoreReloadAppliesOnlyRuntimeFieldsAndKeepsLastGoodSnapshot(t *testing.
 }
 
 func TestStoreReloadResetsDeletedRuntimeKeysButNotStartupFields(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	base := Default()
 	base.Server.Listen = "127.0.0.1:19999"
@@ -262,6 +269,7 @@ func TestStoreReloadResetsDeletedRuntimeKeysButNotStartupFields(t *testing.T) {
 // last reload survives (runtime fields become live, restart and file-only fields stay
 // pending on disk) instead of being overwritten by the stale snapshot.
 func TestStoreUpdateAndSaveKeepsHandEditsMadeSinceLastReload(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	base := Default()
 	writeFullConfig(t, path, base)
@@ -309,6 +317,7 @@ func TestStoreUpdateAndSaveKeepsHandEditsMadeSinceLastReload(t *testing.T) {
 // An invalid hand edit makes PUT fail before mutate runs, leaving the file
 // (so the operator can fix it) and the running snapshot as they were.
 func TestStoreUpdateAndSaveRejectsInvalidFileWithoutChanges(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	store := NewFileStore(Default(), path)
 	broken := []byte("download:\n  cover_format: webp\n")
@@ -332,6 +341,7 @@ func TestStoreUpdateAndSaveRejectsInvalidFileWithoutChanges(t *testing.T) {
 }
 
 func TestStoreUpdateAndSaveRecreatesMissingFile(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	store := NewFileStore(Default(), path)
 	if _, err := store.UpdateAndSave(func(current Config) (Config, error) {
@@ -356,6 +366,7 @@ func TestStoreUpdateAndSaveRecreatesMissingFile(t *testing.T) {
 }
 
 func TestStoreConcurrentUpdatesMergeSerially(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	writeFullConfig(t, path, Default())
 	store := NewFileStore(Default(), path)
@@ -405,6 +416,7 @@ func TestStoreConcurrentUpdatesMergeSerially(t *testing.T) {
 }
 
 func TestStoreUpdateErrorLeavesSnapshotAndFileUntouched(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	writeFullConfig(t, path, Default())
 	before, _ := os.ReadFile(path)
@@ -427,6 +439,7 @@ const examplePath = "../../configs/config.example.yaml"
 
 // The embedded example is the shipped file and creates a config that loads.
 func TestEnsureFileFromEmbeddedExample(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "configs", "config.yaml")
 	if boot, err := EnsureFile(path, configs.Example); err != nil || !boot.Created {
 		t.Fatalf("bootstrap = (%+v, %v), want created", boot, err)

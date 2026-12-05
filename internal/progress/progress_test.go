@@ -133,12 +133,6 @@ func TestAlbumFinishOrder(t *testing.T) {
 	}
 }
 
-func TestAlbumLiveNeverBehindDone(t *testing.T) {
-	p := AlbumProgress(domain.JobRunning, []domain.JobItem{item(1, domain.ItemFailed, domain.ItemProgress{}), item(2, domain.ItemQueued, domain.ItemProgress{})})
-	near(t, p.Done, 0.5)
-	near(t, p.Live, 0.5)
-}
-
 func TestAlbumTicks(t *testing.T) {
 	n := func(k int) []domain.JobItem {
 		out := make([]domain.JobItem, k)

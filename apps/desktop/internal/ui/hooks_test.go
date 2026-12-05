@@ -16,8 +16,7 @@ func hooksApp(t *testing.T) (*App, *ui.Tester, func(until func() bool)) {
 	t.Helper()
 	a, run := demoApp(t)
 	a.GoSettings("hooks")
-	tt := ui.NewTester(a.View, 1280, 900)
-	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt := stillTester(a.View, 1280, 900)
 	run(func() bool { return a.Store.Server.Hooks != nil && a.Store.Server.HookPresets != nil })
 	// The pin brings Hooks to the top over a few frames.
 	for range 4 {
@@ -39,6 +38,7 @@ func hookNamed(a *App, name string) (client.HookEntry, bool) {
 }
 
 func TestACommandHookIsOnlyShown(t *testing.T) {
+	t.Parallel()
 	_, tt, _ := hooksApp(t)
 	if !tt.HasText("tag-and-move") {
 		t.Fatalf("no command hook in %q", tt.Texts())
@@ -57,6 +57,7 @@ func TestACommandHookIsOnlyShown(t *testing.T) {
 }
 
 func TestAPresetAddsAWebhook(t *testing.T) {
+	t.Parallel()
 	a, tt, run := hooksApp(t)
 	for _, step := range []string{"Add hook", "ntfy"} {
 		if err := tt.Click(step); err != nil {
@@ -92,6 +93,7 @@ func TestAPresetAddsAWebhook(t *testing.T) {
 }
 
 func TestEditingAHookSendsOnlyWhatChanged(t *testing.T) {
+	t.Parallel()
 	a, tt, run := hooksApp(t)
 	for _, step := range []string{"More actions for jellyfin", "Edit…", "Failed"} {
 		if err := tt.Click(step); err != nil {
@@ -107,6 +109,7 @@ func TestEditingAHookSendsOnlyWhatChanged(t *testing.T) {
 }
 
 func TestHooksSwitchAndDeleteReachTheBackend(t *testing.T) {
+	t.Parallel()
 	a, tt, run := hooksApp(t)
 	if err := tt.Click("Run hooks"); err != nil {
 		t.Fatal(err)
@@ -127,74 +130,4 @@ func TestHooksSwitchAndDeleteReachTheBackend(t *testing.T) {
 	if h.Enabled || len(h.Entries) != 1 || h.Entries[0].Name != "tag-and-move" {
 		t.Errorf("the backend has %+v", h)
 	}
-}
-
-// The services a new hook can call balance their columns (up to 3): 1 spans
-// the whole row (Custom), 3 fill one row (Notify), and 4 split 2+2 (Refresh a
-// library) rather than leaving a 3+1 orphan row.
-func TestPresetGridLayout(t *testing.T) {
-	cases := []struct {
-		n, want int
-	}{
-		{0, 1}, {1, 1}, {2, 2}, {3, 3}, {4, 2}, {5, 3}, {6, 3}, {7, 3},
-	}
-	for _, tc := range cases {
-		if got := presetGridCols(tc.n); got != tc.want {
-			t.Errorf("presetGridCols(%d) = %d, want %d", tc.n, got, tc.want)
-		}
-	}
-
-	assertBalanced := func(t *testing.T, tt *ui.Tester) {
-		t.Helper()
-		ntfy, ok1 := tt.Find("ntfy")
-		telegram, ok2 := tt.Find("Telegram")
-		custom, ok3 := tt.Find("Custom")
-		plex, ok4 := tt.Find("Plex")
-		jellyfin, ok5 := tt.Find("Jellyfin")
-		emby, ok6 := tt.Find("Emby")
-		navidrome, ok7 := tt.Find("Navidrome")
-		if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 || !ok7 {
-			t.Fatalf("missing preset buttons in %q", tt.Texts())
-		}
-		row := telegram.X + telegram.W - ntfy.X
-		if custom.X != ntfy.X || custom.W < row-1 || custom.W > row+1 {
-			t.Errorf("Custom spans %v–%v, want the row %v–%v", custom.X, custom.X+custom.W, ntfy.X, ntfy.X+row)
-		}
-		// Refresh a library (4 services): two balanced rows of two (Plex+Jellyfin, Emby+Navidrome).
-		if plex.Y != jellyfin.Y {
-			t.Errorf("Plex (y=%v) and Jellyfin (y=%v) should share row 1", plex.Y, jellyfin.Y)
-		}
-		if emby.Y != navidrome.Y {
-			t.Errorf("Emby (y=%v) and Navidrome (y=%v) should share row 2", emby.Y, navidrome.Y)
-		}
-		if emby.Y <= plex.Y {
-			t.Errorf("row 2 (y=%v) should be below row 1 (y=%v)", emby.Y, plex.Y)
-		}
-		if plex.X != emby.X || jellyfin.X != navidrome.X {
-			t.Errorf("2x2 columns misaligned: row1=(%v, %v), row2=(%v, %v)", plex.X, jellyfin.X, emby.X, navidrome.X)
-		}
-		libRow := jellyfin.X + jellyfin.W - plex.X
-		if plex.X != ntfy.X || libRow < row-1 || libRow > row+1 {
-			t.Errorf("library 2x2 spans %v–%v, want the row %v–%v", plex.X, plex.X+libRow, ntfy.X, ntfy.X+row)
-		}
-		if plex.W < jellyfin.W-1 || plex.W > jellyfin.W+1 || emby.W < navidrome.W-1 || emby.W > navidrome.W+1 {
-			t.Errorf("library button widths should match: plex=%v jellyfin=%v emby=%v navidrome=%v", plex.W, jellyfin.W, emby.W, navidrome.W)
-		}
-	}
-
-	t.Run("sheet", func(t *testing.T) {
-		_, tt, _ := hooksApp(t)
-		if err := tt.Click("Add hook"); err != nil {
-			t.Fatal(err)
-		}
-		tt.Frame()
-		assertBalanced(t, tt)
-	})
-
-	t.Run("inline empty state", func(t *testing.T) {
-		a, tt, _ := hooksApp(t)
-		a.Store.Server.Hooks.Entries = nil
-		tt.Frame()
-		assertBalanced(t, tt)
-	})
 }

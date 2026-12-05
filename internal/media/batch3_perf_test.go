@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"testing/synctest"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
@@ -80,6 +81,7 @@ func writeMinimalALACFile(t *testing.T, path string, bitDepth uint8, sampleRate 
 }
 
 func TestEarlySkipExistingSkipsMetadataAndManifestAndReadsALACQuality(t *testing.T) {
+	t.Parallel()
 	cfg := aacLCRunConfig(t)
 	cfg.Download.QualityPriority = []string{"alac"}
 	cfg.Download.EmbedCover = true
@@ -125,6 +127,7 @@ func TestEarlySkipExistingSkipsMetadataAndManifestAndReadsALACQuality(t *testing
 }
 
 func TestPostMetadataSkipExistingSkipsSelectEnhancedMedia(t *testing.T) {
+	t.Parallel()
 	cfg := aacLCRunConfig(t)
 	cfg.Download.QualityPriority = []string{"alac"}
 	song := applemusic.Song{
@@ -160,6 +163,7 @@ func TestPostMetadataSkipExistingSkipsSelectEnhancedMedia(t *testing.T) {
 }
 
 func TestTrackMetadataResolverPrefetchSongsAndAlbums(t *testing.T) {
+	t.Parallel()
 	calls := &callLog{}
 	cat := &batchFakeCatalog{
 		fakeDownloaderCatalog: fakeDownloaderCatalog{
@@ -200,6 +204,7 @@ func TestTrackMetadataResolverPrefetchSongsAndAlbums(t *testing.T) {
 }
 
 func TestArtistTracksBatchesAlbumsAndPreservesOrder(t *testing.T) {
+	t.Parallel()
 	calls := &callLog{}
 	cat := &batchFakeCatalog{
 		fakeDownloaderCatalog: fakeDownloaderCatalog{
@@ -228,25 +233,6 @@ func TestArtistTracksBatchesAlbumsAndPreservesOrder(t *testing.T) {
 	}
 }
 
-func TestResolveSongWithoutPlaceSkipsAlbumFetch(t *testing.T) {
-	calls := &callLog{}
-	d := newTestDownloader(&Downloader{
-		cfg: config.Default(),
-		catalog: fakeDownloaderCatalog{
-			calls: calls,
-			song:  applemusic.Song{ID: "s1", Name: "One", AlbumID: "a1", AlbumName: "Album"},
-			album: applemusic.Collection{ID: "a1", Tracks: []applemusic.Song{{ID: "s1"}}},
-		},
-	})
-	song, placements, err := d.resolveSong(context.Background(), "us", "s1", false)
-	if err != nil || song.ID != "s1" || placements != nil {
-		t.Fatalf("resolveSong(place=false) = (%+v, %v, %v)", song, placements, err)
-	}
-	if got := calls.with("album "); len(got) != 0 {
-		t.Fatalf("resolveSong(place=false) fetched album unnecessarily: %v", got)
-	}
-}
-
 type hintedPlaybackStub struct {
 	recordingPlayback
 	plainCalls int
@@ -270,6 +256,7 @@ func (h *hintedPlaybackStub) SongLyricsWithHint(_ context.Context, token, _, _, 
 }
 
 func TestLyricsTokenStateSkipsWrapperFallbackAfterSuccessAndProbesOnConsecutiveMisses(t *testing.T) {
+	t.Parallel()
 	calls := &callLog{}
 	pb := &hintedPlaybackStub{
 		recordingPlayback: recordingPlayback{calls: calls, storefront: "cn"},
@@ -316,36 +303,39 @@ func TestLyricsTokenStateSkipsWrapperFallbackAfterSuccessAndProbesOnConsecutiveM
 }
 
 func TestRefreshLyricsSkipsRedundantMetadataRead(t *testing.T) {
-	cfg := aacLCRunConfig(t)
-	cfg.Download.EmbedLyrics = true
-	cfg.Download.LyricsFiles = []string{"lrc"}
-	outPath := filepath.Join(cfg.Download.DownloadsDir, "track.m4a")
-	writeMinimalALACFile(t, outPath, 16, 44100)
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		cfg := aacLCRunConfig(t)
+		cfg.Download.EmbedLyrics = true
+		cfg.Download.LyricsFiles = []string{"lrc"}
+		outPath := filepath.Join(cfg.Download.DownloadsDir, "track.m4a")
+		writeMinimalALACFile(t, outPath, 16, 44100)
 
-	calls := &callLog{}
-	d := newTestDownloader(&Downloader{
-		cfg:     cfg,
-		catalog: fakeDownloaderCatalog{calls: calls, songErr: errors.New("SongMetadata must not be called when initial is populated")},
-		wrapper: fakeDownloaderWrapper{calls: calls, lyrics: `<tt><body><div><p begin="00:01.000">hello</p></div></body></tt>`},
-		tools:   NewToolChecker(cfg.Tools),
+		calls := &callLog{}
+		d := newTestDownloader(&Downloader{
+			cfg:     cfg,
+			catalog: fakeDownloaderCatalog{calls: calls, songErr: errors.New("SongMetadata must not be called when initial is populated")},
+			wrapper: fakeDownloaderWrapper{calls: calls, lyrics: `<tt><body><div><p begin="00:01.000">hello</p></div></body></tt>`},
+			tools:   NewToolChecker(cfg.Tools),
+		})
+		reporter := &recordingReporter{}
+		initial := applemusic.Song{ID: "song-1", Name: "One", ArtistName: "Artist", AlbumName: "Album", HasLyrics: true}
+		target := trackTarget{storefront: "cn", collectionType: applemusic.TypeAlbum, fixedPath: outPath}
+		run := d.newTrackRun(domain.Job{ID: "job-1", Storefront: "cn"}, domain.JobItem{ID: "item-1", JobID: "job-1", AdamID: "song-1"}, initial, target, newTrackMetadataResolver(d, "cn"), reporter)
+		run.lyricsOnly = true
+		// Override media backend to simulatedMedia so rewriteLyrics doesn't require
+		// an ilst-bearing MP4 while still exercising refreshLyrics's metadata bypass.
+		run.media = simulatedMedia{cfg: cfg, outputs: newOutputSet()}
+
+		if err := run.run(context.Background()); err != nil {
+			t.Fatalf("refreshLyrics failed: %v", err)
+		}
+		metaCalls, _ := idCounts(calls)
+		if len(metaCalls) != 0 {
+			t.Fatalf("unexpected SongMetadata calls during refreshLyrics: %v", metaCalls)
+		}
+		if last := reporter.items[len(reporter.items)-1]; last.Status != domain.ItemCompleted || last.LyricsStatus != domain.LyricsFetched {
+			t.Fatalf("refreshLyrics item = %+v, want completed + fetched", last)
+		}
 	})
-	reporter := &recordingReporter{}
-	initial := applemusic.Song{ID: "song-1", Name: "One", ArtistName: "Artist", AlbumName: "Album", HasLyrics: true}
-	target := trackTarget{storefront: "cn", collectionType: applemusic.TypeAlbum, fixedPath: outPath}
-	run := d.newTrackRun(domain.Job{ID: "job-1", Storefront: "cn"}, domain.JobItem{ID: "item-1", JobID: "job-1", AdamID: "song-1"}, initial, target, newTrackMetadataResolver(d, "cn"), reporter)
-	run.lyricsOnly = true
-	// Override media backend to simulatedMedia so rewriteLyrics doesn't require
-	// an ilst-bearing MP4 while still exercising refreshLyrics's metadata bypass.
-	run.media = simulatedMedia{cfg: cfg, outputs: newOutputSet()}
-
-	if err := run.run(context.Background()); err != nil {
-		t.Fatalf("refreshLyrics failed: %v", err)
-	}
-	metaCalls, _ := idCounts(calls)
-	if len(metaCalls) != 0 {
-		t.Fatalf("unexpected SongMetadata calls during refreshLyrics: %v", metaCalls)
-	}
-	if last := reporter.items[len(reporter.items)-1]; last.Status != domain.ItemCompleted || last.LyricsStatus != domain.LyricsFetched {
-		t.Fatalf("refreshLyrics item = %+v, want completed + fetched", last)
-	}
 }

@@ -392,7 +392,7 @@ func (s *Setup) UpdateGuest() {
 func (s *Setup) StopGuest() error { return s.deps.Home.SetEnabled(false) }
 
 // stopWait bounds how long a stop waits for the guest to exit.
-var stopWait = 30 * time.Second
+const stopWait = 30 * time.Second
 
 // waitStopped waits until no guest process runs, as the supervisor reports
 // it, or stopWait passes.

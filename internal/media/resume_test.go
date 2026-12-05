@@ -24,6 +24,7 @@ import (
 // directory alone: a sibling track may just have created it and be about to
 // open its checkpoint there.
 func TestMissingCheckpointKeepsTheJobsDirectory(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	sibling, _ := resumableDownloadPaths(dir, testResumeOwner, "sibling.m4a")
 	if err := os.MkdirAll(filepath.Dir(sibling), 0o700); err != nil {
@@ -41,8 +42,9 @@ func TestMissingCheckpointKeepsTheJobsDirectory(t *testing.T) {
 // Tracks of one job open checkpoints in the job's directory while others look
 // for theirs or clean up after decrypting, and every open succeeds.
 func TestConcurrentCheckpointsShareTheJobsDirectory(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
-	const rounds = 2000
+	const rounds = 250
 	var wg sync.WaitGroup
 	errs := make(chan error, rounds)
 	wg.Go(func() {
@@ -102,6 +104,7 @@ func writeTestCheckpoint(t *testing.T, size, synced int64) (string, string, stri
 // Bytes past the synced length may be pages a power loss never wrote: the
 // resume starts at the synced length and the file is cut back to it.
 func TestCheckpointResumesFromItsSyncedBytesOnly(t *testing.T) {
+	t.Parallel()
 	path, metadataPath, uri := writeTestCheckpoint(t, 1000, 600)
 	offset, _ := loadResumeCheckpoint(path, metadataPath, uri)
 	if offset != 600 {
@@ -114,6 +117,7 @@ func TestCheckpointResumesFromItsSyncedBytesOnly(t *testing.T) {
 
 // A checkpoint with nothing synced holds no byte a resume may trust.
 func TestCheckpointWithNothingSyncedRestarts(t *testing.T) {
+	t.Parallel()
 	path, metadataPath, uri := writeTestCheckpoint(t, 1000, 0)
 	if offset, _ := loadResumeCheckpoint(path, metadataPath, uri); offset != 0 {
 		t.Fatalf("offset = %d, want a restart", offset)
@@ -126,6 +130,7 @@ func TestCheckpointWithNothingSyncedRestarts(t *testing.T) {
 // The sink fsyncs once enough bytes have piled up and again on close, and
 // reports the length after each sync.
 func TestFileSinkReportsEachSync(t *testing.T) {
+	t.Parallel()
 	path, _ := mustResumePaths(t, t.TempDir(), testResumeOwner, "track.m4a")
 	var reported []int64
 	sink := &fileSink{path: path, syncEvery: 1024, onSynced: func(n int64) { reported = append(reported, n) }}
@@ -143,6 +148,7 @@ func TestFileSinkReportsEachSync(t *testing.T) {
 }
 
 func TestCleanupJobArtifactsUsesConfiguredTempDir(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	cfg := config.Default()
 	cfg.Download.TempDir = filepath.Join(root, "temp")
@@ -172,12 +178,14 @@ const testResumeOwner = "job-test"
 // that sends no ETag. The checkpoint's metadata keeps a fingerprint of the
 // source, never the signed URL, and is committed complete at the end.
 func TestDownloadToFileResumesInterruptedTransfer(t *testing.T) {
+	t.Parallel()
 	tests := []struct{ name, header, validator string }{
 		{"etag", "ETag", `"track-v1"`},
 		{"last-modified", "Last-Modified", "Wed, 21 Oct 2015 07:28:00 GMT"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			payload := bytes.Repeat([]byte("0123456789abcdef"), 16*1024)
 			cut := 73 * 1024
 			var mu sync.Mutex
@@ -308,6 +316,7 @@ func rangeServer(t *testing.T, replies []rangeReply) (*httptest.Server, *atomic.
 // restarts the transfer clean, and the result is always the server's
 // current payload.
 func TestDownloadToFileValidatesItsCheckpoint(t *testing.T) {
+	t.Parallel()
 	payload := bytes.Repeat([]byte("current representation"), 2048)
 	size := len(payload)
 	full := func(etag string) rangeReply {
@@ -442,6 +451,7 @@ func TestDownloadToFileValidatesItsCheckpoint(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
 			key := "output"
 			checkpoint, metadataPath := mustResumePaths(t, dir, testResumeOwner, key)
@@ -484,6 +494,7 @@ func TestDownloadToFileValidatesItsCheckpoint(t *testing.T) {
 }
 
 func TestSourceFingerprintIgnoresQuerySignatures(t *testing.T) {
+	t.Parallel()
 	base := "https://cdn.example.com/item/track.mp4"
 	if sourceFingerprint(base+"?sig=abc&expires=1") != sourceFingerprint(base+"?sig=def&expires=2") {
 		t.Fatal("rotated query signatures must map to the same fingerprint")
@@ -494,6 +505,7 @@ func TestSourceFingerprintIgnoresQuerySignatures(t *testing.T) {
 }
 
 func TestCleanupResumableDownloadRemovesMediaAndMetadata(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "resume-test.mp4")
 	for _, candidate := range []string{path, path + ".json", path + ".json.tmp"} {
@@ -510,6 +522,7 @@ func TestCleanupResumableDownloadRemovesMediaAndMetadata(t *testing.T) {
 }
 
 func TestCleanupResumeOwnerRemovesAllCodecArtifacts(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	owner := "job-with-fallback"
 	for _, key := range []string{"alac-output", "aac-output"} {

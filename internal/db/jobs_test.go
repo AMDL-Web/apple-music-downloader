@@ -12,6 +12,7 @@ import (
 )
 
 func TestJobCountersAreDerivedFromItemsOnEveryRead(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
@@ -81,6 +82,7 @@ func TestJobCountersAreDerivedFromItemsOnEveryRead(t *testing.T) {
 }
 
 func TestJobTimingRoundTrip(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	ctx := context.Background()
 	created := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
@@ -124,6 +126,7 @@ func TestJobTimingRoundTrip(t *testing.T) {
 }
 
 func TestFinalizeJobPersistsStatusAndEventTogether(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
@@ -191,6 +194,7 @@ func TestFinalizeJobPersistsStatusAndEventTogether(t *testing.T) {
 // Artwork and display metadata are written back after the input resolves,
 // via UpdateJob and UpdateItem, and every read path returns them.
 func TestJobDisplayMetadataRoundTrip(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
@@ -292,6 +296,7 @@ func TestJobDisplayMetadataRoundTrip(t *testing.T) {
 // has to keep rejecting a genuine duplicate no matter what goes into the key,
 // and it has to keep ignoring terminal rows.
 func TestCreateJobEnforcesActiveKeyUniqueness(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
@@ -333,6 +338,7 @@ func TestCreateJobEnforcesActiveKeyUniqueness(t *testing.T) {
 }
 
 func TestListRecoverableJobsListsRunningThenQueuedInRunOrder(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	ctx := context.Background()
 	base := time.Now().UTC()
@@ -363,6 +369,7 @@ func TestListRecoverableJobsListsRunningThenQueuedInRunOrder(t *testing.T) {
 }
 
 func TestDeleteJobPersistsOverviewTombstone(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	ctx := context.Background()
 	job := domain.Job{ID: "job1", Input: "song|us|1", Type: "song", CanonicalKey: "song:us:1", Status: domain.JobCompleted}

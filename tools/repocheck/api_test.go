@@ -24,6 +24,7 @@ import (
 
 // The Events section of docs/api.md lists every event type.
 func TestDocsListEveryEventType(t *testing.T) {
+	t.Parallel()
 	var want []string
 	for _, ty := range domain.EventTypes {
 		want = append(want, string(ty))
@@ -59,6 +60,7 @@ var requestErrorCode = regexp.MustCompile(`(?s)RequestError\{[^}]*?Code:\s*"([a-
 // constants of internal/domain/submit.go) and every code the request
 // validator in internal/media puts in a jobs.RequestError.
 func TestSubmitErrorCodesMatchProducers(t *testing.T) {
+	t.Parallel()
 	produced := untypedStringConsts(t, filepath.Join("..", "..", "internal", "domain", "submit.go"))
 	sources, err := filepath.Glob(filepath.Join("..", "..", "internal", "media", "*.go"))
 	if err != nil {

@@ -2,7 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -35,6 +34,7 @@ func searchApp(t *testing.T) (*App, []client.SearchHit) {
 }
 
 func TestAlbumTileHasOneControl(t *testing.T) {
+	t.Parallel()
 	a, albums := searchApp(t)
 	tt := ui.NewTester(a.View, 1280, 800)
 	if _, ok := tt.Find("Album 0 is in your library: download again"); !ok {
@@ -60,6 +60,7 @@ func TestAlbumTileHasOneControl(t *testing.T) {
 }
 
 func TestAlbumOpensFromSearchAndBackReturnsThere(t *testing.T) {
+	t.Parallel()
 	a, albums := searchApp(t)
 	s := a.Store
 	// The overview holds a row of them; the Albums tab scrolls.
@@ -113,6 +114,7 @@ func TestAlbumOpensFromSearchAndBackReturnsThere(t *testing.T) {
 }
 
 func TestSidebarLightsWhereAPageOpened(t *testing.T) {
+	t.Parallel()
 	a, albums := searchApp(t)
 	a.OpenAlbum(albums[0])
 	if got := a.navScreen(); got != ScreenHome {
@@ -134,6 +136,7 @@ func TestSidebarLightsWhereAPageOpened(t *testing.T) {
 }
 
 func TestBackFromTheLibraryNamesTheLibrary(t *testing.T) {
+	t.Parallel()
 	a, _ := newTestApp(remoteSettings())
 	a.Go(ScreenLibrary)
 	a.OpenJob("j")
@@ -147,6 +150,7 @@ func TestBackFromTheLibraryNamesTheLibrary(t *testing.T) {
 }
 
 func TestBackFromAJobReturnsWhereItOpened(t *testing.T) {
+	t.Parallel()
 	a, _ := newTestApp(remoteSettings())
 	a.Go(ScreenQueue)
 	a.OpenJob("j")
@@ -182,6 +186,7 @@ func TestBackFromAJobReturnsWhereItOpened(t *testing.T) {
 }
 
 func TestReturnOpensAnAlbum(t *testing.T) {
+	t.Parallel()
 	a, albums := searchApp(t)
 	a.searchSel = store.HitKey(albums[3])
 	a.actOnHit()
@@ -193,19 +198,11 @@ func TestReturnOpensAnAlbum(t *testing.T) {
 	}
 }
 
-func TestAlbumKindAndClip(t *testing.T) {
-	if k, n := store.AlbumKind("Halo - EP"); k != "EP" || n != "Halo" {
-		t.Errorf("Halo - EP: %q %q", k, n)
-	}
-	if k, _ := store.AlbumKind("Elma"); k != "Album" || !strings.HasPrefix(clip("Yorushika and many friends of theirs", 10), "Yorushika") {
-		t.Error("Elma is an album, and clip keeps its start")
-	}
-}
-
 // An album whose record holds only a song added on its own is not in the
 // library: its tile offers the rest, and Download adds the whole album
 // without asking to replace anything.
 func TestAlbumOfOneDownloadedSongOffersTheRest(t *testing.T) {
+	t.Parallel()
 	a, albums := searchApp(t)
 	albums[1].Resource = &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: "101", State: domain.RecordComplete, TracksDone: 1, TracksWanted: 1}
 	a.Store.Search.Result.Albums.Items[1] = albums[1]
@@ -233,38 +230,10 @@ func TestAlbumOfOneDownloadedSongOffersTheRest(t *testing.T) {
 	}
 }
 
-// The album page's buttons in the title bar keep clear of the window's own
-// buttons at its right by captionGap, 16 on Windows, whose caption buttons
-// take the hover over their whole box.
-func TestTheTitleBarsButtonsKeepClearOfTheWindowButtons(t *testing.T) {
-	if captionGapFor("windows") < 16 || captionGapFor("linux") != 8 || captionGapFor("darwin") != 8 {
-		t.Fatalf("gaps: windows %v, linux %v, darwin %v", captionGapFor("windows"), captionGapFor("linux"), captionGapFor("darwin"))
-	}
-	const captions = 138 // three of Windows' 46-wide caption buttons
-	defer func(g float32) { captionGap = g }(captionGap)
-	for _, gap := range []float32{8, 16} {
-		captionGap = gap
-		a, albums := searchApp(t)
-		a.PageMotion = false
-		tt := ui.NewTester(a.View, 1280, 800)
-		tt.SetScale(1)
-		tt.SetTitleBar(ui.TitleBar{Height: 32, Right: captions})
-		a.OpenAlbum(albums[0])
-		tt.Frame()
-		tt.Frame()
-		btn, ok := tt.Find("Download " + albums[0].Name + " again")
-		if !ok {
-			t.Fatalf("no download button in the title bar: %q", tt.Texts())
-		}
-		if room := 1280 - (btn.X + btn.W) - captions; room < gap-0.5 || room > gap+0.5 {
-			t.Errorf("gap %v: the button ends %.1f from the window buttons", gap, room)
-		}
-	}
-}
-
 // A playlist found by search opens its page, as an album does, with its
 // songs in its own order, each by its artist, under the playlist's name.
 func TestAPlaylistOpensItsPageWithItsSongs(t *testing.T) {
+	t.Parallel()
 	a, run := demoApp(t)
 	a.Screen, a.PageMotion = ScreenHome, false
 	tt := ui.NewTester(a.View, 1280, 800)

@@ -34,6 +34,7 @@ func writeAACInit(t *testing.T, rate int) string {
 }
 
 func TestReadSampleRateFromTheAudioSampleEntry(t *testing.T) {
+	t.Parallel()
 	for _, rate := range []int{44100, 48000} {
 		got, err := readSampleRate(writeAACInit(t, rate))
 		if err != nil || got != rate {
@@ -51,6 +52,7 @@ func TestReadSampleRateFromTheAudioSampleEntry(t *testing.T) {
 
 // A manifest's rate wins, and only an item without one is filled from the file.
 func TestFinalizeFillsAMissingSampleRateOnly(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		have int
@@ -99,6 +101,7 @@ func writeALACInit(t *testing.T) string {
 }
 
 func TestReadSampleEntryNamesTheAudioCodecKind(t *testing.T) {
+	t.Parallel()
 	alacPath := writeALACInit(t)
 	if got, err := readSampleEntry(alacPath); err != nil || got != "alac" {
 		t.Errorf("ALAC file: readSampleEntry = %q, %v; want alac", got, err)
@@ -120,6 +123,7 @@ func TestReadSampleEntryNamesTheAudioCodecKind(t *testing.T) {
 // takes the one codec of its own kind when it is not, and stays unknown when
 // its kind (AAC) has several codecs or it could not be read.
 func TestAdoptedCodecReadsTheFileKind(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		entry, selected, codec string
 		same                   bool

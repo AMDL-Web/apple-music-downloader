@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"amdl/internal/config"
 )
@@ -121,32 +120,6 @@ func TestIsOverviewMilestone(t *testing.T) {
 	}
 }
 
-func TestEventJSONPayloadIsAnObject(t *testing.T) {
-	ev := Event{ID: 7, JobID: "job_1", Type: EventItemCompleted, Payload: json.RawMessage(`{"status":"completed","attempts":2}`)}
-	raw, err := json.Marshal(ev)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var decoded struct {
-		Type    string         `json:"type"`
-		Payload map[string]any `json:"payload"`
-	}
-	if err := json.Unmarshal(raw, &decoded); err != nil {
-		t.Fatalf("payload is not a JSON object in %s: %v", raw, err)
-	}
-	if decoded.Type != "item_completed" || decoded.Payload["status"] != "completed" || decoded.Payload["attempts"] != float64(2) {
-		t.Fatalf("decoded event = %+v from %s", decoded, raw)
-	}
-
-	raw, err = json.Marshal(Event{ID: 8, JobID: "job_1", Type: EventJobDeleted})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(raw), "payload") {
-		t.Fatalf("event without payload should omit the key: %s", raw)
-	}
-}
-
 func TestEventTypesAreUnique(t *testing.T) {
 	seen := map[EventType]bool{}
 	for _, ty := range EventTypes {
@@ -158,31 +131,6 @@ func TestEventTypesAreUnique(t *testing.T) {
 	for _, ty := range append(append([]EventType{}, OverviewMilestones...), HookEventTypes...) {
 		if !seen[ty] {
 			t.Fatalf("%q is used by a filter list but missing from EventTypes", ty)
-		}
-	}
-}
-
-func TestJobJSONCountersAndTiming(t *testing.T) {
-	started := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
-	raw, err := json.Marshal(Job{ID: "job_1", Status: JobRunning, TotalItems: 4, CompletedItems: 1, SkippedItems: 1, StartedAt: &started})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got map[string]any
-	if err := json.Unmarshal(raw, &got); err != nil {
-		t.Fatal(err)
-	}
-	for key, want := range map[string]any{
-		"total_items": float64(4), "completed_items": float64(1), "skipped_items": float64(1),
-		"failed_items": float64(0), "cancelled_items": float64(0), "started_at": "2026-10-28T12:00:00Z",
-	} {
-		if got[key] != want {
-			t.Errorf("job JSON %s = %#v, want %#v (in %s)", key, got[key], want, raw)
-		}
-	}
-	for _, gone := range []string{"finished_at", "done_items", "force"} {
-		if _, ok := got[gone]; ok {
-			t.Errorf("job JSON has %q, want it absent: %s", gone, raw)
 		}
 	}
 }

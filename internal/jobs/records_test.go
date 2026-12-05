@@ -12,6 +12,7 @@ import (
 
 	"amdl/internal/config"
 	"amdl/internal/db"
+	"amdl/internal/db/dbtest"
 	"amdl/internal/domain"
 	"amdl/internal/events"
 )
@@ -117,11 +118,7 @@ func (p *recordProcessor) lastPlan() Plan {
 // download keys live.
 func newRecordManager(t *testing.T, p Processor, cfg config.Config) (*Manager, *db.Store) {
 	t.Helper()
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { store.Close() })
+	store := dbtest.Open(t)
 	m := NewManager(store, events.NewHub(), p, 1, slog.Default())
 	m.SetConfig(func() config.Config { return cfg })
 	return m, store
@@ -167,6 +164,7 @@ func runsOf(t *testing.T, store *db.Store, kind domain.ResourceKind, id string) 
 // same step; a second add of the record while that run is active answers
 // duplicate_active with it, as a resubmit did before.
 func TestAlbumAddQueuesOneRunPerRecord(t *testing.T) {
+	t.Parallel()
 	m, store := newRecordManager(t, keyedProcessor{}, config.Default())
 	ctx := context.Background()
 
@@ -195,6 +193,7 @@ func TestAlbumAddQueuesOneRunPerRecord(t *testing.T) {
 // An album-track link adds the song to its album record at once; a song
 // link without its album waits as a pending add the resolver reads.
 func TestSongAddsTrackOrPendingAdd(t *testing.T) {
+	t.Parallel()
 	m, store := newRecordManager(t, keyedProcessor{}, config.Default())
 	ctx := context.Background()
 
@@ -255,6 +254,7 @@ func (notFound) NonRetryable() bool { return true }
 // an artist into its albums, each in the account storefront, and drops the
 // pending rows. A song the storefront does not have fails at once.
 func TestResolverTurnsPendingAddsIntoRecords(t *testing.T) {
+	t.Parallel()
 	cfg := config.Default()
 	cfg.Download.MaxAttempts = 1
 	m, store := newRecordManager(t, keyedProcessor{}, cfg)
@@ -320,6 +320,7 @@ func (b *batchFakeCatalog) SongAlbumIDs(_ context.Context, _ string, songIDs []s
 }
 
 func TestResolverBatchesPendingSongAlbumReads(t *testing.T) {
+	t.Parallel()
 	cfg := config.Default()
 	cfg.Download.MaxAttempts = 1
 	m, store := newRecordManager(t, keyedProcessor{}, cfg)
@@ -354,6 +355,7 @@ func TestResolverBatchesPendingSongAlbumReads(t *testing.T) {
 // An artist add's include reaches the catalog read: albums and singles each
 // ask the read for that part of the artist's releases.
 func TestResolverPassesTheArtistsInclude(t *testing.T) {
+	t.Parallel()
 	cfg := config.Default()
 	cfg.Download.MaxAttempts = 1
 	m, store := newRecordManager(t, keyedProcessor{}, cfg)
@@ -393,6 +395,7 @@ func (c *hookCatalog) ArtistAlbumIDs(_ context.Context, _, _ string, include str
 // the artist is preserved: the first pass keeps the unresolved complement
 // pending and the next pass resolves it.
 func TestResolverPreservesInFlightArtistInclude(t *testing.T) {
+	t.Parallel()
 	cfg := config.Default()
 	cfg.Download.MaxAttempts = 1
 	m, store := newRecordManager(t, keyedProcessor{}, cfg)
@@ -437,6 +440,7 @@ func TestResolverPreservesInFlightArtistInclude(t *testing.T) {
 // A failed slot backs off 30 minutes and makes the run failed; the picker
 // does not queue the record again before the backoff ends.
 func TestRecordRunPlansAndReportsSlots(t *testing.T) {
+	t.Parallel()
 	p := &recordProcessor{dir: t.TempDir(), tracks: []string{"1", "2", "3"}, outcome: func(s PlannedSlot) error {
 		switch s.SongID {
 		case "2":
@@ -489,6 +493,7 @@ func TestRecordRunPlansAndReportsSlots(t *testing.T) {
 // slot's). It fails, and the record's backoff holds it back instead of the
 // picker queueing it again at once.
 func TestRunThatNeverPlansCountsNoSlotFailure(t *testing.T) {
+	t.Parallel()
 	p := &recordProcessor{dir: t.TempDir(), tracks: []string{"1", "2"}, skipPlan: true}
 	m, store := newRecordManager(t, p, config.Default())
 	startManager(t, m)
@@ -521,6 +526,7 @@ func (e nonRetryableErr) NonRetryable() bool { return true }
 // before planning it counts none, after planning each slot it left counts
 // one failure.
 func TestNonRetryableRunErrorGivesUpNoSlot(t *testing.T) {
+	t.Parallel()
 	forbidden := nonRetryableErr{"catalog 403"}
 	for name, p := range map[string]*recordProcessor{
 		"before planning": {runErr: forbidden},
@@ -552,6 +558,7 @@ func TestNonRetryableRunErrorGivesUpNoSlot(t *testing.T) {
 // An unresolved record whose run fails has no slot to carry the failure; the
 // picker holds it back instead of queueing a run every time one ends.
 func TestUnresolvedRecordBacksOffAfterAFailedRun(t *testing.T) {
+	t.Parallel()
 	m, store := newRecordManager(t, &recordProcessor{}, config.Default())
 	m.processor = resolveFailsProcessor{}
 	startManager(t, m)
@@ -581,6 +588,7 @@ func (resolveFailsProcessor) ProcessJob(context.Context, domain.Job, Reporter) e
 // running slots back to pending, nothing queues the record again, and Resume
 // lets the picker run it.
 func TestCancelPausesTheRecordAndResumeRunsIt(t *testing.T) {
+	t.Parallel()
 	hold := make(chan struct{})
 	p := &recordProcessor{dir: t.TempDir(), tracks: []string{"1"}, hold: hold, started: make(chan domain.Job, 4)}
 	m, store := newRecordManager(t, p, config.Default())
@@ -629,6 +637,7 @@ func TestCancelPausesTheRecordAndResumeRunsIt(t *testing.T) {
 // queues a run with trigger reset that replaces each done file at its stored
 // path. Retry of a failed run re-arms only the failed and given-up slots.
 func TestResetAndRetryQueueRunsWithTriggerReset(t *testing.T) {
+	t.Parallel()
 	failSong2 := true
 	p := &recordProcessor{dir: t.TempDir(), tracks: []string{"1", "2"}, outcome: func(s PlannedSlot) error {
 		if s.SongID == "2" && failSong2 {
@@ -684,6 +693,7 @@ func TestResetAndRetryQueueRunsWithTriggerReset(t *testing.T) {
 // run that downloads them again; the missing slots are not left waiting for
 // a reset nothing would start.
 func TestRetryDownloadsMissingFiles(t *testing.T) {
+	t.Parallel()
 	failSong2 := true
 	p := &recordProcessor{dir: t.TempDir(), tracks: []string{"1", "2"}, outcome: func(s PlannedSlot) error {
 		if s.SongID == "2" && failSong2 {
@@ -727,6 +737,7 @@ func TestRetryDownloadsMissingFiles(t *testing.T) {
 // missing queues a run for that file: the user asked for the album, and a
 // missing file is not downloaded.
 func TestSubmitAgainDownloadsMissingFiles(t *testing.T) {
+	t.Parallel()
 	p := &recordProcessor{dir: t.TempDir(), tracks: []string{"1", "2"}}
 	m, store := newRecordManager(t, p, config.Default())
 	ctx := context.Background()
@@ -757,6 +768,7 @@ func TestSubmitAgainDownloadsMissingFiles(t *testing.T) {
 // A submit with a codec order does not change the first quality of an album
 // whose tracks are done: another quality is a slot of its own.
 func TestSubmitKeepsTheQualityOfADownloadedRecord(t *testing.T) {
+	t.Parallel()
 	m, store := newRecordManager(t, &recordProcessor{dir: t.TempDir(), tracks: []string{"1"}}, config.Default())
 	ctx := context.Background()
 	startManager(t, m)
@@ -779,6 +791,7 @@ func TestSubmitKeepsTheQualityOfADownloadedRecord(t *testing.T) {
 // A retry of a record's run that the full queue cannot take queues nothing
 // and is not "already downloaded": the scheduler queues the record later.
 func TestRetryWithAFullQueueWaits(t *testing.T) {
+	t.Parallel()
 	m, _ := newRecordManager(t, &recordProcessor{dir: t.TempDir(), tracks: []string{"1"}}, config.Default())
 	m.capacity = 1
 	ctx := context.Background()
@@ -799,6 +812,7 @@ func TestRetryWithAFullQueueWaits(t *testing.T) {
 // The library monitor does not add back an album removed from amdl; a
 // manual add does, and clears the removal.
 func TestAddAlbumsSkipsRemovedRecords(t *testing.T) {
+	t.Parallel()
 	m, store := newRecordManager(t, keyedProcessor{}, config.Default())
 	ctx := context.Background()
 	now := time.Now().UTC()
@@ -832,6 +846,7 @@ func TestAddAlbumsSkipsRemovedRecords(t *testing.T) {
 // A picker pass whose list was read before a run did the record's work
 // queues nothing for it: the list is rechecked under the lock.
 func TestPickerSkipsRecordWhoseWorkIsDone(t *testing.T) {
+	t.Parallel()
 	p := &recordProcessor{dir: t.TempDir(), tracks: []string{"1", "2"}}
 	m, store := newRecordManager(t, p, config.Default())
 	ctx := context.Background()
@@ -851,6 +866,7 @@ func TestPickerSkipsRecordWhoseWorkIsDone(t *testing.T) {
 // The picker queues one run per record with work, auto class after manual,
 // and a retry run for a record whose failed slot is due again.
 func TestPickerQueuesEligibleRecords(t *testing.T) {
+	t.Parallel()
 	m, store := newRecordManager(t, keyedProcessor{}, config.Default())
 	ctx := context.Background()
 	now := time.Now().UTC()
@@ -891,6 +907,7 @@ func TestPickerQueuesEligibleRecords(t *testing.T) {
 
 // Startup sets the slots a stopped process left running back to pending.
 func TestRecoverUnfinishedReleasesRunningSlots(t *testing.T) {
+	t.Parallel()
 	m, store := newRecordManager(t, keyedProcessor{}, config.Default())
 	ctx := context.Background()
 	now := time.Now().UTC()
@@ -971,11 +988,8 @@ func (p *restartProcessor) ProcessJob(ctx context.Context, job domain.Job, repor
 // before the restart (that slot waits for its backoff), and still ends
 // failed with that slot's item failed.
 func TestRecoveredRunKeepsASlotFailedBeforeTheRestart(t *testing.T) {
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { store.Close() })
+	t.Parallel()
+	store := dbtest.Open(t)
 	dir := t.TempDir()
 	cfg := config.Default()
 	ctx := context.Background()
@@ -1036,6 +1050,7 @@ func albumMark(t *testing.T, store *db.Store, id string) domain.ResourceMark {
 // whose mark says it wants only that song; the album link then downloads
 // the tracks it lacks instead of answering already_downloaded.
 func TestAlbumAfterOneOfItsSongsDownloadsTheRest(t *testing.T) {
+	t.Parallel()
 	p := &recordProcessor{dir: t.TempDir(), tracks: []string{"1", "2"}}
 	m, store := newRecordManager(t, p, config.Default())
 	ctx := context.Background()
@@ -1067,6 +1082,7 @@ func TestAlbumAfterOneOfItsSongsDownloadsTheRest(t *testing.T) {
 // picker downloads the rest after that run. A second add of the same song
 // asks for nothing new and still answers duplicate_active.
 func TestAlbumAddWhileASongRunsIsAccepted(t *testing.T) {
+	t.Parallel()
 	p := &recordProcessor{dir: t.TempDir(), tracks: []string{"1", "2"}, hold: make(chan struct{}), started: make(chan domain.Job, 4)}
 	m, store := newRecordManager(t, p, config.Default())
 	ctx := context.Background()
@@ -1104,6 +1120,7 @@ func TestAlbumAddWhileASongRunsIsAccepted(t *testing.T) {
 // lists: it is added there at once, without a catalog read, and answers
 // already_downloaded when its track is done, or queues a run for it.
 func TestSongLinkOfAHeldSongAnswersAtOnce(t *testing.T) {
+	t.Parallel()
 	p := &recordProcessor{dir: t.TempDir(), tracks: []string{"1", "2"}}
 	m, store := newRecordManager(t, p, config.Default())
 	ctx := context.Background()

@@ -6,6 +6,7 @@ import (
 )
 
 func TestHookEnvDropsBackendVariablesAndAddsHookVariables(t *testing.T) {
+	t.Parallel()
 	environ := []string{
 		"PATH=/usr/bin:/bin",
 		"HOME=/home/amdl",
@@ -47,6 +48,7 @@ func TestHookEnvDropsBackendVariablesAndAddsHookVariables(t *testing.T) {
 }
 
 func TestTailWriterKeepsTheEnd(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name   string
 		writes []string

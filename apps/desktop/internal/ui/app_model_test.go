@@ -17,6 +17,7 @@ import (
 // running. (settings_stability_test.go walks one restart through the
 // screen.)
 func TestTheBackendRestartsForAReplacedGuestOnlyWhenItRunsIt(t *testing.T) {
+	t.Parallel()
 	managed := &client.WrapperStatus{Ready: true, Managed: &client.ManagedWrapper{Mode: "serving"}}
 	elsewhere := &client.WrapperStatus{Ready: true}
 	for _, tc := range []struct {
@@ -50,6 +51,7 @@ func TestTheBackendRestartsForAReplacedGuestOnlyWhenItRunsIt(t *testing.T) {
 // An installed guest's row says whether it needs an update (one this
 // build cannot run: no restart runs it), has one available, or is current.
 func TestAnInstalledGuestSaysWhetherItNeedsAnUpdate(t *testing.T) {
+	t.Parallel()
 	manager := func(commit, lite string) wrapperhost.Installed {
 		in := wrapperhost.Installed{Kind: wrapperhost.ManagerGuest, ID: "34e9b5796c0d", Commit: commit}
 		in.Lite.SHA256 = lite
@@ -91,6 +93,7 @@ func TestAnInstalledGuestSaysWhetherItNeedsAnUpdate(t *testing.T) {
 // A record's row names its region only while the accounts span two or
 // more: the default account's for a record that names none, in capitals.
 func TestARecordsRegionIsSaidOnlyAcrossRegions(t *testing.T) {
+	t.Parallel()
 	account := func(id, region string, def bool, state string) client.Account {
 		return client.Account{ID: id, Region: region, Default: def, State: state}
 	}

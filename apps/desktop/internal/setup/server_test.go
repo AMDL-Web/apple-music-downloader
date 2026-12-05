@@ -42,6 +42,7 @@ func system(version string, ffmpeg bool, free int64) string {
 }
 
 func TestDiagnoseAHealthyServer(t *testing.T) {
+	t.Parallel()
 	url := fakeServer(t, system("2.0.0", false, 2<<40),
 		`{"ready":true,"logged_in":true,"regions":["us","jp"],"login_supported":true}`)
 	sv := Diagnose(context.Background(), url, "2.1.0")
@@ -57,6 +58,7 @@ func TestDiagnoseAHealthyServer(t *testing.T) {
 }
 
 func TestAccountTextFallsBackToTheRegions(t *testing.T) {
+	t.Parallel()
 	if got := AccountText(nil, []string{"us", "jp"}); got != "United States, Japan" {
 		t.Errorf("regions: %q", got)
 	}
@@ -66,6 +68,7 @@ func TestAccountTextFallsBackToTheRegions(t *testing.T) {
 }
 
 func TestDiagnoseNamesWhatTheServerLacks(t *testing.T) {
+	t.Parallel()
 	url := fakeServer(t, system("1.9.2", false, 1<<30),
 		`{"ready":true,"logged_in":false,"regions":[],"accounts":[],"login_supported":false}`)
 	sv := Diagnose(context.Background(), url, "2.0.0")
@@ -82,6 +85,7 @@ func TestDiagnoseNamesWhatTheServerLacks(t *testing.T) {
 }
 
 func TestCompatible(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		theirs, mine string
 		want         bool
@@ -99,6 +103,7 @@ func TestCompatible(t *testing.T) {
 }
 
 func TestTestServerKeepsTheLastResultUntilTheAnswer(t *testing.T) {
+	t.Parallel()
 	gate := make(chan struct{})
 	queue := make(chan func(), 4)
 	s := New(func(fn func()) { queue <- fn }, Deps{Diagnose: func(_ context.Context, address string) Server {

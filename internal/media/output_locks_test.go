@@ -6,59 +6,65 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
+	"testing/synctest"
 )
 
 func TestOutputLockSerializesNormalizedPathsAndReclaimsKey(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "album", "song.m4a")
-	alias := filepath.Join(dir, "album", "unused", "..", "song.m4a")
-	table := &outputLockTable{}
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "album", "song.m4a")
+		alias := filepath.Join(dir, "album", "unused", "..", "song.m4a")
+		table := &outputLockTable{}
 
-	unlockFirst, err := table.acquireContext(context.Background(), path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	acquired := make(chan func(), 1)
-	go func() {
-		unlock, acquireErr := table.acquireContext(context.Background(), alias)
-		if acquireErr != nil {
-			acquired <- nil
-			return
+		unlockFirst, err := table.acquireContext(context.Background(), path)
+		if err != nil {
+			t.Fatal(err)
 		}
-		acquired <- unlock
-	}()
+		acquired := make(chan func(), 1)
+		go func() {
+			unlock, acquireErr := table.acquireContext(context.Background(), alias)
+			if acquireErr != nil {
+				acquired <- nil
+				return
+			}
+			acquired <- unlock
+		}()
 
-	select {
-	case unlock := <-acquired:
-		if unlock != nil {
-			unlock()
+		synctest.Wait()
+		select {
+		case unlock := <-acquired:
+			if unlock != nil {
+				unlock()
+			}
+			t.Fatal("normalized alias acquired while the first writer still held the lock")
+		default:
 		}
-		t.Fatal("normalized alias acquired while the first writer still held the lock")
-	case <-time.After(50 * time.Millisecond):
-	}
 
-	unlockFirst()
-	var unlockSecond func()
-	select {
-	case unlockSecond = <-acquired:
-		if unlockSecond == nil {
-			t.Fatal("second lock acquisition failed")
+		unlockFirst()
+		synctest.Wait()
+		var unlockSecond func()
+		select {
+		case unlockSecond = <-acquired:
+			if unlockSecond == nil {
+				t.Fatal("second lock acquisition failed")
+			}
+		default:
+			t.Fatal("second writer did not acquire after release")
 		}
-	case <-time.After(time.Second):
-		t.Fatal("second writer did not acquire after release")
-	}
-	unlockSecond()
+		unlockSecond()
 
-	table.mu.Lock()
-	entries := len(table.entries)
-	table.mu.Unlock()
-	if entries != 0 {
-		t.Fatalf("lock table retained %d unused keys, want 0", entries)
-	}
+		table.mu.Lock()
+		entries := len(table.entries)
+		table.mu.Unlock()
+		if entries != 0 {
+			t.Fatalf("lock table retained %d unused keys, want 0", entries)
+		}
+	})
 }
 
 func TestOutputLockWaitHonorsContextCancellation(t *testing.T) {
+	t.Parallel()
 	table := &outputLockTable{}
 	path := filepath.Join(t.TempDir(), "song.m4a")
 	unlock, err := table.acquireContext(context.Background(), path)
@@ -91,41 +97,47 @@ func mustCanonicalOutputPath(t *testing.T, path string) string {
 }
 
 func TestOutputLockSerializesSymlinkAliases(t *testing.T) {
-	dir := t.TempDir()
-	realDir := filepath.Join(dir, "real")
-	if err := os.MkdirAll(realDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	linkDir := filepath.Join(dir, "link")
-	if err := os.Symlink(realDir, linkDir); err != nil {
-		t.Fatal(err)
-	}
-	table := &outputLockTable{}
-	unlock, err := table.acquireContext(context.Background(), filepath.Join(realDir, "song.m4a"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	acquired := make(chan func(), 1)
-	go func() {
-		second, _ := table.acquireContext(context.Background(), filepath.Join(linkDir, "song.m4a"))
-		acquired <- second
-	}()
-	select {
-	case second := <-acquired:
-		second()
-		t.Fatal("symlink alias bypassed output lock")
-	case <-time.After(50 * time.Millisecond):
-	}
-	unlock()
-	select {
-	case second := <-acquired:
-		second()
-	case <-time.After(time.Second):
-		t.Fatal("symlink alias did not acquire after release")
-	}
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		realDir := filepath.Join(dir, "real")
+		if err := os.MkdirAll(realDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		linkDir := filepath.Join(dir, "link")
+		if err := os.Symlink(realDir, linkDir); err != nil {
+			t.Fatal(err)
+		}
+		table := &outputLockTable{}
+		unlock, err := table.acquireContext(context.Background(), filepath.Join(realDir, "song.m4a"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		acquired := make(chan func(), 1)
+		go func() {
+			second, _ := table.acquireContext(context.Background(), filepath.Join(linkDir, "song.m4a"))
+			acquired <- second
+		}()
+		synctest.Wait()
+		select {
+		case second := <-acquired:
+			second()
+			t.Fatal("symlink alias bypassed output lock")
+		default:
+		}
+		unlock()
+		synctest.Wait()
+		select {
+		case second := <-acquired:
+			second()
+		default:
+			t.Fatal("symlink alias did not acquire after release")
+		}
+	})
 }
 
 func TestCanonicalOutputPathDoesNotChangeWhenFileSymlinkIsRemoved(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	target := filepath.Join(dir, "target.m4a")
 	if err := os.WriteFile(target, []byte("old"), 0o644); err != nil {

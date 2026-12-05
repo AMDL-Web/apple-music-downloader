@@ -11,6 +11,7 @@ import (
 )
 
 func TestADroppedLinkDownloadsAsAHitDoes(t *testing.T) {
+	t.Parallel()
 	a, run := demoApp(t)
 	// The feed's first snapshot replaces the list (store.Store.ApplySnapshot),
 	// so a job started before it lands could drop out of it for a moment.
@@ -34,6 +35,7 @@ func TestADroppedLinkDownloadsAsAHitDoes(t *testing.T) {
 }
 
 func TestDroppedLinksGoToTheField(t *testing.T) {
+	t.Parallel()
 	a, _ := demoApp(t)
 	a.Go(ScreenQueue)
 	one, two := "https://music.apple.com/us/album/a/1700000001", "https://music.apple.com/us/album/b/1700000002"
@@ -48,6 +50,7 @@ func TestDroppedLinksGoToTheField(t *testing.T) {
 }
 
 func TestADropWithoutAnAppleMusicLinkIsIgnored(t *testing.T) {
+	t.Parallel()
 	a, _ := demoApp(t)
 	a.Go(ScreenQueue)
 	files, err := transfer.FileData("/tmp/cover.jpg")
@@ -63,6 +66,7 @@ func TestADropWithoutAnAppleMusicLinkIsIgnored(t *testing.T) {
 }
 
 func TestALookupIsTheHitItNames(t *testing.T) {
+	t.Parallel()
 	h := lookupHit("https://music.apple.com/us/album/x/1?i=2", client.Lookup{Type: "song", ID: "1", TrackID: "2", Title: "Song"}, nil)
 	if h.Type != "song" || h.ID != "2" || h.URL != "https://music.apple.com/us/album/x/1?i=2" {
 		t.Errorf("hit %+v", h)
@@ -70,6 +74,7 @@ func TestALookupIsTheHitItNames(t *testing.T) {
 }
 
 func TestDroppedStandaloneISRCOpensHomeSearch(t *testing.T) {
+	t.Parallel()
 	a, _ := demoApp(t)
 	a.Go(ScreenQueue)
 	a.dropLinks(time.Now(), transfer.TextData("  isrc:us-um7-17-03861 "))

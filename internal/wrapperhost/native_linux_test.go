@@ -77,6 +77,7 @@ func nativeArtifact(t *testing.T) []byte {
 }
 
 func TestExtractManagerFindsItAmongOtherEntries(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	initrd := filepath.Join(dir, initrdName)
 	os.WriteFile(initrd, newc(t,
@@ -101,6 +102,7 @@ func TestExtractManagerFindsItAmongOtherEntries(t *testing.T) {
 }
 
 func TestNativeNextKeepsAGuestWithAccountsInQEMU(t *testing.T) {
+	t.Parallel()
 	h := Home{Dir: filepath.Join(t.TempDir(), "wrapper")}
 	if h.NativeNext(false) {
 		t.Error("a host without user namespaces runs QEMU")
@@ -118,6 +120,7 @@ func TestNativeNextKeepsAGuestWithAccountsInQEMU(t *testing.T) {
 }
 
 func TestNativeManagerRunsWithoutQEMU(t *testing.T) {
+	t.Parallel()
 	h := Home{Dir: filepath.Join(t.TempDir(), "wrapper")}
 	art := nativeArtifact(t)
 	in, err := h.Install(context.Background(), &fakeFetcher{body: art}, pinFor(art, "bde3335f47a30518"), true, time.Now(), nil)

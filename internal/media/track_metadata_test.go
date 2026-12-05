@@ -9,6 +9,7 @@ import (
 )
 
 func TestTrackMetadataResolverReusesResolvedSingleSong(t *testing.T) {
+	t.Parallel()
 	calls := &callLog{}
 	catalog := fakeDownloaderCatalog{
 		calls: calls,
@@ -33,6 +34,7 @@ func TestTrackMetadataResolverReusesResolvedSingleSong(t *testing.T) {
 }
 
 func TestTrackMetadataResolverMergesResolvedAlbumWithoutRefetch(t *testing.T) {
+	t.Parallel()
 	calls := &callLog{}
 	catalog := fakeDownloaderCatalog{
 		calls: calls,
@@ -65,6 +67,7 @@ func TestTrackMetadataResolverMergesResolvedAlbumWithoutRefetch(t *testing.T) {
 }
 
 func TestTrackMetadataResolverPreservesArtistAlbumPlacement(t *testing.T) {
+	t.Parallel()
 	calls := &callLog{}
 	catalog := fakeDownloaderCatalog{
 		calls: calls,
@@ -94,6 +97,7 @@ func TestTrackMetadataResolverPreservesArtistAlbumPlacement(t *testing.T) {
 }
 
 func TestTrackMetadataResolverCompilationClearsDefaultAlbumArtists(t *testing.T) {
+	t.Parallel()
 	calls := &callLog{}
 	catalog := fakeDownloaderCatalog{
 		calls: calls,
@@ -141,6 +145,7 @@ func TestTrackMetadataResolverCompilationClearsDefaultAlbumArtists(t *testing.T)
 }
 
 func TestTrackMetadataResolverCoalescesPlaylistAlbumReads(t *testing.T) {
+	t.Parallel()
 	albumWait := make(chan struct{})
 	albumStarted := make(chan struct{}, 1)
 	calls := &callLog{}
@@ -214,6 +219,7 @@ func TestTrackMetadataResolverCoalescesPlaylistAlbumReads(t *testing.T) {
 }
 
 func TestTrackMetadataResolverEnrichesStationTracksWithAlbum(t *testing.T) {
+	t.Parallel()
 	calls := &callLog{}
 	catalog := fakeDownloaderCatalog{
 		calls: calls,

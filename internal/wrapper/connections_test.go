@@ -100,6 +100,7 @@ func newThreadedClient(t *testing.T, threads int, handler http.Handler) (*Client
 // that opened one per request would leave the requests past the eighth unread
 // until their timeout.
 func TestLyricsBurstFitsWrapperLiteThreads(t *testing.T) {
+	t.Parallel()
 	c, listener := newThreadedClient(t, wrapperLiteThreads, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(20 * time.Millisecond)
 		writeReply(w, 0, "SUCCESS", map[string]any{"lyrics": "doc " + r.URL.Query().Get("adamId")})

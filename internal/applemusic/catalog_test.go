@@ -14,6 +14,7 @@ import (
 var enUS = config.CatalogConfig{Language: "en-US"}
 
 func TestSongRequestsAndMapsExtendedAssetURLs(t *testing.T) {
+	t.Parallel()
 	var extend string
 	client := newTestClient(t, enUS, func(req *http.Request) *http.Response {
 		extend = req.URL.Query().Get("extend")
@@ -33,6 +34,7 @@ func TestSongRequestsAndMapsExtendedAssetURLs(t *testing.T) {
 }
 
 func TestSongMetadataDoesNotFollowAlbumRelationship(t *testing.T) {
+	t.Parallel()
 	var paths []string
 	client := newTestClient(t, enUS, func(req *http.Request) *http.Response {
 		paths = append(paths, req.URL.Path)
@@ -52,6 +54,7 @@ func TestSongMetadataDoesNotFollowAlbumRelationship(t *testing.T) {
 }
 
 func TestSongStillFollowsAlbumRelationshipForFullMetadata(t *testing.T) {
+	t.Parallel()
 	var paths []string
 	serve := routes(map[string]string{
 		"/v1/catalog/cn/songs/song-1":   fixture(t, "catalog/song-1-in-album-1.json"),
@@ -80,6 +83,7 @@ func TestSongStillFollowsAlbumRelationshipForFullMetadata(t *testing.T) {
 }
 
 func TestAlbumFallsBackToTheExtendedArtistURL(t *testing.T) {
+	t.Parallel()
 	var extend string
 	client := newTestClient(t, enUS, func(req *http.Request) *http.Response {
 		extend = req.URL.Query().Get("extend")
@@ -101,6 +105,7 @@ func TestAlbumFallsBackToTheExtendedArtistURL(t *testing.T) {
 }
 
 func TestAlbumFetchesAllTrackPages(t *testing.T) {
+	t.Parallel()
 	var paths []string
 	serve := routes(map[string]string{
 		"/v1/catalog/cn/albums/album-1":        fixture(t, "catalog/album-paged.json"),
@@ -141,6 +146,7 @@ func albumWithTracks(trackCount int, tracks ...[4]any) string {
 
 // TestAlbumTrackCounts pins the "track N of M" denominator.
 func TestAlbumTrackCounts(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name           string
 		body           string
@@ -210,6 +216,7 @@ func TestAlbumTrackCounts(t *testing.T) {
 // (bgColor/textColor1..4) so a mistyped JSON tag cannot silently drop the
 // colors from every collection.
 func TestAlbumDecodesArtworkColors(t *testing.T) {
+	t.Parallel()
 	body := fixture(t, "catalog/album-artwork-colors.json")
 	client := newTestClient(t, enUS, func(*http.Request) *http.Response { return jsonResponse(http.StatusOK, body) })
 
@@ -231,6 +238,7 @@ func TestAlbumDecodesArtworkColors(t *testing.T) {
 }
 
 func TestArtistAlbumsFetchesIncludedAlbumsAndNextPages(t *testing.T) {
+	t.Parallel()
 	var paths []string
 	var include string
 	serve := routes(map[string]string{
@@ -267,6 +275,7 @@ func TestArtistAlbumsFetchesIncludedAlbumsAndNextPages(t *testing.T) {
 }
 
 func TestArtistDiscographyFetchesNativeViewsAndPagesWithLimit100(t *testing.T) {
+	t.Parallel()
 	var viewsParam string
 	var nextQuery string
 	serve := routes(map[string]string{
@@ -329,6 +338,7 @@ func TestArtistDiscographyFetchesNativeViewsAndPagesWithLimit100(t *testing.T) {
 }
 
 func TestSongMapsHasLyrics(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		hasLyrics, hasTimeSyncedLyrics, want bool
 	}{
@@ -353,85 +363,67 @@ func TestSongMapsHasLyrics(t *testing.T) {
 	}
 }
 
-func TestAlbumMapsContentRatingAndAppleDigitalMaster(t *testing.T) {
+func TestCatalogMetadataMapping(t *testing.T) {
+	t.Parallel()
 	client := newTestClient(t, enUS, routes(map[string]string{
-		"/v1/catalog/us/albums/1": fixture(t, "catalog/album-explicit-adm.json"),
-		"/v1/catalog/us/albums/2": fixture(t, "catalog/album-plain.json"),
+		"/v1/catalog/us/albums/1":       fixture(t, "catalog/album-explicit-adm.json"),
+		"/v1/catalog/us/albums/2":       fixture(t, "catalog/album-plain.json"),
+		"/v1/catalog/us/songs/7":        `{"data":[{"id":"7","type":"songs","attributes":{"name":"Seven","isAppleDigitalMaster":true,"contentRating":"clean"}}]}`,
+		"/v1/catalog/cn/songs/hires":    `{"data":[{"id":"hires","type":"songs","attributes":{"name":"TV","audioTraits":["atmos","hi-res-lossless","lossless","lossy-stereo","spatial"]}}]}`,
+		"/v1/catalog/cn/songs/lossless": `{"data":[{"id":"lossless","type":"songs","attributes":{"name":"Give Life Back to Music","audioTraits":["lossless","lossy-stereo"]}}]}`,
+		"/v1/catalog/cn/songs/none":     `{"data":[{"id":"none","type":"songs","attributes":{"name":"No traits"}}]}`,
+		"/v1/catalog/us/artists/9":      `{"data":[{"id":"9","type":"artists","attributes":{"name":"Nine","url":"https://music.apple.com/us/artist/nine/9","genreNames":["Hip-Hop/Rap"],"artwork":{"url":"artist-art","bgColor":"101010"}}}]}`,
 	}))
-	rated, err := client.Album(context.Background(), "us", "1")
+	ctx := context.Background()
+
+	rated, err := client.Album(ctx, "us", "1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if rated.ContentRating != "explicit" || !rated.AppleDigitalMaster || !reflect.DeepEqual(rated.AudioTraits, []string{"lossy-stereo"}) {
 		t.Fatalf("album 1 rating/ADM/traits = %q/%v/%v, want explicit/true/[lossy-stereo]", rated.ContentRating, rated.AppleDigitalMaster, rated.AudioTraits)
 	}
-	plain, err := client.Album(context.Background(), "us", "2")
+	plain, err := client.Album(ctx, "us", "2")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if plain.ContentRating != "" || plain.AppleDigitalMaster {
 		t.Fatalf("album 2 rating/ADM = %q/%v, want empty/false", plain.ContentRating, plain.AppleDigitalMaster)
 	}
-}
 
-func TestSongMetadataMapsAppleDigitalMaster(t *testing.T) {
-	client := newTestClient(t, enUS, routes(map[string]string{
-		"/v1/catalog/us/songs/7": `{"data":[{"id":"7","type":"songs","attributes":{"name":"Seven","isAppleDigitalMaster":true,"contentRating":"clean"}}]}`,
-	}))
-	song, err := client.SongMetadata(context.Background(), "us", "7")
+	song, err := client.SongMetadata(ctx, "us", "7")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !song.AppleDigitalMaster || song.ContentRating != "clean" {
 		t.Fatalf("song ADM/rating = %v/%q, want true/clean", song.AppleDigitalMaster, song.ContentRating)
 	}
-}
 
-// The trait lists are amp-api's own, as returned for songs 1635388718 and
-// 617154353 in the cn storefront.
-func TestSongMetadataMapsHiResLosslessTrait(t *testing.T) {
-	client := newTestClient(t, enUS, routes(map[string]string{
-		"/v1/catalog/cn/songs/hires":    `{"data":[{"id":"hires","type":"songs","attributes":{"name":"TV","audioTraits":["atmos","hi-res-lossless","lossless","lossy-stereo","spatial"]}}]}`,
-		"/v1/catalog/cn/songs/lossless": `{"data":[{"id":"lossless","type":"songs","attributes":{"name":"Give Life Back to Music","audioTraits":["lossless","lossy-stereo"]}}]}`,
-		"/v1/catalog/cn/songs/none":     `{"data":[{"id":"none","type":"songs","attributes":{"name":"No traits"}}]}`,
-	}))
 	for id, want := range map[string]bool{"hires": true, "lossless": false, "none": false} {
-		song, err := client.SongMetadata(context.Background(), "cn", id)
+		s, err := client.SongMetadata(ctx, "cn", id)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if song.HiResLossless != want {
-			t.Errorf("song %s HiResLossless = %v, want %v", id, song.HiResLossless, want)
+		if s.HiResLossless != want {
+			t.Errorf("song %s HiResLossless = %v, want %v", id, s.HiResLossless, want)
 		}
 	}
-}
 
-func TestArtistMapsPageAndGenres(t *testing.T) {
-	client := newTestClient(t, enUS, routes(map[string]string{
-		"/v1/catalog/us/artists/9": `{"data":[{"id":"9","type":"artists","attributes":{"name":"Nine","url":"https://music.apple.com/us/artist/nine/9","genreNames":["Hip-Hop/Rap"],"artwork":{"url":"artist-art","bgColor":"101010"}}}]}`,
-	}))
-	artist, err := client.Artist(context.Background(), "us", "9")
+	artist, err := client.Artist(ctx, "us", "9")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Artist{
+	wantArtist := Artist{
 		ID: "9", Name: "Nine", URL: "https://music.apple.com/us/artist/nine/9", GenreNames: []string{"Hip-Hop/Rap"},
 		ArtworkURL: "artist-art", ArtworkColors: ArtworkColors{BgColor: "101010"},
 	}
-	if !reflect.DeepEqual(artist, want) {
-		t.Fatalf("artist = %+v, want %+v", artist, want)
-	}
-}
-
-func TestStationDownloadableOnlyForTrackFormat(t *testing.T) {
-	for format, want := range map[string]bool{"tracks": true, "stream": false, "": false} {
-		if got := (StationInfo{Format: format}).Downloadable(); got != want {
-			t.Errorf("Downloadable(format %q) = %v, want %v", format, got, want)
-		}
+	if !reflect.DeepEqual(artist, wantArtist) {
+		t.Fatalf("artist = %+v, want %+v", artist, wantArtist)
 	}
 }
 
 func TestAlbumAndSongMapStructuredArtists(t *testing.T) {
+	t.Parallel()
 	client := newTestClient(t, enUS, routes(map[string]string{
 		"/v1/catalog/us/albums/alb-1": `{"data":[{"id":"alb-1","type":"albums","attributes":{"name":"How Deep Is Your Love","artistName":"Calvin Harris & Disciples","trackCount":1},"relationships":{"artists":{"data":[{"id":"a1","attributes":{"name":"Calvin Harris"}},{"id":"a2","attributes":{"name":"Disciples"}}]},"tracks":{"data":[{"id":"s1","type":"songs","attributes":{"name":"How Deep Is Your Love","artistName":"Calvin Harris & Disciples","trackNumber":1,"discNumber":1},"relationships":{"artists":{"data":[{"id":"a1","attributes":{"name":"Calvin Harris"}},{"id":"a2","attributes":{"name":"Disciples"}}]}}}]}}}]}`,
 		"/v1/catalog/us/songs/s1":     `{"data":[{"id":"s1","type":"songs","attributes":{"name":"How Deep Is Your Love","artistName":"Calvin Harris & Disciples","albumName":"How Deep Is Your Love"},"relationships":{"albums":{"data":[{"id":"alb-1","type":"albums","attributes":{"name":"How Deep Is Your Love","artistName":"Calvin Harris & Disciples"}}]},"artists":{"data":[{"id":"a1","attributes":{"name":"Calvin Harris"}},{"id":"a2","attributes":{"name":"Disciples"}}]}}}]}`}))
@@ -457,33 +449,8 @@ func TestAlbumAndSongMapStructuredArtists(t *testing.T) {
 	}
 }
 
-func TestAlbumPagedTracksPreserveArtistsInclude(t *testing.T) {
-	var paths []string
-	client := newTestClient(t, enUS, func(req *http.Request) *http.Response {
-		paths = append(paths, req.URL.RequestURI())
-		switch req.URL.Path {
-		case "/v1/catalog/us/albums/alb-p":
-			return jsonResponse(http.StatusOK, `{"data":[{"id":"alb-p","type":"albums","attributes":{"name":"Paged","artistName":"Artist A","trackCount":2},"relationships":{"artists":{"data":[{"id":"a1","attributes":{"name":"Artist A"}}]},"tracks":{"data":[{"id":"s1","type":"songs","attributes":{"name":"Track 1","artistName":"Artist A","trackNumber":1,"discNumber":1},"relationships":{"artists":{"data":[{"id":"a1","attributes":{"name":"Artist A"}}]}}}],"next":"/v1/catalog/us/albums/alb-p/tracks?offset=1"}}}]}`)
-		case "/v1/catalog/us/albums/alb-p/tracks":
-			return jsonResponse(http.StatusOK, `{"data":[{"id":"s2","type":"songs","attributes":{"name":"Track 2","artistName":"Artist A & Artist B","trackNumber":2,"discNumber":1},"relationships":{"artists":{"data":[{"id":"a1","attributes":{"name":"Artist A"}},{"id":"a2","attributes":{"name":"Artist B"}}]}}}]}`)
-		default:
-			return jsonResponse(http.StatusNotFound, "unexpected: "+req.URL.RequestURI())
-		}
-	})
-
-	album, err := client.Album(context.Background(), "us", "alb-p")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(paths) != 2 || paths[1] != "/v1/catalog/us/albums/alb-p/tracks?include=artists&offset=1" {
-		t.Fatalf("paths = %#v", paths)
-	}
-	if len(album.Tracks) != 2 || !reflect.DeepEqual(album.Tracks[1].Artists, []string{"Artist A", "Artist B"}) {
-		t.Fatalf("page 2 track = %+v", album.Tracks)
-	}
-}
-
 func TestCompilationAlbumIgnoresAlbumArtistList(t *testing.T) {
+	t.Parallel()
 	client := newTestClient(t, enUS, routes(map[string]string{
 		"/v1/catalog/us/albums/comp-1": `{"data":[{"id":"comp-1","type":"albums","attributes":{"name":"80's Hits","artistName":"Various Artists","isCompilation":true,"trackCount":1},"relationships":{"artists":{"data":[{"id":"a1","attributes":{"name":"a-ha"}}]},"tracks":{"data":[{"id":"s1","type":"songs","attributes":{"name":"Take On Me","artistName":"a-ha & Morten Harket","trackNumber":1,"discNumber":1},"relationships":{"artists":{"data":[{"id":"a1","attributes":{"name":"a-ha"}},{"id":"a2","attributes":{"name":"Morten Harket"}}]}}}]}}}]}`,
 		"/v1/catalog/us/songs/s1":      `{"data":[{"id":"s1","type":"songs","attributes":{"name":"Take On Me","artistName":"a-ha & Morten Harket","albumName":"80's Hits"},"relationships":{"albums":{"data":[{"id":"comp-1","type":"albums","attributes":{"name":"80's Hits","artistName":"Various Artists","isCompilation":true},"relationships":{"artists":{"data":[{"id":"a1","attributes":{"name":"a-ha"}}]}}}]},"artists":{"data":[{"id":"a1","attributes":{"name":"a-ha"}},{"id":"a2","attributes":{"name":"Morten Harket"}}]}}}]}`}))

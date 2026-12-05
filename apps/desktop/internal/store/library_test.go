@@ -13,6 +13,7 @@ import (
 )
 
 func TestTheAppleTabShowsTheDefaultAccountsCopyUntilAnotherIsChosen(t *testing.T) {
+	t.Parallel()
 	st := client.AppleLibraryStatus{Accounts: []client.AppleLibraryAccountStatus{
 		{AccountID: "a1", Default: true, Enabled: false},
 		{AccountID: "a2", Enabled: true},
@@ -83,6 +84,7 @@ func inOrder(items []domain.AppleLibraryItem, kind string) error {
 }
 
 func TestTheAppleTabReachesEveryItemOfALongLibrary(t *testing.T) {
+	t.Parallel()
 	f := &appleCopy{albums: 343, songs: 747}
 	s, settle := live(t, f)
 	l := &s.Library
@@ -108,6 +110,7 @@ func TestTheAppleTabReachesEveryItemOfALongLibrary(t *testing.T) {
 }
 
 func TestSwitchingBackToCachedEmptyAppleKindStaysReady(t *testing.T) {
+	t.Parallel()
 	f := &appleCopy{albums: 5, songs: 0}
 	s, settle := live(t, f)
 	l := &s.Library
@@ -177,6 +180,7 @@ func (f *appleKeep) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // keeps, marks the album kept at once: nothing else tells the Library, and
 // its button would stay at "in the queue" for good.
 func TestAnAddThatQueuesNoRunMarksTheAlbumKept(t *testing.T) {
+	t.Parallel()
 	s, settle := live(t, &appleKeep{})
 	l := &s.Library
 	s.OpenLibrary()
@@ -196,6 +200,7 @@ func TestAnAddThatQueuesNoRunMarksTheAlbumKept(t *testing.T) {
 // takes the record's keep away, or the album would show as not kept until
 // the record changed again.
 func TestAReadOutBeforeARecordAppearedKeepsItKept(t *testing.T) {
+	t.Parallel()
 	f := &appleKeep{hold: make(chan struct{})}
 	var once sync.Once
 	release := func() { once.Do(func() { close(f.hold) }) }
@@ -217,6 +222,7 @@ func TestAReadOutBeforeARecordAppearedKeepsItKept(t *testing.T) {
 // tile reads the record's state, the part of the album a record that wants
 // only some tracks holds included.
 func TestTheLibraryKeepsTheMarksOfTheRecordsItRead(t *testing.T) {
+	t.Parallel()
 	s, settle := live(t, &appleKeep{part: true})
 	l := &s.Library
 	s.OpenLibrary()
@@ -238,6 +244,7 @@ func TestTheLibraryKeepsTheMarksOfTheRecordsItRead(t *testing.T) {
 // was, while it is read again: the Library never stands empty while the
 // backend answers, which looked like every cover loading again.
 func TestAKindChosenBackShowsItsLastListAtOnce(t *testing.T) {
+	t.Parallel()
 	f := &appleCopy{albums: 12, songs: 30}
 	s, settle := live(t, f)
 	l := &s.Library
@@ -253,6 +260,7 @@ func TestAKindChosenBackShowsItsLastListAtOnce(t *testing.T) {
 }
 
 func TestRecordTrackCountDistinguishesUnknownPartialAlbums(t *testing.T) {
+	t.Parallel()
 	partialUnresolved := Record{
 		Ref:    domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "1"},
 		Rollup: domain.Rollup{TracksWanted: 1, TracksDone: 1},

@@ -9,6 +9,7 @@ import (
 )
 
 func TestWaitForJobRejectsATimeoutOutsideTheSchema(t *testing.T) {
+	t.Parallel()
 	s := connect(t, http.NotFoundHandler())
 	for _, timeout := range []any{0, -5, maxWait + 1, 9999, 1.5, "30"} {
 		out, isErr := s.call(t, "wait_for_job", map[string]any{"job_id": "job_a", "timeout_s": timeout})
@@ -19,6 +20,7 @@ func TestWaitForJobRejectsATimeoutOutsideTheSchema(t *testing.T) {
 }
 
 func TestWaitForJobDoesNotWaitForHooksOfAFinishedJob(t *testing.T) {
+	t.Parallel()
 	s := connect(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v1/downloads/job_a" {
 			t.Errorf("unexpected request %s: a finished job needs only its detail", r.URL.Path)
@@ -35,6 +37,7 @@ func TestWaitForJobDoesNotWaitForHooksOfAFinishedJob(t *testing.T) {
 }
 
 func TestWaitForJobStopsAtTheFinishingEventWhileHooksRun(t *testing.T) {
+	t.Parallel()
 	var details atomic.Int32
 	s := connect(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

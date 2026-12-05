@@ -79,6 +79,7 @@ func newAppleLibraryServer(t *testing.T, token string) (*Server, defaultLibrary,
 }
 
 func TestAppleLibraryRoutesServeTheCache(t *testing.T) {
+	t.Parallel()
 	server, engine, apple := newAppleLibraryServer(t, mutToken)
 	handler := server.Routes()
 
@@ -93,7 +94,7 @@ func TestAppleLibraryRoutesServeTheCache(t *testing.T) {
 	if _, err := engine.SyncNow(context.Background(), applelibrary.ModeFull); err != nil {
 		t.Fatal(err)
 	}
-	afterSync := apple.requests
+	afterSync := apple.requests.Load()
 
 	recorder = requestJSON(t, handler, http.MethodGet, "/api/v1/apple-library/songs?limit=50&offset=100", "")
 	got := decodeBody(t, recorder.Body.Bytes())
@@ -136,8 +137,8 @@ func TestAppleLibraryRoutesServeTheCache(t *testing.T) {
 	if got["available"] != true || got["state"] != "idle" || counts["songs"] != float64(130) || counts["albums"] != float64(2) {
 		t.Fatalf("status = %v", got)
 	}
-	if apple.requests != afterSync {
-		t.Fatalf("browsing made %d Apple requests", apple.requests-afterSync)
+	if got := apple.requests.Load(); got != afterSync {
+		t.Fatalf("browsing made %d Apple requests", got-afterSync)
 	}
 
 	for _, path := range []string{
@@ -164,6 +165,7 @@ func TestAppleLibraryRoutesServeTheCache(t *testing.T) {
 }
 
 func TestAppleLibraryUnavailableWithoutTokenOrWhenRefused(t *testing.T) {
+	t.Parallel()
 	server, _, _ := newAppleLibraryServer(t, "")
 	handler := server.Routes()
 	recorder := requestJSON(t, handler, http.MethodGet, "/api/v1/apple-library/albums", "")
@@ -190,6 +192,7 @@ func TestAppleLibraryUnavailableWithoutTokenOrWhenRefused(t *testing.T) {
 }
 
 func TestSearchMarksHitsInTheAppleLibrary(t *testing.T) {
+	t.Parallel()
 	search := sampleSearch()
 	search.Artists = []applemusic.Artist{{ID: "159260351", Name: "Taylor Swift"}}
 	// Apple marked the song and the album; the playlist has no mark, so the
@@ -232,6 +235,7 @@ func TestSearchMarksHitsInTheAppleLibrary(t *testing.T) {
 }
 
 func TestAppleLibraryListMarksDownloadedResources(t *testing.T) {
+	t.Parallel()
 	server, engine, _ := newAppleLibraryServer(t, mutToken)
 	ctx := context.Background()
 	if _, err := engine.SyncNow(ctx, applelibrary.ModeFull); err != nil {

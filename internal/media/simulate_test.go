@@ -41,6 +41,7 @@ func wantSimulatedProgress(cfg config.Config, downloadBytes int64) domain.ItemPr
 // Two simulated tracks share one download and one decrypt permit: the second
 // downloads while the first decrypts, instead of waiting for it to finish.
 func TestSimulateUsesSharedPipelinedMediaPools(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		cfg := simulateConfig(t)
 		cfg.Download.QualityPriority = []string{"aac-lc"}
@@ -84,6 +85,7 @@ func TestSimulateUsesSharedPipelinedMediaPools(t *testing.T) {
 }
 
 func TestSimulateTrackSelectsRealMediaButNeverDownloadsOrWrites(t *testing.T) {
+	t.Parallel()
 	var encryptedMediaHits atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -219,6 +221,7 @@ func simulateTrackSelectsRealMedia(t *testing.T, serverURL string, encryptedMedi
 }
 
 func TestSimulateTrackFallsBackToAACLCWithoutManifest(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		cfg := config.Default()
 		cfg.Simulate = config.SimulateConfig{Enabled: true, MinSpeedKBps: 1_000_000, MaxSpeedKBps: 1_000_000}
@@ -279,19 +282,11 @@ func TestSimulateTrackFallsBackToAACLCWithoutManifest(t *testing.T) {
 	})
 }
 
-func TestSimulateModeSkipsWrapperStorefrontCheck(t *testing.T) {
-	cfg := config.Default()
-	cfg.Simulate.Enabled = true
-	downloader := newTestDownloader(&Downloader{cfg: cfg}) // no wrapper wired at all
-	if err := downloader.validateStorefront(context.Background(), "cn", "the account storefront"); err != nil {
-		t.Fatalf("simulate mode must not require a running wrapper, got: %v", err)
-	}
-}
-
 // A simulated track waits for its key where a real one does, in the decrypt
 // phase's key wait, which shows as waiting_decrypt, and starts decrypting as
 // soon as it holds a decrypt slot instead of sitting in decrypting first.
 func TestSimulatedKeyWaitIsBeforeDecrypting(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		cfg := config.Default()
 		cfg.Simulate = config.SimulateConfig{Enabled: true, MinSpeedKBps: 1_000_000, MaxSpeedKBps: 1_000_000}

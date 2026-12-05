@@ -10,8 +10,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,6 +27,7 @@ import (
 // places, a catalog playlist with its own copies, an artist link whose albums
 // become records, and a station, which stays a one-off run.
 func TestRecordAddsSimulateEndToEnd(t *testing.T) {
+	t.Parallel()
 	bubble(t, func(t *testing.T) {
 		cfg := testConfig(t)
 		catalog := newCatalog()
@@ -128,17 +129,26 @@ func TestRecordAddsSimulateEndToEnd(t *testing.T) {
 }
 
 // A file already at a slot's path is adopted as the slot's file at the
-// write-time stat: no download, and the file is left as it was.
+// write-time stat: no download, the file is left as it was, and when its MP4
+// boxes name a codec the slot records it so another quality can still be added
+// while the same one cannot.
 func TestRecordRunAdoptsAFileAtTheTarget(t *testing.T) {
+	t.Parallel()
 	bubble(t, func(t *testing.T) {
 		cfg := testConfig(t)
 		catalog := newCatalog()
-		catalog.addAlbum("100", "Album", "Artist", 2, 2, 1000, "")
-		existing := filepath.Join(cfg.Download.DownloadsDir, "library", "Artist", "Album", "01. Song 1.m4a")
-		if err := os.MkdirAll(filepath.Dir(existing), 0o755); err != nil {
+		catalog.addAlbum("100", "Album", "Artist", 3, 3, 1000, "")
+		dir := filepath.Join(cfg.Download.DownloadsDir, "library", "Artist", "Album")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(existing, []byte("hand placed"), 0o644); err != nil {
+		plainPath := filepath.Join(dir, "01. Song 1.m4a")
+		if err := os.WriteFile(plainPath, []byte("hand placed"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		alacPath := filepath.Join(dir, "02. Song 2.m4a")
+		alac := alacInit(t)
+		if err := os.WriteFile(alacPath, alac, 0o644); err != nil {
 			t.Fatal(err)
 		}
 		h := newHarness(t, cfg, nil, catalog, nil)
@@ -149,52 +159,17 @@ func TestRecordRunAdoptsAFileAtTheTarget(t *testing.T) {
 
 		files := h.files(domain.ResourceAlbum, "100")
 		if files[0].AudioState != domain.AudioDone || files[0].FileSize != int64(len("hand placed")) || files[0].Codec != "" {
-			t.Fatalf("adopted slot = %+v, want done with the file's size and no codec claimed", files[0])
+			t.Fatalf("adopted plain slot = %+v, want done with the file's size and no codec claimed", files[0])
 		}
-		if got, err := os.ReadFile(existing); err != nil || string(got) != "hand placed" {
-			t.Fatalf("the adopted file changed: %q, %v", got, err)
+		if got, err := os.ReadFile(plainPath); err != nil || string(got) != "hand placed" {
+			t.Fatalf("the adopted plain file changed: %q, %v", got, err)
 		}
-		items, err := h.store.ListItems(context.Background(), h.runsOf(domain.ResourceAlbum, "100")[0].ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		statuses := map[string]domain.ItemStatus{}
-		for _, item := range items {
-			statuses[item.AdamID] = item.Status
-		}
-		if statuses["1001"] != domain.ItemSkipped || statuses["1002"] != domain.ItemCompleted {
-			t.Fatalf("item statuses = %v, want 100-1 skipped and 100-2 completed", statuses)
-		}
-	})
-}
-
-// A file adopted at a track's path keeps the codec its boxes name, so
-// another quality of the track can still be added, and the same one cannot.
-func TestRecordRunRecordsTheCodecOfAnAdoptedFile(t *testing.T) {
-	bubble(t, func(t *testing.T) {
-		cfg := testConfig(t)
-		catalog := newCatalog()
-		catalog.addAlbum("100", "Album", "Artist", 2, 2, 1000, "")
-		existing := filepath.Join(cfg.Download.DownloadsDir, "library", "Artist", "Album", "01. Song 1.m4a")
-		if err := os.MkdirAll(filepath.Dir(existing), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		alac := alacInit(t)
-		if err := os.WriteFile(existing, alac, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		h := newHarness(t, cfg, nil, catalog, nil)
-		h.start()
-		h.submit("https://music.apple.com/cn/album/album/100")
-		h.waitFor("the album", h.albumComplete("100"))
-		h.waitFor("the run to end", h.idle())
-
-		adopted := h.files(domain.ResourceAlbum, "100")[0]
+		adopted := files[1]
 		if adopted.AudioState != domain.AudioDone || adopted.Codec != "alac" || adopted.FileSize != int64(len(alac)) {
-			t.Fatalf("adopted slot = %+v, want done, alac, with the file's size", adopted)
+			t.Fatalf("adopted alac slot = %+v, want done, alac, with the file's size", adopted)
 		}
-		if got, err := os.ReadFile(existing); err != nil || string(got) != string(alac) {
-			t.Fatalf("the adopted file changed: %v", err)
+		if got, err := os.ReadFile(alacPath); err != nil || string(got) != string(alac) {
+			t.Fatalf("the adopted alac file changed: %v", err)
 		}
 		key := adopted.FileKey
 		key.Slot = "aac-lc"
@@ -205,6 +180,10 @@ func TestRecordRunRecordsTheCodecOfAnAdoptedFile(t *testing.T) {
 		if err := h.store.RequestSlot(context.Background(), key, time.Now()); !errors.Is(err, db.ErrQualityPresent) {
 			t.Errorf("ALAC again for the adopted ALAC track: %v, want ErrQualityPresent", err)
 		}
+		statuses := h.itemStatuses(domain.ResourceAlbum, "100")
+		if statuses["1001"] != domain.ItemSkipped || statuses["1002"] != domain.ItemSkipped || statuses["1003"] != domain.ItemCompleted {
+			t.Fatalf("item statuses = %v, want 100-1/100-2 skipped and 100-3 completed", statuses)
+		}
 	})
 }
 
@@ -212,6 +191,7 @@ func TestRecordRunRecordsTheCodecOfAnAdoptedFile(t *testing.T) {
 // an album removed and added again takes its tracks as already downloaded,
 // with the quality the first run recorded.
 func TestASimulatedAlbumAddedAgainKeepsItsQuality(t *testing.T) {
+	t.Parallel()
 	bubble(t, func(t *testing.T) {
 		cfg := testConfig(t)
 		catalog := newCatalog()
@@ -249,6 +229,7 @@ func TestASimulatedAlbumAddedAgainKeepsItsQuality(t *testing.T) {
 // path_taken before it downloads and is given up at once, and the first
 // edition's file is untouched.
 func TestRecordRunPathTakenFailsTheSecondEdition(t *testing.T) {
+	t.Parallel()
 	bubble(t, func(t *testing.T) {
 		cfg := testConfig(t)
 		catalog := newCatalog()
@@ -275,6 +256,7 @@ func TestRecordRunPathTakenFailsTheSecondEdition(t *testing.T) {
 // store, the next process recovers it under the same id, the slots it left
 // running are planned again on their own items, and the album completes.
 func TestRecordRunRecoversAfterARestart(t *testing.T) {
+	t.Parallel()
 	bubble(t, func(t *testing.T) {
 		slow := testConfig(t)
 		slow.Simulate = config.SimulateConfig{Enabled: true, MinSpeedKBps: 50, MaxSpeedKBps: 50}
@@ -318,82 +300,99 @@ func TestRecordRunRecoversAfterARestart(t *testing.T) {
 	})
 }
 
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 // Another quality of a downloaded track lands next to it with a quality
 // suffix; a codec the track does not offer leaves that slot unavailable, and
 // the run still completes.
 func TestRecordRunExtraSlotsAreSuffixedOrUnavailable(t *testing.T) {
-	skipShort(t)
-	manifest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/master.m3u8":
-			_, _ = w.Write([]byte("#EXTM3U\n" +
-				"#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-stereo-256\",NAME=\"AAC\"\n" +
-				"#EXT-X-STREAM-INF:BANDWIDTH=281000,AVERAGE-BANDWIDTH=256000,CODECS=\"mp4a.40.2\",AUDIO=\"audio-stereo-256\"\n" +
-				"media.m3u8\n"))
-		case "/media.m3u8":
-			_, _ = w.Write([]byte("#EXTM3U\n" +
-				"#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://itunes.apple.com/P000000000/s1/e1/c23\"\n" +
-				"#EXT-X-MAP:URI=\"encrypted.mp4\"\n"))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer manifest.Close()
-	cfg := testConfig(t)
-	catalog := newCatalog()
-	catalog.addAlbum("100", "Album", "Artist", 1, 1, 1000, manifest.URL+"/master.m3u8")
-	h := newHarness(t, cfg, nil, catalog, nil)
-	h.start()
-	h.submit("https://music.apple.com/cn/album/album/100")
-	h.waitFor("the main quality", h.albumComplete("100"))
-	h.waitFor("the first run to end", h.idle())
+	t.Parallel()
+	bubble(t, func(t *testing.T) {
+		manifestClient := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			var body string
+			status := http.StatusOK
+			switch r.URL.Path {
+			case "/master.m3u8":
+				body = "#EXTM3U\n" +
+					"#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-stereo-256\",NAME=\"AAC\"\n" +
+					"#EXT-X-STREAM-INF:BANDWIDTH=281000,AVERAGE-BANDWIDTH=256000,CODECS=\"mp4a.40.2\",AUDIO=\"audio-stereo-256\"\n" +
+					"media.m3u8\n"
+			case "/media.m3u8":
+				body = "#EXTM3U\n" +
+					"#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://itunes.apple.com/P000000000/s1/e1/c23\"\n" +
+					"#EXT-X-MAP:URI=\"encrypted.mp4\"\n"
+			default:
+				status = http.StatusNotFound
+				body = "not found"
+			}
+			return &http.Response{
+				StatusCode: status,
+				Status:     http.StatusText(status),
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(body)),
+				Request:    r,
+			}, nil
+		})}
+		cfg := testConfig(t)
+		catalog := newCatalog()
+		catalog.addAlbum("100", "Album", "Artist", 1, 1, 1000, "http://manifest.test/master.m3u8")
+		h := newHarness(t, cfg, nil, catalog, nil)
+		h.d.SetHTTPClient(manifestClient)
+		h.start()
+		h.submit("https://music.apple.com/cn/album/album/100")
+		h.waitFor("the main quality", h.albumComplete("100"))
+		h.waitFor("the first run to end", h.idle())
 
-	ctx := context.Background()
-	for _, codec := range []string{"aac", "alac"} {
-		key := domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "100", SongID: "1001", Slot: codec}
-		if err := h.store.RequestSlot(ctx, key, time.Now().UTC()); err != nil {
-			t.Fatalf("request %s: %v", codec, err)
+		ctx := context.Background()
+		for _, codec := range []string{"aac", "alac"} {
+			key := domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "100", SongID: "1001", Slot: codec}
+			if err := h.store.RequestSlot(ctx, key, time.Now().UTC()); err != nil {
+				t.Fatalf("request %s: %v", codec, err)
+			}
 		}
-	}
-	// A requested slot can start a run of its own; the reset waits for it.
-	h.waitFor("the reset", func() bool {
-		_, err := h.m.Reset(ctx, jobs.ResetRequest{Kind: domain.ResourceAlbum, ID: "100", What: jobs.ResetAudio, Slot: "aac"})
-		if errors.Is(err, db.ErrRunActive) {
-			return false
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		return true
-	})
-	h.waitFor("the extra slots", func() bool {
-		states := map[string]domain.AudioState{}
+		// A requested slot can start a run of its own; the reset waits for it.
+		h.waitFor("the reset", func() bool {
+			_, err := h.m.Reset(ctx, jobs.ResetRequest{Kind: domain.ResourceAlbum, ID: "100", What: jobs.ResetAudio, Slot: "aac"})
+			if errors.Is(err, db.ErrRunActive) {
+				return false
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			return true
+		})
+		h.waitFor("the extra slots", func() bool {
+			states := map[string]domain.AudioState{}
+			for _, f := range h.files(domain.ResourceAlbum, "100") {
+				states[f.Slot] = f.AudioState
+			}
+			return states["aac"] == domain.AudioDone && states["alac"] == domain.AudioUnavailable && h.idle()()
+		})
+		byslot := map[string]domain.File{}
 		for _, f := range h.files(domain.ResourceAlbum, "100") {
-			states[f.Slot] = f.AudioState
+			byslot[f.Slot] = f
 		}
-		return states["aac"] == domain.AudioDone && states["alac"] == domain.AudioUnavailable && h.idle()()
+		dir := filepath.Join("library", "Artist", "Album")
+		if got := byslot[domain.SlotMain].Path; got != filepath.Join(dir, "01. Song 1.m4a") {
+			t.Fatalf("main path = %q", got)
+		}
+		if got := byslot["aac"].Path; got != filepath.Join(dir, "01. Song 1 [AAC 256Kbps].m4a") {
+			t.Fatalf("aac path = %q, want the main name with the quality suffix", got)
+		}
+		runs := h.runsOf(domain.ResourceAlbum, "100")
+		if runs[0].Status != domain.JobCompleted {
+			t.Fatalf("the extra-slot run = %s (%s), want completed: unavailable is not a failure", runs[0].Status, runs[0].Error)
+		}
 	})
-	byslot := map[string]domain.File{}
-	for _, f := range h.files(domain.ResourceAlbum, "100") {
-		byslot[f.Slot] = f
-	}
-	dir := filepath.Join("library", "Artist", "Album")
-	if got := byslot[domain.SlotMain].Path; got != filepath.Join(dir, "01. Song 1.m4a") {
-		t.Fatalf("main path = %q", got)
-	}
-	if got := byslot["aac"].Path; got != filepath.Join(dir, "01. Song 1 [AAC 256Kbps].m4a") {
-		t.Fatalf("aac path = %q, want the main name with the quality suffix", got)
-	}
-	runs := h.runsOf(domain.ResourceAlbum, "100")
-	if runs[0].Status != domain.JobCompleted {
-		t.Fatalf("the extra-slot run = %s (%s), want completed: unavailable is not a failure", runs[0].Status, runs[0].Error)
-	}
 }
 
 // A record the account's storefront answers 404 for is marked
 // not_in_storefront, and its run fails without counting a failure against
 // any slot.
 func TestRecordRunNotInStorefront(t *testing.T) {
+	t.Parallel()
 	bubble(t, func(t *testing.T) {
 		cfg := testConfig(t)
 		catalog := newCatalog()
@@ -423,8 +422,10 @@ func TestRecordRunNotInStorefront(t *testing.T) {
 // account's storefront: a Retry (an audio reset) reads it there and moves
 // its pin, and so does an add of a link of that storefront.
 func TestARecordNotInItsStorefrontIsFoundInAnotherAccounts(t *testing.T) {
+	t.Parallel()
 	for _, how := range []string{"retry", "link"} {
 		t.Run(how, func(t *testing.T) {
+			t.Parallel()
 			bubble(t, func(t *testing.T) {
 				cfg := testConfig(t)
 				catalog := newCatalog()
@@ -463,6 +464,7 @@ func TestARecordNotInItsStorefrontIsFoundInAnotherAccounts(t *testing.T) {
 // Pausing a record cancels its run; the slots it was downloading go back to
 // pending without a failure, and Resume downloads the rest in a new run.
 func TestRecordRunPauseAndResume(t *testing.T) {
+	t.Parallel()
 	bubble(t, func(t *testing.T) {
 		cfg := testConfig(t)
 		cfg.Simulate = config.SimulateConfig{Enabled: true, MinSpeedKBps: 100, MaxSpeedKBps: 100}
@@ -506,6 +508,7 @@ func TestRecordRunPauseAndResume(t *testing.T) {
 // audio again, and a covers reset writes the covers again; both leave the
 // slot's file and audio state as they are.
 func TestRecordLyricsAndCoversResets(t *testing.T) {
+	t.Parallel()
 	bubble(t, func(t *testing.T) {
 		cfg := testConfig(t)
 		cfg.Download.SaveAlbumCover = true
@@ -558,6 +561,7 @@ func TestRecordLyricsAndCoversResets(t *testing.T) {
 // refreshes the tracks still listed and leaves the dropped one's file alone,
 // instead of failing on a planned song the read no longer lists.
 func TestRecordLyricsResetSkipsATrackNoLongerListed(t *testing.T) {
+	t.Parallel()
 	bubble(t, func(t *testing.T) {
 		cfg := testConfig(t)
 		cfg.Download.EmbedLyrics = true
@@ -600,6 +604,7 @@ func TestRecordLyricsResetSkipsATrackNoLongerListed(t *testing.T) {
 // the template again: with {Codec} in the file name, a run that lands
 // AAC-LC after an ALAC attempt was released names the file AAC-LC.
 func TestRecordRunRenamesASlotThatNeverCompleted(t *testing.T) {
+	t.Parallel()
 	bubble(t, func(t *testing.T) {
 		cfg := testConfig(t)
 		cfg.Download.LibraryPathFormat = "library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName} [{Codec} {Quality}]"
@@ -636,6 +641,7 @@ func TestRecordRunRenamesASlotThatNeverCompleted(t *testing.T) {
 
 // The animated cover the backfill finds is stored on the album record.
 func TestRecordRunStoresMotionArtworkOnTheAlbum(t *testing.T) {
+	t.Parallel()
 	bubble(t, func(t *testing.T) {
 		cfg := testConfig(t)
 		cfg.Catalog.MotionArtworkEnabled = true
@@ -659,6 +665,7 @@ func TestRecordRunStoresMotionArtworkOnTheAlbum(t *testing.T) {
 // A reset downloads a done slot again to its stored path, though the
 // template changed since, and replaces the file there.
 func TestRecordResetKeepsTheStoredPath(t *testing.T) {
+	t.Parallel()
 	bubble(t, func(t *testing.T) {
 		cfg := testConfig(t)
 		catalog := newCatalog()

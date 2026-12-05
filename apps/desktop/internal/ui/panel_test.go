@@ -89,6 +89,7 @@ func settledPanelHeight(t *testing.T, seed func(*store.Store, time.Time), now ti
 // frame the window gets (App.post invalidates it), and the next one the
 // panel asks for itself is ten seconds away (store.ServerEvery).
 func TestPanelFitsItsContentAsTheStoreChanges(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	busy := settledPanelHeight(t, panelBusy, now)
 	idle := settledPanelHeight(t, panelIdle, now)
@@ -139,6 +140,7 @@ func TestPanelFitsItsContentAsTheStoreChanges(t *testing.T) {
 }
 
 func TestPanelPasteLinkPastesClipboardAndShowsWindowAfterStateChange(t *testing.T) {
+	t.Parallel()
 	const (
 		link1 = "https://music.apple.com/us/album/igor/1463409338"
 		link2 = "https://music.apple.com/us/song/earfquake/1463409339"

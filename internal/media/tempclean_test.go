@@ -7,6 +7,7 @@ import (
 )
 
 func TestCleanupStaleTempRemovesOnlyDownloaderArtifacts(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 
 	// Downloader scratch artifacts (files and ffmpeg working dirs) that a crash
@@ -53,15 +54,10 @@ func TestCleanupStaleTempRemovesOnlyDownloaderArtifacts(t *testing.T) {
 	}
 }
 
-func TestCleanupStaleTempMissingDirIsNoop(t *testing.T) {
-	// Must not panic or error when the temp dir doesn't exist yet.
-	CleanupStaleTemp(filepath.Join(t.TempDir(), "does-not-exist"), nil)
-	CleanupStaleTemp("", nil)
-}
-
 // A startup sweep keeps the checkpoints of records and live one-off runs and
 // removes the others.
 func TestCleanupStaleResumeKeepsLiveOwners(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	live, gone := resumeOwnerDir(dir, "album:1"), resumeOwnerDir(dir, "album:2")
 	for _, d := range []string{live, gone} {

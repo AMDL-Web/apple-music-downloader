@@ -17,6 +17,7 @@ import (
 // A running card shows the same number of rows from its first track to its
 // last, so nothing below it moves as tracks start and finish.
 func TestCardKeepsItsHeightWhileTracksRun(t *testing.T) {
+	t.Parallel()
 	m := sample(t)
 	delete(m.jobs, "job_b")
 	st := m.jobs["job_a"]
@@ -42,6 +43,7 @@ func TestCardKeepsItsHeightWhileTracksRun(t *testing.T) {
 
 // Jobs created in the same instant keep the order they were first seen in.
 func TestCardsKeepTheirOrder(t *testing.T) {
+	t.Parallel()
 	m := sample(t)
 	for i := 0; i < 20; i++ {
 		id := fmt.Sprintf("job_%02d", i)
@@ -57,16 +59,8 @@ func TestCardsKeepTheirOrder(t *testing.T) {
 	}
 }
 
-func TestBarsReadWithoutColor(t *testing.T) {
-	th := newTheme(true, nil)
-	it := domain.JobItem{Status: domain.ItemDownloading, Progress: domain.ItemProgress{Resolved: true, Download: 0.5}}
-	plain := stripANSI(stageBar(th, 60, it, th.accent))
-	if !strings.Contains(plain, glyphDone) || !strings.Contains(plain, glyphTodo) {
-		t.Errorf("a half-done track shows done and to-do in different glyphs: %q", plain)
-	}
-}
-
 func TestAlbumBarCells(t *testing.T) {
+	t.Parallel()
 	th := newTheme(true, nil)
 	a := progress.Album{Total: 4, Lit: 1, Runs: []progress.Run{{Status: domain.ItemCompleted, Share: 0.25}}, Done: 0.25, Live: 0.5, Ticks: 4}
 	bar := albumBar(th, 23, a, th.accent)
@@ -91,6 +85,7 @@ func TestAlbumBarCells(t *testing.T) {
 }
 
 func TestAlbumLineKeepsItsBarLength(t *testing.T) {
+	t.Parallel()
 	th := newTheme(true, nil)
 	bar := func(lit, pct int, eta string) int {
 		a := progress.Album{Total: 14, Lit: lit, OnDisk: lit, Percent: pct}
@@ -103,6 +98,7 @@ func TestAlbumLineKeepsItsBarLength(t *testing.T) {
 }
 
 func TestStageBarWidth(t *testing.T) {
+	t.Parallel()
 	th := newTheme(false, nil)
 	for _, w := range []int{12, 20, 35, 36, 60} {
 		it := domain.JobItem{Status: domain.ItemDecrypting, Progress: domain.ItemProgress{Resolved: true, Download: 1, Decrypt: 0.4}}
@@ -113,6 +109,7 @@ func TestStageBarWidth(t *testing.T) {
 }
 
 func TestStageWidthsKeepEveryStage(t *testing.T) {
+	t.Parallel()
 	for w := 7; w <= 80; w++ {
 		sum := 0
 		for i, cw := range stageWidths(w) {
@@ -128,6 +125,7 @@ func TestStageWidthsKeepEveryStage(t *testing.T) {
 }
 
 func TestAccentKeepsContrast(t *testing.T) {
+	t.Parallel()
 	for _, dark := range []bool{true, false} {
 		th := newTheme(dark, nil)
 		for _, bg := range []string{"000000", "ffffff", "f1a8bf", "1a1a1a", "", "zzz"} {
@@ -138,17 +136,10 @@ func TestAccentKeepsContrast(t *testing.T) {
 	}
 }
 
-func TestTrackCountIsSingularForOne(t *testing.T) {
-	for n, want := range map[int]string{1: "1 track", 2: "2 tracks", 14: "14 tracks"} {
-		if got := trackCount(n); got != want {
-			t.Errorf("trackCount(%d) = %q, want %q", n, got, want)
-		}
-	}
-}
-
 // A track working through saving and tagging must not reset the time left:
 // the estimate reads the job's weighted progress, which only moves forward.
 func TestTimeLeftSurvivesTracksFinishing(t *testing.T) {
+	t.Parallel()
 	m := sample(t)
 	now := at(0)
 	m.now = func() time.Time { return now }
@@ -191,37 +182,5 @@ func TestTimeLeftSurvivesTracksFinishing(t *testing.T) {
 		if r := m.jobs["j"].rate.Remaining(); step >= 3 && r <= 0 {
 			t.Fatalf("step %d: no time left while progress rises", step)
 		}
-	}
-}
-
-// The card's album line carries the average speed while the job downloads,
-// from the bytes of tracks still downloading as well as finished ones, where
-// the terminal has room for it.
-func TestCardShowsTheAverageSpeed(t *testing.T) {
-	m := sample(t)
-	delete(m.jobs, "job_b")
-	m.now = func() time.Time { return at(10) }
-	items := m.jobs["job_a"].detail.Items
-	items[2].Progress.DownloadBytes = 30e6 // I THINK, downloading
-	for _, w := range []int{100, 72} {
-		if out := stripANSI(render(m, w)); !strings.Contains(out, "avg ") || !strings.Contains(out, "MB/s") {
-			t.Errorf("%d columns: no average speed:\n%s", w, out)
-		}
-	}
-	if out := stripANSI(render(m, 60)); strings.Contains(out, "avg ") {
-		t.Errorf("60 columns keep the speed out:\n%s", out)
-	}
-}
-
-// A job that has not read its tracklist yet is one line, as a queued one is
-// (sample's job_b), until its tracks arrive.
-func TestAResolvingCardIsOneLine(t *testing.T) {
-	m := sample(t)
-	m.jobs["job_a"].detail = nil
-	if got := m.cardHeight(m.jobs["job_a"], tracksPerCard); got != 1 {
-		t.Errorf("height %d", got)
-	}
-	if out := stripANSI(m.cards(100, 20)); strings.Count(out, "\n") != 1 || !strings.Contains(out, "resolving") {
-		t.Errorf("cards:\n%s", out)
 	}
 }

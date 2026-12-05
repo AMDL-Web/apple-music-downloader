@@ -14,6 +14,7 @@ import (
 )
 
 func TestMotionArtworkAlbumIDPicksTheAlbumBehindTheJob(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name   string
 		parsed applemusic.ParsedURL
@@ -70,6 +71,7 @@ func TestMotionArtworkAlbumIDPicksTheAlbumBehindTheJob(t *testing.T) {
 // tombstone the overview feed replays as that job's last word; and
 // catalog.motion_artwork_enabled=false stops it before any request is made.
 func TestMotionArtworkBackfill(t *testing.T) {
+	t.Parallel()
 	art := applemusic.MotionArtwork{
 		Square:       "https://mvod.example/square.m3u8",
 		Tall:         "https://mvod.example/tall.m3u8",
@@ -137,6 +139,7 @@ func TestMotionArtworkBackfill(t *testing.T) {
 }
 
 func TestDownloaderWaitDrainsBackgroundWork(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		release := make(chan struct{})
 		d := newTestDownloader(&Downloader{

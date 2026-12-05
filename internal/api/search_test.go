@@ -48,6 +48,7 @@ func decodeBody(t *testing.T, body []byte) map[string]any {
 }
 
 func TestSearchReturnsOneGroupPerType(t *testing.T) {
+	t.Parallel()
 	catalog := &fakeCatalog{t: t, search: sampleSearch()}
 	server := newLookupServer(t, catalog, func(c *config.Config) { c.Catalog.DefaultStorefront = "us" })
 	recorder := requestJSON(t, server, http.MethodGet, "/api/v1/search?term=%20Taylor%20%20Swift%20", "")
@@ -99,8 +100,11 @@ func TestSearchReturnsOneGroupPerType(t *testing.T) {
 }
 
 func TestSearchReadsOnlyTheRequestedTypes(t *testing.T) {
+	t.Parallel()
 	catalog := &fakeCatalog{t: t, search: sampleSearch()}
-	recorder := requestJSON(t, newLookupServer(t, catalog, nil), http.MethodGet, "/api/v1/search?term=a&types=albums,songs&types=albums&storefront=JP&limit=50&offset=20", "")
+	routes := newLookupServer(t, catalog, nil)
+
+	recorder := requestJSON(t, routes, http.MethodGet, "/api/v1/search?term=a&types=albums,songs&types=albums&storefront=JP&limit=50&offset=20", "")
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, body %s", recorder.Code, recorder.Body.String())
 	}
@@ -114,24 +118,23 @@ func TestSearchReadsOnlyTheRequestedTypes(t *testing.T) {
 	if got["storefront"] != "jp" || got["songs"] == nil || got["albums"] == nil {
 		t.Fatalf("response = %v", got)
 	}
-}
 
-func TestSearchReadsPlaylistsBetweenAlbumsAndArtists(t *testing.T) {
-	catalog := &fakeCatalog{t: t, search: sampleSearch()}
-	recorder := requestJSON(t, newLookupServer(t, catalog, nil), http.MethodGet, "/api/v1/search?term=a&types=artists,playlists", "")
+	catalog.calls = nil
+	recorder = requestJSON(t, routes, http.MethodGet, "/api/v1/search?term=a&types=artists,playlists", "")
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, body %s", recorder.Code, recorder.Body.String())
 	}
 	if want := []string{"search cn/a [playlists artists] 10+0"}; !reflect.DeepEqual(catalog.calls, want) {
 		t.Fatalf("catalog calls = %v, want %v", catalog.calls, want)
 	}
-	got := decodeBody(t, recorder.Body.Bytes())
+	got = decodeBody(t, recorder.Body.Bytes())
 	if got["playlists"] == nil || got["artists"] == nil || got["songs"] != nil || got["albums"] != nil {
 		t.Fatalf("response = %v", got)
 	}
 }
 
 func TestHitURLsDownloadTheHit(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		kind     applemusic.URLType
 		appleURL string
@@ -160,6 +163,7 @@ func TestHitURLsDownloadTheHit(t *testing.T) {
 }
 
 func TestArtistAlbumsReturnsTheArtistAndNativeShelves(t *testing.T) {
+	t.Parallel()
 	catalog := &fakeCatalog{t: t,
 		discography: &applemusic.ArtistDiscography{
 			Artist: applemusic.Artist{ID: "159260351", Name: "Ado", URL: "https://music.apple.com/cn/artist/ado/159260351", GenreNames: []string{"J-Pop"}},
@@ -217,6 +221,7 @@ func TestArtistAlbumsReturnsTheArtistAndNativeShelves(t *testing.T) {
 }
 
 func TestSearchISRCListsAllEditionsWithPaginationAndValidation(t *testing.T) {
+	t.Parallel()
 	catalog := &fakeCatalog{
 		t: t,
 		isrcSongs: []applemusic.Song{

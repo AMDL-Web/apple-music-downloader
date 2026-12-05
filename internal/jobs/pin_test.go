@@ -25,6 +25,7 @@ func (s storefronts) DefaultRegion() string { return s[0] }
 // A link's record is pinned to its storefront when an account serves it, and
 // its run's input names the storefront it is read in.
 func TestSubmitPinsTheLinksServedStorefront(t *testing.T) {
+	t.Parallel()
 	m := newTestManager(t)
 	m.SetStorefronts(storefronts{"us", "jp"})
 	ctx := context.Background()
@@ -55,6 +56,7 @@ func TestSubmitPinsTheLinksServedStorefront(t *testing.T) {
 // A pending add is read in its own storefront, and its records take it as
 // their pin; one without reads in the default account's.
 func TestResolverReadsInThePendingStorefront(t *testing.T) {
+	t.Parallel()
 	m := newTestManager(t)
 	catalog := &storefrontCatalog{albums: map[string]string{"jp/10": "100", "cn/11": "110"}}
 	m.SetCatalog(catalog)

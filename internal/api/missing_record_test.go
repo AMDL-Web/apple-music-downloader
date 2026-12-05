@@ -19,6 +19,7 @@ import (
 // run, and both the delete and a retry answer as for a station run instead
 // of 404 and 500.
 func TestRunOfMissingRecordAfterMigration(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "amdl.db")
 	store, err := db.Open(path)

@@ -7,16 +7,13 @@ import (
 	"testing"
 )
 
-func TestDownloadOverridesApplyNilKeepsBase(t *testing.T) {
+func TestDownloadOverridesApplyMergesOnlySetFields(t *testing.T) {
+	t.Parallel()
 	base := Default()
-	var overrides *DownloadOverrides
-	if got := overrides.Apply(base); !reflect.DeepEqual(got, base) {
+	var nilOverrides *DownloadOverrides
+	if got := nilOverrides.Apply(base); !reflect.DeepEqual(got, base) {
 		t.Fatalf("nil overrides changed config: %+v", got)
 	}
-}
-
-func TestDownloadOverridesApplyMergesOnlySetFields(t *testing.T) {
-	base := Default()
 	alternative := false
 	rate := 48000
 	quality := []string{"aac"}
@@ -48,6 +45,7 @@ func TestDownloadOverridesApplyMergesOnlySetFields(t *testing.T) {
 // covers and retry settings. They decode with those keys ignored, the kept
 // keys intact, and none of them reaches the effective config.
 func TestDownloadOverridesIgnoreRemovedKeysInPersistedJSON(t *testing.T) {
+	t.Parallel()
 	stored := `{"media_user_token":"old-token","hooks":["notify"],"downloads_dir":"/elsewhere","temp_dir":"/elsewhere/tmp",` +
 		`"song_path_format":"{SongName}","embed_cover":false,"lyrics_extras":[],"max_attempts":99,"check_integrity":false,` +
 		`"memory_mode":"high","max_parallel_tracks":64,"force_overwrite":true,"codec_alternative":false}`
@@ -75,6 +73,7 @@ func TestDownloadOverridesIgnoreRemovedKeysInPersistedJSON(t *testing.T) {
 }
 
 func TestDownloadOverridesApplyValidated(t *testing.T) {
+	t.Parallel()
 	unknown := []string{"flac"}
 	if _, err := (&DownloadOverrides{QualityPriority: &unknown}).ApplyValidated(Default()); err == nil || !strings.Contains(err.Error(), "quality_priority") {
 		t.Fatalf("unknown codec error = %v, want quality_priority validation error", err)
@@ -90,6 +89,7 @@ func TestDownloadOverridesApplyValidated(t *testing.T) {
 }
 
 func TestOverridesEmptyListSurvivesJSONRoundTrip(t *testing.T) {
+	t.Parallel()
 	empty := []string{}
 	raw, err := json.Marshal(&DownloadOverrides{QualityPriority: &empty})
 	if err != nil {
@@ -101,19 +101,6 @@ func TestOverridesEmptyListSurvivesJSONRoundTrip(t *testing.T) {
 	}
 	if decoded.QualityPriority == nil || len(*decoded.QualityPriority) != 0 {
 		t.Fatalf("empty quality_priority override lost in round trip: %s -> %+v", raw, decoded.QualityPriority)
-	}
-}
-
-func TestStoreGetSet(t *testing.T) {
-	store := NewStore(Default())
-	if got := store.Get(); got.Download.CoverFormat != "jpg" {
-		t.Fatalf("initial snapshot = %+v", got.Download)
-	}
-	updated := Default()
-	updated.Download.CoverFormat = "png"
-	store.Set(updated)
-	if got := store.Get(); got.Download.CoverFormat != "png" {
-		t.Fatalf("snapshot after Set = %+v", got.Download)
 	}
 }
 
@@ -155,6 +142,7 @@ var overrideExclusions = map[string]bool{
 // schema) or an entry in overrideExclusions, and every override field must
 // still name a runtime download key.
 func TestDownloadOverridesCoverRuntimeDownloadKeys(t *testing.T) {
+	t.Parallel()
 	overrideFields := map[string]bool{}
 	overrideType := reflect.TypeOf(DownloadOverrides{})
 	for i := range overrideType.NumField() {

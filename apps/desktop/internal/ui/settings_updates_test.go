@@ -16,6 +16,7 @@ import (
 )
 
 func TestSettingsUpdatesInstallAndRestartFlow(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var pending []func()
 	post := func(fn func()) {
@@ -110,6 +111,7 @@ func TestSettingsUpdatesInstallAndRestartFlow(t *testing.T) {
 }
 
 func TestSettingsUpdatesPreferencesAndSkip(t *testing.T) {
+	t.Parallel()
 	a, act := newTestApp(remoteSettings())
 	u := updater.New(func(fn func()) { fn() }, updater.Deps{
 		Enabled:        func() bool { return true },
@@ -184,6 +186,7 @@ func TestSettingsUpdatesPreferencesAndSkip(t *testing.T) {
 }
 
 func TestSettingsUpdatesReadOnlyInstallOpensRelease(t *testing.T) {
+	t.Parallel()
 	a, act := newTestApp(mode.DefaultSettings())
 	a.Settings.Mode = mode.Remote
 	a.Settings.RemoteURL = "http://nas:18570"
@@ -216,6 +219,7 @@ func TestSettingsUpdatesReadOnlyInstallOpensRelease(t *testing.T) {
 }
 
 func TestSettingsUpdatesFailedCheckShowsFriendlyError(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var pending []func()
 	post := func(fn func()) {

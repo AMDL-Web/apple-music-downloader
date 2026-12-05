@@ -14,6 +14,7 @@ import (
 )
 
 func TestForwardPriorityCopiesLimitsTags(t *testing.T) {
+	t.Parallel()
 	t.Run("untagged stays untagged", func(t *testing.T) {
 		ctx := forwardPriority(context.Background())
 		if _, ok := amwrapper.PriorityFromContext(ctx); ok {
@@ -52,6 +53,7 @@ func TestForwardPriorityCopiesLimitsTags(t *testing.T) {
 // the single manifest permit is held, queued callers must be admitted by
 // (priority, subpriority) rather than arrival order.
 func TestM3U8ForwardsLimitsPriorityToWrapper(t *testing.T) {
+	t.Parallel()
 	firstArrived := make(chan struct{})
 	releaseFirst := make(chan struct{})
 	var (

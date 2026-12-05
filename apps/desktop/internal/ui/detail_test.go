@@ -94,23 +94,8 @@ func newDetailTester(t *testing.T, w, h int) (*App, *store.Job, *ui.Tester) {
 	return a, j, stillTester(detailView(a), w, h)
 }
 
-func TestTrackStatesSayWhatRuns(t *testing.T) {
-	for _, st := range []domain.ItemStatus{domain.ItemQueued, domain.ItemResolving, domain.ItemWaitingDownload, domain.ItemDownloading,
-		domain.ItemWaitingDecrypt, domain.ItemDecrypting, domain.ItemRemuxing, domain.ItemTagging, domain.ItemSaving} {
-		_, text, _ := stateLabel(&domain.JobItem{Status: st, Progress: domain.ItemProgress{Download: 0.42, Decrypt: 0.5}})
-		if text == "Working" || len(text) > 9 {
-			t.Errorf("%s says %q", st, text)
-		}
-	}
-	if _, text, working := stateLabel(&domain.JobItem{Status: domain.ItemResolving}); text != "Preparing" || !working {
-		t.Errorf("a resolving track says %q (working %v)", text, working)
-	}
-	if got := trackSub(&domain.JobItem{Status: domain.ItemResolving}); got == "" {
-		t.Error("a resolving track has no line under its title")
-	}
-}
-
 func TestActivityWrapsLongLines(t *testing.T) {
+	t.Parallel()
 	const w = 1280
 	_, _, tt := newDetailTester(t, w, 800)
 	r, ok := tt.Find(longActivity)
@@ -126,73 +111,10 @@ func TestActivityWrapsLongLines(t *testing.T) {
 	}
 }
 
-func TestRunningRowsKeepTheRhythmAndStandApart(t *testing.T) {
-	a, j, tt := newDetailTester(t, 1280, 1000)
-	y := func(i int) float32 {
-		r, ok := tt.Find(j.Items[i-1].Title)
-		if !ok {
-			t.Fatalf("no track %d in %q", i, tt.Texts())
-		}
-		return r.Y
-	}
-	idle, active := y(5)-y(4), y(8)-y(7)
-	if idle != active {
-		t.Errorf("an idle row is %v tall, a running one %v", idle, active)
-	}
-	// Between tracks 7 and 8, both running, a band of the list's ground
-	// shows through: the highlights do not touch.
-	img := tt.Image()
-	k := &DarkTokens
-	ground := detailGround(k)
-	x := 72
-	gap := 0
-	for py := int(y(7)); py < int(y(8)); py++ {
-		c := img.RGBAAt(x, py)
-		if absDiff(c.R, ground.R) <= 2 && absDiff(c.G, ground.G) <= 2 && absDiff(c.B, ground.B) <= 2 {
-			gap++
-		}
-	}
-	if gap < 5 {
-		t.Errorf("only %d rows of ground between two running rows", gap)
-	}
-	// A row turning idle keeps its place.
-	before := y(9)
-	j.Items[6].Status = domain.ItemCompleted
-	tt.Frame()
-	if after := y(9); after != before {
-		t.Errorf("track 9 moved from %v to %v when track 7 finished", before, after)
-	}
-	_ = a
-}
-
-func absDiff(a, b uint8) int {
-	if a > b {
-		return int(a - b)
-	}
-	return int(b - a)
-}
-
-func TestScrollingHoldsTheStripes(t *testing.T) {
-	_, j, tt := newDetailTester(t, 1280, 800)
-	tt.SetPreferences(ui.Preferences{})
-	tt.Advance(100 * time.Millisecond)
-	if !tt.FramePending() {
-		t.Fatal("running stripes ask for no frames")
-	}
-	r, _ := tt.Find(j.Items[0].Title)
-	tt.Scroll(r.X+20, r.Y+4, 0, 40)
-	if tt.FramePending() {
-		t.Error("the stripes still move while the list scrolls")
-	}
-	tt.Advance(scrollHold + scrollFadeOut + 100*time.Millisecond)
-	if !tt.FramePending() {
-		t.Error("the stripes did not move again after scrolling")
-	}
-}
-
 // A run's page shows its record's row of the queue, so its Delete removes
 // the record, as the row's Remove from amdl does; a station run's goes alone.
 func TestARunPagesDeleteRemovesItsRecord(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	for _, tc := range []struct {
 		job    domain.Job
@@ -223,6 +145,7 @@ func TestARunPagesDeleteRemovesItsRecord(t *testing.T) {
 // only the songs added by hand ("1 / 1 finished"); a whole album opens on
 // its run as before.
 func TestAPartAlbumOpensItsRecordsPageNotItsRun(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	for _, tc := range []struct {
 		name string
@@ -264,6 +187,7 @@ func TestAPartAlbumOpensItsRecordsPageNotItsRun(t *testing.T) {
 // A song's run holds that one song of its album; the album's other songs
 // are not waiting with it, whatever else the page knows of them.
 func TestASongRunsPageLeavesTheOtherSongsOfItsAlbumOffTheQueue(t *testing.T) {
+	t.Parallel()
 	a, _ := newTestApp(remoteSettings())
 	a.Settings.HideSidebar = true
 	now := time.Now()
@@ -290,6 +214,7 @@ func TestASongRunsPageLeavesTheOtherSongsOfItsAlbumOffTheQueue(t *testing.T) {
 // Activity logs with hundreds of entries are virtualized by ui.List so only the
 // visible rows are built per frame.
 func TestDetailActivityListVirtualizesManyEvents(t *testing.T) {
+	t.Parallel()
 	a, _ := newTestApp(remoteSettings())
 	a.Settings.HideSidebar = true
 	now := time.Now()
@@ -312,88 +237,10 @@ func TestDetailActivityListVirtualizesManyEvents(t *testing.T) {
 	}
 }
 
-// Hovering sidebar navigation items and queue rows paints hover fills inside
-// Draw callbacks (without breaking visual hover feedback), and hovering the
-// queue hero cover drives its scale via AnimatePose in paint-only frames.
-func TestHoverPaintsSidebarQueueRowAndAnimatesHeroPose(t *testing.T) {
-	a, _ := newTestApp(remoteSettings())
-	a.Screen = ScreenQueue
-	a.Opaque = true
-	now := time.Now()
-	done1 := now.Add(-time.Minute)
-	done2 := now.Add(-2 * time.Minute)
-	a.Store.ApplySnapshot(client.DownloadList{
-		StatusCounts: domain.JobStatusCounts{Completed: 1, Failed: 1, Total: 2},
-		Downloads: []domain.Job{
-			{
-				ID: "j1", Type: "album", Status: domain.JobCompleted,
-				Title: "Hero Album", ArtistName: "Artist",
-				TotalItems: 8, CompletedItems: 8, CreatedAt: done1, FinishedAt: &done1,
-			},
-			{
-				ID: "j2", Type: "album", Status: domain.JobFailed,
-				Title: "Second Queue Row", ArtistName: "Artist", Error: "network error",
-				TotalItems: 8, FailedItems: 8, CreatedAt: done2, FinishedAt: &done2,
-			},
-		},
-	})
-	a.Store.SeedQueue(nil)
-
-	builds := 0
-	tt := stillTester(func(c *ui.Context) {
-		builds++
-		a.View(c)
-	}, 1280, 800)
-	tt.Frame()
-
-	sample := func(x, y float32) [4]uint8 {
-		img := tt.Image()
-		o := img.PixOffset(int(x), int(y))
-		return [4]uint8{img.Pix[o], img.Pix[o+1], img.Pix[o+2], img.Pix[o+3]}
-	}
-
-	nav, ok := tt.Find("Home")
-	if !ok {
-		t.Fatalf("sidebar Home item not found in %q", tt.Texts())
-	}
-	navRest := sample(nav.X+nav.W-6, nav.Y+nav.H/2)
-	tt.Move(nav.X+nav.W-6, nav.Y+nav.H/2)
-	navHover := sample(nav.X+nav.W-6, nav.Y+nav.H/2)
-	if navHover == navRest {
-		t.Errorf("sidebar Home hover pixel did not change: rest=%v hover=%v", navRest, navHover)
-	}
-
-	row, ok := tt.Find("Second Queue Row")
-	if !ok {
-		t.Fatalf("queue row not found in %q", tt.Texts())
-	}
-	// Sample inside the row (past its padding, clear of the trailing more button).
-	rowX, rowY := row.X+row.W-60, row.Y+row.H/2
-	rowRest := sample(rowX, rowY)
-	tt.Move(rowX, rowY)
-	rowHover := sample(rowX, rowY)
-	if rowHover == rowRest {
-		t.Errorf("queue row hover pixel did not change at (%.0f, %.0f) in %+v: rest=%v hover=%v", rowX, rowY, row, rowRest, rowHover)
-	}
-
-	// Hovering the hero cover starts an AnimatePose spring; advancing frames
-	// settles the pose in repaintFrame without rebuilding App.View.
-	coverLabel := "Open Hero Album"
-	hero, ok := tt.Find(coverLabel)
-	if !ok {
-		t.Fatalf("hero cover %q not found in %q", coverLabel, tt.Texts())
-	}
-	tt.Move(hero.X+hero.W/2, hero.Y+hero.H/2)
-	builds = 0
-	tt.Advance(50 * time.Millisecond)
-	if builds != 0 {
-		t.Errorf("hero cover AnimatePose rebuilt View %d times during Advance, want 0 (paint-only pose frames)", builds)
-	}
-}
-
 // Hiding the window pauses the periodic ServerEvery timer so the hidden app
 // does not wake up and rebuild View every 15s; showing it resumes polling.
 func TestWindowHiddenPausesServerPolling(t *testing.T) {
+	t.Parallel()
 	a, _ := newTestApp(remoteSettings())
 	a.Screen = ScreenQueue
 

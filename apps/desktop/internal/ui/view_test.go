@@ -69,16 +69,7 @@ func (f *fakeActions) SetLocale(tag string)            { f.chosenLocale = tag }
 // them ran; still, every input's frames settle at once, which keeps the
 // race detector's run of this package short.
 func stillTester(view func(*ui.Context), w, h int) *ui.Tester {
-	var shown func(*ui.Context)
-	tt := ui.NewTester(func(c *ui.Context) {
-		if shown != nil {
-			shown(c)
-		}
-	}, w, h)
-	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
-	shown = view
-	tt.Frame()
-	return tt
+	return ui.NewTesterWith(view, w, h, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
 }
 
 func newTestApp(s mode.Settings) (*App, *fakeActions) {
@@ -90,6 +81,7 @@ func newTestApp(s mode.Settings) (*App, *fakeActions) {
 }
 
 func TestQueueWaitsForTheFirstList(t *testing.T) {
+	t.Parallel()
 	a, _ := newTestApp(mode.Settings{Mode: mode.Remote, RemoteURL: "http://nas:18570"})
 	a.Screen = ScreenQueue
 	tt := ui.NewTester(a.View, 1280, 800)
@@ -106,6 +98,7 @@ func TestQueueWaitsForTheFirstList(t *testing.T) {
 }
 
 func TestSidebarFollowsTheUserThenTheWidth(t *testing.T) {
+	t.Parallel()
 	a, act := newTestApp(remoteSettings())
 	tt := ui.NewTester(a.View, 1280, 800)
 	if !a.SidebarShown() {
@@ -179,6 +172,7 @@ func fakeSetup(post func(func()), opts ...func(*setup.Deps)) (*setup.Setup, *[][
 // the view, the root included, paints over it, while the content stays
 // opaque. Reduce Transparency (Opaque) gives the sidebar its own ground.
 func TestSidebarShowsTheMaterial(t *testing.T) {
+	t.Parallel()
 	a, _ := newTestApp(mode.Settings{Mode: mode.Remote, RemoteURL: "http://nas:18570"})
 	tt := ui.NewTester(a.View, 1280, 800)
 	tt.SetVibrancy(true)

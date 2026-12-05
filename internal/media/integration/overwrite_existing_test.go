@@ -33,6 +33,7 @@ func overwriteHarness(t *testing.T, overwrite bool) *harness {
 // adopting it; records still decide what downloads, so adding the complete
 // album again queues nothing.
 func TestOverwriteExistingDownloadsOverAFoundFileInEveryRun(t *testing.T) {
+	t.Parallel()
 	for name, add := range map[string]func(h *harness){
 		"manual add": func(h *harness) { h.submit("https://music.apple.com/cn/album/album/100") },
 		"library sync": func(h *harness) {
@@ -42,6 +43,7 @@ func TestOverwriteExistingDownloadsOverAFoundFileInEveryRun(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			bubble(t, func(t *testing.T) {
 				h := overwriteHarness(t, true)
 				add(h)
@@ -70,6 +72,7 @@ func TestOverwriteExistingDownloadsOverAFoundFileInEveryRun(t *testing.T) {
 // With the key off, the library monitor's run adopts a found file like a
 // manual add's (TestRecordRunAdoptsAFileAtTheTarget).
 func TestOverwriteExistingOffAdoptsInALibrarySyncRun(t *testing.T) {
+	t.Parallel()
 	bubble(t, func(t *testing.T) {
 		h := overwriteHarness(t, false)
 		if _, err := h.m.AddAlbums(context.Background(), domain.SourceLibrarySync, "", []string{"100"}); err != nil {

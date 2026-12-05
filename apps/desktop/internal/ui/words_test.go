@@ -12,6 +12,7 @@ import (
 // The words kept for the frames after say what the functions they keep
 // say, for each kind of input the key has to tell apart.
 func TestKeptWordsSayWhatTheyKeep(t *testing.T) {
+	t.Parallel()
 	a, _ := newTestApp(remoteSettings())
 	done := time.Date(2026, 11, 2, 9, 16, 0, 0, time.Local)
 	jobs := []*store.Job{
@@ -80,6 +81,7 @@ func joinDots(parts []string) string {
 }
 
 func TestJobAlbumHandlesPartialItemsAndOutcomeCounters(t *testing.T) {
+	t.Parallel()
 	a, _ := newTestApp(remoteSettings())
 
 	// Partial track list: 1 completed item out of 11 total must not jump to 100%.

@@ -38,6 +38,7 @@ func alive(pid int) bool {
 }
 
 func TestReapStaleKillsOnlyItsOwnGuest(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	other := leftover(t, "-kernel", filepath.Join(t.TempDir(), "assets", "k", "vmlinuz"))
 	own := leftover(t, "-kernel", filepath.Join(dir, "assets", "k", "vmlinuz"))

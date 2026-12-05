@@ -28,6 +28,7 @@ func managerHome(t *testing.T, handler http.HandlerFunc) Home {
 }
 
 func TestManagerDiscoversAccountsAndSelectsTokenByID(t *testing.T) {
+	t.Parallel()
 	h := managerHome(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/status":
@@ -55,6 +56,7 @@ func TestManagerDiscoversAccountsAndSelectsTokenByID(t *testing.T) {
 }
 
 func TestManagerErrorsDoNotQuoteSecrets(t *testing.T) {
+	t.Parallel()
 	for _, reply := range []string{`{"code":0,"data":{"music_token":"synthetic-secret","region":123}}`, `{"code":0,"data":{"music_token":"synthetic-secret"`, `{"code":-1,"msg":"synthetic-secret"}`} {
 		h := managerHome(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, reply) })
 		if _, err := h.InstanceToken(context.Background(), "a"); err == nil || strings.Contains(err.Error(), "synthetic-secret") {
@@ -64,6 +66,7 @@ func TestManagerErrorsDoNotQuoteSecrets(t *testing.T) {
 }
 
 func TestManagerTokenHonorsCanceledContext(t *testing.T) {
+	t.Parallel()
 	h := managerHome(t, func(w http.ResponseWriter, r *http.Request) { t.Error("canceled request reached manager") })
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

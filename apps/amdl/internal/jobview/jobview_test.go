@@ -11,6 +11,7 @@ import (
 )
 
 func TestSummaryShowsRunningHooksAndOnlySavedQualities(t *testing.T) {
+	t.Parallel()
 	d := client.DownloadDetail{
 		Job: domain.Job{ID: "job_1", Status: domain.JobFailed},
 		Items: []domain.JobItem{
@@ -34,6 +35,7 @@ func TestSummaryShowsRunningHooksAndOnlySavedQualities(t *testing.T) {
 }
 
 func TestSummaryAlbumProgressSeparatesEndedFromDone(t *testing.T) {
+	t.Parallel()
 	d := client.DownloadDetail{
 		Job: domain.Job{ID: "job_1", Status: domain.JobCancelled},
 		Items: []domain.JobItem{
@@ -50,6 +52,7 @@ func TestSummaryAlbumProgressSeparatesEndedFromDone(t *testing.T) {
 }
 
 func TestRowMatchesJobJSONProjection(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC)
 	prog := 0.75
 	j := domain.Job{

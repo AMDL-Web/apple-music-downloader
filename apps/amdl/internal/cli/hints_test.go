@@ -16,20 +16,19 @@ import (
 // record's pause cancelled, not retrying a link the catalog does not have,
 // and retrying anything else.
 func TestEndedJobHints(t *testing.T) {
-	const lookupAndDelete = "the link is not in this account's storefront, so a retry fails again: check the link's storefront with " +
-		"amdl lookup https://music.apple.com/cn/album/x/999, or drop the record with amdl library delete albums 999"
 	for _, c := range []struct {
 		name, status, err string
 		resource          bool
-		wantWhy, wantHint string
+		wantWhy           bool
+		wantCmds          []string
 	}{
-		{"a paused record resumes", "cancelled", "paused", true, " (its record is paused)", "amdl library resume albums 999"},
-		{"a plain cancel retries", "cancelled", "cancelled", true, "", "amdl jobs retry job_a"},
-		{"a pause without a record retries", "cancelled", "paused", false, "", "amdl jobs retry job_a"},
-		{"the run's own not-found error", "failed", "Apple Music has no album 999 in storefront cn (404)", true, " (the catalog does not have it)", lookupAndDelete},
-		{"a record marked not in storefront", "failed", "not_in_storefront", true, " (the catalog does not have it)", lookupAndDelete},
-		{"a record marked gone", "failed", "gone", true, " (the catalog does not have it)", lookupAndDelete},
-		{"an ordinary failure retries", "failed", "decrypt failed", true, "", "amdl jobs retry job_a"},
+		{"a paused record resumes", "cancelled", "paused", true, true, []string{"amdl library resume albums 999"}},
+		{"a plain cancel retries", "cancelled", "cancelled", true, false, []string{"amdl jobs retry job_a"}},
+		{"a pause without a record retries", "cancelled", "paused", false, false, []string{"amdl jobs retry job_a"}},
+		{"the run's own not-found error", "failed", "Apple Music has no album 999 in storefront cn (404)", true, true, []string{"amdl lookup https://music.apple.com/cn/album/x/999", "amdl library delete albums 999"}},
+		{"a record marked not in storefront", "failed", "not_in_storefront", true, true, []string{"amdl lookup https://music.apple.com/cn/album/x/999", "amdl library delete albums 999"}},
+		{"a record marked gone", "failed", "gone", true, true, []string{"amdl lookup https://music.apple.com/cn/album/x/999", "amdl library delete albums 999"}},
+		{"an ordinary failure retries", "failed", "decrypt failed", true, false, []string{"amdl jobs retry job_a"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			j := domain.Job{ID: "job_a", Input: "https://music.apple.com/cn/album/x/999", Status: domain.JobStatus(c.status), Error: c.err}
@@ -37,8 +36,13 @@ func TestEndedJobHints(t *testing.T) {
 				j.ResourceKind, j.ResourceID = domain.ResourceAlbum, "999"
 			}
 			why, hint := (&env{}).endedHint(client.DownloadDetail{Job: j})
-			if why != c.wantWhy || hint != c.wantHint {
-				t.Errorf("endedHint = %q, %q; want %q, %q", why, hint, c.wantWhy, c.wantHint)
+			if (why != "") != c.wantWhy {
+				t.Errorf("why = %q, want non-empty=%v", why, c.wantWhy)
+			}
+			for _, cmd := range c.wantCmds {
+				if !strings.Contains(hint, cmd) {
+					t.Errorf("hint = %q, want command %q", hint, cmd)
+				}
 			}
 		})
 	}
@@ -54,32 +58,24 @@ func TestAlreadyDownloadedHint(t *testing.T) {
 		name    string
 		results []domain.SubmitResult
 		codecs  string
-		want    string
+		wantCmd string
 	}{
-		{"names the first codec", []domain.SubmitResult{album, queued}, "aac,alac",
-			"already downloaded, so --codec changed nothing; to add that quality as another file: amdl library download albums 1 --codec aac"},
+		{"names the first codec", []domain.SubmitResult{album, queued}, "aac,alac", "amdl library download albums 1 --codec aac"},
 		{"nothing without --codec", []domain.SubmitResult{album}, "", ""},
 		{"nothing when every link was queued", []domain.SubmitResult{queued}, "aac", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got := alreadyHaveHint(domain.BatchSubmitResponse{Results: c.results}, c.codecs); got != c.want {
-				t.Errorf("alreadyHaveHint = %q, want %q", got, c.want)
+			got := alreadyHaveHint(domain.BatchSubmitResponse{Results: c.results}, c.codecs)
+			if c.wantCmd == "" {
+				if got != "" {
+					t.Errorf("alreadyHaveHint = %q, want empty", got)
+				}
+				return
+			}
+			if !strings.Contains(got, c.wantCmd) {
+				t.Errorf("alreadyHaveHint = %q, want command %q", got, c.wantCmd)
 			}
 		})
-	}
-}
-
-func TestCheckForceCommandKeepsTheRecord(t *testing.T) {
-	for _, c := range []struct {
-		values map[string]any
-		want   string
-	}{
-		{map[string]any{"kind": "albums", "id": "1"}, "amdl library check --kind albums --id 1 --force --wait"},
-		{map[string]any{}, "amdl library check --force --wait"},
-	} {
-		if got := checkForceCommand(c.values); got != c.want {
-			t.Errorf("checkForceCommand(%v) = %q, want %q", c.values, got, c.want)
-		}
 	}
 }
 

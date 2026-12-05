@@ -55,6 +55,7 @@ P_Anull_video_gr220_sdr_486x486-.mp4
 `
 
 func TestPickFromApplesMaster(t *testing.T) {
+	t.Parallel()
 	base, _ := url.Parse("https://mvod.itunes.apple.com/x/P_default.m3u8")
 	vs := ParseMaster(appleMaster, base)
 	if len(vs) != 8 {
@@ -77,6 +78,7 @@ func TestPickFromApplesMaster(t *testing.T) {
 }
 
 func TestParseMediaJoinsApplesRanges(t *testing.T) {
+	t.Parallel()
 	base, _ := url.Parse("https://mvod.itunes.apple.com/x/P_Anull_video_gr220_sdr_486x486.m3u8")
 	got, err := parseMedia(appleMedia, base)
 	if err != nil {
@@ -91,6 +93,7 @@ func TestParseMediaJoinsApplesRanges(t *testing.T) {
 }
 
 func TestParseAttrsKeepsQuotedCommas(t *testing.T) {
+	t.Parallel()
 	a := parseAttrs(`BANDWIDTH=1,CODECS="avc1.64001f,mp4a.40.2",RESOLUTION=2x4`)
 	if a["CODECS"] != "avc1.64001f,mp4a.40.2" || a["RESOLUTION"] != "2x4" || a["BANDWIDTH"] != "1" {
 		t.Fatalf("attrs = %v", a)

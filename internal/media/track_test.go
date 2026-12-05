@@ -18,6 +18,7 @@ import (
 )
 
 func TestProcessTrackEventsCarryRESTItemSnapshot(t *testing.T) {
+	t.Parallel()
 	cfg := config.Default()
 	cfg.Download.MaxAttempts = 1 // avoid retry backoff delays; the fetch failure is the point of this test
 	downloader := newTestDownloader(&Downloader{
@@ -71,6 +72,7 @@ func TestProcessTrackEventsCarryRESTItemSnapshot(t *testing.T) {
 // quality_priority stops it right after the refresh) and verifies the catalog
 // data corrects the item's has_lyrics flag, as the OpenAPI contract documents.
 func TestProcessTrackRefreshesHasLyricsFromCatalogSong(t *testing.T) {
+	t.Parallel()
 	cfg := config.Default()
 	cfg.Download.MaxAttempts = 1
 	cfg.Simulate.Enabled = true
@@ -136,6 +138,7 @@ func (stopAtWebPlayback) NonRetryable() bool { return true }
 // A track already on disk is skipped before its embedded cover and lyrics are
 // asked for: a re-download of an album sends neither request per track.
 func TestExistingTrackIsSkippedWithoutCoverOrLyricsRequests(t *testing.T) {
+	t.Parallel()
 	song := applemusic.Song{ID: "song-1", Name: "One", ArtistName: "Artist", AlbumName: "Album", TrackNumber: 1, HasLyrics: true, ArtworkURL: "https://example.com/{w}x{h}bb.jpg"}
 	run := func(t *testing.T, onDisk bool) (domain.JobItem, int, int) {
 		cfg := aacLCRunConfig(t)
@@ -204,6 +207,7 @@ func (lyricsTimeout) Unwrap() error { return context.DeadlineExceeded }
 // and goes on to the download; the retry messages name what failed, not the
 // request's URL.
 func TestLyricsTimeoutDegradesAndGoesOnToTheDownload(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		cfg := aacLCRunConfig(t)
 		cfg.Download.MaxAttempts = 2
@@ -249,6 +253,7 @@ func TestLyricsTimeoutDegradesAndGoesOnToTheDownload(t *testing.T) {
 // last persisted item update must carry the durable lyrics_status for that
 // outcome.
 func TestProcessTrackRecordsLyricsStatus(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name      string
 		embed     bool

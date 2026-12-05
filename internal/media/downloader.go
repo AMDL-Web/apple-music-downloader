@@ -149,6 +149,15 @@ func NewDownloaderFrom(store *config.Store, tokens *usertoken.Provider, catalog 
 	return d
 }
 
+// SetHTTPClient replaces the HTTP client used for media and manifest requests.
+// Intended for tests that inject an in-memory transport or disable keep-alives
+// inside a testing/synctest bubble. Call before starting jobs.
+func (d *Downloader) SetHTTPClient(client *http.Client) {
+	if client != nil {
+		d.http = client
+	}
+}
+
 // Wait blocks until the background work jobs started has finished, or ctx is
 // done. Call it after the job manager has stopped, so no job starts more.
 func (d *Downloader) Wait(ctx context.Context) error {

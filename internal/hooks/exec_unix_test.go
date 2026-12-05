@@ -19,6 +19,7 @@ import (
 // hook. Without Setpgid + group kill, exec.CommandContext would leave the
 // grandchild running.
 func TestExecHookTimeoutKillsProcessGroup(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	pidFile := filepath.Join(dir, "child.pid")
 
@@ -81,6 +82,7 @@ func readPIDFile(t *testing.T, path string) int {
 // hook_failed message; the end of its output, where the reason usually is,
 // survives.
 func TestExecHookFailureKeepsOnlyTheStderrTail(t *testing.T) {
+	t.Parallel()
 	entry := Entry{Name: "noisy", Type: "exec", Events: []string{"job_finished"},
 		Command: "i=0; while [ $i -lt 2000 ]; do echo 'noise noise noise noise noise noise noise' >&2; i=$((i+1)); done; echo 'the real reason' >&2; exit 3"}
 	err := (&execRunner{}).Run(context.Background(), entry, Payload{Event: "job_finished"})

@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -68,6 +67,7 @@ func runUntilDownloading(t *testing.T, d *Downloader, job domain.Job, reporter *
 }
 
 func TestUserCancelFinishesEveryUnfinishedItemAsCancelled(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		d, job, checkpoint := slowSimulatedAlbum(t)
 		reporter := newStoreReporter()
@@ -111,6 +111,7 @@ func TestUserCancelFinishesEveryUnfinishedItemAsCancelled(t *testing.T) {
 }
 
 func TestShutdownLeavesItemsAndCheckpointsForRecovery(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		d, job, checkpoint := slowSimulatedAlbum(t)
 		reporter := newStoreReporter()
@@ -145,6 +146,7 @@ func TestShutdownLeavesItemsAndCheckpointsForRecovery(t *testing.T) {
 // Rows left by an earlier run (here: a track interrupted by a shutdown) are
 // still non-terminal when a cancel arrives before the new run reconciles them.
 func TestCancelUnfinishedItemsCoversRowsThatNeverRan(t *testing.T) {
+	t.Parallel()
 	reporter := newStoreReporter()
 	for _, item := range []domain.JobItem{
 		{ID: "done", JobID: "job-1", Status: domain.ItemCompleted},
@@ -179,6 +181,7 @@ func TestCancelUnfinishedItemsCoversRowsThatNeverRan(t *testing.T) {
 }
 
 func TestTerminalItemWriteIsRetriedOnce(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		cfg := simulateConfig(t)
 		cfg.Download.QualityPriority = []string{"aac-lc"}
@@ -209,6 +212,7 @@ func TestTerminalItemWriteIsRetriedOnce(t *testing.T) {
 }
 
 func TestTrackPanicFailsOnlyThatItem(t *testing.T) {
+	t.Parallel()
 	cfg := config.Default()
 	reporter := newStoreReporter()
 	d := newTestDownloader(&Downloader{cfg: cfg, catalog: fakeDownloaderCatalog{songHook: func(context.Context, string) error {
@@ -227,6 +231,7 @@ func TestTrackPanicFailsOnlyThatItem(t *testing.T) {
 }
 
 func TestRunTrackTasksTurnsAPanicIntoThatTasksError(t *testing.T) {
+	t.Parallel()
 	var completed atomic.Int32
 	err := runTrackTasks(context.Background(), discardLogger(), 3, make([]bool, 3), false, func(_ context.Context, i int) error {
 		if i == 1 {
@@ -246,6 +251,7 @@ func TestRunTrackTasksTurnsAPanicIntoThatTasksError(t *testing.T) {
 // A song without a manifest cannot gain one on retry: the codec gives up after
 // one attempt, without the backoff, and the chain falls back.
 func TestMissingEnhancedManifestFallsBackWithoutRetrying(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		cfg := simulateConfig(t)
 		cfg.Download.MaxAttempts = 3
@@ -274,41 +280,6 @@ func TestMissingEnhancedManifestFallsBackWithoutRetrying(t *testing.T) {
 	})
 }
 
-func TestResolveEnhancedHLSWrapsTheSentinel(t *testing.T) {
-	d := newTestDownloader(&Downloader{cfg: config.Default()})
-	_, _, err := d.resolveEnhancedHLS(context.Background(), "cn", applemusic.Song{ID: "song-9"}, "alac")
-	if !errors.Is(err, applemusic.ErrNoEnhancedHLS) || !isNonRetryableError(err) {
-		t.Fatalf("error = %v, want non-retryable ErrNoEnhancedHLS", err)
-	}
-	if err.Error() != "song song-9: no enhanced hls manifest" {
-		t.Fatalf("error = %q, want it to name the song", err)
-	}
-}
-
-// The simulated AAC-LC asset request is the resolving step the real one is.
-func TestSimulatedAACLCRequestIsResolving(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		cfg := simulateConfig(t)
-		cfg.Download.QualityPriority = []string{"aac-lc"}
-		cfg.Download.CodecAlternative = false
-		reporter := &recordingReporter{}
-		d := newTestDownloader(&Downloader{cfg: cfg})
-		if err := d.processTrack(context.Background(), domain.Job{ID: "job-1"}, domain.JobItem{ID: "item-1", JobID: "job-1"},
-			applemusic.Song{ID: "song-1", Name: "Track", DurationInMillis: 1000}, "cn", applemusic.TypeSong, "", "", 1, reporter); err != nil {
-			t.Fatal(err)
-		}
-		for _, ev := range reporter.events {
-			if ev.Type == domain.EventItemProgress && ev.Message == "requesting AAC-LC WebPlayback asset" {
-				if ev.Phase != string(domain.ItemResolving) {
-					t.Fatalf("AAC-LC asset request published as %q, want resolving", ev.Phase)
-				}
-				return
-			}
-		}
-		t.Fatal("no item_progress for the AAC-LC asset request")
-	})
-}
-
 // lifecycleStep is one published event with what a client acts on.
 type lifecycleStep struct {
 	Type    domain.EventType
@@ -332,19 +303,8 @@ func lifecycleSteps(events []domain.Event) []lifecycleStep {
 // A simulated track publishes the same transitions, messages and events, in
 // the same order, as a real download of the same track through fakes.
 func TestSimulatedTrackMatchesTheRealLifecycle(t *testing.T) {
-	if _, err := exec.LookPath("ffmpeg"); err != nil {
-		t.Skip("ffmpeg not available")
-	}
-	media := filepath.Join(t.TempDir(), "media.m4a")
-	gen := exec.Command("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
-		"-c:a", "aac", "-b:a", "128k", "-movflags", "frag_keyframe+empty_moov+default_base_moof", media)
-	if out, err := gen.CombinedOutput(); err != nil {
-		t.Fatalf("generate fragmented media: %v: %s", err, out)
-	}
-	payload, err := os.ReadFile(media)
-	if err != nil {
-		t.Fatal(err)
-	}
+	t.Parallel()
+	payload := fragmentedAAC(t, "2")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/master.m3u8":

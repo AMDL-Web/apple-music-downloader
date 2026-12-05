@@ -11,6 +11,7 @@ import (
 )
 
 func TestListEligibleRecordsSemanticsAndDedup(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	ctx := context.Background()
 	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
@@ -102,6 +103,7 @@ func TestListEligibleRecordsSemanticsAndDedup(t *testing.T) {
 }
 
 func TestRollupSinglePassAndWriteFastPaths(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	ctx := context.Background()
 	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
@@ -186,6 +188,7 @@ func TestRollupSinglePassAndWriteFastPaths(t *testing.T) {
 }
 
 func TestBatchStoreHelpers(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	ctx := context.Background()
 	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)

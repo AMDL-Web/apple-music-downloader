@@ -53,6 +53,7 @@ func drag(t *testing.T, tt *ui.Tester, from, to string) (float32, float32) {
 }
 
 func TestACodecDragsIntoUseAndAppliesOnlyOnceLetGo(t *testing.T) {
+	t.Parallel()
 	a, tt, run := qualityApp(t)
 	x, y := drag(t, tt, "AAC binaural", "ALAC (lossless)")
 	if got := a.set.order.on; !slices.Equal(got, []string{"aac-binaural", "alac", "ec3"}) {
@@ -75,6 +76,7 @@ func TestACodecDragsIntoUseAndAppliesOnlyOnceLetGo(t *testing.T) {
 }
 
 func TestADragOutOfUseAndEscapeLeaveThePriority(t *testing.T) {
+	t.Parallel()
 	a, tt, _ := qualityApp(t)
 	// Dolby Atmos dragged into the other block, then given up.
 	drag(t, tt, "Dolby Atmos (E-AC-3)", "AAC binaural")
@@ -92,6 +94,7 @@ func TestADragOutOfUseAndEscapeLeaveThePriority(t *testing.T) {
 }
 
 func TestTheKeyboardMovesACodecAcrossTheBlocks(t *testing.T) {
+	t.Parallel()
 	a, tt, run := qualityApp(t)
 	if err := tt.Click("Dolby Digital (AC-3)"); err != nil {
 		t.Fatal(err)
@@ -112,6 +115,7 @@ func TestTheKeyboardMovesACodecAcrossTheBlocks(t *testing.T) {
 }
 
 func TestOneCodecStaysInUse(t *testing.T) {
+	t.Parallel()
 	on, off := placeCodec([]string{"alac"}, []string{"aac"}, "alac", 1e6, 1)
 	if !slices.Equal(on, []string{"alac"}) || !slices.Equal(off, []string{"aac"}) {
 		t.Errorf("dragged far below, the last codec in use went to %v / %v", on, off)

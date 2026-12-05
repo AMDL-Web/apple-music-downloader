@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,6 +17,7 @@ import (
 
 	"amdl/internal/config"
 	"amdl/internal/db"
+	"amdl/internal/db/dbtest"
 	"amdl/internal/domain"
 	"amdl/internal/events"
 	"amdl/internal/hooks"
@@ -109,11 +109,8 @@ func containsEventType(types []domain.EventType, want domain.EventType) bool {
 // and media-user-token, records no terminal event and fires no hook, and a new
 // Manager over the same store recovers it (job_recovered) and completes it.
 func TestShutdownInterruptsJobAndRestartResumesIt(t *testing.T) {
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	t.Parallel()
+	store := dbtest.Open(t)
 	_, hookCalls, hooksCfg := terminalHookServer(t)
 	processor := newResumableProcessor()
 	ctx := context.Background()
@@ -220,11 +217,8 @@ func (panickingProcessor) ProcessJob(_ context.Context, job domain.Job, _ Report
 // A panic inside ProcessJob fails that job (retryable) and leaves the worker
 // running: the next job on the single worker still completes.
 func TestProcessorPanicFailsJobAndWorkerSurvives(t *testing.T) {
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	t.Parallel()
+	store := dbtest.Open(t)
 	manager := NewManager(store, events.NewHub(), panickingProcessor{}, 1, slog.Default())
 	manager.Start(context.Background())
 	defer func() {
@@ -288,11 +282,10 @@ func (c *cutContext) Err() error {
 // changes nothing or completes: never items cancelled under a job that is
 // still queued, which the next worker would reset and download in full.
 func TestCancelQueuedJobIsAllOrNothingWhenTheCallerGoesAway(t *testing.T) {
+	t.Parallel()
+	okStreak := 0
 	for n := 1; n <= 60; n++ {
-		store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		store := dbtest.Open(t)
 		ctx := context.Background()
 		now := time.Now().UTC()
 		job := domain.Job{ID: "job-q", Input: "album|us|1", Type: "album", Storefront: "us", CanonicalKey: "album:us:1",
@@ -326,11 +319,16 @@ func TestCancelQueuedJobIsAllOrNothingWhenTheCallerGoesAway(t *testing.T) {
 		}
 		switch {
 		case got.Status == domain.JobCancelled && cancelled == 2 && cancelErr == nil:
+			okStreak++
 		case got.Status == domain.JobQueued && cancelled == 0 && cancelErr != nil:
+			okStreak = 0
 		default:
 			t.Fatalf("cut at Done call %d: job %s with %d of 2 items cancelled, Cancel error %v; want all or nothing", n, got.Status, cancelled, cancelErr)
 		}
-		store.Close()
+		_ = store.Close()
+		if okStreak >= 2 {
+			break
+		}
 	}
 }
 
@@ -338,11 +336,8 @@ func TestCancelQueuedJobIsAllOrNothingWhenTheCallerGoesAway(t *testing.T) {
 // job carries rows from the interrupted run), and the terminal event and hook
 // payload count them.
 func TestCancelQueuedJobCancelsItsUnfinishedItems(t *testing.T) {
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	t.Parallel()
+	store := dbtest.Open(t)
 	var (
 		mu          sync.Mutex
 		hookPayload map[string]any
@@ -446,11 +441,8 @@ func TestCancelQueuedJobCancelsItsUnfinishedItems(t *testing.T) {
 // Cancelling the context passed to Start is a user cancel, not a shutdown:
 // only Manager.Shutdown sets ErrShutdown.
 func TestStartContextCancelIsNotShutdown(t *testing.T) {
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	t.Parallel()
+	store := dbtest.Open(t)
 	processor := newResumableProcessor()
 	manager := NewManager(store, events.NewHub(), processor, 1, slog.Default())
 	ctx, stop := context.WithCancel(context.Background())

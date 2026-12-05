@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"amdl/internal/applelibrary"
@@ -274,7 +275,7 @@ func (f *fakeAppleLibrary) Membership(_ context.Context, _, kind string, ids []s
 type pagedApple struct {
 	items    map[applemusic.LibraryKind][]applemusic.LibraryItem
 	tracks   map[string][]applemusic.LibraryItem
-	requests int
+	requests atomic.Int64
 	err      error
 }
 
@@ -284,7 +285,7 @@ func (a *pagedApple) page(all []applemusic.LibraryItem, offset, limit int) apple
 }
 
 func (a *pagedApple) LibraryItems(_ context.Context, _ string, kind applemusic.LibraryKind, _ bool, offset, limit int) (applemusic.LibraryPage, error) {
-	a.requests++
+	a.requests.Add(1)
 	if a.err != nil {
 		return applemusic.LibraryPage{}, a.err
 	}
@@ -292,12 +293,12 @@ func (a *pagedApple) LibraryItems(_ context.Context, _ string, kind applemusic.L
 }
 
 func (a *pagedApple) LibraryPlaylistTracks(_ context.Context, _ string, id string, offset, limit int) (applemusic.LibraryPage, error) {
-	a.requests++
+	a.requests.Add(1)
 	return a.page(a.tracks[id], offset, limit), nil
 }
 
 func (a *pagedApple) AccountStorefront(context.Context, string) (string, error) {
-	a.requests++
+	a.requests.Add(1)
 	return "cn", a.err
 }
 

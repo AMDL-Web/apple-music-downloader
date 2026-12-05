@@ -21,6 +21,7 @@ func testConfig() config.LoggingConfig {
 }
 
 func TestSystemCapturesFiltersAndRedacts(t *testing.T) {
+	t.Parallel()
 	system, err := New(testConfig())
 	if err != nil {
 		t.Fatal(err)
@@ -63,6 +64,7 @@ func TestSystemCapturesFiltersAndRedacts(t *testing.T) {
 }
 
 func TestHandlerPreservesBoundAttributeGroups(t *testing.T) {
+	t.Parallel()
 	system, err := New(testConfig())
 	if err != nil {
 		t.Fatal(err)
@@ -80,6 +82,7 @@ func TestHandlerPreservesBoundAttributeGroups(t *testing.T) {
 }
 
 func TestCaptureRedactsSensitiveGroups(t *testing.T) {
+	t.Parallel()
 	system, err := New(testConfig())
 	if err != nil {
 		t.Fatal(err)
@@ -99,6 +102,7 @@ func TestCaptureRedactsSensitiveGroups(t *testing.T) {
 }
 
 func TestSystemUpdatesLevel(t *testing.T) {
+	t.Parallel()
 	system, err := New(testConfig())
 	if err != nil {
 		t.Fatal(err)
@@ -120,6 +124,7 @@ func TestSystemUpdatesLevel(t *testing.T) {
 // A config write that commits while an older writer applies its level wins:
 // FollowLevel re-reads after applying and settles on the newest value.
 func TestFollowLevelSettlesOnTheNewestSnapshot(t *testing.T) {
+	t.Parallel()
 	system, err := New(testConfig())
 	if err != nil {
 		t.Fatal(err)
@@ -144,6 +149,7 @@ func TestFollowLevelSettlesOnTheNewestSnapshot(t *testing.T) {
 }
 
 func TestStoreEvictionAndFilteredSubscription(t *testing.T) {
+	t.Parallel()
 	store := NewStore(2)
 	store.append(Entry{Time: time.Now(), Level: "info", Message: "one", Attributes: map[string]any{"component": "api"}})
 	store.append(Entry{Time: time.Now(), Level: "warn", Message: "two", Attributes: map[string]any{"component": "jobs"}})
@@ -181,6 +187,7 @@ func TestStoreEvictionAndFilteredSubscription(t *testing.T) {
 }
 
 func TestStoreDisconnectsSlowSubscriberAndMarksDisabledHistory(t *testing.T) {
+	t.Parallel()
 	store := NewStore(0)
 	_, live, stop := store.Subscribe(Filter{})
 	defer stop()
@@ -202,6 +209,7 @@ func TestStoreDisconnectsSlowSubscriberAndMarksDisabledHistory(t *testing.T) {
 }
 
 func TestConsoleOutputRedacts(t *testing.T) {
+	t.Parallel()
 	cfg := testConfig()
 	cfg.Console = true
 	var out bytes.Buffer
@@ -224,6 +232,7 @@ func TestConsoleOutputRedacts(t *testing.T) {
 }
 
 func TestConsoleOffWritesNothing(t *testing.T) {
+	t.Parallel()
 	var out bytes.Buffer
 	system, err := newSystem(testConfig(), &out)
 	if err != nil {
@@ -255,6 +264,7 @@ func sequences(entries []Entry) []uint64 {
 // After the ring wraps, List and Subscribe still see the newest records in
 // order, and cursors, truncation and paging behave as on an unwrapped ring.
 func TestStoreRingWraparound(t *testing.T) {
+	t.Parallel()
 	store := NewStore(3)
 	appendMessages(store, "one", "two", "three", "four", "five", "six", "seven")
 
@@ -301,6 +311,7 @@ func TestStoreRingWraparound(t *testing.T) {
 // Query matches the message and the attribute JSON case-insensitively, for
 // records that wrapped around the ring as well as live ones.
 func TestStoreQueryMatchesMessageAndAttributes(t *testing.T) {
+	t.Parallel()
 	store := NewStore(2)
 	store.append(Entry{Time: time.Now(), Level: "info", Message: "evicted", Attributes: map[string]any{"user": "Alice"}})
 	store.append(Entry{Time: time.Now(), Level: "info", Message: "Login", Attributes: map[string]any{"user": "Alice"}})
@@ -328,6 +339,7 @@ func TestStoreQueryMatchesMessageAndAttributes(t *testing.T) {
 // Concurrent Subscribe and append must deliver a strictly contiguous sequence
 // across backlog -> live with neither gaps nor duplicates.
 func TestSubscribeConcurrentAppendsHaveNoGapsOrDuplicates(t *testing.T) {
+	t.Parallel()
 	store := NewStore(1024)
 	for range 50 {
 		store.append(Entry{Time: time.Now(), Level: "info", Message: "seed"})

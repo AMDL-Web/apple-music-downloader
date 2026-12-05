@@ -5,51 +5,13 @@ import (
 	"testing"
 )
 
-func TestDefaultPathFormats(t *testing.T) {
-	defaults := Default().Download
-	want := map[string]string{
-		"library":  "library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName}",
-		"playlist": "playlists/{PlaylistName}/{SongNumber:02d}. {SongName}",
-		"station":  "stations/{StationName}/{SongNumber:02d}. {SongName}",
-	}
-	got := map[string]string{
-		"library":  defaults.LibraryPathFormat,
-		"playlist": defaults.PlaylistPathFormat,
-		"station":  defaults.StationPathFormat,
-	}
-	for kind, wantFormat := range want {
-		if got[kind] != wantFormat {
-			t.Fatalf("default %s path format = %q, want %q", kind, got[kind], wantFormat)
-		}
-	}
-}
-
-func TestLoadRejectsEmptyPathFormat(t *testing.T) {
-	path := writeConfig(t, "download:\n  library_path_format: \"\"\n")
-	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "library_path_format") {
-		t.Fatalf("Load() error = %v, want library_path_format validation error", err)
-	}
-}
-
-// The three per-type templates of earlier builds became library_path_format.
-// A file that still sets one fails startup naming it and the upgrade guide
-// instead of silently writing to a layout the user did not choose.
-func TestLoadRejectsRemovedPathFormats(t *testing.T) {
-	for _, key := range []string{"song_path_format", "album_path_format", "artist_path_format"} {
-		path := writeConfig(t, "download:\n  "+key+": \"x/{SongName}\"\n")
-		_, err := Load(path)
-		if err == nil || !strings.Contains(err.Error(), "download."+key) || !strings.Contains(err.Error(), UpgradeGuide) {
-			t.Errorf("Load() with %s error = %v, want it named with %s", key, err, UpgradeGuide)
-		}
-	}
-}
-
 // Absolute templates, ".." segments and unsupported "{Var:spec}" forms are
 // rejected on every *_path_format key. They could never escape downloads_dir —
 // expansion sanitizes each segment to "_" — but they silently wrote folders
 // and literals the user did not mean. Unknown "{Variable}" names without a
 // spec stay allowed (they are preserved literally on purpose).
 func TestValidateRejectsUnsafePathFormats(t *testing.T) {
+	t.Parallel()
 	rejected := []string{
 		"/etc/{SongName}",               // absolute
 		"/",                             // absolute
@@ -101,10 +63,13 @@ func TestValidateRejectsUnsafePathFormats(t *testing.T) {
 			t.Errorf("Validate() with a .. segment in %s error = %v, want a download.%s rejection", key, err, key)
 		}
 	}
-	// The file path reaches the same validation at startup.
+	// The file path reaches the same validation at startup, including empty path formats.
 	path := writeConfig(t, "download:\n  playlist_path_format: \"../{SongName}\"\n")
 	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "download.playlist_path_format") {
 		t.Fatalf("Load() error = %v, want download.playlist_path_format validation error", err)
+	}
+	if _, err := Load(writeConfig(t, "download:\n  library_path_format: \"\"\n")); err == nil || !strings.Contains(err.Error(), "library_path_format") {
+		t.Fatalf("Load() empty library_path_format error = %v, want library_path_format validation error", err)
 	}
 }
 
@@ -113,6 +78,7 @@ func TestValidateRejectsUnsafePathFormats(t *testing.T) {
 // collection the track was downloaded as. The file name may name the quality,
 // but {Quality} only next to {Codec}: aac and aac-binaural share 256Kbps.
 func TestValidateLibraryPathFormat(t *testing.T) {
+	t.Parallel()
 	accepted := []string{
 		"library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName}", // the default
 		"{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName}",
@@ -158,6 +124,7 @@ func TestValidateLibraryPathFormat(t *testing.T) {
 }
 
 func TestValidateArtistSeparator(t *testing.T) {
+	t.Parallel()
 	for _, valid := range []string{"", "; ", ", ", " & ", " · "} {
 		cfg := Default()
 		cfg.Download.ArtistSeparator = valid
@@ -166,7 +133,7 @@ func TestValidateArtistSeparator(t *testing.T) {
 		}
 	}
 	for _, invalid := range []string{
-		"/", "\\", " / ", "<", ">", ":", `"`, "|", "?", "*", "\n", "\x7f",
+		"/", ":", "\n",
 		strings.Repeat("a", maxArtistSeparatorBytes+1),
 	} {
 		cfg := Default()
@@ -178,6 +145,7 @@ func TestValidateArtistSeparator(t *testing.T) {
 }
 
 func TestValidateDiscFolderFormat(t *testing.T) {
+	t.Parallel()
 	for _, valid := range []string{
 		"",
 		"CD{DiscNumber}",

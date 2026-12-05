@@ -11,6 +11,7 @@ import (
 // in place of a package manager: its output, a carriage return redrawing
 // a line, an escape sequence and a failing exit.
 func TestExecCommandRunsAProgramToItsEnd(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, Deps{GOOS: "linux", Exec: execCommand})
 	h.Check()
 	h.QEMU.Install = Install{Command: "sh", Args: []string{"/bin/sh", "-c", `printf 'a\nb\rc\033[0m\n'; exit 3`}}

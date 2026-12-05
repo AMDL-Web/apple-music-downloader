@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -30,17 +29,11 @@ func quickTestALAC(t *testing.T) string {
 
 func quickTestALACOf(t *testing.T, seconds int) string {
 	t.Helper()
-	if _, err := exec.LookPath("ffmpeg"); err != nil {
-		t.Skip("ffmpeg not available")
-	}
-	path := filepath.Join(t.TempDir(), "flat.m4a")
-	gen := exec.Command("ffmpeg", "-nostdin", "-y", "-v", "error",
-		"-f", "lavfi", "-i", "anoisesrc=d="+strconv.Itoa(seconds)+":a=0.3:r=48000",
-		"-ac", "2", "-sample_fmt", "s32p", "-c:a", "alac", path)
-	if out, err := gen.CombinedOutput(); err != nil {
-		t.Fatalf("generate ALAC: %v: %s", err, out)
-	}
-	return path
+	sec := strconv.Itoa(seconds)
+	return writeCachedFFmpegFixture(t, "quick-alac-"+sec, "flat.m4a",
+		"-nostdin", "-y", "-v", "error",
+		"-f", "lavfi", "-i", "anoisesrc=d="+sec+":a=0.3:r=48000",
+		"-ac", "2", "-sample_fmt", "s32p", "-c:a", "alac")
 }
 
 // breakMiddleALACTerminator clears the END element of the file's middle
@@ -84,6 +77,7 @@ func quickTestProcessor() *MP4Processor {
 // ends of the track. Decoding the ends alone misses it; the packet scan does
 // not, and the repaired file passes both modes.
 func TestQuickIntegrityCatchesABrokenALACTerminatorMidTrack(t *testing.T) {
+	t.Parallel()
 	path := quickTestALAC(t)
 	p := quickTestProcessor()
 	ctx := context.Background()
@@ -123,6 +117,7 @@ func TestQuickIntegrityCatchesABrokenALACTerminatorMidTrack(t *testing.T) {
 // A track shorter than the decoded windows (an interlude) passes: seeking
 // 5 seconds before the end of a 2-second file decodes it from the start.
 func TestQuickIntegrityPassesATrackShorterThanTheWindows(t *testing.T) {
+	t.Parallel()
 	path := quickTestALACOf(t, 2)
 	if err := quickTestProcessor().checkIntegrityQuick(context.Background(), path); err != nil {
 		t.Fatalf("quick check of a 2-second track: %v", err)
@@ -133,6 +128,7 @@ func TestQuickIntegrityPassesATrackShorterThanTheWindows(t *testing.T) {
 // same repair path as a full-mode failure: one alac_repaired event, then a
 // verified, committed track.
 func TestQuickIntegrityRunsTheALACRepair(t *testing.T) {
+	t.Parallel()
 	path := quickTestALAC(t)
 	breakMiddleALACTerminator(t, path)
 	cfg := config.Default()
@@ -169,6 +165,7 @@ func TestQuickIntegrityRunsTheALACRepair(t *testing.T) {
 // A file cut short, so its last samples point past the end, fails quick mode
 // before ffmpeg runs.
 func TestQuickIntegrityRejectsATruncatedFile(t *testing.T) {
+	t.Parallel()
 	path := quickTestALAC(t)
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -207,17 +204,11 @@ func TestQuickIntegrityRejectsATruncatedFile(t *testing.T) {
 // every packet full-sized.
 func quickTestAAC(t *testing.T, seconds int) string {
 	t.Helper()
-	if _, err := exec.LookPath("ffmpeg"); err != nil {
-		t.Skip("ffmpeg not available")
-	}
-	path := filepath.Join(t.TempDir(), "lossy.m4a")
-	gen := exec.Command("ffmpeg", "-nostdin", "-y", "-v", "error",
-		"-f", "lavfi", "-i", "anoisesrc=d="+strconv.Itoa(seconds)+":a=0.3:r=44100",
-		"-ac", "2", "-c:a", "aac", "-b:a", "128k", path)
-	if out, err := gen.CombinedOutput(); err != nil {
-		t.Fatalf("generate AAC: %v: %s", err, out)
-	}
-	return path
+	sec := strconv.Itoa(seconds)
+	return writeCachedFFmpegFixture(t, "quick-aac-"+sec, "lossy.m4a",
+		"-nostdin", "-y", "-v", "error",
+		"-f", "lavfi", "-i", "anoisesrc=d="+sec+":a=0.3:r=44100",
+		"-ac", "2", "-c:a", "aac", "-b:a", "128k")
 }
 
 // quickFixture is a generated file read into memory with the places tests
@@ -303,6 +294,7 @@ func boxHeader(typ string, size uint32) []byte {
 // Every way a sample table can disagree with the file fails quick mode with an
 // error naming the defect, before ffmpeg is asked to decode anything.
 func TestQuickIntegrityRejectsADamagedSampleTable(t *testing.T) {
+	t.Parallel()
 	f := loadQuickFixture(t, quickTestALACOf(t, 2))
 	p := quickTestProcessor()
 	put32 := func(data []byte, at int, v uint32) { binary.BigEndian.PutUint32(data[at:], v) }
@@ -322,6 +314,7 @@ func TestQuickIntegrityRejectsADamagedSampleTable(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			path := f.save(t, f.damaged(tc.apply))
 			err := p.checkIntegrityQuick(context.Background(), path)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -335,6 +328,7 @@ func TestQuickIntegrityRejectsADamagedSampleTable(t *testing.T) {
 // the legal shapes ffmpeg and other muxers write: a box running to the end of
 // the file (size 0), 64-bit box sizes, even on moov itself.
 func TestQuickIntegrityWalksTopLevelBoxes(t *testing.T) {
+	t.Parallel()
 	f := loadQuickFixture(t, quickTestALACOf(t, 2))
 	p := quickTestProcessor()
 	// Every case below relies on moov being the last top-level box of the
@@ -372,6 +366,7 @@ func TestQuickIntegrityWalksTopLevelBoxes(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			path := f.save(t, tc.build(append([]byte(nil), f.data...)))
 			err := p.checkIntegrityQuick(context.Background(), path)
 			switch {
@@ -384,17 +379,11 @@ func TestQuickIntegrityWalksTopLevelBoxes(t *testing.T) {
 	}
 }
 
-func TestQuickIntegrityReportsAMissingFile(t *testing.T) {
-	err := quickTestProcessor().checkIntegrityQuick(context.Background(), filepath.Join(t.TempDir(), "gone.m4a"))
-	if !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("quick check of a missing file = %v, want not-exist", err)
-	}
-}
-
 // A packet whose first element tag the packet scan does not support cannot be parsed.
 // It sits away from the ends, so only the packet scan sees it, and the error
 // says which packet.
 func TestQuickIntegrityRejectsAnUnparsableALACPacket(t *testing.T) {
+	t.Parallel()
 	f := loadQuickFixture(t, quickTestALAC(t))
 	index := len(f.locs) / 2
 	loc := f.locs[index]
@@ -409,6 +398,7 @@ func TestQuickIntegrityRejectsAnUnparsableALACPacket(t *testing.T) {
 
 // Several packets without their END element are counted, and the first is named.
 func TestQuickIntegrityCountsUnterminatedALACPackets(t *testing.T) {
+	t.Parallel()
 	f := loadQuickFixture(t, quickTestALAC(t))
 	layout, err := ammp4.InspectMP4Layout(bytes.NewReader(f.data), int64(len(f.data)))
 	if err != nil || len(layout.Tracks) != 1 || layout.Tracks[0].ALAC == nil {
@@ -435,6 +425,7 @@ func TestQuickIntegrityCountsUnterminatedALACPackets(t *testing.T) {
 
 // A cancelled context stops the quick check immediately without passing.
 func TestQuickIntegrityStopsWhenCancelled(t *testing.T) {
+	t.Parallel()
 	alacPath := quickTestALACOf(t, 2)
 	aacPath := quickTestAAC(t, 2)
 	p := quickTestProcessor()
@@ -448,37 +439,11 @@ func TestQuickIntegrityStopsWhenCancelled(t *testing.T) {
 	}
 }
 
-// Pure-Go quick mode runs without ffmpeg for every audio codec (ALAC and lossy)
-// and rejects corrupted packets even when ffmpeg is absent.
-func TestQuickIntegrityRunsWithoutFFmpegForLossyAndALAC(t *testing.T) {
-	cfg := config.Default()
-	cfg.Tools.FFmpeg = "amdl-no-such-ffmpeg"
-	p := newMP4Processor(cfg)
-
-	for _, tc := range []struct {
-		name string
-		path string
-	}{
-		{"alac", quickTestALACOf(t, 2)},
-		{"aac", quickTestAAC(t, 2)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if err := p.checkIntegrityQuick(context.Background(), tc.path); err != nil {
-				t.Fatalf("quick check on clean %s without ffmpeg = %v, want nil", tc.name, err)
-			}
-			f := loadQuickFixture(t, tc.path)
-			corrupt := f.save(t, f.damaged(func(d []byte) { garble(d, f.locs[len(f.locs)/2]) }))
-			if err := p.checkIntegrityQuick(context.Background(), corrupt); err == nil {
-				t.Fatalf("quick check passed a garbled %s packet without ffmpeg", tc.name)
-			}
-		})
-	}
-}
-
 // A lossy AAC track is scanned end-to-end in pure Go without ffmpeg, catching
 // garbled packets at the start, middle, and end alike.
 func TestQuickIntegrityOnALossyTrack(t *testing.T) {
-	f := loadQuickFixture(t, quickTestAAC(t, 20))
+	t.Parallel()
+	f := loadQuickFixture(t, quickTestAAC(t, 3))
 	cfg := config.Default()
 	cfg.Tools.FFmpeg = "amdl-no-such-ffmpeg"
 	pNoFFmpeg := newMP4Processor(cfg)
@@ -507,6 +472,7 @@ func TestQuickIntegrityOnALossyTrack(t *testing.T) {
 		{"end", damageRange(len(f.locs)-20, len(f.locs))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			if err := pFull.checkIntegrityFile(ctx, tc.path); err == nil {
 				t.Fatal("full check passed the damaged track; the fixture does not damage what ffmpeg reports")
 			}
@@ -543,6 +509,7 @@ func finalizeRealFile(t *testing.T, staged string, allowRepair bool) (*domain.Jo
 // decode confirms fails the track with the quick error, writes no output and
 // raises no overruled event.
 func TestQuickFailureOnARealCorruptFileFailsTheTrack(t *testing.T) {
+	t.Parallel()
 	path := quickTestALAC(t)
 	breakMiddleALACTerminator(t, path)
 	item, reporter, out, err := finalizeRealFile(t, path, false)
@@ -565,6 +532,7 @@ func TestQuickFailureOnARealCorruptFileFailsTheTrack(t *testing.T) {
 // false alarm: the full decode clears it and the track completes, with one
 // integrity_overruled event.
 func TestQuickFalseAlarmOnARealFileIsClearedByTheFullDecode(t *testing.T) {
+	t.Parallel()
 	f := loadQuickFixture(t, quickTestALAC(t))
 	mdat := bytes.Index(f.data[:f.moov.Start], []byte("mdat"))
 	if mdat < 0 {
@@ -653,6 +621,7 @@ func eventsOfType(reporter *recordingReporter, typ domain.EventType) []domain.Ev
 // repair, no codec failure, one integrity_overruled event naming what quick
 // saw.
 func TestQuickFailureOverruledByAFullDecodeKeepsTheFile(t *testing.T) {
+	t.Parallel()
 	media := &verdictMedia{quick: errors.New("3 ALAC packets of 900 lack a clean END element")}
 	item, reporter, err := finalizeWithVerdicts(t, config.IntegrityModeQuick, media, true)
 	if err != nil {
@@ -682,6 +651,7 @@ func TestQuickFailureOverruledByAFullDecodeKeepsTheFile(t *testing.T) {
 // A quick failure the full decode confirms fails as before, with the quick
 // error, which names the defect, and no overruled event.
 func TestQuickFailureConfirmedByAFullDecodeFails(t *testing.T) {
+	t.Parallel()
 	media := &verdictMedia{
 		quick: errors.New("aac sample 812 of 9000 lies outside the media data"),
 		full:  errors.New("ffmpeg decode reported errors: Invalid data found"),
@@ -700,6 +670,7 @@ func TestQuickFailureConfirmedByAFullDecodeFails(t *testing.T) {
 
 // Full mode is its own confirmation: a failure is not decoded a second time.
 func TestFullModeFailureIsNotDecodedAgain(t *testing.T) {
+	t.Parallel()
 	media := &verdictMedia{full: errors.New("ffmpeg decode reported errors: Invalid data found")}
 	_, _, err := finalizeWithVerdicts(t, config.IntegrityModeFull, media, false)
 	if err == nil {

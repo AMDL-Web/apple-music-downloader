@@ -28,10 +28,6 @@ import (
 
 func generateFragmentedALAC(t testing.TB, seconds string, sampleRate int, sampleFmt string, fragDuration string) []byte {
 	t.Helper()
-	if _, err := exec.LookPath("ffmpeg"); err != nil {
-		t.Skip("ffmpeg not available")
-	}
-	src := filepath.Join(t.TempDir(), "alac-frag.m4a")
 	args := []string{
 		"-nostdin", "-y", "-v", "error",
 		"-f", "lavfi", "-i", fmt.Sprintf("anoisesrc=d=%s:a=0.3:r=%d", seconds, sampleRate),
@@ -41,15 +37,8 @@ func generateFragmentedALAC(t testing.TB, seconds string, sampleRate int, sample
 	if fragDuration != "" {
 		args = append(args, "-frag_duration", fragDuration)
 	}
-	args = append(args, src)
-	if out, err := exec.Command("ffmpeg", args...).CombinedOutput(); err != nil {
-		t.Fatalf("generate fragmented ALAC (%d Hz %s): %v: %s", sampleRate, sampleFmt, err, out)
-	}
-	raw, err := os.ReadFile(src)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return raw
+	key := fmt.Sprintf("frag-alac-%s-%d-%s-%s", seconds, sampleRate, sampleFmt, fragDuration)
+	return cachedFFmpegFixture(t, key, ".m4a", args...)
 }
 
 func decodePCMBytes(t testing.TB, path string, extraArgs ...string) []byte {
@@ -82,6 +71,7 @@ func cencKeySourceForFixture(t testing.TB, key []byte) ammp4.KeySource {
 }
 
 func TestALACProgressiveMuxBitExactParity(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not available")
 	}
@@ -111,6 +101,7 @@ func TestALACProgressiveMuxBitExactParity(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			plain := generateFragmentedALAC(t, tc.duration, tc.sampleRate, tc.sampleFmt, tc.fragDuration)
 			fixture := buildEncryptedFixture(t, plain, key, iv, kid)
 			keyOf := cencKeySourceForFixture(t, key)
@@ -241,6 +232,7 @@ func stripMoovUdtaForTest(t testing.TB, raw []byte) []byte {
 }
 
 func TestALACProgressiveMuxAddsMetadataShellWhenInitLacksUdta(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not available")
 	}
@@ -360,6 +352,7 @@ func appleShapeInitForTest(t testing.TB, raw []byte, sampleRate int) []byte {
 }
 
 func TestALACProgressiveMuxAppleShapedInit(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not available")
 	}
@@ -379,6 +372,7 @@ func TestALACProgressiveMuxAppleShapedInit(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			raw := generateFragmentedALAC(t, "2", tc.sampleRate, tc.sampleFmt, "500000")
 			plain := appleShapeInitForTest(t, raw, tc.sampleRate)
 			tmp := t.TempDir()
@@ -457,6 +451,7 @@ func TestALACProgressiveMuxAppleShapedInit(t *testing.T) {
 }
 
 func TestALACProgressiveMuxInlineTerminatorRepair(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not available")
 	}
@@ -580,6 +575,7 @@ func TestALACProgressiveMuxInlineTerminatorRepair(t *testing.T) {
 }
 
 func TestALACProgressiveMuxCo64Encoding(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not available")
 	}
@@ -637,6 +633,7 @@ func TestALACProgressiveMuxCo64Encoding(t *testing.T) {
 }
 
 func TestProgressiveMuxFallbackToFFmpeg(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not available")
 	}
@@ -645,6 +642,7 @@ func TestProgressiveMuxFallbackToFFmpeg(t *testing.T) {
 	proc := newMP4Processor(cfg)
 
 	t.Run("multi-entry edit list", func(t *testing.T) {
+		t.Parallel()
 		alacRaw := generateFragmentedALAC(t, "1", 44100, "s16p", "")
 		f, err := mp4ff.DecodeFile(bytes.NewReader(alacRaw))
 		if err != nil {
@@ -681,6 +679,7 @@ func TestProgressiveMuxFallbackToFFmpeg(t *testing.T) {
 	})
 
 	t.Run("unsupported stbl sample group", func(t *testing.T) {
+		t.Parallel()
 		aacRaw := fragmentedAAC(t, "1")
 		f, err := mp4ff.DecodeFile(bytes.NewReader(aacRaw))
 		if err != nil {
@@ -720,6 +719,7 @@ func TestProgressiveMuxFallbackToFFmpeg(t *testing.T) {
 }
 
 func TestALACProgressiveMuxWrongKeyRefreshesViaPlausibility(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not available")
 	}
@@ -807,6 +807,7 @@ func (x xorSampleDecrypter) DecryptSample(sample []byte) {
 }
 
 func TestALACProgressiveMuxCorruptPacketSurfacesInlineError(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not available")
 	}
@@ -866,6 +867,7 @@ func TestALACProgressiveMuxCorruptPacketSurfacesInlineError(t *testing.T) {
 }
 
 func TestALACQuickVerifyChecksContainerLayoutAfterInlinePass(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not available")
 	}
@@ -1002,10 +1004,6 @@ func BenchmarkALACFlattenAndQuickVerify(b *testing.B) {
 
 func generateFragmentedAudio(t testing.TB, encoder string, movflags string, duration string, fragDuration string) []byte {
 	t.Helper()
-	if _, err := exec.LookPath("ffmpeg"); err != nil {
-		t.Skip("ffmpeg not available")
-	}
-	src := filepath.Join(t.TempDir(), encoder+"-frag.m4a")
 	args := []string{
 		"-nostdin", "-y", "-v", "error",
 		"-f", "lavfi", "-i", "sine=frequency=440:duration=" + duration,
@@ -1015,18 +1013,12 @@ func generateFragmentedAudio(t testing.TB, encoder string, movflags string, dura
 	if fragDuration != "" {
 		args = append(args, "-frag_duration", fragDuration)
 	}
-	args = append(args, src)
-	if out, err := exec.Command("ffmpeg", args...).CombinedOutput(); err != nil {
-		t.Fatalf("generate fragmented %s: %v: %s", encoder, err, out)
-	}
-	raw, err := os.ReadFile(src)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return raw
+	key := fmt.Sprintf("frag-audio-%s-%s-%s-%s", encoder, movflags, duration, fragDuration)
+	return cachedFFmpegFixture(t, key, ".m4a", args...)
 }
 
 func TestProgressiveMuxAllAudioCodecsParity(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not available")
 	}
@@ -1057,6 +1049,7 @@ func TestProgressiveMuxAllAudioCodecsParity(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			plain := generateFragmentedAudio(t, tc.encoder, tc.movflags, tc.duration, tc.fragDuration)
 			fixture := buildEncryptedFixture(t, plain, key, iv, kid)
 			keyOf := cencKeySourceForFixture(t, key)
@@ -1204,6 +1197,7 @@ func TestProgressiveMuxAllAudioCodecsParity(t *testing.T) {
 }
 
 func TestProgressiveMuxWidevineAACLCWithoutFFmpeg(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not available")
 	}
@@ -1248,6 +1242,7 @@ func TestProgressiveMuxWidevineAACLCWithoutFFmpeg(t *testing.T) {
 }
 
 func TestProgressiveMuxEditListPriming(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not available")
 	}
@@ -1266,6 +1261,7 @@ func TestProgressiveMuxEditListPriming(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			raw := generateFragmentedAudio(t, tc.encoder, tc.movflags, "2", "500000")
 			f, err := mp4ff.DecodeFile(bytes.NewReader(raw))
 			if err != nil {
@@ -1391,6 +1387,7 @@ func TestProgressiveMuxEditListPriming(t *testing.T) {
 	}
 
 	t.Run("elst-v1-upgrade-on-64bit-duration", func(t *testing.T) {
+		t.Parallel()
 		raw := generateFragmentedAudio(t, "aac", "frag_keyframe+empty_moov+default_base_moof", "1", "")
 		f, err := mp4ff.DecodeFile(bytes.NewReader(raw))
 		if err != nil {
@@ -1440,11 +1437,13 @@ func TestProgressiveMuxEditListPriming(t *testing.T) {
 }
 
 func TestProgressiveMuxRollSampleGroups(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not available")
 	}
 
 	t.Run("init-sgpd-and-fragment-sbgp", func(t *testing.T) {
+		t.Parallel()
 		raw := generateFragmentedAudio(t, "aac", "frag_keyframe+empty_moov+default_base_moof", "2", "500000")
 		f, err := mp4ff.DecodeFile(bytes.NewReader(raw))
 		if err != nil {
@@ -1523,6 +1522,7 @@ func TestProgressiveMuxRollSampleGroups(t *testing.T) {
 	})
 
 	t.Run("fragment-local-sgpd-dedup", func(t *testing.T) {
+		t.Parallel()
 		raw := generateFragmentedAudio(t, "aac", "frag_keyframe+empty_moov+default_base_moof", "2", "500000")
 		f, err := mp4ff.DecodeFile(bytes.NewReader(raw))
 		if err != nil {

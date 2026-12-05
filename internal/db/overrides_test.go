@@ -11,6 +11,7 @@ import (
 )
 
 func TestGetJobFailsOnCorruptOverrides(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	ctx := context.Background()
 
@@ -42,6 +43,7 @@ func TestGetJobFailsOnCorruptOverrides(t *testing.T) {
 // A run whose overrides do not decode still lists, complete but for them, so
 // the queues can show it and its record; reading it to run it still fails.
 func TestAListKeepsARunWhoseOverridesDoNotDecode(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	ctx := context.Background()
 
@@ -78,6 +80,7 @@ func TestAListKeepsARunWhoseOverridesDoNotDecode(t *testing.T) {
 // No migration removes them: every read decodes the row with those keys
 // ignored, and the job's terminal write drops them.
 func TestRemovedOverrideKeysDoNotBlockHistoricalJobLoad(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	ctx := context.Background()
 

@@ -18,6 +18,7 @@ import (
 // JWT out of that script, and reports the configured TTL; the half-life
 // caching on top of it is tokenCache's (tokencache_test.go).
 func TestScrapeWebTokenReadsTheJWTFromThePlayerScript(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var paths []string
 	client := newTestClient(t, config.CatalogConfig{TokenCacheTTLHours: 6}, func(req *http.Request) *http.Response {
@@ -45,6 +46,7 @@ func TestScrapeWebTokenReadsTheJWTFromThePlayerScript(t *testing.T) {
 }
 
 func TestGetWithUserTokenRetriesOnce401ThenSucceeds(t *testing.T) {
+	t.Parallel()
 	var catalogCalls int
 	var authHeaders []string
 	client := newTestClient(t, config.CatalogConfig{Language: "en-US"}, func(req *http.Request) *http.Response {
@@ -78,6 +80,7 @@ func TestGetWithUserTokenRetriesOnce401ThenSucceeds(t *testing.T) {
 }
 
 func TestGetWithUserTokenReturnsErrorAfterSingleRetryOn401Twice(t *testing.T) {
+	t.Parallel()
 	var catalogCalls int
 	client := newTestClient(t, config.CatalogConfig{Language: "en-US"}, func(req *http.Request) *http.Response {
 		if resp, ok := scrapeResponse(req); ok {
@@ -103,6 +106,7 @@ func TestGetWithUserTokenReturnsErrorAfterSingleRetryOn401Twice(t *testing.T) {
 // of its cached expiry, and returns only after a refresh in flight has stopped,
 // so shutdown can wait for it.
 func TestRunTokenRefresher(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		client := newTestCatalogClient(config.CatalogConfig{TokenCacheTTLHours: 12}, slog.Default())
 		var fetches atomic.Int32
@@ -153,6 +157,7 @@ func TestRunTokenRefresher(t *testing.T) {
 }
 
 func TestWarmWebTokenPopulatesCacheAndCoalesces(t *testing.T) {
+	t.Parallel()
 	client := newTestCatalogClient(config.CatalogConfig{TokenCacheTTLHours: 12}, slog.Default())
 	var fetches atomic.Int32
 	entered := make(chan struct{})
@@ -196,6 +201,7 @@ func TestWarmWebTokenPopulatesCacheAndCoalesces(t *testing.T) {
 }
 
 func TestWarmWebTokenSwallowsErrorAndAllowsRetry(t *testing.T) {
+	t.Parallel()
 	client := newTestCatalogClient(config.CatalogConfig{TokenCacheTTLHours: 12}, slog.Default())
 	var fetches atomic.Int32
 	client.webToken.fetch = func(ctx context.Context) (string, time.Duration, error) {
@@ -216,6 +222,7 @@ func TestWarmWebTokenSwallowsErrorAndAllowsRetry(t *testing.T) {
 }
 
 func TestWarmWebTokenRespectsContextCancel(t *testing.T) {
+	t.Parallel()
 	client := newTestCatalogClient(config.CatalogConfig{TokenCacheTTLHours: 12}, slog.Default())
 	entered := make(chan struct{})
 	client.webToken.fetch = func(ctx context.Context) (string, time.Duration, error) {

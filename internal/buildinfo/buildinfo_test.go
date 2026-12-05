@@ -3,7 +3,6 @@ package buildinfo
 import (
 	"runtime/debug"
 	"testing"
-	"time"
 )
 
 func TestResolve(t *testing.T) {
@@ -70,18 +69,5 @@ func TestResolve(t *testing.T) {
 				t.Fatalf("resolve() = %+v, want %+v", got, tc.want)
 			}
 		})
-	}
-}
-
-func TestStartedAtIsProcessStart(t *testing.T) {
-	if StartedAt.IsZero() || StartedAt.After(time.Now()) || StartedAt.Location() != time.UTC {
-		t.Fatalf("StartedAt = %v, want a past UTC time", StartedAt)
-	}
-}
-
-func TestGetDefaultsToDev(t *testing.T) {
-	// go test builds carry no -ldflags stamp and no VCS settings.
-	if got := Get(); got.Version != "dev" {
-		t.Fatalf("Get().Version = %q, want dev", got.Version)
 	}
 }

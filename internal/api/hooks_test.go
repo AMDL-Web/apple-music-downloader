@@ -43,6 +43,7 @@ func hooksServer(t *testing.T) (http.Handler, string) {
 // GET /hooks lists the dispatcher's entries without their secrets: no
 // address, header values, command or working directory.
 func TestHooksListingHidesSecrets(t *testing.T) {
+	t.Parallel()
 	t.Run("configured entries", func(t *testing.T) {
 		disabled := false
 		deps := fillDeps(t, Deps{})
@@ -95,6 +96,7 @@ func TestHooksListingHidesSecrets(t *testing.T) {
 }
 
 func TestHookWritesChangeOnlyWebhooks(t *testing.T) {
+	t.Parallel()
 	routes, path := hooksServer(t)
 
 	recorder := requestJSON(t, routes, http.MethodPut, "/api/v1/hooks/notify",
@@ -142,6 +144,7 @@ func TestHookWritesChangeOnlyWebhooks(t *testing.T) {
 }
 
 func TestHookWritesRefuseCommandsAndBadEntries(t *testing.T) {
+	t.Parallel()
 	routes, path := hooksServer(t)
 	for _, c := range []struct {
 		method, path, body string
@@ -171,6 +174,7 @@ func TestHookWritesRefuseCommandsAndBadEntries(t *testing.T) {
 }
 
 func TestHookTestReportsTheEndpointsAnswer(t *testing.T) {
+	t.Parallel()
 	routes, _ := hooksServer(t)
 	status := http.StatusNoContent
 	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(status) }))
@@ -194,6 +198,7 @@ func TestHookTestReportsTheEndpointsAnswer(t *testing.T) {
 }
 
 func TestAPresetBuildsTheWebhook(t *testing.T) {
+	t.Parallel()
 	routes, path := hooksServer(t)
 	var presets struct {
 		Presets []hookpreset.Preset `json:"presets"`

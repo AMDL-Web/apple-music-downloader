@@ -14,6 +14,7 @@ import (
 // preset skips a job_failed that will be retried, and other hooks get it
 // with will_retry set.
 func TestDispatchRunMatchesRecordRunsAndSkipsRetriesForNotifications(t *testing.T) {
+	t.Parallel()
 	const runnerType = "run-test"
 	cfg := Config{Enabled: true, Entries: []Entry{
 		{Name: "albums", Type: runnerType, Events: []string{"job_failed"}, JobTypes: []string{"album"}},

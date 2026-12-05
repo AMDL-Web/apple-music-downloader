@@ -66,7 +66,7 @@ func TestJobsWaitWithoutTimeoutIsASingleLook(t *testing.T) {
 
 func TestJobsWatchTimeoutOnAFinishedJobIsNotAWaitTimeout(t *testing.T) {
 	srv := detailServer(t, "failed", runningHook)
-	r := run(t, srv, "", "jobs", "watch", "job_a", "--timeout", "300ms")
+	r := run(t, srv, "", "jobs", "watch", "job_a", "--timeout", "40ms")
 	if r.code != 0 || !strings.Contains(r.stdout, `"job_snapshot"`) || !strings.Contains(r.stdout, `"failed"`) {
 		t.Fatalf("got %+v", r)
 	}
@@ -74,13 +74,13 @@ func TestJobsWatchTimeoutOnAFinishedJobIsNotAWaitTimeout(t *testing.T) {
 
 func TestJobsWatchTimeoutOnARunningJob(t *testing.T) {
 	srv := detailServer(t, "running", "[]")
-	r := run(t, srv, "", "jobs", "watch", "job_a", "--timeout", "300ms")
+	r := run(t, srv, "", "jobs", "watch", "job_a", "--timeout", "40ms")
 	var one map[string]any
 	if r.code != exitWaitTimeout || errorCode(t, r.stderr) != "wait_timeout" || json.Unmarshal([]byte(r.stdout), &one) != nil {
 		t.Fatalf("got %+v", r)
 	}
 	// The feed without a job id ends normally when its --timeout runs out.
-	if r := run(t, srv, "", "jobs", "watch", "--timeout", "300ms"); r.code != 0 || r.stderr != "" {
+	if r := run(t, srv, "", "jobs", "watch", "--timeout", "40ms"); r.code != 0 || r.stderr != "" {
 		t.Errorf("--timeout without a job id: %+v", r)
 	}
 }

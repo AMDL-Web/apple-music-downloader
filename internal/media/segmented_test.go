@@ -55,6 +55,7 @@ func parseTestRangeHeader(h string, total int64) (start, end int64, ok bool) {
 }
 
 func TestSegmentedDownloadReassemblesOutOfOrderChunks(t *testing.T) {
+	t.Parallel()
 	payload := deterministicPayload(1024*1024 + 137) // ~1 MiB + odd tail
 	const chunkSize = 128 * 1024
 	const etag = `"seg-v1"`
@@ -158,6 +159,7 @@ func TestSegmentedDownloadReassemblesOutOfOrderChunks(t *testing.T) {
 }
 
 func TestSegmentedDownloadRetriesTransientChunkFailures(t *testing.T) {
+	t.Parallel()
 	payload := deterministicPayload(512 * 1024)
 	const chunkSize = 128 * 1024
 	const etag = `"retry-v1"`
@@ -216,10 +218,11 @@ func TestSegmentedDownloadRetriesTransientChunkFailures(t *testing.T) {
 	defer server.Close()
 
 	cfg := &segmentConfig{
-		perTrack:   4,
-		minBytes:   256 * 1024,
-		chunkBytes: chunkSize,
-		pool:       newSegmentPool(2),
+		perTrack:     4,
+		minBytes:     256 * 1024,
+		chunkBytes:   chunkSize,
+		pool:         newSegmentPool(2),
+		retryBackoff: func(int, time.Duration) time.Duration { return 5 * time.Millisecond },
 	}
 	path, err := downloadToCheckpointWithSegments(
 		context.Background(), server.Client(), server.URL, t.TempDir(), testResumeOwner, "retry.m4a",
@@ -235,6 +238,7 @@ func TestSegmentedDownloadRetriesTransientChunkFailures(t *testing.T) {
 }
 
 func TestSegmentedDownloadFallsBackWhenRangeIgnored(t *testing.T) {
+	t.Parallel()
 	payload := deterministicPayload(512 * 1024)
 	const etag = `"lying-server"`
 
@@ -292,6 +296,7 @@ func TestSegmentedDownloadFallsBackWhenRangeIgnored(t *testing.T) {
 }
 
 func TestSegmentedDownloadRestartsWhenETagChangesMidTransfer(t *testing.T) {
+	t.Parallel()
 	oldPayload := bytes.Repeat([]byte("OLD!"), 128*1024) // 512 KiB
 	newPayload := deterministicPayload(512 * 1024)
 
@@ -362,6 +367,7 @@ func TestSegmentedDownloadRestartsWhenETagChangesMidTransfer(t *testing.T) {
 }
 
 func TestSegmentedDownloadSkipsIneligibleResponses(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name         string
 		size         int
@@ -374,6 +380,7 @@ func TestSegmentedDownloadSkipsIneligibleResponses(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			payload := deterministicPayload(tt.size)
 			var reqs atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -415,6 +422,7 @@ func TestSegmentedDownloadSkipsIneligibleResponses(t *testing.T) {
 }
 
 func TestSegmentedDownloadResumesFromSyncedCheckpoint(t *testing.T) {
+	t.Parallel()
 	payload := deterministicPayload(1024 * 1024)
 	const syncedPrefix = 300 * 1024
 	const chunkSize = 128 * 1024
@@ -476,10 +484,11 @@ func TestSegmentedDownloadResumesFromSyncedCheckpoint(t *testing.T) {
 	}
 
 	cfg := &segmentConfig{
-		perTrack:   4,
-		minBytes:   256 * 1024,
-		chunkBytes: chunkSize,
-		pool:       newSegmentPool(2),
+		perTrack:     4,
+		minBytes:     256 * 1024,
+		chunkBytes:   chunkSize,
+		pool:         newSegmentPool(2),
+		retryBackoff: func(int, time.Duration) time.Duration { return 5 * time.Millisecond },
 	}
 	path, err := downloadToCheckpointWithSegments(
 		context.Background(), server.Client(), server.URL, dir, testResumeOwner, key,
@@ -498,6 +507,7 @@ func TestSegmentedDownloadResumesFromSyncedCheckpoint(t *testing.T) {
 }
 
 func TestSegmentedDownloadBoundedMemoryAndNoDeadlock(t *testing.T) {
+	t.Parallel()
 	payload := deterministicPayload(1024 * 1024)
 	const chunkSize = 128 * 1024
 	wantHash := sha256.Sum256(payload)
@@ -592,6 +602,7 @@ func TestSegmentedDownloadBoundedMemoryAndNoDeadlock(t *testing.T) {
 }
 
 func TestSegmentedDownloadAdaptsWhenExtraConnsExhausted(t *testing.T) {
+	t.Parallel()
 	payload := deterministicPayload(512 * 1024)
 	var reqs atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -633,6 +644,7 @@ func TestSegmentedDownloadAdaptsWhenExtraConnsExhausted(t *testing.T) {
 }
 
 func TestSegmentedDownloadCancellationReleasesResources(t *testing.T) {
+	t.Parallel()
 	payload := deterministicPayload(1024 * 1024)
 	startedRange := make(chan struct{}, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -719,6 +731,7 @@ func fastTestHedgePolicy() hedgePolicy {
 }
 
 func TestSegmentedDownloadHedgesSlowTailChunkSubRange(t *testing.T) {
+	t.Parallel()
 	payload := deterministicPayload(1024*1024 + 511)
 	const chunkSize = 128 * 1024
 	const etag = `"tail-hedge-v1"`
@@ -853,6 +866,7 @@ func TestSegmentedDownloadHedgesSlowTailChunkSubRange(t *testing.T) {
 }
 
 func TestSegmentedDownloadHedgesSlowPrimaryChunk0(t *testing.T) {
+	t.Parallel()
 	payload := deterministicPayload(512 * 1024)
 	const chunkSize = 128 * 1024
 	const etag = `"chunk0-hedge"`
@@ -947,6 +961,7 @@ func TestSegmentedDownloadHedgesSlowPrimaryChunk0(t *testing.T) {
 }
 
 func TestSegmentedDownloadUniformSlowNetworkAvoidsFalseHedges(t *testing.T) {
+	t.Parallel()
 	payload := deterministicPayload(512 * 1024)
 	const chunkSize = 128 * 1024
 	const etag = `"uniform-slow"`
@@ -1013,6 +1028,7 @@ func TestSegmentedDownloadUniformSlowNetworkAvoidsFalseHedges(t *testing.T) {
 }
 
 func TestSegmentedDownloadSuppressesHedgeAfter429(t *testing.T) {
+	t.Parallel()
 	payload := deterministicPayload(512 * 1024)
 	const chunkSize = 128 * 1024
 	const etag = `"suppress-429"`
@@ -1077,11 +1093,12 @@ func TestSegmentedDownloadSuppressesHedgeAfter429(t *testing.T) {
 	defer server.Close()
 
 	cfg := &segmentConfig{
-		perTrack:   4,
-		minBytes:   256 * 1024,
-		chunkBytes: chunkSize,
-		pool:       newSegmentPool(2),
-		hedge:      fastTestHedgePolicy(),
+		perTrack:     4,
+		minBytes:     256 * 1024,
+		chunkBytes:   chunkSize,
+		pool:         newSegmentPool(2),
+		hedge:        fastTestHedgePolicy(),
+		retryBackoff: func(int, time.Duration) time.Duration { return 5 * time.Millisecond },
 	}
 	path, err := downloadToCheckpointWithSegments(
 		context.Background(), server.Client(), server.URL, t.TempDir(), testResumeOwner, "suppress-429.m4a",
@@ -1100,6 +1117,7 @@ func TestSegmentedDownloadSuppressesHedgeAfter429(t *testing.T) {
 }
 
 func TestSegmentedDownloadNonDestructiveWhenHedgeFails(t *testing.T) {
+	t.Parallel()
 	payload := deterministicPayload(512 * 1024)
 	const chunkSize = 128 * 1024
 	const etag = `"non-destructive-hedge"`
@@ -1182,6 +1200,7 @@ func TestSegmentedDownloadNonDestructiveWhenHedgeFails(t *testing.T) {
 }
 
 func TestSegmentProgressTrackerSerializesConcurrentCallbacks(t *testing.T) {
+	t.Parallel()
 	const (
 		numChunks = 8
 		chunkLen  = 64 * 1024

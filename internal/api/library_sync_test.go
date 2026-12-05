@@ -11,6 +11,7 @@ import (
 )
 
 func TestLibrarySyncStatusReportsWatcherState(t *testing.T) {
+	t.Parallel()
 	watcher := &fakeLibrarySync{status: librarysync.Status{
 		Enabled: true, IntervalMinutes: 15,
 		Accounts: []librarysync.AccountStatus{{AccountID: "a1", Region: "jp", Enabled: true, AnchorSize: 50, TotalSubmitted: 3}},
@@ -33,6 +34,7 @@ func TestLibrarySyncStatusReportsWatcherState(t *testing.T) {
 // client does not need a second request to refresh its view. It names an
 // account, else resets the default's; an unknown account is not found.
 func TestLibrarySyncResetClearsAnchor(t *testing.T) {
+	t.Parallel()
 	watcher := &fakeLibrarySync{
 		status:  librarysync.Status{Enabled: true, IntervalMinutes: 15, Accounts: []librarysync.AccountStatus{{AccountID: "jp", AnchorSize: 50}}},
 		cleared: 50,

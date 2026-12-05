@@ -208,6 +208,7 @@ func nativePinFor(zipBytes []byte, goos, goarch, commit string) NativePin {
 }
 
 func TestInstallAndImportNativeLite(t *testing.T) {
+	t.Parallel()
 	h := Home{Dir: filepath.Join(t.TempDir(), "wrapper")}
 	raw := fakeNativeRuntimeZip(t, "linux", []byte("#!/bin/sh\n"))
 	pin := nativePinFor(raw, "linux", "amd64", "11223344556677889900aabbccddeeff00112233")
@@ -252,6 +253,7 @@ func TestInstallAndImportNativeLite(t *testing.T) {
 }
 
 func TestNativeLiteHubMultiAccountLifecycle(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("shell wrapper script test runs on Unix")
 	}
@@ -353,6 +355,7 @@ func TestNativeLiteHubMultiAccountLifecycle(t *testing.T) {
 }
 
 func TestMigrateAccountsFromLegacyNativeAndExt4Helper(t *testing.T) {
+	t.Parallel()
 	// 1. Legacy Linux native/ directory migration.
 	h := Home{Dir: filepath.Join(t.TempDir(), "wrapper")}
 	acctID := InstanceID("user@example.com")
@@ -435,6 +438,7 @@ func TestMigrateAccountsFromLegacyNativeAndExt4Helper(t *testing.T) {
 }
 
 func TestNativeLiteReviewRegressions(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("shell script fake server requires unix")
 	}
@@ -555,16 +559,19 @@ func TestNativeLiteReviewRegressions(t *testing.T) {
 		}
 
 		// 3. Hammer 5 failing /key calls (adamId=failkey -> code 500); account must remain healthy.
+		// Disable keep-alives so idle client sockets do not stall hub shutdown.
+		keyClient := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
 		base := in.URL()
 		for i := 0; i < 5; i++ {
-			resp, err := http.Get(base + "/key?adamId=failkey&uri=skd://fail")
+			resp, err := keyClient.Get(base + "/key?adamId=failkey&uri=skd://fail")
 			if err != nil {
 				t.Fatal(err)
 			}
+			_, _ = io.Copy(io.Discard, resp.Body)
 			_ = resp.Body.Close()
 		}
 		// Healthy /key must still succeed immediately on the same account.
-		resp, err := http.Get(base + "/key?adamId=12345&uri=skd://ok")
+		resp, err := keyClient.Get(base + "/key?adamId=12345&uri=skd://ok")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -594,6 +601,7 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestNativePinProtocolV2ValidationAndFallback(t *testing.T) {
+	t.Parallel()
 	// 1. BuiltinNative must be a valid protocol-v2 pin on all three platforms.
 	if BuiltinNative.ProtocolVersion != NativeProtocolVersion {
 		t.Fatalf("BuiltinNative.ProtocolVersion = %d, want %d", BuiltinNative.ProtocolVersion, NativeProtocolVersion)
@@ -690,6 +698,7 @@ func TestNativePinProtocolV2ValidationAndFallback(t *testing.T) {
 }
 
 func TestNativeLiteV1UpgradePreservesAccountsAndBootsV2(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("shell script fake server requires unix")
 	}
@@ -795,6 +804,7 @@ func TestNativeLiteV1UpgradePreservesAccountsAndBootsV2(t *testing.T) {
 }
 
 func TestEnsureNativeLiteBundleIdempotentAndUpgrade(t *testing.T) {
+	t.Parallel()
 	h := Home{Dir: t.TempDir()}
 	zip1Path := filepath.Join(t.TempDir(), "native-runtime-v1.zip")
 	if err := os.WriteFile(zip1Path, fakeNativeRuntimeZip(t, "linux", []byte("#!/bin/sh\necho v1\n")), 0o644); err != nil {
@@ -849,6 +859,7 @@ func TestEnsureNativeLiteBundleIdempotentAndUpgrade(t *testing.T) {
 }
 
 func TestDockerfileAllinoneNativePinMatchesBuiltin(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join("..", "..", "deploy", "server", "Dockerfile.allinone")
 	raw, err := os.ReadFile(path)
 	if err != nil {

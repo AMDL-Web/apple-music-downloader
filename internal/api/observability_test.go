@@ -28,6 +28,7 @@ func newObservedServer(t *testing.T) (*Server, *logging.System) {
 }
 
 func TestHTTPObservationAndLogQuery(t *testing.T) {
+	t.Parallel()
 	server, system := newObservedServer(t)
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/health", nil)
 	// A client's own id is not adopted: the server always generates one.
@@ -65,6 +66,7 @@ func TestHTTPObservationAndLogQuery(t *testing.T) {
 }
 
 func TestHTTPObservationRecoversPanic(t *testing.T) {
+	t.Parallel()
 	server, system := newObservedServer(t)
 	handler := server.observeHTTP(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		panic("boom")
@@ -78,6 +80,7 @@ func TestHTTPObservationRecoversPanic(t *testing.T) {
 }
 
 func TestLogStreamReplaysAndPublishes(t *testing.T) {
+	t.Parallel()
 	server, system := newObservedServer(t)
 	system.Logger.Info("backlog", "component", "test")
 	httpServer := newHTTPServer(t, server.Routes())

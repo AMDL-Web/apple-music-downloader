@@ -7,6 +7,7 @@ import (
 )
 
 func TestRepairALACTerminatorsPatchesMissingEndTag(t *testing.T) {
+	t.Parallel()
 	bodyEndBit := 31
 	packet := minimalUncompressedALACPacket(false)
 	input := minimalALACMP4(packet)
@@ -50,6 +51,7 @@ func mdatPayload(t *testing.T, data []byte) []byte {
 }
 
 func TestRepairALACTerminatorsLeavesExistingEndTagAlone(t *testing.T) {
+	t.Parallel()
 	packet := minimalUncompressedALACPacket(true)
 	input := minimalALACMP4(packet)
 
@@ -66,6 +68,7 @@ func TestRepairALACTerminatorsLeavesExistingEndTagAlone(t *testing.T) {
 }
 
 func TestRepairALACTerminatorsSkipsNonALAC(t *testing.T) {
+	t.Parallel()
 	packet := minimalUncompressedALACPacket(false)
 	input := minimalAudioMP4("mp4a", packet)
 

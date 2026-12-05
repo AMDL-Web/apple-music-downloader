@@ -17,6 +17,7 @@ import (
 	"amdl/internal/applelibrary"
 	"amdl/internal/config"
 	"amdl/internal/db"
+	"amdl/internal/db/dbtest"
 	"amdl/internal/events"
 	"amdl/internal/jobs"
 )
@@ -50,16 +51,11 @@ func newHTTPServer(t *testing.T, handler http.Handler) *httptest.Server {
 	return ts
 }
 
-// openStore opens a job store in a temporary directory, closed when the test
-// ends.
+// openStore opens a pre-migrated job store in a temporary directory, closed
+// when the test ends.
 func openStore(t *testing.T) *db.Store {
 	t.Helper()
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { store.Close() })
-	return store
+	return dbtest.Open(t)
 }
 
 // quietLogger drops every record; tests that check logs pass their own.

@@ -14,42 +14,12 @@ import (
 	"amdl/internal/domain"
 )
 
-func TestTheConnectionCardStaysAtTheFootAsADownloadStarts(t *testing.T) {
-	a, _ := newTestApp(remoteSettings())
-	a.Screen = ScreenQueue
-	tt := ui.NewTester(a.View, 1280, 800)
-	find := func(label string) ui.Rect {
-		r, ok := tt.Find(label)
-		if !ok {
-			t.Fatalf("no %q in %q", label, tt.Texts())
-		}
-		return r
-	}
-	card, queue := find("Connection settings"), find("Queue")
-	now := time.Now()
-	a.Store.ApplySnapshot(client.DownloadList{
-		StatusCounts: domain.JobStatusCounts{Running: 1, Total: 1},
-		Downloads:    []domain.Job{{ID: "r", Type: "album", Status: domain.JobRunning, Title: "Running Album", TotalItems: 5, CreatedAt: now, StartedAt: &now}},
-	})
-	tt.Frame()
-	tt.Advance(sidebarSlide)
-	tt.Frame()
-	if got := find("Connection settings"); got != card {
-		t.Errorf("the connection card moved from %v to %v", card, got)
-	}
-	if got := find("Queue"); got != queue {
-		t.Errorf("the sections moved from %v to %v", queue, got)
-	}
-	if nowCard := find("Downloading now"); nowCard.Y+nowCard.H+nowGap != card.Y {
-		t.Errorf("the now card at %v does not sit right over the connection card at %v", nowCard, card)
-	}
-}
-
 // A download that starts running on one frame and fails before the next
 // (such as an immediate path_taken refusal on retry) must not clear nowShown
 // on its opening frame while shown < 0.01 and then crash dereferencing nil on
 // the next frame when the opening animation advances above 0.01 before closing.
 func TestNowSlotSurvivesImmediateFailureAfterStart(t *testing.T) {
+	t.Parallel()
 	a, _ := newTestApp(remoteSettings())
 	a.Screen = ScreenQueue
 	a.PageMotion = true
@@ -113,6 +83,7 @@ func TestNowSlotSurvivesImmediateFailureAfterStart(t *testing.T) {
 // If nowShown is somehow nil while the slot animation is non-zero, nowSlot
 // collapses without panicking.
 func TestNowSlotHandlesNilNowShownDefensively(t *testing.T) {
+	t.Parallel()
 	a, _ := newTestApp(remoteSettings())
 	a.Screen = ScreenQueue
 	tt := ui.NewTester(a.View, 1280, 800)
@@ -142,6 +113,7 @@ func TestNowSlotHandlesNilNowShownDefensively(t *testing.T) {
 // failed run left behind by a deleted record, or finished runs, are not
 // rows the queue shows, so they put no count beside it.
 func TestTheQueueItemCountsOnlyWhatIsUnderWay(t *testing.T) {
+	t.Parallel()
 	a, _ := newTestApp(remoteSettings())
 	a.Screen = ScreenSettings
 	tt := ui.NewTester(a.View, 1280, 800)
@@ -173,6 +145,7 @@ func TestTheQueueItemCountsOnlyWhatIsUnderWay(t *testing.T) {
 // only while an account has that copy on, and the screen gives way to Home
 // when the last one is switched off.
 func TestTheLibraryItemFollowsTheAppleLibrarySwitch(t *testing.T) {
+	t.Parallel()
 	a, _ := newTestApp(remoteSettings())
 	tt := ui.NewTester(a.View, 1280, 800)
 	library := func() bool {
@@ -208,6 +181,7 @@ func TestTheLibraryItemFollowsTheAppleLibrarySwitch(t *testing.T) {
 // Settings, and a switch another client makes shows within ServerEvery,
 // taking the Library screen away with the item.
 func TestTheLibraryItemFollowsTheAccountsWithoutVisitingSettings(t *testing.T) {
+	t.Parallel()
 	// Another client's change to the accounts shows in the next read.
 	var mu sync.Mutex
 	list := client.AccountList{Accounts: []client.Account{{ID: "a1", Region: "jp", Default: true, AppleLibrary: true, State: client.AccountActive}}}

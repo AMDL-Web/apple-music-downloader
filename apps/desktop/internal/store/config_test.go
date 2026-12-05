@@ -108,6 +108,7 @@ func (f *fakeBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func TestSetConfigSendsOneKeyAndKeepsTheOldValueWhenRefused(t *testing.T) {
+	t.Parallel()
 	f := &fakeBackend{config: map[string]map[string]any{
 		"download": {"cover_size": "5000x5000", "max_attempts": 3, "embed_cover": true},
 	}}
@@ -153,6 +154,7 @@ func TestSetConfigSendsOneKeyAndKeepsTheOldValueWhenRefused(t *testing.T) {
 }
 
 func TestCancelEndsTheLoginOnTheBackend(t *testing.T) {
+	t.Parallel()
 	f := &fakeBackend{config: map[string]map[string]any{}, stall: make(chan struct{}),
 		stalled: make(chan struct{}, 1), gone: make(chan struct{}, 1)}
 	s, settle := live(t, f)
@@ -188,6 +190,7 @@ func TestCancelEndsTheLoginOnTheBackend(t *testing.T) {
 }
 
 func TestLoginAsksForTheCodeAndSaysWhyItFailed(t *testing.T) {
+	t.Parallel()
 	f := &fakeBackend{config: map[string]map[string]any{}}
 	s, settle := live(t, f)
 	s.StartLogin("someone@example.com", "not-a-real-password")
@@ -213,6 +216,7 @@ func TestLoginAsksForTheCodeAndSaysWhyItFailed(t *testing.T) {
 }
 
 func TestAFailedConfigReadWaitsBeforeTheNext(t *testing.T) {
+	t.Parallel()
 	f := &fakeBackend{old: true}
 	s, settle := live(t, f)
 	now := time.Now()
@@ -237,6 +241,7 @@ func TestAFailedConfigReadWaitsBeforeTheNext(t *testing.T) {
 // shows the configuration is on screen: the configuration is read again,
 // not once per connection.
 func TestAConfigChangedElsewhereShowsOnTheNextRead(t *testing.T) {
+	t.Parallel()
 	f := &fakeBackend{config: map[string]map[string]any{"download": {"overwrite_existing": false}}}
 	s, settle := live(t, f)
 	now := time.Now()
@@ -267,6 +272,7 @@ func TestAConfigChangedElsewhereShowsOnTheNextRead(t *testing.T) {
 // A read sent before this app's own change was answered never puts the old
 // value back.
 func TestAConfigReadSentBeforeAChangeDoesNotUndoIt(t *testing.T) {
+	t.Parallel()
 	f := &fakeBackend{config: map[string]map[string]any{"download": {"max_attempts": 3}}}
 	s, settle := live(t, f)
 	now := time.Now()
@@ -297,6 +303,7 @@ func TestAConfigReadSentBeforeAChangeDoesNotUndoIt(t *testing.T) {
 // reads that fail meanwhile set no Err and are retried, and the read that
 // answers clears PendingRestart and Restarting together.
 func TestRestartKeepsTheValuesUntilTheBackendAnswers(t *testing.T) {
+	t.Parallel()
 	f := &fakeBackend{config: map[string]map[string]any{"download": {"max_running_jobs": 4}}, pending: []string{"download.max_running_jobs"}, down: 2}
 	s, settle := live(t, f)
 	now := time.Now()
@@ -322,6 +329,7 @@ func TestRestartKeepsTheValuesUntilTheBackendAnswers(t *testing.T) {
 }
 
 func TestLoginKeepsTheLastErrorUntilTheNextAnswer(t *testing.T) {
+	t.Parallel()
 	f := &fakeBackend{config: map[string]map[string]any{}}
 	s, settle := live(t, f)
 	s.Login = Login{Err: "wrong", Code: "authentication_failed"}

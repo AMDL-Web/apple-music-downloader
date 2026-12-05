@@ -70,6 +70,7 @@ func files(names ...string) func(string) bool {
 }
 
 func TestCheckOffersThePlatformsPackageManager(t *testing.T) {
+	t.Parallel()
 	// From Finder, Homebrew is off PATH but where it installs itself.
 	h := newHarness(t, Deps{GOOS: "darwin", Exists: files("/opt/homebrew/bin/brew")})
 	h.Check()
@@ -111,6 +112,7 @@ func TestCheckOffersThePlatformsPackageManager(t *testing.T) {
 }
 
 func TestCheckFindsInstalledTools(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, Deps{GOOS: "darwin", Exists: files("/opt/homebrew/bin/qemu-system-x86_64")})
 	h.Check()
 	if h.QEMU.State != Ready || h.QEMU.Path != "/opt/homebrew/bin/qemu-system-x86_64" {
@@ -149,6 +151,7 @@ func installing(t *testing.T, run func(ctx context.Context, out func(string)) er
 }
 
 func TestInstallStreamsTheOutputThenChecksAgain(t *testing.T) {
+	t.Parallel()
 	h, _ := installing(t, func(_ context.Context, out func(string)) error {
 		out("==> Fetching qemu\n")
 		out("####   10.0%\r#########  100.0%\n")
@@ -170,6 +173,7 @@ func TestInstallStreamsTheOutputThenChecksAgain(t *testing.T) {
 }
 
 func TestInstallFailsOrIsCanceled(t *testing.T) {
+	t.Parallel()
 	h, _ := installing(t, func(_ context.Context, out func(string)) error {
 		out("Error: no bottle available\n")
 		return errors.New("exit status 1")
@@ -262,6 +266,7 @@ func (f *fetcher) Fetch(ctx context.Context, a wrapperhost.Asset, offset int64, 
 }
 
 func TestInstallGuestDownloadsChecksAndInstalls(t *testing.T) {
+	t.Parallel()
 	body, pin := guestZip(t)
 	f := &fetcher{body: body}
 	h := newHarness(t, Deps{GOOS: "darwin", Now: clock(), Fetcher: f, Pin: func(context.Context) (wrapperhost.Pin, error) { return pin, nil }})
@@ -286,6 +291,7 @@ func TestInstallGuestDownloadsChecksAndInstalls(t *testing.T) {
 }
 
 func TestInstallGuestRejectsABadDownload(t *testing.T) {
+	t.Parallel()
 	body, pin := guestZip(t)
 	body[len(body)/2] ^= 0xff
 	h := newHarness(t, Deps{Fetcher: &fetcher{body: body}, Pin: func(context.Context) (wrapperhost.Pin, error) { return pin, nil }})
@@ -297,6 +303,7 @@ func TestInstallGuestRejectsABadDownload(t *testing.T) {
 }
 
 func TestCancelGuestKeepsTheDownloadForTheNextTry(t *testing.T) {
+	t.Parallel()
 	body, pin := guestZip(t)
 	f := &fetcher{body: body, hold: make(chan struct{})}
 	h := newHarness(t, Deps{Now: clock(), Fetcher: f, Pin: func(context.Context) (wrapperhost.Pin, error) { return pin, nil }})
@@ -316,6 +323,7 @@ func TestCancelGuestKeepsTheDownloadForTheNextTry(t *testing.T) {
 }
 
 func TestPinFailureFailsTheGuest(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, Deps{Pin: func(context.Context) (wrapperhost.Pin, error) {
 		return wrapperhost.Pin{}, errors.New("no current wrapper download")
 	}})
@@ -329,6 +337,7 @@ func TestPinFailureFailsTheGuest(t *testing.T) {
 // An uninstall keeps the account's disk, and leaves the wrapper enabled for
 // the next install, unless it purges, which removes the wrapper's directory.
 func TestUninstallGuestKeepsTheAccountDiskUnlessPurged(t *testing.T) {
+	t.Parallel()
 	body, pin := guestZip(t)
 	h := newHarness(t, Deps{Now: clock(), Fetcher: &fetcher{body: body}, Pin: func(context.Context) (wrapperhost.Pin, error) { return pin, nil }})
 	home := h.deps.Home
@@ -364,6 +373,7 @@ func TestUninstallGuestKeepsTheAccountDiskUnlessPurged(t *testing.T) {
 
 // A newer pin shows as an update, and updating installs it.
 func TestUpdateGuestInstallsTheNewerPin(t *testing.T) {
+	t.Parallel()
 	body, pin := guestZip(t)
 	current := pin
 	h := newHarness(t, Deps{Now: clock(), Fetcher: &fetcher{body: body}, Pin: func(context.Context) (wrapperhost.Pin, error) { return current, nil }})
@@ -386,6 +396,7 @@ func TestUpdateGuestInstallsTheNewerPin(t *testing.T) {
 }
 
 func TestLegacyGuestUpdatePreservesDiskAndPort(t *testing.T) {
+	t.Parallel()
 	body, pin := guestZip(t)
 	home := wrapperhost.Home{Dir: t.TempDir()}
 	old := wrapperhost.Installed{ID: "legacy-lite", Port: 12345}
@@ -423,6 +434,7 @@ func TestLegacyGuestUpdatePreservesDiskAndPort(t *testing.T) {
 }
 
 func TestUpdatePreservesManualStopAndResumesAfterFailure(t *testing.T) {
+	t.Parallel()
 	for _, enabled := range []bool{false, true} {
 		t.Run(fmt.Sprint(enabled), func(t *testing.T) {
 			body, pin := guestZip(t)
@@ -490,6 +502,7 @@ func nativeRuntimeZip(t *testing.T, goos, goarch, commit string) ([]byte, wrappe
 }
 
 func TestNativeLiteInstallUpdateAndSwitch(t *testing.T) {
+	t.Parallel()
 	body1, pin1 := nativeRuntimeZip(t, "darwin", "arm64", "1111111111111111111111111111111111111111")
 	body2, pin2 := nativeRuntimeZip(t, "darwin", "arm64", "2222222222222222222222222222222222222222")
 	current := pin1

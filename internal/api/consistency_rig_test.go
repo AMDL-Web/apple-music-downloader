@@ -22,6 +22,7 @@ import (
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/db"
+	"amdl/internal/db/dbtest"
 	"amdl/internal/domain"
 	"amdl/internal/events"
 	"amdl/internal/jobs"
@@ -370,12 +371,7 @@ func newRig(t *testing.T, albums, playlists map[string][]string) *rig {
 	if testing.Short() {
 		t.Skip("the consistency rig drives a whole backend for seconds; it runs without -short")
 	}
-	dbPath := filepath.Join(t.TempDir(), "amdl.db")
-	store, err := db.Open(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { store.Close() })
+	store, dbPath := dbtest.OpenPath(t, db.Options{})
 	cfg := config.Default()
 	cfg.Download.DownloadsDir = t.TempDir()
 	cfgStore := config.NewStore(cfg)

@@ -29,6 +29,7 @@ func assertNoBackupFiles(t *testing.T, dir string) {
 }
 
 func TestOpenSkipsBackupForFreshAndCurrentDatabases(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "amdl.db")
 
@@ -54,6 +55,7 @@ func TestOpenSkipsBackupForFreshAndCurrentDatabases(t *testing.T) {
 }
 
 func TestOpenSkipsBackupForNewerAndReleaseCandidateSchemas(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		version int
@@ -133,6 +135,7 @@ func TestOpenSkipsBackupForInMemoryAndURIDatabases(t *testing.T) {
 }
 
 func TestOpenCreatesWALSafeBackupBeforeMigration(t *testing.T) {
+	t.Parallel()
 	path := create9Database(t)
 
 	// Switch the v9 database to WAL mode and write a committed row that stays
@@ -263,6 +266,7 @@ func TestOpenCreatesWALSafeBackupBeforeMigration(t *testing.T) {
 }
 
 func TestOpenBackupEscapesSingleQuotesInPath(t *testing.T) {
+	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "user's dir")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -299,6 +303,7 @@ func TestOpenBackupEscapesSingleQuotesInPath(t *testing.T) {
 }
 
 func TestOpenPreservesExistingPreMigrationBackup(t *testing.T) {
+	t.Parallel()
 	path := create9Database(t)
 	backupPath := path + ".v9.bak"
 	sentinel := []byte("original-v9-snapshot-sentinel")
@@ -325,6 +330,7 @@ func TestOpenPreservesExistingPreMigrationBackup(t *testing.T) {
 }
 
 func TestOpenAbortsMigrationWhenBackupFails(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows does not enforce POSIX directory write bits the same way")
 	}

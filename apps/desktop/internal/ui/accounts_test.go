@@ -35,6 +35,7 @@ func accountsSettings(accounts []client.Account) (*App, *ui.Tester) {
 }
 
 func TestAccountRowsNameEachAccountWithItsState(t *testing.T) {
+	t.Parallel()
 	t.Run("none", func(t *testing.T) {
 		_, tt := accountsSettings([]client.Account{})
 		if tt.HasText("Apple library") || !tt.HasText("Log in with the Apple ID") {
@@ -87,6 +88,7 @@ func TestAccountRowsNameEachAccountWithItsState(t *testing.T) {
 }
 
 func TestRemovingAnAccountAsksWithItsConsequence(t *testing.T) {
+	t.Parallel()
 	a, tt := accountsSettings(threeAccounts())
 	if err := tt.Click("More actions for b@icloud.com · Japan"); err != nil {
 		t.Fatal(err)
@@ -103,6 +105,7 @@ func TestRemovingAnAccountAsksWithItsConsequence(t *testing.T) {
 }
 
 func TestAddAccountOpensTheLoginAndCancelClosesIt(t *testing.T) {
+	t.Parallel()
 	a, tt := accountsSettings(threeAccounts()[:1])
 	if err := tt.Click("Add account"); err != nil {
 		t.Fatal(err)
@@ -183,6 +186,7 @@ func (f *fakeAccounts) sent() []string {
 }
 
 func TestAccountSwitchesSendTheChangeAndTakeItBackWhenRefused(t *testing.T) {
+	t.Parallel()
 	fake := &fakeAccounts{list: threeAccounts(), refuse: "apple_library"}
 	a, run := threadApp(t, remoteSettings(), testkit.Serve(t, fake), nil)
 	a.GoSettings("account")
@@ -231,13 +235,12 @@ func appleLibraryApp(entries []client.AppleLibraryAccountStatus) (*App, *ui.Test
 	l.AppleSync = &client.AppleLibraryStatus{SyncIntervalMinutes: 30, FullSyncHours: 24, Accounts: entries}
 	l.AppleAccount = entries[0].AccountID
 	l.AppleStatus = store.SearchReady
-	tt := ui.NewTester(a.View, 1280, 800)
-	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
-	tt.Frame()
+	tt := stillTester(a.View, 1280, 800)
 	return a, tt
 }
 
 func TestTheAppleLibrarySwitchesRegionsOnlyBetweenTwoOrMore(t *testing.T) {
+	t.Parallel()
 	entries := []client.AppleLibraryAccountStatus{
 		{AccountID: "a1", Name: "a@icloud.com", Region: "us", Default: true, Enabled: true, Available: true},
 		{AccountID: "a2", Name: "b@icloud.com", Region: "jp", Enabled: true, Available: true},
@@ -262,6 +265,7 @@ func TestTheAppleLibrarySwitchesRegionsOnlyBetweenTwoOrMore(t *testing.T) {
 }
 
 func TestAppleAccountLabelsTellOneRegionApart(t *testing.T) {
+	t.Parallel()
 	labels, tips := appleAccountLabels([]client.AppleLibraryAccountStatus{
 		{AccountID: "a1", Name: "a@icloud.com", Region: "jp"},
 		{AccountID: "a2", Name: "b@icloud.com", Region: "jp"},
@@ -274,6 +278,7 @@ func TestAppleAccountLabelsTellOneRegionApart(t *testing.T) {
 }
 
 func TestLibrarySyncShowsEachWatchingAccount(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 11, 3, 10, 42, 0, 0, time.Local)
 	l := &client.LibrarySync{Enabled: true, Accounts: []client.LibrarySyncAccount{
 		{AccountID: "a1", Name: "a@icloud.com", Region: "us", Enabled: true, LastPollAt: &at, LastSubmitted: 2, AnchorSize: 40},

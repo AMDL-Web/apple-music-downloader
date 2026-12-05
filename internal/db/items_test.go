@@ -9,6 +9,7 @@ import (
 )
 
 func TestJobItemRetryStateRoundTrip(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	now := time.Now().UTC()
 	want := domain.JobItem{
@@ -59,6 +60,7 @@ func TestJobItemRetryStateRoundTrip(t *testing.T) {
 }
 
 func TestJobItemHasLyricsRoundTrip(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
@@ -114,6 +116,7 @@ func TestJobItemHasLyricsRoundTrip(t *testing.T) {
 }
 
 func TestJobItemProgressRoundTrip(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	ctx := context.Background()
 	now := time.Now().UTC()

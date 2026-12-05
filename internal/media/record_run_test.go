@@ -18,6 +18,7 @@ import (
 // them for the record's next run, and deleting the record removes them. A
 // one-off run owns its own.
 func TestResumeCheckpointsBelongToTheRecord(t *testing.T) {
+	t.Parallel()
 	cfg := simulateConfig(t)
 	d := newTestDownloader(&Downloader{cfg: cfg})
 	record := domain.Job{ID: "job-1", ResourceKind: domain.ResourceAlbum, ResourceID: "100"}
@@ -48,6 +49,7 @@ func TestResumeCheckpointsBelongToTheRecord(t *testing.T) {
 // listed twice is kept at its first place and does not renumber the songs
 // after it.
 func TestPlaylistReadKeepsListPositions(t *testing.T) {
+	t.Parallel()
 	read := playlistRead(applemusic.Collection{ID: "pl.1", Tracks: []applemusic.Song{{ID: "a"}, {ID: "b"}, {ID: "a"}, {ID: "c"}}}, "cn")
 	var got []string
 	for _, tr := range read.Tracks {

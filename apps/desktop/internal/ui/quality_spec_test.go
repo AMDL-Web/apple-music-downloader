@@ -11,6 +11,7 @@ import (
 // it has all three, neither the page's head nor the queue's hero says a bare
 // "ALAC" in place of the album's own hint.
 func TestAQualityTagWaitsForTheWholeSpec(t *testing.T) {
+	t.Parallel()
 	j := &store.Job{}
 	j.Items = []domain.JobItem{{Codec: "alac"}}
 	if it := firstWithSpec(j); it != nil {

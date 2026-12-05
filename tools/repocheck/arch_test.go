@@ -15,6 +15,7 @@ import (
 //   - db, jobs, media and demo stay isolated from higher layers they must not
 //     couple to.
 func TestPackageImportBoundaries(t *testing.T) {
+	t.Parallel()
 	out, err := exec.Command("go", "list", "-f", "{{.ImportPath}}\t{{join .Imports \" \"}}", "amdl/internal/...").Output()
 	if err != nil {
 		t.Fatalf("go list amdl/internal/...: %v", err)

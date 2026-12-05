@@ -148,6 +148,7 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestNewWithSendsThroughItsTransport(t *testing.T) {
+	t.Parallel()
 	var paths []string
 	rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		paths = append(paths, r.Host+r.URL.Path)
@@ -171,6 +172,7 @@ func TestNewWithSendsThroughItsTransport(t *testing.T) {
 }
 
 func TestNormalizeBase(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"192.168.3.5:18570":            "http://192.168.3.5:18570",
 		" http://nas.local:18570/ ":    "http://nas.local:18570",
@@ -189,6 +191,7 @@ func TestNormalizeBase(t *testing.T) {
 }
 
 func TestSubmitReturnsBatchOnRejection(t *testing.T) {
+	t.Parallel()
 	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnprocessableEntity)
@@ -206,6 +209,7 @@ func TestSubmitReturnsBatchOnRejection(t *testing.T) {
 }
 
 func TestSubmitWithSendsTheArtistsInclude(t *testing.T) {
+	t.Parallel()
 	var got map[string]any
 	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
@@ -224,6 +228,7 @@ func TestSubmitWithSendsTheArtistsInclude(t *testing.T) {
 }
 
 func TestStreamParsesEventsAndResumes(t *testing.T) {
+	t.Parallel()
 	var gotCursor string
 	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotCursor = r.URL.Query().Get("cursor")
@@ -246,6 +251,7 @@ func TestStreamParsesEventsAndResumes(t *testing.T) {
 }
 
 func TestStreamWatchdog(t *testing.T) {
+	t.Parallel()
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
 	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -308,6 +314,7 @@ func (s *feedServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func TestFollowFeedResumesFromLastEvent(t *testing.T) {
+	t.Parallel()
 	srv := &feedServer{conns: [][]domain.DownloadFeedMessage{
 		{{Type: "download_upserted", EventID: 11, Job: &domain.Job{ID: "a", Type: "song", Status: domain.JobCompleted}}},
 		{{Type: "download_deleted", EventID: 12, JobID: "a"}},
@@ -343,6 +350,7 @@ func TestFollowFeedResumesFromLastEvent(t *testing.T) {
 // snapshot: its events would reach a stream resumed at the old cursor only
 // once they passed it.
 func TestFollowFeedStartsOverWhenTheBackendHasFewerEvents(t *testing.T) {
+	t.Parallel()
 	srv := &feedServer{replaceAfter: 1, conns: [][]domain.DownloadFeedMessage{
 		{{Type: "download_upserted", EventID: 11, Job: &domain.Job{ID: "a", Type: "song", Status: domain.JobCompleted}}},
 		{{Type: "download_upserted", EventID: 1, Job: &domain.Job{ID: "b", Type: "song", Status: domain.JobQueued}}},
@@ -370,6 +378,7 @@ func TestFollowFeedStartsOverWhenTheBackendHasFewerEvents(t *testing.T) {
 }
 
 func TestFollowJobConfirmsTerminalAfter204(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	details := 0
 	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -411,6 +420,7 @@ func TestFollowJobConfirmsTerminalAfter204(t *testing.T) {
 
 // While a hook runs the backend keeps the stream open after the job is done.
 func TestFollowJobStopsAtTerminalWithoutWaitingForHooks(t *testing.T) {
+	t.Parallel()
 	var details atomic.Int32
 	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/events") {
@@ -441,6 +451,7 @@ func TestFollowJobStopsAtTerminalWithoutWaitingForHooks(t *testing.T) {
 }
 
 func TestFollowJobGone(t *testing.T) {
+	t.Parallel()
 	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, `{"error":{"code":"job_not_found","message":"no such job"}}`)
 	}))

@@ -10,6 +10,7 @@ import (
 // The codecs a download tries, in order: the quality priority, then AAC-LC
 // as the last fallback when codec_alternative is on; off, only the first.
 func TestConfiguredCodecs(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		priority []string

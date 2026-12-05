@@ -37,6 +37,7 @@ func newPipeTestProcessor(t *testing.T, command string) *MP4Processor {
 }
 
 func TestProduceToFlatFilePreservesProducerAndFFmpegFailures(t *testing.T) {
+	t.Parallel()
 	command := writePipeTestCommand(t, "cat >/dev/null\nexit 23")
 	p := newPipeTestProcessor(t, command)
 	producerErr := errors.New("forced producer failure")
@@ -61,6 +62,7 @@ func TestProduceToFlatFilePreservesProducerAndFFmpegFailures(t *testing.T) {
 }
 
 func TestProduceToFlatFileCallbackPrecedesWaitAndCancellationReapsChild(t *testing.T) {
+	t.Parallel()
 	marker := filepath.Join(t.TempDir(), "waiting")
 	// The marker is written only after stdin reaches EOF. exec replaces the
 	// shell so CommandContext kills the actual sleeper and cmd.Wait can reap it
@@ -119,6 +121,7 @@ func TestProduceToFlatFileCallbackPrecedesWaitAndCancellationReapsChild(t *testi
 }
 
 func TestProduceToFlatFileEarlyExitUnblocksProducer(t *testing.T) {
+	t.Parallel()
 	command := writePipeTestCommand(t, "exit 17")
 	p := newPipeTestProcessor(t, command)
 	done := make(chan error, 1)
@@ -153,6 +156,7 @@ func (zeroReader) Read(p []byte) (int, error) {
 // The integrity check's error is what an operator reads on a failed item, so it
 // must carry ffmpeg's own diagnosis.
 func TestCheckIntegrityFileReportsFFmpegDiagnostics(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "track.m4a")
 	if err := os.WriteFile(file, []byte("not audio"), 0o600); err != nil {
 		t.Fatal(err)

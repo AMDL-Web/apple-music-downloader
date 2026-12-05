@@ -9,6 +9,7 @@ import (
 )
 
 func TestAlbumPageOpensFromItsHitAndCaches(t *testing.T) {
+	t.Parallel()
 	s, _ := newTestStore(t)
 	offlineClient(t, s)
 	p := &s.Search.Album
@@ -40,6 +41,7 @@ func TestAlbumPageOpensFromItsHitAndCaches(t *testing.T) {
 }
 
 func TestTrackMarksFollowTheAlbumJobAndTheSongs(t *testing.T) {
+	t.Parallel()
 	s, _ := newTestStore(t)
 	items := []domain.JobItem{
 		{AdamID: "t1", Status: domain.ItemCompleted},
@@ -86,6 +88,7 @@ func TestTrackMarksFollowTheAlbumJobAndTheSongs(t *testing.T) {
 // An album's title shows without the kind Apple Music ends it with, which
 // shows as its kind instead; another type keeps its title.
 func TestAnAlbumJobSaysItsKindApart(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ typ, title, name, kind string }{
 		{"album", "月に向かって撃て - EP", "月に向かって撃て", "EP"},
 		{"album", "Halo - Single", "Halo", "Single"},

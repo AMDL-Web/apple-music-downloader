@@ -37,6 +37,7 @@ func readLyricsInput(t *testing.T, name string) string {
 // TestLyricsLRC converts each document under testdata/lyrics to the .lrc
 // named for its case; -update rewrites the .lrc files from the output.
 func TestLyricsLRC(t *testing.T) {
+	t.Parallel()
 	both := []string{"translation", "pronunciation"}
 	tests := []struct {
 		name   string
@@ -84,6 +85,7 @@ func TestLyricsLRC(t *testing.T) {
 }
 
 func TestLyricsLRCErrors(t *testing.T) {
+	t.Parallel()
 	tests := []struct{ name, doc, want string }{
 		{"untimed lines", `<tt><body><div><p>no time</p></div></body></tt>`, "synchronised"},
 		{"malformed TTML", `<tt><body>`, "lyrics"},
@@ -96,6 +98,7 @@ func TestLyricsLRCErrors(t *testing.T) {
 }
 
 func TestTTMLSidecarSkipsPlainTextLyrics(t *testing.T) {
+	t.Parallel()
 	wordTimedLyrics := readLyricsInput(t, "word_timed.ttml")
 	untimed := `<tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal" itunes:timing="None"><body><div><p>first line</p></div></body></tt>`
 	cases := []struct {
@@ -122,6 +125,7 @@ func TestTTMLSidecarSkipsPlainTextLyrics(t *testing.T) {
 // falls back to plain text only for syllable=0. A miss on both is final, so
 // it is not retried.
 func TestFetchLyricsAsksForPlainTextOnceAfterAWordTimedMiss(t *testing.T) {
+	t.Parallel()
 	notFound := &wrapper.ReplyError{Endpoint: "/lyrics", HTTPStatus: http.StatusOK, Code: http.StatusNotFound, Msg: "lyrics not found"}
 	cases := []struct {
 		name  string

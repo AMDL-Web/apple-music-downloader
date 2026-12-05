@@ -19,6 +19,7 @@ func reading(val string) *Provider {
 }
 
 func TestToken(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		p    *Provider
@@ -37,16 +38,17 @@ func TestToken(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestNilProviderWrapper(t *testing.T) {
-	var p *Provider
-	if v, err := p.Wrapper(cfg0(), implicitID); v != "" || err != nil {
+	var nilP *Provider
+	if v, err := nilP.Wrapper(cfg0(), implicitID); v != "" || err != nil {
 		t.Fatalf("nil Wrapper = %d bytes, %v; want none", len(v), err)
+	}
+	if _, err := reading("short").Wrapper(cfg0(), implicitID); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("Wrapper error = %v, want ErrInvalid", err)
 	}
 }
 
 func TestValidate(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		raw  string
@@ -82,11 +84,5 @@ func TestValidate(t *testing.T) {
 				t.Fatalf("error %q carries the value", err)
 			}
 		})
-	}
-}
-
-func TestInvalidWrapperTokenIsAnError(t *testing.T) {
-	if _, err := reading("short").Wrapper(cfg0(), implicitID); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("Wrapper error = %v, want ErrInvalid", err)
 	}
 }

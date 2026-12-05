@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"amdl/internal/config"
 	"amdl/internal/db"
+	"amdl/internal/db/dbtest"
 	"amdl/internal/domain"
 	"amdl/internal/usertoken"
 	"amdl/internal/wrapper"
@@ -31,11 +31,7 @@ func (f *fakeWrapper) LogoutAccount(_ context.Context, id string) error {
 
 func newService(t *testing.T, w *fakeWrapper, cfg config.Config) (*Service, *db.Store, *usertoken.Provider) {
 	t.Helper()
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { store.Close() })
+	store := dbtest.Open(t)
 	tokens := usertoken.NewReading(func(id string) (string, error) { return strings.Repeat("T", 100), nil })
 	return New(store, w, tokens, func() config.Config { return cfg }, slog.Default()), store, tokens
 }
@@ -52,6 +48,7 @@ func manager(instances ...wrapper.Instance) wrapper.Status {
 // library state with library_sync as configured, later ones start off; one
 // that goes away is missing, and the token provider follows.
 func TestDiscoveryOfAManager(t *testing.T) {
+	t.Parallel()
 	cfg := config.Default()
 	cfg.LibrarySync.Enabled = true
 	w := &fakeWrapper{status: manager(wrapper.Instance{ID: "us-id", Region: "us", Name: "u@icloud.com", Ready: true})}
@@ -98,6 +95,7 @@ func TestDiscoveryOfAManager(t *testing.T) {
 
 // A bare wrapper-lite holds the implicit account while it reports a region.
 func TestDiscoveryOfTheImplicitAccount(t *testing.T) {
+	t.Parallel()
 	cfg := config.Default()
 	w := &fakeWrapper{status: wrapper.Status{Ready: true, LoggedIn: true, Regions: []string{"cn"}, Name: "me@icloud.com"}}
 	s, store, _ := newService(t, w, cfg)
@@ -127,6 +125,7 @@ func TestDiscoveryOfTheImplicitAccount(t *testing.T) {
 
 // A wrapper that lists no instances and reports no region holds no account.
 func TestDiscoveryWithoutInstancesOrRegionsFindsNoAccount(t *testing.T) {
+	t.Parallel()
 	w := &fakeWrapper{status: wrapper.Status{Ready: true}}
 	s, store, _ := newService(t, w, config.Default())
 	ctx := context.Background()
@@ -141,6 +140,7 @@ func TestDiscoveryWithoutInstancesOrRegionsFindsNoAccount(t *testing.T) {
 // Deleting logs the account out by id and removes its row; a wrapper that no
 // longer knows it does not stop the delete.
 func TestDelete(t *testing.T) {
+	t.Parallel()
 	w := &fakeWrapper{status: manager(wrapper.Instance{ID: "a", Region: "us"}, wrapper.Instance{ID: "b", Region: "jp"})}
 	s, store, tokens := newService(t, w, config.Default())
 	ctx := context.Background()
@@ -170,6 +170,7 @@ func TestDelete(t *testing.T) {
 // dropped, keeps its account and region and says it needs to log in, and
 // the change is heard; logged in again, it no longer does.
 func TestAnAccountWhoseSessionWentNeedsLogin(t *testing.T) {
+	t.Parallel()
 	cn := wrapper.Instance{ID: "cn-id", Region: "cn", Name: "c@icloud.com", Ready: true}
 	jp := wrapper.Instance{ID: "jp-id", Region: "jp", Name: "j@icloud.com", Ready: true}
 	w := &fakeWrapper{status: manager(cn, jp)}

@@ -8,6 +8,7 @@ import (
 )
 
 func TestUpsertAppleLibraryItemsBatchTracksChangesAndPresignedArtwork(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	ctx := context.Background()
 

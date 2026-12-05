@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -185,6 +186,7 @@ func fetchFakePayload(image string, args []string) {
 }
 
 func TestClientsOutwaitALogin(t *testing.T) {
+	t.Parallel()
 	if client.LoginWait <= LoginLimit() {
 		t.Fatalf("client wait %v <= login limit %v", client.LoginWait, LoginLimit())
 	}
@@ -192,6 +194,34 @@ func TestClientsOutwaitALogin(t *testing.T) {
 
 func init() {
 	pollEvery, readyTimeout, readyPoll, bootBackoff = 50*time.Millisecond, 20*time.Second, 10*time.Millisecond, 10*time.Millisecond
+
+	// Keep parallel tests from racing on ephemeral ports between freePort()
+	// closing its probe listener and the child process binding the port.
+	var portMu sync.Mutex
+	usedPorts := map[int]bool{}
+	freePort = func() (int, error) {
+		portMu.Lock()
+		defer portMu.Unlock()
+		var held []net.Listener
+		defer func() {
+			for _, ln := range held {
+				_ = ln.Close()
+			}
+		}()
+		for range 128 {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				return 0, err
+			}
+			p := ln.Addr().(*net.TCPAddr).Port
+			held = append(held, ln)
+			if !usedPorts[p] {
+				usedPorts[p] = true
+				return p, nil
+			}
+		}
+		return 0, errors.New("could not find an unused test port")
+	}
 }
 
 type syncBuffer struct {
@@ -206,22 +236,51 @@ func (s *syncBuffer) Write(p []byte) (int, error) {
 }
 func (s *syncBuffer) String() string { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
 
+// fakeQEMUExe writes a per-test wrapper script that launches this test binary
+// as fakeQEMU without mutating the parent test process environment.
+func fakeQEMUExe(t *testing.T, mode string) string {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		p := filepath.Join(t.TempDir(), "fake-qemu.cmd")
+		var b strings.Builder
+		b.WriteString("@echo off\r\nset AMDL_FAKE_QEMU=1\r\n")
+		if mode != "" {
+			b.WriteString("set AMDL_FAKE_QEMU_MODE=" + mode + "\r\n")
+		}
+		b.WriteString(`"` + exe + `" %*` + "\r\n")
+		if err := os.WriteFile(p, []byte(b.String()), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	p := filepath.Join(t.TempDir(), "fake-qemu.sh")
+	env := "AMDL_FAKE_QEMU=1"
+	if mode != "" {
+		env += " AMDL_FAKE_QEMU_MODE=" + mode
+	}
+	script := "#!/bin/sh\n" + env + " exec '" + strings.ReplaceAll(exe, "'", `'\''`) + "' \"$@\"\n"
+	if err := os.WriteFile(p, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
 func runFake(t *testing.T) (*Supervisor, Home, *syncBuffer) {
 	t.Helper()
-	s, h, log := startFake(t, "tcg", nil, nil)
+	s, h, log := startFake(t, "tcg", "", nil, nil)
 	waitMode(t, s, "serving")
 	return s, h, log
 }
 
 // startFake installs a fake guest and runs a supervisor for it on accel. prep
 // runs after the install; fetcher, when set, downloads the payload.
-func startFake(t *testing.T, accel string, prep func(Home), fetcher Fetcher) (*Supervisor, Home, *syncBuffer) {
+func startFake(t *testing.T, accel, mode string, prep func(Home), fetcher Fetcher) (*Supervisor, Home, *syncBuffer) {
 	t.Helper()
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("AMDL_FAKE_QEMU", "1")
+	exe := fakeQEMUExe(t, mode)
 	h := Home{Dir: filepath.Join(t.TempDir(), "wrapper")}
 	art := fakeArtifact(t, "", "[]")
 	if _, err := h.Install(context.Background(), &fakeFetcher{body: art}, pinFor(art, "bde3335f47a30518"), false, time.Now(), nil); err != nil {
@@ -301,22 +360,8 @@ func waitMode(t *testing.T, s *Supervisor, mode string) {
 	waitState(t, s, "mode "+mode, func() bool { return s.Managed().Mode == mode })
 }
 
-func TestTokenPrefixesAreRedacted(t *testing.T) {
-	_, _, log := runFake(t)
-	deadline := time.Now().Add(15 * time.Second)
-	for !strings.Contains(log.String(), "token cache loaded") {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for token cache log line; got:\n%s", log.String())
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	got := log.String()
-	if !strings.Contains(got, "(dev=<redacted> music=<redacted>)") || strings.Contains(got, "synthetic-dev-prefix") || strings.Contains(got, "synthetic-music-prefix") {
-		t.Fatalf("console token prefixes were not redacted: %s", got)
-	}
-}
-
 func TestLoginWithTwoStepCode(t *testing.T) {
+	t.Parallel()
 	s, h, _ := runFake(t)
 	before, _ := h.ReadState()
 	r, err := s.StartLogin(context.Background(), "2fa@example.com", "right")
@@ -343,6 +388,7 @@ func TestLoginWithTwoStepCode(t *testing.T) {
 }
 
 func TestRefusedAndAbandonedLogin(t *testing.T) {
+	t.Parallel()
 	s, _, _ := runFake(t)
 	if _, err := s.StartLogin(context.Background(), "someone@example.com", "wrong"); !errors.Is(err, wrapper.ErrAuthenticationFailed) {
 		t.Fatalf("refused login: %v", err)
@@ -358,6 +404,7 @@ func TestRefusedAndAbandonedLogin(t *testing.T) {
 }
 
 func TestAccountCapAndLogoutKeepOtherAccounts(t *testing.T) {
+	t.Parallel()
 	s, h, _ := runFake(t)
 	for i := 0; i < 10; i++ {
 		if _, err := s.StartLogin(context.Background(), fmt.Sprintf("account%d@example.com", i), "right"); err != nil {
@@ -404,19 +451,24 @@ func TestAccountCapAndLogoutKeepOtherAccounts(t *testing.T) {
 	}
 }
 
-func TestNoLoginWhileStopped(t *testing.T) {
+func TestStopAndStart(t *testing.T) {
+	t.Parallel()
 	s, h, _ := runFake(t)
-	h.SetEnabled(false)
+	start := time.Now()
+	if err := h.SetEnabled(false); err != nil {
+		t.Fatal(err)
+	}
+	s.poke()
+	waitMode(t, s, "stopped")
+	if _, err := os.Stat(h.ImagePath() + ".shutdown"); err != nil {
+		t.Fatalf("the guest was not asked to shut down: %v", err)
+	}
+	if d := time.Since(start); d >= shutdownWait {
+		t.Errorf("stopping took %s: the guest was killed after the wait", d)
+	}
 	if _, err := s.StartLogin(context.Background(), "someone@example.com", "right"); !errors.Is(err, wrapper.ErrUnavailable) {
 		t.Fatalf("stopped login: %v", err)
 	}
-}
-
-func TestStopAndStart(t *testing.T) {
-	s, h, _ := runFake(t)
-	h.SetEnabled(false)
-	s.poke()
-	waitMode(t, s, "stopped")
 	h.SetEnabled(true)
 	s.poke()
 	waitMode(t, s, "serving")
@@ -426,6 +478,7 @@ func TestStopAndStart(t *testing.T) {
 }
 
 func TestUninstallStopsUntilTheNextInstall(t *testing.T) {
+	t.Parallel()
 	s, h, _ := runFake(t)
 	h.SetEnabled(false)
 	s.poke()
@@ -446,6 +499,7 @@ func TestUninstallStopsUntilTheNextInstall(t *testing.T) {
 }
 
 func TestServiceLogoutResolvesAccountName(t *testing.T) {
+	t.Parallel()
 	s, h, _ := runFake(t)
 	for _, name := range []string{"first@example.com", "second@example.com"} {
 		if _, err := s.StartLogin(context.Background(), name, "right"); err != nil {
@@ -466,7 +520,8 @@ func TestServiceLogoutResolvesAccountName(t *testing.T) {
 }
 
 func TestGuestBootsWithThePinnedPayload(t *testing.T) {
-	s, h, _ := runFake(t)
+	t.Parallel()
+	s, h, log := runFake(t)
 	raw, err := os.ReadFile(h.ImagePath() + ".args")
 	if err != nil {
 		t.Fatalf("the guest was given no manager arguments: %v", err)
@@ -481,14 +536,22 @@ func TestGuestBootsWithThePinnedPayload(t *testing.T) {
 	if err != nil || string(got) != s.in.Lite.SHA256 {
 		t.Fatalf("the guest fetched a payload with sha256 %s (%v), want %s", got, err, s.in.Lite.SHA256)
 	}
+	deadline := time.Now().Add(15 * time.Second)
+	for !strings.Contains(log.String(), "token cache loaded") {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for token cache log line; got:\n%s", log.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	gotLog := log.String()
+	if !strings.Contains(gotLog, "(dev=<redacted> music=<redacted>)") || strings.Contains(gotLog, "synthetic-dev-prefix") || strings.Contains(gotLog, "synthetic-music-prefix") {
+		t.Fatalf("console token prefixes were not redacted: %s", gotLog)
+	}
 }
 
 func TestGuestWithoutAPayloadPinDoesNotBoot(t *testing.T) {
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("AMDL_FAKE_QEMU", "1")
+	t.Parallel()
+	exe := fakeQEMUExe(t, "")
 	h := Home{Dir: filepath.Join(t.TempDir(), "wrapper")}
 	art := fakeArtifact(t, "", "[]")
 	if _, err := h.Install(context.Background(), &fakeFetcher{body: art}, pinFor(art, "bde3335f47a30518"), false, time.Now(), nil); err != nil {
@@ -514,8 +577,8 @@ func TestGuestWithoutAPayloadPinDoesNotBoot(t *testing.T) {
 }
 
 func TestAnAcceleratorThatFailsFallsBackToTCG(t *testing.T) {
-	t.Setenv("AMDL_FAKE_QEMU_MODE", "accel")
-	s, _, log := startFake(t, "kvm", nil, nil)
+	t.Parallel()
+	s, _, log := startFake(t, "kvm", "accel", nil, nil)
 	waitMode(t, s, "serving")
 	if m := s.Managed(); m.Accel != "tcg" || !m.AccelFallback {
 		t.Errorf("accel %s, fallback %v: want tcg after kvm failed", m.Accel, m.AccelFallback)
@@ -526,28 +589,12 @@ func TestAnAcceleratorThatFailsFallsBackToTCG(t *testing.T) {
 }
 
 func TestAGuestThatExitsKeepsItsAccelerator(t *testing.T) {
-	t.Setenv("AMDL_FAKE_QEMU_MODE", "guest-exit")
-	s, _, _ := startFake(t, "kvm", nil, nil)
+	t.Parallel()
+	s, _, _ := startFake(t, "kvm", "guest-exit", nil, nil)
 	fails := func() int { s.mu.Lock(); defer s.mu.Unlock(); return s.fails }
 	waitState(t, s, "the guest exits twice", func() bool { return fails() >= 2 })
 	if m := s.Managed(); m.Accel != "kvm" || m.AccelFallback {
 		t.Errorf("accel %s, fallback %v: a guest that exits on its own is no fault of kvm", m.Accel, m.AccelFallback)
-	}
-}
-
-func TestStopAsksTheGuestToPowerOff(t *testing.T) {
-	s, h, _ := runFake(t)
-	start := time.Now()
-	if err := h.SetEnabled(false); err != nil {
-		t.Fatal(err)
-	}
-	s.poke()
-	waitMode(t, s, "stopped")
-	if _, err := os.Stat(h.ImagePath() + ".shutdown"); err != nil {
-		t.Fatalf("the guest was not asked to shut down: %v", err)
-	}
-	if d := time.Since(start); d >= shutdownWait {
-		t.Errorf("stopping took %s: the guest was killed after the wait", d)
 	}
 }
 
@@ -572,8 +619,9 @@ func (g gatedFetcher) Fetch(ctx context.Context, a Asset, offset int64, w io.Wri
 }
 
 func TestTheHostDownloadsAMissingPayloadBeforeBooting(t *testing.T) {
+	t.Parallel()
 	gate := gatedFetcher{open: make(chan struct{})}
-	s, h, _ := startFake(t, "tcg", func(h Home) { os.RemoveAll(h.path(payloadDir)) }, gate)
+	s, h, _ := startFake(t, "tcg", "", func(h Home) { os.RemoveAll(h.path(payloadDir)) }, gate)
 	var m wrapper.Managed
 	waitState(t, s, "the payload download shows progress", func() bool {
 		m = s.Managed()

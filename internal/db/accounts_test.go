@@ -12,6 +12,7 @@ import (
 // which becomes the default with the single account's switches; later
 // accounts start with both off.
 func TestSyncAccountsAdoptsUnownedRows(t *testing.T) {
+	t.Parallel()
 	store, err := Open(create6Database(t))
 	if err != nil {
 		t.Fatal(err)
@@ -84,6 +85,7 @@ func TestSyncAccountsAdoptsUnownedRows(t *testing.T) {
 }
 
 func TestSyncAccountsAdoptsPastAnEmptyID(t *testing.T) {
+	t.Parallel()
 	store, err := Open(create6Database(t))
 	if err != nil {
 		t.Fatal(err)
@@ -135,6 +137,7 @@ func TestSyncAccountsAdoptsPastAnEmptyID(t *testing.T) {
 }
 
 func TestUpdateAndDeleteAccount(t *testing.T) {
+	t.Parallel()
 	store, err := Open(create6Database(t))
 	if err != nil {
 		t.Fatal(err)

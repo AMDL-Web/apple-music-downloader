@@ -23,12 +23,14 @@ const (
 var libraryConfig = config.CatalogConfig{Language: "en-US", TokenCacheTTLHours: 12}
 
 func TestLibrarySongsNewestFirstReadsOnePage(t *testing.T) {
+	t.Parallel()
 	var got *http.Request
+	body := `{"next":"/v1/me/library/songs?offset=125","data":[
+			{"id":"i.1","attributes":{"name":"One"},"relationships":{"albums":{"data":[{"id":"l.a","attributes":{"name":"Album","artistName":"Artist"}}]}}},
+			{"id":"i.2","attributes":{"name":"Loose"},"relationships":{"albums":{"data":[]}}}]}`
 	client := newTestClient(t, libraryConfig, func(req *http.Request) *http.Response {
 		got = req
-		return jsonResponse(http.StatusOK, `{"next":"/v1/me/library/songs?offset=125","data":[
-			{"id":"i.1","attributes":{"name":"One"},"relationships":{"albums":{"data":[{"id":"l.a","attributes":{"name":"Album","artistName":"Artist"}}]}}},
-			{"id":"i.2","attributes":{"name":"Loose"},"relationships":{"albums":{"data":[]}}}]}`)
+		return jsonResponse(http.StatusOK, body)
 	})
 
 	songs, hasMore, err := client.LibrarySongsNewestFirst(context.Background(), "user-token", 25, 500)
@@ -59,14 +61,10 @@ func TestLibrarySongsNewestFirstReadsOnePage(t *testing.T) {
 	if !strings.HasPrefix(got.Header.Get("Authorization"), "Bearer ") {
 		t.Fatalf("Authorization = %q, want a bearer token", got.Header.Get("Authorization"))
 	}
-}
 
-func TestLibrarySongsNewestFirstLastPageHasNoMore(t *testing.T) {
-	client := newTestClient(t, libraryConfig, func(*http.Request) *http.Response {
-		return jsonResponse(http.StatusOK, `{"data":[{"id":"i.9","attributes":{"name":"Last"}}]}`)
-	})
-
-	songs, hasMore, err := client.LibrarySongsNewestFirst(context.Background(), "user-token", 0, 10)
+	// Last page without "next" reports hasMore == false.
+	body = `{"data":[{"id":"i.9","attributes":{"name":"Last"}}]}`
+	songs, hasMore, err = client.LibrarySongsNewestFirst(context.Background(), "user-token", 0, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,6 +74,7 @@ func TestLibrarySongsNewestFirstLastPageHasNoMore(t *testing.T) {
 }
 
 func TestLibraryAlbumCatalogURL(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		status  int
@@ -120,6 +119,7 @@ func TestLibraryAlbumCatalogURL(t *testing.T) {
 // A library read that meets a 401 drops the rejected token, scrapes a new one
 // and retries once.
 func TestLibraryReadsRefreshTheTokenOn401(t *testing.T) {
+	t.Parallel()
 	calls := []struct {
 		name string
 		path string
@@ -173,6 +173,7 @@ func TestLibraryReadsRefreshTheTokenOn401(t *testing.T) {
 }
 
 func TestLibraryReadsRequireAMediaUserToken(t *testing.T) {
+	t.Parallel()
 	client := newTestClient(t, libraryConfig, func(req *http.Request) *http.Response {
 		t.Errorf("unexpected request %s without a media-user-token", req.URL)
 		return nil

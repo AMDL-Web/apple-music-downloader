@@ -19,6 +19,7 @@ import (
 // run (.github/scripts/changed-paths.mjs) in step with what the boot imports:
 // a change to any internal package internal/wrapperhost uses must start it.
 func TestGuestBootRulesCoverImports(t *testing.T) {
+	t.Parallel()
 	out, err := exec.Command("go", "list", "-deps", "-tags", "guestboot", "-f", "{{.ImportPath}}", "amdl/internal/wrapperhost").Output()
 	if err != nil {
 		t.Fatalf("go list: %v", err)
@@ -44,6 +45,7 @@ func TestGuestBootRulesCoverImports(t *testing.T) {
 // internal/hookpreset and internal/progress), so changes to backend-driven
 // catalogs rendered by the console always trigger console-e2e in CI.
 func TestConsoleE2ERulesCoverDemoImports(t *testing.T) {
+	t.Parallel()
 	out, err := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", "amdl/internal/demo").Output()
 	if err != nil {
 		t.Fatalf("go list: %v", err)
@@ -78,6 +80,7 @@ func TestConsoleE2ERulesCoverDemoImports(t *testing.T) {
 // or a filepath.Join of literals, resolved from the test's directory and kept
 // when the file exists. A path built from variables is not seen.
 func TestLightPathsReadByGoTestsAreCovered(t *testing.T) {
+	t.Parallel()
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)

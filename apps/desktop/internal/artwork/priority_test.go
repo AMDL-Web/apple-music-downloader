@@ -19,7 +19,8 @@ import (
 // request that hangs for its whole timeout, gives its slot to the covers
 // the window shows now: they load, and the stalled requests are dropped.
 func TestStalledCoversScrolledAwayGiveTheirSlotsToTheOnesShown(t *testing.T) {
-	pic := photo(t, 600)
+	t.Parallel()
+	pic := photo(t, 16)
 	synctest.Test(t, func(t *testing.T) { stalledCoversGiveWay(t, pic) })
 }
 
@@ -74,7 +75,8 @@ func stalledCoversGiveWay(t *testing.T, pic []byte) {
 // presigned picture as uploaded, larger than any view; the CDN answers in
 // 120 ms.
 func TestCoversShownAfterAScrollLoadBeforeTheOnesItPassed(t *testing.T) {
-	album, playlist := photo(t, 1000), photo(t, 1290)
+	t.Parallel()
+	album, playlist := photo(t, 16), photo(t, 16)
 	synctest.Test(t, func(t *testing.T) { shownCoversGoFirst(t, album, playlist) })
 }
 

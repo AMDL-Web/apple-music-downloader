@@ -40,6 +40,7 @@ func newRunEnv(t *testing.T, hooksYAML string) Options {
 // errors are end-to-end scripts: apps/amdl/testdata/script/serve*.txtar.
 
 func TestConsoleURL(t *testing.T) {
+	t.Parallel()
 	for addr, want := range map[string]string{
 		"127.0.0.1:52011": "http://127.0.0.1:52011/console/",
 		"[::]:18080":      "http://127.0.0.1:18080/console/",
@@ -87,6 +88,7 @@ func startRun(t *testing.T, ctx context.Context, console http.Handler) (addr str
 
 // Run serves the caller's listener, and Options.Console under /console/.
 func TestRunServesTheCallersListenerAndConsole(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	stub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Header().Set("X-Console", r.URL.Path) })
 	addr, done := startRun(t, ctx, stub)
@@ -113,6 +115,7 @@ func TestRunServesTheCallersListenerAndConsole(t *testing.T) {
 // registers api.Server.EndStreams with RegisterOnShutdown, so the stream ends
 // when the drain starts.
 func TestRunEndsOpenStreamsAtShutdown(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	addr, done := startRun(t, ctx, nil)

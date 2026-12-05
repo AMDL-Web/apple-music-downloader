@@ -58,7 +58,7 @@ var ErrUnsupported = errors.New("amdl service supports macOS, Linux with systemd
 const runTimeout = 30 * time.Second
 
 // run runs a service manager command and returns its output.
-var run = func(name string, args ...string) (string, error) {
+func run(name string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)

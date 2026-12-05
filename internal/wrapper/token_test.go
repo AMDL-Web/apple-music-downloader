@@ -11,6 +11,7 @@ import (
 var musicTok = strings.Repeat("M", 244)
 
 func TestMusicTokenReply(t *testing.T) {
+	t.Parallel()
 	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/token" || r.URL.RawQuery != "" {
 			t.Errorf("request %s %s?%s, want GET /token", r.Method, r.URL.Path, r.URL.RawQuery)
@@ -30,6 +31,7 @@ func TestMusicTokenReply(t *testing.T) {
 }
 
 func TestMusicTokenErrors(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		handler http.HandlerFunc
@@ -70,6 +72,7 @@ func TestMusicTokenErrors(t *testing.T) {
 // A reply that is not the documented shape can still hold the token; the
 // error must not repeat it.
 func TestMusicTokenErrorsNeverQuoteTheBody(t *testing.T) {
+	t.Parallel()
 	bodies := map[string]string{
 		"truncated JSON":   `{"code":0,"msg":"SUCCESS","data":{"music_token":"` + musicTok,
 		"plain text":       musicTok,

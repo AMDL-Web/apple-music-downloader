@@ -13,6 +13,7 @@ import (
 )
 
 func TestClearQueueAndClearDownloadsEndpoints(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	srv := newServer(t, Deps{Store: store})
 	handler := srv.Routes()

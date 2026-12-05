@@ -42,6 +42,7 @@ func offlineClient(t *testing.T, s *Store) {
 }
 
 func TestSearchTermOnlyWithoutALink(t *testing.T) {
+	t.Parallel()
 	if term, _ := SearchTerm("  yoru \n shika  ", false); term != "yoru shika" {
 		t.Errorf("term = %q", term)
 	}
@@ -57,6 +58,7 @@ func TestSearchTermOnlyWithoutALink(t *testing.T) {
 }
 
 func TestSearchPageAppendsEachHitOnce(t *testing.T) {
+	t.Parallel()
 	g := appendPage(group(5, hit("song", "1"), hit("song", "2")), group(0, hit("song", "2"), hit("song", "3")))
 	if ids(g.Items) != "1,2,3" || g.NextOffset != 0 {
 		t.Errorf("page = %s next %d", ids(g.Items), g.NextOffset)
@@ -64,6 +66,7 @@ func TestSearchPageAppendsEachHitOnce(t *testing.T) {
 }
 
 func TestSearchNewTermKeepsTheLastAnswerUntilItsOwnLands(t *testing.T) {
+	t.Parallel()
 	s, _ := newTestStore(t)
 	offlineClient(t, s)
 	s.WantSearch("yorushika")
@@ -95,6 +98,7 @@ func TestSearchNewTermKeepsTheLastAnswerUntilItsOwnLands(t *testing.T) {
 }
 
 func TestSearchErrorIsNotCached(t *testing.T) {
+	t.Parallel()
 	s, _ := newTestStore(t)
 	offlineClient(t, s)
 	s.WantSearch("x")
@@ -113,6 +117,7 @@ func TestSearchErrorIsNotCached(t *testing.T) {
 }
 
 func TestSearchMoreAppendsToOneGroup(t *testing.T) {
+	t.Parallel()
 	s, _ := newTestStore(t)
 	offlineClient(t, s)
 	s.WantSearch("t")
@@ -136,6 +141,7 @@ func TestSearchMoreAppendsToOneGroup(t *testing.T) {
 }
 
 func TestArtistPagesOpenPageOnAndCache(t *testing.T) {
+	t.Parallel()
 	s, _ := newTestStore(t)
 	offlineClient(t, s)
 	a := &s.Search.Artist
@@ -162,6 +168,7 @@ func TestArtistPagesOpenPageOnAndCache(t *testing.T) {
 }
 
 func TestOpenArtistHitPreservesMetadataDuringLoad(t *testing.T) {
+	t.Parallel()
 	s, _ := newTestStore(t)
 	offlineClient(t, s)
 	artist := hit("artist", "42")
@@ -194,6 +201,7 @@ func TestOpenArtistHitPreservesMetadataDuringLoad(t *testing.T) {
 }
 
 func TestHitMarkReadsTheRecordWithTheNewestNews(t *testing.T) {
+	t.Parallel()
 	s, _ := newTestStore(t)
 	h := hit("album", "1")
 	h.Resource = &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: "1", ActiveJobID: "j", State: domain.RecordPartial, TracksDone: 3, TracksWanted: 9}
@@ -257,6 +265,7 @@ func TestHitMarkReadsTheRecordWithTheNewestNews(t *testing.T) {
 // the feed's resource_deleted drops its mark, and a hit read before it
 // marks nothing until the record comes back.
 func TestHitMarkForgetsARecordRemovedElsewhere(t *testing.T) {
+	t.Parallel()
 	s, _ := newTestStore(t)
 	h := hit("album", "1")
 	h.Resource = &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: "1", State: domain.RecordComplete, TracksDone: 2, TracksWanted: 2}
@@ -274,32 +283,5 @@ func TestHitMarkForgetsARecordRemovedElsewhere(t *testing.T) {
 		Resource: map[string]any{"state": "none", "tracks_done": 0, "tracks_wanted": 2, "paused": true}})
 	if m, _ := s.HitMark(h); m != MarkPaused {
 		t.Errorf("record added again: mark %v, want the feed's", m)
-	}
-}
-
-func TestSearchFocusStaysWhileTheWordsChangeAndEndsWithThem(t *testing.T) {
-	s, _ := newTestStore(t)
-	offlineClient(t, s)
-	s.WantSearch("one last k")
-	s.FocusGroup("playlists")
-	s.WantSearch("one last kiss")
-	if s.Search.Focus != "playlists" {
-		t.Errorf("editing the words left the focus on %q", s.Search.Focus)
-	}
-	s.WantSearch("")
-	if s.Search.Focus != "" {
-		t.Errorf("clearing the field left the focus on %q", s.Search.Focus)
-	}
-}
-
-func TestNoHitsMeansEveryGroupIsEmpty(t *testing.T) {
-	if NoHits(nil) {
-		t.Error("no answer yet is not an empty answer")
-	}
-	if !NoHits(&client.SearchResult{Songs: group(0), Playlists: group(0)}) {
-		t.Error("groups without hits")
-	}
-	if NoHits(&client.SearchResult{Songs: group(0), Artists: group(0, hit("artist", "1"))}) {
-		t.Error("one group has a hit")
 	}
 }

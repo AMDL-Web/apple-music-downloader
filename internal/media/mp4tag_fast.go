@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/zhaarey/go-mp4tag"
 )
@@ -82,7 +83,46 @@ func writeMP4TagsLegacy(path string, tags *mp4tag.MP4Tags) error {
 	return writeMP4TagsLegacyWithOptions(path, tags, nil, nil)
 }
 
+// mp4tagBaseLocks serializes go-mp4tag writes that share the same basename:
+// upstream go-mp4tag stages its temporary file in os.TempDir() as
+// "<basename>_tmp_<unix_ms>", so concurrent writes to different directories
+// with identical filenames (for example "01. Intro.m4a") collide within the
+// same millisecond.
+var mp4tagBaseLocks struct {
+	mu      sync.Mutex
+	entries map[string]*outputLockEntry
+}
+
+func lockMP4TagBasename(path string) func() {
+	key := filepath.Base(path)
+	mp4tagBaseLocks.mu.Lock()
+	if mp4tagBaseLocks.entries == nil {
+		mp4tagBaseLocks.entries = make(map[string]*outputLockEntry)
+	}
+	entry := mp4tagBaseLocks.entries[key]
+	if entry == nil {
+		entry = &outputLockEntry{token: make(chan struct{}, 1)}
+		entry.token <- struct{}{}
+		mp4tagBaseLocks.entries[key] = entry
+	}
+	entry.refs++
+	mp4tagBaseLocks.mu.Unlock()
+
+	<-entry.token
+	return func() {
+		entry.token <- struct{}{}
+		mp4tagBaseLocks.mu.Lock()
+		entry.refs--
+		if entry.refs == 0 && mp4tagBaseLocks.entries[key] == entry {
+			delete(mp4tagBaseLocks.entries, key)
+		}
+		mp4tagBaseLocks.mu.Unlock()
+	}
+}
+
 func writeMP4TagsLegacyWithOptions(path string, tags *mp4tag.MP4Tags, cnIDAtom []byte, replaceCustomKeys []string) error {
+	unlock := lockMP4TagBasename(path)
+	defer unlock()
 	track, err := mp4tag.Open(path)
 	if err != nil {
 		return err

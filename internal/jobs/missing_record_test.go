@@ -4,12 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"log/slog"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"amdl/internal/config"
 	"amdl/internal/db"
+	"amdl/internal/db/dbtest"
 	"amdl/internal/domain"
 	"amdl/internal/events"
 )
@@ -19,11 +19,7 @@ import (
 // next Open runs migration 8 on them. build writes those rows.
 func openAtSchema7(t *testing.T, build func(*db.Store)) *db.Store {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "amdl.db")
-	store, err := db.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	store, path := dbtest.OpenPath(t, db.Options{})
 	build(store)
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
@@ -51,6 +47,7 @@ func openAtSchema7(t *testing.T, build func(*db.Store)) *db.Store {
 // never made is a run of no record: a retry adds its link, which makes the
 // record, instead of failing on the missing one.
 func TestMigratedRunsOfMissingRecords(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	stamp := time.Date(2024, 7, 10, 12, 0, 0, 0, time.UTC)
 	store := openAtSchema7(t, func(s *db.Store) {

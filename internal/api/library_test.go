@@ -18,6 +18,7 @@ import (
 // with its statuses, and refuse a bad scope, kind or downloads dir with the
 // documented codes.
 func TestLibraryRoutesServeRecords(t *testing.T) {
+	t.Parallel()
 	cfg := config.Default()
 	cfg.Download.DownloadsDir = filepath.Join(t.TempDir(), "not-there")
 	s := newServer(t, Deps{Config: config.NewStore(cfg)})
@@ -127,6 +128,7 @@ func TestLibraryRoutesServeRecords(t *testing.T) {
 // Removing a record removes its runs, each with a job_deleted tombstone the
 // feeds pass on, and leaves other records' runs alone.
 func TestDeletingARecordDeletesItsRuns(t *testing.T) {
+	t.Parallel()
 	server := newServer(t, Deps{})
 	ctx := context.Background()
 	now := time.Now().UTC()
@@ -168,6 +170,7 @@ func TestDeletingARecordDeletesItsRuns(t *testing.T) {
 // answers it pending with its attempts and error cleared; delete drops it;
 // both answer 404 resource_not_found for an id that is no add (or no number).
 func TestPendingAddRoutes(t *testing.T) {
+	t.Parallel()
 	server := newServer(t, Deps{})
 	h := server.Routes()
 	ctx := context.Background()
@@ -259,6 +262,7 @@ func TestPendingAddRoutes(t *testing.T) {
 // answers the record; download queues the record's run (202 with the job)
 // and refuses a codec it does not know or a record that is not there.
 func TestLibrarySummaryResumeAndDownload(t *testing.T) {
+	t.Parallel()
 	server := newServer(t, Deps{})
 	h := server.Routes()
 	ctx := context.Background()
@@ -322,6 +326,7 @@ func TestLibrarySummaryResumeAndDownload(t *testing.T) {
 // GET /library/playlists/{id} answers the playlist record with its songs,
 // and 404 for an id that is no playlist record (an album's included).
 func TestLibraryPlaylistDetail(t *testing.T) {
+	t.Parallel()
 	server := newServer(t, Deps{})
 	h := server.Routes()
 	ctx := context.Background()

@@ -12,6 +12,7 @@ import (
 )
 
 func TestSettingsRoundTrip(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	s, err := LoadSettings(dir)
 	if err != nil || s != DefaultSettings() {
@@ -35,6 +36,7 @@ func TestSettingsRoundTrip(t *testing.T) {
 }
 
 func TestSettingsUpgradeKeepsUpdateDefaults(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	// An older settings.json written before update preferences existed keeps
 	// the default of automatic checks on and automatic downloads off.
@@ -55,6 +57,7 @@ func TestSettingsUpgradeKeepsUpdateDefaults(t *testing.T) {
 }
 
 func TestWrapperTest(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/status" {
 			fmt.Fprint(w, `{"code":0,"msg":"ok","data":{"regions":["cn","us"]}}`)

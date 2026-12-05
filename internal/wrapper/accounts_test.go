@@ -16,6 +16,7 @@ import (
 // A wrapper-manager lists its accounts in /status instances; a bare
 // wrapper-lite does not, and may name its one account.
 func TestStatusInstances(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name   string
 		body   map[string]any
@@ -54,6 +55,7 @@ func TestStatusInstances(t *testing.T) {
 // GET /token names the instance asked for; a client without wrapper.token
 // sends no Authorization header.
 func TestTokenInstance(t *testing.T) {
+	t.Parallel()
 	var auths []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		auths = append(auths, r.Header.Get("Authorization"))
@@ -86,6 +88,7 @@ func TestTokenInstance(t *testing.T) {
 
 // Logout by account id sends the instance id; a full manager refuses a login.
 func TestLogoutAccountAndAccountLimit(t *testing.T) {
+	t.Parallel()
 	var logoutBody map[string]string
 	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

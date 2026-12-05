@@ -7,6 +7,7 @@ import (
 )
 
 func TestFileStoreWithFFmpegOverride(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	disk := Default()
 	disk.Tools.FFmpeg = "/usr/local/bin/ffmpeg"
@@ -71,6 +72,7 @@ func TestFileStoreWithFFmpegOverride(t *testing.T) {
 }
 
 func TestSavedCacheReflectsDiskChanges(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	disk := Default()
 	disk.Wrapper.Address = "http://127.0.0.1:20020"
@@ -96,6 +98,7 @@ func TestSavedCacheReflectsDiskChanges(t *testing.T) {
 }
 
 func TestFileStoreWithWrapperAddressOverride(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	disk := Default()
 	disk.Wrapper.Address = "http://wrapper-manager:8080"

@@ -58,12 +58,12 @@ test('partition covers every package once with zero overlap and zero gaps', () =
   }
 });
 
-test('two-way split places internal/api and internal/jobs on opposite shards', () => {
+test('two-way split places the two heaviest packages on opposite shards', () => {
   const s1 = selectShard(SAMPLE_PKGS, '1/2');
   const s2 = selectShard(SAMPLE_PKGS, '2/2');
   assert.ok(s1.includes('amdl/internal/api'));
-  assert.ok(s2.includes('amdl/internal/jobs'));
-  assert.equal(s1.includes('amdl/internal/jobs'), false);
+  assert.ok(s2.includes('amdl/apps/amdl'));
+  assert.equal(s1.includes('amdl/apps/amdl'), false);
   assert.equal(s2.includes('amdl/internal/api'), false);
 });
 
@@ -84,7 +84,7 @@ test('partitionTests covers every top-level test once and ignores non-test lines
   assert.deepEqual(combined.sort(), [...SAMPLE_API_TESTS].sort());
   // The two heaviest tests land on opposite shards.
   const s0HasTop = shards[0].includes('TestRecordActionsKeepSurfacesConsistent');
-  const s0HasSecond = shards[0].includes('TestUpdateConfigRejectsBadInput');
+  const s0HasSecond = shards[0].includes('TestStuckAndUnseenStatesClear');
   assert.notEqual(s0HasTop, s0HasSecond);
 });
 

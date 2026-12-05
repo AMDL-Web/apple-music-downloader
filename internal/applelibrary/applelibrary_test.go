@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +13,7 @@ import (
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/db"
+	"amdl/internal/db/dbtest"
 	"amdl/internal/domain"
 	"amdl/internal/usertoken"
 )
@@ -105,11 +105,7 @@ func (tokenRefused) UserTokenRejected() bool { return true }
 
 func newEngine(t *testing.T, token string) (*Engine, *fakeApple, *db.Store) {
 	t.Helper()
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { store.Close() })
+	store := dbtest.Open(t)
 	cfg := config.Default()
 	tokens := usertoken.NewReading(func(string) (string, error) { return token, nil })
 	apple := &fakeApple{items: map[applemusic.LibraryKind][]applemusic.LibraryItem{}, tracks: map[string][]applemusic.LibraryItem{}}
@@ -138,6 +134,7 @@ func list(t *testing.T, e *Engine, kind, sortBy string, desc bool) Page {
 }
 
 func TestFullSyncFillsEveryKind(t *testing.T) {
+	t.Parallel()
 	e, apple, _ := newEngine(t, testToken)
 	run, err := e.SyncNow(context.Background(), ModeFull)
 	if err != nil || !run.OK {
@@ -189,6 +186,7 @@ func TestFullSyncFillsEveryKind(t *testing.T) {
 }
 
 func TestIncrementalSyncCatchesAdditionsRemovalsAndPlaylistChanges(t *testing.T) {
+	t.Parallel()
 	e, apple, _ := newEngine(t, testToken)
 	if _, err := e.SyncNow(context.Background(), ModeFull); err != nil {
 		t.Fatal(err)
@@ -245,6 +243,7 @@ func TestIncrementalSyncCatchesAdditionsRemovalsAndPlaylistChanges(t *testing.T)
 }
 
 func TestInterruptedOrShiftingFullSyncRemovesNothing(t *testing.T) {
+	t.Parallel()
 	e, apple, _ := newEngine(t, testToken)
 	if _, err := e.SyncNow(context.Background(), ModeFull); err != nil {
 		t.Fatal(err)
@@ -279,6 +278,7 @@ func TestInterruptedOrShiftingFullSyncRemovesNothing(t *testing.T) {
 }
 
 func TestUnavailableWithoutTokenOrWhenRefused(t *testing.T) {
+	t.Parallel()
 	e, _, _ := newEngine(t, "")
 	if _, err := e.List(context.Background(), Query{Kind: "songs", Sort: "added", Limit: 10}); !errors.As(err, new(UnavailableError)) {
 		t.Fatalf("list without token err = %v", err)
@@ -307,6 +307,7 @@ func TestUnavailableWithoutTokenOrWhenRefused(t *testing.T) {
 }
 
 func TestTriggerRefusesASecondPass(t *testing.T) {
+	t.Parallel()
 	e, apple, _ := newEngine(t, testToken)
 	release := make(chan struct{})
 	apple.onPage = func(applemusic.LibraryKind, int) { <-release }
@@ -328,6 +329,7 @@ func TestTriggerRefusesASecondPass(t *testing.T) {
 }
 
 func TestScheduleAndMembership(t *testing.T) {
+	t.Parallel()
 	e, _, _ := newEngine(t, testToken)
 	if e.due() != ModeFull {
 		t.Fatal("an empty cache must schedule a full sync")
@@ -367,6 +369,7 @@ func TestScheduleAndMembership(t *testing.T) {
 }
 
 func TestBuiltLinksParseAsDownloadInputs(t *testing.T) {
+	t.Parallel()
 	p := &passRun{storefront: "cn"}
 	for kind, id := range map[applemusic.LibraryKind]string{
 		applemusic.LibrarySongs: "1440857781", applemusic.LibraryPlaylists: "pl.u-AkAmPlyUxqZbWxl",
@@ -388,6 +391,7 @@ func (f fakeAccounts) List(context.Context) ([]domain.Account, error) { return f
 // cache, an account whose switch is off is unavailable as disabled, and an
 // unknown account is not found.
 func TestSetKeepsOneCachePerAccount(t *testing.T) {
+	t.Parallel()
 	_, apple, store := newEngine(t, "")
 	accounts := fakeAccounts{
 		{ID: "us", Region: "us", Position: 0, AppleLibrary: true, State: domain.AccountActive},

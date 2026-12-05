@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -16,12 +15,14 @@ import (
 
 	"amdl/internal/config"
 	"amdl/internal/db"
+	"amdl/internal/db/dbtest"
 	"amdl/internal/domain"
 	"amdl/internal/events"
 	"amdl/internal/hooks"
 )
 
 func TestSubmitBatchStoresOverridesOnEveryJob(t *testing.T) {
+	t.Parallel()
 	manager := newTestManager(t)
 	force := true
 	overrides := &config.DownloadOverrides{CodecAlternative: &force}
@@ -45,6 +46,7 @@ func TestSubmitBatchStoresOverridesOnEveryJob(t *testing.T) {
 }
 
 func TestSubmitBatchRejectsActiveDuplicateButAllowsAfterCompletion(t *testing.T) {
+	t.Parallel()
 	manager := newTestManager(t)
 	ctx := context.Background()
 
@@ -82,13 +84,16 @@ func TestSubmitBatchRejectsActiveDuplicateButAllowsAfterCompletion(t *testing.T)
 // failure is not a verdict on the URL: it is status error with store_error,
 // which tells the client to retry, never invalid.
 func TestSubmitBatchRejectsEntries(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
-		name     string
-		setup    func(t *testing.T, m *Manager)
-		urls     []string
-		statuses []domain.SubmitStatus
-		codes    []string
-		accepted int
+		name          string
+		setup         func(t *testing.T, m *Manager)
+		urls          []string
+		statuses      []domain.SubmitStatus
+		codes         []string
+		messages      []string
+		wantNoDetails bool
+		accepted      int
 	}{
 		{
 			name:     "duplicate in request",
@@ -104,10 +109,12 @@ func TestSubmitBatchRejectsEntries(t *testing.T) {
 			codes:    []string{"", "queue_full", "queue_full"}, accepted: 1,
 		},
 		{
-			name:     "invalid url",
-			urls:     []string{"bad:not-a-url"},
-			statuses: []domain.SubmitStatus{domain.SubmitInvalid},
-			codes:    []string{"invalid_url"},
+			name:          "invalid url",
+			urls:          []string{"bad:not-a-url"},
+			statuses:      []domain.SubmitStatus{domain.SubmitInvalid},
+			codes:         []string{"invalid_url"},
+			messages:      []string{"bad test url"},
+			wantNoDetails: true,
 		},
 		{
 			name: "store failure",
@@ -138,6 +145,14 @@ func TestSubmitBatchRejectsEntries(t *testing.T) {
 				if got.Status != tt.statuses[i] || code != tt.codes[i] {
 					t.Errorf("result %d = %s/%q, want %s/%q", i, got.Status, code, tt.statuses[i], tt.codes[i])
 				}
+				if i < len(tt.messages) && tt.messages[i] != "" {
+					if got.Error == nil || got.Error.Message != tt.messages[i] {
+						t.Errorf("result %d message = %+v, want %q", i, got.Error, tt.messages[i])
+					}
+				}
+				if tt.wantNoDetails && got.Error != nil && got.Error.Details != nil {
+					t.Errorf("result %d details = %v, want nil", i, got.Error.Details)
+				}
 			}
 			if resp.Accepted != tt.accepted || resp.Rejected != len(tt.urls)-tt.accepted {
 				t.Fatalf("resp = %d accepted / %d rejected, want %d / %d", resp.Accepted, resp.Rejected, tt.accepted, len(tt.urls)-tt.accepted)
@@ -146,20 +161,11 @@ func TestSubmitBatchRejectsEntries(t *testing.T) {
 	}
 }
 
-// An invalid URL carries the processor's own code and message.
-func TestSubmitBatchInvalidURLReportsError(t *testing.T) {
-	manager := newTestManager(t)
-	resp := manager.SubmitBatch(context.Background(), []string{"bad:not-a-url"}, nil)
-	got := resp.Results[0]
-	if got.Status != domain.SubmitInvalid || got.Error == nil || got.Error.Code != "invalid_url" || got.Error.Message != "bad test url" || got.Error.Details != nil {
-		t.Fatalf("result = %+v, want invalid with the processor's code and message", got)
-	}
-}
-
 // TestSubmitBatchStoresThreeSegmentKey pins the key a one-off run writes: the
 // dedup identity is what is downloaded, type, storefront and adam id. Record
 // runs dedup by their record instead and store no key.
 func TestSubmitBatchStoresThreeSegmentKey(t *testing.T) {
+	t.Parallel()
 	manager := newTestManager(t)
 	resp := manager.SubmitBatch(context.Background(), []string{"station|us|111"}, nil)
 	if resp.Accepted != 1 || resp.Results[0].Job == nil {
@@ -175,6 +181,7 @@ func TestSubmitBatchStoresThreeSegmentKey(t *testing.T) {
 }
 
 func TestRequestErrorSubmitErrorCarriesStorefrontDetails(t *testing.T) {
+	t.Parallel()
 	err := &RequestError{Code: "unsupported_storefront", Message: "storefront \"jp\" is not supported", Storefront: "jp", SupportedStorefronts: []string{"us", "cn"}}
 	got := err.SubmitError()
 	raw, marshalErr := json.Marshal(got)
@@ -188,6 +195,7 @@ func TestRequestErrorSubmitErrorCarriesStorefrontDetails(t *testing.T) {
 }
 
 func TestJobQueuedDispatchesHook(t *testing.T) {
+	t.Parallel()
 	var calls int32
 	var mu sync.Mutex
 	var gotEvent, gotStatus string
@@ -213,11 +221,7 @@ func TestJobQueuedDispatchesHook(t *testing.T) {
 	}))
 	defer server.Close()
 
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	store := dbtest.Open(t)
 
 	hooksCfg := hooks.Config{Enabled: true, Entries: []hooks.Entry{
 		{Name: "on-queued", Type: "webhook", Events: []string{"job_queued"}, URL: server.URL},
@@ -254,11 +258,8 @@ func TestJobQueuedDispatchesHook(t *testing.T) {
 }
 
 func TestRetryRefusesActiveCompletedMissingAndDuplicateJobs(t *testing.T) {
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	t.Parallel()
+	store := dbtest.Open(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
 	manager := NewManager(store, events.NewHub(), recoveryProcessor{}, 1, slog.Default())
@@ -299,11 +300,8 @@ func TestRetryRefusesActiveCompletedMissingAndDuplicateJobs(t *testing.T) {
 // upgrade imports, is retried as an add of that link: the album becomes a
 // record and the new run is its run, so what it downloads counts.
 func TestRetryOfARunOfNoRecordAddsItsRecord(t *testing.T) {
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	t.Parallel()
+	store := dbtest.Open(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
 	manager := NewManager(store, events.NewHub(), recoveryProcessor{}, 1, slog.Default())
@@ -344,11 +342,8 @@ func (p *holdProcessor) ProcessJob(ctx context.Context, job domain.Job, _ Report
 // A job cancelled while queued and retried is one queued job again: two idle
 // workers must not both run it.
 func TestRetryOfQueuedCancelledJobRunsItOnce(t *testing.T) {
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	t.Parallel()
+	store := dbtest.Open(t)
 	processor := &holdProcessor{entered: make(chan string, 4), release: make(chan struct{})}
 	manager := NewManager(store, events.NewHub(), processor, 2, slog.Default())
 	ctx := context.Background()

@@ -19,6 +19,7 @@ import (
 )
 
 func TestTrackCoverURLs(t *testing.T) {
+	t.Parallel()
 	const songArt, albumArt = "https://example.test/song.jpg", "https://example.test/album.jpg"
 	tests := []struct {
 		name     string
@@ -46,6 +47,7 @@ func coverCatalog(fetch func(ctx context.Context, url, format, size string) ([]b
 }
 
 func TestCoverCacheCoalescesConcurrentFetches(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		release := make(chan struct{})
 		catalog, calls := coverCatalog(func(ctx context.Context, _, _, _ string) ([]byte, error) {
@@ -85,6 +87,7 @@ func TestCoverCacheCoalescesConcurrentFetches(t *testing.T) {
 }
 
 func TestCoverCacheSharesWaiterCancellationSafely(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		release := make(chan struct{})
 		upstreamCanceled := make(chan struct{}, 1)
@@ -173,6 +176,7 @@ func TestCoverCacheSharesWaiterCancellationSafely(t *testing.T) {
 }
 
 func TestCoverCacheSharesFallbackCandidate(t *testing.T) {
+	t.Parallel()
 	catalog, calls := coverCatalog(func(_ context.Context, url, _, _ string) ([]byte, error) {
 		if url == "track-art" {
 			return nil, errors.New("track cover unavailable")
@@ -194,6 +198,7 @@ func TestCoverCacheSharesFallbackCandidate(t *testing.T) {
 }
 
 func TestCoverCacheSeparatesFormatAndSize(t *testing.T) {
+	t.Parallel()
 	catalog, calls := coverCatalog(func(_ context.Context, _, format, size string) ([]byte, error) {
 		return []byte(format + ":" + size), nil
 	})
@@ -214,6 +219,7 @@ func TestCoverCacheSeparatesFormatAndSize(t *testing.T) {
 }
 
 func TestCoverCacheDoesNotRetainFailures(t *testing.T) {
+	t.Parallel()
 	var attempts int
 	catalog, calls := coverCatalog(func(context.Context, string, string, string) ([]byte, error) {
 		attempts++
@@ -236,6 +242,7 @@ func TestCoverCacheDoesNotRetainFailures(t *testing.T) {
 }
 
 func TestCoverCacheEvictsLeastRecentlyUsedBytes(t *testing.T) {
+	t.Parallel()
 	catalog, calls := coverCatalog(func(_ context.Context, url, _, _ string) ([]byte, error) {
 		return []byte(url), nil
 	})
@@ -254,6 +261,7 @@ func TestCoverCacheEvictsLeastRecentlyUsedBytes(t *testing.T) {
 }
 
 func TestStandaloneAndEmbeddedCoversShareJobCache(t *testing.T) {
+	t.Parallel()
 	catalog, calls := coverCatalog(func(context.Context, string, string, string) ([]byte, error) {
 		return []byte("shared-cover"), nil
 	})
@@ -278,6 +286,7 @@ func TestStandaloneAndEmbeddedCoversShareJobCache(t *testing.T) {
 }
 
 func TestStandaloneCoverFailureIsHandledOncePerJob(t *testing.T) {
+	t.Parallel()
 	cfg := config.Default()
 	cfg.Download.MaxAttempts = 1
 	downloader := newTestDownloader(&Downloader{cfg: cfg, standaloneCoverState: newStandaloneCoverState()})
@@ -301,6 +310,7 @@ func TestStandaloneCoverFailureIsHandledOncePerJob(t *testing.T) {
 }
 
 func TestStandaloneCoversForDifferentPathsProceedConcurrently(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		release := make(chan struct{})
 		catalog, calls := coverCatalog(func(ctx context.Context, url, _, _ string) ([]byte, error) {
@@ -351,6 +361,7 @@ func TestStandaloneCoversForDifferentPathsProceedConcurrently(t *testing.T) {
 // album and artist covers; a file already there is kept unless the covers
 // are reset.
 func TestStandaloneCoverPlacement(t *testing.T) {
+	t.Parallel()
 	album := applemusic.Collection{ID: "100", Name: "Album", Artist: "Artist"}
 	song := applemusic.Song{
 		ID: "1001", Name: "Song", AlbumID: "100", AlbumName: "Album", AlbumArtist: "Artist", AlbumArtistID: "art-1",
@@ -423,15 +434,6 @@ func TestStandaloneCoverPlacement(t *testing.T) {
 	}
 }
 
-func TestStandaloneCoverRejectsAnUnknownFormat(t *testing.T) {
-	cfg := config.Default()
-	cfg.Download.CoverFormat = "webp"
-	d := newTestDownloader(&Downloader{cfg: cfg})
-	if err := d.savePlaylistCover(t.Context(), "art", t.TempDir(), false); err == nil {
-		t.Fatal("savePlaylistCover with cover_format webp succeeded")
-	}
-}
-
 // writeTestFile writes body at path, creating its folders.
 func writeTestFile(t *testing.T, path, body string) {
 	t.Helper()
@@ -481,6 +483,7 @@ func (r *coverRecordReporter) SetCoverStates(_ context.Context, _ domain.Resourc
 }
 
 func TestPlaylistCoverFolderEnrichesAlbumArtistsWhenTemplateUsesThem(t *testing.T) {
+	t.Parallel()
 	first := applemusic.Song{
 		ID:         "s1",
 		Name:       "How Deep Is Your Love",

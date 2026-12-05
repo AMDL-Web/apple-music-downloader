@@ -44,6 +44,7 @@ func finishedAt(index int, s domain.ItemStatus, sec int) domain.JobItem {
 }
 
 func TestAlbumBarLightsCellsInFinishOrder(t *testing.T) {
+	t.Parallel()
 	at := renderBar(t, []domain.JobItem{
 		{Index: 1, Status: domain.ItemDownloading},
 		finishedAt(2, domain.ItemCompleted, 30),
@@ -64,6 +65,7 @@ func TestAlbumBarLightsCellsInFinishOrder(t *testing.T) {
 }
 
 func TestAlbumBarIsWholeWhenCellsWouldBeTooThin(t *testing.T) {
+	t.Parallel()
 	items := []domain.JobItem{
 		finishedAt(1, domain.ItemFailed, 1), finishedAt(2, domain.ItemCompleted, 2),
 		{Index: 3, Status: domain.ItemQueued}, {Index: 4, Status: domain.ItemQueued}, {Index: 5, Status: domain.ItemQueued},

@@ -6,6 +6,7 @@ import (
 )
 
 func TestFormatTimeFixedWidth(t *testing.T) {
+	t.Parallel()
 	exact := time.Date(2024, 7, 10, 12, 0, 0, 0, time.UTC)
 	frac := time.Date(2024, 7, 10, 12, 0, 0, 123000000, time.UTC)
 	if got, want := formatTime(exact), "2024-07-10T12:00:00.000000000Z"; got != want {

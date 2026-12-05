@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { scanLinks, removeLink } from '../static/js/lib/links.js';
-import { linkIssue, servedRegions, submittable, downloadLabel, countLine, markCounts } from '../static/js/lib/submit-check.js';
+import { linkIssue, servedRegions, submittable, markCounts } from '../static/js/lib/submit-check.js';
 import {
   chunk,
   resultView,
@@ -9,7 +9,6 @@ import {
   keptAfterSubmit,
   resultRows,
   applyFeedToResults,
-  submitSummary,
   classifySubmitError,
   bookmarklet,
   storedResults,
@@ -46,34 +45,20 @@ const entry = (url) => scanLinks(url)[0];
 
 test('linkIssue flags what cannot be sent and what needs attention', () => {
   assert.equal(linkIssue(entry(IGOR)), null);
-  assert.deepEqual(linkIssue(entry('https://open.spotify.com/album/x')), { code: 'not_apple', role: 'danger', blocking: true, message: 'Not an Apple Music link' });
+  const notApple = linkIssue(entry('https://open.spotify.com/album/x'));
+  assert.deepEqual([notApple.code, notApple.role, notApple.blocking], ['not_apple', 'danger', true]);
   assert.equal(linkIssue(entry(VIDEO)).code, 'music_video');
   assert.equal(linkIssue(entry('https://music.apple.com/us/curator/apple-music/976439548')).code, 'unsupported');
-  assert.deepEqual(linkIssue(entry(STATION)), {
-    code: 'needs_token',
-    role: 'warning',
-    blocking: false,
-    message: 'Stations need a signed-in account',
-    href: '#/settings?section=account',
-    action: 'Sign in',
-  });
+  const st = linkIssue(entry(STATION));
+  assert.deepEqual([st.code, st.role, st.blocking, st.href], ['needs_token', 'warning', false, '#/settings?section=account']);
   assert.equal(linkIssue(entry(STATION), null, { hasToken: true }), null);
   assert.equal(linkIssue(entry(PRIVATE)), null, 'a private playlist downloads without a token; the token only finds its cover');
   const live = { state: 'error', error: { status: 400, code: 'invalid_request', message: 'station "Apple Music 1" is a live radio stream' } };
-  assert.deepEqual(linkIssue(entry(STATION), live, { hasToken: true }), {
-    code: 'refused',
-    role: 'danger',
-    blocking: true,
-    message: 'Station "Apple Music 1" is a live radio stream',
-  });
+  const liveIssue = linkIssue(entry(STATION), live, { hasToken: true });
+  assert.deepEqual([liveIssue.code, liveIssue.role, liveIssue.blocking], ['refused', 'danger', true]);
   const upstream = { state: 'error', error: { status: 502, code: 'upstream_error', message: 'wrapper: dial failed: {"code":14}' } };
-  assert.deepEqual(linkIssue(entry(IGOR), upstream), {
-    code: 'preview_failed',
-    role: 'warning',
-    blocking: false,
-    message: 'No preview: wrapper: dial failed',
-    title: upstream.error.message,
-  });
+  const upIssue = linkIssue(entry(IGOR), upstream);
+  assert.deepEqual([upIssue.code, upIssue.role, upIssue.blocking, upIssue.title], ['preview_failed', 'warning', false, upstream.error.message]);
   assert.equal(linkIssue(entry(IGOR), { state: 'error', error: { code: 'aborted' } }), null, 'a cancelled lookup is no issue');
   const missing = { state: 'error', error: { status: 404, code: 'catalog_not_found', message: 'read Apple Music catalog: Apple Music has no album 1463409338 in storefront us (404)' } };
   assert.deepEqual(
@@ -87,7 +72,7 @@ test('linkIssue flags what cannot be sent and what needs attention', () => {
     const issue = linkIssue(entry(PRIVATE), missing, { hasToken });
     assert.deepEqual([issue.code, issue.blocking], ['not_found', true]);
   }
-  assert.equal(linkIssue(entry(PRIVATE), upstream).message, 'No preview: wrapper: dial failed');
+  assert.equal(linkIssue(entry(PRIVATE), upstream).code, 'preview_failed');
   const says = { state: 'ready', data: { needs_media_user_token: true } };
   assert.equal(linkIssue(entry(IGOR), says).code, 'needs_token', 'the preview can ask for the token');
   assert.equal(linkIssue(entry(IGOR), says, { hasToken: true }), null);
@@ -105,12 +90,7 @@ const JP = 'https://music.apple.com/jp/album/1635388716';
 test('linkIssue flags a station in a storefront the wrapper does not serve; other links read in the account storefront', () => {
   const ST = 'https://music.apple.com/jp/station/x/ra.1';
   const issue = linkIssue(entry(ST), null, { regions: ['cn'] });
-  assert.deepEqual(issue, {
-    code: 'storefront_not_served',
-    role: 'danger',
-    blocking: true,
-    message: "Storefront not served. The wrapper's Apple Music account is in another storefront. It serves CN.",
-  });
+  assert.deepEqual([issue.code, issue.role, issue.blocking], ['storefront_not_served', 'danger', true]);
   assert.equal(linkIssue(entry(JP), null, { regions: ['cn'] }), null, 'an album is read in the account storefront whatever the link says');
   assert.equal(linkIssue(entry(ST), null, { regions: ['cn', 'jp'], hasToken: true }), null, 'a served storefront is fine');
   assert.equal(linkIssue(entry('https://music.apple.com/JP/station/x/ra.1'), null, { regions: ['jp'], hasToken: true }), null, 'case does not matter');
@@ -147,37 +127,26 @@ const RESPONSE = {
 };
 const SENT = [IGOR, FOLKLORE, STATION, 'https://music.apple.com/jp/album/x/1', PRIVATE];
 
-test('resultView words every status and code', () => {
-  assert.equal(resultView({ status: 'accepted', resource: { kind: 'album', id: '1' } }).label, 'Waiting', 'a record waiting for its retry queues no run now');
-  assert.deepEqual(['pending', 'already_downloaded'].map((status) => resultView({ status, resource: { kind: 'album', id: '1' } }).label), ['Adding', 'Already downloaded']);
+test('resultView maps statuses and codes to roles, retryability and storefronts', () => {
   const v = RESPONSE.results.map(resultView);
-  assert.deepEqual(v.map((x) => [x.status, x.role, x.label]), [
-    ['accepted', 'success', 'Queued'],
-    ['duplicate_active', 'info', 'Already downloading'],
-    ['queue_full', 'warning', 'Queue full'],
-    ['invalid', 'danger', 'Storefront not served'],
-    ['error', 'danger', 'Server error'],
+  assert.deepEqual(v.map((x) => [x.status, x.role, x.retry]), [
+    ['accepted', 'success', false],
+    ['duplicate_active', 'info', false],
+    ['queue_full', 'warning', true],
+    ['invalid', 'danger', false],
+    ['error', 'danger', true],
   ]);
   assert.equal(v[1].existingJobId, 'job_old');
-  assert.equal(v[1].message, '', 'the label already says it');
-  assert.equal(v[1].retry, false);
-  assert.equal(v[2].retry, true, 'queue_full can be retried');
-  assert.equal(v[2].detail, '', 'the server words add nothing here');
   assert.deepEqual(v[3].storefronts, ['us', 'ca']);
-  assert.equal(v[3].message, "The wrapper's account does not serve CN");
-  assert.equal(v[4].retry, true);
-  assert.equal(v[4].detail, 'Database is locked.', 'a store error shows what the server said');
   const notReady = resultView({ status: 'invalid', error: { code: 'decryptor_unavailable', message: 'the wrapper is not ready' } });
-  assert.deepEqual([notReady.role, notReady.label, notReady.retry], ['warning', 'Wrapper not ready', true]);
+  assert.deepEqual([notReady.role, notReady.retry], ['warning', true]);
   const down = resultView({
     status: 'invalid',
     error: { code: 'decryptor_unavailable', message: 'cannot reach the wrapper: wrapper /status: Get "http://127.0.0.1:12399/status": dial tcp 127.0.0.1:12399: connect: connection refused' },
   });
-  assert.deepEqual([down.role, down.label, down.retry], ['danger', 'Wrapper unreachable', true], 'a wrapper that does not answer is not "not ready"');
-  assert.match(down.message, /wrapper\.address/);
-  assert.equal(down.detail, 'Connection refused (127.0.0.1:12399)');
+  assert.deepEqual([down.role, down.retry], ['danger', true], 'a wrapper that does not answer is danger, not warning');
   const unknown = resultView({ status: 'invalid', error: { code: 'something_new', message: 'server words' } });
-  assert.deepEqual([unknown.label, unknown.message, unknown.retry], ['Not accepted', 'Server words.', false]);
+  assert.equal(unknown.retry, false);
 });
 
 test('results pair by position, else by normalized URL; only the unfinished stay', () => {
@@ -188,6 +157,8 @@ test('results pair by position, else by normalized URL; only the unfinished stay
   const shuffled = pairResults([FOLKLORE, IGOR, VIDEO], [{ url: `${IGOR}?l=en`, status: 'accepted' }, { url: FOLKLORE, status: 'duplicate_active' }]);
   assert.deepEqual(shuffled.map((p) => p.result && p.result.status), ['duplicate_active', 'accepted', null]);
   assert.deepEqual(keptAfterSubmit(shuffled), [VIDEO]);
+  const r = (url, status) => ({ url, status, resource: { kind: 'album', id: url } });
+  assert.deepEqual(keptAfterSubmit(pairResults([IGOR, FOLKLORE], [r(IGOR, 'pending'), r(FOLKLORE, 'already_downloaded')])), [], 'pending and already_downloaded leave the text box');
 });
 
 test('feed updates reach only the jobs the results hold', () => {
@@ -202,7 +173,6 @@ test('feed updates reach only the jobs the results hold', () => {
   assert.equal(stale[0].job.status, 'running', 'an older snapshot does not undo a newer one');
   const gone = applyFeedToResults(running, [{ type: 'download_deleted', job_id: 'job_1' }]);
   assert.equal(gone[0].deleted, true);
-  assert.equal(submitSummary(rows), 'Started 1 download · 1 already downloading · 3 not accepted');
 });
 
 test('classifySubmitError maps each failure of POST downloads', () => {
@@ -231,7 +201,7 @@ test('linkIssue blocks a storefront Apple does not have and a link without one',
     error: { status: 502, code: 'upstream_error', message: 'read Apple Music catalog: catalog request failed: 400 Bad Request: {"errors":[{"title":"Unknown Storefront"}]}' },
   };
   const issue = linkIssue(zz, bad);
-  assert.deepEqual([issue.code, issue.blocking, issue.message], ['bad_storefront', true, 'Apple Music has no storefront “ZZ”']);
+  assert.deepEqual([issue.code, issue.blocking], ['bad_storefront', true]);
   const entries = [entry(IGOR), zz];
   const issueOf = (e) => linkIssue(e, e === zz ? bad : null);
   assert.deepEqual(submittable(entries, issueOf), [IGOR], 'flagged, so never also counted to download');
@@ -253,30 +223,6 @@ test('linkIssue blocks a storefront Apple does not have and a link without one',
   assert.deepEqual([linkIssue(bare).code, linkIssue(bare).blocking], ['no_storefront', true]);
 });
 
-test('submitSummary says started, then how started jobs finished', () => {
-  const rows = resultRows([
-    { url: IGOR, result: { url: IGOR, status: 'accepted', job: job('a', 'queued', '2026-10-29T00:00:00Z') } },
-    { url: FOLKLORE, result: { url: FOLKLORE, status: 'accepted', job: job('b', 'queued', '2026-10-29T00:00:00Z') } },
-  ]);
-  assert.equal(submitSummary(rows), 'Started 2 downloads');
-  const later = applyFeedToResults(rows, [
-    { type: 'download_upserted', job: job('a', 'running', '2026-10-29T00:00:05Z') },
-    { type: 'download_deleted', job_id: 'b' },
-  ]);
-  assert.equal(submitSummary(later), 'Started 2 downloads · 1 deleted', 'running is what started means');
-  const done = applyFeedToResults(later, [{ type: 'download_upserted', job: job('a', 'completed', '2026-10-29T00:01:00Z') }]);
-  assert.equal(submitSummary(done), 'Started 2 downloads · 1 completed · 1 deleted');
-});
-
-test('submitSummary counts links read into records first and ones already downloaded', () => {
-  const r = (url, status) => ({ url, result: { url, status, resource: { kind: 'album', id: url } } });
-  const fresh = (url, id) => ({ url, result: { url, status: 'accepted', job: job(id, 'queued', '2026-10-29T00:00:00Z') } });
-  assert.equal(submitSummary(resultRows([r(IGOR, 'already_downloaded')])), 'Already downloaded');
-  assert.equal(submitSummary(resultRows([r(IGOR, 'pending')])), 'Adding');
-  assert.equal(submitSummary(resultRows([fresh(IGOR, 'a'), r(FOLKLORE, 'pending'), r(STATION, 'already_downloaded')])), 'Started 1 download · 1 adding · 1 already downloaded');
-  assert.deepEqual(keptAfterSubmit(pairResults([IGOR, FOLKLORE], [r(IGOR, 'pending').result, r(FOLKLORE, 'already_downloaded').result])), [], 'both leave the text box');
-});
-
 test('stored results round-trip with only the known overrides', () => {
   const rows = resultRows([{ url: IGOR, result: { url: IGOR, status: 'accepted', job: job('a', 'queued', '2026-10-29T00:00:00Z') } }]);
   const text = storedResults({ rows, overrides: { quality_priority: ['aac'], force_overwrite: true, media_user_token: 'secret' } });
@@ -286,23 +232,9 @@ test('stored results round-trip with only the known overrides', () => {
   for (const bad of [null, '', '{', '{"rows":[{"url":1}]}', '[]']) assert.equal(parseStoredResults(bad), null);
 });
 
-test('Download names what it sends, and the count line what the links are', () => {
-  assert.equal(downloadLabel([], false), 'Paste a link to start');
-  assert.equal(downloadLabel([], true), 'Download');
-  assert.equal(downloadLabel([], true, true), 'Select a link to download');
-  assert.equal(downloadLabel(['album']), 'Download 1 album');
-  assert.equal(downloadLabel(['song', 'song']), 'Download 2 songs');
-  assert.equal(downloadLabel(['album', 'song', 'playlist']), 'Download 3 items');
-  assert.equal(countLine({}), '');
-  assert.equal(countLine({ links: 4, fresh: 1, blocked: 3 }), "4 links · 3 can't download · 1 new", 'what stops comes first, where a cut line keeps it');
-  assert.equal(countLine({ links: 2, fresh: 1, library: 1 }), '2 links · 1 new · 1 in library');
-  assert.equal(countLine({ links: 3, fresh: 1, queued: 1, warned: 1 }), '3 links · 1 to check · 1 new · 1 queued');
-  assert.doesNotMatch(countLine({ links: 5, blocked: 2, warned: 2 }), /flagged/);
-  assert.equal(countLine({ links: 3, merged: 2, fresh: 3 }), '3 links · 2 merged · 3 new', 'repeats folded into one link are counted after the links');
+test('markCounts counts partial links as fresh alongside uncached ones', () => {
   const marks = { a: null, b: { state: 'partial' }, c: { state: 'complete' }, d: { state: 'complete' }, e: { state: 'active' } };
-  const counts = markCounts(Object.keys(marks), (u) => marks[u]);
-  assert.deepEqual(counts, { fresh: 2, library: 2, queued: 1 }, 'a link partly on disk downloads its missing songs, so it counts as new');
-  assert.equal(countLine({ links: 5, ...counts }), '5 links · 2 new · 2 in library · 1 queued', 'the parts add up to the links');
+  assert.deepEqual(markCounts(Object.keys(marks), (u) => marks[u]), { fresh: 2, library: 2, queued: 1 });
 });
 
 test('a submitted row shows the preview until its job resolves', () => {

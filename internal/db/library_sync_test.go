@@ -11,6 +11,7 @@ import (
 // position 0, because "newer than the oldest remembered entry" is what makes a
 // song count as new.
 func TestLibrarySyncAnchorRoundTripPreservesOrder(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	ctx := context.Background()
 
@@ -43,6 +44,7 @@ func TestLibrarySyncAnchorRoundTripPreservesOrder(t *testing.T) {
 // Replacement is total: a shorter anchor must not leave the old tail behind,
 // or the watcher would measure against a boundary that no longer exists.
 func TestLibrarySyncAnchorReplaceDropsOldEntries(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	ctx := context.Background()
 
@@ -67,6 +69,7 @@ func TestLibrarySyncAnchorReplaceDropsOldEntries(t *testing.T) {
 }
 
 func TestLibrarySyncAnchorClearReportsCount(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	ctx := context.Background()
 
@@ -97,6 +100,7 @@ func TestLibrarySyncAnchorClearReportsCount(t *testing.T) {
 // Each account has its own anchor: replacing or clearing one leaves the
 // other's alone.
 func TestLibrarySyncAnchorIsPerAccount(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	ctx := context.Background()
 	if err := store.ReplaceLibrarySyncAnchor(ctx, "a1", []domain.LibraryAnchorEntry{{SongID: "us"}}); err != nil {

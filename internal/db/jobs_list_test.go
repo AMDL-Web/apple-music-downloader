@@ -11,6 +11,7 @@ import (
 )
 
 func TestListJobsFilterPaginationAndSort(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	ctx := context.Background()
 
@@ -127,6 +128,7 @@ func TestListJobsFilterPaginationAndSort(t *testing.T) {
 // timestamps are stored fixed-width, so ORDER BY keeps chronological order
 // across whole-second and sub-second rows.
 func TestListJobsOrdersFractionalTimes(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	ctx := context.Background()
 
@@ -173,6 +175,7 @@ func idsOf(jobs []domain.Job) []string {
 // so the list must break the tie by insert order: a batch reads in submission
 // order, and pages cut inside it neither skip nor repeat a job.
 func TestListJobsBatchSharingTimestampKeepsSubmissionOrderAcrossPages(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	ctx := context.Background()
 
@@ -234,6 +237,7 @@ func TestListJobsBatchSharingTimestampKeepsSubmissionOrderAcrossPages(t *testing
 // Current leaves out a failed run that a newer run of its record (or its
 // station link) replaced, and a run of a record that is now complete.
 func TestListJobsCurrentLeavesOutReplacedRuns(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	ctx := context.Background()
 	base := time.Date(2024, 6, 1, 12, 0, 0, 0, time.UTC)

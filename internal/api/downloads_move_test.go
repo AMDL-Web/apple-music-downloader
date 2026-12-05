@@ -76,6 +76,7 @@ func queuedNames(t *testing.T, server *Server, ids map[string]string) []string {
 }
 
 func TestMoveDownloadReordersTheQueue(t *testing.T) {
+	t.Parallel()
 	server, ids := moveServer(t)
 	if got := queuedNames(t, server, ids); !reflect.DeepEqual(got, []string{"q1", "q2", "q3"}) {
 		t.Fatalf("queue before = %v", got)
@@ -120,6 +121,7 @@ func TestMoveDownloadReordersTheQueue(t *testing.T) {
 }
 
 func TestMoveDownloadErrors(t *testing.T) {
+	t.Parallel()
 	server, ids := moveServer(t)
 	path := "/api/v1/downloads/" + ids["q2"] + "/move"
 	for _, body := range []string{`{}`, `{"to":"first","before":"` + ids["q1"] + `"}`, `{"before":"x","after":"y"}`, `{"to":"middle"}`, `{"position":"first"}`} {
@@ -149,6 +151,7 @@ func TestMoveDownloadErrors(t *testing.T) {
 // A move reaches the overview feed as one download_upserted for the moved job
 // carrying its new queue_order, and the per-job stream as job_moved.
 func TestMoveDownloadPushesTheNewOrder(t *testing.T) {
+	t.Parallel()
 	server, ids := moveServer(t)
 	ctx := context.Background()
 	cursor, err := server.store.LatestGlobalEventID(ctx)

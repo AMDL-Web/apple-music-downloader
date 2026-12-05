@@ -5,6 +5,7 @@ package widgets
 
 import (
 	"math"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -192,6 +193,7 @@ var stripeInk = ui.RGBA(255, 255, 255, 0.28)
 // capturing the bands' place would be allocated on every frame they move.
 // Drawing is on the UI thread only.
 var stripeBands struct {
+	mu    sync.Mutex
 	p     *ui.Painter
 	r     ui.Rect
 	shift float32
@@ -217,6 +219,8 @@ func (s *stripePhase) shift(now time.Time, still bool) float32 {
 // stripes draws the diagonal stripes of a running segment, shift along.
 func stripes(p *ui.Painter, r ui.Rect, radius, shift float32) {
 	s := &stripeBands
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.p, s.r, s.shift = p, r, shift
 	p.Clip(r, radius, fillStripes)
 	s.p = nil

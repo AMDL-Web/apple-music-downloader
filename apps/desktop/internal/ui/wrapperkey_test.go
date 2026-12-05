@@ -14,6 +14,7 @@ import (
 // random key and copies it; set, it shows only that it is set. The guest
 // this computer runs has no key.
 func TestWrapperKeyField(t *testing.T) {
+	t.Parallel()
 	setup := func(token string, managed bool) (*App, *fakeActions, *ui.Tester) {
 		a, act := newTestApp(remoteSettings())
 		a.GoSettings("connection")

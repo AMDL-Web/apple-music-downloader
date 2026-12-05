@@ -12,6 +12,7 @@ import (
 )
 
 func TestStageSegmentWidthsFitAndKeepEqualTrailingSegments(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		w, h, gap float32
@@ -50,6 +51,7 @@ func TestStageSegmentWidthsFitAndKeepEqualTrailingSegments(t *testing.T) {
 }
 
 func TestStageBarPartialFillDoesNotInflateNarrowSegments(t *testing.T) {
+	t.Parallel()
 	const (
 		width  = 600
 		height = 10

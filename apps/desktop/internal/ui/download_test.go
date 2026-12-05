@@ -14,6 +14,7 @@ import (
 // reset where the sheet downloads again; which choices a hit offers is
 // format.QualityChoices.
 func TestTheDownloadChoicesBecomeTheJobsOverrides(t *testing.T) {
+	t.Parallel()
 	d := downloadAsk{codecs: []string{"alac", "ec3"}, priority: []string{"alac", "ec3", "aac"}, codec: 1}
 	o := d.overrides()
 	if o == nil || !slices.Equal(*o.QualityPriority, []string{"ec3", "alac", "aac"}) {
@@ -37,10 +38,10 @@ func TestTheDownloadChoicesBecomeTheJobsOverrides(t *testing.T) {
 }
 
 func TestSearchShowsOneGroupUnderTabsAndReadsItsNextPages(t *testing.T) {
+	t.Parallel()
 	a, run := demoApp(t)
 	a.Screen = ScreenHome
-	tt := ui.NewTester(a.View, 1280, 800)
-	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt := stillTester(a.View, 1280, 800)
 	a.Store.SetOmniText("a")
 	tt.Frame()
 	run(func() bool { return a.Store.Search.Status == store.SearchReady })
@@ -81,10 +82,10 @@ func TestSearchShowsOneGroupUnderTabsAndReadsItsNextPages(t *testing.T) {
 }
 
 func TestASongInLosslessAndDolbyAsksWhichBeforeItDownloads(t *testing.T) {
+	t.Parallel()
 	a, run := demoApp(t)
 	a.Screen = ScreenHome
-	tt := ui.NewTester(a.View, 1280, 800)
-	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt := stillTester(a.View, 1280, 800)
 	// Its album's record downloaded two tracks and has no run.
 	a.Store.SetOmniText("evening rounds")
 	tt.Frame()

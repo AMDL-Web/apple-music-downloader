@@ -95,13 +95,14 @@ cover: ## Run the Go tests with coverage across packages and print a summary
 		&& { [ -z "$$GITHUB_STEP_SUMMARY" ] || echo "$$summary" >> "$$GITHUB_STEP_SUMMARY"; } \
 		|| echo "cover: no coverage summary" >&2
 
-# The race detector leaves out the desktop ui and golden packages: their code
-# runs on the one UI thread, so the detector finds little there, while it
-# slows their frame-by-frame rendering about tenfold (most of the race job's
-# time). The desktop's concurrent code, store and artwork, is still checked.
+# The race detector leaves out the desktop ui and golden packages (their code
+# runs on the one UI thread, while the detector slows their frame-by-frame
+# rendering about tenfold) and tools/repocheck (static doc/repo checks with no
+# concurrent production code, already covered by test/cover/light). The
+# desktop's concurrent code, store and artwork, is still checked.
 # A list that comes out empty fails, because an empty list would make
 # `go test` run the current directory.
-RACE_SKIP = ^amdl/apps/desktop/internal/(ui|golden)$$
+RACE_SKIP = ^amdl/(apps/desktop/internal/(ui|golden)|tools/repocheck)$$
 RACE_SHARD ?=
 
 race: ## Run the Go tests under the race detector (set RACE_SHARD=1/2, api:1/2, or other:1/2)

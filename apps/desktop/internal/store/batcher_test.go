@@ -10,6 +10,7 @@ import (
 // itself) must not return while a timer flush still holds older items it has
 // not handed over, or the older items would land after the newer post.
 func TestSSEBatcherFlushWaitsForInFlightTimerDelivery(t *testing.T) {
+	t.Parallel()
 	var (
 		mu      sync.Mutex
 		order   []string
@@ -52,6 +53,7 @@ func TestSSEBatcherFlushWaitsForInFlightTimerDelivery(t *testing.T) {
 // batch rather than delivering the transient state on a leading edge and
 // holding the replacement for one full coalesce interval.
 func TestSSEBatcherCoalescesRapidTransitionBurstIntoOneBatch(t *testing.T) {
+	t.Parallel()
 	var (
 		mu      sync.Mutex
 		batches [][]string

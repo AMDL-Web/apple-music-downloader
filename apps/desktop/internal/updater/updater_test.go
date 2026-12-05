@@ -13,6 +13,7 @@ import (
 )
 
 func TestCompareVersions(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		a, b string
 		want int
@@ -34,6 +35,7 @@ func TestCompareVersions(t *testing.T) {
 }
 
 func TestIsDevVersion(t *testing.T) {
+	t.Parallel()
 	dev := []string{"", "dev", "0.0.0", "v0.0.0", "v2.1.2-dirty", "v2.1.2-3-g601edd34", "601edd34"}
 	for _, v := range dev {
 		if !IsDevVersion(v) {
@@ -49,6 +51,7 @@ func TestIsDevVersion(t *testing.T) {
 }
 
 func TestCheckGitHubRelease(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/org/app/releases/latest":
@@ -133,6 +136,7 @@ func (h *harness) onUI(fn func(*Updater)) {
 }
 
 func TestManualCheckInstallCancelAndRestart(t *testing.T) {
+	t.Parallel()
 	var relaunched atomic.Bool
 	installStarted := make(chan struct{}, 2)
 	blockInstall := make(chan struct{})
@@ -197,6 +201,7 @@ func TestManualCheckInstallCancelAndRestart(t *testing.T) {
 }
 
 func TestAutoCheckAndAutoDownloadRespectSkippedVersion(t *testing.T) {
+	t.Parallel()
 	var installs atomic.Int32
 	h := newHarness(t, Deps{
 		Enabled:        func() bool { return true },
@@ -244,6 +249,7 @@ func TestAutoCheckAndAutoDownloadRespectSkippedVersion(t *testing.T) {
 }
 
 func TestFallbackCheckForReadOnlyInstall(t *testing.T) {
+	t.Parallel()
 	var preSeen atomic.Bool
 	h := newHarness(t, Deps{
 		Enabled:        func() bool { return false }, // e.g. Linux .deb in /opt
@@ -281,6 +287,7 @@ func TestFallbackCheckForReadOnlyInstall(t *testing.T) {
 }
 
 func TestCancelReschedulesAutomaticChecks(t *testing.T) {
+	t.Parallel()
 	var checks atomic.Int32
 	installStarted := make(chan struct{}, 1)
 	h := newHarness(t, Deps{
@@ -319,6 +326,7 @@ func TestCancelReschedulesAutomaticChecks(t *testing.T) {
 }
 
 func TestDevBuildSkipsChecksAndExplainsOnManualCheck(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t, Deps{
 		Enabled:        func() bool { return false },
 		CurrentVersion: func() string { return "dev" },

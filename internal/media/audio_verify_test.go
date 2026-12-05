@@ -18,10 +18,6 @@ import (
 
 func generateProgressiveCodecFile(t *testing.T, encoder, channels, rate, bitrate string) string {
 	t.Helper()
-	if _, err := exec.LookPath("ffmpeg"); err != nil {
-		t.Skip("ffmpeg not available")
-	}
-	path := filepath.Join(t.TempDir(), encoder+"-"+channels+"ch.m4a")
 	args := []string{
 		"-nostdin", "-y", "-v", "error",
 		"-f", "lavfi", "-i", "anoisesrc=d=3:a=0.3:r=" + rate,
@@ -31,14 +27,13 @@ func generateProgressiveCodecFile(t *testing.T, encoder, channels, rate, bitrate
 	if bitrate != "" {
 		args = append(args, "-b:a", bitrate)
 	}
-	args = append(args, "-f", "mp4", path)
-	if out, err := exec.Command("ffmpeg", args...).CombinedOutput(); err != nil {
-		t.Fatalf("generate %s (%sch): %v: %s", encoder, channels, err, out)
-	}
-	return path
+	args = append(args, "-f", "mp4")
+	key := "prog-" + encoder + "-" + channels + "-" + rate + "-" + bitrate
+	return writeCachedFFmpegFixture(t, key, encoder+"-"+channels+"ch.m4a", args...)
 }
 
 func TestQuickIntegrityPureGoDolbyAC3AndEAC3(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name     string
 		encoder  string
@@ -60,6 +55,7 @@ func TestQuickIntegrityPureGoDolbyAC3AndEAC3(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			path := generateProgressiveCodecFile(t, tc.encoder, tc.channels, tc.rate, tc.bitrate)
 			if err := proc.checkIntegrityQuick(context.Background(), path); err != nil {
 				t.Fatalf("clean %s failed pure-Go quick check: %v", tc.name, err)
@@ -104,6 +100,7 @@ func TestQuickIntegrityPureGoDolbyAC3AndEAC3(t *testing.T) {
 }
 
 func TestVerifyAACPacketSyntacticChecks(t *testing.T) {
+	t.Parallel()
 	// Generate real mono, stereo, and 5.1 AAC files and ensure every single packet passes.
 	cfg := config.Default()
 	cfg.Tools.FFmpeg = "amdl-no-such-ffmpeg"
@@ -119,6 +116,7 @@ func TestVerifyAACPacketSyntacticChecks(t *testing.T) {
 		{"5.1", "6", "384k"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			path := generateProgressiveCodecFile(t, "aac", tc.channels, "48000", tc.bitrate)
 			if err := proc.checkIntegrityQuick(context.Background(), path); err != nil {
 				t.Fatalf("clean %s AAC failed quick check without ffmpeg: %v", tc.name, err)
@@ -166,6 +164,7 @@ func TestVerifyAACPacketSyntacticChecks(t *testing.T) {
 }
 
 func TestProgressiveMuxInlineVerifyAndPlausibilityForAACAndDolby(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not available")
 	}
@@ -183,6 +182,7 @@ func TestProgressiveMuxInlineVerifyAndPlausibilityForAACAndDolby(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			plain := generateFragmentedAudio(t, tc.encoder, tc.movflags, "2", "500000")
 
 			// 1. Clean stream verifies inline with zero ffmpeg, and stale key is refreshed via plausibility!

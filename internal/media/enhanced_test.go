@@ -19,6 +19,7 @@ import (
 )
 
 func TestSelectEnhancedMediaDoesNotDownloadEncryptedMedia(t *testing.T) {
+	t.Parallel()
 	var masterHits atomic.Int32
 	var mediaPlaylistHits atomic.Int32
 	var encryptedMediaHits atomic.Int32
@@ -114,6 +115,7 @@ func TestSelectEnhancedMediaDoesNotDownloadEncryptedMedia(t *testing.T) {
 }
 
 func TestEnhancedKeySourceFallbackAndFresh(t *testing.T) {
+	t.Parallel()
 	var (
 		gotURIs     []string
 		invalidated []string

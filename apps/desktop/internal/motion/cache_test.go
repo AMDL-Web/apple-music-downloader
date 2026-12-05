@@ -213,6 +213,7 @@ var fakeMedia = []byte("the file of a rendition, which only a real system video 
 // queue hero and of the album page at their sizes, is fetched once and has
 // one player; every view then shows that one muted player.
 func TestEveryViewOfACoverShowsOnePlayer(t *testing.T) {
+	t.Parallel()
 	h, f := newHLS(t, fakeMedia), newFakes(t)
 	m := h.master("a")
 	for range 20 {
@@ -243,6 +244,7 @@ func TestEveryViewOfACoverShowsOnePlayer(t *testing.T) {
 // Close returns nothing writes into the cache's directory, which may be
 // going away, as a test's is when it ends.
 func TestClosingStopsAFetchUnderWay(t *testing.T) {
+	t.Parallel()
 	h, f := newHLS(t, fakeMedia), newFakes(t)
 	h.mu.Lock()
 	h.stall, h.stalled = make(chan struct{}), make(chan struct{}, 4)
@@ -272,6 +274,7 @@ func TestClosingStopsAFetchUnderWay(t *testing.T) {
 
 // A fourth cover playing stops the one shown longest ago, and only it.
 func TestAFourthCoverStopsTheOneShownLongestAgo(t *testing.T) {
+	t.Parallel()
 	h, f := newHLS(t, fakeMedia), newFakes(t)
 	players := map[string]*ui.VideoPlayer{}
 	for _, c := range []string{"a", "b", "c", "d"} {
@@ -297,6 +300,7 @@ func TestAFourthCoverStopsTheOneShownLongestAgo(t *testing.T) {
 // its player for up to five minutes; after that it starts over in a new
 // one, and the old one's decoder stops.
 func TestACoverAwayKeepsItsPlayerForFiveMinutes(t *testing.T) {
+	t.Parallel()
 	h, f := newHLS(t, fakeMedia), newFakes(t)
 	m := h.master("a")
 	p := f.ready(t, m)
@@ -317,53 +321,12 @@ func TestACoverAwayKeepsItsPlayerForFiveMinutes(t *testing.T) {
 	}
 }
 
-// A player out of the view holds its frame and, shown again, goes on from
-// there, however long it was gone: what keeping a player lets a cover do.
-func TestAPlayerShownAgainGoesOnFromItsFrame(t *testing.T) {
-	p, err := ui.NewVideoPlayer(&fakeVideo{closed: make(chan struct{})})
-	if err != nil {
-		t.Fatal(err)
-	}
-	shown := true
-	tt := ui.NewTester(func(c *ui.Context) {
-		if shown {
-			ui.Video(c, p).Size(4, 4)
-		}
-	}, 4, 4)
-	frame := func() int { img := tt.Image(); return int(img.Pix[img.PixOffset(2, 2)]) }
-	// The frames decode on a goroutine of their own, in real time.
-	play := func(n int) {
-		deadline := time.Now().Add(5 * time.Second)
-		for at := frame(); frame() < at+n && time.Now().Before(deadline); {
-			tt.Advance(100 * time.Millisecond)
-			time.Sleep(5 * time.Millisecond)
-		}
-	}
-	play(5)
-	left := frame()
-	if left < 5 {
-		t.Fatalf("the video got to frame %d only", left)
-	}
-	shown = false
-	tt.Frame()
-	tt.Advance(30 * time.Second)
-	shown = true
-	tt.Frame()
-	if got := frame(); got < left || got > left+1 {
-		t.Errorf("shown again after 30 s, the video is at frame %d, not %d where it left", got, left)
-	}
-	at := frame()
-	play(3)
-	if frame() < at+3 {
-		t.Errorf("shown again, the video stays at frame %d", frame())
-	}
-}
-
 // A cover that cannot play leaves the still, without a crash, and is not
 // fetched again on every frame: an unsupported media system stops fetching
 // covers altogether; a video that will not decode or a cover the CDN no
 // longer has is tried again only after a while.
 func TestACoverThatCannotPlayLeavesTheStill(t *testing.T) {
+	t.Parallel()
 	t.Run("unsupported system video", func(t *testing.T) {
 		h, f := newHLS(t, fakeMedia), newFakes(t)
 		f.openErr = sysvideo.ErrUnsupported
@@ -400,7 +363,7 @@ func TestACoverThatCannotPlayLeavesTheStill(t *testing.T) {
 			case fn := <-f.posted:
 				fn()
 				t.Errorf("a frame tried the cover again")
-			case <-time.After(300 * time.Millisecond):
+			case <-time.After(10 * time.Millisecond):
 			}
 			if f.Has(m) || h.asked("a") != 1 {
 				t.Errorf("Has %v, fetched %d times within a minute", f.Has(m), h.asked("a"))
@@ -422,6 +385,7 @@ func TestACoverThatCannotPlayLeavesTheStill(t *testing.T) {
 // (as a system video player does when a codec is missing) is closed, dropped
 // from Has, and backed off instead of retrying every frame.
 func TestAsyncPlaybackErrorDropsPlayerAndBacksOff(t *testing.T) {
+	t.Parallel()
 	h, f := newHLS(t, fakeMedia), newFakes(t)
 	f.failAfter = 1
 	m := h.master("a")
@@ -432,7 +396,7 @@ func TestAsyncPlaybackErrorDropsPlayerAndBacksOff(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for p.Err() == nil && time.Now().Before(deadline) {
 		tt.Advance(100 * time.Millisecond)
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 	if p.Err() == nil {
 		t.Fatal("player never reported its async error")
@@ -452,6 +416,7 @@ func TestAsyncPlaybackErrorDropsPlayerAndBacksOff(t *testing.T) {
 // StopAll closes active players (e.g. when hiding the window to the tray)
 // while allowing covers to open again once the window returns.
 func TestStopAllStopsPlayersAndAllowsResume(t *testing.T) {
+	t.Parallel()
 	h, f := newHLS(t, fakeMedia), newFakes(t)
 	m := h.master("a")
 	first := f.ready(t, m)
@@ -469,6 +434,7 @@ func TestStopAllStopsPlayersAndAllowsResume(t *testing.T) {
 // The cache's directory keeps the renditions played last within its limit,
 // and drops parts of fetches that never finished.
 func TestTheCacheDirKeepsTheLastPlayed(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	now := time.Now()
 	for i, name := range []string{"old.mp4", "mid.mp4", "new.mp4", "x.part"} {

@@ -2,12 +2,12 @@ package ui
 
 import (
 	"testing"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 )
 
 func TestHeroColorsAndBackdropKeepContrastAcrossBrightAndDarkCovers(t *testing.T) {
+	t.Parallel()
 	bright := ParsePalette("ffffff", "121214", "161211", "414243", "454140")
 	midGrey := ParsePalette("a4a0a0", "b4b4b4", "a8a8a8", "909090", "808080")
 	yellow := ParsePalette("f5d042", "181508", "2b2610", "453e1e", "5e552c")
@@ -74,6 +74,7 @@ func TestHeroColorsAndBackdropKeepContrastAcrossBrightAndDarkCovers(t *testing.T
 }
 
 func TestRenderedBrightAndDarkBackdropsStayReadable(t *testing.T) {
+	t.Parallel()
 	bright := ParsePalette("ffffff", "121214", "161211", "414243", "454140")
 	black := ParsePalette("000000", "ffffff", "dcdcdc", "b5b5b5", "909090")
 
@@ -88,11 +89,11 @@ func TestRenderedBrightAndDarkBackdropsStayReadable(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			b := paletteBackdrop(tc.k, tc.pal, false)
 			hc := heroColorsFor(tc.pal, tc.k)
-			tt := ui.NewTester(func(c *ui.Context) {
+			tt := stillTester(func(c *ui.Context) {
 				ui.Box(c).Fill().Background(tc.k.Ground).Children(func() { b.Show(c) })
 			}, 1050, 420)
 			tt.SetScale(1)
-			tt.Advance(time.Second)
+			tt.Frame()
 			img := tt.Image()
 
 			// Sample across the back button (top-left), LightDisc, gap, and DeepDisc.
@@ -116,6 +117,7 @@ func TestRenderedBrightAndDarkBackdropsStayReadable(t *testing.T) {
 }
 
 func TestPanelNowGradientContrastAcrossBrightAndDarkCovers(t *testing.T) {
+	t.Parallel()
 	bright := ParsePalette("ffffff", "121214", "161211", "414243", "454140")
 	black := ParsePalette("000000", "ffffff", "dcdcdc", "b5b5b5", "909090")
 	for _, tc := range []struct {
@@ -144,6 +146,7 @@ func TestPanelNowGradientContrastAcrossBrightAndDarkCovers(t *testing.T) {
 }
 
 func TestTranslucentTextAndTransparentBackdrop(t *testing.T) {
+	t.Parallel()
 	// Translucent light text that fails 4.5:1 once composited over the dark ground
 	// must fall back to the theme's opaque foreground color.
 	faint := DarkTokens.Fg.Alpha(0.35)

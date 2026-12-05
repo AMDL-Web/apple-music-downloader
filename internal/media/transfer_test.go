@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,18 +12,21 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"amdl/internal/limits"
 )
 
 func TestReadAllLimitedRejectsOverflow(t *testing.T) {
+	t.Parallel()
 	if _, err := readAllLimited(strings.NewReader("12345"), 4); err == nil {
 		t.Fatal("readAllLimited accepted a response larger than its limit")
 	}
 }
 
 func TestDownloadBytesRejectsOversizedContentLengthBeforeReading(t *testing.T) {
+	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Length", strconv.FormatInt(maxInMemoryMediaBytes+1, 10))
 		w.WriteHeader(http.StatusOK)
@@ -37,6 +41,7 @@ func TestDownloadBytesRejectsOversizedContentLengthBeforeReading(t *testing.T) {
 // AAC-LC leaves retries to its caller: an interrupted body fails the request
 // instead of reconnecting with Range.
 func TestDownloadBytesDoesNotReconnect(t *testing.T) {
+	t.Parallel()
 	payload := bytes.Repeat([]byte("aac-lc-memory"), 16*1024)
 	cut := 35 * 1024
 	var requests atomic.Int32
@@ -62,6 +67,7 @@ func TestDownloadBytesDoesNotReconnect(t *testing.T) {
 // A body error after the context is cancelled reports the cancellation, so
 // the AAC-LC caller stops instead of retrying a reset connection.
 func TestDownloadBytesReportsCancellationOverBodyError(t *testing.T) {
+	t.Parallel()
 	payload := []byte("partial bytes before cancellation")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -117,6 +123,7 @@ func (r *cancelOnEOFBody) Close() error {
 }
 
 func TestManifestRequestRetries429ThroughSharedGate(t *testing.T) {
+	t.Parallel()
 	var hits atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		if hits.Add(1) == 1 {
@@ -138,90 +145,139 @@ func TestManifestRequestRetries429ThroughSharedGate(t *testing.T) {
 	}
 }
 
-// trickleServer sends payload in small pieces with a pause between them, so the
-// whole transfer takes far longer than one pause.
-func trickleServer(t *testing.T, payload []byte, piece int, pause time.Duration) *httptest.Server {
-	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
-		w.Header().Set("ETag", `"trickle"`)
-		w.WriteHeader(http.StatusOK)
-		flusher := w.(http.Flusher)
-		for start := 0; start < len(payload); start += piece {
-			end := min(start+piece, len(payload))
-			if _, err := w.Write(payload[start:end]); err != nil {
-				return
-			}
-			flusher.Flush()
-			select {
-			case <-time.After(pause):
-			case <-r.Context().Done():
-				return
-			}
-		}
-	}))
-	t.Cleanup(server.Close)
-	return server
+// trickleBody delivers payload in pieces with a virtual-clock pause between
+// them, respecting the request context so synctest bubbles advance cleanly.
+type trickleBody struct {
+	ctx     context.Context
+	payload []byte
+	piece   int
+	pause   time.Duration
+	offset  int
 }
 
-// stallServer sends the first half of payload and then nothing until the
-// client gives up.
-func stallServer(t *testing.T, payload []byte) *httptest.Server {
-	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(payload[:len(payload)/2])
-		w.(http.Flusher).Flush()
+func (b *trickleBody) Read(p []byte) (int, error) {
+	if b.offset >= len(b.payload) {
+		return 0, io.EOF
+	}
+	if b.offset > 0 && b.pause > 0 {
+		timer := time.NewTimer(b.pause)
 		select {
-		case <-r.Context().Done():
-		case <-time.After(10 * time.Second):
+		case <-timer.C:
+		case <-b.ctx.Done():
+			timer.Stop()
+			return 0, b.ctx.Err()
 		}
-	}))
-	t.Cleanup(server.Close)
-	return server
+	}
+	end := min(b.offset+b.piece, len(b.payload))
+	n := copy(p, b.payload[b.offset:end])
+	b.offset += n
+	return n, nil
+}
+
+func (b *trickleBody) Close() error { return nil }
+
+func trickleClient(payload []byte, piece int, pause time.Duration) *http.Client {
+	return &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode:    http.StatusOK,
+			Status:        "200 OK",
+			ContentLength: int64(len(payload)),
+			Header: http.Header{
+				"Content-Length": {strconv.Itoa(len(payload))},
+				"ETag":           {`"trickle"`},
+			},
+			Body:    &trickleBody{ctx: req.Context(), payload: payload, piece: piece, pause: pause},
+			Request: req,
+		}, nil
+	})}
+}
+
+// stallBody delivers the first half of payload and then blocks until reqCtx is
+// cancelled by the stall watchdog.
+type stallBody struct {
+	ctx   context.Context
+	first []byte
+	sent  bool
+}
+
+func (b *stallBody) Read(p []byte) (int, error) {
+	if !b.sent {
+		n := copy(p, b.first)
+		b.first = b.first[n:]
+		if len(b.first) == 0 {
+			b.sent = true
+		}
+		return n, nil
+	}
+	<-b.ctx.Done()
+	return 0, b.ctx.Err()
+}
+
+func (b *stallBody) Close() error { return nil }
+
+func stallClient(payload []byte) *http.Client {
+	return &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode:    http.StatusOK,
+			Status:        "200 OK",
+			ContentLength: int64(len(payload)),
+			Header:        http.Header{"Content-Length": {strconv.Itoa(len(payload))}},
+			Body:          &stallBody{ctx: req.Context(), first: payload[:len(payload)/2]},
+			Request:       req,
+		}, nil
+	})}
 }
 
 // A slow transfer that keeps delivering bytes must finish however long it
 // takes in total: only a gap longer than the stall timeout ends it.
 func TestMediaTransferSurvivesSlowSteadyLink(t *testing.T) {
+	t.Parallel()
 	payload := bytes.Repeat([]byte("slow-hi-res-track"), 400) // 6800 bytes
 	const stall = 150 * time.Millisecond
-	// 17 pieces 40 ms apart: about 0.7 s in total, several stall windows.
-	server := trickleServer(t, payload, 400, 40*time.Millisecond)
+	// 17 pieces 40 ms apart: 640 ms of virtual time, several stall windows.
+	client := trickleClient(payload, 400, 40*time.Millisecond)
+	const url = "https://cdn.example.test/trickle"
 
 	t.Run("memory", func(t *testing.T) {
-		start := time.Now()
-		got, err := downloadToMemory(context.Background(), server.Client(), server.URL, stall, nil)
-		if err != nil {
-			t.Fatalf("slow transfer failed: %v", err)
-		}
-		if !bytes.Equal(got, payload) {
-			t.Fatalf("downloaded %d bytes, want %d", len(got), len(payload))
-		}
-		if elapsed := time.Since(start); elapsed < 3*stall {
-			t.Fatalf("transfer took %v, want it to outlast several stall windows", elapsed)
-		}
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			got, err := downloadToMemory(context.Background(), client, url, stall, nil)
+			if err != nil {
+				t.Fatalf("slow transfer failed: %v", err)
+			}
+			if !bytes.Equal(got, payload) {
+				t.Fatalf("downloaded %d bytes, want %d", len(got), len(payload))
+			}
+			if elapsed := time.Since(start); elapsed < 3*stall {
+				t.Fatalf("transfer took %v, want it to outlast several stall windows", elapsed)
+			}
+		})
 	})
 	t.Run("checkpoint", func(t *testing.T) {
-		path, err := downloadToCheckpoint(context.Background(), server.Client(), server.URL, t.TempDir(), "job-slow", "out.m4a", stall, nil)
-		if err != nil {
-			t.Fatalf("slow transfer failed: %v", err)
-		}
-		got, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(got, payload) {
-			t.Fatalf("checkpoint holds %d bytes, want %d", len(got), len(payload))
-		}
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			path, err := downloadToCheckpoint(context.Background(), client, url, t.TempDir(), "job-slow", "out.m4a", stall, nil)
+			if err != nil {
+				t.Fatalf("slow transfer failed: %v", err)
+			}
+			got, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, payload) {
+				t.Fatalf("checkpoint holds %d bytes, want %d", len(got), len(payload))
+			}
+		})
 	})
 }
 
 func TestMediaTransferFailsClearlyWhenTheBodyStalls(t *testing.T) {
+	t.Parallel()
 	payload := bytes.Repeat([]byte("x"), 64*1024)
 	const stall = 100 * time.Millisecond
-	server := stallServer(t, payload)
+	client := stallClient(payload)
+	const url = "https://cdn.example.test/stall"
 
 	check := func(t *testing.T, err error, elapsed time.Duration) {
 		t.Helper()
@@ -236,26 +292,33 @@ func TestMediaTransferFailsClearlyWhenTheBodyStalls(t *testing.T) {
 		}
 	}
 	t.Run("memory", func(t *testing.T) {
-		start := time.Now()
-		_, err := downloadToMemory(context.Background(), server.Client(), server.URL, stall, nil)
-		check(t, err, time.Since(start))
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			_, err := downloadToMemory(context.Background(), client, url, stall, nil)
+			check(t, err, time.Since(start))
+		})
 	})
 	t.Run("checkpoint keeps the partial bytes", func(t *testing.T) {
-		dir := t.TempDir()
-		start := time.Now()
-		_, err := downloadToCheckpoint(context.Background(), server.Client(), server.URL, dir, "job-stall", "out.m4a", stall, nil)
-		check(t, err, time.Since(start))
-		path, _ := resumableDownloadPaths(dir, "job-stall", "out.m4a")
-		info, statErr := os.Stat(path)
-		if statErr != nil || info.Size() != int64(len(payload)/2) {
-			t.Fatalf("checkpoint after stall: size %v, err %v; want the %d bytes received", info, statErr, len(payload)/2)
-		}
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			dir := t.TempDir()
+			start := time.Now()
+			_, err := downloadToCheckpoint(context.Background(), client, url, dir, "job-stall", "out.m4a", stall, nil)
+			check(t, err, time.Since(start))
+			path, _ := resumableDownloadPaths(dir, "job-stall", "out.m4a")
+			info, statErr := os.Stat(path)
+			if statErr != nil || info.Size() != int64(len(payload)/2) {
+				t.Fatalf("checkpoint after stall: size %v, err %v; want the %d bytes received", info, statErr, len(payload)/2)
+			}
+		})
 	})
 }
 
 // The media client must not bound the whole request: http.Client.Timeout also
 // covers reading the body, which a large track on a slow link outlasts.
 func TestMediaHTTPClientBoundsConnectionNotTransfer(t *testing.T) {
+	t.Parallel()
 	client := newHTTPClient()
 	if client.Timeout != 0 {
 		t.Fatalf("media client Timeout = %v, want none", client.Timeout)
@@ -281,6 +344,7 @@ func TestMediaHTTPClientBoundsConnectionNotTransfer(t *testing.T) {
 // Playlists keep a whole-request bound, applied on a copy so the shared media
 // client is not changed.
 func TestDownloadTextBoundsTheRequestWithoutChangingTheClient(t *testing.T) {
+	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("#EXTM3U\n"))
 	}))

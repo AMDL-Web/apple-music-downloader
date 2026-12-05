@@ -13,6 +13,7 @@ import (
 )
 
 func TestLogoutDialogKeepsInputWhileTyping(t *testing.T) {
+	t.Parallel()
 	a, _ := newTestApp(mode.Settings{Mode: mode.Standalone})
 	a.Store.Server.Read = time.Now()
 	a.Store.Server.Wrapper = &client.WrapperStatus{Ready: true, LoggedIn: true, LoginSupported: true}
@@ -42,6 +43,7 @@ func TestLogoutDialogKeepsInputWhileTyping(t *testing.T) {
 }
 
 func TestGoSettingsStatusScrollsBackToTop(t *testing.T) {
+	t.Parallel()
 	a, _ := newTestApp(remoteSettings())
 	a.Store.Server.Read = time.Now()
 	a.GoSettings("connection")
@@ -65,6 +67,7 @@ func TestGoSettingsStatusScrollsBackToTop(t *testing.T) {
 }
 
 func TestAppleSongsShowDownloadedStateAndEmptyLinkNote(t *testing.T) {
+	t.Parallel()
 	a, _ := newTestApp(remoteSettings())
 	a.Screen = ScreenLibrary
 	a.lib.apple = 1
@@ -106,6 +109,7 @@ func TestAppleSongsShowDownloadedStateAndEmptyLinkNote(t *testing.T) {
 }
 
 func TestFailedLinkCardsShowURLAndDockSeparatesFailed(t *testing.T) {
+	t.Parallel()
 	a, _ := newTestApp(remoteSettings())
 	a.Screen = ScreenHome
 	a.Store.Omni.Text = "links"
@@ -127,6 +131,7 @@ func TestFailedLinkCardsShowURLAndDockSeparatesFailed(t *testing.T) {
 }
 
 func TestFollowUpRunUsesFullAlbumTrackCount(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	a, _ := newTestApp(remoteSettings())
 	j := &store.Job{Job: domain.Job{
@@ -166,6 +171,7 @@ func TestFollowUpRunUsesFullAlbumTrackCount(t *testing.T) {
 }
 
 func TestQueueActiveHeaderAndNoDeadCmdSelect(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	a, _ := newTestApp(mode.Settings{Mode: mode.Remote, RemoteURL: "http://example"})
 	a.Store.ApplySnapshot(client.DownloadList{

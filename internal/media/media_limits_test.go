@@ -28,6 +28,7 @@ import (
 )
 
 func TestDownloadPublishesWaitingUntilGlobalPermitIsGranted(t *testing.T) {
+	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("media"))
 	}))
@@ -99,6 +100,7 @@ func TestDownloadPublishesWaitingUntilGlobalPermitIsGranted(t *testing.T) {
 }
 
 func TestMediaDownloadLimitSharedAcrossJobClones(t *testing.T) {
+	t.Parallel()
 	entered := make(chan struct{}, 2)
 	allow := make(chan struct{}, 2)
 	var active, peak atomic.Int32
@@ -166,6 +168,7 @@ func TestMediaDownloadLimitSharedAcrossJobClones(t *testing.T) {
 }
 
 func TestMediaInFlightBackpressureAndDownloadFailureRelease(t *testing.T) {
+	t.Parallel()
 	var hits atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		n := hits.Add(1)
@@ -253,6 +256,7 @@ func minimalFragmentedMP4(t *testing.T) []byte {
 }
 
 func TestDecryptLimitIsGlobalAndCanceledWaiterDoesNotEnter(t *testing.T) {
+	t.Parallel()
 	cfg := config.Default()
 	cfg.Download.TempDir = t.TempDir()
 	if runtime.GOOS != "windows" {
@@ -318,6 +322,7 @@ func TestDecryptLimitIsGlobalAndCanceledWaiterDoesNotEnter(t *testing.T) {
 // its media downloads, and a track whose keys are not in yet waits in
 // waiting_decrypt without a decrypt slot instead of showing as decrypting.
 func TestKeysAreFetchedDuringTheDownloadAndAwaitedBeforeDecrypting(t *testing.T) {
+	t.Parallel()
 	releaseMedia, testDone := make(chan struct{}), make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
@@ -466,6 +471,7 @@ func noStage(domain.ItemStatus, string, func(*domain.ItemProgress)) {}
 // long playlist does not queue a prefetch for every track at once, where the
 // late ones would run out their wait for a playback permit.
 func TestKeyPrefetchWaitsForAnInFlightPermit(t *testing.T) {
+	t.Parallel()
 	server := hlsServer(t, map[string]string{"/": "media"}, nil)
 	synctestKeyPrefetchWaitsForAnInFlightPermit(t, server.URL)
 }
@@ -512,6 +518,7 @@ func synctestKeyPrefetchWaitsForAnInFlightPermit(t *testing.T, mediaURL string) 
 // that needs the same keys does not ask again: asking again would put the key
 // at the back of the wrapper's queue.
 func TestKeyPrefetchOutlivesAFailedTransfer(t *testing.T) {
+	t.Parallel()
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if requests.Add(1) == 1 {
@@ -555,6 +562,7 @@ func TestKeyPrefetchOutlivesAFailedTransfer(t *testing.T) {
 // A prefetch that fails is logged, so a key the wrapper keeps refusing shows
 // up before the decrypt stage asks for it again.
 func TestFailedKeyPrefetchIsLogged(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		rec := &prefetchRecorder{fail: fmt.Errorf("wrapper refused the key")}
 		var logs syncBuffer
@@ -572,6 +580,7 @@ func TestFailedKeyPrefetchIsLogged(t *testing.T) {
 // A retry after a failed prefetch prefetches again: the failure dropped the
 // key from the cache, so otherwise the decrypt stage would queue for it anew.
 func TestFailedKeyPrefetchStartsAgainOnRetry(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		rec := &prefetchRecorder{fail: fmt.Errorf("wrapper refused the key")}
 		d := newTestDownloader(&Downloader{cfg: config.Default(), wrapper: rec.wrapper()})
@@ -600,6 +609,7 @@ func waitForPrefetches(t *testing.T, rec *prefetchRecorder, n int) {
 // Uncontended tracks with pre-warmed keys must not emit spurious
 // waiting_download or waiting_decrypt transitions between active stages.
 func TestUncontendedStagesSkipWaitingTransitions(t *testing.T) {
+	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("media"))
 	}))

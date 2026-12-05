@@ -3,12 +3,12 @@ package jobs
 import (
 	"context"
 	"log/slog"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"amdl/internal/db"
+	"amdl/internal/db/dbtest"
 	"amdl/internal/domain"
 	"amdl/internal/events"
 )
@@ -50,11 +50,7 @@ func (keyedProcessor) ProcessJob(context.Context, domain.Job, Reporter) error {
 
 func newTestManager(t *testing.T) *Manager {
 	t.Helper()
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { store.Close() })
+	store := dbtest.Open(t)
 	return NewManager(store, events.NewHub(), keyedProcessor{}, 1, slog.Default())
 }
 

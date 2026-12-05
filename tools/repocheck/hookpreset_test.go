@@ -20,6 +20,7 @@ import (
 //   - Every non-singleton preset group in hookpreset.Presets() lays out without
 //     an orphan trailing item (count%cols != 1, e.g. 2+2 instead of 3+1).
 func TestHookPresetGridBalanceAndParity(t *testing.T) {
+	t.Parallel()
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)

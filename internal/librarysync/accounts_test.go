@@ -42,6 +42,7 @@ func (s perAccountStore) ClearLibrarySyncAnchor(ctx context.Context, id string) 
 // and anchor, and its albums are pinned to the storefront its library links
 // name; the status lists every account.
 func TestEachEnabledAccountSyncsWithItsOwnTokenAndPin(t *testing.T) {
+	t.Parallel()
 	songs, catalog := library(anchorSize+2, nil)
 	for album, url := range catalog {
 		catalog[album] = strings.Replace(url, "/cn/", "/jp/", 1)

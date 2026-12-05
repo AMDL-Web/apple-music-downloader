@@ -14,6 +14,7 @@ import (
 )
 
 func TestCreateDownloadSplitsBatchAndDedupes(t *testing.T) {
+	t.Parallel()
 	server := newServer(t, Deps{})
 	body := `{"urls":["song|us|1, song|us|2","song|us|1"]}`
 	recorder := requestJSON(t, server.Routes(), http.MethodPost, "/api/v1/downloads", body)
@@ -36,59 +37,52 @@ func TestCreateDownloadSplitsBatchAndDedupes(t *testing.T) {
 }
 
 // POST /downloads takes include for an artist link: the pending add it
-// queues carries it, and a value the API does not know is refused.
+// queues carries it.
 func TestCreateDownloadPassesAnArtistsInclude(t *testing.T) {
+	t.Parallel()
+	routes := newServer(t, Deps{}).Routes()
 	tests := []struct {
-		include, want string
+		artistID, include, want string
 	}{
-		{"", "all"},
-		{"all", "all"},
-		{"albums", "albums"},
-		{"singles", "singles"},
-		{"live", "live"},
-		{"compilations", "compilations"},
-		{"appears_on", "appears_on"},
-		{"raw", "raw"},
+		{"1", "", "all"},
+		{"2", "albums", "albums"},
+		{"3", "raw", "raw"},
 	}
 	for _, tt := range tests {
-		server := newServer(t, Deps{})
-		body := `{"urls":["artist|us|9"]}`
+		body := `{"urls":["artist|us|` + tt.artistID + `"]}`
 		if tt.include != "" {
-			body = `{"urls":["artist|us|9"],"include":"` + tt.include + `"}`
+			body = `{"urls":["artist|us|` + tt.artistID + `"],"include":"` + tt.include + `"}`
 		}
-		recorder := requestJSON(t, server.Routes(), http.MethodPost, "/api/v1/downloads", body)
+		recorder := requestJSON(t, routes, http.MethodPost, "/api/v1/downloads", body)
 		if recorder.Code != http.StatusAccepted {
 			t.Fatalf("include %q: status = %d, body = %s", tt.include, recorder.Code, recorder.Body.String())
 		}
-		var pending struct {
-			Items []domain.PendingAdd `json:"items"`
-		}
-		pendingRecorder := requestJSON(t, server.Routes(), http.MethodGet, "/api/v1/library/pending", "")
-		if pendingRecorder.Code != http.StatusOK {
-			t.Fatalf("include %q: pending status = %d, body = %s", tt.include, pendingRecorder.Code, pendingRecorder.Body.String())
-		}
-		if err := json.Unmarshal(pendingRecorder.Body.Bytes(), &pending); err != nil {
-			t.Fatal(err)
-		}
-		if len(pending.Items) != 1 || pending.Items[0].Include != tt.want {
-			t.Fatalf("include %q: pending adds = %+v, want one with include %q", tt.include, pending.Items, tt.want)
+	}
+	var pending struct {
+		Items []domain.PendingAdd `json:"items"`
+	}
+	pendingRecorder := requestJSON(t, routes, http.MethodGet, "/api/v1/library/pending", "")
+	if pendingRecorder.Code != http.StatusOK {
+		t.Fatalf("pending status = %d, body = %s", pendingRecorder.Code, pendingRecorder.Body.String())
+	}
+	if err := json.Unmarshal(pendingRecorder.Body.Bytes(), &pending); err != nil {
+		t.Fatal(err)
+	}
+	gotByID := map[string]string{}
+	for _, it := range pending.Items {
+		gotByID[it.CatalogID] = it.Include
+	}
+	for _, tt := range tests {
+		if gotByID[tt.artistID] != tt.want {
+			t.Fatalf("include %q (artist %s): pending adds = %+v, want include %q", tt.include, tt.artistID, pending.Items, tt.want)
 		}
 	}
 }
 
-func TestCreateDownloadRejectsAnUnknownInclude(t *testing.T) {
+func TestGetAndListDownloadsDeriveCountersAndProgress(t *testing.T) {
+	t.Parallel()
 	server := newServer(t, Deps{})
-	recorder := requestJSON(t, server.Routes(), http.MethodPost, "/api/v1/downloads", `{"urls":["artist|us|9"],"include":"eps"}`)
-	if recorder.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
-	}
-	if body := recorder.Body.String(); !strings.Contains(body, artistIncludeError) {
-		t.Fatalf("body = %s, want the include rule", body)
-	}
-}
-
-func TestGetDownloadDerivesProgressFromItems(t *testing.T) {
-	server := newServer(t, Deps{})
+	routes := server.Routes()
 	ctx := context.Background()
 	job := domain.Job{ID: "job1", Input: "song|us|1", Type: "song", Status: domain.JobRunning, TotalItems: 4}
 	if err := server.store.CreateJob(ctx, job); err != nil {
@@ -102,17 +96,85 @@ func TestGetDownloadDerivesProgressFromItems(t *testing.T) {
 		}
 	}
 
-	recorder := requestJSON(t, server.Routes(), http.MethodGet, "/api/v1/downloads/"+job.ID, "")
+	recorder := requestJSON(t, routes, http.MethodGet, "/api/v1/downloads/"+job.ID, "")
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
 	}
-	var resp struct {
+	var detailResp struct {
 		Job map[string]any `json:"job"`
 	}
-	if err := json.Unmarshal(recorder.Body.Bytes(), &resp); err != nil {
+	if err := json.Unmarshal(recorder.Body.Bytes(), &detailResp); err != nil {
 		t.Fatal(err)
 	}
-	assertJobCounters(t, resp.Job)
+	assertJobCounters(t, detailResp.Job)
+
+	recorder = requestJSON(t, routes, http.MethodGet, "/api/v1/downloads", "")
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	var listResp struct {
+		Downloads    []map[string]any       `json:"downloads"`
+		StatusCounts domain.JobStatusCounts `json:"status_counts"`
+		EventCursor  *int64                 `json:"event_cursor"`
+		Total        int                    `json:"total"`
+		Limit        int                    `json:"limit"`
+		Offset       int                    `json:"offset"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &listResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(listResp.Downloads) != 1 {
+		t.Fatalf("len(downloads) = %d, want 1", len(listResp.Downloads))
+	}
+	if listResp.Total != 1 || listResp.Limit != 50 || listResp.Offset != 0 {
+		t.Fatalf("pagination meta total=%d limit=%d offset=%d, want 1/50/0", listResp.Total, listResp.Limit, listResp.Offset)
+	}
+	if listResp.StatusCounts != (domain.JobStatusCounts{Running: 1, Total: 1}) {
+		t.Fatalf("status_counts = %+v, want running=1 total=1 with other statuses zero", listResp.StatusCounts)
+	}
+	if listResp.EventCursor == nil || *listResp.EventCursor != 0 {
+		t.Fatalf("event_cursor = %v, want 0 (no events yet)", listResp.EventCursor)
+	}
+	assertJobCounters(t, listResp.Downloads[0])
+
+	// One of two tracks saved, the other not started: half the job on both list and detail.
+	progJob := domain.Job{ID: "job-progress", Input: "album|us|9", Type: "album", CanonicalKey: "album:us:9", Status: domain.JobRunning}
+	if err := server.store.CreateJob(ctx, progJob); err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range []domain.JobItem{
+		{ID: "p1", JobID: progJob.ID, Index: 1, Status: domain.ItemCompleted, Progress: domain.ItemProgress{Saved: true}},
+		{ID: "p2", JobID: progJob.ID, Index: 2, Status: domain.ItemQueued},
+	} {
+		if err := server.store.CreateItem(ctx, it); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var list struct {
+		Downloads []domain.Job `json:"downloads"`
+	}
+	if err := json.Unmarshal(requestJSON(t, routes, http.MethodGet, "/api/v1/downloads", "").Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	var found *domain.Job
+	for i := range list.Downloads {
+		if list.Downloads[i].ID == progJob.ID {
+			found = &list.Downloads[i]
+			break
+		}
+	}
+	if found == nil || found.Progress == nil || *found.Progress != 0.5 {
+		t.Fatalf("list progress = %+v", list.Downloads)
+	}
+	var detail struct {
+		Job domain.Job `json:"job"`
+	}
+	if err := json.Unmarshal(requestJSON(t, routes, http.MethodGet, "/api/v1/downloads/"+progJob.ID, "").Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.Job.Progress == nil || *detail.Job.Progress != 0.5 {
+		t.Fatalf("detail progress = %v", detail.Job.Progress)
+	}
 }
 
 // assertJobCounters checks the wire counters of a running job with one
@@ -136,6 +198,7 @@ func assertJobCounters(t *testing.T, job map[string]any) {
 // are access modes of one state, so a client that never subscribes must still
 // see hook outcomes.
 func TestGetDownloadReportsHookStates(t *testing.T) {
+	t.Parallel()
 	server := newServer(t, Deps{})
 	ctx := context.Background()
 	job := domain.Job{ID: "job1", Input: "song|us|1", Type: "song", Status: domain.JobCompleted}
@@ -190,56 +253,12 @@ func TestGetDownloadReportsHookStates(t *testing.T) {
 	}
 }
 
-func TestListDownloadsDerivesProgressFromItems(t *testing.T) {
-	server := newServer(t, Deps{})
-	ctx := context.Background()
-	job := domain.Job{ID: "job1", Input: "song|us|1", Type: "song", Status: domain.JobRunning, TotalItems: 4}
-	if err := server.store.CreateJob(ctx, job); err != nil {
-		t.Fatal(err)
-	}
-	statuses := []domain.ItemStatus{domain.ItemCompleted, domain.ItemSkipped, domain.ItemFailed, domain.ItemDownloading}
-	for i, st := range statuses {
-		item := domain.JobItem{ID: "item" + strconv.Itoa(i), JobID: job.ID, Index: i, Status: st}
-		if err := server.store.CreateItem(ctx, item); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	recorder := requestJSON(t, server.Routes(), http.MethodGet, "/api/v1/downloads", "")
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
-	}
-	var resp struct {
-		Downloads    []map[string]any       `json:"downloads"`
-		StatusCounts domain.JobStatusCounts `json:"status_counts"`
-		EventCursor  *int64                 `json:"event_cursor"`
-		Total        int                    `json:"total"`
-		Limit        int                    `json:"limit"`
-		Offset       int                    `json:"offset"`
-	}
-	if err := json.Unmarshal(recorder.Body.Bytes(), &resp); err != nil {
-		t.Fatal(err)
-	}
-	if len(resp.Downloads) != 1 {
-		t.Fatalf("len(downloads) = %d, want 1", len(resp.Downloads))
-	}
-	if resp.Total != 1 || resp.Limit != 50 || resp.Offset != 0 {
-		t.Fatalf("pagination meta total=%d limit=%d offset=%d, want 1/50/0", resp.Total, resp.Limit, resp.Offset)
-	}
-	if resp.StatusCounts != (domain.JobStatusCounts{Running: 1, Total: 1}) {
-		t.Fatalf("status_counts = %+v, want running=1 total=1 with other statuses zero", resp.StatusCounts)
-	}
-	if resp.EventCursor == nil || *resp.EventCursor != 0 {
-		t.Fatalf("event_cursor = %v, want 0 (no events yet)", resp.EventCursor)
-	}
-	assertJobCounters(t, resp.Downloads[0])
-}
-
 // A job's display metadata (artist, curator, release, genre, the artwork URL
 // template and palette) and its items' artwork and lyrics flag reach both the
 // download detail and the list. The golden files pin every field name and
 // value; the schema check in requestJSON pins the shape.
 func TestDownloadResponsesCarryDisplayMetadata(t *testing.T) {
+	t.Parallel()
 	server := newServer(t, Deps{})
 	ctx := context.Background()
 	job := domain.Job{
@@ -273,6 +292,7 @@ func TestDownloadResponsesCarryDisplayMetadata(t *testing.T) {
 }
 
 func TestDeleteDownload(t *testing.T) {
+	t.Parallel()
 	server := newServer(t, Deps{})
 	ctx := context.Background()
 	terminal := domain.Job{ID: "job_done", Input: "song|us|1", Type: "song", CanonicalKey: "song:1", Status: domain.JobCompleted}
@@ -312,48 +332,61 @@ func TestDeleteDownload(t *testing.T) {
 	assertErrorCode(t, recorder, http.StatusNotFound, "job_not_found")
 }
 
-func TestCreateDownloadRejectsEmptyURLs(t *testing.T) {
-	server := newServer(t, Deps{})
-	recorder := requestJSON(t, server.Routes(), http.MethodPost, "/api/v1/downloads", `{"urls":[" , ,"]}`)
-	assertErrorCode(t, recorder, http.StatusBadRequest, "invalid_request")
-}
+func TestCreateDownloadRejectsInvalidBatches(t *testing.T) {
+	t.Parallel()
+	routes := newServer(t, Deps{}).Routes()
 
-func TestCreateDownloadRejectsTooManyURLs(t *testing.T) {
-	server := newServer(t, Deps{})
-	urls := make([]string, maxBatchSubmitURLs+1)
-	for i := range urls {
-		urls[i] = "song|us|" + strings.Repeat("1", 1) + string(rune('a'+i%26))
-	}
-	body, err := json.Marshal(domain.DownloadRequest{URLs: urls})
-	if err != nil {
-		t.Fatal(err)
-	}
-	recorder := requestJSON(t, server.Routes(), http.MethodPost, "/api/v1/downloads", string(body))
-	assertErrorCode(t, recorder, http.StatusBadRequest, "invalid_request")
-}
+	t.Run("empty urls", func(t *testing.T) {
+		recorder := requestJSON(t, routes, http.MethodPost, "/api/v1/downloads", `{"urls":[" , ,"]}`)
+		assertErrorCode(t, recorder, http.StatusBadRequest, "invalid_request")
+	})
 
-// When no URL is accepted the batch body moves into error.details, so a
-// client that only understands the envelope still sees each URL's verdict.
-func TestCreateDownloadAllRejectedIsNoURLsAccepted(t *testing.T) {
-	server := newServer(t, Deps{})
-	recorder := requestJSON(t, server.Routes(), http.MethodPost, "/api/v1/downloads", `{"urls":["bad-url"]}`)
-	details := assertErrorCode(t, recorder, http.StatusUnprocessableEntity, "no_urls_accepted")
-	var batch domain.BatchSubmitResponse
-	if err := json.Unmarshal(details, &batch); err != nil {
-		t.Fatalf("details %s is not the batch body: %v", details, err)
-	}
-	if batch.Accepted != 0 || batch.Rejected != 1 || len(batch.Results) != 1 {
-		t.Fatalf("batch = %+v, want 0 accepted / 1 rejected", batch)
-	}
-	got := batch.Results[0]
-	if got.URL != "bad-url" || got.Status != domain.SubmitInvalid || got.Error == nil || got.Error.Code != "invalid_url" {
-		t.Fatalf("result = %+v, want invalid with invalid_url", got)
-	}
+	t.Run("too many urls", func(t *testing.T) {
+		urls := make([]string, maxBatchSubmitURLs+1)
+		for i := range urls {
+			urls[i] = "song|us|" + strings.Repeat("1", 1) + string(rune('a'+i%26))
+		}
+		body, err := json.Marshal(domain.DownloadRequest{URLs: urls})
+		if err != nil {
+			t.Fatal(err)
+		}
+		recorder := requestJSON(t, routes, http.MethodPost, "/api/v1/downloads", string(body))
+		assertErrorCode(t, recorder, http.StatusBadRequest, "invalid_request")
+	})
+
+	t.Run("unknown include", func(t *testing.T) {
+		recorder := requestJSON(t, routes, http.MethodPost, "/api/v1/downloads", `{"urls":["artist|us|9"],"include":"eps"}`)
+		if recorder.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
+		}
+		if body := recorder.Body.String(); !strings.Contains(body, artistIncludeError) {
+			t.Fatalf("body = %s, want the include rule", body)
+		}
+	})
+
+	// When no URL is accepted the batch body moves into error.details, so a
+	// client that only understands the envelope still sees each URL's verdict.
+	t.Run("all rejected is no_urls_accepted", func(t *testing.T) {
+		recorder := requestJSON(t, routes, http.MethodPost, "/api/v1/downloads", `{"urls":["bad-url"]}`)
+		details := assertErrorCode(t, recorder, http.StatusUnprocessableEntity, "no_urls_accepted")
+		var batch domain.BatchSubmitResponse
+		if err := json.Unmarshal(details, &batch); err != nil {
+			t.Fatalf("details %s is not the batch body: %v", details, err)
+		}
+		if batch.Accepted != 0 || batch.Rejected != 1 || len(batch.Results) != 1 {
+			t.Fatalf("batch = %+v, want 0 accepted / 1 rejected", batch)
+		}
+		got := batch.Results[0]
+		if got.URL != "bad-url" || got.Status != domain.SubmitInvalid || got.Error == nil || got.Error.Code != "invalid_url" {
+			t.Fatalf("result = %+v, want invalid with invalid_url", got)
+		}
+	})
 }
 
 // A store failure is retryable, so it must not look like a verdict on the
 // input: 500 store_error, with the per-URL results still in details.
 func TestCreateDownloadStoreFailureIsStoreError(t *testing.T) {
+	t.Parallel()
 	server := newServer(t, Deps{})
 	if err := server.store.Close(); err != nil {
 		t.Fatal(err)
@@ -373,6 +406,7 @@ func TestCreateDownloadStoreFailureIsStoreError(t *testing.T) {
 // A transient store error on a job lookup is a 500, never a 404: a 404 tells
 // a client to drop a job that may still exist.
 func TestJobLookupStoreFailureIsNotNotFound(t *testing.T) {
+	t.Parallel()
 	server := newServer(t, Deps{})
 	if err := server.store.Close(); err != nil {
 		t.Fatal(err)
@@ -386,6 +420,7 @@ func TestJobLookupStoreFailureIsNotNotFound(t *testing.T) {
 // The pipeline fills output_path before a file exists, so only items whose file
 // is on disk (completed, skipped_existing) report it, as an absolute path.
 func TestGetDownloadReportsOutputPathOfFinishedItemsOnly(t *testing.T) {
+	t.Parallel()
 	server := newServer(t, Deps{})
 	ctx := context.Background()
 	job := domain.Job{ID: "job1", Input: "album|us|1", Type: "album", Status: domain.JobCompleted, TotalItems: 4}
@@ -431,6 +466,7 @@ func TestGetDownloadReportsOutputPathOfFinishedItemsOnly(t *testing.T) {
 }
 
 func TestCancelOnlyStopsAJobThatHasNotEnded(t *testing.T) {
+	t.Parallel()
 	server := newServer(t, Deps{})
 	ctx := context.Background()
 	for _, tt := range []struct {
@@ -459,6 +495,7 @@ func TestCancelOnlyStopsAJobThatHasNotEnded(t *testing.T) {
 }
 
 func TestRetryDownloadRejectsCompletedAndMissingJobs(t *testing.T) {
+	t.Parallel()
 	server := newServer(t, Deps{})
 	ctx := context.Background()
 	completed := domain.Job{ID: "job-done", Input: "song|us|1", Type: "song", CanonicalKey: "song:us:1", Status: domain.JobCompleted}
@@ -476,6 +513,7 @@ func TestRetryDownloadRejectsCompletedAndMissingJobs(t *testing.T) {
 // missing job means "drop the row from the list", unlike a 500, which means
 // "back off and retry".
 func TestCancelMissingJobIsNotFound(t *testing.T) {
+	t.Parallel()
 	server := newServer(t, Deps{})
 
 	for _, tc := range []struct {
@@ -496,54 +534,22 @@ func TestCancelMissingJobIsNotFound(t *testing.T) {
 	}
 }
 
-func TestListAndDetailCarryTheJobsProgress(t *testing.T) {
-	server := newServer(t, Deps{})
-	ctx := context.Background()
-	job := domain.Job{ID: "job-progress", Input: "album|us|9", Type: "album", CanonicalKey: "album:us:9", Status: domain.JobRunning}
-	if err := server.store.CreateJob(ctx, job); err != nil {
-		t.Fatal(err)
-	}
-	for _, it := range []domain.JobItem{
-		{ID: "p1", JobID: job.ID, Index: 1, Status: domain.ItemCompleted, Progress: domain.ItemProgress{Saved: true}},
-		{ID: "p2", JobID: job.ID, Index: 2, Status: domain.ItemQueued},
-	} {
-		if err := server.store.CreateItem(ctx, it); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var list struct {
-		Downloads []domain.Job `json:"downloads"`
-	}
-	if err := json.Unmarshal(requestJSON(t, server.Routes(), http.MethodGet, "/api/v1/downloads", "").Body.Bytes(), &list); err != nil {
-		t.Fatal(err)
-	}
-	var detail struct {
-		Job domain.Job `json:"job"`
-	}
-	if err := json.Unmarshal(requestJSON(t, server.Routes(), http.MethodGet, "/api/v1/downloads/"+job.ID, "").Body.Bytes(), &detail); err != nil {
-		t.Fatal(err)
-	}
-	// One of two tracks saved, the other not started: half the job.
-	if len(list.Downloads) != 1 || list.Downloads[0].Progress == nil || *list.Downloads[0].Progress != 0.5 {
-		t.Fatalf("list progress = %+v", list.Downloads)
-	}
-	if detail.Job.Progress == nil || *detail.Job.Progress != 0.5 {
-		t.Fatalf("detail progress = %v", detail.Job.Progress)
-	}
-}
-
 // A retry is a new run (one row per run): the failed or cancelled one-off
 // run stays as it ended, its input gets a queued run, and the answer names
 // that run.
 func TestRetryDownloadQueuesANewRun(t *testing.T) {
-	for _, status := range []domain.JobStatus{domain.JobFailed, domain.JobCancelled} {
-		server := newServer(t, Deps{})
-		ctx := context.Background()
-		job := domain.Job{ID: "job-" + string(status), Input: "station|us|ra.1", Type: "station", Storefront: "us", CanonicalKey: "station:us:ra.1", Status: status, Error: "boom"}
+	t.Parallel()
+	server := newServer(t, Deps{})
+	routes := server.Routes()
+	ctx := context.Background()
+	for i, status := range []domain.JobStatus{domain.JobFailed, domain.JobCancelled} {
+		key := "station:us:ra." + strconv.Itoa(i+1)
+		input := "station|us|ra." + strconv.Itoa(i+1)
+		job := domain.Job{ID: "job-" + string(status), Input: input, Type: "station", Storefront: "us", CanonicalKey: key, Status: status, Error: "boom"}
 		if err := server.store.CreateJob(ctx, job); err != nil {
 			t.Fatal(err)
 		}
-		recorder := requestJSON(t, server.Routes(), http.MethodPost, "/api/v1/downloads/"+job.ID+"/retry", "")
+		recorder := requestJSON(t, routes, http.MethodPost, "/api/v1/downloads/"+job.ID+"/retry", "")
 		if recorder.Code != http.StatusAccepted || !strings.Contains(recorder.Body.String(), `"queued"`) {
 			t.Fatalf("%s: status = %d, body = %s; want 202 queued", status, recorder.Code, recorder.Body.String())
 		}

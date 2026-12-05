@@ -62,6 +62,7 @@ func create8Database(t *testing.T) string {
 // codec offers, as computeRollup now counts it, changes no other value or
 // row, and is a no-op on reopen.
 func TestMigration9RecountsRecordsWithUnofferedTracks(t *testing.T) {
+	t.Parallel()
 	path := create8Database(t)
 	raw, err := sql.Open("sqlite", path)
 	if err != nil {
