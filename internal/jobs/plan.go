@@ -384,7 +384,7 @@ type settled struct {
 // never meets a slot the run abandoned. A stopped run (paused, cancelled), a
 // run that never planned and a run whose record's catalog read said it is
 // gone only put their running slots back to pending: they count no failure
-// against a slot (design §3.4 counts per slot a run ended failed), and a run
+// against a slot (failures are counted per slot a run ended failed), and a run
 // that never planned is held back by the record's backoff instead
 // (noteRecordRunEnd). Any other run fails each slot it planned and left
 // pending or running, with runErr's text when set; that cause never gives a

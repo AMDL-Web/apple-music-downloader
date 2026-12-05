@@ -798,3 +798,149 @@ func TestDocType(t *testing.T) {
 		t.Errorf("docType accepted a page whose first line is not an H1")
 	}
 }
+
+var removedCommentDocRefRE = regexp.MustCompile(`(?i)\b(DESIGN\.md|skins/music\.md|docs/agent-rules/)\b|\bdesign\s*§`)
+
+// TestSourceCommentsNoRemovedDocRefs stops deleted design specs and phantom
+// numbered design-doc section references from creeping back into source
+// comments.
+func TestSourceCommentsNoRemovedDocRefs(t *testing.T) {
+	r := loadRepo(t)
+	var files []string
+	for rel := range r.files {
+		if rel == "tools/repocheck/docs_test.go" || strings.HasPrefix(rel, ".claude/worktrees/") {
+			continue
+		}
+		if strings.HasSuffix(rel, "_gen.go") || strings.HasSuffix(rel, ".pb.go") {
+			continue
+		}
+		switch path.Ext(rel) {
+		case ".go", ".js", ".mjs", ".css":
+			files = append(files, rel)
+		}
+	}
+	sort.Strings(files)
+
+	for _, rel := range files {
+		text, err := r.read(rel)
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		switch path.Ext(rel) {
+		case ".go":
+			fset := token.NewFileSet()
+			f, err := parser.ParseFile(fset, rel, text, parser.ParseComments)
+			if err != nil {
+				continue
+			}
+			for _, cg := range f.Comments {
+				for _, c := range cg.List {
+					if m := removedCommentDocRefRE.FindString(c.Text); m != "" {
+						pos := fset.Position(c.Pos())
+						t.Errorf("%s:%d: comment references removed doc %q: %s", rel, pos.Line, m, strings.TrimSpace(c.Text))
+					}
+				}
+			}
+		case ".js", ".mjs", ".css":
+			isCSS := path.Ext(rel) == ".css"
+			for _, hit := range scanCStyleCommentLines(text, isCSS) {
+				if m := removedCommentDocRefRE.FindString(hit.text); m != "" {
+					t.Errorf("%s:%d: comment references removed doc %q: %s", rel, hit.line, m, strings.TrimSpace(hit.text))
+				}
+			}
+		}
+	}
+}
+
+type commentLine struct {
+	line int
+	text string
+}
+
+// scanCStyleCommentLines extracts comment text from JS/CSS files without
+// mistaking string or URL literals for comment starts.
+func scanCStyleCommentLines(src string, isCSS bool) []commentLine {
+	var out []commentLine
+	line := 1
+	i := 0
+	n := len(src)
+	for i < n {
+		ch := src[i]
+		if ch == '\n' {
+			line++
+			i++
+			continue
+		}
+		// Skip single/double/template-quoted strings so "https://..." or
+		// regex-like literals don't start comments.
+		if ch == '"' || ch == '\'' || (!isCSS && ch == '`') {
+			q := ch
+			i++
+			for i < n {
+				if src[i] == '\\' && i+1 < n {
+					if src[i+1] == '\n' {
+						line++
+					}
+					i += 2
+					continue
+				}
+				if src[i] == '\n' {
+					line++
+				}
+				if src[i] == q {
+					i++
+					break
+				}
+				i++
+			}
+			continue
+		}
+		if ch == '/' && i+1 < n && src[i+1] == '*' {
+			startLine := line
+			i += 2
+			start := i
+			for i < n && !(src[i] == '*' && i+1 < n && src[i+1] == '/') {
+				if src[i] == '\n' {
+					out = append(out, commentLine{line: startLine, text: src[start:i]})
+					line++
+					startLine = line
+					i++
+					start = i
+					continue
+				}
+				i++
+			}
+			out = append(out, commentLine{line: startLine, text: src[start:i]})
+			if i+1 < n {
+				i += 2
+			}
+			continue
+		}
+		if !isCSS && ch == '/' && i+1 < n && src[i+1] == '/' {
+			startLine := line
+			i += 2
+			start := i
+			for i < n && src[i] != '\n' {
+				i++
+			}
+			out = append(out, commentLine{line: startLine, text: src[start:i]})
+			continue
+		}
+		i++
+	}
+	return out
+}
+
+func TestScanCStyleCommentLines(t *testing.T) {
+	js := "const u = 'https://x/DESIGN.md';\n// see DESIGN.md\n/* line1\n   design §3.2 */\n"
+	hits := scanCStyleCommentLines(js, false)
+	if len(hits) != 3 {
+		t.Fatalf("got %d comment lines %+v, want 3", len(hits), hits)
+	}
+	if hits[0].line != 2 || !strings.Contains(hits[0].text, "DESIGN.md") {
+		t.Errorf("unexpected hit[0]: %+v", hits[0])
+	}
+	if hits[2].line != 4 || !strings.Contains(hits[2].text, "design §3.2") {
+		t.Errorf("unexpected hit[2]: %+v", hits[2])
+	}
+}

@@ -401,7 +401,7 @@ func (m *Manager) Resume(ctx context.Context, kind domain.ResourceKind, id strin
 	return err
 }
 
-// ResetWhat is what a reset re-arms (design §3.7).
+// ResetWhat is what a reset re-arms.
 type ResetWhat string
 
 const (

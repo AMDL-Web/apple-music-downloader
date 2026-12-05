@@ -4,7 +4,7 @@
 // the checks are grouped by subject:
 //
 //   - docs_test.go: the Markdown docs point at things that exist and keep
-//     their types and index.
+//     their types and index, and source comments do not reference removed docs.
 //   - console_test.go: the web console's static files (the vendored bundle's
 //     checksum, references and imports that resolve, the design guard, the
 //     CSP-safe index, the stylesheet order and skin tokens) and the values

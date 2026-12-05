@@ -500,7 +500,7 @@ func TestLyricsSidecarPathGolden(t *testing.T) {
 }
 
 // Another quality of a downloaded track is named after the main file plus
-// " [CODEC label]" (design §3.8). The codec is part of the suffix because aac
+// " [CODEC label]". The codec is part of the suffix because aac
 // and aac-binaural share a label.
 func TestQualitySuffixGolden(t *testing.T) {
 	main := filepath.Join("downloads", "library", "AC_DC", "Back in Black", "01. Hells Bells.m4a")

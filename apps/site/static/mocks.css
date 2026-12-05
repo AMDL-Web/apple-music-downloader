@@ -1,4 +1,4 @@
-/* The product mocks (DESIGN.md section 5), each in its own app's tokens and
+/* The product mocks, each in its own app's tokens and
    type. A mock is drawn in the app's design pixels, written here as `13u`;
    build.mjs turns each into calc(13 * var(--u)), and --u is the stage's width
    over the design width, so a mock scales as one picture. At 700px and below

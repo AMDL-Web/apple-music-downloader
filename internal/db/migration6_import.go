@@ -28,7 +28,7 @@ const (
 	importEventColumns = `id, job_id, item_id, type, phase, message, payload, created_at`
 )
 
-// import1x moves the 1.x jobs tables into the 2.0 ones (design §5.2):
+// import1x moves the 1.x jobs tables into the 2.0 ones:
 //
 //   - Every job becomes a run with its id, type, values and timestamps,
 //     trigger import_1x and priority 1. started_at and finished_at come from

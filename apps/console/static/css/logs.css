@@ -164,7 +164,7 @@
   color: var(--text-secondary);
 }
 
-/* Toolbar controls are 28 px, as the level chips and buttons beside them (DESIGN.md). */
+/* Toolbar controls are 28 px, as the level chips and buttons beside them. */
 .toolbar-logs .search {
   flex: 1 1 160px;
   height: var(--control-h-sm);
