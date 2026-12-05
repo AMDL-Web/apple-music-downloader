@@ -131,6 +131,9 @@ var (
 	colorLiteral    = regexp.MustCompile(`(?i)#[0-9a-f]{3}(?:[0-9a-f]{1,5})?\b|\b(?:rgba?|hsla?|hwb|oklch|oklab|lab|lch)\(`)
 	transitionAll   = regexp.MustCompile(`(?i)transition(?:-property)?\s*:\s*all\b`)
 	fontSizeDecl    = regexp.MustCompile(`font-size:\s*([^;]+);`)
+	colorSchemeDecl = regexp.MustCompile(`(?im)(?:^|[;{\s])color-scheme\s*:`)
+	importantDecl   = regexp.MustCompile(`(?i)!important\b`)
+	cssComments     = regexp.MustCompile(`/\*[\s\S]*?\*/`)
 	innerHTMLWrites = regexp.MustCompile(`\.(?:inner|outer)HTML\s*=|insertAdjacentHTML|dangerouslySetInnerHTML|document\.write`)
 )
 
@@ -149,10 +152,44 @@ func colorFile(name string) bool {
 	return name == "css/tokens.css" || (strings.HasPrefix(name, "css/skins/") && path.Ext(name) == ".css")
 }
 
+// stripReducedMotion removes @media (prefers-reduced-motion: reduce) { ... }
+// blocks so !important checks only flag rules outside reduced-motion overrides.
+func stripReducedMotion(css string) string {
+	clean := cssComments.ReplaceAllString(css, "")
+	const marker = "prefers-reduced-motion: reduce"
+	for {
+		idx := strings.Index(clean, marker)
+		if idx < 0 {
+			return clean
+		}
+		open := strings.IndexByte(clean[idx:], '{')
+		if open < 0 {
+			return clean
+		}
+		pos := idx + open + 1
+		depth := 1
+		for pos < len(clean) && depth > 0 {
+			switch clean[pos] {
+			case '{':
+				depth++
+			case '}':
+				depth--
+			}
+			pos++
+		}
+		start := strings.LastIndex(clean[:idx], "@media")
+		if start < 0 {
+			start = idx
+		}
+		clean = clean[:start] + clean[pos:]
+	}
+}
+
 // designViolations returns what the design guard rejects in one file:
 // color literals outside css/tokens.css and css/skins/*.css, "transition:
-// all", CJK characters in UI copy, raw HTML writes, and font sizes that
-// bypass the type scale.
+// all", CJK characters in UI copy, raw HTML writes, font sizes that bypass
+// the type scale, !important in base CSS outside reduced motion, and
+// color-scheme declarations inside skins.
 func designViolations(name, text string) []string {
 	var out []string
 	if !colorFile(name) {
@@ -175,6 +212,15 @@ func designViolations(name, text string) []string {
 		for _, m := range fontSizeDecl.FindAllStringSubmatch(text, -1) {
 			if !strings.HasPrefix(strings.TrimSpace(m[1]), "var(--fs-") {
 				out = append(out, "font-size: "+m[1]+" (use a --fs-* token)")
+			}
+		}
+		if strings.HasPrefix(name, "css/skins/") {
+			if m := colorSchemeDecl.FindString(cssComments.ReplaceAllString(text, "")); m != "" {
+				out = append(out, m+" in skin (only css/tokens.css sets color-scheme)")
+			}
+		} else if name != "css/tokens.css" {
+			if m := importantDecl.FindString(stripReducedMotion(text)); m != "" {
+				out = append(out, m+" outside @media (prefers-reduced-motion: reduce)")
 			}
 		}
 	}
@@ -216,6 +262,8 @@ func TestDesignGuardCatchesViolations(t *testing.T) {
 		{"raw font size in a skin", "css/skins/music.css", "a { font-size: 13px; }"},
 		{"color in a js file under a skins-like path", "js/skins/x.js", "const c = '#fff';"},
 		{"color in a non-css skin file", "css/skins/notes.txt", "#ffffff"},
+		{"important outside reduced motion", "css/base.css", "a { display: none !important; }"},
+		{"color-scheme inside skin", "css/skins/music.css", ":root[data-skin=\"music\"] { color-scheme: dark; }"},
 	}
 	for _, c := range cases {
 		if len(designViolations(c.file, c.text)) == 0 {
@@ -223,9 +271,10 @@ func TestDesignGuardCatchesViolations(t *testing.T) {
 		}
 	}
 	clean := []struct{ file, text string }{
-		{"css/tokens.css", "--x: light-dark(#ffffff, #111113);"},
+		{"css/tokens.css", "color-scheme: light dark; --x: light-dark(#ffffff, #111113);"},
 		{"css/skins/music.css", ":root[data-skin=\"music\"] { --x: light-dark(#ffffff, rgba(0, 0, 0, 0.5)); }"},
 		{"css/skins/music.css", "a { font-size: var(--fs-page-title); }"},
+		{"css/responsive.css", "@media (prefers-reduced-motion: reduce) { * { transition-duration: 0.01ms !important; } }"},
 		{"js/x.js", "location.hash = '#/queue'; const bg = `#${hex}`;"},
 		{"css/shell.css", "a { font-size: var(--fs-12); transition: opacity 120ms; }"},
 	}

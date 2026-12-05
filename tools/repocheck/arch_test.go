@@ -1,0 +1,89 @@
+package repocheck
+
+import (
+	"os/exec"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// TestPackageImportBoundaries enforces the layer rules across internal/:
+//   - internal/ never imports a product under apps/.
+//   - Leaf packages (fairplay, hookpreset, format, ids, buildinfo, sysproc, ext4)
+//     do not import other internal packages.
+//   - domain, events and client keep narrow internal dependency sets.
+//   - db, jobs, media and demo stay isolated from higher layers they must not
+//     couple to.
+func TestPackageImportBoundaries(t *testing.T) {
+	out, err := exec.Command("go", "list", "-f", "{{.ImportPath}}\t{{join .Imports \" \"}}", "amdl/internal/...").Output()
+	if err != nil {
+		t.Fatalf("go list amdl/internal/...: %v", err)
+	}
+
+	imports := map[string][]string{}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if line == "" {
+			continue
+		}
+		pkg, raw, _ := strings.Cut(line, "\t")
+		imports[pkg] = strings.Fields(raw)
+	}
+	if len(imports) < 15 {
+		t.Fatalf("found only %d internal packages; go list output looks broken", len(imports))
+	}
+
+	// 1. No internal package may import any product under apps/.
+	for pkg, imps := range imports {
+		for _, imp := range imps {
+			if strings.HasPrefix(imp, "amdl/apps/") {
+				t.Errorf("%s imports product package %s; internal/ must never import apps/", pkg, imp)
+			}
+		}
+	}
+
+	// 2. Allowlist rules: packages whose internal/* imports are strictly bounded.
+	allowedInternal := map[string][]string{
+		"amdl/internal/fairplay":   nil,
+		"amdl/internal/hookpreset": nil,
+		"amdl/internal/format":     nil,
+		"amdl/internal/ids":        nil,
+		"amdl/internal/buildinfo":  nil,
+		"amdl/internal/sysproc":    nil,
+		"amdl/internal/ext4":       nil,
+		"amdl/internal/domain":     {"amdl/internal/config"},
+		"amdl/internal/events":     {"amdl/internal/domain"},
+		"amdl/internal/client":     {"amdl/internal/config", "amdl/internal/domain"},
+	}
+	for pkg, allow := range allowedInternal {
+		imps, ok := imports[pkg]
+		if !ok {
+			t.Errorf("expected package %s not found in ./internal/...", pkg)
+			continue
+		}
+		for _, imp := range imps {
+			if strings.HasPrefix(imp, "amdl/internal/") && !slices.Contains(allow, imp) {
+				t.Errorf("%s imports %s; allowed internal imports are %v", pkg, imp, allow)
+			}
+		}
+	}
+
+	// 3. Denylist rules: packages that must not depend on HTTP/higher layers.
+	forbidden := map[string][]string{
+		"amdl/internal/jobs":  {"net/http", "amdl/internal/api", "amdl/internal/server"},
+		"amdl/internal/db":    {"amdl/internal/api", "amdl/internal/jobs", "amdl/internal/media", "amdl/internal/hooks", "amdl/internal/applemusic", "amdl/internal/wrapper", "amdl/internal/server"},
+		"amdl/internal/media": {"amdl/internal/api", "amdl/internal/server"},
+		"amdl/internal/demo":  {"amdl/internal/db", "amdl/internal/wrapper", "amdl/internal/applemusic", "amdl/internal/media", "amdl/internal/server"},
+	}
+	for pkg, deny := range forbidden {
+		imps, ok := imports[pkg]
+		if !ok {
+			t.Errorf("expected package %s not found in ./internal/...", pkg)
+			continue
+		}
+		for _, imp := range imps {
+			if slices.Contains(deny, imp) {
+				t.Errorf("%s imports forbidden package %s", pkg, imp)
+			}
+		}
+	}
+}

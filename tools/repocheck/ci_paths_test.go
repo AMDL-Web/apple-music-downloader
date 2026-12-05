@@ -39,6 +39,35 @@ func TestGuestBootRulesCoverImports(t *testing.T) {
 	}
 }
 
+// TestConsoleE2ERulesCoverDemoImports keeps rules.console in changed-paths.mjs
+// in step with every internal package internal/demo imports (such as
+// internal/hookpreset and internal/progress), so changes to backend-driven
+// catalogs rendered by the console always trigger console-e2e in CI.
+func TestConsoleE2ERulesCoverDemoImports(t *testing.T) {
+	out, err := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", "amdl/internal/demo").Output()
+	if err != nil {
+		t.Fatalf("go list: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join("..", "..", ".github", "scripts", "changed-paths.mjs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, consoleBlock, ok := strings.Cut(string(raw), "console: {")
+	if !ok {
+		t.Fatal("changed-paths.mjs has no console rule block")
+	}
+	for _, pkg := range strings.Fields(string(out)) {
+		dir, ok := strings.CutPrefix(pkg, "amdl/internal/")
+		if !ok {
+			continue
+		}
+		dir, _, _ = strings.Cut(dir, "/")
+		if !regexp.MustCompile(`[(|]` + regexp.QuoteMeta(dir) + `[|)]`).MatchString(consoleBlock) {
+			t.Errorf("internal/%s is imported by internal/demo but not named in rules.console of changed-paths.mjs", dir)
+		}
+	}
+}
+
 // TestLightPathsReadByGoTestsAreCovered keeps a Go test that reads a file
 // outside its package from going unrun. ci.yml skips the Go jobs for a change
 // to only light paths (docs, the console, the website, ...), so a test that

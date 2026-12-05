@@ -26,4 +26,9 @@
 // error text carries a token, a challenge or a license.
 // A song without an Enhanced HLS manifest is ErrNoEnhancedHLS, so retry helpers
 // stop at once on deterministic failures.
+//
+// Catalog alignment: prefer native amp-api views, relationships, include,
+// extend, and resource attributes over title-suffix or track-count heuristics;
+// verify against live catalog samples (Western + CJK/K-Pop) and add trimmed
+// live captures under testdata/ when wiring new endpoints or attributes.
 package applemusic
