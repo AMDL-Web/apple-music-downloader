@@ -14,7 +14,7 @@ import (
 	"amdl/internal/logging"
 )
 
-// processRecordRun runs a run of a record (design §3.2–§3.4) in the order
+// processRecordRun runs a run of a record in the order
 // jobs.RecordReporter states: resolve the record in its storefront (its pin,
 // else the default account's) and hand the read to the store, plan the run
 // from the records, then carry each planned slot through the pipeline and

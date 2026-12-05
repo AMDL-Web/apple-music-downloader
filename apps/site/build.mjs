@@ -450,7 +450,7 @@ const squeeze = (css) =>
     .trim();
 
 // mocks.css writes design pixels as `13u`; each becomes calc(13 * var(--u)),
-// so a mock drawn at its app's size scales as one picture (DESIGN.md 5).
+// so a mock drawn at its app's size scales as one picture.
 const units = (css) => css.replace(/(^|[\s(,:/])(-?\d*\.?\d+)u\b/g, (_, pre, n) => `${pre}calc(${n}*var(--u))`);
 
 export function loadContent(code) {

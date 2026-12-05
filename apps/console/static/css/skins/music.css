@@ -131,7 +131,7 @@
   --tracking-title: -0.02em;
   --tracking-eyebrow: 0.04em;
 
-  /* Shape (DESIGN.md "Radii nest"): an element inside a rounded
+  /* Shape (nested radii): an element inside a rounded
      surface takes the surface's radius minus the inset between them, so both
      arcs share a centre; one radius per level, on the 4 px grid, never under
      4. Pills and circles are round; every other corner is --corner. */

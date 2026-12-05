@@ -1,4 +1,4 @@
-// The demo catalog's eight album covers as SVG symbols (DESIGN.md section 6).
+// The demo catalog's eight album covers as SVG symbols.
 // Each album has three symbols from one list of layers: the full cover,
 // cv-<key>, for 160 design px and larger; a mid one, cv-<key>-m, for 96 to
 // 159, which keeps the picture and its texture but drops the sleeve type; and

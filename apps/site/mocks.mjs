@@ -1,4 +1,4 @@
-// The product mocks (DESIGN.md section 5) and the hero's shelf of sleeves, as
+// The product mocks and the hero's shelf of sleeves, as
 // HTML on the demo catalog. Each mock is a picture of one real screen in the
 // app's own tokens (static/mocks.css): role="img" with a label from the
 // content files, everything inside aria-hidden, no control inside. The words

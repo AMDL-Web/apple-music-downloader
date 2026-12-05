@@ -18,7 +18,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 export const OG_SIZE = { width: 1200, height: 630 };
 
 // Three sleeves fanned on the right: Tidal Rooms and Low Tide Signals behind,
-// Glass Weather in front (DESIGN.md 9.1).
+// Glass Weather in front.
 const OG_SLEEVES = [
   ['tidal', 'og-tidal'],
   ['tide', 'og-tide'],

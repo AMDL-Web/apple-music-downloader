@@ -26,7 +26,7 @@ var ErrJobNotRetryable = errors.New("only failed or cancelled jobs can be retrie
 // decode (db.ErrCorruptOverrides): what it would download again is unknown.
 var ErrJobUnreadable = errors.New("this download's stored settings cannot be read; remove it and add its link again")
 
-// SubmitBatch validates and adds each url independently (design §3.1). An
+// SubmitBatch validates and adds each url independently. An
 // album, an album-track link, a song an album record already lists and a
 // catalog playlist (pl.) become records, and the add queues the record's run
 // in the same step when it needs one; any other song without its album, an
@@ -224,8 +224,8 @@ func (m *Manager) addPlaylist(ctx context.Context, add db.PlaylistAdd) (AddOutco
 	return m.afterAddLocked(ctx, domain.ResourcePlaylist, add.ID, domain.TriggerManual, add.Now)
 }
 
-// addLibraryPlaylist adds the songs of a playlist without a catalog id
-// (design §2.6) one by one, from the Apple library cache: it has no record of
+// addLibraryPlaylist adds the songs of a playlist without a catalog id one
+// by one, from the Apple library cache: it has no record of
 // its own. The songs are read in the storefront of the account whose library
 // holds it. A song without a catalog id is skipped. It reports false when the
 // cache does not hold the playlist; the caller downloads it as a one-off run

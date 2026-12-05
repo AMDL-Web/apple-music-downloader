@@ -148,7 +148,7 @@ func (m *Manager) prefetchPendingSongAlbums(ctx context.Context, rows []domain.P
 var errNoCatalog = errors.New("no catalog reader")
 
 // resolveOne tries one pending add up to download.max_attempts times, a
-// non-retryable error once (the required-read retry, design §3.1). Success
+// non-retryable error once. Success
 // turns it into records and deletes it; the last failure moves it to failed,
 // where it waits for the user to retry or remove it.
 func (m *Manager) resolveOne(ctx context.Context, row domain.PendingAdd) {

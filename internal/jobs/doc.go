@@ -1,4 +1,4 @@
-// Package jobs schedules downloads over records (design: resource records).
+// Package jobs schedules downloads over records (albums and catalog playlists).
 // Manager (built by NewManager) is the record service and the run queue:
 //
 //   - Adds. SubmitBatch adds links: albums and catalog playlists become

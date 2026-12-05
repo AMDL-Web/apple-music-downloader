@@ -3,21 +3,7 @@
 // items and event log, pending adds, tombstones and the library-sync anchor.
 //
 // OpenWith applies the pending schema migrations and returns a Store on a
-// single-connection pool, so every statement is serialized. Records:
-// AddAlbum, AddPlaylist, ApplyAlbumRead, ApplyPlaylistRead, GetAlbum,
-// GetPlaylist, ListAlbumTracks, ListPlaylistTracks, SetCatalogState,
-// SetPaused, DeleteRecord, Tombstoned, RecordSources, ListEligibleRecords.
-// Files: GetFile, ListFiles, ClaimPath, MarkFileDone, MarkFileFailed,
-// MarkFileUnavailable, MarkFileMissing, RequestSlot, ResetFiles,
-// RecoverRunningFiles. Pending adds: AddPending, ListPending, DeletePending,
-// RecordPendingFailure, RetryPending. Runs (domain.Job): CreateJob, GetJob,
-// ListJobs, UpdateJob, DeleteJob, FinalizeJob, FindActiveJobByKey,
-// ActiveRunID, SetRunPlan, SetRunPriority. Planning: DueSlots,
-// RecordNeedsRun, ListEligibleRecords, ReleaseRunSlots. Run order:
-// NextQueueOrder, SetQueueOrder, NextQueuedJobID, QueuedJobIDs,
-// MoveQueuedJob. Items:
-// CreateItem, UpdateItem, ListItems. Events: AddEvent, ListEventsAfterLimit,
-// ListMilestoneEventsAfterLimit, ListHookEvents.
+// single-connection pool, so every statement is serialized.
 //
 // Invariants:
 //   - The schema version is PRAGMA user_version. The migrations version map

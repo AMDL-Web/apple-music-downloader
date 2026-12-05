@@ -29,7 +29,7 @@ var ErrDownloadsDirUnavailable = errors.New("download.downloads_dir is missing o
 // updates of its in-memory state.
 const checkProgressEvery = 200
 
-// CheckRequest starts a disk check (design §3.9).
+// CheckRequest starts a disk check.
 type CheckRequest struct {
 	// Resource limits the check to one record; nil checks the library.
 	Resource *domain.ResourceRef

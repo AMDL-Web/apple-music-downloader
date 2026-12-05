@@ -13,7 +13,7 @@ import (
 var _ jobs.Catalog = (*Downloader)(nil)
 
 // AccountStorefront implements jobs.Catalog: the storefront of the default
-// account (design §3.2). It takes the account's region, then asks Apple with
+// account. It takes the account's region, then asks Apple with
 // its media-user-token, then takes the wrapper's single region, then
 // catalog.default_storefront.
 func (d *Downloader) AccountStorefront(ctx context.Context) (string, error) {

@@ -53,7 +53,7 @@ func safeNameCapped(v string, limit int) string {
 }
 
 // qualitySuffixedPath is where another quality of the track at mainPath
-// lands (design §3.8): next to it, named after it plus " [CODEC label]", or
+// lands: next to it, named after it plus " [CODEC label]", or
 // " [CODEC]" without a label. The codec is in the suffix because aac and
 // aac-binaural share a label. The base name is capped so the suffix always
 // survives maxSegmentBytes.
