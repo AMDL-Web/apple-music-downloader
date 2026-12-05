@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/domain"
 )
 
@@ -135,4 +136,133 @@ func TestPanelFitsItsContentAsTheStoreChanges(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPanelPasteLinkPastesClipboardAndShowsWindowAfterStateChange(t *testing.T) {
+	const (
+		link1 = "https://music.apple.com/us/album/igor/1463409338"
+		link2 = "https://music.apple.com/us/song/earfquake/1463409339"
+	)
+
+	t.Run("button click pastes link before ShowWindow and skips refit on closing pass", func(t *testing.T) {
+		a, act := newTestApp(remoteSettings())
+		a.Screen = ScreenQueue
+		act.clipboard = link1
+		w := &panelWindow{fakeActions: act, shown: 460}
+		var screenOnShow Screen
+		var textOnShow string
+		var focusOnShow bool
+		act.onShow = func() {
+			screenOnShow = a.Screen
+			textOnShow = a.Store.Omni.Text
+			focusOnShow = a.focusField
+		}
+		a.Act = w
+		w.tt = ui.NewTester(a.Panel, PanelWidth, 460)
+		for i := 0; i < 3; i++ {
+			w.resize()
+			w.tt.Advance(5 * time.Millisecond)
+		}
+		fitsBefore := len(w.fits)
+
+		if err := w.tt.Click(locales.PanelPasteLink(shortcutLabel)); err != nil {
+			t.Fatalf("click Paste link: %v (texts: %q)", err, w.tt.Texts())
+		}
+		if act.shown != 1 {
+			t.Fatalf("ShowWindow calls = %d, want 1", act.shown)
+		}
+		if screenOnShow != ScreenHome || textOnShow != link1 || !focusOnShow {
+			t.Fatalf("state on ShowWindow: screen=%v text=%q focusField=%v", screenOnShow, textOnShow, focusOnShow)
+		}
+		if len(w.fits) != fitsBefore {
+			t.Errorf("closing frame refitted panel: fits=%d->%d", fitsBefore, len(w.fits))
+		}
+		if len(a.Store.Omni.Links) != 1 || a.Store.Omni.Links[0].URL != link1 {
+			t.Fatalf("Omni.Links = %+v, want [%s]", a.Store.Omni.Links, link1)
+		}
+
+		// Main window picks up the pasted link and focuses home's field on its next frame.
+		main := ui.NewTester(a.View, 1280, 800)
+		if a.Screen != ScreenHome || !main.Focused(fieldLabel) {
+			t.Errorf("main window after paste: screen=%v focused=%v", a.Screen, main.Focused(fieldLabel))
+		}
+	})
+
+	t.Run("Cmd+L and Cmd+V shortcuts in panel paste and deduplicate existing links", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			key  ui.Key
+		}{
+			{"Cmd+L", ui.KeyL},
+			{"Cmd+V", ui.KeyV},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				a, act := newTestApp(remoteSettings())
+				a.Screen = ScreenSettings
+				a.Store.SetOmniText(link1)
+				act.clipboard = link1 + "\n" + link2
+				tt := ui.NewTester(a.Panel, PanelWidth, 460)
+				tt.Key(ui.Cmd, tc.key)
+				tt.Frame()
+				if act.shown != 1 {
+					t.Fatalf("ShowWindow calls = %d, want 1", act.shown)
+				}
+				if a.Screen != ScreenHome {
+					t.Errorf("screen = %v, want ScreenHome", a.Screen)
+				}
+				if got := a.Store.Omni.Text; got != link1+"\n"+link2 {
+					t.Errorf("Omni.Text = %q, want %q", got, link1+"\n"+link2)
+				}
+			})
+		}
+	})
+
+	t.Run("standalone ISRC on clipboard enters home search", func(t *testing.T) {
+		a, act := newTestApp(remoteSettings())
+		a.Screen = ScreenQueue
+		act.clipboard = "  isrc:USUM71703861 \n"
+		tt := ui.NewTester(a.Panel, PanelWidth, 460)
+		tt.Key(ui.Cmd, ui.KeyL)
+		tt.Frame()
+		if act.shown != 1 || a.Screen != ScreenHome {
+			t.Fatalf("shown=%d screen=%v", act.shown, a.Screen)
+		}
+		if got := a.Store.Omni.Text; got != "isrc:USUM71703861" {
+			t.Errorf("Omni.Text = %q, want canonical ISRC", got)
+		}
+	})
+
+	t.Run("unrelated clipboard text is not pasted into search", func(t *testing.T) {
+		a, act := newTestApp(remoteSettings())
+		a.Screen = ScreenQueue
+		a.Store.SetOmniText("existing draft")
+		act.clipboard = "super-secret-password-123"
+		tt := ui.NewTester(a.Panel, PanelWidth, 460)
+		if err := tt.Click(locales.PanelPasteLink(shortcutLabel)); err != nil {
+			t.Fatalf("click Paste link: %v", err)
+		}
+		if act.shown != 1 || a.Screen != ScreenHome || !a.focusField {
+			t.Fatalf("shown=%d screen=%v focusField=%v", act.shown, a.Screen, a.focusField)
+		}
+		if got := a.Store.Omni.Text; got != "existing draft" {
+			t.Errorf("Omni.Text = %q, want existing draft untouched", got)
+		}
+	})
+
+	t.Run("clicking downloading now card opens job before ShowWindow", func(t *testing.T) {
+		a, act := newTestApp(remoteSettings())
+		panelBusy(a.Store, time.Now())
+		var screenOnShow Screen
+		act.onShow = func() {
+			screenOnShow = a.Screen
+			a.PanelClosed()
+		}
+		tt := ui.NewTester(a.Panel, PanelWidth, 460)
+		if err := tt.Click(locales.SidebarDownloadingNow()); err != nil {
+			t.Fatalf("click downloading now card: %v", err)
+		}
+		if act.shown != 1 || screenOnShow != ScreenAlbum {
+			t.Fatalf("shown=%d screenOnShow=%v, want 1 and ScreenAlbum", act.shown, screenOnShow)
+		}
+	})
 }

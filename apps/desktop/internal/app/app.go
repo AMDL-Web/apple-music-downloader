@@ -263,7 +263,7 @@ func (a *App) ready() {
 	})
 	a.shell = shell.New(shell.Options{
 		Open:      a.showWindow,
-		OpenJob:   func(id string) { a.showWindow(); a.view.OpenJob(id) },
+		OpenJob:   func(id string) { a.view.OpenJob(id); a.showWindow() },
 		Panel:     a.togglePanel,
 		Notify:    func() bool { return a.settings.Notify },
 		KeepAwake: func() bool { return a.settings.KeepAwake },
@@ -503,8 +503,12 @@ func (a *App) showWindow() {
 	if a.win == nil {
 		return
 	}
+	if a.win.IsMinimized() {
+		a.win.Restore()
+	}
 	a.win.Show()
 	a.win.Focus()
+	a.win.Invalidate()
 }
 
 // connect follows the backend the settings name, starting the embedded one
