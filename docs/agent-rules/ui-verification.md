@@ -56,8 +56,25 @@ from macOS sidebar vibrancy.
 
 ## Transition & flicker regression tests
 
-- When modifying desktop loading transitions, fades, or `c.Key(...)` on a
-  transitioning container, in addition to settled Before/After screenshots, add
-  a unit test with `PageMotion = true` sampling pixels mid-transition (~`60ms`)
-  across both "placeholder -> ready" and "existing local data -> async
-  enrichment" paths.
+- When modifying desktop loading transitions, fades, backdrops, or `c.Key(...)`
+  on a transitioning container, in addition to settled Before/After screenshots,
+  add pixel-sampling tests with `PageMotion = true` covering:
+  - **Real flight entry points** (using `openingFrom(...)` / real tile clicks,
+    not bypassing `growSurface` or morph flights) and **mid-flight async
+    arrivals** (~`220–240ms`, while `f.moving` is still true), not only settled
+    `Advance(800ms)` arrivals;
+  - Both "placeholder -> ready" and "existing local data -> async enrichment"
+    paths (`~60–96ms` mid-transition sampling), plus round-trip Back;
+  - **Backdrop pixel checks** with `FlatBackdrop = false` on sampled frames so
+    late-arriving palettes cannot snap on frame 1 or jump across the
+    flight-to-rest boundary.
+- Mechanical CI gates enforced by `make verify`:
+  - `apps/desktop/internal/ui/transition_gate_test.go`
+    (`TestTransitionGateAlbumOpenMidFlightMatrix`) tests every production
+    flight-source prefix mid-flight;
+  - `tools/repocheck/desktop_test.go` AST-checks that every `openingFrom` /
+    `flySource` prefix is covered in `transitionGateCoveredPrefixes`, that
+    `widgets.Backdrop.Show` keeps a single stable `"backdrop"` host key with
+    unconditional `AnimateColor`, and that album swap fades gate via
+    `pageCanSwapFade()` instead of raw `fly.moving`;
+  - `make vet` runs `go tool mygo vet ./apps/desktop`.

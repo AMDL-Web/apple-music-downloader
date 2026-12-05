@@ -21,7 +21,7 @@ and how to report findings.
   [docs/agent-rules/apple-music-api.md](docs/agent-rules/apple-music-api.md)). Do not
   flag documented, live-verified trade-offs where the PR explains why a native view
   or field was deliberately not used.
-- Desktop containers with `restFadeTransition` and dynamic `c.Key(...)`: check every state transition and flag cases where two states that both render real content use different keys, causing the container to unmount and flicker out-then-in.
+- Desktop containers with `restFadeTransition` and dynamic `c.Key(...)`: check every state transition and flag cases where two states that both render real content use different keys (causing unmount flicker), where a flight/rest boundary switches `c.Key(...)` and drops an in-progress `AnimateColor`/scroll state, or where raw `.moving` disables async content fades during an opening spring tail instead of gating only initial layout (`!ready`) and exit (`out`) (see [docs/agent-rules/ui-verification.md](docs/agent-rules/ui-verification.md)).
 - Backend-driven UI regressions: changes to backend catalogs or schemas rendered dynamically by `apps/desktop` or `apps/console` (e.g. `internal/hookpreset`, settings options, status domains) that introduce orphan grid rows (such as `3+1` instead of `2+2`), layout clipping, or desktop/console parity drift without verifying the rendered surfaces (see [docs/agent-rules/ui-verification.md](docs/agent-rules/ui-verification.md)).
 
 ## Do not report
