@@ -13,7 +13,7 @@ and the pages load nothing from another host.
 
 | Path | What it holds |
 | --- | --- |
-| `build.mjs` | The template and the build: renders `content/<lang>.json` into a page (header, hero, how it works, formats, the four apps, install, closing band, footer), inlines `static/site.css`, `static/mocks.css` and `static/site.js`, and writes the Content-Security-Policy that allows exactly those |
+| `build.mjs` | The template and the build: renders `content/<lang>.json` into a page (header, asymmetric hero, v2.2.0 benchmarks, how it works, formats, the four apps, 3-tab install, closing band, footer), inlines `static/site.css`, `static/mocks.css` and `static/site.js`, and writes the Content-Security-Policy that allows exactly those |
 | `blocks.mjs` | The template's pieces that do not depend on the content: escaping, icons, code blocks with copy buttons, tab lists and their no-JavaScript style |
 | `mocks.mjs` | The four product mocks (M1 the desktop app's album page, M2 the web console's Overview, M3 the terminal UI, M4 an agent over MCP), the hero shelf and its file chip, card C's folder tree, the MCP tool list and the library path helper, as HTML and SVG on the demo catalog |
 | `covers.mjs` | The eight album covers of the demo catalog, each a full and a small SVG `<symbol>` drawn from one list of layers, and the hidden sprite that holds them |
@@ -75,13 +75,13 @@ It writes `apps/site/dist/` (`SITE_OUT` elsewhere).
   painted in its album's two colors (the mid and small ones without sleeve type), that
   the console's live cards take their genre, year and track count from it, and that
   every track and playlist a mock shows is in the catalog;
-- the built pages: each section's `h2` holding only its title, the nav's four sections,
-  the apps stepper (four tabs, each panel one
+- the built pages: each section's `h2` holding only its title, the nav's five sections (`benchmarks`, `how`, `formats`, `apps`, `install`),
+  the four verified v2.2.0 benchmark tabs and comparison drawers, the apps stepper (four tabs, each panel one
   stage with one `role="img"` mock labelled from the content and two arrows outside it),
   that no mock contains a button, link or input, that a mock's frame has no `lang` and
   its English words a `lang="en"` wrapper, that the mocks show each album's catalog year
-  and track count, the install tabs' label, the TUI's wide and narrow layouts, every MCP
-  tool and the `mcpServers` entry, the shelf's five and three covers, the one highlight, the file chip, card C's tree, the two theme switches,
+  and track count, the 3-tab install switch (Desktop default first, CLI & Service, Docker), the TUI's wide and narrow layouts with `2.2.0` banner, every MCP
+  tool and the `mcpServers` entry, the shelf's five interactive procedural covers and hero CTAs, the one highlight, the file chip, card C's tree, the two theme switches,
   languages and alternates, links and anchors (`<use href>` and `url(#…)` included),
   local-only resources, the Content-Security-Policy and private addresses;
 - the Open Graph card's text and covers, and that Chrome draws it at 1200 × 630 (skipped
@@ -100,10 +100,11 @@ The apps section is a stepper of four panels, each a mock of one real screen:
 
 They are not the apps: each is HTML and SVG in `mocks.mjs` on the demo catalog
 (`internal/demo`). Each is a picture: `role="img"` with an `aria-label` from the content
-files, its inside `aria-hidden`, and no button, link or form control. The apps are in
-English only, so the words inside a mock are English on both pages: the inner
-`aria-hidden` wrapper carries `lang="en"`, while the frame and its label stay in the
-page's language (in M4 only the tool calls are English; the chat rows are page copy).
+files, its inside `aria-hidden`, and no button, link or form control. The illustrative
+mockups use English labels on both pages (while the desktop app itself ships natively in
+English, 简体中文, 繁體中文, and 日本語): the inner `aria-hidden` wrapper carries `lang="en"`,
+while the frame and its label stay in the page's language (in M4 only the tool calls are
+English; the chat rows are page copy).
 Each mock follows the page's theme with its app's own light and dark tokens
 (`mocks.css`).
 

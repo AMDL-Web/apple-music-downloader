@@ -108,4 +108,20 @@
       if (menu.open && !menu.contains(event.target)) menu.open = false;
     });
   }
+
+  // Hero record shelf: selecting a sleeve updates the output file chip.
+  const sleeves = [...document.querySelectorAll('.sleeve-btn[data-sleeve-file]')];
+  const shelfFile = document.getElementById('shelf-file');
+  const shelfCodec = document.getElementById('shelf-codec');
+  const shelfMeta = document.getElementById('shelf-meta');
+  if (sleeves.length && shelfFile && shelfCodec && shelfMeta) {
+    for (const btn of sleeves) {
+      btn.addEventListener('click', () => {
+        for (const s of sleeves) s.setAttribute('aria-pressed', String(s === btn));
+        shelfFile.textContent = btn.dataset.sleeveFile;
+        shelfCodec.textContent = btn.dataset.sleeveCodec;
+        shelfMeta.textContent = btn.dataset.sleeveMeta;
+      });
+    }
+  }
 })();

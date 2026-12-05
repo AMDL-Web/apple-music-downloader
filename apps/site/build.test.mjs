@@ -8,9 +8,9 @@ import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { NOSCRIPT_STYLE, commands, esc } from './blocks.mjs';
-import { LANGS, PRIVATE_ADDRESS, REF, REPO, UsageError, build, inline, loadContent, markLead, parseArgs } from './build.mjs';
+import { BENCHMARKS, LANGS, PRIVATE_ADDRESS, REF, REPO, UsageError, build, inline, loadContent, markLead, parseArgs } from './build.mjs';
 import { ALBUMS, ARTISTS, PLAYLISTS, album, symbols, sprite } from './covers.mjs';
-import { DK_FOLDER, GLASS_FILE, GLASS_QUALITY, GLASS_TREE, LIVE, MCP_TOOLS, SHOWN_TRACKS, libraryFolder, libraryPath } from './mocks.mjs';
+import { DK_FOLDER, GLASS_FILE, GLASS_QUALITY, GLASS_TREE, LIVE, MCP_TOOLS, SHELF_ITEMS, SHOWN_TRACKS, libraryFolder, libraryPath } from './mocks.mjs';
 import { OG_SIZE, findChrome, ogHtml, pngSize, renderOg } from './og.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -346,7 +346,7 @@ describe('built site', () => {
 
   test('each section is named by its title alone', () => {
     each((html, c, code) => {
-      for (const id of ['how', 'formats', 'apps', 'install']) {
+      for (const id of ['benchmarks', 'how', 'formats', 'apps', 'install']) {
         const h2 = new RegExp(`<h2 id="${id}-title">([^<]*)</h2>`).exec(html);
         assert.ok(h2, `${code}: #${id} h2 holds only its title`);
         assert.equal(h2[1], esc(c[id].title), `${code}: #${id}`);
@@ -358,8 +358,27 @@ describe('built site', () => {
     each((html, c, code) => {
       const nav = /<nav[\s\S]*?<\/nav>/.exec(html)[0];
       const anchors = [...new Set([...nav.matchAll(/href="#([^"]+)"/g)].map((m) => m[1]))];
-      assert.deepEqual(anchors, ['how', 'formats', 'apps', 'install'], code);
+      assert.deepEqual(anchors, ['benchmarks', 'how', 'formats', 'apps', 'install'], code);
       for (const id of anchors) section(html, id);
+    });
+  });
+
+  test('the benchmarks section has four verified tabs with comparison drawers and a benchmarks doc link', () => {
+    each((html, c, code) => {
+      const sec = section(html, 'benchmarks');
+      const list = elements(sec, /<div[^>]+role="tablist"/g);
+      assert.equal(list.length, 1, `${code}: one benchmark tablist`);
+      const tabs = [...list[0].matchAll(/role="tab" id="([^"]+)" aria-controls="([^"]+)" aria-selected="(true|false)"/g)];
+      assert.deepEqual(
+        tabs.map((m) => [m[1], m[3]]),
+        BENCHMARKS.map((b, i) => [`tab-bench-${b.id}`, String(i === 0)]),
+        code,
+      );
+      for (const b of BENCHMARKS) {
+        assert.ok(sec.includes(esc(b.fig)), `${code}: figure ${b.fig}`);
+        for (const bar of b.bars) assert.ok(sec.includes(esc(bar.val)), `${code}: bar ${bar.val}`);
+      }
+      assert.ok(sec.includes(`${REPO}/blob/${REF}/docs/benchmarks.md`), `${code}: benchmarks.md link`);
     });
   });
 
@@ -396,18 +415,32 @@ describe('built site', () => {
     });
   });
 
-  test('the install tabs are named by install.tabsLabel', () => {
+  test('the install tabs are named by install.tabsLabel and default to desktop first', () => {
     each((html, c, code) => {
-      assert.match(section(html, 'install'), new RegExp(`role="tablist" aria-label="${attr(c.install.tabsLabel)}"`), code);
+      const sec = section(html, 'install');
+      assert.match(sec, new RegExp(`role="tablist" aria-label="${attr(c.install.tabsLabel)}"`), code);
+      const list = elements(sec, /<div[^>]+role="tablist"/g);
+      assert.equal(list.length, 1, `${code}: one install tablist`);
+      const tabs = [...list[0].matchAll(/role="tab" id="([^"]+)" aria-controls="([^"]+)" aria-selected="(true|false)"/g)];
+      assert.deepEqual(
+        tabs.map((m) => [m[1], m[3]]),
+        [
+          ['tab-desktop', 'true'],
+          ['tab-cli', 'false'],
+          ['tab-docker', 'false'],
+        ],
+        code,
+      );
     });
   });
 
-  test('the terminal and the agent show their pictures and every MCP tool', () => {
+  test('the terminal and the agent show their pictures, v2.2.0 banner, and every MCP tool', () => {
     each((html, c, code) => {
       const sec = section(html, 'apps');
       // The TUI at 100 columns, and its own 46-column layout for a phone.
       assert.match(sec, /<pre class="tui tui-wide">/, code);
       assert.match(sec, /<pre class="tui tui-narrow">/, code);
+      assert.ok(sec.includes(' 2.2.0'), `${code}: TUI 2.2.0 banner`);
       for (const tool of Object.values(MCP_TOOLS).flat()) assert.ok(sec.includes(`<code>${tool}</code>`), `${code}: ${tool}`);
       assert.ok(sec.includes('&quot;mcpServers&quot;') || sec.includes('"mcpServers"'), `${code}: mcpServers`);
     });
@@ -433,14 +466,23 @@ describe('built site', () => {
     });
   });
 
-  test('the hero shelf shows five covers wide and three on a phone', () => {
+  test('the hero shelf shows five interactive procedural covers and hero CTAs', () => {
     each((html, c, code) => {
       const hero = html.slice(html.indexOf('class="hero'), html.indexOf('</section>', html.indexOf('class="hero')));
-      for (const [cls, count] of [['shelf-wide', 5], ['shelf-phone', 3]]) {
-        const [svg] = elements(hero, new RegExp(`<svg class="shelf ${cls}"`, 'g'));
-        assert.ok(svg, `${code}: no ${cls}`);
-        assert.equal([...svg.matchAll(/<use href="#cv-[a-z]+"/g)].length, count, `${code}: ${cls}`);
-      }
+      const sleeves = elements(hero, /<button type="button" class="sleeve-btn/g);
+      assert.equal(sleeves.length, 5, `${code}: five interactive sleeves`);
+      assert.deepEqual(
+        sleeves.map((s) => /<use href="#cv-([a-z]+)"/.exec(s)?.[1]),
+        SHELF_ITEMS.map((i) => i.key),
+        code,
+      );
+      assert.deepEqual(
+        sleeves.map((s) => /aria-pressed="(true|false)"/.exec(s)?.[1]),
+        ['false', 'false', 'true', 'false', 'false'],
+        `${code}: center sleeve active`,
+      );
+      assert.ok(hero.includes('href="#install"'), `${code}: hero primary CTA`);
+      assert.ok(hero.includes(`href="${REPO}/releases/latest"`), `${code}: hero releases CTA`);
     });
   });
 
@@ -449,9 +491,9 @@ describe('built site', () => {
       assert.equal([...html.matchAll(/<mark class="hl">/g)].length, 1, code);
       assert.equal([...html.matchAll(/<mark/g)].length, 1, code);
       const [chip] = elements(html, /<div class="file-chip"/g);
-      assert.ok(chip.includes(`<b>${esc(GLASS_FILE)}</b>`), code);
+      assert.ok(chip.includes(`<b id="shelf-file">${esc(GLASS_FILE)}</b>`), code);
       assert.equal(GLASS_FILE, '01. Glass Weather.m4a');
-      assert.ok(chip.includes(`<span>${esc(GLASS_QUALITY)}</span>`), code);
+      assert.ok(chip.includes(`<span class="codec-tag" id="shelf-codec">${esc(GLASS_QUALITY)}</span>`), code);
       assert.equal(GLASS_QUALITY, 'ALAC 24-bit · 96 kHz');
     });
   });

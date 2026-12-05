@@ -211,7 +211,7 @@ function run([cls, s]) {
 }
 const tline = (runs, sel = false) => (sel ? `<span class="t-sel">${runs.map(run).join('')}</span>` : runs.map(run).join(''));
 
-const LOGO1 = [['', sp(3)], ['b2', '██'], ['', sp(4)], ['b4', '▄▄'], ['', sp(3)], ['bold', 'amdl'], ['dim', ' 2.0.0']];
+const LOGO1 = [['', sp(3)], ['b2', '██'], ['', sp(4)], ['b4', '▄▄'], ['', sp(3)], ['bold', 'amdl'], ['dim', ' 2.2.0']];
 const LOGO3 = [['b1', '██'], ['', ' '], ['b2', '██'], ['', ' '], ['b3', '██'], ['', ' '], ['b4', '██'], ['', sp(3)], ['dim', '/volume1/music · 1.2 TB free']];
 const logo2 = (tail) => [['b1', '██'], ['', ' '], ['b2', '██'], ['', ' '], ['b3', '▄▄'], ['', ' '], ['b4', '██'], ['', sp(3)], ['dim', tail]];
 const COUNTS = [['dim', '  128 saved · '], ['bad', '2 failed']];
@@ -324,41 +324,39 @@ export function agentChat(chat, inline, label) {
 
 // ---- the hero's shelf ------------------------------------------------------
 
-// Five sleeves, bottoms on y 400 of a 1120 x 440 picture, overlapping by 36
-// and centered, in z order; the class sh-<n> carries the entrance delay
-// (distance from the center). A sleeve left of the center shows its left
-// part and one right of it its right part, so each sits where its type and
-// main shape show.
-const SHELF = [
-  ['orchard', 190, 157, 1, 2],
-  ['summer', 190, 963, 1, 2],
-  ['tidal', 230, 331, 2, 1],
-  ['tide', 230, 789, 2, 1],
-  ['glass', 300, 560, 3, 0],
-];
-const SHELF_PHONE = [
-  ['tidal', 150, 100, 1],
-  ['tide', 150, 260, 1],
-  ['glass', 200, 180, 0],
-];
+// Five procedural sleeves from the demo catalog, fanned symmetrically around
+// Glass Weather (index 2). Selecting a sleeve updates the output file chip.
+export const SHELF_ITEMS = [
+  { key: 'orchard', pos: 'edge', track: 1, codec: 'ALAC 24-bit · 192 kHz' },
+  { key: 'tidal', pos: 'mid', track: 2, codec: 'ALAC 24-bit · 48 kHz' },
+  { key: 'glass', pos: 'center', track: 1, codec: GLASS_QUALITY },
+  { key: 'tide', pos: 'mid', track: 1, codec: 'Dolby Atmos · ec-3' },
+  { key: 'summer', pos: 'edge', track: 1, codec: 'AAC 256 kbps · mp4a' },
+].map((item) => {
+  const a = album(item.key);
+  const artist = ARTISTS[a.artist];
+  const [title] = a.tracks[item.track - 1];
+  return {
+    ...item,
+    title: a.title,
+    artist,
+    file: libraryPath(artist, a.title, item.track, title).split('/').pop(),
+  };
+});
 
-function sleeve(id, key, size, cx, bottom, delay) {
-  const x = cx - size / 2;
-  const y = bottom - size;
-  return `<g class="sl sh-${delay}"><g filter="url(#shelf-shadow)"><g clip-path="url(#${id})"><use href="#cv-${key}" x="${x}" y="${y}" width="${size}" height="${size}"/></g><path d="M${x + 1.5} ${y + 0.5}H${x + size - 1.5}" stroke="#ffffff" stroke-opacity=".22" stroke-width="1"/><path d="M${x + 1.5} ${bottom - 0.5}H${x + size - 1.5}" stroke="#000000" stroke-opacity=".18" stroke-width="1"/></g></g>`;
-}
-
-// The filters the shelf uses live in the cover sprite, which is never hidden.
+// Filters used by og.mjs and cover shadow definitions in the sprite.
 export const SHELF_DEFS =
-  '<filter id="shelf-shadow" x="-30%" y="-20%" width="160%" height="160%" color-interpolation-filters="sRGB"><feDropShadow class="d1" dx="0" dy="2" stdDeviation="2" flood-color="#172723" flood-opacity=".16"/><feDropShadow class="d2" dx="0" dy="16" stdDeviation="12" flood-color="#172723" flood-opacity=".16"/></filter>' +
-  '<filter id="shelf-floor" x="-10%" y="-200%" width="120%" height="500%"><feGaussianBlur stdDeviation="6"/></filter>';
+  '<filter id="shelf-shadow" x="-30%" y="-20%" width="160%" height="160%" color-interpolation-filters="sRGB"><feDropShadow class="d1" dx="0" dy="2" stdDeviation="2" flood-color="#172723" flood-opacity=".16"/><feDropShadow class="d2" dx="0" dy="16" stdDeviation="12" flood-color="#172723" flood-opacity=".16"/></filter>';
 
-export function shelf(label) {
-  const clips = (list, p) => list.map(([key, size, cx], i) => `<clipPath id="${p}${i}"><rect x="${cx - size / 2}" y="${(p === 'shw' ? 400 : 260) - size}" width="${size}" height="${size}" rx="3"/></clipPath>`).join('');
-  const wide = `<svg class="shelf shelf-wide" viewBox="0 0 1120 440" aria-hidden="true" focusable="false"><defs>${clips(SHELF, 'shw')}</defs><ellipse class="shelf-floor" cx="560" cy="404" rx="520" ry="10" fill="#172723" fill-opacity=".1" filter="url(#shelf-floor)"/><path class="shelf-line" d="M0 401.5H1120" stroke-width="1"/>${SHELF.map(([key, size, cx, , d], i) => sleeve(`shw${i}`, key, size, cx, 400, d)).join('')}</svg>`;
-  const phone = `<svg class="shelf shelf-phone" viewBox="0 44 360 236" aria-hidden="true" focusable="false"><defs>${clips(SHELF_PHONE, 'shp')}</defs><ellipse class="shelf-floor" cx="180" cy="264" rx="170" ry="7" fill="#172723" fill-opacity=".1" filter="url(#shelf-floor)"/><path class="shelf-line" d="M0 261.5H360" stroke-width="1"/>${SHELF_PHONE.map(([key, size, cx, d], i) => sleeve(`shp${i}`, key, size, cx, 260, d)).join('')}</svg>`;
-  const chip = `<div class="file-chip" aria-hidden="true"><span class="file-chip-icon">${sized(ICON.note, 18)}</span><span class="file-chip-t"><b>${esc(GLASS_FILE)}</b><span>${GLASS_QUALITY}</span></span></div>`;
-  return `<figure class="shelf-fig" role="img" aria-label="${esc(label)}">${wide}${phone}${chip}</figure>`;
+export function shelf(h) {
+  const defaultIdx = 2;
+  const current = SHELF_ITEMS[defaultIdx];
+  const buttons = SHELF_ITEMS.map((item, i) => {
+    const meta = h.sleeves[item.key];
+    return `<button type="button" class="sleeve-btn sleeve-${item.pos}" data-sleeve-file="${esc(item.file)}" data-sleeve-codec="${esc(item.codec)}" data-sleeve-meta="${esc(meta)}" aria-pressed="${i === defaultIdx}" aria-label="${esc(`${item.title} — ${item.artist}`)}"><svg viewBox="0 0 300 300" aria-hidden="true" focusable="false"><use href="#cv-${item.key}"/></svg></button>`;
+  }).join('');
+  const chip = `<div class="file-chip" aria-live="polite"><span class="file-chip-icon" aria-hidden="true">${sized(ICON.note, 18)}</span><span class="file-chip-main"><b id="shelf-file">${esc(current.file)}</b><span class="file-chip-meta" id="shelf-meta">${esc(h.sleeves[current.key])}</span></span><span class="codec-tag" id="shelf-codec">${esc(current.codec)}</span></div>`;
+  return `<div class="shelf-stage" role="region" aria-label="${esc(h.shelfLabel)}"><div class="shelf-header"><span class="shelf-prompt">${esc(h.shelfPrompt)}</span><span class="shelf-badge">0 ffmpeg</span></div><div class="shelf-sleeves">${buttons}</div>${chip}</div>`;
 }
 
 export { ALBUMS };
