@@ -45,6 +45,99 @@ func TestTheConnectionCardStaysAtTheFootAsADownloadStarts(t *testing.T) {
 	}
 }
 
+// A download that starts running on one frame and fails before the next
+// (such as an immediate path_taken refusal on retry) must not clear nowShown
+// on its opening frame while shown < 0.01 and then crash dereferencing nil on
+// the next frame when the opening animation advances above 0.01 before closing.
+func TestNowSlotSurvivesImmediateFailureAfterStart(t *testing.T) {
+	a, _ := newTestApp(remoteSettings())
+	a.Screen = ScreenQueue
+	a.PageMotion = true
+	tt := ui.NewTester(a.View, 1280, 800)
+	now := time.Now()
+
+	for i := range 3 {
+		id := "fast-fail-" + string(rune('a'+i))
+		created := now.Add(time.Duration(i) * time.Second)
+		started := created
+		finished := created.Add(5 * time.Millisecond)
+
+		// Frame 1: job is running, starting nowSlot's 0 -> 1 animation (shown == 0).
+		a.Store.ApplySnapshot(client.DownloadList{
+			StatusCounts: domain.JobStatusCounts{Running: 1, Total: 1},
+			Downloads: []domain.Job{{
+				ID: id, Type: "album", Status: domain.JobRunning, Title: "Single",
+				TotalItems: 1, CreatedAt: created, StartedAt: &started,
+			}},
+		})
+		if i == 0 {
+			a.OpenJob(id)
+		} else {
+			a.Store.OpenDetail(id)
+		}
+		tt.Frame()
+		if a.nowShown == nil || a.nowShown.ID != id {
+			t.Fatalf("iteration %d: opening frame cleared nowShown = %v, want %q", i, a.nowShown, id)
+		}
+
+		// Frame 2 (one refresh later): job has already failed (Store.Now() == nil),
+		// while the animation advances above 0.01 before easing back to 0.
+		a.Store.ApplySnapshot(client.DownloadList{
+			StatusCounts: domain.JobStatusCounts{Failed: 1, Total: 1},
+			Downloads: []domain.Job{{
+				ID: id, Type: "album", Status: domain.JobFailed, Title: "Single",
+				TotalItems: 1, FailedItems: 1, Error: "path_taken: collision",
+				CreatedAt: created, StartedAt: &started, FinishedAt: &finished,
+			}},
+		})
+		tt.Advance(16 * time.Millisecond)
+		tt.Frame()
+		if _, ok := tt.Find("Downloading now"); !ok {
+			t.Fatalf("iteration %d: closing frame did not render nowCard", i)
+		}
+		// Let the last cycle settle completely; earlier cycles intentionally
+		// re-trigger while still closing to exercise mid-close retries too.
+		if i == 2 {
+			tt.Advance(sidebarSlide + 50*time.Millisecond)
+			tt.Frame()
+			if a.nowShown != nil {
+				t.Errorf("nowShown = %+v after slot finished closing, want nil", a.nowShown)
+			}
+			if _, ok := tt.Find("Downloading now"); ok {
+				t.Errorf("nowCard stayed visible after slot finished closing")
+			}
+		}
+	}
+}
+
+// If nowShown is somehow nil while the slot animation is non-zero, nowSlot
+// collapses without panicking.
+func TestNowSlotHandlesNilNowShownDefensively(t *testing.T) {
+	a, _ := newTestApp(remoteSettings())
+	a.Screen = ScreenQueue
+	tt := ui.NewTester(a.View, 1280, 800)
+	now := time.Now()
+	a.Store.ApplySnapshot(client.DownloadList{
+		StatusCounts: domain.JobStatusCounts{Running: 1, Total: 1},
+		Downloads:    []domain.Job{{ID: "r", Type: "album", Status: domain.JobRunning, Title: "Running Album", TotalItems: 1, CreatedAt: now, StartedAt: &now}},
+	})
+	tt.Frame()
+	tt.Advance(sidebarSlide)
+	tt.Frame()
+	if _, ok := tt.Find("Downloading now"); !ok {
+		t.Fatalf("nowCard did not open")
+	}
+
+	// Simulate an unexpected nil nowShown while the slot is open and idle.
+	a.Store.ApplySnapshot(client.DownloadList{})
+	a.nowShown = nil
+	tt.Advance(16 * time.Millisecond)
+	tt.Frame()
+	if _, ok := tt.Find("Downloading now"); ok {
+		t.Errorf("nowCard rendered with nil nowShown")
+	}
+}
+
 // The Queue item counts what is under way, as the console's badge does: a
 // failed run left behind by a deleted record, or finished runs, are not
 // rows the queue shows, so they put no count beside it.
