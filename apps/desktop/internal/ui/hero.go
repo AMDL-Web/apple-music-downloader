@@ -160,14 +160,15 @@ func (a *App) collectionHero(c *ui.Context, k *Tokens, l heroLayout, h heroSpec)
 }
 
 // qualityTag is the head's quality tag, keyed by what it says: when that
-// changes on a page at rest, as the album's own hint gives way to its
-// stream's spec once the run knows it (specKnown), the old tag goes and the
-// new one comes as a switch's content does (switchOut, switchIn), not at
-// once. In a flight the tag is the flight's (flyTags).
+// changes on an open page, as the album's own hint gives way to its stream's
+// spec once the run knows it (specKnown) or arrives on SearchReady, the old
+// tag goes and the new one comes as a switch's content does (switchOut,
+// switchIn), not at once. While the tag itself flies from a match under the
+// page, flyTags owns it.
 func (a *App) qualityTag(c *ui.Context, k *Tokens, q string, hi bool, fg ui.Color) ui.Element {
 	el := tag(c.Key("quality:"+q), k, q, hi, fg)
 	if a.PageMotion {
-		if a.fly.moving {
+		if !a.pageCanSwapFade() || a.tagFlies() {
 			el.Transition(ui.ElementTransition{Duration: -1, Colors: true})
 		} else {
 			el.Transition(swapMotion(el, fadeOut))
@@ -213,14 +214,30 @@ func fadeSwapMotion(el ui.Element) ui.ElementTransition {
 	return t
 }
 
-// restFadeTransition registers a fade transition on el at rest while keeping
-// it registered without Enter/Exit during flights so pressing Back never
-// triggers exit ghosts underneath the flight.
+// pageCanSwapFade reports whether the album page is open and laid out so
+// async SearchReady updates (stats, tags, tracklist) fade smoothly instead of
+// snapping, while suppressing Enter/Exit on initial invisible layout frames
+// (!f.ready), ReduceMotion fade-ins (f.still), and Back/exit flights so
+// leaving the page never creates exit ghosts.
+func (a *App) pageCanSwapFade() bool {
+	if !a.PageMotion || a.Screen != ScreenAlbum {
+		return false
+	}
+	f := &a.fly
+	if f.out {
+		return false
+	}
+	return !f.moving || (f.ready && !f.still)
+}
+
+// restFadeTransition registers a fade transition on el while the album page is
+// open and laid out, and keeps it registered without Enter/Exit during initial
+// layout or Back flights so pressing Back never triggers exit ghosts.
 func (a *App) restFadeTransition(el ui.Element) {
 	if !a.PageMotion {
 		return
 	}
-	if a.fly.moving {
+	if !a.pageCanSwapFade() {
 		el.Transition(ui.ElementTransition{Duration: -1, Colors: true})
 		return
 	}
