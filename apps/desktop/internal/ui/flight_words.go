@@ -28,8 +28,11 @@ type wordFlight struct{ src, dst []wordAt }
 // titleWords lays text out as display sets it at size in lines at most
 // width wide, breaking it as a head does (titleBreak) and each line as the
 // text breaks: after a space, or between two characters of a CJK run,
-// which has none. Nil past titleLines lines.
-func titleWords(c *ui.Context, text string, size, width float32) []wordAt {
+// which has none. Nil past maxLines lines.
+func titleWords(c *ui.Context, text string, size, width float32, maxLines int) []wordAt {
+	if maxLines <= 0 {
+		maxLines = titleLines
+	}
 	measure := func(s string) float32 { return titleWidth(c, s, size) }
 	var out []wordAt
 	line := 0
@@ -42,7 +45,7 @@ func titleWords(c *ui.Context, text string, size, width float32) []wordAt {
 			if at != "" && measure(strings.TrimRight(at+p, " ")) > width+1 {
 				line, at = line+1, ""
 			}
-			if line >= titleLines {
+			if line >= maxLines {
 				return nil
 			}
 			out = append(out, wordAt{text: p, x: measure(at), line: line})
@@ -93,9 +96,17 @@ func wordMorph(c *ui.Context, src flightSrc, span ui.Span, dst ui.Rect) (*wordFl
 	if src.text != span.Text {
 		return nil, false
 	}
-	from := titleWords(c, src.text, src.size, src.box.W)
-	to := titleWords(c, span.Text, span.Size, dst.W)
+	from := titleWords(c, src.text, src.size, src.box.W, src.maxLines)
+	to := titleWords(c, span.Text, span.Size, dst.W, titleLines)
 	if from == nil || to == nil || len(from) != len(to) {
+		return nil, false
+	}
+	// Never split a box whose actual laid-out height is a single line across
+	// multiple lines (which would divide a 1-line height by 2 and overlap text).
+	if lines(from) > 1 && src.box.H < src.size*1.5 {
+		return nil, false
+	}
+	if lines(to) > 1 && dst.H < span.Size*1.5 {
 		return nil, false
 	}
 	for i := range from {

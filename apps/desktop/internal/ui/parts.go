@@ -118,7 +118,7 @@ func tag(c *ui.Context, k *Tokens, s string, hi bool, fg ui.Color) ui.Element {
 // says, from 0 to 1, as the album page's flight turns one tag into
 // another; ink is the color its text takes.
 func tagBox(c *ui.Context, k *Tokens, gold float32, fg ui.Color) (el ui.Element, ink ui.Color) {
-	el = ui.Row(c).Height(18).PaddingX(6).Radius(radiusInner).AlignItems(ui.Center)
+	el = ui.Row(c).Height(18).PaddingX(6).Radius(radiusInner).AlignItems(ui.Center).Shrink(0)
 	if fg.A == 0 {
 		fg = k.Muted
 	}
