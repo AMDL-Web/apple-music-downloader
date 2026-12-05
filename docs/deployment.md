@@ -67,8 +67,8 @@ With compose, uncomment the `args:` under `build:`; `deploy/docker-compose.yml` 
 as a comment.
 
 The image is a multi-stage build: the build stage cross-compiles a static binary
-(`CGO_ENABLED=0`, pure-Go SQLite), and the runtime stage is Alpine with `ffmpeg`,
-`ca-certificates`, `tzdata` and `su-exec`. The container starts the entrypoint as root,
+(`CGO_ENABLED=0`, pure-Go SQLite), and the runtime stage is Alpine with
+`ca-certificates`, `tzdata` and `su-exec` (no `ffmpeg` required). The container starts the entrypoint as root,
 seeds config and gives the backend's own state to `PUID:PGID` (default `1000:1000`), then
 drops to that user via `su-exec` to run the backend.
 
@@ -377,8 +377,8 @@ first:
 missing or empty, the workflow uses an optional `notes` dispatch input or falls
 back to generating a bilingual changelog from commits via
 `.github/scripts/generate-changelog.js`. In every case,
-`render-release-notes.mjs` appends the bilingual packages and bundled-FFmpeg
-footer derived from `apps/desktop/ffmpeg-pin.json` (omitting the Docker image
+`render-release-notes.mjs` appends the bilingual packages and install
+footer (omitting the Docker image
 reference when `publish_docker` is disabled).
 
 `Docker Publish` builds linux/amd64 + linux/arm64 and pushes to

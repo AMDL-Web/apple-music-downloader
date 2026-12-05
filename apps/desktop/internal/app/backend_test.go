@@ -80,20 +80,12 @@ func TestFollowsARestartingServiceBeforeTakingOver(t *testing.T) {
 	}
 }
 
-func TestLocalBackendScopesBundledFFmpegToProcess(t *testing.T) {
+func TestLocalBackendOptionalFFmpeg(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
 	root := t.TempDir()
-	resources := filepath.Join(root, "resources")
-	binDir := filepath.Join(resources, "bin")
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	binName := "ffmpeg"
 	if runtime.GOOS == "windows" {
 		binName += ".exe"
-	}
-	bundled := filepath.Join(binDir, binName)
-	if err := os.WriteFile(bundled, []byte("stub"), 0o755); err != nil {
-		t.Fatal(err)
 	}
 	custom := filepath.Join(root, "custom-"+binName)
 	if err := os.WriteFile(custom, []byte("stub"), 0o755); err != nil {
@@ -102,18 +94,17 @@ func TestLocalBackendScopesBundledFFmpegToProcess(t *testing.T) {
 
 	a := &App{
 		dirs: mode.Dirs{
-			Data:      filepath.Join(root, "data"),
-			Cache:     filepath.Join(root, "cache"),
-			Music:     filepath.Join(root, "music"),
-			Resources: resources,
+			Data:  filepath.Join(root, "data"),
+			Cache: filepath.Join(root, "cache"),
+			Music: filepath.Join(root, "music"),
 		},
 		log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 
-	// Bundled ffmpeg stays process-scoped (RuntimeFFmpeg) so config.yaml is not polluted.
+	// Without any ffmpeg override (and none on PATH), FFmpeg stays empty.
 	b := a.localBackend()
-	if b.RuntimeFFmpeg != bundled || b.FFmpeg != "" {
-		t.Fatalf("bundled localBackend: FFmpeg=%q RuntimeFFmpeg=%q, want FFmpeg=\"\" RuntimeFFmpeg=%q", b.FFmpeg, b.RuntimeFFmpeg, bundled)
+	if b.RuntimeFFmpeg != "" {
+		t.Fatalf("localBackend RuntimeFFmpeg=%q, want empty", b.RuntimeFFmpeg)
 	}
 
 	// An explicit settings override is written as b.FFmpeg.

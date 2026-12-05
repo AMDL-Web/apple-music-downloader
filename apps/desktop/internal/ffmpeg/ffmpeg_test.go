@@ -7,26 +7,20 @@ import (
 	"testing"
 )
 
-func TestFindPrefersOverrideThenBundled(t *testing.T) {
-	res := t.TempDir()
+func TestFindPrefersOverrideThenSystem(t *testing.T) {
+	dir := t.TempDir()
 	name := "ffmpeg"
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
-	bundled := filepath.Join(res, "bin", name)
-	if err := os.MkdirAll(filepath.Dir(bundled), 0o755); err != nil {
+	custom := filepath.Join(dir, name)
+	if err := os.WriteFile(custom, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(bundled, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if path, src, err := Find("", res); err != nil || src != Bundled || path != bundled {
-		t.Errorf("bundled: %q %v %v", path, src, err)
-	}
-	if path, src, err := Find(bundled, ""); err != nil || src != Override || path != bundled {
+	if path, src, err := Find(custom); err != nil || src != Override || path != custom {
 		t.Errorf("override: %q %v %v", path, src, err)
 	}
-	if _, src, err := Find(filepath.Join(res, "missing"), res); err == nil || src != Override {
+	if _, src, err := Find(filepath.Join(dir, "missing")); err == nil || src != Override {
 		t.Errorf("a missing override fell back: %v %v", src, err)
 	}
 }
@@ -42,7 +36,7 @@ func withPackageDirs(t *testing.T, dirs ...string) {
 func TestFindWithoutAnyFFmpeg(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	withPackageDirs(t)
-	if _, _, err := Find("", t.TempDir()); err != ErrNotFound {
+	if _, _, err := Find(""); err != ErrNotFound {
 		t.Errorf("err = %v", err)
 	}
 }
@@ -59,7 +53,7 @@ func TestFindInPackageDirOffPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	withPackageDirs(t, empty, brew)
-	if path, src, err := Find("", t.TempDir()); err != nil || src != System || path != want {
+	if path, src, err := Find(""); err != nil || src != System || path != want {
 		t.Errorf("Find = %q %v %v, want %q from the package directory", path, src, err, want)
 	}
 }

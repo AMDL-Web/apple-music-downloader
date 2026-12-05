@@ -269,7 +269,7 @@ var All = []Capability{
 	{Command: "context use", Safety: Write, Args: []string{"name"}, Summary: "Make a saved server current"},
 	{Command: "context remove", Safety: Write, Args: []string{"name"}, Summary: "Forget a saved server"},
 	{Command: "doctor", Safety: Read,
-		Summary:  "Check what downloading needs: a server that answers, its ffmpeg and wrapper, and ffmpeg here when this machine runs the backend",
+		Summary:  "Check what downloading needs: a server that answers and a ready wrapper, plus optional local tool status",
 		Examples: []string{"amdl doctor", "amdl doctor --server embedded"}},
 	{Command: "version", Ops: []string{"getSystem"}, Safety: Read, Summary: "Show this client's and the server's versions"},
 	{Command: "serve", Safety: Write, Summary: "Run the amdl backend and web console in this process"},

@@ -320,8 +320,8 @@ export const FIELDS = [
     label: 'Integrity check',
     defaultValue: 'quick',
     options: [
-      { value: 'full', label: 'Full', hint: 'Decodes the whole track' },
-      { value: 'quick', label: 'Quick', hint: 'A quarter to a third of the CPU; misses damage mid-track in AAC and Dolby' },
+      { value: 'full', label: 'Full', hint: 'Decodes the whole track with optional ffmpeg' },
+      { value: 'quick', label: 'Quick', hint: 'Pure-Go container & packet check across every codec (no ffmpeg needed)' },
     ],
   },
   {

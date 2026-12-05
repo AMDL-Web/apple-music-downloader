@@ -86,21 +86,6 @@ fetch() {
 	fi
 }
 
-ffmpeg_hint() {
-	case $os in
-	darwin)
-		if command -v brew >/dev/null 2>&1; then echo "brew install ffmpeg"
-		elif command -v port >/dev/null 2>&1; then echo "sudo port install ffmpeg"
-		else echo "install Homebrew from https://brew.sh, then brew install ffmpeg"; fi ;;
-	linux)
-		if command -v apt-get >/dev/null 2>&1; then echo "sudo apt-get install ffmpeg"
-		elif command -v dnf >/dev/null 2>&1; then echo "sudo dnf install ffmpeg-free"
-		elif command -v pacman >/dev/null 2>&1; then echo "sudo pacman -S ffmpeg"
-		elif command -v apk >/dev/null 2>&1; then echo "sudo apk add ffmpeg"
-		else echo "download ffmpeg from https://ffmpeg.org/download.html and put it on PATH"; fi ;;
-	esac
-}
-
 if [ -z "$bin_dir" ]; then
 	if [ $system = 1 ]; then bin_dir=/usr/local/bin; else bin_dir=$HOME/.local/bin; fi
 fi
@@ -193,10 +178,6 @@ case ":$PATH:" in
 *":$bin_dir:"*) ;;
 *) say "$bin_dir is not on PATH; add it: export PATH=\"$bin_dir:\$PATH\"" ;;
 esac
-if ! command -v ffmpeg >/dev/null 2>&1; then
-	say "ffmpeg is missing; amdl needs it to write tracks. Install it with: $(ffmpeg_hint)"
-	say "Without sudo, put an ffmpeg binary in your home directory and set tools.ffmpeg to its full path."
-fi
 
 if [ $service = 1 ]; then
 	if [ -n "$wrapper" ]; then

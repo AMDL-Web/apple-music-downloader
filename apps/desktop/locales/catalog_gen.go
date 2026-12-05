@@ -4307,6 +4307,26 @@ func (msgs Messages) SettingsFactMissing() string {
 	return Catalog.Format(msgs.locale, "settingsFactMissing", nil)
 }
 
+// SettingsFactOptionalMissing says "Not installed (optional)"
+// in the language the app shows.
+func SettingsFactOptionalMissing() string { return In(i18n.Locale()).SettingsFactOptionalMissing() }
+
+// SettingsFactOptionalMissing says "Not installed (optional)"
+// in the language of msgs.
+func (msgs Messages) SettingsFactOptionalMissing() string {
+	return Catalog.Format(msgs.locale, "settingsFactOptionalMissing", nil)
+}
+
+// SettingsFFmpegOptionalHelp says "Optional. Only needed for full integrity decoding or rare non-standard containers."
+// in the language the app shows.
+func SettingsFFmpegOptionalHelp() string { return In(i18n.Locale()).SettingsFFmpegOptionalHelp() }
+
+// SettingsFFmpegOptionalHelp says "Optional. Only needed for full integrity decoding or rare non-standard containers."
+// in the language of msgs.
+func (msgs Messages) SettingsFFmpegOptionalHelp() string {
+	return Catalog.Format(msgs.locale, "settingsFFmpegOptionalHelp", nil)
+}
+
 // SettingsFactListenAddr says "Listen address"
 // in the language the app shows.
 func SettingsFactListenAddr() string { return In(i18n.Locale()).SettingsFactListenAddr() }
@@ -4639,11 +4659,11 @@ func (msgs Messages) AboutDesc() string {
 	return Catalog.Format(msgs.locale, "aboutDesc", nil)
 }
 
-// AboutLicenses says "Built with MyGo (MIT). Bundled FFmpeg 8.1.4 is licensed under the LGPL 2.1 or later (github.com/AMDL-Web/ffmpeg-builds)."
+// AboutLicenses says "Built with MyGo (MIT)."
 // in the language the app shows.
 func AboutLicenses() string { return In(i18n.Locale()).AboutLicenses() }
 
-// AboutLicenses says "Built with MyGo (MIT). Bundled FFmpeg 8.1.4 is licensed under the LGPL 2.1 or later (github.com/AMDL-Web/ffmpeg-builds)."
+// AboutLicenses says "Built with MyGo (MIT)."
 // in the language of msgs.
 func (msgs Messages) AboutLicenses() string {
 	return Catalog.Format(msgs.locale, "aboutLicenses", nil)
@@ -5813,11 +5833,11 @@ func (msgs Messages) FieldIntegrityModeLabel() string {
 	return Catalog.Format(msgs.locale, "fieldIntegrityModeLabel", nil)
 }
 
-// FieldIntegrityModeHelp says "Quick checks every ALAC packet and decodes only the ends."
+// FieldIntegrityModeHelp says "Quick verifies every audio packet in Go without ffmpeg; Full decodes with optional ffmpeg."
 // in the language the app shows.
 func FieldIntegrityModeHelp() string { return In(i18n.Locale()).FieldIntegrityModeHelp() }
 
-// FieldIntegrityModeHelp says "Quick checks every ALAC packet and decodes only the ends."
+// FieldIntegrityModeHelp says "Quick verifies every audio packet in Go without ffmpeg; Full decodes with optional ffmpeg."
 // in the language of msgs.
 func (msgs Messages) FieldIntegrityModeHelp() string {
 	return Catalog.Format(msgs.locale, "fieldIntegrityModeHelp", nil)
@@ -7707,23 +7727,23 @@ func (msgs Messages) StatusToolMissing(name string) string {
 	return Catalog.Format(msgs.locale, "statusToolMissing", map[string]any{"name": name})
 }
 
-// StatusAllAnswer says "Database, wrapper and ffmpeg all answer"
+// StatusAllAnswer says "Database and wrapper both answer"
 // in the language the app shows.
 func StatusAllAnswer() string { return In(i18n.Locale()).StatusAllAnswer() }
 
-// StatusAllAnswer says "Database, wrapper and ffmpeg all answer"
+// StatusAllAnswer says "Database and wrapper both answer"
 // in the language of msgs.
 func (msgs Messages) StatusAllAnswer() string {
 	return Catalog.Format(msgs.locale, "statusAllAnswer", nil)
 }
 
-// StatusAllAnswerUptime says "Database, wrapper and ffmpeg all answer · up {uptime}"
+// StatusAllAnswerUptime says "Database and wrapper both answer · up {uptime}"
 // in the language the app shows.
 func StatusAllAnswerUptime(uptime string) string {
 	return In(i18n.Locale()).StatusAllAnswerUptime(uptime)
 }
 
-// StatusAllAnswerUptime says "Database, wrapper and ffmpeg all answer · up {uptime}"
+// StatusAllAnswerUptime says "Database and wrapper both answer · up {uptime}"
 // in the language of msgs.
 func (msgs Messages) StatusAllAnswerUptime(uptime string) string {
 	return Catalog.Format(msgs.locale, "statusAllAnswerUptime", map[string]any{"uptime": uptime})

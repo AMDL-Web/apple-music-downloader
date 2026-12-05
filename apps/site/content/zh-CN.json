@@ -44,7 +44,7 @@
   },
   "how": {
     "title": "从一条链接到完整的音频文件",
-    "lead": "AMDL 解析链接并下载加密音频流，使用你自己的 wrapper 提供的密钥，在你本机的 amdl 进程内完成解密，并将音频数据直接通过管道送入 ffmpeg。",
+    "lead": "AMDL 解析链接并下载加密音频流，使用你自己的 wrapper 提供的密钥，在你本机的 amdl 进程内完成解密并直接以纯 Go 封装成 M4A。",
     "link": {
       "title": "输入链接或搜索",
       "text": "支持单曲、专辑、歌单、艺人或电台链接，也可以直接搜索曲库。",
@@ -63,7 +63,7 @@
         },
         {
           "name": "混流",
-          "text": "解密采样送入 `ffmpeg` 写入 `.m4a`，整首解密音轨不落盘。"
+          "text": "纯 Go 封装器流式写入 `.m4a`，整首解密音轨不落盘。"
         },
         {
           "name": "写入标签",
@@ -110,7 +110,7 @@
     "more": "同时提供：",
     "desktop": {
       "tab": "桌面应用",
-      "caption": "适用于 macOS、Windows 与 Linux 的原生应用。既可连接远程 AMDL 服务端，也可内置后端与 ffmpeg 独立运行，并引导安装 wrapper。",
+      "caption": "适用于 macOS、Windows 与 Linux 的原生应用。既可连接远程 AMDL 服务端，也可内置后端独立运行，并引导安装 wrapper。",
       "doc": "阅读桌面端指南",
       "label": "桌面应用的专辑页面，显示正在下载的 Glass Weather（12 首曲目已保存 5 首）以及目标保存目录路径。"
     },
@@ -169,8 +169,8 @@
           "text": "安装脚本会校验 `SHA256SUMS`，并将 `amdl` 安装至 `~/.local/bin`（macOS 与 Linux）或 `%LOCALAPPDATA%\\Programs\\amdl`（Windows）。"
         },
         {
-          "title": "检查 ffmpeg",
-          "text": "每首曲目均需通过 `ffmpeg` 8 或更高版本处理。运行 `amdl doctor` 可检查环境，并输出缺失组件的安装命令。"
+          "title": "检查运行环境",
+          "text": "常规下载无需安装任何外部工具。随时运行 `amdl doctor` 可检查服务端、wrapper 与可选组件状态。"
         },
         {
           "title": "获取 wrapper",

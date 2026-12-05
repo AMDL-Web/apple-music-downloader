@@ -16,7 +16,6 @@ import (
 	appui "amdl/apps/desktop/internal/ui"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
-	"amdl/internal/domain"
 	"amdl/internal/wrapperhost"
 )
 
@@ -58,14 +57,10 @@ type setupStage struct {
 	stage    func(v *appui.App, s *setup.Setup, tt *ui.Tester)
 }
 
-var (
-	qemuPath   = "/opt/homebrew/bin/qemu-system-x86_64"
-	ffmpegPath = "/opt/homebrew/bin/ffmpeg"
-)
+var qemuPath = "/opt/homebrew/bin/qemu-system-x86_64"
 
 func tools(s *setup.Setup) {
 	s.QEMU = setup.Tool{State: setup.Ready, Path: qemuPath}
-	s.FFmpeg = setup.Tool{State: setup.Ready, Path: ffmpegPath, Source: "system"}
 	s.Guest = setup.Guest{State: setup.Ready, Installed: wrapperhost.Installed{Kind: wrapperhost.ManagerGuest, ID: "bde3335f47a3"}}
 }
 
@@ -93,33 +88,26 @@ func managed(st, accel string, ready, in bool) *client.WrapperStatus {
 
 func storage(sv *store.Server) {
 	sv.System = &client.SystemInfo{Version: "2.0.0", Storage: []client.Storage{{Name: "downloads_dir", Path: "/Users/someone/Music/AMDL", FreeBytes: 412 << 30, TotalBytes: 994 << 30}}}
-	sv.System.Tools = append(sv.System.Tools, domain.Capability{Name: "ffmpeg", Available: true, Path: ffmpegPath})
 }
 
 var setupStages = []setupStage{
 	{name: "01-choose", show: ""},
-	{name: "02-local", show: mode.Standalone, stage: func(_ *appui.App, s *setup.Setup, _ *ui.Tester) {
-		s.FFmpeg = setup.Tool{State: setup.Ready, Path: ffmpegPath, Source: "system"}
-	}},
+	{name: "02-local", show: mode.Standalone},
 	{name: "02b-local-native", show: mode.Standalone, stage: func(_ *appui.App, s *setup.Setup, _ *ui.Tester) {
 		// Linux x86_64 with user namespaces: the manager runs without QEMU.
 		s.Native, s.QEMU = true, setup.Tool{State: setup.Ready}
-		s.FFmpeg = setup.Tool{State: setup.Ready, Path: "/usr/bin/ffmpeg", Source: "system"}
 	}},
-	{name: "03-consent", show: mode.Standalone, stage: func(_ *appui.App, s *setup.Setup, tt *ui.Tester) {
-		s.FFmpeg = setup.Tool{State: setup.Ready, Path: ffmpegPath, Source: "system"}
+	{name: "03-consent", show: mode.Standalone, stage: func(_ *appui.App, _ *setup.Setup, tt *ui.Tester) {
 		tt.Frame()
-		_ = tt.Click(locales.ActionInstallEllipsis()) // QEMU's, the first
+		_ = tt.Click(locales.ActionInstallEllipsis()) // QEMU's
 	}},
 	{name: "03b-consent-winget", show: mode.Standalone, stage: func(_ *appui.App, s *setup.Setup, tt *ui.Tester) {
-		s.FFmpeg = setup.Tool{State: setup.Ready, Path: `C:\Users\someone\AppData\Local\Microsoft\WinGet\Links\ffmpeg.exe`, Source: "system"}
 		cmd := "winget install --id SoftwareFreedomConservancy.QEMU -e --accept-package-agreements --accept-source-agreements --disable-interactivity"
 		s.QEMU = setup.Tool{State: setup.Missing, Install: setup.Install{Command: cmd, Args: []string{"winget.exe"}}}
 		tt.Frame()
 		_ = tt.Click(locales.ActionInstallEllipsis())
 	}},
 	{name: "04-installing", show: mode.Standalone, stage: func(_ *appui.App, s *setup.Setup, _ *ui.Tester) {
-		s.FFmpeg = setup.Tool{State: setup.Ready, Path: ffmpegPath, Source: "system"}
 		s.QEMU.State = setup.Working
 		s.Run = &setup.Run{Tool: "QEMU", Command: "brew install qemu", State: setup.Working, Started: time.Now().Add(-72 * time.Second),
 			Lines: []string{"==> Fetching dependencies for qemu: capstone, dtc, glib, gnutls, libslirp", "==> Fetching capstone",
@@ -132,7 +120,6 @@ var setupStages = []setupStage{
 	}},
 	{name: "06-downloading", show: mode.Standalone, stage: func(_ *appui.App, s *setup.Setup, _ *ui.Tester) {
 		s.QEMU = setup.Tool{State: setup.Ready, Path: qemuPath}
-		s.FFmpeg = setup.Tool{State: setup.Ready, Path: ffmpegPath, Source: "system"}
 		s.Guest = setup.Guest{State: setup.Working, Size: 80_125_881, Rate: 6_500_000,
 			Progress: wrapperhost.Progress{Phase: wrapperhost.Downloading, Done: 34_480_000, Total: 80_125_881}}
 	}},
@@ -195,8 +182,7 @@ var setupStages = []setupStage{
 	{name: "13-start-failed", settings: standalone, show: mode.Standalone,
 		act:   shotActions{startErr: "open database: /Users/me/Library/Application Support/AMDL/server/db/amdl.db was written by a 2.0 release candidate (schema 5), which this version does not read: move the file aside (it is not changed) and start again"},
 		stage: func(_ *appui.App, s *setup.Setup, _ *ui.Tester) { tools(s) }},
-	{name: "14-elsewhere", show: mode.Standalone, stage: func(_ *appui.App, s *setup.Setup, tt *ui.Tester) {
-		s.FFmpeg = setup.Tool{State: setup.Ready, Path: ffmpegPath, Source: "system"}
+	{name: "14-elsewhere", show: mode.Standalone, stage: func(_ *appui.App, _ *setup.Setup, tt *ui.Tester) {
 		tt.Frame()
 		_ = tt.Click(locales.SettingsWrapperAnotherMachine())
 	}},
@@ -204,14 +190,12 @@ var setupStages = []setupStage{
 		s.Server = setup.Server{Address: "http://192.168.3.5:18570", State: setup.Ready,
 			Reach:   setup.Line{State: setup.Ready, Text: "amdl 2.0.0 · 38 ms"},
 			Account: setup.Line{State: setup.Ready, Text: "us, cn"},
-			FFmpeg:  setup.Line{State: setup.Ready, Text: "/usr/bin/ffmpeg"},
 			Folder:  setup.Line{State: setup.Ready, Text: "/volume1/music · 2.1 TB free"}}
 	}},
 	{name: "16-remote-fixes", settings: remoteAddr, show: mode.Remote, stage: func(_ *appui.App, s *setup.Setup, _ *ui.Tester) {
 		s.Server = setup.Server{Address: "http://192.168.3.5:18570", State: setup.Ready,
 			Reach:   setup.Line{State: setup.Ready, Text: "amdl 2.0.0 · 38 ms"},
 			Account: setup.Line{State: setup.Missing, Text: "Not signed in"},
-			FFmpeg:  setup.Line{State: setup.Failed, Text: "Missing"},
 			Folder:  setup.Line{State: setup.Missing, Text: "/volume1/music · 1.2 GB free"}}
 	}},
 }
@@ -224,7 +208,6 @@ func stagedSetup(post func(func())) *setup.Setup {
 		GOOS:     "darwin",
 		LookPath: func(string) (string, error) { return "", none },
 		Exists:   func(p string) bool { return p == "/opt/homebrew/bin/brew" },
-		FFmpeg:   func(string) (string, string, error) { return "", "", none },
 		Home:     wrapperhost.Home{Dir: filepath.Join(string(filepath.Separator), "nonexistent", "amdl-wrapper")},
 		Pin:      func(context.Context) (wrapperhost.Pin, error) { return wrapperhost.Pin{}, none },
 		Exec:     func(context.Context, []string, func(string)) error { return none },

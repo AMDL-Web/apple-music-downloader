@@ -67,7 +67,7 @@ func (a *App) OpenSetup(m mode.Kind) {
 	if a.Setup != nil {
 		a.Setup.ForgetServer()
 		a.Setup.Recheck()
-		a.Setup.Check(a.Settings.FFmpeg)
+		a.Setup.Check()
 		// A standalone mode without a guest here uses the wrapper it names.
 		f.elsewhere = a.Settings.Mode == mode.Standalone && a.Settings.WrapperAddress != "" &&
 			(a.Settings.WrapperElsewhere || a.Setup.Guest.State != setup.Ready)
@@ -92,7 +92,7 @@ func (a *App) setupScreen(c *ui.Context, k *Tokens) {
 		a.closeSetup()
 	}
 	if a.Setup != nil && f.mode == mode.Standalone {
-		a.Setup.Check(a.Settings.FFmpeg)
+		a.Setup.Check()
 		// A tool installed in a terminal shows without a click.
 		c.After(2 * time.Second)
 	}

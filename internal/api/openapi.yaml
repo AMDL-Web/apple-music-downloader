@@ -4304,11 +4304,10 @@ components:
               type: string
               enum: [full, quick]
               description: >-
-                How check_integrity checks a track; ignored when it is false. full
-                decodes the whole track with ffmpeg. quick (default) checks that every
-                sample lies inside the file's media data, that every ALAC packet parses
-                and ends cleanly, and decodes only the first and last 5 seconds; damage
-                confined to the middle of an AAC or Dolby track passes it.
+                How check_integrity checks a track; ignored when it is false. quick
+                (default) verifies container layout and every audio packet in pure Go
+                (ALAC entropy/END, AC-3/E-AC-3 CRC-16, AAC syntactic headers) without
+                ffmpeg. full decodes the whole track with optional ffmpeg.
             media_cdn_ip:
               type: string
               description: >-

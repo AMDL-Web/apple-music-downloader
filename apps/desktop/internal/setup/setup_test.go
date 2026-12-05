@@ -40,9 +40,6 @@ func newHarness(t *testing.T, deps Deps) *harness {
 	if deps.Exists == nil {
 		deps.Exists = func(string) bool { return false }
 	}
-	if deps.FFmpeg == nil {
-		deps.FFmpeg = func(string) (string, string, error) { return "", "", errors.New("ffmpeg not found") }
-	}
 	h.Setup = New(func(fn func()) { h.q <- fn }, deps)
 	return h
 }
@@ -75,12 +72,9 @@ func files(names ...string) func(string) bool {
 func TestCheckOffersThePlatformsPackageManager(t *testing.T) {
 	// From Finder, Homebrew is off PATH but where it installs itself.
 	h := newHarness(t, Deps{GOOS: "darwin", Exists: files("/opt/homebrew/bin/brew")})
-	h.Check("")
-	if h.FFmpeg.State != Missing || h.FFmpeg.Install.Command != "brew install ffmpeg" ||
-		strings.Join(h.FFmpeg.Install.Args, " ") != "/opt/homebrew/bin/brew install ffmpeg" {
-		t.Errorf("ffmpeg on a Mac with Homebrew: %+v", h.FFmpeg)
-	}
-	if h.QEMU.State != Missing || h.QEMU.Install.Command != "brew install qemu" || len(h.QEMU.Install.Args) == 0 {
+	h.Check()
+	if h.QEMU.State != Missing || h.QEMU.Install.Command != "brew install qemu" ||
+		strings.Join(h.QEMU.Install.Args, " ") != "/opt/homebrew/bin/brew install qemu" {
 		t.Errorf("QEMU on a Mac with Homebrew: %+v", h.QEMU)
 	}
 	if h.Guest.State != Missing || h.Guest.Size != wrapperhost.Builtin.Size+wrapperhost.Builtin.Lite.Size {
@@ -88,9 +82,9 @@ func TestCheckOffersThePlatformsPackageManager(t *testing.T) {
 	}
 
 	h = newHarness(t, Deps{GOOS: "darwin"})
-	h.Check("")
-	if in := h.FFmpeg.Install; in.Args != nil || in.URL != "https://brew.sh" {
-		t.Errorf("without Homebrew the app cannot install ffmpeg: %+v", in)
+	h.Check()
+	if in := h.QEMU.Install; in.Args != nil || in.URL != "https://brew.sh" {
+		t.Errorf("without Homebrew the app cannot install QEMU: %+v", in)
 	}
 
 	h = newHarness(t, Deps{GOOS: "windows", LookPath: func(n string) (string, error) {
@@ -99,7 +93,7 @@ func TestCheckOffersThePlatformsPackageManager(t *testing.T) {
 		}
 		return "", errors.New("not found")
 	}})
-	h.Check("")
+	h.Check()
 	if in := h.QEMU.Install; !strings.Contains(in.Command, "--accept-source-agreements") || !strings.HasSuffix(in.Args[0], "winget.exe") {
 		t.Errorf("winget must run without prompts, as shown: %+v", in)
 	}
@@ -110,34 +104,33 @@ func TestCheckOffersThePlatformsPackageManager(t *testing.T) {
 		}
 		return "", errors.New("not found")
 	}})
-	h.Check("")
-	if in := h.FFmpeg.Install; in.Command != "sudo apt-get install ffmpeg" || in.Args != nil {
+	h.Check()
+	if in := h.QEMU.Install; !strings.Contains(in.Command, "apt-get") || in.Args != nil {
 		t.Errorf("a sudo install is only shown: %+v", in)
 	}
 }
 
 func TestCheckFindsInstalledTools(t *testing.T) {
-	h := newHarness(t, Deps{GOOS: "darwin", Exists: files("/opt/homebrew/bin/qemu-system-x86_64"),
-		FFmpeg: func(string) (string, string, error) { return "/opt/homebrew/bin/ffmpeg", "system", nil }})
-	h.Check("")
-	if h.FFmpeg.State != Ready || h.FFmpeg.Source != "system" || h.QEMU.State != Ready || h.QEMU.Path != "/opt/homebrew/bin/qemu-system-x86_64" {
-		t.Errorf("ffmpeg %+v, QEMU %+v", h.FFmpeg, h.QEMU)
+	h := newHarness(t, Deps{GOOS: "darwin", Exists: files("/opt/homebrew/bin/qemu-system-x86_64")})
+	h.Check()
+	if h.QEMU.State != Ready || h.QEMU.Path != "/opt/homebrew/bin/qemu-system-x86_64" {
+		t.Errorf("QEMU %+v", h.QEMU)
 	}
 }
 
-// installing is a Setup on a Mac with Homebrew whose ffmpeg appears once
+// installing is a Setup on a Mac with Homebrew whose QEMU appears once
 // found is set.
 func installing(t *testing.T, run func(ctx context.Context, out func(string)) error) (*harness, *bool) {
 	found := false
 	var mu sync.Mutex
-	h := newHarness(t, Deps{GOOS: "darwin", Exists: files("/opt/homebrew/bin/brew"),
-		FFmpeg: func(string) (string, string, error) {
+	h := newHarness(t, Deps{GOOS: "darwin",
+		Exists: func(p string) bool {
+			if p == "/opt/homebrew/bin/brew" {
+				return true
+			}
 			mu.Lock()
 			defer mu.Unlock()
-			if found {
-				return "/opt/homebrew/bin/ffmpeg", "system", nil
-			}
-			return "", "", errors.New("not found")
+			return found && p == "/opt/homebrew/bin/qemu-system-x86_64"
 		},
 		Exec: func(ctx context.Context, args []string, out func(string)) error {
 			if args[0] != "/opt/homebrew/bin/brew" {
@@ -151,28 +144,28 @@ func installing(t *testing.T, run func(ctx context.Context, out func(string)) er
 			}
 			return err
 		}})
-	h.Check("")
+	h.Check()
 	return h, &found
 }
 
 func TestInstallStreamsTheOutputThenChecksAgain(t *testing.T) {
 	h, _ := installing(t, func(_ context.Context, out func(string)) error {
-		out("==> Fetching ffmpeg\n")
+		out("==> Fetching qemu\n")
 		out("####   10.0%\r#########  100.0%\n")
-		out("==> Pouring ffmpeg")
+		out("==> Pouring qemu")
 		return nil
 	})
-	h.Install("ffmpeg", "")
-	if h.Run == nil || h.Run.State != Working || h.FFmpeg.State != Working {
-		t.Fatalf("run %+v, ffmpeg %+v", h.Run, h.FFmpeg)
+	h.Install("QEMU")
+	if h.Run == nil || h.Run.State != Working || h.QEMU.State != Working {
+		t.Fatalf("run %+v, QEMU %+v", h.Run, h.QEMU)
 	}
 	h.until(t, "the run to end", func() bool { return h.Run.State != Working })
-	want := []string{"==> Fetching ffmpeg", "#########  100.0%", "==> Pouring ffmpeg"}
+	want := []string{"==> Fetching qemu", "#########  100.0%", "==> Pouring qemu"}
 	if h.Run.State != Ready || strings.Join(h.Run.Lines, "|") != strings.Join(want, "|") {
 		t.Errorf("run %v, lines %q, want %q", h.Run.State, h.Run.Lines, want)
 	}
-	if h.FFmpeg.State != Ready {
-		t.Errorf("ffmpeg after its install: %+v", h.FFmpeg)
+	if h.QEMU.State != Ready {
+		t.Errorf("QEMU after its install: %+v", h.QEMU)
 	}
 }
 
@@ -181,21 +174,21 @@ func TestInstallFailsOrIsCanceled(t *testing.T) {
 		out("Error: no bottle available\n")
 		return errors.New("exit status 1")
 	})
-	h.Install("ffmpeg", "")
+	h.Install("QEMU")
 	h.until(t, "the run to fail", func() bool { return h.Run.State != Working })
-	if h.Run.State != Failed || h.Run.Err != "exit status 1" || h.Run.Lines[0] != "Error: no bottle available" || h.FFmpeg.State != Missing {
-		t.Errorf("run %+v, ffmpeg %+v", h.Run, h.FFmpeg)
+	if h.Run.State != Failed || h.Run.Err != "exit status 1" || h.Run.Lines[0] != "Error: no bottle available" || h.QEMU.State != Missing {
+		t.Errorf("run %+v, QEMU %+v", h.Run, h.QEMU)
 	}
 
 	h, _ = installing(t, func(ctx context.Context, _ func(string)) error {
 		<-ctx.Done()
 		return ctx.Err()
 	})
-	h.Install("ffmpeg", "")
+	h.Install("QEMU")
 	h.CancelRun()
 	h.until(t, "the run to stop", func() bool { return h.Run.State != Working })
-	if !h.Run.Canceled || h.FFmpeg.State != Missing {
-		t.Errorf("canceled run %+v, ffmpeg %+v", h.Run, h.FFmpeg)
+	if !h.Run.Canceled || h.QEMU.State != Missing {
+		t.Errorf("canceled run %+v, QEMU %+v", h.Run, h.QEMU)
 	}
 }
 
@@ -272,7 +265,7 @@ func TestInstallGuestDownloadsChecksAndInstalls(t *testing.T) {
 	body, pin := guestZip(t)
 	f := &fetcher{body: body}
 	h := newHarness(t, Deps{GOOS: "darwin", Now: clock(), Fetcher: f, Pin: func(context.Context) (wrapperhost.Pin, error) { return pin, nil }})
-	h.Check("")
+	h.Check()
 	h.InstallGuest()
 	sawProgress := false
 	h.until(t, "the install", func() bool {
@@ -404,7 +397,7 @@ func TestLegacyGuestUpdatePreservesDiskAndPort(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := newHarness(t, Deps{Home: home, Now: clock(), Fetcher: &fetcher{body: body}, Pin: func(context.Context) (wrapperhost.Pin, error) { return pin, nil }})
-	h.Check("")
+	h.Check()
 	// The update is offered before the pin was ever read: this build
 	// cannot run the guest at all.
 	if !h.Guest.NeedsUpdate() || !h.Guest.UpdateAvailable() {
@@ -510,7 +503,7 @@ func TestNativeLiteInstallUpdateAndSwitch(t *testing.T) {
 		Fetcher:    f,
 		NativePin:  func(context.Context) (wrapperhost.NativePin, error) { return current, nil },
 	})
-	h.Check("")
+	h.Check()
 	if !h.Native || h.QEMU.State != Ready || h.Guest.State != Missing {
 		t.Fatalf("native host check: native=%v qemu=%+v guest=%+v", h.Native, h.QEMU, h.Guest)
 	}
@@ -593,7 +586,7 @@ func TestNativeLiteInstallUpdateAndSwitch(t *testing.T) {
 		Fetcher:    &fetcher{body: body2},
 		NativePin:  func(context.Context) (wrapperhost.NativePin, error) { return pin2, nil },
 	})
-	h3.Check("")
+	h3.Check()
 	if !h3.Guest.NeedsUpdate() || !h3.Guest.UpdateAvailable() {
 		t.Fatalf("v1 native-lite install should report NeedsUpdate + UpdateAvailable: %+v", h3.Guest)
 	}

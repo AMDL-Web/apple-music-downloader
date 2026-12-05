@@ -213,19 +213,23 @@ test('logs: retention off warns; no errors is words', () => {
   assert.equal(failed.note.title, 'job finished: Apple Music has no album 9 in storefront cn (404)');
 });
 
-test('server: degraded beats offline beats ffmpeg missing beats simulate', () => {
+test('server: degraded beats offline beats missing ffmpeg when full integrity is on', () => {
   const degraded = { data: undefined, error: { status: 503, message: 'x', body: { status: 'degraded', database_error: 'disk I/O error' } }, at: NOW, okAt: 0 };
   const noFfmpeg = system({ tools: [{ name: 'ffmpeg', available: false, error: 'not found' }] });
+  const fullIntegrity = config({ download: { check_integrity: true, integrity_mode: 'full' } });
   const tag = (s, c = ctx()) => domainView('server', s, c).tag.label;
   assert.equal(tag({ system: ok(noFfmpeg), health: degraded }, ctx({ conn: { state: 'offline' } })), 'Degraded');
   assert.equal(tag({ system: ok(noFfmpeg), health: ok({ status: 'ok' }) }, ctx({ conn: { state: 'offline' } })), 'Offline');
-  assert.equal(tag({ system: ok(noFfmpeg), health: ok({ status: 'ok' }) }), 'ffmpeg missing');
-  assert.equal(tag({ system: ok(noFfmpeg), health: ok({ status: 'ok' }) }, ctx({ simulate: true })), 'Simulate');
+  assert.equal(tag({ system: ok(noFfmpeg), health: ok({ status: 'ok' }), config: config() }), 'Healthy');
+  assert.equal(tag({ system: ok(noFfmpeg), health: ok({ status: 'ok' }), config: fullIntegrity }), 'ffmpeg missing');
+  assert.equal(tag({ system: ok(noFfmpeg), health: ok({ status: 'ok' }), config: fullIntegrity }, ctx({ simulate: true })), 'Simulate');
   assert.equal(tag({ system: ok(system()), health: ok({ status: 'ok' }) }), 'Healthy');
   const v = domainView('server', { system: ok(system()), health: ok({ status: 'ok' }), config: config() }, ctx());
   assert.equal(v.figure.value, '3d 4h');
   assert.equal(v.note.text, 'v2.0.0 · go1.26.10 · linux/amd64');
   assert.deepEqual(v.viz.items.map((c) => [c.label, c.ok]), [['Database', true], ['ffmpeg', true], ['Config file', true]]);
+  const vNoFF = domainView('server', { system: ok(noFfmpeg), health: ok({ status: 'ok' }), config: config() }, ctx());
+  assert.deepEqual(vNoFF.viz.items.map((c) => [c.label, c.ok]), [['Database', true], ['Config file', true]]);
   const unsaved = domainView('server', { system: ok(system()), health: ok({ status: 'ok' }), config: { ...config(), data: { config: {}, persisted: false } } }, ctx());
   assert.equal(unsaved.role, 'warning', 'a config that is not persisted warns');
 });

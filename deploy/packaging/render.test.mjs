@@ -27,16 +27,16 @@ test('parseSums keeps the tag\'s archives', () => {
 test('the formula names each platform\'s archive with its hash', () => {
   const rb = render(readFileSync(join(here, 'amdl.rb.tmpl'), 'utf8'), tag, parseSums(sumsText, tag));
   assert.match(rb, /version "2\.0\.0"/);
-  assert.match(rb, /depends_on "ffmpeg"/);
+  assert.doesNotMatch(rb, /depends_on "ffmpeg"/);
   assert.match(rb, /download\/v2\.0\.0\/amdl_v2\.0\.0_darwin_arm64\.tar\.gz"\n\s+sha256 "b{64}"/);
   assert.match(rb, /amdl_v2\.0\.0_linux_amd64\.tar\.gz"\n\s+sha256 "c{64}"/);
   assert.doesNotMatch(rb, /\{\{/);
 });
 
-test('the Scoop manifest is JSON with ffmpeg as a dependency', () => {
+test('the Scoop manifest is JSON with no ffmpeg hard dependency', () => {
   const m = JSON.parse(render(readFileSync(join(here, 'amdl.json.tmpl'), 'utf8'), tag, parseSums(sumsText, tag)));
   assert.equal(m.version, '2.0.0');
-  assert.equal(m.depends, 'ffmpeg');
+  assert.equal(m.depends, undefined);
   assert.equal(m.architecture['64bit'].hash, hash('e'));
   assert.equal(m.architecture['64bit'].extract_dir, 'amdl_v2.0.0_windows_amd64');
   assert.equal(m.bin, 'amdl.exe');

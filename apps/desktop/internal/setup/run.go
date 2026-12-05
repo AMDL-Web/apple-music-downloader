@@ -17,7 +17,7 @@ import (
 
 // Run is a package manager installing a tool.
 type Run struct {
-	// Tool is "ffmpeg" or "QEMU".
+	// Tool is "QEMU".
 	Tool    string
 	Command string
 	// State is Working, then Ready or Failed; a canceled run is Failed
@@ -46,7 +46,7 @@ const postEvery = 100 * time.Millisecond
 // Install runs t's install command, which the user agreed to, unless a run
 // is under way or the app may not run it. It checks t again when the run
 // ends.
-func (s *Setup) Install(tool string, ffmpegOverride string) {
+func (s *Setup) Install(tool string) {
 	t := s.tool(tool)
 	if t == nil || len(t.Install.Args) == 0 || (s.Run != nil && s.Run.State == Working) {
 		return
@@ -110,7 +110,7 @@ func (s *Setup) Install(tool string, ffmpegOverride string) {
 				r.State = Ready
 			}
 			s.Recheck()
-			s.Check(ffmpegOverride)
+			s.Check()
 		})
 	}()
 }
@@ -130,10 +130,7 @@ func (s *Setup) DismissRun() {
 }
 
 func (s *Setup) tool(name string) *Tool {
-	switch name {
-	case "ffmpeg":
-		return &s.FFmpeg
-	case "QEMU":
+	if name == "QEMU" {
 		return &s.QEMU
 	}
 	return nil

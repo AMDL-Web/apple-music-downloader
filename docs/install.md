@@ -7,13 +7,15 @@ the backend with its web console. This page installs it on macOS, Linux or Windo
 runs the backend on the same machine. To run the backend in Docker instead, see
 [deployment.md](deployment.md); `amdl` installed here can still talk to it.
 
-Downloading needs three things on the machine that runs the backend:
+Downloading needs two things on the machine that runs the backend:
 
 1. The `amdl` binary. Releases build it for macOS and Linux on amd64 and arm64 and
    for Windows on amd64 (`DIST_TARGETS` in the `Makefile`).
-2. ffmpeg, which writes the final files ([ffmpeg](#ffmpeg)).
-3. A wrapper, the service that holds the Apple Music account. It runs natively only
-   on Linux, but there are ways to use it from any OS ([The wrapper](#the-wrapper)).
+2. A wrapper, the service that holds the Apple Music account. It runs natively on
+   macOS arm64, Linux x86_64 and Windows x86_64, and in a QEMU guest elsewhere
+   ([The wrapper](#the-wrapper)).
+
+(`ffmpeg` is optional — only needed if you switch `download.integrity_mode` to `full`; see [ffmpeg](#ffmpeg).)
 
 ## Install the binary
 
@@ -25,8 +27,8 @@ curl -fsSL https://raw.githubusercontent.com/AMDL-Web/apple-music-downloader/mai
 
 The script (`deploy/install/install.sh`) downloads the latest release's archive for
 the machine, checks it against the release's `SHA256SUMS`, and installs `amdl` into
-`~/.local/bin`. It prints the line to add to `PATH` when that directory is not on it,
-and the command that installs ffmpeg when ffmpeg is missing. Options go after
+`~/.local/bin`. It prints the line to add to `PATH` when that directory is not on it.
+Options go after
 `sh -s --`:
 
 | Option | Effect |
@@ -113,11 +115,9 @@ On its first launch the app asks where downloads run: a server on your network, 
 computer, whose setup screen checks and installs what that needs (see
 [A wrapper amdl runs](#a-wrapper-amdl-runs)). Afterwards Settings › Connection shows
 that wrapper, offers its update when a newer guest is pinned, and stops or uninstalls
-it, optionally with the account's disk. Each desktop package bundles a minimal LGPL 2.1+
-build of FFmpeg 8.1.4 (`apps/desktop/ffmpeg-pin.json`; corresponding source archives at
-[AMDL-Web/ffmpeg-builds](https://github.com/AMDL-Web/ffmpeg-builds/releases/tag/ffmpeg-8.1.4-amdl.1)),
-scoped to the desktop app's own backend so it never overwrites `tools.ffmpeg` in the shared
-`config.yaml` used by the CLI or `amdl service`; QEMU is not bundled. The app keeps its
+it, optionally with the account's disk. No external runtime tools are required or bundled
+(QEMU is only installed when the host cannot run the wrapper natively, and optional `ffmpeg`
+is only exposed as an advanced setting under Settings › Server). The app keeps its
 settings beside the backend's files ([Where files go](#where-files-go)), which
 uninstalling the app leaves in place.
 
@@ -132,16 +132,19 @@ and open the release page to upgrade through the package manager.
 
 `make desktop` builds the packages from a clone, for this machine or the
 `DESKTOP_PLATFORMS` given, into `apps/desktop/build/`. It needs Node.js, which MyGo's
-CLI reads `apps/desktop/mygo.config.ts` with, and fetches the pinned LGPL FFmpeg archive
-into `apps/desktop/resources/` before packaging (set `DESKTOP_BUNDLE_FFMPEG=0` to skip
-bundling and rely on `ffmpeg` on `PATH`); disk images are made on macOS only, and the
+CLI reads `apps/desktop/mygo.config.ts` with; disk images are made on macOS only, and the
 Windows installer where NSIS is installed.
 
 ## ffmpeg
 
-The backend runs ffmpeg for every track; simulate mode is the one exception. `amdl doctor`
-reports whether the machine has it, which version, and the command that installs it
-with the package manager it finds:
+Standard downloads (progressive M4A muxing for ALAC, AAC, AAC-LC, AC-3, and E-AC-3/Atmos,
+tagging, cover art, and default `quick` integrity checks) run entirely in pure Go and do not
+require `ffmpeg`.
+
+`ffmpeg` is strictly optional and only needed if you switch `download.integrity_mode` to
+`full` (whole-track decode) or encounter a rare non-standard MP4 container fallback. When
+desired, install it with your package manager or point `tools.ffmpeg` in `config.yaml` (or
+Settings › Server in the desktop app) at the binary path:
 
 | System | Command |
 | --- | --- |
@@ -152,20 +155,9 @@ with the package manager it finds:
 | Alpine | `sudo apk add ffmpeg` |
 | Windows | `winget install --id Gyan.FFmpeg -e`, or `scoop install ffmpeg` |
 
-Use ffmpeg 8 or later (`internal/media#RecommendedFFmpegMajor`). The audio is the same
-with older ones, but ffmpeg 7.0.2 wrote a 24-bit/96 kHz ALAC track's duration without its
-last, partial frame, about 16 ms short of the catalog's; `amdl doctor` says when the
-ffmpeg it finds is older. The Docker image ships a current one.
-
-`amdl service install` refuses to register the service while ffmpeg is missing, and
-records the full path of the one it finds as `tools.ffmpeg`, because a service starts
-with a shorter `PATH` than a terminal. The backend logs a warning at startup without
-ffmpeg, and each download fails with the same install hint.
-
-Without root, download a static build from [ffmpeg.org](https://ffmpeg.org/download.html)
-and put the binary in a directory of your own that is on `PATH`, such as `~/.local/bin`;
-`amdl service install` then records its full path. For a backend that already has a
-`config.yaml`, set `tools.ffmpeg` to the full path instead.
+`amdl service install` works without `ffmpeg`; if `ffmpeg` is already on `PATH`, it records
+its full path as `tools.ffmpeg` for convenience. `amdl doctor` reports `ffmpeg` as an
+optional non-required check.
 
 ## Try it without a wrapper
 

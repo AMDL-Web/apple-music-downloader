@@ -221,8 +221,10 @@ func Run(ctx context.Context, opts Options) (err error) {
 
 	catalog := applemusic.NewCatalogClient(cfg.Catalog, logSystem.Logger.With("component", "catalog"))
 	toolChecker := media.NewToolChecker(cfg.Tools)
-	if err := toolChecker.Require(ctx); err != nil && !cfg.Simulate.Enabled {
-		logger.Warn("downloads fail until ffmpeg is installed", "error", err.Error())
+	if cfg.Download.CheckIntegrity && cfg.Download.IntegrityMode == config.IntegrityModeFull && !cfg.Simulate.Enabled {
+		if err := toolChecker.Require(ctx); err != nil {
+			logger.Warn("download.integrity_mode is full, which requires ffmpeg", "error", err.Error())
+		}
 	}
 	downloader := media.NewDownloader(cfgStore, tokens, catalog, wrapperClient, toolChecker, logSystem.Logger.With("component", "media"))
 	qualityService := media.NewQualityService(downloader)

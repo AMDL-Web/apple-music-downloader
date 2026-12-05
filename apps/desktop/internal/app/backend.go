@@ -68,17 +68,10 @@ func (a *App) localBackend() local.Backend {
 		b.Wrapper = a.settings.WrapperAddress
 	}
 	a.wrapperApplied = false
-	if path, src, err := ffmpeg.Find(a.settings.FFmpeg, a.dirs.Resources); err == nil {
-		if src == ffmpeg.Bundled {
-			// Keep the app-bundle path scoped to this process so moving or
-			// removing the desktop app never breaks CLI or service starts that
-			// share config.yaml.
-			b.RuntimeFFmpeg = path
-		} else {
-			b.FFmpeg = path
-		}
-	} else {
-		a.log.Warn("no ffmpeg; downloads will fail at remux", "error", err)
+	if path, _, err := ffmpeg.Find(a.settings.FFmpeg); err == nil {
+		b.FFmpeg = path
+	} else if a.settings.FFmpeg != "" {
+		a.log.Warn("configured optional ffmpeg override not found", "path", a.settings.FFmpeg, "error", err)
 	}
 	return b
 }

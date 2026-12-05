@@ -16,8 +16,8 @@ import (
 	"amdl/internal/wrapperhost"
 )
 
-// toolRow is ffmpeg or QEMU: found, or missing with its install command,
-// which runs only after Run, or under way with its output.
+// toolRow is a host requirement (QEMU): found, or missing with its install
+// command, which runs only after Run, or under way with its output.
 func (a *App) toolRow(c *ui.Context, k *Tokens, name string, t setup.Tool, choose func()) {
 	s := a.Setup
 	f := &a.su
@@ -47,7 +47,7 @@ func (a *App) toolRow(c *ui.Context, k *Tokens, name string, t setup.Tool, choos
 				choose()
 			}
 			if button(c, k, buttonPlain, locales.ActionTryAgain(), nil).Clicked() {
-				s.Install(name, a.Settings.FFmpeg)
+				s.Install(name)
 			}
 		}, func() {
 			a.commandBox(c, k, run.Command, nil)
@@ -89,7 +89,7 @@ func (a *App) installHow(c *ui.Context, k *Tokens, name string, in setup.Install
 	if len(in.Args) > 0 {
 		run = func() {
 			a.su.consent = ""
-			a.Setup.Install(name, a.Settings.FFmpeg)
+			a.Setup.Install(name)
 		}
 	}
 	if len(in.Args) == 0 && in.URL != "" {
@@ -207,16 +207,6 @@ func clock(d time.Duration) string {
 func siteOf(u string) string {
 	h, _, _ := strings.Cut(hostOf(u), "/")
 	return h
-}
-
-// chooseFFmpeg sets the ffmpeg the app runs to a file the user picks.
-func (a *App) chooseFFmpeg() {
-	a.Act.ChooseFile("ffmpeg", func(p string) {
-		next := a.Settings
-		next.FFmpeg = p
-		a.Act.ApplySettings(next)
-		a.Setup.Recheck()
-	})
 }
 
 // startLocal applies standalone mode, with the wrapper the screen chose,

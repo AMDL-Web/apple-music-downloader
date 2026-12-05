@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -95,15 +94,9 @@ func TestServiceStopAndUninstallOfARunningServiceStillAct(t *testing.T) {
 }
 
 func TestServiceInstallDryRunChangesNothing(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the fake ffmpeg is a shell script")
-	}
 	isolateHome(t)
-	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "ffmpeg"), []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin)
+	// Confirm service install succeeds even when ffmpeg is not on PATH.
+	t.Setenv("PATH", t.TempDir())
 	calls := fakeManager(t, service.State{Manager: "systemd", Definition: "/x/amdl.service"})
 	r := run(t, nil, "", "service", "install", "--wrapper", "127.0.0.1:30020", "--dry-run")
 	if r.code != exitOK {

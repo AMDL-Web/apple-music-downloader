@@ -1295,6 +1295,8 @@
   "settingsFactVersion": "Version",
   "settingsFactStarted": "Started",
   "settingsFactMissing": "Missing",
+  "settingsFactOptionalMissing": "Not installed (optional)",
+  "settingsFFmpegOptionalHelp": "Optional. Only needed for full integrity decoding or rare non-standard containers.",
   "settingsFactListenAddr": "Listen address",
   "settingsFactDatabase": "Database",
   "settingsWrapperAddressLabel": "Wrapper address",
@@ -1342,7 +1344,7 @@
   "settingsNotifyTitle": "Notify when a download finishes or fails",
   "settingsNotifyMacHelp": "On macOS, only in the packaged app.",
   "aboutDesc": "Downloads music from Apple Music. Free software under the GNU AGPL 3.0.",
-  "aboutLicenses": "Built with MyGo (MIT). Bundled FFmpeg 8.1.4 is licensed under the LGPL 2.1 or later (github.com/AMDL-Web/ffmpeg-builds).",
+  "aboutLicenses": "Built with MyGo (MIT).",
   "aboutFontLicense": "JetBrains Mono © 2020 The JetBrains Mono Project Authors, under the SIL Open Font License 1.1.",
   "aboutDataDir": "Data: {path}",
   "@aboutDataDir": {
@@ -1545,7 +1547,7 @@
   "fieldCheckIntegrityLabel": "Check file integrity",
   "fieldCheckIntegrityHelp": "Also repairs known ALAC issues.",
   "fieldIntegrityModeLabel": "Integrity check",
-  "fieldIntegrityModeHelp": "Quick checks every ALAC packet and decodes only the ends.",
+  "fieldIntegrityModeHelp": "Quick verifies every audio packet in Go without ffmpeg; Full decodes with optional ffmpeg.",
   "fieldMediaCDNIPLabel": "Apple media CDN IP",
   "fieldMediaCDNIPHelp": "Optional IPv4 or IPv6 edge address for Apple's media CDN; leave blank to use DNS.",
   "fieldOptFull": "Full",
@@ -2032,8 +2034,8 @@
       }
     }
   },
-  "statusAllAnswer": "Database, wrapper and ffmpeg all answer",
-  "statusAllAnswerUptime": "Database, wrapper and ffmpeg all answer · up {uptime}",
+  "statusAllAnswer": "Database and wrapper both answer",
+  "statusAllAnswerUptime": "Database and wrapper both answer · up {uptime}",
   "@statusAllAnswerUptime": {
     "placeholders": {
       "uptime": {

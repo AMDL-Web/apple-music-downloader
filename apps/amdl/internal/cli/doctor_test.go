@@ -48,6 +48,14 @@ func TestDoctor(t *testing.T) {
 					t.Errorf("a simulate check while simulate is off")
 				}
 			}},
+		{name: "remote server without ffmpeg still passes when wrapper is ready",
+			system:  `{"version":"2.0.0","simulate":false,"tools":[{"name":"ffmpeg","available":false}],"startup":{}}`,
+			wrapper: `{"ready":true,"logged_in":true,"regions":["us"]}`, wantExit: 0,
+			check: func(t *testing.T, checks map[string]doctorCheck, _ string) {
+				if !checks["server"].OK {
+					t.Errorf("server check failed without optional ffmpeg: %+v", checks["server"])
+				}
+			}},
 		{name: "simulate mode warns but needs no wrapper",
 			system:  `{"version":"2.0.0","simulate":true,"tools":[{"name":"ffmpeg","available":false}],"startup":{}}`,
 			wrapper: `{"ready":false,"logged_in":false,"regions":[]}`, wantExit: 0,
@@ -128,9 +136,9 @@ func TestDoctorFFmpegCheckUsesRunningBackend(t *testing.T) {
 		t.Fatalf("ffmpegCheck with running backend = %+v, want OK with path %q", got, bundled)
 	}
 
-	// Without a running backend path, missing PATH ffmpeg still fails.
+	// Without a running backend path or PATH ffmpeg, ffmpegCheck is non-required (optional).
 	missing := ffmpegCheck(e, dirs, "")
-	if missing.OK {
-		t.Fatalf("ffmpegCheck without running backend or PATH = %+v, want failure", missing)
+	if missing.OK || missing.Required {
+		t.Fatalf("ffmpegCheck without running backend or PATH = %+v, want non-required optional check", missing)
 	}
 }

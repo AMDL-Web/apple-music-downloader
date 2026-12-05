@@ -157,7 +157,6 @@ func fakeSetup(post func(func()), opts ...func(*setup.Deps)) (*setup.Setup, *[][
 		GOOS:     "darwin",
 		LookPath: func(string) (string, error) { return "", errors.New("not found") },
 		Exists:   func(p string) bool { return p == "/opt/homebrew/bin/brew" },
-		FFmpeg:   func(string) (string, string, error) { return "", "", errors.New("ffmpeg not found") },
 		Home:     wrapperhost.Home{Dir: filepath.Join(os.TempDir(), "amdl-ui-test-no-wrapper")},
 		Pin: func(context.Context) (wrapperhost.Pin, error) {
 			return wrapperhost.Pin{}, errors.New("no download in tests")

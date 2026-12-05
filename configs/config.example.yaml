@@ -359,13 +359,13 @@ download:
   # check and the repair, so a damaged file is saved and its slot recorded as downloaded.
   check_integrity: true
   # enum: full, quick. How check_integrity checks each track; ignored when it is false.
-  # full decodes the whole track with ffmpeg. quick costs a fraction of that CPU on hi-res ALAC: it checks
-  # that every sample lies inside the file's media data, parses every ALAC packet in Go down to its clean
-  # END element (the defect the ALAC repair fixes, without spawning ffmpeg for ALAC), and decodes the first
-  # and last 5 seconds with ffmpeg for AAC and Dolby tracks. A quick failure is confirmed with a full decode
-  # before it counts; if the decode passes, the file is kept and an integrity_overruled event is recorded.
-  # Damage confined to the middle of an AAC or Dolby track passes quick. A change takes effect for newly
-  # started jobs, without a restart.
+  # quick (default) runs entirely in Go with no ffmpeg dependency: it verifies top-level MP4 layout,
+  # confirms every sample lies inside mdat, parses every ALAC packet to its END element (repairing
+  # missing terminators inline), validates every AC-3 / E-AC-3 syncframe with ETSI TS 102 366 CRC-16,
+  # and validates every AAC (mp4a) raw_data_block syntactic header. full decodes the whole track with
+  # ffmpeg (requires optional tools.ffmpeg). When ffmpeg is installed, a quick failure is confirmed
+  # with a full decode before failing the track; if the decode passes, the file is kept and an
+  # integrity_overruled event is recorded. A change takes effect for newly started jobs, without a restart.
   # Absent: quick. Default: quick.
   integrity_mode: "quick"
   # string IP: optional IPv4 or IPv6 edge address used instead of DNS when dialing Apple's media CDN
@@ -377,18 +377,12 @@ download:
   media_cdn_ip: ""
 
 tools:
-  # string path or command name: ffmpeg executable. Used to flatten the
-  # remuxed MP4 and to run the optional integrity check. All MP4 box/atom
-  # operations (sample extraction, re-encapsulation, metadata, cover art) are
-  # handled in-process via the Go mp4ff/go-mp4tag libraries, so no other tool
-  # is required.
-  # ffmpeg 8 or later is recommended: 7.0.2 wrote a 24-bit/96 kHz ALAC
-  # track's duration without its last, partial frame (about 16 ms short),
-  # with the same audio; amdl doctor says when the one found is older.
-  # Set only in this file, not through the API; applies after a restart. The
-  # container image leaves the default, since its ffmpeg is on PATH; the desktop
-  # app writes the path of the ffmpeg it found (the one it ships, else one on
-  # PATH) on every start.
+  # string path or command name: optional ffmpeg executable. Standard downloads
+  # (progressive M4A muxing for ALAC/AAC/EC-3/AC-3/AAC-LC, tagging, cover art,
+  # and default quick integrity checks) run completely in Go and do not require
+  # ffmpeg. Set this only if you enable download.integrity_mode: full or need
+  # an ffmpeg fallback for non-standard multi-track/complex-edts containers.
+  # Set only in this file, not through the API; applies after a restart.
   ffmpeg: "ffmpeg"
 
 simulate:

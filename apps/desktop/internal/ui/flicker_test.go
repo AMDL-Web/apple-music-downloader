@@ -209,7 +209,6 @@ func goodServer() setup.Server {
 	return setup.Server{State: setup.Ready,
 		Reach:   setup.Line{State: setup.Ready, Text: "amdl 2.0.0 · 12 ms"},
 		Account: setup.Line{State: setup.Ready, Text: "us"},
-		FFmpeg:  setup.Line{State: setup.Ready, Text: "/usr/bin/ffmpeg"},
 		Folder:  setup.Line{State: setup.Ready, Text: "/volume1/music · 2.1 TB free"}}
 }
 
@@ -232,7 +231,7 @@ func TestRemoteTestKeepsTheChecklistWhileItRuns(t *testing.T) {
 	if d := before.differs(after); d != "" {
 		t.Errorf("an unchanged answer changed the screen: %s", d)
 	}
-	for _, want := range []string{"Apple ID", "ffmpeg", "Folder", "Ready"} {
+	for _, want := range []string{"Apple ID", "Folder", "Ready"} {
 		if !tt.HasText(want) {
 			t.Errorf("after the second test no %q: %q", want, tt.Texts())
 		}
@@ -254,7 +253,7 @@ func TestRemoteTestSaysTestingOnlyOnceItIsSlow(t *testing.T) {
 		t.Fatalf("before statusDelay the screen changed (%s): %q", d, tt.Texts())
 	}
 	tt.Advance(2 * time.Millisecond)
-	for _, want := range []string{"Testing", "Apple ID", "ffmpeg", "Folder", "Ready"} {
+	for _, want := range []string{"Testing", "Apple ID", "Folder", "Ready"} {
 		if !tt.HasText(want) {
 			t.Errorf("past statusDelay no %q: the rows stay and the Server row says it is testing: %q", want, tt.Texts())
 		}
@@ -299,7 +298,6 @@ func TestWrapperAddressTestKeepsStartWhileItRuns(t *testing.T) {
 	if err := tt.Click("Another machine"); err != nil {
 		t.Fatal(err)
 	}
-	a.Setup.FFmpeg = setup.Tool{State: setup.Ready, Path: "/opt/homebrew/bin/ffmpeg", Source: "system"}
 	a.su.wrapperAddr = "http://nas:30020"
 	checks := []mode.Check{{OK: true, Text: "Reached", Note: "wrapper-lite 1.0"}, {OK: true, Text: "someone@icloud.com"}}
 	answer := func() { act.wrapperDone(checks) }

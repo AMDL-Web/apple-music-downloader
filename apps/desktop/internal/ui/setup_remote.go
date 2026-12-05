@@ -47,7 +47,6 @@ func (a *App) setupRemote(c *ui.Context, k *Tokens) {
 					return
 				}
 				remoteRow(c, k, "account", locales.AccountAppleID(), sv.Account, true)
-				remoteRow(c, k, "ffmpeg", "ffmpeg", sv.FFmpeg, true)
 				remoteRow(c, k, "folder", locales.SetupFolder(), sv.Folder, true)
 			})
 		case slow:
@@ -58,7 +57,7 @@ func (a *App) setupRemote(c *ui.Context, k *Tokens) {
 		return
 	}
 	ready, total := 0, 0
-	for _, l := range []setup.Line{sv.Reach, sv.Account, sv.FFmpeg} {
+	for _, l := range []setup.Line{sv.Reach, sv.Account} {
 		total++
 		if l.State == setup.Ready {
 			ready++
@@ -89,12 +88,9 @@ func remoteRow(c *ui.Context, k *Tokens, key, title string, l setup.Line, requir
 		// An optional part reads as absent, not as a fault.
 		st = setup.Unchecked
 	}
-	// Paths and versions in the monospace face; a folder is a path whatever
-	// its state.
-	mono := key == "ffmpeg" && st == setup.Ready
 	var action func()
 	if required && st != setup.Ready && st != setup.Unchecked {
 		action = func() { pill(c, k, pillWarn, nil, locales.SetupOnTheServer()) }
 	}
-	setupRow(c, k, key, st, title, l.Text, mono, action, nil)
+	setupRow(c, k, key, st, title, l.Text, false, action, nil)
 }

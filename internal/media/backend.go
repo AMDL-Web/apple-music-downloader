@@ -260,7 +260,11 @@ func (m realMedia) lyricsPlain(ctx context.Context, songID, language string) (st
 }
 
 func (m realMedia) requireTools(ctx context.Context) error {
-	return m.d.tools.Require(ctx)
+	cfg := m.cfg()
+	if cfg.Download.CheckIntegrity && cfg.Download.IntegrityMode == config.IntegrityModeFull {
+		return m.d.tools.Require(ctx)
+	}
+	return nil
 }
 
 func (m realMedia) resolveAACLC(ctx context.Context, songID string) (aacLCMedia, error) {
