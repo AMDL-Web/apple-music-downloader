@@ -163,6 +163,16 @@ func (c *CatalogClient) refreshExpiringWebToken(ctx context.Context) {
 	}
 }
 
+// WarmWebToken proactively populates the scraped web-player JWT cache when it
+// is empty or expired, so the first catalog or search request does not block on
+// scraping music.apple.com. Errors are logged and ignored so offline startup or
+// transient failures never block the caller.
+func (c *CatalogClient) WarmWebToken(ctx context.Context) {
+	if _, err := c.webToken.get(ctx); err != nil && ctx.Err() == nil {
+		c.logger.Warn("proactive web token warmup failed; first request will retry", "error", err)
+	}
+}
+
 // appleRequest is an authorized Apple request as doWithWebAuth rebuilds it
 // for its retry.
 type appleRequest struct {
