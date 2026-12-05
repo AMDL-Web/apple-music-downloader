@@ -244,7 +244,13 @@ on `server.listen` from the config; a missing config is created from the built-i
 with each repeatable `--init key=value` written into it
 ([configuration.md](configuration.md#environment-variables-and-first-values)). No
 environment variable sets a key. `POST /api/v1/system/restart` (`amdl system restart`)
-stops it and starts it again in the same process. Trying it in simulate mode with no wrapper:
+stops it and starts it again in the same process. Pass `--wrapper-dir <dir>` (and
+optionally `--wrapper-bundle <archive-or-dir>`) to supervise a built-in `native-lite`
+wrapper in the same process for all-in-one server or container deployments
+([deployment.md](deployment.md#all-in-one-nas-image)): when
+`--wrapper-bundle` is supplied, the archive is imported only on first start or when its
+SHA-256 changes, preserving signed-in accounts under `<dir>/native-lite/`, and
+`wrapper.address` is pinned to the managed loopback hub automatically. Trying it in simulate mode with no wrapper:
 [install.md](install.md#try-it-without-a-wrapper). `amdl serve --local` uses this machine's local files instead
 ([Running the backend in amdl](#running-the-backend-in-amdl)), on a free loopback port
 or `--listen`; with `--background` it logs to `logs/server.log` beside them and, on

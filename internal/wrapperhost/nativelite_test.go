@@ -793,3 +793,85 @@ func TestNativeLiteV1UpgradePreservesAccountsAndBootsV2(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 }
+
+func TestEnsureNativeLiteBundleIdempotentAndUpgrade(t *testing.T) {
+	h := Home{Dir: t.TempDir()}
+	zip1Path := filepath.Join(t.TempDir(), "native-runtime-v1.zip")
+	if err := os.WriteFile(zip1Path, fakeNativeRuntimeZip(t, "linux", []byte("#!/bin/sh\necho v1\n")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. First call imports the bundle.
+	in1, updated, err := h.EnsureNativeLiteBundle(zip1Path, "linux", "amd64", time.Now())
+	if err != nil {
+		t.Fatalf("EnsureNativeLiteBundle(first): %v", err)
+	}
+	if !updated || !in1.NativeLite() || in1.Port == 0 {
+		t.Fatalf("first import = (%+v, updated=%v), want updated native-lite with port", in1, updated)
+	}
+
+	// Seed a signed-in account that must survive bundle upgrades.
+	acctDir := h.path(nativeLiteDir, "instances", "11111111-1111-1111-1111-111111111111")
+	if err := os.MkdirAll(acctDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(acctDir, "MUSIC_TOKEN"), []byte("tok-keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Second call with the same bundle is a no-op.
+	in2, updated, err := h.EnsureNativeLiteBundle(zip1Path, "linux", "amd64", time.Now())
+	if err != nil {
+		t.Fatalf("EnsureNativeLiteBundle(same): %v", err)
+	}
+	if updated || in2.ID != in1.ID || in2.Port != in1.Port {
+		t.Fatalf("same bundle = (%+v, updated=%v), want no-op matching %+v", in2, updated, in1)
+	}
+
+	// 3. Newer bundle replaces runtime assets, prunes old dir, and preserves account + port.
+	zip2Path := filepath.Join(t.TempDir(), "native-runtime-v2.zip")
+	if err := os.WriteFile(zip2Path, fakeNativeRuntimeZip(t, "linux", []byte("#!/bin/sh\necho v2\n")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	in3, updated, err := h.EnsureNativeLiteBundle(zip2Path, "linux", "amd64", time.Now())
+	if err != nil {
+		t.Fatalf("EnsureNativeLiteBundle(upgrade): %v", err)
+	}
+	if !updated || in3.ID == in1.ID || in3.Port != in1.Port {
+		t.Fatalf("upgrade = (%+v, updated=%v), want new ID and preserved port %d", in3, updated, in1.Port)
+	}
+	if isDirPath(h.path("assets", in1.ID)) {
+		t.Fatalf("old runtime dir %s was not pruned", in1.ID)
+	}
+	if got := readTrimmedFile(filepath.Join(acctDir, "MUSIC_TOKEN")); got != "tok-keep" {
+		t.Fatalf("preserved account token = %q, want tok-keep", got)
+	}
+}
+
+func TestDockerfileAllinoneNativePinMatchesBuiltin(t *testing.T) {
+	path := filepath.Join("..", "..", "deploy", "server", "Dockerfile.allinone")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	var gotTag, gotSHA string
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if v, ok := strings.CutPrefix(line, "ARG NATIVE_LITE_TAG="); ok {
+			gotTag = strings.TrimSpace(v)
+		}
+		if v, ok := strings.CutPrefix(line, "ARG NATIVE_LITE_SHA256="); ok {
+			gotSHA = strings.TrimSpace(v)
+		}
+	}
+	plat, err := BuiltinNative.Platform("linux", "amd64")
+	if err != nil {
+		t.Fatalf("BuiltinNative linux/amd64: %v", err)
+	}
+	if gotTag != BuiltinNative.Tag {
+		t.Fatalf("Dockerfile.allinone NATIVE_LITE_TAG = %q, want %q (update Dockerfile.allinone alongside native_pin.go)", gotTag, BuiltinNative.Tag)
+	}
+	if gotSHA != plat.SHA256 {
+		t.Fatalf("Dockerfile.allinone NATIVE_LITE_SHA256 = %q, want %q (update Dockerfile.allinone alongside native_pin.go)", gotSHA, plat.SHA256)
+	}
+}

@@ -479,6 +479,19 @@ jobs:
             COMMIT=${{ steps.build.outputs.commit }}
             BUILD_DATE=${{ steps.build.outputs.date }}
 
+      - name: Build all-in-one image (Blacksmith)
+        if: needs.changes.outputs.use_blacksmith == 'true'
+        uses: useblacksmith/build-push-action@v2
+        with:
+          context: .
+          file: deploy/server/Dockerfile.allinone
+          platforms: linux/amd64
+          push: false
+          build-args: |
+            VERSION=dev
+            COMMIT=${{ steps.build.outputs.commit }}
+            BUILD_DATE=${{ steps.build.outputs.date }}
+
       - name: Build image
         if: needs.changes.outputs.use_blacksmith != 'true'
         uses: docker/build-push-action@v7
@@ -493,3 +506,18 @@ jobs:
             BUILD_DATE=${{ steps.build.outputs.date }}
           cache-from: type=gha,scope=ci-amd64
           cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,scope=ci-amd64,mode=max,ignore-error=true' || '' }}
+
+      - name: Build all-in-one image
+        if: needs.changes.outputs.use_blacksmith != 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/server/Dockerfile.allinone
+          platforms: linux/amd64
+          push: false
+          build-args: |
+            VERSION=dev
+            COMMIT=${{ steps.build.outputs.commit }}
+            BUILD_DATE=${{ steps.build.outputs.date }}
+          cache-from: type=gha,scope=ci-allinone-amd64
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,scope=ci-allinone-amd64,mode=max,ignore-error=true' || '' }}

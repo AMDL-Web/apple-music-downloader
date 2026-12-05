@@ -133,6 +133,13 @@ func Run(ctx context.Context, opts Options) (err error) {
 	if ffmpegOverride != "" {
 		cfg.Tools.FFmpeg = ffmpegOverride
 	}
+	var wrapperAddressOverride string
+	if opts.WrapperHost != nil {
+		if managedURL := strings.TrimSpace(opts.WrapperHost.URL()); managedURL != "" {
+			wrapperAddressOverride = managedURL
+			cfg.Wrapper.Address = managedURL
+		}
+	}
 	logSystem, err := logging.NewTo(cfg.Logging, logOut)
 	if err != nil {
 		return fmt.Errorf("initialize logging: %w", err)
@@ -193,7 +200,10 @@ func Run(ctx context.Context, opts Options) (err error) {
 	// cfgStore is the live runtime config shared by the API layer and download
 	// pipeline. Process-wide concurrency pools are sized once from this startup
 	// snapshot; runtime-mutable fields are read when each job starts.
-	cfgStore := config.NewFileStoreWithFFmpeg(cfg, opts.ConfigPath, ffmpegOverride)
+	cfgStore := config.NewFileStoreWithOptions(cfg, opts.ConfigPath, config.FileStoreOptions{
+		FFmpeg:         ffmpegOverride,
+		WrapperAddress: wrapperAddressOverride,
+	})
 	store.FollowDownloadsDir(func() string { return cfgStore.Get().Download.DownloadsDir })
 	// Resume checkpoints of records deleted or runs gone while the server was
 	// down: nothing resumes them.
