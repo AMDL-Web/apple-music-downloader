@@ -167,10 +167,18 @@ func downloadToMemory(ctx context.Context, client *http.Client, uri string, stal
 // The caller must call cleanupResumableDownload after the encrypted media is no
 // longer needed.
 func downloadToFile(ctx context.Context, client *http.Client, uri, dir, owner, resumeKey string, onProgress transferProgress) (string, error) {
-	return downloadToCheckpoint(ctx, client, uri, dir, owner, resumeKey, mediaStallTimeout, onProgress)
+	return downloadToCheckpointWithSegments(ctx, client, uri, dir, owner, resumeKey, mediaStallTimeout, defaultSegmentConfig(nil), onProgress)
+}
+
+func downloadToFileWithSegments(ctx context.Context, client *http.Client, uri, dir, owner, resumeKey string, segments *segmentConfig, onProgress transferProgress) (string, error) {
+	return downloadToCheckpointWithSegments(ctx, client, uri, dir, owner, resumeKey, mediaStallTimeout, segments, onProgress)
 }
 
 func downloadToCheckpoint(ctx context.Context, client *http.Client, uri, dir, owner, resumeKey string, stall time.Duration, onProgress transferProgress) (string, error) {
+	return downloadToCheckpointWithSegments(ctx, client, uri, dir, owner, resumeKey, stall, defaultSegmentConfig(nil), onProgress)
+}
+
+func downloadToCheckpointWithSegments(ctx context.Context, client *http.Client, uri, dir, owner, resumeKey string, stall time.Duration, segments *segmentConfig, onProgress transferProgress) (string, error) {
 	path, metadataPath := resumableDownloadPaths(dir, owner, resumeKey)
 	offset, metadata := loadResumeCheckpoint(path, metadataPath, uri)
 	sink := &fileSink{path: path, n: offset, syncEvery: checkpointSyncBytes}
@@ -184,7 +192,7 @@ func downloadToCheckpoint(ctx context.Context, client *http.Client, uri, dir, ow
 	}
 	transfer := &rangeTransfer{
 		client: client, uri: uri, stall: stall, sink: sink, meta: metadata,
-		requireComplete: true, onProgress: onProgress,
+		requireComplete: true, onProgress: onProgress, segments: segments,
 		// Total is written before the body so progress survives interruption;
 		// the complete marker only after the media has been synced and closed.
 		// The bytes held at this point are the synced ones loadResumeCheckpoint
@@ -208,6 +216,15 @@ func downloadToCheckpoint(ctx context.Context, client *http.Client, uri, dir, ow
 		if errors.As(err, &rejected) {
 			sink.discard()
 			transfer.meta = resumeMetadata{}
+			continue
+		}
+		var segRejected *segmentRejectedError
+		if errors.As(err, &segRejected) {
+			sink.discard()
+			transfer.meta = resumeMetadata{}
+			if segRejected.disableSegmentation {
+				transfer.segments = nil
+			}
 			continue
 		}
 		if err == nil {
@@ -265,6 +282,10 @@ type rangeTransfer struct {
 	// previous transfer completed (the on-disk checkpoint).
 	requireComplete bool
 	onProgress      transferProgress
+	// segments enables adaptive single-track concurrent Range downloading when
+	// non-nil and eligible (large remaining body, Accept-Ranges: bytes, strong
+	// validator).
+	segments *segmentConfig
 	// beforeBody runs once the response headers are accepted, before the first
 	// body byte is written.
 	beforeBody func(resumeMetadata) error
@@ -390,7 +411,19 @@ func (t *rangeTransfer) attempt(ctx context.Context) error {
 	}
 	t.progress(offset, total)
 
-	resumable, transferErr := t.readBody(reqCtx, cancel, resp.Body, total)
+	var (
+		resumable   bool
+		transferErr error
+	)
+	if t.shouldSegment(resp, offset, total, rangeEnd) {
+		resumable, transferErr = t.readSegmented(ctx, reqCtx, cancel, resp.Body, offset, total)
+		var segRejected *segmentRejectedError
+		if errors.As(transferErr, &segRejected) {
+			return transferErr
+		}
+	} else {
+		resumable, transferErr = t.readBody(reqCtx, cancel, resp.Body, total)
+	}
 	if transferErr == nil && rangeEnd >= 0 && t.sink.Len()-offset != rangeEnd-rangeStart+1 {
 		transferErr = fmt.Errorf("download %s returned %d range bytes, want %d", t.uri, t.sink.Len()-offset, rangeEnd-rangeStart+1)
 	}

@@ -145,6 +145,9 @@ func TestMediaTransportStallTimeoutDeprioritizesEdge(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
 	stalledEdge := newDualProtoTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Declare more bytes than written so handler exit on context cancel
+		// cannot emit a chunked EOF trailer (0\r\n\r\n) that races the client read.
+		w.Header().Set("Content-Length", "1024")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("head"))
 		w.(http.Flusher).Flush()
@@ -178,7 +181,9 @@ func TestMediaTransportStallTimeoutDeprioritizesEdge(t *testing.T) {
 	}
 	<-started
 	cancel(errTransferStalled)
-	_, _ = io.ReadAll(resp.Body)
+	if _, readErr := io.ReadAll(resp.Body); readErr == nil {
+		t.Fatal("expected error reading stalled body")
+	}
 	_ = resp.Body.Close()
 
 	if !mt.hasBadIPForHost("cdn.example.test") {
