@@ -57,6 +57,10 @@ type Cache struct {
 	ctx   context.Context
 	stop  context.CancelFunc
 	loads sync.WaitGroup
+	// trimDone closes once the startup trimDir pass finishes. Both file() and
+	// Close() wait on it so trimDir never deletes an active .part download or
+	// touches dir after Close returns.
+	trimDone chan struct{}
 
 	// now and openFile are time.Now and video.Open, overridable in tests.
 	now      func() time.Time
@@ -88,9 +92,17 @@ func New(post func(func()), dir string, log *slog.Logger) *Cache {
 		slots:    make(chan struct{}, 2),
 		now:      time.Now,
 		openFile: video.Open,
+		trimDone: make(chan struct{}),
 	}
 	c.ctx, c.stop = context.WithCancel(context.Background())
-	go trimDir(dir, dirLimit)
+	if dir != "" {
+		go func() {
+			defer close(c.trimDone)
+			trimDir(dir, dirLimit)
+		}()
+	} else {
+		close(c.trimDone)
+	}
 	return c
 }
 
@@ -101,6 +113,9 @@ func (c *Cache) Close() {
 	c.closed = true
 	c.stop()
 	c.loads.Wait()
+	if c.trimDone != nil {
+		<-c.trimDone
+	}
 	for k, e := range c.entries {
 		if e.player != nil {
 			e.player.Close()
@@ -295,6 +310,13 @@ func (c *Cache) open(ctx context.Context, k key) (*ui.VideoPlayer, error) {
 
 // file returns the cached copy of v, fetching it first when there is none.
 func (c *Cache) file(ctx context.Context, v Variant) (string, error) {
+	if c.trimDone != nil {
+		select {
+		case <-c.trimDone:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
 	sum := sha1.Sum([]byte(v.URL))
 	path := filepath.Join(c.dir, hex.EncodeToString(sum[:10])+".mp4")
 	if st, err := os.Stat(path); err == nil && st.Size() > 0 {
