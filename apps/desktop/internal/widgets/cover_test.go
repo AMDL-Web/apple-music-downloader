@@ -77,10 +77,10 @@ func halves() ui.ImageSource {
 	return src
 }
 
-// The still and the motion cover dissolve into each other within a short
-// swap: mid-way the still underneath is softened, and its blur's edge
-// stays outside the cover, where the placeholder would otherwise show.
-func TestTheStillAndTheMotionCoverDissolveQuickly(t *testing.T) {
+// The motion cover fades in cleanly over the static still: mid-fade the still
+// underneath remains sharp (no blur or scale), its edges stay covered, and the
+// transition completes over coverSwap.
+func TestTheMotionCoverFadesInCleanlyOverTheStill(t *testing.T) {
 	p, err := ui.NewVideoPlayer(redVideo{})
 	if err != nil {
 		t.Fatal(err)
@@ -99,23 +99,23 @@ func TestTheStillAndTheMotionCoverDissolveQuickly(t *testing.T) {
 	sharp := int(px(100, 100).G) - int(px(99, 100).G)
 	video = p
 	tt.Frame()
-	tt.Advance(150 * time.Millisecond)
+	tt.Advance(coverSwap / 2)
 	// Over the white half, the red video leaves green as the still shows.
 	left := int(px(150, 100).G)
 	if left < 40 || left > 215 {
-		t.Fatalf("mid-swap the still shows green %d of 255 through the video: not half way", left)
+		t.Fatalf("mid-fade the still shows green %d of 255 through the video: not half way", left)
 	}
-	if soft, sharpNow := int(px(100, 100).G)-int(px(99, 100).G), sharp*left/255; soft >= sharpNow*85/100 {
-		t.Errorf("mid-swap the still's edge steps by %d from one DIP to the next, as sharp as unblurred (%d): it does not blur", soft, sharpNow)
+	if soft, sharpNow := int(px(100, 100).G)-int(px(99, 100).G), sharp*left/255; soft < sharpNow*95/100 {
+		t.Errorf("mid-fade the still's edge steps by %d from one DIP to the next, softer than unblurred (%d): it should not blur or scale", soft, sharpNow)
 	}
 	for _, at := range [][2]int{{1, 1}, {198, 1}, {1, 198}, {198, 198}, {100, 1}} {
 		if b := px(at[0], at[1]).B; b > 40 && px(at[0], at[1]).R < 200 {
-			t.Errorf("mid-swap the cover's edge at %v shows the placeholder's blue %d", at, b)
+			t.Errorf("mid-fade the cover's edge at %v shows the placeholder's blue %d", at, b)
 		}
 	}
-	tt.Advance(200 * time.Millisecond)
+	tt.Advance(coverSwap/2 + 50*time.Millisecond)
 	if g := px(150, 100).G; g > 5 {
-		t.Errorf("350 ms after the video came, the still still shows green %d through it: the swap is not short", g)
+		t.Errorf("after coverSwap, the still still shows green %d through the video", g)
 	}
 }
 

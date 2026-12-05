@@ -44,17 +44,9 @@ type Placement struct {
 	Effect              ui.Effect
 }
 
-// The still and the motion cover change places over coverSwap. The one
-// going away blurs by up to coverSwapBlur of the cover's size and grows by
-// up to coverSwapGrow, and the one coming in settles from that: the two
-// pictures seldom line up, and they dissolve into each other rather than
-// one popping over the other. The growth keeps the blur's soft edge, about
-// two blurs wide, outside the cover's clip.
-const (
-	coverSwap     = 300 * time.Millisecond
-	coverSwapBlur = 0.012
-	coverSwapGrow = 0.05
-)
+// coverSwap is how long the motion cover takes to fade in (or out) over the
+// static still underneath: a clean opacity-only transition without blur or scale.
+const coverSwap = 450 * time.Millisecond
 
 // Show builds the cover.
 func (cv Cover) Show(c *ui.Context) ui.Element {
@@ -114,12 +106,6 @@ func (cv Cover) face(c *ui.Context, size, radius float32) ui.Element {
 	} else {
 		shown = box.AnimateTo("color", color, ui.Smooth)
 	}
-	// How far each picture is from showing alone, mid-swap (away): the
-	// still's grows as the video comes in, the video's as it goes.
-	still, moving := float32(0), float32(0)
-	if *player != nil && video > 0.001 && video < 0.999 {
-		still, moving = video, 1-video
-	}
 	round := radius
 	if *player != nil && video > 0.001 {
 		box.Clip()
@@ -127,30 +113,20 @@ func (cv Cover) face(c *ui.Context, size, radius float32) ui.Element {
 	}
 	box.Children(func() {
 		if cv.Image != nil && shown < 0.999 {
-			gray := away(ui.Image(c, cv.Image).Fill().Fit(ui.Cover).Radius(round).Grayscale().Absolute().Top(0).Left(0), size, still)
+			gray := ui.Image(c, cv.Image).Fill().Fit(ui.Cover).Radius(round).Grayscale().Absolute().Top(0).Left(0)
 			if cv.Dim > 0 {
 				gray.Opacity(1 - cv.Dim*(1-shown))
 			}
 		}
 		if cv.Image != nil && shown > 0.001 {
-			away(ui.Image(c, cv.Image).Fill().Fit(ui.Cover).Radius(round).Opacity(shown).Absolute().Top(0).Left(0), size, still)
+			ui.Image(c, cv.Image).Fill().Fit(ui.Cover).Radius(round).Opacity(shown).Absolute().Top(0).Left(0)
 		}
 		if *player != nil {
-			away(ui.Video(c, *player).Fill().Fit(ui.Cover).Opacity(video).Absolute().Top(0).Left(0), size, moving)
+			ui.Video(c, *player).Fill().Fit(ui.Cover).Opacity(video).Absolute().Top(0).Left(0)
 			if active && ((!ready && (*player).Ready() && (*player).Err() == nil) || (*player).Err() != nil) {
 				c.Invalidate()
 			}
 		}
 	})
 	return box
-}
-
-// away blurs and grows el, a picture of a cover size DIPs a side, by how
-// far it is from showing alone, 0 to 1, as the swap has it (coverSwap).
-func away(el ui.Element, size, by float32) ui.Element {
-	if by <= 0 {
-		return el
-	}
-	g := 1 + coverSwapGrow*by
-	return el.Blur(coverSwapBlur*size*by).Scale(g, g)
 }
