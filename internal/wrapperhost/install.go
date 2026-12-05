@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"amdl/internal/sysproc"
 )
 
 // Install downloads and verifies the pinned manager guest and, unless it is
@@ -283,6 +285,9 @@ func copyFile(src, dst string, perm os.FileMode) error {
 }
 
 func writeFile(r io.Reader, dst string, perm os.FileMode) error {
+	if perm&0o111 != 0 {
+		return sysproc.WriteExecutable(dst, r, perm)
+	}
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
 	if err != nil {
 		return err

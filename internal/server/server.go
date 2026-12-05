@@ -255,9 +255,13 @@ func Run(ctx context.Context, opts Options) (err error) {
 	// The library watcher adds album records through the same manager as the
 	// REST API, so their runs are ordinary runs (same picker, same hooks).
 	libraryWatcher := librarysync.New(cfgStore, tokens, accountService, catalog, store, manager, logSystem.Logger.With("component", "librarysync"))
+	// The watcher and the token refresher get their own context so they keep
+	// running while HTTP drains, and stop in their own step.
+	backgroundCtx, stopBackground := context.WithCancel(context.Background())
+	defer stopBackground()
 	// The Apple library cache never submits anything; it only reads.
 	appleLibrary := applelibrary.NewSet(cfgStore, tokens, catalog, store, accountService, logSystem.Logger.With("component", "applelibrary"))
-	accountService.OnChange(func() { appleLibrary.Refresh(context.Background()) })
+	accountService.OnChange(func() { appleLibrary.Refresh(backgroundCtx) })
 
 	listener := opts.Listener
 	if listener == nil {
@@ -328,10 +332,6 @@ func Run(ctx context.Context, opts Options) (err error) {
 	// Workers live until shutdownSteps stops them with jobs.ErrShutdown, not
 	// until the signal: cancelling Start's context would read as a user cancel.
 	manager.Start(context.Background())
-	// The watcher and the token refresher get their own context so they keep
-	// running while HTTP drains, and stop in their own step.
-	backgroundCtx, stopBackground := context.WithCancel(context.Background())
-	defer stopBackground()
 	var background sync.WaitGroup
 	// Keeps the scraped music.apple.com web token warm, so requests never pay
 	// the inline scrape.

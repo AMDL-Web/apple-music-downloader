@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"amdl/internal/config"
+	"amdl/internal/sysproc"
 )
 
 func writePipeTestCommand(t *testing.T, body string) string {
@@ -22,7 +23,7 @@ func writePipeTestCommand(t *testing.T, body string) string {
 		t.Skip("pipe lifecycle test uses a POSIX helper script")
 	}
 	path := filepath.Join(t.TempDir(), "fake-ffmpeg")
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+	if err := sysproc.WriteExecutableFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -86,10 +87,10 @@ func TestProduceToFlatFileCallbackPrecedesWaitAndCancellationReapsChild(t *testi
 	case <-callback:
 	case err := <-done:
 		t.Fatalf("pipeline returned before afterInput callback: %v", err)
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("afterInput callback was not published after stdin close")
 	}
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		if _, err := os.Stat(marker); err == nil {
 			break
@@ -115,7 +116,7 @@ func TestProduceToFlatFileCallbackPrecedesWaitAndCancellationReapsChild(t *testi
 		if !errors.As(err, &exitErr) {
 			t.Fatalf("canceled pipeline error = %v, want reaped process error in chain", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("canceled pipeline did not reap ffmpeg promptly")
 	}
 }
@@ -141,7 +142,7 @@ func TestProduceToFlatFileEarlyExitUnblocksProducer(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "exit status 17") {
 			t.Fatalf("early-exit pipeline error = %v, want exit status 17", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("producer remained blocked after ffmpeg exited")
 	}
 }

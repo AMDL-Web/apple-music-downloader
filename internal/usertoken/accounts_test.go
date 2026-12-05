@@ -190,3 +190,35 @@ func TestMatchStored(t *testing.T) {
 		t.Fatalf("MatchStored without the owner = %q", got)
 	}
 }
+
+// SetAccounts called during or after RunEndpoint shutdown must not spawn a new
+// fetch loop after RunEndpoint returns.
+func TestSetAccountsAfterRunEndpointStopSpawnsNoLoop(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	w := &instanceWrapper{tokens: map[string]string{"us-id": usTok, "jp-id": jpTok}}
+	p := accountsProvider(t, w, dir)
+	p.SetAccounts([]Account{{ID: "us-id", Region: "us", Position: 0, Active: true}})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		p.RunEndpoint(ctx)
+		close(done)
+	}()
+	cancel()
+	<-done
+
+	p.SetAccounts([]Account{
+		{ID: "us-id", Region: "us", Position: 0, Active: true},
+		{ID: "jp-id", Region: "jp", Position: 1, Active: true},
+	})
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.run != nil {
+		t.Fatal("p.run was not cleared on shutdown")
+	}
+	if len(p.stops) != 0 {
+		t.Fatalf("stops = %d after shutdown, want 0", len(p.stops))
+	}
+}

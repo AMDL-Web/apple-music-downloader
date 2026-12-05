@@ -88,6 +88,17 @@ func (s *Set) Run(ctx context.Context) {
 		s.Refresh(ctx)
 		select {
 		case <-ctx.Done():
+			// Clear s.run under lock before waiting so a concurrent Refresh
+			// cannot add a new engine loop while or after loops.Wait runs.
+			s.mu.Lock()
+			s.run = nil
+			for _, e := range s.engines {
+				if e.stop != nil {
+					e.stop()
+					e.stop = nil
+				}
+			}
+			s.mu.Unlock()
 			s.loops.Wait()
 			return
 		case <-ticker.C:
