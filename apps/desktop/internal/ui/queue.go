@@ -431,13 +431,13 @@ func (a *App) jobRow(c *ui.Context, k *Tokens, j *store.Job, compact bool, place
 		// read from.
 		s.WantTracks(j)
 	}
-	row := ui.Row(c.Key(j.ID)).Padding(10, 18).Gap(14).AlignItems(ui.Center).BorderWidth(0, 0, 1, 0).BorderColor(k.Line).Focusable().Label(j.Name())
-	if row.Hovered() {
-		row.Background(k.Track.Alpha(0.5))
-	}
+	row := ui.Row(c.Key(a.rowKey(j.ID))).Padding(10, 18).Gap(14).AlignItems(ui.Center).BorderWidth(0, 0, 1, 0).BorderColor(k.Line).Focusable().Label(j.Name())
+	var hoverInset float32
 	if running {
 		row.InsetShadow(3, 0, 0, 0, accent)
+		hoverInset = 3
 	}
+	paintRowHover(row, k.Track.Alpha(0.5), hoverInset)
 	if place != nil {
 		place(row)
 	}
@@ -445,7 +445,8 @@ func (a *App) jobRow(c *ui.Context, k *Tokens, j *store.Job, compact bool, place
 		a.openingFrom("row:" + j.ID)
 		a.OpenJob(j.ID)
 	}
-	row.ContextMenu(func(m *ui.Menu) { a.jobMenu(m, j) })
+	menu := func(m *ui.Menu) { a.jobMenu(m, j) }
+	row.ContextMenu(menu)
 	row.Children(func() {
 		color, dim := float32(0), float32(0.2)
 		switch j.Status {
@@ -457,7 +458,9 @@ func (a *App) jobRow(c *ui.Context, k *Tokens, j *store.Job, compact bool, place
 			dim = 0.3
 		}
 		cover := a.rowCover(c, k, j.ArtworkURL, pal, color, dim)
-		a.flySourceCover(cover, "row:"+j.ID, radiusInner, color, dim, 0)
+		if a.fly.from != "" {
+			a.flySourceCover(cover, "row:"+j.ID, radiusInner, color, dim, 0)
+		}
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
 			ui.Text(c, j.Name()).FontSize(13.5).FontWeight(600).Ellipsis("…").SingleLine()
 			a.rowSub(c, k, a.jobSubtitle(j), a.region(j.Storefront))
@@ -479,13 +482,13 @@ func (a *App) jobRow(c *ui.Context, k *Tokens, j *store.Job, compact bool, place
 			ui.Row(c).Width(pillColumn).AlignItems(ui.Center).Children(func() { statusPill(c, k, j) })
 		}
 		// PopoverMenu would open only for the secondary button.
-		more := ui.ButtonBase(c.Key("more")).Size(28, 28).Radius(radiusControl).Center().Label(locales.ActionMoreActions())
+		more := ui.ButtonBase(c.Key("more")).Size(28, 28).Radius(radiusControl).Center().Label(a.moreActionsLabel())
 		col := k.Faint
 		if more.Hovered() {
 			more.Background(k.Track)
 			col = k.Fg
 		}
-		more.PopoverMenuButton(func(m *ui.Menu) { a.jobMenu(m, j) })
+		more.PopoverMenuButton(menu)
 		more.Cursor(ui.CursorPointer).Children(func() { ui.Icon(c, icMore).FontSize(16).TextColor(col) })
 	})
 }

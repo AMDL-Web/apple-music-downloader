@@ -326,12 +326,23 @@ func trackState(c *ui.Context, k *Tokens, it *domain.JobItem) {
 	}
 }
 
+func (a *App) activityListState(key string) *ui.ListState {
+	if a.activityListKey != key {
+		a.activityListKey = key
+		a.activityList = ui.ListState{}
+	}
+	return &a.activityList
+}
+
 func (a *App) activity(c *ui.Context, k *Tokens, j *store.Job, width float32) {
 	ui.Column(c).Width(width).Padding(16, 20).Gap(4).BorderWidth(0, 0, 0, 1).BorderColor(k.Line).Children(func() {
 		label(c, k, locales.DetailActivity()).Margin(0, 0, 6, 0)
-		a.scrollArea(c, "activity", scrollGutter, func() {
-			for i, ev := range j.Activity {
-				ui.Row(c.Key(i)).FillWidth().Gap(10).PaddingY(6).AlignItems(ui.Start).Children(func() {
+		st := a.scrollState(c, "activity")
+		ls := a.activityListState(j.ID)
+		ui.Box(c.Key("activity-area")).Grow(1).MinHeight(0).Children(func() {
+			list := ui.List(c.Key("activity"), ls, len(j.Activity), func(i int) {
+				ev := j.Activity[i]
+				ui.Row(c.Key(i)).FillWidth().Padding(6, scrollGutter, 6, 0).Gap(10).AlignItems(ui.Start).Children(func() {
 					mono(c, format.Seconds(ev.At), 11).TextColor(k.Faint).Width(62).Shrink(0)
 					col := k.Fg
 					switch ev.Kind {
@@ -344,8 +355,9 @@ func (a *App) activity(c *ui.Context, k *Tokens, j *store.Job, width float32) {
 					// inside the column.
 					ui.Text(c, ev.Text).FontSize(12).LineHeight(1.35).TextColor(col).Grow(1).Shrink(1).MinWidth(0)
 				})
-			}
-		}).Grow(1)
+			}).Absolute().Top(0).Left(0).Right(0).Bottom(0).TrackScroll(st)
+			a.fadeEdges(list, st)
+		})
 		if dir := savedDir(j); dir != "" {
 			ui.Column(c).Gap(4).Padding(10, 0, 0, 0).BorderWidth(1, 0, 0, 0).BorderColor(k.Line).Children(func() {
 				label(c, k, locales.DetailSavedTo())

@@ -145,8 +145,11 @@ type entry struct {
 	bytes int
 	used  time.Time
 	// loading is set while the cover waits in the queue or loads; running
-	// while it loads, which cancel stops.
+	// while it loads, which cancel stops. pixelsReleased is set once the
+	// offscreen bitmap dropped its CPU RGBA buffer via ReleasePixels while
+	// keeping its compressed backing bytes and GPU texture.
 	loading, running bool
+	pixelsReleased   bool
 	cancel           context.CancelFunc
 	// failures counts the loads that failed in a row, the last at failedAt.
 	failures int
@@ -202,7 +205,7 @@ func (c *Cache) Get(template string, px int) ui.ImageSource {
 		e = &entry{}
 		c.entries[key] = e
 	}
-	e.used, e.src, c.lastGet = now, template, now
+	e.used, e.src, e.pixelsReleased, c.lastGet = now, template, false, now
 	if e.img == nil && !e.loading && (e.failures == 0 || now.Sub(e.failedAt) >= retryWait(e.failures)) {
 		e.loading = true
 		if c.running < slots {
@@ -368,7 +371,7 @@ func (c *Cache) fetch(ctx context.Context, cancel context.CancelFunc, key coverK
 			time.AfterFunc(retryWait(e.failures), func() { c.post(func() {}) })
 			return
 		}
-		e.img, e.failures, e.bytes = img, 0, decodedBytes(img)
+		e.img, e.failures, e.bytes, e.pixelsReleased = img, 0, decodedBytes(img), false
 		c.bytes += e.bytes
 		if c.bytes > c.keep {
 			c.sweep(c.now())
@@ -470,6 +473,9 @@ func decodeAndFit(data []byte) (ui.ImageSource, []byte, error) {
 	var resized []byte
 	if jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 90}) == nil && buf.Len() < len(data) {
 		resized = buf.Bytes()
+		if bm, err := ui.DecodeBitmap(resized); err == nil {
+			return bm, resized, nil
+		}
 	}
 	return ui.NewBitmap(dst), resized, nil
 }
@@ -589,6 +595,14 @@ func (c *Cache) sweep(now time.Time) {
 		case e.img == nil && now.Sub(e.used) > failedRelease:
 			delete(c.entries, k)
 		case e.img != nil && now.Sub(e.used) > shownLately && e.used.Before(c.lastGet.Add(-lastFrame)):
+			// Drop CPU-side RGBA pixels for offscreen bitmaps while keeping
+			// their GPU textures and compressed backing data for fast return.
+			if !e.pixelsReleased {
+				if bm, ok := e.img.(*ui.Bitmap); ok {
+					bm.ReleasePixels()
+					e.pixelsReleased = true
+				}
+			}
 			old = append(old, k)
 		}
 	}

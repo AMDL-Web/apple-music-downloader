@@ -37,7 +37,7 @@ func (a *App) View(c *ui.Context) {
 	a.su.login.settle(a.Store.Login)
 	w, _ := c.Size()
 	a.followWidth(w)
-	if a.Screen != ScreenSetup {
+	if a.Screen != ScreenSetup && !c.WindowHidden() {
 		a.Store.WatchAccounts()
 		c.After(store.ServerEvery)
 	}

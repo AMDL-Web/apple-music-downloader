@@ -126,9 +126,10 @@ type Notifier interface {
 
 // Store is the app's state. Use it only on the UI thread.
 type Store struct {
-	post     func(func())
-	notifier Notifier
-	now      func() time.Time
+	post      func(func())
+	quietPost func(func() bool)
+	notifier  Notifier
+	now       func() time.Time
 	// after runs a function once a pause is over (SetAfter).
 	after func(time.Duration, func())
 
@@ -291,6 +292,10 @@ func (s *Store) SetAfter(after func(d time.Duration, f func())) { s.after = afte
 
 func afterFunc(d time.Duration, f func()) { time.AfterFunc(d, f) }
 
+// SetQuietPost installs a main-thread dispatcher that redraws only when fn
+// returns true. When unset, Store falls back to post.
+func (s *Store) SetQuietPost(fn func(func() bool)) { s.quietPost = fn }
+
 // SetNotifier sets who hears about finished jobs.
 func (s *Store) SetNotifier(n Notifier) { s.notifier = n }
 
@@ -349,6 +354,25 @@ func (s *Store) postIf(ctx context.Context, fn func()) {
 	s.post(func() {
 		if ctx.Err() == nil {
 			fn()
+		}
+	})
+}
+
+// postMaybeIf runs fn on the UI thread unless ctx has ended, requesting a
+// redraw only when fn reports that visible state changed.
+func (s *Store) postMaybeIf(ctx context.Context, fn func() bool) {
+	if s.quietPost != nil {
+		s.quietPost(func() bool {
+			if ctx.Err() != nil {
+				return false
+			}
+			return fn()
+		})
+		return
+	}
+	s.post(func() {
+		if ctx.Err() == nil {
+			_ = fn()
 		}
 	})
 }

@@ -1,9 +1,13 @@
 package store
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
+	"net/http"
+	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -418,5 +422,68 @@ func TestDerivedListCachesInvalidateOnMutations(t *testing.T) {
 	}
 	if got := s.Queued(); len(got) != 0 {
 		t.Fatalf("Queued after in-place mutation = %d, want 0", len(got))
+	}
+}
+
+// WatchAccounts uses SetQuietPost so periodic polls that return the exact same
+// account list do not trigger redundant full-window redraws.
+func TestWatchAccountsSkipsRedrawWhenUnchanged(t *testing.T) {
+	var mu sync.Mutex
+	accounts := []client.Account{{ID: "a", Region: "us", Default: true}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/accounts":
+			mu.Lock()
+			resp := struct {
+				Accounts []client.Account `json:"accounts"`
+			}{Accounts: accounts}
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(resp)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	quietCh := make(chan func() bool, 8)
+	s := New(func(fn func()) { fn() }, nil)
+	s.SetQuietPost(func(fn func() bool) { quietCh <- fn })
+	clock := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	s.SetClock(func() time.Time { return clock })
+
+	c, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.client = c
+	s.ctx, s.cancel = context.WithCancel(context.Background())
+	t.Cleanup(func() { s.cancel() })
+
+	poll := func() bool {
+		t.Helper()
+		s.WatchAccounts()
+		select {
+		case fn := <-quietCh:
+			return fn()
+		case <-time.After(5 * time.Second):
+			t.Fatal("WatchAccounts never delivered")
+			return false
+		}
+	}
+
+	if !poll() {
+		t.Fatalf("first WatchAccounts poll reported no change; want redraw")
+	}
+	clock = clock.Add(ServerEvery + time.Second)
+	if poll() {
+		t.Errorf("second identical WatchAccounts poll requested redraw; want no redraw")
+	}
+	mu.Lock()
+	accounts = append(accounts, client.Account{ID: "b", Region: "jp", Position: 1})
+	mu.Unlock()
+	clock = clock.Add(ServerEvery + time.Second)
+	if !poll() {
+		t.Errorf("changed WatchAccounts poll skipped redraw; want redraw")
 	}
 }

@@ -175,7 +175,7 @@ func (a *App) navItem(c *ui.Context, k *Tokens, s Screen, ic *ui.SVG, key, name,
 	if on {
 		rest, hover = k.Track, k.Track
 	}
-	item.Background(sideFill(item, k, rest, hover))
+	paintSideFill(item, k, rest, hover)
 	if item.Clicked() {
 		a.Go(s)
 	}
@@ -268,7 +268,7 @@ func (a *App) updateSlot(c *ui.Context, k *Tokens) {
 	}
 	card := ui.ButtonBase(c.Key("update-prompt")).Margin(0, 0, 8, 0).Padding(9, 10).Gap(10).Radius(radiusControl).
 		AlignItems(ui.Center).Justify(ui.Start).Label(title)
-	card.Background(sideFill(card, k, k.AccentSoft, k.Track))
+	paintSideFill(card, k, k.AccentSoft, k.Track)
 	if card.Clicked() {
 		a.GoSettings("updates")
 	}
@@ -292,7 +292,7 @@ func (a *App) serverCard(c *ui.Context, k *Tokens) {
 	st := a.serverState(k)
 	card := ui.ButtonBase(c.Key("server")).Padding(9, 10).Gap(10).Radius(radiusControl).AlignItems(ui.Center).Justify(ui.Start).
 		Label(locales.SidebarConnectionSettings())
-	card.Background(sideFill(card, k, k.Wash, k.Track))
+	paintSideFill(card, k, k.Wash, k.Track)
 	if card.Clicked() {
 		a.GoSettings("connection")
 	}
@@ -352,7 +352,7 @@ func (a *App) nowCard(c *ui.Context, k *Tokens, j *store.Job) {
 	pal := jobPalette(j, false)
 	accent := AccentFor(pal, k)
 	card := ui.ButtonBase(c.Key("now")).Height(nowHeight).Padding(8).Gap(10).Radius(radiusControl).AlignItems(ui.Center).Justify(ui.Start).Label(locales.SidebarDownloadingNow())
-	card.Background(sideFill(card, k, k.Wash, k.Track))
+	paintSideFill(card, k, k.Wash, k.Track)
 	a.flySourceCard(card, "now:"+j.ID, radiusControl)
 	if card.Clicked() {
 		a.openingFrom("now:" + j.ID)
@@ -375,15 +375,9 @@ func (a *App) nowCard(c *ui.Context, k *Tokens, j *store.Job) {
 	})
 }
 
-// sideFill is the fill of a row or a card in the sidebar: rest, hover
-// under the pointer and a stronger wash while pressed, each a translucent
-// neutral that reads over the window's material.
-func sideFill(b ui.Element, k *Tokens, rest, hover ui.Color) ui.Color {
-	switch {
-	case b.Pressed():
-		return k.Track.Mix(k.Fg, 0.08)
-	case b.Hovered():
-		return hover
-	}
-	return rest
+// paintSideFill paints a sidebar row or card's resting, hover, and pressed
+// fills in a Draw callback so pointer movement across sidebar items takes
+// MyGo's paint-only fast path without rebuilding the whole view.
+func paintSideFill(b ui.Element, k *Tokens, rest, hover ui.Color) {
+	paintHoverBg(b, rest, hover, k.Track.Mix(k.Fg, 0.08), radiusControl)
 }
