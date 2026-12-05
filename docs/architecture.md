@@ -3,8 +3,8 @@
 > Type: reference
 
 How the server (`amdl serve` in `apps/amdl`, which runs `internal/server#Run`) and the shared Go core under `internal/` are put
-together, and the rules each layer keeps. The repository layout is in the
-[README](../README.md#repository-layout). When this page and
+together, and the rules each layer keeps. See [Repository layout](#repository-layout) and
+[Reading map](#reading-map) below for where to start reading. When this page and
 the code disagree, the code wins and this page gets fixed in the same commit. Breaking
 changes against 1.x are listed in [Upgrading to 2.0](upgrading-to-2.0.md).
 
@@ -358,3 +358,41 @@ config; it refuses every write and test of an exec entry.
 
 `apps/console` serves a no-build Preact+htm app at `/console/`; `/` redirects there.
 It is a client of the public API only. Design invariants are enforced in `tools/repocheck/console_test.go`.
+
+## Repository layout
+
+| Path | What it holds |
+| --- | --- |
+| `apps/` | One directory per product: `amdl` (the server and the command line), `console`, `desktop` and `site` (the website). A non-Go app keeps its own build system in its directory. |
+| `internal/` | The Go core every product shares: the HTTP API, jobs, the download pipeline, the Apple and wrapper clients, storage and config. [Packages](#2-packages) lists each package. |
+| `deploy/` | The Compose file and, under `deploy/server/`, the server's Dockerfile and entrypoint. |
+| `configs/` | The example config and hooks template every install is seeded from. |
+| `docs/` | Reference docs and runbooks ([index](README.md)). |
+| `tools/` | Repository tooling: doc checks, the file splitter, the revert proof for regression tests, the Temari parity check, the README diagrams, the media replay proxy for benchmarks. |
+
+## Reading map
+
+Where to start reading for a given question. Each pointer names a package and a symbol,
+so it stays valid when files inside the package are split.
+
+| Question | Start at |
+| --- | --- |
+| How is the process wired together? | `internal/server#Run` |
+| Which HTTP routes exist? | `internal/api#Server.Routes` |
+| What exactly does the API accept and return? | `internal/api/openapi.yaml` |
+| How are jobs queued, run, cancelled and retried? | `internal/jobs#Manager` |
+| How is one track downloaded, decrypted, remuxed and tagged? | `internal/media#Downloader` |
+| Which Apple host answers a request? | `internal/applemusic#ampAPIBase`, `internal/applemusic#CatalogClient.doWithWebAuth` |
+| How does amdl talk to the wrapper? | `internal/wrapper#Client` |
+| How are samples decrypted? | `internal/fairplay#Template` |
+| Where are jobs stored, and how does the schema migrate? | `internal/db#Store` |
+| How is config loaded and validated? | `internal/config#Load`, `internal/config#Config.Validate` |
+| What do job hooks send? | `internal/hooks#Dispatcher` |
+| How does library sync pick albums? | `internal/librarysync#Watcher` |
+| How is the web console served? | `apps/console#Handler` |
+| Which commands and MCP tools exist? | `internal/capability#All`, `apps/amdl/internal/cli#Run`, `apps/amdl/internal/mcpserver#New` |
+| How does the terminal interface work? | `apps/amdl/internal/tui#Run` |
+| How do the clients call the API? | `internal/client#Client` |
+| How does a client run the backend on this machine? | `internal/local#Backend` |
+| How does amdl run a wrapper in QEMU or natively? | `internal/wrapperhost#Supervisor` |
+| How is the website built? | `apps/site/build.mjs#renderPage` |
