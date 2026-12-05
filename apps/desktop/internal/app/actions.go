@@ -4,9 +4,11 @@ import (
 	"context"
 	"math"
 	"os"
+	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/i18n"
+	"github.com/egoist/mygo/transfer"
 
 	"amdl/apps/desktop/internal/mode"
 	appui "amdl/apps/desktop/internal/ui"
@@ -81,6 +83,43 @@ func (a *App) Reveal(path string) { mygo.Shell.ShowItemInFolder(path) }
 
 // CopyText puts text on the clipboard.
 func (a *App) CopyText(s string) { mygo.Clipboard.WriteText(s) }
+
+// ClipboardText returns the plain text or URLs currently on the clipboard.
+func (a *App) ClipboardText() string {
+	if a.headless != nil {
+		return ""
+	}
+	if d, err := mygo.Clipboard.Read(transfer.URIList, transfer.Text); err == nil {
+		if text := clipboardDataText(d); text != "" {
+			return text
+		}
+	}
+	return mygo.Clipboard.ReadText()
+}
+
+// clipboardDataText combines URLs and plain text from a clipboard read without
+// duplicating an identical single-line URL advertised in both representations.
+func clipboardDataText(d transfer.Data) string {
+	var parts []string
+	seen := map[string]bool{}
+	add := func(s string) {
+		trimmed := strings.TrimSpace(s)
+		if trimmed == "" || seen[trimmed] {
+			return
+		}
+		seen[trimmed] = true
+		parts = append(parts, s)
+	}
+	if urls, err := d.URLs(); err == nil {
+		for _, u := range urls {
+			add(u)
+		}
+	}
+	if b, err := d.Read(transfer.Text); err == nil {
+		add(string(b))
+	}
+	return strings.Join(parts, "\n")
+}
 
 // Starting reports an embedded backend that is starting.
 func (a *App) Starting() bool { return a.starting }

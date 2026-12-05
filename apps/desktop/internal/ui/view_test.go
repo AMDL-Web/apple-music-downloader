@@ -25,6 +25,11 @@ type fakeActions struct {
 	wrapperDone func([]mode.Check)
 	// copied is the last text put on the clipboard.
 	copied string
+	// clipboard is what ClipboardText returns.
+	clipboard string
+	// shown counts ShowWindow calls; onShow runs when ShowWindow is called.
+	shown  int
+	onShow func()
 	// openedURL is the last URL handed to OpenURL.
 	openedURL string
 	// starting is Starting's answer: the app's own backend starts.
@@ -40,17 +45,23 @@ func (f *fakeActions) TestWrapper(_ string, done func([]mode.Check)) {
 }
 func (f *fakeActions) Reveal(string)                     {}
 func (f *fakeActions) CopyText(s string)                 { f.copied = s }
+func (f *fakeActions) ClipboardText() string             { return f.clipboard }
 func (f *fakeActions) ChooseFolder(string, func(string)) {}
-func (f *fakeActions) ShowWindow()                       {}
-func (f *fakeActions) FitPanel(float32)                  {}
-func (f *fakeActions) Starting() bool                    { return f.starting }
-func (f *fakeActions) StartErr() string                  { return f.startErr }
-func (f *fakeActions) Shared() string                    { return "" }
-func (f *fakeActions) Reconnect()                        { f.reconnects++ }
-func (f *fakeActions) ChooseFile(string, func(string))   {}
-func (f *fakeActions) OpenURL(u string)                  { f.openedURL = u }
-func (f *fakeActions) ChosenLocale() string              { return f.chosenLocale }
-func (f *fakeActions) SetLocale(tag string)              { f.chosenLocale = tag }
+func (f *fakeActions) ShowWindow() {
+	f.shown++
+	if f.onShow != nil {
+		f.onShow()
+	}
+}
+func (f *fakeActions) FitPanel(float32)                {}
+func (f *fakeActions) Starting() bool                  { return f.starting }
+func (f *fakeActions) StartErr() string                { return f.startErr }
+func (f *fakeActions) Shared() string                  { return "" }
+func (f *fakeActions) Reconnect()                      { f.reconnects++ }
+func (f *fakeActions) ChooseFile(string, func(string)) {}
+func (f *fakeActions) OpenURL(u string)                { f.openedURL = u }
+func (f *fakeActions) ChosenLocale() string            { return f.chosenLocale }
+func (f *fakeActions) SetLocale(tag string)            { f.chosenLocale = tag }
 
 // stillTester is a Tester of view in a w×h window whose desktop asks for
 // less motion from the first frame on. A Tester renders each frame in

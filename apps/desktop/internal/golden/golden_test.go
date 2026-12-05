@@ -260,6 +260,7 @@ func (actions) TestServer(string, func([]mode.Check))  {}
 func (actions) TestWrapper(string, func([]mode.Check)) {}
 func (actions) Reveal(string)                          {}
 func (actions) CopyText(string)                        {}
+func (actions) ClipboardText() string                  { return "" }
 func (actions) ChooseFolder(string, func(string))      {}
 func (actions) ShowWindow()                            {}
 func (actions) FitPanel(float32)                       {}

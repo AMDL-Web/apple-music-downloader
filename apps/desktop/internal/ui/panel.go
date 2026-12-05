@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"runtime"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 
@@ -29,6 +30,11 @@ func (a *App) Panel(c *ui.Context) {
 	a.syncTextsLocale()
 	k := a.tokens(c)
 	applyTheme(c, k)
+	if a.keys.panelPaste == nil {
+		a.keys.panelPaste = a.pasteLinkFromPanel
+	}
+	c.OnShortcut(ui.Cmd, ui.KeyL, a.keys.panelPaste)
+	c.OnShortcut(ui.Cmd, ui.KeyV, a.keys.panelPaste)
 	s := a.Store
 	s.WatchServer()
 	c.After(store.ServerEvery)
@@ -42,12 +48,15 @@ func (a *App) Panel(c *ui.Context) {
 	default:
 		box.Background(k.Raise).Radius(radiusCard).Border(1, k.Line2)
 	}
+	closing := false
 	sum := s.Summary()
 	box.Children(func() {
 		a.panelHead(c, k, sum)
 		if sum.Now != nil {
 			a.panelChips(c, k, sum)
-			a.panelNow(c, k, sum.Now)
+			if a.panelNow(c, k, sum.Now) {
+				closing = true
+			}
 		}
 		ui.Grid(c).Columns(2).Gap(8).Children(func() {
 			smallCard(c, k, "today", locales.PanelToday(), func() {
@@ -82,11 +91,12 @@ func (a *App) Panel(c *ui.Context) {
 		}
 		ui.Row(c).Gap(8).Margin(2, 0, 0, 0).Children(func() {
 			if button(c, k, buttonPlain, locales.PanelPasteLink(shortcutLabel), nil).Grow(1).Clicked() {
-				a.Act.ShowWindow()
-				a.FocusField()
+				closing = true
+				a.pasteLinkFromPanel()
 			}
 			b := ui.ButtonBase(c.Key("open")).Grow(1).Height(30).Radius(radiusControl).AlignItems(ui.Center).Justify(ui.Center).Background(k.Pill)
 			if b.Clicked() {
+				closing = true
 				a.Act.ShowWindow()
 			}
 			b.Cursor(ui.CursorPointer).Children(func() {
@@ -94,6 +104,9 @@ func (a *App) Panel(c *ui.Context) {
 			})
 		})
 	})
+	if closing {
+		return
+	}
 	// The flyout does not size itself to native content: fit it to what
 	// the last frame laid out. Bounds are a frame late, so the frame that
 	// lays out another height asks for the next one as it paints: the
@@ -107,6 +120,64 @@ func (a *App) Panel(c *ui.Context) {
 			c.Invalidate()
 		}
 	})
+}
+
+// pasteLinkFromPanel pastes any Apple Music link or ISRC on the clipboard into
+// home's field, focuses the field, and brings the main window forward.
+// Unrelated clipboard text is ignored so passwords or random text are never
+// sent to catalog search.
+func (a *App) pasteLinkFromPanel() {
+	a.pasteClipboardLink()
+	a.FocusField()
+	a.Act.ShowWindow()
+}
+
+func (a *App) pasteClipboardLink() {
+	if a.Act == nil {
+		return
+	}
+	clip := a.Act.ClipboardText()
+	if strings.TrimSpace(clip) == "" {
+		return
+	}
+	if parsed, ok := store.StandaloneISRC(clip); ok {
+		a.clearSearchSelection()
+		a.Store.SetOmniText(parsed.Canonical())
+		return
+	}
+	links := store.FindLinks(clip)
+	if len(links) == 0 {
+		return
+	}
+	a.clearSearchSelection()
+	if len(a.Store.Omni.Links) == 0 {
+		a.Store.SetOmniText(strings.Join(links, "\n"))
+		return
+	}
+	merged := make([]string, 0, len(a.Store.Omni.Links)+len(links))
+	seen := make(map[string]bool, len(a.Store.Omni.Links)+len(links))
+	for _, l := range a.Store.Omni.Links {
+		if !seen[l.URL] {
+			seen[l.URL] = true
+			merged = append(merged, l.URL)
+		}
+	}
+	for _, u := range links {
+		if !seen[u] {
+			seen[u] = true
+			merged = append(merged, u)
+		}
+	}
+	a.Store.SetOmniText(strings.Join(merged, "\n"))
+}
+
+func (a *App) clearSearchSelection() {
+	if a.Store.Search.Artist.ID != "" {
+		a.Store.OpenArtist("")
+		a.artistFly.reset()
+	}
+	a.searchSel = ""
+	a.searchKeyed = false
 }
 
 func (a *App) panelHead(c *ui.Context, k *Tokens, sum store.Summary) {
@@ -161,7 +232,8 @@ func (a *App) panelChips(c *ui.Context, k *Tokens, sum store.Summary) {
 }
 
 // panelNow is the album downloading now, on a wash of its own colors.
-func (a *App) panelNow(c *ui.Context, k *Tokens, j *store.Job) {
+// It reports whether clicking the card requested closing the panel.
+func (a *App) panelNow(c *ui.Context, k *Tokens, j *store.Job) bool {
 	pal := jobPalette(j, false)
 	accent := AccentFor(pal, k)
 	t1, t2 := k.Fg, k.Muted
@@ -176,9 +248,11 @@ func (a *App) panelNow(c *ui.Context, k *Tokens, j *store.Job) {
 	} else {
 		card.Background(k.Raise2)
 	}
+	clicked := false
 	if card.Clicked() {
-		a.Act.ShowWindow()
 		a.OpenJob(j.ID)
+		clicked = true
+		a.Act.ShowWindow()
 	}
 	card.Cursor(ui.CursorPointer).Children(func() {
 		widgets.Cover{Image: a.Art.Get(j.ArtworkURL, 112), Placeholder: pal.Bg, Size: 56, Radius: radiusInner, Color: 1}.Show(c)
@@ -188,6 +262,7 @@ func (a *App) panelNow(c *ui.Context, k *Tokens, j *store.Job) {
 			albumProgress(c, k, j, "panel-now", 5, t1, t1.Alpha(0.18), accent, t2, 10.5, false)
 		})
 	})
+	return clicked
 }
 
 // panelMini is one more running or queued job, small.

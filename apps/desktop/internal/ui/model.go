@@ -50,6 +50,8 @@ type Actions interface {
 	Reveal(path string)
 	// CopyText puts text on the clipboard.
 	CopyText(s string)
+	// ClipboardText returns the plain text or URLs currently on the clipboard.
+	ClipboardText() string
 	// ChooseFolder asks for a folder of this computer, starting at start,
 	// and hands it to done on the UI thread unless the user cancels.
 	ChooseFolder(start string, done func(dir string))
@@ -220,8 +222,8 @@ type App struct {
 	// searchWidth is the results container's last laid-out width, in DIPs,
 	// so 2D grid navigation uses the exact rendered column count.
 	searchWidth float32
-	// keys are the window shortcuts' actions (shortcuts).
-	keys struct{ toggle, field, home, queue, library, settings, tune func() }
+	// keys are the window and panel shortcuts' actions (shortcuts, Panel).
+	keys struct{ toggle, field, home, queue, library, settings, tune, panelPaste func() }
 	// groupsAt is when the search last changed tab, which groupsMoved asks
 	// the next frame to note (tabChange).
 	groupsAt time.Time

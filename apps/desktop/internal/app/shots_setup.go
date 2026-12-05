@@ -35,6 +35,7 @@ func (shotActions) TestServer(string, func([]mode.Check))  {}
 func (shotActions) TestWrapper(string, func([]mode.Check)) {}
 func (shotActions) Reveal(string)                          {}
 func (shotActions) CopyText(string)                        {}
+func (shotActions) ClipboardText() string                  { return "" }
 func (shotActions) ChooseFolder(string, func(string))      {}
 func (shotActions) ShowWindow()                            {}
 func (shotActions) FitPanel(float32)                       {}
