@@ -21,9 +21,11 @@ import (
 	mp4ff "github.com/Eyevinn/mp4ff/mp4"
 )
 
-// alacInlineCheck records the outcome of the inline ALAC bitstream check and
-// terminator repair performed while streaming decrypted ALAC samples to disk.
-type alacInlineCheck struct {
+// inlineAudioCheck records the outcome of the inline pure-Go bitstream check
+// (and ALAC terminator repair when applicable) performed while streaming
+// decrypted audio samples to disk.
+type inlineAudioCheck struct {
+	codec           string
 	verified        bool
 	err             error
 	repairedPackets int
@@ -33,7 +35,7 @@ type alacInlineCheck struct {
 type progressiveMuxResult struct {
 	usedPureGo bool
 	codec      string
-	check      alacInlineCheck
+	check      inlineAudioCheck
 }
 
 type progressiveMuxMode int
@@ -96,24 +98,26 @@ var alacBatchPlausible = ammp4.PlausibleSamples(ammp4.PlausibleALAC)
 // multiple tracks, complex edit lists, or unsupported sample groups), it falls
 // back transparently to ffmpeg without seeking the input.
 //
-// When verifyALAC is true and the stream is ALAC on the pure-Go path, every
-// ALAC packet is entropy-verified inline while hot in CPU cache, and any
-// packet missing its trailing TYPE_END (0b111) element is patched in place
-// before hitting disk.
+// When verifyInline is true on the pure-Go path, every sample is checked inline
+// while hot in CPU cache: ALAC packets are entropy-verified and any packet
+// missing its trailing TYPE_END (0b111) element is patched in place before
+// hitting disk; AC-3 and E-AC-3 packets are verified with syncword, frame
+// tiling, and ETSI TS 102 366 CRC-16; AAC (mp4a) packets are checked for valid
+// ISO/IEC 14496-3 raw_data_block syntactic headers.
 func (p *MP4Processor) produceToFlatAudioFile(
 	ctx context.Context,
 	outPath string,
-	verifyALAC bool,
+	verifyInline bool,
 	produce func(dst io.Writer, check func([][]byte) bool, onFlush func()) error,
 	afterInput func(),
 ) (progressiveMuxResult, error) {
-	return p.produceToFlatAudioFileOpts(ctx, outPath, verifyALAC, false, produce, afterInput)
+	return p.produceToFlatAudioFileOpts(ctx, outPath, verifyInline, false, produce, afterInput)
 }
 
 func (p *MP4Processor) produceToFlatAudioFileOpts(
 	ctx context.Context,
 	outPath string,
-	verifyALAC bool,
+	verifyInline bool,
 	forceCo64 bool,
 	produce func(dst io.Writer, check func([][]byte) bool, onFlush func()) error,
 	afterInput func(),
@@ -122,20 +126,34 @@ func (p *MP4Processor) produceToFlatAudioFileOpts(
 		return progressiveMuxResult{}, errors.New("nil streamed flatten producer")
 	}
 	sink := &progressiveMuxSink{
-		ctx:        ctx,
-		ffmpegPath: p.cfg.Tools.FFmpeg,
-		outPath:    outPath,
-		verifyALAC: verifyALAC,
-		forceCo64:  forceCo64,
-		state:      boxStateHeader,
+		ctx:          ctx,
+		ffmpegPath:   p.cfg.Tools.FFmpeg,
+		outPath:      outPath,
+		verifyInline: verifyInline,
+		forceCo64:    forceCo64,
+		state:        boxStateHeader,
 	}
 	defer sink.abort()
 
 	check := func(samples [][]byte) bool {
-		if sink.mode == progressiveMuxPureGo && sink.codec == "alac" {
-			return alacBatchPlausible(samples)
+		if sink.mode != progressiveMuxPureGo {
+			return true
 		}
-		return true
+		switch sink.codec {
+		case "alac":
+			return alacBatchPlausible(samples)
+		case "ec-3", "ac-3":
+			return dolbyBatchPlausible(samples)
+		case "mp4a":
+			if sink.aacIsAAC {
+				return ammp4.PlausibleSamples(func(sample []byte) bool {
+					return verifyAACPacket(sample, sink.aacChannelConfig) == nil
+				})(samples)
+			}
+			return true
+		default:
+			return true
+		}
 	}
 	// Passing a non-nil OnFlush makes ammp4.DecryptStream flush the init
 	// segment into sink before decrypting fragment 1, so sink.mode and
@@ -158,11 +176,13 @@ func (p *MP4Processor) produceToFlatAudioFileOpts(
 }
 
 type progressiveInitInfo struct {
-	codec          string
-	alacParams     ammp4.ALACParams
-	alacSampleRate uint32
-	trex           *mp4ff.TrexBox
-	initSgpds      []*mp4ff.SgpdBox
+	codec            string
+	alacParams       ammp4.ALACParams
+	alacSampleRate   uint32
+	aacIsAAC         bool
+	aacChannelConfig byte
+	trex             *mp4ff.TrexBox
+	initSgpds        []*mp4ff.SgpdBox
 }
 
 type sampleGroupState struct {
@@ -317,36 +337,38 @@ func encodeSampleGroupEntryBytes(entry mp4ff.SampleGroupEntry) (string, error) {
 }
 
 type progressiveMuxSink struct {
-	ctx        context.Context
-	ffmpegPath string
-	outPath    string
-	verifyALAC bool
-	forceCo64  bool
+	ctx          context.Context
+	ffmpegPath   string
+	outPath      string
+	verifyInline bool
+	forceCo64    bool
 
 	mode           progressiveMuxMode
 	fallbackReason string
 
 	// Incremental top-level MP4 box parser state.
-	state          progressiveBoxState
-	inOffset       uint64
-	hdrBuf         [16]byte
-	hdrPos         int
-	hdrNeed        int
-	boxStart       uint64
-	boxHdrLen      uint64
-	boxSize        uint64
-	boxType        string
-	boxRem         uint64
-	boxBuf         []byte
-	initRaw        []byte
-	initFtyp       *mp4ff.FtypBox
-	initMoov       *mp4ff.MoovBox
-	codec          string
-	trex           *mp4ff.TrexBox
-	alacParams     ammp4.ALACParams
-	alacSampleRate uint32
-	initSgpds      []*mp4ff.SgpdBox
-	hasInitMoov    bool
+	state            progressiveBoxState
+	inOffset         uint64
+	hdrBuf           [16]byte
+	hdrPos           int
+	hdrNeed          int
+	boxStart         uint64
+	boxHdrLen        uint64
+	boxSize          uint64
+	boxType          string
+	boxRem           uint64
+	boxBuf           []byte
+	initRaw          []byte
+	initFtyp         *mp4ff.FtypBox
+	initMoov         *mp4ff.MoovBox
+	codec            string
+	trex             *mp4ff.TrexBox
+	alacParams       ammp4.ALACParams
+	alacSampleRate   uint32
+	aacIsAAC         bool
+	aacChannelConfig byte
+	initSgpds        []*mp4ff.SgpdBox
+	hasInitMoov      bool
 
 	// Pending moof state for the immediately following mdat box.
 	moofOffset   uint64
@@ -376,11 +398,13 @@ type progressiveMuxSink struct {
 	sampleGroups     map[string]*sampleGroupState
 	sampleGroupOrder []*sampleGroupState
 
-	// Inline ALAC integrity/repair accounting.
+	// Inline bitstream integrity/repair accounting.
 	parseErrSample    int
 	unterminated      int
 	firstUnterminated int
 	repairedPackets   int
+	packetErrSample   int
+	packetErr         error
 
 	// Lazy ffmpeg fallback state.
 	cmd    *exec.Cmd
@@ -545,6 +569,8 @@ func (s *progressiveMuxSink) handleMetaBox() error {
 			s.codec = info.codec
 			s.alacParams = info.alacParams
 			s.alacSampleRate = info.alacSampleRate
+			s.aacIsAAC = info.aacIsAAC
+			s.aacChannelConfig = info.aacChannelConfig
 			s.trex = info.trex
 			s.initSgpds = info.initSgpds
 			return s.beginPureGoOutput()
@@ -682,6 +708,7 @@ func inspectProgressiveAudioInit(ftyp *mp4ff.FtypBox, moov *mp4ff.MoovBox) (prog
 		if !audioEntryHasConfigAtom(entry, "esds") {
 			return progressiveInitInfo{}, "mp4a sample entry missing esds", false
 		}
+		info.aacIsAAC, info.aacChannelConfig = aacConfigFromAudioEntry(entry)
 	case "ec-3":
 		if !audioEntryHasConfigAtom(entry, "dec3") {
 			return progressiveInitInfo{}, "ec-3 sample entry missing dec3", false
@@ -1180,8 +1207,25 @@ func (s *progressiveMuxSink) emitSample(pkt []byte, dur uint32, cts int32) error
 			return err
 		}
 	}
-	if s.verifyALAC && s.codec == "alac" {
-		s.checkAndRepairALACPacket(pkt, sampleNum)
+	if s.verifyInline {
+		switch s.codec {
+		case "alac":
+			s.checkAndRepairALACPacket(pkt, sampleNum)
+		case "ec-3", "ac-3":
+			if s.packetErr == nil {
+				if err := verifyDolbyPacket(s.codec, pkt); err != nil {
+					s.packetErrSample = sampleNum
+					s.packetErr = err
+				}
+			}
+		case "mp4a":
+			if s.aacIsAAC && s.packetErr == nil {
+				if err := verifyAACPacket(pkt, s.aacChannelConfig); err != nil {
+					s.packetErrSample = sampleNum
+					s.packetErr = err
+				}
+			}
+		}
 	}
 	if len(pkt) > 0 {
 		if _, err := s.outBuf.Write(pkt); err != nil {
@@ -1316,17 +1360,37 @@ func (s *progressiveMuxSink) finalizePureGo() (progressiveMuxResult, error) {
 		return progressiveMuxResult{}, fmt.Errorf("progressive mux: close output: %w", err)
 	}
 
-	var check alacInlineCheck
-	if s.verifyALAC && s.codec == "alac" {
-		check.verified = true
-		check.repairedPackets = s.repairedPackets
-		check.sampleCount = len(s.sampleSizes)
-		switch {
-		case s.parseErrSample > 0:
-			check.err = fmt.Errorf("mp4: ALAC packet %d of %d does not parse", s.parseErrSample, len(s.sampleSizes))
-		case s.unterminated > 0:
-			check.err = fmt.Errorf("mp4: %d ALAC packets of %d lack a clean END element (first: packet %d)",
-				s.unterminated, len(s.sampleSizes), s.firstUnterminated)
+	var check inlineAudioCheck
+	if s.verifyInline {
+		switch s.codec {
+		case "alac":
+			check.codec = s.codec
+			check.verified = true
+			check.repairedPackets = s.repairedPackets
+			check.sampleCount = len(s.sampleSizes)
+			switch {
+			case s.parseErrSample > 0:
+				check.err = fmt.Errorf("mp4: ALAC packet %d of %d does not parse", s.parseErrSample, len(s.sampleSizes))
+			case s.unterminated > 0:
+				check.err = fmt.Errorf("mp4: %d ALAC packets of %d lack a clean END element (first: packet %d)",
+					s.unterminated, len(s.sampleSizes), s.firstUnterminated)
+			}
+		case "ec-3", "ac-3":
+			check.codec = s.codec
+			check.verified = true
+			check.sampleCount = len(s.sampleSizes)
+			if s.packetErr != nil {
+				check.err = fmt.Errorf("mp4: %s packet %d of %d: %w", s.codec, s.packetErrSample, len(s.sampleSizes), s.packetErr)
+			}
+		case "mp4a":
+			if s.aacIsAAC {
+				check.codec = s.codec
+				check.verified = true
+				check.sampleCount = len(s.sampleSizes)
+				if s.packetErr != nil {
+					check.err = fmt.Errorf("mp4: mp4a packet %d of %d: %w", s.packetErrSample, len(s.sampleSizes), s.packetErr)
+				}
+			}
 		}
 	}
 	return progressiveMuxResult{usedPureGo: true, codec: s.codec, check: check}, nil

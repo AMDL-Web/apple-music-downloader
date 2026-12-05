@@ -283,18 +283,3 @@ func readAdoptedAudioInfo(path string) adoptedAudioInfo {
 	}
 	return adoptedAudioInfo{}
 }
-
-// isALACOnlyMP4 reports whether path has at least one sound track and every
-// sound sample entry is ALAC.
-func isALACOnlyMP4(path string) bool {
-	entries, err := readMP4AudioEntries(path)
-	if err != nil || len(entries) == 0 {
-		return false
-	}
-	for _, entry := range entries {
-		if entry.codec != "alac" {
-			return false
-		}
-	}
-	return true
-}

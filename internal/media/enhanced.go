@@ -340,9 +340,9 @@ func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, 
 			// Decrypt is done by definition here, whether or not the meter got
 			// to say so.
 			afterInput: func() { set(domain.ItemRemuxing, "remuxing", decryptFrac(1)) },
-			alacChecked: func(check alacInlineCheck) {
+			inlineChecked: func(check inlineAudioCheck) {
 				c := check
-				staged.alacCheck = &c
+				staged.inlineCheck = &c
 			},
 		})
 	}()

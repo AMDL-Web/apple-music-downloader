@@ -94,7 +94,7 @@ func TestWidevineDecryptStreamsRealCENCToFlatFile(t *testing.T) {
 	p := newMP4Processor(cfg)
 	flatPath := filepath.Join(tmp, "aaclc-flat.m4a")
 	callbackCalled := false
-	if err := p.decryptWidevineToFlatFile(context.Background(), bytes.NewReader(fixture.raw), keys, flatPath, func() {
+	if _, err := p.decryptWidevineToFlatFile(context.Background(), bytes.NewReader(fixture.raw), keys, flatPath, true, func() {
 		callbackCalled = true
 	}); err != nil {
 		t.Fatalf("stream Widevine decrypt to flat file: %v", err)

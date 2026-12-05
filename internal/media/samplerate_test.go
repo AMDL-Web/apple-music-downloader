@@ -103,15 +103,9 @@ func TestReadSampleEntryNamesTheAudioCodecKind(t *testing.T) {
 	if got, err := readSampleEntry(alacPath); err != nil || got != "alac" {
 		t.Errorf("ALAC file: readSampleEntry = %q, %v; want alac", got, err)
 	}
-	if !isALACOnlyMP4(alacPath) {
-		t.Error("ALAC file: isALACOnlyMP4 = false, want true")
-	}
 	aacPath := writeAACInit(t, 44100)
 	if got, err := readSampleEntry(aacPath); err != nil || got != "mp4a" {
 		t.Errorf("AAC file: readSampleEntry = %q, %v; want mp4a", got, err)
-	}
-	if isALACOnlyMP4(aacPath) {
-		t.Error("AAC file: isALACOnlyMP4 = true, want false")
 	}
 	notMP4 := filepath.Join(t.TempDir(), "flat.m4a")
 	if err := os.WriteFile(notMP4, []byte("hand placed"), 0o600); err != nil {
@@ -119,33 +113,6 @@ func TestReadSampleEntryNamesTheAudioCodecKind(t *testing.T) {
 	}
 	if got, err := readSampleEntry(notMP4); err == nil {
 		t.Errorf("readSampleEntry on a non-MP4 = %q, nil; want an error", got)
-	}
-	if isALACOnlyMP4(notMP4) {
-		t.Error("non-MP4: isALACOnlyMP4 = true, want false")
-	}
-}
-
-func TestIsALACOnlyMP4RejectsMultiTrackContainer(t *testing.T) {
-	init := mp4.CreateEmptyInit()
-	alacTrack := init.AddEmptyTrack(48000, "audio", "und")
-	cookie := &mp4.AlacBox{FrameLength: 4096, BitDepth: 24, Pb: 40, Mb: 10, Kb: 14, NumChannels: 2, MaxRun: 255, SampleRate: 48000}
-	alacTrack.Mdia.Minf.Stbl.Stsd.AddChild(mp4.CreateAudioSampleEntryBox("alac", 2, 24, 0, cookie))
-	aacTrack := init.AddEmptyTrack(44100, "audio", "und")
-	if err := aacTrack.SetAACDescriptor(aac.AAClc, 44100); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "mixed.m4a")
-	f, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := init.Encode(f); err != nil {
-		f.Close()
-		t.Fatal(err)
-	}
-	f.Close()
-	if isALACOnlyMP4(path) {
-		t.Fatal("mixed ALAC+AAC container: isALACOnlyMP4 = true, want false")
 	}
 }
 
