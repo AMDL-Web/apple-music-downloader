@@ -61,3 +61,87 @@ func TestTheLightShowsNoSteps(t *testing.T) {
 		}
 	}
 }
+
+// When a palette arrives mid-flight (e.g. SearchReady during an album page's
+// opening grow animation), the backdrop eases smoothly from transparent instead
+// of snapping to full mix strength in a single frame, continues easing across
+// the flight-to-rest boundary without jumping, and resets cleanly when a Back
+// flight lands back on the From screen.
+func TestBackdropEasesMidFlightPaletteArrivalAndContinuesAtRest(t *testing.T) {
+	ground := ui.Hex("#f5f5f7")
+	pal := ui.Hex("#c85a98")
+	plain := Backdrop{Ground: ground, Strength: 0.28, Height: 420}
+	lit := Backdrop{Ground: ground, Light: pal, Deep: pal.Mix(ui.Hex("#05081f"), 0.65), Strength: 0.28, Height: 420}
+
+	cur := plain
+	cur.From, cur.Mix = &plain, 0.96
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Box(c).Fill().Background(ground).Children(func() { cur.Show(c) })
+	}, 320, 160)
+	tt.SetScale(1)
+	tt.Frame()
+	tt.Advance(32 * time.Millisecond)
+
+	sample := func() uint8 {
+		img := tt.Image()
+		// Center of the light disc where the tint is strongest (x=190, y=50).
+		return img.RGBAAt(190, 50).G
+	}
+	plainG := sample()
+
+	// Palette arrives mid-flight at Mix = 0.97: frame 1 must stay close to plain
+	// rather than snapping to ~97% of lit.
+	cur = lit
+	cur.From, cur.Mix = &plain, 0.97
+	tt.Frame()
+	frame1G := sample()
+
+	// Advance 64ms still in-flight, then land at rest (From = nil) while the
+	// ease is still in progress: color must progress smoothly without jumping.
+	cur.Flat = true
+	tt.Advance(32 * time.Millisecond)
+	cur.Flat = false
+	tt.Advance(32 * time.Millisecond)
+	inFlightMidG := sample()
+
+	cur = lit // From == nil: landed at rest
+	tt.Frame()
+	tt.Advance(16 * time.Millisecond)
+	justLandedG := sample()
+
+	cur.Flat = true
+	for range 12 {
+		tt.Advance(100 * time.Millisecond)
+	}
+	cur.Flat = false
+	tt.Frame()
+	settledG := sample()
+
+	deltaTotal := int(plainG) - int(settledG)
+	if deltaTotal < 15 {
+		t.Fatalf("expected noticeable backdrop tint delta on light ground: plainG=%d settledG=%d", plainG, settledG)
+	}
+	deltaFrame1 := int(plainG) - int(frame1G)
+	if deltaFrame1 > deltaTotal/3 {
+		t.Errorf("backdrop snapped on mid-flight palette arrival: plainG=%d frame1G=%d settledG=%d", plainG, frame1G, settledG)
+	}
+	if int(inFlightMidG) <= int(settledG)+4 || int(inFlightMidG) >= int(plainG)-2 {
+		t.Errorf("expected mid-flight backdrop ease between plain and settled: plainG=%d midG=%d settledG=%d", plainG, inFlightMidG, settledG)
+	}
+	if jump := int(inFlightMidG) - int(justLandedG); jump > deltaTotal/3 {
+		t.Errorf("backdrop jumped across flight-to-rest boundary: inFlightMidG=%d justLandedG=%d settledG=%d", inFlightMidG, justLandedG, settledG)
+	}
+
+	// Returning back to From (Mix -> 0, then From == nil on plain) must land
+	// cleanly on plain without flashing lit.
+	cur = lit
+	cur.From, cur.Mix = &plain, 0.02
+	tt.Frame()
+	cur = plain
+	tt.Frame()
+	afterBackG := sample()
+	if diff := int(plainG) - int(afterBackG); diff < -2 || diff > 2 {
+		t.Errorf("backdrop flashed leaving palette after Back landed: plainG=%d afterBackG=%d", plainG, afterBackG)
+	}
+}

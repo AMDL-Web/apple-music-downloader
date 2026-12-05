@@ -34,33 +34,78 @@ type Backdrop struct {
 	Flat bool
 }
 
+type backdropState struct {
+	init      bool
+	mixed     bool
+	lastMix   float32
+	slot      bool
+	lastLight ui.Color
+	lastDeep  ui.Color
+}
+
 // Show builds the backdrop as a layer under its parent's other children.
 // It is built on every frame, with or without a palette, so that its light
 // eases in and out rather than coming and going at once.
 func (b Backdrop) Show(c *ui.Context) {
-	light, deep := b.discs()
+	rawLight, rawDeep := b.discs()
 	height := b.Height
-	// A mixed light is a layer of its own: the eased one, not built
-	// meanwhile, is forgotten, and starts again where the mix ends.
-	key := "backdrop"
-	if b.From != nil {
-		key = "mixed"
-		from, fromDeep := b.From.discs()
-		light, deep = premix(from, light, b.Mix), premix(fromDeep, deep, b.Mix)
-		height = b.From.Height + (b.Height-b.From.Height)*b.Mix
+
+	host := ui.Box(c.Key("backdrop")).Absolute().Top(0).Left(0).Right(0).PassThrough().ClipX()
+	st := ui.Local(host, "state", func() backdropState { return backdropState{} })
+	if !st.init {
+		st.init = true
+		st.mixed = b.From != nil
+		st.lastMix = b.Mix
+	} else if b.From != nil {
+		if !st.mixed {
+			// Entering a flight mix: switch to a fresh inner slot when the
+			// destination palette differs from what was shown before so the
+			// destination starts at its own initial palette instead of easing
+			// from the previous screen, while still easing smoothly if the
+			// destination palette arrives or changes mid-flight.
+			if rawLight != st.lastLight || rawDeep != st.lastDeep {
+				st.slot = !st.slot
+			}
+			st.mixed = true
+		}
+		st.lastMix = b.Mix
+	} else if st.mixed {
+		st.mixed = false
+		if st.lastMix < 0.5 {
+			// Returned to the From side (e.g. Back landed): reset to a fresh
+			// slot so the settled screen starts cleanly at its own color
+			// instead of easing from the leaving page's palette.
+			st.slot = !st.slot
+		}
+		// When st.lastMix >= 0.5, the flight landed on this backdrop: keep the
+		// same slot so any in-progress palette ease (e.g. SearchReady arriving
+		// during the opening flight) continues seamlessly at rest.
 	}
-	layer := ui.Box(c.Key(key)).Absolute().Top(0).Left(0).Right(0).PassThrough().ClipX()
-	if b.From == nil {
-		light = layer.AnimateColor("light", light, ui.Smooth)
-		deep = layer.AnimateColor("deep", deep, ui.Smooth)
-		height = layer.AnimateTo("height", b.Height, ui.Smooth)
+	st.lastLight, st.lastDeep = rawLight, rawDeep
+
+	slotKey := "a"
+	if st.slot {
+		slotKey = "b"
 	}
-	layer.Height(height)
-	if light.A == 0 && deep.A == 0 || b.Flat {
-		return
-	}
-	ground := b.Ground
-	layer.Cache().Draw(func(p *ui.Painter, r ui.Rect) { drawGlow(p, r, ground, light, deep) })
+	host.Children(func() {
+		layer := ui.Box(c.Key(slotKey)).Fill()
+		light := layer.AnimateColor("light", rawLight, ui.Smooth)
+		deep := layer.AnimateColor("deep", rawDeep, ui.Smooth)
+		if b.From != nil {
+			from, fromDeep := b.From.discs()
+			light, deep = premix(from, light, b.Mix), premix(fromDeep, deep, b.Mix)
+			height = b.From.Height + (b.Height-b.From.Height)*b.Mix
+			layer.Jump("height", height)
+		} else {
+			height = layer.AnimateTo("height", b.Height, ui.Smooth)
+		}
+		if light.A == 0 && deep.A == 0 || b.Flat {
+			return
+		}
+		ground := b.Ground
+		layer.Cache().Draw(func(p *ui.Painter, r ui.Rect) { drawGlow(p, r, ground, light, deep) })
+	})
+	host.Height(height)
 }
 
 // discs are the two discs' colors, Strength applied.

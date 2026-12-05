@@ -724,6 +724,260 @@ func TestSearchReadyDoesNotFlickerExistingJobTracks(t *testing.T) {
 	}
 }
 
+// When opening an album from Library (growing surface, f.grow == true) and
+// SearchReady arrives mid-flight while f.moving is still true (~230ms), the
+// backdrop, all four hero stats, newly resolved quality tag, and tracklist must
+// fade in smoothly rather than snapping in a single frame, and pressing Back
+// mid-fade must settle cleanly with no exit ghosts.
+func TestSearchReadyMidFlightFadesBackdropStatsTagsAndTracklist(t *testing.T) {
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "light"
+	a.PageMotion = true
+	a.FlatBackdrop = true
+	a.Screen = ScreenLibrary
+	s := a.Store
+	s.Server.Accounts = []client.Account{{ID: "a1", Region: "cn", Default: true, AppleLibrary: true}}
+	s.Library.AppleStatus = store.SearchReady
+	s.Library.AppleKind = "albums"
+	it := domain.AppleLibraryItem{
+		Kind:       "albums",
+		ID:         "l.1880587441",
+		CatalogID:  "1880587441",
+		URL:        "https://music.apple.com/jp/album/imaginary-enoz-featuring-haruhi-ep/1880587441",
+		Name:       "Imaginary ENOZ featuring HARUHI - EP",
+		ArtistName: "Suzumiya Haruhi",
+		TrackCount: 6,
+	}
+	s.Library.Apple = client.AppleLibraryPage{Items: []domain.AppleLibraryItem{it}}
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	tt.SetScale(1)
+	tt.SetDark(false)
+	tt.Frame()
+
+	a.openingFrom(a.appleFrom("albums", it))
+	a.openAppleAlbum(it)
+	s.Search.Album.Status = store.SearchLoading
+
+	// Two layout frames make f.ready true, then advance ~240ms into the opening
+	// grow flight where the card is ~95-98% open and f.moving / f.growing() are
+	// still true. FlatBackdrop only skips the CPU glow shader while keeping
+	// AnimateColor active, so we toggle it off only on sampled frames.
+	tt.Frame()
+	tt.Frame()
+	for range 5 {
+		tt.Advance(40 * time.Millisecond)
+	}
+	a.FlatBackdrop = false
+	tt.Advance(40 * time.Millisecond)
+	if !a.fly.moving || !a.fly.growing() {
+		t.Fatalf("expected opening grow flight still moving: moving=%v growing=%v q=%v", a.fly.moving, a.fly.growing(), a.fly.q)
+	}
+	beforeImg := cloneRGBAForTest(tt.Image())
+
+	s.Search.Album.Status = store.SearchReady
+	s.Search.Album.Album = client.Album{
+		ID:                "1880587441",
+		Title:             "Imaginary ENOZ featuring HARUHI - EP",
+		ArtistName:        "Suzumiya Haruhi",
+		ArtworkBgColor:    "c85a98",
+		ArtworkTextColor1: "1a0d16",
+		ArtworkTextColor2: "3d1e32",
+		ArtworkTextColor3: "6a2d52",
+		ArtworkTextColor4: "8a3c6a",
+		ReleaseDate:       "2010-02-24",
+		Genre:             "Anime",
+		AudioTraits:       []string{"lossless"},
+		TrackCount:        6,
+		DiscCount:         1,
+		Tracks: []client.AlbumTrack{
+			{ID: "t1", DiscNumber: 1, TrackNumber: 1, Name: "Star way to heaven", DurationMS: 255_000},
+			{ID: "t2", DiscNumber: 1, TrackNumber: 2, Name: "Secret of sensation", DurationMS: 209_000},
+		},
+	}
+
+	// Frame 1 on SearchReady: backdrop and newly entering elements must not snap.
+	tt.Advance(16 * time.Millisecond)
+	frame1Img := cloneRGBAForTest(tt.Image())
+
+	// Sample mid-transition (~96ms later) when switchIn and AnimateColor are visibly underway.
+	a.FlatBackdrop = true
+	for range 2 {
+		tt.Advance(32 * time.Millisecond)
+	}
+	a.FlatBackdrop = false
+	tt.Advance(32 * time.Millisecond)
+	midImg := cloneRGBAForTest(tt.Image())
+
+	// Settle completely.
+	a.FlatBackdrop = true
+	for range 12 {
+		tt.Advance(100 * time.Millisecond)
+	}
+	a.FlatBackdrop = false
+	tt.Frame()
+	settledImg := cloneRGBAForTest(tt.Image())
+	a.FlatBackdrop = true
+
+	yearRect, ok1 := tt.Find("2010")
+	genreRect, ok2 := tt.Find("Anime")
+	lengthRect, ok3 := tt.Find("8")
+	tracksLabel, ok4 := tt.Find("TRACKS")
+	tagRect, ok5 := tt.Find("Lossless")
+	trackRect, ok6 := tt.Find("Star way to heaven")
+	if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 {
+		t.Fatalf("missing resolved elements after SearchReady: %v %v %v %v %v %v in %q", ok1, ok2, ok3, ok4, ok5, ok6, tt.Texts())
+	}
+	tracksRect := ui.Rect{X: tracksLabel.X, Y: yearRect.Y, W: 44, H: yearRect.H}
+
+	// Backdrop green channel in the light-disc area should ease gradually rather
+	// than jumping straight to settled on frame 1.
+	bBefore := int(beforeImg.RGBAAt(520, 90).G)
+	bFrame1 := int(frame1Img.RGBAAt(520, 90).G)
+	bMid := int(midImg.RGBAAt(520, 90).G)
+	bSettled := int(settledImg.RGBAAt(520, 90).G)
+	if total := bBefore - bSettled; total < 10 {
+		t.Fatalf("backdrop did not visibly tint hero: before=%d settled=%d", bBefore, bSettled)
+	} else if bBefore-bFrame1 > total/3 {
+		t.Errorf("backdrop snapped on SearchReady frame 1 mid-flight: before=%d frame1=%d settled=%d", bBefore, bFrame1, bSettled)
+	}
+	if bMid <= bSettled+2 || bMid >= bBefore-2 {
+		t.Errorf("backdrop not mid-fade at +96ms: before=%d mid=%d settled=%d", bBefore, bMid, bSettled)
+	}
+
+	for name, r := range map[string]ui.Rect{
+		"RELEASED":  yearRect,
+		"GENRE":     genreRect,
+		"LENGTH":    lengthRect,
+		"TRACKS":    tracksRect,
+		"Lossless":  tagRect,
+		"tracklist": trackRect,
+	} {
+		if regionDiffPixels(frame1Img, midImg, r) == 0 {
+			t.Errorf("%s did not begin fading in by +96ms mid-flight", name)
+		}
+		if regionDiffPixels(midImg, settledImg, r) == 0 {
+			t.Errorf("%s snapped immediately instead of continuing to fade after +96ms", name)
+		}
+	}
+
+	// Pressing Back from the settled growing album page must settle cleanly with
+	// no lingering album texts.
+	a.Back()
+	tt.Frame()
+	for range 12 {
+		tt.Advance(100 * time.Millisecond)
+	}
+	if a.Screen != ScreenLibrary || a.fly.moving {
+		t.Fatalf("expected clean return to Library after Back: screen=%v moving=%v", a.Screen, a.fly.moving)
+	}
+	if tt.HasText("Star way to heaven") || tt.HasText("RELEASED") {
+		t.Errorf("lingering album text after Back from growing page: %q", tt.Texts())
+	}
+}
+
+// Mid-flight SearchReady enrichment on a growing album page that already has
+// local job items must keep existing tracks steady (no flicker) while newly
+// resolved tags still fade in.
+func TestSearchReadyMidFlightEnrichmentDoesNotFlickerExistingTracks(t *testing.T) {
+	a, _ := newTestApp(remoteSettings())
+	a.PageMotion = true
+	a.FlatBackdrop = true
+	a.Screen = ScreenLibrary
+	s := a.Store
+	s.Server.Accounts = []client.Account{{ID: "a1", Region: "cn", Default: true, AppleLibrary: true}}
+	s.Library.AppleStatus = store.SearchReady
+	s.Library.AppleKind = "albums"
+
+	tracks := []client.AlbumTrack{
+		{ID: "t-1", DiscNumber: 1, TrackNumber: 1, Name: "Kao", DurationMS: 243_000},
+	}
+	job := domain.Job{
+		ID: "j-kao", Type: "album", Status: domain.JobCompleted,
+		Input:        "https://music.apple.com/cn/album/kao/1888043178",
+		ResourceKind: domain.ResourceAlbum, ResourceID: "1888043178",
+		Title: "Kao", ArtistName: "Ave Mujica", TotalItems: 1, CompletedItems: 1, Storefront: "cn",
+	}
+	s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{job}})
+	s.Job("j-kao").Items = []domain.JobItem{{
+		ID: "item-1", JobID: "j-kao", Index: 1, Title: "Kao", AdamID: "t-1",
+		Status: domain.ItemCompleted, DurationMS: 243_000, Codec: "alac", BitDepth: 24, SampleRate: 96000, FileSize: 102_100_000,
+	}}
+	it := domain.AppleLibraryItem{
+		Kind: "albums", ID: "l.1888043178", CatalogID: "1888043178",
+		URL: job.Input, Name: "Kao", ArtistName: "Ave Mujica", TrackCount: 1,
+		Resource: &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: "1888043178", State: domain.RecordComplete, TracksDone: 1, TracksWanted: 1, WantedAll: true},
+	}
+	s.Library.Apple = client.AppleLibraryPage{Items: []domain.AppleLibraryItem{it}}
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	tt.SetScale(1)
+	tt.SetDark(true)
+	tt.Frame()
+
+	a.openingFrom(a.appleFrom("albums", it))
+	a.openAppleAlbum(it)
+	s.Search.Album.Status = store.SearchLoading
+	tt.Frame()
+	tt.Frame()
+	for range 6 {
+		tt.Advance(40 * time.Millisecond)
+	}
+	if !a.fly.moving || !a.fly.growing() {
+		t.Fatalf("expected growing flight still active: moving=%v growing=%v", a.fly.moving, a.fly.growing())
+	}
+
+	// Deliver SearchReady mid-flight adding Explicit badge while keeping the same track row.
+	s.Search.Album.Status = store.SearchReady
+	s.Search.Album.Album = client.Album{
+		ID: "1888043178", Title: "Kao", ArtistName: "Ave Mujica",
+		ReleaseDate: "2025-04-23", Genre: "Anime", AudioTraits: []string{"lossless"},
+		ContentRating: "explicit", TrackCount: 1, DiscCount: 1, Tracks: tracks,
+	}
+	tt.Advance(16 * time.Millisecond)
+	frame1Img := cloneRGBAForTest(tt.Image())
+	tagRect, ok := tt.Find("E")
+	if !ok {
+		t.Fatalf("explicit badge missing after mid-flight SearchReady: %q", tt.Texts())
+	}
+
+	// At ~64ms into SearchReady (middle of switchOut/switchIn), the existing track
+	// row must remain visible (never blanked out), and the new E badge must still
+	// be fading in before settling.
+	for range 2 {
+		tt.Advance(32 * time.Millisecond)
+	}
+	midImg := cloneRGBAForTest(tt.Image())
+	trackRect, ok := tt.Find("alac 24/96 · 102.1 MB")
+	if !ok {
+		t.Fatalf("existing job track subtitle missing mid-transition: %q", tt.Texts())
+	}
+
+	for range 12 {
+		tt.Advance(100 * time.Millisecond)
+	}
+	settledImg := cloneRGBAForTest(tt.Image())
+
+	if regionDiffPixels(frame1Img, settledImg, tagRect) == 0 {
+		t.Error("newly resolved E badge snapped immediately on mid-flight SearchReady")
+	}
+	// Verify the existing track row stayed solid at ~64ms (bright text pixels present).
+	brightMid, brightSettled := 0, 0
+	for y := int(trackRect.Y); y < int(trackRect.Y+trackRect.H); y++ {
+		for x := int(trackRect.X); x < int(trackRect.X+trackRect.W); x++ {
+			if midImg.RGBAAt(x, y).R > 110 {
+				brightMid++
+			}
+			if settledImg.RGBAAt(x, y).R > 110 {
+				brightSettled++
+			}
+		}
+	}
+	if brightSettled == 0 || brightMid < brightSettled*8/10 {
+		t.Errorf("existing track row faded/flickered at ~64ms mid-flight: brightMid=%d brightSettled=%d", brightMid, brightSettled)
+	}
+}
+
 func cloneRGBAForTest(src *image.RGBA) *image.RGBA {
 	dst := image.NewRGBA(src.Rect)
 	copy(dst.Pix, src.Pix)
