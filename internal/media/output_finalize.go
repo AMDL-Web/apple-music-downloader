@@ -127,17 +127,18 @@ var (
 // trackOutput is a decrypted, remuxed track on temp storage and everything
 // needed to finish it.
 type trackOutput struct {
-	job      domain.Job
-	item     *domain.JobItem
-	reporter jobs.Reporter
-	song     applemusic.Song
-	codec    string
-	quality  string
-	lyrics   trackLyrics
-	cover    []byte
-	staged   stagedFile
-	outPath  string
-	labels   outputLabels
+	job         domain.Job
+	item        *domain.JobItem
+	reporter    jobs.Reporter
+	song        applemusic.Song
+	codec       string
+	quality     string
+	lyrics      trackLyrics
+	cover       []byte
+	awaitEnrich enrichAwait
+	staged      stagedFile
+	outPath     string
+	labels      outputLabels
 	// allowALACRepair lets a failed integrity check try repairing malformed
 	// ALAC packet terminators before giving up.
 	allowALACRepair bool
@@ -184,13 +185,28 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 	if err := backend.mkdirAll(filepath.Dir(out.outPath)); err != nil {
 		return fmt.Errorf("create output directory: %w", err)
 	}
+	// Join the asynchronous cover and lyrics fetches right before staging
+	// lyrics sidecars and tagging so their network latency stays overlapped
+	// with media transfer, decryption, remuxing and integrity verification.
+	lyrics, cover := out.lyrics, out.cover
+	if out.awaitEnrich != nil {
+		waitStart := time.Now()
+		var err error
+		lyrics, cover, err = out.awaitEnrich(ctx)
+		if out.timings != nil {
+			out.timings.enrichWait += time.Since(waitStart)
+		}
+		if err != nil {
+			return err
+		}
+	}
 	// The sidecars are staged beside their final names now and renamed into
 	// place once the track is committed, so a failed attempt never touches the
 	// sidecars of a file it was going to replace.
 	var sidecars stagedSidecars
 	defer sidecars.discard()
 	for _, format := range d.cfg.Download.LyricsFiles {
-		if text := out.lyrics.sidecar(format); text != "" {
+		if text := lyrics.sidecar(format); text != "" {
 			if err := sidecars.stage(backend, lyricsSidecarPath(out.outPath, format), []byte(text)); err != nil {
 				return fmt.Errorf("write lyrics file: %w", err)
 			}
@@ -198,11 +214,11 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 	}
 	embedded := ""
 	if d.cfg.Download.EmbedLyrics {
-		embedded = out.lyrics.lrc
+		embedded = lyrics.lrc
 	}
 	set(domain.ItemTagging, out.labels.tagging, nil)
 	tagStart := time.Now()
-	if err := backend.tag(ctx, out.staged, out.song, embedded, out.cover); err != nil {
+	if err := backend.tag(ctx, out.staged, out.song, embedded, cover); err != nil {
 		return fmt.Errorf("%s: %w", out.labels.tagFailed, err)
 	}
 	if out.timings != nil {

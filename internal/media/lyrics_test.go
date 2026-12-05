@@ -2,7 +2,6 @@ package media
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"net/http"
 	"os"
@@ -10,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/domain"
@@ -137,34 +137,35 @@ func TestFetchLyricsAsksForPlainTextOnceAfterAWordTimedMiss(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var syllables []bool
-			cfg := aacLCRunConfig(t)
-			cfg.Download.MaxAttempts = 3
-			cfg.Download.EmbedCover = false
-			downloader := newTestDownloader(&Downloader{
-				cfg:     cfg,
-				catalog: fakeDownloaderCatalog{song: applemusic.Song{ID: "song-1", Name: "One", HasLyrics: true}},
-				wrapper: fakeDownloaderWrapper{webPlaybackErr: errStopAtWebPlayback, lyricsFor: func(opts wrapper.LyricsRequestOptions) (string, error) {
-					syllables = append(syllables, opts.Syllable)
-					if opts.Syllable || tc.plain == "" {
-						return "", notFound
-					}
-					return tc.plain, nil
-				}},
-				tools: NewToolChecker(cfg.Tools),
+			synctest.Test(t, func(t *testing.T) {
+				var syllables []bool
+				cfg := realEnrichAACLCConfig(t)
+				cfg.Download.MaxAttempts = 3
+				cfg.Download.EmbedCover = false
+				downloader := newTestDownloader(&Downloader{
+					cfg:     cfg,
+					catalog: fakeDownloaderCatalog{song: applemusic.Song{ID: "song-1", Name: "One", HasLyrics: true}},
+					wrapper: fakeDownloaderWrapper{lyricsFor: func(opts wrapper.LyricsRequestOptions) (string, error) {
+						syllables = append(syllables, opts.Syllable)
+						if opts.Syllable || tc.plain == "" {
+							return "", notFound
+						}
+						return tc.plain, nil
+					}},
+				})
+				reporter := &recordingReporter{}
+				item := domain.JobItem{ID: "item-1", JobID: "job-1", AdamID: "song-1"}
+				if err := downloader.processTrackWithRealEnrich(context.Background(), domain.Job{ID: "job-1"}, item, applemusic.Song{ID: "song-1"}, "cn", applemusic.TypeAlbum, "Album", "album-1", 1, reporter); err != nil {
+					t.Fatalf("processTrackWithRealEnrich = %v, want track to complete", err)
+				}
+				if want := []bool{true, false}; !slices.Equal(syllables, want) {
+					t.Fatalf("requests by syllable = %v, want %v", syllables, want)
+				}
+				last := reporter.items[len(reporter.items)-1]
+				if last.Status != domain.ItemCompleted || last.LyricsStatus != tc.want {
+					t.Fatalf("status=%s lyrics_status=%q, want completed / %q", last.Status, last.LyricsStatus, tc.want)
+				}
 			})
-			reporter := &recordingReporter{}
-			item := domain.JobItem{ID: "item-1", JobID: "job-1", AdamID: "song-1"}
-			if err := downloader.processTrack(context.Background(), domain.Job{ID: "job-1"}, item, applemusic.Song{ID: "song-1"}, "cn", applemusic.TypeAlbum, "Album", "album-1", 1, reporter); !errors.Is(err, errStopAtWebPlayback) {
-				t.Fatalf("processTrack = %v, want the fake webplayback to stop it after the lyrics phase", err)
-			}
-			if want := []bool{true, false}; !slices.Equal(syllables, want) {
-				t.Fatalf("requests by syllable = %v, want %v", syllables, want)
-			}
-			last := reporter.items[len(reporter.items)-1]
-			if last.LyricsStatus != tc.want {
-				t.Fatalf("lyrics_status = %q, want %q", last.LyricsStatus, tc.want)
-			}
 		})
 	}
 }

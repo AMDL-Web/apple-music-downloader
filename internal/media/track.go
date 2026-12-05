@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime/debug"
+	"sync"
 	"time"
 
 	"amdl/internal/applemusic"
@@ -77,12 +78,14 @@ func (t trackTarget) coverDirs(cfg config.Config, song applemusic.Song) (albumDi
 
 // trackRun carries one track through the pipeline: metadata and standalone
 // covers, then each configured codec until one completes. The embedded cover
-// and the lyrics are fetched once, by the first codec attempt whose output
-// path is free, so a track already on disk is skipped without asking for
-// either. It owns the item and every
-// status, message and event the item publishes; the media backend does the
-// I/O. A run ends with the item completed, skipped, failed or cancelled, except
-// on shutdown, which leaves the item as it is for recovery.
+// and the lyrics are started asynchronously (and concurrently with each other)
+// by the first codec attempt whose output path is free, overlapping with audio
+// transfer, key prefetching, decryption and verification until
+// finalizeTrackOutput joins them before writing sidecars and tags; a track
+// already on disk is skipped without asking for either. It owns the item and
+// every status, message and event the item publishes; the media backend does
+// the I/O. A run ends with the item completed, skipped, failed or cancelled,
+// except on shutdown, which leaves the item as it is for recovery.
 type trackRun struct {
 	d     *Downloader
 	media mediaBackend
@@ -119,10 +122,13 @@ type trackRun struct {
 	// (refreshLyrics) instead of a download.
 	lyricsOnly bool
 	// enriched is set once cover and lyrics hold what enrich fetched.
-	enriched bool
-	cover    []byte
-	lyrics   trackLyrics
-	timings  trackTimings
+	// enrichment holds the in-flight background cover/lyrics fetch until
+	// awaitEnrich applies it or stopEnrich cancels and drains it.
+	enriched   bool
+	enrichment *trackEnrichment
+	cover      []byte
+	lyrics     trackLyrics
+	timings    trackTimings
 }
 
 // trackTimings records per-stage wall durations for debug performance
@@ -132,6 +138,7 @@ type trackTimings struct {
 	resolve      time.Duration
 	selectStream time.Duration
 	enrich       time.Duration
+	enrichWait   time.Duration
 	keyWait      time.Duration
 	download     time.Duration
 	decrypt      time.Duration
@@ -157,6 +164,7 @@ func (d *Downloader) newTrackRun(job domain.Job, item domain.JobItem, initial ap
 func (r *trackRun) run(ctx context.Context) (err error) {
 	r.timings.startedAt = time.Now()
 	defer func() {
+		r.stopEnrich()
 		r.cover = nil
 		r.output.release()
 	}()
@@ -300,6 +308,7 @@ func (r *trackRun) isAlreadyOnDisk() bool {
 }
 
 func (r *trackRun) process(ctx context.Context) error {
+	defer r.stopEnrich()
 	if r.lyricsOnly {
 		return r.refreshLyrics(ctx)
 	}
@@ -387,33 +396,63 @@ func (r *trackRun) saveStandaloneCovers(ctx context.Context) {
 	_ = r.reporter.Event(ctx, domain.Event{JobID: r.job.ID, ItemID: r.item.ID, Type: domain.EventStandaloneCoverFailed, Message: err.Error(), Payload: domain.MarshalEventPayload(r.item, map[string]any{"message": err.Error()})})
 }
 
-// fetchCover fetches the embedded cover. Exhausting its retries only drops the
-// cover; the error it returns is the job's cancellation.
-func (r *trackRun) fetchCover(ctx context.Context) error {
-	d, item := r.d, &r.item
-	if !d.cfg.Download.EmbedCover {
-		return nil
+// enrichAwait waits for a track's asynchronous cover and lyrics fetches and
+// returns their results. A nil enrichAwait means the caller already supplied
+// lyrics and cover directly on trackOutput.
+type enrichAwait func(context.Context) (trackLyrics, []byte, error)
+
+type coverResult struct {
+	data     []byte
+	attempts int
+	failures []retryFailure
+	err      error
+}
+
+type lyricsResult struct {
+	lyrics   trackLyrics
+	status   domain.LyricsStatus
+	attempts int
+	failures []retryFailure
+	err      error
+}
+
+// trackEnrichment owns the asynchronous embedded cover and lyrics fetches for
+// one trackRun. It starts right after claimOutput confirms the track is not
+// already on disk, fetches cover and lyrics concurrently with each other and
+// with audio download / key prefetch / decrypt / verify, and joins right before
+// lyrics sidecars and MP4 tags are written in finalizeTrackOutput.
+//
+// Background goroutines touch only immutable snapshots and write only to their
+// own result fields before closing done. The track's main goroutine applies the
+// outcome in awaitEnrich, keeping r.item and progressGate single-goroutine and
+// race-free.
+type trackEnrichment struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+
+	cover   coverResult
+	lyrics  lyricsResult
+	elapsed time.Duration
+	err     error
+}
+
+// fetchCoverAsync fetches the embedded cover without touching trackRun's
+// mutable state. Exhausting its retries only drops the cover.
+func fetchCoverAsync(ctx context.Context, media mediaBackend, cfg config.Config, song applemusic.Song, collectionType applemusic.URLType, maxAttempts int) coverResult {
+	if !cfg.Download.EmbedCover {
+		return coverResult{}
 	}
-	urls := trackCoverURLs(r.song, r.target.collectionType)
-	attempts := clampAttempts(r.maxAttempts())
-	cover, coverAttempts, err := retryValue(ctx, r.maxAttempts(), retryBackoff, func(attempt int) ([]byte, error) {
-		d.setItemAttempt(ctx, r.reporter, item, "cover", attempt, attempts, fmt.Sprintf("Fetching cover (%d/%d)", attempt, attempts))
-		return r.media.coverArt(ctx, urls, d.cfg.Download.CoverFormat, d.cfg.Download.CoverSize)
+	urls := trackCoverURLs(song, collectionType)
+	var failures []retryFailure
+	cover, attempts, err := retryValue(ctx, maxAttempts, retryBackoff, func(_ int) ([]byte, error) {
+		return media.coverArt(ctx, urls, cfg.Download.CoverFormat, cfg.Download.CoverSize)
 	}, func(failure retryFailure) {
-		d.setRetryFailure(ctx, r.reporter, item, "cover", "cover", failure)
-		d.emitRetryEvent(ctx, r.reporter, r.job.ID, item, "cover", "", failure)
+		failures = append(failures, failure)
 	})
-	switch {
-	case err != nil && ctx.Err() != nil:
-		return ctx.Err()
-	case err != nil:
-		item.StatusMessage = "Cover fetch retries exhausted; continuing without embedded cover: " + err.Error()
-		_ = r.reporter.UpdateItem(ctx, item)
-	case coverAttempts > 1:
-		d.emitRecoveredEvent(ctx, r.reporter, r.job.ID, item, "cover", "", coverAttempts)
+	if err != nil {
+		return coverResult{attempts: attempts, failures: failures, err: err}
 	}
-	r.cover = cover
-	return nil
+	return coverResult{data: cover, attempts: attempts, failures: failures}
 }
 
 // runCodecs tries each configured codec until one completes or the item is
@@ -459,26 +498,167 @@ func (r *trackRun) finishUnavailable(ctx context.Context, err error) {
 	})
 }
 
-// enrich fetches the embedded cover and the lyrics the first time it runs and
-// then calls resume, which puts the item's attempt fields back on the fetch
-// phase their retries overwrote. Neither fetch fails the track, so the error
-// is the job's cancellation, and a cancelled enrich runs again on the next
-// attempt.
-func (r *trackRun) enrich(ctx context.Context, resume func()) error {
+// startEnrich launches the track's embedded cover and lyrics fetches in the
+// background (concurrently with each other) the first time a codec attempt
+// claims a free output path. Subsequent calls on retries or fallback codecs are
+// no-ops while the fetch is running or already applied.
+func (r *trackRun) startEnrich(ctx context.Context) {
+	if r.enriched || r.enrichment != nil || ctx.Err() != nil {
+		return
+	}
+	cfg := r.d.cfg
+	song := r.song
+	needCover := cfg.Download.EmbedCover
+	needLyrics := (cfg.Download.EmbedLyrics || len(cfg.Download.LyricsFiles) > 0) && song.HasLyrics
+	if !needCover && !needLyrics {
+		r.item.LyricsStatus = skippedLyricsStatus(song.HasLyrics)
+		r.enriched = true
+		return
+	}
+
+	enrichCtx, cancel := context.WithCancel(ctx)
+	e := &trackEnrichment{
+		cancel: cancel,
+		done:   make(chan struct{}),
+	}
+	r.enrichment = e
+
+	collectionType := r.target.collectionType
+	media := r.media
+	maxAttempts := r.maxAttempts()
+	log := logging.FromContext(ctx, r.d.logger)
+	jobID, itemID, adamID := r.job.ID, r.item.ID, r.item.AdamID
+
+	go func() {
+		defer close(e.done)
+		start := time.Now()
+		runCover := func() {
+			defer func() {
+				if p := recover(); p != nil {
+					log.Error("cover enrich panicked",
+						"job_id", jobID, "item_id", itemID, "adam_id", adamID,
+						"panic", p, "stack", string(debug.Stack()))
+					e.cover.err = fmt.Errorf("cover enrich panicked: %v", p)
+				}
+			}()
+			e.cover = fetchCoverAsync(enrichCtx, media, cfg, song, collectionType, maxAttempts)
+		}
+		runLyrics := func() {
+			defer func() {
+				if p := recover(); p != nil {
+					log.Error("lyrics enrich panicked",
+						"job_id", jobID, "item_id", itemID, "adam_id", adamID,
+						"panic", p, "stack", string(debug.Stack()))
+					e.lyrics = lyricsResult{status: domain.LyricsFailed, err: fmt.Errorf("lyrics enrich panicked: %v", p)}
+				}
+			}()
+			e.lyrics = fetchLyricsAsync(enrichCtx, media, cfg, song, maxAttempts)
+		}
+
+		switch {
+		case needCover && needLyrics:
+			var wg sync.WaitGroup
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				runCover()
+			}()
+			runLyrics()
+			wg.Wait()
+		case needCover:
+			runCover()
+			e.lyrics = lyricsResult{status: skippedLyricsStatus(song.HasLyrics)}
+		default:
+			runLyrics()
+		}
+
+		e.elapsed = time.Since(start)
+		if enrichCtx.Err() != nil {
+			e.err = enrichCtx.Err()
+		}
+	}()
+}
+
+// awaitEnrich joins the background cover/lyrics fetch started by startEnrich
+// and applies its results to r on the track's main goroutine. Neither cover nor
+// lyrics failure aborts the track, so the only error returned is cancellation.
+func (r *trackRun) awaitEnrich(ctx context.Context) (trackLyrics, []byte, error) {
 	if r.enriched {
-		return nil
+		return r.lyrics, r.cover, nil
 	}
-	start := time.Now()
-	if err := r.fetchCover(ctx); err != nil {
-		return err
+	if r.enrichment == nil {
+		if err := ctx.Err(); err != nil {
+			return trackLyrics{}, nil, err
+		}
+		r.startEnrich(ctx)
+		if r.enriched {
+			return r.lyrics, r.cover, nil
+		}
 	}
-	if err := r.fetchLyrics(ctx); err != nil {
-		return err
+	e := r.enrichment
+	select {
+	case <-e.done:
+	case <-ctx.Done():
+		e.cancel()
+		<-e.done
+		r.enrichment = nil
+		return trackLyrics{}, nil, ctx.Err()
 	}
-	r.timings.enrich += time.Since(start)
+	r.enrichment = nil
+	e.cancel()
+	if err := ctx.Err(); err != nil {
+		return trackLyrics{}, nil, err
+	}
+	if e.err != nil {
+		return trackLyrics{}, nil, e.err
+	}
+	r.applyEnrich(ctx, e)
+	return r.lyrics, r.cover, nil
+}
+
+func (r *trackRun) applyEnrich(ctx context.Context, e *trackEnrichment) {
+	d, item := r.d, &r.item
+	r.cover = e.cover.data
+	r.lyrics = e.lyrics.lyrics
+	if e.lyrics.status != "" {
+		item.LyricsStatus = e.lyrics.status
+	}
+	r.timings.enrich += e.elapsed
 	r.enriched = true
-	resume()
-	return nil
+
+	for _, failure := range e.cover.failures {
+		d.emitRetryEvent(ctx, r.reporter, r.job.ID, item, "cover", "", failure)
+	}
+	if e.cover.err == nil && e.cover.attempts > 1 {
+		d.emitRecoveredEvent(ctx, r.reporter, r.job.ID, item, "cover", "", e.cover.attempts)
+	}
+	for _, failure := range e.lyrics.failures {
+		d.emitRetryEvent(ctx, r.reporter, r.job.ID, item, "lyrics", "", failure)
+	}
+	if e.lyrics.status == domain.LyricsFetched && e.lyrics.attempts > 1 {
+		d.emitRecoveredEvent(ctx, r.reporter, r.job.ID, item, "lyrics", "", e.lyrics.attempts)
+	}
+	if e.lyrics.status == domain.LyricsFailed && len(e.lyrics.failures) == 0 {
+		log := logging.FromContext(ctx, d.logger)
+		if e.lyrics.err != nil {
+			log.Warn("lyrics conversion failed; continuing without lyrics",
+				"item_id", item.ID, "adam_id", item.AdamID, "error", e.lyrics.err)
+		} else {
+			log.Warn("lyrics fetch returned an empty document; continuing without lyrics",
+				"item_id", item.ID, "adam_id", item.AdamID)
+		}
+	}
+}
+
+// stopEnrich cancels any in-flight background cover/lyrics fetch and waits for
+// its goroutines to exit so trackRun.run never leaks work past its return.
+func (r *trackRun) stopEnrich() {
+	if r.enrichment == nil {
+		return
+	}
+	r.enrichment.cancel()
+	<-r.enrichment.done
+	r.enrichment = nil
 }
 
 // claimOutput locks outPath, claims it for the slot of a record run (a path

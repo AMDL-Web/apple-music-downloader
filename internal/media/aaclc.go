@@ -226,7 +226,7 @@ func (d *Downloader) fetchAACLCMedia(ctx context.Context, job domain.Job, item *
 // fetchAACLCMedia, acquires the license before claiming a CPU decrypt slot,
 // decrypts straight into ffmpeg and finalizes the file. On retry this re-runs
 // without downloading media again.
-func (d *Downloader) decryptAACLC(ctx context.Context, job domain.Job, item *domain.JobItem, song applemusic.Song, download aacLCDownload, lyrics trackLyrics, cover []byte, outPath string, reporter jobs.Reporter, set publishStage, timings *trackTimings) error {
+func (d *Downloader) decryptAACLC(ctx context.Context, job domain.Job, item *domain.JobItem, song applemusic.Song, download aacLCDownload, awaitEnrich enrichAwait, outPath string, reporter jobs.Reporter, set publishStage, timings *trackTimings) error {
 	backend := d.backend()
 	// Flatten, verify, and tag on temp storage, then move the finished file to
 	// its final path, same as downloadEnhancedCodec (see finalizeToOutput).
@@ -301,8 +301,8 @@ func (d *Downloader) decryptAACLC(ctx context.Context, job domain.Job, item *dom
 	// WebPlayback asset has no udta box, so tagging would otherwise fail.
 	return d.finalizeTrackOutput(ctx, backend, trackOutput{
 		job: job, item: item, reporter: reporter, song: song, codec: "aac-lc",
-		quality: aacLCQualityLabel,
-		lyrics:  lyrics, cover: cover, staged: staged, outPath: outPath,
+		quality:     aacLCQualityLabel,
+		awaitEnrich: awaitEnrich, staged: staged, outPath: outPath,
 		labels: aacLCOutputLabels, timings: timings,
 	}, set)
 }

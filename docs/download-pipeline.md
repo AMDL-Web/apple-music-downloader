@@ -17,7 +17,7 @@ queued → resolving → waiting_download → downloading → waiting_decrypt
 
 <p align="center">
   <img src="./assets/track-download.svg" width="100%"
-       alt="Statechart of one track: resolve, then per codec a fetch phase (choose a manifest, claim the output path, fetch cover and lyrics once, adaptive 4-stream Range download with tail hedging) and a decrypt/mux phase (decrypt in-process with internal/fairplay, pure-Go progressive M4A mux with inline packet verification, quick layout verify or optional ffmpeg full decode, fast tail-moov tag, atomic move), falling back to the next codec when a phase runs out of attempts; ends completed, skipped_existing, failed or cancelled">
+       alt="Statechart of one track: resolve, then per codec a fetch phase (choose a manifest, claim the output path, launch concurrent cover and lyrics enrichment in the background alongside adaptive 4-stream Range download with tail hedging and key prefetch) and a decrypt/mux phase (decrypt in-process with internal/fairplay, pure-Go progressive M4A mux with inline packet verification, quick layout verify or optional ffmpeg full decode, join cover/lyrics enrichment, fast tail-moov tag, atomic move), falling back to the next codec when a phase runs out of attempts; ends completed, skipped_existing, failed or cancelled">
 </p>
 
 Terminal item states are `completed`, `failed`, `skipped_existing` and `cancelled`.
@@ -239,8 +239,12 @@ behind it.
 
 ## Lyrics
 
-Each track with lyrics takes one request, sent by the first codec attempt whose output
-path is free, so a track already on disk takes none. It asks for Apple's word-timed TTML
+Each track with lyrics takes one request, started asynchronously (in parallel
+with the embedded cover fetch and audio transfer / key prefetch) by the first
+codec attempt whose output path is free and joined in
+`internal/media#Downloader.finalizeTrackOutput` before sidecars and tags are
+written, so a track already on disk takes none and enrichment latency overlaps
+with the audio transfer. It asks for Apple's word-timed TTML
 with the translation in `catalog.language` (when Apple has one) and the romanization, or
 Apple's plain text when that is all there is, always from the storefront of the account
 whose media-user-token it carries.

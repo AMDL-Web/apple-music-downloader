@@ -94,9 +94,9 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 		attempts := clampAttempts(maxAttempts)
 		d.setItemAttempt(ctx, r.reporter, item, "decrypt", n, attempts, fmt.Sprintf("Decrypting %s (%d/%d)", codecName, n, attempts))
 		if codec == "aac-lc" {
-			return struct{}{}, d.decryptAACLC(ctx, r.job, item, r.song, attempt.aacLC, r.lyrics, r.cover, attempt.outPath, r.reporter, set, &r.timings)
+			return struct{}{}, d.decryptAACLC(ctx, r.job, item, r.song, attempt.aacLC, r.awaitEnrich, attempt.outPath, r.reporter, set, &r.timings)
 		}
-		return struct{}{}, d.downloadEnhancedCodec(ctx, r.job, item, r.song, codec, r.lyrics, r.cover, attempt.outPath, attempt.enhanced, &attempt.keys, r.reporter, set, &r.timings)
+		return struct{}{}, d.downloadEnhancedCodec(ctx, r.job, item, r.song, codec, r.awaitEnrich, attempt.outPath, attempt.enhanced, &attempt.keys, r.reporter, set, &r.timings)
 	}, func(failure retryFailure) {
 		discardFailedOutput()
 		d.setRetryFailure(ctx, r.reporter, item, "decrypt", codecName, failure)
@@ -156,6 +156,7 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 			"resolve_ms", r.timings.resolve.Milliseconds(),
 			"select_ms", r.timings.selectStream.Milliseconds(),
 			"enrich_ms", r.timings.enrich.Milliseconds(),
+			"enrich_wait_ms", r.timings.enrichWait.Milliseconds(),
 			"key_wait_ms", r.timings.keyWait.Milliseconds(),
 			"download_ms", r.timings.download.Milliseconds(),
 			"decrypt_ms", r.timings.decrypt.Milliseconds(),
@@ -169,8 +170,8 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 }
 
 // fetch is one attempt of a codec's fetch phase: pick the stream, take the
-// output lock, stop if the output already exists, fetch the cover and lyrics
-// if no earlier attempt did, then transfer.
+// output lock, stop if the output already exists, start asynchronous cover and
+// lyrics enrichment if no earlier attempt did, then transfer.
 func (r *trackRun) fetch(ctx context.Context, attempt *codecAttempt, n int, set publishStage) error {
 	d, item := r.d, &r.item
 	codecName := strings.ToUpper(attempt.codec)
@@ -185,11 +186,7 @@ func (r *trackRun) fetch(ctx context.Context, attempt *codecAttempt, n int, set 
 			attempt.skipped = skip
 			return err
 		}
-		if err := r.enrich(ctx, func() {
-			d.setItemAttempt(ctx, r.reporter, item, "download", n, attempts, fmt.Sprintf("Downloading %s (%d/%d)", codecName, n, attempts))
-		}); err != nil {
-			return err
-		}
+		r.startEnrich(ctx)
 		download, err := d.fetchAACLCMedia(ctx, r.job, item, r.song, r.reporter, set, &r.timings)
 		if err != nil {
 			return err
@@ -230,11 +227,8 @@ func (r *trackRun) fetch(ctx context.Context, attempt *codecAttempt, n int, set 
 		attempt.skipped = skip
 		return err
 	}
-	if err := r.enrich(ctx, func() {
-		d.setItemAttempt(ctx, r.reporter, item, "download", n, attempts, fmt.Sprintf("Downloading %s (%d/%d)", codecName, n, attempts))
-	}); err != nil {
-		return err
-	}
+	r.startEnrich(ctx)
+	d.setItemAttempt(ctx, r.reporter, item, "download", n, attempts, fmt.Sprintf("Downloading %s (%d/%d)", codecName, n, attempts))
 	dlStart := time.Now()
 	selected, err = d.downloadSelectedEnhancedMedia(ctx, selected, attempt.codec, r.owner, attempt.outPath, &attempt.keys, set)
 	r.timings.download += time.Since(dlStart)

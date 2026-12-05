@@ -284,7 +284,7 @@ func TestDecryptLimitIsGlobalAndCanceledWaiterDoesNotEnter(t *testing.T) {
 	}
 	call := func(ctx context.Context, d *Downloader) error {
 		return d.downloadEnhancedCodec(ctx, domain.Job{ID: "job"}, &domain.JobItem{ID: "item"}, applemusic.Song{ID: "song"},
-			"alac", trackLyrics{}, nil, cfg.Download.TempDir+"/out.m4a", selected, nil, &recordingReporter{}, func(domain.ItemStatus, string, func(*domain.ItemProgress)) {}, nil)
+			"alac", nil, cfg.Download.TempDir+"/out.m4a", selected, nil, &recordingReporter{}, func(domain.ItemStatus, string, func(*domain.ItemProgress)) {}, nil)
 	}
 	firstDone := make(chan error, 1)
 	go func() { firstDone <- call(context.Background(), base.withConfig(cfg)) }()
@@ -389,7 +389,7 @@ func TestKeysAreFetchedDuringTheDownloadAndAwaitedBeforeDecrypting(t *testing.T)
 	decryptDone := make(chan error, 1)
 	go func() {
 		decryptDone <- d.downloadEnhancedCodec(context.Background(), domain.Job{ID: "job-keys"}, &domain.JobItem{ID: "item"},
-			applemusic.Song{ID: "song"}, "alac", trackLyrics{}, nil, cfg.Download.TempDir+"/out.m4a", got.media, keys, &recordingReporter{},
+			applemusic.Song{ID: "song"}, "alac", nil, cfg.Download.TempDir+"/out.m4a", got.media, keys, &recordingReporter{},
 			func(status domain.ItemStatus, message string, _ func(*domain.ItemProgress)) {
 				mu.Lock()
 				seen = append(seen, string(status)+": "+message)
@@ -676,7 +676,7 @@ func TestUncontendedStagesSkipWaitingTransitions(t *testing.T) {
 	// is what this verifies.
 	_ = d.downloadEnhancedCodec(
 		context.Background(), domain.Job{ID: "job-uncontended"}, &domain.JobItem{ID: "item"},
-		applemusic.Song{ID: "song"}, "alac", trackLyrics{}, nil, cfg.Download.TempDir+"/out.m4a",
+		applemusic.Song{ID: "song"}, "alac", nil, cfg.Download.TempDir+"/out.m4a",
 		got, keys, &recordingReporter{},
 		func(status domain.ItemStatus, _ string, _ func(*domain.ItemProgress)) {
 			decStatuses = append(decStatuses, status)
@@ -706,7 +706,7 @@ func TestUncontendedStagesSkipWaitingTransitions(t *testing.T) {
 		defer close(done)
 		_ = d.downloadEnhancedCodec(
 			context.Background(), domain.Job{ID: "job-uncontended"}, &domain.JobItem{ID: "item2"},
-			applemusic.Song{ID: "song"}, "alac", trackLyrics{}, nil, cfg.Download.TempDir+"/out2.m4a",
+			applemusic.Song{ID: "song"}, "alac", nil, cfg.Download.TempDir+"/out2.m4a",
 			got, keys, &recordingReporter{},
 			func(status domain.ItemStatus, _ string, _ func(*domain.ItemProgress)) {
 				contended <- status

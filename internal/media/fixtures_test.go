@@ -381,9 +381,11 @@ type fakeDownloaderWrapper struct {
 	lyricsErr error
 	// lyricsFor, when set, answers Lyrics in place of lyrics and lyricsErr.
 	lyricsFor func(wrapper.LyricsRequestOptions) (string, error)
+	// lyricsHook, when set, answers Lyrics with access to ctx (for concurrency
+	// and cancellation tests).
+	lyricsHook func(context.Context, wrapper.LyricsRequestOptions) (string, error)
 
-	// webPlaybackErr fails WebPlayback, which stops an AAC-LC attempt right
-	// after it claimed its output path and fetched the cover and lyrics.
+	// webPlaybackErr fails WebPlayback, stopping an AAC-LC fetch attempt.
 	webPlayback    string
 	webPlaybackErr error
 	license        string
@@ -415,8 +417,11 @@ func (f fakeDownloaderWrapper) M3U8(_ context.Context, id string) (string, error
 	return f.m3u8, f.m3u8Err
 }
 
-func (f fakeDownloaderWrapper) Lyrics(_ context.Context, _ string, opts wrapper.LyricsRequestOptions) (string, error) {
+func (f fakeDownloaderWrapper) Lyrics(ctx context.Context, _ string, opts wrapper.LyricsRequestOptions) (string, error) {
 	f.calls.add("wrapper lyrics")
+	if f.lyricsHook != nil {
+		return f.lyricsHook(ctx, opts)
+	}
 	if f.lyricsFor != nil {
 		return f.lyricsFor(opts)
 	}
