@@ -286,7 +286,9 @@ func (m realMedia) fetch(ctx context.Context, req fetchRequest, progress transfe
 	}
 	// Enhanced HLS streams the response to a resumable checkpoint in temp_dir
 	// and reads it back fragment by fragment during decrypt.
-	path, err := downloadToFileWithSegments(ctx, m.d.http, req.uri, m.cfg().Download.TempDir, req.owner, req.outPath, defaultSegmentConfig(m.d.segmentPool), progress)
+	segCfg := defaultSegmentConfig(m.d.segmentPool)
+	segCfg.logger = logging.FromContext(ctx, m.d.logger)
+	path, err := downloadToFileWithSegments(ctx, m.d.http, req.uri, m.cfg().Download.TempDir, req.owner, req.outPath, segCfg, progress)
 	return encryptedMedia{rawPath: path}, err
 }
 

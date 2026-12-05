@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"amdl/internal/limits"
@@ -333,6 +335,16 @@ func (t *rangeTransfer) attempt(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var primaryPeerIP atomic.Pointer[string]
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) {
+			if info.Conn != nil && info.Conn.RemoteAddr() != nil {
+				if ip := remoteAddrIP(info.Conn.RemoteAddr().String()); ip != "" {
+					primaryPeerIP.Store(&ip)
+				}
+			}
+		},
+	}))
 	req.Header.Set("Accept-Encoding", "identity")
 	if offset > 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
@@ -417,7 +429,7 @@ func (t *rangeTransfer) attempt(ctx context.Context) error {
 		transferErr error
 	)
 	if t.shouldSegment(resp, offset, total, rangeEnd) {
-		resumable, transferErr = t.readSegmented(ctx, reqCtx, cancel, resp.Body, offset, total)
+		resumable, transferErr = t.readSegmented(ctx, reqCtx, cancel, resp.Body, offset, total, loadAtomicString(&primaryPeerIP))
 		var segRejected *segmentRejectedError
 		if errors.As(transferErr, &segRejected) {
 			return transferErr

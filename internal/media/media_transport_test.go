@@ -519,3 +519,135 @@ func TestMediaTransportCDNIPScopesToAppleMediaHostsAndHotReloads(t *testing.T) {
 	}
 	_ = dialed
 }
+
+func TestMediaTransportHedgeDialAvoidsPeerIPAndPreservesHealthyPool(t *testing.T) {
+	var edgeAHits, edgeBHits atomic.Int32
+	edgeA := newDualProtoTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		edgeAHits.Add(1)
+		if r.URL.Path == "/superseded" {
+			w.Header().Set("Content-Length", "1024")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("head"))
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("edge-a"))
+	}))
+	edgeB := newDualProtoTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		edgeBHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("edge-b"))
+	}))
+
+	const (
+		ipA = "127.0.0.40"
+		ipB = "127.0.0.41"
+	)
+	var dials atomic.Int32
+	baseDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dials.Add(1)
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		var target, remoteIP string
+		switch host {
+		case ipA, "cdn.example.test":
+			target, remoteIP = edgeA.Listener.Addr().String(), ipA
+		case ipB:
+			target, remoteIP = edgeB.Listener.Addr().String(), ipB
+		default:
+			return nil, errors.New("unexpected dial host: " + host)
+		}
+		conn, err := (&net.Dialer{}).DialContext(ctx, network, target)
+		if err != nil {
+			return nil, err
+		}
+		return &fakeRemoteAddrConn{Conn: conn, remote: &net.TCPAddr{IP: net.ParseIP(remoteIP), Port: 443}}, nil
+	}
+	lookup := func(context.Context, string) ([]net.IPAddr, error) {
+		return []net.IPAddr{
+			{IP: net.ParseIP(ipA)},
+			{IP: net.ParseIP(ipB)},
+			{IP: net.ParseIP("2001:db8::1")},
+		}, nil
+	}
+
+	mt := newMediaTransportWith(newHTTP1TestTransport(), baseDial, lookup, nil)
+	client := &http.Client{Transport: mt}
+
+	// 1. Prime an idle keep-alive connection to edgeA.
+	resp, err := client.Get("https://cdn.example.test/warm")
+	if err != nil {
+		t.Fatalf("warm GET: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if string(body) != "edge-a" || dials.Load() != 1 {
+		t.Fatalf("warm = (%q, dials=%d), want (edge-a, 1)", body, dials.Load())
+	}
+
+	// 2. A hedge request avoiding ipA must open a fresh dial to ipB without
+	// reusing or evicting edgeA's idle keep-alive socket.
+	hedgeReq, err := http.NewRequestWithContext(withHedgeDial(context.Background(), ipA), http.MethodGet, "https://cdn.example.test/hedge", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp2, err := client.Do(hedgeReq)
+	if err != nil {
+		t.Fatalf("hedge GET: %v", err)
+	}
+	body2, _ := io.ReadAll(resp2.Body)
+	_ = resp2.Body.Close()
+	if string(body2) != "edge-b" || dials.Load() != 2 {
+		t.Fatalf("hedge = (%q, dials=%d), want (edge-b, 2)", body2, dials.Load())
+	}
+
+	// 3. A normal request still reuses the healthy idle socket to edgeA (dials stays 2).
+	resp3, err := client.Get("https://cdn.example.test/reuse")
+	if err != nil {
+		t.Fatalf("reuse GET: %v", err)
+	}
+	body3, _ := io.ReadAll(resp3.Body)
+	_ = resp3.Body.Close()
+	if string(body3) != "edge-a" || dials.Load() != 2 {
+		t.Fatalf("reuse = (%q, dials=%d), want (edge-a, 2)", body3, dials.Load())
+	}
+
+	// 4. Conservative bad-IP linkage: cancelling a stream with errHedgeSuperseded
+	// must NOT deprioritize edgeA.
+	supCtx, supCancel := context.WithCancelCause(context.Background())
+	supReq, err := http.NewRequestWithContext(supCtx, http.MethodGet, "https://cdn.example.test/superseded", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp4, err := client.Do(supReq)
+	if err != nil {
+		t.Fatalf("superseded GET: %v", err)
+	}
+	var head [4]byte
+	if _, err := io.ReadFull(resp4.Body, head[:]); err != nil {
+		t.Fatalf("read head: %v", err)
+	}
+	supCancel(errHedgeSuperseded)
+	_, _ = io.ReadAll(resp4.Body)
+	_ = resp4.Body.Close()
+	if mt.hasBadIPForHost("cdn.example.test") {
+		t.Fatal("errHedgeSuperseded must not mark edge IP bad under conservative policy")
+	}
+
+	// 5. Same-family preference: when only one IPv4 and one IPv6 exist, avoiding
+	// that IPv4 keeps it ahead of the untested IPv6 route to avoid IPv6 blackholes.
+	ordered := mt.orderIPs("cdn.example.test", "tcp", []net.IPAddr{
+		{IP: net.ParseIP(ipA)},
+		{IP: net.ParseIP("2001:db8::1")},
+	}, ipA)
+	if len(ordered) != 2 || ordered[0].IP.String() != ipA || ordered[1].IP.String() != "2001:db8::1" {
+		t.Fatalf("orderIPs single-IPv4 avoid = %v, want [%s, 2001:db8::1]", ordered, ipA)
+	}
+	if edgeAHits.Load() != 3 || edgeBHits.Load() != 1 {
+		t.Fatalf("hits edgeA=%d edgeB=%d, want 3 and 1", edgeAHits.Load(), edgeBHits.Load())
+	}
+}
