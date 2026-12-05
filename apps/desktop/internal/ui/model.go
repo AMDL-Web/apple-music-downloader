@@ -234,13 +234,10 @@ type App struct {
 	// groupsMoreAt is when each group shown alone began to read its next
 	// page (groupMore).
 	groupsMoreAt map[string]time.Time
-	// searchCF and artistCF drive unified 160 ms live-underlay crossfades for
-	// search single-group/region switches and artist shelf switches.
-	searchCF searchCrossfade
-	artistCF artistCrossfade
-	// renderUnderlay is true while drawing a PassThrough crossfade underlay so
-	// tiles/cards omit transitions, focus rings, and hero flight registration.
-	renderUnderlay bool
+	// searchSlide and artistSlide drive unified 140 ms directional micro-slides
+	// for search single-group/region switches and artist shelf switches.
+	searchSlide searchSlideState
+	artistSlide artistSlideState
 	// artistFly moves an artist's avatar between its search tile and the
 	// inline artist header while the two views crossfade.
 	artistFly artistFlight

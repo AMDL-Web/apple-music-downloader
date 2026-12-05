@@ -215,9 +215,7 @@ type queueForm struct {
 	lists     map[store.Tab]*ui.ListState
 	lastState string
 	fadeInAt  time.Time
-	shown     *queueSnap
-	leave     *queueSnap
-	leaveAt   time.Time
+	slide     switchSlide
 }
 
 func (a *App) queueListState(tab store.Tab) *ui.ListState {
@@ -234,15 +232,13 @@ func (a *App) queueListState(tab store.Tab) *ui.ListState {
 
 func queueScrollKey(tab store.Tab) string { return fmt.Sprintf("queue-%d", tab) }
 
-func (a *App) beginQueueCrossfade(c *ui.Context) {
+func (a *App) beginQueueSlide(c *ui.Context, dir int) {
 	q := &a.qf
-	if !a.PageMotion || c.Preferences().ReduceMotion || q.shown == nil || q.shown.state == "reading" {
-		q.leave = nil
+	if q.lastState == "" || q.lastState == "reading" {
+		q.slide.reset()
 		return
 	}
-	snap := *q.shown
-	q.leave = &snap
-	q.leaveAt = c.Now()
+	q.slide.start(c, a.PageMotion, dir)
 }
 
 func (a *App) queueTabSnapshot(tab store.Tab, hasLatest bool) queueSnap {
@@ -302,7 +298,7 @@ func (a *App) queueScreen(c *ui.Context, k *Tokens, compact bool) {
 	if s.Loaded {
 		s.OpenQueue(tab)
 		if a.tabShown != a.Tab {
-			a.beginQueueCrossfade(c)
+			a.beginQueueSlide(c, switchDir(a.tabShown, a.Tab))
 			a.tabShown = a.Tab
 			s.ShowQueueTab(tab)
 		}
@@ -365,7 +361,7 @@ func (a *App) queueScreen(c *ui.Context, k *Tokens, compact bool) {
 		prev := a.Tab
 		segmentedRoom(c, k, "tabs", &a.Tab, tabs, room, tabColors)
 		if a.Tab != prev {
-			a.beginQueueCrossfade(c)
+			a.beginQueueSlide(c, switchDir(prev, a.Tab))
 			a.tabShown = a.Tab
 			tab = store.Tab(a.Tab)
 			s.ShowQueueTab(tab)
@@ -389,38 +385,18 @@ func (a *App) queueScreen(c *ui.Context, k *Tokens, compact bool) {
 		qf.fadeInAt = c.Now()
 	}
 	qf.lastState = snap.state
-	if snap.state != "reading" {
-		cur := snap
-		qf.shown = &cur
-	} else {
-		qf.shown = nil
-		qf.leave = nil
+	if snap.state == "reading" {
+		qf.slide.reset()
 	}
 
-	var leaving bool
-	var inAlpha, outAlpha float32
-	if snap.state != "reading" && qf.leave != nil && qf.leave.tab != tab {
-		leaving, inAlpha, outAlpha = a.crossfadeAlphas(c, qf.leaveAt)
-		if !leaving {
-			qf.leave = nil
-		}
-	} else if !a.PageMotion || c.Preferences().ReduceMotion {
-		qf.leave = nil
-	}
+	sliding, alpha, offsetX := qf.slide.eval(c, a.PageMotion)
 
-	ui.Box(c.Key("queue-stage")).Grow(1).MinHeight(0).Children(func() {
-		if leaving {
-			lv := qf.leave
-			ui.Column(c.Key(fmt.Sprintf("queue-leave-%d-%s", lv.tab, lv.state))).
-				Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().Opacity(outAlpha).Children(func() {
-				a.queueSnapContent(c, k, *lv, compact, true)
-			})
-		}
+	ui.Box(c.Key("queue-stage")).Grow(1).MinHeight(0).Clip().Children(func() {
 		shown := ui.Column(c.Key(fmt.Sprintf("queue-%d-%s", tab, snap.state))).
 			Absolute().Top(0).Left(0).Right(0).Bottom(0)
 		switch {
-		case leaving:
-			shown.Opacity(inAlpha)
+		case sliding:
+			shown.Opacity(alpha).Translate(offsetX, 0)
 		case a.PageMotion:
 			t := ui.ElementTransition{Animation: &groupFade, Colors: true}
 			if !qf.fadeInAt.IsZero() && c.Now().Equal(qf.fadeInAt) {
@@ -429,25 +405,25 @@ func (a *App) queueScreen(c *ui.Context, k *Tokens, compact bool) {
 			shown.Transition(t)
 		}
 		shown.Children(func() {
-			a.queueSnapContent(c, k, snap, compact, false)
+			a.queueSnapContent(c, k, snap, compact)
 		})
 	})
 }
 
-func (a *App) queueSnapContent(c *ui.Context, k *Tokens, snap queueSnap, compact, leaving bool) {
+func (a *App) queueSnapContent(c *ui.Context, k *Tokens, snap queueSnap, compact bool) {
 	switch snap.state {
 	case "failed":
 		queueFailed(c, k, snap.err, func() { a.Store.RetryQueue(snap.tab) })
 	case "empty":
 		a.emptyQueue(c, k, snap.latest)
 	case "list":
-		a.queueList(c, k, snap.tab, snap.rows, snap.more, snap.adds, snap.running, snap.queued, compact, leaving)
+		a.queueList(c, k, snap.tab, snap.rows, snap.more, snap.adds, snap.running, snap.queued, compact)
 	}
 }
 
 // queueList is the queue's list of filter tab: Up next, the failed adds,
 // then rows, one each, newest activity first, page after page.
-func (a *App) queueList(c *ui.Context, k *Tokens, tab store.Tab, rows []store.QueueRow, more bool, adds []domain.PendingAdd, running, queued []*store.Job, compact, leaving bool) {
+func (a *App) queueList(c *ui.Context, k *Tokens, tab store.Tab, rows []store.QueueRow, more bool, adds []domain.PendingAdd, running, queued []*store.Job, compact bool) {
 	s := a.Store
 	l := s.Queue.List(tab)
 	upNext := len(running)+len(queued) > 0
@@ -528,17 +504,13 @@ func (a *App) queueList(c *ui.Context, k *Tokens, tab store.Tab, rows []store.Qu
 			}
 		}).Absolute().Top(0).Left(0).Right(0).Bottom(0).TrackScroll(st)
 		a.fadeEdges(list, st)
-		if !leaving {
-			a.noteView(list)
-			// The next page is read as the end of the list comes near.
-			if more && l.More == store.PageIdle && st.MaxY-st.Y < loadAhead {
-				s.MoreQueue(tab)
-			}
+		a.noteView(list)
+		// The next page is read as the end of the list comes near.
+		if more && l.More == store.PageIdle && st.MaxY-st.Y < loadAhead {
+			s.MoreQueue(tab)
 		}
 	})
-	if !leaving {
-		a.settleQueueDrag(c, list)
-	}
+	a.settleQueueDrag(c, list)
 }
 
 // groundRise is the ground going from clear at the top to opaque at the

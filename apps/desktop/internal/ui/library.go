@@ -7,7 +7,6 @@ import (
 
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
-	"amdl/internal/domain"
 )
 
 // libraryForm is the Library screen's own state: its Apple list as the
@@ -19,16 +18,9 @@ type libraryForm struct {
 	// only an initial async load ("reading" -> "list") fades in.
 	lastState string
 	fadeInAt  time.Time
-	// shown* records the last rendered list so switching tabs or accounts can
-	// crossfade from a live underlay (leave*) without MyGo's exit ghost
-	// resetting ui.List scroll state.
-	shownAccount string
-	shownKind    string
-	shownItems   []domain.AppleLibraryItem
-	leaveAccount string
-	leaveKind    string
-	leaveItems   []domain.AppleLibraryItem
-	leaveAt      time.Time
+	// slide drives the single-layer directional micro-slide on kind/account
+	// switches without keeping an overlapping underlay.
+	slide switchSlide
 	// appleLists are the places of the Apple lists, by account and kind,
 	// and addedAt when each Apple item's Add was clicked, by URL.
 	appleLists map[string]*ui.ListState

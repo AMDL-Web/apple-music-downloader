@@ -38,7 +38,7 @@ func (a *App) searchRegion(c *ui.Context, k *Tokens) {
 		regionMenu(c, k, &sel, labels)
 	}
 	if sel != prev {
-		a.beginSearchRegionCrossfade(c)
+		a.beginSearchRegionSlide(c, switchDir(prev, sel))
 		s.SetSearchRegion(regions[sel])
 	}
 }

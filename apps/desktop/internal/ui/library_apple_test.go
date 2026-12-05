@@ -559,51 +559,51 @@ func TestLibraryTabSwitchNoFlashAndKeepsScroll(t *testing.T) {
 
 	contentRect := ui.Rect{X: 240, Y: 160, W: 980, H: 600}
 
-	// Switch Playlists -> Albums: on the click frame (+0ms) the live Playlists
-	// underlay stays at its exact Y=90 scroll position (zero jump to Y=0), at
-	// +60ms the two lists dissolve smoothly without a blank-white trough, and
-	// after libraryCrossfade the underlay unmounts cleanly.
+	// Switch Playlists -> Albums (moving left: dir == -1): outgoing Playlists
+	// unmounts immediately with zero overlap, Albums enters via the 140 ms
+	// directional micro-slide, and Playlists keeps its Y=90 scroll position.
 	if err := tt.Click("Albums"); err != nil {
 		t.Fatal(err)
 	}
-	if !tt.HasText("Album 000") {
-		t.Fatalf("switch Playlists -> Albums did not mount Albums on click frame: %q", tt.Texts())
+	if !tt.HasText("Album 000") || tt.HasText("Playlist 000") {
+		t.Fatalf("switch Playlists -> Albums should swap cleanly to Albums on click frame: %q", tt.Texts())
 	}
-	if diff := regionDiffPixels(scrolledPlaylists, tt.Image(), contentRect); diff != 0 {
-		t.Errorf("click frame shifted scrolled Playlists content by %d pixels (scroll jump to Y=0)", diff)
+	if a.lib.slide.dir != -1 || a.lib.slide.at.IsZero() {
+		t.Fatalf("expected Playlists -> Albums to start leftward slide (dir=-1), got %+v", a.lib.slide)
 	}
-	tt.Advance(60 * time.Millisecond)
+	tt.Advance(40 * time.Millisecond)
 	midP2A := cloneRGBAForTest(tt.Image())
-	if lum := meanLum(midP2A); lum > playlistsLum+20 {
-		t.Errorf("Playlists -> Albums flashed toward blank ground at 60ms (lum=%.1f, baseline=%.1f, empty=%.1f)", lum, playlistsLum, emptyLum)
+	if lum := meanLum(midP2A); lum > emptyLum-45 {
+		t.Errorf("Playlists -> Albums flashed toward blank ground at 40ms (lum=%.1f, baseline=%.1f, empty=%.1f)", lum, playlistsLum, emptyLum)
 	}
 	if got := a.scrolls[scrollKey].Y; abs32(got-90) > 1 {
-		t.Errorf("Playlists scroll drifted during exit crossfade: got %.1f, want 90", got)
+		t.Errorf("Playlists scroll drifted during switch: got %.1f, want 90", got)
 	}
 	run(func() bool { return s.Library.AppleStatus == store.SearchReady && s.Library.AppleKind == "albums" })
 	tt.Advance(200 * time.Millisecond)
 	settledAlbums := cloneRGBAForTest(tt.Image())
-	if tt.HasText("Playlist 000") || len(a.lib.leaveItems) != 0 {
-		t.Fatalf("Playlists underlay stayed mounted after crossfade settled: leave=%d texts=%q", len(a.lib.leaveItems), tt.Texts())
+	if tt.HasText("Playlist 000") || !a.lib.slide.at.IsZero() {
+		t.Fatalf("Playlists -> Albums slide failed to settle cleanly: slide=%+v texts=%q", a.lib.slide, tt.Texts())
 	}
 	if regionDiffPixels(midP2A, scrolledPlaylists, contentRect) == 0 || regionDiffPixels(midP2A, settledAlbums, contentRect) == 0 {
-		t.Error("expected Playlists -> Albums at 60ms to be mid-crossfade between Playlists and Albums")
+		t.Error("expected Playlists -> Albums at 40ms to be mid-slide before settling")
 	}
 
 	// Switch Albums -> Playlists (cached, with async refresh held open):
-	// no white flash at +0ms/+32ms/+60ms and exact Y=90 scroll preserved.
+	// slides in from the right (dir == +1) without overlap and preserves Y=90 scroll.
 	if err := tt.Click("Playlists"); err != nil {
 		t.Fatal(err)
 	}
-	if !tt.HasText("Playlist 000") {
-		t.Fatalf("switch Albums -> Playlists did not mount Playlists on click frame: %q", tt.Texts())
+	if !tt.HasText("Playlist 000") || tt.HasText("Album 000") {
+		t.Fatalf("switch Albums -> Playlists should swap cleanly to Playlists on click frame: %q", tt.Texts())
 	}
-	for _, dt := range []time.Duration{0, 32 * time.Millisecond, 28 * time.Millisecond} {
-		if dt > 0 {
-			tt.Advance(dt)
-		}
+	if a.lib.slide.dir != 1 || a.lib.slide.at.IsZero() {
+		t.Fatalf("expected Albums -> Playlists to start rightward slide (dir=+1), got %+v", a.lib.slide)
+	}
+	for _, dt := range []time.Duration{32 * time.Millisecond, 28 * time.Millisecond} {
+		tt.Advance(dt)
 		lum := meanLum(tt.Image())
-		if lum > playlistsLum+20 {
+		if lum > emptyLum-45 {
 			t.Errorf("Albums -> Playlists flashed toward blank ground (lum=%.1f, baseline=%.1f, empty=%.1f)", lum, playlistsLum, emptyLum)
 		}
 		if got := a.scrolls[scrollKey].Y; abs32(got-90) > 1 {
@@ -611,8 +611,8 @@ func TestLibraryTabSwitchNoFlashAndKeepsScroll(t *testing.T) {
 		}
 	}
 	tt.Advance(200 * time.Millisecond)
-	if tt.HasText("Album 000") {
-		t.Fatalf("Albums underlay stayed mounted after returning to Playlists: %q", tt.Texts())
+	if tt.HasText("Album 000") || !a.lib.slide.at.IsZero() {
+		t.Fatalf("Albums -> Playlists slide stayed active after settling: slide=%+v texts=%q", a.lib.slide, tt.Texts())
 	}
 
 	// Release the background refresh ("existing local data -> async enrichment"):
@@ -632,13 +632,13 @@ func TestLibraryTabSwitchNoFlashAndKeepsScroll(t *testing.T) {
 		t.Errorf("unchanged async refresh altered %d content pixels", diff)
 	}
 
-	// ReduceMotion disables the crossfade underlay and swaps immediately.
+	// ReduceMotion disables the directional slide and swaps immediately.
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	if err := tt.Click("Albums"); err != nil {
 		t.Fatal(err)
 	}
-	if tt.HasText("Playlist 000") || !tt.HasText("Album 000") || len(a.lib.leaveItems) != 0 {
-		t.Fatalf("ReduceMotion switch mounted underlay: leave=%d texts=%q", len(a.lib.leaveItems), tt.Texts())
+	if tt.HasText("Playlist 000") || !tt.HasText("Album 000") || !a.lib.slide.at.IsZero() {
+		t.Fatalf("ReduceMotion switch started slide: slide=%+v texts=%q", a.lib.slide, tt.Texts())
 	}
 	tt.SetPreferences(ui.Preferences{})
 	if err := tt.Click("Playlists"); err != nil {
