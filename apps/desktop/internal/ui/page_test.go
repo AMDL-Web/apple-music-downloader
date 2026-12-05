@@ -185,7 +185,7 @@ func TestBackToTheQueueKeepsItsTabAndPlace(t *testing.T) {
 	// Over the list, under the hero and the covers.
 	tt.Scroll(700, 720, 0, 600)
 	tt.Frame()
-	first, _ := a.queue.Visible()
+	first, _ := a.queueListState(store.TabDone).Visible()
 	if first == 0 {
 		t.Fatalf("the queue did not scroll: %q", tt.Texts())
 	}
@@ -193,7 +193,7 @@ func TestBackToTheQueueKeepsItsTabAndPlace(t *testing.T) {
 	tt.Frame()
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
-	if again, _ := a.queue.Visible(); a.Screen != ScreenQueue || a.Tab != int(store.TabDone) || again != first {
+	if again, _ := a.queueListState(store.TabDone).Visible(); a.Screen != ScreenQueue || a.Tab != int(store.TabDone) || again != first {
 		t.Errorf("back on screen %v, tab %v, first row %d: want the queue on Done from row %d", a.Screen, a.Tab, again, first)
 	}
 }

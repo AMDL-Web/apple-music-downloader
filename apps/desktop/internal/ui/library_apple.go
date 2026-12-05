@@ -34,10 +34,6 @@ func (a *App) appleSyncBar(c *ui.Context, k *Tokens, compact bool) {
 // libraryPadX is the room either side of the Library's lists.
 const libraryPadX = 18
 
-// libraryCrossfade is how long a Library tab or account switch dissolves
-// between live lists without dropping through blank ground.
-const libraryCrossfade = 160 * time.Millisecond
-
 // beginAppleCrossfade snapshots the currently displayed list as a live
 // underlay before switching to another kind or account.
 func (a *App) beginAppleCrossfade(c *ui.Context) {
@@ -112,20 +108,13 @@ func (a *App) appleList(c *ui.Context, k *Tokens) {
 	// Keep the previous tab mounted as a live PassThrough underlay during
 	// cached tab/account switches instead of using Transition.Exit: MyGo's
 	// exit ghost strips ui.List's virtual layout and snaps scrolled lists
-	// back to Y=0, while overlapping ease curves keep combined coverage
-	// near 100% so dense cover grids dissolve without a blank-ground flash.
+	// back to Y=0, while switchCrossfade's overlapping curves keep combined
+	// coverage near 100% so dense cover grids dissolve without a blank flash.
 	var leaving bool
 	var inAlpha, outAlpha float32
-	if state == "list" && a.PageMotion && !c.Preferences().ReduceMotion &&
-		len(f.leaveItems) > 0 && (f.leaveAccount != l.AppleAccount || f.leaveKind != l.AppleKind) {
-		since := c.Now().Sub(f.leaveAt)
-		if since >= 0 && since < libraryCrossfade {
-			leaving = true
-			p := float32(since) / float32(libraryCrossfade)
-			inAlpha = 1 - (1-p)*(1-p)*(1-p)
-			outAlpha = 1 - p*p
-			c.After(time.Second / 60)
-		} else {
+	if state == "list" && len(f.leaveItems) > 0 && (f.leaveAccount != l.AppleAccount || f.leaveKind != l.AppleKind) {
+		leaving, inAlpha, outAlpha = a.crossfadeAlphas(c, f.leaveAt)
+		if !leaving {
 			f.leaveItems = nil
 		}
 	} else if !a.PageMotion || c.Preferences().ReduceMotion {

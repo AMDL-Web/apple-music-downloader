@@ -113,12 +113,15 @@ func (a *App) hitTile(c *ui.Context, k *Tokens, h client.SearchHit, key string, 
 		radius = radiusFull
 	}
 	tile := ui.Column(c.Key(key)).Width(size).Gap(10)
-	tile.Transition(a.hitMotion(c, tile)).Children(func() {
+	if !a.renderUnderlay {
+		tile.Transition(a.hitMotion(c, tile))
+	}
+	tile.Children(func() {
 		art := ui.Box(c.Key("art")).Size(size, size)
-		hover := art.Hovered()
+		hover := !a.renderUnderlay && art.Hovered()
 		art.Children(func() {
 			open := tileOpen(c, size, radius, h.Name)
-			if on {
+			if on && !a.renderUnderlay {
 				if a.keyedRing(c) && !a.artistFly.moving {
 					focusRing(open, radius)
 				}
@@ -127,7 +130,7 @@ func (a *App) hitTile(c *ui.Context, k *Tokens, h client.SearchHit, key string, 
 					a.searchReveal = false
 				}
 			}
-			if open.Clicked() {
+			if !a.renderUnderlay && open.Clicked() {
 				switch h.Type {
 				case "artist":
 					a.artistOpenedByKeys = open.FocusVisible()
@@ -148,21 +151,23 @@ func (a *App) hitTile(c *ui.Context, k *Tokens, h client.SearchHit, key string, 
 				if !k.Dark {
 					cover.Border(1, k.Line)
 				}
-				if round {
-					a.artistFlySource(cover, from, int(2*size))
+				if !a.renderUnderlay {
+					if round {
+						a.artistFlySource(cover, from, int(2*size))
+					}
+					a.flySource(cover, from, partCover, "", radius)
 				}
-				a.flySource(cover, from, partCover, "", radius)
 			})
 			if round {
 				return
 			}
 			if hints := a.tileHints(h, size); hints != "" {
 				hint := qualityHint(c, k, hints).Absolute().Left(8).Bottom(8).PassThrough()
-				if a.fliesFrom(from) {
+				if !a.renderUnderlay && a.fliesFrom(from) {
 					a.flySourceBadge(hint, from, partHint, func() ui.Element { return qualityHint(c, k, hints) })
 				}
 			}
-			a.tileControl(c, k, h, hover || on)
+			a.tileControl(c, k, h, hover || (on && !a.renderUnderlay))
 		})
 		texts := ui.Column(c).Gap(3)
 		if round {
@@ -400,24 +405,26 @@ func (a *App) songCard(c *ui.Context, k *Tokens, h client.SearchHit, key string,
 	on := sel != nil && a.hitKey(*sel) == hk
 	card := ui.Row(c.Key(key)).Width(width).Height(songHeight).Padding(padTile).PaddingEnd(10).Gap(12).Radius(radiusTile).
 		AlignItems(ui.Center).Background(k.Raise).Border(1, k.Line)
-	card.Transition(a.hitMotion(c, card))
-	if card.Hovered() {
-		card.Background(k.Raise2)
-	}
-	if on {
-		if a.keyedRing(c) {
-			focusRing(card, radiusTile)
+	if !a.renderUnderlay {
+		card.Transition(a.hitMotion(c, card))
+		if card.Hovered() {
+			card.Background(k.Raise2)
 		}
-		if a.searchReveal {
-			card.ScrollIntoView()
-			a.searchReveal = false
+		if on {
+			if a.keyedRing(c) {
+				focusRing(card, radiusTile)
+			}
+			if a.searchReveal {
+				card.ScrollIntoView()
+				a.searchReveal = false
+			}
 		}
 	}
 	card.Children(func() {
 		mark, job := s.HitMark(h)
 		openBtn := ui.ButtonBase(c.Key("open")).Grow(1).Shrink(1).MinWidth(0).Gap(12).AlignItems(ui.Center).Justify(ui.Start).
 			Label(a.tileActionLabel(tileLabelOpen, h.Name)).Cursor(ui.CursorPointer)
-		if openBtn.Clicked() {
+		if !a.renderUnderlay && openBtn.Clicked() {
 			a.openingFrom("song:" + hk)
 			a.openSongCard(h, mark, job)
 		}
@@ -426,7 +433,9 @@ func (a *App) songCard(c *ui.Context, k *Tokens, h client.SearchHit, key string,
 			if !k.Dark {
 				cover.Border(1, k.Line)
 			}
-			a.flySource(cover, "song:"+hk, partCover, "", radiusControl)
+			if !a.renderUnderlay {
+				a.flySource(cover, "song:"+hk, partCover, "", radiusControl)
+			}
 			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(3).Children(func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, h.Name).FontSize(13).FontWeight(600).Ellipsis("…").SingleLine().Shrink(1)

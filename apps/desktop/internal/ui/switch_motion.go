@@ -6,24 +6,49 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// A switch, a segmented control choosing what a screen shows (the search's
-// tabs, the Library's kinds, the queue's filters), changes it one way on
-// every screen, in the time the capsule's fill slides (segmentSlide): what
-// goes fades out at once (switchOut); what comes fades in where it lands
-// once that is gone (switchIn), so the two never show through each other;
-// what both show glides to its new place with the fill (switchGlide). The
-// fades ease out, as a spring from rest would start too slowly and leave
-// frames that show neither. switchIn waits until switchOut's cubic has
-// left under a twentieth: (1-55/90)³ ≈ 0.06.
+// A segmented switch changes what a screen shows in one shared way across
+// Desktop: independent content views (Library kinds/accounts, Queue filters,
+// Home search single-group and region switches, Artist shelves) dissolve via
+// a 160 ms live-underlay crossfade (switchCrossfade / crossfadeAlphas) whose
+// overlapping cubic ease-out and quadratic fade-out curves keep combined
+// coverage near 100%, avoiding blank-ground flashes and preserving scrolled
+// virtual lists.
+//
+// Search's Overview <-> single-group switches keep shared-element glide
+// (switchOut, switchIn, switchGlide) so hits present in both views move into
+// place rather than dissolving. hero.go also shares switchOut/switchIn for
+// resting metadata swaps.
+const switchCrossfade = 160 * time.Millisecond
+
 var (
 	switchOut   = ui.Animation{Duration: 90 * time.Millisecond, Ease: ui.EaseOut}
 	switchIn    = ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut, Delay: 55 * time.Millisecond}
 	switchGlide = segmentSlide
-	// switchSettle is how long after a switch what comes in is still
-	// given switchIn: past it, the screen's parts go out with switchOut
-	// at the next switch.
+	// switchSettle is how long after an Overview <-> group switch what comes
+	// in is still given switchIn: past it, parts go out with switchOut at the
+	// next switch.
 	switchSettle = segmentSlide.Spring.Duration + 100*time.Millisecond
 )
+
+// crossfadeAlphas reports whether a live-underlay crossfade started at at is
+// still active, returning the incoming (top) and outgoing (underlay) alphas.
+// While active it requests the next display frame via c.AnimationFrame() so
+// high-refresh displays animate smoothly; ReduceMotion and disabled PageMotion
+// swap immediately.
+func (a *App) crossfadeAlphas(c *ui.Context, at time.Time) (active bool, inAlpha, outAlpha float32) {
+	if !a.PageMotion || c.Preferences().ReduceMotion || at.IsZero() {
+		return false, 1, 0
+	}
+	since := c.Now().Sub(at)
+	if since < 0 || since >= switchCrossfade {
+		return false, 1, 0
+	}
+	p := float32(since) / float32(switchCrossfade)
+	inAlpha = 1 - (1-p)*(1-p)*(1-p)
+	outAlpha = 1 - p*p
+	c.AnimationFrame()
+	return true, inAlpha, outAlpha
+}
 
 // switching reports whether a switch made at at is still under way, and
 // asks for the frame that ends it, which records what goes out next.
@@ -34,23 +59,6 @@ func switching(c *ui.Context, at time.Time) bool {
 	}
 	c.After(switchSettle - since)
 	return true
-}
-
-// switchMotion is the Transition of el, what a switch made at at shows as
-// a whole, keyed by the choice and the state it is in: the Library's list
-// of a kind, the queue's list of a filter, or what stands for either while
-// there is none. Only el's first frame is given switchIn, which it enters
-// with: one chosen again before the switch settles goes out with
-// switchOut. Outside a switch, what comes shows at once. It is none
-// without page motion.
-func (a *App) switchMotion(c *ui.Context, el ui.Element, at time.Time) ui.ElementTransition {
-	switch {
-	case !a.PageMotion:
-		return ui.ElementTransition{}
-	case switching(c, at) && fresh(el):
-		return ui.ElementTransition{Animation: &switchIn, Enter: &fadeOut, Exit: &fadeOut}
-	}
-	return ui.ElementTransition{Animation: &switchOut, Exit: &fadeOut}
 }
 
 // fresh reports whether el is new in this frame: no frame before laid it

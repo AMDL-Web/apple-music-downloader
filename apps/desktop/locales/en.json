@@ -620,12 +620,12 @@
   "artistShelfLive": "Live",
   "artistShelfCompilations": "Compilations",
   "artistShelfAppearsOn": "Appears On",
-  "artistDownloadAlbums": "Download albums",
-  "artistDownloadSingles": "Download singles & EPs",
-  "artistDownloadLive": "Download live",
-  "artistDownloadCompilations": "Download compilations",
-  "artistDownloadAppearsOn": "Download appears on",
-  "artistDownloadAll": "Download all",
+  "artistDownloadAlbums": "Download Albums",
+  "artistDownloadSingles": "Download Singles & EPs",
+  "artistDownloadLive": "Download Live",
+  "artistDownloadCompilations": "Download Compilations",
+  "artistDownloadAppearsOn": "Download Appears On",
+  "artistDownloadAll": "Download All",
   "artistConfirmCountTitle": "Download {items} by {name}?",
   "@artistConfirmCountTitle": {
     "placeholders": {
