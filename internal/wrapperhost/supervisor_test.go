@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"amdl/internal/client"
+	"amdl/internal/sysproc"
 	"amdl/internal/wrapper"
 )
 
@@ -263,7 +264,7 @@ func fakeQEMUExe(t *testing.T, mode string) string {
 		env += " AMDL_FAKE_QEMU_MODE=" + mode
 	}
 	script := "#!/bin/sh\n" + env + " exec '" + strings.ReplaceAll(exe, "'", `'\''`) + "' \"$@\"\n"
-	if err := os.WriteFile(p, []byte(script), 0o700); err != nil {
+	if err := sysproc.WriteExecutableFile(p, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return p

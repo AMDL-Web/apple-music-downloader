@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"amdl/internal/sysproc"
 )
 
 // The fake candidate is this test binary run as "amdl serve --local": a server
@@ -100,7 +102,7 @@ func runGate(t *testing.T, mode string) (string, error) {
 		t.Fatal(err)
 	}
 	cand := filepath.Join(dir, "amdl")
-	if err := os.WriteFile(cand, []byte("#!/bin/sh\nexec '"+self+"' \"$@\"\n"), 0o755); err != nil {
+	if err := sysproc.WriteExecutableFile(cand, []byte("#!/bin/sh\nexec '"+self+"' \"$@\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	home := filepath.Join(dir, "home")

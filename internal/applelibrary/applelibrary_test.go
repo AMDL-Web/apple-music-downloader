@@ -439,3 +439,48 @@ func isUnavailable(err error, reason string) bool {
 	var u UnavailableError
 	return errors.As(err, &u) && u.Reason == reason
 }
+
+// Refresh racing with Run shutdown must not spawn a new engine loop after
+// Run returns (which would touch the store after shutdown closes it).
+func TestSetRefreshAfterRunStopSpawnsNoLoop(t *testing.T) {
+	t.Parallel()
+	_, apple, store := newEngine(t, "")
+	var listMu sync.Mutex
+	accts := []domain.Account{{ID: "us", Region: "us", Position: 0, AppleLibrary: true, State: domain.AccountActive}}
+	list := accountsFunc(func(context.Context) ([]domain.Account, error) {
+		listMu.Lock()
+		defer listMu.Unlock()
+		return append([]domain.Account(nil), accts...), nil
+	})
+	tokens := usertoken.NewReading(func(string) (string, error) { return "", nil })
+	set := NewSet(config.NewStore(config.Default()), tokens, apple, store, list, slog.Default())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		set.Run(ctx)
+		close(done)
+	}()
+	cancel()
+	<-done
+
+	listMu.Lock()
+	accts = append(accts, domain.Account{ID: "jp", Region: "jp", Position: 1, AppleLibrary: true, State: domain.AccountActive})
+	listMu.Unlock()
+	set.Refresh(context.Background())
+
+	set.mu.Lock()
+	defer set.mu.Unlock()
+	if set.run != nil {
+		t.Fatal("set.run was not cleared on shutdown")
+	}
+	for id, e := range set.engines {
+		if e.stop != nil {
+			t.Fatalf("engine %s still has an active loop after shutdown", id)
+		}
+	}
+}
+
+type accountsFunc func(context.Context) ([]domain.Account, error)
+
+func (f accountsFunc) List(ctx context.Context) ([]domain.Account, error) { return f(ctx) }

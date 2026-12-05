@@ -269,6 +269,15 @@ func (p *Provider) RunEndpoint(ctx context.Context) {
 	}
 	p.mu.Unlock()
 	<-ctx.Done()
+	// Clear p.run under lock before waiting so a concurrent SetAccounts cannot
+	// start a new fetch loop while or after loops.Wait runs.
+	p.mu.Lock()
+	p.run = nil
+	for id, stop := range p.stops {
+		stop()
+		delete(p.stops, id)
+	}
+	p.mu.Unlock()
 	p.loops.Wait()
 }
 

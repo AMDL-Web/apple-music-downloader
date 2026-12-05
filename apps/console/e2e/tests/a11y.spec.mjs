@@ -41,6 +41,9 @@ for (const scheme of ['light', 'dark']) {
       await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
       await open(page, hash);
       await expect(ready(page)).toBeVisible();
+      // Wait for any held/pending page or section (including Overview behind
+      // the Job drawer) to settle before running a one-shot axe scan.
+      await expect(page.locator('.page[data-held], .page[data-pending], .settings-section[data-held], .page-view.is-pending')).toHaveCount(0);
 
       const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'best-practice']).analyze();
       await testInfo.attach('axe-violations.json', { body: JSON.stringify(results.violations, null, 2), contentType: 'application/json' });
