@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -699,5 +700,523 @@ func TestSegmentedDownloadCancellationReleasesResources(t *testing.T) {
 			t.Fatalf("extraConns permit %d was not released after cancel", i)
 		}
 		defer rel()
+	}
+}
+
+func fastTestHedgePolicy() hedgePolicy {
+	return hedgePolicy{
+		minAge:         80 * time.Millisecond,
+		rateWindow:     60 * time.Millisecond,
+		minRemaining:   16 * 1024,
+		slowRatio:      0.20,
+		minETA:         80 * time.Millisecond,
+		etaMultiplier:  2.0,
+		pollInterval:   15 * time.Millisecond,
+		silentGap:      120 * time.Millisecond,
+		trickleWindow:  140 * time.Millisecond,
+		trickleMinRate: 16 * 1024,
+	}
+}
+
+func TestSegmentedDownloadHedgesSlowTailChunkSubRange(t *testing.T) {
+	payload := deterministicPayload(1024*1024 + 511)
+	const chunkSize = 128 * 1024
+	const etag = `"tail-hedge-v1"`
+	// Make chunk 7 (a 128 KiB tail chunk) stall in slow-drip mode after
+	// delivering its first 64 KiB.
+	tailChunkStart := int64(7 * chunkSize)
+
+	var (
+		mu              sync.Mutex
+		tailRangeStarts []int64
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("ETag", etag)
+		rh := r.Header.Get("Range")
+		if rh == "" {
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			w.WriteHeader(http.StatusOK)
+			// Slight delay on primary so workers claim chunks 1..7 immediately.
+			for off := 0; off < len(payload); off += 32 * 1024 {
+				end := min(off+32*1024, len(payload))
+				if _, err := w.Write(payload[off:end]); err != nil {
+					return
+				}
+				w.(http.Flusher).Flush()
+				select {
+				case <-time.After(3 * time.Millisecond):
+				case <-r.Context().Done():
+					return
+				}
+			}
+			return
+		}
+		start, end, ok := parseTestRangeHeader(rh, int64(len(payload)))
+		if !ok {
+			http.Error(w, "bad range", http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		part := payload[start : end+1]
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+		w.Header().Set("Content-Length", strconv.Itoa(len(part)))
+		w.WriteHeader(http.StatusPartialContent)
+
+		if start >= tailChunkStart {
+			mu.Lock()
+			tailRangeStarts = append(tailRangeStarts, start)
+			mu.Unlock()
+		}
+		// Original request for chunk 7 delivers 64 KiB fast, then drips 1 KiB
+		// every 45ms so the 5s stall watchdog would never fire.
+		if start == tailChunkStart {
+			first := min(64*1024, len(part))
+			if _, err := w.Write(part[:first]); err != nil {
+				return
+			}
+			w.(http.Flusher).Flush()
+			for off := first; off < len(part); off += 1024 {
+				e := min(off+1024, len(part))
+				select {
+				case <-time.After(45 * time.Millisecond):
+				case <-r.Context().Done():
+					return
+				}
+				if _, err := w.Write(part[off:e]); err != nil {
+					return
+				}
+				w.(http.Flusher).Flush()
+			}
+			return
+		}
+		// All other chunks and the sub-range hedge complete at full speed.
+		_, _ = w.Write(part)
+	}))
+	defer server.Close()
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	pool := &segmentPool{
+		extraConns: limits.NewSemaphore(4),
+		hedgeConns: limits.NewSemaphore(2),
+		memBudget:  newByteBudget(2 << 20),
+	}
+	cfg := &segmentConfig{
+		perTrack:   4,
+		minBytes:   256 * 1024,
+		chunkBytes: chunkSize,
+		pool:       pool,
+		hedge:      fastTestHedgePolicy(),
+		logger:     logger,
+	}
+
+	started := time.Now()
+	path, err := downloadToCheckpointWithSegments(
+		context.Background(), server.Client(), server.URL, t.TempDir(), testResumeOwner, "tail-hedge.m4a",
+		5*time.Second, cfg, nil,
+	)
+	elapsed := time.Since(started)
+	if err != nil {
+		t.Fatalf("tail-hedged download failed: %v", err)
+	}
+	assertFileBytes(t, path, payload)
+
+	// Without hedging, dripping 64 KiB at 1 KiB/45ms would take ~2.9s.
+	if elapsed > 1500*time.Millisecond {
+		t.Fatalf("tail-hedged download took %v, expected prompt hedge rescue", elapsed)
+	}
+	mu.Lock()
+	gotStarts := append([]int64(nil), tailRangeStarts...)
+	mu.Unlock()
+	foundSubRange := false
+	for _, s := range gotStarts {
+		if s > tailChunkStart {
+			foundSubRange = true
+			break
+		}
+	}
+	if !foundSubRange {
+		t.Fatalf("tail chunk range starts = %v, want a sub-range hedge with start > %d", gotStarts, tailChunkStart)
+	}
+	logs := logBuf.String()
+	if !strings.Contains(logs, "segmented transfer summary") || !strings.Contains(logs, "hedges_won=1") {
+		t.Fatalf("debug logs missing expected hedge summary:\n%s", logs)
+	}
+	for i := range 2 {
+		rel, ok := pool.hedgeConns.TryAcquire()
+		if !ok {
+			t.Fatalf("hedgeConns permit %d leaked", i)
+		}
+		defer rel()
+	}
+}
+
+func TestSegmentedDownloadHedgesSlowPrimaryChunk0(t *testing.T) {
+	payload := deterministicPayload(512 * 1024)
+	const chunkSize = 128 * 1024
+	const etag = `"chunk0-hedge"`
+
+	var (
+		mu            sync.Mutex
+		chunk0SubReqs []int64
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("ETag", etag)
+		rh := r.Header.Get("Range")
+		if rh == "" {
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			w.WriteHeader(http.StatusOK)
+			// Deliver 32 KiB of Chunk 0, then stall in slow-drip so workers finish
+			// chunks 1..3 and sit in ready while Chunk 0 pins head-of-line.
+			if _, err := w.Write(payload[:32*1024]); err != nil {
+				return
+			}
+			w.(http.Flusher).Flush()
+			for off := 32 * 1024; off < len(payload); off += 512 {
+				e := min(off+512, len(payload))
+				select {
+				case <-time.After(40 * time.Millisecond):
+				case <-r.Context().Done():
+					return
+				}
+				if _, err := w.Write(payload[off:e]); err != nil {
+					return
+				}
+				w.(http.Flusher).Flush()
+			}
+			return
+		}
+		start, end, ok := parseTestRangeHeader(rh, int64(len(payload)))
+		if !ok {
+			http.Error(w, "bad range", http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		if start < chunkSize {
+			mu.Lock()
+			chunk0SubReqs = append(chunk0SubReqs, start)
+			mu.Unlock()
+		}
+		part := payload[start : end+1]
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+		w.Header().Set("Content-Length", strconv.Itoa(len(part)))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(part)
+	}))
+	defer server.Close()
+
+	pool := &segmentPool{
+		extraConns: limits.NewSemaphore(4),
+		hedgeConns: limits.NewSemaphore(2),
+		memBudget:  newByteBudget(1 << 20),
+	}
+	cfg := &segmentConfig{
+		perTrack:   4,
+		minBytes:   256 * 1024,
+		chunkBytes: chunkSize,
+		pool:       pool,
+		hedge:      fastTestHedgePolicy(),
+	}
+
+	started := time.Now()
+	path, err := downloadToCheckpointWithSegments(
+		context.Background(), server.Client(), server.URL, t.TempDir(), testResumeOwner, "chunk0-hedge.m4a",
+		5*time.Second, cfg, nil,
+	)
+	elapsed := time.Since(started)
+	if err != nil {
+		t.Fatalf("chunk0-hedged download failed: %v", err)
+	}
+	assertFileBytes(t, path, payload)
+	if elapsed > 1500*time.Millisecond {
+		t.Fatalf("chunk0-hedged download took %v, expected prompt rescue", elapsed)
+	}
+	mu.Lock()
+	got := append([]int64(nil), chunk0SubReqs...)
+	mu.Unlock()
+	if len(got) != 1 || got[0] < 32*1024 || got[0] >= chunkSize {
+		t.Fatalf("chunk0 sub-range hedge starts = %v, want single sub-range in [32KiB, 128KiB)", got)
+	}
+	pool.memBudget.mu.Lock()
+	avail, maxCap := pool.memBudget.avail, pool.memBudget.maxCap
+	pool.memBudget.mu.Unlock()
+	if avail != maxCap {
+		t.Fatalf("memBudget leaked: avail=%d want %d", avail, maxCap)
+	}
+}
+
+func TestSegmentedDownloadUniformSlowNetworkAvoidsFalseHedges(t *testing.T) {
+	payload := deterministicPayload(512 * 1024)
+	const chunkSize = 128 * 1024
+	const etag = `"uniform-slow"`
+
+	var rangeReqs atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("ETag", etag)
+		rh := r.Header.Get("Range")
+		var part []byte
+		if rh == "" {
+			part = payload
+			w.Header().Set("Content-Length", strconv.Itoa(len(part)))
+			w.WriteHeader(http.StatusOK)
+		} else {
+			rangeReqs.Add(1)
+			start, end, ok := parseTestRangeHeader(rh, int64(len(payload)))
+			if !ok {
+				http.Error(w, "bad range", http.StatusRequestedRangeNotSatisfiable)
+				return
+			}
+			part = payload[start : end+1]
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+			w.Header().Set("Content-Length", strconv.Itoa(len(part)))
+			w.WriteHeader(http.StatusPartialContent)
+		}
+		// Every stream delivers uniformly at ~32 KiB / 40ms (~800 KiB/s): well
+		// above the 16 KiB/s trickle floor, and identical across all chunks so
+		// the relative straggler channel must not fire.
+		for off := 0; off < len(part); off += 32 * 1024 {
+			e := min(off+32*1024, len(part))
+			if _, err := w.Write(part[off:e]); err != nil {
+				return
+			}
+			w.(http.Flusher).Flush()
+			select {
+			case <-time.After(40 * time.Millisecond):
+			case <-r.Context().Done():
+				return
+			}
+		}
+	}))
+	defer server.Close()
+
+	cfg := &segmentConfig{
+		perTrack:   4,
+		minBytes:   256 * 1024,
+		chunkBytes: chunkSize,
+		pool:       newSegmentPool(2),
+		hedge:      fastTestHedgePolicy(),
+	}
+	path, err := downloadToCheckpointWithSegments(
+		context.Background(), server.Client(), server.URL, t.TempDir(), testResumeOwner, "slow-uniform.m4a",
+		5*time.Second, cfg, nil,
+	)
+	if err != nil {
+		t.Fatalf("uniform slow download failed: %v", err)
+	}
+	assertFileBytes(t, path, payload)
+	// 4 chunks total: primary reads chunk 0, workers read chunks 1..3 -> 3 Range requests, 0 hedges.
+	if got := rangeReqs.Load(); got != 3 {
+		t.Fatalf("range requests = %d, want 3 (zero false hedges on uniform slow network)", got)
+	}
+}
+
+func TestSegmentedDownloadSuppressesHedgeAfter429(t *testing.T) {
+	payload := deterministicPayload(512 * 1024)
+	const chunkSize = 128 * 1024
+	const etag = `"suppress-429"`
+
+	var chunk1Hit atomic.Int32
+	var chunk3Reqs atomic.Int32
+	chunk1Done429 := make(chan struct{})
+	var once429 sync.Once
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("ETag", etag)
+		rh := r.Header.Get("Range")
+		if rh == "" {
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			w.WriteHeader(http.StatusOK)
+			for off := 0; off < len(payload); off += 32 * 1024 {
+				e := min(off+32*1024, len(payload))
+				if _, err := w.Write(payload[off:e]); err != nil {
+					return
+				}
+				w.(http.Flusher).Flush()
+				select {
+				case <-time.After(10 * time.Millisecond):
+				case <-r.Context().Done():
+					return
+				}
+			}
+			return
+		}
+		start, end, ok := parseTestRangeHeader(rh, int64(len(payload)))
+		if !ok {
+			http.Error(w, "bad range", http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		if start == chunkSize && chunk1Hit.Add(1) == 1 {
+			w.Header().Set("Retry-After", "0")
+			http.Error(w, "rate limited", http.StatusTooManyRequests)
+			once429.Do(func() { close(chunk1Done429) })
+			return
+		}
+		part := payload[start : end+1]
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+		w.Header().Set("Content-Length", strconv.Itoa(len(part)))
+		w.WriteHeader(http.StatusPartialContent)
+		if start >= 3*chunkSize {
+			chunk3Reqs.Add(1)
+			// Wait for chunk 1's 429 to register suppression, then pause past
+			// fastTestHedgePolicy's silentGap (120ms); hedge must stay suppressed.
+			select {
+			case <-chunk1Done429:
+			case <-r.Context().Done():
+				return
+			}
+			select {
+			case <-time.After(220 * time.Millisecond):
+			case <-r.Context().Done():
+				return
+			}
+		}
+		_, _ = w.Write(part)
+	}))
+	defer server.Close()
+
+	cfg := &segmentConfig{
+		perTrack:   4,
+		minBytes:   256 * 1024,
+		chunkBytes: chunkSize,
+		pool:       newSegmentPool(2),
+		hedge:      fastTestHedgePolicy(),
+	}
+	path, err := downloadToCheckpointWithSegments(
+		context.Background(), server.Client(), server.URL, t.TempDir(), testResumeOwner, "suppress-429.m4a",
+		5*time.Second, cfg, nil,
+	)
+	if err != nil {
+		t.Fatalf("download failed: %v", err)
+	}
+	assertFileBytes(t, path, payload)
+	if chunk1Hit.Load() < 2 {
+		t.Fatalf("chunk 1 hits = %d, want >= 2 (429 + retry)", chunk1Hit.Load())
+	}
+	if got := chunk3Reqs.Load(); got != 1 {
+		t.Fatalf("chunk 3 requests = %d, want 1 (hedge suppressed after 429)", got)
+	}
+}
+
+func TestSegmentedDownloadNonDestructiveWhenHedgeFails(t *testing.T) {
+	payload := deterministicPayload(512 * 1024)
+	const chunkSize = 128 * 1024
+	const etag = `"non-destructive-hedge"`
+	const tailStart = int64(3 * chunkSize)
+
+	var hedgeHit atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("ETag", etag)
+		rh := r.Header.Get("Range")
+		if rh == "" {
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			w.WriteHeader(http.StatusOK)
+			for off := 0; off < len(payload); off += 32 * 1024 {
+				e := min(off+32*1024, len(payload))
+				if _, err := w.Write(payload[off:e]); err != nil {
+					return
+				}
+				w.(http.Flusher).Flush()
+				select {
+				case <-time.After(4 * time.Millisecond):
+				case <-r.Context().Done():
+					return
+				}
+			}
+			return
+		}
+		start, end, ok := parseTestRangeHeader(rh, int64(len(payload)))
+		if !ok {
+			http.Error(w, "bad range", http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		// Any sub-range hedge for chunk 3 fails with 503; the original slow
+		// stream must remain undisturbed and finish the chunk cleanly.
+		if start > tailStart {
+			hedgeHit.Add(1)
+			http.Error(w, "edge busy", http.StatusServiceUnavailable)
+			return
+		}
+		part := payload[start : end+1]
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+		w.Header().Set("Content-Length", strconv.Itoa(len(part)))
+		w.WriteHeader(http.StatusPartialContent)
+		if start == tailStart {
+			if _, err := w.Write(part[:32*1024]); err != nil {
+				return
+			}
+			w.(http.Flusher).Flush()
+			// Pause long enough for the hedge to fire and fail, then finish.
+			select {
+			case <-time.After(220 * time.Millisecond):
+			case <-r.Context().Done():
+				return
+			}
+			_, _ = w.Write(part[32*1024:])
+			return
+		}
+		_, _ = w.Write(part)
+	}))
+	defer server.Close()
+
+	cfg := &segmentConfig{
+		perTrack:   4,
+		minBytes:   256 * 1024,
+		chunkBytes: chunkSize,
+		pool:       newSegmentPool(2),
+		hedge:      fastTestHedgePolicy(),
+	}
+	path, err := downloadToCheckpointWithSegments(
+		context.Background(), server.Client(), server.URL, t.TempDir(), testResumeOwner, "nondestructive.m4a",
+		5*time.Second, cfg, nil,
+	)
+	if err != nil {
+		t.Fatalf("download failed when hedge returned 503: %v", err)
+	}
+	assertFileBytes(t, path, payload)
+	if hedgeHit.Load() != 1 {
+		t.Fatalf("hedge hits = %d, want 1", hedgeHit.Load())
+	}
+}
+
+func TestSegmentProgressTrackerSerializesConcurrentCallbacks(t *testing.T) {
+	const (
+		numChunks = 8
+		chunkLen  = 64 * 1024
+		total     = numChunks * chunkLen
+	)
+	// Deliberately unsynchronized state inside report (matching trackRun.stageSetter
+	// and progressGate, which are single-writer by design). Running under -race
+	// fails immediately if segmentProgressTracker invokes report concurrently.
+	var (
+		lastDone int64
+		calls    int
+	)
+	tracker := newSegmentProgressTracker(0, total, numChunks, func(done, gotTotal int64) {
+		if gotTotal != total {
+			t.Errorf("total = %d, want %d", gotTotal, total)
+		}
+		if done < lastDone {
+			t.Errorf("progress regressed: %d < %d", done, lastDone)
+		}
+		lastDone = done
+		calls++
+	})
+
+	var wg sync.WaitGroup
+	for idx := range numChunks {
+		wg.Add(1)
+		go func(chunkIdx int) {
+			defer wg.Done()
+			for n := int64(1024); n <= chunkLen; n += 1024 {
+				tracker.advance(chunkIdx, n)
+			}
+		}(idx)
+	}
+	wg.Wait()
+	if lastDone != total || calls == 0 {
+		t.Fatalf("final progress = (%d/%d, calls=%d), want complete", lastDone, total, calls)
 	}
 }

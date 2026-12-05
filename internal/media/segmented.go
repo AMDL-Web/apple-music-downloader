@@ -5,11 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/rand/v2"
 	"net/http"
+	"net/http/httptrace"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"amdl/internal/limits"
@@ -47,13 +51,52 @@ const (
 	// maxSegmentStallTimeout caps a single chunk's stall watchdog so a stalled
 	// CDN edge is rotated promptly rather than waiting a full whole-track stall.
 	maxSegmentStallTimeout = 30 * time.Second
+
+	// defaultMaxGlobalHedges caps process-wide concurrent speculative tail-hedge
+	// requests so slow links running many parallel tracks never cause a
+	// connection storm.
+	defaultMaxGlobalHedges = 4
+
+	// Adaptive non-destructive tail-hedging defaults:
+	// Channel 1 (relative straggler): compares a chunk's recent throughput
+	// against completed sibling chunks on the same track, avoiding false
+	// triggers on uniformly slow networks.
+	defaultHedgeMinAge        = 4 * time.Second
+	defaultHedgeRateWindow    = 3 * time.Second
+	defaultHedgeMinRemaining  = 256 << 10 // 256 KiB
+	defaultHedgeSlowRatio     = 0.15
+	defaultHedgeMinETA        = 4 * time.Second
+	defaultHedgeETAMultiplier = 3.0
+	defaultHedgePollInterval  = 500 * time.Millisecond
+
+	// Channel 2 (tail / head-of-line safety net): covers tracks with no
+	// completed sibling baseline yet (e.g. Chunk 0 or a simultaneous batch pause)
+	// once the chunk is either at the track tail or blocking ready chunks in
+	// memory.
+	defaultHedgeSilentGap      = 5 * time.Second
+	defaultHedgeTrickleWindow  = 6 * time.Second
+	defaultHedgeTrickleMinRate = 16 << 10 // 16 KiB/s
+)
+
+var (
+	// errHedgeSuperseded cancels the original stream once a speculative hedge
+	// finishes the remaining bytes first. It intentionally does not wrap
+	// errTransferStalled so mediaTransport treats it as a caller cancel rather
+	// than deprioritizing a potentially healthy edge IP on a single transient
+	// slowdown.
+	errHedgeSuperseded = errors.New("segment superseded by hedged request")
+	// errHedgeCanceled cancels a speculative hedge when the original stream
+	// finishes first or the transfer stops.
+	errHedgeCanceled = errors.New("hedged request canceled")
 )
 
 // segmentPool holds process-wide backpressure limits shared across every
 // segmented track transfer: extra Range connections beyond each track's primary
-// connection and total out-of-order memory buffer bytes.
+// connection, speculative hedge connections, and total out-of-order memory
+// buffer bytes.
 type segmentPool struct {
 	extraConns *limits.Semaphore
+	hedgeConns *limits.Semaphore
 	memBudget  *byteBudget
 }
 
@@ -64,8 +107,62 @@ func newSegmentPool(maxParallel int) *segmentPool {
 	extra := min(max(maxParallel*2, defaultPerTrackSegments-1), defaultMaxGlobalExtraConns)
 	return &segmentPool{
 		extraConns: limits.NewSemaphore(extra),
+		hedgeConns: limits.NewSemaphore(defaultMaxGlobalHedges),
 		memBudget:  newByteBudget(defaultGlobalSegmentBudget),
 	}
+}
+
+// hedgePolicy configures non-destructive tail hedging. Zero fields fall back
+// to the production defaults unless disabled is true.
+type hedgePolicy struct {
+	disabled       bool
+	minAge         time.Duration
+	rateWindow     time.Duration
+	minRemaining   int64
+	slowRatio      float64
+	minETA         time.Duration
+	etaMultiplier  float64
+	pollInterval   time.Duration
+	silentGap      time.Duration
+	trickleWindow  time.Duration
+	trickleMinRate float64
+}
+
+func (p hedgePolicy) withDefaults() hedgePolicy {
+	if p.disabled {
+		return p
+	}
+	if p.minAge <= 0 {
+		p.minAge = defaultHedgeMinAge
+	}
+	if p.rateWindow <= 0 {
+		p.rateWindow = defaultHedgeRateWindow
+	}
+	if p.minRemaining <= 0 {
+		p.minRemaining = defaultHedgeMinRemaining
+	}
+	if p.slowRatio <= 0 {
+		p.slowRatio = defaultHedgeSlowRatio
+	}
+	if p.minETA <= 0 {
+		p.minETA = defaultHedgeMinETA
+	}
+	if p.etaMultiplier <= 0 {
+		p.etaMultiplier = defaultHedgeETAMultiplier
+	}
+	if p.pollInterval <= 0 {
+		p.pollInterval = defaultHedgePollInterval
+	}
+	if p.silentGap <= 0 {
+		p.silentGap = defaultHedgeSilentGap
+	}
+	if p.trickleWindow <= 0 {
+		p.trickleWindow = defaultHedgeTrickleWindow
+	}
+	if p.trickleMinRate <= 0 {
+		p.trickleMinRate = defaultHedgeTrickleMinRate
+	}
+	return p
 }
 
 // segmentConfig controls single-track concurrent Range downloading. A nil
@@ -75,6 +172,8 @@ type segmentConfig struct {
 	minBytes   int64
 	chunkBytes int64 // 0 selects chunk size adaptively by remaining bytes
 	pool       *segmentPool
+	hedge      hedgePolicy
+	logger     *slog.Logger
 }
 
 func defaultSegmentConfig(pool *segmentPool) *segmentConfig {
@@ -252,8 +351,11 @@ func (t *rangeTransfer) shouldSegment(resp *http.Response, offset, total, rangeE
 
 // segmentProgressTracker aggregates monotonic download progress across
 // concurrent chunk readers without regressing on per-chunk retries.
+// reportMu serializes invocations of report (trackRun.stageSetter / progressGate
+// are single-writer by design) while keeping mu free during callback I/O.
 type segmentProgressTracker struct {
 	mu       sync.Mutex
+	reportMu sync.Mutex
 	done     int64
 	total    int64
 	perChunk []int64
@@ -274,16 +376,212 @@ func (p *segmentProgressTracker) advance(idx int, chunkBytes int64) {
 		return
 	}
 	p.mu.Lock()
-	if chunkBytes > p.perChunk[idx] {
-		delta := chunkBytes - p.perChunk[idx]
-		p.perChunk[idx] = chunkBytes
-		p.done = min(p.done+delta, p.total)
-		done := p.done
+	if chunkBytes <= p.perChunk[idx] {
 		p.mu.Unlock()
-		p.report(done, p.total)
 		return
 	}
+	delta := chunkBytes - p.perChunk[idx]
+	p.perChunk[idx] = chunkBytes
+	p.done = min(p.done+delta, p.total)
 	p.mu.Unlock()
+
+	p.reportMu.Lock()
+	p.mu.Lock()
+	done := p.done
+	p.mu.Unlock()
+	p.report(done, p.total)
+	p.reportMu.Unlock()
+}
+
+type segmentTransferStats struct {
+	mu              sync.Mutex
+	chunkRates      []float64
+	chunkDurations  []time.Duration
+	slowestChunkIdx int
+	slowestChunkDur time.Duration
+	chunkRetries    int
+	hedgesStarted   int
+	hedgesWon       int
+	hedgesFailed    int
+	peerIPs         []string
+	peerIPSeen      map[string]struct{}
+}
+
+func newSegmentTransferStats() *segmentTransferStats {
+	return &segmentTransferStats{
+		slowestChunkIdx: -1,
+		peerIPSeen:      make(map[string]struct{}),
+	}
+}
+
+func (s *segmentTransferStats) recordChunkDone(idx int, size int64, dur time.Duration, hedged bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if dur > s.slowestChunkDur || s.slowestChunkIdx < 0 {
+		s.slowestChunkDur = dur
+		s.slowestChunkIdx = idx
+	}
+	if !hedged && size > 0 && dur > 0 {
+		s.chunkRates = append(s.chunkRates, float64(size)/dur.Seconds())
+		s.chunkDurations = append(s.chunkDurations, dur)
+	}
+	s.mu.Unlock()
+}
+
+func (s *segmentTransferStats) baseline() (medianRate float64, medianDur time.Duration, ok bool) {
+	if s == nil {
+		return 0, 0, false
+	}
+	s.mu.Lock()
+	n := len(s.chunkRates)
+	if n == 0 {
+		s.mu.Unlock()
+		return 0, 0, false
+	}
+	rates := append([]float64(nil), s.chunkRates...)
+	durs := append([]time.Duration(nil), s.chunkDurations...)
+	s.mu.Unlock()
+
+	slices.Sort(rates)
+	slices.Sort(durs)
+	return rates[n/2], durs[n/2], true
+}
+
+func (s *segmentTransferStats) recordRetry() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.chunkRetries++
+	s.mu.Unlock()
+}
+
+func (s *segmentTransferStats) recordHedgeStarted() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.hedgesStarted++
+	s.mu.Unlock()
+}
+
+func (s *segmentTransferStats) recordHedgeWon() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.hedgesWon++
+	s.mu.Unlock()
+}
+
+func (s *segmentTransferStats) recordHedgeFailed() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.hedgesFailed++
+	s.mu.Unlock()
+}
+
+func (s *segmentTransferStats) recordPeerIP(ip string) {
+	if s == nil {
+		return
+	}
+	ip = normalizeIPString(ip)
+	if ip == "" {
+		return
+	}
+	s.mu.Lock()
+	if _, exists := s.peerIPSeen[ip]; !exists && len(s.peerIPs) < 16 {
+		s.peerIPSeen[ip] = struct{}{}
+		s.peerIPs = append(s.peerIPs, ip)
+	}
+	s.mu.Unlock()
+}
+
+type rateSample struct {
+	at    time.Time
+	bytes int64
+}
+
+func rateOverWindow(samples []rateSample, now time.Time, window time.Duration, curBytes int64) (float64, bool) {
+	for i := len(samples) - 1; i >= 0; i-- {
+		dt := now.Sub(samples[i].at)
+		if dt >= window {
+			delta := curBytes - samples[i].bytes
+			if delta < 0 {
+				delta = 0
+			}
+			return float64(delta) / dt.Seconds(), true
+		}
+	}
+	return 0, false
+}
+
+func shouldTriggerHedge(
+	policy hedgePolicy,
+	stats *segmentTransferStats,
+	samples []rateSample,
+	now, startedAt, lastData time.Time,
+	got, want int64,
+	isTailOrHead func() bool,
+) bool {
+	if policy.disabled || want <= 0 || got >= want {
+		return false
+	}
+	rem := want - got
+	age := now.Sub(startedAt)
+
+	// Channel 1: relative straggler compared to completed sibling chunks on
+	// this track. Never fires when every stream is running at a similar speed
+	// on a genuinely slow network.
+	if age >= policy.minAge && rem >= policy.minRemaining {
+		if refRate, refDur, ok := stats.baseline(); ok && refRate > 0 {
+			if winRate, haveWin := rateOverWindow(samples, now, policy.rateWindow, got); haveWin {
+				if winRate < refRate*policy.slowRatio {
+					minETA := max(policy.minETA, time.Duration(float64(refDur)*policy.etaMultiplier))
+					if winRate <= 0 || float64(rem) > winRate*minETA.Seconds() {
+						return true
+					}
+				}
+			}
+		}
+	}
+
+	// Channel 2: conservative tail / head-of-line safety net when a chunk has
+	// gone silent or collapsed to extreme trickle while blocking completion or
+	// pinning out-of-order chunks in memory.
+	if isTailOrHead != nil && isTailOrHead() {
+		if now.Sub(lastData) >= policy.silentGap {
+			return true
+		}
+		if winRate, haveWin := rateOverWindow(samples, now, policy.trickleWindow, got); haveWin && winRate < policy.trickleMinRate {
+			return true
+		}
+	}
+	return false
+}
+
+type segmentHedgeEnv struct {
+	policy       hedgePolicy
+	stats        *segmentTransferStats
+	suppress     *atomic.Bool
+	acquireHedge func() (func(), bool)
+	isTailOrHead func(idx int) bool
+}
+
+type rangeFetchResult struct {
+	retryable  bool
+	retryAfter time.Duration
+	err        error
+}
+
+type hedgeFetchResult struct {
+	split int64
+	tail  []byte
+	res   rangeFetchResult
 }
 
 // segmentRejectedError signals that a concurrent Range worker observed a 200 OK
@@ -312,6 +610,7 @@ func (t *rangeTransfer) readSegmented(
 	cancelPrimary context.CancelCauseFunc,
 	primaryBody io.ReadCloser,
 	offset, total int64,
+	primaryPeerIP string,
 ) (resumable bool, err error) {
 	remaining := total - offset
 	chunkSize := t.segments.chunkSizeFor(remaining)
@@ -319,6 +618,53 @@ func (t *rangeTransfer) readSegmented(
 	if numChunks < 2 {
 		return t.readBody(primaryCtx, cancelPrimary, primaryBody, total)
 	}
+
+	segStart := time.Now()
+	stats := newSegmentTransferStats()
+	stats.recordPeerIP(primaryPeerIP)
+
+	var (
+		pool   *segmentPool
+		logger *slog.Logger
+		policy hedgePolicy
+	)
+	if t.segments != nil {
+		pool = t.segments.pool
+		logger = t.segments.logger
+		policy = t.segments.hedge.withDefaults()
+	} else {
+		policy = (hedgePolicy{}).withDefaults()
+	}
+
+	// Declared before wg.Wait defer (LIFO) so summary reads final stats after
+	// all workers and hedge goroutines have exited.
+	defer func() {
+		if logger != nil && logger.Enabled(parentCtx, slog.LevelDebug) {
+			stats.mu.Lock()
+			slowestIdx := stats.slowestChunkIdx
+			slowestMS := stats.slowestChunkDur.Milliseconds()
+			retries := stats.chunkRetries
+			hedgesStarted := stats.hedgesStarted
+			hedgesWon := stats.hedgesWon
+			hedgesFailed := stats.hedgesFailed
+			ips := append([]string(nil), stats.peerIPs...)
+			stats.mu.Unlock()
+			logger.Debug("segmented transfer summary",
+				"bytes", remaining,
+				"chunks", numChunks,
+				"chunk_bytes", chunkSize,
+				"duration_ms", time.Since(segStart).Milliseconds(),
+				"slowest_chunk_idx", slowestIdx,
+				"slowest_chunk_ms", slowestMS,
+				"chunk_retries", retries,
+				"hedges_started", hedgesStarted,
+				"hedges_won", hedgesWon,
+				"hedges_failed", hedgesFailed,
+				"peer_ips", ips,
+				"err", err,
+			)
+		}
+	}()
 
 	chunkBounds := func(idx int) (start, end int64) {
 		start = offset + int64(idx)*chunkSize
@@ -347,9 +693,25 @@ func (t *rangeTransfer) readSegmented(
 	maxWindow := max(t.segments.perTrack*2, 4)
 	progress := newSegmentProgressTracker(offset, total, numChunks, t.onProgress)
 
-	var pool *segmentPool
-	if t.segments != nil {
-		pool = t.segments.pool
+	fallbackHedgeSem := limits.NewSemaphore(defaultMaxGlobalHedges)
+	var suppressHedge atomic.Bool
+	hedgeEnv := &segmentHedgeEnv{
+		policy:   policy,
+		stats:    stats,
+		suppress: &suppressHedge,
+		acquireHedge: func() (func(), bool) {
+			if pool != nil && pool.hedgeConns != nil {
+				return pool.hedgeConns.TryAcquire()
+			}
+			return fallbackHedgeSem.TryAcquire()
+		},
+		isTailOrHead: func(idx int) bool {
+			mu.Lock()
+			tail := nextClaim >= numChunks
+			headBlocking := idx == nextWrite && len(ready) > 0
+			mu.Unlock()
+			return tail || headBlocking
+		},
 	}
 
 	fail := func(err error, isResumable bool) {
@@ -528,7 +890,8 @@ func (t *rangeTransfer) readSegmented(
 				}
 			}
 
-			data, fetchErr := t.fetchSegmentWithRetry(segCtx, start, end, total, func(n int64) {
+			chunkStart := time.Now()
+			data, hedgedWin, fetchErr := t.fetchSegmentWithRetry(segCtx, idx, start, end, total, hedgeEnv, func(n int64) {
 				progress.advance(idx, n)
 			})
 			if releaseConn != nil {
@@ -543,6 +906,7 @@ func (t *rangeTransfer) readSegmented(
 				}
 				return
 			}
+			stats.recordChunkDone(idx, expectedLen, time.Since(chunkStart), hedgedWin)
 
 			mu.Lock()
 			if fatalErr != nil {
@@ -572,13 +936,19 @@ func (t *rangeTransfer) readSegmented(
 	go runWorker(false)
 
 	// Phase 1: stream leading unclaimed chunks directly from primaryBody into
-	// t.sink without intermediate chunk buffering.
+	// t.sink without intermediate chunk buffering. Align the per-chunk stall
+	// watchdog with maxSegmentStallTimeout (30s) since Phase 1 reads bounded
+	// chunks rather than an unsegmented whole track.
+	primaryStall := t.stall
+	if primaryStall > maxSegmentStallTimeout {
+		primaryStall = maxSegmentStallTimeout
+	}
 	var stallTimer *time.Timer
 	var resetInterval time.Duration
 	var lastReset time.Time
-	if t.stall > 0 {
-		stallTimer = time.AfterFunc(t.stall, func() { cancelPrimary(errTransferStalled) })
-		resetInterval = min(t.stall/4, time.Second)
+	if primaryStall > 0 {
+		stallTimer = time.AfterFunc(primaryStall, func() { cancelPrimary(errTransferStalled) })
+		resetInterval = min(primaryStall/4, time.Second)
 		lastReset = time.Now()
 	}
 	stopPrimaryStall := func() {
@@ -593,7 +963,31 @@ func (t *rangeTransfer) readSegmented(
 	for {
 		start, end := chunkBounds(primaryIdx)
 		want := end - start + 1
+		chunkStart := time.Now()
 		var got int64
+		var written atomic.Int64
+		var lastData atomic.Int64
+		lastData.Store(chunkStart.UnixNano())
+
+		var primaryHedge *chunkHedgeHandle
+		if !policy.disabled {
+			pIdx := primaryIdx
+			primaryHedge = t.startChunkHedgeWatcher(
+				segCtx, pIdx, start, end, total, hedgeEnv,
+				&written, &lastData,
+				func() string { return primaryPeerIP },
+				func(n int64) { progress.advance(pIdx, n) },
+				func(hr hedgeFetchResult) {
+					if hr.res.err == nil {
+						cancelPrimary(errHedgeSuperseded)
+					} else if errors.As(hr.res.err, new(*segmentRejectedError)) {
+						cancelPrimary(hr.res.err)
+					}
+				},
+			)
+		}
+
+		primaryHedgedWin := false
 		for got < want {
 			toRead := int64(len(buf))
 			if rem := want - got; rem < toRead {
@@ -601,23 +995,54 @@ func (t *rangeTransfer) readSegmented(
 			}
 			n, readErr := primaryBody.Read(buf[:toRead])
 			if n > 0 {
-				if stallTimer != nil {
-					if now := time.Now(); resetInterval <= 0 || now.Sub(lastReset) >= resetInterval {
-						stallTimer.Reset(t.stall)
-						lastReset = now
-					}
+				now := time.Now()
+				if stallTimer != nil && (resetInterval <= 0 || now.Sub(lastReset) >= resetInterval) {
+					stallTimer.Reset(primaryStall)
+					lastReset = now
 				}
 				if _, wErr := t.sink.Write(buf[:n]); wErr != nil {
+					if primaryHedge != nil {
+						primaryHedge.stopAndCancel(errHedgeCanceled)
+						primaryHedge.wait()
+					}
 					stopPrimaryStall()
 					fail(wErr, false)
 					return false, wErr
 				}
 				got += int64(n)
+				written.Store(got)
+				lastData.Store(now.UnixNano())
 				progress.advance(primaryIdx, got)
 			}
 			if readErr == io.EOF {
 				reachedEOF = true
 				if got < want {
+					if primaryHedge != nil && primaryHedge.stopNoCancel() {
+						primaryHedge.wait()
+						if hr, ok := <-primaryHedge.resCh; ok {
+							if hr.res.err == nil {
+								stats.recordHedgeWon()
+								if remOff := got - hr.split; remOff < int64(len(hr.tail)) {
+									if _, wErr := t.sink.Write(hr.tail[remOff:]); wErr != nil {
+										stopPrimaryStall()
+										fail(wErr, false)
+										return false, wErr
+									}
+								}
+								got = want
+								progress.advance(primaryIdx, want)
+								primaryHedgedWin = true
+								break
+							}
+							if errors.As(hr.res.err, new(*segmentRejectedError)) {
+								stopPrimaryStall()
+								fail(hr.res.err, true)
+								return true, hr.res.err
+							}
+						}
+					} else if primaryHedge != nil {
+						primaryHedge.wait()
+					}
 					stopPrimaryStall()
 					truncErr := fmt.Errorf("download %s ended at %d of %d bytes", t.uri, offset+int64(primaryIdx)*chunkSize+got, total)
 					fail(truncErr, true)
@@ -626,9 +1051,38 @@ func (t *rangeTransfer) readSegmented(
 				break
 			}
 			if readErr != nil {
+				if primaryHedge != nil {
+					if segCtx.Err() == nil && primaryHedge.stopNoCancel() {
+						primaryHedge.wait()
+						if hr, ok := <-primaryHedge.resCh; ok {
+							if hr.res.err == nil {
+								stats.recordHedgeWon()
+								if remOff := got - hr.split; remOff < int64(len(hr.tail)) {
+									if _, wErr := t.sink.Write(hr.tail[remOff:]); wErr != nil {
+										stopPrimaryStall()
+										fail(wErr, false)
+										return false, wErr
+									}
+								}
+								got = want
+								progress.advance(primaryIdx, want)
+								primaryHedgedWin = true
+								break
+							}
+							if errors.As(hr.res.err, new(*segmentRejectedError)) {
+								stopPrimaryStall()
+								fail(hr.res.err, true)
+								return true, hr.res.err
+							}
+						}
+					} else {
+						primaryHedge.stopAndCancel(errHedgeCanceled)
+						primaryHedge.wait()
+					}
+				}
 				stopPrimaryStall()
 				if errors.Is(context.Cause(primaryCtx), errTransferStalled) {
-					stallErr := fmt.Errorf("download %s stalled: no data for %s: %w", t.uri, t.stall, errTransferStalled)
+					stallErr := fmt.Errorf("download %s stalled: no data for %s: %w", t.uri, primaryStall, errTransferStalled)
 					fail(stallErr, true)
 					return true, stallErr
 				}
@@ -646,6 +1100,12 @@ func (t *rangeTransfer) readSegmented(
 			}
 		}
 
+		if primaryHedge != nil {
+			primaryHedge.stopAndCancel(errHedgeCanceled)
+			primaryHedge.wait()
+		}
+		stats.recordChunkDone(primaryIdx, want, time.Since(chunkStart), primaryHedgedWin)
+
 		mu.Lock()
 		nextWrite = primaryIdx + 1
 		if cw, ok := budgetCancels[nextWrite]; ok {
@@ -656,7 +1116,7 @@ func (t *rangeTransfer) readSegmented(
 			primaryDone = true
 			mu.Unlock()
 			stopPrimaryStall()
-			if !reachedEOF {
+			if !reachedEOF && !primaryHedgedWin && primaryCtx.Err() == nil {
 				// Confirm EOF so HTTP/1.1 keep-alive can reuse the connection.
 				var extra [1]byte
 				if n, rErr := primaryBody.Read(extra[:]); n > 0 {
@@ -671,7 +1131,7 @@ func (t *rangeTransfer) readSegmented(
 			segCancel(nil)
 			return true, nil
 		}
-		if fatalErr == nil && !claimed[nextWrite] {
+		if fatalErr == nil && !primaryHedgedWin && primaryCtx.Err() == nil && !claimed[nextWrite] {
 			claimed[nextWrite] = true
 			if nextClaim <= nextWrite {
 				nextClaim = nextWrite + 1
@@ -732,23 +1192,209 @@ func (t *rangeTransfer) readSegmented(
 	}
 }
 
+type chunkHedgeHandle struct {
+	mu      sync.Mutex
+	stopped bool
+	started bool
+	cancel  context.CancelCauseFunc
+	stopCh  chan struct{}
+	done    chan struct{}
+	resCh   chan hedgeFetchResult
+}
+
+func (h *chunkHedgeHandle) stopAndCancel(cause error) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	if !h.stopped {
+		h.stopped = true
+		close(h.stopCh)
+	}
+	cancel := h.cancel
+	h.mu.Unlock()
+	if cancel != nil {
+		cancel(cause)
+	}
+}
+
+func (h *chunkHedgeHandle) stopNoCancel() bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	if !h.stopped {
+		h.stopped = true
+		close(h.stopCh)
+	}
+	running := h.started
+	h.mu.Unlock()
+	return running
+}
+
+func (h *chunkHedgeHandle) wait() {
+	if h == nil {
+		return
+	}
+	<-h.done
+}
+
+// startChunkHedgeWatcher monitors one active chunk transfer and launches at
+// most one non-destructive speculative Range request for the remaining bytes
+// [start+split, end] when shouldTriggerHedge fires.
+func (t *rangeTransfer) startChunkHedgeWatcher(
+	ctx context.Context,
+	idx int,
+	start, end, total int64,
+	env *segmentHedgeEnv,
+	bytesRead *atomic.Int64,
+	lastDataUnixNano *atomic.Int64,
+	origPeerIP func() string,
+	onChunkProgress func(int64),
+	onResult func(hedgeFetchResult),
+) *chunkHedgeHandle {
+	h := &chunkHedgeHandle{
+		stopCh: make(chan struct{}),
+		done:   make(chan struct{}),
+		resCh:  make(chan hedgeFetchResult, 1),
+	}
+	policy := env.policy
+	want := end - start + 1
+	startedAt := time.Now()
+	maxKeep := max(policy.rateWindow, policy.trickleWindow) + 2*policy.pollInterval
+
+	go func() {
+		defer close(h.done)
+		defer close(h.resCh)
+
+		samples := []rateSample{{at: startedAt, bytes: bytesRead.Load()}}
+		ticker := time.NewTicker(policy.pollInterval)
+		defer ticker.Stop()
+
+		var (
+			releaseHedge func()
+			split        int64
+		)
+		for {
+			select {
+			case <-h.stopCh:
+				return
+			case <-ctx.Done():
+				return
+			case now := <-ticker.C:
+				got := bytesRead.Load()
+				if got >= want {
+					return
+				}
+				samples = append(samples, rateSample{at: now, bytes: got})
+				cutoff := now.Add(-maxKeep)
+				trim := 0
+				for trim+1 < len(samples) && samples[trim+1].at.Before(cutoff) {
+					trim++
+				}
+				if trim > 0 {
+					samples = samples[trim:]
+				}
+
+				if env.suppress != nil && env.suppress.Load() {
+					continue
+				}
+				lastData := time.Unix(0, lastDataUnixNano.Load())
+				isTailOrHead := func() bool {
+					return env.isTailOrHead != nil && env.isTailOrHead(idx)
+				}
+				if !shouldTriggerHedge(policy, env.stats, samples, now, startedAt, lastData, got, want, isTailOrHead) {
+					continue
+				}
+				rel, ok := env.acquireHedge()
+				if !ok {
+					continue
+				}
+				split = bytesRead.Load()
+				if split >= want {
+					rel()
+					return
+				}
+				releaseHedge = rel
+				goto launch
+			}
+		}
+
+	launch:
+		defer releaseHedge()
+		hedgeCtx, cancelHedge := context.WithCancelCause(ctx)
+		defer cancelHedge(nil)
+
+		h.mu.Lock()
+		if h.stopped {
+			h.mu.Unlock()
+			return
+		}
+		h.started = true
+		h.cancel = cancelHedge
+		h.mu.Unlock()
+
+		env.stats.recordHedgeStarted()
+		avoidIP := ""
+		if origPeerIP != nil {
+			avoidIP = origPeerIP()
+		}
+		tail := make([]byte, want-split)
+		res := t.fetchRangeSlice(
+			withHedgeDial(hedgeCtx, avoidIP),
+			start+split, end, total, tail,
+			func(n int64) {
+				if onChunkProgress != nil {
+					onChunkProgress(split + n)
+				}
+			},
+			env.stats.recordPeerIP,
+			func() {
+				if env.suppress != nil {
+					env.suppress.Store(true)
+				}
+			},
+		)
+		if res.err != nil && hedgeCtx.Err() == nil {
+			env.stats.recordHedgeFailed()
+		}
+		hr := hedgeFetchResult{split: split, tail: tail, res: res}
+		h.resCh <- hr
+		if onResult != nil {
+			h.mu.Lock()
+			stopped := h.stopped
+			h.mu.Unlock()
+			if !stopped {
+				onResult(hr)
+			}
+		}
+	}()
+
+	return h
+}
+
 func (t *rangeTransfer) fetchSegmentWithRetry(
 	ctx context.Context,
+	idx int,
 	start, end, total int64,
+	env *segmentHedgeEnv,
 	onChunkProgress func(int64),
-) ([]byte, error) {
+) ([]byte, bool, error) {
 	var lastErr error
 	for attempt := 0; attempt <= segmentMaxRetries; attempt++ {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		data, retryable, retryAfter, err := t.fetchSegmentOnce(ctx, start, end, total, onChunkProgress)
+		if attempt > 0 && env != nil {
+			env.stats.recordRetry()
+		}
+		data, hedgedWin, retryable, retryAfter, err := t.fetchSegmentOnce(ctx, idx, start, end, total, env, onChunkProgress)
 		if err == nil {
-			return data, nil
+			return data, hedgedWin, nil
 		}
 		lastErr = err
 		if !retryable || attempt == segmentMaxRetries || ctx.Err() != nil {
-			return nil, err
+			return nil, false, err
 		}
 		delay := segmentRetryBackoff(attempt, retryAfter)
 		timer := time.NewTimer(delay)
@@ -760,11 +1406,11 @@ func (t *rangeTransfer) fetchSegmentWithRetry(
 				default:
 				}
 			}
-			return nil, ctx.Err()
+			return nil, false, ctx.Err()
 		case <-timer.C:
 		}
 	}
-	return nil, lastErr
+	return nil, false, lastErr
 }
 
 func segmentRetryBackoff(attempt int, retryAfter time.Duration) time.Duration {
@@ -795,16 +1441,161 @@ func parseRetryAfter(value string) time.Duration {
 
 func (t *rangeTransfer) fetchSegmentOnce(
 	ctx context.Context,
+	idx int,
 	start, end, total int64,
+	env *segmentHedgeEnv,
 	onChunkProgress func(int64),
-) (data []byte, retryable bool, retryAfter time.Duration, err error) {
+) (data []byte, hedgedWin bool, retryable bool, retryAfter time.Duration, err error) {
+	expectedLen := end - start + 1
+	buf := make([]byte, expectedLen)
+
+	var stats *segmentTransferStats
+	var suppress *atomic.Bool
+	if env != nil {
+		stats = env.stats
+		suppress = env.suppress
+	}
+	onBackpressure := func() {
+		if suppress != nil {
+			suppress.Store(true)
+		}
+	}
+
+	if env == nil || env.policy.disabled {
+		res := t.fetchRangeSlice(ctx, start, end, total, buf, onChunkProgress, stats.recordPeerIP, onBackpressure)
+		if res.err != nil {
+			return nil, false, res.retryable, res.retryAfter, res.err
+		}
+		return buf, false, false, 0, nil
+	}
+
+	origCtx, cancelOrig := context.WithCancelCause(ctx)
+	defer cancelOrig(nil)
+
+	var (
+		origGot    atomic.Int64
+		lastData   atomic.Int64
+		origPeerIP atomic.Pointer[string]
+	)
+	lastData.Store(time.Now().UnixNano())
+
+	origDone := make(chan rangeFetchResult, 1)
+	go func() {
+		res := t.fetchRangeSlice(
+			origCtx, start, end, total, buf,
+			func(n int64) {
+				origGot.Store(n)
+				lastData.Store(time.Now().UnixNano())
+				if onChunkProgress != nil {
+					onChunkProgress(n)
+				}
+			},
+			func(ip string) {
+				if ip != "" {
+					ipCopy := ip
+					origPeerIP.Store(&ipCopy)
+				}
+				stats.recordPeerIP(ip)
+			},
+			onBackpressure,
+		)
+		origDone <- res
+	}()
+
+	hedge := t.startChunkHedgeWatcher(
+		ctx, idx, start, end, total, env,
+		&origGot, &lastData,
+		func() string { return loadAtomicString(&origPeerIP) },
+		onChunkProgress,
+		nil,
+	)
+
+	hedgeCh := hedge.resCh
+	for {
+		select {
+		case origRes := <-origDone:
+			if origRes.err == nil {
+				hedge.stopAndCancel(errHedgeCanceled)
+				hedge.wait()
+				return buf, false, false, 0, nil
+			}
+			// If orig failed transiently while a hedge is already in flight,
+			// let the hedge finish the remaining tail before falling back to a
+			// full chunk retry.
+			if ctx.Err() == nil && !errors.As(origRes.err, new(*segmentRejectedError)) && hedgeCh != nil && hedge.stopNoCancel() {
+				hr, ok := <-hedgeCh
+				hedge.wait()
+				if ok && hr.res.err == nil {
+					stats.recordHedgeWon()
+					copy(buf[hr.split:], hr.tail)
+					if onChunkProgress != nil {
+						onChunkProgress(expectedLen)
+					}
+					return buf, true, false, 0, nil
+				}
+				if ok && errors.As(hr.res.err, new(*segmentRejectedError)) {
+					return nil, false, false, 0, hr.res.err
+				}
+				return nil, false, origRes.retryable, origRes.retryAfter, origRes.err
+			}
+			hedge.stopAndCancel(errHedgeCanceled)
+			hedge.wait()
+			return nil, false, origRes.retryable, origRes.retryAfter, origRes.err
+
+		case hr, ok := <-hedgeCh:
+			if !ok {
+				hedgeCh = nil
+				continue
+			}
+			if hr.res.err == nil {
+				stats.recordHedgeWon()
+				cancelOrig(errHedgeSuperseded)
+				<-origDone
+				hedge.wait()
+				copy(buf[hr.split:], hr.tail)
+				if onChunkProgress != nil {
+					onChunkProgress(expectedLen)
+				}
+				return buf, true, false, 0, nil
+			}
+			if errors.As(hr.res.err, new(*segmentRejectedError)) {
+				cancelOrig(hr.res.err)
+				<-origDone
+				hedge.wait()
+				return nil, false, false, 0, hr.res.err
+			}
+			// Transient hedge failure leaves the original stream undisturbed.
+			hedgeCh = nil
+		}
+	}
+}
+
+func (t *rangeTransfer) fetchRangeSlice(
+	ctx context.Context,
+	start, end, total int64,
+	buf []byte,
+	onBytes func(int64),
+	onPeerIP func(string),
+	onBackpressure func(),
+) rangeFetchResult {
 	expectedLen := end - start + 1
 	reqCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, t.uri, nil)
 	if err != nil {
-		return nil, false, 0, err
+		return rangeFetchResult{err: err}
+	}
+	if onPeerIP != nil {
+		req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+			GotConn: func(info httptrace.GotConnInfo) {
+				if info.Conn != nil && info.Conn.RemoteAddr() != nil {
+					if ip := remoteAddrIP(info.Conn.RemoteAddr().String()); ip != "" {
+						onPeerIP(ip)
+					}
+				}
+			},
+		}))
 	}
 	req.Header.Set("Accept-Encoding", "identity")
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
@@ -814,7 +1605,7 @@ func (t *rangeTransfer) fetchSegmentOnce(
 
 	resp, err := t.client.Do(req)
 	if err != nil {
-		return nil, ctx.Err() == nil, 0, err
+		return rangeFetchResult{retryable: ctx.Err() == nil, err: err}
 	}
 	defer resp.Body.Close()
 
@@ -824,35 +1615,50 @@ func (t *rangeTransfer) fetchSegmentOnce(
 		if !ok || rStart != start || rEnd != end || rTotal != total ||
 			(resp.ContentLength >= 0 && resp.ContentLength != expectedLen) {
 			drainResponseBody(resp.Body)
-			return nil, false, 0, &segmentRejectedError{
-				disableSegmentation: true,
-				message:             fmt.Sprintf("download %s returned invalid segment Content-Range %q (want bytes %d-%d/%d)", t.uri, resp.Header.Get("Content-Range"), start, end, total),
+			return rangeFetchResult{
+				err: &segmentRejectedError{
+					disableSegmentation: true,
+					message:             fmt.Sprintf("download %s returned invalid segment Content-Range %q (want bytes %d-%d/%d)", t.uri, resp.Header.Get("Content-Range"), start, end, total),
+				},
 			}
 		}
 		if resumeObjectChanged(t.meta, resp.Header) {
 			drainResponseBody(resp.Body)
-			return nil, false, 0, &segmentRejectedError{
-				disableSegmentation: false,
-				message:             fmt.Sprintf("download %s representation changed during segmented transfer", t.uri),
+			return rangeFetchResult{
+				err: &segmentRejectedError{
+					disableSegmentation: false,
+					message:             fmt.Sprintf("download %s representation changed during segmented transfer", t.uri),
+				},
 			}
 		}
 	case http.StatusOK:
 		// Server either ignored Range or If-Range detected an object change.
 		// Restart cleanly and disable segmentation when the validator did not change.
 		changed := resumeObjectChanged(t.meta, resp.Header)
-		return nil, false, 0, &segmentRejectedError{
-			disableSegmentation: !changed,
-			message:             fmt.Sprintf("download %s returned 200 OK for segment range bytes=%d-%d", t.uri, start, end),
+		return rangeFetchResult{
+			err: &segmentRejectedError{
+				disableSegmentation: !changed,
+				message:             fmt.Sprintf("download %s returned 200 OK for segment range bytes=%d-%d", t.uri, start, end),
+			},
 		}
 	case http.StatusTooManyRequests, http.StatusRequestTimeout,
 		http.StatusInternalServerError, http.StatusBadGateway,
 		http.StatusServiceUnavailable, http.StatusGatewayTimeout:
-		retryAfter = parseRetryAfter(resp.Header.Get("Retry-After"))
+		if (resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable) && onBackpressure != nil {
+			onBackpressure()
+		}
+		retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"))
 		drainResponseBody(resp.Body)
-		return nil, true, retryAfter, fmt.Errorf("download %s segment %d-%d failed: %s", t.uri, start, end, resp.Status)
+		return rangeFetchResult{
+			retryable:  true,
+			retryAfter: retryAfter,
+			err:        fmt.Errorf("download %s segment %d-%d failed: %s", t.uri, start, end, resp.Status),
+		}
 	default:
 		drainResponseBody(resp.Body)
-		return nil, false, 0, fmt.Errorf("download %s segment %d-%d failed: %s", t.uri, start, end, resp.Status)
+		return rangeFetchResult{
+			err: fmt.Errorf("download %s segment %d-%d failed: %s", t.uri, start, end, resp.Status),
+		}
 	}
 
 	chunkStall := t.stall
@@ -869,7 +1675,6 @@ func (t *rangeTransfer) fetchSegmentOnce(
 		lastReset = time.Now()
 	}
 
-	buf := make([]byte, expectedLen)
 	var got int64
 	for got < expectedLen {
 		readLimit := min(got+transferBufferBytes, expectedLen)
@@ -882,8 +1687,8 @@ func (t *rangeTransfer) fetchSegmentOnce(
 				}
 			}
 			got += int64(n)
-			if onChunkProgress != nil {
-				onChunkProgress(got)
+			if onBytes != nil {
+				onBytes(got)
 			}
 		}
 		if readErr == io.EOF {
@@ -891,20 +1696,29 @@ func (t *rangeTransfer) fetchSegmentOnce(
 		}
 		if readErr != nil {
 			if errors.Is(context.Cause(reqCtx), errTransferStalled) {
-				return nil, true, 0, fmt.Errorf("download %s segment %d-%d stalled: no data for %s: %w", t.uri, start, end, chunkStall, errTransferStalled)
+				return rangeFetchResult{
+					retryable: true,
+					err:       fmt.Errorf("download %s segment %d-%d stalled: no data for %s: %w", t.uri, start, end, chunkStall, errTransferStalled),
+				}
 			}
-			return nil, ctx.Err() == nil, 0, readErr
+			return rangeFetchResult{retryable: ctx.Err() == nil, err: readErr}
 		}
 	}
 	if got != expectedLen {
-		return nil, true, 0, fmt.Errorf("download %s segment %d-%d truncated at %d of %d bytes", t.uri, start, end, got, expectedLen)
+		return rangeFetchResult{
+			retryable: true,
+			err:       fmt.Errorf("download %s segment %d-%d truncated at %d of %d bytes", t.uri, start, end, got, expectedLen),
+		}
 	}
 	// Drain EOF so the HTTP/1.1 keep-alive connection returns cleanly to the pool.
 	var extra [1]byte
 	if n, rErr := resp.Body.Read(extra[:]); n > 0 {
-		return nil, true, 0, fmt.Errorf("download %s segment %d-%d returned extra bytes past %d", t.uri, start, end, expectedLen)
+		return rangeFetchResult{
+			retryable: true,
+			err:       fmt.Errorf("download %s segment %d-%d returned extra bytes past %d", t.uri, start, end, expectedLen),
+		}
 	} else if rErr != nil && rErr != io.EOF {
-		return nil, true, 0, rErr
+		return rangeFetchResult{retryable: true, err: rErr}
 	}
-	return buf, false, 0, nil
+	return rangeFetchResult{}
 }

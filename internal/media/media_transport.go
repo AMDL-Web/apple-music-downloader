@@ -27,6 +27,30 @@ const (
 type dialContextFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 type lookupIPAddrFunc func(ctx context.Context, host string) ([]net.IPAddr, error)
 
+type hedgeDialContextKey struct{}
+
+type hedgeDialHint struct {
+	avoidIP string
+}
+
+// withHedgeDial marks a request context as a speculative hedge dial.
+// mediaTransport routes marked requests through a non-keep-alive transport so
+// the hedge always opens a fresh TCP connection without evicting healthy idle
+// sockets, and deprioritizes avoidIP behind other healthy same-family edge IPs.
+func withHedgeDial(ctx context.Context, avoidIP string) context.Context {
+	return context.WithValue(ctx, hedgeDialContextKey{}, hedgeDialHint{
+		avoidIP: normalizeIPString(avoidIP),
+	})
+}
+
+func hedgeDialFromContext(ctx context.Context) (hedgeDialHint, bool) {
+	if ctx == nil {
+		return hedgeDialHint{}, false
+	}
+	hint, ok := ctx.Value(hedgeDialContextKey{}).(hedgeDialHint)
+	return hint, ok
+}
+
 // mediaTransport wraps an HTTP/1.1 keep-alive *http.Transport for Apple's media
 // CDN and tracks recently-failed edge IPs per host.
 //
@@ -39,12 +63,13 @@ type lookupIPAddrFunc func(ctx context.Context, host string) ([]net.IPAddr, erro
 // connection whose body read fails mid-stream, and retries immediately dial a
 // fresh connection while deprioritizing recently-failed edge IPs.
 type mediaTransport struct {
-	transport    *http.Transport
-	baseDial     dialContextFunc
-	lookupIPAddr lookupIPAddrFunc
-	cdnIP        func() string
-	now          func() time.Time
-	badIPTTL     time.Duration
+	transport      *http.Transport
+	hedgeTransport *http.Transport
+	baseDial       dialContextFunc
+	lookupIPAddr   lookupIPAddrFunc
+	cdnIP          func() string
+	now            func() time.Time
+	badIPTTL       time.Duration
 
 	mu        sync.Mutex
 	lastCDNIP string
@@ -89,11 +114,20 @@ func newMediaTransportWith(
 	}
 	mt.lastCDNIP = mt.currentCDNIP()
 	mt.transport.DialContext = mt.dialContext
+	hedge := transport.Clone()
+	hedge.DisableKeepAlives = true
+	hedge.MaxIdleConns = 0
+	hedge.MaxIdleConnsPerHost = 0
+	hedge.DialContext = mt.dialContext
+	mt.hedgeTransport = hedge
 	return mt
 }
 
 func (mt *mediaTransport) CloseIdleConnections() {
 	mt.transport.CloseIdleConnections()
+	if mt.hedgeTransport != nil {
+		mt.hedgeTransport.CloseIdleConnections()
+	}
 }
 
 func (mt *mediaTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -110,7 +144,11 @@ func (mt *mediaTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		},
 	}
 	tracedReq := req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
-	resp, err := mt.transport.RoundTrip(tracedReq)
+	tr := mt.transport
+	if _, isHedge := hedgeDialFromContext(req.Context()); isHedge && mt.hedgeTransport != nil {
+		tr = mt.hedgeTransport
+	}
+	resp, err := tr.RoundTrip(tracedReq)
 	if err != nil {
 		if !isCallerCanceled(req.Context()) {
 			ip := loadAtomicString(&peerIP)
@@ -196,9 +234,10 @@ func (mt *mediaTransport) dialContext(ctx context.Context, network, addr string)
 		// the HTTP Host header.
 		return mt.baseDial(ctx, network, net.JoinHostPort(parsed.String(), port))
 	}
-	if !mt.hasBadIPForHost(canonHost) {
-		// Fast path: no degraded edges known for host, preserve stdlib Happy
-		// Eyeballs and default DNS resolution directly.
+	hint, _ := hedgeDialFromContext(ctx)
+	if hint.avoidIP == "" && !mt.hasBadIPForHost(canonHost) {
+		// Fast path: no degraded edges known for host and no hedge avoid hint,
+		// preserve stdlib Happy Eyeballs and default DNS resolution directly.
 		return mt.baseDial(ctx, network, addr)
 	}
 
@@ -206,7 +245,7 @@ func (mt *mediaTransport) dialContext(ctx context.Context, network, addr string)
 	if err != nil || len(addrs) == 0 {
 		return mt.baseDial(ctx, network, addr)
 	}
-	ordered := mt.orderIPs(canonHost, network, addrs)
+	ordered := mt.orderIPs(canonHost, network, addrs, hint.avoidIP)
 	if len(ordered) == 0 {
 		return mt.baseDial(ctx, network, addr)
 	}
@@ -246,23 +285,49 @@ func (mt *mediaTransport) hasBadIPForHost(host string) bool {
 	return false
 }
 
-func (mt *mediaTransport) orderIPs(host, network string, addrs []net.IPAddr) []net.IPAddr {
+func (mt *mediaTransport) orderIPs(host, network string, addrs []net.IPAddr, avoidIP string) []net.IPAddr {
 	now := mt.now()
+	avoidIP = normalizeIPString(avoidIP)
+	avoidParsed := net.ParseIP(avoidIP)
+	hasAvoidFamily := avoidParsed != nil
+	avoidIsV4 := hasAvoidFamily && avoidParsed.To4() != nil
+
 	mt.mu.Lock()
-	var healthy, degraded []net.IPAddr
+	var preferred, avoided, otherFamily, degraded []net.IPAddr
 	for _, a := range addrs {
 		if !ipMatchesNetwork(network, a.IP) {
 			continue
 		}
-		key := badIPKey(host, a.IP.String())
+		ipStr := normalizeIPString(a.IP.String())
+		key := badIPKey(host, ipStr)
 		if exp, bad := mt.badIPs[key]; bad && now.Before(exp) {
 			degraded = append(degraded, a)
+			continue
+		}
+		if avoidIP == "" {
+			preferred = append(preferred, a)
+			continue
+		}
+		if ipStr == avoidIP {
+			avoided = append(avoided, a)
+			continue
+		}
+		// Keep healthy same-family alternatives ahead of avoidIP, and keep
+		// avoidIP ahead of an untested other IP family so a hedge never blocks
+		// on a blackholed IPv6 route when IPv4 only resolved one address.
+		if !hasAvoidFamily || (a.IP.To4() != nil) == avoidIsV4 {
+			preferred = append(preferred, a)
 		} else {
-			healthy = append(healthy, a)
+			otherFamily = append(otherFamily, a)
 		}
 	}
 	mt.mu.Unlock()
-	return append(healthy, degraded...)
+	out := make([]net.IPAddr, 0, len(preferred)+len(avoided)+len(otherFamily)+len(degraded))
+	out = append(out, preferred...)
+	out = append(out, avoided...)
+	out = append(out, otherFamily...)
+	out = append(out, degraded...)
+	return out
 }
 
 // isCallerCanceled reports whether ctx ended due to caller cancellation or
@@ -328,11 +393,19 @@ func (mt *mediaTransport) syncCDNIP() {
 	}
 }
 
-func badIPKey(host, ip string) string {
-	if parsed := net.ParseIP(ip); parsed != nil {
-		ip = parsed.String()
+func normalizeIPString(ip string) string {
+	ip = strings.TrimSpace(ip)
+	if ip == "" {
+		return ""
 	}
-	return host + "|" + ip
+	if parsed := net.ParseIP(ip); parsed != nil {
+		return parsed.String()
+	}
+	return ip
+}
+
+func badIPKey(host, ip string) string {
+	return host + "|" + normalizeIPString(ip)
 }
 
 func remoteAddrIP(addr string) string {
