@@ -7,8 +7,7 @@ picked last or, failing that, the one their browser prefers.
 It is plain HTML, CSS and inline SVG built by one zero-dependency Node script,
 `build.mjs`: a template, two content files and a handful of static assets are all it
 takes, so a static site generator would add more than it saves. Fonts are the system's,
-and the pages load nothing from another host. `DESIGN.md` is the page's design: its
-structure, tokens, the product mocks, the covers, the copy brief and the tests.
+and the pages load nothing from another host.
 
 ## Layout
 
@@ -23,7 +22,6 @@ structure, tokens, the product mocks, the covers, the copy brief and the tests.
 | `og.mjs` | Draws `og.png` from `static/og.html`, the English hero and three covers with headless Chrome |
 | `serve.mjs` | The preview server behind `--serve` |
 | `build.test.mjs` | The tests (see [Tests](#tests)) |
-| `DESIGN.md` | The design the page is built from |
 
 ## Build and preview
 
@@ -66,8 +64,7 @@ It writes `apps/site/dist/` (`SITE_OUT` elsewhere).
   the copy brief: `content/schema.json` names exactly their keys, every string is within
   its key's limit (links count as their text, `` ` `` and `**` not at all), uses only the
   marks and links its key allows, contains its key's verbatim strings, and has no `!`;
-  the hero lead has one highlight and the hero title two lines; and that
-  `content/schema.json` equals the schema block of `DESIGN.md` 8.2;
+  the hero lead has one highlight and the hero title two lines;
 - `blocks.mjs#commands`, `build.mjs#inline` and `build.mjs#markLead`;
 - that the MCP tool list equals the tools `internal/capability/capability.go` declares,
   and that every path the page shows (the file chip, card C's tree, the desktop mock's
@@ -126,8 +123,7 @@ the mock at the same size.
 
 `covers.mjs` draws the eight albums of the demo catalog as record sleeves: each keeps its
 album's two colors from `internal/demo/catalog.go` and adds its own concept, composition,
-texture and type, so that no two share a silhouette, even at 40px (`DESIGN.md` section
-6). Each album is three symbols in one hidden sprite after `<body>`: full (`cv-<key>`,
+texture and type, so that no two share a silhouette, even at 40px. Each album is three symbols in one hidden sprite after `<body>`: full (`cv-<key>`,
 160 design px and up), mid (`cv-<key>-m`, 96 to 159: the picture and its texture, no
 sleeve type) and small (`cv-<key>-s`, under 96: the detail layers left out too); the full
 and mid symbols share one picture group (`cv-<key>-art`). A cover on the page is

@@ -67,7 +67,7 @@ wins when they disagree, so details are not copied here.
 | Library sync | The poller that turns newly added library songs of each account whose switch is on into album records | `internal/librarysync#Watcher` |
 | Apple library | An Apple Music account's own library (albums, songs, playlists, artists), as Apple Music calls it; amdl keeps a local copy per account for `/api/v1/apple-library` and `in_apple_library`. Not amdl's own records of what it downloaded, which `/api/v1/library` and `amdl library list` call the library | `internal/applelibrary#Engine` |
 | Watermark | Library sync's position-based anchor in the newest-first library list | [docs/automation.md](docs/automation.md#why-the-watermark-is-a-position-not-a-timestamp) |
-| Skin | The console's look, one skin (`music`) on `<html data-skin>`, separate from the light/dark theme | [apps/console/DESIGN.md](apps/console/DESIGN.md#skin) |
+| Skin | The console's look, one skin (`music`) on `<html data-skin>`, separate from the light/dark theme | `apps/console/static/css/skins/music.css` |
 
 ## Repository workflow
 

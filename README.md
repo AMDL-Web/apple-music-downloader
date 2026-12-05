@@ -30,8 +30,7 @@ rest of this page describes it.
 ### Web console
 
 `apps/console` is the browser client: a no-build Preact app, embedded into the server and
-served at `/console/`. It uses only the public API. Its design contract is
-[apps/console/DESIGN.md](apps/console/DESIGN.md).
+served at `/console/`. It uses only the public API.
 
 ### Command line
 

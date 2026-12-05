@@ -233,6 +233,9 @@ func (a *App) pageCanSwapFade() bool {
 // restFadeTransition registers a fade transition on el while the album page is
 // open and laid out, and keeps it registered without Enter/Exit during initial
 // layout or Back flights so pressing Back never triggers exit ghosts.
+// Containers whose states both render real content (e.g. local job items ->
+// enriched catalog ready) must share one c.Key(...) so the subtree updates in
+// place instead of unmounting and flickering out-then-in.
 func (a *App) restFadeTransition(el ui.Element) {
 	if !a.PageMotion {
 		return
