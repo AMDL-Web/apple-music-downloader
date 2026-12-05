@@ -340,11 +340,18 @@ func (a *App) nowSlot(c *ui.Context, k *Tokens) {
 	}
 	slot := ui.Column(c.Key("now-slot")).Clip()
 	shown := slot.AnimateWith("open", open, sidebarSlide, ui.EaseOut)
-	slot.Height((nowHeight + nowGap) * shown)
 	if shown < 0.01 {
-		a.nowShown = nil
+		slot.Height((nowHeight + nowGap) * shown)
+		if j == nil {
+			a.nowShown = nil
+		}
 		return
 	}
+	if a.nowShown == nil {
+		slot.Height(0)
+		return
+	}
+	slot.Height((nowHeight + nowGap) * shown)
 	slot.Opacity(shown).Children(func() { a.nowCard(c, k, a.nowShown) })
 }
 
