@@ -9484,3 +9484,617 @@ func StoreNothingToClear() string { return In(i18n.Locale()).StoreNothingToClear
 func (msgs Messages) StoreNothingToClear() string {
 	return Catalog.Format(msgs.locale, "storeNothingToClear", nil)
 }
+
+// SettingsNavPlayback says "Playback"
+// in the language the app shows.
+func SettingsNavPlayback() string { return In(i18n.Locale()).SettingsNavPlayback() }
+
+// SettingsNavPlayback says "Playback"
+// in the language of msgs.
+func (msgs Messages) SettingsNavPlayback() string {
+	return Catalog.Format(msgs.locale, "settingsNavPlayback", nil)
+}
+
+// PlaybackEnableTitle says "Built-in playback"
+// in the language the app shows.
+func PlaybackEnableTitle() string { return In(i18n.Locale()).PlaybackEnableTitle() }
+
+// PlaybackEnableTitle says "Built-in playback"
+// in the language of msgs.
+func (msgs Messages) PlaybackEnableTitle() string {
+	return Catalog.Format(msgs.locale, "playbackEnableTitle", nil)
+}
+
+// PlaybackEnableHelp says "Show the bottom player bar, playback queue, and Now Playing view. Off by default with zero audio initialization."
+// in the language the app shows.
+func PlaybackEnableHelp() string { return In(i18n.Locale()).PlaybackEnableHelp() }
+
+// PlaybackEnableHelp says "Show the bottom player bar, playback queue, and Now Playing view. Off by default with zero audio initialization."
+// in the language of msgs.
+func (msgs Messages) PlaybackEnableHelp() string {
+	return Catalog.Format(msgs.locale, "playbackEnableHelp", nil)
+}
+
+// PlaybackUnsupportedDemo says "Built-in audio playback is unavailable in the browser demo."
+// in the language the app shows.
+func PlaybackUnsupportedDemo() string { return In(i18n.Locale()).PlaybackUnsupportedDemo() }
+
+// PlaybackUnsupportedDemo says "Built-in audio playback is unavailable in the browser demo."
+// in the language of msgs.
+func (msgs Messages) PlaybackUnsupportedDemo() string {
+	return Catalog.Format(msgs.locale, "playbackUnsupportedDemo", nil)
+}
+
+// PlaybackOnlineTitle says "Online streaming fallback"
+// in the language the app shows.
+func PlaybackOnlineTitle() string { return In(i18n.Locale()).PlaybackOnlineTitle() }
+
+// PlaybackOnlineTitle says "Online streaming fallback"
+// in the language of msgs.
+func (msgs Messages) PlaybackOnlineTitle() string {
+	return Catalog.Format(msgs.locale, "playbackOnlineTitle", nil)
+}
+
+// PlaybackOnlineHelp says "Stream tracks that are not downloaded yet using the backend's Apple Music account and wrapper. When off, only downloa…"
+// in the language the app shows.
+func PlaybackOnlineHelp() string { return In(i18n.Locale()).PlaybackOnlineHelp() }
+
+// PlaybackOnlineHelp says "Stream tracks that are not downloaded yet using the backend's Apple Music account and wrapper. When off, only downloa…"
+// in the language of msgs.
+func (msgs Messages) PlaybackOnlineHelp() string {
+	return Catalog.Format(msgs.locale, "playbackOnlineHelp", nil)
+}
+
+// PlaybackQualityTitle says "Streaming quality"
+// in the language the app shows.
+func PlaybackQualityTitle() string { return In(i18n.Locale()).PlaybackQualityTitle() }
+
+// PlaybackQualityTitle says "Streaming quality"
+// in the language of msgs.
+func (msgs Messages) PlaybackQualityTitle() string {
+	return Catalog.Format(msgs.locale, "playbackQualityTitle", nil)
+}
+
+// PlaybackQualityEfficient says "High Efficiency"
+// in the language the app shows.
+func PlaybackQualityEfficient() string { return In(i18n.Locale()).PlaybackQualityEfficient() }
+
+// PlaybackQualityEfficient says "High Efficiency"
+// in the language of msgs.
+func (msgs Messages) PlaybackQualityEfficient() string {
+	return Catalog.Format(msgs.locale, "playbackQualityEfficient", nil)
+}
+
+// PlaybackQualityEfficientDesc says "HE-AAC, 64 kbps. Takes effect from the next track."
+// in the language the app shows.
+func PlaybackQualityEfficientDesc() string { return In(i18n.Locale()).PlaybackQualityEfficientDesc() }
+
+// PlaybackQualityEfficientDesc says "HE-AAC, 64 kbps. Takes effect from the next track."
+// in the language of msgs.
+func (msgs Messages) PlaybackQualityEfficientDesc() string {
+	return Catalog.Format(msgs.locale, "playbackQualityEfficientDesc", nil)
+}
+
+// PlaybackQualityHigh says "High Quality"
+// in the language the app shows.
+func PlaybackQualityHigh() string { return In(i18n.Locale()).PlaybackQualityHigh() }
+
+// PlaybackQualityHigh says "High Quality"
+// in the language of msgs.
+func (msgs Messages) PlaybackQualityHigh() string {
+	return Catalog.Format(msgs.locale, "playbackQualityHigh", nil)
+}
+
+// PlaybackQualityHighDesc says "AAC, 256 kbps. Takes effect from the next track."
+// in the language the app shows.
+func PlaybackQualityHighDesc() string { return In(i18n.Locale()).PlaybackQualityHighDesc() }
+
+// PlaybackQualityHighDesc says "AAC, 256 kbps. Takes effect from the next track."
+// in the language of msgs.
+func (msgs Messages) PlaybackQualityHighDesc() string {
+	return Catalog.Format(msgs.locale, "playbackQualityHighDesc", nil)
+}
+
+// PlaybackQualityLossless says "Lossless"
+// in the language the app shows.
+func PlaybackQualityLossless() string { return In(i18n.Locale()).PlaybackQualityLossless() }
+
+// PlaybackQualityLossless says "Lossless"
+// in the language of msgs.
+func (msgs Messages) PlaybackQualityLossless() string {
+	return Catalog.Format(msgs.locale, "playbackQualityLossless", nil)
+}
+
+// PlaybackQualityLosslessDesc says "ALAC, up to 24-bit/48 kHz. Requires wrapper."
+// in the language the app shows.
+func PlaybackQualityLosslessDesc() string { return In(i18n.Locale()).PlaybackQualityLosslessDesc() }
+
+// PlaybackQualityLosslessDesc says "ALAC, up to 24-bit/48 kHz. Requires wrapper."
+// in the language of msgs.
+func (msgs Messages) PlaybackQualityLosslessDesc() string {
+	return Catalog.Format(msgs.locale, "playbackQualityLosslessDesc", nil)
+}
+
+// PlaybackQualityHiRes says "Hi-Res Lossless"
+// in the language the app shows.
+func PlaybackQualityHiRes() string { return In(i18n.Locale()).PlaybackQualityHiRes() }
+
+// PlaybackQualityHiRes says "Hi-Res Lossless"
+// in the language of msgs.
+func (msgs Messages) PlaybackQualityHiRes() string {
+	return Catalog.Format(msgs.locale, "playbackQualityHiRes", nil)
+}
+
+// PlaybackQualityHiResDesc says "ALAC, up to 24-bit/192 kHz. Requires wrapper."
+// in the language the app shows.
+func PlaybackQualityHiResDesc() string { return In(i18n.Locale()).PlaybackQualityHiResDesc() }
+
+// PlaybackQualityHiResDesc says "ALAC, up to 24-bit/192 kHz. Requires wrapper."
+// in the language of msgs.
+func (msgs Messages) PlaybackQualityHiResDesc() string {
+	return Catalog.Format(msgs.locale, "playbackQualityHiResDesc", nil)
+}
+
+// PlaybackAtmosTitle says "Dolby Atmos"
+// in the language the app shows.
+func PlaybackAtmosTitle() string { return In(i18n.Locale()).PlaybackAtmosTitle() }
+
+// PlaybackAtmosTitle says "Dolby Atmos"
+// in the language of msgs.
+func (msgs Messages) PlaybackAtmosTitle() string {
+	return Catalog.Format(msgs.locale, "playbackAtmosTitle", nil)
+}
+
+// PlaybackAtmosOff says "Off"
+// in the language the app shows.
+func PlaybackAtmosOff() string { return In(i18n.Locale()).PlaybackAtmosOff() }
+
+// PlaybackAtmosOff says "Off"
+// in the language of msgs.
+func (msgs Messages) PlaybackAtmosOff() string {
+	return Catalog.Format(msgs.locale, "playbackAtmosOff", nil)
+}
+
+// PlaybackAtmosHeadphones says "Headphones"
+// in the language the app shows.
+func PlaybackAtmosHeadphones() string { return In(i18n.Locale()).PlaybackAtmosHeadphones() }
+
+// PlaybackAtmosHeadphones says "Headphones"
+// in the language of msgs.
+func (msgs Messages) PlaybackAtmosHeadphones() string {
+	return Catalog.Format(msgs.locale, "playbackAtmosHeadphones", nil)
+}
+
+// PlaybackAtmosSpeakers says "Speakers"
+// in the language the app shows.
+func PlaybackAtmosSpeakers() string { return In(i18n.Locale()).PlaybackAtmosSpeakers() }
+
+// PlaybackAtmosSpeakers says "Speakers"
+// in the language of msgs.
+func (msgs Messages) PlaybackAtmosSpeakers() string {
+	return Catalog.Format(msgs.locale, "playbackAtmosSpeakers", nil)
+}
+
+// PlaybackAtmosHelp says "Play Dolby Atmos tracks as Apple's binaural rendering (headphones) or stereo downmix (speakers) instead of stereo los…"
+// in the language the app shows.
+func PlaybackAtmosHelp() string { return In(i18n.Locale()).PlaybackAtmosHelp() }
+
+// PlaybackAtmosHelp says "Play Dolby Atmos tracks as Apple's binaural rendering (headphones) or stereo downmix (speakers) instead of stereo los…"
+// in the language of msgs.
+func (msgs Messages) PlaybackAtmosHelp() string {
+	return Catalog.Format(msgs.locale, "playbackAtmosHelp", nil)
+}
+
+// PlaybackSoundCheckTitle says "Sound Check"
+// in the language the app shows.
+func PlaybackSoundCheckTitle() string { return In(i18n.Locale()).PlaybackSoundCheckTitle() }
+
+// PlaybackSoundCheckTitle says "Sound Check"
+// in the language of msgs.
+func (msgs Messages) PlaybackSoundCheckTitle() string {
+	return Catalog.Format(msgs.locale, "playbackSoundCheckTitle", nil)
+}
+
+// PlaybackSoundCheckHelp says "Normalize track and album loudness using MP4 loudness metadata."
+// in the language the app shows.
+func PlaybackSoundCheckHelp() string { return In(i18n.Locale()).PlaybackSoundCheckHelp() }
+
+// PlaybackSoundCheckHelp says "Normalize track and album loudness using MP4 loudness metadata."
+// in the language of msgs.
+func (msgs Messages) PlaybackSoundCheckHelp() string {
+	return Catalog.Format(msgs.locale, "playbackSoundCheckHelp", nil)
+}
+
+// PlaybackMatchRateTitle says "Match sample rate"
+// in the language the app shows.
+func PlaybackMatchRateTitle() string { return In(i18n.Locale()).PlaybackMatchRateTitle() }
+
+// PlaybackMatchRateTitle says "Match sample rate"
+// in the language of msgs.
+func (msgs Messages) PlaybackMatchRateTitle() string {
+	return Catalog.Format(msgs.locale, "playbackMatchRateTitle", nil)
+}
+
+// PlaybackMatchRateHelp says "Switch this Mac's audio output to match each song's sample rate so Hi-Res Lossless plays without resampling."
+// in the language the app shows.
+func PlaybackMatchRateHelp() string { return In(i18n.Locale()).PlaybackMatchRateHelp() }
+
+// PlaybackMatchRateHelp says "Switch this Mac's audio output to match each song's sample rate so Hi-Res Lossless plays without resampling."
+// in the language of msgs.
+func (msgs Messages) PlaybackMatchRateHelp() string {
+	return Catalog.Format(msgs.locale, "playbackMatchRateHelp", nil)
+}
+
+// PlaybackLyricsExtraTitle says "Lyrics subtitle"
+// in the language the app shows.
+func PlaybackLyricsExtraTitle() string { return In(i18n.Locale()).PlaybackLyricsExtraTitle() }
+
+// PlaybackLyricsExtraTitle says "Lyrics subtitle"
+// in the language of msgs.
+func (msgs Messages) PlaybackLyricsExtraTitle() string {
+	return Catalog.Format(msgs.locale, "playbackLyricsExtraTitle", nil)
+}
+
+// PlaybackLyricsExtraTranslation says "Translation"
+// in the language the app shows.
+func PlaybackLyricsExtraTranslation() string {
+	return In(i18n.Locale()).PlaybackLyricsExtraTranslation()
+}
+
+// PlaybackLyricsExtraTranslation says "Translation"
+// in the language of msgs.
+func (msgs Messages) PlaybackLyricsExtraTranslation() string {
+	return Catalog.Format(msgs.locale, "playbackLyricsExtraTranslation", nil)
+}
+
+// PlaybackLyricsExtraPronunciation says "Pronunciation"
+// in the language the app shows.
+func PlaybackLyricsExtraPronunciation() string {
+	return In(i18n.Locale()).PlaybackLyricsExtraPronunciation()
+}
+
+// PlaybackLyricsExtraPronunciation says "Pronunciation"
+// in the language of msgs.
+func (msgs Messages) PlaybackLyricsExtraPronunciation() string {
+	return Catalog.Format(msgs.locale, "playbackLyricsExtraPronunciation", nil)
+}
+
+// PlaybackLyricsExtraOff says "Off"
+// in the language the app shows.
+func PlaybackLyricsExtraOff() string { return In(i18n.Locale()).PlaybackLyricsExtraOff() }
+
+// PlaybackLyricsExtraOff says "Off"
+// in the language of msgs.
+func (msgs Messages) PlaybackLyricsExtraOff() string {
+	return Catalog.Format(msgs.locale, "playbackLyricsExtraOff", nil)
+}
+
+// PlaybackLyricsExtraHelp says "Secondary line shown underneath synced lyrics when Apple Music provides it."
+// in the language the app shows.
+func PlaybackLyricsExtraHelp() string { return In(i18n.Locale()).PlaybackLyricsExtraHelp() }
+
+// PlaybackLyricsExtraHelp says "Secondary line shown underneath synced lyrics when Apple Music provides it."
+// in the language of msgs.
+func (msgs Messages) PlaybackLyricsExtraHelp() string {
+	return Catalog.Format(msgs.locale, "playbackLyricsExtraHelp", nil)
+}
+
+// PlaybackCacheTitle says "Online song cache"
+// in the language the app shows.
+func PlaybackCacheTitle() string { return In(i18n.Locale()).PlaybackCacheTitle() }
+
+// PlaybackCacheTitle says "Online song cache"
+// in the language of msgs.
+func (msgs Messages) PlaybackCacheTitle() string {
+	return Catalog.Format(msgs.locale, "playbackCacheTitle", nil)
+}
+
+// PlaybackCacheHelp says "Keep recently streamed online tracks on disk for instant replay. Downloaded library files are played directly without…"
+// in the language the app shows.
+func PlaybackCacheHelp() string { return In(i18n.Locale()).PlaybackCacheHelp() }
+
+// PlaybackCacheHelp says "Keep recently streamed online tracks on disk for instant replay. Downloaded library files are played directly without…"
+// in the language of msgs.
+func (msgs Messages) PlaybackCacheHelp() string {
+	return Catalog.Format(msgs.locale, "playbackCacheHelp", nil)
+}
+
+// PlaybackCacheUsed says "Currently using {size}."
+// in the language the app shows.
+func PlaybackCacheUsed(size string) string { return In(i18n.Locale()).PlaybackCacheUsed(size) }
+
+// PlaybackCacheUsed says "Currently using {size}."
+// in the language of msgs.
+func (msgs Messages) PlaybackCacheUsed(size string) string {
+	return Catalog.Format(msgs.locale, "playbackCacheUsed", map[string]any{"size": size})
+}
+
+// PlaybackCacheOff says "Off"
+// in the language the app shows.
+func PlaybackCacheOff() string { return In(i18n.Locale()).PlaybackCacheOff() }
+
+// PlaybackCacheOff says "Off"
+// in the language of msgs.
+func (msgs Messages) PlaybackCacheOff() string {
+	return Catalog.Format(msgs.locale, "playbackCacheOff", nil)
+}
+
+// PlaybackCacheClear says "Clear cache"
+// in the language the app shows.
+func PlaybackCacheClear() string { return In(i18n.Locale()).PlaybackCacheClear() }
+
+// PlaybackCacheClear says "Clear cache"
+// in the language of msgs.
+func (msgs Messages) PlaybackCacheClear() string {
+	return Catalog.Format(msgs.locale, "playbackCacheClear", nil)
+}
+
+// PlaybackNotPlaying says "Not Playing"
+// in the language the app shows.
+func PlaybackNotPlaying() string { return In(i18n.Locale()).PlaybackNotPlaying() }
+
+// PlaybackNotPlaying says "Not Playing"
+// in the language of msgs.
+func (msgs Messages) PlaybackNotPlaying() string {
+	return Catalog.Format(msgs.locale, "playbackNotPlaying", nil)
+}
+
+// PlaybackNotPlayingSub says "Pick any downloaded or catalog track to play"
+// in the language the app shows.
+func PlaybackNotPlayingSub() string { return In(i18n.Locale()).PlaybackNotPlayingSub() }
+
+// PlaybackNotPlayingSub says "Pick any downloaded or catalog track to play"
+// in the language of msgs.
+func (msgs Messages) PlaybackNotPlayingSub() string {
+	return Catalog.Format(msgs.locale, "playbackNotPlayingSub", nil)
+}
+
+// PlaybackBuffering says "Buffering…"
+// in the language the app shows.
+func PlaybackBuffering() string { return In(i18n.Locale()).PlaybackBuffering() }
+
+// PlaybackBuffering says "Buffering…"
+// in the language of msgs.
+func (msgs Messages) PlaybackBuffering() string {
+	return Catalog.Format(msgs.locale, "playbackBuffering", nil)
+}
+
+// PlaybackPlay says "Play"
+// in the language the app shows.
+func PlaybackPlay() string { return In(i18n.Locale()).PlaybackPlay() }
+
+// PlaybackPlay says "Play"
+// in the language of msgs.
+func (msgs Messages) PlaybackPlay() string {
+	return Catalog.Format(msgs.locale, "playbackPlay", nil)
+}
+
+// PlaybackPause says "Pause"
+// in the language the app shows.
+func PlaybackPause() string { return In(i18n.Locale()).PlaybackPause() }
+
+// PlaybackPause says "Pause"
+// in the language of msgs.
+func (msgs Messages) PlaybackPause() string {
+	return Catalog.Format(msgs.locale, "playbackPause", nil)
+}
+
+// PlaybackNext says "Next"
+// in the language the app shows.
+func PlaybackNext() string { return In(i18n.Locale()).PlaybackNext() }
+
+// PlaybackNext says "Next"
+// in the language of msgs.
+func (msgs Messages) PlaybackNext() string {
+	return Catalog.Format(msgs.locale, "playbackNext", nil)
+}
+
+// PlaybackPrev says "Previous"
+// in the language the app shows.
+func PlaybackPrev() string { return In(i18n.Locale()).PlaybackPrev() }
+
+// PlaybackPrev says "Previous"
+// in the language of msgs.
+func (msgs Messages) PlaybackPrev() string {
+	return Catalog.Format(msgs.locale, "playbackPrev", nil)
+}
+
+// PlaybackShuffle says "Shuffle"
+// in the language the app shows.
+func PlaybackShuffle() string { return In(i18n.Locale()).PlaybackShuffle() }
+
+// PlaybackShuffle says "Shuffle"
+// in the language of msgs.
+func (msgs Messages) PlaybackShuffle() string {
+	return Catalog.Format(msgs.locale, "playbackShuffle", nil)
+}
+
+// PlaybackRepeat says "Repeat"
+// in the language the app shows.
+func PlaybackRepeat() string { return In(i18n.Locale()).PlaybackRepeat() }
+
+// PlaybackRepeat says "Repeat"
+// in the language of msgs.
+func (msgs Messages) PlaybackRepeat() string {
+	return Catalog.Format(msgs.locale, "playbackRepeat", nil)
+}
+
+// PlaybackRepeatOne says "Repeat One"
+// in the language the app shows.
+func PlaybackRepeatOne() string { return In(i18n.Locale()).PlaybackRepeatOne() }
+
+// PlaybackRepeatOne says "Repeat One"
+// in the language of msgs.
+func (msgs Messages) PlaybackRepeatOne() string {
+	return Catalog.Format(msgs.locale, "playbackRepeatOne", nil)
+}
+
+// PlaybackRepeatAll says "Repeat All"
+// in the language the app shows.
+func PlaybackRepeatAll() string { return In(i18n.Locale()).PlaybackRepeatAll() }
+
+// PlaybackRepeatAll says "Repeat All"
+// in the language of msgs.
+func (msgs Messages) PlaybackRepeatAll() string {
+	return Catalog.Format(msgs.locale, "playbackRepeatAll", nil)
+}
+
+// PlaybackVolume says "Volume"
+// in the language the app shows.
+func PlaybackVolume() string { return In(i18n.Locale()).PlaybackVolume() }
+
+// PlaybackVolume says "Volume"
+// in the language of msgs.
+func (msgs Messages) PlaybackVolume() string {
+	return Catalog.Format(msgs.locale, "playbackVolume", nil)
+}
+
+// PlaybackMute says "Mute"
+// in the language the app shows.
+func PlaybackMute() string { return In(i18n.Locale()).PlaybackMute() }
+
+// PlaybackMute says "Mute"
+// in the language of msgs.
+func (msgs Messages) PlaybackMute() string {
+	return Catalog.Format(msgs.locale, "playbackMute", nil)
+}
+
+// PlaybackProgress says "Playback progress"
+// in the language the app shows.
+func PlaybackProgress() string { return In(i18n.Locale()).PlaybackProgress() }
+
+// PlaybackProgress says "Playback progress"
+// in the language of msgs.
+func (msgs Messages) PlaybackProgress() string {
+	return Catalog.Format(msgs.locale, "playbackProgress", nil)
+}
+
+// PlaybackOpenNowPlaying says "Open Now Playing"
+// in the language the app shows.
+func PlaybackOpenNowPlaying() string { return In(i18n.Locale()).PlaybackOpenNowPlaying() }
+
+// PlaybackOpenNowPlaying says "Open Now Playing"
+// in the language of msgs.
+func (msgs Messages) PlaybackOpenNowPlaying() string {
+	return Catalog.Format(msgs.locale, "playbackOpenNowPlaying", nil)
+}
+
+// PlaybackCloseNowPlaying says "Close Now Playing"
+// in the language the app shows.
+func PlaybackCloseNowPlaying() string { return In(i18n.Locale()).PlaybackCloseNowPlaying() }
+
+// PlaybackCloseNowPlaying says "Close Now Playing"
+// in the language of msgs.
+func (msgs Messages) PlaybackCloseNowPlaying() string {
+	return Catalog.Format(msgs.locale, "playbackCloseNowPlaying", nil)
+}
+
+// PlaybackTabLyrics says "Lyrics"
+// in the language the app shows.
+func PlaybackTabLyrics() string { return In(i18n.Locale()).PlaybackTabLyrics() }
+
+// PlaybackTabLyrics says "Lyrics"
+// in the language of msgs.
+func (msgs Messages) PlaybackTabLyrics() string {
+	return Catalog.Format(msgs.locale, "playbackTabLyrics", nil)
+}
+
+// PlaybackTabUpNext says "Up Next"
+// in the language the app shows.
+func PlaybackTabUpNext() string { return In(i18n.Locale()).PlaybackTabUpNext() }
+
+// PlaybackTabUpNext says "Up Next"
+// in the language of msgs.
+func (msgs Messages) PlaybackTabUpNext() string {
+	return Catalog.Format(msgs.locale, "playbackTabUpNext", nil)
+}
+
+// PlaybackPlayNext says "Play Next"
+// in the language the app shows.
+func PlaybackPlayNext() string { return In(i18n.Locale()).PlaybackPlayNext() }
+
+// PlaybackPlayNext says "Play Next"
+// in the language of msgs.
+func (msgs Messages) PlaybackPlayNext() string {
+	return Catalog.Format(msgs.locale, "playbackPlayNext", nil)
+}
+
+// PlaybackPlayLast says "Add to Queue"
+// in the language the app shows.
+func PlaybackPlayLast() string { return In(i18n.Locale()).PlaybackPlayLast() }
+
+// PlaybackPlayLast says "Add to Queue"
+// in the language of msgs.
+func (msgs Messages) PlaybackPlayLast() string {
+	return Catalog.Format(msgs.locale, "playbackPlayLast", nil)
+}
+
+// PlaybackRemoveFromQueue says "Remove from Up Next"
+// in the language the app shows.
+func PlaybackRemoveFromQueue() string { return In(i18n.Locale()).PlaybackRemoveFromQueue() }
+
+// PlaybackRemoveFromQueue says "Remove from Up Next"
+// in the language of msgs.
+func (msgs Messages) PlaybackRemoveFromQueue() string {
+	return Catalog.Format(msgs.locale, "playbackRemoveFromQueue", nil)
+}
+
+// PlaybackClearUpNext says "Clear Up Next"
+// in the language the app shows.
+func PlaybackClearUpNext() string { return In(i18n.Locale()).PlaybackClearUpNext() }
+
+// PlaybackClearUpNext says "Clear Up Next"
+// in the language of msgs.
+func (msgs Messages) PlaybackClearUpNext() string {
+	return Catalog.Format(msgs.locale, "playbackClearUpNext", nil)
+}
+
+// PlaybackUpNextEmpty says "No upcoming tracks in queue"
+// in the language the app shows.
+func PlaybackUpNextEmpty() string { return In(i18n.Locale()).PlaybackUpNextEmpty() }
+
+// PlaybackUpNextEmpty says "No upcoming tracks in queue"
+// in the language of msgs.
+func (msgs Messages) PlaybackUpNextEmpty() string {
+	return Catalog.Format(msgs.locale, "playbackUpNextEmpty", nil)
+}
+
+// PlaybackLyricsLoading says "Loading lyrics…"
+// in the language the app shows.
+func PlaybackLyricsLoading() string { return In(i18n.Locale()).PlaybackLyricsLoading() }
+
+// PlaybackLyricsLoading says "Loading lyrics…"
+// in the language of msgs.
+func (msgs Messages) PlaybackLyricsLoading() string {
+	return Catalog.Format(msgs.locale, "playbackLyricsLoading", nil)
+}
+
+// PlaybackLyricsEmpty says "No lyrics available for this song"
+// in the language the app shows.
+func PlaybackLyricsEmpty() string { return In(i18n.Locale()).PlaybackLyricsEmpty() }
+
+// PlaybackLyricsEmpty says "No lyrics available for this song"
+// in the language of msgs.
+func (msgs Messages) PlaybackLyricsEmpty() string {
+	return Catalog.Format(msgs.locale, "playbackLyricsEmpty", nil)
+}
+
+// PlaybackSourceLocal says "Local"
+// in the language the app shows.
+func PlaybackSourceLocal() string { return In(i18n.Locale()).PlaybackSourceLocal() }
+
+// PlaybackSourceLocal says "Local"
+// in the language of msgs.
+func (msgs Messages) PlaybackSourceLocal() string {
+	return Catalog.Format(msgs.locale, "playbackSourceLocal", nil)
+}
+
+// PlaybackSourceOnline says "Stream"
+// in the language the app shows.
+func PlaybackSourceOnline() string { return In(i18n.Locale()).PlaybackSourceOnline() }
+
+// PlaybackSourceOnline says "Stream"
+// in the language of msgs.
+func (msgs Messages) PlaybackSourceOnline() string {
+	return Catalog.Format(msgs.locale, "playbackSourceOnline", nil)
+}

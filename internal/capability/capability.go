@@ -301,6 +301,10 @@ var NotExposed = map[string]string{
 	"setAccountToken":   "takes a media-user-token, which belongs in the console, not shell history or a model's context",
 	"getAccountToken":   "accounts already says where each token comes from; this serves the console before any account is listed",
 	"clearAccountToken": "pairs with setAccountToken, which is console-only",
+	// Optional audio playback is a desktop app feature; CLI and MCP remain pure downloader tools.
+	"resolvePlayback":     "serves optional desktop audio playback, not CLI or MCP workflows",
+	"streamPlaybackAudio": "streams binary MP4 audio for optional desktop playback, not CLI or MCP workflows",
+	"getPlaybackLyrics":   "serves synced lyrics for the desktop Now Playing view, not CLI or MCP workflows",
 }
 
 // Find returns the capability with a command or tool name.

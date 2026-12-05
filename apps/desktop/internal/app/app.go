@@ -22,6 +22,7 @@ import (
 	"amdl/apps/desktop/internal/artwork"
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/motion"
+	"amdl/apps/desktop/internal/player"
 	"amdl/apps/desktop/internal/setup"
 	"amdl/apps/desktop/internal/shell"
 	"amdl/apps/desktop/internal/store"
@@ -86,6 +87,7 @@ type App struct {
 	store   *store.Store
 	shell   *shell.Shell
 	updater *updater.Updater
+	player  *player.Player
 	view    *appui.App
 
 	// panelH is the height in DIPs the panel last fitted its content to,
@@ -181,7 +183,20 @@ func (a *App) initView() error {
 		art = artwork.NewWith(a.post, a.demo.Transport())
 	}
 	// Shots capture each screen as it settles, not on its way in.
-	a.view = &appui.App{Store: a.store, Art: art, Settings: a.settings, Dirs: dirs, Act: a, Theme: a.opts.Theme, Demo: a.demo != nil, PageMotion: a.opts.Shots == "", EdgeFades: true}
+	a.player = player.New(a.post, player.ClientSource{Client: a.store.Client}, filepath.Join(dirs.Cache, "playback"), playerSettings(a.settings))
+	a.player.OnVolumeChange = func(v float64) {
+		if a.settings.PlaybackVolume == v {
+			return
+		}
+		a.settings.PlaybackVolume = v
+		if a.view != nil {
+			a.view.Settings.PlaybackVolume = v
+		}
+		if a.demo == nil && a.dirs.Data != "" {
+			_ = mode.SaveSettings(a.dirs.Data, a.settings)
+		}
+	}
+	a.view = &appui.App{Store: a.store, Art: art, Player: a.player, Settings: a.settings, Dirs: dirs, Act: a, Theme: a.opts.Theme, Demo: a.demo != nil, PageMotion: a.opts.Shots == "", EdgeFades: true}
 	a.view.Motion = motion.New(a.post, filepath.Join(dirs.Cache, "motion"), a.log)
 	a.view.ScrollbarsAlways = scrollbarsAlways()
 	deps := setup.SystemDeps(wrapperhost.Home{Dir: a.wrapperDir()},
@@ -551,6 +566,9 @@ func (a *App) quit() {
 	}
 	if a.updater != nil {
 		a.updater.Close()
+	}
+	if a.player != nil {
+		a.player.Close()
 	}
 	if a.store != nil {
 		a.store.Close()

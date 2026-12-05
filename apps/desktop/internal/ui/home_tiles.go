@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/player"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
@@ -386,16 +387,24 @@ func (m markLook) copy(c *ui.Context) ui.Element {
 func (a *App) songGrid(c *ui.Context, k *Tokens, hits []client.SearchHit, sel *client.SearchHit, width float32) {
 	cols := songColumns(width)
 	cw := gridCellWidth(width, songGap, cols)
+	var pbTracks []player.Track
+	if a.PlaybackOn() {
+		sf := a.Store.SearchRegion()
+		pbTracks = make([]player.Track, 0, len(hits))
+		for _, h := range hits {
+			pbTracks = append(pbTracks, searchSongTrack(h, sf))
+		}
+	}
 	ui.Row(c).Width(width).Wrap().Gap(songGap).Children(func() {
 		for i, h := range hits {
-			a.songCard(c, k, h, a.tileKey("songs", i), sel, cw)
+			a.songCard(c, k, h, i, pbTracks, a.tileKey("songs", i), sel, cw)
 		}
 	})
 }
 
 // songCard is a song: its cover, title, artist and album, and its mark or
 // download button.
-func (a *App) songCard(c *ui.Context, k *Tokens, h client.SearchHit, key string, sel *client.SearchHit, width float32) {
+func (a *App) songCard(c *ui.Context, k *Tokens, h client.SearchHit, idx int, pbTracks []player.Track, key string, sel *client.SearchHit, width float32) {
 	s := a.Store
 	hk := a.hitKey(h)
 	on := sel != nil && a.hitKey(*sel) == hk
@@ -438,6 +447,31 @@ func (a *App) songCard(c *ui.Context, k *Tokens, h client.SearchHit, key string,
 				ui.Text(c, a.songLine(h)).FontSize(12).TextColor(k.Muted).Ellipsis("…").SingleLine()
 			})
 		})
+		if a.PlaybackOn() && idx >= 0 && idx < len(pbTracks) && h.ID != "" {
+			isCur := a.Player.Current() != nil && a.Player.Current().ID == h.ID
+			ic, lbl := icPlay, locales.PlaybackPlay()
+			bg, fg := k.Raise2, k.Fg
+			if isCur {
+				bg, fg = k.Accent, k.AccentInk
+				if a.Player.Playing() {
+					ic, lbl = icPauseFill, locales.PlaybackPause()
+				}
+			}
+			pb := ui.ButtonBase(c.Key("play")).Size(32, 32).Radius(radiusFull).Center().Shrink(0).
+				Label(lbl).Tooltip(lbl).Cursor(ui.CursorPointer)
+			if !isCur && pb.Hovered() {
+				bg = k.Track
+			}
+			pb.Background(bg)
+			if pb.Clicked() {
+				if isCur {
+					a.Player.TogglePlay()
+				} else {
+					a.Player.PlayTrack(pbTracks, idx)
+				}
+			}
+			pb.Children(func() { ui.Icon(c, ic).FontSize(13).TextColor(fg) })
+		}
 		startedAt, startingOn := s.Search.Starting[hk]
 		wait := waited(c, startingOn, startedAt)
 		act := ui.ButtonBase(c.Key("action")).Size(32, 32).Radius(radiusFull).Center().Shrink(0).

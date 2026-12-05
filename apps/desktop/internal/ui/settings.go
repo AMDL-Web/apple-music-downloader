@@ -108,7 +108,7 @@ var settingsNav = [][]settingsPage{
 		{"library_sync", locales.SettingsNavLibrarySync, icSync}, {"hooks", locales.SettingsNavHooks, icLink}, {"logging", locales.SettingsNavLogging, icClock},
 		{"server", locales.SettingsNavServer, icServer},
 	},
-	{{"connection", locales.SettingsNavConnection, icLaptop}, {"appearance", locales.SettingsNavAppearance, icSettings}, {"updates", locales.SettingsNavUpdates, icDown}, {"about", locales.SettingsNavAbout, icInfo}},
+	{{"connection", locales.SettingsNavConnection, icLaptop}, {"playback", locales.SettingsNavPlayback, icVolume}, {"appearance", locales.SettingsNavAppearance, icSettings}, {"updates", locales.SettingsNavUpdates, icDown}, {"about", locales.SettingsNavAbout, icInfo}},
 }
 
 var themeNames = []string{"system", "light", "dark"}
@@ -245,6 +245,8 @@ func (a *App) settingsSections(c *ui.Context, k *Tokens, width float32) {
 			switch p.id {
 			case "connection":
 				a.settingsSection(c, k, p, func() { a.connectionSettings(c, k) })
+			case "playback":
+				a.settingsSection(c, k, p, func() { a.playbackSettings(c, k) })
 			case "appearance":
 				a.settingsSection(c, k, p, func() { a.appearanceSettings(c, k) })
 			case "updates":

@@ -34,6 +34,7 @@ import (
 	"amdl/internal/librarysync"
 	"amdl/internal/logging"
 	"amdl/internal/media"
+	"amdl/internal/playback"
 	"amdl/internal/sysproc"
 	"amdl/internal/usertoken"
 	"amdl/internal/wrapper"
@@ -288,11 +289,21 @@ func Run(ctx context.Context, opts Options) (err error) {
 	// POST /api/v1/system/restart signals here; the wait below then stops
 	// everything and Run returns ErrRestart for its caller to run it again.
 	restart := make(chan struct{}, 1)
+	playbackSvc := playback.New(playback.Deps{
+		Config:            cfgStore,
+		Store:             store,
+		Tokens:            tokens,
+		Catalog:           catalog,
+		AccountStorefront: downloader.AccountStorefront,
+		CacheDir:          filepath.Join(filepath.Dir(cfg.Database.Path), "playback"),
+		Logger:            logSystem.Logger.With("component", "playback"),
+	})
+	defer closeLogged(logger, "close playback", playbackSvc.Close)
 	apiServer, err := api.New(api.Deps{
 		Config: cfgStore, Store: store, Hub: hub, Manager: manager,
 		Logger: logSystem.Logger, Logging: logSystem,
 		Wrapper: wrapperSvc, Quality: qualityService, LibrarySync: libraryWatcher, Accounts: accountService,
-		AppleLibrary: appleLibrary, Catalog: catalog, Tokens: tokens, Console: opts.Console, Hooks: hooksEditor,
+		AppleLibrary: appleLibrary, Catalog: catalog, Playback: playbackSvc, Tokens: tokens, Console: opts.Console, Hooks: hooksEditor,
 		WrapperManaged: opts.WrapperHost != nil, AccountStorefront: downloader.AccountStorefront,
 		Restart: func() {
 			select {

@@ -530,6 +530,18 @@ func (a *App) pageActions(c *ui.Context, k *Tokens, p *store.AlbumPage, j *store
 		h = a.albumPageHit(p)
 	}
 	clicked := func(b ui.Element) bool { return b.Clicked() && live }
+	if a.PlaybackOn() {
+		tracks := albumPageTracks(p)
+		if len(tracks) == 0 && j != nil {
+			tracks = jobItemsTracks(j, s.JobItems(j.ID))
+		}
+		if len(tracks) > 0 {
+			pb := button(c, k, buttonOnArt, locales.PlaybackPlay(), icPlay).Label(locales.PlaybackPlay())
+			if clicked(pb) {
+				a.Player.PlayQueue(tracks, 0)
+			}
+		}
+	}
 	if link := a.pageURL(p, j); link != "" {
 		copied := a.copiedURL == link && !a.copiedAt.IsZero() && c.Now().Sub(a.copiedAt) < 1500*time.Millisecond
 		if copied {

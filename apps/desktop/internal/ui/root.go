@@ -72,7 +72,11 @@ func (a *App) View(c *ui.Context) {
 				// are built, so the content is a layer of its own over the
 				// backdrop.
 				a.backdrop(c, k)
-				content := ui.Column(c.Key("content")).Absolute().Top(0).Left(0).Right(0).Bottom(0)
+				barBottom := float32(0)
+				if a.PlaybackOn() && !inSetup {
+					barBottom = playerBarHeight
+				}
+				content := ui.Column(c.Key("content")).Absolute().Top(0).Left(0).Right(0).Bottom(barBottom)
 				a.growUnder(content)
 				content.Children(func() {
 					if inSetup {
@@ -89,6 +93,11 @@ func (a *App) View(c *ui.Context) {
 						a.flightGuard(c)
 					}
 				}
+				if barBottom > 0 {
+					ui.Box(c.Key("player-bar-host")).Absolute().Left(0).Right(0).Bottom(0).Height(playerBarHeight).Children(func() {
+						a.playerBar(c, k, page)
+					})
+				}
 				// Home's field is where links land there; elsewhere a card
 				// over the page shows it.
 				if a.linkOver && a.Screen != ScreenHome {
@@ -99,6 +108,7 @@ func (a *App) View(c *ui.Context) {
 		if !inSetup {
 			a.sidebarToggle(c, k)
 		}
+		a.nowPlayingLayer(c, k)
 	})
 	a.deleteDialog(c, k)
 	a.removeDialog(c, k)
@@ -146,6 +156,16 @@ func (a *App) shortcuts(c *ui.Context) {
 	c.OnShortcut(ui.Cmd, ui.Key3, k.library)
 	c.OnShortcut(ui.Cmd, ui.KeyComma, k.settings)
 	c.OnShortcut(ui.Ctrl|ui.Alt, ui.KeyM, k.tune)
+	if a.PlaybackOn() && a.pb.nowPlaying {
+		if c.Shortcut(0, ui.KeyEscape) {
+			a.CloseNowPlaying()
+		}
+		c.OnShortcut(0, ui.KeySpace, a.Player.TogglePlay)
+		return
+	}
+	if a.PlaybackOn() && a.Player.Current() != nil && (a.Screen == ScreenAlbum || a.Screen == ScreenQueue) {
+		c.OnShortcut(0, ui.KeySpace, a.Player.TogglePlay)
+	}
 	switch a.Screen {
 	case ScreenAlbum:
 		if c.Shortcut(0, ui.KeyEscape) {
@@ -222,10 +242,13 @@ func (a *App) toast(c *ui.Context, k *Tokens) {
 	default:
 		c.After(4*time.Second - age)
 	}
-	// Over home's dock, the toast rises above it.
+	// Over home's dock or the optional player bar, the toast rises above them.
 	bottom := float32(24)
 	if a.dockShown() {
 		bottom = dockBottom + dockHeight + 12
+	}
+	if a.PlaybackOn() && a.Screen != ScreenSetup && !a.pb.nowPlaying {
+		bottom += playerBarHeight
 	}
 	ui.Overlay(c, func() {
 		ui.Row(c).Attach(ui.AnchorBottom, ui.AnchorBottom).Bottom(bottom).

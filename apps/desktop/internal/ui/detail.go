@@ -10,6 +10,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/player"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
@@ -178,11 +179,20 @@ func (a *App) trackList(c *ui.Context, k *Tokens, items []domain.JobItem, accent
 		listKey = "items:" + items[0].JobID
 	}
 	listState := a.albumListState(listKey)
+	pbTracks := jobItemsTracks(a.Store.Detail(), items)
+	pbIndex := map[string]int{}
+	for idx, pt := range pbTracks {
+		pbIndex[pt.ID] = idx
+	}
 	ui.Box(c.Key("album-area")).Grow(1).MinHeight(0).Children(func() {
 		list := ui.List(c.Key("album"), listState, len(items), func(i int) {
 			ui.Column(c).FillWidth().Padding(0, scrollGutter, 0, 0).Children(func() {
 				next := i+1 < len(items) && trackLit(&items[i+1])
-				a.trackRow(c, k, &items[i], accent, bar, next, still)
+				pIdx, hasPB := pbIndex[items[i].AdamID]
+				if !hasPB {
+					pIdx = -1
+				}
+				a.trackRow(c, k, &items[i], pIdx, pbTracks, accent, bar, next, still)
 			})
 		}).Absolute().Top(0).Left(0).Right(0).Bottom(0).ItemKey(func(i int) any { return items[i].ID }).TrackScroll(st)
 		a.fadeEdges(list, st)
@@ -213,19 +223,64 @@ func trackLit(it *domain.JobItem) bool {
 // hairline, so adjacent highlighted rows read as two, and the hairline
 // beside one is hidden rather than removed, so a row keeps its height
 // either way.
-func (a *App) trackRow(c *ui.Context, k *Tokens, it *domain.JobItem, accent ui.Color, bar float32, nextLit, still bool) {
+func (a *App) trackRow(c *ui.Context, k *Tokens, it *domain.JobItem, pbIdx int, pbTracks []player.Track, accent ui.Color, bar float32, nextLit, still bool) {
 	lit := trackLit(it)
+	pbOn := a.PlaybackOn() && pbIdx >= 0 && pbIdx < len(pbTracks)
+	isCur := pbOn && a.Player.Current() != nil && a.Player.Current().ID == it.AdamID
 	line := k.Line
 	if lit || nextLit {
 		line = ui.Transparent
 	}
 	ui.Column(c.Key(it.ID)).PaddingY(trackInset).BorderWidth(0, 0, 1, 0).BorderColor(line).Children(func() {
 		row := ui.Row(c).Gap(16).Padding(trackPadY, 4).AlignItems(ui.Center).Radius(radiusControl)
-		if lit {
+		pointed := row.Hovered()
+		switch {
+		case lit:
 			row.Background(k.AccentSoft.Alpha(0.45))
+		case isCur:
+			row.Background(k.AccentSoft.Alpha(0.32))
+		case pointed && pbOn:
+			row.Background(k.Fg.Alpha(0.055))
+		}
+		if pbOn {
+			row.ContextMenu(func(m *ui.Menu) {
+				if m.Item(locales.PlaybackPlay()).Chosen() {
+					a.Player.PlayTrack(pbTracks, pbIdx)
+				}
+				if m.Item(locales.PlaybackPlayNext()).Chosen() {
+					a.Player.PlayNext([]player.Track{pbTracks[pbIdx]})
+				}
+				if m.Item(locales.PlaybackPlayLast()).Chosen() {
+					a.Player.PlayLast([]player.Track{pbTracks[pbIdx]})
+				}
+			})
 		}
 		row.Children(func() {
-			mono(c, fmt.Sprint(it.Index), 12).TextColor(k.Faint).Width(trackNumber).TextAlign(ui.End)
+			if pbOn && (pointed || isCur) {
+				ic, lbl := icPlay, locales.PlaybackPlay()
+				col := k.Fg
+				if isCur {
+					col = k.Accent
+					if a.Player.Playing() {
+						ic, lbl = icPauseFill, locales.PlaybackPause()
+					}
+				}
+				pb := ui.ButtonBase(c.Key("play")).Size(trackNumber, trackControl).Radius(radiusFull).Center().
+					Label(lbl).Tooltip(lbl).Cursor(ui.CursorPointer)
+				if pb.Hovered() {
+					pb.Background(k.Track)
+				}
+				if pb.Clicked() {
+					if isCur {
+						a.Player.TogglePlay()
+					} else {
+						a.Player.PlayTrack(pbTracks, pbIdx)
+					}
+				}
+				pb.Children(func() { ui.Icon(c, ic).FontSize(13).TextColor(col) })
+			} else {
+				mono(c, fmt.Sprint(it.Index), 12).TextColor(k.Faint).Width(trackNumber).TextAlign(ui.End)
+			}
 			trackNames(c, k, it.Title, false, a.trackSubText(it))
 			stageCell(c, k, it, accent, bar, still)
 			trackDuration(c, k, a.songLength(it.DurationMS))

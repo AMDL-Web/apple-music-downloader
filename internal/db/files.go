@@ -81,3 +81,24 @@ func (s *Store) HasFailedFile(ctx context.Context, kind domain.ResourceKind, own
 		string(kind), ownerID).Scan(&has)
 	return has, err
 }
+
+// ListSongFiles returns completed file slots for catalog songID across all
+// records, preferring the main slot and the most recently updated copy.
+func (s *Store) ListSongFiles(ctx context.Context, songID string) ([]domain.File, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+fileColumns+` FROM files
+		WHERE song_id = ? AND audio_state = 'done' AND path <> ''
+		ORDER BY slot <> 'main', updated_at DESC`, songID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.File{}
+	for rows.Next() {
+		f, err := scanFile(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}

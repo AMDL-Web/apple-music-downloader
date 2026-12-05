@@ -10,6 +10,8 @@ require (
 	charm.land/bubbletea/v2 v2.2.0
 	charm.land/lipgloss/v2 v2.1.1
 	github.com/AMDL-Web/amcore-go v0.2.0
+	github.com/AMDL-Web/amcore-go/playback v0.1.0
+	github.com/AMDL-Web/amcore-go/player v0.1.0
 	github.com/AMDL-Web/amcore-go/wrapperhost v0.3.1
 	github.com/Eyevinn/mp4ff v0.64.0
 	github.com/charmbracelet/colorprofile v0.4.3
@@ -51,6 +53,9 @@ require (
 	github.com/rivo/uniseg v0.4.8-0.20261110175422-3a370411ca06 // indirect
 	github.com/segmentio/asm v1.1.3 // indirect
 	github.com/segmentio/encoding v0.5.4 // indirect
+	github.com/tetratelabs/wazero v1.12.0 // indirect
+	github.com/tphakala/go-aac v0.7.1 // indirect
+	github.com/tphakala/simd v1.11.0 // indirect
 	github.com/ulikunitz/xz v0.5.15 // indirect
 	github.com/xo/terminfo v1.0.0 // indirect
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect

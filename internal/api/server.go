@@ -70,6 +70,9 @@ type Deps struct {
 	// song, album or playlist whose storefront no account serves there, as
 	// its record's run would. Nil reads them in the link's.
 	AccountStorefront func(ctx context.Context) (string, error)
+	// Playback backs the optional /api/v1/playback routes; nil answers them
+	// 503 feature_unavailable.
+	Playback PlaybackService
 }
 
 // Server holds the HTTP handlers; build it with New and serve Routes.
@@ -90,6 +93,7 @@ type Server struct {
 	accounts     AccountsService
 	appleLibrary AppleLibraryService
 	catalog      CatalogService
+	playback     PlaybackService
 	// accountStorefront is Deps.AccountStorefront.
 	accountStorefront func(ctx context.Context) (string, error)
 	tokens            *usertoken.Provider
@@ -138,7 +142,7 @@ func New(deps Deps) (*Server, error) {
 		cfg: deps.Config, store: deps.Store, hub: deps.Hub, manager: deps.Manager,
 		logger: deps.Logger, logSystem: deps.Logging,
 		wrapper: deps.Wrapper, quality: deps.Quality, librarySync: deps.LibrarySync, accounts: deps.Accounts, appleLibrary: deps.AppleLibrary,
-		catalog: deps.Catalog, accountStorefront: deps.AccountStorefront, tokens: deps.Tokens, console: deps.Console, hooks: deps.Hooks,
+		catalog: deps.Catalog, playback: deps.Playback, accountStorefront: deps.AccountStorefront, tokens: deps.Tokens, console: deps.Console, hooks: deps.Hooks,
 		wrapperManaged: deps.WrapperManaged, restart: deps.Restart,
 	}
 	s.streams, s.endStreams = context.WithCancel(context.Background())
@@ -213,6 +217,9 @@ func (s *Server) routes() []route {
 		{http.MethodGet, "/api/v1/artists/{artist_id}/albums", h(s.artistAlbums)},
 		{http.MethodGet, "/api/v1/albums/{album_id}", h(s.getAlbum)},
 		{http.MethodGet, "/api/v1/playlists/{playlist_id}", h(s.getPlaylist)},
+		{http.MethodGet, "/api/v1/playback/songs/{song_id}/resolve", h(s.resolvePlayback)},
+		{http.MethodGet, "/api/v1/playback/songs/{song_id}/audio", h(s.streamPlaybackAudio)},
+		{http.MethodGet, "/api/v1/playback/songs/{song_id}/lyrics", h(s.playbackLyrics)},
 		// Records. The literal segments (summary, add, reset, check, pending)
 		// are more specific than {kind}.
 		{http.MethodGet, "/api/v1/library/summary", h(s.librarySummary)},

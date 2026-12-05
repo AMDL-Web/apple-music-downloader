@@ -30,6 +30,7 @@ tags:
   - name: Downloads
   - name: Search
   - name: Apple library
+  - name: Playback
 paths:
   /api/v1/health:
     get:
@@ -2840,6 +2841,203 @@ paths:
           $ref: '#/components/responses/JobNotFound'
         '500':
           $ref: '#/components/responses/StoreError'
+  /api/v1/playback/songs/{song_id}/resolve:
+    get:
+      tags: [Playback]
+      summary: Resolve a playable audio stream for a catalog song
+      description: >-
+        Resolves a downloaded local copy first (when playable by the built-in
+        MP4/ALAC/AAC player) and falls back to online Apple Music streaming via
+        the backend's account token and wrapper when `online` is true.
+      operationId: resolvePlayback
+      parameters:
+        - name: song_id
+          in: path
+          required: true
+          description: Apple Music catalog song ID (digits).
+          schema:
+            type: string
+            pattern: '^[0-9]{1,20}$'
+        - name: quality
+          in: query
+          description: Requested streaming quality (`efficient`, `high`, `lossless`, `hires`, optionally `+headphones` or `+speakers`).
+          schema:
+            type: string
+        - name: online
+          in: query
+          description: Allow falling back to online Apple Music streaming when not downloaded locally (default true).
+          schema:
+            type: boolean
+        - name: source
+          in: query
+          description: Force `local` or `online` resolution; omit for local-first.
+          schema:
+            type: string
+            enum: [local, online]
+        - name: storefront
+          in: query
+          description: Optional storefront override (ISO 3166-1 alpha-2).
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Resolved stream metadata and relative audio path.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaybackStream'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          description: Authentication required for online streaming.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Track is neither downloaded nor available online.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Track codec is unsupported by the built-in player.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: Upstream playback resolution failed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Playback feature or wrapper unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/playback/songs/{song_id}/audio:
+    get:
+      tags: [Playback]
+      summary: Stream audio bytes for a catalog song
+      description: >-
+        Streams MP4 audio (`audio/mp4`) with HTTP Range support, serving a
+        registered downloaded file on disk or proxying a decrypted online stream.
+      operationId: streamPlaybackAudio
+      parameters:
+        - name: song_id
+          in: path
+          required: true
+          description: Apple Music catalog song ID (digits).
+          schema:
+            type: string
+            pattern: '^[0-9]{1,20}$'
+        - name: source
+          in: query
+          description: Stream source (`local` or `online`).
+          schema:
+            type: string
+            enum: [local, online]
+        - name: quality
+          in: query
+          description: Requested online streaming quality.
+          schema:
+            type: string
+        - name: online
+          in: query
+          description: Allow online fallback when `source` is omitted.
+          schema:
+            type: boolean
+        - name: storefront
+          in: query
+          description: Optional storefront override.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Full MP4 audio stream.
+          content:
+            audio/mp4:
+              schema:
+                type: string
+                format: binary
+        '206':
+          description: Partial MP4 audio stream (Range response).
+          content:
+            audio/mp4:
+              schema:
+                type: string
+                format: binary
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          description: Authentication required for online streaming.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Audio stream not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Playback feature or wrapper unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/playback/songs/{song_id}/lyrics:
+    get:
+      tags: [Playback]
+      summary: Fetch synced or plain lyrics for a catalog song
+      description: >-
+        Reads local sidecar `.ttml`/`.lrc` files beside a downloaded track when
+        present, otherwise queries Apple Music's lyrics API with the backend's
+        account token.
+      operationId: getPlaybackLyrics
+      parameters:
+        - name: song_id
+          in: path
+          required: true
+          description: Apple Music catalog song ID (digits).
+          schema:
+            type: string
+            pattern: '^[0-9]{1,20}$'
+        - name: storefront
+          in: query
+          description: Optional storefront override.
+          schema:
+            type: string
+        - name: lang
+          in: query
+          description: Preferred translation language tag.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Structured lyrics lines (empty list when the song has no lyrics).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaybackLyricsResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '502':
+          description: Upstream lyrics request failed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Playback feature unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
 components:
   parameters:
     HookName:
@@ -6796,3 +6994,89 @@ components:
         error:
           type: string
           description: The last error message when status is failed; omitted for other statuses.
+    PlaybackStream:
+      type: object
+      required: [song_id, source, audio_path, type, quality]
+      properties:
+        song_id:
+          type: string
+        source:
+          type: string
+          enum: [local, online]
+        audio_path:
+          type: string
+        type:
+          type: string
+        quality:
+          type: string
+        codec:
+          type: string
+        bit_depth:
+          type: integer
+        sample_rate:
+          type: integer
+        bit_rate:
+          type: integer
+        size:
+          type: integer
+          format: int64
+        duration_ms:
+          type: integer
+        no_atmos:
+          type: boolean
+        gain:
+          type: number
+        peak:
+          type: number
+        album_gain:
+          type: number
+        album_peak:
+          type: number
+    PlaybackLyricWord:
+      type: object
+      required: [start_ms, end_ms, text]
+      properties:
+        start_ms:
+          type: integer
+          format: int64
+        end_ms:
+          type: integer
+          format: int64
+        text:
+          type: string
+    PlaybackLyricLine:
+      type: object
+      required: [at_ms, text]
+      properties:
+        at_ms:
+          type: integer
+          format: int64
+        end_ms:
+          type: integer
+          format: int64
+        text:
+          type: string
+        translation:
+          type: string
+        pronunciation:
+          type: string
+        other:
+          type: boolean
+        sung:
+          type: boolean
+        words:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlaybackLyricWord'
+    PlaybackLyricsResponse:
+      type: object
+      required: [song_id, synced, lines]
+      properties:
+        song_id:
+          type: string
+        synced:
+          type: boolean
+        lines:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlaybackLyricLine'

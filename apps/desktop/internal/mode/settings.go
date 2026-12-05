@@ -57,11 +57,36 @@ type Settings struct {
 	// SkippedVersion is a version the user asked background update checks
 	// not to prompt for again.
 	SkippedVersion string `json:"skipped_version,omitempty"`
+
+	// Optional built-in playback preferences (off by default).
+	Playback            bool    `json:"playback,omitempty"`
+	PlaybackOnline      bool    `json:"playback_online"`
+	PlaybackQuality     string  `json:"playback_quality,omitempty"`
+	PlaybackAtmos       string  `json:"playback_atmos,omitempty"`
+	PlaybackSoundCheck  bool    `json:"playback_sound_check"`
+	PlaybackMatchRate   bool    `json:"playback_match_rate"`
+	PlaybackVolume      float64 `json:"playback_volume,omitempty"`
+	PlaybackCacheMB     int     `json:"playback_cache_mb"`
+	PlaybackLyricsExtra string  `json:"playback_lyrics_extra,omitempty"`
 }
 
 // DefaultSettings are a first launch's settings.
 func DefaultSettings() Settings {
-	return Settings{KeepAwake: true, Notify: true, Theme: "system", AutoCheckUpdates: true}
+	return Settings{
+		KeepAwake:           true,
+		Notify:              true,
+		Theme:               "system",
+		AutoCheckUpdates:    true,
+		Playback:            false,
+		PlaybackOnline:      true,
+		PlaybackQuality:     "hires",
+		PlaybackAtmos:       "off",
+		PlaybackSoundCheck:  true,
+		PlaybackMatchRate:   true,
+		PlaybackVolume:      0.8,
+		PlaybackCacheMB:     1024,
+		PlaybackLyricsExtra: "translation",
+	}
 }
 
 const settingsFile = "settings.json"

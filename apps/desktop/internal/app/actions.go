@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/transfer"
 
 	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/internal/player"
 	appui "amdl/apps/desktop/internal/ui"
 	"amdl/apps/desktop/internal/updater"
 	"amdl/apps/desktop/locales"
@@ -22,6 +23,24 @@ func updaterPrefs(s mode.Settings) updater.Preferences {
 		AutoDownload:   s.AutoDownloadUpdates,
 		Prereleases:    s.IncludePrereleases,
 		SkippedVersion: s.SkippedVersion,
+	}
+}
+
+func playerSettings(s mode.Settings) player.Settings {
+	vol := s.PlaybackVolume
+	if vol <= 0 || vol > 1 {
+		vol = 0.8
+	}
+	return player.Settings{
+		Enabled:         s.Playback && player.Supported(),
+		Online:          s.PlaybackOnline,
+		Quality:         s.PlaybackQuality,
+		Atmos:           s.PlaybackAtmos,
+		SoundCheck:      s.PlaybackSoundCheck,
+		MatchSampleRate: s.PlaybackMatchRate,
+		Volume:          vol,
+		CacheMB:         s.PlaybackCacheMB,
+		LyricsLanguage:  locales.Current(),
 	}
 }
 
@@ -43,6 +62,9 @@ func (a *App) ApplySettings(s mode.Settings) {
 		s.IncludePrereleases != prev.IncludePrereleases ||
 		s.SkippedVersion != prev.SkippedVersion) {
 		a.updater.ApplyPreferences(updaterPrefs(s))
+	}
+	if a.player != nil {
+		a.player.ApplySettings(playerSettings(s))
 	}
 	if s.WrapperAddress != prev.WrapperAddress || s.WrapperElsewhere != prev.WrapperElsewhere {
 		a.wrapperApplied = true

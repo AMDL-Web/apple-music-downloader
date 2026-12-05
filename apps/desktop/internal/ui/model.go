@@ -13,6 +13,7 @@ import (
 	"amdl/apps/desktop/internal/artwork"
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/motion"
+	"amdl/apps/desktop/internal/player"
 	"amdl/apps/desktop/internal/setup"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/updater"
@@ -89,7 +90,10 @@ type App struct {
 	Store *store.Store
 	Art   *artwork.Cache
 	// Motion plays motion covers; nil shows the stills only.
-	Motion   *motion.Cache
+	Motion *motion.Cache
+	// Player provides optional audio playback; nil or Settings.Playback==false
+	// hides every playback surface.
+	Player   *player.Player
 	Settings mode.Settings
 	Dirs     mode.Dirs
 	Act      Actions
@@ -247,7 +251,9 @@ type App struct {
 	textsLocale string
 	// deleting is the job whose delete waits for its dialog's answer;
 	// deleteOpen keeps the dialog up.
-	deleting   *store.Job
+	deleting *store.Job
+	// pb holds optional playback UI state (bottom bar & Now Playing overlay).
+	pb         playbackUI
 	deleteOpen bool
 	// removing is the record whose removal waits for its dialog's answer;
 	// removeOpen keeps the dialog up.

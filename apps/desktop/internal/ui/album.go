@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/player"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
@@ -191,6 +192,7 @@ func (a *App) albumTracks(c *ui.Context, k *Tokens, j *store.Job, items []domain
 		count = len(rows)
 	}
 
+	pbTracks := albumPageTracks(p)
 	ui.Box(c.Key("album-area")).Grow(1).MinHeight(0).Children(func() {
 		list := ui.List(c.Key("album"), listState, count, func(idx int) {
 			ui.Column(c).FillWidth().Padding(0, scrollGutter, 0, 0).Children(func() {
@@ -217,7 +219,7 @@ func (a *App) albumTracks(c *ui.Context, k *Tokens, j *store.Job, items []domain
 						nextLit = true
 					}
 				}
-				a.trackLine(c, k, t, al.ArtistName, mark, listed, m, nextLit, accent, bar, still)
+				a.trackLine(c, k, t, idx, pbTracks, al.ArtistName, mark, listed, m, nextLit, accent, bar, still)
 			})
 		}).Absolute().Top(0).Left(0).Right(0).Bottom(0).ItemKey(func(idx int) any {
 			if discs {
@@ -352,7 +354,7 @@ func (m trackMark) lit() bool { return m.item != nil && trackLit(m.item) }
 // length, and its state: the job's for a song its album's job holds, else
 // a check for one on disk, the queue's mark for one on its way, else a
 // download of the song alone while the row is pointed at.
-func (a *App) trackLine(c *ui.Context, k *Tokens, t client.AlbumTrack, albumArtist string, albumMark store.MarkState, listed bool, m trackMark, nextLit bool, accent ui.Color, bar float32, still bool) {
+func (a *App) trackLine(c *ui.Context, k *Tokens, t client.AlbumTrack, idx int, pbTracks []player.Track, albumArtist string, albumMark store.MarkState, listed bool, m trackMark, nextLit bool, accent ui.Color, bar float32, still bool) {
 	s := a.Store
 	// A job just started has not listed its tracks yet: they wait with it.
 	queued := albumMark == store.MarkActive && !listed && m.item == nil && m.mark == store.MarkNone
@@ -360,26 +362,67 @@ func (a *App) trackLine(c *ui.Context, k *Tokens, t client.AlbumTrack, albumArti
 	since, starting := s.Search.Starting[a.hitKey(th)]
 	wait := waited(c, starting, since)
 	lit := m.lit()
+	pbOn := a.PlaybackOn() && idx >= 0 && idx < len(pbTracks)
+	isCur := pbOn && a.Player.Current() != nil && a.Player.Current().ID == t.ID
 	line := k.Line
 	if lit || nextLit {
 		line = ui.Transparent
 	}
 	ui.Column(c.Key(t.ID)).PaddingY(trackInset).BorderWidth(0, 0, 1, 0).BorderColor(line).Children(func() {
 		row := ui.Row(c).Gap(16).Padding(trackPadY, 4).AlignItems(ui.Center).Radius(radiusControl)
-		// Only a row that downloads lights under the pointer.
+		// Only a row that downloads or can play lights under the pointer.
 		pointed := row.Hovered()
 		switch {
 		case lit:
 			row.Background(k.AccentSoft.Alpha(0.45))
-		case pointed && m.mark == store.MarkNone && m.item == nil && !wait && !queued:
+		case isCur:
+			row.Background(k.AccentSoft.Alpha(0.32))
+		case pointed && (pbOn || (m.mark == store.MarkNone && m.item == nil && !wait && !queued)):
 			row.Background(k.Fg.Alpha(0.055))
 		}
+		if pbOn {
+			row.ContextMenu(func(m *ui.Menu) {
+				if m.Item(locales.PlaybackPlay()).Chosen() {
+					a.Player.PlayTrack(pbTracks, idx)
+				}
+				if m.Item(locales.PlaybackPlayNext()).Chosen() {
+					a.Player.PlayNext([]player.Track{pbTracks[idx]})
+				}
+				if m.Item(locales.PlaybackPlayLast()).Chosen() {
+					a.Player.PlayLast([]player.Track{pbTracks[idx]})
+				}
+			})
+		}
 		row.Children(func() {
-			num := k.Faint
-			if m.mark == store.MarkDone {
-				num = k.Muted
+			if pbOn && (pointed || isCur) {
+				ic, lbl := icPlay, locales.PlaybackPlay()
+				col := k.Fg
+				if isCur {
+					col = k.Accent
+					if a.Player.Playing() {
+						ic, lbl = icPauseFill, locales.PlaybackPause()
+					}
+				}
+				pb := ui.ButtonBase(c.Key("play")).Size(trackNumber, trackControl).Radius(radiusFull).Center().
+					Label(lbl).Tooltip(lbl).Cursor(ui.CursorPointer)
+				if pb.Hovered() {
+					pb.Background(k.Track)
+				}
+				if pb.Clicked() {
+					if isCur {
+						a.Player.TogglePlay()
+					} else {
+						a.Player.PlayTrack(pbTracks, idx)
+					}
+				}
+				pb.Children(func() { ui.Icon(c, ic).FontSize(13).TextColor(col) })
+			} else {
+				num := k.Faint
+				if m.mark == store.MarkDone {
+					num = k.Muted
+				}
+				mono(c, strconv.Itoa(t.TrackNumber), 12).TextColor(num).Width(trackNumber).TextAlign(ui.End)
 			}
-			mono(c, strconv.Itoa(t.TrackNumber), 12).TextColor(num).Width(trackNumber).TextAlign(ui.End)
 			sub := ""
 			switch it := m.item; {
 			case it != nil && (lit || it.Status == domain.ItemFailed || it.Attempt > 1) && a.trackSubText(it) != "":
