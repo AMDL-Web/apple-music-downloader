@@ -1,8 +1,9 @@
 // Package setup checks what each mode needs and installs what standalone
-// mode needs on this computer: ffmpeg and QEMU with the platform's package
-// manager, after the user agrees to the exact command, and the wrapper guest
-// from the guest artifact (internal/wrapperhost). The Setup's fields belong
-// to the UI thread; background work hands its results back through post.
+// mode needs on this computer: QEMU with the platform's package manager (when
+// not running natively), after the user agrees to the exact command, and the
+// wrapper guest from the guest artifact (internal/wrapperhost). The Setup's
+// fields belong to the UI thread; background work hands its results back
+// through post.
 package setup
 
 import (
@@ -16,8 +17,6 @@ import (
 	"strings"
 	"time"
 
-	"amdl/apps/desktop/internal/ffmpeg"
-	"amdl/apps/desktop/locales"
 	"amdl/internal/buildinfo"
 	"amdl/internal/wrapperhost"
 )
@@ -50,12 +49,10 @@ type Install struct {
 	URL string
 }
 
-// Tool is ffmpeg or QEMU on this computer.
+// Tool is a host requirement (QEMU) on this computer.
 type Tool struct {
-	State State
-	Path  string
-	// Source says where ffmpeg was found: built in, system or settings.
-	Source  string
+	State   State
+	Path    string
 	Err     string
 	Install Install
 }
@@ -68,9 +65,7 @@ type Deps struct {
 	// LookPath finds a program on PATH; Exists reports a file.
 	LookPath func(string) (string, error)
 	Exists   func(string) bool
-	// FFmpeg finds ffmpeg as the app runs it, from the settings' override.
-	FFmpeg func(override string) (path, source string, err error)
-	Home   wrapperhost.Home
+	Home     wrapperhost.Home
 	// NativeHost is whether this computer can run the wrapper natively
 	// without QEMU (wrapperhost.NativeHost).
 	NativeHost bool
@@ -93,8 +88,7 @@ type Setup struct {
 	post func(func())
 	deps Deps
 
-	FFmpeg Tool
-	QEMU   Tool
+	QEMU Tool
 	// Native is whether the wrapper runs, or would install to run, without
 	// QEMU (wrapperhost.Home.NativeNext); QEMU is then Ready and not shown.
 	Native bool
@@ -127,17 +121,13 @@ func New(post func(func()), deps Deps) *Setup {
 }
 
 // SystemDeps are the real dependencies: this computer's files and programs,
-// with the app's resources for the built-in ffmpeg and home for the guest.
-func SystemDeps(resources string, home wrapperhost.Home, fetcher wrapperhost.Fetcher, pin func(context.Context) (wrapperhost.Pin, error)) Deps {
+// with home for the wrapper guest.
+func SystemDeps(home wrapperhost.Home, fetcher wrapperhost.Fetcher, pin func(context.Context) (wrapperhost.Pin, error)) Deps {
 	return Deps{
-		GOOS:     runtime.GOOS,
-		GOARCH:   runtime.GOARCH,
-		LookPath: exec.LookPath,
-		Exists:   exists,
-		FFmpeg: func(override string) (string, string, error) {
-			p, src, err := ffmpeg.Find(override, resources)
-			return p, src.String(), err
-		},
+		GOOS:       runtime.GOOS,
+		GOARCH:     runtime.GOARCH,
+		LookPath:   exec.LookPath,
+		Exists:     exists,
 		Home:       home,
 		NativeHost: wrapperhost.NativeHost(runtime.GOOS, runtime.GOARCH),
 		Pin:        pin,
@@ -164,18 +154,15 @@ func exists(p string) bool {
 // installed in a terminal shows within this.
 const recheckEvery = 2 * time.Second
 
-// Check looks again for ffmpeg, QEMU and the guest, unless it did within
-// recheckEvery: the files are on this computer, so it answers at once. An
-// action under way keeps its state.
-func (s *Setup) Check(ffmpegOverride string) {
+// Check looks again for QEMU and the guest, unless it did within recheckEvery:
+// the files are on this computer, so it answers at once. An action under way
+// keeps its state.
+func (s *Setup) Check() {
 	now := s.deps.Now()
 	if !s.checked.IsZero() && now.Sub(s.checked) < recheckEvery {
 		return
 	}
 	s.checked = now
-	if !s.running("ffmpeg") {
-		s.FFmpeg = s.findFFmpeg(ffmpegOverride)
-	}
 	s.Native = s.deps.Home.NativeNext(s.deps.NativeHost)
 	if !s.running("QEMU") {
 		s.QEMU = s.findQEMU()
@@ -190,18 +177,6 @@ func (s *Setup) Recheck() { s.checked = time.Time{} }
 
 func (s *Setup) running(tool string) bool {
 	return s.Run != nil && s.Run.Tool == tool && s.Run.State == Working
-}
-
-func (s *Setup) findFFmpeg(override string) Tool {
-	p, src, err := s.deps.FFmpeg(override)
-	if err == nil {
-		return Tool{State: Ready, Path: p, Source: src}
-	}
-	t := Tool{State: Missing, Install: s.ffmpegInstall()}
-	if override != "" {
-		t.Err = err.Error()
-	}
-	return t
 }
 
 func (s *Setup) findQEMU() Tool {
@@ -272,32 +247,4 @@ func (s *Setup) install(cmd string, runnable bool) Install {
 		in.Args = args
 	}
 	return in
-}
-
-// ffmpegInstall is how to install ffmpeg on this computer, after
-// wrapperhost.QEMUInstall's choice of package managers.
-func (s *Setup) ffmpegInstall() Install {
-	switch s.deps.GOOS {
-	case "darwin":
-		if s.has("brew") {
-			return s.install("brew install ffmpeg", true)
-		}
-		return s.install(locales.SetupInstallHintHomebrew(), false)
-	case "windows":
-		if s.has("winget") {
-			return s.install("winget install --id Gyan.FFmpeg -e", true)
-		}
-		return s.install(locales.SetupInstallHintFFmpeg(), false)
-	}
-	for _, w := range []struct{ manager, cmd string }{
-		{"apt-get", "sudo apt-get install ffmpeg"},
-		{"dnf", "sudo dnf install ffmpeg"},
-		{"pacman", "sudo pacman -S ffmpeg"},
-		{"apk", "sudo apk add ffmpeg"},
-	} {
-		if s.has(w.manager) {
-			return s.install(w.cmd, false)
-		}
-	}
-	return s.install(locales.SetupInstallHintFFmpeg(), false)
 }

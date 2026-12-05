@@ -61,10 +61,9 @@ func TestFirstLaunchShowsSetup(t *testing.T) {
 	a.Setup.Server = setup.Server{Address: "http://nas:18570", State: setup.Ready,
 		Reach:   setup.Line{State: setup.Ready, Text: "amdl 2.0.0 · 12 ms"},
 		Account: setup.Line{State: setup.Missing, Text: "Not signed in"},
-		FFmpeg:  setup.Line{State: setup.Failed, Text: "Missing"},
 		Folder:  setup.Line{State: setup.Ready, Text: "/volume1/music · 2.1 TB free"}}
 	tt.Frame()
-	for _, want := range []string{"amdl 2.0.0 · 12 ms", "On the server", "1 of 3 ready", "Use this server"} {
+	for _, want := range []string{"amdl 2.0.0 · 12 ms", "On the server", "1 of 2 ready", "Use this server"} {
 		if !tt.HasText(want) {
 			t.Errorf("no %q: %q", want, tt.Texts())
 		}
@@ -134,10 +133,9 @@ func TestSetupStartsOnceTheWrapperCanRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	if act.applied != nil {
-		t.Fatalf("Start applied with QEMU, the guest and ffmpeg missing: %+v", act.applied)
+		t.Fatalf("Start applied with QEMU and the guest missing: %+v", act.applied)
 	}
 	a.Setup.QEMU = setup.Tool{State: setup.Ready, Path: "/opt/homebrew/bin/qemu-system-x86_64"}
-	a.Setup.FFmpeg = setup.Tool{State: setup.Ready, Path: "/opt/homebrew/bin/ffmpeg", Source: "system"}
 	a.Setup.Guest = setup.Guest{State: setup.Ready, Installed: wrapperhost.Installed{Kind: wrapperhost.ManagerGuest, ID: "bde3335f47a3"}}
 	tt.Frame()
 	if err := tt.Click("Start"); err != nil {
@@ -261,10 +259,10 @@ func TestAnotherMachineWithoutAnAddressIsNotApplied(t *testing.T) {
 
 func TestMissingHomebrewIsASentenceNotACommand(t *testing.T) {
 	a, _, tt, _, _ := setupApp(t, mode.DefaultSettings(), mode.Standalone)
-	a.Setup.FFmpeg = setup.Tool{State: setup.Missing, Install: setup.Install{
-		Command: "install Homebrew from https://brew.sh, then brew install ffmpeg", URL: "https://brew.sh"}}
+	a.Setup.QEMU = setup.Tool{State: setup.Missing, Install: setup.Install{
+		Command: "install Homebrew from https://brew.sh, then brew install qemu", URL: "https://brew.sh"}}
 	tt.Frame()
-	if !tt.HasText("Install Homebrew from https://brew.sh, then brew install ffmpeg") || !tt.HasText("Open brew.sh") {
+	if !tt.HasText("Install Homebrew from https://brew.sh, then brew install qemu") || !tt.HasText("Open brew.sh") {
 		t.Fatalf("no sentence or no Open: %q", tt.Texts())
 	}
 	if tt.HasText("Copy") {
@@ -272,12 +270,12 @@ func TestMissingHomebrewIsASentenceNotACommand(t *testing.T) {
 	}
 }
 
-func TestAFailedInstallOffersChooseForFFmpeg(t *testing.T) {
+func TestAFailedInstallOffersTryAgainForQEMU(t *testing.T) {
 	a, _, tt, _, _ := setupApp(t, mode.DefaultSettings(), mode.Standalone)
-	a.Setup.Run = &setup.Run{Tool: "ffmpeg", State: setup.Failed, Err: "exit 1", Command: "brew install ffmpeg"}
+	a.Setup.Run = &setup.Run{Tool: "QEMU", State: setup.Failed, Err: "exit 1", Command: "brew install qemu"}
 	tt.Frame()
-	if !tt.HasText("Try again") || !tt.HasText("Choose…") {
-		t.Errorf("failed ffmpeg install: %q", tt.Texts())
+	if !tt.HasText("Try again") {
+		t.Errorf("failed QEMU install: %q", tt.Texts())
 	}
 }
 
@@ -449,7 +447,7 @@ func TestAnOldGuestOffersTheUpdateNotARestart(t *testing.T) {
 		s.Mode = mode.Standalone
 		a, act := newTestApp(s)
 		a.Setup, _ = fakeSetup(func(func()) {}, func(d *setup.Deps) { d.Home = wrapperhost.Home{Dir: dir} })
-		a.Setup.Check("")
+		a.Setup.Check()
 		a.Store.Server.WrapperErr = "wrapper /status: connection refused"
 		if screen == "settings" {
 			a.GoSettings("connection")

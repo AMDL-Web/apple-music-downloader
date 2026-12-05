@@ -9,7 +9,6 @@ import (
 	"github.com/egoist/mygo/i18n"
 	"github.com/egoist/mygo/ui"
 
-	"amdl/apps/desktop/internal/ffmpeg"
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/setup"
 	"amdl/apps/desktop/internal/updater"
@@ -120,6 +119,7 @@ func (a *App) connectionSettings(c *ui.Context, k *Tokens) {
 			list.Children(func() { a.checkList(c, k, f.checks) })
 		}
 	}
+	elsewhere := false
 	if d.Mode != mode.Standalone {
 		card(c, k).Gap(14).Children(func() { address(&d.RemoteURL, locales.SettingsServerAddress(), "") })
 	} else {
@@ -128,7 +128,7 @@ func (a *App) connectionSettings(c *ui.Context, k *Tokens) {
 		// another machine's wrapper has its address and its test. Choosing
 		// the other place opens the setup screen, which checks what it
 		// needs before it applies.
-		elsewhere := a.Settings.WrapperElsewhere
+		elsewhere = a.Settings.WrapperElsewhere
 		if w := a.Store.Server.Wrapper; here && w != nil {
 			elsewhere = w.Managed == nil && a.Act.Shared() == ""
 		}
@@ -158,27 +158,19 @@ func (a *App) connectionSettings(c *ui.Context, k *Tokens) {
 			})
 		})
 	}
-	if d.Mode == mode.Standalone {
-		card(c, k).Gap(6).Children(func() {
-			ui.Text(c, "ffmpeg").FontSize(12).FontWeight(600)
-			placeholder := locales.SettingsNotFound()
-			if p, src, err := ffmpeg.Find("", a.Dirs.Resources); err == nil {
-				placeholder = fmt.Sprintf("%s · %s", src, p)
+	if d.Mode != mode.Standalone || elsewhere {
+		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+			changed := d.RemoteURL != a.Settings.RemoteURL || d.WrapperAddress != a.wrapperNow()
+			if buttonOff(c, k, buttonPrimary, locales.ActionApply(), nil, !changed).Clicked() {
+				next := a.Settings
+				next.RemoteURL, next.WrapperAddress = d.RemoteURL, d.WrapperAddress
+				a.Act.ApplySettings(next)
 			}
-			field(c, k, "ffmpeg", &d.FFmpeg, placeholder, true)
+			if changed {
+				ui.Text(c, locales.SettingsApplyNote()).FontSize(11.5).TextColor(k.Faint)
+			}
 		})
 	}
-	ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-		changed := d.RemoteURL != a.Settings.RemoteURL || d.WrapperAddress != a.wrapperNow() || d.FFmpeg != a.Settings.FFmpeg
-		if buttonOff(c, k, buttonPrimary, locales.ActionApply(), nil, !changed).Clicked() {
-			next := a.Settings
-			next.RemoteURL, next.WrapperAddress, next.FFmpeg = d.RemoteURL, d.WrapperAddress, d.FFmpeg
-			a.Act.ApplySettings(next)
-		}
-		if changed {
-			ui.Text(c, locales.SettingsApplyNote()).FontSize(11.5).TextColor(k.Faint)
-		}
-	})
 	if d.Mode == a.Settings.Mode {
 		a.wrapperKeyCard(c, k)
 	}
@@ -404,7 +396,7 @@ func (a *App) guestManageRow(c *ui.Context, k *Tokens) {
 		return
 	}
 	if s.Guest.State == setup.Unchecked {
-		s.Check(a.Settings.FFmpeg)
+		s.Check()
 	}
 	g := s.Guest
 	title := locales.GuestTitle()

@@ -48,7 +48,7 @@ JSON，错误以 JSON 写到 stderr，退出码区分失败类别，`amdl cli se
 
 `apps/desktop` 是一个面向 macOS、Windows 和 Linux 的原生应用，用 [MyGo](https://github.com/egoist/mygo)
 的原生界面绘制。它可以作为远程服务端的客户端运行，也可以作为单机后端，在进程内跑下载流水线、连接
-wrapper：可以是这台电脑上的那个（应用的设置引导会像 `amdl wrapper install` 一样装好 wrapper，manager 不能原生运行的系统上还会装 QEMU），也可以是别的机器上的。发行包内置精简的 LGPL 2.1+ FFmpeg 8.1.4（源码运行未拉取内置资源时自动回退系统 `ffmpeg`）。单机模式通过 `internal/local` 在本机回环端口上运行后端；如果这台电脑上已有后端在跑（比如
+wrapper：可以是这台电脑上的那个（应用的设置引导会像 `amdl wrapper install` 一样装好 wrapper，manager 不能原生运行的系统上还会装 QEMU），也可以是别的机器上的。音频封装、标签写入与默认快速完整性校验均以纯 Go 完成，无需内置或预装 `ffmpeg`（如需完整解码校验，可在 Server 高级设置中按需指定可选的 `ffmpeg` 路径）。单机模式通过 `internal/local` 在本机回环端口上运行后端；如果这台电脑上已有后端在跑（比如
 `amdl service`），就直接使用它，所以应用和命令行共用一个后端、一份下载记录；应用自己的包放在
 apps/desktop/internal 下，只归它用。每个版本都附带它的 macOS、Windows 和 Linux 安装包，目前未签名
 （[docs/install.md](docs/install.md#the-desktop-app)）；`make desktop-web` 把同一个应用编译给浏览器，
@@ -69,7 +69,7 @@ apps/desktop/internal 下，只归它用。每个版本都附带它的 macOS、W
 
 - Apple Music 订阅。
 - 一个 wrapper：保存 Apple Music 登录状态的上游服务。在 macOS arm64、Linux x86_64 与 Windows x86_64 上使用二进制或桌面端时，amdl 可直接原生运行 wrapper（`amdl wrapper install`），无需 QEMU 或 Docker；其他架构自动回退到 QEMU。Docker/NAS 场景下，wrapper-manager v2 可跑在 Linux x86_64（需 user namespace）或通过 QEMU 变体跑在 arm64 / 群晖 DSM 上，见 [Wrapper](docs/deployment.md#the-wrapper)。
-- 带 Compose 的 Docker，或者 Go（版本见 [`go.mod`](go.mod)）加 `ffmpeg`。
+- 带 Compose 的 Docker，或仅需 Go（版本见 [`go.mod`](go.mod)）从源码构建（`ffmpeg` 仅在开启 `download.integrity_mode: full` 时可选使用）。
 
 ## 快速开始
 
@@ -80,7 +80,7 @@ apps/desktop/internal 下，只归它用。每个版本都附带它的 macOS、W
 | 适合 | 台式机或笔记本（macOS、Linux、Windows），不装 Docker | NAS 或服务器，和 wrapper 放在一起 |
 | 安装 | `curl -fsSL https://raw.githubusercontent.com/AMDL-Web/apple-music-downloader/main/deploy/install/install.sh \| sh`（PowerShell 见指南） | 复制 [`deploy/docker-compose.yml`](deploy/docker-compose.yml) |
 | 运行方式 | 登录即启动的后台服务：`amdl service install --wrapper <url>` | `docker compose up -d` |
-| ffmpeg | 自己安装；`amdl doctor` 会给出安装命令 | 镜像自带 |
+| ffmpeg | 可选（纯 Go 封装与快速校验，仅 `integrity_mode: full` 时需要） | 可选（镜像无需内置） |
 | wrapper | 用别处的，或让 amdl 跑一个（macOS arm64 / Linux x86_64 / Windows x86_64 原生运行，其他在 QEMU 里）：`amdl wrapper install`；[用模拟模式试用](docs/install.md#try-it-without-a-wrapper)时不需要 | 同一台机器上的 compose 服务 |
 | 指南 | [docs/install.md](docs/install.md) | 下文和 [docs/deployment.md](docs/deployment.md) |
 
@@ -167,7 +167,7 @@ wrapper 还提供 Hi-Res ALAC 曲目的设备清单；歌词和 AAC-LC 许可证
        alt="一首曲目的状态图：先解析，然后每个编码依次经过获取阶段（选清单、占用输出路径、取一次封面和歌词、下载）和解密阶段（解密、重封装、校验、打标签、保存），某阶段次数用完就换下一个编码；结局为 completed、skipped_existing、failed 或 cancelled">
 </p>
 
-**一首曲目。** 每首曲目先解析，再下载和解密。解密后的样本直接通过管道送进 `ffmpeg` 重封装，
+**一首曲目。** 每首曲目先解析，再下载和解密。解密后的样本直接流式写入纯 Go 渐进式 M4A 封装器，
 整首曲目的明文副本从不落盘；校验和打标签都在 `download.temp_dir` 里完成，只有成品文件才移进
 `download.downloads_dir`。如果那个文件已经存在，这首曲目会被跳过，不再获取封面和歌词；打开
 `download.overwrite_existing` 则照常下载，完成后替换旧文件。
@@ -300,7 +300,7 @@ curl -N http://localhost:18080/api/v1/downloads/{job_id}/events
 
 ## 开发
 
-需要 Go（版本见 [`go.mod`](go.mod)）、`PATH` 上的 `ffmpeg`，以及运行脚本测试用的 Node.js 26。
+需要 Go（版本见 [`go.mod`](go.mod)）以及运行脚本测试用的 Node.js 26（跑完整解码回归测试时可选安装 `ffmpeg`）。
 
 | 命令 | 作用 |
 | --- | --- |

@@ -128,8 +128,11 @@ func (a *App) healthCard(c *ui.Context, k *Tokens, sv *store.Server, span int) u
 			problems = append(problems, p)
 		}
 		if sv.System != nil {
+			checkIntegrity, _ := a.Store.Config.Value("download.check_integrity").(bool)
+			integrityMode, _ := a.Store.Config.Value("download.integrity_mode").(string)
+			needsFFmpeg := checkIntegrity && integrityMode == "full"
 			for _, t := range sv.System.Tools {
-				if !t.Available {
+				if !t.Available && (t.Name != "ffmpeg" || needsFFmpeg) {
 					problems = append(problems, locales.StatusToolMissing(t.Name))
 				}
 			}

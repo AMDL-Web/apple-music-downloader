@@ -1,4 +1,4 @@
-<#
+﻿<#
 Installs amdl on Windows from a GitHub release of AMDL-Web/apple-music-downloader,
 verified against the release's SHA256SUMS. Running it again upgrades in place.
 docs/install.md has the details.
@@ -37,13 +37,6 @@ function Get-File([string]$from, [string]$to) {
     } else {
         Copy-Item -LiteralPath $from -Destination $to
     }
-}
-
-function Get-FFmpegHint {
-    if (Get-Command winget -ErrorAction SilentlyContinue) { return 'winget install --id Gyan.FFmpeg -e' }
-    if (Get-Command scoop -ErrorAction SilentlyContinue) { return 'scoop install ffmpeg' }
-    if (Get-Command choco -ErrorAction SilentlyContinue) { return 'choco install ffmpeg' }
-    return 'download ffmpeg from https://ffmpeg.org/download.html and put it on PATH'
 }
 
 # Windows PowerShell 5.1 does not offer TLS 1.2 by default, which GitHub requires.
@@ -152,9 +145,6 @@ if (($userPath -split ';') -notcontains $InstallDir) {
     [Environment]::SetEnvironmentVariable('Path', (($userPath.TrimEnd(';'), $InstallDir) -join ';').TrimStart(';'), 'User')
     $env:Path = "$env:Path;$InstallDir"
     Say "added $InstallDir to the user PATH; new terminals pick it up"
-}
-if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
-    Say "ffmpeg is missing; amdl needs it to write tracks. Install it with: $(Get-FFmpegHint)"
 }
 
 if ($Service) {

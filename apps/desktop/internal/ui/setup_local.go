@@ -11,7 +11,6 @@ import (
 	"amdl/apps/desktop/internal/setup"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
-	"amdl/internal/domain"
 )
 
 // serverEvery is how often the setup screen reads the backend while it
@@ -63,17 +62,16 @@ func (a *App) setupLocal(c *ui.Context, k *Tokens) {
 		}
 		count(a.accountRow(c, k, applied))
 		setupSection(c, k, locales.SetupDownloads(), nil)
-		count(a.ffmpegRow(c, k, applied))
 		a.folderRow(c, k, applied)
 	})
 	setupFoot(c, k, ready, total, func() {
 		switch {
 		case !applied:
-			ok := s.FFmpeg.State == setup.Ready
+			var ok bool
 			if f.elsewhere {
-				ok = ok && a.wrapperReached()
+				ok = a.wrapperReached()
 			} else {
-				ok = ok && s.QEMU.State == setup.Ready && s.Guest.State == setup.Ready
+				ok = s.QEMU.State == setup.Ready && s.Guest.State == setup.Ready
 			}
 			if !ok && button(c, k, buttonPlain, locales.SetupFinishLater(), nil).Height(36).PaddingX(18).Clicked() {
 				a.Go(ScreenHome)
@@ -379,33 +377,6 @@ func (a *App) setupCode(c *ui.Context, k *Tokens) {
 			f.code = ""
 		}
 	})
-}
-
-// ffmpegRow is ffmpeg here, and whether the running backend has it: one
-// found after the backend started needs a restart.
-func (a *App) ffmpegRow(c *ui.Context, k *Tokens, applied bool) setup.State {
-	t := a.Setup.FFmpeg
-	if applied && t.State == setup.Ready && a.Act.Shared() == "" {
-		if sys := a.Store.Server.System; sys != nil && !hasTool(sys.Tools, "ffmpeg") {
-			setupRow(c, k, "ffmpeg", setup.Missing, "ffmpeg", locales.SetupRestartToUse(t.Path), false, func() {
-				if button(c, k, buttonPlain, locales.ActionRestart(), nil).Clicked() {
-					a.Act.Reconnect()
-				}
-			}, nil)
-			return setup.Missing
-		}
-	}
-	a.toolRow(c, k, "ffmpeg", t, a.chooseFFmpeg)
-	return t.State
-}
-
-func hasTool(tools []domain.Capability, name string) bool {
-	for _, t := range tools {
-		if t.Name == name && t.Available {
-			return true
-		}
-	}
-	return false
 }
 
 // folderRow is where downloads go and the room left there, as the running

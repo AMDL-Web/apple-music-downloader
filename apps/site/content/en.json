@@ -44,7 +44,7 @@
   },
   "how": {
     "title": "From a link to a finished file",
-    "lead": "AMDL resolves a link, fetches the encrypted stream, decrypts it in-process on your machine using keys from your wrapper, and pipes the audio into ffmpeg.",
+    "lead": "AMDL resolves a link, fetches the encrypted stream, decrypts it in-process on your machine using keys from your wrapper, and muxes the audio in Go.",
     "link": {
       "title": "A link or a search",
       "text": "Pass a song, album, playlist, artist, or station link, or search the catalog.",
@@ -63,7 +63,7 @@
         },
         {
           "name": "Remux",
-          "text": "`ffmpeg` writes `.m4a`; no decrypted whole track on disk."
+          "text": "Pure-Go muxer writes `.m4a`; no decrypted track on disk."
         },
         {
           "name": "Tag",
@@ -110,7 +110,7 @@
     "more": "Also built in:",
     "desktop": {
       "tab": "Desktop app",
-      "caption": "Native app for macOS, Windows and Linux: a client of your AMDL server, or standalone with the backend and ffmpeg inside; setup installs the wrapper.",
+      "caption": "Native app for macOS, Windows and Linux: a client of your AMDL server, or standalone with the backend inside; setup installs the wrapper.",
       "doc": "Read desktop guide",
       "label": "Desktop app album page showing Glass Weather mid-download with five of twelve tracks saved and the target library folder path."
     },
@@ -169,8 +169,8 @@
           "text": "The script verifies the download against `SHA256SUMS` and installs `amdl` into `~/.local/bin` on macOS and Linux, or `%LOCALAPPDATA%\\Programs\\amdl` on Windows."
         },
         {
-          "title": "Check ffmpeg",
-          "text": "Every track requires `ffmpeg` 8 or later. Run `amdl doctor` to check your environment and print the command that installs anything missing."
+          "title": "Check your setup",
+          "text": "No external runtime tools are needed. Run `amdl doctor` at any time to check your server, wrapper, and optional tools."
         },
         {
           "title": "Install a wrapper",

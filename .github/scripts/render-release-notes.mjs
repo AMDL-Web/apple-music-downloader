@@ -4,11 +4,10 @@
 //   1. Uses .github/release-notes/<version>.md when present and non-empty,
 //      else uses an explicit --notes override when provided,
 //      else falls back to generate-changelog.js for the commit range.
-//   2. Appends a concise bilingual Packages & Install footer whose bundled
-//      FFmpeg version, license, and source link are read dynamically from
-//      apps/desktop/ffmpeg-pin.json (skipped if already present). When
-//      --docker false is passed (for example RC fast-track releases that skip
-//      Docker publishing), the Docker image reference is omitted.
+//   2. Appends a concise bilingual Packages & Install footer (skipped if
+//      already present). When --docker false is passed (for example RC
+//      fast-track releases that skip Docker publishing), the Docker image
+//      reference is omitted.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -40,7 +39,6 @@ function parseArgs(args) {
   let notesText = '';
   let repo = DEFAULT_REPO;
   let notesDir = '.github/release-notes';
-  let ffmpegPinPath = 'apps/desktop/ffmpeg-pin.json';
   let outFile = null;
 
   for (let i = 0; i < args.length; i++) {
@@ -60,7 +58,6 @@ function parseArgs(args) {
       notesText = v;
     } else if (arg === '--repo') repo = value();
     else if (arg === '--notes-dir') notesDir = value();
-    else if (arg === '--ffmpeg-pin') ffmpegPinPath = value();
     else if (arg === '--out') outFile = value();
     else throw new UsageError(`unknown argument: ${arg}`);
   }
@@ -72,21 +69,7 @@ function parseArgs(args) {
   if (prerelease === null) {
     prerelease = version.includes('-');
   }
-  return { version, baseTag, prerelease, docker, notesText, repo, notesDir, ffmpegPinPath, outFile };
-}
-
-function loadFfmpegPin(pinPath) {
-  const raw = fs.readFileSync(pinPath, 'utf8');
-  const pin = JSON.parse(raw);
-  if (!pin?.version || !pin?.release || !pin?.source_url) {
-    throw new Error(`invalid ffmpeg pin file: ${pinPath}`);
-  }
-  return {
-    version: String(pin.version),
-    release: String(pin.release),
-    license: String(pin.license || 'LGPL-2.1-or-later'),
-    sourceUrl: String(pin.source_url),
-  };
+  return { version, baseTag, prerelease, docker, notesText, repo, notesDir, outFile };
 }
 
 function hasDownloadsFooter(body, { checkLegacyHeadings = true } = {}) {
@@ -95,7 +78,7 @@ function hasDownloadsFooter(body, { checkLegacyHeadings = true } = {}) {
   return /^## (?:Desktop app|Packages & Install(?:\s*·.*)?)\s*$/m.test(body);
 }
 
-function renderDownloadsFooter({ version, prerelease, docker = true, repo, ffmpeg }) {
+function renderDownloadsFooter({ version, prerelease, docker = true, repo }) {
   const dockerTag = version.replace(/^v/, '');
   const installDoc = `https://github.com/${repo}/blob/${version}/docs/install.md#the-desktop-app`;
   const imageRef = `ghcr.io/${repo.toLowerCase()}:${dockerTag}`;
@@ -114,7 +97,7 @@ function renderDownloadsFooter({ version, prerelease, docker = true, repo, ffmpe
     '',
     '## Packages & Install · 安装包与说明',
     '',
-    `- **Desktop app / 桌面端**: \`amdl-desktop-*\` for macOS (\`.dmg\`, Apple Silicon \`arm64\` / Intel \`amd64\`), Windows (\`-setup-*.exe\`), and Linux (\`.deb\`, \`.tar.gz\`). Bundles minimal LGPL-2.1+ FFmpeg ${ffmpeg.version} ([source & build info](${ffmpeg.sourceUrl})). Packages are not yet code-signed, so the OS prompts once on first launch:`,
+    `- **Desktop app / 桌面端**: \`amdl-desktop-*\` for macOS (\`.dmg\`, Apple Silicon \`arm64\` / Intel \`amd64\`), Windows (\`-setup-*.exe\`), and Linux (\`.deb\`, \`.tar.gz\`). No external runtime tools (such as FFmpeg) are required. Packages are not yet code-signed, so the OS prompts once on first launch:`,
     '  - **macOS**: drag **AMDL** to Applications and open it. If Gatekeeper blocks it, allow it in *System Settings › Privacy & Security › Open Anyway*, or run `xattr -dr com.apple.quarantine /Applications/AMDL.app`.（首次打开若被拦，请在「系统设置 › 隐私与安全性」点击「仍要打开」，或执行上述 `xattr` 命令。）',
     '  - **Windows**: click *More info › Run anyway* when SmartScreen prompts.（SmartScreen 提示时点「更多信息 › 仍要运行」。）',
     `- **CLI & Server / 命令行与服务端**: ${cliParts.join(' · ')}`,
@@ -137,7 +120,6 @@ function renderReleaseNotes({
   notesText = '',
   repo = DEFAULT_REPO,
   notesDir = '.github/release-notes',
-  ffmpegPinPath = 'apps/desktop/ffmpeg-pin.json',
   commits = null,
 }) {
   const notesPath = path.join(notesDir, `${version}.md`);
@@ -162,8 +144,7 @@ function renderReleaseNotes({
     return body + '\n';
   }
 
-  const ffmpeg = loadFfmpegPin(ffmpegPinPath);
-  const footer = renderDownloadsFooter({ version, prerelease, docker, repo, ffmpeg });
+  const footer = renderDownloadsFooter({ version, prerelease, docker, repo });
   return `${body}\n\n${footer}`;
 }
 
@@ -192,7 +173,6 @@ export {
   FOOTER_MARKER,
   UsageError,
   hasDownloadsFooter,
-  loadFfmpegPin,
   parseArgs,
   renderDownloadsFooter,
   renderReleaseNotes,

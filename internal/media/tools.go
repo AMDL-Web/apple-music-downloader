@@ -8,8 +8,7 @@ import (
 	"amdl/internal/domain"
 )
 
-// ToolChecker reports whether the external tools the pipeline runs (ffmpeg)
-// are installed.
+// ToolChecker reports whether optional external tools (ffmpeg) are installed.
 type ToolChecker struct {
 	cfg config.ToolsConfig
 }

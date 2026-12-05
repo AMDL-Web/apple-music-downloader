@@ -26,9 +26,9 @@ type Server struct {
 	Address string
 	State   State
 	// Reach is the server's answer and version; Account the Apple ID its
-	// wrapper has signed in; FFmpeg its ffmpeg; Folder its downloads folder.
-	Reach, Account, FFmpeg, Folder Line
-	Taken                          time.Duration
+	// wrapper has signed in; Folder its downloads folder.
+	Reach, Account, Folder Line
+	Taken                  time.Duration
 }
 
 // serverTimeout bounds a whole test of a server.
@@ -91,12 +91,6 @@ func DiagnoseClient(ctx context.Context, c *client.Client, address, mine string)
 	sv.Reach = Line{Ready, fmt.Sprintf("amdl %s · %d ms", sys.Version, sv.Taken.Milliseconds())}
 	if !Compatible(sys.Version, mine) {
 		sv.Reach = Line{Failed, locales.SetupServerNeedsMajor(sys.Version, major(mine))}
-	}
-	sv.FFmpeg = Line{Failed, locales.SettingsFactMissing()}
-	for _, t := range sys.Tools {
-		if t.Name == "ffmpeg" && t.Available {
-			sv.FFmpeg = Line{Ready, t.Path}
-		}
 	}
 	sv.Folder = folderLine(sys.Storage)
 	ws, err := c.WrapperStatus(ctx)

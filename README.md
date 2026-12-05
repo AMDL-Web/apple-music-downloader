@@ -58,7 +58,7 @@ build and preview it.
 [MyGo](https://github.com/egoist/mygo)'s native UI. It runs either as a client of a remote
 server or as a standalone backend that runs the pipeline in-process and talks to a wrapper:
 one on this computer, which the app's setup screen installs (plus QEMU where
-the manager cannot run natively, as `amdl wrapper install` does), or one on another machine. Release packages bundle a minimal LGPL 2.1+ FFmpeg 8.1.4 build, while source builds fall back to a system `ffmpeg` if none is staged. Standalone mode runs the backend through `internal/local` on a loopback port, or
+the manager cannot run natively, as `amdl wrapper install` does), or one on another machine. Progressive M4A muxing, tagging, and default quick integrity checks run in pure Go with no bundled or required `ffmpeg` (an optional `ffmpeg` path can still be set under Server settings for full-decode integrity mode). Standalone mode runs the backend through `internal/local` on a loopback port, or
 uses the one this computer already runs, such as `amdl service`, so the app and the command
 line share one backend and one download history; the app's own packages sit under
 apps/desktop/internal, private to it. Each release attaches unsigned packages of it for
@@ -86,7 +86,7 @@ What the server needs:
   it runs wrapper-manager in a QEMU guest. For Docker/NAS, wrapper-manager v2 runs on
   Linux x86_64 (with user namespaces) or via its QEMU variant on arm64/Synology DSM. See
   [Wrapper](docs/deployment.md#the-wrapper).
-- Docker with Compose, or Go (version in [`go.mod`](go.mod)) and `ffmpeg`.
+- Docker with Compose, or Go (version in [`go.mod`](go.mod)) to build from source. (`ffmpeg` is optional — only needed if you enable `download.integrity_mode: full`.)
 
 ## Quick start
 
@@ -97,7 +97,7 @@ Two ways to run it, side by side:
 | Suits | A desktop or laptop (macOS, Linux, Windows), no Docker | A NAS or server, next to the wrapper |
 | Install | `curl -fsSL https://raw.githubusercontent.com/AMDL-Web/apple-music-downloader/main/deploy/install/install.sh \| sh` (PowerShell: see the guide) | Copy [`deploy/docker-compose.yml`](deploy/docker-compose.yml) |
 | Runs as | A service that starts at login: `amdl service install --wrapper <url>` | `docker compose up -d` |
-| ffmpeg | Install it yourself; `amdl doctor` prints the command | In the image |
+| ffmpeg | Optional (pure-Go muxing & quick verify; only needed for `integrity_mode: full`) | Optional (not required in the image) |
 | Wrapper | Elsewhere, or one amdl runs (natively on macOS arm64, Linux x86_64 and Windows x86_64, else in QEMU): `amdl wrapper install`; none to [try it in simulate mode](docs/install.md#try-it-without-a-wrapper) | A compose service on the same host |
 | Guide | [docs/install.md](docs/install.md) | Below and [docs/deployment.md](docs/deployment.md) |
 
@@ -197,7 +197,7 @@ undocumented and can change without notice.
 </p>
 
 **One track.** Each track is resolved, then downloaded and decrypted. Decrypted samples
-are piped straight into `ffmpeg` for the remux, so no plaintext copy of the whole track is
+are streamed straight into a pure-Go progressive M4A muxer, so no plaintext copy of the whole track is
 written to disk; verifying and tagging happen in `download.temp_dir`, and only the
 finished file moves into `download.downloads_dir`. If that file already exists the track
 is skipped before its cover and lyrics are fetched, or, with `download.overwrite_existing`,
@@ -346,7 +346,7 @@ so it stays valid when files inside the package are split.
 
 ## Development
 
-You need Go (version in [`go.mod`](go.mod)), `ffmpeg` on `PATH`, and Node.js 26 for the
+You need Go (version in [`go.mod`](go.mod)) and Node.js 26 for the
 script tests.
 
 | Command | What it does |

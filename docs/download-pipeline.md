@@ -20,13 +20,14 @@ Alongside the status, each item carries a durable stage breakdown — `resolved`
 `remuxed`, `verified`, `tagged`, `saved` — so a client reconnecting mid-job can redraw
 the same progress without replaying the stream.
 
-The normal path is: encrypted input → fragment-by-fragment decrypt → `ffmpeg` stdin →
-flattened file → integrity check → tagging → final save. No plaintext whole track is ever
-written to disk. Flatten, verify and tag all happen in `download.temp_dir`, so a possibly
-slow downloads volume only ever sees one sequential write.
+The normal path is: encrypted input → fragment-by-fragment decrypt → pure-Go streaming
+progressive M4A muxer (with inline bitstream verification) → container layout check →
+tagging → final save. No plaintext whole track is ever written to disk. Flatten, verify
+and tag all happen in `download.temp_dir`, so a possibly slow downloads volume only ever
+sees one sequential write.
 
 Tagging rewrites only the smaller `moov` and artwork region for the tail-`moov` layout
-`ffmpeg` normally produces, leaving the media in place; layouts that cannot be updated
+the progressive muxer produces, leaving the media in place; layouts that cannot be updated
 safely in place fall back to the old whole-track rewrite.
 
 If `temp_dir` and `downloads_dir` share a filesystem, the final move is an atomic rename;
@@ -63,10 +64,11 @@ it is the only record of how the track ended. Intermediate progress writes are
 best-effort. A panic inside one track's pipeline fails that item with the panic as its
 error, logs the stack, and leaves the other tracks running.
 
-`ffmpeg` (`tools.ffmpeg`) is the only external command required — it flattens the remuxed
-MP4 and runs the optional integrity check. Sample extraction, re-encapsulation, metadata
-and cover art are all handled in-process by the Go `mp4ff` and `go-mp4tag` libraries, so
-`gpac`, `MP4Box` and the Bento4 tools (`mp4extract`, `mp4edit`) are no longer needed.
+No external media tools are required for normal downloads: streaming progressive M4A
+muxing, ALAC/AAC/Dolby quick integrity verification, metadata, and cover art are all
+handled in-process in pure Go. `ffmpeg` (`tools.ffmpeg`) is strictly optional and only
+invoked when `download.integrity_mode` is set to `full` or as a fallback for non-standard
+multi-track/complex-edit-list containers.
 
 ## Retries and codec fallback
 
@@ -112,18 +114,16 @@ where in a file each sits:
 - A file cut short: samples past the end of its media data, or a box past the end of the
   file.
 
-`full` decodes the whole track with ffmpeg. `quick` (default) checks every sample's
-position against the mdat boxes; for ALAC tracks it parses every ALAC packet in Go down to
-its END element (what ffmpeg's decoder requires), skipping the redundant ffmpeg ends decode;
-for AAC and Dolby tracks it decodes the first and last 5 seconds with ffmpeg (damage
-confined to the middle of a lossy track passes it). On a 24-bit/96 kHz ALAC track it costs
-a fraction of the CPU of `full`.
+`quick` (default) runs entirely in pure Go with zero `ffmpeg` dependency: it checks every
+sample's position against the `mdat` boxes, entropy-parses every ALAC packet down to its
+END element (repairing missing terminators inline), verifies every AC-3 and E-AC-3
+syncframe against ETSI TS 102 366 CRC-16, and validates every AAC (`mp4a`)
+`raw_data_block` syntactic header. `full` decodes the whole track with optional `ffmpeg`.
 
-A `quick` failure counts only once a full decode confirms it
-(`internal/media#Downloader.verifyStaged`). When the decode passes, the file is kept and
-an `integrity_overruled` event carries the quick error; otherwise the track goes on to the
-repair or failure path as in `full`. A quick false positive would otherwise fail the codec
-and fall back to a lossy one.
+When `ffmpeg` is installed, a `quick` failure is confirmed with a full decode
+(`internal/media#Downloader.verifyStaged`): if the decode passes, the file is kept and an
+`integrity_overruled` event carries the quick error; otherwise (or when `ffmpeg` is not
+installed) the track goes on to the repair or failure path.
 
 With `check_integrity` false neither the check nor the ALAC repair runs: a damaged file is
 saved, and its slot is recorded as downloaded.

@@ -243,7 +243,7 @@ function logging(s, ctx) {
   };
 }
 
-// Server: the database, ffmpeg and the config file, and how long it has run.
+// Server: the database, optional ffmpeg and the config file, and how long it has run.
 function server(s, ctx) {
   const sysE = s.system;
   const v = frame('server', sysE, ctx);
@@ -255,12 +255,14 @@ function server(s, ctx) {
   const tools = sys && Array.isArray(sys.tools) ? sys.tools : [];
   const ffmpeg = tools.find((t) => t && t.name === 'ffmpeg');
   const ffmpegMissing = Boolean(ffmpeg && ffmpeg.available === false);
-  const persisted = savedConfig(s).persisted;
+  const saved = savedConfig(s);
+  const persisted = saved.persisted;
+  const needsFFmpeg = saved.fullIntegrity;
   const offline = ctx.conn && ctx.conn.state === 'offline';
   let tag;
   if (degraded) tag = { icon: 'circle-x', role: 'danger', label: 'Degraded' };
   else if (offline) tag = { icon: 'circle-x', role: 'danger', label: 'Offline' };
-  else if (ffmpegMissing && !ctx.simulate) tag = { icon: 'circle-x', role: 'danger', label: 'ffmpeg missing' };
+  else if (ffmpegMissing && needsFFmpeg && !ctx.simulate) tag = { icon: 'circle-x', role: 'danger', label: 'ffmpeg missing' };
   else if (ctx.simulate) tag = { icon: 'circle-minus', role: 'neutral', label: 'Simulate' };
   else tag = { icon: 'circle-check', role: 'success', label: 'Healthy' };
   const dbError = degraded ? degraded.database_error || 'Database unavailable' : '';
@@ -270,7 +272,9 @@ function server(s, ctx) {
       : health && health.data
         ? { label: 'Database', ok: true, role: 'success', title: 'Healthy' }
         : { label: 'Database', ok: null, role: 'neutral', title: 'Not checked' },
-    ffmpeg ? { label: 'ffmpeg', ok: !ffmpegMissing, role: ffmpegMissing ? (ctx.simulate ? 'neutral' : 'danger') : 'success', title: ffmpegMissing ? ffmpeg.error || 'Not found' : ffmpeg.path || 'Available' } : null,
+    ffmpeg && (!ffmpegMissing || needsFFmpeg)
+      ? { label: 'ffmpeg', ok: !ffmpegMissing, role: ffmpegMissing ? (ctx.simulate ? 'neutral' : 'danger') : 'success', title: ffmpegMissing ? ffmpeg.error || 'Not found' : ffmpeg.path || 'Available' }
+      : null,
     persisted === undefined ? null : { label: 'Config file', ok: persisted, role: persisted ? 'success' : 'warning', title: persisted ? 'Saved to configs/config.yaml' : 'Changes are not saved to a file' },
   ].filter(Boolean);
   const started = sys && Date.parse(sys.started_at);
@@ -284,7 +288,7 @@ function server(s, ctx) {
     figure: started > 0 ? { value: elapsed(Math.max(0, ctx.now - started)).replace(/ \d+s$/, ''), unit: 'up' } : null,
     viz: { kind: 'checks', items: checks },
     note: degraded ? { text: summarizeError(dbError) || dbError, role: 'danger', title: dbError } : version ? { text: version } : null,
-    detail: degraded ? summarizeError(dbError) || dbError : ffmpegMissing && !ctx.simulate ? 'needed for every download' : '',
+    detail: degraded ? summarizeError(dbError) || dbError : ffmpegMissing && needsFFmpeg && !ctx.simulate ? 'needed for full integrity check' : '',
     summary: { text: [started > 0 ? `Up ${elapsed(Math.max(0, ctx.now - started)).split(' ')[0]}` : '', sys && sys.version ? sys.version : ''].filter(Boolean).join(' · ') || tag.label, role: role || undefined },
   };
 }

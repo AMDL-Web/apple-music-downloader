@@ -3,7 +3,6 @@ package cli
 import (
 	"encoding/json"
 	"flag"
-	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -29,10 +28,10 @@ type check struct {
 	Hint     string         `json:"hint,omitempty"`
 }
 
-// doctorCmd checks what a command needs: a server that answers and has
-// ffmpeg and a ready wrapper, and, when this machine runs the backend, ffmpeg
-// here. A failed check's hint is also the error's hint. It never starts a
-// backend.
+// doctorCmd checks what a command needs: a server that answers with a ready
+// wrapper. Optional local tools (such as ffmpeg for full integrity checks) are
+// reported as non-required checks. A failed required check's hint is also the
+// error's hint. It never starts a backend.
 func doctorCmd(*flag.FlagSet) func(e *env, args []string) error {
 	return func(e *env, args []string) error {
 		if len(args) > 0 {
@@ -128,13 +127,6 @@ func (e *env) serverCheck(dirs local.Dirs) (check, bool, string) {
 		if onThisMachine && tool.Name == "ffmpeg" && tool.Available && tool.Path != "" {
 			runningFFmpeg = tool.Path
 		}
-		if !tool.Available && !sys.Simulate {
-			c.OK = false
-			c.Hint = tool.Name + " is missing on the server's host"
-			if onThisMachine {
-				c.Hint += "; see the ffmpeg check"
-			}
-		}
 	}
 	// Simulate mode downloads nothing, so it needs no wrapper.
 	w, err := cl.WrapperStatus(e.ctx)
@@ -175,12 +167,11 @@ func simulateCheck() check {
 		Hint: "simulate mode is on: downloads finish without writing any file; turn it off with amdl config set simulate.enabled=false"}
 }
 
-// ffmpegCheck looks for the ffmpeg this machine's backend runs: when attached
-// to a running local backend that already reports an executable ffmpeg (such
-// as the desktop app's bundled binary), check that executable; otherwise check
-// the local config's tools.ffmpeg or the default on PATH.
+// ffmpegCheck reports whether optional ffmpeg is available for advanced uses
+// (such as download.integrity_mode=full). It is never required for normal
+// downloads because muxing, tagging and quick verification run in pure Go.
 func ffmpegCheck(e *env, dirs local.Dirs, runningFFmpeg string) check {
-	c := check{Name: "ffmpeg", Required: true, Detail: map[string]any{}}
+	c := check{Name: "ffmpeg", Required: false, Detail: map[string]any{"optional": true}}
 	if runningFFmpeg != "" {
 		if path, err := exec.LookPath(runningFFmpeg); err == nil {
 			c.OK = true
@@ -188,9 +179,6 @@ func ffmpegCheck(e *env, dirs local.Dirs, runningFFmpeg string) check {
 			c.Detail["path"] = path
 			if v, err := media.FFmpegVersion(e.ctx, path); err == nil {
 				c.Detail["version"] = v
-				if media.FFmpegOutdated(v) {
-					c.Hint = fmt.Sprintf("ffmpeg %s works, but %d or later is recommended: older versions can write an ALAC track's duration one partial frame short", v, media.RecommendedFFmpegMajor)
-				}
 			}
 			return c
 		}
@@ -202,16 +190,13 @@ func ffmpegCheck(e *env, dirs local.Dirs, runningFFmpeg string) check {
 	c.Detail["tools.ffmpeg"] = name
 	path, err := exec.LookPath(name)
 	if err != nil {
-		c.Hint = media.InstallHint() + "; without root, put an ffmpeg binary in your home directory and set tools.ffmpeg to its full path"
+		c.Hint = "optional (only needed for download.integrity_mode=full): " + media.InstallHint()
 		return c
 	}
 	c.OK = true
 	c.Detail["path"] = path
 	if v, err := media.FFmpegVersion(e.ctx, path); err == nil {
 		c.Detail["version"] = v
-		if media.FFmpegOutdated(v) {
-			c.Hint = fmt.Sprintf("ffmpeg %s works, but %d or later is recommended: older versions can write an ALAC track's duration one partial frame short", v, media.RecommendedFFmpegMajor)
-		}
 	}
 	return c
 }

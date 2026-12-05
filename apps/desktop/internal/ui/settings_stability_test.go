@@ -86,7 +86,7 @@ func TestSettingsStayInPlaceAcrossABackendRestart(t *testing.T) {
 		s.Mode = mode.Standalone
 		a, act := newTestApp(s)
 		a.Setup, _ = fakeSetup(func(func()) {}, func(d *setup.Deps) { d.Home = wrapperhost.Home{Dir: dir} })
-		a.Setup.Check("")
+		a.Setup.Check()
 		// The backend runs, without a wrapper: it cannot run this guest.
 		live := func() store.Server {
 			return store.Server{Read: time.Now(), WrapperErr: "wrapper /status: connection refused"}

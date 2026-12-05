@@ -11,7 +11,7 @@ function ffmpeg(system) {
   const tool = Array.isArray(system.tools) ? system.tools.find((t) => t && t.name === 'ffmpeg') : null;
   if (!tool) return null;
   if (tool.available) return tool.path ? { text: tool.path, mono: true } : { text: 'Available' };
-  return { text: 'Missing', role: system.simulate === true ? 'neutral' : 'danger' };
+  return { text: 'Not installed (optional)', role: 'neutral' };
 }
 
 // { id, label, section, configKey?, chip: 'config' | 'builtin' | 'file' | 'managed', read(system) -> {text, mono?, role?} | null, title? }

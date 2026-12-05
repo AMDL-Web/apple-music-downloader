@@ -115,7 +115,7 @@ Release notes are written bilingually (English and Simplified Chinese) at
 `.github/scripts/render-release-notes.mjs` uses that file when it is non-empty,
 falls back to an optional `notes` workflow input or
 `.github/scripts/generate-changelog.js` otherwise, and appends the bilingual
-packages & bundled-FFmpeg footer from `apps/desktop/ffmpeg-pin.json`. Generated
+packages & install footer. Generated
 entries deduplicate contributors as `@username` when the account is known
 (`Codex <codex@openai.com>` / `<noreply@openai.com>` as `@codex`, any
 `Claude … <noreply@anthropic.com>` co-author as `@claude`).

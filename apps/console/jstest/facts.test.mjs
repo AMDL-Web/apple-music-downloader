@@ -82,9 +82,9 @@ test('factRows while pending: every row of the section, each with an empty value
   assert.deepEqual(factRows('quality', undefined, true), []);
 });
 
-test('ffmpeg missing is danger, neutral in simulate, plain Available without a path', () => {
-  assert.deepEqual(byId('ffmpeg').read(zero), { text: 'Missing', role: 'danger' });
-  assert.deepEqual(byId('ffmpeg').read({ ...zero, simulate: true }), { text: 'Missing', role: 'neutral' });
+test('ffmpeg missing is neutral (optional), plain Available without a path', () => {
+  assert.deepEqual(byId('ffmpeg').read(zero), { text: 'Not installed (optional)', role: 'neutral' });
+  assert.deepEqual(byId('ffmpeg').read({ ...zero, simulate: true }), { text: 'Not installed (optional)', role: 'neutral' });
   assert.deepEqual(byId('ffmpeg').read({ tools: [{ name: 'ffmpeg', available: true }] }), { text: 'Available' });
   assert.equal(byId('ffmpeg').read({ tools: [] }), null);
 });

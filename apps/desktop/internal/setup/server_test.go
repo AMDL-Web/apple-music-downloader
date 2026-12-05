@@ -42,16 +42,16 @@ func system(version string, ffmpeg bool, free int64) string {
 }
 
 func TestDiagnoseAHealthyServer(t *testing.T) {
-	url := fakeServer(t, system("2.0.0", true, 2<<40),
+	url := fakeServer(t, system("2.0.0", false, 2<<40),
 		`{"ready":true,"logged_in":true,"regions":["us","jp"],"login_supported":true}`)
 	sv := Diagnose(context.Background(), url, "2.1.0")
-	for name, l := range map[string]Line{"reach": sv.Reach, "account": sv.Account, "ffmpeg": sv.FFmpeg, "folder": sv.Folder} {
+	for name, l := range map[string]Line{"reach": sv.Reach, "account": sv.Account, "folder": sv.Folder} {
 		if l.State != Ready {
 			t.Errorf("%s: %+v", name, l)
 		}
 	}
 	if !strings.HasPrefix(sv.Reach.Text, "amdl 2.0.0 · ") || sv.Account.Text != "a@b.c · United States, Japan" ||
-		sv.FFmpeg.Text != "/usr/bin/ffmpeg" || sv.Folder.Text != "/volume1/music · 2.2 TB free" {
+		sv.Folder.Text != "/volume1/music · 2.2 TB free" {
 		t.Errorf("texts: %+v", sv)
 	}
 }
@@ -72,8 +72,8 @@ func TestDiagnoseNamesWhatTheServerLacks(t *testing.T) {
 	if sv.Reach.State != Failed || sv.Reach.Text != "amdl 1.9.2 · this app needs amdl 2" {
 		t.Errorf("an older major version: %+v", sv.Reach)
 	}
-	if sv.Account.State != Missing || sv.FFmpeg.State != Failed || sv.Folder.State != Missing {
-		t.Errorf("account %+v, ffmpeg %+v, folder %+v", sv.Account, sv.FFmpeg, sv.Folder)
+	if sv.Account.State != Missing || sv.Folder.State != Missing {
+		t.Errorf("account %+v, folder %+v", sv.Account, sv.Folder)
 	}
 
 	if sv := Diagnose(context.Background(), "http://127.0.0.1:1", "2.0.0"); sv.State != Failed || sv.Reach.State != Failed || sv.Account.State != Unchecked {

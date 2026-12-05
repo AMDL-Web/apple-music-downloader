@@ -17,7 +17,6 @@ import (
 	"amdl/apps/amdl/internal/service"
 	"amdl/internal/config"
 	"amdl/internal/local"
-	"amdl/internal/media"
 	"amdl/internal/wrapper"
 	"amdl/internal/wrapperhost"
 )
@@ -146,17 +145,13 @@ func serviceInstallCmd(*flag.FlagSet) func(e *env, args []string) error {
 			b.Wrapper = in.URL() // the service runs the local wrapper
 		}
 		// A service starts with a short PATH (launchd's is /usr/bin:/bin:…),
-		// so ffmpeg is pinned to where this shell finds it.
-		ffmpeg, simulate := config.Default().Tools.FFmpeg, false
+		// so pin optional ffmpeg to where this shell finds it when present.
+		ffmpeg := config.Default().Tools.FFmpeg
 		if cfg, err := config.Load(b.ConfigPath()); err == nil {
-			ffmpeg, simulate = cfg.Tools.FFmpeg, cfg.Simulate.Enabled
+			ffmpeg = cfg.Tools.FFmpeg
 		}
 		if p, err := exec.LookPath(ffmpeg); err == nil {
 			b.FFmpeg = p
-		} else if !simulate {
-			return &cliError{Code: "ffmpeg_missing", exit: exitUnavailable,
-				Message: "ffmpeg (" + ffmpeg + ") is not installed or not on PATH; the backend needs it to write tracks",
-				Hint:    media.InstallHint() + ", then run amdl service install again"}
 		}
 		if e.dry {
 			// WriteConfig is what fails without a wrapper; check that without writing.
