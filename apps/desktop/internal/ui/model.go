@@ -256,6 +256,10 @@ type App struct {
 	// removeOpen keeps the dialog up.
 	removing   *store.Record
 	removeOpen bool
+	// clearAsk is the bulk queue/history clear waiting for its dialog's answer;
+	// clearOpen keeps the dialog up.
+	clearAsk  *queueClearAsk
+	clearOpen bool
 	// asking is the download whose sheet is up, or nil.
 	asking *downloadAsk
 	// qd is a queued job dragged through Up next.

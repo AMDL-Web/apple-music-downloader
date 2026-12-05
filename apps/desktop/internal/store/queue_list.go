@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -102,12 +103,15 @@ type QueueList struct {
 	Summary *client.LibrarySummary
 	// Adds are the adds the backend could not read ("Couldn't add").
 	Adds []domain.PendingAdd
-	// done and failed count the Done and Failed tabs' rows, adds included;
-	// counted once read.
-	done, failed int
-	counted      bool
-	countBusy    bool
-	countAgain   bool
+	// done, failed, history, stationTerm and pendingWaiting track the counts
+	// used by the queue tabs and the Clear menu; counted once read.
+	done, failed   int
+	history        int
+	stationTerm    int
+	pendingWaiting int
+	counted        bool
+	countBusy      bool
+	countAgain     bool
 	// countsIn is set once the first read of the counts landed or failed.
 	countsIn bool
 	open     bool
@@ -157,9 +161,104 @@ func (s *Store) QueueCount(t Tab) int {
 	return 0
 }
 
+// ClearCounts summarizes how many items each Clear menu action currently covers.
+type ClearCounts struct {
+	Queued, Running, Pending int
+	Done, Failed, History    int
+}
+
+// QueueClearCounts returns the counts driving the Queue screen's Clear menu.
+func (s *Store) QueueClearCounts() ClearCounts {
+	queued := s.Counts.Queued
+	running := s.Counts.Running
+	if s.Counts.Total == 0 {
+		for _, j := range s.Jobs {
+			switch j.Status {
+			case domain.JobQueued:
+				queued++
+			case domain.JobRunning:
+				running++
+			}
+		}
+	}
+	history := s.Queue.history
+	if s.Queue.Summary != nil {
+		// Recompute against live active counts so clearing or starting a run
+		// updates the menu label immediately without waiting for the next count read.
+		active := queued + running
+		history = max(0, s.Queue.Summary.Albums.Total+s.Queue.Summary.Playlists.Total+s.Queue.stationTerm+len(s.Queue.Adds)-active)
+	}
+	return ClearCounts{
+		Queued:  queued,
+		Running: running,
+		Pending: s.Queue.pendingWaiting,
+		Done:    s.Queue.done,
+		Failed:  s.Queue.failed,
+		History: max(history, max(s.Queue.done, s.Queue.failed)),
+	}
+}
+
+// ClearQueue asks the backend to clear queued downloads (and running ones when
+// includeRunning is true), then refreshes queue counts and lists.
+func (s *Store) ClearQueue(includeRunning bool) {
+	c, ctx := s.client, s.ctx
+	if c == nil {
+		return
+	}
+	go func() {
+		res, err := c.ClearQueue(ctx, client.ClearQueueRequest{IncludeRunning: includeRunning})
+		s.postIf(ctx, func() {
+			if err != nil {
+				s.setNotice(err.Error(), true)
+				return
+			}
+			total := res.CancelledRuns + res.RemovedPending
+			if total == 0 {
+				total = res.RemovedRecords + res.PausedRecords
+			}
+			if total == 0 {
+				s.setNotice(locales.StoreNothingToClear(), false)
+			} else {
+				s.setNotice(locales.StoreClearedQueue(total), false)
+			}
+			s.recordsChanged()
+		})
+	}()
+}
+
+// ClearHistory asks the backend to remove non-active download history matching
+// scope ("completed", "failed" or "all"), then refreshes queue counts and lists.
+func (s *Store) ClearHistory(scope string) {
+	c, ctx := s.client, s.ctx
+	if c == nil {
+		return
+	}
+	go func() {
+		res, err := c.ClearDownloads(ctx, scope)
+		s.postIf(ctx, func() {
+			if err != nil {
+				s.setNotice(err.Error(), true)
+				return
+			}
+			removed := res.RemovedRecords + res.RemovedRuns + res.RemovedPending
+			switch {
+			case removed == 0:
+				s.setNotice(locales.StoreNothingToClear(), false)
+			case res.SkippedActive > 0:
+				s.setNotice(locales.StoreClearedRecordsSkipped(removed, res.SkippedActive), false)
+			default:
+				s.setNotice(locales.StoreClearedRecords(removed), false)
+			}
+			s.recordsChanged()
+		})
+	}()
+}
+
 // SetCounts sets the counts of Done and Failed as a read would; tests use
 // it.
-func (q *QueueList) SetCounts(done, failed int) { q.done, q.failed, q.counted = done, failed, true }
+func (q *QueueList) SetCounts(done, failed int) {
+	q.done, q.failed, q.history, q.counted = done, failed, done+failed, true
+}
 
 // Counting reports whether a read of the counts is out.
 func (q *QueueList) Counting() bool { return q.countBusy }
@@ -413,7 +512,7 @@ func (q *QueueList) readTab(s *Store, t Tab) {
 // the counts: tests seed a store without a backend with it.
 func (s *Store) SeedQueue(records []Record) {
 	q := &s.Queue
-	q.open, q.counted, q.countsIn, q.done, q.failed = true, true, true, 0, 0
+	q.open, q.counted, q.countsIn, q.done, q.failed, q.history, q.pendingWaiting = true, true, true, 0, 0, 0, 0
 	for t := TabAll; t <= TabFailed; t++ {
 		l := &q.tabs[t]
 		*l = tabList{read: true, Status: SearchReady}
@@ -439,6 +538,9 @@ func (s *Store) SeedQueue(records []Record) {
 			st := &l.streams[i]
 			st.sort()
 			st.total = len(st.items)
+			if t == TabAll {
+				q.history += st.total
+			}
 			if t == TabDone {
 				q.done += st.total
 			}
@@ -447,6 +549,7 @@ func (s *Store) SeedQueue(records []Record) {
 			}
 		}
 	}
+	q.history = max(0, q.history-s.Count(TabActive))
 	s.bumpQueue()
 }
 
@@ -566,6 +669,7 @@ func (q *QueueList) count(s *Store) {
 		wg.Wait()
 		failed := failedA + failedP
 		failedErr := firstErr(errA, firstErr(errP, firstErr(errDone, errFail)))
+		termSt := doneSt + failSt
 		s.postIf(ctx, func() {
 			q.countBusy, q.countsIn = false, true
 			s.noteLoaded()
@@ -574,15 +678,21 @@ func (q *QueueList) count(s *Store) {
 			}
 			if addsErr == nil {
 				q.Adds = q.Adds[:0]
+				q.pendingWaiting = 0
 				for _, p := range adds {
-					if p.State == domain.PendingAddFailed {
+					switch p.State {
+					case domain.PendingAddFailed:
 						q.Adds = append(q.Adds, p)
+					case domain.PendingAddPending:
+						q.pendingWaiting++
 					}
 				}
 			}
 			if sumErr == nil && addsErr == nil && failedErr == nil {
 				q.done = sum.Albums.States[domain.RecordComplete] + sum.Playlists.States[domain.RecordComplete] + doneSt
 				q.failed = failed + failSt + len(q.Adds)
+				q.stationTerm = termSt
+				q.history = max(0, sum.Albums.Total+sum.Playlists.Total+termSt+len(q.Adds)-s.Count(TabActive))
 				q.counted = true
 			}
 			if q.countAgain {

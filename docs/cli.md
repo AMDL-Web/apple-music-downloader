@@ -44,6 +44,8 @@ by meaning.
 | `jobs wait <job_id> [--timeout]` | the job's event stream | read |
 | `jobs cancel <job_id>`, `jobs retry <job_id>`, `jobs move <job_id>` | `POST …/cancel`, `…/retry`, `…/move` | write |
 | `jobs delete <job_id>` | `DELETE /downloads/{job_id}?record=true` (a record's run deletes its record, as in the apps) | destructive |
+| `jobs clear-queue [--include-running] [--include-pending]` | `POST /downloads/clear-queue` (clears queued runs and waiting pending adds; leaves files on disk) | destructive |
+| `jobs clear --scope completed\|failed\|all` | `POST /downloads/clear` (removes non-active records and terminal runs; leaves files on disk) | destructive |
 | `library list [--state] [--flag] [--source] [--q] [--sort] [--limit] [--offset]`, `library playlists [same]` | `GET /library/albums`, `GET /library/playlists` | read |
 | `library get <id>`, `library playlist <id>`, `library summary` | `GET /library/albums/{id}`, `GET /library/playlists/{id}`, `GET /library/summary` | read |
 | `library add --urls [--codecs] [--now] [--include all\|albums\|singles\|live\|compilations\|appears_on\|raw]` | `POST /library/add` | write |
@@ -195,7 +197,7 @@ and prints the batch, whose results carry `existing_job_id`.
 
 ## Safety
 
-- **Destructive commands** (`jobs delete`, `library reset`, `library reset-all`,
+- **Destructive commands** (`jobs delete`, `jobs clear-queue`, `jobs clear`, `library reset`, `library reset-all`,
   `library delete`, `library pending delete`, `library sync reset`, `accounts delete`, `wrapper logout`,
   `wrapper uninstall --purge`, and `wrapper install` when it
   would install QEMU) ask `[y/N]` when stdin and stderr are a terminal and otherwise

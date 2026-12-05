@@ -154,6 +154,10 @@ export const listLogs = (query) => request('GET', '/api/v1/logs', query);
 export const createDownload = (body) => request('POST', '/api/v1/downloads', undefined, { body });
 /** Deletes a finished job; 409 job_active while it is queued or running. */
 export const deleteDownload = (id) => request('DELETE', `/api/v1/downloads/${encodeURIComponent(id)}`);
+/** Clears queued downloads (and running ones with include_running); files on disk stay. */
+export const clearQueue = (body = {}) => request('POST', '/api/v1/downloads/clear-queue', undefined, { body });
+/** Clears non-active download history for scope ('completed'|'failed'|'all'); files on disk stay. */
+export const clearDownloads = (scope) => request('POST', '/api/v1/downloads/clear', undefined, { body: { scope } });
 /** The qualities each track of a link offers (QualityResponse); 404 catalog_not_found or 502 upstream_error when the lookup fails. */
 export const queryQuality = (url, signal) =>
   request('POST', '/api/v1/quality', undefined, { body: { url }, timeoutMs: QUALITY_TIMEOUT_MS, signal });

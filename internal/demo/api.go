@@ -72,6 +72,8 @@ func (b *Backend) handler() http.Handler {
 	m.HandleFunc("POST /api/v1/config/reload", b.getConfig)
 	m.HandleFunc("GET /api/v1/downloads", b.list)
 	m.HandleFunc("POST /api/v1/downloads", b.submit)
+	m.HandleFunc("POST /api/v1/downloads/clear-queue", b.clearQueue)
+	m.HandleFunc("POST /api/v1/downloads/clear", b.clearDownloads)
 	m.HandleFunc("GET /api/v1/downloads/events", b.feedStream)
 	m.HandleFunc("GET /api/v1/downloads/{id}", b.detail)
 	m.HandleFunc("GET /api/v1/downloads/{id}/events", b.jobStream)
@@ -244,13 +246,26 @@ func (b *Backend) list(w http.ResponseWriter, r *http.Request) {
 	defer b.mu.Unlock()
 	q := r.URL.Query()
 	types, statuses := splitList(q["type"]), splitList(q["status"])
-	l := client.DownloadList{StatusCounts: b.counts(), Limit: client.SnapshotLimit, EventCursor: b.seq, Downloads: []domain.Job{}}
+	l := client.DownloadList{Limit: client.SnapshotLimit, EventCursor: b.seq, Downloads: []domain.Job{}}
 	for _, j := range b.sortedJobs() {
 		if (len(types) > 0 && !slices.Contains(types, j.Type)) || (len(statuses) > 0 && !slices.Contains(statuses, string(j.Status))) ||
 			(q.Get("resource_kind") == "none" && j.ResourceID != "") ||
 			(q.Get("resource_id") != "" && (j.ResourceID != q.Get("resource_id") || string(j.ResourceKind) != q.Get("resource_kind"))) {
 			continue
 		}
+		switch j.Status {
+		case domain.JobQueued:
+			l.StatusCounts.Queued++
+		case domain.JobRunning:
+			l.StatusCounts.Running++
+		case domain.JobCompleted:
+			l.StatusCounts.Completed++
+		case domain.JobFailed:
+			l.StatusCounts.Failed++
+		case domain.JobCancelled:
+			l.StatusCounts.Cancelled++
+		}
+		l.StatusCounts.Total++
 		l.Downloads = append(l.Downloads, j.snapshot())
 	}
 	l.Total = len(l.Downloads)

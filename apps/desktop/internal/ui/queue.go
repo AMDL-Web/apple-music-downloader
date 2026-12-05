@@ -375,13 +375,14 @@ func (a *App) queueScreen(c *ui.Context, k *Tokens, compact bool) {
 		ui.Spacer(c)
 		// As tall as a button whatever it holds, so Done's Download missing
 		// moves nothing.
-		ui.Row(c).Height(30).Gap(12).AlignItems(ui.Center).MinWidth(0).Shrink(1).Children(func() {
+		ui.Row(c).Height(30).Gap(10).AlignItems(ui.Center).MinWidth(0).Shrink(1).Children(func() {
 			switch {
 			case tab == store.TabDone:
 				a.missingBar(c, k)
 			case !compact && !upNext && len(snap.rows) > 0:
 				ui.Text(c, locales.QueueNewestFirst()).FontSize(12).TextColor(k.Muted)
 			}
+			a.clearMenuButton(c, k, compact)
 		})
 	})
 	qf := &a.qf

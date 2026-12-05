@@ -58,4 +58,5 @@ var (
 	icVideo     = icon(`<rect x="2" y="4" width="12" height="8" rx="1.5"/><path d="M7 6.5v3l2.5-1.5z"/>`)
 	icPause     = icon(`<path d="M6 4.5v7M10 4.5v7"/>`)
 	icInfo      = icon(`<circle cx="8" cy="8" r="5.5"/><path d="M8 7.5v3.5M8 5h.01"/>`)
+	icTrash     = icon(`<path d="M3 4.5h10M6 4.5V3.2a.7.7 0 0 1 .7-.7h2.6a.7.7 0 0 1 .7.7v1.3M4.5 4.5l.6 8.3a1 1 0 0 0 1 .9h3.8a1 1 0 0 0 1-.9l.6-8.3"/>`)
 )

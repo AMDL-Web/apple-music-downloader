@@ -241,7 +241,9 @@ func TestTheQueueBarLetsTheLightFadeIn(t *testing.T) {
 		o := img.PixOffset(x, y)
 		return 0.2126*float32(img.Pix[o]) + 0.7152*float32(img.Pix[o+1]) + 0.0722*float32(img.Pix[o+2])
 	}
-	for _, x := range []int{1000, 1150, 1260} {
+	// Sample columns in the open stretch between the filter tabs and the
+	// trailing Clear button.
+	for _, x := range []int{900, 1000, 1100} {
 		for y := int(all.Y) - 40; y < int(all.Y+all.H)+20; y++ {
 			if d := lum(x, y+1) - lum(x, y); d > 4 || d < -4 {
 				t.Errorf("at x %d, row %d differs from row %d by %.0f levels: a hard edge", x, y+1, y, d)

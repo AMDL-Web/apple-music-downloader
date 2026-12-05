@@ -354,3 +354,46 @@ func (s *Server) deleteDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted", "deleted": "job"})
 }
+
+type clearQueueRequest struct {
+	IncludeRunning bool  `json:"include_running,omitempty"`
+	IncludePending *bool `json:"include_pending,omitempty"`
+}
+
+func (s *Server) clearQueue(w http.ResponseWriter, r *http.Request) {
+	var req clearQueueRequest
+	if r.ContentLength != 0 && !decodeJSONBody(w, r, &req, true) {
+		return
+	}
+	res, err := s.manager.ClearQueue(r.Context(), jobs.ClearQueueRequest{
+		IncludeRunning: req.IncludeRunning,
+		IncludePending: req.IncludePending,
+	})
+	if err != nil {
+		writeStoreError(w, "clear queue", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+type clearDownloadsRequest struct {
+	Scope string `json:"scope"`
+}
+
+func (s *Server) clearDownloads(w http.ResponseWriter, r *http.Request) {
+	var req clearDownloadsRequest
+	if !decodeJSONBody(w, r, &req, true) {
+		return
+	}
+	scope := jobs.ClearScope(req.Scope)
+	if !jobs.ValidClearScope(scope) {
+		writeError(w, http.StatusBadRequest, CodeInvalidScope, "scope must be completed, failed or all")
+		return
+	}
+	res, err := s.manager.ClearDownloads(r.Context(), scope)
+	if err != nil {
+		writeStoreError(w, "clear downloads", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}

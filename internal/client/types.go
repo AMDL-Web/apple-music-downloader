@@ -338,3 +338,26 @@ type HookTest struct {
 	Succeeded bool   `json:"succeeded"`
 	Error     string `json:"error,omitempty"`
 }
+
+// ClearQueueRequest is the ClearQueueRequest schema.
+type ClearQueueRequest struct {
+	IncludeRunning bool  `json:"include_running,omitempty"`
+	IncludePending *bool `json:"include_pending,omitempty"`
+}
+
+// ClearQueueResult is the ClearQueueResponse schema.
+type ClearQueueResult struct {
+	CancelledRuns  int `json:"cancelled_runs"`
+	PausedRecords  int `json:"paused_records"`
+	RemovedRecords int `json:"removed_records"`
+	RemovedPending int `json:"removed_pending"`
+	SkippedRunning int `json:"skipped_running"`
+}
+
+// ClearDownloadsResult is the ClearDownloadsResponse schema.
+type ClearDownloadsResult struct {
+	RemovedRecords int `json:"removed_records"`
+	RemovedRuns    int `json:"removed_runs"`
+	RemovedPending int `json:"removed_pending"`
+	SkippedActive  int `json:"skipped_active"`
+}

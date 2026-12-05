@@ -234,6 +234,8 @@ func (s *Server) routes() []route {
 		{http.MethodDelete, "/api/v1/library/{kind}/{id}", h(s.deleteRecord)},
 		{http.MethodPost, "/api/v1/downloads", h(s.createDownload)},
 		{http.MethodGet, "/api/v1/downloads", h(s.listDownloads)},
+		{http.MethodPost, "/api/v1/downloads/clear-queue", h(s.clearQueue)},
+		{http.MethodPost, "/api/v1/downloads/clear", h(s.clearDownloads)},
 		// The literal "events" segment is more specific than "{id}", so the
 		// overview feed takes precedence over GET /api/v1/downloads/{id} for
 		// that exact path (a real job id is never "events").

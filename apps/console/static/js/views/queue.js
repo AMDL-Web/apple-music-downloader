@@ -14,7 +14,9 @@ import { toggleId, setIds, rangeIds, selectionState } from '../lib/selection.js'
 import { orderable, arrange } from '../lib/queue-order.js';
 import { mergeStreams, withoutLive, liveRow, liveMatches, rowPlan } from '../lib/queue-rows.js';
 import { isNotFound } from '../lib/jobview.js';
-import { resetRecords, retryDownload, resetRecord } from '../api.js';
+import { resetRecords, retryDownload, resetRecord, clearQueue, clearDownloads } from '../api.js';
+import { clearCounts, clearResultToast } from '../lib/queue-clear.js';
+import { ClearMenu, ClearConfirm } from './queue-clear.js';
 import { useApp, Icon, Segmented, ErrorNote, SkeletonJobRows, Button } from '../ui/components.js';
 import { useDebounced, useWatchShown, useLate } from '../ui/hooks.js';
 import { useBulkRun, SelectionBar, BulkConfirm } from './queue-select.js';
@@ -96,7 +98,43 @@ export function QueuePage({ route }) {
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState(() => new Set());
   const [confirm, setConfirm] = useState(null);
+  const [clearAsk, setClearAsk] = useState(null);
+  const [clearing, setClearing] = useState(false);
   const bulk = useBulkRun(app);
+
+  const clearStats = clearCounts({ summary: facts.summary, counts: c, stations: facts.stations, feed: app.counts });
+  const openClear = (kind) => {
+    const targetCount =
+      kind === 'queue'
+        ? clearStats.queued + clearStats.pending
+        : kind === 'stop'
+          ? clearStats.running
+          : kind === 'completed'
+            ? clearStats.done
+            : kind === 'failed'
+              ? clearStats.failed
+              : clearStats.history;
+    setClearAsk({ kind, targetCount, running: clearStats.running, includeRunning: kind === 'stop' });
+  };
+  const runClear = async () => {
+    if (!clearAsk || clearing) return;
+    setClearing(true);
+    try {
+      const res =
+        clearAsk.kind === 'queue' || clearAsk.kind === 'stop'
+          ? await clearQueue({ include_running: Boolean(clearAsk.includeRunning) })
+          : await clearDownloads(clearAsk.kind);
+      app.toast(clearResultToast(clearAsk.kind, res));
+      setClearAsk(null);
+      leaveSelection();
+      facts.reload();
+      upnext.reload();
+      if (app.recordsChanged) app.recordsChanged();
+    } catch (e) {
+      app.toast({ message: `Couldn't clear: ${(e && e.message) || 'the request failed'}`, role: 'danger' });
+    }
+    setClearing(false);
+  };
 
   // The live part: running runs first by start, then the queue in run
   // order (a held row at its slot), filtered as the list is.
@@ -299,6 +337,9 @@ export function QueuePage({ route }) {
         </select>
       </div>
       <div class="queue-tools">
+        ${!selecting
+          ? html`<${ClearMenu} counts=${clearStats} disabled=${clearing || Boolean(bulk.run)} onChoose=${openClear} />`
+          : null}
         <${Button}
           icon="square-check"
           className="queue-select"
@@ -341,6 +382,18 @@ export function QueuePage({ route }) {
             runAction(confirm.action, targets);
           }}
           onCancel=${() => setConfirm(null)}
+        />`
+      : null}
+    ${clearAsk
+      ? html`<${ClearConfirm}
+          kind=${clearAsk.kind}
+          targetCount=${clearAsk.targetCount}
+          running=${clearAsk.running}
+          includeRunning=${clearAsk.includeRunning}
+          onToggleRunning=${(checked) => setClearAsk((cur) => (cur ? { ...cur, includeRunning: checked } : cur))}
+          busy=${clearing}
+          onConfirm=${runClear}
+          onCancel=${() => setClearAsk(null)}
         />`
       : null}
   </div>`;

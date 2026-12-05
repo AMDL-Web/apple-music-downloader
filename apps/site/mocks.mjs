@@ -41,7 +41,7 @@ export const GLASS_TREE = [
 // grouped as the page lists them. A test keeps this equal to capability.go.
 export const MCP_TOOLS = {
   catalog: ['search_catalog', 'list_artist_albums', 'get_album', 'get_playlist', 'lookup_link', 'probe_quality'],
-  jobs: ['start_download', 'list_jobs', 'get_job', 'wait_for_job', 'cancel_job', 'retry_job', 'move_job', 'delete_job'],
+  jobs: ['start_download', 'list_jobs', 'get_job', 'wait_for_job', 'cancel_job', 'retry_job', 'move_job', 'delete_job', 'clear_queue', 'clear_downloads'],
   library: ['list_library', 'list_library_playlists', 'get_resource', 'get_library_playlist', 'get_library_summary', 'download_resource', 'reset_resource', 'pause_resource', 'resume_resource', 'delete_resource', 'check_library', 'get_library_check'],
   apple: ['list_apple_library', 'list_apple_library_playlist_tracks', 'sync_apple_library', 'get_apple_library_status'],
   system: ['get_status', 'get_logs', 'get_config', 'set_config', 'list_accounts', 'update_account', 'delete_account'],
