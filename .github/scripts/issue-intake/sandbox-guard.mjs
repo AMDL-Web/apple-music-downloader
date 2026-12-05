@@ -80,7 +80,7 @@ const ALLOWED_REPRO_FILTER_RE = /^\^?TestRepro[A-Za-z0-9_/-]{0,100}\$?$/;
 
 const REPRO_TEST_FILENAME = 'amdl_intake_repro_test.go';
 const REPRO_TMPFS_BYTES = 1536 * 1024 * 1024;
-const REPRO_PRLIMIT_CPU_SEC = 40;
+const REPRO_PRLIMIT_CPU_SEC = 90;
 const REPRO_PRLIMIT_FSIZE_BYTES = 256 * 1024 * 1024;
 const REPRO_PRLIMIT_AS_BYTES = 4 * 1024 * 1024 * 1024;
 const REPRO_PRLIMIT_NOFILE = 512;
@@ -276,7 +276,7 @@ function runBwrapGoCommand({
   goArgs,
   extraBwrapArgs = [],
   useResourceCaps = false,
-  timeoutMs = 45_000,
+  timeoutMs = REPRO_TEST_TIMEOUT_MS,
 }) {
   const resolvedRepo = path.resolve(amdlRoot);
   const maskRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'amdl-bwrap-mask-'));
@@ -405,7 +405,7 @@ function runBwrapGoCommand({
  * Runs `go test` on a vetted AMDL default-branch package inside an offline,
  * credential-free bubblewrap sandbox (`--unshare-net --clearenv`).
  */
-export async function runSandboxedGoTest({ amdlRoot, pkg, runFilter = '', timeoutMs = 45_000 }) {
+export async function runSandboxedGoTest({ amdlRoot, pkg, runFilter = '', timeoutMs = REPRO_TEST_TIMEOUT_MS }) {
   const validated = validateGoTestArgs(pkg, runFilter);
   if (!validated.ok) {
     return { ok: false, pkg: null, exitCode: -1, output: validated.error, sandboxed: true };
