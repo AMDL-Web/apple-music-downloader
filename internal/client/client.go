@@ -384,6 +384,22 @@ func (c *Client) Delete(ctx context.Context, id string) error {
 	return c.do(ctx, http.MethodDelete, "/api/v1/downloads/"+url.PathEscape(id), nil, nil, nil)
 }
 
+// ClearQueue empties the active download queue with POST
+// /api/v1/downloads/clear-queue.
+func (c *Client) ClearQueue(ctx context.Context, req ClearQueueRequest) (ClearQueueResult, error) {
+	var out ClearQueueResult
+	err := c.do(ctx, http.MethodPost, "/api/v1/downloads/clear-queue", nil, req, &out, http.StatusOK)
+	return out, err
+}
+
+// ClearDownloads removes non-active download history matching scope
+// ("completed", "failed" or "all") with POST /api/v1/downloads/clear.
+func (c *Client) ClearDownloads(ctx context.Context, scope string) (ClearDownloadsResult, error) {
+	var out ClearDownloadsResult
+	err := c.do(ctx, http.MethodPost, "/api/v1/downloads/clear", nil, map[string]string{"scope": scope}, &out, http.StatusOK)
+	return out, err
+}
+
 // Move places a queued job elsewhere in the run order with POST
 // /api/v1/downloads/{id}/move and returns the job with its new queue_order. A
 // job or anchor that is not queued answers job_not_queued.

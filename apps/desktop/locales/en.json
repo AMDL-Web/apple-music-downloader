@@ -2670,5 +2670,133 @@
   "updaterErrCheckGeneric": "Could not check for updates.",
   "updaterErrDemoUnavailable": "Update checks are unavailable in the demo.",
   "updaterErrDevUnavailable": "Automatic updates are unavailable in development builds.",
-  "updaterErrNotConfigured": "Updates are not configured for this build."
+  "updaterErrNotConfigured": "Updates are not configured for this build.",
+  "queueClearQueueItem": "Clear queue ({count})",
+  "@queueClearQueueItem": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "queueStopRunningItem": "Stop active downloads ({count})",
+  "@queueStopRunningItem": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "queueClearCompletedItem": "Clear completed ({count})",
+  "@queueClearCompletedItem": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "queueClearFailedItem": "Clear failed ({count})",
+  "@queueClearFailedItem": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "queueClearAllHistoryItem": "Clear all history ({count})",
+  "@queueClearAllHistoryItem": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "queueClearQueueTitle": "Clear {count} queued downloads?",
+  "@queueClearQueueTitle": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "queueStopRunningTitle": "Stop {count} active downloads?",
+  "@queueStopRunningTitle": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "queueClearQueueBody": "Queued items with no finished tracks leave amdl; partially downloaded ones stay paused. Files already saved stay on disk.",
+  "queueClearIncludeRunning": "Also stop {count} currently downloading",
+  "@queueClearIncludeRunning": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "queueClearCompletedTitle": "Clear {count} completed records?",
+  "@queueClearCompletedTitle": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "queueClearFailedTitle": "Clear {count} failed records?",
+  "@queueClearFailedTitle": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "queueClearAllHistoryTitle": "Clear all {count} download records?",
+  "@queueClearAllHistoryTitle": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "queueClearHistoryBody": "Records and their run history leave amdl; active downloads are skipped and files on disk stay. Removed albums will not be re-added automatically by Library Sync.",
+  "queueClearConfirmQueue": "Clear queue",
+  "queueClearConfirmStop": "Stop downloads",
+  "queueClearConfirmCount": "Clear {count}",
+  "@queueClearConfirmCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "storeClearedQueue": "Cleared {count} from the queue",
+  "@storeClearedQueue": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "storeClearedRecords": "Cleared {count} records",
+  "@storeClearedRecords": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "storeClearedRecordsSkipped": "Cleared {count} records ({skipped} active skipped)",
+  "@storeClearedRecordsSkipped": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "skipped": {
+        "type": "int"
+      }
+    }
+  },
+  "storeNothingToClear": "Nothing to clear"
 }

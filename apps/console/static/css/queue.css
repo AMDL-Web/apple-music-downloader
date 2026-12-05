@@ -76,6 +76,26 @@
   gap: var(--s-2);
 }
 
+.clear-opt {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  margin-top: var(--s-3);
+  padding: var(--s-2) var(--s-3);
+  border-radius: var(--r-control);
+  background: var(--bg-fill);
+  color: var(--text-primary);
+  font-size: var(--fs-13);
+  cursor: pointer;
+}
+
+.clear-opt input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--danger);
+}
+
 /* Buttons sit beside a row's link, since a button cannot live inside it:
    Retry on a failed job, then the "…" menu (views/queue-menu.js) on every
    row. The trailing slot is as wide on every row (--job-trail, the width of
@@ -214,7 +234,8 @@
   }
 
   /* Select and Done are words on a phone; the icon would only take room from the filter. */
-  .page-queue .queue-select > .icon {
+  .page-queue .queue-select > .icon,
+  .page-queue .queue-clear > .icon:first-child {
     display: none;
   }
 

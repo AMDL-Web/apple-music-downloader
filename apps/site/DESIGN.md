@@ -1195,13 +1195,13 @@ the mock shadow). An ordered list, 16 apart:
   `apps.agents.tools` (15px weight 600, `--ink`, a chevron that turns), listing every tool
   the MCP server declares, grouped, each group a label (`apps.agents.groups.<id>`, 12px
   `--muted`) and its tools as mono chips (12px, `--surface-ink` on `--surface`, radius 6,
-  padding 2 6, gap 4). The groups and tools, verbatim and complete (37 tools; a test keeps
+  padding 2 6, gap 4). The groups and tools, verbatim and complete (39 tools; a test keeps
   this equal to `capability.go`):
 
   | Group id | Tools |
   | --- | --- |
   | `catalog` | `search_catalog` `list_artist_albums` `get_album` `get_playlist` `lookup_link` `probe_quality` |
-  | `jobs` | `start_download` `list_jobs` `get_job` `wait_for_job` `cancel_job` `retry_job` `move_job` `delete_job` |
+  | `jobs` | `start_download` `list_jobs` `get_job` `wait_for_job` `cancel_job` `retry_job` `move_job` `delete_job` `clear_queue` `clear_downloads` |
   | `library` | `list_library` `list_library_playlists` `get_resource` `get_library_playlist` `get_library_summary` `download_resource` `reset_resource` `pause_resource` `resume_resource` `delete_resource` `check_library` `get_library_check` |
   | `apple` | `list_apple_library` `list_apple_library_playlist_tracks` `sync_apple_library` `get_apple_library_status` |
   | `system` | `get_status` `get_logs` `get_config` `set_config` `list_accounts` `update_account` `delete_account` |
@@ -1758,7 +1758,7 @@ phrased as such.
 | F26 | The console's pages: New download, Overview, Activity, Library (your Apple Music library, when switched on), Settings, Logs; a command palette and keyboard shortcuts; a phone layout with bottom tabs | `apps/console/static/js/lib/palette.js#STATIC_ITEMS`, `apps/console/skins/music.md#components` |
 | F27 | Terminal UI: `amdl` with no arguments (or `amdl tui`); prints into the terminal's scrollback; paste a link or type to search; up to three jobs as cards with an album bar and each track's stage; `/` commands such as `/quality`, `/queue`, `/library`, `/jobs`, `/retry`, `/logs`, `/login`, `/help`; follows a light or dark terminal; with `NO_COLOR` the bars still read by shape | `docs/cli.md#terminal-interface` |
 | F28 | Command line: every result is JSON on stdout, errors are JSON on stderr with an exit status per kind of failure; `amdl cli search "<task>"` finds the command for a task; `--dry-run` on changes | `README.md#command-line`, `docs/cli.md#commands` |
-| F29 | MCP: `amdl mcp` serves 37 tools over stdio; `amdl cli setup` prints the config for Claude Code, Codex or any `mcpServers` client and an agent skill; no tool signs the wrapper in, so an Apple ID password never passes through a model | `docs/cli.md#mcp-server`, `docs/cli.md#agent-setup`, `internal/capability/capability.go#All` |
+| F29 | MCP: `amdl mcp` serves 39 tools over stdio; `amdl cli setup` prints the config for Claude Code, Codex or any `mcpServers` client and an agent skill; no tool signs the wrapper in, so an Apple ID password never passes through a model | `docs/cli.md#mcp-server`, `docs/cli.md#agent-setup`, `internal/capability/capability.go#All` |
 | F30 | An agent goes from a search to a download in two calls (`search_catalog`, then `start_download`) and follows the job with `wait_for_job` | `docs/cli.md#mcp-server` |
 | F31 | HTTP API: REST and Server-Sent Events under `/api/v1` on the console's port; the OpenAPI spec is `internal/api/openapi.yaml`; no CORS headers (the console is its only browser client) | `README.md#api` |
 | F32 | Hooks: a webhook or a command when a job is queued, finishes, fails or is cancelled. Presets: ntfy, Bark and Telegram notifications; Plex, Jellyfin, Emby and Navidrome library refreshes; Custom. Commands are edited only in the file. Off by default | `README.md#automation`, `docs/automation.md#job-hooks`, `internal/hookpreset/hookpreset.go#All`, `apps/console/static/js/lib/hook-presets.js#HOOK_EVENTS` |
@@ -1906,7 +1906,7 @@ copywriter gets; they are repeated here to be read.
     "F26": "The console's pages: New download, Overview, Activity, Library (your Apple Music library, when switched on), Settings, Logs; a command palette and keyboard shortcuts; a phone layout with bottom tabs",
     "F27": "Terminal UI: `amdl` with no arguments (or `amdl tui`); prints into the terminal's scrollback; paste a link or type to search; up to three jobs as cards with an album bar and each track's stage; `/` commands such as `/quality`, `/queue`, `/library`, `/jobs`, `/retry`, `/logs`, `/login`, `/help`; follows a light or dark terminal; with `NO_COLOR` the bars still read by shape",
     "F28": "Command line: every result is JSON on stdout, errors are JSON on stderr with an exit status per kind of failure; `amdl cli search \"<task>\"` finds the command for a task; `--dry-run` on changes",
-    "F29": "MCP: `amdl mcp` serves 37 tools over stdio; `amdl cli setup` prints the config for Claude Code, Codex or any `mcpServers` client and an agent skill; no tool signs the wrapper in, so an Apple ID password never passes through a model",
+    "F29": "MCP: `amdl mcp` serves 39 tools over stdio; `amdl cli setup` prints the config for Claude Code, Codex or any `mcpServers` client and an agent skill; no tool signs the wrapper in, so an Apple ID password never passes through a model",
     "F30": "An agent goes from a search to a download in two calls (`search_catalog`, then `start_download`) and follows the job with `wait_for_job`",
     "F31": "HTTP API: REST and Server-Sent Events under `/api/v1` on the console's port; the OpenAPI spec is `internal/api/openapi.yaml`; no CORS headers (the console is its only browser client)",
     "F32": "Hooks: a webhook or a command when a job is queued, finishes, fails or is cancelled. Presets: ntfy, Bark and Telegram notifications; Plex, Jellyfin and Emby library refreshes; Custom. Commands are edited only in the file. Off by default",
@@ -2021,14 +2021,14 @@ copywriter gets; they are repeated here to be read.
     "apps.terminal.label": {"purpose": "Accessible description: the terminal UI with the banner, Glass Weather downloading track by track, the prompt, and search results for Mira Solenne.", "facts": ["F27"], "maxChars": 200, "maxCharsZh": 120, "marks": []},
 
     "apps.agents.tab": {"purpose": "Stepper label 4: agents (MCP).", "facts": ["F29"], "maxChars": 16, "maxCharsZh": 10, "marks": []},
-    "apps.agents.caption": {"purpose": "The panel's one or two sentences: `amdl mcp` gives AI agents 37 tools, from a search to a finished download; no tool signs in, so an Apple ID password never passes through a model.", "facts": ["F29", "F30"], "maxChars": 160, "maxCharsZh": 104, "marks": ["code"], "verbatim": ["amdl mcp"]},
+    "apps.agents.caption": {"purpose": "The panel's one or two sentences: `amdl mcp` gives AI agents 39 tools, from a search to a finished download; no tool signs in, so an Apple ID password never passes through a model.", "facts": ["F29", "F30"], "maxChars": 160, "maxCharsZh": 104, "marks": ["code"], "verbatim": ["amdl mcp"]},
     "apps.agents.doc": {"purpose": "Button to the MCP docs.", "facts": [], "maxChars": 28, "maxCharsZh": 17, "marks": []},
     "apps.agents.label": {"purpose": "Accessible description of the chat: the user asks for the new Nightjar Coast album in Dolby Atmos; the agent calls search_catalog, start_download and wait_for_job, then says where the 11 tracks were saved.", "facts": ["F30"], "maxChars": 220, "maxCharsZh": 186, "marks": [], "verbatim": ["Nightjar Coast", "search_catalog", "start_download", "wait_for_job"]},
     "apps.agents.chat.you": {"purpose": "Speaker label of the user's message.", "facts": [], "maxChars": 10, "maxCharsZh": 6, "marks": []},
     "apps.agents.chat.agent": {"purpose": "Speaker label of the agent's reply.", "facts": [], "maxChars": 10, "maxCharsZh": 6, "marks": []},
     "apps.agents.chat.ask": {"purpose": "The user's request in the chat, natural and short: download the new Nightjar Coast album in Dolby Atmos. Keep the artist name Nightjar Coast verbatim.", "facts": [], "maxChars": 72, "maxCharsZh": 58, "marks": [], "verbatim": ["Nightjar Coast"]},
     "apps.agents.chat.reply": {"purpose": "The agent's reply: done, Low Tide Signals (2026), all 11 tracks in Dolby Atmos, saved to the folder. Must contain `/volume1/music/library/Nightjar Coast/Low Tide Signals/` verbatim in a code mark and the album name verbatim.", "facts": ["F20"], "maxChars": 170, "maxCharsZh": 173, "marks": ["code"], "verbatim": ["/volume1/music/library/Nightjar Coast/Low Tide Signals/", "Low Tide Signals"]},
-    "apps.agents.tools": {"purpose": "Summary line of the expandable list (closed by default) of all 37 MCP tools.", "facts": ["F29"], "maxChars": 24, "maxCharsZh": 15, "marks": []},
+    "apps.agents.tools": {"purpose": "Summary line of the expandable list (closed by default) of all 39 MCP tools.", "facts": ["F29"], "maxChars": 24, "maxCharsZh": 15, "marks": []},
     "apps.agents.groups.catalog": {"purpose": "Tool group name: catalog (search, albums, playlists, links, quality).", "facts": [], "maxChars": 24, "maxCharsZh": 15, "marks": []},
     "apps.agents.groups.jobs": {"purpose": "Tool group name: jobs (downloads in the queue).", "facts": [], "maxChars": 24, "maxCharsZh": 15, "marks": []},
     "apps.agents.groups.library": {"purpose": "Tool group name: records of what was downloaded.", "facts": [], "maxChars": 24, "maxCharsZh": 15, "marks": []},

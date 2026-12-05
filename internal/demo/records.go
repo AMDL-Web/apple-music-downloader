@@ -348,6 +348,107 @@ func (b *Backend) resetLibrary(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"reset": reset, "skipped_active": skipped})
 }
 
+func (b *Backend) clearQueue(w http.ResponseWriter, r *http.Request) {
+	var req client.ClearQueueRequest
+	if r.ContentLength != 0 {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+			return
+		}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := b.now()
+	var res client.ClearQueueResult
+	seen := map[string]bool{}
+	var touched []*album
+	for _, j := range slices.Clone(b.jobs) {
+		if j.Status == domain.JobRunning && !req.IncludeRunning {
+			res.SkippedRunning++
+			continue
+		}
+		if j.Status != domain.JobQueued && j.Status != domain.JobRunning {
+			continue
+		}
+		if j.album != nil {
+			b.paused[j.album.id] = true
+			if !seen[j.album.id] {
+				seen[j.album.id] = true
+				touched = append(touched, j.album)
+			}
+		}
+		b.cancel(j, now)
+		res.CancelledRuns++
+	}
+	for _, a := range touched {
+		rec, ok := b.albumRecord(a)
+		if ok && rec.TracksDone == 0 {
+			b.removed[a.id] = true
+			delete(b.paused, a.id)
+			for _, j := range slices.Clone(b.jobs) {
+				if j.album != nil && j.album.id == a.id {
+					b.drop(j)
+				}
+			}
+			b.send(domain.DownloadFeedMessage{Type: "resource_deleted", ResourceKind: domain.ResourceAlbum, ResourceID: a.id,
+				EventID: b.seq, StatusCounts: b.counts()})
+			res.RemovedRecords++
+		} else {
+			res.PausedRecords++
+			b.feedRecord(a)
+		}
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (b *Backend) clearDownloads(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Scope string `json:"scope"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	if req.Scope != "completed" && req.Scope != "failed" && req.Scope != "all" {
+		writeError(w, http.StatusBadRequest, "invalid_scope", "scope must be completed, failed or all")
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var res client.ClearDownloadsResult
+	match := func(rec albumResource) bool {
+		switch req.Scope {
+		case "completed":
+			return rec.State == domain.RecordComplete
+		case "failed":
+			return rec.TracksFailed > 0 || rec.TracksGivenUp > 0 || rec.TracksMissing > 0
+		default:
+			return true
+		}
+	}
+	for _, rec := range b.records(match) {
+		a := findAlbum(rec.ID)
+		if a == nil {
+			continue
+		}
+		if b.activeRun(a) != nil {
+			res.SkippedActive++
+			continue
+		}
+		b.removed[a.id] = true
+		delete(b.paused, a.id)
+		for _, j := range slices.Clone(b.jobs) {
+			if j.album != nil && j.album.id == a.id {
+				b.drop(j)
+			}
+		}
+		b.send(domain.DownloadFeedMessage{Type: "resource_deleted", ResourceKind: domain.ResourceAlbum, ResourceID: a.id,
+			EventID: b.seq, StatusCounts: b.counts()})
+		res.RemovedRecords++
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 // feedRecord tells the overview feeds a's record changed without a run.
 // The caller holds b.mu.
 func (b *Backend) feedRecord(a *album) {

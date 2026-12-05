@@ -2419,6 +2419,65 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/downloads/clear-queue:
+    post:
+      tags: [Downloads]
+      summary: Clear the active download queue
+      description: |
+        Stops queued runs (and running runs when include_running is true), drops
+        waiting pending adds (unless include_pending is false), removes unstarted
+        records that have no downloaded tracks yet (writing tombstones so library
+        sync does not re-add them), and pauses partially downloaded records so
+        finished tracks stay tracked. Files on disk are never touched.
+      operationId: clearQueue
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClearQueueRequest'
+      responses:
+        '200':
+          description: Counts of stopped runs, paused or removed records, removed pending adds, and skipped running runs.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClearQueueResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/StoreError'
+  /api/v1/downloads/clear:
+    post:
+      tags: [Downloads]
+      summary: Clear finished or failed download records
+      description: |
+        Removes non-active download history selected by scope: completed
+        (completed album/playlist records and completed record-less runs),
+        failed (failed/given_up/missing/unavailable records, failed record-less
+        runs, and failed pending adds), or all (every non-active record, every
+        terminal record-less run, and failed pending adds). Active, finalizing
+        or hook-running items are skipped and counted in skipped_active. Deleted
+        records leave tombstones so library sync does not re-add them. Files on
+        disk are never touched.
+      operationId: clearDownloads
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClearDownloadsRequest'
+      responses:
+        '200':
+          description: Counts of removed records, runs, pending adds, and skipped active items.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClearDownloadsResponse'
+        '400':
+          $ref: '#/components/responses/InvalidScope'
+        '500':
+          $ref: '#/components/responses/StoreError'
   /api/v1/downloads/events:
     get:
       tags: [Downloads]
@@ -4008,6 +4067,52 @@ components:
         account_id:
           type: string
           description: The request's account_id, when it named one.
+    ClearQueueRequest:
+      type: object
+      description: Options for clearing the active download queue.
+      properties:
+        include_running:
+          type: boolean
+          default: false
+          description: Also stop runs currently downloading; false leaves running downloads untouched.
+        include_pending:
+          type: boolean
+          default: true
+          description: Also drop pending adds waiting for catalog resolution.
+    ClearQueueResponse:
+      type: object
+      required: [cancelled_runs, paused_records, removed_records, removed_pending, skipped_running]
+      properties:
+        cancelled_runs:
+          type: integer
+        paused_records:
+          type: integer
+        removed_records:
+          type: integer
+        removed_pending:
+          type: integer
+        skipped_running:
+          type: integer
+    ClearDownloadsRequest:
+      type: object
+      required: [scope]
+      properties:
+        scope:
+          type: string
+          enum: [completed, failed, all]
+          description: Which non-active download history to remove.
+    ClearDownloadsResponse:
+      type: object
+      required: [removed_records, removed_runs, removed_pending, skipped_active]
+      properties:
+        removed_records:
+          type: integer
+        removed_runs:
+          type: integer
+        removed_pending:
+          type: integer
+        skipped_active:
+          type: integer
     MoveRequest:
       type: object
       description: >-

@@ -128,7 +128,7 @@
     },
     "agents": {
       "tab": "Agents (MCP)",
-      "caption": "`amdl mcp` exposes 37 tools over stdio, from catalog search to finished download. No tool signs in, so your Apple ID password never passes through a model.",
+      "caption": "`amdl mcp` exposes 39 tools over stdio, from catalog search to finished download. No tool signs in, so your Apple ID password never passes through a model.",
       "doc": "Read MCP docs",
       "label": "Chat session where you ask for the new Nightjar Coast album in Dolby Atmos, and the agent calls search_catalog, start_download, and wait_for_job before reporting where the 11 tracks were saved.",
       "chat": {
@@ -137,7 +137,7 @@
         "ask": "Download the new Nightjar Coast album in Dolby Atmos.",
         "reply": "Downloaded Low Tide Signals (2026) — all 11 tracks in Dolby Atmos saved to `/volume1/music/library/Nightjar Coast/Low Tide Signals/`."
       },
-      "tools": "All 37 MCP tools",
+      "tools": "All 39 MCP tools",
       "groups": {
         "catalog": "Catalog and quality",
         "jobs": "Download jobs",

@@ -9272,3 +9272,215 @@ func UpdaterErrNotConfigured() string { return In(i18n.Locale()).UpdaterErrNotCo
 func (msgs Messages) UpdaterErrNotConfigured() string {
 	return Catalog.Format(msgs.locale, "updaterErrNotConfigured", nil)
 }
+
+// QueueClearQueueItem says "Clear queue ({count})"
+// in the language the app shows.
+func QueueClearQueueItem(count int) string { return In(i18n.Locale()).QueueClearQueueItem(count) }
+
+// QueueClearQueueItem says "Clear queue ({count})"
+// in the language of msgs.
+func (msgs Messages) QueueClearQueueItem(count int) string {
+	return Catalog.Format(msgs.locale, "queueClearQueueItem", map[string]any{"count": count})
+}
+
+// QueueStopRunningItem says "Stop active downloads ({count})"
+// in the language the app shows.
+func QueueStopRunningItem(count int) string { return In(i18n.Locale()).QueueStopRunningItem(count) }
+
+// QueueStopRunningItem says "Stop active downloads ({count})"
+// in the language of msgs.
+func (msgs Messages) QueueStopRunningItem(count int) string {
+	return Catalog.Format(msgs.locale, "queueStopRunningItem", map[string]any{"count": count})
+}
+
+// QueueClearCompletedItem says "Clear completed ({count})"
+// in the language the app shows.
+func QueueClearCompletedItem(count int) string {
+	return In(i18n.Locale()).QueueClearCompletedItem(count)
+}
+
+// QueueClearCompletedItem says "Clear completed ({count})"
+// in the language of msgs.
+func (msgs Messages) QueueClearCompletedItem(count int) string {
+	return Catalog.Format(msgs.locale, "queueClearCompletedItem", map[string]any{"count": count})
+}
+
+// QueueClearFailedItem says "Clear failed ({count})"
+// in the language the app shows.
+func QueueClearFailedItem(count int) string { return In(i18n.Locale()).QueueClearFailedItem(count) }
+
+// QueueClearFailedItem says "Clear failed ({count})"
+// in the language of msgs.
+func (msgs Messages) QueueClearFailedItem(count int) string {
+	return Catalog.Format(msgs.locale, "queueClearFailedItem", map[string]any{"count": count})
+}
+
+// QueueClearAllHistoryItem says "Clear all history ({count})"
+// in the language the app shows.
+func QueueClearAllHistoryItem(count int) string {
+	return In(i18n.Locale()).QueueClearAllHistoryItem(count)
+}
+
+// QueueClearAllHistoryItem says "Clear all history ({count})"
+// in the language of msgs.
+func (msgs Messages) QueueClearAllHistoryItem(count int) string {
+	return Catalog.Format(msgs.locale, "queueClearAllHistoryItem", map[string]any{"count": count})
+}
+
+// QueueClearQueueTitle says "Clear {count} queued downloads?"
+// in the language the app shows.
+func QueueClearQueueTitle(count int) string { return In(i18n.Locale()).QueueClearQueueTitle(count) }
+
+// QueueClearQueueTitle says "Clear {count} queued downloads?"
+// in the language of msgs.
+func (msgs Messages) QueueClearQueueTitle(count int) string {
+	return Catalog.Format(msgs.locale, "queueClearQueueTitle", map[string]any{"count": count})
+}
+
+// QueueStopRunningTitle says "Stop {count} active downloads?"
+// in the language the app shows.
+func QueueStopRunningTitle(count int) string { return In(i18n.Locale()).QueueStopRunningTitle(count) }
+
+// QueueStopRunningTitle says "Stop {count} active downloads?"
+// in the language of msgs.
+func (msgs Messages) QueueStopRunningTitle(count int) string {
+	return Catalog.Format(msgs.locale, "queueStopRunningTitle", map[string]any{"count": count})
+}
+
+// QueueClearQueueBody says "Queued items with no finished tracks leave amdl; partially downloaded ones stay paused. Files already saved stay on d…"
+// in the language the app shows.
+func QueueClearQueueBody() string { return In(i18n.Locale()).QueueClearQueueBody() }
+
+// QueueClearQueueBody says "Queued items with no finished tracks leave amdl; partially downloaded ones stay paused. Files already saved stay on d…"
+// in the language of msgs.
+func (msgs Messages) QueueClearQueueBody() string {
+	return Catalog.Format(msgs.locale, "queueClearQueueBody", nil)
+}
+
+// QueueClearIncludeRunning says "Also stop {count} currently downloading"
+// in the language the app shows.
+func QueueClearIncludeRunning(count int) string {
+	return In(i18n.Locale()).QueueClearIncludeRunning(count)
+}
+
+// QueueClearIncludeRunning says "Also stop {count} currently downloading"
+// in the language of msgs.
+func (msgs Messages) QueueClearIncludeRunning(count int) string {
+	return Catalog.Format(msgs.locale, "queueClearIncludeRunning", map[string]any{"count": count})
+}
+
+// QueueClearCompletedTitle says "Clear {count} completed records?"
+// in the language the app shows.
+func QueueClearCompletedTitle(count int) string {
+	return In(i18n.Locale()).QueueClearCompletedTitle(count)
+}
+
+// QueueClearCompletedTitle says "Clear {count} completed records?"
+// in the language of msgs.
+func (msgs Messages) QueueClearCompletedTitle(count int) string {
+	return Catalog.Format(msgs.locale, "queueClearCompletedTitle", map[string]any{"count": count})
+}
+
+// QueueClearFailedTitle says "Clear {count} failed records?"
+// in the language the app shows.
+func QueueClearFailedTitle(count int) string { return In(i18n.Locale()).QueueClearFailedTitle(count) }
+
+// QueueClearFailedTitle says "Clear {count} failed records?"
+// in the language of msgs.
+func (msgs Messages) QueueClearFailedTitle(count int) string {
+	return Catalog.Format(msgs.locale, "queueClearFailedTitle", map[string]any{"count": count})
+}
+
+// QueueClearAllHistoryTitle says "Clear all {count} download records?"
+// in the language the app shows.
+func QueueClearAllHistoryTitle(count int) string {
+	return In(i18n.Locale()).QueueClearAllHistoryTitle(count)
+}
+
+// QueueClearAllHistoryTitle says "Clear all {count} download records?"
+// in the language of msgs.
+func (msgs Messages) QueueClearAllHistoryTitle(count int) string {
+	return Catalog.Format(msgs.locale, "queueClearAllHistoryTitle", map[string]any{"count": count})
+}
+
+// QueueClearHistoryBody says "Records and their run history leave amdl; active downloads are skipped and files on disk stay. Removed albums will no…"
+// in the language the app shows.
+func QueueClearHistoryBody() string { return In(i18n.Locale()).QueueClearHistoryBody() }
+
+// QueueClearHistoryBody says "Records and their run history leave amdl; active downloads are skipped and files on disk stay. Removed albums will no…"
+// in the language of msgs.
+func (msgs Messages) QueueClearHistoryBody() string {
+	return Catalog.Format(msgs.locale, "queueClearHistoryBody", nil)
+}
+
+// QueueClearConfirmQueue says "Clear queue"
+// in the language the app shows.
+func QueueClearConfirmQueue() string { return In(i18n.Locale()).QueueClearConfirmQueue() }
+
+// QueueClearConfirmQueue says "Clear queue"
+// in the language of msgs.
+func (msgs Messages) QueueClearConfirmQueue() string {
+	return Catalog.Format(msgs.locale, "queueClearConfirmQueue", nil)
+}
+
+// QueueClearConfirmStop says "Stop downloads"
+// in the language the app shows.
+func QueueClearConfirmStop() string { return In(i18n.Locale()).QueueClearConfirmStop() }
+
+// QueueClearConfirmStop says "Stop downloads"
+// in the language of msgs.
+func (msgs Messages) QueueClearConfirmStop() string {
+	return Catalog.Format(msgs.locale, "queueClearConfirmStop", nil)
+}
+
+// QueueClearConfirmCount says "Clear {count}"
+// in the language the app shows.
+func QueueClearConfirmCount(count int) string { return In(i18n.Locale()).QueueClearConfirmCount(count) }
+
+// QueueClearConfirmCount says "Clear {count}"
+// in the language of msgs.
+func (msgs Messages) QueueClearConfirmCount(count int) string {
+	return Catalog.Format(msgs.locale, "queueClearConfirmCount", map[string]any{"count": count})
+}
+
+// StoreClearedQueue says "Cleared {count} from the queue"
+// in the language the app shows.
+func StoreClearedQueue(count int) string { return In(i18n.Locale()).StoreClearedQueue(count) }
+
+// StoreClearedQueue says "Cleared {count} from the queue"
+// in the language of msgs.
+func (msgs Messages) StoreClearedQueue(count int) string {
+	return Catalog.Format(msgs.locale, "storeClearedQueue", map[string]any{"count": count})
+}
+
+// StoreClearedRecords says "Cleared {count} records"
+// in the language the app shows.
+func StoreClearedRecords(count int) string { return In(i18n.Locale()).StoreClearedRecords(count) }
+
+// StoreClearedRecords says "Cleared {count} records"
+// in the language of msgs.
+func (msgs Messages) StoreClearedRecords(count int) string {
+	return Catalog.Format(msgs.locale, "storeClearedRecords", map[string]any{"count": count})
+}
+
+// StoreClearedRecordsSkipped says "Cleared {count} records ({skipped} active skipped)"
+// in the language the app shows.
+func StoreClearedRecordsSkipped(count int, skipped int) string {
+	return In(i18n.Locale()).StoreClearedRecordsSkipped(count, skipped)
+}
+
+// StoreClearedRecordsSkipped says "Cleared {count} records ({skipped} active skipped)"
+// in the language of msgs.
+func (msgs Messages) StoreClearedRecordsSkipped(count int, skipped int) string {
+	return Catalog.Format(msgs.locale, "storeClearedRecordsSkipped", map[string]any{"count": count, "skipped": skipped})
+}
+
+// StoreNothingToClear says "Nothing to clear"
+// in the language the app shows.
+func StoreNothingToClear() string { return In(i18n.Locale()).StoreNothingToClear() }
+
+// StoreNothingToClear says "Nothing to clear"
+// in the language of msgs.
+func (msgs Messages) StoreNothingToClear() string {
+	return Catalog.Format(msgs.locale, "storeNothingToClear", nil)
+}

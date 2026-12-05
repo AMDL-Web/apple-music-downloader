@@ -101,5 +101,5 @@ export function useQueueFacts(app) {
     pendingFailed: facts.failedAdds ? facts.failedAdds.length : undefined,
     feed: app.counts,
   });
-  return { summary: facts.summary, counts, failedAdds: facts.failedAdds || [], addsKnown: facts.failedAdds !== null, reload: () => setStamp((n) => n + 1) };
+  return { summary: facts.summary, stations: facts.stations, counts, failedAdds: facts.failedAdds || [], addsKnown: facts.failedAdds !== null, reload: () => setStamp((n) => n + 1) };
 }

@@ -128,7 +128,7 @@
     },
     "agents": {
       "tab": "智能体（MCP）",
-      "caption": "`amdl mcp` 通过 stdio 向 AI 代理提供 37 个工具，覆盖从曲库搜索到完成下载的全流程；所有工具均不涉及登录，Apple ID 密码绝不会经过模型。",
+      "caption": "`amdl mcp` 通过 stdio 向 AI 代理提供 39 个工具，覆盖从曲库搜索到完成下载的全流程；所有工具均不涉及登录，Apple ID 密码绝不会经过模型。",
       "doc": "阅读 MCP 文档",
       "label": "对话记录：用户请求以杜比全景声格式下载 Nightjar Coast 的新专辑，代理依次调用 search_catalog、start_download 与 wait_for_job，随后告知 11 首曲目的保存路径。",
       "chat": {
@@ -137,7 +137,7 @@
         "ask": "帮我下载 Nightjar Coast 的新专辑，要杜比全景声版本。",
         "reply": "已完成下载 Low Tide Signals（2026），全部 11 首杜比全景声曲目已保存至 `/volume1/music/library/Nightjar Coast/Low Tide Signals/`。"
       },
-      "tools": "全部 37 个 MCP 工具",
+      "tools": "全部 39 个 MCP 工具",
       "groups": {
         "catalog": "曲库与音质",
         "jobs": "下载任务",
