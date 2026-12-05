@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "AMDL — 自托管 Apple Music 下载工具",
-    "description": "自托管 Apple Music 下载工具，将歌曲、专辑与歌单保存为带标签的 .m4a 文件（ALAC、杜比全景声、AAC），内置网页控制台、终端界面、CLI 与 MCP。",
+    "description": "零 FFmpeg 的自托管纯 Go Apple Music 下载工具，将歌曲、专辑与歌单保存为带标签的 .m4a 文件，支持桌面应用、网页控制台、终端与 MCP。",
     "ogAlt": "AMDL 标题与三张专辑封面：将 Apple Music 下载到你自己的磁盘。"
   },
   "ui": {
@@ -25,6 +25,7 @@
     "next": "下一项"
   },
   "nav": {
+    "benchmarks": "实测基准",
     "how": "工作原理",
     "formats": "音频格式",
     "apps": "使用方式",
@@ -32,103 +33,173 @@
     "docs": "文档"
   },
   "header": {
-    "install": "安装 AMDL"
+    "install": "获取 AMDL"
   },
   "hero": {
-    "eyebrow": "自托管 · AGPL-3.0 开源",
+    "eyebrow": "自托管 · 零外部依赖 · AGPL-3.0 开源",
     "title": "将 Apple Music 音乐\n保存在你自己的磁盘上",
-    "lead": "输入单曲、专辑、歌单、艺人或电台链接，或直接搜索曲库。AMDL 会在本地完成下载、解密、混流与标签写入，**在你的磁盘上生成完整的 .m4a 文件**，并提供网页控制台、终端界面、CLI 与 MCP 服务。",
+    "lead": "贴入链接、搜索曲库或用 `isrc:` 精确查找。AMDL 以纯 Go 引擎完成下载、解密、逐包校验与写标签，**在你的磁盘上生成完整的 .m4a 文件**，支持原生桌面端、网页控制台、终端、CLI 与 MCP。",
+    "primaryCta": "获取 AMDL",
+    "secondaryCta": "GitHub Releases",
     "source": "查看源码",
     "runsOn": "运行环境",
-    "shelfLabel": "架子上的虚构专辑封面，下方是已保存的音频文件 01. Glass Weather.m4a，格式为 ALAC 24-bit · 96 kHz。"
+    "shelfLabel": "可交互唱片架，展示五张程序化专辑封面与已保存音频文件 01. Glass Weather.m4a（ALAC 24-bit · 96 kHz）。",
+    "shelfPrompt": "点击唱片封套，查看输出文件规格",
+    "sleeves": {
+      "orchard": "The Velvet Orchard · 4 路并发 Range 分段与无损慢尾对冲",
+      "tidal": "Mira Solenne · 2.81 ms 纯 Go 流式混流与内存逐包校验",
+      "glass": "Mira Solenne · 5000px 封面 · 逐字歌词 · 27.2× 尾部 moov 快写",
+      "tide": "Nightjar Coast · 纯 Go 渐进 M4A 封装与 CRC-16 逐帧校验",
+      "summer": "青柠电台 · skip_existing 零上游请求跳过 · SQLite v10 索引"
+    }
+  },
+  "benchmarks": {
+    "title": "v2.2.0 实测工程基准",
+    "lead": "以下数据均在 v2.2.0 发布序列中实测验证，所有音频链路均与参考解码输出逐位 PCM 一致。",
+    "tabsLabel": "v2.2.0 实测基准",
+    "more": "查看完整基准报告",
+    "items": {
+      "mux": {
+        "title": "纯 Go 混流与逐包快检",
+        "ref": "0 个外部工具 · 堆分配 -74.7%",
+        "heading": "24-bit / 48 kHz ALAC 流式混流与内存逐包校验",
+        "copy": "全编码（ALAC、杜比全景声 `ec3`、AC-3、AAC 与 Widevine AAC-LC）改用纯 Go 渐进 M4A 封装，取消外部 `ffmpeg` 子进程与落盘 `mdat` 回读，并保留 27.2× 尾部 `moov` 快写标签。",
+        "meta": "Ryzen 9 9900X · 12 s 24-bit/48 kHz ALAC · 1,370 KB → 347 KB 堆分配",
+        "bars": {
+          "old": "v2.1（ffmpeg + 落盘回读）",
+          "new": "v2.2（纯 Go + 内存逐包校验）"
+        }
+      },
+      "native": {
+        "title": "Apple Silicon 原生内存",
+        "ref": "50.0 MB 内存 · CPU 省 9–24×",
+        "heading": "三平台 60 分钟真实账号浸泡：native-lite 对比 QEMU",
+        "copy": "在 macOS `arm64`、Windows `x64` 与 Linux `x64` 直接免 QEMU、免用户命名空间运行 `native-lite`。Apple Silicon CPU 降 24.5×、冷启动快 5.0×；Windows 11 工作集降约 94 MB、冷启动快 2.36×。",
+        "meta": "amcore-go v0.2.0 单核 AES 12–46 GB/s（0 allocs/op）· 最多 10 账号",
+        "bars": {
+          "ramOld": "macOS P50 内存（QEMU）",
+          "ramNew": "macOS P50 内存（native-lite）",
+          "cpuOld": "Windows 11 CPU（QEMU）",
+          "cpuNew": "Windows 11 CPU（native-lite）"
+        }
+      },
+      "cdn": {
+        "title": "Hi-Res CDN 并发分段",
+        "ref": "≥16 MiB 4 路并发 · 100% PCM",
+        "heading": "Apple Music CDN 24-bit / 96 kHz Hi-Res 传输耗时",
+        "copy": "≥16 MiB 曲目自动开启最多 4 路并发 Range 分段与无损慢尾对冲，消除 60–90 秒坏边缘慢滴卡顿；全部 14 首测试曲目通过 100% 逐位 PCM SHA-256 校验。",
+        "meta": "145 MiB 单曲 2.78×（4.19 s）· 853 MiB 8 曲 EP 1.58×（22.50 s）",
+        "bars": {
+          "trackOld": "164 MiB 单曲（单流下载）",
+          "trackNew": "164 MiB 单曲（4 路 Range + 对冲）",
+          "albumOld": "311 MiB 3 曲专辑（v2.1）",
+          "albumNew": "311 MiB 3 曲专辑（v2.2）"
+        }
+      },
+      "sqlite": {
+        "title": "13.3 万行 SQLite v10",
+        "ref": "热查询 <2 ms · WAL 降 50%",
+        "heading": "133,000 行曲库热查询与 512 MiB NAS 内存护栏",
+        "copy": "Schema v10 迁移前自动备份 `amdl.db.v9.bak`（迁移仅 43.1 ms），单曲 WAL 事务减少 50%；配合按 cgroup 78% 自动设定的 `GOMEMLIMIT`，稳跑低内存 NAS。",
+        "meta": "MilestonesAfter(95k)：94.1 µs → 16.4 µs（5.7×）· 全热查询 <2 ms",
+        "bars": {
+          "keyOld": "canonical_key 查重（Schema v9）",
+          "keyNew": "canonical_key 查重（Schema v10）",
+          "jobsOld": "ListJobs 前 50 条（Schema v9）",
+          "jobsNew": "ListJobs 前 50 条（Schema v10）"
+        }
+      }
+    }
   },
   "how": {
-    "title": "从一条链接到完整的音频文件",
-    "lead": "AMDL 解析链接并下载加密音频流，使用你自己的 wrapper 提供的密钥，在你本机的 amdl 进程内完成解密并直接以纯 Go 封装成 M4A。",
+    "title": "从一条链接到已校验文件，全链路纯 Go 完成",
+    "lead": "支持链接、五货架歌手页与 `isrc:` 精确查找。AMDL 以并发分段下载、进程内 FairPlay 解密并直接纯 Go 封装 `.m4a`，全程零 `ffmpeg`。",
     "link": {
-      "title": "输入链接或搜索",
-      "text": "支持单曲、专辑、歌单、艺人或电台链接，也可以直接搜索曲库。",
-      "note": "单次最多可提交 100 条链接。"
+      "title": "链接、搜索或 ISRC",
+      "text": "支持单曲、专辑、歌单、五货架歌手页与电台链接，也支持曲库搜索与 `isrc:` 精确查找。",
+      "note": "单次 100 条链接，单批 64 首单曲或 12 专辑。"
     },
     "amdl": {
       "title": "AMDL 处理流程",
       "steps": [
         {
           "name": "下载",
-          "text": "获取加密的音频媒体流。"
+          "text": "≥16 MiB 曲目启用 4 路并发 Range 分段与慢尾对冲。"
         },
         {
           "name": "解密",
-          "text": "由 `amdl` 在进程内使用你的 wrapper 密钥解密。"
+          "text": "进程内 FairPlay 与硬件 AES 解密，密钥由 wrapper 提供。"
         },
         {
-          "name": "混流",
-          "text": "纯 Go 封装器流式写入 `.m4a`，整首解密音轨不落盘。"
+          "name": "混流与校验",
+          "text": "纯 Go 流式封装渐进 `.m4a` 并逐包校验，零 `ffmpeg`。"
         },
         {
           "name": "写入标签",
-          "text": "内嵌元数据、封面与歌词，并校验文件完整性。"
+          "text": "尾部 `moov` 快写标签、5000px 封面与同步歌词。"
         }
       ],
-      "note": "若当前编码尝试失败，会自动回退至下一顺位。"
+      "note": "全编码零外部依赖，失败自动回退下一顺位。"
     },
     "file": {
       "title": "磁盘上的文件",
-      "text": "单曲、专辑与艺人共用同一个可配置的 `library/` 目录树。",
-      "note": "路径下已有的文件会直接保留，不会重复下载。"
+      "text": "可配置 `library/` 目录，支持 `skip_existing` 与 Plex、Jellyfin、Emby、Navidrome、Telegram、Bark、ntfy 预设。",
+      "note": "已有文件直接校验本地路径，零上游请求跳过。"
     },
     "label": "library/ 下的目录树：艺人文件夹 Mira Solenne 内含 artist.jpg 与专辑文件夹 Glass Weather，专辑文件夹内含按曲目编号的 .m4a 文件与 cover.jpg。",
     "more": "阅读下载流程文档"
   },
   "formats": {
     "title": "音频格式与编码优先级",
-    "lead": "默认下载最高 24-bit / 192 kHz 的无损 ALAC，也可以按你设定的顺序尝试 ALAC、杜比全景声、杜比数字与各类 AAC 格式。",
+    "lead": "默认下载最高 24-bit / 192 kHz 无损 ALAC，也可按设定顺序依次尝试杜比全景声、杜比数字与各类 AAC，全部由纯 Go 封装与逐包校验。",
     "file": {
       "codec": "音质",
       "cover": "封面",
       "lyrics": "歌词",
       "lyricsValue": "`LRC`，逐行或逐字时间轴",
       "tags": "元数据标签",
-      "tagsValue": "标题、艺人、专辑、曲目编号等"
+      "tagsValue": "标题、艺人、专辑、曲目编号等",
+      "verify": "完整性校验",
+      "verifyValue": "纯 Go 逐包快检（`0` ffmpeg）"
     },
     "ladder": {
       "head": "按你设定的优先级顺序尝试"
     },
     "rows": {
-      "alac": "无损音频，最高 24-bit / 192 kHz。",
-      "ec3": "杜比全景声空间音频，在专辑提供时可用。",
-      "aac": "256 kbps 立体声音频。",
-      "aaclc": "始终作为最后备选自动追加，无需列出。"
+      "alac": "无损最高 24-bit / 192 kHz；纯 Go Rice 与终止符校验。",
+      "ec3": "杜比全景声空间音频；ETSI CRC-16 逐帧校验。",
+      "aac": "256 kbps 立体声音频；AAC 帧头语法校验。",
+      "aaclc": "Widevine 回退档位，始终自动垫底，无需列出。"
     },
     "also": "其他可选编码",
-    "caption": "在 `quality_priority` 中设置编码顺序（默认为 `[\"alac\"]`）。启用 `codec_alternative` 时，当前编码耗尽重试次数后会自动切换至下一顺位。"
+    "caption": "在 `quality_priority` 中排列编码顺序（默认 `[\"alac\"]`）。全流式执行纯 Go Rice、CRC-16 或 AAC 校验，重试耗尽后自动回退下一顺位。"
   },
   "apps": {
-    "title": "同一个后端，四种使用方式",
-    "lead": "单个二进制文件同时内置命令行、MCP 服务、终端界面，以及带网页控制台的后端；你也可以使用原生桌面应用连接远程服务或独立运行。",
-    "shown": "以上界面图示采用虚构音乐展示真实界面；应用界面本身为英文。",
+    "title": "同一个纯 Go 引擎，四种使用方式",
+    "lead": "同一个纯 Go 引擎同时驱动原生桌面端、内置网页控制台、交互式终端、JSON 命令行与 39 个 MCP 工具，可单机运行也可连接自托管服务端。",
+    "shown": "以上界面图示采用英文与虚构音乐；桌面端原生支持 English、简体中文、繁體中文与日本語，并内置 Ed25519 签名自动更新。",
     "more": "同时提供：",
     "desktop": {
       "tab": "桌面应用",
-      "caption": "适用于 macOS、Windows 与 Linux 的原生应用。既可连接远程 AMDL 服务端，也可内置后端独立运行，并引导安装 wrapper。",
+      "caption": "原生支持四语界面与 Ed25519 签名就地自动更新，具备 GPU 动态封面、五货架歌手页与托盘内存释放（高达 384 MiB），支持单机或连远程 NAS。",
       "doc": "阅读桌面端指南",
       "label": "桌面应用的专辑页面，显示正在下载的 Glass Weather（12 首曲目已保存 5 首）以及目标保存目录路径。"
     },
     "console": {
       "tab": "网页控制台",
-      "caption": "由服务端在 `/console/` 直接提供，客户端无需安装任何软件；Docker 部署可通过 `18080` 端口在局域网访问，本地安装则在本机访问。",
+      "caption": "服务端在 `/console/` 直接提供，客户端免安装。零构建预压缩 gzip 仅 `419 KiB`（`-66.6%`），支持一键清空队列与历史，以及 2×2 钩子预设。",
       "doc": "阅读控制台文档",
       "label": "网页控制台的 Overview 页面：Needs attention 下有一条失败链接，三张专辑正以封面主色调卡片形式下载，另有一条排队链接。"
     },
     "terminal": {
       "tab": "终端与命令行",
-      "caption": "直接运行不带参数的 `amdl` 即可打开交互式终端界面，粘贴链接或搜索并查看每首曲目的处理阶段；所有 CLI 子命令均输出结构化 JSON，便于脚本调用。",
+      "caption": "直接运行不带参数的 `amdl` 打开 20 Hz 交互式终端界面；命令行子命令支持 `isrc:` 查找、`amdl wrapper switch --native` 与结构化 JSON 输出。",
       "doc": "阅读终端与命令行文档",
       "label": "终端界面展示 AMDL 横幅、逐轨下载中的 Glass Weather、输入提示符，以及 Mira Solenne 的曲库搜索结果。"
     },
     "agents": {
       "tab": "智能体（MCP）",
-      "caption": "`amdl mcp` 通过 stdio 向 AI 代理提供 39 个工具，覆盖从曲库搜索到完成下载的全流程；所有工具均不涉及登录，Apple ID 密码绝不会经过模型。",
+      "caption": "`amdl mcp` 通过 stdio 提供 39 个工具并与 OpenAPI v2.2.0 REST/SSE 对齐；不含任何登录工具，Apple ID 密码绝不会经过模型。",
       "doc": "阅读 MCP 文档",
       "label": "对话记录：用户请求以杜比全景声格式下载 Nightjar Coast 的新专辑，代理依次调用 search_catalog、start_download 与 wait_for_job，随后告知 11 首曲目的保存路径。",
       "chat": {
@@ -155,14 +226,35 @@
     }
   },
   "install": {
-    "title": "在本机或通过 Docker 安装",
-    "lead": "使用前需具备你自己的 Apple Music 订阅，以及用于保存登录凭据的 wrapper 服务。你可以在 macOS、Linux 或 Windows 上安装二进制文件，或使用 Docker Compose 部署。",
+    "title": "在桌面端、终端或 NAS 上安装",
+    "lead": "需要你自己的有效 Apple Music 订阅。全平台零 `ffmpeg` 依赖；macOS `arm64`、Windows `x64` 与 Linux `x64` 可免 QEMU 直接运行 `native-lite`。",
     "tabsLabel": "选择安装方式",
     "tabs": {
-      "binary": "二进制文件",
+      "desktop": "桌面应用",
+      "cli": "命令行与服务",
       "docker": "Docker"
     },
-    "binary": {
+    "desktop": {
+      "steps": [
+        {
+          "title": "下载对应系统的安装包",
+          "text": "前往 [GitHub Releases]({repo}/releases/latest) 下载安装包（`macOS arm64/amd64 .dmg`、`Windows setup.exe`、`Linux .deb/.tar.gz`），无需安装 `ffmpeg` 或 QEMU。"
+        },
+        {
+          "title": "选择本机引擎或远程 NAS",
+          "text": "首次启动选择 **This computer** 使用内置纯 Go 引擎，或直接连接到局域网 NAS 上运行的 AMDL 服务。"
+        },
+        {
+          "title": "一键安装 native-lite",
+          "text": "引导向导在 macOS `arm64`、Windows `x64` 与 Linux `x64` 原生安装 `native-lite`（免 QEMU，最多 10 账号）；旧版 QEMU 可无损迁移。"
+        },
+        {
+          "title": "开始下载并自动保持更新",
+          "text": "贴入任意链接或 `isrc:` 即可归档；可写安装支持在 **Settings › Updates** 通过 Ed25519 签名就地自动更新。"
+        }
+      ]
+    },
+    "cli": {
       "steps": [
         {
           "title": "安装二进制文件",
@@ -170,15 +262,15 @@
         },
         {
           "title": "检查运行环境",
-          "text": "常规下载无需安装任何外部工具。随时运行 `amdl doctor` 可检查服务端、wrapper 与可选组件状态。"
+          "text": "常规下载无需安装任何外部工具。随时运行 `amdl doctor` 可检查服务端、wrapper 与可选 `ffmpeg` 状态。"
         },
         {
-          "title": "获取 wrapper",
-          "text": "`amdl wrapper install` 在 Linux x86_64 上原生运行，其他平台（不含 Windows on ARM）在 QEMU 中运行；若 NAS 或服务器已有 wrapper 可跳过。"
+          "title": "安装或切换原生 wrapper",
+          "text": "在 macOS `arm64`、Windows `x64` 与 Linux `x64` 上免 QEMU 原生运行 `native-lite`（其他架构使用 QEMU）；旧版 QEMU 执行 `amdl wrapper switch --native` 即可免重登切换。"
         },
         {
           "title": "启动后端服务",
-          "text": "将后端设为系统登录时自动启动的服务。运行 `amdl service status` 查看控制台地址，在控制台或用 `amdl wrapper login` 为 wrapper 登录 Apple ID；若用远程 wrapper，安装时加 `--wrapper <url>`。"
+          "text": "将后端设为登录时自动启动的服务。运行 `amdl service status` 查看控制台地址，在控制台或用 `amdl wrapper login` 登录；若用远程 wrapper，加 `--wrapper <url>`。"
         }
       ]
     },
@@ -186,7 +278,7 @@
       "steps": [
         {
           "title": "获取 Compose 配置文件",
-          "text": "在空目录中下载 Compose 文件，先创建 `data/downloads` 目录，并将其所有者设为容器对应的 `PUID`/`PGID`（默认为 `1000:1000`）。"
+          "text": "在空目录下载 Compose 文件并创建 `data/downloads`，将其所有者设为 `PUID`/`PGID`（默认 `1000:1000`）。纯 Go 镜像无需内嵌 `ffmpeg`，更加精简。"
         },
         {
           "title": "启用 wrapper 服务",
@@ -194,7 +286,7 @@
         },
         {
           "title": "启动容器",
-          "text": "首次启动时，Compose 会从 AMDL-Web 的 wrapper 仓库构建 `wrapper-manager` 镜像，因此宿主机需要具备网络连接。"
+          "text": "拉取精简多架构后端镜像（512 MiB NAS 自动按 cgroup 78% 设定 `GOMEMLIMIT`），首次启动自动构建 `wrapper-manager`。"
         },
         {
           "title": "连接服务并登录",
@@ -204,18 +296,19 @@
       ]
     },
     "nas": {
-      "label": "NAS 说明",
-      "text": "wrapper 要求 Linux x86_64 支持用户命名空间（`unshare -Ur true` 需成功）；在 arm64 或不支持用户命名空间的宿主机（如群晖 DSM）上，请改用需要 `/dev/kvm` 的 wrapper-manager v2 QEMU 版。",
+      "label": "NAS 与容器",
+      "text": "Docker 中的 `wrapper-manager` 要求 Linux `x86_64` 支持用户命名空间（`unshare -Ur true` 需成功）；在 `arm64` 或群晖 DSM 等宿主机上，请改用需要 `/dev/kvm` 的 wrapper-manager v2 QEMU 版。",
       "link": "阅读 wrapper 指南"
     },
-    "more": "完整配置项请参阅[安装指南]({blob}/docs/install.md)与[部署指南]({blob}/docs/deployment.md)。若从 1.x 升级，请先备份数据库并阅读 [2.0 升级指南]({blob}/docs/upgrading-to-2.0.md)。"
+    "more": "完整选项请参阅[安装指南]({blob}/docs/install.md)与[部署指南]({blob}/docs/deployment.md)。升级 Schema v10 前会自动备份 `amdl.db.v9.bak`；从 1.x 升级请先读 [2.0 升级指南]({blob}/docs/upgrading-to-2.0.md)。"
   },
   "cta": {
-    "title": "在你自己的设备上部署 AMDL",
-    "button": "阅读安装指南"
+    "title": "在你自己的磁盘上归档 Apple Music",
+    "button": "阅读安装指南",
+    "releases": "GitHub Releases"
   },
   "footer": {
-    "tagline": "基于 AGPL-3.0 的自托管工具，将 Apple Music 保存为本地 .m4a 文件。",
+    "tagline": "基于 AGPL-3.0 的自托管纯 Go 工具，将 Apple Music 保存为本地 .m4a 文件。",
     "notice": "需要你自己的 Apple Music 订阅。每个实例仅供单人自托管使用，不设多用户账号与内置鉴权。曲库读取依赖 Apple 未公开的网页播放器 API，可能随时变动。",
     "docs": {
       "title": "文档",
@@ -224,6 +317,7 @@
       "cli": "命令行参考",
       "api": "HTTP API 参考",
       "automation": "自动化与钩子",
+      "benchmarks": "性能基准",
       "upgrade": "升级至 2.0"
     },
     "project": {

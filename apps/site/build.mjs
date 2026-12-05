@@ -90,28 +90,78 @@ export function inline(s) {
 // is a command, "# text" a comment, anything else output, shown as JSON when
 // it parses as JSON.
 const CODE = {
-  // One list of code blocks per install step; a block may carry a label.
+  // One list of code blocks or package badges per install step; a block may carry a label.
   install: {
-    binary: [
-      [
-        { label: 'macOS · Linux', lines: [`$ curl -fsSL ${RAW}/deploy/install/install.sh | sh`] },
-        {
-          label: 'Windows · PowerShell',
-          lines: [`PS> [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; irm ${RAW}/deploy/install/install.ps1 | iex`],
-        },
-      ],
-      [{ lines: ['$ amdl doctor'] }],
-      [{ lines: ['$ amdl wrapper install'] }],
-      [{ lines: ['$ amdl service install', '$ amdl service status'] }],
+    desktop: [
+      { pkgs: ['macOS arm64 .dmg', 'macOS Intel .dmg', 'Windows setup.exe', 'Linux .deb / .tar.gz'] },
+      {},
+      {},
+      {},
+    ],
+    cli: [
+      {
+        blocks: [
+          { label: 'macOS · Linux', lines: [`$ curl -fsSL ${RAW}/deploy/install/install.sh | sh`] },
+          {
+            label: 'Windows · PowerShell',
+            lines: [`PS> [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; irm ${RAW}/deploy/install/install.ps1 | iex`],
+          },
+        ],
+      },
+      { blocks: [{ lines: ['$ amdl doctor'] }] },
+      { blocks: [{ lines: ['$ amdl wrapper install', '# Existing QEMU install:', '$ amdl wrapper switch --native'] }] },
+      { blocks: [{ lines: ['$ amdl service install', '$ amdl service status'] }] },
     ],
     docker: [
-      [{ lines: ['$ mkdir amdl && cd amdl', '$ mkdir -p data/downloads && chown 1000:1000 data/downloads', `$ curl -fsSLO ${RAW}/deploy/docker-compose.yml`] }],
-      [],
-      [{ lines: ['$ docker compose up -d'] }],
-      [{ lines: ['http://wrapper-manager:8080'] }],
+      { blocks: [{ lines: ['$ mkdir amdl && cd amdl', '$ mkdir -p data/downloads && chown 1000:1000 data/downloads', `$ curl -fsSLO ${RAW}/deploy/docker-compose.yml`] }] },
+      {},
+      { blocks: [{ lines: ['$ docker compose up -d'] }] },
+      { blocks: [{ lines: ['http://wrapper-manager:8080'] }] },
     ],
   },
 };
+
+// Verified v2.2.0 benchmark figures and proportional bar widths (docs/benchmarks.md).
+export const BENCHMARKS = [
+  {
+    id: 'mux',
+    fig: '8.6×',
+    bars: [
+      { key: 'old', val: '24.09 ms', pct: 100, kind: 'old' },
+      { key: 'new', val: '2.81 ms (8.6×)', pct: 11.7, kind: 'new' },
+    ],
+  },
+  {
+    id: 'native',
+    fig: '-77.5%',
+    bars: [
+      { key: 'ramOld', val: '222.1 MB', pct: 100, kind: 'old' },
+      { key: 'ramNew', val: '50.0 MB (-77.5%)', pct: 22.5, kind: 'new' },
+      { key: 'cpuOld', val: '265.3 s', pct: 100, kind: 'old' },
+      { key: 'cpuNew', val: '29.0 s (9.16×)', pct: 10.9, kind: 'new' },
+    ],
+  },
+  {
+    id: 'cdn',
+    fig: '3.38×',
+    bars: [
+      { key: 'trackOld', val: '35.6 s', pct: 100, kind: 'old' },
+      { key: 'trackNew', val: '10.5 s (3.38×)', pct: 29.5, kind: 'new' },
+      { key: 'albumOld', val: '20.58 s', pct: 57.8, kind: 'old' },
+      { key: 'albumNew', val: '7.82 s (2.63×)', pct: 22.0, kind: 'new' },
+    ],
+  },
+  {
+    id: 'sqlite',
+    fig: '85.3×',
+    bars: [
+      { key: 'keyOld', val: '58.00 ms', pct: 100, kind: 'old' },
+      { key: 'keyNew', val: '0.68 ms (85.3×)', pct: 3.0, kind: 'new' },
+      { key: 'jobsOld', val: '479 µs', pct: 100, kind: 'old' },
+      { key: 'jobsNew', val: '17.5 µs (27.4×)', pct: 3.7, kind: 'new' },
+    ],
+  },
+];
 
 // Loopback and LAN addresses: the pages must not show one.
 export const PRIVATE_ADDRESS = /\b(?:127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)\b/;
@@ -143,7 +193,7 @@ const arrow = `<span class="btn-arrow">${icon('arrow', 16)}</span>`;
 // The AMDL mark, four bars on a dark tile (static/favicon.svg).
 const MARK = `<svg class="mark" viewBox="0 0 32 32" width="22" height="22" aria-hidden="true" focusable="false"><rect width="32" height="32" rx="8" fill="#0a0a0a"/><rect x="6.5" y="13" width="4" height="12" rx="2" fill="#fb7185"/><rect x="11.8" y="7" width="4" height="18" rx="2" fill="#fbbf24"/><rect x="17.1" y="16" width="4" height="9" rx="2" fill="#34d399"/><rect x="22.4" y="10" width="4" height="15" rx="2" fill="#818cf8"/><rect class="mark-ring" x=".5" y=".5" width="31" height="31" rx="7.5" fill="none" stroke="#ffffff" stroke-opacity="0"/></svg>`;
 
-const NAV = ['how', 'formats', 'apps', 'install'];
+const NAV = ['benchmarks', 'how', 'formats', 'apps', 'install'];
 
 function themeSwitch(ui, where) {
   const item = (value, glyph) =>
@@ -158,7 +208,7 @@ function header(c, other) {
   const { ui, nav } = c;
   return `<header class="top">
 <div class="wrap top-in">
-<a class="brand" href="./" aria-label="${esc(ui.home)}">${MARK}<span>AMDL</span></a>
+<a class="brand" href="./" aria-label="${esc(ui.home)}">${MARK}<span>AMDL</span><span class="ver-tag">v2.2.0</span></a>
 <div class="top-right">
 <nav class="top-nav" aria-label="${esc(ui.nav)}">
 <details class="sections">
@@ -193,14 +243,37 @@ function hero(h) {
     ['container', 'Docker'],
   ];
   return `<section class="hero" aria-labelledby="hero-title">
-<div class="wrap">
+<div class="wrap hero-grid">
+<div class="hero-copy">
 <p class="eyebrow"><span>${esc(h.eyebrow)}</span></p>
 <h1 id="hero-title"><span>${esc(line1)}</span><span class="accent">${esc(line2)}</span></h1>
-${shelf(h.shelfLabel)}
 <p class="lead hero-lead">${markLead(h.lead)}</p>
+<div class="hero-actions"><a class="btn primary" href="#install">${esc(h.primaryCta)}${arrow}</a><a class="btn soft" href="${REPO}/releases/latest">${icon('github', 16)}${esc(h.secondaryCta)}</a></div>
 <p class="runs-on"><span class="runs-label">${esc(h.runsOn)}</span>${os.map(([i, name]) => `<span class="os">${icon(i, 16, 1.5)}${name}</span>`).join('')}<span class="runs-sep" aria-hidden="true">·</span><a class="runs-src" href="${REPO}">${sized(ICON.github, 14)}${esc(h.source)}</a></p>
 </div>
+${shelf(h)}
+</div>
 </section>`;
+}
+
+function benchmarks(s, ui) {
+  const items = BENCHMARKS.map((b) => {
+    const c = s.items[b.id];
+    const barsHtml = b.bars
+      .map(
+        (bar) =>
+          `<div class="bar-row"><div class="bar-head"><span>${esc(c.bars[bar.key])}</span><strong>${esc(bar.val)}</strong></div><div class="bar-track"><svg class="bar-svg" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true" focusable="false"><rect class="bar-fill bar-${bar.kind}" width="${bar.pct}" height="8"/></svg></div></div>`,
+      )
+      .join('');
+    return {
+      id: `bench-${b.id}`,
+      labelHtml: `<span class="fact-fig">${esc(b.fig)}</span><span class="fact-title">${esc(c.title)}</span><span class="fact-ref">${esc(c.ref)}</span>`,
+      html: `<div class="fact-drawer"><div class="drawer-info"><p class="drawer-kicker"><span class="drawer-fig">${esc(b.fig)}</span><span>${esc(c.title)}</span></p><h3 class="drawer-title">${esc(c.heading)}</h3><p class="drawer-copy">${inline(c.copy)}</p><p class="drawer-meta">${esc(c.meta)}</p></div><div class="bars">${barsHtml}</div></div>`,
+    };
+  });
+  const body = `${tabs(s.tabsLabel, items, { cls: 'facts', listCls: 'facts-grid' })}
+<p class="sec-more"><a class="btn soft" href="${BLOB}/docs/benchmarks.md">${esc(s.more)}${arrow}</a></p>`;
+  return section('benchmarks', s, ui, body, 'sec-benchmarks');
 }
 
 // A section's head: the title with its anchor glyph, then the lead. The glyph
@@ -227,7 +300,7 @@ function how(s, ui) {
   const markIcon = MARK.replace('width="22" height="22"', 'width="28" height="28"');
   // The demo link may break only after a slash; under it, the same album as a search.
   const link = esc('https://music.apple.com/us/album/glass-weather/920001').replace(/\/(?!\/)/g, '/<wbr>');
-  const a = card('link', icon('link', 28, 1.5), s.link.title, `<p>${inline(s.link.text)}</p><p class="plate pill-link">${link}</p><p class="plate pill-search">${icon('search', 14, 1.75)}<span>glass weather</span></p>`, s.link.note);
+  const a = card('link', icon('link', 28, 1.5), s.link.title, `<p>${inline(s.link.text)}</p><p class="plate pill-link">${link}</p><p class="plate pill-search">${icon('search', 14, 1.75)}<span>glass weather · isrc:USUM71703861</span></p>`, s.link.note);
   const b = card('amdl', markIcon, s.amdl.title, `<ol class="checks">${s.amdl.steps.map((st) => `<li>${icon('check', 16, 2)}<span><b>${esc(st.name)}</b> ${inline(st.text)}</span></li>`).join('')}</ol>`, s.amdl.note);
   const cc = card('file', icon('folder', 28, 1.5), s.file.title, `<p>${inline(s.file.text)}</p>${tree(s.label)}`, s.file.note);
   return section('how', s, ui, `<div class="how-row">${a}${b}${cc}</div>
@@ -241,6 +314,7 @@ function formats(s, ui) {
     [f.cover, '<code>5000 × 5000</code>'],
     [f.lyrics, inline(f.lyricsValue)],
     [f.tags, inline(f.tagsValue)],
+    [f.verify, inline(f.verifyValue)],
   ];
   const rungs = [
     ['ALAC', 'alac', s.rows.alac],
@@ -297,15 +371,18 @@ function install(s, ui) {
   const steps = (list, code) =>
     `<ol class="vsteps">${list
       .map((st, i) => {
-        const blocks = (code[i] ?? []).map((b) => codeBlock(ui, b.lines, { label: b.label })).join('');
+        const meta = code[i] ?? {};
+        const pkgs = meta.pkgs?.length ? `<p class="pkg-list">${meta.pkgs.map((p) => `<span class="pkg-item">${esc(p)}</span>`).join('')}</p>` : '';
+        const blocks = (meta.blocks ?? []).map((b) => codeBlock(ui, b.lines, { label: b.label })).join('');
         const after = st.after ? `<p class="vs-after">${inline(st.after)}</p>` : '';
-        return `<li><span class="vs-n" aria-hidden="true">${i + 1}</span><div class="vs-body"><h3>${esc(st.title)}</h3><p>${inline(st.text)}</p>${blocks}${after}</div></li>`;
+        return `<li><span class="vs-n" aria-hidden="true">${i + 1}</span><div class="vs-body"><h3>${esc(st.title)}</h3><p>${inline(st.text)}</p>${pkgs}${blocks}${after}</div></li>`;
       })
       .join('')}</ol>`;
   const body = `${tabs(
     s.tabsLabel,
     [
-      { id: 'binary', label: s.tabs.binary, html: steps(s.binary.steps, CODE.install.binary) },
+      { id: 'desktop', label: s.tabs.desktop, html: steps(s.desktop.steps, CODE.install.desktop) },
+      { id: 'cli', label: s.tabs.cli, html: steps(s.cli.steps, CODE.install.cli) },
       { id: 'docker', label: s.tabs.docker, html: steps(s.docker.steps, CODE.install.docker) },
     ],
     { cls: 'install-tabs', listCls: 'seg' },
@@ -320,7 +397,7 @@ function install(s, ui) {
 const cta = (s) => `<section class="cta" aria-labelledby="cta-title">
 <div class="wrap">
 <h2 id="cta-title">${esc(s.title)}</h2>
-<p><a class="btn primary" href="${BLOB}/docs/install.md">${esc(s.button)}${arrow}</a></p>
+<div class="cta-actions"><a class="btn primary" href="${BLOB}/docs/install.md">${esc(s.button)}${arrow}</a><a class="btn soft" href="${REPO}/releases/latest">${icon('github', 16)}${esc(s.releases)}</a></div>
 </div>
 </section>`;
 
@@ -338,6 +415,7 @@ ${col(f.docs.title, [
   [f.docs.cli, `${BLOB}/docs/cli.md`, 'terminal'],
   [f.docs.api, `${BLOB}/docs/api.md`, 'plug'],
   [f.docs.automation, `${BLOB}/docs/automation.md`, 'bolt'],
+  [f.docs.benchmarks, `${BLOB}/docs/benchmarks.md`, 'note'],
   [f.docs.upgrade, `${BLOB}/docs/upgrading-to-2.0.md`, 'out'],
 ])}
 ${col(f.project.title, [
@@ -398,6 +476,7 @@ ${sprite(SHELF_DEFS)}
 ${header(c, other)}
 <main id="main">
 ${hero(c.hero)}
+${benchmarks(c.benchmarks, c.ui)}
 ${how(c.how, c.ui)}
 ${formats(c.formats, c.ui)}
 ${apps(c.apps, c.ui)}

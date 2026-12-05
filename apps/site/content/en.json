@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "AMDL — Self-hosted Apple Music downloader",
-    "description": "Self-hosted Apple Music downloader saving tagged .m4a files in ALAC up to 24-bit/192 kHz, Dolby Atmos, or AAC, with web console, TUI, CLI, and MCP server.",
+    "description": "Self-hosted pure-Go Apple Music downloader with zero FFmpeg required. Saves tagged ALAC, Dolby Atmos, and AAC files via desktop app, web console, TUI, CLI, and MCP.",
     "ogAlt": "The AMDL headline beside three album covers, showing Apple Music on your own disk."
   },
   "ui": {
@@ -25,6 +25,7 @@
     "next": "Next view"
   },
   "nav": {
+    "benchmarks": "Benchmarks",
     "how": "How it works",
     "formats": "Formats",
     "apps": "Ways to use",
@@ -32,103 +33,173 @@
     "docs": "Docs"
   },
   "header": {
-    "install": "Install AMDL"
+    "install": "Get AMDL"
   },
   "hero": {
-    "eyebrow": "Self-hosted · AGPL-3.0 open source",
+    "eyebrow": "Self-hosted · Zero external tools · AGPL-3.0",
     "title": "Apple Music,\non your own disk",
-    "lead": "Pass a link or search. AMDL downloads, decrypts, and tags tracks into **finished .m4a files on your disk** via web console, terminal UI, CLI, or MCP.",
+    "lead": "Pass a link, search, or query `isrc:`. AMDL downloads, decrypts, verifies, and tags tracks into **finished .m4a files on your disk** in pure Go — via the native desktop app, web console, terminal UI, CLI, or MCP.",
+    "primaryCta": "Get AMDL",
+    "secondaryCta": "GitHub Releases",
     "source": "View source",
     "runsOn": "Runs on",
-    "shelfLabel": "Made-up album covers on a shelf above a saved track file, 01. Glass Weather.m4a in ALAC 24-bit · 96 kHz."
+    "shelfLabel": "Interactive album shelf with five procedural covers and the saved file card for 01. Glass Weather.m4a in ALAC 24-bit · 96 kHz.",
+    "shelfPrompt": "Select a sleeve to inspect its output file",
+    "sleeves": {
+      "orchard": "The Velvet Orchard · 4-stream Range + lossless tail hedging",
+      "tidal": "Mira Solenne · 2.81 ms pure-Go mux + inline packet check",
+      "glass": "Mira Solenne · 5000px cover · synced LRC · 27.2× tail-moov",
+      "tide": "Nightjar Coast · pure-Go progressive M4A + CRC-16 frame check",
+      "summer": "青柠电台 · early skip_existing (0 upstream calls) · SQLite v10"
+    }
+  },
+  "benchmarks": {
+    "title": "Verified v2.2.0 engineering benchmarks",
+    "lead": "Measured across the v2.2.0 release series. Every audio benchmark verified bit-exact PCM equivalence against decoded reference outputs.",
+    "tabsLabel": "Verified v2.2.0 benchmarks",
+    "more": "Read full benchmarks",
+    "items": {
+      "mux": {
+        "title": "Pure-Go mux + verify",
+        "ref": "0 external tools · -74.7% heap",
+        "heading": "24-bit / 48 kHz ALAC streaming mux and inline packet verification",
+        "copy": "Replaces `ffmpeg` subprocesses with a pure-Go progressive M4A muxer across ALAC, Dolby Atmos (`ec3`), AC-3, AAC, and Widevine AAC-LC — 0 post-mux `mdat` disk re-reads, with the 27.2× tail-`moov` fast tagger preserved.",
+        "meta": "Ryzen 9 9900X · 12 s 24-bit/48 kHz ALAC · 1,370 KB → 347 KB heap",
+        "bars": {
+          "old": "v2.1 (ffmpeg + disk re-read)",
+          "new": "v2.2 (pure-Go + inline verify)"
+        }
+      },
+      "native": {
+        "title": "Apple Silicon native-lite RAM",
+        "ref": "50.0 MB RAM · 9–24× less CPU",
+        "heading": "60-minute 3-OS real-account soak: native-lite vs QEMU",
+        "copy": "Runs `native-lite` directly without QEMU or Linux user namespaces on macOS `arm64`, Windows `x64`, and Linux `x64`. Apple Silicon drops CPU 24.5× and cold start 5.0×; Windows 11 drops WorkingSet ~94 MB and cold start 2.36×.",
+        "meta": "amcore-go v0.2.0 AES 12–46 GB/s single core (0 allocs/op) · up to 10 accounts",
+        "bars": {
+          "ramOld": "macOS arm64 P50 RAM (QEMU)",
+          "ramNew": "macOS arm64 P50 RAM (native-lite)",
+          "cpuOld": "Windows 11 60m CPU (QEMU)",
+          "cpuNew": "Windows 11 60m CPU (native-lite)"
+        }
+      },
+      "cdn": {
+        "title": "Hi-Res CDN Range + tail hedge",
+        "ref": "≥16 MiB 4× streams · 100% PCM",
+        "heading": "Live Apple Music CDN 24-bit / 96 kHz Hi-Res transfer time",
+        "copy": "Tracks at or above 16 MiB fan out up to 4 concurrent Range streams with non-destructive tail hedging, eliminating 60–90 s slow-edge stalls while keeping 100% bit-exact PCM SHA-256 across all 14 tested tracks.",
+        "meta": "145 MiB track 2.78× (4.19 s) · 853 MiB 8-track EP 1.58× (22.50 s)",
+        "bars": {
+          "trackOld": "164 MiB track (single stream)",
+          "trackNew": "164 MiB track (4× Range + hedge)",
+          "albumOld": "311 MiB 3-track album (v2.1)",
+          "albumNew": "311 MiB 3-track album (v2.2)"
+        }
+      },
+      "sqlite": {
+        "title": "133k-row SQLite v10 lookup",
+        "ref": "<2 ms hot queries · -50% WAL",
+        "heading": "133,000-row library queries and 512 MiB NAS guardrails",
+        "copy": "Schema v10 backs up `amdl.db.v9.bak` before migrating in 43.1 ms and cuts per-track WAL commits by 50%. Pairs with automatic 78% cgroup `GOMEMLIMIT` so low-memory NAS containers stay steady.",
+        "meta": "MilestonesAfter(95k): 94.1 µs → 16.4 µs (5.7×) · all hot queries <2 ms",
+        "bars": {
+          "keyOld": "canonical_key lookup (Schema v9)",
+          "keyNew": "canonical_key lookup (Schema v10)",
+          "jobsOld": "ListJobs top 50 (Schema v9)",
+          "jobsNew": "ListJobs top 50 (Schema v10)"
+        }
+      }
+    }
   },
   "how": {
-    "title": "From a link to a finished file",
-    "lead": "AMDL resolves a link, fetches the encrypted stream, decrypts it in-process on your machine using keys from your wrapper, and muxes the audio in Go.",
+    "title": "From a link to a verified file, entirely in Go",
+    "lead": "Resolve links, 5-shelf artist pages, or `isrc:` queries. AMDL downloads with concurrent Range streams, decrypts in-process with your wrapper, and muxes `.m4a` with zero `ffmpeg`.",
     "link": {
-      "title": "A link or a search",
-      "text": "Pass a song, album, playlist, artist, or station link, or search the catalog.",
-      "note": "Queue up to 100 links at once."
+      "title": "A link, search, or ISRC",
+      "text": "Pass a song, album, playlist, 5-shelf artist, or station link, search the catalog, or look up by `isrc:`.",
+      "note": "Up to 100 links; 64 songs or 12 albums per batch."
     },
     "amdl": {
       "title": "Inside AMDL",
       "steps": [
         {
           "name": "Download",
-          "text": "Fetches the encrypted media stream."
+          "text": "4-stream concurrent Range + tail hedging for tracks ≥16 MiB."
         },
         {
           "name": "Decrypt",
-          "text": "Runs in-process inside `amdl` with your wrapper."
+          "text": "In-process FairPlay + hardware AES via your wrapper."
         },
         {
-          "name": "Remux",
-          "text": "Pure-Go muxer writes `.m4a`; no decrypted track on disk."
+          "name": "Mux & verify",
+          "text": "Pure-Go progressive `.m4a` + inline packet checks; zero `ffmpeg`."
         },
         {
           "name": "Tag",
-          "text": "Embeds tags, cover, and lyrics, then checks integrity."
+          "text": "Fast tail-`moov` embeds tags, 5000px cover, and synced lyrics."
         }
       ],
-      "note": "If a codec fails, it falls back to the next."
+      "note": "Zero external runtime tools; automatic codec fallback."
     },
     "file": {
       "title": "Files on your disk",
-      "text": "Songs, albums, and artists share one configurable `library/` folder tree.",
-      "note": "Existing files are kept, not downloaded again."
+      "text": "Configurable `library/` tree, early `skip_existing`, and 7 hook presets (Plex, Jellyfin, Emby, Navidrome, Telegram, Bark, ntfy).",
+      "note": "Early skip_existing checks disk with zero upstream calls."
     },
     "label": "Folder tree under library/ where artist folder Mira Solenne contains artist.jpg and album folder Glass Weather with numbered .m4a tracks and cover.jpg.",
     "more": "Read pipeline docs"
   },
   "formats": {
     "title": "Formats and codec priority",
-    "lead": "Download ALAC up to 24-bit / 192 kHz by default, or order a priority list of ALAC, Dolby Atmos, Dolby Digital, and AAC variants.",
+    "lead": "Download ALAC up to 24-bit / 192 kHz by default, or order a fallback chain across Dolby Atmos, Dolby Digital, and AAC — every codec muxed and packet-verified in pure Go.",
     "file": {
       "codec": "Quality",
       "cover": "Cover art",
       "lyrics": "Lyrics",
       "lyricsValue": "`LRC`, timed by line or word",
       "tags": "Tags",
-      "tagsValue": "Title, artist, album, track number"
+      "tagsValue": "Title, artist, album, track number",
+      "verify": "Verification",
+      "verifyValue": "Pure-Go inline (`0` ffmpeg)"
     },
     "ladder": {
       "head": "Tried in your priority order"
     },
     "rows": {
-      "alac": "Apple Lossless, up to 24-bit / 192 kHz.",
-      "ec3": "Dolby Atmos spatial audio, if on the album.",
-      "aac": "256 kbps stereo audio.",
-      "aaclc": "Always tried last as fallback; not listed."
+      "alac": "Apple Lossless up to 24-bit / 192 kHz; Rice & terminator checks.",
+      "ec3": "Dolby Atmos spatial audio; ETSI CRC-16 frame verification.",
+      "aac": "256 kbps stereo audio; AAC raw_data_block header checks.",
+      "aaclc": "Widevine fallback always tried last; not listed."
     },
     "also": "Also available",
-    "caption": "Order codecs in `quality_priority` (`[\"alac\"]` by default). With `codec_alternative` on, a codec that runs out of attempts hands over to the next."
+    "caption": "Order codecs in `quality_priority` (`[\"alac\"]` by default). Every stream runs pure-Go Rice, CRC-16, or AAC verification; exhausted attempts fall back to the next tier."
   },
   "apps": {
-    "title": "Four ways to use one backend",
-    "lead": "One binary packs the CLI, MCP server, terminal UI, and backend with its web console. Use any of them, or connect the native desktop app.",
-    "shown": "Illustrations show the real interfaces with fictional music. The apps themselves are in English.",
+    "title": "Four ways to use one pure-Go engine",
+    "lead": "One pure-Go engine powers the standalone desktop app, the embedded web console, the interactive terminal UI, the JSON CLI, and 39 MCP tools.",
+    "shown": "Mockups use English and fictional music. The desktop app ships natively in English, 简体中文, 繁體中文, and 日本語 with Ed25519 signed auto-updates.",
     "more": "Also built in:",
     "desktop": {
       "tab": "Desktop app",
-      "caption": "Native app for macOS, Windows and Linux: a client of your AMDL server, or standalone with the backend inside; setup installs the wrapper.",
+      "caption": "Native app in 4 languages with Ed25519 signed in-place auto-updates, GPU motion covers, 5-shelf artist views, and tray memory release (up to 384 MiB), standalone or remote.",
       "doc": "Read desktop guide",
       "label": "Desktop app album page showing Glass Weather mid-download with five of twelve tracks saved and the target library folder path."
     },
     "console": {
       "tab": "Web console",
-      "caption": "Served at `/console/` with nothing to install on the client. Open it across your network on port `18080` in Docker, or on this machine for a local install.",
+      "caption": "Served at `/console/` with zero client install. Zero-build pre-compressed gzip (`419 KiB`, `-66.6%`), one-click Clear Queue and History, and balanced 2×2 hook presets.",
       "doc": "Read console docs",
       "label": "Web console Overview page with one failed link under Needs attention, three albums downloading as cards tinted in their cover colors, and one queued link."
     },
     "terminal": {
       "tab": "Terminal",
-      "caption": "Run `amdl` with no arguments for an interactive terminal UI that shows each track's stage. For scripts, CLI subcommands write structured JSON to stdout.",
+      "caption": "Run `amdl` with no arguments for the 20 Hz interactive terminal UI. Scriptable subcommands support `isrc:` lookup, `amdl wrapper switch --native`, and structured JSON output.",
       "doc": "Read terminal docs",
       "label": "Terminal UI showing the AMDL banner, Glass Weather downloading track by track, the command prompt, and catalog search results for Mira Solenne."
     },
     "agents": {
       "tab": "Agents (MCP)",
-      "caption": "`amdl mcp` exposes 39 tools over stdio, from catalog search to finished download. No tool signs in, so your Apple ID password never passes through a model.",
+      "caption": "`amdl mcp` exposes 39 tools over stdio alongside the OpenAPI v2.2.0 REST and SSE surface. No tool signs in, so your Apple ID password never passes through a model.",
       "doc": "Read MCP docs",
       "label": "Chat session where you ask for the new Nightjar Coast album in Dolby Atmos, and the agent calls search_catalog, start_download, and wait_for_job before reporting where the 11 tracks were saved.",
       "chat": {
@@ -155,30 +226,51 @@
     }
   },
   "install": {
-    "title": "Install on your machine or in Docker",
-    "lead": "You need an Apple Music subscription and a wrapper (the service that holds your login). Install the binary or run it in Docker.",
+    "title": "Install on your desktop, terminal, or NAS",
+    "lead": "Requires your own active Apple Music subscription. Zero `ffmpeg` required anywhere; macOS `arm64`, Windows `x64`, and Linux `x64` run `native-lite` directly without QEMU.",
     "tabsLabel": "Installation method",
     "tabs": {
-      "binary": "Binary",
+      "desktop": "Desktop app",
+      "cli": "CLI & Service",
       "docker": "Docker"
     },
-    "binary": {
+    "desktop": {
+      "steps": [
+        {
+          "title": "Download the installer",
+          "text": "Get the installer for your OS from [GitHub Releases]({repo}/releases/latest) (`macOS arm64/amd64 .dmg`, `Windows setup.exe`, `Linux .deb/.tar.gz`) — zero `ffmpeg` or QEMU needed."
+        },
+        {
+          "title": "Pick local or remote mode",
+          "text": "On first launch, choose **This computer** for the embedded pure-Go engine, or point the desktop app at a remote NAS running AMDL."
+        },
+        {
+          "title": "One-click native-lite setup",
+          "text": "Guided setup installs `native-lite` natively without QEMU on macOS `arm64`, Windows `x64`, and Linux `x64` (up to 10 accounts). Existing QEMU installs migrate losslessly."
+        },
+        {
+          "title": "Download and stay current",
+          "text": "Paste any link or `isrc:` query to start archiving. Writable installs stay current via Ed25519 signed in-place auto-updates under **Settings › Updates**."
+        }
+      ]
+    },
+    "cli": {
       "steps": [
         {
           "title": "Install the binary",
-          "text": "The script verifies the download against `SHA256SUMS` and installs `amdl` into `~/.local/bin` on macOS and Linux, or `%LOCALAPPDATA%\\Programs\\amdl` on Windows."
+          "text": "The script verifies `SHA256SUMS` and installs `amdl` into `~/.local/bin` on macOS and Linux, or `%LOCALAPPDATA%\\Programs\\amdl` on Windows."
         },
         {
           "title": "Check your setup",
-          "text": "No external runtime tools are needed. Run `amdl doctor` at any time to check your server, wrapper, and optional tools."
+          "text": "No external runtime tools are needed. Run `amdl doctor` at any time to check your server, wrapper, and optional `ffmpeg`."
         },
         {
-          "title": "Install a wrapper",
-          "text": "`amdl wrapper install` runs it natively on Linux x86_64 and in a QEMU guest elsewhere (not Windows on ARM). Skip this if a wrapper already runs on a NAS or server."
+          "title": "Install or switch wrapper",
+          "text": "Runs `native-lite` natively without QEMU on macOS `arm64`, Windows `x64`, and Linux `x64` (other architectures use QEMU). Existing QEMU installs switch via `amdl wrapper switch --native`."
         },
         {
           "title": "Start the backend service",
-          "text": "Starts the backend at login. `amdl service status` prints the console address; sign the wrapper in there or with `amdl wrapper login`. For a remote wrapper, pass `--wrapper <url>`."
+          "text": "Starts the backend at login. `amdl service status` prints the console address; sign in there or with `amdl wrapper login`. For a remote wrapper, pass `--wrapper <url>`."
         }
       ]
     },
@@ -186,7 +278,7 @@
       "steps": [
         {
           "title": "Get the Compose file",
-          "text": "In an empty directory, download the Compose file, create `data/downloads` first, and set its owner to match the container's `PUID`/`PGID` (`1000:1000` by default)."
+          "text": "In an empty directory, fetch the Compose file, create `data/downloads`, and match `PUID`/`PGID` (`1000:1000` by default). The container image runs pure Go with no `ffmpeg` required."
         },
         {
           "title": "Enable the wrapper service",
@@ -194,7 +286,7 @@
         },
         {
           "title": "Start the containers",
-          "text": "Compose builds `wrapper-manager` from AMDL-Web's wrapper fork on first start, so the host needs internet access."
+          "text": "Pulls the lean multi-arch backend image (auto 78% cgroup `GOMEMLIMIT` for 512 MiB NAS hosts) and builds `wrapper-manager` on first start."
         },
         {
           "title": "Connect and sign in",
@@ -204,18 +296,19 @@
       ]
     },
     "nas": {
-      "label": "NAS & ARM",
-      "text": "The wrapper needs Linux x86_64 with user namespaces (`unshare -Ur true` must succeed). On arm64 or a host without them like Synology DSM, use wrapper-manager v2's QEMU variant with `/dev/kvm`.",
+      "label": "Docker & NAS",
+      "text": "In Docker, `wrapper-manager` needs Linux `x86_64` with user namespaces (`unshare -Ur true` must succeed). On `arm64` or hosts without them like Synology DSM, use wrapper-manager v2's QEMU variant with `/dev/kvm`.",
       "link": "Read wrapper guide"
     },
-    "more": "See the [install guide]({blob}/docs/install.md) and [deployment guide]({blob}/docs/deployment.md) for all options. Coming from 1.x, back up your database and read the [2.0 upgrade guide]({blob}/docs/upgrading-to-2.0.md) first."
+    "more": "See the [install guide]({blob}/docs/install.md) and [deployment guide]({blob}/docs/deployment.md). Schema v10 backs up `amdl.db.v9.bak` automatically; from 1.x, read the [2.0 upgrade guide]({blob}/docs/upgrading-to-2.0.md) first."
   },
   "cta": {
-    "title": "Set up AMDL on your own machine",
-    "button": "Read install guide"
+    "title": "Archive Apple Music on your own disk",
+    "button": "Read install guide",
+    "releases": "GitHub Releases"
   },
   "footer": {
-    "tagline": "Self-hosted AGPL-3.0 tool that saves Apple Music to your own disk as .m4a files.",
+    "tagline": "Self-hosted pure-Go AGPL-3.0 tool that saves Apple Music to your own disk as .m4a files.",
     "notice": "Requires your own Apple Music subscription. Each install is self-hosted for one person, with no accounts or built-in auth. Catalog reads use Apple's undocumented web-player API, which can change without notice.",
     "docs": {
       "title": "Documentation",
@@ -224,6 +317,7 @@
       "cli": "CLI reference",
       "api": "HTTP API reference",
       "automation": "Automation hooks",
+      "benchmarks": "Benchmarks",
       "upgrade": "Upgrading to 2.0"
     },
     "project": {
