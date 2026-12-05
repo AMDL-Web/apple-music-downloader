@@ -46,13 +46,14 @@ was running stays `running` and resumes on the next start.
 
 ## 2. Packages
 
-Products live under `apps/`; `internal/` is the core they share. The core never imports a
-product: `amdl serve` hands the console's handler to `internal/server#Options`, which
+Products live under `apps/`; `internal/` is the core they share. Package import
+boundaries below are enforced mechanically by `tools/repocheck/arch_test.go`.
+`amdl serve` hands the console's handler to `internal/server#Options`, which
 passes it on through `internal/api#Deps`, and the API leaves `/` and `/console/` out when it gets none.
 
 | Package | Owns | Must not |
 | --- | --- | --- |
-| `internal/api` | HTTP: route table, handlers per resource, JSON and error envelope, SSE | hold business state, talk to Apple or the wrapper directly |
+| `internal/api` | HTTP: route table, handlers per resource, JSON and error envelope, SSE | hold business state |
 | `apps/console` | the embedded web console (static files + handler) | call anything but the public `/api/v1`; be imported by `internal/` |
 | `internal/jobs` | admission, queue, workers, terminal-state rules, hook dispatch trigger | know about HTTP |
 | `internal/media` | the per-track pipeline: select, fetch, decrypt, remux, tag, finalize; simulate backend | write job rows except through `jobs.Reporter` |
@@ -60,7 +61,7 @@ passes it on through `internal/api#Deps`, and the API leaves `/` and `/console/`
 | `internal/wrapper` | the wrapper HTTP client (status, manifests, licenses, lyrics, console login) and the decrypt sessions that run key templates through `internal/fairplay` | |
 | `internal/fairplay` | the pure-Go FairPlay sample decryptor, a translation of Temari v0.5.1 | import other internal packages |
 | `internal/db` | SQLite schema, versioned migrations, queries | contain business rules |
-| `internal/domain` | shared types, enums and event type constants | import other internal packages |
+| `internal/domain` | shared types, enums and event type constants | import internal packages other than `internal/config` |
 | `internal/events` | in-process wake signals for streams | carry events (subscribers re-read the store) |
 | `internal/config` | config file, env overrides, validation, runtime store | |
 | `internal/hooks` | webhook/exec hook execution, and the API's writes of hooks.yaml | |
@@ -356,4 +357,4 @@ config; it refuses every write and test of an exec entry.
 ## 7. Web console
 
 `apps/console` serves a no-build Preact+htm app at `/console/`; `/` redirects there.
-It is a client of the public API only. See `apps/console/DESIGN.md`.
+It is a client of the public API only. Design invariants are enforced in `tools/repocheck/console_test.go`.

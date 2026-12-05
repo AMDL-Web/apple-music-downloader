@@ -28,7 +28,7 @@ Server-Sent Events 接口，以及同一端口上的网页控制台。它以容�
 ### 网页控制台
 
 `apps/console` 是浏览器客户端：一个免构建的 Preact 应用，嵌入服务端，在 `/console/` 提供。
-它只使用公开 API。设计约定见 [apps/console/DESIGN.md](apps/console/DESIGN.md)。
+它只使用公开 API。
 
 ### 命令行
 

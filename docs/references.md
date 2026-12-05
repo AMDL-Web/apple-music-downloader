@@ -36,7 +36,7 @@ fit a Go open-source backend with English docs.
 | Practice | Landed in | Status | Note |
 | --- | --- | --- | --- |
 | CI runs on the branch agents land work on | `.github/workflows/ci.yml` | adopted | Push to `main`, per-SHA groups on pushes, cancel-in-progress on PRs. |
-| Single-main trunk workflow with gated feature-branch PRs | [CONTRIBUTING.md](../CONTRIBUTING.md#branches), [AGENTS.md](../AGENTS.md#work-and-commits) | adopted | Retired the legacy `dev` branch; releases are cut explicitly via `workflow_dispatch`. |
+| Single-main trunk workflow with gated feature-branch PRs | [CONTRIBUTING.md](../CONTRIBUTING.md#branches), [AGENTS.md](../AGENTS.md) | adopted | Retired the legacy `dev` branch; releases are cut explicitly via `workflow_dispatch`. |
 | Automated PR review rules | [REVIEW.md](../REVIEW.md) | adopted | Defines contract red lines, CI-covered exclusions, and incremental re-review rules for Devin Review and other bots. |
 | `do-not-merge` label guard workflow | `.github/workflows/do-not-merge.yml` | adopted | Keeps temporary or experimental PRs targeting `main` from accidental merges. |
 | One named gate shared by CI and local runs | `Makefile` | adapted | `make check` instead of a shell runner; CI calls each target as its own step. |
@@ -66,27 +66,27 @@ licenses. The backend talks to a wrapper over HTTP and decrypts in-process;
 
 ## Console design references
 
-Sources behind the embedded console in `apps/console`; the resulting spec is
-[apps/console/DESIGN.md](../apps/console/DESIGN.md), with the skin's own
-page in `apps/console/skins/`.
+Sources behind the embedded console in `apps/console`; skin implementation lives in
+`apps/console/static/css/skins/music.css` and its invariants are checked in
+`tools/repocheck/console_test.go`.
 
 ### Visual system
 
 | Practice | Landed in | Status | Note |
 | --- | --- | --- | --- |
-| A skin over one structural base: a token set plus a few scoped rules, the theme a separate axis | [DESIGN.md](../apps/console/DESIGN.md#skin), `apps/console/static/css/skins` | adapted | Two skins shipped side by side for a while; the console now keeps only `music`, since a tool each install runs for one person has no use for a style switch. A Go test keeps the skin's token set complete. |
+| A skin over one structural base: a token set plus a few scoped rules, the theme a separate axis | `apps/console/static/css/skins`, `tools/repocheck/console_test.go` | adapted | Two skins shipped side by side for a while; the console now keeps only `music`, since a tool each install runs for one person has no use for a style switch. A Go test keeps the skin's token set complete. |
 | Apple Music's own look: artwork colors on album pages, large titles, inset grouped lists, the red accent | `apps/console/static/css/skins/music.css` | adapted | Apple's per-album palette arrives as `--art-bg` and `--art-t1..3`, contrast-checked before use. |
 | Swiss editorial typography: 12-column grid, heavy grotesk, numbered sections, rules instead of boxes | none | not adopting | Shipped once as a second skin, `editorial`, and removed so the console has one look to maintain. |
 | Radix Colors 12-step scale and Geist color roles | none | not adopting | The single neutral palette was replaced by the skin's palette; the role names (canvas, surface, raised, hover, selected) stay as token names. |
-| Geist typography: 14/20 label default, tabular figures for numbers | [DESIGN.md](../apps/console/DESIGN.md#type-spacing-shape-motion) | adapted | The type scale is skin-neutral; display roles are skin tokens. System fonts only, so the console works offline and renders CJK titles. |
+| Geist typography: 14/20 label default, tabular figures for numbers | `apps/console/static/css/tokens.css` | adapted | The type scale is skin-neutral; display roles are skin tokens. System fonts only, so the console works offline and renders CJK titles. |
 | Geist materials radius tiers; elevation only on floating layers | none | not adopting | Radii and shadows are skin tokens; the 4/6/12 px scale was the retired default look. |
-| Nested radii from a post on interface finish: inner radius = outer radius − the inset between them, one radius per level on the 4 px grid, and superellipse corners (`corner-shape`) as a progressive enhancement | [DESIGN.md](../apps/console/DESIGN.md#type-spacing-shape-motion), `apps/console/static/css/skins/music.css` | adapted | The 4 px grid covers radii and the insets between nested shapes, not the 2 and 6 px gaps between inline items; the segmented control became a pill so its thumb nests without a new inset; data marks keep a 2 px radius. |
+| Nested radii from a post on interface finish: inner radius = outer radius − the inset between them, one radius per level on the 4 px grid, and superellipse corners (`corner-shape`) as a progressive enhancement | `apps/console/static/css/skins/music.css` | adapted | The 4 px grid covers radii and the insets between nested shapes, not the 2 and 6 px gaps between inline items; the segmented control became a pill so its thumb nests without a new inset; data marks keep a 2 px radius. |
 | Linear's redesign: inverted-L chrome | `apps/console/static/css/shell.css` | adapted | The sidebar plus top bar frame is the base; the skin may restyle it. |
 | Monochrome ink accent instead of the amdl-web brand orange | none | not adopting | The skin picks its own accent; the danger role still never looks like a healthy accent. |
 | Carbon status indicator pattern: two of color, shape and symbol; purple for outliers | `apps/console/static/js/lib/status.js` | adopted | "Already on disk" uses the purple skipped role; red/green fail under deuteranopia, so labels are mandatory. |
 | Geist Status Dot: only in-progress states animate, no separate spinner | `apps/console/static/css/controls.css` | adopted | The running pulse is the only loop. |
 | Stripe badge discipline: a small semantic set, badges are read-only | `apps/console/static/js/ui/components.js` | adopted | |
-| lyjwpage DESIGN.md structure: token tables, the doc as target and code as state, a guard against off-scale values | [DESIGN.md](../apps/console/DESIGN.md), `tools/repocheck/console_test.go` | adapted | Structure only; the look is not borrowed. The guard is a Go test instead of a pnpm script. |
+| lyjwpage DESIGN.md guard against off-scale values | `tools/repocheck/console_test.go` | adapted | Structure only; the look is not borrowed. The guard is a Go test instead of a pnpm script. |
 
 ### Patterns
 

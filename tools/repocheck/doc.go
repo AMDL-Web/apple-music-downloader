@@ -21,4 +21,8 @@
 //     pageCanSwapFade() instead of raw fly.moving.
 //   - ci_paths_test.go: CI's path filters run every Go test that can see a
 //     change, this package's included.
+//   - arch_test.go: internal/ package import boundaries and leaf-package
+//     isolation.
+//   - hookpreset_test.go: balanced hook-preset grid sizing and desktop/console
+//     preset kind parity.
 package repocheck
