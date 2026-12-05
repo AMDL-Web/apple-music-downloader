@@ -338,36 +338,22 @@ func (m realMedia) decrypt(ctx context.Context, req decryptRequest, hooks decryp
 		}
 	}
 	keyOf := m.enhancedKeySource(ctx, req.songID, req.keys)
-	if req.codec == "alac" {
-		res, err := m.d.mp4.produceToFlatALACFile(ctx, req.staged.path, m.cfg().Download.CheckIntegrity,
-			func(dst io.Writer, check func([][]byte) bool, onFlush func()) error {
-				return ammp4.DecryptStream(ctx, req.input, dst, keyOf, ammp4.StreamOptions{
-					Mode:       ammp4.OutputPassthrough,
-					Check:      check,
-					OnFlush:    onFlush,
-					OnProgress: onProgress,
-					Workers:    config.MaxParallelDecrypts,
-				})
-			}, hooks.afterInput)
-		if err != nil {
-			return fmt.Errorf("decrypt and flatten media: %w", err)
-		}
-		if res.usedPureGo && res.check.verified && hooks.alacChecked != nil {
-			hooks.alacChecked(res.check)
-		}
-		return nil
-	}
-	// Non-ALAC codecs stream one fragment at a time directly into ffmpeg's stdin
-	// without buffering a whole-track plaintext copy in memory or on disk.
-	err := m.d.mp4.produceToFlatFile(ctx, req.staged.path, func(dst io.Writer) error {
-		return ammp4.DecryptStream(ctx, req.input, dst, keyOf, ammp4.StreamOptions{
-			Mode:       ammp4.OutputPassthrough,
-			OnProgress: onProgress,
-			Workers:    config.MaxParallelDecrypts,
-		})
-	}, hooks.afterInput)
+	verifyALAC := req.codec == "alac" && m.cfg().Download.CheckIntegrity
+	res, err := m.d.mp4.produceToFlatAudioFile(ctx, req.staged.path, verifyALAC,
+		func(dst io.Writer, check func([][]byte) bool, onFlush func()) error {
+			return ammp4.DecryptStream(ctx, req.input, dst, keyOf, ammp4.StreamOptions{
+				Mode:       ammp4.OutputPassthrough,
+				Check:      check,
+				OnFlush:    onFlush,
+				OnProgress: onProgress,
+				Workers:    config.MaxParallelDecrypts,
+			})
+		}, hooks.afterInput)
 	if err != nil {
 		return fmt.Errorf("decrypt and flatten media: %w", err)
+	}
+	if res.usedPureGo && res.check.verified && hooks.alacChecked != nil {
+		hooks.alacChecked(res.check)
 	}
 	return nil
 }
