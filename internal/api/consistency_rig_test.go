@@ -293,6 +293,10 @@ func (c *simCatalog) SongMetadata(_ context.Context, _, id string) (applemusic.S
 	return applemusic.Song{}, errors.New("no such song")
 }
 
+func (c *simCatalog) SongsByISRC(context.Context, string, string) ([]applemusic.Song, error) {
+	return nil, nil
+}
+
 func (c *simCatalog) Album(_ context.Context, _, id string) (applemusic.Collection, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

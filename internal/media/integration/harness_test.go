@@ -105,6 +105,18 @@ func (c *catalog) SongMetadata(_ context.Context, _, id string) (applemusic.Song
 	return applemusic.Song{}, errNotFound{"song " + id}
 }
 
+func (c *catalog) SongsByISRC(_ context.Context, _, isrc string) ([]applemusic.Song, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []applemusic.Song
+	for _, s := range c.songs {
+		if s.ISRC == isrc {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
 func (c *catalog) Album(_ context.Context, storefront, id string) (applemusic.Collection, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

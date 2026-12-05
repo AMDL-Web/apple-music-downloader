@@ -102,6 +102,7 @@ type fakeCatalog struct {
 	playlist    *applemusic.Collection
 	station     *applemusic.StationInfo
 	artist      *applemusic.Artist
+	isrcSongs   []applemusic.Song
 	search      *applemusic.SearchResults
 	albums      *applemusic.AlbumPage
 	discography *applemusic.ArtistDiscography
@@ -127,6 +128,13 @@ func (f *fakeCatalog) SongMetadata(_ context.Context, storefront, id string) (ap
 		return applemusic.Song{}, f.missing(err, "song")
 	}
 	return *f.song, nil
+}
+
+func (f *fakeCatalog) SongsByISRC(_ context.Context, storefront, isrc string) ([]applemusic.Song, error) {
+	if err := f.record("isrc", storefront, isrc); err != nil {
+		return nil, err
+	}
+	return f.isrcSongs, nil
 }
 
 func (f *fakeCatalog) Album(_ context.Context, storefront, id string) (applemusic.Collection, error) {

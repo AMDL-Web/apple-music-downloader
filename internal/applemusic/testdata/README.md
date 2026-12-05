@@ -10,6 +10,8 @@ editorial notes removed; used by catalog_search_test.go):
 - `search-playlists-us.json`: `GET /v1/catalog/us/search?term=lofi beats to study&types=playlists&limit=2`
   (one listener playlist, one Apple editorial playlist)
 - `artist-albums-us.json`: `GET /v1/catalog/us/artists/159260351/albums?limit=3&offset=3`
+- `isrc-usum71703861-us.json`: `GET /v1/catalog/us/songs?filter[isrc]=USUM71703861&include=albums,artists&extend=extendedAssetUrls&l=en-US`
+  (two compilations returned ahead of the artist's non-compilation single; used by isrc_test.go)
 
 Hand-written fixtures in `catalog/` (extracted from inline test strings; the ids
 and names are made up, the shape follows amp-api):

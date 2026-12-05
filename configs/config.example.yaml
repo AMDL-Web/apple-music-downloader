@@ -368,6 +368,13 @@ download:
   # started jobs, without a restart.
   # Absent: quick. Default: quick.
   integrity_mode: "quick"
+  # string IP: optional IPv4 or IPv6 edge address used instead of DNS when dialing Apple's media CDN
+  # hostnames (aod.itunes.apple.com, aod-ssl.itunes.apple.com, audio.itunes.apple.com,
+  # audio-ssl.itunes.apple.com, mvod.itunes.apple.com), for example "17.253.85.134". TLS SNI and the
+  # HTTP Host header still carry the real hostname, and non-media or HTTP proxy connections are not
+  # affected. Empty (default) uses system DNS with automatic bad-edge deprioritization. Runtime key:
+  # idle media connections are evicted and the next transfer uses the new address immediately.
+  media_cdn_ip: ""
 
 tools:
   # string path or command name: ffmpeg executable. Used to flatten the

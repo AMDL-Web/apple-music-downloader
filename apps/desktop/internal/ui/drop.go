@@ -29,11 +29,19 @@ func (a *App) linkTarget(c *ui.Context, root ui.Element) {
 	}
 }
 
-// dropLinks takes what was dropped on the window. One Apple Music link
-// downloads as a search hit does, after the same questions; several go to
-// home's field, to start from its dock; anything else is ignored.
+// dropLinks takes what was dropped on the window. A single standalone isrc:
+// opens catalog search on home so the person can pick from every matching
+// edition; one Apple Music link downloads as a search hit does, after the
+// same questions; several go to home's field, to start from its dock;
+// anything else is ignored.
 func (a *App) dropLinks(now time.Time, d transfer.Data) {
-	links := store.FindLinks(droppedText(d))
+	text := droppedText(d)
+	if parsed, ok := store.StandaloneISRC(text); ok {
+		a.Go(ScreenHome)
+		a.Store.SetOmniText(parsed.Canonical())
+		return
+	}
+	links := store.FindLinks(text)
 	switch len(links) {
 	case 0:
 	case 1:

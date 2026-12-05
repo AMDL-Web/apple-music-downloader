@@ -2,12 +2,19 @@ package media
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"errors"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -92,7 +99,7 @@ func TestMediaTransportNegotiatesHTTP11AndFailsOverOnMidBodyDrop(t *testing.T) {
 		return []net.IPAddr{{IP: net.ParseIP(badIP)}, {IP: net.ParseIP(goodIP)}}, nil
 	}
 
-	mt := newMediaTransportWith(newHTTP1TestTransport(), baseDial, lookup)
+	mt := newMediaTransportWith(newHTTP1TestTransport(), baseDial, lookup, nil)
 	client := &http.Client{Transport: mt}
 
 	// Prime an idle keep-alive connection to badEdge first so the failover also
@@ -167,7 +174,7 @@ func TestMediaTransportStallTimeoutDeprioritizesEdge(t *testing.T) {
 		}
 		return &fakeRemoteAddrConn{Conn: conn, remote: &net.TCPAddr{IP: net.ParseIP(badIP), Port: 443}}, nil
 	}
-	mt := newMediaTransportWith(newHTTP1TestTransport(), baseDial, net.DefaultResolver.LookupIPAddr)
+	mt := newMediaTransportWith(newHTTP1TestTransport(), baseDial, net.DefaultResolver.LookupIPAddr, nil)
 	client := &http.Client{Transport: mt}
 
 	ctx, cancel := context.WithCancelCause(context.Background())
@@ -206,7 +213,7 @@ func TestMediaTransportIgnoresCallerCancel(t *testing.T) {
 	}))
 	defer close(release)
 
-	mt := newMediaTransportWith(newHTTP1TestTransport(), (&net.Dialer{}).DialContext, net.DefaultResolver.LookupIPAddr)
+	mt := newMediaTransportWith(newHTTP1TestTransport(), (&net.Dialer{}).DialContext, net.DefaultResolver.LookupIPAddr, nil)
 	client := &http.Client{Transport: mt}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -263,7 +270,7 @@ func TestMediaTransportDeprioritizesDialError(t *testing.T) {
 		return []net.IPAddr{{IP: net.ParseIP(badIP)}, {IP: net.ParseIP(goodIP)}}, nil
 	}
 
-	mt := newMediaTransportWith(newHTTP1TestTransport(), baseDial, lookup)
+	mt := newMediaTransportWith(newHTTP1TestTransport(), baseDial, lookup, nil)
 	client := &http.Client{Transport: mt}
 
 	if _, err := client.Get("https://cdn.example.test/fail"); err == nil {
@@ -297,6 +304,7 @@ func TestMediaTransportSingleIPFallbackAndTTLExpiry(t *testing.T) {
 		func(context.Context, string) ([]net.IPAddr, error) {
 			return []net.IPAddr{{IP: net.ParseIP("61.54.15.131")}}, nil
 		},
+		nil,
 	)
 	mt.now = func() time.Time { return now }
 
@@ -331,3 +339,183 @@ type fakeRemoteAddrConn struct {
 }
 
 func (c *fakeRemoteAddrConn) RemoteAddr() net.Addr { return c.remote }
+
+func newHostnameTLSServer(t *testing.T, dnsName string, handler http.Handler) (*httptest.Server, *x509.CertPool) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: dnsName},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames:     []string{dnsName},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(cert)
+	srv := httptest.NewUnstartedServer(handler)
+	srv.TLS = &tls.Config{
+		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
+		NextProtos:   []string{"http/1.1"},
+	}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	return srv, pool
+}
+
+func TestMediaTransportCDNIPOverridePreservesSNIAndHost(t *testing.T) {
+	var gotHost, gotSNI string
+	srv, pool := newHostnameTLSServer(t, "aod.itunes.apple.com", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHost = r.Host
+		if r.TLS != nil {
+			gotSNI = r.TLS.ServerName
+		}
+		_, _ = w.Write([]byte("pinned-media"))
+	}))
+
+	const pinnedIP = "17.253.85.134"
+	var dialed []string
+	baseDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dialed = append(dialed, addr)
+		if addr != pinnedIP+":443" {
+			return nil, errors.New("expected pinned dial addr, got " + addr)
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+	}
+	lookup := func(context.Context, string) ([]net.IPAddr, error) {
+		t.Error("DNS lookup must not run when download.media_cdn_ip pins the host")
+		return nil, errors.New("unexpected lookup")
+	}
+
+	tr := &http.Transport{
+		ForceAttemptHTTP2: false,
+		TLSNextProto:      map[string]func(string, *tls.Conn) http.RoundTripper{},
+		TLSClientConfig: &tls.Config{
+			RootCAs:    pool, // Real certificate verification against aod.itunes.apple.com!
+			NextProtos: []string{"http/1.1"},
+		},
+	}
+	mt := newMediaTransportWith(tr, baseDial, lookup, func() string { return pinnedIP })
+	client := &http.Client{Transport: mt}
+
+	resp, err := client.Get("https://aod.itunes.apple.com/itunes-assets/test.m4a")
+	if err != nil {
+		t.Fatalf("GET via pinned CDN IP failed: %v", err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil || string(body) != "pinned-media" {
+		t.Fatalf("body = %q, err = %v", body, err)
+	}
+	if gotHost != "aod.itunes.apple.com" || gotSNI != "aod.itunes.apple.com" {
+		t.Fatalf("Host=%q SNI=%q, want both aod.itunes.apple.com", gotHost, gotSNI)
+	}
+	if len(dialed) != 1 || dialed[0] != pinnedIP+":443" {
+		t.Fatalf("dialed = %v, want [%s:443]", dialed, pinnedIP)
+	}
+}
+
+func TestMediaTransportCDNIPScopesToAppleMediaHostsAndHotReloads(t *testing.T) {
+	var cdnIP atomic.Value
+	cdnIP.Store("17.253.85.134")
+
+	edgeA := newDualProtoTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("edge-a"))
+	}))
+	edgeB := newDualProtoTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("edge-b"))
+	}))
+	dnsEdge := newDualProtoTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("dns-edge"))
+	}))
+
+	var dialed []string
+	baseDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dialed = append(dialed, addr)
+		switch addr {
+		case "17.253.85.134:443":
+			return (&net.Dialer{}).DialContext(ctx, network, edgeA.Listener.Addr().String())
+		case "[2403:300:a0a:f000::136]:443":
+			return (&net.Dialer{}).DialContext(ctx, network, edgeB.Listener.Addr().String())
+		case "aod.itunes.apple.com:443", "proxy.internal:8080":
+			return (&net.Dialer{}).DialContext(ctx, network, dnsEdge.Listener.Addr().String())
+		default:
+			return nil, errors.New("unexpected addr " + addr)
+		}
+	}
+
+	mt := newMediaTransportWith(newHTTP1TestTransport(), baseDial, net.DefaultResolver.LookupIPAddr, func() string {
+		return cdnIP.Load().(string)
+	})
+	client := &http.Client{Transport: mt}
+
+	readBody := func(rawURL string) string {
+		t.Helper()
+		resp, err := client.Get(rawURL)
+		if err != nil {
+			t.Fatalf("GET %s: %v", rawURL, err)
+		}
+		b, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			t.Fatalf("read %s: %v", rawURL, err)
+		}
+		return string(b)
+	}
+
+	// 1. Pinned IPv4 serves Apple media CDN hosts.
+	if got := readBody("https://aod.itunes.apple.com/a"); got != "edge-a" {
+		t.Fatalf("initial body = %q, want edge-a", got)
+	}
+	// Non-Apple media hosts (including an HTTP proxy hostname) stay untouched.
+	if conn, err := mt.dialContext(context.Background(), "tcp", "proxy.internal:8080"); err != nil {
+		t.Fatalf("non-Apple host dial failed: %v", err)
+	} else {
+		_ = conn.Close()
+	}
+	// All documented Apple media CDN hosts match (case-insensitive, trailing dot).
+	for _, host := range []string{
+		"aod.itunes.apple.com", "AOD-SSL.itunes.apple.com.", "audio.itunes.apple.com",
+		"audio-ssl.itunes.apple.com", "mvod.itunes.apple.com",
+	} {
+		if !isAppleMediaCDNHost(host) {
+			t.Errorf("isAppleMediaCDNHost(%q) = false, want true", host)
+		}
+	}
+	for _, host := range []string{"amp-api.music.apple.com", "music.apple.com", "proxy.local", "aod.itunes.apple.com.evil.test"} {
+		if isAppleMediaCDNHost(host) {
+			t.Errorf("isAppleMediaCDNHost(%q) = true, want false", host)
+		}
+	}
+
+	// 2. Runtime hot-reload to an IPv6 edge evicts idle keep-alive sockets and switches immediately.
+	cdnIP.Store("2403:300:a0a:f000::136")
+	if got := readBody("https://aod.itunes.apple.com/b"); got != "edge-b" {
+		t.Fatalf("after IPv6 hot-reload body = %q, want edge-b", got)
+	}
+
+	// 3. Clearing media_cdn_ip reverts to default DNS.
+	cdnIP.Store("")
+	if got := readBody("https://aod.itunes.apple.com/c"); got != "dns-edge" {
+		t.Fatalf("after clearing CDN IP body = %q, want dns-edge", got)
+	}
+
+	// 4. An invalid IP fails closed instead of silently falling back to DNS.
+	cdnIP.Store("not-an-ip")
+	if _, err := client.Get("https://aod.itunes.apple.com/d"); err == nil || !strings.Contains(err.Error(), "download.media_cdn_ip") {
+		t.Fatalf("invalid media_cdn_ip error = %v, want fail-closed download.media_cdn_ip error", err)
+	}
+	_ = dialed
+}

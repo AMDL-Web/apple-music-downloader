@@ -5823,6 +5823,26 @@ func (msgs Messages) FieldIntegrityModeHelp() string {
 	return Catalog.Format(msgs.locale, "fieldIntegrityModeHelp", nil)
 }
 
+// FieldMediaCDNIPLabel says "Apple media CDN IP"
+// in the language the app shows.
+func FieldMediaCDNIPLabel() string { return In(i18n.Locale()).FieldMediaCDNIPLabel() }
+
+// FieldMediaCDNIPLabel says "Apple media CDN IP"
+// in the language of msgs.
+func (msgs Messages) FieldMediaCDNIPLabel() string {
+	return Catalog.Format(msgs.locale, "fieldMediaCDNIPLabel", nil)
+}
+
+// FieldMediaCDNIPHelp says "Optional IPv4 or IPv6 edge address for Apple's media CDN; leave blank to use DNS."
+// in the language the app shows.
+func FieldMediaCDNIPHelp() string { return In(i18n.Locale()).FieldMediaCDNIPHelp() }
+
+// FieldMediaCDNIPHelp says "Optional IPv4 or IPv6 edge address for Apple's media CDN; leave blank to use DNS."
+// in the language of msgs.
+func (msgs Messages) FieldMediaCDNIPHelp() string {
+	return Catalog.Format(msgs.locale, "fieldMediaCDNIPHelp", nil)
+}
+
 // FieldOptFull says "Full"
 // in the language the app shows.
 func FieldOptFull() string { return In(i18n.Locale()).FieldOptFull() }

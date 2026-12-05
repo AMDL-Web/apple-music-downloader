@@ -3,9 +3,9 @@
 // router and its leave guard are in ui/router.js.
 
 import { html, useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from './ui/preact.js';
-import { buildHash, newDownloadHash, newDownloadUrls, settingsSection, settingsField, settingsHash, queueHash } from './lib/route.js';
+import { buildHash, newDownloadHash, newDownloadUrls, newSearchHash, settingsSection, settingsField, settingsHash, queueHash } from './lib/route.js';
 import { sectionById } from './lib/settings-sections.js';
-import { pastedLinks } from './lib/links.js';
+import { pastedLinks, standaloneISRC } from './lib/links.js';
 import { THEME_KEY, normalizeTheme, readPref, writePref } from './lib/prefs.js';
 import { count, pageSummary } from './lib/format.js';
 import { followRoute, settle, pageReady, PAGE_HOLD_MS } from './lib/page-swap.js';
@@ -336,16 +336,29 @@ export function App() {
 
   // Pasting text with an Apple Music link outside a text field opens New
   // download with its links, other sites' too so the page flags them; on
-  // that page they join the links already in ?url=.
+  // that page they join the links already in ?url=. A single standalone
+  // isrc: opens catalog search instead (unless joining existing ?url= links).
   useEffect(() => {
     const onPaste = (e) => {
       if (isTyping(e.target) || overlay || isDialogOpen() || !e.clipboardData) return;
-      const links = pastedLinks(e.clipboardData.getData('text/plain'));
-      if (links.length === 0) return;
-      e.preventDefault();
+      const clip = e.clipboardData.getData('text/plain');
+      const links = pastedLinks(clip);
       const onNew = route.page === 'new';
-      const urls = onNew ? [...new Set([...newDownloadUrls(route.params), ...links])] : links;
-      navigate(newDownloadHash(urls), { replace: onNew });
+      if (links.length > 0) {
+        e.preventDefault();
+        const urls = onNew ? [...new Set([...newDownloadUrls(route.params), ...links])] : links;
+        navigate(newDownloadHash(urls), { replace: onNew });
+        return;
+      }
+      const isrc = standaloneISRC(clip);
+      if (!isrc) return;
+      e.preventDefault();
+      const existing = onNew ? newDownloadUrls(route.params) : [];
+      if (existing.length > 0) {
+        navigate(newDownloadHash([...new Set([...existing, isrc])]), { replace: true });
+      } else {
+        navigate(newSearchHash(isrc), { replace: onNew });
+      }
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);

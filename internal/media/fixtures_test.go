@@ -192,6 +192,8 @@ type fakeDownloaderCatalog struct {
 	resolveErr error
 
 	// artist answers Artist.
+	songsByISRC      map[string][]applemusic.Song
+	isrcErr          error
 	artist           applemusic.Artist
 	cover            func(ctx context.Context, url, format, size string) ([]byte, error)
 	motionArtwork    applemusic.MotionArtwork
@@ -216,6 +218,20 @@ func (f fakeDownloaderCatalog) SongMetadata(ctx context.Context, storefront, id 
 		return song, nil
 	}
 	return f.song, f.songErr
+}
+
+func (f fakeDownloaderCatalog) SongsByISRC(_ context.Context, storefront, isrc string) ([]applemusic.Song, error) {
+	f.calls.add("isrc " + storefront + "/" + isrc)
+	if f.isrcErr != nil {
+		return nil, f.isrcErr
+	}
+	if res, ok := f.songsByISRC[storefront+"/"+isrc]; ok {
+		return res, nil
+	}
+	if res, ok := f.songsByISRC[isrc]; ok {
+		return res, nil
+	}
+	return nil, nil
 }
 
 func (f fakeDownloaderCatalog) Album(ctx context.Context, storefront, id string) (applemusic.Collection, error) {

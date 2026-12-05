@@ -1,0 +1,151 @@
+{
+  "data": [
+    {
+      "id": "6793206654",
+      "type": "songs",
+      "attributes": {
+        "albumName": "Shower Sessions",
+        "artistName": "Carly Rae Jepsen",
+        "audioTraits": ["lossless", "lossy-stereo"],
+        "discNumber": 1,
+        "durationInMillis": 207959,
+        "genreNames": ["Pop", "Music"],
+        "isrc": "USUM71703861",
+        "name": "Cut To The Feeling",
+        "releaseDate": "2017-04-10",
+        "trackNumber": 4,
+        "url": "https://music.apple.com/us/album/cut-to-the-feeling/6793206284?i=6793206654",
+        "extendedAssetUrls": {
+          "enhancedHls": "https://aod.itunes.apple.com/itunes-assets/HLSMusic126/v4/example/P1_default.m3u8"
+        }
+      },
+      "relationships": {
+        "albums": {
+          "data": [
+            {
+              "id": "6793206284",
+              "type": "albums",
+              "attributes": {
+                "artistName": "Various Artists",
+                "isCompilation": true,
+                "isSingle": false,
+                "name": "Shower Sessions",
+                "trackCount": 20
+              }
+            }
+          ]
+        },
+        "artists": {
+          "data": [
+            {
+              "id": "284363062",
+              "type": "artists",
+              "attributes": {
+                "name": "Carly Rae Jepsen",
+                "url": "https://music.apple.com/us/artist/carly-rae-jepsen/284363062"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "6799139636",
+      "type": "songs",
+      "attributes": {
+        "albumName": "Pequeños Pasos Bailando",
+        "artistName": "Carly Rae Jepsen",
+        "audioTraits": ["lossless", "lossy-stereo"],
+        "discNumber": 1,
+        "durationInMillis": 207959,
+        "genreNames": ["Pop", "Music"],
+        "isrc": "USUM71703861",
+        "name": "Cut To The Feeling",
+        "releaseDate": "2017-04-10",
+        "trackNumber": 8,
+        "url": "https://music.apple.com/us/album/cut-to-the-feeling/6799139043?i=6799139636",
+        "extendedAssetUrls": {
+          "enhancedHls": "https://aod.itunes.apple.com/itunes-assets/HLSMusic126/v4/example/P2_default.m3u8"
+        }
+      },
+      "relationships": {
+        "albums": {
+          "data": [
+            {
+              "id": "6799139043",
+              "type": "albums",
+              "attributes": {
+                "artistName": "Various Artists",
+                "isCompilation": true,
+                "isSingle": false,
+                "name": "Pequeños Pasos Bailando",
+                "trackCount": 29
+              }
+            }
+          ]
+        },
+        "artists": {
+          "data": [
+            {
+              "id": "284363062",
+              "type": "artists",
+              "attributes": {
+                "name": "Carly Rae Jepsen",
+                "url": "https://music.apple.com/us/artist/carly-rae-jepsen/284363062"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "1445304939",
+      "type": "songs",
+      "attributes": {
+        "albumName": "Cut To The Feeling - Single",
+        "artistName": "Carly Rae Jepsen",
+        "audioTraits": ["lossless", "lossy-stereo"],
+        "discNumber": 1,
+        "durationInMillis": 207959,
+        "genreNames": ["Pop", "Music"],
+        "isrc": "USUM71703861",
+        "name": "Cut To The Feeling",
+        "releaseDate": "2017-04-10",
+        "trackNumber": 1,
+        "url": "https://music.apple.com/us/album/cut-to-the-feeling/1445304934?i=1445304939",
+        "extendedAssetUrls": {
+          "enhancedHls": "https://aod.itunes.apple.com/itunes-assets/HLSMusic126/v4/example/P3_default.m3u8"
+        }
+      },
+      "relationships": {
+        "albums": {
+          "data": [
+            {
+              "id": "1445304934",
+              "type": "albums",
+              "attributes": {
+                "artistName": "Carly Rae Jepsen",
+                "isCompilation": false,
+                "isSingle": true,
+                "name": "Cut To The Feeling - Single",
+                "trackCount": 1
+              }
+            }
+          ]
+        },
+        "artists": {
+          "data": [
+            {
+              "id": "284363062",
+              "type": "artists",
+              "attributes": {
+                "name": "Carly Rae Jepsen",
+                "url": "https://music.apple.com/us/artist/carly-rae-jepsen/284363062"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

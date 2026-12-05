@@ -209,3 +209,16 @@ func TestListedJobsTakeTheirNumbers(t *testing.T) {
 		t.Errorf("jobRef(3) = %q, want the listed job", got)
 	}
 }
+
+func TestLinksInExtractsISRC(t *testing.T) {
+	got := linksIn("isrc:tw-k97-03-00503, https://music.apple.com/cn/song/x/1; isrc:JP:JPP302300157 isrc:bad")
+	want := []string{"isrc:TWK970300503", "https://music.apple.com/cn/song/x/1", "isrc:jp:JPP302300157"}
+	if len(got) != len(want) {
+		t.Fatalf("linksIn = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("linksIn[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+}

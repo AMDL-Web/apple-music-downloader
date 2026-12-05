@@ -151,3 +151,39 @@ func TestLinkStorefront(t *testing.T) {
 		}
 	}
 }
+
+func TestSearchISRCStorefrontPrecedenceAndRegionSwitch(t *testing.T) {
+	s, _ := newTestStore(t)
+	s.Server.Accounts = accountsIn("us", "jp")
+	got := requestsTo(t, s)
+
+	// Explicitly choose "us" region, then search an ISRC pinned to "jp":
+	// storefront must be "jp" so it never conflicts with the chosen region.
+	s.SetSearchRegion("us")
+	s.WantSearch("isrc:jp:JPP302300157")
+	s.Search.gen++
+	s.startSearch("isrc:jp:JPP302300157")
+	if r := nextRequest(t, got); r != "/api/v1/search?limit=6&storefront=jp&term=isrc%3Ajp%3AJPP302300157" {
+		t.Fatalf("storefront-pinned ISRC sent %s, want storefront=jp", r)
+	}
+
+	// Changing region while a storefront-pinned ISRC is active should not re-query it.
+	s.SetSearchRegion("jp")
+	select {
+	case unexpected := <-got:
+		t.Fatalf("unexpected re-search for storefront-pinned ISRC: %s", unexpected)
+	default:
+	}
+
+	// A bare ISRC (no storefront) follows the chosen region and re-runs on switch.
+	s.WantSearch("isrc:USUM71703861")
+	s.Search.gen++
+	s.startSearch("isrc:USUM71703861")
+	if r := nextRequest(t, got); r != "/api/v1/search?limit=6&storefront=jp&term=isrc%3AUSUM71703861" {
+		t.Fatalf("bare ISRC under jp sent %s", r)
+	}
+	s.SetSearchRegion("us")
+	if r := nextRequest(t, got); r != "/api/v1/search?limit=6&storefront=us&term=isrc%3AUSUM71703861" {
+		t.Fatalf("bare ISRC after switching to us sent %s", r)
+	}
+}

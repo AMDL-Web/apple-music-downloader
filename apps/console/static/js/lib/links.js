@@ -29,6 +29,9 @@ const STOREFRONT = /^[a-z]{2}$/;
 const CANDIDATE = /(?<![\w.@-])(?:https?:\/\/)?(?:[a-z0-9-]+\.)*(?:music|itunes)\.apple\.com\/(?:(?!https?:\/\/)[^\s<>"'`()[\]{}|\\^,])+/gi;
 // Sentence punctuation and Markdown emphasis after a link.
 const TRAILING = /[.;:!?*_~]+$/;
+// ISO 3901 ISRC input: isrc:<code> or isrc:<storefront>:<code>, with optional hyphens.
+const ISRC_RE = /^isrc:(?:([a-z]{2}):)?([a-z]{2}-?[a-z0-9]{3}-?\d{2}-?\d{5})$/i;
+const ISRC_CANDIDATE = /(?<![\w.@-])isrc:(?:[a-z]{2}:)?[a-z]{2}-?[a-z0-9]{3}-?\d{2}-?\d{5}(?![\w-])/gi;
 
 function toUrl(raw) {
   const s = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
@@ -70,6 +73,20 @@ export function parseLink(input, opts = {}) {
   if (typeof input !== 'string') return null;
   const raw = input.trim();
   if (!raw) return null;
+  const isrcMatch = ISRC_RE.exec(raw);
+  if (isrcMatch) {
+    const storefront = isrcMatch[1] ? isrcMatch[1].toLowerCase() : '';
+    const id = isrcMatch[2].replace(/-/g, '').toUpperCase();
+    return {
+      url: storefront ? `isrc:${storefront}:${id}` : `isrc:${id}`,
+      kind: 'song',
+      storefront,
+      id,
+      trackId: null,
+      private: false,
+      noStorefront: false,
+    };
+  }
   const u = toUrl(raw);
   if (!u) return null;
   const host = ALIAS_HOSTS.get(u.hostname) || u.hostname;
@@ -130,8 +147,18 @@ export function extractLinks(text, fallback = '') {
   const seen = new Set();
   const out = [];
   const storefront = pasteStorefront(text, fallback);
+  const found = [];
   for (const m of text.matchAll(CANDIDATE)) {
-    const link = parseLink(m[0].replace(TRAILING, ''), { storefront });
+    found.push({ start: m.index, raw: m[0].replace(TRAILING, '') });
+  }
+  for (const m of text.matchAll(ISRC_CANDIDATE)) {
+    const end = m.index + m[0].length;
+    if (found.some((s) => m.index < s.start + s.raw.length && s.start < end)) continue;
+    found.push({ start: m.index, raw: m[0] });
+  }
+  found.sort((a, b) => a.start - b.start);
+  for (const item of found) {
+    const link = parseLink(item.raw, { storefront });
     if (!link || seen.has(link.url)) continue;
     seen.add(link.url);
     out.push(link.url);
@@ -155,6 +182,11 @@ function spans(text, storefront) {
   for (const m of text.matchAll(CANDIDATE)) {
     out.push({ start: m.index, raw: m[0].replace(TRAILING, ''), apple: true });
   }
+  for (const m of text.matchAll(ISRC_CANDIDATE)) {
+    const end = m.index + m[0].length;
+    if (out.some((s) => m.index < s.start + s.raw.length && s.start < end)) continue;
+    out.push({ start: m.index, raw: m[0], apple: true });
+  }
   for (const m of text.matchAll(OTHER_URL)) {
     const end = m.index + m[0].length;
     if (out.some((s) => s.apple && m.index < s.start + s.raw.length && s.start < end)) continue;
@@ -169,15 +201,37 @@ function spans(text, storefront) {
 }
 
 /**
- * Every link in arbitrary text, in order and without duplicates:
- * {url, raw, link}. Apple Music links carry parseLink()'s result in `link`
- * and its normalized URL in `url`; any other http(s) URL has `link: null`
- * and `url` equal to the text as written (minus trailing punctuation), so
- * the page can say it is not an Apple Music link. Free text around the
- * links is ignored. `fallback` is pasteStorefront's.
+ * Whether `text` holds only one standalone `isrc:` input (surrounding
+ * whitespace allowed, nothing else). A standalone ISRC searches the catalog
+ * so every matching edition is shown; multiple ISRCs or mixed links stay in
+ * batch link mode.
+ */
+export function isStandaloneISRC(text) {
+  return typeof text === 'string' && ISRC_RE.test(text.trim());
+}
+
+/**
+ * The canonical `isrc:` string when `text` is a single standalone `isrc:`
+ * input (isStandaloneISRC), else ''.
+ */
+export function standaloneISRC(text) {
+  if (!isStandaloneISRC(text)) return '';
+  const parsed = parseLink(text.trim());
+  return parsed ? parsed.url : '';
+}
+
+/**
+ * Every link in arbitrary text for link-preview mode, in order and without
+ * duplicates: {url, raw, link}. Apple Music links carry parseLink()'s result
+ * in `link` and its normalized URL in `url`; any other http(s) URL has
+ * `link: null` and `url` equal to the text as written (minus trailing
+ * punctuation), so the page can say it is not an Apple Music link. Free text
+ * around the links is ignored. A single standalone `isrc:` returns [] so the
+ * New download box searches the catalog for all matching editions instead of
+ * intercepting it as a single link preview. `fallback` is pasteStorefront's.
  */
 export function scanLinks(text, fallback = '') {
-  if (typeof text !== 'string' || !text) return [];
+  if (typeof text !== 'string' || !text || isStandaloneISRC(text)) return [];
   const seen = new Set();
   const out = [];
   for (const s of spans(text, pasteStorefront(text, fallback))) {
@@ -239,10 +293,11 @@ export function openingText(draft, urls, fallback = '') {
 
 /** `text` with `urls` appended on new lines (normalized), skipping links it already holds. */
 export function mergeLinks(text, urls, fallback = '') {
-  const have = new Set(scanLinks(text, fallback).map((e) => e.url));
+  const sf = pasteStorefront(text, fallback);
+  const have = new Set(spans(text, sf).map((e) => e.url));
   const add = [];
   for (const u of urls || []) {
-    const e = scanLinks(u, fallback)[0];
+    const e = spans(u, pasteStorefront(u, sf))[0];
     const key = e ? e.url : u;
     if (have.has(key)) continue;
     have.add(key);

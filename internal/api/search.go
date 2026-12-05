@@ -208,6 +208,61 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, CodeInvalidRequest, err.Error())
 		return
 	}
+	if parsedISRC, isISRC, err := applemusic.ParseISRC(term); isISRC {
+		if err != nil {
+			writeError(w, http.StatusBadRequest, CodeInvalidRequest, err.Error())
+			return
+		}
+		if parsedISRC.Storefront != "" {
+			if rawSF := strings.TrimSpace(q.Get("storefront")); rawSF != "" && !strings.EqualFold(rawSF, parsedISRC.Storefront) {
+				writeError(w, http.StatusBadRequest, CodeInvalidRequest, fmt.Sprintf("conflicting storefronts: query storefront %q does not match %s", storefront, parsedISRC.Canonical()))
+				return
+			}
+			storefront = parsedISRC.Storefront
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), searchTimeout)
+		defer cancel()
+		var songs []applemusic.Song
+		for _, t := range types {
+			if t == applemusic.SearchSongs {
+				songs, err = s.catalog.SongsByISRC(ctx, storefront, parsedISRC.ISRC)
+				if err != nil {
+					s.writeCatalogError(ctx, w, r, err, searchTimeout, nil, "search failed", "term", term, "storefront", storefront)
+					return
+				}
+				break
+			}
+		}
+		resp := searchResponse{Term: term, Storefront: storefront}
+		for _, t := range types {
+			group := &hitGroup{Items: []*searchHit{}}
+			switch t {
+			case applemusic.SearchSongs:
+				if offset < len(songs) {
+					end := min(offset+limit, len(songs))
+					for _, song := range songs[offset:end] {
+						group.Items = append(group.Items, songHit(storefront, song))
+					}
+					if end < len(songs) {
+						group.NextOffset = end
+					}
+				}
+				resp.Songs = group
+			case applemusic.SearchAlbums:
+				resp.Albums = group
+			case applemusic.SearchPlaylists:
+				resp.Playlists = group
+			case applemusic.SearchArtists:
+				resp.Artists = group
+			}
+			if t == applemusic.SearchSongs {
+				s.markAppleLibrary(r.Context(), storefront, t, group.Items, nil)
+			}
+			s.markResources(r.Context(), group.Items)
+		}
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), searchTimeout)
 	defer cancel()
 	res, err := s.catalog.Search(ctx, storefront, term, types, limit, offset, s.tokens.TokenFor(s.currentConfig(), storefront).Value)

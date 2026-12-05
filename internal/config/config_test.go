@@ -40,6 +40,38 @@ func TestIntegrityModeDefaultLoadAndValidate(t *testing.T) {
 	}
 }
 
+func TestMediaCDNIPDefaultLoadAndValidate(t *testing.T) {
+	cfg, err := Load(writeConfig(t, "download:\n  check_integrity: true\n"))
+	if err != nil || cfg.Download.MediaCDNIP != "" {
+		t.Fatalf("Load() config without media_cdn_ip = %q, %v; want empty", cfg.Download.MediaCDNIP, err)
+	}
+	for _, valid := range []string{"", "17.253.85.134", "2403:300:a0a:f000::136", "127.0.0.1", "::1"} {
+		c := Default()
+		c.Download.MediaCDNIP = valid
+		if err := c.Validate(); err != nil {
+			t.Errorf("Validate() rejected valid media_cdn_ip %q: %v", valid, err)
+		}
+	}
+	for _, bad := range []string{
+		"aod.itunes.apple.com",
+		"17.253.85.134:443",
+		"17.253.85.0/24",
+		"[2403:300:a0a:f000::136]",
+		"fe80::1%eth0",
+		"0.0.0.0",
+		"::",
+		" 17.253.85.134",
+		"17.253.85.134 ",
+		"not-an-ip",
+	} {
+		c := Default()
+		c.Download.MediaCDNIP = bad
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "download.media_cdn_ip") {
+			t.Errorf("Validate() with media_cdn_ip=%q error = %v, want download.media_cdn_ip error", bad, err)
+		}
+	}
+}
+
 func TestValidateBoundsResourceAmplifyingDownloadSettings(t *testing.T) {
 	tests := []struct {
 		name  string

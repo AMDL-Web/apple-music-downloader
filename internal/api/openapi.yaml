@@ -1352,6 +1352,9 @@ paths:
           description: >-
             What to search for. Leading and trailing white space is trimmed and
             inner runs of it count as one space; at most 200 characters after that.
+            An isrc:<code> or isrc:<storefront>:<code> term queries Apple's native
+            filter[isrc] songs endpoint and returns every matching edition (non-compilation
+            releases first).
           schema:
             type: string
             minLength: 1
@@ -4306,6 +4309,16 @@ components:
                 sample lies inside the file's media data, that every ALAC packet parses
                 and ends cleanly, and decodes only the first and last 5 seconds; damage
                 confined to the middle of an AAC or Dolby track passes it.
+            media_cdn_ip:
+              type: string
+              description: >-
+                Optional IPv4 or IPv6 edge address used instead of DNS when dialing
+                Apple's media CDN hostnames (aod.itunes.apple.com,
+                aod-ssl.itunes.apple.com, audio.itunes.apple.com,
+                audio-ssl.itunes.apple.com, mvod.itunes.apple.com), for example
+                17.253.85.134. TLS SNI and the HTTP Host header still carry the real
+                hostname, and proxy or non-media connections are untouched. Empty uses
+                system DNS. Applies immediately to subsequent media transfers.
         logging:
           type: object
           properties:
@@ -4773,8 +4786,9 @@ components:
       type: string
       description: |
         Stable per-URL code. With status invalid: invalid_url (not an Apple
-        Music URL the backend can parse), unsupported_input (a link type the
-        backend does not download, such as music videos),
+        Music URL or ISRC the backend can parse), unsupported_input (a link type the
+        backend does not download, such as music videos), catalog_not_found (an
+        isrc: input matched no song in the storefront),
         decryptor_unavailable (the wrapper is not ready, retrying later may
         succeed, or its account does not serve the storefront the run reads
         in; a link's own storefront only names a record, which is read in the
@@ -4786,6 +4800,7 @@ components:
         - invalid_url
         - invalid_configuration
         - unsupported_input
+        - catalog_not_found
         - decryptor_unavailable
         - duplicate_in_request
         - duplicate_active
@@ -4893,7 +4908,9 @@ components:
       properties:
         url:
           type: string
-          description: One Apple Music link; surrounding whitespace is ignored.
+          description: >-
+            One Apple Music link or isrc:<code> (or isrc:<storefront>:<code>)
+            identifier; surrounding whitespace is ignored.
           example: https://music.apple.com/us/album/igor/1463409338
     LookupLink:
       type: object

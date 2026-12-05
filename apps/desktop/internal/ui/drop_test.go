@@ -68,3 +68,21 @@ func TestALookupIsTheHitItNames(t *testing.T) {
 		t.Errorf("hit %+v", h)
 	}
 }
+
+func TestDroppedStandaloneISRCOpensHomeSearch(t *testing.T) {
+	a, _ := demoApp(t)
+	a.Go(ScreenQueue)
+	a.dropLinks(time.Now(), transfer.TextData("  isrc:us-um7-17-03861 "))
+	if a.Screen != ScreenHome || a.dropping != "" {
+		t.Fatalf("after standalone ISRC drop: screen=%v dropping=%q", a.Screen, a.dropping)
+	}
+	if len(a.Store.Omni.Links) != 0 || a.Store.Omni.Query() != "isrc:USUM71703861" {
+		t.Fatalf("after standalone ISRC drop: links=%d query=%q", len(a.Store.Omni.Links), a.Store.Omni.Query())
+	}
+
+	// Dropping two ISRCs enters batch link mode.
+	a.dropLinks(time.Now(), transfer.TextData("isrc:USUM71703861\nisrc:TWK970300503"))
+	if len(a.Store.Omni.Links) != 2 || a.Store.Omni.Query() != "" {
+		t.Fatalf("after multi-ISRC drop: links=%d query=%q", len(a.Store.Omni.Links), a.Store.Omni.Query())
+	}
+}

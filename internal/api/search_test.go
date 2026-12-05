@@ -215,3 +215,52 @@ func TestArtistAlbumsReturnsTheArtistAndNativeShelves(t *testing.T) {
 		t.Fatalf("catalog calls = %v, want 1 (second request should hit artist cache)", catalog.calls)
 	}
 }
+
+func TestSearchISRCListsAllEditionsWithPaginationAndValidation(t *testing.T) {
+	catalog := &fakeCatalog{
+		t: t,
+		isrcSongs: []applemusic.Song{
+			{ID: "1468058171", Name: "Cruel Summer", ArtistName: "Taylor Swift", AlbumName: "Lover", AlbumID: "1468058165",
+				URL: "https://music.apple.com/us/album/cruel-summer/1468058165?i=1468058171"},
+			{ID: "1715759782", Name: "Cruel Summer", ArtistName: "Taylor Swift", AlbumName: "The Cruelest Summer - Single", AlbumID: "1715759490",
+				URL: "https://music.apple.com/us/album/cruel-summer/1715759490?i=1715759782"},
+		},
+	}
+	srv := newLookupServer(t, catalog, func(c *config.Config) { c.Catalog.DefaultStorefront = "us" })
+
+	// Paginated ISRC search returns songs with next_offset and empty other requested groups.
+	rec := requestJSON(t, srv, http.MethodGet, "/api/v1/search?term=isrc:US-UG1-19-01472&limit=1&offset=0", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	got := decodeBody(t, rec.Body.Bytes())
+	songsGroup, _ := got["songs"].(map[string]any)
+	items, _ := songsGroup["items"].([]any)
+	if len(items) != 1 || songsGroup["next_offset"] != float64(1) {
+		t.Fatalf("songs group = %v, want 1 item with next_offset=1", songsGroup)
+	}
+	first := items[0].(map[string]any)
+	if first["id"] != "1468058171" || first["album_id"] != "1468058165" {
+		t.Fatalf("first hit = %v", first)
+	}
+	if albums, _ := got["albums"].(map[string]any); len(albums["items"].([]any)) != 0 {
+		t.Fatalf("albums = %v, want empty", albums)
+	}
+
+	// Explicit storefront in term=isrc:jp:... overrides default storefront.
+	recJP := requestJSON(t, srv, http.MethodGet, "/api/v1/search?term=isrc:jp:JPP302300157&types=songs", "")
+	if recJP.Code != http.StatusOK {
+		t.Fatalf("jp status = %d, body %s", recJP.Code, recJP.Body.String())
+	}
+	if gotJP := decodeBody(t, recJP.Body.Bytes()); gotJP["storefront"] != "jp" {
+		t.Fatalf("jp storefront = %v, want jp", gotJP["storefront"])
+	}
+
+	// Conflicting query storefront and isrc:<sf>:<code> -> 400.
+	recConflict := requestJSON(t, srv, http.MethodGet, "/api/v1/search?term=isrc:jp:JPP302300157&storefront=us", "")
+	assertErrorCode(t, recConflict, http.StatusBadRequest, CodeInvalidRequest)
+
+	// Invalid ISRC syntax -> 400.
+	recBad := requestJSON(t, srv, http.MethodGet, "/api/v1/search?term=isrc:bad", "")
+	assertErrorCode(t, recBad, http.StatusBadRequest, CodeInvalidRequest)
+}

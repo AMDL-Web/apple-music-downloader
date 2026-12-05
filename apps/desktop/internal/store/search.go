@@ -196,7 +196,7 @@ func (s *Store) RetrySearch() {
 func (s *Store) startSearch(term string) {
 	q := &s.Search
 	q.Term, q.Status, q.Stale, q.Err, q.More, q.Sent = term, SearchLoading, q.Result != nil, "", nil, s.now()
-	c, ctx, gen, storefront := s.client, s.ctx, q.gen, s.searchStorefront()
+	c, ctx, gen, storefront := s.client, s.ctx, q.gen, s.searchStorefrontFor(term)
 	if c == nil {
 		q.Status, q.Stale, q.Err = SearchFailed, false, locales.StoreNotConnected()
 		return
@@ -236,7 +236,7 @@ func (s *Store) MoreSearch(group string) {
 		q.More = map[string]PageState{}
 	}
 	q.More[group] = PageLoading
-	c, ctx, gen, term, offset, storefront := s.client, s.ctx, q.gen, q.Term, g.NextOffset, s.searchStorefront()
+	c, ctx, gen, term, offset, storefront := s.client, s.ctx, q.gen, q.Term, g.NextOffset, s.searchStorefrontFor(q.Term)
 	go func() {
 		r, err := c.Search(ctx, client.SearchQuery{Term: term, Storefront: storefront, Types: []string{group}, Offset: offset, Limit: SearchMore})
 		s.postIf(ctx, func() { s.applyMore(gen, term, group, hitGroup(&r, group), err) })
