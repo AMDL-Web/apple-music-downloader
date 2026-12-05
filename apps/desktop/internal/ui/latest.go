@@ -48,7 +48,7 @@ func (a *App) latestHero(c *ui.Context, k *Tokens, j *store.Job, compact bool) {
 		if compact {
 			return
 		}
-		ui.Column(c).AlignItems(ui.End).Gap(10).Children(func() {
+		ui.Column(c).AlignItems(ui.End).Gap(10).Shrink(0).Children(func() {
 			if b := j.Bytes(); b > 0 {
 				num, unit, _ := strings.Cut(format.Bytes(b), " ")
 				ui.Row(c).Gap(4).AlignItems(ui.Baseline).Children(func() {

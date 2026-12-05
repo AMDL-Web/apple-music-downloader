@@ -95,10 +95,17 @@ func (a *App) flightCopies(c *ui.Context, k *Tokens) {
 				continue
 			}
 			dst := f.texts[part]
+			w := src.box.W
+			s := float32(1)
+			if t > 0 && src.size > 0 {
+				s = lerp(1, dst.size/src.size, t)
+			}
+			if flightPart(part) == partArtist && dst.box.W > 0 {
+				w = artistFlightWidth(c, src, dst, t, s)
+			}
 			ui.Box(c.Key(flightPart(part))).Absolute().Top(0).Left(0).Children(func() {
-				el := src.build().Absolute().Left(src.box.X - o.X).Top(src.box.Y - o.Y).Width(src.box.W).TextColor(src.color.Mix(dst.color, t))
+				el := src.build().Absolute().Left(src.box.X - o.X).Top(src.box.Y - o.Y).Width(w).TextColor(src.color.Mix(dst.color, t))
 				if t > 0 {
-					s := lerp(1, dst.size/src.size, t)
 					el.TransformOrigin(0, 0).Scale(s, s).Translate(t*(dst.box.X-src.box.X), t*(dst.box.Y-src.box.Y))
 				}
 			})
@@ -138,6 +145,28 @@ func (a *App) flyBadges(c *ui.Context, o ui.Rect, t float32) {
 		f.fade(ui.Box(c.Key(part+flightParts)).Absolute().Left(x-o.X).Top(y-o.Y), op).
 			Children(func() { src.build() })
 	}
+}
+
+// artistFlightWidth returns the unscaled layout width of the morphing
+// single-line artist copy at progress t and scale s so its visual width glides
+// smoothly between src.box.W and dst.box.W without colliding with sibling tags
+// or introducing a spurious ellipsis on an untruncated artist.
+func artistFlightWidth(c *ui.Context, src flightSrc, dst flightText, t, s float32) float32 {
+	if src.size <= 0 || s <= 0 {
+		return src.box.W
+	}
+	fullSrc, _ := c.MeasureText(0, ui.Span{Text: src.text, Size: src.size})
+	fullDst, _ := c.MeasureText(0, ui.Span{Text: src.text, Size: dst.size})
+	srcTrunc := fullSrc > src.box.W+0.5
+	dstTrunc := fullDst > dst.box.W+0.5
+	if !srcTrunc && !dstTrunc {
+		return max(src.box.W, fullSrc+1)
+	}
+	endVis := dst.box.W
+	if !dstTrunc {
+		endVis = max(endVis, (fullSrc+1)*(dst.size/src.size))
+	}
+	return lerp(src.box.W, endVis, t) / s
 }
 
 // sameText reports whether a text of the page and its match say the same,

@@ -82,8 +82,15 @@ func (a *App) flyText(c *ui.Context, el ui.Element, part flightPart, span ui.Spa
 	f.matched = true
 	f.paired[part] = morphs
 	f.texts[part] = flightText{box: dst, size: size, color: color}
-	if w, ok := wordMorph(c, src, span, dst); ok {
-		f.words[part] = w
+	if part == partTitle {
+		if w, ok := wordMorph(c, src, span, dst); ok {
+			f.words[part] = w
+			el.Invisible()
+			return
+		}
+	}
+	if part == partArtist && src.text == text {
+		f.own[part] = false
 		el.Invisible()
 		return
 	}

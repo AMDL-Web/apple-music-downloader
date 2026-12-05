@@ -95,7 +95,7 @@ func (a *App) collectionHero(c *ui.Context, k *Tokens, l heroLayout, h heroSpec)
 	ui.Row(c).Padding(l.top, heroPad, heroBottom, heroPad).Gap(l.gap).AlignItems(ui.Start).Children(func() {
 		h.cover(l.cover)
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).MinHeight(l.cover).Gap(12).Justify(ui.SpaceBetween).Children(func() {
-			ui.Column(c).Gap(12).Children(func() {
+			ui.Column(c).Gap(12).MinWidth(0).Children(func() {
 				kickerEl := label(c.Key("kicker:"+h.kicker), k, h.kicker).TextColor(hc.label)
 				a.restFadeTransition(kickerEl)
 				a.flyLabel(kickerEl, h.kicker, hc.label)
@@ -103,11 +103,14 @@ func (a *App) collectionHero(c *ui.Context, k *Tokens, l heroLayout, h heroSpec)
 				titleEl := display(c.Key("title:"+h.title), titleBreak(c, h.title, size, l.width), size).TextColor(hc.title).MaxLines(2).Ellipsis("…")
 				a.restFadeTransition(titleEl)
 				a.flyText(c, titleEl, partTitle, displaySpan(h.title, size), hc.title, l.width)
-				ui.Row(c).Gap(10).AlignItems(ui.Center).Wrap().Children(func() {
+				ui.Row(c).Gap(10).AlignItems(ui.Center).Wrap().MinWidth(0).Children(func() {
 					if h.artist != "" {
 						ink := hc.title.Mix(hc.meta, 0.4)
 						if h.onArtist != nil {
-							btn := ui.ButtonBase(c.Key("artist-btn")).Radius(radiusInner).Label(locales.TileOpenItem(h.artist)).Tooltip(locales.TileOpenItem(h.artist)).Cursor(ui.CursorPointer)
+							btn := ui.ButtonBase(c.Key("artist-btn")).Radius(radiusInner).Label(locales.TileOpenItem(h.artist)).Tooltip(locales.TileOpenItem(h.artist)).Cursor(ui.CursorPointer).Shrink(1).MinWidth(0)
+							if l.width > 0 {
+								btn.MaxWidth(l.width)
+							}
 							if btn.Hovered() {
 								ink = hc.title
 							}
@@ -115,12 +118,15 @@ func (a *App) collectionHero(c *ui.Context, k *Tokens, l heroLayout, h heroSpec)
 								h.onArtist()
 							}
 							btn.Children(func() {
-								artistEl := ui.Text(c.Key("artist:"+h.artist), h.artist).FontSize(heroArtist).TextColor(ink).SingleLine().Ellipsis("…").Shrink(1)
+								artistEl := ui.Text(c.Key("artist:"+h.artist), h.artist).FontSize(heroArtist).TextColor(ink).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 								a.restFadeTransition(artistEl)
 								a.flyText(c, artistEl, partArtist, ui.Span{Text: h.artist, Size: heroArtist}, ink, l.width)
 							})
 						} else {
-							artistEl := ui.Text(c.Key("artist:"+h.artist), h.artist).FontSize(heroArtist).TextColor(ink).SingleLine().Ellipsis("…").Shrink(1)
+							artistEl := ui.Text(c.Key("artist:"+h.artist), h.artist).FontSize(heroArtist).TextColor(ink).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+							if l.width > 0 {
+								artistEl.MaxWidth(l.width)
+							}
 							a.restFadeTransition(artistEl)
 							a.flyText(c, artistEl, partArtist, ui.Span{Text: h.artist, Size: heroArtist}, ink, l.width)
 						}

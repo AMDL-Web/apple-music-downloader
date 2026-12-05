@@ -90,14 +90,14 @@ func (a *App) flySourceLabel(el ui.Element, from string, part flightPart, text s
 }
 
 // flySourceText builds a text of the element from on the screen under the
-// page with build, set as span and in color, and marks it as flySource
-// does: build also builds the copy of it that morphs into the page's
-// (flightCopies).
-func (a *App) flySourceText(c *ui.Context, build func() ui.Element, span ui.Span, from string, part flightPart, color ui.Color) ui.Element {
+// page with build, set as span and in color, clamped to at most maxLines lines,
+// and marks it as flySource does: build also builds the copy of it that morphs
+// into the page's (flightCopies).
+func (a *App) flySourceText(c *ui.Context, build func() ui.Element, span ui.Span, from string, part flightPart, color ui.Color, maxLines int) ui.Element {
 	el := build()
 	if a.flySource(el, from, part, span.Text, span.Size) {
 		src := &a.fly.src[part]
-		src.build, src.color = build, color
+		src.build, src.color, src.maxLines = build, color, maxLines
 		src.ink, _ = c.MeasureText(src.box.W, span)
 	}
 	return el

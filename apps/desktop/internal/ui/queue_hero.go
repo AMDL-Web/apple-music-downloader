@@ -40,7 +40,7 @@ func (a *App) hero(c *ui.Context, k *Tokens, j *store.Job, compact bool) {
 			names.Height(size)
 		}
 		names.Children(func() {
-			ui.Column(c).Gap(10).Children(func() { a.heroNames(c, k, j, "", hc, compact, a.heroNamesW[heroNow]) })
+			ui.Column(c).Gap(10).MinWidth(0).Children(func() { a.heroNames(c, k, j, "", hc, compact, a.heroNamesW[heroNow]) })
 			ui.Column(c).MaxWidth(600).Gap(6).Margin(6, 0, 0, 0).Children(func() {
 				al, resolving := a.jobAlbum(j)
 				widgets.AlbumBar{Album: al, Completed: k.OK, Skipped: k.Skip, Failed: k.Bad, Cancelled: k.Muted, Working: hc.accent,
@@ -57,7 +57,7 @@ func (a *App) hero(c *ui.Context, k *Tokens, j *store.Job, compact bool) {
 		if a.compact {
 			return
 		}
-		ui.Column(c).AlignItems(ui.End).Gap(10).Justify(ui.SpaceBetween).Children(func() {
+		ui.Column(c).AlignItems(ui.End).Gap(10).Justify(ui.SpaceBetween).Shrink(0).Children(func() {
 			// The number keeps the room of three digits, so reaching 100
 			// takes nothing from the title beside it.
 			ui.Box(c).Children(func() {
@@ -141,12 +141,12 @@ func (a *App) heroNames(c *ui.Context, k *Tokens, j *store.Job, kicker string, h
 	}
 	a.flySourceText(c, func() ui.Element {
 		return display(c, title, size).TextColor(hc.title).MaxLines(lines).Ellipsis("…")
-	}, displaySpan(j.Name(), size), from, partTitle, hc.title)
-	ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+	}, displaySpan(j.Name(), size), from, partTitle, hc.title, lines)
+	ui.Row(c).Gap(10).AlignItems(ui.Center).MinWidth(0).Children(func() {
 		a.flySourceText(c, func() ui.Element {
-			return ui.Text(c, j.By()).FontSize(heroBy).TextColor(hc.meta).SingleLine().Shrink(1)
-		}, ui.Span{Text: j.By(), Size: heroBy}, from, partArtist, hc.meta)
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+			return ui.Text(c, j.By()).FontSize(heroBy).TextColor(hc.meta).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+		}, ui.Span{Text: j.By(), Size: heroBy}, from, partArtist, hc.meta, 1)
+		ui.Row(c).Gap(10).AlignItems(ui.Center).Shrink(0).Children(func() {
 			if q := jobQuality(j); q != "" {
 				a.flySourceTag(tag(c, k, q, isHiRes(q), hc.meta), from, q, isHiRes(q), hc.meta)
 			}

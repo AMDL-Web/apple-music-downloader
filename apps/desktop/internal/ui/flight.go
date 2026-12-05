@@ -125,14 +125,15 @@ const (
 // tone (widgets.Cover's Color), dim and how much of a hero cover's shadow
 // it drops, which the page's cover takes on its way (flySourceCover).
 type flightSrc struct {
-	box   ui.Rect
-	text  string
-	size  float32
-	color ui.Color
-	ink   float32
-	build func() ui.Element
-	hi    bool
-	ok    bool
+	box      ui.Rect
+	text     string
+	size     float32
+	maxLines int
+	color    ui.Color
+	ink      float32
+	build    func() ui.Element
+	hi       bool
+	ok       bool
 
 	tone, dim, shadow float32
 }
