@@ -26,12 +26,18 @@ export function validateCaseSummarySchema(raw, expectedRepo, expectedIssueNumber
   if (!Number.isInteger(turnCount) || turnCount < 0 || turnCount > 100) return null;
   if (!Number.isInteger(lastProcessedCommentId) || lastProcessedCommentId < 0) return null;
 
+  const rawReproCalls = raw.reproCallsUsed === undefined ? 0 : Number(raw.reproCallsUsed);
+  const reproCallsUsed = Number.isInteger(rawReproCalls) && rawReproCalls >= 0 && rawReproCalls <= 100
+    ? rawReproCalls
+    : 0;
+
   return {
     version: 1,
     repo: expectedRepo,
     issueNumber: Number(expectedIssueNumber),
     turnCount,
     lastProcessedCommentId,
+    reproCallsUsed,
     lastHeadSha: typeof raw.lastHeadSha === 'string' && /^[0-9a-f]{7,40}$/i.test(raw.lastHeadSha) ? raw.lastHeadSha : null,
     latestReleaseTag: typeof raw.latestReleaseTag === 'string' && /^v[0-9A-Za-z._-]{1,40}$/.test(raw.latestReleaseTag) ? raw.latestReleaseTag : null,
     amcoreVersion: typeof raw.amcoreVersion === 'string' && /^v[0-9A-Za-z._-]{1,40}$/.test(raw.amcoreVersion) ? raw.amcoreVersion : null,

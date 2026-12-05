@@ -56,11 +56,14 @@ import {
   stripVisualEvidenceSection,
 } from './publish.mjs';
 import {
+  classifyReproTestStatus,
   filterGrepOutput,
   hasWorkingBwrap,
   readAllowed,
   runSandboxedGoTest,
+  runSandboxedReproTest,
   validateGoTestArgs,
+  validateReproTestInput,
 } from './sandbox-guard.mjs';
 import { validateCaseSummarySchema } from './session-store.mjs';
 import { evaluateReviewGate, ghApi, isAutoIntakePr } from './review-gate.mjs';
@@ -184,6 +187,196 @@ test('sandbox-guard: real offline bwrap go test on ./internal/buildinfo', async 
   }
   assert.equal(res.sandboxed, true);
   assert.equal(res.exitCode, 0, `expected exit 0, got ${res.exitCode}: ${res.output}`);
+});
+
+test('sandbox-guard: validateReproTestInput & classifyReproTestStatus enforce strict boundaries', () => {
+  const validCode = 'package buildinfo\nimport "testing"\nfunc TestReproBasic(t *testing.T) {}\n';
+  assert.equal(validateReproTestInput({ pkg: './internal/buildinfo', code: validCode }).ok, true);
+  assert.equal(
+    validateReproTestInput({ pkg: './internal/buildinfo', code: validCode, runFilter: 'TestReproBasic/sub-1' }).runFilter,
+    '^TestReproBasic/sub-1',
+  );
+
+  // Disallowed packages, filters, sizes, missing package/TestRepro, and compiler directives
+  assert.equal(validateReproTestInput({ pkg: './../outside', code: validCode }).ok, false);
+  assert.equal(validateReproTestInput({ pkg: './internal/buildinfo', code: validCode, runFilter: 'TestRepro|TestAll' }).ok, false);
+  assert.equal(validateReproTestInput({ pkg: './internal/buildinfo', code: validCode, runFilter: 'TestOther' }).ok, false);
+  assert.equal(validateReproTestInput({ pkg: './internal/buildinfo', code: '' }).ok, false);
+  assert.equal(validateReproTestInput({ pkg: './internal/buildinfo', code: `${validCode}\0` }).ok, false);
+  assert.equal(validateReproTestInput({ pkg: './internal/buildinfo', code: validCode + 'a'.repeat(13_000) }).ok, false);
+  assert.equal(validateReproTestInput({ pkg: './internal/buildinfo', code: 'func TestReproNoPkg(t *testing.T) {}' }).ok, false);
+  assert.equal(validateReproTestInput({ pkg: './internal/buildinfo', code: 'package buildinfo\nimport "testing"\nfunc TestOther(t *testing.T) {}' }).ok, false);
+  assert.equal(validateReproTestInput({ pkg: './internal/buildinfo', code: `${validCode}//go:embed go.mod\n` }).ok, false);
+  assert.equal(validateReproTestInput({ pkg: './internal/buildinfo', code: `${validCode}//go:linkname foo bar\n` }).ok, false);
+  assert.equal(validateReproTestInput({ pkg: './internal/buildinfo', code: `${validCode}// #cgo LDFLAGS: -lc\n` }).ok, false);
+  assert.equal(
+    validateReproTestInput({ pkg: './internal/buildinfo', code: 'package buildinfo\nimport "C"\nimport "testing"\nfunc TestReproC(t *testing.T) {}\n' }).ok,
+    false,
+  );
+  assert.equal(
+    validateReproTestInput({ pkg: './internal/buildinfo', code: 'package buildinfo\nimport (\n\t"C"\n\t"testing"\n)\nfunc TestReproCBlock(t *testing.T) {}\n' }).ok,
+    false,
+  );
+
+  assert.equal(classifyReproTestStatus({ timedOut: true, exitCode: 124, output: '' }), 'timed_out');
+  assert.equal(classifyReproTestStatus({ exitCode: 2, output: '=== RUN   TestReproHang\npanic: test timed out after 25s\n' }), 'timed_out');
+  assert.equal(classifyReproTestStatus({ exitCode: 0, output: '=== RUN   TestReproA\n--- PASS: TestReproA (0.00s)\nPASS\n' }), 'passed');
+  assert.equal(classifyReproTestStatus({ exitCode: 0, output: '=== RUN   TestReproSkip\n--- SKIP: TestReproSkip (0.00s)\nPASS\n' }), 'skipped');
+  assert.equal(classifyReproTestStatus({ exitCode: 0, output: 'testing: warning: no tests to run\nPASS\n' }), 'no_tests');
+  assert.equal(classifyReproTestStatus({ exitCode: 1, output: '# amdl/internal/jobs [amdl/internal/jobs.test]\nFAIL\tamdl/internal/jobs [build failed]' }), 'compile_error');
+  assert.equal(classifyReproTestStatus({ exitCode: 1, output: '=== RUN   TestReproPanic\npanic: boom\n' }), 'failed');
+});
+
+test('outbound-guard & session-store: handoff rejects embedded Go repro code and session persists reproCallsUsed', () => {
+  const summaryOnly = auditHandoffDossier({
+    mode: 'implement',
+    goal: 'Fix Retry panic in desktop store',
+    affectedFiles: ['apps/desktop/internal/store/store.go'],
+    evidence: 'Offline repro in apps/desktop/internal/store (TestReproRetry) triggered nil pointer dereference in Store.Retry when client disconnects.',
+    suggestedApproach: 'Guard nil client in Retry callback.',
+    openQuestions: [],
+  });
+  assert.equal(summaryOnly.passed, true);
+
+  const rawFunc = auditHandoffDossier({
+    mode: 'implement',
+    goal: 'Fix Retry panic',
+    affectedFiles: ['apps/desktop/internal/store/store.go'],
+    evidence: 'package store\nimport "testing"\nfunc TestReproRetry(t *testing.T) { panic("x") }',
+    suggestedApproach: 'Fix it',
+    openQuestions: [],
+  });
+  assert.equal(rawFunc.passed, false);
+  assert.ok(rawFunc.violations.some((v) => v.includes('raw Go repro test source code')));
+
+  const fencedGo = auditHandoffDossier({
+    mode: 'implement',
+    goal: 'Fix Retry panic',
+    affectedFiles: ['apps/desktop/internal/store/store.go'],
+    evidence: 'Repro snippet:\n```go\nvar x = 1\n```',
+    suggestedApproach: 'Fix it',
+    openQuestions: [],
+  });
+  assert.equal(fencedGo.passed, false);
+
+  const legacy = validateCaseSummarySchema(
+    { version: 1, repo: REPO_FULL_NAME, issueNumber: 252, turnCount: 1, lastProcessedCommentId: 10 },
+    REPO_FULL_NAME,
+    252,
+  );
+  assert.equal(legacy?.reproCallsUsed, 0);
+
+  const tracked = validateCaseSummarySchema(
+    { version: 1, repo: REPO_FULL_NAME, issueNumber: 252, turnCount: 2, lastProcessedCommentId: 20, reproCallsUsed: 3 },
+    REPO_FULL_NAME,
+    252,
+  );
+  assert.equal(tracked?.reproCallsUsed, 3);
+});
+
+test('sandbox-guard: real offline bwrap -overlay repro enforces RO repo, zero secrets, loopback-only net, and classifies outcomes', async (t) => {
+  if (!hasWorkingBwrap()) {
+    t.skip('bwrap unavailable in test environment');
+    return;
+  }
+
+  // Non-existent package directory is rejected before spawning bwrap
+  const missingPkg = await runSandboxedReproTest({
+    amdlRoot: repoRoot,
+    pkg: './internal/does-not-exist-pkg',
+    code: 'package nope\nimport "testing"\nfunc TestReproMissing(t *testing.T) {}\n',
+  });
+  assert.equal(missingPkg.status, 'rejected');
+
+  // 1. Passing repro verifies loopback works, repo is read-only, .git is masked, host env is stripped, and external net fails
+  const passCode = [
+    'package buildinfo',
+    'import (',
+    '\t"net"',
+    '\t"net/http"',
+    '\t"net/http/httptest"',
+    '\t"os"',
+    '\t"testing"',
+    '\t"time"',
+    ')',
+    'func TestReproIsolation(t *testing.T) {',
+    '\tif v := os.Getenv("GITHUB_TOKEN"); v != "" {',
+    '\t\tt.Fatalf("unexpected leaked GITHUB_TOKEN: %q", v)',
+    '\t}',
+    '\tif data, err := os.ReadFile("/work/amdl/.git"); err == nil && len(data) > 0 {',
+    '\t\tt.Fatalf("expected /work/amdl/.git file to be masked, got %d bytes", len(data))',
+    '\t}',
+    '\tif entries, err := os.ReadDir("/work/amdl/.git"); err == nil && len(entries) > 0 {',
+    '\t\tt.Fatalf("expected /work/amdl/.git dir to be masked, got %d entries", len(entries))',
+    '\t}',
+    '\tif err := os.WriteFile("/work/amdl/should-not-write", []byte("x"), 0o600); err == nil {',
+    '\t\tt.Fatal("expected /work/amdl to be read-only")',
+    '\t}',
+    '\tsrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {',
+    '\t\tw.WriteHeader(http.StatusOK)',
+    '\t}))',
+    '\tdefer srv.Close()',
+    '\tresp, err := http.Get(srv.URL)',
+    '\tif err != nil || resp.StatusCode != http.StatusOK {',
+    '\t\tt.Fatalf("loopback httptest failed: resp=%v err=%v", resp, err)',
+    '\t}',
+    '\tresp.Body.Close()',
+    '\tif conn, err := net.DialTimeout("tcp", "1.1.1.1:80", 300*time.Millisecond); err == nil {',
+    '\t\tconn.Close()',
+    '\t\tt.Fatal("expected outbound network to be blocked")',
+    '\t}',
+    '}',
+  ].join('\n');
+
+  const prevTok = process.env.GITHUB_TOKEN;
+  process.env.GITHUB_TOKEN = 'ghp_FAKELEAKTEST123456789012345678901234';
+  let passRes;
+  try {
+    passRes = await runSandboxedReproTest({
+      amdlRoot: repoRoot,
+      pkg: './internal/buildinfo',
+      code: passCode,
+      runFilter: '^TestReproIsolation$',
+    });
+  } finally {
+    if (prevTok === undefined) delete process.env.GITHUB_TOKEN;
+    else process.env.GITHUB_TOKEN = prevTok;
+  }
+  if (passRes.output.includes('Go toolchain is unavailable')) {
+    t.skip('go toolchain unavailable in Node-only CI job');
+    return;
+  }
+  assert.equal(passRes.sandboxed, true);
+  assert.equal(passRes.status, 'passed', `expected passed, got ${passRes.status} (exit=${passRes.exitCode}): ${passRes.output}`);
+  assert.equal(fs.existsSync(path.join(repoRoot, 'internal', 'buildinfo', 'amdl_intake_repro_test.go')), false);
+
+  // 2. Panicking/failing repro classifies as failed (matched)
+  const failRes = await runSandboxedReproTest({
+    amdlRoot: repoRoot,
+    pkg: './internal/buildinfo',
+    code: 'package buildinfo\nimport "testing"\nfunc TestReproCrash(t *testing.T) { panic("reproduced_boom") }\n',
+    runFilter: '^TestReproCrash$',
+  });
+  assert.equal(failRes.status, 'failed');
+  assert.match(failRes.output, /reproduced_boom/);
+
+  // 3. Compile error classifies as compile_error (not matched)
+  const compileRes = await runSandboxedReproTest({
+    amdlRoot: repoRoot,
+    pkg: './internal/buildinfo',
+    code: 'package buildinfo\nimport "testing"\nfunc TestReproBadCompile(t *testing.T) { _ = undefinedSymbol }\n',
+    runFilter: '^TestReproBadCompile$',
+  });
+  assert.equal(compileRes.status, 'compile_error');
+
+  // 4. Heavy desktop UI package links cleanly within the tmpfs/prlimit/cgroup envelope
+  const uiRes = await runSandboxedReproTest({
+    amdlRoot: repoRoot,
+    pkg: './apps/desktop/internal/ui',
+    code: 'package ui\nimport "testing"\nfunc TestReproUICompile(t *testing.T) {}\n',
+    runFilter: '^TestReproUICompile$',
+  });
+  assert.equal(uiRes.status, 'passed', `expected ./apps/desktop/internal/ui repro to pass, got ${uiRes.status} (exit=${uiRes.exitCode}): ${uiRes.output}`);
 });
 
 test('outbound-guard: strict URL & Markdown link allowlist, paused/4-reply cap, and milestone exemption', () => {
