@@ -15,6 +15,11 @@ queued → resolving → waiting_download → downloading → waiting_decrypt
        → decrypting → remuxing → saving → tagging → completed
 ```
 
+<p align="center">
+  <img src="./assets/track-download.svg" width="100%"
+       alt="Statechart of one track: resolve, then per codec a fetch phase (choose a manifest, claim the output path, fetch cover and lyrics once, adaptive 4-stream Range download with tail hedging) and a decrypt/mux phase (decrypt in-process with internal/fairplay, pure-Go progressive M4A mux with inline packet verification, quick layout verify or optional ffmpeg full decode, fast tail-moov tag, atomic move), falling back to the next codec when a phase runs out of attempts; ends completed, skipped_existing, failed or cancelled">
+</p>
+
 Terminal item states are `completed`, `failed`, `skipped_existing` and `cancelled`.
 Alongside the status, each item carries a durable stage breakdown — `resolved`,
 `remuxed`, `verified`, `tagged`, `saved` — so a client reconnecting mid-job can redraw
@@ -212,7 +217,7 @@ behind jobs.
 
 Every Enhanced HLS track streams its encrypted media into a resumable checkpoint in
 `download.temp_dir` and is read back fragment by fragment during decrypt, straight into
-`ffmpeg`; no plaintext whole-track file is written. RAM stays fragment-sized, but the
+the pure-Go progressive M4A muxer; no plaintext whole-track file is written. RAM stays fragment-sized, but the
 encrypted checkpoint and the flattened output coexist in `temp_dir` — roughly two
 track-sized files per held track. A track holds its checkpoint from its download until its
 decrypt ends, so up to `D+X` tracks (the in-flight ceiling above) hold one at a time.
@@ -223,8 +228,9 @@ retry, while a completed, cancelled or deleted job removes it. Pointing `temp_di
 tmpfs keeps the checkpoints in RAM, which then has to hold that peak.
 
 AAC-LC WebPlayback has no checkpoint: its encrypted track stays in memory as the retry
-buffer (at most 512 MiB) and the decrypted output streams straight into `ffmpeg`. The
-Widevine parser may still hold decoded track structures until that stream completes.
+buffer (at most 512 MiB) and the decrypted output streams straight into the pure-Go
+progressive M4A muxer. The Widevine parser may still hold decoded track structures until
+that stream completes.
 
 2.0 removed `download.memory_mode`, whose `high` value kept each encrypted track in RAM
 instead of a checkpoint;

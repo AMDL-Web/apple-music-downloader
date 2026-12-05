@@ -2,12 +2,89 @@
 
 > Type: record
 >
-> Verified at 72994e3 on 2026-11-01 (memory modes after in-process decryption) and at
-> a6a6b46 on 2026-08-10 (the other sections); snapshot, not maintained.
+> Verified at a1c1a39c on 2026-12-05 (v2.2.0 verified benchmarks), at 72994e3 on 2026-11-01
+> (memory modes after in-process decryption), and at a6a6b46 on 2026-08-10 (earlier
+> baseline sections); snapshot, not maintained.
 
-Three measurements: the two memory modes end to end after 2.0 moved decryption into the
-backend, and from 2026-08 a post-decrypt micro-benchmark that isolates the
-flatten/verify/tag path and an end-to-end run with `wrapper-manager` decrypting.
+Verified performance measurements across v2.2.0 (pure-Go muxing/verification, live CDN
+adaptive concurrent Range downloading, 3-OS native wrapper soak, SQLite Schema v10, and
+client/I/O wins) followed by the historical v2.0 and v1.x baseline snapshots.
+
+## v2.2.0 verified performance benchmarks
+
+Measured across the v2.2.0 release series through `a1c1a39c`. Every audio benchmark
+verified bit-exact PCM equivalence against decoded reference outputs.
+
+### 1. Pure-Go streaming progressive M4A muxer & inline verification vs FFmpeg
+
+- **Hardware & workload**: AMD Ryzen 9 9900X, 12 s 24-bit/48 kHz ALAC fixture.
+- **Path**: encrypted input → fragment-by-fragment in-process decrypt → pure-Go streaming
+  progressive M4A muxer with inline packet verification (ALAC Rice entropy & END terminator
+  repair, Dolby AC-3/E-AC-3 ETSI TS 102 366 CRC-16, AAC `raw_data_block` header checks) →
+  tail-`moov` fast tagger.
+
+| Metric | FFmpeg pipeline | Pure-Go v2.2 | Delta |
+| --- | ---: | ---: | ---: |
+| Mux + verify wall time | 24.09 ms | 2.81 ms | **8.6× faster** |
+| Go heap allocated | 1,370 KB | 347 KB | **-74.7%** |
+| External processes spawned | 1 (`ffmpeg`) | 0 | **Zero FFmpeg** |
+| `mdat` re-reads for verification | 1 | 0 (inline) | **-100%** |
+| Tail-`moov` in-place tagger | baseline | preserved | **27.2× faster** |
+
+### 2. Live Apple Music CDN 24-bit/96 kHz Hi-Res adaptive concurrent Range
+
+- **Workload**: Live Apple Music CDN 24-bit/96 kHz Hi-Res ALAC downloads comparing single-stream
+  fetches against v2.2 adaptive 4-stream concurrent Range fetching with non-destructive tail
+  hedging.
+- **Integrity**: **100% bit-exact PCM SHA-256** match across all 14 tested tracks; tail
+  hedging eliminates 60–90 s slow-edge stalls without corrupting partial checkpoints.
+
+| Fixture | Payload size | Single-stream | Adaptive 4-stream + hedge | Speed-up |
+| --- | ---: | ---: | ---: | ---: |
+| Single Hi-Res track A | 164 MiB | 35.6 s | 10.5 s | **3.38×** |
+| Single Hi-Res track B | 145 MiB | 11.64 s | 4.19 s | **2.78×** |
+| 3-track Hi-Res album | 311 MiB | 20.58 s | 7.82 s | **2.63×** |
+| 8-track Hi-Res EP | 853 MiB | 35.65 s | 22.50 s | **1.58×** |
+
+### 3. 3-OS 60-minute real-account soak (`native-lite` v2 + `amcore-go v0.2.0`)
+
+- **Setup**: 60-minute continuous real-account soak comparing the v2.2 built-in multi-account
+  `native-lite` runtime (no QEMU, no Linux user namespaces) plus `amcore-go v0.2.0` against
+  the prior QEMU / legacy wrapper runtime.
+- **Crypto micro-benchmark**: Lifted hardware AES decryption sustains **12–46 GB/s** on a
+  single core with **`0 allocs/op`**.
+
+| Platform | Metric | Legacy / QEMU | `native-lite` v2 + `amcore-go` | Delta |
+| --- | --- | ---: | ---: | ---: |
+| macOS Apple Silicon (`arm64`) | P50 RAM | 222.1 MB | 50.0 MB | **-77.5%** |
+| macOS Apple Silicon (`arm64`) | 60-min CPU time | baseline | — | **24.5× less** |
+| macOS Apple Silicon (`arm64`) | Cold start | baseline | — | **5.0× faster** |
+| Windows 11 (`x64`) | 60-min CPU time | 265.3 s | 29.0 s | **9.16× less** |
+| Windows 11 (`x64`) | Cold start | baseline | — | **2.36× faster** |
+| Windows 11 (`x64`) | WorkingSet | baseline | ~94 MB lower | **-94 MB** |
+| Single-core AES decryption | Throughput / allocs | — | 12–46 GB/s | **`0 allocs/op`** |
+
+### 4. SQLite Schema v10 (`runs.scope` & query indexes)
+
+- **Dataset**: 133,000-row production-scale SQLite database; atomic schema v10 migration
+  completed in **43.1 ms**.
+
+| Query / workload | Before (Schema v9) | After (Schema v10) | Delta |
+| --- | ---: | ---: | ---: |
+| `canonical_key` lookup | 58.00 ms | 0.68 ms | **85.3× faster** |
+| `ListJobs` top 50 | 479 µs | 17.5 µs | **27.4× faster** |
+| `MilestonesAfter(95k)` | 94.1 µs | 16.4 µs | **5.7× faster** |
+| Per-track WAL commits | baseline | batched | **-50%** |
+
+### 5. Client, TUI & I/O wins
+
+| Surface | Measurement | Result |
+| --- | --- | --- |
+| Web Console (`apps/console`) | Pre-compressed zero-build gzip payload | `1,254 KiB → 419 KiB` (**-66.6%**) |
+| Desktop App (`apps/desktop`) | Tray hide decoded artwork trim | Frees up to **384 MiB** |
+| Desktop App (`apps/desktop`) | Virtualized track & activity lists | **`<= 3 allocs/row`** |
+| Wrapper host (`ext4` migration) | Disk read operations | **>15× fewer reads** |
+| Interactive TUI (`apps/amdl`) | Emitted ANSI bytes | **-4.7% to -18.5%** |
 
 ## Memory modes after in-process decryption
 

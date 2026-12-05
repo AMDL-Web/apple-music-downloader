@@ -24,7 +24,7 @@ fit a Go open-source backend with English docs.
 | Glossary with one line and a source pointer per term | [GLOSSARY.md](../GLOSSARY.md) | adopted | |
 | Doc types with an enforced index | [docs/README.md](README.md), `tools/repocheck` | adopted | English `> Type:` markers. |
 | Machine-checked links, anchors, backticked paths and `path#Symbol` pointers | `tools/repocheck` | adapted | A Go test instead of a TypeScript script; also accepts `package-dir#Symbol`, which survives file splits. |
-| README reading map from question to entry symbol | [README.md](../README.md#reading-map) | adopted | |
+| Reading map from question to entry symbol | [architecture.md](architecture.md#reading-map) | adopted | Moved from root README into architecture.md in v2.2. |
 | No timelines in current-state docs | none | not adopting | Existing pages keep their upgrade notes; revisit with a docs check if dates start to rot. |
 | Out-of-repo facts with verification stamps | none | not adopting | Few such facts today; candidate when branch protection or app settings need recording. |
 | Comment-only proof tool | none | not adopting | No comment sweeps planned; a `go/printer` comparison is the path if one is. |

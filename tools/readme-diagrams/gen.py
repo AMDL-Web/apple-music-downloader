@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the README's blueprint-style SVG diagrams.
+"""Generate the README and pipeline blueprint-style SVG diagrams.
 
 Usage, from the repository root: python3 tools/readme-diagrams/gen.py docs/assets
 """
@@ -79,7 +79,27 @@ class SVG:
     def start_dot(self, cx, cy):
         self.nodes.append(f'<circle cx="{cx}" cy="{cy}" r="6" fill="#7dd3fc"/>')
 
-    def legend(self, x, y, w, items):
+    def legend(self, x, y, w, items, compact=False):
+        if compact:
+            h = 44
+            self.groups.append(
+                f'<rect x="{x}" y="{y}" width="{w}" height="{h}" fill="none" stroke="#b9d3f2" '
+                f'stroke-opacity="0.75" stroke-width="1" stroke-dasharray="6 4"/>')
+            widths = [round(len(t) * NODE_CW + 24) for t, _ in items]
+            total = sum(widths)
+            gap = (w - 32 - total) / max(1, len(items) - 1)
+            cx = x + 16
+            for (t, cat), iw in zip(items, widths):
+                stroke, fill, op, dashed = CATS[cat]
+                dash = ' stroke-dasharray="5 3"' if dashed else ""
+                ry = y + 9
+                self.nodes.append(
+                    f'<rect x="{cx:.1f}" y="{ry}" width="{iw}" height="26" rx="3" '
+                    f'fill="{fill}" fill-opacity="{op}" stroke="{stroke}" stroke-width="1.3"{dash}/>\n'
+                    f'<text x="{cx + iw / 2:.1f}" y="{ry + 17.5:.1f}" text-anchor="middle" '
+                    f'font-size="12">{escape(t)}</text>')
+                cx += iw + gap
+            return
         h = 80
         self.groups.append(
             f'<rect x="{x}" y="{y}" width="{w}" height="{h}" fill="none" stroke="#b9d3f2" '
@@ -108,7 +128,7 @@ class SVG:
 <rect width="{w}" height="{h}" fill="{BG}"/>
 <rect width="{w}" height="{h}" fill="url(#major)"/>
 <g font-family="{FONT}" fill="{TEXT}">
-<text x="{w / 2}" y="42" text-anchor="middle" font-size="24">{escape(self.heading)}</text>
+<text x="{w / 2}" y="38" text-anchor="middle" font-size="22" font-weight="600">{escape(self.heading)}</text>
 {chr(10).join(self.groups)}
 {chr(10).join(self.edges)}
 {chr(10).join(self.nodes)}
@@ -124,71 +144,81 @@ def curve(x1, y1, x2, y2):
     return f"M {x1} {y1} C {x1} {my} {x2} {my} {x2} {y2}"
 
 
+def hcurve(x1, y1, x2, y2):
+    """Horizontal S-curve from (x1,y1) left/right to (x2,y2)."""
+    mx = (x1 + x2) / 2
+    return f"M {x1} {y1} C {mx} {y1} {mx} {y2} {x2} {y2}"
+
+
 # ---------------------------------------------------------------------------
-# One track
+# One track (embedded in docs/download-pipeline.md)
 # ---------------------------------------------------------------------------
 def track():
-    s = SVG(1020, 1600,
+    s = SVG(1020, 1620,
             "How amdl downloads one track",
             "Statechart of one track: resolving metadata and standalone covers; then for each codec in "
             "download.quality_priority, followed by aac-lc when codec_alternative is on, a fetch phase "
             "(choose the web enhancedHls manifest, the wrapper's device manifest for Hi-Res ALAC when "
-            "alac_max_sample_rate is above 48 kHz or sets no ceiling, or webplayback for aac-lc; claim the output path; fetch the embedded cover and lyrics, once per track; download the encrypted segments) "
-            "and a decrypt phase (decrypt in-process with internal/fairplay, remux with ffmpeg, verify "
-            "when check_integrity is on, tag, move into downloads_dir). Each phase has its own "
-            "download.max_attempts budget; when one runs out the next codec is tried. End states: "
-            "completed, skipped_existing, failed and cancelled.")
-    s.heading = "one track, from link to file"
-    s.legend(30, 60, 960, [("resolve", "start"), ("choose", "check"), ("fetch & decrypt", "draw"),
+            "alac_max_sample_rate is above 48 kHz or sets no ceiling, or webplayback for aac-lc; claim "
+            "the output path; fetch the embedded cover and lyrics once per track; download encrypted "
+            "segments via adaptive 4-stream Range requests with non-destructive tail hedging) and a "
+            "decrypt phase (decrypt in-process with internal/fairplay, stream straight into the pure-Go "
+            "progressive M4A muxer with inline packet verification for ALAC Rice / Atmos CRC-16 / AAC, "
+            "check container layout or optional ffmpeg full decode when check_integrity is on, fast "
+            "tail-moov tag, move into downloads_dir). Each phase has its own download.max_attempts "
+            "budget; when one runs out the next codec is tried. End states: completed, skipped_existing, "
+            "failed and cancelled.")
+    s.heading = "one track, from link to file (pure Go)"
+    s.legend(30, 56, 960, [("resolve", "start"), ("choose", "check"), ("fetch & decrypt", "draw"),
                            ("finish the file", "publish"), ("completed", "wrote"), ("failed", "fail"),
                            ("skipped / cancelled", "stopped")])
     MX = 560
-    s.start_dot(MX, 172)
-    A = s.node(MX, 200, "Resolving metadata,\nstandalone covers", "start")
-    s.edge(f"M {MX} 178 L {MX} {A['top'] - 1}")
+    s.start_dot(MX, 168)
+    A = s.node(MX, 196, "Resolving metadata,\nstandalone covers", "start")
+    s.edge(f"M {MX} 174 L {MX} {A['top'] - 1}")
 
     # regions
-    s.group(36, 300, 790, 1150, "For each codec: quality_priority, then aac-lc")
-    s.group(270, 360, 545, 470, "Fetch phase, max_attempts tries")
-    s.group(270, 900, 545, 530, "Decrypt phase, max_attempts tries")
+    s.group(36, 296, 790, 1170, "For each codec: quality_priority, then aac-lc")
+    s.group(270, 356, 545, 474, "Fetch phase, max_attempts tries")
+    s.group(270, 898, 545, 550, "Decrypt & mux phase, max_attempts tries")
 
-    B = s.node(MX, 410, "Choosing a manifest", "check")
-    s.edge(curve(MX, A['bottom'], MX, B['top'] - 1), "metadata resolved", (MX, 278))
+    B = s.node(MX, 406, "Choosing a manifest", "check")
+    s.edge(curve(MX, A['bottom'], MX, B['top'] - 1), "metadata resolved", (MX, 274))
 
-    C1 = s.node(405, 520, "web enhancedHls\nfrom amp-api", "check", w=146)
-    C2 = s.node(MX, 520, "device manifest\nwrapper /m3u8", "check", w=146)
-    C3 = s.node(715, 520, "webplayback\nwrapper", "check", w=146)
-    s.edge(curve(MX - 40, B['bottom'], C1['cx'], C1['top'] - 1), "other codecs", (455, 478))
-    s.edge(curve(MX, B['bottom'], C2['cx'], C2['top'] - 1), "Hi-Res ALAC,\ncap >48 kHz\nor no cap", (MX, 478))
-    s.edge(curve(MX + 40, B['bottom'], C3['cx'], C3['top'] - 1), "aac-lc", (665, 478))
+    C1 = s.node(402, 516, "web enhancedHls\nfrom amp-api", "check", w=150)
+    C2 = s.node(MX, 516, "device manifest\nwrapper /m3u8", "check", w=150)
+    C3 = s.node(718, 516, "webplayback\nplay.* / wrapper", "check", w=150)
+    s.edge(curve(MX - 40, B['bottom'], C1['cx'], C1['top'] - 1), "other codecs", (452, 474))
+    s.edge(curve(MX, B['bottom'], C2['cx'], C2['top'] - 1), "Hi-Res ALAC,\ncap >48 kHz\nor no cap", (MX, 474))
+    s.edge(curve(MX + 40, B['bottom'], C3['cx'], C3['top'] - 1), "aac-lc", (668, 474))
 
-    D = s.node(MX, 630, "Claiming the output path", "check")
+    D = s.node(MX, 626, "Claiming the output path", "check")
     for c, x in ((C1, MX - 50), (C2, MX), (C3, MX + 50)):
         s.edge(curve(c['cx'], c['bottom'], x, D['top'] - 1))
 
-    E = s.node(MX, 728, "Downloading the\nencrypted segments", "draw")
-    s.edge(curve(MX, D['bottom'], MX, E['top'] - 1), "path is free:\ncover, lyrics once", (MX, 699))
+    E = s.node(MX, 726, "Adaptive Range download\n4-stream + tail hedging", "draw", w=230)
+    s.edge(curve(MX, D['bottom'], MX, E['top'] - 1), "path is free:\ncover, lyrics once", (MX, 696))
 
-    SK = s.node(925, 627, "skipped_existing", "stopped")
+    SK = s.node(930, 623, "skipped_existing", "stopped")
     s.edge(f"M {D['right']} {D['cy']} C 760 {D['cy']} 780 {SK['cy']} {SK['left'] - 1} {SK['cy']}",
            "file exists,\nno overwrite_existing", (742, D['cy'] + 2))
 
-    F = s.node(MX, 950, "Decrypting in-process\ninternal/fairplay", "draw")
-    s.edge(curve(MX, E['bottom'], MX, F['top'] - 1), "encrypted bytes in\nRAM or temp_dir", (MX, 862))
-    G = s.node(MX, 1052, "Remuxing with ffmpeg", "draw")
-    s.edge(curve(MX, F['bottom'], MX, G['top'] - 1), "samples piped to\nffmpeg's stdin", (MX, 1019))
-    H = s.node(MX, 1144, "Verifying with ffmpeg", "publish")
-    s.edge(curve(MX, G['bottom'], MX, H['top'] - 1), "check_integrity:\ntrue", (MX, 1116))
-    I = s.node(MX, 1232, "Tagging: metadata,\ncover, lyrics", "publish")
-    s.edge(curve(MX, H['bottom'], MX, I['top'] - 1), "file is intact", (MX, 1206))
-    s.edge(f"M {G['left']} {G['cy']} C 390 {G['cy']} 380 {G['cy'] + 30} 380 {G['cy'] + 80} "
-           f"L 380 {I['cy'] - 40} C 380 {I['cy'] - 10} 400 {I['cy']} {I['left'] - 1} {I['cy']}",
-           "check_integrity:\nfalse", (380, 1170))
-    J = s.node(MX, 1336, "Moving the file into\ndownloads_dir", "publish")
-    s.edge(curve(MX, I['bottom'], MX, J['top'] - 1), "tagged in temp_dir", (MX, 1306))
+    F = s.node(MX, 948, "Decrypting in-process\ninternal/fairplay", "draw", w=230)
+    s.edge(curve(MX, E['bottom'], MX, F['top'] - 1), "encrypted checkpoint\nin temp_dir", (MX, 862))
+    G = s.node(MX, 1052, "Pure-Go prog. M4A mux\n+ inline packet verify", "draw", w=230)
+    s.edge(curve(MX, F['bottom'], MX, G['top'] - 1), "streaming samples\n(0 plaintext on disk)", (MX, 1020))
+    H = s.node(MX, 1158, "Quick layout verify\n(or optional ffmpeg full)", "publish", w=230)
+    s.edge(curve(MX, G['bottom'], MX, H['top'] - 1), "check_integrity:\ntrue", (MX, 1126))
+    I = s.node(MX, 1258, "Fast tail-moov tag:\nmetadata, cover, lyrics", "publish", w=230)
+    s.edge(curve(MX, H['bottom'], MX, I['top'] - 1), "ALAC / Atmos / AAC OK", (MX, 1228))
+    s.edge(f"M {G['left']} {G['cy']} C 365 {G['cy']} 355 {G['cy'] + 30} 355 {G['cy'] + 80} "
+           f"L 355 {I['cy'] - 40} C 355 {I['cy'] - 10} 375 {I['cy']} {I['left'] - 1} {I['cy']}",
+           "check_integrity:\nfalse", (355, 1188))
+    J = s.node(MX, 1364, "Atomic move into\ndownloads_dir", "publish", w=230)
+    s.edge(curve(MX, I['bottom'], MX, J['top'] - 1), "tagged in temp_dir", (MX, 1334))
 
-    DONE = s.node(MX, 1500, "completed", "wrote")
-    s.edge(curve(MX, J['bottom'], MX, DONE['top'] - 1), "saved", (MX, 1474))
+    DONE = s.node(MX, 1522, "completed", "wrote")
+    s.edge(curve(MX, J['bottom'], MX, DONE['top'] - 1), "saved", (MX, 1492))
 
     # fallback, on the left
     K = s.node(150, 820, "Falling back to\nthe next codec", "check")
@@ -196,80 +226,99 @@ def track():
            "attempts run out,\nor codec not listed", (190, 740))
     s.edge(f"M 270 1160 C 210 1160 190 1120 190 1080 L 190 {K['bottom'] + 1}",
            "decrypt attempts\nrun out", (190, 1010))
-    s.edge(f"M 110 {K['top']} L 110 470 C 110 440 130 428 160 428 L {B['left'] - 1} 428",
-           "another codec\nis left", (175, 428))
+    s.edge(f"M 110 {K['top']} L 110 466 C 110 436 130 424 160 424 L {B['left'] - 1} 424",
+           "another codec\nis left", (175, 424))
 
-    FAIL = s.node(110, 1500, "failed", "fail")
+    FAIL = s.node(110, 1522, "failed", "fail")
     s.edge(f"M 110 {K['bottom']} L 110 {FAIL['top'] - 1}", "no codec left", (110, 1290))
     s.edge(f"M {A['left']} {A['cy']} L 40 {A['cy']} C 22 {A['cy']} 18 {A['cy'] + 10} 18 {A['cy'] + 30} "
            f"L 18 {FAIL['cy'] - 30} C 18 {FAIL['cy'] - 8} 30 {FAIL['cy']} {FAIL['left'] - 1} {FAIL['cy']}",
            "metadata attempts\nrun out", (300, A['cy']))
 
-    CAN = s.node(910, 1500, "cancelled", "stopped")
-    s.edge(f"M 826 1380 C 900 1380 910 1420 910 {CAN['top'] - 1}", "job cancelled", (905, 1432))
+    CAN = s.node(910, 1522, "cancelled", "stopped")
+    s.edge(f"M 826 1400 C 900 1400 910 1440 910 {CAN['top'] - 1}", "job cancelled", (905, 1454))
     return s.render()
 
 
 # ---------------------------------------------------------------------------
-# Architecture
+# Architecture (compact horizontal, embedded in README.md)
 # ---------------------------------------------------------------------------
 def architecture():
-    s = SVG(1040, 1045,
-            "amdl architecture",
-            "The web console calls amdl's /api/v1 REST and SSE API. Inside amdl, the HTTP API feeds the "
-            "job queue, which stores jobs, items and events in SQLite, fires job hooks, and runs each "
-            "track through the media pipeline; the pipeline decrypts samples in-process with "
-            "internal/fairplay and writes tagged files to downloads_dir. A wrapper, wrapper-manager v2 "
-            "(recommended, console login) in front of wrapper-lite or a bare wrapper-lite, supplies "
-            "white-box key templates and the device manifest for Hi-Res ALAC, and lyrics and the AAC-LC "
-            "license when amdl has no media-user-token. Apple's amp-api serves the catalog and lyrics "
-            "and its play hosts the AAC-LC playlist and license, with a token scraped from "
-            "music.apple.com, and Apple's media CDN serves the encrypted segments.")
-    s.heading = "amdl and what it talks to"
-    s.legend(30, 60, 980, [("client", "start"), ("amdl", "check"), ("on disk", "wrote"),
-                           ("wrapper", "draw"), ("Apple", "publish"), ("alternative", "stopped")])
+    s = SVG(1260, 610,
+            "amdl v2.2 pure-Go architecture",
+            "Four client surfaces (Desktop App, Web Console, CLI and TUI, and MCP server with 39 tools) "
+            "share one pure-Go amdl engine over /api/v1 REST and SSE. Inside amdl, the HTTP API feeds "
+            "the job queue backed by SQLite Schema v10, dispatches 7 built-in webhook presets or exec "
+            "hooks, and runs each track through adaptive 4-stream Range downloads with tail hedging, "
+            "in-process FairPlay decryption (internal/fairplay), and a pure-Go streaming progressive M4A "
+            "muxer with inline packet verification (ALAC Rice, Atmos CRC-16, AAC) and fast tail-moov "
+            "tagging with zero external FFmpeg required. The built-in multi-account native-lite wrapper "
+            "runs with no QEMU on macOS arm64, Windows x64, and Linux x64 (with wrapper-manager v2 or "
+            "QEMU available for Docker, NAS, and other architectures) to supply white-box key templates "
+            "and Hi-Res device manifests, while Apple's amp-api, play hosts, and Media CDN serve catalog "
+            "metadata, lyrics, licenses, and encrypted HLS segments.")
+    s.heading = "amdl v2.2 — one pure-Go engine, four surfaces"
+    s.legend(24, 54, 1212, [
+        ("client / hook", "start"),
+        ("amdl pure-Go core", "check"),
+        ("on disk", "wrote"),
+        ("native wrapper", "draw"),
+        ("Apple Music", "publish"),
+        ("Docker / QEMU alt.", "stopped"),
+    ], compact=True)
 
-    CON = s.node(200, 180, "Web console\nbrowser, /console/", "start")
-    HOOK_T = s.node(860, 180, "Your webhook\nor command", "start")
+    # --- Left column: 4 client surfaces + webhook targets -----------------
+    s.group(24, 112, 224, 326, "4 client surfaces")
+    s.node(136, 154, "Desktop App\nmacOS · Win · Linux", "start", w=196)
+    s.node(136, 220, "Web Console\n/console/ · 419 KiB gz", "start", w=196)
+    s.node(136, 286, "CLI & 20 Hz TUI\nJSON · interactive", "start", w=196)
+    s.node(136, 352, "MCP (39 tools)\n& external scripts", "start", w=196)
 
-    s.group(40, 280, 960, 400, "amdl: one Go process and its files", anchor="middle")
-    API = s.node(200, 340, "HTTP API\ninternal/api", "check", w=180)
-    JOBS = s.node(530, 340, "Job queue, workers\ninternal/jobs", "check", w=200)
-    HOOKS = s.node(860, 340, "Job hooks\ninternal/hooks", "check", w=180)
-    DD = s.node(200, 460, "downloads_dir\ntagged .m4a files", "wrote", w=180)
-    MED = s.node(530, 460, "Track pipeline\ninternal/media", "check", w=200)
-    DB = s.node(880, 460, "SQLite\njobs, items, events", "wrote", w=170)
-    FP = s.node(600, 584, "FairPlay decrypt\ninternal/fairplay", "check", w=170)
+    s.group(24, 456, 224, 134, "Automation targets")
+    HOOK_T = s.node(136, 498, "7 Presets & Exec\nPlex · Jellyfin · Emby\nNavidrome · Telegram", "start", w=196)
 
-    s.edge(curve(200, CON['bottom'], 200, API['top'] - 1), "/api/v1\nREST + SSE", (200, 254))
-    s.edge(f"M {API['right']} {API['cy']} L {JOBS['left'] - 1} {JOBS['cy']}", "submit, cancel", (360, API['cy']))
-    s.edge(f"M {JOBS['right']} {JOBS['cy']} L {HOOKS['left'] - 1} {HOOKS['cy']}", "job queued\nor ended", (700, JOBS['cy']))
-    s.edge(f"M 860 {HOOKS['top']} L 860 {HOOK_T['bottom'] + 1}", "webhook or exec", (860, 254))
-    s.edge(curve(530, JOBS['bottom'], 530, MED['top'] - 1), "run each track", (530, 424))
-    s.edge(curve(600, JOBS['bottom'], 840, DB['top'] - 1), "store rows\nand events", (725, 424))
-    s.edge(f"M {MED['left']} {MED['cy']} L {DD['right'] + 1} {DD['cy']}", "ffmpeg remux,\ntag, move", (360, MED['cy']))
-    s.edge(curve(585, MED['bottom'], 600, FP['top'] - 1), "encrypted samples,\nkey template", (572, 546))
+    # --- Center column: single pure-Go amdl process -----------------------
+    s.group(336, 112, 514, 478, "amdl — single pure-Go binary (0 external FFmpeg)", anchor="middle")
+    API = s.node(450, 158, "HTTP API & SSE\ninternal/api", "check", w=196)
+    JOBS = s.node(732, 158, "Job Queue & Sync\ninternal/jobs", "check", w=196)
+    DB = s.node(450, 290, "SQLite (Schema v10)\nrecords · runs · events", "wrote", w=196)
+    PIPE = s.node(732, 266, "Fetch & FairPlay\n4-stream Range · hedge\ninternal/fairplay", "check", w=196)
+    MUX = s.node(732, 392, "Pure-Go Prog. M4A\nALAC · Atmos · AAC\ninline verify · fast tag", "check", w=196)
+    HOOKS = s.node(450, 506, "Job Hooks\ninternal/hooks", "check", w=196)
+    DD = s.node(732, 514, "downloads_dir\ntagged .m4a · lyrics", "wrote", w=196)
 
-    s.group(40, 770, 440, 245, "Wrapper: Linux, user namespaces", anchor="end")
-    s.group(520, 770, 480, 245, "Apple")
-    WM = s.node(155, 830, "wrapper-manager v2\nrecommended", "draw")
-    s.node(365, 830, "bare wrapper-lite\nlog in: --login", "stopped")
-    WL = s.node(155, 950, "wrapper-lite\naccount session", "draw")
-    s.edge(curve(155, WM['bottom'], 155, WL['top'] - 1), "one per account", (155, 912))
-    AMP = s.node(670, 830, "amp-api\n.music.apple.com", "publish")
-    CDN = s.node(880, 830, "media CDN\nHLS segments", "publish")
+    # Left <-> Center edges (gap x=248..336)
+    s.edge(f"M 248 {API['cy']} L {API['left'] - 1} {API['cy']}", "/api/v1\nREST + SSE", (292, API['cy']))
+    s.edge(f"M {HOOKS['left']} {HOOKS['cy']} L {HOOK_T['right'] + 1} {HOOKS['cy']}", "webhook\nor exec", (292, HOOKS['cy']))
 
-    # wrapper -> pipeline, login -> wrapper-manager
-    s.edge(f"M 300 770 C 300 700 470 690 470 640 L 470 {MED['bottom'] + 1}",
-           "/key: white-box key template\n/m3u8: device manifest\n(Hi-Res ALAC only)\n"
-           "no media-user-token:\n/lyrics, /webplayback, /license", (290, 722))
-    s.edge(f"M {API['left']} {API['cy']} C 70 {API['cy']} 62 {API['cy'] + 12} 62 {API['cy'] + 40} "
-           f"L 62 790 C 62 810 80 816 95 {WM['top'] - 1}",
-           "console login\nPOST /login", (62, 722))
-    s.edge(f"M 670 {AMP['top']} C 670 740 705 720 705 690 L 705 575 C 705 540 620 545 620 {MED['bottom'] + 1}",
-           "catalog, lyrics; play.*:\nAAC-LC playlist, license\ntoken scraped from\nmusic.apple.com", (690, 722))
-    s.edge(f"M 880 {CDN['top']} C 880 560 760 {MED['cy']} {MED['right'] + 1} {MED['cy']}",
-           "encrypted\nsegments", (892, 722))
+    # Center internal edges (routed cleanly down the central spine x=591)
+    s.edge(f"M {API['right']} {API['cy']} L {JOBS['left'] - 1} {JOBS['cy']}", "submit", (591, API['cy']))
+    s.edge(f"M {JOBS['cx']} {JOBS['bottom']} L {PIPE['cx']} {PIPE['top'] - 1}", "per track", (JOBS['cx'], 236))
+    s.edge(f"M {PIPE['cx']} {PIPE['bottom']} L {MUX['cx']} {MUX['top'] - 1}", "stream", (PIPE['cx'], 363))
+    s.edge(f"M {MUX['cx']} {MUX['bottom']} L {DD['cx']} {DD['top'] - 1}", "atomic move", (MUX['cx'], 487))
+    # JOBS -> DB and JOBS -> HOOKS via spine x=591
+    s.edge(f"M {JOBS['left'] + 24} {JOBS['bottom']} C {JOBS['left'] + 24} 245 591 245 591 272 "
+           f"L 591 {DB['cy'] - 12} C 591 {DB['cy']} 584 {DB['cy']} {DB['right'] + 1} {DB['cy']}",
+           "persist", (591, 274))
+    s.edge(f"M 591 {DB['cy']} L 591 {HOOKS['cy'] - 14} C 591 {HOOKS['cy']} 584 {HOOKS['cy']} {HOOKS['right'] + 1} {HOOKS['cy']}",
+           "queued /\nended", (591, 444))
+
+    # --- Right column: Wrapper + Apple Music ------------------------------
+    s.group(992, 112, 244, 224, "Wrapper (no QEMU native)")
+    s.node(1114, 156, "native-lite (built-in)\nmacOS arm64 · Win · Linux\nno user namespaces", "draw", w=216)
+    s.node(1114, 260, "wrapper-manager v2 / QEMU\nDocker · NAS · other arch", "stopped", w=216)
+
+    s.group(992, 356, 244, 234, "Apple Music")
+    AMP = s.node(1114, 400, "amp-api & play.*\ncatalog · lyrics · AAC-LC", "publish", w=216)
+    CDN = s.node(1114, 496, "Apple Media CDN\nencrypted HLS segments", "publish", w=216)
+
+    # Right -> Center edges (gap x=850..992 is 142px wide, centered at x=921)
+    s.edge(hcurve(992, 224, PIPE['right'] + 1, PIPE['cy'] - 14),
+           "/key template\n/m3u8 Hi-Res", (921, 224))
+    s.edge(hcurve(992, AMP['cy'], PIPE['right'] + 1, PIPE['cy'] + 6),
+           "catalog, lyrics\nwebplayback", (921, 368))
+    s.edge(hcurve(992, CDN['cy'], PIPE['right'] + 1, PIPE['cy'] + 22),
+           "encrypted\nHLS media", (921, 466))
     return s.render()
 
 
