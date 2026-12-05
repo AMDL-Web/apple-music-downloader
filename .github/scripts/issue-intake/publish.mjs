@@ -1049,6 +1049,18 @@ export async function publishPrMerged({
   return { updatedIssues };
 }
 
+export function defaultTagVerifier(repoDir, tagName) {
+  try {
+    execFileSync('git', ['-C', repoDir, 'rev-parse', '--verify', `refs/tags/${tagName}^{commit}`], {
+      stdio: 'ignore',
+      timeout: 10_000,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function defaultAncestorChecker(repoDir, commitSha, tagName) {
   try {
     execFileSync('git', ['-C', repoDir, 'merge-base', '--is-ancestor', commitSha, `refs/tags/${tagName}`], {
@@ -1061,6 +1073,50 @@ export function defaultAncestorChecker(repoDir, commitSha, tagName) {
   }
 }
 
+export async function fetchPublishedReleaseByTag({
+  repoFullName = REPO_FULL_NAME,
+  tagName,
+  token,
+  fetchImpl = globalThis.fetch,
+  sleepImpl = sleep,
+}) {
+  const cleanTag = String(tagName ?? '').trim();
+  if (!cleanTag || !/^v[0-9A-Za-z._-]+$/.test(cleanTag)) {
+    throw new Error(`Invalid release tag: ${quote(cleanTag)}`);
+  }
+  const relRes = await githubRest(`/repos/${repoFullName}/releases/tags/${encodeURIComponent(cleanTag)}`, {
+    token,
+    fetchImpl,
+    sleepImpl,
+  });
+  if (!relRes.ok || !relRes.json) {
+    throw new Error(`Release ${quote(cleanTag)} not found or unreadable (HTTP ${relRes.status})`);
+  }
+  const rel = relRes.json;
+  if (rel.draft) {
+    throw new Error(`Release ${quote(cleanTag)} is a draft; release callbacks only run for published stable releases.`);
+  }
+  if (rel.prerelease) {
+    throw new Error(`Release ${quote(cleanTag)} is a prerelease; release callbacks only run for published stable releases.`);
+  }
+  return {
+    tagName: rel.tag_name ?? cleanTag,
+    releaseUrl: rel.html_url ?? '',
+    draft: false,
+    prerelease: false,
+  };
+}
+
+function sanitizeSummaryText(text, maxLen = 100) {
+  return cut(
+    neutralizeAtMentions(neutralizeHtmlComments(cleanText(text)))
+      .replace(/[|\r\n`<>]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim(),
+    maxLen,
+  );
+}
+
 export async function publishReleaseCallbacks({
   repoFullName = REPO_FULL_NAME,
   repoDir,
@@ -1068,13 +1124,21 @@ export async function publishReleaseCallbacks({
   releaseUrl,
   draft = false,
   prerelease = false,
+  dryRun = false,
   runId = '',
   token,
   ancestorChecker = defaultAncestorChecker,
+  tagVerifier = undefined,
   fetchImpl = globalThis.fetch,
 }) {
+  const isDryRun = Boolean(dryRun);
   if (draft || prerelease || !tagName || !/^v[0-9A-Za-z._-]+$/.test(tagName)) {
-    return { notified: [], skipped: ['Draft, prerelease, or invalid tag skipped.'] };
+    return { dryRun: isDryRun, notified: [], skipped: ['Draft, prerelease, or invalid tag skipped.'] };
+  }
+
+  const verifyTag = tagVerifier ?? (ancestorChecker === defaultAncestorChecker ? defaultTagVerifier : null);
+  if (verifyTag && !verifyTag(repoDir, tagName)) {
+    throw new Error(`Local git tag refs/tags/${tagName} not found in ${repoDir}; ensure tags were fetched.`);
   }
 
   const listRes = await githubRest(
@@ -1115,10 +1179,22 @@ export async function publishReleaseCallbacks({
 
     let matchedPr = null;
     let matchedSha = null;
+    const prFetchErrors = [];
     for (const prNum of candidatePrs) {
       const prRes = await githubRest(`/repos/${repoFullName}/pulls/${prNum}`, { token, fetchImpl });
+      if (prRes.status === 401 || prRes.status === 403) {
+        throw new Error(
+          `Failed reading PR #${prNum} for issue #${num}: HTTP ${prRes.status} (check pull_requests:read permission)`,
+        );
+      }
+      if (!prRes.ok) {
+        if (prRes.status !== 404) {
+          prFetchErrors.push(`PR #${prNum} HTTP ${prRes.status}`);
+        }
+        continue;
+      }
       const pr = prRes.json;
-      if (!prRes.ok || !pr?.merged || !pr?.merge_commit_sha) continue;
+      if (!pr?.merged || !pr?.merge_commit_sha) continue;
       if (pr.base?.ref !== 'main') continue;
       const closing = parseClosingIssues(`${pr.title ?? ''}\n${pr.body ?? ''}`, repoFullName);
       if (!closing.includes(num)) continue;
@@ -1130,7 +1206,11 @@ export async function publishReleaseCallbacks({
     }
 
     if (!matchedSha) {
-      skipped.push(`#${num}: no verified closing PR commit in ${tagName}`);
+      if (prFetchErrors.length > 0) {
+        skipped.push(`#${num}: PR fetch failed (${prFetchErrors.join(', ')})`);
+      } else {
+        skipped.push(`#${num}: no verified closing PR commit in ${tagName}`);
+      }
       continue;
     }
 
@@ -1162,7 +1242,23 @@ export async function publishReleaseCallbacks({
       continue;
     }
 
-    if (!hasExistingOpComment(comments, 'milestone', opId)) {
+    const alreadyNotified = hasExistingOpComment(comments, 'milestone', opId);
+    if (isDryRun) {
+      notified.push({
+        issueNumber: num,
+        issueTitle: issue.title ?? '',
+        prNumber: matchedPr,
+        mergeCommitSha: matchedSha,
+        tagName,
+        alreadyNotified,
+        wouldPostComment: !alreadyNotified,
+        dryRun: true,
+      });
+      continue;
+    }
+
+    let commentPosted = false;
+    if (!alreadyNotified) {
       try {
         const postRes = await postOpCommentIdempotent({
           repoFullName,
@@ -1177,6 +1273,7 @@ export async function publishReleaseCallbacks({
           skipped.push(`#${num}: comment POST HTTP ${postRes.status}`);
           continue;
         }
+        commentPosted = !postRes.alreadyExists;
       } catch (err) {
         skipped.push(`#${num}: comment POST network error (${err instanceof Error ? err.message : String(err)})`);
         continue;
@@ -1191,10 +1288,19 @@ export async function publishReleaseCallbacks({
       token,
       fetchImpl,
     });
-    notified.push({ issueNumber: num, prNumber: matchedPr, mergeCommitSha: matchedSha, tagName });
+    notified.push({
+      issueNumber: num,
+      issueTitle: issue.title ?? '',
+      prNumber: matchedPr,
+      mergeCommitSha: matchedSha,
+      tagName,
+      alreadyNotified,
+      commentPosted,
+      dryRun: false,
+    });
   }
 
-  return { notified, skipped };
+  return { dryRun: isDryRun, notified, skipped };
 }
 
 function appendStepSummary(lines) {
@@ -1213,6 +1319,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       event: { type: 'string', default: process.env.GITHUB_EVENT_PATH ?? '' },
       'event-name': { type: 'string', default: process.env.GITHUB_EVENT_NAME ?? '' },
       'repo-dir': { type: 'string', default: '.' },
+      tag: { type: 'string', default: '' },
+      'dry-run': { type: 'boolean', default: false },
     },
   });
 
@@ -1279,23 +1387,76 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     });
     console.log(`[publish] mode=pr-merged pr=#${pr.number} updated=${JSON.stringify(res.updatedIssues)}`);
   } else if (values.mode === 'release') {
-    const payload = JSON.parse(fs.readFileSync(values.event, 'utf8'));
-    const rel = payload.release ?? {};
+    const dryRun = Boolean(values['dry-run']);
+    let releaseMeta;
+    if (values.tag) {
+      const readToken = process.env.GITHUB_TOKEN || token;
+      releaseMeta = await fetchPublishedReleaseByTag({
+        repoFullName,
+        tagName: values.tag,
+        token: readToken,
+      });
+    } else {
+      const payload = JSON.parse(fs.readFileSync(values.event, 'utf8'));
+      const rel = payload.release ?? {};
+      releaseMeta = {
+        tagName: rel.tag_name ?? '',
+        releaseUrl: rel.html_url ?? '',
+        draft: Boolean(rel.draft),
+        prerelease: Boolean(rel.prerelease),
+      };
+    }
     const res = await publishReleaseCallbacks({
       repoFullName,
       repoDir: values['repo-dir'],
-      tagName: rel.tag_name ?? '',
-      releaseUrl: rel.html_url ?? '',
-      draft: Boolean(rel.draft),
-      prerelease: Boolean(rel.prerelease),
+      tagName: releaseMeta.tagName,
+      releaseUrl: releaseMeta.releaseUrl,
+      draft: releaseMeta.draft,
+      prerelease: releaseMeta.prerelease,
+      dryRun,
       runId: process.env.GITHUB_RUN_ID ?? '',
       token,
     });
-    console.log(`[publish] mode=release tag=${quote(rel.tag_name)} notified=${res.notified.length} skipped=${res.skipped.length}`);
+    console.log(
+      `[publish] mode=release dryRun=${dryRun} tag=${quote(releaseMeta.tagName)} matched=${res.notified.length} skipped=${res.skipped.length}`,
+    );
+    for (const item of res.notified) {
+      const status = dryRun
+        ? (item.wouldPostComment ? 'would_post_comment' : 'already_commented_idempotent')
+        : (item.commentPosted ? 'comment_posted' : 'already_commented_idempotent');
+      console.log(
+        `[publish]   ${dryRun ? 'MATCH' : 'NOTIFIED'} #${item.issueNumber} (PR #${item.prNumber}, ${item.mergeCommitSha.slice(0, 8)}, ${status}) ${sanitizeSummaryText(item.issueTitle, 80)}`,
+      );
+    }
+    for (const reason of res.skipped) {
+      console.log(`[publish]   SKIP ${reason}`);
+    }
+    const summaryHeading = dryRun
+      ? `### AMDL Release Callback Preview (Dry Run · \`${releaseMeta.tagName || 'unknown'}\`)`
+      : `### AMDL Release Callback (\`${releaseMeta.tagName || 'unknown'}\`)`;
+    const matchedLines = res.notified.length > 0
+      ? [
+          '',
+          `| Issue | Closing PR | Commit | Comment | Title |`,
+          `| --- | --- | --- | --- | --- |`,
+          ...res.notified.map((n) => {
+            const commentState = dryRun
+              ? (n.wouldPostComment ? 'would post' : 'already posted (skip)')
+              : (n.commentPosted ? 'posted' : 'already posted (skip)');
+            return `| #${n.issueNumber} | #${n.prNumber} | \`${n.mergeCommitSha.slice(0, 8)}\` | ${commentState} | ${sanitizeSummaryText(n.issueTitle, 80)} |`;
+          }),
+        ]
+      : ['- **Matched**: none'];
+    const skippedLines = res.skipped.length > 0
+      ? ['', '**Skipped**', ...res.skipped.map((s) => `- ${sanitizeSummaryText(s, 140)}`)]
+      : ['- **Skipped**: none'];
     appendStepSummary([
-      `### AMDL Release Callback (\`${rel.tag_name ?? 'unknown'}\`)`,
-      `- **Notified**: ${res.notified.map((n) => `#${n.issueNumber} (PR #${n.prNumber})`).join(', ') || 'none'}`,
-      `- **Skipped count**: ${res.skipped.length}`,
+      summaryHeading,
+      `- **Mode**: \`${dryRun ? 'dry-run (no comments or label changes)' : 'live'}\``,
+      `- **Matched**: ${res.notified.length}`,
+      `- **Skipped**: ${res.skipped.length}`,
+      ...matchedLines,
+      ...skippedLines,
     ]);
   } else {
     console.error(`[publish] Unknown mode: ${values.mode}`);
