@@ -108,9 +108,20 @@ func selectContentKey(keys []widevine.Key) ([]byte, error) {
 }
 
 // decryptWidevineMP4ToWriter streams CENC-encrypted fragmented MP4 from raw
-// through amcore-go/mp4 directly to dst (in production, ffmpeg's stdin) one
-// fragment at a time without buffering the whole track in RAM.
+// through amcore-go/mp4 directly to dst one fragment at a time without
+// buffering the whole track in RAM.
 func decryptWidevineMP4ToWriter(ctx context.Context, raw io.Reader, keys []widevine.Key, dst io.Writer) error {
+	return decryptWidevineMP4Stream(ctx, raw, keys, dst, nil, nil)
+}
+
+func decryptWidevineMP4Stream(
+	ctx context.Context,
+	raw io.Reader,
+	keys []widevine.Key,
+	dst io.Writer,
+	check func([][]byte) bool,
+	onFlush func(),
+) error {
 	contentKey, err := selectContentKey(keys)
 	if err != nil {
 		return fmt.Errorf("decrypt AAC-LC MP4: %w", err)
@@ -122,6 +133,8 @@ func decryptWidevineMP4ToWriter(ctx context.Context, raw io.Reader, keys []widev
 	keyOf := func(_ int, _ bool) (ammp4.SampleDecrypter, error) { return dec, nil }
 	if err := ammp4.DecryptStream(ctx, raw, dst, keyOf, ammp4.StreamOptions{
 		Mode:    ammp4.OutputPassthrough,
+		Check:   check,
+		OnFlush: onFlush,
 		Workers: config.MaxParallelDecrypts,
 	}); err != nil {
 		return fmt.Errorf("decrypt AAC-LC MP4: %w", err)
@@ -136,9 +149,10 @@ func (p *MP4Processor) decryptWidevineToFlatFile(
 	outPath string,
 	afterInput func(),
 ) error {
-	return p.produceToFlatFile(ctx, outPath, func(dst io.Writer) error {
-		return decryptWidevineMP4ToWriter(ctx, raw, keys, dst)
+	_, err := p.produceToFlatAudioFile(ctx, outPath, false, func(dst io.Writer, check func([][]byte) bool, onFlush func()) error {
+		return decryptWidevineMP4Stream(ctx, raw, keys, dst, check, onFlush)
 	}, afterInput)
+	return err
 }
 
 // aacLCBandwidth is the bitrate of every AAC-LC WebPlayback asset, whose media
