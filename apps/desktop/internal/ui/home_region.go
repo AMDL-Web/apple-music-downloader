@@ -38,8 +38,8 @@ func (a *App) searchRegion(c *ui.Context, k *Tokens) {
 		regionMenu(c, k, &sel, labels)
 	}
 	if sel != prev {
+		a.beginSearchRegionCrossfade(c)
 		s.SetSearchRegion(regions[sel])
-		a.requestFieldFocus()
 	}
 }
 

@@ -2255,61 +2255,61 @@ func (msgs Messages) ArtistShelfAppearsOn() string {
 	return Catalog.Format(msgs.locale, "artistShelfAppearsOn", nil)
 }
 
-// ArtistDownloadAlbums says "Download albums"
+// ArtistDownloadAlbums says "Download Albums"
 // in the language the app shows.
 func ArtistDownloadAlbums() string { return In(i18n.Locale()).ArtistDownloadAlbums() }
 
-// ArtistDownloadAlbums says "Download albums"
+// ArtistDownloadAlbums says "Download Albums"
 // in the language of msgs.
 func (msgs Messages) ArtistDownloadAlbums() string {
 	return Catalog.Format(msgs.locale, "artistDownloadAlbums", nil)
 }
 
-// ArtistDownloadSingles says "Download singles & EPs"
+// ArtistDownloadSingles says "Download Singles & EPs"
 // in the language the app shows.
 func ArtistDownloadSingles() string { return In(i18n.Locale()).ArtistDownloadSingles() }
 
-// ArtistDownloadSingles says "Download singles & EPs"
+// ArtistDownloadSingles says "Download Singles & EPs"
 // in the language of msgs.
 func (msgs Messages) ArtistDownloadSingles() string {
 	return Catalog.Format(msgs.locale, "artistDownloadSingles", nil)
 }
 
-// ArtistDownloadLive says "Download live"
+// ArtistDownloadLive says "Download Live"
 // in the language the app shows.
 func ArtistDownloadLive() string { return In(i18n.Locale()).ArtistDownloadLive() }
 
-// ArtistDownloadLive says "Download live"
+// ArtistDownloadLive says "Download Live"
 // in the language of msgs.
 func (msgs Messages) ArtistDownloadLive() string {
 	return Catalog.Format(msgs.locale, "artistDownloadLive", nil)
 }
 
-// ArtistDownloadCompilations says "Download compilations"
+// ArtistDownloadCompilations says "Download Compilations"
 // in the language the app shows.
 func ArtistDownloadCompilations() string { return In(i18n.Locale()).ArtistDownloadCompilations() }
 
-// ArtistDownloadCompilations says "Download compilations"
+// ArtistDownloadCompilations says "Download Compilations"
 // in the language of msgs.
 func (msgs Messages) ArtistDownloadCompilations() string {
 	return Catalog.Format(msgs.locale, "artistDownloadCompilations", nil)
 }
 
-// ArtistDownloadAppearsOn says "Download appears on"
+// ArtistDownloadAppearsOn says "Download Appears On"
 // in the language the app shows.
 func ArtistDownloadAppearsOn() string { return In(i18n.Locale()).ArtistDownloadAppearsOn() }
 
-// ArtistDownloadAppearsOn says "Download appears on"
+// ArtistDownloadAppearsOn says "Download Appears On"
 // in the language of msgs.
 func (msgs Messages) ArtistDownloadAppearsOn() string {
 	return Catalog.Format(msgs.locale, "artistDownloadAppearsOn", nil)
 }
 
-// ArtistDownloadAll says "Download all"
+// ArtistDownloadAll says "Download All"
 // in the language the app shows.
 func ArtistDownloadAll() string { return In(i18n.Locale()).ArtistDownloadAll() }
 
-// ArtistDownloadAll says "Download all"
+// ArtistDownloadAll says "Download All"
 // in the language of msgs.
 func (msgs Messages) ArtistDownloadAll() string {
 	return Catalog.Format(msgs.locale, "artistDownloadAll", nil)

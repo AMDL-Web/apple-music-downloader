@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/store"
@@ -194,6 +195,100 @@ func (a *App) heroCompact(c *ui.Context) bool {
 	return a.compact || h < heroShort
 }
 
+// queueSnap holds the last rendered content of a queue filter tab so switching
+// tabs can crossfade from a live PassThrough underlay without MyGo's exit ghost
+// stripping ui.List scroll state.
+type queueSnap struct {
+	tab     store.Tab
+	state   string
+	rows    []store.QueueRow
+	more    bool
+	adds    []domain.PendingAdd
+	running []*store.Job
+	queued  []*store.Job
+	err     string
+	latest  bool
+}
+
+// queueForm holds the Queue screen's per-tab list states and crossfade state.
+type queueForm struct {
+	lists     map[store.Tab]*ui.ListState
+	lastState string
+	fadeInAt  time.Time
+	shown     *queueSnap
+	leave     *queueSnap
+	leaveAt   time.Time
+}
+
+func (a *App) queueListState(tab store.Tab) *ui.ListState {
+	if a.qf.lists == nil {
+		a.qf.lists = map[store.Tab]*ui.ListState{}
+	}
+	ls := a.qf.lists[tab]
+	if ls == nil {
+		ls = &ui.ListState{}
+		a.qf.lists[tab] = ls
+	}
+	return ls
+}
+
+func queueScrollKey(tab store.Tab) string { return fmt.Sprintf("queue-%d", tab) }
+
+func (a *App) beginQueueCrossfade(c *ui.Context) {
+	q := &a.qf
+	if !a.PageMotion || c.Preferences().ReduceMotion || q.shown == nil || q.shown.state == "reading" {
+		q.leave = nil
+		return
+	}
+	snap := *q.shown
+	q.leave = &snap
+	q.leaveAt = c.Now()
+}
+
+func (a *App) queueTabSnapshot(tab store.Tab, hasLatest bool) queueSnap {
+	s := a.Store
+	// All and Active lead with Up next, in the order the jobs run; the rows
+	// below follow, newest activity first.
+	var running, queued []*store.Job
+	if tab == store.TabAll || tab == store.TabActive {
+		for _, j := range s.Jobs {
+			if j.Status == domain.JobRunning {
+				running = append(running, j)
+			}
+		}
+		queued = s.Queued()
+	}
+	rows, more := s.QueueRows(tab)
+	l := s.Queue.List(tab)
+	var adds []domain.PendingAdd
+	if tab == store.TabFailed {
+		adds = s.Queue.Adds
+	}
+	upNext := len(running)+len(queued) > 0
+	state := "list"
+	switch {
+	case upNext || len(rows) > 0 || len(adds) > 0:
+	case tab != store.TabActive && l.Status == store.SearchFailed:
+		state = "failed"
+	case tab != store.TabActive && l.Status != store.SearchReady:
+		// The first read is out; what it brings takes the room.
+		state = "reading"
+	default:
+		state = "empty"
+	}
+	return queueSnap{
+		tab:     tab,
+		state:   state,
+		rows:    rows,
+		more:    more,
+		adds:    adds,
+		running: running,
+		queued:  queued,
+		err:     l.Err,
+		latest:  hasLatest,
+	}
+}
+
 // queueScreen is the main screen: the album downloading now, or else the
 // one that finished last, the covers of those before it, then the queue:
 // what runs and waits, then amdl's records and the stations' runs, one row
@@ -207,7 +302,8 @@ func (a *App) queueScreen(c *ui.Context, k *Tokens, compact bool) {
 	if s.Loaded {
 		s.OpenQueue(tab)
 		if a.tabShown != a.Tab {
-			a.tabShown, a.tabAt = a.Tab, c.Now()
+			a.beginQueueCrossfade(c)
+			a.tabShown = a.Tab
 			s.ShowQueueTab(tab)
 		}
 	}
@@ -253,37 +349,29 @@ func (a *App) queueScreen(c *ui.Context, k *Tokens, compact bool) {
 		locales.QueueTabDone(roomCount(doneCount)),
 		locales.QueueTabFailed(roomCount(failedCount)),
 	}
-	// All and Active lead with Up next, in the order the jobs run; the rows
-	// below follow, newest activity first.
-	var running, queued []*store.Job
-	if tab == store.TabAll || tab == store.TabActive {
-		for _, j := range s.Jobs {
-			if j.Status == domain.JobRunning {
-				running = append(running, j)
-			}
-		}
-		queued = s.Queued()
-	}
-	rows, more := s.QueueRows(tab)
-	l := s.Queue.List(tab)
-	var adds []domain.PendingAdd
-	if tab == store.TabFailed {
-		adds = s.Queue.Adds
-	}
-	upNext := len(running)+len(queued) > 0
 	// The bar's ground rises from clear at its top to the list's at its
 	// bottom, so the light over the hero ends in the bar rather than at
 	// its edge.
 	top := ui.Row(c).Padding(14, 18, 10, 18).Gap(12).AlignItems(ui.Center).LinearGradient(groundRise(k))
 	// The list's top, which the album page's lower panel flies from.
 	a.flyEdge(top)
+	var snap queueSnap
 	top.Children(func() {
 		display(c, locales.NavQueue(), 22).SingleLine()
 		var tabColors map[int]ui.Color
 		if s.QueueCount(store.TabFailed) > 0 {
 			tabColors = map[int]ui.Color{int(store.TabFailed): k.Bad}
 		}
+		prev := a.Tab
 		segmentedRoom(c, k, "tabs", &a.Tab, tabs, room, tabColors)
+		if a.Tab != prev {
+			a.beginQueueCrossfade(c)
+			a.tabShown = a.Tab
+			tab = store.Tab(a.Tab)
+			s.ShowQueueTab(tab)
+		}
+		snap = a.queueTabSnapshot(tab, latest != nil)
+		upNext := len(snap.running)+len(snap.queued) > 0
 		ui.Spacer(c)
 		// As tall as a button whatever it holds, so Done's Download missing
 		// moves nothing.
@@ -291,40 +379,75 @@ func (a *App) queueScreen(c *ui.Context, k *Tokens, compact bool) {
 			switch {
 			case tab == store.TabDone:
 				a.missingBar(c, k)
-			case !compact && !upNext && len(rows) > 0:
+			case !compact && !upNext && len(snap.rows) > 0:
 				ui.Text(c, locales.QueueNewestFirst()).FontSize(12).TextColor(k.Muted)
 			}
 		})
 	})
-	// What the filter shows changes as a switch does: its list, or what
-	// stands for it.
-	state := "list"
-	switch {
-	case upNext || len(rows) > 0 || len(adds) > 0:
-	case tab != store.TabActive && l.Status == store.SearchFailed:
-		state = "failed"
-	case tab != store.TabActive && l.Status != store.SearchReady:
-		// The first read is out; what it brings takes the room.
-		state = "reading"
-	default:
-		state = "empty"
+	qf := &a.qf
+	if qf.lastState == "reading" && snap.state != "reading" {
+		qf.fadeInAt = c.Now()
 	}
-	shown := ui.Column(c.Key(fmt.Sprintf("queue-%d-%s", tab, state))).Grow(1).MinHeight(0)
-	shown.Transition(a.switchMotion(c, shown, a.tabAt)).Children(func() {
-		switch state {
-		case "failed":
-			queueFailed(c, k, l.Err, func() { s.RetryQueue(tab) })
-		case "empty":
-			a.emptyQueue(c, k, latest != nil)
-		case "list":
-			a.queueList(c, k, tab, rows, more, adds, running, queued, compact)
+	qf.lastState = snap.state
+	if snap.state != "reading" {
+		cur := snap
+		qf.shown = &cur
+	} else {
+		qf.shown = nil
+		qf.leave = nil
+	}
+
+	var leaving bool
+	var inAlpha, outAlpha float32
+	if snap.state != "reading" && qf.leave != nil && qf.leave.tab != tab {
+		leaving, inAlpha, outAlpha = a.crossfadeAlphas(c, qf.leaveAt)
+		if !leaving {
+			qf.leave = nil
 		}
+	} else if !a.PageMotion || c.Preferences().ReduceMotion {
+		qf.leave = nil
+	}
+
+	ui.Box(c.Key("queue-stage")).Grow(1).MinHeight(0).Children(func() {
+		if leaving {
+			lv := qf.leave
+			ui.Column(c.Key(fmt.Sprintf("queue-leave-%d-%s", lv.tab, lv.state))).
+				Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().Opacity(outAlpha).Children(func() {
+				a.queueSnapContent(c, k, *lv, compact, true)
+			})
+		}
+		shown := ui.Column(c.Key(fmt.Sprintf("queue-%d-%s", tab, snap.state))).
+			Absolute().Top(0).Left(0).Right(0).Bottom(0)
+		switch {
+		case leaving:
+			shown.Opacity(inAlpha)
+		case a.PageMotion:
+			t := ui.ElementTransition{Animation: &groupFade, Colors: true}
+			if !qf.fadeInAt.IsZero() && c.Now().Equal(qf.fadeInAt) {
+				t.Enter = &fadeOut
+			}
+			shown.Transition(t)
+		}
+		shown.Children(func() {
+			a.queueSnapContent(c, k, snap, compact, false)
+		})
 	})
+}
+
+func (a *App) queueSnapContent(c *ui.Context, k *Tokens, snap queueSnap, compact, leaving bool) {
+	switch snap.state {
+	case "failed":
+		queueFailed(c, k, snap.err, func() { a.Store.RetryQueue(snap.tab) })
+	case "empty":
+		a.emptyQueue(c, k, snap.latest)
+	case "list":
+		a.queueList(c, k, snap.tab, snap.rows, snap.more, snap.adds, snap.running, snap.queued, compact, leaving)
+	}
 }
 
 // queueList is the queue's list of filter tab: Up next, the failed adds,
 // then rows, one each, newest activity first, page after page.
-func (a *App) queueList(c *ui.Context, k *Tokens, tab store.Tab, rows []store.QueueRow, more bool, adds []domain.PendingAdd, running, queued []*store.Job, compact bool) {
+func (a *App) queueList(c *ui.Context, k *Tokens, tab store.Tab, rows []store.QueueRow, more bool, adds []domain.PendingAdd, running, queued []*store.Job, compact, leaving bool) {
 	s := a.Store
 	l := s.Queue.List(tab)
 	upNext := len(running)+len(queued) > 0
@@ -358,9 +481,28 @@ func (a *App) queueList(c *ui.Context, k *Tokens, tab store.Tab, rows []store.Qu
 	// The list fades under the bar above it (fadeEdges), over the ground,
 	// not the backdrop behind the page.
 	var list ui.Element
-	ui.Box(c.Key("queue-area")).Grow(1).MinHeight(0).Background(k.Ground).Children(func() {
-		st := a.scrollState(c, "queue")
-		list = ui.List(c.Key("queue"), &a.queue, n, func(i int) {
+	key := queueScrollKey(tab)
+	ui.Box(c.Key("queue-area-" + key)).Grow(1).MinHeight(0).Background(k.Ground).Children(func() {
+		st := a.scrollState(c, key)
+		ls := a.queueListState(tab)
+		ls.Key = func(i int) any {
+			switch {
+			case i >= head+len(rows):
+				return "more"
+			case i >= head:
+				r := rows[i-head]
+				if r.Record != nil {
+					return r.Record.Ref
+				}
+				return r.Run.ID
+			case parts[i] == partUpNext:
+				return "up-next"
+			case parts[i] == partAdds:
+				return "adds"
+			}
+			return "earlier"
+		}
+		list = ui.List(c.Key(key), ls, n, func(i int) {
 			switch {
 			case i >= head+len(rows):
 				ui.Row(c.Key("more")).Height(44).Gap(10).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
@@ -384,27 +526,19 @@ func (a *App) queueList(c *ui.Context, k *Tokens, tab store.Tab, rows []store.Qu
 					}
 				})
 			}
-		}).Absolute().Top(0).Left(0).Right(0).Bottom(0).ItemKey(func(i int) any {
-			switch {
-			case i >= head+len(rows):
-				return "more"
-			case i >= head:
-				return rows[i-head].Key()
-			case parts[i] == partUpNext:
-				return "up-next"
-			case parts[i] == partAdds:
-				return "adds"
-			}
-			return "earlier"
-		}).TrackScroll(st)
+		}).Absolute().Top(0).Left(0).Right(0).Bottom(0).TrackScroll(st)
 		a.fadeEdges(list, st)
-		a.noteView(list)
-		// The next page is read as the end of the list comes near.
-		if more && l.More == store.PageIdle && st.MaxY-st.Y < loadAhead {
-			s.MoreQueue(tab)
+		if !leaving {
+			a.noteView(list)
+			// The next page is read as the end of the list comes near.
+			if more && l.More == store.PageIdle && st.MaxY-st.Y < loadAhead {
+				s.MoreQueue(tab)
+			}
 		}
 	})
-	a.settleQueueDrag(c, list)
+	if !leaving {
+		a.settleQueueDrag(c, list)
+	}
 }
 
 // groundRise is the ground going from clear at the top to opaque at the

@@ -146,11 +146,10 @@ type App struct {
 	fly flight
 	// tune is how the album page grows, which the tuning panel changes.
 	tune motionTune
-	// Tab is the queue's filter, tabShown the one its list last read for,
-	// and tabAt when the list last changed filter (switchMotion).
+	// Tab is the queue's filter, and tabShown the one its list last read for.
 	Tab      int
 	tabShown int
-	tabAt    time.Time
+	qf       queueForm
 
 	// winW is the window's width as last built; compact is set while the
 	// page is narrower than compactContent. openNarrow is set while the
@@ -169,7 +168,6 @@ type App struct {
 	scrollSeen map[string]float32
 	scrolledAt time.Time
 
-	queue           ui.ListState
 	albumList       ui.ListState
 	albumListKey    string
 	activityList    ui.ListState
@@ -234,6 +232,13 @@ type App struct {
 	// groupsMoreAt is when each group shown alone began to read its next
 	// page (groupMore).
 	groupsMoreAt map[string]time.Time
+	// searchCF and artistCF drive unified 160 ms live-underlay crossfades for
+	// search single-group/region switches and artist shelf switches.
+	searchCF searchCrossfade
+	artistCF artistCrossfade
+	// renderUnderlay is true while drawing a PassThrough crossfade underlay so
+	// tiles/cards omit transitions, focus rings, and hero flight registration.
+	renderUnderlay bool
 	// artistFly moves an artist's avatar between its search tile and the
 	// inline artist header while the two views crossfade.
 	artistFly artistFlight
