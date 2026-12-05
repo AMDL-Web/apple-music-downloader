@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"net/url"
 	"slices"
 	"strings"
@@ -41,6 +42,15 @@ func (s *Store) SearchRegion() string {
 	return ""
 }
 
+// SearchTermStorefront returns the explicit storefront pinned by a standalone
+// isrc:<sf>:<code> search term, or "" when the term uses the chosen region.
+func SearchTermStorefront(term string) string {
+	if parsed, ok := StandaloneISRC(term); ok {
+		return parsed.Storefront
+	}
+	return ""
+}
+
 // searchStorefront is what a catalog read sends: the person's pick while an
 // account serves it, else "" and the backend's default.
 func (s *Store) searchStorefront() string {
@@ -50,9 +60,21 @@ func (s *Store) searchStorefront() string {
 	return ""
 }
 
+// searchStorefrontFor returns the storefront to send for term: a standalone
+// isrc:<sf>:<code> pins its own storefront so it never conflicts with the
+// chosen search region.
+func (s *Store) searchStorefrontFor(term string) string {
+	if sf := SearchTermStorefront(term); sf != "" {
+		return sf
+	}
+	return s.searchStorefront()
+}
+
 // searchKey keys an answer of the search or of an artist by the region it
 // was read in, so a switch back finds its own hits.
-func (s *Store) searchKey(k string) string { return s.SearchRegion() + "\x00" + k }
+func (s *Store) searchKey(k string) string {
+	return cmp.Or(SearchTermStorefront(k), s.SearchRegion()) + "\x00" + k
+}
 
 // SetSearchRegion searches region instead: the artist opened from the hits
 // closes, and the current words are searched again at once.
@@ -65,6 +87,9 @@ func (s *Store) SetSearchRegion(region string) {
 	moved := region != s.SearchRegion()
 	q.Region = region
 	if !moved {
+		return
+	}
+	if SearchTermStorefront(q.want) != "" {
 		return
 	}
 	q.gen++

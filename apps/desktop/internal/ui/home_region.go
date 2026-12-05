@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/region"
+	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
 )
 
@@ -15,6 +16,9 @@ import (
 // menu, both as tall as the tabs. With one region it draws nothing.
 func (a *App) searchRegion(c *ui.Context, k *Tokens) {
 	s := a.Store
+	if store.SearchTermStorefront(s.Search.Term) != "" {
+		return
+	}
 	regions := s.SearchRegions()
 	if len(regions) < 2 {
 		return

@@ -114,3 +114,40 @@ func TestThreeRegionsAreAMenu(t *testing.T) {
 		t.Errorf("chosen %q after picking United Kingdom", a.Store.Search.Region)
 	}
 }
+
+func TestRegionSwitchHidesForStorefrontPinnedISRCAndShowsForBareISRC(t *testing.T) {
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "dark"
+	s := a.Store
+	s.Server.Accounts = regionAccounts("us", "jp")
+	s.SetOmniText("isrc:jp:JPP302300157")
+	s.WantSearch("isrc:jp:JPP302300157")
+	s.Search.Result = &client.SearchResult{
+		Songs: &client.HitGroup{Items: []client.SearchHit{
+			{Type: "song", ID: "1679278167", Name: "アイドル", ArtistName: "YOASOBI", AlbumName: "アイドル - Single", DurationMS: 213_000},
+		}},
+	}
+	s.Search.Status = store.SearchReady
+	tt := ui.NewTester(a.View, 1280, 800)
+	tt.Frame()
+	if tt.HasText("Japan") || tt.HasText("United States") {
+		t.Fatalf("region switcher should be hidden when isrc:<sf>:<code> pins storefront: %q", tt.Texts())
+	}
+	if !tt.HasText("アイドル") {
+		t.Fatalf("expected ISRC search hit in UI: %q", tt.Texts())
+	}
+
+	// Bare isrc: (no explicit storefront) keeps the region switcher visible.
+	s.SetOmniText("isrc:USUM71703861")
+	s.WantSearch("isrc:USUM71703861")
+	s.Search.Result = &client.SearchResult{
+		Songs: &client.HitGroup{Items: []client.SearchHit{
+			{Type: "song", ID: "1445304939", Name: "Cut To The Feeling", ArtistName: "Carly Rae Jepsen", AlbumName: "Cut To The Feeling - Single", DurationMS: 207_000},
+		}},
+	}
+	s.Search.Status = store.SearchReady
+	tt.Frame()
+	if !tt.HasText("Japan") || !tt.HasText("United States") {
+		t.Fatalf("region switcher should show for bare isrc: search: %q", tt.Texts())
+	}
+}

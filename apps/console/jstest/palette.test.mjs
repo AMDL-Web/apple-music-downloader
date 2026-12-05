@@ -108,4 +108,16 @@ test('words offer a catalog search on New download; links do not', () => {
   assert.equal(search(''), undefined);
   // Matching pages and settings come first: Return still opens them.
   assert.equal(paletteItems('queue')[0].label, 'Activity');
+
+  // A single standalone isrc: offers catalog search; multiple or mixed offer batch download.
+  const singleISRC = paletteItems('isrc:USUM71703861');
+  assert.equal(singleISRC.find((it) => it.id === 'act-download-links'), undefined);
+  const isrcSearch = singleISRC.find((it) => it.id === 'act-search');
+  assert.ok(isrcSearch);
+  assert.deepEqual(parseHash(isrcSearch.hash), { page: 'new', jobId: null, params: { q: 'isrc:USUM71703861' } });
+
+  const twoISRCs = paletteItems('isrc:USUM71703861\nisrc:TWK970300503');
+  assert.equal(twoISRCs[0].id, 'act-download-links');
+  assert.equal(twoISRCs[0].label, 'Download these 2 links');
+  assert.equal(twoISRCs.find((it) => it.id === 'act-search'), undefined);
 });

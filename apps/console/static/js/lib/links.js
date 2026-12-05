@@ -201,15 +201,37 @@ function spans(text, storefront) {
 }
 
 /**
- * Every link in arbitrary text, in order and without duplicates:
- * {url, raw, link}. Apple Music links carry parseLink()'s result in `link`
- * and its normalized URL in `url`; any other http(s) URL has `link: null`
- * and `url` equal to the text as written (minus trailing punctuation), so
- * the page can say it is not an Apple Music link. Free text around the
- * links is ignored. `fallback` is pasteStorefront's.
+ * Whether `text` holds only one standalone `isrc:` input (surrounding
+ * whitespace allowed, nothing else). A standalone ISRC searches the catalog
+ * so every matching edition is shown; multiple ISRCs or mixed links stay in
+ * batch link mode.
+ */
+export function isStandaloneISRC(text) {
+  return typeof text === 'string' && ISRC_RE.test(text.trim());
+}
+
+/**
+ * The canonical `isrc:` string when `text` is a single standalone `isrc:`
+ * input (isStandaloneISRC), else ''.
+ */
+export function standaloneISRC(text) {
+  if (!isStandaloneISRC(text)) return '';
+  const parsed = parseLink(text.trim());
+  return parsed ? parsed.url : '';
+}
+
+/**
+ * Every link in arbitrary text for link-preview mode, in order and without
+ * duplicates: {url, raw, link}. Apple Music links carry parseLink()'s result
+ * in `link` and its normalized URL in `url`; any other http(s) URL has
+ * `link: null` and `url` equal to the text as written (minus trailing
+ * punctuation), so the page can say it is not an Apple Music link. Free text
+ * around the links is ignored. A single standalone `isrc:` returns [] so the
+ * New download box searches the catalog for all matching editions instead of
+ * intercepting it as a single link preview. `fallback` is pasteStorefront's.
  */
 export function scanLinks(text, fallback = '') {
-  if (typeof text !== 'string' || !text) return [];
+  if (typeof text !== 'string' || !text || isStandaloneISRC(text)) return [];
   const seen = new Set();
   const out = [];
   for (const s of spans(text, pasteStorefront(text, fallback))) {
@@ -271,10 +293,11 @@ export function openingText(draft, urls, fallback = '') {
 
 /** `text` with `urls` appended on new lines (normalized), skipping links it already holds. */
 export function mergeLinks(text, urls, fallback = '') {
-  const have = new Set(scanLinks(text, fallback).map((e) => e.url));
+  const sf = pasteStorefront(text, fallback);
+  const have = new Set(spans(text, sf).map((e) => e.url));
   const add = [];
   for (const u of urls || []) {
-    const e = scanLinks(u, fallback)[0];
+    const e = spans(u, pasteStorefront(u, sf))[0];
     const key = e ? e.url : u;
     if (have.has(key)) continue;
     have.add(key);

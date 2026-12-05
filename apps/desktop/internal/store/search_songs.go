@@ -91,7 +91,7 @@ func (s *Store) songsMoved(ref domain.ResourceRef) {
 			watched[h.ID] = h.URL
 		}
 	}
-	c, ctx, gen, term, storefront := s.client, s.ctx, q.gen, q.Term, s.searchStorefront()
+	c, ctx, gen, term, storefront := s.client, s.ctx, q.gen, q.Term, s.searchStorefrontFor(q.Term)
 	q.songReading++
 	go func() {
 		// amp-api answers 50 hits a page at most, and the songs shown

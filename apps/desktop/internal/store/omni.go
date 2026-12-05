@@ -68,6 +68,15 @@ type Link struct {
 // linkPattern finds Apple Music links and isrc: tokens in pasted text.
 var linkPattern = regexp.MustCompile(`(?i)https?://(?:[a-z0-9-]+\.)*music\.apple\.com/[^\s"'<>]+|\bisrc:(?:[a-z]{2}:)?[a-z]{2}-?[a-z0-9]{3}-?\d{2}-?\d{5}\b`)
 
+// StandaloneISRC reports whether text is a single standalone isrc: input
+// (surrounding whitespace allowed, nothing else) and returns its parsed value.
+// Standalone ISRCs search the catalog so every matching edition is shown;
+// multiple ISRCs or mixed links stay in batch link mode.
+func StandaloneISRC(text string) (applemusic.ParsedISRC, bool) {
+	parsed, ok, err := applemusic.ParseISRC(strings.TrimSpace(text))
+	return parsed, ok && err == nil
+}
+
 // FindLinks returns the Apple Music links and isrc: inputs in text, in order,
 // without repeats.
 func FindLinks(text string) []string {
@@ -102,14 +111,16 @@ func (s *Store) SetOmniText(text string) {
 	// remove buttons changes the text goes on over the links it began with.
 	o.Links = nil
 	var fresh []*Link
-	for _, u := range FindLinks(text) {
-		l := o.cache[u]
-		if l == nil {
-			l = &Link{URL: u}
-			o.cache[u] = l
-			fresh = append(fresh, l)
+	if _, singleISRC := StandaloneISRC(text); !singleISRC {
+		for _, u := range FindLinks(text) {
+			l := o.cache[u]
+			if l == nil {
+				l = &Link{URL: u}
+				o.cache[u] = l
+				fresh = append(fresh, l)
+			}
+			o.Links = append(o.Links, l)
 		}
-		o.Links = append(o.Links, l)
 	}
 	if len(fresh) == 0 || s.client == nil {
 		return

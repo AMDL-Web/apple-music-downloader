@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseLink, artistIdFromUrl, extractLinks, scanLinks, removeLink, duplicateCount, pasteStorefront, mergeLinks, openingText, pastedLinks, LINK_KINDS } from '../static/js/lib/links.js';
+import { parseLink, artistIdFromUrl, extractLinks, scanLinks, removeLink, duplicateCount, pasteStorefront, mergeLinks, openingText, pastedLinks, isStandaloneISRC, standaloneISRC, LINK_KINDS } from '../static/js/lib/links.js';
 
 const IGOR = 'https://music.apple.com/us/album/igor/1463409338';
 const MIDNIGHTS = 'https://music.apple.com/us/album/midnights/1650841512';
@@ -217,4 +217,37 @@ test('isrc: inputs parse, normalize, extract, deduplicate and remove alongside A
   assert.equal(duplicateCount(mixed), 1);
   assert.deepEqual(pastedLinks('isrc:USUG11901472\nhttps://example.com/a'), ['isrc:USUG11901472', 'https://example.com/a']);
   assert.equal(removeLink('isrc:us-ug1-19-01472\n' + IGOR, 'isrc:USUG11901472'), IGOR);
+});
+
+test('a single standalone isrc: stays out of link mode so the box searches all editions; batches stay in link mode', () => {
+  assert.equal(isStandaloneISRC('isrc:USUM71703861'), true);
+  assert.equal(isStandaloneISRC('  ISRC:jp:jp-p30-23-00157 \n'), true);
+  assert.equal(standaloneISRC('  ISRC:jp:jp-p30-23-00157 \n'), 'isrc:jp:JPP302300157');
+  assert.equal(isStandaloneISRC('isrc:USUM71703861\nisrc:TWK970300503'), false);
+  assert.equal(isStandaloneISRC(`isrc:USUM71703861 ${IGOR}`), false);
+  assert.equal(isStandaloneISRC('isrc:bad'), false);
+  assert.equal(standaloneISRC('isrc:bad'), '');
+
+  // Single standalone ISRC -> search mode (scanLinks & pastedLinks return []).
+  assert.deepEqual(scanLinks('isrc:USUM71703861'), []);
+  assert.deepEqual(scanLinks('  isrc:jp:JPP302300157  '), []);
+  assert.deepEqual(pastedLinks('isrc:USUM71703861'), []);
+  assert.deepEqual(pastedLinks('isrc:jp:JPP302300157'), []);
+
+  // Two ISRCs or mixed with an Apple Music link -> batch link mode.
+  assert.deepEqual(
+    scanLinks('isrc:USUM71703861\nisrc:TWK970300503').map((e) => e.url),
+    ['isrc:USUM71703861', 'isrc:TWK970300503'],
+  );
+  assert.deepEqual(
+    scanLinks(`isrc:USUM71703861\n${IGOR}`).map((e) => e.url),
+    ['isrc:USUM71703861', IGOR],
+  );
+  assert.deepEqual(pastedLinks('isrc:USUM71703861\nisrc:TWK970300503'), ['isrc:USUM71703861', 'isrc:TWK970300503']);
+  assert.deepEqual(pastedLinks(`isrc:USUM71703861 ${IGOR}`), ['isrc:USUM71703861', IGOR]);
+
+  // mergeLinks still normalizes and deduplicates single ISRCs when joining a batch.
+  assert.equal(mergeLinks('isrc:USUM71703861', [IGOR]), `isrc:USUM71703861\n${IGOR}`);
+  assert.equal(mergeLinks('isrc:us-um7-17-03861', ['isrc:USUM71703861']), 'isrc:us-um7-17-03861');
+  assert.equal(mergeLinks('', ['isrc:us-um7-17-03861', 'isrc:TWK970300503']), 'isrc:USUM71703861\nisrc:TWK970300503');
 });

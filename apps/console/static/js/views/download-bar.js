@@ -5,7 +5,7 @@
 // Paste button of the text box on a touch screen.
 
 import { html, useState, useEffect, useRef, useCallback, useMemo } from '../ui/preact.js';
-import { scanLinks, duplicateCount } from '../lib/links.js';
+import { extractLinks, scanLinks, duplicateCount } from '../lib/links.js';
 import { submittable, countLine, markCounts } from '../lib/submit-check.js';
 import { useApp, Button, Notice } from '../ui/components.js';
 import { useMedia } from '../ui/hooks.js';
@@ -96,9 +96,7 @@ export function PasteButton({ storefront, onLinks }) {
       app.toast({ message: 'The browser did not allow reading the clipboard. Long-press the box and paste.', role: 'warning' });
       return;
     }
-    const urls = scanLinks(clip, storefront)
-      .filter((e) => e.link)
-      .map((e) => e.url);
+    const urls = extractLinks(clip, storefront);
     if (urls.length) onLinks(urls);
     else app.toast({ message: 'No Apple Music link on the clipboard', role: 'warning' });
   };

@@ -408,7 +408,7 @@ func (a *App) groupTabs(c *ui.Context, k *Tokens) {
 // regionRow is the region alone at the right of where the tabs go, for a
 // search with no results to show: another region may have them.
 func (a *App) regionRow(c *ui.Context, k *Tokens) {
-	if len(a.Store.SearchRegions()) < 2 {
+	if store.SearchTermStorefront(a.Store.Search.Term) != "" || len(a.Store.SearchRegions()) < 2 {
 		return
 	}
 	ui.Row(c.Key("tabs-row")).FillWidth().Height(groupRow).AlignItems(ui.Center).Children(func() {

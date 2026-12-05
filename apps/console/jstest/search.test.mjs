@@ -60,6 +60,10 @@ test('the box searches only when it holds no link', () => {
   assert.deepEqual(term('   '), { term: '', tooLong: false });
   assert.deepEqual(term('see https://music.apple.com/us/album/igor/1463409338'), { term: '', tooLong: false });
   assert.deepEqual(term('https://example.com/x'), { term: '', tooLong: false }, 'any link previews instead');
+  assert.deepEqual(term('  isrc:USUM71703861  '), { term: 'isrc:USUM71703861', tooLong: false }, 'a single standalone isrc: searches all editions');
+  assert.deepEqual(term('isrc:jp:JPP302300157'), { term: 'isrc:jp:JPP302300157', tooLong: false });
+  assert.deepEqual(term('isrc:USUM71703861\nisrc:TWK970300503'), { term: '', tooLong: false }, 'multiple ISRCs stay in batch link mode');
+  assert.deepEqual(term('isrc:USUM71703861 https://music.apple.com/us/album/igor/1463409338'), { term: '', tooLong: false }, 'mixed ISRC + link stays in batch link mode');
   assert.deepEqual(term('a'.repeat(SEARCH_MAX_TERM)), { term: 'a'.repeat(SEARCH_MAX_TERM), tooLong: false });
   assert.deepEqual(term('a'.repeat(SEARCH_MAX_TERM + 1)), { term: '', tooLong: true });
   // Characters, not UTF-16 units: 200 emoji are still a term.

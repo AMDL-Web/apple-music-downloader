@@ -507,3 +507,36 @@ func TestFindLinksExtractsAndNormalizesISRC(t *testing.T) {
 		t.Fatalf("FindLinks accepted invalid ISRC: %v", bad)
 	}
 }
+
+func TestOmniboxStandaloneISRCEntersSearchWhileBatchesStayLinks(t *testing.T) {
+	s, _ := newTestStore(t)
+
+	// Single standalone isrc: -> search mode, not link preview.
+	s.SetOmniText("  isrc:USUM71703861 \n")
+	if len(s.Omni.Links) != 0 {
+		t.Fatalf("standalone ISRC Links = %d, want 0", len(s.Omni.Links))
+	}
+	if got := s.Omni.Query(); got != "isrc:USUM71703861" {
+		t.Fatalf("standalone ISRC Query() = %q, want %q", got, "isrc:USUM71703861")
+	}
+	if term, long := SearchTerm(s.Omni.Text, len(s.Omni.Links) > 0); term != "isrc:USUM71703861" || long {
+		t.Fatalf("SearchTerm = (%q, %v), want (%q, false)", term, long, "isrc:USUM71703861")
+	}
+
+	s.SetOmniText("isrc:jp:JPP302300157")
+	if len(s.Omni.Links) != 0 || s.Omni.Query() != "isrc:jp:JPP302300157" {
+		t.Fatalf("storefront ISRC: Links=%d Query=%q", len(s.Omni.Links), s.Omni.Query())
+	}
+
+	// Two ISRCs -> batch link mode.
+	s.SetOmniText("isrc:USUM71703861\nisrc:TWK970300503")
+	if len(s.Omni.Links) != 2 || s.Omni.Query() != "" {
+		t.Fatalf("two ISRCs: Links=%d Query=%q, want 2 links and empty query", len(s.Omni.Links), s.Omni.Query())
+	}
+
+	// Mixed ISRC + Apple Music URL -> batch link mode.
+	s.SetOmniText("isrc:USUM71703861 https://music.apple.com/us/album/igor/1463409338")
+	if len(s.Omni.Links) != 2 || s.Omni.Query() != "" {
+		t.Fatalf("mixed ISRC + URL: Links=%d Query=%q, want 2 links and empty query", len(s.Omni.Links), s.Omni.Query())
+	}
+}
