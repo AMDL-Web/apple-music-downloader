@@ -660,5 +660,3 @@ jobs:
       latest: ${{ needs.prepare.outputs.prerelease != 'true' }}
       commit: ${{ needs.prepare.outputs.commit }}
       build_date: ${{ needs.prepare.outputs.build_date }}
-      runner: ${{ needs.prepare.outputs.heavy_runner }}
-      use_blacksmith: ${{ needs.prepare.outputs.use_blacksmith == 'true' }}
