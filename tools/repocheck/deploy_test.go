@@ -16,6 +16,7 @@ import (
 // docker-compose.yml's stop_grace_period must outlast the whole shutdown
 // budget, or Docker kills the backend before it closes the store.
 func TestShutdownBudgetFitsComposeGracePeriod(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "deploy", "docker-compose.yml"))
 	if err != nil {
 		t.Fatal(err)

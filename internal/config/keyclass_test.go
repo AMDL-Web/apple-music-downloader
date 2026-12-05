@@ -14,6 +14,7 @@ import (
 // classOf puts a key it does not name in the file class, so a new key that
 // nobody classified shows up here instead of silently becoming uneditable.
 func TestFileClassIsTheThreeInstallKeys(t *testing.T) {
+	t.Parallel()
 	var file []string
 	for _, field := range configFields() {
 		if classOf(field.key) == classFile {
@@ -26,6 +27,7 @@ func TestFileClassIsTheThreeInstallKeys(t *testing.T) {
 }
 
 func TestRuntimeLockedChangesNamesOnlyFileKeys(t *testing.T) {
+	t.Parallel()
 	base := Default()
 	if got := RuntimeLockedChanges(base, base); len(got) != 0 {
 		t.Fatalf("no-op change reported locked fields: %v", got)
@@ -51,6 +53,7 @@ func TestRuntimeLockedChangesNamesOnlyFileKeys(t *testing.T) {
 }
 
 func TestMutableViewHasRuntimeAndRestartKeys(t *testing.T) {
+	t.Parallel()
 	view, err := MutableView(Default())
 	if err != nil {
 		t.Fatal(err)
@@ -86,6 +89,7 @@ func TestMutableViewHasRuntimeAndRestartKeys(t *testing.T) {
 // file, stays out of the running snapshot, is reported as pending, and is
 // what the next start loads.
 func TestStoreSavesRestartKeysForTheNextStart(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	writeFullConfig(t, path, Default())
 	live, err := Load(path)
@@ -141,6 +145,7 @@ func TestStoreSavesRestartKeysForTheNextStart(t *testing.T) {
 // A hand edit of a file-only key is pending too; a runtime hand edit is not
 // (it applies on reload).
 func TestSavedReportsHandEditsWaitingForARestart(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	live := Default()
 	edited := live
@@ -164,6 +169,7 @@ func TestSavedReportsHandEditsWaitingForARestart(t *testing.T) {
 }
 
 func TestEnsureFileWritesSeedsIntoTheExample(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	seeds := []Seed{{"server.listen", ":18080"}, {"wrapper.address", "http://host.docker.internal:12340"}}
 	b, err := EnsureFile(path, configs.Example, seeds...)
@@ -200,6 +206,7 @@ func TestEnsureFileWritesSeedsIntoTheExample(t *testing.T) {
 // loopback and listened on :18080 only through AMDL_SERVER_LISTEN; a
 // server.listen seed rewrites it once, keeping the file's other lines.
 func TestEnsureFileRepairsLoopbackListen(t *testing.T) {
+	t.Parallel()
 	for name, body := range map[string]string{
 		"example layout": "# kept\nserver:\n  # kept too\n  listen: \"127.0.0.1:18080\"\nlogging:\n  level: \"debug\"\n",
 		"managed layout": "# Managed\nserver:\n    listen: localhost:18080\nlogging:\n    level: debug\n",
@@ -234,6 +241,7 @@ func TestEnsureFileRepairsLoopbackListen(t *testing.T) {
 }
 
 func TestParseSeed(t *testing.T) {
+	t.Parallel()
 	if s, err := ParseSeed("wrapper.address=http://w:1"); err != nil || s != (Seed{"wrapper.address", "http://w:1"}) {
 		t.Fatalf("ParseSeed = %+v, %v", s, err)
 	}
@@ -251,6 +259,7 @@ func TestParseSeed(t *testing.T) {
 // A missing key goes in at the indent of its section's own keys, even when
 // the section ends in a list item or a nested map, which sit deeper.
 func TestSetLeafInsertsAtTheSectionsOwnIndent(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct{ in, leaf, want string }{
 		"last line is a list item": {
 			"download:\n  quality_priority:\n    - alac\n    - aac\nlogging:\n  level: debug\n",
@@ -295,6 +304,7 @@ func TestSetLeafInsertsAtTheSectionsOwnIndent(t *testing.T) {
 // EnsureFile seeds a key into a section whose last line is a list item and
 // still gets a file that loads.
 func TestEnsureFileSeedsIntoASectionEndingInAList(t *testing.T) {
+	t.Parallel()
 	path := writeConfig(t, "download:\n  quality_priority:\n    - alac\n    - aac\n")
 	if _, err := EnsureFile(path, configs.Example, Seed{"download.max_running_jobs", "3"}); err != nil {
 		t.Fatalf("EnsureFile: %v", err)

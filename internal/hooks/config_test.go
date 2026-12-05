@@ -17,6 +17,7 @@ func writeHooksConfig(t *testing.T, body string) string {
 }
 
 func TestLoadConfigMissingFileReturnsDisabledDefault(t *testing.T) {
+	t.Parallel()
 	cfg, err := LoadConfig(filepath.Join(t.TempDir(), "does-not-exist.yaml"))
 	if err != nil {
 		t.Fatalf("LoadConfig() error = %v, want nil for missing file", err)
@@ -27,6 +28,7 @@ func TestLoadConfigMissingFileReturnsDisabledDefault(t *testing.T) {
 }
 
 func TestLoadConfigValidEntry(t *testing.T) {
+	t.Parallel()
 	path := writeHooksConfig(t, `
 enabled: true
 entries:
@@ -39,26 +41,6 @@ entries:
     type: "exec"
     events: ["job_finished", "job_failed"]
     command: "/bin/true"
-`)
-	cfg, err := LoadConfig(path)
-	if err != nil {
-		t.Fatalf("LoadConfig() error = %v", err)
-	}
-	if len(cfg.Entries) != 2 {
-		t.Fatalf("len(entries) = %d, want 2", len(cfg.Entries))
-	}
-	if !cfg.Entries[0].IsEnabled() {
-		t.Fatalf("entries[0].IsEnabled() = false, want true (omitted defaults to enabled)")
-	}
-	if cfg.Entries[1].IsEnabled() {
-		t.Fatalf("entries[1].IsEnabled() = true, want false (explicit disable)")
-	}
-}
-
-func TestLoadConfigAcceptsJobQueuedEvent(t *testing.T) {
-	path := writeHooksConfig(t, `
-enabled: true
-entries:
   - name: "on-queued"
     type: "webhook"
     events: ["job_queued"]
@@ -66,15 +48,25 @@ entries:
 `)
 	cfg, err := LoadConfig(path)
 	if err != nil {
-		t.Fatalf("LoadConfig() error = %v, want nil for job_queued event", err)
+		t.Fatalf("LoadConfig() error = %v", err)
 	}
-	if len(cfg.Entries) != 1 || !cfg.Entries[0].MatchesEvent("job_queued") {
-		t.Fatalf("entry did not match job_queued: %+v", cfg.Entries)
+	if len(cfg.Entries) != 3 {
+		t.Fatalf("len(entries) = %d, want 3", len(cfg.Entries))
+	}
+	if !cfg.Entries[0].IsEnabled() {
+		t.Fatalf("entries[0].IsEnabled() = false, want true (omitted defaults to enabled)")
+	}
+	if cfg.Entries[1].IsEnabled() {
+		t.Fatalf("entries[1].IsEnabled() = true, want false (explicit disable)")
+	}
+	if !cfg.Entries[2].MatchesEvent("job_queued") {
+		t.Fatalf("entries[2] did not match job_queued: %+v", cfg.Entries[2])
 	}
 }
 
 // LoadConfig refuses each invalid hooks.yaml with an error naming the problem.
 func TestLoadConfigRejects(t *testing.T) {
+	t.Parallel()
 	const webhook = "    type: webhook\n    url: \"http://example.local\"\n"
 	for _, tt := range []struct {
 		name, yaml, want string
@@ -99,6 +91,7 @@ func TestLoadConfigRejects(t *testing.T) {
 // A hooks.yaml from before these keys were fixed fails at startup naming each
 // removed key and the upgrade guide, not with the decoder's bare "not found".
 func TestLoadConfigNamesRemovedKeys(t *testing.T) {
+	t.Parallel()
 	path := writeHooksConfig(t, `
 enabled: true
 timeout_seconds: 30
@@ -135,6 +128,7 @@ entries:
 // `entries:` must parse as an empty list (not error), and hooks must default
 // to disabled.
 func TestShippedHooksConfigLoads(t *testing.T) {
+	t.Parallel()
 	cfg, err := LoadConfig(filepath.Join("..", "..", "configs", "hooks.example.yaml"))
 	if err != nil {
 		t.Fatalf("shipped configs/hooks.example.yaml failed to load: %v", err)
@@ -148,6 +142,7 @@ func TestShippedHooksConfigLoads(t *testing.T) {
 }
 
 func TestLoadConfigRejectsInvalidWebhookURL(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []string{"media-server.local/refresh", "ftp://media-server.local/refresh", "http://", "http//media-server.local", "://x"} {
 		t.Run(raw, func(t *testing.T) {
 			path := writeHooksConfig(t, `
@@ -166,6 +161,7 @@ entries:
 }
 
 func TestLoadConfigChecksAPreset(t *testing.T) {
+	t.Parallel()
 	for body, want := range map[string]string{
 		"entries:\n  - {name: a, type: webhook, events: [job_finished], url: \"https://x.example\", preset: pager}\n": "unknown preset",
 		"entries:\n  - {name: a, type: exec, events: [job_finished], command: x, preset: ntfy}\n":                     "for type webhook",

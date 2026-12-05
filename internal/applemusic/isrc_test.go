@@ -12,6 +12,7 @@ import (
 )
 
 func TestParseISRC(t *testing.T) {
+	t.Parallel()
 	valid := []struct {
 		raw       string
 		sf        string
@@ -56,6 +57,7 @@ func TestParseISRC(t *testing.T) {
 }
 
 func TestSongsByISRCOrdersNonCompilationsFirstAndCaches(t *testing.T) {
+	t.Parallel()
 	fixture, err := os.ReadFile(filepath.Join("testdata", "isrc-usum71703861-us.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -102,6 +104,7 @@ func TestSongsByISRCOrdersNonCompilationsFirstAndCaches(t *testing.T) {
 }
 
 func TestSongsByISRCEmptyResultAndNotFoundHelper(t *testing.T) {
+	t.Parallel()
 	client := newTestClient(t, config.CatalogConfig{Language: "en-US"}, func(req *http.Request) *http.Response {
 		if req.Header.Get("Media-User-Token") != "" {
 			t.Errorf("unexpected Media-User-Token header on filter[isrc] request")

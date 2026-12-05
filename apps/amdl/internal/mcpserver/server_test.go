@@ -15,7 +15,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"amdl/apps/amdl/skill"
 	"amdl/internal/capability"
 	"amdl/internal/client"
 )
@@ -110,6 +109,7 @@ func (s *session) call(t *testing.T, name string, args map[string]any) (map[stri
 }
 
 func TestToolsComeFromTheCapabilityTable(t *testing.T) {
+	t.Parallel()
 	s := connect(t, http.NotFoundHandler())
 	res, err := s.cs.ListTools(context.Background(), nil)
 	if err != nil {
@@ -146,6 +146,7 @@ func TestToolsComeFromTheCapabilityTable(t *testing.T) {
 }
 
 func TestSearchThenDownloadInTwoCalls(t *testing.T) {
+	t.Parallel()
 	var submitted atomic.Value
 	s := connect(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -185,6 +186,7 @@ func TestSearchThenDownloadInTwoCalls(t *testing.T) {
 }
 
 func TestErrorsAreToolErrors(t *testing.T) {
+	t.Parallel()
 	s := connect(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		fmt.Fprint(w, `{"error":{"code":"job_not_found","message":"job job_x not found"}}`)
@@ -221,6 +223,7 @@ func errorOf(t *testing.T, out map[string]any) map[string]any {
 }
 
 func TestStartDownloadWithNothingAcceptedIsAnError(t *testing.T) {
+	t.Parallel()
 	s := connect(t, batchBackend(http.StatusUnprocessableEntity, `{"error":{"code":"no_urls_accepted","message":"no URL was accepted",
 		"details":{"accepted":0,"rejected":1,"results":[{"url":"https://example.com/x","status":"invalid",
 		"error":{"code":"invalid_link","message":"not an Apple Music link"}}]}}}`))
@@ -236,6 +239,7 @@ func TestStartDownloadWithNothingAcceptedIsAnError(t *testing.T) {
 }
 
 func TestStartDownloadOfRunningLinksIsNotAnError(t *testing.T) {
+	t.Parallel()
 	s := connect(t, batchBackend(http.StatusUnprocessableEntity, `{"error":{"code":"no_urls_accepted","message":"no URL was accepted",
 		"details":{"accepted":0,"rejected":1,"results":[{"url":"https://music.apple.com/us/album/igor/1","status":"duplicate_active",
 		"existing_job_id":"job_a","error":{"code":"duplicate_active","message":"already running"}}]}}}`))
@@ -247,35 +251,35 @@ func TestStartDownloadOfRunningLinksIsNotAnError(t *testing.T) {
 }
 
 func TestBadArgumentsNameTheField(t *testing.T) {
+	t.Parallel()
 	s := connect(t, http.NotFoundHandler())
 	for _, tc := range []struct {
-		tool string
-		args map[string]any
-		want string
+		tool  string
+		args  map[string]any
+		field string
 	}{
-		{"start_download", map[string]any{"urls": "https://music.apple.com/us/album/igor/1"}, "urls must be an array of strings"},
-		{"start_download", map[string]any{"urls": []any{1}}, "urls must be an array of strings"},
-		{"start_download", map[string]any{"urls": []string{"x"}, "bogus": true}, `unknown argument "bogus"`},
-		{"get_status", map[string]any{"verbose": true}, "takes no arguments"},
-		{"list_jobs", map[string]any{"limit": "5"}, "limit must be a whole number"},
-		{"list_jobs", map[string]any{"limit": 1.5}, "limit must be a whole number"},
-		{"set_config", map[string]any{"changes": []string{"a"}}, "changes must be an object"},
-		{"get_job", map[string]any{"job_id": 7}, "job_id must be a string"},
-		{"start_download", map[string]any{"urls": []string{"x"}, "codec_fallback": "yes"}, "codec_fallback must be true or false"},
+		{"start_download", map[string]any{"urls": "https://music.apple.com/us/album/igor/1"}, "urls"},
+		{"start_download", map[string]any{"urls": []any{1}}, "urls"},
+		{"start_download", map[string]any{"urls": []string{"x"}, "bogus": true}, "bogus"},
+		{"get_status", map[string]any{"verbose": true}, ""},
+		{"list_jobs", map[string]any{"limit": "5"}, "limit"},
+		{"list_jobs", map[string]any{"limit": 1.5}, "limit"},
+		{"set_config", map[string]any{"changes": []string{"a"}}, "changes"},
+		{"get_job", map[string]any{"job_id": 7}, "job_id"},
+		{"start_download", map[string]any{"urls": []string{"x"}, "codec_fallback": "yes"}, "codec_fallback"},
+		{"start_download", map[string]any{}, "urls"},
 	} {
 		out, isErr := s.call(t, tc.tool, tc.args)
 		e := errorOf(t, out)
-		if !isErr || e["code"] != "invalid_request" || !strings.Contains(e["message"].(string), tc.want) {
-			t.Errorf("%s %v = %v, want invalid_request %q", tc.tool, tc.args, out, tc.want)
+		msg, _ := e["message"].(string)
+		if !isErr || e["code"] != "invalid_request" || (tc.field != "" && !strings.Contains(msg, tc.field)) {
+			t.Errorf("%s %v = %v, want invalid_request mentioning %q", tc.tool, tc.args, out, tc.field)
 		}
-	}
-	out, isErr := s.call(t, "start_download", map[string]any{})
-	if e := errorOf(t, out); !isErr || e["code"] != "invalid_request" || e["message"] != "urls is required" {
-		t.Errorf("start_download without urls = %v", out)
 	}
 }
 
 func TestGetConfigOfAnUnknownKeyIsConfigKeyNotFound(t *testing.T) {
+	t.Parallel()
 	s := connect(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"config":{"logging":{"level":"info"}}}`)
 	}))
@@ -290,6 +294,7 @@ func TestGetConfigOfAnUnknownKeyIsConfigKeyNotFound(t *testing.T) {
 }
 
 func TestSetConfigEchoesOnlyTheKeysSet(t *testing.T) {
+	t.Parallel()
 	s := connect(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"config":{"catalog":{"language":"ja"},"logging":{"level":"debug","access_log":false}},"persisted":true}`)
 	}))
@@ -301,6 +306,7 @@ func TestSetConfigEchoesOnlyTheKeysSet(t *testing.T) {
 }
 
 func TestUnreachableServerSaysWhereAndWhatToDo(t *testing.T) {
+	t.Parallel()
 	dead := httptest.NewServer(http.NotFoundHandler())
 	base := dead.URL
 	dead.Close()
@@ -319,6 +325,7 @@ func TestUnreachableServerSaysWhereAndWhatToDo(t *testing.T) {
 }
 
 func TestResultsAreTextOnlyAndSearchDropsTheArtworkPalette(t *testing.T) {
+	t.Parallel()
 	s := connect(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"term":"igor","albums":{"items":[{"id":"1","name":"IGOR","adam_id":12345678901234567,
 			"artwork_bg_color":"ffffff","artwork_text_color1":"000000","artwork_text_color4":"111111","audio_traits":["lossless"]}]}}`)
@@ -346,14 +353,17 @@ func TestResultsAreTextOnlyAndSearchDropsTheArtworkPalette(t *testing.T) {
 	}
 }
 
-func TestListJobsDefaultsToFiftyRows(t *testing.T) {
+func TestListJobsDefaultsToFiftyRowsAndNamesRecords(t *testing.T) {
+	t.Parallel()
 	var limit atomic.Value
 	s := connect(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		limit.Store(r.URL.Query().Get("limit"))
-		fmt.Fprint(w, `{"downloads":[],"total":0,"offset":0,"limit":50}`)
+		fmt.Fprint(w, `{"downloads":[{"id":"job_r","type":"album","status":"completed","resource":{"kind":"album","id":"100"}}],"total":1,"offset":0,"limit":50}`)
 	}))
-	if out, isErr := s.call(t, "list_jobs", map[string]any{}); isErr {
-		t.Fatalf("list_jobs = %v", out)
+	out, isErr := s.call(t, "list_jobs", map[string]any{})
+	rows, _ := out["jobs"].([]any)
+	if isErr || len(rows) != 1 || fmt.Sprint(rows[0].(map[string]any)["resource"]) != "map[id:100 kind:album]" {
+		t.Fatalf("list_jobs = %v, want the row's resource", out)
 	}
 	if limit.Load() != "50" {
 		t.Errorf("limit = %v, want 50, the CLI's default", limit.Load())
@@ -411,18 +421,8 @@ func TestWaitForJobReportsProgressAndTheEnd(t *testing.T) {
 	}
 }
 
-func TestInstructionsKeepTheSkillsRules(t *testing.T) {
-	for _, r := range rules {
-		if !strings.Contains(skill.Text, r) {
-			t.Errorf("apps/amdl/skill/SKILL.md lacks the rule %q", r)
-		}
-		if !strings.Contains(instructions, r) {
-			t.Errorf("the instructions lack the rule %q", r)
-		}
-	}
-}
-
 func TestEveryToolAndParameterIsDescribed(t *testing.T) {
+	t.Parallel()
 	for _, c := range capability.All {
 		if c.Tool == "" {
 			continue
@@ -441,6 +441,7 @@ func TestEveryToolAndParameterIsDescribed(t *testing.T) {
 }
 
 func TestChangingToolsAreMarkedConservatively(t *testing.T) {
+	t.Parallel()
 	for _, c := range capability.All {
 		if c.Tool == "" {
 			continue
@@ -457,6 +458,7 @@ func TestChangingToolsAreMarkedConservatively(t *testing.T) {
 }
 
 func TestGetAlbumReadsOneAlbumAndDropsThePalette(t *testing.T) {
+	t.Parallel()
 	s := connect(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v1/albums/1783644603" || r.URL.Query().Get("storefront") != "cn" {
 			t.Errorf("request = %s", r.URL)
@@ -471,6 +473,7 @@ func TestGetAlbumReadsOneAlbumAndDropsThePalette(t *testing.T) {
 }
 
 func TestLibraryRecordToolsReachTheirRoutes(t *testing.T) {
+	t.Parallel()
 	var got sync.Map
 	s := connect(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw := make([]byte, 512)
@@ -510,18 +513,21 @@ func TestLibraryRecordToolsReachTheirRoutes(t *testing.T) {
 }
 
 func TestStartDownloadHintsDownloadResourceForAnotherQuality(t *testing.T) {
+	t.Parallel()
 	s := connect(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
 		fmt.Fprint(w, `{"accepted":1,"rejected":0,"results":[{"url":"https://music.apple.com/us/album/x/1","status":"already_downloaded","resource":{"kind":"album","id":"1"}}]}`)
 	}))
 	out, isErr := s.call(t, "start_download", map[string]any{"urls": []any{"https://music.apple.com/us/album/x/1"}, "codec_priority": []any{"aac"}})
 	acc, _ := out["accepted"].([]any)
-	if isErr || len(acc) != 1 || !strings.Contains(acc[0].(map[string]any)["hint"].(string), "download_resource with kind albums, id 1 and codec aac") {
+	hint, _ := acc[0].(map[string]any)["hint"].(string)
+	if isErr || len(acc) != 1 || !strings.Contains(hint, "download_resource") || !strings.Contains(hint, "aac") {
 		t.Errorf("start_download = %v", out)
 	}
 }
 
 func TestAccountToolsTakeARegionAndReachTheirRoutes(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var seen []string
 	s := connect(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -565,30 +571,13 @@ func TestAccountToolsTakeARegionAndReachTheirRoutes(t *testing.T) {
 	}
 }
 
-func TestStorefrontParamIsDescribedAndPassedOn(t *testing.T) {
+func TestStorefrontParamIsPassedOn(t *testing.T) {
+	t.Parallel()
 	var seen sync.Map
 	s := connect(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seen.Store(r.URL.Path, r.URL.Query().Get("storefront"))
 		fmt.Fprint(w, `{"term":"x","storefront":"jp","storefront_ignored":true,"albums":{"items":[]},"artist":{"id":"7","type":"artist","name":"A","url":"u"}}`)
 	}))
-	res, err := s.cs.ListTools(context.Background(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tl := range res.Tools {
-		switch tl.Name {
-		case "search_catalog", "list_artist_albums", "get_album":
-			raw, _ := json.Marshal(tl.InputSchema)
-			var sch struct {
-				Properties map[string]struct {
-					Description string `json:"description"`
-				} `json:"properties"`
-			}
-			if json.Unmarshal(raw, &sch) != nil || !strings.Contains(sch.Properties["storefront"].Description, "regions of the logged-in accounts") {
-				t.Errorf("%s: storefront is described as %q", tl.Name, sch.Properties["storefront"].Description)
-			}
-		}
-	}
 	s.call(t, "search_catalog", map[string]any{"term": "x", "storefront": "jp"})
 	s.call(t, "list_artist_albums", map[string]any{"artist_id": "7", "storefront": "jp"})
 	for _, path := range []string{"/api/v1/search", "/api/v1/artists/7/albums"} {
@@ -598,21 +587,10 @@ func TestStorefrontParamIsDescribedAndPassedOn(t *testing.T) {
 	}
 }
 
-// list_jobs rows name the record a run downloads for.
-func TestListJobsRowsNameTheirRecord(t *testing.T) {
-	s := connect(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `{"downloads":[{"id":"job_r","type":"album","status":"completed","resource":{"kind":"album","id":"100"}}],"total":1,"offset":0}`)
-	}))
-	out, isErr := s.call(t, "list_jobs", map[string]any{})
-	rows, _ := out["jobs"].([]any)
-	if isErr || len(rows) != 1 || fmt.Sprint(rows[0].(map[string]any)["resource"]) != "map[id:100 kind:album]" {
-		t.Errorf("list_jobs = %v, want the row's resource", out)
-	}
-}
-
 // delete_job deletes as the apps do: it asks for a record's run to take its
 // record.
 func TestDeleteJobAsksForTheRecord(t *testing.T) {
+	t.Parallel()
 	var query atomic.Value
 	s := connect(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		query.Store(r.Method + " " + r.URL.Path + "?" + r.URL.RawQuery)

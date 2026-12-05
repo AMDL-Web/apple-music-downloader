@@ -3,7 +3,6 @@ package db
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -49,6 +48,7 @@ func create9Database(t *testing.T) string {
 }
 
 func TestMigration10BackfillsScopeAndPreservesAllRows(t *testing.T) {
+	t.Parallel()
 	path := create9Database(t)
 	raw, err := sql.Open("sqlite", path)
 	if err != nil {
@@ -173,6 +173,7 @@ func explainPlan(t *testing.T, db *sql.DB, query string, args ...any) string {
 }
 
 func TestMigration10QueryPlansUseIndexes(t *testing.T) {
+	t.Parallel()
 	store, err := Open(":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -256,201 +257,4 @@ func TestMigration10QueryPlansUseIndexes(t *testing.T) {
 			}
 		})
 	}
-}
-
-// TestMigration10ImpactMeasurement seeds a large v9 database (2,000 runs,
-// 20,000 run_items, 100,000 run_events, 1,000 albums, 10,000 apple_library_items)
-// and logs migration build time and before/after query latencies when run with -v.
-func TestMigration10ImpactMeasurement(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping large DB migration timing test in short mode")
-	}
-	path := t.TempDir() + "/large-v9.db"
-	raw, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw.SetMaxOpenConns(1)
-	for _, pragma := range []string{
-		`PRAGMA journal_mode=WAL`,
-		`PRAGMA synchronous=NORMAL`,
-		`PRAGMA cache_size=-8000`,
-	} {
-		if _, err := raw.Exec(pragma); err != nil {
-			t.Fatal(err)
-		}
-	}
-	ctx := context.Background()
-	if err := migrateWith(ctx, raw, 9, migrationEnv{now: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)}); err != nil {
-		t.Fatal(err)
-	}
-
-	tx, err := raw.Begin()
-	if err != nil {
-		t.Fatal(err)
-	}
-	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	runStmt, err := tx.Prepare(`INSERT INTO runs(id,input,type,status,canonical_key,plan,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	itemStmt, err := tx.Prepare(`INSERT INTO run_items(id,job_id,adam_id,kind,idx,status,codec,file_size,duration_ms,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	evStmt, err := tx.Prepare(`INSERT INTO run_events(job_id,item_id,type,created_at) VALUES(?,?,?,?)`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i := range 2000 {
-		ts := formatTime(base.Add(time.Duration(i) * time.Minute))
-		plan := `{"scope":"audio"}`
-		if i%20 == 0 {
-			plan = `{"scope":"lyrics"}`
-		}
-		jid := fmt.Sprintf("job-%04d", i)
-		key := fmt.Sprintf("album:us:%d", i%500)
-		if _, err := runStmt.Exec(jid, "https://music.apple.com/us/album/"+jid, "album", "completed", key, plan, ts, ts); err != nil {
-			t.Fatal(err)
-		}
-		for k := range 10 {
-			iid := fmt.Sprintf("%s-it-%02d", jid, k)
-			if _, err := itemStmt.Exec(iid, jid, fmt.Sprintf("%d", i*10+k), "song", k+1, "completed", "alac", 30_000_000, 210_000, ts, ts); err != nil {
-				t.Fatal(err)
-			}
-		}
-		for e := range 50 {
-			et := "item_progress"
-			if e == 49 {
-				et = "job_finished"
-			}
-			if _, err := evStmt.Exec(jid, "", et, ts); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	_ = runStmt.Close()
-	_ = itemStmt.Close()
-	_ = evStmt.Close()
-
-	albStmt, err := tx.Prepare(`INSERT INTO albums(id,name,state,added_at,updated_at) VALUES(?,?,?,?,?)`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i := range 1000 {
-		ts := formatTime(base.Add(time.Duration(i) * time.Hour))
-		if _, err := albStmt.Exec(fmt.Sprintf("alb-%04d", i), "Album", "complete", ts, ts); err != nil {
-			t.Fatal(err)
-		}
-	}
-	_ = albStmt.Close()
-
-	libStmt, err := tx.Prepare(`INSERT INTO apple_library_items(account_id,kind,item_id,seen_run,updated_at) VALUES(?,?,?,?,?)`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i := range 10000 {
-		seen := "run-cur"
-		if i%100 == 0 {
-			seen = "run-old"
-		}
-		if _, err := libStmt.Exec("acc-1", "songs", fmt.Sprintf("s-%05d", i), seen, formatTime(base)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	_ = libStmt.Close()
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-
-	measure := func(label string, fn func() error) time.Duration {
-		// Warm once, then average 5 iterations.
-		if err := fn(); err != nil {
-			t.Fatalf("%s warmup: %v", label, err)
-		}
-		start := time.Now()
-		for range 5 {
-			if err := fn(); err != nil {
-				t.Fatalf("%s: %v", label, err)
-			}
-		}
-		return time.Since(start) / 5
-	}
-
-	// Measure v9 baselines directly before migrating to v10.
-	v9Stats := measure("v9 statsTotals", func() error {
-		var n int64
-		return raw.QueryRow(`SELECT COUNT(*) FROM run_items i WHERE i.job_id NOT IN (SELECT id FROM runs WHERE plan <> '' AND json_valid(plan) AND json_extract(plan, '$.scope') = 'lyrics')`).Scan(&n)
-	})
-	v9ListJobs := measure("v9 ListJobs", func() error {
-		rows, err := raw.Query(`SELECT id FROM runs j ORDER BY j.created_at DESC, j.rowid ASC LIMIT 50 OFFSET 0`)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-		}
-		return rows.Err()
-	})
-	v9Current := measure("v9 Current canonical_key", func() error {
-		var n int
-		return raw.QueryRow(`SELECT COUNT(*) FROM runs j WHERE j.resource_id IS NOT NULL OR j.canonical_key = '' OR NOT EXISTS (SELECT 1 FROM runs n WHERE n.canonical_key = j.canonical_key AND n.rowid > j.rowid)`).Scan(&n)
-	})
-	v9Milestones := measure("v9 MilestonesAfter", func() error {
-		rows, err := raw.Query(`SELECT id FROM run_events WHERE id > 95000 AND type IN ('job_created','job_finished','job_failed') ORDER BY id ASC LIMIT 50`)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-		}
-		return rows.Err()
-	})
-
-	if err := raw.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	migStart := time.Now()
-	store, err := Open(path)
-	if err != nil {
-		t.Fatalf("migrate v9->v10: %v", err)
-	}
-	migDur := time.Since(migStart)
-	defer store.Close()
-
-	v10Stats := measure("v10 statsTotals", func() error {
-		var n int64
-		return store.db.QueryRow(`SELECT COUNT(*) FROM run_items i WHERE ` + notLyricsItemSQL).Scan(&n)
-	})
-	v10ListJobs := measure("v10 ListJobs", func() error {
-		rows, err := store.db.Query(`SELECT id FROM runs j ORDER BY j.created_at DESC, j.rowid ASC LIMIT 50 OFFSET 0`)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-		}
-		return rows.Err()
-	})
-	v10Current := measure("v10 Current canonical_key", func() error {
-		var n int
-		return store.db.QueryRow(`SELECT COUNT(*) FROM runs j WHERE j.resource_id IS NOT NULL OR j.canonical_key = '' OR NOT EXISTS (SELECT 1 FROM runs n WHERE n.canonical_key = j.canonical_key AND n.rowid > j.rowid)`).Scan(&n)
-	})
-	v10Milestones := measure("v10 MilestonesAfter", func() error {
-		rows, err := store.db.Query(`SELECT id FROM run_events WHERE id > 95000 AND type IN ('job_created','job_finished','job_failed') ORDER BY id ASC LIMIT 50`)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-		}
-		return rows.Err()
-	})
-
-	t.Logf("Migration v9->v10 (2k runs, 20k items, 100k events, 1k albums, 10k lib items): %v", migDur)
-	t.Logf("statsTotals:           v9=%v -> v10=%v", v9Stats, v10Stats)
-	t.Logf("ListJobs (top 50):     v9=%v -> v10=%v", v9ListJobs, v10ListJobs)
-	t.Logf("Current canonical_key: v9=%v -> v10=%v", v9Current, v10Current)
-	t.Logf("MilestonesAfter(95k):  v9=%v -> v10=%v", v9Milestones, v10Milestones)
 }

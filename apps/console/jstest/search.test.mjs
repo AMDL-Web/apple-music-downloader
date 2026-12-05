@@ -6,8 +6,6 @@ import {
   appendPage,
   createSearcher,
   createArtistPages,
-  qualityHints,
-  hitView,
   shownHits,
   allHits,
   hasMore,
@@ -15,7 +13,6 @@ import {
   searchGroup,
   SEARCH_GROUPS,
   nextStop,
-  searchCountLine,
   SEARCH_FIRST,
   SEARCH_MORE,
   SEARCH_MAX_TERM,
@@ -279,45 +276,6 @@ test('an artist that fails to load can be retried', async () => {
   assert.equal(net.calls.length, 2);
 });
 
-test('quality hints name the best lossless format, then Atmos', () => {
-  assert.deepEqual(qualityHints(['atmos', 'hi-res-lossless', 'lossless', 'lossy-stereo', 'spatial']), ['Hi-Res Lossless', 'Dolby Atmos']);
-  assert.deepEqual(qualityHints(['lossless', 'lossy-stereo']), ['Lossless']);
-  assert.deepEqual(qualityHints(['lossy-stereo']), []);
-  assert.deepEqual(qualityHints(undefined), []);
-});
-
-test('a hit row shows what its type has', () => {
-  assert.deepEqual(hitView(song('1', { artist_name: 'Yorushika', album_name: '夏草が邪魔をする', duration_ms: 242913, content_rating: 'explicit', audio_traits: ['lossless'] })), {
-    title: 'Song 1',
-    facts: [
-      { key: 'artist', text: 'Yorushika', auto: true },
-      { key: 'album', text: '夏草が邪魔をする', auto: true },
-      { key: 'length', text: '4:03', auto: false },
-    ],
-    explicit: true,
-    quality: ['Lossless'],
-  });
-  assert.deepEqual(hitView(album('2', { artist_name: 'Taylor Swift', release_date: '2022-10-21', track_count: 20 })).facts.map((f) => f.text), ['Taylor Swift', '2022', '20 tracks']);
-  assert.deepEqual(hitView(album('3', { track_count: 1 })).facts.map((f) => f.text), ['1 track']);
-  // A single's album is named after the song: the meta line leaves it out.
-  assert.deepEqual(hitView({ id: '5', type: 'song', name: 'Show', artist_name: 'Ado', album_name: 'Show' }).facts.map((f) => f.key), ['artist']);
-  assert.deepEqual(hitView({ id: '4', type: 'artist', name: 'Micah', genre: '动画', audio_traits: ['lossless'] }), {
-    title: 'Micah',
-    facts: [{ key: 'genre', text: '动画', auto: true }],
-    explicit: false,
-    quality: [],
-  });
-  assert.deepEqual(hitView({ id: '5', type: 'artist', name: 'X' }).facts, [{ key: 'genre', text: 'Artist', auto: false }]);
-  // A playlist: its curator, no track count (the catalog states none), its qualities.
-  assert.deepEqual(hitView({ id: 'pl.1', type: 'playlist', name: 'Today’s Hits', artist_name: 'Apple Music', audio_traits: ['atmos', 'lossless'] }), {
-    title: 'Today’s Hits',
-    facts: [{ key: 'curator', text: 'Apple Music', auto: true }],
-    explicit: false,
-    quality: ['Lossless', 'Dolby Atmos'],
-  });
-  assert.equal(hitView(null), null);
-});
-
 test('a submitted hit seeds its result row like a link preview', () => {
   assert.deepEqual(hitPreview(album('9', { artist_name: 'Yorushika', artwork_url: 'a/{w}x{h}bb.jpg', track_count: 7, resource: { kind: 'album', id: '9' } })), {
     title: 'Album 9',
@@ -363,28 +321,6 @@ test('the foot under a group alone waits, loads, fails or ends', () => {
   assert.equal(groupFoot({ items: [], next_offset: 6 }, 'error'), 'error');
   assert.equal(groupFoot({ items: [] }, undefined), '');
   assert.equal(groupFoot(undefined, undefined), '');
-});
-
-test('the count line says what was found, or that nothing was', () => {
-  assert.equal(searchCountLine({ term: 'x', status: 'loading' }), 'Searching…');
-  const ready = (data) => ({ term: 'Yorushika', status: 'ready', data });
-  assert.equal(searchCountLine(ready(answer('Yorushika', [song('1'), song('2')]))), '1 album and 2 songs for “Yorushika”');
-  assert.equal(
-    searchCountLine(ready({ songs: { items: [song('1')] }, albums: { items: [album('1'), album('2')] }, artists: { items: [{ id: 'a', type: 'artist' }] } })),
-    '2 albums, 1 song and 1 artist for “Yorushika”',
-  );
-  assert.equal(searchCountLine(ready({ songs: { items: [] }, albums: { items: [] }, artists: { items: [] } })), 'Nothing found for “Yorushika”');
-  assert.equal(searchCountLine({ term: '', status: 'idle' }), '');
-  assert.equal(searchCountLine(null, { status: 'ready', artist: { name: 'Yorushika' }, albums: { items: [album('1'), album('2')], next_offset: 25 } }), 'Yorushika: 2 albums so far');
-  assert.equal(searchCountLine(null, { status: 'loading' }), 'Loading albums…');
-  // Every group counts what it shows; a group alone counts its pages.
-  const albums = Array.from({ length: 31 }, (_, i) => album(String(i)));
-  const read = ready({ songs: { items: [] }, albums: { items: albums, next_offset: 31 }, playlists: { items: [{ id: 'pl.1', type: 'playlist' }] }, artists: { items: [] } });
-  assert.equal(searchCountLine(read), `${SEARCH_FIRST} albums and 1 playlist for “Yorushika”`);
-  assert.equal(searchCountLine(read, null, 'albums'), '31 albums so far for “Yorushika”');
-  assert.equal(searchCountLine(read, null, 'playlists'), '1 playlist for “Yorushika”');
-  assert.equal(searchCountLine(read, null, 'songs'), 'No songs for “Yorushika”');
-  assert.equal(searchCountLine({ term: 'x', status: 'loading' }, null, 'albums'), 'Searching…');
 });
 
 test('the arrow keys move among the hits by where they are drawn', () => {

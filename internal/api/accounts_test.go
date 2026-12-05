@@ -12,6 +12,7 @@ import (
 )
 
 func TestAccountRoutes(t *testing.T) {
+	t.Parallel()
 	fake := &fakeWrapperService{statusResult: wrapper.Status{Ready: true, Listed: true, LoginSupported: true,
 		Instances: []wrapper.Instance{{ID: "us-id", Region: "us", Name: "u@icloud.com"}, {ID: "jp-id", Region: "jp", Name: "j@icloud.com"}}}}
 	tokens := usertoken.NewReading(func(id string) (string, error) { return strings.Repeat("A", 96) + id[:2] + "zz", nil })
@@ -66,6 +67,7 @@ func TestAccountRoutes(t *testing.T) {
 }
 
 func TestAccountTokenRoutes(t *testing.T) {
+	t.Parallel()
 	wrapperTok, given := strings.Repeat("W", 100), strings.Repeat("G", 100)
 	// The wrapper has a token for us-id and none for jp-id.
 	tokens := usertoken.NewReading(func(id string) (string, error) {

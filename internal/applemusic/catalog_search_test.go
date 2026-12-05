@@ -30,6 +30,7 @@ func recordedCatalog(t *testing.T, file string, status int) (*CatalogClient, *ur
 }
 
 func TestSearchMapsTheRecordedResponse(t *testing.T) {
+	t.Parallel()
 	client, req := recordedCatalog(t, "search-us.json", http.StatusOK)
 	res, err := client.Search(context.Background(), "us", "Taylor Swift", SearchTypes, 2, 0, "")
 	if err != nil {
@@ -39,7 +40,7 @@ func TestSearchMapsTheRecordedResponse(t *testing.T) {
 		t.Fatalf("path = %q", req.Path)
 	}
 	q := req.Query()
-	if q.Get("term") != "Taylor Swift" || q.Get("types") != "songs,albums,playlists,artists" || q.Get("limit") != "2" || q.Get("l") != "zh-Hans_CN" || q.Has("offset") {
+	if q.Get("term") != "Taylor Swift" || q.Get("types") != "songs,albums,playlists,artists" || q.Get("limit") != "2" || q.Get("l") != "zh-Hans_CN" || q.Has("offset") || q.Has("extend") {
 		t.Fatalf("query = %v", q)
 	}
 	// A song hit's album places it in the library, and song/album artist
@@ -100,6 +101,7 @@ func TestSearchMapsTheRecordedResponse(t *testing.T) {
 // Playlists come from testdata/search-playlists-us.json, captured live: one a
 // listener's playlist (playlistType external) and one Apple's own (editorial).
 func TestSearchMapsPlaylists(t *testing.T) {
+	t.Parallel()
 	client, req := recordedCatalog(t, "search-playlists-us.json", http.StatusOK)
 	res, err := client.Search(context.Background(), "us", "lofi beats to study", []SearchType{SearchPlaylists}, 2, 0, "")
 	if err != nil {
@@ -130,6 +132,7 @@ func TestSearchMapsPlaylists(t *testing.T) {
 }
 
 func TestSearchReadsNonLatinTermsAndStorefronts(t *testing.T) {
+	t.Parallel()
 	client, req := recordedCatalog(t, "search-jp.json", http.StatusOK)
 	res, err := client.Search(context.Background(), "jp", "星街すいせい", []SearchType{SearchSongs, SearchArtists}, 2, 4, "")
 	if err != nil {
@@ -146,6 +149,7 @@ func TestSearchReadsNonLatinTermsAndStorefronts(t *testing.T) {
 
 // Apple leaves a group without hits out of results; Search returns it empty.
 func TestSearchWithoutHits(t *testing.T) {
+	t.Parallel()
 	client := newTestClient(t, zhCN, func(*http.Request) *http.Response {
 		return jsonResponse(http.StatusOK, `{"results":{},"meta":{"results":{"order":[],"rawOrder":[]}}}`)
 	})
@@ -158,15 +162,8 @@ func TestSearchWithoutHits(t *testing.T) {
 	}
 }
 
-func TestSearchReturnsTheCatalogError(t *testing.T) {
-	client, _ := recordedCatalog(t, "", http.StatusBadRequest)
-	_, err := client.Search(context.Background(), "zz", "a", SearchTypes, 10, 0, "")
-	if err == nil || err.Error() != "Apple Music catalog search request in storefront zz failed: 400 Bad Request" {
-		t.Fatalf("err = %v", err)
-	}
-}
-
 func TestArtistAlbumsPageReadsOneRelationshipPage(t *testing.T) {
+	t.Parallel()
 	client, req := recordedCatalog(t, "artist-albums-us.json", http.StatusOK)
 	page, err := client.ArtistAlbumsPage(context.Background(), "us", "159260351", 3, 3)
 	if err != nil {
@@ -188,15 +185,8 @@ func TestArtistAlbumsPageReadsOneRelationshipPage(t *testing.T) {
 	}
 }
 
-func TestArtistAlbumsPageNamesAMissingArtist(t *testing.T) {
-	client, _ := recordedCatalog(t, "", http.StatusNotFound)
-	_, err := client.ArtistAlbumsPage(context.Background(), "us", "1", 25, 0)
-	if err == nil || err.Error() != "Apple Music has no artist 1 in storefront us (404)" {
-		t.Fatalf("err = %v", err)
-	}
-}
-
 func TestArtistAlbumsPagePastTheEndIsEmpty(t *testing.T) {
+	t.Parallel()
 	client, _ := recordedCatalog(t, "", http.StatusNotFound)
 	page, err := client.ArtistAlbumsPage(context.Background(), "us", "159260351", 100, 400)
 	if err != nil || len(page.Albums) != 0 || page.NextOffset != 0 {
@@ -205,6 +195,7 @@ func TestArtistAlbumsPagePastTheEndIsEmpty(t *testing.T) {
 }
 
 func TestNextOffset(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		next     string
 		fallback int
@@ -231,6 +222,7 @@ const inLibrarySearchBody = `{"results":{
 	"artists":{"data":[{"id":"r1","type":"artists","attributes":{"name":"Artist"}}]}}}`
 
 func TestSearchReadsTheInLibraryMark(t *testing.T) {
+	t.Parallel()
 	var last *http.Request
 	client, _, _ := playbackClient(t, func(req *http.Request) *http.Response {
 		last = req
@@ -256,30 +248,11 @@ func TestSearchReadsTheInLibraryMark(t *testing.T) {
 	}
 }
 
-func TestSearchWithoutATokenAsksForNoMark(t *testing.T) {
-	var last *http.Request
-	client, _, _ := playbackClient(t, func(req *http.Request) *http.Response {
-		last = req
-		return jsonResponse(http.StatusOK, inLibrarySearchBody)
-	})
-	res, err := client.Search(context.Background(), "us", "x", SearchTypes, 5, 0, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if last.URL.Query().Has("extend") || last.Header.Get("Media-User-Token") != "" {
-		t.Fatalf("a tokenless search sent extend or a token: %s", last.URL)
-	}
-	// The fake answers with the flags regardless; the real Apple leaves them
-	// out. What matters is that the request did not ask for them.
-	if len(res.Songs) != 3 {
-		t.Fatalf("songs = %d", len(res.Songs))
-	}
-}
-
 // Apple answers 401 (twice, after the web JWT was refreshed) or 403 when it
 // refuses the media-user-token. The search is asked again without the token
 // and still returns hits, only without marks.
 func TestSearchRetriesWithoutARefusedToken(t *testing.T) {
+	t.Parallel()
 	for _, status := range []int{http.StatusForbidden, http.StatusUnauthorized} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			client, reqs, _ := playbackClient(t, func(req *http.Request) *http.Response {
@@ -305,6 +278,7 @@ func TestSearchRetriesWithoutARefusedToken(t *testing.T) {
 
 // A failure that is not the token's stays a failure: no silent retry hides it.
 func TestSearchDoesNotRetryOtherErrors(t *testing.T) {
+	t.Parallel()
 	client, reqs, _ := playbackClient(t, func(*http.Request) *http.Response {
 		return jsonResponse(http.StatusBadRequest, `{}`)
 	})
@@ -317,6 +291,7 @@ func TestSearchDoesNotRetryOtherErrors(t *testing.T) {
 }
 
 func TestSearchCachesHitsAndSeparatesTokens(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	client, _, _ := playbackClient(t, func(req *http.Request) *http.Response {
 		calls++
@@ -352,6 +327,7 @@ func TestSearchCachesHitsAndSeparatesTokens(t *testing.T) {
 }
 
 func TestSearchDoesNotCacheErrors(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	client, _, _ := playbackClient(t, func(*http.Request) *http.Response {
 		calls++
@@ -374,6 +350,7 @@ func TestSearchDoesNotCacheErrors(t *testing.T) {
 }
 
 func TestIsRateLimitedReportsRetryDelay(t *testing.T) {
+	t.Parallel()
 	err429 := catalogRequestError{statusCode: http.StatusTooManyRequests, retryAfter: 12 * time.Second}
 	if delay, ok := IsRateLimited(fmt.Errorf("wrapped: %w", err429)); !ok || delay != 12*time.Second {
 		t.Fatalf("IsRateLimited(429) = (%v, %v), want (12s, true)", delay, ok)

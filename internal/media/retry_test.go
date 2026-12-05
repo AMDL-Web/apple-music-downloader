@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
 func TestRetryValueRetriesThenSucceeds(t *testing.T) {
+	t.Parallel()
 	wantErr := errors.New("temporary")
 	var failures []retryFailure
 	got, attempts, err := retryValue(context.Background(), 3, func(int) time.Duration { return 0 }, func(attempt int) (string, error) {
@@ -27,6 +29,7 @@ func TestRetryValueRetriesThenSucceeds(t *testing.T) {
 }
 
 func TestRetryValueReportsExhaustion(t *testing.T) {
+	t.Parallel()
 	wantErr := errors.New("permanent")
 	var last retryFailure
 	_, attempts, err := retryValue(context.Background(), 3, func(int) time.Duration { return 0 }, func(int) (struct{}, error) {
@@ -43,6 +46,7 @@ func TestRetryValueReportsExhaustion(t *testing.T) {
 }
 
 func TestRetryValueStopsOnNonRetryableError(t *testing.T) {
+	t.Parallel()
 	wantErr := codecNotFoundError{Codec: "alac"}
 	var calls int
 	var last retryFailure
@@ -66,23 +70,27 @@ func (e retryHintError) Error() string             { return "retry later" }
 func (e retryHintError) RetryDelay() time.Duration { return e.delay }
 
 func TestRetryValueHonorsLongerDelayHint(t *testing.T) {
-	want := 25 * time.Millisecond
-	started := time.Now()
-	_, attempts, err := retryValue(context.Background(), 2, func(int) time.Duration { return 0 }, func(attempt int) (struct{}, error) {
-		if attempt == 1 {
-			return struct{}{}, retryHintError{delay: want}
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		want := 25 * time.Millisecond
+		started := time.Now()
+		_, attempts, err := retryValue(context.Background(), 2, func(int) time.Duration { return 0 }, func(attempt int) (struct{}, error) {
+			if attempt == 1 {
+				return struct{}{}, retryHintError{delay: want}
+			}
+			return struct{}{}, nil
+		}, nil)
+		if err != nil || attempts != 2 {
+			t.Fatalf("attempts=%d err=%v", attempts, err)
 		}
-		return struct{}{}, nil
-	}, nil)
-	if err != nil || attempts != 2 {
-		t.Fatalf("attempts=%d err=%v", attempts, err)
-	}
-	if elapsed := time.Since(started); elapsed < want {
-		t.Fatalf("retry elapsed %s, want at least %s", elapsed, want)
-	}
+		if elapsed := time.Since(started); elapsed < want {
+			t.Fatalf("retry elapsed %s, want at least %s", elapsed, want)
+		}
+	})
 }
 
 func TestRetryBackoffAddsBoundedJitter(t *testing.T) {
+	t.Parallel()
 	for attempt, base := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 8 * time.Second} {
 		got := retryBackoff(attempt + 1)
 		if got < base || got > base+base/2 {

@@ -11,6 +11,7 @@ import (
 // fades the other screen's light without darkening it, as a fade on screen
 // does, and ends exactly on either side.
 func TestTheMixedLightKeepsItsHue(t *testing.T) {
+	t.Parallel()
 	pink := ui.RGBA(240, 80, 160, 0.6)
 	half := premix(ui.Transparent, pink, 0.5)
 	if half.R != pink.R || half.G != pink.G || half.B != pink.B {
@@ -32,18 +33,20 @@ func TestTheMixedLightKeepsItsHue(t *testing.T) {
 // and down the light under it, on a dark ground, no level holds for more
 // than a few pixels, as levels quantized without a dither hold for tens.
 func TestTheLightShowsNoSteps(t *testing.T) {
+	t.Parallel()
 	bg := ui.Hex("#3a4a8c")
-	b := Backdrop{Ground: ui.Hex("#111219"), Light: bg, Deep: bg.Mix(ui.Hex("#05081f"), 0.65), Strength: 0.55, Height: 420}
+	b := Backdrop{Ground: ui.Hex("#111219"), Light: bg, Deep: bg.Mix(ui.Hex("#05081f"), 0.65), Strength: 0.55, Height: 140}
 	tt := ui.NewTester(func(c *ui.Context) {
 		ui.Box(c).Fill().Background(b.Ground).Children(func() { b.Show(c) })
-	}, 900, 420)
-	tt.Advance(time.Second)
+	}, 360, 140)
+	tt.SetScale(1)
+	tt.Frame()
 	img := tt.Image()
 	for _, line := range []struct {
 		name           string
 		x0, y0, dx, dy int
 		n              int
-	}{{"across the deep disc's edge", 300, 40, 1, 0, 580}, {"down the light", 880, 20, 0, 1, 380}} {
+	}{{"across the deep disc's edge", 10, 40, 1, 0, 240}, {"down the light", 340, 10, 0, 1, 120}} {
 		for ch := range 3 {
 			longest, run, prev := 0, 0, -1
 			for i := range line.n {
@@ -68,25 +71,26 @@ func TestTheLightShowsNoSteps(t *testing.T) {
 // the flight-to-rest boundary without jumping, and resets cleanly when a Back
 // flight lands back on the From screen.
 func TestBackdropEasesMidFlightPaletteArrivalAndContinuesAtRest(t *testing.T) {
+	t.Parallel()
 	ground := ui.Hex("#f5f5f7")
 	pal := ui.Hex("#c85a98")
-	plain := Backdrop{Ground: ground, Strength: 0.28, Height: 420}
-	lit := Backdrop{Ground: ground, Light: pal, Deep: pal.Mix(ui.Hex("#05081f"), 0.65), Strength: 0.28, Height: 420}
+	plain := Backdrop{Ground: ground, Strength: 0.28, Height: 60}
+	lit := Backdrop{Ground: ground, Light: pal, Deep: pal.Mix(ui.Hex("#05081f"), 0.65), Strength: 0.28, Height: 60}
 
 	cur := plain
 	cur.From, cur.Mix = &plain, 0.96
 
 	tt := ui.NewTester(func(c *ui.Context) {
 		ui.Box(c).Fill().Background(ground).Children(func() { cur.Show(c) })
-	}, 320, 160)
+	}, 80, 60)
 	tt.SetScale(1)
 	tt.Frame()
 	tt.Advance(32 * time.Millisecond)
 
 	sample := func() uint8 {
 		img := tt.Image()
-		// Center of the light disc where the tint is strongest (x=190, y=50).
-		return img.RGBAAt(190, 50).G
+		// Inside the light disc where the tint is strong (x=40, y=30).
+		return img.RGBAAt(40, 30).G
 	}
 	plainG := sample()
 
@@ -100,9 +104,9 @@ func TestBackdropEasesMidFlightPaletteArrivalAndContinuesAtRest(t *testing.T) {
 	// Advance 64ms still in-flight, then land at rest (From = nil) while the
 	// ease is still in progress: color must progress smoothly without jumping.
 	cur.Flat = true
-	tt.Advance(32 * time.Millisecond)
+	tt.Advance(48 * time.Millisecond)
 	cur.Flat = false
-	tt.Advance(32 * time.Millisecond)
+	tt.Advance(16 * time.Millisecond)
 	inFlightMidG := sample()
 
 	cur = lit // From == nil: landed at rest

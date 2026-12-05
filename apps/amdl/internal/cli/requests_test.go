@@ -56,9 +56,12 @@ func recordingServer(t *testing.T, answer string) (*httptest.Server, func() []st
 func TestCommandsSendTheirRequests(t *testing.T) {
 	const pending = `{"accepted":1,"rejected":0,"results":[{"url":"https://music.apple.com/us/artist/x/1","status":"pending"}]}`
 	for _, c := range []struct {
-		args   []string
-		answer string
-		want   []string
+		args    []string
+		answer  string
+		want    []string
+		code    int
+		errCode string
+		stderr  string
 	}{
 		{args: []string{"search", "igor tyler", "--types", "albums", "--limit", "3"},
 			want: []string{"GET /api/v1/search?limit=3&term=igor+tyler&types=albums"}},
@@ -112,8 +115,8 @@ func TestCommandsSendTheirRequests(t *testing.T) {
 		{args: []string{"accounts", "set", "jp", "--library-sync", "maybe"}},
 		{args: []string{"accounts", "set"}},
 		{args: []string{"accounts", "set", "jp", "--default", "--position", "2"}},
-		{args: []string{"accounts", "delete", "kr", "--yes"}},
-		{args: []string{"accounts", "delete", "fr", "--yes"}},
+		{args: []string{"accounts", "delete", "kr", "--yes"}, code: exitInput, stderr: "c3 (kr), d4 (kr)"},
+		{args: []string{"accounts", "delete", "fr", "--yes"}, code: exitNotFound, errCode: "account_not_found"},
 		{args: []string{"accounts", "delete", "jp"}},
 		{args: []string{"jobs", "delete", "job_x"}},
 		{args: []string{"jobs", "delete", "job_x", "--dry-run"}},
@@ -123,6 +126,15 @@ func TestCommandsSendTheirRequests(t *testing.T) {
 			r := run(t, srv, "", c.args...)
 			if refused := len(c.want) == 0 && !strings.Contains(strings.Join(c.args, " "), "--dry-run"); refused == (r.code == 0) {
 				t.Errorf("exit %d, stderr %s", r.code, r.stderr)
+			}
+			if c.code != 0 && r.code != c.code {
+				t.Errorf("exit %d, want %d (stderr %s)", r.code, c.code, r.stderr)
+			}
+			if c.errCode != "" && errorCode(t, r.stderr) != c.errCode {
+				t.Errorf("errorCode = %q, want %q", errorCode(t, r.stderr), c.errCode)
+			}
+			if c.stderr != "" && !strings.Contains(r.stderr, c.stderr) {
+				t.Errorf("stderr %q lacks %q", r.stderr, c.stderr)
 			}
 			if got := seen(); strings.Join(got, "\n") != strings.Join(c.want, "\n") {
 				t.Errorf("requests\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(c.want, "\n"))

@@ -11,6 +11,7 @@ import (
 // pin the parts of the format a download depends on.
 
 func TestParseAttrs(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name, in string
 		want     map[string]string
@@ -34,6 +35,7 @@ func TestParseAttrs(t *testing.T) {
 }
 
 func TestAbsURL(t *testing.T) {
+	t.Parallel()
 	const base = "https://aod.itunes.apple.com/itunes-assets/HLS/master.m3u8?a=1"
 	tests := []struct{ name, base, ref, want string }{
 		{"absolute ref kept", base, "https://other.example/m.m3u8", "https://other.example/m.m3u8"},
@@ -53,6 +55,7 @@ func TestAbsURL(t *testing.T) {
 }
 
 func TestParseMaster(t *testing.T) {
+	t.Parallel()
 	const base = "https://cdn.example/hls/master.m3u8"
 	tests := []struct {
 		name string
@@ -108,6 +111,7 @@ aac64.m3u8
 }
 
 func TestParseMedia(t *testing.T) {
+	t.Parallel()
 	const base = "https://cdn.example/hls/alac/media.m3u8"
 	const skd = "skd://itunes.apple.com/P000000000/s1/e1/"
 	tests := []struct {
@@ -177,6 +181,7 @@ func TestParseMedia(t *testing.T) {
 // Each codec picks only its own group IDs: the stereo AAC pattern must not
 // take the binaural or downmix groups that share its prefix.
 func TestSelectVariantMatchesTheCodecsGroups(t *testing.T) {
+	t.Parallel()
 	variants := []variant{
 		{Audio: "audio-alac-stereo-44100-16", Bandwidth: 1_000_000},
 		{Audio: "audio-stereo-256", Bandwidth: 256_000},
@@ -205,6 +210,7 @@ func TestSelectVariantMatchesTheCodecsGroups(t *testing.T) {
 }
 
 func TestSelectVariantAppliesDownloadConstraintsAndBandwidthOrder(t *testing.T) {
+	t.Parallel()
 	variants := []variant{
 		{Audio: "audio-alac-stereo-96000-16", Bandwidth: 4_000_000, SampleRate: 96_000, BitDepth: 16},
 		{Audio: "audio-alac-stereo-48000-24", Bandwidth: 5_000_000, SampleRate: 48_000, BitDepth: 24},

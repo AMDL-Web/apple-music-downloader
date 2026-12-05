@@ -14,7 +14,6 @@ import (
 
 	"amdl/internal/buildinfo"
 	"amdl/internal/config"
-	"amdl/internal/db"
 	"amdl/internal/events"
 	"amdl/internal/jobs"
 	"amdl/internal/logging"
@@ -22,11 +21,8 @@ import (
 )
 
 func TestSystemInfo(t *testing.T) {
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
+	t.Parallel()
+	store := openStore(t)
 	cfg := config.Default()
 	cfg.Simulate.Enabled = true
 	cfg.Catalog.MotionArtworkEnabled = false
@@ -155,39 +151,26 @@ func TestSystemInfo(t *testing.T) {
 	}
 }
 
-// A pool size <= 0 runs as 1 (limits.NewSemaphore), so /system reports 1;
+// A pool size or request limit <= 0 runs as 1, so /system reports 1 for both;
 // the decrypt and wrapper pools are fixed sizes.
-func TestSystemInfoReportsEffectivePoolSizes(t *testing.T) {
-	server := newServer(t, Deps{})
+func TestSystemInfoReportsEffectivePoolAndRequestLimits(t *testing.T) {
+	t.Parallel()
 	cfg := config.Default()
 	cfg.Download.MaxParallelDownloads = 0
-	server.cfg = config.NewStore(cfg)
-	rec := requestJSON(t, server.Routes(), http.MethodGet, "/api/v1/system", "")
-	var body struct {
-		Pools map[string]int `json:"pools"`
-	}
-	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil {
-		t.Fatalf("status %d, body %s", rec.Code, rec.Body.String())
-	}
-	if want := map[string]int{"downloads": 1, "decrypts": config.MaxParallelDecrypts, "wrapper_requests": config.MaxParallelWrapperRequests}; !equalCounts(body.Pools, want) {
-		t.Fatalf("pools = %v, want %v", body.Pools, want)
-	}
-}
-
-// A request limit <= 0 runs as 1, so startup.max_parallel_requests reports 1.
-func TestSystemInfoStartupReportsEffectiveRequestLimit(t *testing.T) {
-	server := newServer(t, Deps{})
-	cfg := config.Default()
 	cfg.Catalog.MaxParallelRequests = 0
-	server.cfg = config.NewStore(cfg)
+	server := newServer(t, Deps{Config: config.NewStore(cfg)})
 	rec := requestJSON(t, server.Routes(), http.MethodGet, "/api/v1/system", "")
 	var body struct {
+		Pools   map[string]int `json:"pools"`
 		Startup struct {
 			MaxParallelRequests int `json:"max_parallel_requests"`
 		} `json:"startup"`
 	}
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil {
 		t.Fatalf("status %d, body %s", rec.Code, rec.Body.String())
+	}
+	if want := map[string]int{"downloads": 1, "decrypts": config.MaxParallelDecrypts, "wrapper_requests": config.MaxParallelWrapperRequests}; !equalCounts(body.Pools, want) {
+		t.Fatalf("pools = %v, want %v", body.Pools, want)
 	}
 	if body.Startup.MaxParallelRequests != 1 {
 		t.Fatalf("max_parallel_requests = %d, want 1", body.Startup.MaxParallelRequests)
@@ -209,6 +192,7 @@ func equalCounts(got, want map[string]int) bool {
 // With logging.buffer_size 0 the log store keeps no history, so both log
 // routes report the feature as unavailable instead of an always-empty page.
 func TestLogRoutesWithoutRetention(t *testing.T) {
+	t.Parallel()
 	cfg := config.Default()
 	cfg.Logging.Console = false
 	cfg.Logging.BufferSize = 0
@@ -229,6 +213,7 @@ func TestLogRoutesWithoutRetention(t *testing.T) {
 // default_storefront is the one a request that names none uses: the default
 // account's region once one is known, the config key before.
 func TestSystemInfoStorefrontFollowsTheDefaultAccount(t *testing.T) {
+	t.Parallel()
 	cfg := config.Default()
 	cfg.Catalog.DefaultStorefront = "jp"
 	tokens := usertoken.New()

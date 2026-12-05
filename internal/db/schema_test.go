@@ -25,6 +25,7 @@ func legacySQL(t *testing.T, name string) string {
 }
 
 func TestOpenMigratesExistingSchemaWithoutArtworkColumns(t *testing.T) {
+	t.Parallel()
 	path := createRawDatabase(t, legacySQL(t, "legacy_no_artwork.sql"))
 
 	// Open must add the artwork_url columns without touching existing rows,
@@ -131,6 +132,7 @@ func TestOpenMigratesExistingSchemaWithoutArtworkColumns(t *testing.T) {
 }
 
 func TestNormalizeTimestampColumnsOnOpen(t *testing.T) {
+	t.Parallel()
 	path := createRawDatabase(t, legacySQL(t, "legacy_variable_timestamps.sql"))
 
 	store, err := Open(path)
@@ -175,6 +177,7 @@ func TestNormalizeTimestampColumnsOnOpen(t *testing.T) {
 }
 
 func TestOpenMigratesLegacyItemProgress(t *testing.T) {
+	t.Parallel()
 	path := createRawDatabase(t, legacySQL(t, "legacy_item_progress.sql"))
 	legacy, err := sql.Open("sqlite", path)
 	if err != nil {

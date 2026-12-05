@@ -70,8 +70,8 @@ func viewOf(h wrapperhost.Home) managedView {
 }
 
 // nativeHost reports whether this machine can run the wrapper's manager
-// without QEMU; tests replace it.
-var nativeHost = func() bool { return wrapperhost.NativeHost(runtime.GOOS, runtime.GOARCH) }
+// without QEMU.
+func nativeHost() bool { return wrapperhost.NativeHost(runtime.GOOS, runtime.GOARCH) }
 
 func exists(p string) bool {
 	_, err := os.Stat(p)

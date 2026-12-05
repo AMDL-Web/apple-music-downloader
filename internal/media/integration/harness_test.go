@@ -14,7 +14,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -24,6 +23,7 @@ import (
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/db"
+	"amdl/internal/db/dbtest"
 	"amdl/internal/domain"
 	"amdl/internal/events"
 	"amdl/internal/jobs"
@@ -230,11 +230,7 @@ type harness struct {
 func newHarness(t *testing.T, cfg config.Config, store *db.Store, catalog *catalog, tokens *usertoken.Provider) *harness {
 	t.Helper()
 	if store == nil {
-		var err error
-		if store, err = db.OpenWith(filepath.Join(t.TempDir(), "amdl.db"), db.Options{DownloadsDir: cfg.Download.DownloadsDir}); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { store.Close() })
+		store = dbtest.OpenWith(t, db.Options{DownloadsDir: cfg.Download.DownloadsDir})
 	}
 	logger := slog.New(slog.NewTextHandler(testLogWriter{t}, nil))
 	d := media.NewDownloaderFrom(config.NewStore(cfg), tokens, catalog, nil, nil, logger)

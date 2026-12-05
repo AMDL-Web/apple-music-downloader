@@ -14,6 +14,7 @@ import (
 )
 
 func TestSongsBatchChunksAt64AndPopulatesCache(t *testing.T) {
+	t.Parallel()
 	var requests []int
 	var mu sync.Mutex
 	client := newTestClient(t, enUS, func(req *http.Request) *http.Response {
@@ -79,6 +80,7 @@ func TestSongsBatchChunksAt64AndPopulatesCache(t *testing.T) {
 }
 
 func TestAlbumsBatchChunksAt12AndPagesTracks(t *testing.T) {
+	t.Parallel()
 	var batchSizes []int
 	var pagedTracks int
 	var mu sync.Mutex
@@ -151,6 +153,7 @@ func TestAlbumsBatchChunksAt12AndPagesTracks(t *testing.T) {
 }
 
 func TestCatalogCacheSingleflightWaiterIsolationAndEviction(t *testing.T) {
+	t.Parallel()
 	now := time.Unix(1_700_000_000, 0)
 	cache := newCatalogCacheWithLimit(1500)
 	cache.now = func() time.Time { return now }
@@ -238,6 +241,7 @@ func TestCatalogCacheSingleflightWaiterIsolationAndEviction(t *testing.T) {
 }
 
 func TestAccountStorefrontCoalescesConcurrentMisses(t *testing.T) {
+	t.Parallel()
 	started := make(chan struct{})
 	release := make(chan struct{})
 	var calls atomic.Int32
@@ -281,6 +285,7 @@ func TestAccountStorefrontCoalescesConcurrentMisses(t *testing.T) {
 }
 
 func TestSongLyricsWithHintSkipsSyllableForPlainOnly(t *testing.T) {
+	t.Parallel()
 	var paths []string
 	client, _, _ := playbackClient(t, func(req *http.Request) *http.Response {
 		paths = append(paths, req.URL.Path)
@@ -297,6 +302,7 @@ func TestSongLyricsWithHintSkipsSyllableForPlainOnly(t *testing.T) {
 }
 
 func TestLibraryAlbumsCatalogURLsBatchesAndHandlesMissing(t *testing.T) {
+	t.Parallel()
 	var queries []string
 	client := newTestClient(t, libraryConfig, func(req *http.Request) *http.Response {
 		if req.URL.Path != "/v1/me/library/albums" {

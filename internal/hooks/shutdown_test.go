@@ -31,6 +31,7 @@ func (hangingRunner) Run(ctx context.Context, _ Entry, _ Payload) error {
 // A failing hook is retried after retryDelay each time, up to max_attempts,
 // and then records hook_failed.
 func TestDispatchRetriesAfterTheRetryDelay(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		runner := &failingRunner{}
 		collector := newEventCollector(2) // hook_started + hook_failed
@@ -59,6 +60,7 @@ func TestDispatchRetriesAfterTheRetryDelay(t *testing.T) {
 // Shutdown stops a failing hook from retrying instead of waiting out every
 // remaining attempt, and the hook still records its failure.
 func TestShutdownStopsRetries(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		runner := &failingRunner{}
 		collector := newEventCollector(2) // hook_started + hook_failed
@@ -91,6 +93,7 @@ func TestShutdownStopsRetries(t *testing.T) {
 // hook_failed, so a later Wait returns at once instead of after the hook's
 // own timeout.
 func TestShutdownDeadlineAbortsRunningAttempts(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		collector := newEventCollector(2) // hook_started + hook_failed
 		d := NewDispatcher(Config{Enabled: true, Entries: []Entry{
@@ -121,6 +124,7 @@ func TestShutdownDeadlineAbortsRunningAttempts(t *testing.T) {
 // A recorder failure is logged, and the execution still finishes so Pending
 // drops and Shutdown returns.
 func TestRecorderFailureDoesNotWedgeExecution(t *testing.T) {
+	t.Parallel()
 	runner := &recordingRunner{}
 	const runnerType = "recorder-failure-test"
 

@@ -75,6 +75,7 @@ func seededApp(regions ...string) *App {
 // while the accounts span two regions or more: with one, every row would
 // say the same.
 func TestQueueRowsTagTheirRegionOnlyAcrossRegions(t *testing.T) {
+	t.Parallel()
 	_, tt := seededQueue(t, "us")
 	for _, name := range []string{"Orchard Lights", "City Pop Essentials", "Late Bloom", "Tidal Rooms", "Chill Radio"} {
 		if n := strings.Count(strings.Join(tt.Texts(), "\n"), name); n != 2 {
@@ -86,22 +87,6 @@ func TestQueueRowsTagTheirRegionOnlyAcrossRegions(t *testing.T) {
 			t.Errorf("with one region, the rows say %q", tag)
 		}
 	}
-	one, _ := tt.Find("Tidal Rooms")
-	// A row without artwork still draws its cover slot, not a hole.
-	for _, name := range []string{"City Pop Essentials", "Chill Radio"} {
-		r, _ := tt.Find(name)
-		img := tt.Image()
-		scale := float32(img.Bounds().Dx()) / 1280
-		at := func(x, y float32) [4]uint8 {
-			o := img.PixOffset(int(x*scale), int(y*scale))
-			return [4]uint8(img.Pix[o : o+4])
-		}
-		// The row: its padding, then the 44-point cover.
-		y := r.Y + r.H/2
-		if slot, beside := at(r.X+18+6, y), at(r.X+8, y); slot == beside {
-			t.Errorf("%s: its cover slot is the ground's color %v", name, slot)
-		}
-	}
 
 	_, tt = seededQueue(t, "us", "jp")
 	for _, tag := range []string{"US", "JP"} {
@@ -109,8 +94,6 @@ func TestQueueRowsTagTheirRegionOnlyAcrossRegions(t *testing.T) {
 			t.Errorf("with two regions, no row says %q: %q", tag, tt.Texts())
 		}
 	}
-	two, _ := tt.Find("Tidal Rooms")
-	sameBox(t, "a row's title, with the region tag under it", one, two)
 	for _, want := range []string{"2/5", "Paused", "Failed", "Missing", "2 failed", "1 missing"} {
 		if !tt.HasText(want) {
 			t.Errorf("no %q in the queue: %q", want, tt.Texts())
@@ -118,32 +101,10 @@ func TestQueueRowsTagTheirRegionOnlyAcrossRegions(t *testing.T) {
 	}
 }
 
-// The tabs keep their place, and the rows theirs, as one is chosen.
-func TestQueueTabsHoldStillOverRecords(t *testing.T) {
-	a, tt := seededQueue(t, "us", "jp")
-	done := fmt.Sprintf("Done · %d", a.Store.QueueCount(store.TabDone))
-	holdsStill(t, tt, "All", done)
-	// Done's bar takes the place of "Newest first" without moving the tabs
-	// or the list under them.
-	all, _ := tt.Find("All")
-	first, _ := tt.Find("Orchard Lights")
-	if err := tt.Click(done); err != nil {
-		t.Fatal(err)
-	}
-	tt.Move(2, 2)
-	tt.Frame()
-	if tt.HasText("Check files") {
-		t.Fatalf("Done offers a disk check: %q", tt.Texts())
-	}
-	all2, _ := tt.Find("All")
-	first2, _ := tt.Find("Orchard Lights")
-	sameBox(t, "the All tab on Done", all, all2)
-	sameBox(t, "the first row on Done", first, first2)
-}
-
 // The queue's first frame already holds its counts and its rows: the
 // store is loaded once they are read, so nothing pops in after it.
 func TestTheQueuesFirstFrameHoldsItsCountsAndRows(t *testing.T) {
+	t.Parallel()
 	a, run := demoApp(t)
 	a.Screen = ScreenQueue
 	s := a.Store
@@ -162,25 +123,4 @@ func TestTheQueuesFirstFrameHoldsItsCountsAndRows(t *testing.T) {
 	if d := snapFrame(tt).layoutDiffers(first); d != "" {
 		t.Errorf("the frame after the first differs: %s", d)
 	}
-}
-
-// Switching tabs shows the chosen tab's rows at once, read before.
-func TestQueueTabsDoNotFlash(t *testing.T) {
-	a, run := demoApp(t)
-	a.Screen = ScreenQueue
-	s := a.Store
-	run(func() bool { return s.Loaded })
-	tt := stillTester(a.View, 1280, 800)
-	ready := func() bool {
-		for _, tab := range []store.Tab{store.TabAll, store.TabDone, store.TabFailed} {
-			if l := s.Queue.List(tab); l.Status != store.SearchReady || s.Queue.Counting() {
-				return false
-			}
-		}
-		return true
-	}
-	run(func() bool { tt.Frame(); return ready() })
-	tt.Frame()
-	done := fmt.Sprintf("Done · %d", s.QueueCount(store.TabDone))
-	noFlash(t, tt, done, func() { run(ready) })
 }

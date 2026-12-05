@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"path/filepath"
 	"testing"
 
 	"amdl/internal/db"
@@ -13,10 +12,8 @@ import (
 )
 
 func TestHealthEndpoint(t *testing.T) {
-	closed, err := db.Open(filepath.Join(t.TempDir(), "closed.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	t.Parallel()
+	closed := openStore(t)
 	if err := closed.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -62,6 +59,9 @@ func qualitySlots(first media.QualityOption) []media.QualityOption {
 }
 
 func TestQualityEndpointReturnsTracks(t *testing.T) {
+	t.Parallel()
+	fake := &fakeQualityService{}
+	routes := newServer(t, Deps{Quality: fake}).Routes()
 	for _, tc := range []struct {
 		name, input, typ, adamID string
 		song                     media.QualitySong
@@ -83,10 +83,9 @@ func TestQualityEndpointReturnsTracks(t *testing.T) {
 				Input: tc.input, Storefront: "cn", Type: tc.typ, AdamID: tc.adamID,
 				Tracks: []media.QualityTrack{{Song: tc.song, Qualities: qualitySlots(tc.first)}},
 			}
-			fake := &fakeQualityService{result: want}
-			server := newServer(t, Deps{Quality: fake})
+			fake.result = want
 			// The URL is trimmed before it reaches the service.
-			recorder := requestJSON(t, server.Routes(), http.MethodPost, "/api/v1/quality", `{"url":" `+tc.input+` "}`)
+			recorder := requestJSON(t, routes, http.MethodPost, "/api/v1/quality", `{"url":" `+tc.input+` "}`)
 			if recorder.Code != http.StatusOK {
 				t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
 			}
@@ -105,7 +104,10 @@ func TestQualityEndpointReturnsTracks(t *testing.T) {
 }
 
 func TestQualityEndpointErrors(t *testing.T) {
+	t.Parallel()
 	const body = `{"url":"https://music.apple.com/us/album/x/1"}`
+	fake := &fakeQualityService{}
+	routes := newServer(t, Deps{Quality: fake}).Routes()
 	for _, tc := range []struct {
 		name   string
 		body   string
@@ -118,8 +120,8 @@ func TestQualityEndpointErrors(t *testing.T) {
 		{"not in the catalog", body, fmt.Errorf("resolve album: %w", notFoundError{}), http.StatusNotFound, CodeCatalogNotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			server := newServer(t, Deps{Quality: &fakeQualityService{err: tc.err}})
-			assertErrorCode(t, requestJSON(t, server.Routes(), http.MethodPost, "/api/v1/quality", tc.body), tc.status, tc.code)
+			fake.err = tc.err
+			assertErrorCode(t, requestJSON(t, routes, http.MethodPost, "/api/v1/quality", tc.body), tc.status, tc.code)
 		})
 	}
 }

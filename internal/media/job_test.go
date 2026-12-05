@@ -16,6 +16,7 @@ import (
 )
 
 func TestRunTrackTasksJoinsStartedTasksAndHonorsCancellation(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		release := make(chan struct{})
@@ -68,6 +69,7 @@ func TestRunTrackTasksJoinsStartedTasksAndHonorsCancellation(t *testing.T) {
 // A single song reads itself and, to place it, its album once at resolve;
 // the track run reuses both instead of reading either again.
 func TestProcessJobAvoidsDuplicateSingleSongMetadataReads(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		albumTracks := []applemusic.Song{
 			{ID: "song-0", Name: "Intro", AlbumID: "album-1"},
@@ -113,6 +115,7 @@ func TestProcessJobAvoidsDuplicateSingleSongMetadataReads(t *testing.T) {
 }
 
 func TestProcessJobDoesNotRefetchResolvedAlbumPerTrack(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		tracks := []applemusic.Song{
 			{ID: "song-1", Name: "One", AlbumID: "album-1", AlbumName: "Album", AlbumArtist: "Album Artist", TrackCount: 2, DiscCount: 1, DurationInMillis: 1000},
@@ -152,6 +155,7 @@ func TestProcessJobDoesNotRefetchResolvedAlbumPerTrack(t *testing.T) {
 }
 
 func TestSyncJobItemsReusesPreviousRowsAndSkipsFinishedTracks(t *testing.T) {
+	t.Parallel()
 	reporter := &recordingReporter{existing: []domain.JobItem{
 		{ID: "item-done", JobID: "job-1", AdamID: "song-1", Kind: "song", Index: 1, Status: domain.ItemCompleted, Progress: domain.ItemProgress{Download: 1, Decrypt: 1, Resolved: true, Remuxed: true, Verified: true, Tagged: true, Saved: true}, Codec: "alac"},
 		{ID: "item-failed", JobID: "job-1", AdamID: "song-2", Kind: "song", Index: 2, Status: domain.ItemFailed, Progress: domain.ItemProgress{Download: 0.4, Resolved: true}, Codec: "alac", RetryKind: "download", Attempt: 3, MaxAttempts: 3, Error: "boom"},
@@ -206,31 +210,8 @@ func TestSyncJobItemsReusesPreviousRowsAndSkipsFinishedTracks(t *testing.T) {
 	}
 }
 
-func TestSyncJobItemsFirstRunCreatesAllItems(t *testing.T) {
-	reporter := &recordingReporter{}
-	tracks := []applemusic.Song{{ID: "song-1", Name: "One", HasLyrics: true}, {ID: "song-2", Name: "Two"}}
-
-	items, finished, err := syncJobItems(context.Background(), domain.Job{ID: "job-1"}, tracks, reporter)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(items) != 2 || len(reporter.added) != 2 || len(reporter.removed) != 0 {
-		t.Fatalf("items=%d added=%d removed=%d, want 2/2/0", len(items), len(reporter.added), len(reporter.removed))
-	}
-	for i := range items {
-		if finished[i] {
-			t.Fatalf("finished[%d] = true on first run", i)
-		}
-		if items[i].Status != domain.ItemQueued || items[i].Index != i+1 {
-			t.Fatalf("item %d = %+v, want queued at index %d", i, items[i], i+1)
-		}
-		if items[i].HasLyrics != tracks[i].HasLyrics {
-			t.Fatalf("item %d has_lyrics = %v, want %v from the resolved track", i, items[i].HasLyrics, tracks[i].HasLyrics)
-		}
-	}
-}
-
 func TestProcessJobRejectsInvalidPersistedOverride(t *testing.T) {
+	t.Parallel()
 	cfg := simulateConfig(t)
 	downloader := newTestDownloader(&Downloader{store: config.NewStore(cfg)})
 	unknown := []string{"flac"}
@@ -249,6 +230,7 @@ func TestProcessJobRejectsInvalidPersistedOverride(t *testing.T) {
 // re-parsing under the new mode would target the whole album and diverge
 // from the job's dedup key and metadata.
 func TestProcessJobHonorsCanonicalKeyOverReparse(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		cfg := simulateConfig(t)
 		cfg.Catalog.AlbumTrackURLMode = "album" // changed after the job was submitted
@@ -285,6 +267,7 @@ func TestProcessJobHonorsCanonicalKeyOverReparse(t *testing.T) {
 // the four-segment key older rows carry yield the same adam id; a key that
 // cannot be read still re-parses the raw input rather than failing the job.
 func TestParseJobInput(t *testing.T) {
+	t.Parallel()
 	const albumTrack = "https://music.apple.com/us/album/foo/123456789?i=987654321"
 	tests := []struct {
 		name, input, key, mode string

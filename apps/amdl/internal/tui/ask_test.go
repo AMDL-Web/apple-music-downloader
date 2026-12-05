@@ -16,6 +16,7 @@ import (
 // A download from search asks only where there is a choice, as the desktop
 // app's sheet does, and sends the answers as the job's overrides.
 func TestADownloadAsksOnlyWhenThereIsAChoice(t *testing.T) {
+	t.Parallel()
 	m := sample(t)
 	both := client.SearchHit{Type: "album", Name: "Glass Weather", URL: "https://music.apple.com/us/album/glass-weather/920001", AudioTraits: []string{"atmos", "lossless"}}
 	plain := client.SearchHit{Type: "album", Name: "Tidal Rooms", URL: "https://music.apple.com/us/album/tidal-rooms/920002", AudioTraits: []string{"lossless"}}
@@ -95,6 +96,7 @@ func TestADownloadAsksOnlyWhenThereIsAChoice(t *testing.T) {
 // tab opens, the next as the cursor nears its end; the all tab keeps the
 // first hits of each group.
 func TestTabsReadTheirGroupAPageAtATime(t *testing.T) {
+	t.Parallel()
 	m := sample(t)
 	withResults(m)
 	r := m.res
@@ -139,6 +141,7 @@ func TestTabsReadTheirGroupAPageAtATime(t *testing.T) {
 // Esc while the server's quality priority is read drops the download: the
 // panel does not open after the person has moved on.
 func TestEscDropsADownloadWaitingForItsChoices(t *testing.T) {
+	t.Parallel()
 	m := sample(t)
 	withResults(m)
 	both := client.SearchHit{Type: "album", Name: "Glass Weather", URL: "https://music.apple.com/us/album/glass-weather/920001", AudioTraits: []string{"atmos", "lossless"}}
@@ -156,6 +159,7 @@ func TestEscDropsADownloadWaitingForItsChoices(t *testing.T) {
 // /quality orders the qualities the server tries and turns them on or off,
 // keeping one on, as the desktop app's codec priority does.
 func TestQualityPriorityIsEditedFromTheKeyboard(t *testing.T) {
+	t.Parallel()
 	m := sample(t)
 	m.update(priorityMsg{gen: m.read("reading"), priority: []string{"alac", "nonsense"}})
 	if m.panel != panelPriority {
@@ -204,6 +208,7 @@ func TestQualityPriorityIsEditedFromTheKeyboard(t *testing.T) {
 // A result row says a run is under way first, then a pause, then how much
 // of the record is downloaded; no record says nothing.
 func TestHitMarkFollowsTheRecord(t *testing.T) {
+	t.Parallel()
 	partial := domain.ResourceMark{Kind: domain.ResourceAlbum, ID: "1", State: domain.RecordPartial, TracksDone: 9, TracksWanted: 12}
 	running, paused := partial, partial
 	running.ActiveJobID, paused.Paused = "j", true

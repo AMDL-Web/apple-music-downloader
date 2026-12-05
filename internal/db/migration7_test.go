@@ -56,6 +56,7 @@ func dumpV6(t *testing.T, database *sql.DB) map[string]tableDump {
 }
 
 func TestMigration7KeepsEveryRowAndAddsAccounts(t *testing.T) {
+	t.Parallel()
 	path := create6Database(t)
 	raw, err := sql.Open("sqlite", path)
 	if err != nil {

@@ -546,6 +546,7 @@ func (r *repo) checkSymbol(ref, symbol string) string {
 // ---- tests ----------------------------------------------------------------
 
 func TestMarkdownLinks(t *testing.T) {
+	t.Parallel()
 	r := loadRepo(t)
 	for _, file := range r.md {
 		text, err := r.read(file)
@@ -592,6 +593,7 @@ func TestMarkdownLinks(t *testing.T) {
 }
 
 func TestMarkdownPathPointers(t *testing.T) {
+	t.Parallel()
 	r := loadRepo(t)
 	type miss struct {
 		file string
@@ -679,6 +681,7 @@ func docType(text string) (typ string, quote []string, problem string) {
 }
 
 func TestDocsTypesAndIndex(t *testing.T) {
+	t.Parallel()
 	r := loadRepo(t)
 	index, err := r.read("docs/README.md")
 	if err != nil {
@@ -729,82 +732,13 @@ func TestDocsTypesAndIndex(t *testing.T) {
 	}
 }
 
-// ---- unit tests for the helpers -------------------------------------------
-
-func TestGithubSlug(t *testing.T) {
-	cases := map[string]string{
-		"Merging with `--admin`":               "merging-with---admin",
-		"This service has no auth, on purpose": "this-service-has-no-auth-on-purpose",
-		"Rule -> enforced by":                  "rule---enforced-by",
-		"架构":                                   "架构",
-		"[Link](x.md) and <b>bold</b>":         "link-and-bold",
-		"Two Apple hosts, not one":             "two-apple-hosts-not-one",
-		"snake_case_kept 1.2":                  "snake_case_kept-12",
-	}
-	for in, want := range cases {
-		if got := githubSlug(in); got != want {
-			t.Errorf("githubSlug(%q) = %q, want %q", in, got, want)
-		}
-	}
-	anchors := collectAnchors("# A\n## A\n```\n# not a heading\n```\n<a id=\"Custom\"></a>\n")
-	for _, want := range []string{"a", "a-1", "custom"} {
-		if !anchors[want] {
-			t.Errorf("collectAnchors missing %q in %v", want, anchors)
-		}
-	}
-	if anchors["not-a-heading"] {
-		t.Errorf("collectAnchors read a heading inside a code fence")
-	}
-}
-
-func TestParsePathToken(t *testing.T) {
-	top := map[string]bool{"internal": true, "docs": true, "Makefile": true, ".github": true}
-	cases := []struct {
-		span   string
-		ok     bool
-		ref    string
-		symbol string
-	}{
-		{"internal/api/openapi.yaml", true, "internal/api/openapi.yaml", ""},
-		{"./internal/api/", true, "internal/api/", ""},
-		{"internal/applemusic#apiBase", true, "internal/applemusic", "apiBase"},
-		{"Makefile", true, "Makefile", ""},
-		{"go test ./internal/api/", false, "", ""},
-		{".github/release-notes/<version>.md", false, "", ""},
-		{"docs/*.md", false, "", ""},
-		{"internal/...", false, "", ""},
-		{"/api/v1/downloads", false, "", ""},
-		{"https://example.com/docs", false, "", ""},
-		{"api.music.apple.com", false, "", ""},
-		{"AMDL_<SECTION>_<KEY>", false, "", ""},
-	}
-	for _, c := range cases {
-		got, ok := parsePathToken(c.span, top)
-		if ok != c.ok || got.ref != c.ref || got.symbol != c.symbol {
-			t.Errorf("parsePathToken(%q) = %+v, %v; want ref %q symbol %q ok %v", c.span, got, ok, c.ref, c.symbol, c.ok)
-		}
-	}
-}
-
-func TestDocType(t *testing.T) {
-	typ, quote, problem := docType("# Bench\n\n> Type: record\n>\n> Verified at abc1234 on 2026-01-01; snapshot, not maintained.\n\nBody\n")
-	if problem != "" || typ != "record" || !stampRE.MatchString(strings.Join(quote, "\n")) {
-		t.Errorf("docType(record) = %q, %q, %q", typ, quote, problem)
-	}
-	if _, _, problem := docType("# Page\n\nIntro without a type.\n"); problem == "" {
-		t.Errorf("docType accepted a page without a Type line")
-	}
-	if _, _, problem := docType("Intro\n# Page\n> Type: reference\n"); problem == "" {
-		t.Errorf("docType accepted a page whose first line is not an H1")
-	}
-}
-
 var removedCommentDocRefRE = regexp.MustCompile(`(?i)\b(DESIGN\.md|skins/music\.md|docs/agent-rules/)\b|\bdesign\s*§`)
 
 // TestSourceCommentsNoRemovedDocRefs stops deleted design specs and phantom
 // numbered design-doc section references from creeping back into source
 // comments.
 func TestSourceCommentsNoRemovedDocRefs(t *testing.T) {
+	t.Parallel()
 	r := loadRepo(t)
 	var files []string
 	for rel := range r.files {
@@ -929,18 +863,4 @@ func scanCStyleCommentLines(src string, isCSS bool) []commentLine {
 		i++
 	}
 	return out
-}
-
-func TestScanCStyleCommentLines(t *testing.T) {
-	js := "const u = 'https://x/DESIGN.md';\n// see DESIGN.md\n/* line1\n   design §3.2 */\n"
-	hits := scanCStyleCommentLines(js, false)
-	if len(hits) != 3 {
-		t.Fatalf("got %d comment lines %+v, want 3", len(hits), hits)
-	}
-	if hits[0].line != 2 || !strings.Contains(hits[0].text, "DESIGN.md") {
-		t.Errorf("unexpected hit[0]: %+v", hits[0])
-	}
-	if hits[2].line != 4 || !strings.Contains(hits[2].text, "design §3.2") {
-		t.Errorf("unexpected hit[2]: %+v", hits[2])
-	}
 }

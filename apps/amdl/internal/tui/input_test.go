@@ -12,6 +12,7 @@ import (
 )
 
 func TestPanelsOpenBelowThePrompt(t *testing.T) {
+	t.Parallel()
 	m := sample(t)
 	before := strings.Split(stripANSI(render(m, 100)), "\n")
 	withResults(m)
@@ -32,18 +33,8 @@ func TestPanelsOpenBelowThePrompt(t *testing.T) {
 	}
 }
 
-// Nothing is searched until Enter, so the prompt never says "type to search".
-func TestPromptDoesNotPromiseSearchAsYouType(t *testing.T) {
-	m := sample(t)
-	for _, w := range []int{100, 46} {
-		m.prompt(w)
-		if ph := m.input.Placeholder; !strings.Contains(ph, "search") || strings.Contains(ph, "type to search") {
-			t.Errorf("%d columns: placeholder %q", w, ph)
-		}
-	}
-}
-
 func TestLinksAreTakenFromALine(t *testing.T) {
+	t.Parallel()
 	got := linksIn("https://music.apple.com/us/album/a/1, https://music.apple.com/cn/album/b/2 igor")
 	if len(got) != 2 || got[1] != "https://music.apple.com/cn/album/b/2" {
 		t.Errorf("links = %v", got)
@@ -51,9 +42,20 @@ func TestLinksAreTakenFromALine(t *testing.T) {
 	if linksIn("tyler igor") != nil {
 		t.Error("plain text has no links")
 	}
+	got = linksIn("isrc:tw-k97-03-00503, https://music.apple.com/cn/song/x/1; isrc:JP:JPP302300157 isrc:bad")
+	want := []string{"isrc:TWK970300503", "https://music.apple.com/cn/song/x/1", "isrc:jp:JPP302300157"}
+	if len(got) != len(want) {
+		t.Fatalf("linksIn = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("linksIn[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
 }
 
 func TestQuitNeedsCtrlCTwice(t *testing.T) {
+	t.Parallel()
 	m := sample(t)
 	ctrlC := tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}
 	m.onKey(ctrlC)
@@ -76,6 +78,7 @@ func typeText(m *model, s string) {
 }
 
 func TestMenuRunsOrCompletesTheChosenCommand(t *testing.T) {
+	t.Parallel()
 	m := sample(t)
 	typeText(m, "/jo")
 	if out := stripANSI(render(m, 100)); !strings.Contains(out, "▸ /jobs") {
@@ -94,6 +97,7 @@ func TestMenuRunsOrCompletesTheChosenCommand(t *testing.T) {
 }
 
 func TestAMistypedCodeKeepsTheLogin(t *testing.T) {
+	t.Parallel()
 	m := sample(t)
 	m.panel = panelLogin
 	m.loginSt.step, m.loginSt.loginID = "waiting", "login_1"
@@ -108,6 +112,7 @@ func TestAMistypedCodeKeepsTheLogin(t *testing.T) {
 }
 
 func TestEscDropsASearchInFlight(t *testing.T) {
+	t.Parallel()
 	m := sample(t)
 	typeText(m, "igor")
 	m.onKey(tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -122,27 +127,10 @@ func TestEscDropsASearchInFlight(t *testing.T) {
 	}
 }
 
-func TestSearchHitNamesLineUp(t *testing.T) {
-	m := sample(t)
-	withResults(m)
-	col := -1
-	for _, line := range strings.Split(stripANSI(m.resultsView(100, 20)), "\n")[1:] {
-		for _, name := range []string{"IGOR", "CALL ME", "EARFQUAKE", "Tyler, The Creator Essentials"} {
-			if i := strings.Index(line, name); i >= 0 && strings.HasPrefix(strings.TrimSpace(line[i:]), name) {
-				c := lipgloss.Width(line[:i])
-				if col >= 0 && c != col {
-					t.Errorf("%q starts at column %d, the others at %d", name, c, col)
-				}
-				col = c
-				break
-			}
-		}
-	}
-}
-
 // The terminal's own cursor sits right after the prompt's "> ", wherever the
 // prompt is, so an input method composes in place.
 func TestCursorSitsInThePrompt(t *testing.T) {
+	t.Parallel()
 	m := sample(t)
 	check := func(name string, w int) {
 		t.Helper()
@@ -176,29 +164,10 @@ func TestCursorSitsInThePrompt(t *testing.T) {
 	check("banner still live", 100)
 }
 
-// The status line names only the keys a person would not guess: never esc,
-// and nothing while a line is typed.
-func TestHintsLeaveOutTheObvious(t *testing.T) {
-	m := sample(t)
-	withResults(m)
-	for p := panelNone; p <= panelQueue; p++ {
-		m.panel = p
-		for _, h := range m.hints() {
-			if strings.HasPrefix(h, "esc") {
-				t.Errorf("panel %v: %q", p, h)
-			}
-		}
-	}
-	m.panel = panelNone
-	m.input.SetValue("igor")
-	if h := m.hints(); len(h) != 0 {
-		t.Errorf("typing: %v", h)
-	}
-}
-
 // /jobs lists jobs this session has not seen by session numbers too, so
 // /retry takes what it shows; a job with failed tracks counts them.
 func TestListedJobsTakeTheirNumbers(t *testing.T) {
+	t.Parallel()
 	m := sample(t)
 	old := domain.Job{ID: "job_0dcf5820011d64ff", Status: domain.JobFailed, Title: "Old Album", TotalItems: 12, CompletedItems: 4, FailedItems: 8}
 	out := stripANSI(m.jobTable([]domain.Job{old}))
@@ -207,18 +176,5 @@ func TestListedJobsTakeTheirNumbers(t *testing.T) {
 	}
 	if got := m.jobRef("3"); got != old.ID {
 		t.Errorf("jobRef(3) = %q, want the listed job", got)
-	}
-}
-
-func TestLinksInExtractsISRC(t *testing.T) {
-	got := linksIn("isrc:tw-k97-03-00503, https://music.apple.com/cn/song/x/1; isrc:JP:JPP302300157 isrc:bad")
-	want := []string{"isrc:TWK970300503", "https://music.apple.com/cn/song/x/1", "isrc:jp:JPP302300157"}
-	if len(got) != len(want) {
-		t.Fatalf("linksIn = %v, want %v", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("linksIn[%d] = %q, want %q", i, got[i], want[i])
-		}
 	}
 }

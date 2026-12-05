@@ -168,12 +168,13 @@ func (p hedgePolicy) withDefaults() hedgePolicy {
 // segmentConfig controls single-track concurrent Range downloading. A nil
 // config or PerTrack <= 1 disables segmentation.
 type segmentConfig struct {
-	perTrack   int
-	minBytes   int64
-	chunkBytes int64 // 0 selects chunk size adaptively by remaining bytes
-	pool       *segmentPool
-	hedge      hedgePolicy
-	logger     *slog.Logger
+	perTrack     int
+	minBytes     int64
+	chunkBytes   int64 // 0 selects chunk size adaptively by remaining bytes
+	pool         *segmentPool
+	hedge        hedgePolicy
+	logger       *slog.Logger
+	retryBackoff func(attempt int, retryAfter time.Duration) time.Duration
 }
 
 func defaultSegmentConfig(pool *segmentPool) *segmentConfig {
@@ -1394,7 +1395,11 @@ func (t *rangeTransfer) fetchSegmentWithRetry(
 		if !retryable || attempt == segmentMaxRetries || ctx.Err() != nil {
 			return nil, false, err
 		}
-		delay := segmentRetryBackoff(attempt, retryAfter)
+		backoff := segmentRetryBackoff
+		if t.segments != nil && t.segments.retryBackoff != nil {
+			backoff = t.segments.retryBackoff
+		}
+		delay := backoff(attempt, retryAfter)
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():

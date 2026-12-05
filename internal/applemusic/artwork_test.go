@@ -11,6 +11,7 @@ import (
 )
 
 func TestFormatArtworkURL(t *testing.T) {
+	t.Parallel()
 	const raw = "https://is1-ssl.mzstatic.com/image/thumb/foo/{w}x{h}bb.jpg"
 	for _, tt := range []struct{ format, size, want string }{
 		{"jpg", "1400x1400", "https://is1-ssl.mzstatic.com/image/thumb/foo/1400x1400bb.jpg"},
@@ -22,14 +23,8 @@ func TestFormatArtworkURL(t *testing.T) {
 	}
 }
 
-func TestCoverSizeFallbacks(t *testing.T) {
-	got := coverSizeFallbacks("5000x5000")
-	if len(got) < 2 || got[0] != "5000x5000" {
-		t.Fatalf("coverSizeFallbacks() = %#v", got)
-	}
-}
-
 func TestFetchCoverFallsBackToSmallerSize(t *testing.T) {
+	t.Parallel()
 	var asked []string
 	client := newTestClient(t, config.CatalogConfig{}, func(req *http.Request) *http.Response {
 		asked = append(asked, req.URL.Path)

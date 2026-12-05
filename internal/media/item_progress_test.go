@@ -10,6 +10,7 @@ import (
 // (stagesChanged) and through the progress gate when a meter rounds to
 // another whole percent (metersChanged); anything else is not published.
 func TestProgressChangedThrottle(t *testing.T) {
+	t.Parallel()
 	base := domain.ItemProgress{Download: 0.5, Decrypt: 0.25, Resolved: true}
 	for _, tc := range []struct {
 		name           string
@@ -58,6 +59,7 @@ func TestProgressChangedThrottle(t *testing.T) {
 }
 
 func TestProgressMeterMutatorsClamp(t *testing.T) {
+	t.Parallel()
 	var p domain.ItemProgress
 	// A transfer whose reported total turns out short must saturate, not
 	// overshoot; a negative can only come from a bad total and means "unknown".
@@ -69,6 +71,7 @@ func TestProgressMeterMutatorsClamp(t *testing.T) {
 }
 
 func TestCompleteTransfersLeavesVerifiedAlone(t *testing.T) {
+	t.Parallel()
 	// An unmeasurable download plus check_integrity=false: completion pins the
 	// meters but must not claim an integrity check that never ran.
 	p := domain.ItemProgress{Resolved: true, Remuxed: true, Tagged: true, Saved: true}
@@ -83,6 +86,7 @@ func TestCompleteTransfersLeavesVerifiedAlone(t *testing.T) {
 // attempt: an ALAC that died at the integrity check leaves remuxed true, and an
 // unmeasurable transfer leaves the download meter full.
 func TestItemProgressResetForAttemptKeepsOnlyResolved(t *testing.T) {
+	t.Parallel()
 	spent := domain.ItemProgress{
 		Download: 1, Decrypt: 1,
 		Resolved: true, Remuxed: true, Verified: true, Tagged: true,
@@ -106,6 +110,7 @@ func TestItemProgressResetForAttemptKeepsOnlyResolved(t *testing.T) {
 // a meter the previous attempt left behind without going through the
 // codec-fallback reset.
 func TestStageEntryMutatorsRestateMeters(t *testing.T) {
+	t.Parallel()
 	stale := domain.ItemProgress{Download: 1, Decrypt: 0.8, Resolved: true}
 	startDownload(&stale)
 	if stale.Download != 0 {

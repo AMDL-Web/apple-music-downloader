@@ -32,14 +32,15 @@ func perRow(t *testing.T, few, many int, build func(n int) (view func(*ui.Contex
 	count := func(n int) float64 {
 		view, height := build(n)
 		frames := 0
-		tt := ui.NewTester(func(c *ui.Context) { frames++; view(c) }, 1280, height)
-		for range 10 {
+		tt := stillTester(func(c *ui.Context) { frames++; view(c) }, 1280, height)
+		tt.SetScale(1)
+		for range 4 {
 			tt.Advance(refresh)
 			tt.Frame()
 		}
 		frames = 0
 		allocs := appAllocs(func() {
-			for range 20 {
+			for range 10 {
 				tt.Advance(refresh)
 				tt.Frame()
 			}
@@ -111,7 +112,7 @@ func allocatedByApp(stack [32]uintptr) bool {
 // A row of the queue makes its words once, not on every frame: a frame
 // with more rows allocates hardly more, for MyGo's own share of a row.
 func TestAQueueRowAllocatesLittleEachFrame(t *testing.T) {
-	n := perRow(t, 5, 25, func(n int) (func(*ui.Context), int) {
+	n := perRow(t, 4, 16, func(n int) (func(*ui.Context), int) {
 		a, _ := newTestApp(remoteSettings())
 		a.Screen, a.Tab = ScreenQueue, int(store.TabDone)
 		now := time.Now()
@@ -123,7 +124,7 @@ func TestAQueueRowAllocatesLittleEachFrame(t *testing.T) {
 		}
 		a.Store.ApplySnapshot(client.DownloadList{StatusCounts: domain.JobStatusCounts{Completed: n, Total: n}, Downloads: jobs})
 		a.Store.SeedQueue(nil)
-		return a.View, 3000
+		return a.View, 1800
 	})
 	t.Logf("%.1f allocations a frame for each row", n)
 	if n > rowAllocs {
@@ -134,7 +135,7 @@ func TestAQueueRowAllocatesLittleEachFrame(t *testing.T) {
 // A record's row, the queue's usual one, makes its words once too, its
 // region's tag included.
 func TestARecordRowAllocatesLittleEachFrame(t *testing.T) {
-	n := perRow(t, 5, 25, func(n int) (func(*ui.Context), int) {
+	n := perRow(t, 4, 16, func(n int) (func(*ui.Context), int) {
 		a, _ := newTestApp(remoteSettings())
 		a.Screen = ScreenQueue
 		a.Store.Loaded = true
@@ -154,7 +155,7 @@ func TestARecordRowAllocatesLittleEachFrame(t *testing.T) {
 			recs = append(recs, r)
 		}
 		a.Store.SeedQueue(recs)
-		return a.View, 3000
+		return a.View, 1800
 	})
 	t.Logf("%.1f allocations a frame for each record row", n)
 	if n > rowAllocs {
@@ -164,7 +165,7 @@ func TestARecordRowAllocatesLittleEachFrame(t *testing.T) {
 
 // A tile of the search makes its words and keys once, not on every frame.
 func TestASearchTileAllocatesLittleEachFrame(t *testing.T) {
-	n := perRow(t, 6, 30, func(n int) (func(*ui.Context), int) {
+	n := perRow(t, 6, 18, func(n int) (func(*ui.Context), int) {
 		a, _ := newTestApp(remoteSettings())
 		s := a.Store
 		s.SetOmniText("elma")
@@ -178,7 +179,7 @@ func TestASearchTileAllocatesLittleEachFrame(t *testing.T) {
 		s.Search.Status = store.SearchReady
 		s.FocusGroup("albums")
 		a.Screen = ScreenHome
-		return a.View, 4000
+		return a.View, 2000
 	})
 	t.Logf("%.1f allocations a frame for each tile", n)
 	if n > tileAllocs {

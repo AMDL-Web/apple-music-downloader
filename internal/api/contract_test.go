@@ -24,6 +24,7 @@ import (
 // The spec is OpenAPI 3.1, whose schemas are JSON Schema 2020-12: the dialect
 // the openapitest checker implements.
 func TestSpecIsOpenAPI31(t *testing.T) {
+	t.Parallel()
 	var spec struct {
 		OpenAPI string `yaml:"openapi"`
 		Info    struct {
@@ -66,6 +67,7 @@ func specOperations(t *testing.T) []string {
 // The route table and openapi.yaml describe the same operations, in both
 // directions. Routes outside /api/v1/ (the console) are not API operations.
 func TestRoutesMatchSpec(t *testing.T) {
+	t.Parallel()
 	var table []string
 	for _, rt := range newServer(t, Deps{}).routes() {
 		if strings.HasPrefix(rt.pattern, "/api/v1/") {
@@ -152,6 +154,7 @@ func typedStringConsts(t *testing.T, file, typeName string) []string {
 // are the same set, so a client mirroring the spec can switch on every code
 // the server sends.
 func TestErrorCodesMatchSpec(t *testing.T) {
+	t.Parallel()
 	got := typedStringConsts(t, "errors.go", "ErrorCode")
 	want := specEnum(t, "ErrorCode")
 	if !slices.Equal(got, want) {
@@ -166,6 +169,7 @@ func TestErrorCodesMatchSpec(t *testing.T) {
 // (TestSettingsFieldsCoverRuntimeConfig in apps/console), so a runtime key
 // missing here would silently get no setting.
 func TestRuntimeConfigSchemaMatchesRuntimeKeys(t *testing.T) {
+	t.Parallel()
 	type schema struct {
 		Properties map[string]schema `yaml:"properties"`
 	}
@@ -217,6 +221,7 @@ func TestRuntimeConfigSchemaMatchesRuntimeKeys(t *testing.T) {
 // RuntimeConfig marks exactly the restart keys with x-applies: restart, so a
 // client can tell which saved values wait for a restart before it saves.
 func TestRuntimeConfigMarksRestartKeys(t *testing.T) {
+	t.Parallel()
 	type property struct {
 		Applies    string              `yaml:"x-applies"`
 		Properties map[string]property `yaml:"properties"`
@@ -250,6 +255,7 @@ func TestRuntimeConfigMarksRestartKeys(t *testing.T) {
 // event types, so a client mirroring the spec never misses one the backend
 // emits and never handles one it cannot.
 func TestEventTypeEnumMatchesDomain(t *testing.T) {
+	t.Parallel()
 	var spec struct {
 		Components struct {
 			Schemas struct {

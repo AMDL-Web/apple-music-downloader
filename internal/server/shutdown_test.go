@@ -89,6 +89,7 @@ func newFakeShutdown(rec *stepRecorder, timeouts shutdownTimeouts) shutdownSteps
 // workers, downloader background work after them, hooks last. The store
 // closes after run returns.
 func TestShutdownStepsRunInOrder(t *testing.T) {
+	t.Parallel()
 	rec := &stepRecorder{}
 	newFakeShutdown(rec, defaultShutdownTimeouts).run()
 	want := []string{
@@ -105,6 +106,7 @@ func TestShutdownStepsRunInOrder(t *testing.T) {
 // component still stops, and hooks still running after the drain are waited
 // for once more after being cancelled.
 func TestShutdownStepsMovePastStuckSteps(t *testing.T) {
+	t.Parallel()
 	rec := &stepRecorder{}
 	short := shutdownTimeouts{
 		httpDrain: 20 * time.Millisecond, httpHandlerExit: 20 * time.Millisecond, backgroundStop: 20 * time.Millisecond,

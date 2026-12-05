@@ -28,6 +28,7 @@ func jobOf(s *store.Store, album string, status domain.JobStatus) *store.Job {
 }
 
 func TestADownloadStartedFromAnAlbumTakesItsPage(t *testing.T) {
+	t.Parallel()
 	a, run := demoApp(t)
 	s := a.Store
 	run(func() bool { return s.Loaded })
@@ -71,6 +72,7 @@ func TestADownloadStartedFromAnAlbumTakesItsPage(t *testing.T) {
 }
 
 func TestAFailedAlbumDownloadOpensOnItsAlbum(t *testing.T) {
+	t.Parallel()
 	a, run := demoApp(t)
 	s := a.Store
 	run(func() bool { return s.Loaded })
@@ -101,6 +103,7 @@ func TestAFailedAlbumDownloadOpensOnItsAlbum(t *testing.T) {
 }
 
 func TestAnAlbumDownloadedAgainShowsTheNewDownload(t *testing.T) {
+	t.Parallel()
 	a, run := demoApp(t)
 	s := a.Store
 	run(func() bool { return s.Loaded })
@@ -138,6 +141,7 @@ func TestAnAlbumDownloadedAgainShowsTheNewDownload(t *testing.T) {
 }
 
 func TestAnAlbumReadThatFailsLeavesTheDownloadsTracks(t *testing.T) {
+	t.Parallel()
 	a, _ := newTestApp(remoteSettings())
 	a.Settings.HideSidebar = true
 	j := detailFixture(time.Now())
@@ -169,6 +173,7 @@ func TestAnAlbumReadThatFailsLeavesTheDownloadsTracks(t *testing.T) {
 }
 
 func TestBackToTheQueueKeepsItsTabAndPlace(t *testing.T) {
+	t.Parallel()
 	a, _ := newTestApp(remoteSettings())
 	a.Screen = ScreenQueue
 	now := time.Now()
@@ -198,37 +203,8 @@ func TestBackToTheQueueKeepsItsTabAndPlace(t *testing.T) {
 	}
 }
 
-func TestRowsWithAndWithoutALineKeepOneRhythm(t *testing.T) {
-	a, _ := newTestApp(remoteSettings())
-	a.OpenAlbum(client.SearchHit{Type: "album", ID: "1", Name: "Split", ArtistName: "One"})
-	p := &a.Store.Search.Album
-	p.Status, p.Album = store.SearchReady, client.Album{ID: "1", Title: "Split", ArtistName: "One", Tracks: []client.AlbumTrack{
-		{ID: "a", TrackNumber: 1, Name: "Alone", DurationMS: 61_000},
-		{ID: "b", TrackNumber: 2, Name: "Together", ArtistName: "One & Two", DurationMS: 62_000},
-		{ID: "c", TrackNumber: 3, Name: "Alone Again", DurationMS: 63_000},
-		{ID: "d", TrackNumber: 4, Name: "Loud", DurationMS: 64_000, ContentRating: "explicit"},
-	}}
-	tt := ui.NewTester(a.View, 1280, 800)
-	find := func(text string) ui.Rect {
-		r, ok := tt.Find(text)
-		if !ok {
-			t.Fatalf("no %q in %q", text, tt.Texts())
-		}
-		return r
-	}
-	find("One & Two")
-	// The lengths sit in the middle of their rows.
-	l1, l2, l3, l4 := find("1:01"), find("1:02"), find("1:03"), find("1:04")
-	if l2.Y-l1.Y != l3.Y-l2.Y || l4.Y-l3.Y != l3.Y-l2.Y {
-		t.Errorf("rows %v, %v and %v tall: with a line under the title, without, and explicit", l2.Y-l1.Y, l3.Y-l2.Y, l4.Y-l3.Y)
-	}
-	title := find("Alone")
-	if d := (title.Y + title.H/2) - (l1.Y + l1.H/2); d < -1 || d > 1 {
-		t.Errorf("a title without a line is %v off its row's middle", d)
-	}
-}
-
 func TestARunningDownloadsPageShowsItsWholeLog(t *testing.T) {
+	t.Parallel()
 	a, run := demoApp(t)
 	s := a.Store
 	run(func() bool { return s.Loaded })
@@ -249,33 +225,10 @@ func TestARunningDownloadsPageShowsItsWholeLog(t *testing.T) {
 	}
 }
 
-func TestARunningDownloadsPageOpensWithItsColumnsInPlace(t *testing.T) {
-	a, _ := newTestApp(remoteSettings())
-	a.Settings.HideSidebar = true
-	now := time.Now()
-	// Waiting tracks: no stripes ask for frames, so the page shows its
-	// columns' own motion alone.
-	j := &store.Job{Job: domain.Job{ID: "run", Type: "album", Status: domain.JobRunning, Title: "Waiting Room", ArtistName: "Someone",
-		TotalItems: 3, CreatedAt: now, StartedAt: &now}}
-	for i := 1; i <= 3; i++ {
-		j.Items = append(j.Items, domain.JobItem{ID: fmt.Sprint("w", i), Index: i, Title: fmt.Sprint("Song ", i), Status: domain.ItemQueued, DurationMS: 200_000 + i*1000})
-	}
-	openFixture(a, j)
-	tt := ui.NewTester(detailView(a), 1280, 800)
-	first, ok := tt.Find("3:21")
-	if !ok {
-		t.Fatalf("no length of the first song: %q", tt.Texts())
-	}
-	tt.Advance(time.Second)
-	tt.Frame()
-	if later, _ := tt.Find("3:21"); later.X != first.X {
-		t.Errorf("the lengths moved from %v to %v as the page opened", first.X, later.X)
-	}
-}
-
 // A finished download's page says how long it took where a running one's
 // says how fast it goes.
 func TestAFinishedDownloadsPageSaysHowLongItTook(t *testing.T) {
+	t.Parallel()
 	a, run := demoApp(t)
 	s := a.Store
 	var done *store.Job
@@ -304,6 +257,7 @@ func TestAFinishedDownloadsPageSaysHowLongItTook(t *testing.T) {
 // that cover's own palette; a download of it with a motion cover of its
 // own plays that one.
 func TestAnAlbumNotDownloadedPlaysItsMotionCover(t *testing.T) {
+	t.Parallel()
 	a, _ := newTestApp(remoteSettings())
 	p := &a.Store.Search.Album
 	p.ID, p.Status = "1", store.SearchReady

@@ -8,6 +8,7 @@ import (
 // A token given for the implicit account before the wrapper listed any
 // serves the accounts discovered later, until one has its own.
 func TestImplicitGivenTokenServesDiscoveredAccounts(t *testing.T) {
+	t.Parallel()
 	given, own := strings.Repeat("G", 100), strings.Repeat("O", 100)
 	p := reading("")
 	if err := p.LoadManual(t.TempDir()); err != nil {

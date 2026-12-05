@@ -9,16 +9,11 @@ import (
 	"amdl/internal/domain"
 )
 
-// openStore opens a fresh store in a temporary directory, with file paths
+// openStore opens a pre-migrated store in a temporary directory, with file paths
 // stored relative to /music, and closes it when the test ends.
 func openStore(t *testing.T) *Store {
 	t.Helper()
-	store, err := OpenWith(filepath.Join(t.TempDir(), "amdl.db"), Options{DownloadsDir: "/music"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	return store
+	return openTemplateStoreWith(t, Options{DownloadsDir: "/music"})
 }
 
 // createRawDatabase writes a database by running scripts on a plain sqlite

@@ -3,26 +3,22 @@ package jobs
 import (
 	"context"
 	"log/slog"
-	"path/filepath"
 	"testing"
 	"time"
 
-	"amdl/internal/db"
+	"amdl/internal/db/dbtest"
 	"amdl/internal/domain"
 	"amdl/internal/events"
 )
 
 func TestQueueStats(t *testing.T) {
+	t.Parallel()
 	if got := (*Manager)(nil).QueueStats(); got != (QueueStats{}) {
 		t.Fatalf("nil manager QueueStats() = %+v, want zero", got)
 	}
 
 	ctx := context.Background()
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { store.Close() })
+	store := dbtest.Open(t)
 	p := newGateProcessor()
 	m := NewManager(store, events.NewHub(), p, 1, slog.Default())
 	now := time.Now().UTC()

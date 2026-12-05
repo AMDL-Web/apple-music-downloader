@@ -14,6 +14,7 @@ import (
 // a record pinned to a storefront runs in it; one without, in the default
 // account's region.
 func TestTokenAndStorefrontFollowTheAccount(t *testing.T) {
+	t.Parallel()
 	tokens := usertoken.NewReading(func(id string) (string, error) { return strings.Repeat(strings.ToUpper(id[:1]), 100), nil })
 	tokens.SetAccounts([]usertoken.Account{{ID: "us", Region: "us", Active: true}, {ID: "jp", Region: "jp", Position: 1, Active: true}})
 	calls := &callLog{}

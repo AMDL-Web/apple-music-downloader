@@ -90,6 +90,7 @@ func (c *eventCollector) wait(t *testing.T) []domain.Event {
 func boolPtr(b bool) *bool { return &b }
 
 func TestDispatchSkipsWhenGloballyDisabled(t *testing.T) {
+	t.Parallel()
 	var calls int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&calls, 1)
@@ -110,6 +111,7 @@ func TestDispatchSkipsWhenGloballyDisabled(t *testing.T) {
 }
 
 func TestDispatchSkipsDisabledEntryAndNonMatchingEventOrJobType(t *testing.T) {
+	t.Parallel()
 	var calls int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&calls, 1)
@@ -132,6 +134,7 @@ func TestDispatchSkipsDisabledEntryAndNonMatchingEventOrJobType(t *testing.T) {
 }
 
 func TestList(t *testing.T) {
+	t.Parallel()
 	var nilDispatcher *Dispatcher
 	if got := nilDispatcher.List(); got.Enabled || got.Entries == nil || len(got.Entries) != 0 {
 		t.Fatalf("nil dispatcher listing = %+v, want disabled with empty non-nil entries", got)
@@ -159,6 +162,7 @@ func TestList(t *testing.T) {
 }
 
 func TestDispatchRunsEveryEnabledMatch(t *testing.T) {
+	t.Parallel()
 	runner := &recordingRunner{}
 	const runnerType = "match-test"
 	cfg := Config{Enabled: true, Entries: []Entry{
@@ -198,6 +202,7 @@ func TestDispatchRunsEveryEnabledMatch(t *testing.T) {
 }
 
 func TestDispatchRunsMatchingWebhookAndRecordsSuccessEvent(t *testing.T) {
+	t.Parallel()
 	var gotBody []byte
 	var mu sync.Mutex
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -249,6 +254,7 @@ func TestDispatchRunsMatchingWebhookAndRecordsSuccessEvent(t *testing.T) {
 // A webhook answering a non-2xx status fails the attempt and records
 // hook_failed. TestDispatchRetriesAfterTheRetryDelay covers the retries.
 func TestDispatchWebhookFailureRecordsFailure(t *testing.T) {
+	t.Parallel()
 	var attempts int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&attempts, 1)
@@ -274,6 +280,7 @@ func TestDispatchWebhookFailureRecordsFailure(t *testing.T) {
 }
 
 func TestDispatchExecRunsCommandWithEnvAndStdin(t *testing.T) {
+	t.Parallel()
 	outPath := filepath.Join(t.TempDir(), "out.txt")
 	cfg := Config{Enabled: true, Entries: []Entry{
 		{
@@ -307,6 +314,7 @@ func TestDispatchExecRunsCommandWithEnvAndStdin(t *testing.T) {
 // report true for the whole time an execution is in flight and only flip to
 // false once its terminal hook event has actually been recorded.
 func TestPendingTracksInFlightHookExecution(t *testing.T) {
+	t.Parallel()
 	release := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		<-release
@@ -341,6 +349,7 @@ func TestPendingTracksInFlightHookExecution(t *testing.T) {
 // A stream that saw a job's last hook event may still have read the hook as
 // pending; OnIdle is how it learns, at once, that nothing more will come.
 func TestOnIdleRunsWhenTheLastHookEnds(t *testing.T) {
+	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
 	defer server.Close()
 	cfg := Config{Enabled: true, Entries: []Entry{
@@ -370,21 +379,12 @@ func TestOnIdleRunsWhenTheLastHookEnds(t *testing.T) {
 	}
 }
 
-// TestPendingIsNilSafe mirrors Dispatch's existing nil-receiver contract so
-// callers (e.g. jobs.Manager.HooksPending) don't need to branch on whether
-// hooks are configured at all.
-func TestPendingIsNilSafe(t *testing.T) {
-	var d *Dispatcher
-	if d.Pending("job-1") {
-		t.Fatal("nil *Dispatcher Pending = true, want false")
-	}
-}
-
 // TestShutdownRejectsDispatchAfterClose exercises the WaitGroup safety fix:
 // a Shutdown that has already flipped closed=true must not race a concurrent
 // Dispatch's wg.Add against its own wg.Wait. Run under -race to catch a
 // regression back to the unguarded version.
 func TestShutdownRejectsDispatchAfterClose(t *testing.T) {
+	t.Parallel()
 	var calls int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&calls, 1)
@@ -407,6 +407,7 @@ func TestShutdownRejectsDispatchAfterClose(t *testing.T) {
 }
 
 func TestShutdownCanBeWaitedAgainAfterTimeout(t *testing.T) {
+	t.Parallel()
 	release := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		<-release
@@ -435,6 +436,7 @@ func TestShutdownCanBeWaitedAgainAfterTimeout(t *testing.T) {
 // mutex guard exists to prevent: a producer goroutine calling Dispatch while
 // another goroutine calls Shutdown. Must be run with -race.
 func TestConcurrentDispatchAndShutdownDoesNotRace(t *testing.T) {
+	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -459,7 +461,11 @@ func TestConcurrentDispatchAndShutdownDoesNotRace(t *testing.T) {
 }
 
 func TestWouldDispatchFastPath(t *testing.T) {
+	t.Parallel()
 	var nilDisp *Dispatcher
+	if nilDisp.Pending("job-1") {
+		t.Fatal("nil *Dispatcher Pending = true, want false")
+	}
 	if nilDisp.WouldDispatch("job_finished", domain.Job{Type: "album"}) {
 		t.Fatal("nil dispatcher must report false")
 	}

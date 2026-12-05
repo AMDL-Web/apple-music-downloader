@@ -17,6 +17,7 @@ import (
 )
 
 func TestStandaloneAttachesOrRunsTheOneBackend(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	d := local.Dirs{Data: filepath.Join(root, "data"), Cache: filepath.Join(root, "cache"), Music: filepath.Join(root, "music")}
 	b := local.Backend{Dirs: d, Wrapper: "http://127.0.0.1:9"}
@@ -53,6 +54,7 @@ func TestStandaloneAttachesOrRunsTheOneBackend(t *testing.T) {
 }
 
 func TestFollowsARestartingServiceBeforeTakingOver(t *testing.T) {
+	t.Parallel()
 	const url = "http://127.0.0.1:52011"
 	start := time.Date(2026, 10, 30, 21, 0, 0, 0, time.UTC)
 	var gone time.Time

@@ -37,6 +37,7 @@ func restartBackend(tt *ui.Tester, a *App, live func() store.Server, inPlace fun
 // throughout, the page does not leave Settings, and nothing opens by
 // itself; a guest update that needs one restarts the backend once.
 func TestSettingsStayInPlaceAcrossABackendRestart(t *testing.T) {
+	t.Parallel()
 	for _, section := range []string{"connection", "server", "logging", "appearance"} {
 		t.Run("reconnect in "+section, func(t *testing.T) {
 			a, _ := newTestApp(remoteSettings())
@@ -45,8 +46,7 @@ func TestSettingsStayInPlaceAcrossABackendRestart(t *testing.T) {
 			}
 			a.Store.Server = live()
 			a.GoSettings(section)
-			tt := ui.NewTester(a.View, 1280, 800)
-			tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+			tt := stillTester(a.View, 1280, 800)
 			for range 6 {
 				tt.Frame()
 			}
@@ -93,8 +93,7 @@ func TestSettingsStayInPlaceAcrossABackendRestart(t *testing.T) {
 		}
 		a.Store.Server = live()
 		a.GoSettings("connection")
-		tt := ui.NewTester(a.View, 1280, 800)
-		tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+		tt := stillTester(a.View, 1280, 800)
 		frames := func(n int) {
 			for range n {
 				tt.Frame()

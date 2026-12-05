@@ -7,6 +7,7 @@ import (
 )
 
 func TestClipboardDataText(t *testing.T) {
+	t.Parallel()
 	const (
 		albumURL = "https://music.apple.com/us/album/igor/1463409338"
 		songURL  = "https://music.apple.com/us/song/earfquake/1463409339"

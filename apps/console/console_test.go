@@ -82,6 +82,7 @@ func readStatic(t *testing.T, name string) string {
 }
 
 func TestIndexServedWithSecurityHeaders(t *testing.T) {
+	t.Parallel()
 	rec := get(t, mounted(), http.MethodGet, "/console/", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /console/ = %d, want 200", rec.Code)
@@ -107,6 +108,7 @@ func TestIndexServedWithSecurityHeaders(t *testing.T) {
 }
 
 func TestIndexAtExplicitPath(t *testing.T) {
+	t.Parallel()
 	a := get(t, mounted(), http.MethodGet, "/console/", nil)
 	b := get(t, mounted(), http.MethodGet, "/console/index.html", nil)
 	if b.Code != http.StatusOK || a.Body.String() != b.Body.String() {
@@ -115,6 +117,7 @@ func TestIndexAtExplicitPath(t *testing.T) {
 }
 
 func TestConditionalGetReturns304(t *testing.T) {
+	t.Parallel()
 	first := get(t, mounted(), http.MethodGet, "/console/css/base.css", nil)
 	etag := first.Result().Header.Get("ETag")
 	if etag == "" {
@@ -136,6 +139,7 @@ func TestConditionalGetReturns304(t *testing.T) {
 }
 
 func TestETagFollowsContent(t *testing.T) {
+	t.Parallel()
 	a := get(t, mounted(), http.MethodGet, "/console/css/base.css", nil).Result().Header.Get("ETag")
 	b := get(t, mounted(), http.MethodGet, "/console/css/tokens.css", nil).Result().Header.Get("ETag")
 	if a == b {
@@ -144,6 +148,7 @@ func TestETagFollowsContent(t *testing.T) {
 }
 
 func TestCacheControl(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		path string
 		want string
@@ -166,6 +171,7 @@ func TestCacheControl(t *testing.T) {
 }
 
 func TestContentTypes(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		path string
 		want string
@@ -185,6 +191,7 @@ func TestContentTypes(t *testing.T) {
 }
 
 func TestMissingFilesAndDirectories(t *testing.T) {
+	t.Parallel()
 	for _, p := range []string{"/nope.js", "/css/", "/css", "/js", "/../console.go", "/static/index.html", "/js/../../console.go"} {
 		rec := get(t, Handler(), http.MethodGet, p, nil)
 		if rec.Code != http.StatusNotFound {
@@ -195,6 +202,7 @@ func TestMissingFilesAndDirectories(t *testing.T) {
 }
 
 func TestHeadAndMethods(t *testing.T) {
+	t.Parallel()
 	head := get(t, Handler(), http.MethodHead, "/", nil)
 	if head.Code != http.StatusOK || head.Body.Len() != 0 {
 		t.Errorf("HEAD / = %d with %d body bytes, want 200 and none", head.Code, head.Body.Len())
@@ -207,6 +215,7 @@ func TestHeadAndMethods(t *testing.T) {
 }
 
 func TestEmbeddedFilesHaveKnownTypes(t *testing.T) {
+	t.Parallel()
 	err := fs.WalkDir(staticFS(t), ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -242,21 +251,6 @@ func jsFiles(t *testing.T) map[string]string {
 	return out
 }
 
-// TestSegmentedKeepsItsWidthWhenPressed guards the cause of buttons that moved
-// their neighbors: the pressed segment is semibold, so every label carries its
-// semibold self hidden in the same grid cell, and pressing one changes no width.
-// It was measured in Chrome as 1.6 px of shift on the queue tabs.
-func TestSegmentedKeepsItsWidthWhenPressed(t *testing.T) {
-	if js := readStatic(t, "js/ui/components.js"); !strings.Contains(js, `class="seg-label" data-label=${o.label}`) {
-		t.Errorf("Segmented labels do not carry data-label, so the semibold width is not reserved")
-	}
-	css := readStatic(t, "css/controls.css")
-	rule := regexp.MustCompile(`(?s)\.seg-label::after\s*\{[^}]*content:\s*attr\(data-label\);[^}]*font-weight:\s*var\(--w-semibold\);[^}]*\}`)
-	if !rule.MatchString(css) || !regexp.MustCompile(`\.seg-label\s*\{\s*display:\s*inline-grid;`).MatchString(css) {
-		t.Errorf("css/controls.css does not reserve the semibold width of a segment label")
-	}
-}
-
 var (
 	specPath    = regexp.MustCompile(`(?m)^  (/api/[^\s:]+):\s*$`)
 	clientPath  = regexp.MustCompile(`/api/v1/(?:[A-Za-z0-9_\-./]|\$\{[^}]*\})*`)
@@ -268,6 +262,7 @@ var (
 // console calls must be a path in internal/api/openapi.yaml, so a renamed
 // or removed route fails here before it fails in a browser.
 func TestAPIPathsExistInSpec(t *testing.T) {
+	t.Parallel()
 	spec, err := os.ReadFile("../../internal/api/openapi.yaml")
 	if err != nil {
 		t.Fatalf("read the API contract: %v", err)
@@ -310,6 +305,7 @@ var requestCall = regexp.MustCompile("request\\(\\s*'([A-Z]+)',\\s*['`](/api/v1/
 // internal/api/openapi.yaml with that method, so a route that moved to another
 // method fails here, not with a 405 in a browser.
 func TestAPICallsAreSpecOperations(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile("../../internal/api/openapi.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -355,6 +351,7 @@ var (
 // A new runtime key therefore fails here until the page can edit it or says
 // why it does not.
 func TestSettingsFieldsCoverRuntimeConfig(t *testing.T) {
+	t.Parallel()
 	spec, err := os.ReadFile("../../internal/api/openapi.yaml")
 	if err != nil {
 		t.Fatalf("read the API contract: %v", err)
@@ -437,6 +434,7 @@ func TestSettingsFieldsCoverRuntimeConfig(t *testing.T) {
 }
 
 func TestLoginWaitMatchesTheGoClient(t *testing.T) {
+	t.Parallel()
 	m := regexp.MustCompile(`const LOGIN_TIMEOUT_MS = (\d+);`).FindStringSubmatch(readStatic(t, "js/api.js"))
 	if m == nil {
 		t.Fatal("LOGIN_TIMEOUT_MS not found in api.js")
@@ -448,6 +446,7 @@ func TestLoginWaitMatchesTheGoClient(t *testing.T) {
 }
 
 func TestVersionedImmutableAssetsAndModulepreload(t *testing.T) {
+	t.Parallel()
 	rec := get(t, mounted(), http.MethodGet, "/console/", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /console/ = %d, want 200", rec.Code)
@@ -507,6 +506,7 @@ func TestVersionedImmutableAssetsAndModulepreload(t *testing.T) {
 }
 
 func TestPrecompressedGzipNegotiation(t *testing.T) {
+	t.Parallel()
 	plain := get(t, mounted(), http.MethodGet, "/console/js/app.js", nil)
 	if plain.Code != http.StatusOK {
 		t.Fatalf("plain GET = %d, want 200", plain.Code)

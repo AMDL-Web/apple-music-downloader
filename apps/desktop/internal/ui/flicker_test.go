@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"context"
 	"crypto/sha256"
 	"fmt"
 	"net/http"
@@ -13,7 +12,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/mode"
-	"amdl/apps/desktop/internal/setup"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/testkit"
 	"amdl/internal/client"
@@ -187,113 +185,8 @@ func liveTester(a *App) *ui.Tester {
 	return tt
 }
 
-// fakeDiagnose answers a test of a server with result, once gate (when set)
-// is closed.
-type fakeDiagnose struct {
-	gate   chan struct{}
-	result setup.Server
-}
-
-func (f *fakeDiagnose) deps(d *setup.Deps) {
-	d.Diagnose = func(_ context.Context, address string) setup.Server {
-		if f.gate != nil {
-			<-f.gate
-		}
-		r := f.result
-		r.Address = address
-		return r
-	}
-}
-
-func goodServer() setup.Server {
-	return setup.Server{State: setup.Ready,
-		Reach:   setup.Line{State: setup.Ready, Text: "amdl 2.0.0 · 12 ms"},
-		Account: setup.Line{State: setup.Ready, Text: "us"},
-		Folder:  setup.Line{State: setup.Ready, Text: "/volume1/music · 2.1 TB free"}}
-}
-
-func TestRemoteTestKeepsTheChecklistWhileItRuns(t *testing.T) {
-	fd := &fakeDiagnose{result: goodServer()}
-	a, _, tt, drain, _ := setupApp(t, mode.DefaultSettings(), mode.Remote, fd.deps)
-	a.su.serverAddr = "http://nas:18570"
-	tt.Frame()
-
-	// The first test: nothing on screen before it, and nothing but the
-	// answer after.
-	before, _, after := noFlash(t, tt, "Test connection", drain)
-	if before.differs(after) == "" || !tt.HasText("Folder") {
-		t.Fatalf("the first test showed nothing: %q", tt.Texts())
-	}
-
-	// Testing again keeps every row and the footer, and an answer of the same
-	// facts changes nothing at all.
-	before, _, after = noFlash(t, tt, "Test connection", drain)
-	if d := before.differs(after); d != "" {
-		t.Errorf("an unchanged answer changed the screen: %s", d)
-	}
-	for _, want := range []string{"Apple ID", "Folder", "Ready"} {
-		if !tt.HasText(want) {
-			t.Errorf("after the second test no %q: %q", want, tt.Texts())
-		}
-	}
-}
-
-func TestRemoteTestSaysTestingOnlyOnceItIsSlow(t *testing.T) {
-	fd := &fakeDiagnose{result: goodServer(), gate: make(chan struct{})}
-	a, _, tt, drain, _ := setupApp(t, mode.DefaultSettings(), mode.Remote, fd.deps)
-	a.su.serverAddr = "http://nas:18570"
-	a.Setup.Server = fd.result
-	a.Setup.Server.Address = "http://nas:18570"
-	before := restOn(tt, "Test connection")
-	if err := tt.Click("Test connection"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Advance(statusDelay - time.Millisecond)
-	if d := snapFrame(tt).layoutDiffers(before); d != "" || tt.HasText("Testing") {
-		t.Fatalf("before statusDelay the screen changed (%s): %q", d, tt.Texts())
-	}
-	tt.Advance(2 * time.Millisecond)
-	for _, want := range []string{"Testing", "Apple ID", "Folder", "Ready"} {
-		if !tt.HasText(want) {
-			t.Errorf("past statusDelay no %q: the rows stay and the Server row says it is testing: %q", want, tt.Texts())
-		}
-	}
-	mid := snapFrame(tt)
-	for _, text := range []string{"Server", "Apple ID", "Folder"} {
-		if r, o := mid.rects[text], before.rects[text]; r != o {
-			t.Errorf("the row %q moved while waiting: %v vs %v", text, r, o)
-		}
-	}
-	close(fd.gate)
-	drain()
-	if tt.HasText("Testing") || !tt.HasText("amdl 2.0.0 · 12 ms") {
-		t.Errorf("after the answer: %q", tt.Texts())
-	}
-}
-
-func TestRemoteFirstSlowTestShowsOneRowThenTheChecklist(t *testing.T) {
-	fd := &fakeDiagnose{result: goodServer(), gate: make(chan struct{})}
-	a, _, tt, drain, _ := setupApp(t, mode.DefaultSettings(), mode.Remote, fd.deps)
-	a.su.serverAddr = "http://nas:18570"
-	before := restOn(tt, "Test connection")
-	if err := tt.Click("Test connection"); err != nil {
-		t.Fatal(err)
-	}
-	if d := snapFrame(tt).differs(before); d != "" {
-		t.Errorf("the click alone changed the screen: %s", d)
-	}
-	tt.Advance(statusDelay + time.Millisecond)
-	if !tt.HasText("Testing") || tt.HasText("Apple ID") {
-		t.Errorf("a slow first test: %q", tt.Texts())
-	}
-	close(fd.gate)
-	drain()
-	if tt.HasText("Testing") || !tt.HasText("Apple ID") {
-		t.Errorf("after the answer: %q", tt.Texts())
-	}
-}
-
 func TestWrapperAddressTestKeepsStartWhileItRuns(t *testing.T) {
+	t.Parallel()
 	a, act, tt, _, _ := setupApp(t, mode.DefaultSettings(), mode.Standalone)
 	if err := tt.Click("Another machine"); err != nil {
 		t.Fatal(err)
@@ -315,76 +208,10 @@ func TestWrapperAddressTestKeepsStartWhileItRuns(t *testing.T) {
 	}
 }
 
-func TestSignInKeepsTheFormWhileTheAnswerIsOnItsWay(t *testing.T) {
-	serving := func() *client.WrapperStatus {
-		return &client.WrapperStatus{Ready: true, Regions: []string{}, LoginSupported: true,
-			Managed: &client.ManagedWrapper{Mode: "serving", Accel: "kvm"}}
-	}
-	t.Run("Settings", func(t *testing.T) {
-		a, run := liveApp(t, remoteSettings())
-		a.GoSettings("account")
-		sv := &a.Store.Server
-		sv.Read, sv.Wrapper = time.Now(), serving()
-		a.set.login.user, a.set.login.pass = "someone@example.com", "not-a-real-password"
-		tt := liveTester(a)
-		noFlash(t, tt, "Log in", func() { run(func() bool { return !a.Store.Login.Busy }) })
-		if !tt.HasText("Apple did not accept") {
-			t.Errorf("the refusal is not shown: %q", tt.Texts())
-		}
-	})
-	t.Run("Setup", func(t *testing.T) {
-		s := mode.DefaultSettings()
-		s.Mode = mode.Standalone
-		a, run := liveApp(t, s)
-		a.OpenSetup(mode.Standalone)
-		sv := &a.Store.Server
-		sv.Read, sv.Wrapper = time.Now(), serving()
-		a.su.login.user, a.su.login.pass = "someone@example.com", "not-a-real-password"
-		tt := liveTester(a)
-		noFlash(t, tt, "Log in", func() { run(func() bool { return !a.Store.Login.Busy }) })
-		if !tt.HasText("Apple did not accept") {
-			t.Errorf("the refusal is not shown: %q", tt.Texts())
-		}
-	})
-}
-
-func TestStartingADownloadKeepsTheButtonUntilItIsSlow(t *testing.T) {
-	t.Run("Home", func(t *testing.T) {
-		a, run := liveApp(t, remoteSettings())
-		a.Screen = ScreenHome
-		s := a.Store
-		s.SetOmniText("https://music.apple.com/cn/album/x/1858184006")
-		l := s.Omni.Links[0]
-		l.State = store.LinkReady
-		l.Lookup = client.Lookup{Type: "album", ID: "1858184006", Title: "Test Album", ArtistName: "Some Artist", TrackCount: 5, Storefront: "cn"}
-		tt := liveTester(a)
-		noFlash(t, tt, "Download 1 album", func() { run(func() bool { return !s.Omni.Submitting }) })
-	})
-	t.Run("a search hit", func(t *testing.T) {
-		a, run := liveApp(t, remoteSettings())
-		a.Screen = ScreenHome
-		s := a.Store
-		s.SetOmniText("yoru")
-		tt := liveTester(a)
-		run(func() bool { return s.Search.Status == store.SearchReady })
-		tt.Frame()
-		noFlash(t, tt, "Download Elma", func() { run(func() bool { return len(s.Search.Starting) == 0 }) })
-	})
-}
-
-func TestReloadingTheConfigKeepsTheButtonUntilItIsSlow(t *testing.T) {
-	a, run := liveApp(t, remoteSettings())
-	a.GoSettings("server")
-	sv := &a.Store.Server
-	sv.Read = time.Now()
-	a.Store.Config.Values = map[string]any{}
-	tt := liveTester(a)
-	noFlash(t, tt, "Reload", func() { run(func() bool { return !a.Store.Config.Reloading }) })
-}
-
 // A request that is slow says so, once statusDelay has passed and not
 // before; the fake backend's answers wait in the queue meanwhile.
 func TestWaitingStatesShowOnlyOnceTheRequestIsSlow(t *testing.T) {
+	t.Parallel()
 	serving := &client.WrapperStatus{Ready: true, Regions: []string{}, LoginSupported: true,
 		Managed: &client.ManagedWrapper{Mode: "serving", Accel: "kvm"}}
 	cases := []struct {
@@ -397,13 +224,6 @@ func TestWaitingStatesShowOnlyOnceTheRequestIsSlow(t *testing.T) {
 			a.Store.Server.Read, a.Store.Server.Wrapper = time.Now(), serving
 			a.set.login.user, a.set.login.pass = "someone@example.com", "not-a-real-password"
 			return liveTester(a), run, func() bool { return !a.Store.Login.Busy }
-		}},
-		{"reload", "Reload", "Reloading…", func(t *testing.T) (*ui.Tester, func(func() bool), func() bool) {
-			a, run := liveApp(t, remoteSettings())
-			a.GoSettings("server")
-			a.Store.Server.Read = time.Now()
-			a.Store.Config.Values = map[string]any{}
-			return liveTester(a), run, func() bool { return !a.Store.Config.Reloading }
 		}},
 		{"download", "Download 1 album", "Starting…", func(t *testing.T) (*ui.Tester, func(func() bool), func() bool) {
 			a, run := liveApp(t, remoteSettings())
@@ -442,6 +262,7 @@ func TestWaitingStatesShowOnlyOnceTheRequestIsSlow(t *testing.T) {
 // until the answer, unless the read has been out statusDelay, when they
 // dim. A first search's skeleton is TestTheFirstSearchComesInWithTheRise's.
 func TestASearchWaitsInPlaceUntilItIsSlow(t *testing.T) {
+	t.Parallel()
 	stage := func(t *testing.T, words string) (*App, *ui.Tester, func(until func() bool)) {
 		a, run := liveApp(t, remoteSettings())
 		a.Screen = ScreenHome

@@ -13,6 +13,7 @@ import (
 // The hook payload carries the API's disjoint job counters and timing, so a
 // script reads the same numbers as GET /downloads/{id}.
 func TestJobPayloadCarriesTheAPICountersAndTiming(t *testing.T) {
+	t.Parallel()
 	started := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
 	finished := started.Add(90 * time.Second)
 	raw, err := json.Marshal(jobPayload(domain.Job{
@@ -62,6 +63,7 @@ func TestJobPayloadCarriesTheAPICountersAndTiming(t *testing.T) {
 }
 
 func TestItemPayloadOutputPathIsAbsolute(t *testing.T) {
+	t.Parallel()
 	wd, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)

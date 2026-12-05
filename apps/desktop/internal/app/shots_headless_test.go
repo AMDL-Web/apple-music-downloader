@@ -16,6 +16,7 @@ import (
 )
 
 func TestParseShotSize(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		in      string
 		w, h    int
@@ -47,6 +48,7 @@ func TestParseShotSize(t *testing.T) {
 }
 
 func TestParseShotScale(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		in       float64
 		explicit bool
@@ -79,6 +81,7 @@ func TestParseShotScale(t *testing.T) {
 }
 
 func TestRunValidatesHeadlessFlags(t *testing.T) {
+	t.Parallel()
 	if err := Run(Options{Headless: true}); err == nil {
 		t.Fatal("expected error when -headless is set without -shots")
 	}
@@ -97,6 +100,7 @@ func TestRunValidatesHeadlessFlags(t *testing.T) {
 }
 
 func TestHeadlessCapturesExactSizeAndPanel(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	a := &App{
 		opts:      Options{Demo: true, Theme: "dark", Shots: dir, Headless: true, Size: "1346x844", Scale: 1, ScaleSet: true},
@@ -132,7 +136,7 @@ func TestHeadlessCapturesExactSizeAndPanel(t *testing.T) {
 				if loaded {
 					break
 				}
-				time.Sleep(50 * time.Millisecond)
+				time.Sleep(5 * time.Millisecond)
 			}
 
 			a.runShotSetup(func() { a.view.Go(appui.ScreenQueue) })
@@ -145,7 +149,7 @@ func TestHeadlessCapturesExactSizeAndPanel(t *testing.T) {
 				capErr = err
 				return
 			}
-			if err := a.capturePanelHeadless(filepath.Join(dir, "panel.png"), 150*time.Millisecond); err != nil {
+			if err := a.capturePanelHeadless(filepath.Join(dir, "panel.png"), 0); err != nil {
 				capErr = err
 				return
 			}

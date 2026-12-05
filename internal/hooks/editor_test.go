@@ -52,6 +52,7 @@ func readFile(t *testing.T, path string) string {
 }
 
 func TestEditorWritesWebhooksAndLeavesCommandsAlone(t *testing.T) {
+	t.Parallel()
 	ed, d, path := newEditor(t, mixedHooks)
 	before, _ := LoadConfig(path)
 
@@ -97,6 +98,7 @@ func TestEditorWritesWebhooksAndLeavesCommandsAlone(t *testing.T) {
 }
 
 func TestEditorRefusesCommandHooks(t *testing.T) {
+	t.Parallel()
 	ed, _, path := newEditor(t, mixedHooks)
 	url := "https://example.com/x"
 	if _, err := ed.PutWebhook("tag", WebhookPatch{URL: &url}); !errors.Is(err, ErrReadOnly) {
@@ -117,6 +119,7 @@ func TestEditorRefusesCommandHooks(t *testing.T) {
 }
 
 func TestEditorKeepsTheFileWhenAWriteWouldNotLoad(t *testing.T) {
+	t.Parallel()
 	ed, d, path := newEditor(t, mixedHooks)
 	bad := "ftp://example.com"
 	events := []string{"job_finished"}
@@ -144,6 +147,7 @@ func TestEditorKeepsTheFileWhenAWriteWouldNotLoad(t *testing.T) {
 }
 
 func TestEditorStartsFromTheShippedFile(t *testing.T) {
+	t.Parallel()
 	shipped, err := os.ReadFile(filepath.Join("..", "..", "configs", "hooks.example.yaml"))
 	if err != nil {
 		t.Fatal(err)
@@ -172,6 +176,7 @@ func TestEditorStartsFromTheShippedFile(t *testing.T) {
 // configs/hooks.yaml is not in the repository, so a clone starts without it,
 // with hooks off, and the first write through the API creates it.
 func TestEditorCreatesAMissingFile(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "configs", "hooks.yaml")
 	cfg, err := LoadConfig(path)
 	if err != nil || cfg.Enabled || len(cfg.Entries) != 0 {
@@ -192,6 +197,7 @@ func TestEditorCreatesAMissingFile(t *testing.T) {
 }
 
 func TestWebhookSendsItsMethodAndBody(t *testing.T) {
+	t.Parallel()
 	type seen struct{ method, contentType, body, token string }
 	got := make(chan seen, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -232,6 +238,7 @@ func TestWebhookSendsItsMethodAndBody(t *testing.T) {
 }
 
 func TestEditorTestSendsTheWebhookOnce(t *testing.T) {
+	t.Parallel()
 	calls := make(chan string, 2)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls <- r.Method
@@ -249,6 +256,7 @@ func TestEditorTestSendsTheWebhookOnce(t *testing.T) {
 }
 
 func TestNavidromeWebhookChecksSubsonicEnvelope(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		body    string
@@ -283,6 +291,7 @@ func TestNavidromeWebhookChecksSubsonicEnvelope(t *testing.T) {
 }
 
 func TestWebhookTransportErrorsRedactURLCredentials(t *testing.T) {
+	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	closedURL := server.URL
 	server.Close()

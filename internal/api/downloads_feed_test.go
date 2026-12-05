@@ -5,13 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"amdl/internal/db"
 	"amdl/internal/domain"
 	"amdl/internal/events"
 	"amdl/internal/jobs"
@@ -22,6 +20,7 @@ import (
 // live delete notification. Deletes carry a persisted tombstone cursor so a
 // client can resume past them.
 func TestDownloadsFeedPushesUpsertsAndDeletes(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	hub := events.NewHub()
 	manager := jobs.NewManager(store, hub, stubProcessor{}, 1, quietLogger)
@@ -121,6 +120,7 @@ func TestDownloadsFeedPushesUpsertsAndDeletes(t *testing.T) {
 }
 
 func TestDownloadsFeedReplaysDeleteAfterSnapshotCursor(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	hub := events.NewHub()
 	manager := jobs.NewManager(store, hub, stubProcessor{}, 1, quietLogger)
@@ -191,6 +191,7 @@ func TestDownloadsFeedReplaysDeleteAfterSnapshotCursor(t *testing.T) {
 // strict id>afterID). Events are seeded before the connection so they all land
 // in a single initial drain batch.
 func TestDownloadsFeedBatchUsesPerJobCursor(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	hub := events.NewHub()
 	manager := jobs.NewManager(store, hub, stubProcessor{}, 1, quietLogger)
@@ -272,11 +273,8 @@ func TestDownloadsFeedBatchUsesPerJobCursor(t *testing.T) {
 }
 
 func TestDownloadsFeedReplaysMilestonesAcrossDatabasePages(t *testing.T) {
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	t.Parallel()
+	store := openStore(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	job := domain.Job{ID: "paged-feed", Input: "song|us|1", Type: "song", Status: domain.JobRunning}
@@ -319,11 +317,8 @@ func TestDownloadsFeedReplaysMilestonesAcrossDatabasePages(t *testing.T) {
 // An event filed after a job's tombstone (a motion artwork lookup racing the
 // delete) must not hide the delete from a client replaying past both.
 func TestDownloadsFeedDeletesAJobWhoseLatestEventFollowsItsTombstone(t *testing.T) {
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	t.Parallel()
+	store := openStore(t)
 	// The deadline ends the loop when no frame comes, so a regression fails
 	// instead of hanging.
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -392,6 +387,7 @@ func (r *recordingSink) keepalive() error {
 // promptly. The 3s deadline is below the keepalive interval, so it fails if
 // the head isn't flushed up front.
 func TestDownloadsFeedFlushesHeadWithoutBacklog(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	hub := events.NewHub()
 	manager := jobs.NewManager(store, hub, stubProcessor{}, 1, quietLogger)
@@ -418,11 +414,8 @@ func TestDownloadsFeedFlushesHeadWithoutBacklog(t *testing.T) {
 // A running job's progress has no milestone, so the feed sends it on its
 // progress tick, once per move: a tick with nothing new sends nothing.
 func TestDownloadsFeedSendsARunningJobsProgressAsItMoves(t *testing.T) {
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	t.Parallel()
+	store := openStore(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	job := domain.Job{ID: "moving", Input: "album|us|1", Type: "album", CanonicalKey: "album:1", Status: domain.JobRunning}

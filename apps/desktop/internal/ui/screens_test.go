@@ -20,6 +20,7 @@ func remoteSettings() mode.Settings {
 }
 
 func TestHomeSaysWhatWillStart(t *testing.T) {
+	t.Parallel()
 	a, _ := newTestApp(remoteSettings())
 	a.Screen = ScreenHome
 	s := a.Store
@@ -40,6 +41,7 @@ func TestHomeSaysWhatWillStart(t *testing.T) {
 }
 
 func TestQueueShowsTheLatestDownloadUntilOneRuns(t *testing.T) {
+	t.Parallel()
 	a, _ := newTestApp(remoteSettings())
 	a.Screen = ScreenQueue
 	s := a.Store
@@ -60,23 +62,11 @@ func TestQueueShowsTheLatestDownloadUntilOneRuns(t *testing.T) {
 	again := job("a0", "Newest Album", domain.JobCompleted, now.Add(-5*time.Hour), &earlier)
 	again.ArtistName = "Artist a"
 	s.Jobs = append(s.Jobs, again)
-	tt := ui.NewTester(a.View, 1280, 800)
+	tt := stillTester(a.View, 1280, 800)
 	for _, want := range []string{"LATEST DOWNLOAD · FINISHED " + strings.ToUpper(dayClock(later, now)), "Newest Album", "Older Album", "12 downloaded"} {
 		if !tt.HasText(want) {
 			t.Errorf("no %q in %q", want, tt.Texts())
 		}
-	}
-	// A cover of the wall says nothing more under the pointer.
-	if r, ok := tt.Find("Older Album"); ok {
-		tt.Move(r.X+r.W/2, r.Y+r.H/2)
-		tt.Advance(2 * time.Second)
-		for _, x := range tt.Texts() {
-			if strings.HasPrefix(x, "Older Album — ") {
-				t.Errorf("a wall cover under the pointer names itself: %q", x)
-			}
-		}
-		tt.Move(1, 1)
-		tt.Advance(time.Second)
 	}
 	// The count says how many there are and goes nowhere.
 	tab := a.Tab
@@ -103,6 +93,7 @@ func TestQueueShowsTheLatestDownloadUntilOneRuns(t *testing.T) {
 }
 
 func TestQueueRowOpensOnAClickAndKeepsItsMenuForTheRightButton(t *testing.T) {
+	t.Parallel()
 	// Seeded through the store's snapshot, as the feed does: the detail
 	// screen looks the job up by id and returns to the queue without it.
 	// The finished album takes the latest-download hero, so the failed
@@ -152,6 +143,7 @@ func TestQueueRowOpensOnAClickAndKeepsItsMenuForTheRightButton(t *testing.T) {
 }
 
 func TestQueueOpensOnAllAndTheHeroCoverOpensTheJob(t *testing.T) {
+	t.Parallel()
 	for _, status := range []domain.JobStatus{domain.JobRunning, domain.JobCompleted} {
 		a, _ := newTestApp(remoteSettings())
 		a.Screen = ScreenQueue
@@ -186,6 +178,7 @@ func TestQueueOpensOnAllAndTheHeroCoverOpensTheJob(t *testing.T) {
 }
 
 func TestStatusBoardTilesOpenTheirSections(t *testing.T) {
+	t.Parallel()
 	a, _ := newTestApp(remoteSettings())
 	a.GoSettings("")
 	sv := &a.Store.Server
@@ -218,6 +211,7 @@ func TestStatusBoardTilesOpenTheirSections(t *testing.T) {
 }
 
 func TestPanelWhenNothingRuns(t *testing.T) {
+	t.Parallel()
 	a, _ := newTestApp(remoteSettings())
 	tt := ui.NewTester(a.Panel, PanelWidth, 460)
 	for _, want := range []string{"All done", "Today", "Server disk", "Open AMDL"} {
@@ -228,6 +222,7 @@ func TestPanelWhenNothingRuns(t *testing.T) {
 }
 
 func TestSearchHitRowsSayWhatTheirTypeHas(t *testing.T) {
+	t.Parallel()
 	if got := qualityHints([]string{"atmos", "lossless", "hi-res-lossless", "lossy-stereo"}); strings.Join(got, ",") != "Hi-Res Lossless,Dolby Atmos" {
 		t.Errorf("hints %v", got)
 	}

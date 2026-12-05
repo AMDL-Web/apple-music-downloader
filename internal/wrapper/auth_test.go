@@ -47,6 +47,7 @@ func (g *keyGateway) last() string {
 // wrapper.token goes out as a bearer key, read for each request; empty sends
 // no header; a gateway's 401 is ErrUnauthorized, which is not retried.
 func TestWrapperTokenIsSentAndARefusalIsUnauthorized(t *testing.T) {
+	t.Parallel()
 	g := &keyGateway{key: "right-key"}
 	srv := httptest.NewServer(g)
 	t.Cleanup(srv.Close)
@@ -96,6 +97,7 @@ func TestWrapperTokenIsSentAndARefusalIsUnauthorized(t *testing.T) {
 
 // A wrapper's own 401, with its envelope, stays the wrapper's reply.
 func TestWrapperOwn401IsNotTheKey(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(`{"code":401,"msg":"login failed: bad password"}`))
@@ -116,6 +118,7 @@ func TestWrapperOwn401IsNotTheKey(t *testing.T) {
 // A 401 that asks for a bearer key is the gateway's refusal, whatever its
 // body: a gateway may answer in JSON shaped like the wrapper's envelope.
 func TestBearerChallengeIsTheKey(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		w.WriteHeader(http.StatusUnauthorized)
@@ -135,6 +138,7 @@ func TestBearerChallengeIsTheKey(t *testing.T) {
 // A wrapper at *.workers.dev that times out or loses its connection says to
 // bind a custom domain; elsewhere it does not.
 func TestWorkersDevHint(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -180,6 +184,7 @@ func TestWorkersDevHint(t *testing.T) {
 }
 
 func TestGenerateKey(t *testing.T) {
+	t.Parallel()
 	a, err := GenerateKey()
 	if err != nil {
 		t.Fatal(err)

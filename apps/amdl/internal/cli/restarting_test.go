@@ -6,7 +6,6 @@ import (
 	"flag"
 	"testing"
 
-	"amdl/internal/config"
 	"amdl/internal/server"
 )
 
@@ -61,19 +60,5 @@ func TestServeManagedWrapperFlags(t *testing.T) {
 				t.Fatalf("expected usage error for %v, got nil", tc.args)
 			}
 		})
-	}
-}
-
-func TestWithSeedReplacesMatchingKey(t *testing.T) {
-	got := withSeed([]config.Seed{
-		{Key: "server.listen", Value: ":18080"},
-		{Key: "wrapper.address", Value: "http://host.docker.internal:12340"},
-	}, config.Seed{Key: "wrapper.address", Value: "http://127.0.0.1:41234"})
-	if len(got) != 2 || got[1].Value != "http://127.0.0.1:41234" {
-		t.Fatalf("withSeed = %+v", got)
-	}
-	got = withSeed(got, config.Seed{Key: "logging.level", Value: "debug"})
-	if len(got) != 3 || got[2].Key != "logging.level" {
-		t.Fatalf("withSeed append = %+v", got)
 	}
 }

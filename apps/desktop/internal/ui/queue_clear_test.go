@@ -3,18 +3,16 @@ package ui
 import (
 	"testing"
 
-	"github.com/egoist/mygo/ui"
-
 	"amdl/apps/desktop/locales"
 )
 
 func TestQueueClearButtonAndConfirmDialog(t *testing.T) {
+	t.Parallel()
 	a, run := demoApp(t)
 	run(func() bool { return a.Store.Loaded && a.Store.QueueCount(1) > 0 })
 	a.Go(ScreenQueue)
-	tt := ui.NewTester(a.View, 1280, 800)
+	tt := stillTester(a.View, 1280, 800)
 	tt.SetScale(1)
-	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	for range 10 {
 		run(func() bool { return true })
 		tt.Frame()

@@ -23,6 +23,7 @@ import (
 )
 
 func TestExtractAACLCMedia(t *testing.T) {
+	t.Parallel()
 	kid := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef"))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES-CTR,URI=\"data:;base64," + kid + "\"\n#EXT-X-MAP:URI=\"audio.m4a\"\n"))
@@ -38,14 +39,8 @@ func TestExtractAACLCMedia(t *testing.T) {
 	}
 }
 
-func TestMakeWidevinePSSH(t *testing.T) {
-	kid := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef"))
-	if _, err := makeWidevinePSSH(kid); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestEmbeddedWidevineDeviceLoads(t *testing.T) {
+	t.Parallel()
 	kid := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef"))
 	if _, _, err := newWidevineSession(kid); err != nil {
 		t.Fatal(err)
@@ -53,21 +48,19 @@ func TestEmbeddedWidevineDeviceLoads(t *testing.T) {
 }
 
 func TestWidevineDecryptStreamsRealCENCToFlatFile(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not available")
 	}
 	tmp := t.TempDir()
-	plainPath := filepath.Join(tmp, "plain-fragmented.m4a")
-	gen := exec.Command("ffmpeg", "-y", "-v", "error",
+	plain := cachedFFmpegFixture(t, "aac-523hz-2s-500ms", ".m4a",
+		"-y", "-v", "error",
 		"-f", "lavfi", "-i", "sine=frequency=523:duration=2",
 		"-c:a", "aac", "-f", "mp4",
 		"-movflags", "frag_keyframe+empty_moov+default_base_moof",
-		"-frag_duration", "500000", plainPath)
-	if out, err := gen.CombinedOutput(); err != nil {
-		t.Fatalf("generate fragmented AAC: %v: %s", err, out)
-	}
-	plain, err := os.ReadFile(plainPath)
-	if err != nil {
+		"-frag_duration", "500000")
+	plainPath := filepath.Join(tmp, "plain-fragmented.m4a")
+	if err := os.WriteFile(plainPath, plain, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	key := []byte("0123456789abcdef")
@@ -141,6 +134,7 @@ func TestWidevineDecryptStreamsRealCENCToFlatFile(t *testing.T) {
 }
 
 func TestWidevineDecryptMixedClearAndEncryptedFragments(t *testing.T) {
+	t.Parallel()
 	key := []byte("0123456789abcdef")
 	kid := mp4.UUID([]byte("fedcba9876543210"))
 
@@ -259,6 +253,7 @@ func TestWidevineDecryptMixedClearAndEncryptedFragments(t *testing.T) {
 // selectEnhancedMedia's tests cover the REST-snapshot fields of the enhanced
 // codecs, this covers the real AAC-LC path.
 func TestFetchAACLCMediaCodecSelectedCarriesRESTItemSnapshot(t *testing.T) {
+	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/track.m3u8":

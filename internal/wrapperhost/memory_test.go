@@ -10,6 +10,7 @@ import (
 )
 
 func TestGuestMemoryScalesAndCaps(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ accounts, want int }{{-1, 384}, {0, 384}, {1, 480}, {3, 672}, {10, 1344}, {11, 1344}} {
 		t.Run(fmt.Sprint(tc.accounts), func(t *testing.T) {
 			if got := GuestMemoryMB(tc.accounts); got != tc.want {
@@ -20,6 +21,7 @@ func TestGuestMemoryScalesAndCaps(t *testing.T) {
 }
 
 func TestRegistryCountIncludesDegradedAccounts(t *testing.T) {
+	t.Parallel()
 	n, err := registryCount([]byte(`[{"id":"one","region":"us"},{"id":"two","region":""},{"id":"three","degraded":true}]`))
 	if err != nil || n != 3 {
 		t.Fatalf("registry count %d, %v", n, err)
@@ -55,6 +57,7 @@ func seedImage(t *testing.T, h Home, name string) {
 }
 
 func TestAccountCountOfAnEmptyExt4Registry(t *testing.T) {
+	t.Parallel()
 	h := Home{Dir: t.TempDir()}
 	seedImage(t, h, "nofile")
 	if got, err := h.accountCount(); err != nil || got != 0 {

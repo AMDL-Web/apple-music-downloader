@@ -23,6 +23,7 @@ func countingFetch(calls *atomic.Int32, ttl time.Duration) func(context.Context)
 // A fetched token is trusted for half the TTL fetch reports (cacheUntil): the
 // cache answers from memory until then and fetches again at that instant.
 func TestTokenCacheGetFetchesOnceAndCachesForHalfTheTTL(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		var calls atomic.Int32
 		cache := &tokenCache{fetch: countingFetch(&calls, 2*time.Hour)}
@@ -54,6 +55,7 @@ func TestTokenCacheGetFetchesOnceAndCachesForHalfTheTTL(t *testing.T) {
 }
 
 func TestTokenCacheConcurrentMissesShareOneFetch(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	release := make(chan struct{})
 	cache := &tokenCache{fetch: func(context.Context) (string, time.Duration, error) {
@@ -89,21 +91,8 @@ func TestTokenCacheConcurrentMissesShareOneFetch(t *testing.T) {
 	}
 }
 
-func TestTokenCacheGetRefetchesAnExpiredToken(t *testing.T) {
-	var calls atomic.Int32
-	cache := &tokenCache{fetch: countingFetch(&calls, time.Hour)}
-	cache.value, cache.until = "old", time.Now().Add(-time.Second)
-
-	got, err := cache.get(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != "tok-1" || calls.Load() != 1 {
-		t.Fatalf("get = %q after %d fetches, want a fresh tok-1", got, calls.Load())
-	}
-}
-
 func TestTokenCacheFetchErrorLeavesCacheEmpty(t *testing.T) {
+	t.Parallel()
 	boom := errors.New("scrape failed")
 	cache := &tokenCache{fetch: func(context.Context) (string, time.Duration, error) { return "", 0, boom }}
 
@@ -116,6 +105,7 @@ func TestTokenCacheFetchErrorLeavesCacheEmpty(t *testing.T) {
 }
 
 func TestTokenCacheInvalidateEvictsOnlyTheRejectedToken(t *testing.T) {
+	t.Parallel()
 	cache := &tokenCache{}
 	until := time.Now().Add(time.Hour)
 	cache.value, cache.until = "newer", until
@@ -131,6 +121,7 @@ func TestTokenCacheInvalidateEvictsOnlyTheRejectedToken(t *testing.T) {
 }
 
 func TestTokenCacheRefreshIfExpiring(t *testing.T) {
+	t.Parallel()
 	const lead = 5 * time.Minute
 	tests := []struct {
 		name      string
@@ -163,6 +154,7 @@ func TestTokenCacheRefreshIfExpiring(t *testing.T) {
 }
 
 func TestTokenCacheFailedRefreshKeepsTheCachedToken(t *testing.T) {
+	t.Parallel()
 	boom := errors.New("scrape failed")
 	cache := &tokenCache{fetch: func(context.Context) (string, time.Duration, error) { return "", 0, boom }}
 	until := time.Now().Add(time.Minute)

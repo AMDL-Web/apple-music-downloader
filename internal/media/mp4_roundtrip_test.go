@@ -6,9 +6,9 @@ import (
 	"context"
 	"encoding/binary"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	ammp4 "github.com/AMDL-Web/amcore-go/mp4"
@@ -24,21 +24,11 @@ import (
 // with CENC when extra asks for it.
 func fragmentedAAC(t *testing.T, seconds string, extra ...string) []byte {
 	t.Helper()
-	if _, err := exec.LookPath("ffmpeg"); err != nil {
-		t.Skip("ffmpeg not available")
-	}
-	src := filepath.Join(t.TempDir(), "frag.mp4")
 	args := []string{"-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=" + seconds, "-c:a", "aac", "-b:a", "128k"}
 	args = append(args, extra...)
-	args = append(args, "-movflags", "frag_keyframe+empty_moov+default_base_moof", src)
-	if out, err := exec.Command("ffmpeg", args...).CombinedOutput(); err != nil {
-		t.Fatalf("generate fragmented input: %v: %s", err, out)
-	}
-	raw, err := os.ReadFile(src)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return raw
+	args = append(args, "-movflags", "frag_keyframe+empty_moov+default_base_moof")
+	key := "frag-aac-128k-" + seconds + "-" + strings.Join(extra, "_")
+	return cachedFFmpegFixture(t, key, ".mp4", args...)
 }
 
 // identityKeySource returns a SampleDecrypter that leaves samples unchanged:
@@ -51,6 +41,7 @@ func identityKeySource(_ int, _ bool) (ammp4.SampleDecrypter, error) {
 // between ftyp and moov; the stream decrypt reads through them to the moov
 // and on to every fragment.
 func TestStreamDecryptAcceptsOptionalInitBoxesBeforeMoov(t *testing.T) {
+	t.Parallel()
 	raw := fragmentedAAC(t, "1")
 	ftypSize := int(binary.BigEndian.Uint32(raw[:4]))
 	if ftypSize <= 0 || ftypSize > len(raw) || string(raw[4:8]) != "ftyp" {
@@ -90,6 +81,7 @@ func TestStreamDecryptAcceptsOptionalInitBoxesBeforeMoov(t *testing.T) {
 // encodeDecryptedFragment removes each fragment's senc. The samples are fed
 // back as-is (still ciphertext): only the container is under test.
 func TestDecryptedContainerStripsEncryptionStructure(t *testing.T) {
+	t.Parallel()
 	raw := fragmentedAAC(t, "2",
 		"-encryption_scheme", "cenc-aes-ctr",
 		"-encryption_key", "76a6c65c5ea762046bd749a2e632ccbb",

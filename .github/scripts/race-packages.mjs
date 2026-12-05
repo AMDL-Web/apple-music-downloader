@@ -8,47 +8,50 @@
 //   go test -list '^Test' amdl/internal/api | grep '^Test' | node .github/scripts/race-packages.mjs --tests 1/2
 import { fileURLToPath } from 'node:url';
 
-// Relative race-detector weights measured on ubuntu-latest so the slowest
-// packages land on opposite shards without hardcoding a closed package list.
-// Any package not listed gets DEFAULT_WEIGHT and distributes evenly.
+// Relative race-detector weights measured after parallelizing tests and
+// adopting pre-migrated SQLite templates, so the slowest packages land on
+// opposite shards without hardcoding a closed package list. Any package not
+// listed gets DEFAULT_WEIGHT and distributes evenly.
 export const PACKAGE_WEIGHTS = {
-  'amdl/internal/api': 165,
-  'amdl/internal/jobs': 100,
-  'amdl/internal/db': 45,
-  'amdl/apps/desktop/internal/artwork': 44,
-  'amdl/internal/ext4': 30,
-  'amdl/internal/media/integration': 30,
-  'amdl/internal/applelibrary': 28,
-  'amdl/internal/wrapperhost': 25,
-  'amdl/apps/amdl': 22,
-  'amdl/tools/repocheck': 18,
-  'amdl/apps/desktop/internal/widgets': 16,
-  'amdl/internal/media': 12,
+  'amdl/internal/api': 13,
+  'amdl/apps/amdl': 11,
+  'amdl/internal/db': 10,
+  'amdl/internal/jobs': 7,
+  'amdl/apps/desktop/internal/app': 6,
+  'amdl/internal/media/integration': 6,
+  'amdl/internal/wrapperhost': 6,
+  'amdl/internal/ext4': 4,
+  'amdl/internal/media': 4,
+  'amdl/tools/upgradecheck': 4,
+  'amdl/internal/local': 3,
+  'amdl/internal/server': 3,
+  'amdl/apps/amdl/internal/cli': 3,
+  'amdl/internal/applelibrary': 3,
 };
 
 // Relative race-detector weights for the slowest top-level tests in
-// amdl/internal/api (which runs sequentially on one core and otherwise
-// dominates CI wall time). Any unlisted test gets DEFAULT_TEST_WEIGHT.
+// amdl/internal/api so the two heaviest tests land on opposite shards.
+// Any unlisted test gets DEFAULT_TEST_WEIGHT.
 export const API_TEST_WEIGHTS = {
-  TestRecordActionsKeepSurfacesConsistent: 84,
-  TestUpdateConfigRejectsBadInput: 57,
-  TestCatalogRoutesRefuseBadParameters: 41,
-  TestStuckAndUnseenStatesClear: 36,
-  TestJSONEndpointsRejectTrailingValues: 26,
-  TestCatalogRoutesMapUpstreamFailures: 26,
-  TestWrapperLoginResponses: 18,
-  TestWrapperTwoStepResponses: 13,
-  TestJSONEndpointsRejectOversizedBodies: 13,
-  TestWrapperLogoutResponses: 9,
-  TestCreateDownloadPassesAnArtistsInclude: 9,
-  TestWrapperLoginValidatesRequiredFields: 9,
-  TestQualityEndpointErrors: 7,
-  TestLookupStationAndArtist: 7,
-  TestAlbumCarriesItsAnimatedCoverWhenItCanBeRead: 7,
+  TestRecordActionsKeepSurfacesConsistent: 82,
+  TestStuckAndUnseenStatesClear: 38,
+  TestEventsReplaysTerminalBacklogAcrossDatabasePages: 16,
+  TestMoveDownloadReordersTheQueue: 13,
+  TestRunOfMissingRecordAfterMigration: 11,
+  TestDownloadsFeedReplaysMilestonesAcrossDatabasePages: 10,
+  TestLibrarySummaryResumeAndDownload: 9,
+  TestLibraryRoutesServeRecords: 8,
+  TestClearQueueAndClearDownloadsEndpoints: 8,
+  TestRestartSystem: 7,
+  TestGetDownloadReportsHookStates: 6,
+  TestDownloadResponsesCarryDisplayMetadata: 6,
+  TestMoveDownloadPushesTheNewOrder: 6,
+  TestJobStreamCursorPrecedence: 6,
+  TestSystemInfo: 6,
 };
 
-const DEFAULT_WEIGHT = 2;
-const DEFAULT_TEST_WEIGHT = 4;
+const DEFAULT_WEIGHT = 1;
+const DEFAULT_TEST_WEIGHT = 2;
 
 export function parseShardSpec(spec) {
   const m = /^(\d+)\/(\d+)$/.exec(String(spec || '').trim());

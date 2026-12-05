@@ -54,6 +54,7 @@ func build(t *testing.T, id string, v map[string]string) Request {
 }
 
 func TestNotificationsSayWhatHappened(t *testing.T) {
+	t.Parallel()
 	w := build(t, "ntfy", map[string]string{"topic": "amdl downloads"})
 	if w.URL != "https://ntfy.sh/amdl%20downloads" || w.Method != "POST" || (w.Headers)["Title"] != "AMDL" {
 		t.Errorf("ntfy write: %+v %v", w, w.Headers)
@@ -77,6 +78,7 @@ func TestNotificationsSayWhatHappened(t *testing.T) {
 }
 
 func TestJSONBodiesAreJSON(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		id, url string
 		values  map[string]string
@@ -107,6 +109,7 @@ func TestJSONBodiesAreJSON(t *testing.T) {
 }
 
 func TestLibraryRefreshes(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		id, server, method, url, header, value string
 	}{
@@ -156,6 +159,7 @@ func TestLibraryRefreshes(t *testing.T) {
 }
 
 func TestMissingAndUnsafeValuesAreRefused(t *testing.T) {
+	t.Parallel()
 	p, _ := Find("plex")
 	if _, err := p.Build(map[string]string{"token": "p"}); err == nil || !strings.Contains(err.Error(), "Server") {
 		t.Errorf("plex without a server: %v", err)

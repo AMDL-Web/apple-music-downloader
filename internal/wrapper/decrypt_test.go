@@ -21,6 +21,7 @@ import (
 )
 
 func TestDecryptFragmentReusesTemplatesAcrossSessions(t *testing.T) {
+	t.Parallel()
 	const key = "skd://itunes.apple.com/p1/c6"
 	keys := &fakeWrapper{xor: map[string]int{key: 0x5a}}
 	c := newTestClient(t, keys)
@@ -50,6 +51,7 @@ func TestDecryptFragmentReusesTemplatesAcrossSessions(t *testing.T) {
 }
 
 func TestKeyAndInvalidateKey(t *testing.T) {
+	t.Parallel()
 	const key = "skd://itunes.apple.com/p1/c6"
 	var calls atomic.Int32
 	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -97,6 +99,7 @@ func TestKeyAndInvalidateKey(t *testing.T) {
 // A track's keys fetched ahead by PrepareKeys are what its decrypt session
 // uses: the session sends no /key of its own.
 func TestPrepareKeysWarmsTheSessionsTemplates(t *testing.T) {
+	t.Parallel()
 	const key = "skd://itunes.apple.com/p1/c6"
 	keys := &fakeWrapper{xor: map[string]int{key: 0x5a, amwrapper.PrefetchKeyURI: 0x11}}
 	c := newTestClient(t, keys)
@@ -126,6 +129,7 @@ func TestPrepareKeysWarmsTheSessionsTemplates(t *testing.T) {
 // 1720704575, MIT) from a /key reply shaped like wrapper-lite's, whose data
 // object also carries adamId, keyUri and contentKey.
 func TestBuiltInParserDecryptsTheGoldenSample(t *testing.T) {
+	t.Parallel()
 	read := func(ext string) []byte {
 		b, err := os.ReadFile(filepath.Join("..", "fairplay", "testdata", "track_1720704575_s1."+ext))
 		if err != nil {
@@ -160,6 +164,7 @@ func TestBuiltInParserDecryptsTheGoldenSample(t *testing.T) {
 }
 
 func TestDecryptFragmentRejectsAFragmentWithoutKey(t *testing.T) {
+	t.Parallel()
 	c := newTestClient(t, &fakeWrapper{xor: map[string]int{}})
 	session, _ := c.NewDecryptSession(context.Background(), "1")
 	if out, err := session.DecryptFragment("", nil); out != nil || err != nil {
@@ -171,6 +176,7 @@ func TestDecryptFragmentRejectsAFragmentWithoutKey(t *testing.T) {
 }
 
 func TestPrefetchKeyIsFetchedOnceForAdamIDZero(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	var adamIDs sync.Map
 	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -196,6 +202,7 @@ func TestPrefetchKeyIsFetchedOnceForAdamIDZero(t *testing.T) {
 }
 
 func TestKeyTemplateRetries(t *testing.T) {
+	t.Parallel()
 	ok := func(w http.ResponseWriter) { writeReply(w, 0, "SUCCESS", map[string]any{"xor": 1}) }
 	tests := []struct {
 		name      string
@@ -266,6 +273,7 @@ func TestKeyTemplateRetries(t *testing.T) {
 }
 
 func TestFailedTemplateFetchIsNotCached(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if calls.Add(1) == 1 {
@@ -286,6 +294,7 @@ func TestFailedTemplateFetchIsNotCached(t *testing.T) {
 }
 
 func TestTemplateCacheEvictsTheLeastRecentlyUsedKey(t *testing.T) {
+	t.Parallel()
 	keys := &fakeWrapper{xor: map[string]int{"skd://a": 1, "skd://b": 2, "skd://c": 3}}
 	c := newTestClient(t, keys, amwrapper.WithTemplateCacheSize(2))
 	for _, key := range []string{"skd://a", "skd://b", "skd://a", "skd://c", "skd://a", "skd://b"} {
@@ -301,6 +310,7 @@ func TestTemplateCacheEvictsTheLeastRecentlyUsedKey(t *testing.T) {
 }
 
 func TestStatusKeyEpochClearsTemplates(t *testing.T) {
+	t.Parallel()
 	const key = "skd://itunes.apple.com/p1/c6"
 	var (
 		mu       sync.Mutex
@@ -372,6 +382,7 @@ func TestStatusKeyEpochClearsTemplates(t *testing.T) {
 }
 
 func TestStatusInstanceKeyEpochClearsTemplates(t *testing.T) {
+	t.Parallel()
 	const key = "skd://itunes.apple.com/p2/c6"
 	var (
 		mu        sync.Mutex
@@ -428,6 +439,7 @@ func TestStatusInstanceKeyEpochClearsTemplates(t *testing.T) {
 }
 
 func TestClearTemplatesWhileFetchInFlight(t *testing.T) {
+	t.Parallel()
 	const key = "skd://itunes.apple.com/p3/c6"
 	var calls atomic.Int32
 	started := make(chan struct{})

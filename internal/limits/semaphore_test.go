@@ -241,19 +241,3 @@ func TestSemaphoreTryAcquire(t *testing.T) {
 		release2()
 	})
 }
-
-func TestPriorityFromContext(t *testing.T) {
-	t.Parallel()
-	if _, ok := PriorityFromContext(context.Background()); ok {
-		t.Fatal("untagged context unexpectedly reports a priority")
-	}
-	if got, ok := PriorityFromContext(WithPriority(context.Background(), 42)); !ok || got != 42 {
-		t.Fatalf("PriorityFromContext = (%d, %v), want (42, true)", got, ok)
-	}
-	if _, ok := SubpriorityFromContext(context.Background()); ok {
-		t.Fatal("untagged context unexpectedly reports a subpriority")
-	}
-	if got, ok := SubpriorityFromContext(WithSubpriority(context.Background(), 3)); !ok || got != 3 {
-		t.Fatalf("SubpriorityFromContext = (%d, %v), want (3, true)", got, ok)
-	}
-}

@@ -52,6 +52,7 @@ func assertNoSecrets(t *testing.T, err error) {
 }
 
 func TestWebPlaybackRequestShape(t *testing.T) {
+	t.Parallel()
 	client, reqs, bodies := playbackClient(t, func(*http.Request) *http.Response {
 		return jsonResponse(http.StatusOK, `{"status":0,"songList":[{"hls-playlist-url":"https://aod.itunes.apple.com/p.m3u8"}]}`)
 	})
@@ -92,6 +93,7 @@ func equalJSON(got map[string]any, want map[string]any) bool {
 }
 
 func TestWebPlaybackReadsTheAACLCAssetWithoutAPlaylistURL(t *testing.T) {
+	t.Parallel()
 	client, _, _ := playbackClient(t, func(*http.Request) *http.Response {
 		return jsonResponse(http.StatusOK, `{"status":0,"songList":[{"assets":[
 			{"flavor":"30:cbcp256","URL":"https://example.com/other.m3u8"},
@@ -104,6 +106,7 @@ func TestWebPlaybackReadsTheAACLCAssetWithoutAPlaylistURL(t *testing.T) {
 }
 
 func TestWebPlaybackErrors(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name          string
 		status        int
@@ -144,6 +147,7 @@ func TestWebPlaybackErrors(t *testing.T) {
 // A 429 is retried once through the request gate, and the retry must carry
 // the whole JSON body again: Apple would read an empty one as a bad request.
 func TestWebPlaybackRetriesA429WithTheBody(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	client, _, bodies := playbackClient(t, func(*http.Request) *http.Response {
 		calls++
@@ -168,6 +172,7 @@ func TestWebPlaybackRetriesA429WithTheBody(t *testing.T) {
 }
 
 func TestLicenseRequestShape(t *testing.T) {
+	t.Parallel()
 	client, reqs, bodies := playbackClient(t, func(*http.Request) *http.Response {
 		return jsonResponse(http.StatusOK, `{"status":0,"license":"bGljZW5zZQ==","renew-after":86400}`)
 	})
@@ -190,6 +195,7 @@ func TestLicenseRequestShape(t *testing.T) {
 }
 
 func TestLicenseErrors(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name          string
 		body          string
@@ -216,6 +222,7 @@ func TestLicenseErrors(t *testing.T) {
 }
 
 func TestSongLyricsRequestShape(t *testing.T) {
+	t.Parallel()
 	client, reqs, _ := playbackClient(t, func(*http.Request) *http.Response {
 		return jsonResponse(http.StatusOK, `{"data":[{"id":"1","type":"syllable-lyrics","attributes":{"ttmlLocalizations":"<tt itunes:timing=\"Word\"/>"}}]}`)
 	})
@@ -234,9 +241,17 @@ func TestSongLyricsRequestShape(t *testing.T) {
 	if req.Header.Get("Media-User-Token") != testUserToken || req.Header.Get("Origin") != libraryOrigin || req.Header.Get("Authorization") != "Bearer cached-token" {
 		t.Fatal("syllable-lyrics needs the web JWT, Origin and Media-User-Token")
 	}
+	// Empty language defaults to wrapper-lite's "en".
+	if _, err := client.SongLyrics(context.Background(), testUserToken, "cn", "1", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := (*reqs)[1].URL.Query().Get("l[lyrics]"); got != "en" {
+		t.Fatalf("l[lyrics] = %q, want wrapper-lite's default en", got)
+	}
 }
 
 func TestSongLyricsAnswers(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name     string
 		status   int
@@ -264,19 +279,8 @@ func TestSongLyricsAnswers(t *testing.T) {
 	}
 }
 
-func TestSongLyricsDefaultsTheLanguageLikeTheWrapper(t *testing.T) {
-	client, reqs, _ := playbackClient(t, func(*http.Request) *http.Response {
-		return jsonResponse(http.StatusOK, `{"data":[{"attributes":{"text":"x"}}]}`)
-	})
-	if _, err := client.SongLyrics(context.Background(), testUserToken, "cn", "1", ""); err != nil {
-		t.Fatal(err)
-	}
-	if got := (*reqs)[0].URL.Query().Get("l[lyrics]"); got != "en" {
-		t.Fatalf("l[lyrics] = %q, want wrapper-lite's default en", got)
-	}
-}
-
 func TestAccountStorefrontIsReadOncePerToken(t *testing.T) {
+	t.Parallel()
 	client, reqs, _ := playbackClient(t, func(req *http.Request) *http.Response {
 		if req.URL.Path != "/v1/me/storefront" || req.Header.Get("Media-User-Token") == "" {
 			return jsonResponse(http.StatusBadRequest, `{}`)
@@ -295,6 +299,7 @@ func TestAccountStorefrontIsReadOncePerToken(t *testing.T) {
 }
 
 func TestPlaybackRegionUnavailableNotTokenRejected(t *testing.T) {
+	t.Parallel()
 	for _, code := range []string{"3076", "3077"} {
 		client, _, _ := playbackClient(t, func(*http.Request) *http.Response {
 			return jsonResponse(http.StatusOK, `{"failureType":"`+code+`","customerMessage":"Not available in your country"}`)
@@ -313,6 +318,7 @@ func TestPlaybackRegionUnavailableNotTokenRejected(t *testing.T) {
 }
 
 func TestSongLyricsFallsBackToLineTimedLyricsEndpoint(t *testing.T) {
+	t.Parallel()
 	var paths []string
 	client, _, _ := playbackClient(t, func(req *http.Request) *http.Response {
 		paths = append(paths, req.URL.Path)
@@ -331,6 +337,7 @@ func TestSongLyricsFallsBackToLineTimedLyricsEndpoint(t *testing.T) {
 }
 
 func TestSongLyricsFallbackSurfacesNonMissErrors(t *testing.T) {
+	t.Parallel()
 	t.Run("404 then 403 surfaces token rejection", func(t *testing.T) {
 		client, _, _ := playbackClient(t, func(req *http.Request) *http.Response {
 			if strings.HasSuffix(req.URL.Path, "/syllable-lyrics") {
@@ -388,6 +395,7 @@ func TestSongLyricsFallbackSurfacesNonMissErrors(t *testing.T) {
 }
 
 func TestAppleCheckRedirectBlocksOffAllowlistWithAuth(t *testing.T) {
+	t.Parallel()
 	orig, _ := http.NewRequest(http.MethodGet, "https://amp-api.music.apple.com/v1/me/storefront", nil)
 	orig.Header.Set("Authorization", "Bearer jwt")
 	orig.Header.Set("Media-User-Token", "secret-mut")

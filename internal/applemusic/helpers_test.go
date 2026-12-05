@@ -3,9 +3,7 @@ package applemusic
 import (
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,50 +30,37 @@ func newTestCatalogClient(cfg config.CatalogConfig, logger *slog.Logger) *Catalo
 	return c
 }
 
-// newTestClient returns a client whose requests, to whichever Apple host they
-// name, reach respond through a real local listener: the client's transport
-// sends every request to an httptest server and keeps the original Host. Inside
-// respond, req.URL is absolute again (https://<original host>/<path>), so a
-// test can assert on the host, path, query and headers Apple would see.
-// respond runs on the server's goroutine: report failures with t.Error, not
-// t.Fatal. The web token cache starts holding testWebToken for an hour.
+// newTestClient returns a client whose requests reach respond in memory through
+// a RoundTripper while keeping the client's CheckRedirect and headers intact.
+// The web token cache starts holding testWebToken for an hour.
 func newTestClient(t *testing.T, cfg config.CatalogConfig, respond func(*http.Request) *http.Response) *CatalogClient {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		req.URL.Scheme, req.URL.Host = "https", req.Host
-		resp := respond(req)
-		if resp == nil {
-			http.Error(w, "test responder returned no response", http.StatusInternalServerError)
-			return
-		}
-		defer resp.Body.Close()
-		for key, values := range resp.Header {
-			w.Header()[key] = values
-		}
-		w.WriteHeader(resp.StatusCode)
-		_, _ = io.Copy(w, resp.Body) // the client may hang up early; the test sees that on its side
-	}))
-	t.Cleanup(srv.Close)
-
 	client := newTestCatalogClient(cfg, slog.Default())
-	client.http = &http.Client{Timeout: 30 * time.Second, Transport: toListener(srv.Listener.Addr())}
-	client.webToken.value, client.webToken.until = testWebToken, time.Now().Add(time.Hour)
-	return client
-}
-
-// toListener sends every request to addr over plain HTTP, keeping the
-// request's own host in the Host header.
-func toListener(addr net.Addr) http.RoundTripper {
-	transport := &http.Transport{}
-	return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	client.http.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if err := req.Context().Err(); err != nil {
+			return nil, err
+		}
 		out := req.Clone(req.Context())
-		out.URL.Scheme, out.URL.Host, out.Host = "http", addr.String(), req.URL.Host
-		resp, err := transport.RoundTrip(out)
-		if resp != nil {
+		if out.URL.Path == "" {
+			out.URL.Path = "/"
+		}
+		resp := respond(out)
+		if resp == nil {
+			resp = jsonResponse(http.StatusInternalServerError, "test responder returned no response")
+		}
+		if resp.Request == nil {
 			resp.Request = req
 		}
-		return resp, err
+		if resp.Header == nil {
+			resp.Header = make(http.Header)
+		}
+		if resp.Body == nil {
+			resp.Body = http.NoBody
+		}
+		return resp, nil
 	})
+	client.webToken.value, client.webToken.until = testWebToken, time.Now().Add(time.Hour)
+	return client
 }
 
 // routes answers each request path with the body routes maps it to; any other

@@ -10,6 +10,7 @@ import (
 // stills them, they hold where they are and go on from there, rather than
 // jumping to where the clock would have them.
 func TestStripesHoldWhereTheyAreWhileStillAndGoOnFromThere(t *testing.T) {
+	t.Parallel()
 	var s stripePhase
 	t0 := time.Unix(1000, 0)
 	s.shift(t0, false)

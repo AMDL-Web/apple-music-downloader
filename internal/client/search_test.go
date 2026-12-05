@@ -7,6 +7,7 @@ import (
 )
 
 func TestSearchSendsTheQueryAndDecodesGroups(t *testing.T) {
+	t.Parallel()
 	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		if r.URL.Path != "/api/v1/search" || q.Get("term") != "igor" || q.Get("types") != "albums,artists" ||
@@ -36,6 +37,7 @@ func TestSearchSendsTheQueryAndDecodesGroups(t *testing.T) {
 }
 
 func TestArtistAlbums(t *testing.T) {
+	t.Parallel()
 	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v1/artists/420368335/albums" || r.URL.Query().Get("offset") != "25" {
 			t.Errorf("request = %s", r.URL)
@@ -50,6 +52,7 @@ func TestArtistAlbums(t *testing.T) {
 }
 
 func TestAlbum(t *testing.T) {
+	t.Parallel()
 	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v1/albums/1783644603" || r.URL.Query().Get("storefront") != "cn" {
 			t.Errorf("request = %s", r.URL)

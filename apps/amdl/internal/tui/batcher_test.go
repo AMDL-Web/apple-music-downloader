@@ -10,6 +10,7 @@ import (
 // itself) must not return while a timer flush still holds older items it has
 // not handed over, or the older items would land after the newer post.
 func TestTUIBatcherFlushWaitsForInFlightTimerDelivery(t *testing.T) {
+	t.Parallel()
 	var (
 		mu      sync.Mutex
 		order   []string

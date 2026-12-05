@@ -9,6 +9,7 @@ import (
 )
 
 func TestListEventsAfterLimitPagesWithoutSkipping(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	ctx := context.Background()
 	job := domain.Job{ID: "job-page", Input: "song|us|1", Type: "song", Status: domain.JobQueued}
@@ -31,6 +32,7 @@ func TestListEventsAfterLimitPagesWithoutSkipping(t *testing.T) {
 }
 
 func TestListMilestoneEventsAfterFiltersAndOrders(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	ctx := context.Background()
 	for _, job := range []domain.Job{
@@ -87,6 +89,7 @@ func TestListMilestoneEventsAfterFiltersAndOrders(t *testing.T) {
 }
 
 func TestEventPayloadRoundTripsAsJSONObject(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	ctx := context.Background()
 	if _, err := store.AddEvent(ctx, domain.Event{JobID: "job1", Type: "item_completed", Payload: json.RawMessage(`{"status":"completed","attempts":2}`)}); err != nil {
@@ -130,6 +133,7 @@ func TestEventPayloadRoundTripsAsJSONObject(t *testing.T) {
 }
 
 func TestListHookEventsFiltersHookTypes(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	ctx := context.Background()
 	for _, ev := range []domain.Event{

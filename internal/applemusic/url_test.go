@@ -3,6 +3,7 @@ package applemusic
 import "testing"
 
 func TestParseWithAlbumTrackMode(t *testing.T) {
+	t.Parallel()
 	const albumTrack = "https://music.apple.com/us/album/foo/123456789?i=987654321"
 	const classicalAlbumTrack = "https://classical.music.apple.com/us/album/foo/123456789?i=987654321"
 	tests := []struct {
@@ -37,6 +38,7 @@ func TestParseWithAlbumTrackMode(t *testing.T) {
 }
 
 func TestParseWithAlbumTrackModeRejects(t *testing.T) {
+	t.Parallel()
 	tests := []struct{ name, raw, mode string }{
 		{"invalid mode", "https://music.apple.com/us/album/foo/123456789?i=987654321", "invalid"},
 		{"classical station", "https://classical.music.apple.com/us/station/foo/ra.978194965", "song"},
@@ -53,6 +55,7 @@ func TestParseWithAlbumTrackModeRejects(t *testing.T) {
 }
 
 func TestArtistIDFromURL(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		raw, want string
 	}{

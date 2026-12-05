@@ -16,6 +16,7 @@ import (
 // GET shows the saved value while the running one stays, and a start from
 // the file (a new store) has nothing pending.
 func TestPutRestartKeyIsSavedForTheNextStart(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	writeConfigFile(t, path, config.Default())
 	server := newServer(t, Deps{Config: config.NewFileStore(config.Default(), path)})
@@ -73,6 +74,7 @@ func TestPutRestartKeyIsSavedForTheNextStart(t *testing.T) {
 // PUT names the same pending keys GET does, a hand edit of a file-only key
 // included, though PUT cannot change that key itself.
 func TestPutReportsHandEditedFileOnlyKeysAsPending(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	running := config.Default()
 	writeConfigFile(t, path, running)
@@ -103,6 +105,7 @@ func TestPutReportsHandEditedFileOnlyKeysAsPending(t *testing.T) {
 }
 
 func TestPutWrapperAddressIsRefusedWhileTheWrapperIsManaged(t *testing.T) {
+	t.Parallel()
 	server := newServer(t, Deps{WrapperManaged: true})
 	recorder := requestJSON(t, server.Routes(), http.MethodPut, "/api/v1/config", `{"wrapper":{"address":"http://elsewhere:12340"}}`)
 	assertErrorCode(t, recorder, http.StatusUnprocessableEntity, "config_key_not_mutable")
@@ -118,6 +121,7 @@ func TestPutWrapperAddressIsRefusedWhileTheWrapperIsManaged(t *testing.T) {
 }
 
 func TestRestartSystem(t *testing.T) {
+	t.Parallel()
 	asked := 0
 	server := newServer(t, Deps{Restart: func() { asked++ }})
 	recorder := requestJSON(t, server.Routes(), http.MethodPost, "/api/v1/system/restart", "")

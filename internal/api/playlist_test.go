@@ -27,6 +27,7 @@ func samplePlaylist() *applemusic.Collection {
 // A playlist answers in the album's shape, its songs in the playlist's own
 // order (not by their albums' disc and track), numbered from 1 on disc 1.
 func TestPlaylistReturnsItsSongsInItsOwnOrder(t *testing.T) {
+	t.Parallel()
 	catalog := &fakeCatalog{t: t, playlist: samplePlaylist()}
 	recorder := requestJSON(t, newLookupServer(t, catalog, nil), http.MethodGet, "/api/v1/playlists/pl.f4d106fed2bd41149aaacabb233eb5eb?storefront=CN", "")
 	if recorder.Code != http.StatusOK {

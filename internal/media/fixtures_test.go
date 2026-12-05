@@ -6,11 +6,16 @@ package media
 // particular to that subject.
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -693,4 +698,55 @@ func hlsServer(t *testing.T, routes map[string]string, hits *callLog) *httptest.
 // blocked on the network, which would stop the bubble's clock.
 func bubbleClient() *http.Client {
 	return &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+}
+
+type cachedFixtureEntry struct {
+	once sync.Once
+	data []byte
+	err  error
+}
+
+var ffmpegFixtureCache sync.Map // string -> *cachedFixtureEntry
+
+// cachedFFmpegFixture generates an ffmpeg fixture once per unique key in the
+// test binary and returns a fresh copy of its bytes so callers may mutate it
+// freely. ext is the output file extension (for example ".m4a" or ".mp4").
+func cachedFFmpegFixture(t testing.TB, key, ext string, ffmpegArgs ...string) []byte {
+	t.Helper()
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not available")
+	}
+	v, _ := ffmpegFixtureCache.LoadOrStore(key, &cachedFixtureEntry{})
+	entry := v.(*cachedFixtureEntry)
+	entry.once.Do(func() {
+		dir, err := os.MkdirTemp("", "amdl-ffmpeg-fixture-*")
+		if err != nil {
+			entry.err = err
+			return
+		}
+		defer os.RemoveAll(dir)
+		outPath := filepath.Join(dir, "fixture"+ext)
+		args := append(slices.Clone(ffmpegArgs), outPath)
+		if out, err := exec.Command("ffmpeg", args...).CombinedOutput(); err != nil {
+			entry.err = fmt.Errorf("generate fixture %s: %w: %s", key, err, out)
+			return
+		}
+		entry.data, entry.err = os.ReadFile(outPath)
+	})
+	if entry.err != nil {
+		t.Fatal(entry.err)
+	}
+	return bytes.Clone(entry.data)
+}
+
+// writeCachedFFmpegFixture writes the memoized fixture bytes to a fresh file
+// inside t.TempDir() and returns its path.
+func writeCachedFFmpegFixture(t testing.TB, key, filename string, ffmpegArgs ...string) string {
+	t.Helper()
+	data := cachedFFmpegFixture(t, key, filepath.Ext(filename), ffmpegArgs...)
+	path := filepath.Join(t.TempDir(), filename)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }

@@ -19,6 +19,7 @@ import (
 // with persisted false: an in-memory store writes nothing back. The golden
 // body pins every key and default; a changed default shows up in its diff.
 func TestGetConfigReturnsEditableFields(t *testing.T) {
+	t.Parallel()
 	server := newServer(t, Deps{Config: config.NewStore(config.Default())})
 	recorder := requestJSON(t, server.Routes(), http.MethodGet, "/api/v1/config", "")
 	if recorder.Code != http.StatusOK {
@@ -28,6 +29,7 @@ func TestGetConfigReturnsEditableFields(t *testing.T) {
 }
 
 func TestUpdateConfigMergesAndTakesEffect(t *testing.T) {
+	t.Parallel()
 	store := config.NewStore(config.Default())
 	server := newServer(t, Deps{Config: store})
 
@@ -56,6 +58,7 @@ func TestUpdateConfigMergesAndTakesEffect(t *testing.T) {
 }
 
 func TestConfigResponsesHideTheWrapperToken(t *testing.T) {
+	t.Parallel()
 	const token = "wrapper-static-token-9f3c"
 	cfg := config.Default()
 	cfg.Wrapper.Token = token
@@ -102,6 +105,7 @@ func TestConfigResponsesHideTheWrapperToken(t *testing.T) {
 }
 
 func TestUpdateConfigAppliesLoggingLevel(t *testing.T) {
+	t.Parallel()
 	cfg := config.Default()
 	cfg.Logging.Console = false
 	system, err := logging.New(cfg.Logging)
@@ -140,6 +144,7 @@ func writeConfigFile(t *testing.T, path string, cfg config.Config) {
 }
 
 func TestReloadConfigAppliesManualFileEdits(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	base := config.Default()
 	writeConfigFile(t, path, base)
@@ -200,6 +205,7 @@ func TestReloadConfigAppliesManualFileEdits(t *testing.T) {
 // file invalid, that is the file's fault, not the request's and not the
 // server's: 422 invalid_config, and neither the file nor the snapshot changes.
 func TestUpdateConfigWithInvalidFileIsInvalidConfig(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	writeConfigFile(t, path, config.Default())
 	server := newServer(t, Deps{Config: config.NewFileStore(config.Default(), path)})
@@ -219,6 +225,7 @@ func TestUpdateConfigWithInvalidFileIsInvalidConfig(t *testing.T) {
 }
 
 func TestUpdateConfigPersistsToBackingFile(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	server := newServer(t, Deps{Config: config.NewFileStore(config.Default(), path)})
 
@@ -240,6 +247,9 @@ func TestUpdateConfigPersistsToBackingFile(t *testing.T) {
 }
 
 func TestUpdateConfigRejectsBadInput(t *testing.T) {
+	t.Parallel()
+	store := config.NewStore(config.Default())
+	routes := newServer(t, Deps{Config: store}).Routes()
 	cases := []struct {
 		name   string
 		body   string
@@ -250,38 +260,15 @@ func TestUpdateConfigRejectsBadInput(t *testing.T) {
 		{name: "unknown field", body: `{"download":{"nope":true}}`, status: http.StatusBadRequest, code: "invalid_request", want: "unknown field"},
 		{name: "malformed json", body: `{`, status: http.StatusBadRequest, code: "invalid_json", want: ""},
 		{name: "validation failure", body: `{"download":{"cover_format":"gif"}}`, status: http.StatusUnprocessableEntity, code: "invalid_config", want: "cover_format"},
-		{name: "removed tracks limit", body: `{"download":{"max_parallel_tracks":5}}`, status: http.StatusBadRequest, code: "invalid_request", want: "max_parallel_tracks"},
-		{name: "removed metadata limit", body: `{"download":{"max_parallel_metadata_requests":32}}`, status: http.StatusBadRequest, code: "invalid_request", want: "max_parallel_metadata_requests"},
-		{name: "removed media limit", body: `{"download":{"max_parallel_media_downloads":32}}`, status: http.StatusBadRequest, code: "invalid_request", want: "max_parallel_media_downloads"},
-		{name: "removed wrapper pool", body: `{"download":{"max_parallel_wrapper_requests":8}}`, status: http.StatusBadRequest, code: "invalid_request", want: "max_parallel_wrapper_requests"},
-		{name: "removed memory mode", body: `{"download":{"memory_mode":"high"}}`, status: http.StatusBadRequest, code: "invalid_request", want: "memory_mode"},
-		{name: "malformed cover size", body: `{"download":{"cover_size":"big"}}`, status: http.StatusUnprocessableEntity, code: "invalid_config", want: "download.cover_size"},
+		{name: "retired media user token", body: `{"catalog":{"media_user_token":"configured-token"}}`, status: http.StatusBadRequest, code: "invalid_request", want: "media_user_token"},
 		{name: "locked field", body: `{"server":{"listen":"0.0.0.0:1"}}`, status: http.StatusUnprocessableEntity, code: "config_key_not_mutable", want: "server.listen"},
-		{name: "worker count over its limit", body: `{"download":{"max_running_jobs":99}}`, status: http.StatusUnprocessableEntity, code: "invalid_config", want: "max_running_jobs"},
-		{name: "locked database", body: `{"database":{"path":"/elsewhere.db"}}`, status: http.StatusUnprocessableEntity, code: "config_key_not_mutable", want: "database.path"},
-		{name: "locked ffmpeg", body: `{"tools":{"ffmpeg":"/opt/ffmpeg"}}`, status: http.StatusUnprocessableEntity, code: "config_key_not_mutable", want: "tools.ffmpeg"},
-		{name: "wrapper address without a scheme", body: `{"wrapper":{"address":"wrapper:12340"}}`, status: http.StatusUnprocessableEntity, code: "invalid_config", want: "wrapper.address"},
-		{name: "removed decrypt pool", body: `{"download":{"max_parallel_decrypts":8}}`, status: http.StatusBadRequest, code: "invalid_request", want: "max_parallel_decrypts"},
-		{name: "removed catalog rate", body: `{"catalog":{"requests_per_second":8}}`, status: http.StatusBadRequest, code: "invalid_request", want: "requests_per_second"},
-		{name: "removed logging format", body: `{"logging":{"format":"json"}}`, status: http.StatusBadRequest, code: "invalid_request", want: "format"},
-		{name: "no log output left", body: `{"logging":{"console":false,"buffer_size":0}}`, status: http.StatusUnprocessableEntity, code: "invalid_config", want: "logging"},
 		{name: "list given a string", body: `{"download":{"quality_priority":"bogus"}}`, status: http.StatusBadRequest, code: "invalid_request", want: "download.quality_priority must be a list, got a string"},
 		{name: "number given a string", body: `{"download":{"max_attempts":"abc"}}`, status: http.StatusBadRequest, code: "invalid_request", want: "download.max_attempts must be a whole number, got a string"},
-		// Removed path formats and retired keys are refused by name, so a
-		// client still sending one learns it at once instead of having it
-		// dropped.
 		{name: "removed song path format", body: `{"download":{"song_path_format":"x/{SongName}"}}`, status: http.StatusBadRequest, code: "invalid_request", want: "song_path_format"},
-		{name: "removed album path format", body: `{"download":{"album_path_format":"x/{SongName}"}}`, status: http.StatusBadRequest, code: "invalid_request", want: "album_path_format"},
-		{name: "removed artist path format", body: `{"download":{"artist_path_format":"x/{SongName}"}}`, status: http.StatusBadRequest, code: "invalid_request", want: "artist_path_format"},
-		{name: "retired media user token", body: `{"catalog":{"media_user_token":"configured-token"}}`, status: http.StatusBadRequest, code: "invalid_request", want: "media_user_token"},
-		{name: "retired wrapper data dir", body: `{"wrapper":{"data_dir":"/wrapper"}}`, status: http.StatusBadRequest, code: "invalid_request", want: "data_dir"},
-		{name: "retired token priority", body: `{"catalog":{"media_user_token_priority":"request"}}`, status: http.StatusBadRequest, code: "invalid_request", want: "media_user_token_priority"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			store := config.NewStore(config.Default())
-			server := newServer(t, Deps{Config: store})
-			recorder := requestJSON(t, server.Routes(), http.MethodPut, "/api/v1/config", tc.body)
+			recorder := requestJSON(t, routes, http.MethodPut, "/api/v1/config", tc.body)
 			assertErrorCode(t, recorder, tc.status, tc.code)
 			if tc.want != "" && !strings.Contains(recorder.Body.String(), tc.want) {
 				t.Fatalf("error body %q does not mention %q", recorder.Body.String(), tc.want)

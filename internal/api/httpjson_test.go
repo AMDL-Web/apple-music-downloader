@@ -2,84 +2,57 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"amdl/internal/config"
 )
 
-func TestJSONEndpointsRejectTrailingValues(t *testing.T) {
-	tests := []struct {
-		name   string
-		method string
-		path   string
-		body   string
-	}{
-		{name: "config", method: http.MethodPut, path: "/api/v1/config", body: `{}`},
-		{name: "wrapper login", method: http.MethodPost, path: "/api/v1/wrapper/login", body: `{"username":"user","password":"secret"}`},
-		{name: "wrapper two step", method: http.MethodPost, path: "/api/v1/wrapper/login/login-1/2fa", body: `{"two_step_code":"123456"}`},
-		{name: "wrapper logout", method: http.MethodPost, path: "/api/v1/wrapper/logout", body: `{"username":"user"}`},
-		{name: "quality", method: http.MethodPost, path: "/api/v1/quality", body: `{"url":"song|us|1"}`},
-		{name: "downloads", method: http.MethodPost, path: "/api/v1/downloads", body: `{"urls":["station|us|1"]}`},
-	}
-	for _, tc := range tests {
-		for _, suffix := range []struct {
-			name  string
-			value string
-		}{
-			{name: "second JSON value", value: "\n{}"},
-			{name: "trailing garbage", value: " trailing"},
-		} {
-			t.Run(tc.name+"/"+suffix.name, func(t *testing.T) {
-				server := newServer(t, Deps{
-					Config:  config.NewStore(config.Default()),
-					Wrapper: &fakeWrapperService{},
-					Quality: &fakeQualityService{},
-				})
-				recorder := requestJSON(t, server.Routes(), tc.method, tc.path, tc.body+suffix.value)
-				if recorder.Code != http.StatusBadRequest {
-					t.Fatalf("status = %d, want %d (body %s)", recorder.Code, http.StatusBadRequest, recorder.Body.String())
-				}
-			})
-		}
-	}
-}
-
-func TestJSONEndpointsRejectOversizedBodies(t *testing.T) {
+func TestDecodeJSONBodyRejectsBadFramingAndOversize(t *testing.T) {
+	t.Parallel()
 	padding := strings.Repeat("x", int(maxJSONBodyBytes))
 	tests := []struct {
-		name   string
-		method string
-		path   string
-		body   string
+		name              string
+		body              string
+		unknownContentLen bool
+		wantStatus        int
+		wantCode          ErrorCode
 	}{
-		{name: "config", method: http.MethodPut, path: "/api/v1/config", body: `{"logging":{"level":"` + padding + `"}}`},
-		{name: "wrapper login", method: http.MethodPost, path: "/api/v1/wrapper/login", body: `{"username":"` + padding + `","password":"secret"}`},
-		{name: "wrapper two step", method: http.MethodPost, path: "/api/v1/wrapper/login/login-1/2fa", body: `{"two_step_code":"` + padding + `"}`},
-		{name: "wrapper logout", method: http.MethodPost, path: "/api/v1/wrapper/logout", body: `{"username":"` + padding + `"}`},
-		{name: "quality", method: http.MethodPost, path: "/api/v1/quality", body: `{"url":"` + padding + `"}`},
-		{name: "downloads", method: http.MethodPost, path: "/api/v1/downloads", body: `{"urls":["` + padding + `"]}`},
+		{name: "trailing second JSON value", body: `{}` + "\n{}", wantStatus: http.StatusBadRequest, wantCode: CodeInvalidJSON},
+		{name: "trailing garbage", body: `{}` + " trailing", wantStatus: http.StatusBadRequest, wantCode: CodeInvalidJSON},
+		{name: "oversized body (known length)", body: `{"v":"` + padding + `"}`, wantStatus: http.StatusRequestEntityTooLarge, wantCode: CodeRequestTooLarge},
+		{name: "oversized body (streamed)", body: `{"v":"` + padding + `"}`, unknownContentLen: true, wantStatus: http.StatusRequestEntityTooLarge, wantCode: CodeRequestTooLarge},
+		{name: "known oversize wins over early syntax error", body: "!" + padding, wantStatus: http.StatusRequestEntityTooLarge, wantCode: CodeRequestTooLarge},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			server := newServer(t, Deps{
-				Config:  config.NewStore(config.Default()),
-				Wrapper: &fakeWrapperService{},
-				Quality: &fakeQualityService{},
-			})
-			recorder := requestJSON(t, server.Routes(), tc.method, tc.path, tc.body)
-			if recorder.Code != http.StatusRequestEntityTooLarge {
-				t.Fatalf("status = %d, want %d (body %s)", recorder.Code, http.StatusRequestEntityTooLarge, recorder.Body.String())
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/quality", strings.NewReader(tc.body))
+			if tc.unknownContentLen {
+				req.ContentLength = -1
 			}
+			rec := httptest.NewRecorder()
+			var dst map[string]any
+			if ok := decodeJSONBody(rec, req, &dst, true); ok {
+				t.Fatal("decodeJSONBody accepted invalid body")
+			}
+			assertErrorCode(t, rec, tc.wantStatus, tc.wantCode)
 		})
 	}
 }
 
-func TestJSONBodyKnownOversizeWinsOverEarlySyntaxError(t *testing.T) {
-	server := newServer(t, Deps{Quality: &fakeQualityService{}})
-	body := "!" + strings.Repeat("x", int(maxJSONBodyBytes))
-	recorder := requestJSON(t, server.Routes(), http.MethodPost, "/api/v1/quality", body)
-	if recorder.Code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("status = %d, want %d (body %s)", recorder.Code, http.StatusRequestEntityTooLarge, recorder.Body.String())
-	}
+func TestJSONEndpointsFramingAndOversizeSmoke(t *testing.T) {
+	t.Parallel()
+	routes := newServer(t, Deps{
+		Config:  config.NewStore(config.Default()),
+		Wrapper: &fakeWrapperService{},
+		Quality: &fakeQualityService{},
+	}).Routes()
+	padding := strings.Repeat("x", int(maxJSONBodyBytes))
+
+	rec := requestJSON(t, routes, http.MethodPut, "/api/v1/config", "{}\n{}")
+	assertErrorCode(t, rec, http.StatusBadRequest, CodeInvalidJSON)
+
+	rec = requestJSON(t, routes, http.MethodPost, "/api/v1/quality", "!"+padding)
+	assertErrorCode(t, rec, http.StatusRequestEntityTooLarge, CodeRequestTooLarge)
 }

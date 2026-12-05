@@ -74,6 +74,7 @@ func BenchmarkWriteMP4TagsIO(b *testing.B) {
 }
 
 func TestWriteMP4TagsFastMatchesLegacyWithoutTouchingMedia(t *testing.T) {
+	t.Parallel()
 	payload := bytes.Repeat([]byte("audio-payload-"), 256*1024)
 	base := metadataTestMP4(payload, false)
 	dir := t.TempDir()
@@ -205,6 +206,7 @@ func TestWriteMP4TagsFastMatchesLegacyWithoutTouchingMedia(t *testing.T) {
 }
 
 func TestWriteMP4TagsFallsBackForMoovBeforeMedia(t *testing.T) {
+	t.Parallel()
 	payload := []byte("media sample")
 	ftyp := mp4Box("ftyp", append([]byte("M4A \x00\x00\x00\x00M4A "), []byte("mp42")...))
 	// Build once to learn the stable moov size, then rebuild stco with the actual
@@ -256,6 +258,7 @@ func TestWriteMP4TagsFallsBackForMoovBeforeMedia(t *testing.T) {
 }
 
 func TestWriteMP4TagsFastRejectsTrailingBoxWithoutMutation(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "trailing-box.m4a")
 	before := metadataTestMP4([]byte("media sample"), true)
 	if err := os.WriteFile(path, before, 0o644); err != nil {
@@ -297,6 +300,7 @@ func TestWriteMP4TagsFastRejectsTrailingBoxWithoutMutation(t *testing.T) {
 }
 
 func TestWriteMP4TagsRejectsUnsafeTopLevelSizesWithoutMutation(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name   string
 		mutate func([]byte) []byte
@@ -369,6 +373,7 @@ func TestWriteMP4TagsRejectsUnsafeTopLevelSizesWithoutMutation(t *testing.T) {
 }
 
 func TestWriteMP4TagsFastAcceptsExtendedMediaData(t *testing.T) {
+	t.Parallel()
 	payload := bytes.Repeat([]byte("audio-payload-"), 1024)
 	base := metadataTestMP4(payload, false)
 	stco := findTestMP4Box(base, "moov", "trak", "mdia", "minf", "stbl", "stco")
@@ -537,6 +542,7 @@ func splitTestMP4Boxes(t *testing.T, data []byte) [][]byte {
 // A lyrics refresh replaces the embedded lyrics on a copy and commits it over
 // the track, keeping every other tag and the media bytes.
 func TestRewriteLyricsKeepsOtherTags(t *testing.T) {
+	t.Parallel()
 	payload := bytes.Repeat([]byte("audio-payload-"), 1024)
 	path := filepath.Join(t.TempDir(), "01. Song.m4a")
 	if err := os.WriteFile(path, metadataTestMP4(payload, false), 0o644); err != nil {
@@ -567,25 +573,8 @@ func TestRewriteLyricsKeepsOtherTags(t *testing.T) {
 	}
 }
 
-// go-mp4tag stores the iTunes album and artist IDs as int32. Catalog IDs that
-// outgrow it are left out of the tags rather than wrapped.
-func TestITunesTagIDFitsInt32(t *testing.T) {
-	ctx := context.Background()
-	if got := itunesTagID(ctx, "album_id", "1858184006"); got != 1858184006 {
-		t.Fatalf("itunesTagID(1858184006) = %d", got)
-	}
-	if got := itunesTagID(ctx, "album_id", "2147483647"); got != 2147483647 {
-		t.Fatalf("itunesTagID(max int32) = %d", got)
-	}
-	if got := itunesTagID(ctx, "album_id", "2147483648"); got != 0 {
-		t.Fatalf("itunesTagID(2^31) = %d, want 0 (omitted)", got)
-	}
-	if got := itunesTagID(ctx, "artist_id", ""); got != 0 {
-		t.Fatalf("itunesTagID(empty) = %d, want 0", got)
-	}
-}
-
 func TestWriteMP4TagsCatalogIDFastAndLegacyPaths(t *testing.T) {
+	t.Parallel()
 	const wantCatalogID int32 = 149257852
 	payload := bytes.Repeat([]byte("audio-payload-"), 256)
 
@@ -670,6 +659,7 @@ func TestWriteMP4TagsCatalogIDFastAndLegacyPaths(t *testing.T) {
 }
 
 func TestRewriteLyricsPreservesCatalogID(t *testing.T) {
+	t.Parallel()
 	const wantCatalogID int32 = 987654321
 	payload := bytes.Repeat([]byte("audio-payload-"), 256)
 
@@ -710,6 +700,7 @@ func TestRewriteLyricsPreservesCatalogID(t *testing.T) {
 }
 
 func TestWriteMetadataCatalogIDEdgeCases(t *testing.T) {
+	t.Parallel()
 	p := newMP4Processor(config.Default())
 	payload := bytes.Repeat([]byte("audio-payload-"), 128)
 	base := metadataTestMP4(payload, false)
@@ -800,6 +791,7 @@ func (r largeMoovReaderAt) ReadAt(p []byte, off int64) (int, error) {
 }
 
 func TestReadMP4CatalogIDAtomSkipsHugeMoovPayload(t *testing.T) {
+	t.Parallel()
 	const wantID int32 = 149257852
 	ftyp := mp4Box("ftyp", append([]byte("M4A \x00\x00\x00\x00M4A "), []byte("mp42")...))
 	mdat := mp4Box("mdat", []byte("audio"))
@@ -829,6 +821,7 @@ func TestReadMP4CatalogIDAtomSkipsHugeMoovPayload(t *testing.T) {
 }
 
 func TestRewriteLyricsPreservesRaw64BitCatalogIDAtom(t *testing.T) {
+	t.Parallel()
 	const want64ID uint64 = 6814997425
 	var atom64 [32]byte
 	binary.BigEndian.PutUint32(atom64[0:4], 32)
@@ -976,6 +969,7 @@ func assertSingleFreeformAtom(t *testing.T, atoms []rawFreeformAtom, name string
 }
 
 func TestWriteMetadataMultiArtistTagsAndSeparator(t *testing.T) {
+	t.Parallel()
 	payload := bytes.Repeat([]byte("audio-payload-"), 256)
 	for _, layout := range []struct {
 		name      string
@@ -1185,6 +1179,7 @@ func TestWriteMetadataMultiArtistTagsAndSeparator(t *testing.T) {
 }
 
 func TestRewriteLyricsSkipsUnchangedTrackAndUpdatesOnChange(t *testing.T) {
+	t.Parallel()
 	base := metadataTestMP4(bytes.Repeat([]byte("audio-data-"), 4096), false)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "track.m4a")

@@ -56,6 +56,7 @@ func create7Database(t *testing.T) string {
 // add will make, keeps every row and every other value, and is a no-op on
 // reopen.
 func TestMigration8DetachesRunsOfMissingRecords(t *testing.T) {
+	t.Parallel()
 	path := create7Database(t)
 	raw, err := sql.Open("sqlite", path)
 	if err != nil {
@@ -149,6 +150,7 @@ func stringOf(v any) string {
 // resolved add, whose record exists, and runs another add still waits for
 // keep theirs.
 func TestDeletePendingDetachesRunsOfTheRecordItWouldMake(t *testing.T) {
+	t.Parallel()
 	store, err := Open(create7Database(t))
 	if err != nil {
 		t.Fatal(err)

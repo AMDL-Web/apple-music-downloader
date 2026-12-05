@@ -60,6 +60,7 @@ func accountsProvider(t *testing.T, w *instanceWrapper, dir string) *Provider {
 // Each active account has its own GET /token loop, asked by instance id, and
 // TokenFor picks the account of the storefront, else the default.
 func TestTokenPerAccountAndByStorefront(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, testTokenPerAccountAndByStorefront)
 }
 
@@ -99,6 +100,7 @@ func testTokenPerAccountAndByStorefront(t *testing.T) {
 
 // Two accounts of one region: the lower position's token is used.
 func TestSameRegionLowerPositionWins(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, testSameRegionLowerPositionWins)
 }
 
@@ -120,6 +122,7 @@ func testSameRegionLowerPositionWins(t *testing.T) {
 // Before any account is known the implicit account is asked for with a bare
 // GET /token; once instances are known its loop stops.
 func TestImplicitAccountUntilAccountsAreKnown(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, testImplicitAccountUntilAccountsAreKnown)
 }
 
@@ -146,6 +149,7 @@ func testImplicitAccountUntilAccountsAreKnown(t *testing.T) {
 
 // Forget drops a deleted account's stored copy.
 func TestForgetDropsTheStoredCopy(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, testForgetDropsTheStoredCopy)
 }
 
@@ -172,6 +176,7 @@ func testForgetDropsTheStoredCopy(t *testing.T) {
 
 // MatchStored finds the account whose token the pre-accounts copy holds.
 func TestMatchStored(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if err := (tokenStore{dir: dir}).save(storedToken{Address: testAddress, MusicToken: jpTok}); err != nil {
 		t.Fatal(err)

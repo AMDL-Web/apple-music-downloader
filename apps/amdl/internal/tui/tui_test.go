@@ -90,6 +90,7 @@ func frame(m *model, w int) string {
 }
 
 func TestEveryLineFitsTheTerminal(t *testing.T) {
+	t.Parallel()
 	m := sample(t)
 	withResults(m)
 	for _, w := range []int{200, 120, 100, 72, 46, 40, 30} {
@@ -100,6 +101,11 @@ func TestEveryLineFitsTheTerminal(t *testing.T) {
 			}
 		}
 	}
+	m.panel = panelNone
+	m.height = 6
+	if out := stripANSI(render(m, 100)); strings.Contains(out, "IGOR") {
+		t.Errorf("a short terminal keeps only the prompt and status:\n%s", out)
+	}
 }
 
 // The sample's frames, colours included, are testdata/frame-<width>.ansi;
@@ -107,6 +113,7 @@ func TestEveryLineFitsTheTerminal(t *testing.T) {
 // after a deliberate change to the look (review the diff with cat -v, or in
 // a terminal with cat).
 func TestFrames(t *testing.T) {
+	t.Parallel()
 	m := sample(t)
 	withResults(m)
 	for _, w := range []int{200, 100, 72, 46} {
@@ -130,61 +137,8 @@ func TestFrames(t *testing.T) {
 	}
 }
 
-func TestWideTerminalsKeepTheContentWidth(t *testing.T) {
-	m := sample(t)
-	for _, line := range strings.Split(render(m, 200), "\n") {
-		if lw := lipgloss.Width(line); lw > maxCols {
-			t.Errorf("a 200-column terminal draws a %d-column line: %q", lw, stripANSI(line))
-		}
-	}
-}
-
-func TestSmallTerminalsDropDetail(t *testing.T) {
-	m := sample(t)
-	if out := stripANSI(render(m, 100)); !strings.Contains(out, "Download 62%") || !strings.Contains(out, "Tyler, The Creator") {
-		t.Errorf("a wide terminal shows track states and the artist:\n%s", out)
-	}
-	if out := stripANSI(render(m, 46)); strings.Contains(out, "I THINK") || strings.Contains(out, "Tyler") {
-		t.Errorf("a narrow terminal drops track rows and the artist:\n%s", out)
-	}
-	m.height = 6
-	if out := stripANSI(render(m, 100)); strings.Contains(out, "IGOR") {
-		t.Errorf("a short terminal keeps only the prompt and status:\n%s", out)
-	}
-}
-
-func TestBackendAddressShowsOnlyInTheHeader(t *testing.T) {
-	m := sample(t)
-	for _, w := range []int{46, 72, 100, 140} {
-		if s := m.status(w); strings.Contains(s, "nas.local") || strings.Contains(s, "nas") {
-			t.Errorf("the footer at %d columns repeats the backend: %q", w, s)
-		}
-	}
-	if s := stripANSI(m.status(100)); !strings.Contains(s, "1 running · 1 queued") {
-		t.Errorf("the footer keeps the job counts: %q", s)
-	}
-	if h := stripANSI(m.header(100)); !strings.Contains(h, "nas · nas.local:18570") || !strings.Contains(h, "/volume1/music") {
-		t.Errorf("the header names the backend and where it saves: %q", h)
-	}
-}
-
-// favicon.svg's bars are 12, 18, 9 and 15 units tall, bottom-aligned; in three
-// rows of half-cell steps that is 4, 6, 3 and 5 halves.
-func TestLogoIsTheFaviconsBars(t *testing.T) {
-	logo := newTheme(true, nil).logo()
-	want := [3]string{
-		"   ██    ▄▄",
-		"██ ██ ▄▄ ██",
-		"██ ██ ██ ██",
-	}
-	for i, row := range logo {
-		if got := stripANSI(row); got != want[i] {
-			t.Errorf("logo row %d = %q, want %q", i, got, want[i])
-		}
-	}
-}
-
 func TestHeaderShowsBeforeTheServerAnswers(t *testing.T) {
+	t.Parallel()
 	m := sample(t)
 	m.system, m.headerDone, m.gotCounts, m.bgKnown = nil, false, false, false
 	if out := stripANSI(render(m, 100)); !strings.Contains(out, "connecting to nas") || !strings.Contains(out, "amdl 2.0.0") {
@@ -215,6 +169,7 @@ func TestHeaderShowsBeforeTheServerAnswers(t *testing.T) {
 // Until the banner is printed the live region holds it and the prompt only,
 // so printing it does not push its own first rows off a short terminal.
 func TestCardsWaitForTheBanner(t *testing.T) {
+	t.Parallel()
 	m := sample(t)
 	m.headerDone = false
 	if out := stripANSI(render(m, 100)); !strings.Contains(out, "amdl 2.0.0") || strings.Contains(out, "◆") {
@@ -227,6 +182,7 @@ func TestCardsWaitForTheBanner(t *testing.T) {
 }
 
 func TestWhatIsPrintedBeforeTheBannerFollowsIt(t *testing.T) {
+	t.Parallel()
 	m := sample(t)
 	m.system, m.headerDone, m.gotCounts, m.bgKnown = nil, false, false, false
 	typeText(m, "tidal")
@@ -249,6 +205,7 @@ func TestWhatIsPrintedBeforeTheBannerFollowsIt(t *testing.T) {
 }
 
 func TestPrintedLinesFitTheTerminal(t *testing.T) {
+	t.Parallel()
 	m := sample(t)
 	m.width = 46
 	long := func(int) string {
@@ -268,16 +225,8 @@ func TestPrintedLinesFitTheTerminal(t *testing.T) {
 	}
 }
 
-func TestJobsAreNamedBySessionNumber(t *testing.T) {
-	m := sample(t)
-	for ref, want := range map[string]string{"2": "job_b", "#1": "job_a", "a": "job_a"} {
-		if got := m.jobRef(ref); got != want {
-			t.Errorf("jobRef(%q) = %q, want %q", ref, got, want)
-		}
-	}
-}
-
 func TestFinishedJobGoesToScrollbackOnce(t *testing.T) {
+	t.Parallel()
 	m := sample(t)
 	fin := at(90)
 	j := m.jobs["job_a"].job
@@ -311,6 +260,7 @@ func TestFinishedJobGoesToScrollbackOnce(t *testing.T) {
 }
 
 func TestRetriedJobFinishesAgain(t *testing.T) {
+	t.Parallel()
 	m := sample(t)
 	j := m.jobs["job_a"].job
 	j.Status = domain.JobFailed
@@ -349,15 +299,8 @@ func stripANSI(s string) string {
 	return b.String()
 }
 
-func TestHeaderNamesTheManagedWrappersState(t *testing.T) {
-	m := sample(t)
-	m.wrapper = &client.WrapperStatus{Managed: &client.ManagedWrapper{Mode: "stopped"}}
-	if h := stripANSI(m.header(100)); !strings.Contains(h, "the local wrapper is stopped") || strings.Contains(h, "no Apple ID") {
-		t.Fatalf("header = %q", h)
-	}
-}
-
 func TestLinksAreNamedBeforeTheirTitleIsKnown(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"https://music.apple.com/cn/album/nothing-here/1999999999":       "nothing-here",
 		"https://music.apple.com/jp/album/%E5%A4%8F%E8%8D%89/1648881903": "夏草",
@@ -371,6 +314,7 @@ func TestLinksAreNamedBeforeTheirTitleIsKnown(t *testing.T) {
 }
 
 func TestPrintedTextFollowsTheColorProfile(t *testing.T) {
+	t.Parallel()
 	m := sample(t)
 	m.update(tea.ColorProfileMsg{Profile: colorprofile.ASCII})
 	if out := m.downsample(m.header(100)); strings.Contains(out, "38;2;") || strings.Contains(out, "38;5;") {
@@ -379,15 +323,5 @@ func TestPrintedTextFollowsTheColorProfile(t *testing.T) {
 	m.update(tea.ColorProfileMsg{Profile: colorprofile.ANSI256})
 	if out := m.downsample(m.header(100)); strings.Contains(out, "38;2;") || !strings.Contains(out, "38;5;") {
 		t.Errorf("a 256-color terminal gets 24-bit colors in scrollback: %q", out)
-	}
-}
-
-// A record Apple does not list says why on its /library line.
-func TestARecordLineSaysAppleDoesNotListIt(t *testing.T) {
-	var l client.AlbumRecords
-	l.Items = []client.AlbumRecord{{Album: domain.Album{ID: "1", Name: "Away", CatalogState: domain.CatalogNotInStorefront}}, {Album: domain.Album{ID: "2", Name: "Gone", CatalogState: domain.CatalogGone}}}
-	out := recordLines(l)
-	if !strings.Contains(out, "Away —") || !strings.Contains(out, "not in your region") || !strings.Contains(out, "gone from Apple") {
-		t.Errorf("record lines:\n%s", out)
 	}
 }

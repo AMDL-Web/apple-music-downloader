@@ -1,7 +1,10 @@
 package ui
 
 import (
+	"flag"
 	"net/http"
+	"os"
+	"runtime"
 	"testing"
 	"time"
 
@@ -12,6 +15,26 @@ import (
 	"amdl/internal/client"
 	"amdl/internal/demo"
 )
+
+// TestMain caps default parallel UI tests on high-core Linux machines because
+// mygo v0.11.1's Pango/Cairo text engine (pango_linux.go) intermittently
+// SIGSEGVs inside libcairo/libpango when 8+ ui.Tester goroutines shape/draw
+// glyphs concurrently. Respects an explicit -parallel flag if passed.
+func TestMain(m *testing.M) {
+	flag.Parse()
+	if runtime.GOOS == "linux" && runtime.GOMAXPROCS(0) > 4 {
+		explicit := false
+		flag.Visit(func(f *flag.Flag) {
+			if f.Name == "test.parallel" {
+				explicit = true
+			}
+		})
+		if !explicit {
+			_ = flag.Set("test.parallel", "4")
+		}
+	}
+	os.Exit(m.Run())
+}
 
 // refresh is one display frame at 60 Hz.
 const refresh = time.Second / 60

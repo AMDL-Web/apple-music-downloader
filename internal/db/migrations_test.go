@@ -22,6 +22,7 @@ var stoppedJobs = map[string]bool{
 }
 
 func TestOpenMigrates1xDatabasePreservingRows(t *testing.T) {
+	t.Parallel()
 	path := create1xDatabase(t)
 	raw, err := sql.Open("sqlite", path)
 	if err != nil {
@@ -326,6 +327,7 @@ var v6Indexes = []string{
 }
 
 func TestOpenIsNoOpOnMigratedDatabase(t *testing.T) {
+	t.Parallel()
 	path := create1xDatabase(t)
 	store, err := OpenWith(path, Options{DownloadsDir: "/music"})
 	if err != nil {
@@ -350,6 +352,7 @@ func TestOpenIsNoOpOnMigratedDatabase(t *testing.T) {
 }
 
 func TestMigrationImportsPathsVerbatimWithoutDownloadsDir(t *testing.T) {
+	t.Parallel()
 	store, err := Open(create1xDatabase(t))
 	if err != nil {
 		t.Fatal(err)
@@ -365,6 +368,7 @@ func TestMigrationImportsPathsVerbatimWithoutDownloadsDir(t *testing.T) {
 }
 
 func TestMigration1LeavesCurrent1xDatabaseUnchanged(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "amdl.db")
 	raw, err := sql.Open("sqlite", path)
 	if err != nil {
@@ -403,7 +407,12 @@ func TestMigration1LeavesCurrent1xDatabaseUnchanged(t *testing.T) {
 }
 
 func TestOpenCreatesLatestSchemaInFreshDatabase(t *testing.T) {
-	store := openStore(t)
+	t.Parallel()
+	store, err := OpenWith(filepath.Join(t.TempDir(), "amdl.db"), Options{DownloadsDir: "/music"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
 	if got := userVersion(t, store.db); got != latestSchemaVersion() {
 		t.Fatalf("fresh user_version = %d, want %d", got, latestSchemaVersion())
 	}
@@ -431,6 +440,7 @@ func TestOpenCreatesLatestSchemaInFreshDatabase(t *testing.T) {
 }
 
 func TestCreateJobDedupsActiveRunsAfterImport(t *testing.T) {
+	t.Parallel()
 	store, err := Open(create1xDatabase(t))
 	if err != nil {
 		t.Fatal(err)
@@ -467,6 +477,7 @@ func TestCreateJobDedupsActiveRunsAfterImport(t *testing.T) {
 }
 
 func TestOpenRefusesNewerSchema(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "amdl.db")
 	raw, err := sql.Open("sqlite", path)
 	if err != nil {
@@ -489,6 +500,7 @@ func TestOpenRefusesNewerSchema(t *testing.T) {
 }
 
 func TestOpenRefusesReleaseCandidateDatabaseUnchanged(t *testing.T) {
+	t.Parallel()
 	for version := 2; version <= 5; version++ {
 		t.Run(fmt.Sprint(version), func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "amdl.db")
@@ -540,6 +552,7 @@ func TestOpenRefusesReleaseCandidateDatabaseUnchanged(t *testing.T) {
 // job the upgrade stopped names the record its paused add makes once the
 // resolver reads it (migration 8 keeps such a run's record).
 func TestEveryImportedRunShowsInTheQueues(t *testing.T) {
+	t.Parallel()
 	store, err := OpenWith(create1xDatabase(t), Options{DownloadsDir: "/music"})
 	if err != nil {
 		t.Fatal(err)

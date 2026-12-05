@@ -40,6 +40,7 @@ func (f *artistDownloadBackend) ServeHTTP(w http.ResponseWriter, r *http.Request
 // An artist's Download all sends the include it was chosen with, so the
 // backend queues that part of the discography.
 func TestAnArtistDownloadSendsItsInclude(t *testing.T) {
+	t.Parallel()
 	f := &artistDownloadBackend{}
 	s, settle := live(t, f)
 	h := client.SearchHit{Type: "artist", ID: "9", Name: "An Artist", URL: "https://music.apple.com/us/artist/x/9"}

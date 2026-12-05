@@ -156,6 +156,7 @@ func newWatcher(t *testing.T, lib *fakeLibrary, store *fakeStore, jobs *fakeSubm
 // A first pass records where the library stands and submits nothing: whatever
 // was already there when the feature was switched on is not "new".
 func TestFirstPassAnchorsWithoutSubmitting(t *testing.T) {
+	t.Parallel()
 	songs, catalog := library(80, nil)
 	lib := &fakeLibrary{songs: songs, catalog: catalog}
 	store := &fakeStore{}
@@ -177,7 +178,10 @@ func TestFirstPassAnchorsWithoutSubmitting(t *testing.T) {
 }
 
 // The steady state: nothing added, nothing submitted, one request.
+// Also covers the regression where songs past the anchor window (within
+// anchorSize+margin) must not be treated as new.
 func TestQuietPassSubmitsNothing(t *testing.T) {
+	t.Parallel()
 	songs, catalog := library(200, nil)
 	lib := &fakeLibrary{songs: songs, catalog: catalog}
 	store := &fakeStore{anchor: toEntries(songs[:anchorSize])}
@@ -192,26 +196,10 @@ func TestQuietPassSubmitsNothing(t *testing.T) {
 	}
 }
 
-// This is the regression that matters most. The pass reads anchorSize+margin
-// songs, so the tail of that window is older than every anchor entry and is
-// absent from the anchor only because the anchor holds a fixed number of
-// entries. Treating "not in the anchor" as "new" would re-submit ~25 old albums
-// on every single pass.
-func TestSongsBeyondAnchorWindowAreNotNew(t *testing.T) {
-	songs, catalog := library(200, nil)
-	lib := &fakeLibrary{songs: songs, catalog: catalog}
-	store := &fakeStore{anchor: toEntries(songs[:anchorSize])}
-	jobs := &fakeSubmitter{}
-	newWatcher(t, lib, store, jobs, nil).RunOnce(context.Background(), testAccount)
-
-	if len(jobs.batches) != 0 {
-		t.Fatalf("older songs past the anchor window were submitted: %v", jobs.batches)
-	}
-}
-
 // Newly added songs submit their albums, and several new songs on one album
 // collapse into a single job.
 func TestNewSongsSubmitDedupedAlbums(t *testing.T) {
+	t.Parallel()
 	// Songs 0 and 1 share an album; song 2 has its own. All three are newer
 	// than the anchor, which starts at song 3.
 	songs, catalog := library(200, map[int]string{0: "l.shared", 1: "l.shared"})
@@ -238,6 +226,7 @@ func TestNewSongsSubmitDedupedAlbums(t *testing.T) {
 // A library album with no catalog counterpart (personal upload, withdrawn in
 // this storefront) is skipped without taking the rest of the pass with it.
 func TestAlbumWithoutCatalogCounterpartIsSkipped(t *testing.T) {
+	t.Parallel()
 	songs, catalog := library(200, nil)
 	delete(catalog, "l.album0") // song 0 resolves to nothing
 	lib := &fakeLibrary{songs: songs, catalog: catalog}
@@ -266,6 +255,7 @@ func TestAlbumWithoutCatalogCounterpartIsSkipped(t *testing.T) {
 // to measure against. Submitting the whole scan would queue hundreds of albums,
 // so the pass re-anchors and submits nothing.
 func TestMissingAnchorReanchorsWithoutSubmitting(t *testing.T) {
+	t.Parallel()
 	songs, catalog := library(120, nil)
 	lib := &fakeLibrary{songs: songs, catalog: catalog}
 	store := &fakeStore{anchor: []domain.LibraryAnchorEntry{{SongID: "i.deleted"}}}
@@ -280,26 +270,39 @@ func TestMissingAnchorReanchorsWithoutSubmitting(t *testing.T) {
 	}
 }
 
-// Without a token from the wrapper a personal library is unreadable, so the
-// watcher stays idle rather than failing a request every tick.
+// Without a token from the wrapper (whether no provider is wired or the
+// wrapper returns empty), a personal library is unreadable, so the watcher
+// stays idle rather than failing a request every tick.
 func TestIdleWithoutMediaUserToken(t *testing.T) {
-	songs, catalog := library(80, nil)
-	lib := &fakeLibrary{songs: songs, catalog: catalog}
-	cfg := config.Default()
-	cfg.LibrarySync.Enabled = true
-	w := New(config.NewStore(cfg), nil, nil, lib, &fakeStore{}, &fakeSubmitter{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	w.RunOnce(context.Background(), testAccount)
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		tokens *usertoken.Provider
+	}{
+		{"nil provider", nil},
+		{"empty wrapper token", usertoken.NewReading(func(string) (string, error) { return "", nil })},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			songs, catalog := library(80, nil)
+			lib := &fakeLibrary{songs: songs, catalog: catalog}
+			cfg := config.Default()
+			cfg.LibrarySync.Enabled = true
+			w := New(config.NewStore(cfg), tc.tokens, nil, lib, &fakeStore{}, &fakeSubmitter{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			w.RunOnce(context.Background(), testAccount)
 
-	if lib.pageCalls != 0 {
-		t.Fatalf("made %d Apple requests without a token, want 0", lib.pageCalls)
-	}
-	if status := w.statusOf(t); status.LastError != IdleNoToken {
-		t.Fatalf("last_error = %q, want %q", status.LastError, IdleNoToken)
+			if lib.pageCalls != 0 {
+				t.Fatalf("made %d Apple requests without a token, want 0", lib.pageCalls)
+			}
+			if status := w.statusOf(t); status.LastError != IdleNoToken {
+				t.Fatalf("last_error = %q, want %q", status.LastError, IdleNoToken)
+			}
+		})
 	}
 }
 
 // The wrapper's token is what the library is read with.
 func TestWrapperTokenRunsAPass(t *testing.T) {
+	t.Parallel()
 	songs, catalog := library(80, nil)
 	lib := &fakeLibrary{songs: songs, catalog: catalog}
 	cfg := config.Default()
@@ -320,25 +323,10 @@ func TestWrapperTokenRunsAPass(t *testing.T) {
 	}
 }
 
-// When the wrapper has no token the watcher idles, even with a reader wired.
-func TestIdleWhenTheWrapperHasNoToken(t *testing.T) {
-	lib := &fakeLibrary{}
-	cfg := config.Default()
-	cfg.LibrarySync.Enabled = true
-	tokens := usertoken.NewReading(func(string) (string, error) { return "", nil })
-	w := New(config.NewStore(cfg), tokens, nil, lib, &fakeStore{}, &fakeSubmitter{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	w.RunOnce(context.Background(), testAccount)
-	if lib.pageCalls != 0 {
-		t.Fatalf("made %d Apple requests without a token, want 0", lib.pageCalls)
-	}
-	if status := w.statusOf(t); status.LastError != IdleNoToken {
-		t.Fatalf("last_error = %q, want %q", status.LastError, IdleNoToken)
-	}
-}
-
 // Reset forgets the watermark; the following pass re-anchors and submits
 // nothing, so resetting cannot stampede the download queue.
 func TestResetAnchorThenReanchorSubmitsNothing(t *testing.T) {
+	t.Parallel()
 	songs, catalog := library(200, nil)
 	lib := &fakeLibrary{songs: songs, catalog: catalog}
 	store := &fakeStore{anchor: toEntries(songs[:anchorSize])}
@@ -364,6 +352,7 @@ func TestResetAnchorThenReanchorSubmitsNothing(t *testing.T) {
 // A burst larger than the margin still resolves, by reading further rather than
 // mistaking the overflow for the boundary.
 func TestLargeBurstPagesBeyondTheMargin(t *testing.T) {
+	t.Parallel()
 	songs, catalog := library(300, nil)
 	lib := &fakeLibrary{songs: songs, catalog: catalog}
 	// Anchor starts 60 songs down: more new songs than margin (25) allows in
@@ -388,6 +377,7 @@ func TestLargeBurstPagesBeyondTheMargin(t *testing.T) {
 // anchor must win: the pass may still submit what it found, but it must not
 // write its anchor back over the reset.
 func TestResetDuringPassIsNotUndone(t *testing.T) {
+	t.Parallel()
 	songs, catalog := library(200, nil)
 	lib := &fakeLibrary{songs: songs, catalog: catalog}
 	store := &fakeStore{anchor: toEntries(songs[1 : 1+anchorSize])}
@@ -426,6 +416,7 @@ func TestResetDuringPassIsNotUndone(t *testing.T) {
 // reset forgets those albums along with the rest of the history, so the pass
 // reports no retry and leaves the anchor empty.
 func TestResetDuringFailingPassForgetsPendingAlbums(t *testing.T) {
+	t.Parallel()
 	songs, catalog := library(200, nil)
 	lib := &fakeLibrary{songs: songs, catalog: catalog, failURL: map[string]bool{"l.album0": true}}
 	store := &fakeStore{anchor: toEntries(songs[1 : 1+anchorSize])}
@@ -465,6 +456,7 @@ func (b *blockingLibrary) LibrarySongsNewestFirst(ctx context.Context, _ string,
 // Run returns once its context ends and the pass in flight has stopped, so
 // shutdown can wait for it before closing the store the pass writes to.
 func TestRunReturnsAfterCancelAndInFlightPass(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		lib := &blockingLibrary{entered: make(chan struct{}), exited: make(chan struct{})}
 		cfg := config.Default()
@@ -495,6 +487,7 @@ func TestRunReturnsAfterCancelAndInFlightPass(t *testing.T) {
 // A tick without a token does not start the interval: once a wrapper login
 // supplies one, the first pass runs on the next tick, not 15 minutes later.
 func TestRunPassesOnceATokenAppears(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		lib := &blockingLibrary{entered: make(chan struct{}), exited: make(chan struct{})}
 		cfg := config.Default()
@@ -566,6 +559,7 @@ func (refusedToken) UserTokenRejected() bool { return true }
 
 // A pass Apple refuses marks the given token it used as refused.
 func TestRefusedPassMarksTheGivenToken(t *testing.T) {
+	t.Parallel()
 	cfg := config.Default()
 	cfg.LibrarySync.Enabled = true
 	tokens := usertoken.NewReading(func(string) (string, error) { return "", nil })

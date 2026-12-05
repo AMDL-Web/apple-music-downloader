@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand"
-	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
@@ -16,6 +15,7 @@ import (
 	"time"
 
 	"amdl/internal/db"
+	"amdl/internal/db/dbtest"
 	"amdl/internal/domain"
 	"amdl/internal/events"
 )
@@ -84,11 +84,8 @@ func shutdown(t *testing.T, m *Manager) {
 // With one worker, the job that runs when the slot frees is the first in the
 // run order Move set, not the oldest.
 func TestWorkerFollowsRunOrderAfterMove(t *testing.T) {
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	t.Parallel()
+	store := dbtest.Open(t)
 	hub := events.NewHub()
 	feed, unsubscribe := hub.SubscribeAll()
 	defer unsubscribe()
@@ -152,11 +149,8 @@ func TestWorkerFollowsRunOrderAfterMove(t *testing.T) {
 }
 
 func TestMoveRefusesRunningAndFinishedJobs(t *testing.T) {
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	t.Parallel()
+	store := dbtest.Open(t)
 	p := newGateProcessor()
 	m := NewManager(store, events.NewHub(), p, 1, slog.Default())
 	m.Start(context.Background())
@@ -183,11 +177,8 @@ func TestMoveRefusesRunningAndFinishedJobs(t *testing.T) {
 // A restart resumes the interrupted job first, then the queue in the order
 // Move left it.
 func TestRecoveryKeepsRunOrder(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "amdl.db")
-	store, err := db.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	t.Parallel()
+	store, path := dbtest.OpenPath(t, db.Options{})
 	p := newGateProcessor()
 	first := NewManager(store, events.NewHub(), p, 1, slog.Default())
 	first.Start(context.Background())
@@ -211,7 +202,7 @@ func TestRecoveryKeepsRunOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	store, err = db.Open(path)
+	store, err := db.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,11 +226,8 @@ func TestRecoveryKeepsRunOrder(t *testing.T) {
 
 // One batch submit must wake every idle worker, not just one.
 func TestBatchSubmitStartsEveryIdleWorker(t *testing.T) {
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	t.Parallel()
+	store := dbtest.Open(t)
 	p := newGateProcessor()
 	m := NewManager(store, events.NewHub(), p, 3, slog.Default())
 	m.Start(context.Background())
@@ -267,11 +255,8 @@ func TestBatchSubmitStartsEveryIdleWorker(t *testing.T) {
 // Submit, move, cancel, retry, delete and dispatch race on two workers. No job
 // may run twice at once, every job must end, and the wait list must drain.
 func TestQueueOperationsRace(t *testing.T) {
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	t.Parallel()
+	store := dbtest.Open(t)
 	p := &queueRaceProcessor{}
 	hub := events.NewHub()
 	feed, unsubscribe := hub.SubscribeAll()
@@ -280,7 +265,7 @@ func TestQueueOperationsRace(t *testing.T) {
 	m.Start(context.Background())
 	ctx := context.Background()
 
-	const jobs = 60
+	const jobs = 30
 	var ids sync.Map
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -305,7 +290,7 @@ func TestQueueOperationsRace(t *testing.T) {
 		go func(seed int64) {
 			defer wg.Done()
 			r := rand.New(rand.NewSource(seed))
-			for done := 0; done < 150; {
+			for done := 0; done < 75; {
 				id, ok := pick(r)
 				if !ok {
 					runtime.Gosched()

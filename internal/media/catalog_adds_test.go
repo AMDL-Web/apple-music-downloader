@@ -44,6 +44,7 @@ func anArtistWithShelves() fakeDownloaderCatalog {
 }
 
 func TestArtistAlbumIDsPicksTheRequestedAppleShelf(t *testing.T) {
+	t.Parallel()
 	d := &Downloader{catalog: anArtistWithShelves()}
 	tests := []struct {
 		include string

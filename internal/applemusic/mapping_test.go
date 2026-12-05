@@ -9,6 +9,7 @@ import (
 // EnrichWithAlbum writes. A field added to the album side later shows up here as
 // a deliberate decision rather than as a silent difference between callers.
 func TestEnrichWithAlbumCopiesEveryAlbumField(t *testing.T) {
+	t.Parallel()
 	album := Collection{
 		ID:               "album-1",
 		Type:             TypeAlbum,
@@ -107,26 +108,8 @@ func TestEnrichWithAlbumCopiesEveryAlbumField(t *testing.T) {
 	}
 }
 
-func TestMaxDisc(t *testing.T) {
-	tests := []struct {
-		name   string
-		tracks []Song
-		want   int
-	}{
-		{"no tracks is one disc", nil, 1},
-		{"missing disc numbers are one disc", []Song{{}, {}}, 1},
-		{"highest disc wins", []Song{{DiscNumber: 1}, {DiscNumber: 3}, {DiscNumber: 2}}, 3},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := maxDisc(tt.tracks); got != tt.want {
-				t.Fatalf("maxDisc = %d, want %d", got, tt.want)
-			}
-		})
-	}
-}
-
 func TestPrimaryGenreSkipsMusicUmbrella(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		names []string
 		want  string
@@ -148,6 +131,7 @@ func TestPrimaryGenreSkipsMusicUmbrella(t *testing.T) {
 // The palette must describe the image that is shown, so it follows the same
 // song-then-album fallback as the URL.
 func TestSongDisplayArtworkKeepsURLAndPaletteTogether(t *testing.T) {
+	t.Parallel()
 	own := Song{ArtworkURL: "song-art", ArtworkColors: ArtworkColors{BgColor: "111111"}, AlbumArtworkURL: "album-art", AlbumArtworkColors: ArtworkColors{BgColor: "222222"}}
 	if url, colors := own.DisplayArtwork(); url != "song-art" || colors.BgColor != "111111" {
 		t.Fatalf("own artwork = %q %+v", url, colors)

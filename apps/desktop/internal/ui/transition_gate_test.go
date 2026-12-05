@@ -36,6 +36,7 @@ var transitionGateCoveredPrefixes = []string{
 //     in instead of snapping at full opacity on frame 1;
 //   - pressing Back mid-fade or at rest settles cleanly with zero exit ghosts.
 func TestTransitionGateAlbumOpenMidFlightMatrix(t *testing.T) {
+	t.Parallel()
 	type gateCase struct {
 		prefix        string
 		wantGrow      bool
@@ -283,6 +284,7 @@ func TestTransitionGateAlbumOpenMidFlightMatrix(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.prefix, func(t *testing.T) {
+			t.Parallel()
 			a, _ := newTestApp(remoteSettings())
 			a.Theme = "light"
 			a.PageMotion = true
@@ -329,8 +331,11 @@ func TestTransitionGateAlbumOpenMidFlightMatrix(t *testing.T) {
 
 			// Settle completely.
 			a.FlatBackdrop = true
-			for range 12 {
+			for i := range 12 {
 				tt.Advance(100 * time.Millisecond)
+				if i >= 5 && !a.fly.moving {
+					break
+				}
 			}
 			a.FlatBackdrop = !tc.checkBackdrop
 			tt.Frame()
@@ -388,6 +393,9 @@ func TestTransitionGateAlbumOpenMidFlightMatrix(t *testing.T) {
 			tt.Frame()
 			for range 12 {
 				tt.Advance(100 * time.Millisecond)
+				if a.Screen == under && !a.fly.moving {
+					break
+				}
 			}
 			if a.Screen != under || a.fly.moving {
 				t.Fatalf("Back did not settle cleanly: screen=%v (want %v) moving=%v", a.Screen, under, a.fly.moving)

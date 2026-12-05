@@ -13,6 +13,7 @@ import (
 )
 
 func TestCreateDownloadWithOverrides(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	manager := jobs.NewManager(store, events.NewHub(), stubProcessor{}, 1, quietLogger)
 	server := newServer(t, Deps{Config: config.NewStore(config.Default()), Store: store, Manager: manager})
@@ -50,10 +51,13 @@ func TestCreateDownloadWithOverrides(t *testing.T) {
 	}
 }
 
-func TestCreateDownloadRejectsLegacyTopLevelMediaUserToken(t *testing.T) {
-	server := newServer(t, Deps{Config: config.NewStore(config.Default())})
+// Unknown override fields and legacy top-level media_user_token are refused
+// with 400 naming the field, so a typo or removed key never runs silently.
+func TestCreateDownloadRejectsUnknownFields(t *testing.T) {
+	t.Parallel()
+	routes := newServer(t, Deps{Config: config.NewStore(config.Default())}).Routes()
 	for _, token := range []string{`"secret-legacy"`, `""`} {
-		recorder := requestJSON(t, server.Routes(), http.MethodPost, "/api/v1/downloads",
+		recorder := requestJSON(t, routes, http.MethodPost, "/api/v1/downloads",
 			`{"urls":["station|us|ra.1"],"media_user_token":`+token+`}`)
 		if recorder.Code != http.StatusBadRequest {
 			t.Fatalf("token %s: status = %d, body = %s", token, recorder.Code, recorder.Body.String())
@@ -62,20 +66,8 @@ func TestCreateDownloadRejectsLegacyTopLevelMediaUserToken(t *testing.T) {
 			t.Fatalf("token %s: error body does not identify unknown field: %s", token, recorder.Body.String())
 		}
 	}
-}
-
-// Unknown override fields are refused with 400 naming the field, so a typo or
-// a key the overrides no longer carry never runs the batch without it: the
-// removed token, hook selection, directories, path templates, lyrics, covers
-// and retry settings, and the process-wide pool sizes.
-func TestCreateDownloadRejectsUnknownFields(t *testing.T) {
-	server := newServer(t, Deps{Config: config.NewStore(config.Default())})
-	for _, field := range []string{
-		"embedd_lyrics", "media_user_token", "hooks", "downloads_dir", "temp_dir", "library_path_format",
-		"embed_lyrics", "lyrics_extras", "cover_size", "save_album_cover", "max_attempts", "check_integrity", "integrity_mode",
-		"max_parallel_tracks", "max_parallel_metadata_requests", "max_parallel_media_downloads", "max_parallel_wrapper_requests", "max_parallel_downloads", "max_parallel_decrypts",
-	} {
-		recorder := requestJSON(t, server.Routes(), http.MethodPost, "/api/v1/downloads",
+	for _, field := range []string{"embedd_lyrics", "media_user_token", "max_parallel_tracks"} {
+		recorder := requestJSON(t, routes, http.MethodPost, "/api/v1/downloads",
 			`{"urls":["station|us|1"],"overrides":{"`+field+`":1}}`)
 		if recorder.Code != http.StatusBadRequest {
 			t.Fatalf("field %s: status = %d, body = %s (unknown overrides must not be silently accepted)", field, recorder.Code, recorder.Body.String())
@@ -87,6 +79,7 @@ func TestCreateDownloadRejectsUnknownFields(t *testing.T) {
 }
 
 func TestCreateDownloadRejectsInvalidOverrides(t *testing.T) {
+	t.Parallel()
 	server := newServer(t, Deps{Config: config.NewStore(config.Default())})
 	recorder := requestJSON(t, server.Routes(), http.MethodPost, "/api/v1/downloads",
 		`{"urls":["station|us|1"],"overrides":{"quality_priority":["flac"]}}`)

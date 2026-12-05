@@ -28,6 +28,7 @@ func (redVideo) Rewind() error { return nil }
 // A motion cover that goes, as the pointer leaves a recent cover, fades
 // out over its still as it fades in, rather than leaving at once.
 func TestTheMotionCoverFadesOut(t *testing.T) {
+	t.Parallel()
 	p, err := ui.NewVideoPlayer(redVideo{})
 	if err != nil {
 		t.Fatal(err)
@@ -81,6 +82,7 @@ func halves() ui.ImageSource {
 // underneath remains sharp (no blur or scale), its edges stay covered, and the
 // transition completes over coverSwap.
 func TestTheMotionCoverFadesInCleanlyOverTheStill(t *testing.T) {
+	t.Parallel()
 	p, err := ui.NewVideoPlayer(redVideo{})
 	if err != nil {
 		t.Fatal(err)
@@ -131,7 +133,7 @@ func (f *failingRedVideo) Next() (ui.VideoFrame, error) {
 	for i := range 4 {
 		img.Set(i%2, i/2, color.RGBA{255, 0, 0, 255})
 	}
-	return ui.VideoFrame{Image: img, Duration: 50 * time.Millisecond}, nil
+	return ui.VideoFrame{Image: img, Duration: time.Millisecond}, nil
 }
 
 func (f *failingRedVideo) Rewind() error { return nil }
@@ -139,6 +141,7 @@ func (f *failingRedVideo) Rewind() error { return nil }
 // When a video player hits an asynchronous decode error, Cover fades back to
 // its still placeholder rather than freezing on a broken player.
 func TestCoverFadesBackToStillOnVideoError(t *testing.T) {
+	t.Parallel()
 	p, err := ui.NewVideoPlayer(&failingRedVideo{})
 	if err != nil {
 		t.Fatal(err)
@@ -150,8 +153,8 @@ func TestCoverFadesBackToStillOnVideoError(t *testing.T) {
 	redness := func() uint8 { img := tt.Image(); return img.Pix[img.PixOffset(20, 20)] }
 	deadline := time.Now().Add(5 * time.Second)
 	for p.Err() == nil && time.Now().Before(deadline) {
-		tt.Advance(60 * time.Millisecond)
-		time.Sleep(5 * time.Millisecond)
+		tt.Advance(5 * time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 	if p.Err() == nil {
 		t.Fatal("video player never reported its decode error")

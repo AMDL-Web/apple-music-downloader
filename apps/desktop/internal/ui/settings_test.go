@@ -13,6 +13,7 @@ import (
 )
 
 func TestSettingsFieldsCoverRuntimeConfig(t *testing.T) {
+	t.Parallel()
 	spec, err := os.ReadFile("../../../../internal/api/openapi.yaml")
 	if err != nil {
 		t.Fatalf("read the API contract: %v", err)
@@ -90,6 +91,7 @@ func clickFieldOf(t *testing.T, tt *ui.Tester, text string) {
 }
 
 func TestFolderAndNameChangesAskFirst(t *testing.T) {
+	t.Parallel()
 	a, tt := filesApp(t)
 	clickFieldOf(t, tt, "Downloads folder")
 	tt.Type("/new")
@@ -133,6 +135,7 @@ func TestFolderAndNameChangesAskFirst(t *testing.T) {
 // A change the backend refused stays in its field with the reason under it,
 // so the reason is about the text it shows; Revert or an edit drops both.
 func TestRefusedChangeStaysInItsField(t *testing.T) {
+	t.Parallel()
 	const key, refused, why = "download.library_path_format", "library/{AlbumName}/{TrackNumber}", "file name needs {SongNumber}"
 	refuse := func(a *App, tt *ui.Tester) {
 		a.Store.Config.Failed = map[string]string{key: why}
@@ -167,6 +170,7 @@ func TestRefusedChangeStaysInItsField(t *testing.T) {
 }
 
 func TestTemporaryFolderAppliesWithoutAsking(t *testing.T) {
+	t.Parallel()
 	_, tt := filesApp(t)
 	clickFieldOf(t, tt, "Temporary folder")
 	tt.Type("/amdl")
@@ -178,6 +182,7 @@ func TestTemporaryFolderAppliesWithoutAsking(t *testing.T) {
 }
 
 func TestAccountSectionOffersTheLoginOnlyWhereItWorks(t *testing.T) {
+	t.Parallel()
 	a, _ := newTestApp(remoteSettings())
 	a.GoSettings("account")
 	sv := &a.Store.Server
@@ -205,6 +210,7 @@ func TestAccountSectionOffersTheLoginOnlyWhereItWorks(t *testing.T) {
 // section shows it only then: not before the accounts are read, nor once one
 // is signed in.
 func TestStorefrontShowsOnlyWithoutAnAccount(t *testing.T) {
+	t.Parallel()
 	a, _ := newTestApp(remoteSettings())
 	a.GoSettings("account")
 	sv := &a.Store.Server
@@ -228,6 +234,7 @@ func TestStorefrontShowsOnlyWithoutAnAccount(t *testing.T) {
 }
 
 func TestSettingsOpenAtASectionAndScrollFreelyFromThere(t *testing.T) {
+	t.Parallel()
 	// Nothing set up yet: Settings opens at Connection, below the
 	// backend's message.
 	a, _ := newTestApp(mode.Settings{})
@@ -253,6 +260,7 @@ func TestSettingsOpenAtASectionAndScrollFreelyFromThere(t *testing.T) {
 // A build without a commit, as a development one, shows its version alone,
 // with no dot left hanging after it.
 func TestVersionLeavesOutWhatIsNotKnown(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ version, commit, want string }{
 		{"dev", "", "dev"},
 		{"2.0.0", "4ee45a99f1c2", "2.0.0 · 4ee45a9"},
@@ -268,6 +276,7 @@ func TestVersionLeavesOutWhatIsNotKnown(t *testing.T) {
 // over the bottom of Settings, the same in every section; the backend the
 // app runs restarts by itself, so it offers none.
 func TestPendingRestartOffersARestart(t *testing.T) {
+	t.Parallel()
 	a, _ := newTestApp(remoteSettings())
 	a.GoSettings("jobs")
 	a.Store.Server.Read = time.Now()

@@ -54,6 +54,7 @@ func configKeys(t *testing.T) []exampleKey {
 }
 
 func TestCommittedExampleDocumentsEveryConfigKey(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile(configExample)
 	if err != nil {
 		t.Fatal(err)
@@ -97,6 +98,7 @@ func TestCommittedExampleDocumentsEveryConfigKey(t *testing.T) {
 // so every Default value equals the example's. The example is decoded onto a
 // zero Config, so a key the example lacks shows up as a mismatch too.
 func TestDefaultMatchesExample(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile(configExample)
 	if err != nil {
 		t.Fatal(err)
@@ -126,6 +128,7 @@ var exampleDefaultAnnotation = regexp.MustCompile(`\bDefault:\s*([^\s.;,(]+)`)
 // parse as the field's type (lists) are skipped; the test requires a minimum
 // number of checked annotations so a parser regression cannot pass silently.
 func TestExampleDefaultAnnotationsMatchDefault(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile(configExample)
 	if err != nil {
 		t.Fatal(err)

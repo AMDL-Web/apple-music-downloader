@@ -8,13 +8,11 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"amdl/internal/db"
 	"amdl/internal/domain"
 	"amdl/internal/events"
 	"amdl/internal/hooks"
@@ -25,6 +23,7 @@ import (
 // a stream opened while a job was running used to retain that running Job
 // value forever, so even after delivering job_finished it never closed.
 func TestEventsClosesWhenLiveJobBecomesTerminal(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	hub := events.NewHub()
 	manager := jobs.NewManager(store, hub, stubProcessor{}, 1, quietLogger)
@@ -89,6 +88,7 @@ func TestEventsClosesWhenLiveJobBecomesTerminal(t *testing.T) {
 }
 
 func TestEventsRejectsTerminalJob(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	hub := events.NewHub()
 	manager := jobs.NewManager(store, hub, stubProcessor{}, 1, quietLogger)
@@ -117,6 +117,7 @@ func TestEventsRejectsTerminalJob(t *testing.T) {
 // non-atomic statements). A client that is not yet caught up must still get
 // the backlog; only a client with nothing left to receive gets rejected.
 func TestEventsReplaysBacklogForTerminalJobInsteadOfRejecting(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	hub := events.NewHub()
 	manager := jobs.NewManager(store, hub, stubProcessor{}, 1, quietLogger)
@@ -155,11 +156,8 @@ func TestEventsReplaysBacklogForTerminalJobInsteadOfRejecting(t *testing.T) {
 }
 
 func TestEventsReplaysTerminalBacklogAcrossDatabasePages(t *testing.T) {
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	t.Parallel()
+	store := openStore(t)
 	hub := events.NewHub()
 	manager := jobs.NewManager(store, hub, stubProcessor{}, 1, quietLogger)
 	server := newServer(t, Deps{Store: store, Hub: hub, Manager: manager})
@@ -194,6 +192,7 @@ func TestEventsReplaysTerminalBacklogAcrossDatabasePages(t *testing.T) {
 // eventsExhausted picks up the hook's completion rather than staying stuck
 // on the stale "pending" state forever.
 func TestEventsWaitsForPendingHookBeforeClosingTerminalJob(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	hub := events.NewHub()
 	manager := jobs.NewManager(store, hub, stubProcessor{}, 1, quietLogger)
@@ -301,11 +300,8 @@ func TestEventsWaitsForPendingHookBeforeClosingTerminalJob(t *testing.T) {
 }
 
 func TestEventsExhaustedAfterJobDeletion(t *testing.T) {
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	t.Parallel()
+	store := openStore(t)
 
 	server := newServer(t, Deps{
 		Store:   store,
@@ -321,11 +317,8 @@ func TestEventsExhaustedAfterJobDeletion(t *testing.T) {
 // replay, so the event stored meanwhile still goes out before the stream
 // closes.
 func TestEventsKeepStreamingThroughAFailedRead(t *testing.T) {
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	t.Parallel()
+	store := openStore(t)
 	hub := events.NewHub()
 	manager := jobs.NewManager(store, hub, stubProcessor{}, 1, quietLogger)
 	server := newServer(t, Deps{Store: store, Hub: hub, Manager: manager})

@@ -86,12 +86,3 @@ func TestInstallProgressQuietWritesNothing(t *testing.T) {
 		t.Errorf("--quiet wrote %q", b.String())
 	}
 }
-
-func TestProgressfWritesToAFileToo(t *testing.T) {
-	var b bytes.Buffer
-	e := &env{IO: IO{Stderr: &b}} // ErrTTY false: stderr is a log
-	e.progressf("downloading the wrapper guest (%d MB)", 96)
-	if b.String() != "downloading the wrapper guest (96 MB)\n" {
-		t.Errorf("got %q", b.String())
-	}
-}

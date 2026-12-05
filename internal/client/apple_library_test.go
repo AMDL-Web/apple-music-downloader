@@ -9,6 +9,7 @@ import (
 )
 
 func TestAppleLibraryCallsTheSpecRoutes(t *testing.T) {
+	t.Parallel()
 	var got []string
 	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body) // a failed read shows up as a wrong body below

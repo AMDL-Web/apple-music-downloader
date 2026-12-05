@@ -19,6 +19,7 @@ import (
 // and a reset of the missing slots downloads that file again. Simulate mode
 // writes no file, so the test puts the files in place itself.
 func TestDiskCheckMarksMissingAndResetDownloadsThem(t *testing.T) {
+	t.Parallel()
 	bubble(t, func(t *testing.T) {
 		cfg := testConfig(t)
 		catalog := newCatalog()
@@ -95,6 +96,7 @@ func TestDiskCheckMarksMissingAndResetDownloadsThem(t *testing.T) {
 // Removing a record from amdl drops its runs, leaves a tombstone, and drops
 // its resume checkpoints; one with an active run is refused.
 func TestDeleteRecordDropsRunsAndCheckpoints(t *testing.T) {
+	t.Parallel()
 	bubble(t, func(t *testing.T) {
 		cfg := testConfig(t)
 		catalog := newCatalog()

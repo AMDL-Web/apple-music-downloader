@@ -15,6 +15,7 @@ import (
 )
 
 func TestDeviceManifestCacheExpiresAfterTTL(t *testing.T) {
+	t.Parallel()
 	now := time.Unix(1_700_000_000, 0)
 	cache := newDeviceManifestCache()
 	cache.now = func() time.Time { return now }
@@ -32,6 +33,7 @@ func TestDeviceManifestCacheExpiresAfterTTL(t *testing.T) {
 }
 
 func TestDeviceManifestCacheKeysByStorefrontAndSong(t *testing.T) {
+	t.Parallel()
 	cache := newDeviceManifestCache()
 	cache.put(deviceManifestKey{storefront: "cn", songID: "1"}, "cn-1")
 	cache.put(deviceManifestKey{storefront: "us", songID: "1"}, "us-1")
@@ -51,6 +53,7 @@ func TestDeviceManifestCacheKeysByStorefrontAndSong(t *testing.T) {
 }
 
 func TestDeviceManifestCacheIsBounded(t *testing.T) {
+	t.Parallel()
 	now := time.Unix(1_700_000_000, 0)
 	cache := newDeviceManifestCache()
 	cache.now = func() time.Time { return now }
@@ -79,17 +82,8 @@ func TestDeviceManifestCacheIsBounded(t *testing.T) {
 	}
 }
 
-func TestNilDeviceManifestCacheStoresNothing(t *testing.T) {
-	var cache *deviceManifestCache
-	key := deviceManifestKey{storefront: "cn", songID: "1"}
-	cache.put(key, "url")
-	cache.forget(key)
-	if _, ok := cache.get(key); ok {
-		t.Fatal("a nil cache returned a hit")
-	}
-}
-
 func TestWantsDeviceManifest(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		hiRes   bool
@@ -122,6 +116,7 @@ func TestWantsDeviceManifest(t *testing.T) {
 }
 
 func TestSelectEnhancedStreamReusesTheDeviceManifest(t *testing.T) {
+	t.Parallel()
 	webMaster, deviceMaster := hiResManifests(t)
 	log := &callLog{}
 	d := newTestDownloader(&Downloader{
@@ -154,6 +149,7 @@ func TestSelectEnhancedStreamReusesTheDeviceManifest(t *testing.T) {
 }
 
 func TestSelectEnhancedStreamAsksAgainWhenACachedManifestIsGone(t *testing.T) {
+	t.Parallel()
 	webMaster, deviceMaster := hiResManifests(t)
 	log := &callLog{}
 	d := newTestDownloader(&Downloader{
@@ -175,6 +171,7 @@ func TestSelectEnhancedStreamAsksAgainWhenACachedManifestIsGone(t *testing.T) {
 }
 
 func TestSelectEnhancedStreamForgetsAManifestThatDoesNotLoad(t *testing.T) {
+	t.Parallel()
 	webMaster, deviceMaster := hiResManifests(t)
 	log := &callLog{}
 	d := newTestDownloader(&Downloader{
@@ -191,6 +188,7 @@ func TestSelectEnhancedStreamForgetsAManifestThatDoesNotLoad(t *testing.T) {
 }
 
 func TestSelectEnhancedStreamWebShortcutAvoidsDoubleFetchAndFallsBackOnMedia404(t *testing.T) {
+	t.Parallel()
 	const webMasterBody = `#EXTM3U
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-alac-stereo-96000-24",NAME="ALAC 96",SAMPLE-RATE="96000",BIT-DEPTH="24"
 #EXT-X-STREAM-INF:BANDWIDTH=4600000,AVERAGE-BANDWIDTH=3900000,CODECS="alac",AUDIO="audio-alac-stereo-96000-24"

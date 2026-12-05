@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createLookupQueue, previewFacts, qualitySpec, qualitySpecParts, qualityOverview, kindLabel, shortError, LOOKUP_CACHE_MAX, needsAttention, isPicked, differingTracks, slotName } from '../static/js/lib/lookup.js';
+import { createLookupQueue, qualityOverview, LOOKUP_CACHE_MAX, needsAttention, isPicked, differingTracks } from '../static/js/lib/lookup.js';
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
@@ -127,40 +127,6 @@ test('dispose aborts everything and stops notifying', async () => {
   assert.equal(changes, before);
 });
 
-test('previewFacts reads a LookupResponse', () => {
-  const album = previewFacts({
-    type: 'album',
-    title: 'IGOR',
-    artist_name: 'Tyler, The Creator',
-    release_date: '2019-05-17',
-    genre: 'Hip-Hop/Rap',
-    track_count: 12,
-    content_rating: 'explicit',
-    apple_digital_master: true,
-  });
-  assert.equal(album.title, 'IGOR');
-  assert.equal(album.sub, 'Tyler, The Creator');
-  assert.deepEqual(album.facts.map((f) => f.text), ['Album', '12 tracks', '2019', 'Hip-Hop/Rap']);
-  assert.equal(album.explicit, true);
-  assert.equal(album.adm, true);
-  const song = previewFacts({ type: 'song', title: 'Anti-Hero', artist_name: 'Taylor Swift', album_name: 'Midnights (3am Edition)', track_count: 1, duration_ms: 200690 });
-  assert.deepEqual(song.facts.map((f) => f.key), ['type', 'length']);
-  assert.equal(song.facts[1].text, '3:21');
-  assert.equal(song.album, 'Midnights (3am Edition)');
-  const playlist = previewFacts({ type: 'playlist', title: "Today's Hits", curator_name: 'Apple Music Hits', track_count: 50 });
-  assert.equal(playlist.sub, 'Apple Music Hits');
-  // Each name once: an artist link's title is the artist, a single's album is the song.
-  assert.equal(previewFacts({ type: 'artist', title: 'Yorushika', artist_name: 'Yorushika' }).sub, '');
-  assert.equal(previewFacts({ type: 'song', title: 'Show', artist_name: 'Ado', album_name: 'Show' }).album, '');
-  assert.equal(previewFacts(null), null);
-});
-
-test('kindLabel names parsed kinds', () => {
-  assert.equal(kindLabel('album'), 'Album');
-  assert.equal(kindLabel('album', '1650841515'), 'Album track');
-  assert.equal(kindLabel('music-video'), 'Music video');
-});
-
 const IGOR_TRACK = (alac, aac) => ({
   song: { id: '1', name: 'EARFQUAKE', artist: 'Tyler, The Creator', album: 'IGOR', has_lyrics: true },
   qualities: [
@@ -168,16 +134,6 @@ const IGOR_TRACK = (alac, aac) => ({
     { id: 'alac', label: 'Lossless', available: Boolean(alac), codec: 'ALAC', channels: 2, ...(alac || {}) },
     { id: 'ec3', label: 'Dolby Atmos', available: false, codec: 'E-AC-3' },
   ],
-});
-
-test('qualitySpec formats what the response gives', () => {
-  const sp = (text) => text.replace(/\u00a0/g, ' ');
-  assert.equal(sp(qualitySpec({ bit_depth: 24, sample_rate: 44100, bitrate: 1580218, channels: 2 })), '24-bit / 44.1 kHz · 1,580 kbps · 2 ch');
-  assert.equal(sp(qualitySpec({ bitrate: 263673, channels: 2 })), '264 kbps · 2 ch');
-  assert.equal(qualitySpec({ bitrate: 1633000 }), '1,633\u00a0kbps', 'a number keeps its unit on its line');
-  assert.equal(qualitySpec({ codec: 'E-AC-3' }), '');
-  assert.deepEqual(qualitySpecParts({ bitrate: 263673, channels: 2 }).map(sp), ['264 kbps', '2 ch']);
-  assert.deepEqual(qualitySpecParts(null), []);
 });
 
 test('qualityOverview counts tracks per slot and keeps the best format', () => {
@@ -189,14 +145,6 @@ test('qualityOverview counts tracks per slot and keeps the best format', () => {
   assert.equal(o.find((s) => s.id === 'alac').best.replace(/\u00a0/g, ' '), '24-bit / 96 kHz · 2 ch');
   assert.equal(o.find((s) => s.id === 'ec3').best, '');
   assert.deepEqual(qualityOverview({}), []);
-});
-
-test('shortError keeps lookup failures to one line', () => {
-  const apple = 'read Apple Music catalog: catalog request failed: 404 Not Found: {"errors":[{"status":"404"}]}';
-  assert.equal(shortError(apple), 'Apple Music has nothing at this link (404)');
-  assert.equal(shortError('wrapper: decrypt failed: {"code":5}'), 'wrapper: decrypt failed');
-  assert.equal(shortError('x'.repeat(200), 10), `${'x'.repeat(9)}…`);
-  assert.equal(shortError(undefined), '');
 });
 
 test('a row needs attention for any issue or a run of its record in flight, not for a finished one', () => {
@@ -239,14 +187,11 @@ test('a refresh keeps the shown answer until the new one, and keeps it when the 
   assert.equal(q.status('a').data.resource.state, 'complete', 'a failed refresh keeps the answer');
 });
 
-test('the quality sheet lists only tracks that differ, and never says a codec twice', () => {
+test('the quality sheet lists only tracks that differ', () => {
   const q = (id, available, label = id, codec = id.toUpperCase()) => ({ id, label, codec, available });
   const same = { tracks: [1, 2, 3].map((n) => ({ song: { id: String(n) }, qualities: [q('aac', true, 'AAC', 'AAC'), q('alac', true, 'Lossless', 'ALAC'), q('ec3', false)] })) };
   assert.deepEqual(differingTracks(same), []);
   const mixed = { tracks: [...same.tracks, { song: { id: '4' }, qualities: [q('aac', true, 'AAC', 'AAC'), q('alac', false), q('ec3', false)] }] };
   assert.deepEqual(differingTracks(mixed), [3]);
-  assert.deepEqual(slotName({ label: 'AAC', codec: 'AAC' }), { label: 'AAC', codec: '' });
-  assert.deepEqual(slotName({ label: 'AAC Binaural', codec: 'AAC' }), { label: 'AAC Binaural', codec: '' });
-  assert.deepEqual(slotName({ label: 'Lossless', codec: 'ALAC' }), { label: 'Lossless', codec: 'ALAC' });
   assert.deepEqual(differingTracks(null), []);
 });

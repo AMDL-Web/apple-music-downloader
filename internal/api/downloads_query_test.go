@@ -14,6 +14,7 @@ import (
 // GET /downloads filters by status, type and a text query, sorts, pages, and
 // reports status_counts over the filtered set; a bad parameter is 400.
 func TestListDownloadsQueryFilters(t *testing.T) {
+	t.Parallel()
 	server := newServer(t, Deps{})
 	ctx := context.Background()
 	base := time.Date(2024, 7, 1, 10, 0, 0, 0, time.UTC)

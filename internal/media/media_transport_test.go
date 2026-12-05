@@ -43,6 +43,7 @@ func newHTTP1TestTransport() *http.Transport {
 }
 
 func TestMediaTransportNegotiatesHTTP11AndFailsOverOnMidBodyDrop(t *testing.T) {
+	t.Parallel()
 	var badHits atomic.Int32
 	badEdge := newDualProtoTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		badHits.Add(1)
@@ -149,6 +150,7 @@ func TestMediaTransportNegotiatesHTTP11AndFailsOverOnMidBodyDrop(t *testing.T) {
 }
 
 func TestMediaTransportStallTimeoutDeprioritizesEdge(t *testing.T) {
+	t.Parallel()
 	started := make(chan struct{})
 	release := make(chan struct{})
 	stalledEdge := newDualProtoTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -199,6 +201,7 @@ func TestMediaTransportStallTimeoutDeprioritizesEdge(t *testing.T) {
 }
 
 func TestMediaTransportIgnoresCallerCancel(t *testing.T) {
+	t.Parallel()
 	started := make(chan struct{})
 	release := make(chan struct{})
 	srv := newDualProtoTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -236,6 +239,7 @@ func TestMediaTransportIgnoresCallerCancel(t *testing.T) {
 }
 
 func TestMediaTransportDeprioritizesDialError(t *testing.T) {
+	t.Parallel()
 	const (
 		badIP  = "127.0.0.30"
 		goodIP = "127.0.0.31"
@@ -291,6 +295,7 @@ func TestMediaTransportDeprioritizesDialError(t *testing.T) {
 }
 
 func TestMediaTransportSingleIPFallbackAndTTLExpiry(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 	var dialed []string
 	mt := newMediaTransportWith(
@@ -376,6 +381,7 @@ func newHostnameTLSServer(t *testing.T, dnsName string, handler http.Handler) (*
 }
 
 func TestMediaTransportCDNIPOverridePreservesSNIAndHost(t *testing.T) {
+	t.Parallel()
 	var gotHost, gotSNI string
 	srv, pool := newHostnameTLSServer(t, "aod.itunes.apple.com", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotHost = r.Host
@@ -428,6 +434,7 @@ func TestMediaTransportCDNIPOverridePreservesSNIAndHost(t *testing.T) {
 }
 
 func TestMediaTransportCDNIPScopesToAppleMediaHostsAndHotReloads(t *testing.T) {
+	t.Parallel()
 	var cdnIP atomic.Value
 	cdnIP.Store("17.253.85.134")
 
@@ -521,6 +528,7 @@ func TestMediaTransportCDNIPScopesToAppleMediaHostsAndHotReloads(t *testing.T) {
 }
 
 func TestMediaTransportHedgeDialAvoidsPeerIPAndPreservesHealthyPool(t *testing.T) {
+	t.Parallel()
 	var edgeAHits, edgeBHits atomic.Int32
 	edgeA := newDualProtoTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		edgeAHits.Add(1)

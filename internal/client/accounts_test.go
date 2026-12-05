@@ -18,6 +18,7 @@ var testAccounts = []Account{
 }
 
 func TestFindAccount(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ ref, want, code string }{
 		{"", "a1", ""},
 		{"c3", "c3", ""},
@@ -47,6 +48,7 @@ func TestFindAccount(t *testing.T) {
 }
 
 func TestAccountCallsTheSpecRoutes(t *testing.T) {
+	t.Parallel()
 	var got []string
 	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -105,6 +107,7 @@ func TestAccountCallsTheSpecRoutes(t *testing.T) {
 }
 
 func TestResolveAccountsRewritesOnlyWhatIsThere(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++

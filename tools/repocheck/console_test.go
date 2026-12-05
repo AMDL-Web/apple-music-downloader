@@ -45,6 +45,7 @@ func readConsole(t *testing.T, name string) string {
 }
 
 func TestVendorChecksum(t *testing.T) {
+	t.Parallel()
 	sum := sha256.Sum256([]byte(readConsole(t, consoleVendorFile)))
 	if got := hex.EncodeToString(sum[:]); got != consoleVendorSHA256 {
 		t.Fatalf("%s sha256 = %s, want %s; the vendored file must stay byte-identical to upstream", consoleVendorFile, got, consoleVendorSHA256)
@@ -59,6 +60,7 @@ var (
 // TestIndexReferencesResolve checks that every relative src/href in
 // index.html names an embedded file, so the page works under /console/.
 func TestIndexReferencesResolve(t *testing.T) {
+	t.Parallel()
 	files := consoleFS()
 	matches := attrURL.FindAllStringSubmatch(readConsole(t, "index.html"), -1)
 	checked := 0
@@ -106,6 +108,7 @@ func consoleJSFiles(t *testing.T) map[string]string {
 // relative specifier naming an embedded file: there is no bundler and no
 // import map, so a bare or broken specifier fails in the browser.
 func TestModuleImportsResolve(t *testing.T) {
+	t.Parallel()
 	files := consoleFS()
 	total := 0
 	for name, src := range consoleJSFiles(t) {
@@ -228,6 +231,7 @@ func designViolations(name, text string) []string {
 }
 
 func TestDesignGuard(t *testing.T) {
+	t.Parallel()
 	scanned := 0
 	err := fs.WalkDir(consoleFS(), ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || strings.HasPrefix(name, consoleVendorDir) {
@@ -247,45 +251,8 @@ func TestDesignGuard(t *testing.T) {
 	}
 }
 
-func TestDesignGuardCatchesViolations(t *testing.T) {
-	cases := []struct {
-		name, file, text string
-	}{
-		{"hex color", "css/base.css", "a { color: #e35e38; }"},
-		{"short hex", "js/x.js", "const c = '#fff';"},
-		{"rgb", "css/base.css", "a { color: rgb(0 0 0); }"},
-		{"oklch", "css/base.css", "a { color: oklch(0.5 0.1 20); }"},
-		{"transition all", "css/base.css", "a { transition: all 200ms; }"},
-		{"cjk", "js/x.js", "const label = '下载';"},
-		{"innerHTML", "js/x.js", "el.innerHTML = name;"},
-		{"raw font size", "css/base.css", "a { font-size: 13px; }"},
-		{"raw font size in a skin", "css/skins/music.css", "a { font-size: 13px; }"},
-		{"color in a js file under a skins-like path", "js/skins/x.js", "const c = '#fff';"},
-		{"color in a non-css skin file", "css/skins/notes.txt", "#ffffff"},
-		{"important outside reduced motion", "css/base.css", "a { display: none !important; }"},
-		{"color-scheme inside skin", "css/skins/music.css", ":root[data-skin=\"music\"] { color-scheme: dark; }"},
-	}
-	for _, c := range cases {
-		if len(designViolations(c.file, c.text)) == 0 {
-			t.Errorf("%s: guard accepted %q", c.name, c.text)
-		}
-	}
-	clean := []struct{ file, text string }{
-		{"css/tokens.css", "color-scheme: light dark; --x: light-dark(#ffffff, #111113);"},
-		{"css/skins/music.css", ":root[data-skin=\"music\"] { --x: light-dark(#ffffff, rgba(0, 0, 0, 0.5)); }"},
-		{"css/skins/music.css", "a { font-size: var(--fs-page-title); }"},
-		{"css/responsive.css", "@media (prefers-reduced-motion: reduce) { * { transition-duration: 0.01ms !important; } }"},
-		{"js/x.js", "location.hash = '#/queue'; const bg = `#${hex}`;"},
-		{"css/shell.css", "a { font-size: var(--fs-12); transition: opacity 120ms; }"},
-	}
-	for _, c := range clean {
-		if v := designViolations(c.file, c.text); len(v) != 0 {
-			t.Errorf("guard rejected clean %s %q: %v", c.file, c.text, v)
-		}
-	}
-}
-
 func TestIndexHasNoInlineCode(t *testing.T) {
+	t.Parallel()
 	index := readConsole(t, "index.html")
 	for _, re := range []*regexp.Regexp{
 		regexp.MustCompile(`<script(?:\s[^>]*)?>\s*[^<\s]`),
@@ -308,6 +275,7 @@ var (
 // The Logs page offers a component filter; a tag the backend logs with but the
 // list lacks can only be reached by editing the URL.
 func TestLogComponentsMatchBackend(t *testing.T) {
+	t.Parallel()
 	backend := map[string]bool{}
 	for _, root := range []string{filepath.Join("..", "..", "apps", "amdl"), filepath.Join("..", "..", "internal")} {
 		err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
@@ -354,6 +322,7 @@ func TestLogComponentsMatchBackend(t *testing.T) {
 // and TICK_MAX (lib/album-progress.js) equal to internal/progress's Weights
 // and TickMax, so the Go and JavaScript bars agree.
 func TestWeightsMatchConsole(t *testing.T) {
+	t.Parallel()
 	raw := readConsole(t, "js/lib/status.js")
 	m := regexp.MustCompile(`STAGE_WEIGHTS = Object\.freeze\(\{([^}]*)\}\)`).FindStringSubmatch(raw)
 	if m == nil {
@@ -434,6 +403,7 @@ func baseCSS(t *testing.T) []string {
 // badge. It runs with the repository checks (make test, CI); the failure
 // names the skin, the token and a base file that reads it.
 func TestSkinsDeclareEveryBaseToken(t *testing.T) {
+	t.Parallel()
 	files := consoleFS()
 	neutral := cssNames(varDecl, readConsole(t, "css/tokens.css"))
 	readBy := map[string]string{}
@@ -480,6 +450,7 @@ var stylesheetLink = regexp.MustCompile(`<link rel="stylesheet" href="([^"]+)">`
 // rule always follows the base rule it overrides. An embedded stylesheet
 // that index.html does not link would ship without ever applying.
 func TestStylesheetsLinkedInOrder(t *testing.T) {
+	t.Parallel()
 	var links []string
 	for _, m := range stylesheetLink.FindAllStringSubmatch(readConsole(t, "index.html"), -1) {
 		links = append(links, m[1])

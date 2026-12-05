@@ -88,6 +88,14 @@ const REPRO_SYSTEMD_MEMORY_MAX = '2G';
 const REPRO_SYSTEMD_TASKS_MAX = '128';
 const REPRO_GO_TEST_TIMEOUT = '25s';
 
+export const REPRO_RESOURCE_CAPS = Object.freeze({
+  tmpfsBytes: REPRO_TMPFS_BYTES,
+  cpuSec: REPRO_PRLIMIT_CPU_SEC,
+  fsizeBytes: REPRO_PRLIMIT_FSIZE_BYTES,
+  asBytes: REPRO_PRLIMIT_AS_BYTES,
+  memoryMax: REPRO_SYSTEMD_MEMORY_MAX,
+});
+
 const FORBIDDEN_REPRO_DIRECTIVES = [
   { id: 'go_directive', re: /^\s*\/\/\s*go:(?:embed|linkname|cgo_\w+|generate|wasmimport|wasmexport)\b/m },
   { id: 'cgo_pragma', re: /^\s*\/\/\s*#cgo\b/m },

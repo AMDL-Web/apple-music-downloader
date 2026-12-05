@@ -15,6 +15,7 @@ import (
 )
 
 func TestStatusJSONContractPreservesAPIFields(t *testing.T) {
+	t.Parallel()
 	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeReply(w, 0, "SUCCESS", map[string]any{
 			"regions":      []string{"us"},
@@ -61,6 +62,7 @@ func TestStatusJSONContractPreservesAPIFields(t *testing.T) {
 }
 
 func TestStatusReportsLoginThroughRegions(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		regions any
@@ -94,6 +96,7 @@ func TestStatusReportsLoginThroughRegions(t *testing.T) {
 }
 
 func TestStatusOfAnUnreachableWrapperIsAnError(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.NotFoundHandler())
 	address := srv.URL
 	srv.Close()
@@ -108,6 +111,7 @@ func TestStatusOfAnUnreachableWrapperIsAnError(t *testing.T) {
 }
 
 func TestFailedRepliesAreReplyErrors(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		handler http.HandlerFunc
@@ -148,6 +152,7 @@ func TestFailedRepliesAreReplyErrors(t *testing.T) {
 }
 
 func TestLyricsSendsItsParametersAsGiven(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		opts LyricsRequestOptions
@@ -183,6 +188,7 @@ func TestLyricsSendsItsParametersAsGiven(t *testing.T) {
 }
 
 func TestPlaybackManifestsAndLicense(t *testing.T) {
+	t.Parallel()
 	var license map[string]string
 	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -216,6 +222,7 @@ func TestPlaybackManifestsAndLicense(t *testing.T) {
 }
 
 func TestNewClientRejects(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		address string

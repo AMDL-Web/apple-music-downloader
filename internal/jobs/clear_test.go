@@ -4,11 +4,11 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"amdl/internal/db"
+	"amdl/internal/db/dbtest"
 	"amdl/internal/domain"
 	"amdl/internal/events"
 )
@@ -33,36 +33,15 @@ func (p *blockingProcessor) ProcessJob(ctx context.Context, job domain.Job, _ Re
 }
 
 func TestClearQueueSkipsRunningAndRemovesUnstartedRecords(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { store.Close() })
+	store := dbtest.Open(t)
 
 	proc := &blockingProcessor{started: make(chan string, 4), release: make(chan struct{})}
 	m := NewManager(store, events.NewHub(), proc, 1, slog.Default())
 
-	// Seed a partial record that already has one completed track, then queue a run for it.
-	now := time.Now().UTC()
-	if _, err := store.AddAlbum(ctx, db.AlbumAdd{ID: "partial1", WantedAll: true, Source: domain.SourceManual, Now: now}); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.ApplyAlbumRead(ctx, db.AlbumRead{
-		Album: domain.Album{ID: "partial1", Name: "Partial Album", ArtistName: "Artist"}, Storefront: "us", Now: now,
-		Tracks: []domain.Track{
-			{SongID: "s1", TrackNumber: 1, Name: "Done Song", Availability: domain.Available},
-			{SongID: "s2", TrackNumber: 2, Name: "Pending Song", Availability: domain.Available},
-		},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.MarkFileDone(ctx, domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "partial1", SongID: "s1", Slot: domain.SlotMain},
-		db.FileOutcome{Path: "a/s1.m4a", Codec: "alac", Now: now}); err != nil {
-		t.Fatal(err)
-	}
-
-	// Start worker and submit: 1st becomes running, 2nd (unstarted album) and 3rd (partial album) stay queued, plus a pending add.
+	// Start worker and submit run1 first so it owns the sole worker before any
+	// other record exists for the picker to pick up.
 	m.Start(ctx)
 	t.Cleanup(func() {
 		close(proc.release)
@@ -81,6 +60,28 @@ func TestClearQueueSkipsRunningAndRemovesUnstartedRecords(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for run1 to start")
+	}
+
+	// Seed a partial record that already has one completed track (paused until
+	// DownloadRecord queues it so the picker cannot race), then queue the
+	// remaining runs plus a pending add.
+	now := time.Now().UTC()
+	paused := true
+	if _, err := store.AddAlbum(ctx, db.AlbumAdd{ID: "partial1", WantedAll: true, Source: domain.SourceManual, Paused: &paused, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ApplyAlbumRead(ctx, db.AlbumRead{
+		Album: domain.Album{ID: "partial1", Name: "Partial Album", ArtistName: "Artist"}, Storefront: "us", Now: now,
+		Tracks: []domain.Track{
+			{SongID: "s1", TrackNumber: 1, Name: "Done Song", Availability: domain.Available},
+			{SongID: "s2", TrackNumber: 2, Name: "Pending Song", Availability: domain.Available},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.MarkFileDone(ctx, domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "partial1", SongID: "s1", Slot: domain.SlotMain},
+		db.FileOutcome{Path: "a/s1.m4a", Codec: "alac", Now: now}); err != nil {
+		t.Fatal(err)
 	}
 
 	r2 := m.SubmitBatch(ctx, []string{"album|us|queued1", "station|us|st1"}, nil)
@@ -147,6 +148,7 @@ func TestClearQueueSkipsRunningAndRemovesUnstartedRecords(t *testing.T) {
 }
 
 func TestClearDownloadsScopesAndSkipsActive(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	m := newTestManager(t)
 	store := m.store

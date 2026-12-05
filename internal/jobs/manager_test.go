@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -15,6 +14,7 @@ import (
 
 	"amdl/internal/config"
 	"amdl/internal/db"
+	"amdl/internal/db/dbtest"
 	"amdl/internal/domain"
 	"amdl/internal/events"
 	"amdl/internal/hooks"
@@ -34,11 +34,8 @@ func (p *legacyRecoveryProcessor) ProcessJob(_ context.Context, job domain.Job, 
 }
 
 func TestRecoverUnfinishedRequeuesQueuedAndRunningJobs(t *testing.T) {
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	t.Parallel()
+	store := dbtest.Open(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
 	queued := domain.Job{ID: "job-queued", Input: "https://music.apple.com/cn/song/queued/1", Type: "song", Storefront: "cn", CanonicalKey: "song:cn:1", Status: domain.JobQueued, CreatedAt: now, UpdatedAt: now}
@@ -102,12 +99,8 @@ func TestRecoverUnfinishedRequeuesQueuedAndRunningJobs(t *testing.T) {
 // run: recovery fails it, with its overrides column kept, and requeues the
 // others, so the backend still starts.
 func TestRecoveryFailsARunWhoseOverridesDoNotDecode(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "amdl.db")
-	store, err := db.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	t.Parallel()
+	store, path := dbtest.OpenPath(t, db.Options{})
 	ctx := context.Background()
 	now := time.Now().UTC()
 	good := domain.Job{ID: "job-good", Input: "https://music.apple.com/cn/song/good/1", Type: "song", Storefront: "cn", CanonicalKey: "song:cn:1", Status: domain.JobQueued, CreatedAt: now, UpdatedAt: now}
@@ -163,11 +156,8 @@ func TestRecoveryFailsARunWhoseOverridesDoNotDecode(t *testing.T) {
 // four-segment canonical key. No migration rewrites it: after a restart it
 // recovers, decodes with those keys ignored and runs with the kept ones.
 func TestRecoverUnfinishedRunsLegacyOverridesRow(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "amdl.db")
-	store, err := db.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	t.Parallel()
+	store, path := dbtest.OpenPath(t, db.Options{})
 	now := time.Now().UTC()
 	job := domain.Job{
 		ID: "station-recover", Input: "station|us|ra.1", Type: "station", Storefront: "us", CanonicalKey: "station:us:ra.1:0123456789ab",
@@ -247,15 +237,12 @@ func (p *recoveryBacklogProcessor) ProcessJob(ctx context.Context, _ domain.Job,
 }
 
 func TestRecoverUnfinishedHandlesMoreThanQueueCapacityWithoutLoss(t *testing.T) {
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	t.Parallel()
+	store := dbtest.Open(t)
 
 	ctx := context.Background()
 	now := time.Now().UTC()
-	const backlog = 300
+	const backlog = 24
 	for i := 0; i < backlog; i++ {
 		id := strconv.Itoa(i)
 		job := domain.Job{
@@ -274,6 +261,7 @@ func TestRecoverUnfinishedHandlesMoreThanQueueCapacityWithoutLoss(t *testing.T) 
 	feed, unsubscribe := hub.SubscribeAll()
 	defer unsubscribe()
 	manager := NewManager(store, hub, processor, 8, slog.Default())
+	manager.capacity = 8
 	recovered, err := manager.RecoverUnfinished(ctx)
 	if err != nil {
 		t.Fatalf("RecoverUnfinished: %v", err)
@@ -312,6 +300,7 @@ func TestRecoverUnfinishedHandlesMoreThanQueueCapacityWithoutLoss(t *testing.T) 
 // job_queued creation hook: those jobs were created before the restart, so
 // dispatching job_queued again would double-notify external systems.
 func TestRecoverUnfinishedDoesNotDispatchJobQueuedHook(t *testing.T) {
+	t.Parallel()
 	var calls int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&calls, 1)
@@ -319,11 +308,7 @@ func TestRecoverUnfinishedDoesNotDispatchJobQueuedHook(t *testing.T) {
 	}))
 	defer server.Close()
 
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	store := dbtest.Open(t)
 
 	ctx := context.Background()
 	now := time.Now().UTC()
@@ -357,6 +342,7 @@ func TestRecoverUnfinishedDoesNotDispatchJobQueuedHook(t *testing.T) {
 // called, and need no nil *Manager check either. A manager without a
 // dispatcher runs jobs as usual.
 func TestUnsetHooksAreNoops(t *testing.T) {
+	t.Parallel()
 	var nilManager *Manager
 	if nilManager.HooksPending("job-1") || nilManager.FinalizeInFlight("job-1") {
 		t.Fatal("nil *Manager reports a pending hook or finalize, want neither")

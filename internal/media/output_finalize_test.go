@@ -19,6 +19,7 @@ import (
 )
 
 func TestHandleExistingOutputAdoptsOrReplaces(t *testing.T) {
+	t.Parallel()
 	newExisting := func(t *testing.T) string {
 		t.Helper()
 		outPath := filepath.Join(t.TempDir(), "track.m4a")
@@ -83,6 +84,7 @@ func TestExistingOutputIsRecordedAbsolute(t *testing.T) {
 }
 
 func TestWriteFileAtomicLeavesOnlyTheFinishedFile(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "cover.jpg")
 	if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
@@ -120,6 +122,7 @@ func TestWriteFileAtomicLeavesOnlyTheFinishedFile(t *testing.T) {
 }
 
 func TestLyricsSidecarsAreWrittenNextToTheTrack(t *testing.T) {
+	t.Parallel()
 	cfg := config.Default()
 	cfg.Download.LyricsFiles = []string{"lrc", "ttml"}
 	cfg.Download.CheckIntegrity = false
@@ -149,6 +152,7 @@ func TestLyricsSidecarsAreWrittenNextToTheTrack(t *testing.T) {
 
 // With embed_lyrics off the tag gets no lyrics, even while a sidecar is written.
 func TestEmbedLyricsOffKeepsLyricsOutOfTheTag(t *testing.T) {
+	t.Parallel()
 	cfg := config.Default()
 	cfg.Download.EmbedLyrics = false
 	cfg.Download.LyricsFiles = []string{"lrc"}
@@ -226,6 +230,7 @@ func (f *replaceFixture) overwriteDownload(t *testing.T) error {
 // its sidecars, once the new copy is complete; a download that fails first
 // leaves it byte-identical.
 func TestOverwriteExistingReplacesAFoundFile(t *testing.T) {
+	t.Parallel()
 	t.Run("success", func(t *testing.T) {
 		f := newReplaceFixture(t)
 		if err := f.overwriteDownload(t); err != nil {
@@ -248,6 +253,7 @@ func TestOverwriteExistingReplacesAFoundFile(t *testing.T) {
 }
 
 func TestFinalizeToOutputSameFilesystemRenames(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	src := filepath.Join(dir, "flat-123.m4a")
 	dst := filepath.Join(dir, "sub", "Song.m4a")
@@ -279,6 +285,7 @@ func TestFinalizeToOutputSameFilesystemRenames(t *testing.T) {
 }
 
 func TestCopyIntoPlaceLeavesCompleteFileAndKeepsSource(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	src := filepath.Join(dir, "flat-abc.m4a")
 	dst := filepath.Join(dir, "out", "Track.m4a")
@@ -332,6 +339,7 @@ func TestCopyIntoPlaceLeavesCompleteFileAndKeepsSource(t *testing.T) {
 // file: the finished dst ends up a mix of two payloads, or the second rename
 // fails with ENOENT because the first already moved the shared file away.
 func TestCopyIntoPlaceConcurrentWritersToSameDestination(t *testing.T) {
+	t.Parallel()
 	const (
 		writers = 6
 		rounds  = 3
@@ -434,6 +442,7 @@ func distinctBytes(b []byte) string {
 // it must not push a name that only just fits past the filesystem's per-component
 // limit — that would fail the download after everything else had succeeded.
 func TestStagingNameFitsFilesystemLimit(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, base string }{
 		{"ascii", strings.Repeat("x", 400) + ".m4a"},
 		// Multi-byte, to prove the trim lands on a rune boundary: APFS rejects
@@ -464,6 +473,7 @@ func TestStagingNameFitsFilesystemLimit(t *testing.T) {
 // renamed away by this copy. Single-goroutine, so it pins the naming rule
 // without depending on scheduling.
 func TestCopyIntoPlaceDoesNotClaimTheDestinationDerivedName(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	src := filepath.Join(dir, "flat.m4a")
 	if err := os.WriteFile(src, []byte("this writer's payload"), 0o644); err != nil {
@@ -493,6 +503,7 @@ func TestCopyIntoPlaceDoesNotClaimTheDestinationDerivedName(t *testing.T) {
 }
 
 func TestCleanupFailedOutputSweepsStagedParts(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	outPath := filepath.Join(dir, "song.m4a")
 	removed := []string{
@@ -537,6 +548,7 @@ func TestCleanupFailedOutputSweepsStagedParts(t *testing.T) {
 // safeName leaves "[" and "]" in place, so a bracketed title is a real output
 // name — and one filepath.Glob would read as a character class.
 func TestCleanupFailedOutputHandlesGlobMetacharactersInTitle(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	outPath := filepath.Join(dir, "Song [Live].m4a")
 	staged := outPath + ".1234567890" + partSuffix
@@ -675,6 +687,7 @@ func (f *replaceFixture) assertFolder(t *testing.T, want map[string]string) {
 // A forced re-download that fails before its commit leaves the track and its
 // sidecars byte-identical, whichever stage fails.
 func TestForcedRedownloadThatFailsKeepsTheOldFiles(t *testing.T) {
+	t.Parallel()
 	for name, fail := range map[string]func(*replaceFixture){
 		"tagging": func(f *replaceFixture) { f.media.tagErr = errors.New("tag failed") },
 		"commit":  func(f *replaceFixture) { f.media.commitErr = errors.New("disk full") },
@@ -693,6 +706,7 @@ func TestForcedRedownloadThatFailsKeepsTheOldFiles(t *testing.T) {
 // A forced re-download that succeeds replaces the track and both sidecars and
 // leaves no staging file.
 func TestForcedRedownloadReplacesTheOldFiles(t *testing.T) {
+	t.Parallel()
 	f := newReplaceFixture(t)
 	if err := f.forcedDownload(t); err != nil {
 		t.Fatal(err)
@@ -709,6 +723,7 @@ func TestForcedRedownloadReplacesTheOldFiles(t *testing.T) {
 // The sweep a retry runs after a failed attempt never removes a finished track
 // or its sidecars.
 func TestFailureSweepKeepsAFinishedTrack(t *testing.T) {
+	t.Parallel()
 	f := newReplaceFixture(t)
 	f.media.discardOutput(f.outPath)
 	f.assertFolder(t, f.old)

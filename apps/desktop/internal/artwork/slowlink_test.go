@@ -1,19 +1,15 @@
-//go:build !race
-
 // These run on a synctest bubble's clock (memLink): the link's rate, the
-// stall and the cache's stallAfter are on it, and minutes of them take the
-// time the covers take to decode. Six decodes of 4000-pixel pictures take
-// the race detector some 20 s; the cache's concurrency is raced in
-// priority_test.go.
+// stall and the cache's stallAfter are on it, so virtual minutes of transfer
+// finish in milliseconds using a tiny JPEG padded with a COM segment.
 
 package artwork
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"image"
 	"image/jpeg"
-	"math/rand/v2"
 	"net/http"
 	"strconv"
 	"strings"
@@ -24,25 +20,27 @@ import (
 	"time"
 )
 
-// uploaded is a picture as a private playlist's or an uploaded album's
-// cover is served: 4000 pixels a side, about 1.1 MB, the size of the one
-// measured on the maintainer's link.
+// uploaded is a tiny valid 16x16 JPEG padded with a ~64 KiB COM comment
+// segment so downloads stream across multiple chunks without spending CPU
+// decoding millions of pixels.
 var uploaded = sync.OnceValue(func() []byte {
-	const side = 4000
-	img := image.NewRGBA(image.Rect(0, 0, side, side))
-	r := rand.New(rand.NewPCG(4000, 1))
-	for y := range side {
-		for x := range side {
-			i := img.PixOffset(x, y)
-			n := byte(r.IntN(9))
-			img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = byte(x/16)+n, byte(y/16)+n, byte((x+y)/32)+n, 255
-		}
-	}
-	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 80}); err != nil {
+	img := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	var raw bytes.Buffer
+	if err := jpeg.Encode(&raw, img, &jpeg.Options{Quality: 80}); err != nil {
 		panic(err)
 	}
-	return buf.Bytes()
+	b := raw.Bytes()
+	const padLen = 65000
+	var out bytes.Buffer
+	out.Grow(len(b) + 4 + padLen)
+	out.Write(b[:2]) // SOI (0xFF 0xD8)
+	out.Write([]byte{0xFF, 0xFE})
+	var segLen [2]byte
+	binary.BigEndian.PutUint16(segLen[:], padLen+2)
+	out.Write(segLen[:])
+	out.Write(make([]byte, padLen))
+	out.Write(b[2:])
+	return out.Bytes()
 })
 
 // link is a CDN behind a slow link that its connections share, as the
@@ -116,12 +114,13 @@ func (l *link) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // take over 30 s; they all load, rather than being given up at a deadline
 // on the whole picture and started again from nothing.
 func TestSixUploadedCoversOverASlowLinkAllLoad(t *testing.T) {
+	t.Parallel()
 	pic := uploaded()
 	synctest.Test(t, func(t *testing.T) { sixOverASlowLink(t, pic) })
 }
 
 func sixOverASlowLink(t *testing.T, pic []byte) {
-	l := &link{pic: pic, rate: 200 << 10}
+	l := &link{pic: pic, rate: 10 << 10}
 	win := newWindow(t, memLink{l})
 	var covers []string
 	for i := range 6 {
@@ -149,12 +148,14 @@ func sixOverASlowLink(t *testing.T, pic []byte) {
 // up after stallAfter rather than at a deadline on the whole picture, and
 // the next try asks only for the rest.
 func TestAStalledDownloadIsGivenUpAndResumedWhereItStopped(t *testing.T) {
+	t.Parallel()
 	pic := uploaded()
 	synctest.Test(t, func(t *testing.T) { stalledAndResumed(t, pic) })
 }
 
 func stalledAndResumed(t *testing.T, pic []byte) {
-	l := &link{pic: pic, stallAt: 400 << 10, stalled: make(chan time.Time, 2)}
+	const stallAt = 24 << 10
+	l := &link{pic: pic, stallAt: stallAt, stalled: make(chan time.Time, 2)}
 	win := newWindow(t, memLink{l})
 	cover := []string{cdnURL + "/sq-mq-us-037-000002/99/76/61/997661f0/image?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=3600&X-Amz-Signature=aaaa"}
 	start := time.Now()
@@ -187,7 +188,7 @@ func stalledAndResumed(t *testing.T, pic []byte) {
 	l.mu.Lock()
 	ranges := l.ranges
 	l.mu.Unlock()
-	if want := fmt.Sprintf("bytes=%d-", 400<<10); len(ranges) != 2 || ranges[1] != want {
+	if want := fmt.Sprintf("bytes=%d-", stallAt); len(ranges) != 2 || ranges[1] != want {
 		t.Errorf("the requests asked for ranges %q, want the whole picture then %q", ranges, want)
 	}
 	t.Logf("given up %v after the last byte; %d KB served for a %d KB picture", givenUp.Sub(stopped).Round(100*time.Millisecond), l.served.Load()>>10, len(pic)>>10)

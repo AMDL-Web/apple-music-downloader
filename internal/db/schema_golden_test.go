@@ -148,6 +148,7 @@ func schemaOf(t *testing.T, path string, opts Options) string {
 // reverse). The fresh schema is pinned in testdata/schema.golden so a schema
 // change shows up in review; run go test -run TestSchema -update to accept one.
 func TestSchemaOfMigratedDatabasesEqualsFresh(t *testing.T) {
+	t.Parallel()
 	fresh := schemaOf(t, t.TempDir()+"/amdl.db", Options{})
 
 	const golden = "testdata/schema.golden"
@@ -164,16 +165,23 @@ func TestSchemaOfMigratedDatabasesEqualsFresh(t *testing.T) {
 		t.Errorf("fresh schema differs from %s (run go test -run TestSchema -update if the change is intended):\n%s", golden, lineDiff(string(want), fresh))
 	}
 
-	for name, path := range map[string]string{
-		"1.x":                        create1xDatabase(t),
-		"pre-artwork columns":        createRawDatabase(t, legacySQL(t, "legacy_no_artwork.sql")),
-		"variable-width timestamps":  createRawDatabase(t, legacySQL(t, "legacy_variable_timestamps.sql")),
-		"single progress job_items":  createRawDatabase(t, legacySQL(t, "legacy_item_progress.sql")),
-		"schema 6 with unowned rows": create6Database(t),
-	} {
-		if got := schemaOf(t, path, Options{DownloadsDir: "/music"}); got != fresh {
-			t.Errorf("schema of the migrated %s database differs from a fresh one:\n%s", name, lineDiff(fresh, got))
-		}
+	cases := []struct {
+		name string
+		make func(t *testing.T) string
+	}{
+		{"1.x", create1xDatabase},
+		{"pre-artwork columns", func(t *testing.T) string { return createRawDatabase(t, legacySQL(t, "legacy_no_artwork.sql")) }},
+		{"variable-width timestamps", func(t *testing.T) string { return createRawDatabase(t, legacySQL(t, "legacy_variable_timestamps.sql")) }},
+		{"single progress job_items", func(t *testing.T) string { return createRawDatabase(t, legacySQL(t, "legacy_item_progress.sql")) }},
+		{"schema 6 with unowned rows", create6Database},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := schemaOf(t, tc.make(t), Options{DownloadsDir: "/music"}); got != fresh {
+				t.Errorf("schema of the migrated %s database differs from a fresh one:\n%s", tc.name, lineDiff(fresh, got))
+			}
+		})
 	}
 }
 

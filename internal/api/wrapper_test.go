@@ -13,6 +13,7 @@ import (
 )
 
 func TestWrapperStatusEndpoint(t *testing.T) {
+	t.Parallel()
 	fake := &fakeWrapperService{statusResult: wrapper.Status{
 		Ready: true, LoggedIn: true, Regions: []string{"us"},
 		Instances: []wrapper.Instance{{ID: "a", Region: "us", Name: "user@example.com"}}, Listed: true,
@@ -30,6 +31,7 @@ func TestWrapperStatusEndpoint(t *testing.T) {
 
 // GET /wrapper/status never carries a media-user-token, masked or not.
 func TestWrapperStatusCarriesNoToken(t *testing.T) {
+	t.Parallel()
 	token := strings.Repeat("A", 196) + "wxyz"
 	server := newServer(t, Deps{Config: config.NewStore(config.Default()), Tokens: usertoken.NewReading(func(string) (string, error) { return token, nil }),
 		Wrapper: &fakeWrapperService{statusResult: wrapper.Status{Ready: true}}})
@@ -43,6 +45,7 @@ func TestWrapperStatusCarriesNoToken(t *testing.T) {
 }
 
 func TestWrapperStatusUnavailable(t *testing.T) {
+	t.Parallel()
 	server := newServer(t, Deps{Wrapper: &fakeWrapperService{statusErr: errors.New("offline")}})
 	recorder := requestJSON(t, server.Routes(), http.MethodGet, "/api/v1/wrapper/status", "")
 	assertErrorCode(t, recorder, http.StatusServiceUnavailable, "wrapper_unavailable")
@@ -51,6 +54,7 @@ func TestWrapperStatusUnavailable(t *testing.T) {
 // A gateway that refuses wrapper.token is wrapper_unauthorized; a set token
 // shows as token_set, never its value.
 func TestWrapperStatusReportsTheKey(t *testing.T) {
+	t.Parallel()
 	refused := newServer(t, Deps{Wrapper: &fakeWrapperService{statusErr: fmt.Errorf("wrapper /status: %w", wrapper.ErrUnauthorized)}})
 	recorder := requestJSON(t, refused.Routes(), http.MethodGet, "/api/v1/wrapper/status", "")
 	assertErrorCode(t, recorder, http.StatusServiceUnavailable, "wrapper_unauthorized")
@@ -67,6 +71,9 @@ func TestWrapperStatusReportsTheKey(t *testing.T) {
 }
 
 func TestWrapperLoginResponses(t *testing.T) {
+	t.Parallel()
+	fake := &fakeWrapperService{}
+	routes := newServer(t, Deps{Wrapper: fake}).Routes()
 	tests := []struct {
 		name   string
 		result wrapper.LoginResult
@@ -85,9 +92,9 @@ func TestWrapperLoginResponses(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			fake := &fakeWrapperService{startResult: tt.result, startErr: tt.err}
-			server := newServer(t, Deps{Wrapper: fake})
-			recorder := requestJSON(t, server.Routes(), http.MethodPost, "/api/v1/wrapper/login", `{"username":" user ","password":" p@ss "}`)
+			fake.startResult, fake.startErr = tt.result, tt.err
+			fake.username, fake.password = "", ""
+			recorder := requestJSON(t, routes, http.MethodPost, "/api/v1/wrapper/login", `{"username":" user ","password":" p@ss "}`)
 			if tt.code != "" {
 				assertErrorCode(t, recorder, tt.status, tt.code)
 			} else if recorder.Code != tt.status {
@@ -102,27 +109,38 @@ func TestWrapperLoginResponses(t *testing.T) {
 	}
 }
 
-func TestWrapperLoginValidatesRequiredFields(t *testing.T) {
+func TestWrapperEndpointsValidateRequiredFields(t *testing.T) {
+	t.Parallel()
+	fake := &fakeWrapperService{}
+	routes := newServer(t, Deps{Wrapper: fake}).Routes()
 	tests := []struct {
+		name string
+		path string
 		body string
 		code ErrorCode
 	}{
-		{body: `{"username":"","password":"secret"}`, code: "invalid_request"},
-		{body: `{"username":"user","password":" "}`, code: "invalid_request"},
-		{body: `{"username":"user","password":""}`, code: "invalid_request"},
-		{body: `{`, code: "invalid_json"},
+		{name: "login empty username", path: "/api/v1/wrapper/login", body: `{"username":"","password":"secret"}`, code: "invalid_request"},
+		{name: "login blank password", path: "/api/v1/wrapper/login", body: `{"username":"user","password":" "}`, code: "invalid_request"},
+		{name: "login empty password", path: "/api/v1/wrapper/login", body: `{"username":"user","password":""}`, code: "invalid_request"},
+		{name: "login bad json", path: "/api/v1/wrapper/login", body: `{`, code: "invalid_json"},
+		{name: "two step blank code", path: "/api/v1/wrapper/login/login-1/2fa", body: `{"two_step_code":" "}`, code: "invalid_request"},
+		{name: "logout blank username", path: "/api/v1/wrapper/logout", body: `{"username":" "}`, code: "invalid_request"},
 	}
 	for _, tt := range tests {
-		fake := &fakeWrapperService{}
-		recorder := requestJSON(t, newServer(t, Deps{Wrapper: fake}).Routes(), http.MethodPost, "/api/v1/wrapper/login", tt.body)
-		assertErrorCode(t, recorder, http.StatusBadRequest, tt.code)
-		if fake.username != "" || fake.password != "" {
-			t.Fatalf("body %s reached the wrapper", tt.body)
-		}
+		t.Run(tt.name, func(t *testing.T) {
+			recorder := requestJSON(t, routes, http.MethodPost, tt.path, tt.body)
+			assertErrorCode(t, recorder, http.StatusBadRequest, tt.code)
+			if fake.username != "" || fake.password != "" || fake.twoStepCode != "" {
+				t.Fatalf("body %s reached the wrapper", tt.body)
+			}
+		})
 	}
 }
 
 func TestWrapperTwoStepResponses(t *testing.T) {
+	t.Parallel()
+	fake := &fakeWrapperService{verifyResult: wrapper.LoginResult{Status: wrapper.LoginStatusLoggedIn}}
+	routes := newServer(t, Deps{Wrapper: fake}).Routes()
 	tests := []struct {
 		name   string
 		err    error
@@ -138,9 +156,9 @@ func TestWrapperTwoStepResponses(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			fake := &fakeWrapperService{verifyResult: wrapper.LoginResult{Status: wrapper.LoginStatusLoggedIn}, verifyErr: tt.err}
-			server := newServer(t, Deps{Wrapper: fake})
-			recorder := requestJSON(t, server.Routes(), http.MethodPost, "/api/v1/wrapper/login/login-1/2fa", `{"two_step_code":" 123456 "}`)
+			fake.verifyErr = tt.err
+			fake.loginID, fake.twoStepCode = "", ""
+			recorder := requestJSON(t, routes, http.MethodPost, "/api/v1/wrapper/login/login-1/2fa", `{"two_step_code":" 123456 "}`)
 			if tt.code != "" {
 				assertErrorCode(t, recorder, tt.status, tt.code)
 			} else if recorder.Code != tt.status {
@@ -153,13 +171,10 @@ func TestWrapperTwoStepResponses(t *testing.T) {
 	}
 }
 
-func TestWrapperTwoStepValidatesCode(t *testing.T) {
-	server := newServer(t, Deps{Wrapper: &fakeWrapperService{}})
-	recorder := requestJSON(t, server.Routes(), http.MethodPost, "/api/v1/wrapper/login/login-1/2fa", `{"two_step_code":" "}`)
-	assertErrorCode(t, recorder, http.StatusBadRequest, "invalid_request")
-}
-
 func TestWrapperLogoutResponses(t *testing.T) {
+	t.Parallel()
+	fake := &fakeWrapperService{}
+	routes := newServer(t, Deps{Wrapper: fake}).Routes()
 	tests := []struct {
 		name   string
 		err    error
@@ -173,9 +188,9 @@ func TestWrapperLogoutResponses(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			fake := &fakeWrapperService{logoutErr: tt.err}
-			server := newServer(t, Deps{Wrapper: fake})
-			recorder := requestJSON(t, server.Routes(), http.MethodPost, "/api/v1/wrapper/logout", `{"username":" user "}`)
+			fake.logoutErr = tt.err
+			fake.username = ""
+			recorder := requestJSON(t, routes, http.MethodPost, "/api/v1/wrapper/logout", `{"username":" user "}`)
 			if tt.code != "" {
 				assertErrorCode(t, recorder, tt.status, tt.code)
 			} else if recorder.Code != tt.status {
@@ -186,10 +201,4 @@ func TestWrapperLogoutResponses(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestWrapperLogoutValidatesUsername(t *testing.T) {
-	server := newServer(t, Deps{Wrapper: &fakeWrapperService{}})
-	recorder := requestJSON(t, server.Routes(), http.MethodPost, "/api/v1/wrapper/logout", `{"username":" "}`)
-	assertErrorCode(t, recorder, http.StatusBadRequest, "invalid_request")
 }

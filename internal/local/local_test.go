@@ -21,6 +21,7 @@ func tempDirs(t *testing.T) Dirs {
 }
 
 func TestWriteConfig(t *testing.T) {
+	t.Parallel()
 	d := tempDirs(t)
 	if err := (Backend{Dirs: d}).WriteConfig(); !errors.Is(err, ErrNoWrapper) {
 		t.Fatalf("a first start without a wrapper: %v", err)
@@ -53,6 +54,7 @@ func TestWriteConfig(t *testing.T) {
 // A config.yaml an older version wrote still starts the backend, without
 // the keys this version removed, and the log names them.
 func TestWriteConfigDropsRemovedKeys(t *testing.T) {
+	t.Parallel()
 	d := tempDirs(t)
 	if err := (Backend{Dirs: d, Wrapper: "nas:30020"}).WriteConfig(); err != nil {
 		t.Fatal(err)
@@ -83,6 +85,7 @@ func TestWriteConfigDropsRemovedKeys(t *testing.T) {
 }
 
 func TestStartFindStop(t *testing.T) {
+	t.Parallel()
 	d := tempDirs(t)
 	if _, ok := Find(context.Background(), d); ok {
 		t.Fatal("nothing runs yet")
@@ -168,6 +171,7 @@ func makeFakeExecutable(t *testing.T, dir, name string) string {
 // across startup and API restarts without overwriting tools.ffmpeg in the
 // shared config.yaml, so CLI and service runs keep working after the app moves.
 func TestRuntimeFFmpegPreservesSharedConfigAcrossRestart(t *testing.T) {
+	t.Parallel()
 	d := tempDirs(t)
 	root := t.TempDir()
 	serviceFFmpeg := makeFakeExecutable(t, filepath.Join(root, "service-bin"), "ffmpeg")

@@ -31,6 +31,7 @@ func newTestStore(t *testing.T) (*Store, *recorder) {
 func at(min int) time.Time { return time.Date(2026, 10, 30, 10, min, 0, 0, time.Local) }
 
 func TestSnapshotAndFeedKeepBackendOrder(t *testing.T) {
+	t.Parallel()
 	s, _ := newTestStore(t)
 	// A batch submitted together shares created_at and lists in submission order.
 	s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{
@@ -55,6 +56,7 @@ func TestSnapshotAndFeedKeepBackendOrder(t *testing.T) {
 }
 
 func TestNotifiesOnlyRunsSeenUnfinished(t *testing.T) {
+	t.Parallel()
 	s, rec := newTestStore(t)
 	s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{
 		{ID: "done-before", Status: domain.JobCompleted}, {ID: "run", Status: domain.JobRunning},
@@ -85,6 +87,7 @@ func mustJSON(v any) json.RawMessage {
 }
 
 func TestEventsOlderThanSnapshotOnlyLog(t *testing.T) {
+	t.Parallel()
 	s, _ := newTestStore(t)
 	s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{{ID: "j", Status: domain.JobRunning, TotalItems: 1}}})
 	s.applyDetail("j", client.DownloadDetail{
@@ -109,6 +112,7 @@ func TestEventsOlderThanSnapshotOnlyLog(t *testing.T) {
 }
 
 func TestNowIsTheLatestStartedRunningJob(t *testing.T) {
+	t.Parallel()
 	s, _ := newTestStore(t)
 	early, late := at(1), at(7)
 	s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{
@@ -122,6 +126,7 @@ func TestNowIsTheLatestStartedRunningJob(t *testing.T) {
 }
 
 func TestSummaryCountsToday(t *testing.T) {
+	t.Parallel()
 	s, _ := newTestStore(t)
 	s.now = func() time.Time { return at(30) }
 	yesterday, today := at(30).Add(-24*time.Hour), at(2)
@@ -143,6 +148,7 @@ func TestSummaryCountsToday(t *testing.T) {
 // An album downloaded five times is one finished download: the hero, the
 // cover row and today's counts take each record once, by its latest run.
 func TestARecordDownloadedAgainCountsOnce(t *testing.T) {
+	t.Parallel()
 	s, _ := newTestStore(t)
 	s.now = func() time.Time { return at(30) }
 	var runs []domain.Job
@@ -168,6 +174,7 @@ func TestARecordDownloadedAgainCountsOnce(t *testing.T) {
 }
 
 func TestFindLinksAndRunningMatch(t *testing.T) {
+	t.Parallel()
 	text := "IGOR https://music.apple.com/us/album/igor/1463409338, and\nhttps://music.apple.com/cn/album/1858184006 again https://music.apple.com/us/album/igor/1463409338"
 	links := FindLinks(text)
 	if fmt.Sprint(links) != "[https://music.apple.com/us/album/igor/1463409338 https://music.apple.com/cn/album/1858184006]" {
@@ -188,6 +195,7 @@ func TestFindLinksAndRunningMatch(t *testing.T) {
 }
 
 func TestItemEventsRecountTracks(t *testing.T) {
+	t.Parallel()
 	s, _ := newTestStore(t)
 	stale := domain.Job{ID: "j", Status: domain.JobRunning, TotalItems: 2}
 	s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{stale}})
@@ -209,6 +217,7 @@ func TestItemEventsRecountTracks(t *testing.T) {
 // tracks' file sizes counted: the bytes of tracks still downloading count too,
 // and a finished track counts once, by its file size.
 func TestAvgSpeedCountsTracksStillDownloading(t *testing.T) {
+	t.Parallel()
 	started := at(0)
 	j := &Job{Job: domain.Job{ID: "j", Status: domain.JobRunning, StartedAt: &started}}
 	j.Items = []domain.JobItem{
@@ -229,6 +238,7 @@ func TestAvgSpeedCountsTracksStillDownloading(t *testing.T) {
 // estimate: Left showed "—" for the whole of a job's second half because every
 // finished track stepped the job's progress back and the estimate began again.
 func TestRemainingSurvivesTracksFinishing(t *testing.T) {
+	t.Parallel()
 	s, _ := newTestStore(t)
 	now := at(0)
 	s.SetClock(func() time.Time { return now })
@@ -273,6 +283,7 @@ func TestRemainingSurvivesTracksFinishing(t *testing.T) {
 // A running job's speed shows a new figure at most every two seconds,
 // whatever arrives meanwhile, so it does not jump with each track's burst.
 func TestTheShownSpeedHoldsItsFigureAWhile(t *testing.T) {
+	t.Parallel()
 	start := at(0)
 	j := &Job{Job: domain.Job{Status: domain.JobRunning, StartedAt: &start}, Items: []domain.JobItem{{Status: domain.ItemDownloading}}}
 	j.Items[0].Progress.DownloadBytes = 10 << 20
@@ -294,6 +305,7 @@ func TestTheShownSpeedHoldsItsFigureAWhile(t *testing.T) {
 // last tracks and the finish ends with the job, and the replay the album
 // page starts then brings every event again, oldest first.
 func TestActivityListsEachEventOnceNewestFirst(t *testing.T) {
+	t.Parallel()
 	s, _ := newTestStore(t)
 	s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{{ID: "j", Status: domain.JobRunning, TotalItems: 3}}})
 	saved := func(id int64, index int, sec int) domain.Event {
@@ -324,6 +336,7 @@ func TestActivityListsEachEventOnceNewestFirst(t *testing.T) {
 // says: with the album's record never made, or removed, the album link
 // pasted while the song's run is queued is still ready to add.
 func TestASongRunIsNotItsAlbumLinkRunning(t *testing.T) {
+	t.Parallel()
 	s, _ := newTestStore(t)
 	s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{
 		{ID: "j", Type: "song", Status: domain.JobQueued, Input: "https://music.apple.com/cn/album/x/1782838884?i=1782838897"},
@@ -351,6 +364,7 @@ func TestASongRunIsNotItsAlbumLinkRunning(t *testing.T) {
 // not hold the album: its link and its hit offer the add, which the backend
 // accepts, and a run of the whole album still holds them.
 func TestASongsRunLeavesItsAlbumToAdd(t *testing.T) {
+	t.Parallel()
 	s, _ := newTestStore(t)
 	s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{
 		{ID: "j", Type: "album", Status: domain.JobRunning, Input: "https://music.apple.com/cn/album/x/1858184006"},
@@ -376,6 +390,7 @@ func TestASongsRunLeavesItsAlbumToAdd(t *testing.T) {
 }
 
 func TestDecodeFeedResourceAcceptsRawJSONAndTypedRecords(t *testing.T) {
+	t.Parallel()
 	raw := json.RawMessage(`{"id":"123","name":"Test Album","artist_name":"Artist","state":"partial","tracks_done":2,"tracks_wanted":10}`)
 	r, ok := decodeFeedResource(domain.DownloadFeedMessage{
 		Type:         "resource_updated",
@@ -398,6 +413,7 @@ func TestDecodeFeedResourceAcceptsRawJSONAndTypedRecords(t *testing.T) {
 }
 
 func TestDerivedListCachesInvalidateOnMutations(t *testing.T) {
+	t.Parallel()
 	s, _ := newTestStore(t)
 	now := time.Now()
 	s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{
@@ -428,6 +444,7 @@ func TestDerivedListCachesInvalidateOnMutations(t *testing.T) {
 // WatchAccounts uses SetQuietPost so periodic polls that return the exact same
 // account list do not trigger redundant full-window redraws.
 func TestWatchAccountsSkipsRedrawWhenUnchanged(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	accounts := []client.Account{{ID: "a", Region: "us", Default: true}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -489,6 +506,7 @@ func TestWatchAccountsSkipsRedrawWhenUnchanged(t *testing.T) {
 }
 
 func TestFindLinksExtractsAndNormalizesISRC(t *testing.T) {
+	t.Parallel()
 	got := FindLinks("Try ISRC:us-ug1-19-01472, https://music.apple.com/us/album/igor/1463409338, isrc:USUG11901472 and isrc:JP:JPP302300157.")
 	want := []string{
 		"isrc:USUG11901472",
@@ -509,6 +527,7 @@ func TestFindLinksExtractsAndNormalizesISRC(t *testing.T) {
 }
 
 func TestOmniboxStandaloneISRCEntersSearchWhileBatchesStayLinks(t *testing.T) {
+	t.Parallel()
 	s, _ := newTestStore(t)
 
 	// Single standalone isrc: -> search mode, not link preview.

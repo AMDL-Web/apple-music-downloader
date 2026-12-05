@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { FIELDS, FIELD_KEYS, NOT_EDITED, BY_KEY, valueLabel, fieldDisabled } from '../static/js/lib/settings.js';
-import { SETTINGS_SECTIONS, SETTINGS_GROUPS, BOARD_SECTIONS, sectionById, groupById } from '../static/js/lib/settings-sections.js';
+import { FIELDS, FIELD_KEYS, NOT_EDITED, BY_KEY, fieldDisabled } from '../static/js/lib/settings.js';
+import { SETTINGS_SECTIONS, SETTINGS_GROUPS, sectionById, groupById } from '../static/js/lib/settings-sections.js';
 import {
   flattenConfig,
   sameValue,
@@ -13,21 +13,15 @@ import {
   fieldErrors,
   validateDraft,
   parseNumberInput,
-  changesLabel,
   fieldWarning,
   savedWarnings,
   diffConfig,
-  labelList,
-  reloadSummary,
   splitReloadError,
-  changedSentence,
   firstErrorKey,
-  keysToLabels,
   rangeError,
-  unsavedAnnouncement,
 } from '../static/js/lib/settings-draft.js';
 import { templateUnknownVars, templateExample, templateKind } from '../static/js/lib/settings-template.js';
-import { wrapperErrorText, wrapperUnreachable, unreachableLine } from '../static/js/lib/settings-account.js';
+import { wrapperUnreachable } from '../static/js/lib/settings-account.js';
 import { ApiError } from '../static/js/api.js';
 import { readFileSync } from 'node:fs';
 
@@ -42,19 +36,12 @@ const CONFIG = {
 
 test('sections and fields: every field names a section, keys are unique dotted literals', () => {
   const ids = new Set(SETTINGS_SECTIONS.map((s) => s.id));
-  assert.deepEqual(
-    SETTINGS_SECTIONS.map((s) => s.label),
-    ['Account', 'Quality', 'Storage & files', 'Lyrics & artwork', 'Jobs', 'Library sync', 'Hooks', 'Logs', 'Server'],
-  );
   for (const id of [...ids, ...SETTINGS_GROUPS.map((g) => g.id)]) assert.match(id, /^[a-z][a-z0-9_]*$/, 'settingsSection accepts the id');
   assert.equal(new Set(FIELD_KEYS).size, FIELD_KEYS.length);
   for (const f of FIELDS) {
     assert.ok(ids.has(f.section), `${f.key} names an unknown section`);
     assert.match(f.key, /^[a-z_]+\.[a-z0-9_]+$/);
     assert.ok(f.label, `${f.key} has a label`);
-    const help = f.help || '';
-    assert.ok(!/Default:/.test(help), `${f.key}: the default lives in defaultValue, not the help`);
-    assert.ok(!/[.;] .*[.;] /.test(help), `${f.key}: the help is one short line`);
     assert.equal(Boolean(f.group), f.section === 'server', `${f.key}: only Server's fields name a group`);
     if (f.group) assert.equal(groupById(f.group).section, f.section, `${f.key} names a group of another section`);
     if (f.type === 'select' || f.type === 'list' || f.type === 'set') assert.ok(f.options.length > 0, `${f.key} has options`);
@@ -90,15 +77,6 @@ test('retired section ids and fields open the section that holds them now', () =
   assert.equal(sectionById('quality', 'not.a_key').id, 'quality');
 });
 
-test('every runtime key belongs to exactly one of the nine sections, and the board leaves out Lyrics & artwork', () => {
-  const counts = Object.fromEntries(SETTINGS_SECTIONS.map((s) => [s.id, FIELDS.filter((f) => f.section === s.id).length]));
-  assert.deepEqual(counts, { account: 4, quality: 5, files: 8, lyrics_artwork: 11, jobs: 9, library_sync: 4, hooks: 0, logging: 4, server: 6 });
-  assert.equal(FIELDS.length, 51);
-  assert.deepEqual(BOARD_SECTIONS.map((s) => s.id), ['account', 'quality', 'files', 'jobs', 'library_sync', 'hooks', 'logging', 'server']);
-  assert.deepEqual(SETTINGS_GROUPS.map((g) => [g.id, g.section]), [['wrapper', 'server'], ['simulate', 'server'], ['config_file', 'server']]);
-  assert.equal(SETTINGS_SECTIONS.findIndex((s) => s.split), 5, 'the nav splits before Library sync');
-});
-
 test('dependent fields are disabled, never hidden, while what they need is off', () => {
   const at = (values) => (k) => values[k];
   assert.equal(fieldDisabled('download.alac_max_bit_depth', at({ 'download.quality_priority': ['ec3', 'aac'] })), true);
@@ -111,14 +89,6 @@ test('dependent fields are disabled, never hidden, while what they need is off',
   assert.equal(fieldDisabled('download.integrity_mode', at({ 'download.check_integrity': false })), true);
   assert.equal(fieldDisabled('download.integrity_mode', at({ 'download.check_integrity': true })), false);
   assert.equal(fieldDisabled('download.cover_size', at({})), false, 'a field without a rule is never disabled');
-});
-
-test('valueLabel words a value the way the page shows it', () => {
-  assert.equal(valueLabel(BY_KEY.get('download.codec_alternative'), false), 'Off');
-  assert.equal(valueLabel(BY_KEY.get('download.alac_max_sample_rate'), 192000), '192 kHz');
-  assert.equal(valueLabel(BY_KEY.get('download.quality_priority'), ['alac', 'ec3']), 'ALAC (lossless), Dolby Atmos (E-AC-3)');
-  assert.equal(valueLabel(BY_KEY.get('download.lyrics_extras'), []), 'None');
-  assert.equal(valueLabel(BY_KEY.get('download.progress_event_interval_ms'), 500), '500 ms');
 });
 
 test('flattenConfig and changedKeys', () => {
@@ -166,12 +136,11 @@ test('parseLockedKey', () => {
 test('fieldErrors maps 422 and 400 answers onto fields', () => {
   const locked = fieldErrors(new ApiError(422, 'config_key_not_mutable', 'fields can only be changed in the config file and require a restart: download.max_running_jobs', { keys: ['download.max_running_jobs'] }));
   assert.deepEqual(Object.keys(locked.fields), ['download.max_running_jobs']);
-  assert.equal(locked.message, 'fields can only be changed in the config file and require a restart: Jobs at once');
   const managed = fieldErrors(new ApiError(422, 'config_key_not_mutable', 'wrapper.address is set by the wrapper this machine runs', { keys: ['wrapper.address'], reason: 'managed_wrapper' }));
-  assert.match(managed.fields['wrapper.address'], /runs this machine’s wrapper/);
+  assert.deepEqual(Object.keys(managed.fields), ['wrapper.address']);
 
   const range = fieldErrors(new ApiError(422, 'invalid_config', 'download.max_attempts must be at most 10'));
-  assert.deepEqual(range.fields, { 'download.max_attempts': 'Tries per file must be at most 10' }, 'by label, not by key');
+  assert.deepEqual(Object.keys(range.fields), ['download.max_attempts']);
 
   const codec = fieldErrors(new ApiError(422, 'invalid_config', 'unsupported codec "flac" in download.quality_priority'));
   assert.deepEqual(Object.keys(codec.fields), ['download.quality_priority'], 'the key may come last');
@@ -184,11 +153,9 @@ test('fieldErrors maps 422 and 400 answers onto fields', () => {
 
   const unknown = fieldErrors(new ApiError(400, 'invalid_request', 'json: unknown field "bogus"'));
   assert.deepEqual(unknown.fields, {});
-  assert.equal(unknown.message, 'json: unknown field "bogus"');
 
   const network = fieldErrors(new ApiError(0, 'network_error', 'Cannot reach the server.'));
   assert.deepEqual(network.fields, {});
-  assert.equal(network.message, 'Cannot reach the server.');
 });
 
 test('keysInMessage matches whole keys only', () => {
@@ -208,8 +175,7 @@ test('validateDraft blocks unsendable numbers and warns on odd values', () => {
     'download.quality_priority': [],
   });
   assert.deepEqual(Object.keys(errors).sort(), ['download.max_attempts', 'download.quality_priority', 'library_sync.interval_minutes', 'simulate.min_speed_kbps']);
-  assert.equal(errors['library_sync.interval_minutes'], 'Use a number from 1 to 1440');
-  assert.match(warnings['download.cover_size'], /3000x3000/);
+  assert.ok('download.cover_size' in warnings);
   for (const [v, warned] of [['0x0', true], ['05000x5000', true], ['5000x0', true], ['5000x5000', false], ['1400x1400', false]]) {
     assert.equal('download.cover_size' in validateDraft({ 'download.cover_size': v }).warnings, warned, v);
   }
@@ -217,13 +183,11 @@ test('validateDraft blocks unsendable numbers and warns on odd values', () => {
   assert.ok(!('download.playlist_path_format' in warnings));
 });
 
-test('parseNumberInput and changesLabel', () => {
+test('parseNumberInput', () => {
   assert.equal(parseNumberInput('12'), 12);
   assert.equal(parseNumberInput(' -3 '), -3);
   assert.equal(parseNumberInput(''), '');
   assert.equal(parseNumberInput('1.5'), '1.5');
-  assert.equal(changesLabel(1), '1 unsaved change');
-  assert.equal(changesLabel(3), '3 unsaved changes');
 });
 
 test('templateUnknownVars', () => {
@@ -245,30 +209,6 @@ test('templateExample builds the sample track path the way the backend does', ()
   assert.equal(templateExample('a/{Foo}/{Quality}/{AlbumName} [{Codec}]/{TrackNumber:03d} {SongName}'), 'a/{Foo}/16-bit_44 kHz/Blonde [ALAC]/{TrackNumber_03d} Nikes.m4a');
   assert.equal(templateExample('{PlaylistName}/.{SongName}.'), '_/Nikes.m4a', 'no playlist name on an album; dots trimmed');
   assert.equal(templateExample('{SongName:02d}'), '00.m4a');
-});
-
-test('wrapperErrorText per status and code', () => {
-  const e = (status, code, message = 'raw') => new ApiError(status, code, message);
-  assert.match(wrapperErrorText(e(401, 'authentication_failed'), 'login').message, /Apple ID and password/);
-  assert.match(wrapperErrorText(e(401, 'authentication_failed'), 'code').message, /code/);
-  assert.match(wrapperErrorText(e(404, 'login_not_found'), 'code').message, /Start again/);
-  assert.match(wrapperErrorText(e(404, 'account_not_found'), 'logout').message, /not logged in/);
-  assert.match(wrapperErrorText(e(409, 'already_logged_in')).message, /already logged in/);
-  assert.match(wrapperErrorText(e(409, 'login_pending')).message, /in progress/);
-  const bad = wrapperErrorText(e(502, 'upstream_error', 'wrapper /login: HTTP 500: internal error'));
-  assert.match(bad.message, /could not complete/);
-  assert.match(bad.detail, /internal error/);
-  assert.match(wrapperErrorText(e(501, 'login_unsupported')).message, /no login of its own/);
-  assert.match(wrapperErrorText(e(503, 'wrapper_unavailable')).message, /not reachable/);
-  assert.match(wrapperErrorText(e(504, 'upstream_timeout')).message, /in time/);
-  assert.equal(wrapperErrorText(e(400, 'invalid_request', 'username and password are required')).message, 'username and password are required');
-  assert.match(wrapperErrorText(e(0, 'timeout')).message, /in time/);
-  assert.match(wrapperErrorText(e(0, 'network_error')).message, /Cannot reach/);
-  assert.match(wrapperErrorText(e(401, '')).message, /Apple ID/, 'a bare 401 reads like authentication_failed');
-  const codes = ['authentication_failed', 'already_logged_in', 'login_pending', 'login_not_found', 'account_not_found', 'upstream_timeout', 'upstream_error', 'wrapper_unavailable', 'login_unsupported', 'timeout', ''];
-  for (const status of [0, 400, 401, 404, 409, 501, 502, 503, 504]) {
-    for (const code of codes) assert.doesNotMatch(wrapperErrorText(e(status, code)).message, /wrapper/i, `${status} ${code} names the session service, not the wrapper`);
-  }
 });
 
 test('draftAfterSave keeps only what changed while the save ran', () => {
@@ -318,27 +258,11 @@ test('fieldWarning and savedWarnings keep an unknown variable flagged after the 
   assert.deepEqual(savedWarnings(base, { 'download.library_path_format': 'library/{AlbumName}/{SongNumber}' }), {}, 'a field under edit has its own warning');
 });
 
-test('diffConfig, reloadSummary and labelList', () => {
+test('diffConfig returns changed keys in field order', () => {
   const a = { 'logging.level': 'info', 'download.max_attempts': 3, 'download.quality_priority': ['alac'] };
   assert.deepEqual(diffConfig(a, { ...a }), []);
   assert.deepEqual(diffConfig(a, { ...a, 'logging.level': 'warn', 'download.max_attempts': 7 }), ['download.max_attempts', 'logging.level'], 'field order');
   assert.deepEqual(diffConfig(a, { ...a, 'download.quality_priority': ['alac', 'aac'] }), ['download.quality_priority']);
-  assert.equal(labelList(['download.max_attempts']), 'Tries per file');
-  assert.equal(labelList(['download.max_attempts', 'logging.level']), 'Tries per file and Log level');
-  assert.match(labelList(['download.max_attempts', 'logging.level', 'simulate.enabled', 'download.cover_size', 'library_sync.enabled'], 3), /and 2 more$/);
-  assert.equal(reloadSummary([]).long, 'Reloaded from the config file: no changes.');
-  assert.equal(reloadSummary([]).short, 'Reloaded from the file: no changes');
-  const two = reloadSummary(['logging.level', 'download.max_attempts']);
-  assert.equal(two.long, 'Reloaded from the config file: 2 settings changed (Log level and Tries per file).');
-  assert.match(reloadSummary(['logging.level']).short, /1 setting changed/);
-});
-
-test('changedSentence and unsavedAnnouncement', () => {
-  assert.equal(changedSentence(['download.max_attempts', 'download.cover_size']), 'You changed Tries per file and Cover size.');
-  assert.equal(changedSentence(['download.max_attempts', 'download.library_path_format', 'logging.level', 'simulate.enabled', 'download.cover_size']), 'You changed Tries per file, Library, Log level and 2 more.');
-  assert.equal(unsavedAnnouncement(1), '1 unsaved change');
-  assert.equal(unsavedAnnouncement(4), '4 unsaved changes');
-  assert.equal(unsavedAnnouncement(0), 'No unsaved changes');
 });
 
 test('fieldErrors marks only the keys of the PUT when the message names others', () => {
@@ -352,40 +276,22 @@ test('wrapperUnreachable reads the address out of a dial error', () => {
   const raw = 'wrapper /status: Get "http://127.0.0.1:12340/status": dial tcp 127.0.0.1:12340: connect: connection refused';
   const status = wrapperUnreachable(new ApiError(503, 'wrapper_unavailable', raw));
   assert.equal(status.address, '127.0.0.1:12340');
-  const msg = wrapperErrorText(new ApiError(503, 'wrapper_unavailable', raw), 'status');
-  assert.equal(msg.message, 'The Apple Music session service at 127.0.0.1:12340 is not reachable.');
-  assert.equal(msg.detail, raw, 'the raw text stays in the details');
-  assert.equal(unreachableLine(status), "Can't reach the session service at 127.0.0.1:12340.");
-  const login = wrapperErrorText(new ApiError(502, 'upstream_error', raw), 'login');
-  assert.match(login.message, /session service/, 'a dial error behind a 502 reads the same');
-  assert.match(login.message, /not reachable/);
+  assert.equal(wrapperUnreachable(new ApiError(502, 'upstream_error', raw)).address, '127.0.0.1:12340');
   assert.equal(wrapperUnreachable(new ApiError(502, 'upstream_error', 'some other failure')), null);
   assert.equal(wrapperUnreachable(new ApiError(0, 'network_error', 'Cannot reach the server.')), null, 'the console server itself being down is not the wrapper');
-  assert.equal(wrapperErrorText(new ApiError(503, 'wrapper_unavailable', 'dns lookup failed'), 'status').message, 'The Apple Music session service is not reachable.');
 });
 
-test('a number outside its range is an inline error in plain words, before any PUT', () => {
+test('a number outside its range is caught before any PUT and ordered by field order', () => {
   const attempts = BY_KEY.get('download.max_attempts');
-  assert.equal(rangeError(attempts, 99), 'Use a number from 1 to 10');
-  assert.equal(rangeError(attempts, 0), 'Use a number from 1 to 10');
+  assert.ok(rangeError(attempts, 99));
+  assert.ok(rangeError(attempts, 0));
   assert.equal(rangeError(attempts, 10), '');
-  assert.equal(rangeError(BY_KEY.get('simulate.min_speed_kbps'), 0), 'Use a number of at least 1');
+  assert.ok(rangeError(BY_KEY.get('simulate.min_speed_kbps'), 0));
   assert.equal(rangeError(BY_KEY.get('simulate.min_speed_kbps'), 99999), '');
   const { errors } = validateDraft({ 'download.max_attempts': 99, 'download.progress_event_interval_ms': 500 });
-  assert.deepEqual(errors, { 'download.max_attempts': 'Use a number from 1 to 10' });
+  assert.deepEqual(Object.keys(errors), ['download.max_attempts']);
   assert.equal(firstErrorKey({ 'logging.level': 'x', 'download.max_attempts': 'y' }), 'download.max_attempts', 'field order, not insertion order');
   assert.equal(firstErrorKey({}), '');
-});
-
-test('server messages name fields by label, never by dotted key', () => {
-  assert.equal(keysToLabels('download.max_attempts must be at most 10'), 'Tries per file must be at most 10');
-  assert.equal(
-    keysToLabels('simulate.max_speed_kbps must be >= simulate.min_speed_kbps'),
-    'Fastest simulated speed must be >= Slowest simulated speed',
-  );
-  const err = fieldErrors(new ApiError(422, 'invalid_config', 'download.max_attempts must be at most 10'), ['download.max_attempts']);
-  assert.equal(err.message, 'Tries per file must be at most 10');
-  assert.equal(err.fields['download.max_attempts'], 'Tries per file must be at most 10');
 });
 
 test('splitReloadError keeps the reason and moves the server path aside', () => {

@@ -22,6 +22,7 @@ func (clientError) NonRetryable() bool { return true }
 // lose it: the anchor stays where it was, the pass reports the failure, and the
 // next pass submits the album once Apple answers.
 func TestTransientResolveFailureKeepsAnchorAndRetries(t *testing.T) {
+	t.Parallel()
 	songs, catalog := library(200, nil)
 	lib := &fakeLibrary{songs: songs, catalog: catalog, failURL: map[string]bool{"l.album1": true}}
 	initial := toEntries(songs[2 : 2+anchorSize])
@@ -60,6 +61,7 @@ func TestTransientResolveFailureKeepsAnchorAndRetries(t *testing.T) {
 // maxClientErrorPasses passes, then is skipped so later additions stop being
 // resubmitted every pass. A transient error never gives up.
 func TestPersistentClientErrorIsSkippedAfterBoundedPasses(t *testing.T) {
+	t.Parallel()
 	songs, catalog := library(200, nil)
 	lib := &fakeLibrary{songs: songs, catalog: catalog, clientErrorURL: map[string]bool{"l.album1": true}, failURL: map[string]bool{"l.album0": true}}
 	initial := toEntries(songs[2 : 2+anchorSize])
@@ -95,6 +97,7 @@ func TestPersistentClientErrorIsSkippedAfterBoundedPasses(t *testing.T) {
 // A client error that clears before the limit resets the count: the album is
 // submitted, not skipped.
 func TestClientErrorThatClearsIsSubmitted(t *testing.T) {
+	t.Parallel()
 	songs, catalog := library(200, nil)
 	lib := &fakeLibrary{songs: songs, catalog: catalog, clientErrorURL: map[string]bool{"l.album1": true}}
 	store := &fakeStore{anchor: toEntries(songs[2 : 2+anchorSize])}
@@ -117,6 +120,7 @@ func TestClientErrorThatClearsIsSubmitted(t *testing.T) {
 // The count is for passes in a row: a transient error or a working lookup in
 // between starts it again, so the album stays pending instead of being skipped.
 func TestClientErrorCountResetsBetweenPasses(t *testing.T) {
+	t.Parallel()
 	for _, interruption := range []string{"transient error", "working lookup"} {
 		t.Run(interruption, func(t *testing.T) {
 			songs, catalog := library(200, nil)
@@ -149,6 +153,7 @@ func TestClientErrorCountResetsBetweenPasses(t *testing.T) {
 // An album the store failed to add stays for the next pass; one added, already
 // queued, needing no run or removed from amdl is done.
 func TestAddOutcomeKeepsAnchorOnlyWhenTheAddFailed(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name         string
 		outcome      jobs.AddOutcome
@@ -218,6 +223,7 @@ func (b *batchFakeLibrary) LibraryAlbumCatalogURL(ctx context.Context, token, id
 }
 
 func TestSubmitAlbumsUsesBatchLookupWithSingleFallback(t *testing.T) {
+	t.Parallel()
 	songs, catalog := library(200, nil)
 	// l.album2 has no catalog counterpart (empty string in batch).
 	delete(catalog, "l.album2")

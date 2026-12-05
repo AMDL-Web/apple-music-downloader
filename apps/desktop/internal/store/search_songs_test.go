@@ -45,6 +45,7 @@ func (f *songBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // nothing held names no record: a song downloaded from the search's card
 // reads as downloaded once its record moves, not only for another term.
 func TestASongDownloadedFromHereReadsDownloadedWhenItsRecordMoves(t *testing.T) {
+	t.Parallel()
 	f := &songBackend{}
 	s, settle := live(t, f)
 	s.WantSearch("song")
@@ -66,6 +67,7 @@ func TestASongDownloadedFromHereReadsDownloadedWhenItsRecordMoves(t *testing.T) 
 // A song's card for words searched before another client downloaded it is
 // not served from the cache once its record moved.
 func TestARecordMovingDropsTheCachedAnswers(t *testing.T) {
+	t.Parallel()
 	f := &songBackend{}
 	s, settle := live(t, f)
 	s.WantSearch("song")
@@ -133,6 +135,7 @@ func (f *pagedSongs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // for, and a song downloaded from there still reads downloaded when its
 // record moves, whether or not the search ranks it as before.
 func TestASongOfManyPagesReadsDownloadedWhenItsRecordMoves(t *testing.T) {
+	t.Parallel()
 	for _, hidden := range []bool{false, true} {
 		f := &pagedSongs{hidden: hidden}
 		s, settle := live(t, f)
@@ -169,6 +172,7 @@ func TestASongOfManyPagesReadsDownloadedWhenItsRecordMoves(t *testing.T) {
 // from running to complete and the songs read again have not landed: its
 // card does not offer the download again for that moment.
 func TestASongDownloadedFromHereDoesNotOfferTheDownloadBetweenRunAndRecord(t *testing.T) {
+	t.Parallel()
 	s := New(func(fn func()) { fn() }, nil)
 	h := client.SearchHit{Type: "song", ID: "900", Name: "Song", URL: "https://music.apple.com/cn/song/x/900",
 		Resource: &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: "90", State: domain.RecordNone, TracksWanted: 1, ActiveJobID: "j", SongState: domain.AudioPending}}

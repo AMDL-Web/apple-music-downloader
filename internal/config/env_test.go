@@ -25,6 +25,7 @@ func TestEnvironmentSetsNoKey(t *testing.T) {
 }
 
 func TestUnreadEnvNamesEveryKeyVariable(t *testing.T) {
+	t.Parallel()
 	environ := []string{
 		"AMDL_SIMULATE_ENABLED=true",
 		"AMDL_SERVER_LISTEN=:19090",

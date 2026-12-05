@@ -9,6 +9,7 @@ import (
 )
 
 func TestParseMemoryLimitValue(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		raw  string
@@ -34,6 +35,7 @@ func TestParseMemoryLimitValue(t *testing.T) {
 }
 
 func TestParseCgroupMemoryLimitFallsBackToSecondPath(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	v2 := filepath.Join(dir, "memory.max")
 	v1 := filepath.Join(dir, "memory.limit_in_bytes")

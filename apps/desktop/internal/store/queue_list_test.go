@@ -73,6 +73,7 @@ func (f *queueFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // far as every list not read to its end goes; the next page fills in what
 // it held back, and a fresh read keeps every page read.
 func TestTheQueueMergesRecordsAndStationsByActivity(t *testing.T) {
+	t.Parallel()
 	t0 := time.Date(2026, 11, 3, 12, 0, 0, 0, time.UTC)
 	f := &queueFake{reads: map[string]int{}}
 	for i := range 150 {
@@ -176,6 +177,7 @@ func TestTheQueueMergesRecordsAndStationsByActivity(t *testing.T) {
 // in one read and counts them with the failed adds; Done counts complete
 // records and finished stations.
 func TestTheQueueCountsDoneAndFailed(t *testing.T) {
+	t.Parallel()
 	var flags []string
 	var mu sync.Mutex
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -230,6 +232,7 @@ func TestTheQueueCountsDoneAndFailed(t *testing.T) {
 // they land: the queue opens on All, and a Done or Failed answer first
 // must not end the loading while All's rows are still out.
 func TestTheStoreIsNotLoadedWhileATabIsStillBeingRead(t *testing.T) {
+	t.Parallel()
 	hold := make(chan struct{})
 	var once sync.Once
 	release := func() { once.Do(func() { close(hold) }) }

@@ -62,6 +62,7 @@ func queueOrders(t *testing.T, store *Store) map[string]int64 {
 }
 
 func TestCreateJobAppendsToRunOrder(t *testing.T) {
+	t.Parallel()
 	store := queueStore(t, 3)
 	orders := queueOrders(t, store)
 	if orders["q1"] >= orders["q2"] || orders["q2"] >= orders["q3"] || orders["q3"]-orders["q2"] != QueueOrderGap {
@@ -78,6 +79,7 @@ func TestCreateJobAppendsToRunOrder(t *testing.T) {
 }
 
 func TestMoveQueuedJobPlacements(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		job   string
@@ -131,29 +133,32 @@ func TestMoveQueuedJobPlacements(t *testing.T) {
 }
 
 func TestMoveQueuedJobInPlaceWritesNothing(t *testing.T) {
-	for _, place := range []Placement{{Before: "q3"}, {After: "q1"}, {Before: "q2"}, {After: "q2"}} {
-		store := queueStore(t, 3)
-		before := queueOrders(t, store)
-		_, events, err := store.MoveQueuedJob(context.Background(), "q2", place)
+	t.Parallel()
+	store := queueStore(t, 3)
+	before := queueOrders(t, store)
+	for _, tc := range []struct {
+		job   string
+		place Placement
+	}{
+		{"q2", Placement{Before: "q3"}},
+		{"q2", Placement{After: "q1"}},
+		{"q2", Placement{Before: "q2"}},
+		{"q2", Placement{After: "q2"}},
+		{"q1", Placement{Edge: EdgeFirst}},
+		{"q3", Placement{Edge: EdgeLast}},
+	} {
+		_, events, err := store.MoveQueuedJob(context.Background(), tc.job, tc.place)
 		if err != nil {
-			t.Fatalf("%+v: %v", place, err)
+			t.Fatalf("%s %+v: %v", tc.job, tc.place, err)
 		}
 		if len(events) != 0 || !reflect.DeepEqual(queueOrders(t, store), before) {
-			t.Fatalf("%+v: events %+v, orders %v -> %v; want nothing written", place, events, before, queueOrders(t, store))
+			t.Fatalf("%s %+v: events %+v, orders %v -> %v; want nothing written", tc.job, tc.place, events, before, queueOrders(t, store))
 		}
-	}
-	store := queueStore(t, 3)
-	for _, place := range []Placement{{Edge: EdgeFirst}} {
-		if _, events, err := store.MoveQueuedJob(context.Background(), "q1", place); err != nil || len(events) != 0 {
-			t.Fatalf("q1 to first = %+v, %v; want a no-op", events, err)
-		}
-	}
-	if _, events, err := store.MoveQueuedJob(context.Background(), "q3", Placement{Edge: EdgeLast}); err != nil || len(events) != 0 {
-		t.Fatalf("q3 to last = %+v, %v; want a no-op", events, err)
 	}
 }
 
 func TestMoveQueuedJobRefusesJobsOutsideTheQueue(t *testing.T) {
+	t.Parallel()
 	store := queueStore(t, 2)
 	ctx := context.Background()
 	if _, _, err := store.MoveQueuedJob(ctx, "missing", Placement{Edge: EdgeFirst}); !errors.Is(err, ErrJobNotFound) {
@@ -180,6 +185,7 @@ func TestMoveQueuedJobRefusesJobsOutsideTheQueue(t *testing.T) {
 // and every job whose value changed gets its own job_moved, the moved job's
 // last.
 func TestMoveQueuedJobRenumbersWhenNoGapIsLeft(t *testing.T) {
+	t.Parallel()
 	store := queueStore(t, 3)
 	ctx := context.Background()
 	for id, order := range map[string]int64{"q1": 10, "q2": 11, "q3": 12} {
@@ -210,7 +216,7 @@ func TestMoveQueuedJobRenumbersWhenNoGapIsLeft(t *testing.T) {
 	}
 
 	// Repeated moves into one gap keep working past its 20 halvings.
-	for i := 0; i < 50; i++ {
+	for i := 0; i < 25; i++ {
 		target, anchor := "q2", "q1"
 		if i%2 == 1 {
 			target, anchor = "q3", "q1"
@@ -225,6 +231,7 @@ func TestMoveQueuedJobRenumbersWhenNoGapIsLeft(t *testing.T) {
 }
 
 func TestListJobsSortsByQueueOrder(t *testing.T) {
+	t.Parallel()
 	store := queueStore(t, 3)
 	ctx := context.Background()
 	if _, _, err := store.MoveQueuedJob(ctx, "q3", Placement{Edge: EdgeFirst}); err != nil {

@@ -88,6 +88,7 @@ func inProcessDownloader(token string, playback playbackClient, calls *callLog) 
 }
 
 func TestInProcessRequestsPickTheirRoute(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name     string
 		token    string
@@ -161,6 +162,7 @@ func TestInProcessRequestsPickTheirRoute(t *testing.T) {
 // song without lyrics, so a 404, an empty answer or an unreadable account
 // storefront all leave the lyrics to the wrapper.
 func TestInProcessLyricsFallBackToTheWrapper(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name     string
 		playback recordingPlayback
@@ -187,6 +189,7 @@ func TestInProcessLyricsFallBackToTheWrapper(t *testing.T) {
 }
 
 func TestInProcessLyricsUseTheAccountStorefrontAndCatalogLanguage(t *testing.T) {
+	t.Parallel()
 	calls := &callLog{}
 	var args [2]string
 	d := inProcessDownloader(inProcessTestToken, recordingPlayback{calls: calls, storefront: "jp", lyrics: "<tt/>", lyricsArgs: &args}, calls)
@@ -201,6 +204,7 @@ func TestInProcessLyricsUseTheAccountStorefrontAndCatalogLanguage(t *testing.T) 
 // The syllable=0 request only follows a wrapper 404 for the word-timed one,
 // so it always goes to the wrapper.
 func TestLineTimedLyricsRequestGoesToTheWrapper(t *testing.T) {
+	t.Parallel()
 	calls := &callLog{}
 	d := inProcessDownloader(inProcessTestToken, recordingPlayback{calls: calls, storefront: "cn", lyrics: "<tt/>"}, calls)
 	if _, err := (realMedia{d: d}).lyrics(context.Background(), "1", lyricsRequest(d.cfg, false)); err != nil {

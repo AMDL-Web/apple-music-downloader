@@ -71,6 +71,7 @@ func sseIDs(body string) []string {
 }
 
 func TestJobStreamCursorPrecedence(t *testing.T) {
+	t.Parallel()
 	server, _ := newStreamServer(t)
 	ids := addEvents(t, server, "job1", "job_started", "item_completed", "job_finished")
 	id := func(i int) string { return strconv.FormatInt(ids[i], 10) }
@@ -112,6 +113,7 @@ func TestJobStreamCursorPrecedence(t *testing.T) {
 // A job that is terminal and fully delivered answers 204 with no body, which
 // makes a browser EventSource stop reconnecting.
 func TestJobStreamCaughtUpIsNoContent(t *testing.T) {
+	t.Parallel()
 	server, _ := newStreamServer(t)
 	ids := addEvents(t, server, "job1", "job_started", "job_finished")
 	recorder := requestJSON(t, server.Routes(), http.MethodGet, "/api/v1/downloads/job1/events?cursor="+strconv.FormatInt(ids[1], 10), "")
@@ -121,6 +123,7 @@ func TestJobStreamCaughtUpIsNoContent(t *testing.T) {
 }
 
 func TestStreamsRejectMalformedCursor(t *testing.T) {
+	t.Parallel()
 	server, _ := newStreamServer(t)
 	routes := server.Routes()
 	for _, path := range []string{"/api/v1/downloads/events", "/api/v1/downloads/job1/events", "/api/v1/logs/stream"} {
@@ -140,6 +143,7 @@ func TestStreamsRejectMalformedCursor(t *testing.T) {
 }
 
 func TestStreamHeaders(t *testing.T) {
+	t.Parallel()
 	server, _ := newStreamServer(t)
 	addEvents(t, server, "job1", "job_finished")
 	ts := newHTTPServer(t, server.Routes())
@@ -174,6 +178,7 @@ func TestStreamHeaders(t *testing.T) {
 // EndStreams runs when http.Server.Shutdown starts, so an open stream must not
 // hold the drain until its timeout.
 func TestEndStreamsLetsShutdownDrain(t *testing.T) {
+	t.Parallel()
 	server, _ := newStreamServer(t)
 	running := domain.Job{ID: "live", Input: "song|us|live", Type: "song", CanonicalKey: "song:live", Status: domain.JobRunning}
 	if err := server.store.CreateJob(context.Background(), running); err != nil {
@@ -210,6 +215,7 @@ func TestEndStreamsLetsShutdownDrain(t *testing.T) {
 }
 
 func TestFeedCursorPrecedence(t *testing.T) {
+	t.Parallel()
 	server, _ := newStreamServer(t)
 	a := addEvents(t, server, "jobA", "job_finished")[0]
 	b := addEvents(t, server, "jobB", "job_finished")[0]
@@ -262,6 +268,7 @@ func TestFeedCursorPrecedence(t *testing.T) {
 }
 
 func TestLogStreamCursorPrecedenceAndPaging(t *testing.T) {
+	t.Parallel()
 	server, system := newStreamServer(t)
 	for _, msg := range []string{"one", "two", "three"} {
 		system.Logger.Info(msg, "component", "cursortest")
@@ -350,6 +357,7 @@ func runUntilReturn(t *testing.T, loop func()) {
 // write (the client is gone) ends the loop instead of idling until the next
 // event.
 func TestStreamLoopsSendKeepaliveAndEndOnWriteError(t *testing.T) {
+	t.Parallel()
 	gone := errors.New("client gone")
 	server, _ := newStreamServer(t)
 	ctx := context.Background()
@@ -401,6 +409,7 @@ func TestStreamLoopsSendKeepaliveAndEndOnWriteError(t *testing.T) {
 }
 
 func TestDownloadSnapshotsReturnEventCursor(t *testing.T) {
+	t.Parallel()
 	server, _ := newStreamServer(t)
 	ids := addEvents(t, server, "job1", "job_started", "job_finished")
 	other := addEvents(t, server, "job2", "job_finished")

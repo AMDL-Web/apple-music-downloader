@@ -36,6 +36,7 @@ func writeQualityTestPlaylist(w http.ResponseWriter, r *http.Request, master str
 }
 
 func TestQualityQueryUsesSharedVariantSelectionWithoutMediaPlaylist(t *testing.T) {
+	t.Parallel()
 	const master = `#EXTM3U
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-stereo-256",NAME="AAC",URI="aac/prog.m3u8"
 #EXT-X-STREAM-INF:BANDWIDTH=281000,AVERAGE-BANDWIDTH=256000,CODECS="mp4a.40.2",AUDIO="audio-stereo-256"
@@ -121,6 +122,7 @@ atmos/media.m3u8
 }
 
 func TestQualityQueryUsesDownloadStorefrontValidation(t *testing.T) {
+	t.Parallel()
 	cfg := config.Default()
 	cfg.Download.MaxAttempts = 1
 	catalog := fakeDownloaderCatalog{song: applemusic.Song{ID: "song-1", Name: "Song"}}
@@ -149,6 +151,7 @@ func TestQualityQueryUsesDownloadStorefrontValidation(t *testing.T) {
 }
 
 func TestQualityQueryUsesCatalogManifestWithoutWrapperM3U8(t *testing.T) {
+	t.Parallel()
 	manifest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		writeQualityTestPlaylist(w, r, `#EXTM3U
@@ -176,6 +179,7 @@ audio.m3u8
 }
 
 func TestQualityQuerySongWithoutEnhancedHLSOffersNothing(t *testing.T) {
+	t.Parallel()
 	service := newTestQualityService(config.Default(), fakeDownloaderCatalog{song: applemusic.Song{
 		ID: "song-1", Name: "Song", ArtistName: "Artist", AlbumName: "Album",
 	}}, fakeDownloaderWrapper{status: readyWrapper})
@@ -195,6 +199,7 @@ func TestQualityQuerySongWithoutEnhancedHLSOffersNothing(t *testing.T) {
 }
 
 func TestQualityMasterInventoryRetriesSourceAndMasterAsOneUnit(t *testing.T) {
+	t.Parallel()
 	var masterHits atomic.Int32
 	manifest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if masterHits.Add(1) == 1 {
@@ -264,6 +269,7 @@ alac-88/media.m3u8
 }
 
 func TestQualityQueryHiResTrackReadsDeviceManifest(t *testing.T) {
+	t.Parallel()
 	webMaster, deviceMaster := hiResManifests(t)
 	tests := []struct {
 		name          string
@@ -313,6 +319,7 @@ func TestQualityQueryHiResTrackReadsDeviceManifest(t *testing.T) {
 }
 
 func TestSelectEnhancedStreamHiResDownloadsFromDeviceManifest(t *testing.T) {
+	t.Parallel()
 	webMaster, deviceMaster := hiResManifests(t)
 	log := &callLog{}
 	d := newTestDownloader(&Downloader{
@@ -328,6 +335,7 @@ func TestSelectEnhancedStreamHiResDownloadsFromDeviceManifest(t *testing.T) {
 }
 
 func TestResolveEnhancedHLSHiResDoesNotFallBackWhenCancelled(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	d := newTestDownloader(&Downloader{cfg: config.Default(), wrapper: fakeDownloaderWrapper{status: readyWrapper, m3u8Err: ctx.Err()}})
@@ -370,6 +378,7 @@ func newCollectionQualityCatalog(manifestBase string, calls *callLog) fakeDownlo
 }
 
 func TestQualityQuerySupportsCollectionURLTypes(t *testing.T) {
+	t.Parallel()
 	var manifestMu sync.Mutex
 	manifestHits := map[string]int{}
 	mediaHits := 0
@@ -466,6 +475,7 @@ func TestQualityQuerySupportsCollectionURLTypes(t *testing.T) {
 }
 
 func TestQualityQueryAlbumTrackModeUsesUnifiedTracks(t *testing.T) {
+	t.Parallel()
 	manifest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeQualityTestPlaylist(w, r, qualityTestMaster)
 	}))
@@ -503,6 +513,7 @@ func TestQualityQueryAlbumTrackModeUsesUnifiedTracks(t *testing.T) {
 }
 
 func TestQualityQueryReadsTheTokenOnEveryQuery(t *testing.T) {
+	t.Parallel()
 	manifest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeQualityTestPlaylist(w, r, qualityTestMaster)
 	}))
@@ -534,6 +545,7 @@ func TestQualityQueryReadsTheTokenOnEveryQuery(t *testing.T) {
 }
 
 func TestQualityQueryCollectionAsksTheWrapperOnlyForHiResTracks(t *testing.T) {
+	t.Parallel()
 	manifest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeQualityTestPlaylist(w, r, qualityTestMaster)
 	}))
@@ -560,6 +572,7 @@ func TestQualityQueryCollectionAsksTheWrapperOnlyForHiResTracks(t *testing.T) {
 }
 
 func TestQualityQueryRejectsUnsupportedAndEmptyCollections(t *testing.T) {
+	t.Parallel()
 	catalog := newCollectionQualityCatalog("https://example.invalid", nil)
 	cfg := config.Default()
 	cfg.Download.MaxAttempts = 1
@@ -572,12 +585,14 @@ func TestQualityQueryRejectsUnsupportedAndEmptyCollections(t *testing.T) {
 		t.Fatalf("empty album error = %v", err)
 	}
 	catalog.songErrs["s1"] = errors.New("metadata failed")
+	catalog.songErrs["s2"] = errors.New("metadata failed")
 	if _, err := service.QueryQuality(context.Background(), QualityRequest{URL: "https://music.apple.com/cn/album/example/a1"}); err == nil || !strings.Contains(err.Error(), "metadata failed") {
 		t.Fatalf("track error = %v", err)
 	}
 }
 
 func TestQualityQueryUsesSharedRequestGateAndPreservesOrder(t *testing.T) {
+	t.Parallel()
 	const maxParallelRequests = 3
 	started := make(chan string, 8)
 	release := make(chan struct{})
@@ -643,7 +658,7 @@ func TestQualityQueryUsesSharedRequestGateAndPreservesOrder(t *testing.T) {
 	select {
 	case id := <-started:
 		t.Fatalf("more than %d manifest requests started before release: %s", maxParallelRequests, id)
-	case <-time.After(100 * time.Millisecond):
+	case <-time.After(25 * time.Millisecond):
 	}
 	releaseAll()
 	query := <-done
@@ -669,6 +684,7 @@ func TestQualityQueryUsesSharedRequestGateAndPreservesOrder(t *testing.T) {
 // running: the query returns that failure while a sibling's manifest request
 // is still hanging, instead of waiting for it.
 func TestQualityQueryCancelsSiblingProbesAfterFirstFailure(t *testing.T) {
+	t.Parallel()
 	blockedStarted := make(chan struct{})
 	blockedCancelled := make(chan struct{})
 	releaseBlocked := make(chan struct{})

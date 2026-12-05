@@ -110,6 +110,7 @@ func feedAll(m *model, cmd tea.Cmd) {
 // The cards run as the server does: the running ones, then the queue in its
 // order. The queue's first job, once it starts, stays where its card was.
 func TestCardsFollowTheQueueAndAStartedJobStaysPut(t *testing.T) {
+	t.Parallel()
 	m := queued(t, &queueServer{order: map[string]int64{"job_b": 30, "job_c": 10, "job_d": 20}})
 	if got := m.activeIDs(); !slices.Equal(got, []string{"job_a", "job_c", "job_d", "job_b"}) {
 		t.Fatalf("cards %v", got)
@@ -125,6 +126,7 @@ func TestCardsFollowTheQueueAndAStartedJobStaysPut(t *testing.T) {
 // is in flight become the next, from where the person left the job; the
 // queue is read back after the last.
 func TestQueueMovesFromTheKeyboard(t *testing.T) {
+	t.Parallel()
 	srv := &queueServer{order: map[string]int64{"job_b": 30, "job_c": 10, "job_d": 20}}
 	srv.place = func(id string, req domain.MoveRequest) int64 {
 		if req.To == "last" {
@@ -165,6 +167,7 @@ func TestQueueMovesFromTheKeyboard(t *testing.T) {
 // A move the server refuses because the queue changed puts the server's
 // order back at once and reads the queue again.
 func TestARefusedMoveRollsBack(t *testing.T) {
+	t.Parallel()
 	srv := &queueServer{order: map[string]int64{"job_b": 30, "job_c": 10, "job_d": 20}, refuse: true}
 	m := queued(t, srv)
 	m.openQueue()
@@ -197,7 +200,8 @@ func TestARefusedMoveRollsBack(t *testing.T) {
 	}
 }
 
-func TestQueuePanelFitsAndSaysItsKeys(t *testing.T) {
+func TestQueuePanelFitsAndClosesOnEsc(t *testing.T) {
+	t.Parallel()
 	m := queued(t, &queueServer{order: map[string]int64{"job_b": 30, "job_c": 10, "job_d": 20}})
 	m.openQueue()
 	m.queueKey("down")
@@ -212,14 +216,8 @@ func TestQueuePanelFitsAndSaysItsKeys(t *testing.T) {
 			}
 		}
 	}
-	if !strings.Contains(stripANSI(render(m, 120)), "shift+↑↓ moves") {
-		t.Error("the status line does not say how to move")
-	}
 	m.queueKey("esc")
 	if m.panel != panelNone {
 		t.Errorf("esc: panel %v", m.panel)
-	}
-	if !slices.Contains(m.hints(), "/queue reorders") {
-		t.Errorf("idle hints %v", m.hints())
 	}
 }

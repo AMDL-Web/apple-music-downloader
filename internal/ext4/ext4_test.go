@@ -11,6 +11,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sync"
 	"testing"
 )
 
@@ -70,6 +72,7 @@ func read(img []byte, name string, max int64) ([]byte, error) {
 }
 
 func TestReadFile(t *testing.T) {
+	t.Parallel()
 	cases := map[string][]string{
 		"std4k":      tree,
 		"std1k":      tree,
@@ -98,6 +101,7 @@ func TestReadFile(t *testing.T) {
 }
 
 func TestReadDir(t *testing.T) {
+	t.Parallel()
 	for _, image := range []string{"std4k", "std1k", "nocsum32", "modern4k", "ext2"} {
 		img := load(t, image)
 		entries, err := ReadDir(bytes.NewReader(img), int64(len(img)), "/mpl_db")
@@ -149,6 +153,7 @@ func TestReadDir(t *testing.T) {
 }
 
 func TestReadFileErrors(t *testing.T) {
+	t.Parallel()
 	std := load(t, "std4k")
 	inline := load(t, "inline")
 	for _, c := range []struct {
@@ -178,6 +183,7 @@ func TestReadFileErrors(t *testing.T) {
 }
 
 func TestUnknownIncompatFeature(t *testing.T) {
+	t.Parallel()
 	img := load(t, "std4k")
 	incompat := binary.LittleEndian.Uint32(img[1024+0x60:])
 	binary.LittleEndian.PutUint32(img[1024+0x60:], incompat|0x10000) // encrypt
@@ -190,23 +196,80 @@ func TestUnknownIncompatFeature(t *testing.T) {
 // read of a disk the guest is writing might see: errors are fine, a panic or
 // a hang is not.
 func TestTornImage(t *testing.T) {
-	stride := 97
+	t.Parallel()
+	denseStride, sparseStride := 97, 997
 	if testing.Short() {
-		stride = 997 // a tenth of the sweep; FuzzReadFile explores further
+		denseStride, sparseStride = 997, 4096 // a tenth of the sweep; FuzzReadFile explores further
 	}
+	const (
+		sectorSize = 512
+		sweepStart = 1024
+		sweepEnd   = 1 << 20
+	)
 	for _, name := range []string{"std4k", "std1k", "bigdir", "ext2"} {
-		img := load(t, name)
-		// The superblock, group descriptors, inode tables and the first
-		// directory and extent blocks all sit in the first 1 MiB.
-		for off := 1024; off < 1<<20; off += stride {
-			was := img[off]
-			for _, v := range []byte{0x00, 0xff, was ^ 0x80} {
-				img[off] = v
-				_, _ = read(img, "/MUSIC_TOKEN", 4096)
-				_, _ = read(img, "/data/com.example/files/deep/nested.txt", 4096)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			img := load(t, name)
+			// Identify 512-byte sectors in [1024, 1 MiB) that are actually read
+			// while resolving the target paths (superblock, group descriptors,
+			// referenced inodes, extent trees, and directory blocks). Sweep
+			// those sectors densely and unreferenced / zero-padded sectors
+			// coarsely.
+			hotSector := make([]bool, sweepEnd/sectorSize)
+			markRead := &sectorTracker{r: bytes.NewReader(img), sectorSize: sectorSize, hot: hotSector}
+			if efs, err := Open(markRead, int64(len(img))); err == nil {
+				_, _ = efs.ReadFile("/MUSIC_TOKEN", 4096)
+				_, _ = efs.ReadFile("/data/com.example/files/deep/nested.txt", 4096)
 			}
-			img[off] = was
-		}
+			var offsets []int
+			for off := sweepStart; off < sweepEnd; {
+				offsets = append(offsets, off)
+				if hotSector[off/sectorSize] {
+					off += denseStride
+				} else {
+					next := min(off+sparseStride, sweepEnd)
+					for sec := off/sectorSize + 1; sec <= (next-1)/sectorSize; sec++ {
+						if hotSector[sec] {
+							next = sec * sectorSize
+							break
+						}
+					}
+					off = next
+				}
+			}
+			workers := min(max(runtime.GOMAXPROCS(0), 1), len(offsets))
+			if len(offsets) < 512 {
+				workers = 1
+			}
+			var wg sync.WaitGroup
+			for w := range workers {
+				start := w * len(offsets) / workers
+				end := (w + 1) * len(offsets) / workers
+				if start >= end {
+					continue
+				}
+				wg.Go(func() {
+					buf := bytes.Clone(img)
+					r := bytes.NewReader(buf)
+					size := int64(len(buf))
+					for _, off := range offsets[start:end] {
+						was := buf[off]
+						for _, v := range []byte{0x00, 0xff, was ^ 0x80} {
+							if v == was {
+								continue
+							}
+							buf[off] = v
+							if efs, err := Open(r, size); err == nil {
+								_, _ = efs.ReadFile("/MUSIC_TOKEN", 4096)
+								_, _ = efs.ReadFile("/data/com.example/files/deep/nested.txt", 4096)
+							}
+						}
+						buf[off] = was
+					}
+				})
+			}
+			wg.Wait()
+		})
 	}
 }
 
@@ -231,7 +294,26 @@ func (c *countingReaderAt) ReadAt(p []byte, off int64) (int, error) {
 	return c.r.ReadAt(p, off)
 }
 
+type sectorTracker struct {
+	r          io.ReaderAt
+	sectorSize int64
+	hot        []bool
+}
+
+func (s *sectorTracker) ReadAt(p []byte, off int64) (int, error) {
+	n, err := s.r.ReadAt(p, off)
+	if n > 0 && off >= 0 {
+		first := int(off / s.sectorSize)
+		last := int((off + int64(n) - 1) / s.sectorSize)
+		for sec := max(0, first); sec <= last && sec < len(s.hot); sec++ {
+			s.hot[sec] = true
+		}
+	}
+	return n, err
+}
+
 func TestOpenReusableFSAndFastPaths(t *testing.T) {
+	t.Parallel()
 	std := load(t, "std4k")
 	cr := &countingReaderAt{r: bytes.NewReader(std)}
 	efs, err := Open(cr, int64(len(std)))

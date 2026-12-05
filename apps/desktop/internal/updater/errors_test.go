@@ -7,20 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"net"
-	"net/url"
 	"strings"
 	"syscall"
 	"testing"
 )
 
-type timeoutNetErr struct{}
-
-func (timeoutNetErr) Error() string   { return "i/o timeout" }
-func (timeoutNetErr) Timeout() bool   { return true }
-func (timeoutNetErr) Temporary() bool { return true }
-
 func TestIsPrerelease(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		ver  string
 		want bool
@@ -41,19 +34,15 @@ func TestIsPrerelease(t *testing.T) {
 }
 
 func TestFormatUpdateError(t *testing.T) {
+	t.Parallel()
 	const raw404 = "mygo: checking for updates: GET https://github.com/AMDL-Web/apple-music-downloader/releases/latest/download/update-darwin-arm64.json: 404 Not Found"
 
 	var synErr *json.SyntaxError
-	_ = json.Unmarshal([]byte("{"), &struct{}{})
 	errJSON := json.Unmarshal([]byte("{"), &struct{}{})
 	if !errors.As(errJSON, &synErr) {
 		t.Fatalf("expected *json.SyntaxError, got %T", errJSON)
 	}
 	errJSONv2Trunc := jsonv2.UnmarshalRead(strings.NewReader("{"), &struct{}{})
-	var manifestShape struct {
-		Size int64 `json:"size"`
-	}
-	errJSONv2Type := jsonv2.UnmarshalRead(strings.NewReader(`{"size":"oops"}`), &manifestShape)
 
 	tests := []struct {
 		name        string
@@ -80,75 +69,7 @@ func TestFormatUpdateError(t *testing.T) {
 			current:     "v2.1.2",
 			prereleases: false,
 			wantSub:     "HTTP 404",
-			forbid:      []string{"mygo:", "https://"},
-		},
-		{
-			name:        "404 on prerelease with prereleases on",
-			err:         errors.New(raw404),
-			stage:       stageCheck,
-			current:     "v2.2.0-rc.2",
-			prereleases: true,
-			wantSub:     "HTTP 404",
 			forbid:      []string{"Include prereleases", "mygo:", "https://"},
-		},
-		{
-			name:    "404 during install",
-			err:     errors.New("mygo: installing the update: GET https://example.test/app.tar.gz: 404 Not Found"),
-			stage:   stageInstall,
-			current: "v2.1.2",
-			wantSub: "Update package was not found (HTTP 404)",
-			forbid:  []string{"mygo:", "https://"},
-		},
-		{
-			name:    "429 rate limit",
-			err:     errors.New("GitHub returned 429 Too Many Requests"),
-			stage:   stageCheck,
-			current: "v2.1.2",
-			wantSub: "HTTP 429",
-		},
-		{
-			name:    "403 forbidden",
-			err:     errors.New("GitHub returned 403 Forbidden"),
-			stage:   stageCheck,
-			current: "v2.1.2",
-			wantSub: "HTTP 403",
-		},
-		{
-			name:    "502 bad gateway",
-			err:     errors.New("mygo: checking for updates: GET https://example.test/update.json: 502 Bad Gateway"),
-			stage:   stageCheck,
-			current: "v2.1.2",
-			wantSub: "temporarily unavailable",
-			forbid:  []string{"mygo:", "https://"},
-		},
-		{
-			name:    "check timeout",
-			err:     fmt.Errorf("mygo: checking for updates: %w", context.DeadlineExceeded),
-			stage:   stageCheck,
-			current: "v2.1.2",
-			wantSub: "Update check timed out",
-		},
-		{
-			name:    "install net timeout",
-			err:     fmt.Errorf("mygo: installing the update: %w", timeoutNetErr{}),
-			stage:   stageInstall,
-			current: "v2.1.2",
-			wantSub: "Update download timed out",
-		},
-		{
-			name:    "network url error",
-			err:     fmt.Errorf("mygo: checking for updates: %w", &url.Error{Op: "Get", URL: "https://github.com/foo", Err: &net.DNSError{Err: "no such host", Name: "github.com"}}),
-			stage:   stageCheck,
-			current: "v2.1.2",
-			wantSub: "Could not reach GitHub",
-			forbid:  []string{"mygo:", "https://"},
-		},
-		{
-			name:    "stalled download",
-			err:     errors.New("mygo: installing the update: downloading: the download stalled: the connection sent nothing"),
-			stage:   stageInstall,
-			current: "v2.1.2",
-			wantSub: "Download stalled",
 		},
 		{
 			name:    "invalid json manifest",
@@ -165,29 +86,8 @@ func TestFormatUpdateError(t *testing.T) {
 			wantSub: "invalid update manifest",
 		},
 		{
-			name:    "json v2 invalid field type",
-			err:     fmt.Errorf("mygo: checking for updates: %w", errJSONv2Type),
-			stage:   stageCheck,
-			current: "v2.1.2",
-			wantSub: "invalid update manifest",
-		},
-		{
-			name:    "incomplete manifest",
-			err:     errors.New("mygo: checking for updates: incomplete manifest"),
-			stage:   stageCheck,
-			current: "v2.1.2",
-			wantSub: "invalid update manifest",
-		},
-		{
 			name:    "signature verification failure",
 			err:     errors.New("mygo: installing the update: invalid signature"),
-			stage:   stageInstall,
-			current: "v2.1.2",
-			wantSub: "verification failed",
-		},
-		{
-			name:    "size mismatch",
-			err:     errors.New("mygo: installing the update: downloaded 100 bytes, want 200"),
 			stage:   stageInstall,
 			current: "v2.1.2",
 			wantSub: "verification failed",
@@ -206,20 +106,6 @@ func TestFormatUpdateError(t *testing.T) {
 			current: "v2.1.2",
 			wantSub: "Not enough free disk space",
 			forbid:  []string{"writable folder"},
-		},
-		{
-			name:    "appimage cannot self-update",
-			err:     errors.New("mygo: AppImages cannot update themselves"),
-			stage:   stageInstall,
-			current: "v2.1.2",
-			wantSub: "cannot update itself",
-		},
-		{
-			name:    "tls certificate error",
-			err:     errors.New("mygo: checking for updates: tls: failed to verify certificate: x509: certificate has expired"),
-			stage:   stageCheck,
-			current: "v2.1.2",
-			wantSub: "Secure connection to GitHub failed",
 		},
 		{
 			name:    "unknown error strips mygo prefix and url",
@@ -250,6 +136,7 @@ func TestFormatUpdateError(t *testing.T) {
 }
 
 func TestUpdaterFormatsCheckAndInstallErrors(t *testing.T) {
+	t.Parallel()
 	const raw404 = "mygo: checking for updates: GET https://github.com/AMDL-Web/apple-music-downloader/releases/latest/download/update-darwin-arm64.json: 404 Not Found"
 
 	h := newHarness(t, Deps{

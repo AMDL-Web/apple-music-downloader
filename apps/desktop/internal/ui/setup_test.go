@@ -46,6 +46,7 @@ func setupApp(t *testing.T, s mode.Settings, m mode.Kind, opts ...func(*setup.De
 }
 
 func TestFirstLaunchShowsSetup(t *testing.T) {
+	t.Parallel()
 	a, act, tt, _, _ := setupApp(t, mode.DefaultSettings(), "")
 	if a.Screen != ScreenSetup || !tt.HasText("Set up AMDL") || !tt.HasText("WHERE DOWNLOADS RUN") || tt.HasText("Close") {
 		t.Fatalf("first launch: screen %v, texts %q", a.Screen, tt.Texts())
@@ -77,6 +78,7 @@ func TestFirstLaunchShowsSetup(t *testing.T) {
 }
 
 func TestSetupRunsAnInstallOnlyAfterRun(t *testing.T) {
+	t.Parallel()
 	a, _, tt, drain, ran := setupApp(t, mode.DefaultSettings(), mode.Standalone)
 	if !tt.HasText("QEMU") || tt.HasText("brew install qemu") || !tt.HasText("Not installed") {
 		t.Fatalf("missing QEMU before asking: %q", tt.Texts())
@@ -108,6 +110,7 @@ func TestSetupRunsAnInstallOnlyAfterRun(t *testing.T) {
 }
 
 func TestSetupShowsTheGuestDownload(t *testing.T) {
+	t.Parallel()
 	a, _, tt, _, _ := setupApp(t, mode.DefaultSettings(), mode.Standalone)
 	a.Setup.Guest = setup.Guest{State: setup.Working, Size: 61_500_000, Rate: 4_200_000,
 		Progress: wrapperhost.Progress{Phase: wrapperhost.Downloading, Done: 23_400_000, Total: 61_500_000}}
@@ -128,6 +131,7 @@ func TestSetupShowsTheGuestDownload(t *testing.T) {
 }
 
 func TestSetupStartsOnceTheWrapperCanRun(t *testing.T) {
+	t.Parallel()
 	a, act, tt, _, _ := setupApp(t, mode.DefaultSettings(), mode.Standalone)
 	if err := tt.Click("Start"); err != nil {
 		t.Fatal(err)
@@ -147,6 +151,7 @@ func TestSetupStartsOnceTheWrapperCanRun(t *testing.T) {
 }
 
 func TestSetupFollowsTheGuestThenSignsIn(t *testing.T) {
+	t.Parallel()
 	s := mode.DefaultSettings()
 	s.Mode = mode.Standalone
 	a, _, tt, _, _ := setupApp(t, s, mode.Standalone)
@@ -180,6 +185,7 @@ func TestSetupFollowsTheGuestThenSignsIn(t *testing.T) {
 }
 
 func TestSettingsModeCardOpensSetup(t *testing.T) {
+	t.Parallel()
 	s := mode.DefaultSettings()
 	s.Mode, s.RemoteURL = mode.Remote, "http://nas:18570"
 	a, act := newTestApp(s)
@@ -201,6 +207,7 @@ func TestSettingsModeCardOpensSetup(t *testing.T) {
 }
 
 func TestRemoteRetestKeepsTheLastResultsUntilTheNewOnesLand(t *testing.T) {
+	t.Parallel()
 	a, _, tt, _, _ := setupApp(t, mode.DefaultSettings(), mode.Remote)
 	a.su.serverAddr = "http://nas:18570"
 	a.su.serverFrom = tt.Now()
@@ -232,6 +239,7 @@ func TestRemoteRetestKeepsTheLastResultsUntilTheNewOnesLand(t *testing.T) {
 }
 
 func TestOpeningSetupForgetsTheLastServerTest(t *testing.T) {
+	t.Parallel()
 	s := mode.DefaultSettings()
 	s.Mode, s.RemoteURL = mode.Remote, "http://nas:18570"
 	a, _, _, _, _ := setupApp(t, s, mode.Remote)
@@ -244,6 +252,7 @@ func TestOpeningSetupForgetsTheLastServerTest(t *testing.T) {
 }
 
 func TestAnotherMachineWithoutAnAddressIsNotApplied(t *testing.T) {
+	t.Parallel()
 	s := mode.DefaultSettings()
 	s.Mode = mode.Standalone
 	a, _, _, _, _ := setupApp(t, s, mode.Standalone)
@@ -258,6 +267,7 @@ func TestAnotherMachineWithoutAnAddressIsNotApplied(t *testing.T) {
 }
 
 func TestMissingHomebrewIsASentenceNotACommand(t *testing.T) {
+	t.Parallel()
 	a, _, tt, _, _ := setupApp(t, mode.DefaultSettings(), mode.Standalone)
 	a.Setup.QEMU = setup.Tool{State: setup.Missing, Install: setup.Install{
 		Command: "install Homebrew from https://brew.sh, then brew install qemu", URL: "https://brew.sh"}}
@@ -271,6 +281,7 @@ func TestMissingHomebrewIsASentenceNotACommand(t *testing.T) {
 }
 
 func TestAFailedInstallOffersTryAgainForQEMU(t *testing.T) {
+	t.Parallel()
 	a, _, tt, _, _ := setupApp(t, mode.DefaultSettings(), mode.Standalone)
 	a.Setup.Run = &setup.Run{Tool: "QEMU", State: setup.Failed, Err: "exit 1", Command: "brew install qemu"}
 	tt.Frame()
@@ -280,6 +291,7 @@ func TestAFailedInstallOffersTryAgainForQEMU(t *testing.T) {
 }
 
 func TestTheDemoOffersNoBackendOfThisComputer(t *testing.T) {
+	t.Parallel()
 	s := mode.DefaultSettings()
 	s.Mode, s.RemoteURL = mode.Remote, "http://demo"
 	a, act := newTestApp(s)
@@ -308,6 +320,7 @@ func TestTheDemoOffersNoBackendOfThisComputer(t *testing.T) {
 // Another machine stays chosen over a wrapper installed here, and a backend
 // that did not start says why on the wrapper row.
 func TestAnotherMachineOverAnInstalledGuest(t *testing.T) {
+	t.Parallel()
 	s := mode.DefaultSettings()
 	s.Mode, s.WrapperAddress, s.WrapperElsewhere = mode.Standalone, "http://127.0.0.1:12340", true
 	a, act, tt, _, _ := setupApp(t, s, mode.Standalone)
@@ -330,6 +343,7 @@ func TestAnotherMachineOverAnInstalledGuest(t *testing.T) {
 }
 
 func TestStartRecordsWhichWrapper(t *testing.T) {
+	t.Parallel()
 	s := mode.DefaultSettings()
 	s.Mode = mode.Standalone
 	a, act, _, _, _ := setupApp(t, s, mode.Standalone)
@@ -348,6 +362,7 @@ func TestStartRecordsWhichWrapper(t *testing.T) {
 // Settings show this computer's wrapper by how it runs, with no address to
 // type or test; choosing Another machine opens the setup screen there.
 func TestConnectionSettingsShowWhereTheWrapperRuns(t *testing.T) {
+	t.Parallel()
 	s := mode.DefaultSettings()
 	s.Mode, s.WrapperAddress = mode.Standalone, "http://127.0.0.1:12340"
 	a, act := newTestApp(s)
@@ -386,6 +401,7 @@ func connectionWithGuest(t *testing.T, wrapperMode string, g setup.Guest) (*App,
 // The uninstall dialog's label flips its switch, as a checkbox's label does,
 // and a click on the switch itself flips it once.
 func TestUninstallLabelFlipsTheSwitch(t *testing.T) {
+	t.Parallel()
 	a, tt := connectionWithGuest(t, "serving", setup.Guest{State: setup.Ready, Installed: wrapperhost.Installed{Kind: wrapperhost.ManagerGuest, ID: "34e9b5796c0d"}})
 	if err := tt.Click("Uninstall…"); err != nil {
 		t.Fatal(err)
@@ -410,6 +426,7 @@ func TestUninstallLabelFlipsTheSwitch(t *testing.T) {
 // A wrapper stopped because its guest is gone offers no Start: the guest
 // row's Download is the way back.
 func TestStoppedWrapperStartsOnlyWithAGuest(t *testing.T) {
+	t.Parallel()
 	_, tt := connectionWithGuest(t, "stopped", setup.Guest{State: setup.Missing, Size: 64 << 20})
 	if !tt.HasText("Stopped") || tt.HasText("Start") || !tt.HasText("Download") {
 		t.Fatalf("no guest: %q", tt.Texts())
@@ -424,6 +441,7 @@ func TestStoppedWrapperStartsOnlyWithAGuest(t *testing.T) {
 // status: the row says the wrapper is not running, not that it is still
 // being read, and offers Restart once a guest is installed.
 func TestNoWrapperAnswerIsNotRunning(t *testing.T) {
+	t.Parallel()
 	_, tt := connectionWithGuest(t, "", setup.Guest{State: setup.Missing, Size: 64 << 20})
 	if !tt.HasText("Not running") || tt.HasText("Restart") {
 		t.Fatalf("no guest: %q", tt.Texts())
@@ -437,6 +455,7 @@ func TestNoWrapperAnswerIsNotRunning(t *testing.T) {
 // A guest of the retired bare-lite kind, which the backend cannot run, is
 // offered its update on both rows, never a Restart that runs nothing.
 func TestAnOldGuestOffersTheUpdateNotARestart(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	raw, _ := json.Marshal(wrapperhost.Installed{ID: "bde3335f47a3", Port: 52376})
 	if err := os.WriteFile(filepath.Join(dir, "installed.json"), raw, 0o600); err != nil {
@@ -474,6 +493,7 @@ func TestAnOldGuestOffersTheUpdateNotARestart(t *testing.T) {
 // A guest that replaced one the backend could not run starts the backend
 // again, once.
 func TestAReplacedGuestRestartsTheBackendOnce(t *testing.T) {
+	t.Parallel()
 	a, tt := connectionWithGuest(t, "", setup.Guest{State: setup.Ready, Replaced: true, Installed: wrapperhost.Installed{Kind: wrapperhost.ManagerGuest, ID: "34e9b5796c0d"}})
 	act := a.Act.(*fakeActions)
 	tt.Frame()

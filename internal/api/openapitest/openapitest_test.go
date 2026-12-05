@@ -69,6 +69,7 @@ components:
 var jsonHeader = http.Header{"Content-Type": {"application/json; charset=utf-8"}}
 
 func TestCheckResponse(t *testing.T) {
+	t.Parallel()
 	spec, err := Load([]byte(doc))
 	if err != nil {
 		t.Fatal(err)
@@ -122,6 +123,7 @@ func TestCheckResponse(t *testing.T) {
 }
 
 func TestUnsupportedKeywordFails(t *testing.T) {
+	t.Parallel()
 	spec := MustLoad([]byte(strings.Replace(doc, "maxItems: 2", "uniqueItems: true", 1)))
 	err := spec.CheckResponse("GET", "/api/v1/things/t1", 200, jsonHeader, []byte(`{"id":"t1","size":1,"tags":["a"]}`))
 	if err == nil || !strings.Contains(err.Error(), `does not support keyword "uniqueItems"`) {
@@ -141,6 +143,7 @@ func (f *failRecorder) Errorf(format string, args ...any) {
 }
 
 func TestMiddlewareChecksAFakeServer(t *testing.T) {
+	t.Parallel()
 	spec := MustLoad([]byte(doc))
 	rec := &failRecorder{TB: t}
 	ts := httptest.NewServer(spec.Middleware(rec, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

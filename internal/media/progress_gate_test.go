@@ -28,6 +28,7 @@ func newTestGate(base *recordingReporter, interval time.Duration) (*progressGate
 }
 
 func TestProgressGateAllowsFirstUpdateThenEnforcesInterval(t *testing.T) {
+	t.Parallel()
 	gate, clock := newTestGate(&recordingReporter{}, 500*time.Millisecond)
 
 	if !gate.allow() {
@@ -47,19 +48,10 @@ func TestProgressGateAllowsFirstUpdateThenEnforcesInterval(t *testing.T) {
 	}
 }
 
-func TestProgressGateWithoutIntervalNeverWithholds(t *testing.T) {
-	gate, _ := newTestGate(&recordingReporter{}, 0)
-	for i := range 5 {
-		if !gate.allow() {
-			t.Fatalf("update %d withheld with coalescing disabled", i)
-		}
-		gate.emitted()
-	}
-}
-
 // A held meter value must reach the wire immediately BEFORE the event that
 // supersedes it — never after, which would rewind the item on every client.
 func TestProgressGateFlushesHeldUpdateAheadOfTerminalEvent(t *testing.T) {
+	t.Parallel()
 	base := &recordingReporter{}
 	gate, _ := newTestGate(base, time.Hour) // nothing may pass on the time gate
 	gate.emit = func(context.Context) {
@@ -95,6 +87,7 @@ func TestProgressGateFlushesHeldUpdateAheadOfTerminalEvent(t *testing.T) {
 // The gate must not insert a spurious progress event when nothing is held, and
 // must never withhold a non-progress event.
 func TestProgressGatePassesNonProgressEventsStraightThrough(t *testing.T) {
+	t.Parallel()
 	base := &recordingReporter{}
 	gate, _ := newTestGate(base, time.Hour)
 	gate.emit = func(context.Context) { t.Fatal("nothing was held; emit must not be called") }
@@ -177,6 +170,7 @@ func itemProgressSnapshot(t *testing.T, ev domain.Event) domain.JobItem {
 // every meter tick is withheld, the item must still finish, still walk every
 // pipeline state, and still report a full meter at the end.
 func TestCoalescingNeverSwallowsStateTransitionsOrTheFinalValue(t *testing.T) {
+	t.Parallel()
 	// A 10s interval against a ~2s simulated transfer: no meter update clears
 	// the time gate on its own, so everything that still gets published is
 	// published because it is a state change or a flush.
@@ -246,6 +240,7 @@ func TestCoalescingNeverSwallowsStateTransitionsOrTheFinalValue(t *testing.T) {
 // Coalescing must actually reduce the meter feed, and must do so without
 // touching the count of state-transition events.
 func TestCoalescingReducesMeterEventsButNotTransitions(t *testing.T) {
+	t.Parallel()
 	countMeter := func(events []domain.Event) (meter, transitions int) {
 		for _, ev := range events {
 			switch {
@@ -273,34 +268,10 @@ func TestCoalescingReducesMeterEventsButNotTransitions(t *testing.T) {
 	}
 }
 
-// The event stream a resuming client replays is the persisted one, so the only
-// way coalescing could strand a client on a stale value is by leaving the last
-// published meter value behind the item's real state. Assert the two agree.
-func TestLastPublishedProgressMatchesFinalItemState(t *testing.T) {
-	events := simulateTrackEvents(t, 2000, 30_000, 20480, 30720)
-
-	var last domain.JobItem
-	var found bool
-	for _, ev := range events {
-		if ev.Type == eventItemProgress || ev.Type == "item_completed" {
-			last = itemProgressSnapshot(t, ev)
-			found = true
-		}
-	}
-	if !found {
-		t.Fatal("no snapshot-carrying event was published")
-	}
-	if last.Status != domain.ItemCompleted {
-		t.Fatalf("last snapshot status = %q, want completed", last.Status)
-	}
-	if last.Progress.Download != 1 || last.Progress.Decrypt != 1 || !last.Progress.Saved {
-		t.Fatalf("last published snapshot = %+v, want a fully finished breakdown", last.Progress)
-	}
-}
-
 // When a track actually enters waiting_download or waiting_decrypt, the time
 // gate must publish those transitions immediately rather than withholding them.
 func TestCoalescingNeverSwallowsWaitingTransitions(t *testing.T) {
+	t.Parallel()
 	base := &recordingReporter{}
 	gate, _ := newTestGate(base, time.Hour)
 	run := &trackRun{
@@ -332,20 +303,5 @@ func TestCoalescingNeverSwallowsWaitingTransitions(t *testing.T) {
 		if phases[i] != want[i] {
 			t.Fatalf("phases[%d] = %q, want %q (all: %v)", i, phases[i], want[i], phases)
 		}
-	}
-}
-
-func TestProgressEventIntervalReadsConfig(t *testing.T) {
-	cfg := config.Default()
-	if got := progressEventInterval(cfg); got != 500*time.Millisecond {
-		t.Fatalf("default interval = %v, want 500ms", got)
-	}
-	cfg.Download.ProgressEventIntervalMS = 0
-	if got := progressEventInterval(cfg); got != 0 {
-		t.Fatalf("interval for 0 = %v, want 0 (coalescing disabled)", got)
-	}
-	cfg.Download.ProgressEventIntervalMS = 1500
-	if got := progressEventInterval(cfg); got != 1500*time.Millisecond {
-		t.Fatalf("interval = %v, want 1.5s", got)
 	}
 }

@@ -7,6 +7,7 @@ import (
 )
 
 func TestNoConsoleKeepsOtherAttributes(t *testing.T) {
+	t.Parallel()
 	cmd := exec.Command("ffmpeg")
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP}
 	NoConsole(cmd)

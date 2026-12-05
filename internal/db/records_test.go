@@ -23,6 +23,7 @@ func albumRead(id string, now time.Time, songs ...string) AlbumRead {
 }
 
 func TestAlbumRecordLifecycleKeepsRollupInStep(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	ctx := context.Background()
 	now := mustTime(t, "2026-11-01T10:00:00Z")
@@ -233,6 +234,7 @@ func TestAlbumRecordLifecycleKeepsRollupInStep(t *testing.T) {
 }
 
 func TestPlaylistRecordTracksRemovalAndPathClaims(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	ctx := context.Background()
 	now := mustTime(t, "2026-11-01T10:00:00Z")
@@ -306,6 +308,7 @@ func TestPlaylistRecordTracksRemovalAndPathClaims(t *testing.T) {
 }
 
 func TestPendingAddsDedupByKindAndID(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	ctx := context.Background()
 	now := mustTime(t, "2026-11-01T10:00:00Z")
@@ -335,6 +338,7 @@ func TestPendingAddsDedupByKindAndID(t *testing.T) {
 }
 
 func TestStoredPath(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ dir, path, want string }{
 		{"/music", "/music/A/b.m4a", "A/b.m4a"},
 		{"/music/", "/music/A/../A/b.m4a", "A/b.m4a"},
@@ -361,6 +365,7 @@ func TestStoredPath(t *testing.T) {
 // which carries none; cover states and a lyrics refresh touch only their own
 // columns.
 func TestRecordDisplayAndSubtaskWrites(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	ctx := context.Background()
 	now := mustTime(t, "2026-11-01T10:00:00Z")
@@ -404,6 +409,7 @@ func TestRecordDisplayAndSubtaskWrites(t *testing.T) {
 // not add a second slot, which would download a byte-identical copy under a
 // quality-suffixed name next to it.
 func TestRequestSlotTreatsUnknownCodecAsPresent(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	ctx := context.Background()
 	now := mustTime(t, "2026-11-04T10:00:00Z")
@@ -424,6 +430,7 @@ func TestRequestSlotTreatsUnknownCodecAsPresent(t *testing.T) {
 
 // A record keeps the pin it was added with; a later add does not move it.
 func TestRecordPinIsSetOnceAtAdd(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	ctx := context.Background()
 	now := time.Date(2026, 11, 3, 0, 0, 0, 0, time.UTC)
@@ -454,6 +461,7 @@ func TestRecordPinIsSetOnceAtAdd(t *testing.T) {
 }
 
 func TestAddPendingMergesArtistIncludeAndCompletePreservesInFlightUpdate(t *testing.T) {
+	t.Parallel()
 	store := openStore(t)
 	ctx := context.Background()
 	now := mustTime(t, "2026-11-01T10:00:00Z")

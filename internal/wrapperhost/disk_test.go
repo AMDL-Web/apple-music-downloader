@@ -26,6 +26,7 @@ func legacyHome(t *testing.T) Home {
 }
 
 func TestLegacyDiskIsPreservedAndManagerUpdatesKeepAllAccounts(t *testing.T) {
+	t.Parallel()
 	h := legacyHome(t)
 	art := fakeArtifact(t, "", "fresh manager disk")
 	in, err := h.Install(context.Background(), &fakeFetcher{body: art}, pinFor(art, "manager-first"), false, time.Now(), nil)
@@ -68,6 +69,7 @@ func TestLegacyDiskIsPreservedAndManagerUpdatesKeepAllAccounts(t *testing.T) {
 }
 
 func TestLegacyDiskCannotBeReplacedWhileGuestRuns(t *testing.T) {
+	t.Parallel()
 	h := legacyHome(t)
 	writeJSON(h.path("state.json"), State{Mode: "serving", PID: 123})
 	art := fakeArtifact(t, "", "fresh disk")
@@ -82,6 +84,7 @@ func TestLegacyDiskCannotBeReplacedWhileGuestRuns(t *testing.T) {
 }
 
 func TestImportBareLiteDoesNotMoveLegacyDisk(t *testing.T) {
+	t.Parallel()
 	h := legacyHome(t)
 	dir := t.TempDir()
 	for _, name := range []string{"vmlinuz-lite-qemu", "lite-initramfs.cpio.gz", "data.img"} {
@@ -97,6 +100,7 @@ func TestImportBareLiteDoesNotMoveLegacyDisk(t *testing.T) {
 }
 
 func TestInterruptedManagerDiskSeedingKeepsLegacyBackup(t *testing.T) {
+	t.Parallel()
 	h := legacyHome(t)
 	backup := "data-lite-interrupted.img"
 	if err := os.Rename(h.ImagePath(), h.path(backup)); err != nil {

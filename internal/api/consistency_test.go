@@ -474,6 +474,7 @@ func (r *rig) waitStarted() string {
 // then one song, pause and resume, the overwrite setting) and checks every
 // surface after each.
 func TestRecordActionsKeepSurfacesConsistent(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, map[string][]string{
 		"100": {"11", "12"},
 		"200": {"21", "22"},
@@ -665,6 +666,7 @@ func (s surfaces) needsAttention(id string) bool {
 // song gone while its failure waits, an extra quality that failed, and a
 // lyrics refresh; every surface agrees after each.
 func TestStuckAndUnseenStatesClear(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, map[string][]string{
 		"600": {"61", "62"},
 		"700": {"71"},

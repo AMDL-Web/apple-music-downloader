@@ -40,6 +40,7 @@ func waitTestDownloader(t *testing.T, w Wrapper) *Downloader {
 // recovers do, waits for it instead of failing with "cannot reach the
 // wrapper", polling every wrapperStartPoll.
 func TestARunWaitsForAWrapperStillStarting(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		w, calls := startingWrapper(3, wrapper.Status{Ready: true, LoggedIn: true, Regions: []string{"us"}})
 		d := waitTestDownloader(t, w)
@@ -60,6 +61,7 @@ func TestARunWaitsForAWrapperStillStarting(t *testing.T) {
 // A wrapper that never comes up fails the run once wrapperStartWait is
 // over, and a cancel ends the wait at once.
 func TestARunStopsWaitingForTheWrapper(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		w, _ := startingWrapper(1<<30, wrapper.Status{})
 		d := waitTestDownloader(t, w)
@@ -93,6 +95,7 @@ func TestARunStopsWaitingForTheWrapper(t *testing.T) {
 // wrapper names that account and says to log it in again, rather than that
 // no account serves the region.
 func TestALinkOfASignedOutAccountsRegionSaysToLogItIn(t *testing.T) {
+	t.Parallel()
 	status := wrapper.Status{Ready: true, LoggedIn: true, Regions: []string{"jp"}, Listed: true, Instances: []wrapper.Instance{
 		{ID: "cn-id", Name: "c@icloud.com"}, {ID: "jp-id", Region: "jp", Name: "j@icloud.com", Ready: true},
 	}}

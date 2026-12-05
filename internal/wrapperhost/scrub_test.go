@@ -9,6 +9,7 @@ import (
 )
 
 func TestScrubLoginZeroesOnlyTheArguments(t *testing.T) {
+	t.Parallel()
 	// The args file bootLoginLocked writes, as the guest copies it to disk.
 	copy := []byte("--login\nme@example.com:p ss:w0rd\n--base-dir\n/data\n--host\n0.0.0.0\n--port\n8080\n")
 	nearMiss := []byte("--login\nnot@example.com:x\n--base-dir\n/srv\n--host\n0.0.0.0\n--port\n8080\n")
@@ -44,6 +45,7 @@ func TestScrubLoginZeroesOnlyTheArguments(t *testing.T) {
 }
 
 func TestLoginArgsEndWithWhatScrubLooksFor(t *testing.T) {
+	t.Parallel()
 	file := strings.Join(loginArgs("u", "p"), "\n") + "\n"
 	if !strings.HasPrefix(file, "--login\nu:p\n") || !strings.HasSuffix(file, "\n--port\n8080\n") {
 		t.Fatalf("login args file = %q", file)

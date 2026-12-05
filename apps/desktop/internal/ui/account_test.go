@@ -8,6 +8,7 @@ import (
 )
 
 func TestAccountSaysWhyTheLocalWrapperCannotDecrypt(t *testing.T) {
+	t.Parallel()
 	// While its guest boots, logs in, is stopped or failed, a wrapper amdl
 	// runs answers not ready and signed out (internal/wrapperhost Service).
 	down := func(mode, lastErr string) *client.WrapperStatus {

@@ -31,6 +31,7 @@ func sampleAlbum() *applemusic.Collection {
 }
 
 func TestAlbumReturnsMetadataAndTracksInDiscOrder(t *testing.T) {
+	t.Parallel()
 	catalog := &fakeCatalog{t: t, album: sampleAlbum()}
 	recorder := requestJSON(t, newLookupServer(t, catalog, nil), http.MethodGet, "/api/v1/albums/1783644603?storefront=CN", "")
 	if recorder.Code != http.StatusOK {
@@ -46,6 +47,7 @@ func TestAlbumReturnsMetadataAndTracksInDiscOrder(t *testing.T) {
 }
 
 func TestAlbumWithoutSongsAnswersAnEmptyList(t *testing.T) {
+	t.Parallel()
 	catalog := &fakeCatalog{t: t, album: &applemusic.Collection{ID: "5", Name: "Videos Only"}}
 	recorder := requestJSON(t, newLookupServer(t, catalog, func(c *config.Config) { c.Catalog.DefaultStorefront = "jp" }), http.MethodGet, "/api/v1/albums/5", "")
 	if recorder.Code != http.StatusOK {
@@ -64,6 +66,7 @@ func TestAlbumWithoutSongsAnswersAnEmptyList(t *testing.T) {
 // alongside it; a failed read, or the read turned off, leaves them out and
 // the album answers as before.
 func TestAlbumCarriesItsAnimatedCoverWhenItCanBeRead(t *testing.T) {
+	t.Parallel()
 	art := applemusic.MotionArtwork{Square: "https://mvod.itunes.apple.com/a/square.m3u8", Tall: "https://mvod.itunes.apple.com/a/tall.m3u8",
 		SquareColors: applemusic.ArtworkColors{BgColor: "5c6786", TextColor1: "ffffff", TextColor2: "eeeeee", TextColor3: "dddddd", TextColor4: "cccccc"}}
 	catalog := &motionCatalog{fakeCatalog: &fakeCatalog{t: t, album: sampleAlbum()}, art: art}

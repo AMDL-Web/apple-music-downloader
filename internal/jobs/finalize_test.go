@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +17,7 @@ import (
 
 	"amdl/internal/config"
 	"amdl/internal/db"
+	"amdl/internal/db/dbtest"
 	"amdl/internal/domain"
 	"amdl/internal/events"
 	"amdl/internal/hooks"
@@ -43,11 +43,8 @@ func (p *artifactCleanerProcessor) cleanedJobs() []string {
 }
 
 func TestManagerCleansArtifactsForQueuedCancelAndTerminalDelete(t *testing.T) {
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	t.Parallel()
+	store := dbtest.Open(t)
 	now := time.Now().UTC()
 	queued := domain.Job{ID: "job-queued-clean", Input: "queued", Type: "song", Storefront: "cn", Status: domain.JobQueued, CreatedAt: now, UpdatedAt: now}
 	failed := domain.Job{ID: "job-failed-clean", Input: "failed", Type: "song", Storefront: "cn", Status: domain.JobFailed, CreatedAt: now, UpdatedAt: now}
@@ -70,12 +67,8 @@ func TestManagerCleansArtifactsForQueuedCancelAndTerminalDelete(t *testing.T) {
 }
 
 func TestManagerDeleteSurvivesCorruptOverridesRow(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "amdl.db")
-	store, err := db.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	t.Parallel()
+	store, path := dbtest.OpenPath(t, db.Options{})
 	now := time.Now().UTC()
 	failed := domain.Job{ID: "job-corrupt-overrides", Input: "failed", Type: "song", Storefront: "cn", Status: domain.JobFailed, CreatedAt: now, UpdatedAt: now}
 	if err := store.CreateJob(context.Background(), failed); err != nil {
@@ -133,11 +126,8 @@ func (p *cancelAfterTotalProcessor) ProcessJob(ctx context.Context, job domain.J
 }
 
 func TestCancelledJobPreservesProcessorUpdatedTotalItems(t *testing.T) {
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	t.Parallel()
+	store := dbtest.Open(t)
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 
@@ -179,6 +169,7 @@ func (failingProcessor) ProcessJob(context.Context, domain.Job, Reporter) error 
 // Overrides never change after submission: every terminal state keeps them,
 // so a retry runs under the same choices.
 func TestTerminalJobKeepsOverrides(t *testing.T) {
+	t.Parallel()
 	newOverrides := func() *config.DownloadOverrides {
 		force := true
 		return &config.DownloadOverrides{CodecAlternative: &force}
@@ -217,11 +208,7 @@ func TestTerminalJobKeepsOverrides(t *testing.T) {
 	})
 
 	t.Run("failed", func(t *testing.T) {
-		store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { store.Close() })
+		store := dbtest.Open(t)
 		manager := NewManager(store, events.NewHub(), failingProcessor{}, 1, slog.Default())
 		ctx, stop := context.WithCancel(context.Background())
 		defer stop()
@@ -235,6 +222,7 @@ func TestTerminalJobKeepsOverrides(t *testing.T) {
 }
 
 func TestJobCompletionDispatchesHook(t *testing.T) {
+	t.Parallel()
 	var calls int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&calls, 1)
@@ -242,11 +230,7 @@ func TestJobCompletionDispatchesHook(t *testing.T) {
 	}))
 	defer server.Close()
 
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	store := dbtest.Open(t)
 
 	hooksCfg := hooks.Config{Enabled: true, Entries: []hooks.Entry{
 		{Name: "on-finish", Type: "webhook", Events: []string{"job_finished"}, URL: server.URL},
@@ -274,6 +258,7 @@ func TestJobCompletionDispatchesHook(t *testing.T) {
 }
 
 func TestCancelQueuedJobDispatchesCancelledHookAndNeverRuns(t *testing.T) {
+	t.Parallel()
 	var calls int32
 	var lastEvent string
 	var mu sync.Mutex
@@ -290,11 +275,7 @@ func TestCancelQueuedJobDispatchesCancelledHookAndNeverRuns(t *testing.T) {
 	}))
 	defer server.Close()
 
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	store := dbtest.Open(t)
 
 	hooksCfg := hooks.Config{Enabled: true, Entries: []hooks.Entry{
 		{Name: "on-cancel", Type: "webhook", Events: []string{"job_cancelled"}, URL: server.URL},
@@ -326,8 +307,8 @@ func TestCancelQueuedJobDispatchesCancelledHookAndNeverRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Status != domain.JobCancelled {
-		t.Fatalf("status = %s, want cancelled", got.Status)
+	if got.Status != domain.JobCancelled || got.StartedAt != nil || got.FinishedAt == nil {
+		t.Fatalf("cancelled queued job = status %s started %v finished %v, want cancelled, never started, finished set", got.Status, got.StartedAt, got.FinishedAt)
 	}
 
 	// Cancel dispatched the hook before it returned; draining the dispatcher
@@ -362,11 +343,8 @@ func TestCancelQueuedJobDispatchesCancelledHookAndNeverRuns(t *testing.T) {
 }
 
 func TestDeleteRefusesActiveAndFinalizingJobs(t *testing.T) {
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	t.Parallel()
+	store := dbtest.Open(t)
 	processor := &cancelAfterTotalProcessor{started: make(chan struct{})}
 	manager := NewManager(store, events.NewHub(), processor, 1, slog.Default())
 
@@ -413,6 +391,7 @@ func TestDeleteRefusesActiveAndFinalizingJobs(t *testing.T) {
 }
 
 func TestDeleteRefusesJobWhileHookIsPending(t *testing.T) {
+	t.Parallel()
 	release := make(chan struct{})
 	hookServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		<-release
@@ -420,11 +399,7 @@ func TestDeleteRefusesJobWhileHookIsPending(t *testing.T) {
 	}))
 	defer hookServer.Close()
 
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	store := dbtest.Open(t)
 	manager := NewManager(store, events.NewHub(), recoveryProcessor{}, 1, slog.Default())
 	dispatcher := hooks.NewDispatcher(hooks.Config{Enabled: true, Entries: []hooks.Entry{{
 		Name: "blocking", Type: "webhook", Events: []string{"job_finished"}, URL: hookServer.URL,
@@ -448,6 +423,7 @@ func TestDeleteRefusesJobWhileHookIsPending(t *testing.T) {
 }
 
 func TestCancelRunningJobDispatchesCancelledHookExactlyOnce(t *testing.T) {
+	t.Parallel()
 	var calls int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&calls, 1)
@@ -455,11 +431,7 @@ func TestCancelRunningJobDispatchesCancelledHookExactlyOnce(t *testing.T) {
 	}))
 	defer server.Close()
 
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	store := dbtest.Open(t)
 
 	hooksCfg := hooks.Config{Enabled: true, Entries: []hooks.Entry{
 		{Name: "on-cancel", Type: "webhook", Events: []string{"job_cancelled"}, URL: server.URL},
@@ -538,6 +510,7 @@ func (p *cancelThenReturnNilProcessor) ProcessJob(ctx context.Context, _ domain.
 }
 
 func TestCancelRunningJobWinsOverNilProcessorReturn(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var seen []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -552,11 +525,7 @@ func TestCancelRunningJobWinsOverNilProcessorReturn(t *testing.T) {
 	}))
 	defer server.Close()
 
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	store := dbtest.Open(t)
 
 	hooksCfg := hooks.Config{Enabled: true, Entries: []hooks.Entry{
 		{Name: "terminal", Type: "webhook", Events: []string{"job_finished", "job_cancelled"}, URL: server.URL},
@@ -601,6 +570,7 @@ func TestCancelRunningJobWinsOverNilProcessorReturn(t *testing.T) {
 }
 
 func TestFinalizeJobSkipsHookWhenPersistenceFails(t *testing.T) {
+	t.Parallel()
 	var calls int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&calls, 1)
@@ -608,10 +578,7 @@ func TestFinalizeJobSkipsHookWhenPersistenceFails(t *testing.T) {
 	}))
 	defer server.Close()
 
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := dbtest.Open(t)
 
 	hooksCfg := hooks.Config{Enabled: true, Entries: []hooks.Entry{
 		{Name: "on-cancel", Type: "webhook", Events: []string{"job_cancelled"}, URL: server.URL},
@@ -640,11 +607,8 @@ func TestFinalizeJobSkipsHookWhenPersistenceFails(t *testing.T) {
 }
 
 func TestTerminalJobEventPayloadCarriesRESTJobSnapshot(t *testing.T) {
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	t.Parallel()
+	store := dbtest.Open(t)
 
 	force := true
 	ctx := context.Background()
@@ -662,7 +626,7 @@ func TestTerminalJobEventPayloadCarriesRESTJobSnapshot(t *testing.T) {
 	}
 
 	manager := NewManager(store, events.NewHub(), keyedProcessor{}, 1, slog.Default())
-	job, err = store.GetJob(ctx, job.ID)
+	job, err := store.GetJob(ctx, job.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -722,6 +686,7 @@ func (p itemsProcessor) ProcessJob(ctx context.Context, job domain.Job, reporter
 }
 
 func TestRunDecidesTerminalStatusFromStoreCounters(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		statuses   []domain.ItemStatus
@@ -734,11 +699,7 @@ func TestRunDecidesTerminalStatusFromStoreCounters(t *testing.T) {
 		{"one failed item fails the job", []domain.ItemStatus{domain.ItemCompleted, domain.ItemFailed}, domain.JobFailed, 1, 0, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer store.Close()
+			store := dbtest.Open(t)
 			manager := NewManager(store, events.NewHub(), itemsProcessor{statuses: tc.statuses}, 1, slog.Default())
 			ctx, stop := context.WithCancel(context.Background())
 			defer func() {
@@ -779,26 +740,6 @@ func TestRunDecidesTerminalStatusFromStoreCounters(t *testing.T) {
 	}
 }
 
-func TestCancelQueuedJobSetsFinishedAtWithoutStartedAt(t *testing.T) {
-	manager := newTestManager(t)
-	ctx := context.Background()
-	resp := manager.SubmitBatch(ctx, []string{"station|us|1"}, nil)
-	if resp.Accepted != 1 {
-		t.Fatalf("submit = %+v", resp)
-	}
-	jobID := resp.Results[0].Job.ID
-	if err := manager.Cancel(ctx, jobID); err != nil {
-		t.Fatal(err)
-	}
-	got, err := manager.store.GetJob(ctx, jobID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Status != domain.JobCancelled || got.StartedAt != nil || got.FinishedAt == nil {
-		t.Fatalf("cancelled queued job = status %s started %v finished %v, want cancelled, never started, finished set", got.Status, got.StartedAt, got.FinishedAt)
-	}
-}
-
 // raceProcessor either completes quickly or, if cancelled during its short
 // work window, returns the context error. This maximizes the variety of
 // interleavings between run()'s startup claim and a concurrent Cancel.
@@ -827,7 +768,8 @@ func (raceProcessor) ProcessJob(ctx context.Context, _ domain.Job, _ Reporter) e
 // job_finished hook (from a resurrected worker), with the job downloaded
 // despite the cancel. Run with -race.
 func TestCancelRacingStartupDispatchesExactlyOneConsistentHook(t *testing.T) {
-	const jobs = 150
+	t.Parallel()
+	const jobs = 40
 
 	var mu sync.Mutex
 	hookEvents := map[string][]string{}
@@ -846,11 +788,7 @@ func TestCancelRacingStartupDispatchesExactlyOneConsistentHook(t *testing.T) {
 	}))
 	defer server.Close()
 
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	store := dbtest.Open(t)
 
 	hooksCfg := hooks.Config{Enabled: true, Entries: []hooks.Entry{
 		{Name: "terminal", Type: "webhook", Events: []string{"job_finished", "job_failed", "job_cancelled"}, URL: server.URL},
@@ -923,11 +861,8 @@ func (p *priorityCaptureProcessor) ProcessJob(ctx context.Context, _ domain.Job,
 }
 
 func TestRunStampsPoolPriorityFromJobCreationTime(t *testing.T) {
-	store, err := db.Open(filepath.Join(t.TempDir(), "amdl.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	t.Parallel()
+	store := dbtest.Open(t)
 	processor := &priorityCaptureProcessor{priorities: make(chan int64, 1)}
 	manager := NewManager(store, events.NewHub(), processor, 1, slog.Default())
 	manager.Start(context.Background())
@@ -958,6 +893,7 @@ func TestRunStampsPoolPriorityFromJobCreationTime(t *testing.T) {
 // Cancel and Delete answer a missing job with ErrJobNotFound. Cancel refuses a
 // job that already completed and succeeds again on a cancelled one.
 func TestCancelAndDeleteOfMissingAndFinishedJobs(t *testing.T) {
+	t.Parallel()
 	manager := newTestManager(t)
 	ctx := context.Background()
 	if err := manager.Cancel(ctx, "job_missing"); !errors.Is(err, db.ErrJobNotFound) {

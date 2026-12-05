@@ -72,6 +72,7 @@ func backendQueue(t *testing.T, a *App) []string {
 }
 
 func TestAQueuedJobDragsToRunFirst(t *testing.T) {
+	t.Parallel()
 	a, run := queueApp(t)
 	tt := queueTester(a)
 	q := a.Store.Queued()
@@ -102,6 +103,7 @@ func TestAQueuedJobDragsToRunFirst(t *testing.T) {
 }
 
 func TestAQueueDragGivenUpMovesNothing(t *testing.T) {
+	t.Parallel()
 	a, _ := queueApp(t)
 	tt := queueTester(a)
 	q := a.Store.Queued()
@@ -121,6 +123,7 @@ func TestAQueueDragGivenUpMovesNothing(t *testing.T) {
 }
 
 func TestTheKeyboardAndMenuMoveAQueuedJob(t *testing.T) {
+	t.Parallel()
 	a, run := queueApp(t)
 	tt := queueTester(a)
 	before := queuedIDs(a)
@@ -161,6 +164,7 @@ func TestTheKeyboardAndMenuMoveAQueuedJob(t *testing.T) {
 }
 
 func TestAMoveTheQueueOutranRollsBack(t *testing.T) {
+	t.Parallel()
 	a, run := queueApp(t)
 	before := queuedIDs(a)
 	// The app still thinks a job that started is waiting, first.
@@ -187,6 +191,7 @@ func TestAMoveTheQueueOutranRollsBack(t *testing.T) {
 }
 
 func TestADraggedJobGoesWhereItsCopyIs(t *testing.T) {
+	t.Parallel()
 	order := []string{"a", "b", "c"}
 	for _, c := range []struct {
 		y    float32
