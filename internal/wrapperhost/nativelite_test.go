@@ -598,8 +598,8 @@ func TestNativePinProtocolV2ValidationAndFallback(t *testing.T) {
 	if BuiltinNative.ProtocolVersion != NativeProtocolVersion {
 		t.Fatalf("BuiltinNative.ProtocolVersion = %d, want %d", BuiltinNative.ProtocolVersion, NativeProtocolVersion)
 	}
-	if BuiltinNative.Tag != "runtime-02fec7928808" {
-		t.Fatalf("BuiltinNative.Tag = %q, want runtime-02fec7928808", BuiltinNative.Tag)
+	if BuiltinNative.Tag != "runtime-0ac3c62cb78f" {
+		t.Fatalf("BuiltinNative.Tag = %q, want runtime-0ac3c62cb78f", BuiltinNative.Tag)
 	}
 	for _, plat := range [][2]string{{"darwin", "arm64"}, {"linux", "amd64"}, {"windows", "amd64"}} {
 		if err := BuiltinNative.valid(plat[0], plat[1]); err != nil {
