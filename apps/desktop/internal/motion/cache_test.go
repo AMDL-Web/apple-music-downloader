@@ -457,3 +457,42 @@ func TestTheCacheDirKeepsTheLastPlayed(t *testing.T) {
 		t.Errorf("the directory keeps %q, not the two played last", got)
 	}
 }
+
+// Startup trimDir removes stale .part files from prior runs, while new fetches
+// wait for trimDone so trimDir cannot delete an active .part download.
+func TestStartupTrimCompletesBeforeActiveFetchWritesPart(t *testing.T) {
+	t.Parallel()
+	h, f := newHLS(t, fakeMedia), newFakes(t)
+	// Wait for the real startup trimDir spawned by newFakes, then replace
+	// trimDone with a gated channel to prove file() waits before touching dir.
+	<-f.trimDone
+	gate := make(chan struct{})
+	f.trimDone = gate
+
+	stale := filepath.Join(f.dir, "stale.part")
+	if err := os.WriteFile(stale, []byte("leftover"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	m := h.master("a")
+	f.Get(m, 512)
+	// Give the load goroutine time to reach file() and block on trimDone.
+	time.Sleep(15 * time.Millisecond)
+	entries, err := os.ReadDir(f.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "stale.part" {
+		t.Fatalf("dir before trimDone = %v, want only stale.part", entries)
+	}
+
+	trimDir(f.dir, dirLimit)
+	close(gate)
+
+	if p := f.ready(t, m); p == nil {
+		t.Fatal("expected player after trimDone closed")
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("stale.part still exists: err=%v", err)
+	}
+}
