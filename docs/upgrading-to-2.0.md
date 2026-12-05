@@ -477,3 +477,10 @@ A database written by a 2.0 release candidate (schema 2 to 5) is refused with a
 message; move it aside and start again. A 1.x build opening the migrated file finds no
 `jobs` table and starts with an empty one (inferred, not tested); earlier 2.x builds on
 schema 6 to 9 refuse a schema 10 database as newer.
+
+Before running schema migrations on an existing versioned on-disk database
+(`PRAGMA user_version` greater than `0` and older than the build's schema), startup
+automatically writes a standalone SQLite backup to `<dbPath>.v<oldVersion>.bak` (for
+example `amdl.db.v9.bak`, mode `0600`) beside the database file and leaves any
+pre-existing `.bak` file untouched. Upgrading from a 1.x database (`user_version` `0`)
+still needs a manual backup beforehand.

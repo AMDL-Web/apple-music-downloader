@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
 	"sync/atomic"
 
 	"modernc.org/sqlite"
@@ -88,6 +87,10 @@ func OpenWith(path string, opts Options) (*Store, error) {
 			return nil, fmt.Errorf("apply %s: %w", pragma, err)
 		}
 	}
+	if err := backupBeforeMigration(context.Background(), database, path, version); err != nil {
+		_ = database.Close()
+		return nil, err
+	}
 	if err := migrateWith(context.Background(), database, latestSchemaVersion(), migrationEnv{downloadsDir: opts.DownloadsDir, now: now()}); err != nil {
 		_ = database.Close()
 		return nil, err
@@ -95,7 +98,7 @@ func OpenWith(path string, opts Options) (*Store, error) {
 	// Job rows written before overrides lost media_user_token may still hold
 	// one. Keep the database and its live WAL files owner-only, matching the
 	// managed config file, which holds wrapper.token. SQLite derives future sidecar modes from the main file.
-	if path != ":memory:" && !strings.HasPrefix(path, "file:") {
+	if isDiskPath(path) {
 		for _, databaseFile := range []string{path, path + "-wal", path + "-shm"} {
 			if err := os.Chmod(databaseFile, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
 				_ = database.Close()

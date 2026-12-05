@@ -10,6 +10,10 @@
 //     is the history; each step runs once, in its own transaction, preserves
 //     user data, and is never edited after it ships in a release. Versions 2
 //     to 5 (the 2.0 release candidates) are refused at open.
+//   - Before migrating an existing versioned on-disk database (user_version > 0
+//     and older than latestSchemaVersion), OpenWith writes a standalone SQLite
+//     snapshot to <path>.v<version>.bak (mode 0600) via VACUUM INTO without
+//     overwriting an existing snapshot, and aborts before migrating on failure.
 //   - A run's resource_kind and resource_id name a record that exists or one
 //     a pending add will make (migration 8, DeletePending); a run of no
 //     record stores NULL in both.
