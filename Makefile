@@ -178,6 +178,9 @@ upgradecheck: build ## Start this build on the files the newest release wrote (n
 docker: ## Build the server image locally (single arch, not pushed)
 	docker build -f deploy/server/Dockerfile -t $(DOCKER_IMAGE) .
 
+docker-allinone: ## Build the all-in-one linux/amd64 NAS image locally (not pushed)
+	docker build -f deploy/server/Dockerfile.allinone -t $(DOCKER_IMAGE)-allinone .
+
 # The platforms the release attaches an amdl binary for. modernc.org/sqlite is
 # pure Go, so CGO_ENABLED=0 cross-compiles each from any host.
 DIST_TARGETS = linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64

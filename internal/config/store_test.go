@@ -94,3 +94,44 @@ func TestSavedCacheReflectsDiskChanges(t *testing.T) {
 		t.Fatalf("Saved() after external edit = %q, want 200210", got)
 	}
 }
+
+func TestFileStoreWithWrapperAddressOverride(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	disk := Default()
+	disk.Wrapper.Address = "http://wrapper-manager:8080"
+	if err := saveConfig(path, disk); err != nil {
+		t.Fatal(err)
+	}
+
+	const managed = "http://127.0.0.1:41234"
+	store := NewFileStoreWithOptions(disk, path, FileStoreOptions{WrapperAddress: managed})
+
+	if got := store.Get().Wrapper.Address; got != managed {
+		t.Fatalf("live wrapper.address = %q, want %q", got, managed)
+	}
+	if got := store.Saved().Wrapper.Address; got != managed {
+		t.Fatalf("saved wrapper.address = %q, want %q", got, managed)
+	}
+	if pending := store.PendingRestart(store.Saved()); len(pending) != 0 {
+		t.Fatalf("PendingRestart(Saved) = %v, want empty", pending)
+	}
+
+	// Updating another setting sees the managed address in mutate(cur) so
+	// managed_wrapper checks do not reject unrelated Settings saves.
+	updated, err := store.UpdateAndSave(func(cur Config) (Config, error) {
+		if cur.Wrapper.Address != managed {
+			t.Fatalf("mutate cur.Wrapper.Address = %q, want %q", cur.Wrapper.Address, managed)
+		}
+		cur.Logging.Level = "debug"
+		return cur, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pending := store.PendingRestart(updated); len(pending) != 0 {
+		t.Fatalf("PendingRestart(updated) = %v, want empty", pending)
+	}
+	if got := store.Get().Logging.Level; got != "debug" {
+		t.Fatalf("live logging.level = %q, want debug", got)
+	}
+}

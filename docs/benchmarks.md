@@ -86,6 +86,73 @@ verified bit-exact PCM equivalence against decoded reference outputs.
 | Wrapper host (`ext4` migration) | Disk read operations | **>15× fewer reads** |
 | Interactive TUI (`apps/amdl`) | Emitted ANSI bytes | **-4.7% to -18.5%** |
 
+### 6. Synology DS923+ weak-CPU NAS benchmark (all-in-one `native-lite` + v2.2 vs QEMU KVM + v2.0)
+
+Measured on 2026-12-05 on a live **Synology DS923+** (`AMD Ryzen Embedded R1600`, 2 cores /
+4 threads, 2.6 GHz Zen 1 with AVX2 & AES-NI, **no AVX-512 / VAES**; 20 GiB RAM running ~45
+production containers; DSM `7.4.1-90080`, Linux kernel `4.4.302+`, NVMe `/volume3` + HDD
+`/volume1`).
+
+- **Compatibility boundary verified on hardware**: Synology kernel `4.4.302+` disables
+  `CONFIG_USER_NS` (`unshare(CLONE_NEWUSER)` returns `EINVAL`), blocking
+  `wrapper-lite-rootless`, and DSM host `glibc 2.36` / `libstdc++ 6.0.31` is older than
+  official `native-lite`'s `GLIBC_2.38` / `GLIBCXX_3.4.32` build baseline. Inside an
+  unprivileged **Ubuntu 24.04** container (`deploy/server/Dockerfile.allinone`, **zero
+  `--privileged`, zero `/dev/kvm`, zero user namespaces**), `native-lite`
+  (`runtime-0ac3c62cb78f`) + `amcore-go/wrapperhost v0.3.1` (`NativeHub`) ran cleanly on
+  DSM kernel `4.4.302+`.
+- **Stacks compared serially** (same JP account and frozen 161-sample ALAC payload
+  `1720704575`, SHA-256 prefix `7d72326b81953a4e`):
+  - **Legacy DSM stack**: `wrapper-manager-qemu` (KVM, `lite-8885e67ac96b`) + `amcore-go v0.1.3`
+    (white-box) + `amdl:2.0-dev-8a76903a` (FFmpeg 8.1.3).
+  - **Latest stack**: `NativeHub` (`wrapperhost v0.3.1`, default 512 MiB Linux RSS recycle) +
+    `native-lite` (`runtime-0ac3c62cb78f`) + `amcore-go v0.2.0` + `amdl` (`73d615d0`,
+    pure-Go streaming muxer & inline verify, zero FFmpeg).
+
+#### Wrapper runtime & 5-minute continuous soak on DS923+
+
+| Metric | Legacy QEMU KVM + `v0.1.3` | Latest `NativeHub` + `native-lite` + `v0.2.0` | Delta |
+| --- | ---: | ---: | ---: |
+| Privileges / virtualization | `/dev/kvm` + 256 MB ext4 image | **Unprivileged, zero KVM** | No VM |
+| Cold start P50 / P95 (5 runs) | 9,350.9 / 12,274.6 ms | **3,065.5 / 3,317.1 ms** | **3.05× faster** |
+| Idle 30s RSS (tree / child) | 235.78 / 233.89 MB | **46.33 / 38.54 MB** | **-80.4% RSS** |
+| Idle 30s CPU time | 0.99 s (~3.3% of 1 core) | **0.05 s** (~0.17% of 1 core) | **19.8× less idle CPU** |
+| `/key:prefetch` P50 (wire size) | 859.7 ms (55,799 B) | **2.34 ms** (**119 B**) | **367× faster / 469× smaller** |
+| `/key:track` wire / `DirStore` cache | 55,752 B / 55,752 B | **85 B / 81 B** | **656× / 688× smaller** |
+| 40 MiB ALAC 1C decrypt (20-round P50) | 1,162.2 ms (33.7 MB/s) | **11.04 ms (3,549.6 MB/s)** | **105.3× faster** (`20/20` SHA-256 match) |
+| 5-min soak RSS (start → end / peak) | 248.27 → 253.48 / 253.48 MB | **63.94 → 67.69 / 67.69 MB** | **-73.3% (-185.8 MB)** |
+| 5-min soak child `Private_Dirty` | 222.14 → 227.20 MB | **10.19 → 11.16 MB** (`+2.65 MB/hr`) | Flat FDs (`37 → 35`) |
+| 5-min soak total CPU time | 14.01 s | **1.66 s** | **8.44× less CPU** |
+| 30s 4-worker concurrency (`/status` P95) | 70 reqs / 1 err (6.23 ms) | **136 reqs / 0 err (3.08 ms)** | **1.94× throughput / 0 err** |
+| Poison URI (`×3`) / `SIGKILL` recovery | Alive (743.4 ms) / — | **Alive (521.9 ms) / 3.99 s** (`OnEpochChange`, `[stats] rss_kb=60368`, decrypt PASS) | Full self-healing |
+
+#### Weak-CPU micro-benchmarks on Ryzen R1600 (2C/4T)
+
+| Micro-benchmark | Legacy path (R1600) | Latest v2.2 path (R1600) | Delta |
+| --- | ---: | ---: | ---: |
+| `fairplay` 64 KiB 1C decrypt | 16.87 MB/s (`WhiteBoxX86`) | **3,045.40 MB/s** (`AESNI`, `0 allocs/op`) | **180.5× faster** |
+| `fairplay` 64 KiB 4T parallel decrypt | — | **6,106.66 MB/s** (`0 allocs/op`) | Saturates any NAS I/O |
+| `fairplay` `ParseTemplate` | 504.8 µs (64.6 KB / 13 allocs) | **3.36 µs** (264 B / 2 allocs) | **150.1× faster / 245× less alloc** |
+| `mp4` `DecryptStreamFairPlay` (4.47 MiB) | ~17–36 MB/s (white-box bound) | **1,646.0 MB/s** (passthrough) / **1,411.6 MB/s** (refragment) | **~45×–90× faster** |
+| 12s 24-bit/48 kHz ALAC mux + quick verify | 73.63 ms (1,329 KB + FFmpeg 8.1.3) | **16.45 ms** (387.7 KB, zero FFmpeg) | **4.48× faster / -70.8% heap** |
+| 64 MiB M4A tagging on NVMe (`/volume3`) | 152.68 ms (439.6 MB/s) | **54.47 ms** (1,232.0 MB/s, tail-`moov`) | **2.80× faster** |
+
+#### End-to-end 3-track live ALAC download on DS923+ (`118.66 MB` total)
+
+Three real JP ALAC tracks downloaded concurrently (`max_parallel_downloads: 4`,
+`integrity_mode: quick`, NVMe temp): `東風` (23.74 MB, 44.1 kHz/16-bit), `夜に駆ける`
+(34.69 MB, 44.1 kHz/16-bit), and `群青` (60.23 MB, 48 kHz/24-bit). Independent FFmpeg
+decode confirmed **3/3 bit-exact PCM SHA-256 matches** between both stacks:
+
+| End-to-end metric | Legacy (`amdl:2.0-dev` + FFmpeg + QEMU KVM) | Latest (`amdl` pure-Go + `NativeHub` + `native-lite`) | Delta |
+| --- | ---: | ---: | ---: |
+| Combined idle RSS (`amdl` + wrapper) | 252.98 MB (18.35 + 234.63) | **87.64 MB** (40.29 + 47.35) | **-65.4% (-165.3 MB)** |
+| 3-track wall time (118.66 MB) | 12.61 s | **8.26 s** | **1.53× faster (-34.5%)** |
+| Combined peak RSS | 405.28 MB (157.06 + 248.22) | **198.75 MB** (146.05 + 52.85) | **-51.0% (-206.5 MB)** |
+| Combined CPU time on R1600 | 10.37 s (`amdl` 8.71 s + wrapper 1.66 s) | **2.41 s** (`amdl` 2.16 s + wrapper 0.25 s) | **4.30× less CPU (-76.8%)** |
+| Peak `data/tmp` usage | 212.43 MB | **121.38 MB** | **-42.9% (-91.1 MB)** |
+| PCM SHA-256 parity (`ffmpeg` decode) | 3/3 OK | **3/3 bit-exact match** (zero FFmpeg used) | **100% parity** |
+
 ## Memory modes after in-process decryption
 
 Measured on 2026-11-01 at `72994e3`, where the backend decrypts in-process and sizes its

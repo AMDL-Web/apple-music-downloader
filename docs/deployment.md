@@ -77,6 +77,119 @@ The container health check hits `GET /api/v1/health` on port 18080, the
 another port in the file fails the check; publish another host port with the compose
 `ports` mapping instead.
 
+## All-in-one NAS image
+
+The default multi-arch image (`deploy/server/Dockerfile`) uses `alpine:3.24` (musl) and
+pairs with an external wrapper service. On **x86_64 NAS appliances and older Linux hosts**
+— such as Synology DSM 7.x (kernel `4.4.302+` without `CONFIG_USER_NS`, host `glibc 2.36`
+older than `native-lite`'s `GLIBC_2.38` build baseline) — running an external wrapper
+previously forced either `--privileged` `chroot` or a QEMU KVM virtual machine with
+`/dev/kvm` and a `data.img` disk image.
+
+`deploy/server/Dockerfile.allinone` (`ghcr.io/amdl-web/apple-music-downloader:latest-allinone`,
+`linux/amd64`) eliminates that second container by bundling `amdl` and the pinned
+`native-lite` runtime inside a single unprivileged **Ubuntu 24.04** container (`glibc 2.39`,
+`libcurl4t64`, `gosu`):
+
+- **Zero virtualization or elevated privileges**: no `--privileged`, no `/dev/kvm`, no
+  QEMU guest, no Linux user namespaces, and no VMM boot-order race scripts.
+- **Offline first start & safe upgrades**: `native-runtime-linux-amd64.zip` is baked into
+  `/opt/amdl/` and imported automatically into `/app/data/wrapper` on first boot (or
+  whenever an image upgrade ships a newer runtime), while signed-in accounts under
+  `/app/data/wrapper/native-lite/` and the managed loopback port persist untouched.
+- **Same managed-wrapper lifecycle as desktop/service**: `amdl serve --wrapper-dir
+  /app/data/wrapper --wrapper-bundle /opt/amdl/native-runtime-linux-amd64.zip` supervises
+  `native-lite` in-process via `NativeHub` (automatic crash recovery, `512 MiB` default
+  Linux RSS soft-recycle, and Console Account page 2FA login). `wrapper.address` is pinned
+  to the managed loopback hub automatically, even if you migrate an existing `config.yaml`
+  that previously pointed at `http://wrapper-manager:8080`.
+- **When to stick with the two-container setup**: use the default Alpine image plus an
+  external wrapper when running on `linux/arm64` (no native Linux arm64 loader) or when
+  multiple clients across your LAN share one wrapper session.
+
+### Worked example: Synology DS923+ (DSM 7.4.1, kernel 4.4.302+)
+
+Verified on a Synology DS923+ (AMD Ryzen Embedded R1600 2C/4T, DSM 7.4.1-90080, kernel
+`4.4.302+`, NVMe `/volume3` + HDD `/volume1`; see [Benchmarks](benchmarks.md#6-synology-ds923-weak-cpu-nas-benchmark-all-in-one-native-lite--v22-vs-qemu-kvm--v20)):
+
+1. **Find your DSM user's UID/GID and pre-create directories** (keep metadata, wrapper
+   state, and `tmp` on NVMe `/volume3`; keep finished audio on the HDD music share
+   `/volume1`):
+
+   ```bash
+   id <your-dsm-user>
+   # Example output: uid=1026(user) gid=100(users) groups=100(users),101(administrators)
+
+   mkdir -p /volume3/docker/amdl/configs \
+            /volume3/docker/amdl/data/db \
+            /volume3/docker/amdl/data/wrapper \
+            /volume3/docker/amdl/data/tmp \
+            /volume1/music/amdl
+   chown -R 1026:100 /volume3/docker/amdl/configs \
+                     /volume3/docker/amdl/data
+   ```
+
+2. **Create `/volume3/docker/amdl/compose.yaml`** (adapted from
+   [`deploy/docker-compose.allinone.yml`](../deploy/docker-compose.allinone.yml)):
+
+   ```yaml
+   name: amdl
+
+   services:
+     amdl:
+       image: ghcr.io/amdl-web/apple-music-downloader:latest-allinone
+       container_name: amdl
+       restart: unless-stopped
+       stop_grace_period: 2m
+       ports:
+         - "0.0.0.0:18080:18080"
+       # Preserves Synology's administrators supplementary group (gid 101) for
+       # shared-folder ACL write access on /volume1/music.
+       user: "1026:100"
+       group_add:
+         - "101"
+       environment:
+         TZ: "Asia/Shanghai"
+       volumes:
+         - ./configs:/app/configs
+         - ./data/db:/app/data/db
+         - ./data/wrapper:/app/data/wrapper
+         - ./data/tmp:/app/data/tmp
+         - /volume1/music/amdl:/app/data/downloads
+   ```
+
+   On NAS systems without supplementary-group ACLs (Unraid, TrueNAS, plain Linux), omit
+   `user:` / `group_add:` and set `PUID` / `PGID` under `environment:` instead.
+
+3. **Start and sign in**:
+
+   ```bash
+   cd /volume3/docker/amdl
+   docker compose up -d
+   ```
+
+   Wait ~10 s, verify `curl -fsS http://127.0.0.1:18080/api/v1/wrapper/status` reports
+   `"managed":{"mode":"serving",...}`, then open `http://<nas-ip>:18080/console/` →
+   **Account** to sign in with your Apple ID (2FA is handled directly in the Console).
+
+4. **Building locally on DSM** (no Buildx required; supports China mirrors):
+
+   ```bash
+   docker build -f deploy/server/Dockerfile.allinone \
+     --build-arg GOPROXY=https://goproxy.cn,direct \
+     --build-arg ALPINE_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/alpine \
+     --build-arg APT_MIRROR=mirrors.tuna.tsinghua.edu.cn \
+     -t amdl-allinone .
+   ```
+
+   Optional `NATIVE_LITE_URL` overrides the GitHub download URL for
+   `native-runtime-linux-amd64.zip` while still enforcing `NATIVE_LITE_SHA256`.
+
+5. **Upgrading**: pull the new `:latest-allinone` tag and run `docker compose up -d`.
+   Signed-in sessions in `/volume3/docker/amdl/data/wrapper/native-lite/` survive
+   upgrades automatically; the new image unpacks its bundled `native-lite` runtime and
+   prunes the previous `assets/` directory.
+
 ## Stopping and restarting
 
 `docker compose stop`, `restart` and `up -d` after an image update are safe while jobs
@@ -279,8 +392,12 @@ succeed there. Docker blocks them by default, so the wrapper-manager service run
 `security_opt: seccomp:unconfined` (upstream's compose); a seccomp profile that allows
 `unshare` is the alternative.
 
-A host without user namespaces, such as Synology DSM, cannot run that launcher. Run
-wrapper-manager v2's QEMU variant instead (the fork's section
+A host without user namespaces, such as Synology DSM, cannot run that launcher. For most
+x86_64 NAS deployments, prefer the single-container
+[all-in-one `-allinone` image](#all-in-one-nas-image) above — it
+runs `native-lite` directly without `/dev/kvm` or QEMU. If you specifically need a
+standalone external wrapper service on DSM (for example to share sessions across multiple
+clients on `arm64` or LAN hosts), run wrapper-manager v2's QEMU variant instead (the fork's section
 ["Run on any OS via QEMU (wrapper-manager-qemu)"](https://github.com/AMDL-Web/wrapper/tree/amdl/manager#run-on-any-os-via-qemu-wrapper-manager-qemu)),
 which runs the manager inside a QEMU guest with its own kernel and needs `/dev/kvm`:
 
@@ -381,9 +498,11 @@ back to generating a bilingual changelog from commits via
 footer (omitting the Docker image
 reference when `publish_docker` is disabled).
 
-`Docker Publish` builds linux/amd64 + linux/arm64 and pushes to
-`ghcr.io/amdl-web/apple-music-downloader` with tags `{version}`, `{major}.{minor}`
-and, conditionally, `latest`. It can also be dispatched manually against an existing tag
+`Docker Publish` builds linux/amd64 + linux/arm64 for `deploy/server/Dockerfile` and pushes
+to `ghcr.io/amdl-web/apple-music-downloader` with tags `{version}`, `{major}.{minor}`
+and, conditionally, `latest`, plus the `linux/amd64` all-in-one NAS image from
+`deploy/server/Dockerfile.allinone` under `{version}-allinone`, `{major}.{minor}-allinone`
+and, conditionally, `latest-allinone`. It can also be dispatched manually against an existing tag
 to re-issue an image; manual runs do **not** move `latest` unless you tick the option, so
 re-publishing an old version cannot drag `latest` backwards. Releases published by hand
 from the GitHub UI trigger it too, and prereleases never move `latest`.

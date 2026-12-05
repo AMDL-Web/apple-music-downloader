@@ -142,3 +142,37 @@ jobs:
           # Keep multi-arch release cache isolated from CI's single-arch scope
           # so CI runs cannot overwrite arm64 layers.
           cache-to: type=gha,scope=release-multiarch,mode=max,ignore-error=true
+
+      # All-in-one linux/amd64 image (Ubuntu 24.04 + bundled native-lite runtime)
+      # for NAS and older Linux hosts that lack user namespaces or glibc >= 2.38.
+      # Published under explicit -allinone tags so the default Alpine multi-arch
+      # tags remain unchanged.
+      - name: Docker metadata (all-in-one)
+        id: meta-allinone
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository }}
+          flavor: |
+            latest=false
+          tags: |
+            type=semver,pattern={{version}}-allinone,value=${{ steps.ref.outputs.tag }}
+            type=semver,pattern={{major}}.{{minor}}-allinone,value=${{ steps.ref.outputs.tag }},enable=${{ !contains(steps.ref.outputs.tag, '-') }}
+            type=raw,value=latest-allinone,enable=${{ (inputs.latest == true || (github.event_name == 'release' && !github.event.release.prerelease)) && !contains(steps.ref.outputs.tag, '-') }}
+
+      - name: Build and push (all-in-one)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/server/Dockerfile.allinone
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta-allinone.outputs.tags }}
+          labels: ${{ steps.meta-allinone.outputs.labels }}
+          build-args: |
+            VERSION=${{ steps.ref.outputs.tag }}
+            COMMIT=${{ steps.build.outputs.commit }}
+            BUILD_DATE=${{ steps.build.outputs.date }}
+          cache-from: |
+            type=gha,scope=release-allinone-amd64
+            type=gha,scope=ci-allinone-amd64
+          cache-to: type=gha,scope=release-allinone-amd64,mode=max,ignore-error=true

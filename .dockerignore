@@ -56,4 +56,5 @@ tools/
 # and data/ that compose creates beside itself when run from deploy/ in a clone.
 deploy/
 !deploy/server/docker-entrypoint.sh
+!deploy/server/docker-entrypoint-allinone.sh
 .dockerignore

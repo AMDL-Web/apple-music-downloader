@@ -136,6 +136,31 @@ func (h Home) ImportNativeLite(src, goos, goarch string, now time.Time) (Install
 	return h.recordNativeLite(in)
 }
 
+// EnsureNativeLiteBundle imports src into h when no native-lite runtime is
+// installed yet, its runtime binary is missing, or its SHA-256 differs from
+// src (for example after a container image upgrade). Signed-in accounts under
+// native-lite/ and the assigned loopback port are preserved across updates.
+func (h Home) EnsureNativeLiteBundle(src, goos, goarch string, now time.Time) (Installed, bool, error) {
+	if !NativeLiteHost(goos, goarch) {
+		return Installed{}, false, fmt.Errorf("native-lite is not supported on %s/%s", goos, goarch)
+	}
+	sum, err := fileSHA256(src)
+	if err != nil {
+		return Installed{}, false, err
+	}
+	if cur, err := h.Current(); err == nil && cur.NativeLite() && cur.SHA256 == sum {
+		bin := filepath.Join(h.nativeLiteRuntimeDir(cur), nativeServerBinary(goos))
+		if st, statErr := os.Stat(bin); statErr == nil && st.Mode().IsRegular() {
+			return cur, false, nil
+		}
+	}
+	in, err := h.ImportNativeLite(src, goos, goarch, now)
+	if err != nil {
+		return Installed{}, false, err
+	}
+	return in, true, nil
+}
+
 // nativeLiteRuntimeDir returns the unpacked native-runtime directory for in.
 func (h Home) nativeLiteRuntimeDir(in Installed) string {
 	return h.path("assets", in.ID)
