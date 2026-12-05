@@ -59,10 +59,11 @@ func saveOptionalSwitchShot(t *testing.T, name string, tt *ui.Tester) {
 }
 
 // Single-group search tab switches (Albums -> Playlists) and search region
-// switches (Japan -> United States) both dissolve via the unified 160 ms
-// crossfade without flashing blank ground or snapping at 0 ms, and clicking a
-// region capsule does not yank keyboard focus onto the search input field.
-func TestSearchGroupAndRegionSwitchCrossfade(t *testing.T) {
+// switches (Japan -> United States) both unmount outgoing content immediately
+// (zero overlap) and animate the incoming view via the unified 140 ms
+// directional micro-slide, and clicking a region capsule does not yank
+// keyboard focus onto the search input field.
+func TestSearchGroupAndRegionSwitchSlide(t *testing.T) {
 	a, run := demoOver(t, map[string]http.HandlerFunc{
 		"GET /api/v1/accounts": func(w http.ResponseWriter, r *http.Request) {
 			testkit.Reply(w, http.StatusOK, map[string]any{"accounts": regionAccounts("us", "jp")})
@@ -129,36 +130,44 @@ func TestSearchGroupAndRegionSwitchCrossfade(t *testing.T) {
 
 	gridRect := ui.Rect{X: 240, Y: 210, W: 980, H: 260}
 	jpAlbumsImg := cloneRGBAForTest(tt.Image())
-	jpAlbumsLum := switchMeanLum(jpAlbumsImg, gridRect)
 
-	// 1. Single-group switch: Albums -> Playlists @60ms dissolves cleanly (no white trough).
+	// 1. Single-group switch: Albums -> Playlists (moving right: dir == +1).
+	// Outgoing Albums unmounts immediately (no overlap), @40ms is mid-slide,
+	// and settles after switchSlideDuration.
 	if err := tt.Click("Playlists"); err != nil {
 		t.Fatal(err)
 	}
-	if a.searchCF.leave == nil {
-		t.Fatal("expected single-group switch Albums -> Playlists to mount crossfade underlay")
+	if a.searchSlide.slide.dir != 1 || a.searchSlide.slide.at.IsZero() {
+		t.Fatalf("expected Albums -> Playlists to start rightward slide (dir=+1), got %+v", a.searchSlide.slide)
 	}
-	tt.Advance(60 * time.Millisecond)
+	if tt.HasText("THE BOOK 3") || !tt.HasText("YOASOBI Essentials") {
+		t.Fatalf("expected outgoing Albums unmounted immediately with Playlists live, got %q", tt.Texts())
+	}
+	tt.Advance(40 * time.Millisecond)
 	midTabImg := cloneRGBAForTest(tt.Image())
-	saveOptionalSwitchShot(t, "search_tabs_60ms", tt)
-	if lum := switchMeanLum(midTabImg, gridRect); lum > jpAlbumsLum+45 {
-		t.Errorf("Albums -> Playlists flashed toward blank white at 60ms (lum=%.1f, baseline=%.1f)", lum, jpAlbumsLum)
-	}
-	tt.Advance(250 * time.Millisecond)
+	saveOptionalSwitchShot(t, "search_tabs_40ms", tt)
+	tt.Advance(200 * time.Millisecond)
 	settledPlaylistsImg := cloneRGBAForTest(tt.Image())
-	if a.searchCF.leave != nil {
-		t.Fatal("expected Albums underlay to unmount after switchCrossfade")
+	if !a.searchSlide.slide.at.IsZero() {
+		t.Fatal("expected search slide to settle after switchSlideDuration")
+	}
+	settledPlaylistsLum := switchMeanLum(settledPlaylistsImg, gridRect)
+	if lum := switchMeanLum(midTabImg, gridRect); lum > settledPlaylistsLum+25 {
+		t.Errorf("Albums -> Playlists flashed toward blank white at 40ms (lum=%.1f, settled=%.1f)", lum, settledPlaylistsLum)
 	}
 	if regionDiffPixels(midTabImg, jpAlbumsImg, gridRect) == 0 || regionDiffPixels(midTabImg, settledPlaylistsImg, gridRect) == 0 {
-		t.Error("expected Albums -> Playlists at 60ms to be mid-crossfade between Albums and Playlists")
+		t.Error("expected Albums -> Playlists at 40ms to be mid-slide before settling")
 	}
 
-	// 2. Cached region switch: Japan -> United States @60ms crossfades (not 0ms hard cut)
-	// and does not steal focus back to the search input.
+	// 2. Cached region switch: Japan -> United States (moving left: dir == -1)
+	// slides cleanly without overlap and does not steal focus back to search field.
 	if err := tt.Click("Albums"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Advance(400 * time.Millisecond)
+	if a.searchSlide.slide.dir != -1 {
+		t.Fatalf("expected Playlists -> Albums to start leftward slide (dir=-1), got %+v", a.searchSlide.slide)
+	}
+	tt.Advance(250 * time.Millisecond)
 	jpBeforeRegion := cloneRGBAForTest(tt.Image())
 	if err := tt.Click("United States"); err != nil {
 		t.Fatal(err)
@@ -166,34 +175,37 @@ func TestSearchGroupAndRegionSwitchCrossfade(t *testing.T) {
 	if tt.Focused(fieldLabel) {
 		t.Error("clicking region capsule unexpectedly stole keyboard focus to search field")
 	}
-	if a.searchCF.leave == nil {
-		t.Fatal("expected cached region switch Japan -> United States to mount crossfade underlay")
+	if a.searchSlide.slide.dir != -1 || a.searchSlide.slide.at.IsZero() {
+		t.Fatalf("expected cached region switch Japan -> United States to start leftward slide (dir=-1), got %+v", a.searchSlide.slide)
 	}
-	tt.Advance(60 * time.Millisecond)
+	if tt.HasText("THE BOOK 3") || !tt.HasText("E-SIDE 3") {
+		t.Fatalf("expected Japan results unmounted immediately with US results live, got %q", tt.Texts())
+	}
+	tt.Advance(40 * time.Millisecond)
 	midRegionImg := cloneRGBAForTest(tt.Image())
-	saveOptionalSwitchShot(t, "search_region_60ms", tt)
-	tt.Advance(250 * time.Millisecond)
+	saveOptionalSwitchShot(t, "search_region_40ms", tt)
+	tt.Advance(200 * time.Millisecond)
 	settledUSImg := cloneRGBAForTest(tt.Image())
-	if a.searchCF.leave != nil {
-		t.Fatal("expected Japan region underlay to unmount after switchCrossfade")
+	if !a.searchSlide.slide.at.IsZero() {
+		t.Fatal("expected region slide to settle after switchSlideDuration")
 	}
 	if regionDiffPixels(midRegionImg, jpBeforeRegion, gridRect) == 0 || regionDiffPixels(midRegionImg, settledUSImg, gridRect) == 0 {
-		t.Error("expected region switch at 60ms to be mid-crossfade rather than a 0ms hard cut")
+		t.Error("expected region switch at 40ms to be mid-slide rather than a 0ms hard cut")
 	}
 
-	// 3. ReduceMotion disables the crossfade underlay and swaps immediately.
+	// 3. ReduceMotion disables the directional slide and swaps immediately.
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	if err := tt.Click("Playlists"); err != nil {
 		t.Fatal(err)
 	}
-	if a.searchCF.leave != nil || !tt.HasText("YOASOBI Essentials") {
-		t.Fatalf("ReduceMotion mounted crossfade underlay or missed target: leave=%v texts=%q", a.searchCF.leave != nil, tt.Texts())
+	if !a.searchSlide.slide.at.IsZero() || !tt.HasText("YOASOBI Essentials") {
+		t.Fatalf("ReduceMotion started slide or missed target: slide=%+v texts=%q", a.searchSlide.slide, tt.Texts())
 	}
 }
 
-// Queue filter tabs dissolve via the unified 160 ms live-underlay crossfade
-// without flashing blank ground or losing per-tab scroll offsets.
-func TestQueueTabSwitchCrossfadeAndPerTabScroll(t *testing.T) {
+// Queue filter tabs enter via the unified 140 ms directional micro-slide
+// without overlapping old content or losing per-tab scroll offsets.
+func TestQueueTabSwitchSlideAndPerTabScroll(t *testing.T) {
 	a, run := demoApp(t)
 	a.Theme, a.PageMotion = "light", true
 	a.Go(ScreenQueue)
@@ -208,36 +220,36 @@ func TestQueueTabSwitchCrossfadeAndPerTabScroll(t *testing.T) {
 		t.Fatal(err)
 	}
 	run(func() bool { tt.Frame(); return a.Store.Queue.List(store.TabDone).Status == store.SearchReady })
-	tt.Advance(400 * time.Millisecond)
+	tt.Advance(300 * time.Millisecond)
 	if err := tt.Click(locales.QueueTabAll()); err != nil {
 		t.Fatal(err)
 	}
-	tt.Advance(400 * time.Millisecond)
+	tt.Advance(300 * time.Millisecond)
 
 	listRect := ui.Rect{X: 240, Y: 430, W: 980, H: 340}
 	allSettled := cloneRGBAForTest(tt.Image())
 	allLum := switchMeanLum(allSettled, listRect)
 
-	// Switch All -> Done @60ms: mid-crossfade without blank-ground flash.
+	// Switch All -> Done (moving right: dir == +1) @40ms: mid-slide without blank-ground flash.
 	if err := tt.Click(doneTab); err != nil {
 		t.Fatal(err)
 	}
-	if a.qf.leave == nil {
-		t.Fatal("expected Queue tab switch All -> Done to mount crossfade underlay")
+	if a.qf.slide.dir != 1 || a.qf.slide.at.IsZero() {
+		t.Fatalf("expected Queue tab switch All -> Done to start rightward slide, got %+v", a.qf.slide)
 	}
-	tt.Advance(60 * time.Millisecond)
+	tt.Advance(40 * time.Millisecond)
 	midQueueImg := cloneRGBAForTest(tt.Image())
-	saveOptionalSwitchShot(t, "queue_tabs_60ms", tt)
+	saveOptionalSwitchShot(t, "queue_tabs_40ms", tt)
 	if lum := switchMeanLum(midQueueImg, listRect); lum > allLum+25 {
-		t.Errorf("Queue All -> Done flashed toward blank ground at 60ms (lum=%.1f, baseline=%.1f)", lum, allLum)
+		t.Errorf("Queue All -> Done flashed toward blank ground at 40ms (lum=%.1f, baseline=%.1f)", lum, allLum)
 	}
-	tt.Advance(250 * time.Millisecond)
+	tt.Advance(200 * time.Millisecond)
 	doneSettled := cloneRGBAForTest(tt.Image())
-	if a.qf.leave != nil {
-		t.Fatal("expected Queue underlay to unmount after switchCrossfade")
+	if !a.qf.slide.at.IsZero() {
+		t.Fatal("expected Queue slide to settle after switchSlideDuration")
 	}
 	if regionDiffPixels(midQueueImg, allSettled, listRect) == 0 || regionDiffPixels(midQueueImg, doneSettled, listRect) == 0 {
-		t.Error("expected Queue All -> Done at 60ms to be mid-crossfade")
+		t.Error("expected Queue All -> Done at 40ms to be mid-slide")
 	}
 
 	// Verify independent per-tab scroll keys exist.
@@ -246,10 +258,10 @@ func TestQueueTabSwitchCrossfadeAndPerTabScroll(t *testing.T) {
 	}
 }
 
-// Artist shelf switches crossfade cleanly on cached switches, restore Title
-// Case on the download action button ("Download All", "Download Albums"), and
-// avoid flashing a 50% dim on fast uncached switches.
-func TestArtistShelfCrossfadeAndDownloadTitleCase(t *testing.T) {
+// Artist shelf switches slide directionally on cached switches without overlap,
+// restore Title Case on the download action button ("Download All", "Download
+// Albums"), and avoid flashing a 50% dim on fast uncached switches.
+func TestArtistShelfSlideAndDownloadTitleCase(t *testing.T) {
 	artist := client.SearchHit{Type: "artist", ID: "9", Name: "YOASOBI", Genre: "J-Pop", URL: "https://music.apple.com/jp/artist/yoasobi/9", ArtworkURL: demo.Address + "/art/920001/{w}x{h}bb.{f}"}
 	a, run := demoOver(t, map[string]http.HandlerFunc{
 		"GET /api/v1/artists/9/albums": func(w http.ResponseWriter, r *http.Request) {
@@ -339,24 +351,28 @@ func TestArtistShelfCrossfadeAndDownloadTitleCase(t *testing.T) {
 	})
 	tt.Advance(400 * time.Millisecond)
 
-	// Cached switch All -> Albums @60ms crossfades smoothly without a hard cut.
+	// Cached switch All -> Albums (moving right: dir == +1) @40ms slides smoothly
+	// without overlapping All's tiles.
 	allSettled := cloneRGBAForTest(tt.Image())
 	if err := tt.Click("Albums"); err != nil {
 		t.Fatal(err)
 	}
-	if a.artistCF.leave == nil {
-		t.Fatalf("expected cached artist shelf switch All -> Albums to mount crossfade underlay: include=%q switching=%v",
-			s.Search.Artist.Include, s.Search.Artist.Switching)
+	if a.artistSlide.slide.dir != 1 || a.artistSlide.slide.at.IsZero() {
+		t.Fatalf("expected cached artist shelf switch All -> Albums to start rightward slide: slide=%+v include=%q switching=%v",
+			a.artistSlide.slide, s.Search.Artist.Include, s.Search.Artist.Switching)
 	}
-	tt.Advance(60 * time.Millisecond)
+	if tt.HasText("THE BOOK 3") || !tt.HasText("THE BOOK") {
+		t.Fatalf("expected All shelf unmounted immediately with Albums shelf live, got %q", tt.Texts())
+	}
+	tt.Advance(40 * time.Millisecond)
 	midArtistImg := cloneRGBAForTest(tt.Image())
-	saveOptionalSwitchShot(t, "artist_shelf_60ms", tt)
-	tt.Advance(250 * time.Millisecond)
+	saveOptionalSwitchShot(t, "artist_shelf_40ms", tt)
+	tt.Advance(200 * time.Millisecond)
 	albumsSettled := cloneRGBAForTest(tt.Image())
-	if a.artistCF.leave != nil {
-		t.Fatal("expected artist shelf underlay to unmount after switchCrossfade")
+	if !a.artistSlide.slide.at.IsZero() {
+		t.Fatal("expected artist shelf slide to settle after switchSlideDuration")
 	}
 	if regionDiffPixels(midArtistImg, allSettled, gridRect) == 0 || regionDiffPixels(midArtistImg, albumsSettled, gridRect) == 0 {
-		t.Error("expected artist shelf switch at 60ms to be mid-crossfade")
+		t.Error("expected artist shelf switch at 40ms to be mid-slide")
 	}
 }

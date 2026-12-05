@@ -31,55 +31,50 @@ type artistDownloadConfirm struct {
 	hasAppearsOn bool
 }
 
-type searchSnap struct {
-	term   string
-	focus  string
-	region string
-	result *client.SearchResult
-}
-
-type searchCrossfade struct {
-	gen           int
-	shown         *searchSnap
-	pendingGroup  *searchSnap
-	pendingRegion *searchSnap
-	leave         *searchSnap
-	leaveAt       time.Time
-	active        bool
+type searchSlideState struct {
+	gen              int
+	shownTerm        string
+	shownRegion      string
+	shownResult      *client.SearchResult
+	pendingGroupDir  int
+	pendingGroupTerm string
+	pendingRegionDir int
+	pendingRegion    string
+	pendingRegionRes *client.SearchResult
+	pendingRegionTrm string
+	slide            switchSlide
+	active           bool
 }
 
 type searchCurKey int
 
-type artistShelfSnap struct {
-	artistID string
-	include  string
-	items    []client.SearchHit
-	whole    bool
-}
-
-type artistCrossfade struct {
-	gen        int
-	shown      *artistShelfSnap
-	pending    *artistShelfSnap
-	leave      *artistShelfSnap
-	leaveAt    time.Time
-	switchSent time.Time
-	active     bool
+type artistSlideState struct {
+	gen            int
+	shownArtistID  string
+	shownInclude   string
+	pendingArtist  string
+	pendingInclude string
+	pendingDir     int
+	switchSent     time.Time
+	slide          switchSlide
+	active         bool
 }
 
 type artistCurKey int
 
-func (a *App) beginSearchRegionCrossfade(c *ui.Context) {
+func (a *App) beginSearchRegionSlide(c *ui.Context, dir int) {
 	a.groupsMoved = false
 	a.groupsAt = time.Time{}
-	a.searchCF.pendingGroup = nil
-	if !a.PageMotion || c.Preferences().ReduceMotion || a.searchCF.shown == nil || a.searchCF.shown.result == nil {
-		a.searchCF.pendingRegion = nil
-		a.searchCF.leave = nil
+	a.searchSlide.pendingGroupDir = 0
+	if !a.PageMotion || c.Preferences().ReduceMotion || dir == 0 || a.searchSlide.shownResult == nil {
+		a.searchSlide.pendingRegionDir = 0
+		a.searchSlide.slide.reset()
 		return
 	}
-	snap := *a.searchCF.shown
-	a.searchCF.pendingRegion = &snap
+	a.searchSlide.pendingRegionDir = dir
+	a.searchSlide.pendingRegion = a.searchSlide.shownRegion
+	a.searchSlide.pendingRegionRes = a.searchSlide.shownResult
+	a.searchSlide.pendingRegionTrm = a.searchSlide.shownTerm
 }
 
 // searchText is what the field searches for, and whether it is too long to.
@@ -171,101 +166,70 @@ func (a *App) resultsBody(c *ui.Context, k *Tokens, width float32) {
 	body.Children(func() {
 		switch {
 		case q.Status == store.SearchFailed:
-			a.searchCF.shown = nil
-			a.searchCF.leave = nil
-			a.searchCF.pendingGroup = nil
-			a.searchCF.pendingRegion = nil
+			a.searchSlide = searchSlideState{gen: a.searchSlide.gen}
 			a.regionRow(c, k)
 			searchFailed(c, k, q.Err, s.RetrySearch)
 		case q.Result == nil:
-			a.searchCF.shown = nil
-			a.searchCF.leave = nil
-			a.searchCF.pendingGroup = nil
+			a.searchSlide.shownResult = nil
+			a.searchSlide.pendingGroupDir = 0
+			a.searchSlide.slide.reset()
 			a.groupTabs(c, k)
 			skeletonGroups(c, k, width)
 		case store.NoHits(q.Result):
-			a.searchCF.shown = nil
-			a.searchCF.leave = nil
-			a.searchCF.pendingGroup = nil
-			a.searchCF.pendingRegion = nil
+			a.searchSlide = searchSlideState{gen: a.searchSlide.gen}
 			a.regionRow(c, k)
 			searchMessage(c, k, icSearch, locales.SearchNothingFound(q.Term), "")
 		default:
 			a.groupTabs(c, k)
 			if q.Result == nil {
-				a.searchCF.leave = nil
+				a.searchSlide.slide.reset()
 				skeletonGroups(c, k, width)
 				return
 			}
 			if store.NoHits(q.Result) {
-				a.searchCF.shown = nil
-				a.searchCF.leave = nil
-				a.searchCF.pendingGroup = nil
-				a.searchCF.pendingRegion = nil
+				a.searchSlide = searchSlideState{gen: a.searchSlide.gen}
 				searchMessage(c, k, icSearch, locales.SearchNothingFound(q.Term), "")
 				return
 			}
 			curRegion := s.SearchRegion()
-			if pg := a.searchCF.pendingGroup; pg != nil {
-				if a.PageMotion && !c.Preferences().ReduceMotion && pg.term == q.Term && pg.focus != q.Focus && pg.result != nil {
-					a.searchCF.gen++
-					a.searchCF.leave = pg
-					a.searchCF.leaveAt = c.Now()
+			if dir := a.searchSlide.pendingGroupDir; dir != 0 {
+				if a.searchSlide.pendingGroupTerm == q.Term {
+					a.searchSlide.gen++
+					a.searchSlide.slide.start(c, a.PageMotion, dir)
 					focus = q.Focus
 					a.groupsLast, a.groupsShown = q.Focus, q.Focus
 				}
-				a.searchCF.pendingGroup = nil
+				a.searchSlide.pendingGroupDir = 0
 			}
-			if pr := a.searchCF.pendingRegion; pr != nil {
+			if dir := a.searchSlide.pendingRegionDir; dir != 0 {
 				switch {
-				case pr.term != q.Term:
-					a.searchCF.pendingRegion = nil
-				case !q.Stale && (q.Result != pr.result || curRegion != pr.region):
-					if a.PageMotion && !c.Preferences().ReduceMotion && pr.result != nil {
-						a.searchCF.gen++
-						a.searchCF.leave = pr
-						a.searchCF.leaveAt = c.Now()
-						focus = q.Focus
-						a.groupsLast, a.groupsShown = q.Focus, q.Focus
-					}
-					a.searchCF.pendingRegion = nil
+				case a.searchSlide.pendingRegionTrm != q.Term:
+					a.searchSlide.pendingRegionDir = 0
+				case !q.Stale && (q.Result != a.searchSlide.pendingRegionRes || curRegion != a.searchSlide.pendingRegion):
+					a.searchSlide.gen++
+					a.searchSlide.slide.start(c, a.PageMotion, dir)
+					focus = q.Focus
+					a.groupsLast, a.groupsShown = q.Focus, q.Focus
+					a.searchSlide.pendingRegionDir = 0
 				}
 			}
-			var leaving bool
-			var inAlpha, outAlpha float32
-			if lv := a.searchCF.leave; lv != nil {
-				if lv.term != q.Term || (lv.focus == focus && lv.region == curRegion && lv.result == q.Result) {
-					a.searchCF.leave = nil
-				} else {
-					leaving, inAlpha, outAlpha = a.crossfadeAlphas(c, a.searchCF.leaveAt)
-					if !leaving {
-						a.searchCF.leave = nil
-					}
-				}
+			if a.searchSlide.shownTerm != "" && a.searchSlide.shownTerm != q.Term {
+				a.searchSlide.slide.reset()
 			}
+			sliding, alpha, offsetX := a.searchSlide.slide.eval(c, a.PageMotion)
 			if !q.Stale {
-				a.searchCF.shown = &searchSnap{
-					term:   q.Term,
-					focus:  focus,
-					region: curRegion,
-					result: q.Result,
-				}
+				a.searchSlide.shownTerm = q.Term
+				a.searchSlide.shownRegion = curRegion
+				a.searchSlide.shownResult = q.Result
 			}
 			ui.Box(c.Key("search-results-stage")).Width(width).Children(func() {
-				if leaving {
-					lv := a.searchCF.leave
-					ui.Column(c.Key("search-leave/" + lv.region + "/" + lv.focus)).
-						Absolute().Top(0).Left(0).Right(0).PassThrough().Opacity(outAlpha).Gap(32).Children(func() {
-						a.searchGroupsUnderlay(c, k, lv, width)
-					})
-				}
-				cur := ui.Column(c.Key(searchCurKey(a.searchCF.gen))).Width(width).Gap(32)
-				if leaving {
-					cur.Opacity(inAlpha)
+				cur := ui.Column(c.Key(searchCurKey(a.searchSlide.gen))).Width(width).Gap(32)
+				if sliding {
+					cur.Opacity(alpha).Translate(offsetX, 0)
 				}
 				cur.Children(func() {
-					a.searchCF.active = leaving
-					defer func() { a.searchCF.active = false }()
+					a.searchSlide.active = sliding
+					defer func() { a.searchSlide.active = false }()
 					a.searchGroups(c, k, focus, sel, width)
 				})
 			})
@@ -327,10 +291,10 @@ func (a *App) tabLeaving() bool { return a.PageMotion && a.groupsLast != a.Store
 // groupMotion is the Transition of el, a group of the search or its grid,
 // as an Overview <-> single-group switch goes (switch_motion.go): a group the
 // tab left leaves goes out; one the tab chosen brings comes in; the one both
-// show glides. It is none without page motion or during a crossfade.
+// show glides. It is none without page motion or during a directional slide.
 func (a *App) groupMotion(c *ui.Context, el ui.Element, leaving bool) ui.ElementTransition {
 	switch {
-	case !a.PageMotion || a.renderUnderlay || a.searchCF.active || a.artistCF.active:
+	case !a.PageMotion || a.searchSlide.active || a.artistSlide.active:
 		return ui.ElementTransition{}
 	case leaving:
 		return ui.ElementTransition{Animation: &switchOut, Exit: &fadeOut}
@@ -345,7 +309,7 @@ func (a *App) groupMotion(c *ui.Context, el ui.Element, leaving bool) ui.Element
 // chosen.
 func (a *App) titleMotion(c *ui.Context, el ui.Element) ui.ElementTransition {
 	switch {
-	case !a.PageMotion || a.renderUnderlay || a.searchCF.active || a.artistCF.active:
+	case !a.PageMotion || a.searchSlide.active || a.artistSlide.active:
 		return ui.ElementTransition{}
 	case a.tabLeaving():
 		return ui.ElementTransition{Animation: &switchOut, Exit: &fadeOut}
@@ -362,7 +326,7 @@ func (a *App) titleMotion(c *ui.Context, el ui.Element) ui.ElementTransition {
 func (a *App) hitMotion(c *ui.Context, el ui.Element) ui.ElementTransition {
 	t := ui.ElementTransition{Animation: &groupFade, Position: true, Size: true, Exit: &fadeOut}
 	switch {
-	case !a.PageMotion || a.renderUnderlay || a.searchCF.active || a.artistCF.active:
+	case !a.PageMotion || a.searchSlide.active || a.artistSlide.active:
 		return ui.ElementTransition{}
 	case a.tabLeaving():
 		t.Animation = &switchOut
@@ -420,40 +384,6 @@ func (a *App) searchGroups(c *ui.Context, k *Tokens, focus string, sel *client.S
 	}
 	for i := range n {
 		groupEls[i].Transition(a.groupMotion(c, groupEls[i], groupLeaving[i]))
-	}
-}
-
-// searchGroupsUnderlay renders a previously displayed search result snapshot as
-// a non-interactive crossfade underlay without mutating overview counts,
-// pagination, or hero flight sources.
-func (a *App) searchGroupsUnderlay(c *ui.Context, k *Tokens, lv *searchSnap, width float32) {
-	if lv == nil || lv.result == nil {
-		return
-	}
-	a.renderUnderlay = true
-	defer func() { a.renderUnderlay = false }()
-	for _, g := range store.SearchGroups {
-		hg := store.HitGroup(lv.result, g)
-		alone := lv.focus == g
-		if lv.focus != "" && !alone || lv.focus == "" && (hg == nil || len(hg.Items) == 0) {
-			continue
-		}
-		ui.Column(c.Key(g)).Gap(14).Children(func() {
-			if !alone {
-				n := overviewCount(g, width)
-				a.groupHead(c, k, g)
-				a.groupGrid(c, k, g, hg.Items[:min(n, len(hg.Items))], false, false, nil, width)
-				return
-			}
-			switch {
-			case hg != nil && len(hg.Items) > 0:
-				a.groupGrid(c, k, g, hg.Items, hg.NextOffset == 0, false, nil, width)
-			case hg != nil && hg.NextOffset > 0:
-				skeletonTiles(c, k, width, 5)
-			default:
-				searchMessage(c, k, icSearch, locales.SearchNoGroupForTerm(strings.ToLower(groupTitle(g)), lv.term), "")
-			}
-		})
 	}
 }
 
@@ -542,7 +472,7 @@ func (a *App) groupGrid(c *ui.Context, k *Tokens, g string, hits []client.Search
 
 // focusGroup shows group alone from its top, or the overview for "".
 // Overview <-> single-group switches keep the shared-element glide; switches
-// between two distinct single groups dissolve via the unified crossfade.
+// between two distinct single groups enter via the unified directional slide.
 func (a *App) focusGroup(group string) {
 	prev := a.Store.Search.Focus
 	if prev == group {
@@ -555,20 +485,19 @@ func (a *App) focusGroup(group string) {
 		a.groupsMoved = false
 		a.groupsAt = time.Time{}
 		a.groupsLast, a.groupsShown = group, group
-		a.searchCF.pendingRegion = nil
-		if a.searchCF.shown != nil && a.searchCF.shown.result != nil {
-			snap := *a.searchCF.shown
-			a.searchCF.pendingGroup = &snap
+		a.searchSlide.pendingRegionDir = 0
+		if a.searchSlide.shownResult != nil {
+			a.searchSlide.pendingGroupDir = switchDir(slices.Index(store.SearchGroups, prev), slices.Index(store.SearchGroups, group))
+			a.searchSlide.pendingGroupTerm = a.Store.Search.Term
 		}
 		if st := a.scrolls["home-body"]; st != nil {
 			st.Y = 0
 		}
 		return
 	}
-	a.searchCF.leave = nil
-	a.searchCF.leaveAt = time.Time{}
-	a.searchCF.pendingGroup = nil
-	a.searchCF.pendingRegion = nil
+	a.searchSlide.slide.reset()
+	a.searchSlide.pendingGroupDir = 0
+	a.searchSlide.pendingRegionDir = 0
 	a.groupsMoved = true
 	if st := a.scrolls["home-body"]; st != nil {
 		// Into a tab from near the top, the page glides there as the group
@@ -711,89 +640,64 @@ func (a *App) artistView(c *ui.Context, k *Tokens, ar *store.ArtistPages, sel *c
 			}
 		})
 	})
-	if a.artistCF.shown != nil && a.artistCF.shown.artistID != ar.ID {
-		a.artistCF = artistCrossfade{}
+	if a.artistSlide.shownArtistID != "" && a.artistSlide.shownArtistID != ar.ID {
+		a.artistSlide = artistSlideState{gen: a.artistSlide.gen}
 	}
 	switch ar.Status {
 	case store.SearchFailed:
-		a.artistCF = artistCrossfade{}
+		a.artistSlide = artistSlideState{gen: a.artistSlide.gen}
 		searchFailed(c, k, ar.Err, s.RetryArtist)
 		return
 	case store.SearchLoading:
-		a.artistCF = artistCrossfade{}
+		a.artistSlide = artistSlideState{gen: a.artistSlide.gen}
 		skeletonTiles(c, k, width, 5)
 		return
 	}
 	// Refresh active shelf after artistShelfPills may have switched it on this frame.
 	opts = artistShelfOptions(ar)
 	curInclude = activeArtistInclude(ar, opts)
-	if pr := a.artistCF.pending; pr != nil {
+	if dir := a.artistSlide.pendingDir; dir != 0 {
 		switch {
-		case pr.artistID != ar.ID:
-			a.artistCF.pending = nil
-		case !ar.Switching && curInclude != pr.include:
-			if a.PageMotion && !c.Preferences().ReduceMotion && len(pr.items) > 0 {
-				a.artistCF.gen++
-				a.artistCF.leave = pr
-				a.artistCF.leaveAt = c.Now()
-			}
-			a.artistCF.pending = nil
+		case a.artistSlide.pendingArtist != ar.ID:
+			a.artistSlide.pendingDir = 0
+		case !ar.Switching && curInclude != a.artistSlide.pendingInclude:
+			a.artistSlide.gen++
+			a.artistSlide.slide.start(c, a.PageMotion, dir)
+			a.artistSlide.pendingDir = 0
 		}
 	}
 	if len(ar.Albums.Items) == 0 {
-		a.artistCF.leave = nil
+		a.artistSlide.slide.reset()
 		if ar.Switching {
-			if waited(c, true, a.artistCF.switchSent) {
+			if waited(c, true, a.artistSlide.switchSent) {
 				skeletonTiles(c, k, width, 5)
 			}
 			return
 		}
-		a.artistCF.shown = nil
+		a.artistSlide.shownArtistID = ""
+		a.artistSlide.shownInclude = ""
 		searchMessage(c, k, icLibrary, locales.ArtistNoReleasesIn(locales.ArtistSectionLabel(curInclude, domain.ArtistSectionLabel(curInclude))), "")
 		return
 	}
-	var leaving bool
-	var inAlpha, outAlpha float32
-	if lv := a.artistCF.leave; lv != nil && !ar.Switching {
-		if lv.artistID != ar.ID || lv.include == curInclude {
-			a.artistCF.leave = nil
-		} else {
-			leaving, inAlpha, outAlpha = a.crossfadeAlphas(c, a.artistCF.leaveAt)
-			if !leaving {
-				a.artistCF.leave = nil
-			}
-		}
-	} else if !a.PageMotion || c.Preferences().ReduceMotion {
-		a.artistCF.leave = nil
+	if ar.Switching {
+		a.artistSlide.slide.reset()
 	}
+	sliding, alpha, offsetX := a.artistSlide.slide.eval(c, a.PageMotion)
 	if !ar.Switching {
-		a.artistCF.shown = &artistShelfSnap{
-			artistID: ar.ID,
-			include:  curInclude,
-			items:    ar.Albums.Items,
-			whole:    ar.Albums.NextOffset == 0,
-		}
+		a.artistSlide.shownArtistID = ar.ID
+		a.artistSlide.shownInclude = curInclude
 	}
 	ui.Box(c.Key("artist-shelf-stage")).Width(width).Children(func() {
-		if leaving {
-			lv := a.artistCF.leave
-			ui.Column(c.Key("artist-leave/" + lv.include)).
-				Absolute().Top(0).Left(0).Right(0).PassThrough().Opacity(outAlpha).Gap(14).Children(func() {
-				a.renderUnderlay = true
-				defer func() { a.renderUnderlay = false }()
-				a.tileGrid(c, k, "album", lv.items, lv.whole, nil, width)
-			})
-		}
-		gridWrap := ui.Column(c.Key(artistCurKey(a.artistCF.gen))).Gap(14).Width(width)
+		gridWrap := ui.Column(c.Key(artistCurKey(a.artistSlide.gen))).Gap(14).Width(width)
 		switch {
-		case leaving:
-			gridWrap.Opacity(inAlpha)
-		case ar.Switching && waited(c, true, a.artistCF.switchSent):
+		case sliding:
+			gridWrap.Opacity(alpha).Translate(offsetX, 0)
+		case ar.Switching && waited(c, true, a.artistSlide.switchSent):
 			gridWrap.Opacity(0.5)
 		}
 		gridWrap.Children(func() {
-			a.artistCF.active = leaving
-			defer func() { a.artistCF.active = false }()
+			a.artistSlide.active = sliding
+			defer func() { a.artistSlide.active = false }()
 			a.tileGrid(c, k, "album", ar.Albums.Items, ar.Albums.NextOffset == 0, sel, width)
 			morePage(c, k, "artist", ar.Albums.NextOffset > 0, ar.More, s.MoreArtist)
 		})
@@ -814,14 +718,15 @@ func (a *App) artistShelfPills(c *ui.Context, k *Tokens, opts []artistShelfOptio
 	segmented(c, k, "artist-shelf", &selIdx, labels, nil)
 	if selIdx != prev && selIdx >= 0 && selIdx < len(opts) && s.Search.Artist.ID != "" {
 		a.searchSel = ""
-		if a.PageMotion && !c.Preferences().ReduceMotion && a.artistCF.shown != nil && len(a.artistCF.shown.items) > 0 {
-			snap := *a.artistCF.shown
-			a.artistCF.pending = &snap
+		if dir := switchDir(prev, selIdx); a.PageMotion && !c.Preferences().ReduceMotion && dir != 0 && a.artistSlide.shownArtistID == s.Search.Artist.ID {
+			a.artistSlide.pendingArtist = a.artistSlide.shownArtistID
+			a.artistSlide.pendingInclude = a.artistSlide.shownInclude
+			a.artistSlide.pendingDir = dir
 		} else {
-			a.artistCF.pending = nil
-			a.artistCF.leave = nil
+			a.artistSlide.pendingDir = 0
+			a.artistSlide.slide.reset()
 		}
-		a.artistCF.switchSent = c.Now()
+		a.artistSlide.switchSent = c.Now()
 		s.SelectArtistInclude(opts[selIdx].id)
 	}
 }

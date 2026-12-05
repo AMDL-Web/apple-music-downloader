@@ -34,18 +34,15 @@ func (a *App) appleSyncBar(c *ui.Context, k *Tokens, compact bool) {
 // libraryPadX is the room either side of the Library's lists.
 const libraryPadX = 18
 
-// beginAppleCrossfade snapshots the currently displayed list as a live
-// underlay before switching to another kind or account.
-func (a *App) beginAppleCrossfade(c *ui.Context) {
+// beginAppleSlide starts a single-layer directional micro-slide when switching
+// between Apple Library kinds or accounts.
+func (a *App) beginAppleSlide(c *ui.Context, dir int) {
 	f := &a.lib
-	if !a.PageMotion || c.Preferences().ReduceMotion || f.lastState != "list" || len(f.shownItems) == 0 {
-		f.leaveItems = nil
+	if f.lastState == "" || f.lastState == "reading" {
+		f.slide.reset()
 		return
 	}
-	f.leaveAccount = f.shownAccount
-	f.leaveKind = f.shownKind
-	f.leaveItems = f.shownItems
-	f.leaveAt = c.Now()
+	f.slide.start(c, a.PageMotion, dir)
 }
 
 // appleList is the Apple library's list of the chosen kind: albums and
@@ -61,7 +58,7 @@ func (a *App) appleList(c *ui.Context, k *Tokens) {
 		prev := f.apple
 		segmented(c, k, "apple", &f.apple, []string{locales.SearchGroupAlbums(), locales.SearchGroupSongs(), locales.SearchGroupPlaylists()}, nil)
 		if f.apple != prev {
-			a.beginAppleCrossfade(c)
+			a.beginAppleSlide(c, switchDir(prev, f.apple))
 			f.filter = ""
 			s.SetAppleKind(store.AppleKinds[f.apple])
 		}
@@ -96,48 +93,18 @@ func (a *App) appleList(c *ui.Context, k *Tokens) {
 		f.fadeInAt = c.Now()
 	}
 	f.lastState = state
-	if state == "list" {
-		f.shownAccount = l.AppleAccount
-		f.shownKind = l.AppleKind
-		f.shownItems = items
-	} else {
-		f.shownItems = nil
-		f.leaveItems = nil
+	if state == "reading" {
+		f.slide.reset()
 	}
 
-	// Keep the previous tab mounted as a live PassThrough underlay during
-	// cached tab/account switches instead of using Transition.Exit: MyGo's
-	// exit ghost strips ui.List's virtual layout and snaps scrolled lists
-	// back to Y=0, while switchCrossfade's overlapping curves keep combined
-	// coverage near 100% so dense cover grids dissolve without a blank flash.
-	var leaving bool
-	var inAlpha, outAlpha float32
-	if state == "list" && len(f.leaveItems) > 0 && (f.leaveAccount != l.AppleAccount || f.leaveKind != l.AppleKind) {
-		leaving, inAlpha, outAlpha = a.crossfadeAlphas(c, f.leaveAt)
-		if !leaving {
-			f.leaveItems = nil
-		}
-	} else if !a.PageMotion || c.Preferences().ReduceMotion {
-		f.leaveItems = nil
-	}
+	sliding, alpha, offsetX := f.slide.eval(c, a.PageMotion)
 
-	ui.Box(c.Key("apple-stage")).Grow(1).MinHeight(0).Children(func() {
-		if leaving {
-			ui.Column(c.Key("leave/" + f.leaveKind + "/" + f.leaveAccount)).
-				Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().Opacity(outAlpha).Children(func() {
-				if f.leaveKind == "songs" {
-					a.appleSongsFor(c, k, f.leaveAccount, f.leaveItems, true)
-					return
-				}
-				a.appleGridFor(c, k, f.leaveAccount, f.leaveKind, f.leaveItems, true)
-			})
-		}
-
+	ui.Box(c.Key("apple-stage")).Grow(1).MinHeight(0).Clip().Children(func() {
 		shown := ui.Column(c.Key(l.AppleKind + "/" + l.AppleAccount + "/" + state)).
 			Absolute().Top(0).Left(0).Right(0).Bottom(0)
 		switch {
-		case leaving:
-			shown.Opacity(inAlpha)
+		case sliding:
+			shown.Opacity(alpha).Translate(offsetX, 0)
 		case a.PageMotion:
 			// Only an initial async load ("reading" -> "list") fades in.
 			t := ui.ElementTransition{Animation: &groupFade, Colors: true}
@@ -156,10 +123,10 @@ func (a *App) appleList(c *ui.Context, k *Tokens) {
 				searchMessage(c, k, icSearch, locales.LibraryNoMatches(strings.TrimSpace(f.filter)), "")
 			case "list":
 				if l.AppleKind == "songs" {
-					a.appleSongsFor(c, k, l.AppleAccount, items, false)
+					a.appleSongsFor(c, k, l.AppleAccount, items)
 					return
 				}
-				a.appleGridFor(c, k, l.AppleAccount, l.AppleKind, items, false)
+				a.appleGridFor(c, k, l.AppleAccount, l.AppleKind, items)
 			}
 		})
 	})
@@ -247,9 +214,8 @@ func (a *App) appleListState(account, kind string) *ui.ListState {
 }
 
 // appleSongsFor is the Apple library's songs for acct, a row each, built as
-// they show. When leaving is true, the list renders as a non-interactive
-// crossfade underlay without registering flight viewport bounds.
-func (a *App) appleSongsFor(c *ui.Context, k *Tokens, acct string, items []domain.AppleLibraryItem, leaving bool) {
+// they show.
+func (a *App) appleSongsFor(c *ui.Context, k *Tokens, acct string, items []domain.AppleLibraryItem) {
 	key := appleListKey(acct, "songs")
 	ui.Box(c.Key("apple-area-" + key)).Grow(1).MinHeight(0).Children(func() {
 		st := a.scrollState(c, "apple-"+key)
@@ -264,9 +230,7 @@ func (a *App) appleSongsFor(c *ui.Context, k *Tokens, acct string, items []domai
 			a.appleRow(c, k, items[i])
 		}).Absolute().Top(0).Left(0).Right(0).Bottom(0).TrackScroll(st)
 		a.fadeEdges(list, st)
-		if !leaving {
-			a.noteView(list)
-		}
+		a.noteView(list)
 	})
 }
 
@@ -276,9 +240,8 @@ const appleGridGapY = 24
 
 // appleGridFor lays the Apple library's albums or playlists for acct and kind
 // out as home's tiles, rows filling the page. The list builds only the rows in
-// view. When leaving is true, it renders as a PassThrough crossfade underlay
-// without registering hero flight sources or viewport bounds.
-func (a *App) appleGridFor(c *ui.Context, k *Tokens, acct, kind string, items []domain.AppleLibraryItem, leaving bool) {
+// view.
+func (a *App) appleGridFor(c *ui.Context, k *Tokens, acct, kind string, items []domain.AppleLibraryItem) {
 	key := appleListKey(acct, kind)
 	width := a.pageWidth(c) - 2*libraryPadX
 	cols, size := tileColumns(width), tileSize(width, 0)
@@ -295,14 +258,12 @@ func (a *App) appleGridFor(c *ui.Context, k *Tokens, acct, kind string, items []
 		list := ui.List(c.Key("apple-"+key), ls, rows, func(r int) {
 			ui.Row(c).Padding(0, libraryPadX, appleGridGapY, libraryPadX).Gap(tileGap).AlignItems(ui.Start).Children(func() {
 				for _, it := range items[r*cols : min(len(items), (r+1)*cols)] {
-					a.appleTile(c, k, kind, it, size, leaving)
+					a.appleTile(c, k, kind, it, size)
 				}
 			})
 		}).Absolute().Top(0).Left(0).Right(0).Bottom(0).TrackScroll(st)
 		a.fadeEdges(list, st)
-		if !leaving {
-			a.noteView(list)
-		}
+		a.noteView(list)
 	})
 }
 
@@ -316,7 +277,7 @@ func appleLibraryOnly(kind string, it domain.AppleLibraryItem) bool {
 // cover large, which opens an album's page or a library-only playlist's
 // tracks, its title on up to two lines, its artist or curator, and its one
 // control in the cover's corner (appleControl).
-func (a *App) appleTile(c *ui.Context, k *Tokens, kind string, it domain.AppleLibraryItem, size float32, leaving bool) {
+func (a *App) appleTile(c *ui.Context, k *Tokens, kind string, it domain.AppleLibraryItem, size float32) {
 	name, sub := it.Name, it.ArtistName
 	if kind == "albums" {
 		var ak string
@@ -332,29 +293,25 @@ func (a *App) appleTile(c *ui.Context, k *Tokens, kind string, it domain.AppleLi
 	}
 	ui.Column(c.Key(it.ID)).Width(size).Gap(10).Children(func() {
 		art := ui.Box(c.Key("art")).Size(size, size)
-		hover := !leaving && art.Hovered()
+		hover := art.Hovered()
 		art.Children(func() {
 			open := tileOpen(c, size, radiusCover, name)
 			from := a.appleFrom(kind, it)
-			if !leaving {
-				if act := a.appleOpen(kind, it); act != nil {
-					if open.Clicked() {
-						// The page grows out of this cover (flight_grow.go); a
-						// playlist's tracks open in place and fly nothing.
-						a.openingFrom(from)
-						act()
-					}
-					open.Cursor(ui.CursorPointer)
+			if act := a.appleOpen(kind, it); act != nil {
+				if open.Clicked() {
+					// The page grows out of this cover (flight_grow.go); a
+					// playlist's tracks open in place and fly nothing.
+					a.openingFrom(from)
+					act()
 				}
+				open.Cursor(ui.CursorPointer)
 			}
 			open.Children(func() {
 				cover := widgets.Cover{Image: a.Art.Get(it.ArtworkURL, int(2*size)), Placeholder: k.Track, Size: size, Radius: radiusCover, Color: 1}.Show(c)
 				if !k.Dark {
 					cover.Border(1, k.Line)
 				}
-				if !leaving {
-					a.flySource(cover, from, partCover, "", radiusCover)
-				}
+				a.flySource(cover, from, partCover, "", radiusCover)
 				if it.ArtworkURL == "" {
 					ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().PassThrough().Children(func() {
 						ui.Icon(c, icNote).FontSize(size / 4).TextColor(k.Faint)
@@ -533,7 +490,7 @@ func (a *App) appleAccounts(c *ui.Context, k *Tokens) {
 	prev := sel
 	segmentedTips(c, k, "apple-account", &sel, labels, labels, nil, names)
 	if sel != prev {
-		a.beginAppleCrossfade(c)
+		a.beginAppleSlide(c, switchDir(prev, sel))
 		a.Store.SetAppleAccount(on[sel].AccountID)
 	}
 }
