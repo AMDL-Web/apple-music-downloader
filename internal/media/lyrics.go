@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 
+	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/domain"
 	"amdl/internal/wrapper"
@@ -69,18 +70,52 @@ func fetchLyricsDocument(ctx context.Context, media mediaBackend, songID string,
 	return doc, err
 }
 
+func skippedLyricsStatus(hasLyrics bool) domain.LyricsStatus {
+	if hasLyrics {
+		return domain.LyricsDisabled
+	}
+	return domain.LyricsNone
+}
+
+// fetchLyricsAsync fetches and converts lyrics without touching trackRun's
+// mutable state, for concurrent background enrichment.
+func fetchLyricsAsync(ctx context.Context, media mediaBackend, cfg config.Config, song applemusic.Song, maxAttempts int) lyricsResult {
+	dlCfg := cfg.Download
+	if !(dlCfg.EmbedLyrics || len(dlCfg.LyricsFiles) > 0) || !song.HasLyrics {
+		return lyricsResult{status: skippedLyricsStatus(song.HasLyrics)}
+	}
+	var failures []retryFailure
+	doc, attempts, err := retryValue(ctx, maxAttempts, retryBackoff, func(_ int) (string, error) {
+		return fetchLyricsDocument(ctx, media, song.ID, cfg, song.PlainLyricsOnly)
+	}, func(failure retryFailure) {
+		failures = append(failures, failure)
+	})
+	if err != nil {
+		return lyricsResult{status: domain.LyricsFailed, attempts: attempts, failures: failures, err: err}
+	}
+	lrc, convertErr := lyricsLRC(doc, dlCfg.LyricsTiming == "word", dlCfg.LyricsExtras)
+	if convertErr != nil {
+		return lyricsResult{status: domain.LyricsFailed, attempts: attempts, failures: failures, err: convertErr}
+	}
+	if lrc == "" {
+		return lyricsResult{status: domain.LyricsFailed, attempts: attempts, failures: failures}
+	}
+	return lyricsResult{
+		lyrics:   trackLyrics{lrc: lrc, ttml: ttmlSidecar(doc)},
+		status:   domain.LyricsFetched,
+		attempts: attempts,
+		failures: failures,
+	}
+}
+
 // fetchLyrics fetches and converts the lyrics and records lyrics_status. A
 // failure only drops the lyrics; the error it returns is the job's
-// cancellation.
+// cancellation. Used directly by synchronous lyrics-only refresh runs.
 func (r *trackRun) fetchLyrics(ctx context.Context) error {
 	d, item := r.d, &r.item
 	cfg := d.cfg.Download
 	if !(cfg.EmbedLyrics || len(cfg.LyricsFiles) > 0) || !r.song.HasLyrics {
-		if r.song.HasLyrics {
-			item.LyricsStatus = domain.LyricsDisabled
-		} else {
-			item.LyricsStatus = domain.LyricsNone
-		}
+		item.LyricsStatus = skippedLyricsStatus(r.song.HasLyrics)
 		_ = r.reporter.UpdateItem(ctx, item)
 		return nil
 	}

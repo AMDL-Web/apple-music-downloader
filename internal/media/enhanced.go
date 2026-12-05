@@ -285,7 +285,7 @@ func (p *keyPrefetch) end() {
 // fetched media one fragment at a time straight into ffmpeg, then verifies,
 // tags and commits the result (finalizeTrackOutput). The encrypted input is
 // the fetch phase's checkpoint in temp_dir.
-func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, item *domain.JobItem, song applemusic.Song, codec string, lyrics trackLyrics, cover []byte, outPath string, selected selectedDownloadMedia, keys *keyPrefetch, reporter jobs.Reporter, set publishStage, timings *trackTimings) error {
+func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, item *domain.JobItem, song applemusic.Song, codec string, awaitEnrich enrichAwait, outPath string, selected selectedDownloadMedia, keys *keyPrefetch, reporter jobs.Reporter, set publishStage, timings *trackTimings) error {
 	backend := d.backend()
 	input, inputSize, closeInput, err := selected.open()
 	if err != nil {
@@ -357,8 +357,8 @@ func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, 
 
 	return d.finalizeTrackOutput(ctx, backend, trackOutput{
 		job: job, item: item, reporter: reporter, song: song, codec: codec,
-		quality: qualityLabel(selected.info),
-		lyrics:  lyrics, cover: cover, staged: staged, outPath: outPath,
+		quality:     qualityLabel(selected.info),
+		awaitEnrich: awaitEnrich, staged: staged, outPath: outPath,
 		labels: enhancedOutputLabels, allowALACRepair: codec == "alac",
 		timings: timings,
 	}, set)

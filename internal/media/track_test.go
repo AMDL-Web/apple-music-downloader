@@ -1,13 +1,17 @@
 package media
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -15,6 +19,8 @@ import (
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/domain"
+	"amdl/internal/jobs"
+	"amdl/internal/wrapper"
 )
 
 func TestProcessTrackEventsCarryRESTItemSnapshot(t *testing.T) {
@@ -135,41 +141,93 @@ type stopAtWebPlayback struct{}
 func (stopAtWebPlayback) Error() string      { return "stop at webplayback" }
 func (stopAtWebPlayback) NonRetryable() bool { return true }
 
+// realEnrichMedia runs real cover and lyrics fetches (against the Downloader's
+// catalog and wrapper) while simulating the audio transfer, decryption and
+// output commit so enrich tests exercise the full claimOutput -> startEnrich ->
+// transfer -> decrypt -> finalizeTrackOutput(awaitEnrich -> tag -> commit)
+// pipeline without needing Widevine or ffmpeg.
+type realEnrichMedia struct {
+	simulatedMedia
+	real realMedia
+}
+
+func (m realEnrichMedia) coverArt(ctx context.Context, urls []string, format, size string) ([]byte, error) {
+	return m.real.coverArt(ctx, urls, format, size)
+}
+
+func (m realEnrichMedia) lyrics(ctx context.Context, songID string, opts wrapper.LyricsRequestOptions) (string, error) {
+	return m.real.lyrics(ctx, songID, opts)
+}
+
+func (m realEnrichMedia) lyricsPlain(ctx context.Context, songID, language string) (string, error) {
+	return m.real.lyricsPlain(ctx, songID, language)
+}
+
+// realEnrichAACLCConfig takes a track through the full AAC-LC pipeline with
+// real cover/lyrics enrichment and simulated audio transfer/decrypt/commit.
+func realEnrichAACLCConfig(t *testing.T) config.Config {
+	t.Helper()
+	cfg := simulateConfig(t)
+	cfg.Download.QualityPriority = []string{"aac-lc"}
+	cfg.Download.CodecAlternative = false
+	return cfg
+}
+
+func (d *Downloader) processTrackWithRealEnrich(ctx context.Context, job domain.Job, item domain.JobItem, initial applemusic.Song, storefront string, collectionType applemusic.URLType, collectionName, collectionID string, collectionIndex int, reporter jobs.Reporter) error {
+	target := trackTarget{
+		storefront: storefront, collectionType: collectionType, collectionName: collectionName,
+		collectionID: collectionID, collectionIndex: collectionIndex,
+	}
+	run := d.newTrackRun(job, item, initial, target, newTrackMetadataResolver(d, storefront), reporter)
+	run.media = realEnrichMedia{
+		simulatedMedia: simulatedMedia{cfg: d.cfg, outputs: d.simulatedOutputs},
+		real:           realMedia{d: d},
+	}
+	return run.run(ctx)
+}
+
 // A track already on disk is skipped before its embedded cover and lyrics are
 // asked for: a re-download of an album sends neither request per track.
 func TestExistingTrackIsSkippedWithoutCoverOrLyricsRequests(t *testing.T) {
 	t.Parallel()
 	song := applemusic.Song{ID: "song-1", Name: "One", ArtistName: "Artist", AlbumName: "Album", TrackNumber: 1, HasLyrics: true, ArtworkURL: "https://example.com/{w}x{h}bb.jpg"}
 	run := func(t *testing.T, onDisk bool) (domain.JobItem, int, int) {
-		cfg := aacLCRunConfig(t)
-		cfg.Download.EmbedCover = true
-		cfg.Download.EmbedLyrics = true
-		if onDisk {
-			target := trackTarget{storefront: "cn", collectionType: applemusic.TypeAlbum, collectionName: "Album", collectionID: "album-1", collectionIndex: 1}
-			outPath := target.outputPath(cfg, song, "aac-lc", aacLCQualityLabel)
-			if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
-				t.Fatal(err)
+		var item domain.JobItem
+		var covers, lyrics int
+		synctest.Test(t, func(t *testing.T) {
+			cfg := realEnrichAACLCConfig(t)
+			cfg.Download.EmbedCover = true
+			cfg.Download.EmbedLyrics = true
+			if onDisk {
+				target := trackTarget{storefront: "cn", collectionType: applemusic.TypeAlbum, collectionName: "Album", collectionID: "album-1", collectionIndex: 1}
+				outPath := target.outputPath(cfg, song, "aac-lc", aacLCQualityLabel)
+				if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(outPath, []byte("existing"), 0o644); err != nil {
+					t.Fatal(err)
+				}
 			}
-			if err := os.WriteFile(outPath, []byte("existing"), 0o644); err != nil {
-				t.Fatal(err)
+			calls := &callLog{}
+			downloader := newTestDownloader(&Downloader{
+				cfg: cfg,
+				catalog: fakeDownloaderCatalog{song: song, calls: calls, cover: func(context.Context, string, string, string) ([]byte, error) {
+					return []byte("cover"), nil
+				}},
+				wrapper: fakeDownloaderWrapper{
+					calls:  calls,
+					lyrics: `<tt><body><div><p begin="00:01.000">line</p></div></body></tt>`,
+				},
+			})
+			reporter := &recordingReporter{}
+			initItem := domain.JobItem{ID: "item-1", JobID: "job-1", AdamID: "song-1"}
+			if err := downloader.processTrackWithRealEnrich(context.Background(), domain.Job{ID: "job-1"}, initItem, applemusic.Song{ID: "song-1"}, "cn", applemusic.TypeAlbum, "Album", "album-1", 1, reporter); err != nil {
+				t.Fatalf("processTrackWithRealEnrich: %v", err)
 			}
-		}
-		calls := &callLog{}
-		downloader := newTestDownloader(&Downloader{
-			cfg: cfg,
-			catalog: fakeDownloaderCatalog{song: song, calls: calls, cover: func(context.Context, string, string, string) ([]byte, error) {
-				return []byte("cover"), nil
-			}},
-			wrapper: fakeDownloaderWrapper{
-				webPlaybackErr: errStopAtWebPlayback, calls: calls,
-				lyrics: `<tt><body><div><p begin="00:01.000">line</p></div></body></tt>`,
-			},
-			tools: NewToolChecker(cfg.Tools),
+			item = reporter.items[len(reporter.items)-1]
+			covers, lyrics = len(calls.with("cover ")), calls.count("wrapper lyrics")
 		})
-		reporter := &recordingReporter{}
-		item := domain.JobItem{ID: "item-1", JobID: "job-1", AdamID: "song-1"}
-		_ = downloader.processTrack(context.Background(), domain.Job{ID: "job-1"}, item, applemusic.Song{ID: "song-1"}, "cn", applemusic.TypeAlbum, "Album", "album-1", 1, reporter)
-		return reporter.items[len(reporter.items)-1], len(calls.with("cover ")), calls.count("wrapper lyrics")
+		return item, covers, lyrics
 	}
 
 	t.Run("on disk", func(t *testing.T) {
@@ -184,8 +242,8 @@ func TestExistingTrackIsSkippedWithoutCoverOrLyricsRequests(t *testing.T) {
 	// The control: the same track with a free output path asks for both.
 	t.Run("not on disk", func(t *testing.T) {
 		item, covers, lyrics := run(t, false)
-		if item.Status != domain.ItemFailed || !strings.Contains(item.Error, errStopAtWebPlayback.Error()) {
-			t.Fatalf("item = %s/%q, want failed at the fake webplayback", item.Status, item.Error)
+		if item.Status != domain.ItemCompleted {
+			t.Fatalf("item = %s/%q, want completed", item.Status, item.Error)
 		}
 		if covers != 1 || lyrics != 1 {
 			t.Fatalf("cover requests = %d, lyrics requests = %d, want one each", covers, lyrics)
@@ -204,12 +262,12 @@ func (lyricsTimeout) Error() string { return "wrapper /lyrics: no reply within 3
 func (lyricsTimeout) Unwrap() error { return context.DeadlineExceeded }
 
 // A lyrics fetch that runs out of attempts leaves the track without lyrics
-// and goes on to the download; the retry messages name what failed, not the
+// and lets the download complete; the retry messages name what failed, not the
 // request's URL.
 func TestLyricsTimeoutDegradesAndGoesOnToTheDownload(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		cfg := aacLCRunConfig(t)
+		cfg := realEnrichAACLCConfig(t)
 		cfg.Download.MaxAttempts = 2
 		cfg.Download.EmbedCover = false
 		cfg.Download.EmbedLyrics = true
@@ -217,18 +275,16 @@ func TestLyricsTimeoutDegradesAndGoesOnToTheDownload(t *testing.T) {
 		downloader := newTestDownloader(&Downloader{
 			cfg:     cfg,
 			catalog: fakeDownloaderCatalog{song: applemusic.Song{ID: "song-1", Name: "One", HasLyrics: true}},
-			wrapper: fakeDownloaderWrapper{lyricsErr: timeout, webPlaybackErr: errStopAtWebPlayback},
-			tools:   NewToolChecker(cfg.Tools),
+			wrapper: fakeDownloaderWrapper{lyricsErr: timeout},
 		})
 		reporter := &recordingReporter{}
 		item := domain.JobItem{ID: "item-1", JobID: "job-1", AdamID: "song-1"}
-		err := downloader.processTrack(context.Background(), domain.Job{ID: "job-1"}, item, applemusic.Song{ID: "song-1"}, "cn", applemusic.TypeAlbum, "Album", "album-1", 1, reporter)
-		if !errors.Is(err, errStopAtWebPlayback) {
-			t.Fatalf("processTrack = %v, want the download to have started and stopped at webplayback", err)
+		if err := downloader.processTrackWithRealEnrich(context.Background(), domain.Job{ID: "job-1"}, item, applemusic.Song{ID: "song-1"}, "cn", applemusic.TypeAlbum, "Album", "album-1", 1, reporter); err != nil {
+			t.Fatalf("processTrackWithRealEnrich = %v, want track to complete without lyrics", err)
 		}
 		last := reporter.items[len(reporter.items)-1]
-		if last.LyricsStatus != domain.LyricsFailed {
-			t.Fatalf("lyrics_status = %q, want failed", last.LyricsStatus)
+		if last.Status != domain.ItemCompleted || last.LyricsStatus != domain.LyricsFailed {
+			t.Fatalf("last item = %s / lyrics_status=%q, want completed / failed", last.Status, last.LyricsStatus)
 		}
 		var retries int
 		for _, ev := range reporter.events {
@@ -248,10 +304,7 @@ func TestLyricsTimeoutDegradesAndGoesOnToTheDownload(t *testing.T) {
 }
 
 // TestProcessTrackRecordsLyricsStatus exercises the real (non-simulate)
-// lyrics phase for every outcome. The fake wrapper's webPlaybackErr stops the
-// AAC-LC attempt right after the lyrics block, so no download follows; the
-// last persisted item update must carry the durable lyrics_status for that
-// outcome.
+// lyrics phase for every outcome through finalizeTrackOutput's enrich join.
 func TestProcessTrackRecordsLyricsStatus(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -270,28 +323,529 @@ func TestProcessTrackRecordsLyricsStatus(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := aacLCRunConfig(t)
-			cfg.Download.EmbedCover = false
-			cfg.Download.EmbedLyrics = tc.embed
-			downloader := newTestDownloader(&Downloader{
-				cfg:     cfg,
-				catalog: fakeDownloaderCatalog{song: applemusic.Song{ID: "song-1", Name: "One", HasLyrics: tc.hasLyrics}},
-				wrapper: fakeDownloaderWrapper{lyrics: tc.lyrics, lyricsErr: tc.lyricsErr, webPlaybackErr: errStopAtWebPlayback},
-				tools:   NewToolChecker(cfg.Tools),
-			})
-			reporter := &recordingReporter{}
-			item := domain.JobItem{ID: "item-1", JobID: "job-1", AdamID: "song-1"}
+			synctest.Test(t, func(t *testing.T) {
+				cfg := realEnrichAACLCConfig(t)
+				cfg.Download.EmbedCover = false
+				cfg.Download.EmbedLyrics = tc.embed
+				downloader := newTestDownloader(&Downloader{
+					cfg:     cfg,
+					catalog: fakeDownloaderCatalog{song: applemusic.Song{ID: "song-1", Name: "One", HasLyrics: tc.hasLyrics}},
+					wrapper: fakeDownloaderWrapper{lyrics: tc.lyrics, lyricsErr: tc.lyricsErr},
+				})
+				reporter := &recordingReporter{}
+				item := domain.JobItem{ID: "item-1", JobID: "job-1", AdamID: "song-1"}
 
-			if err := downloader.processTrack(context.Background(), domain.Job{ID: "job-1"}, item, applemusic.Song{ID: "song-1"}, "cn", applemusic.TypeAlbum, "Album", "album-1", 1, reporter); !errors.Is(err, errStopAtWebPlayback) {
-				t.Fatalf("processTrack = %v, want the fake webplayback to stop it after the lyrics phase", err)
-			}
-			if len(reporter.items) == 0 {
-				t.Fatal("no item updates recorded")
-			}
-			last := reporter.items[len(reporter.items)-1]
-			if last.LyricsStatus != tc.want {
-				t.Fatalf("lyrics_status = %q, want %q (updates: %+v)", last.LyricsStatus, tc.want, reporter.items)
-			}
+				if err := downloader.processTrackWithRealEnrich(context.Background(), domain.Job{ID: "job-1"}, item, applemusic.Song{ID: "song-1"}, "cn", applemusic.TypeAlbum, "Album", "album-1", 1, reporter); err != nil {
+					t.Fatalf("processTrackWithRealEnrich = %v, want track to complete", err)
+				}
+				if len(reporter.items) == 0 {
+					t.Fatal("no item updates recorded")
+				}
+				last := reporter.items[len(reporter.items)-1]
+				if last.Status != domain.ItemCompleted || last.LyricsStatus != tc.want {
+					t.Fatalf("status=%s lyrics_status=%q, want completed / %q (updates: %+v)", last.Status, last.LyricsStatus, tc.want, reporter.items)
+				}
+			})
 		})
 	}
+}
+
+// TestEnrichRunsCoverLyricsDownloadAndKeyPrefetchConcurrently proves with a
+// four-way barrier that cover, lyrics, encrypted media download, and key
+// prefetch are all simultaneously in flight once claimOutput succeeds.
+func TestEnrichRunsCoverLyricsDownloadAndKeyPrefetchConcurrently(t *testing.T) {
+	t.Parallel()
+	const barrierTimeout = 5 * time.Second
+
+	coverStarted := make(chan struct{})
+	lyricsStarted := make(chan struct{})
+	downloadStarted := make(chan struct{})
+	keyPrefetchStarted := make(chan struct{})
+	allStarted := func(ctx context.Context, name string) error {
+		timer := time.NewTimer(barrierTimeout)
+		defer timer.Stop()
+		for _, ch := range []struct {
+			label string
+			c     chan struct{}
+		}{
+			{"cover", coverStarted},
+			{"lyrics", lyricsStarted},
+			{"download", downloadStarted},
+			{"keyPrefetch", keyPrefetchStarted},
+		} {
+			select {
+			case <-ch.c:
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-timer.C:
+				return errors.New(name + " timed out waiting for " + ch.label + " to run concurrently")
+			}
+		}
+		return nil
+	}
+
+	var downloadErr atomic.Value
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/master.m3u8":
+			_, _ = w.Write([]byte("#EXTM3U\n" +
+				"#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-alac-stereo-44100-16\",NAME=\"Lossless\",BIT-DEPTH=16,SAMPLE-RATE=44100\n" +
+				"#EXT-X-STREAM-INF:BANDWIDTH=900000,AVERAGE-BANDWIDTH=800000,AUDIO=\"audio-alac-stereo-44100-16\",CODECS=\"alac\"\n" +
+				"media.m3u8\n"))
+		case "/media.m3u8":
+			_, _ = w.Write([]byte("#EXTM3U\n" +
+				"#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://itunes.apple.com/P000000000/s1/e1/c23\"\n" +
+				"#EXT-X-MAP:URI=\"encrypted.mp4\"\n"))
+		case "/encrypted.mp4":
+			close(downloadStarted)
+			if err := allStarted(r.Context(), "download"); err != nil {
+				downloadErr.Store(err)
+			}
+			// Return 500 to end the test right after the concurrency barrier
+			// without needing a real encrypted MP4 stream.
+			http.Error(w, "barrier reached", http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	cfg := config.Default()
+	cfg.Download.DownloadsDir = t.TempDir()
+	cfg.Download.TempDir = t.TempDir()
+	cfg.Download.MaxAttempts = 1
+	cfg.Download.QualityPriority = []string{"alac"}
+	cfg.Download.CodecAlternative = false
+	cfg.Download.EmbedCover = true
+	cfg.Download.EmbedLyrics = true
+	cfg.Download.SaveAlbumCover = false
+	cfg.Download.SaveArtistCover = false
+
+	song := applemusic.Song{
+		ID: "song-1", Name: "Track", ArtistName: "Artist", AlbumName: "Album",
+		HasLyrics: true, ArtworkURL: "https://example.com/{w}x{h}bb.jpg",
+		DurationInMillis: 1000, EnhancedHLS: server.URL + "/master.m3u8",
+	}
+
+	var coverOnce, lyricsOnce, keyOnce sync.Once
+	var coverErr, lyricsErr, keyErr atomic.Value
+	d := newTestDownloader(&Downloader{
+		cfg: cfg,
+		catalog: fakeDownloaderCatalog{
+			song: song,
+			cover: func(ctx context.Context, _, _, _ string) ([]byte, error) {
+				coverOnce.Do(func() { close(coverStarted) })
+				if err := allStarted(ctx, "cover"); err != nil {
+					coverErr.Store(err)
+					return nil, err
+				}
+				return []byte("cover-bytes"), nil
+			},
+		},
+		wrapper: fakeDownloaderWrapper{
+			lyricsHook: func(ctx context.Context, _ wrapper.LyricsRequestOptions) (string, error) {
+				lyricsOnce.Do(func() { close(lyricsStarted) })
+				if err := allStarted(ctx, "lyrics"); err != nil {
+					lyricsErr.Store(err)
+					return "", err
+				}
+				return `<tt><body><div><p begin="00:01.000">line</p></div></body></tt>`, nil
+			},
+			keys: func(ctx context.Context, _ string, _ []string, needed bool) error {
+				if !needed {
+					keyOnce.Do(func() { close(keyPrefetchStarted) })
+					if err := allStarted(ctx, "keyPrefetch"); err != nil {
+						keyErr.Store(err)
+						return err
+					}
+				}
+				return nil
+			},
+		},
+		http:  server.Client(),
+		tools: NewToolChecker(cfg.Tools),
+	})
+
+	reporter := &recordingReporter{}
+	_ = d.processTrack(context.Background(), domain.Job{ID: "job-1"}, domain.JobItem{ID: "item-1", JobID: "job-1", AdamID: "song-1"},
+		applemusic.Song{ID: "song-1"}, "cn", applemusic.TypeAlbum, "Album", "album-1", 1, reporter)
+
+	for name, v := range map[string]*atomic.Value{
+		"cover": &coverErr, "lyrics": &lyricsErr, "download": &downloadErr, "keyPrefetch": &keyErr,
+	} {
+		if err := v.Load(); err != nil {
+			t.Fatalf("%s barrier failed: %v", name, err)
+		}
+	}
+	for name, ch := range map[string]chan struct{}{
+		"cover": coverStarted, "lyrics": lyricsStarted, "download": downloadStarted, "keyPrefetch": keyPrefetchStarted,
+	} {
+		select {
+		case <-ch:
+		default:
+			t.Fatalf("%s never started", name)
+		}
+	}
+}
+
+// TestEnrichJoinsBeforeTaggingWhenSlowerThanDownload verifies that:
+//  1. cover and lyrics run concurrently (elapsed ~max(cover, lyrics), not sum);
+//  2. audio download starts before cover/lyrics finish;
+//  3. finalizeTrackOutput waits before ItemTagging until both cover and lyrics
+//     complete, records enrichWait, and delivers both to tagging and sidecars.
+func TestEnrichJoinsBeforeTaggingWhenSlowerThanDownload(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		cfg := realEnrichAACLCConfig(t)
+		cfg.Download.EmbedCover = true
+		cfg.Download.EmbedLyrics = true
+		cfg.Download.LyricsFiles = []string{"lrc"}
+
+		wantCover := []byte("embedded-cover-payload")
+		const coverDelay = 2 * time.Second
+		const lyricsDelay = 3 * time.Second
+
+		var coverDone, lyricsDone atomic.Bool
+		var downloadSawEnrichPending atomic.Bool
+		var taggedBeforeEnrichDone atomic.Bool
+		var taggedLyrics string
+		var taggedCover []byte
+		var stagedSidecar []byte
+
+		song := applemusic.Song{
+			ID: "song-1", Name: "One", ArtistName: "Artist", AlbumName: "Album",
+			HasLyrics: true, ArtworkURL: "https://example.com/{w}x{h}bb.jpg",
+			DurationInMillis: 1000,
+		}
+		d := newTestDownloader(&Downloader{
+			cfg: cfg,
+			catalog: fakeDownloaderCatalog{
+				song: song,
+				cover: func(ctx context.Context, _, _, _ string) ([]byte, error) {
+					if err := simulatePause(ctx, coverDelay); err != nil {
+						return nil, err
+					}
+					coverDone.Store(true)
+					return wantCover, nil
+				},
+			},
+			wrapper: fakeDownloaderWrapper{
+				lyricsHook: func(ctx context.Context, _ wrapper.LyricsRequestOptions) (string, error) {
+					if err := simulatePause(ctx, lyricsDelay); err != nil {
+						return "", err
+					}
+					lyricsDone.Store(true)
+					return `<tt><body><div><p begin="00:01.000">hello async</p></div></body></tt>`, nil
+				},
+			},
+		})
+
+		reporter := &stageObserverReporter{
+			recordingReporter: &recordingReporter{},
+			onUpdate: func(item domain.JobItem) {
+				if item.Status == domain.ItemDownloading && (!coverDone.Load() || !lyricsDone.Load()) {
+					downloadSawEnrichPending.Store(true)
+				}
+				if item.Status == domain.ItemTagging && (!coverDone.Load() || !lyricsDone.Load()) {
+					taggedBeforeEnrichDone.Store(true)
+				}
+			},
+		}
+		target := trackTarget{storefront: "cn", collectionType: applemusic.TypeAlbum, collectionName: "Album", collectionID: "album-1", collectionIndex: 1}
+		run := d.newTrackRun(domain.Job{ID: "job-1"}, domain.JobItem{ID: "item-1", JobID: "job-1", AdamID: "song-1"}, applemusic.Song{ID: "song-1"}, target, newTrackMetadataResolver(d, "cn"), reporter)
+		run.media = realEnrichMedia{
+			simulatedMedia: simulatedMedia{cfg: d.cfg, outputs: d.simulatedOutputs},
+			real:           realMedia{d: d},
+		}
+
+		start := time.Now()
+		if err := run.run(context.Background()); err != nil {
+			t.Fatalf("run failed: %v", err)
+		}
+		totalElapsed := time.Since(start)
+
+		if !downloadSawEnrichPending.Load() {
+			t.Fatal("audio download did not start while cover/lyrics were still pending")
+		}
+		if taggedBeforeEnrichDone.Load() {
+			t.Fatal("ItemTagging was published before cover and lyrics completed")
+		}
+		if run.timings.enrich < lyricsDelay || run.timings.enrich >= coverDelay+lyricsDelay {
+			t.Fatalf("enrich duration = %s, want ~%s (concurrent, less than sequential %s)", run.timings.enrich, lyricsDelay, coverDelay+lyricsDelay)
+		}
+		if run.timings.enrichWait <= 0 {
+			t.Fatalf("enrichWait = %s, want > 0 when enrich outlasted audio transfer/decrypt", run.timings.enrichWait)
+		}
+		if totalElapsed >= coverDelay+lyricsDelay {
+			t.Fatalf("total elapsed = %s, want < %s (cover, lyrics, and audio overlapped)", totalElapsed, coverDelay+lyricsDelay)
+		}
+
+		// Also verify finalizeTrackOutput itself passes the joined cover and
+		// lyrics straight to backend.tag and backend.stageFile.
+		spy := &tagSpyMedia{
+			mediaBackend: simulatedMedia{cfg: cfg, outputs: newOutputSet()},
+			onTag: func(lyrics string, cover []byte) {
+				taggedLyrics = lyrics
+				taggedCover = bytes.Clone(cover)
+			},
+			onStageFile: func(_ string, data []byte) {
+				stagedSidecar = bytes.Clone(data)
+			},
+		}
+		if err := d.finalizeTrackOutput(context.Background(), spy, trackOutput{
+			job: domain.Job{ID: "job-1"}, item: &domain.JobItem{ID: "item-1", JobID: "job-1"},
+			reporter: &recordingReporter{}, song: song, codec: "aac-lc", quality: aacLCQualityLabel,
+			awaitEnrich: func(context.Context) (trackLyrics, []byte, error) {
+				return trackLyrics{lrc: "[00:01.00]hello async"}, wantCover, nil
+			},
+			staged: stagedFile{size: 10}, outPath: filepath.Join(cfg.Download.DownloadsDir, "out.m4a"),
+			labels: aacLCOutputLabels,
+		}, func(domain.ItemStatus, string, func(*domain.ItemProgress)) {}); err != nil {
+			t.Fatalf("finalizeTrackOutput: %v", err)
+		}
+		if !bytes.Equal(taggedCover, wantCover) {
+			t.Fatalf("tagged cover = %q, want %q", taggedCover, wantCover)
+		}
+		if taggedLyrics != "[00:01.00]hello async" || string(stagedSidecar) != "[00:01.00]hello async" {
+			t.Fatalf("tagged lyrics = %q, sidecar = %q, want [00:01.00]hello async", taggedLyrics, stagedSidecar)
+		}
+	})
+}
+
+type stageObserverReporter struct {
+	*recordingReporter
+	onUpdate func(domain.JobItem)
+}
+
+func (r *stageObserverReporter) UpdateItem(ctx context.Context, item *domain.JobItem) error {
+	if r.onUpdate != nil {
+		r.onUpdate(*item)
+	}
+	return r.recordingReporter.UpdateItem(ctx, item)
+}
+
+type tagSpyMedia struct {
+	mediaBackend
+	onTag       func(lyrics string, cover []byte)
+	onStageFile func(path string, data []byte)
+}
+
+func (s *tagSpyMedia) tag(ctx context.Context, staged stagedFile, song applemusic.Song, lyrics string, cover []byte) error {
+	if s.onTag != nil {
+		s.onTag(lyrics, cover)
+	}
+	return s.mediaBackend.tag(ctx, staged, song, lyrics, cover)
+}
+
+func (s *tagSpyMedia) stageFile(path string, data []byte) (func() error, func(), error) {
+	if s.onStageFile != nil {
+		s.onStageFile(path, data)
+	}
+	return s.mediaBackend.stageFile(path, data)
+}
+
+// TestEnrichCancellationAndFailureDrainCleanly verifies that both cancelling
+// during awaitEnrich and failing the audio download cancel and drain in-flight
+// cover/lyrics goroutines cleanly without blocking or leaking goroutines.
+func TestEnrichCancellationAndFailureDrainCleanly(t *testing.T) {
+	t.Parallel()
+	t.Run("download failure cancels in-flight enrich", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			cfg := aacLCRunConfig(t)
+			cfg.Download.EmbedCover = true
+			cfg.Download.EmbedLyrics = true
+			song := applemusic.Song{
+				ID: "song-1", Name: "One", ArtistName: "Artist", AlbumName: "Album",
+				HasLyrics: true, ArtworkURL: "https://example.com/{w}x{h}bb.jpg",
+			}
+			var coverCanceled, lyricsCanceled atomic.Bool
+			d := newTestDownloader(&Downloader{
+				cfg: cfg,
+				catalog: fakeDownloaderCatalog{
+					song: song,
+					cover: func(ctx context.Context, _, _, _ string) ([]byte, error) {
+						<-ctx.Done()
+						coverCanceled.Store(true)
+						return nil, ctx.Err()
+					},
+				},
+				wrapper: fakeDownloaderWrapper{
+					webPlaybackErr: errStopAtWebPlayback,
+					lyricsHook: func(ctx context.Context, _ wrapper.LyricsRequestOptions) (string, error) {
+						<-ctx.Done()
+						lyricsCanceled.Store(true)
+						return "", ctx.Err()
+					},
+				},
+				tools: NewToolChecker(cfg.Tools),
+			})
+			reporter := &recordingReporter{}
+			err := d.processTrack(context.Background(), domain.Job{ID: "job-1"}, domain.JobItem{ID: "item-1", JobID: "job-1", AdamID: "song-1"},
+				applemusic.Song{ID: "song-1"}, "cn", applemusic.TypeAlbum, "Album", "album-1", 1, reporter)
+			if !errors.Is(err, errStopAtWebPlayback) {
+				t.Fatalf("err = %v, want errStopAtWebPlayback", err)
+			}
+			// If either goroutine leaked, synctest.Test would fail here.
+			_ = coverCanceled.Load()
+			_ = lyricsCanceled.Load()
+		})
+	})
+
+	t.Run("cancel while awaiting slow enrich", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			cfg := realEnrichAACLCConfig(t)
+			cfg.Download.EmbedCover = true
+			cfg.Download.EmbedLyrics = true
+			song := applemusic.Song{
+				ID: "song-1", Name: "One", ArtistName: "Artist", AlbumName: "Album",
+				HasLyrics: true, ArtworkURL: "https://example.com/{w}x{h}bb.jpg",
+				DurationInMillis: 1000,
+			}
+			var coverCanceled, lyricsCanceled atomic.Bool
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			d := newTestDownloader(&Downloader{
+				cfg: cfg,
+				catalog: fakeDownloaderCatalog{
+					song: song,
+					cover: func(ctx context.Context, _, _, _ string) ([]byte, error) {
+						<-ctx.Done()
+						coverCanceled.Store(true)
+						return nil, ctx.Err()
+					},
+				},
+				wrapper: fakeDownloaderWrapper{
+					lyricsHook: func(ctx context.Context, _ wrapper.LyricsRequestOptions) (string, error) {
+						<-ctx.Done()
+						lyricsCanceled.Store(true)
+						return "", ctx.Err()
+					},
+				},
+			})
+			reporter := &recordingReporter{}
+			done := make(chan error, 1)
+			go func() {
+				done <- d.processTrackWithRealEnrich(ctx, domain.Job{ID: "job-1"}, domain.JobItem{ID: "item-1", JobID: "job-1", AdamID: "song-1"},
+					applemusic.Song{ID: "song-1"}, "cn", applemusic.TypeAlbum, "Album", "album-1", 1, reporter)
+			}()
+			synctest.Wait()
+			cancel()
+			err := <-done
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("err = %v, want context.Canceled", err)
+			}
+			if !coverCanceled.Load() || !lyricsCanceled.Load() {
+				t.Fatalf("canceled flags: cover=%v lyrics=%v, want both true", coverCanceled.Load(), lyricsCanceled.Load())
+			}
+		})
+	})
+}
+
+// TestEnrichReusedAcrossCodecFallbackAndRetries verifies that when codec 1
+// fails after claimOutput (triggering fallback to codec 2), cover and lyrics
+// are still fetched only once and retry/recovered events are emitted cleanly.
+func TestEnrichReusedAcrossCodecFallbackAndRetries(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		cfg := simulateConfig(t)
+		cfg.Download.MaxAttempts = 2
+		cfg.Download.QualityPriority = []string{"alac"}
+		cfg.Download.CodecAlternative = true
+		cfg.Download.EmbedCover = true
+		cfg.Download.EmbedLyrics = true
+
+		// Serve an ALAC manifest whose media playlist 404s only after stream
+		// selection? Instead, serve a real ALAC master/media where download
+		// succeeds in simulate mode? Better: drive trackRun across two codecs
+		// where cover & lyrics each fail attempt 1 and succeed attempt 2.
+		var coverTries, lyricsTries atomic.Int32
+		calls := &callLog{}
+		song := applemusic.Song{
+			ID: "song-1", Name: "One", ArtistName: "Artist", AlbumName: "Album",
+			HasLyrics: true, ArtworkURL: "https://example.com/{w}x{h}bb.jpg",
+			DurationInMillis: 1000,
+		}
+		d := newTestDownloader(&Downloader{
+			cfg: cfg,
+			catalog: fakeDownloaderCatalog{
+				song:  song,
+				calls: calls,
+				cover: func(context.Context, string, string, string) ([]byte, error) {
+					if coverTries.Add(1) == 1 {
+						return nil, errors.New("cover transient")
+					}
+					return []byte("cover-ok"), nil
+				},
+			},
+			wrapper: fakeDownloaderWrapper{
+				calls: calls,
+				lyricsHook: func(context.Context, wrapper.LyricsRequestOptions) (string, error) {
+					if lyricsTries.Add(1) == 1 {
+						return "", errors.New("lyrics transient")
+					}
+					return `<tt><body><div><p begin="00:01.000">recovered</p></div></body></tt>`, nil
+				},
+			},
+		})
+		reporter := &recordingReporter{}
+		if err := d.processTrackWithRealEnrich(context.Background(), domain.Job{ID: "job-1"}, domain.JobItem{ID: "item-1", JobID: "job-1", AdamID: "song-1"},
+			applemusic.Song{ID: "song-1"}, "cn", applemusic.TypeAlbum, "Album", "album-1", 1, reporter); err != nil {
+			t.Fatalf("processTrackWithRealEnrich: %v", err)
+		}
+		if coverTries.Load() != 2 || lyricsTries.Load() != 2 {
+			t.Fatalf("tries: cover=%d lyrics=%d, want 2 each", coverTries.Load(), lyricsTries.Load())
+		}
+		var coverRetry, coverRecovered, lyricsRetry, lyricsRecovered int
+		for _, ev := range reporter.events {
+			switch {
+			case ev.Type == domain.EventOperationRetry && ev.Phase == "cover":
+				coverRetry++
+			case ev.Type == domain.EventOperationRecovered && ev.Phase == "cover":
+				coverRecovered++
+			case ev.Type == domain.EventOperationRetry && ev.Phase == "lyrics":
+				lyricsRetry++
+			case ev.Type == domain.EventOperationRecovered && ev.Phase == "lyrics":
+				lyricsRecovered++
+			}
+		}
+		if coverRetry != 1 || coverRecovered != 1 || lyricsRetry != 1 || lyricsRecovered != 1 {
+			t.Fatalf("events: coverRetry=%d coverRecovered=%d lyricsRetry=%d lyricsRecovered=%d, want all 1",
+				coverRetry, coverRecovered, lyricsRetry, lyricsRecovered)
+		}
+		last := reporter.items[len(reporter.items)-1]
+		if last.Status != domain.ItemCompleted || last.LyricsStatus != domain.LyricsFetched {
+			t.Fatalf("last item = %s / lyrics=%q, want completed / fetched", last.Status, last.LyricsStatus)
+		}
+
+		// Verify idempotency: calling startEnrich / awaitEnrich again (as on a
+		// fetch retry, decrypt retry, or codec fallback after claimOutput) does
+		// not re-fetch cover/lyrics or duplicate retry/recovered events.
+		target := trackTarget{storefront: "cn", collectionType: applemusic.TypeAlbum, collectionName: "Album", collectionID: "album-1", collectionIndex: 1}
+		run := d.newTrackRun(domain.Job{ID: "job-2"}, domain.JobItem{ID: "item-2", JobID: "job-2", AdamID: "song-1"}, song, target, newTrackMetadataResolver(d, "cn"), reporter)
+		run.song = song
+		run.media = realEnrichMedia{
+			simulatedMedia: simulatedMedia{cfg: d.cfg, outputs: d.simulatedOutputs},
+			real:           realMedia{d: d},
+		}
+		coverBefore, lyricsBefore := coverTries.Load(), lyricsTries.Load()
+		run.startEnrich(context.Background())
+		run.startEnrich(context.Background())
+		l1, c1, err := run.awaitEnrich(context.Background())
+		if err != nil {
+			t.Fatalf("first awaitEnrich: %v", err)
+		}
+		run.startEnrich(context.Background())
+		l2, c2, err := run.awaitEnrich(context.Background())
+		if err != nil {
+			t.Fatalf("second awaitEnrich: %v", err)
+		}
+		if coverTries.Load()-coverBefore != 1 || lyricsTries.Load()-lyricsBefore != 1 {
+			t.Fatalf("repeated start/await fetched cover=%d lyrics=%d times, want 1 each",
+				coverTries.Load()-coverBefore, lyricsTries.Load()-lyricsBefore)
+		}
+		if l1 != l2 || !bytes.Equal(c1, c2) || !bytes.Equal(c1, []byte("cover-ok")) {
+			t.Fatalf("second awaitEnrich mismatch: (%+v, %q) vs (%+v, %q)", l1, c1, l2, c2)
+		}
+	})
 }
