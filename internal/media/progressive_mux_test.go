@@ -1167,9 +1167,10 @@ func TestProgressiveMuxAllAudioCodecsParity(t *testing.T) {
 			} else {
 				// For EC-3/AC-3, pure-Go preserves both the priming media_time
 				// and the final frame's partial stts duration while ffmpeg's
-				// pipe-copy drops both. Verify decoded PCM is an exact slice
-				// of the un-trimmed reference PCM matching the track's exact
-				// presentation window (mdhdDur - priming).
+				// pipe-copy drops both. Depending on ffmpeg version, the decoder
+				// trims leading priming alone (ffmpeg 6) or both priming and
+				// trailing partial-frame padding (ffmpeg 8/9). Either way every
+				// decoded sample must match refPCM starting at priming.
 				purePCM := decodePCMBytes(t, purePath)
 				refPCM := decodePCMBytes(t, refPath)
 				outF, err := os.Open(purePath)
@@ -1186,10 +1187,16 @@ func TestProgressiveMuxAllAudioCodecsParity(t *testing.T) {
 				if edts := decOut.Moov.Traks[0].Edts; edts != nil && len(edts.Elst) > 0 && len(edts.Elst[0].Entries) > 0 {
 					priming = uint64(edts.Elst[0].Entries[0].MediaTime)
 				}
-				wantSlice := refPCM[priming*4 : mdhdDur*4]
-				if !bytes.Equal(purePCM, wantSlice) {
-					t.Fatalf("%s PCM (%d bytes) does not match exact presentation slice of ref (%d bytes, priming=%d, mdhdDur=%d)",
-						tc.name, len(purePCM), len(wantSlice), priming, mdhdDur)
+				start := int(priming * 4)
+				wantTrimmedLen := int((mdhdDur - priming) * 4)
+				wantFullLen := len(refPCM) - start
+				if len(purePCM) != wantTrimmedLen && len(purePCM) != wantFullLen {
+					t.Fatalf("%s PCM length = %d bytes, want %d (trimmed) or %d (full after priming=%d)",
+						tc.name, len(purePCM), wantTrimmedLen, wantFullLen, priming)
+				}
+				if !bytes.Equal(purePCM, refPCM[start:start+len(purePCM)]) {
+					t.Fatalf("%s PCM (%d bytes) does not match refPCM[%d:%d]",
+						tc.name, len(purePCM), start, start+len(purePCM))
 				}
 			}
 		})
@@ -1358,14 +1365,22 @@ func TestProgressiveMuxEditListPriming(t *testing.T) {
 				}
 			} else {
 				// ffmpeg pipe-copy drops EC-3 priming media_time and final
-				// partial frame duration; verify pure-Go's decoded PCM matches
-				// the exact [priming : mdhdDur] presentation window of refPCM.
+				// partial frame duration; depending on ffmpeg version, decoding
+				// trims leading priming alone (ffmpeg 6) or both priming and
+				// trailing partial-frame padding (ffmpeg 8/9). Verify every
+				// decoded sample matches refPCM starting at tc.priming.
 				purePCM := decodePCMBytes(t, purePath)
 				refPCM := decodePCMBytes(t, refPath)
-				wantSlice := refPCM[uint64(tc.priming)*4 : mdhdDur*4]
-				if !bytes.Equal(purePCM, wantSlice) {
-					t.Fatalf("EC-3 priming PCM (%d bytes) differs from ref[%d:%d] (%d bytes)",
-						len(purePCM), tc.priming, mdhdDur, len(wantSlice))
+				start := int(tc.priming * 4)
+				wantTrimmedLen := int((mdhdDur - uint64(tc.priming)) * 4)
+				wantFullLen := len(refPCM) - start
+				if len(purePCM) != wantTrimmedLen && len(purePCM) != wantFullLen {
+					t.Fatalf("EC-3 priming PCM length = %d bytes, want %d (trimmed) or %d (full after priming=%d)",
+						len(purePCM), wantTrimmedLen, wantFullLen, tc.priming)
+				}
+				if !bytes.Equal(purePCM, refPCM[start:start+len(purePCM)]) {
+					t.Fatalf("EC-3 priming PCM (%d bytes) differs from refPCM[%d:%d]",
+						len(purePCM), start, start+len(purePCM))
 				}
 			}
 		})
