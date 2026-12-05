@@ -2,7 +2,8 @@ package ui
 
 import (
 	"image"
-	"sync"
+	"os"
+	"os/exec"
 	"testing"
 	"time"
 
@@ -12,27 +13,66 @@ import (
 	"amdl/internal/domain"
 )
 
-var registerTestFontsOnce sync.Once
+const tagMorphSubprocessEnv = "AMDL_TEST_TAGMORPH_REGISTERED_FONTS"
 
-func ensureTestFonts(t *testing.T) {
-	t.Helper()
-	var regErr error
-	registerTestFontsOnce.Do(func() {
-		regErr = RegisterFonts()
-	})
-	if regErr != nil {
-		t.Fatalf("RegisterFonts: %v", regErr)
+// TestTagSpanMatchesTagTextFont verifies that tagSpan uses MonoFont in Latin
+// locales and the system UI font in CJK locales, matching tagText.
+func TestTagSpanMatchesTagTextFont(t *testing.T) {
+	for _, tc := range []struct {
+		locale   string
+		wantFont string
+	}{
+		{locale: "en", wantFont: MonoFont},
+		{locale: "zh-Hans", wantFont: ""},
+		{locale: "zh-Hant", wantFont: ""},
+		{locale: "ja", wantFont: ""},
+	} {
+		t.Run(tc.locale, func(t *testing.T) {
+			setTestLocale(t, tc.locale)
+			var got ui.Span
+			tt := ui.NewTester(func(c *ui.Context) {
+				got = tagSpan(c, "ALAC 24/96")
+			}, 120, 40)
+			tt.SetLocale(tc.locale)
+			tt.Frame()
+			if got.Font != tc.wantFont || got.Size != 10 || got.Weight != 600 || got.Features != "tnum" {
+				t.Fatalf("locale %q: tagSpan = %+v, want Font=%q Size=10 Weight=600 Features=\"tnum\"", tc.locale, got, tc.wantFont)
+			}
+		})
 	}
 }
 
-// TestTagMorphMatchesRenderedFontAcrossLocales guards against the regression
+// TestTagMorphWithRegisteredFonts runs the font-registered tagMorph pixel and
+// flight checks in a child test process so RegisterFonts does not mutate the
+// global MyGo font registry seen by unrelated tests in package ui.
+func TestTagMorphWithRegisteredFonts(t *testing.T) {
+	if os.Getenv(tagMorphSubprocessEnv) == "1" {
+		if err := RegisterFonts(); err != nil {
+			t.Fatalf("RegisterFonts: %v", err)
+		}
+		t.Run("EndpointParity", runTagMorphMatchesRenderedFontAcrossLocales)
+		t.Run("QueueHeroFlightCJK", runQueueHeroTagMorphFlightInCJK)
+		return
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestTagMorphWithRegisteredFonts$", "-test.v")
+	cmd.Env = append(os.Environ(), tagMorphSubprocessEnv+"=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("tagMorph registered-fonts subprocess failed: %v\n%s", err, out)
+	}
+}
+
+// runTagMorphMatchesRenderedFontAcrossLocales guards against the regression
 // where tagMorph measured piece positions and widths with MonoFont while
 // tagText switched to the system UI font in CJK locales (zh-Hans, zh-Hant, ja),
 // causing "ALAC" to ellipsize to "AL..." and "kHz" to clip at the right edge
 // during Queue hero <-> Album detail flights.
-func TestTagMorphMatchesRenderedFontAcrossLocales(t *testing.T) {
-	ensureTestFonts(t)
-
+func runTagMorphMatchesRenderedFontAcrossLocales(t *testing.T) {
 	const (
 		fromTag = "ALAC 24/96"
 		toTag   = "ALAC 24-bit · 96 kHz"
@@ -144,12 +184,11 @@ func TestTagMorphMatchesRenderedFontAcrossLocales(t *testing.T) {
 	}
 }
 
-// TestQueueHeroTagMorphFlightInCJK exercises the real Queue hero -> Album page
+// runQueueHeroTagMorphFlightInCJK exercises the real Queue hero -> Album page
 // -> Queue hero flight in zh-Hans with embedded MonoFont registered, verifying
 // that mid-flight quality tag pieces keep their full rendered width and never
 // ellipsize or overflow their tagBox in either direction.
-func TestQueueHeroTagMorphFlightInCJK(t *testing.T) {
-	ensureTestFonts(t)
+func runQueueHeroTagMorphFlightInCJK(t *testing.T) {
 	setTestLocale(t, "zh-Hans")
 
 	var alacWantW float32
