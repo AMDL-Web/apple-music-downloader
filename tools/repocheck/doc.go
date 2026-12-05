@@ -15,6 +15,10 @@
 //     SubmitErrorCode enum of openapi.yaml lists the codes the source produces.
 //   - deploy_test.go: deploy/docker-compose.yml gives the backend time to
 //     shut down.
+//   - desktop_test.go: desktop flight sources stay covered by the mid-flight
+//     transition gate matrix, Backdrop keeps a single stable host key with
+//     unconditional AnimateColor, and album swap fades gate via
+//     pageCanSwapFade() instead of raw fly.moving.
 //   - ci_paths_test.go: CI's path filters run every Go test that can see a
 //     change, this package's included.
 package repocheck

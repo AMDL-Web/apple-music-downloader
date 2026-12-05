@@ -59,10 +59,11 @@ fmt-check: ## Fail if any Go file is not gofmt-formatted
 		exit 1; \
 	fi
 
-vet: ## go vet every package, and the desktop app's browser build and guest boot test
+vet: ## go vet every package, and the desktop app's browser build, MyGo vet, and guest boot test
 	$(GO) vet ./...
 	$(GO) vet -tags guestboot ./internal/wrapperhost/
 	GOOS=js GOARCH=wasm $(GO) vet ./apps/desktop/...
+	$(GO) tool mygo vet ./apps/desktop
 
 tui-web: ## Build the terminal interface's browser demo into apps/amdl/build/web/
 	$(GO) run ./apps/amdl/web/build -out apps/amdl/build/web -ldflags "-s -w $(LDFLAGS)"
