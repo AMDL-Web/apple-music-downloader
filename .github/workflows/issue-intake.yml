@@ -24,14 +24,25 @@ on:
   workflow_dispatch:
     inputs:
       issue_number:
-        description: "Positive integer issue number to process through Layer 0.5 -> Layer 1 -> Publish"
-        required: true
+        description: "Positive integer issue number to process through Layer 0.5 -> Layer 1 -> Publish (leave blank when using release_tag)"
+        required: false
         type: string
+        default: ""
+      release_tag:
+        description: "Published stable release tag (e.g. v2.2.0) to run or backfill release issue callbacks"
+        required: false
+        type: string
+        default: ""
+      dry_run:
+        description: "Preview matching issues for release_tag without posting comments or changing labels"
+        required: false
+        type: boolean
+        default: true
 
 permissions: {}
 
 concurrency:
-  group: issue-intake-${{ github.event.issue.number || inputs.issue_number || github.event.pull_request.number || github.event.release.tag_name || github.run_id }}
+  group: issue-intake-${{ github.event.issue.number || inputs.issue_number || github.event.pull_request.number || github.event.release.tag_name || inputs.release_tag || github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -39,7 +50,7 @@ jobs:
     name: Layer 0.5 Triage
     if: >-
       ${{
-        github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'workflow_dispatch' && inputs.release_tag == '') ||
         (github.event_name == 'issues' && github.event.sender.type != 'Bot') ||
         (github.event_name == 'issue_comment' && github.event.issue.pull_request == null && github.event.sender.type != 'Bot')
       }}
@@ -440,12 +451,34 @@ jobs:
 
   release_callback:
     name: Release Version Callback
-    if: ${{ github.event_name == 'release' && github.event.release.draft == false && github.event.release.prerelease == false }}
+    if: >-
+      ${{
+        (github.event_name == 'release' && github.event.release.draft == false && github.event.release.prerelease == false) ||
+        (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+      }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
+      issues: read
+      pull-requests: read
     steps:
+      - name: Validate manual dispatch inputs
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        env:
+          INPUT_ISSUE_NUMBER: ${{ inputs.issue_number }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -eu
+          if [ -n "$INPUT_ISSUE_NUMBER" ]; then
+            echo "::error::Provide either issue_number or release_tag, not both."
+            exit 1
+          fi
+          if ! printf '%s' "$INPUT_RELEASE_TAG" | grep -qxE 'v[0-9A-Za-z._-]+'; then
+            echo "::error::release_tag \"$INPUT_RELEASE_TAG\" is not a valid tag name (expected vX.Y.Z)."
+            exit 1
+          fi
+
       - name: Checkout trusted main with full history and tags
         uses: actions/checkout@v7
         with:
@@ -460,20 +493,35 @@ jobs:
         with:
           node-version: "26"
 
-      - name: Mint minimal lyjw131[bot] token (issues:write only)
+      - name: Mint minimal lyjw131[bot] token (issues:write, pull_requests:read)
         id: app
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.dry_run == true) }}
         uses: actions/create-github-app-token@v3
         with:
           client-id: Iv23liSmKTDKh0bxIfzB
           private-key: ${{ secrets.BOT_PRIVATE_KEY }}
           permission-issues: write
+          permission-pull-requests: read
 
       - name: Verify merge-base ancestry and post release callbacks
         timeout-minutes: 3
         env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_TOKEN: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run == true) && github.token || steps.app.outputs.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          INPUT_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true && 'true' || 'false' }}
         run: |
-          node .github/scripts/issue-intake/publish.mjs \
-            --mode release \
-            --repo-dir "$GITHUB_WORKSPACE" \
-            --event "$GITHUB_EVENT_PATH"
+          set -eu
+          args=(
+            --mode release
+            --repo-dir "$GITHUB_WORKSPACE"
+          )
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            args+=(--tag "$INPUT_RELEASE_TAG")
+            if [ "$INPUT_DRY_RUN" = "true" ]; then
+              args+=(--dry-run)
+            fi
+          else
+            args+=(--event "$GITHUB_EVENT_PATH")
+          fi
+          node .github/scripts/issue-intake/publish.mjs "${args[@]}"

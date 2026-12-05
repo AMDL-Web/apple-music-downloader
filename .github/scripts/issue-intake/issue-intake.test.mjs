@@ -34,6 +34,7 @@ import {
 } from './outbound-guard.mjs';
 import {
   dispatchT3HandoffWebhook,
+  fetchPublishedReleaseByTag,
   isTrustedPrPreviewImageUrl,
   publishIssueOutcome,
   publishPrMerged,
@@ -1036,4 +1037,182 @@ test('workflows: issue-intake and do-not-merge guard upstream job results and bu
 
   const dnmSyncYml = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'do-not-merge-review-sync.yml'), 'utf8');
   assert.match(dnmSyncYml, /timeout-minutes:\s*10/);
+
+  // Issue intake supports release_tag backfill with dry-run default and isolates triage
+  assert.match(intakeYml, /release_tag:/);
+  assert.match(intakeYml, /dry_run:[\s\S]*default:\s*true/);
+  assert.match(triageBlock, /inputs\.release_tag == ''/);
+  const releaseCbBlock = intakeYml.slice(intakeYml.indexOf('\n  release_callback:\n'));
+  assert.match(releaseCbBlock, /inputs\.release_tag != ''/);
+  assert.match(releaseCbBlock, /inputs\.dry_run == true/);
+  assert.match(releaseCbBlock, /permission-pull-requests:\s*read/);
+  assert.match(releaseCbBlock, /--dry-run/);
+
+  // release.yml invokes release callbacks directly after publishing a stable release
+  const releaseYml = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'release.yml'), 'utf8');
+  const relCbIdx = releaseYml.indexOf('\n  issue_release_callback:\n');
+  assert.ok(relCbIdx > 0, 'release.yml must define issue_release_callback job');
+  const relCbBlock = releaseYml.slice(relCbIdx);
+  assert.match(relCbBlock, /needs:\s*\[prepare,\s*publish\]/);
+  assert.match(relCbBlock, /needs\.publish\.result == 'success'/);
+  assert.match(relCbBlock, /needs\.prepare\.outputs\.prerelease != 'true'/);
+  assert.match(relCbBlock, /permission-issues:\s*write/);
+  assert.match(relCbBlock, /permission-pull-requests:\s*read/);
+  assert.match(relCbBlock, /publish\.mjs/);
+  assert.match(relCbBlock, /--mode release/);
+  assert.match(relCbBlock, /--tag "\$VERSION"/);
+});
+
+test('publish: release callback dry-run preview, idempotent rerun, tag verification, PR auth error, and release lookup', async () => {
+  const writes = [];
+  const mkReleaseFetch = ({ existingCommentOpId = null, prStatus = 200 } = {}) => async (url, init = {}) => {
+    const u = String(url);
+    const method = init.method ?? 'GET';
+    if (method !== 'GET') writes.push({ method, u, body: init.body });
+
+    if (u.includes('/issues?state=all&labels=')) {
+      return new Response(
+        JSON.stringify([
+          { number: 203, state: 'closed', title: '[Feature]: 桌面端 i18n 支持', body: '', labels: [{ name: 'intake: merged-pending-release' }] },
+          { number: 252, state: 'closed', title: '[Bug]: 下载报错', body: '', labels: [{ name: 'intake: merged-pending-release' }] },
+        ]),
+        { status: 200 },
+      );
+    }
+    if (u.includes('/issues/203/timeline')) {
+      return new Response(
+        JSON.stringify([{ source: { issue: { number: 206, pull_request: {}, repository: { full_name: REPO_FULL_NAME } } } }]),
+        { status: 200 },
+      );
+    }
+    if (u.includes('/issues/252/timeline')) {
+      return new Response(
+        JSON.stringify([{ source: { issue: { number: 255, pull_request: {}, repository: { full_name: REPO_FULL_NAME } } } }]),
+        { status: 200 },
+      );
+    }
+    if (u.includes('/pulls/206')) {
+      if (prStatus !== 200) return new Response('forbidden', { status: prStatus });
+      return new Response(
+        JSON.stringify({ number: 206, merged: true, merge_commit_sha: '7454640a98d3fe29b461eed36fa79ce43a7d36e2', base: { ref: 'main' }, title: 'feat: i18n', body: 'Closes #203' }),
+        { status: 200 },
+      );
+    }
+    if (u.includes('/pulls/255')) {
+      if (prStatus !== 200) return new Response('forbidden', { status: prStatus });
+      return new Response(
+        JSON.stringify({ number: 255, merged: true, merge_commit_sha: '73d615d0aaaaaaaaaaaa', base: { ref: 'main' }, title: 'fix: crash', body: 'Fixes #252' }),
+        { status: 200 },
+      );
+    }
+    if (u.includes('/issues/203/comments') && method === 'GET') {
+      const comments = existingCommentOpId
+        ? [{ id: 9001, user: { login: BOT_LOGIN }, body: renderPublicComment('already sent', 'milestone', existingCommentOpId) }]
+        : [];
+      return new Response(JSON.stringify(comments), { status: 200 });
+    }
+    if (u.includes('/comments') && method === 'POST') {
+      return new Response(JSON.stringify({ id: 9002 }), { status: 201 });
+    }
+    if (u.includes('/labels')) {
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  const inTag = (_dir, sha) => sha.startsWith('7454640a');
+
+  // 1. Dry-run matches #203, excludes #252, and makes ZERO mutating requests
+  const preview = await publishReleaseCallbacks({
+    repoDir: repoRoot,
+    tagName: 'v2.2.0',
+    dryRun: true,
+    token: 'tok',
+    ancestorChecker: inTag,
+    tagVerifier: () => true,
+    fetchImpl: mkReleaseFetch(),
+  });
+  assert.equal(preview.dryRun, true);
+  assert.equal(preview.notified.length, 1);
+  assert.equal(preview.notified[0].issueNumber, 203);
+  assert.equal(preview.notified[0].prNumber, 206);
+  assert.equal(preview.notified[0].wouldPostComment, true);
+  assert.equal(preview.notified[0].alreadyNotified, false);
+  assert.equal(preview.skipped.length, 1);
+  assert.match(preview.skipped[0], /^#252:/);
+  assert.equal(writes.length, 0);
+
+  // 2. Live rerun when milestone op comment already exists posts ZERO duplicate comments
+  const opId = buildDeterministicOpId([REPO_FULL_NAME, 203, 'release', 'v2.2.0', '7454640a98d3']);
+  const rerun = await publishReleaseCallbacks({
+    repoDir: repoRoot,
+    tagName: 'v2.2.0',
+    dryRun: false,
+    token: 'tok',
+    ancestorChecker: inTag,
+    tagVerifier: () => true,
+    fetchImpl: mkReleaseFetch({ existingCommentOpId: opId }),
+  });
+  assert.equal(rerun.notified.length, 1);
+  assert.equal(rerun.notified[0].alreadyNotified, true);
+  assert.equal(rerun.notified[0].commentPosted, false);
+  assert.equal(writes.filter((w) => w.u.includes('/comments') && w.method === 'POST').length, 0);
+
+  // 3. Missing local git tag fails loudly instead of silently skipping all issues
+  await assert.rejects(
+    () =>
+      publishReleaseCallbacks({
+        repoDir: repoRoot,
+        tagName: 'v2.2.0',
+        dryRun: true,
+        token: 'tok',
+        ancestorChecker: inTag,
+        tagVerifier: () => false,
+        fetchImpl: mkReleaseFetch(),
+      }),
+    /refs\/tags\/v2\.2\.0 not found/,
+  );
+
+  // 4. HTTP 403 on PR read fails loudly instead of masking missing pull_requests:read
+  await assert.rejects(
+    () =>
+      publishReleaseCallbacks({
+        repoDir: repoRoot,
+        tagName: 'v2.2.0',
+        dryRun: true,
+        token: 'tok',
+        ancestorChecker: inTag,
+        tagVerifier: () => true,
+        fetchImpl: mkReleaseFetch({ prStatus: 403 }),
+      }),
+    /HTTP 403/,
+  );
+
+  // 5. fetchPublishedReleaseByTag accepts published stable release and rejects draft/prerelease/404/invalid
+  const mkRelMetaFetch = (status, body) => async () => new Response(JSON.stringify(body), { status });
+  const stableMeta = await fetchPublishedReleaseByTag({
+    tagName: 'v2.2.0',
+    token: 'tok',
+    fetchImpl: mkRelMetaFetch(200, { tag_name: 'v2.2.0', html_url: 'https://github.com/AMDL-Web/apple-music-downloader/releases/tag/v2.2.0', draft: false, prerelease: false }),
+  });
+  assert.equal(stableMeta.tagName, 'v2.2.0');
+  assert.equal(stableMeta.draft, false);
+  assert.equal(stableMeta.prerelease, false);
+
+  await assert.rejects(
+    () => fetchPublishedReleaseByTag({ tagName: 'v2.2.0-rc.1', token: 'tok', fetchImpl: mkRelMetaFetch(200, { tag_name: 'v2.2.0-rc.1', draft: false, prerelease: true }) }),
+    /prerelease/,
+  );
+  await assert.rejects(
+    () => fetchPublishedReleaseByTag({ tagName: 'v2.2.0', token: 'tok', fetchImpl: mkRelMetaFetch(200, { tag_name: 'v2.2.0', draft: true, prerelease: false }) }),
+    /draft/,
+  );
+  await assert.rejects(
+    () => fetchPublishedReleaseByTag({ tagName: 'v9.9.9', token: 'tok', fetchImpl: mkRelMetaFetch(404, { message: 'Not Found' }) }),
+    /HTTP 404/,
+  );
+  await assert.rejects(
+    () => fetchPublishedReleaseByTag({ tagName: '../bad', token: 'tok', fetchImpl: mkRelMetaFetch(200, {}) }),
+    /Invalid release tag/,
+  );
 });

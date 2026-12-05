@@ -660,3 +660,55 @@ jobs:
       latest: ${{ needs.prepare.outputs.prerelease != 'true' }}
       commit: ${{ needs.prepare.outputs.commit }}
       build_date: ${{ needs.prepare.outputs.build_date }}
+
+  # Notify issues labeled `intake: merged-pending-release` whose closing PR
+  # commit is an ancestor of the newly published stable tag. `publish` uses
+  # GITHUB_TOKEN, which GitHub intentionally prevents from triggering
+  # issue-intake.yml's `on: release` workflow, so release.yml invokes the
+  # callback directly right after publishing a stable release.
+  issue_release_callback:
+    name: Notify released issues
+    needs: [prepare, publish]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.publish.result == 'success' && needs.prepare.outputs.prerelease != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: issue-intake-${{ needs.prepare.outputs.version }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout trusted main with full history and tags
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch release tags
+        run: git fetch --tags --quiet
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+
+      - name: Mint minimal lyjw131[bot] token (issues:write, pull_requests:read)
+        id: app
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: Iv23liSmKTDKh0bxIfzB
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          permission-issues: write
+          permission-pull-requests: read
+
+      - name: Verify merge-base ancestry and post release callbacks
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          node .github/scripts/issue-intake/publish.mjs \
+            --mode release \
+            --repo-dir "$GITHUB_WORKSPACE" \
+            --tag "$VERSION"
