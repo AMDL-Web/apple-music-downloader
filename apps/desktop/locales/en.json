@@ -1294,9 +1294,6 @@
   "settingsFactWrapperReqs": "Wrapper requests at once",
   "settingsFactVersion": "Version",
   "settingsFactStarted": "Started",
-  "settingsFactMissing": "Missing",
-  "settingsFactOptionalMissing": "Not installed (optional)",
-  "settingsFFmpegOptionalHelp": "Optional. Only needed for full integrity decoding or rare non-standard containers.",
   "settingsFactListenAddr": "Listen address",
   "settingsFactDatabase": "Database",
   "settingsWrapperAddressLabel": "Wrapper address",
@@ -1545,15 +1542,11 @@
   "fieldProgressIntervalLabel": "Progress updates every",
   "fieldProgressIntervalHelp": "0: one update per percent.",
   "fieldCheckIntegrityLabel": "Check file integrity",
-  "fieldCheckIntegrityHelp": "Also repairs known ALAC issues.",
-  "fieldIntegrityModeLabel": "Integrity check",
-  "fieldIntegrityModeHelp": "Quick verifies every audio packet in Go without ffmpeg; Full decodes with optional ffmpeg.",
+  "fieldCheckIntegrityHelp": "Verifies container and codec packets in pure Go and repairs known ALAC issues.",
   "fieldMediaCDNIPLabel": "Apple media CDN IP",
   "fieldMediaCDNIPHelp": "Pin Apple media CDN edge IP. Blank uses DNS.",
   "fieldCatalogProxyLabel": "Catalog proxy",
   "fieldCatalogProxyHelp": "HTTP/SOCKS5 proxy for metadata only (e.g. WARP).",
-  "fieldOptFull": "Full",
-  "fieldOptQuick": "Quick",
   "fieldLibrarySyncEnabledLabel": "Watch my library",
   "fieldLibrarySyncEnabledHelp": "Automatically downloads new albums added to accounts with Library sync turned on in Account.",
   "fieldLibrarySyncIntervalLabel": "Check every",
@@ -2024,14 +2017,6 @@
   "@statusDatabaseErr": {
     "placeholders": {
       "err": {
-        "type": "String"
-      }
-    }
-  },
-  "statusToolMissing": "{name} is missing",
-  "@statusToolMissing": {
-    "placeholders": {
-      "name": {
         "type": "String"
       }
     }
@@ -2649,8 +2634,6 @@
       }
     }
   },
-  "setupInstallHintHomebrew": "install Homebrew from https://brew.sh, then brew install ffmpeg",
-  "setupInstallHintFFmpeg": "install ffmpeg from https://ffmpeg.org/download.html",
   "updaterErrDownloadTimeout": "Update download timed out. Check your connection and try again.",
   "updaterErrCheckTimeout": "Update check timed out. Check your connection and try again.",
   "updaterErrCannotWrite": "Cannot write to the app folder. Move AMDL to a writable folder or download from Releases.",

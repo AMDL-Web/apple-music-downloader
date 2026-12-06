@@ -82,8 +82,9 @@ const (
 	EventCodecFallback EventType = "codec_fallback"
 	EventCodecFailed   EventType = "codec_failed"
 	EventALACRepaired  EventType = "alac_repaired"
-	// EventIntegrityOverruled records a quick integrity check that failed
-	// while a full decode of the same file passed, so the file was kept.
+	// EventIntegrityOverruled is no longer emitted now that integrity
+	// verification runs exclusively in pure Go; it stays so historical event
+	// rows still decode.
 	EventIntegrityOverruled EventType = "integrity_overruled"
 	EventOperationRetry     EventType = "operation_retry"
 	EventOperationExhausted EventType = "operation_exhausted"

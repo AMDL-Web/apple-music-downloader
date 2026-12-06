@@ -17,7 +17,7 @@ queued → resolving → waiting_download → downloading → waiting_decrypt
 
 <p align="center">
   <img src="./assets/track-download.svg" width="100%"
-       alt="Statechart of one track: resolve, then per codec a fetch phase (choose a manifest, claim the output path, launch concurrent cover and lyrics enrichment in the background alongside adaptive 4-stream Range download with tail hedging and key prefetch) and a decrypt/mux phase (decrypt in-process with internal/fairplay, pure-Go progressive M4A mux with inline packet verification, quick layout verify or optional ffmpeg full decode, join cover/lyrics enrichment, fast tail-moov tag, atomic move), falling back to the next codec when a phase runs out of attempts; ends completed, skipped_existing, failed or cancelled">
+       alt="Statechart of one track: resolve, then per codec a fetch phase (choose a manifest, claim the output path, launch concurrent cover and lyrics enrichment in the background alongside adaptive 4-stream Range download with tail hedging and key prefetch) and a decrypt/mux phase (decrypt in-process with internal/fairplay, pure-Go progressive M4A mux with inline packet verification, pure-Go layout verify, join cover/lyrics enrichment, fast tail-moov tag, atomic move), falling back to the next codec when a phase runs out of attempts; ends completed, skipped_existing, failed or cancelled">
 </p>
 
 Terminal item states are `completed`, `failed`, `skipped_existing` and `cancelled`.
@@ -69,11 +69,9 @@ it is the only record of how the track ended. Intermediate progress writes are
 best-effort. A panic inside one track's pipeline fails that item with the panic as its
 error, logs the stack, and leaves the other tracks running.
 
-No external media tools are required for normal downloads: streaming progressive M4A
-muxing, ALAC/AAC/Dolby quick integrity verification, metadata, and cover art are all
-handled in-process in pure Go. `ffmpeg` (`tools.ffmpeg`) is strictly optional and only
-invoked when `download.integrity_mode` is set to `full` or as a fallback for non-standard
-multi-track/complex-edit-list containers.
+No external media tools are required: streaming progressive M4A muxing,
+ALAC/AAC/Dolby integrity verification, metadata, and cover art are all
+handled in-process in pure Go.
 
 ## Retries and codec fallback
 
@@ -98,8 +96,6 @@ multi-track/complex-edit-list containers.
 - Errors that cannot change on retry stop a codec at once. A song without an Enhanced
   HLS manifest, or whose manifest lacks the codec, falls back to the next codec after
   one attempt.
-- A failed integrity check carries ffmpeg's own output (the first 1 KiB), so the item's
-  error says what was wrong with the file.
 - Retries, exhaustion, recovery and codec fallback all surface as job SSE events. Each
   item in the job detail also carries `retry_kind`, `attempt`, `max_attempts` and
   `status_message`, where `attempt` is the 1-based try number within the current
@@ -107,28 +103,23 @@ multi-track/complex-edit-list containers.
 
 ## Integrity check
 
-`download.check_integrity` turns the check on or off; `download.integrity_mode` picks how
-it checks (`internal/media#MP4Processor.checkIntegrityQuick`). What it guards against, and
+`download.check_integrity` turns the pure-Go integrity check on or off
+(`internal/media#MP4Processor.checkIntegrityQuick`). What it guards against, and
 where in a file each sits:
 
 - A malformed ALAC packet terminator: a single packet, anywhere in the track. An ALAC
-  track that fails either mode gets one repair attempt (`alac_repaired` event) and is
+  track with missing terminators gets repaired (`alac_repaired` event) and is
   checked again.
-- Garbage from the first frame on, such as a stale fragment data offset that makes the
-  flatten read past the media data.
+- Garbage from the first frame on, such as a stale fragment data offset or corrupt
+  codec frame.
 - A file cut short: samples past the end of its media data, or a box past the end of the
   file.
 
-`quick` (default) runs entirely in pure Go with zero `ffmpeg` dependency: it checks every
+Verification runs entirely in pure Go with zero external tools: it checks every
 sample's position against the `mdat` boxes, entropy-parses every ALAC packet down to its
 END element (repairing missing terminators inline), verifies every AC-3 and E-AC-3
 syncframe against ETSI TS 102 366 CRC-16, and validates every AAC (`mp4a`)
-`raw_data_block` syntactic header. `full` decodes the whole track with optional `ffmpeg`.
-
-When `ffmpeg` is installed, a `quick` failure is confirmed with a full decode
-(`internal/media#Downloader.verifyStaged`): if the decode passes, the file is kept and an
-`integrity_overruled` event carries the quick error; otherwise (or when `ffmpeg` is not
-installed) the track goes on to the repair or failure path.
+`raw_data_block` syntactic header.
 
 With `check_integrity` false neither the check nor the ALAC repair runs: a damaged file is
 saved, and its slot is recorded as downloaded.
@@ -288,7 +279,7 @@ a real download: the same statuses, progress bands, status messages, events, ret
 and codec fallback. Only the backend's work is pretended: transfers and decryption are
 paced by a speed drawn from `simulate.min_speed_kbps`..`max_speed_kbps`, the AAC-LC
 WebPlayback asset, cover art and lyrics are stand-ins, and nothing is written, deleted
-or run (no ffmpeg, no wrapper). An output that already exists on disk is still reported
+or run (no wrapper). An output that already exists on disk is still reported
 as skipped (with `download.overwrite_existing`, as downloaded again), and simulate mode
 never deletes or replaces a real file. A simulated run
 records its slots as downloaded like a real one, so a disk check finds their files

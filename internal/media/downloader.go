@@ -44,7 +44,6 @@ type Downloader struct {
 	// leaves all of them to the wrapper.
 	playback playbackClient
 	wrapper  Wrapper
-	tools    *ToolChecker
 	http     *http.Client
 	mp4      *MP4Processor
 	covers   *coverCache
@@ -113,8 +112,8 @@ type Wrapper interface {
 
 // NewDownloader builds the process-wide Downloader. It creates the shared media
 // pools from the current config; changing their sizes needs a restart.
-func NewDownloader(store *config.Store, tokens *usertoken.Provider, catalog *applemusic.CatalogClient, wrapperClient *wrapper.Client, tools *ToolChecker, logger *slog.Logger) *Downloader {
-	return NewDownloaderFrom(store, tokens, catalog, wrapperClient, tools, logger)
+func NewDownloader(store *config.Store, tokens *usertoken.Provider, catalog *applemusic.CatalogClient, wrapperClient *wrapper.Client, logger *slog.Logger) *Downloader {
+	return NewDownloaderFrom(store, tokens, catalog, wrapperClient, logger)
 }
 
 // maxParallelCrossFSCommits bounds concurrent cross-filesystem file copies
@@ -127,11 +126,11 @@ const maxParallelCrossFSCommits = 3
 // Apple's playback requests (as *applemusic.CatalogClient does) serves the
 // in-process lyrics/WebPlayback/license path, and one with a RequestGate
 // shares it with the media requests.
-func NewDownloaderFrom(store *config.Store, tokens *usertoken.Provider, catalog Catalog, wrapperClient Wrapper, tools *ToolChecker, logger *slog.Logger) *Downloader {
+func NewDownloaderFrom(store *config.Store, tokens *usertoken.Provider, catalog Catalog, wrapperClient Wrapper, logger *slog.Logger) *Downloader {
 	cfg := store.Get()
 	cdnIP := func() string { return store.Get().Download.MediaCDNIP }
 	d := &Downloader{
-		store: store, cfg: cfg, tokens: tokens, catalog: catalog, wrapper: wrapperClient, tools: tools,
+		store: store, cfg: cfg, tokens: tokens, catalog: catalog, wrapper: wrapperClient,
 		http: newHTTPClientFor(cfg.Download.MaxParallelDownloads, cdnIP), mp4: newMP4Processor(cfg),
 		covers: newCoverCache(catalog), logger: logger,
 		downloadLimit:    limits.NewSemaphore(cfg.Download.MaxParallelDownloads),

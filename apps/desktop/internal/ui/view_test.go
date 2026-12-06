@@ -141,9 +141,9 @@ func TestSidebarFollowsTheUserThenTheWidth(t *testing.T) {
 
 var setupNow = time.Date(2026, 10, 31, 12, 0, 0, 0, time.UTC)
 
-// fakeSetup is a Setup on a Mac with Homebrew and nothing else: ffmpeg and
-// QEMU missing with runnable installs, no guest. Nothing it runs reaches
-// this computer: Exec records the command and Pin fails.
+// fakeSetup is a Setup on a Mac with Homebrew and nothing else: QEMU missing
+// with a runnable install, no guest. Nothing it runs reaches this computer:
+// Exec records the command and Pin fails.
 func fakeSetup(post func(func()), opts ...func(*setup.Deps)) (*setup.Setup, *[][]string) {
 	var ran [][]string
 	deps := setup.Deps{

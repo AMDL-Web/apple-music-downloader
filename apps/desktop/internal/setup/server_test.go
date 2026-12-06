@@ -32,10 +32,9 @@ func fakeServer(t *testing.T, system, wrapper string) string {
 	return srv.URL
 }
 
-func system(version string, ffmpeg bool, free int64) string {
+func system(version string, free int64) string {
 	raw, _ := json.Marshal(map[string]any{
 		"version": version,
-		"tools":   []map[string]any{{"name": "ffmpeg", "available": ffmpeg, "path": "/usr/bin/ffmpeg"}},
 		"storage": []map[string]any{{"name": "downloads_dir", "path": "/volume1/music", "free_bytes": free, "total_bytes": int64(8) << 40}},
 	})
 	return string(raw)
@@ -43,7 +42,7 @@ func system(version string, ffmpeg bool, free int64) string {
 
 func TestDiagnoseAHealthyServer(t *testing.T) {
 	t.Parallel()
-	url := fakeServer(t, system("2.0.0", false, 2<<40),
+	url := fakeServer(t, system("2.0.0", 2<<40),
 		`{"ready":true,"logged_in":true,"regions":["us","jp"],"login_supported":true}`)
 	sv := Diagnose(context.Background(), url, "2.1.0")
 	for name, l := range map[string]Line{"reach": sv.Reach, "account": sv.Account, "folder": sv.Folder} {
@@ -69,7 +68,7 @@ func TestAccountTextFallsBackToTheRegions(t *testing.T) {
 
 func TestDiagnoseNamesWhatTheServerLacks(t *testing.T) {
 	t.Parallel()
-	url := fakeServer(t, system("1.9.2", false, 1<<30),
+	url := fakeServer(t, system("1.9.2", 1<<30),
 		`{"ready":true,"logged_in":false,"regions":[],"accounts":[],"login_supported":false}`)
 	sv := Diagnose(context.Background(), url, "2.0.0")
 	if sv.Reach.State != Failed || sv.Reach.Text != "amdl 1.9.2 · this app needs amdl 2" {

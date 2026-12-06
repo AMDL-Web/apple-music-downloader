@@ -258,7 +258,7 @@ client should retry either), and `422 no_urls_accepted` otherwise; the batch bod
 ### 3.5 System and stats
 
 - `GET /system`: build info, uptime, simulate flag, job/queue capacity,
-  pool sizes, tool availability, free space of `downloads_dir` and `temp_dir`.
+  pool sizes, free space of `downloads_dir` and `temp_dir`.
 
   ```json
   {"version": "v2.0.0", "commit": "a6a6b46", "build_date": "2026-10-28T12:00:00Z",
@@ -267,7 +267,6 @@ client should retry either), and `422 no_urls_accepted` otherwise; the batch bod
    "simulate": false, "motion_artwork_enabled": true,
    "jobs": {"workers": 3, "active": 1, "queue_depth": 0, "queue_capacity": 256, "recovery_backlog": 0},
    "pools": {"downloads": 16, "decrypts": 32, "wrapper_requests": 4},
-   "tools": [{"name": "ffmpeg", "available": true, "path": "/usr/bin/ffmpeg"}],
    "storage": [{"name": "downloads_dir", "path": "data/downloads", "free_bytes": 1, "total_bytes": 2},
                {"name": "temp_dir", "path": "data/tmp", "error": "statfs data/tmp: no such file or directory"}]}
   ```
@@ -278,7 +277,7 @@ client should retry either), and `422 no_urls_accepted` otherwise; the batch bod
   stamp `version` is `dev`, and `commit`/`build_date` come from the VCS settings that
   `go build` records in a git checkout (`build_date` is then the commit time), or stay
   empty. No secret is returned. `jobs` comes from `internal/jobs#Manager.QueueStats`; `workers`
-  and `pools` are startup values. `tools` is the `internal/media#ToolChecker` result.
+  and `pools` are startup values.
   `storage` comes from `statfs`; when a directory cannot be inspected, its entry carries
   `error` instead of the byte counts. The backend builds only for Linux, macOS and
   FreeBSD (`statfs` here, process groups for exec hooks); release images are Linux.

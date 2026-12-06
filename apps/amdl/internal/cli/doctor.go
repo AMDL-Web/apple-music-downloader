@@ -12,9 +12,7 @@ import (
 	"amdl/apps/amdl/internal/service"
 	"amdl/internal/client"
 	"amdl/internal/config"
-	"amdl/internal/domain"
 	"amdl/internal/local"
-	"amdl/internal/media"
 	"amdl/internal/wrapperhost"
 )
 
@@ -29,9 +27,8 @@ type check struct {
 }
 
 // doctorCmd checks what a command needs: a server that answers with a ready
-// wrapper. Optional local tools (such as ffmpeg for full integrity checks) are
-// reported as non-required checks. A failed required check's hint is also the
-// error's hint. It never starts a backend.
+// wrapper. A failed required check's hint is also the error's hint. It never
+// starts a backend.
 func doctorCmd(*flag.FlagSet) func(e *env, args []string) error {
 	return func(e *env, args []string) error {
 		if len(args) > 0 {
@@ -41,13 +38,10 @@ func doctorCmd(*flag.FlagSet) func(e *env, args []string) error {
 		if err != nil {
 			return err
 		}
-		srv, onThisMachine, runningFFmpeg := e.serverCheck(dirs)
+		srv := e.serverCheck(dirs)
 		checks := []check{srv}
 		if srv.Detail["simulate"] == true {
 			checks = append(checks, simulateCheck())
-		}
-		if onThisMachine {
-			checks = append(checks, ffmpegCheck(e, dirs, runningFFmpeg))
 		}
 		checks = append(checks, localCheck(dirs))
 		failed, hints := []string{}, []string{}
@@ -70,16 +64,14 @@ func doctorCmd(*flag.FlagSet) func(e *env, args []string) error {
 	}
 }
 
-// serverCheck reports the server a command would use, whether that server
-// runs (or would run) on this machine's local files, and the ffmpeg path the
-// running local backend reports when attached to one.
-func (e *env) serverCheck(dirs local.Dirs) (check, bool, string) {
+// serverCheck reports the server a command would use and its wrapper state.
+func (e *env) serverCheck(dirs local.Dirs) check {
 	c := check{Name: "server", Required: true, Detail: map[string]any{}}
 	t, err := e.resolve()
 	if err != nil {
 		c.Detail["error"] = asCLIError(err).Message
 		c.Hint = "amdl context add <name> <url> for a server elsewhere, or amdl service install to run one here"
-		return c, true, ""
+		return c
 	}
 	rt, localUp := local.ReadRuntime(e.ctx, dirs)
 	if t.Embedded {
@@ -90,7 +82,7 @@ func (e *env) serverCheck(dirs local.Dirs) (check, bool, string) {
 			if !c.OK {
 				c.Hint = "the first --server embedded command needs --wrapper http://<host>:<port>"
 			}
-			return c, true, ""
+			return c
 		}
 		t.URL = rt.URL
 	}
@@ -98,19 +90,18 @@ func (e *env) serverCheck(dirs local.Dirs) (check, bool, string) {
 	cl, err := client.New(t.URL)
 	if err != nil {
 		c.Detail["error"] = err.Error()
-		return c, onThisMachine, ""
+		return c
 	}
 	c.Detail["url"] = cl.Base()
 	raw, err := cl.Call(e.ctx, http.MethodGet, "/api/v1/system", nil, nil)
 	if err != nil {
 		c.Detail["error"] = asCLIError(err).Message
 		c.Hint = "is the backend running? amdl service status shows a local one"
-		return c, onThisMachine, ""
+		return c
 	}
 	var sys struct {
-		Version  string              `json:"version"`
-		Simulate bool                `json:"simulate"`
-		Tools    []domain.Capability `json:"tools"`
+		Version  string `json:"version"`
+		Simulate bool   `json:"simulate"`
 		Startup  struct {
 			WrapperAddress string `json:"wrapper_address"`
 		} `json:"startup"`
@@ -120,13 +111,6 @@ func (e *env) serverCheck(dirs local.Dirs) (check, bool, string) {
 	c.Detail["version"] = sys.Version
 	if sys.Simulate {
 		c.Detail["simulate"] = true
-	}
-	runningFFmpeg := ""
-	for _, tool := range sys.Tools {
-		c.Detail[tool.Name] = tool.Available
-		if onThisMachine && tool.Name == "ffmpeg" && tool.Available && tool.Path != "" {
-			runningFFmpeg = tool.Path
-		}
 	}
 	// Simulate mode downloads nothing, so it needs no wrapper.
 	w, err := cl.WrapperStatus(e.ctx)
@@ -157,7 +141,7 @@ func (e *env) serverCheck(dirs local.Dirs) (check, bool, string) {
 			c.OK, c.Hint = false, what+": "+fix
 		}
 	}
-	return c, onThisMachine, runningFFmpeg
+	return c
 }
 
 // simulateCheck warns that the server only pretends to download: records and
@@ -165,40 +149,6 @@ func (e *env) serverCheck(dirs local.Dirs) (check, bool, string) {
 func simulateCheck() check {
 	return check{Name: "simulate", Detail: map[string]any{"simulate": true},
 		Hint: "simulate mode is on: downloads finish without writing any file; turn it off with amdl config set simulate.enabled=false"}
-}
-
-// ffmpegCheck reports whether optional ffmpeg is available for advanced uses
-// (such as download.integrity_mode=full). It is never required for normal
-// downloads because muxing, tagging and quick verification run in pure Go.
-func ffmpegCheck(e *env, dirs local.Dirs, runningFFmpeg string) check {
-	c := check{Name: "ffmpeg", Required: false, Detail: map[string]any{"optional": true}}
-	if runningFFmpeg != "" {
-		if path, err := exec.LookPath(runningFFmpeg); err == nil {
-			c.OK = true
-			c.Detail["source"] = "running_backend"
-			c.Detail["path"] = path
-			if v, err := media.FFmpegVersion(e.ctx, path); err == nil {
-				c.Detail["version"] = v
-			}
-			return c
-		}
-	}
-	name := config.Default().Tools.FFmpeg
-	if cfg, err := config.Load(local.Backend{Dirs: dirs}.ConfigPath()); err == nil {
-		name = cfg.Tools.FFmpeg
-	}
-	c.Detail["tools.ffmpeg"] = name
-	path, err := exec.LookPath(name)
-	if err != nil {
-		c.Hint = "optional (only needed for download.integrity_mode=full): " + media.InstallHint()
-		return c
-	}
-	c.OK = true
-	c.Detail["path"] = path
-	if v, err := media.FFmpegVersion(e.ctx, path); err == nil {
-		c.Detail["version"] = v
-	}
-	return c
 }
 
 // localCheck describes this machine's local files and service; it is never

@@ -10,7 +10,6 @@ import (
 	"os"
 	"time"
 
-	"amdl/apps/desktop/internal/ffmpeg"
 	"amdl/internal/local"
 )
 
@@ -68,11 +67,6 @@ func (a *App) localBackend() local.Backend {
 		b.Wrapper = a.settings.WrapperAddress
 	}
 	a.wrapperApplied = false
-	if path, _, err := ffmpeg.Find(a.settings.FFmpeg); err == nil {
-		b.FFmpeg = path
-	} else if a.settings.FFmpeg != "" {
-		a.log.Warn("configured optional ffmpeg override not found", "path", a.settings.FFmpeg, "error", err)
-	}
 	return b
 }
 

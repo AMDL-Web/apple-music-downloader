@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -259,9 +258,6 @@ func TestDecryptLimitIsGlobalAndCanceledWaiterDoesNotEnter(t *testing.T) {
 	t.Parallel()
 	cfg := config.Default()
 	cfg.Download.TempDir = t.TempDir()
-	if runtime.GOOS != "windows" {
-		cfg.Tools.FFmpeg = writePipeTestCommand(t, "cat >/dev/null")
-	}
 	rawPath := cfg.Download.TempDir + "/raw.mp4"
 	if err := os.WriteFile(rawPath, minimalFragmentedMP4(t), 0o600); err != nil {
 		t.Fatal(err)

@@ -106,8 +106,6 @@ Returns what is running and what it has to work with:
   `recovery_backlog`, the jobs resumed at startup that still wait for a worker (they do
   not take queue slots and run in queue order like any other job).
 - `pools`: the startup sizes of the download, decrypt and wrapper-request pools.
-- `tools`: each external command (`ffmpeg`) with `available` and its resolved `path`, or
-  the lookup `error`.
 - `storage`: the absolute `path`, `free_bytes` and `total_bytes` of the file systems
   holding `download.downloads_dir` and `download.temp_dir`, or an `error` when a directory
   cannot be inspected (it does not exist yet, or the platform is not Linux, macOS or
@@ -538,7 +536,7 @@ is `422 invalid_overrides`.
 | `alac_max_sample_rate`, `alac_max_bit_depth` | ALAC limits |
 
 Everything else comes from the runtime config for every job: directories, path templates,
-lyrics, covers, `max_attempts`, `check_integrity`, `integrity_mode`, and the media-user-token
+lyrics, covers, `max_attempts`, `check_integrity`, and the media-user-token
 (the wrapper's). Every enabled hook in `hooks.yaml` whose `events` and
 `job_types` match runs for every job. Any other field, at the top level (`force`,
 `media_user_token`) or inside `overrides` (`force_overwrite`, `hooks`, `downloads_dir`,
@@ -1002,8 +1000,8 @@ curl -X POST http://localhost:18080/api/v1/config/test-network \
 `{succeeded, latency_ms, detail?, error?}` (or `422 invalid_config` when the candidate fails
 validation). An empty `value` tests the default direct/environment route or system DNS.
 
-`GET /api/v1/config` returns every key except the file-only `server.listen`,
-`database.path` and `tools.ffmpeg`, and has no side effects: runtime keys as they run,
+`GET /api/v1/config` returns every key except the file-only `server.listen` and
+`database.path`, and has no side effects: runtime keys as they run,
 restart keys as saved in the file, and `pending_restart`, the keys whose saved value
 differs from the running one (a hand edit of a file-only key included). Next to `config`, `persisted` says whether a
 `PUT` is written to the file. `POST /api/v1/config/reload` re-reads `configs/config.yaml`

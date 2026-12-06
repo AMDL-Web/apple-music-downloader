@@ -106,7 +106,6 @@ func TestEarlySkipExistingSkipsMetadataAndManifestAndReadsALACQuality(t *testing
 		cfg:     cfg,
 		catalog: fakeDownloaderCatalog{calls: calls, songErr: errors.New("SongMetadata must not be called")},
 		wrapper: fakeDownloaderWrapper{calls: calls, m3u8Err: errors.New("M3U8 must not be called")},
-		tools:   NewToolChecker(cfg.Tools),
 	})
 	reporter := &recordingReporter{}
 	item := domain.JobItem{ID: "item-1", JobID: "job-1", AdamID: "song-1"}
@@ -145,7 +144,6 @@ func TestPostMetadataSkipExistingSkipsSelectEnhancedMedia(t *testing.T) {
 		cfg:     cfg,
 		catalog: fakeDownloaderCatalog{calls: calls, song: song},
 		wrapper: fakeDownloaderWrapper{calls: calls, m3u8Err: errors.New("M3U8 must not be called when output exists")},
-		tools:   NewToolChecker(cfg.Tools),
 	})
 	reporter := &recordingReporter{}
 	item := domain.JobItem{ID: "item-1", JobID: "job-1", AdamID: "song-1"}
@@ -316,7 +314,6 @@ func TestRefreshLyricsSkipsRedundantMetadataRead(t *testing.T) {
 			cfg:     cfg,
 			catalog: fakeDownloaderCatalog{calls: calls, songErr: errors.New("SongMetadata must not be called when initial is populated")},
 			wrapper: fakeDownloaderWrapper{calls: calls, lyrics: `<tt><body><div><p begin="00:01.000">hello</p></div></body></tt>`},
-			tools:   NewToolChecker(cfg.Tools),
 		})
 		reporter := &recordingReporter{}
 		initial := applemusic.Song{ID: "song-1", Name: "One", ArtistName: "Artist", AlbumName: "Album", HasLyrics: true}

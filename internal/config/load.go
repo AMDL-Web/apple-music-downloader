@@ -32,8 +32,18 @@ func Load(path string) (Config, error) {
 // startup warning.
 var retiredKeys = map[string]string{
 	"download.force_overwrite": "records decide what downloads; download.overwrite_existing replaces a file already at a track's path, and Reset downloads a record again",
+	"download.integrity_mode":  "amdl verifies all audio codecs in pure Go when download.check_integrity is enabled",
+	"tools.ffmpeg":             "amdl muxes and verifies all audio codecs in pure Go and no longer uses ffmpeg",
 	"wrapper.data_dir":         "amdl reads each account's media-user-token from the wrapper's GET /token",
 	"catalog.media_user_token": "amdl reads each account's media-user-token from the wrapper's GET /token",
+}
+
+// retiredSections are top-level YAML sections whose keys have all been retired.
+// If a config file leaves one empty or null (for example a commented-out tools
+// section) or becomes empty once its retired keys are dropped, the section node
+// itself is removed so unknownKeys does not reject it.
+var retiredSections = map[string]bool{
+	"tools": true,
 }
 
 // RetiredKey is a retired key found in a config file and what replaces it.
@@ -67,24 +77,41 @@ func dropRetiredKeys(raw []byte) ([]byte, []string) {
 		return raw, nil
 	}
 	var dropped []string
+	changed := false
 	root := doc.Content[0]
+	keptSections := root.Content[:0:0]
 	for i := 0; i+1 < len(root.Content); i += 2 {
-		section, leaves := root.Content[i].Value, root.Content[i+1]
+		sectionNode, leaves := root.Content[i], root.Content[i+1]
+		section := sectionNode.Value
+		if retiredSections[section] && leaves.Kind == yaml.ScalarNode && leaves.Tag == "!!null" {
+			changed = true
+			continue
+		}
 		if leaves.Kind != yaml.MappingNode {
+			keptSections = append(keptSections, sectionNode, leaves)
 			continue
 		}
 		kept := leaves.Content[:0:0]
+		droppedInSection := false
 		for j := 0; j+1 < len(leaves.Content); j += 2 {
 			key := section + "." + leaves.Content[j].Value
 			if _, retired := retiredKeys[key]; retired {
 				dropped = append(dropped, key)
+				droppedInSection = true
+				changed = true
 				continue
 			}
 			kept = append(kept, leaves.Content[j], leaves.Content[j+1])
 		}
 		leaves.Content = kept
+		if len(kept) == 0 && (droppedInSection || retiredSections[section]) && retiredSections[section] {
+			changed = true
+			continue
+		}
+		keptSections = append(keptSections, sectionNode, leaves)
 	}
-	if len(dropped) == 0 {
+	root.Content = keptSections
+	if !changed {
 		return raw, nil
 	}
 	out, err := yaml.Marshal(&doc)

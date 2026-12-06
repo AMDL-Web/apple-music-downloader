@@ -39,8 +39,8 @@ wins when they disagree, so details are not copied here.
 | Quality priority | The ordered codec list a track is tried in | `configs/config.example.yaml#download.quality_priority` |
 | Codec fallback | Moving to the next codec when one codec's attempts run out; AAC-LC over WebPlayback is the implicit last resort | [docs/download-pipeline.md](docs/download-pipeline.md#retries-and-codec-fallback) |
 | Checkpoint | The resumable on-disk copy of an Enhanced HLS track's encrypted media in `download.temp_dir`, read back fragment by fragment during decrypt | [docs/download-pipeline.md](docs/download-pipeline.md#encrypted-checkpoints) |
-| Simulate mode | Real catalog data and media selection, then the real pipeline over a pretend media backend: paced transfers, no disk writes, no wrapper or ffmpeg | `internal/media#simulatedMedia` |
-| Media backend | The I/O side of the per-track pipeline (transfers, wrapper, ffmpeg, disk); production and simulate mode differ only here | `internal/media#mediaBackend` |
+| Simulate mode | Real catalog data and media selection, then the real pipeline over a pretend media backend: paced transfers, no disk writes, no wrapper | `internal/media#simulatedMedia` |
+| Media backend | The I/O side of the per-track pipeline (transfers, wrapper, disk); production and simulate mode differ only here | `internal/media#mediaBackend` |
 | Path template | The format that decides where a finished track lands: one library template for songs, albums and artists, one each for playlists and stations | `internal/media#libraryTrackPath`, `internal/media#outputPath` |
 | Library, library layout | The folder tree songs, albums and artists share under `download.library_path_format`: one path per track copy and slot whichever add downloads it; another quality gets a quality suffix. Playlists and stations are not part of it | [docs/download-pipeline.md](docs/download-pipeline.md#library-records-and-slots) |
 | Record mark | The `resource` field of search hits, lookups and the album page: the record holding the item and its state, read from the records, never the disk | `internal/domain#ResourceMark` |
@@ -60,7 +60,7 @@ wins when they disagree, so details are not copied here.
 | Overview feed | `GET /api/v1/downloads/events`: one message per changed job for list views | `internal/api#Server.downloadsFeed` |
 | Event cursor | `event_cursor` in `GET /downloads` and `GET /downloads/{id}`: the event id a client resumes the matching stream from (`?cursor=` or `Last-Event-ID`) | `internal/api#Server.listDownloads` |
 | Error code | The stable `code` of an error response; clients switch on it, never on the message | `internal/api#ErrorCode` |
-| Runtime key, restart key, file-only key | Config keys `PUT /api/v1/config` applies at once, keys it saves for the next start (`pending_restart`), and the three it refuses (`server.listen`, `database.path`, `tools.ffmpeg`) | `internal/config#classOf` |
+| Runtime key, restart key, file-only key | Config keys `PUT /api/v1/config` applies at once, keys it saves for the next start (`pending_restart`), and the two it refuses (`server.listen`, `database.path`) | `internal/config#classOf` |
 | Seed | A first value `amdl serve --init key=value` writes into a config.yaml it creates | `internal/config#Seed` |
 | Job overrides | The per-add `overrides` object that overlays the quality keys of the runtime config; stored on the record (or a station run) and applied each time a run starts | `internal/config#DownloadOverrides` |
 | Job hook | A webhook or command fired on `job_queued` or a terminal job event | `internal/hooks#Dispatcher` |

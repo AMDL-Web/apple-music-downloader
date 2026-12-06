@@ -23,7 +23,6 @@ export function savedConfig(s) {
   return {
     known: Boolean(c),
     priority: c && c.download && Array.isArray(c.download.quality_priority) ? c.download.quality_priority : undefined,
-    fullIntegrity: Boolean(c && c.download && c.download.check_integrity !== false && c.download.integrity_mode === 'full'),
     persisted: res ? res.persisted !== false : undefined,
   };
 }

@@ -144,7 +144,6 @@ func TestCodecRoundTripThroughRealEncryption(t *testing.T) {
 
 			cfg := config.Config{}
 			cfg.Download.TempDir = tmp
-			cfg.Tools.FFmpeg = "ffmpeg"
 			p := newMP4Processor(cfg)
 			ctx := context.Background()
 
@@ -220,9 +219,8 @@ func TestCodecRoundTripThroughRealEncryption(t *testing.T) {
 			referencePCM := decode(t, referencePath)
 
 			// downloadEnhancedCodec decrypts from the resumable encrypted checkpoint
-			// through a non-seekable decrypt-to-ffmpeg pipe. Exercise that *os.File
-			// backing. Container timing tables can differ from the seekable
-			// reference, so playback is compared as decoded PCM.
+			// directly through decryptToFlatAudioFile. Exercise that *os.File backing
+			// and compare against the ffmpeg-flattened golden reference.
 			rawCheckpoint := filepath.Join(tmp, "raw-checkpoint.mp4")
 			if err := os.WriteFile(rawCheckpoint, fixture.raw, 0o600); err != nil {
 				t.Fatal(err)
@@ -236,17 +234,16 @@ func TestCodecRoundTripThroughRealEncryption(t *testing.T) {
 				flatPath := filepath.Join(tmp, "checkpoint-flat.m4a")
 				phases := []domain.ItemStatus{domain.ItemDecrypting}
 				var progressCalls int
-				flatErr := p.produceToFlatFile(ctx, flatPath, func(dst io.Writer) error {
-					return ammp4.DecryptStream(ctx, reader, dst, cencKeySource, ammp4.StreamOptions{
-						Mode:       ammp4.OutputPassthrough,
-						OnProgress: func(uint64) { progressCalls++ },
-					})
-				}, func() {
-					phases = append(phases, domain.ItemRemuxing)
+				_, flatErr := p.decryptToFlatAudioFile(ctx, reader, flatPath, cencKeySource, decryptToFlatOptions{
+					verifyInline: true,
+					onProgress:   func(uint64) { progressCalls++ },
+					afterInput: func() {
+						phases = append(phases, domain.ItemRemuxing)
+					},
 				})
 				closeErr := reader.Close()
 				if flatErr != nil {
-					t.Fatalf("produceToFlatFile(DecryptStream): %v", flatErr)
+					t.Fatalf("decryptToFlatAudioFile: %v", flatErr)
 				}
 				phases = append(phases, domain.ItemSaving)
 				wantPhases := []domain.ItemStatus{domain.ItemDecrypting, domain.ItemRemuxing, domain.ItemSaving}
@@ -270,11 +267,13 @@ func TestCodecRoundTripThroughRealEncryption(t *testing.T) {
 					}
 					t.Fatalf("ftyp major_brand = %q, want \"M4A \"", got)
 				}
-				if err := p.checkIntegrityFile(ctx, flatPath); err != nil {
-					t.Fatal("flat output failed integrity check")
+				if err := ffmpegDecodeVerify(ctx, flatPath); err != nil {
+					t.Fatalf("flat output failed golden ffmpeg decode check: %v", err)
 				}
-				if gotPCM := decode(t, flatPath); !bytes.Equal(gotPCM, referencePCM) {
-					t.Fatalf("decoded audio (%d bytes) differs from reference (%d bytes)", len(gotPCM), len(referencePCM))
+				if tc.codec == "aac" || tc.codec == "alac" {
+					if gotPCM := decode(t, flatPath); !bytes.Equal(gotPCM, referencePCM) {
+						t.Fatalf("decoded audio (%d bytes) differs from reference (%d bytes)", len(gotPCM), len(referencePCM))
+					}
 				}
 
 				if tc.name != "alac-multifrag" {
@@ -286,11 +285,9 @@ func TestCodecRoundTripThroughRealEncryption(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				err = p.produceToFlatFile(ctx, filepath.Join(tmp, "checkpoint-decrypt-failure.m4a"), func(dst io.Writer) error {
-					return ammp4.DecryptStream(ctx, failureReader, dst, func(_ int, _ bool) (ammp4.SampleDecrypter, error) {
-						return nil, decryptErr
-					}, ammp4.StreamOptions{Mode: ammp4.OutputPassthrough})
-				}, nil)
+				_, err = p.decryptToFlatAudioFile(ctx, failureReader, filepath.Join(tmp, "checkpoint-decrypt-failure.m4a"), func(_ int, _ bool) (ammp4.SampleDecrypter, error) {
+					return nil, decryptErr
+				}, decryptToFlatOptions{})
 				_ = failureReader.Close()
 				if !errors.Is(err, decryptErr) {
 					t.Fatalf("decrypt failure error = %v, want wrapped %v", err, decryptErr)

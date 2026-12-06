@@ -9,27 +9,25 @@ import (
 	"amdl/internal/buildinfo"
 	"amdl/internal/config"
 	"amdl/internal/domain"
-	"amdl/internal/media"
 )
 
 // systemInfo is the SystemInfo schema of openapi.yaml.
 type systemInfo struct {
-	Version              string              `json:"version"`
-	Commit               string              `json:"commit"`
-	BuildDate            string              `json:"build_date"`
-	GoVersion            string              `json:"go_version"`
-	OS                   string              `json:"os"`
-	Arch                 string              `json:"arch"`
-	StartedAt            time.Time           `json:"started_at"`
-	UptimeSeconds        int64               `json:"uptime_seconds"`
-	Simulate             bool                `json:"simulate"`
-	MotionArtworkEnabled bool                `json:"motion_artwork_enabled"`
-	DefaultStorefront    string              `json:"default_storefront"`
-	Jobs                 systemJobs          `json:"jobs"`
-	Pools                systemPools         `json:"pools"`
-	Tools                []domain.Capability `json:"tools"`
-	Storage              []storageInfo       `json:"storage"`
-	Startup              systemStartup       `json:"startup"`
+	Version              string        `json:"version"`
+	Commit               string        `json:"commit"`
+	BuildDate            string        `json:"build_date"`
+	GoVersion            string        `json:"go_version"`
+	OS                   string        `json:"os"`
+	Arch                 string        `json:"arch"`
+	StartedAt            time.Time     `json:"started_at"`
+	UptimeSeconds        int64         `json:"uptime_seconds"`
+	Simulate             bool          `json:"simulate"`
+	MotionArtworkEnabled bool          `json:"motion_artwork_enabled"`
+	DefaultStorefront    string        `json:"default_storefront"`
+	Jobs                 systemJobs    `json:"jobs"`
+	Pools                systemPools   `json:"pools"`
+	Storage              []storageInfo `json:"storage"`
+	Startup              systemStartup `json:"startup"`
 	// PendingRestart names the config keys saved with a value the next start
 	// applies (GET /config's pending_restart).
 	PendingRestart []string `json:"pending_restart"`
@@ -78,9 +76,6 @@ func (s *Server) systemInfo(w http.ResponseWriter, r *http.Request) {
 	cfg := s.currentConfig()
 	build := buildinfo.Get()
 	queue := s.manager.QueueStats()
-	// tools.ffmpeg is a file-only key, so the live snapshot names the binary
-	// the pipeline's own checker was built with.
-	tools := media.NewToolChecker(cfg.Tools).Check(r.Context())
 	writeJSON(w, http.StatusOK, systemInfo{
 		Version:              build.Version,
 		Commit:               build.Commit,
@@ -104,7 +99,6 @@ func (s *Server) systemInfo(w http.ResponseWriter, r *http.Request) {
 			Decrypts:        config.MaxParallelDecrypts,
 			WrapperRequests: config.MaxParallelWrapperRequests,
 		},
-		Tools: tools,
 		Storage: []storageInfo{
 			directorySpace("downloads_dir", cfg.Download.DownloadsDir),
 			directorySpace("temp_dir", cfg.Download.TempDir),

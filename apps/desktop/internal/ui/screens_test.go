@@ -186,7 +186,6 @@ func TestStatusBoardTilesOpenTheirSections(t *testing.T) {
 	sv.Health = &client.Health{Status: "ok"}
 	sv.System = &client.SystemInfo{Version: "2.0-dev", Commit: "01339f0aa", UptimeSeconds: 19 * 60, DefaultStorefront: "us"}
 	sv.System.Jobs.Workers = 3
-	sv.System.Tools = []domain.Capability{{Name: "ffmpeg", Available: true, Path: "/usr/bin/ffmpeg"}}
 	sv.System.Storage = []client.Storage{{Name: "downloads_dir", Path: "data/downloads", FreeBytes: 1_620_000_000_000, TotalBytes: 7_670_000_000_000}}
 	sv.Wrapper = &client.WrapperStatus{Ready: true, LoggedIn: true, Regions: []string{"cn", "us"}}
 	sv.Accounts = []client.Account{{ID: "a1", Name: "someone@example.com", Region: "cn", Default: true, State: client.AccountActive}}

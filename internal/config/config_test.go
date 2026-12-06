@@ -8,17 +8,65 @@ import (
 	"testing"
 )
 
-// Existing config files lack download.integrity_mode; they must keep loading,
-// with the quick check.
-func TestIntegrityModeDefaultLoadAndValidate(t *testing.T) {
+// Legacy config files may still carry tools.ffmpeg (or an empty tools section)
+// and download.integrity_mode (full or quick); Load drops them silently so
+// upgraded installs keep starting, and RetiredKeys reports them for startup
+// warnings.
+func TestLegacyFFmpegAndIntegrityModeLoadCompatibly(t *testing.T) {
 	t.Parallel()
-	cfg, err := Load(writeConfig(t, "download:\n  check_integrity: true\n"))
-	if err != nil || cfg.Download.IntegrityMode != IntegrityModeQuick {
-		t.Fatalf("Load() config without integrity_mode = %q, %v; want %q", cfg.Download.IntegrityMode, err, IntegrityModeQuick)
+	cases := []struct {
+		name        string
+		body        string
+		wantRetired []string
+		wantCheck   bool
+	}{
+		{
+			name:        "integrity_mode full and tools.ffmpeg",
+			body:        "download:\n  check_integrity: true\n  integrity_mode: full\ntools:\n  ffmpeg: /usr/local/bin/ffmpeg\n",
+			wantRetired: []string{"download.integrity_mode", "tools.ffmpeg"},
+			wantCheck:   true,
+		},
+		{
+			name:        "integrity_mode quick only",
+			body:        "download:\n  check_integrity: false\n  integrity_mode: quick\n",
+			wantRetired: []string{"download.integrity_mode"},
+			wantCheck:   false,
+		},
+		{
+			name:        "commented-out null tools section",
+			body:        "download:\n  check_integrity: true\ntools:\n  # ffmpeg: ffmpeg\n",
+			wantRetired: nil,
+			wantCheck:   true,
+		},
+		{
+			name:        "empty tools map",
+			body:        "download:\n  check_integrity: true\ntools: {}\n",
+			wantRetired: nil,
+			wantCheck:   true,
+		},
 	}
-	cfg, err = Load(writeConfig(t, "download:\n  integrity_mode: full\n"))
-	if err != nil || cfg.Download.IntegrityMode != IntegrityModeFull {
-		t.Fatalf("Load() full integrity mode = %q, %v", cfg.Download.IntegrityMode, err)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeConfig(t, tc.body)
+			cfg, err := Load(path)
+			if err != nil {
+				t.Fatalf("Load() error = %v, want backward-compatible load", err)
+			}
+			if cfg.Download.CheckIntegrity != tc.wantCheck {
+				t.Fatalf("CheckIntegrity = %v, want %v", cfg.Download.CheckIntegrity, tc.wantCheck)
+			}
+			var got []string
+			for _, r := range RetiredKeys(path) {
+				got = append(got, r.Key)
+			}
+			if !reflect.DeepEqual(got, tc.wantRetired) {
+				t.Fatalf("RetiredKeys() = %v, want %v", got, tc.wantRetired)
+			}
+		})
+	}
+	// Unknown keys under tools must still fail startup.
+	if _, err := Load(writeConfig(t, "tools:\n  unknown_tool: foo\n")); err == nil {
+		t.Fatal("Load() accepted unknown key under tools")
 	}
 }
 
@@ -249,7 +297,6 @@ func TestLoadRejects(t *testing.T) {
 		{"removed save_lyrics_file", "download:\n  save_lyrics_file: true\n", "save_lyrics_file"},
 		{"unknown lyrics extra", "download:\n  lyrics_extras: [translation, romanization]\n", "lyrics_extras"},
 		{"explicit AAC-LC in priority", "download:\n  quality_priority: [alac, aac-lc]\n", "aac-lc"},
-		{"unknown integrity mode", "download:\n  integrity_mode: fast\n", "integrity_mode"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

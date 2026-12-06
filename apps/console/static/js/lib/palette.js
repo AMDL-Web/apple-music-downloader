@@ -54,7 +54,7 @@ const SECTION_WORDS = {
   library_sync: 'anchor poll',
   hooks: 'webhook exec notify',
   logging: 'logs errors',
-  server: 'version uptime build ffmpeg database health status',
+  server: 'version uptime build database health status',
   config_file: 'reload yaml config locked startup restart keys defaults',
 };
 

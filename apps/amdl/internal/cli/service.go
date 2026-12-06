@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"os/exec"
 	"os/user"
 	"path/filepath"
 	"slices"
@@ -15,7 +14,6 @@ import (
 	"time"
 
 	"amdl/apps/amdl/internal/service"
-	"amdl/internal/config"
 	"amdl/internal/local"
 	"amdl/internal/wrapper"
 	"amdl/internal/wrapperhost"
@@ -143,15 +141,6 @@ func serviceInstallCmd(*flag.FlagSet) func(e *env, args []string) error {
 		b := local.Backend{Dirs: dirs, Wrapper: e.wrapper}
 		if in, err := (wrapperhost.Home{Dir: dirs.WrapperDir()}).Current(); err == nil && b.Wrapper == "" {
 			b.Wrapper = in.URL() // the service runs the local wrapper
-		}
-		// A service starts with a short PATH (launchd's is /usr/bin:/bin:…),
-		// so pin optional ffmpeg to where this shell finds it when present.
-		ffmpeg := config.Default().Tools.FFmpeg
-		if cfg, err := config.Load(b.ConfigPath()); err == nil {
-			ffmpeg = cfg.Tools.FFmpeg
-		}
-		if p, err := exec.LookPath(ffmpeg); err == nil {
-			b.FFmpeg = p
 		}
 		if e.dry {
 			// WriteConfig is what fails without a wrapper; check that without writing.

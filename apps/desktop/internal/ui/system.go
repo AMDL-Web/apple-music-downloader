@@ -127,16 +127,6 @@ func (a *App) healthCard(c *ui.Context, k *Tokens, sv *store.Server, span int) u
 		if p := accountState(sv.Wrapper, sv.WrapperErr).problem; p != "" {
 			problems = append(problems, p)
 		}
-		if sv.System != nil {
-			checkIntegrity, _ := a.Store.Config.Value("download.check_integrity").(bool)
-			integrityMode, _ := a.Store.Config.Value("download.integrity_mode").(string)
-			needsFFmpeg := checkIntegrity && integrityMode == "full"
-			for _, t := range sv.System.Tools {
-				if !t.Available && (t.Name != "ffmpeg" || needsFFmpeg) {
-					problems = append(problems, locales.StatusToolMissing(t.Name))
-				}
-			}
-		}
 		if sv.Health.Status != "ok" || len(problems) > 0 {
 			word, col, glow = locales.StatusNeedsLook(), k.Warn, k.Warn
 		}

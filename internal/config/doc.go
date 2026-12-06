@@ -14,7 +14,7 @@
 //
 // Invariants: classOf is the single list of which keys apply at once
 // (runtime), which the API saves for the next start (restart), and which
-// change only in the file (server.listen, database.path, tools.ffmpeg); the
+// change only in the file (server.listen, database.path); the
 // snapshot holds the values the process runs with, so restart and file keys
 // keep their startup values until a restart; PUT and Load share Validate, so a
 // value PUT accepts loads on the next start; Load clamps out-of-range limits

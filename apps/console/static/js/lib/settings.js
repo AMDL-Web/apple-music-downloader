@@ -310,19 +310,8 @@ export const FIELDS = [
     section: 'jobs',
     type: 'switch',
     label: 'Check file integrity',
-    help: 'Also repairs known ALAC issues.',
+    help: 'Verifies container and codec packets in pure Go and repairs known ALAC issues.',
     defaultValue: true,
-  },
-  {
-    key: 'download.integrity_mode',
-    section: 'jobs',
-    type: 'select',
-    label: 'Integrity check',
-    defaultValue: 'quick',
-    options: [
-      { value: 'full', label: 'Full', hint: 'Decodes the whole track with optional ffmpeg' },
-      { value: 'quick', label: 'Quick', hint: 'Pure-Go container & packet check across every codec (no ffmpeg needed)' },
-    ],
   },
   {
     key: 'download.media_cdn_ip',
@@ -449,7 +438,6 @@ const REQUIRES = {
   'download.lyrics_extras': (v) => v('download.embed_lyrics') === true || has(v('download.lyrics_files'), 'lrc'),
   'simulate.min_speed_kbps': (v) => v('simulate.enabled') === true,
   'simulate.max_speed_kbps': (v) => v('simulate.enabled') === true,
-  'download.integrity_mode': (v) => v('download.check_integrity') === true,
 };
 
 /** Whether the field of `key` takes no input under the values `valueOf` gives (the draft over the base). */

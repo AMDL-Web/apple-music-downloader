@@ -262,7 +262,7 @@
         },
         {
           "title": "Check your setup",
-          "text": "No external runtime tools are needed. Run `amdl doctor` at any time to check your server, wrapper, and optional `ffmpeg`."
+          "text": "No external runtime tools are needed. Run `amdl doctor` at any time to check your server, wrapper, and local service."
         },
         {
           "title": "Install or switch wrapper",

@@ -167,7 +167,6 @@ func newOverlapTestDownloader(t *testing.T, client *http.Client, w Wrapper, disa
 	cfg.Download.SaveArtistCover = false
 	cfg.Download.SavePlaylistCover = false
 	cfg.Download.CheckIntegrity = true
-	cfg.Download.IntegrityMode = config.IntegrityModeQuick
 	cfg.Download.MaxAttempts = 2
 	d := newTestDownloader(&Downloader{cfg: cfg, wrapper: w, http: client})
 	d.disableStreamOverlap = disableOverlap

@@ -227,11 +227,6 @@ func (c Config) Validate() error {
 	if c.Download.ProgressEventIntervalMS > maxProgressEventIntervalMSLimit {
 		return fmt.Errorf("download.progress_event_interval_ms must be at most %d", maxProgressEventIntervalMSLimit)
 	}
-	switch c.Download.IntegrityMode {
-	case IntegrityModeFull, IntegrityModeQuick:
-	default:
-		return fmt.Errorf("download.integrity_mode must be full or quick")
-	}
 	if err := ValidateMediaCDNIP(c.Download.MediaCDNIP); err != nil {
 		return err
 	}

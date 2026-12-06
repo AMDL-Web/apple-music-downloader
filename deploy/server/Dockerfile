@@ -46,8 +46,8 @@ FROM alpine:3.24
 # tzdata: time zone support for log and hook timestamps.
 # su-exec: the entrypoint runs as root to give the backend's own state to
 #   PUID:PGID, then drops to that user to run the backend.
-# MP4 muxing, tagging, and default quick integrity checks run in pure Go, so
-# ffmpeg is not installed in the runtime image.
+# MP4 muxing, tagging, and integrity checks run entirely in pure Go, so no
+# external media tools are installed in the runtime image.
 # ALPINE_MIRROR replaces https://dl-cdn.alpinelinux.org/alpine in the package
 # repositories (and stays in the image's /etc/apk/repositories); the default
 # leaves them unchanged. Where dl-cdn is unreachable, pass a mirror, e.g.

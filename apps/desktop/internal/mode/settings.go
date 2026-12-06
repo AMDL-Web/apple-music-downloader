@@ -35,9 +35,6 @@ type Settings struct {
 	// standalone backend uses WrapperAddress even when a wrapper is
 	// installed on this computer, and leaves that one stopped.
 	WrapperElsewhere bool `json:"wrapper_elsewhere,omitempty"`
-	// FFmpeg overrides the ffmpeg the standalone backend runs; empty means the
-	// one ffmpeg.Find picks.
-	FFmpeg string `json:"ffmpeg,omitempty"`
 	// KeepAwake keeps the computer from idle sleep while downloads run.
 	KeepAwake bool `json:"keep_awake"`
 	// Notify shows a notification when a download finishes or fails.
