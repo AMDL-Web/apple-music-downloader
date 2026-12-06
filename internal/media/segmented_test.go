@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"amdl/internal/limits"
+
+	"golang.org/x/time/rate"
 )
 
 func deterministicPayload(size int) []byte {
@@ -1237,5 +1239,482 @@ func TestSegmentProgressTrackerSerializesConcurrentCallbacks(t *testing.T) {
 	wg.Wait()
 	if lastDone != total || calls == 0 {
 		t.Fatalf("final progress = (%d/%d, calls=%d), want complete", lastDone, total, calls)
+	}
+}
+
+func TestSegmentedDownloadMultiTrackSaturatedBudgetNoSpin(t *testing.T) {
+	t.Parallel()
+	const (
+		chunkSize = 128 * 1024
+		numTracks = 4
+		numChunks = 8
+	)
+	payload := deterministicPayload(numChunks * chunkSize)
+	wantHash := sha256.Sum256(payload)
+
+	// Pace responses so all 4 tracks saturate the global memory budget
+	// concurrently with multiple extra workers queued on memBudget.Acquire.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("ETag", `"saturated-no-spin"`)
+		rh := r.Header.Get("Range")
+		if rh == "" {
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			w.WriteHeader(http.StatusOK)
+			for off := 0; off < len(payload); off += 32 * 1024 {
+				end := min(off+32*1024, len(payload))
+				if _, err := w.Write(payload[off:end]); err != nil {
+					return
+				}
+				w.(http.Flusher).Flush()
+				select {
+				case <-time.After(8 * time.Millisecond):
+				case <-r.Context().Done():
+					return
+				}
+			}
+			return
+		}
+		start, end, ok := parseTestRangeHeader(rh, int64(len(payload)))
+		if !ok {
+			http.Error(w, "bad range", http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		select {
+		case <-time.After(10 * time.Millisecond):
+		case <-r.Context().Done():
+			return
+		}
+		part := payload[start : end+1]
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+		w.Header().Set("Content-Length", strconv.Itoa(len(part)))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(part)
+	}))
+	defer server.Close()
+
+	// 4 tracks x 3 extra workers = 12 extra workers sharing 6 extraConns and a
+	// 2-chunk global memory budget. Before the carriedBudget fix, releasing one
+	// chunk triggered a token-passing livelock with tens/hundreds of thousands
+	// of byteBudget waiter wakeups.
+	pool := &segmentPool{
+		extraConns: limits.NewSemaphore(6),
+		memBudget:  newByteBudget(2 * chunkSize),
+	}
+	cfg := &segmentConfig{
+		perTrack:   4,
+		minBytes:   256 * 1024,
+		chunkBytes: chunkSize,
+		pool:       pool,
+	}
+
+	dir := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	errs := make(chan error, numTracks)
+	for i := range numTracks {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			p, err := downloadToCheckpointWithSegments(
+				ctx, server.Client(), server.URL, dir, testResumeOwner, fmt.Sprintf("sat-%d.m4a", idx),
+				5*time.Second, cfg, nil,
+			)
+			if err != nil {
+				errs <- err
+				return
+			}
+			raw, err := os.ReadFile(p)
+			if err != nil {
+				errs <- err
+				return
+			}
+			if sha256.Sum256(raw) != wantHash {
+				errs <- fmt.Errorf("track %d hash mismatch", idx)
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+
+	pool.memBudget.mu.Lock()
+	avail, maxCap := pool.memBudget.avail, pool.memBudget.maxCap
+	waiters := len(pool.memBudget.waiters)
+	grants := pool.memBudget.waiterGrants
+	pool.memBudget.mu.Unlock()
+
+	if avail != maxCap || waiters != 0 {
+		t.Fatalf("memBudget not clean: avail=%d maxCap=%d waiters=%d", avail, maxCap, waiters)
+	}
+	const maxExpectedGrants = numTracks * numChunks * 4
+	if grants > maxExpectedGrants {
+		t.Fatalf("byteBudget waiterGrants = %d, want <= %d (token-passing spin detected)", grants, maxExpectedGrants)
+	}
+	for i := range 6 {
+		rel, ok := pool.extraConns.TryAcquire()
+		if !ok {
+			t.Fatalf("extraConns permit %d leaked", i)
+		}
+		defer rel()
+	}
+}
+
+func TestSegmentedDownloadTightBudgetAndSingleExtraConnNoDeadlock(t *testing.T) {
+	t.Parallel()
+	const (
+		chunkSize = 128 * 1024
+		numTracks = 4
+	)
+	// Odd tail (37 KiB) exercises trimming carriedBudget when a worker that
+	// waited for a full chunkSize reservation later claims the smaller tail.
+	payload := deterministicPayload(8*chunkSize + 37*1024)
+	wantHash := sha256.Sum256(payload)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("ETag", `"tight-single-conn"`)
+		rh := r.Header.Get("Range")
+		if rh == "" {
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			w.WriteHeader(http.StatusOK)
+			for off := 0; off < len(payload); off += 32 * 1024 {
+				end := min(off+32*1024, len(payload))
+				if _, err := w.Write(payload[off:end]); err != nil {
+					return
+				}
+				w.(http.Flusher).Flush()
+				select {
+				case <-time.After(4 * time.Millisecond):
+				case <-r.Context().Done():
+					return
+				}
+			}
+			return
+		}
+		start, end, ok := parseTestRangeHeader(rh, int64(len(payload)))
+		if !ok {
+			http.Error(w, "bad range", http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		if start == chunkSize {
+			select {
+			case <-time.After(15 * time.Millisecond):
+			case <-r.Context().Done():
+				return
+			}
+		}
+		part := payload[start : end+1]
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+		w.Header().Set("Content-Length", strconv.Itoa(len(part)))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(part)
+	}))
+	defer server.Close()
+
+	// Extreme contention: 1 global extra connection AND 1-chunk global memory
+	// budget shared across 4 tracks with odd tail chunks.
+	pool := &segmentPool{
+		extraConns: limits.NewSemaphore(1),
+		memBudget:  newByteBudget(chunkSize),
+	}
+	cfg := &segmentConfig{
+		perTrack:   4,
+		minBytes:   256 * 1024,
+		chunkBytes: chunkSize,
+		pool:       pool,
+	}
+
+	dir := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	errs := make(chan error, numTracks)
+	for i := range numTracks {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			p, err := downloadToCheckpointWithSegments(
+				ctx, server.Client(), server.URL, dir, testResumeOwner, fmt.Sprintf("tight-%d.m4a", idx),
+				5*time.Second, cfg, nil,
+			)
+			if err != nil {
+				errs <- err
+				return
+			}
+			raw, err := os.ReadFile(p)
+			if err != nil {
+				errs <- err
+				return
+			}
+			if sha256.Sum256(raw) != wantHash {
+				errs <- fmt.Errorf("track %d hash mismatch", idx)
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+
+	pool.memBudget.mu.Lock()
+	avail, maxCap := pool.memBudget.avail, pool.memBudget.maxCap
+	waiters := len(pool.memBudget.waiters)
+	grants := pool.memBudget.waiterGrants
+	pool.memBudget.mu.Unlock()
+	if avail != maxCap || waiters != 0 {
+		t.Fatalf("memBudget not clean: avail=%d maxCap=%d waiters=%d", avail, maxCap, waiters)
+	}
+	if grants > 200 {
+		t.Fatalf("byteBudget waiterGrants = %d, want <= 200", grants)
+	}
+	rel, ok := pool.extraConns.TryAcquire()
+	if !ok {
+		t.Fatal("extraConns permit leaked")
+	}
+	rel()
+}
+
+func TestSegmentedDownloadCancellationReleasesCarriedBudget(t *testing.T) {
+	t.Parallel()
+	const chunkSize = 128 * 1024
+	payload := deterministicPayload(4 * chunkSize)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("ETag", `"cancel-carried"`)
+		if r.Header.Get("Range") == "" {
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(payload[:16*1024])
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+			return
+		}
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+
+	pool := &segmentPool{
+		extraConns: limits.NewSemaphore(1),
+		memBudget:  newByteBudget(chunkSize),
+	}
+	// Pre-occupy the entire memory budget so the extra worker releases
+	// extraConns and queues in memBudget.Acquire.
+	held, err := pool.memBudget.Acquire(context.Background(), chunkSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	releasedHold := false
+	defer func() {
+		if !releasedHold {
+			pool.memBudget.Release(held)
+		}
+	}()
+
+	cfg := &segmentConfig{
+		perTrack:   2, // 1 extra worker + 1 primary replacement worker
+		minBytes:   256 * 1024,
+		chunkBytes: chunkSize,
+		pool:       pool,
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		_, dlErr := downloadToCheckpointWithSegments(
+			ctx, server.Client(), server.URL, t.TempDir(), testResumeOwner, "cancel-carried.m4a",
+			5*time.Second, cfg, nil,
+		)
+		done <- dlErr
+	}()
+
+	// Wait until the extra worker has released extraConns and is queued on memBudget.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		pool.memBudget.mu.Lock()
+		nWaiters := len(pool.memBudget.waiters)
+		pool.memBudget.mu.Unlock()
+		if nWaiters > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for extra worker to queue on memBudget")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// Now occupy the sole extraConns permit and release memBudget: the extra
+	// worker receives carriedBudget and blocks in extraConns.Acquire(segCtx).
+	relConn, err := pool.extraConns.Acquire(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	releasedHold = true
+	pool.memBudget.Release(held)
+
+	// Wait until the worker has taken the budget (avail == 0, waiters == 0).
+	for {
+		pool.memBudget.mu.Lock()
+		avail := pool.memBudget.avail
+		nWaiters := len(pool.memBudget.waiters)
+		pool.memBudget.mu.Unlock()
+		if avail == 0 && nWaiters == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			relConn()
+			t.Fatal("timed out waiting for worker to hold carriedBudget")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// Cancel while the worker holds carriedBudget and is blocked on extraConns.
+	cancel()
+	select {
+	case dlErr := <-done:
+		if dlErr == nil {
+			relConn()
+			t.Fatal("cancelled download succeeded")
+		}
+	case <-time.After(5 * time.Second):
+		relConn()
+		t.Fatal("timed out waiting for cancelled download to exit")
+	}
+	relConn()
+
+	pool.memBudget.mu.Lock()
+	avail, maxCap := pool.memBudget.avail, pool.memBudget.maxCap
+	nWaiters := len(pool.memBudget.waiters)
+	pool.memBudget.mu.Unlock()
+	if avail != maxCap || nWaiters != 0 {
+		t.Fatalf("carriedBudget leaked after cancel: avail=%d maxCap=%d waiters=%d", avail, maxCap, nWaiters)
+	}
+	relCheck, ok := pool.extraConns.TryAcquire()
+	if !ok {
+		t.Fatal("extraConns permit leaked after cancel")
+	}
+	relCheck()
+}
+
+func TestByteBudgetCancelDoesNotLeak(t *testing.T) {
+	t.Parallel()
+	b := newByteBudget(100)
+	held, err := b.Acquire(context.Background(), 100)
+	if err != nil || held != 100 {
+		t.Fatalf("initial acquire = (%d, %v), want (100, nil)", held, err)
+	}
+
+	for range 50 {
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() {
+			got, acqErr := b.Acquire(ctx, 100)
+			if acqErr == nil {
+				b.Release(got)
+			}
+			done <- acqErr
+		}()
+		// Race cancellation against concurrent release.
+		cancel()
+		b.Release(held)
+		<-done
+		held, err = b.Acquire(context.Background(), 100)
+		if err != nil || held != 100 {
+			t.Fatalf("re-acquire = (%d, %v), want (100, nil)", held, err)
+		}
+	}
+	b.Release(held)
+
+	b.mu.Lock()
+	avail, maxCap, waiters := b.avail, b.maxCap, len(b.waiters)
+	b.mu.Unlock()
+	if avail != maxCap || waiters != 0 {
+		t.Fatalf("byteBudget leaked: avail=%d maxCap=%d waiters=%d", avail, maxCap, waiters)
+	}
+}
+
+func BenchmarkSegmentedDownloadMultiTrackFullBudget(b *testing.B) {
+	const (
+		trackSize  = 96 << 20 // 96 MiB
+		numTracks  = 4
+		aggRateBps = 50 << 20 // 50 MiB/s aggregate
+		writeChunk = 64 << 10 // 64 KiB
+	)
+	chunkBuf := make([]byte, writeChunk)
+	for i := range chunkBuf {
+		chunkBuf[i] = byte(i)
+	}
+
+	for b.Loop() {
+		lim := rate.NewLimiter(rate.Limit(aggRateBps), 256<<10)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Accept-Ranges", "bytes")
+			w.Header().Set("ETag", `"bench-96m"`)
+			rh := r.Header.Get("Range")
+			var start, end int64
+			if rh == "" {
+				start, end = 0, trackSize-1
+				w.Header().Set("Content-Length", strconv.FormatInt(trackSize, 10))
+				w.WriteHeader(http.StatusOK)
+			} else {
+				var ok bool
+				start, end, ok = parseTestRangeHeader(rh, trackSize)
+				if !ok {
+					http.Error(w, "bad range", http.StatusRequestedRangeNotSatisfiable)
+					return
+				}
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, trackSize))
+				w.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))
+				w.WriteHeader(http.StatusPartialContent)
+			}
+			ctx := r.Context()
+			for off := start; off <= end; {
+				n := min(int64(writeChunk), end-off+1)
+				if err := lim.WaitN(ctx, int(n)); err != nil {
+					return
+				}
+				if _, err := w.Write(chunkBuf[:n]); err != nil {
+					return
+				}
+				off += n
+			}
+		}))
+
+		client := newHTTPClientFor(numTracks, nil)
+		pool := newSegmentPool(numTracks)
+		cfg := defaultSegmentConfig(pool)
+		dir := b.TempDir()
+
+		var wg sync.WaitGroup
+		errs := make(chan error, numTracks)
+		for i := range numTracks {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				_, err := downloadToCheckpointWithSegments(
+					context.Background(), client, server.URL, dir, testResumeOwner, fmt.Sprintf("bench-%d.m4a", idx),
+					30*time.Second, cfg, nil,
+				)
+				if err != nil {
+					errs <- err
+				}
+			}(i)
+		}
+		wg.Wait()
+		close(errs)
+		client.CloseIdleConnections()
+		server.Close()
+		for err := range errs {
+			b.Fatal(err)
+		}
 	}
 }
