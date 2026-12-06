@@ -33,11 +33,15 @@ func TestPackageImportBoundaries(t *testing.T) {
 		t.Fatalf("found only %d internal packages; go list output looks broken", len(imports))
 	}
 
-	// 1. No internal package may import any product under apps/.
+	// 1. No internal package may import any product under apps/, nor pull the
+	// heavyweight desktop audio engine (amcore-go/player, which embeds wazero).
 	for pkg, imps := range imports {
 		for _, imp := range imps {
 			if strings.HasPrefix(imp, "amdl/apps/") {
 				t.Errorf("%s imports product package %s; internal/ must never import apps/", pkg, imp)
+			}
+			if imp == "github.com/AMDL-Web/amcore-go/player" || strings.HasPrefix(imp, "github.com/AMDL-Web/amcore-go/player/") {
+				t.Errorf("%s imports %s; amcore-go/player belongs only in apps/desktop", pkg, imp)
 			}
 		}
 	}

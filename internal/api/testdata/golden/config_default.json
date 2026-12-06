@@ -64,6 +64,8 @@
     },
     "wrapper": {
       "address": "http://127.0.0.1:12340",
+      "expose": true,
+      "expose_token": true,
       "login_timeout_seconds": 120,
       "timeout_seconds": 30,
       "token": ""

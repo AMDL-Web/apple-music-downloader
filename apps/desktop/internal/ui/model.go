@@ -13,10 +13,13 @@ import (
 	"amdl/apps/desktop/internal/artwork"
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/motion"
+	"amdl/apps/desktop/internal/player"
 	"amdl/apps/desktop/internal/setup"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/updater"
 	"amdl/apps/desktop/locales"
+	"amdl/internal/config"
+	"amdl/internal/nodes"
 )
 
 // Screen is a page of the main window.
@@ -81,6 +84,12 @@ type Actions interface {
 	ChosenLocale() string
 	// SetLocale switches the app's UI language at once ("" follows the system).
 	SetLocale(tag string)
+	// ProbeNode inspects address for AMDL and root wrapper capabilities.
+	ProbeNode(address string, done func(nodes.Status))
+	// PlayTracks plays tracks starting at index through the desktop audio player.
+	PlayTracks(tracks []player.Track, index int)
+	// SubmitToTarget dispatches urls to a target node ("local" or remote URL).
+	SubmitToTarget(target string, urls []string, overrides *config.DownloadOverrides, include string, done func(string, bool))
 }
 
 // App is the main window's view and the state of its screens. Use it on the
@@ -89,7 +98,9 @@ type App struct {
 	Store *store.Store
 	Art   *artwork.Cache
 	// Motion plays motion covers; nil shows the stills only.
-	Motion   *motion.Cache
+	Motion *motion.Cache
+	// Player manages local & remote-key-streamed audio playback; nil in demo/shots.
+	Player   *player.Player
 	Settings mode.Settings
 	Dirs     mode.Dirs
 	Act      Actions

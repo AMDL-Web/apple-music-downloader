@@ -217,7 +217,7 @@ func (a *App) albumTracks(c *ui.Context, k *Tokens, j *store.Job, items []domain
 						nextLit = true
 					}
 				}
-				a.trackLine(c, k, t, al.ArtistName, mark, listed, m, nextLit, accent, bar, still)
+				a.trackLine(c, k, p, j, items, idx, t, al.ArtistName, mark, listed, m, nextLit, accent, bar, still)
 			})
 		}).Absolute().Top(0).Left(0).Right(0).Bottom(0).ItemKey(func(idx int) any {
 			if discs {
@@ -352,7 +352,7 @@ func (m trackMark) lit() bool { return m.item != nil && trackLit(m.item) }
 // length, and its state: the job's for a song its album's job holds, else
 // a check for one on disk, the queue's mark for one on its way, else a
 // download of the song alone while the row is pointed at.
-func (a *App) trackLine(c *ui.Context, k *Tokens, t client.AlbumTrack, albumArtist string, albumMark store.MarkState, listed bool, m trackMark, nextLit bool, accent ui.Color, bar float32, still bool) {
+func (a *App) trackLine(c *ui.Context, k *Tokens, p *store.AlbumPage, j *store.Job, items []domain.JobItem, idx int, t client.AlbumTrack, albumArtist string, albumMark store.MarkState, listed bool, m trackMark, nextLit bool, accent ui.Color, bar float32, still bool) {
 	s := a.Store
 	// A job just started has not listed its tracks yet: they wait with it.
 	queued := albumMark == store.MarkActive && !listed && m.item == nil && m.mark == store.MarkNone
@@ -379,7 +379,39 @@ func (a *App) trackLine(c *ui.Context, k *Tokens, t client.AlbumTrack, albumArti
 			if m.mark == store.MarkDone {
 				num = k.Muted
 			}
-			mono(c, strconv.Itoa(t.TrackNumber), 12).TextColor(num).Width(trackNumber).TextAlign(ui.End)
+			isCurrent := false
+			isPlaying := false
+			if a.Player != nil {
+				snap := a.Player.Snapshot()
+				if snap.Track != nil && snap.Track.SongID == t.ID {
+					isCurrent = true
+					isPlaying = snap.Playing
+				}
+			}
+			if a.Player != nil && (pointed || isCurrent) {
+				ic, lbl := icPlay, locales.PlayerPlay()
+				if isCurrent && isPlaying {
+					ic, lbl = icPause, locales.PlayerPause()
+				}
+				pb := ui.ButtonBase(c.Key("play")).Size(trackNumber, trackControl).Radius(radiusControl).Center().Label(lbl)
+				if pb.Hovered() {
+					pb.Background(k.Track)
+				}
+				if pb.Clicked() {
+					if isCurrent {
+						a.Player.TogglePause()
+					} else {
+						a.playAlbumFrom(p, j, items, idx)
+					}
+				}
+				icCol := k.Fg
+				if isCurrent {
+					icCol = k.Accent
+				}
+				pb.Cursor(ui.CursorPointer).Children(func() { ui.Icon(c, ic).FontSize(13).TextColor(icCol) })
+			} else {
+				mono(c, strconv.Itoa(t.TrackNumber), 12).TextColor(num).Width(trackNumber).TextAlign(ui.End)
+			}
 			sub := ""
 			switch it := m.item; {
 			case it != nil && (lit || it.Status == domain.ItemFailed || it.Attempt > 1) && a.trackSubText(it) != "":

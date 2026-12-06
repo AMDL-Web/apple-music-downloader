@@ -565,6 +565,134 @@ paths:
           $ref: '#/components/responses/InvalidHooksFile'
         '503':
           $ref: '#/components/responses/HooksNotEditable'
+  /api/v1/nodes:
+    get:
+      tags: [System]
+      summary: List linked peer nodes
+      description: >-
+        Returns saved peer AMDL servers and decrypt-only wrapper nodes with live
+        capability probes (amdl and/or wrapper). Pass probe=false to skip live
+        network probing.
+      operationId: listNodes
+      parameters:
+        - name: probe
+          in: query
+          description: Set to false to return saved nodes without live probing.
+          schema:
+            type: string
+            enum: ['true', 'false']
+      responses:
+        '200':
+          description: Saved peer nodes.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [nodes]
+                properties:
+                  nodes:
+                    type: array
+                    items:
+                      type: object
+                      required: [name, url, online, capabilities]
+                      properties:
+                        name: {type: string}
+                        url: {type: string}
+                        label: {type: string}
+                        online: {type: boolean}
+                        capabilities:
+                          type: array
+                          items: {type: string, enum: [amdl, wrapper]}
+                        version: {type: string}
+                        regions:
+                          type: array
+                          items: {type: string}
+                        error: {type: string}
+  /api/v1/nodes/{name}:
+    put:
+      tags: [System]
+      summary: Add or update a linked peer node
+      operationId: putNode
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url]
+              properties:
+                url: {type: string}
+                label: {type: string}
+      responses:
+        '200':
+          description: Saved peer node.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [name, url]
+                properties:
+                  name: {type: string}
+                  url: {type: string}
+                  label: {type: string}
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '503':
+          $ref: '#/components/responses/FeatureUnavailable'
+    delete:
+      tags: [System]
+      summary: Remove a linked peer node
+      operationId: deleteNode
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '204':
+          description: Node removed.
+        '404':
+          $ref: '#/components/responses/ResourceNotFound'
+        '503':
+          $ref: '#/components/responses/FeatureUnavailable'
+  /api/v1/nodes/{name}/downloads:
+    post:
+      tags: [Downloads]
+      summary: Forward a download batch to a linked peer AMDL node
+      operationId: forwardNodeDownload
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DownloadRequest'
+      responses:
+        '202':
+          description: Peer node accepted one or more URLs.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchSubmitResponse'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '404':
+          $ref: '#/components/responses/ResourceNotFound'
+        '422':
+          $ref: '#/components/responses/NoURLsAccepted'
+        '502':
+          $ref: '#/components/responses/UpstreamError'
+        '503':
+          $ref: '#/components/responses/FeatureUnavailable'
   /api/v1/library-sync:
     get:
       tags: [System]
@@ -2255,6 +2383,51 @@ paths:
           $ref: '#/components/responses/ResourceNotFound'
         '409':
           $ref: '#/components/responses/RunActive'
+        '500':
+          $ref: '#/components/responses/StoreError'
+  /api/v1/library/{kind}/{id}/tracks/{song_id}/audio:
+    get:
+      tags: [Library]
+      summary: Stream a downloaded track audio file with HTTP Range support
+      description: >-
+        Streams a completed track file directly from download.downloads_dir using
+        HTTP Range requests (206 Partial Content). Acts as a fallback for desktop
+        playback when a downloaded track is unavailable from Apple Music CDN.
+      operationId: streamLibraryTrackAudio
+      parameters:
+        - $ref: '#/components/parameters/RecordKind'
+        - $ref: '#/components/parameters/RecordID'
+        - name: song_id
+          in: path
+          required: true
+          schema: {type: string}
+        - name: slot
+          in: query
+          description: File quality slot to stream (default main).
+          schema: {type: string}
+      responses:
+        '200':
+          description: Complete audio file.
+          content:
+            audio/mp4:
+              schema: {type: string, format: binary}
+            audio/flac:
+              schema: {type: string, format: binary}
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        '206':
+          description: Partial audio content for a Range request.
+          content:
+            audio/mp4:
+              schema: {type: string, format: binary}
+            audio/flac:
+              schema: {type: string, format: binary}
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '404':
+          $ref: '#/components/responses/ResourceNotFound'
         '500':
           $ref: '#/components/responses/StoreError'
   /api/v1/downloads:
@@ -4522,6 +4695,19 @@ components:
                 Worker); one word without spaces or control characters; "" sends
                 none. Write-only: responses show a set key as "...", and a PUT
                 that sends "..." back keeps the saved one.
+            expose:
+              type: boolean
+              description: >-
+                Mount the standard wrapper / native-lite endpoints at the AMDL
+                server root (/, outside /api/v1) so desktop playback, Ringo,
+                browser extensions, and secondary AMDL nodes can use the AMDL
+                server URL directly as a decrypt core.
+            expose_token:
+              type: boolean
+              description: >-
+                Allow GET /token on the root wrapper surface to return the
+                account media-user-token. Set false to share decryption keys
+                without sharing session tokens.
         simulate:
           type: object
           properties:

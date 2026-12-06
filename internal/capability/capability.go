@@ -298,10 +298,15 @@ var NotExposed = map[string]string{
 	// A media-user-token is a credential: a command would leave it in shell
 	// history and a tool in the model's context. The console's account
 	// settings set it; accounts lists where each account's comes from.
-	"setAccountToken":   "takes a media-user-token, which belongs in the console, not shell history or a model's context",
-	"getAccountToken":   "accounts already says where each token comes from; this serves the console before any account is listed",
-	"clearAccountToken": "pairs with setAccountToken, which is console-only",
-	"testNetworkConfig": "interactive settings probe that may carry proxy credentials, belonging in the UI rather than shell history or a model's context",
+	"setAccountToken":         "takes a media-user-token, which belongs in the console, not shell history or a model's context",
+	"getAccountToken":         "accounts already says where each token comes from; this serves the console before any account is listed",
+	"clearAccountToken":       "pairs with setAccountToken, which is console-only",
+	"testNetworkConfig":       "interactive settings probe that may carry proxy credentials, belonging in the UI rather than shell history or a model's context",
+	"listNodes":               "server-side peer node registry for web console and desktop multi-node UI; CLI uses local `amdl context` commands",
+	"putNode":                 "server-side peer node management belongs in the web console / desktop UI; CLI uses `amdl context add`",
+	"deleteNode":              "server-side peer node management belongs in the web console / desktop UI; CLI uses `amdl context remove`",
+	"forwardNodeDownload":     "server-side web console cross-node submit relay; CLI targets peer servers directly via `--server <context>`",
+	"streamLibraryTrackAudio": "binary audio HTTP Range stream for desktop playback fallback, not a JSON CLI/MCP tool",
 }
 
 // Find returns the capability with a command or tool name.

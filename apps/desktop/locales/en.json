@@ -2800,5 +2800,39 @@
       }
     }
   },
-  "storeNothingToClear": "Nothing to clear"
+  "storeNothingToClear": "Nothing to clear",
+  "playerPlay": "Play",
+  "playerPause": "Pause",
+  "playerPrev": "Previous",
+  "playerNext": "Next",
+  "playerClose": "Close player",
+  "playerLoading": "Loading…",
+  "playerBuffering": "Buffering…",
+  "playerSourceLocal": "Local",
+  "playerSourceStream": "Stream",
+  "playerSourceRemote": "Server",
+  "playerDispatchedTo": "Sent to {target}",
+  "@playerDispatchedTo": {
+    "placeholders": {
+      "target": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsNodesTitle": "Connected nodes",
+  "settingsNodesHelp": "Add another AMDL server or decrypt-only wrapper to switch views or send downloads anywhere.",
+  "settingsNodeAdd": "Add node",
+  "settingsNodeSwitch": "Switch",
+  "settingsNodeRemove": "Remove",
+  "settingsNodeFull": "AMDL + Decrypt",
+  "settingsNodeWrapperOnly": "Decrypt only",
+  "settingsKeepLocalTitle": "Keep this computer's backend running",
+  "settingsKeepLocalHelp": "Lets you download to this computer and keeps local browser extensions connected while viewing a remote server.",
+  "settingsDownloadTarget": "Download target",
+  "settingsDownloadTargetActive": "Active view",
+  "downloadTargetLabel": "Download to",
+  "fieldWrapperExposeLabel": "Expose decrypt core at root",
+  "fieldWrapperExposeHelp": "Serve wrapper endpoints (/status, /key, /m3u8, …) at / so desktop playback, Ringo, extensions, and other AMDL nodes use this server URL directly.",
+  "fieldWrapperExposeTokenLabel": "Expose media-user-token on /token",
+  "fieldWrapperExposeTokenHelp": "Allow GET /token on the root wrapper surface. Turn off to share decryption keys only."
 }

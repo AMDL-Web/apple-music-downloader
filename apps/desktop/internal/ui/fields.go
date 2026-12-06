@@ -244,6 +244,10 @@ var configFields = []configField{
 	{key: "logging.buffer_size", section: "logging", kind: fieldNumber, labelFn: locales.FieldLogBufferLabel,
 		helpFn: locales.FieldLogBufferHelp, min: 0, max: 100000},
 
+	{key: "wrapper.expose", section: "server", group: "Wrapper", kind: fieldSwitch, labelFn: locales.FieldWrapperExposeLabel,
+		helpFn: locales.FieldWrapperExposeHelp},
+	{key: "wrapper.expose_token", section: "server", group: "Wrapper", kind: fieldSwitch, labelFn: locales.FieldWrapperExposeTokenLabel,
+		helpFn: locales.FieldWrapperExposeTokenHelp},
 	{key: "wrapper.timeout_seconds", section: "server", group: "Wrapper", kind: fieldNumber, labelFn: locales.FieldWrapperTimeoutLabel,
 		helpFn: locales.FieldRestartHelp, min: 1, unitFn: locales.FieldUnitSec},
 	{key: "wrapper.login_timeout_seconds", section: "server", group: "Wrapper", kind: fieldNumber, labelFn: locales.FieldLoginTimeoutLabel,

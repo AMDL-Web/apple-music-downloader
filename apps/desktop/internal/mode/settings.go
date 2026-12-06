@@ -57,6 +57,77 @@ type Settings struct {
 	// SkippedVersion is a version the user asked background update checks
 	// not to prompt for again.
 	SkippedVersion string `json:"skipped_version,omitempty"`
+	// Nodes holds saved remote AMDL servers and decrypt-only wrapper nodes so
+	// the user can switch views or dispatch downloads to any connected node.
+	Nodes []SavedNode `json:"nodes,omitempty"`
+	// DownloadTarget overrides which node receives downloads: "" (active node),
+	// "local" (this computer), or a saved node URL.
+	DownloadTarget string `json:"download_target,omitempty"`
+	// KeepLocalRunning keeps this computer's embedded backend running while
+	// viewing a remote AMDL server so local downloads and browser extensions
+	// keep working seamlessly.
+	KeepLocalRunning bool `json:"keep_local_running,omitempty"`
+}
+
+// SavedNode is one remembered remote AMDL server or decrypt-only wrapper node.
+type SavedNode struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+	// Kind is "amdl" (full server) or "wrapper" (decrypt-only core). Empty
+	// defaults to "amdl".
+	Kind string `json:"kind,omitempty"`
+}
+
+// AllNodes returns the deduplicated list of saved remote nodes, including
+// RemoteURL if it is set and not already listed.
+func (s Settings) AllNodes() []SavedNode {
+	out := make([]SavedNode, 0, len(s.Nodes)+1)
+	seen := map[string]bool{}
+	for _, n := range s.Nodes {
+		if n.URL == "" || seen[n.URL] {
+			continue
+		}
+		seen[n.URL] = true
+		out = append(out, n)
+	}
+	if s.RemoteURL != "" && !seen[s.RemoteURL] {
+		out = append(out, SavedNode{Name: s.RemoteURL, URL: s.RemoteURL, Kind: "amdl"})
+	}
+	return out
+}
+
+// UpsertNode adds or updates a saved remote node matched by URL or Name.
+func (s *Settings) UpsertNode(n SavedNode) {
+	if n.URL == "" {
+		return
+	}
+	if n.Name == "" {
+		n.Name = n.URL
+	}
+	if n.Kind == "" {
+		n.Kind = "amdl"
+	}
+	for i := range s.Nodes {
+		if s.Nodes[i].URL == n.URL || s.Nodes[i].Name == n.Name {
+			s.Nodes[i] = n
+			return
+		}
+	}
+	s.Nodes = append(s.Nodes, n)
+}
+
+// RemoveNode deletes any saved node matching url.
+func (s *Settings) RemoveNode(u string) {
+	kept := s.Nodes[:0]
+	for _, n := range s.Nodes {
+		if n.URL != u {
+			kept = append(kept, n)
+		}
+	}
+	s.Nodes = kept
+	if s.DownloadTarget == u {
+		s.DownloadTarget = ""
+	}
 }
 
 // DefaultSettings are a first launch's settings.

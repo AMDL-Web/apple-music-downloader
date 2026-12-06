@@ -64,8 +64,19 @@ func (a *App) wrapperDir() string { return a.localDirs().WrapperDir() }
 // API.
 func (a *App) localBackend() local.Backend {
 	b := local.Backend{Dirs: a.localDirs(), ManageWrapper: !a.settings.WrapperElsewhere}
+	if a.opts.DataDir == "" {
+		// Prefer the well-known AMDL port on loopback (falling back to :0 if
+		// occupied) so browser extensions and local tools can discover the
+		// desktop backend automatically.
+		b.PreferListen = "127.0.0.1:18080"
+	}
 	if _, err := os.Stat(b.ConfigPath()); a.wrapperApplied || err != nil {
 		b.Wrapper = a.settings.WrapperAddress
+		if b.Wrapper == "" && a.settings.RemoteURL != "" {
+			// Every AMDL server exposes the wrapper subset at root /, so a
+			// local backend with no local wrapper can reuse the remote server.
+			b.Wrapper = a.settings.RemoteURL
+		}
 	}
 	a.wrapperApplied = false
 	if path, _, err := ffmpeg.Find(a.settings.FFmpeg); err == nil {
@@ -261,4 +272,72 @@ func (a *App) Shared() string {
 		return ""
 	}
 	return fmt.Sprintf("PID %d · amdl %s", a.shared.PID, a.shared.Version)
+}
+
+// ensureBackgroundLocal starts or attaches to this computer's local backend in
+// the background while the UI views a remote server (KeepLocalRunning).
+func (a *App) ensureBackgroundLocal() {
+	if a.backend != nil || a.shared.URL != "" {
+		return
+	}
+	b := a.localBackend()
+	go func() {
+		own, shared, err := startOrAttach(b)
+		if err != nil {
+			a.log.Warn("background local backend did not start", "error", err)
+			return
+		}
+		posted := a.tryPost(func() {
+			if a.quitting || !a.settings.KeepLocalRunning {
+				if own != nil {
+					go a.stopBackend(own)
+				}
+				return
+			}
+			if a.backend == nil && a.shared.URL == "" {
+				a.backend, a.shared = own, shared
+			} else if own != nil {
+				go a.stopBackend(own)
+			}
+		})
+		if !posted && own != nil {
+			a.stopBackend(own)
+		}
+	}()
+}
+
+// reuseLocal connects to an already-running embedded backend instead of
+// restarting it when switching back from remote mode.
+func (a *App) reuseLocal(gen int, old *ownBackend) bool {
+	if old == nil || a.wrapperApplied {
+		return false
+	}
+	a.useLocal(gen, a.localBackend(), old, a.shared)
+	return true
+}
+
+// resolveLocalTargetURL returns the URL of this computer's local backend,
+// starting or attaching to it on demand.
+func (a *App) resolveLocalTargetURL() (string, error) {
+	if a.backend != nil {
+		return a.backend.Base, nil
+	}
+	if a.shared.URL != "" {
+		return a.shared.URL, nil
+	}
+	own, shared, err := startOrAttach(a.localBackend())
+	if err != nil {
+		return "", err
+	}
+	if own != nil {
+		a.post(func() {
+			if a.backend == nil && !a.quitting {
+				a.backend = own
+			} else {
+				go a.stopBackend(own)
+			}
+		})
+		return own.Base, nil
+	}
+	return shared.URL, nil
 }

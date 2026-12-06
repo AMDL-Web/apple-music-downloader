@@ -11,9 +11,13 @@ import (
 	"github.com/egoist/mygo/transfer"
 
 	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/internal/player"
 	appui "amdl/apps/desktop/internal/ui"
 	"amdl/apps/desktop/internal/updater"
 	"amdl/apps/desktop/locales"
+	"amdl/internal/client"
+	"amdl/internal/config"
+	"amdl/internal/nodes"
 )
 
 func updaterPrefs(s mode.Settings) updater.Preferences {
@@ -48,7 +52,7 @@ func (a *App) ApplySettings(s mode.Settings) {
 		a.wrapperApplied = true
 	}
 	if s.Mode != prev.Mode || s.RemoteURL != prev.RemoteURL || s.WrapperAddress != prev.WrapperAddress ||
-		s.WrapperElsewhere != prev.WrapperElsewhere ||
+		s.WrapperElsewhere != prev.WrapperElsewhere || s.KeepLocalRunning != prev.KeepLocalRunning ||
 		(s.Mode == mode.Standalone && s.FFmpeg != prev.FFmpeg) {
 		a.connect()
 	}
@@ -198,4 +202,76 @@ func (a *App) SetLocale(tag string) {
 		return
 	}
 	mygo.App.SetLocale(tag)
+}
+
+// ProbeNode probes address for AMDL (/api/v1/health) and root wrapper (/status)
+// capabilities off the UI thread.
+func (a *App) ProbeNode(address string, done func(nodes.Status)) {
+	go func() {
+		norm, err := nodes.NormalizeURL(address)
+		var st nodes.Status
+		if err != nil {
+			st = nodes.Status{Node: nodes.Node{URL: address}, Capabilities: []string{}, Error: err.Error()}
+		} else {
+			st = nodes.Probe(context.Background(), nil, nodes.Node{Name: norm, URL: norm})
+		}
+		a.post(func() { done(st) })
+	}()
+}
+
+// PlayTracks enriches tracks with the active node's root / wrapper base URL
+// (and local/fallback audio sources when available) and starts playback.
+func (a *App) PlayTracks(tracks []player.Track, index int) {
+	if a.player == nil || len(tracks) == 0 {
+		return
+	}
+	var base string
+	if c := a.store.Client(); c != nil {
+		base = c.Base()
+	}
+	label := locales.SidebarThisComputer()
+	if a.settings.Mode == mode.Remote && a.settings.RemoteURL != "" {
+		label = a.settings.RemoteURL
+	}
+	for i := range tracks {
+		if tracks[i].WrapperBase == "" {
+			tracks[i].WrapperBase = base
+		}
+		if tracks[i].NodeLabel == "" {
+			tracks[i].NodeLabel = label
+		}
+	}
+	a.player.PlayQueue(tracks, index)
+}
+
+// SubmitToTarget dispatches urls to a target node ("local" for this computer's
+// backend, or a remote node URL) without switching the UI's active view.
+func (a *App) SubmitToTarget(target string, urls []string, overrides *config.DownloadOverrides, include string, done func(string, bool)) {
+	go func() {
+		var targetURL string
+		var targetName string
+		if target == "local" {
+			targetName = locales.SidebarThisComputer()
+			u, err := a.resolveLocalTargetURL()
+			if err != nil {
+				a.post(func() { done(err.Error(), true) })
+				return
+			}
+			targetURL = u
+		} else {
+			targetURL = target
+			targetName = target
+		}
+		c, err := a.newClient(targetURL)
+		if err != nil {
+			a.post(func() { done(err.Error(), true) })
+			return
+		}
+		res, err := c.SubmitWith(context.Background(), urls, overrides, client.SubmitOptions{Include: include})
+		if err != nil && res.Accepted == 0 {
+			a.post(func() { done(err.Error(), true) })
+			return
+		}
+		a.post(func() { done(locales.PlayerDispatchedTo(targetName), false) })
+	}()
 }

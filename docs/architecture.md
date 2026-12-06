@@ -80,6 +80,7 @@ passes it on through `internal/api#Deps`, and the API leaves `/` and `/console/`
 | `internal/wrapperhost` | the wrapper amdl runs natively on macOS arm64, Linux x86_64 and Windows x86_64 (in-process multi-account `native-lite` hub) or in a QEMU guest elsewhere: pinned downloads from `AMDL-Web/native-lite` and `AMDL-Web/wrapper`, account migration, QEMU arguments, supervisor and HTTP login | ship upstream's files or put a credential on a command line |
 | `internal/demo` | a made-up backend held in memory behind an `http.RoundTripper`, for the products' browser demos | open a port or reach anything outside the process |
 | `internal/local` | the backend run inside a client's process (the desktop app, `amdl --server embedded`): its directories, its config, and the runtime file that lets a second client find it, and the lock that keeps one backend per data directory | |
+| `internal/nodes` | linked peer AMDL / decrypt-only wrapper node registry (`nodes.json`) and live capability probing (`/api/v1/health` + `/status`) | |
 
 ### 2.1 The wrapper and decryption
 

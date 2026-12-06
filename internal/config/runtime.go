@@ -44,7 +44,7 @@ func classOf(key string) keyClass {
 		// Read from the live snapshot by every catalog HTTP request.
 		"catalog.proxy",
 		// Read from the live snapshot by every wrapper request.
-		"wrapper.token":
+		"wrapper.token", "wrapper.expose", "wrapper.expose_token":
 		return classRuntime
 	case "logging.console", "logging.buffer_size",
 		"wrapper.address", "wrapper.timeout_seconds", "wrapper.login_timeout_seconds",

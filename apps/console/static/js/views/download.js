@@ -10,6 +10,7 @@
 // is pure in lib/.
 
 import { html, useState, useEffect, useRef, useMemo } from '../ui/preact.js';
+import { getNodes } from '../api.js';
 import { newDownloadUrls, buildHash } from '../lib/route.js';
 import { scanLinks, removeLink } from '../lib/links.js';
 import { handledUrls, resultRows, submitSummary, groupRetryByInclude } from '../lib/submit.js';
@@ -98,6 +99,23 @@ export function DownloadPage({ route }) {
 
   // Server defaults.
   const { cfg, setCfgRun } = useServerConfig(app.epoch);
+  const [peerNodes, setPeerNodes] = useState([]);
+  const [targetNode, setTargetNode] = useState('');
+  useEffect(() => {
+    let alive = true;
+    getNodes(true)
+      .then((res) => {
+        if (!alive) return;
+        const list = Array.isArray(res && res.nodes) ? res.nodes : [];
+        setPeerNodes(list.filter((n) => n && n.online && Array.isArray(n.capabilities) && n.capabilities.includes('amdl')));
+      })
+      .catch(() => {
+        if (alive) setPeerNodes([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [app.epoch]);
 
   const download = cfg.data && cfg.data.config ? cfg.data.config.download : null;
   const trackMode = cfg.data && cfg.data.config && cfg.data.config.catalog ? cfg.data.config.catalog.album_track_url_mode || '' : null;
@@ -264,11 +282,13 @@ export function DownloadPage({ route }) {
     });
   };
 
+  const sendToSelected = (urls, ov, include = '') => sendUrls(urls, ov, include, targetNode);
+
   const sendLinks = async (urls, used) => {
     setBusy(true);
     setFailure('');
     setRefusal('');
-    const { pairs, fail } = await sendUrls(urls, used);
+    const { pairs, fail } = await sendToSelected(urls, used);
     setBusy(false);
     if (!report(pairs, fail, previewOf, false, used)) return;
     noteSubmitted(pairs);
@@ -295,7 +315,7 @@ export function DownloadPage({ route }) {
       run,
       onAgain: (result) => search.recordSent(hit, result),
     });
-  const hits = useHitActions({ app, route, term, artistId, search, send: sendUrls, report, ask: askHit, setConfirm, clearNotes: () => (setFailure(''), setRefusal('')) });
+  const hits = useHitActions({ app, route, term, artistId, search, send: sendToSelected, report, ask: askHit, setConfirm, clearNotes: () => (setFailure(''), setRefusal('')) });
 
   const retry = async (urls) => {
     const groups = groupRetryByInclude(urls, results.rows);
@@ -304,7 +324,7 @@ export function DownloadPage({ route }) {
     const fresh = new Map();
     let fail = null;
     for (const g of groups) {
-      const res = await sendUrls(g.urls, results.overrides, g.include);
+      const res = await sendToSelected(g.urls, results.overrides, g.include);
       allPairs.push(...res.pairs);
       for (const row of resultRows(res.pairs, previewOf, g.include)) fresh.set(row.url, row);
       if (res.fail && !fail) fail = res.fail;
@@ -467,6 +487,9 @@ export function DownloadPage({ route }) {
           failure=${failure}
           refusal=${refusal}
           onCustom=${() => setCustomOpen(true)}
+          nodes=${peerNodes}
+          targetNode=${targetNode}
+          onTargetNode=${setTargetNode}
         />`
       : null}
     ${results.rows.length

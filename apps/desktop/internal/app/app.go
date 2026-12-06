@@ -22,6 +22,7 @@ import (
 	"amdl/apps/desktop/internal/artwork"
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/motion"
+	"amdl/apps/desktop/internal/player"
 	"amdl/apps/desktop/internal/setup"
 	"amdl/apps/desktop/internal/shell"
 	"amdl/apps/desktop/internal/store"
@@ -86,6 +87,7 @@ type App struct {
 	store   *store.Store
 	shell   *shell.Shell
 	updater *updater.Updater
+	player  *player.Player
 	view    *appui.App
 
 	// panelH is the height in DIPs the panel last fitted its content to,
@@ -182,6 +184,13 @@ func (a *App) initView() error {
 	}
 	// Shots capture each screen as it settles, not on its way in.
 	a.view = &appui.App{Store: a.store, Art: art, Settings: a.settings, Dirs: dirs, Act: a, Theme: a.opts.Theme, Demo: a.demo != nil, PageMotion: a.opts.Shots == "", EdgeFades: true}
+	if a.demo == nil && a.opts.Shots == "" {
+		a.player = player.New(player.Options{
+			Post:     a.post,
+			CacheDir: filepath.Join(dirs.Cache, "audio"),
+		})
+		a.view.Player = a.player
+	}
 	a.view.Motion = motion.New(a.post, filepath.Join(dirs.Cache, "motion"), a.log)
 	a.view.ScrollbarsAlways = scrollbarsAlways()
 	deps := setup.SystemDeps(wrapperhost.Home{Dir: a.wrapperDir()},
@@ -518,13 +527,19 @@ func (a *App) connect() {
 	gen := a.gen
 	a.startErr = ""
 	old := a.backend
-	a.standaloneBackend = standaloneBackend{}
+	keepLocal := a.settings.Mode == mode.Remote && a.settings.KeepLocalRunning && a.demo == nil
+	if !keepLocal {
+		a.standaloneBackend = standaloneBackend{}
+	}
 	a.store.Connect(nil)
 	a.store.AutoRestart = false
 	switch a.settings.Mode {
 	case mode.Remote:
-		if old != nil {
+		if old != nil && !keepLocal {
 			go a.stopBackend(old)
+		}
+		if keepLocal {
+			a.ensureBackgroundLocal()
 		}
 		c, err := a.newClient(a.settings.RemoteURL)
 		if err != nil {
@@ -533,6 +548,10 @@ func (a *App) connect() {
 		}
 		a.store.Connect(c)
 	case mode.Standalone:
+		if a.reuseLocal(gen, old) {
+			return
+		}
+		a.standaloneBackend = standaloneBackend{}
 		a.startLocal(gen, old)
 	default:
 		if old != nil {
@@ -554,6 +573,9 @@ func (a *App) quit() {
 	}
 	if a.store != nil {
 		a.store.Close()
+	}
+	if a.player != nil {
+		a.player.Close()
 	}
 	if a.view != nil && a.view.Motion != nil {
 		// Stops active motion cover players and in-flight fetches so no

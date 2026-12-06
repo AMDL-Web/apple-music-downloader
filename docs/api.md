@@ -1167,3 +1167,20 @@ rows read are cached, nothing is removed for it, the sync stays `ok` and finishe
 lists, and `last_sync.capped` names the list (`songs`, or `playlist_tracks:{library id}`).
 In search, a capped kind marks only the hits it has cached as `in_apple_library: true`; it
 never claims `false`, since a hit may sit past the cap.
+
+## Root wrapper subset, peer nodes, and track audio fallback
+
+- **Root wrapper subset (`/status`, `/key`, `/m3u8`, `/lyrics`, `/webplayback`, `/license`, `/token`, `/accounts*`, `/login`, `/logout`, `/check`, `/decrypt-sample`)**:
+  Mounted at `/` (outside `/api/v1`) when `wrapper.expose` is `true` so every AMDL server is
+  a strict protocol superset of `native-lite` / `wrapper-manager`. `GET /key?format=aes128cbc`
+  serves ~81 B compact AES-128-CBC keys through AMDL's shared template cache at playback
+  priority. `X-AMDL-Hop` prevents proxy cycles (`508`). Set `wrapper.expose_token: false` to
+  disable `GET /token`.
+- **Peer nodes (`/api/v1/nodes`, `/api/v1/nodes/{name}`, `/api/v1/nodes/{name}/downloads`)**:
+  Persists linked AMDL servers and decrypt-only wrapper nodes in `nodes.json` next to
+  `config.yaml`, probes live capabilities (`amdl` and/or `wrapper`), and forwards download
+  batches to named peer AMDL nodes with `X-AMDL-Hop` loop protection.
+- **Track audio fallback (`GET /api/v1/library/{kind}/{id}/tracks/{song_id}/audio`)**:
+  Streams a completed track file from `download.downloads_dir` via `http.ServeContent`
+  (supporting HTTP `Range` / `206 Partial Content`) with strict directory containment, used
+  as a Tier-3 playback fallback when a downloaded track is unavailable from Apple Music CDN.

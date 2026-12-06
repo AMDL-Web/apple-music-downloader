@@ -14,6 +14,7 @@ import (
 	"amdl/apps/desktop/internal/updater"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/buildinfo"
+	"amdl/internal/nodes"
 )
 
 // The app's own settings: where downloads run, and how the app looks and
@@ -183,6 +184,131 @@ func (a *App) connectionSettings(c *ui.Context, k *Tokens) {
 			a.Act.ApplySettings(next)
 		}
 	}
+	if d.Mode == mode.Remote && !a.Demo {
+		keep := a.Settings.KeepLocalRunning
+		if settingRow(c, k, "keep-local", &keep, locales.SettingsKeepLocalTitle(),
+			locales.SettingsKeepLocalHelp()).Changed() {
+			next := a.Settings
+			next.KeepLocalRunning = keep
+			a.Act.ApplySettings(next)
+		}
+	}
+	if !a.Demo {
+		a.connectedNodesCard(c, k)
+	}
+}
+
+// connectedNodesCard lets the user manage multiple saved AMDL servers /
+// decrypt-only wrapper nodes, switch the active view in one click, and pick
+// which connected node receives downloads.
+func (a *App) connectedNodesCard(c *ui.Context, k *Tokens) {
+	f := &a.set
+	saved := a.Settings.AllNodes()
+	card(c, k).Gap(12).Children(func() {
+		ui.Column(c).Gap(3).Children(func() {
+			ui.Text(c, locales.SettingsNodesTitle()).FontSize(13).FontWeight(650)
+			ui.Text(c, locales.SettingsNodesHelp()).FontSize(12).TextColor(k.Muted).LineHeight(1.45)
+		})
+		for _, n := range saved {
+			node := n
+			active := a.Settings.Mode == mode.Remote && a.Settings.RemoteURL == node.URL
+			kindLabel := locales.SettingsNodeFull()
+			if node.Kind == "wrapper" {
+				kindLabel = locales.SettingsNodeWrapperOnly()
+			}
+			ui.Row(c.Key("node:"+node.URL)).Padding(8, 12).Gap(10).Radius(radiusControl).Background(k.Wash).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, icServer).FontSize(14).TextColor(k.Muted)
+				ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+					ui.Text(c, hostOf(node.URL)).FontSize(12.5).FontWeight(600).SingleLine().Ellipsis("…")
+					metaText(c, kindLabel, 11).TextColor(k.Faint).SingleLine()
+				})
+				if node.Kind != "wrapper" && !active {
+					if button(c, k, buttonPlain, locales.SettingsNodeSwitch(), nil).Clicked() {
+						next := a.Settings
+						next.Mode = mode.Remote
+						next.RemoteURL = node.URL
+						next.UpsertNode(node)
+						a.Act.ApplySettings(next)
+					}
+				}
+				if !active {
+					if button(c, k, buttonGhost, locales.SettingsNodeRemove(), nil).Clicked() {
+						next := a.Settings
+						next.RemoveNode(node.URL)
+						a.Act.ApplySettings(next)
+					}
+				}
+			})
+		}
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			in := field(c, k, "node-add-addr", &f.nodeAddr, "http://192.168.3.5:18080", true)
+			if in.Changed() {
+				f.nodeProbe = nil
+			}
+			add := buttonOff(c, k, buttonPlain, locales.SettingsNodeAdd(), icPlus, f.nodeProbing || f.nodeAddr == "")
+			if (add.Clicked() || in.Submitted()) && !f.nodeProbing && f.nodeAddr != "" && a.Act != nil {
+				addr := f.nodeAddr
+				f.nodeProbing = true
+				a.Act.ProbeNode(addr, func(st nodes.Status) {
+					f.nodeProbing = false
+					f.nodeProbe = &st
+					if !st.Online {
+						return
+					}
+					kind := "amdl"
+					hasAMDL := false
+					for _, cap := range st.Capabilities {
+						if cap == nodes.CapabilityAMDL {
+							hasAMDL = true
+							break
+						}
+					}
+					if !hasAMDL {
+						kind = "wrapper"
+					}
+					next := a.Settings
+					next.UpsertNode(mode.SavedNode{Name: hostOf(st.URL), URL: st.URL, Kind: kind})
+					a.Act.ApplySettings(next)
+					f.nodeAddr = ""
+				})
+			}
+		})
+		if f.nodeProbe != nil && !f.nodeProbe.Online && f.nodeProbe.Error != "" {
+			ui.Text(c, f.nodeProbe.Error).FontSize(11.5).TextColor(k.Bad)
+		}
+		// Download target selector when at least one remote AMDL node is saved.
+		var targets []struct{ id, label string }
+		targets = append(targets,
+			struct{ id, label string }{"", locales.SettingsDownloadTargetActive()},
+			struct{ id, label string }{"local", locales.SidebarThisComputer()},
+		)
+		for _, n := range saved {
+			if n.Kind == "wrapper" {
+				continue
+			}
+			targets = append(targets, struct{ id, label string }{n.URL, hostOf(n.URL)})
+		}
+		if len(targets) > 2 {
+			curIdx := 0
+			labels := make([]string, len(targets))
+			for i, t := range targets {
+				labels[i] = t.label
+				if t.id == a.Settings.DownloadTarget {
+					curIdx = i
+				}
+			}
+			prevIdx := curIdx
+			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, locales.SettingsDownloadTarget()).FontSize(12.5).FontWeight(600).Grow(1)
+				segmented(c, k, "download-target", &curIdx, labels, nil)
+			})
+			if curIdx != prevIdx {
+				next := a.Settings
+				next.DownloadTarget = targets[curIdx].id
+				a.Act.ApplySettings(next)
+			}
+		}
+	})
 }
 
 // wrapperNow is the wrapper address standalone mode uses: the backend's saved

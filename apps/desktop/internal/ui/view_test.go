@@ -12,8 +12,11 @@ import (
 
 	"amdl/apps/desktop/internal/artwork"
 	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/internal/player"
 	"amdl/apps/desktop/internal/setup"
 	"amdl/apps/desktop/internal/store"
+	"amdl/internal/config"
+	"amdl/internal/nodes"
 	"amdl/internal/wrapperhost"
 )
 
@@ -53,15 +56,19 @@ func (f *fakeActions) ShowWindow() {
 		f.onShow()
 	}
 }
-func (f *fakeActions) FitPanel(float32)                {}
-func (f *fakeActions) Starting() bool                  { return f.starting }
-func (f *fakeActions) StartErr() string                { return f.startErr }
-func (f *fakeActions) Shared() string                  { return "" }
-func (f *fakeActions) Reconnect()                      { f.reconnects++ }
-func (f *fakeActions) ChooseFile(string, func(string)) {}
-func (f *fakeActions) OpenURL(u string)                { f.openedURL = u }
-func (f *fakeActions) ChosenLocale() string            { return f.chosenLocale }
-func (f *fakeActions) SetLocale(tag string)            { f.chosenLocale = tag }
+func (f *fakeActions) FitPanel(float32)                     {}
+func (f *fakeActions) Starting() bool                       { return f.starting }
+func (f *fakeActions) StartErr() string                     { return f.startErr }
+func (f *fakeActions) Shared() string                       { return "" }
+func (f *fakeActions) Reconnect()                           { f.reconnects++ }
+func (f *fakeActions) ChooseFile(string, func(string))      {}
+func (f *fakeActions) OpenURL(u string)                     { f.openedURL = u }
+func (f *fakeActions) ChosenLocale() string                 { return f.chosenLocale }
+func (f *fakeActions) SetLocale(tag string)                 { f.chosenLocale = tag }
+func (f *fakeActions) ProbeNode(string, func(nodes.Status)) {}
+func (f *fakeActions) PlayTracks([]player.Track, int)       {}
+func (f *fakeActions) SubmitToTarget(string, []string, *config.DownloadOverrides, string, func(string, bool)) {
+}
 
 // stillTester is a Tester of view in a w×h window whose desktop asks for
 // less motion from the first frame on. A Tester renders each frame in

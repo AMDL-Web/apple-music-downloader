@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -15,7 +16,7 @@ func TestSettingsRoundTrip(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	s, err := LoadSettings(dir)
-	if err != nil || s != DefaultSettings() {
+	if err != nil || !reflect.DeepEqual(s, DefaultSettings()) {
 		t.Fatalf("first launch: %+v, %v", s, err)
 	}
 	if !s.AutoCheckUpdates || s.AutoDownloadUpdates || s.IncludePrereleases || s.SkippedVersion != "" {
@@ -30,7 +31,7 @@ func TestSettingsRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := LoadSettings(dir)
-	if err != nil || got != s {
+	if err != nil || !reflect.DeepEqual(got, s) {
 		t.Fatalf("got %+v, %v", got, err)
 	}
 }

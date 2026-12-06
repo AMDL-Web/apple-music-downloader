@@ -34,6 +34,7 @@ import (
 	"amdl/internal/librarysync"
 	"amdl/internal/logging"
 	"amdl/internal/media"
+	"amdl/internal/nodes"
 	"amdl/internal/sysproc"
 	"amdl/internal/usertoken"
 	"amdl/internal/wrapper"
@@ -51,6 +52,8 @@ type Options struct {
 	Init []config.Seed
 	// HooksPath is hooks.yaml. A missing file disables hooks.
 	HooksPath string
+	// NodesPath is nodes.json, persisted next to config.yaml by default when empty.
+	NodesPath string
 	// Listener is served when non-nil; otherwise Run listens on server.listen.
 	// Run closes it.
 	Listener net.Listener
@@ -296,12 +299,28 @@ func Run(ctx context.Context, opts Options) (err error) {
 	// POST /api/v1/system/restart signals here; the wait below then stops
 	// everything and Run returns ErrRestart for its caller to run it again.
 	restart := make(chan struct{}, 1)
+	nodesPath := strings.TrimSpace(opts.NodesPath)
+	if nodesPath == "" && opts.ConfigPath != "" {
+		nodesPath = filepath.Join(filepath.Dir(opts.ConfigPath), "nodes.json")
+	}
+	nodeStore, err := nodes.Open(nodesPath)
+	if err != nil {
+		logger.Warn("nodes registry unreadable; starting empty", "path", nodesPath, "error", err.Error())
+		nodeStore, _ = nodes.Open("")
+	}
+	wrapperGateway := api.NewWrapperGateway(api.WrapperGateway{
+		UpstreamBase:    func() string { return cfgStore.Get().Wrapper.Address },
+		UpstreamToken:   func() string { return cfgStore.Get().Wrapper.Token },
+		KeyLookup:       wrapperClient.Key,
+		OnAccountMutate: wrapperClient.ClearTemplates,
+	})
 	apiServer, err := api.New(api.Deps{
 		Config: cfgStore, Store: store, Hub: hub, Manager: manager,
 		Logger: logSystem.Logger, Logging: logSystem,
 		Wrapper: wrapperSvc, Quality: qualityService, LibrarySync: libraryWatcher, Accounts: accountService,
 		AppleLibrary: appleLibrary, Catalog: catalog, Tokens: tokens, Console: opts.Console, Hooks: hooksEditor,
 		WrapperManaged: opts.WrapperHost != nil, AccountStorefront: downloader.AccountStorefront,
+		WrapperGateway: wrapperGateway, Nodes: api.NewNodesService(nodeStore),
 		Restart: func() {
 			select {
 			case restart <- struct{}{}:

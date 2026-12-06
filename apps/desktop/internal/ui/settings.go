@@ -10,6 +10,7 @@ import (
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
+	"amdl/internal/nodes"
 )
 
 // settingsForm is the Settings screen's state between frames.
@@ -53,12 +54,15 @@ type settingsForm struct {
 	theme       int
 	testing     bool
 	// testFrom is when the running test started.
-	testFrom time.Time
-	checks   []mode.Check
-	tested   string
-	edit     fieldEdit
-	login    loginForm
-	order    orderDrag
+	testFrom    time.Time
+	checks      []mode.Check
+	tested      string
+	edit        fieldEdit
+	login       loginForm
+	nodeAddr    string
+	nodeProbing bool
+	nodeProbe   *nodes.Status
+	order       orderDrag
 	// uninstall is the open confirmation of removing this computer's
 	// wrapper, and whether it deletes the account's disk too.
 	uninstall, purge bool

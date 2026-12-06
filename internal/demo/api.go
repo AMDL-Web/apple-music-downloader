@@ -64,6 +64,9 @@ func (b *Backend) handler() http.Handler {
 	m.HandleFunc("PUT /api/v1/hooks/{name}", b.putHook)
 	m.HandleFunc("DELETE /api/v1/hooks/{name}", b.deleteHook)
 	m.HandleFunc("POST /api/v1/hooks/{name}/test", b.testHook)
+	m.HandleFunc("GET /api/v1/nodes", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"nodes": []any{}})
+	})
 	m.HandleFunc("GET /api/v1/logs", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"logs": []any{}})
 	})

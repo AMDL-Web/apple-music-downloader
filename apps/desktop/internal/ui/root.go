@@ -81,6 +81,7 @@ func (a *App) View(c *ui.Context) {
 					}
 					a.titleBar(c, k, shown, !a.fly.grow)
 					ui.Box(c).Grow(1).MinHeight(0).Children(func() { a.screens(c, k, page) })
+					a.playerBar(c, k)
 				})
 				if a.fly.grow && !inSetup && (a.Screen == ScreenAlbum || a.fly.moving) {
 					a.growDim(c)

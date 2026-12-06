@@ -3,6 +3,7 @@ package ui
 import (
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
@@ -50,7 +51,7 @@ func (a *App) download(h client.SearchHit) {
 		ask.again = mark
 	}
 	if ask.codecs == nil && ask.again == store.MarkNone {
-		s.SubmitHit(h, nil)
+		a.submitHitToActiveOrTarget(h, nil)
 		return
 	}
 	ask.open = true
@@ -107,7 +108,7 @@ func (a *App) start(d *downloadAsk) {
 	s := a.Store
 	r := s.HitRecord(d.hit)
 	if !d.replaces() || r == nil {
-		s.SubmitHit(d.hit, d.overrides())
+		a.submitHitToActiveOrTarget(d.hit, d.overrides())
 		return
 	}
 	var songs []string
@@ -115,6 +116,24 @@ func (a *App) start(d *downloadAsk) {
 		songs = []string{d.hit.ID}
 	}
 	s.Reset(domain.ResourceRef{Kind: r.Kind, ID: r.ID}, songs, d.codecOrder(), hitName(d.hit))
+}
+
+// submitHitToActiveOrTarget sends h to Settings.DownloadTarget when the user
+// configured a different target node than the active view, else to a.Store.
+func (a *App) submitHitToActiveOrTarget(h client.SearchHit, overrides *config.DownloadOverrides) {
+	target := a.Settings.DownloadTarget
+	if target == "" || h.URL == "" || a.Act == nil || a.Demo {
+		a.Store.SubmitHit(h, overrides)
+		return
+	}
+	if (target == "local" && a.Settings.Mode == mode.Standalone) ||
+		(a.Settings.Mode == mode.Remote && target == a.Settings.RemoteURL) {
+		a.Store.SubmitHit(h, overrides)
+		return
+	}
+	a.Act.SubmitToTarget(target, []string{h.URL}, overrides, "", func(msg string, isErr bool) {
+		a.Store.ShowNotice(msg, isErr)
+	})
 }
 
 // downloadSheet asks what download waits on: its quality, or whether to

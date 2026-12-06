@@ -92,6 +92,17 @@ wrapper:
   # minutes for each, so a longer value does not help them. A wrapper amdl runs itself ignores this key.
   # Values <= 0 fall back to 120 seconds. Saved through PUT /api/v1/config (the console's Settings); applies after a restart (POST /api/v1/system/restart).
   login_timeout_seconds: 120
+  # bool: true mounts the standard wrapper / native-lite endpoints (/status, /key, /m3u8, /lyrics,
+  # /webplayback, /license, /accounts, /login, /logout, /check, /token, /decrypt-sample) at the server
+  # root so desktop playback, Ringo, browser extensions, and secondary AMDL nodes can connect using the
+  # single AMDL server URL as a drop-in decrypt core. Default: true.
+  # Runtime-mutable through PUT /api/v1/config and config reload; no restart required.
+  expose: true
+  # bool: true allows GET /token on the root wrapper surface to return the account's media-user-token
+  # (needed by Ringo remote-account mode and secondary AMDL nodes with library_sync). Set false to share
+  # decryption keys without exposing media-user-token. Default: true.
+  # Runtime-mutable through PUT /api/v1/config and config reload; no restart required.
+  expose_token: true
 
 catalog:
   # string: Apple Music storefront code, for example "us", "cn", "jp", used only while no account is known (before

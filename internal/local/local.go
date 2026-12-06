@@ -97,6 +97,11 @@ type Backend struct {
 	// it. Long-lived backends set it (serve --local, the service, the desktop
 	// app); a per-command embedded backend does not boot a guest.
 	ManageWrapper bool
+	// PreferListen, when non-empty (e.g. "127.0.0.1:18080"), is tried first by
+	// Start before falling back to an ephemeral loopback port ("127.0.0.1:0").
+	// That lets browser extensions and local tools discover the desktop backend
+	// at a predictable loopback port without breaking parallel instances.
+	PreferListen string
 }
 
 // ConfigPath is the embedded backend's config.yaml.
@@ -292,6 +297,17 @@ func (b Backend) Start() (*Running, error) {
 	l, err := lock(b.Dirs)
 	if err != nil {
 		return nil, err
+	}
+	if addr := strings.TrimSpace(b.PreferListen); addr != "" {
+		if r, err := b.launch(addr, l); err == nil {
+			return r, nil
+		}
+		// PreferListen may already be held by another service; acquire lock
+		// again (launch closed l on listen error) and fall back to :0.
+		l, err = lock(b.Dirs)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return b.launch("127.0.0.1:0", l)
 }

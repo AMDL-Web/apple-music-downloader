@@ -264,3 +264,49 @@ func (c *Client) RecordFiles(ctx context.Context, ref domain.ResourceRef) (Recor
 	}
 	return out, nil
 }
+
+// TrackFileSlot is one downloaded quality slot returned by
+// GET /api/v1/library/{kind}/{id}.
+type TrackFileSlot struct {
+	Slot         string            `json:"slot"`
+	AudioState   domain.AudioState `json:"audio_state"`
+	Codec        string            `json:"codec,omitempty"`
+	QualityLabel string            `json:"quality_label,omitempty"`
+	BitDepth     int               `json:"bit_depth,omitempty"`
+	SampleRate   int               `json:"sample_rate,omitempty"`
+	Bitrate      int               `json:"bitrate,omitempty"`
+	FileSize     int64             `json:"file_size,omitempty"`
+	Path         string            `json:"path,omitempty"`
+}
+
+// RecordTrackDetail is one track row returned by GET /api/v1/library/{kind}/{id}.
+type RecordTrackDetail struct {
+	SongID     string          `json:"song_id"`
+	Name       string          `json:"name"`
+	ArtistName string          `json:"artist_name,omitempty"`
+	AlbumName  string          `json:"album_name,omitempty"`
+	DurationMS int             `json:"duration_ms,omitempty"`
+	Files      []TrackFileSlot `json:"files"`
+}
+
+// RecordTrackFiles reads the per-track file slots of a record so clients can
+// locate local downloaded files or build fallback audio stream URLs.
+func (c *Client) RecordTrackFiles(ctx context.Context, ref domain.ResourceRef) ([]RecordTrackDetail, error) {
+	var d struct {
+		Tracks []RecordTrackDetail `json:"tracks"`
+	}
+	if err := c.do(ctx, http.MethodGet, recordPath(ref.Kind, ref.ID), nil, nil, &d); err != nil {
+		return nil, err
+	}
+	return d.Tracks, nil
+}
+
+// TrackAudioURL returns the GET /api/v1/library/{kind}/{id}/tracks/{song_id}/audio
+// URL for a completed track slot.
+func (c *Client) TrackAudioURL(ref domain.ResourceRef, songID, slot string) string {
+	q := url.Values{}
+	if slot != "" && slot != domain.SlotMain {
+		q.Set("slot", slot)
+	}
+	return c.url(recordPath(ref.Kind, ref.ID)+"/tracks/"+url.PathEscape(songID)+"/audio", q)
+}

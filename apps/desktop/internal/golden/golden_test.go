@@ -27,11 +27,14 @@ import (
 
 	"amdl/apps/desktop/internal/artwork"
 	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/internal/player"
 	"amdl/apps/desktop/internal/setup"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/testkit"
 	appui "amdl/apps/desktop/internal/ui"
 	"amdl/internal/client"
+	"amdl/internal/config"
+	"amdl/internal/nodes"
 )
 
 var update = flag.Bool("update", false, "write the stills the screens draw now to testdata")
@@ -272,3 +275,7 @@ func (actions) ChooseFile(string, func(string))        {}
 func (actions) OpenURL(string)                         {}
 func (actions) ChosenLocale() string                   { return "" }
 func (actions) SetLocale(string)                       {}
+func (actions) ProbeNode(string, func(nodes.Status))   {}
+func (actions) PlayTracks([]player.Track, int)         {}
+func (actions) SubmitToTarget(string, []string, *config.DownloadOverrides, string, func(string, bool)) {
+}

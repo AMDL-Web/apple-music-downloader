@@ -93,6 +93,16 @@ type WrapperConfig struct {
 	Token               string `yaml:"token" json:"token"`
 	TimeoutSeconds      int    `yaml:"timeout_seconds" json:"timeout_seconds"`
 	LoginTimeoutSeconds int    `yaml:"login_timeout_seconds" json:"login_timeout_seconds"`
+	// Expose mounts the standard wrapper / native-lite endpoints (/status,
+	// /key, /m3u8, /lyrics, /webplayback, /license, /accounts, /login, /logout,
+	// /check, /token, /decrypt-sample) at the AMDL server root so the decrypt
+	// core is a strict protocol subset of an AMDL server.
+	Expose bool `yaml:"expose" json:"expose"`
+	// ExposeToken allows GET /token on the root wrapper surface to return the
+	// account's media-user-token (used by Ringo's remote-account mode and
+	// secondary AMDL instances with library_sync). Disable to share decryption
+	// keys without exposing session tokens.
+	ExposeToken bool `yaml:"expose_token" json:"expose_token"`
 }
 
 // LoginTimeout bounds a wrapper login including its 2FA step; values <= 0 fall
@@ -268,6 +278,7 @@ func Default() Config {
 		Logging:  LoggingConfig{Level: "info", Console: true, AccessLog: false, BufferSize: 2000},
 		Wrapper: WrapperConfig{
 			Address: "http://127.0.0.1:12340", TimeoutSeconds: 30, LoginTimeoutSeconds: 120,
+			Expose: true, ExposeToken: true,
 		},
 		Catalog: CatalogConfig{
 			DefaultStorefront: "cn", Language: "zh-Hans_CN",

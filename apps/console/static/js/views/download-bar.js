@@ -21,7 +21,7 @@ const SUBMIT_KEYS = isMac() ? '⌘↵' : 'Ctrl ↵';
  * and onCustom (opens Custom… from it), barRef. The notes come under the
  * capsule, so nothing above them moves.
  */
-export function Dock({ on, count, asks, label, disabled, busy, title, onSubmit, failure, refusal, onCustom, barRef }) {
+export function Dock({ on, count, asks, label, disabled, busy, title, onSubmit, failure, refusal, onCustom, barRef, nodes = [], targetNode = '', onTargetNode }) {
   // "Download 3 albums": on a narrow phone the button says "Download" and
   // the count beside it says how many; "Select a link to download" says
   // "Select a link", leaving the count its room.
@@ -32,6 +32,17 @@ export function Dock({ on, count, asks, label, disabled, busy, title, onSubmit, 
         <p class="new-dock-count" aria-hidden="true">${count.split(' · ').map((part) => part.replaceAll(' ', '\u00a0')).join(' · ')}</p>
         ${asks ? html`<p class="new-dock-asks" title=${asks}>${asks}</p>` : null}
       </div>
+      ${nodes.length > 0 && onTargetNode
+        ? html`<select
+            class="field new-dock-target"
+            aria-label="Download target node"
+            value=${targetNode}
+            onChange=${(e) => onTargetNode(e.target.value)}
+          >
+            <option value="">This server</option>
+            ${nodes.map((n) => html`<option key=${n.name} value=${n.name}>${n.label || n.name}</option>`)}
+          </select>`
+        : null}
       <${Button}
         variant="primary"
         icon="download"

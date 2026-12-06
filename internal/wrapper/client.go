@@ -34,6 +34,8 @@ var (
 const (
 	LoginStatusLoggedIn     = amwrapper.LoginStatusLoggedIn
 	LoginStatusNeedsTwoStep = amwrapper.LoginStatusNeedsTwoStep
+	PrefetchKeyURI          = amwrapper.PrefetchKeyURI
+	PrefetchAdamID          = amwrapper.PrefetchAdamID
 )
 
 type (

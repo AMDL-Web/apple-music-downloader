@@ -71,6 +71,13 @@ type Deps struct {
 	// song, album or playlist whose storefront no account serves there, as
 	// its record's run would. Nil reads them in the link's.
 	AccountStorefront func(ctx context.Context) (string, error)
+	// WrapperGateway, when non-nil, mounts the standard wrapper / native-lite
+	// endpoints (/status, /key, /m3u8, /lyrics, /webplayback, /license, /token,
+	// /accounts, /login, /logout, /check, /decrypt-sample) at the server root.
+	WrapperGateway *WrapperGateway
+	// Nodes manages linked peer AMDL/wrapper nodes (/api/v1/nodes) and
+	// cross-node download forwarding; nil returns an empty node list.
+	Nodes NodesService
 }
 
 // Server holds the HTTP handlers; build it with New and serve Routes.
@@ -98,6 +105,8 @@ type Server struct {
 	artistCacheMu     sync.Mutex
 	artistCache       map[string]cachedDiscography
 	hooks             HooksService
+	wrapperGateway    *WrapperGateway
+	nodes             NodesService
 	// wrapperManaged and restart are Deps.WrapperManaged and Deps.Restart.
 	wrapperManaged bool
 	restart        func()
@@ -144,6 +153,7 @@ func New(deps Deps) (*Server, error) {
 		logger: deps.Logger, logSystem: deps.Logging,
 		wrapper: deps.Wrapper, quality: deps.Quality, librarySync: deps.LibrarySync, accounts: deps.Accounts, appleLibrary: deps.AppleLibrary,
 		catalog: deps.Catalog, accountStorefront: deps.AccountStorefront, tokens: deps.Tokens, console: deps.Console, hooks: deps.Hooks,
+		wrapperGateway: deps.WrapperGateway, nodes: deps.Nodes,
 		wrapperManaged: deps.WrapperManaged, restart: deps.Restart,
 	}
 	s.streams, s.endStreams = context.WithCancel(context.Background())
@@ -196,6 +206,10 @@ func (s *Server) routes() []route {
 		{http.MethodPut, "/api/v1/hooks/{name}", h(s.updateHook)},
 		{http.MethodDelete, "/api/v1/hooks/{name}", h(s.deleteHook)},
 		{http.MethodPost, "/api/v1/hooks/{name}/test", h(s.testHook)},
+		{http.MethodGet, "/api/v1/nodes", h(s.listNodes)},
+		{http.MethodPut, "/api/v1/nodes/{name}", h(s.putNode)},
+		{http.MethodDelete, "/api/v1/nodes/{name}", h(s.deleteNode)},
+		{http.MethodPost, "/api/v1/nodes/{name}/downloads", h(s.forwardNodeDownload)},
 		{http.MethodGet, "/api/v1/accounts", h(s.listAccounts)},
 		{http.MethodPatch, "/api/v1/accounts/{account_id}", h(s.updateAccount)},
 		{http.MethodDelete, "/api/v1/accounts/{account_id}", h(s.deleteAccount)},
@@ -238,6 +252,7 @@ func (s *Server) routes() []route {
 		{http.MethodPost, "/api/v1/library/{kind}/{id}/pause", h(s.pauseRecord)},
 		{http.MethodPost, "/api/v1/library/{kind}/{id}/resume", h(s.resumeRecord)},
 		{http.MethodDelete, "/api/v1/library/{kind}/{id}", h(s.deleteRecord)},
+		{http.MethodGet, "/api/v1/library/{kind}/{id}/tracks/{song_id}/audio", h(s.streamTrackAudio)},
 		{http.MethodPost, "/api/v1/downloads", h(s.createDownload)},
 		{http.MethodGet, "/api/v1/downloads", h(s.listDownloads)},
 		{http.MethodPost, "/api/v1/downloads/clear-queue", h(s.clearQueue)},
@@ -253,6 +268,7 @@ func (s *Server) routes() []route {
 		{http.MethodPost, "/api/v1/downloads/{id}/move", h(s.moveDownload)},
 		{http.MethodGet, "/api/v1/downloads/{id}/events", h(s.jobEvents)},
 	}
+	table = append(table, s.wrapperGatewayRoutes()...)
 	if s.console == nil {
 		return table
 	}

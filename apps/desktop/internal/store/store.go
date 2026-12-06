@@ -546,3 +546,8 @@ func (s *Store) act(id, okText string, call func(*client.Client, context.Context
 func (s *Store) setNotice(text string, isErr bool) {
 	s.Notice = Notice{Text: text, Error: isErr, At: s.now()}
 }
+
+// ShowNotice displays a toast message from the UI layer.
+func (s *Store) ShowNotice(text string, isErr bool) {
+	s.setNotice(text, isErr)
+}

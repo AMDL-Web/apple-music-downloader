@@ -35,7 +35,7 @@ value it saves always loads. `internal/config#classOf` sorts the keys:
 
 | | |
 | --- | --- |
-| **Runtime** | `logging.level`, `logging.access_log`, `catalog.default_storefront`, `catalog.album_track_url_mode`, `catalog.motion_artwork_enabled`, `catalog.proxy`, every `download.*` key except the two pools below, the whole `simulate` section, and the whole `library_sync` and `apple_library` sections. A change applies at once, to new requests and newly started jobs. |
+| **Runtime** | `logging.level`, `logging.access_log`, `wrapper.token`, `wrapper.expose`, `wrapper.expose_token`, `catalog.default_storefront`, `catalog.album_track_url_mode`, `catalog.motion_artwork_enabled`, `catalog.proxy`, every `download.*` key except the two pools below, the whole `simulate` section, and the whole `library_sync` and `apple_library` sections. A change applies at once, to new requests and newly started jobs. |
 | **Restart** | `wrapper.address`, `wrapper.timeout_seconds`, `wrapper.login_timeout_seconds`, `catalog.language`, `catalog.token_cache_ttl_hours`, `logging.console`, `logging.buffer_size`, and the pool sizes `download.max_running_jobs`, `download.max_parallel_downloads`, `catalog.max_parallel_requests`. `PUT` saves the value; it applies when the backend starts again, since components built at startup hold the old one. |
 | **File only** | `server.listen` (a wrong value cuts the console off), `database.path` (a new path looks like lost history) and `tools.ffmpeg` (the desktop app uses its bundled ffmpeg in-process without rewriting `config.yaml`, and writes `tools.ffmpeg` only for an explicit override or system fallback; the container image keeps the default, its ffmpeg being on PATH). `PUT` refuses them with `422 config_key_not_mutable`; edit the file and restart. |
 
@@ -135,6 +135,16 @@ account sessions. All its keys apply after a restart.
   `...`, and `GET /wrapper/status` says `token_set`. A gateway that answers `401` fails
   the wrapper requests with `wrapper_unauthorized` (not retried). Empty sends no header, as
   a wrapper on the LAN expects.
+- `wrapper.expose` (default `true`, runtime) mounts the standard wrapper / `native-lite`
+  endpoints (`/status`, `/key`, `/m3u8`, `/lyrics`, `/webplayback`, `/license`, `/token`,
+  `/accounts`, `/login`, `/logout`, `/check`, `/decrypt-sample`) at the AMDL server root `/`
+  so desktop playback, Ringo, browser extensions, and secondary AMDL nodes can treat any
+  AMDL server as a drop-in decrypt core using its single URL. `GET /key?format=aes128cbc`
+  hits AMDL's shared compact key cache at high playback priority, and loop detection via
+  `X-AMDL-Hop` prevents recursive self-proxying (`508 Loop Detected`).
+- `wrapper.expose_token` (default `true`, runtime) allows `GET /token` on the root wrapper
+  surface to return the account's `media-user-token`. Set `false` to share decryption keys
+  without exposing session tokens.
 - A wrapper at `*.workers.dev` that times out or loses its connection gets a hint in the
   error: mainland China blocks `workers.dev`, so bind a custom domain to the Worker and
   set `wrapper.address` to it.

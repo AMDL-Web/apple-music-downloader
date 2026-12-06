@@ -9504,3 +9504,273 @@ func StoreNothingToClear() string { return In(i18n.Locale()).StoreNothingToClear
 func (msgs Messages) StoreNothingToClear() string {
 	return Catalog.Format(msgs.locale, "storeNothingToClear", nil)
 }
+
+// PlayerPlay says "Play"
+// in the language the app shows.
+func PlayerPlay() string { return In(i18n.Locale()).PlayerPlay() }
+
+// PlayerPlay says "Play"
+// in the language of msgs.
+func (msgs Messages) PlayerPlay() string {
+	return Catalog.Format(msgs.locale, "playerPlay", nil)
+}
+
+// PlayerPause says "Pause"
+// in the language the app shows.
+func PlayerPause() string { return In(i18n.Locale()).PlayerPause() }
+
+// PlayerPause says "Pause"
+// in the language of msgs.
+func (msgs Messages) PlayerPause() string {
+	return Catalog.Format(msgs.locale, "playerPause", nil)
+}
+
+// PlayerPrev says "Previous"
+// in the language the app shows.
+func PlayerPrev() string { return In(i18n.Locale()).PlayerPrev() }
+
+// PlayerPrev says "Previous"
+// in the language of msgs.
+func (msgs Messages) PlayerPrev() string {
+	return Catalog.Format(msgs.locale, "playerPrev", nil)
+}
+
+// PlayerNext says "Next"
+// in the language the app shows.
+func PlayerNext() string { return In(i18n.Locale()).PlayerNext() }
+
+// PlayerNext says "Next"
+// in the language of msgs.
+func (msgs Messages) PlayerNext() string {
+	return Catalog.Format(msgs.locale, "playerNext", nil)
+}
+
+// PlayerClose says "Close player"
+// in the language the app shows.
+func PlayerClose() string { return In(i18n.Locale()).PlayerClose() }
+
+// PlayerClose says "Close player"
+// in the language of msgs.
+func (msgs Messages) PlayerClose() string {
+	return Catalog.Format(msgs.locale, "playerClose", nil)
+}
+
+// PlayerLoading says "Loading…"
+// in the language the app shows.
+func PlayerLoading() string { return In(i18n.Locale()).PlayerLoading() }
+
+// PlayerLoading says "Loading…"
+// in the language of msgs.
+func (msgs Messages) PlayerLoading() string {
+	return Catalog.Format(msgs.locale, "playerLoading", nil)
+}
+
+// PlayerBuffering says "Buffering…"
+// in the language the app shows.
+func PlayerBuffering() string { return In(i18n.Locale()).PlayerBuffering() }
+
+// PlayerBuffering says "Buffering…"
+// in the language of msgs.
+func (msgs Messages) PlayerBuffering() string {
+	return Catalog.Format(msgs.locale, "playerBuffering", nil)
+}
+
+// PlayerSourceLocal says "Local"
+// in the language the app shows.
+func PlayerSourceLocal() string { return In(i18n.Locale()).PlayerSourceLocal() }
+
+// PlayerSourceLocal says "Local"
+// in the language of msgs.
+func (msgs Messages) PlayerSourceLocal() string {
+	return Catalog.Format(msgs.locale, "playerSourceLocal", nil)
+}
+
+// PlayerSourceStream says "Stream"
+// in the language the app shows.
+func PlayerSourceStream() string { return In(i18n.Locale()).PlayerSourceStream() }
+
+// PlayerSourceStream says "Stream"
+// in the language of msgs.
+func (msgs Messages) PlayerSourceStream() string {
+	return Catalog.Format(msgs.locale, "playerSourceStream", nil)
+}
+
+// PlayerSourceRemote says "Server"
+// in the language the app shows.
+func PlayerSourceRemote() string { return In(i18n.Locale()).PlayerSourceRemote() }
+
+// PlayerSourceRemote says "Server"
+// in the language of msgs.
+func (msgs Messages) PlayerSourceRemote() string {
+	return Catalog.Format(msgs.locale, "playerSourceRemote", nil)
+}
+
+// PlayerDispatchedTo says "Sent to {target}"
+// in the language the app shows.
+func PlayerDispatchedTo(target string) string { return In(i18n.Locale()).PlayerDispatchedTo(target) }
+
+// PlayerDispatchedTo says "Sent to {target}"
+// in the language of msgs.
+func (msgs Messages) PlayerDispatchedTo(target string) string {
+	return Catalog.Format(msgs.locale, "playerDispatchedTo", map[string]any{"target": target})
+}
+
+// SettingsNodesTitle says "Connected nodes"
+// in the language the app shows.
+func SettingsNodesTitle() string { return In(i18n.Locale()).SettingsNodesTitle() }
+
+// SettingsNodesTitle says "Connected nodes"
+// in the language of msgs.
+func (msgs Messages) SettingsNodesTitle() string {
+	return Catalog.Format(msgs.locale, "settingsNodesTitle", nil)
+}
+
+// SettingsNodesHelp says "Add another AMDL server or decrypt-only wrapper to switch views or send downloads anywhere."
+// in the language the app shows.
+func SettingsNodesHelp() string { return In(i18n.Locale()).SettingsNodesHelp() }
+
+// SettingsNodesHelp says "Add another AMDL server or decrypt-only wrapper to switch views or send downloads anywhere."
+// in the language of msgs.
+func (msgs Messages) SettingsNodesHelp() string {
+	return Catalog.Format(msgs.locale, "settingsNodesHelp", nil)
+}
+
+// SettingsNodeAdd says "Add node"
+// in the language the app shows.
+func SettingsNodeAdd() string { return In(i18n.Locale()).SettingsNodeAdd() }
+
+// SettingsNodeAdd says "Add node"
+// in the language of msgs.
+func (msgs Messages) SettingsNodeAdd() string {
+	return Catalog.Format(msgs.locale, "settingsNodeAdd", nil)
+}
+
+// SettingsNodeSwitch says "Switch"
+// in the language the app shows.
+func SettingsNodeSwitch() string { return In(i18n.Locale()).SettingsNodeSwitch() }
+
+// SettingsNodeSwitch says "Switch"
+// in the language of msgs.
+func (msgs Messages) SettingsNodeSwitch() string {
+	return Catalog.Format(msgs.locale, "settingsNodeSwitch", nil)
+}
+
+// SettingsNodeRemove says "Remove"
+// in the language the app shows.
+func SettingsNodeRemove() string { return In(i18n.Locale()).SettingsNodeRemove() }
+
+// SettingsNodeRemove says "Remove"
+// in the language of msgs.
+func (msgs Messages) SettingsNodeRemove() string {
+	return Catalog.Format(msgs.locale, "settingsNodeRemove", nil)
+}
+
+// SettingsNodeFull says "AMDL + Decrypt"
+// in the language the app shows.
+func SettingsNodeFull() string { return In(i18n.Locale()).SettingsNodeFull() }
+
+// SettingsNodeFull says "AMDL + Decrypt"
+// in the language of msgs.
+func (msgs Messages) SettingsNodeFull() string {
+	return Catalog.Format(msgs.locale, "settingsNodeFull", nil)
+}
+
+// SettingsNodeWrapperOnly says "Decrypt only"
+// in the language the app shows.
+func SettingsNodeWrapperOnly() string { return In(i18n.Locale()).SettingsNodeWrapperOnly() }
+
+// SettingsNodeWrapperOnly says "Decrypt only"
+// in the language of msgs.
+func (msgs Messages) SettingsNodeWrapperOnly() string {
+	return Catalog.Format(msgs.locale, "settingsNodeWrapperOnly", nil)
+}
+
+// SettingsKeepLocalTitle says "Keep this computer's backend running"
+// in the language the app shows.
+func SettingsKeepLocalTitle() string { return In(i18n.Locale()).SettingsKeepLocalTitle() }
+
+// SettingsKeepLocalTitle says "Keep this computer's backend running"
+// in the language of msgs.
+func (msgs Messages) SettingsKeepLocalTitle() string {
+	return Catalog.Format(msgs.locale, "settingsKeepLocalTitle", nil)
+}
+
+// SettingsKeepLocalHelp says "Lets you download to this computer and keeps local browser extensions connected while viewing a remote server."
+// in the language the app shows.
+func SettingsKeepLocalHelp() string { return In(i18n.Locale()).SettingsKeepLocalHelp() }
+
+// SettingsKeepLocalHelp says "Lets you download to this computer and keeps local browser extensions connected while viewing a remote server."
+// in the language of msgs.
+func (msgs Messages) SettingsKeepLocalHelp() string {
+	return Catalog.Format(msgs.locale, "settingsKeepLocalHelp", nil)
+}
+
+// SettingsDownloadTarget says "Download target"
+// in the language the app shows.
+func SettingsDownloadTarget() string { return In(i18n.Locale()).SettingsDownloadTarget() }
+
+// SettingsDownloadTarget says "Download target"
+// in the language of msgs.
+func (msgs Messages) SettingsDownloadTarget() string {
+	return Catalog.Format(msgs.locale, "settingsDownloadTarget", nil)
+}
+
+// SettingsDownloadTargetActive says "Active view"
+// in the language the app shows.
+func SettingsDownloadTargetActive() string { return In(i18n.Locale()).SettingsDownloadTargetActive() }
+
+// SettingsDownloadTargetActive says "Active view"
+// in the language of msgs.
+func (msgs Messages) SettingsDownloadTargetActive() string {
+	return Catalog.Format(msgs.locale, "settingsDownloadTargetActive", nil)
+}
+
+// DownloadTargetLabel says "Download to"
+// in the language the app shows.
+func DownloadTargetLabel() string { return In(i18n.Locale()).DownloadTargetLabel() }
+
+// DownloadTargetLabel says "Download to"
+// in the language of msgs.
+func (msgs Messages) DownloadTargetLabel() string {
+	return Catalog.Format(msgs.locale, "downloadTargetLabel", nil)
+}
+
+// FieldWrapperExposeLabel says "Expose decrypt core at root"
+// in the language the app shows.
+func FieldWrapperExposeLabel() string { return In(i18n.Locale()).FieldWrapperExposeLabel() }
+
+// FieldWrapperExposeLabel says "Expose decrypt core at root"
+// in the language of msgs.
+func (msgs Messages) FieldWrapperExposeLabel() string {
+	return Catalog.Format(msgs.locale, "fieldWrapperExposeLabel", nil)
+}
+
+// FieldWrapperExposeHelp says "Serve wrapper endpoints (/status, /key, /m3u8, …) at / so desktop playback, Ringo, extensions, and other AMDL nodes…"
+// in the language the app shows.
+func FieldWrapperExposeHelp() string { return In(i18n.Locale()).FieldWrapperExposeHelp() }
+
+// FieldWrapperExposeHelp says "Serve wrapper endpoints (/status, /key, /m3u8, …) at / so desktop playback, Ringo, extensions, and other AMDL nodes…"
+// in the language of msgs.
+func (msgs Messages) FieldWrapperExposeHelp() string {
+	return Catalog.Format(msgs.locale, "fieldWrapperExposeHelp", nil)
+}
+
+// FieldWrapperExposeTokenLabel says "Expose media-user-token on /token"
+// in the language the app shows.
+func FieldWrapperExposeTokenLabel() string { return In(i18n.Locale()).FieldWrapperExposeTokenLabel() }
+
+// FieldWrapperExposeTokenLabel says "Expose media-user-token on /token"
+// in the language of msgs.
+func (msgs Messages) FieldWrapperExposeTokenLabel() string {
+	return Catalog.Format(msgs.locale, "fieldWrapperExposeTokenLabel", nil)
+}
+
+// FieldWrapperExposeTokenHelp says "Allow GET /token on the root wrapper surface. Turn off to share decryption keys only."
+// in the language the app shows.
+func FieldWrapperExposeTokenHelp() string { return In(i18n.Locale()).FieldWrapperExposeTokenHelp() }
+
+// FieldWrapperExposeTokenHelp says "Allow GET /token on the root wrapper surface. Turn off to share decryption keys only."
+// in the language of msgs.
+func (msgs Messages) FieldWrapperExposeTokenHelp() string {
+	return Catalog.Format(msgs.locale, "fieldWrapperExposeTokenHelp", nil)
+}

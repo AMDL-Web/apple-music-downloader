@@ -4,7 +4,7 @@
 // Browser shortcut (the bookmarklet), and the send behind every submit.
 
 import { html, useMemo, useState, useEffect, useRef, useCallback } from '../ui/preact.js';
-import { createDownload, getDownload } from '../api.js';
+import { createDownload, createNodeDownload, getDownload } from '../api.js';
 import { buildHash } from '../lib/route.js';
 import { chunk, pairResults, classifySubmitError, submitSummary, bookmarklet, applyFeedToResults, storedResults, parseStoredResults, seedJob, RESULTS_KEY } from '../lib/submit.js';
 import { servedNote } from '../lib/submit-check.js';
@@ -167,8 +167,8 @@ export function BrowserShortcut() {
   </details>`;
 }
 
-/** Sends `urls` in chunks the backend accepts; `include` picks an artist link's releases; returns {pairs, failure}. */
-export async function sendUrls(urls, ov, include = '') {
+/** Sends `urls` in chunks the backend accepts; `include` picks an artist link's releases; optional `targetNode` forwards to a linked peer node. */
+export async function sendUrls(urls, ov, include = '', targetNode = '') {
   const pairs = [];
   let fail = null;
   for (const part of chunk(urls)) {
@@ -176,7 +176,7 @@ export async function sendUrls(urls, ov, include = '') {
     if (Object.keys(ov).length) body.overrides = ov;
     if (include) body.include = include;
     try {
-      const resp = await createDownload(body);
+      const resp = targetNode ? await createNodeDownload(targetNode, body) : await createDownload(body);
       pairs.push(...pairResults(part, resp.results));
     } catch (err) {
       const c = classifySubmitError(err);

@@ -11,11 +11,14 @@ import (
 
 	"amdl/apps/desktop/internal/artwork"
 	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/internal/player"
 	"amdl/apps/desktop/internal/setup"
 	"amdl/apps/desktop/internal/store"
 	appui "amdl/apps/desktop/internal/ui"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
+	"amdl/internal/config"
+	"amdl/internal/nodes"
 	"amdl/internal/wrapperhost"
 )
 
@@ -46,6 +49,10 @@ func (shotActions) ChooseFile(string, func(string))        {}
 func (shotActions) OpenURL(string)                         {}
 func (shotActions) ChosenLocale() string                   { return "" }
 func (shotActions) SetLocale(string)                       {}
+func (shotActions) ProbeNode(string, func(nodes.Status))   {}
+func (shotActions) PlayTracks([]player.Track, int)         {}
+func (shotActions) SubmitToTarget(string, []string, *config.DownloadOverrides, string, func(string, bool)) {
+}
 
 // setupStage is one state of the setup screen: the settings it opens on,
 // the mode it shows, and what to set or click once it is built.

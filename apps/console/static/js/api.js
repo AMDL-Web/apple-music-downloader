@@ -130,6 +130,11 @@ export const putHook = (name, body) => request('PUT', `/api/v1/hooks/${encodeURI
 export const testHook = (name) => request('POST', `/api/v1/hooks/${encodeURIComponent(name)}/test`, undefined, { timeoutMs: HOOK_TEST_TIMEOUT_MS });
 /** Removes the webhook entry `name` from hooks.yaml. */
 export const deleteHook = (name) => request('DELETE', `/api/v1/hooks/${encodeURIComponent(name)}`);
+/** Linked peer AMDL/wrapper nodes with live capability probes ({nodes: [...]}). */
+export const getNodes = (probe = true) => request('GET', '/api/v1/nodes', probe ? undefined : { probe: 'false' });
+export const putNode = (name, body) => request('PUT', `/api/v1/nodes/${encodeURIComponent(name)}`, undefined, { body });
+export const deleteNode = (name) => request('DELETE', `/api/v1/nodes/${encodeURIComponent(name)}`);
+export const createNodeDownload = (name, body) => request('POST', `/api/v1/nodes/${encodeURIComponent(name)}/downloads`, undefined, { body });
 /** {enabled, interval_minutes, accounts: [{account_id, name, region, enabled, anchor_size, last_poll_at, last_error, last_submitted, total_submitted}]}. */
 export const getLibrarySync = () => request('GET', '/api/v1/library-sync');
 /** {accounts: [{id, name, region, position, default, library_sync, apple_library, state, ...}]}, default first. */
