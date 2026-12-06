@@ -69,52 +69,44 @@ func RetiredKeys(path string) []RetiredKey {
 }
 
 // dropRetiredKeys returns raw without the retiredKeys leaves and the dotted
-// keys it removed, sorted. A document that does not parse as a map of sections
-// is returned unchanged, leaving the error to the typed decoder.
+// keys it removed, sorted. It decodes into map[string]any so YAML merges (<<)
+// and aliases are resolved identically to unknownKeys. A document that does not
+// parse as a map of sections is returned unchanged, leaving the error to the
+// typed decoder.
 func dropRetiredKeys(raw []byte) ([]byte, []string) {
-	var doc yaml.Node
-	if err := yaml.Unmarshal(raw, &doc); err != nil || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+	var doc map[string]any
+	if err := yaml.Unmarshal(raw, &doc); err != nil || len(doc) == 0 {
 		return raw, nil
 	}
 	var dropped []string
 	changed := false
-	root := doc.Content[0]
-	keptSections := root.Content[:0:0]
-	for i := 0; i+1 < len(root.Content); i += 2 {
-		sectionNode, leaves := root.Content[i], root.Content[i+1]
-		section := sectionNode.Value
-		if retiredSections[section] && leaves.Kind == yaml.ScalarNode && leaves.Tag == "!!null" {
+	for section, val := range doc {
+		if retiredSections[section] && val == nil {
+			delete(doc, section)
 			changed = true
 			continue
 		}
-		if leaves.Kind != yaml.MappingNode {
-			keptSections = append(keptSections, sectionNode, leaves)
+		leaves, ok := val.(map[string]any)
+		if !ok {
 			continue
 		}
-		kept := leaves.Content[:0:0]
-		droppedInSection := false
-		for j := 0; j+1 < len(leaves.Content); j += 2 {
-			key := section + "." + leaves.Content[j].Value
+		for leaf := range leaves {
+			key := section + "." + leaf
 			if _, retired := retiredKeys[key]; retired {
+				delete(leaves, leaf)
 				dropped = append(dropped, key)
-				droppedInSection = true
 				changed = true
-				continue
 			}
-			kept = append(kept, leaves.Content[j], leaves.Content[j+1])
 		}
-		leaves.Content = kept
-		if len(kept) == 0 && (droppedInSection || retiredSections[section]) && retiredSections[section] {
+		if len(leaves) == 0 && retiredSections[section] {
+			delete(doc, section)
 			changed = true
-			continue
 		}
-		keptSections = append(keptSections, sectionNode, leaves)
 	}
-	root.Content = keptSections
 	if !changed {
 		return raw, nil
 	}
-	out, err := yaml.Marshal(&doc)
+	out, err := yaml.Marshal(doc)
 	if err != nil {
 		return raw, nil
 	}

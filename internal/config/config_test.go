@@ -19,6 +19,7 @@ func TestLegacyFFmpegAndIntegrityModeLoadCompatibly(t *testing.T) {
 		body        string
 		wantRetired []string
 		wantCheck   bool
+		wantAttempt int
 	}{
 		{
 			name:        "integrity_mode full and tools.ffmpeg",
@@ -44,6 +45,13 @@ func TestLegacyFFmpegAndIntegrityModeLoadCompatibly(t *testing.T) {
 			wantRetired: nil,
 			wantCheck:   true,
 		},
+		{
+			name:        "yaml merged tools.ffmpeg and download.integrity_mode",
+			body:        "download:\n  <<: {check_integrity: false, integrity_mode: full, max_attempts: 5}\ntools:\n  <<: {ffmpeg: /usr/bin/ffmpeg}\n",
+			wantRetired: []string{"download.integrity_mode", "tools.ffmpeg"},
+			wantCheck:   false,
+			wantAttempt: 5,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -55,6 +63,9 @@ func TestLegacyFFmpegAndIntegrityModeLoadCompatibly(t *testing.T) {
 			if cfg.Download.CheckIntegrity != tc.wantCheck {
 				t.Fatalf("CheckIntegrity = %v, want %v", cfg.Download.CheckIntegrity, tc.wantCheck)
 			}
+			if tc.wantAttempt > 0 && cfg.Download.MaxAttempts != tc.wantAttempt {
+				t.Fatalf("MaxAttempts = %d, want %d", cfg.Download.MaxAttempts, tc.wantAttempt)
+			}
 			var got []string
 			for _, r := range RetiredKeys(path) {
 				got = append(got, r.Key)
@@ -64,9 +75,14 @@ func TestLegacyFFmpegAndIntegrityModeLoadCompatibly(t *testing.T) {
 			}
 		})
 	}
-	// Unknown keys under tools must still fail startup.
-	if _, err := Load(writeConfig(t, "tools:\n  unknown_tool: foo\n")); err == nil {
-		t.Fatal("Load() accepted unknown key under tools")
+	// Unknown keys under tools (direct or via YAML merge) must still fail startup.
+	for _, body := range []string{
+		"tools:\n  unknown_tool: foo\n",
+		"tools:\n  <<: {ffmpeg: /usr/bin/ffmpeg, unknown_tool: foo}\n",
+	} {
+		if _, err := Load(writeConfig(t, body)); err == nil {
+			t.Fatalf("Load() accepted unknown key under tools in %q", body)
+		}
 	}
 }
 
