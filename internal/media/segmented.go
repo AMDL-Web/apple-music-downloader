@@ -205,10 +205,11 @@ func (c *segmentConfig) chunkSizeFor(remaining int64) int64 {
 // byteBudget is a context-aware weighted byte semaphore used to bound
 // out-of-order segment buffers across concurrent tracks.
 type byteBudget struct {
-	mu      sync.Mutex
-	avail   int64
-	maxCap  int64
-	waiters []*budgetWaiter
+	mu           sync.Mutex
+	avail        int64
+	maxCap       int64
+	waiters      []*budgetWaiter
+	waiterGrants int64
 }
 
 type budgetWaiter struct {
@@ -263,13 +264,19 @@ func (b *byteBudget) Acquire(ctx context.Context, n int64) (int64, error) {
 
 	select {
 	case <-w.ready:
+		if err := ctx.Err(); err != nil {
+			b.Release(n)
+			return 0, err
+		}
 		return n, nil
 	case <-ctx.Done():
 		b.mu.Lock()
 		removed := false
 		for i, cur := range b.waiters {
 			if cur == w {
-				b.waiters = append(b.waiters[:i], b.waiters[i+1:]...)
+				copy(b.waiters[i:], b.waiters[i+1:])
+				b.waiters[len(b.waiters)-1] = nil
+				b.waiters = b.waiters[:len(b.waiters)-1]
 				removed = true
 				break
 			}
@@ -281,7 +288,7 @@ func (b *byteBudget) Acquire(ctx context.Context, n int64) (int64, error) {
 		}
 		// Another goroutine already granted our reservation while ctx expired;
 		// hand the bytes back immediately so nothing leaks.
-		b.avail += n
+		b.avail = min(b.avail+n, b.maxCap)
 		b.notifyLocked()
 		b.mu.Unlock()
 		return 0, ctx.Err()
@@ -305,8 +312,13 @@ func (b *byteBudget) notifyLocked() {
 			break
 		}
 		b.avail -= head.need
+		b.waiters[0] = nil
 		b.waiters = b.waiters[1:]
+		b.waiterGrants++
 		close(head.ready)
+	}
+	if len(b.waiters) == 0 {
+		b.waiters = nil
 	}
 }
 
@@ -772,6 +784,20 @@ func (t *rangeTransfer) readSegmented(
 
 	runWorker := func(needsExtraConn bool) {
 		defer wg.Done()
+		// carriedBudget holds a global memory budget reservation already granted
+		// to this extra-connection worker by memBudget.Acquire while it
+		// re-acquires an extraConns permit. Keeping the reservation instead of
+		// releasing it before looping prevents a token-passing livelock when
+		// multiple extra workers queue on a saturated global budget.
+		var carriedBudget int64
+		releaseCarried := func() {
+			if carriedBudget > 0 && pool != nil && pool.memBudget != nil {
+				pool.memBudget.Release(carriedBudget)
+				carriedBudget = 0
+			}
+		}
+		defer releaseCarried()
+
 		for {
 			if !needsExtraConn {
 				mu.Lock()
@@ -785,11 +811,30 @@ func (t *rangeTransfer) readSegmented(
 				}
 			} else {
 				mu.Lock()
-				done := fatalErr != nil || nextClaim >= numChunks
-				mu.Unlock()
-				if done {
+				if fatalErr != nil || nextClaim >= numChunks {
+					mu.Unlock()
+					releaseCarried()
 					return
 				}
+				if nextClaim >= nextWrite+maxWindow {
+					// Never hold global memory budget while sleeping on this
+					// track's sliding window.
+					if carriedBudget > 0 {
+						mu.Unlock()
+						releaseCarried()
+						mu.Lock()
+					}
+					for fatalErr == nil && nextClaim < numChunks && nextClaim >= nextWrite+maxWindow {
+						cond.Wait()
+					}
+					done := fatalErr != nil || nextClaim >= numChunks
+					mu.Unlock()
+					if done {
+						return
+					}
+					continue
+				}
+				mu.Unlock()
 			}
 
 			var releaseConn func()
@@ -797,6 +842,7 @@ func (t *rangeTransfer) readSegmented(
 				var acqErr error
 				releaseConn, acqErr = pool.extraConns.Acquire(segCtx)
 				if acqErr != nil {
+					releaseCarried()
 					return
 				}
 			}
@@ -806,20 +852,26 @@ func (t *rangeTransfer) readSegmented(
 			// has room. If either backpressure limit is full, release the shared
 			// extra connection first so other tracks can use it rather than
 			// holding an idle slot or forcing the primary stream to hand off.
+			// Lock/wait order is acyclic: no goroutine holding extraConns ever
+			// blocks on memBudget (TryAcquire only; release extraConns before
+			// blocking on memBudget.Acquire), so holding carriedBudget while
+			// waiting on extraConns cannot deadlock.
 			mu.Lock()
 			if fatalErr != nil || nextClaim >= numChunks {
 				mu.Unlock()
 				if releaseConn != nil {
 					releaseConn()
 				}
+				releaseCarried()
 				return
 			}
 			if nextClaim >= nextWrite+maxWindow {
+				mu.Unlock()
 				if releaseConn != nil {
-					mu.Unlock()
 					releaseConn()
-					mu.Lock()
 				}
+				releaseCarried()
+				mu.Lock()
 				for fatalErr == nil && nextClaim < numChunks && nextClaim >= nextWrite+maxWindow {
 					cond.Wait()
 				}
@@ -830,31 +882,66 @@ func (t *rangeTransfer) readSegmented(
 			probeLen := probeEnd - probeStart + 1
 			probeIsHead := nextClaim == nextWrite
 			var budgetHeld int64
-			if needsExtraConn && !probeIsHead && pool != nil && pool.memBudget != nil {
-				held, ok := pool.memBudget.TryAcquire(probeLen)
-				if !ok {
-					// Release the extra connection before blocking on global
-					// memory budget so other tracks can use the connection slot.
-					mu.Unlock()
-					if releaseConn != nil {
-						releaseConn()
+			var excessBudget int64
+			if needsExtraConn && pool != nil && pool.memBudget != nil {
+				if probeIsHead {
+					// Head-of-line chunks bypass global memory budget so no track
+					// can deadlock behind buffered ahead chunks.
+					excessBudget = carriedBudget
+					carriedBudget = 0
+				} else {
+					needBudget := min(probeLen, pool.memBudget.maxCap)
+					switch {
+					case carriedBudget == 0:
+						held, ok := pool.memBudget.TryAcquire(probeLen)
+						if !ok {
+							// Release the extra connection before blocking on global
+							// memory budget so other tracks can use the connection slot.
+							mu.Unlock()
+							if releaseConn != nil {
+								releaseConn()
+							}
+							waitHeld, acqErr := pool.memBudget.Acquire(segCtx, probeLen)
+							if acqErr != nil {
+								return
+							}
+							carriedBudget = waitHeld
+							continue
+						}
+						budgetHeld = held
+					case carriedBudget >= needBudget:
+						budgetHeld = needBudget
+						excessBudget = carriedBudget - needBudget
+						carriedBudget = 0
+					default:
+						shortfall := needBudget - carriedBudget
+						more, ok := pool.memBudget.TryAcquire(shortfall)
+						if !ok {
+							mu.Unlock()
+							if releaseConn != nil {
+								releaseConn()
+							}
+							releaseCarried()
+							waitHeld, acqErr := pool.memBudget.Acquire(segCtx, probeLen)
+							if acqErr != nil {
+								return
+							}
+							carriedBudget = waitHeld
+							continue
+						}
+						budgetHeld = carriedBudget + more
+						carriedBudget = 0
 					}
-					waitHeld, acqErr := pool.memBudget.Acquire(segCtx, probeLen)
-					if acqErr != nil {
-						return
-					}
-					// Hand back the probed reservation and loop so we acquire
-					// extraConns before claiming a chunk cleanly.
-					pool.memBudget.Release(waitHeld)
-					continue
 				}
-				budgetHeld = held
 			}
 			idx := nextClaim
 			claimed[idx] = true
 			nextClaim++
 			isHead := idx == nextWrite
 			mu.Unlock()
+			if excessBudget > 0 && pool != nil && pool.memBudget != nil {
+				pool.memBudget.Release(excessBudget)
+			}
 
 			start, end := chunkBounds(idx)
 			expectedLen := end - start + 1
