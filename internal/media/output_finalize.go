@@ -3,13 +3,11 @@ package media
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -399,12 +397,13 @@ const maxStagingNameLen = 255
 
 // finalizeToOutput moves the finished, tagged file at src (staged on temp
 // storage) to its final path dst. When src and dst share a filesystem this is a
-// cheap atomic rename; when they don't (e.g. temp on SSD, downloads on HDD),
-// os.Rename fails with EXDEV and it falls back to copying through a dst-side
-// .part file that is then renamed into place. Either way dst only ever appears
-// as a complete file, so handleExistingOutput's "bare existence = done" skip
-// stays correct even if the process dies mid-move. On the copy path src is left
-// in place for the caller's temp cleanup to remove.
+// cheap atomic rename; when they don't (e.g. temp on SSD/C:, downloads on
+// HDD/D:), os.Rename fails with a cross-device error (EXDEV on Unix,
+// ERROR_NOT_SAME_DEVICE on Windows) and it falls back to copying through a
+// dst-side .part file that is then renamed into place. Either way dst only ever
+// appears as a complete file, so handleExistingOutput's "bare existence = done"
+// skip stays correct even if the process dies mid-move. On the copy path src is
+// left in place for the caller's temp cleanup to remove.
 //
 // The finished file is forced to 0644 either way: staging goes through
 // os.CreateTemp (0600) and ffmpeg, so without this the download could inherit an
@@ -414,8 +413,12 @@ func finalizeToOutput(src, dst string) error {
 }
 
 func finalizeToOutputWithLimit(src, dst string, commitLimit *limits.Semaphore) error {
-	if err := os.Rename(src, dst); err != nil {
-		if !errors.Is(err, syscall.EXDEV) {
+	return finalizeToOutputWithRename(src, dst, commitLimit, os.Rename)
+}
+
+func finalizeToOutputWithRename(src, dst string, commitLimit *limits.Semaphore, rename func(string, string) error) error {
+	if err := rename(src, dst); err != nil {
+		if !isCrossDeviceRenameError(err) {
 			return err
 		}
 		if commitLimit != nil {
