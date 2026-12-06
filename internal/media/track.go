@@ -142,6 +142,7 @@ type trackTimings struct {
 	keyWait      time.Duration
 	download     time.Duration
 	decrypt      time.Duration
+	decryptWork  time.Duration
 	verify       time.Duration
 	tag          time.Duration
 	commit       time.Duration

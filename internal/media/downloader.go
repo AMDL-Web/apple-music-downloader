@@ -51,12 +51,16 @@ type Downloader struct {
 	logger   *slog.Logger
 	// These limiters are created once by NewDownloader and deliberately remain
 	// shared by every shallow withConfig clone, so limits apply across jobs.
-	downloadLimit *limits.Semaphore
-	decryptLimit  *limits.Semaphore
-	inFlightLimit *limits.Semaphore
-	commitLimit   *limits.Semaphore
-	segmentPool   *segmentPool
-	requestGate   *limits.RequestGate
+	downloadLimit    *limits.Semaphore
+	decryptLimit     *limits.Semaphore
+	liveDecryptLimit *limits.Semaphore
+	inFlightLimit    *limits.Semaphore
+	commitLimit      *limits.Semaphore
+	segmentPool      *segmentPool
+	requestGate      *limits.RequestGate
+	// disableStreamOverlap forces serial download-then-decrypt (used by parity
+	// tests; production defaults to overlapped live decryption).
+	disableStreamOverlap bool
 	// deviceManifests is shared like the limiters above: a manifest one job
 	// asked the wrapper for serves every other job.
 	deviceManifests *deviceManifestCache
@@ -132,6 +136,7 @@ func NewDownloaderFrom(store *config.Store, tokens *usertoken.Provider, catalog 
 		covers: newCoverCache(catalog), logger: logger,
 		downloadLimit:    limits.NewSemaphore(cfg.Download.MaxParallelDownloads),
 		decryptLimit:     limits.NewSemaphore(config.MaxParallelDecrypts),
+		liveDecryptLimit: limits.NewSemaphore(liveDecryptSlots(config.MaxParallelDecrypts)),
 		inFlightLimit:    limits.NewSemaphore(cfg.Download.MaxParallelDownloads + config.MaxParallelDecrypts),
 		commitLimit:      limits.NewSemaphore(maxParallelCrossFSCommits),
 		segmentPool:      newSegmentPool(cfg.Download.MaxParallelDownloads),

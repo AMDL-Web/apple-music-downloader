@@ -120,6 +120,11 @@ type fetchRequest struct {
 	// estimatedBytes is the size the manifest's bandwidth predicts for the
 	// track. Only the simulated transfer uses it.
 	estimatedBytes int64
+	// songID, keys and keyWait optionally enable overlapped live decryption
+	// while the Enhanced HLS checkpoint streams to disk.
+	songID  string
+	keys    []string
+	keyWait *keyPrefetch
 }
 
 // encryptedMedia is one codec attempt's still-encrypted track, held by the
@@ -134,10 +139,21 @@ type encryptedMedia struct {
 	rawPath string
 	// size is the byte count of a simulated transfer, which has no bytes.
 	size int64
+	// live holds an optional background decrypt+mux session started while
+	// rawPath was downloading. Claimed at most once by downloadEnhancedCodec
+	// on its first attempt; retries fall back cleanly to rawPath.
+	live *liveDecryptSession
 	// releaseInFlight owns the global media-backpressure permit acquired just
 	// before the transfer. It stays held while the media waits for decryption
 	// and is idempotent so cleanup paths can safely converge.
 	releaseInFlight func()
+}
+
+func (m encryptedMedia) takeLiveDecrypt() *liveDecryptSession {
+	if m.live != nil && m.live.claim() {
+		return m.live
+	}
+	return nil
 }
 
 // open returns a reader over the encrypted bytes and their size.
@@ -285,11 +301,22 @@ func (m realMedia) fetch(ctx context.Context, req fetchRequest, progress transfe
 		return encryptedMedia{raw: raw}, err
 	}
 	// Enhanced HLS streams the response to a resumable checkpoint in temp_dir
-	// and reads it back fragment by fragment during decrypt.
+	// and, when keys are warm, overlaps decryption and progressive M4A muxing
+	// directly off the growing checkpoint file.
 	segCfg := defaultSegmentConfig(m.d.segmentPool)
 	segCfg.logger = logging.FromContext(ctx, m.d.logger)
-	path, err := downloadToFileWithSegments(ctx, m.d.http, req.uri, m.cfg().Download.TempDir, req.owner, req.outPath, segCfg, progress)
-	return encryptedMedia{rawPath: path}, err
+	var onStreamReady checkpointStreamHook
+	if !m.d.disableStreamOverlap && m.d.mp4 != nil && (len(req.keys) == 0 || m.d.wrapper != nil) {
+		if keysDone, keysReady := req.keyWait.snapshot(req.keys); keysReady != nil {
+			onStreamReady = func(path string, initialPublished, total int64) (*checkpointStream, *liveDecryptSession) {
+				stream := newCheckpointStream(path, initialPublished, total)
+				live := startLiveDecrypt(ctx, m.d, m, req.codec, req.songID, req.keys, keysDone, keysReady, stream)
+				return stream, live
+			}
+		}
+	}
+	path, live, err := downloadToCheckpointWithOverlap(ctx, m.d.http, req.uri, m.cfg().Download.TempDir, req.owner, req.outPath, mediaStallTimeout, segCfg, progress, onStreamReady)
+	return encryptedMedia{rawPath: path, live: live}, err
 }
 
 func (m realMedia) discardCheckpoint(owner, outPath string) {

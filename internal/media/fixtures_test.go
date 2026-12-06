@@ -80,6 +80,7 @@ func newTestDownloader(lit *Downloader) *Downloader {
 // decrypts to match, as NewDownloader would for that size.
 func withDecryptLimit(d *Downloader, n int) *Downloader {
 	d.decryptLimit = limits.NewSemaphore(n)
+	d.liveDecryptLimit = limits.NewSemaphore(liveDecryptSlots(n))
 	d.inFlightLimit = limits.NewSemaphore(d.cfg.Download.MaxParallelDownloads + n)
 	return d
 }
