@@ -346,16 +346,12 @@ func (m realMedia) decrypt(ctx context.Context, req decryptRequest, hooks decryp
 	}
 	keyOf := m.enhancedKeySource(ctx, req.songID, req.keys)
 	verifyInline := m.cfg().Download.CheckIntegrity
-	res, err := m.d.mp4.produceToFlatAudioFile(ctx, req.staged.path, verifyInline,
-		func(dst io.Writer, check func([][]byte) bool, onFlush func()) error {
-			return ammp4.DecryptStream(ctx, req.input, dst, keyOf, ammp4.StreamOptions{
-				Mode:       ammp4.OutputPassthrough,
-				Check:      check,
-				OnFlush:    onFlush,
-				OnProgress: onProgress,
-				Workers:    config.MaxParallelDecrypts,
-			})
-		}, hooks.afterInput)
+	res, err := m.d.mp4.decryptToFlatAudioFile(ctx, req.input, req.staged.path, keyOf, decryptToFlatOptions{
+		verifyInline: verifyInline,
+		workers:      config.MaxParallelDecrypts,
+		onProgress:   onProgress,
+		afterInput:   hooks.afterInput,
+	})
 	if err != nil {
 		return fmt.Errorf("decrypt and flatten media: %w", err)
 	}

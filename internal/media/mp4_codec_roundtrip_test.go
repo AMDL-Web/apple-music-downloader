@@ -39,7 +39,7 @@ type encryptedFixture struct {
 // not populate per-fragment senc/saio/saiz for these single-fragment test
 // clips, making it unsuitable for exercising the traf-level box-stripping
 // logic under test.
-func buildEncryptedFixture(t *testing.T, plain []byte, key, iv []byte, kid mp4.UUID) encryptedFixture {
+func buildEncryptedFixture(t testing.TB, plain []byte, key, iv []byte, kid mp4.UUID) encryptedFixture {
 	t.Helper()
 	file, err := mp4.DecodeFile(bytes.NewReader(plain))
 	if err != nil {
@@ -55,7 +55,7 @@ func buildEncryptedFixture(t *testing.T, plain []byte, key, iv []byte, kid mp4.U
 	return encryptAndEncode(t, file, key, iv, ipd)
 }
 
-func encryptAndEncode(t *testing.T, file *mp4.File, key, iv []byte, ipd *mp4.InitProtectData) encryptedFixture {
+func encryptAndEncode(t testing.TB, file *mp4.File, key, iv []byte, ipd *mp4.InitProtectData) encryptedFixture {
 	t.Helper()
 	var allIVs [][]mp4.InitializationVector
 	for _, seg := range file.Segments {
