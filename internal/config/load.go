@@ -69,49 +69,166 @@ func RetiredKeys(path string) []RetiredKey {
 }
 
 // dropRetiredKeys returns raw without the retiredKeys leaves and the dotted
-// keys it removed, sorted. It decodes into map[string]any so YAML merges (<<)
-// and aliases are resolved identically to unknownKeys. A document that does not
-// parse as a map of sections is returned unchanged, leaving the error to the
-// typed decoder.
+// keys it removed, sorted. It operates on yaml.Node (resolving aliases and
+// YAML merge keys <<) so retired settings supplied via merges are dropped
+// while unquoted scalar spellings (such as numeric or date-like paths) remain
+// untouched for the typed decoder. A document that does not parse as a map of
+// sections is returned unchanged, leaving the error to the typed decoder.
 func dropRetiredKeys(raw []byte) ([]byte, []string) {
-	var doc map[string]any
-	if err := yaml.Unmarshal(raw, &doc); err != nil || len(doc) == 0 {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(raw, &doc); err != nil || len(doc.Content) != 1 {
+		return raw, nil
+	}
+	sections, ok := flattenMapping(doc.Content[0], 0)
+	if !ok {
 		return raw, nil
 	}
 	var dropped []string
 	changed := false
-	for section, val := range doc {
-		if retiredSections[section] && val == nil {
-			delete(doc, section)
+	keptSections := make([]*yaml.Node, 0, len(sections))
+	for i := 0; i+1 < len(sections); i += 2 {
+		sectionNode, valNode := sections[i], sections[i+1]
+		if sectionNode.Kind != yaml.ScalarNode {
+			keptSections = append(keptSections, sectionNode, valNode)
+			continue
+		}
+		section := sectionNode.Value
+		resolved := resolveAlias(valNode)
+		if retiredSections[section] && resolved != nil && resolved.Kind == yaml.ScalarNode && resolved.Tag == "!!null" {
 			changed = true
 			continue
 		}
-		leaves, ok := val.(map[string]any)
-		if !ok {
+		leaves, isMap := flattenMapping(valNode, 0)
+		if !isMap {
+			keptSections = append(keptSections, sectionNode, valNode)
 			continue
 		}
-		for leaf := range leaves {
-			key := section + "." + leaf
-			if _, retired := retiredKeys[key]; retired {
-				delete(leaves, leaf)
-				dropped = append(dropped, key)
-				changed = true
+		kept := make([]*yaml.Node, 0, len(leaves))
+		for j := 0; j+1 < len(leaves); j += 2 {
+			if leaves[j].Kind == yaml.ScalarNode {
+				key := section + "." + leaves[j].Value
+				if _, retired := retiredKeys[key]; retired {
+					dropped = append(dropped, key)
+					changed = true
+					continue
+				}
 			}
+			kept = append(kept, leaves[j], leaves[j+1])
 		}
-		if len(leaves) == 0 && retiredSections[section] {
-			delete(doc, section)
+		if len(kept) == 0 && retiredSections[section] {
 			changed = true
+			continue
 		}
+		keptSections = append(keptSections, sectionNode, &yaml.Node{
+			Kind:    yaml.MappingNode,
+			Tag:     "!!map",
+			Content: kept,
+		})
 	}
 	if !changed {
 		return raw, nil
 	}
-	out, err := yaml.Marshal(doc)
+	rebuilt := yaml.Node{
+		Kind: yaml.DocumentNode,
+		Content: []*yaml.Node{{
+			Kind:    yaml.MappingNode,
+			Tag:     "!!map",
+			Content: keptSections,
+		}},
+	}
+	out, err := yaml.Marshal(&rebuilt)
 	if err != nil {
 		return raw, nil
 	}
 	slices.Sort(dropped)
+	dropped = slices.Compact(dropped)
 	return out, dropped
+}
+
+func resolveAlias(n *yaml.Node) *yaml.Node {
+	for i := 0; i < 16 && n != nil && n.Kind == yaml.AliasNode && n.Alias != nil; i++ {
+		n = n.Alias
+	}
+	return n
+}
+
+func cloneNode(n *yaml.Node, depth int) *yaml.Node {
+	if n == nil || depth > 32 {
+		return n
+	}
+	n = resolveAlias(n)
+	cp := *n
+	cp.Anchor = ""
+	if len(n.Content) > 0 {
+		cp.Content = make([]*yaml.Node, len(n.Content))
+		for i, child := range n.Content {
+			cp.Content[i] = cloneNode(child, depth+1)
+		}
+	}
+	return &cp
+}
+
+// flattenMapping expands YAML merge keys (<<) and aliases in a mapping node
+// with standard precedence (explicit keys win over merged keys; earlier
+// sequence merge entries win over later ones) while keeping every scalar node's
+// original spelling and preserving duplicate explicit keys for strict decoding.
+func flattenMapping(n *yaml.Node, depth int) ([]*yaml.Node, bool) {
+	n = resolveAlias(n)
+	if n == nil || n.Kind != yaml.MappingNode || depth > 16 {
+		return nil, false
+	}
+	out := make([]*yaml.Node, 0, len(n.Content))
+	seen := make(map[string]bool, len(n.Content)/2)
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		k, v := n.Content[i], n.Content[i+1]
+		if k.Kind == yaml.ScalarNode && k.Tag == "!!merge" {
+			continue
+		}
+		seen[k.Value] = true
+		out = append(out, cloneNode(k, depth+1), cloneNode(v, depth+1))
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		k, v := n.Content[i], n.Content[i+1]
+		if k.Kind != yaml.ScalarNode || k.Tag != "!!merge" {
+			continue
+		}
+		target := resolveAlias(v)
+		switch {
+		case target != nil && target.Kind == yaml.MappingNode:
+			if merged, ok := flattenMapping(target, depth+1); ok {
+				for j := 0; j+1 < len(merged); j += 2 {
+					if !seen[merged[j].Value] {
+						seen[merged[j].Value] = true
+						out = append(out, merged[j], merged[j+1])
+					}
+				}
+			}
+		case target != nil && target.Kind == yaml.SequenceNode:
+			validSeq := true
+			var seqMerged []*yaml.Node
+			for _, item := range target.Content {
+				merged, ok := flattenMapping(item, depth+1)
+				if !ok {
+					validSeq = false
+					break
+				}
+				seqMerged = append(seqMerged, merged...)
+			}
+			if validSeq {
+				for j := 0; j+1 < len(seqMerged); j += 2 {
+					if !seen[seqMerged[j].Value] {
+						seen[seqMerged[j].Value] = true
+						out = append(out, seqMerged[j], seqMerged[j+1])
+					}
+				}
+			} else {
+				out = append(out, cloneNode(k, depth+1), cloneNode(v, depth+1))
+			}
+		default:
+			out = append(out, cloneNode(k, depth+1), cloneNode(v, depth+1))
+		}
+	}
+	return out, true
 }
 
 // LoadGenerated is Load for a config.yaml a program writes for itself, as the

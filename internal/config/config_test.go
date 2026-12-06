@@ -20,6 +20,8 @@ func TestLegacyFFmpegAndIntegrityModeLoadCompatibly(t *testing.T) {
 		wantRetired []string
 		wantCheck   bool
 		wantAttempt int
+		wantDBPath  string
+		wantDLDir   string
 	}{
 		{
 			name:        "integrity_mode full and tools.ffmpeg",
@@ -52,6 +54,14 @@ func TestLegacyFFmpegAndIntegrityModeLoadCompatibly(t *testing.T) {
 			wantCheck:   false,
 			wantAttempt: 5,
 		},
+		{
+			name:        "preserves unquoted numeric and date-like paths when stripping retired keys",
+			body:        "database:\n  path: 001\ndownload:\n  downloads_dir: 2026-01-01\n  check_integrity: true\n  integrity_mode: full\ntools:\n  ffmpeg: /usr/bin/ffmpeg\n",
+			wantRetired: []string{"download.integrity_mode", "tools.ffmpeg"},
+			wantCheck:   true,
+			wantDBPath:  "001",
+			wantDLDir:   "2026-01-01",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -65,6 +75,12 @@ func TestLegacyFFmpegAndIntegrityModeLoadCompatibly(t *testing.T) {
 			}
 			if tc.wantAttempt > 0 && cfg.Download.MaxAttempts != tc.wantAttempt {
 				t.Fatalf("MaxAttempts = %d, want %d", cfg.Download.MaxAttempts, tc.wantAttempt)
+			}
+			if tc.wantDBPath != "" && cfg.Database.Path != tc.wantDBPath {
+				t.Fatalf("Database.Path = %q, want %q", cfg.Database.Path, tc.wantDBPath)
+			}
+			if tc.wantDLDir != "" && cfg.Download.DownloadsDir != tc.wantDLDir {
+				t.Fatalf("Download.DownloadsDir = %q, want %q", cfg.Download.DownloadsDir, tc.wantDLDir)
 			}
 			var got []string
 			for _, r := range RetiredKeys(path) {
