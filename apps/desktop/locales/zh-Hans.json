@@ -578,8 +578,6 @@
   "fieldMediaCDNIPHelp": "指定音频 CDN 节点 IP，留空走 DNS。",
   "fieldCatalogProxyLabel": "元数据代理",
   "fieldCatalogProxyHelp": "仅代理元数据请求（如 WARP），音频直连。",
-  "fieldProbeReachable": "已连通 · {ms} ms（{detail}）",
-  "fieldProbeReachableSimple": "已连通 · {ms} ms",
   "fieldOptFull": "完整校验",
   "fieldOptQuick": "快速校验",
   "fieldLibrarySyncEnabledLabel": "监控我的资料库",

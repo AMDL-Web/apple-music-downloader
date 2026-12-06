@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
 )
 
@@ -149,8 +150,40 @@ func (a *App) fieldRow(c *ui.Context, k *Tokens, f *configField) {
 						}
 					}
 				})
-				if help := f.Help(); help != "" {
-					ui.Text(c, help).FontSize(11.5).TextColor(k.Faint).LineHeight(1.45)
+				help := f.Help()
+				var probe *store.NetworkProbe
+				if f.probeTarget != "" {
+					curVal := valueText(cf.Value(f.key))
+					if draft, edited := a.set.edit.text[f.key]; edited {
+						curVal = draft
+					}
+					if p, ok := cf.Probes[f.key]; ok && p.Done && p.Value == curVal {
+						probe = &p
+					}
+				}
+				if help != "" || probe != nil {
+					ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+						if help != "" {
+							ui.Text(c, help).FontSize(11.5).TextColor(k.Faint).LineHeight(1.45).Shrink(0)
+						}
+						if probe != nil {
+							if probe.Succeeded {
+								msg := strconv.FormatInt(probe.LatencyMS, 10) + " ms"
+								if probe.Detail != "" {
+									msg += " · " + probe.Detail
+								}
+								ui.Row(c).Gap(4).AlignItems(ui.Center).Grow(1).MinWidth(0).Tooltip(msg).Children(func() {
+									ui.Icon(c, icCheck).FontSize(11.5).TextColor(k.OK).Shrink(0)
+									ui.Text(c, msg).FontSize(11.5).TextColor(k.OK).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+								})
+							} else {
+								ui.Row(c).Gap(4).AlignItems(ui.Center).Grow(1).MinWidth(0).Tooltip(probe.Err).Children(func() {
+									ui.Icon(c, icCross).FontSize(11.5).TextColor(k.Bad).Shrink(0)
+									ui.Text(c, probe.Err).FontSize(11.5).TextColor(k.Bad).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+								})
+							}
+						}
+					})
 				}
 			})
 			if !wide {
@@ -428,28 +461,6 @@ func (a *App) pathField(c *ui.Context, k *Tokens, f *configField, saved string, 
 			}
 		}
 	})
-	if f.probeTarget != "" {
-		curVal := saved
-		if draft, edited := e.text[f.key]; edited {
-			curVal = draft
-		}
-		if probe, ok := cf.Probes[f.key]; ok && probe.Done && probe.Value == curVal {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				if probe.Succeeded {
-					ui.Icon(c, icCheck).FontSize(12).TextColor(k.OK)
-					ms := strconv.FormatInt(probe.LatencyMS, 10)
-					msg := locales.FieldProbeReachableSimple(ms)
-					if probe.Detail != "" {
-						msg = locales.FieldProbeReachable(ms, probe.Detail)
-					}
-					ui.Text(c, msg).FontSize(12).TextColor(k.OK).LineHeight(1.4)
-				} else {
-					ui.Icon(c, icCross).FontSize(12).TextColor(k.Bad)
-					ui.Text(c, probe.Err).FontSize(12).TextColor(k.Bad).LineHeight(1.4)
-				}
-			})
-		}
-	}
 	if f.key == "download.downloads_dir" || f.key == "download.temp_dir" {
 		a.folderState(c, k, f.key)
 	}

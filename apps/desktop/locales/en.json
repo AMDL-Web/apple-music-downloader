@@ -1552,8 +1552,6 @@
   "fieldMediaCDNIPHelp": "Pin Apple media CDN edge IP. Blank uses DNS.",
   "fieldCatalogProxyLabel": "Catalog proxy",
   "fieldCatalogProxyHelp": "HTTP/SOCKS5 proxy for metadata only (e.g. WARP).",
-  "fieldProbeReachable": "Reachable · {ms} ms ({detail})",
-  "fieldProbeReachableSimple": "Reachable · {ms} ms",
   "fieldOptFull": "Full",
   "fieldOptQuick": "Quick",
   "fieldLibrarySyncEnabledLabel": "Watch my library",

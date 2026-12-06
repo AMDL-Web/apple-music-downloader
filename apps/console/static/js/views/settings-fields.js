@@ -32,13 +32,39 @@ const GROUPED = new Set(['list', 'set']);
 export function SettingsField({ field, value, changed, error, warning, showKeys, disabled, after, onChange, onRevert }) {
   const id = fieldId(field.key);
   const hasDefault = field.defaultValue !== undefined;
+  const cur = value === undefined ? '' : String(value);
+  const [probe, setProbe] = useState(null);
+  const probeReq = useRef(0);
+  const runProbe = async () => {
+    const seq = ++probeReq.current;
+    setProbe({ testing: true, value: cur });
+    try {
+      const res = await testNetworkConfig(field.probeTarget, cur);
+      if (probeReq.current !== seq) return;
+      setProbe({ testing: false, value: cur, ok: Boolean(res && res.succeeded), ms: res ? res.latency_ms : 0, detail: (res && res.detail) || '', error: (res && res.error) || '' });
+    } catch (e) {
+      if (probeReq.current !== seq) return;
+      setProbe({ testing: false, value: cur, ok: false, error: (e && e.message) || 'Connectivity test failed.' });
+    }
+  };
+  const activeProbe = field.probeTarget && probe && probe.value === cur ? probe : null;
+  const handleChange = (v) => {
+    if (probe) setProbe(null);
+    onChange(v);
+  };
   // The chosen option's note joins the help line, so the control column stays a bare control.
   const picked = field.type === 'select' ? field.options.find((o) => o.value === value) : null;
   const hint = picked && picked.hint ? picked.hint : '';
   const described = [field.help || hint ? `${id}-help` : '', showKeys && hasDefault ? `${id}-default` : '', error ? `${id}-error` : '', warning && !error ? `${id}-warn` : ''].filter(Boolean).join(' ');
-  const ctl = { field, id, value, invalid: Boolean(error), described, onChange };
+  const ctl = { field, id, value, invalid: Boolean(error), described, onChange: handleChange, probing: Boolean(activeProbe && activeProbe.testing), onProbe: field.probeTarget ? runProbe : null };
   const grouped = GROUPED.has(field.type);
   const resettable = !changed && hasDefault && value !== undefined && field.type !== 'token' && !sameValue(value, field.defaultValue);
+  const probeText =
+    activeProbe && !activeProbe.testing
+      ? activeProbe.ok
+        ? `${activeProbe.ms} ms${activeProbe.detail ? ` · ${activeProbe.detail}` : ''}`
+        : activeProbe.error || 'Unreachable'
+      : '';
   return html`<div
     class="field"
     data-key=${field.key}
@@ -63,12 +89,19 @@ export function SettingsField({ field, value, changed, error, warning, showKeys,
               class="field-reset link"
               title=${`Default: ${valueLabel(field, field.defaultValue)}`}
               aria-label=${`Reset ${field.label} to its default, ${valueLabel(field, field.defaultValue)}`}
-              onClick=${() => onChange(Array.isArray(field.defaultValue) ? [...field.defaultValue] : field.defaultValue)}
+              onClick=${() => handleChange(Array.isArray(field.defaultValue) ? [...field.defaultValue] : field.defaultValue)}
             >Reset</button>`
           : null}
       </div>
-      ${field.help || hint
-        ? html`<p class="field-help" id=${`${id}-help`}>${field.help}${field.help && hint ? ' ' : ''}${hint ? html`<span class="field-option-hint">${hint}</span>` : null}</p>`
+      ${field.help || hint || probeText
+        ? html`<p class="field-help" id=${`${id}-help`}>
+            ${field.help}${field.help && hint ? ' ' : ''}${hint ? html`<span class="field-option-hint">${hint}</span>` : null}${probeText
+              ? html`<span class="probe-status" data-role=${activeProbe.ok ? 'success' : 'danger'} title=${probeText}>
+                  <${Icon} name=${activeProbe.ok ? 'circle-check' : 'circle-x'} size="sm" />
+                  <span>${probeText}</span>
+                </span>`
+              : null}
+          </p>`
         : null}
       ${showKeys && hasDefault
         ? html`<p class="field-default" id=${`${id}-default`}>Default: <code class="field-default-value">${valueLabel(field, field.defaultValue)}</code></p>`
@@ -184,23 +217,9 @@ function NumberControl({ field, id, value, invalid, described, onChange }) {
   </span>`;
 }
 
-function TextControl({ field, id, value, invalid, described, onChange }) {
+function TextControl({ field, id, value, invalid, described, onChange, probing, onProbe }) {
   const mono = field.type === 'path' || field.type === 'template' || field.type === 'text';
   const cur = value === undefined ? '' : String(value);
-  const [probe, setProbe] = useState(null);
-  const reqId = useRef(0);
-  const runProbe = async () => {
-    const seq = ++reqId.current;
-    setProbe({ testing: true, value: cur });
-    try {
-      const res = await testNetworkConfig(field.probeTarget, cur);
-      if (reqId.current !== seq) return;
-      setProbe({ testing: false, value: cur, ok: Boolean(res && res.succeeded), ms: res ? res.latency_ms : 0, detail: (res && res.detail) || '', error: (res && res.error) || '' });
-    } catch (e) {
-      if (reqId.current !== seq) return;
-      setProbe({ testing: false, value: cur, ok: false, error: (e && e.message) || 'Connectivity test failed.' });
-    }
-  };
   const input = html`<input
     type="text"
     class=${mono ? 'field-input mono' : 'field-input'}
@@ -212,27 +231,14 @@ function TextControl({ field, id, value, invalid, described, onChange }) {
     spellcheck="false"
     aria-invalid=${invalid ? 'true' : undefined}
     aria-describedby=${described}
-    onInput=${(e) => {
-      if (probe) setProbe(null);
-      onChange(e.currentTarget.value);
-    }}
+    onInput=${(e) => onChange(e.currentTarget.value)}
   />`;
-  if (!field.probeTarget) return input;
-  const shown = probe && probe.value === cur ? probe : null;
-  const testing = Boolean(shown && shown.testing);
-  return html`<div class="probe-field">
-    <div class="probe-row">
-      ${input}
-      <${Button} variant="ghost" size="sm" className="probe-btn" disabled=${testing} onClick=${runProbe}>
-        ${testing ? 'Testing…' : 'Test'}
-      </${Button}>
-    </div>
-    ${shown && !shown.testing
-      ? html`<p class="probe-status" data-role=${shown.ok ? 'success' : 'danger'}>
-          <${Icon} name=${shown.ok ? 'circle-check' : 'circle-x'} size="sm" />
-          <span>${shown.ok ? `Reachable · ${shown.ms} ms${shown.detail ? ` (${shown.detail})` : ''}` : shown.error || 'Unreachable'}</span>
-        </p>`
-      : null}
+  if (!onProbe) return input;
+  return html`<div class="probe-row">
+    ${input}
+    <${Button} variant="ghost" size="sm" className="probe-btn" disabled=${probing} onClick=${onProbe}>
+      ${probing ? 'Testing…' : 'Test'}
+    </${Button}>
   </div>`;
 }
 

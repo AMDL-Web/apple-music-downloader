@@ -578,8 +578,6 @@
   "fieldMediaCDNIPHelp": "指定音訊 CDN 節點 IP，留空走 DNS。",
   "fieldCatalogProxyLabel": "中繼資料代理",
   "fieldCatalogProxyHelp": "僅代理中繼資料請求（如 WARP），音訊直連。",
-  "fieldProbeReachable": "已連通 · {ms} ms（{detail}）",
-  "fieldProbeReachableSimple": "已連通 · {ms} ms",
   "fieldOptFull": "完整",
   "fieldOptQuick": "快速",
   "fieldLibrarySyncEnabledLabel": "監控我的資料庫",

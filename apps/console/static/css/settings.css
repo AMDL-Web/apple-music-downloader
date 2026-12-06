@@ -729,13 +729,6 @@
   min-width: 0;
 }
 
-.probe-field {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-2);
-  width: 100%;
-}
-
 .probe-row {
   display: flex;
   align-items: center;
@@ -753,13 +746,12 @@
 }
 
 .probe-status {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: var(--s-2);
-  margin: 0;
-  font-size: var(--fs-13);
-  line-height: var(--lh-13);
+  gap: var(--s-1);
+  margin-left: var(--s-2_5);
   color: var(--role-text, var(--text-secondary));
+  vertical-align: baseline;
 }
 
 .probe-status .icon {

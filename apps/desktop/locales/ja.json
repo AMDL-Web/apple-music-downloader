@@ -578,8 +578,6 @@
   "fieldMediaCDNIPHelp": "音声 CDN のエッジ IP を指定。空欄は DNS。",
   "fieldCatalogProxyLabel": "カタログプロキシ",
   "fieldCatalogProxyHelp": "メタデータのみプロキシ経由（WARP 等）。",
-  "fieldProbeReachable": "接続確認 · {ms} ms（{detail}）",
-  "fieldProbeReachableSimple": "接続確認 · {ms} ms",
   "fieldOptFull": "フル",
   "fieldOptQuick": "クイック",
   "fieldLibrarySyncEnabledLabel": "ライブラリを自動監視",
