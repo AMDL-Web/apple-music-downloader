@@ -254,7 +254,7 @@ func TestDecryptToFlatAudioFileEdgeCasesAndGuards(t *testing.T) {
 			t.Fatal(err)
 		}
 		var hdr [8]byte
-		binary.BigEndian.PutUint32(hdr[0:4], ammp4.MaxMetaBoxBytes+1)
+		binary.BigEndian.PutUint32(hdr[0:4], (16<<20)+1)
 		copy(hdr[4:8], "moof")
 		bad.Write(hdr[:])
 
