@@ -130,6 +130,14 @@ type CatalogConfig struct {
 	// fields, which clients already have to handle — an album without an
 	// animated cover looks the same.
 	MotionArtworkEnabled bool `yaml:"motion_artwork_enabled" json:"motion_artwork_enabled"`
+	// Proxy routes Apple Music catalog/control-plane HTTP requests
+	// (music.apple.com, amp-api.music.apple.com, play.*.apple.com, artwork)
+	// through an HTTP, HTTPS, SOCKS5, or SOCKS5h proxy such as a local
+	// Cloudflare WARP proxy (for example "socks5://127.0.0.1:40000" or
+	// "socks5://warp:1080"). Media CDN transfers and wrapper traffic are not
+	// affected. Empty uses the process environment proxy settings (or direct
+	// connections when none are set).
+	Proxy string `yaml:"proxy" json:"proxy"`
 }
 
 // TokenTTL is the validity window of the scraped web-player bearer token;
@@ -267,6 +275,7 @@ func Default() Config {
 			TokenCacheTTLHours:   12,
 			AlbumTrackURLMode:    "song",
 			MotionArtworkEnabled: true,
+			Proxy:                "",
 		},
 		Download: DownloadConfig{
 			QualityPriority: []string{"alac"}, CodecAlternative: true,

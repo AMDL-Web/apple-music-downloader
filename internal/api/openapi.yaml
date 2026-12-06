@@ -4239,6 +4239,18 @@ components:
                 player token is scraped; jobs carry none of these fields, which to a
                 client is exactly the same as "this album has no animated cover".
                 Changes take effect for newly started jobs.
+            proxy:
+              type: string
+              description: >-
+                Optional HTTP, HTTPS, SOCKS5, or SOCKS5h proxy URL for Apple Music
+                catalog and metadata requests (for example socks5://127.0.0.1:40000
+                for a local Cloudflare WARP proxy or socks5://warp:1080 for a
+                Compose sidecar). Media CDN downloads and wrapper requests are not
+                routed through it. Empty uses the process environment proxy
+                variables or direct connections. Passwords embedded in the URL are
+                redacted to "..." in responses and preserved when the redacted URL
+                is submitted back. Changes take effect immediately for new
+                requests.
         download:
           type: object
           properties:

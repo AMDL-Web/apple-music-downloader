@@ -88,6 +88,34 @@ services:
       # The temp directory data/tmp stays inside the container and needs no
       # mount; with an NVMe drive, mount one there for faster scratch files.
 
+  # Optional Cloudflare WARP SOCKS5/HTTP proxy sidecar for cloud/VPS hosts whose
+  # datacenter IPs receive 503 or rate limits from amp-api.music.apple.com.
+  # Start alongside the backend with:
+  #   docker compose --profile warp up -d
+  # Then set Settings > Jobs > Catalog proxy (catalog.proxy) to
+  # "socks5://warp:1080". Only Apple catalog/metadata requests use it; media CDN
+  # audio downloads stay direct, and port 1080 stays internal to the Compose
+  # network (never exposed on the host). See docs/deployment.md.
+  warp:
+    image: caomingjun/warp:latest
+    container_name: amdl-warp
+    profiles: ["warp"]
+    restart: unless-stopped
+    device_cgroup_rules:
+      - "c 10:200 rwm"
+    environment:
+      WARP_SLEEP: "2"
+      # WARP_LICENSE_KEY: "" # optional WARP+ license key
+    cap_add:
+      - MKNOD
+      - AUDIT_WRITE
+      - NET_ADMIN
+    sysctls:
+      - net.ipv6.conf.all.disable_ipv6=0
+      - net.ipv4.conf.all.src_valid_mark=1
+    volumes:
+      - ./data/warp:/var/lib/cloudflare-warp
+
   # Wrapper, option A (recommended): wrapper-manager v2, which supervises
   # wrapper-lite accounts behind one HTTP port and lets you log in from the
   # console; it holds up to 10 accounts and amdl serves them all. No image is

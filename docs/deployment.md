@@ -219,6 +219,75 @@ nginx honors; for other proxies, or an nginx that ignores the header
 (`proxy_buffering off;` in nginx), and allow a read timeout above the 15 s keepalive
 interval.
 
+## Catalog proxy (Cloudflare WARP)
+
+When deploying on cloud or VPS providers (AWS, DigitalOcean, Hetzner, Vultr, etc.), Apple's
+catalog endpoint (`amp-api.music.apple.com`) frequently returns `503 Service Unavailable` or
+rate-limits datacenter IP ranges. Rather than setting a process-wide `HTTPS_PROXY` (which
+would also push large lossless audio CDN transfers through the proxy and bypass
+`download.media_cdn_ip`), set `catalog.proxy` ([Configuration](configuration.md#catalog-tokens-and-the-hi-res-manifest))
+to route only catalog and metadata requests through a local SOCKS5/HTTP proxy such as
+Cloudflare WARP.
+
+### Option 1: Docker Compose WARP sidecar (`--profile warp`)
+
+Both Compose files include an optional `warp` sidecar under the `warp` profile. Its proxy
+port stays internal to the Compose network and is never published to the host.
+
+- **Standard Compose ([`deploy/docker-compose.yml`](../deploy/docker-compose.yml))** — runs
+  `caomingjun/warp` (`linux/amd64` + `linux/arm64`) with persistent registration under
+  `./data/warp` and exposes SOCKS5/HTTP internally on `warp:1080`:
+
+  ```bash
+  docker compose --profile warp up -d
+  ```
+
+  Then set **Settings › Jobs › Catalog proxy** (`catalog.proxy`) to `socks5://warp:1080`.
+  Changes apply immediately without restarting the backend.
+
+- **All-in-one unprivileged Compose ([`deploy/docker-compose.allinone.yml`](../deploy/docker-compose.allinone.yml))** — runs
+  `ghcr.io/diniboy1123/wasque` (official WARP client in userspace proxy mode, no `NET_ADMIN`
+  or TUN device required) internally on `warp:40000`:
+
+  ```bash
+  docker compose -f docker-compose.allinone.yml --profile warp up -d
+  ```
+
+  Then set `catalog.proxy` to `socks5://warp:40000`.
+
+### Option 2: Host Cloudflare WARP in proxy mode (bare-metal VPS)
+
+On a Debian/Ubuntu host without Docker (or sharing the host's WARP proxy without changing
+system-wide routing or SSH):
+
+1. Install Cloudflare's official `cloudflare-warp` package from
+   `https://pkg.cloudflareclient.com/`.
+2. Register and start WARP in local SOCKS5 proxy mode:
+
+   ```bash
+   warp-cli registration new
+   warp-cli mode proxy
+   warp-cli proxy port 40000
+   warp-cli connect
+   ```
+
+3. Verify WARP is active (`warp=on` or `warp=plus`):
+
+   ```bash
+   curl --socks5-hostname 127.0.0.1:40000 https://cloudflare.com/cdn-cgi/trace
+   ```
+
+4. Set `catalog.proxy: "socks5://127.0.0.1:40000"` in `config.yaml` or **Settings › Jobs › Catalog proxy**.
+
+### Scope boundary
+
+`catalog.proxy` covers every Apple request sent by the `amdl` backend itself (web-token
+scraping, catalog lookups, search, animated covers, personal library sync, cover artwork, and
+in-process lyrics / WebPlayback / license requests when a `media-user-token` is available).
+Media CDN audio downloads (`aod/audio/mvod.itunes.apple.com`) remain direct for full
+throughput. Outbound Apple requests initiated by the wrapper itself (2FA sign-in, `/key`, and
+Hi-Res `/m3u8` manifests) are separate from `catalog.proxy`.
+
 ## Config seeding
 
 The entrypoint syncs the image's bundled examples into `/app/configs`:

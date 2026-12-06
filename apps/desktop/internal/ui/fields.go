@@ -217,6 +217,8 @@ var configFields = []configField{
 		helpFn: locales.FieldIntegrityModeHelp, options: []option{{value: "full", labelFn: locales.FieldOptFull}, {value: "quick", labelFn: locales.FieldOptQuick}}},
 	{key: "download.media_cdn_ip", section: "jobs", kind: fieldText, labelFn: locales.FieldMediaCDNIPLabel,
 		helpFn: locales.FieldMediaCDNIPHelp},
+	{key: "catalog.proxy", section: "jobs", kind: fieldText, labelFn: locales.FieldCatalogProxyLabel,
+		helpFn: locales.FieldCatalogProxyHelp},
 
 	{key: "library_sync.enabled", section: "library_sync", kind: fieldSwitch, labelFn: locales.FieldLibrarySyncEnabledLabel,
 		helpFn: locales.FieldLibrarySyncEnabledHelp},

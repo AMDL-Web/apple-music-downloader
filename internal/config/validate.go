@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -167,6 +168,9 @@ func (c Config) Validate() error {
 	}
 	if c.Catalog.AlbumTrackURLMode != "song" && c.Catalog.AlbumTrackURLMode != "album" {
 		return fmt.Errorf("catalog.album_track_url_mode must be song or album")
+	}
+	if _, err := ParseCatalogProxy(c.Catalog.Proxy); err != nil {
+		return err
 	}
 	// The ceiling is not a resource limit — one poll is a couple of Apple
 	// requests. It exists because a value like 100000 reads as "effectively
@@ -347,4 +351,65 @@ func validateMediaCDNIP(raw string) error {
 		return fmt.Errorf("download.media_cdn_ip must be a valid IPv4 or IPv6 address without port or zone, for example 17.253.85.134")
 	}
 	return nil
+}
+
+const catalogProxyHint = "catalog.proxy must be an http://, https://, socks5://, or socks5h:// URL with a host, for example socks5://127.0.0.1:40000"
+
+// ParseCatalogProxy validates and parses catalog.proxy. Empty input returns
+// (nil, nil), which leaves the transport on its default environment proxy
+// behavior. Validation errors never echo the input so embedded proxy
+// credentials cannot leak into logs or API responses.
+func ParseCatalogProxy(raw string) (*url.URL, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	if strings.TrimSpace(raw) != raw || strings.ContainsFunc(raw, func(r rune) bool { return r <= ' ' || r == 0x7f }) {
+		return nil, fmt.Errorf("%s", catalogProxyHint)
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%s", catalogProxyHint)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	switch scheme {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return nil, fmt.Errorf("%s", catalogProxyHint)
+	}
+	if u.Opaque != "" || u.Host == "" || u.Hostname() == "" || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return nil, fmt.Errorf("%s", catalogProxyHint)
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return nil, fmt.Errorf("%s", catalogProxyHint)
+		}
+	}
+	u.Scheme = scheme
+	u.Path = ""
+	return u, nil
+}
+
+// RedactProxyURL hides the password component of a proxy URL with "..." while
+// leaving unauthenticated proxy URLs (such as socks5://127.0.0.1:40000) intact.
+func RedactProxyURL(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		if strings.Contains(raw, "@") {
+			return "..."
+		}
+		return raw
+	}
+	if u.User == nil {
+		return raw
+	}
+	if _, hasPass := u.User.Password(); !hasPass {
+		return raw
+	}
+	cp := *u
+	cp.User = url.UserPassword(u.User.Username(), "...")
+	return cp.String()
 }

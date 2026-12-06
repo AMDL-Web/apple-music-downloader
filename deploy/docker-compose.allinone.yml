@@ -59,3 +59,16 @@ services:
       - ./data/tmp:/app/data/tmp
       # Final music library output (for example /volume1/music/amdl on DSM).
       - ./data/downloads:/app/data/downloads
+
+  # Optional unprivileged Cloudflare WARP SOCKS5 proxy sidecar (no NET_ADMIN or
+  # TUN device required) for cloud/VPS hosts whose datacenter IPs receive 503 or
+  # rate limits from amp-api.music.apple.com.
+  # Start alongside the backend with:
+  #   docker compose -f docker-compose.allinone.yml --profile warp up -d
+  # Then set Settings > Jobs > Catalog proxy (catalog.proxy) to
+  # "socks5://warp:40000". Port 40000 stays internal to the Compose network.
+  warp:
+    image: ghcr.io/diniboy1123/wasque:latest
+    container_name: amdl-warp
+    profiles: ["warp"]
+    restart: unless-stopped

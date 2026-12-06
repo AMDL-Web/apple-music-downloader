@@ -333,6 +333,14 @@ export const FIELDS = [
     defaultValue: '',
   },
   {
+    key: 'catalog.proxy',
+    section: 'jobs',
+    type: 'text',
+    label: 'Catalog proxy',
+    help: 'Optional HTTP, HTTPS, or SOCKS5 proxy for Apple metadata requests, such as socks5://127.0.0.1:40000 for Cloudflare WARP. Media downloads stay direct.',
+    defaultValue: '',
+  },
+  {
     key: 'catalog.motion_artwork_enabled',
     section: 'lyrics_artwork',
     type: 'switch',

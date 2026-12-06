@@ -214,6 +214,22 @@ detached from the job — it can never block or fail a download, and the fields 
 moment later via the `motion_artwork_resolved` event. Turn it off if nothing you use
 renders animated covers and you would rather not generate undocumented-endpoint traffic.
 
+`catalog.proxy` (default empty) routes Apple Music catalog and control-plane HTTP requests
+— `music.apple.com` web-token scraping, `amp-api.music.apple.com` metadata/search/lyrics/library
+sync, `play.music.apple.com`/`play.itunes.apple.com` web playback and license requests, and
+cover artwork — through an `http://`, `https://`, `socks5://`, or `socks5h://` proxy (Go
+resolves hostnames on the proxy side for both `socks5` and `socks5h`). It is primarily meant
+for cloud/VPS hosts whose datacenter IPs hit `503` or rate limits on `amp-api.music.apple.com`
+(for example `socks5://127.0.0.1:40000` with a local Cloudflare WARP proxy, or
+`socks5://warp:1080` with the Compose WARP sidecar; see
+[Deployment](deployment.md#catalog-proxy-cloudflare-warp)). Media CDN audio transfers
+(`download.media_cdn_ip`) and wrapper requests are never routed through `catalog.proxy`.
+When empty, the backend keeps Go's standard `HTTP_PROXY`/`HTTPS_PROXY` environment behavior
+(direct connections when unset). It is a runtime key: changing it evicts idle catalog
+connections and applies to the next request without a restart. If the URL carries a password,
+`GET /api/v1/config` redacts the password to `...`, and a `PUT` sending that redacted URL
+back keeps the saved credentials.
+
 ## Simulate mode
 
 `simulate.enabled` runs the pipeline without downloading or decrypting anything: no

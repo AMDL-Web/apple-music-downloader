@@ -104,6 +104,59 @@ func TestConfigResponsesHideTheWrapperToken(t *testing.T) {
 	}
 }
 
+func TestConfigResponsesRedactCatalogProxyCredentials(t *testing.T) {
+	t.Parallel()
+	const authProxy = "socks5://alice:proxy-secret-8a2b@127.0.0.1:40000"
+	const redacted = "socks5://alice:...@127.0.0.1:40000"
+	cfg := config.Default()
+	cfg.Catalog.Proxy = authProxy
+	store := config.NewStore(cfg)
+	routes := newServer(t, Deps{Config: store}).Routes()
+	proxyIn := func(body string) string {
+		t.Helper()
+		var resp struct {
+			Config struct {
+				Catalog struct {
+					Proxy string `json:"proxy"`
+				} `json:"catalog"`
+			} `json:"config"`
+		}
+		if err := json.Unmarshal([]byte(body), &resp); err != nil {
+			t.Fatalf("decode %s: %v", body, err)
+		}
+		if strings.Contains(body, "proxy-secret-8a2b") {
+			t.Fatalf("response leaks proxy password: %s", body)
+		}
+		return resp.Config.Catalog.Proxy
+	}
+	if got := proxyIn(requestJSON(t, routes, http.MethodGet, "/api/v1/config", "").Body.String()); got != redacted {
+		t.Fatalf("GET catalog.proxy = %q, want %q", got, redacted)
+	}
+	// Sending back the redacted URL preserves the saved credentials.
+	put := requestJSON(t, routes, http.MethodPut, "/api/v1/config", `{"catalog":{"proxy":"`+redacted+`"}}`)
+	if put.Code != http.StatusOK || proxyIn(put.Body.String()) != redacted || store.Get().Catalog.Proxy != authProxy {
+		t.Fatalf("writing back redacted proxy: %d %s (saved=%q)", put.Code, put.Body.String(), store.Get().Catalog.Proxy)
+	}
+	// Unauthenticated proxy URLs (the common WARP case) pass through verbatim and apply without restart.
+	plain := requestJSON(t, routes, http.MethodPut, "/api/v1/config", `{"catalog":{"proxy":"socks5://warp:1080"}}`)
+	if plain.Code != http.StatusOK || proxyIn(plain.Body.String()) != "socks5://warp:1080" || store.Get().Catalog.Proxy != "socks5://warp:1080" {
+		t.Fatalf("setting plain proxy: %d %s", plain.Code, plain.Body.String())
+	}
+	if pending := store.PendingRestart(store.Saved()); len(pending) != 0 {
+		t.Fatalf("catalog.proxy waits for a restart: %v", pending)
+	}
+	// Invalid proxy URL is rejected without leaking embedded password.
+	bad := requestJSON(t, routes, http.MethodPut, "/api/v1/config", `{"catalog":{"proxy":"ftp://bob:leaked-pass@127.0.0.1:1080"}}`)
+	if bad.Code != http.StatusUnprocessableEntity || strings.Contains(bad.Body.String(), "leaked-pass") {
+		t.Fatalf("invalid proxy response: %d %s", bad.Code, bad.Body.String())
+	}
+	// Clearing the proxy works cleanly.
+	cleared := requestJSON(t, routes, http.MethodPut, "/api/v1/config", `{"catalog":{"proxy":""}}`)
+	if cleared.Code != http.StatusOK || proxyIn(cleared.Body.String()) != "" || store.Get().Catalog.Proxy != "" {
+		t.Fatalf("clearing proxy: %d %s", cleared.Code, cleared.Body.String())
+	}
+}
+
 func TestUpdateConfigAppliesLoggingLevel(t *testing.T) {
 	t.Parallel()
 	cfg := config.Default()

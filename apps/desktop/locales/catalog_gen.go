@@ -5863,6 +5863,26 @@ func (msgs Messages) FieldMediaCDNIPHelp() string {
 	return Catalog.Format(msgs.locale, "fieldMediaCDNIPHelp", nil)
 }
 
+// FieldCatalogProxyLabel says "Catalog proxy"
+// in the language the app shows.
+func FieldCatalogProxyLabel() string { return In(i18n.Locale()).FieldCatalogProxyLabel() }
+
+// FieldCatalogProxyLabel says "Catalog proxy"
+// in the language of msgs.
+func (msgs Messages) FieldCatalogProxyLabel() string {
+	return Catalog.Format(msgs.locale, "fieldCatalogProxyLabel", nil)
+}
+
+// FieldCatalogProxyHelp says "Optional HTTP, HTTPS, or SOCKS5 proxy for Apple metadata requests (e.g. socks5://127.0.0.1:40000 for Cloudflare WARP)…"
+// in the language the app shows.
+func FieldCatalogProxyHelp() string { return In(i18n.Locale()).FieldCatalogProxyHelp() }
+
+// FieldCatalogProxyHelp says "Optional HTTP, HTTPS, or SOCKS5 proxy for Apple metadata requests (e.g. socks5://127.0.0.1:40000 for Cloudflare WARP)…"
+// in the language of msgs.
+func (msgs Messages) FieldCatalogProxyHelp() string {
+	return Catalog.Format(msgs.locale, "fieldCatalogProxyHelp", nil)
+}
+
 // FieldOptFull says "Full"
 // in the language the app shows.
 func FieldOptFull() string { return In(i18n.Locale()).FieldOptFull() }

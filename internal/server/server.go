@@ -230,7 +230,11 @@ func Run(ctx context.Context, opts Options) (err error) {
 		Logger:  logSystem.Logger.With("component", "usertoken"),
 	})
 
-	catalog := applemusic.NewCatalogClient(cfg.Catalog, logSystem.Logger.With("component", "catalog"))
+	catalog := applemusic.NewCatalogClient(
+		cfg.Catalog,
+		logSystem.Logger.With("component", "catalog"),
+		applemusic.WithProxy(func() string { return cfgStore.Get().Catalog.Proxy }),
+	)
 	toolChecker := media.NewToolChecker(cfg.Tools)
 	if cfg.Download.CheckIntegrity && cfg.Download.IntegrityMode == config.IntegrityModeFull && !cfg.Simulate.Enabled {
 		if err := toolChecker.Require(ctx); err != nil {
