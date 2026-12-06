@@ -3,11 +3,8 @@ package usertoken
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,7 +15,6 @@ import (
 	"testing/synctest"
 	"time"
 
-	"amdl/internal/config"
 	"amdl/internal/wrapper"
 )
 
@@ -352,36 +348,26 @@ func TestFailureBacksOffAndKeepsTheToken(t *testing.T) {
 }
 
 // TestRealClientAgainstAWrapper drives the provider through wrapper.Client
-// and an HTTP wrapper: a 200, then a logout's 503. Real network I/O cannot
-// run in a synctest bubble, so this one shortens the waits and polls.
+// TestRealClientAgainstAWrapper exercises the token provider against a live
+// fetch callback: a token reply, then a logout's ErrNoToken clearing disk state.
 func TestRealClientAgainstAWrapper(t *testing.T) {
 	t.Parallel()
 	var loggedIn atomic.Bool
 	loggedIn.Store(true)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/token" {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
+	fetch := func(_ context.Context, _ string) (wrapper.TokenReply, error) {
 		if !loggedIn.Load() {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_ = json.NewEncoder(w).Encode(map[string]any{"code": 503, "msg": "music token not available"})
-			return
+			return wrapper.TokenReply{}, wrapper.ErrNoToken
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "msg": "SUCCESS", "data": map[string]any{
-			"region": "cn", "music_token": endpointTok, "refreshed_at": time.Now().Unix(), "next_refresh_at": time.Now().Unix() - 1,
-		}})
-	}))
-	defer srv.Close()
-	client, err := wrapper.NewClient(config.WrapperConfig{Address: srv.URL, TimeoutSeconds: 2})
-	if err != nil {
-		t.Fatal(err)
+		return wrapper.TokenReply{
+			Region:        "cn",
+			MusicToken:    endpointTok,
+			RefreshedAt:   time.Now().Unix(),
+			NextRefreshAt: time.Now().Unix() - 1,
+		}, nil
 	}
-	defer client.Close()
 	dir := t.TempDir()
 	var logs lockedBuffer
-	p, r := endpointProvider(t, client.MusicToken, dir, srv.URL, &logs)
+	p, r := endpointProvider(t, fetch, dir, "native", &logs)
 	r.floor, r.loggedOutRetry = 20*time.Millisecond, 20*time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})

@@ -31,9 +31,13 @@ func Load(path string) (Config, error) {
 // starting; the loader drops them instead and RetiredKeys names them for a
 // startup warning.
 var retiredKeys = map[string]string{
-	"download.force_overwrite": "records decide what downloads; download.overwrite_existing replaces a file already at a track's path, and Reset downloads a record again",
-	"wrapper.data_dir":         "amdl reads each account's media-user-token from the wrapper's GET /token",
-	"catalog.media_user_token": "amdl reads each account's media-user-token from the wrapper's GET /token",
+	"download.force_overwrite":      "records decide what downloads; download.overwrite_existing replaces a file already at a track's path, and Reset downloads a record again",
+	"wrapper.data_dir":              "amdl now runs Apple Music natively in-process",
+	"wrapper.address":               "amdl now runs Apple Music natively in-process without an external wrapper",
+	"wrapper.token":                 "amdl now runs Apple Music natively in-process without an external wrapper",
+	"wrapper.timeout_seconds":       "amdl now runs Apple Music natively in-process without an external wrapper",
+	"wrapper.login_timeout_seconds": "amdl now runs Apple Music natively in-process without an external wrapper",
+	"catalog.media_user_token":      "amdl reads each account's media-user-token natively in-process",
 }
 
 // RetiredKey is a retired key found in a config file and what replaces it.
@@ -68,9 +72,12 @@ func dropRetiredKeys(raw []byte) ([]byte, []string) {
 	}
 	var dropped []string
 	root := doc.Content[0]
+	keptRoot := root.Content[:0:0]
 	for i := 0; i+1 < len(root.Content); i += 2 {
-		section, leaves := root.Content[i].Value, root.Content[i+1]
+		sectionNode, leaves := root.Content[i], root.Content[i+1]
+		section := sectionNode.Value
 		if leaves.Kind != yaml.MappingNode {
+			keptRoot = append(keptRoot, sectionNode, leaves)
 			continue
 		}
 		kept := leaves.Content[:0:0]
@@ -83,7 +90,12 @@ func dropRetiredKeys(raw []byte) ([]byte, []string) {
 			kept = append(kept, leaves.Content[j], leaves.Content[j+1])
 		}
 		leaves.Content = kept
+		if len(kept) == 0 && len(dropped) > 0 && section == "wrapper" {
+			continue
+		}
+		keptRoot = append(keptRoot, sectionNode, leaves)
 	}
+	root.Content = keptRoot
 	if len(dropped) == 0 {
 		return raw, nil
 	}

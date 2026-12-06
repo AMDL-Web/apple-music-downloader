@@ -146,7 +146,7 @@ func draw(t *testing.T, theme string, open func(a *appui.App)) *image.RGBA {
 	st.SetAfter(testkit.Soon)
 	st.SetClock(now)
 	a := &appui.App{Store: st, Art: artwork.NewWith(th.Post, b.Transport()).WithClock(now), Settings: s, Act: actions{}, Theme: theme,
-		Setup: setup.New(th.Post, setup.Deps{GOOS: "linux", Now: now}), NoMotion: true, FlatBackdrop: true}
+		Setup: setup.New(th.Post, setup.Deps{}), NoMotion: true, FlatBackdrop: true}
 	st.Connect(c)
 	t.Cleanup(st.Close)
 	th.Until(func() bool { return st.Loaded })

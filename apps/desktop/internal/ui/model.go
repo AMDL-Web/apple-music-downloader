@@ -41,10 +41,9 @@ type Actions interface {
 	// ApplySettings saves the settings and, when the mode or its address
 	// changed, connects again.
 	ApplySettings(s mode.Settings)
-	// TestServer and TestWrapper run a connection test and hand its checks
-	// back on the UI thread.
+	// TestServer runs a connection test and hands its checks back on the UI
+	// thread.
 	TestServer(address string, done func([]mode.Check))
-	TestWrapper(address string, done func([]mode.Check))
 	// Reveal shows a file or folder of the backend's machine in the file
 	// manager, when it is this computer.
 	Reveal(path string)

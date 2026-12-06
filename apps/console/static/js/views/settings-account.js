@@ -8,7 +8,7 @@
 
 import { html, useState, useEffect } from '../ui/preact.js';
 import { loginWrapper, submitWrapperTwoStep, logoutWrapper, setAccountToken, clearAccountToken, getAccountToken } from '../api.js';
-import { wrapperErrorText, wrapperUnreachable, managedMode, WRAPPER_LOGS } from '../lib/settings-account.js';
+import { wrapperErrorText, wrapperUnreachable } from '../lib/settings-account.js';
 import { useApp, Button, Notice, Icon, Badge } from '../ui/components.js';
 import { ConfirmDialog } from '../ui/dialogs.js';
 import { useStatus, refreshStatus } from '../ui/system-status.js';
@@ -48,30 +48,10 @@ export function AccountPanel() {
   if (down) return html`<div class="account"><${TokenForm} accounts=${accounts} /></div>`;
 
   const w = res && !res.error ? res.data : null;
-  const canLogin = !w || w.login_supported !== false;
-  const managed = w && w.managed ? w.managed : null;
-  const mode = managedMode(w);
-  const failure = mode === 'failed' ? managed.last_error || '' : null;
 
   return html`<div class="account">
-    ${managed && managed.native_available
-      ? html`<section class="account-block" aria-label="Native runtime">
-          <${Notice} role="info" icon="info">
-            <span>Native wrapper runtime is available on this machine (no QEMU needed, keeps signed-in accounts). Switch in Desktop Settings or run <code>amdl wrapper switch --native</code>.</span>
-          </${Notice}>
-        </section>`
-      : null}
-    ${managed && managed.login_residue
-      ? html`<p class="small account-residue"><${Icon} name="lock" size="sm" /><span>The guest's disk may still hold the last login's password until amdl clears it before the next start.</span></p>`
-      : null}
     ${res && res.error
-      ? html`<section class="account-block" aria-label="Session service"><${WrapperError} error=${res.error} step="status" role="warning" /></section>`
-      : null}
-    ${failure !== null
-      ? html`<section class="account-block" aria-label="Session service">
-          ${failure ? html`<details class="account-error-details"><summary>Details from the server</summary><span class="mono small wrap-any account-error-detail">${failure}</span></details>` : null}
-          <p class="small">Its log: <code>${WRAPPER_LOGS}</code></p>
-        </section>`
+      ? html`<section class="account-block" aria-label="Account service"><${WrapperError} error=${res.error} step="status" role="warning" /></section>`
       : null}
     ${w && (accounts.length || w.logged_in)
       ? html`<section class="account-block" aria-labelledby="account-list-title">
@@ -84,27 +64,21 @@ export function AccountPanel() {
                   (a) => html`<li key=${a.id} class="account-row">
                     <span class="account-name mono">${accountLabel(a) || a.id}</span>
                     ${a.needs_login ? html`<${Badge} view=${NEEDS_LOGIN} />` : null}
-                    ${canLogin ? html`<${Button} variant="secondary" size="sm" className="account-logout" onClick=${() => setLogout(a.name || '')}>Log out</${Button}>` : null}
+                    <${Button} variant="secondary" size="sm" className="account-logout" onClick=${() => setLogout(a.name || '')}>Log out</${Button}>
                   </li>`,
                 )}
               </ul>`
             : w.logged_in
               ? html`<p class="small">An account is logged in.</p>
-                  ${canLogin
-                    ? html`<div class="form-actions">
-                        <${Button} variant="secondary" size="sm" className="account-logout" onClick=${() => setLogout('')}>Log out…</${Button}>
-                      </div>`
-                    : null}`
+                  <div class="form-actions">
+                    <${Button} variant="secondary" size="sm" className="account-logout" onClick=${() => setLogout('')}>Log out…</${Button}>
+                  </div>`
               : null}
         </section>`
       : null}
-    ${!res
-      ? html`<${CommandLineLogin} pending />`
-      : canLogin
-        ? html`<${LoginForm} onDone=${reload} again=${accounts.length > 0 || Boolean(w && w.logged_in)} managed=${Boolean(managed)} off=${mode === 'stopped'} />`
-        : w && w.logged_in
-          ? null
-          : html`<${CommandLineLogin} />`}
+    ${res
+      ? html`<${LoginForm} onDone=${reload} again=${accounts.length > 0 || Boolean(w && w.logged_in)} />`
+      : null}
     <${TokenForm} accounts=${accounts} />
     ${logout !== null
       ? html`<${LogoutDialog}
@@ -190,34 +164,7 @@ function LogoutDialog({ account, onClose, onDone }) {
  * usual answer while the status loads (a bare wrapper-lite with its account
  * logged in: one line), so that answer moves nothing.
  */
-function CommandLineLogin({ pending }) {
-  if (pending) {
-    return html`<div class="account-block holds-room" aria-hidden="true">
-      <h3 class="section-title">Logged-in accounts</h3>
-      <p class="small">An account is logged in.</p>
-    </div>`;
-  }
-  return html`<section class="account-block" aria-labelledby="login-title">
-    ${CommandLineSteps('login-title')}
-  </section>`;
-}
-
-/** The command-line login steps; `id` names the heading when it labels the section. */
-function CommandLineSteps(id) {
-  return html`<h3 class="section-title" id=${id}>Log in from the command line</h3>
-    <p class="small">This session service is a bare wrapper-lite, which has no login of its own. On the machine that runs it, log in once with <code>--login</code>; it saves the login and exits:</p>
-    <code class="account-cmd mono">wrapper-lite-rootless --login APPLE_ID:PASSWORD</code>
-    <p class="muted small">It asks for the two-step code in the terminal; without one, add <code>--code-from-file</code> and write the code to <code>2fa.txt</code> in its data folder. Then start it again without <code>--login</code> and select Refresh above.</p>`;
-}
-
-/**
- * The login form: Apple ID and password, then the two-step code when the
- * wrapper answers 202 needs_2fa. The password goes to the session service;
- * this page keeps it only in this form's state, and clears it on success and
- * when a code fails (the backend drops its copy then too, so the form starts
- * over from the password).
- */
-function LoginForm({ onDone, again, managed, off }) {
+function LoginForm({ onDone, again }) {
   const app = useApp();
   const [step, setStep] = useState('credentials');
   const [username, setUsername] = useState('');
@@ -247,7 +194,7 @@ function LoginForm({ onDone, again, managed, off }) {
 
   const submitCredentials = async (e) => {
     e.preventDefault();
-    if (busy || off) return;
+    if (busy) return;
     setBusy(true);
     setFailure(null);
     try {
@@ -294,7 +241,7 @@ function LoginForm({ onDone, again, managed, off }) {
   if (step === 'code') {
     return html`<form class="account-block login-form" data-step="code" aria-labelledby="login-title" onSubmit=${submitCode}>
       <h3 class="section-title" id="login-title">Two-step verification</h3>
-      <p class="small">Apple sent a code to the trusted devices of <span class="mono">${username.trim()}</span>. Enter it within ${managed ? 'a few minutes' : 'a minute'} to finish logging in.</p>
+      <p class="small">Apple sent a code to the trusted devices of <span class="mono">${username.trim()}</span>. Enter it to finish logging in.</p>
       <div class="form-row">
         <label class="field-label" for="login-code">Verification code</label>
         <input
@@ -325,8 +272,8 @@ function LoginForm({ onDone, again, managed, off }) {
   }
 
   return html`<form class="account-block login-form" data-step="credentials" aria-labelledby="login-title" onSubmit=${submitCredentials}>
-    <h3 class="section-title" id="login-title">${!again ? 'Log in' : managed ? 'Replace the account' : 'Log in another account'}</h3>
-    <p class="muted small">${managed ? 'A login replaces the current account and takes several minutes.' : 'Logging in can take up to two minutes.'}</p>
+    <h3 class="section-title" id="login-title">${!again ? 'Log in' : 'Log in another account'}</h3>
+    <p class="muted small">Sign in natively with your Apple ID and password.</p>
     <div class="form-row">
       <label class="field-label" for="login-user">Apple ID</label>
       <input
@@ -339,7 +286,6 @@ function LoginForm({ onDone, again, managed, off }) {
         autocapitalize="off"
         spellcheck="false"
         required
-        disabled=${off}
         value=${username}
         onInput=${(e) => setUsername(e.currentTarget.value)}
       />
@@ -356,7 +302,6 @@ function LoginForm({ onDone, again, managed, off }) {
           autocapitalize="off"
           spellcheck="false"
           required
-          disabled=${off}
           value=${password}
           onInput=${(e) => setPassword(e.currentTarget.value)}
         />
@@ -368,7 +313,6 @@ function LoginForm({ onDone, again, managed, off }) {
           aria-label=${shown ? 'Hide the password' : 'Show the password'}
           aria-pressed=${String(shown)}
           aria-controls="login-pass"
-          disabled=${off}
           onClick=${() => setShown((v) => !v)}
         />
       </span>
@@ -379,7 +323,6 @@ function LoginForm({ onDone, again, managed, off }) {
         type="submit"
         variant="primary"
         icon="key"
-        disabled=${off}
         aria-disabled=${busy ? 'true' : undefined}
       >${busy ? 'Logging in…' : 'Log in'}</${Button}>
     </div>

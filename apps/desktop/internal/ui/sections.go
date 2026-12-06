@@ -36,23 +36,12 @@ func (a *App) backendSection(c *ui.Context, k *Tokens, id string) {
 	}
 }
 
-// unfieldedLabel names the keys Settings sets outside configFields.
-func unfieldedLabel(key string) string {
-	if key == "wrapper.address" {
-		return locales.SettingsWrapperAddressLabel()
-	}
-	return ""
-}
-
 // pendingLabels are the labels of the keys in pending, in its order; a key
 // with no label keeps its dotted name.
 func pendingLabels(pending []string) []string {
 	out := make([]string, 0, len(pending))
 	for _, key := range pending {
 		label := key
-		if l := unfieldedLabel(key); l != "" {
-			label = l
-		}
 		for i := range configFields {
 			if configFields[i].key == key {
 				label = configFields[i].Label()
@@ -182,7 +171,6 @@ func (a *App) facts(c *ui.Context, k *Tokens, id string) {
 	case "jobs":
 		if sys != nil {
 			add(fact{label: locales.SettingsFactDecryptSlots(), value: fmt.Sprint(sys.Pools.Decrypts), from: fromBuild})
-			add(fact{label: locales.SettingsFactWrapperReqs(), value: fmt.Sprint(sys.Pools.WrapperRequests), from: fromBuild})
 		}
 	case "server":
 		if sys != nil {

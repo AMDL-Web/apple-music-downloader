@@ -11,7 +11,6 @@ type Config struct {
 	Server   ServerConfig   `yaml:"server" json:"server"`
 	Database DatabaseConfig `yaml:"database" json:"database"`
 	Logging  LoggingConfig  `yaml:"logging" json:"logging"`
-	Wrapper  WrapperConfig  `yaml:"wrapper" json:"wrapper"`
 	Catalog  CatalogConfig  `yaml:"catalog" json:"catalog"`
 	Download DownloadConfig `yaml:"download" json:"download"`
 	Tools    ToolsConfig    `yaml:"tools" json:"tools"`
@@ -81,36 +80,6 @@ type LoggingConfig struct {
 	Console    bool   `yaml:"console" json:"console"`
 	AccessLog  bool   `yaml:"access_log" json:"access_log"`
 	BufferSize int    `yaml:"buffer_size" json:"buffer_size"`
-}
-
-// WrapperConfig is the wrapper-lite connection. Address is an http:// or
-// https:// URL; https uses TLS 1.2+ and verifies the certificate; amdl also
-// asks it for the account's media-user-token (GET /token). Token is a key sent as a bearer token on every wrapper request, for a
-// wrapper behind a gateway or reverse proxy; empty sends none
-// (internal/wrapper#WithToken).
-type WrapperConfig struct {
-	Address             string `yaml:"address" json:"address"`
-	Token               string `yaml:"token" json:"token"`
-	TimeoutSeconds      int    `yaml:"timeout_seconds" json:"timeout_seconds"`
-	LoginTimeoutSeconds int    `yaml:"login_timeout_seconds" json:"login_timeout_seconds"`
-}
-
-// LoginTimeout bounds a wrapper login including its 2FA step; values <= 0 fall
-// back to 120 seconds.
-func (c WrapperConfig) LoginTimeout() time.Duration {
-	if c.LoginTimeoutSeconds <= 0 {
-		return 120 * time.Second
-	}
-	return time.Duration(c.LoginTimeoutSeconds) * time.Second
-}
-
-// Timeout bounds one wrapper HTTP request; values <= 0 fall back to 30
-// seconds.
-func (c WrapperConfig) Timeout() time.Duration {
-	if c.TimeoutSeconds <= 0 {
-		return 30 * time.Second
-	}
-	return time.Duration(c.TimeoutSeconds) * time.Second
 }
 
 // CatalogConfig controls Apple Music catalog access: storefront and language,
@@ -266,9 +235,6 @@ func Default() Config {
 		Server:   ServerConfig{Listen: "127.0.0.1:18080"},
 		Database: DatabaseConfig{Path: "data/db/amdl.db"},
 		Logging:  LoggingConfig{Level: "info", Console: true, AccessLog: false, BufferSize: 2000},
-		Wrapper: WrapperConfig{
-			Address: "http://127.0.0.1:12340", TimeoutSeconds: 30, LoginTimeoutSeconds: 120,
-		},
 		Catalog: CatalogConfig{
 			DefaultStorefront: "cn", Language: "zh-Hans_CN",
 			MaxParallelRequests:  16,

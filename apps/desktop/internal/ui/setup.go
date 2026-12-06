@@ -29,29 +29,13 @@ type setupForm struct {
 	// back is the screen a later setup returns to.
 	first bool
 	back  Screen
-	// mode is the mode the screen shows, which applies with its button;
-	// elsewhere marks a wrapper on another machine in standalone mode.
-	mode      mode.Kind
-	elsewhere bool
-	// serverAddr and wrapperAddr are the addresses typed here.
-	serverAddr, wrapperAddr string
-	// wrapperChecks are the last test of wrapperAddr, from wrapperFrom.
-	wrapperChecks  []mode.Check
-	wrapperTesting bool
-	wrapperTested  string
-	wrapperFrom    time.Time
-	// wrapperAuto asks the address row to test on its next frame, set when
-	// the wrapper is switched to another machine.
-	wrapperAuto bool
+	// mode is the mode the screen shows, which applies with its button.
+	mode mode.Kind
+	// serverAddr is the remote server address typed here.
+	serverAddr string
 	// serverFrom is when the test of serverAddr that is running began.
 	serverFrom time.Time
-	// consent names the tool whose install command shows with Run.
-	consent string
-	// bootSince is when the guest was first seen starting, for the time
-	// it has taken; bootMode is the managed mode it was seen in.
-	bootSince time.Time
-	bootMode  string
-	login     loginForm
+	login      loginForm
 }
 
 // OpenSetup shows the setup screen for m; an empty m starts from the choice
@@ -63,14 +47,9 @@ func (a *App) OpenSetup(m mode.Kind) {
 		back = ScreenSettings
 	}
 	*f = setupForm{first: a.Settings.Mode == "", back: back, mode: m,
-		serverAddr: a.Settings.RemoteURL, wrapperAddr: a.Settings.WrapperAddress}
+		serverAddr: a.Settings.RemoteURL}
 	if a.Setup != nil {
 		a.Setup.ForgetServer()
-		a.Setup.Recheck()
-		a.Setup.Check()
-		// A standalone mode without a guest here uses the wrapper it names.
-		f.elsewhere = a.Settings.Mode == mode.Standalone && a.Settings.WrapperAddress != "" &&
-			(a.Settings.WrapperElsewhere || a.Setup.Guest.State != setup.Ready)
 	}
 	a.Store.CloseDetail()
 	a.Screen = ScreenSetup
@@ -90,11 +69,6 @@ func (a *App) setupScreen(c *ui.Context, k *Tokens) {
 	bar := c.TitleBar()
 	if c.Shortcut(0, ui.KeyEscape) && !f.first {
 		a.closeSetup()
-	}
-	if a.Setup != nil && f.mode == mode.Standalone {
-		a.Setup.Check()
-		// A tool installed in a terminal shows without a click.
-		c.After(2 * time.Second)
 	}
 	ui.Row(c).Height(max(52, bar.Height)).PaddingStart(bar.Left + 12).PaddingEnd(18).AlignItems(ui.Center).DragWindow()
 	a.scrollArea(c, "setup", 0, func() {
@@ -148,10 +122,7 @@ func (a *App) setupModes(c *ui.Context, k *Tokens) {
 					b.Background(k.Raise2)
 				}
 				if b.Clicked() && !on {
-					f.mode, f.consent = m, ""
-					if a.Setup != nil {
-						a.Setup.Recheck()
-					}
+					f.mode = m
 				}
 				if !off {
 					b.Cursor(ui.CursorPointer)

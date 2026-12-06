@@ -490,15 +490,6 @@ func (a *App) tokenField(c *ui.Context, k *Tokens, f *configField, saved string)
 		if in.Changed() {
 			e.text[f.key] = draft
 		}
-		// The wrapper's key can be made here: it fills the field and goes
-		// to the clipboard, for the gateway's side.
-		if f.key == "wrapper.token" && button(c, k, buttonPlain, locales.ActionGenerate(), nil).Height(32).Label(locales.FieldGenerateKeyLabel()).Clicked() {
-			if key := newWrapperKey(); key != "" {
-				draft = key
-				e.text[f.key] = key
-				a.Act.CopyText(key)
-			}
-		}
 		save := buttonOff(c, k, buttonPrimary, locales.ActionSaveKey(), nil, draft == "").Height(32)
 		if (save.Clicked() || in.Submitted()) && draft != "" {
 			delete(e.text, f.key)

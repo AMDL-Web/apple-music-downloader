@@ -24,16 +24,6 @@ var coverSizePattern = regexp.MustCompile(`^[1-9][0-9]*x[1-9][0-9]*$`)
 // are allowed: they are kept literally on purpose.
 var formatSpecPattern = regexp.MustCompile(`\{[A-Za-z]+:([^}]*)\}`)
 
-// validateWrapperAddress requires the URL wrapper-lite listens on, so a bare
-// host:port fails at startup instead of on the first download.
-func validateWrapperAddress(address string) error {
-	u, err := url.Parse(address)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return fmt.Errorf("wrapper.address must be an http:// or https:// URL such as http://127.0.0.1:12340, got %q (see %s)", address, UpgradeGuide)
-	}
-	return nil
-}
-
 // validatePathFormat checks one *_path_format template beyond non-emptiness.
 // Each segment is sanitized independently at expansion time, so an absolute
 // template or a ".." segment can never escape download.downloads_dir — they
@@ -159,12 +149,6 @@ func (c Config) Validate() error {
 	}
 	if c.Logging.BufferSize < 0 || c.Logging.BufferSize > maxLogBufferSize {
 		return fmt.Errorf("logging.buffer_size must be between 0 and %d", maxLogBufferSize)
-	}
-	if err := validateWrapperAddress(c.Wrapper.Address); err != nil {
-		return err
-	}
-	if strings.ContainsFunc(strings.TrimSpace(c.Wrapper.Token), func(r rune) bool { return r <= ' ' || r == 0x7f }) {
-		return fmt.Errorf("wrapper.token must be one word, without spaces or control characters")
 	}
 	if c.Catalog.AlbumTrackURLMode != "song" && c.Catalog.AlbumTrackURLMode != "album" {
 		return fmt.Errorf("catalog.album_track_url_mode must be song or album")

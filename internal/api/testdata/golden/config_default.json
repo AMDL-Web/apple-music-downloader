@@ -61,12 +61,6 @@
       "enabled": false,
       "max_speed_kbps": 4096,
       "min_speed_kbps": 512
-    },
-    "wrapper": {
-      "address": "http://127.0.0.1:12340",
-      "login_timeout_seconds": 120,
-      "timeout_seconds": 30,
-      "token": ""
     }
   },
   "pending_restart": [],

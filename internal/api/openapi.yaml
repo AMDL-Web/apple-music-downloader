@@ -3668,7 +3668,7 @@ components:
           description: Config keys saved with a value the next start applies (ConfigResponse.pending_restart).
         startup:
           type: object
-          required: [config_path, wrapper_address, listen, database_path, log_buffer_size, catalog_language, max_parallel_requests]
+          required: [config_path, listen, database_path, log_buffer_size, catalog_language, max_parallel_requests]
           description: >-
             Configuration this process read when it started, as it runs. A restart
             key saved through PUT /config shows here only after the next start
@@ -3679,11 +3679,6 @@ components:
               description: >-
                 Absolute path of the config file PUT /config writes and the file-only
                 keys are edited in; "" when the backend keeps its config in memory only.
-            wrapper_address:
-              type: string
-              description: >-
-                wrapper.address without user info, query or fragment, so an
-                address written with credentials is not echoed back.
             listen:
               type: string
               description: server.listen.
@@ -3722,7 +3717,6 @@ components:
           - {name: temp_dir, path: /srv/amdl/data/tmp, error: 'statfs /srv/amdl/data/tmp: no such file or directory'}
         startup:
           config_path: /srv/amdl/configs/config.yaml
-          wrapper_address: http://127.0.0.1:12340
           listen: 127.0.0.1:18080
           database_path: /srv/amdl/data/db/amdl.db
           log_buffer_size: 2000
@@ -4496,32 +4490,6 @@ components:
               maximum: 100000
               x-applies: restart
               description: Log records kept in memory for GET /logs; 0 keeps none.
-        wrapper:
-          type: object
-          properties:
-            address:
-              type: string
-              x-applies: restart
-              description: >-
-                The wrapper's URL, http:// or https:// with a host. Rejected with
-                config_key_not_mutable (reason managed_wrapper) while this process
-                runs the wrapper itself.
-            timeout_seconds:
-              type: integer
-              x-applies: restart
-              description: Bound on one wrapper request; values <= 0 mean 30.
-            login_timeout_seconds:
-              type: integer
-              x-applies: restart
-              description: Bound on one console login request; values <= 0 mean 120.
-            token:
-              type: string
-              description: >-
-                An optional key sent as a bearer token on every wrapper request,
-                for a wrapper behind a gateway or reverse proxy (a Cloudflare
-                Worker); one word without spaces or control characters; "" sends
-                none. Write-only: responses show a set key as "...", and a PUT
-                that sends "..." back keeps the saved one.
         simulate:
           type: object
           properties:

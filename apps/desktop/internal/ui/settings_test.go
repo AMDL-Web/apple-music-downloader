@@ -187,19 +187,12 @@ func TestAccountSectionOffersTheLoginOnlyWhereItWorks(t *testing.T) {
 	a.GoSettings("account")
 	sv := &a.Store.Server
 	sv.Read = time.Now()
-	sv.Wrapper = &client.WrapperStatus{Ready: true, Regions: []string{}, LoginSupported: true,
-		Managed: &client.ManagedWrapper{Mode: "serving", Accel: "kvm"}}
+	sv.Wrapper = &client.WrapperStatus{Ready: true, Regions: []string{}, LoginSupported: true}
 	tt := ui.NewTester(a.View, 1280, 800)
-	if !tt.HasText("Log in with the Apple ID that has the Apple Music subscription") || !tt.HasText("local wrapper") {
-		t.Errorf("a serving local wrapper with no account: %q", tt.Texts())
-	}
-	sv.Wrapper.Managed = &client.ManagedWrapper{Mode: "failed", LastError: "qemu exited: status 1"}
-	tt.Frame()
-	if tt.HasText("Log in with") || !tt.HasText("amdl wrapper logs") || !tt.HasText("qemu exited: status 1") {
-		t.Errorf("a failed local wrapper: %q", tt.Texts())
+	if !tt.HasText("Log in with the Apple ID that has the Apple Music subscription") || !tt.HasText("Native") {
+		t.Errorf("native engine with no account: %q", tt.Texts())
 	}
 	a.Store.Login.Err, a.Store.Login.Code = "wrong", "authentication_failed"
-	sv.Wrapper.Managed.Mode = "serving"
 	tt.Frame()
 	if !tt.HasText("Apple did not accept the Apple ID, the password or the code.") {
 		t.Errorf("a refused login: %q", tt.Texts())

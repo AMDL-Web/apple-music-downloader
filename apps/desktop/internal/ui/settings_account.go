@@ -49,23 +49,6 @@ func (a *App) accountSession(c *ui.Context, k *Tokens) {
 	if w == nil {
 		return
 	}
-	if w.Managed != nil && w.Managed.NativeAvailable {
-		ui.Row(c.Key("native-available")).Padding(10, 14).Gap(10).Radius(radiusControl).Background(k.AccentSoft).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, icLaptop).FontSize(16).TextColor(k.Accent)
-			ui.Column(c).Grow(1).Shrink(1).Gap(2).Children(func() {
-				ui.Text(c, locales.AccountNativeBannerTitle()).FontSize(12.5).FontWeight(650)
-				note := locales.AccountNativeBannerBody()
-				if a.Setup == nil || !a.Setup.NativeHost() || a.Act.Shared() != "" {
-					note += " " + locales.AccountNativeBannerHostHint()
-				}
-				ui.Text(c, note).FontSize(12).TextColor(k.Muted).LineHeight(1.45)
-			})
-			if a.Setup != nil && a.Setup.NativeHost() && a.Act.Shared() == "" && button(c, k, buttonPlain, locales.ActionSwitchToNativeEllipsis(), nil).Clicked() {
-				a.showSection("connection")
-				a.set.switchNative = true
-			}
-		})
-	}
 	st := accountState(w, sv.WrapperErr)
 	l := &a.Store.Login
 	f := &a.set.login

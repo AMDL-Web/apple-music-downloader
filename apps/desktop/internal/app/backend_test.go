@@ -20,7 +20,7 @@ func TestStandaloneAttachesOrRunsTheOneBackend(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	d := local.Dirs{Data: filepath.Join(root, "data"), Cache: filepath.Join(root, "cache"), Music: filepath.Join(root, "music")}
-	b := local.Backend{Dirs: d, Wrapper: "http://127.0.0.1:9"}
+	b := local.Backend{Dirs: d}
 
 	// Another program, such as amdl service, runs the backend: the app uses it.
 	service, err := b.Start()

@@ -33,13 +33,7 @@ type Store struct {
 	// bundled binary while leaving the shared file intact for CLI and service
 	// starts.
 	ffmpegOverride string
-	// wrapperAddressOverride pins wrapper.address to the managed wrapper
-	// started by this process (for example amdl serve --wrapper-dir in an
-	// all-in-one container), so an existing config.yaml carrying a previous
-	// remote URL still routes to the managed loopback hub and Settings saves
-	// keep working without spurious PendingRestart entries.
-	wrapperAddressOverride string
-	saveMu                 sync.Mutex
+	saveMu         sync.Mutex
 	// savedCache avoids re-reading and re-parsing config.yaml on repeated
 	// Saved() calls (e.g. GET /config or /system) when the file's mtime and
 	// size have not changed. Guarded by saveMu.
@@ -64,8 +58,7 @@ func NewFileStore(cfg Config, path string) *Store {
 
 // FileStoreOptions pins runtime-managed fields on a file-backed Store.
 type FileStoreOptions struct {
-	FFmpeg         string
-	WrapperAddress string
+	FFmpeg string
 }
 
 // NewFileStoreWithFFmpeg returns a Store backed by path whose live
@@ -80,9 +73,8 @@ func NewFileStoreWithFFmpeg(cfg Config, path, ffmpegOverride string) *Store {
 // process-scoped overrides applied.
 func NewFileStoreWithOptions(cfg Config, path string, opts FileStoreOptions) *Store {
 	s := &Store{
-		path:                   path,
-		ffmpegOverride:         strings.TrimSpace(opts.FFmpeg),
-		wrapperAddressOverride: strings.TrimSpace(opts.WrapperAddress),
+		path:           path,
+		ffmpegOverride: strings.TrimSpace(opts.FFmpeg),
 	}
 	s.Set(cfg)
 	return s
@@ -109,9 +101,6 @@ func (s *Store) Set(cfg Config) {
 	if s.ffmpegOverride != "" {
 		cfg.Tools.FFmpeg = s.ffmpegOverride
 	}
-	if s.wrapperAddressOverride != "" {
-		cfg.Wrapper.Address = s.wrapperAddressOverride
-	}
 	s.current.Store(&cfg)
 }
 
@@ -134,9 +123,6 @@ func (s *Store) UpdateAndSave(mutate func(current Config) (Config, error)) (Conf
 	base, err := s.readLocked(live, func(string) bool { return true }, true)
 	if err != nil {
 		return Config{}, err
-	}
-	if s.wrapperAddressOverride != "" {
-		base.Wrapper.Address = s.wrapperAddressOverride
 	}
 	updated, err := mutate(base)
 	if err != nil {
@@ -202,9 +188,6 @@ func (s *Store) Saved() Config {
 	}
 	saved := live
 	copyFields(&saved, s.savedCfg, func(key string) bool { return !isRuntime(key) })
-	if s.wrapperAddressOverride != "" {
-		saved.Wrapper.Address = s.wrapperAddressOverride
-	}
 	return saved
 }
 
@@ -217,9 +200,6 @@ func (s *Store) PendingRestart(saved Config) []string {
 			return false
 		}
 		if s.ffmpegOverride != "" && key == "tools.ffmpeg" {
-			return false
-		}
-		if s.wrapperAddressOverride != "" && key == "wrapper.address" {
 			return false
 		}
 		return true

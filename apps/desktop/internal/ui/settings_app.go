@@ -10,29 +10,21 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/mode"
-	"amdl/apps/desktop/internal/setup"
 	"amdl/apps/desktop/internal/updater"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/buildinfo"
 )
 
 // The app's own settings: where downloads run, and how the app looks and
-// tells. A switch applies at once; an address applies with its button,
-// since applying it connects again; the other mode opens the setup screen,
-// which checks what it needs before it applies.
+// tells. A switch applies at once; a remote server address applies with its
+// button, since applying it connects again; the other mode opens the setup
+// screen.
 
 func (a *App) connectionSettings(c *ui.Context, k *Tokens) {
 	f := &a.set
 	d := &f.draft
 	if d.Mode != a.Settings.Mode {
 		d.Mode, f.checks = a.Settings.Mode, nil
-	}
-	// The draft follows the address in use until the user types another.
-	if now := a.wrapperNow(); f.wrapperBase != now {
-		if d.WrapperAddress == f.wrapperBase || d.WrapperAddress == a.Settings.WrapperAddress {
-			d.WrapperAddress = now
-		}
-		f.wrapperBase = now
 	}
 	ui.Column(c).Gap(10).Children(func() {
 		ui.Row(c).Gap(14).Children(func() {
@@ -84,95 +76,44 @@ func (a *App) connectionSettings(c *ui.Context, k *Tokens) {
 			})
 		})
 	}
-	// A test that answers quickly shows no Testing…, no grey button and no
-	// dimmed results: they would only flash.
-	slow := waited(c, f.testing, f.testFrom)
-	address := func(addr *string, name, help string) {
-		ui.Column(c).Gap(6).Children(func() {
-			ui.Text(c, name).FontSize(12).FontWeight(600)
-			ui.Row(c).Gap(8).Children(func() {
-				in := field(c, k, "addr-"+string(d.Mode), addr, "http://192.168.3.5:18570", true)
-				if in.Changed() {
-					f.checks = nil
-				}
-				// The button says it is testing in its own room, so the field
-				// beside it keeps its width.
-				text := locales.ActionTestConnection()
+	if d.Mode == mode.Remote {
+		slow := waited(c, f.testing, f.testFrom)
+		card(c, k).Gap(14).Children(func() {
+			ui.Column(c).Gap(6).Children(func() {
+				ui.Text(c, locales.SettingsServerAddress()).FontSize(12).FontWeight(600)
+				ui.Row(c).Gap(8).Children(func() {
+					in := field(c, k, "addr-remote", &d.RemoteURL, "http://192.168.3.5:18570", true)
+					if in.Changed() {
+						f.checks = nil
+					}
+					text := locales.ActionTestConnection()
+					if slow {
+						text = locales.ActionTesting()
+					}
+					if buttonRoom(c, k, buttonPlain, text, locales.ActionTestConnection(), nil, slow || d.RemoteURL == "").Clicked() && !f.testing {
+						a.runTest(d.RemoteURL, c.Now())
+					}
+				})
+			})
+			if len(f.checks) > 0 {
+				list := ui.Column(c)
 				if slow {
-					text = locales.ActionTesting()
+					list.Opacity(0.5)
 				}
-				if buttonRoom(c, k, buttonPlain, text, locales.ActionTestConnection(), nil, slow || *addr == "").Clicked() && !f.testing {
-					a.runTest(*addr, c.Now())
-				}
-			})
-			if help != "" {
-				ui.Text(c, help).FontSize(11.5).TextColor(k.Faint)
+				list.Children(func() { a.checkList(c, k, f.checks) })
 			}
 		})
-		// The last results stay, dimmed, until the new ones replace them,
-		// so the card keeps its height.
-		if len(f.checks) > 0 {
-			list := ui.Column(c)
-			if slow {
-				list.Opacity(0.5)
-			}
-			list.Children(func() { a.checkList(c, k, f.checks) })
-		}
-	}
-	elsewhere := false
-	if d.Mode != mode.Standalone {
-		card(c, k).Gap(14).Children(func() { address(&d.RemoteURL, locales.SettingsServerAddress(), "") })
-	} else {
-		// Where the wrapper runs, as the setup screen asks it: this
-		// computer's guest shows how it runs and has no address to type;
-		// another machine's wrapper has its address and its test. Choosing
-		// the other place opens the setup screen, which checks what it
-		// needs before it applies.
-		elsewhere = a.Settings.WrapperElsewhere
-		if w := a.Store.Server.Wrapper; here && w != nil {
-			elsewhere = w.Managed == nil && a.Act.Shared() == ""
-		}
-		card(c, k).Padding(0).Gap(0).Dividers(1, k.Line).Children(func() {
-			setupSection(c, k, locales.SettingsWrapper(), func() {
-				place := 0
-				if elsewhere {
-					place = 1
-				}
-				segmented(c, k, "settings-wrapper-place", &place, []string{locales.SidebarThisComputer(), locales.SettingsWrapperAnotherMachine()}, nil)
-				if (place == 1) != elsewhere {
-					a.OpenSetup(mode.Standalone)
-					a.su.elsewhere = place == 1
-				}
-			})
-			if !elsewhere {
-				// Stop, Start, an update's reboot and an uninstall move the
-				// guest within seconds, as the setup screen follows it.
-				a.Store.WatchServerWithin(serverEvery)
-				c.After(serverEvery)
-				a.wrapperRow(c, k, here)
-				a.guestManageRow(c, k)
-				return
-			}
-			ui.Column(c).Padding(padCard).Gap(14).Children(func() {
-				address(&d.WrapperAddress, locales.SettingsWrapperAddress(), locales.SettingsWrapperAddressHelp())
-			})
-		})
-	}
-	if d.Mode != mode.Standalone || elsewhere {
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			changed := d.RemoteURL != a.Settings.RemoteURL || d.WrapperAddress != a.wrapperNow()
+			changed := d.RemoteURL != a.Settings.RemoteURL
 			if buttonOff(c, k, buttonPrimary, locales.ActionApply(), nil, !changed).Clicked() {
 				next := a.Settings
-				next.RemoteURL, next.WrapperAddress = d.RemoteURL, d.WrapperAddress
+				next.RemoteURL = d.RemoteURL
 				a.Act.ApplySettings(next)
 			}
 			if changed {
 				ui.Text(c, locales.SettingsApplyNote()).FontSize(11.5).TextColor(k.Faint)
 			}
 		})
-	}
-	if d.Mode == a.Settings.Mode {
-		a.wrapperKeyCard(c, k)
 	}
 	if d.Mode == mode.Standalone {
 		on := a.Settings.KeepAwake
@@ -185,34 +126,14 @@ func (a *App) connectionSettings(c *ui.Context, k *Tokens) {
 	}
 }
 
-// wrapperNow is the wrapper address standalone mode uses: the backend's saved
-// wrapper.address once it is read, which Settings and the console change,
-// else the app's own setting, which only seeds a first start and carries an
-// Apply. While this computer runs its own wrapper, config.yaml holds that
-// wrapper's address, and the setting is what applies after it is removed.
-func (a *App) wrapperNow() string {
-	managed := a.Store.Server.Wrapper != nil && a.Store.Server.Wrapper.Managed != nil
-	if a.Settings.Mode == mode.Standalone && !managed {
-		if v, ok := a.Store.Config.Value("wrapper.address").(string); ok && v != "" {
-			return v
-		}
-	}
-	return a.Settings.WrapperAddress
-}
-
 func (a *App) runTest(addr string, now time.Time) {
 	f := &a.set
 	f.testing, f.tested, f.testFrom = true, addr, now
-	done := func(checks []mode.Check) {
+	a.Act.TestServer(addr, func(checks []mode.Check) {
 		if f.tested == addr {
 			f.testing, f.checks = false, checks
 		}
-	}
-	if f.draft.Mode == mode.Standalone {
-		a.Act.TestWrapper(addr, done)
-	} else {
-		a.Act.TestServer(addr, done)
-	}
+	})
 }
 
 func (a *App) checkList(c *ui.Context, k *Tokens, checks []mode.Check) {
@@ -384,129 +305,4 @@ func (a *App) aboutSettings(c *ui.Context, k *Tokens) {
 		metaText(c, locales.AboutDataDir(a.Dirs.Data), 11.5).TextColor(k.Faint)
 		metaText(c, locales.AboutWebConsole(a.consoleURL()), 11.5).TextColor(k.Faint)
 	})
-}
-
-// guestManageRow is this computer's installed wrapper runtime or guest: its
-// build, an update when a newer one is pinned, switching to native when
-// available, stop, and uninstall. One not installed, or being downloaded,
-// shows as the setup screen shows it.
-func (a *App) guestManageRow(c *ui.Context, k *Tokens) {
-	s := a.Setup
-	if s == nil {
-		return
-	}
-	if s.Guest.State == setup.Unchecked {
-		s.Check()
-	}
-	g := s.Guest
-	title := locales.GuestTitle()
-	if g.Installed.NativeLite() || s.Native {
-		title = locales.GuestRuntimeTitle()
-	}
-	switch {
-	case g.Removing:
-		setupRow(c, k, "guest", setup.Working, title, locales.GuestRemoving(), false, nil, func() { ui.Progress(c, -1).Height(6) })
-		return
-	case g.State != setup.Ready:
-		a.guestRow(c, k)
-		return
-	}
-	s.CheckGuestUpdate()
-	status, state := guestStatus(g)
-	w := a.Store.Server.Wrapper
-	running := w != nil && w.Managed != nil && w.Managed.Mode != "stopped"
-	setupRow(c, k, "guest", state, title, status, !g.NeedsUpdate() && !g.UpdateAvailable(), func() {
-		if g.NativeAvailable(s.NativeHost()) && button(c, k, buttonPlain, locales.ActionSwitchToNativeEllipsis(), nil).Clicked() {
-			a.set.switchNative = true
-		}
-		if g.UpdateAvailable() && button(c, k, buttonPlain, locales.ActionUpdate(), nil).Clicked() {
-			s.UpdateGuest()
-		}
-		if running && button(c, k, buttonPlain, locales.ActionStop(), nil).Clicked() {
-			_ = s.StopGuest() // a failure shows as the wrapper still serving
-			a.Store.WatchServerWithin(0)
-		}
-		if button(c, k, buttonGhost, locales.ActionUninstallEllipsis(), nil).Clicked() {
-			a.set.uninstall, a.set.purge = true, false
-		}
-	}, nil)
-	a.switchNativeDialog(c, k)
-	a.uninstallDialog(c, k)
-}
-
-// switchNativeDialog confirms switching this computer's wrapper from QEMU or
-// legacy native to the native-lite runtime, migrating signed-in accounts.
-func (a *App) switchNativeDialog(c *ui.Context, k *Tokens) {
-	f := &a.set
-	if !f.switchNative {
-		return
-	}
-	ui.DialogBase(c.Key("switch-native"), &f.switchNative, func(back, panel ui.Element) {
-		back.Background(ui.RGBA(0, 0, 0, 0.45))
-		panel.Width(440).Padding(padCard).Gap(12).Radius(radiusCard).Background(k.Raise).Border(1, k.Line2).Shadow(0, 18, 48, 0, ui.RGBA(0, 0, 0, 0.4))
-		ui.Text(c, locales.GuestSwitchNativeTitle()).FontSize(15).FontWeight(650)
-		ui.Text(c, locales.GuestSwitchNativeBody()).
-			FontSize(12.5).TextColor(k.Muted).LineHeight(1.45)
-		ui.Row(c).Gap(8).Justify(ui.End).Padding(6, 0, 0, 0).Children(func() {
-			if button(c, k, buttonPlain, locales.ActionCancel(), nil).Clicked() {
-				f.switchNative = false
-			}
-			if button(c, k, buttonPrimary, locales.ActionSwitch(), nil).Clicked() {
-				a.Setup.SwitchToNative()
-				f.switchNative = false
-			}
-		})
-	})
-}
-
-// uninstallDialog confirms removing this computer's wrapper, and asks
-// whether the signed-in account goes with it.
-func (a *App) uninstallDialog(c *ui.Context, k *Tokens) {
-	f := &a.set
-	if !f.uninstall {
-		return
-	}
-	ui.DialogBase(c.Key("uninstall"), &f.uninstall, func(back, panel ui.Element) {
-		back.Background(ui.RGBA(0, 0, 0, 0.45))
-		panel.Width(440).Padding(padCard).Gap(12).Radius(radiusCard).Background(k.Raise).Border(1, k.Line2).Shadow(0, 18, 48, 0, ui.RGBA(0, 0, 0, 0.4))
-		ui.Text(c, locales.GuestUninstallTitle()).FontSize(15).FontWeight(650)
-		ui.Text(c, locales.GuestUninstallBody()).FontSize(12.5).TextColor(k.Muted)
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			toggle(c, k, "purge", &f.purge, locales.GuestAlsoLogOut())
-			// The label flips the switch too, as a checkbox's does.
-			label := ui.Box(c.Key("purge-label")).Cursor(ui.CursorPointer)
-			label.Children(func() { ui.Text(c, locales.GuestAlsoLogOut()).FontSize(12.5) })
-			if label.Clicked() {
-				f.purge = !f.purge
-			}
-		})
-		ui.Row(c).Gap(8).Justify(ui.End).Padding(6, 0, 0, 0).Children(func() {
-			if button(c, k, buttonPlain, locales.ActionCancel(), nil).Clicked() {
-				f.uninstall = false
-			}
-			ok := button(c, k, buttonPrimary, locales.ActionUninstall(), nil)
-			ok.Background(k.Bad)
-			if ok.Clicked() {
-				a.Setup.UninstallGuest(f.purge)
-				f.uninstall = false
-			}
-		})
-	})
-}
-
-// guestStatus is what an installed guest's row says after its id, and its
-// state: one this build cannot run needs an update, one built from another
-// commit than the pin's has that commit available.
-func guestStatus(g setup.Guest) (string, setup.State) {
-	switch {
-	case g.NeedsUpdate():
-		return locales.GuestNeedsUpdate(g.Installed.ID), setup.Missing
-	case g.UpdateAvailable():
-		commit := g.Latest.Commit
-		if g.Installed.NativeLite() {
-			commit = g.LatestNative.Commit
-		}
-		return locales.GuestCommitAvailable(g.Installed.ID, commit[:min(12, len(commit))]), setup.Ready
-	}
-	return g.Installed.ID, setup.Ready
 }

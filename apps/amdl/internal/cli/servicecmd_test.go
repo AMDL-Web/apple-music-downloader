@@ -98,7 +98,7 @@ func TestServiceInstallDryRunChangesNothing(t *testing.T) {
 	// Confirm service install succeeds even when ffmpeg is not on PATH.
 	t.Setenv("PATH", t.TempDir())
 	calls := fakeManager(t, service.State{Manager: "systemd", Definition: "/x/amdl.service"})
-	r := run(t, nil, "", "service", "install", "--wrapper", "127.0.0.1:30020", "--dry-run")
+	r := run(t, nil, "", "service", "install", "--dry-run")
 	if r.code != exitOK {
 		t.Fatalf("exit %d, stderr %s", r.code, r.stderr)
 	}
@@ -106,7 +106,7 @@ func TestServiceInstallDryRunChangesNothing(t *testing.T) {
 	if err := json.Unmarshal([]byte(r.stdout), &plan); err != nil {
 		t.Fatalf("stdout %q: %v", r.stdout, err)
 	}
-	if !plan.DryRun || plan.Action != "install" || plan.Definition != "/x/amdl.service" || plan.Wrapper != "http://127.0.0.1:30020" ||
+	if !plan.DryRun || plan.Action != "install" || plan.Definition != "/x/amdl.service" ||
 		len(plan.Args) < 2 || plan.Args[0] != "serve" || plan.Args[1] != "--local" {
 		t.Errorf("plan = %+v", plan)
 	}

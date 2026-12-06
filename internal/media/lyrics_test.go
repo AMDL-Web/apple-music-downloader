@@ -126,7 +126,7 @@ func TestTTMLSidecarSkipsPlainTextLyrics(t *testing.T) {
 // it is not retried.
 func TestFetchLyricsAsksForPlainTextOnceAfterAWordTimedMiss(t *testing.T) {
 	t.Parallel()
-	notFound := &wrapper.ReplyError{Endpoint: "/lyrics", HTTPStatus: http.StatusOK, Code: http.StatusNotFound, Msg: "lyrics not found"}
+	notFound := &wrapper.ReplyError{Code: http.StatusNotFound, Body: "lyrics not found"}
 	cases := []struct {
 		name  string
 		plain string

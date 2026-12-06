@@ -210,7 +210,6 @@ func (s *Store) WatchServerWithin(every time.Duration) {
 // Startup is /system's startup block: configuration the backend reads only
 // when it starts, which Settings shows as facts.
 type Startup struct {
-	WrapperAddress      string `json:"wrapper_address"`
 	Listen              string `json:"listen"`
 	DatabasePath        string `json:"database_path"`
 	LogBufferSize       int    `json:"log_buffer_size"`

@@ -42,12 +42,9 @@ func classOf(key string) keyClass {
 		// Read from the live snapshot by each search and catalog request.
 		"catalog.default_storefront",
 		// Read from the live snapshot by every catalog HTTP request.
-		"catalog.proxy",
-		// Read from the live snapshot by every wrapper request.
-		"wrapper.token":
+		"catalog.proxy":
 		return classRuntime
 	case "logging.console", "logging.buffer_size",
-		"wrapper.address", "wrapper.timeout_seconds", "wrapper.login_timeout_seconds",
 		"catalog.language", "catalog.max_parallel_requests", "catalog.token_cache_ttl_hours",
 		"download.max_running_jobs", "download.max_parallel_downloads":
 		return classRestart

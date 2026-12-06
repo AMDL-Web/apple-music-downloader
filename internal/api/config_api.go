@@ -64,11 +64,6 @@ func (s *Server) writeConfigResponse(w http.ResponseWriter, cfg config.Config, r
 		writeError(w, http.StatusInternalServerError, CodeInternalError, "render config: "+err.Error())
 		return
 	}
-	if wrapperView, ok := view["wrapper"].(map[string]any); ok {
-		if _, ok := wrapperView["token"]; ok {
-			wrapperView["token"] = hideSecret(cfg.Wrapper.Token)
-		}
-	}
 	if catalogView, ok := view["catalog"].(map[string]any); ok {
 		if _, ok := catalogView["proxy"]; ok {
 			catalogView["proxy"] = config.RedactProxyURL(cfg.Catalog.Proxy)
@@ -118,11 +113,6 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 			}
 			return config.Config{}, err
 		}
-		// A client that writes back the config it read sends the hidden
-		// token; that leaves the saved one as it is.
-		if strings.HasPrefix(merged.Wrapper.Token, redactedTokenPrefix) {
-			merged.Wrapper.Token = current.Wrapper.Token
-		}
 		// Same for catalog.proxy when it contains an embedded password:
 		// writing back the redacted URL preserves the saved credentials.
 		if current.Catalog.Proxy != "" && merged.Catalog.Proxy == config.RedactProxyURL(current.Catalog.Proxy) {
@@ -132,14 +122,6 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 			err := errors.New("fields can only be changed in the config file and require a restart: " + strings.Join(locked, ", "))
 			reject = func(w http.ResponseWriter) {
 				writeErrorDetails(w, http.StatusUnprocessableEntity, CodeConfigKeyNotMutable, err.Error(), map[string]any{"keys": locked})
-			}
-			return config.Config{}, err
-		}
-		if s.wrapperManaged && merged.Wrapper.Address != current.Wrapper.Address {
-			err := errors.New("wrapper.address is set by the wrapper this machine runs; after amdl wrapper uninstall, an address can be set once the backend's process starts again")
-			reject = func(w http.ResponseWriter) {
-				writeErrorDetails(w, http.StatusUnprocessableEntity, CodeConfigKeyNotMutable, err.Error(),
-					map[string]any{"keys": []string{"wrapper.address"}, "reason": "managed_wrapper"})
 			}
 			return config.Config{}, err
 		}
@@ -167,18 +149,6 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 	// logging level after a newer write.
 	s.applyLoggingConfig()
 	s.writeConfigResponse(w, updated, nil)
-}
-
-// redactedTokenPrefix is how a config response shows a set wrapper.token.
-const redactedTokenPrefix = "..."
-
-// hideSecret is how a config response shows a write-only secret: "..." when
-// set, with none of its characters.
-func hideSecret(secret string) string {
-	if secret == "" {
-		return ""
-	}
-	return redactedTokenPrefix
 }
 
 // isFileAccessError reports an error reading or writing the config file

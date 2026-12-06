@@ -103,8 +103,6 @@ func fieldGroupLabel(g string) string {
 		return locales.FieldGroupFileNames()
 	case "Lyrics":
 		return locales.FieldGroupLyrics()
-	case "Wrapper":
-		return locales.FieldGroupWrapper()
 	case "Simulate":
 		return locales.FieldGroupSimulate()
 	default:
@@ -113,8 +111,6 @@ func fieldGroupLabel(g string) string {
 }
 
 var configFields = []configField{
-	// Shown in Connection (wrapperKeyCard).
-	{key: "wrapper.token", section: "connection", kind: fieldToken, labelFn: locales.FieldWrapperTokenLabel},
 	// Shown only while no account is known (fieldHidden).
 	{key: "catalog.default_storefront", section: "account", kind: fieldSelect, labelFn: locales.FieldStorefrontLabel,
 		options: []option{
@@ -244,11 +240,7 @@ var configFields = []configField{
 	{key: "logging.buffer_size", section: "logging", kind: fieldNumber, labelFn: locales.FieldLogBufferLabel,
 		helpFn: locales.FieldLogBufferHelp, min: 0, max: 100000},
 
-	{key: "wrapper.timeout_seconds", section: "server", group: "Wrapper", kind: fieldNumber, labelFn: locales.FieldWrapperTimeoutLabel,
-		helpFn: locales.FieldRestartHelp, min: 1, unitFn: locales.FieldUnitSec},
-	{key: "wrapper.login_timeout_seconds", section: "server", group: "Wrapper", kind: fieldNumber, labelFn: locales.FieldLoginTimeoutLabel,
-		helpFn: locales.FieldRestartHelp, min: 1, unitFn: locales.FieldUnitSec},
-	{key: "catalog.token_cache_ttl_hours", section: "server", group: "Wrapper", kind: fieldNumber, labelFn: locales.FieldTokenTTLLabel,
+	{key: "catalog.token_cache_ttl_hours", section: "server", kind: fieldNumber, labelFn: locales.FieldTokenTTLLabel,
 		helpFn: locales.FieldRestartHelp, min: 1, unitFn: locales.FieldUnitHour},
 
 	{key: "simulate.enabled", section: "server", group: "Simulate", kind: fieldSwitch, labelFn: locales.FieldSimulateEnabledLabel},

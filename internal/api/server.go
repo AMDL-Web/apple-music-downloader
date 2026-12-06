@@ -58,10 +58,6 @@ type Deps struct {
 	// Hooks writes hooks.yaml for the hook routes that change it; nil
 	// answers them 503 feature_unavailable.
 	Hooks HooksService
-	// WrapperManaged is set when this process runs the wrapper itself
-	// (internal/wrapperhost): the process writes wrapper.address, so PUT
-	// /config refuses to change it.
-	WrapperManaged bool
 	// Restart asks the process to stop and start again (POST
 	// /system/restart); it must not block. Nil answers that route 503
 	// feature_unavailable.
@@ -97,10 +93,8 @@ type Server struct {
 	console           http.Handler
 	artistCacheMu     sync.Mutex
 	artistCache       map[string]cachedDiscography
-	hooks             HooksService
-	// wrapperManaged and restart are Deps.WrapperManaged and Deps.Restart.
-	wrapperManaged bool
-	restart        func()
+	hooks   HooksService
+	restart func()
 	// now is the clock of GET /system uptime and the GET /stats window and
 	// cache; nil means time.Now.
 	now        func() time.Time
@@ -144,7 +138,7 @@ func New(deps Deps) (*Server, error) {
 		logger: deps.Logger, logSystem: deps.Logging,
 		wrapper: deps.Wrapper, quality: deps.Quality, librarySync: deps.LibrarySync, accounts: deps.Accounts, appleLibrary: deps.AppleLibrary,
 		catalog: deps.Catalog, accountStorefront: deps.AccountStorefront, tokens: deps.Tokens, console: deps.Console, hooks: deps.Hooks,
-		wrapperManaged: deps.WrapperManaged, restart: deps.Restart,
+		restart: deps.Restart,
 	}
 	s.streams, s.endStreams = context.WithCancel(context.Background())
 	// logging.buffer_size is a restart key, so the snapshot read here is the

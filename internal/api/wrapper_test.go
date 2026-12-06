@@ -2,7 +2,6 @@ package api
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -49,25 +48,6 @@ func TestWrapperStatusUnavailable(t *testing.T) {
 	server := newServer(t, Deps{Wrapper: &fakeWrapperService{statusErr: errors.New("offline")}})
 	recorder := requestJSON(t, server.Routes(), http.MethodGet, "/api/v1/wrapper/status", "")
 	assertErrorCode(t, recorder, http.StatusServiceUnavailable, "wrapper_unavailable")
-}
-
-// A gateway that refuses wrapper.token is wrapper_unauthorized; a set token
-// shows as token_set, never its value.
-func TestWrapperStatusReportsTheKey(t *testing.T) {
-	t.Parallel()
-	refused := newServer(t, Deps{Wrapper: &fakeWrapperService{statusErr: fmt.Errorf("wrapper /status: %w", wrapper.ErrUnauthorized)}})
-	recorder := requestJSON(t, refused.Routes(), http.MethodGet, "/api/v1/wrapper/status", "")
-	assertErrorCode(t, recorder, http.StatusServiceUnavailable, "wrapper_unauthorized")
-	if !strings.Contains(recorder.Body.String(), "wrapper token") {
-		t.Fatalf("the error does not point at wrapper token: %s", recorder.Body.String())
-	}
-	cfg := config.Default()
-	cfg.Wrapper.Token = "static-key-value"
-	set := newServer(t, Deps{Config: config.NewStore(cfg), Wrapper: &fakeWrapperService{statusResult: wrapper.Status{Ready: true, Regions: []string{}}}})
-	recorder = requestJSON(t, set.Routes(), http.MethodGet, "/api/v1/wrapper/status", "")
-	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"token_set":true`) || strings.Contains(recorder.Body.String(), "static-key") {
-		t.Fatalf("token set: %d %s", recorder.Code, recorder.Body.String())
-	}
 }
 
 func TestWrapperLoginResponses(t *testing.T) {

@@ -41,7 +41,7 @@ func (s *Server) wrapperStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, CodeWrapperUnavailable, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, wrapperStatusResponse{Status: status, TokenSet: s.currentConfig().Wrapper.Token != ""})
+	writeJSON(w, http.StatusOK, wrapperStatusResponse{Status: status, TokenSet: false})
 }
 
 func (s *Server) wrapperLogin(w http.ResponseWriter, r *http.Request) {

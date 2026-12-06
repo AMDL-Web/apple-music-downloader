@@ -1,10 +1,6 @@
 package ui
 
 import (
-	"context"
-	"errors"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -14,15 +10,12 @@ import (
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/setup"
 	"amdl/apps/desktop/internal/store"
-	"amdl/internal/wrapperhost"
 )
 
 type fakeActions struct {
 	applied    *mode.Settings
 	reconnects int
 	startErr   string
-	// wrapperDone is the answer a test of a wrapper address waits for.
-	wrapperDone func([]mode.Check)
 	// copied is the last text put on the clipboard.
 	copied string
 	// clipboard is what ClipboardText returns.
@@ -40,10 +33,7 @@ type fakeActions struct {
 
 func (f *fakeActions) ApplySettings(s mode.Settings)         { f.applied = &s }
 func (f *fakeActions) TestServer(string, func([]mode.Check)) {}
-func (f *fakeActions) TestWrapper(_ string, done func([]mode.Check)) {
-	f.wrapperDone = done
-}
-func (f *fakeActions) Reveal(string)                     {}
+func (f *fakeActions) Reveal(string)                         {}
 func (f *fakeActions) CopyText(s string)                 { f.copied = s }
 func (f *fakeActions) ClipboardText() string             { return f.clipboard }
 func (f *fakeActions) ChooseFolder(string, func(string)) {}
@@ -141,27 +131,9 @@ func TestSidebarFollowsTheUserThenTheWidth(t *testing.T) {
 
 var setupNow = time.Date(2026, 10, 31, 12, 0, 0, 0, time.UTC)
 
-// fakeSetup is a Setup on a Mac with Homebrew and nothing else: ffmpeg and
-// QEMU missing with runnable installs, no guest. Nothing it runs reaches
-// this computer: Exec records the command and Pin fails.
 func fakeSetup(post func(func()), opts ...func(*setup.Deps)) (*setup.Setup, *[][]string) {
 	var ran [][]string
-	deps := setup.Deps{
-		GOOS:     "darwin",
-		LookPath: func(string) (string, error) { return "", errors.New("not found") },
-		Exists:   func(p string) bool { return p == "/opt/homebrew/bin/brew" },
-		Home:     wrapperhost.Home{Dir: filepath.Join(os.TempDir(), "amdl-ui-test-no-wrapper")},
-		Pin: func(context.Context) (wrapperhost.Pin, error) {
-			return wrapperhost.Pin{}, errors.New("no download in tests")
-		},
-		Exec: func(_ context.Context, args []string, _ func(string)) error {
-			ran = append(ran, args)
-			return nil
-		},
-		// A fixed clock: a check looks again only after Recheck, so a test
-		// sets the state it shows.
-		Now: func() time.Time { return setupNow },
-	}
+	deps := setup.Deps{}
 	for _, o := range opts {
 		o(&deps)
 	}

@@ -43,7 +43,6 @@ type env struct {
 	ctx     context.Context
 	out     *printer
 	server  string
-	wrapper string
 	target  string
 	// running is the backend this run started for --server embedded.
 	running *local.Running
@@ -114,7 +113,6 @@ func Run(ctx context.Context, args []string, io IO) int {
 	fs.SetOutput(discard) // fail reports a parse error once, as the error object
 	var fields string
 	fs.StringVar(&e.server, "server", "", "server URL, saved context name or embedded (default: $AMDL_URL, the current context, this machine's backend, then http://127.0.0.1:18080)")
-	fs.StringVar(&e.wrapper, "wrapper", "", "the wrapper address a local backend needs on its first start (--server embedded, serve --local, service install); ignored while this machine's own wrapper is installed")
 	if !cmd.serverOptional {
 		fs.StringVar(&fields, "fields", "", "comma-separated keys to keep in each result")
 	}
@@ -354,7 +352,7 @@ func (e *env) note(format string, a ...any) {
 // asksToConfirm lists the commands that are not destructive as a whole but
 // can ask before one step (installing QEMU, wrapper uninstall --purge), so
 // they take --yes too.
-var asksToConfirm = map[string]bool{"wrapper install": true, "wrapper update": true, "wrapper switch": true, "wrapper uninstall": true}
+var asksToConfirm = map[string]bool{}
 
 func (e *env) confirm(what string) error {
 	if e.yes || e.dry {

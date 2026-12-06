@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"strings"
 
 	"amdl/internal/client"
 )
@@ -41,18 +40,6 @@ func (e *cliError) Error() string { return e.Message }
 func usageErr(format string, a ...any) error {
 	return &cliError{Code: "usage_error", Message: fmt.Sprintf(format, a...), exit: exitInput}
 }
-
-// restartWithWrapper is the one way the CLI tells a person how to see and
-// change the wrapper a backend uses: wrapper.address is a restart key, saved
-// through the API and applied by a restart.
-const restartWithWrapper = "amdl system get shows the address in use as startup.wrapper_address; to change it, " +
-	"run amdl config set wrapper.address=<url> (or change it in the console's Settings), then amdl system restart"
-
-// otherWrapper is how a backend that ran this machine's wrapper takes another
-// one after amdl wrapper uninstall: the running process keeps refusing
-// wrapper.address, and amdl system restart keeps the process.
-const otherWrapper = "amdl service install --wrapper <url>; or restart the service (or reopen the desktop app), " +
-	"then amdl config set wrapper.address=<url> and amdl system restart"
 
 // exitFor maps an API error code to its exit status.
 func exitFor(code string, status int) int {
@@ -106,13 +93,8 @@ func asCLIError(err error) *cliError {
 		switch code {
 		case "config_key_not_mutable":
 			ce.Hint = "a file-only key: edit the file at startup.config_path (amdl system get), then amdl system restart"
-			if strings.Contains(string(api.Details), "managed_wrapper") {
-				ce.Hint = "this machine runs its own wrapper, which sets wrapper.address; to use another, run amdl wrapper uninstall, then " + otherWrapper
-			}
-		case "wrapper_unauthorized":
-			ce.Hint = "the wrapper's gateway refused the key: set the one it expects with amdl config set wrapper.token=<key> (amdl wrapper keygen makes a new one for both sides)"
 		case "wrapper_unavailable":
-			ce.Hint = "the backend cannot reach its wrapper; start the wrapper, or point the backend at another: " + restartWithWrapper
+			ce.Hint = "the native Apple Music engine is unavailable; check server logs"
 		}
 		return ce
 	}

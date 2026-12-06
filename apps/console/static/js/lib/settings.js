@@ -24,23 +24,6 @@ const RESTART = 'Applies after a restart.';
 export const FIELDS = [
   // Account
   {
-    key: 'wrapper.address',
-    section: 'account',
-    type: 'text',
-    label: 'Session service',
-    help: RESTART,
-    defaultValue: 'http://127.0.0.1:12340',
-    restart: true,
-  },
-  {
-    key: 'wrapper.token',
-    section: 'account',
-    type: 'token',
-    label: 'Session service key',
-    help: 'Only for a session service behind a gateway, such as a Cloudflare Worker.',
-    defaultValue: '',
-  },
-  {
     key: 'catalog.default_storefront',
     section: 'account',
     type: 'select',
@@ -411,10 +394,8 @@ export const FIELDS = [
   { key: 'logging.access_log', section: 'logging', type: 'switch', label: 'HTTP access log', defaultValue: false },
   { key: 'logging.console', section: 'logging', type: 'switch', label: 'Log to stdout', help: RESTART, defaultValue: true, restart: true },
   { key: 'logging.buffer_size', section: 'logging', type: 'number', label: 'Log history', help: `0 keeps none. ${RESTART}`, defaultValue: 2000, min: 0, max: 100000, unit: 'lines', restart: true },
-  // Server › Session service
-  { key: 'wrapper.timeout_seconds', section: 'server', group: 'wrapper', type: 'number', label: 'Session service timeout', help: RESTART, defaultValue: 30, min: 1, unit: 's', restart: true },
-  { key: 'wrapper.login_timeout_seconds', section: 'server', group: 'wrapper', type: 'number', label: 'Sign-in timeout', help: RESTART, defaultValue: 120, min: 1, unit: 's', restart: true },
-  { key: 'catalog.token_cache_ttl_hours', section: 'server', group: 'wrapper', type: 'number', label: 'Web token lifetime', help: RESTART, defaultValue: 12, min: 1, unit: 'h', restart: true },
+  // Server › Apple Music
+  { key: 'catalog.token_cache_ttl_hours', section: 'server', group: 'apple', type: 'number', label: 'Web token lifetime', help: RESTART, defaultValue: 12, min: 1, unit: 'h', restart: true },
   // Server › Simulate
   {
     key: 'simulate.enabled',
