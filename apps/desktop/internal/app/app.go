@@ -147,7 +147,7 @@ func Run(opts Options) error {
 		quitCh:    make(chan struct{}),
 		log:       slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
 	}
-	mygo.App.SetName("AMDL")
+	mygo.App.SetName("AMDL Hiro")
 	if opts.DataDir != "" {
 		// A test run downloads under its own directory too, not into the
 		// user's music folder.
@@ -184,7 +184,15 @@ func (a *App) initView() error {
 	a.view = &appui.App{Store: a.store, Art: art, Settings: a.settings, Dirs: dirs, Act: a, Theme: a.opts.Theme, Demo: a.demo != nil, PageMotion: a.opts.Shots == "", EdgeFades: true}
 	a.view.Motion = motion.New(a.post, filepath.Join(dirs.Cache, "motion"), a.log)
 	a.view.ScrollbarsAlways = scrollbarsAlways()
-	deps := setup.SystemDeps(wrapperhost.Home{Dir: a.wrapperDir()},
+	home := wrapperhost.Home{Dir: a.wrapperDir()}
+	if a.settings.Mode == "" && a.demo == nil && a.opts.Shots == "" {
+		if _, err := home.Current(); errors.Is(err, wrapperhost.ErrNotInstalled) {
+			if _, err := home.InstallHiro(time.Now()); err != nil {
+				a.log.Warn("could not initialize built-in hiro wrapper", "error", err)
+			}
+		}
+	}
+	deps := setup.SystemDeps(home,
 		wrapperhost.Releases{Client: &http.Client{}}, func(ctx context.Context) (wrapperhost.Pin, error) {
 			pin, _, err := wrapperhost.CurrentPin(ctx, &http.Client{})
 			return pin, err
@@ -231,7 +239,7 @@ func (a *App) ready() {
 		winW, winH = a.shotW, a.shotH
 	}
 	a.win = mygo.NewWindow(mygo.WindowOptions{
-		Title:           "AMDL",
+		Title:           "AMDL Hiro",
 		Width:           winW,
 		Height:          winH,
 		MinWidth:        820,

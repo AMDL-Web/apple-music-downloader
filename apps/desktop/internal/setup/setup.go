@@ -69,6 +69,8 @@ type Deps struct {
 	// NativeHost is whether this computer can run the wrapper natively
 	// without QEMU (wrapperhost.NativeHost).
 	NativeHost bool
+	// EnableHiro uses the built-in pure-Go Hiro wrapper with zero runtime download.
+	EnableHiro bool
 	// Pin names the QEMU guest download; NativePin names the native-lite
 	// runtime manifest; Fetcher fetches either.
 	Pin       func(context.Context) (wrapperhost.Pin, error)
@@ -130,6 +132,7 @@ func SystemDeps(home wrapperhost.Home, fetcher wrapperhost.Fetcher, pin func(con
 		Exists:     exists,
 		Home:       home,
 		NativeHost: wrapperhost.NativeHost(runtime.GOOS, runtime.GOARCH),
+		EnableHiro: true,
 		Pin:        pin,
 		NativePin: func(ctx context.Context) (wrapperhost.NativePin, error) {
 			p, _, err := wrapperhost.CurrentNativePin(ctx, &http.Client{}, runtime.GOOS, runtime.GOARCH)
@@ -163,7 +166,7 @@ func (s *Setup) Check() {
 		return
 	}
 	s.checked = now
-	s.Native = s.deps.Home.NativeNext(s.deps.NativeHost)
+	s.Native = s.deps.EnableHiro || s.deps.Home.NativeNext(s.deps.NativeHost)
 	if !s.running("QEMU") {
 		s.QEMU = s.findQEMU()
 	}

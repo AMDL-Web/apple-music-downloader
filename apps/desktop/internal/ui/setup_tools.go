@@ -117,7 +117,7 @@ func (a *App) guestRow(c *ui.Context, k *Tokens) {
 	s := a.Setup
 	g := s.Guest
 	title := locales.GuestTitle()
-	if g.Installed.NativeLite() || s.Native {
+	if g.Installed.NativeLite() || g.Installed.Hiro() || s.Native {
 		title = locales.GuestRuntimeTitle()
 	}
 	switch g.State {

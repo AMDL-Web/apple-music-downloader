@@ -80,7 +80,7 @@ type Supervisor struct {
 	log     io.Writer
 	mu      sync.Mutex
 	g       *guest
-	hub     *nativeHubHandle
+	hub     managedHub
 	st      State
 	manager *wrapper.Client
 	wake    chan struct{}
@@ -212,7 +212,7 @@ func (s *Supervisor) Managed() wrapper.Managed {
 		LoginResidue:    s.st.LoginResidue,
 		LastError:       s.st.LastError,
 		Download:        s.st.Download,
-		NativeAvailable: NativeLiteHost(s.goos, runtime.GOARCH) && !s.in.NativeLite(),
+		NativeAvailable: NativeLiteHost(s.goos, runtime.GOARCH) && !s.in.NativeLite() && !s.in.Hiro(),
 	}
 }
 
@@ -231,9 +231,9 @@ func (s *Supervisor) Run(ctx context.Context) {
 			return
 		case !s.home.Enabled() || s.uninstalled():
 			s.stopLocked()
-		case s.in.NativeLite() && (s.hub == nil || s.hub.Exited()):
+		case s.in.inProcessHub() && (s.hub == nil || s.hub.Exited()):
 			s.startServingLocked()
-		case !s.in.NativeLite() && (s.g == nil || (s.g.exited() && s.st.Mode != "starting")):
+		case !s.in.inProcessHub() && (s.g == nil || (s.g.exited() && s.st.Mode != "starting")):
 			s.startServingLocked()
 		}
 		var exited <-chan struct{}
@@ -374,6 +374,26 @@ func (s *Supervisor) startServingLocked() {
 		return
 	}
 	s.refreshLocked()
+	if s.in.Hiro() {
+		hub, err := startHiroHub(s.home.path(hiroDir), s.in.Port, s.log)
+		if err != nil {
+			s.failLocked(err)
+			return
+		}
+		s.hub = hub
+		s.fails = 0
+		s.setState(func(st *State) {
+			st.Mode = "serving"
+			st.Accel = NativeAccel
+			st.QEMU = ""
+			st.LastError = ""
+			st.Download = nil
+		})
+		if s.onTemplatesStale != nil {
+			s.onTemplatesStale()
+		}
+		return
+	}
 	if s.in.NativeLite() {
 		if s.in.NativeLiteIncompatible() {
 			s.failLocked(fmt.Errorf("the installed native-lite runtime uses protocol v%d; run `amdl wrapper update` to upgrade to protocol v%d — signed-in accounts are preserved", max(s.in.ProtocolVersion, 1), NativeProtocolVersion))

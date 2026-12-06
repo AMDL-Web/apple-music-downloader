@@ -124,6 +124,17 @@ func wrapperInstallCmd(update bool) func(fs *flag.FlagSet) func(e *env, args []s
 			if update && curErr != nil {
 				return &cliError{Code: "not_installed", exit: exitNotFound, Message: curErr.Error(), Hint: "amdl wrapper install"}
 			}
+			// Built-in pure-Go Hiro wrapper needs zero downloads or external runtimes.
+			useHiro := *qemuFlag == "" && ((update && cur.Hiro()) || (!update && curErr != nil))
+			if useHiro {
+				if _, err := h.InstallHiro(time.Now()); err != nil {
+					return &cliError{Code: "wrapper_unavailable", exit: exitUnavailable, Message: err.Error()}
+				}
+				e.note("built-in pure-Go hiro wrapper ready (0 MB downloaded)")
+				v := viewOf(h)
+				v.Next = "amdl service install (or amdl serve --local) to run it, then amdl wrapper login"
+				return e.out.result(v)
+			}
 			// On supported platforms (darwin/arm64, linux/amd64, windows/amd64),
 			// fresh installs and native-lite updates use native-lite without QEMU.
 			useNativeLite := *qemuFlag == "" && ((update && cur.NativeLite()) || (!update && h.NativeLiteNext(nativeHost())))

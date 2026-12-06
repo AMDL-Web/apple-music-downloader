@@ -56,7 +56,7 @@ func (s *Setup) checkGuest() {
 	default:
 		s.Guest = Guest{State: Failed, Err: err.Error()}
 	}
-	if s.Guest.Size == 0 {
+	if s.Guest.Size == 0 && !s.deps.EnableHiro {
 		if s.Native {
 			if plat, err := wrapperhost.BuiltinNative.Platform(s.deps.GOOS, s.deps.GOARCH); err == nil && plat.Size > 0 {
 				s.Guest.Size = plat.Size
@@ -79,11 +79,42 @@ const reportEvery = 100 * time.Millisecond
 // hosts, or the QEMU manager guest otherwise), checks its sha256 and installs
 // it, resuming a download a failure or a cancel left.
 func (s *Setup) InstallGuest() {
+	if s.deps.EnableHiro {
+		s.installHiro()
+		return
+	}
 	if s.deps.Home.NativeLiteNext(s.deps.NativeHost) {
 		s.installNativeLite(false)
 		return
 	}
 	s.installGuest()
+}
+
+func (s *Setup) installHiro() {
+	if s.Guest.State == Working {
+		return
+	}
+	g := &s.Guest
+	replaces := g.NeedsUpdate()
+	*g = Guest{State: Working}
+	go func() {
+		resume, err := s.pauseGuest()
+		var in wrapperhost.Installed
+		if err == nil {
+			in, err = s.deps.Home.InstallHiro(s.deps.Now())
+		}
+		if resume != nil {
+			err = errors.Join(err, resume())
+		}
+		s.post(func() {
+			if err != nil {
+				*g = Guest{State: Failed, Err: err.Error()}
+				return
+			}
+			*g = Guest{State: Ready, Installed: in, Replaced: replaces}
+			s.Recheck()
+		})
+	}()
 }
 
 // SwitchToNative downloads the pinned native-lite runtime and migrates
@@ -307,7 +338,7 @@ func (s *Setup) GuestLog() string { return s.deps.Home.LogPath() }
 // NativeAvailable reports whether this host can switch its installed QEMU or
 // legacy native wrapper to native-lite.
 func (g Guest) NativeAvailable(nativeHost bool) bool {
-	return g.State == Ready && nativeHost && !g.Installed.NativeLite()
+	return g.State == Ready && nativeHost && !g.Installed.NativeLite() && !g.Installed.Hiro()
 }
 
 // UpdateAvailable reports whether the installed runtime can update: always for
@@ -337,7 +368,7 @@ func (g Guest) NeedsUpdate() bool {
 
 // CheckGuestUpdate reads the current pin, at most once every updateEvery.
 func (s *Setup) CheckGuestUpdate() {
-	if s.Guest.State != Ready || s.deps.Now().Sub(s.updateChecked) < updateEvery {
+	if s.Guest.State != Ready || s.Guest.Installed.Hiro() || s.deps.Now().Sub(s.updateChecked) < updateEvery {
 		return
 	}
 	s.updateChecked = s.deps.Now()

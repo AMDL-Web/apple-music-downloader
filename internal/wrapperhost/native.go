@@ -75,8 +75,10 @@ func (h Home) NativeLiteNext(host bool) bool {
 func (in Installed) NativeLite() bool { return in.Runner == NativeLiteRunner }
 
 // Native reports whether in runs as a process of this machine without QEMU
-// (either native-lite or the legacy Linux wrapper-manager runner).
-func (in Installed) Native() bool { return in.Runner == NativeRunner || in.Runner == NativeLiteRunner }
+// (pure-Go Hiro, native-lite, or the legacy Linux wrapper-manager runner).
+func (in Installed) Native() bool {
+	return in.Runner == NativeRunner || in.Runner == NativeLiteRunner || in.Runner == HiroRunner
+}
 
 // managerPath is the native manager binary of in.
 func (h Home) managerPath(in Installed) string { return h.path("assets", in.ID, managerName) }
