@@ -50,6 +50,63 @@ func TestMediaCDNIPDefaultLoadAndValidate(t *testing.T) {
 	}
 }
 
+func TestCatalogProxyDefaultLoadValidateAndRedact(t *testing.T) {
+	t.Parallel()
+	cfg, err := Load(writeConfig(t, "catalog:\n  language: en-US\n"))
+	if err != nil || cfg.Catalog.Proxy != "" {
+		t.Fatalf("Load() config without catalog.proxy = %q, %v; want empty", cfg.Catalog.Proxy, err)
+	}
+	for _, valid := range []string{
+		"",
+		"socks5://127.0.0.1:40000",
+		"socks5h://warp:1080",
+		"http://127.0.0.1:8080",
+		"https://proxy.example.com:8443",
+		"socks5://[::1]:1080",
+		"socks5://alice:s3cr3t@127.0.0.1:1080",
+		"HTTP://proxy.local:3128",
+	} {
+		c := Default()
+		c.Catalog.Proxy = valid
+		if err := c.Validate(); err != nil {
+			t.Errorf("Validate() rejected valid catalog.proxy %q: %v", valid, err)
+		}
+	}
+	for _, bad := range []string{
+		"127.0.0.1:1080",
+		"ftp://127.0.0.1:1080",
+		"socks4://127.0.0.1:1080",
+		"socks5://",
+		"socks5://:1080",
+		"socks5://127.0.0.1:0",
+		"socks5://127.0.0.1:70000",
+		"socks5://127.0.0.1:1080/path",
+		"socks5://127.0.0.1:1080?x=1",
+		"socks5://127.0.0.1:1080#frag",
+		" socks5://127.0.0.1:1080",
+		"socks5://user:supersecret@127.0.0.1:1080/bad",
+	} {
+		c := Default()
+		c.Catalog.Proxy = bad
+		err := c.Validate()
+		if err == nil || !strings.Contains(err.Error(), "catalog.proxy") {
+			t.Errorf("Validate() with catalog.proxy=%q error = %v, want catalog.proxy error", bad, err)
+		}
+		if err != nil && strings.Contains(err.Error(), "supersecret") {
+			t.Errorf("Validate() leaked password in error: %v", err)
+		}
+	}
+	if got := RedactProxyURL("socks5://127.0.0.1:40000"); got != "socks5://127.0.0.1:40000" {
+		t.Errorf("RedactProxyURL(plain) = %q", got)
+	}
+	if got := RedactProxyURL("socks5://alice@127.0.0.1:1080"); got != "socks5://alice@127.0.0.1:1080" {
+		t.Errorf("RedactProxyURL(user only) = %q", got)
+	}
+	if got := RedactProxyURL("socks5://alice:s3cr3t@127.0.0.1:1080"); got != "socks5://alice:...@127.0.0.1:1080" {
+		t.Errorf("RedactProxyURL(user+pass) = %q", got)
+	}
+}
+
 func TestValidateBoundsResourceAmplifyingDownloadSettings(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

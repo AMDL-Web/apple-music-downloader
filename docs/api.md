@@ -991,7 +991,16 @@ media-user-token.
 ```bash
 curl http://localhost:18080/api/v1/config
 curl -X POST http://localhost:18080/api/v1/config/reload
+curl -X POST http://localhost:18080/api/v1/config/test-network \
+  -H 'Content-Type: application/json' \
+  -d '{"target":"catalog_proxy","value":"socks5://127.0.0.1:40000"}'
 ```
+
+`POST /api/v1/config/test-network` probes a candidate `catalog_proxy` URL (`HEAD` to
+`amp-api.music.apple.com`) or `media_cdn_ip` address (TCP + TLS handshake with
+`aod.itunes.apple.com` SNI) without saving it, answering `200` with
+`{succeeded, latency_ms, detail?, error?}` (or `422 invalid_config` when the candidate fails
+validation). An empty `value` tests the default direct/environment route or system DNS.
 
 `GET /api/v1/config` returns every key except the file-only `server.listen`,
 `database.path` and `tools.ffmpeg`, and has no side effects: runtime keys as they run,

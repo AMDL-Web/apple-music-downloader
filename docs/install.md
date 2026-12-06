@@ -383,6 +383,12 @@ amdl doctor
 It checks the server, its ffmpeg and its wrapper, and ffmpeg on this machine, and prints
 a hint for each failure.
 
+> **Cloud / VPS hosts**: if Apple's catalog API (`amp-api.music.apple.com`) returns `503`
+> or rate-limits your server's datacenter IP, route metadata requests through a local
+> Cloudflare WARP SOCKS5 proxy via `catalog.proxy` — see
+> [Catalog proxy (Cloudflare WARP)](deployment.md#catalog-proxy-cloudflare-warp) (Option 2
+> covers bare-metal Linux servers).
+
 ## Where files go
 
 | | macOS | Linux | Windows |

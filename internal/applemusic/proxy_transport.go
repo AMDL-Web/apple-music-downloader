@@ -1,0 +1,133 @@
+package applemusic
+
+import (
+	"context"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+
+	"amdl/internal/config"
+)
+
+type catalogProxyContextKey struct{}
+
+// CatalogOption configures optional runtime hooks on CatalogClient.
+type CatalogOption func(*catalogOptions)
+
+type catalogOptions struct {
+	proxyURL func() string
+}
+
+// WithProxy configures a dynamic reader for catalog.proxy called on every
+// catalog HTTP request. Returning an empty string falls back to the process
+// environment proxy variables (http.ProxyFromEnvironment); returning a
+// different URL evicts idle catalog connections before the request runs.
+func WithProxy(proxyURL func() string) CatalogOption {
+	return func(o *catalogOptions) {
+		o.proxyURL = proxyURL
+	}
+}
+
+// catalogTransport wraps an *http.Transport so catalog.proxy can change at
+// runtime without restarting the server or rebuilding CatalogClient.
+type catalogTransport struct {
+	transport *http.Transport
+	proxyURL  func() string
+
+	mu       sync.Mutex
+	inited   bool
+	lastRaw  string
+	parsed   *url.URL
+	parseErr error
+}
+
+func newCatalogTransport(base *http.Transport, proxyURL func() string) *catalogTransport {
+	ct := &catalogTransport{
+		transport: base,
+		proxyURL:  proxyURL,
+	}
+	base.Proxy = ct.proxyForRequest
+	return ct
+}
+
+func (ct *catalogTransport) CloseIdleConnections() {
+	if ct.transport != nil {
+		ct.transport.CloseIdleConnections()
+	}
+}
+
+func (ct *catalogTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	proxy, err := ct.syncProxy()
+	if err != nil {
+		return nil, err
+	}
+	if proxy != nil {
+		req = req.WithContext(context.WithValue(req.Context(), catalogProxyContextKey{}, proxy))
+	}
+	resp, err := ct.transport.RoundTrip(req)
+	if err != nil {
+		return nil, sanitizeProxyError(err, proxy)
+	}
+	return resp, nil
+}
+
+func (ct *catalogTransport) syncProxy() (*url.URL, error) {
+	var raw string
+	if ct.proxyURL != nil {
+		raw = ct.proxyURL()
+	}
+	ct.mu.Lock()
+	changed := ct.inited && raw != ct.lastRaw
+	if !ct.inited || raw != ct.lastRaw {
+		ct.parsed, ct.parseErr = config.ParseCatalogProxy(raw)
+		ct.lastRaw = raw
+		ct.inited = true
+	}
+	parsed, parseErr := ct.parsed, ct.parseErr
+	ct.mu.Unlock()
+	if changed {
+		ct.CloseIdleConnections()
+	}
+	return parsed, parseErr
+}
+
+func (ct *catalogTransport) proxyForRequest(req *http.Request) (*url.URL, error) {
+	if req != nil {
+		if proxy, ok := req.Context().Value(catalogProxyContextKey{}).(*url.URL); ok && proxy != nil {
+			return proxy, nil
+		}
+	}
+	return http.ProxyFromEnvironment(req)
+}
+
+type redactedProxyError struct {
+	msg   string
+	cause error
+}
+
+func (e redactedProxyError) Error() string { return e.msg }
+func (e redactedProxyError) Unwrap() error { return e.cause }
+
+// sanitizeProxyError strips an embedded proxy password if a transport error
+// echoed it, while keeping the underlying error chain intact for errors.Is/As.
+func sanitizeProxyError(err error, proxy *url.URL) error {
+	if err == nil || proxy == nil || proxy.User == nil {
+		return err
+	}
+	pass, ok := proxy.User.Password()
+	if !ok || pass == "" {
+		return err
+	}
+	msg := err.Error()
+	redacted := msg
+	for _, secret := range []string{pass, url.QueryEscape(pass), url.PathEscape(pass)} {
+		if secret != "" && strings.Contains(redacted, secret) {
+			redacted = strings.ReplaceAll(redacted, secret, "...")
+		}
+	}
+	if redacted == msg {
+		return err
+	}
+	return redactedProxyError{msg: redacted, cause: err}
+}

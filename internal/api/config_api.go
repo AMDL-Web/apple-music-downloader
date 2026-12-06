@@ -69,6 +69,11 @@ func (s *Server) writeConfigResponse(w http.ResponseWriter, cfg config.Config, r
 			wrapperView["token"] = hideSecret(cfg.Wrapper.Token)
 		}
 	}
+	if catalogView, ok := view["catalog"].(map[string]any); ok {
+		if _, ok := catalogView["proxy"]; ok {
+			catalogView["proxy"] = config.RedactProxyURL(cfg.Catalog.Proxy)
+		}
+	}
 	resp := map[string]any{
 		"config":          view,
 		"persisted":       s.cfg != nil && s.cfg.Persistent(),
@@ -117,6 +122,11 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 		// token; that leaves the saved one as it is.
 		if strings.HasPrefix(merged.Wrapper.Token, redactedTokenPrefix) {
 			merged.Wrapper.Token = current.Wrapper.Token
+		}
+		// Same for catalog.proxy when it contains an embedded password:
+		// writing back the redacted URL preserves the saved credentials.
+		if current.Catalog.Proxy != "" && merged.Catalog.Proxy == config.RedactProxyURL(current.Catalog.Proxy) {
+			merged.Catalog.Proxy = current.Catalog.Proxy
 		}
 		if locked := config.RuntimeLockedChanges(current, merged); len(locked) > 0 {
 			err := errors.New("fields can only be changed in the config file and require a restart: " + strings.Join(locked, ", "))

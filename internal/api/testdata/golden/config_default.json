@@ -10,6 +10,7 @@
       "language": "zh-Hans_CN",
       "max_parallel_requests": 16,
       "motion_artwork_enabled": true,
+      "proxy": "",
       "token_cache_ttl_hours": 12
     },
     "download": {

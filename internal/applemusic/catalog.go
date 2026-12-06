@@ -47,10 +47,20 @@ type CatalogClient struct {
 
 // NewCatalogClient builds the client. It does no I/O; run RunTokenRefresher for
 // the process lifetime.
-func NewCatalogClient(cfg config.CatalogConfig, logger *slog.Logger) *CatalogClient {
+func NewCatalogClient(cfg config.CatalogConfig, logger *slog.Logger, opts ...CatalogOption) *CatalogClient {
+	var options catalogOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&options)
+		}
+	}
+	if options.proxyURL == nil {
+		staticProxy := cfg.Proxy
+		options.proxyURL = func() string { return staticProxy }
+	}
 	c := &CatalogClient{
 		cfg:                cfg,
-		http:               newCatalogHTTPClient(cfg.MaxParallelRequests),
+		http:               newCatalogHTTPClient(cfg.MaxParallelRequests, options.proxyURL),
 		logger:             logger,
 		gate:               limits.NewRequestGate(cfg.MaxParallelRequests, config.CatalogRequestsPerSecond, config.CatalogRequestBurst),
 		retryDelay:         defaultRetryDelay,
@@ -62,7 +72,7 @@ func NewCatalogClient(cfg config.CatalogConfig, logger *slog.Logger) *CatalogCli
 	return c
 }
 
-func newCatalogHTTPClient(maxParallel int) *http.Client {
+func newCatalogHTTPClient(maxParallel int, proxyURL func() string) *http.Client {
 	if maxParallel <= 0 {
 		maxParallel = 1
 	}
@@ -72,7 +82,7 @@ func newCatalogHTTPClient(maxParallel int) *http.Client {
 	transport.IdleConnTimeout = 90 * time.Second
 	return &http.Client{
 		Timeout:       30 * time.Second,
-		Transport:     transport,
+		Transport:     newCatalogTransport(transport, proxyURL),
 		CheckRedirect: appleCheckRedirect,
 	}
 }

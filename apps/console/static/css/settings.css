@@ -729,6 +729,36 @@
   min-width: 0;
 }
 
+.probe-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  width: 100%;
+}
+
+.probe-row .field-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.probe-btn {
+  flex: none;
+}
+
+.probe-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+  margin-left: var(--s-2_5);
+  color: var(--role-text, var(--text-secondary));
+  vertical-align: baseline;
+}
+
+.probe-status .icon {
+  flex: none;
+  color: var(--role, var(--text-secondary));
+}
+
 .token-state {
   font-size: var(--fs-14);
   line-height: var(--lh-14);

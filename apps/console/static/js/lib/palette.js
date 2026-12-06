@@ -84,6 +84,7 @@ const KEY_WORDS = {
   'download.artist_separator': 'artist separator delimiter split multi artist',
   'download.progress_event_interval_ms': 'throttle',
   'download.media_cdn_ip': 'cdn ip edge dns aod host',
+  'catalog.proxy': 'proxy warp cloudflare socks5 socks5h http metadata catalog',
   'logging.level': 'verbose',
 };
 const fieldWords = (f) => `${TYPE_WORDS[f.type] || ''} ${KEY_WORDS[f.key] || ''}`;

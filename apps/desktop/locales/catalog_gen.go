@@ -5853,14 +5853,34 @@ func (msgs Messages) FieldMediaCDNIPLabel() string {
 	return Catalog.Format(msgs.locale, "fieldMediaCDNIPLabel", nil)
 }
 
-// FieldMediaCDNIPHelp says "Optional IPv4 or IPv6 edge address for Apple's media CDN; leave blank to use DNS."
+// FieldMediaCDNIPHelp says "Pin Apple media CDN edge IP. Blank uses DNS."
 // in the language the app shows.
 func FieldMediaCDNIPHelp() string { return In(i18n.Locale()).FieldMediaCDNIPHelp() }
 
-// FieldMediaCDNIPHelp says "Optional IPv4 or IPv6 edge address for Apple's media CDN; leave blank to use DNS."
+// FieldMediaCDNIPHelp says "Pin Apple media CDN edge IP. Blank uses DNS."
 // in the language of msgs.
 func (msgs Messages) FieldMediaCDNIPHelp() string {
 	return Catalog.Format(msgs.locale, "fieldMediaCDNIPHelp", nil)
+}
+
+// FieldCatalogProxyLabel says "Catalog proxy"
+// in the language the app shows.
+func FieldCatalogProxyLabel() string { return In(i18n.Locale()).FieldCatalogProxyLabel() }
+
+// FieldCatalogProxyLabel says "Catalog proxy"
+// in the language of msgs.
+func (msgs Messages) FieldCatalogProxyLabel() string {
+	return Catalog.Format(msgs.locale, "fieldCatalogProxyLabel", nil)
+}
+
+// FieldCatalogProxyHelp says "HTTP/SOCKS5 proxy for metadata only (e.g. WARP)."
+// in the language the app shows.
+func FieldCatalogProxyHelp() string { return In(i18n.Locale()).FieldCatalogProxyHelp() }
+
+// FieldCatalogProxyHelp says "HTTP/SOCKS5 proxy for metadata only (e.g. WARP)."
+// in the language of msgs.
+func (msgs Messages) FieldCatalogProxyHelp() string {
+	return Catalog.Format(msgs.locale, "fieldCatalogProxyHelp", nil)
 }
 
 // FieldOptFull says "Full"

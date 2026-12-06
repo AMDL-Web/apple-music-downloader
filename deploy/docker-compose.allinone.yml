@@ -59,3 +59,35 @@ services:
       - ./data/tmp:/app/data/tmp
       # Final music library output (for example /volume1/music/amdl on DSM).
       - ./data/downloads:/app/data/downloads
+
+  # Optional Cloudflare WARP SOCKS5/HTTP proxy sidecar for cloud/VPS hosts whose
+  # datacenter IPs receive 503 or rate limits from amp-api.music.apple.com.
+  # Start alongside the all-in-one backend with:
+  #   docker compose -f docker-compose.allinone.yml --profile warp up -d
+  # Wait ~15 s for `docker compose -f docker-compose.allinone.yml --profile warp ps`
+  # to show amdl-warp healthy, then set Settings > Jobs > Catalog proxy
+  # (catalog.proxy) to "socks5://warp:1080", click Test, and click Save.
+  # Port 1080 stays internal to the Compose network. Note: amdl itself remains
+  # unprivileged; only this optional warp sidecar needs NET_ADMIN and /dev/net/tun
+  # (on hosts without /dev/net/tun, point catalog.proxy at an external proxy).
+  # On a public VPS, change amdl's ports to "127.0.0.1:18080:18080" behind an
+  # authenticated reverse proxy or SSH tunnel. See docs/deployment.md.
+  warp:
+    image: caomingjun/warp:latest
+    container_name: amdl-warp
+    profiles: ["warp"]
+    restart: unless-stopped
+    device_cgroup_rules:
+      - "c 10:200 rwm"
+    environment:
+      WARP_SLEEP: "5"
+      # WARP_LICENSE_KEY: "" # optional WARP+ license key
+    cap_add:
+      - MKNOD
+      - AUDIT_WRITE
+      - NET_ADMIN
+    sysctls:
+      - net.ipv6.conf.all.disable_ipv6=0
+      - net.ipv4.conf.all.src_valid_mark=1
+    volumes:
+      - ./data/warp:/var/lib/cloudflare-warp

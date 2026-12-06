@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
 )
 
@@ -149,7 +150,40 @@ func (a *App) fieldRow(c *ui.Context, k *Tokens, f *configField) {
 						}
 					}
 				})
-				if help := f.Help(); help != "" {
+				help := f.Help()
+				var probe *store.NetworkProbe
+				if f.probeTarget != "" {
+					curVal := valueText(cf.Value(f.key))
+					if draft, edited := a.set.edit.text[f.key]; edited {
+						curVal = draft
+					}
+					if p, ok := cf.Probes[f.key]; ok && p.Done && p.Value == curVal {
+						probe = &p
+					}
+				}
+				switch {
+				case probe != nil:
+					ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+						if help != "" {
+							ui.Text(c, help).FontSize(11.5).TextColor(k.Faint).LineHeight(1.45).Shrink(0)
+						}
+						if probe.Succeeded {
+							msg := strconv.FormatInt(probe.LatencyMS, 10) + " ms"
+							if probe.Detail != "" {
+								msg += " · " + probe.Detail
+							}
+							ui.Row(c).Gap(4).AlignItems(ui.Center).Grow(1).MinWidth(0).Tooltip(msg).Children(func() {
+								ui.Icon(c, icCheck).FontSize(11.5).TextColor(k.OK).Shrink(0)
+								ui.Text(c, msg).FontSize(11.5).TextColor(k.OK).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+							})
+						} else {
+							ui.Row(c).Gap(4).AlignItems(ui.Center).Grow(1).MinWidth(0).Tooltip(probe.Err).Children(func() {
+								ui.Icon(c, icCross).FontSize(11.5).TextColor(k.Bad).Shrink(0)
+								ui.Text(c, probe.Err).FontSize(11.5).TextColor(k.Bad).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+							})
+						}
+					})
+				case help != "":
 					ui.Text(c, help).FontSize(11.5).TextColor(k.Faint).LineHeight(1.45)
 				}
 			})
@@ -243,7 +277,7 @@ func (a *App) textField(c *ui.Context, k *Tokens, f *configField, saved string, 
 			txt = valueText(v)
 		}
 	}
-	box, in := fieldBoxUnit(c, k, f.key, &txt, "", true, f.Unit())
+	box, in := fieldBoxUnit(c, k, f.key, &txt, f.placeholder, true, f.Unit())
 	in.Label(f.Label())
 	if width > 0 {
 		box.Grow(0).Width(width)
@@ -253,6 +287,7 @@ func (a *App) textField(c *ui.Context, k *Tokens, f *configField, saved string, 
 		e.text[f.key] = txt
 		delete(e.errs, f.key)
 		cf.ForgetRefusal(f.key)
+		cf.ClearProbe(f.key)
 	}
 	was := e.focus[f.key]
 	e.focus[f.key] = in.Focused()
@@ -377,6 +412,21 @@ func (a *App) pathField(c *ui.Context, k *Tokens, f *configField, saved string, 
 			a.Store.SetConfig(f.key, s)
 		})
 		draft, edited := e.text[f.key]
+		curVal := saved
+		if edited {
+			curVal = draft
+		}
+		if f.probeTarget != "" {
+			probe := cf.Probes[f.key]
+			testing := probe.Testing
+			verb := locales.ActionTest()
+			if testing {
+				verb = locales.ActionTesting()
+			}
+			if buttonOff(c, k, buttonPlain, verb, nil, off || testing).Height(32).Clicked() && !testing {
+				a.Store.TestNetwork(f.key, f.probeTarget, curVal)
+			}
+		}
 		if f.kind == fieldPath && a.Settings.Mode == mode.Standalone {
 			if buttonOff(c, k, buttonPlain, locales.ActionChooseEllipsis(), nil, off).Height(32).Clicked() {
 				start := saved

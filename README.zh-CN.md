@@ -111,7 +111,7 @@ downloads/
 | 文档 | 内容 |
 | --- | --- |
 | [docs/install.md](docs/install.md) | 桌面应用、二进制安装脚本、Homebrew / Scoop、内置 wrapper 与后台服务 |
-| [docs/deployment.md](docs/deployment.md) | Docker Compose、`wrapper-manager v2`、裸 `wrapper-lite`、目录挂载、`PUID`/`PGID` 与反向代理 |
+| [docs/deployment.md](docs/deployment.md) | Docker Compose、All-in-One 镜像、Cloudflare WARP 元数据代理（`catalog.proxy`）、`wrapper-manager v2`、目录挂载、`PUID`/`PGID` 与反向代理 |
 | [docs/configuration.md](docs/configuration.md) | `configs/config.yaml` 全配置项、热更新 / 重启生效 / 仅文件项与重载机制 |
 | [docs/cli.md](docs/cli.md) | `amdl` 命令行 JSON 契约、退出码、20 Hz TUI 与 39 工具 MCP 服务 |
 | [docs/api.md](docs/api.md) | `/api/v1` curl 示例、作业覆盖参数、错误码与 SSE 断线续传（[OpenAPI](internal/api/openapi.yaml)） |

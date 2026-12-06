@@ -41,6 +41,8 @@ func classOf(key string) keyClass {
 		"catalog.motion_artwork_enabled",
 		// Read from the live snapshot by each search and catalog request.
 		"catalog.default_storefront",
+		// Read from the live snapshot by every catalog HTTP request.
+		"catalog.proxy",
 		// Read from the live snapshot by every wrapper request.
 		"wrapper.token":
 		return classRuntime
