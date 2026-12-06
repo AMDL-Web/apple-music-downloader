@@ -375,6 +375,11 @@ func TestEnrichRunsCoverLyricsDownloadAndKeyPrefetchConcurrently(t *testing.T) {
 		} {
 			select {
 			case <-ch.c:
+				continue
+			default:
+			}
+			select {
+			case <-ch.c:
 			case <-ctx.Done():
 				return ctx.Err()
 			case <-timer.C:
@@ -383,6 +388,19 @@ func TestEnrichRunsCoverLyricsDownloadAndKeyPrefetchConcurrently(t *testing.T) {
 		}
 		return nil
 	}
+
+	// Wait for the three background peers (cover, lyrics, keyPrefetch) to
+	// observe the barrier before the download handler returns HTTP 500;
+	// otherwise trackRun.process's teardown (stopEnrich / keys.end) cancels
+	// their contexts and can win Go's select race against an already-closed
+	// barrier channel.
+	var peersPassed sync.WaitGroup
+	peersPassed.Add(3)
+	peersDone := make(chan struct{})
+	go func() {
+		peersPassed.Wait()
+		close(peersDone)
+	}()
 
 	var downloadErr atomic.Value
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -400,6 +418,14 @@ func TestEnrichRunsCoverLyricsDownloadAndKeyPrefetchConcurrently(t *testing.T) {
 			close(downloadStarted)
 			if err := allStarted(r.Context(), "download"); err != nil {
 				downloadErr.Store(err)
+			} else {
+				timer := time.NewTimer(barrierTimeout)
+				select {
+				case <-peersDone:
+				case <-r.Context().Done():
+				case <-timer.C:
+				}
+				timer.Stop()
 			}
 			// Return 500 to end the test right after the concurrency barrier
 			// without needing a real encrypted MP4 stream.
@@ -428,6 +454,12 @@ func TestEnrichRunsCoverLyricsDownloadAndKeyPrefetchConcurrently(t *testing.T) {
 	}
 
 	var coverOnce, lyricsOnce, keyOnce sync.Once
+	var coverDoneOnce, lyricsDoneOnce, keyDoneOnce sync.Once
+	t.Cleanup(func() {
+		coverDoneOnce.Do(peersPassed.Done)
+		lyricsDoneOnce.Do(peersPassed.Done)
+		keyDoneOnce.Do(peersPassed.Done)
+	})
 	var coverErr, lyricsErr, keyErr atomic.Value
 	d := newTestDownloader(&Downloader{
 		cfg: cfg,
@@ -435,6 +467,7 @@ func TestEnrichRunsCoverLyricsDownloadAndKeyPrefetchConcurrently(t *testing.T) {
 			song: song,
 			cover: func(ctx context.Context, _, _, _ string) ([]byte, error) {
 				coverOnce.Do(func() { close(coverStarted) })
+				defer coverDoneOnce.Do(peersPassed.Done)
 				if err := allStarted(ctx, "cover"); err != nil {
 					coverErr.Store(err)
 					return nil, err
@@ -445,6 +478,7 @@ func TestEnrichRunsCoverLyricsDownloadAndKeyPrefetchConcurrently(t *testing.T) {
 		wrapper: fakeDownloaderWrapper{
 			lyricsHook: func(ctx context.Context, _ wrapper.LyricsRequestOptions) (string, error) {
 				lyricsOnce.Do(func() { close(lyricsStarted) })
+				defer lyricsDoneOnce.Do(peersPassed.Done)
 				if err := allStarted(ctx, "lyrics"); err != nil {
 					lyricsErr.Store(err)
 					return "", err
@@ -454,6 +488,7 @@ func TestEnrichRunsCoverLyricsDownloadAndKeyPrefetchConcurrently(t *testing.T) {
 			keys: func(ctx context.Context, _ string, _ []string, needed bool) error {
 				if !needed {
 					keyOnce.Do(func() { close(keyPrefetchStarted) })
+					defer keyDoneOnce.Do(peersPassed.Done)
 					if err := allStarted(ctx, "keyPrefetch"); err != nil {
 						keyErr.Store(err)
 						return err
