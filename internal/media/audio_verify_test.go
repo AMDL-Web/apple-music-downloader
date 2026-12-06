@@ -3,7 +3,6 @@ package media
 import (
 	"bytes"
 	"context"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,7 +11,6 @@ import (
 
 	"amdl/internal/config"
 	"amdl/internal/wrapper"
-	ammp4 "github.com/AMDL-Web/amcore-go/mp4"
 	mp4ff "github.com/Eyevinn/mp4ff/mp4"
 )
 
@@ -270,16 +268,11 @@ func TestProgressiveMuxInlineVerifyAndPlausibilityForAACAndDolby(t *testing.T) {
 				t.Fatalf("Encode corrupt: %v", err)
 			}
 			badOut := filepath.Join(tmp, tc.name+"-corrupt.m4a")
-			res, err := d.mp4.produceToFlatAudioFile(context.Background(), badOut, true,
-				func(dst io.Writer, check func([][]byte) bool, onFlush func()) error {
-					return ammp4.DecryptStream(context.Background(), bytes.NewReader(corruptBuf.Bytes()), dst, identityKeySource, ammp4.StreamOptions{
-						Mode:    ammp4.OutputPassthrough,
-						Check:   check,
-						OnFlush: onFlush,
-					})
-				}, nil)
+			res, err := d.mp4.decryptToFlatAudioFile(context.Background(), bytes.NewReader(corruptBuf.Bytes()), badOut, identityKeySource, decryptToFlatOptions{
+				verifyInline: true,
+			})
 			if err != nil {
-				t.Fatalf("%s corrupt produceToFlatAudioFile failed unexpectedly: %v", tc.name, err)
+				t.Fatalf("%s corrupt decryptToFlatAudioFile failed unexpectedly: %v", tc.name, err)
 			}
 			if !res.check.verified || res.check.err == nil {
 				t.Fatalf("%s corrupt inline check = %+v, want verified with non-nil err", tc.name, res.check)

@@ -107,34 +107,28 @@ func selectContentKey(keys []widevine.Key) ([]byte, error) {
 	return nil, errors.New("Widevine license contained no content key")
 }
 
+func widevineKeySource(keys []widevine.Key) (ammp4.KeySource, error) {
+	contentKey, err := selectContentKey(keys)
+	if err != nil {
+		return nil, fmt.Errorf("decrypt AAC-LC MP4: %w", err)
+	}
+	dec, err := ammp4.NewCENCDecrypter(contentKey)
+	if err != nil {
+		return nil, fmt.Errorf("decrypt AAC-LC MP4: %w", err)
+	}
+	return func(_ int, _ bool) (ammp4.SampleDecrypter, error) { return dec, nil }, nil
+}
+
 // decryptWidevineMP4ToWriter streams CENC-encrypted fragmented MP4 from raw
 // through amcore-go/mp4 directly to dst one fragment at a time without
 // buffering the whole track in RAM.
 func decryptWidevineMP4ToWriter(ctx context.Context, raw io.Reader, keys []widevine.Key, dst io.Writer) error {
-	return decryptWidevineMP4Stream(ctx, raw, keys, dst, nil, nil)
-}
-
-func decryptWidevineMP4Stream(
-	ctx context.Context,
-	raw io.Reader,
-	keys []widevine.Key,
-	dst io.Writer,
-	check func([][]byte) bool,
-	onFlush func(),
-) error {
-	contentKey, err := selectContentKey(keys)
+	keyOf, err := widevineKeySource(keys)
 	if err != nil {
-		return fmt.Errorf("decrypt AAC-LC MP4: %w", err)
+		return err
 	}
-	dec, err := ammp4.NewCENCDecrypter(contentKey)
-	if err != nil {
-		return fmt.Errorf("decrypt AAC-LC MP4: %w", err)
-	}
-	keyOf := func(_ int, _ bool) (ammp4.SampleDecrypter, error) { return dec, nil }
 	if err := ammp4.DecryptStream(ctx, raw, dst, keyOf, ammp4.StreamOptions{
 		Mode:    ammp4.OutputPassthrough,
-		Check:   check,
-		OnFlush: onFlush,
 		Workers: config.MaxParallelDecrypts,
 	}); err != nil {
 		return fmt.Errorf("decrypt AAC-LC MP4: %w", err)
@@ -150,9 +144,19 @@ func (p *MP4Processor) decryptWidevineToFlatFile(
 	verifyInline bool,
 	afterInput func(),
 ) (progressiveMuxResult, error) {
-	return p.produceToFlatAudioFile(ctx, outPath, verifyInline, func(dst io.Writer, check func([][]byte) bool, onFlush func()) error {
-		return decryptWidevineMP4Stream(ctx, raw, keys, dst, check, onFlush)
-	}, afterInput)
+	keyOf, err := widevineKeySource(keys)
+	if err != nil {
+		return progressiveMuxResult{}, err
+	}
+	res, err := p.decryptToFlatAudioFile(ctx, raw, outPath, keyOf, decryptToFlatOptions{
+		verifyInline: verifyInline,
+		workers:      config.MaxParallelDecrypts,
+		afterInput:   afterInput,
+	})
+	if err != nil {
+		return progressiveMuxResult{}, fmt.Errorf("decrypt AAC-LC MP4: %w", err)
+	}
+	return res, nil
 }
 
 // aacLCBandwidth is the bitrate of every AAC-LC WebPlayback asset, whose media

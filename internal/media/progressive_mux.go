@@ -46,25 +46,8 @@ const (
 	progressiveMuxFFmpeg
 )
 
-type progressiveBoxState int
-
-const (
-	boxStateHeader progressiveBoxState = iota
-	boxStateBuffer
-	boxStateMdat
-)
-
-type fragSampleSpec struct {
-	absOff int64 // relative to incoming stream start, or -1 for mdat payload byte 0
-	relOff uint64
-	size   uint32
-	dur    uint32
-	cts    int32
-}
-
 const (
 	progressiveMuxWriteBufSize = 256 << 10
-	maxBufferedMetaBox         = 16 << 20
 	// sbgpFragmentIndexBase is the ISO/IEC 14496-12 section 8.9.4 base offset
 	// for group_description_index values referencing a fragment-local sgpd box
 	// (0x10001 = entry 1 in traf/sgpd).
@@ -91,97 +74,12 @@ func releaseMuxBufWriter(bw *bufio.Writer) {
 
 var alacBatchPlausible = ammp4.PlausibleSamples(ammp4.PlausibleALAC)
 
-// produceToFlatAudioFile streams a decrypted fragmented-MP4 producer into a
-// progressive M4A at outPath without spawning ffmpeg when the init segment is
-// a standard single-track audio stream (alac, mp4a, ec-3, or ac-3). If the
-// init segment contains a layout outside that fast path (unsupported codec,
-// multiple tracks, complex edit lists, or unsupported sample groups), it falls
-// back transparently to ffmpeg without seeking the input.
-//
-// When verifyInline is true on the pure-Go path, every sample is checked inline
-// while hot in CPU cache: ALAC packets are entropy-verified and any packet
-// missing its trailing TYPE_END (0b111) element is patched in place before
-// hitting disk; AC-3 and E-AC-3 packets are verified with syncword, frame
-// tiling, and ETSI TS 102 366 CRC-16; AAC (mp4a) packets are checked for valid
-// ISO/IEC 14496-3 raw_data_block syntactic headers.
-func (p *MP4Processor) produceToFlatAudioFile(
-	ctx context.Context,
-	outPath string,
-	verifyInline bool,
-	produce func(dst io.Writer, check func([][]byte) bool, onFlush func()) error,
-	afterInput func(),
-) (progressiveMuxResult, error) {
-	return p.produceToFlatAudioFileOpts(ctx, outPath, verifyInline, false, produce, afterInput)
-}
-
-func (p *MP4Processor) produceToFlatAudioFileOpts(
-	ctx context.Context,
-	outPath string,
-	verifyInline bool,
-	forceCo64 bool,
-	produce func(dst io.Writer, check func([][]byte) bool, onFlush func()) error,
-	afterInput func(),
-) (progressiveMuxResult, error) {
-	if produce == nil {
-		return progressiveMuxResult{}, errors.New("nil streamed flatten producer")
-	}
-	sink := &progressiveMuxSink{
-		ctx:          ctx,
-		ffmpegPath:   p.cfg.Tools.FFmpeg,
-		outPath:      outPath,
-		verifyInline: verifyInline,
-		forceCo64:    forceCo64,
-		state:        boxStateHeader,
-	}
-	defer sink.abort()
-
-	check := func(samples [][]byte) bool {
-		if sink.mode != progressiveMuxPureGo {
-			return true
-		}
-		switch sink.codec {
-		case "alac":
-			return alacBatchPlausible(samples)
-		case "ec-3", "ac-3":
-			return dolbyBatchPlausible(samples)
-		case "mp4a":
-			if sink.aacIsAAC {
-				return ammp4.PlausibleSamples(func(sample []byte) bool {
-					return verifyAACPacket(sample, sink.aacChannelConfig) == nil
-				})(samples)
-			}
-			return true
-		default:
-			return true
-		}
-	}
-	// Passing a non-nil OnFlush makes ammp4.DecryptStream flush the init
-	// segment into sink before decrypting fragment 1, so sink.mode and
-	// sink.codec reflect the actual container codec before check runs.
-	produceErr := produce(sink, check, func() {})
-	if sink.mode == progressiveMuxFFmpeg {
-		return progressiveMuxResult{usedPureGo: false, codec: sink.codec}, sink.finishFFmpeg(produceErr, afterInput)
-	}
-	if produceErr != nil {
-		return progressiveMuxResult{}, produceErr
-	}
-	if afterInput != nil {
-		afterInput()
-	}
-	res, err := sink.finalizePureGo()
-	if err != nil {
-		return progressiveMuxResult{}, err
-	}
-	return res, nil
-}
-
 type progressiveInitInfo struct {
 	codec            string
 	alacParams       ammp4.ALACParams
 	alacSampleRate   uint32
 	aacIsAAC         bool
 	aacChannelConfig byte
-	trex             *mp4ff.TrexBox
 	initSgpds        []*mp4ff.SgpdBox
 }
 
@@ -343,42 +241,15 @@ type progressiveMuxSink struct {
 	verifyInline bool
 	forceCo64    bool
 
-	mode           progressiveMuxMode
-	fallbackReason string
+	mode progressiveMuxMode
 
-	// Incremental top-level MP4 box parser state.
-	state            progressiveBoxState
-	inOffset         uint64
-	hdrBuf           [16]byte
-	hdrPos           int
-	hdrNeed          int
-	boxStart         uint64
-	boxHdrLen        uint64
-	boxSize          uint64
-	boxType          string
-	boxRem           uint64
-	boxBuf           []byte
-	initRaw          []byte
-	initFtyp         *mp4ff.FtypBox
 	initMoov         *mp4ff.MoovBox
 	codec            string
-	trex             *mp4ff.TrexBox
 	alacParams       ammp4.ALACParams
 	alacSampleRate   uint32
 	aacIsAAC         bool
 	aacChannelConfig byte
 	initSgpds        []*mp4ff.SgpdBox
-	hasInitMoov      bool
-
-	// Pending moof state for the immediately following mdat box.
-	moofOffset   uint64
-	pendingFrags []fragSampleSpec
-	haveMoof     bool
-
-	// Active mdat sample-streaming state.
-	mdatPos      uint64
-	sampleCursor int
-	sampleBuf    []byte
 
 	// Pure-Go progressive M4A output state.
 	outFile          *os.File
@@ -405,6 +276,7 @@ type progressiveMuxSink struct {
 	repairedPackets   int
 	packetErrSample   int
 	packetErr         error
+	verifyResults     []fragmentVerifyResult
 
 	// Lazy ffmpeg fallback state.
 	cmd    *exec.Cmd
@@ -413,193 +285,24 @@ type progressiveMuxSink struct {
 	closed bool
 }
 
-func (s *progressiveMuxSink) Write(p []byte) (int, error) {
-	if s.mode == progressiveMuxFFmpeg {
-		return s.stdin.Write(p)
+func (s *progressiveMuxSink) plausibilityCheck(samples [][]byte) bool {
+	if s.mode != progressiveMuxPureGo {
+		return true
 	}
-	total := len(p)
-	for len(p) > 0 {
-		if s.mode == progressiveMuxFFmpeg {
-			n, err := s.stdin.Write(p)
-			return total - len(p) + n, err
+	switch s.codec {
+	case "alac":
+		return alacBatchPlausible(samples)
+	case "ec-3", "ac-3":
+		return dolbyBatchPlausible(samples)
+	case "mp4a":
+		if s.aacIsAAC {
+			return ammp4.PlausibleSamples(func(sample []byte) bool {
+				return verifyAACPacket(sample, s.aacChannelConfig) == nil
+			})(samples)
 		}
-		switch s.state {
-		case boxStateHeader:
-			if s.hdrNeed == 0 {
-				s.hdrNeed = 8
-			}
-			take := min(len(p), s.hdrNeed-s.hdrPos)
-			copy(s.hdrBuf[s.hdrPos:], p[:take])
-			s.hdrPos += take
-			p = p[take:]
-			if s.hdrPos < s.hdrNeed {
-				continue
-			}
-			rawSize := binary.BigEndian.Uint32(s.hdrBuf[0:4])
-			if rawSize == 1 && s.hdrNeed == 8 {
-				s.hdrNeed = 16
-				continue
-			}
-			s.boxStart = s.inOffset
-			s.boxType = string(s.hdrBuf[4:8])
-			s.boxHdrLen = uint64(s.hdrNeed)
-			switch rawSize {
-			case 0:
-				// Size-0 (extends-to-EOF) boxes are not emitted by DecryptStream;
-				// fall back to ffmpeg if encountered during init.
-				if s.mode == progressiveMuxInit {
-					if err := s.startFFmpegFallback("extends-to-EOF box in init", s.hdrBuf[:s.hdrPos]); err != nil {
-						return total - len(p), err
-					}
-					continue
-				}
-				return total - len(p), fmt.Errorf("progressive mux: unsupported extends-to-EOF %s box", s.boxType)
-			case 1:
-				s.boxSize = binary.BigEndian.Uint64(s.hdrBuf[8:16])
-			default:
-				s.boxSize = uint64(rawSize)
-			}
-			if s.boxSize < s.boxHdrLen {
-				return total - len(p), fmt.Errorf("progressive mux: invalid box %s size %d", s.boxType, s.boxSize)
-			}
-			payload := s.boxSize - s.boxHdrLen
-			s.inOffset += s.boxSize
-			s.boxRem = payload
-			hdrBytes := s.hdrBuf[:s.hdrPos]
-			s.hdrPos = 0
-			s.hdrNeed = 0
-
-			if s.mode == progressiveMuxPureGo && s.boxType == "mdat" {
-				if err := s.beginMdat(payload); err != nil {
-					return total - len(p), err
-				}
-				if payload == 0 {
-					if err := s.endMdat(); err != nil {
-						return total - len(p), err
-					}
-					s.state = boxStateHeader
-				} else {
-					s.state = boxStateMdat
-				}
-				continue
-			}
-
-			if s.boxSize > maxBufferedMetaBox {
-				if s.mode == progressiveMuxInit {
-					if err := s.startFFmpegFallback("oversized metadata box in init", hdrBytes); err != nil {
-						return total - len(p), err
-					}
-					continue
-				}
-				return total - len(p), fmt.Errorf("progressive mux: metadata box %s too large (%d bytes)", s.boxType, s.boxSize)
-			}
-			s.boxBuf = append(s.boxBuf[:0], hdrBytes...)
-			if payload == 0 {
-				if err := s.handleMetaBox(); err != nil {
-					return total - len(p), err
-				}
-				s.state = boxStateHeader
-			} else {
-				s.state = boxStateBuffer
-			}
-
-		case boxStateBuffer:
-			take := uint64(len(p))
-			if take > s.boxRem {
-				take = s.boxRem
-			}
-			s.boxBuf = append(s.boxBuf, p[:take]...)
-			p = p[take:]
-			s.boxRem -= take
-			if s.boxRem == 0 {
-				if err := s.handleMetaBox(); err != nil {
-					return total - len(p), err
-				}
-				s.state = boxStateHeader
-			}
-
-		case boxStateMdat:
-			take := uint64(len(p))
-			if take > s.boxRem {
-				take = s.boxRem
-			}
-			if err := s.consumeMdat(p[:take]); err != nil {
-				return total - len(p), err
-			}
-			p = p[take:]
-			s.boxRem -= take
-			if s.boxRem == 0 {
-				if err := s.endMdat(); err != nil {
-					return total - len(p), err
-				}
-				s.state = boxStateHeader
-			}
-		}
-	}
-	return total, nil
-}
-
-func (s *progressiveMuxSink) handleMetaBox() error {
-	if s.mode == progressiveMuxInit {
-		s.initRaw = append(s.initRaw, s.boxBuf...)
-		switch s.boxType {
-		case "ftyp":
-			box, err := mp4ff.DecodeBox(s.boxStart, bytes.NewReader(s.boxBuf))
-			if err != nil {
-				return s.startFFmpegFallback("decode ftyp failed", nil)
-			}
-			if ftyp, ok := box.(*mp4ff.FtypBox); ok {
-				s.initFtyp = ftyp
-			}
-		case "moov":
-			box, err := mp4ff.DecodeBox(s.boxStart, bytes.NewReader(s.boxBuf))
-			if err != nil {
-				return s.startFFmpegFallback("decode moov failed", nil)
-			}
-			moov, ok := box.(*mp4ff.MoovBox)
-			if !ok {
-				return s.startFFmpegFallback("unexpected moov box type", nil)
-			}
-			s.initMoov = moov
-			s.hasInitMoov = true
-			info, reason, eligible := inspectProgressiveAudioInit(s.initFtyp, moov)
-			if !eligible {
-				return s.startFFmpegFallback(reason, nil)
-			}
-			s.codec = info.codec
-			s.alacParams = info.alacParams
-			s.alacSampleRate = info.alacSampleRate
-			s.aacIsAAC = info.aacIsAAC
-			s.aacChannelConfig = info.aacChannelConfig
-			s.trex = info.trex
-			s.initSgpds = info.initSgpds
-			return s.beginPureGoOutput()
-		case "free", "skip", "wide":
-			// Optional padding box before moov; keep buffered in initRaw.
-		default:
-			// Unexpected box before moov: hand off to ffmpeg.
-			return s.startFFmpegFallback("unexpected box "+s.boxType+" before moov", nil)
-		}
-		return nil
-	}
-
-	// Pure-Go fragment phase.
-	switch s.boxType {
-	case "moof":
-		box, err := mp4ff.DecodeBox(s.boxStart, bytes.NewReader(s.boxBuf))
-		if err != nil {
-			return fmt.Errorf("progressive mux: decode moof: %w", err)
-		}
-		moof, ok := box.(*mp4ff.MoofBox)
-		if !ok {
-			return fmt.Errorf("progressive mux: expected moof, got %T", box)
-		}
-		return s.handleMoof(moof)
-	case "emsg", "prft", "free", "skip", "sidx", "styp", "mfra":
-		// Non-sample fragment metadata boxes are not carried into progressive M4A.
-		return nil
+		return true
 	default:
-		return nil
+		return true
 	}
 }
 
@@ -721,17 +424,6 @@ func inspectProgressiveAudioInit(ftyp *mp4ff.FtypBox, moov *mp4ff.MoovBox) (prog
 		return progressiveInitInfo{}, "unsupported audio sample entry " + info.codec, false
 	}
 
-	if moov.Mvex != nil {
-		for _, t := range moov.Mvex.Trexs {
-			if t.TrackID == trak.Tkhd.TrackID {
-				info.trex = t
-				break
-			}
-		}
-		if info.trex == nil && len(moov.Mvex.Trexs) > 0 {
-			info.trex = moov.Mvex.Trexs[0]
-		}
-	}
 	return info, "", true
 }
 
@@ -887,7 +579,7 @@ func (s *progressiveMuxSink) beginPureGoOutput() error {
 		for _, sgpd := range s.initSgpds {
 			st, err := newSampleGroupStateFromInit(sgpd)
 			if err != nil {
-				return s.startFFmpegFallback("init sgpd encode failed: "+err.Error(), nil)
+				return s.startFFmpegFallback("init sgpd encode failed: " + err.Error())
 			}
 			s.sampleGroups[st.groupingType] = st
 			s.sampleGroupOrder = append(s.sampleGroupOrder, st)
@@ -924,54 +616,7 @@ func (s *progressiveMuxSink) beginPureGoOutput() error {
 	s.outBuf = bw
 	s.outFtypSize = ftyp.Size()
 	s.outMdatDataPos = s.outFtypSize + 16
-	s.initRaw = nil
 	s.mode = progressiveMuxPureGo
-	return nil
-}
-
-func (s *progressiveMuxSink) handleMoof(moof *mp4ff.MoofBox) error {
-	if len(moof.Trafs) != 1 || moof.Trafs[0].Tfhd == nil {
-		return fmt.Errorf("progressive mux: unsupported moof track fragment count %d", len(moof.Trafs))
-	}
-	traf := moof.Trafs[0]
-	tfhd := traf.Tfhd
-	baseOff := int64(s.boxStart)
-	if tfhd.HasBaseDataOffset() {
-		baseOff = int64(tfhd.BaseDataOffset)
-	}
-
-	s.pendingFrags = s.pendingFrags[:0]
-	var curAbs int64 = -1
-	for i, trun := range traf.Truns {
-		trun.AddSampleDefaultValues(tfhd, s.trex)
-		if trun.HasDataOffset() {
-			curAbs = baseOff + int64(trun.DataOffset)
-		} else if i == 0 {
-			if tfhd.HasBaseDataOffset() {
-				curAbs = baseOff
-			} else {
-				curAbs = -1 // mdat payload byte 0
-			}
-		}
-		for _, smp := range trun.GetSamples() {
-			s.pendingFrags = append(s.pendingFrags, fragSampleSpec{
-				absOff: curAbs,
-				size:   smp.Size,
-				dur:    smp.Dur,
-				cts:    smp.CompositionTimeOffset,
-			})
-			if curAbs >= 0 {
-				curAbs += int64(smp.Size)
-			}
-		}
-	}
-
-	if err := s.collectFragmentSampleGroups(traf, uint64(len(s.sampleSizes)), uint64(len(s.pendingFrags))); err != nil {
-		return err
-	}
-
-	s.moofOffset = s.boxStart
-	s.haveMoof = true
 	return nil
 }
 
@@ -1100,182 +745,6 @@ func (s *progressiveMuxSink) collectFragmentSampleGroups(traf *mp4ff.TrafBox, pr
 	return nil
 }
 
-func (s *progressiveMuxSink) beginMdat(payloadLen uint64) error {
-	if !s.haveMoof {
-		return errors.New("progressive mux: mdat without preceding moof")
-	}
-	mdatDataStart := s.boxStart + s.boxHdrLen
-	var prevEnd uint64
-	for i := range s.pendingFrags {
-		sp := &s.pendingFrags[i]
-		if sp.absOff < 0 {
-			sp.relOff = prevEnd
-		} else {
-			if uint64(sp.absOff) < mdatDataStart {
-				return fmt.Errorf("progressive mux: sample %d offset %d precedes mdat payload %d", i, sp.absOff, mdatDataStart)
-			}
-			sp.relOff = uint64(sp.absOff) - mdatDataStart
-		}
-		if sp.relOff < prevEnd {
-			return fmt.Errorf("progressive mux: overlapping or out-of-order sample %d in mdat", i)
-		}
-		end := sp.relOff + uint64(sp.size)
-		if end > payloadLen {
-			return fmt.Errorf("progressive mux: sample %d end %d exceeds mdat payload %d", i, end, payloadLen)
-		}
-		prevEnd = end
-	}
-	if len(s.pendingFrags) > 0 {
-		s.chunkOffsets = append(s.chunkOffsets, s.outMdatDataPos+s.outMdatWritten)
-		s.chunkSampleCnts = append(s.chunkSampleCnts, uint32(len(s.pendingFrags)))
-	}
-	s.mdatPos = 0
-	s.sampleCursor = 0
-	s.sampleBuf = s.sampleBuf[:0]
-	return nil
-}
-
-func (s *progressiveMuxSink) consumeMdat(p []byte) error {
-	for len(p) > 0 {
-		if s.sampleCursor >= len(s.pendingFrags) {
-			s.mdatPos += uint64(len(p))
-			return nil
-		}
-		sp := s.pendingFrags[s.sampleCursor]
-		// Skip any padding before this sample.
-		if s.mdatPos < sp.relOff {
-			skip := sp.relOff - s.mdatPos
-			if uint64(len(p)) < skip {
-				s.mdatPos += uint64(len(p))
-				return nil
-			}
-			p = p[skip:]
-			s.mdatPos += skip
-			if len(p) == 0 {
-				return nil
-			}
-		}
-		want := int(sp.size)
-		if want == 0 {
-			if err := s.emitSample(nil, sp.dur, sp.cts); err != nil {
-				return err
-			}
-			s.sampleCursor++
-			continue
-		}
-		need := want - len(s.sampleBuf)
-		if cap(s.sampleBuf) < want {
-			next := make([]byte, len(s.sampleBuf), want)
-			copy(next, s.sampleBuf)
-			s.sampleBuf = next
-		}
-		take := min(len(p), need)
-		s.sampleBuf = append(s.sampleBuf, p[:take]...)
-		p = p[take:]
-		s.mdatPos += uint64(take)
-		if len(s.sampleBuf) == want {
-			if err := s.emitSample(s.sampleBuf, sp.dur, sp.cts); err != nil {
-				return err
-			}
-			s.sampleBuf = s.sampleBuf[:0]
-			s.sampleCursor++
-		}
-	}
-	return nil
-}
-
-func (s *progressiveMuxSink) endMdat() error {
-	for s.sampleCursor < len(s.pendingFrags) && s.pendingFrags[s.sampleCursor].size == 0 {
-		sp := s.pendingFrags[s.sampleCursor]
-		if err := s.emitSample(nil, sp.dur, sp.cts); err != nil {
-			return err
-		}
-		s.sampleCursor++
-	}
-	if s.sampleCursor != len(s.pendingFrags) || len(s.sampleBuf) != 0 {
-		return fmt.Errorf("progressive mux: truncated mdat (consumed %d/%d samples)", s.sampleCursor, len(s.pendingFrags))
-	}
-	s.haveMoof = false
-	s.pendingFrags = s.pendingFrags[:0]
-	return nil
-}
-
-func (s *progressiveMuxSink) emitSample(pkt []byte, dur uint32, cts int32) error {
-	sampleNum := len(s.sampleSizes) + 1
-	if sampleNum&63 == 0 && s.ctx != nil {
-		if err := s.ctx.Err(); err != nil {
-			return err
-		}
-	}
-	if s.verifyInline {
-		switch s.codec {
-		case "alac":
-			s.checkAndRepairALACPacket(pkt, sampleNum)
-		case "ec-3", "ac-3":
-			if s.packetErr == nil {
-				if err := verifyDolbyPacket(s.codec, pkt); err != nil {
-					s.packetErrSample = sampleNum
-					s.packetErr = err
-				}
-			}
-		case "mp4a":
-			if s.aacIsAAC && s.packetErr == nil {
-				if err := verifyAACPacket(pkt, s.aacChannelConfig); err != nil {
-					s.packetErrSample = sampleNum
-					s.packetErr = err
-				}
-			}
-		}
-	}
-	if len(pkt) > 0 {
-		if _, err := s.outBuf.Write(pkt); err != nil {
-			return fmt.Errorf("progressive mux: write sample %d: %w", sampleNum, err)
-		}
-	}
-	s.outMdatWritten += uint64(len(pkt))
-	s.sampleSizes = append(s.sampleSizes, uint32(len(pkt)))
-	if n := len(s.sttsDeltas); n > 0 && s.sttsDeltas[n-1] == dur {
-		s.sttsCounts[n-1]++
-	} else {
-		s.sttsCounts = append(s.sttsCounts, 1)
-		s.sttsDeltas = append(s.sttsDeltas, dur)
-	}
-	if cts != 0 {
-		s.hasCtts = true
-	}
-	if n := len(s.cttsOffsets); n > 0 && s.cttsOffsets[n-1] == cts {
-		s.cttsCounts[n-1]++
-	} else {
-		s.cttsCounts = append(s.cttsCounts, 1)
-		s.cttsOffsets = append(s.cttsOffsets, cts)
-	}
-	s.totalDuration += uint64(dur)
-	return nil
-}
-
-func (s *progressiveMuxSink) checkAndRepairALACPacket(pkt []byte, sampleNum int) {
-	bodyEnd := ammp4.FindALACBodyEndBit(pkt, s.alacParams)
-	if bodyEnd < 0 {
-		if s.parseErrSample == 0 {
-			s.parseErrSample = sampleNum
-		}
-		return
-	}
-	totalBits := len(pkt) * 8
-	if bodyEnd < totalBits && !ammp4.HasALACEndTag(pkt, bodyEnd) {
-		if patchALACPacketTerminator(pkt, bodyEnd) {
-			s.repairedPackets++
-		}
-	}
-	if ammp4.HasALACEndTag(pkt, bodyEnd) && totalBits-(bodyEnd+3) <= 8 {
-		return
-	}
-	if s.unterminated == 0 {
-		s.firstUnterminated = sampleNum
-	}
-	s.unterminated++
-}
-
 // patchALACPacketTerminator writes the 3-bit TYPE_END (0b111) element at
 // bodyEndBit and clears every trailing pad bit in pkt, matching
 // amcore-go/mp4.RepairALACTerminators.
@@ -1301,9 +770,6 @@ func patchALACPacketTerminator(pkt []byte, bodyEndBit int) bool {
 func (s *progressiveMuxSink) finalizePureGo() (progressiveMuxResult, error) {
 	if s.mode != progressiveMuxPureGo || s.outFile == nil {
 		return progressiveMuxResult{}, errors.New("progressive mux: stream ended before init moov")
-	}
-	if s.state != boxStateHeader || s.hdrPos != 0 || s.haveMoof {
-		return progressiveMuxResult{}, errors.New("progressive mux: stream ended mid-box or without mdat")
 	}
 	if len(s.sampleSizes) == 0 {
 		return progressiveMuxResult{}, errors.New("progressive mux: no samples written")
@@ -1657,8 +1123,7 @@ func mulDivRound(val, num, den uint64) uint64 {
 	return q
 }
 
-func (s *progressiveMuxSink) startFFmpegFallback(reason string, extra []byte) error {
-	s.fallbackReason = reason
+func (s *progressiveMuxSink) startFFmpegFallback(reason string) error {
 	cmd := exec.CommandContext(s.ctx, s.ffmpegPath,
 		"-y", "-threads", "1", "-f", "mp4", "-i", "pipe:0",
 		"-fflags", "+bitexact", "-map_metadata", "0",
@@ -1679,18 +1144,6 @@ func (s *progressiveMuxSink) startFFmpegFallback(reason string, extra []byte) er
 	s.cmd = cmd
 	s.stdin = stdin
 	s.mode = progressiveMuxFFmpeg
-
-	if len(s.initRaw) > 0 {
-		if _, err := s.stdin.Write(s.initRaw); err != nil {
-			return err
-		}
-		s.initRaw = nil
-	}
-	if len(extra) > 0 {
-		if _, err := s.stdin.Write(extra); err != nil {
-			return err
-		}
-	}
 	return nil
 }
 
