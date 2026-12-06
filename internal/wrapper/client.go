@@ -1,4 +1,4 @@
-// Package wrapper adapts github.com/AMDL-Web/amcore-go's in-process native
+// Package wrapper adapts github.com/SyngUp/amcore-hiro-go's in-process native
 // Apple Music engine (*amcore.Manager) to amdl's account, token, playback,
 // decryption, and /api/v1/wrapper/* contracts.
 package wrapper
@@ -14,8 +14,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/AMDL-Web/amcore-go"
-	"github.com/AMDL-Web/amcore-go/ampapi"
+	"github.com/SyngUp/amcore-hiro-go"
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 )
 
 var (

@@ -10,7 +10,7 @@ import (
 	"amdl/internal/config"
 	"amdl/internal/wrapper"
 
-	"github.com/AMDL-Web/amcore-go/widevine"
+	"github.com/SyngUp/amcore-hiro-go/widevine"
 )
 
 // simulatedMedia is the simulate-mode backend. Catalog metadata and enhanced

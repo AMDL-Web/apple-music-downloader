@@ -16,9 +16,9 @@ import (
 	"amdl/internal/jobs"
 	"amdl/internal/limits"
 
-	amhls "github.com/AMDL-Web/amcore-go/hls"
-	ammp4 "github.com/AMDL-Web/amcore-go/mp4"
-	"github.com/AMDL-Web/amcore-go/widevine"
+	amhls "github.com/SyngUp/amcore-hiro-go/hls"
+	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
+	"github.com/SyngUp/amcore-hiro-go/widevine"
 )
 
 type aacLCMedia struct {

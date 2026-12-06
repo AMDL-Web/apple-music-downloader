@@ -18,7 +18,7 @@ import (
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/domain"
-	"github.com/AMDL-Web/amcore-go/widevine"
+	"github.com/SyngUp/amcore-hiro-go/widevine"
 	"github.com/Eyevinn/mp4ff/mp4"
 )
 

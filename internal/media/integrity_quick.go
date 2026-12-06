@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 
-	ammp4 "github.com/AMDL-Web/amcore-go/mp4"
+	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
 
 // checkIntegrityQuick is download.integrity_mode quick: instead of decoding the

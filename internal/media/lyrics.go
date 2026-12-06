@@ -11,7 +11,7 @@ import (
 	"amdl/internal/config"
 	"amdl/internal/domain"
 	"amdl/internal/wrapper"
-	amlyrics "github.com/AMDL-Web/amcore-go/lyrics"
+	amlyrics "github.com/SyngUp/amcore-hiro-go/lyrics"
 )
 
 // trackLyrics is one track's lyrics in the forms its outputs take: lrc for

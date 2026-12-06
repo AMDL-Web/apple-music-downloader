@@ -17,7 +17,7 @@ import (
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/domain"
-	ammp4 "github.com/AMDL-Web/amcore-go/mp4"
+	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
 
 // quickTestALAC writes a 24-bit stereo ALAC file of 12 seconds, long enough

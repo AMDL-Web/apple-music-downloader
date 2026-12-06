@@ -8,7 +8,7 @@ import (
 	"io"
 	"os"
 
-	ammp4 "github.com/AMDL-Web/amcore-go/mp4"
+	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 	mp4ff "github.com/Eyevinn/mp4ff/mp4"
 )
 

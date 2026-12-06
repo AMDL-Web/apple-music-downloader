@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	ammp4 "github.com/AMDL-Web/amcore-go/mp4"
+	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 	"github.com/Eyevinn/mp4ff/mp4"
 )
 

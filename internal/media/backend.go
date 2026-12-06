@@ -15,8 +15,8 @@ import (
 	"amdl/internal/logging"
 	"amdl/internal/wrapper"
 
-	ammp4 "github.com/AMDL-Web/amcore-go/mp4"
-	"github.com/AMDL-Web/amcore-go/widevine"
+	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
+	"github.com/SyngUp/amcore-hiro-go/widevine"
 	"github.com/zhaarey/go-mp4tag"
 )
 

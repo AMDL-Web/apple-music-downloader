@@ -7,7 +7,7 @@ package motion
 import (
 	"net/url"
 
-	amhls "github.com/AMDL-Web/amcore-go/hls"
+	amhls "github.com/SyngUp/amcore-hiro-go/hls"
 )
 
 // Variant is one video rendition of a master playlist.

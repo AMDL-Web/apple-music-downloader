@@ -14,7 +14,7 @@ import (
 	"amdl/internal/jobs"
 	"amdl/internal/limits"
 	"amdl/internal/logging"
-	"github.com/AMDL-Web/amcore-go/ampapi"
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 )
 
 // selectedDownloadMedia is one enhanced codec's chosen stream and, after the

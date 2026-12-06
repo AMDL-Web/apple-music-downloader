@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AMDL-Web/amcore-go/ampapi"
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 )
 
 var (
