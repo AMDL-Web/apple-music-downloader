@@ -161,29 +161,30 @@ func (a *App) fieldRow(c *ui.Context, k *Tokens, f *configField) {
 						probe = &p
 					}
 				}
-				if help != "" || probe != nil {
+				switch {
+				case probe != nil:
 					ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 						if help != "" {
 							ui.Text(c, help).FontSize(11.5).TextColor(k.Faint).LineHeight(1.45).Shrink(0)
 						}
-						if probe != nil {
-							if probe.Succeeded {
-								msg := strconv.FormatInt(probe.LatencyMS, 10) + " ms"
-								if probe.Detail != "" {
-									msg += " · " + probe.Detail
-								}
-								ui.Row(c).Gap(4).AlignItems(ui.Center).Grow(1).MinWidth(0).Tooltip(msg).Children(func() {
-									ui.Icon(c, icCheck).FontSize(11.5).TextColor(k.OK).Shrink(0)
-									ui.Text(c, msg).FontSize(11.5).TextColor(k.OK).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
-								})
-							} else {
-								ui.Row(c).Gap(4).AlignItems(ui.Center).Grow(1).MinWidth(0).Tooltip(probe.Err).Children(func() {
-									ui.Icon(c, icCross).FontSize(11.5).TextColor(k.Bad).Shrink(0)
-									ui.Text(c, probe.Err).FontSize(11.5).TextColor(k.Bad).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
-								})
+						if probe.Succeeded {
+							msg := strconv.FormatInt(probe.LatencyMS, 10) + " ms"
+							if probe.Detail != "" {
+								msg += " · " + probe.Detail
 							}
+							ui.Row(c).Gap(4).AlignItems(ui.Center).Grow(1).MinWidth(0).Tooltip(msg).Children(func() {
+								ui.Icon(c, icCheck).FontSize(11.5).TextColor(k.OK).Shrink(0)
+								ui.Text(c, msg).FontSize(11.5).TextColor(k.OK).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+							})
+						} else {
+							ui.Row(c).Gap(4).AlignItems(ui.Center).Grow(1).MinWidth(0).Tooltip(probe.Err).Children(func() {
+								ui.Icon(c, icCross).FontSize(11.5).TextColor(k.Bad).Shrink(0)
+								ui.Text(c, probe.Err).FontSize(11.5).TextColor(k.Bad).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+							})
 						}
 					})
+				case help != "":
+					ui.Text(c, help).FontSize(11.5).TextColor(k.Faint).LineHeight(1.45)
 				}
 			})
 			if !wide {

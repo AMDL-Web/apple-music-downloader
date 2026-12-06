@@ -35,7 +35,7 @@ value it saves always loads. `internal/config#classOf` sorts the keys:
 
 | | |
 | --- | --- |
-| **Runtime** | `logging.level`, `logging.access_log`, `catalog.default_storefront`, `catalog.album_track_url_mode`, `catalog.motion_artwork_enabled`, every `download.*` key except the two pools below, the whole `simulate` section, and the whole `library_sync` and `apple_library` sections. A change applies at once, to new requests and newly started jobs. |
+| **Runtime** | `logging.level`, `logging.access_log`, `catalog.default_storefront`, `catalog.album_track_url_mode`, `catalog.motion_artwork_enabled`, `catalog.proxy`, every `download.*` key except the two pools below, the whole `simulate` section, and the whole `library_sync` and `apple_library` sections. A change applies at once, to new requests and newly started jobs. |
 | **Restart** | `wrapper.address`, `wrapper.timeout_seconds`, `wrapper.login_timeout_seconds`, `catalog.language`, `catalog.token_cache_ttl_hours`, `logging.console`, `logging.buffer_size`, and the pool sizes `download.max_running_jobs`, `download.max_parallel_downloads`, `catalog.max_parallel_requests`. `PUT` saves the value; it applies when the backend starts again, since components built at startup hold the old one. |
 | **File only** | `server.listen` (a wrong value cuts the console off), `database.path` (a new path looks like lost history) and `tools.ffmpeg` (the desktop app uses its bundled ffmpeg in-process without rewriting `config.yaml`, and writes `tools.ffmpeg` only for an explicit override or system fallback; the container image keeps the default, its ffmpeg being on PATH). `PUT` refuses them with `422 config_key_not_mutable`; edit the file and restart. |
 
@@ -226,9 +226,11 @@ for cloud/VPS hosts whose datacenter IPs hit `503` or rate limits on `amp-api.mu
 (`download.media_cdn_ip`) and wrapper requests are never routed through `catalog.proxy`.
 When empty, the backend keeps Go's standard `HTTP_PROXY`/`HTTPS_PROXY` environment behavior
 (direct connections when unset). It is a runtime key: changing it evicts idle catalog
-connections and applies to the next request without a restart. If the URL carries a password,
-`GET /api/v1/config` redacts the password to `...`, and a `PUT` sending that redacted URL
-back keeps the saved credentials.
+connections and applies to the next request without a restart. Both `catalog.proxy` and
+`download.media_cdn_ip` offer a **Test** button in Settings (`POST /api/v1/config/test-network`)
+that probes the candidate value without saving it; click **Save** after verifying to apply
+the change. If the URL carries a password, `GET /api/v1/config` redacts the password to `...`,
+and a `PUT` sending that redacted URL back keeps the saved credentials.
 
 ## Simulate mode
 

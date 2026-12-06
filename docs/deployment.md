@@ -229,55 +229,110 @@ would also push large lossless audio CDN transfers through the proxy and bypass
 to route only catalog and metadata requests through a local SOCKS5/HTTP proxy such as
 Cloudflare WARP.
 
+> **Public VPS security**: `amdl` has no built-in authentication, and Docker's default
+> `ports: ["18080:18080"]` binds `0.0.0.0` (bypassing UFW on Linux). On a public VPS, change
+> the Compose port mapping to `"127.0.0.1:18080:18080"` and reach the Console through an
+> authenticated reverse proxy ([Behind a reverse proxy](#behind-a-reverse-proxy)) or an SSH
+> tunnel (`ssh -L 18080:127.0.0.1:18080 user@your-vps`).
+
 ### Option 1: Docker Compose WARP sidecar (`--profile warp`)
 
-Both Compose files include an optional `warp` sidecar under the `warp` profile. Its proxy
-port stays internal to the Compose network and is never published to the host.
+Pick the Compose file that matches your VPS:
 
-- **Standard Compose ([`deploy/docker-compose.yml`](../deploy/docker-compose.yml))** — runs
-  `caomingjun/warp` (`linux/amd64` + `linux/arm64`) with persistent registration under
-  `./data/warp` and exposes SOCKS5/HTTP internally on `warp:1080`:
+- **`linux/amd64` VPS (recommended)**: use [`deploy/docker-compose.allinone.yml`](../deploy/docker-compose.allinone.yml).
+  It bundles `amdl` and the `native-lite` wrapper in one unprivileged container — no separate
+  wrapper container to build or configure.
+- **`linux/arm64` VPS or external wrapper**: use [`deploy/docker-compose.yml`](../deploy/docker-compose.yml)
+  and also uncomment `wrapper-manager` (or point `wrapper.address` at an existing wrapper),
+  otherwise real downloads have no wrapper session.
 
-  ```bash
-  docker compose --profile warp up -d
-  ```
+Both Compose files include an optional `warp` sidecar (`caomingjun/warp`, `linux/amd64` +
+`linux/arm64`) under the `warp` profile. It persists registration under `./data/warp`,
+exposes SOCKS5 and HTTP internally on `warp:1080`, and never publishes port `1080` on the host:
 
-  Then set **Settings › Jobs › Catalog proxy** (`catalog.proxy`) to `socks5://warp:1080`.
-  Changes apply immediately without restarting the backend.
+```bash
+# Recommended on linux/amd64 VPS (all-in-one with built-in wrapper):
+docker compose -f docker-compose.allinone.yml --profile warp up -d
+docker compose -f docker-compose.allinone.yml --profile warp ps
 
-- **All-in-one unprivileged Compose ([`deploy/docker-compose.allinone.yml`](../deploy/docker-compose.allinone.yml))** — runs
-  `ghcr.io/diniboy1123/wasque` (official WARP client in userspace proxy mode, no `NET_ADMIN`
-  or TUN device required) internally on `warp:40000`:
+# Or with the standard Compose file (remember to configure a wrapper too):
+docker compose --profile warp up -d
+docker compose --profile warp ps
+```
 
-  ```bash
-  docker compose -f docker-compose.allinone.yml --profile warp up -d
-  ```
+1. Wait ~15 s until `amdl-warp` reports `healthy` in `ps` (on a slow 1 vCPU VPS, raise
+   `WARP_SLEEP` to `"10"`).
+2. Open the Console (`http://127.0.0.1:18080/console/` via your reverse proxy or SSH tunnel),
+   go to **Settings › Jobs › Catalog proxy**, and enter `socks5://warp:1080`.
+3. Click **Test** to probe `amp-api.music.apple.com` through WARP (it checks the draft value
+   without saving). Once it reports latency and `amp-api.music.apple.com`, click **Save** at
+   the bottom — `catalog.proxy` applies immediately with no restart.
 
-  Then set `catalog.proxy` to `socks5://warp:40000`.
+Host notes for `caomingjun/warp`:
+- The `amdl` container itself stays unprivileged in `docker-compose.allinone.yml`; only the
+  optional `warp` sidecar requires `NET_ADMIN` and `/dev/net/tun`. On restricted hosts
+  without `/dev/net/tun` (some OpenVZ/unprivileged LXC containers or locked-down NAS boxes),
+  skip `--profile warp` and point `catalog.proxy` at any reachable external SOCKS5/HTTP proxy.
+- If the host kernel disables IPv6 (`ipv6.disable=1`), remove the
+  `net.ipv6.conf.all.disable_ipv6=0` line under `warp.sysctls`.
 
-### Option 2: Host Cloudflare WARP in proxy mode (bare-metal VPS)
+### Option 2: Bare-metal Linux VPS (`cloudflare-warp` in proxy mode)
 
-On a Debian/Ubuntu host without Docker (or sharing the host's WARP proxy without changing
-system-wide routing or SSH):
+Official `warp-cli` proxy mode listens **only on `127.0.0.1:40000`**. Use this option when
+running `amdl` directly on the host (`amdl serve` or `amdl service install`). Default
+bridge-mode Docker containers cannot reach the host's loopback `127.0.0.1:40000` — use
+[Option 1](#option-1-docker-compose-warp-sidecar---profile-warp) for Docker instead.
 
-1. Install Cloudflare's official `cloudflare-warp` package from
-   `https://pkg.cloudflareclient.com/`.
-2. Register and start WARP in local SOCKS5 proxy mode:
+1. **Install `cloudflare-warp`** on Debian/Ubuntu (see `https://pkg.cloudflareclient.com/`
+   for other distributions) and start its daemon:
 
    ```bash
-   warp-cli registration new
+   curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
+   echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list
+   sudo apt-get update && sudo apt-get install -y cloudflare-warp
+   sudo systemctl enable --now warp-svc
+   ```
+
+2. **Register and switch to local SOCKS5 proxy mode** (keeps your VPS routing and SSH untouched):
+
+   ```bash
+   warp-cli --accept-tos registration new
    warp-cli mode proxy
    warp-cli proxy port 40000
    warp-cli connect
+   warp-cli status   # wait until "Status update: Connected"
    ```
 
-3. Verify WARP is active (`warp=on` or `warp=plus`):
+3. **Verify WARP is active** (`warp=on` or `warp=plus`):
 
    ```bash
    curl --socks5-hostname 127.0.0.1:40000 https://cloudflare.com/cdn-cgi/trace
    ```
 
-4. Set `catalog.proxy: "socks5://127.0.0.1:40000"` in `config.yaml` or **Settings › Jobs › Catalog proxy**.
+4. **Point `amdl` at the local proxy** (pick any one):
+   - **CLI (fastest on a headless VPS, applies immediately without restart)**:
+
+     ```bash
+     amdl config set catalog.proxy=socks5://127.0.0.1:40000
+     ```
+
+   - **Web Console**: `amdl serve` listens on `127.0.0.1:18080` by default (`amdl service
+     status` prints the loopback port when installed as a service). Forward it over SSH
+     (`ssh -L 18080:127.0.0.1:<port> user@your-vps`) or serve it behind an authenticated
+     reverse proxy, open **Settings › Jobs › Catalog proxy**, enter
+     `socks5://127.0.0.1:40000`, click **Test**, then click **Save**.
+   - **Manual `config.yaml` edit**: set `catalog.proxy: "socks5://127.0.0.1:40000"` in
+     `./configs/config.yaml` (`amdl serve`) or `~/.config/AMDL/server/config.yaml`
+     (`amdl service install`), then apply it with `amdl config reload`.
+
+   You can also trigger the backend's own Apple API probe from the shell (replace `18080`
+   with your server port):
+
+   ```bash
+   curl -fsS -X POST http://127.0.0.1:18080/api/v1/config/test-network \
+     -H 'Content-Type: application/json' \
+     -d '{"target":"catalog_proxy","value":"socks5://127.0.0.1:40000"}'
+   ```
 
 ### Scope boundary
 

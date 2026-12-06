@@ -111,7 +111,7 @@ Configure path templates and runtime settings in [`configs/config.example.yaml`]
 | Page | Covers |
 | --- | --- |
 | [docs/install.md](docs/install.md) | Desktop app, binary install scripts, Homebrew / Scoop, built-in wrapper, background service |
-| [docs/deployment.md](docs/deployment.md) | Docker Compose, `wrapper-manager v2`, bare `wrapper-lite`, mounts, `PUID`/`PGID`, reverse proxies |
+| [docs/deployment.md](docs/deployment.md) | Docker Compose, all-in-one NAS/VPS image, Cloudflare WARP `catalog.proxy`, `wrapper-manager v2`, mounts, `PUID`/`PGID`, reverse proxies |
 | [docs/configuration.md](docs/configuration.md) | `configs/config.yaml` reference, live vs restart vs file-only keys, reload & restart |
 | [docs/cli.md](docs/cli.md) | `amdl` CLI JSON contracts, exit codes, 20 Hz TUI, and 39-tool MCP server |
 | [docs/api.md](docs/api.md) | `/api/v1` curl examples, job overrides, error codes, SSE resumption ([OpenAPI](internal/api/openapi.yaml)) |
