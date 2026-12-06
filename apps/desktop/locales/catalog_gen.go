@@ -5853,11 +5853,11 @@ func (msgs Messages) FieldMediaCDNIPLabel() string {
 	return Catalog.Format(msgs.locale, "fieldMediaCDNIPLabel", nil)
 }
 
-// FieldMediaCDNIPHelp says "Optional IPv4 or IPv6 edge address for Apple's media CDN; leave blank to use DNS."
+// FieldMediaCDNIPHelp says "Pin Apple media CDN edge IP. Blank uses DNS."
 // in the language the app shows.
 func FieldMediaCDNIPHelp() string { return In(i18n.Locale()).FieldMediaCDNIPHelp() }
 
-// FieldMediaCDNIPHelp says "Optional IPv4 or IPv6 edge address for Apple's media CDN; leave blank to use DNS."
+// FieldMediaCDNIPHelp says "Pin Apple media CDN edge IP. Blank uses DNS."
 // in the language of msgs.
 func (msgs Messages) FieldMediaCDNIPHelp() string {
 	return Catalog.Format(msgs.locale, "fieldMediaCDNIPHelp", nil)
@@ -5873,14 +5873,38 @@ func (msgs Messages) FieldCatalogProxyLabel() string {
 	return Catalog.Format(msgs.locale, "fieldCatalogProxyLabel", nil)
 }
 
-// FieldCatalogProxyHelp says "Optional HTTP, HTTPS, or SOCKS5 proxy for Apple metadata requests (e.g. socks5://127.0.0.1:40000 for Cloudflare WARP)…"
+// FieldCatalogProxyHelp says "HTTP/SOCKS5 proxy for metadata only (e.g. WARP)."
 // in the language the app shows.
 func FieldCatalogProxyHelp() string { return In(i18n.Locale()).FieldCatalogProxyHelp() }
 
-// FieldCatalogProxyHelp says "Optional HTTP, HTTPS, or SOCKS5 proxy for Apple metadata requests (e.g. socks5://127.0.0.1:40000 for Cloudflare WARP)…"
+// FieldCatalogProxyHelp says "HTTP/SOCKS5 proxy for metadata only (e.g. WARP)."
 // in the language of msgs.
 func (msgs Messages) FieldCatalogProxyHelp() string {
 	return Catalog.Format(msgs.locale, "fieldCatalogProxyHelp", nil)
+}
+
+// FieldProbeReachable says "Reachable · {ms} ms ({detail})"
+// in the language the app shows.
+func FieldProbeReachable(ms string, detail string) string {
+	return In(i18n.Locale()).FieldProbeReachable(ms, detail)
+}
+
+// FieldProbeReachable says "Reachable · {ms} ms ({detail})"
+// in the language of msgs.
+func (msgs Messages) FieldProbeReachable(ms string, detail string) string {
+	return Catalog.Format(msgs.locale, "fieldProbeReachable", map[string]any{"ms": ms, "detail": detail})
+}
+
+// FieldProbeReachableSimple says "Reachable · {ms} ms"
+// in the language the app shows.
+func FieldProbeReachableSimple(ms string) string {
+	return In(i18n.Locale()).FieldProbeReachableSimple(ms)
+}
+
+// FieldProbeReachableSimple says "Reachable · {ms} ms"
+// in the language of msgs.
+func (msgs Messages) FieldProbeReachableSimple(ms string) string {
+	return Catalog.Format(msgs.locale, "fieldProbeReachableSimple", map[string]any{"ms": ms})
 }
 
 // FieldOptFull says "Full"

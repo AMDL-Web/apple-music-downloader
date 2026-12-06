@@ -108,6 +108,9 @@ export const getSystem = () => request('GET', '/api/v1/system');
 export const getStats = (days = 14) => request('GET', '/api/v1/stats', { days });
 export const getConfig = () => request('GET', '/api/v1/config');
 export const reloadConfig = () => request('POST', '/api/v1/config/reload');
+/** Probes connectivity for a candidate catalog_proxy URL or media_cdn_ip; resolves to {succeeded, latency_ms, detail?, error?}. */
+export const testNetworkConfig = (target, value) =>
+  request('POST', '/api/v1/config/test-network', undefined, { body: { target, value }, timeoutMs: LOOKUP_TIMEOUT_MS });
 /** Stops the server and starts it again in place (202); it does not answer until it is back up. */
 export const restartSystem = () => request('POST', '/api/v1/system/restart');
 export const getHooks = () => request('GET', '/api/v1/hooks');

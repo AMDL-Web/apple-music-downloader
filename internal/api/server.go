@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -107,6 +108,10 @@ type Server struct {
 	// readEvents reads a page of a job's events for the job event streams;
 	// nil reads the store. Tests make reads fail through it.
 	readEvents func(ctx context.Context, jobID string, afterID int64, limit int) ([]domain.Event, error)
+	// probeCatalogProxy and probeMediaCDNIP override POST /config/test-network
+	// probes in tests; nil runs the live network probes.
+	probeCatalogProxy func(ctx context.Context, proxyURL *url.URL) NetworkTestResult
+	probeMediaCDNIP   func(ctx context.Context, ip string) NetworkTestResult
 	// streams is cancelled by EndStreams; every SSE loop also watches it.
 	streams    context.Context
 	endStreams context.CancelFunc
@@ -184,6 +189,7 @@ func (s *Server) routes() []route {
 		{http.MethodGet, "/api/v1/config", h(s.getConfig)},
 		{http.MethodPut, "/api/v1/config", h(s.updateConfig)},
 		{http.MethodPost, "/api/v1/config/reload", h(s.reloadConfig)},
+		{http.MethodPost, "/api/v1/config/test-network", h(s.testNetwork)},
 		{http.MethodGet, "/api/v1/hooks", h(s.listHooks)},
 		{http.MethodPut, "/api/v1/hooks", h(s.setHooksEnabled)},
 		{http.MethodGet, "/api/v1/hooks/presets", h(s.listHookPresets)},

@@ -70,6 +70,7 @@ func (b *Backend) handler() http.Handler {
 	m.HandleFunc("GET /api/v1/config", b.getConfig)
 	m.HandleFunc("PUT /api/v1/config", b.putConfig)
 	m.HandleFunc("POST /api/v1/config/reload", b.getConfig)
+	m.HandleFunc("POST /api/v1/config/test-network", b.testNetwork)
 	m.HandleFunc("GET /api/v1/downloads", b.list)
 	m.HandleFunc("POST /api/v1/downloads", b.submit)
 	m.HandleFunc("POST /api/v1/downloads/clear-queue", b.clearQueue)
@@ -193,6 +194,37 @@ func (b *Backend) getConfig(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"config": b.config, "persisted": true, "pending_restart": b.pendingRestart()})
+}
+
+func (b *Backend) testNetwork(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Target string `json:"target"`
+		Value  string `json:"value"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "the body is not a network test request: "+err.Error())
+		return
+	}
+	switch req.Target {
+	case "catalog_proxy":
+		if _, err := config.ParseCatalogProxy(req.Value); err != nil {
+			writeError(w, http.StatusUnprocessableEntity, "invalid_config", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"succeeded": true, "latency_ms": 42, "detail": "amp-api.music.apple.com"})
+	case "media_cdn_ip":
+		if err := config.ValidateMediaCDNIP(req.Value); err != nil {
+			writeError(w, http.StatusUnprocessableEntity, "invalid_config", err.Error())
+			return
+		}
+		detail := req.Value
+		if detail == "" {
+			detail = "17.253.85.134"
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"succeeded": true, "latency_ms": 18, "detail": detail})
+	default:
+		writeError(w, http.StatusBadRequest, "invalid_request", "target must be catalog_proxy or media_cdn_ip")
+	}
 }
 
 // pendingRestart lists the restart keys saved since the last restart, sorted.

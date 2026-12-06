@@ -329,7 +329,9 @@ export const FIELDS = [
     section: 'jobs',
     type: 'text',
     label: 'Apple media CDN IP',
-    help: 'Optional IPv4 or IPv6 edge address for Apple’s media CDN; leave blank to use DNS.',
+    help: 'Pin Apple media CDN edge IP. Blank uses DNS.',
+    placeholder: '17.253.85.134',
+    probeTarget: 'media_cdn_ip',
     defaultValue: '',
   },
   {
@@ -337,7 +339,9 @@ export const FIELDS = [
     section: 'jobs',
     type: 'text',
     label: 'Catalog proxy',
-    help: 'Optional HTTP, HTTPS, or SOCKS5 proxy for Apple metadata requests, such as socks5://127.0.0.1:40000 for Cloudflare WARP. Media downloads stay direct.',
+    help: 'HTTP/SOCKS5 proxy for metadata only (e.g. WARP).',
+    placeholder: 'socks5://127.0.0.1:40000',
+    probeTarget: 'catalog_proxy',
     defaultValue: '',
   },
   {

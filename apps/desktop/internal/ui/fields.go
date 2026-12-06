@@ -62,6 +62,11 @@ type configField struct {
 	hintFn  func() string
 	// confirm asks before a change applies.
 	confirm bool
+	// placeholder is shown inside an empty text input.
+	placeholder string
+	// probeTarget names the POST /api/v1/config/test-network target when the
+	// field offers an inline connectivity test button.
+	probeTarget string
 }
 
 func (f *configField) Label() string {
@@ -216,9 +221,9 @@ var configFields = []configField{
 	{key: "download.integrity_mode", section: "jobs", kind: fieldSelect, labelFn: locales.FieldIntegrityModeLabel,
 		helpFn: locales.FieldIntegrityModeHelp, options: []option{{value: "full", labelFn: locales.FieldOptFull}, {value: "quick", labelFn: locales.FieldOptQuick}}},
 	{key: "download.media_cdn_ip", section: "jobs", kind: fieldText, labelFn: locales.FieldMediaCDNIPLabel,
-		helpFn: locales.FieldMediaCDNIPHelp},
+		helpFn: locales.FieldMediaCDNIPHelp, placeholder: "17.253.85.134", probeTarget: "media_cdn_ip"},
 	{key: "catalog.proxy", section: "jobs", kind: fieldText, labelFn: locales.FieldCatalogProxyLabel,
-		helpFn: locales.FieldCatalogProxyHelp},
+		helpFn: locales.FieldCatalogProxyHelp, placeholder: "socks5://127.0.0.1:40000", probeTarget: "catalog_proxy"},
 
 	{key: "library_sync.enabled", section: "library_sync", kind: fieldSwitch, labelFn: locales.FieldLibrarySyncEnabledLabel,
 		helpFn: locales.FieldLibrarySyncEnabledHelp},

@@ -327,6 +327,50 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ConfigResponse'
+  /api/v1/config/test-network:
+    post:
+      tags: [System]
+      summary: Test catalog proxy or media CDN IP connectivity
+      description: >-
+        Probes connectivity for a candidate catalog.proxy URL (HEAD request to
+        amp-api.music.apple.com) or download.media_cdn_ip address (TCP + TLS
+        handshake with aod.itunes.apple.com SNI) without saving the value. An
+        empty value tests the default direct/environment route or system DNS.
+        When catalog_proxy matches the redacted form of the saved proxy URL,
+        the saved credentials are used.
+      operationId: testNetworkConfig
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [target]
+              properties:
+                target:
+                  type: string
+                  enum: [catalog_proxy, media_cdn_ip]
+                value:
+                  type: string
+                  description: Candidate proxy URL or IP address; empty tests the default route.
+      responses:
+        '200':
+          description: Probe outcome (connectivity failures still answer 200 with succeeded false).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NetworkTestResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/JSONBodyTooLarge'
+        '422':
+          description: invalid_config when value fails catalog.proxy or download.media_cdn_ip validation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /api/v1/hooks:
     get:
       tags: [System]
@@ -4806,6 +4850,22 @@ components:
         album_name: {type: string}
         duration_ms: {type: integer}
         artwork_url: {type: string}
+    NetworkTestResponse:
+      type: object
+      additionalProperties: false
+      required: [succeeded, latency_ms]
+      properties:
+        succeeded:
+          type: boolean
+        latency_ms:
+          type: integer
+          minimum: 0
+        detail:
+          type: string
+          description: Connected host or resolved IP when succeeded is true.
+        error:
+          type: string
+          description: Failure reason when succeeded is false.
     ConfigResponse:
       type: object
       required: [config, persisted, pending_restart]

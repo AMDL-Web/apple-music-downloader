@@ -30,6 +30,9 @@ type Config struct {
 	Saving  map[string]bool
 	Failed  map[string]string
 	Refused map[string]any
+	// Probes holds the latest connectivity test state for network fields
+	// (download.media_cdn_ip, catalog.proxy).
+	Probes map[string]NetworkProbe
 	// Reloading is set while the backend reads its config.yaml again, from
 	// ReloadSince; ReloadErr says why that file could not be used, and stays
 	// until the next reload answers.
@@ -78,6 +81,77 @@ type configAnswer struct {
 	Persisted      bool           `json:"persisted"`
 	ReloadError    string         `json:"reload_error"`
 	PendingRestart []string       `json:"pending_restart"`
+}
+
+// NetworkProbe is the connectivity check state for one network config key.
+type NetworkProbe struct {
+	Testing   bool
+	Done      bool
+	Succeeded bool
+	LatencyMS int64
+	Detail    string
+	Err       string
+	Value     string
+	seq       int
+}
+
+// ClearProbe drops any previous connectivity check result for key.
+func (cf *Config) ClearProbe(key string) {
+	delete(cf.Probes, key)
+}
+
+// TestNetwork probes connectivity for a candidate catalog_proxy or
+// media_cdn_ip value via POST /api/v1/config/test-network without saving it.
+func (s *Store) TestNetwork(key, target, value string) {
+	cf := &s.Config
+	if s.client == nil {
+		return
+	}
+	if cf.Probes == nil {
+		cf.Probes = map[string]NetworkProbe{}
+	}
+	seq := cf.Probes[key].seq + 1
+	cf.Probes[key] = NetworkProbe{Testing: true, Value: value, seq: seq}
+	c, ctx := s.client, s.ctx
+	go func() {
+		var ans struct {
+			Succeeded bool   `json:"succeeded"`
+			LatencyMS int64  `json:"latency_ms"`
+			Detail    string `json:"detail"`
+			Error     string `json:"error"`
+		}
+		raw, err := c.WithTimeout(20*time.Second).Call(ctx, http.MethodPost, "/api/v1/config/test-network", nil, map[string]any{
+			"target": target,
+			"value":  value,
+		})
+		if err == nil {
+			err = json.Unmarshal(raw, &ans)
+		}
+		s.postIf(ctx, func() {
+			cur, ok := cf.Probes[key]
+			if !ok || cur.seq != seq {
+				return
+			}
+			if err != nil {
+				cf.Probes[key] = NetworkProbe{
+					Done:  true,
+					Err:   Reason(err),
+					Value: value,
+					seq:   seq,
+				}
+				return
+			}
+			cf.Probes[key] = NetworkProbe{
+				Done:      true,
+				Succeeded: ans.Succeeded,
+				LatencyMS: ans.LatencyMS,
+				Detail:    ans.Detail,
+				Err:       ans.Error,
+				Value:     value,
+				seq:       seq,
+			}
+		})
+	}()
 }
 
 // ForgetRefusal drops the backend's refusal of key's last change, its

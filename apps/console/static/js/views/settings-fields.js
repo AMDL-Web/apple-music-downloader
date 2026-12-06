@@ -2,10 +2,11 @@
 // control by type, and its error and warning lines) and the controls themselves. The
 // field list in lib/settings.js decides which control a key gets.
 
-import { html, useState } from '../ui/preact.js';
+import { html, useState, useRef } from '../ui/preact.js';
+import { testNetworkConfig } from '../api.js';
 import { parseNumberInput, sameValue } from '../lib/settings-draft.js';
 import { valueLabel } from '../lib/settings.js';
-import { Icon } from '../ui/components.js';
+import { Button, Icon } from '../ui/components.js';
 import { ListEditor } from './settings-list.js';
 import { TemplateControl } from './settings-template.js';
 import { TokenControl } from './settings-token.js';
@@ -185,18 +186,54 @@ function NumberControl({ field, id, value, invalid, described, onChange }) {
 
 function TextControl({ field, id, value, invalid, described, onChange }) {
   const mono = field.type === 'path' || field.type === 'template' || field.type === 'text';
-  return html`<input
+  const cur = value === undefined ? '' : String(value);
+  const [probe, setProbe] = useState(null);
+  const reqId = useRef(0);
+  const runProbe = async () => {
+    const seq = ++reqId.current;
+    setProbe({ testing: true, value: cur });
+    try {
+      const res = await testNetworkConfig(field.probeTarget, cur);
+      if (reqId.current !== seq) return;
+      setProbe({ testing: false, value: cur, ok: Boolean(res && res.succeeded), ms: res ? res.latency_ms : 0, detail: (res && res.detail) || '', error: (res && res.error) || '' });
+    } catch (e) {
+      if (reqId.current !== seq) return;
+      setProbe({ testing: false, value: cur, ok: false, error: (e && e.message) || 'Connectivity test failed.' });
+    }
+  };
+  const input = html`<input
     type="text"
     class=${mono ? 'field-input mono' : 'field-input'}
     id=${id}
-    value=${value === undefined ? '' : String(value)}
+    value=${cur}
+    placeholder=${field.placeholder || ''}
     autocomplete="off"
     autocapitalize="off"
     spellcheck="false"
     aria-invalid=${invalid ? 'true' : undefined}
     aria-describedby=${described}
-    onInput=${(e) => onChange(e.currentTarget.value)}
+    onInput=${(e) => {
+      if (probe) setProbe(null);
+      onChange(e.currentTarget.value);
+    }}
   />`;
+  if (!field.probeTarget) return input;
+  const shown = probe && probe.value === cur ? probe : null;
+  const testing = Boolean(shown && shown.testing);
+  return html`<div class="probe-field">
+    <div class="probe-row">
+      ${input}
+      <${Button} variant="ghost" size="sm" className="probe-btn" disabled=${testing} onClick=${runProbe}>
+        ${testing ? 'Testing…' : 'Test'}
+      </${Button}>
+    </div>
+    ${shown && !shown.testing
+      ? html`<p class="probe-status" data-role=${shown.ok ? 'success' : 'danger'}>
+          <${Icon} name=${shown.ok ? 'circle-check' : 'circle-x'} size="sm" />
+          <span>${shown.ok ? `Reachable · ${shown.ms} ms${shown.detail ? ` (${shown.detail})` : ''}` : shown.error || 'Unreachable'}</span>
+        </p>`
+      : null}
+  </div>`;
 }
 
 /** An unordered subset of the options as checkboxes; keeps the current order. */

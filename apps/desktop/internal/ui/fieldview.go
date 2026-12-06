@@ -243,7 +243,7 @@ func (a *App) textField(c *ui.Context, k *Tokens, f *configField, saved string, 
 			txt = valueText(v)
 		}
 	}
-	box, in := fieldBoxUnit(c, k, f.key, &txt, "", true, f.Unit())
+	box, in := fieldBoxUnit(c, k, f.key, &txt, f.placeholder, true, f.Unit())
 	in.Label(f.Label())
 	if width > 0 {
 		box.Grow(0).Width(width)
@@ -253,6 +253,7 @@ func (a *App) textField(c *ui.Context, k *Tokens, f *configField, saved string, 
 		e.text[f.key] = txt
 		delete(e.errs, f.key)
 		cf.ForgetRefusal(f.key)
+		cf.ClearProbe(f.key)
 	}
 	was := e.focus[f.key]
 	e.focus[f.key] = in.Focused()
@@ -377,6 +378,21 @@ func (a *App) pathField(c *ui.Context, k *Tokens, f *configField, saved string, 
 			a.Store.SetConfig(f.key, s)
 		})
 		draft, edited := e.text[f.key]
+		curVal := saved
+		if edited {
+			curVal = draft
+		}
+		if f.probeTarget != "" {
+			probe := cf.Probes[f.key]
+			testing := probe.Testing
+			verb := locales.ActionTest()
+			if testing {
+				verb = locales.ActionTesting()
+			}
+			if buttonOff(c, k, buttonPlain, verb, nil, off || testing).Height(32).Clicked() && !testing {
+				a.Store.TestNetwork(f.key, f.probeTarget, curVal)
+			}
+		}
 		if f.kind == fieldPath && a.Settings.Mode == mode.Standalone {
 			if buttonOff(c, k, buttonPlain, locales.ActionChooseEllipsis(), nil, off).Height(32).Clicked() {
 				start := saved
@@ -412,6 +428,28 @@ func (a *App) pathField(c *ui.Context, k *Tokens, f *configField, saved string, 
 			}
 		}
 	})
+	if f.probeTarget != "" {
+		curVal := saved
+		if draft, edited := e.text[f.key]; edited {
+			curVal = draft
+		}
+		if probe, ok := cf.Probes[f.key]; ok && probe.Done && probe.Value == curVal {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				if probe.Succeeded {
+					ui.Icon(c, icCheck).FontSize(12).TextColor(k.OK)
+					ms := strconv.FormatInt(probe.LatencyMS, 10)
+					msg := locales.FieldProbeReachableSimple(ms)
+					if probe.Detail != "" {
+						msg = locales.FieldProbeReachable(ms, probe.Detail)
+					}
+					ui.Text(c, msg).FontSize(12).TextColor(k.OK).LineHeight(1.4)
+				} else {
+					ui.Icon(c, icCross).FontSize(12).TextColor(k.Bad)
+					ui.Text(c, probe.Err).FontSize(12).TextColor(k.Bad).LineHeight(1.4)
+				}
+			})
+		}
+	}
 	if f.key == "download.downloads_dir" || f.key == "download.temp_dir" {
 		a.folderState(c, k, f.key)
 	}

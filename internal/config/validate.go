@@ -232,7 +232,7 @@ func (c Config) Validate() error {
 	default:
 		return fmt.Errorf("download.integrity_mode must be full or quick")
 	}
-	if err := validateMediaCDNIP(c.Download.MediaCDNIP); err != nil {
+	if err := ValidateMediaCDNIP(c.Download.MediaCDNIP); err != nil {
 		return err
 	}
 	if !coverSizePattern.MatchString(c.Download.CoverSize) {
@@ -339,7 +339,9 @@ func validateArtistSeparator(sep string) error {
 	return nil
 }
 
-func validateMediaCDNIP(raw string) error {
+// ValidateMediaCDNIP validates download.media_cdn_ip. Empty input is allowed
+// and falls back to normal DNS resolution.
+func ValidateMediaCDNIP(raw string) error {
 	if raw == "" {
 		return nil
 	}
