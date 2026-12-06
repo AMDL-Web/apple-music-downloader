@@ -160,6 +160,7 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 			"key_wait_ms", r.timings.keyWait.Milliseconds(),
 			"download_ms", r.timings.download.Milliseconds(),
 			"decrypt_ms", r.timings.decrypt.Milliseconds(),
+			"decrypt_work_ms", r.timings.decryptWork.Milliseconds(),
 			"verify_ms", r.timings.verify.Milliseconds(),
 			"tag_ms", r.timings.tag.Milliseconds(),
 			"commit_ms", r.timings.commit.Milliseconds())

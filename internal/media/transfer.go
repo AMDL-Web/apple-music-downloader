@@ -173,15 +173,22 @@ func downloadToFile(ctx context.Context, client *http.Client, uri, dir, owner, r
 	return downloadToCheckpointWithSegments(ctx, client, uri, dir, owner, resumeKey, mediaStallTimeout, defaultSegmentConfig(nil), onProgress)
 }
 
-func downloadToFileWithSegments(ctx context.Context, client *http.Client, uri, dir, owner, resumeKey string, segments *segmentConfig, onProgress transferProgress) (string, error) {
-	return downloadToCheckpointWithSegments(ctx, client, uri, dir, owner, resumeKey, mediaStallTimeout, segments, onProgress)
-}
-
 func downloadToCheckpoint(ctx context.Context, client *http.Client, uri, dir, owner, resumeKey string, stall time.Duration, onProgress transferProgress) (string, error) {
 	return downloadToCheckpointWithSegments(ctx, client, uri, dir, owner, resumeKey, stall, defaultSegmentConfig(nil), onProgress)
 }
 
+// checkpointStreamHook is called by downloadToCheckpointWithOverlap once the
+// response headers have been validated and the checkpoint file is open, before
+// the first body byte is written. Returning a non-nil stream and live session
+// attaches live overlapped decryption to the checkpoint as bytes flush to disk.
+type checkpointStreamHook func(path string, initialPublished, total int64) (*checkpointStream, *liveDecryptSession)
+
 func downloadToCheckpointWithSegments(ctx context.Context, client *http.Client, uri, dir, owner, resumeKey string, stall time.Duration, segments *segmentConfig, onProgress transferProgress) (string, error) {
+	path, _, err := downloadToCheckpointWithOverlap(ctx, client, uri, dir, owner, resumeKey, stall, segments, onProgress, nil)
+	return path, err
+}
+
+func downloadToCheckpointWithOverlap(ctx context.Context, client *http.Client, uri, dir, owner, resumeKey string, stall time.Duration, segments *segmentConfig, onProgress transferProgress, onStreamReady checkpointStreamHook) (string, *liveDecryptSession, error) {
 	path, metadataPath := resumableDownloadPaths(dir, owner, resumeKey)
 	offset, metadata := loadResumeCheckpoint(path, metadataPath, uri)
 	sink := &fileSink{path: path, n: offset, syncEvery: checkpointSyncBytes}
@@ -204,7 +211,14 @@ func downloadToCheckpointWithSegments(ctx context.Context, client *http.Client, 
 			if err := sink.open(); err != nil {
 				return err
 			}
-			return writeResumeMetadata(metadataPath, checkpoint(meta, sink.Len(), false))
+			if err := writeResumeMetadata(metadataPath, checkpoint(meta, sink.Len(), false)); err != nil {
+				return err
+			}
+			if onStreamReady != nil && (meta.Total <= 0 || meta.Total >= minLiveDecryptBytes) {
+				stream, live := onStreamReady(path, sink.Len(), meta.Total)
+				sink.attachStream(stream, live)
+			}
+			return nil
 		},
 	}
 	sink.onSynced = func(synced int64) {
@@ -230,29 +244,43 @@ func downloadToCheckpointWithSegments(ctx context.Context, client *http.Client, 
 			}
 			continue
 		}
+		var live *liveDecryptSession
 		if err == nil {
 			// Clean completion writes the Complete:true metadata right after
 			// close(), so skip the redundant Complete:false metadata write from
-			// close()'s final sync callback.
+			// close()'s final sync callback. Flush buffered tail bytes and
+			// signal EOF to any live decryptor BEFORE fsync + metadata write so
+			// final fragment decryption and tail moov writing overlap with fsync.
 			sink.onSynced = nil
+			if flushErr := sink.flush(); flushErr != nil {
+				sink.abortStream(flushErr)
+				_ = sink.close()
+				return "", nil, flushErr
+			}
+			live = sink.finishStream()
+		} else {
+			sink.abortStream(unwrapBodyError(err))
 		}
 		closeErr := sink.close()
 		if err != nil {
-			return "", unwrapBodyError(err)
+			return "", nil, unwrapBodyError(err)
 		}
 		if closeErr != nil {
-			return "", closeErr
+			live.abort()
+			return "", nil, closeErr
 		}
 		done := checkpoint(transfer.meta, sink.Len(), true)
 		if done.Total <= 0 {
 			done.Total = sink.Len()
 		}
 		if err := writeResumeMetadata(metadataPath, done); err != nil {
-			return "", err
+			live.abort()
+			return "", nil, err
 		}
-		return path, nil
+		return path, live, nil
 	}
-	return "", fmt.Errorf("download %s returned an invalid range response", uri)
+	sink.abortStream(errStreamReset)
+	return "", nil, fmt.Errorf("download %s returned an invalid range response", uri)
 }
 
 // rangeSink holds the bytes of one transfer. Its length is the offset the next
@@ -542,6 +570,57 @@ type fileSink struct {
 	syncFailed bool
 	// onSynced reports the file's length after each successful fsync.
 	onSynced func(int64)
+	// stream and live optionally overlap decryption with the active write.
+	stream *checkpointStream
+	live   *liveDecryptSession
+}
+
+type fileSinkWriter struct {
+	f *os.File
+	s *fileSink
+}
+
+func (w fileSinkWriter) Write(p []byte) (int, error) {
+	n, err := w.f.Write(p)
+	if n > 0 && w.s.stream != nil {
+		w.s.stream.publish(int64(n))
+	}
+	return n, err
+}
+
+func (s *fileSink) attachStream(stream *checkpointStream, live *liveDecryptSession) {
+	s.stream = stream
+	s.live = live
+}
+
+func (s *fileSink) flush() error {
+	if s.bw == nil {
+		return nil
+	}
+	return s.bw.Flush()
+}
+
+func (s *fileSink) finishStream() *liveDecryptSession {
+	stream, live := s.stream, s.live
+	s.stream, s.live = nil, nil
+	if stream != nil {
+		stream.markEOF()
+	}
+	if live != nil {
+		live.notifyDownloadDone()
+	}
+	return live
+}
+
+func (s *fileSink) abortStream(err error) {
+	stream, live := s.stream, s.live
+	s.stream, s.live = nil, nil
+	if stream != nil {
+		stream.abort(err)
+	}
+	if live != nil {
+		live.abort()
+	}
 }
 
 func (s *fileSink) open() error {
@@ -562,7 +641,7 @@ func (s *fileSink) open() error {
 		return err
 	}
 	s.f = f
-	s.bw = bufio.NewWriterSize(f, transferBufferBytes)
+	s.bw = bufio.NewWriterSize(fileSinkWriter{f: f, s: s}, transferBufferBytes)
 	return nil
 }
 
@@ -595,18 +674,20 @@ func (s *fileSink) synced() {
 func (s *fileSink) Len() int64 { return s.n }
 
 func (s *fileSink) Truncate() error {
+	s.abortStream(errStreamReset)
 	s.n, s.unsynced = 0, 0
 	if s.f == nil {
 		return nil
 	}
 	if s.bw != nil {
-		s.bw.Reset(s.f)
+		s.bw.Reset(fileSinkWriter{f: s.f, s: s})
 	}
 	return s.f.Truncate(0)
 }
 
 // discard drops the checkpoint and its metadata entirely.
 func (s *fileSink) discard() {
+	s.abortStream(errStreamReset)
 	if s.f != nil {
 		_ = s.f.Close()
 		s.f = nil
@@ -619,6 +700,7 @@ func (s *fileSink) discard() {
 // close syncs and closes the checkpoint; it is a no-op when nothing was
 // opened, and safe to call twice.
 func (s *fileSink) close() error {
+	s.abortStream(context.Canceled)
 	if s.f == nil {
 		return nil
 	}

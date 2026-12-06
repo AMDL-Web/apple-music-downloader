@@ -209,13 +209,14 @@ func (d *Downloader) downloadSelectedEnhancedMedia(ctx context.Context, selected
 		return d.backend().fetch(ctx, fetchRequest{
 			codec: codec, uri: selected.info.MediaURI, owner: owner, outPath: outPath,
 			estimatedBytes: selected.estimatedBytes,
+			songID:         selected.songID, keys: selected.info.Keys, keyWait: keys,
 		}, onProgress)
 	}()
 	if err != nil {
 		releaseInFlight()
 		return selectedDownloadMedia{}, fmt.Errorf("download encrypted media: %w", err)
 	}
-	media.releaseInFlight = releaseInFlight
+	media.releaseInFlight = wrapReleaseWithLive(releaseInFlight, media.live)
 	selected.encryptedMedia = media
 	return selected, nil
 }
@@ -238,7 +239,15 @@ type keyPrefetch struct {
 	// warmed is set once prefetchKeys finishes and reports the backend warmed
 	// its key cache, so decrypt does not flash waiting_decrypt unnecessarily.
 	warmed *atomic.Bool
+	// done is closed when the prefetch goroutine exits (warmed, failed, or canceled).
+	done chan struct{}
 }
+
+var closedKeyPrefetchCh = func() chan struct{} {
+	ch := make(chan struct{})
+	close(ch)
+	return ch
+}()
 
 // start fetches keys for songID in the background unless a fetch of the same
 // keys runs or succeeded. A retry that chose a stream with other keys ends the
@@ -250,9 +259,11 @@ func (p *keyPrefetch) start(ctx context.Context, d *Downloader, songID string, k
 	p.end()
 	ctx, cancel := context.WithCancel(ctx)
 	failed, warmed := new(atomic.Bool), new(atomic.Bool)
-	p.keys, p.stop, p.failed, p.warmed = keys, cancel, failed, warmed
+	done := make(chan struct{})
+	p.keys, p.stop, p.failed, p.warmed, p.done = keys, cancel, failed, warmed, done
 	backend, log := d.backend(), logging.FromContext(ctx, d.logger)
 	go func() {
+		defer close(done)
 		ok, err := backend.prefetchKeys(ctx, songID, keys)
 		if err != nil {
 			if ctx.Err() == nil {
@@ -265,6 +276,20 @@ func (p *keyPrefetch) start(ctx context.Context, d *Downloader, songID string, k
 			warmed.Store(true)
 		}
 	}()
+}
+
+// snapshot returns an immutable read-only view of this prefetch for a
+// background live-decrypt goroutine so it never races with keyPrefetch mutation
+// on the track's main goroutine.
+func (p *keyPrefetch) snapshot(keys []string) (<-chan struct{}, func() bool) {
+	if len(keys) == 0 {
+		return closedKeyPrefetchCh, func() bool { return true }
+	}
+	if p == nil || p.warmed == nil || p.done == nil || !slices.Equal(p.keys, keys) {
+		return nil, nil
+	}
+	warmed := p.warmed
+	return p.done, warmed.Load
 }
 
 // ready reports whether a background prefetch for these exact keys has already
@@ -287,6 +312,62 @@ func (p *keyPrefetch) end() {
 // the fetch phase's checkpoint in temp_dir.
 func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, item *domain.JobItem, song applemusic.Song, codec string, awaitEnrich enrichAwait, outPath string, selected selectedDownloadMedia, keys *keyPrefetch, reporter jobs.Reporter, set publishStage, timings *trackTimings) error {
 	backend := d.backend()
+	if live := selected.takeLiveDecrypt(); live != nil {
+		if !live.awaitStart(ctx) {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		} else {
+			decStart := time.Now()
+			if live.isDone() {
+				set(domain.ItemDecrypting, "opening decrypt session", startDecrypt)
+			} else {
+				if live.waitingPermit.Load() {
+					set(domain.ItemWaitingDecrypt, "waiting for decrypt slot", nil)
+				} else {
+					set(domain.ItemDecrypting, "opening decrypt session", startDecrypt)
+				}
+			waitLive:
+				for {
+					select {
+					case <-live.done:
+						break waitLive
+					case <-live.progressCh:
+						p := live.progress()
+						set(domain.ItemDecrypting, fmt.Sprintf("decrypting %.0f%%", p*100), decryptFrac(p))
+					case <-ctx.Done():
+						live.abort()
+						return ctx.Err()
+					}
+				}
+			}
+			if timings != nil {
+				timings.decrypt += time.Since(decStart)
+			}
+			staged, cleanupStaged, workDur, decErr := live.takeResult()
+			if timings != nil {
+				timings.decryptWork += workDur
+			}
+			if decErr == nil {
+				defer cleanupStaged()
+				set(domain.ItemRemuxing, "remuxing", decryptFrac(1))
+				set(domain.ItemRemuxing, "remuxed", markRemuxed)
+				selected.release()
+				return d.finalizeTrackOutput(ctx, backend, trackOutput{
+					job: job, item: item, reporter: reporter, song: song, codec: codec,
+					quality:     qualityLabel(selected.info),
+					awaitEnrich: awaitEnrich, staged: staged, outPath: outPath,
+					labels: enhancedOutputLabels, allowALACRepair: codec == "alac",
+					timings: timings,
+				}, set)
+			}
+			cleanupStaged()
+			if !errors.Is(decErr, errCheckpointReadShort) {
+				return decErr
+			}
+		}
+	}
+
 	input, inputSize, closeInput, err := selected.open()
 	if err != nil {
 		return fmt.Errorf("open downloaded media: %w", err)
@@ -347,7 +428,9 @@ func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, 
 		})
 	}()
 	if timings != nil {
-		timings.decrypt += time.Since(decStart)
+		decDur := time.Since(decStart)
+		timings.decrypt += decDur
+		timings.decryptWork += decDur
 	}
 	if err != nil {
 		return err
