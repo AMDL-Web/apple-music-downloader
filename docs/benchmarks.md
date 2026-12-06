@@ -2,13 +2,43 @@
 
 > Type: record
 >
-> Verified at a1c1a39c on 2026-12-05 (v2.2.0 verified benchmarks), at 72994e3 on 2026-11-01
-> (memory modes after in-process decryption), and at a6a6b46 on 2026-08-10 (earlier
+> Verified at 71b51d3b on 2026-12-06 (v2.2.1 5-host/6-tier fused decryption & Enhanced HLS
+> overlap benchmarks), at a1c1a39c on 2026-12-05 (v2.2.0 verified benchmarks), at 72994e3 on
+> 2026-11-01 (memory modes after in-process decryption), and at a6a6b46 on 2026-08-10 (earlier
 > baseline sections); snapshot, not maintained.
 
-Verified performance measurements across v2.2.0 (pure-Go muxing/verification, live CDN
-adaptive concurrent Range downloading, 3-OS native wrapper soak, SQLite Schema v10, and
-client/I/O wins) followed by the historical v2.0 and v1.x baseline snapshots.
+Verified performance measurements across v2.2.1 (fused fragment decryption, parallel ALAC
+Rice verification, converged Enhanced HLS download/decrypt overlap across 5 hosts and 6
+storage tiers), v2.2.0 (pure-Go muxing/verification, live CDN adaptive concurrent Range
+downloading, 3-OS native wrapper soak, SQLite Schema v10, and Synology DS923+ weak-CPU NAS
+benchmarks), followed by the historical v2.0 and v1.x baseline snapshots.
+
+## v2.2.1 verified performance benchmarks
+
+Measured on 2026-12-06 across 5 real hosts / 6 storage tiers (`rog-nvme`, `macos-m4pro`,
+`z16-ntfs`, `n100`, `dsm-nvme`, `dsm-hdd`) comparing the `v2.2.0` baseline against `v2.2.1`
+(`#266` `memBudget` spin fix, `#267` fused direct decrypt + parallel ALAC Rice scanner +
+256 KiB chunked writes, `#268` converged Enhanced HLS overlap with `liveDecrypt <= 2`, and
+`#269` consolidated `amcore-go v0.2.1` `mp4.DecryptFragments`). Every workload across all
+6 tiers verified **100% bit-exact output SHA-256 parity**.
+
+### 1. 5-host / 6-storage-tier decrypt & Enhanced HLS overlap matrix (~99 MiB Hi-Res ALAC, 3-round medians)
+
+| Host / Storage Tier | W1 Pure Decrypt + Verify (`v2.2.0` → `v2.2.1`) | W4 Single @ 50 MB/s (`v2.2.0` → `v2.2.1`) | W6 4-Track Album @ 50 MB/s (`v2.2.0` → `v2.2.1`) | W7 Unthrottled Peak (`v2.2.0` → `v2.2.1`) | W6 Peak Temp vs Unbounded Overlap |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `rog-nvme` (Ryzen 9 9900X 24T, Btrfs) | `226 → 35.5 ms` (**6.4×**, `2,789 MB/s`) | `2,222 → 2,003 ms` (`-9.9%`, tail `0.0 ms`) | `8,185 → 7,987 ms` (`-2.4%`) | `299 → 84.9 ms` (**3.5×**) | `658 → 523 MiB` (`-135 MiB`) |
+| `macos-m4pro` (Apple M4 Pro 12T, APFS) | `236 → 51.5 ms` (**4.6×**, `1,925 MB/s`) | `2,247 → 2,002 ms` (`-10.9%`, tail `10.4 ms`) | `8,190 → 8,014 ms` (`-2.1%`) | `299 → 104 ms` (**2.9×**) | `653 → 539 MiB` (`-114 MiB`) |
+| `z16-ntfs` (Windows 11 16T, NTFS) | `362 → 177 ms` (**2.0×**, `560 MB/s`) | `2,419 → 2,035 ms` (`-15.9%`, tail `0.0 ms`) | `8,481 → 8,159 ms` (`-3.8%`) | `585 → 194 ms` (**3.0×**) | `413 → 397 MiB` (`-16 MiB`) |
+| `n100` (Intel N100 4T, SA6400 Btrfs) | `590 → 198 ms` (**3.0×**, `500 MB/s`) | `2,819 → 2,141 ms` (`-24.1%`, tail `0.0 ms`) | `10,832 → 10,753 ms` (`-0.7%`) | `1,428 → 962 ms` (**1.5×**) | `705 → 647 MiB` (`-58 MiB`) |
+| `dsm-nvme` (DS923+ Ryzen R1600 4T, `/volume3`) | `829 → 420 ms` (**2.0×**, `236 MB/s`) | `3,009 → 2,117 ms` (`-29.6%`, tail `42.3 ms`) | `9,741 → 8,879 ms` (`-8.8%`) | `1,170 → 623 ms` (**1.9×**) | `643 → 535 MiB` (`-108 MiB`) |
+| `dsm-hdd` (DS923+ Ryzen R1600 4T, HDD) | — *(same CPU)* | `3,248 → 2,318 ms` (`-28.6%`, tail `0.0 ms`) | `11,917 → 10,070 ms` (`-15.5%`) | `2,075 → 1,062 ms` (**2.0×**) | `727 → 552 MiB` (`-175 MiB`) |
+
+### 2. Live Apple Music CDN verification at `71b51d3b` (Ryzen 9 9900X, `wrapper.lan`)
+
+| Track | Codec / Size | Total Wall | Download | Decrypt Tail (Overlapped Work) | Verify / Tag / `enrich_wait` | Full FFmpeg Decode |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| *Hotel California* (Eagles) | ALAC 24-bit/192 kHz (`256.9 MB`) | `7,818 ms` | `6,889 ms` | **`19 ms`** (`121 ms` work) | `0 ms` / `1 ms` / `0 ms` | **PASS (0 errors)** |
+| *Blinding Lights* (The Weeknd) | Dolby Atmos E-AC-3 (`23.4 MB`) | `2,840 ms` | `1,927 ms` | **`5 ms`** (`12 ms` work) | `0 ms` / `4 ms` / **`0 ms`** (`enrich 468 ms` hidden) | **PASS (0 errors)** |
 
 ## v2.2.0 verified performance benchmarks
 
