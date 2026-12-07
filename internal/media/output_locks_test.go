@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"testing/synctest"
 )
@@ -106,6 +107,9 @@ func TestOutputLockSerializesSymlinkAliases(t *testing.T) {
 		}
 		linkDir := filepath.Join(dir, "link")
 		if err := os.Symlink(realDir, linkDir); err != nil {
+			if runtime.GOOS == "windows" {
+				t.Skipf("symlink unsupported on Windows without privilege: %v", err)
+			}
 			t.Fatal(err)
 		}
 		table := &outputLockTable{}
@@ -145,6 +149,9 @@ func TestCanonicalOutputPathDoesNotChangeWhenFileSymlinkIsRemoved(t *testing.T) 
 	}
 	outPath := filepath.Join(dir, "song.m4a")
 	if err := os.Symlink(target, outPath); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlink unsupported on Windows without privilege: %v", err)
+		}
 		t.Fatal(err)
 	}
 	before, err := canonicalOutputPath(outPath)

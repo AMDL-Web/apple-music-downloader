@@ -39,7 +39,7 @@ test('an unknown change list runs every job', () => {
 test('the windows OS boundary tests run only for Windows/OS-boundary paths', () => {
   for (const f of ['internal/media/rename_windows.go', 'internal/media/rename.go',
     'internal/sysproc/execfile.go', 'internal/local/lock.go',
-    'internal/api/storage_probe.go', 'apps/amdl/internal/service/service.go',
+    'internal/api/storage_info.go', 'internal/api/storage_probe.go', 'apps/amdl/internal/service/service.go',
     'go.mod', '.github/workflows/ci.yml']) {
     assert.equal(classify([f]).windows_os, true, f);
   }

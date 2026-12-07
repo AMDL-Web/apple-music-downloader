@@ -340,7 +340,7 @@ jobs:
         shell: bash
         run: |
           go test -count=1 ./internal/sysproc ./internal/local ./apps/amdl/internal/service
-          go test -count=1 ./internal/media -run 'Test.*(Rename|Windows|Finalize|CopyIntoPlace|WriteFileAtomic)'
+          go test -count=1 ./internal/media -run 'Test.*(Rename|Windows|Finalize|CopyIntoPlace|WriteFileAtomic|OutputLock)'
           go test -count=1 ./internal/api -run 'Test(EvaluateStorageRelation|StorageProbe)'
 
   # Branch protection on main requires a check named "Build and test". This job
