@@ -51,7 +51,7 @@ func (a *App) downloadWith(h client.SearchHit, forceAgain bool) {
 	s := a.Store
 	mark, _ := s.HitMark(h)
 	r := s.HitRecord(h)
-	if !forceAgain && mark == store.MarkPaused && r != nil {
+	if mark == store.MarkPaused && r != nil {
 		s.Resume(domain.ResourceRef{Kind: r.Kind, ID: r.ID})
 		a.Sync()
 		return

@@ -132,6 +132,7 @@ func TestCompletedJobDownloadAgainOpensSheetAndResetsOnFirstClick(t *testing.T) 
 	var (
 		mu          sync.Mutex
 		submitCalls int
+		resumes     []string
 		resets      []struct {
 			path string
 			req  client.RecordReset
@@ -173,6 +174,14 @@ func TestCompletedJobDownloadAgainOpensSheetAndResetsOnFirstClick(t *testing.T) 
 					Status:   domain.SubmitAlreadyDownloaded,
 					Resource: &domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-1"},
 				}},
+			})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/resume"):
+			mu.Lock()
+			resumes = append(resumes, r.URL.Path)
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(domain.ResourceMark{
+				Kind: domain.ResourceAlbum, ID: "alb-paused",
+				State: domain.RecordPartial, TracksDone: 1, TracksWanted: 5, WantedAll: true, Paused: false,
 			})
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/reset"):
 			var body client.RecordReset
@@ -340,4 +349,46 @@ func TestCompletedJobDownloadAgainOpensSheetAndResetsOnFirstClick(t *testing.T) 
 		mark, _ := s.HitMark(waitSong)
 		return mark == store.MarkNone
 	})
+
+	// 5. A completed job page for a paused album resumes the record rather than
+	// bypassing Resume and sending an audio reset that leaves the album stalled.
+	pausedJob := domain.Job{
+		ID: "j-paused-done", Type: "album", Status: domain.JobCompleted,
+		Input:        "https://music.apple.com/us/album/paused/alb-paused",
+		ResourceKind: domain.ResourceAlbum, ResourceID: "alb-paused",
+		Title: "Paused Album", ArtistName: "Suisei", TotalItems: 1, CompletedItems: 1,
+	}
+	s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{pausedJob}})
+	s.SeedQueue([]store.Record{{
+		Ref:       domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-paused"},
+		Rollup:    domain.Rollup{State: domain.RecordPartial, TracksDone: 1, TracksWanted: 5},
+		WantedAll: true,
+		Paused:    true,
+	}})
+	a.OpenJob(pausedJob.ID)
+	s.Search.Album.Status = store.SearchReady
+	s.Search.Album.Album = client.Album{ID: "alb-paused", Title: "Paused Album", ArtistName: "Suisei"}
+	a.Sync()
+	tt.Frame()
+	if err := tt.Click("Download Paused Album again"); err != nil {
+		t.Fatalf("click Download again on paused album: %v in %q", err, tt.Texts())
+	}
+	if a.asking != nil {
+		t.Fatalf("paused album opened reset sheet %+v instead of resuming", a.asking)
+	}
+	run(func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(resumes) == 1
+	})
+	mu.Lock()
+	gotResume := resumes[0]
+	gotResetCount := len(resets)
+	mu.Unlock()
+	if gotResume != "/api/v1/library/albums/alb-paused/resume" {
+		t.Fatalf("unexpected resume path %q", gotResume)
+	}
+	if gotResetCount != 3 {
+		t.Fatalf("paused album unexpectedly triggered reset (resets=%d, want 3)", gotResetCount)
+	}
 }
