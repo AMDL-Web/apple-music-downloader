@@ -123,25 +123,43 @@ func wordMorph(src flightSrc, span ui.Span, dst ui.Rect) (*wordFlight, bool) {
 	return nil, false
 }
 
-// drawWords draws a title morphing word by word t of the way, each word
-// from its place in its match's lines to its place in the page's, its size
-// and color turning to the page's; o is the copies' layer.
-func drawWords(part flightPart, w *wordFlight, src flightSrc, dst flightText, o ui.Rect, t float32) {
-	size, color := lerp(src.size, dst.size, t), src.color.Mix(dst.color, t)
-	// Each side's lines are as far apart as its text lays them out: its
-	// height over its lines, not a line height worked out from its size,
-	// which a font's leading makes miss and a word would jump as it lands.
-	srcLine, dstLine := src.box.H/float32(lines(w.src)), dst.box.H/float32(lines(w.dst))
-	for i := range w.src {
-		s, d := w.src[i], w.dst[i]
-		sx, sy := src.box.X+s.x, src.box.Y+float32(s.line)*srcLine
-		dx, dy := dst.box.X+d.x, dst.box.Y+float32(d.line)*dstLine
-		display(strings.TrimRight(s.text, " "), size).Key(wordKey{part: part, i: i}).Style(
+// drawWords mounts the retained word elements of a title morphing word by word
+// once and animates each word smoothly via GPU LivePose and TextColor without
+// rebuilding or re-shaping text on every flight frame.
+func drawWords(part flightPart, initW *wordFlight, initSrc flightSrc, stateFn func() (*wordFlight, flightSrc, flightText, ui.Rect, float32)) {
+	for i := range initW.src {
+		idx := i
+		word := strings.TrimRight(initW.src[i].text, " ")
+		display(word, initSrc.size).Key(wordKey{part: part, i: idx}).Style(
 			style.SingleLine(true),
-			style.TextColor(color),
 			style.Position(style.Absolute),
-			style.Left(lerp(sx, dx, t)-o.X),
-			style.Top(lerp(sy, dy, t)-o.Y),
+			style.Left(0),
+			style.Top(0),
+			style.TextColor(func() style.Color {
+				_, src, dst, _, t := stateFn()
+				return src.color.Mix(dst.color, t)
+			}),
+			ui.LivePose(func() style.Transform {
+				w, src, dst, o, t := stateFn()
+				if w == nil || idx >= len(w.src) || idx >= len(w.dst) {
+					return style.Transform{}
+				}
+				srcLine, dstLine := src.box.H/float32(lines(w.src)), dst.box.H/float32(lines(w.dst))
+				s, d := w.src[idx], w.dst[idx]
+				sx, sy := src.box.X+s.x, src.box.Y+float32(s.line)*srcLine
+				dx, dy := dst.box.X+d.x, dst.box.Y+float32(d.line)*dstLine
+				sc := float32(1)
+				if initSrc.size > 0 {
+					sc = lerp(src.size, dst.size, t) / initSrc.size
+				}
+				return style.Transform{
+					X:       lerp(sx, dx, t) - o.X,
+					Y:       lerp(sy, dy, t) - o.Y,
+					Scale:   sc,
+					OriginX: style.Frac(0),
+					OriginY: style.Frac(0),
+				}
+			}),
 		)
 	}
 }

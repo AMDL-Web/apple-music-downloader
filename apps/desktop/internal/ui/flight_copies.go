@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo/style"
@@ -40,119 +39,338 @@ func (a *App) flightCopies(k *Tokens) {
 		return f.moving
 	}, func() {
 		over := ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).PassThrough(true)
+		origin := func() ui.Rect {
+			o := over.LayoutBounds()
+			if f.growing() {
+				// Where the surface carries the layer in this frame, not where it
+				// did in the frame before.
+				ridePrev := f.laidRide()
+				o.X, o.Y = o.X-ridePrev.X+f.ride.X, o.Y-ridePrev.Y+f.ride.Y
+			}
+			return o
+		}
+		gilt := func(hi bool) float32 {
+			if hi {
+				return 1
+			}
+			return 0
+		}
 		over.Children(func() {
-			ui.Dynamic(func() {
+			// 1. Quality tag morph (mounted once per flight/pair, animated reactively).
+			type tagCopyKey struct {
+				active   bool
+				fromText string
+				toText   string
+			}
+			ui.DynamicOn(func() tagCopyKey {
 				_ = a.sig.fly.Get()
-				if !f.moving {
+				if !f.moving || f.paired[partTag] != morphs {
+					return tagCopyKey{}
+				}
+				return tagCopyKey{active: true, fromText: f.src[partTag].text, toText: f.tag.text}
+			}, func(tk tagCopyKey) {
+				if !tk.active {
 					return
 				}
-				o, t := over.LayoutBounds(), f.travel()
-				if f.growing() {
-					// Where the surface carries the layer in this frame, not where it
-					// did in the frame before.
-					ridePrev := f.laidRide()
-					o.X, o.Y = o.X-ridePrev.X+f.ride.X, o.Y-ridePrev.Y+f.ride.Y
+				tFn := func() float32 {
+					_ = a.sig.fly.Get()
+					return f.travel()
 				}
-				if f.paired[partTag] == morphs {
+				goldAndFg := func() (float32, style.Color) {
+					_ = a.sig.fly.Get()
+					t := f.travel()
 					src, dst := f.src[partTag], f.tag
-					gilt := func(hi bool) float32 {
-						if hi {
-							return 1
-						}
-						return 0
+					g := lerp(gilt(src.hi), gilt(dst.hi), t)
+					fg := src.color.Mix(dst.fg, t)
+					if fg.A == 0 {
+						fg = k.Muted
 					}
-					box, ink := tagBox(k, lerp(gilt(src.hi), gilt(dst.hi), t), src.color.Mix(dst.fg, t))
-					box.Key("tag-copy").Style(
-						style.Position(style.Absolute),
-						style.Left(lerp(src.box.X, dst.box.X, t)-o.X),
-						style.Top(lerp(src.box.Y, dst.box.Y, t)-o.Y),
-						style.Width(lerp(src.box.W, dst.box.W, t)),
-						style.Overflow(style.Clip),
-					)
-					box.Children(func() {
-						// Word by word (tagMorph), as wide as the wider tag, so that
-						// the box cuts the text rather than the text ending in an
-						// ellipsis.
-						ui.Box().Key("words").Style(
-							style.Position(style.Absolute), style.Left(6), style.Top(0), style.Bottom(0),
-							style.Width(max(src.box.W, dst.box.W)), style.Align(style.Center),
-						).Children(func() { tagMorph(src.text, dst.text, t, ink) })
-					})
+					return g, fg
 				}
-				a.flyBadges(o, f.lead())
-				// The recent covers under a hero's page: at rest they are drawn
-				// over the hero cover's shadow, so the page's cover, flying to or
-				// from the hero, casts none on them either. They go and come back
-				// on their own, slower than the screen under the page (wallShown).
-				shown := f.wallShown()
-				for i, w := range f.wall {
-					attrs := []style.Attr{
-						style.Position(style.Absolute),
-						style.Left(w.box.X - o.X),
-						style.Top(w.box.Y - o.Y),
-						style.Width(w.box.W),
-						style.Height(w.box.H),
-						ui.LiveOpacity(shown),
-					}
-					if !f.still {
-						attrs = append(attrs, ui.LivePose(style.Transform{Y: wallDrop * (1 - shown)}))
-					}
-					ui.Box().Key(fmt.Sprint("wall", i)).Style(attrs...).Children(w.build)
+				inkFn := func() style.Color {
+					g, fg := goldAndFg()
+					return fg.Mix(style.Hex("#2a2210"), g)
 				}
-				if f.paired[partKicker] == swaps {
-					src, dst := f.src[partKicker], f.label
-					at := func(el ui.Element, w, op float32) ui.Element {
-						return el.Style(
-							style.Position(style.Absolute),
-							style.Left(lerp(src.box.X, dst.box.X, t)-o.X),
-							style.Top(lerp(src.box.Y, dst.box.Y, t)-o.Y),
-							style.Width(w),
-							ui.LiveOpacity(op),
-						)
-					}
-					// The words it leaves fade out as it sets off, its own fade in
-					// as it lands, as the quality tag's do.
-					at(label(k, src.text).Style(style.TextColor(src.color)), src.box.W, 1-unit((t-0.2)/0.4))
-					at(label(k, dst.text).Style(style.TextColor(dst.color)), dst.box.W, unit((t-0.4)/0.4))
-				}
-				for part, src := range f.src {
-					if w := f.words[part]; w != nil {
-						drawWords(flightPart(part), w, src, f.texts[part], o, t)
-						continue
-					}
-					if f.paired[part] != morphs || f.own[part] || src.build == nil {
-						continue
-					}
-					dst := f.texts[part]
-					w := src.box.W
-					sc := float32(1)
-					if t > 0 && src.size > 0 {
-						sc = lerp(1, dst.size/src.size, t)
-					}
-					if flightPart(part) == partArtist && dst.box.W > 0 {
-						w = artistFlightWidth(src, dst, t, sc)
-					}
-					ui.Box().Key(flightPart(part)).Style(style.Position(style.Absolute), style.Top(0), style.Left(0)).Children(func() {
-						attrs := []style.Attr{
-							style.Position(style.Absolute),
-							style.Left(src.box.X - o.X),
-							style.Top(src.box.Y - o.Y),
-							style.Width(w),
-							style.TextColor(src.color.Mix(dst.color, t)),
-						}
-						if t > 0 {
-							attrs = append(attrs, ui.LivePose(style.Transform{
-								X:       t * (dst.box.X - src.box.X),
-								Y:       t * (dst.box.Y - src.box.Y),
-								Scale:   sc,
-								OriginX: style.Frac(0),
-								OriginY: style.Frac(0),
+				box := ui.Row().Key("tag-copy").Style(
+					style.Height(18), style.Padding(0, 6, 0, 6), style.Radius(radiusInner), style.Align(style.Center), style.NoShrink(true),
+					style.Position(style.Absolute),
+					style.Left(func() style.Length {
+						_ = a.sig.fly.Get()
+						o, t := origin(), f.travel()
+						return style.Offset(lerp(f.src[partTag].box.X, f.tag.box.X, t) - o.X)
+					}),
+					style.Top(func() style.Length {
+						_ = a.sig.fly.Get()
+						o, t := origin(), f.travel()
+						return style.Offset(lerp(f.src[partTag].box.Y, f.tag.box.Y, t) - o.Y)
+					}),
+					style.Width(func() style.Length {
+						_ = a.sig.fly.Get()
+						t := f.travel()
+						return style.Px(lerp(f.src[partTag].box.W, f.tag.box.W, t))
+					}),
+					style.Overflow(style.Clip),
+					style.Dynamic(func() style.Attr {
+						g, fg := goldAndFg()
+						var attrs []style.Attr
+						if g > 0 {
+							attrs = append(attrs, ui.GradientFill(ui.LinearGradient{
+								Stops: []ui.GradientStop{
+									{Color: style.Hex("#c9b27a").Alpha(g), At: 0},
+									{Color: style.Hex("#e9d7a6").Alpha(g), At: 1},
+								},
+								Angle: 90,
 							}))
 						}
-						src.build().Style(attrs...)
-					})
-				}
+						if g < 1 {
+							attrs = append(attrs, style.BorderWidth(1), style.BorderColor(fg.Alpha(0.3*(1-g))))
+						}
+						return style.Of(attrs...)
+					}),
+				)
+				box.Children(func() {
+					ui.Box().Key("words").Style(
+						style.Position(style.Absolute), style.Left(6), style.Top(0), style.Bottom(0),
+						style.Width(func() style.Length {
+							_ = a.sig.fly.Get()
+							return style.Px(max(f.src[partTag].box.W, f.tag.box.W))
+						}),
+						style.Align(style.Center),
+					).Children(func() { tagMorph(tk.fromText, tk.toText, tFn, inkFn) })
+				})
 			})
+
+			// 2. Cover badges (hint & mark, mounted once per flight).
+			a.flyBadges(origin)
+
+			// 3. Recent wall covers under a hero's page (keyed by job ID so each
+			// cover mounts once and updates opacity/pose reactively).
+			ui.For(func() []string {
+				_ = a.sig.fly.Get()
+				if !f.moving || len(f.wall) == 0 {
+					return nil
+				}
+				ids := make([]string, len(f.wall))
+				for i := range f.wall {
+					ids[i] = f.wall[i].id
+				}
+				return ids
+			}, func(id string) string { return id }, func(id string) {
+				findWall := func() (flightWall, bool) {
+					for i := range f.wall {
+						if f.wall[i].id == id {
+							return f.wall[i], true
+						}
+					}
+					return flightWall{}, false
+				}
+				w0 := ui.Untrack(func() flightWall {
+					w, _ := findWall()
+					return w
+				})
+				if w0.build == nil {
+					return
+				}
+				ui.Box().Key("wall-"+id).Style(
+					style.Position(style.Absolute),
+					style.Left(func() style.Length {
+						_ = a.sig.fly.Get()
+						o := origin()
+						if w, ok := findWall(); ok {
+							return style.Offset(w.box.X - o.X)
+						}
+						return style.Offset(w0.box.X - o.X)
+					}),
+					style.Top(func() style.Length {
+						_ = a.sig.fly.Get()
+						o := origin()
+						if w, ok := findWall(); ok {
+							return style.Offset(w.box.Y - o.Y)
+						}
+						return style.Offset(w0.box.Y - o.Y)
+					}),
+					style.Width(func() style.Length {
+						_ = a.sig.fly.Get()
+						if w, ok := findWall(); ok {
+							return style.Px(w.box.W)
+						}
+						return style.Px(w0.box.W)
+					}),
+					style.Height(func() style.Length {
+						_ = a.sig.fly.Get()
+						if w, ok := findWall(); ok {
+							return style.Px(w.box.H)
+						}
+						return style.Px(w0.box.H)
+					}),
+					ui.LiveOpacity(func() float32 {
+						_ = a.sig.fly.Get()
+						return f.wallShown()
+					}),
+					ui.LivePose(func() style.Transform {
+						_ = a.sig.fly.Get()
+						if f.still {
+							return style.Transform{}
+						}
+						return style.Transform{Y: wallDrop * (1 - f.wallShown())}
+					}),
+				).Children(w0.build)
+			})
+
+			// 4. Kicker label swap (mounted once per flight).
+			type kickerSwapKey struct {
+				active  bool
+				srcText string
+				dstText string
+			}
+			ui.DynamicOn(func() kickerSwapKey {
+				_ = a.sig.fly.Get()
+				if !f.moving || f.paired[partKicker] != swaps {
+					return kickerSwapKey{}
+				}
+				return kickerSwapKey{active: true, srcText: f.src[partKicker].text, dstText: f.label.text}
+			}, func(kk kickerSwapKey) {
+				if !kk.active {
+					return
+				}
+				placeKicker := func(el ui.Element, useDst bool) {
+					el.Style(
+						style.Position(style.Absolute),
+						style.Left(func() style.Length {
+							_ = a.sig.fly.Get()
+							o, t := origin(), f.travel()
+							return style.Offset(lerp(f.src[partKicker].box.X, f.label.box.X, t) - o.X)
+						}),
+						style.Top(func() style.Length {
+							_ = a.sig.fly.Get()
+							o, t := origin(), f.travel()
+							return style.Offset(lerp(f.src[partKicker].box.Y, f.label.box.Y, t) - o.Y)
+						}),
+						style.Width(func() style.Length {
+							_ = a.sig.fly.Get()
+							if useDst {
+								return style.Px(f.label.box.W)
+							}
+							return style.Px(f.src[partKicker].box.W)
+						}),
+						style.TextColor(func() style.Color {
+							_ = a.sig.fly.Get()
+							if useDst {
+								return f.label.color
+							}
+							return f.src[partKicker].color
+						}),
+						ui.LiveOpacity(func() float32 {
+							_ = a.sig.fly.Get()
+							t := f.travel()
+							if useDst {
+								return unit((t - 0.4) / 0.4)
+							}
+							return 1 - unit((t-0.2)/0.4)
+						}),
+					)
+				}
+				placeKicker(label(k, kk.srcText), false)
+				placeKicker(label(k, kk.dstText), true)
+			})
+
+			// 5. Morphing text parts (title, artist, etc.) mounted once per
+			// flight and driven via GPU LivePose and reactive TextColor.
+			for pIdx := range flightParts {
+				part := flightPart(pIdx)
+				type textCopyKey struct {
+					mode  int // 0=none, 1=words, 2=single
+					from  string
+					text  string
+					words int
+				}
+				ui.DynamicOn(func() textCopyKey {
+					_ = a.sig.fly.Get()
+					if !f.moving {
+						return textCopyKey{}
+					}
+					if w := f.words[part]; w != nil {
+						return textCopyKey{mode: 1, from: f.from, text: f.src[part].text, words: len(w.src)}
+					}
+					if f.paired[part] != morphs || f.own[part] || f.src[part].build == nil {
+						return textCopyKey{}
+					}
+					return textCopyKey{mode: 2, from: f.from, text: f.src[part].text}
+				}, func(tk textCopyKey) {
+					switch tk.mode {
+					case 1:
+						w0 := f.words[part]
+						src0 := f.src[part]
+						if w0 == nil {
+							return
+						}
+						drawWords(part, w0, src0, func() (*wordFlight, flightSrc, flightText, ui.Rect, float32) {
+							_ = a.sig.fly.Get()
+							return f.words[part], f.src[part], f.texts[part], origin(), f.travel()
+						})
+					case 2:
+						src0 := f.src[part]
+						if src0.build == nil {
+							return
+						}
+						// Measure untruncated artist text once on mount instead
+						// of re-shaping every frame.
+						var artistFullSrc float32
+						if part == partArtist && src0.size > 0 {
+							artistFullSrc = ui.ShapeText(src0.text, style.FontSize(src0.size), 0).Width
+						}
+						ui.Box().Key(part).Style(style.Position(style.Absolute), style.Top(0), style.Left(0)).Children(func() {
+							src0.build().Style(
+								style.Position(style.Absolute),
+								style.Left(func() style.Length {
+									_ = a.sig.fly.Get()
+									return style.Offset(f.src[part].box.X - origin().X)
+								}),
+								style.Top(func() style.Length {
+									_ = a.sig.fly.Get()
+									return style.Offset(f.src[part].box.Y - origin().Y)
+								}),
+								style.Width(func() style.Length {
+									_ = a.sig.fly.Get()
+									src, dst, t := f.src[part], f.texts[part], f.travel()
+									w := src.box.W
+									sc := float32(1)
+									if t > 0 && src.size > 0 {
+										sc = lerp(1, dst.size/src.size, t)
+									}
+									if part == partArtist && dst.box.W > 0 {
+										w = artistFlightWidthMeasured(src, dst, t, sc, artistFullSrc)
+									}
+									return style.Px(w)
+								}),
+								style.TextColor(func() style.Color {
+									_ = a.sig.fly.Get()
+									return f.src[part].color.Mix(f.texts[part].color, f.travel())
+								}),
+								ui.LivePose(func() style.Transform {
+									_ = a.sig.fly.Get()
+									t := f.travel()
+									if t <= 0 {
+										return style.Transform{}
+									}
+									src, dst := f.src[part], f.texts[part]
+									sc := float32(1)
+									if src.size > 0 {
+										sc = lerp(1, dst.size/src.size, t)
+									}
+									return style.Transform{
+										X:       t * (dst.box.X - src.box.X),
+										Y:       t * (dst.box.Y - src.box.Y),
+										Scale:   sc,
+										OriginX: style.Frac(0),
+										OriginY: style.Frac(0),
+									}
+								}),
+							)
+						})
+					}
+				})
+			}
 		})
 	})
 }
@@ -161,33 +379,71 @@ func (a *App) flightCopies(k *Tokens) {
 // hint and its mark, each at its corner of the flying cover and as large as
 // it was, fading out as the cover leaves it and, going out, in with the
 // screen under it, whose own badges take over where these are when the
-// flight ends; o is the copies' layer.
-func (a *App) flyBadges(o ui.Rect, t float32) {
+// flight ends.
+func (a *App) flyBadges(origin func() ui.Rect) {
 	f := &a.fly
-	from := f.src[partCover].box
-	if !f.src[partCover].ok || f.cover.W <= 0 || from.W <= 0 {
-		return
-	}
-	at := ui.Rect{X: lerp(from.X, f.cover.X, t), Y: lerp(from.Y, f.cover.Y, t), W: lerp(from.W, f.cover.W, t), H: lerp(from.H, f.cover.H, t)}
-	for _, part := range []flightPart{partHint, partMark} {
-		src := f.src[part]
-		if !src.ok || src.build == nil {
-			continue
-		}
-		x := at.X + src.box.X - from.X
-		if src.box.X+src.box.W/2 > from.X+from.W/2 {
-			x = at.X + at.W - (from.X + from.W - src.box.X)
-		}
-		y := at.Y + at.H - (from.Y + from.H - src.box.Y)
-		op := 1 - unit(t/0.35)
-		switch {
-		case f.growing():
-			op = 1 - smoothstep(0, 0.3, t)
-		case f.out:
-			op = f.underShown()
-		}
-		f.fade(ui.Box().Key(part+flightParts).Style(style.Position(style.Absolute), style.Left(x-o.X), style.Top(y-o.Y)), op).
-			Children(func() { src.build() })
+	for _, p := range []flightPart{partHint, partMark} {
+		part := p
+		ui.Show(func() bool {
+			_ = a.sig.fly.Get()
+			return f.moving && f.src[partCover].ok && f.cover.W > 0 && f.src[partCover].box.W > 0 && f.src[part].ok && f.src[part].build != nil
+		}, func() {
+			build := f.src[part].build
+			if build == nil {
+				return
+			}
+			box := ui.Box().Key(part+flightParts).Style(
+				style.Position(style.Absolute),
+				style.Left(func() style.Length {
+					_ = a.sig.fly.Get()
+					from, src, t := f.src[partCover].box, f.src[part], f.lead()
+					atX := lerp(from.X, f.cover.X, t)
+					atW := lerp(from.W, f.cover.W, t)
+					x := atX + src.box.X - from.X
+					if src.box.X+src.box.W/2 > from.X+from.W/2 {
+						x = atX + atW - (from.X + from.W - src.box.X)
+					}
+					return style.Offset(x - origin().X)
+				}),
+				style.Top(func() style.Length {
+					_ = a.sig.fly.Get()
+					from, src, t := f.src[partCover].box, f.src[part], f.lead()
+					atY := lerp(from.Y, f.cover.Y, t)
+					atH := lerp(from.H, f.cover.H, t)
+					y := atY + atH - (from.Y + from.H - src.box.Y)
+					return style.Offset(y - origin().Y)
+				}),
+				ui.LiveOpacity(func() float32 {
+					_ = a.sig.fly.Get()
+					t := f.lead()
+					switch {
+					case f.growing():
+						return 1 - smoothstep(0, 0.3, t)
+					case f.out:
+						return f.underShown()
+					default:
+						return 1 - unit(t/0.35)
+					}
+				}),
+			)
+			ui.Effect(func() {
+				_ = a.sig.fly.Get()
+				t := f.lead()
+				op := 1 - unit(t/0.35)
+				switch {
+				case f.growing():
+					op = 1 - smoothstep(0, 0.3, t)
+				case f.out:
+					op = f.underShown()
+				}
+				if f.still {
+					box.Blur(0)
+				} else {
+					box.Blur(float64(flightBlur * (1 - op)))
+				}
+			})
+			box.Children(func() { build() })
+		})
 	}
 }
 
@@ -199,8 +455,14 @@ func artistFlightWidth(src flightSrc, dst flightText, t, s float32) float32 {
 	if src.size <= 0 || s <= 0 {
 		return src.box.W
 	}
-	fullSrc := ui.ShapeText(src.text, style.FontSize(src.size), 0).Width
-	fullDst := ui.ShapeText(src.text, style.FontSize(dst.size), 0).Width
+	return artistFlightWidthMeasured(src, dst, t, s, ui.ShapeText(src.text, style.FontSize(src.size), 0).Width)
+}
+
+func artistFlightWidthMeasured(src flightSrc, dst flightText, t, s, fullSrc float32) float32 {
+	if src.size <= 0 || s <= 0 {
+		return src.box.W
+	}
+	fullDst := fullSrc * (dst.size / src.size)
 	srcTrunc := fullSrc > src.box.W+0.5
 	dstTrunc := fullDst > dst.box.W+0.5
 	if !srcTrunc && !dstTrunc {

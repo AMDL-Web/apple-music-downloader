@@ -688,3 +688,192 @@ func TestAppleLibraryHoverRetainsFadeAcrossUnrelatedSync(t *testing.T) {
 		t.Fatalf("Apple library hover button snapped on unrelated a.Sync() mid-fade (mid->end diff = 0)")
 	}
 }
+
+// TestQueueHeroCloseFlightHasNoGhostWallAndMorphsFromFrameZero verifies that
+// closing an album opened from the queue hero:
+//  1. Never leaks duplicate f.wall entries or captures zero-size unlaid-out
+//     recent-wall bounds (which pinned a rogue cover in the top-left corner).
+//  2. Waits for the remounted queue hero's source bounds before launching the
+//     close spring so title and artist morph smoothly from the very first
+//     moving frame (q < 1) instead of snapping mid-flight.
+func TestQueueHeroCloseFlightHasNoGhostWallAndMorphsFromFrameZero(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "light"
+	a.PageMotion = true
+	a.FlatBackdrop = true
+
+	now := time.Now()
+	t1, t2, t3 := now.Add(-1*time.Minute), now.Add(-2*time.Minute), now.Add(-3*time.Minute)
+	hero := domain.Job{
+		ID: "j-hero", Type: "album", Status: domain.JobCompleted,
+		ResourceKind: domain.ResourceAlbum, ResourceID: "1001",
+		Title: "致並跡", ArtistName: "MyGO!!!!!", Storefront: "cn",
+		ArtworkBgColor: "30b040",
+		TotalItems:     10, CompletedItems: 10, CreatedAt: t1, UpdatedAt: t1, FinishedAt: &t1,
+	}
+	r1 := domain.Job{
+		ID: "j-r1", Type: "album", Status: domain.JobCompleted,
+		ResourceKind: domain.ResourceAlbum, ResourceID: "1002",
+		Title: "跡暖空", ArtistName: "MyGO!!!!!", Storefront: "cn",
+		ArtworkBgColor: "e02020",
+		TotalItems:     12, CompletedItems: 12, CreatedAt: t2, UpdatedAt: t2, FinishedAt: &t2,
+	}
+	r2 := domain.Job{
+		ID: "j-r2", Type: "album", Status: domain.JobCompleted,
+		ResourceKind: domain.ResourceAlbum, ResourceID: "1003",
+		Title: "迷跡波", ArtistName: "MyGO!!!!!", Storefront: "cn",
+		ArtworkBgColor: "e02020",
+		TotalItems:     13, CompletedItems: 13, CreatedAt: t3, UpdatedAt: t3, FinishedAt: &t3,
+	}
+	a.Screen = ScreenQueue
+	a.Store.ApplySnapshot(client.DownloadList{
+		StatusCounts: domain.JobStatusCounts{Completed: 3, Total: 3},
+		Downloads:    []domain.Job{hero, r1, r2},
+	})
+	a.Sync()
+
+	tt := ui.NewTester(a.View, 1280, 900)
+	tt.SetScale(1)
+	tt.SetDark(false)
+	for range 12 {
+		tt.Advance(40 * time.Millisecond)
+	}
+
+	// Open the album from the queue hero and settle at q == 1.
+	a.openingFrom(heroFrom(a.Store.Job(hero.ID)))
+	a.OpenJob(hero.ID)
+	a.Sync()
+	for range 40 {
+		tt.Advance(25 * time.Millisecond)
+		if !a.fly.moving && a.fly.q == 1 {
+			break
+		}
+	}
+	if a.fly.q != 1 {
+		t.Fatalf("expected album open to settle at q=1, got q=%.3f moving=%v", a.fly.q, a.fly.moving)
+	}
+
+	// Close back to Queue and inspect every frame until landed.
+	a.Back()
+	a.Sync()
+	tt.Frame()
+
+	sawFirstMoving := false
+	for step := range 60 {
+		tt.Advance(16 * time.Millisecond)
+		if len(a.fly.wall) > 2 {
+			t.Fatalf("step %d: f.wall leaked duplicates: len=%d", step, len(a.fly.wall))
+		}
+		for i, w := range a.fly.wall {
+			if w.box.W <= 0 || w.box.H <= 0 {
+				t.Fatalf("step %d: f.wall[%d] captured unlaid-out box: %+v", step, i, w.box)
+			}
+		}
+		if a.fly.moving && a.fly.q < 1 && !sawFirstMoving {
+			sawFirstMoving = true
+			if a.fly.paired[partTitle] != morphs || a.fly.paired[partArtist] != morphs {
+				t.Fatalf("step %d (first close frame q=%.3f): expected title/artist to morph from frame 0, got title=%v artist=%v",
+					step, a.fly.q, a.fly.paired[partTitle], a.fly.paired[partArtist])
+			}
+		}
+		if a.fly.moving && a.fly.main.W > 0 {
+			mx, my := int(a.fly.main.X), int(a.fly.main.Y)
+			if red := countRedPixels(tt.Image(), mx, mx+45, my, my+45); red > 0 {
+				t.Fatalf("step %d (q=%.3f): found %d red pixels from rogue top-left wall cover in [%d,%d)x[%d,%d)",
+					step, a.fly.q, red, mx, mx+45, my, my+45)
+			}
+		}
+		if !a.fly.moving && a.fly.q == 0 {
+			break
+		}
+	}
+	if !sawFirstMoving {
+		t.Fatal("close flight never stepped q < 1")
+	}
+}
+
+// TestQueueHeroCloseFlightKeepsRecentCoversVisibleWithReduceMotion verifies
+// that when Reduce Motion is active (f.still == true), evaluateFlightParts
+// skips flightWall copies and latestWall keeps the real recent covers visible
+// during the fade-out instead of hiding them.
+func TestQueueHeroCloseFlightKeepsRecentCoversVisibleWithReduceMotion(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "light"
+	a.PageMotion = true
+	a.FlatBackdrop = true
+
+	now := time.Now()
+	t1, t2 := now.Add(-1*time.Minute), now.Add(-2*time.Minute)
+	hero := domain.Job{
+		ID: "j-hero", Type: "album", Status: domain.JobCompleted,
+		ResourceKind: domain.ResourceAlbum, ResourceID: "1001",
+		Title: "致並跡", ArtistName: "MyGO!!!!!", Storefront: "cn",
+		ArtworkBgColor: "30b040",
+		TotalItems:     10, CompletedItems: 10, CreatedAt: t1, UpdatedAt: t1, FinishedAt: &t1,
+	}
+	r1 := domain.Job{
+		ID: "j-r1", Type: "album", Status: domain.JobCompleted,
+		ResourceKind: domain.ResourceAlbum, ResourceID: "1002",
+		Title: "跡暖空", ArtistName: "MyGO!!!!!", Storefront: "cn",
+		ArtworkBgColor: "e02020",
+		TotalItems:     12, CompletedItems: 12, CreatedAt: t2, UpdatedAt: t2, FinishedAt: &t2,
+	}
+	a.Screen = ScreenQueue
+	a.Store.ApplySnapshot(client.DownloadList{
+		StatusCounts: domain.JobStatusCounts{Completed: 2, Total: 2},
+		Downloads:    []domain.Job{hero, r1},
+	})
+	a.Sync()
+
+	tt := stillTester(a.View, 1280, 900)
+	tt.SetScale(1)
+	tt.SetDark(false)
+	tt.Advance(200 * time.Millisecond)
+
+	if len(a.fly.wallRegs) == 0 {
+		t.Fatal("expected recent wall cover registration on queue")
+	}
+	wallBox := a.fly.wallRegs[0].el.Bounds()
+	if wallBox.W <= 0 || wallBox.H <= 0 {
+		t.Fatalf("invalid recent wall cover box: %+v", wallBox)
+	}
+
+	a.openingFrom(heroFrom(a.Store.Job(hero.ID)))
+	a.OpenJob(hero.ID)
+	a.Sync()
+	for range 12 {
+		tt.Advance(25 * time.Millisecond)
+		if !a.fly.moving && a.fly.q == 1 {
+			break
+		}
+	}
+
+	a.Back()
+	a.Sync()
+	tt.Frame()
+
+	checkedMidFade := false
+	for range 20 {
+		tt.Advance(16 * time.Millisecond)
+		if a.fly.moving && a.fly.still && a.fly.q > 0.05 && a.fly.q < 0.35 {
+			if len(a.fly.wall) != 0 {
+				t.Fatalf("expected no flightWall copies under Reduce Motion, got %d", len(a.fly.wall))
+			}
+			x0, y0 := int(wallBox.X+4), int(wallBox.Y+4)
+			x1, y1 := int(wallBox.X+wallBox.W-4), int(wallBox.Y+wallBox.H-4)
+			if red := countRedPixels(tt.Image(), x0, x1, y0, y1); red == 0 {
+				t.Fatalf("recent wall cover vanished during Reduce Motion close fade (q=%.3f) in [%d,%d)x[%d,%d)",
+					a.fly.q, x0, x1, y0, y1)
+			}
+			checkedMidFade = true
+			break
+		}
+	}
+	if !checkedMidFade {
+		t.Fatalf("did not observe Reduce Motion close mid-fade (q=%.3f moving=%v still=%v)", a.fly.q, a.fly.moving, a.fly.still)
+	}
+}

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -310,20 +311,44 @@ type flight struct {
 	animGoal    float32
 	animSpring  ui.Animation
 	animStarted bool
+	closeWait   int
 	coverEl     ui.Element
 	surfEl      ui.Element
 	sources     []*flightSourceReg
 	cards       []*flightCardReg
 	badges      []*flightBadgeReg
+	wallRegs    []*flightWallReg
 	edges       []ui.Element
 	dests       []*flightDestReg
 }
 
-// flightWall is a recent cover of the queue: its box in the window and
-// what builds it.
+// flightWall is a recent cover of the queue: its job ID, its laid-out box in
+// the window, and what builds it.
 type flightWall struct {
+	id    string
 	box   ui.Rect
 	build func()
+}
+
+type flightWallReg struct {
+	id    string
+	el    ui.Element
+	lift  *ui.Animated
+	build func()
+}
+
+func (a *App) registerWall(reg *flightWallReg) {
+	a.ensureSignals()
+	f := &a.fly
+	f.wallRegs = append(f.wallRegs, reg)
+	ui.OnCleanup(func() {
+		for i, x := range f.wallRegs {
+			if x == reg {
+				f.wallRegs = append(f.wallRegs[:i], f.wallRegs[i+1:]...)
+				break
+			}
+		}
+	})
 }
 
 // openingFrom names the element the next OpenAlbum or OpenJob opens from,
@@ -592,9 +617,22 @@ func (a *App) stepFlight(now time.Time) bool {
 
 	// Phase 3: advance q.
 	needReorder := false
+	waitingClose := false
+	if inPage {
+		f.closeWait = 0
+	} else if !f.still && a.PageMotion && f.from != "" && f.q >= 1 && !f.animStarted && f.closeWait < 2 && !(f.src[partCover].ok && f.src[partCover].box.W > 0) {
+		// Wait up to 2 frames for the newly remounted underlying screen to
+		// lay out its source elements before launching the close spring, so
+		// texts and covers morph from frame 0 instead of snapping mid-flight.
+		f.closeWait++
+		waitingClose = true
+	}
 	switch {
+	case waitingClose:
+		f.fadeFrom, f.fadeTo = f.q, f.q
 	case !a.PageMotion || f.instant:
 		f.instant = false
+		f.closeWait = 0
 		f.anim.Jump(target)
 		f.animStarted = false
 		f.q, f.fadeFrom, f.fadeTo = target, target, target
@@ -661,7 +699,7 @@ func (a *App) stepFlight(now time.Time) bool {
 	if f.animStarted && f.anim.Settled() {
 		f.animStarted = false
 	}
-	f.moving = f.q != target || (f.q > 0 && f.q < 1) || (inPage && !f.ready) || (!f.still && !a.tune.scrubbing && f.animStarted)
+	f.moving = waitingClose || f.q != target || (f.q > 0 && f.q < 1) || (inPage && !f.ready) || (!f.still && !a.tune.scrubbing && f.animStarted)
 
 	if f.moving {
 		// Re-run part visibility and text own-line transitions with the
@@ -673,6 +711,7 @@ func (a *App) stepFlight(now time.Time) bool {
 			f.ridePrev, f.ride = f.ride, ui.Point{X: f.growRect.X, Y: f.growRect.Y}
 		}
 	} else {
+		f.closeWait = 0
 		f.clearSourceHiding()
 		// A text that morphs sets off in the lines of the side it leaves.
 		for i := range f.own {
@@ -717,6 +756,7 @@ func (a *App) evaluateFlightParts() {
 	f.srcWas = f.src
 	f.src, f.texts, f.words, f.tag, f.label, f.cover = [flightParts]flightSrc{}, [flightParts]flightText{}, [flightParts]*wordFlight{}, flightTag{}, flightLabel{}, ui.Rect{}
 	f.card = flightSrc{}
+	f.wall = f.wall[:0]
 
 	// Phase 1: sources (only when motion is enabled and a source is named).
 	if !f.still && f.from != "" {
@@ -726,6 +766,16 @@ func (a *App) evaluateFlightParts() {
 		for _, reg := range f.cards {
 			if reg.from == f.from && reg.el.Valid() {
 				f.card = flightSrc{box: reg.el.Bounds(), size: reg.radius, ok: true}
+			}
+		}
+		if f.moving && f.ready && !f.grow && strings.HasPrefix(f.from, "hero:") {
+			for _, reg := range f.wallRegs {
+				if !reg.el.Valid() || (reg.lift != nil && reg.lift.Peek() > 0.01) {
+					continue
+				}
+				if box := reg.el.Bounds(); box.W > 0 && box.H > 0 {
+					f.wall = append(f.wall, flightWall{id: reg.id, box: box, build: reg.build})
+				}
 			}
 		}
 		for _, reg := range f.badges {
