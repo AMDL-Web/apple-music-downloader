@@ -793,3 +793,87 @@ func TestQueueHeroCloseFlightHasNoGhostWallAndMorphsFromFrameZero(t *testing.T) 
 		t.Fatal("close flight never stepped q < 1")
 	}
 }
+
+// TestQueueHeroCloseFlightKeepsRecentCoversVisibleWithReduceMotion verifies
+// that when Reduce Motion is active (f.still == true), evaluateFlightParts
+// skips flightWall copies and latestWall keeps the real recent covers visible
+// during the fade-out instead of hiding them.
+func TestQueueHeroCloseFlightKeepsRecentCoversVisibleWithReduceMotion(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "light"
+	a.PageMotion = true
+	a.FlatBackdrop = true
+
+	now := time.Now()
+	t1, t2 := now.Add(-1*time.Minute), now.Add(-2*time.Minute)
+	hero := domain.Job{
+		ID: "j-hero", Type: "album", Status: domain.JobCompleted,
+		ResourceKind: domain.ResourceAlbum, ResourceID: "1001",
+		Title: "致並跡", ArtistName: "MyGO!!!!!", Storefront: "cn",
+		ArtworkBgColor: "30b040",
+		TotalItems:     10, CompletedItems: 10, CreatedAt: t1, UpdatedAt: t1, FinishedAt: &t1,
+	}
+	r1 := domain.Job{
+		ID: "j-r1", Type: "album", Status: domain.JobCompleted,
+		ResourceKind: domain.ResourceAlbum, ResourceID: "1002",
+		Title: "跡暖空", ArtistName: "MyGO!!!!!", Storefront: "cn",
+		ArtworkBgColor: "e02020",
+		TotalItems:     12, CompletedItems: 12, CreatedAt: t2, UpdatedAt: t2, FinishedAt: &t2,
+	}
+	a.Screen = ScreenQueue
+	a.Store.ApplySnapshot(client.DownloadList{
+		StatusCounts: domain.JobStatusCounts{Completed: 2, Total: 2},
+		Downloads:    []domain.Job{hero, r1},
+	})
+	a.Sync()
+
+	tt := stillTester(a.View, 1280, 900)
+	tt.SetScale(1)
+	tt.SetDark(false)
+	tt.Advance(200 * time.Millisecond)
+
+	if len(a.fly.wallRegs) == 0 {
+		t.Fatal("expected recent wall cover registration on queue")
+	}
+	wallBox := a.fly.wallRegs[0].el.Bounds()
+	if wallBox.W <= 0 || wallBox.H <= 0 {
+		t.Fatalf("invalid recent wall cover box: %+v", wallBox)
+	}
+
+	a.openingFrom(heroFrom(a.Store.Job(hero.ID)))
+	a.OpenJob(hero.ID)
+	a.Sync()
+	for range 12 {
+		tt.Advance(25 * time.Millisecond)
+		if !a.fly.moving && a.fly.q == 1 {
+			break
+		}
+	}
+
+	a.Back()
+	a.Sync()
+	tt.Frame()
+
+	checkedMidFade := false
+	for range 20 {
+		tt.Advance(16 * time.Millisecond)
+		if a.fly.moving && a.fly.still && a.fly.q > 0.05 && a.fly.q < 0.35 {
+			if len(a.fly.wall) != 0 {
+				t.Fatalf("expected no flightWall copies under Reduce Motion, got %d", len(a.fly.wall))
+			}
+			x0, y0 := int(wallBox.X+4), int(wallBox.Y+4)
+			x1, y1 := int(wallBox.X+wallBox.W-4), int(wallBox.Y+wallBox.H-4)
+			if red := countRedPixels(tt.Image(), x0, x1, y0, y1); red == 0 {
+				t.Fatalf("recent wall cover vanished during Reduce Motion close fade (q=%.3f) in [%d,%d)x[%d,%d)",
+					a.fly.q, x0, x1, y0, y1)
+			}
+			checkedMidFade = true
+			break
+		}
+	}
+	if !checkedMidFade {
+		t.Fatalf("did not observe Reduce Motion close mid-fade (q=%.3f moving=%v still=%v)", a.fly.q, a.fly.moving, a.fly.still)
+	}
+}

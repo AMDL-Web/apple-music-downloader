@@ -266,7 +266,7 @@ func (a *App) wallCover(k *Tokens, j *store.Job, size float32) {
 			ui.LiveOpacity(func() float32 {
 				_ = a.sig.fly.Get()
 				f := &a.fly
-				if f.moving && f.ready && !f.grow && strings.HasPrefix(f.from, "hero:") && lift.Get() <= 0.01 && frame.Bounds().W > 0 {
+				if b := frame.Bounds(); f.moving && f.ready && !f.still && !f.grow && strings.HasPrefix(f.from, "hero:") && lift.Get() <= 0.01 && b.W > 0 && b.H > 0 {
 					return 0
 				}
 				return 1
