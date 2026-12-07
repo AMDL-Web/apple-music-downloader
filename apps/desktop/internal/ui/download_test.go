@@ -15,6 +15,7 @@ import (
 // format.QualityChoices.
 func TestTheDownloadChoicesBecomeTheJobsOverrides(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	d := downloadAsk{codecs: []string{"alac", "ec3"}, priority: []string{"alac", "ec3", "aac"}, codec: 1}
 	o := d.overrides()
 	if o == nil || !slices.Equal(*o.QualityPriority, []string{"ec3", "alac", "aac"}) {
@@ -39,6 +40,7 @@ func TestTheDownloadChoicesBecomeTheJobsOverrides(t *testing.T) {
 
 func TestSearchShowsOneGroupUnderTabsAndReadsItsNextPages(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, run := demoApp(t)
 	a.Screen = ScreenHome
 	tt := stillTester(a.View, 1280, 800)
@@ -83,6 +85,7 @@ func TestSearchShowsOneGroupUnderTabsAndReadsItsNextPages(t *testing.T) {
 
 func TestASongInLosslessAndDolbyAsksWhichBeforeItDownloads(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, run := demoApp(t)
 	a.Screen = ScreenHome
 	tt := stillTester(a.View, 1280, 800)

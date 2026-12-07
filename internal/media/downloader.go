@@ -94,6 +94,7 @@ type Catalog interface {
 	Artist(context.Context, string, string) (applemusic.Artist, error)
 	FetchCover(context.Context, []string, string, string) ([]byte, error)
 	MotionArtworkViaWebToken(context.Context, string, string) (applemusic.MotionArtwork, error)
+	PlaylistMotionArtworkViaWebToken(context.Context, string, string) (applemusic.MotionArtwork, error)
 }
 
 // Wrapper is the decryptor a Downloader asks for manifests, lyrics, keys and

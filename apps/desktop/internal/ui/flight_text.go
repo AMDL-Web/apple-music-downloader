@@ -1,30 +1,180 @@
 package ui
 
 import (
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
+
+// spanSize extracts the resolved font size from a MyGo 1.0 ui.Span's style.
+func spanSize(span ui.Span) float32 {
+	return style.Resolve(span.Style).FontSize()
+}
+
+func (a *App) registerDest(d *flightDestReg) {
+	f := &a.fly
+	f.dests = append(f.dests, d)
+	ui.OnCleanup(func() {
+		for i, x := range f.dests {
+			if x == d {
+				f.dests = append(f.dests[:i], f.dests[i+1:]...)
+				break
+			}
+		}
+	})
+	if f.moving {
+		a.evalDestReg(d)
+	}
+}
+
+func (a *App) evalDestReg(d *flightDestReg) {
+	f := &a.fly
+	if !d.el.Valid() {
+		return
+	}
+	switch d.kind {
+	case destLabel:
+		dst, src := d.el.LayoutBounds(), f.src[partKicker]
+		if dst.W > 0 {
+			f.matched = true
+		}
+		if f.still || !src.ok || dst.W <= 0 || src.box.W <= 0 {
+			f.paired[partKicker] = unpaired
+			return
+		}
+		f.paired[partKicker] = swaps
+		f.label = flightLabel{box: dst, text: d.text, color: d.color}
+
+	case destTag:
+		src := f.src[partTag]
+		dst := ui.Rect{}
+		if d.text != "" && d.quality.Valid() {
+			dst = d.quality.LayoutBounds()
+		}
+		if dst.W > 0 {
+			f.matched = true
+		}
+		if !a.tagFlies() || dst.W <= 0 || src.box.W <= 0 {
+			f.paired[partTag] = unpaired
+			return
+		}
+		f.paired[partTag] = morphs
+		f.tag = flightTag{box: dst, text: d.text, hi: d.hi, fg: d.color}
+
+	case destText:
+		dst, src := d.el.LayoutBounds(), f.src[d.part]
+		if dst.W > 0 {
+			f.matched = true
+		}
+		if f.still || !src.ok || dst.W <= 0 || src.box.W <= 0 {
+			f.paired[d.part] = unpaired
+			return
+		}
+		if src.build == nil || !sameText(src.text, d.text) {
+			p := flies
+			if d.text != src.text {
+				p = crosses
+			}
+			f.paired[d.part] = p
+			f.texts[d.part] = flightText{box: dst, size: d.size, color: d.color}
+			return
+		}
+		f.paired[d.part] = morphs
+		f.texts[d.part] = flightText{box: dst, size: d.size, color: d.color}
+		if d.part == partTitle {
+			if w, ok := wordMorph(src, d.span, dst); ok {
+				f.words[d.part] = w
+				return
+			}
+		}
+		if d.part == partArtist && src.text == d.text {
+			f.own[d.part] = false
+		}
+	}
+}
+
+// updateTextOwnLines updates f.own[part] for morphing texts using the current
+// frame's travel progress and measured line widths.
+func (a *App) updateTextOwnLines() {
+	f := &a.fly
+	t := f.travel()
+	in := a.Screen == ScreenAlbum
+	for _, d := range f.dests {
+		if d.kind != destText || f.paired[d.part] != morphs || f.words[d.part] != nil {
+			continue
+		}
+		src := f.src[d.part]
+		if d.part == partArtist && src.text == d.text {
+			f.own[d.part] = false
+			continue
+		}
+		dst := f.texts[d.part].box
+		if dst.W <= 0 || src.size <= 0 || d.size <= 0 {
+			continue
+		}
+		// The lines it left grow with it: past the page's room, it takes the
+		// lines it goes to sooner.
+		x := lerp(src.box.X, dst.X, t)
+		w := src.ink * lerp(1, d.size/src.size, t)
+		if f.own[d.part] {
+			ink := ui.ShapeRichText([]ui.Span{d.span}, style.Attr{}, dst.W).Width
+			w = ink * lerp(src.size/d.size, 1, t)
+		}
+		if over := x+w > dst.X+d.room+0.5; in && (over || t >= 1-textSwap) || !in && (over || t <= textSwap) {
+			f.own[d.part] = in
+		}
+	}
+}
 
 // flyLabel shows el, the album page's label saying text in color, as this
 // frame of a flight has it: it swaps with its match under the page; with
 // no match, it rises in. What the match's element has with no place on the
 // page, as the queue hero's track count, fades with its screen where it
 // is.
-func (a *App) flyLabel(el ui.Element, text string, color ui.Color) {
+func (a *App) flyLabel(el ui.Element, text string, color style.Color) {
+	a.ensureSignals()
 	f := &a.fly
-	if !f.moving {
-		return
-	}
-	dst, src := el.LayoutBounds(), f.src[partKicker]
-	if dst.W > 0 {
-		f.matched = true
-	}
-	if f.still || !src.ok || dst.W <= 0 || src.box.W <= 0 {
-		a.flyRise(el)
-		return
-	}
-	f.paired[partKicker] = swaps
-	f.label = flightLabel{box: dst, text: text, color: color}
-	el.Invisible()
+	a.registerDest(&flightDestReg{
+		el:    el,
+		part:  partKicker,
+		text:  text,
+		color: color,
+		kind:  destLabel,
+	})
+	el.Style(
+		style.Invisible(func() bool {
+			_ = a.sig.fly.Get()
+			return f.moving && f.paired[partKicker] == swaps
+		}),
+		ui.LiveOpacity(func() float32 {
+			_ = a.sig.fly.Get()
+			if !f.moving || f.paired[partKicker] == swaps {
+				return 1
+			}
+			if f.growing() {
+				return a.lateShown()
+			}
+			from := f.partsFrom()
+			return unit((f.q - from) / (1 - from))
+		}),
+		ui.LivePose(func() style.Transform {
+			_ = a.sig.fly.Get()
+			if !f.moving || f.paired[partKicker] == swaps || f.growing() || f.still {
+				return style.Transform{}
+			}
+			return style.Transform{Y: flightRise * (1 - f.travel())}
+		}),
+	).Blur(func() float64 {
+		_ = a.sig.fly.Get()
+		if !f.moving || f.paired[partKicker] == swaps || f.growing() || f.still || f.grow {
+			return 0
+		}
+		from := f.partsFrom()
+		op := unit((f.q - from) / (1 - from))
+		if op > 0 && op < 1 {
+			return float64(flightBlur * (1 - op))
+		}
+		return 0
+	})
 }
 
 // tagFlies reports whether the album page's quality tag flies, as one box,
@@ -39,28 +189,67 @@ func (a *App) tagFlies() bool {
 // its match under the page as one box, which flightCopies draws, its text
 // changing inside it, and the rest of the row moves with it; with no
 // match, the row rises.
-func (a *App) flyTags(row, quality ui.Element, text string, hi bool, fg ui.Color) {
+func (a *App) flyTags(row, quality ui.Element, text string, hi bool, fg style.Color) {
+	a.ensureSignals()
 	f := &a.fly
-	if !f.moving {
-		return
+	a.registerDest(&flightDestReg{
+		el:      row,
+		quality: quality,
+		part:    partTag,
+		text:    text,
+		hi:      hi,
+		color:   fg,
+		kind:    destTag,
+	})
+	if text != "" && quality.Valid() {
+		quality.Style(style.Invisible(func() bool {
+			_ = a.sig.fly.Get()
+			return f.moving && f.paired[partTag] == morphs
+		}))
 	}
-	src := f.src[partTag]
-	dst := ui.Rect{}
-	if text != "" {
-		dst = quality.LayoutBounds()
-	}
-	if dst.W > 0 {
-		f.matched = true
-	}
-	if !a.tagFlies() || dst.W <= 0 || src.box.W <= 0 {
-		a.flyRise(row)
-		return
-	}
-	f.paired[partTag] = morphs
-	f.tag = flightTag{box: dst, text: text, hi: hi, fg: fg}
-	quality.Invisible()
-	t := f.travel()
-	row.Translate(lerp(src.box.X, dst.X, t)-dst.X, lerp(src.box.Y, dst.Y, t)-dst.Y)
+	row.Style(
+		ui.LiveOpacity(func() float32 {
+			_ = a.sig.fly.Get()
+			if !f.moving || f.paired[partTag] == morphs {
+				return 1
+			}
+			if f.growing() {
+				return a.lateShown()
+			}
+			from := f.partsFrom()
+			return unit((f.q - from) / (1 - from))
+		}),
+		ui.LivePose(func() style.Transform {
+			_ = a.sig.fly.Get()
+			if !f.moving {
+				return style.Transform{}
+			}
+			if f.paired[partTag] == morphs {
+				src := f.src[partTag]
+				dst := f.tag.box
+				t := f.travel()
+				return style.Transform{
+					X: lerp(src.box.X, dst.X, t) - dst.X,
+					Y: lerp(src.box.Y, dst.Y, t) - dst.Y,
+				}
+			}
+			if !f.growing() && !f.still {
+				return style.Transform{Y: flightRise * (1 - f.travel())}
+			}
+			return style.Transform{}
+		}),
+	).Blur(func() float64 {
+		_ = a.sig.fly.Get()
+		if !f.moving || f.paired[partTag] == morphs || f.growing() || f.still || f.grow {
+			return 0
+		}
+		from := f.partsFrom()
+		op := unit((f.q - from) / (1 - from))
+		if op > 0 && op < 1 {
+			return float64(flightBlur * (1 - op))
+		}
+		return 0
+	})
 }
 
 // flyText shows el, a text of the album page set as span in color, at
@@ -68,50 +257,117 @@ func (a *App) flyTags(row, quality ui.Element, text string, hi bool, fg ui.Color
 // the page says the same, or begins the same, it morphs, shown here in its
 // own lines and as a copy of its match before (flightCopies); otherwise as
 // flyPage shows a part.
-func (a *App) flyText(c *ui.Context, el ui.Element, part flightPart, span ui.Span, color ui.Color, room float32) {
+func (a *App) flyText(el ui.Element, part flightPart, span ui.Span, color style.Color, room float32) {
+	a.ensureSignals()
 	f := &a.fly
-	if !f.moving {
-		return
-	}
-	text, size := span.Text, span.Size
-	dst, src := el.LayoutBounds(), f.src[part]
-	if f.still || !src.ok || src.build == nil || dst.W <= 0 || src.box.W <= 0 || !sameText(src.text, text) {
-		a.flyPage(el, part, text, size)
-		return
-	}
-	f.matched = true
-	f.paired[part] = morphs
-	f.texts[part] = flightText{box: dst, size: size, color: color}
-	if part == partTitle {
-		if w, ok := wordMorph(c, src, span, dst); ok {
-			f.words[part] = w
-			el.Invisible()
-			return
+	size := spanSize(span)
+	a.registerDest(&flightDestReg{
+		el:    el,
+		part:  part,
+		text:  span.Text,
+		size:  size,
+		color: color,
+		span:  span,
+		room:  room,
+		kind:  destText,
+	})
+	el.Style(
+		style.Invisible(func() bool {
+			_ = a.sig.fly.Get()
+			return f.moving && f.paired[part] == morphs && (f.words[part] != nil || !f.own[part])
+		}),
+		style.TextColor(func() style.Color {
+			_ = a.sig.fly.Get()
+			if f.moving && f.paired[part] == morphs && f.words[part] == nil && f.own[part] {
+				return f.src[part].color.Mix(color, f.travel())
+			}
+			return color
+		}),
+		ui.LiveOpacity(func() float32 {
+			_ = a.sig.fly.Get()
+			if !f.moving {
+				return 1
+			}
+			switch f.paired[part] {
+			case unpaired:
+				if f.growing() {
+					return a.lateShown()
+				}
+				from := f.partsFrom()
+				return unit((f.q - from) / (1 - from))
+			case crosses:
+				return unit((f.q - f.partsFrom()) / 0.45)
+			default:
+				return 1
+			}
+		}),
+		ui.LivePose(func() style.Transform {
+			_ = a.sig.fly.Get()
+			if !f.moving || f.still {
+				return style.Transform{}
+			}
+			switch f.paired[part] {
+			case unpaired:
+				if !f.growing() {
+					return style.Transform{Y: flightRise * (1 - f.travel())}
+				}
+				return style.Transform{}
+			case flies, crosses:
+				src := f.src[part]
+				dst := f.texts[part].box
+				if !src.ok || dst.W <= 0 {
+					return style.Transform{}
+				}
+				t := f.travel()
+				sc := float32(1)
+				if (part == partTitle || part == partArtist) && size > 0 {
+					sc = lerp(src.size/size, 1, t)
+				}
+				return style.Transform{
+					X:       lerp(src.box.X, dst.X, t) - dst.X,
+					Y:       lerp(src.box.Y, dst.Y, t) - dst.Y,
+					Scale:   sc,
+					OriginX: style.Frac(0),
+					OriginY: style.Frac(0),
+				}
+			case morphs:
+				if f.words[part] != nil || !f.own[part] {
+					return style.Transform{}
+				}
+				src := f.src[part]
+				dst := f.texts[part].box
+				if !src.ok || dst.W <= 0 || size <= 0 {
+					return style.Transform{}
+				}
+				t := f.travel()
+				sc := lerp(src.size/size, 1, t)
+				return style.Transform{
+					X:       lerp(src.box.X, dst.X, t) - dst.X,
+					Y:       lerp(src.box.Y, dst.Y, t) - dst.Y,
+					Scale:   sc,
+					OriginX: style.Frac(0),
+					OriginY: style.Frac(0),
+				}
+			default:
+				return style.Transform{}
+			}
+		}),
+	).Blur(func() float64 {
+		_ = a.sig.fly.Get()
+		if !f.moving || f.still || f.grow {
+			return 0
 		}
-	}
-	if part == partArtist && src.text == text {
-		f.own[part] = false
-		el.Invisible()
-		return
-	}
-	t := f.travel()
-	in := a.Screen == ScreenAlbum
-	// The lines it left grow with it: past the page's room, it takes the
-	// lines it goes to sooner.
-	x := lerp(src.box.X, dst.X, t)
-	w := src.ink * lerp(1, size/src.size, t)
-	if f.own[part] {
-		ink, _ := c.MeasureText(dst.W, span)
-		w = ink * lerp(src.size/size, 1, t)
-	}
-	if over := x+w > dst.X+room+0.5; in && (over || t >= 1-textSwap) || !in && (over || t <= textSwap) {
-		f.own[part] = in
-	}
-	if !f.own[part] {
-		el.Invisible()
-		return
-	}
-	s := lerp(src.size/size, 1, t)
-	el.TransformOrigin(0, 0).Scale(s, s).Translate(lerp(src.box.X, dst.X, t)-dst.X, lerp(src.box.Y, dst.Y, t)-dst.Y).
-		TextColor(src.color.Mix(color, t))
+		var op float32 = 1
+		switch f.paired[part] {
+		case unpaired:
+			from := f.partsFrom()
+			op = unit((f.q - from) / (1 - from))
+		case crosses:
+			op = unit((f.q - f.partsFrom()) / 0.45)
+		}
+		if op > 0 && op < 1 {
+			return float64(flightBlur * (1 - op))
+		}
+		return 0
+	})
 }

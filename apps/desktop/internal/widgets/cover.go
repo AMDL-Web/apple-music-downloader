@@ -3,6 +3,7 @@ package widgets
 import (
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -12,7 +13,7 @@ type Cover struct {
 	Image ui.ImageSource
 	// Placeholder fills the box until the image arrives: the album's
 	// background color, or a neutral one.
-	Placeholder ui.Color
+	Placeholder s.Color
 	Size        float32
 	Radius      float32
 	Color       float32
@@ -41,7 +42,7 @@ type Cover struct {
 // transformed drawing (face).
 type Placement struct {
 	X, Y, Scale, Radius float32
-	Effect              ui.Effect
+	Effect              ui.ElementEffect
 }
 
 // coverSwap is how long the motion cover takes to fade in (or out) over the
@@ -49,84 +50,193 @@ type Placement struct {
 const coverSwap = 450 * time.Millisecond
 
 // Show builds the cover.
-func (cv Cover) Show(c *ui.Context) ui.Element {
-	if cv.Place == nil {
-		return cv.face(c, cv.Size, cv.Radius)
+func (cv Cover) Show() ui.Element {
+	return ShowCover(func() Cover { return cv })
+}
+
+// ShowCover builds a reactive Cover whose state follows read.
+func ShowCover(read func() Cover) ui.Element {
+	cv0 := ui.Untrack(read)
+	if cv0.Place == nil {
+		return showCoverFace(read, func() (float32, float32) {
+			cv := read()
+			return cv.Size, cv.Radius
+		})
 	}
-	slot := ui.Box(c).Size(cv.Size, cv.Size)
-	p := cv.Place(slot)
+	slot := ui.Box().Style(
+		s.Width(func() s.Length { return s.Px(read().Size) }),
+		s.Height(func() s.Length { return s.Px(read().Size) }),
+	)
 	slot.Children(func() {
-		face := cv.face(c, cv.Size*p.Scale, p.Radius).Absolute().Left(p.X).Top(p.Y)
-		if p.Effect != nil {
-			face.Effect(p.Effect)
+		place := func() Placement {
+			cv := read()
+			if cv.Place == nil {
+				return Placement{Scale: 1, Radius: cv.Radius}
+			}
+			return cv.Place(slot)
 		}
+		face := showCoverFace(read, func() (float32, float32) {
+			cv := read()
+			p := place()
+			return cv.Size * p.Scale, p.Radius
+		}).Style(
+			s.Position(s.Absolute),
+			s.Left(func() s.Length { return s.Px(place().X) }),
+			s.Top(func() s.Length { return s.Px(place().Y) }),
+		)
+		ui.Effect(func() {
+			p := place()
+			face.Effect(p.Effect)
+		})
 	})
 	return slot
 }
 
-// face builds the cover's picture, size DIPs a side with corners of radius,
-// as Show places it. It takes no clip it does not need: a clip around a
-// transformed drawing, or under a transform, is a mask MyGo's GPU renderer
-// rasterizes on the CPU and uploads again in every frame that changes it,
-// which at a window's size costs more than all the rest of a frame. Its
-// stills round their own corners, as its ground does; only a video, which
-// draws square, takes the clip.
-func (cv Cover) face(c *ui.Context, size, radius float32) ui.Element {
-	box := ui.Box(c).Size(size, size).Radius(radius).Background(cv.Placeholder)
-	if k := min(max(cv.Shadow, 0), 1); k > 0 {
-		box.Shadow(0, k*size/8, k*size/3, 0, ui.RGBA(0, 0, 0, 0.45*k))
+// showCoverFace builds the cover's picture, sized and rounded by dims.
+// It takes no clip it does not need: a clip around a transformed drawing, or
+// under a transform, is a mask MyGo's GPU renderer rasterizes on the CPU and
+// uploads again in every frame that changes it, which at a window's size costs
+// more than all the rest of a frame. Its stills round their own corners, as its
+// ground does; only a video, which draws square, takes the clip.
+type coverState struct {
+	videoTarget float32
+	player      *ui.VideoPlayer
+	color       float32
+	jump        bool
+	active      bool
+}
+
+func showCoverFace(read func() Cover, dims func() (size, radius float32)) ui.Element {
+	cv0 := ui.Untrack(read)
+	active0 := cv0.Video != nil && ui.Untrack(func() error { return cv0.Video.Err() }) == nil
+	ready0 := active0 && ui.Untrack(func() bool { return cv0.Video.Ready() })
+	initVideo := float32(0)
+	if ready0 {
+		initVideo = 1
 	}
-	active := cv.Video != nil && cv.Video.Err() == nil
-	ready := active && cv.Video.Ready()
-	videoTarget := float32(0)
-	if ready {
-		videoTarget = 1
+	var initPlayer *ui.VideoPlayer
+	if active0 {
+		initPlayer = cv0.Video
 	}
-	video := box.AnimateWith("video", videoTarget, coverSwap, ui.EaseInOut)
-	// The player that showed last, which a fade out shows, or the one
-	// warming up so ui.Video un-holds it to decode its first frame.
-	player := ui.Local(box, "player", func() *ui.VideoPlayer { return nil })
-	switch {
-	case active:
-		*player = cv.Video
-	case video < 0.001:
-		*player = nil
+	initColor := min(max(cv0.Color, 0), 1)
+
+	videoAnim := ui.NewAnimated(initVideo, ui.Animation{Duration: coverSwap, Ease: ui.EaseInOut, NonMotion: true})
+	colorAnim := ui.NewAnimated(initColor, ui.Smooth)
+	shownPlayer := ui.NewSignal(initPlayer)
+
+	ui.Watch(func() coverState {
+		cv := read()
+		active := cv.Video != nil && cv.Video.Err() == nil
+		var st coverState
+		if active && cv.Video.Ready() {
+			st.videoTarget = 1
+		}
+		if active {
+			st.player = cv.Video
+		}
+		st.color = min(max(cv.Color, 0), 1)
+		st.jump = cv.Jump
+		st.active = active
+		return st
+	}, func(next, _ coverState) {
+		videoAnim.Set(next.videoTarget)
+		if next.active {
+			shownPlayer.Set(next.player)
+		} else if videoAnim.Peek() < 0.001 {
+			shownPlayer.Set(nil)
+		}
+		if next.jump {
+			colorAnim.Jump(next.color)
+		} else {
+			colorAnim.Set(next.color)
+		}
+	})
+
+	ui.Watch(func() bool {
+		cv := read()
+		active := cv.Video != nil && cv.Video.Err() == nil
+		return !active && videoAnim.Get() < 0.001
+	}, func(clear, _ bool) {
+		if clear {
+			shownPlayer.Set(nil)
+		}
+	})
+
+	clipped := func() bool {
+		return shownPlayer.Get() != nil && videoAnim.Get() > 0.001
 	}
-	// A hairline as wide at any size as the cover at its own would draw it
-	// scaled to this one.
-	ring := float32(1)
-	if cv.Size > 0 {
-		ring = size / cv.Size
+	roundRadius := func() float32 {
+		if clipped() {
+			return 0
+		}
+		_, r := dims()
+		return r
 	}
-	box.InsetShadow(0, 0, 0, ring, ui.RGBA(255, 255, 255, 0.06))
-	color := min(max(cv.Color, 0), 1)
-	shown := color
-	if cv.Jump {
-		box.Jump("color", color)
-	} else {
-		shown = box.AnimateTo("color", color, ui.Smooth)
-	}
-	round := radius
-	if *player != nil && video > 0.001 {
-		box.Clip()
-		round = 0
-	}
+
+	box := ui.Box().Style(
+		s.Width(func() s.Length { sz, _ := dims(); return s.Px(sz) }),
+		s.Height(func() s.Length { sz, _ := dims(); return s.Px(sz) }),
+		s.Radius(func() float32 { _, r := dims(); return r }),
+		s.Background(func() s.Color { return read().Placeholder }),
+		s.Overflow(func() s.OverflowMode {
+			if clipped() {
+				return s.Clip
+			}
+			return s.Visible
+		}),
+		s.Shadow(func() []s.BoxShadow {
+			cv := read()
+			sz, _ := dims()
+			ring := float32(1)
+			if cv.Size > 0 {
+				ring = sz / cv.Size
+			}
+			inset := s.BoxShadow{Spread: ring, Color: s.RGBA(255, 255, 255, 0.06), Inset: true}
+			if k := min(max(cv.Shadow, 0), 1); k > 0 {
+				return []s.BoxShadow{
+					{Y: k * sz / 8, Blur: k * sz / 3, Color: s.RGBA(0, 0, 0, 0.45*k)},
+					inset,
+				}
+			}
+			return []s.BoxShadow{inset}
+		}),
+	)
+
 	box.Children(func() {
-		if cv.Image != nil && shown < 0.999 {
-			gray := ui.Image(c, cv.Image).Fill().Fit(ui.Cover).Radius(round).Grayscale().Absolute().Top(0).Left(0)
-			if cv.Dim > 0 {
-				gray.Opacity(1 - cv.Dim*(1-shown))
+		ui.Show(func() bool {
+			return read().Image != nil && colorAnim.Get() < 0.999
+		}, func() {
+			ui.Image(func() ui.ImageSource { return read().Image }).Fit(ui.Cover).Grayscale(true).Style(
+				s.Width(s.Fill), s.Height(s.Fill), s.Radius(roundRadius),
+				s.Position(s.Absolute), s.Top(0), s.Left(0),
+				ui.LiveOpacity(func() float32 {
+					dim := read().Dim
+					if dim <= 0 {
+						return 1
+					}
+					return 1 - dim*(1-colorAnim.Get())
+				}),
+			)
+		})
+		ui.Show(func() bool {
+			return read().Image != nil && colorAnim.Get() > 0.001
+		}, func() {
+			ui.Image(func() ui.ImageSource { return read().Image }).Fit(ui.Cover).Style(
+				s.Width(s.Fill), s.Height(s.Fill), s.Radius(roundRadius),
+				s.Position(s.Absolute), s.Top(0), s.Left(0),
+				ui.LiveOpacity(colorAnim),
+			)
+		})
+		ui.DynamicOn(shownPlayer.Get, func(p *ui.VideoPlayer) {
+			if p == nil {
+				return
 			}
-		}
-		if cv.Image != nil && shown > 0.001 {
-			ui.Image(c, cv.Image).Fill().Fit(ui.Cover).Radius(round).Opacity(shown).Absolute().Top(0).Left(0)
-		}
-		if *player != nil {
-			ui.Video(c, *player).Fill().Fit(ui.Cover).Opacity(video).Absolute().Top(0).Left(0)
-			if active && ((!ready && (*player).Ready() && (*player).Err() == nil) || (*player).Err() != nil) {
-				c.Invalidate()
-			}
-		}
+			ui.Video(p).Fit(ui.Cover).Style(
+				s.Width(s.Fill), s.Height(s.Fill),
+				s.Position(s.Absolute), s.Top(0), s.Left(0),
+				ui.LiveOpacity(videoAnim),
+			)
+		})
 	})
 	return box
 }

@@ -20,6 +20,7 @@ import (
 // the next frame when the opening animation advances above 0.01 before closing.
 func TestNowSlotSurvivesImmediateFailureAfterStart(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Screen = ScreenQueue
 	a.PageMotion = true
@@ -45,6 +46,7 @@ func TestNowSlotSurvivesImmediateFailureAfterStart(t *testing.T) {
 		} else {
 			a.Store.OpenDetail(id)
 		}
+		a.Sync()
 		tt.Frame()
 		if a.nowShown == nil || a.nowShown.ID != id {
 			t.Fatalf("iteration %d: opening frame cleared nowShown = %v, want %q", i, a.nowShown, id)
@@ -60,6 +62,7 @@ func TestNowSlotSurvivesImmediateFailureAfterStart(t *testing.T) {
 				CreatedAt: created, StartedAt: &started, FinishedAt: &finished,
 			}},
 		})
+		a.Sync()
 		tt.Advance(16 * time.Millisecond)
 		tt.Frame()
 		if _, ok := tt.Find("Downloading now"); !ok {
@@ -84,6 +87,7 @@ func TestNowSlotSurvivesImmediateFailureAfterStart(t *testing.T) {
 // collapses without panicking.
 func TestNowSlotHandlesNilNowShownDefensively(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Screen = ScreenQueue
 	tt := ui.NewTester(a.View, 1280, 800)
@@ -92,6 +96,7 @@ func TestNowSlotHandlesNilNowShownDefensively(t *testing.T) {
 		StatusCounts: domain.JobStatusCounts{Running: 1, Total: 1},
 		Downloads:    []domain.Job{{ID: "r", Type: "album", Status: domain.JobRunning, Title: "Running Album", TotalItems: 1, CreatedAt: now, StartedAt: &now}},
 	})
+	a.Sync()
 	tt.Frame()
 	tt.Advance(sidebarSlide)
 	tt.Frame()
@@ -102,6 +107,7 @@ func TestNowSlotHandlesNilNowShownDefensively(t *testing.T) {
 	// Simulate an unexpected nil nowShown while the slot is open and idle.
 	a.Store.ApplySnapshot(client.DownloadList{})
 	a.nowShown = nil
+	a.Sync()
 	tt.Advance(16 * time.Millisecond)
 	tt.Frame()
 	if _, ok := tt.Find("Downloading now"); ok {
@@ -114,6 +120,7 @@ func TestNowSlotHandlesNilNowShownDefensively(t *testing.T) {
 // rows the queue shows, so they put no count beside it.
 func TestTheQueueItemCountsOnlyWhatIsUnderWay(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Screen = ScreenSettings
 	tt := ui.NewTester(a.View, 1280, 800)
@@ -122,6 +129,7 @@ func TestTheQueueItemCountsOnlyWhatIsUnderWay(t *testing.T) {
 		StatusCounts: domain.JobStatusCounts{Completed: 40, Failed: 3, Total: 43},
 		Downloads:    []domain.Job{{ID: "f", Type: "album", Status: domain.JobFailed, Title: "Gone Album", CreatedAt: now}},
 	})
+	a.Sync()
 	tt.Frame()
 	queue, ok := tt.Find("Queue")
 	if !ok {
@@ -135,6 +143,7 @@ func TestTheQueueItemCountsOnlyWhatIsUnderWay(t *testing.T) {
 	a.Store.ApplySnapshot(client.DownloadList{
 		StatusCounts: domain.JobStatusCounts{Queued: 2, Running: 1, Completed: 40, Failed: 3, Total: 46},
 	})
+	a.Sync()
 	tt.Frame()
 	if r, ok := tt.Find("3"); !ok || r.Y >= queue.Y+queue.H || r.Y+r.H <= queue.Y {
 		t.Errorf("the Queue item does not read 3 with three runs under way: %q", tt.Texts())
@@ -146,6 +155,7 @@ func TestTheQueueItemCountsOnlyWhatIsUnderWay(t *testing.T) {
 // when the last one is switched off.
 func TestTheLibraryItemFollowsTheAppleLibrarySwitch(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	tt := ui.NewTester(a.View, 1280, 800)
 	library := func() bool {
@@ -157,11 +167,13 @@ func TestTheLibraryItemFollowsTheAppleLibrarySwitch(t *testing.T) {
 		return false
 	}
 	a.Store.Server.Accounts = []client.Account{{ID: "a1", Region: "cn", Default: true}, {ID: "a2", Region: "jp"}}
+	a.Sync()
 	tt.Frame()
 	if library() {
 		t.Error("a Library item with no account's Apple library on")
 	}
 	a.Store.Server.Accounts[1].AppleLibrary = true
+	a.Sync()
 	tt.Frame()
 	if !library() {
 		t.Fatal("no Library item with an account's Apple library on")
@@ -169,6 +181,7 @@ func TestTheLibraryItemFollowsTheAppleLibrarySwitch(t *testing.T) {
 	a.Go(ScreenLibrary)
 	tt.Frame()
 	a.Store.Server.Accounts[1].AppleLibrary = false
+	a.Sync()
 	tt.Frame()
 	tt.Frame()
 	if a.Screen != ScreenHome || library() {
@@ -182,6 +195,7 @@ func TestTheLibraryItemFollowsTheAppleLibrarySwitch(t *testing.T) {
 // taking the Library screen away with the item.
 func TestTheLibraryItemFollowsTheAccountsWithoutVisitingSettings(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	// Another client's change to the accounts shows in the next read.
 	var mu sync.Mutex
 	list := client.AccountList{Accounts: []client.Account{{ID: "a1", Region: "jp", Default: true, AppleLibrary: true, State: client.AccountActive}}}
@@ -208,5 +222,6 @@ func TestTheLibraryItemFollowsTheAccountsWithoutVisitingSettings(t *testing.T) {
 	list.Accounts[0].AppleLibrary = false
 	mu.Unlock()
 	now = now.Add(store.ServerEvery)
+	tt.Advance(store.ServerEvery)
 	until(func() bool { return a.Screen != ScreenLibrary && !tt.HasText("Library") })
 }

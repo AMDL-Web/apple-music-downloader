@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/internal/progress"
@@ -18,16 +19,16 @@ import (
 type StageBar struct {
 	Stages progress.Stages
 	// Color fills done and running segments: the album's own color.
-	Color ui.Color
+	Color style.Color
 	// Track is an empty segment.
-	Track ui.Color
+	Track style.Color
 	// Failed paints the first unfinished segment in Bad, where a failed or
 	// cancelled track stopped.
 	Failed bool
-	Bad    ui.Color
+	Bad    style.Color
 	// Finished paints a completed bar in Done, quieter than Color.
 	Finished bool
-	Done     ui.Color
+	Done     style.Color
 	// Running draws moving stripes over the segment being worked on;
 	// Indeterminate fills it with them when it has no fraction yet.
 	Running, Indeterminate bool
@@ -43,32 +44,71 @@ var stageAnimation = ui.Smooth
 
 // Show builds the bar. key separates the fill animations of bars built from
 // the same call site, such as the rows of a list.
-func (b StageBar) Show(c *ui.Context, key any) ui.Element {
-	h, gap := b.Height, b.Gap
-	if h == 0 {
-		h = 6
+func (b StageBar) Show(key any) ui.Element {
+	return ShowStageBar(key, func() StageBar { return b })
+}
+
+// ShowStageBar builds a reactive StageBar whose state follows read.
+func ShowStageBar(key any, read func() StageBar) ui.Element {
+	c := ui.Current()
+	b0 := ui.Untrack(read)
+	d := newStageDraw()
+	d.b = b0
+	d.h = b0.Height
+	if d.h == 0 {
+		d.h = 6
 	}
-	if gap == 0 {
-		gap = 2
+	d.gap = b0.Gap
+	if d.gap == 0 {
+		d.gap = 2
 	}
-	el := ui.Box(c.Key(key)).Height(h).FillWidth()
-	d := *ui.Local(el, "draw", newStageDraw)
-	for i, v := range b.Stages {
-		d.fill[i] = el.AnimateTo(i, float32(v), stageAnimation)
+	d.current = b0.Stages.Current()
+	for i := range d.anims {
+		d.anims[i] = ui.NewAnimated(float32(b0.Stages[i]), stageAnimation)
+		d.fill[i] = float32(b0.Stages[i])
 	}
-	d.b, d.h, d.gap = b, h, gap
-	d.current = b.Stages.Current()
-	d.reduce = b.Still || c.Preferences().ReduceMotion
+	el := ui.Box().Key(key).Style(
+		style.Width(style.Fill),
+		style.Height(func() style.Length {
+			h := read().Height
+			if h == 0 {
+				h = 6
+			}
+			return style.Px(h)
+		}),
+	)
+	ui.Watch(read, func(b, _ StageBar) {
+		for i, v := range b.Stages {
+			d.anims[i].Set(float32(v))
+		}
+	})
+	ui.Effect(func() {
+		b := read()
+		h, gap := b.Height, b.Gap
+		if h == 0 {
+			h = 6
+		}
+		if gap == 0 {
+			gap = 2
+		}
+		for i := range d.anims {
+			d.fill[i] = d.anims[i].Get()
+		}
+		d.b, d.h, d.gap = b, h, gap
+		d.current = b.Stages.Current()
+		d.reduce = b.Still || c.Preferences().ReduceMotion
+		el.Repaint()
+	})
 	el.Draw(d.fn)
 	return el
 }
 
-// stageDraw is a StageBar's drawing as a frame builds it, kept with its
-// element (ui.Local) so that a frame sets it rather than allocating a
-// closure: drawing runs every frame its stripes move.
+// stageDraw is a StageBar's drawing state, retained with its element so that
+// painting allocates no closure.
 type stageDraw struct {
 	b       StageBar
 	h, gap  float32
+	anims   [progress.StageCount]*ui.Animated
 	fill    [progress.StageCount]float32
 	current progress.Stage
 	reduce  bool
@@ -76,7 +116,7 @@ type stageDraw struct {
 	p       *ui.Painter
 	seg     ui.Rect
 	fillW   float32
-	fillCol ui.Color
+	fillCol style.Color
 	stripe  bool
 	fn      func(*ui.Painter, ui.Rect)
 	fillFn  func()
@@ -186,7 +226,7 @@ func (d *stageDraw) fillSeg() {
 // color.
 const stripePeriod = 11.3
 
-var stripeInk = ui.RGBA(255, 255, 255, 0.28)
+var stripeInk = style.RGBA(255, 255, 255, 0.28)
 
 // stripeBands is what fillStripes draws, set by stripes: one path serves
 // every band, the painter flattening it as it fills it, and a func literal

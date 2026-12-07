@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	sysvideo "github.com/egoist/mygo/ui/video"
 )
@@ -143,6 +144,7 @@ type fakes struct {
 }
 
 func newFakes(t *testing.T) *fakes {
+	ui.TakeTurn(t)
 	f := &fakes{posted: make(chan func(), 64), clock: time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)}
 	f.Cache = New(func(fn func()) { f.posted <- fn }, t.TempDir(), nil)
 	// No proxy between the test and its server.
@@ -390,8 +392,8 @@ func TestAsyncPlaybackErrorDropsPlayerAndBacksOff(t *testing.T) {
 	f.failAfter = 1
 	m := h.master("a")
 	p := f.ready(t, m)
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Video(c, p).Size(4, 4)
+	tt := ui.NewTester(func() {
+		ui.Video(p).Style(style.Width(4), style.Height(4))
 	}, 4, 4)
 	deadline := time.Now().Add(5 * time.Second)
 	for p.Err() == nil && time.Now().Before(deadline) {

@@ -163,10 +163,27 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 		return err
 	}
 	// The simulate backend makes this a no-op that writes nothing.
-	if (parsed.Type == applemusic.TypePlaylist || parsed.Type == applemusic.TypeStation) && d.cfg.Download.SavePlaylistCover && len(tracks) > 0 {
-		folder := collectionFolderPath(d.cfg, tracks[0], parsed.Type, collectionName, collectionID)
-		if coverErr := d.savePlaylistCover(ctx, resolved.ArtworkURL, folder, false); coverErr != nil && ctx.Err() == nil {
-			_ = reporter.Event(ctx, domain.Event{JobID: job.ID, Type: domain.EventStandaloneCoverFailed, Phase: "playlist_cover", Message: coverErr.Error()})
+	if (parsed.Type == applemusic.TypePlaylist || parsed.Type == applemusic.TypeStation) && len(tracks) > 0 {
+		needStatic := d.cfg.Download.SavePlaylistCover
+		needMotion := parsed.Type == applemusic.TypePlaylist && len(d.cfg.Download.MotionCoverFiles) > 0
+		if needStatic || needMotion {
+			first := tracks[0]
+			if parsed.Type == applemusic.TypePlaylist && playlistFolderNeedsAlbumArtist(d.cfg.Download.PlaylistPathFormat) && first.AlbumArtist == "" && len(first.AlbumArtists) == 0 && first.ID != "" {
+				if enriched, err := newTrackMetadataResolver(d, parsed.Storefront).song(ctx, first, applemusic.TypePlaylist); err == nil && enriched.ID != "" {
+					first = enriched
+				}
+			}
+			folder := collectionFolderPath(d.cfg, first, parsed.Type, collectionName, collectionID)
+			if needStatic {
+				if coverErr := d.savePlaylistCover(ctx, resolved.ArtworkURL, folder, false); coverErr != nil && ctx.Err() == nil {
+					_ = reporter.Event(ctx, domain.Event{JobID: job.ID, Type: domain.EventStandaloneCoverFailed, Phase: "playlist_cover", Message: coverErr.Error()})
+				}
+			}
+			if needMotion {
+				if coverErr := d.savePlaylistMotionCovers(ctx, parsed.Storefront, collectionID, folder, false); coverErr != nil && ctx.Err() == nil {
+					_ = reporter.Event(ctx, domain.Event{JobID: job.ID, Type: domain.EventStandaloneCoverFailed, Phase: "motion_cover", Message: coverErr.Error()})
+				}
+			}
 		}
 	}
 	// Emit after title/total_items/artwork are persisted so the overview feed

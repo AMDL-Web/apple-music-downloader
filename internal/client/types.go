@@ -44,20 +44,61 @@ type SystemInfo struct {
 		Decrypts        int `json:"decrypts"`
 		WrapperRequests int `json:"wrapper_requests"`
 	} `json:"pools"`
-	Storage []Storage `json:"storage"`
+	Storage         []Storage        `json:"storage"`
+	StorageRelation *StorageRelation `json:"storage_relation,omitempty"`
 	// PendingRestart names the config keys saved with a value the next
 	// start applies.
 	PendingRestart []string `json:"pending_restart"`
 }
 
-// Storage is one entry of SystemInfo.storage: the free space of
+// Storage is one entry of SystemInfo.storage: the free space and topology of
 // downloads_dir or temp_dir, or why it could not be read.
 type Storage struct {
-	Name       string `json:"name"`
-	Path       string `json:"path"`
-	FreeBytes  int64  `json:"free_bytes,omitempty"`
-	TotalBytes int64  `json:"total_bytes,omitempty"`
-	Error      string `json:"error,omitempty"`
+	Name           string `json:"name"`
+	Path           string `json:"path"`
+	FreeBytes      int64  `json:"free_bytes,omitempty"`
+	TotalBytes     int64  `json:"total_bytes,omitempty"`
+	VolumeID       string `json:"volume_id,omitempty"`
+	PhysicalDiskID string `json:"physical_disk_id,omitempty"`
+	FSType         string `json:"fs_type,omitempty"`
+	IsNetwork      *bool  `json:"is_network,omitempty"`
+	Error          string `json:"error,omitempty"`
+}
+
+// StorageRelation is SystemInfo.storage_relation.
+type StorageRelation struct {
+	SameVolume       *bool               `json:"same_volume,omitempty"`
+	SamePhysicalDisk *bool               `json:"same_physical_disk,omitempty"`
+	SameFilesystem   *bool               `json:"same_filesystem,omitempty"`
+	Recommendation   string              `json:"recommendation"`
+	SuggestedTempDir string              `json:"suggested_temp_dir,omitempty"`
+	ProbeCached      bool                `json:"probe_cached"`
+	CachedProbe      *StorageProbeResult `json:"cached_probe,omitempty"`
+}
+
+// StorageDirProbe is one directory's sequential R/W speed measurement.
+type StorageDirProbe struct {
+	Path        string  `json:"path"`
+	VolumeID    string  `json:"volume_id,omitempty"`
+	WriteMBps   float64 `json:"write_mbps,omitempty"`
+	ReadMBps    float64 `json:"read_mbps,omitempty"`
+	BytesTested int64   `json:"bytes_tested,omitempty"`
+	DurationMS  int64   `json:"duration_ms,omitempty"`
+	Error       string  `json:"error,omitempty"`
+}
+
+// StorageProbeResult is the response of POST /api/v1/system/storage-probe.
+type StorageProbeResult struct {
+	MeasuredAt       time.Time       `json:"measured_at"`
+	Cached           bool            `json:"cached"`
+	ActiveDownloads  bool            `json:"active_downloads"`
+	SameVolume       *bool           `json:"same_volume,omitempty"`
+	SamePhysicalDisk *bool           `json:"same_physical_disk,omitempty"`
+	SameFilesystem   *bool           `json:"same_filesystem,omitempty"`
+	Recommendation   string          `json:"recommendation"`
+	SuggestedTempDir string          `json:"suggested_temp_dir,omitempty"`
+	Downloads        StorageDirProbe `json:"downloads"`
+	Temp             StorageDirProbe `json:"temp"`
 }
 
 // WrapperStatus is the WrapperStatus schema.

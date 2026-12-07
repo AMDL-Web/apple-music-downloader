@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/locales"
@@ -27,14 +28,14 @@ func (a *App) wrapperKeyField() *configField {
 
 // wrapperKeyCard is the key the backend sends a wrapper behind a gateway or
 // proxy, such as a Cloudflare Worker: empty for a wrapper on the LAN.
-func (a *App) wrapperKeyCard(c *ui.Context, k *Tokens) {
+func (a *App) wrapperKeyCard(k *Tokens) {
 	f := a.wrapperKeyField()
 	if f == nil {
 		return
 	}
-	label(c, k, locales.WrapperKeyLabel())
-	ui.Column(c.Key("wrapper-key")).Padding(4, padCard).Radius(radiusCard).Background(k.Raise).Children(func() {
-		a.fieldRow(c, k, f)
+	label(k, locales.WrapperKeyLabel())
+	ui.Column().Key("wrapper-key").Style(style.Padding(4, padCard), style.Radius(radiusCard), style.Background(k.Raise)).Children(func() {
+		a.fieldRow(k, f)
 	})
 }
 

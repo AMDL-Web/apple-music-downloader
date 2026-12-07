@@ -27,17 +27,16 @@ var (
 	switchOut   = ui.Animation{Duration: 90 * time.Millisecond, Ease: ui.EaseOut}
 	switchIn    = ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut, Delay: 55 * time.Millisecond}
 	switchGlide = segmentSlide
-	// switchSettle is how long after an Overview <-> group switch what comes
-	// in is still given switchIn: past it, parts go out with switchOut at the
-	// next switch.
-	switchSettle = segmentSlide.Spring.Duration + 100*time.Millisecond
 )
 
 // switchSlide tracks an active single-layer directional micro-slide on a
 // segmented switch's incoming view.
 type switchSlide struct {
-	at  time.Time
-	dir int // +1 entering from right (moved right), -1 entering from left
+	at   time.Time
+	dir  int // +1 entering from right (moved right), -1 entering from left
+	ctx  *ui.Context
+	rev  *ui.Signal[uint64]
+	loop *ui.FrameLoop
 }
 
 // switchDir returns +1 when moving to a higher segment index, -1 for a lower
@@ -53,33 +52,72 @@ func switchDir(prev, next int) int {
 	}
 }
 
-func (s *switchSlide) start(c *ui.Context, pageMotion bool, dir int) {
+func (s *switchSlide) ensureSignal() {
+	if s.rev == nil {
+		s.rev = ui.NewSignal(uint64(0))
+	}
+}
+
+func (s *switchSlide) start(pageMotion bool, dir int) {
+	c := ui.Current()
+	s.ctx = c
+	s.ensureSignal()
 	if !pageMotion || c.Preferences().ReduceMotion || dir == 0 {
 		s.reset()
 		return
 	}
 	s.at = c.Now()
 	s.dir = dir
+	s.rev.Set(s.rev.Peek() + 1)
+	if s.loop != nil {
+		s.loop.Stop()
+		s.loop = nil
+	}
+	s.loop = ui.OnFrame(func(f ui.Frame) bool {
+		if s.at.IsZero() || s.dir == 0 {
+			return false
+		}
+		since := f.Now.Sub(s.at)
+		s.rev.Set(s.rev.Peek() + 1)
+		if since < 0 || since >= switchSlideDuration {
+			s.at = time.Time{}
+			s.dir = 0
+			return false
+		}
+		return true
+	})
 }
 
 func (s *switchSlide) reset() {
 	s.at = time.Time{}
 	s.dir = 0
+	if s.loop != nil {
+		s.loop.Stop()
+		s.loop = nil
+	}
+	if s.rev != nil {
+		s.rev.Set(s.rev.Peek() + 1)
+	}
 }
 
 // eval reports whether the directional micro-slide is still active, returning
-// the incoming container's opacity and horizontal translation in DIPs. While
-// active it requests the next display frame via c.AnimationFrame() so
-// high-refresh displays animate smoothly; ReduceMotion and disabled PageMotion
-// swap immediately.
-func (s *switchSlide) eval(c *ui.Context, pageMotion bool) (active bool, alpha, offsetX float32) {
-	if !pageMotion || c.Preferences().ReduceMotion || s.at.IsZero() || s.dir == 0 {
-		s.reset()
+// the incoming container's opacity and horizontal translation in DIPs.
+func (s *switchSlide) eval(pageMotion bool) (active bool, alpha, offsetX float32) {
+	if s.rev != nil {
+		_ = s.rev.Get()
+	}
+	if !pageMotion || s.at.IsZero() || s.dir == 0 {
+		return false, 1, 0
+	}
+	c := s.ctx
+	if c == nil {
+		c = ui.Current()
+	}
+	if c.Preferences().ReduceMotion {
 		return false, 1, 0
 	}
 	since := c.Now().Sub(s.at)
 	if since < 0 || since >= switchSlideDuration {
-		s.reset()
 		return false, 1, 0
 	}
 	p := float32(since) / float32(switchSlideDuration)
@@ -87,21 +125,5 @@ func (s *switchSlide) eval(c *ui.Context, pageMotion bool) (active bool, alpha, 
 	e := 1 - inv*inv*inv*inv // ease-out quart
 	alpha = switchSlideMinAlpha + (1-switchSlideMinAlpha)*e
 	offsetX = float32(s.dir) * switchSlideOffset * (1 - e)
-	c.AnimationFrame()
 	return true, alpha, offsetX
 }
-
-// switching reports whether a switch made at at is still under way, and
-// asks for the frame that ends it, which records what goes out next.
-func switching(c *ui.Context, at time.Time) bool {
-	since := c.Now().Sub(at)
-	if since < 0 || since >= switchSettle {
-		return false
-	}
-	c.After(switchSettle - since)
-	return true
-}
-
-// fresh reports whether el is new in this frame: no frame before laid it
-// out.
-func fresh(el ui.Element) bool { return el.LayoutBounds().W <= 0 }

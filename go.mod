@@ -9,13 +9,13 @@ require (
 	charm.land/bubbles/v2 v2.2.2
 	charm.land/bubbletea/v2 v2.2.0
 	charm.land/lipgloss/v2 v2.1.1
-	github.com/AMDL-Web/amcore-go v0.2.1
+	github.com/AMDL-Web/amcore-go v0.2.2
 	github.com/AMDL-Web/amcore-go/wrapperhost v0.3.2
 	github.com/Eyevinn/mp4ff v0.64.0
 	github.com/charmbracelet/colorprofile v0.4.3
 	github.com/charmbracelet/x/ansi v0.12.0
 	github.com/charmbracelet/x/term v0.2.2
-	github.com/egoist/mygo v0.11.1
+	github.com/egoist/mygo v1.0.0-beta.2
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	github.com/rogpeppe/go-internal v1.16.0
 	github.com/zhaarey/go-mp4tag v0.0.0-20260509131819-a89fa417cd97

@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -103,7 +104,7 @@ func TestDecryptToFlatAudioFileParallelALACDeterminismAndRepair(t *testing.T) {
 				wantBytes = gotBytes
 				wantRes = res
 			} else {
-				if res != wantRes {
+				if !reflect.DeepEqual(res, wantRes) {
 					t.Fatalf("workers=%d: res=%+v want %+v", workers, res, wantRes)
 				}
 				if !bytes.Equal(gotBytes, wantBytes) {

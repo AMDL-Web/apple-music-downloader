@@ -12,19 +12,21 @@ import (
 	"os"
 	"sync"
 
+	"amdl/internal/domain"
 	ammp4 "github.com/AMDL-Web/amcore-go/mp4"
 	mp4bits "github.com/Eyevinn/mp4ff/bits"
 	mp4ff "github.com/Eyevinn/mp4ff/mp4"
 )
 
 // inlineAudioCheck records the outcome of the inline pure-Go bitstream check
-// (and ALAC terminator repair when applicable) performed while streaming
-// decrypted audio samples to disk.
+// (and ALAC terminator/escape-frame tail normalization when applicable)
+// performed while streaming decrypted audio samples to disk.
 type inlineAudioCheck struct {
 	codec           string
 	verified        bool
 	err             error
 	repairedPackets int
+	alacDamage      *domain.ALACDamage
 	sampleCount     int
 }
 
@@ -253,13 +255,16 @@ type progressiveMuxSink struct {
 	sampleGroupOrder []*sampleGroupState
 
 	// Inline bitstream integrity/repair accounting.
-	parseErrSample    int
-	unterminated      int
-	firstUnterminated int
-	repairedPackets   int
-	packetErrSample   int
-	packetErr         error
-	verifyResults     []fragmentVerifyResult
+	parseErrSample         int
+	unterminated           int
+	firstUnterminated      int
+	repairedPackets        int
+	damagedEscapeFrames    int
+	invisibleDamagedFrames int
+	damagedFrameIndices    []int
+	packetErrSample        int
+	packetErr              error
+	verifyResults          []fragmentVerifyResult
 
 	closed bool
 }
@@ -721,28 +726,6 @@ func (s *progressiveMuxSink) collectFragmentSampleGroups(traf *mp4ff.TrafBox, pr
 	return nil
 }
 
-// patchALACPacketTerminator writes the 3-bit TYPE_END (0b111) element at
-// bodyEndBit and clears every trailing pad bit in pkt, matching
-// amcore-go/mp4.RepairALACTerminators.
-func patchALACPacketTerminator(pkt []byte, bodyEndBit int) bool {
-	totalBits := len(pkt) * 8
-	if bodyEndBit < 0 || bodyEndBit+3 > totalBits {
-		return false
-	}
-	for i := 0; i < 3; i++ {
-		bitPos := bodyEndBit + i
-		pkt[bitPos/8] |= 1 << uint(7-(bitPos&7))
-	}
-	padStart := bodyEndBit + 3
-	byteIdx := padStart / 8
-	if bitInByte := padStart & 7; bitInByte != 0 {
-		pkt[byteIdx] &= byte(0xff << uint(8-bitInByte))
-		byteIdx++
-	}
-	clear(pkt[byteIdx:])
-	return true
-}
-
 func (s *progressiveMuxSink) finalizePureGo() (progressiveMuxResult, error) {
 	if s.outFile == nil {
 		return progressiveMuxResult{}, errors.New("progressive mux: stream ended before init moov")
@@ -809,6 +792,19 @@ func (s *progressiveMuxSink) finalizePureGo() (progressiveMuxResult, error) {
 			check.codec = s.codec
 			check.verified = true
 			check.repairedPackets = s.repairedPackets
+			if s.repairedPackets > 0 || s.damagedEscapeFrames > 0 {
+				var indices []int
+				if len(s.damagedFrameIndices) > 0 {
+					indices = append([]int(nil), s.damagedFrameIndices...)
+				}
+				check.alacDamage = &domain.ALACDamage{
+					PatchedPackets:         s.repairedPackets,
+					DamagedEscapeFrames:    s.damagedEscapeFrames,
+					InvisibleDamagedFrames: s.invisibleDamagedFrames,
+					FrameIndices:           indices,
+					SamplesPerFrame:        s.alacParams.MaxSamplesPerFrame,
+				}
+			}
 			check.sampleCount = len(s.sampleSizes)
 			switch {
 			case s.parseErrSample > 0:

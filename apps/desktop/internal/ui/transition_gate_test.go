@@ -285,6 +285,7 @@ func TestTransitionGateAlbumOpenMidFlightMatrix(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.prefix, func(t *testing.T) {
 			t.Parallel()
+			ui.TakeTurn(t)
 			a, _ := newTestApp(remoteSettings())
 			a.Theme = "light"
 			a.PageMotion = true
@@ -315,6 +316,7 @@ func TestTransitionGateAlbumOpenMidFlightMatrix(t *testing.T) {
 			beforeImg := cloneRGBAForTest(tt.Image())
 
 			tc.resolve(a)
+			a.Sync()
 
 			// Frame 1 on SearchReady arrival.
 			tt.Advance(16 * time.Millisecond)
@@ -322,15 +324,18 @@ func TestTransitionGateAlbumOpenMidFlightMatrix(t *testing.T) {
 
 			// +96ms mid-fade sample (keep FlatBackdrop=true on intermediate steps).
 			a.FlatBackdrop = true
+			a.Sync()
 			for range 2 {
 				tt.Advance(32 * time.Millisecond)
 			}
 			a.FlatBackdrop = !tc.checkBackdrop
+			a.Sync()
 			tt.Advance(32 * time.Millisecond)
 			midImg := cloneRGBAForTest(tt.Image())
 
 			// Settle completely.
 			a.FlatBackdrop = true
+			a.Sync()
 			for i := range 12 {
 				tt.Advance(100 * time.Millisecond)
 				if i >= 5 && !a.fly.moving {
@@ -338,9 +343,11 @@ func TestTransitionGateAlbumOpenMidFlightMatrix(t *testing.T) {
 				}
 			}
 			a.FlatBackdrop = !tc.checkBackdrop
+			a.Sync()
 			tt.Frame()
 			settledImg := cloneRGBAForTest(tt.Image())
 			a.FlatBackdrop = true
+			a.Sync()
 
 			if tc.checkBackdrop {
 				bBefore := int(beforeImg.RGBAAt(520, 90).G)

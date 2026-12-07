@@ -3,6 +3,7 @@ package ui
 import (
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
@@ -11,8 +12,11 @@ import (
 	"amdl/internal/client"
 )
 
-// artistFlightKey is q's key on the search stage.
-type artistFlightKey struct{}
+type artistSourceReg struct {
+	el    ui.Element
+	from  string
+	srcPx int
+}
 
 // artistFlight moves an artist's circular avatar between its search tile and
 // the inline artist view header while the two views crossfade inside home's
@@ -41,15 +45,44 @@ type artistFlight struct {
 	srcOK, srcOKW bool
 	dstOK, dstOKW bool
 	srcPx         int
+
+	// Retained 1.0 animation state and element registries.
+	anim        *ui.Animated
+	loop        *ui.FrameLoop
+	animGoal    float32
+	animSpring  ui.Animation
+	animStarted bool
+	stageEl     ui.Element
+	resultsEl   ui.Element
+	destEl      ui.Element
+	sources     []*artistSourceReg
 }
 
 func (f *artistFlight) reset() {
-	*f = artistFlight{}
+	if f.loop != nil {
+		f.loop.Stop()
+	}
+	if f.anim != nil {
+		f.anim.Jump(0)
+	}
+	anim, loop := f.anim, f.loop
+	stageEl, resultsEl, destEl, sources := f.stageEl, f.resultsEl, f.destEl, f.sources
+	*f = artistFlight{
+		anim:      anim,
+		loop:      loop,
+		stageEl:   stageEl,
+		resultsEl: resultsEl,
+		destEl:    destEl,
+		sources:   sources,
+	}
 }
 
 func (f *artistFlight) snap() {
 	if !f.moving && f.q == 0 {
 		return
+	}
+	if f.loop != nil {
+		f.loop.Stop()
 	}
 	f.leaving = store.ArtistPages{}
 	f.moving = false
@@ -66,15 +99,15 @@ func (f *artistFlight) snap() {
 	} else {
 		f.q = 1
 	}
+	if f.anim != nil {
+		f.anim.Jump(f.q)
+	}
+	f.animStarted = false
 	f.instant = true
 }
 
 func (f *artistFlight) active() bool {
 	return f.ready && f.moving && !f.still && f.srcOK && f.dstOK
-}
-
-func (f *artistFlight) activeWas() bool {
-	return f.ready && f.moving && !f.still && f.srcOKW && f.dstOKW
 }
 
 func (f *artistFlight) showResults(inArtist bool) bool {
@@ -122,8 +155,10 @@ func (f *artistFlight) artistRise() float32 {
 }
 
 func (f *artistFlight) stageBounds(stage ui.Element) {
-	if r := stage.LayoutBounds(); r.W > 0 {
-		f.stage = r
+	if stage.Valid() {
+		if r := stage.LayoutBounds(); r.W > 0 {
+			f.stage = r
+		}
 	}
 }
 
@@ -143,12 +178,13 @@ func (a *App) openArtist(h client.SearchHit, pick ui.Rect, srcPx int) {
 	a.searchSel, a.searchReveal, a.searchKeyed = "", false, false
 	a.backKeyed, a.focusArtistBack = false, false
 	if st := a.scrolls["home-artist"]; st != nil {
-		st.Y = 0
+		st.ScrollTo(0, 0)
 	}
 	f := &a.artistFly
 	if !a.PageMotion {
 		f.reset()
 		s.OpenArtistHit(h)
+		a.Sync()
 		return
 	}
 	f.artistID = h.ID
@@ -172,6 +208,7 @@ func (a *App) openArtist(h client.SearchHit, pick ui.Rect, srcPx int) {
 		f.ready = f.dstOK || f.dstOKW
 	}
 	s.OpenArtistHit(h)
+	a.Sync()
 }
 
 func (a *App) closeArtist(keyed bool) {
@@ -191,6 +228,7 @@ func (a *App) closeArtist(keyed bool) {
 	if !a.PageMotion || ar.ID == "" || s.Search.Term == "" {
 		f.reset()
 		s.OpenArtist("")
+		a.Sync()
 		return
 	}
 	f.leaving = ar
@@ -207,6 +245,7 @@ func (a *App) closeArtist(keyed bool) {
 		f.ready = f.srcOK || f.srcOKW
 	}
 	s.OpenArtist("")
+	a.Sync()
 }
 
 func (a *App) reopenArtist() {
@@ -217,11 +256,74 @@ func (a *App) reopenArtist() {
 	a.openArtist(f.hit, f.pick, f.srcPx)
 }
 
-func (a *App) artistFlightQ(c *ui.Context, stage ui.Element) {
+type artistWatchKey struct {
+	rev          uint64
+	reduceMotion bool
+}
+
+func (a *App) artistFlightQ(stage ui.Element) {
+	a.ensureSignals()
+	c := ui.Current()
+	f := &a.artistFly
+	f.stageEl = stage
+	f.stageBounds(stage)
+
+	initQ := f.q
+	if a.Store.Search.Artist.ID != "" && (!a.PageMotion || f.instant) {
+		initQ = 1
+	}
+	anim := ui.NewAnimated(initQ, flightSpring)
+	loop := ui.OnFrame(func(fr ui.Frame) bool {
+		return a.stepArtistFlight(fr.Now)
+	})
+	loop.Stop()
+
+	f.anim = anim
+	f.loop = loop
+	f.animStarted = false
+	f.q = initQ
+
+	ui.OnCleanup(func() {
+		if f.stageEl == stage {
+			f.stageEl = ui.Element{}
+		}
+		if f.loop == loop {
+			f.loop = nil
+		}
+		if f.anim == anim {
+			f.anim = nil
+			f.animStarted = false
+		}
+	})
+
+	ui.Watch(func() artistWatchKey {
+		return artistWatchKey{
+			rev:          a.sig.rev.Get(),
+			reduceMotion: c.Preferences().ReduceMotion,
+		}
+	}, func(_, _ artistWatchKey) {
+		a.syncArtistFlight(c.Now())
+	})
+}
+
+func (f *artistFlight) startSpring(aim float32, spring ui.Animation) {
+	if !f.animStarted || f.animGoal != aim || f.animSpring.Spring != spring.Spring || f.animSpring.Duration != spring.Duration {
+		f.animGoal = aim
+		f.animSpring = spring
+		f.animStarted = true
+		f.anim.Animate(aim, spring)
+	}
+}
+
+func (a *App) syncArtistFlight(now time.Time) {
+	c := a.uiCtx()
 	s := a.Store
 	q := &s.Search
 	f := &a.artistFly
-	f.stageBounds(stage)
+	if f.anim == nil || f.loop == nil {
+		return
+	}
+	f.stageBounds(f.stageEl)
 	f.still = c.Preferences().ReduceMotion
 	inArtist := q.Artist.ID != ""
 
@@ -238,14 +340,9 @@ func (a *App) artistFlightQ(c *ui.Context, stage ui.Element) {
 	}
 	if (f.moving || f.q > 0) && (q.Term != f.term || q.Focus != f.focus) {
 		f.reset()
-		stage.Jump(artistFlightKey{}, 0)
+		a.bumpFly()
 		return
 	}
-
-	f.srcWas, f.srcOKW = f.src, f.srcOK
-	f.dstWas, f.dstOKW = f.dst, f.dstOK
-	f.src, f.srcOK = ui.Rect{}, false
-	f.dst, f.dstOK = ui.Rect{}, false
 
 	if !a.PageMotion || f.instant {
 		target := float32(0)
@@ -253,7 +350,8 @@ func (a *App) artistFlightQ(c *ui.Context, stage ui.Element) {
 			target = 1
 		}
 		f.instant = false
-		stage.Jump(artistFlightKey{}, target)
+		f.anim.Jump(target)
+		f.animStarted = false
 		f.q, f.fadeFrom, f.fadeTo = target, target, target
 		f.moving = false
 		f.out = false
@@ -266,7 +364,146 @@ func (a *App) artistFlightQ(c *ui.Context, stage ui.Element) {
 			f.srcPx = 0
 			f.pick = ui.Rect{}
 		}
+		f.loop.Stop()
+		a.bumpFly()
 		return
+	}
+
+	needStart := (inArtist && (!f.ready || f.q < 1 || f.moving)) || (!inArtist && (f.q > 0 || f.moving))
+	if !needStart {
+		return
+	}
+
+	f.ready = f.ready || f.matched || f.still
+	target := float32(0)
+	if inArtist && f.ready || !inArtist && !f.ready && f.q > 0 {
+		target = 1
+	}
+	f.out = !inArtist && f.ready && !f.still
+
+	if f.still {
+		if target != f.fadeTo {
+			f.fadeFrom, f.fadeTo, f.fadeAt = f.q, target, now
+		}
+		f.anim.Jump(target)
+		f.animStarted = false
+	} else if f.ready {
+		aim, spring := target, flightSpring
+		if f.out && f.q > 0 {
+			aim, spring = -flightPast, flightBack
+		}
+		f.startSpring(aim, a.tune.slowed(spring))
+	}
+
+	needLayout := !f.ready && (inArtist || f.q > 0)
+	f.moving = f.q != target || (f.q > 0 && f.q < 1) || needLayout || (!f.still && f.animStarted && !f.anim.Settled())
+	if f.moving {
+		f.loop.Stop()
+		f.loop.Start()
+	} else {
+		f.loop.Stop()
+	}
+	a.bumpFly()
+}
+
+func (a *App) stepArtistFlight(now time.Time) bool {
+	c := a.uiCtx()
+	s := a.Store
+	q := &s.Search
+	f := &a.artistFly
+	if f.anim == nil {
+		return false
+	}
+	f.stageBounds(f.stageEl)
+	f.still = c.Preferences().ReduceMotion
+	inArtist := q.Artist.ID != ""
+
+	if inArtist && f.artistID != q.Artist.ID {
+		f.artistID = q.Artist.ID
+		f.hit = q.Artist.Artist
+		f.from = a.hitFrom(q.Artist.Artist)
+		f.term = q.Term
+		f.focus = q.Focus
+		f.leaving = store.ArtistPages{}
+		if !a.PageMotion {
+			f.instant = true
+		}
+	}
+	if (f.moving || f.q > 0) && (q.Term != f.term || q.Focus != f.focus) {
+		f.reset()
+		a.bumpFly()
+		return false
+	}
+
+	// Phase 1 & 2: snapshot previous bounds and evaluate mounted sources/dest.
+	f.srcWas, f.srcOKW = f.src, f.srcOK
+	f.dstWas, f.dstOKW = f.dst, f.dstOK
+	f.src, f.srcOK = ui.Rect{}, false
+	f.dst, f.dstOK = ui.Rect{}, false
+
+	if !f.still {
+		for _, reg := range f.sources {
+			if reg.from == "" || reg.from != f.from || !reg.el.Valid() {
+				continue
+			}
+			box := reg.el.Bounds()
+			if f.onStage(box) {
+				f.src, f.srcOK = box, true
+				if reg.srcPx > 0 {
+					f.srcPx = reg.srcPx
+				}
+			}
+		}
+	}
+	if !f.ready && !inArtist && f.resultsEl.Valid() && f.resultsEl.LayoutBounds().W > 0 {
+		f.matched = true
+	}
+	if f.destEl.Valid() {
+		if !inArtist && f.ready {
+			// On reverse flight after frame 0, freeze the header avatar slot measured
+			// at rest (q=1) so artistView's exit translation does not drift it.
+			f.dst, f.dstOK = f.dstWas, f.dstOKW
+		} else {
+			dst := f.destEl.LayoutBounds()
+			vis := f.destEl.Bounds()
+			if vis.W <= 0 && inArtist && !f.ready {
+				vis = dst
+			}
+			if dst.W > 0 && dst.H > 0 {
+				if inArtist {
+					if f.onStage(vis) {
+						f.dst, f.dstOK = dst, true
+					}
+					f.matched = true
+				} else if f.onStage(vis) {
+					f.dst, f.dstOK = vis, true
+				}
+			}
+		}
+	}
+
+	if !a.PageMotion || f.instant {
+		target := float32(0)
+		if inArtist {
+			target = 1
+		}
+		f.instant = false
+		f.anim.Jump(target)
+		f.animStarted = false
+		f.q, f.fadeFrom, f.fadeTo = target, target, target
+		f.moving = false
+		f.out = false
+		f.ready = inArtist
+		f.matched = false
+		if !inArtist {
+			f.leaving = store.ArtistPages{}
+			f.artistID = ""
+			f.from = ""
+			f.srcPx = 0
+			f.pick = ui.Rect{}
+		}
+		a.bumpFly()
+		return false
 	}
 
 	f.ready = f.ready || f.matched || f.still
@@ -278,7 +515,7 @@ func (a *App) artistFlightQ(c *ui.Context, stage ui.Element) {
 	}
 	f.out = !inArtist && f.ready && !f.still
 
-	now := c.Now()
+	needReorder := false
 	if f.still {
 		cur := f.fadeTo
 		if k := float32(now.Sub(f.fadeAt)) / float32(flightFade); k < 1 {
@@ -287,29 +524,35 @@ func (a *App) artistFlightQ(c *ui.Context, stage ui.Element) {
 		if target != f.fadeTo {
 			f.fadeFrom, f.fadeTo, f.fadeAt = cur, target, now
 		}
-		if cur != target {
-			c.AnimationFrame()
-		}
-		stage.Jump(artistFlightKey{}, target)
+		f.anim.Jump(target)
+		f.animStarted = false
 		f.q = cur
 	} else {
-		aim, spring := target, flightSpring
-		if f.out && f.q > 0 {
-			aim, spring = -flightPast, flightBack
+		if f.ready {
+			aim, spring := target, flightSpring
+			if f.out && f.q > 0 {
+				aim, spring = -flightPast, flightBack
+			}
+			wasStarted := f.animStarted
+			f.startSpring(aim, a.tune.slowed(spring))
+			if !wasStarted && f.animStarted {
+				needReorder = true
+			}
+			f.q = f.anim.Peek()
 		}
-		f.q = stage.AnimateTo(artistFlightKey{}, aim, a.tune.slowed(spring))
 		f.fadeFrom, f.fadeTo = target, target
 		if f.out && f.q <= 0 {
-			stage.Jump(artistFlightKey{}, 0)
+			f.anim.Jump(0)
+			f.animStarted = false
 			f.q = 0
 		}
 	}
 
-	needLayout := !f.ready && (inArtist || f.q > 0)
-	f.moving = f.q != target || (f.q > 0 && f.q < 1) || needLayout
-	if needLayout {
-		c.AnimationFrame()
+	if f.animStarted && f.anim.Settled() {
+		f.animStarted = false
 	}
+	needLayout := !f.ready && (inArtist || f.q > 0)
+	f.moving = f.q != target || (f.q > 0 && f.q < 1) || needLayout || (!f.still && f.animStarted)
 	if !f.moving && f.q == 0 && !inArtist {
 		f.leaving = store.ArtistPages{}
 		f.artistID = ""
@@ -318,107 +561,137 @@ func (a *App) artistFlightQ(c *ui.Context, stage ui.Element) {
 		f.pick = ui.Rect{}
 		f.ready = false
 	}
+	a.bumpFly()
+	if f.moving && needReorder && f.loop != nil {
+		f.loop.Stop()
+		f.loop.Start()
+	}
+	return f.moving
 }
 
 func (a *App) styleArtistResults(el ui.Element) {
+	a.ensureSignals()
 	f := &a.artistFly
-	if !f.moving {
-		return
-	}
-	el.Disabled(true).DimDisabled(false)
-	if !f.ready && a.Store.Search.Artist.ID == "" {
-		if el.LayoutBounds().W > 0 {
-			f.matched = true
+	f.resultsEl = el
+	ui.OnCleanup(func() {
+		if f.resultsEl == el {
+			f.resultsEl = ui.Element{}
 		}
-		el.Invisible()
-		return
-	}
-	op := f.resultsOpacity()
-	if op <= 0 {
-		el.Invisible()
-		return
-	}
-	if op < 1 {
-		el.Opacity(op)
-		if !f.still && !f.out {
-			el.Blur(flightBlur * (1 - op))
+	})
+	el.Disabled(func() bool {
+		_ = a.sig.fly.Get()
+		return f.moving
+	}).DimDisabled(false).Style(
+		style.Invisible(func() bool {
+			_ = a.sig.fly.Get()
+			if !f.moving {
+				return false
+			}
+			if !f.ready && a.Store.Search.Artist.ID == "" {
+				return true
+			}
+			return f.resultsOpacity() <= 0
+		}),
+		ui.LiveOpacity(func() float32 {
+			_ = a.sig.fly.Get()
+			if !f.moving {
+				return 1
+			}
+			return f.resultsOpacity()
+		}),
+	).Blur(func() float64 {
+		_ = a.sig.fly.Get()
+		if !f.moving || f.still || f.out {
+			return 0
 		}
-	}
+		if !f.ready && a.Store.Search.Artist.ID == "" {
+			return 0
+		}
+		if op := f.resultsOpacity(); op > 0 && op < 1 {
+			return float64(flightBlur * (1 - op))
+		}
+		return 0
+	})
 }
 
 func (a *App) styleArtistView(el ui.Element) {
+	a.ensureSignals()
 	f := &a.artistFly
-	if !f.moving {
-		return
-	}
-	el.Disabled(true).DimDisabled(false)
-	if !f.ready && a.Store.Search.Artist.ID != "" {
-		el.Invisible()
-		return
-	}
-	op := f.artistOpacity()
-	if op <= 0 {
-		el.Invisible()
-		return
-	}
-	if op < 1 {
-		el.Opacity(op)
-		if !f.still {
-			el.Blur(flightBlur * (1 - op))
+	el.Disabled(func() bool {
+		_ = a.sig.fly.Get()
+		return f.moving
+	}).DimDisabled(false).Style(
+		style.Invisible(func() bool {
+			_ = a.sig.fly.Get()
+			if !f.moving {
+				return false
+			}
+			if !f.ready && a.Store.Search.Artist.ID != "" {
+				return true
+			}
+			return f.artistOpacity() <= 0
+		}),
+		ui.LiveOpacity(func() float32 {
+			_ = a.sig.fly.Get()
+			if !f.moving {
+				return 1
+			}
+			return f.artistOpacity()
+		}),
+		ui.LivePose(func() style.Transform {
+			_ = a.sig.fly.Get()
+			if !f.moving {
+				return style.Transform{}
+			}
+			return style.Transform{Y: f.artistRise()}
+		}),
+	).Blur(func() float64 {
+		_ = a.sig.fly.Get()
+		if !f.moving || f.still {
+			return 0
 		}
-	}
-	if dy := f.artistRise(); dy != 0 {
-		el.Translate(0, dy)
-	}
+		if !f.ready && a.Store.Search.Artist.ID != "" {
+			return 0
+		}
+		if op := f.artistOpacity(); op > 0 && op < 1 {
+			return float64(flightBlur * (1 - op))
+		}
+		return 0
+	})
 }
 
 func (a *App) artistFlySource(el ui.Element, from string, srcPx int) {
+	a.ensureSignals()
 	f := &a.artistFly
-	if !f.moving || f.still || from == "" || from != f.from {
-		return
-	}
-	box := el.Bounds()
-	if f.onStage(box) {
-		f.src, f.srcOK = box, true
-		if srcPx > 0 {
-			f.srcPx = srcPx
+	reg := &artistSourceReg{el: el, from: from, srcPx: srcPx}
+	f.sources = append(f.sources, reg)
+	ui.OnCleanup(func() {
+		for i, x := range f.sources {
+			if x == reg {
+				f.sources = append(f.sources[:i], f.sources[i+1:]...)
+				break
+			}
 		}
-	}
-	if f.activeWas() {
-		el.Invisible()
-	}
+	})
+	el.Style(style.Invisible(func() bool {
+		_ = a.sig.fly.Get()
+		return f.active() && from != "" && from == f.from
+	}))
 }
 
 func (a *App) artistFlyDest(el ui.Element) {
+	a.ensureSignals()
 	f := &a.artistFly
-	if !f.moving {
-		return
-	}
-	inArtist := a.Store.Search.Artist.ID != ""
-	if !inArtist && f.ready {
-		// On reverse flight after frame 0, freeze the header avatar slot measured
-		// at rest (q=1) so artistView's exit translation does not drift it.
-		f.dst, f.dstOK = f.dstWas, f.dstOKW
-	} else {
-		dst := el.LayoutBounds()
-		vis := el.Bounds()
-		if vis.W <= 0 && inArtist && !f.ready {
-			vis = dst
+	f.destEl = el
+	ui.OnCleanup(func() {
+		if f.destEl == el {
+			f.destEl = ui.Element{}
 		}
-		if dst.W > 0 && dst.H > 0 {
-			if inArtist {
-				if f.onStage(vis) {
-					f.dst, f.dstOK = dst, true
-				}
-				f.matched = true
-			} else if f.onStage(vis) {
-				f.dst, f.dstOK = vis, true
-			}
-		}
-	}
-	if f.active() {
-		el.Invisible()
-	}
+	})
+	el.Style(style.Invisible(func() bool {
+		_ = a.sig.fly.Get()
+		return f.active()
+	}))
 }
 
 func (a *App) artistAvatarImage(h client.SearchHit) ui.ImageSource {
@@ -429,63 +702,116 @@ func (a *App) artistAvatarImage(h client.SearchHit) ui.ImageSource {
 	return img
 }
 
-func (a *App) artistFlyOverlay(c *ui.Context, stage ui.Element) {
+func (a *App) artistFlyOverlay(_ ui.Element) {
+	a.ensureSignals()
 	f := &a.artistFly
-	if !f.moving {
-		return
-	}
-	if f.active() {
-		over := ui.Box(c.Key("artist-fly")).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough()
-		o := f.stage
-		if o.W <= 0 {
-			o = over.LayoutBounds()
-		}
-		t := unit(f.q)
-		cur := ui.Rect{
-			X: lerp(f.src.X, f.dst.X, t),
-			Y: lerp(f.src.Y, f.dst.Y, t),
-			W: lerp(f.src.W, f.dst.W, t),
-			H: lerp(f.src.H, f.dst.H, t),
-		}
-		h := f.hit
-		if a.Store.Search.Artist.ID != "" && a.Store.Search.Artist.Artist.ID != "" {
-			h = a.Store.Search.Artist.Artist
-		} else if f.leaving.ID != "" && f.leaving.Artist.ID != "" {
-			h = f.leaving.Artist
-		}
-		over.Children(func() {
-			widgets.Cover{
-				Image:       a.artistAvatarImage(h),
-				Placeholder: hitPalette(h).Bg,
-				Size:        f.dst.W,
-				Radius:      radiusFull,
-				Color:       1,
-				Place: func(ui.Element) widgets.Placement {
-					return widgets.Placement{
-						X:      cur.X - f.dst.X,
-						Y:      cur.Y - f.dst.Y,
-						Scale:  cur.W / f.dst.W,
-						Radius: radiusFull,
+	ui.Show(func() bool {
+		_ = a.sig.fly.Get()
+		return f.moving
+	}, func() {
+		ui.Show(func() bool {
+			_ = a.sig.fly.Get()
+			return f.active()
+		}, func() {
+			over := ui.Box().Key("artist-fly").Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).PassThrough(true)
+			over.Children(func() {
+				widgets.ShowCover(func() widgets.Cover {
+					_ = a.sig.rev.Get()
+					_ = a.sig.fly.Get()
+					h := f.hit
+					if a.Store.Search.Artist.ID != "" && a.Store.Search.Artist.Artist.ID != "" {
+						h = a.Store.Search.Artist.Artist
+					} else if f.leaving.ID != "" && f.leaving.Artist.ID != "" {
+						h = f.leaving.Artist
 					}
-				},
-			}.Show(c).Absolute().Left(f.dst.X - o.X).Top(f.dst.Y - o.Y)
+					return widgets.Cover{
+						Image:       a.artistAvatarImage(h),
+						Placeholder: hitPalette(h).Bg,
+						Size:        f.dst.W,
+						Radius:      radiusFull,
+						Color:       1,
+						Place: func(ui.Element) widgets.Placement {
+							_ = a.sig.fly.Get()
+							t := unit(f.q)
+							cur := ui.Rect{
+								X: lerp(f.src.X, f.dst.X, t),
+								Y: lerp(f.src.Y, f.dst.Y, t),
+								W: lerp(f.src.W, f.dst.W, t),
+								H: lerp(f.src.H, f.dst.H, t),
+							}
+							sc := float32(1)
+							if f.dst.W > 0 {
+								sc = cur.W / f.dst.W
+							}
+							return widgets.Placement{
+								X:      cur.X - f.dst.X,
+								Y:      cur.Y - f.dst.Y,
+								Scale:  sc,
+								Radius: radiusFull,
+							}
+						},
+					}
+				}).Style(
+					style.Position(style.Absolute),
+					style.Left(func() style.Length {
+						_ = a.sig.fly.Get()
+						o := f.stage
+						if o.W <= 0 {
+							o = over.LayoutBounds()
+						}
+						return style.Px(f.dst.X - o.X)
+					}),
+					style.Top(func() style.Length {
+						_ = a.sig.fly.Get()
+						o := f.stage
+						if o.W <= 0 {
+							o = over.LayoutBounds()
+						}
+						return style.Px(f.dst.Y - o.Y)
+					}),
+				)
+			})
 		})
-	}
-	// Keep the pointer off both layers while the artist flight moves; clicking
-	// the leaving tile's slot while flying back reopens the artist.
-	guard := ui.Box(c.Key("artist-flight-guard")).Absolute().Top(0).Left(0).Right(0).Bottom(0)
-	if f.out && f.srcOK {
-		o := f.stage
-		if o.W <= 0 {
-			o = guard.LayoutBounds()
-		}
+		// Keep the pointer off both layers while the artist flight moves; clicking
+		// the leaving tile's slot while flying back reopens the artist.
+		guard := ui.Box().Key("artist-flight-guard").Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0))
 		guard.Children(func() {
-			again := ui.ButtonBase(c.Key("reopen-artist")).Absolute().
-				Left(f.src.X-o.X).Top(f.src.Y-o.Y).Size(f.src.W, f.src.H).
-				Label(locales.ActionOpenAgain()).Cursor(ui.CursorPointer)
-			if again.Clicked() {
-				a.reopenArtist()
-			}
+			ui.Show(func() bool {
+				_ = a.sig.fly.Get()
+				return f.out && f.srcOK
+			}, func() {
+				again := ui.ButtonBase().Key("reopen-artist").Label(locales.ActionOpenAgain()).Style(
+					style.Position(style.Absolute),
+					style.Left(func() style.Length {
+						_ = a.sig.fly.Get()
+						o := f.stage
+						if o.W <= 0 {
+							o = guard.LayoutBounds()
+						}
+						return style.Px(f.src.X - o.X)
+					}),
+					style.Top(func() style.Length {
+						_ = a.sig.fly.Get()
+						o := f.stage
+						if o.W <= 0 {
+							o = guard.LayoutBounds()
+						}
+						return style.Px(f.src.Y - o.Y)
+					}),
+					style.Width(func() style.Length {
+						_ = a.sig.fly.Get()
+						return style.Px(f.src.W)
+					}),
+					style.Height(func() style.Length {
+						_ = a.sig.fly.Get()
+						return style.Px(f.src.H)
+					}),
+					style.Cursor(style.CursorPointer),
+				)
+				again.OnClick(func() {
+					a.reopenArtist()
+				})
+			})
 		})
-	}
+	})
 }

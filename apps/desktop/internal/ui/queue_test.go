@@ -11,6 +11,7 @@ import (
 
 func TestTheRowMenuOpensOnAClickAndDeletesOnlyAFinishedJob(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, run := demoApp(t)
 	a.Screen = ScreenQueue
 	run(func() bool { return a.Store.Loaded })
@@ -30,6 +31,7 @@ func TestTheRowMenuOpensOnAClickAndDeletesOnlyAFinishedJob(t *testing.T) {
 
 	// A downloaded record is removed from amdl, after its dialog.
 	a.Tab = int(store.TabDone)
+	a.Sync()
 	tt.Frame()
 	run(func() bool { return a.Store.Queue.List(store.TabDone).Status == store.SearchReady })
 	tt.Frame()
@@ -74,6 +76,7 @@ func TestTheRowMenuOpensOnAClickAndDeletesOnlyAFinishedJob(t *testing.T) {
 // latest download or one opened this run.
 func TestEveryFinishedRowShowsItsQuality(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, run := demoApp(t)
 	a.Screen = ScreenQueue
 	run(func() bool { return a.Store.Loaded })

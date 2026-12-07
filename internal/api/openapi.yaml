@@ -100,6 +100,48 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/system/storage-probe:
+    post:
+      tags: [System]
+      summary: Probe downloads_dir and temp_dir R/W throughput and topology
+      description: >-
+        Runs a serialized, bounded sequential read/write probe (up to 16 MiB
+        per directory with flush and cache bypass) on download.downloads_dir
+        and download.temp_dir when they sit on different volumes, and caches
+        the result per (downloads_dir, volume_id, temp_dir, volume_id) pair so
+        polled GET /api/v1/system never writes to disk. Pass refresh: true to
+        force a fresh measurement.
+      operationId: probeStorage
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                refresh:
+                  type: boolean
+                  description: Force a fresh probe instead of returning a matching cached result.
+      responses:
+        '200':
+          description: Storage topology, speed measurements, and recommendation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StorageProbeResult'
+        '400':
+          description: invalid_request or invalid_json.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Timed out waiting for an in-flight storage probe.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /api/v1/stats:
     get:
       tags: [System]
@@ -3642,8 +3684,26 @@ components:
                 type: integer
                 format: int64
                 minimum: 0
+              volume_id:
+                type: string
+                description: >-
+                  Opaque mount/volume identifier for the atomic rename boundary
+                  (mount id on Linux, volume GUID on Windows, fsid on macOS).
+              physical_disk_id:
+                type: string
+                description: >-
+                  Opaque underlying physical disk or container identifier when
+                  detectable without elevated privileges.
+              fs_type:
+                type: string
+                description: Lowercased filesystem type name when available (e.g. ext4, btrfs, apfs, ntfs, smbfs).
+              is_network:
+                type: boolean
+                description: True when the directory resides on a network filesystem (SMB/CIFS/NFS/etc.).
               error:
                 type: string
+        storage_relation:
+          $ref: '#/components/schemas/StorageRelation'
         pending_restart:
           type: array
           items:
@@ -3699,8 +3759,11 @@ components:
         jobs: {workers: 3, active: 1, queue_depth: 0, queue_capacity: 256, recovery_backlog: 0}
         pools: {downloads: 16, decrypts: 32, wrapper_requests: 4}
         storage:
-          - {name: downloads_dir, path: /srv/amdl/data/downloads, free_bytes: 512000000000, total_bytes: 1000000000000}
+          - {name: downloads_dir, path: /srv/amdl/data/downloads, free_bytes: 512000000000, total_bytes: 1000000000000, volume_id: 'mnt:58', physical_disk_id: 'linux:nvme0n1', fs_type: btrfs, is_network: false}
           - {name: temp_dir, path: /srv/amdl/data/tmp, error: 'statfs /srv/amdl/data/tmp: no such file or directory'}
+        storage_relation:
+          recommendation: unknown
+          probe_cached: false
         startup:
           config_path: /srv/amdl/configs/config.yaml
           wrapper_address: http://127.0.0.1:12340
@@ -3710,6 +3773,82 @@ components:
           catalog_language: en-US
           max_parallel_requests: 16
         pending_restart: []
+    StorageRecommendation:
+      type: string
+      enum:
+        - same_volume
+        - move_temp_same_disk
+        - keep_fast_temp
+        - move_temp_to_downloads
+        - cross_volume_untested
+        - unknown
+    StorageDirProbe:
+      type: object
+      required: [path]
+      properties:
+        path:
+          type: string
+        volume_id:
+          type: string
+        write_mbps:
+          type: number
+          minimum: 0
+        read_mbps:
+          type: number
+          minimum: 0
+        bytes_tested:
+          type: integer
+          format: int64
+          minimum: 0
+        duration_ms:
+          type: integer
+          format: int64
+          minimum: 0
+        error:
+          type: string
+    StorageProbeResult:
+      type: object
+      required: [measured_at, cached, active_downloads, recommendation, downloads, temp]
+      properties:
+        measured_at:
+          type: string
+          format: date-time
+        cached:
+          type: boolean
+        active_downloads:
+          type: boolean
+        same_volume:
+          type: boolean
+        same_physical_disk:
+          type: boolean
+        same_filesystem:
+          type: boolean
+        recommendation:
+          $ref: '#/components/schemas/StorageRecommendation'
+        suggested_temp_dir:
+          type: string
+        downloads:
+          $ref: '#/components/schemas/StorageDirProbe'
+        temp:
+          $ref: '#/components/schemas/StorageDirProbe'
+    StorageRelation:
+      type: object
+      required: [recommendation, probe_cached]
+      properties:
+        same_volume:
+          type: boolean
+        same_physical_disk:
+          type: boolean
+        same_filesystem:
+          type: boolean
+        recommendation:
+          $ref: '#/components/schemas/StorageRecommendation'
+        suggested_temp_dir:
+          type: string
+        probe_cached:
+          type: boolean
+        cached_probe:
+          $ref: '#/components/schemas/StorageProbeResult'
     Stats:
       type: object
       required: [generated_at, days, totals, daily, codecs, hooks]
@@ -4399,6 +4538,28 @@ components:
             save_album_cover: {type: boolean}
             save_artist_cover: {type: boolean}
             save_playlist_cover: {type: boolean}
+            motion_cover_files:
+              type: array
+              description: >-
+                Animated cover MP4 files saved alongside standalone covers, each
+                variant at most once: `square` writes `cover.mp4` (1:1), `tall`
+                writes `cover_tall.mp4` (3:4). Saved in the album folder for
+                album/song library downloads and in the playlist folder for Apple
+                curated playlists. Independent of `catalog.motion_artwork_enabled`.
+                Empty disables motion cover disk saving.
+              items:
+                type: string
+                enum: [square, tall]
+            motion_cover_quality:
+              type: string
+              enum: [hevc, h264, balanced]
+              description: >-
+                Rendition quality picked from the animated cover HLS master
+                playlist when `motion_cover_files` is non-empty: `hevc` picks the
+                highest-resolution HEVC rendition (falling back to H.264), `h264`
+                picks the highest-resolution H.264 rendition (up to 1080p), and
+                `balanced` picks a mid-resolution H.264 rendition (~768p square /
+                ~664x886 tall).
             embed_lyrics:
               type: boolean
               description: >-
@@ -5839,6 +6000,8 @@ components:
         sample_rate: {type: integer}
         bitrate: {type: integer}
         file_size: {type: integer, format: int64}
+        alac_damage:
+          $ref: '#/components/schemas/ALACDamage'
         path:
           type: string
           description: Absolute; stored when the slot claims its output, so present on a running slot too.
@@ -6580,6 +6743,8 @@ components:
             written to disk (completed) or found already present
             (skipped_existing). 0/absent until then, and for items produced
             before this field existed or whose file could not be stat'd.
+        alac_damage:
+          $ref: '#/components/schemas/ALACDamage'
         output_path:
           type: string
           description: >-
@@ -6812,8 +6977,9 @@ components:
             A JSON object, absent when the event has none. Job lifecycle events
             and resolved_input: the public Job snapshot plus message. Events
             with an item_id: the public JobItem snapshot plus event-specific
-            fields (for example attempts, will_retry, delay_ms, codec), except
-            alac_repaired, which carries only patched_packets, and
+            fields (for example attempts, will_retry, delay_ms, codec, or on
+            alac_repaired: patched_packets, damaged_escape_frames,
+            invisible_damaged_frames, frame_indices, samples_per_frame), except
             integrity_overruled, which carries only quick_error. operation_*
             without an item_id: operation, codec, attempt, max_attempts and the
             retry fields. hook_*: hook plus attempt and duration_ms, or attempts.
@@ -6822,6 +6988,31 @@ components:
         created_at:
           type: string
           format: date-time
+    ALACDamage:
+      type: object
+      required: [patched_packets, damaged_escape_frames]
+      description: >-
+        Apple Music server-side ALAC escape-frame tail corruption detected on
+        this track. Patching TYPE_END restores decodability for strict decoders,
+        not the final PCM samples overwritten upstream (not bit-perfect
+        lossless). Absent on clean tracks and non-ALAC codecs.
+      properties:
+        patched_packets:
+          type: integer
+          description: Total ALAC packets whose terminator or trailing pad bits were normalized.
+        damaged_escape_frames:
+          type: integer
+          description: Uncompressed escape frames exhibiting tail corruption (missing END or non-zero padding).
+        invisible_damaged_frames:
+          type: integer
+          description: Subset of damaged_escape_frames whose tail still left 0b111 in the END slot (invisible to FFmpeg).
+        frame_indices:
+          type: array
+          items: {type: integer}
+          description: Up to 32 1-based packet indices of affected frames in ascending order.
+        samples_per_frame:
+          type: integer
+          description: MaxSamplesPerFrame from the ALAC magic cookie (typically 4096), used with sample_rate for timestamps.
     HookState:
       type: object
       required: [name, status]

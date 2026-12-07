@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/locales"
@@ -50,11 +51,45 @@ type hookSheet struct {
 	busy    bool
 	since   time.Time
 	err     string
+
+	nameSig    *ui.Signal[string]
+	fieldSigs  map[string]*ui.Signal[string]
+	choiceSigs map[string]*ui.Signal[int]
+}
+
+func (d *hookSheet) ensureSignals() {
+	if d.nameSig == nil {
+		d.nameSig = ui.NewSignal(d.name)
+	}
+	if d.fieldSigs == nil {
+		d.fieldSigs = map[string]*ui.Signal[string]{}
+	}
+	if d.choiceSigs == nil {
+		d.choiceSigs = map[string]*ui.Signal[int]{}
+	}
+	for k, p := range d.fields {
+		if d.fieldSigs[k] == nil {
+			v := ""
+			if p != nil {
+				v = *p
+			}
+			d.fieldSigs[k] = ui.NewSignal(v)
+		}
+	}
+	for k, p := range d.choice {
+		if d.choiceSigs[k] == nil {
+			v := 0
+			if p != nil {
+				v = *p
+			}
+			d.choiceSigs[k] = ui.NewSignal(v)
+		}
+	}
 }
 
 // hookLook is the icon and tile color of a hook: what kind of service it
 // calls, or a command.
-func hookLook(k *Tokens, kind string, command bool) (*ui.SVG, ui.Color) {
+func hookLook(k *Tokens, kind string, command bool) (*ui.SVG, style.Color) {
 	switch {
 	case command:
 		return icTerminal, k.TileSettings
@@ -69,84 +104,138 @@ func hookLook(k *Tokens, kind string, command bool) (*ui.SVG, ui.Color) {
 // hookList is the Hooks section: the master switch, then each hook of
 // hooks.yaml. A webhook is switched, tested, edited and deleted here; a
 // command shows where it is edited, the file.
-func (a *App) hookList(c *ui.Context, k *Tokens) {
-	h := a.Store.Server.Hooks
-	if h == nil {
-		return
-	}
-	// The master switch is the card's first row, as a section's own switch
-	// is among its fields (fieldRow).
-	ui.Column(c.Key("hook-list")).Padding(4, padCard).Radius(radiusCard).Background(k.Raise).Dividers(1, k.Line).Children(func() {
-		// Built from the right, so the switch, not its title, is what
-		// "Run hooks" names first.
-		ui.Row(c.Key("hooks-on-row")).Reverse().Gap(12).PaddingY(12).AlignItems(ui.Center).Children(func() {
-			on := h.Enabled
-			toggle(c, k, "hooks-on", &on, locales.HookRunHooks())
-			if on != h.Enabled {
-				a.Store.SetHooksEnabled(on)
+func (a *App) hookList(k *Tokens) {
+	ui.Show(func() bool {
+		_ = a.sig.rev.Get()
+		return a.Store.Server.Hooks != nil
+	}, func() {
+		initOn := false
+		if h := a.Store.Server.Hooks; h != nil {
+			initOn = h.Enabled
+		}
+		onSig := ui.NewSignal(initOn)
+		ui.Watch(func() bool {
+			_ = a.sig.rev.Get()
+			if h := a.Store.Server.Hooks; h != nil {
+				return h.Enabled
 			}
-			if len(h.Entries) > 0 && len(a.Store.Server.HookPresets) > 0 && button(c, k, buttonPlain, locales.HookAddHook(), icPlus).Clicked() {
-				a.openHookSheet(nil, "")
-			}
-			ui.Text(c, locales.HookRunHooks()).FontSize(13).FontWeight(600).Grow(1)
+			return false
+		}, func(v, _ bool) {
+			onSig.Set(v)
 		})
-		if len(h.Entries) == 0 {
-			if len(a.Store.Server.HookPresets) > 0 {
-				ui.Column(c.Key("presets")).PaddingY(14).Children(func() {
-					a.presetGrid(c, k, func(id string) { a.openHookSheet(nil, id) })
+		// The master switch is the card's first row, as a section's own switch
+		// is among its fields (fieldRow).
+		ui.Column().Key("hook-list").Style(style.Padding(4, padCard), style.Radius(radiusCard), style.Background(k.Raise)).Dividers(style.Rule{Width: 1, Color: k.Line}).Children(func() {
+			// Built from the right, so the switch, not its title, is what
+			// "Run hooks" names first.
+			ui.Row().Key("hooks-on-row").Style(style.Reverse(true), style.Gap(12), style.Padding(12, 0, 12, 0), style.Align(style.Center)).Children(func() {
+				toggle(k, "hooks-on", onSig, locales.HookRunHooks()).OnChange(func() {
+					a.Store.SetHooksEnabled(onSig.Peek())
+					a.Sync()
 				})
-			}
-			return
-		}
-		for i := range h.Entries {
-			a.hookRow(c, k, h, &h.Entries[i])
-		}
+				ui.Show(func() bool {
+					_ = a.sig.rev.Get()
+					h := a.Store.Server.Hooks
+					return h != nil && len(h.Entries) > 0 && len(a.Store.Server.HookPresets) > 0
+				}, func() {
+					button(k, buttonPlain, locales.HookAddHook(), icPlus).OnClick(func() {
+						a.openHookSheet(nil, "")
+					})
+				})
+				ui.Text(locales.HookRunHooks()).Style(style.FontSize(13), style.FontWeight(600), style.Grow(1))
+			})
+			ui.Show(func() bool {
+				_ = a.sig.rev.Get()
+				h := a.Store.Server.Hooks
+				return h == nil || len(h.Entries) == 0
+			}, func() {
+				ui.Show(func() bool {
+					_ = a.sig.rev.Get()
+					return len(a.Store.Server.HookPresets) > 0
+				}, func() {
+					ui.Column().Key("presets").Style(style.Padding(14, 0, 14, 0)).Children(func() {
+						a.presetGrid(k, func(id string) { a.openHookSheet(nil, id) })
+					})
+				})
+			}, func() {
+				ui.For(func() []client.HookEntry {
+					_ = a.sig.rev.Get()
+					if h := a.Store.Server.Hooks; h != nil {
+						return h.Entries
+					}
+					return nil
+				}, func(e client.HookEntry) string {
+					return e.Name
+				}, func(e client.HookEntry) {
+					a.hookRow(k, e.Name)
+				})
+			})
+		})
 	})
 }
 
-func (a *App) hookRow(c *ui.Context, k *Tokens, h *client.Hooks, e *client.HookEntry) {
-	command := e.Type != "webhook"
-	p := a.hookPreset(e.Preset)
-	ui.Row(c.Key("hook-" + e.Name)).Height(58).Gap(12).AlignItems(ui.Center).Children(func() {
+func (a *App) hookRow(k *Tokens, entryName string) {
+	lookup := func() (h *client.Hooks, e client.HookEntry) {
+		_ = a.sig.rev.Get()
+		h = a.Store.Server.Hooks
+		return h, a.hookEntry(entryName)
+	}
+	initE := ui.Untrack(func() client.HookEntry { _, e := lookup(); return e })
+	command := initE.Type != "webhook"
+	ui.Row().Key("hook-"+entryName).Style(style.Height(58), style.Gap(12), style.Align(style.Center)).Children(func() {
+		p := a.hookPreset(initE.Preset)
 		ic, tile := hookLook(k, p.Kind, command)
-		ui.Box(c).Size(30, 30).Radius(radiusInner).Background(tile.Alpha(0.16)).Center().Children(func() {
-			ui.Icon(c, ic).FontSize(15).TextColor(tile)
+		ui.Box().Style(style.Width(30), style.Height(30), style.Radius(radiusInner), style.Background(tile.Alpha(0.16)), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+			ui.Icon(ic).Style(style.FontSize(15), style.TextColor(tile))
 		})
 		// The name keeps some room; the chips give way first.
-		ui.Column(c).Grow(1).Shrink(1).MinWidth(120).Gap(3).Children(func() {
-			name := ui.Text(c, e.Name).FontSize(13).FontWeight(600).SingleLine().Ellipsis("…")
-			if !e.Enabled || !h.Enabled {
-				name.TextColor(k.Faint)
-			}
-			sub, col := a.hookSubtitle(c, k, e, p, command)
-			metaText(c, sub, 11).TextColor(col).SingleLine().Ellipsis("…")
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(120), style.Gap(3)).Children(func() {
+			ui.Text(entryName).Style(
+				style.FontSize(13), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"),
+				style.TextColor(func() style.Color {
+					h, e := lookup()
+					if !e.Enabled || h == nil || !h.Enabled {
+						return k.Faint
+					}
+					return k.Fg
+				}),
+			)
+			ui.Dynamic(func() {
+				_, e := lookup()
+				pr := a.hookPreset(e.Preset)
+				sub, col := a.hookSubtitle(k, &e, pr, e.Type != "webhook")
+				metaText(sub, 11).Style(style.TextColor(col), style.SingleLine(true), style.Ellipsis("…"))
+			})
 		})
-		ui.Row(c).Gap(6).Shrink(4).MinWidth(0).Children(func() {
-			// One chip for the events, so a narrow row cuts one label.
-			var events []string
-			for _, ev := range hookEvents {
-				if slices.Contains(e.Events, ev.id) {
-					events = append(events, ev.label())
+		ui.Dynamic(func() {
+			_, e := lookup()
+			ui.Row().Style(style.Gap(6), style.Shrink(4), style.MinWidth(0)).Children(func() {
+				// One chip for the events, so a narrow row cuts one label.
+				var events []string
+				for _, ev := range hookEvents {
+					if slices.Contains(e.Events, ev.id) {
+						events = append(events, ev.label())
+					}
 				}
-			}
-			chip(c, k, strings.Join(events, " · "), ui.Color{}).Shrink(1).MinWidth(0)
-			if t := typesLabel(e.JobTypes); t != "" {
-				chip(c, k, t, ui.Color{}).Shrink(1).MinWidth(0)
+				chip(k, strings.Join(events, " · "), style.Color{}).Style(style.Shrink(1), style.MinWidth(0))
+				if t := typesLabel(e.JobTypes); t != "" {
+					chip(k, t, style.Color{}).Style(style.Shrink(1), style.MinWidth(0))
+				}
+			})
+			if runs := a.hookRuns(entryName); runs != "" {
+				mono(runs, 11.5).Style(style.TextColor(k.Muted), style.SingleLine(true))
 			}
 		})
-		if runs := a.hookRuns(e.Name); runs != "" {
-			mono(c, runs, 11.5).TextColor(k.Muted).SingleLine()
-		}
 		// One width for either kind of row, so the chips end in a line.
-		ui.Row(c).Width(hookControls).Gap(10).AlignItems(ui.Center).Justify(ui.End).Children(func() {
+		ui.Row().Style(style.Width(hookControls), style.Gap(10), style.Align(style.Center), style.Justify(style.End)).Children(func() {
 			if command {
-				ui.Row(c).Gap(5).AlignItems(ui.Center).Label(locales.HookEditedInYAML()).Children(func() {
-					ui.Icon(c, icLock).FontSize(12).TextColor(k.Faint)
-					mono(c, "hooks.yaml", 11).TextColor(k.Faint)
+				ui.Row().Style(style.Gap(5), style.Align(style.Center)).Label(locales.HookEditedInYAML()).Children(func() {
+					ui.Icon(icLock).Style(style.FontSize(12), style.TextColor(k.Faint))
+					mono("hooks.yaml", 11).Style(style.TextColor(k.Faint))
 				})
 				return
 			}
-			a.webhookControls(c, k, e)
+			a.webhookControls(k, entryName)
 		})
 	})
 }
@@ -155,48 +244,69 @@ func (a *App) hookRow(c *ui.Context, k *Tokens, h *client.Hooks, e *client.HookE
 // and menu.
 const hookControls = 150
 
-func (a *App) webhookControls(c *ui.Context, k *Tokens, e *client.HookEntry) {
-	if button(c, k, buttonGhost, locales.ActionTest(), nil).Label(locales.HookTestLabel(e.Name)).Clicked() {
-		a.Store.TestHook(e.Name)
-	}
-	on := e.Enabled
-	toggle(c, k, "on-"+e.Name, &on, locales.HookToggleOn(e.Name))
-	if on != e.Enabled {
-		a.Store.SwitchHook(e.Name, on)
-	}
-	more := ui.ButtonBase(c.Key("more-"+e.Name)).Size(28, 28).Radius(radiusControl).Center().Label(locales.AccountMoreActionsFor(e.Name))
-	col := k.Faint
-	if more.Hovered() {
-		more.Background(k.Track)
-		col = k.Fg
-	}
-	name := e.Name
-	entry := *e
+func (a *App) webhookControls(k *Tokens, name string) {
+	button(k, buttonGhost, locales.ActionTest(), nil).Label(locales.HookTestLabel(name)).OnClick(func() {
+		a.Store.TestHook(name)
+		a.Sync()
+	})
+	initEntry := a.hookEntry(name)
+	onSig := ui.NewSignal(initEntry.Enabled)
+	ui.Watch(func() bool {
+		_ = a.sig.rev.Get()
+		return a.hookEntry(name).Enabled
+	}, func(v, _ bool) {
+		onSig.Set(v)
+	})
+	toggle(k, "on-"+name, onSig, locales.HookToggleOn(name)).OnChange(func() {
+		a.Store.SwitchHook(name, onSig.Peek())
+		a.Sync()
+	})
+	moreHot := ui.NewSignal(false)
+	more := ui.ButtonBase().Key("more-"+name).Label(locales.AccountMoreActionsFor(name)).Style(
+		style.Width(28), style.Height(28), style.Radius(radiusControl),
+		style.Align(style.Center), style.Justify(style.Center),
+		style.Cursor(style.CursorPointer),
+		style.Hover(style.Background(k.Track)),
+	)
+	more.OnHover(func(in bool) { moreHot.Set(in) })
 	more.PopoverMenuButton(func(m *ui.Menu) {
-		if m.Item(locales.HookEditEllipsis()).Chosen() {
+		m.Item(locales.HookEditEllipsis()).OnClick(func() {
+			entry := a.hookEntry(name)
 			a.openHookSheet(&entry, "")
-		}
+		})
 		m.Separator()
-		if m.Item(locales.HookDeleteEllipsis()).Chosen() {
-			a.set.edit.confirm = &pendingChange{open: true, danger: true, verb: locales.ActionDelete(),
+		m.Item(locales.HookDeleteEllipsis()).OnClick(func() {
+			a.openConfirm(&pendingChange{open: true, danger: true, verb: locales.ActionDelete(),
 				title: locales.HookDeleteTitle(name),
 				body:  locales.HookDeleteBody(),
 				apply: func() { a.Store.DeleteHook(name) },
-			}
-		}
+			})
+		})
 	})
-	more.Cursor(ui.CursorPointer).Children(func() { ui.Icon(c, icMore).FontSize(16).TextColor(col) })
+	more.Children(func() {
+		ui.Icon(icMore).Style(style.FontSize(16), style.TextColor(func() style.Color {
+			if moreHot.Get() {
+				return k.Fg
+			}
+			return k.Faint
+		}))
+	})
 }
 
 // hookSubtitle is the line under a hook's name: how its last test went for
 // a while after it, else what it calls.
-func (a *App) hookSubtitle(c *ui.Context, k *Tokens, e *client.HookEntry, p client.HookPreset, command bool) (string, ui.Color) {
+func (a *App) hookSubtitle(k *Tokens, e *client.HookEntry, p client.HookPreset, command bool) (string, style.Color) {
+	c := a.uiCtx()
 	if t, ok := a.Store.HookTests[e.Name]; ok {
 		switch {
-		case t.Running && waited(c, true, t.At):
+		case t.Running && a.waited(true, t.At):
 			return locales.HookSendingTest(), k.Muted
 		case !t.Running && c.Now().Sub(t.At) < hookTestShown:
-			c.After(hookTestShown - c.Now().Sub(t.At))
+			_ = waitedTick.Get()
+			cancel := c.After(hookTestShown-c.Now().Sub(t.At), func() {
+				waitedTick.Set(waitedTick.Peek() + 1)
+			})
+			ui.OnCleanup(cancel)
 			if t.Succeeded {
 				return locales.HookTestSent(), k.OK
 			}
@@ -260,42 +370,47 @@ func typesLabel(types []string) string {
 }
 
 // presetGrid is the services a new hook can call, by kind.
-func (a *App) presetGrid(c *ui.Context, k *Tokens, pick func(id string)) {
-	groups := []struct {
-		label string
-		kind  string
-	}{{locales.HookGroupNotify(), "notify"}, {locales.HookGroupRefresh(), "library"}, {locales.HookGroupOther(), "custom"}}
-	ui.Column(c).Gap(14).Children(func() {
-		for _, g := range groups {
-			ui.Column(c).Gap(8).Children(func() {
-				label(c, k, g.label)
-				// Up to three a row, one width; 1 takes the full row and 2 or 4
-				// split into two columns so a group does not leave a lone
-				// trailing button (e.g. 2+2 instead of 3+1).
-				cols := presetGridCols(countPresets(a.Store.Server.HookPresets, g.kind))
-				ui.Grid(c).Columns(cols).Gap(8).Children(func() {
-					for _, p := range a.Store.Server.HookPresets {
-						if p.Kind != g.kind {
-							continue
+func (a *App) presetGrid(k *Tokens, pick func(id string)) {
+	ui.Dynamic(func() {
+		_ = a.sig.rev.Get()
+		groups := []struct {
+			label string
+			kind  string
+		}{{locales.HookGroupNotify(), "notify"}, {locales.HookGroupRefresh(), "library"}, {locales.HookGroupOther(), "custom"}}
+		ui.Column().Style(style.Gap(14)).Children(func() {
+			for _, g := range groups {
+				ui.Column().Style(style.Gap(8)).Children(func() {
+					label(k, g.label)
+					// Up to three a row, one width; 1 takes the full row and 2 or 4
+					// split into two columns so a group does not leave a lone
+					// trailing button (e.g. 2+2 instead of 3+1).
+					cols := presetGridCols(countPresets(a.Store.Server.HookPresets, g.kind))
+					ui.Box().Style(style.Columns(style.Repeat(cols, style.Fr(1))), style.Gap(8)).Children(func() {
+						for _, p := range a.Store.Server.HookPresets {
+							if p.Kind != g.kind {
+								continue
+							}
+							ic, tile := hookLook(k, p.Kind, false)
+							id := p.ID
+							b := ui.ButtonBase().Key("preset-"+p.ID).Label(p.Name).Style(
+								style.Height(36), style.Padding(0, 12, 0, 12), style.Gap(8),
+								style.Radius(radiusControl), style.Align(style.Center),
+								style.Background(k.Raise2), style.BorderWidth(1), style.BorderColor(k.Line2),
+								style.Cursor(style.CursorPointer),
+								style.Hover(style.Background(k.Track)),
+							)
+							b.OnClick(func() {
+								pick(id)
+							})
+							b.Children(func() {
+								ui.Icon(ic).Style(style.FontSize(14), style.TextColor(tile))
+								ui.Text(p.Name).Style(style.FontSize(13), style.FontWeight(600), style.SingleLine(true))
+							})
 						}
-						ic, tile := hookLook(k, p.Kind, false)
-						b := ui.ButtonBase(c.Key("preset-"+p.ID)).Height(36).PaddingX(12).Gap(8).Radius(radiusControl).AlignItems(ui.Center).
-							Background(k.Raise2).Border(1, k.Line2).Label(p.Name)
-						if b.Hovered() {
-							b.Background(k.Track)
-						}
-						id := p.ID
-						if b.Clicked() {
-							pick(id)
-						}
-						b.Cursor(ui.CursorPointer).Children(func() {
-							ui.Icon(c, ic).FontSize(14).TextColor(tile)
-							ui.Text(c, p.Name).FontSize(13).FontWeight(600).SingleLine()
-						})
-					}
+					})
 				})
-			})
-		}
+			}
+		})
 	})
 }
 
@@ -327,7 +442,15 @@ func presetGridCols(n int) int {
 // openHookSheet opens the sheet editing e, or adding a hook of preset
 // ("" to pick one) when e is nil.
 func (a *App) openHookSheet(e *client.HookEntry, preset string) {
-	d := &hookSheet{open: true, fields: map[string]*string{}, choice: map[string]*int{}, events: map[string]bool{}, types: map[string]bool{}}
+	d := &hookSheet{
+		open:       true,
+		fields:     map[string]*string{},
+		choice:     map[string]*int{},
+		events:     map[string]bool{},
+		types:      map[string]bool{},
+		fieldSigs:  map[string]*ui.Signal[string]{},
+		choiceSigs: map[string]*ui.Signal[int]{},
+	}
 	if e != nil {
 		d.editing, d.kind = e.Name, e.Preset
 		for _, ev := range e.Events {
@@ -339,7 +462,9 @@ func (a *App) openHookSheet(e *client.HookEntry, preset string) {
 	} else if preset != "" {
 		a.choosePreset(d, preset)
 	}
+	d.ensureSignals()
 	a.hookAsk = d
+	a.Sync()
 }
 
 // choosePreset shows preset's fields in d; a new hook takes its name and
@@ -348,19 +473,29 @@ func (a *App) choosePreset(d *hookSheet, id string) {
 	p, _ := a.findPreset(id)
 	d.preset, d.err = id, ""
 	d.fields, d.choice = map[string]*string{}, map[string]*int{}
+	d.fieldSigs, d.choiceSigs = map[string]*ui.Signal[string]{}, map[string]*ui.Signal[int]{}
 	for _, f := range p.Fields {
 		d.fields[f.Key] = new(string)
+		d.fieldSigs[f.Key] = ui.NewSignal("")
 		i := max(0, slices.Index(f.Choices, f.Default))
 		d.choice[f.Key] = &i
+		d.choiceSigs[f.Key] = ui.NewSignal(i)
 	}
 	if d.editing != "" {
+		a.Sync()
 		return
 	}
 	d.name = a.freeHookName(id)
+	if d.nameSig != nil {
+		d.nameSig.Set(d.name)
+	} else {
+		d.nameSig = ui.NewSignal(d.name)
+	}
 	d.events = map[string]bool{}
 	for _, ev := range p.Events {
 		d.events[ev] = true
 	}
+	a.Sync()
 }
 
 // freeHookName is base, or base-2, base-3… when a hook has it.
@@ -376,61 +511,113 @@ func (a *App) freeHookName(base string) string {
 	return name
 }
 
+type hookBodyKey struct {
+	picking bool
+	editing string
+	preset  string
+	replace bool
+}
+
 // hookDialog is the sheet, while one is open.
-func (a *App) hookDialog(c *ui.Context, k *Tokens) {
-	d := a.hookAsk
-	if d == nil {
-		return
-	}
-	ui.DialogBase(c.Key("hook-sheet"), &d.open, func(back, panel ui.Element) {
-		back.Background(ui.RGBA(0, 0, 0, 0.45))
-		panel.Width(480).Padding(padCard+4).Gap(18).Radius(radiusCard).Background(k.Raise).Border(1, k.Line2).Shadow(0, 18, 48, 0, ui.RGBA(0, 0, 0, 0.4))
-		picking := d.preset == "" && (d.editing == "" || d.replace)
-		ui.Row(c).Height(28).Gap(6).AlignItems(ui.Center).Children(func() {
-			if d.preset != "" && (d.editing == "" || d.replace) || picking && d.replace {
-				b := ui.ButtonBase(c.Key("hook-back")).Size(28, 28).Radius(radiusControl).Center().Label(locales.ActionBack())
-				if b.Hovered() {
-					b.Background(k.Track)
+func (a *App) hookDialog(k *Tokens) {
+	a.ensureSignals()
+	ui.Watch(a.sig.hookOpen.Get, func(open, prev bool) {
+		if prev && !open && a.hookAsk != nil {
+			a.hookAsk.open = false
+		}
+	})
+	ui.Dialog(a.sig.hookOpen, func(panel ui.Element) {
+		c := ui.Current()
+		d := a.hookAsk
+		if d == nil {
+			return
+		}
+		ui.OnCleanup(func() {
+			c.Post(func() {
+				if a.hookAsk == d && !d.open {
+					a.hookAsk = nil
 				}
-				if b.Clicked() {
-					if picking {
+			})
+		})
+		d.ensureSignals()
+		panel.Key("hook-sheet").Style(
+			style.Width(480), style.Padding(padCard+4), style.Gap(18),
+			style.Radius(radiusCard), style.Background(k.Raise),
+			style.BorderWidth(1), style.BorderColor(k.Line2),
+			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.4)}),
+		)
+		isPicking := func() bool {
+			_ = a.sig.rev.Get()
+			return d.preset == "" && (d.editing == "" || d.replace)
+		}
+		ui.Row().Style(style.Height(28), style.Gap(6), style.Align(style.Center)).Children(func() {
+			ui.Show(func() bool {
+				picking := isPicking()
+				return d.preset != "" && (d.editing == "" || d.replace) || picking && d.replace
+			}, func() {
+				b := ui.ButtonBase().Key("hook-back").Label(locales.ActionBack()).Style(
+					style.Width(28), style.Height(28), style.Radius(radiusControl),
+					style.Align(style.Center), style.Justify(style.Center),
+					style.Cursor(style.CursorPointer),
+					style.Hover(style.Background(k.Track)),
+				)
+				b.OnClick(func() {
+					if d.preset == "" && (d.editing == "" || d.replace) {
 						d.replace = false
 					}
 					d.preset, d.err = "", ""
-				}
-				b.Cursor(ui.CursorPointer).Children(func() { ui.Icon(c, icBack).FontSize(14).TextColor(k.Muted) })
-			}
-			ui.Text(c, a.hookSheetTitle(d)).FontSize(15).FontWeight(650).SingleLine().Ellipsis("…").Shrink(1)
+					a.Sync()
+				})
+				b.Children(func() {
+					ui.Icon(icBack).Style(style.FontSize(14), style.TextColor(k.Muted))
+				})
+			})
+			ui.Text(func() string {
+				_ = a.sig.rev.Get()
+				return a.hookSheetTitle(d)
+			}).Style(style.FontSize(15), style.FontWeight(650), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
 		})
-		if picking {
-			a.presetGrid(c, k, func(id string) { a.choosePreset(d, id) })
-		} else {
-			a.hookForm(c, k, d)
-		}
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(2, 0, 0, 0).Children(func() {
+		ui.DynamicOn(func() hookBodyKey {
+			picking := isPicking()
+			return hookBodyKey{picking: picking, editing: d.editing, preset: d.preset, replace: d.replace}
+		}, func(bk hookBodyKey) {
+			if bk.picking {
+				a.presetGrid(k, func(id string) { a.choosePreset(d, id) })
+			} else {
+				a.hookForm(k, d)
+			}
+		})
+		ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Padding(2, 0, 0, 0)).Children(func() {
 			// The reason a save failed sits beside the buttons, so it
 			// grows nothing.
-			ui.Text(c, d.err).FontSize(12).TextColor(k.Bad).MaxLines(2).Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
-			if button(c, k, buttonPlain, locales.ActionCancel(), nil).Clicked() {
+			ui.Text(func() string {
+				_ = a.sig.rev.Get()
+				return d.err
+			}).Style(style.FontSize(12), style.TextColor(k.Bad), style.MaxLines(2), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+			button(k, buttonPlain, locales.ActionCancel(), nil).OnClick(func() {
 				d.open = false
-			}
-			if picking {
-				return
-			}
-			verb := pick(d.editing == "", locales.ActionAdd(), locales.ActionSave())
-			adding := pick(d.editing == "", locales.LibraryAddingEllipsis(), locales.FieldSaving())
-			slow := waited(c, d.busy, d.since)
-			if slow {
-				verb = adding
-			}
-			if buttonRoom(c, k, buttonPrimary, verb, adding, nil, slow).Clicked() {
-				a.saveHook(d)
-			}
+				a.hookAsk = nil
+				a.sig.hookOpen.Set(false)
+				a.Sync()
+			})
+			ui.Show(func() bool { return !isPicking() }, func() {
+				slowFn := func() bool {
+					_ = a.sig.rev.Get()
+					return a.waited(d.busy, d.since)
+				}
+				ui.DynamicOn(slowFn, func(slow bool) {
+					verb := pick(d.editing == "", locales.ActionAdd(), locales.ActionSave())
+					adding := pick(d.editing == "", locales.LibraryAddingEllipsis(), locales.FieldSaving())
+					if slow {
+						verb = adding
+					}
+					buttonRoom(k, buttonPrimary, verb, adding, nil, slow).OnClick(func() {
+						a.saveHook(d)
+					})
+				})
+			})
 		})
 	})
-	if !d.open {
-		a.hookAsk = nil
-	}
 }
 
 func (a *App) hookSheetTitle(d *hookSheet) string {
@@ -445,29 +632,38 @@ func (a *App) hookSheetTitle(d *hookSheet) string {
 
 // hookForm is the sheet's fields: the name of a new hook, the service's
 // values, when the hook runs and for which downloads.
-func (a *App) hookForm(c *ui.Context, k *Tokens, d *hookSheet) {
-	formLabel := func(s string) { ui.Text(c, s).FontSize(12).FontWeight(600).TextColor(k.Muted) }
-	ui.Column(c).Gap(14).Children(func() {
+func (a *App) hookForm(k *Tokens, d *hookSheet) {
+	d.ensureSignals()
+	formLabel := func(s string) {
+		ui.Text(s).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(k.Muted))
+	}
+	ui.Column().Style(style.Gap(14)).Children(func() {
 		if d.editing == "" {
-			ui.Column(c).Gap(6).Children(func() {
+			ui.Column().Style(style.Gap(6)).Children(func() {
 				formLabel(locales.HookName())
-				field(c, k, "hook-name", &d.name, "", true)
+				in := field(k, "hook-name", d.nameSig, "", true)
+				in.OnChange(func() {
+					d.name = d.nameSig.Peek()
+					a.Sync()
+				})
 			})
 		}
 		if d.editing != "" && !d.replace {
 			p := a.hookPreset(d.kind)
 			e := a.hookEntry(d.editing)
-			ui.Row(c).Gap(10).Padding(8, 8, 8, 12).Radius(radiusControl).Background(k.Raise2).Border(1, k.Line).AlignItems(ui.Center).Children(func() {
+			ui.Row().Style(style.Gap(10), style.Padding(8, 8, 8, 12), style.Radius(radiusControl), style.Background(k.Raise2), style.BorderWidth(1), style.BorderColor(k.Line), style.Align(style.Center)).Children(func() {
 				ic, tile := hookLook(k, p.Kind, false)
-				ui.Icon(c, ic).FontSize(14).TextColor(tile)
-				metaText(c, p.Name+" · "+strings.TrimPrefix(strings.TrimPrefix(e.Origin, "https://"), "http://"), 12).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
-				if button(c, k, buttonGhost, locales.ActionReplaceEllipsis(), nil).Clicked() {
+				ui.Icon(ic).Style(style.FontSize(14), style.TextColor(tile))
+				metaText(p.Name+" · "+strings.TrimPrefix(strings.TrimPrefix(e.Origin, "https://"), "http://"), 12).Style(style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+				button(k, buttonGhost, locales.ActionReplaceEllipsis(), nil).OnClick(func() {
 					d.replace, d.preset = true, ""
-				}
+					a.Sync()
+				})
 			})
 		} else if p, ok := a.findPreset(d.preset); ok {
-			for _, f := range p.Fields {
-				ui.Column(c).Gap(6).Children(func() {
+			for _, pf := range p.Fields {
+				f := pf
+				ui.Column().Style(style.Gap(6)).Children(func() {
 					formLabel(f.Label)
 					key := "hook-" + p.ID + "-" + f.Key
 					placeholder := f.Placeholder
@@ -476,29 +672,59 @@ func (a *App) hookForm(c *ui.Context, k *Tokens, d *hookSheet) {
 					}
 					switch {
 					case len(f.Choices) > 0:
-						ui.Row(c).Children(func() { segmented(c, k, key, d.choice[f.Key], f.Choices, nil) })
+						chSig := d.choiceSigs[f.Key]
+						ui.Row().Children(func() {
+							track, _ := segmented(k, key, chSig, f.Choices, nil)
+							track.OnChange(func() {
+								*d.choice[f.Key] = chSig.Peek()
+								a.Sync()
+							})
+						})
 					case f.Multiline:
-						box := ui.Column(c).Height(92).Padding(8, 10).Radius(radiusControl).Background(k.Raise2).Border(1, k.Line2)
+						fSig := d.fieldSigs[f.Key]
+						box := ui.Column().Style(style.Height(92), style.Padding(8, 10), style.Radius(radiusControl), style.Background(k.Raise2), style.BorderWidth(1), style.BorderColor(k.Line2))
+						focused := false
 						box.Children(func() {
-							in := ui.TextAreaBase(c.Key(key), d.fields[f.Key]).Grow(1).Placeholder(placeholder).Label(f.Label).FocusRing(false).Font(MonoFont).FontSize(12)
-							if in.Focused() {
-								focusRing(box, radiusControl)
+							in := ui.TextAreaBase(fSig).Placeholder(placeholder).OnChange(func() {
+								*d.fields[f.Key] = fSig.Peek()
+								a.Sync()
+							})
+							in.Key(key).Label(f.Label).FocusRing(false).Style(style.Grow(1), style.Font(MonoFont), style.FontSize(12))
+							in.OnFocus(func(foc bool) {
+								if focused != foc {
+									focused = foc
+									box.Repaint()
+								}
+							})
+						})
+						box.DrawOver(func(pt *ui.Painter, r ui.Rect) {
+							if focused {
+								pt.FocusRing(r, radiusControl)
 							}
 						})
 					default:
-						in := field(c, k, key, d.fields[f.Key], placeholder, true)
+						fSig := d.fieldSigs[f.Key]
+						in := field(k, key, fSig, placeholder, true)
 						if f.Secret {
-							in.Password()
+							in.Password(true)
 						}
+						in.OnChange(func() {
+							*d.fields[f.Key] = fSig.Peek()
+							a.Sync()
+						})
 					}
 				})
 			}
 		}
-		ui.Column(c).Gap(8).Children(func() {
+		ui.Column().Style(style.Gap(8)).Children(func() {
 			formLabel(locales.HookRunsWhen())
-			ui.Row(c).Gap(6).Wrap().Children(func() {
-				for _, ev := range hookEvents {
-					if choiceChip(c, k, "ev-"+ev.id, ev.label(), d.events[ev.id]) {
+			ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
+				for _, evItem := range hookEvents {
+					ev := evItem
+					choiceChip(k, "ev-"+ev.id, ev.label(), func() bool {
+						_ = a.sig.rev.Get()
+						return d.events[ev.id]
+					}, func() {
 						on := !d.events[ev.id]
 						// A queued download is a hook of its own: the
 						// backend runs one entry once per download.
@@ -506,19 +732,27 @@ func (a *App) hookForm(c *ui.Context, k *Tokens, d *hookSheet) {
 							d.events = map[string]bool{}
 						}
 						d.events[ev.id] = on
-					}
+						a.Sync()
+					})
 				}
 			})
 		})
-		ui.Column(c).Gap(8).Children(func() {
+		ui.Column().Style(style.Gap(8)).Children(func() {
 			formLabel(locales.HookFor())
-			ui.Row(c).Gap(6).Wrap().Children(func() {
-				all := len(d.types) == 0
-				if choiceChip(c, k, "type-all", locales.HookAll(), all) {
+			ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
+				choiceChip(k, "type-all", locales.HookAll(), func() bool {
+					_ = a.sig.rev.Get()
+					return len(d.types) == 0
+				}, func() {
 					d.types = map[string]bool{}
-				}
-				for _, t := range hookTypes {
-					if choiceChip(c, k, "type-"+t.id, t.label(), d.types[t.id]) {
+					a.Sync()
+				})
+				for _, tItem := range hookTypes {
+					t := tItem
+					choiceChip(k, "type-"+t.id, t.label(), func() bool {
+						_ = a.sig.rev.Get()
+						return d.types[t.id]
+					}, func() {
 						if d.types[t.id] {
 							delete(d.types, t.id)
 						} else {
@@ -527,7 +761,8 @@ func (a *App) hookForm(c *ui.Context, k *Tokens, d *hookSheet) {
 						if len(d.types) == len(hookTypes) {
 							d.types = map[string]bool{}
 						}
-					}
+						a.Sync()
+					})
 				}
 			})
 		})
@@ -543,30 +778,45 @@ func (a *App) hookEntry(name string) client.HookEntry {
 	return client.HookEntry{Name: name}
 }
 
-// choiceChip is one choice of several that can be on together; it reports
-// a click.
-func choiceChip(c *ui.Context, k *Tokens, key, text string, on bool) bool {
-	b := ui.ButtonBase(c.Key(key)).Height(28).PaddingX(12).Radius(radiusFull).AlignItems(ui.Center).Label(text)
-	fg, weight := k.Fg, 500
-	switch {
-	case on:
-		// The border stays, in the fill's color: a chip's box is the same
-		// chosen or not, so the chips beside it do not move.
-		b.Background(k.Pill).Border(1, k.Pill)
-		fg, weight = k.PillInk, 600
-	case b.Hovered():
-		b.Background(k.Track).Border(1, k.Line2)
-	default:
-		b.Background(k.Raise2).Border(1, k.Line2)
-	}
-	b.Cursor(ui.CursorPointer).Children(func() {
+// choiceChip is one choice of several that can be on together.
+func choiceChip(k *Tokens, key, text string, on func() bool, onClick func()) {
+	b := ui.ButtonBase().Key(key).Label(text).Style(
+		style.Height(28), style.Padding(0, 12, 0, 12), style.Radius(radiusFull),
+		style.Align(style.Center), style.Cursor(style.CursorPointer),
+		style.BorderWidth(1),
+		style.Dynamic(func() style.Attr {
+			if on() {
+				// The border stays, in the fill's color: a chip's box is the same
+				// chosen or not, so the chips beside it do not move.
+				return style.Of(style.Background(k.Pill), style.BorderColor(k.Pill))
+			}
+			return style.Of(style.Background(k.Raise2), style.BorderColor(k.Line2), style.Hover(style.Background(k.Track)))
+		}),
+	)
+	b.OnClick(onClick)
+	b.Children(func() {
 		// The bold label keeps the chip's width either way.
-		ui.Box(c).Children(func() {
-			ui.Text(c, text).FontSize(12.5).FontWeight(600).SingleLine().Invisible()
-			ui.Text(c, text).FontSize(12.5).FontWeight(weight).TextColor(fg).SingleLine().TextAlign(ui.Center).Absolute().Top(0).Left(0).Right(0)
+		ui.Box().Children(func() {
+			ui.Text(text).Style(style.FontSize(12.5), style.FontWeight(600), style.SingleLine(true), style.Invisible(true))
+			ui.Text(text).Style(
+				style.FontSize(12.5),
+				style.FontWeight(func() style.Weight {
+					if on() {
+						return 600
+					}
+					return 500
+				}),
+				style.TextColor(func() style.Color {
+					if on() {
+						return k.PillInk
+					}
+					return k.Fg
+				}),
+				style.SingleLine(true), style.TextAlign(style.Center),
+				style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0),
+			)
 		})
 	})
-	return b.Clicked()
 }
 
 // saveHook sends the sheet: events and job types, and the service's
@@ -577,13 +827,18 @@ func (a *App) saveHook(d *hookSheet) {
 	}
 	name := d.editing
 	if name == "" {
+		if d.nameSig != nil {
+			d.name = d.nameSig.Peek()
+		}
 		name = strings.TrimSpace(d.name)
 		switch {
 		case name == "":
 			d.err = locales.HookErrNameNeeded()
+			a.Sync()
 			return
 		case a.freeHookName(name) != name:
 			d.err = locales.HookErrDuplicateName(name)
+			a.Sync()
 			return
 		}
 	}
@@ -595,6 +850,7 @@ func (a *App) saveHook(d *hookSheet) {
 	}
 	if len(w.Events) == 0 {
 		d.err = locales.HookErrPickEvent()
+		a.Sync()
 		return
 	}
 	types := []string{}
@@ -608,25 +864,35 @@ func (a *App) saveHook(d *hookSheet) {
 		p, ok := a.findPreset(d.preset)
 		if !ok {
 			d.err = locales.HookErrPickService()
+			a.Sync()
 			return
 		}
 		// The backend builds the request from the values and says what is
 		// missing.
 		w.Preset, w.Values = p.ID, map[string]string{}
 		for _, f := range p.Fields {
+			if sig := d.fieldSigs[f.Key]; sig != nil {
+				*d.fields[f.Key] = sig.Peek()
+			}
 			w.Values[f.Key] = *d.fields[f.Key]
 			if len(f.Choices) > 0 {
+				if sig := d.choiceSigs[f.Key]; sig != nil {
+					*d.choice[f.Key] = sig.Peek()
+				}
 				w.Values[f.Key] = f.Choices[*d.choice[f.Key]]
 			}
 		}
 	}
 	d.busy, d.since, d.err = true, time.Now(), ""
+	a.Sync()
 	a.Store.PutHook(name, w, func(reason string) {
 		d.busy = false
 		if reason != "" {
 			d.err = reason
+			a.Sync()
 			return
 		}
 		d.open = false
+		a.Sync()
 	})
 }

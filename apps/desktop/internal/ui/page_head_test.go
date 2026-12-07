@@ -20,6 +20,7 @@ import (
 // time from the backend, in the same columns.
 func TestAWholeRecordWithoutARunReadsItsSizeAndTime(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, run := demoApp(t)
 	s := a.Store
 	run(func() bool { return s.Loaded })
@@ -72,6 +73,7 @@ func valueUnder(t *testing.T, tt *ui.Tester, name string) string {
 // or not its tracks have arrived.
 func TestAnEndedRunsPercentIsItsTracksFigure(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, run := demoApp(t)
 	s := a.Store
 	run(func() bool { return s.Loaded })
@@ -105,6 +107,7 @@ func TestAnEndedRunsPercentIsItsTracksFigure(t *testing.T) {
 // own arrive.
 func TestTheNextAlbumShowsNoneOfTheLastOnesFigures(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, run := demoApp(t)
 	s := a.Store
 	run(func() bool { return s.Loaded })
@@ -120,6 +123,7 @@ func TestTheNextAlbumShowsNoneOfTheLastOnesFigures(t *testing.T) {
 // falling back to the partial count, and updates once SearchReady arrives.
 func TestUnknownTrackCountShowsDashUntilSearchReady(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.PageMotion = false
 	s := a.Store
@@ -165,6 +169,7 @@ func TestUnknownTrackCountShowsDashUntilSearchReady(t *testing.T) {
 		ID: h.ID, Title: h.Name, ArtistName: h.ArtistName, ReleaseDate: "2026-04-08", Genre: "Anime",
 		TrackCount: 48, DiscCount: 1, Tracks: tracks,
 	}
+	a.Sync()
 	tt.Frame()
 	if got := valueUnder(t, tt, "TRACKS"); got != "1 / 48" {
 		t.Fatalf("partial album TRACKS after SearchReady = %q, want 1 / 48", got)
@@ -178,6 +183,7 @@ func TestUnknownTrackCountShowsDashUntilSearchReady(t *testing.T) {
 		Name: "Oshi No Ko Vol.3", ArtistName: "Takuro Iga", TrackCount: 1,
 	})
 	s.Search.Album.Status = store.SearchLoading
+	a.Sync()
 	tt.Frame()
 	for _, txt := range tt.Texts() {
 		if txt == "1" {
@@ -193,6 +199,7 @@ func TestUnknownTrackCountShowsDashUntilSearchReady(t *testing.T) {
 // Also verifies WithheldCount is not subtracted twice from len(Album.Tracks).
 func TestPartialAlbumReevaluatesAutoBoundJobAndWithheldTracksOnSearchReady(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, run := demoApp(t)
 	s := a.Store
 	run(func() bool { return s.Loaded })
@@ -231,6 +238,7 @@ func TestPartialAlbumReevaluatesAutoBoundJobAndWithheldTracksOnSearchReady(t *te
 	a.OpenJob(oneJob.ID)
 	run(func() bool { return s.Search.Album.Status == store.SearchReady })
 	s.Search.Album.Hit.Resource = &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: "920005", State: domain.RecordComplete, TracksDone: 1, TracksWanted: 1, WantedAll: false}
+	a.Sync()
 	tt.Frame()
 	if s.Detail() == nil || s.Detail().ID != oneJob.ID {
 		t.Errorf("OpenJob did not keep explicit job view open")
@@ -253,6 +261,7 @@ func TestPartialAlbumReevaluatesAutoBoundJobAndWithheldTracksOnSearchReady(t *te
 		Title: demoAlbum.Name, ArtistName: demoAlbum.ArtistName, TotalItems: 9,
 	}
 	s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{wholeJob}})
+	a.Sync()
 	tt.Frame()
 	if s.Detail() == nil || s.Detail().ID != wholeJob.ID {
 		t.Fatalf("album page did not follow started whole-album job: %v", s.Detail())
@@ -261,6 +270,7 @@ func TestPartialAlbumReevaluatesAutoBoundJobAndWithheldTracksOnSearchReady(t *te
 	wholeJob.CompletedItems, wholeJob.FailedItems = 1, 8
 	s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{wholeJob}})
 	s.Search.Album.Hit.Resource = &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: demoAlbum.ID, State: domain.RecordPartial, TracksDone: 1, TracksWanted: 9, WantedAll: true}
+	a.Sync()
 	tt.Frame()
 	if s.Detail() == nil || s.Detail().ID != wholeJob.ID {
 		t.Errorf("failed whole-album download lost its detail view: %v", s.Detail())
@@ -285,6 +295,7 @@ func TestPartialAlbumReevaluatesAutoBoundJobAndWithheldTracksOnSearchReady(t *te
 	}
 	s.Search.Album.Status = store.SearchReady
 	s.Search.Album.Album = client.Album{ID: h2.ID, Title: h2.Name, TrackCount: 48, DiscCount: 1, Tracks: avail}
+	a.Sync()
 	tt.Frame()
 	if got := valueUnder(t, tt, "TRACKS"); got != "46 / 48" {
 		t.Errorf("TRACKS with 2 withheld of 50 (48 available, 46 done) = %q, want 46 / 48", got)
@@ -301,6 +312,7 @@ func TestPartialAlbumReevaluatesAutoBoundJobAndWithheldTracksOnSearchReady(t *te
 // while only newly resolved fields fade in.
 func TestSearchReadyDoesNotFlickerExistingJobTracks(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	cases := []struct {
 		name      string
 		jobStatus domain.JobStatus
@@ -402,6 +414,7 @@ func TestSearchReadyDoesNotFlickerExistingJobTracks(t *testing.T) {
 				AudioTraits: []string{"lossless"}, ContentRating: "explicit", TrackCount: total, DiscCount: 1,
 				Tracks: tc.tracks,
 			}
+			a.Sync()
 			// Sample at 60ms (middle of a swapOut/swapIn fade): existing track row and
 			// unchanged hero elements must stay completely steady (0 changed pixels).
 			tt.Frame()
@@ -456,4 +469,147 @@ func regionDiffPixels(a, b *image.RGBA, r ui.Rect) int {
 		}
 	}
 	return diffs
+}
+
+// Reopening a complete album whose latest run ("Download the rest") only covers
+// a clean subset of tracks must still request persisted file metadata and display
+// earlier tracks' ALAC damage warnings in both the header and track rows, while
+// distinguishing patched-only repairs from confirmed escape-frame sample loss.
+func TestReopenedAlbumAfterFollowUpRunKeepsEarlierTrackALACDamage(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.PageMotion = false
+	a.Screen = ScreenAlbum
+	s := a.Store
+
+	h := client.SearchHit{
+		Type: "album", ID: "alb-followup", Name: "Split Album", ArtistName: "Tester",
+		URL: "https://music.apple.com/us/album/split-album/alb-followup", TrackCount: 2,
+		Resource: &domain.ResourceMark{
+			Kind: domain.ResourceAlbum, ID: "alb-followup", State: domain.RecordComplete,
+			TracksDone: 2, TracksWanted: 2, WantedAll: true,
+		},
+	}
+	followUpJob := domain.Job{
+		ID: "j-rest", Type: "album", Status: domain.JobCompleted,
+		Input: h.URL, ResourceKind: domain.ResourceAlbum, ResourceID: h.ID,
+		Title: h.Name, ArtistName: h.ArtistName, TotalItems: 1, CompletedItems: 1,
+		Storefront: "us",
+	}
+	s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{followUpJob}})
+	s.Job("j-rest").Items = []domain.JobItem{{
+		ID: "item-2", JobID: "j-rest", Index: 2, Title: "Track Two", AdamID: "song-2",
+		Status: domain.ItemCompleted, DurationMS: 180_000, Codec: "alac", BitDepth: 24, SampleRate: 48000, FileSize: 30_000_000,
+	}}
+	a.OpenAlbum(h)
+	s.Search.Album.Status = store.SearchReady
+	s.Search.Album.Album = client.Album{
+		ID: h.ID, Title: h.Name, ArtistName: h.ArtistName, ReleaseDate: "2026-01-01",
+		TrackCount: 2, DiscCount: 1,
+		Tracks: []client.AlbumTrack{
+			{ID: "song-1", DiscNumber: 1, TrackNumber: 1, Name: "Track One", DurationMS: 200_000, State: domain.AudioDone},
+			{ID: "song-2", DiscNumber: 1, TrackNumber: 2, Name: "Track Two", DurationMS: 180_000, State: domain.AudioDone},
+		},
+	}
+
+	if !a.pageNeedsRun(&s.Search.Album, s.Detail()) {
+		t.Fatal("pageNeedsRun returned false when a follow-up completed run exists; earlier tracks' persisted ALAC warnings would be skipped")
+	}
+
+	// Simulate WatchRun delivering persisted file damage for track 1 (outside j-rest).
+	s.Search.Album.Run = store.PageRun{
+		Key: "album:alb-followup:2", OK: true,
+		ALACDamage: map[string]client.RecordFileDamage{
+			"song-1": {
+				SampleRate: 48000,
+				Damage: &domain.ALACDamage{
+					PatchedPackets:      2,
+					DamagedEscapeFrames: 2,
+					FrameIndices:        []int{1832, 1859},
+					SamplesPerFrame:     4096,
+				},
+			},
+		},
+	}
+
+	tt := stillTester(a.View, 1280, 800)
+	tt.Frame()
+	if !tt.HasText("ALAC source damage") {
+		t.Errorf("album header missing ALAC source damage badge: %q", tt.Texts())
+	}
+	if !tt.HasText("Source damaged") {
+		t.Errorf("track 1 missing Source damaged state: %q", tt.Texts())
+	}
+	// Detail note stays in tooltip (no extra row under the track).
+	note := formatALACDamageNote(s.Search.Album.Run.ALACDamage["song-1"].Damage, 48000)
+	if !strings.Contains(note, "2:36.3") || !strings.Contains(note, "not lossless") {
+		t.Errorf("escape-frame tooltip note = %q, want timestamp and not lossless", note)
+	}
+	for _, txt := range tt.Texts() {
+		if strings.Contains(txt, "2:36.3") {
+			t.Errorf("track row rendered an extra inline note line %q; detail belongs in tooltip only", txt)
+		}
+	}
+
+	// A follow-up "Lyrics again" or clean "Add quality" run that completes items
+	// for song-1 without replacing the damaged ALAC file must keep the persisted
+	// warning visible in both the album header and track 1's row.
+	for _, tc := range []struct {
+		name  string
+		jobID string
+		item  domain.JobItem
+	}{
+		{
+			name:  "lyrics-only follow-up run",
+			jobID: "j-lyrics",
+			item: domain.JobItem{
+				ID: "item-lyr-1", JobID: "j-lyrics", Index: 1, Title: "Track One", AdamID: "song-1",
+				Status: domain.ItemCompleted, DurationMS: 200_000,
+			},
+		},
+		{
+			name:  "clean extra-quality follow-up run",
+			jobID: "j-atmos",
+			item: domain.JobItem{
+				ID: "item-atm-1", JobID: "j-atmos", Index: 1, Title: "Track One", AdamID: "song-1",
+				Status: domain.ItemCompleted, DurationMS: 200_000, Codec: "atmos", SampleRate: 48000, FileSize: 18_000_000,
+			},
+		},
+	} {
+		extraJob := domain.Job{
+			ID: tc.jobID, Type: "album", Status: domain.JobCompleted,
+			Input: h.URL, ResourceKind: domain.ResourceAlbum, ResourceID: h.ID,
+			Title: h.Name, ArtistName: h.ArtistName, TotalItems: 1, CompletedItems: 1,
+			Storefront: "us",
+		}
+		s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{extraJob}})
+		s.Job(tc.jobID).Items = []domain.JobItem{tc.item}
+		s.OpenDetail(tc.jobID)
+		a.Sync()
+		tt.Frame()
+		if !tt.HasText("ALAC source damage") {
+			t.Errorf("%s hid album header ALAC source damage badge: %q", tc.name, tt.Texts())
+		}
+		if !tt.HasText("Source damaged") {
+			t.Errorf("%s hid track 1 Source damaged state: %q", tc.name, tt.Texts())
+		}
+	}
+
+	// Patched-only (unconfirmed escape-frame damage) must render terminator-repair
+	// copy instead of claiming lost audio / not lossless.
+	s.Search.Album.Run.ALACDamage["song-1"] = client.RecordFileDamage{
+		SampleRate: 48000,
+		Damage:     &domain.ALACDamage{PatchedPackets: 2},
+	}
+	a.Sync()
+	tt.Frame()
+	if !tt.HasText("ALAC patched") {
+		t.Errorf("patched-only album missing ALAC patched badge/state: %q", tt.Texts())
+	}
+	for _, txt := range tt.Texts() {
+		if strings.Contains(txt, "Source damaged") || strings.Contains(txt, "not lossless") {
+			t.Errorf("patched-only album falsely reported confirmed source loss: %q", txt)
+		}
+	}
 }

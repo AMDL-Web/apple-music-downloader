@@ -1,6 +1,7 @@
 package ui
 
 import (
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/locales"
@@ -24,79 +25,105 @@ type queueClearAsk struct {
 
 // clearMenuButton renders the Queue toolbar's Clear popover menu button when
 // there is at least one queued, running, or historical entry to clear.
-func (a *App) clearMenuButton(c *ui.Context, k *Tokens, compact bool) {
-	counts := a.Store.QueueClearCounts()
-	queuedTotal := counts.Queued + counts.Pending
-	hasQueue := queuedTotal > 0 || counts.Running > 0
-	hasHistory := counts.Done > 0 || counts.Failed > 0 || counts.History > 0
-	if !hasQueue && !hasHistory {
-		return
-	}
-	menu := func(m *ui.Menu) {
-		if counts.Done > 0 {
-			if m.Item(locales.QueueClearCompletedItem(counts.Done)).Chosen() {
-				a.askClear(queueClearAsk{kind: clearKindCompleted, count: counts.Done})
+func (a *App) clearMenuButton(k *Tokens, compact func() bool) {
+	ui.Show(func() bool {
+		_ = a.sig.rev.Get()
+		counts := a.Store.QueueClearCounts()
+		queuedTotal := counts.Queued + counts.Pending
+		hasQueue := queuedTotal > 0 || counts.Running > 0
+		hasHistory := counts.Done > 0 || counts.Failed > 0 || counts.History > 0
+		return hasQueue || hasHistory
+	}, func() {
+		menu := func(m *ui.Menu) {
+			counts := a.Store.QueueClearCounts()
+			queuedTotal := counts.Queued + counts.Pending
+			hasQueue := queuedTotal > 0 || counts.Running > 0
+			if counts.Done > 0 {
+				done := counts.Done
+				m.Item(locales.QueueClearCompletedItem(done)).OnClick(func() {
+					a.askClear(queueClearAsk{kind: clearKindCompleted, count: done})
+				})
+			}
+			if counts.Failed > 0 {
+				failed := counts.Failed
+				m.Item(locales.QueueClearFailedItem(failed)).OnClick(func() {
+					a.askClear(queueClearAsk{kind: clearKindFailed, count: failed})
+				})
+			}
+			if queuedTotal > 0 {
+				running := counts.Running
+				m.Item(locales.QueueClearQueueItem(queuedTotal)).OnClick(func() {
+					a.askClear(queueClearAsk{kind: clearKindQueue, count: queuedTotal, running: running})
+				})
+			} else if counts.Running > 0 {
+				running := counts.Running
+				m.Item(locales.QueueStopRunningItem(running)).OnClick(func() {
+					a.askClear(queueClearAsk{kind: clearKindQueue, count: running, running: running, includeRunning: true})
+				})
+			}
+			if counts.History > 0 {
+				if counts.Done > 0 || counts.Failed > 0 || hasQueue {
+					m.Separator()
+				}
+				hist := counts.History
+				m.Item(locales.QueueClearAllHistoryItem(hist)).OnClick(func() {
+					a.askClear(queueClearAsk{kind: clearKindAll, count: hist})
+				})
 			}
 		}
-		if counts.Failed > 0 {
-			if m.Item(locales.QueueClearFailedItem(counts.Failed)).Chosen() {
-				a.askClear(queueClearAsk{kind: clearKindFailed, count: counts.Failed})
-			}
-		}
-		if queuedTotal > 0 {
-			if m.Item(locales.QueueClearQueueItem(queuedTotal)).Chosen() {
-				a.askClear(queueClearAsk{kind: clearKindQueue, count: queuedTotal, running: counts.Running})
-			}
-		} else if counts.Running > 0 {
-			if m.Item(locales.QueueStopRunningItem(counts.Running)).Chosen() {
-				a.askClear(queueClearAsk{kind: clearKindQueue, count: counts.Running, running: counts.Running, includeRunning: true})
-			}
-		}
-		if counts.History > 0 {
-			if counts.Done > 0 || counts.Failed > 0 || hasQueue {
-				m.Separator()
-			}
-			if m.Item(locales.QueueClearAllHistoryItem(counts.History)).Chosen() {
-				a.askClear(queueClearAsk{kind: clearKindAll, count: counts.History})
-			}
-		}
-	}
-	b := ui.ButtonBase(c.Key("queue-clear")).Height(30).PaddingX(10).Gap(5).Radius(radiusControl).
-		AlignItems(ui.Center).Justify(ui.Center).Background(k.Raise).Border(1, k.Line2).
-		Label(locales.ActionClear())
-	if b.Hovered() {
-		b.Opacity(0.92)
-	}
-	b.PopoverMenuButton(menu)
-	b.Cursor(ui.CursorPointer).Children(func() {
-		ui.Icon(c, icTrash).FontSize(13).TextColor(k.Muted)
-		if !compact {
-			ui.Text(c, locales.ActionClear()).FontSize(12.5).FontWeight(500).TextColor(k.Fg).SingleLine()
-		}
-		ui.Icon(c, icChevron).FontSize(11).TextColor(k.Muted)
+		b := ui.ButtonBase().Key("queue-clear").Style(
+			s.Height(30), s.Padding(0, 10, 0, 10), s.Gap(5), s.Radius(radiusControl),
+			s.Align(s.Center), s.Justify(s.Center),
+			s.Background(k.Raise), s.BorderWidth(1), s.BorderColor(k.Line2),
+			s.Hover(s.Opacity(0.92)), s.Cursor(s.CursorPointer),
+		).Label(locales.ActionClear())
+		b.PopoverMenuButton(menu)
+		b.Children(func() {
+			ui.Icon(icTrash).Style(s.FontSize(13), s.TextColor(k.Muted))
+			ui.Show(func() bool { return !compact() }, func() {
+				ui.Text(locales.ActionClear()).Style(s.FontSize(12.5), s.FontWeight(500), s.TextColor(k.Fg), s.SingleLine(true))
+			})
+			ui.Icon(icChevron).Style(s.FontSize(11), s.TextColor(k.Muted))
+		})
 	})
 }
 
 func (a *App) askClear(ask queueClearAsk) {
 	a.clearAsk = &ask
 	a.clearOpen = true
+	a.Sync()
 }
 
 // clearDialog confirms a bulk queue or history clear action; files on disk
 // are never deleted.
-func (a *App) clearDialog(c *ui.Context, k *Tokens) {
-	ask := a.clearAsk
-	if ask == nil {
-		return
-	}
-	ui.DialogBase(c.Key("clear-queue-history"), &a.clearOpen, func(back, panel ui.Element) {
-		back.Background(ui.RGBA(0, 0, 0, 0.45))
-		panel.Width(440).Padding(padCard).Gap(12).Radius(radiusCard).Background(k.Raise).Border(1, k.Line2).Shadow(0, 18, 48, 0, ui.RGBA(0, 0, 0, 0.4))
+func (a *App) clearDialog(k *Tokens) {
+	a.ensureSignals()
+	ui.Watch(a.sig.clearOpen.Get, func(open, _ bool) {
+		if !open {
+			a.clearOpen = false
+			a.clearAsk = nil
+		}
+	})
+	ui.DialogBase(a.sig.clearOpen, func(back, panel ui.Element) {
+		ask := a.clearAsk
+		if ask == nil {
+			return
+		}
+		includeSig := ui.NewSignal(ask.includeRunning)
+		ui.Watch(includeSig.Get, func(v, _ bool) { ask.includeRunning = v })
+
+		back.Style(s.Background(s.RGBA(0, 0, 0, 0.45)))
+		panel.Key("clear-queue-history").Style(
+			s.Width(440), s.Padding(padCard), s.Gap(12), s.Radius(radiusCard),
+			s.Background(k.Raise), s.BorderWidth(1), s.BorderColor(k.Line2),
+			s.Shadow(s.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: s.RGBA(0, 0, 0, 0.4)}),
+		)
 
 		var title, body, confirmLabel string
+		counts := a.Store.QueueClearCounts()
 		switch ask.kind {
 		case clearKindQueue:
-			if ask.count == ask.running && ask.includeRunning && a.Store.QueueClearCounts().Queued+a.Store.QueueClearCounts().Pending == 0 {
+			if ask.count == ask.running && ask.includeRunning && counts.Queued+counts.Pending == 0 {
 				title = locales.QueueStopRunningTitle(ask.running)
 				confirmLabel = locales.QueueClearConfirmStop()
 			} else {
@@ -118,26 +145,26 @@ func (a *App) clearDialog(c *ui.Context, k *Tokens) {
 			confirmLabel = locales.QueueClearConfirmCount(ask.count)
 		}
 
-		ui.Text(c, title).FontSize(15).FontWeight(650).MaxLines(2).Ellipsis("…")
-		ui.Text(c, body).FontSize(12.5).TextColor(k.Muted).LineHeight(1.5)
+		ui.Text(title).Style(s.FontSize(15), s.FontWeight(650), s.MaxLines(2), s.Ellipsis("…"))
+		ui.Text(body).Style(s.FontSize(12.5), s.TextColor(k.Muted), s.LineHeight(1.5))
 
-		if ask.kind == clearKindQueue && ask.running > 0 && a.Store.QueueClearCounts().Queued+a.Store.QueueClearCounts().Pending > 0 {
-			ui.Row(c).Padding(8, 10).Gap(10).Radius(radiusControl).Background(k.Wash).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, locales.QueueClearIncludeRunning(ask.running)).FontSize(12.5).TextColor(k.Fg).Grow(1)
-				toggle(c, k, "clear-include-running", &ask.includeRunning, locales.QueueClearIncludeRunning(ask.running))
+		if ask.kind == clearKindQueue && ask.running > 0 && counts.Queued+counts.Pending > 0 {
+			ui.Row().Style(s.Padding(8, 10), s.Gap(10), s.Radius(radiusControl), s.Background(k.Wash), s.Align(s.Center)).Children(func() {
+				ui.Text(locales.QueueClearIncludeRunning(ask.running)).Style(s.FontSize(12.5), s.TextColor(k.Fg), s.Grow(1))
+				toggle(k, "clear-include-running", includeSig, locales.QueueClearIncludeRunning(ask.running))
 			})
 		}
 
-		ui.Row(c).Gap(8).Justify(ui.End).Padding(6, 0, 0, 0).Children(func() {
-			if button(c, k, buttonPlain, locales.ActionCancel(), nil).Clicked() {
+		ui.Row().Style(s.Gap(8), s.Justify(s.End), s.Padding(6, 0, 0, 0)).Children(func() {
+			button(k, buttonPlain, locales.ActionCancel(), nil).OnClick(func() {
 				a.clearOpen = false
-			}
-			ok := button(c, k, buttonPrimary, confirmLabel, nil)
-			ok.Background(k.Bad)
-			if ok.Clicked() {
+				a.clearAsk = nil
+				a.Sync()
+			})
+			button(k, buttonPrimary, confirmLabel, nil).Style(s.Background(k.Bad)).OnClick(func() {
 				switch ask.kind {
 				case clearKindQueue:
-					a.Store.ClearQueue(ask.includeRunning)
+					a.Store.ClearQueue(includeSig.Peek())
 				case clearKindCompleted:
 					a.Store.ClearHistory("completed")
 				case clearKindFailed:
@@ -146,10 +173,9 @@ func (a *App) clearDialog(c *ui.Context, k *Tokens) {
 					a.Store.ClearHistory("all")
 				}
 				a.clearOpen = false
-			}
+				a.clearAsk = nil
+				a.Sync()
+			})
 		})
 	})
-	if !a.clearOpen {
-		a.clearAsk = nil
-	}
 }

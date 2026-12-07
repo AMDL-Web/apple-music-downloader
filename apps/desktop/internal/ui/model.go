@@ -86,6 +86,8 @@ type Actions interface {
 // App is the main window's view and the state of its screens. Use it on the
 // UI thread.
 type App struct {
+	sig appSignals
+
 	Store *store.Store
 	Art   *artwork.Cache
 	// Motion plays motion covers; nil shows the stills only.
@@ -170,9 +172,9 @@ type App struct {
 	scrollSeen map[string]float32
 	scrolledAt time.Time
 
-	albumList       ui.ListState
+	albumList       *ui.ScrollState
 	albumListKey    string
-	activityList    ui.ListState
+	activityList    *ui.ScrollState
 	activityListKey string
 	lib             libraryForm
 
@@ -180,7 +182,7 @@ type App struct {
 	artistConfirm     artistDownloadConfirm
 	// field is home's field, and fieldTxt its text, which follows the
 	// store's Omni.Text.
-	field    ui.Handle
+	field    *ui.TextAreaElement
 	fieldTxt string
 	// fieldDrawn is the height the field was dragged to, in DIPs, which it
 	// keeps whatever its text until it empties; 0 while it fits its text.
@@ -207,10 +209,10 @@ type App struct {
 	// on the search field. tabsTrack/activeTab and artistBack connect the
 	// top bar into the same vertical flow; tabsKeyed/backKeyed show their
 	// focus ring when entered via Up even if focus arrived after a click.
-	gridFocus          ui.Handle
-	tabsTrack          ui.Handle
-	activeTab          ui.Handle
-	artistBack         ui.Handle
+	gridFocus          ui.Element
+	tabsTrack          ui.Element
+	activeTab          ui.Element
+	artistBack         ui.Element
 	focusGrid          bool
 	focusTabs          bool
 	focusArtistBack    bool
@@ -226,10 +228,8 @@ type App struct {
 	// the next frame to note (tabChange).
 	groupsAt time.Time
 	// groupsShown is the tab the search's last build asked for, and
-	// groupsLast the one the frame before showed, which the frame at
-	// groupsFrame shows (searchBody).
+	// groupsLast the one before it (searchBody).
 	groupsShown, groupsLast string
-	groupsFrame             time.Time
 	groupsMoved             bool
 	// groupsMoreAt is when each group shown alone began to read its next
 	// page (groupMore).
@@ -281,7 +281,11 @@ type App struct {
 }
 
 // tokens returns the colors of the current appearance.
-func (a *App) tokens(c *ui.Context) *Tokens {
+func (a *App) tokens() *Tokens {
+	return a.tokensFor(a.uiCtx())
+}
+
+func (a *App) tokensFor(c *ui.Context) *Tokens {
 	dark := c.Theme().Dark
 	switch {
 	case a.Theme == "light":
@@ -322,6 +326,7 @@ func (a *App) Go(s Screen) {
 		// there, the page scrolls freely.
 		a.showSection("connection")
 	}
+	a.Sync()
 }
 
 // push shows s, which Back leaves for the screen shown now. Setup is left
@@ -334,6 +339,7 @@ func (a *App) push(s Screen) {
 		a.trail = append(a.trail, a.Screen)
 	}
 	a.Screen = s
+	a.Sync()
 }
 
 // backTo is the screen Back returns to: the one the album screen was opened
@@ -377,6 +383,7 @@ func (a *App) Back() {
 		a.requestFieldFocus()
 	}
 	a.Screen = to
+	a.Sync()
 }
 
 // FocusField shows home and puts the keyboard in its field.

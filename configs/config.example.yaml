@@ -332,6 +332,23 @@ download:
   save_artist_cover: true
   # bool: true saves standalone playlist cover files for playlist downloads; false skips them.
   save_playlist_cover: true
+  # list enum: square, tall, each at most once. Saves Apple Music animated cover loops
+  # (attributes.editorialVideo) as native .mp4 files in the album folder (for album and single-song
+  # library downloads) or playlist folder (for Apple curated playlists): square writes cover.mp4 (1:1),
+  # tall writes cover_tall.mp4 (3:4). Each file is typically 5-60 MiB depending on quality, so this
+  # defaults to off. Independent of catalog.motion_artwork_enabled: enabling this still looks up
+  # editorialVideo during downloads even when UI animated-cover lookups are turned off. A covers reset
+  # rewrites existing motion cover files when enabled. Empty list: disabled. Default: [].
+  motion_cover_files: []
+  # enum: hevc, h264, balanced. Picks which rendition of the animated cover HLS master playlist is
+  # saved to disk when motion_cover_files is non-empty:
+  # - hevc: highest-resolution HEVC rendition (up to 2160x2160 square / 2048x2732 tall, 10-bit SDR),
+  #     falling back to the highest H.264 rendition when Apple offers no HEVC stream.
+  # - h264: highest-resolution H.264 rendition (up to 1080x1080 square / 1080x1440 tall) for broad
+  #     player compatibility.
+  # - balanced: mid-resolution H.264 rendition (~768p square / ~664x886 tall, typically ~5-6 MiB).
+  # Default: hevc.
+  motion_cover_quality: "hevc"
   # Lyrics are fetched only when embed_lyrics is true or lyrics_files is not empty. The wrapper
   # serves them from its own account's storefront as Apple's word-timed TTML, with the translation
   # in catalog.language when Apple has one.
@@ -366,9 +383,11 @@ download:
   # Apple Music serves 16- and 24-bit ALAC, so 16 to 23 keeps 16-bit streams only.
   alac_max_bit_depth: 24
   # bool: true verifies output MP4 integrity in pure Go (top-level layout, sample
-  # bounds inside mdat, ALAC entropy/END with inline terminator repair, AC-3 / E-AC-3
-  # ETSI TS 102 366 CRC-16, and AAC raw_data_block syntactic headers); false skips
-  # both the check and the repair, so a damaged file is saved and its slot recorded
+  # bounds inside mdat, ALAC entropy/END with strict escape-frame zero-padding
+  # check and inline terminator repair — persisting a source-damage warning when
+  # Apple's encoder overwrote escape-frame tail samples — AC-3 / E-AC-3 ETSI TS
+  # 102 366 CRC-16, and AAC raw_data_block syntactic headers); false skips both
+  # the check and the repair, so a damaged file is saved and its slot recorded
   # as downloaded.
   check_integrity: true
   # string IP: optional IPv4 or IPv6 edge address used instead of DNS when dialing Apple's media CDN

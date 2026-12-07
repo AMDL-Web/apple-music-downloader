@@ -307,6 +307,7 @@ var NotExposed = map[string]string{
 	"getAccountToken":   "accounts already says where each token comes from; this serves the console before any account is listed",
 	"clearAccountToken": "pairs with setAccountToken, which is console-only",
 	"testNetworkConfig": "interactive settings probe that may carry proxy credentials, belonging in the UI rather than shell history or a model's context",
+	"probeStorage":      "interactive settings disk-speed probe that writes temporary benchmark files, belonging in the UI rather than a read-only CLI/MCP status check",
 }
 
 // Find returns the capability with a command or tool name.

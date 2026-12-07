@@ -67,6 +67,11 @@ func (d *Downloader) saveStandaloneCovers(ctx context.Context, song applemusic.S
 			saveErrors = append(saveErrors, err)
 		}
 	}
+	if len(d.cfg.Download.MotionCoverFiles) > 0 && song.AlbumID != "" {
+		if err := d.saveAlbumMotionCovers(ctx, storefront, song.AlbumID, albumDir, false); err != nil {
+			saveErrors = append(saveErrors, err)
+		}
+	}
 	return errors.Join(saveErrors...)
 }
 

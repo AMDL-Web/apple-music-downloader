@@ -36,7 +36,7 @@ func (w *panelWindow) height(open float32) float32 {
 func (w *panelWindow) resize() {
 	if h := int(w.height(460) + 0.999); h != w.shown {
 		w.shown = h
-		w.tt.SetSize(PanelWidth, h)
+		w.tt.Resize(PanelWidth, float32(h))
 	}
 }
 
@@ -90,6 +90,7 @@ func settledPanelHeight(t *testing.T, seed func(*store.Store, time.Time), now ti
 // panel asks for itself is ten seconds away (store.ServerEvery).
 func TestPanelFitsItsContentAsTheStoreChanges(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	now := time.Now()
 	busy := settledPanelHeight(t, panelBusy, now)
 	idle := settledPanelHeight(t, panelIdle, now)
@@ -119,7 +120,8 @@ func TestPanelFitsItsContentAsTheStoreChanges(t *testing.T) {
 				t.Fatalf("opened at %v, want %v", got, tc.open)
 			}
 			tc.to(a.Store, now)
-			// App.post's Invalidate, and the frames that one asks for
+			a.Sync()
+			// App.post's Sync, and the frames that one asks for
 			// at once: no timer runs.
 			w.tt.Frame()
 			if got := w.height(460); got != tc.want {
@@ -127,7 +129,7 @@ func TestPanelFitsItsContentAsTheStoreChanges(t *testing.T) {
 			}
 			// Settled, the panel asks for no more frames or fitting.
 			w.resize()
-			if w.tt.FramePending() {
+			if w.tt.FrameRequested() {
 				t.Error("the settled panel still asks for frames")
 			}
 			fits := len(w.fits)
@@ -141,6 +143,7 @@ func TestPanelFitsItsContentAsTheStoreChanges(t *testing.T) {
 
 func TestPanelPasteLinkPastesClipboardAndShowsWindowAfterStateChange(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	const (
 		link1 = "https://music.apple.com/us/album/igor/1463409338"
 		link2 = "https://music.apple.com/us/song/earfquake/1463409339"

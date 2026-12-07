@@ -7,10 +7,12 @@ import (
 	"slices"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
+	"amdl/internal/domain"
 )
 
 // queueRow is a job row's height in the queue. Up next places its rows by
@@ -20,7 +22,7 @@ const queueRow = 65
 
 // queueSlide moves the rows of Up next as the codec list's do, but leaves
 // their colors to change at once on hover, as the queue's other rows do.
-var queueSlide = ui.ElementTransition{Position: true, Animation: &orderMotion}
+var queueSlide = ui.Animate(&ui.Transition{Position: true, Animation: orderMotion})
 
 // queueHint tells assistive technology how the keyboard moves a queued job.
 func queueHint() string {
@@ -34,21 +36,21 @@ func queueHint() string {
 type jobDrag string
 
 // queueDrag is a queued job dragged through Up next: which, the queued
-// jobs' order as it goes, and where the pointer took its row. seen is set
-// while the dragged row still reports its drag in the frame; rows is the
-// frame's box of rows. landed is the job let go last, whose row slides
-// from where its copy was (land) to its place.
+// jobs' order as it goes, and where the pointer took its row. rows is the
+// box of rows. landed is the job let go last, whose row slides from where
+// its copy was (land) to its place.
 type queueDrag struct {
 	item         string
 	order        []string
 	press        string
 	grabX, grabY float32
-	seen         bool
-	rows         ui.Handle
+	rows         ui.Element
 	running      int
 	landed       string
-	land         ui.Pose
+	land         style.Transform
 	landAt       time.Time
+	lastAt       ui.Point
+	dropped      bool
 }
 
 // placeJob puts item among the queued jobs, below running rows that do not
@@ -59,16 +61,21 @@ func placeJob(order []string, item string, y float32, running int) []string {
 	return slices.Insert(rest, max(0, min(at, len(rest))), item)
 }
 
-// upNext is the jobs that run and those that wait, in the order they will
-// run: the running ones first, which stay put, then the queued, which drag
-// to another place, or move with Option-Up and Option-Down.
-func (a *App) upNext(c *ui.Context, k *Tokens, running, queued []*store.Job, compact bool) {
-	d := &a.qd
-	order := make([]string, len(queued))
-	byID := map[string]*store.Job{}
+func (a *App) upNextJobs() (running []*store.Job, order []string, byID map[string]*store.Job) {
+	s := a.Store
+	for _, j := range s.Jobs {
+		if j.Status == domain.JobRunning {
+			running = append(running, j)
+		}
+	}
+	queued := s.Queued()
+	order = make([]string, len(queued))
+	byID = make(map[string]*store.Job, len(queued))
 	for i, j := range queued {
 		order[i], byID[j.ID] = j.ID, j
 	}
+	d := &a.qd
+	d.running = len(running)
 	if d.item != "" {
 		// The queue as it changes underneath: a job that started leaves,
 		// one that was added comes last.
@@ -84,125 +91,300 @@ func (a *App) upNext(c *ui.Context, k *Tokens, running, queued []*store.Job, com
 			d.item = ""
 		}
 	}
-	ui.Column(c.Key("up-next")).Children(func() {
-		ui.Row(c).Padding(14, 18, 6, 18).Gap(8).AlignItems(ui.Center).Children(func() {
-			switch {
-			case len(running) > 0 && len(order) > 0:
-				ui.Text(c, locales.QueueOrderActive()).FontSize(12).FontWeight(650).TextColor(k.Muted)
-				metaText(c, locales.QueueOrderRunningQueued(len(running), len(order)), 11).TextColor(k.Faint)
-			case len(running) > 0:
-				ui.Text(c, locales.QueueOrderDownloading()).FontSize(12).FontWeight(650).TextColor(k.Muted)
-				if len(running) > 1 {
-					mono(c, fmt.Sprint(len(running)), 11).TextColor(k.Faint)
+	return running, order, byID
+}
+
+// upNext is the jobs that run and those that wait, in the order they will
+// run: the running ones first, which stay put, then the queued, which drag
+// to another place, or move with Option-Up and Option-Down.
+func (a *App) upNext(k *Tokens, compact func() bool) {
+	d := &a.qd
+	ui.Column().Key("up-next").Children(func() {
+		ui.Row().Style(style.Padding(14, 18, 6, 18), style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.DynamicOn(func() [2]int {
+				_ = a.sig.rev.Get()
+				running, order, _ := a.upNextJobs()
+				return [2]int{len(running), len(order)}
+			}, func(counts [2]int) {
+				nRun, nOrd := counts[0], counts[1]
+				switch {
+				case nRun > 0 && nOrd > 0:
+					ui.Text(locales.QueueOrderActive()).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(k.Muted))
+					metaText(locales.QueueOrderRunningQueued(nRun, nOrd), 11).Style(style.TextColor(k.Faint))
+				case nRun > 0:
+					ui.Text(locales.QueueOrderDownloading()).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(k.Muted))
+					if nRun > 1 {
+						mono(fmt.Sprint(nRun), 11).Style(style.TextColor(k.Faint))
+					}
+				default:
+					ui.Text(locales.QueueOrderUpNext()).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(k.Muted))
+					if nOrd > 0 {
+						mono(fmt.Sprint(nOrd), 11).Style(style.TextColor(k.Faint))
+					}
 				}
-			default:
-				ui.Text(c, locales.QueueOrderUpNext()).FontSize(12).FontWeight(650).TextColor(k.Muted)
-				if len(order) > 0 {
-					mono(c, fmt.Sprint(len(order)), 11).TextColor(k.Faint)
-				}
-			}
+			})
 		})
-		box := ui.Box(c.Key("up-next-rows")).Bind(&d.rows)
-		d.running = len(running)
-		if d.item != "" {
-			_, py, _ := box.PointerPosition()
-			d.order = placeJob(d.order, d.item, py-d.grabY+queueRow/2, len(running))
-			order = d.order
-		}
-		box.Height(box.AnimateTo("height", float32(len(running)+len(order))*queueRow, orderMotion))
+
+		boxH := ui.AnimateTo(func() float32 {
+			_ = a.sig.rev.Get()
+			running, order, _ := a.upNextJobs()
+			return float32(len(running)+len(order)) * queueRow
+		}, orderMotion)
+
+		box := ui.Box().Key("up-next-rows").Ref(&d.rows).Style(
+			style.Height(func() style.Length { return style.Px(boxH.Get()) }),
+		)
 		box.Children(func() {
-			for i, j := range running {
-				a.jobRow(c, k, j, compact, func(row ui.Element) {
-					row.Absolute().Top(float32(i) * queueRow).Left(0).Right(0).Height(queueRow).Transition(queueSlide)
-				})
-			}
-			// The one landing goes last, to slide over the rows it crosses.
-			rows := slices.Clone(order)
-			if since := c.Now().Sub(d.landAt); d.landed != "" && since < orderLanding {
-				if at := slices.Index(rows, d.landed); at >= 0 {
-					rows = append(slices.Delete(rows, at, at+1), d.landed)
+			ui.For(func() []string {
+				_ = a.sig.rev.Get()
+				running, _, _ := a.upNextJobs()
+				ids := make([]string, len(running))
+				for i, j := range running {
+					ids[i] = j.ID
 				}
-				c.After(orderLanding - since)
-			}
-			for _, id := range rows {
-				i := slices.Index(order, id)
-				a.jobRow(c, k, byID[id], compact, func(row ui.Element) { a.queuedRow(c, k, row, id, i, len(running), order) })
-			}
-			if d.item != "" {
-				top := float32(len(running)+slices.Index(order, d.item)) * queueRow
-				ui.Box(c.Key("slot")).Absolute().Top(top+4).Left(10).Right(10).Height(queueRow-8).Radius(radiusControl).
-					Background(k.AccentSoft).Border(1.5, k.Accent).BorderStyle(ui.BorderDashed).Transition(queueSlide).PassThrough()
-			}
+				return ids
+			}, func(id string) string { return id }, func(id string) {
+				a.jobRow(k, id, a.Store.Job(id), compact, func(row ui.Element) {
+					row.Style(
+						style.Position(style.Absolute),
+						style.Top(func() style.Length {
+							_ = a.sig.rev.Get()
+							running, _, _ := a.upNextJobs()
+							idx := slices.IndexFunc(running, func(j *store.Job) bool { return j.ID == id })
+							if idx < 0 {
+								idx = 0
+							}
+							return style.Px(float32(idx) * queueRow)
+						}),
+						style.Left(0), style.Right(0), style.Height(queueRow),
+						queueSlide,
+					)
+				})
+			})
+
+			ui.For(func() []string {
+				_ = a.sig.rev.Get()
+				_, order, _ := a.upNextJobs()
+				return order
+			}, func(id string) string { return id }, func(id string) {
+				a.jobRow(k, id, a.Store.Job(id), compact, func(row ui.Element) {
+					a.queuedRow(k, row, id)
+				})
+			})
+
+			ui.Show(func() bool {
+				_ = a.sig.rev.Get()
+				return a.qd.item != ""
+			}, func() {
+				ui.Box().Key("slot").Style(
+					style.Position(style.Absolute),
+					style.Top(func() style.Length {
+						_ = a.sig.rev.Get()
+						running, order, _ := a.upNextJobs()
+						idx := slices.Index(order, a.qd.item)
+						if idx < 0 {
+							idx = 0
+						}
+						return style.Px(float32(len(running)+idx)*queueRow + 4)
+					}),
+					style.Left(10), style.Right(10), style.Height(queueRow-8),
+					style.Radius(radiusControl), style.Background(k.AccentSoft),
+					style.BorderWidth(1.5), style.BorderColor(k.Accent), style.BorderStyle(style.Dashed),
+					queueSlide,
+				).PassThrough(true)
+			})
 		})
 	})
 }
 
-// queuedRow makes row, the i-th queued job's below running ones, a row that
+// queuedRow makes row, a queued job's row below running ones, a row that
 // drags and moves with the keyboard.
-func (a *App) queuedRow(c *ui.Context, k *Tokens, row ui.Element, id string, i, running int, order []string) {
+func (a *App) queuedRow(k *Tokens, row ui.Element, id string) {
+	c := ui.Current()
 	s, d := a.Store, &a.qd
-	row.Absolute().Top(float32(running+i) * queueRow).Left(0).Right(0).Height(queueRow).Transition(queueSlide).
-		Drag(jobDrag(id)).Cursor(ui.CursorGrab).Value(locales.QueueOrderPosition(i+1, len(order))).Description(queueHint())
-	if row.Pressed() {
-		if d.press != id {
-			x, y, _ := row.PointerPosition()
-			d.press, d.grabX, d.grabY = id, x, y
+
+	landX := ui.NewAnimated(0, orderMotion)
+	landY := ui.NewAnimated(0, orderMotion)
+	var seenLandAt time.Time
+	ui.Watch(func() time.Time {
+		_ = a.sig.rev.Get()
+		if d.landed == id {
+			return d.landAt
 		}
-	} else if d.press == id && d.item == "" {
-		d.press = ""
-	}
-	if row.Dragging() {
-		d.seen = true
-		if d.item == "" {
-			d.item, d.order, d.landed = id, slices.Clone(order), ""
+		return time.Time{}
+	}, func(at, _ time.Time) {
+		if !at.IsZero() && !at.Equal(seenLandAt) {
+			seenLandAt = at
+			landX.Jump(d.land.X)
+			landY.Jump(d.land.Y)
+			landX.Set(0)
+			landY.Set(0)
+		}
+	})
+
+	row.Style(
+		style.Position(style.Absolute),
+		style.Top(func() style.Length {
+			_ = a.sig.rev.Get()
+			running, order, _ := a.upNextJobs()
+			idx := slices.Index(order, id)
+			if idx < 0 {
+				idx = 0
+			}
+			return style.Px(float32(len(running)+idx) * queueRow)
+		}),
+		style.Left(0), style.Right(0), style.Height(queueRow),
+		style.Cursor(style.CursorGrab),
+		style.ZIndex(func() int {
+			_ = a.sig.rev.Get()
+			if d.landed == id && !d.landAt.IsZero() && c.Now().Sub(d.landAt) < orderLanding {
+				return 2
+			}
+			return 0
+		}),
+		style.Dynamic(func() style.Attr {
+			_ = a.sig.rev.Get()
+			if d.item == id {
+				return style.Of(
+					style.Background(k.Raise), style.Radius(radiusControl),
+					style.BorderWidth(1), style.BorderColor(k.Line2),
+					style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 32, Spread: 0, Color: style.RGBA(0, 0, 0, 0.35)}),
+				)
+			}
+			return style.Attr{}
+		}),
+		ui.LiveOpacity(func() float32 {
+			_ = a.sig.rev.Get()
+			if d.item == id {
+				return 0
+			}
+			return 1
+		}),
+		ui.LivePose(ui.AnimatedPose{X: landX, Y: landY}),
+		queueSlide,
+	).Drag(jobDrag(id)).Description(queueHint()).Value(func() string {
+		_ = a.sig.rev.Get()
+		_, order, _ := a.upNextJobs()
+		idx := slices.Index(order, id)
+		if idx < 0 {
+			return ""
+		}
+		return locales.QueueOrderPosition(idx+1, len(order))
+	})
+
+	row.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			d.press, d.grabX, d.grabY = id, ev.X, ev.Y
+		case ui.PointerRelease, ui.PointerCancel:
+			if d.press == id && d.item == "" {
+				d.press = ""
+			}
+		}
+	})
+
+	row.OnDragging(func(dragging bool) {
+		if dragging {
+			_, order, _ := a.upNextJobs()
+			d.item, d.order, d.landed, d.dropped = id, slices.Clone(order), "", false
 			if d.press != id {
 				d.grabX, d.grabY = queueRow, queueRow/2
 			}
+			a.Sync()
+			return
 		}
-	}
-	switch {
-	case d.item == id:
-		// Its copy follows the pointer, lifted as a card; the row keeps
-		// its place.
-		row.Opacity(0).Background(k.Raise).Radius(radiusControl).Border(1, k.Line2).Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, 0.35))
-	case d.landed == id && c.Now().Equal(d.landAt):
-		row.AnimatePose(d.land, orderMotion)
-	case d.landed == id:
-		row.AnimatePose(ui.Pose{}, orderMotion)
-	}
-	if d.item != "" {
-		return
-	}
-	for _, mv := range []struct {
-		key ui.Key
-		to  int
-	}{{ui.KeyUp, i - 1}, {ui.KeyDown, i + 1}, {ui.KeyHome, 0}, {ui.KeyEnd, len(order) - 1}} {
-		if row.Shortcut(ui.Alt, mv.key) && mv.to >= 0 && mv.to < len(order) {
-			s.MoveJob(id, mv.to)
+		if d.item == id {
+			if d.rows.Valid() && !d.dropped {
+				b := d.rows.Bounds()
+				at := slices.Index(d.order, d.item)
+				if at < 0 {
+					at = 0
+				}
+				d.land = style.Transform{
+					X: (d.lastAt.X - b.X) - d.grabX,
+					Y: (d.lastAt.Y - b.Y) - d.grabY - float32(d.running+at)*queueRow,
+				}
+				d.landed, d.landAt = d.item, c.Now()
+				c.After(orderLanding, func() { a.Sync() })
+			}
+			d.item = ""
+			a.Sync()
 		}
+	})
+
+	for _, mv := range []ui.Key{ui.KeyUp, ui.KeyDown, ui.KeyHome, ui.KeyEnd} {
+		key := mv
+		row.OnShortcut(ui.Alt, key, func() {
+			if d.item != "" {
+				return
+			}
+			q := s.Queued()
+			at := slices.IndexFunc(q, func(j *store.Job) bool { return j.ID == id })
+			if at < 0 {
+				return
+			}
+			var to int
+			switch key {
+			case ui.KeyUp:
+				to = at - 1
+			case ui.KeyDown:
+				to = at + 1
+			case ui.KeyHome:
+				to = 0
+			case ui.KeyEnd:
+				to = len(q) - 1
+			}
+			if to >= 0 && to < len(q) && to != at {
+				s.MoveJob(id, to)
+				a.Sync()
+			}
+		})
 	}
 }
 
-// settleQueueDrag ends a drag whose row no longer drags, after the list
-// built: let go over the list, the job moves to where its slot is; let go
-// elsewhere, or given up with Escape, it goes back.
-func (a *App) settleQueueDrag(c *ui.Context, list ui.Element) {
+// bindQueueDrop binds drag-over and drop handlers on the queue list so a
+// dragged queued job previews its target slot and commits on drop.
+func (a *App) bindQueueDrop(list ui.Element) {
+	c := ui.Current()
 	d := &a.qd
-	v, dropped := ui.Drop[jobDrag](list)
-	seen := d.seen
-	d.seen = false
-	if d.item == "" || seen {
-		return
-	}
-	at := slices.Index(d.order, d.item)
-	if rows := c.Resolve(d.rows); rows.Valid() {
-		px, py, _ := rows.PointerPosition()
-		d.land = ui.Pose{X: px - d.grabX, Y: py - d.grabY - float32(d.running+at)*queueRow}
-		d.landed, d.landAt = d.item, c.Now()
-	}
-	if dropped && string(v) == d.item {
-		a.Store.MoveJob(d.item, at)
-	}
-	d.item = ""
-	c.After(0)
+	list.OnDragMove(func(v jobDrag, at ui.Point) {
+		if d.item == "" || string(v) != d.item || !d.rows.Valid() {
+			return
+		}
+		d.lastAt = at
+		py := at.Y - d.rows.Bounds().Y
+		next := placeJob(d.order, d.item, py-d.grabY+queueRow/2, d.running)
+		if !slices.Equal(next, d.order) {
+			d.order = next
+			a.Sync()
+		}
+	})
+	list.OnDrop(func(v jobDrag, at ui.Point) {
+		id := string(v)
+		// MyGo 1.0 fires OnDragging(false) before OnDrop on release, which
+		// moves d.item into d.landed while keeping d.order intact.
+		if id == "" || (d.item != id && d.landed != id) {
+			return
+		}
+		d.lastAt = at
+		if d.rows.Valid() {
+			b := d.rows.Bounds()
+			px, py := at.X-b.X, at.Y-b.Y
+			d.order = placeJob(d.order, id, py-d.grabY+queueRow/2, d.running)
+			idx := slices.Index(d.order, id)
+			if idx < 0 {
+				idx = 0
+			}
+			d.land = style.Transform{X: px - d.grabX, Y: py - d.grabY - float32(d.running+idx)*queueRow}
+			d.landed, d.landAt = id, c.Now()
+			c.After(orderLanding, func() { a.Sync() })
+		}
+		idx := slices.Index(d.order, id)
+		d.dropped = true
+		d.item = ""
+		if idx >= 0 {
+			a.Store.MoveJob(id, idx)
+		}
+		a.Sync()
+	})
 }

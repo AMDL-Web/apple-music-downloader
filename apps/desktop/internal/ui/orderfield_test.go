@@ -41,10 +41,10 @@ func drag(t *testing.T, tt *ui.Tester, from, to string) (float32, float32) {
 	t.Helper()
 	x0, y0 := center(t, tt, from)
 	x1, y1 := center(t, tt, to)
-	tt.Press(x0, y0)
+	tt.Press(ui.Point{X: x0, Y: y0}, 0)
 	for i := 1; i <= 4; i++ {
 		f := float32(i) / 4
-		tt.Move(x0+(x1-x0)*f, y0+(y1-y0)*f)
+		tt.MoveTo(ui.Point{X: x0 + (x1-x0)*f, Y: y0 + (y1-y0)*f})
 		// The row reports its drag in the frame after the move, and its
 		// place follows in the next.
 		tt.Frame()
@@ -54,6 +54,7 @@ func drag(t *testing.T, tt *ui.Tester, from, to string) (float32, float32) {
 
 func TestACodecDragsIntoUseAndAppliesOnlyOnceLetGo(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, tt, run := qualityApp(t)
 	x, y := drag(t, tt, "AAC binaural", "ALAC (lossless)")
 	if got := a.set.order.on; !slices.Equal(got, []string{"aac-binaural", "alac", "ec3"}) {
@@ -62,7 +63,7 @@ func TestACodecDragsIntoUseAndAppliesOnlyOnceLetGo(t *testing.T) {
 	if a.Store.Config.Saving[priorityKey] || !slices.Equal(priority(a), []string{"alac", "ec3"}) {
 		t.Errorf("the priority changed before the codec was let go: %v", priority(a))
 	}
-	tt.Release(x, y)
+	tt.Release(ui.Point{X: x, Y: y})
 	tt.Frame()
 	// The list shows the new order while the backend answers.
 	if a.set.order.item != "" || !slices.Equal(priority(a), []string{"aac-binaural", "alac", "ec3"}) {
@@ -77,6 +78,7 @@ func TestACodecDragsIntoUseAndAppliesOnlyOnceLetGo(t *testing.T) {
 
 func TestADragOutOfUseAndEscapeLeaveThePriority(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, tt, _ := qualityApp(t)
 	// Dolby Atmos dragged into the other block, then given up.
 	drag(t, tt, "Dolby Atmos (E-AC-3)", "AAC binaural")
@@ -86,7 +88,7 @@ func TestADragOutOfUseAndEscapeLeaveThePriority(t *testing.T) {
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 	x, y := center(t, tt, "AAC binaural")
-	tt.Release(x, y)
+	tt.Release(ui.Point{X: x, Y: y})
 	tt.Frame()
 	if a.set.order.item != "" || a.Store.Config.Saving[priorityKey] || !slices.Equal(priority(a), []string{"alac", "ec3"}) {
 		t.Errorf("after Escape: dragging %q, priority %v", a.set.order.item, priority(a))
@@ -95,6 +97,7 @@ func TestADragOutOfUseAndEscapeLeaveThePriority(t *testing.T) {
 
 func TestTheKeyboardMovesACodecAcrossTheBlocks(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, tt, run := qualityApp(t)
 	if err := tt.Click("Dolby Digital (AC-3)"); err != nil {
 		t.Fatal(err)
@@ -116,6 +119,7 @@ func TestTheKeyboardMovesACodecAcrossTheBlocks(t *testing.T) {
 
 func TestOneCodecStaysInUse(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	on, off := placeCodec([]string{"alac"}, []string{"aac"}, "alac", 1e6, 1)
 	if !slices.Equal(on, []string{"alac"}) || !slices.Equal(off, []string{"aac"}) {
 		t.Errorf("dragged far below, the last codec in use went to %v / %v", on, off)

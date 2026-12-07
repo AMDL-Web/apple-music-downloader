@@ -185,15 +185,21 @@ func (c *Cache) Get(master string, px int) *ui.VideoPlayer {
 	ctx := c.ctx
 	c.loads.Add(1)
 	go func() {
-		p, err := c.load(ctx, k)
+		file, err := c.load(ctx, k)
 		c.post(func() {
 			e.loading = false
+			if c.closed || c.entries[k] != e {
+				// Dropped while it fetched, or stopped by Close/StopAll.
+				return
+			}
+			var p *ui.VideoPlayer
+			if err == nil {
+				// Opening a VideoPlayer initializes MyGo reactive signals and
+				// must run on the UI thread; video.Open returns immediately
+				// and decodes asynchronously.
+				p, err = c.openFile(file)
+			}
 			switch {
-			case c.closed || c.entries[k] != e:
-				// Dropped while it opened, or stopped by Close/StopAll.
-				if p != nil {
-					p.Close()
-				}
 			case errors.Is(err, video.ErrUnsupported):
 				c.unsupported = true
 				e.failedAt = c.now()
@@ -262,50 +268,48 @@ func (c *Cache) sweep(now time.Time) {
 	}
 }
 
-// load opens k's player in one of the slots unless ctx ends first, and is
-// done with the directory once it returns.
-func (c *Cache) load(ctx context.Context, k key) (*ui.VideoPlayer, error) {
+// load fetches k's cached rendition in one of the slots unless ctx ends first,
+// and is done with the directory once it returns.
+func (c *Cache) load(ctx context.Context, k key) (string, error) {
 	defer c.loads.Done()
 	select {
 	case c.slots <- struct{}{}:
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return "", ctx.Err()
 	}
 	defer func() { <-c.slots }()
-	p, err := c.open(ctx, k)
+	file, err := c.fetch(ctx, k)
 	if err == nil && ctx.Err() != nil {
-		// Stopped as it started: nothing will show it.
-		p.Close()
-		return nil, ctx.Err()
+		return "", ctx.Err()
 	}
-	return p, err
+	return file, err
 }
 
-// open fetches the rendition for k when it is not cached yet and opens a
-// system video player on the cached file.
-func (c *Cache) open(ctx context.Context, k key) (*ui.VideoPlayer, error) {
+// fetch downloads the rendition for k when it is not cached yet and returns
+// the local cache file path.
+func (c *Cache) fetch(ctx context.Context, k key) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	base, err := url.Parse(k.master)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	text, err := c.text(ctx, k.master)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	v, ok := Pick(ParseMaster(text, base), k.px)
 	if !ok {
-		return nil, errors.New("motion: no video rendition")
+		return "", errors.New("motion: no video rendition")
 	}
 	file, err := c.file(ctx, v)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return "", err
 	}
-	return c.openFile(file)
+	return file, nil
 }
 
 // file returns the cached copy of v, fetching it first when there is none.

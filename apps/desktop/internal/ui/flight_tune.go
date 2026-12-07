@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -150,102 +151,149 @@ func (a *App) tuneReplay() {
 }
 
 // tunePanel is the tuning panel, over the window's bottom right corner.
-func (a *App) tunePanel(c *ui.Context, k *Tokens) {
+func (a *App) tunePanel(k *Tokens) {
+	a.ensureSignals()
 	t := &a.tune
-	if !t.open {
-		return
-	}
-	pressed := false
-	ui.Overlay(c, func() {
-		ui.Column(c).Attach(ui.AnchorBottomRight, ui.AnchorBottomRight).Right(16).Bottom(16).Width(300).
-			Padding(14).Gap(8).Radius(radiusCard).Background(k.Raise).Border(1, k.Line2).
-			Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, 0.3)).Children(func() {
-			ms := func(v float32) string { return fmt.Sprintf("%.0f ms", v) }
-			f2 := func(v float32) string { return fmt.Sprintf("%.2f", v) }
-			pressed = a.tuneSlider(c, k, "In", &t.In, 150, 900, 10, ms) || pressed
-			pressed = a.tuneSlider(c, k, "Out", &t.Out, 150, 900, 10, ms) || pressed
-			pressed = a.tuneSlider(c, k, "Bounce", &t.Bounce, -0.3, 0.4, 0.01, f2) || pressed
-			pressed = a.tuneSlider(c, k, "Blur", &t.Blur, 0, 24, 0.5, func(v float32) string { return fmt.Sprintf("%.1f", v) }) || pressed
-			pressed = a.tuneSlider(c, k, "Dim", &t.Dim, 0, 0.5, 0.01, f2) || pressed
-			pressed = a.tuneSlider(c, k, "Text from", &t.Text, 0.2, 0.95, 0.01, f2) || pressed
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "Slow").FontSize(11.5).TextColor(k.Muted).Width(64)
-				for _, s := range []float32{1, 0.5, 0.25, 0.1} {
-					kind := buttonGhost
-					if t.Slow == s {
-						kind = buttonPlain
-					}
-					if button(c.Key(s), k, kind, fmt.Sprintf("%g×", s), nil).Height(24).PaddingX(8).Clicked() {
-						t.Slow = s
-					}
-				}
+	ui.Show(a.sig.tuneOpen, func() {
+		t.load()
+		ui.Overlay(func() {
+			ui.Column().Style(
+				style.Attach(style.AnchorBottomRight, style.AnchorBottomRight),
+				style.Right(16), style.Bottom(16), style.Width(300),
+				style.Padding(14), style.Gap(8), style.Radius(radiusCard),
+				style.Background(k.Raise), style.BorderWidth(1), style.BorderColor(k.Line2),
+				style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 32, Spread: 0, Color: style.RGBA(0, 0, 0, 0.3)}),
+			).Children(func() {
+				ms := func(v float32) string { return fmt.Sprintf("%.0f ms", v) }
+				f2 := func(v float32) string { return fmt.Sprintf("%.2f", v) }
+				a.tuneSlider(k, "In", &t.In, 150, 900, 10, ms)
+				a.tuneSlider(k, "Out", &t.Out, 150, 900, 10, ms)
+				a.tuneSlider(k, "Bounce", &t.Bounce, -0.3, 0.4, 0.01, f2)
+				a.tuneSlider(k, "Blur", &t.Blur, 0, 24, 0.5, func(v float32) string { return fmt.Sprintf("%.1f", v) })
+				a.tuneSlider(k, "Dim", &t.Dim, 0, 0.5, 0.01, f2)
+				a.tuneSlider(k, "Text from", &t.Text, 0.2, 0.95, 0.01, f2)
+				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+					ui.Text("Slow").Style(style.FontSize(11.5), style.TextColor(k.Muted), style.Width(64))
+					ui.Dynamic(func() {
+						_ = a.sig.rev.Get()
+						for _, speed := range []float32{1, 0.5, 0.25, 0.1} {
+							sp := speed
+							kind := buttonGhost
+							if t.Slow == sp {
+								kind = buttonPlain
+							}
+							button(k, kind, fmt.Sprintf("%g×", sp), nil).Key(fmt.Sprintf("slow-%g", sp)).
+								Style(style.Height(24), style.Padding(0, 8, 0, 8)).OnClick(func() {
+								t.Slow = sp
+								a.Sync()
+							})
+						}
+					})
+				})
+				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+					ui.Dynamic(func() {
+						_ = a.sig.rev.Get()
+						kind := buttonGhost
+						if t.scrubbing {
+							kind = buttonPlain
+						}
+						button(k, kind, "Scrub", nil).Key("scrub").Style(style.Height(24), style.Padding(0, 8, 0, 8)).OnClick(func() {
+							t.scrubbing = !t.scrubbing
+							t.Scrub = unit(a.fly.q)
+							a.Sync()
+						})
+						button(k, buttonGhost, "Replay", nil).Key("replay").Style(style.Height(24), style.Padding(0, 8, 0, 8)).OnClick(func() {
+							t.scrubbing = false
+							a.tuneReplay()
+						})
+						if a.Capture != nil {
+							word := "Film"
+							if t.film != nil {
+								word = "Filming…"
+							}
+							button(k, buttonGhost, word, nil).Key("film").Style(style.Height(24), style.Padding(0, 8, 0, 8)).OnClick(func() {
+								a.tuneFilm()
+							})
+						}
+						button(k, buttonGhost, "Defaults", nil).Key("defaults").Style(style.Height(24), style.Padding(0, 8, 0, 8)).OnClick(func() {
+							slow, film := t.Slow, t.film
+							*t = tuneDefaults
+							t.Slow, t.loaded, t.open, t.dirty, t.film = slow, true, true, true, film
+							t.save()
+							a.Sync()
+						})
+					})
+				})
+				ui.Show(func() bool {
+					_ = a.sig.rev.Get()
+					return t.scrubbing
+				}, func() {
+					a.tuneSlider(k, "q", &t.Scrub, 0, 1, 0.001, f2)
+				})
 			})
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				kind := buttonGhost
-				if t.scrubbing {
-					kind = buttonPlain
-				}
-				if button(c.Key("scrub"), k, kind, "Scrub", nil).Height(24).PaddingX(8).Clicked() {
-					t.scrubbing = !t.scrubbing
-					t.Scrub = unit(a.fly.q)
-				}
-				if button(c.Key("replay"), k, buttonGhost, "Replay", nil).Height(24).PaddingX(8).Clicked() {
-					t.scrubbing = false
-					a.tuneReplay()
-				}
-				if a.Capture != nil {
-					word := "Film"
-					if t.film != nil {
-						word = "Filming…"
-					}
-					if button(c.Key("film"), k, buttonGhost, word, nil).Height(24).PaddingX(8).Clicked() {
-						a.tuneFilm()
-					}
-				}
-				if button(c.Key("reset"), k, buttonGhost, "Defaults", nil).Height(24).PaddingX(8).Clicked() {
-					slow, film := t.Slow, t.film
-					*t = tuneDefaults
-					t.Slow, t.loaded, t.open, t.dirty, t.film = slow, true, true, true, film
-				}
-			})
-			if t.scrubbing {
-				if a.tuneSlider(c, k, "q", &t.Scrub, 0, 1, 0.001, f2) {
-					pressed = true
-				}
-			}
 		})
 	})
-	if !pressed {
-		t.save()
-	}
 }
 
 // tuneSlider is a row of the panel: name, a track to press and drag along,
-// and v's value as format writes it. It reports whether it is pressed.
-func (a *App) tuneSlider(c *ui.Context, k *Tokens, name string, v *float32, lo, hi, step float32, format func(float32) string) bool {
+// and v's value as format writes it.
+func (a *App) tuneSlider(k *Tokens, name string, v *float32, lo, hi, step float32, format func(float32) string) {
 	const w = 150
-	pressed := false
-	ui.Row(c.Key(name)).Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, name).FontSize(11.5).TextColor(k.Muted).Width(64)
-		track := ui.Box(c).Size(w, 20).Cursor(ui.CursorPointer)
-		if track.Pressed() {
-			pressed = true
-			x, _, _ := track.PointerPosition()
+	ui.Row().Key(name).Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+		ui.Text(name).Style(style.FontSize(11.5), style.TextColor(k.Muted), style.Width(64))
+		track := ui.Box().Style(style.Width(w), style.Height(20), style.Cursor(style.CursorPointer))
+		dragging := false
+		setAt := func(x float32) {
 			n := lo + (hi-lo)*unit(x/w)
 			if step > 0 {
 				n = lo + step*float32(int((n-lo)/step+0.5))
 			}
 			if n != *v {
 				*v, a.tune.dirty = n, true
+				a.Sync()
 			}
 		}
-		at := unit((*v - lo) / (hi - lo))
-		track.Children(func() {
-			ui.Box(c).Absolute().Left(0).Right(0).Top(8).Height(4).Radius(2).Background(k.Track)
-			ui.Box(c).Absolute().Left(0).Top(8).Height(4).Width(at * w).Radius(2).Background(k.Accent)
-			ui.Box(c).Absolute().Left(at*w-7).Top(3).Size(14, 14).Radius(7).Background(k.Fg)
+		track.OnPointer(func(ev ui.PointerEvent) {
+			switch ev.Kind {
+			case ui.PointerPress:
+				if ev.Button == 0 {
+					dragging = true
+					setAt(ev.X)
+				}
+			case ui.PointerMove:
+				if dragging {
+					setAt(ev.X)
+				}
+			case ui.PointerRelease, ui.PointerCancel:
+				if dragging {
+					dragging = false
+					a.tune.save()
+				}
+			}
 		})
-		mono(c, format(*v), 11).TextColor(k.Fg)
+		frac := func() float32 {
+			_ = a.sig.rev.Get()
+			_ = a.sig.fly.Get()
+			return unit((*v - lo) / (hi - lo))
+		}
+		track.Children(func() {
+			ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(8), style.Height(4), style.Radius(2), style.Background(k.Track))
+			ui.Box().Style(
+				style.Position(style.Absolute), style.Left(0), style.Top(8), style.Height(4),
+				style.Width(func() style.Length { return style.Px(frac() * w) }),
+				style.Radius(2), style.Background(k.Accent),
+			)
+			ui.Box().Style(
+				style.Position(style.Absolute),
+				style.Left(func() style.Length { return style.Px(frac()*w - 7) }),
+				style.Top(3), style.Width(14), style.Height(14),
+				style.Radius(7), style.Background(k.Fg),
+			)
+		})
+		ui.Text(func() string {
+			_ = a.sig.rev.Get()
+			_ = a.sig.fly.Get()
+			return format(*v)
+		}).Style(style.Font(MonoFont), style.FontSize(11), style.FontWeight(500), style.FontFeatures("tnum"), style.SingleLine(true), style.TextColor(k.Fg))
 	})
-	return pressed
 }

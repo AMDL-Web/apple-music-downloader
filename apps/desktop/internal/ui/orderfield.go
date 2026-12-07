@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/locales"
@@ -30,7 +31,7 @@ const (
 
 var (
 	orderMotion = ui.Snappy
-	orderSlide  = ui.ElementTransition{Position: true, Colors: true, Animation: &orderMotion}
+	orderSlide  = &ui.Transition{Position: true, Colors: true, Animation: orderMotion}
 )
 
 // moveHint tells assistive technology how the keyboard moves a codec.
@@ -52,8 +53,9 @@ type orderDrag struct {
 	on, off      []string
 	press        string
 	grabX, grabY float32
+	lastAt       ui.Point
 	landed       string
-	land         ui.Pose
+	land         s.Transform
 	landAt       time.Time
 }
 
@@ -62,7 +64,7 @@ type orderDrag struct {
 func (d *orderDrag) settle(now time.Time, on, off []string, px, py float32) {
 	use, i := where(on, off, d.item)
 	d.landed, d.landAt = d.item, now
-	d.land = ui.Pose{X: px - d.grabX - padControl, Y: py - d.grabY - blocksFor(len(on), len(off)).top(use, i)}
+	d.land = s.Transform{X: px - d.grabX - padControl, Y: py - d.grabY - blocksFor(len(on), len(off)).top(use, i)}
 	d.item = ""
 }
 
@@ -160,204 +162,377 @@ func moveCodec(on, off []string, v string, by, least int) ([]string, []string, b
 // top, and below them the rest. A row drags to its place in either block,
 // or moves with the keyboard; a change applies once it lands, and a drag
 // let go outside the list, or given up with Escape, changes nothing.
-func (a *App) orderField(c *ui.Context, k *Tokens, f *configField, saved []string) {
+func (a *App) orderField(k *Tokens, f *configField) {
+	c := ui.Current()
 	d := &a.set.order
-	labelOf := func(v string) string {
+	cf := &a.Store.Config
+
+	savedLists := func() (on, off []string) {
+		saved := strs(cf.Value(f.key))
+		var rest []string
 		for _, o := range f.options {
-			if valueText(o.value) == v {
-				return o.Label()
+			if v := valueText(o.value); !slices.Contains(saved, v) {
+				rest = append(rest, v)
 			}
 		}
-		return v
+		return saved, rest
 	}
-	var rest []string
-	for _, o := range f.options {
-		if v := valueText(o.value); !slices.Contains(saved, v) {
-			rest = append(rest, v)
+	curLists := func() (on, off []string) {
+		_ = a.sig.rev.Get()
+		if d.item != "" {
+			return d.on, d.off
 		}
+		return savedLists()
 	}
-	on, off := saved, rest
-	box := ui.Box(c.Key(f.key + "-order")).FocusGroup(ui.Vertical)
-	if v, ok := ui.Drop[codecDrag](box); ok && string(v) == d.item {
-		px, py, _ := box.PointerPosition()
-		on, off = d.on, d.off
+	blocks := func() orderBlocks {
+		on, off := curLists()
+		return blocksFor(len(on), len(off))
+	}
+
+	var cancelLand func()
+	ui.OnCleanup(func() {
+		if cancelLand != nil {
+			cancelLand()
+		}
+	})
+	scheduleLandClear := func() {
+		if cancelLand != nil {
+			cancelLand()
+		}
+		cancelLand = c.After(orderLanding, func() {
+			d.landed = ""
+			a.Sync()
+		})
+	}
+
+	boxH := ui.AnimateTo(func() float32 { return blocks().height() }, orderMotion)
+	onH := ui.AnimateTo(func() float32 { return blocks().onH }, orderMotion)
+	offH := ui.AnimateTo(func() float32 { return blocks().offH }, orderMotion)
+
+	box := ui.Box().Key(f.key + "-order").FocusGroup(ui.Vertical).Style(
+		s.Height(func() s.Length { return s.Px(boxH.Get()) }),
+	)
+	box.OnDragMove(func(v codecDrag, at ui.Point) {
+		if string(v) != d.item {
+			return
+		}
+		d.lastAt = at
+		origin := box.Bounds()
+		py := at.Y - origin.Y
+		d.on, d.off = placeCodec(d.on, d.off, d.item, py-d.grabY+orderRow/2, f.min)
+		a.Sync()
+	})
+	box.OnDrop(func(v codecDrag, at ui.Point) {
+		item := string(v)
+		// MyGo 1.0 fires OnDragging(false) before OnDrop on release, which
+		// settles d.item into d.landed while keeping d.on/d.off intact.
+		if item == "" || (d.item != item && d.landed != item) {
+			return
+		}
+		d.item = item
+		d.lastAt = at
+		origin := box.Bounds()
+		px, py := at.X-origin.X, at.Y-origin.Y
+		d.on, d.off = placeCodec(d.on, d.off, item, py-d.grabY+orderRow/2, f.min)
+		on, off := d.on, d.off
 		d.settle(c.Now(), on, off, px, py)
+		scheduleLandClear()
+		saved, _ := savedLists()
 		if !slices.Equal(on, saved) {
 			a.Store.SetConfig(f.key, slices.Clone(on))
 		}
-	}
-	if d.item != "" {
-		_, py, _ := box.PointerPosition()
-		d.on, d.off = placeCodec(d.on, d.off, d.item, py-d.grabY+orderRow/2, f.min)
-		on, off = d.on, d.off
-	}
-	b := blocksFor(len(on), len(off))
-	box.Height(box.AnimateTo("height", b.height(), orderMotion))
+		a.Sync()
+	})
+
 	box.Children(func() {
-		blk := ui.Box(c.Key("in-use")).Absolute().Top(0).Left(0).Right(0).Radius(radiusMenu).Border(1, k.Line)
-		blk.Height(blk.AnimateTo("height", b.onH, orderMotion))
-		ui.Text(c.Key("not-used"), locales.FieldNotUsed()).FontSize(11.5).TextColor(k.Faint).
-			Absolute().Top(b.onH + 9).Left(0).Transition(orderSlide)
-		line := k.Line2
-		if d.item != "" && slices.Contains(off, d.item) {
-			line = k.Accent
-		}
-		blk = ui.Box(c.Key("unused")).Absolute().Top(b.offTop).Left(0).Right(0).Radius(radiusMenu).
-			Border(1.5, line).BorderStyle(ui.BorderDashed).Transition(orderSlide)
-		blk.Height(blk.AnimateTo("height", b.offH, orderMotion))
-		type place struct {
-			v   string
-			use bool
-			i   int
-		}
-		var rows []place
-		for i, v := range on {
-			rows = append(rows, place{v, true, i})
-		}
-		for i, v := range off {
-			rows = append(rows, place{v, false, i})
-		}
-		// A codec landing goes last, so that it slides over the rows it
-		// crosses, as MyGo paints in build order.
-		if since := c.Now().Sub(d.landAt); d.landed != "" && since < orderLanding {
-			if at := slices.IndexFunc(rows, func(p place) bool { return p.v == d.landed }); at >= 0 {
-				p := rows[at]
-				rows = append(slices.Delete(rows, at, at+1), p)
-			}
-			c.After(orderLanding - since)
-		}
-		for _, p := range rows {
-			a.codecRow(c, k, f, box, labelOf(p.v), p.v, p.use, p.i, on, off)
+		ui.Box().Key("in-use").Style(
+			s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0),
+			s.Height(func() s.Length { return s.Px(onH.Get()) }),
+			s.Radius(radiusMenu), s.BorderWidth(1), s.BorderColor(k.Line),
+		)
+		ui.Text(locales.FieldNotUsed()).Key("not-used").Style(
+			s.FontSize(11.5), s.TextColor(k.Faint),
+			s.Position(s.Absolute),
+			s.Top(func() s.Length { return s.Px(blocks().onH + 9) }),
+			s.Left(0),
+			ui.Animate(orderSlide),
+		)
+		ui.Box().Key("unused").Style(
+			s.Position(s.Absolute),
+			s.Top(func() s.Length { return s.Px(blocks().offTop) }),
+			s.Left(0), s.Right(0),
+			s.Height(func() s.Length { return s.Px(offH.Get()) }),
+			s.Radius(radiusMenu), s.BorderWidth(1.5), s.BorderStyle(s.Dashed),
+			s.BorderColor(func() s.Color {
+				_, off := curLists()
+				if d.item != "" && slices.Contains(off, d.item) {
+					return k.Accent
+				}
+				return k.Line2
+			}),
+			ui.Animate(orderSlide),
+		)
+		// Each option stays mounted for the life of the field so drags and
+		// keyboard focus stay intact across reorders.
+		for _, opt := range f.options {
+			v := valueText(opt.value)
+			lbl := opt.Label()
+			a.codecRow(k, f, box, lbl, v, curLists, savedLists, scheduleLandClear)
 		}
 		// Where the dragged codec goes, drawn over its own row, which only
 		// its copy shows.
-		if d.item != "" {
-			use, i := where(d.on, d.off, d.item)
-			ui.Box(c.Key("slot")).Absolute().Top(blocksFor(len(d.on), len(d.off)).top(use, i)).Left(padControl).Right(padControl).
-				Height(orderRow).Radius(radiusControl).Background(k.AccentSoft).Border(1.5, k.Accent).BorderStyle(ui.BorderDashed).
-				Transition(orderSlide).PassThrough()
-		}
+		ui.Show(func() bool {
+			_ = a.sig.rev.Get()
+			return d.item != ""
+		}, func() {
+			ui.Box().Key("slot").Style(
+				s.Position(s.Absolute),
+				s.Top(func() s.Length {
+					_ = a.sig.rev.Get()
+					if d.item == "" {
+						return s.Px(0)
+					}
+					use, i := where(d.on, d.off, d.item)
+					return s.Px(blocksFor(len(d.on), len(d.off)).top(use, i))
+				}),
+				s.Left(padControl), s.Right(padControl), s.Height(orderRow),
+				s.Radius(radiusControl), s.Background(k.AccentSoft),
+				s.BorderWidth(1.5), s.BorderColor(k.Accent), s.BorderStyle(s.Dashed),
+				ui.Animate(orderSlide),
+			).PassThrough(true)
+		})
 	})
 }
 
-// codecRow is the row of codec v, the i-th of its block, in the list box
-// laid out in on and off.
-func (a *App) codecRow(c *ui.Context, k *Tokens, f *configField, box ui.Element, label, v string, use bool, i int, on, off []string) {
+// codecRow is the row of codec v inside the list box.
+func (a *App) codecRow(
+	k *Tokens,
+	f *configField,
+	box ui.Element,
+	label, v string,
+	curLists func() ([]string, []string),
+	savedLists func() ([]string, []string),
+	scheduleLandClear func(),
+) {
+	c := ui.Current()
 	d := &a.set.order
-	b := blocksFor(len(on), len(off))
-	row := ui.Row(c.Key("codec-"+v)).Absolute().Top(b.top(use, i)).Left(padControl).Right(padControl).Height(orderRow).
-		PaddingX(12).Gap(10).Radius(radiusControl).AlignItems(ui.Center).Background(k.Raise2).Border(1, k.Line).
-		Focusable().Label(label).Description(moveHint()).Cursor(ui.CursorGrab).Transition(orderSlide).Drag(codecDrag(v))
-	if use {
-		row.Value(locales.FieldOrderInUse(i+1, len(on)))
-	} else {
-		row.Value(locales.FieldNotUsed())
+	pos := func() (use bool, i int, on, off []string) {
+		on, off = curLists()
+		use, i = where(on, off, v)
+		return use, i, on, off
 	}
-	if row.Pressed() {
-		if d.press != v {
-			x, y, _ := row.PointerPosition()
-			d.press, d.grabX, d.grabY = v, x, y
-		}
-	} else if d.press == v && d.item == "" {
-		d.press = ""
-	}
-	switch dragging := row.Dragging(); {
-	case dragging && d.item == "":
-		d.item, d.on, d.off, d.landed = v, slices.Clone(on), slices.Clone(off), ""
-		if d.press != v {
-			d.grabX, d.grabY = orderRow, orderRow/2
-		}
-	case !dragging && d.item == v:
-		px, py, _ := box.PointerPosition()
-		d.settle(c.Now(), on, off, px, py)
-		// The next frame lays the rows out in the saved order again.
-		c.After(0)
-	}
-	switch {
-	case d.item == v:
-		// Its copy follows the pointer, lifted; the row itself only
-		// keeps its place.
-		row.Opacity(0).Border(1, k.Line2).Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, 0.35))
-	case d.landed == v && c.Now().Equal(d.landAt):
-		row.AnimatePose(d.land, orderMotion)
-	case d.landed == v:
-		row.AnimatePose(ui.Pose{}, orderMotion)
-	case row.Hovered() && d.item == "":
-		row.Border(1, k.Line2)
-	}
-	if d.item == "" {
-		for _, mv := range []struct {
-			key ui.Key
-			by  int
-		}{{ui.KeyUp, -1}, {ui.KeyDown, 1}} {
-			if !row.Shortcut(ui.Alt, mv.key) {
-				continue
+	row := ui.Row().Key("codec-"+v).Focusable().Label(label).Description(moveHint()).
+		Value(func() string {
+			use, i, on, _ := pos()
+			if use {
+				return locales.FieldOrderInUse(i+1, len(on))
 			}
-			if next, _, ok := moveCodec(on, off, v, mv.by, f.min); ok {
+			return locales.FieldNotUsed()
+		}).
+		Style(
+			s.Position(s.Absolute),
+			s.Top(func() s.Length {
+				use, i, on, off := pos()
+				return s.Px(blocksFor(len(on), len(off)).top(use, i))
+			}),
+			s.Left(padControl), s.Right(padControl), s.Height(orderRow),
+			s.Padding(0, 12, 0, 12), s.Gap(10), s.Radius(radiusControl),
+			s.Align(s.Center), s.Background(k.Raise2),
+			s.BorderWidth(1), s.BorderColor(k.Line),
+			s.Cursor(s.CursorGrab),
+			s.ZIndex(func() int {
+				_ = a.sig.rev.Get()
+				if d.landed == v && c.Now().Sub(d.landAt) < orderLanding {
+					return 2
+				}
+				return 1
+			}),
+			ui.LiveOpacity(func() float32 {
+				_ = a.sig.rev.Get()
+				if d.item == v {
+					return 0
+				}
+				return 1
+			}),
+			s.Dynamic(func() s.Attr {
+				_ = a.sig.rev.Get()
+				if d.item == v {
+					return s.Of(
+						s.BorderColor(k.Line2),
+						s.Shadow(s.BoxShadow{X: 0, Y: 12, Blur: 32, Spread: 0, Color: s.RGBA(0, 0, 0, 0.35)}),
+					)
+				}
+				if d.item == "" {
+					return s.Hover(s.BorderColor(k.Line2))
+				}
+				return s.Of()
+			}),
+			ui.Animate(orderSlide),
+		).Drag(codecDrag(v))
+
+	row.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			d.press, d.grabX, d.grabY = v, ev.X, ev.Y
+			d.lastAt = ev.Window
+		case ui.PointerRelease, ui.PointerCancel:
+			if d.press == v && d.item == "" {
+				d.press = ""
+			}
+		}
+	})
+	row.OnDragging(func(dragging bool) {
+		switch {
+		case dragging && d.item == "":
+			on, off := savedLists()
+			d.item, d.on, d.off, d.landed = v, slices.Clone(on), slices.Clone(off), ""
+			if d.press != v {
+				d.grabX, d.grabY = orderRow, orderRow/2
+			}
+			a.Sync()
+		case !dragging && d.item == v:
+			origin := box.Bounds()
+			px, py := d.lastAt.X-origin.X, d.lastAt.Y-origin.Y
+			on, off := savedLists()
+			d.settle(c.Now(), on, off, px, py)
+			scheduleLandClear()
+			a.Sync()
+		}
+	})
+	for _, mv := range []struct {
+		key ui.Key
+		by  int
+	}{{ui.KeyUp, -1}, {ui.KeyDown, 1}} {
+		by := mv.by
+		row.OnShortcut(ui.Alt, mv.key, func() {
+			if d.item != "" {
+				return
+			}
+			on, off := savedLists()
+			if next, _, ok := moveCodec(on, off, v, by, f.min); ok {
+				a.Store.SetConfig(f.key, next)
+				a.Sync()
+			}
+		})
+	}
+
+	row.Children(func() {
+		ui.Text(func() string {
+			use, i, _, _ := pos()
+			if !use {
+				return ""
+			}
+			return strconv.Itoa(i + 1)
+		}).Style(
+			s.Font(MonoFont), s.FontSize(11.5), s.FontWeight(500),
+			s.FontFeatures("tnum"), s.SingleLine(true),
+			s.TextColor(k.Faint), s.Width(14),
+		)
+		ui.Text(label).Style(
+			s.FontSize(12.5),
+			s.TextColor(func() s.Color {
+				use, _, _, _ := pos()
+				if use {
+					return k.Fg
+				}
+				return k.Muted
+			}),
+			s.Grow(1), s.Shrink(1), s.SingleLine(true), s.Ellipsis("…"),
+		)
+		ui.Show(func() bool {
+			use, _, on, _ := pos()
+			return use && len(on) > 1
+		}, func() {
+			moveBtn := func(key, lbl string, ic *ui.SVG, by int, disabledFn func() bool) {
+				b := ui.ButtonBase().Key(key).Label(lbl).Tooltip(lbl).Disabled(disabledFn).Style(
+					s.Width(22), s.Height(22), s.Radius(radiusInner),
+					s.Align(s.Center), s.Justify(s.Center),
+					ui.LiveOpacity(func() float32 {
+						if disabledFn() {
+							return 0.3
+						}
+						return 1
+					}),
+					s.Dynamic(func() s.Attr {
+						if disabledFn() {
+							return s.Of()
+						}
+						return s.Of(s.Cursor(s.CursorPointer), s.Hover(s.Background(k.Track)))
+					}),
+				)
+				b.OnClick(func() {
+					if disabledFn() {
+						return
+					}
+					on, off := savedLists()
+					if next, _, ok := moveCodec(on, off, v, by, f.min); ok {
+						a.Store.SetConfig(f.key, next)
+						a.Sync()
+					}
+				})
+				b.Children(func() {
+					ui.Icon(ic).Style(s.FontSize(12), s.TextColor(k.Muted))
+				})
+			}
+			moveBtn("up-"+v, locales.FieldOrderMoveUp(label), icChevronUp, -1, func() bool {
+				_, i, _, _ := pos()
+				return i == 0
+			})
+			moveBtn("down-"+v, locales.FieldOrderMoveDown(label), icChevron, 1, func() bool {
+				_, i, on, _ := pos()
+				return i == len(on)-1
+			})
+		})
+		togDisabled := func() bool {
+			use, _, on, _ := pos()
+			return use && len(on) <= f.min
+		}
+		togLabel := func() string {
+			use, _, _, _ := pos()
+			if use {
+				return locales.FieldOrderDisable(label)
+			}
+			return locales.FieldOrderEnable(label)
+		}
+		tog := ui.ButtonBase().Key("toggle-"+v).Label(togLabel).Tooltip(togLabel).Disabled(togDisabled).Style(
+			s.Width(22), s.Height(22), s.Radius(radiusInner),
+			s.Align(s.Center), s.Justify(s.Center),
+			ui.LiveOpacity(func() float32 {
+				if togDisabled() {
+					return 0.35
+				}
+				return 1
+			}),
+			s.Dynamic(func() s.Attr {
+				if togDisabled() {
+					return s.Of()
+				}
+				return s.Of(s.Cursor(s.CursorPointer), s.Hover(s.Background(k.Track)))
+			}),
+		)
+		tog.OnClick(func() {
+			if togDisabled() {
+				return
+			}
+			use, _, on, _ := pos()
+			if use {
+				next := slices.DeleteFunc(slices.Clone(on), func(x string) bool { return x == v })
+				a.Store.SetConfig(f.key, next)
+			} else {
+				next := append(slices.Clone(on), v)
 				a.Store.SetConfig(f.key, next)
 			}
-		}
-	}
-	row.Children(func() {
-		col := k.Fg
-		if use {
-			mono(c, strconv.Itoa(i+1), 11.5).TextColor(k.Faint).Width(14)
-		} else {
-			col = k.Muted
-			ui.Box(c).Width(14)
-		}
-		ui.Text(c, label).FontSize(12.5).TextColor(col).Grow(1).Shrink(1).SingleLine().Ellipsis("…")
-		if use && len(on) > 1 {
-			moveBtn := func(key, lbl string, ic *ui.SVG, by int, disabled bool) {
-				b := ui.ButtonBase(c.Key(key)).Size(22, 22).Radius(radiusInner).Center().
-					Label(lbl).Tooltip(lbl).Disabled(disabled)
-				if disabled {
-					b.Opacity(0.3)
-				} else {
-					b.Cursor(ui.CursorPointer)
-					if b.Hovered() {
-						b.Background(k.Track)
-					}
-					if b.Clicked() {
-						if next, _, ok := moveCodec(on, off, v, by, f.min); ok {
-							a.Store.SetConfig(f.key, next)
-						}
-					}
-				}
-				b.Children(func() { ui.Icon(c, ic).FontSize(12).TextColor(k.Muted) })
-			}
-			moveBtn("up-"+v, locales.FieldOrderMoveUp(label), icChevronUp, -1, i == 0)
-			moveBtn("down-"+v, locales.FieldOrderMoveDown(label), icChevron, 1, i == len(on)-1)
-		}
-		canRemove := len(on) > f.min
-		togLabel := locales.FieldOrderEnable(label)
-		togIcon := icPlus
-		togDisabled := false
-		if use {
-			togLabel = locales.FieldOrderDisable(label)
-			togIcon = icMinus
-			togDisabled = !canRemove
-		}
-		tog := ui.ButtonBase(c.Key("toggle-"+v)).Size(22, 22).Radius(radiusInner).Center().
-			Label(togLabel).Tooltip(togLabel).Disabled(togDisabled)
-		if togDisabled {
-			tog.Opacity(0.35)
-		} else {
-			tog.Cursor(ui.CursorPointer)
-			if tog.Hovered() {
-				tog.Background(k.Track)
-			}
-			if tog.Clicked() {
+			a.Sync()
+		})
+		tog.Children(func() {
+			ui.Icon(func() *ui.SVG {
+				use, _, _, _ := pos()
 				if use {
-					next := slices.DeleteFunc(slices.Clone(on), func(x string) bool { return x == v })
-					a.Store.SetConfig(f.key, next)
-				} else {
-					next := append(slices.Clone(on), v)
-					a.Store.SetConfig(f.key, next)
+					return icMinus
 				}
-			}
-		}
-		tog.Children(func() { ui.Icon(c, togIcon).FontSize(12).TextColor(k.Muted) })
-		ui.Icon(c, icGrip).FontSize(13).TextColor(k.Faint)
+				return icPlus
+			}).Style(s.FontSize(12), s.TextColor(k.Muted))
+		})
+		ui.Icon(icGrip).Style(s.FontSize(13), s.TextColor(k.Faint))
 	})
 }

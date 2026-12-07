@@ -17,6 +17,7 @@ import (
 
 func TestSettingsUpdatesInstallAndRestartFlow(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	var mu sync.Mutex
 	var pending []func()
 	post := func(fn func()) {
@@ -24,6 +25,7 @@ func TestSettingsUpdatesInstallAndRestartFlow(t *testing.T) {
 		pending = append(pending, fn)
 		mu.Unlock()
 	}
+	var a *App
 	drain := func(tt *ui.Tester, pred func() bool) {
 		t.Helper()
 		deadline := time.Now().Add(2 * time.Second)
@@ -34,6 +36,9 @@ func TestSettingsUpdatesInstallAndRestartFlow(t *testing.T) {
 			mu.Unlock()
 			for _, fn := range fns {
 				fn()
+			}
+			if len(fns) > 0 && a != nil {
+				a.Sync()
 			}
 			tt.Frame()
 			if pred() {
@@ -65,7 +70,8 @@ func TestSettingsUpdatesInstallAndRestartFlow(t *testing.T) {
 	})
 	t.Cleanup(u.Close)
 
-	a, act := newTestApp(remoteSettings())
+	var act *fakeActions
+	a, act = newTestApp(remoteSettings())
 	a.Updater = u
 	a.GoSettings("updates")
 	tt := stillTester(a.View, 1280, 900)
@@ -112,6 +118,7 @@ func TestSettingsUpdatesInstallAndRestartFlow(t *testing.T) {
 
 func TestSettingsUpdatesPreferencesAndSkip(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, act := newTestApp(remoteSettings())
 	u := updater.New(func(fn func()) { fn() }, updater.Deps{
 		Enabled:        func() bool { return true },
@@ -145,6 +152,7 @@ func TestSettingsUpdatesPreferencesAndSkip(t *testing.T) {
 		Prereleases:    a.Settings.IncludePrereleases,
 		SkippedVersion: a.Settings.SkippedVersion,
 	})
+	a.Sync()
 	tt.Frame()
 	if tt.HasText("Update available") || !tt.HasText("Skipped v2.2.0 for background checks") {
 		t.Fatalf("expected sidebar prompt hidden and skip row shown: %q", tt.Texts())
@@ -166,6 +174,7 @@ func TestSettingsUpdatesPreferencesAndSkip(t *testing.T) {
 		t.Fatalf("Download updates automatically did not toggle on: %+v", act.applied)
 	}
 	a.Settings = *act.applied
+	a.Sync()
 	tt.Frame()
 
 	if err := tt.Click("Include prereleases"); err != nil {
@@ -175,6 +184,7 @@ func TestSettingsUpdatesPreferencesAndSkip(t *testing.T) {
 		t.Fatalf("Include prereleases did not toggle on: %+v", act.applied)
 	}
 	a.Settings = *act.applied
+	a.Sync()
 	tt.Frame()
 
 	if err := tt.Click("Check for updates automatically"); err != nil {
@@ -187,6 +197,7 @@ func TestSettingsUpdatesPreferencesAndSkip(t *testing.T) {
 
 func TestSettingsUpdatesReadOnlyInstallOpensRelease(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, act := newTestApp(mode.DefaultSettings())
 	a.Settings.Mode = mode.Remote
 	a.Settings.RemoteURL = "http://nas:18570"
@@ -220,6 +231,7 @@ func TestSettingsUpdatesReadOnlyInstallOpensRelease(t *testing.T) {
 
 func TestSettingsUpdatesFailedCheckShowsFriendlyError(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	var mu sync.Mutex
 	var pending []func()
 	post := func(fn func()) {
@@ -255,6 +267,9 @@ func TestSettingsUpdatesFailedCheckShowsFriendlyError(t *testing.T) {
 		mu.Unlock()
 		for _, fn := range fns {
 			fn()
+		}
+		if len(fns) > 0 {
+			a.Sync()
 		}
 		tt.Frame()
 		if tt.HasText("Try again") {

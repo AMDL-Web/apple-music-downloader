@@ -73,6 +73,7 @@ func backendQueue(t *testing.T, a *App) []string {
 
 func TestAQueuedJobDragsToRunFirst(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, run := queueApp(t)
 	tt := queueTester(a)
 	q := a.Store.Queued()
@@ -85,7 +86,7 @@ func TestAQueuedJobDragsToRunFirst(t *testing.T) {
 	if got := backendQueue(t, a); !slices.Equal(got, before) {
 		t.Errorf("the queue moved before the job was let go: %v", got)
 	}
-	tt.Release(x, y)
+	tt.Release(ui.Point{X: x, Y: y})
 	tt.Frame()
 	want := []string{last.ID, before[0], before[1]}
 	if got := queuedIDs(a); !slices.Equal(got, want) || a.qd.item != "" {
@@ -104,6 +105,7 @@ func TestAQueuedJobDragsToRunFirst(t *testing.T) {
 
 func TestAQueueDragGivenUpMovesNothing(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := queueApp(t)
 	tt := queueTester(a)
 	q := a.Store.Queued()
@@ -112,7 +114,7 @@ func TestAQueueDragGivenUpMovesNothing(t *testing.T) {
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 	x, y := center(t, tt, q[1].Name())
-	tt.Release(x, y)
+	tt.Release(ui.Point{X: x, Y: y})
 	tt.Frame()
 	if got := queuedIDs(a); !slices.Equal(got, before) || a.qd.item != "" {
 		t.Errorf("after Escape, Up next shows %v, dragging %q", got, a.qd.item)
@@ -124,6 +126,7 @@ func TestAQueueDragGivenUpMovesNothing(t *testing.T) {
 
 func TestTheKeyboardAndMenuMoveAQueuedJob(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, run := queueApp(t)
 	tt := queueTester(a)
 	before := queuedIDs(a)
@@ -165,6 +168,7 @@ func TestTheKeyboardAndMenuMoveAQueuedJob(t *testing.T) {
 
 func TestAMoveTheQueueOutranRollsBack(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, run := queueApp(t)
 	before := queuedIDs(a)
 	// The app still thinks a job that started is waiting, first.
@@ -192,6 +196,7 @@ func TestAMoveTheQueueOutranRollsBack(t *testing.T) {
 
 func TestADraggedJobGoesWhereItsCopyIs(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	order := []string{"a", "b", "c"}
 	for _, c := range []struct {
 		y    float32

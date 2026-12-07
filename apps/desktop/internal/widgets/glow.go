@@ -1,6 +1,7 @@
 package widgets
 
 import (
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
 )
@@ -74,7 +75,7 @@ const (
 
 // drawGlow fills r with the backdrop's discs in light and deep over
 // ground, all three straight colors.
-func drawGlow(p *ui.Painter, r ui.Rect, ground, light, deep ui.Color) {
+func drawGlow(p *ui.Painter, r ui.Rect, ground, light, deep s.Color) {
 	v := glow.NewValues()
 	setColor(v, glowGround, ground)
 	setColor(v, glowLight, light)
@@ -84,6 +85,6 @@ func drawGlow(p *ui.Painter, r ui.Rect, ground, light, deep ui.Color) {
 }
 
 // setColor sets u to c's components, from 0 to 1.
-func setColor(v *shader.Values, u shader.Uniform, c ui.Color) {
+func setColor(v *shader.Values, u shader.Uniform, c s.Color) {
 	v.Vec4(u, float32(c.R)/255, float32(c.G)/255, float32(c.B)/255, float32(c.A)/255)
 }

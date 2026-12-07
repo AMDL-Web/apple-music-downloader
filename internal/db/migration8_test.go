@@ -81,8 +81,16 @@ func TestMigration8DetachesRunsOfMissingRecords(t *testing.T) {
 		if len(after[table]) != len(rows) {
 			t.Errorf("%s has %d rows, want %d", table, len(after[table]), len(rows))
 		}
-		if !reflect.DeepEqual(rows, after[table]) && table != "runs" {
-			t.Errorf("%s changed", table)
+		if table == "runs" {
+			continue
+		}
+		for id, old := range rows {
+			now := after[table][id]
+			for col, value := range old {
+				if !reflect.DeepEqual(now[col], value) {
+					t.Errorf("%s %s.%s = %#v, want %#v", table, id, col, now[col], value)
+				}
+			}
 		}
 	}
 	for id, old := range before["runs"] {

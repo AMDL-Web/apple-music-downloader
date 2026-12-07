@@ -34,7 +34,7 @@ func searchWithRegions(theme string, w, h int, regions ...string) (*App, *ui.Tes
 		Artists: &client.HitGroup{Items: []client.SearchHit{{Type: "artist", ID: "4", Name: "ヨルシカ", Genre: "J-Pop"}}},
 	}
 	s.Search.Status = store.SearchReady
-	tt := stillTester(a.View, w, h)
+	tt := stillTester(a.View, float32(w), float32(h))
 	a.FocusField()
 	tt.Frame()
 	return a, tt
@@ -42,6 +42,7 @@ func searchWithRegions(theme string, w, h int, regions ...string) (*App, *ui.Tes
 
 func TestRegionSwitchShowsOnlyAcrossTwoRegions(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	for _, tc := range []struct {
 		regions []string
 		shown   bool
@@ -62,6 +63,7 @@ func TestRegionSwitchShowsOnlyAcrossTwoRegions(t *testing.T) {
 
 func TestChoosingARegionSearchesThere(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, tt := searchWithRegions("dark", 1280, 800, "us", "jp")
 	s := a.Store
 	if s.SearchRegion() != "us" || s.Search.Region != "" {
@@ -81,6 +83,7 @@ func TestChoosingARegionSearchesThere(t *testing.T) {
 
 func TestThreeRegionsAreAMenu(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, tt := searchWithRegions("dark", 1280, 800, "us", "jp", "gb")
 	if tt.HasText("Japan") {
 		t.Errorf("more than two regions laid out side by side: %q", tt.Texts())
@@ -100,6 +103,7 @@ func TestThreeRegionsAreAMenu(t *testing.T) {
 
 func TestRegionSwitchHidesForStorefrontPinnedISRCAndShowsForBareISRC(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Theme = "dark"
 	s := a.Store
@@ -130,6 +134,7 @@ func TestRegionSwitchHidesForStorefrontPinnedISRCAndShowsForBareISRC(t *testing.
 		}},
 	}
 	s.Search.Status = store.SearchReady
+	a.Sync()
 	tt.Frame()
 	if !tt.HasText("Japan") || !tt.HasText("United States") {
 		t.Fatalf("region switcher should show for bare isrc: search: %q", tt.Texts())

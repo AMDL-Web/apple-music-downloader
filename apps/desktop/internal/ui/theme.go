@@ -3,6 +3,7 @@ package ui
 import (
 	"math"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -13,58 +14,58 @@ type Tokens struct {
 	Dark bool
 	// Ink is behind everything; Ground the content area; Raise and Raise2
 	// cards and fields above it.
-	Ink, Ground, Raise, Raise2 ui.Color
+	Ink, Ground, Raise, Raise2 style.Color
 	// Line and Line2 are hairlines, the second stronger.
-	Line, Line2                   ui.Color
-	Fg, Muted, Faint              ui.Color
-	Accent, AccentInk, AccentSoft ui.Color
-	OK, Warn, Bad                 ui.Color
-	OKSoft, WarnSoft, BadSoft     ui.Color
+	Line, Line2                   style.Color
+	Fg, Muted, Faint              style.Color
+	Accent, AccentInk, AccentSoft style.Color
+	OK, Warn, Bad                 style.Color
+	OKSoft, WarnSoft, BadSoft     style.Color
 	// Skip is a track that was already on disk, as the web console's
 	// --skipped.
-	Skip ui.Color
+	Skip style.Color
 	// Wash is a faint neutral fill (a card or a row under the pointer)
 	// that reads over the window's material as over a solid ground;
 	// Track an empty bar, and the stronger fill of a selected row.
-	Wash, Track ui.Color
+	Wash, Track style.Color
 	// Pill is the selected segment and the big action button: white on
 	// dark, ink on light.
-	Pill, PillInk ui.Color
+	Pill, PillInk style.Color
 	// Tile colors are the sidebar's icon squares.
-	TileHome, TileQueue, TileLibrary, TileSystem, TileSettings, TileDisk ui.Color
+	TileHome, TileQueue, TileLibrary, TileSystem, TileSettings, TileDisk style.Color
 }
 
-func rgba(hex string, a float32) ui.Color { return ui.Hex(hex).Alpha(a) }
+func rgba(hex string, a float32) style.Color { return style.Hex(hex).Alpha(a) }
 
 // DarkTokens are the dark theme, the one the app is designed in first.
 var DarkTokens = Tokens{
 	Dark: true,
-	Ink:  ui.Hex("#0c0d12"), Ground: ui.Hex("#111219"), Raise: ui.Hex("#181a23"), Raise2: ui.Hex("#1f2230"),
+	Ink:  style.Hex("#0c0d12"), Ground: style.Hex("#111219"), Raise: style.Hex("#181a23"), Raise2: style.Hex("#1f2230"),
 	Line: rgba("#eceef8", .09), Line2: rgba("#eceef8", .16),
-	Fg: ui.Hex("#eef0f7"), Muted: ui.Hex("#a3a8bb"), Faint: ui.Hex("#878ca1"),
-	Accent: ui.Hex("#93a8ff"), AccentInk: ui.Hex("#0c1030"), AccentSoft: rgba("#93a8ff", .16),
-	OK: ui.Hex("#62d69a"), Warn: ui.Hex("#f3b75e"), Bad: ui.Hex("#ff8a7c"),
+	Fg: style.Hex("#eef0f7"), Muted: style.Hex("#a3a8bb"), Faint: style.Hex("#878ca1"),
+	Accent: style.Hex("#93a8ff"), AccentInk: style.Hex("#0c1030"), AccentSoft: rgba("#93a8ff", .16),
+	OK: style.Hex("#62d69a"), Warn: style.Hex("#f3b75e"), Bad: style.Hex("#ff8a7c"),
 	OKSoft: rgba("#62d69a", .14), WarnSoft: rgba("#f3b75e", .14), BadSoft: rgba("#ff8a7c", .14),
-	Skip: ui.Hex("#bf5af2"),
+	Skip: style.Hex("#bf5af2"),
 	Wash: rgba("#eceef8", .06), Track: rgba("#eceef8", .10),
-	Pill: ui.Hex("#f4f5fa"), PillInk: ui.Hex("#12131a"),
-	TileHome: ui.Hex("#f2445e"), TileQueue: ui.Hex("#4f7cff"), TileLibrary: ui.Hex("#e0507a"), TileSystem: ui.Hex("#2fb36f"),
-	TileSettings: ui.Hex("#8a8f9e"), TileDisk: ui.Hex("#c08a3e"),
+	Pill: style.Hex("#f4f5fa"), PillInk: style.Hex("#12131a"),
+	TileHome: style.Hex("#f2445e"), TileQueue: style.Hex("#4f7cff"), TileLibrary: style.Hex("#e0507a"), TileSystem: style.Hex("#2fb36f"),
+	TileSettings: style.Hex("#8a8f9e"), TileDisk: style.Hex("#c08a3e"),
 }
 
 // LightTokens are the light theme.
 var LightTokens = Tokens{
-	Ink: ui.Hex("#eef0f5"), Ground: ui.Hex("#f6f7fa"), Raise: ui.Hex("#ffffff"), Raise2: ui.Hex("#f0f2f7"),
+	Ink: style.Hex("#eef0f5"), Ground: style.Hex("#f6f7fa"), Raise: style.Hex("#ffffff"), Raise2: style.Hex("#f0f2f7"),
 	Line: rgba("#141622", .09), Line2: rgba("#141622", .16),
-	Fg: ui.Hex("#161822"), Muted: ui.Hex("#555b6e"), Faint: ui.Hex("#5f6476"),
-	Accent: ui.Hex("#3d58e0"), AccentInk: ui.Hex("#ffffff"), AccentSoft: rgba("#3d58e0", .12),
-	OK: ui.Hex("#17834b"), Warn: ui.Hex("#9a5c00"), Bad: ui.Hex("#c23a2c"),
+	Fg: style.Hex("#161822"), Muted: style.Hex("#555b6e"), Faint: style.Hex("#5f6476"),
+	Accent: style.Hex("#3d58e0"), AccentInk: style.Hex("#ffffff"), AccentSoft: rgba("#3d58e0", .12),
+	OK: style.Hex("#17834b"), Warn: style.Hex("#9a5c00"), Bad: style.Hex("#c23a2c"),
 	OKSoft: rgba("#17834b", .10), WarnSoft: rgba("#9a5c00", .10), BadSoft: rgba("#c23a2c", .10),
-	Skip: ui.Hex("#8944ab"),
+	Skip: style.Hex("#8944ab"),
 	Wash: rgba("#141622", .05), Track: rgba("#141622", .10),
-	Pill: ui.Hex("#161822"), PillInk: ui.Hex("#ffffff"),
-	TileHome: ui.Hex("#f2445e"), TileQueue: ui.Hex("#4f7cff"), TileLibrary: ui.Hex("#e0507a"), TileSystem: ui.Hex("#2fb36f"),
-	TileSettings: ui.Hex("#8a8f9e"), TileDisk: ui.Hex("#c08a3e"),
+	Pill: style.Hex("#161822"), PillInk: style.Hex("#ffffff"),
+	TileHome: style.Hex("#f2445e"), TileQueue: style.Hex("#4f7cff"), TileLibrary: style.Hex("#e0507a"), TileSystem: style.Hex("#2fb36f"),
+	TileSettings: style.Hex("#8a8f9e"), TileDisk: style.Hex("#c08a3e"),
 }
 
 // Fonts. The interface and the big titles use the system font; only audio
@@ -110,10 +111,14 @@ const (
 	radiusFull  = 999
 )
 
-// applyTheme sets the widgets' theme from the tokens, so the toolkit's own
-// controls (inputs, switches, menus) match the app.
-func applyTheme(c *ui.Context, k *Tokens) {
-	t := *c.Theme()
+// themeFromTokens builds a MyGo Theme carrying k's palette, scrollbar styling,
+// and typography defaults.
+func themeFromTokens(k *Tokens, scrollbarAlpha float32) *ui.Theme {
+	base := ui.LightTheme()
+	if k.Dark {
+		base = ui.DarkTheme()
+	}
+	t := *base
 	t.Dark = k.Dark
 	t.Background, t.Surface = k.Ground, k.Raise
 	t.SurfaceHover, t.SurfacePressed = k.Raise2, k.Raise2.Mix(k.Fg, 0.06)
@@ -124,13 +129,46 @@ func applyTheme(c *ui.Context, k *Tokens) {
 	t.Danger, t.Warning, t.Success = k.Bad, k.Warn, k.OK
 	t.Selection, t.Focus = k.AccentSoft, k.Accent
 	t.Radius, t.FontSize = radiusControl, 13
-	c.SetTheme(&t)
+	t.Scrollbar, t.ScrollbarWidth = k.Fg.Alpha(scrollbarAlpha), scrollThumb
+	return &t
+}
+
+// applyTheme sets the widgets' theme from the tokens, so the toolkit's own
+// controls (inputs, switches, menus) match the app.
+func applyTheme(k *Tokens) {
+	c := ui.Current()
+	t := themeFromTokens(k, 0.34)
+	c.SetTheme(t)
+}
+
+// syncTheme configures MyGo's window theme to match the app's appearance
+// preference: an explicit "light"/"dark" override pins that theme, while
+// "system" (or unset) uses SetThemes so the window follows OS appearance
+// changes (and ui.Tester.SetDark) live.
+func (a *App) syncTheme(c *ui.Context) {
+	a.syncThemeAlpha(c, 0.34)
+}
+
+// syncThemeAlpha applies the app's appearance preference with the given
+// scrollbar opacity (used by both initial mount/theme switches and scrollbar
+// fade transitions).
+func (a *App) syncThemeAlpha(c *ui.Context, scrollbarAlpha float32) {
+	light := themeFromTokens(&LightTokens, scrollbarAlpha)
+	dark := themeFromTokens(&DarkTokens, scrollbarAlpha)
+	switch a.effectiveTheme() {
+	case "light":
+		c.SetTheme(light)
+	case "dark":
+		c.SetTheme(dark)
+	default:
+		c.SetThemes(light, dark)
+	}
 }
 
 // Palette is an album's colors from the catalog: a background and four text
 // colors, hex without "#". Zero when the catalog had none.
 type Palette struct {
-	Bg, Text1, Text2, Text3, Text4 ui.Color
+	Bg, Text1, Text2, Text3, Text4 style.Color
 	OK                             bool
 }
 
@@ -139,17 +177,17 @@ func ParsePalette(bg, t1, t2, t3, t4 string) Palette {
 	if bg == "" {
 		return Palette{}
 	}
-	h := func(s string) ui.Color {
+	h := func(s string) style.Color {
 		if s == "" {
-			return ui.Color{}
+			return style.Color{}
 		}
-		return ui.Hex(s) // with or without its "#"
+		return style.Hex(s) // with or without its "#"
 	}
 	return Palette{Bg: h(bg), Text1: h(t1), Text2: h(t2), Text3: h(t3), Text4: h(t4), OK: true}
 }
 
 // luminance is the relative luminance of c (WCAG).
-func luminance(c ui.Color) float64 {
+func luminance(c style.Color) float64 {
 	ch := func(v uint8) float64 {
 		f := float64(v) / 255
 		if f <= 0.03928 {
@@ -161,7 +199,7 @@ func luminance(c ui.Color) float64 {
 }
 
 // Contrast is the WCAG contrast ratio between two colors.
-func Contrast(a, b ui.Color) float64 {
+func Contrast(a, b style.Color) float64 {
 	la, lb := luminance(a), luminance(b)
 	if la < lb {
 		la, lb = lb, la
@@ -171,18 +209,18 @@ func Contrast(a, b ui.Color) float64 {
 
 // Readable returns fg when it reads at 4.5:1 on bg, else whichever of the
 // theme's text colors reads better.
-func Readable(fg, bg ui.Color, k *Tokens) ui.Color {
+func Readable(fg, bg style.Color, k *Tokens) style.Color {
 	return ReadableOn(fg, k, bg)
 }
 
 // ReadableOn returns fg when it reads at 4.5:1 across every background in
 // bgs, else whichever of the theme's text colors has the stronger worst-case
 // contrast. Translucent fg colors are composited over each bg before measuring.
-func ReadableOn(fg ui.Color, k *Tokens, bgs ...ui.Color) ui.Color {
+func ReadableOn(fg style.Color, k *Tokens, bgs ...style.Color) style.Color {
 	if len(bgs) == 0 {
 		return k.Fg
 	}
-	minContrast := func(c ui.Color) float64 {
+	minContrast := func(c style.Color) float64 {
 		best := math.MaxFloat64
 		for _, bg := range bgs {
 			eff := c
@@ -207,7 +245,7 @@ func ReadableOn(fg ui.Color, k *Tokens, bgs ...ui.Color) ui.Color {
 
 // readableWithAlpha checks fg at alpha against bgs and returns the opaque fg
 // when it stays at 4.5:1, else the theme fallback from ReadableOn.
-func readableWithAlpha(fg ui.Color, alpha float32, k *Tokens, bgs ...ui.Color) ui.Color {
+func readableWithAlpha(fg style.Color, alpha float32, k *Tokens, bgs ...style.Color) style.Color {
 	if fg.A == 0 {
 		return ReadableOn(fg, k, bgs...)
 	}
@@ -229,11 +267,11 @@ const (
 
 // backdropColors derives the light and deep tint colors over ground so the
 // resulting backdrop stays within the theme's readable luminance range.
-func backdropColors(ground, bg ui.Color, strength float32, deepTarget ui.Color, deepMix, deepStrength float32, dark, overlap bool) (light, deep ui.Color) {
+func backdropColors(ground, bg style.Color, strength float32, deepTarget style.Color, deepMix, deepStrength float32, dark, overlap bool) (light, deep style.Color) {
 	if bg.A == 0 {
-		return bg, ui.Color{}
+		return bg, style.Color{}
 	}
-	fits := func(c ui.Color) bool {
+	fits := func(c style.Color) bool {
 		d := c.Mix(deepTarget, deepMix)
 		lightBg := ground.Mix(c, strength)
 		deepBg := ground.Mix(d, deepStrength)
@@ -267,11 +305,11 @@ func backdropColors(ground, bg ui.Color, strength float32, deepTarget ui.Color, 
 // background and text colors that stands out at 3:1 on the ground, so a bar
 // reads as the album's rather than as plain black or white; else the app's
 // accent.
-func AccentFor(p Palette, k *Tokens) ui.Color {
+func AccentFor(p Palette, k *Tokens) style.Color {
 	if !p.OK {
 		return k.Accent
 	}
-	for _, c := range []ui.Color{p.Bg, p.Text2, p.Text1} {
+	for _, c := range []style.Color{p.Bg, p.Text2, p.Text1} {
 		if c.A != 0 && Contrast(c, k.Ground) >= 3 {
 			return c
 		}

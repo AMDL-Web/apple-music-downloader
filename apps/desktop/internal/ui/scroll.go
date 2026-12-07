@@ -3,6 +3,7 @@ package ui
 import (
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
 )
@@ -31,22 +32,31 @@ const (
 	scrollFadeOut = 250 * time.Millisecond
 )
 
-// scrollState is the place of the scroll container under key, which notes
-// when it moved, for the thumbs (scrollbars).
-func (a *App) scrollState(c *ui.Context, key string) *ui.ScrollState {
+// scrollState is the place of the scroll container under key, created once and
+// retained across screen switches.
+func (a *App) scrollState(key string) *ui.ScrollState {
 	if a.scrolls == nil {
 		a.scrolls, a.scrollSeen = map[string]*ui.ScrollState{}, map[string]float32{}
 	}
 	st := a.scrolls[key]
 	if st == nil {
-		st = &ui.ScrollState{}
+		st = ui.NewScrollState()
 		a.scrolls[key] = st
 	}
-	if seen, ok := a.scrollSeen[key]; ok && seen != st.Y {
-		a.scrolledAt = c.Now()
-	}
-	a.scrollSeen[key] = st.Y
 	return st
+}
+
+// watchScroll tracks movement on a ScrollState bound inside a retained view,
+// updating scrolledAt and scheduling scrollbar fade when it moves.
+func (a *App) watchScroll(key string, st *ui.ScrollState) {
+	c := ui.Current()
+	ui.Watch(st.Y, func(y, _ float32) {
+		if seen, ok := a.scrollSeen[key]; ok && seen != y {
+			a.scrolledAt = c.Now()
+			a.bumpScrolled()
+		}
+		a.scrollSeen[key] = y
+	})
 }
 
 // edgeFade fades what an element draws to nothing towards its top over
@@ -79,86 +89,113 @@ var (
 // clear at their trailing edge (scrollGutter for a list that runs to it, 0
 // for content with room of its own), and an edge with more beyond it fades
 // out (edgeFade, with EdgeFades). Size the area it returns, as by Grow.
-func (a *App) scrollArea(c *ui.Context, key string, gutter float32, children func()) ui.Element {
-	st := a.scrollState(c, key)
-	area := ui.Box(c.Key(key + "-area")).MinHeight(0)
+func (a *App) scrollArea(key string, gutter float32, children func()) ui.Element {
+	st := a.scrollState(key)
+	area := ui.Box().Key(key + "-area").Style(s.MinHeight(0))
 	area.Children(func() {
-		sc := ui.Scroll(c.Key(key)).Absolute().Top(0).Left(0).Right(0).Bottom(0).TrackScroll(st)
+		sc := ui.ScrollView().Key(key).Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0)).TrackScroll(st)
+		a.watchScroll(key, st)
 		a.fadeEdges(sc, st)
 		if key != "album" && key != "activity" {
 			a.noteView(sc)
 		}
 		sc.Children(func() {
-			ui.Column(c).FillWidth().Padding(0, gutter, 0, 0).Children(children)
+			ui.Column().Style(s.Width(s.Fill), s.Padding(0, gutter, 0, 0)).Children(children)
 		})
 	})
 	return area
 }
 
 // fadeEdges fades the edges of sc, a scroll container scrolled by st, that
-// have more beyond them (edgeFade, with EdgeFades): from nothing at sc's
-// own edge to the whole, inwards, over a band that grows with what has scrolled under it, up
-// to scrollFade, so the first pixels scrolled away thin out only the
-// pixels that go, and nothing shows outside sc. The band starts at sc's own
-// edge, so whatever stays above it, a page's title or a list's header,
-// keeps clear of it: it fades only what scrolls under that.
+// have more beyond them (edgeFade, with EdgeFades).
 func (a *App) fadeEdges(sc ui.Element, st *ui.ScrollState) {
-	var top, bottom float32
-	if st.Y > 1 {
-		top = min(scrollFade, scrollFadeRamp*st.Y)
-	}
-	if st.MaxY-st.Y > 1 {
-		bottom = min(scrollFade, scrollFadeRamp*(st.MaxY-st.Y))
-	}
-	if a.EdgeFades && (top > 0 || bottom > 0) {
-		v := edgeFade.NewValues().Float(edgeFadeTop, top).Float(edgeFadeBottom, bottom)
-		sc.Effect(edgeFade.Effect(shader.Options{Values: v}))
-	}
+	v := edgeFade.NewValues()
+	fx := edgeFade.Effect(shader.Options{Values: v})
+	active := false
+	ui.Effect(func() {
+		_ = a.sig.rev.Get()
+		y, maxY := st.Y(), st.MaxY()
+		var top, bottom float32
+		if y > 1 {
+			top = min(scrollFade, scrollFadeRamp*y)
+		}
+		if maxY-y > 1 {
+			bottom = min(scrollFade, scrollFadeRamp*(maxY-y))
+		}
+		want := a.EdgeFades && (top > 0 || bottom > 0)
+		if want {
+			v.Float(edgeFadeTop, top).Float(edgeFadeBottom, bottom)
+			if !active {
+				active = true
+				sc.Effect(fx)
+			} else {
+				sc.Repaint()
+			}
+		} else if active {
+			active = false
+			sc.Effect(nil)
+		}
+	})
 }
 
 // noteView notes sc, a scroll container of a screen the album page flies
 // from or to, for flightClip: the page's own containers are not noted.
 func (a *App) noteView(sc ui.Element) {
-	a.fly.views = append(a.fly.views, sc.Bounds())
-}
-
-// scrollbars colors the thumbs as the frame ends: always where the desktop
-// shows scroll bars always, else while a list moves and for scrollHold
-// after, fading out over scrollFadeOut.
-func (a *App) scrollbars(c *ui.Context, k *Tokens) {
-	shown := float32(1)
-	if !a.ScrollbarsAlways {
-		since := c.Now().Sub(a.scrolledAt)
-		switch {
-		case since < scrollHold:
-			c.After(scrollHold - since)
-		case since < scrollHold+scrollFadeOut:
-			shown = 1 - float32(since-scrollHold)/float32(scrollFadeOut)
-			c.After(16 * time.Millisecond)
-		default:
-			shown = 0
+	a.fly.viewEls = append(a.fly.viewEls, sc)
+	ui.OnCleanup(func() {
+		for i, el := range a.fly.viewEls {
+			if el == sc {
+				a.fly.viewEls = append(a.fly.viewEls[:i], a.fly.viewEls[i+1:]...)
+				break
+			}
 		}
-	}
-	t := *c.Theme()
-	t.Scrollbar, t.ScrollbarWidth = k.Fg.Alpha(0.34*shown), scrollThumb
-	c.SetTheme(&t)
+	})
 }
 
-// scrolling reports whether a list moved within scrollHold, and asks for a
-// frame for when that ends, or whether the album page moves in or out.
-// Stage bars hold their stripes meanwhile (widgets.StageBar's Still): MyGo
-// paces the window to the 30 frames a second they ask for, and on macOS
-// has the display refresh that often, so a list scrolled past them, or a
-// page flying, would move at 30 frames a second instead of the display's
-// rate.
-func (a *App) scrolling(c *ui.Context) bool {
+// scrollbars installs an effect that updates the scrollbar thumb opacity as
+// scroll containers move and fade out after scrollHold.
+func (a *App) scrollbars() {
+	c := ui.Current()
+	var cancel func()
+	ui.OnCleanup(func() {
+		if cancel != nil {
+			cancel()
+		}
+	})
+	ui.Effect(func() {
+		_ = a.sig.scrolled.Get()
+		if cancel != nil {
+			cancel()
+			cancel = nil
+		}
+		shown := float32(1)
+		if !a.ScrollbarsAlways {
+			since := c.Now().Sub(a.scrolledAt)
+			switch {
+			case a.scrolledAt.IsZero():
+				shown = 0
+			case since < scrollHold:
+				cancel = c.After(scrollHold-since, a.bumpScrolled)
+			case since < scrollHold+scrollFadeOut:
+				shown = 1 - float32(since-scrollHold)/float32(scrollFadeOut)
+				cancel = c.After(16*time.Millisecond, a.bumpScrolled)
+			default:
+				shown = 0
+			}
+		}
+		a.syncThemeAlpha(c, 0.34*shown)
+	})
+}
+
+// scrolling reports whether a list moved within scrollHold, or whether the
+// album page moves in or out.
+func (a *App) scrolling() bool {
+	c := a.uiCtx()
+	_ = a.sig.scrolled.Get()
+	_ = a.sig.fly.Get()
 	if a.fly.moving {
 		return true
 	}
 	since := c.Now().Sub(a.scrolledAt)
-	if a.scrolledAt.IsZero() || since >= scrollHold {
-		return false
-	}
-	c.After(scrollHold - since)
-	return true
+	return !a.scrolledAt.IsZero() && since < scrollHold
 }

@@ -2,7 +2,6 @@ package media
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -147,15 +146,17 @@ type trackOutput struct {
 // tag run on temp storage (typically fast local disk), so a possibly slow
 // downloads volume sees one sequential write: the commit.
 func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBackend, out trackOutput, set publishStage) error {
+	out.item.ALACDamage = nil
 	set(domain.ItemSaving, out.labels.saving, nil)
 	if d.cfg.Download.CheckIntegrity {
 		verifyStart := time.Now()
-		if out.staged.inlineCheck != nil && out.staged.inlineCheck.repairedPackets > 0 {
-			payload, _ := json.Marshal(map[string]any{"patched_packets": out.staged.inlineCheck.repairedPackets})
-			_ = out.reporter.Event(ctx, domain.Event{JobID: out.job.ID, ItemID: out.item.ID, Type: domain.EventALACRepaired, Phase: out.codec, Payload: payload})
+		alreadyRepairedInline := out.staged.inlineCheck != nil && out.staged.inlineCheck.verified && out.staged.inlineCheck.codec == "alac"
+		if out.staged.inlineCheck != nil && out.staged.inlineCheck.alacDamage.HasDamage() {
+			d.recordALACDamage(ctx, out, out.staged.inlineCheck.alacDamage)
+		} else if out.staged.inlineCheck != nil && out.staged.inlineCheck.repairedPackets > 0 {
+			d.recordALACDamage(ctx, out, &domain.ALACDamage{PatchedPackets: out.staged.inlineCheck.repairedPackets})
 		}
 		if err := d.verifyStaged(ctx, backend, out); err != nil {
-			alreadyRepairedInline := out.staged.inlineCheck != nil && out.staged.inlineCheck.verified && out.staged.inlineCheck.codec == "alac"
 			if !out.allowALACRepair || alreadyRepairedInline {
 				return fmt.Errorf("%s: %w", out.labels.integrityFailed, err)
 			}
@@ -253,12 +254,45 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 	return nil
 }
 
+// recordALACDamage persists dmg onto out.item (which flows to run_items and the
+// library files slot) and emits EventALACRepaired with a complete track snapshot
+// payload and a human-readable warning message explaining that only decodability
+// was restored.
+func (d *Downloader) recordALACDamage(ctx context.Context, out trackOutput, dmg *domain.ALACDamage) {
+	if !dmg.HasDamage() {
+		return
+	}
+	cp := dmg.Clone()
+	out.item.ALACDamage = cp
+	extra := map[string]any{
+		"patched_packets":       cp.PatchedPackets,
+		"damaged_escape_frames": cp.DamagedEscapeFrames,
+	}
+	if cp.InvisibleDamagedFrames > 0 {
+		extra["invisible_damaged_frames"] = cp.InvisibleDamagedFrames
+	}
+	if len(cp.FrameIndices) > 0 {
+		extra["frame_indices"] = cp.FrameIndices
+	}
+	if cp.SamplesPerFrame > 0 {
+		extra["samples_per_frame"] = cp.SamplesPerFrame
+	}
+	payload := domain.MarshalEventPayload(*out.item, extra)
+	_ = out.reporter.Event(ctx, domain.Event{
+		JobID:   out.job.ID,
+		ItemID:  out.item.ID,
+		Type:    domain.EventALACRepaired,
+		Phase:   out.codec,
+		Message: cp.Summary(out.item.SampleRate),
+		Payload: payload,
+	})
+}
+
 // repairALACOutput is the ALAC integrity-repair fallback, run only when the
 // flattened file fails the decode check: patch, report, re-verify.
 func (d *Downloader) repairALACOutput(ctx context.Context, backend mediaBackend, out trackOutput) error {
-	err := backend.repairALAC(ctx, out.staged, func(patched int) {
-		payload, _ := json.Marshal(map[string]any{"patched_packets": patched})
-		_ = out.reporter.Event(ctx, domain.Event{JobID: out.job.ID, ItemID: out.item.ID, Type: domain.EventALACRepaired, Phase: out.codec, Payload: payload})
+	err := backend.repairALAC(ctx, out.staged, func(dmg *domain.ALACDamage) {
+		d.recordALACDamage(ctx, out, dmg)
 	})
 	if err != nil {
 		return err
