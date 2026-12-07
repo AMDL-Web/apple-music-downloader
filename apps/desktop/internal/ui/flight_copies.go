@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -31,85 +32,127 @@ func (f *flight) wallShown() float32 {
 // page's, the one's text fading out in it as the other's fades in; and the
 // label as it swaps (flyLabel). Where they have not moved, they are their
 // matches, drawn as those are.
-func (a *App) flightCopies(c *ui.Context, k *Tokens) {
+func (a *App) flightCopies(k *Tokens) {
+	a.ensureSignals()
 	f := &a.fly
-	if !f.moving {
-		return
-	}
-	over := ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough()
-	o, t := over.LayoutBounds(), f.travel()
-	if f.growing() {
-		// Where the surface carries the layer in this frame, not where it
-		// did in the frame before.
-		o.X, o.Y = o.X-f.ridePrev.X+f.ride.X, o.Y-f.ridePrev.Y+f.ride.Y
-	}
-	over.Children(func() {
-		if f.paired[partTag] == morphs {
-			src, dst := f.src[partTag], f.tag
-			gilt := func(hi bool) float32 {
-				if hi {
-					return 1
+	ui.Show(func() bool {
+		_ = a.sig.fly.Get()
+		return f.moving
+	}, func() {
+		over := ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).PassThrough(true)
+		over.Children(func() {
+			ui.Dynamic(func() {
+				_ = a.sig.fly.Get()
+				if !f.moving {
+					return
 				}
-				return 0
-			}
-			box, ink := tagBox(c.Key(partTag), k, lerp(gilt(src.hi), gilt(dst.hi), t), src.color.Mix(dst.fg, t))
-			box.Absolute().Left(lerp(src.box.X, dst.box.X, t) - o.X).Top(lerp(src.box.Y, dst.box.Y, t) - o.Y).
-				Width(lerp(src.box.W, dst.box.W, t)).Clip()
-			box.Children(func() {
-				// Word by word (tagMorph), as wide as the wider tag, so that
-				// the box cuts the text rather than the text ending in an
-				// ellipsis.
-				ui.Box(c.Key("words")).Absolute().Left(6).Top(0).Bottom(0).Width(max(src.box.W, dst.box.W)).AlignItems(ui.Center).
-					Children(func() { tagMorph(c, src.text, dst.text, t, ink) })
-			})
-		}
-		a.flyBadges(c, o, f.lead())
-		// The recent covers under a hero's page: at rest they are drawn
-		// over the hero cover's shadow, so the page's cover, flying to or
-		// from the hero, casts none on them either. They go and come back
-		// on their own, slower than the screen under the page (wallShown).
-		shown := f.wallShown()
-		for i, w := range f.wall {
-			el := ui.Box(c.Key(fmt.Sprint("wall", i))).Absolute().Left(w.box.X-o.X).Top(w.box.Y-o.Y).Size(w.box.W, w.box.H).Opacity(shown)
-			if !f.still {
-				el.Translate(0, wallDrop*(1-shown))
-			}
-			el.Children(w.build)
-		}
-		if f.paired[partKicker] == swaps {
-			src, dst := f.src[partKicker], f.label
-			at := func(el ui.Element, w float32) ui.Element {
-				return el.Absolute().Left(lerp(src.box.X, dst.box.X, t) - o.X).Top(lerp(src.box.Y, dst.box.Y, t) - o.Y).Width(w)
-			}
-			// The words it leaves fade out as it sets off, its own fade in
-			// as it lands, as the quality tag's do.
-			at(label(c, k, src.text).TextColor(src.color), src.box.W).Opacity(1 - unit((t-0.2)/0.4))
-			at(label(c, k, dst.text).TextColor(dst.color), dst.box.W).Opacity(unit((t - 0.4) / 0.4))
-		}
-		for part, src := range f.src {
-			if w := f.words[part]; w != nil {
-				drawWords(c, flightPart(part), w, src, f.texts[part], o, t)
-				continue
-			}
-			if f.paired[part] != morphs || f.own[part] || src.build == nil {
-				continue
-			}
-			dst := f.texts[part]
-			w := src.box.W
-			s := float32(1)
-			if t > 0 && src.size > 0 {
-				s = lerp(1, dst.size/src.size, t)
-			}
-			if flightPart(part) == partArtist && dst.box.W > 0 {
-				w = artistFlightWidth(c, src, dst, t, s)
-			}
-			ui.Box(c.Key(flightPart(part))).Absolute().Top(0).Left(0).Children(func() {
-				el := src.build().Absolute().Left(src.box.X - o.X).Top(src.box.Y - o.Y).Width(w).TextColor(src.color.Mix(dst.color, t))
-				if t > 0 {
-					el.TransformOrigin(0, 0).Scale(s, s).Translate(t*(dst.box.X-src.box.X), t*(dst.box.Y-src.box.Y))
+				o, t := over.LayoutBounds(), f.travel()
+				if f.growing() {
+					// Where the surface carries the layer in this frame, not where it
+					// did in the frame before.
+					o.X, o.Y = o.X-f.ridePrev.X+f.ride.X, o.Y-f.ridePrev.Y+f.ride.Y
+				}
+				if f.paired[partTag] == morphs {
+					src, dst := f.src[partTag], f.tag
+					gilt := func(hi bool) float32 {
+						if hi {
+							return 1
+						}
+						return 0
+					}
+					box, ink := tagBox(k, lerp(gilt(src.hi), gilt(dst.hi), t), src.color.Mix(dst.fg, t))
+					box.Key("tag-copy").Style(
+						style.Position(style.Absolute),
+						style.Left(lerp(src.box.X, dst.box.X, t)-o.X),
+						style.Top(lerp(src.box.Y, dst.box.Y, t)-o.Y),
+						style.Width(lerp(src.box.W, dst.box.W, t)),
+						style.Overflow(style.Clip),
+					)
+					box.Children(func() {
+						// Word by word (tagMorph), as wide as the wider tag, so that
+						// the box cuts the text rather than the text ending in an
+						// ellipsis.
+						ui.Box().Key("words").Style(
+							style.Position(style.Absolute), style.Left(6), style.Top(0), style.Bottom(0),
+							style.Width(max(src.box.W, dst.box.W)), style.Align(style.Center),
+						).Children(func() { tagMorph(src.text, dst.text, t, ink) })
+					})
+				}
+				a.flyBadges(o, f.lead())
+				// The recent covers under a hero's page: at rest they are drawn
+				// over the hero cover's shadow, so the page's cover, flying to or
+				// from the hero, casts none on them either. They go and come back
+				// on their own, slower than the screen under the page (wallShown).
+				shown := f.wallShown()
+				for i, w := range f.wall {
+					attrs := []style.Attr{
+						style.Position(style.Absolute),
+						style.Left(w.box.X - o.X),
+						style.Top(w.box.Y - o.Y),
+						style.Width(w.box.W),
+						style.Height(w.box.H),
+						ui.LiveOpacity(shown),
+					}
+					if !f.still {
+						attrs = append(attrs, ui.LivePose(style.Transform{Y: wallDrop * (1 - shown)}))
+					}
+					ui.Box().Key(fmt.Sprint("wall", i)).Style(attrs...).Children(w.build)
+				}
+				if f.paired[partKicker] == swaps {
+					src, dst := f.src[partKicker], f.label
+					at := func(el ui.Element, w, op float32) ui.Element {
+						return el.Style(
+							style.Position(style.Absolute),
+							style.Left(lerp(src.box.X, dst.box.X, t)-o.X),
+							style.Top(lerp(src.box.Y, dst.box.Y, t)-o.Y),
+							style.Width(w),
+							ui.LiveOpacity(op),
+						)
+					}
+					// The words it leaves fade out as it sets off, its own fade in
+					// as it lands, as the quality tag's do.
+					at(label(k, src.text).Style(style.TextColor(src.color)), src.box.W, 1-unit((t-0.2)/0.4))
+					at(label(k, dst.text).Style(style.TextColor(dst.color)), dst.box.W, unit((t-0.4)/0.4))
+				}
+				for part, src := range f.src {
+					if w := f.words[part]; w != nil {
+						drawWords(flightPart(part), w, src, f.texts[part], o, t)
+						continue
+					}
+					if f.paired[part] != morphs || f.own[part] || src.build == nil {
+						continue
+					}
+					dst := f.texts[part]
+					w := src.box.W
+					sc := float32(1)
+					if t > 0 && src.size > 0 {
+						sc = lerp(1, dst.size/src.size, t)
+					}
+					if flightPart(part) == partArtist && dst.box.W > 0 {
+						w = artistFlightWidth(src, dst, t, sc)
+					}
+					ui.Box().Key(flightPart(part)).Style(style.Position(style.Absolute), style.Top(0), style.Left(0)).Children(func() {
+						attrs := []style.Attr{
+							style.Position(style.Absolute),
+							style.Left(src.box.X - o.X),
+							style.Top(src.box.Y - o.Y),
+							style.Width(w),
+							style.TextColor(src.color.Mix(dst.color, t)),
+						}
+						if t > 0 {
+							attrs = append(attrs, ui.LivePose(style.Transform{
+								X:       t * (dst.box.X - src.box.X),
+								Y:       t * (dst.box.Y - src.box.Y),
+								Scale:   sc,
+								OriginX: style.Frac(0),
+								OriginY: style.Frac(0),
+							}))
+						}
+						src.build().Style(attrs...)
+					})
 				}
 			})
-		}
+		})
 	})
 }
 
@@ -118,7 +161,7 @@ func (a *App) flightCopies(c *ui.Context, k *Tokens) {
 // it was, fading out as the cover leaves it and, going out, in with the
 // screen under it, whose own badges take over where these are when the
 // flight ends; o is the copies' layer.
-func (a *App) flyBadges(c *ui.Context, o ui.Rect, t float32) {
+func (a *App) flyBadges(o ui.Rect, t float32) {
 	f := &a.fly
 	from := f.src[partCover].box
 	if !f.src[partCover].ok || f.cover.W <= 0 || from.W <= 0 {
@@ -142,7 +185,7 @@ func (a *App) flyBadges(c *ui.Context, o ui.Rect, t float32) {
 		case f.out:
 			op = f.underShown()
 		}
-		f.fade(ui.Box(c.Key(part+flightParts)).Absolute().Left(x-o.X).Top(y-o.Y), op).
+		f.fade(ui.Box().Key(part+flightParts).Style(style.Position(style.Absolute), style.Left(x-o.X), style.Top(y-o.Y)), op).
 			Children(func() { src.build() })
 	}
 }
@@ -151,12 +194,12 @@ func (a *App) flyBadges(c *ui.Context, o ui.Rect, t float32) {
 // single-line artist copy at progress t and scale s so its visual width glides
 // smoothly between src.box.W and dst.box.W without colliding with sibling tags
 // or introducing a spurious ellipsis on an untruncated artist.
-func artistFlightWidth(c *ui.Context, src flightSrc, dst flightText, t, s float32) float32 {
+func artistFlightWidth(src flightSrc, dst flightText, t, s float32) float32 {
 	if src.size <= 0 || s <= 0 {
 		return src.box.W
 	}
-	fullSrc, _ := c.MeasureText(0, ui.Span{Text: src.text, Size: src.size})
-	fullDst, _ := c.MeasureText(0, ui.Span{Text: src.text, Size: dst.size})
+	fullSrc := ui.ShapeText(src.text, style.FontSize(src.size), 0).Width
+	fullDst := ui.ShapeText(src.text, style.FontSize(dst.size), 0).Width
 	srcTrunc := fullSrc > src.box.W+0.5
 	dstTrunc := fullDst > dst.box.W+0.5
 	if !srcTrunc && !dstTrunc {

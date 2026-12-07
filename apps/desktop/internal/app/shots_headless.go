@@ -133,8 +133,10 @@ func (h *headlessLoop) requestStop() {
 func (a *App) withFastShaders(fn func()) {
 	prevFlat, prevFades := a.view.FlatBackdrop, a.view.EdgeFades
 	a.view.FlatBackdrop, a.view.EdgeFades = true, false
+	a.view.Sync()
 	defer func() {
 		a.view.FlatBackdrop, a.view.EdgeFades = prevFlat, prevFades
+		a.view.Sync()
 	}()
 	fn()
 }
@@ -186,7 +188,7 @@ func (h *headlessLoop) render(a *App, fast bool) {
 
 func (h *headlessLoop) run(a *App, onStart func()) {
 	a.withFastShaders(func() {
-		h.tt = ui.NewTester(a.view.View, h.w, h.h)
+		h.tt = ui.NewTester(a.view.View, float32(h.w), float32(h.h))
 		h.tt.SetLocale(locales.Current())
 		h.tt.SetScale(h.scale)
 		h.dark = a.headlessDark()
@@ -197,7 +199,7 @@ func (h *headlessLoop) run(a *App, onStart func()) {
 		onStart()
 	}
 
-	// Coalesce background store/artwork posts into fast flat frames so View(c)
+	// Coalesce background store/artwork posts into fast flat frames so View
 	// kicks off lazy fetches (artwork, followed jobs) without running the
 	// CPU-interpreted backdrop shader for discarded intermediate frames.
 	const coalesceInterval = 500 * time.Millisecond
@@ -209,6 +211,7 @@ func (h *headlessLoop) run(a *App, onStart func()) {
 			select {
 			case fn := <-h.queue:
 				fn()
+				a.view.Sync()
 				h.dirty = true
 			default:
 				return
@@ -223,6 +226,7 @@ func (h *headlessLoop) run(a *App, onStart func()) {
 			return
 		case fn := <-h.queue:
 			fn()
+			a.view.Sync()
 			h.dirty = true
 			drain()
 		case <-ticker.C:
@@ -281,6 +285,7 @@ func (a *App) runShotSetup(setup func()) {
 	}
 	a.headless.do(func() {
 		setup()
+		a.view.Sync()
 		a.withFastShaders(func() {
 			a.headless.advanceWall()
 			a.headless.render(a, false)
@@ -294,7 +299,7 @@ func (a *App) setShotSize(w, h int) {
 		a.headless.w, a.headless.h = w, h
 		if a.headless.tt != nil && changed {
 			a.withFastShaders(func() {
-				a.headless.tt.SetSize(w, h)
+				a.headless.tt.Resize(float32(w), float32(h))
 			})
 			a.headless.dirty = true
 		}
@@ -339,13 +344,13 @@ func (a *App) capturePanelHeadless(path string, settle time.Duration) error {
 	// First pass lays out the panel, triggers lazy cover fetches via a.Art,
 	// and measures the fitted height via FitPanel.
 	ok := a.headless.do(func() {
-		pt = ui.NewTester(a.view.Panel, appui.PanelWidth, cmp.Or(a.panelH, 460))
+		pt = ui.NewTester(a.view.Panel, appui.PanelWidth, float32(cmp.Or(a.panelH, 460)))
 		pt.SetLocale(locales.Current())
 		pt.SetScale(a.shotScale)
 		pt.SetDark(a.headlessDark())
 		pt.Frame()
 		if a.panelH > 0 {
-			pt.SetSize(appui.PanelWidth, a.panelH)
+			pt.Resize(appui.PanelWidth, float32(a.panelH))
 		}
 	})
 	if !ok {
@@ -358,7 +363,7 @@ func (a *App) capturePanelHeadless(path string, settle time.Duration) error {
 	ok = a.headless.do(func() {
 		pt.SetDark(a.headlessDark())
 		if a.panelH > 0 {
-			pt.SetSize(appui.PanelWidth, a.panelH)
+			pt.Resize(appui.PanelWidth, float32(a.panelH))
 		}
 		pt.Advance(max(settle, time.Second))
 		pt.Frame()

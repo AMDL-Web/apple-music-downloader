@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
@@ -29,6 +30,7 @@ func jobOf(s *store.Store, album string, status domain.JobStatus) *store.Job {
 
 func TestADownloadStartedFromAnAlbumTakesItsPage(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, run := demoApp(t)
 	s := a.Store
 	run(func() bool { return s.Loaded })
@@ -73,6 +75,7 @@ func TestADownloadStartedFromAnAlbumTakesItsPage(t *testing.T) {
 
 func TestAFailedAlbumDownloadOpensOnItsAlbum(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, run := demoApp(t)
 	s := a.Store
 	run(func() bool { return s.Loaded })
@@ -104,6 +107,7 @@ func TestAFailedAlbumDownloadOpensOnItsAlbum(t *testing.T) {
 
 func TestAnAlbumDownloadedAgainShowsTheNewDownload(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, run := demoApp(t)
 	s := a.Store
 	run(func() bool { return s.Loaded })
@@ -142,6 +146,7 @@ func TestAnAlbumDownloadedAgainShowsTheNewDownload(t *testing.T) {
 
 func TestAnAlbumReadThatFailsLeavesTheDownloadsTracks(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Settings.HideSidebar = true
 	j := detailFixture(time.Now())
@@ -155,7 +160,7 @@ func TestAnAlbumReadThatFailsLeavesTheDownloadsTracks(t *testing.T) {
 	if p.ID != "1700000001" || p.Status != store.SearchFailed {
 		t.Fatalf("the album page holds %q in %v", p.ID, p.Status)
 	}
-	tt := stillTester(detailView(a), 1280, 800)
+	tt := stillTester(detailView(a), 1280, 1000)
 	if tt.HasText(p.Err) || !tt.HasText("Track Number 3") || !tt.HasText("Saved") {
 		t.Errorf("with the album unread, the page shows %q", tt.Texts())
 	}
@@ -164,6 +169,7 @@ func TestAnAlbumReadThatFailsLeavesTheDownloadsTracks(t *testing.T) {
 	for _, it := range j.Items {
 		p.Album.Tracks = append(p.Album.Tracks, client.AlbumTrack{ID: it.AdamID, TrackNumber: it.Index, DiscNumber: 1, Name: "Song " + it.Title, DurationMS: 200_000})
 	}
+	a.Sync()
 	tt.Frame()
 	for _, want := range []string{"Song Track Number 3", "Saved", "Failed", "3:20"} {
 		if !tt.HasText(want) {
@@ -174,6 +180,7 @@ func TestAnAlbumReadThatFailsLeavesTheDownloadsTracks(t *testing.T) {
 
 func TestBackToTheQueueKeepsItsTabAndPlace(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Screen = ScreenQueue
 	now := time.Now()
@@ -188,23 +195,24 @@ func TestBackToTheQueueKeepsItsTabAndPlace(t *testing.T) {
 	a.Tab = int(store.TabDone)
 	tt := ui.NewTester(a.View, 1280, 800)
 	// Over the list, under the hero and the covers.
-	tt.Scroll(700, 720, 0, 600)
+	tt.Scroll(ui.Point{X: 700, Y: 720}, 0, 600)
 	tt.Frame()
-	first, _ := a.queueListState(store.TabDone).Visible()
-	if first == 0 {
+	first := a.queueListState(store.TabDone).Y()
+	if first <= 0 {
 		t.Fatalf("the queue did not scroll: %q", tt.Texts())
 	}
 	a.OpenJob("ka")
 	tt.Frame()
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
-	if again, _ := a.queueListState(store.TabDone).Visible(); a.Screen != ScreenQueue || a.Tab != int(store.TabDone) || again != first {
-		t.Errorf("back on screen %v, tab %v, first row %d: want the queue on Done from row %d", a.Screen, a.Tab, again, first)
+	if again := a.queueListState(store.TabDone).Y(); a.Screen != ScreenQueue || a.Tab != int(store.TabDone) || abs32(again-first) > 1 {
+		t.Errorf("back on screen %v, tab %v, scroll %.1f: want the queue on Done at %.1f", a.Screen, a.Tab, again, first)
 	}
 }
 
 func TestARunningDownloadsPageShowsItsWholeLog(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, run := demoApp(t)
 	s := a.Store
 	run(func() bool { return s.Loaded })
@@ -229,6 +237,7 @@ func TestARunningDownloadsPageShowsItsWholeLog(t *testing.T) {
 // says how fast it goes.
 func TestAFinishedDownloadsPageSaysHowLongItTook(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, run := demoApp(t)
 	s := a.Store
 	var done *store.Job
@@ -258,13 +267,14 @@ func TestAFinishedDownloadsPageSaysHowLongItTook(t *testing.T) {
 // own plays that one.
 func TestAnAlbumNotDownloadedPlaysItsMotionCover(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	p := &a.Store.Search.Album
 	p.ID, p.Status = "1", store.SearchReady
 	p.Album = client.Album{ID: "1", Title: "Album", ArtworkBgColor: "f4f0e8", ArtworkTextColor1: "101010",
 		MotionArtworkURL: "https://mvod.example/album.m3u8", MotionArtworkBgColor: "102030", MotionArtworkTextColor1: "f0e0d0"}
 	master, pal := a.pageMotion()
-	if master != "https://mvod.example/album.m3u8" || !pal.OK || pal.Bg != ui.Hex("102030") || pal.Text1 != ui.Hex("f0e0d0") {
+	if master != "https://mvod.example/album.m3u8" || !pal.OK || pal.Bg != style.Hex("102030") || pal.Text1 != style.Hex("f0e0d0") {
 		t.Errorf("the album's page plays %q in %+v, want its motion cover in that cover's palette", master, pal)
 	}
 
@@ -272,7 +282,7 @@ func TestAnAlbumNotDownloadedPlaysItsMotionCover(t *testing.T) {
 		ID: "j", Type: "album", Status: domain.JobCompleted, Title: "Album",
 		MotionArtworkURL: "https://mvod.example/job.m3u8", MotionArtworkBgColor: "302010", MotionArtworkTextColor1: "e0f0d0"}}})
 	a.Store.OpenDetail("j")
-	if master, pal := a.pageMotion(); master != "https://mvod.example/job.m3u8" || pal.Bg != ui.Hex("302010") {
+	if master, pal := a.pageMotion(); master != "https://mvod.example/job.m3u8" || pal.Bg != style.Hex("302010") {
 		t.Errorf("with its download open the page plays %q in %+v, want the download's", master, pal)
 	}
 }

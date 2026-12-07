@@ -1,10 +1,10 @@
 package ui
 
 import (
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -25,18 +25,23 @@ type wordAt struct {
 // match lays them out and where the page does, in the same order.
 type wordFlight struct{ src, dst []wordAt }
 
+type wordKey struct {
+	part flightPart
+	i    int
+}
+
 // titleWords lays text out as display sets it at size in lines at most
 // width wide, breaking it as a head does (titleBreak) and each line as the
 // text breaks: after a space, or between two characters of a CJK run,
 // which has none. Nil past maxLines lines.
-func titleWords(c *ui.Context, text string, size, width float32, maxLines int) []wordAt {
+func titleWords(text string, size, width float32, maxLines int) []wordAt {
 	if maxLines <= 0 {
 		maxLines = titleLines
 	}
-	measure := func(s string) float32 { return titleWidth(c, s, size) }
+	measure := func(s string) float32 { return titleWidth(s, size) }
 	var out []wordAt
 	line := 0
-	for i, l := range strings.Split(titleBreak(c, text, size, width), "\n") {
+	for i, l := range strings.Split(titleBreak(text, size, width), "\n") {
 		if i > 0 {
 			line++
 		}
@@ -92,12 +97,13 @@ func titlePieces(text string) []string {
 // the page's at some point of the way, so each word goes from its place
 // to its place instead. False when they break it alike, say different
 // things, or take more than titleLines lines.
-func wordMorph(c *ui.Context, src flightSrc, span ui.Span, dst ui.Rect) (*wordFlight, bool) {
+func wordMorph(src flightSrc, span ui.Span, dst ui.Rect) (*wordFlight, bool) {
 	if src.text != span.Text {
 		return nil, false
 	}
-	from := titleWords(c, src.text, src.size, src.box.W, src.maxLines)
-	to := titleWords(c, span.Text, span.Size, dst.W, titleLines)
+	size := spanSize(span)
+	from := titleWords(src.text, src.size, src.box.W, src.maxLines)
+	to := titleWords(span.Text, size, dst.W, titleLines)
 	if from == nil || to == nil || len(from) != len(to) {
 		return nil, false
 	}
@@ -106,7 +112,7 @@ func wordMorph(c *ui.Context, src flightSrc, span ui.Span, dst ui.Rect) (*wordFl
 	if lines(from) > 1 && src.box.H < src.size*1.5 {
 		return nil, false
 	}
-	if lines(to) > 1 && dst.H < span.Size*1.5 {
+	if lines(to) > 1 && dst.H < size*1.5 {
 		return nil, false
 	}
 	for i := range from {
@@ -120,7 +126,7 @@ func wordMorph(c *ui.Context, src flightSrc, span ui.Span, dst ui.Rect) (*wordFl
 // drawWords draws a title morphing word by word t of the way, each word
 // from its place in its match's lines to its place in the page's, its size
 // and color turning to the page's; o is the copies' layer.
-func drawWords(c *ui.Context, part flightPart, w *wordFlight, src flightSrc, dst flightText, o ui.Rect, t float32) {
+func drawWords(part flightPart, w *wordFlight, src flightSrc, dst flightText, o ui.Rect, t float32) {
 	size, color := lerp(src.size, dst.size, t), src.color.Mix(dst.color, t)
 	// Each side's lines are as far apart as its text lays them out: its
 	// height over its lines, not a line height worked out from its size,
@@ -130,8 +136,13 @@ func drawWords(c *ui.Context, part flightPart, w *wordFlight, src flightSrc, dst
 		s, d := w.src[i], w.dst[i]
 		sx, sy := src.box.X+s.x, src.box.Y+float32(s.line)*srcLine
 		dx, dy := dst.box.X+d.x, dst.box.Y+float32(d.line)*dstLine
-		display(c.Key(string(rune('a'+int(part)))+strconv.Itoa(i)), strings.TrimRight(s.text, " "), size).SingleLine().TextColor(color).
-			Absolute().Left(lerp(sx, dx, t) - o.X).Top(lerp(sy, dy, t) - o.Y)
+		display(strings.TrimRight(s.text, " "), size).Key(wordKey{part: part, i: i}).Style(
+			style.SingleLine(true),
+			style.TextColor(color),
+			style.Position(style.Absolute),
+			style.Left(lerp(sx, dx, t)-o.X),
+			style.Top(lerp(sy, dy, t)-o.Y),
+		)
 	}
 }
 

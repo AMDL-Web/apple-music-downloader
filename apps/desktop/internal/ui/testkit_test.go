@@ -16,10 +16,10 @@ import (
 	"amdl/internal/demo"
 )
 
-// TestMain caps default parallel UI tests on high-core Linux machines because
-// mygo v0.11.1's Pango/Cairo text engine (pango_linux.go) intermittently
-// SIGSEGVs inside libcairo/libpango when 8+ ui.Tester goroutines shape/draw
-// glyphs concurrently. Respects an explicit -parallel flag if passed.
+// TestMain caps default parallel UI tests on high-core Linux machines to
+// avoid Pango/Cairo text-shaping contention under heavy concurrency (and
+// individual parallel UI tests also serialize reactive graph access via
+// ui.TakeTurn). Respects an explicit -parallel flag if passed.
 func TestMain(m *testing.M) {
 	flag.Parse()
 	if runtime.GOOS == "linux" && runtime.GOMAXPROCS(0) > 4 {
@@ -54,10 +54,16 @@ func threadAppOn(t *testing.T, s mode.Settings, c *client.Client, covers http.Ro
 	t.Helper()
 	a, _ := newTestApp(s)
 	th := testkit.NewThread(t)
-	a.Store = store.New(th.Post, nil)
+	post := func(fn func()) {
+		th.Post(func() {
+			fn()
+			a.Sync()
+		})
+	}
+	a.Store = store.New(post, nil)
 	a.Store.SetAfter(testkit.Soon)
 	if covers != nil {
-		a.Art = artwork.NewWith(th.Post, covers)
+		a.Art = artwork.NewWith(post, covers)
 	}
 	a.Store.Connect(c)
 	t.Cleanup(a.Store.Close)

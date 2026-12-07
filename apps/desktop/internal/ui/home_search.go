@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
@@ -46,6 +47,13 @@ type searchSlideState struct {
 	active           bool
 }
 
+func (s *searchSlideState) clearKeepingSignal() {
+	s.slide.reset()
+	slide := s.slide
+	gen := s.gen
+	*s = searchSlideState{gen: gen, slide: slide}
+}
+
 type searchCurKey int
 
 type artistSlideState struct {
@@ -60,9 +68,17 @@ type artistSlideState struct {
 	active         bool
 }
 
+func (s *artistSlideState) clearKeepingSignal() {
+	s.slide.reset()
+	slide := s.slide
+	gen := s.gen
+	*s = artistSlideState{gen: gen, slide: slide}
+}
+
 type artistCurKey int
 
-func (a *App) beginSearchRegionSlide(c *ui.Context, dir int) {
+func (a *App) beginSearchRegionSlide(dir int) {
+	c := a.uiCtx()
 	a.groupsMoved = false
 	a.groupsAt = time.Time{}
 	a.searchSlide.pendingGroupDir = 0
@@ -85,41 +101,76 @@ func (a *App) searchText() (term string, tooLong bool) {
 
 // searchStage hosts the search results and the inline artist view inside
 // home's scroll area, flying the artist's avatar between them on open/close.
-func (a *App) searchStage(c *ui.Context, k *Tokens, width, bottom float32) {
+func (a *App) searchStage(k *Tokens, width, bottom func() float32) {
 	q := &a.Store.Search
-	stage := ui.Box(c.Key("search-stage")).Grow(1).FillWidth().Clip()
-	stage.Transition(a.dockMotion(c))
+	stage := ui.Box().Key("search-stage").Style(
+		style.Grow(1), style.Width(style.Fill), style.Overflow(style.Clip),
+		a.dockMotion(),
+	)
 	a.flyEdge(stage)
-	a.artistFlightQ(c, stage)
-	inArtist := q.Artist.ID != ""
+	a.artistFlightQ(stage)
 	stage.Children(func() {
-		grid := ui.Box(c.Key("grid-focus")).Absolute().Top(0).Left(0).Size(0, 0).TabStop(false).FocusRing(false).Bind(&a.gridFocus)
+		grid := ui.Box().Key("grid-focus").Style(
+			style.Position(style.Absolute), style.Top(0), style.Left(0),
+			style.Width(0), style.Height(0),
+		).TabStop(false).FocusRing(false).Ref(&a.gridFocus)
 		a.bindGridKeys(grid)
-		if a.focusGrid {
-			a.focusGrid = false
-			a.gridFocus.Focus(c)
-		} else if grid.FocusLeft() {
+		grid.OnFocusLeave(func() {
 			a.searchKeyed = false
-		}
-		if a.artistFly.showResults(inArtist) && q.Term != "" {
-			layer := a.scrollArea(c, "home-body", 0, func() {
-				ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(32, 0, bottom, 0).Children(func() {
-					a.resultsBody(c, k, width)
+			a.Sync()
+		})
+		ui.Effect(func() {
+			_ = a.sig.rev.Get()
+			if a.focusGrid && a.gridFocus.Valid() {
+				a.focusGrid = false
+				a.gridFocus.Focus()
+			}
+		})
+
+		ui.Show(func() bool {
+			_ = a.sig.rev.Get()
+			_ = a.sig.fly.Get()
+			return a.artistFly.showResults(q.Artist.ID != "") && q.Term != ""
+		}, func() {
+			layer := a.scrollArea("home-body", 0, func() {
+				ui.Column().Style(
+					style.Width(style.Fill), style.Align(style.Center),
+					style.Padding(func() style.Edges { return style.Pad(32, 0, bottom(), 0) }),
+				).Children(func() {
+					a.resultsBody(k, width)
 				})
-			}).Absolute().Top(0).Left(0).Right(0).Bottom(0)
+			}).Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0))
 			a.styleArtistResults(layer)
-		}
-		if a.artistFly.showArtist(inArtist) {
-			layer := a.scrollArea(c, "home-artist", 0, func() {
-				ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(32, 0, bottom, 0).Children(func() {
-					a.artistBody(c, k, width)
+		})
+
+		ui.Show(func() bool {
+			_ = a.sig.rev.Get()
+			_ = a.sig.fly.Get()
+			return a.artistFly.showArtist(q.Artist.ID != "")
+		}, func() {
+			layer := a.scrollArea("home-artist", 0, func() {
+				ui.Column().Style(
+					style.Width(style.Fill), style.Align(style.Center),
+					style.Padding(func() style.Edges { return style.Pad(32, 0, bottom(), 0) }),
+				).Children(func() {
+					a.artistBody(k, width)
 				})
-			}).Absolute().Top(0).Left(0).Right(0).Bottom(0)
+			}).Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0))
 			a.styleArtistView(layer)
-		}
-		a.artistFlyOverlay(c, stage)
+		})
+
+		a.artistFlyOverlay(stage)
 	})
 }
+
+type resultsMode int
+
+const (
+	resultsFailed resultsMode = iota
+	resultsLoading
+	resultsEmpty
+	resultsReady
+)
 
 // resultsBody is home's answer to words: the tabs, Overview and the four
 // groups, over the first of the catalog's albums, songs, playlists and
@@ -127,128 +178,168 @@ func (a *App) searchStage(c *ui.Context, k *Tokens, width, bottom float32) {
 // for them. A group shown alone with no hits answers inside its tab, never
 // as the whole search, so the tabs stay to leave it by; "Nothing found" is
 // for every group empty.
-func (a *App) resultsBody(c *ui.Context, k *Tokens, width float32) {
+func (a *App) resultsBody(k *Tokens, width func() float32) {
+	c := ui.Current()
 	s := a.Store
 	q := &s.Search
-	var sel *client.SearchHit
-	if q.Artist.ID == "" {
-		sel = a.chosenHit(q.ShownHits())
-	}
-	if a.groupsMoved {
-		a.groupsAt, a.groupsMoved = c.Now(), false
-	}
-	switching(c, a.groupsAt)
-	// With motion, the tab the frame before showed is shown for the whole
-	// of this frame, its groups leaving (searchGroups), however its change
-	// reached the store: a frame may build more than once, and a copy that
-	// goes fades as the frame's last build laid it out.
-	if now := c.Now(); !now.Equal(a.groupsFrame) {
-		a.groupsFrame, a.groupsLast = now, a.groupsShown
-	}
-	focus := q.Focus
-	if a.PageMotion {
-		focus = a.groupsLast
-	}
-	defer func() {
-		a.groupsShown = q.Focus
-		if focus != q.Focus {
-			// The next frame shows the tab now chosen.
-			c.After(time.Millisecond)
+	a.searchSlide.slide.ensureSignal()
+
+	searchGen := ui.NewSignal(a.searchSlide.gen)
+	ui.Watch(func() uint64 {
+		return a.sig.rev.Get()
+	}, func(_, _ uint64) {
+		if a.groupsMoved {
+			a.groupsAt, a.groupsMoved = c.Now(), false
 		}
-	}()
-	// A quick answer shows in place of the last: the results dim only once
-	// the read is slow. The first search's skeleton is the screen's layout,
-	// there from the frame the field rises (dockMotion).
-	body := ui.Column(c).Width(width).Gap(32)
-	if q.Stale && !q.Sent.IsZero() && waited(c, q.Status == store.SearchLoading, q.Sent) {
-		body.Opacity(0.5)
-	}
-	body.Children(func() {
+		a.groupsShown = q.Focus
 		switch {
-		case q.Status == store.SearchFailed:
-			a.searchSlide = searchSlideState{gen: a.searchSlide.gen}
-			a.regionRow(c, k)
-			searchFailed(c, k, q.Err, s.RetrySearch)
+		case q.Status == store.SearchFailed || (q.Result != nil && store.NoHits(q.Result)):
+			a.searchSlide.clearKeepingSignal()
+			return
 		case q.Result == nil:
 			a.searchSlide.shownResult = nil
 			a.searchSlide.pendingGroupDir = 0
 			a.searchSlide.slide.reset()
-			a.groupTabs(c, k)
-			skeletonGroups(c, k, width)
-		case store.NoHits(q.Result):
-			a.searchSlide = searchSlideState{gen: a.searchSlide.gen}
-			a.regionRow(c, k)
-			searchMessage(c, k, icSearch, locales.SearchNothingFound(q.Term), "")
-		default:
-			a.groupTabs(c, k)
-			if q.Result == nil {
-				a.searchSlide.slide.reset()
-				skeletonGroups(c, k, width)
-				return
-			}
-			if store.NoHits(q.Result) {
-				a.searchSlide = searchSlideState{gen: a.searchSlide.gen}
-				searchMessage(c, k, icSearch, locales.SearchNothingFound(q.Term), "")
-				return
-			}
-			curRegion := s.SearchRegion()
-			if dir := a.searchSlide.pendingGroupDir; dir != 0 {
-				if a.searchSlide.pendingGroupTerm == q.Term {
-					a.searchSlide.gen++
-					a.searchSlide.slide.start(c, a.PageMotion, dir)
-					focus = q.Focus
-					a.groupsLast, a.groupsShown = q.Focus, q.Focus
-				}
-				a.searchSlide.pendingGroupDir = 0
-			}
-			if dir := a.searchSlide.pendingRegionDir; dir != 0 {
-				switch {
-				case a.searchSlide.pendingRegionTrm != q.Term:
-					a.searchSlide.pendingRegionDir = 0
-				case !q.Stale && (q.Result != a.searchSlide.pendingRegionRes || curRegion != a.searchSlide.pendingRegion):
-					a.searchSlide.gen++
-					a.searchSlide.slide.start(c, a.PageMotion, dir)
-					focus = q.Focus
-					a.groupsLast, a.groupsShown = q.Focus, q.Focus
-					a.searchSlide.pendingRegionDir = 0
-				}
-			}
-			if a.searchSlide.shownTerm != "" && a.searchSlide.shownTerm != q.Term {
-				a.searchSlide.slide.reset()
-			}
-			sliding, alpha, offsetX := a.searchSlide.slide.eval(c, a.PageMotion)
-			if !q.Stale {
-				a.searchSlide.shownTerm = q.Term
-				a.searchSlide.shownRegion = curRegion
-				a.searchSlide.shownResult = q.Result
-			}
-			ui.Box(c.Key("search-results-stage")).Width(width).Children(func() {
-				cur := ui.Column(c.Key(searchCurKey(a.searchSlide.gen))).Width(width).Gap(32)
-				if sliding {
-					cur.Opacity(alpha).Translate(offsetX, 0)
-				}
-				cur.Children(func() {
-					a.searchSlide.active = sliding
-					defer func() { a.searchSlide.active = false }()
-					a.searchGroups(c, k, focus, sel, width)
-				})
-			})
+			return
 		}
+		curRegion := s.SearchRegion()
+		if dir := a.searchSlide.pendingGroupDir; dir != 0 {
+			if a.searchSlide.pendingGroupTerm == q.Term {
+				a.searchSlide.gen++
+				a.searchSlide.slide.start(a.PageMotion, dir)
+				a.groupsLast, a.groupsShown = q.Focus, q.Focus
+				searchGen.Set(a.searchSlide.gen)
+			}
+			a.searchSlide.pendingGroupDir = 0
+		}
+		if dir := a.searchSlide.pendingRegionDir; dir != 0 {
+			switch {
+			case a.searchSlide.pendingRegionTrm != q.Term:
+				a.searchSlide.pendingRegionDir = 0
+			case !q.Stale && (q.Result != a.searchSlide.pendingRegionRes || curRegion != a.searchSlide.pendingRegion):
+				a.searchSlide.gen++
+				a.searchSlide.slide.start(a.PageMotion, dir)
+				a.groupsLast, a.groupsShown = q.Focus, q.Focus
+				searchGen.Set(a.searchSlide.gen)
+				a.searchSlide.pendingRegionDir = 0
+			}
+		}
+		if a.searchSlide.shownTerm != "" && a.searchSlide.shownTerm != q.Term {
+			a.searchSlide.slide.reset()
+		}
+		if !q.Stale {
+			a.searchSlide.shownTerm = q.Term
+			a.searchSlide.shownRegion = curRegion
+			a.searchSlide.shownResult = q.Result
+		}
+	})
+
+	mode := func() resultsMode {
+		_ = a.sig.rev.Get()
+		switch {
+		case q.Status == store.SearchFailed:
+			return resultsFailed
+		case q.Result == nil:
+			return resultsLoading
+		case store.NoHits(q.Result):
+			return resultsEmpty
+		default:
+			return resultsReady
+		}
+	}
+
+	// A quick answer shows in place of the last: the results dim only once
+	// the read is slow. The first search's skeleton is the screen's layout,
+	// there from the frame the field rises (dockMotion).
+	body := ui.Column().Style(
+		style.Width(func() style.Length { return style.Px(width()) }),
+		style.Gap(32),
+		ui.LiveOpacity(func() float32 {
+			_ = a.sig.rev.Get()
+			if q.Stale && !q.Sent.IsZero() && a.waited(q.Status == store.SearchLoading, q.Sent) {
+				return 0.5
+			}
+			return 1
+		}),
+	)
+	body.Children(func() {
+		ui.DynamicOn(func() bool {
+			m := mode()
+			return m == resultsLoading || m == resultsReady
+		}, func(showTabs bool) {
+			if showTabs {
+				a.groupTabs(k)
+			} else {
+				a.regionRow(k)
+			}
+		})
+
+		ui.DynamicOn(mode, func(m resultsMode) {
+			switch m {
+			case resultsFailed:
+				ui.DynamicOn(func() string {
+					_ = a.sig.rev.Get()
+					return q.Err
+				}, func(why string) {
+					searchFailed(k, why, func() {
+						s.RetrySearch()
+						a.Sync()
+					})
+				})
+			case resultsLoading:
+				skeletonGroups(k, ui.Untrack(width))
+			case resultsEmpty:
+				ui.DynamicOn(func() string {
+					_ = a.sig.rev.Get()
+					return q.Term
+				}, func(term string) {
+					searchMessage(k, icSearch, locales.SearchNothingFound(term), "")
+				})
+			case resultsReady:
+				ui.Box().Key("search-results-stage").Style(
+					style.Width(func() style.Length { return style.Px(width()) }),
+				).Children(func() {
+					ui.DynamicOn(searchGen.Get, func(gen int) {
+						cur := ui.Column().Key(searchCurKey(gen)).Style(
+							style.Width(func() style.Length { return style.Px(width()) }),
+							style.Gap(32),
+							ui.LiveOpacity(func() float32 {
+								sliding, alpha, _ := a.searchSlide.slide.eval(a.PageMotion)
+								if sliding {
+									return alpha
+								}
+								return 1
+							}),
+							ui.LivePose(func() style.Transform {
+								sliding, _, offsetX := a.searchSlide.slide.eval(a.PageMotion)
+								if sliding {
+									return style.Transform{X: offsetX}
+								}
+								return style.Transform{}
+							}),
+						)
+						cur.Children(func() {
+							sliding0 := ui.Untrack(func() bool {
+								s, _, _ := a.searchSlide.slide.eval(a.PageMotion)
+								return s
+							})
+							a.searchSlide.active = sliding0
+							defer func() { a.searchSlide.active = false }()
+							a.searchGroups(k, width)
+						})
+					})
+				})
+			}
+		})
 	})
 }
 
-func (a *App) artistBody(c *ui.Context, k *Tokens, width float32) {
-	q := &a.Store.Search
-	ar := &q.Artist
-	if ar.ID == "" && a.artistFly.leaving.ID != "" {
-		ar = &a.artistFly.leaving
-	}
-	var sel *client.SearchHit
-	if q.Artist.ID != "" {
-		sel = a.chosenHit(ar.Albums.Items)
-	}
-	ui.Column(c).Width(width).Gap(32).Children(func() {
-		a.artistView(c, k, ar, sel, width)
+func (a *App) artistBody(k *Tokens, width func() float32) {
+	ui.Column().Style(
+		style.Width(func() style.Length { return style.Px(width()) }),
+		style.Gap(32),
+	).Children(func() {
+		a.artistView(k, width)
 	})
 }
 
@@ -276,115 +367,189 @@ func groupTitle(g string) string {
 
 // The motion of a new answer in the same tab; a change of tab is a
 // switch (switch_motion.go).
-var (
-	groupFade = ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut}
-	fadeOut   = ui.Motion{}
-)
+var groupFade = ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut}
 
-// tabChange reports whether the search changed tab within switchSettle.
-func (a *App) tabChange(c *ui.Context) bool { return switching(c, a.groupsAt) }
-
-// tabLeaving reports whether this frame shows the tab left, its parts
-// going: the next shows the one chosen (searchBody).
-func (a *App) tabLeaving() bool { return a.PageMotion && a.groupsLast != a.Store.Search.Focus }
-
-// groupMotion is the Transition of el, a group of the search or its grid,
+// groupMotion is the Transition of a group of the search or its grid,
 // as an Overview <-> single-group switch goes (switch_motion.go): a group the
 // tab left leaves goes out; one the tab chosen brings comes in; the one both
 // show glides. It is none without page motion or during a directional slide.
-func (a *App) groupMotion(c *ui.Context, el ui.Element, leaving bool) ui.ElementTransition {
-	switch {
-	case !a.PageMotion || a.searchSlide.active || a.artistSlide.active:
-		return ui.ElementTransition{}
-	case leaving:
-		return ui.ElementTransition{Animation: &switchOut, Exit: &fadeOut}
-	case a.tabChange(c) && fresh(el):
-		return ui.ElementTransition{Animation: &switchIn, Enter: &fadeOut, Exit: &fadeOut}
+func (a *App) groupMotion() style.Attr {
+	if !a.PageMotion || a.searchSlide.active || a.artistSlide.active {
+		return style.Attr{}
 	}
-	return ui.ElementTransition{Animation: &switchGlide, Position: true, Exit: &fadeOut}
+	return style.Of(
+		style.Enter(style.Opacity(0)),
+		style.Exit(style.Opacity(0)),
+		ui.Animate(&ui.Transition{
+			Animation:    switchGlide,
+			Position:     true,
+			Opacity:      true,
+			ExitDuration: switchOut.Duration,
+			ExitEase:     switchOut.Ease,
+		}),
+	)
 }
 
-// titleMotion is the Transition of el, a group's title or the row under a
+// titleMotion is the Transition of a group's title or the row under a
 // group alone, which go out with the tab left and come in with the tab
 // chosen.
-func (a *App) titleMotion(c *ui.Context, el ui.Element) ui.ElementTransition {
-	switch {
-	case !a.PageMotion || a.searchSlide.active || a.artistSlide.active:
-		return ui.ElementTransition{}
-	case a.tabLeaving():
-		return ui.ElementTransition{Animation: &switchOut, Exit: &fadeOut}
-	case a.tabChange(c) && fresh(el):
-		return ui.ElementTransition{Animation: &switchIn, Enter: &fadeOut, Exit: &fadeOut}
+func (a *App) titleMotion(withExit bool) style.Attr {
+	if !a.PageMotion || a.searchSlide.active || a.artistSlide.active {
+		return style.Attr{}
 	}
-	return ui.ElementTransition{Animation: &groupFade, Exit: &fadeOut}
+	attrs := []style.Attr{
+		style.Enter(style.Opacity(0)),
+		ui.Animate(&ui.Transition{
+			Animation:    switchIn,
+			Opacity:      true,
+			ExitDuration: switchOut.Duration,
+			ExitEase:     switchOut.Ease,
+		}),
+	}
+	if withExit {
+		attrs = append(attrs, style.Exit(style.Opacity(0)))
+	}
+	return style.Of(attrs...)
 }
 
-// hitMotion is the Transition of el, a hit of the search: it settles as
+// hitMotion is the Transition of a hit of the search: it settles as
 // its row lays out again and fades out when its group no longer shows it.
 // As an Overview <-> single-group tab changes, one the tab left leaves goes
 // out, one the tab chosen brings comes in, and one both show glides.
-func (a *App) hitMotion(c *ui.Context, el ui.Element) ui.ElementTransition {
-	t := ui.ElementTransition{Animation: &groupFade, Position: true, Size: true, Exit: &fadeOut}
-	switch {
-	case !a.PageMotion || a.searchSlide.active || a.artistSlide.active:
-		return ui.ElementTransition{}
-	case a.tabLeaving():
-		t.Animation = &switchOut
-	case a.tabChange(c) && fresh(el):
-		t.Animation, t.Enter = &switchIn, &fadeOut
-	case a.tabChange(c):
-		t.Animation = &switchGlide
+func (a *App) hitMotion() style.Attr {
+	if !a.PageMotion || a.searchSlide.active || a.artistSlide.active {
+		return style.Attr{}
 	}
-	return t
+	return style.Of(
+		style.Enter(style.Opacity(0)),
+		style.Exit(style.Opacity(0)),
+		ui.Animate(&ui.Transition{
+			Animation:    groupFade,
+			Position:     true,
+			Size:         true,
+			Opacity:      true,
+			ExitDuration: switchOut.Duration,
+			ExitEase:     switchOut.Ease,
+		}),
+	)
 }
+
+type groupContentMode int
+
+const (
+	groupContentGrid groupContentMode = iota
+	groupContentSkeleton
+	groupContentEmpty
+)
 
 // searchGroups are the overview, every group with hits cut to what one row
 // of tiles or rows of song cards hold at width (overviewCount) under its
 // title, which opens its tab; or the focused group alone, its next page
-// read as the end comes near. The frame shows focus, the tab it started
-// with: one a click in it opens is the next frame's, and the groups that
-// one leaves are given the quicker fade they go with.
-func (a *App) searchGroups(c *ui.Context, k *Tokens, focus string, sel *client.SearchHit, width float32) {
-	s := a.Store
-	q := &s.Search
-	var groupEls [4]ui.Element
-	var groupLeaving [4]bool
-	n := 0
-	for _, g := range store.SearchGroups {
-		hg := store.HitGroup(q.Result, g)
-		alone := focus == g
-		if focus != "" && !alone || focus == "" && (hg == nil || len(hg.Items) == 0) {
-			continue
+// read as the end comes near.
+func (a *App) searchGroups(k *Tokens, width func() float32) {
+	q := &a.Store.Search
+	shownGroups := func() []string {
+		_ = a.sig.rev.Get()
+		focus := q.Focus
+		var out []string
+		for _, g := range store.SearchGroups {
+			hg := store.HitGroup(q.Result, g)
+			if focus != "" && focus != g || focus == "" && (hg == nil || len(hg.Items) == 0) {
+				continue
+			}
+			out = append(out, g)
 		}
-		// A group goes with the tab left unless the tab chosen shows it:
-		// the overview shows no group without hits.
-		leaving := q.Focus != focus && (q.Focus != "" && g != q.Focus || q.Focus == "" && (hg == nil || len(hg.Items) == 0))
-		el := ui.Column(c.Key(g)).Gap(14).Children(func() {
-			if !alone {
-				n := overviewCount(g, width)
-				q.SetOverview(g, n)
-				a.groupHead(c, k, g)
-				a.groupGrid(c, k, g, hg.Items[:min(n, len(hg.Items))], false, leaving, sel, width)
-				return
+		return out
+	}
+
+	ui.For(shownGroups, func(g string) string {
+		return g
+	}, func(g string) {
+		alone := func() bool {
+			_ = a.sig.rev.Get()
+			return q.Focus == g
+		}
+
+		// Keep q.Overview[g] synced with the rendered overview count so
+		// q.ShownHits() matches the visible cards.
+		if !ui.Untrack(alone) {
+			q.SetOverview(g, overviewCount(g, ui.Untrack(width)))
+		}
+		ui.Effect(func() {
+			w := width()
+			if !alone() {
+				q.SetOverview(g, overviewCount(g, w))
+			}
+		})
+
+		contentMode := func() groupContentMode {
+			_ = a.sig.rev.Get()
+			hg := store.HitGroup(q.Result, g)
+			if !alone() {
+				return groupContentGrid
 			}
 			switch {
 			case hg != nil && len(hg.Items) > 0:
-				a.groupGrid(c, k, g, hg.Items, hg.NextOffset == 0, leaving, sel, width)
+				return groupContentGrid
 			case hg != nil && hg.NextOffset > 0:
-				skeletonTiles(c, k, width, 5)
+				return groupContentSkeleton
 			default:
-				searchMessage(c, k, icSearch, locales.SearchNoGroupForTerm(strings.ToLower(groupTitle(g)), q.Term), "")
+				return groupContentEmpty
 			}
-			if hg != nil && hg.NextOffset > 0 {
-				a.groupMore(c, k, g)
+		}
+
+		hitsFn := func() []client.SearchHit {
+			_ = a.sig.rev.Get()
+			hg := store.HitGroup(q.Result, g)
+			if hg == nil || len(hg.Items) == 0 {
+				return nil
 			}
+			if !alone() {
+				n := overviewCount(g, width())
+				return hg.Items[:min(n, len(hg.Items))]
+			}
+			return hg.Items
+		}
+		wholeFn := func() bool {
+			_ = a.sig.rev.Get()
+			if !alone() {
+				return false
+			}
+			hg := store.HitGroup(q.Result, g)
+			return hg != nil && hg.NextOffset == 0
+		}
+
+		ui.Column().Key(g).Style(style.Gap(14), a.groupMotion()).Children(func() {
+			ui.Show(func() bool { return !alone() }, func() {
+				a.groupHead(k, g)
+			})
+			ui.DynamicOn(contentMode, func(cm groupContentMode) {
+				switch cm {
+				case groupContentGrid:
+					a.groupGrid(k, g, hitsFn, wholeFn, width)
+				case groupContentSkeleton:
+					skeletonTiles(k, ui.Untrack(width), 5)
+				case groupContentEmpty:
+					ui.DynamicOn(func() string {
+						_ = a.sig.rev.Get()
+						return q.Term
+					}, func(term string) {
+						searchMessage(k, icSearch, locales.SearchNoGroupForTerm(strings.ToLower(groupTitle(g)), term), "")
+					})
+				}
+			})
+			ui.Show(func() bool {
+				_ = a.sig.rev.Get()
+				if !alone() {
+					return false
+				}
+				hg := store.HitGroup(q.Result, g)
+				return hg != nil && hg.NextOffset > 0
+			}, func() {
+				a.groupMore(k, g)
+			})
 		})
-		groupEls[n], groupLeaving[n] = el, leaving
-		n++
-	}
-	for i := range n {
-		groupEls[i].Transition(a.groupMotion(c, groupEls[i], groupLeaving[i]))
-	}
+	})
 }
 
 // overviewCount is how many hits of group the overview shows at width: a
@@ -397,76 +562,101 @@ func overviewCount(g string, width float32) int {
 }
 
 // groupHead is a group's title in the overview, which opens its tab.
-func (a *App) groupHead(c *ui.Context, k *Tokens, g string) {
-	head := ui.ButtonBase(c.Key("head")).Height(groupRow).Gap(4).AlignItems(ui.Center).AlignSelf(ui.Start).
-		Label(locales.SearchSeeAllGroup(strings.ToLower(groupTitle(g))))
-	head.Transition(a.titleMotion(c, head))
-	col := k.Faint
-	if head.Hovered() {
-		col = k.Fg
-	}
-	if head.Clicked() {
+func (a *App) groupHead(k *Tokens, g string) {
+	hot := ui.NewSignal(false)
+	head := ui.ButtonBase().Key("head").Style(
+		style.Height(groupRow), style.Gap(4), style.Align(style.Center),
+		style.AlignSelf(style.Start), style.Cursor(style.CursorPointer),
+		a.titleMotion(true),
+	).Label(locales.SearchSeeAllGroup(strings.ToLower(groupTitle(g))))
+	head.OnHover(func(in bool) { hot.Set(in) })
+	head.OnClick(func() {
 		a.focusGroup(g)
-	}
-	head.Cursor(ui.CursorPointer).Children(func() {
-		display(c, groupTitle(g), 18)
-		ui.Icon(c, icForward).FontSize(15).TextColor(col)
+	})
+	head.Children(func() {
+		display(groupTitle(g), 18)
+		ui.Icon(icForward).Style(
+			style.FontSize(15),
+			style.TextColor(func() style.Color {
+				if hot.Get() {
+					return k.Fg
+				}
+				return k.Faint
+			}),
+		)
 	})
 }
 
 // groupMore is the row under a group alone while its next page loads or
 // after it failed; it keeps one height whether it loads, failed or waits.
-func (a *App) groupMore(c *ui.Context, k *Tokens, g string) {
+func (a *App) groupMore(k *Tokens, g string) {
+	c := ui.Current()
 	s := a.Store
 	q := &s.Search
-	more := ui.Row(c.Key("more")).Height(groupRow).Gap(10).Justify(ui.Center).AlignItems(ui.Center)
-	t := a.titleMotion(c, more)
-	if !a.tabLeaving() {
-		// The page it waited for takes its place at once: fading, it would
-		// show over the first of the page's rows.
-		t.Exit = nil
-	}
-	// It says the next page loads only once that is slow, as every wait.
-	if q.More[g] != store.PageLoading {
-		delete(a.groupsMoreAt, g)
-	} else if _, ok := a.groupsMoreAt[g]; !ok {
-		if a.groupsMoreAt == nil {
-			a.groupsMoreAt = map[string]time.Time{}
-		}
-		a.groupsMoreAt[g] = c.Now()
-	}
-	more.Transition(t).Children(func() {
-		switch q.More[g] {
-		case store.PageLoading:
-			if waited(c, true, a.groupsMoreAt[g]) {
-				ui.Text(c, locales.SearchLoadingMore()).FontSize(12).TextColor(k.Muted)
+	st := a.scrollState("home-body")
+
+	// Track slow pagination starts and automatically load the next page as
+	// the user scrolls near the bottom.
+	ui.Effect(func() {
+		_ = a.sig.rev.Get()
+		_ = a.sig.fly.Get()
+		y, maxY := st.Y(), st.MaxY()
+		if q.More[g] != store.PageLoading {
+			delete(a.groupsMoreAt, g)
+		} else if _, ok := a.groupsMoreAt[g]; !ok {
+			if a.groupsMoreAt == nil {
+				a.groupsMoreAt = map[string]time.Time{}
 			}
-		case store.PageFailed:
-			ui.Text(c, locales.SearchCouldNotLoadMore()).FontSize(12).TextColor(k.Bad)
-			if button(c, k, buttonGhost, locales.ActionTryAgain(), nil).Clicked() {
+			a.groupsMoreAt[g] = c.Now()
+		}
+		if q.More[g] == store.PageIdle && !q.Stale && q.Artist.ID == "" && !a.artistFly.moving {
+			if maxY-y < loadAhead {
 				s.MoreSearch(g)
 			}
 		}
 	})
-	if q.More[g] == store.PageIdle && !q.Stale && q.Artist.ID == "" && !a.artistFly.moving {
-		if st := a.scrolls["home-body"]; st == nil || st.MaxY-st.Y < loadAhead {
-			s.MoreSearch(g)
-		}
-	}
+
+	more := ui.Row().Key("more").Style(
+		style.Height(groupRow), style.Gap(10),
+		style.Justify(style.Center), style.Align(style.Center),
+		a.titleMotion(false),
+	)
+	more.Children(func() {
+		ui.DynamicOn(func() store.PageState {
+			_ = a.sig.rev.Get()
+			return q.More[g]
+		}, func(ps store.PageState) {
+			switch ps {
+			case store.PageLoading:
+				ui.Show(func() bool {
+					_ = a.sig.rev.Get()
+					return a.waited(true, a.groupsMoreAt[g])
+				}, func() {
+					ui.Text(locales.SearchLoadingMore()).Style(style.FontSize(12), style.TextColor(k.Muted))
+				})
+			case store.PageFailed:
+				ui.Text(locales.SearchCouldNotLoadMore()).Style(style.FontSize(12), style.TextColor(k.Bad))
+				button(k, buttonGhost, locales.ActionTryAgain(), nil).OnClick(func() {
+					s.MoreSearch(g)
+					a.Sync()
+				})
+			}
+		})
+	})
 }
 
 // groupGrid lays a group's hits out: songs as cards, the rest as tiles,
 // whole when they are all the group has (tileGrid). It moves as its group
 // does when the title over it goes, and goes as quickly as its group when
 // that leaves.
-func (a *App) groupGrid(c *ui.Context, k *Tokens, g string, hits []client.SearchHit, whole, leaving bool, sel *client.SearchHit, width float32) {
-	grid := ui.Column(c.Key("grid"))
-	grid.Transition(a.groupMotion(c, grid, leaving)).Children(func() {
+func (a *App) groupGrid(k *Tokens, g string, hits func() []client.SearchHit, whole func() bool, width func() float32) {
+	grid := ui.Column().Key("grid").Style(a.groupMotion())
+	grid.Children(func() {
 		if g == "songs" {
-			a.songGrid(c, k, hits, sel, width)
+			a.songGrid(k, hits, width, false)
 			return
 		}
-		a.tileGrid(c, k, g, hits, whole, sel, width)
+		a.tileGrid(k, g, hits, whole, width, false)
 	})
 }
 
@@ -491,8 +681,9 @@ func (a *App) focusGroup(group string) {
 			a.searchSlide.pendingGroupTerm = a.Store.Search.Term
 		}
 		if st := a.scrolls["home-body"]; st != nil {
-			st.Y = 0
+			st.ScrollTo(0, 0)
 		}
+		a.Sync()
 		return
 	}
 	a.searchSlide.slide.reset()
@@ -504,12 +695,13 @@ func (a *App) focusGroup(group string) {
 		// does. Out to the overview, or from further down, it starts at
 		// its top and only the groups move: a glide up while the group
 		// moves down would carry it and the tabs in from above the window.
-		if a.PageMotion && group != "" && st.Y <= groupGlideMax {
+		if a.PageMotion && group != "" && st.Y() <= groupGlideMax {
 			st.ScrollTo(0, 0, switchGlide)
 		} else {
-			st.Y = 0
+			st.ScrollTo(0, 0)
 		}
 	}
+	a.Sync()
 }
 
 // groupGlideMax is how far down, in DIPs, the search glides back to its
@@ -518,31 +710,33 @@ const groupGlideMax = 400
 
 // groupTabs are Overview and the four groups as one segmented track, and
 // the search's region at the right (searchRegion).
-func (a *App) groupTabs(c *ui.Context, k *Tokens) {
+func (a *App) groupTabs(k *Tokens) {
 	q := &a.Store.Search
-	ui.Row(c.Key("tabs-row")).FillWidth().Height(groupRow).Gap(8).AlignItems(ui.Center).Children(func() {
-		a.groupPills(c, k, q)
-		ui.Spacer(c)
-		a.searchRegion(c, k)
+	ui.Row().Key("tabs-row").Style(style.Width(style.Fill), style.Height(groupRow), style.Gap(8), style.Align(style.Center)).Children(func() {
+		a.groupPills(k, q)
+		ui.Spacer()
+		a.searchRegion(k)
 	})
 }
 
 // regionRow is the region alone at the right of where the tabs go, for a
 // search with no results to show: another region may have them.
-func (a *App) regionRow(c *ui.Context, k *Tokens) {
-	if store.SearchTermStorefront(a.Store.Search.Term) != "" || len(a.Store.SearchRegions()) < 2 {
-		return
-	}
-	ui.Row(c.Key("tabs-row")).FillWidth().Height(groupRow).AlignItems(ui.Center).Children(func() {
-		ui.Spacer(c)
-		a.searchRegion(c, k)
+func (a *App) regionRow(k *Tokens) {
+	ui.Show(func() bool {
+		_ = a.sig.rev.Get()
+		return store.SearchTermStorefront(a.Store.Search.Term) == "" && len(a.Store.SearchRegions()) >= 2
+	}, func() {
+		ui.Row().Key("tabs-row").Style(style.Width(style.Fill), style.Height(groupRow), style.Align(style.Center)).Children(func() {
+			ui.Spacer()
+			a.searchRegion(k)
+		})
 	})
 }
 
 // groupPills are the tabs of groupTabs, one horizontal segmented track:
 // Left/Right switch tabs, Up returns to the search field, and Down/Enter
 // enter the active tab's results grid.
-func (a *App) groupPills(c *ui.Context, k *Tokens, q *store.Search) {
+func (a *App) groupPills(k *Tokens, q *store.Search) {
 	groups := append([]string{""}, store.SearchGroups...)
 	names := make([]string, len(groups))
 	for i, g := range groups {
@@ -551,184 +745,507 @@ func (a *App) groupPills(c *ui.Context, k *Tokens, q *store.Search) {
 			names[i] = groupTitle(g)
 		}
 	}
-	sel := max(slices.Index(groups, q.Focus), 0)
-	prev := sel
-	track, active := segmented(c, k, "tabs", &sel, names, nil)
-	track.FocusGroup(ui.Horizontal).Bind(&a.tabsTrack)
+	sel := ui.NewSignal(max(slices.Index(groups, q.Focus), 0))
+	ui.Watch(func() int {
+		_ = a.sig.rev.Get()
+		return max(slices.Index(groups, q.Focus), 0)
+	}, func(idx, _ int) {
+		if sel.Peek() != idx {
+			sel.Set(idx)
+		}
+	})
+	ui.Watch(sel.Get, func(idx, prev int) {
+		if idx >= 0 && idx < len(groups) && groups[idx] != q.Focus {
+			a.tabsKeyed = false
+			a.focusGroup(groups[idx])
+		} else if idx != prev {
+			a.tabsKeyed = false
+		}
+	})
+
+	parts := ui.SegmentedBase(sel)
+	track := parts.Group.Key("tabs").Style(
+		style.Height(groupRow), style.Padding(3), style.Gap(4),
+		style.Radius(radiusFull), style.Background(k.Wash), style.Align(style.Center),
+	).FocusGroup(ui.Horizontal).Ref(&a.tabsTrack)
 	track.OnShortcut(0, ui.KeyUp, a.requestFieldFocus)
 	track.OnShortcut(0, ui.KeyDown, func() { a.enterResults(false) })
 	track.OnShortcut(0, ui.KeyEnter, func() { a.enterResults(false) })
-	if active.Valid() {
-		active.Bind(&a.activeTab)
+	track.OnFocusLeave(func() {
+		a.tabsKeyed = false
+		a.Sync()
+	})
+
+	segs := make([]ui.Element, len(names))
+	pillX := ui.NewAnimated(0, segmentSlide)
+	pillW := ui.NewAnimated(0, segmentSlide)
+	var pillY, pillH float32
+	pillReady := false
+
+	track.Children(func() {
+		for i, name := range names {
+			idx := i
+			seg := parts.Segment().Style(
+				style.Height(groupRow-6), style.Padding(0, 12), style.Radius(radiusFull),
+				style.Align(style.Center), style.Cursor(style.CursorPointer),
+				style.Dynamic(func() style.Attr {
+					if sel.Get() == idx {
+						if !pillReady {
+							return style.Background(k.Pill)
+						}
+						return style.Attr{}
+					}
+					return style.Hover(style.Background(k.Track))
+				}),
+			)
+			seg.OnPress(func(down bool) {
+				if down {
+					a.tabsKeyed = false
+					a.Sync()
+				}
+			})
+			focusRingWhen(seg, radiusFull, func() bool {
+				_ = a.sig.rev.Get()
+				return sel.Get() == idx && seg.Focused() && !seg.FocusVisible() && a.tabsKeyed
+			})
+			segs[idx] = seg
+			ink := ui.AnimateColorTo(func() style.Color {
+				if sel.Get() == idx {
+					return k.PillInk
+				}
+				return k.Muted
+			}, segmentSlide)
+			seg.Children(func() {
+				ui.Text(name).Style(
+					style.FontSize(13.5), style.FontWeight(600), style.FontFeatures("tnum"),
+					style.TextColor(ink.Get), style.SingleLine(true), style.TextAlign(style.Center),
+				)
+			})
+		}
+	})
+
+	if idx := sel.Peek(); idx >= 0 && idx < len(segs) {
+		a.activeTab = segs[idx]
+	}
+
+	ui.Watch(func() [2]float32 {
+		idx := sel.Get()
+		_ = track.Size().Get()
+		if idx < 0 || idx >= len(segs) {
+			return [2]float32{}
+		}
+		at := track.LayoutBounds()
+		chosen := segs[idx].LayoutBounds()
+		if chosen.W <= 0 || at.W <= 0 {
+			return [2]float32{}
+		}
+		pillY, pillH = chosen.Y-at.Y, chosen.H
+		return [2]float32{chosen.X - at.X, chosen.W}
+	}, func(v, _ [2]float32) {
+		if v[1] <= 0 {
+			return
+		}
+		if !pillReady {
+			pillReady = true
+			pillX.Jump(v[0])
+			pillW.Jump(v[1])
+		} else {
+			pillX.Set(v[0])
+			pillW.Set(v[1])
+		}
+	})
+
+	ui.Effect(func() {
+		_ = pillX.Get()
+		_ = pillW.Get()
+		idx := sel.Get()
+		if idx >= 0 && idx < len(segs) {
+			a.activeTab = segs[idx]
+		}
+		track.Repaint()
+	})
+
+	ui.Effect(func() {
+		_ = a.sig.rev.Get()
 		if a.focusTabs {
-			a.focusTabs = false
-			a.activeTab.Focus(c)
-		} else if sel != prev || !track.FocusWithin() || active.Pressed() || active.Clicked() {
-			a.tabsKeyed = false
+			idx := max(slices.Index(groups, q.Focus), 0)
+			if idx >= 0 && idx < len(segs) && segs[idx].Valid() {
+				a.focusTabs = false
+				a.activeTab = segs[idx]
+				a.activeTab.Focus()
+			}
 		}
-		if active.Focused() && !active.FocusVisible() && a.tabsKeyed {
-			focusRing(active, radiusFull)
+	})
+
+	track.Draw(func(p *ui.Painter, r ui.Rect) {
+		if !pillReady {
+			idx := sel.Peek()
+			if idx >= 0 && idx < len(segs) {
+				at := track.LayoutBounds()
+				chosen := segs[idx].LayoutBounds()
+				if chosen.W > 0 && at.W > 0 {
+					pillY, pillH = chosen.Y-at.Y, chosen.H
+					p.Fill(ui.Rect{X: r.X + chosen.X - at.X, Y: r.Y + pillY, W: chosen.W, H: pillH}, k.Pill, radiusFull)
+				}
+			}
+			return
 		}
-	}
-	if sel != prev {
-		a.focusGroup(groups[sel])
-	}
+		p.Fill(ui.Rect{X: r.X + pillX.Peek(), Y: r.Y + pillY, W: pillW.Peek(), H: pillH}, k.Pill, radiusFull)
+	})
+}
+
+type artistContentMode int
+
+const (
+	artistContentFailed artistContentMode = iota
+	artistContentLoading
+	artistContentSwitchingEmpty
+	artistContentEmpty
+	artistContentGrid
+)
+
+type artistBackCopy struct {
+	text, label string
 }
 
 // artistView is the open artist: its round cover, name and Download all
 // over its albums.
-func (a *App) artistView(c *ui.Context, k *Tokens, ar *store.ArtistPages, sel *client.SearchHit, width float32) {
+func (a *App) artistView(k *Tokens, width func() float32) {
 	s := a.Store
-	var opts []artistShelfOption
-	var curInclude string
-	if ar.Status == store.SearchReady {
-		opts = artistShelfOptions(ar)
-		curInclude = activeArtistInclude(ar, opts)
+	q := &s.Search
+	a.artistSlide.slide.ensureSignal()
+
+	currentArtist := func() *store.ArtistPages {
+		ar := &q.Artist
+		if ar.ID == "" && a.artistFly.leaving.ID != "" {
+			ar = &a.artistFly.leaving
+		}
+		return ar
 	}
-	ui.Column(c).Gap(16).Children(func() {
-		backText, backLabel := locales.NavResults(), locales.SearchBackToResults()
-		if s.Search.Term == "" {
-			if len(s.Omni.Links) > 0 {
-				backText, backLabel = locales.NavLinks(), locales.SearchBackToLinks()
-			} else {
-				backText, backLabel = locales.NavHome(), locales.SearchBackToHome()
-			}
+
+	artistGen := ui.NewSignal(a.artistSlide.gen)
+	ui.Watch(func() uint64 {
+		return a.sig.rev.Get()
+	}, func(_, _ uint64) {
+		ar := currentArtist()
+		if a.artistSlide.shownArtistID != "" && a.artistSlide.shownArtistID != ar.ID {
+			a.artistSlide.clearKeepingSignal()
 		}
-		back := button(c, k, buttonGhost, backText, icBack).Label(backLabel).AlignSelf(ui.Start).Bind(&a.artistBack)
-		back.OnShortcut(0, ui.KeyUp, a.requestFieldFocus)
-		back.OnShortcut(0, ui.KeyDown, func() { a.enterResults(false) })
-		if a.focusArtistBack {
-			a.focusArtistBack = false
-			a.artistBack.Focus(c)
-		} else if !back.Focused() || back.Pressed() {
-			a.backKeyed = false
-		}
-		if back.Focused() && !back.FocusVisible() && a.backKeyed {
-			focusRing(back, radiusControl)
-		}
-		if back.Clicked() && s.Search.Artist.ID != "" {
-			keyed := back.FocusVisible() || a.backKeyed
-			a.backKeyed = false
-			a.closeArtist(keyed)
+		if ar.Status == store.SearchFailed || ar.Status == store.SearchLoading {
+			a.artistSlide.clearKeepingSignal()
 			return
 		}
-		ui.Row(c).Gap(20).AlignItems(ui.Center).Children(func() {
-			h := ar.Artist
-			cover := widgets.Cover{Image: a.artistAvatarImage(h), Placeholder: hitPalette(h).Bg, Size: 96, Radius: radiusFull, Color: 1}.Show(c)
-			a.artistFlyDest(cover)
-			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
-				name := firstNonEmptyStr(h.Name, locales.ArtistDefaultName())
-				display(c, name, 26).SingleLine().Ellipsis("…")
-				facts := []string{}
-				if h.Genre != "" {
-					facts = append(facts, h.Genre)
-				}
-				if ar.Status == store.SearchReady {
-					facts = append(facts, albumCount(ar))
-				}
-				ui.Text(c, strings.Join(facts, " · ")).FontSize(13).TextColor(k.Muted).SingleLine().Ellipsis("…")
-			})
-			if ar.Status == store.SearchReady {
-				if len(opts) > 1 {
-					ui.Column(c).Height(96).AlignItems(ui.End).Justify(ui.End).Gap(10).Children(func() {
-						a.downloadAll(c, k, ar)
-						a.artistShelfPills(c, k, opts, curInclude)
-					})
-				} else {
-					a.downloadAll(c, k, ar)
-				}
+		opts := artistShelfOptions(ar)
+		curInclude := activeArtistInclude(ar, opts)
+		if dir := a.artistSlide.pendingDir; dir != 0 {
+			switch {
+			case a.artistSlide.pendingArtist != ar.ID:
+				a.artistSlide.pendingDir = 0
+			case !ar.Switching && curInclude != a.artistSlide.pendingInclude:
+				a.artistSlide.gen++
+				a.artistSlide.slide.start(a.PageMotion, dir)
+				artistGen.Set(a.artistSlide.gen)
+				a.artistSlide.pendingDir = 0
 			}
-		})
-	})
-	if a.artistSlide.shownArtistID != "" && a.artistSlide.shownArtistID != ar.ID {
-		a.artistSlide = artistSlideState{gen: a.artistSlide.gen}
-	}
-	switch ar.Status {
-	case store.SearchFailed:
-		a.artistSlide = artistSlideState{gen: a.artistSlide.gen}
-		searchFailed(c, k, ar.Err, s.RetryArtist)
-		return
-	case store.SearchLoading:
-		a.artistSlide = artistSlideState{gen: a.artistSlide.gen}
-		skeletonTiles(c, k, width, 5)
-		return
-	}
-	// Refresh active shelf after artistShelfPills may have switched it on this frame.
-	opts = artistShelfOptions(ar)
-	curInclude = activeArtistInclude(ar, opts)
-	if dir := a.artistSlide.pendingDir; dir != 0 {
-		switch {
-		case a.artistSlide.pendingArtist != ar.ID:
-			a.artistSlide.pendingDir = 0
-		case !ar.Switching && curInclude != a.artistSlide.pendingInclude:
-			a.artistSlide.gen++
-			a.artistSlide.slide.start(c, a.PageMotion, dir)
-			a.artistSlide.pendingDir = 0
 		}
-	}
-	if len(ar.Albums.Items) == 0 {
-		a.artistSlide.slide.reset()
+		if len(ar.Albums.Items) == 0 {
+			a.artistSlide.slide.reset()
+			if !ar.Switching {
+				a.artistSlide.shownArtistID = ""
+				a.artistSlide.shownInclude = ""
+			}
+			return
+		}
 		if ar.Switching {
-			if waited(c, true, a.artistSlide.switchSent) {
-				skeletonTiles(c, k, width, 5)
-			}
+			a.artistSlide.slide.reset()
 			return
 		}
-		a.artistSlide.shownArtistID = ""
-		a.artistSlide.shownInclude = ""
-		searchMessage(c, k, icLibrary, locales.ArtistNoReleasesIn(locales.ArtistSectionLabel(curInclude, domain.ArtistSectionLabel(curInclude))), "")
-		return
-	}
-	if ar.Switching {
-		a.artistSlide.slide.reset()
-	}
-	sliding, alpha, offsetX := a.artistSlide.slide.eval(c, a.PageMotion)
-	if !ar.Switching {
 		a.artistSlide.shownArtistID = ar.ID
 		a.artistSlide.shownInclude = curInclude
-	}
-	ui.Box(c.Key("artist-shelf-stage")).Width(width).Children(func() {
-		gridWrap := ui.Column(c.Key(artistCurKey(a.artistSlide.gen))).Gap(14).Width(width)
-		switch {
-		case sliding:
-			gridWrap.Opacity(alpha).Translate(offsetX, 0)
-		case ar.Switching && waited(c, true, a.artistSlide.switchSent):
-			gridWrap.Opacity(0.5)
-		}
-		gridWrap.Children(func() {
-			a.artistSlide.active = sliding
-			defer func() { a.artistSlide.active = false }()
-			a.tileGrid(c, k, "album", ar.Albums.Items, ar.Albums.NextOffset == 0, sel, width)
-			morePage(c, k, "artist", ar.Albums.NextOffset > 0, ar.More, s.MoreArtist)
+	})
+
+	ui.Column().Style(style.Gap(16)).Children(func() {
+		ui.DynamicOn(func() artistBackCopy {
+			_ = a.sig.rev.Get()
+			if s.Search.Term == "" {
+				if len(s.Omni.Links) > 0 {
+					return artistBackCopy{locales.NavLinks(), locales.SearchBackToLinks()}
+				}
+				return artistBackCopy{locales.NavHome(), locales.SearchBackToHome()}
+			}
+			return artistBackCopy{locales.NavResults(), locales.SearchBackToResults()}
+		}, func(bc artistBackCopy) {
+			back := button(k, buttonGhost, bc.text, icBack).Label(bc.label).Style(style.AlignSelf(style.Start)).Ref(&a.artistBack)
+			back.OnShortcut(0, ui.KeyUp, a.requestFieldFocus)
+			back.OnShortcut(0, ui.KeyDown, func() { a.enterResults(false) })
+			back.OnPress(func(down bool) {
+				if down {
+					a.backKeyed = false
+					a.Sync()
+				}
+			})
+			back.OnFocusLeave(func() {
+				a.backKeyed = false
+				a.Sync()
+			})
+			focusRingWhen(back, radiusControl, func() bool {
+				_ = a.sig.rev.Get()
+				return back.Focused() && !back.FocusVisible() && a.backKeyed
+			})
+			ui.Effect(func() {
+				_ = a.sig.rev.Get()
+				if a.focusArtistBack && a.artistBack.Valid() {
+					a.focusArtistBack = false
+					a.artistBack.Focus()
+				}
+			})
+			back.OnClick(func() {
+				if s.Search.Artist.ID != "" {
+					keyed := back.FocusVisible() || a.backKeyed
+					a.backKeyed = false
+					a.closeArtist(keyed)
+					a.Sync()
+				}
+			})
 		})
+
+		ui.Row().Style(style.Gap(20), style.Align(style.Center)).Children(func() {
+			cover := widgets.ShowCover(func() widgets.Cover {
+				_ = a.sig.rev.Get()
+				_ = a.sig.fly.Get()
+				h := currentArtist().Artist
+				return widgets.Cover{
+					Image:       a.artistAvatarImage(h),
+					Placeholder: hitPalette(h).Bg,
+					Size:        96,
+					Radius:      radiusFull,
+					Color:       1,
+				}
+			})
+			a.artistFlyDest(cover)
+			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+				nameStyle := style.Of(style.FontSize(26), style.FontWeight(800), style.LetterSpacing(-0.02*26), style.LineHeight(1.05))
+				if isCJK() {
+					nameStyle = style.Of(style.FontSize(26), style.FontWeight(700), style.LineHeight(1.12))
+				}
+				ui.Text(func() string {
+					_ = a.sig.rev.Get()
+					return firstNonEmptyStr(currentArtist().Artist.Name, locales.ArtistDefaultName())
+				}).Style(nameStyle, style.SingleLine(true), style.Ellipsis("…"))
+				ui.Text(func() string {
+					_ = a.sig.rev.Get()
+					ar := currentArtist()
+					facts := []string{}
+					if ar.Artist.Genre != "" {
+						facts = append(facts, ar.Artist.Genre)
+					}
+					if ar.Status == store.SearchReady {
+						facts = append(facts, albumCount(ar))
+					}
+					return strings.Join(facts, " · ")
+				}).Style(style.FontSize(13), style.TextColor(k.Muted), style.SingleLine(true), style.Ellipsis("…"))
+			})
+			ui.DynamicOn(func() int {
+				_ = a.sig.rev.Get()
+				ar := currentArtist()
+				if ar.Status != store.SearchReady {
+					return 0
+				}
+				if len(artistShelfOptions(ar)) > 1 {
+					return 2
+				}
+				return 1
+			}, func(rightMode int) {
+				switch rightMode {
+				case 2:
+					ui.Column().Style(style.Height(96), style.Align(style.End), style.Justify(style.End), style.Gap(10)).Children(func() {
+						a.downloadAll(k, currentArtist)
+						a.artistShelfPills(k, currentArtist)
+					})
+				case 1:
+					a.downloadAll(k, currentArtist)
+				}
+			})
+		})
+	})
+
+	contentMode := func() artistContentMode {
+		_ = a.sig.rev.Get()
+		ar := currentArtist()
+		switch ar.Status {
+		case store.SearchFailed:
+			return artistContentFailed
+		case store.SearchLoading:
+			return artistContentLoading
+		}
+		if len(ar.Albums.Items) == 0 {
+			if ar.Switching {
+				return artistContentSwitchingEmpty
+			}
+			return artistContentEmpty
+		}
+		return artistContentGrid
+	}
+
+	ui.DynamicOn(contentMode, func(cm artistContentMode) {
+		switch cm {
+		case artistContentFailed:
+			ui.DynamicOn(func() string {
+				_ = a.sig.rev.Get()
+				return currentArtist().Err
+			}, func(why string) {
+				searchFailed(k, why, func() {
+					s.RetryArtist()
+					a.Sync()
+				})
+			})
+		case artistContentLoading:
+			skeletonTiles(k, ui.Untrack(width), 5)
+		case artistContentSwitchingEmpty:
+			ui.Show(func() bool {
+				_ = a.sig.rev.Get()
+				return a.waited(true, a.artistSlide.switchSent)
+			}, func() {
+				skeletonTiles(k, ui.Untrack(width), 5)
+			})
+		case artistContentEmpty:
+			ui.DynamicOn(func() string {
+				_ = a.sig.rev.Get()
+				ar := currentArtist()
+				return activeArtistInclude(ar, artistShelfOptions(ar))
+			}, func(inc string) {
+				searchMessage(k, icLibrary, locales.ArtistNoReleasesIn(locales.ArtistSectionLabel(inc, domain.ArtistSectionLabel(inc))), "")
+			})
+		case artistContentGrid:
+			ui.Box().Key("artist-shelf-stage").Style(
+				style.Width(func() style.Length { return style.Px(width()) }),
+			).Children(func() {
+				ui.DynamicOn(artistGen.Get, func(gen int) {
+					gridWrap := ui.Column().Key(artistCurKey(gen)).Style(
+						style.Gap(14),
+						style.Width(func() style.Length { return style.Px(width()) }),
+						ui.LiveOpacity(func() float32 {
+							_ = a.sig.rev.Get()
+							sliding, alpha, _ := a.artistSlide.slide.eval(a.PageMotion)
+							if sliding {
+								return alpha
+							}
+							if currentArtist().Switching && a.waited(true, a.artistSlide.switchSent) {
+								return 0.5
+							}
+							return 1
+						}),
+						ui.LivePose(func() style.Transform {
+							sliding, _, offsetX := a.artistSlide.slide.eval(a.PageMotion)
+							if sliding {
+								return style.Transform{X: offsetX}
+							}
+							return style.Transform{}
+						}),
+					)
+					gridWrap.Children(func() {
+						sliding0 := ui.Untrack(func() bool {
+							s, _, _ := a.artistSlide.slide.eval(a.PageMotion)
+							return s
+						})
+						a.artistSlide.active = sliding0
+						defer func() { a.artistSlide.active = false }()
+						a.tileGrid(k, "album", func() []client.SearchHit {
+							_ = a.sig.rev.Get()
+							return currentArtist().Albums.Items
+						}, func() bool {
+							_ = a.sig.rev.Get()
+							return currentArtist().Albums.NextOffset == 0
+						}, width, true)
+						type moreKey struct {
+							more bool
+							st   store.PageState
+						}
+						ui.DynamicOn(func() moreKey {
+							_ = a.sig.rev.Get()
+							ar := currentArtist()
+							return moreKey{more: ar.Albums.NextOffset > 0, st: ar.More}
+						}, func(mk moreKey) {
+							morePage(k, "artist", mk.more, mk.st, func() {
+								s.MoreArtist()
+								a.Sync()
+							})
+						})
+					})
+				})
+			})
+		}
 	})
 }
 
-func (a *App) artistShelfPills(c *ui.Context, k *Tokens, opts []artistShelfOption, curInclude string) {
+func (a *App) artistShelfPills(k *Tokens, currentArtist func() *store.ArtistPages) {
+	c := ui.Current()
 	s := a.Store
-	labels := make([]string, len(opts))
-	selIdx := 0
-	for i, o := range opts {
-		labels[i] = o.label
-		if o.id == curInclude {
-			selIdx = i
+	ui.DynamicOn(func() string {
+		_ = a.sig.rev.Get()
+		ar := currentArtist()
+		opts := artistShelfOptions(ar)
+		if len(opts) <= 1 {
+			return ""
 		}
-	}
-	prev := selIdx
-	segmented(c, k, "artist-shelf", &selIdx, labels, nil)
-	if selIdx != prev && selIdx >= 0 && selIdx < len(opts) && s.Search.Artist.ID != "" {
-		a.searchSel = ""
-		if dir := switchDir(prev, selIdx); a.PageMotion && !c.Preferences().ReduceMotion && dir != 0 && a.artistSlide.shownArtistID == s.Search.Artist.ID {
-			a.artistSlide.pendingArtist = a.artistSlide.shownArtistID
-			a.artistSlide.pendingInclude = a.artistSlide.shownInclude
-			a.artistSlide.pendingDir = dir
-		} else {
-			a.artistSlide.pendingDir = 0
-			a.artistSlide.slide.reset()
+		var b strings.Builder
+		b.WriteString(ar.ID)
+		for _, o := range opts {
+			b.WriteByte('|')
+			b.WriteString(o.id)
 		}
-		a.artistSlide.switchSent = c.Now()
-		s.SelectArtistInclude(opts[selIdx].id)
-	}
+		return b.String()
+	}, func(key string) {
+		if key == "" {
+			return
+		}
+		ar0 := currentArtist()
+		opts := artistShelfOptions(ar0)
+		labels := make([]string, len(opts))
+		for i, o := range opts {
+			labels[i] = o.label
+		}
+		indexFor := func(inc string) int {
+			for i, o := range opts {
+				if o.id == inc {
+					return i
+				}
+			}
+			return 0
+		}
+		selIdx := ui.NewSignal(indexFor(activeArtistInclude(ar0, opts)))
+		ui.Watch(func() int {
+			_ = a.sig.rev.Get()
+			ar := currentArtist()
+			return indexFor(activeArtistInclude(ar, opts))
+		}, func(idx, _ int) {
+			if selIdx.Peek() != idx {
+				selIdx.Set(idx)
+			}
+		})
+		ui.Watch(selIdx.Get, func(idx, prev int) {
+			if idx < 0 || idx >= len(opts) || s.Search.Artist.ID == "" {
+				return
+			}
+			cur := activeArtistInclude(&s.Search.Artist, opts)
+			if opts[idx].id == cur {
+				return
+			}
+			a.searchSel = ""
+			if dir := switchDir(prev, idx); a.PageMotion && !c.Preferences().ReduceMotion && dir != 0 && a.artistSlide.shownArtistID == s.Search.Artist.ID {
+				a.artistSlide.pendingArtist = a.artistSlide.shownArtistID
+				a.artistSlide.pendingInclude = a.artistSlide.shownInclude
+				a.artistSlide.pendingDir = dir
+			} else {
+				a.artistSlide.pendingDir = 0
+				a.artistSlide.slide.reset()
+			}
+			a.artistSlide.switchSent = c.Now()
+			s.SelectArtistInclude(opts[idx].id)
+			a.Sync()
+		})
+		segmented(k, "artist-shelf", selIdx, labels, nil)
+	})
 }
 
 // chosenHit is the hit Return acts on: the one picked with the arrows or a
@@ -745,8 +1262,8 @@ func (a *App) chosenHit(hits []client.SearchHit) *client.SearchHit {
 // keyedRing reports whether the hit the keys chose shows its ring: only
 // while the results grid itself holds keyboard focus and no artist flight
 // is in progress, so at most one focus ring is ever shown.
-func (a *App) keyedRing(c *ui.Context) bool {
-	return a.searchKeyed && !a.artistFly.moving && a.gridFocus.Focused(c)
+func (a *App) keyedRing() bool {
+	return a.searchKeyed && !a.artistFly.moving && a.gridFocus.Valid() && a.gridFocus.Focused()
 }
 
 // requestFieldFocus moves keyboard focus to home's search field and clears
@@ -758,6 +1275,7 @@ func (a *App) requestFieldFocus() {
 	a.focusArtistBack = false
 	a.tabsKeyed = false
 	a.backKeyed = false
+	a.Sync()
 }
 
 // requestGridFocus moves keyboard focus into the results grid browsing
@@ -769,6 +1287,7 @@ func (a *App) requestGridFocus() {
 	a.focusArtistBack = false
 	a.tabsKeyed = false
 	a.backKeyed = false
+	a.Sync()
 }
 
 // enterTabs moves keyboard focus up from the first row of results to the
@@ -782,6 +1301,7 @@ func (a *App) enterTabs() {
 	a.focusGrid = false
 	a.focusArtistBack = false
 	a.backKeyed = false
+	a.Sync()
 }
 
 // enterArtistBack moves keyboard focus up from the first row of an artist's
@@ -795,6 +1315,7 @@ func (a *App) enterArtistBack() {
 	a.focusGrid = false
 	a.focusTabs = false
 	a.tabsKeyed = false
+	a.Sync()
 }
 
 // enterResults focuses the results grid and picks either the remembered hit
@@ -1052,21 +1573,25 @@ func (a *App) bindGridKeys(grid ui.Element) {
 // searchKeys are the search's window keys: layered Escape unwind from
 // anywhere (behind overlays/menus), plus grid entry shortcuts when nothing
 // in the window currently has focus.
-func (a *App) searchKeys(c *ui.Context) {
+func (a *App) searchKeys() {
+	c := ui.Current()
 	s := a.Store
-	if !c.Root().FocusWithin() {
-		c.OnShortcut(0, ui.KeyDown, func() { a.moveHitY(1) })
-		c.OnShortcut(0, ui.KeyUp, func() { a.moveHitY(-1) })
-		c.OnShortcut(0, ui.KeyRight, func() { a.moveHitX(1) })
-		c.OnShortcut(0, ui.KeyLeft, func() { a.moveHitX(-1) })
-		c.OnShortcut(0, ui.KeyHome, func() { a.jumpHit(false) })
-		c.OnShortcut(0, ui.KeyEnd, func() { a.jumpHit(true) })
-		c.OnShortcut(0, ui.KeyEnter, a.actOnHit)
-	}
-	c.OnShortcut(0, ui.KeyEscape, func() {
+	ui.Show(func() bool {
+		return !c.Root().FocusWithin()
+	}, func() {
+		ui.Shortcut(0, ui.KeyDown, func() { a.moveHitY(1) })
+		ui.Shortcut(0, ui.KeyUp, func() { a.moveHitY(-1) })
+		ui.Shortcut(0, ui.KeyRight, func() { a.moveHitX(1) })
+		ui.Shortcut(0, ui.KeyLeft, func() { a.moveHitX(-1) })
+		ui.Shortcut(0, ui.KeyHome, func() { a.jumpHit(false) })
+		ui.Shortcut(0, ui.KeyEnd, func() { a.jumpHit(true) })
+		ui.Shortcut(0, ui.KeyEnter, a.actOnHit)
+	})
+	ui.Shortcut(0, ui.KeyEscape, func() {
 		switch {
 		case s.Search.Artist.ID != "":
 			a.closeArtist(a.artistOpenedByKeys)
+			a.Sync()
 		case s.Search.Focus != "":
 			a.focusGroup("")
 			a.requestFieldFocus()
@@ -1074,7 +1599,7 @@ func (a *App) searchKeys(c *ui.Context) {
 			a.searchSel = ""
 			a.searchKeyed = false
 			a.requestFieldFocus()
-		case a.tabsTrack.FocusWithin(c):
+		case a.tabsTrack.Valid() && a.tabsTrack.FocusWithin():
 			a.requestFieldFocus()
 		default:
 			a.clearField()
@@ -1099,6 +1624,7 @@ func (a *App) actOnHit() {
 	case "artist":
 		a.artistOpenedByKeys = true
 		a.openArtist(*h, ui.Rect{}, 0)
+		a.Sync()
 		return
 	case "album", "playlist":
 		a.openingFrom("hit:" + store.HitKey(*h))
@@ -1107,6 +1633,7 @@ func (a *App) actOnHit() {
 	}
 	if m, _ := s.HitMark(*h); m != store.MarkActive {
 		a.download(*h)
+		a.Sync()
 	}
 }
 
@@ -1219,35 +1746,55 @@ func artistActionLabel(include string) string {
 	}
 }
 
+type downloadAllState struct {
+	inQueue      bool
+	waiting      bool
+	cur          string
+	curCount     int
+	hasAppearsOn bool
+}
+
 // downloadAll renders the artist header download button following the currently
 // active shelf pill and opening a confirmation dialog before queuing bulk work.
-func (a *App) downloadAll(c *ui.Context, k *Tokens, ar *store.ArtistPages) {
+func (a *App) downloadAll(k *Tokens, currentArtist func() *store.ArtistPages) {
 	s := a.Store
-	if m, _ := s.HitMark(ar.Artist); m == store.MarkActive {
-		pill(c, k, pillRun, icDown, locales.TileInQueue())
-		return
-	}
-	// A start that answers within a frame keeps the button as it was.
-	since, starting := s.Search.Starting[store.HitKey(ar.Artist)]
-	if waited(c, starting, since) {
-		pill(c, k, pillWait, nil, locales.LinkStarting())
-		return
-	}
-	opts := artistShelfOptions(ar)
-	cur := activeArtistInclude(ar, opts)
-	curCount := 0
-	for _, o := range opts {
-		if o.id == cur {
-			curCount = o.count
-			break
+	ui.DynamicOn(func() downloadAllState {
+		_ = a.sig.rev.Get()
+		ar := currentArtist()
+		if m, _ := s.HitMark(ar.Artist); m == store.MarkActive {
+			return downloadAllState{inQueue: true}
 		}
-	}
-	hasAppearsOn := artistHasAppearsOn(ar)
-
-	primaryLabel := artistActionLabel(cur)
-	if button(c, k, buttonPlain, primaryLabel, nil).Clicked() {
-		a.askArtistDownload(ar.Artist, cur, curCount, hasAppearsOn)
-	}
+		since, starting := s.Search.Starting[store.HitKey(ar.Artist)]
+		if a.waited(starting, since) {
+			return downloadAllState{waiting: true}
+		}
+		opts := artistShelfOptions(ar)
+		cur := activeArtistInclude(ar, opts)
+		curCount := 0
+		for _, o := range opts {
+			if o.id == cur {
+				curCount = o.count
+				break
+			}
+		}
+		return downloadAllState{
+			cur:          cur,
+			curCount:     curCount,
+			hasAppearsOn: artistHasAppearsOn(ar),
+		}
+	}, func(st downloadAllState) {
+		switch {
+		case st.inQueue:
+			pill(k, pillRun, icDown, locales.TileInQueue())
+		case st.waiting:
+			pill(k, pillWait, nil, locales.LinkStarting())
+		default:
+			button(k, buttonPlain, artistActionLabel(st.cur), nil).OnClick(func() {
+				ar := currentArtist()
+				a.askArtistDownload(ar.Artist, st.cur, st.curCount, st.hasAppearsOn)
+			})
+		}
+	})
 }
 
 func (a *App) askArtistDownload(artist client.SearchHit, include string, count int, hasAppearsOn bool) {
@@ -1261,6 +1808,7 @@ func (a *App) askArtistDownload(artist client.SearchHit, include string, count i
 		hasAppearsOn: hasAppearsOn,
 	}
 	a.artistConfirmOpen = true
+	a.Sync()
 }
 
 func artistConfirmCopy(d artistDownloadConfirm) (title, body, confirmBtn string) {
@@ -1323,71 +1871,84 @@ func artistConfirmCopy(d artistDownloadConfirm) (title, body, confirmBtn string)
 }
 
 // artistConfirmDialog confirms a batch artist download before queuing it.
-func (a *App) artistConfirmDialog(c *ui.Context, k *Tokens) {
-	if !a.artistConfirmOpen || a.artistConfirm.artist.ID == "" {
-		return
-	}
-	d := a.artistConfirm
-	title, body, confirmBtn := artistConfirmCopy(d)
-	ui.DialogBase(c.Key("artist-confirm"), &a.artistConfirmOpen, func(back, panel ui.Element) {
-		back.Background(ui.RGBA(0, 0, 0, 0.45))
-		panel.Width(440).Padding(padCard).Gap(12).Radius(radiusCard).Background(k.Raise).Border(1, k.Line2).Shadow(0, 18, 48, 0, ui.RGBA(0, 0, 0, 0.4))
-		ui.Text(c, title).FontSize(15).FontWeight(650).MaxLines(2).Ellipsis("…")
-		ui.Text(c, body).FontSize(12.5).TextColor(k.Muted).LineHeight(1.5)
-		ui.Row(c).Gap(8).Justify(ui.End).Padding(6, 0, 0, 0).Children(func() {
-			if button(c, k, buttonPlain, locales.ActionCancel(), nil).Clicked() {
+func (a *App) artistConfirmDialog(k *Tokens) {
+	a.ensureSignals()
+	ui.Watch(a.sig.artistConfirmOpen.Get, func(open, _ bool) {
+		if a.artistConfirmOpen != open {
+			a.artistConfirmOpen = open
+		}
+	})
+	ui.DialogBase(a.sig.artistConfirmOpen, func(back, panel ui.Element) {
+		d := a.artistConfirm
+		if d.artist.ID == "" {
+			return
+		}
+		title, body, confirmBtn := artistConfirmCopy(d)
+		back.Style(style.Background(style.RGBA(0, 0, 0, 0.45)))
+		panel.Key("artist-confirm").Style(
+			style.Width(440), style.Padding(padCard), style.Gap(12),
+			style.Radius(radiusCard), style.Background(k.Raise),
+			style.BorderWidth(1), style.BorderColor(k.Line2),
+			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.4)}),
+		)
+		ui.Text(title).Style(style.FontSize(15), style.FontWeight(650), style.MaxLines(2), style.Ellipsis("…"))
+		ui.Text(body).Style(style.FontSize(12.5), style.TextColor(k.Muted), style.LineHeight(1.5))
+		ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(6, 0, 0, 0)).Children(func() {
+			button(k, buttonPlain, locales.ActionCancel(), nil).OnClick(func() {
 				a.artistConfirmOpen = false
-			}
-			if button(c, k, buttonPrimary, confirmBtn, nil).Clicked() {
+				a.Sync()
+			})
+			button(k, buttonPrimary, confirmBtn, nil).OnClick(func() {
 				a.Store.SubmitHitWith(d.artist, nil, d.include)
 				a.artistConfirmOpen = false
-			}
+				a.Sync()
+			})
 		})
 	})
 }
 
 // morePage is a group's "Show more", its loading line or its retry, one
 // height in every state.
-func morePage(c *ui.Context, k *Tokens, key string, more bool, st store.PageState, load func()) {
+func morePage(k *Tokens, key string, more bool, st store.PageState, load func()) {
 	if !more {
 		return
 	}
-	ui.Row(c.Key(key + "-more")).Height(30).Gap(10).AlignItems(ui.Center).Children(func() {
+	ui.Row().Key(key+"-more").Style(style.Height(30), style.Gap(10), style.Align(style.Center)).Children(func() {
 		switch st {
 		case store.PageLoading:
-			ui.Text(c, locales.SearchLoadingMore()).FontSize(12).TextColor(k.Muted)
+			ui.Text(locales.SearchLoadingMore()).Style(style.FontSize(12), style.TextColor(k.Muted))
 		case store.PageFailed:
-			ui.Text(c, locales.SearchCouldNotLoadMore()).FontSize(12).TextColor(k.Bad)
-			if button(c, k, buttonGhost, locales.ActionTryAgain(), nil).Clicked() {
+			ui.Text(locales.SearchCouldNotLoadMore()).Style(style.FontSize(12), style.TextColor(k.Bad))
+			button(k, buttonGhost, locales.ActionTryAgain(), nil).OnClick(func() {
 				load()
-			}
+			})
 		default:
-			if button(c, k, buttonGhost, locales.ActionShowMore(), nil).Clicked() {
+			button(k, buttonGhost, locales.ActionShowMore(), nil).OnClick(func() {
 				load()
-			}
+			})
 		}
 	})
 }
 
 // searchMessage stands for the results when there are none to show.
-func searchMessage(c *ui.Context, k *Tokens, ic *ui.SVG, title, help string) {
-	ui.Column(c).Height(260).Center().Gap(8).Children(func() {
-		ui.Icon(c, ic).FontSize(26).TextColor(k.Faint)
-		ui.Text(c, title).FontSize(15).FontWeight(650).TextAlign(ui.Center)
+func searchMessage(k *Tokens, ic *ui.SVG, title, help string) {
+	ui.Column().Style(style.Height(260), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
+		ui.Icon(ic).Style(style.FontSize(26), style.TextColor(k.Faint))
+		ui.Text(title).Style(style.FontSize(15), style.FontWeight(650), style.TextAlign(style.Center))
 		if help != "" {
-			ui.Text(c, help).FontSize(12.5).TextColor(k.Muted).MaxWidth(420).TextAlign(ui.Center)
+			ui.Text(help).Style(style.FontSize(12.5), style.TextColor(k.Muted), style.MaxWidth(420), style.TextAlign(style.Center))
 		}
 	})
 }
 
 // searchFailed stands for the results when their read failed, with a retry.
-func searchFailed(c *ui.Context, k *Tokens, why string, retry func()) {
-	ui.Column(c).Height(260).Center().Gap(8).Children(func() {
-		ui.Icon(c, icWarn).FontSize(26).TextColor(k.Bad)
-		ui.Text(c, locales.SearchAppleNoAnswer()).FontSize(15).FontWeight(650)
-		ui.Text(c, why).FontSize(12.5).TextColor(k.Muted).MaxWidth(420).TextAlign(ui.Center).MaxLines(3).Ellipsis("…")
-		if button(c, k, buttonPlain, locales.ActionTryAgain(), nil).Clicked() {
+func searchFailed(k *Tokens, why string, retry func()) {
+	ui.Column().Style(style.Height(260), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
+		ui.Icon(icWarn).Style(style.FontSize(26), style.TextColor(k.Bad))
+		ui.Text(locales.SearchAppleNoAnswer()).Style(style.FontSize(15), style.FontWeight(650))
+		ui.Text(why).Style(style.FontSize(12.5), style.TextColor(k.Muted), style.MaxWidth(420), style.TextAlign(style.Center), style.MaxLines(3), style.Ellipsis("…"))
+		button(k, buttonPlain, locales.ActionTryAgain(), nil).OnClick(func() {
 			retry()
-		}
+		})
 	})
 }

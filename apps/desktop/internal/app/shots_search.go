@@ -125,7 +125,7 @@ func (a *App) keys(keys ...ui.Key) {
 		})
 		return
 	}
-	tt := ui.NewTester(a.view.View, a.shotW, a.shotH)
+	tt := ui.NewTester(a.view.View, float32(a.shotW), float32(a.shotH))
 	for _, k := range keys {
 		tt.Key(0, k)
 		tt.Frame()

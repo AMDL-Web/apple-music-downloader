@@ -15,6 +15,7 @@ const fieldLabel = "Paste links or search Apple Music"
 
 func TestFocusFieldOpensHomeFromAnotherScreen(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Screen = ScreenQueue
 	tt := ui.NewTester(a.View, 1280, 800)
@@ -35,6 +36,7 @@ func TestFocusFieldOpensHomeFromAnotherScreen(t *testing.T) {
 
 func TestFieldKeysActOnTheResults(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	s := a.Store
 	s.SetOmniText("yorushika")
@@ -80,6 +82,7 @@ func TestFieldKeysActOnTheResults(t *testing.T) {
 // starts nothing, while a song not downloaded stays Ready.
 func TestAPastedLinkOfADownloadedSongReadsInYourLibrary(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Screen = ScreenHome
 	s := a.Store
@@ -111,6 +114,7 @@ func TestAPastedLinkOfADownloadedSongReadsInYourLibrary(t *testing.T) {
 // and the way back stay, so the other groups are one click away.
 func TestAnEmptyGroupKeepsTheTabsAndTheWayBack(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	s := a.Store
 	s.SetOmniText("one last kiss")

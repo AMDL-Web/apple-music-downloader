@@ -35,6 +35,7 @@ func searchApp(t *testing.T) (*App, []client.SearchHit) {
 
 func TestAlbumTileHasOneControl(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, albums := searchApp(t)
 	tt := ui.NewTester(a.View, 1280, 800)
 	if _, ok := tt.Find("Album 0 is in your library: download again"); !ok {
@@ -51,7 +52,7 @@ func TestAlbumTileHasOneControl(t *testing.T) {
 	if !ok {
 		t.Fatalf("no tile for %s: %q", albums[1].Name, tt.Texts())
 	}
-	tt.Move(r.X+r.W/2, r.Y+r.H/2)
+	tt.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Advance(300 * time.Millisecond)
 	tt.Frame()
 	if _, ok := tt.Find("Download Album 1"); !ok {
@@ -61,16 +62,17 @@ func TestAlbumTileHasOneControl(t *testing.T) {
 
 func TestAlbumOpensFromSearchAndBackReturnsThere(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, albums := searchApp(t)
 	s := a.Store
 	// The overview holds a row of them; the Albums tab scrolls.
 	s.FocusGroup("albums")
 	tt := ui.NewTester(a.View, 1280, 800)
 	home := a.scrolls["home-body"]
-	if home == nil || home.MaxY < 400 {
+	if home == nil || home.MaxY() < 400 {
 		t.Fatalf("the results do not scroll: %+v", home)
 	}
-	home.Y = 400
+	home.ScrollTo(0, 400)
 	tt.Frame()
 	// A downloaded album opens its page, not its job.
 	a.OpenAlbum(albums[0])
@@ -83,6 +85,7 @@ func TestAlbumOpensFromSearchAndBackReturnsThere(t *testing.T) {
 		{ID: "t1", DiscNumber: 1, TrackNumber: 1, Name: "First Song", DurationMS: 200_000},
 		{ID: "t2", DiscNumber: 2, TrackNumber: 1, Name: "Second Song", ArtistName: "Yorushika & suis", DurationMS: 61_000, ContentRating: "explicit"},
 	}}
+	a.Sync()
 	tt.Frame()
 	for _, want := range []string{"Album 0", "Download again", "DISC 1", "DISC 2", "First Song", "Second Song", "Yorushika & suis", "3:20", "1:01", "ALBUM"} {
 		if !tt.HasText(want) {
@@ -105,8 +108,8 @@ func TestAlbumOpensFromSearchAndBackReturnsThere(t *testing.T) {
 		t.Fatalf("Back to search: screen %v text %q chosen %q", a.Screen, s.Omni.Text, a.searchSel)
 	}
 	tt.Frame()
-	if !tt.HasText("Album 29") || home.Y != 400 {
-		t.Errorf("the results came back at %v, want 400: %q", home.Y, tt.Texts())
+	if !tt.HasText("Album 29") || home.Y() != 400 {
+		t.Errorf("the results came back at %v, want 400: %q", home.Y(), tt.Texts())
 	}
 	if !tt.Focused("Paste links or search Apple Music") {
 		t.Errorf("Back to search left the keyboard out of the field")
@@ -115,6 +118,7 @@ func TestAlbumOpensFromSearchAndBackReturnsThere(t *testing.T) {
 
 func TestSidebarLightsWhereAPageOpened(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, albums := searchApp(t)
 	a.OpenAlbum(albums[0])
 	if got := a.navScreen(); got != ScreenHome {
@@ -137,6 +141,7 @@ func TestSidebarLightsWhereAPageOpened(t *testing.T) {
 
 func TestBackFromTheLibraryNamesTheLibrary(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Go(ScreenLibrary)
 	a.OpenJob("j")
@@ -151,6 +156,7 @@ func TestBackFromTheLibraryNamesTheLibrary(t *testing.T) {
 
 func TestBackFromAJobReturnsWhereItOpened(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Go(ScreenQueue)
 	a.OpenJob("j")
@@ -187,6 +193,7 @@ func TestBackFromAJobReturnsWhereItOpened(t *testing.T) {
 
 func TestReturnOpensAnAlbum(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, albums := searchApp(t)
 	a.searchSel = store.HitKey(albums[3])
 	a.actOnHit()
@@ -203,6 +210,7 @@ func TestReturnOpensAnAlbum(t *testing.T) {
 // without asking to replace anything.
 func TestAlbumOfOneDownloadedSongOffersTheRest(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, albums := searchApp(t)
 	albums[1].Resource = &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: "101", State: domain.RecordComplete, TracksDone: 1, TracksWanted: 1}
 	a.Store.Search.Result.Albums.Items[1] = albums[1]
@@ -234,6 +242,7 @@ func TestAlbumOfOneDownloadedSongOffersTheRest(t *testing.T) {
 // songs in its own order, each by its artist, under the playlist's name.
 func TestAPlaylistOpensItsPageWithItsSongs(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, run := demoApp(t)
 	a.Screen, a.PageMotion = ScreenHome, false
 	tt := ui.NewTester(a.View, 1280, 800)

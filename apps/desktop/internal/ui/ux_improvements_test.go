@@ -16,6 +16,7 @@ import (
 
 func TestSidebarSettingsItemOpensSettings(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Screen = ScreenHome
 	tt := ui.NewTester(a.View, 1280, 800)
@@ -31,6 +32,7 @@ func TestSidebarSettingsItemOpensSettings(t *testing.T) {
 
 func TestSinglePastedLinkEnterDoesNotSplitURL(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Screen = ScreenHome
 	url := "https://music.apple.com/cn/album/1739659134"
@@ -60,6 +62,7 @@ func TestSinglePastedLinkEnterDoesNotSplitURL(t *testing.T) {
 
 func TestSearchPartialBadgeAndClickableSongCard(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Screen = ScreenHome
 	s := a.Store
@@ -100,6 +103,7 @@ func TestSearchPartialBadgeAndClickableSongCard(t *testing.T) {
 
 func TestAlbumPageCopyLinkAndArtistJump(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, act := newTestApp(remoteSettings())
 	hit := client.SearchHit{
 		Type: "album", ID: "123", Name: "Elma", ArtistName: "Yorushika", ArtistID: "123456789",
@@ -141,6 +145,7 @@ func TestAlbumPageCopyLinkAndArtistJump(t *testing.T) {
 // 1583908668) without running a name search.
 func TestAlbumPageArtistJumpDistinguishesSameNameArtistsByID(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	var mu sync.Mutex
 	var searchCalls int
 	var artistPaths []string
@@ -218,6 +223,7 @@ func TestAlbumPageArtistJumpDistinguishesSameNameArtistsByID(t *testing.T) {
 // artist label stays plain text instead of falling back to an ambiguous search.
 func TestAlbumPageArtistWithoutIDIsNotClickable(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.OpenAlbum(client.SearchHit{
 		Type: "album", ID: "1440812619", Name: "NOW That's What I Call Disney 3", ArtistName: "Various Artists",
@@ -244,6 +250,7 @@ func TestAlbumPageArtistWithoutIDIsNotClickable(t *testing.T) {
 // the link download dock while the artist view is open; Back returns to Links.
 func TestPastedArtistLinkOpensByIDAndReturnsToLinks(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Screen = ScreenHome
 	const link = "https://music.apple.com/cn/artist/mygo/1653702916"
@@ -279,6 +286,7 @@ func TestPastedArtistLinkOpensByIDAndReturnsToLinks(t *testing.T) {
 
 func TestAppleLibraryFilterAndSuffixStripping(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Screen = ScreenLibrary
 	a.Store.Library.AppleKind = "albums"
@@ -311,6 +319,7 @@ func TestAppleLibraryFilterAndSuffixStripping(t *testing.T) {
 
 func TestCodecOneClickToggleAddsAndRemoves(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, tt, run := qualityApp(t)
 	if err := tt.Click("Enable Dolby Digital (AC-3)"); err != nil {
 		t.Fatalf("click Enable AC-3: %v", err)

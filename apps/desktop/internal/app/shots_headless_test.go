@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	appui "amdl/apps/desktop/internal/ui"
 )
 
@@ -101,6 +103,7 @@ func TestRunValidatesHeadlessFlags(t *testing.T) {
 
 func TestHeadlessCapturesExactSizeAndPanel(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	dir := t.TempDir()
 	a := &App{
 		opts:      Options{Demo: true, Theme: "dark", Shots: dir, Headless: true, Size: "1346x844", Scale: 1, ScaleSet: true},

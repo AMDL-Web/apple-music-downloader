@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/internal/domain"
@@ -15,19 +16,19 @@ var (
 	red, green, blue, grey = color.RGBA{255, 0, 0, 255}, color.RGBA{0, 200, 0, 255}, color.RGBA{0, 0, 255, 255}, color.RGBA{128, 128, 128, 255}
 )
 
-func toUI(c color.RGBA) ui.Color { return ui.RGBA(c.R, c.G, c.B, 1) }
+func toUI(c color.RGBA) style.Color { return style.RGBA(c.R, c.G, c.B, 1) }
 
 // renderBar draws the album bar of items across width points, 10 high, at
 // x 10, and returns the color at x in the middle of its height.
 func renderBar(t *testing.T, items []domain.JobItem, width float32) func(x float32) color.RGBA {
 	t.Helper()
 	bar := AlbumBar{Album: progress.AlbumProgress(domain.JobRunning, items), Completed: toUI(green), Skipped: toUI(blue),
-		Failed: toUI(red), Cancelled: toUI(red), Working: toUI(red), Live: ui.RGBA(0, 0, 0, 0), Track: toUI(grey), Height: 10}
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Row(c).Padding(0, 10).Children(func() {
-			ui.Box(c).Width(width).Children(func() { bar.Show(c, "bar") })
+		Failed: toUI(red), Cancelled: toUI(red), Working: toUI(red), Live: style.RGBA(0, 0, 0, 0), Track: toUI(grey), Height: 10}
+	tt := ui.NewTester(func() {
+		ui.Row().Style(style.Padding(0, 10)).Children(func() {
+			ui.Box().Style(style.Width(width)).Children(func() { bar.Show("bar") })
 		})
-	}, int(width)+20, 10)
+	}, width+20, 10)
 	tt.SetScale(1)
 	tt.Advance(2 * time.Second)
 	img := tt.Image()
@@ -45,6 +46,7 @@ func finishedAt(index int, s domain.ItemStatus, sec int) domain.JobItem {
 
 func TestAlbumBarLightsCellsInFinishOrder(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	at := renderBar(t, []domain.JobItem{
 		{Index: 1, Status: domain.ItemDownloading},
 		finishedAt(2, domain.ItemCompleted, 30),
@@ -66,6 +68,7 @@ func TestAlbumBarLightsCellsInFinishOrder(t *testing.T) {
 
 func TestAlbumBarIsWholeWhenCellsWouldBeTooThin(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	items := []domain.JobItem{
 		finishedAt(1, domain.ItemFailed, 1), finishedAt(2, domain.ItemCompleted, 2),
 		{Index: 3, Status: domain.ItemQueued}, {Index: 4, Status: domain.ItemQueued}, {Index: 5, Status: domain.ItemQueued},

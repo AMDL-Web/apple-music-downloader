@@ -39,6 +39,7 @@ func hookNamed(a *App, name string) (client.HookEntry, bool) {
 
 func TestACommandHookIsOnlyShown(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	_, tt, _ := hooksApp(t)
 	if !tt.HasText("tag-and-move") {
 		t.Fatalf("no command hook in %q", tt.Texts())
@@ -58,6 +59,7 @@ func TestACommandHookIsOnlyShown(t *testing.T) {
 
 func TestAPresetAddsAWebhook(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, tt, run := hooksApp(t)
 	for _, step := range []string{"Add hook", "ntfy"} {
 		if err := tt.Click(step); err != nil {
@@ -94,6 +96,7 @@ func TestAPresetAddsAWebhook(t *testing.T) {
 
 func TestEditingAHookSendsOnlyWhatChanged(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, tt, run := hooksApp(t)
 	for _, step := range []string{"More actions for jellyfin", "Edit…", "Failed"} {
 		if err := tt.Click(step); err != nil {
@@ -110,6 +113,7 @@ func TestEditingAHookSendsOnlyWhatChanged(t *testing.T) {
 
 func TestHooksSwitchAndDeleteReachTheBackend(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, tt, run := hooksApp(t)
 	if err := tt.Click("Run hooks"); err != nil {
 		t.Fatal(err)

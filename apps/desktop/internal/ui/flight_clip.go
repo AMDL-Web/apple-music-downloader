@@ -56,7 +56,7 @@ func (f *flight) flightClip(box ui.Rect) (top, bottom float32) {
 // clipCover is the effect that cuts the page's cover's picture as the
 // match it flies to or from is cut (flightClip), by how far it is from it:
 // all of it at the match, none at its own place; nil when it cuts nothing.
-func (f *flight) clipCover(src ui.Rect, t float32) ui.Effect {
+func (f *flight) clipCover(src ui.Rect, t float32) ui.ElementEffect {
 	top, bottom := f.flightClip(src)
 	top, bottom = top*(1-t), bottom*(1-t)
 	if top <= 0 && bottom <= 0 {

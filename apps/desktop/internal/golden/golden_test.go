@@ -23,6 +23,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/artwork"
@@ -122,8 +123,8 @@ func TestMainScreensLookAsTheirStills(t *testing.T) {
 // alone.
 func warmUp() {
 	runtime.GOMAXPROCS(1)
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() { ui.Text(c, "warm") })
+	tt := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() { ui.Text("warm") })
 	}, 1024, 640)
 	tt.SetScale(1)
 	tt.Frame()
@@ -160,6 +161,7 @@ func draw(t *testing.T, theme string, open func(a *appui.App)) *image.RGBA {
 		tt.Frame()
 		synctest.Wait()
 		th.Drain()
+		a.Sync()
 		tt.Advance(100 * time.Millisecond)
 		img := tt.Image()
 		if last != nil && bytes.Equal(last, img.Pix) {

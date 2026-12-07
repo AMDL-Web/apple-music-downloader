@@ -3,6 +3,8 @@ package ui
 import (
 	"testing"
 
+	"github.com/egoist/mygo/ui"
+
 	"amdl/apps/desktop/internal/setup"
 	"amdl/internal/client"
 	"amdl/internal/wrapperhost"
@@ -18,6 +20,7 @@ import (
 // screen.)
 func TestTheBackendRestartsForAReplacedGuestOnlyWhenItRunsIt(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	managed := &client.WrapperStatus{Ready: true, Managed: &client.ManagedWrapper{Mode: "serving"}}
 	elsewhere := &client.WrapperStatus{Ready: true}
 	for _, tc := range []struct {
@@ -52,6 +55,7 @@ func TestTheBackendRestartsForAReplacedGuestOnlyWhenItRunsIt(t *testing.T) {
 // build cannot run: no restart runs it), has one available, or is current.
 func TestAnInstalledGuestSaysWhetherItNeedsAnUpdate(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	manager := func(commit, lite string) wrapperhost.Installed {
 		in := wrapperhost.Installed{Kind: wrapperhost.ManagerGuest, ID: "34e9b5796c0d", Commit: commit}
 		in.Lite.SHA256 = lite
@@ -94,6 +98,7 @@ func TestAnInstalledGuestSaysWhetherItNeedsAnUpdate(t *testing.T) {
 // more: the default account's for a record that names none, in capitals.
 func TestARecordsRegionIsSaidOnlyAcrossRegions(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	account := func(id, region string, def bool, state string) client.Account {
 		return client.Account{ID: id, Region: region, Default: def, State: state}
 	}

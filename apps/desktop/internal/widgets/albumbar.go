@@ -1,6 +1,7 @@
 package widgets
 
 import (
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/internal/domain"
@@ -15,9 +16,9 @@ type AlbumBar struct {
 	Album progress.Album
 	// The outcome colors fill a finished track's share; Working fills a
 	// single track that is still working.
-	Completed, Skipped, Failed, Cancelled, Working ui.Color
+	Completed, Skipped, Failed, Cancelled, Working style.Color
 	// Live is the translucent overall fill, Track the empty bar.
-	Live, Track ui.Color
+	Live, Track style.Color
 	// Resolving draws moving stripes while the job has no tracks yet.
 	Resolving bool
 	// Still holds resolving stripes in place while scrolling or transitioning.
@@ -30,28 +31,64 @@ type AlbumBar struct {
 const albumCellMin, albumCellGap = 6, 2
 
 // Show builds the bar.
-func (b AlbumBar) Show(c *ui.Context, key any) ui.Element {
-	h := b.Height
-	if h == 0 {
-		h = 6
+func (b AlbumBar) Show(key any) ui.Element {
+	return ShowAlbumBar(key, func() AlbumBar { return b })
+}
+
+// ShowAlbumBar builds a reactive AlbumBar whose state follows read.
+func ShowAlbumBar(key any, read func() AlbumBar) ui.Element {
+	c := ui.Current()
+	b0 := ui.Untrack(read)
+	d := newAlbumDraw()
+	d.b = b0
+	d.h = b0.Height
+	if d.h == 0 {
+		d.h = 6
 	}
-	el := ui.Box(c.Key(key)).Height(h).FillWidth()
-	d := *ui.Local(el, "draw", newAlbumDraw)
-	d.live = el.AnimateTo("live", float32(b.Album.Live), stageAnimation)
-	// The solid fill eases out to its new end, so a newly lit cell sweeps in.
-	d.done = el.AnimateTo("done", float32(b.Album.Done), stageAnimation)
-	d.b, d.h = b, h
-	d.reduce = b.Still || c.Preferences().ReduceMotion
+	d.liveAnim = ui.NewAnimated(float32(b0.Album.Live), stageAnimation)
+	d.doneAnim = ui.NewAnimated(float32(b0.Album.Done), stageAnimation)
+	d.live = float32(b0.Album.Live)
+	d.done = float32(b0.Album.Done)
+	el := ui.Box().Key(key).Style(
+		style.Width(style.Fill),
+		style.Height(func() style.Length {
+			h := read().Height
+			if h == 0 {
+				h = 6
+			}
+			return style.Px(h)
+		}),
+	)
+	ui.Watch(func() [2]float32 {
+		a := read().Album
+		return [2]float32{float32(a.Live), float32(a.Done)}
+	}, func(v, _ [2]float32) {
+		d.liveAnim.Set(v[0])
+		// The solid fill eases out to its new end, so a newly lit cell sweeps in.
+		d.doneAnim.Set(v[1])
+	})
+	ui.Effect(func() {
+		b := read()
+		h := b.Height
+		if h == 0 {
+			h = 6
+		}
+		d.b, d.h = b, h
+		d.live = d.liveAnim.Get()
+		d.done = d.doneAnim.Get()
+		d.reduce = b.Still || c.Preferences().ReduceMotion
+		el.Repaint()
+	})
 	el.Draw(d.fn)
 	return el
 }
 
-// albumDraw is an AlbumBar's drawing as a frame builds it, kept with its
-// element as stageDraw is; its cell and span are the cell drawn and the
-// width the shares are laid along, which fillCell reads.
+// albumDraw is an AlbumBar's drawing state, retained with its element.
 type albumDraw struct {
 	b             AlbumBar
 	h, live, done float32
+	liveAnim      *ui.Animated
+	doneAnim      *ui.Animated
 	reduce        bool
 	phase         stripePhase
 	p             *ui.Painter
@@ -119,7 +156,7 @@ func (d *albumDraw) fillCell() {
 	}
 }
 
-func (b AlbumBar) outcome(s domain.ItemStatus) ui.Color {
+func (b AlbumBar) outcome(s domain.ItemStatus) style.Color {
 	switch s {
 	case domain.ItemCompleted:
 		return b.Completed

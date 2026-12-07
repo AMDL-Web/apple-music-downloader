@@ -3,6 +3,7 @@ package ui
 import (
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -21,12 +22,13 @@ func TestTagSpanMatchesTagTextFont(t *testing.T) {
 		t.Run(tc.locale, func(t *testing.T) {
 			setTestLocale(t, tc.locale)
 			var got ui.Span
-			tt := stillTester(func(c *ui.Context) {
-				got = tagSpan(c, "ALAC 24/96")
+			tt := stillTester(func() {
+				got = tagSpan("ALAC 24/96")
 			}, 120, 40)
 			tt.SetLocale(tc.locale)
 			tt.Frame()
-			if got.Font != tc.wantFont || got.Size != 10 || got.Weight != 600 || got.Features != "tnum" {
+			resolved := style.Resolve(got.Style)
+			if resolved.Font() != tc.wantFont || resolved.FontSize() != 10 || resolved.FontWeight() != 600 || resolved.FontFeatures() != "tnum" {
 				t.Fatalf("locale %q: tagSpan = %+v, want Font=%q Size=10 Weight=600 Features=\"tnum\"", tc.locale, got, tc.wantFont)
 			}
 		})

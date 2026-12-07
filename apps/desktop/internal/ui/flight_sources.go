@@ -1,6 +1,7 @@
 package ui
 
 import (
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -16,22 +17,77 @@ func (a *App) flySource(el ui.Element, from string, part flightPart, text string
 
 // markSource is flySource, hiding el while its part flies only if hide.
 func (a *App) markSource(el ui.Element, from string, part flightPart, text string, size float32, hide bool) bool {
+	return a.registerSource(&flightSourceReg{
+		el:   el,
+		from: from,
+		part: part,
+		text: text,
+		size: size,
+		hide: hide,
+		tone: 1,
+	})
+}
+
+// registerSource records a mounted source element on a.fly.sources so
+// stepFlight evaluates its bounds each frame, attaches its reactive
+// visibility binding, and removes it when its component unmounts.
+func (a *App) registerSource(reg *flightSourceReg) bool {
+	a.ensureSignals()
 	f := &a.fly
-	if part == partCover && !f.moving && f.q == 0 && f.pick.W <= 0 && from != "" && from == f.from && a.Screen == ScreenAlbum {
+	f.sources = append(f.sources, reg)
+	ui.OnCleanup(func() {
+		for i, x := range f.sources {
+			if x == reg {
+				f.sources = append(f.sources[:i], f.sources[i+1:]...)
+				break
+			}
+		}
+	})
+	if reg.hide {
+		reg.el.Style(s.Invisible(func() bool {
+			_ = a.sig.fly.Get()
+			return reg.hidden
+		}))
+	}
+	return a.evalSourceReg(reg)
+}
+
+// evalSourceReg updates f.src[reg.part] if reg is the best mounted source for
+// the active flight.
+func (a *App) evalSourceReg(reg *flightSourceReg) bool {
+	f := &a.fly
+	if !reg.el.Valid() || reg.from == "" || reg.from != f.from {
+		return false
+	}
+	if reg.part == partCover && !f.moving && f.q == 0 && f.pick.W <= 0 && a.Screen == ScreenAlbum {
 		// The frame of the click: the tile clicked names the page as it
 		// builds, and its cover is the first of that name built after.
-		f.pick = el.Bounds()
+		f.pick = reg.el.Bounds()
 	}
-	if !f.moving || f.still || from == "" || from != f.from {
+	if !f.moving || f.still {
 		return false
 	}
-	box := el.Bounds()
-	if cur := f.src[part]; cur.ok && !f.sourceNearer(part, box, cur.box) {
+	box := reg.el.Bounds()
+	if cur := f.src[reg.part]; cur.ok && !f.sourceNearer(reg.part, box, cur.box) {
 		return false
 	}
-	f.src[part] = flightSrc{box: box, text: text, size: size, ok: true, tone: 1}
-	if p := f.pairWas[part]; hide && (p == flies || p == morphs || p == swaps) && f.wasSource(part, box) {
-		el.Invisible()
+	ink := float32(0)
+	if reg.hasSpan && box.W > 0 {
+		ink = ui.ShapeRichText([]ui.Span{reg.span}, s.Attr{}, box.W).Width
+	}
+	f.src[reg.part] = flightSrc{
+		box:      box,
+		text:     reg.text,
+		size:     reg.size,
+		maxLines: reg.maxLines,
+		color:    reg.color,
+		ink:      ink,
+		build:    reg.build,
+		hi:       reg.hi,
+		ok:       true,
+		tone:     reg.tone,
+		dim:      reg.dim,
+		shadow:   reg.shadow,
 	}
 	return true
 }
@@ -56,14 +112,6 @@ func (f *flight) sourceNearer(part flightPart, box, cur ui.Rect) bool {
 	return f.onScreen(box) && !f.onScreen(cur)
 }
 
-// wasSource reports whether box is where part's source was in the frame
-// before: within half its size, closer than another element of the same
-// name can be.
-func (f *flight) wasSource(part flightPart, box ui.Rect) bool {
-	was := f.srcWas[part]
-	return was.ok && centerDist(box, was.box) <= max(2, min(was.box.W, was.box.H)/2)
-}
-
 // onScreen reports whether some of box shows: in the main column, and not
 // cut off whole by the list that holds it (flightClip).
 func (f *flight) onScreen(box ui.Rect) bool {
@@ -83,34 +131,55 @@ func centerDist(a, b ui.Rect) float32 {
 // flySourceLabel marks el, a label of the element from on the screen under
 // the page saying text in color, as flySource does, for the page's label
 // to swap with (flyLabel), as part.
-func (a *App) flySourceLabel(el ui.Element, from string, part flightPart, text string, color ui.Color) {
-	if a.flySource(el, from, part, text, 0) {
-		a.fly.src[part].color = color
-	}
+func (a *App) flySourceLabel(el ui.Element, from string, part flightPart, text string, color s.Color) {
+	a.registerSource(&flightSourceReg{
+		el:    el,
+		from:  from,
+		part:  part,
+		text:  text,
+		color: color,
+		hide:  true,
+		tone:  1,
+	})
 }
 
 // flySourceText builds a text of the element from on the screen under the
 // page with build, set as span and in color, clamped to at most maxLines lines,
 // and marks it as flySource does: build also builds the copy of it that morphs
 // into the page's (flightCopies).
-func (a *App) flySourceText(c *ui.Context, build func() ui.Element, span ui.Span, from string, part flightPart, color ui.Color, maxLines int) ui.Element {
+func (a *App) flySourceText(build func() ui.Element, span ui.Span, from string, part flightPart, color s.Color, maxLines int) ui.Element {
 	el := build()
-	if a.flySource(el, from, part, span.Text, span.Size) {
-		src := &a.fly.src[part]
-		src.build, src.color, src.maxLines = build, color, maxLines
-		src.ink, _ = c.MeasureText(src.box.W, span)
-	}
+	a.registerSource(&flightSourceReg{
+		el:       el,
+		from:     from,
+		part:     part,
+		text:     span.Text,
+		size:     spanSize(span),
+		maxLines: maxLines,
+		color:    color,
+		build:    build,
+		span:     span,
+		hasSpan:  true,
+		hide:     true,
+		tone:     1,
+	})
 	return el
 }
 
 // flySourceTag marks el, the quality tag of the element from on the screen
 // under the page, saying text, gilt when hi, in fg: the page's flies from
 // it as one box (flyTags).
-func (a *App) flySourceTag(el ui.Element, from, text string, hi bool, fg ui.Color) {
-	if a.flySource(el, from, partTag, text, 0) {
-		src := &a.fly.src[partTag]
-		src.color, src.hi = fg, hi
-	}
+func (a *App) flySourceTag(el ui.Element, from, text string, hi bool, fg s.Color) {
+	a.registerSource(&flightSourceReg{
+		el:    el,
+		from:  from,
+		part:  partTag,
+		text:  text,
+		color: fg,
+		hi:    hi,
+		hide:  true,
+		tone:  1,
+	})
 }
 
 // fliesFrom reports whether the album page is flying from or back to the
@@ -126,7 +195,27 @@ func (a *App) fliesFrom(from string) bool {
 // hides (flightCopies). Only a badge on the cover the page flies from is
 // one (flySource): another element of the same name keeps its own.
 func (a *App) flySourceBadge(el ui.Element, from string, part flightPart, build func() ui.Element) {
-	if !a.fliesFrom(from) {
+	a.ensureSignals()
+	f := &a.fly
+	reg := &flightBadgeReg{el: el, from: from, part: part, build: build}
+	f.badges = append(f.badges, reg)
+	ui.OnCleanup(func() {
+		for i, x := range f.badges {
+			if x == reg {
+				f.badges = append(f.badges[:i], f.badges[i+1:]...)
+				break
+			}
+		}
+	})
+	el.Style(s.Invisible(func() bool {
+		_ = a.sig.fly.Get()
+		return reg.hidden
+	}))
+	a.evalBadgeReg(reg)
+}
+
+func (a *App) evalBadgeReg(reg *flightBadgeReg) {
+	if !a.fliesFrom(reg.from) || !reg.el.Valid() {
 		return
 	}
 	f := &a.fly
@@ -134,12 +223,11 @@ func (a *App) flySourceBadge(el ui.Element, from string, part flightPart, build 
 	if !cover.ok {
 		cover = f.src[partCover]
 	}
-	b := el.Bounds()
+	b := reg.el.Bounds()
 	if cx, cy := b.X+b.W/2, b.Y+b.H/2; cover.ok && (cx < cover.box.X || cx > cover.box.X+cover.box.W || cy < cover.box.Y || cy > cover.box.Y+cover.box.H) {
 		return
 	}
-	a.fly.src[part] = flightSrc{box: el.Bounds(), build: build, ok: true}
-	el.Invisible()
+	f.src[reg.part] = flightSrc{box: b, build: reg.build, ok: true}
 }
 
 // flySourceCover marks el, the cover of the element from with corners of
@@ -147,24 +235,48 @@ func (a *App) flySourceBadge(el ui.Element, from string, part flightPart, build 
 // and Dim) and how much of a hero cover's shadow it drops: the page's cover
 // leaves and lands with them (flyCover), not with its own.
 func (a *App) flySourceCover(el ui.Element, from string, radius, tone, dim, shadow float32) {
-	if a.flySource(el, from, partCover, "", radius) {
-		src := &a.fly.src[partCover]
-		src.tone, src.dim, src.shadow = tone, dim, shadow
-	}
+	a.registerSource(&flightSourceReg{
+		el:     el,
+		from:   from,
+		part:   partCover,
+		size:   radius,
+		hide:   true,
+		tone:   tone,
+		dim:    dim,
+		shadow: shadow,
+	})
 }
 
 // flySourceCoverShown is flySourceCover for a cover that stays in view
 // beside the page, the sidebar card's: the page's cover leaves it and lands
 // on it, and it shows all the while.
 func (a *App) flySourceCoverShown(el ui.Element, from string, radius float32) {
-	a.markSource(el, from, partCover, "", radius, false)
+	a.registerSource(&flightSourceReg{
+		el:   el,
+		from: from,
+		part: partCover,
+		size: radius,
+		hide: false,
+		tone: 1,
+	})
 }
 
 // flySourceCard marks el, a whole card of the element from with corners of
 // radius, as what the page grows out of (flight.card), when it opens from
 // from.
 func (a *App) flySourceCard(el ui.Element, from string, radius float32) {
-	if f := &a.fly; f.moving && !f.still && from != "" && from == f.from {
+	f := &a.fly
+	reg := &flightCardReg{el: el, from: from, radius: radius}
+	f.cards = append(f.cards, reg)
+	ui.OnCleanup(func() {
+		for i, x := range f.cards {
+			if x == reg {
+				f.cards = append(f.cards[:i], f.cards[i+1:]...)
+				break
+			}
+		}
+	})
+	if f.moving && !f.still && from != "" && from == f.from && el.Valid() {
 		f.card = flightSrc{box: el.Bounds(), size: radius, ok: true}
 	}
 }
