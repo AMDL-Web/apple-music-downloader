@@ -22,7 +22,12 @@ import (
 // run while one is under way, or a station's run.
 func (a *App) queueRow(k *Tokens, item queueListItem, compact func() bool) {
 	if !item.hasRecord {
-		initial := ui.Untrack(func() *store.Job { return a.Store.Job(item.jobID) })
+		initial := ui.Untrack(func() *store.Job {
+			if j := a.Store.Job(item.jobID); j != nil {
+				return j
+			}
+			return a.Store.Queue.FindRun(item.jobID)
+		})
 		a.jobRow(k, item.jobID, initial, compact, nil)
 		return
 	}

@@ -680,6 +680,9 @@ func (a *App) jobRow(k *Tokens, jobID string, initial *store.Job, compact func()
 		if j := s.Job(jobID); j != nil {
 			return j
 		}
+		if j := s.Queue.FindRun(jobID); j != nil {
+			return j
+		}
 		return initial
 	}
 	j0 := curJob()

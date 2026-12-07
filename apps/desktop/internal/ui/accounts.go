@@ -41,13 +41,20 @@ func (a *App) accountList(k *Tokens, canAdd func() bool) {
 			}
 			ui.Box().Style(style.Width(28), style.Height(28))
 		})
-		ui.For(func() []client.Account {
+		// Pass only stable account IDs so toggling LibrarySync/AppleLibrary
+		// updates switches in place with ui.Snappy instead of remounting rows.
+		ui.For(func() []string {
 			_ = a.sig.rev.Get()
-			return a.Store.Server.Accounts
-		}, func(acc client.Account) string {
-			return acc.ID
-		}, func(acc client.Account) {
-			a.accountListRow(k, acc.ID, canAdd)
+			list := a.Store.Server.Accounts
+			ids := make([]string, len(list))
+			for i := range list {
+				ids[i] = list[i].ID
+			}
+			return ids
+		}, func(id string) string {
+			return id
+		}, func(id string) {
+			a.accountListRow(k, id, canAdd)
 		})
 	})
 }

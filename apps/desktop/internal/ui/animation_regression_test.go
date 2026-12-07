@@ -534,3 +534,157 @@ func TestDetailProgressBarsEaseSmoothlyOnDiscreteSnapshots(t *testing.T) {
 		}
 	})
 }
+
+// TestSettingsTogglesRetainAnimationOnStateChange verifies that toggling an
+// account's LibrarySync switch or a webhook's Enabled switch animates the
+// toggle smoothly across multiple frames instead of remounting the row and
+// snapping on frame 1.
+func TestSettingsTogglesRetainAnimationOnStateChange(t *testing.T) {
+	t.Parallel()
+	t.Run("accounts", func(t *testing.T) {
+		t.Parallel()
+		ui.TakeTurn(t)
+		a, tt := accountsSettings([]client.Account{
+			{ID: "a1", Name: "a@icloud.com", Region: "us", Position: 0, Default: true, LibrarySync: false, AppleLibrary: true, State: client.AccountActive},
+		})
+		a.Theme = "light"
+		a.FlatBackdrop = true
+		tt.SetScale(1)
+		tt.SetDark(false)
+		for range 15 {
+			tt.Advance(40 * time.Millisecond)
+		}
+		box, ok := tt.Find("Library sync for a@icloud.com · United States")
+		if !ok {
+			t.Fatalf("missing Library sync switch: %q", tt.Texts())
+		}
+		x0, y0 := max(0, int(box.X)-4), max(0, int(box.Y)-4)
+		x1, y1 := min(1280, int(box.X+box.W)+4), min(800, int(box.Y+box.H)+4)
+
+		a.Store.Server.Accounts[0].LibrarySync = true
+		a.Sync()
+
+		tt.Advance(16 * time.Millisecond)
+		img16 := cloneRGBAForTest(tt.Image())
+		tt.Advance(64 * time.Millisecond)
+		img80 := cloneRGBAForTest(tt.Image())
+		for range 15 {
+			tt.Advance(40 * time.Millisecond)
+		}
+		imgEnd := cloneRGBAForTest(tt.Image())
+
+		mid := countRegionDiff(img16, img80, x0, x1, y0, y1)
+		tail := countRegionDiff(img80, imgEnd, x0, x1, y0, y1)
+		if mid == 0 || tail == 0 {
+			t.Fatalf("account toggle snapped instead of animating: 16->80=%d, 80->end=%d", mid, tail)
+		}
+	})
+
+	t.Run("hooks", func(t *testing.T) {
+		t.Parallel()
+		ui.TakeTurn(t)
+		a, _ := newTestApp(remoteSettings())
+		a.Theme = "light"
+		a.FlatBackdrop = true
+		a.GoSettings("hooks")
+		a.Store.Server.Read = time.Now()
+		a.Store.Server.Hooks = &client.Hooks{
+			Enabled: true,
+			Entries: []client.HookEntry{
+				{Name: "jellyfin", Type: "webhook", Preset: "jellyfin", Enabled: false, Events: []string{"job_completed"}},
+			},
+		}
+		a.Store.Server.HookPresets = []client.HookPreset{{ID: "jellyfin", Name: "Jellyfin", Kind: "jellyfin"}}
+		a.Sync()
+
+		tt := ui.NewTester(a.View, 1280, 900)
+		tt.SetScale(1)
+		tt.SetDark(false)
+		for range 15 {
+			tt.Advance(40 * time.Millisecond)
+		}
+		box, ok := tt.Find("jellyfin on")
+		if !ok {
+			t.Fatalf("missing hook switch: %q", tt.Texts())
+		}
+		x0, y0 := max(0, int(box.X)-4), max(0, int(box.Y)-4)
+		x1, y1 := min(1280, int(box.X+box.W)+4), min(900, int(box.Y+box.H)+4)
+
+		a.Store.Server.Hooks.Entries[0].Enabled = true
+		a.Sync()
+
+		tt.Advance(16 * time.Millisecond)
+		img16 := cloneRGBAForTest(tt.Image())
+		tt.Advance(64 * time.Millisecond)
+		img80 := cloneRGBAForTest(tt.Image())
+		for range 15 {
+			tt.Advance(40 * time.Millisecond)
+		}
+		imgEnd := cloneRGBAForTest(tt.Image())
+
+		mid := countRegionDiff(img16, img80, x0, x1, y0, y1)
+		tail := countRegionDiff(img80, imgEnd, x0, x1, y0, y1)
+		if mid == 0 || tail == 0 {
+			t.Fatalf("hook toggle snapped instead of animating: 16->80=%d, 80->end=%d", mid, tail)
+		}
+	})
+}
+
+// TestAppleLibraryHoverRetainsFadeAcrossUnrelatedSync verifies that an Apple
+// Library tile's hover add-button fade animation is not destroyed or reset when
+// an unrelated Store revision (a.Sync / SSE tick) arrives mid-fade.
+func TestAppleLibraryHoverRetainsFadeAcrossUnrelatedSync(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "light"
+	a.FlatBackdrop = true
+	a.Go(ScreenLibrary)
+	l := &a.Store.Library
+	l.AppleStatus = store.SearchReady
+	l.Apple.Items = []domain.AppleLibraryItem{
+		{
+			ID: "l.100", CatalogID: "100",
+			URL:  "https://music.apple.com/us/album/glass/100",
+			Name: "Glass Weather", ArtistName: "MyGO!!!!!",
+		},
+	}
+	a.Sync()
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	tt.SetScale(1)
+	tt.SetDark(false)
+	for range 10 {
+		tt.Advance(40 * time.Millisecond)
+	}
+	coverBox, ok := tt.Find("Glass Weather")
+	if !ok {
+		t.Fatalf("missing Apple library album tile: %q", tt.Texts())
+	}
+	// Hover over the tile cover box.
+	tt.MoveTo(ui.Point{X: coverBox.X + coverBox.W/2, Y: coverBox.Y + coverBox.H/2})
+	// Advance partway through the 120ms hover fade-in.
+	tt.Advance(32 * time.Millisecond)
+	btnBox, ok := tt.Find("Add Glass Weather")
+	if !ok {
+		t.Fatalf("expected Add button to appear during hover fade: %q", tt.Texts())
+	}
+	x0, y0 := max(0, int(btnBox.X)-4), max(0, int(btnBox.Y)-4)
+	x1, y1 := min(1280, int(btnBox.X+btnBox.W)+4), min(800, int(btnBox.Y+btnBox.H)+4)
+
+	// Trigger an unrelated revision bump (simulating a background SSE tick)
+	// mid-fade. If appleControl were still rebuilt on every a.sig.rev tick,
+	// shownOp would recreate at 1.0 (snapping immediately with 0 diff to end).
+	a.Sync()
+	tt.Advance(16 * time.Millisecond)
+	imgMid := cloneRGBAForTest(tt.Image())
+	for range 10 {
+		tt.Advance(30 * time.Millisecond)
+	}
+	imgEnd := cloneRGBAForTest(tt.Image())
+
+	tail := countRegionDiff(imgMid, imgEnd, x0, x1, y0, y1)
+	if tail == 0 {
+		t.Fatalf("Apple library hover button snapped on unrelated a.Sync() mid-fade (mid->end diff = 0)")
+	}
+}

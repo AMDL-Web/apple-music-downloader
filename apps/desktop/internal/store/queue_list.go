@@ -344,6 +344,20 @@ func (q *QueueList) Find(ref domain.ResourceRef) *Record {
 	return nil
 }
 
+// FindRun is run id as a tab's station stream last read it, or nil. This
+// resolves older paginated station downloads that are no longer in the 200-job
+// live feed snapshot.
+func (q *QueueList) FindRun(id string) *Job {
+	for t := range q.tabs {
+		for _, r := range q.tabs[t].streams[streamStations].items {
+			if r.Run != nil && r.Run.ID == id {
+				return r.Run
+			}
+		}
+	}
+	return nil
+}
+
 // LiveRun is the queued or running run of record r the store holds, or
 // nil: by the record's newest mark, which a download or reset sets before
 // the feed sends the record.
