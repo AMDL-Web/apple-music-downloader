@@ -1,6 +1,7 @@
 package capability
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -109,5 +110,40 @@ func TestBuild(t *testing.T) {
 	}
 	if !Lookup("streamLogs").Stream {
 		t.Error("streamLogs should be a stream")
+	}
+}
+
+func TestToolGroupsAreCanonical(t *testing.T) {
+	for _, c := range All {
+		if c.Tool == "" {
+			if c.Group != "" {
+				t.Errorf("%s has no MCP tool but sets group %q", c.ID(), c.Group)
+			}
+			continue
+		}
+		if !slices.Contains(Groups, c.Group) {
+			t.Errorf("tool %s has invalid group %q; want one of %v", c.Tool, c.Group, Groups)
+		}
+	}
+}
+
+func TestSearchAndSuggestTools(t *testing.T) {
+	var tools []Capability
+	for _, c := range All {
+		if c.Tool != "" {
+			tools = append(tools, c)
+		}
+	}
+	if hits := Search(tools, "reset_resource"); len(hits) == 0 || hits[0].Tool != "reset_resource" {
+		t.Errorf("Search(reset_resource) = %v, want reset_resource first", hits)
+	}
+	if hits := Search(tools, "search_catalog start_download"); len(hits) < 2 || hits[0].Tool != "search_catalog" || hits[1].Tool != "start_download" {
+		t.Errorf("Search(search_catalog start_download) = %v, want search_catalog then start_download", hits)
+	}
+	if hits := Search(tools, "retry failed download"); len(hits) == 0 || hits[0].Tool != "retry_job" {
+		t.Errorf("Search(retry failed download) = %v, want retry_job first", hits)
+	}
+	if got := SuggestTools(tools, "get_stauts"); len(got) == 0 || got[0] != "get_status" {
+		t.Errorf("SuggestTools(get_stauts) = %v, want get_status first", got)
 	}
 }

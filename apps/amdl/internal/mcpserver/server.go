@@ -1,7 +1,8 @@
-// Package mcpserver serves the amdl tools to an MCP client: one tool per
-// capability of internal/capability that names one, its input schema taken
-// from internal/api/openapi.yaml, each call sent to an amdl server through
-// internal/client. amdl mcp runs it over stdio.
+// Package mcpserver serves AMDL's capabilities to an MCP client through four
+// safety-partitioned progressive-disclosure tools (search_tools, call_read,
+// call_write, call_destructive) over stdio. Each underlying capability comes
+// from internal/capability, its input schema from internal/api/openapi.yaml,
+// and each call goes to an amdl server through internal/client.
 package mcpserver
 
 import (
@@ -13,6 +14,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -35,29 +37,285 @@ var rules = []string{
 	"Do not route around a refusal.",
 }
 
-// instructions tell a model how the tools fit together: a short form of the
-// skill.
-var instructions = "amdl downloads music from Apple Music through an amdl server.\n" + rules[0] + "\n" +
-	"lookup_link previews a pasted link; get_album lists an album's songs, get_playlist a playlist's. get_status says whether the wrapper is signed in. " + rules[1] + "\n" +
-	"A tool error carries a code and often a hint. " + rules[2]
+const (
+	toolSearch          = "search_tools"
+	toolCallRead        = "call_read"
+	toolCallWrite       = "call_write"
+	toolCallDestructive = "call_destructive"
+)
 
-// New returns an MCP server whose tools call the amdl server behind c.
-func New(c *client.Client, version string) *mcp.Server {
-	s := mcp.NewServer(&mcp.Implementation{Name: "amdl", Title: "AMDL", Version: version},
-		&mcp.ServerOptions{Instructions: instructions})
+type capabilityEntry struct {
+	cap    capability.Capability
+	safety capability.Safety
+	tool   *mcp.Tool
+	schema map[string]any
+	run    runner
+}
+
+type registry struct {
+	caps  []capability.Capability
+	byID  map[string]capabilityEntry
+	order []capabilityEntry
+}
+
+func buildRegistry(c *client.Client) *registry {
 	h := handlers{c: c}
+	custom := h.custom()
+	r := &registry{byID: make(map[string]capabilityEntry)}
 	for _, cap := range capability.All {
 		if cap.Tool == "" {
 			continue
 		}
 		t := tool(cap)
-		run, ok := h.custom()[cap.Tool]
+		run, ok := custom[cap.Tool]
 		if !ok {
 			run = h.passthrough(cap)
 		}
-		s.AddTool(t, wrap(t.InputSchema.(map[string]any), run))
+		e := capabilityEntry{
+			cap:    cap,
+			safety: effectiveSafety(cap),
+			tool:   t,
+			schema: t.InputSchema.(map[string]any),
+			run:    run,
+		}
+		r.caps = append(r.caps, cap)
+		r.byID[cap.Tool] = e
+		r.order = append(r.order, e)
+	}
+	return r
+}
+
+func buildInstructions(reg *registry) string {
+	var b strings.Builder
+	b.WriteString("amdl downloads music from Apple Music through an amdl server using 4 progressive-disclosure tools: ")
+	b.WriteString("search_tools (discover capabilities and input schemas), call_read (read-only), call_write (non-destructive writes), and call_destructive (destructive or high-impact — confirm with the user first).\n")
+	b.WriteString(rules[0])
+	b.WriteString("\nQuick start: call_read(tool=\"search_catalog\", arguments={term, types?, limit?}), call_write(tool=\"start_download\", arguments={urls}), call_read(tool=\"wait_for_job\", arguments={job_id}), call_read(tool=\"get_status\"). Call search_tools to inspect parameters for any other capability.\n")
+	b.WriteString("Capabilities by group:\n")
+	for _, g := range capability.Groups {
+		var names []string
+		for _, e := range reg.order {
+			if e.cap.Group == g {
+				names = append(names, e.cap.Tool)
+			}
+		}
+		if len(names) > 0 {
+			fmt.Fprintf(&b, "- %s: %s\n", g, strings.Join(names, ", "))
+		}
+	}
+	b.WriteString(rules[1])
+	b.WriteString("\nA tool error carries a code and often a hint. ")
+	b.WriteString(rules[2])
+	return b.String()
+}
+
+// New returns an MCP server exposing AMDL's capabilities through four
+// safety-partitioned progressive-disclosure tools calling the server behind c.
+func New(c *client.Client, version string) *mcp.Server {
+	reg := buildRegistry(c)
+	s := mcp.NewServer(&mcp.Implementation{Name: "amdl", Title: "AMDL", Version: version},
+		&mcp.ServerOptions{Instructions: buildInstructions(reg)})
+
+	for _, mt := range metaTools(reg) {
+		s.AddTool(mt.tool, wrap(mt.schema, mt.run))
 	}
 	return s
+}
+
+type metaToolDef struct {
+	tool   *mcp.Tool
+	schema map[string]any
+	run    runner
+}
+
+func metaTools(reg *registry) []metaToolDef {
+	searchSchema := obj(map[string]any{
+		"query":          withDescription(str, "Task keywords or capability name, such as \"retry failed download\" or \"reset_resource\". Omit to browse capabilities."),
+		"group":          withDescription(map[string]any{"type": "string", "enum": capability.Groups}, "Optional domain group filter."),
+		"safety":         withDescription(map[string]any{"type": "string", "enum": []string{string(capability.Read), string(capability.Write), string(capability.Destructive)}}, "Optional effective safety tier filter."),
+		"limit":          map[string]any{"type": "integer", "minimum": 1, "maximum": len(reg.order), "description": "Maximum capabilities to return (default 5 with query, all when browsing)."},
+		"include_schema": withDescription(toggle, "Include each capability's input_schema (default true with query, false when browsing)."),
+	})
+	callSchema := func(toolDesc string) map[string]any {
+		return obj(map[string]any{
+			"tool":      withDescription(str, toolDesc),
+			"arguments": map[string]any{"type": "object", "description": "Arguments matching the capability's input_schema; omit when it takes none."},
+		}, "tool")
+	}
+
+	readSchema := callSchema("Exact read-only capability name, such as search_catalog, wait_for_job, or get_status.")
+	writeSchema := callSchema("Exact write capability name, such as start_download, retry_job, or download_resource.")
+	destructiveSchema := callSchema("Exact destructive capability name, such as cancel_job, delete_job, reset_resource, or set_config.")
+
+	return []metaToolDef{
+		{
+			tool: &mcp.Tool{
+				Name:        toolSearch,
+				Description: "Search AMDL capabilities by task, name, group, or safety tier and return each match's exact name, caller (call_read, call_write, or call_destructive), description, and JSON input schema.",
+				InputSchema: searchSchema,
+				Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: ptr(false)},
+			},
+			schema: searchSchema,
+			run:    reg.searchTools,
+		},
+		{
+			tool: &mcp.Tool{
+				Name:        toolCallRead,
+				Description: "Invoke a read-only AMDL capability (catalog search/lookup, job status and wait_for_job, library and Apple library queries, accounts, config, logs). Use search_tools to inspect parameters.",
+				InputSchema: readSchema,
+				Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: ptr(true)},
+			},
+			schema: readSchema,
+			run:    reg.callTier(capability.Read),
+		},
+		{
+			tool: &mcp.Tool{
+				Name:        toolCallWrite,
+				Description: "Invoke a non-destructive write AMDL capability (start_download, retry_job, move_job, download_resource, pause_resource, resume_resource, check_library, sync_apple_library, update_account). Use search_tools to inspect parameters.",
+				InputSchema: writeSchema,
+				Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: ptr(false), OpenWorldHint: ptr(true)},
+			},
+			schema: writeSchema,
+			run:    reg.callTier(capability.Write),
+		},
+		{
+			tool: &mcp.Tool{
+				Name:        toolCallDestructive,
+				Description: "Invoke a destructive or high-impact AMDL capability (cancel_job, delete_job, clear_queue, clear_downloads, reset_resource, delete_resource, delete_account, set_config). Confirm with the user first.",
+				InputSchema: destructiveSchema,
+				Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: ptr(true), OpenWorldHint: ptr(false)},
+			},
+			schema: destructiveSchema,
+			run:    reg.callTier(capability.Destructive),
+		},
+	}
+}
+
+func (r *registry) searchTools(_ context.Context, _ *mcp.CallToolRequest, args map[string]any) (any, error) {
+	query, _ := args["query"].(string)
+	query = strings.TrimSpace(query)
+	group, _ := args["group"].(string)
+	if group != "" && !slices.Contains(capability.Groups, group) {
+		return nil, argError{fmt.Sprintf("group must be one of %s", strings.Join(capability.Groups, ", "))}
+	}
+	safety, _ := args["safety"].(string)
+	if safety != "" && safety != string(capability.Read) && safety != string(capability.Write) && safety != string(capability.Destructive) {
+		return nil, argError{"safety must be one of read, write, destructive"}
+	}
+
+	var pool []capability.Capability
+	for _, e := range r.order {
+		if group != "" && e.cap.Group != group {
+			continue
+		}
+		if safety != "" && string(e.safety) != safety {
+			continue
+		}
+		pool = append(pool, e.cap)
+	}
+
+	matched := pool
+	if query != "" {
+		matched = capability.Search(pool, query)
+	}
+
+	limit := len(matched)
+	if query != "" {
+		limit = 5
+	}
+	if _, hasLimit := args["limit"]; hasLimit {
+		limit = intArg(args, "limit", limit)
+		if limit < 1 || limit > len(r.order) {
+			return nil, argError{fmt.Sprintf("limit must be between 1 and %d", len(r.order))}
+		}
+	}
+	includeSchema := query != ""
+	if v, ok := args["include_schema"].(bool); ok {
+		includeSchema = v
+	}
+
+	total := len(matched)
+	if len(matched) > limit {
+		matched = matched[:limit]
+	}
+	items := make([]map[string]any, 0, len(matched))
+	for _, c := range matched {
+		e := r.byID[c.Tool]
+		item := map[string]any{
+			"tool":        c.Tool,
+			"caller":      callerFor(e.safety),
+			"group":       c.Group,
+			"safety":      e.safety,
+			"description": e.tool.Description,
+			"annotations": e.tool.Annotations,
+		}
+		if includeSchema {
+			item["input_schema"] = e.schema
+		}
+		items = append(items, item)
+	}
+	return map[string]any{"tools": items, "total": total}, nil
+}
+
+func (r *registry) callTier(tier capability.Safety) runner {
+	return func(ctx context.Context, req *mcp.CallToolRequest, args map[string]any) (any, error) {
+		name, err := stringArg(args, "tool")
+		if err != nil {
+			return nil, err
+		}
+		entry, ok := r.byID[name]
+		if !ok {
+			var details json.RawMessage
+			if near := capability.SuggestTools(r.caps, name); len(near) > 0 {
+				details, _ = json.Marshal(map[string]any{"did_you_mean": near})
+			}
+			return nil, toolError{
+				code:    "unknown_tool",
+				msg:     fmt.Sprintf("unknown tool %q; use %s to find available capabilities", name, toolSearch),
+				details: details,
+			}
+		}
+		if entry.safety != tier {
+			want := callerFor(entry.safety)
+			details, _ := json.Marshal(map[string]any{"expected_caller": want, "safety": entry.safety})
+			return nil, toolError{
+				code:    "wrong_safety_tier",
+				msg:     fmt.Sprintf("%s is a %s tool; invoke it with %s instead", name, entry.safety, want),
+				details: details,
+			}
+		}
+		inner := map[string]any{}
+		if raw, ok := args["arguments"].(map[string]any); ok {
+			for k, v := range raw {
+				inner[k] = v
+			}
+		}
+		if err := checkArgs(entry.schema, inner); err != nil {
+			return nil, argError{fmt.Sprintf("%s: %s (call %s with query %q to inspect its input_schema)", name, err.Error(), toolSearch, name)}
+		}
+		return entry.run(ctx, req, inner)
+	}
+}
+
+func effectiveSafety(c capability.Capability) capability.Safety {
+	if c.Safety == capability.Read {
+		return capability.Read
+	}
+	if c.Safety == capability.Destructive || alsoDestructive[c.Tool] {
+		return capability.Destructive
+	}
+	return capability.Write
+}
+
+func callerFor(s capability.Safety) string {
+	switch s {
+	case capability.Read:
+		return toolCallRead
+	case capability.Write:
+		return toolCallWrite
+	default:
+		return toolCallDestructive
+	}
 }
 
 // Run serves the tools over in and out, the process's stdin and stdout, until
@@ -91,6 +349,10 @@ func wrap(schema map[string]any, run runner) mcp.ToolHandler {
 			var api *client.APIError
 			if errors.As(err, &api) {
 				return errorResult(api.Code, api.Message, api.Details), nil
+			}
+			var te toolError
+			if errors.As(err, &te) {
+				return errorResult(te.code, te.msg, te.details), nil
 			}
 			var ae argError
 			if errors.As(err, &ae) {
@@ -222,6 +484,14 @@ type argError struct{ msg string }
 
 func (e argError) Error() string { return e.msg }
 
+type toolError struct {
+	code    string
+	msg     string
+	details json.RawMessage
+}
+
+func (e toolError) Error() string { return e.msg }
+
 func toJSON(v any) (json.RawMessage, error) {
 	if raw, ok := v.(json.RawMessage); ok {
 		return raw, nil
@@ -232,18 +502,19 @@ func toJSON(v any) (json.RawMessage, error) {
 // tool describes a capability as an MCP tool.
 func tool(c capability.Capability) *mcp.Tool {
 	t := &mcp.Tool{Name: c.Tool, Description: or(c.ToolSummary, c.Summary) + ".", InputSchema: inputSchema(c)}
-	ann := &mcp.ToolAnnotations{ReadOnlyHint: c.Safety == capability.Read, OpenWorldHint: ptr(openWorld[c.Tool])}
-	if c.Safety != capability.Read {
-		ann.DestructiveHint = ptr(c.Safety == capability.Destructive || alsoDestructive[c.Tool])
+	s := effectiveSafety(c)
+	ann := &mcp.ToolAnnotations{ReadOnlyHint: s == capability.Read, OpenWorldHint: ptr(openWorld[c.Tool])}
+	if s != capability.Read {
+		ann.DestructiveHint = ptr(s == capability.Destructive)
 		ann.IdempotentHint = idempotent[c.Tool]
 	}
 	t.Annotations = ann
 	return t
 }
 
-// openWorld are the tools that read Apple's catalog rather than only the amdl
-// server's own state.
-var openWorld = map[string]bool{"search_catalog": true, "list_artist_albums": true, "get_album": true, "get_playlist": true, "lookup_link": true, "probe_quality": true}
+// openWorld are the tools that contact Apple's external services rather than
+// only the amdl server's own state.
+var openWorld = map[string]bool{"search_catalog": true, "list_artist_albums": true, "get_album": true, "get_playlist": true, "lookup_link": true, "probe_quality": true, "sync_apple_library": true}
 
 // idempotent are the changing tools that a repeat leaves as the first call did.
 var idempotent = map[string]bool{"start_download": true, "cancel_job": true, "delete_job": true, "move_job": true, "pause_resource": true, "resume_resource": true}

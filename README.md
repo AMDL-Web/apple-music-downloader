@@ -11,7 +11,7 @@
 
 <p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
 
-AMDL downloads songs, albums, playlists, artists, stations, and `isrc:` lookups from Apple Music to your own disk as cleanly tagged `.m4a` files — Lossless ALAC, Hi-Res up to 24-bit/192 kHz, Dolby Atmos, up to 5000px artwork, and word-synced lyrics. One pure-Go engine with zero external `ffmpeg` required powers a native desktop app, an embedded web console, a scriptable CLI/TUI, and a 39-tool MCP server.
+AMDL downloads songs, albums, playlists, artists, stations, and `isrc:` lookups from Apple Music to your own disk as cleanly tagged `.m4a` files — Lossless ALAC, Hi-Res up to 24-bit/192 kHz, Dolby Atmos, up to 5000px artwork, and word-synced lyrics. One pure-Go engine with zero external `ffmpeg` required powers a native desktop app, an embedded web console, a scriptable CLI/TUI, and a 4-tool progressive-disclosure MCP server covering 39 capabilities.
 
 <p align="center">
   <picture>
@@ -41,7 +41,7 @@ Every surface talks to the same Go core (`internal/`) over `/api/v1` REST and Se
 | **Desktop App** | `apps/desktop` | Native macOS / Windows / Linux app (EN / 简体中文 / 繁體中文 / 日本語), standalone or remote mode, tray panel, Ed25519-verified auto-updates | [Desktop app](docs/install.md#the-desktop-app) |
 | **Web Console** | `apps/console` | Zero-build Preact UI embedded into `amdl serve` at `/console/` (`419 KiB` pre-compressed gzip), desktop & mobile responsive | [Deployment](docs/deployment.md) |
 | **CLI & TUI** | `apps/amdl` | JSON-first CLI for scripts (`amdl cli search "<task>"`), 20 Hz interactive terminal UI (`amdl`), login background service (`amdl service install`) | [CLI & TUI](docs/cli.md) |
-| **REST / SSE API & MCP** | `internal/api` | Versioned `/api/v1` REST + SSE ([OpenAPI](internal/api/openapi.yaml)) and `amdl mcp` exposing **39 MCP tools** for AI agents | [API](docs/api.md) · [MCP](docs/cli.md#mcp-server) |
+| **REST / SSE API & MCP** | `internal/api` | Versioned `/api/v1` REST + SSE ([OpenAPI](internal/api/openapi.yaml)) and `amdl mcp` exposing **4 progressive-disclosure MCP tools** covering 39 capabilities | [API](docs/api.md) · [MCP](docs/cli.md#mcp-server) |
 
 ## Quick start
 
@@ -113,7 +113,7 @@ Configure path templates and runtime settings in [`configs/config.example.yaml`]
 | [docs/install.md](docs/install.md) | Desktop app, binary install scripts, Homebrew / Scoop, built-in wrapper, background service |
 | [docs/deployment.md](docs/deployment.md) | Docker Compose, all-in-one NAS/VPS image, Cloudflare WARP `catalog.proxy`, `wrapper-manager v2`, mounts, `PUID`/`PGID`, reverse proxies |
 | [docs/configuration.md](docs/configuration.md) | `configs/config.yaml` reference, live vs restart vs file-only keys, reload & restart |
-| [docs/cli.md](docs/cli.md) | `amdl` CLI JSON contracts, exit codes, 20 Hz TUI, and 39-tool MCP server |
+| [docs/cli.md](docs/cli.md) | `amdl` CLI JSON contracts, exit codes, 20 Hz TUI, and 4-tool progressive-disclosure MCP server |
 | [docs/api.md](docs/api.md) | `/api/v1` curl examples, job overrides, error codes, SSE resumption ([OpenAPI](internal/api/openapi.yaml)) |
 | [docs/architecture.md](docs/architecture.md) | Process lifecycle, package boundaries, storage, [repository layout](docs/architecture.md#repository-layout), and [reading map](docs/architecture.md#reading-map) |
 | [docs/download-pipeline.md](docs/download-pipeline.md) | Track statechart, pure-Go mux & verify, adaptive Range, concurrency pools, lyrics, output paths |
