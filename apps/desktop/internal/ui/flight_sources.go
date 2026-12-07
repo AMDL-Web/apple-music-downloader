@@ -43,6 +43,9 @@ func (a *App) registerSource(reg *flightSourceReg) bool {
 			}
 		}
 	})
+	if reg.part == partArtist && reg.el.Valid() {
+		reg.trunc = reg.el.Truncated()
+	}
 	if reg.hide {
 		reg.el.Style(s.Invisible(func() bool {
 			_ = a.sig.fly.Get()
@@ -109,19 +112,26 @@ func (a *App) evalSourceReg(reg *flightSourceReg) bool {
 		}
 		ink = ui.ShapeRichText([]ui.Span{sp}, s.Attr{}, box.W).Width
 	}
+	var truncated, truncKnown bool
+	if reg.trunc != nil {
+		truncated = reg.trunc.Peek()
+		truncKnown = true
+	}
 	f.src[reg.part] = flightSrc{
-		box:      box,
-		text:     text,
-		size:     size,
-		maxLines: reg.maxLines,
-		color:    color,
-		ink:      ink,
-		build:    reg.build,
-		hi:       hi,
-		ok:       true,
-		tone:     tone,
-		dim:      dim,
-		shadow:   shadow,
+		box:        box,
+		text:       text,
+		size:       size,
+		maxLines:   reg.maxLines,
+		color:      color,
+		ink:        ink,
+		build:      reg.build,
+		hi:         hi,
+		ok:         true,
+		truncated:  truncated,
+		truncKnown: truncKnown,
+		tone:       tone,
+		dim:        dim,
+		shadow:     shadow,
 	}
 	return true
 }

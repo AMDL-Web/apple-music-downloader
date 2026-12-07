@@ -279,10 +279,12 @@ func (a *App) flightCopies(k *Tokens) {
 			for pIdx := range flightParts {
 				part := flightPart(pIdx)
 				type textCopyKey struct {
-					mode  int // 0=none, 1=words, 2=single
-					from  string
-					text  string
-					words int
+					mode    int // 0=none, 1=words, 2=single
+					from    string
+					text    string
+					words   int
+					srcSize float32
+					dstSize float32
 				}
 				ui.DynamicOn(func() textCopyKey {
 					_ = a.sig.fly.Get()
@@ -295,7 +297,12 @@ func (a *App) flightCopies(k *Tokens) {
 					if f.paired[part] != morphs || f.own[part] || f.src[part].build == nil {
 						return textCopyKey{}
 					}
-					return textCopyKey{mode: 2, from: f.from, text: f.src[part].text}
+					tk := textCopyKey{mode: 2, from: f.from, text: f.src[part].text}
+					if part == partArtist {
+						tk.srcSize = f.src[part].size
+						tk.dstSize = f.texts[part].size
+					}
+					return tk
 				}, func(tk textCopyKey) {
 					switch tk.mode {
 					case 1:
@@ -313,14 +320,18 @@ func (a *App) flightCopies(k *Tokens) {
 						if src0.build == nil {
 							return
 						}
-						// Measure untruncated artist text once on mount instead
-						// of re-shaping every frame.
-						var artistFullSrc float32
+						// Measure untruncated artist text at both endpoints once
+						// on mount instead of re-shaping every frame or assuming
+						// linear font-size scaling (optical tracking / hinting).
+						var artistFullSrc, artistFullDst float32
 						if part == partArtist && src0.size > 0 {
 							artistFullSrc = ui.ShapeText(src0.text, style.FontSize(src0.size), 0).Width
+							if dst0 := f.texts[part]; dst0.size > 0 {
+								artistFullDst = ui.ShapeText(src0.text, style.FontSize(dst0.size), 0).Width
+							}
 						}
 						ui.Box().Key(part).Style(style.Position(style.Absolute), style.Top(0), style.Left(0)).Children(func() {
-							src0.build().Style(
+							copyEl := src0.build().Style(
 								style.Position(style.Absolute),
 								style.Left(func() style.Length {
 									_ = a.sig.fly.Get()
@@ -339,7 +350,7 @@ func (a *App) flightCopies(k *Tokens) {
 										sc = lerp(1, dst.size/src.size, t)
 									}
 									if part == partArtist && dst.box.W > 0 {
-										w = artistFlightWidthMeasured(src, dst, t, sc, artistFullSrc)
+										w = artistFlightWidthMeasured(src, dst, t, sc, artistFullSrc, artistFullDst)
 									}
 									return style.Px(w)
 								}),
@@ -367,6 +378,14 @@ func (a *App) flightCopies(k *Tokens) {
 									}
 								}),
 							)
+							if part == partArtist {
+								f.artistCopy = copyEl
+								ui.OnCleanup(func() {
+									if f.artistCopy == copyEl {
+										f.artistCopy = ui.Element{}
+									}
+								})
+							}
 						})
 					}
 				})
@@ -455,24 +474,42 @@ func artistFlightWidth(src flightSrc, dst flightText, t, s float32) float32 {
 	if src.size <= 0 || s <= 0 {
 		return src.box.W
 	}
-	return artistFlightWidthMeasured(src, dst, t, s, ui.ShapeText(src.text, style.FontSize(src.size), 0).Width)
+	fullSrc := ui.ShapeText(src.text, style.FontSize(src.size), 0).Width
+	var fullDst float32
+	if dst.size > 0 {
+		fullDst = ui.ShapeText(src.text, style.FontSize(dst.size), 0).Width
+	}
+	return artistFlightWidthMeasured(src, dst, t, s, fullSrc, fullDst)
 }
 
-func artistFlightWidthMeasured(src flightSrc, dst flightText, t, s, fullSrc float32) float32 {
+func artistFlightWidthMeasured(src flightSrc, dst flightText, t, s, fullSrc, fullDst float32) float32 {
 	if src.size <= 0 || s <= 0 {
 		return src.box.W
 	}
-	fullDst := fullSrc * (dst.size / src.size)
+	if fullDst <= 0 && dst.size > 0 {
+		fullDst = fullSrc * (dst.size / src.size)
+	}
 	srcTrunc := fullSrc > src.box.W+0.5
+	if src.truncKnown {
+		srcTrunc = src.truncated
+	}
 	dstTrunc := fullDst > dst.box.W+0.5
+	if dst.truncKnown {
+		dstTrunc = dst.truncated
+	}
+	untruncSrc := max(src.box.W, fullSrc) + 1
 	if !srcTrunc && !dstTrunc {
-		return max(src.box.W, fullSrc+1)
+		return untruncSrc
+	}
+	startVis := src.box.W
+	if !srcTrunc {
+		startVis = untruncSrc
 	}
 	endVis := dst.box.W
 	if !dstTrunc {
-		endVis = max(endVis, (fullSrc+1)*(dst.size/src.size))
+		endVis = max(endVis, untruncSrc*(dst.size/src.size))
 	}
-	return lerp(src.box.W, endVis, t) / s
+	return lerp(startVis, endVis, t) / s
 }
 
 // sameText reports whether a text of the page and its match say the same,
