@@ -227,14 +227,65 @@ function stripClosedCodeFences(lines) {
   return out;
 }
 
+function findClosedHtmlCommentSpans(text) {
+  const spans = [];
+  let pos = 0;
+  while (pos < text.length) {
+    const start = text.indexOf('<!--', pos);
+    if (start === -1) break;
+    const end = text.indexOf('-->', start + 4);
+    if (end === -1) break;
+    spans.push([start, end + 3]);
+    pos = end + 3;
+  }
+  return spans;
+}
+
+function stripCommentSpansFromLine(text, lineStart, lineEnd, spans, spanCursor) {
+  let cursor = spanCursor;
+  while (cursor < spans.length && spans[cursor][1] <= lineStart) {
+    cursor += 1;
+  }
+  if (cursor >= spans.length || spans[cursor][0] >= lineEnd) {
+    return { line: text.slice(lineStart, lineEnd), nextCursor: cursor };
+  }
+  const parts = [];
+  let pos = lineStart;
+  let i = cursor;
+  while (i < spans.length && spans[i][0] < lineEnd) {
+    const [s, e] = spans[i];
+    if (s > pos) parts.push(text.slice(pos, s));
+    pos = Math.max(pos, Math.min(e, lineEnd));
+    if (e <= lineEnd) {
+      i += 1;
+    } else {
+      break;
+    }
+  }
+  if (pos < lineEnd) parts.push(text.slice(pos, lineEnd));
+  return { line: parts.join(' '), nextCursor: i };
+}
+
 export function hasIntakeOptOutCheckbox(issueBody) {
   const unfenced = stripClosedCodeFences(cleanText(issueBody).split('\n')).join('\n');
-  const lines = unfenced.replace(/<!--[\s\S]*?-->/g, '').split('\n');
+  const commentSpans = findClosedHtmlCommentSpans(unfenced);
+  let spanCursor = 0;
   let inSection = false;
   let sawSection = false;
   let lastSectionChecked = false;
 
-  for (const rawLine of lines) {
+  for (let lineStart = 0; lineStart <= unfenced.length; ) {
+    const nl = unfenced.indexOf('\n', lineStart);
+    const lineEnd = nl === -1 ? unfenced.length : nl;
+    const { line: rawLine, nextCursor } = stripCommentSpansFromLine(
+      unfenced,
+      lineStart,
+      lineEnd,
+      commentSpans,
+      spanCursor,
+    );
+    spanCursor = nextCursor;
+
     const line = rawLine.trimEnd();
     const headingMatch = line.match(/^ {0,3}(#{1,6})\s+(.+?)\s*#*$/);
     if (headingMatch) {
@@ -247,16 +298,18 @@ export function hasIntakeOptOutCheckbox(issueBody) {
       } else {
         inSection = false;
       }
-      continue;
+    } else if (inSection) {
+      const boxMatch = line.match(/^ {0,3}-\s*\[([xX ])\]\s+(.+)$/);
+      if (boxMatch) {
+        const label = normalizeOptOutLine(boxMatch[2]);
+        if (label === OPT_OUT_LABEL_NORMALIZED || label === OPT_OUT_LABEL_PLAIN_NORMALIZED) {
+          lastSectionChecked = boxMatch[1].toLowerCase() === 'x';
+        }
+      }
     }
 
-    if (!inSection) continue;
-    const boxMatch = line.match(/^ {0,3}-\s*\[([xX ])\]\s+(.+)$/);
-    if (!boxMatch) continue;
-    const label = normalizeOptOutLine(boxMatch[2]);
-    if (label === OPT_OUT_LABEL_NORMALIZED || label === OPT_OUT_LABEL_PLAIN_NORMALIZED) {
-      lastSectionChecked = boxMatch[1].toLowerCase() === 'x';
-    }
+    if (nl === -1) break;
+    lineStart = nl + 1;
   }
 
   return sawSection && lastSectionChecked;

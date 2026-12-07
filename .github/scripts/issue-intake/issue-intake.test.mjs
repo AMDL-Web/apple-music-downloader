@@ -1420,6 +1420,13 @@ test('issue templates & triage: opt-out checkbox pauses intake via label while p
     `- [X] ${INTAKE_OPT_OUT_OPTION_LABEL}`,
     '-->',
   ].join('\n');
+  const optOutAfterUnclosedHtmlComment = [
+    '<!-- accidental unclosed comment',
+    '',
+    `### ${INTAKE_OPT_OUT_SECTION_HEADING}`,
+    '',
+    `- [X] ${INTAKE_OPT_OUT_OPTION_LABEL}`,
+  ].join('\n');
 
   assert.equal(hasIntakeOptOutCheckbox(optOutChecked), true);
   assert.equal(hasIntakeOptOutCheckbox(optOutLowercaseChecked), true);
@@ -1429,6 +1436,7 @@ test('issue templates & triage: opt-out checkbox pauses intake via label while p
   assert.equal(hasIntakeOptOutCheckbox(optOutAfterUnclosedFence), true);
   assert.equal(hasIntakeOptOutCheckbox(optOutIndentedCodeBlock), false);
   assert.equal(hasIntakeOptOutCheckbox(optOutInHtmlComment), false);
+  assert.equal(hasIntakeOptOutCheckbox(optOutAfterUnclosedHtmlComment), true);
 
   // 3. Newly opened issue with opt-out checked -> triage returns opt_out (0 LLM) -> publish silently adds intake: paused
   let vertexCalled = false;
