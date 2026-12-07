@@ -304,26 +304,15 @@ func (a *App) pageHead(c *ui.Context, k *Tokens, l heroLayout, p *store.AlbumPag
 	} else if hints = qualityHints(f.traits); len(hints) > 0 {
 		h.quality, h.hi, hints = localizeQualityHint(hints[0]), hints[0] == "Hi-Res Lossless", hints[1:]
 	}
-	hasALACDamage := false
-	if j != nil {
-		for i := range j.Items {
-			if j.Items[i].ALACDamage.HasDamage() {
-				hasALACDamage = true
-				break
-			}
-		}
-	}
-	if !hasALACDamage && p != nil && len(p.Run.ALACDamage) > 0 {
-		hasALACDamage = true
-	}
-	if len(hints) > 0 || f.explicit || hasALACDamage {
+	alacBadge := albumALACWarningBadge(p, j)
+	if len(hints) > 0 || f.explicit || alacBadge != "" {
 		h.tags = func() {
 			for _, q := range hints {
 				el := tag(c.Key("tag:"+q), k, localizeQualityHint(q), q == "Hi-Res Lossless", hc.meta)
 				a.restFadeTransition(el)
 			}
-			if hasALACDamage {
-				el := warnTag(c.Key("alac-damage"), k, locales.AlbumBadgeALACDamaged())
+			if alacBadge != "" {
+				el := warnTag(c.Key("alac-damage"), k, alacBadge)
 				a.restFadeTransition(el)
 			}
 			if f.explicit {
@@ -481,11 +470,60 @@ func jobTracks(j *store.Job) (done, total int) {
 	return al.OnDisk, al.Total
 }
 
-// pageNeedsRun reports a page whose record has downloaded tracks while no run
-// of it is in the store, so WatchRun loads its persisted file sizes, storefront,
-// and any persisted ALAC source-damage warnings.
-func (a *App) pageNeedsRun(p *store.AlbumPage, j *store.Job) bool {
-	if j != nil || p.ID == "" || p.Status != store.SearchReady {
+// albumALACWarningBadge returns the header warning tag text for an album page,
+// merging the selected run's items with persisted file metadata for earlier
+// saved tracks outside that run (for example after a "Download the rest" run).
+// Confirmed escape-frame damage takes precedence over patched-only repairs.
+func albumALACWarningBadge(p *store.AlbumPage, j *store.Job) string {
+	var confirmedEscape, patchedOnly bool
+	var covered map[string]struct{}
+	if j != nil {
+		if len(j.Items) > 0 {
+			covered = make(map[string]struct{}, len(j.Items))
+		}
+		for i := range j.Items {
+			it := &j.Items[i]
+			if it.Status != domain.ItemCompleted {
+				continue
+			}
+			if it.AdamID != "" {
+				covered[it.AdamID] = struct{}{}
+			}
+			if it.ALACDamage.HasEscapeDamage() {
+				confirmedEscape = true
+			} else if it.ALACDamage.HasDamage() {
+				patchedOnly = true
+			}
+		}
+	}
+	if p != nil && !confirmedEscape {
+		for songID, rf := range p.Run.ALACDamage {
+			if _, inRun := covered[songID]; inRun {
+				continue
+			}
+			if rf.Damage.HasEscapeDamage() {
+				confirmedEscape = true
+				break
+			}
+			if rf.Damage.HasDamage() {
+				patchedOnly = true
+			}
+		}
+	}
+	if confirmedEscape {
+		return locales.AlbumBadgeALACDamaged()
+	}
+	if patchedOnly {
+		return locales.AlbumBadgeALACPatched()
+	}
+	return ""
+}
+
+// pageNeedsRun reports a page whose record has saved tracks, so WatchRun loads
+// its persisted file sizes, storefront, and any persisted ALAC damage warnings
+// (including earlier tracks outside a follow-up "Download the rest" run).
+func (a *App) pageNeedsRun(p *store.AlbumPage, _ *store.Job) bool {
+	if p.ID == "" || p.Status != store.SearchReady {
 		return false
 	}
 	mark, _ := a.Store.HitMark(a.albumPageHit(p))

@@ -3595,6 +3595,16 @@ func (msgs Messages) TrackStateALACDamaged() string {
 	return Catalog.Format(msgs.locale, "trackStateALACDamaged", nil)
 }
 
+// TrackStateALACPatched says "ALAC patched"
+// in the language the app shows.
+func TrackStateALACPatched() string { return In(i18n.Locale()).TrackStateALACPatched() }
+
+// TrackStateALACPatched says "ALAC patched"
+// in the language of msgs.
+func (msgs Messages) TrackStateALACPatched() string {
+	return Catalog.Format(msgs.locale, "trackStateALACPatched", nil)
+}
+
 // AlbumBadgeALACDamaged says "ALAC source damage"
 // in the language the app shows.
 func AlbumBadgeALACDamaged() string { return In(i18n.Locale()).AlbumBadgeALACDamaged() }
@@ -3603,6 +3613,16 @@ func AlbumBadgeALACDamaged() string { return In(i18n.Locale()).AlbumBadgeALACDam
 // in the language of msgs.
 func (msgs Messages) AlbumBadgeALACDamaged() string {
 	return Catalog.Format(msgs.locale, "albumBadgeALACDamaged", nil)
+}
+
+// AlbumBadgeALACPatched says "ALAC patched"
+// in the language the app shows.
+func AlbumBadgeALACPatched() string { return In(i18n.Locale()).AlbumBadgeALACPatched() }
+
+// AlbumBadgeALACPatched says "ALAC patched"
+// in the language of msgs.
+func (msgs Messages) AlbumBadgeALACPatched() string {
+	return Catalog.Format(msgs.locale, "albumBadgeALACPatched", nil)
 }
 
 // TrackALACDamageNote says "Apple source: {count, plural, one {# escape frame} other {# escape frames}} damaged ({where}) · patched for decodabi…"
@@ -3627,6 +3647,30 @@ func TrackALACDamageNotePlain(count int) string {
 // in the language of msgs.
 func (msgs Messages) TrackALACDamageNotePlain(count int) string {
 	return Catalog.Format(msgs.locale, "trackALACDamageNotePlain", map[string]any{"count": count})
+}
+
+// TrackALACPatchedNote says "ALAC terminator repaired on {count, plural, one {# packet} other {# packets}} ({where}) · source escape-frame damage…"
+// in the language the app shows.
+func TrackALACPatchedNote(count int, where string) string {
+	return In(i18n.Locale()).TrackALACPatchedNote(count, where)
+}
+
+// TrackALACPatchedNote says "ALAC terminator repaired on {count, plural, one {# packet} other {# packets}} ({where}) · source escape-frame damage…"
+// in the language of msgs.
+func (msgs Messages) TrackALACPatchedNote(count int, where string) string {
+	return Catalog.Format(msgs.locale, "trackALACPatchedNote", map[string]any{"count": count, "where": where})
+}
+
+// TrackALACPatchedNotePlain says "ALAC terminator repaired on {count, plural, one {# packet} other {# packets}} · source escape-frame damage unconfirmed"
+// in the language the app shows.
+func TrackALACPatchedNotePlain(count int) string {
+	return In(i18n.Locale()).TrackALACPatchedNotePlain(count)
+}
+
+// TrackALACPatchedNotePlain says "ALAC terminator repaired on {count, plural, one {# packet} other {# packets}} · source escape-frame damage unconfirmed"
+// in the language of msgs.
+func (msgs Messages) TrackALACPatchedNotePlain(count int) string {
+	return Catalog.Format(msgs.locale, "trackALACPatchedNotePlain", map[string]any{"count": count})
 }
 
 // TrackStateNotOffered says "Not offered"
@@ -8691,13 +8735,13 @@ func (msgs Messages) ActivityTrackPhaseFailed(track string, phase string) string
 	return Catalog.Format(msgs.locale, "activityTrackPhaseFailed", map[string]any{"track": track, "phase": phase})
 }
 
-// ActivityTrackALACRepaired says "{track}: Apple source ALAC escape frames damaged — patched for decodability (not bit-perfect lossless)"
+// ActivityTrackALACRepaired says "{track}: repaired ALAC packet terminators for decodability (source escape-frame damage unconfirmed)"
 // in the language the app shows.
 func ActivityTrackALACRepaired(track string) string {
 	return In(i18n.Locale()).ActivityTrackALACRepaired(track)
 }
 
-// ActivityTrackALACRepaired says "{track}: Apple source ALAC escape frames damaged — patched for decodability (not bit-perfect lossless)"
+// ActivityTrackALACRepaired says "{track}: repaired ALAC packet terminators for decodability (source escape-frame damage unconfirmed)"
 // in the language of msgs.
 func (msgs Messages) ActivityTrackALACRepaired(track string) string {
 	return Catalog.Format(msgs.locale, "activityTrackALACRepaired", map[string]any{"track": track})
@@ -8713,6 +8757,18 @@ func ActivityTrackALACDamaged(track string, count int, where string) string {
 // in the language of msgs.
 func (msgs Messages) ActivityTrackALACDamaged(track string, count int, where string) string {
 	return Catalog.Format(msgs.locale, "activityTrackALACDamaged", map[string]any{"track": track, "count": count, "where": where})
+}
+
+// ActivityTrackALACPatched says "{track}: repaired ALAC terminators on {count, plural, one {# packet} other {# packets}} ({where}) — source escape-f…"
+// in the language the app shows.
+func ActivityTrackALACPatched(track string, count int, where string) string {
+	return In(i18n.Locale()).ActivityTrackALACPatched(track, count, where)
+}
+
+// ActivityTrackALACPatched says "{track}: repaired ALAC terminators on {count, plural, one {# packet} other {# packets}} ({where}) — source escape-f…"
+// in the language of msgs.
+func (msgs Messages) ActivityTrackALACPatched(track string, count int, where string) string {
+	return Catalog.Format(msgs.locale, "activityTrackALACPatched", map[string]any{"track": track, "count": count, "where": where})
 }
 
 // ActivityTrackIntegrityOverruled says "{track} kept: a full decode passed what the quick check flagged"

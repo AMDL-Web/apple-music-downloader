@@ -247,28 +247,42 @@ func alacDamageRow(c *ui.Context, k *Tokens, dmg *domain.ALACDamage, sampleRate 
 	})
 }
 
+func alacStateLabel(dmg *domain.ALACDamage) string {
+	if dmg.HasEscapeDamage() {
+		return locales.TrackStateALACDamaged()
+	}
+	return locales.TrackStateALACPatched()
+}
+
 func formatALACDamageNote(dmg *domain.ALACDamage, sampleRate int) string {
 	n := dmg.AffectedFrames()
+	where := ""
 	if ts := dmg.Timestamps(sampleRate, 4); len(ts) > 0 {
-		where := strings.Join(ts, ", ")
+		where = strings.Join(ts, ", ")
 		if extra := n - len(ts); extra > 0 {
 			where += fmt.Sprintf(" +%d", extra)
 		}
-		return locales.TrackALACDamageNote(n, where)
-	}
-	if len(dmg.FrameIndices) > 0 {
+	} else if len(dmg.FrameIndices) > 0 {
 		limit := min(len(dmg.FrameIndices), 4)
 		parts := make([]string, limit)
 		for i := 0; i < limit; i++ {
 			parts[i] = fmt.Sprintf("#%d", dmg.FrameIndices[i])
 		}
-		where := strings.Join(parts, ", ")
+		where = strings.Join(parts, ", ")
 		if extra := n - limit; extra > 0 {
 			where += fmt.Sprintf(" +%d", extra)
 		}
-		return locales.TrackALACDamageNote(n, where)
 	}
-	return locales.TrackALACDamageNotePlain(n)
+	if dmg.HasEscapeDamage() {
+		if where != "" {
+			return locales.TrackALACDamageNote(n, where)
+		}
+		return locales.TrackALACDamageNotePlain(n)
+	}
+	if where != "" {
+		return locales.TrackALACPatchedNote(n, where)
+	}
+	return locales.TrackALACPatchedNotePlain(n)
 }
 
 // stageCell is a track's stage bar in a column bar wide, which grows while
@@ -345,7 +359,7 @@ func trackState(c *ui.Context, k *Tokens, it *domain.JobItem) {
 	switch it.Status {
 	case domain.ItemCompleted:
 		if it.ALACDamage.HasDamage() {
-			show(icWarn, locales.TrackStateALACDamaged(), k.Warn)
+			show(icWarn, alacStateLabel(it.ALACDamage), k.Warn)
 		} else {
 			show(icCheck, locales.TrackStateSaved(), k.OK)
 		}

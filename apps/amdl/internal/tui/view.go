@@ -150,16 +150,17 @@ func (m *model) finishedLine(j domain.Job, d *client.DownloadDetail, n int) stri
 	if d != nil {
 		var size int64
 		quality := ""
-		damagedTracks := 0
 		damagedFrames := 0
+		patchedOnlyPackets := 0
 		for _, it := range d.Items {
 			size += it.FileSize
 			if quality == "" && it.Finished() {
 				quality = format.Quality(it.Codec, it.BitDepth, it.SampleRate, it.Bitrate)
 			}
-			if it.ALACDamage.HasDamage() {
-				damagedTracks++
-				damagedFrames += it.ALACDamage.AffectedFrames()
+			if it.ALACDamage.HasEscapeDamage() {
+				damagedFrames += it.ALACDamage.DamagedEscapeFrames
+			} else if it.ALACDamage.HasDamage() {
+				patchedOnlyPackets += it.ALACDamage.PatchedPackets
 			}
 		}
 		if quality != "" {
@@ -168,12 +169,18 @@ func (m *model) finishedLine(j domain.Job, d *client.DownloadDetail, n int) stri
 		if size > 0 {
 			parts = append(parts, dim.Render(format.Bytes(size)))
 		}
-		if damagedTracks > 0 {
+		if damagedFrames > 0 {
 			noun := "frames"
 			if damagedFrames == 1 {
 				noun = "frame"
 			}
 			parts = append(parts, t.style(t.warn).Render(fmt.Sprintf("⚠ %d ALAC escape %s damaged upstream", damagedFrames, noun)))
+		} else if patchedOnlyPackets > 0 {
+			noun := "packets"
+			if patchedOnlyPackets == 1 {
+				noun = "packet"
+			}
+			parts = append(parts, t.style(t.warn).Render(fmt.Sprintf("⚠ %d ALAC %s patched (END tags)", patchedOnlyPackets, noun)))
 		}
 	}
 	if j.StartedAt != nil && j.FinishedAt != nil && j.FinishedAt.Sub(*j.StartedAt) >= time.Second {

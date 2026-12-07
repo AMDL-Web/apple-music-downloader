@@ -476,7 +476,7 @@ func (s *Store) ResetFiles(ctx context.Context, r FileReset) (int64, error) {
 		if err := refuseActiveRun(ctx, tx, r.Kind, r.ID); err != nil {
 			return 0, err
 		}
-		set := `audio_state = 'pending', alac_damage = '', failures = 0, next_attempt_at = NULL, last_error = '', updated_at = ?`
+		set := `audio_state = 'pending', failures = 0, next_attempt_at = NULL, last_error = '', updated_at = ?`
 		args := []any{formatTime(r.Now)}
 		if len(r.QualityPriority) > 0 {
 			raw, err := json.Marshal(r.QualityPriority)

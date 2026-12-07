@@ -154,23 +154,33 @@ func (a *App) heroNames(c *ui.Context, k *Tokens, j *store.Job, kicker string, h
 				// The page has no place for it: it fades with the queue.
 				tag(c, k, locales.CountTracks(n), false, hc.meta)
 			}
-			if jobHasALACDamage(j) {
-				warnTag(c, k, locales.AlbumBadgeALACDamaged())
+			if badge := jobALACWarningBadge(j); badge != "" {
+				warnTag(c, k, badge)
 			}
 		})
 	})
 }
 
-func jobHasALACDamage(j *store.Job) bool {
+func jobALACWarningBadge(j *store.Job) string {
 	if j == nil {
-		return false
+		return ""
 	}
+	patchedOnly := false
 	for i := range j.Items {
+		if j.Items[i].Status != domain.ItemCompleted {
+			continue
+		}
+		if j.Items[i].ALACDamage.HasEscapeDamage() {
+			return locales.AlbumBadgeALACDamaged()
+		}
 		if j.Items[i].ALACDamage.HasDamage() {
-			return true
+			patchedOnly = true
 		}
 	}
-	return false
+	if patchedOnly {
+		return locales.AlbumBadgeALACPatched()
+	}
+	return ""
 }
 
 // heroTrackCount returns the track count shown on the hero tag: for a completed

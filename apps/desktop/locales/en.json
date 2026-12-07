@@ -1089,7 +1089,9 @@
   "trackStateWorking": "Working",
   "trackStateSaved": "Saved",
   "trackStateALACDamaged": "Source damaged",
+  "trackStateALACPatched": "ALAC patched",
   "albumBadgeALACDamaged": "ALAC source damage",
+  "albumBadgeALACPatched": "ALAC patched",
   "trackALACDamageNote": "Apple source: {count, plural, one {# escape frame} other {# escape frames}} damaged ({where}) · patched for decodability, not lossless",
   "@trackALACDamageNote": {
     "placeholders": {
@@ -1103,6 +1105,25 @@
   },
   "trackALACDamageNotePlain": "Apple source: {count, plural, one {# escape frame} other {# escape frames}} damaged · patched for decodability, not lossless",
   "@trackALACDamageNotePlain": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "trackALACPatchedNote": "ALAC terminator repaired on {count, plural, one {# packet} other {# packets}} ({where}) · source escape-frame damage unconfirmed",
+  "@trackALACPatchedNote": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "where": {
+        "type": "String"
+      }
+    }
+  },
+  "trackALACPatchedNotePlain": "ALAC terminator repaired on {count, plural, one {# packet} other {# packets}} · source escape-frame damage unconfirmed",
+  "@trackALACPatchedNotePlain": {
     "placeholders": {
       "count": {
         "type": "int"
@@ -2499,7 +2520,7 @@
       }
     }
   },
-  "activityTrackALACRepaired": "{track}: Apple source ALAC escape frames damaged — patched for decodability (not bit-perfect lossless)",
+  "activityTrackALACRepaired": "{track}: repaired ALAC packet terminators for decodability (source escape-frame damage unconfirmed)",
   "@activityTrackALACRepaired": {
     "placeholders": {
       "track": {
@@ -2509,6 +2530,20 @@
   },
   "activityTrackALACDamaged": "{track}: {count, plural, one {# Apple source ALAC escape frame} other {# Apple source ALAC escape frames}} damaged ({where}) — patched for decodability (not lossless)",
   "@activityTrackALACDamaged": {
+    "placeholders": {
+      "track": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      },
+      "where": {
+        "type": "String"
+      }
+    }
+  },
+  "activityTrackALACPatched": "{track}: repaired ALAC terminators on {count, plural, one {# packet} other {# packets}} ({where}) — source escape-frame damage unconfirmed",
+  "@activityTrackALACPatched": {
     "placeholders": {
       "track": {
         "type": "String"

@@ -230,8 +230,16 @@ test('alac_repaired activity renders as warning and alacDamageView formats times
     48000,
   );
   assert.equal(dmg.count, 3);
+  assert.equal(dmg.confirmedEscape, true);
   assert.equal(dmg.badge, '3 frames damaged');
   assert.match(dmg.detail, /1 invisible to FFmpeg/);
   assert.match(dmg.detail, /2:36\.2, 2:38\.5, 2:48\.7/);
   assert.match(dmg.detail, /not bit-perfect lossless/);
+
+  const patchedOnly = alacDamageView({ patched_packets: 2, damaged_escape_frames: 0 }, 48000);
+  assert.equal(patchedOnly.count, 2);
+  assert.equal(patchedOnly.confirmedEscape, false);
+  assert.equal(patchedOnly.badge, '2 packets patched');
+  assert.match(patchedOnly.detail, /source escape-frame damage unconfirmed/);
+  assert.doesNotMatch(patchedOnly.detail, /not bit-perfect lossless|tail samples lost/);
 });

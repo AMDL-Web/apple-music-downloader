@@ -45,6 +45,13 @@ func (d *ALACDamage) HasDamage() bool {
 	return d != nil && (d.DamagedEscapeFrames > 0 || d.PatchedPackets > 0)
 }
 
+// HasEscapeDamage reports whether d records confirmed uncompressed escape-frame
+// tail corruption (where upstream PCM samples were overwritten), as opposed to
+// terminator-only repairs or legacy migrated rows with unconfirmed packet type.
+func (d *ALACDamage) HasEscapeDamage() bool {
+	return d != nil && d.DamagedEscapeFrames > 0
+}
+
 // AffectedFrames returns the number of upstream-damaged escape frames when
 // known, falling back to PatchedPackets for non-escape or legacy-migrated rows.
 func (d *ALACDamage) AffectedFrames() int {
@@ -133,17 +140,21 @@ func (d *ALACDamage) Summary(sampleRate int) string {
 		return ""
 	}
 	n := d.AffectedFrames()
-	noun := "frames"
-	if n == 1 {
-		noun = "frame"
-	}
 	var b strings.Builder
-	if d.DamagedEscapeFrames > 0 {
+	if d.HasEscapeDamage() {
+		noun := "frames"
+		if n == 1 {
+			noun = "frame"
+		}
 		fmt.Fprintf(&b, "%d ALAC escape %s damaged upstream", n, noun)
 		if d.InvisibleDamagedFrames > 0 {
 			fmt.Fprintf(&b, " (%d invisible to FFmpeg)", d.InvisibleDamagedFrames)
 		}
 	} else {
+		noun := "packets"
+		if n == 1 {
+			noun = "packet"
+		}
 		fmt.Fprintf(&b, "%d ALAC %s patched", n, noun)
 	}
 	if ts := d.Timestamps(sampleRate, 5); len(ts) > 0 {
@@ -165,6 +176,10 @@ func (d *ALACDamage) Summary(sampleRate int) string {
 		}
 		b.WriteByte(')')
 	}
-	b.WriteString(" — END tags patched for decodability; source tail samples lost (not bit-perfect lossless)")
+	if d.HasEscapeDamage() {
+		b.WriteString(" — END tags patched for decodability; source tail samples lost (not bit-perfect lossless)")
+	} else {
+		b.WriteString(" — missing END tags repaired for decodability (source escape-frame damage unconfirmed)")
+	}
 	return b.String()
 }

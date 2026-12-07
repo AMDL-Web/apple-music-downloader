@@ -91,10 +91,17 @@ func describe(j *Job, e domain.Event) (text string, kind ActivityKind, ok bool) 
 			FrameIndices:           it.FrameIndices,
 			SamplesPerFrame:        it.SamplesPerFrame,
 		}
+		if dmg.HasEscapeDamage() {
+			where := formatALACDamageWhere(dmg, it.Rate)
+			if where != "" {
+				return locales.ActivityTrackALACDamaged(track, dmg.DamagedEscapeFrames, where), ActivityWarn, true
+			}
+			return track + ": " + dmg.Summary(it.Rate), ActivityWarn, true
+		}
 		if dmg.HasDamage() {
 			where := formatALACDamageWhere(dmg, it.Rate)
 			if where != "" {
-				return locales.ActivityTrackALACDamaged(track, dmg.AffectedFrames(), where), ActivityWarn, true
+				return locales.ActivityTrackALACPatched(track, dmg.PatchedPackets, where), ActivityWarn, true
 			}
 			return locales.ActivityTrackALACRepaired(track) + detail(e.Message), ActivityWarn, true
 		}

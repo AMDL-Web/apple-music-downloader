@@ -395,7 +395,8 @@ export function alacDamageView(dmg, sampleRate = 0) {
   if (!dmg || typeof dmg !== 'object') return null;
   const escaped = Number(dmg.damaged_escape_frames) || 0;
   const patched = Number(dmg.patched_packets) || 0;
-  const count = escaped > 0 ? escaped : patched;
+  const confirmedEscape = escaped > 0;
+  const count = confirmedEscape ? escaped : patched;
   if (count <= 0) return null;
   const invisible = Number(dmg.invisible_damaged_frames) || 0;
   const indices = Array.isArray(dmg.frame_indices) ? dmg.frame_indices.filter((n) => Number.isFinite(n) && n > 0) : [];
@@ -419,10 +420,16 @@ export function alacDamageView(dmg, sampleRate = 0) {
     if (count > shown.length) where += `, +${count - shown.length} more`;
   }
 
-  const noun = count === 1 ? 'frame' : 'frames';
-  const badge = `${count} ${noun} damaged`;
-  const invNote = invisible > 0 ? ` (${invisible} invisible to FFmpeg)` : '';
   const loc = where ? ` at ${where}` : '';
-  const detail = `Apple source: ${count} ALAC escape ${noun} damaged${invNote}${loc} — END tags patched for decodability; source tail samples lost (not bit-perfect lossless)`;
-  return { count, badge, detail };
+  if (confirmedEscape) {
+    const noun = count === 1 ? 'frame' : 'frames';
+    const badge = `${count} ${noun} damaged`;
+    const invNote = invisible > 0 ? ` (${invisible} invisible to FFmpeg)` : '';
+    const detail = `Apple source: ${count} ALAC escape ${noun} damaged${invNote}${loc} — END tags patched for decodability; source tail samples lost (not bit-perfect lossless)`;
+    return { count, confirmedEscape: true, badge, detail };
+  }
+  const pNoun = count === 1 ? 'packet' : 'packets';
+  const badge = `${count} ${pNoun} patched`;
+  const detail = `ALAC terminator repaired on ${count} ${pNoun}${loc} — missing END tags patched for decodability (source escape-frame damage unconfirmed)`;
+  return { count, confirmedEscape: false, badge, detail };
 }

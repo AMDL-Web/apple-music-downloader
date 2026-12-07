@@ -157,7 +157,8 @@ func TestMigration11BackfillsALACDamageAndPersistsRoundTrip(t *testing.T) {
 		t.Fatalf("reloaded file ALACDamage = %+v, want %+v", reloadedFile.ALACDamage, rich)
 	}
 
-	// ResetFiles must clear persisted alac_damage so a fresh re-download starts clean.
+	// ResetFiles must preserve persisted alac_damage while the old damaged file
+	// remains on disk (e.g. paused record or before a replacement commits).
 	if _, err := store.ResetFiles(ctx, FileReset{Kind: domain.ResourceAlbum, ID: "alb-11", SongIDs: []string{"song-dmg"}, Now: now.Add(time.Minute)}); err != nil {
 		t.Fatalf("ResetFiles: %v", err)
 	}
@@ -165,7 +166,22 @@ func TestMigration11BackfillsALACDamageAndPersistsRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resetFile.ALACDamage != nil {
-		t.Fatalf("after ResetFiles ALACDamage = %+v, want nil", resetFile.ALACDamage)
+	if !reflect.DeepEqual(resetFile.ALACDamage, rich) {
+		t.Fatalf("after ResetFiles ALACDamage = %+v, want preserved %+v", resetFile.ALACDamage, rich)
+	}
+
+	// MarkFileDone with a clean replacement clears the persisted warning.
+	if err := store.MarkFileDone(ctx, key, FileOutcome{
+		Codec: "alac", QualityLabel: "24-bit/48 kHz", BitDepth: 24, SampleRate: 48000,
+		FileSize: 46000000, ALACDamage: nil, LyricsState: domain.LyricsNone, RunID: "run-alac-11-clean", Now: now.Add(2 * time.Minute),
+	}); err != nil {
+		t.Fatalf("MarkFileDone clean replacement: %v", err)
+	}
+	replacedFile, err := store.GetFile(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replacedFile.ALACDamage != nil {
+		t.Fatalf("after clean MarkFileDone replacement ALACDamage = %+v, want nil", replacedFile.ALACDamage)
 	}
 }

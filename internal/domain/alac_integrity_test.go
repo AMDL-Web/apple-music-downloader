@@ -37,4 +37,18 @@ func TestALACDamageTimestampsAndSummary(t *testing.T) {
 	if ParseALACDamage("") != nil || ParseALACDamage("{bad") != nil || ParseALACDamage(`{"patched_packets":0}`) != nil {
 		t.Fatal("ParseALACDamage should return nil for empty/invalid/zero damage")
 	}
+
+	// Patched-only (legacy migrated or compressed-packet END repair) must not
+	// claim confirmed escape-frame sample loss.
+	patchedOnly := &ALACDamage{PatchedPackets: 2}
+	if !patchedOnly.HasDamage() || patchedOnly.HasEscapeDamage() {
+		t.Fatalf("patchedOnly flags unexpected: hasDamage=%v hasEscape=%v", patchedOnly.HasDamage(), patchedOnly.HasEscapeDamage())
+	}
+	pSummary := patchedOnly.Summary(48000)
+	if !strings.Contains(pSummary, "2 ALAC packets patched") || !strings.Contains(pSummary, "source escape-frame damage unconfirmed") {
+		t.Errorf("patchedOnly Summary = %q, want terminator-repair wording", pSummary)
+	}
+	if strings.Contains(pSummary, "not bit-perfect") || strings.Contains(pSummary, "tail samples lost") {
+		t.Errorf("patchedOnly Summary = %q, must not claim sample loss", pSummary)
+	}
 }

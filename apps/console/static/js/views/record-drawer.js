@@ -187,7 +187,9 @@ function RecordBody({ kind, record, runs, reload, onClose }) {
     }
   };
   const doneTracks = record.tracks_done || 0;
-  const hasALACDamage = tracks.some((t) => Array.isArray(t.files) && t.files.some((f) => Boolean(alacDamageView(f.alac_damage, f.sample_rate))));
+  const alacViews = tracks.flatMap((t) => (Array.isArray(t.files) ? t.files : [])).map((f) => alacDamageView(f.alac_damage, f.sample_rate)).filter(Boolean);
+  const hasConfirmedALACDamage = alacViews.some((v) => v.confirmedEscape);
+  const hasALACPatchedOnly = !hasConfirmedALACDamage && alacViews.length > 0;
   const artistId = kind === 'albums' ? record.artist_id || artistIdFromUrl(record.artist_url) : '';
   return html`<div class="drawer-body">
     <header class="drawer-head" style=${paletteStyle(palette)}>
@@ -204,9 +206,11 @@ function RecordBody({ kind, record, runs, reload, onClose }) {
         <div class="drawer-badges">
           <${RegionTag} region=${region} />
           <${Badge} view=${view} />
-          ${hasALACDamage
+          ${hasConfirmedALACDamage
             ? html`<span class="badge" data-role="warning" title="Apple Music server-side ALAC escape-frame tail damage detected; END tags patched for decodability (not bit-perfect lossless)"><${Icon} name="triangle-alert" size="sm" /><span class="badge-label">ALAC source damaged</span></span>`
-            : null}
+            : hasALACPatchedOnly
+              ? html`<span class="badge" data-role="warning" title="Missing ALAC END terminators were patched for decodability (source escape-frame damage unconfirmed)"><${Icon} name="triangle-alert" size="sm" /><span class="badge-label">ALAC patched</span></span>`
+              : null}
           ${flags.map((f) => html`<span key=${f.key} class="badge record-flag" data-flag=${f.key}><span class="badge-label">${f.label}</span></span>`)}
         </div>
       </div>
