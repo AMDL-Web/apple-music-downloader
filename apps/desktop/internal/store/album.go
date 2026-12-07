@@ -48,6 +48,7 @@ type PageRun struct {
 	Size       int64
 	Took       time.Duration
 	Storefront string
+	ALACDamage map[string]client.RecordFileDamage
 	OK         bool
 }
 
@@ -345,6 +346,9 @@ func (s *Store) WatchRun(want bool) {
 	if m := s.HitRecord(p.Hit); m != nil {
 		key += ":" + strconv.Itoa(m.TracksDone)
 	}
+	if j := s.Detail(); j != nil {
+		key += ":" + j.ID + ":" + string(j.Status)
+	}
 	if p.Run.Key == key {
 		return
 	}
@@ -365,7 +369,7 @@ func (s *Store) WatchRun(want bool) {
 		}
 		s.postIf(ctx, func() {
 			if q := &s.Search.Album; q.Run.Key == key && err == nil {
-				q.Run = PageRun{Key: key, Size: files.Size, Took: took, Storefront: files.Storefront, OK: true}
+				q.Run = PageRun{Key: key, Size: files.Size, Took: took, Storefront: files.Storefront, ALACDamage: files.ALACDamage, OK: true}
 			}
 		})
 	}()

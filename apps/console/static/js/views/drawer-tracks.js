@@ -5,7 +5,7 @@
 import { html } from '../ui/preact.js';
 import { trackLength, bytes, codecMeaning } from '../lib/format.js';
 import { albumCodec, trackView, trackNote, stagePercent } from '../lib/jobview.js';
-import { itemStatusView, isTerminal, isPausedRun } from '../lib/status.js';
+import { itemStatusView, isTerminal, isPausedRun, alacDamageView } from '../lib/status.js';
 import { albumProgress } from '../lib/album-progress.js';
 import { useJobRate } from '../ui/job-rate.js';
 import { StatusText, StageTrack, Icon, Chip } from '../ui/components.js';
@@ -72,9 +72,10 @@ export function TrackList({ items, albumArtist, keepStatus, paused = false }) {
     ${items.map((it) => {
       const v = paused && it.status === 'cancelled' ? { icon: 'pause', role: 'neutral', label: 'Paused' } : itemStatusView(it);
       const t = trackView(it, albumArtist, mode, keepStatus);
+      const dmg = it.status === 'completed' ? alacDamageView(it.alac_damage, it.sample_rate) : null;
       const note = (it.status === 'failed' && it.error) || (paused && it.status === 'cancelled') ? '' : trackNote(it, v.label);
       const pct = it.file_size > 0 ? '' : stagePercent(it);
-      return html`<li key=${it.id} class="track" data-row tabindex="-1" data-status=${it.status} data-detail=${t.status ? '' : undefined}>
+      return html`<li key=${it.id} class="track" data-row tabindex="-1" data-status=${it.status} data-detail=${t.status ? '' : undefined} data-warn=${dmg ? '' : undefined}>
         <span class="track-index num">${it.index}</span>
         <span class="track-main">
           <span class="track-title" dir="auto" title=${it.title}>${it.title || html`<span class="muted">Untitled</span>`}</span>
@@ -92,6 +93,7 @@ export function TrackList({ items, albumArtist, keepStatus, paused = false }) {
               </span>`
           : null}
         ${it.status === 'failed' && it.error ? html`<p class="track-error">${it.error}</p>` : null}
+        ${dmg ? html`<p class="track-warn"><${Icon} name="triangle-alert" size="sm" /><span>${dmg.detail}</span></p>` : null}
       </li>`;
     })}
   </ol>`;

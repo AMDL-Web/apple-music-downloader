@@ -304,10 +304,15 @@ func (a *App) pageHead(c *ui.Context, k *Tokens, l heroLayout, p *store.AlbumPag
 	} else if hints = qualityHints(f.traits); len(hints) > 0 {
 		h.quality, h.hi, hints = localizeQualityHint(hints[0]), hints[0] == "Hi-Res Lossless", hints[1:]
 	}
-	if len(hints) > 0 || f.explicit {
+	alacBadge := albumALACWarningBadge(p, j)
+	if len(hints) > 0 || f.explicit || alacBadge != "" {
 		h.tags = func() {
 			for _, q := range hints {
 				el := tag(c.Key("tag:"+q), k, localizeQualityHint(q), q == "Hi-Res Lossless", hc.meta)
+				a.restFadeTransition(el)
+			}
+			if alacBadge != "" {
+				el := warnTag(c.Key("alac-damage"), k, alacBadge)
 				a.restFadeTransition(el)
 			}
 			if f.explicit {
@@ -465,14 +470,71 @@ func jobTracks(j *store.Job) (done, total int) {
 	return al.OnDisk, al.Total
 }
 
-// pageNeedsRun reports a page whose record is whole while no run of it is
-// in the store, which has the record's size and time to read (WatchRun).
-func (a *App) pageNeedsRun(p *store.AlbumPage, j *store.Job) bool {
-	if j != nil || p.ID == "" || p.Status != store.SearchReady {
+// trackALACDamage returns the effective ALAC damage warning and sample rate for
+// a track on an album page, preferring a completed item's own damage report and
+// otherwise keeping persisted record file damage (from SQLite files across all
+// slots, refreshed by WatchRun whenever the selected run finishes). This ensures
+// "Lyrics again", clean "Add quality" extra-slot runs, and "Download the rest"
+// follow-up runs never hide an existing damaged copy still on disk.
+func trackALACDamage(p *store.AlbumPage, songID string, it *domain.JobItem) (*domain.ALACDamage, int) {
+	if it != nil && it.Status == domain.ItemCompleted && it.ALACDamage.HasDamage() {
+		return it.ALACDamage, it.SampleRate
+	}
+	if p != nil && songID != "" {
+		if rf, ok := p.Run.ALACDamage[songID]; ok && rf.Damage.HasDamage() {
+			return rf.Damage, rf.SampleRate
+		}
+	}
+	return nil, 0
+}
+
+// albumALACWarningBadge returns the header warning tag text for an album page,
+// merging completed items from the selected run with persisted file metadata
+// across all slots on disk. Confirmed escape-frame damage takes precedence over
+// patched-only repairs.
+func albumALACWarningBadge(p *store.AlbumPage, j *store.Job) string {
+	var confirmedEscape, patchedOnly bool
+	record := func(dmg *domain.ALACDamage) {
+		if dmg.HasEscapeDamage() {
+			confirmedEscape = true
+		} else if dmg.HasDamage() {
+			patchedOnly = true
+		}
+	}
+	if j != nil {
+		for i := range j.Items {
+			it := &j.Items[i]
+			if it.Status == domain.ItemCompleted {
+				record(it.ALACDamage)
+			}
+		}
+	}
+	if p != nil && !confirmedEscape {
+		for _, rf := range p.Run.ALACDamage {
+			record(rf.Damage)
+			if confirmedEscape {
+				break
+			}
+		}
+	}
+	if confirmedEscape {
+		return locales.AlbumBadgeALACDamaged()
+	}
+	if patchedOnly {
+		return locales.AlbumBadgeALACPatched()
+	}
+	return ""
+}
+
+// pageNeedsRun reports a page whose record has saved tracks, so WatchRun loads
+// its persisted file sizes, storefront, and any persisted ALAC damage warnings
+// (including earlier tracks outside a follow-up "Download the rest" run).
+func (a *App) pageNeedsRun(p *store.AlbumPage, _ *store.Job) bool {
+	if p.ID == "" || p.Status != store.SearchReady {
 		return false
 	}
 	mark, _ := a.Store.HitMark(a.albumPageHit(p))
-	return mark == store.MarkDone
+	return mark == store.MarkDone || mark == store.MarkPartial
 }
 
 // pageRegion is the region the page's record was read in, by name: a run's

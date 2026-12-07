@@ -1088,6 +1088,48 @@
   "trackStateSaving": "Saving",
   "trackStateWorking": "Working",
   "trackStateSaved": "Saved",
+  "trackStateALACDamaged": "Source damaged",
+  "trackStateALACPatched": "ALAC patched",
+  "albumBadgeALACDamaged": "ALAC source damage",
+  "albumBadgeALACPatched": "ALAC patched",
+  "trackALACDamageNote": "Apple source: {count, plural, one {# escape frame} other {# escape frames}} damaged ({where}) · patched for decodability, not lossless",
+  "@trackALACDamageNote": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "where": {
+        "type": "String"
+      }
+    }
+  },
+  "trackALACDamageNotePlain": "Apple source: {count, plural, one {# escape frame} other {# escape frames}} damaged · patched for decodability, not lossless",
+  "@trackALACDamageNotePlain": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "trackALACPatchedNote": "ALAC terminator repaired on {count, plural, one {# packet} other {# packets}} ({where}) · source escape-frame damage unconfirmed",
+  "@trackALACPatchedNote": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "where": {
+        "type": "String"
+      }
+    }
+  },
+  "trackALACPatchedNotePlain": "ALAC terminator repaired on {count, plural, one {# packet} other {# packets}} · source escape-frame damage unconfirmed",
+  "@trackALACPatchedNotePlain": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "trackStateNotOffered": "Not offered",
   "trackStateFailed": "Failed",
   "trackStateCancelled": "Cancelled",
@@ -1542,7 +1584,7 @@
   "fieldProgressIntervalLabel": "Progress updates every",
   "fieldProgressIntervalHelp": "0: one update per percent.",
   "fieldCheckIntegrityLabel": "Check file integrity",
-  "fieldCheckIntegrityHelp": "Verifies container and codec packets in pure Go and repairs known ALAC issues.",
+  "fieldCheckIntegrityHelp": "Verifies container and codec packets in pure Go, patches Apple's damaged ALAC escape-frame tails for decodability, and warns when source tail samples were lost.",
   "fieldMediaCDNIPLabel": "Apple media CDN IP",
   "fieldMediaCDNIPHelp": "Pin Apple media CDN edge IP. Blank uses DNS.",
   "fieldCatalogProxyLabel": "Catalog proxy",
@@ -2478,10 +2520,38 @@
       }
     }
   },
-  "activityTrackALACRepaired": "{track} repaired after the integrity check",
+  "activityTrackALACRepaired": "{track}: repaired ALAC packet terminators for decodability (source escape-frame damage unconfirmed)",
   "@activityTrackALACRepaired": {
     "placeholders": {
       "track": {
+        "type": "String"
+      }
+    }
+  },
+  "activityTrackALACDamaged": "{track}: {count, plural, one {# Apple source ALAC escape frame} other {# Apple source ALAC escape frames}} damaged ({where}) — patched for decodability (not lossless)",
+  "@activityTrackALACDamaged": {
+    "placeholders": {
+      "track": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      },
+      "where": {
+        "type": "String"
+      }
+    }
+  },
+  "activityTrackALACPatched": "{track}: repaired ALAC terminators on {count, plural, one {# packet} other {# packets}} ({where}) — source escape-frame damage unconfirmed",
+  "@activityTrackALACPatched": {
+    "placeholders": {
+      "track": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      },
+      "where": {
         "type": "String"
       }
     }

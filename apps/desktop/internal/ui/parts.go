@@ -114,6 +114,18 @@ func tag(c *ui.Context, k *Tokens, s string, hi bool, fg ui.Color) ui.Element {
 	return el
 }
 
+// warnTag is a compact amber warning pill matching tag's height for source
+// integrity notices such as Apple Music ALAC escape-frame damage.
+func warnTag(c *ui.Context, k *Tokens, s string) ui.Element {
+	el := ui.Row(c).Height(18).PaddingX(6).Gap(4).Radius(radiusInner).AlignItems(ui.Center).Shrink(0).
+		Background(k.Warn.Alpha(0.18)).Border(1, k.Warn.Alpha(0.55))
+	el.Children(func() {
+		ui.Icon(c, icWarn).FontSize(10).TextColor(k.Warn)
+		tagText(c, s, k.Warn)
+	})
+	return el
+}
+
 // tagBox is a tag's box, outlined in fg (Muted for none), gilt as gold
 // says, from 0 to 1, as the album page's flight turns one tag into
 // another; ink is the color its text takes.

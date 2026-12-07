@@ -9,7 +9,7 @@ import (
 func TestRepairALACTerminatorsPatchesMissingEndTag(t *testing.T) {
 	t.Parallel()
 	bodyEndBit := 31
-	packet := minimalUncompressedALACPacket(false)
+	packet := minimalUncompressedALACPacket(false, true)
 	input := minimalALACMP4(packet)
 
 	repaired, patched, err := repairALACTerminators(input)
@@ -50,9 +50,9 @@ func mdatPayload(t *testing.T, data []byte) []byte {
 	return nil
 }
 
-func TestRepairALACTerminatorsLeavesExistingEndTagAlone(t *testing.T) {
+func TestRepairALACTerminatorsLeavesCleanEscapePacketAlone(t *testing.T) {
 	t.Parallel()
-	packet := minimalUncompressedALACPacket(true)
+	packet := minimalUncompressedALACPacket(true, false)
 	input := minimalALACMP4(packet)
 
 	repaired, patched, err := repairALACTerminators(input)
@@ -63,13 +63,30 @@ func TestRepairALACTerminatorsLeavesExistingEndTagAlone(t *testing.T) {
 		t.Fatalf("patched packets = %d, want 0", patched)
 	}
 	if !bytes.Equal(repaired, input) {
-		t.Fatal("repairALACTerminators changed packet that already has TYPE_END")
+		t.Fatal("repairALACTerminators changed clean escape packet")
+	}
+}
+
+func TestRepairALACCatchesInvisibleDamagedEscapePacket(t *testing.T) {
+	t.Parallel()
+	packet := minimalUncompressedALACPacket(true, true) // TYPE_END=111 but dirty 6-bit pad 0x2a
+	input := minimalALACMP4(packet)
+
+	repaired, dmg, err := repairALAC(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dmg == nil || dmg.PatchedPackets != 1 || dmg.DamagedEscapeFrames != 1 || dmg.InvisibleDamagedFrames != 1 {
+		t.Fatalf("repairALAC damage = %+v, want patched=1 damaged=1 invisible=1", dmg)
+	}
+	if bytes.Equal(repaired, input) {
+		t.Fatal("repairALAC did not normalize dirty padding on invisible damaged escape packet")
 	}
 }
 
 func TestRepairALACTerminatorsSkipsNonALAC(t *testing.T) {
 	t.Parallel()
-	packet := minimalUncompressedALACPacket(false)
+	packet := minimalUncompressedALACPacket(false, true)
 	input := minimalAudioMP4("mp4a", packet)
 
 	repaired, patched, err := repairALACTerminators(input)
@@ -84,7 +101,7 @@ func TestRepairALACTerminatorsSkipsNonALAC(t *testing.T) {
 	}
 }
 
-func minimalUncompressedALACPacket(withEndTag bool) []byte {
+func minimalUncompressedALACPacket(withEndTag, dirtyPad bool) []byte {
 	b := newTestBitWriter()
 	b.write(0, 3)    // mono element
 	b.write(0, 4)    // unused
@@ -98,7 +115,11 @@ func minimalUncompressedALACPacket(withEndTag bool) []byte {
 	} else {
 		b.write(0, 3)
 	}
-	b.write(0x2a, 6) // dirty tail/padding; repair should zero this after TYPE_END
+	if dirtyPad {
+		b.write(0x2a, 6) // dirty tail/padding; repair should zero this after TYPE_END
+	} else {
+		b.write(0, 6) // canonical zero padding
+	}
 	return b.bytes()
 }
 

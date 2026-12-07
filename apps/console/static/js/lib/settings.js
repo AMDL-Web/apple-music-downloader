@@ -310,7 +310,7 @@ export const FIELDS = [
     section: 'jobs',
     type: 'switch',
     label: 'Check file integrity',
-    help: 'Verifies container and codec packets in pure Go and repairs known ALAC issues.',
+    help: "Verifies container and codec packets in pure Go, patches Apple's damaged ALAC escape-frame tails for decodability, and warns when source tail samples were lost.",
     defaultValue: true,
   },
   {
