@@ -759,7 +759,7 @@ func (a *App) artistFlyOverlay(_ ui.Element) {
 						if o.W <= 0 {
 							o = over.LayoutBounds()
 						}
-						return style.Px(f.dst.X - o.X)
+						return style.Offset(f.dst.X - o.X)
 					}),
 					style.Top(func() style.Length {
 						_ = a.sig.fly.Get()
@@ -767,7 +767,7 @@ func (a *App) artistFlyOverlay(_ ui.Element) {
 						if o.W <= 0 {
 							o = over.LayoutBounds()
 						}
-						return style.Px(f.dst.Y - o.Y)
+						return style.Offset(f.dst.Y - o.Y)
 					}),
 				)
 			})
@@ -788,7 +788,7 @@ func (a *App) artistFlyOverlay(_ ui.Element) {
 						if o.W <= 0 {
 							o = guard.LayoutBounds()
 						}
-						return style.Px(f.src.X - o.X)
+						return style.Offset(f.src.X - o.X)
 					}),
 					style.Top(func() style.Length {
 						_ = a.sig.fly.Get()
@@ -796,7 +796,7 @@ func (a *App) artistFlyOverlay(_ ui.Element) {
 						if o.W <= 0 {
 							o = guard.LayoutBounds()
 						}
-						return style.Px(f.src.Y - o.Y)
+						return style.Offset(f.src.Y - o.Y)
 					}),
 					style.Width(func() style.Length {
 						_ = a.sig.fly.Get()

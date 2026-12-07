@@ -780,7 +780,7 @@ func (a *App) groupPills(k *Tokens, q *store.Search) {
 	pillX := ui.NewAnimated(0, segmentSlide)
 	pillW := ui.NewAnimated(0, segmentSlide)
 	var pillY, pillH float32
-	pillReady := false
+	pillReady := ui.NewSignal(false)
 
 	track.Children(func() {
 		for i, name := range names {
@@ -790,7 +790,7 @@ func (a *App) groupPills(k *Tokens, q *store.Search) {
 				style.Align(style.Center), style.Cursor(style.CursorPointer),
 				style.Dynamic(func() style.Attr {
 					if sel.Get() == idx {
-						if !pillReady {
+						if !pillReady.Get() {
 							return style.Background(k.Pill)
 						}
 						return style.Attr{}
@@ -845,8 +845,8 @@ func (a *App) groupPills(k *Tokens, q *store.Search) {
 		if v[1] <= 0 {
 			return
 		}
-		if !pillReady {
-			pillReady = true
+		if !pillReady.Peek() {
+			pillReady.Set(true)
 			pillX.Jump(v[0])
 			pillW.Jump(v[1])
 		} else {
@@ -878,7 +878,7 @@ func (a *App) groupPills(k *Tokens, q *store.Search) {
 	})
 
 	track.Draw(func(p *ui.Painter, r ui.Rect) {
-		if !pillReady {
+		if !pillReady.Peek() {
 			idx := sel.Peek()
 			if idx >= 0 && idx < len(segs) {
 				at := track.LayoutBounds()

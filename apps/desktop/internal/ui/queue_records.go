@@ -20,18 +20,22 @@ import (
 
 // queueRow is one row of the queue below Up next: a record, shown as its
 // run while one is under way, or a station's run.
-func (a *App) queueRow(k *Tokens, r store.QueueRow, compact func() bool) {
-	if r.Record == nil {
-		a.jobRow(k, r.Run.ID, r.Run, compact, nil)
+func (a *App) queueRow(k *Tokens, item queueListItem, compact func() bool) {
+	if !item.hasRecord {
+		initial := ui.Untrack(func() *store.Job { return a.Store.Job(item.jobID) })
+		a.jobRow(k, item.jobID, initial, compact, nil)
 		return
 	}
-	ref := r.Record.Ref
-	initial := r.Record
+	ref := item.ref
+	initial := ui.Untrack(func() *store.Record { return a.Store.Queue.Find(ref) })
 	ui.DynamicOn(func() string {
 		_ = a.sig.rev.Get()
 		rec := a.Store.Queue.Find(ref)
 		if rec == nil {
 			rec = initial
+		}
+		if rec == nil {
+			return ""
 		}
 		if live := a.Store.LiveRun(rec); live != nil {
 			return "job:" + live.ID
@@ -42,7 +46,17 @@ func (a *App) queueRow(k *Tokens, r store.QueueRow, compact func() bool) {
 			a.jobRow(k, id, a.Store.Job(id), compact, nil)
 			return
 		}
-		a.recordRow(k, ref, initial, compact)
+		if mode == "rec" {
+			cur := ui.Untrack(func() *store.Record {
+				if r := a.Store.Queue.Find(ref); r != nil {
+					return r
+				}
+				return initial
+			})
+			if cur != nil {
+				a.recordRow(k, ref, cur, compact)
+			}
+		}
 	})
 }
 

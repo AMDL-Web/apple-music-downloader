@@ -285,7 +285,7 @@ func (a *App) tuneSlider(k *Tokens, name string, v *float32, lo, hi, step float3
 			)
 			ui.Box().Style(
 				style.Position(style.Absolute),
-				style.Left(func() style.Length { return style.Px(frac()*w - 7) }),
+				style.Left(func() style.Length { return style.Offset(frac()*w - 7) }),
 				style.Top(3), style.Width(14), style.Height(14),
 				style.Radius(7), style.Background(k.Fg),
 			)

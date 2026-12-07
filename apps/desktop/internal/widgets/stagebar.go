@@ -77,9 +77,16 @@ func ShowStageBar(key any, read func() StageBar) ui.Element {
 			return style.Px(h)
 		}),
 	)
-	ui.Watch(read, func(b, _ StageBar) {
-		for i, v := range b.Stages {
-			d.anims[i].Set(float32(v))
+	ui.Watch(func() [progress.StageCount]float32 {
+		stages := read().Stages
+		var out [progress.StageCount]float32
+		for i, v := range stages {
+			out[i] = float32(v)
+		}
+		return out
+	}, func(v, _ [progress.StageCount]float32) {
+		for i, target := range v {
+			d.anims[i].Set(target)
 		}
 	})
 	ui.Effect(func() {

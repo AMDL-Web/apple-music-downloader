@@ -311,6 +311,7 @@ type flight struct {
 	animSpring  ui.Animation
 	animStarted bool
 	coverEl     ui.Element
+	surfEl      ui.Element
 	sources     []*flightSourceReg
 	cards       []*flightCardReg
 	badges      []*flightBadgeReg
@@ -745,7 +746,8 @@ func (a *App) evaluateFlightParts() {
 			if !f.growing() {
 				f.cover = dst
 			} else {
-				f.cover = ui.Rect{X: dst.X - f.ridePrev.X, Y: dst.Y - f.ridePrev.Y, W: dst.W, H: dst.H}
+				ridePrev := f.laidRide()
+				f.cover = ui.Rect{X: dst.X - ridePrev.X, Y: dst.Y - ridePrev.Y, W: dst.W, H: dst.H}
 			}
 		}
 	}

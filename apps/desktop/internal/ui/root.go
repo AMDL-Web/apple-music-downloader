@@ -314,24 +314,34 @@ func (a *App) titleBar(k *Tokens, sidebar, page func() bool) {
 			}
 			return a.sig.screen.Get() == ScreenAlbum || a.fly.moving
 		}, func() {
-			ui.Dynamic(func() {
+			type backKey struct {
+				in   bool
+				text string
+			}
+			ui.DynamicOn(func() backKey {
 				_ = a.sig.rev.Get()
-				_ = a.sig.fly.Get()
 				in := a.sig.screen.Get() == ScreenAlbum
 				if in {
 					a.fly.back = a.backLabel()
 				}
-				b := button(k, buttonGhost, a.fly.back, icBack)
+				return backKey{in: in, text: a.fly.back}
+			}, func(bk backKey) {
+				b := button(k, buttonGhost, bk.text, icBack)
 				a.flyFade(b)
 				b.OnClick(func() {
 					if a.Screen == ScreenAlbum {
 						a.Back()
 					}
 				})
-				ui.Spacer()
-				acts := ui.Row().Style(s.Gap(8), s.Align(s.Center))
-				a.flyFadeClear(acts)
-				acts.Children(func() { a.titleActions(k, in) })
+			})
+			ui.Spacer()
+			acts := ui.Row().Style(s.Gap(8), s.Align(s.Center))
+			a.flyFadeClear(acts)
+			acts.Children(func() {
+				ui.Dynamic(func() {
+					_ = a.sig.rev.Get()
+					a.titleActions(k, a.sig.screen.Get() == ScreenAlbum)
+				})
 			})
 		})
 	})

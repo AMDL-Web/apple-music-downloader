@@ -1,0 +1,536 @@
+package ui
+
+import (
+	"image"
+	"math"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"amdl/apps/desktop/internal/store"
+	"amdl/internal/client"
+	"amdl/internal/domain"
+)
+
+// findRedBoundingBox returns the bounding box of pixels with strong red chroma
+// inside [x0, x1) x [y0, y1), used to measure the rendered position and size
+// of a cover placeholder during flight transitions.
+func findRedBoundingBox(img *image.RGBA, x0, x1, y0, y1 int) (ui.Rect, bool) {
+	b := img.Bounds()
+	x0 = max(x0, b.Min.X)
+	x1 = min(x1, b.Max.X)
+	y0 = max(y0, b.Min.Y)
+	y1 = min(y1, b.Max.Y)
+	minX, minY := x1, y1
+	maxX, maxY := -1, -1
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			c := img.RGBAAt(x, y)
+			if c.R > 180 && int(c.R)-int(c.G) > 90 && int(c.R)-int(c.B) > 90 {
+				if x < minX {
+					minX = x
+				}
+				if x > maxX {
+					maxX = x
+				}
+				if y < minY {
+					minY = y
+				}
+				if y > maxY {
+					maxY = y
+				}
+			}
+		}
+	}
+	if maxX < minX || maxY < minY {
+		return ui.Rect{}, false
+	}
+	return ui.Rect{
+		X: float32(minX),
+		Y: float32(minY),
+		W: float32(maxX - minX + 1),
+		H: float32(maxY - minY + 1),
+	}, true
+}
+
+func countRedPixels(img *image.RGBA, x0, x1, y0, y1 int) int {
+	b := img.Bounds()
+	x0 = max(x0, b.Min.X)
+	x1 = min(x1, b.Max.X)
+	y0 = max(y0, b.Min.Y)
+	y1 = min(y1, b.Max.Y)
+	n := 0
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			c := img.RGBAAt(x, y)
+			if c.R > 180 && int(c.R)-int(c.G) > 90 && int(c.R)-int(c.B) > 90 {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+func countRegionDiff(aImg, bImg *image.RGBA, x0, x1, y0, y1 int) int {
+	b := aImg.Bounds()
+	x0 = max(x0, b.Min.X)
+	x1 = min(x1, b.Max.X)
+	y0 = max(y0, b.Min.Y)
+	y1 = min(y1, b.Max.Y)
+	n := 0
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			if aImg.RGBAAt(x, y) != bImg.RGBAAt(x, y) {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// TestAlbumGrowCoverFlightAlignsWithSourceAndDestination verifies that opening
+// and closing an album from an artist page flies the cover along the exact
+// lerp(src, dst, q) trajectory (including negative slot offsets) rather than
+// clamping to the slot's origin and clipping against the growing card.
+func TestAlbumGrowCoverFlightAlignsWithSourceAndDestination(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "light"
+	a.PageMotion = true
+	a.FlatBackdrop = true
+
+	artistHit := client.SearchHit{Type: "artist", ID: "art-1", Name: "MyGO!!!!!"}
+	alb1 := client.SearchHit{
+		Type: "album", ID: "alb-1", Name: "致並跡", ArtistName: "MyGO!!!!!",
+		URL: "https://music.apple.com/jp/album/alb-1/alb-1", ArtworkBgColor: "e03030",
+	}
+	alb2 := client.SearchHit{
+		Type: "album", ID: "alb-2", Name: "跡暖空", ArtistName: "MyGO!!!!!",
+		URL: "https://music.apple.com/jp/album/alb-2/alb-2", ArtworkBgColor: "3060d0",
+	}
+	a.Screen = ScreenHome
+	a.Store.Search.Term = "mygo"
+	a.Store.Search.Status = store.SearchReady
+	a.Store.Search.Result = &client.SearchResult{
+		Artists: &client.HitGroup{Items: []client.SearchHit{artistHit}},
+	}
+	a.openArtist(artistHit, ui.Rect{}, 0)
+	a.Store.Search.Artist = store.ArtistPages{
+		ID:     "art-1",
+		Artist: artistHit,
+		Status: store.SearchReady,
+		Albums: client.HitGroup{Items: []client.SearchHit{alb1, alb2}},
+	}
+	a.Sync()
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	tt.SetScale(1)
+	tt.SetDark(false)
+	for range 20 {
+		tt.Advance(50 * time.Millisecond)
+		if !a.artistFly.moving && a.artistFly.q == 1 {
+			break
+		}
+	}
+
+	var srcRect ui.Rect
+	for _, reg := range a.fly.sources {
+		if reg.part == partCover && reg.from == "hit:"+a.hitKey(alb1) && reg.el.Valid() {
+			srcRect = reg.el.Bounds()
+			break
+		}
+	}
+	if srcRect.W <= 0 {
+		t.Fatalf("could not find mounted source cover for %q", alb1.Name)
+	}
+
+	// Open the album from the artist page.
+	a.openingFrom("hit:" + a.hitKey(alb1))
+	a.OpenAlbum(alb1)
+	a.Store.Search.Album.Status = store.SearchReady
+	a.Store.Search.Album.Album = client.Album{
+		ID: "alb-1", Title: "致並跡", ArtistName: "MyGO!!!!!", ArtworkBgColor: "e03030",
+		Tracks: []client.AlbumTrack{{ID: "t1", TrackNumber: 1, Name: "Track 1", DurationMS: 200000}},
+	}
+	a.Sync()
+
+	// Advance past initial invisible layout frames into open mid-flight.
+	tt.Frame()
+	tt.Frame()
+	checkedOpenMid := false
+	for range 8 {
+		tt.Advance(16 * time.Millisecond)
+		f := &a.fly
+		if f.moving && f.ready && f.q >= 0.15 && f.q <= 0.65 {
+			got, ok := findRedBoundingBox(tt.Image(), 232, 1280, 0, 800)
+			if !ok {
+				t.Fatalf("open mid-flight (q=%.3f): cover not visible", f.q)
+			}
+			wantX := lerp(srcRect.X, f.cover.X, f.q)
+			wantY := lerp(srcRect.Y, f.cover.Y, f.q)
+			wantW := lerp(srcRect.W, f.cover.W, f.q)
+			if math.Abs(float64(got.X-wantX)) > 3 || math.Abs(float64(got.Y-wantY)) > 3 || math.Abs(float64(got.W-wantW)) > 3 {
+				t.Fatalf("open mid-flight (q=%.3f): cover rect=%+v, want approx (X:%.1f Y:%.1f W:%.1f)", f.q, got, wantX, wantY, wantW)
+			}
+			checkedOpenMid = true
+			break
+		}
+	}
+	if !checkedOpenMid {
+		t.Fatalf("never observed open mid-flight sample (q=%.3f moving=%v ready=%v)", a.fly.q, a.fly.moving, a.fly.ready)
+	}
+
+	// Settle at rest and confirm exact destination landing.
+	for range 20 {
+		tt.Advance(50 * time.Millisecond)
+		if !a.fly.moving {
+			break
+		}
+	}
+	if a.fly.moving || a.fly.q != 1 {
+		t.Fatalf("open flight did not settle: moving=%v q=%.3f", a.fly.moving, a.fly.q)
+	}
+	dstSlot := a.fly.coverEl.LayoutBounds()
+	settledGot, ok := findRedBoundingBox(tt.Image(), 232, 1280, 0, 800)
+	if !ok {
+		t.Fatal("settled cover not visible")
+	}
+	if math.Abs(float64(settledGot.X-dstSlot.X)) > 2 || math.Abs(float64(settledGot.Y-dstSlot.Y)) > 2 || math.Abs(float64(settledGot.W-dstSlot.W)) > 2 {
+		t.Fatalf("settled cover=%+v does not match destination slot=%+v", settledGot, dstSlot)
+	}
+
+	// Press Back and verify close mid-flight keeps the cover aligned to the
+	// shrinking surface instead of drifting down/clipped.
+	a.Back()
+	checkedCloseMid := false
+	for range 12 {
+		tt.Advance(16 * time.Millisecond)
+		f := &a.fly
+		if f.moving && f.q >= 0.05 && f.q <= 0.35 {
+			got, ok := findRedBoundingBox(tt.Image(), 232, 1280, 0, 800)
+			if !ok {
+				t.Fatalf("close mid-flight (q=%.3f): cover not visible", f.q)
+			}
+			wantX := lerp(srcRect.X, dstSlot.X, f.q)
+			wantY := lerp(srcRect.Y, dstSlot.Y, f.q)
+			wantW := lerp(srcRect.W, dstSlot.W, f.q)
+			if math.Abs(float64(got.X-wantX)) > 3 || math.Abs(float64(got.Y-wantY)) > 3 || math.Abs(float64(got.W-wantW)) > 3 {
+				t.Fatalf("close mid-flight (q=%.3f): cover rect=%+v, want approx (X:%.1f Y:%.1f W:%.1f)", f.q, got, wantX, wantY, wantW)
+			}
+			checkedCloseMid = true
+			break
+		}
+	}
+	if !checkedCloseMid {
+		t.Fatalf("never observed close mid-flight sample (q=%.3f moving=%v)", a.fly.q, a.fly.moving)
+	}
+}
+
+// TestSidebarNowGrowSurfaceUsesNegativeLeft verifies that growing an album
+// page from the sidebar's "now" card positions the surface at a negative Left
+// offset inside main (over the sidebar) rather than clamping to 0.
+func TestSidebarNowGrowSurfaceUsesNegativeLeft(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "light"
+	a.PageMotion = true
+	a.FlatBackdrop = true
+	a.Screen = ScreenHome
+
+	j := domain.Job{
+		ID: "j-now", Type: "album", Status: domain.JobRunning,
+		Input:        "https://music.apple.com/jp/album/now/101",
+		ResourceKind: domain.ResourceAlbum, ResourceID: "101",
+		Title: "Now Album", ArtistName: "Band", Storefront: "jp",
+		ArtworkBgColor: "e03030",
+	}
+	a.Store.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{j}})
+	a.Sync()
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	tt.SetScale(1)
+	tt.SetDark(false)
+	for range 15 {
+		tt.Advance(40 * time.Millisecond)
+	}
+
+	a.openingFrom("now:" + j.ID)
+	a.OpenJob(j.ID)
+	a.Sync()
+
+	tt.Frame()
+	tt.Frame()
+	tt.Advance(16 * time.Millisecond)
+	if !a.fly.surfEl.Valid() {
+		t.Fatal("expected grow surface element to be mounted")
+	}
+	sb := a.fly.surfEl.LayoutBounds()
+	if sb.X >= a.fly.main.X {
+		t.Fatalf("expected sidebar grow surface to extend left of main (X < %.1f), got surf=%+v main=%+v", a.fly.main.X, sb, a.fly.main)
+	}
+}
+
+// TestArtistAvatarFlightHidesSourceTile verifies that opening and closing an
+// artist view hides the underlying search-result artist avatar so no blurred
+// duplicate layer remains behind the flying circular avatar.
+func TestArtistAvatarFlightHidesSourceTile(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "light"
+	a.PageMotion = true
+	a.FlatBackdrop = true
+
+	artistHit := client.SearchHit{
+		Type: "artist", ID: "art-1", Name: "MyGO!!!!!", Genre: "Anime",
+		ArtworkBgColor: "e03030",
+	}
+	a.Screen = ScreenHome
+	a.Store.SetOmniText("mygo")
+	a.Store.WantSearch("mygo")
+	a.Store.Search.Focus = "artists"
+	a.Store.Search.Status = store.SearchReady
+	a.Store.Search.Result = &client.SearchResult{
+		Artists: &client.HitGroup{Items: []client.SearchHit{artistHit}},
+	}
+	a.Sync()
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	tt.SetScale(1)
+	tt.SetDark(false)
+	tt.Frame()
+	tt.Frame()
+
+	if len(a.artistFly.sources) == 0 {
+		t.Fatal("expected artist search tile to register as artistFly source")
+	}
+	for _, reg := range a.fly.sources {
+		if reg.from == a.hitFrom(artistHit) {
+			t.Fatalf("artist tile %q must not register as album flySource (would overwrite artistFlySource style.Invisible)", reg.from)
+		}
+	}
+	srcBox := a.artistFly.sources[0].el.Bounds()
+	if srcBox.W <= 0 {
+		t.Fatalf("invalid artist source box: %+v", srcBox)
+	}
+
+	// Open artist view with motion.
+	a.openArtist(artistHit, srcBox, int(2*srcBox.W))
+	a.Store.Search.Artist.Status = store.SearchReady
+	a.Sync()
+
+	// Advance into mid-flight where the results layer is still visible
+	// (resultsOpacity > 0.15) while the flying avatar has shrunk and moved up
+	// toward f.dst, exposing the lower part of the original source circle.
+	tt.Frame()
+	tt.Frame()
+	checkedOpen := false
+	for range 12 {
+		tt.Advance(16 * time.Millisecond)
+		f := &a.artistFly
+		if f.active() && f.q >= 0.20 && f.resultsOpacity() > 0.15 {
+			curY := lerp(f.src.Y, f.dst.Y, f.q)
+			curH := lerp(f.src.H, f.dst.H, f.q)
+			// Sample the bottom-center band inside the original source circle
+			// below the flying avatar's bottom edge (including blur halo margin).
+			sampleX0 := int(srcBox.X + srcBox.W*0.35)
+			sampleX1 := int(srcBox.X + srcBox.W*0.65)
+			sampleY0 := int(curY + curH + 6)
+			sampleY1 := int(srcBox.Y + srcBox.H - 6)
+			if sampleX1 > sampleX0+4 && sampleY1 > sampleY0+4 {
+				if red := countRedPixels(tt.Image(), sampleX0, sampleX1, sampleY0, sampleY1); red > 0 {
+					t.Fatalf("artist open mid-flight (q=%.3f, resultsOp=%.2f): found %d red pixels from unhidden source avatar in [%d,%d)x[%d,%d)",
+						f.q, f.resultsOpacity(), red, sampleX0, sampleX1, sampleY0, sampleY1)
+				}
+				checkedOpen = true
+				break
+			}
+		}
+	}
+	if !checkedOpen {
+		t.Fatalf("did not reach separated mid-flight sample (q=%.3f active=%v src=%+v dst=%+v)",
+			a.artistFly.q, a.artistFly.active(), a.artistFly.src, a.artistFly.dst)
+	}
+
+	// Settle open, then close back to search results and confirm no ghost
+	// duplicate avatar appears during reverse flight either.
+	for range 20 {
+		tt.Advance(50 * time.Millisecond)
+		if !a.artistFly.moving {
+			break
+		}
+	}
+	a.closeArtist(false)
+	tt.Frame()
+	tt.Frame()
+	checkedClose := false
+	for range 16 {
+		tt.Advance(16 * time.Millisecond)
+		f := &a.artistFly
+		if f.active() && f.q >= 0.20 && f.q <= 0.7 && f.resultsOpacity() > 0.15 {
+			curY := lerp(f.src.Y, f.dst.Y, f.q)
+			curH := lerp(f.src.H, f.dst.H, f.q)
+			sampleX0 := int(srcBox.X + srcBox.W*0.35)
+			sampleX1 := int(srcBox.X + srcBox.W*0.65)
+			sampleY0 := int(curY + curH + 6)
+			sampleY1 := int(srcBox.Y + srcBox.H - 6)
+			if sampleX1 > sampleX0+4 && sampleY1 > sampleY0+4 {
+				if red := countRedPixels(tt.Image(), sampleX0, sampleX1, sampleY0, sampleY1); red > 0 {
+					t.Fatalf("artist close mid-flight (q=%.3f, resultsOp=%.2f): found %d red pixels from unhidden source avatar in [%d,%d)x[%d,%d)",
+						f.q, f.resultsOpacity(), red, sampleX0, sampleX1, sampleY0, sampleY1)
+				}
+				checkedClose = true
+				break
+			}
+		}
+	}
+	if !checkedClose {
+		t.Fatalf("did not reach separated close mid-flight sample (q=%.3f active=%v)", a.artistFly.q, a.artistFly.active())
+	}
+}
+
+// TestDetailProgressBarsEaseSmoothlyOnDiscreteSnapshots verifies that discrete
+// SSE progress jumps ease smoothly over multiple frames on both the top album
+// progress bar and individual track stage bars (in both albumTracks and
+// trackList modes), as well as in the tray Panel.
+func TestDetailProgressBarsEaseSmoothlyOnDiscreteSnapshots(t *testing.T) {
+	t.Parallel()
+	for _, searchReady := range []bool{true, false} {
+		name := "trackList"
+		if searchReady {
+			name = "albumTracks"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ui.TakeTurn(t)
+			a, _ := newTestApp(remoteSettings())
+			a.Theme = "light"
+			a.PageMotion = true
+			a.FlatBackdrop = true
+
+			job := domain.Job{
+				ID: "j-1", Type: "album", Status: domain.JobRunning,
+				Input:        "https://music.apple.com/jp/album/test/100",
+				ResourceKind: domain.ResourceAlbum, ResourceID: "100",
+				Title: "跡暖空", ArtistName: "MyGO!!!!!", Storefront: "jp",
+				TotalItems: 2, CompletedItems: 0,
+			}
+			items := []domain.JobItem{
+				{ID: "it-1", JobID: "j-1", Index: 1, Title: "迷星叫", AdamID: "t-1", Status: domain.ItemDownloading, Progress: domain.ItemProgress{Resolved: true, Download: 0.1}, DurationMS: 200000},
+				{ID: "it-2", JobID: "j-1", Index: 2, Title: "碧天伴走", AdamID: "t-2", Status: domain.ItemDownloading, Progress: domain.ItemProgress{Resolved: true, Download: 0.1}, DurationMS: 200000},
+			}
+			a.Store.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{job}})
+			a.Store.Job("j-1").Items = items
+			a.OpenJob("j-1")
+			if searchReady {
+				a.Store.Search.Album.Status = store.SearchReady
+				a.Store.Search.Album.Album = client.Album{
+					ID: "100", Title: "跡暖空", ArtistName: "MyGO!!!!!", DiscCount: 1, TrackCount: 2,
+					Tracks: []client.AlbumTrack{
+						{ID: "t-1", DiscNumber: 1, TrackNumber: 1, Name: "迷星叫", DurationMS: 200000},
+						{ID: "t-2", DiscNumber: 1, TrackNumber: 2, Name: "碧天伴走", DurationMS: 200000},
+					},
+				}
+			} else {
+				a.Store.Search.Album.Status = store.SearchLoading
+			}
+			a.Sync()
+
+			tt := ui.NewTester(a.View, 1280, 800)
+			tt.SetScale(1)
+			tt.SetDark(false)
+			for range 20 {
+				tt.Advance(50 * time.Millisecond)
+			}
+			img0 := cloneRGBAForTest(tt.Image())
+
+			// Apply a discrete snapshot jump: track 1 jumps 10% -> 90%, track 2 completes.
+			a.Store.Job("j-1").Items = []domain.JobItem{
+				{ID: "it-1", JobID: "j-1", Index: 1, Title: "迷星叫", AdamID: "t-1", Status: domain.ItemDownloading, Progress: domain.ItemProgress{Resolved: true, Download: 0.9}, DurationMS: 200000},
+				{ID: "it-2", JobID: "j-1", Index: 2, Title: "碧天伴走", AdamID: "t-2", Status: domain.ItemCompleted, Progress: domain.ItemProgress{Resolved: true, Download: 1.0, Decrypt: 1.0}, DurationMS: 200000},
+			}
+			a.Store.Job("j-1").CompletedItems = 1
+			a.Sync()
+
+			tt.Advance(16 * time.Millisecond)
+			img16 := cloneRGBAForTest(tt.Image())
+			tt.Advance(64 * time.Millisecond)
+			img80 := cloneRGBAForTest(tt.Image())
+			for range 20 {
+				tt.Advance(50 * time.Millisecond)
+			}
+			imgEnd := cloneRGBAForTest(tt.Image())
+
+			// Top album bar (hero band): must ease progressively across 16ms -> 80ms -> settled.
+			albMid := countRegionDiff(img16, img80, 540, 1140, 280, 325)
+			albTail := countRegionDiff(img80, imgEnd, 540, 1140, 280, 325)
+			if albMid == 0 || albTail == 0 {
+				t.Fatalf("top AlbumBar snapped instead of easing: 0->16=%d, 16->80=%d, 80->end=%d",
+					countRegionDiff(img0, img16, 540, 1140, 280, 325), albMid, albTail)
+			}
+
+			// Track 2 stage bar (now completed, so no moving stripes confound pixels):
+			// must continue easing across 16ms -> 80ms -> settled rather than snapping on frame 1.
+			tr2Mid := countRegionDiff(img16, img80, 550, 900, 405, 460)
+			tr2Tail := countRegionDiff(img80, imgEnd, 550, 900, 405, 460)
+			if tr2Mid == 0 || tr2Tail == 0 {
+				t.Fatalf("track StageBar snapped instead of easing: 0->16=%d, 16->80=%d, 80->end=%d",
+					countRegionDiff(img0, img16, 550, 900, 405, 460), tr2Mid, tr2Tail)
+			}
+		})
+	}
+
+	t.Run("trayPanel", func(t *testing.T) {
+		t.Parallel()
+		ui.TakeTurn(t)
+		a, _ := newTestApp(remoteSettings())
+		a.Theme = "light"
+		a.PageMotion = true
+
+		job := domain.Job{
+			ID: "j-panel", Type: "album", Status: domain.JobRunning,
+			Input:        "https://music.apple.com/jp/album/test/200",
+			ResourceKind: domain.ResourceAlbum, ResourceID: "200",
+			Title: "Panel Album", ArtistName: "MyGO!!!!!", Storefront: "jp",
+			TotalItems: 2, CompletedItems: 0,
+		}
+		a.Store.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{job}})
+		a.Store.Job("j-panel").Items = []domain.JobItem{
+			{ID: "p-1", JobID: "j-panel", Index: 1, Status: domain.ItemDownloading, Progress: domain.ItemProgress{Resolved: true, Download: 0.1}},
+			{ID: "p-2", JobID: "j-panel", Index: 2, Status: domain.ItemDownloading, Progress: domain.ItemProgress{Resolved: true, Download: 0.1}},
+		}
+		a.Sync()
+
+		tt := ui.NewTester(a.Panel, PanelWidth, 420)
+		tt.SetScale(1)
+		tt.SetDark(false)
+		for range 20 {
+			tt.Advance(50 * time.Millisecond)
+		}
+
+		a.Store.Job("j-panel").Items = []domain.JobItem{
+			{ID: "p-1", JobID: "j-panel", Index: 1, Status: domain.ItemCompleted, Progress: domain.ItemProgress{Resolved: true, Download: 1.0, Decrypt: 1.0}},
+			{ID: "p-2", JobID: "j-panel", Index: 2, Status: domain.ItemDownloading, Progress: domain.ItemProgress{Resolved: true, Download: 0.9}},
+		}
+		a.Store.Job("j-panel").CompletedItems = 1
+		a.Sync()
+
+		tt.Advance(16 * time.Millisecond)
+		img16 := cloneRGBAForTest(tt.Image())
+		tt.Advance(64 * time.Millisecond)
+		img80 := cloneRGBAForTest(tt.Image())
+		for range 20 {
+			tt.Advance(50 * time.Millisecond)
+		}
+		imgEnd := cloneRGBAForTest(tt.Image())
+
+		mid := countRegionDiff(img16, img80, 0, PanelWidth, 80, 220)
+		tail := countRegionDiff(img80, imgEnd, 0, PanelWidth, 80, 220)
+		if mid == 0 || tail == 0 {
+			t.Fatalf("tray Panel AlbumBar snapped instead of easing: 16->80=%d, 80->end=%d", mid, tail)
+		}
+	})
+}

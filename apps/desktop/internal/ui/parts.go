@@ -297,7 +297,7 @@ func segmentedTips(k *Tokens, key string, selected *ui.Signal[int], labels, room
 	segs := make([]ui.Element, len(labels))
 	var pillX, pillW *ui.Animated
 	var pillY, pillH float32
-	pillReady := false
+	pillReady := ui.NewSignal(false)
 	xAnim := ui.NewAnimated(0, segmentSlide)
 	wAnim := ui.NewAnimated(0, segmentSlide)
 	pillX, pillW = xAnim, wAnim
@@ -310,7 +310,7 @@ func segmentedTips(k *Tokens, key string, selected *ui.Signal[int], labels, room
 				style.Align(style.Center), style.Cursor(style.CursorPointer),
 				style.Dynamic(func() style.Attr {
 					if selected.Get() == idx {
-						if !pillReady {
+						if !pillReady.Get() {
 							return style.Background(k.Pill)
 						}
 						return style.Attr{}
@@ -366,8 +366,8 @@ func segmentedTips(k *Tokens, key string, selected *ui.Signal[int], labels, room
 		if v[1] <= 0 {
 			return
 		}
-		if !pillReady {
-			pillReady = true
+		if !pillReady.Peek() {
+			pillReady.Set(true)
 			pillX.Jump(v[0])
 			pillW.Jump(v[1])
 		} else {
@@ -384,7 +384,7 @@ func segmentedTips(k *Tokens, key string, selected *ui.Signal[int], labels, room
 	})
 
 	track.Draw(func(p *ui.Painter, r ui.Rect) {
-		if !pillReady {
+		if !pillReady.Peek() {
 			sel := selected.Peek()
 			if sel >= 0 && sel < len(segs) {
 				at := track.LayoutBounds()
