@@ -152,6 +152,18 @@ func TestSearchAndSuggestTools(t *testing.T) {
 	if hits := SearchTools(tools, "stop the current download"); len(hits) == 0 || hits[0].Tool != "cancel_job" {
 		t.Errorf("SearchTools(stop the current download) = %v, want cancel_job first", hits)
 	}
+	var appleTools []Capability
+	for _, c := range tools {
+		if c.Group == "apple" {
+			appleTools = append(appleTools, c)
+		}
+	}
+	if hits := SearchTools(appleTools, "songs"); len(hits) == 0 || hits[0].Tool != "list_apple_library" {
+		t.Errorf("SearchTools(apple, songs) = %v, want list_apple_library first", hits)
+	}
+	if hits := SearchTools(appleTools, "start"); len(hits) != 0 {
+		t.Errorf("SearchTools(apple, start) = %v, want no hits from stripped sibling start_download", hits)
+	}
 	if got := SuggestTools(tools, "get_stauts"); len(got) == 0 || got[0] != "get_status" {
 		t.Errorf("SuggestTools(get_stauts) = %v, want get_status first", got)
 	}

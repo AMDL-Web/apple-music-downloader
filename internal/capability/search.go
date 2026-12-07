@@ -42,7 +42,7 @@ func cliSearchTerms(c Capability) []string {
 func toolSearchTerms(c Capability, toolNames map[string]bool) []string {
 	desc := c.Summary
 	if c.ToolSummary != "" {
-		desc = stripOtherToolRefs(c.ToolSummary, c.Tool, toolNames)
+		desc += " " + stripOtherToolRefs(c.ToolSummary, c.Tool, toolNames)
 	}
 	text := strings.ReplaceAll(c.Tool, "_", " ") + " " + c.Group + " " + c.Command + " " + desc + " " + strings.Join(c.Args, " ")
 	for _, w := range strings.Fields(c.Command) {
@@ -104,9 +104,15 @@ func Search(items []Capability, text string) []Capability {
 }
 
 // SearchTools ranks MCP capabilities matching a free-text task or tool name,
-// indexing each capability's MCP description (ToolSummary when set) and group.
+// indexing each capability's summary, MCP description (with sibling tool
+// cross-references stripped across the full capability table), and group.
 func SearchTools(items []Capability, text string) []Capability {
-	names := make(map[string]bool, len(items))
+	names := make(map[string]bool, len(All)+len(items))
+	for _, c := range All {
+		if c.Tool != "" {
+			names[c.Tool] = true
+		}
+	}
 	for _, c := range items {
 		if c.Tool != "" {
 			names[c.Tool] = true
