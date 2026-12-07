@@ -459,9 +459,11 @@ func fetchCoverAsync(ctx context.Context, media mediaBackend, cfg config.Config,
 // remaining codec on a dead context, and a path another slot holds stops it
 // too: the next codec would claim the same path. When every codec was missing
 // from the track's manifest, a slot of a record run is unavailable
-// (slotUnavailableError), not failed.
+// (slotUnavailableError), not failed. When an earlier codec failed transiently
+// and a later fallback codec was simply unavailable (non-retryable), preserve
+// the retryable error so record slots retry instead of giving up immediately.
 func (r *trackRun) runCodecs(ctx context.Context, codecs []string, set publishStage) error {
-	var lastErr error
+	var lastErr, retryableErr error
 	notOffered := true
 	for i := range codecs {
 		done, err := r.runCodec(ctx, codecs, i, lastErr, set)
@@ -474,6 +476,9 @@ func (r *trackRun) runCodecs(ctx context.Context, codecs []string, set publishSt
 		if !errors.As(err, new(codecNotFoundError)) {
 			notOffered = false
 		}
+		if !isNonRetryableError(err) {
+			retryableErr = err
+		}
 		lastErr = err
 	}
 	if lastErr == nil {
@@ -481,6 +486,9 @@ func (r *trackRun) runCodecs(ctx context.Context, codecs []string, set publishSt
 	}
 	if notOffered && r.slot != nil {
 		return slotUnavailableError{lastErr}
+	}
+	if retryableErr != nil && isNonRetryableError(lastErr) {
+		return retryableErr
 	}
 	return lastErr
 }

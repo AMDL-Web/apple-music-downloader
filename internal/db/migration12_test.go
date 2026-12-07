@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -218,4 +219,134 @@ func TestMigration12BackfillsCodecFallbackAndPersistsRoundTrip(t *testing.T) {
 	if replacedFile.CodecFallback != nil {
 		t.Fatalf("after clean MarkFileDone replacement CodecFallback = %+v, want nil", replacedFile.CodecFallback)
 	}
+}
+
+func TestMigration12ScalesLinearlyOnLargeCleanHistory(t *testing.T) {
+	t.Parallel()
+	const cleanItems = 2500
+	const stamp = "2026-11-08T00:00:00.000Z"
+
+	seedCleanHistory := func(t *testing.T, withFallback bool) string {
+		t.Helper()
+		path := create10Database(t)
+		raw, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer raw.Close()
+		raw.SetMaxOpenConns(1)
+		if err := migrateWith(context.Background(), raw, 11, migrationEnv{
+			downloadsDir: "/music",
+			now:          time.Date(2026, 11, 7, 0, 0, 0, 0, time.UTC),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		tx, err := raw.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(`INSERT INTO albums(id, name, artist_name, catalog_state, wanted_all, paused, priority, cover_state, artist_cover_state, tracks_wanted, tracks_done, tracks_failed, tracks_given_up, tracks_missing, state, added_at, updated_at)
+			VALUES('alb-scale', 'Scale Album', 'Artist', 'ok', 1, 0, 1, 'done', 'off', ?, ?, 0, 0, 0, 'complete', ?, ?)`,
+			cleanItems+1, cleanItems+1, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(`INSERT INTO runs(id, input, type, status, plan, scope, created_at, updated_at)
+			VALUES('run-scale', 'https://music.apple.com/us/album/alb-scale', 'album', 'completed', '{"scope":"audio"}', 'audio', ?, ?)`,
+			stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+		itemStmt, err := tx.Prepare(`INSERT INTO run_items(id, job_id, adam_id, kind, idx, status, codec, bit_depth, sample_rate, file_size, slot, owner_kind, owner_id, created_at, updated_at)
+			VALUES(?, 'run-scale', ?, 'song', ?, 'completed', 'alac', 24, 48000, 40000000, 'main', 'album', 'alb-scale', ?, ?)`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer itemStmt.Close()
+		evStmt, err := tx.Prepare(`INSERT INTO run_events(job_id, item_id, type, phase, message, payload, created_at)
+			VALUES('run-scale', ?, 'item_completed', '', '', '{"codec":"alac","fallback_from":""}', ?)`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer evStmt.Close()
+		for i := range cleanItems {
+			id := fmt.Sprintf("clean-%04d", i)
+			songID := fmt.Sprintf("song-%04d", i)
+			if _, err := itemStmt.Exec(id, songID, i+1, stamp, stamp); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := evStmt.Exec(id, stamp); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if withFallback {
+			// Include an item with empty owner_kind/owner_id to exercise the unowned
+			// files propagation path alongside thousands of clean completions.
+			if _, err := tx.Exec(`INSERT INTO run_items(id, job_id, adam_id, kind, idx, status, codec, bit_depth, sample_rate, file_size, slot, owner_kind, owner_id, created_at, updated_at)
+				VALUES('item-unowned-fb', 'run-scale', 'song-unowned', 'song', ?, 'completed', 'aac-lc', 0, 44100, 7000000, 'main', '', '', ?, ?)`,
+				cleanItems+1, stamp, stamp); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.Exec(`INSERT INTO run_events(job_id, item_id, type, phase, message, payload, created_at)
+				VALUES('run-scale', 'item-unowned-fb', 'codec_fallback', 'aac-lc', '', '{"from_codec":"alac","to_codec":"aac-lc","reason":"no enhanced hls"}', ?)`, stamp); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.Exec(`INSERT INTO run_events(job_id, item_id, type, phase, message, payload, created_at)
+				VALUES('run-scale', 'item-unowned-fb', 'item_completed', '', '', '{"codec":"aac-lc","fallback_from":"alac"}', ?)`, stamp); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.Exec(`INSERT INTO files(owner_kind, owner_id, song_id, slot, audio_state, lyrics_state, codec, quality_label, bit_depth, sample_rate, bitrate, file_size, path, failures, last_error, last_run_id, completed_at, updated_at)
+				VALUES('album', 'alb-scale', 'song-unowned', 'main', 'done', 'none', 'aac-lc', '256Kbps', 0, 44100, 256000, 7000000, 'Artist/Scale Album/unowned.m4a', 0, '', 'run-scale', ?, ?)`, stamp, stamp); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	t.Run("zero fallback events short-circuits immediately", func(t *testing.T) {
+		t.Parallel()
+		path := seedCleanHistory(t, false)
+		start := time.Now()
+		store, err := Open(path)
+		if err != nil {
+			t.Fatalf("open schema 11: %v", err)
+		}
+		defer store.Close()
+		if elapsed := time.Since(start); elapsed > 5*time.Second {
+			t.Fatalf("clean-history migration took %s, expected fast linear migration", elapsed)
+		}
+		if got := userVersion(t, store.db); got != latestSchemaVersion() {
+			t.Fatalf("user_version = %d, want %d", got, latestSchemaVersion())
+		}
+	})
+
+	t.Run("large clean history with one fallback backfills linearly", func(t *testing.T) {
+		t.Parallel()
+		path := seedCleanHistory(t, true)
+		start := time.Now()
+		store, err := Open(path)
+		if err != nil {
+			t.Fatalf("open schema 11: %v", err)
+		}
+		defer store.Close()
+		if elapsed := time.Since(start); elapsed > 5*time.Second {
+			t.Fatalf("mixed-history migration took %s, expected fast linear migration", elapsed)
+		}
+		file, err := store.GetFile(context.Background(), domain.FileKey{
+			OwnerKind: domain.ResourceAlbum, OwnerID: "alb-scale", SongID: "song-unowned", Slot: domain.SlotMain,
+		})
+		if err != nil {
+			t.Fatalf("GetFile unowned fallback: %v", err)
+		}
+		want := &domain.CodecFallback{
+			RequestedCodec: "alac",
+			ActualCodec:    "aac-lc",
+			Reason:         "no enhanced hls",
+			IsDowngrade:    true,
+		}
+		if !reflect.DeepEqual(file.CodecFallback, want) {
+			t.Fatalf("unowned file CodecFallback = %+v, want %+v", file.CodecFallback, want)
+		}
+	})
 }
