@@ -12,6 +12,9 @@ func spanSize(span ui.Span) float32 {
 
 func (a *App) registerDest(d *flightDestReg) {
 	f := &a.fly
+	if d.kind == destText && d.part == partArtist && d.el.Valid() {
+		d.trunc = d.el.Truncated()
+	}
 	f.dests = append(f.dests, d)
 	ui.OnCleanup(func() {
 		for i, x := range f.dests {
@@ -74,17 +77,22 @@ func (a *App) evalDestReg(d *flightDestReg) {
 			return
 		}
 		col := d.destColor()
+		ft := flightText{box: dst, size: d.size, color: col}
+		if d.trunc != nil {
+			ft.truncated = d.trunc.Peek()
+			ft.truncKnown = true
+		}
 		if src.build == nil || !sameText(src.text, d.text) {
 			p := flies
 			if d.text != src.text {
 				p = crosses
 			}
 			f.paired[d.part] = p
-			f.texts[d.part] = flightText{box: dst, size: d.size, color: col}
+			f.texts[d.part] = ft
 			return
 		}
 		f.paired[d.part] = morphs
-		f.texts[d.part] = flightText{box: dst, size: d.size, color: col}
+		f.texts[d.part] = ft
 		if d.part == partTitle {
 			if w, ok := wordMorph(src, d.span, dst); ok {
 				f.words[d.part] = w
