@@ -65,7 +65,7 @@ func unknownConfigKey(key string, cfg map[string]any) error {
 		Message: key + " is not a config key the API can change", Hint: hint}
 	best, bestCost := "", 3 // more edits than this is not a misspelling
 	for _, k := range configKeys(cfg, "") {
-		if d := editDistance(key, k); d <= bestCost {
+		if d := capability.EditDistance(key, k); d <= bestCost {
 			best, bestCost = k, d
 		}
 	}

@@ -15,6 +15,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"amdl/apps/amdl/skill"
 	"amdl/internal/capability"
 	"amdl/internal/client"
 )
@@ -92,7 +93,7 @@ func connectTo(t *testing.T, base string) *session {
 	return s
 }
 
-func (s *session) call(t *testing.T, name string, args map[string]any) (map[string]any, bool) {
+func (s *session) callRaw(t *testing.T, name string, args map[string]any) (map[string]any, bool) {
 	t.Helper()
 	p := &mcp.CallToolParams{Name: name, Arguments: args}
 	p.SetProgressToken("p1")
@@ -108,7 +109,16 @@ func (s *session) call(t *testing.T, name string, args map[string]any) (map[stri
 	return out, res.IsError
 }
 
-func TestToolsComeFromTheCapabilityTable(t *testing.T) {
+func (s *session) call(t *testing.T, name string, args map[string]any) (map[string]any, bool) {
+	t.Helper()
+	c, ok := capability.Find(name)
+	if !ok || c.Tool != name {
+		t.Fatalf("unknown capability %q", name)
+	}
+	return s.callRaw(t, callerFor(effectiveSafety(c)), map[string]any{"tool": name, "arguments": args})
+}
+
+func TestExposesFourSafetyPartitionedMetaTools(t *testing.T) {
 	t.Parallel()
 	s := connect(t, http.NotFoundHandler())
 	res, err := s.cs.ListTools(context.Background(), nil)
@@ -119,28 +129,181 @@ func TestToolsComeFromTheCapabilityTable(t *testing.T) {
 	for _, tl := range res.Tools {
 		got[tl.Name] = tl
 	}
-	// One tool per capability that names one, and no others; the hints
-	// each carries: TestChangingToolsAreMarkedConservatively.
-	want := 0
+	wantNames := []string{toolSearch, toolCallRead, toolCallWrite, toolCallDestructive}
+	if len(got) != len(wantNames) {
+		t.Fatalf("tools/list returned %d tools (%v), want %d (%v)", len(got), res.Tools, len(wantNames), wantNames)
+	}
+	for _, name := range wantNames {
+		if _, ok := got[name]; !ok {
+			t.Fatalf("missing meta-tool %q", name)
+		}
+	}
+	if !got[toolSearch].Annotations.ReadOnlyHint {
+		t.Error("search_tools must be read-only")
+	}
+	if !got[toolCallRead].Annotations.ReadOnlyHint {
+		t.Error("call_read must be read-only")
+	}
+	if got[toolCallWrite].Annotations.ReadOnlyHint || got[toolCallWrite].Annotations.DestructiveHint == nil || *got[toolCallWrite].Annotations.DestructiveHint {
+		t.Errorf("call_write annotations = %+v, want non-read-only and non-destructive", got[toolCallWrite].Annotations)
+	}
+	if got[toolCallDestructive].Annotations.ReadOnlyHint || got[toolCallDestructive].Annotations.DestructiveHint == nil || !*got[toolCallDestructive].Annotations.DestructiveHint {
+		t.Errorf("call_destructive annotations = %+v, want destructive", got[toolCallDestructive].Annotations)
+	}
+	rawTools, err := json.Marshal(res.Tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rawTools) > 4000 {
+		t.Errorf("tools/list compact JSON is %d bytes, want <= 4000 bytes", len(rawTools))
+	}
+
+	// Browsing search_tools without a query covers every capability that names a tool.
+	catalog, isErr := s.callRaw(t, toolSearch, map[string]any{})
+	if isErr {
+		t.Fatalf("search_tools() error: %v", catalog)
+	}
+	entries := catalog["tools"].([]any)
+	seen := map[string]map[string]any{}
+	for _, raw := range entries {
+		m := raw.(map[string]any)
+		seen[m["tool"].(string)] = m
+		if _, hasSchema := m["input_schema"]; hasSchema {
+			t.Errorf("browse entry %s included input_schema by default", m["tool"])
+		}
+	}
+	wantCaps := 0
 	for _, c := range capability.All {
 		if c.Tool == "" {
 			continue
 		}
-		want++
-		if _, ok := got[c.Tool]; !ok {
-			t.Errorf("tool %s is missing", c.Tool)
+		wantCaps++
+		m, ok := seen[c.Tool]
+		if !ok {
+			t.Errorf("capability %s missing from search_tools", c.Tool)
+			continue
+		}
+		if wantCaller := callerFor(effectiveSafety(c)); m["caller"] != wantCaller {
+			t.Errorf("%s caller = %v, want %s", c.Tool, m["caller"], wantCaller)
 		}
 	}
-	if len(got) != want {
-		t.Errorf("%d tools, want the capability table's %d", len(got), want)
+	if len(seen) != wantCaps {
+		t.Errorf("search_tools returned %d capabilities, want %d", len(seen), wantCaps)
 	}
-	if d := got["delete_job"].Annotations.DestructiveHint; d == nil || !*d {
-		t.Error("delete_job should be destructive")
+}
+
+func TestSearchToolsDiscoveryAndFilters(t *testing.T) {
+	t.Parallel()
+	s := connect(t, http.NotFoundHandler())
+
+	// Query defaults to include_schema=true and puts exact tool name first.
+	out, isErr := s.callRaw(t, toolSearch, map[string]any{"query": "search_catalog"})
+	if isErr {
+		t.Fatalf("search_tools(search_catalog) = %v", out)
 	}
-	schema, _ := json.Marshal(got["search_catalog"].InputSchema)
+	hits := out["tools"].([]any)
+	if len(hits) == 0 || hits[0].(map[string]any)["tool"] != "search_catalog" {
+		t.Fatalf("first hit = %v, want search_catalog", hits)
+	}
+	schema, _ := json.Marshal(hits[0].(map[string]any)["input_schema"])
 	for _, want := range []string{`"term"`, `"songs"`, `"required":["term"]`} {
 		if !strings.Contains(string(schema), want) {
 			t.Errorf("search_catalog schema lacks %s: %s", want, schema)
+		}
+	}
+
+	// Destructive safety filter includes set_config and cancel_job (alsoDestructive).
+	destOut, isErr := s.callRaw(t, toolSearch, map[string]any{"safety": "destructive"})
+	if isErr {
+		t.Fatalf("search_tools(safety=destructive) = %v", destOut)
+	}
+	destNames := map[string]bool{}
+	for _, raw := range destOut["tools"].([]any) {
+		m := raw.(map[string]any)
+		destNames[m["tool"].(string)] = true
+		if m["caller"] != toolCallDestructive {
+			t.Errorf("destructive tool %s has caller %v", m["tool"], m["caller"])
+		}
+	}
+	for _, must := range []string{"delete_job", "set_config", "cancel_job", "delete_account"} {
+		if !destNames[must] {
+			t.Errorf("destructive filter missing %s (got %v)", must, destNames)
+		}
+	}
+
+	// Group filter narrows cleanly.
+	appleOut, isErr := s.callRaw(t, toolSearch, map[string]any{"group": "apple", "include_schema": true})
+	if isErr {
+		t.Fatalf("search_tools(group=apple) = %v", appleOut)
+	}
+	appleHits := appleOut["tools"].([]any)
+	if len(appleHits) != 4 {
+		t.Errorf("group=apple returned %d tools, want 4", len(appleHits))
+	}
+	if _, ok := appleHits[0].(map[string]any)["input_schema"]; !ok {
+		t.Error("include_schema=true did not include input_schema")
+	}
+
+	// Invalid filters return invalid_request.
+	for _, bad := range []map[string]any{
+		{"group": "nope"},
+		{"safety": "admin"},
+		{"limit": 0},
+		{"limit": 999},
+	} {
+		errOut, errFlag := s.callRaw(t, toolSearch, bad)
+		if e := errorOf(t, errOut); !errFlag || e["code"] != "invalid_request" {
+			t.Errorf("search_tools(%v) = %v, want invalid_request", bad, errOut)
+		}
+	}
+}
+
+func TestSafetyPartitionEnforcement(t *testing.T) {
+	t.Parallel()
+	s := connect(t, http.NotFoundHandler())
+
+	for _, tc := range []struct {
+		caller string
+		tool   string
+		want   string
+	}{
+		{toolCallRead, "start_download", toolCallWrite},
+		{toolCallRead, "delete_job", toolCallDestructive},
+		{toolCallWrite, "get_status", toolCallRead},
+		{toolCallWrite, "set_config", toolCallDestructive},
+		{toolCallWrite, "cancel_job", toolCallDestructive},
+		{toolCallDestructive, "get_status", toolCallRead},
+		{toolCallDestructive, "start_download", toolCallWrite},
+	} {
+		out, isErr := s.callRaw(t, tc.caller, map[string]any{"tool": tc.tool})
+		e := errorOf(t, out)
+		if !isErr || e["code"] != "wrong_safety_tier" {
+			t.Errorf("%s(%s) = %v, want wrong_safety_tier", tc.caller, tc.tool, out)
+			continue
+		}
+		det, _ := e["details"].(map[string]any)
+		if det["expected_caller"] != tc.want {
+			t.Errorf("%s(%s) expected_caller = %v, want %s", tc.caller, tc.tool, det["expected_caller"], tc.want)
+		}
+	}
+
+	// Unknown tool returns unknown_tool with did_you_mean.
+	out, isErr := s.callRaw(t, toolCallRead, map[string]any{"tool": "get_stauts"})
+	e := errorOf(t, out)
+	if !isErr || e["code"] != "unknown_tool" {
+		t.Fatalf("unknown tool = %v, want unknown_tool", out)
+	}
+	suggestions, _ := e["details"].(map[string]any)["did_you_mean"].([]any)
+	if len(suggestions) == 0 || suggestions[0] != "get_status" {
+		t.Errorf("did_you_mean = %v, want get_status first", suggestions)
+	}
+}
+
+func TestRulesMatchAgentSkill(t *testing.T) {
+	t.Parallel()
+	for _, r := range rules {
+		if !strings.Contains(skill.Text, r) {
+			t.Errorf("SKILL.md does not contain rule %q", r)
 		}
 	}
 }
@@ -335,7 +498,10 @@ func TestResultsAreTextOnlyAndSearchDropsTheArtworkPalette(t *testing.T) {
 		if keep {
 			args["artwork_colors"] = true
 		}
-		res, err := s.cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "search_catalog", Arguments: args})
+		res, err := s.cs.CallTool(context.Background(), &mcp.CallToolParams{
+			Name:      toolCallRead,
+			Arguments: map[string]any{"tool": "search_catalog", "arguments": args},
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
