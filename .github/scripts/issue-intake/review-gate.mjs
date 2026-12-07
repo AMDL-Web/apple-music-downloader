@@ -34,9 +34,11 @@ function isTrustedPostApprovalCommit(commit, approverPermissions = {}) {
   }
 
   // Follow-up commits authored by a human maintainer with write/maintain/admin permission
+  // Must be cryptographically verified by GitHub (GPG/SSH/web-flow) to prevent git email spoofing.
   if (
     authorType === 'User' &&
     authorLoginLower &&
+    verified &&
     (committerLoginLower === '' ||
       committerLoginLower === authorLoginLower ||
       committerLoginLower === 'web-flow')

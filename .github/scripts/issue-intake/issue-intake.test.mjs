@@ -879,7 +879,7 @@ test('review-gate: blocks do-not-merge label and enforces human maintainer appro
     'AUTO_PR_STALE_APPROVAL',
   );
 
-  // Human maintainer follow-up commit carries over approval when write permission is confirmed
+  // Human maintainer follow-up commit carries over approval when write permission and signature are verified
   const maintainerFollowUpCommits = [
     trustedBotFollowUpCommits[0],
     {
@@ -898,6 +898,27 @@ test('review-gate: blocks do-not-merge label and enforces human maintainer appro
       expectedHeadSha: headSha,
     }).reasonCode,
     'AUTO_PR_APPROVED',
+  );
+
+  // Unverified commit attributed to a maintainer must NOT carry over approval (prevents email spoofing)
+  const unverifiedMaintainerCommits = [
+    trustedBotFollowUpCommits[0],
+    {
+      sha: headSha,
+      author: { login: 'LYJW131', type: 'User' },
+      committer: { login: 'LYJW131', type: 'User' },
+      commit: { verification: { verified: false } },
+    },
+  ];
+  assert.equal(
+    evaluateReviewGate({
+      pr: botReadyPr,
+      reviews: staleReview,
+      commits: unverifiedMaintainerCommits,
+      approverPermissions: { LYJW131: 'admin' },
+      expectedHeadSha: headSha,
+    }).reasonCode,
+    'AUTO_PR_STALE_APPROVAL',
   );
 
   // Force-push rewriting history (approved SHA missing from PR commits) must NOT carry over
