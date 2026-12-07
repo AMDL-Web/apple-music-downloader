@@ -148,17 +148,21 @@ catalog:
 download:
   # quality_priority and codec_alternative below are runtime-mutable;
   # they appear first to match the DownloadConfig field order.
-  # list enum: alac, aac, aac-binaural, aac-downmix, ec3, ac3.
+  # list enum: alac, aac, aac-binaural, aac-downmix, ec3, ac3, aac-lc.
   # - alac: Apple Lossless Audio Codec
   # - aac: standard Enhanced HLS AAC
   # - aac-binaural: binaural AAC
   # - aac-downmix: Dolby downmix AAC
   # - ec3: Dolby Digital Plus / Dolby Atmos
   # - ac3: Dolby Digital
-  # AAC-LC does not need to be listed; it is always appended as the final fallback. Default: ["alac"].
+  # - aac-lc: lossy WebPlayback AAC-LC (256 kbps); must be listed explicitly if you want it as a fallback.
+  # Default: ["alac", "aac-lc"].
+  # Upgrade note: aac-lc is no longer appended implicitly. Existing config.yaml files are honored
+  # literally without rewriting; add "aac-lc" to quality_priority if you want lossy web fallback.
   # Runtime-mutable through PUT /api/v1/config and config reload; no restart required.
-  quality_priority: ["alac"]
-  # bool: true tries the next codec in quality_priority after failure; false only tries the first codec.
+  quality_priority: ["alac", "aac-lc"]
+  # bool: true walks quality_priority in order after a codec is unavailable or fails (never silently
+  # appending unlisted codecs); false only tries the first codec.
   # Runtime-mutable through PUT /api/v1/config and config reload; no restart required.
   codec_alternative: true
   # integer: maximum runs in flight (a run is one download pass over one album, playlist or

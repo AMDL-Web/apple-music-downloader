@@ -169,10 +169,10 @@
       "alac": "Apple Lossless up to 24-bit / 192 kHz; Rice & terminator checks.",
       "ec3": "Dolby Atmos spatial audio; ETSI CRC-16 frame verification.",
       "aac": "256 kbps stereo audio; AAC raw_data_block header checks.",
-      "aaclc": "Widevine fallback always tried last; not listed."
+      "aaclc": "Lossy 256 kbps WebPlayback fallback; explicit and reorderable."
     },
     "also": "Also available",
-    "caption": "Order codecs in `quality_priority` (`[\"alac\"]` by default). Every stream runs pure-Go Rice, CRC-16, or AAC verification; exhausted attempts fall back to the next tier."
+    "caption": "Order codecs in `quality_priority` (`[\"alac\", \"aac-lc\"]` by default). Every stream runs pure-Go Rice, CRC-16, or AAC verification; fallbacks are persisted."
   },
   "apps": {
     "title": "Four ways to use one pure-Go engine",

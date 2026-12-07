@@ -427,9 +427,9 @@ func (a *App) trackLine(k *Tokens, t client.AlbumTrack, trackIdx int, accent fun
 				_ = a.sig.rev.Get()
 				_, _, _, m, _, _, _, _ := rowState()
 				if m.mark == store.MarkDone || (m.item != nil && (m.item.Status == domain.ItemCompleted || m.item.Status == domain.ItemSkipped)) {
-					if dmg, sr := trackALACDamage(&s.Search.Album, t.ID, m.item); dmg.HasDamage() {
-						return formatALACDamageNote(dmg, sr)
-					}
+					dmg, sr := trackALACDamage(&s.Search.Album, t.ID, m.item)
+					fb := trackCodecFallback(&s.Search.Album, t.ID, m.item)
+					return trackWarningTooltip(dmg, sr, fb)
 				}
 				return ""
 			})
@@ -442,6 +442,12 @@ func (a *App) trackLine(k *Tokens, t client.AlbumTrack, trackIdx int, accent fun
 						if m.item.Status == domain.ItemCompleted || m.item.Status == domain.ItemSkipped {
 							if dmg, _ := trackALACDamage(&s.Search.Album, t.ID, m.item); dmg.HasDamage() {
 								stateWord(icWarn, alacStateLabel(dmg), k.Warn)
+							} else if fb := trackCodecFallback(&s.Search.Album, t.ID, m.item); fb.HasFallback() {
+								if fb.IsLossyDowngrade() {
+									stateWord(icWarn, locales.TrackStateDowngraded(), k.Warn)
+								} else {
+									stateWord(icCheck, locales.TrackStateFallback(), k.Muted)
+								}
 							} else {
 								trackState(k, m.item)
 							}
@@ -451,6 +457,12 @@ func (a *App) trackLine(k *Tokens, t client.AlbumTrack, trackIdx int, accent fun
 					case m.mark == store.MarkDone:
 						if dmg, _ := trackALACDamage(&s.Search.Album, t.ID, nil); dmg.HasDamage() {
 							stateWord(icWarn, alacStateLabel(dmg), k.Warn)
+						} else if fb := trackCodecFallback(&s.Search.Album, t.ID, nil); fb.HasFallback() {
+							if fb.IsLossyDowngrade() {
+								stateWord(icWarn, locales.TrackStateDowngraded(), k.Warn)
+							} else {
+								stateWord(icCheck, locales.TrackStateFallback(), k.Muted)
+							}
 						} else {
 							stateWord(icCheck, locales.TrackStateOnDisk(), k.OK)
 						}

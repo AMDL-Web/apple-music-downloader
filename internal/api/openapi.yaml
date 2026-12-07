@@ -4350,7 +4350,7 @@ components:
           type: array
           items:
             type: string
-            enum: [alac, aac, aac-binaural, aac-downmix, ec3, ac3]
+            enum: [alac, aac, aac-binaural, aac-downmix, ec3, ac3, aac-lc]
         codec_alternative: {type: boolean}
         alac_max_sample_rate: {type: integer}
         alac_max_bit_depth: {type: integer}
@@ -4433,7 +4433,7 @@ components:
               minItems: 1
               items:
                 type: string
-                enum: [alac, aac, aac-binaural, aac-downmix, ec3, ac3]
+                enum: [alac, aac, aac-binaural, aac-downmix, ec3, ac3, aac-lc]
             codec_alternative: {type: boolean}
             max_attempts:
               type: integer
@@ -6002,6 +6002,8 @@ components:
         file_size: {type: integer, format: int64}
         alac_damage:
           $ref: '#/components/schemas/ALACDamage'
+        codec_fallback:
+          $ref: '#/components/schemas/CodecFallback'
         path:
           type: string
           description: Absolute; stored when the slot claims its output, so present on a running slot too.
@@ -6174,7 +6176,7 @@ components:
           type: array
           items:
             type: string
-            enum: [alac, aac, aac-binaural, aac-downmix, ec3, ac3]
+            enum: [alac, aac, aac-binaural, aac-downmix, ec3, ac3, aac-lc]
           description: The codec order of the main slots the add creates (overrides.quality_priority).
         overrides:
           $ref: '#/components/schemas/DownloadOverrides'
@@ -6195,7 +6197,7 @@ components:
       properties:
         codec:
           type: string
-          enum: [alac, aac, aac-binaural, aac-downmix, ec3, ac3]
+          enum: [alac, aac, aac-binaural, aac-downmix, ec3, ac3, aac-lc]
           description: Another quality to download for each track whose main slot is done.
         songs:
           type: array
@@ -6227,7 +6229,7 @@ components:
           type: array
           items:
             type: string
-            enum: [alac, aac, aac-binaural, aac-downmix, ec3, ac3]
+            enum: [alac, aac, aac-binaural, aac-downmix, ec3, ac3, aac-lc]
           description: With audio and slot main, the main slots' new codec order.
         states:
           type: array
@@ -6745,6 +6747,8 @@ components:
             before this field existed or whose file could not be stat'd.
         alac_damage:
           $ref: '#/components/schemas/ALACDamage'
+        codec_fallback:
+          $ref: '#/components/schemas/CodecFallback'
         output_path:
           type: string
           description: >-
@@ -7013,6 +7017,29 @@ components:
         samples_per_frame:
           type: integer
           description: MaxSamplesPerFrame from the ALAC magic cookie (typically 4096), used with sample_rate for timestamps.
+    CodecFallback:
+      type: object
+      required: [requested_codec, actual_codec, is_downgrade]
+      description: >-
+        Persisted codec fallback metadata recorded when a track did not land in
+        the first (preferred) codec of its quality_priority chain and instead
+        fell back to a later codec. Absent when the preferred codec succeeded.
+      properties:
+        requested_codec:
+          type: string
+          description: The preferred (first) codec in quality_priority that was unavailable or failed.
+        actual_codec:
+          type: string
+          description: The fallback codec that actually succeeded and was saved.
+        reason:
+          type: string
+          description: Concise reason why the fallback occurred.
+        is_downgrade:
+          type: boolean
+          description: >-
+            True for lossy quality downgrades (for example alac or ec3 to aac
+            or aac-lc, or any fallback to web aac-lc); false for non-lossy /
+            lateral fallbacks such as ec3 to alac.
     HookState:
       type: object
       required: [name, status]

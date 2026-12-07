@@ -366,8 +366,8 @@ it up.
   the prompt.
 - **`/quality`** lists the qualities of `download.quality_priority`, the ones on in the
   order the server tries them, then the rest: shift+↑↓ moves one a place, shift+Home and
-  shift+End to the first or last place, Space turns one on or off (one stays on; AAC-LC
-  is always tried last and not listed), Enter saves.
+  shift+End to the first or last place, Space turns one on or off (one stays on; include
+  AAC-LC explicitly if you want lossy web fallback), Enter saves.
 - **`/queue`** lists the queued jobs in the order the server starts them, with the same
   keys: shift+↑↓ moves one a place, shift+Home and shift+End to the front or the back.
   Each move goes to the server at once (`POST /downloads/{id}/move`), one at a time, and

@@ -62,3 +62,58 @@ func TestDescribeALACRepairedEmitsWarningWithTrackAndTimestamps(t *testing.T) {
 		t.Errorf("legacy activity text = %q, must not claim confirmed escape-frame sample loss", legacyText)
 	}
 }
+
+func TestDescribeCodecFallbackDistinguishesDowngradeAndLateral(t *testing.T) {
+	t.Parallel()
+	downPayload, err := json.Marshal(map[string]any{
+		"index":           1,
+		"from_codec":      "alac",
+		"to_codec":        "aac-lc",
+		"requested_codec": "alac",
+		"reason":          "no enhanced hls manifest",
+		"is_downgrade":    true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, kind, ok := describe(&Job{}, domain.Event{
+		ItemID:  "item-1",
+		Type:    domain.EventCodecFallback,
+		Phase:   "aac-lc",
+		Payload: downPayload,
+	})
+	if !ok || kind != ActivityWarn {
+		t.Fatalf("downgrade describe = (%v, %v), want (true, ActivityWarn)", ok, kind)
+	}
+	for _, want := range []string{"ALAC", "AAC-LC", "no enhanced hls manifest"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("downgrade activity text = %q, missing %q", text, want)
+		}
+	}
+
+	latPayload, err := json.Marshal(map[string]any{
+		"index":           2,
+		"from_codec":      "ec3",
+		"to_codec":        "alac",
+		"requested_codec": "ec3",
+		"reason":          "codec ec3 not found in manifest",
+		"is_downgrade":    false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	latText, latKind, latOK := describe(&Job{}, domain.Event{
+		ItemID:  "item-2",
+		Type:    domain.EventCodecFallback,
+		Phase:   "alac",
+		Payload: latPayload,
+	})
+	if !latOK || latKind != ActivityInfo {
+		t.Fatalf("lateral fallback describe = (%v, %v), want (true, ActivityInfo)", latOK, latKind)
+	}
+	for _, want := range []string{"Atmos", "ALAC", "codec ec3 not found in manifest"} {
+		if !strings.Contains(latText, want) {
+			t.Errorf("lateral activity text = %q, missing %q", latText, want)
+		}
+	}
+}

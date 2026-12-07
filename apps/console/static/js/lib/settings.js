@@ -84,8 +84,8 @@ export const FIELDS = [
     section: 'quality',
     type: 'list',
     label: 'Codec priority',
-    help: 'Tried top to bottom · AAC always last',
-    defaultValue: ['alac'],
+    help: 'Tried top to bottom when fallback is on · include AAC-LC (Web 256k) to allow lossy web fallback',
+    defaultValue: ['alac', 'aac-lc'],
     minItems: 1,
     addNoun: 'codec',
     options: [
@@ -95,6 +95,7 @@ export const FIELDS = [
       { value: 'aac', label: 'AAC (Enhanced HLS)', hint: 'The Enhanced HLS AAC stream' },
       { value: 'aac-binaural', label: 'AAC binaural', hint: 'Spatial audio rendered for headphones' },
       { value: 'aac-downmix', label: 'AAC downmix', hint: 'Dolby spatial audio downmixed to stereo' },
+      { value: 'aac-lc', label: 'AAC-LC (Web 256k)', hint: 'Lossy 256 kbps WebPlayback fallback' },
     ],
   },
   {

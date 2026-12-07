@@ -42,14 +42,19 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 	// repopulates them once the new attempt's actual quality is known.
 	item.BitDepth, item.SampleRate, item.Bitrate = 0, 0, 0
 	item.ALACDamage = nil
+	item.CodecFallback = nil
 	// Same reasoning for the progress breakdown: the stages this codec has yet
 	// to run must not still be reporting the previous codec's results.
 	item.Progress.ResetForAttempt()
+	var pendingFallback *domain.CodecFallback
 	if index > 0 {
+		reason := codecFailureReason(lastErr)
+		pendingFallback = domain.NewCodecFallback(codecs[0], codec, reason)
 		item.StatusMessage = fmt.Sprintf("Codec %s failed; falling back to %s", strings.ToUpper(codecs[index-1]), codecName)
 		_ = r.reporter.UpdateItem(ctx, item)
 		_ = r.reporter.Event(ctx, domain.Event{JobID: r.job.ID, ItemID: item.ID, Type: domain.EventCodecFallback, Phase: codec, Message: item.StatusMessage, Payload: domain.MarshalEventPayload(*item, map[string]any{
-			"from_codec": codecs[index-1], "to_codec": codec, "reason": codecFailureReason(lastErr),
+			"from_codec": codecs[index-1], "to_codec": codec, "requested_codec": codecs[0],
+			"reason": reason, "is_downgrade": pendingFallback.IsLossyDowngrade(),
 		})})
 	}
 
@@ -124,6 +129,7 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 		d.emitRecoveredEvent(ctx, r.reporter, r.job.ID, item, "decrypt", codec, decryptAttempts)
 	}
 
+	item.CodecFallback = pendingFallback
 	switch {
 	case index > 0:
 		item.StatusMessage = fmt.Sprintf("Completed after fallback to %s", codecName)

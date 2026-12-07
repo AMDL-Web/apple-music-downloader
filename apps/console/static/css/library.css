@@ -136,7 +136,8 @@
 }
 
 .rtrack > .rtrack-notes > .track-error,
-.rtrack > .rtrack-notes > .track-warn {
+.rtrack > .rtrack-notes > .track-warn,
+.rtrack > .rtrack-notes > .track-fallback-info {
   margin: 0;
 }
 

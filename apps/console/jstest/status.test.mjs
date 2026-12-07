@@ -17,6 +17,9 @@ import {
   CELL_MAX,
   activityView,
   alacDamageView,
+  isCodecDowngrade,
+  codecFallbackView,
+  fallbackSummary,
 } from '../static/js/lib/status.js';
 
 const ROLES = new Set(['info', 'success', 'danger', 'warning', 'neutral', 'skipped']);
@@ -242,4 +245,70 @@ test('alac_repaired activity renders as warning and alacDamageView formats times
   assert.equal(patchedOnly.badge, '2 packets patched');
   assert.match(patchedOnly.detail, /source escape-frame damage unconfirmed/);
   assert.doesNotMatch(patchedOnly.detail, /not bit-perfect lossless|tail samples lost/);
+});
+
+test('codecFallbackView and fallbackSummary distinguish lossy downgrades from lateral fallbacks', () => {
+  assert.equal(codecFallbackView(null), null);
+  assert.equal(codecFallbackView({ requested_codec: 'alac', actual_codec: 'alac' }), null);
+  assert.equal(isCodecDowngrade('alac', 'aac-lc'), true);
+  assert.equal(isCodecDowngrade('ec3', 'aac'), true);
+  assert.equal(isCodecDowngrade('aac', 'aac-lc'), true);
+  assert.equal(isCodecDowngrade('ec3', 'alac'), false);
+
+  const down = codecFallbackView({
+    requested_codec: 'alac',
+    actual_codec: 'aac-lc',
+    reason: 'no enhanced hls manifest',
+    is_downgrade: true,
+  });
+  assert.equal(down.isDowngrade, true);
+  assert.equal(down.role, 'warning');
+  assert.equal(down.badge, 'Downgraded · AAC-LC');
+  assert.equal(down.detail, 'Downgraded from ALAC to AAC-LC: no enhanced hls manifest');
+
+  const lateral = codecFallbackView({
+    requested_codec: 'ec3',
+    actual_codec: 'alac',
+    reason: 'codec ec3 not found in manifest',
+    is_downgrade: false,
+  });
+  assert.equal(lateral.isDowngrade, false);
+  assert.equal(lateral.role, 'info');
+  assert.equal(lateral.badge, 'Fallback · ALAC');
+  assert.equal(lateral.detail, 'Fell back from Dolby Atmos to ALAC: codec ec3 not found in manifest');
+
+  const downSum = fallbackSummary([
+    { requested_codec: 'alac', actual_codec: 'aac-lc', is_downgrade: true },
+    { requested_codec: 'ec3', actual_codec: 'alac', is_downgrade: false },
+  ]);
+  assert.equal(downSum.isDowngrade, true);
+  assert.equal(downSum.role, 'warning');
+  assert.equal(downSum.badge, 'Downgraded · AAC-LC');
+  assert.match(downSum.banner, /1 track downgraded to AAC-LC/);
+
+  const latSum = fallbackSummary([{ requested_codec: 'ec3', actual_codec: 'alac', is_downgrade: false }]);
+  assert.equal(latSum.isDowngrade, false);
+  assert.equal(latSum.role, 'info');
+  assert.equal(latSum.badge, 'Fallback · ALAC');
+  assert.equal(latSum.banner, '');
+
+  const downEvent = activityView({
+    type: 'codec_fallback',
+    phase: 'aac-lc',
+    message: 'Codec ALAC failed; falling back to AAC-LC',
+    payload: { requested_codec: 'alac', to_codec: 'aac-lc', reason: 'no enhanced hls manifest', is_downgrade: true },
+  });
+  assert.equal(downEvent.label, 'Codec downgraded');
+  assert.equal(downEvent.role, 'warning');
+  assert.match(downEvent.text, /ALAC → AAC-LC/);
+
+  const latEvent = activityView({
+    type: 'codec_fallback',
+    phase: 'alac',
+    message: 'Codec EC3 failed; falling back to ALAC',
+    payload: { requested_codec: 'ec3', to_codec: 'alac', reason: 'codec ec3 not found', is_downgrade: false },
+  });
+  assert.equal(latEvent.label, 'Codec fallback');
+  assert.equal(latEvent.role, 'info');
+  assert.match(latEvent.text, /Dolby Atmos → ALAC/);
 });

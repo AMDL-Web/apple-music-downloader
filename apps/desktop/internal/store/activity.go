@@ -24,6 +24,11 @@ type eventItem struct {
 	InvisibleDamagedFrames int    `json:"invisible_damaged_frames"`
 	FrameIndices           []int  `json:"frame_indices"`
 	SamplesPerFrame        uint32 `json:"samples_per_frame"`
+	FromCodec              string `json:"from_codec"`
+	ToCodec                string `json:"to_codec"`
+	RequestedCodec         string `json:"requested_codec"`
+	Reason                 string `json:"reason"`
+	IsDowngrade            bool   `json:"is_downgrade"`
 }
 
 // describe turns an event into an activity line; ok is false for events the
@@ -80,6 +85,15 @@ func describe(j *Job, e domain.Event) (text string, kind ActivityKind, ok bool) 
 		}
 		return "", 0, false
 	case domain.EventCodecFallback:
+		from := firstNonEmpty(it.RequestedCodec, it.FromCodec)
+		to := it.ToCodec
+		if from != "" && to != "" && !strings.EqualFold(from, to) {
+			reason := firstNonEmpty(it.Reason, e.Message)
+			if it.IsDowngrade || domain.IsCodecDowngrade(from, to) {
+				return locales.ActivityTrackCodecDowngraded(track, locales.CodecName(from), locales.CodecName(to)) + detail(reason), ActivityWarn, true
+			}
+			return locales.ActivityTrackCodecFallbackTo(track, locales.CodecName(from), locales.CodecName(to)) + detail(reason), ActivityInfo, true
+		}
 		return locales.ActivityTrackCodecFallback(track) + detail(e.Message), ActivityWarn, true
 	case domain.EventCodecFailed:
 		return locales.ActivityTrackPhaseFailed(track, strings.ToUpper(e.Phase)) + detail(e.Message), ActivityWarn, true

@@ -144,6 +144,7 @@ var configFields = []configField{
 			{value: "aac", labelFn: locales.FieldOptAAC},
 			{value: "aac-binaural", labelFn: locales.FieldOptAACBinaural},
 			{value: "aac-downmix", labelFn: locales.FieldOptAACDownmix},
+			{value: "aac-lc", labelFn: locales.FieldOptAACLC},
 		}},
 	{key: "download.codec_alternative", section: "quality", kind: fieldSwitch, labelFn: locales.FieldCodecAltLabel},
 	{key: "download.alac_max_sample_rate", section: "quality", kind: fieldSelect, labelFn: locales.FieldALACRateLabel,

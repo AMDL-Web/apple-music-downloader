@@ -92,7 +92,7 @@ func TestProcessJobAvoidsDuplicateSingleSongMetadataReads(t *testing.T) {
 		cfg.Download.MaxParallelDownloads = 1
 		cfg.Download.EmbedCover = false
 		cfg.Download.EmbedLyrics = false
-		cfg.Download.QualityPriority = []string{"alac"}
+		cfg.Download.QualityPriority = []string{"alac", "aac-lc"}
 		downloader := newTestDownloader(withDecryptLimit(&Downloader{cfg: cfg, catalog: catalog}, 1))
 		reporter := &recordingReporter{}
 		job := domain.Job{ID: "job-1", Input: "https://music.apple.com/cn/song/song/song-1", CanonicalKey: "song:cn:song-1"}
@@ -136,7 +136,7 @@ func TestProcessJobDoesNotRefetchResolvedAlbumPerTrack(t *testing.T) {
 		cfg.Download.MaxParallelDownloads = 1
 		cfg.Download.EmbedCover = false
 		cfg.Download.EmbedLyrics = false
-		cfg.Download.QualityPriority = []string{"alac"}
+		cfg.Download.QualityPriority = []string{"alac", "aac-lc"}
 		downloader := newTestDownloader(withDecryptLimit(&Downloader{cfg: cfg, catalog: catalog}, 1))
 		reporter := &recordingReporter{}
 		job := domain.Job{ID: "job-1", Input: "https://music.apple.com/cn/album/album/album-1", CanonicalKey: "album:cn:album-1"}

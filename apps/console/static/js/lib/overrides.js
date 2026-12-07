@@ -21,12 +21,12 @@ const CODEC_HINTS = {
   'aac-downmix': 'Spatial audio downmixed to stereo AAC',
   ec3: 'Dolby Atmos in Dolby Digital Plus',
   ac3: 'Dolby Digital surround',
+  'aac-lc': 'Lossy 256 kbps WebPlayback fallback',
 };
 
 /**
  * Codecs of quality_priority, in the order Settings lists them, with
- * Settings' label and a one-line description. AAC-LC is always the last
- * fallback and is not listed.
+ * Settings' label and a one-line description.
  */
 export const CODECS = settingsOptions('quality_priority').map((o) => ({ value: o.value, label: o.label, hint: CODEC_HINTS[o.value] || '' }));
 const CODEC_VALUES = CODECS.map((c) => c.value);
@@ -37,7 +37,7 @@ export const BIT_DEPTHS = settingsOptions('alac_max_bit_depth').map((o) => o.val
 
 /** The documented defaults (configs/config.example.yaml), used for a key the server leaves out. */
 export const OPTION_DEFAULTS = Object.freeze({
-  quality_priority: ['alac'],
+  quality_priority: ['alac', 'aac-lc'],
   codec_alternative: true,
   alac_max_sample_rate: 192000,
   alac_max_bit_depth: 24,
@@ -137,9 +137,9 @@ export const QUALITY_KEYS = ['quality_priority', 'codec_alternative', 'alac_max_
  */
 export const PRESETS = [
   { id: 'follow', label: 'Quality: Settings', values: {} },
-  { id: 'lossless', label: 'ALAC (lossless)', values: { quality_priority: ['alac'], codec_alternative: true } },
-  { id: 'atmos', label: 'Dolby Atmos, then ALAC', values: { quality_priority: ['ec3', 'alac'], codec_alternative: true } },
-  { id: 'aac', label: 'AAC', values: { quality_priority: ['aac'], codec_alternative: true } },
+  { id: 'lossless', label: 'ALAC (lossless)', values: { quality_priority: ['alac', 'aac-lc'], codec_alternative: true } },
+  { id: 'atmos', label: 'Dolby Atmos, then ALAC', values: { quality_priority: ['ec3', 'alac', 'aac-lc'], codec_alternative: true } },
+  { id: 'aac', label: 'AAC', values: { quality_priority: ['aac', 'aac-lc'], codec_alternative: true } },
 ];
 
 const pickQuality = (obj) => {
@@ -164,8 +164,8 @@ export function presetOverrides(defaults, preset, custom = null) {
   return buildOverrides(defaults, presetValues(defaults, preset, custom));
 }
 
-const SHORT = { alac: 'ALAC', ec3: 'Dolby Atmos', ac3: 'Dolby Digital', aac: 'AAC', 'aac-binaural': 'AAC binaural', 'aac-downmix': 'AAC downmix' };
-const LONG = { ...SHORT, alac: 'ALAC (lossless)' };
+const SHORT = { alac: 'ALAC', ec3: 'Dolby Atmos', ac3: 'Dolby Digital', aac: 'AAC', 'aac-binaural': 'AAC binaural', 'aac-downmix': 'AAC downmix', 'aac-lc': 'AAC-LC' };
+const LONG = { ...SHORT, alac: 'ALAC (lossless)', 'aac-lc': 'AAC-LC (Web 256k)' };
 
 /** A codec's short name ("Dolby Atmos"), as Settings and the record drawer say it; `long` spells ALAC as "ALAC (lossless)". */
 export const codecName = (value, long = false) => (long ? LONG : SHORT)[value] || value;
@@ -220,10 +220,19 @@ export function probedQuality(values, slots) {
   const list = values && Array.isArray(values.quality_priority) ? values.quality_priority : [];
   const tried = values && values.codec_alternative === false ? list.slice(0, 1) : list;
   const offered = (Array.isArray(slots) ? slots : []).filter((s) => s.tracks > 0);
-  const hit = tried.map((c) => offered.find((s) => s.id === c)).find(Boolean);
-  const best = hit && hit.best ? hit.best.split(' · ')[0] : '';
-  const fallback = values && values.codec_alternative === false ? 'nothing' : AAC_LC;
-  const text = hit ? `${codecName(hit.id, true)}${best ? `, ${best}` : ''}` : fallback;
+  let text = 'nothing';
+  for (const c of tried) {
+    if (c === 'aac-lc') {
+      text = AAC_LC;
+      break;
+    }
+    const hit = offered.find((s) => s.id === c);
+    if (hit) {
+      const best = hit.best ? hit.best.split(' · ')[0] : '';
+      text = `${codecName(hit.id, true)}${best ? `, ${best}` : ''}`;
+      break;
+    }
+  }
   return { text, warning: probeWarning(values, slots) };
 }
 
@@ -255,6 +264,8 @@ export function linkQuality(values, probe, preview) {
   if (!values) return null;
   if (probe) return probedQuality(values, qualityOverview(probe));
   const traits = preview && Array.isArray(preview.audio_traits) ? preview.audio_traits : [];
-  if (!traits.length || traits.some((t) => ENHANCED_TRAITS.includes(t)) || values.codec_alternative === false) return null;
+  const list = Array.isArray(values.quality_priority) ? values.quality_priority : [];
+  const tried = values.codec_alternative === false ? list.slice(0, 1) : list;
+  if (!traits.length || traits.some((t) => ENHANCED_TRAITS.includes(t)) || !tried.includes('aac-lc')) return null;
   return { text: AAC_LC, warning: '' };
 }

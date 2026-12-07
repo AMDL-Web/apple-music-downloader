@@ -100,3 +100,29 @@ func TestRowMatchesJobJSONProjection(t *testing.T) {
 		t.Fatalf("Row JSON mismatch:\n got: %s\nwant: %s", got, want)
 	}
 }
+
+func TestSummarySurfacesCodecFallbackCountsAndWarnings(t *testing.T) {
+	t.Parallel()
+	d := client.DownloadDetail{
+		Job: domain.Job{ID: "job_fb", Status: domain.JobCompleted, TotalItems: 3, CompletedItems: 3},
+		Items: []domain.JobItem{
+			{Index: 1, Title: "One", Status: domain.ItemCompleted, Codec: "alac", BitDepth: 24, SampleRate: 48000},
+			{Index: 2, Title: "Two", Status: domain.ItemCompleted, Codec: "aac-lc", CodecFallback: domain.NewCodecFallback("alac", "aac-lc", "no enhanced hls manifest")},
+			{Index: 3, Title: "Three", Status: domain.ItemCompleted, Codec: "alac", BitDepth: 24, SampleRate: 48000, CodecFallback: domain.NewCodecFallback("ec3", "alac", "codec ec3 not found")},
+		},
+	}
+	s := Summary(d)
+	if s["downgraded_tracks"] != 1 || s["fallback_tracks"] != 2 {
+		t.Fatalf("counts = downgraded:%v fallback:%v, want 1 and 2", s["downgraded_tracks"], s["fallback_tracks"])
+	}
+	tracks := s["tracks"].([]Track)
+	if tracks[0].CodecFallback != nil || tracks[0].CodecFallbackWarning != "" {
+		t.Errorf("clean track[0] unexpectedly has fallback: %+v", tracks[0])
+	}
+	if tracks[1].CodecFallback == nil || !tracks[1].CodecFallback.IsLossyDowngrade() || tracks[1].CodecFallbackWarning == "" {
+		t.Errorf("downgraded track[1] missing fallback metadata/warning: %+v", tracks[1])
+	}
+	if tracks[2].CodecFallback == nil || tracks[2].CodecFallback.IsLossyDowngrade() || tracks[2].CodecFallbackWarning == "" {
+		t.Errorf("lateral track[2] missing non-downgrade fallback metadata: %+v", tracks[2])
+	}
+}

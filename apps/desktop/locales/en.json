@@ -1130,6 +1130,76 @@
       }
     }
   },
+  "trackStateDowngraded": "Downgraded",
+  "trackStateFallback": "Fallback",
+  "albumBadgeDowngradedCodec": "Downgraded · {codec}",
+  "@albumBadgeDowngradedCodec": {
+    "placeholders": {
+      "codec": {
+        "type": "String"
+      }
+    }
+  },
+  "albumBadgeDowngraded": "Quality downgraded",
+  "albumBadgeFallbackCodec": "Fallback · {codec}",
+  "@albumBadgeFallbackCodec": {
+    "placeholders": {
+      "codec": {
+        "type": "String"
+      }
+    }
+  },
+  "albumBadgeFallback": "Codec fallback",
+  "trackCodecDowngradeNote": "Downgraded from {requested} to {actual} — {reason}",
+  "@trackCodecDowngradeNote": {
+    "placeholders": {
+      "requested": {
+        "type": "String"
+      },
+      "actual": {
+        "type": "String"
+      },
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "trackCodecDowngradeNotePlain": "Downgraded from {requested} to {actual} (preferred codec unavailable)",
+  "@trackCodecDowngradeNotePlain": {
+    "placeholders": {
+      "requested": {
+        "type": "String"
+      },
+      "actual": {
+        "type": "String"
+      }
+    }
+  },
+  "trackCodecFallbackNote": "Fell back from {requested} to {actual} — {reason}",
+  "@trackCodecFallbackNote": {
+    "placeholders": {
+      "requested": {
+        "type": "String"
+      },
+      "actual": {
+        "type": "String"
+      },
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "trackCodecFallbackNotePlain": "Fell back from {requested} to {actual}",
+  "@trackCodecFallbackNotePlain": {
+    "placeholders": {
+      "requested": {
+        "type": "String"
+      },
+      "actual": {
+        "type": "String"
+      }
+    }
+  },
   "trackStateNotOffered": "Not offered",
   "trackStateFailed": "Failed",
   "trackStateCancelled": "Cancelled",
@@ -1570,13 +1640,14 @@
   "fieldCatalogLangJaJP": "Japanese",
   "fieldCatalogLangZhHant": "Chinese, Traditional",
   "fieldQualityPriorityLabel": "Codec priority",
-  "fieldQualityPriorityHelp": "Drag or use arrows to reorder, and +/− to enable codecs. AAC is always tried last.",
+  "fieldQualityPriorityHelp": "Drag or use arrows to reorder, and +/− to enable codecs. Add AAC-LC (Web 256k) to allow lossy web fallback.",
   "fieldOptALAC": "ALAC (lossless)",
   "fieldOptEC3": "Dolby Atmos (E-AC-3)",
   "fieldOptAC3": "Dolby Digital (AC-3)",
   "fieldOptAAC": "AAC (Enhanced HLS)",
   "fieldOptAACBinaural": "AAC binaural",
   "fieldOptAACDownmix": "AAC Dolby downmix",
+  "fieldOptAACLC": "AAC-LC (Web 256k)",
   "fieldCodecAltLabel": "Fall back to the next codec",
   "fieldALACRateLabel": "Highest ALAC sample rate",
   "fieldALACDepthLabel": "Highest ALAC bit depth",
@@ -2558,6 +2629,34 @@
   "@activityTrackCodecFallback": {
     "placeholders": {
       "track": {
+        "type": "String"
+      }
+    }
+  },
+  "activityTrackCodecDowngraded": "{track} downgraded from {from} to {to}",
+  "@activityTrackCodecDowngraded": {
+    "placeholders": {
+      "track": {
+        "type": "String"
+      },
+      "from": {
+        "type": "String"
+      },
+      "to": {
+        "type": "String"
+      }
+    }
+  },
+  "activityTrackCodecFallbackTo": "{track} fell back from {from} to {to}",
+  "@activityTrackCodecFallbackTo": {
+    "placeholders": {
+      "track": {
+        "type": "String"
+      },
+      "from": {
+        "type": "String"
+      },
+      "to": {
         "type": "String"
       }
     }

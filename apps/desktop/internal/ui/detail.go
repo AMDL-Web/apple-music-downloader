@@ -304,8 +304,8 @@ func (a *App) trackRow(k *Tokens, initial domain.JobItem, r ui.ListRow, accent f
 			state.Tooltip(func() string {
 				_ = a.sig.rev.Get()
 				it, _ := curItem()
-				if it.Status == domain.ItemCompleted && it.ALACDamage.HasDamage() {
-					return formatALACDamageNote(it.ALACDamage, it.SampleRate)
+				if it.Status == domain.ItemCompleted {
+					return trackWarningTooltip(it.ALACDamage, it.SampleRate, it.CodecFallback)
 				}
 				return ""
 			})
@@ -356,6 +356,36 @@ func formatALACDamageNote(dmg *domain.ALACDamage, sampleRate int) string {
 		return locales.TrackALACPatchedNote(n, where)
 	}
 	return locales.TrackALACPatchedNotePlain(n)
+}
+
+func formatCodecFallbackNote(fb *domain.CodecFallback) string {
+	if !fb.HasFallback() {
+		return ""
+	}
+	req := locales.CodecName(fb.RequestedCodec)
+	act := locales.CodecName(fb.ActualCodec)
+	reason := strings.TrimSpace(fb.Reason)
+	if fb.IsLossyDowngrade() {
+		if reason != "" {
+			return locales.TrackCodecDowngradeNote(req, act, reason)
+		}
+		return locales.TrackCodecDowngradeNotePlain(req, act)
+	}
+	if reason != "" {
+		return locales.TrackCodecFallbackNote(req, act, reason)
+	}
+	return locales.TrackCodecFallbackNotePlain(req, act)
+}
+
+func trackWarningTooltip(dmg *domain.ALACDamage, sampleRate int, fb *domain.CodecFallback) string {
+	var parts []string
+	if dmg.HasDamage() {
+		parts = append(parts, formatALACDamageNote(dmg, sampleRate))
+	}
+	if fb.HasFallback() {
+		parts = append(parts, formatCodecFallbackNote(fb))
+	}
+	return strings.Join(parts, "\n")
 }
 
 // stageCellFn is a track's stage bar in a column bar wide, which grows while
@@ -447,6 +477,12 @@ func trackState(k *Tokens, it *domain.JobItem) {
 	case domain.ItemCompleted:
 		if it.ALACDamage.HasDamage() {
 			show(icWarn, alacStateLabel(it.ALACDamage), k.Warn)
+		} else if it.CodecFallback.HasFallback() {
+			if it.CodecFallback.IsLossyDowngrade() {
+				show(icWarn, locales.TrackStateDowngraded(), k.Warn)
+			} else {
+				show(icCheck, locales.TrackStateFallback(), k.Muted)
+			}
 		} else {
 			show(icCheck, locales.TrackStateSaved(), k.OK)
 		}

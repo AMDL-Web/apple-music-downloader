@@ -37,7 +37,7 @@ wins when they disagree, so details are not copied here.
 | Canonical key | A one-off run's (a station's) dedup identity: type, storefront and id; record runs dedup by their record | `internal/jobs#canonicalKey` |
 | Run order | The order queued jobs start in, lowest `queue_order` first; a move changes it | `internal/db#Store.MoveQueuedJob` |
 | Quality priority | The ordered codec list a track is tried in | `configs/config.example.yaml#download.quality_priority` |
-| Codec fallback | Moving to the next codec when one codec's attempts run out; AAC-LC over WebPlayback is the implicit last resort | [docs/download-pipeline.md](docs/download-pipeline.md#retries-and-codec-fallback) |
+| Codec fallback | Moving to the next codec in `download.quality_priority` when one codec is unavailable or runs out of attempts; `aac-lc` (WebPlayback 256k) is listed explicitly | [docs/download-pipeline.md](docs/download-pipeline.md#retries-and-codec-fallback) |
 | Checkpoint | The resumable on-disk copy of an Enhanced HLS track's encrypted media in `download.temp_dir`, read back fragment by fragment during decrypt | [docs/download-pipeline.md](docs/download-pipeline.md#encrypted-checkpoints) |
 | Simulate mode | Real catalog data and media selection, then the real pipeline over a pretend media backend: paced transfers, no disk writes, no wrapper | `internal/media#simulatedMedia` |
 | Media backend | The I/O side of the per-track pipeline (transfers, wrapper, disk); production and simulate mode differ only here | `internal/media#mediaBackend` |

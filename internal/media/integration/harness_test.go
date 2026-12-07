@@ -204,7 +204,7 @@ func testConfig(t *testing.T) config.Config {
 	cfg.Download.DownloadsDir = t.TempDir()
 	cfg.Download.TempDir = t.TempDir()
 	cfg.Download.MaxAttempts = 1
-	cfg.Download.QualityPriority = []string{"alac"}
+	cfg.Download.QualityPriority = []string{"alac", "aac-lc"}
 	cfg.Download.CodecAlternative = true
 	cfg.Download.EmbedCover = false
 	cfg.Download.SaveAlbumCover = false
