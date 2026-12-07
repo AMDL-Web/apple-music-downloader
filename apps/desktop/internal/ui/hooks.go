@@ -158,16 +158,29 @@ func (a *App) hookList(k *Tokens) {
 					})
 				})
 			}, func() {
-				ui.For(func() []client.HookEntry {
+				// Pass only structural hook identity so toggling Enabled or
+				// updating events/runs animates the row's switch smoothly
+				// instead of dropping and remounting it.
+				type hookRowKey struct {
+					name   string
+					typ    string
+					preset string
+				}
+				ui.For(func() []hookRowKey {
 					_ = a.sig.rev.Get()
-					if h := a.Store.Server.Hooks; h != nil {
-						return h.Entries
+					h := a.Store.Server.Hooks
+					if h == nil {
+						return nil
 					}
-					return nil
-				}, func(e client.HookEntry) string {
-					return e.Name
-				}, func(e client.HookEntry) {
-					a.hookRow(k, e.Name)
+					keys := make([]hookRowKey, len(h.Entries))
+					for i := range h.Entries {
+						keys[i] = hookRowKey{name: h.Entries[i].Name, typ: h.Entries[i].Type, preset: h.Entries[i].Preset}
+					}
+					return keys
+				}, func(hk hookRowKey) string {
+					return hk.name
+				}, func(hk hookRowKey) {
+					a.hookRow(k, hk.name)
 				})
 			})
 		})

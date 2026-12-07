@@ -221,8 +221,9 @@ func (a *App) hitTile(k *Tokens, h client.SearchHit, key string, size func() flo
 				}
 				if round {
 					a.artistFlySource(cover, from, int(2*ui.Untrack(size)))
+				} else {
+					a.flySource(cover, from, partCover, "", radius)
 				}
-				a.flySource(cover, from, partCover, "", radius)
 			})
 
 			if round {

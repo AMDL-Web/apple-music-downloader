@@ -99,11 +99,11 @@ func (a *App) flightGuard() {
 				style.Position(style.Absolute),
 				style.Left(func() style.Length {
 					_ = a.sig.fly.Get()
-					return style.Px(f.src[partCover].box.X - guard.LayoutBounds().X)
+					return style.Offset(f.src[partCover].box.X - guard.LayoutBounds().X)
 				}),
 				style.Top(func() style.Length {
 					_ = a.sig.fly.Get()
-					return style.Px(f.src[partCover].box.Y - guard.LayoutBounds().Y)
+					return style.Offset(f.src[partCover].box.Y - guard.LayoutBounds().Y)
 				}),
 				style.Width(func() style.Length {
 					_ = a.sig.fly.Get()

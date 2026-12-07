@@ -170,3 +170,40 @@ func TestCoverFadesBackToStillOnVideoError(t *testing.T) {
 		t.Errorf("after video error, cover still shows red %d instead of falling back to still", r)
 	}
 }
+
+// ShowCover's Place callback must allow negative X and Y offsets so flying
+// covers can pull up and left from their resting layout slot.
+func TestShowCoverPlaceAllowsNegativeOffsets(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	dx := ui.NewSignal[float32](-32)
+	dy := ui.NewSignal[float32](-78)
+	tt := ui.NewTester(func() {
+		ui.Box().Style(style.Width(240), style.Height(240), style.Background(style.RGB(255, 255, 255))).Children(func() {
+			ui.Box().Style(style.Position(style.Absolute), style.Left(60), style.Top(100)).Children(func() {
+				ShowCover(func() Cover {
+					return Cover{
+						Placeholder: style.RGB(220, 40, 40),
+						Size:        100,
+						Color:       1,
+						Place: func(ui.Element) Placement {
+							return Placement{X: dx.Get(), Y: dy.Get(), Scale: 0.7, Radius: 8}
+						},
+					}
+				})
+			})
+		})
+	}, 240, 240)
+	tt.SetScale(1)
+	tt.Frame()
+
+	img := tt.Image()
+	// Placed at (60-32, 100-78) = (28, 22), size 70x70 -> inside (40, 35) must be red.
+	if c := img.RGBAAt(40, 35); c.R < 180 || c.G > 80 {
+		t.Fatalf("expected red cover at negative-offset target (40,35), got %v", c)
+	}
+	// Slot's unplaced lower-right corner (145, 185) must stay white background.
+	if c := img.RGBAAt(145, 185); c.R < 230 || c.G < 230 || c.B < 230 {
+		t.Fatalf("expected white background at unplaced slot corner (145,185), got %v", c)
+	}
+}

@@ -459,14 +459,34 @@ func (a *App) pageBand(k *Tokens, l heroLayout, hcLive *heroColorsLive) {
 		}
 		bar := ui.Column().Key("bar").Style(barAttrs...)
 		bar.Children(func() {
-			ui.Dynamic(func() {
+			// Key by job ID rather than rebuilding on every a.sig.rev tick so
+			// widgets.ShowAlbumBar retains its Animated springs across SSE
+			// progress updates and eases smoothly.
+			ui.DynamicOn(func() string {
 				_ = a.sig.rev.Get()
-				j := s.Detail()
-				if j == nil {
+				if j := s.Detail(); j != nil {
+					return j.ID
+				}
+				return ""
+			}, func(jobID string) {
+				if jobID == "" {
 					return
 				}
-				hc := heroColorsFor(a.pagePalette(), k)
-				albumProgress(k, j, "album", 8, hc.title, hc.title.Alpha(0.16), hc.accent, hc.meta, 12, true)
+				albumProgressFn(
+					k,
+					func() *store.Job {
+						_ = a.sig.rev.Get()
+						return s.Detail()
+					},
+					"album",
+					8,
+					hcLive.title.Get,
+					func() style.Color { return hcLive.title.Get().Alpha(0.16) },
+					hcLive.accent.Get,
+					hcLive.meta.Get,
+					12,
+					true,
+				)
 			})
 		})
 	})
