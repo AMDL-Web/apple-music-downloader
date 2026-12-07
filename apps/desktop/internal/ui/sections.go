@@ -6,8 +6,6 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"amdl/apps/desktop/internal/ffmpeg"
-	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
@@ -30,9 +28,6 @@ func (a *App) backendSection(c *ui.Context, k *Tokens, id string) {
 	case "library_sync":
 		a.syncAccounts(c, k)
 	case "server":
-		if a.Settings.Mode == mode.Standalone {
-			a.optionalFFmpegCard(c, k)
-		}
 		a.configFile(c, k)
 	}
 }
@@ -142,32 +137,6 @@ const (
 	fromRun
 )
 
-// optionalFFmpegCard exposes tools.ffmpeg strictly as an optional advanced
-// override in the Server section for standalone mode.
-func (a *App) optionalFFmpegCard(c *ui.Context, k *Tokens) {
-	d := &a.set.draft
-	card(c, k).Gap(8).Children(func() {
-		ui.Column(c).Gap(2).Children(func() {
-			ui.Text(c, "ffmpeg").FontSize(13).FontWeight(600)
-			ui.Text(c, locales.SettingsFFmpegOptionalHelp()).FontSize(11.5).TextColor(k.Faint)
-		})
-		placeholder := locales.SettingsFactOptionalMissing()
-		if p, src, err := ffmpeg.Find(""); err == nil {
-			placeholder = fmt.Sprintf("%s · %s", src, p)
-		}
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			field(c, k, "ffmpeg-advanced", &d.FFmpeg, placeholder, true)
-			if d.FFmpeg != a.Settings.FFmpeg {
-				if button(c, k, buttonPrimary, locales.ActionApply(), nil).Clicked() {
-					next := a.Settings
-					next.FFmpeg = d.FFmpeg
-					a.Act.ApplySettings(next)
-				}
-			}
-		})
-	})
-}
-
 // facts are the section's startup values. A value the backend did not
 // report is left out rather than shown as a dash.
 func (a *App) facts(c *ui.Context, k *Tokens, id string) {
@@ -189,13 +158,6 @@ func (a *App) facts(c *ui.Context, k *Tokens, id string) {
 		if sys != nil {
 			add(fact{label: locales.SettingsFactVersion(), value: versionText(sys.Version, sys.Commit), from: fromRun, mono: true})
 			add(fact{label: locales.SettingsFactStarted(), value: locales.FormatDateTime(sys.StartedAt.Local()), from: fromRun})
-			for _, t := range sys.Tools {
-				if t.Available {
-					add(fact{label: t.Name, value: t.Path, mono: true})
-				} else {
-					add(fact{label: t.Name, value: locales.SettingsFactOptionalMissing()})
-				}
-			}
 		}
 		if st != nil {
 			add(fact{label: locales.SettingsFactListenAddr(), value: st.Listen, mono: true})

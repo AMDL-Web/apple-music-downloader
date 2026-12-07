@@ -121,9 +121,6 @@ func (a *App) fieldOff(f *configField) bool {
 	case "simulate.min_speed_kbps", "simulate.max_speed_kbps":
 		on, _ := cf.Value("simulate.enabled").(bool)
 		return !on
-	case "download.integrity_mode":
-		on, _ := cf.Value("download.check_integrity").(bool)
-		return !on
 	case "library_sync.interval_minutes":
 		on, _ := cf.Value("library_sync.enabled").(bool)
 		return !on

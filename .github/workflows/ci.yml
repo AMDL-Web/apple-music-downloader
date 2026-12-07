@@ -1,7 +1,8 @@
 name: CI
 
 # Build, test and scan every push to main and every pull request. Setup steps
-# install the toolchain README.md lists (Go, Node.js, ffmpeg); each check step
+# install the toolchain README.md lists (Go, Node.js, plus test-only ffmpeg for
+# internal/media golden reference parity); each check step
 # then calls one Makefile target, so `make check` locally runs what this
 # workflow runs. Here `make cover` stands for `make test` (the same tests, with
 # a coverage summary), and it and `make race` run as parallel jobs. The
@@ -158,7 +159,8 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Install ffmpeg
+      - name: Install test-only ffmpeg oracle
+        if: ${{ !startsWith(matrix.race_shard, 'api:') }}
         uses: ./.github/actions/ffmpeg
         with:
           phase: start
@@ -174,11 +176,13 @@ jobs:
         with:
           node-version: '26'
 
-      # The media tests that remux, decode or integrity-check real audio skip
-      # when ffmpeg is not on PATH; the runner image does not ship it. Save on
-      # one heavy leg (Blacksmith) and one ubuntu-latest leg so both runner
-      # caches stay warm.
-      - name: Wait for ffmpeg
+      # AMDL has zero runtime ffmpeg dependency, but internal/media/*_test.go
+      # synthesizes real codec fixtures and cross-checks pure-Go .m4a outputs
+      # against ffmpeg as an external golden oracle (skipping when absent).
+      # Only non-api legs run internal/media; save on one heavy leg (Blacksmith)
+      # and one ubuntu-latest leg so both runner caches stay warm.
+      - name: Wait for test-only ffmpeg oracle
+        if: ${{ !startsWith(matrix.race_shard, 'api:') }}
         uses: ./.github/actions/ffmpeg
         with:
           phase: wait

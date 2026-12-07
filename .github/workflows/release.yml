@@ -299,7 +299,7 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 1
 
-      - name: Install ffmpeg
+      - name: Install test-only ffmpeg oracle
         uses: ./.github/actions/ffmpeg
         with:
           phase: start
@@ -316,7 +316,7 @@ jobs:
         with:
           node-version: '26'
 
-      - name: Wait for ffmpeg
+      - name: Wait for test-only ffmpeg oracle
         uses: ./.github/actions/ffmpeg
         with:
           phase: wait
@@ -346,7 +346,8 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 1
 
-      - name: Install ffmpeg
+      - name: Install test-only ffmpeg oracle
+        if: ${{ !startsWith(matrix.shard, 'api:') }}
         uses: ./.github/actions/ffmpeg
         with:
           phase: start
@@ -363,7 +364,8 @@ jobs:
         with:
           node-version: '26'
 
-      - name: Wait for ffmpeg
+      - name: Wait for test-only ffmpeg oracle
+        if: ${{ !startsWith(matrix.shard, 'api:') }}
         uses: ./.github/actions/ffmpeg
         with:
           phase: wait

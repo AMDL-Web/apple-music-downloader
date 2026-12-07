@@ -15,7 +15,7 @@ Downloading needs two things on the machine that runs the backend:
    macOS arm64, Linux x86_64 and Windows x86_64, and in a QEMU guest elsewhere
    ([The wrapper](#the-wrapper)).
 
-(`ffmpeg` is optional — only needed if you switch `download.integrity_mode` to `full`; see [ffmpeg](#ffmpeg).)
+No external media tools (`ffmpeg`, etc.) are required.
 
 ## Install the binary
 
@@ -67,8 +67,8 @@ Its options are `-Version`, `-InstallDir`, `-Service`, `-Wrapper`, `-Force` and
 
 ### Homebrew and Scoop
 
-Each release renders a Homebrew formula and a Scoop manifest that install `amdl` with
-ffmpeg as a dependency (`deploy/packaging/`). They reach users through a tap and a bucket
+Each release renders a Homebrew formula and a Scoop manifest that install the standalone
+`amdl` binary (`deploy/packaging/`). They reach users through a tap and a bucket
 from 2.0.1 on; 2.0.0 installs with the scripts above or Docker. Once they are published:
 
 ```bash
@@ -116,8 +116,7 @@ computer, whose setup screen checks and installs what that needs (see
 [A wrapper amdl runs](#a-wrapper-amdl-runs)). Afterwards Settings › Connection shows
 that wrapper, offers its update when a newer guest is pinned, and stops or uninstalls
 it, optionally with the account's disk. No external runtime tools are required or bundled
-(QEMU is only installed when the host cannot run the wrapper natively, and optional `ffmpeg`
-is only exposed as an advanced setting under Settings › Server). The app keeps its
+(QEMU is only installed when the host cannot run the wrapper natively). The app keeps its
 settings beside the backend's files ([Where files go](#where-files-go)), which
 uninstalling the app leaves in place.
 
@@ -135,34 +134,10 @@ and open the release page to upgrade through the package manager.
 CLI reads `apps/desktop/mygo.config.ts` with; disk images are made on macOS only, and the
 Windows installer where NSIS is installed.
 
-## ffmpeg
-
-Standard downloads (progressive M4A muxing for ALAC, AAC, AAC-LC, AC-3, and E-AC-3/Atmos,
-tagging, cover art, and default `quick` integrity checks) run entirely in pure Go and do not
-require `ffmpeg`.
-
-`ffmpeg` is strictly optional and only needed if you switch `download.integrity_mode` to
-`full` (whole-track decode) or encounter a rare non-standard MP4 container fallback. When
-desired, install it with your package manager or point `tools.ffmpeg` in `config.yaml` (or
-Settings › Server in the desktop app) at the binary path:
-
-| System | Command |
-| --- | --- |
-| macOS | `brew install ffmpeg` |
-| Debian, Ubuntu | `sudo apt-get install ffmpeg` |
-| Fedora | `sudo dnf install ffmpeg-free` (or `ffmpeg` from RPM Fusion) |
-| Arch | `sudo pacman -S ffmpeg` |
-| Alpine | `sudo apk add ffmpeg` |
-| Windows | `winget install --id Gyan.FFmpeg -e`, or `scoop install ffmpeg` |
-
-`amdl service install` works without `ffmpeg`; if `ffmpeg` is already on `PATH`, it records
-its full path as `tools.ffmpeg` for convenience. `amdl doctor` reports `ffmpeg` as an
-optional non-required check.
-
 ## Try it without a wrapper
 
 Simulate mode reads the real catalog and selects real media, then fakes the transfer,
-decryption and file writes, so it needs neither a wrapper nor ffmpeg
+decryption and file writes, so it needs no wrapper
 ([configuration.md](configuration.md#simulate-mode)). In an empty directory:
 
 ```bash
@@ -170,8 +145,7 @@ amdl serve
 ```
 
 The first start writes `configs/config.yaml` and `data/` into the current directory and
-serves the API and web console on `http://127.0.0.1:18080`; its ffmpeg warning does not
-apply to simulated downloads. In a second terminal:
+serves the API and web console on `http://127.0.0.1:18080`. In a second terminal:
 
 ```bash
 export AMDL_URL=http://127.0.0.1:18080
@@ -276,7 +250,7 @@ built into amdl.
 Running `amdl wrapper install` again replaces a guest whose sha256 differs from the pin.
 
 The desktop app's setup screen does the same in standalone mode, row by row (no QEMU
-row where the manager runs natively): it shows the QEMU or ffmpeg package command and runs it after Run (it only shows a command that
+row where the manager runs natively): it shows the QEMU package command and runs it after Run (it only shows a command that
 needs `sudo`), downloads and checks the guest with progress and Cancel, starts the
 backend and takes the Apple ID and two-step code.
 
@@ -380,7 +354,7 @@ Then check everything at once:
 amdl doctor
 ```
 
-It checks the server, its ffmpeg and its wrapper, and ffmpeg on this machine, and prints
+It checks the server, its wrapper, and the local service, and prints
 a hint for each failure.
 
 > **Cloud / VPS hosts**: if Apple's catalog API (`amp-api.music.apple.com`) returns `503`

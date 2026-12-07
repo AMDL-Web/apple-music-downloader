@@ -16,7 +16,7 @@ import (
 // getConfig returns the keys clients can change: the runtime keys as they
 // run, and the restart keys as saved in config.yaml, which apply on the next
 // start; pending_restart names the ones that differ from the running values.
-// The file-only keys (server.listen, database.path, tools.ffmpeg) are
+// The file-only keys (server.listen, database.path) are
 // omitted. A hand edit of a runtime key shows after POST /config/reload.
 func (s *Server) getConfig(w http.ResponseWriter, r *http.Request) {
 	s.writeConfigView(w, nil)
@@ -91,7 +91,7 @@ func (s *Server) writeConfigResponse(w http.ResponseWriter, cfg config.Config, r
 // keep their current values, present fields (including whole sections) are
 // replaced. The merged result must pass full config validation, the same
 // Validate a start runs, so a saved value always loads. The file-only keys
-// (server.listen, database.path, tools.ffmpeg) are rejected, and so is
+// (server.listen, database.path) are rejected, and so is
 // wrapper.address while this process runs the wrapper itself. Accepted
 // changes are written back to the combined config file; runtime keys apply to
 // new requests and newly started jobs at once, restart keys on the next start

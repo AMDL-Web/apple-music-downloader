@@ -87,7 +87,7 @@ func TestSetupRunsAnInstallOnlyAfterRun(t *testing.T) {
 	if _, ok := tt.Find("Install…"); !ok {
 		t.Fatalf("no Install… for QEMU: %q", tt.Texts())
 	}
-	// The first Install… is QEMU's, the row above ffmpeg's.
+	// Confirm Install… belongs to the QEMU row.
 	inst, _ := tt.Find("Install…")
 	if inst.Y > r.Y+40 {
 		t.Fatalf("the first Install… is not QEMU's")

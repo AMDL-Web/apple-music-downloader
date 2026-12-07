@@ -76,9 +76,7 @@ func TestDecryptToFlatAudioFileParallelALACDeterminismAndRepair(t *testing.T) {
 		}
 
 		tmp := t.TempDir()
-		cfg := config.Default()
-		cfg.Tools.FFmpeg = filepath.Join(tmp, "no-such-ffmpeg")
-		proc := newMP4Processor(cfg)
+		proc := newMP4Processor(config.Default())
 
 		var wantBytes []byte
 		var wantRes progressiveMuxResult
@@ -91,7 +89,7 @@ func TestDecryptToFlatAudioFileParallelALACDeterminismAndRepair(t *testing.T) {
 			if err != nil {
 				t.Fatalf("workers=%d: %v", workers, err)
 			}
-			if !res.usedPureGo || !res.check.verified || res.check.err != nil || res.check.repairedPackets != brokenCount {
+			if !res.check.verified || res.check.err != nil || res.check.repairedPackets != brokenCount {
 				t.Fatalf("workers=%d: res=%+v want repaired=%d", workers, res, brokenCount)
 			}
 			if err := ammp4.VerifyMP4FileLayout(context.Background(), outPath); err != nil {
@@ -145,9 +143,7 @@ func TestDecryptToFlatAudioFileParallelALACDeterminismAndRepair(t *testing.T) {
 		}
 
 		tmp := t.TempDir()
-		cfg := config.Default()
-		cfg.Tools.FFmpeg = filepath.Join(tmp, "no-such-ffmpeg")
-		proc := newMP4Processor(cfg)
+		proc := newMP4Processor(config.Default())
 
 		wantErrSubstr := fmt.Sprintf("ALAC packet 20 of %d does not parse", len(samples))
 		for _, workers := range []int{1, 2, 4, 8} {
@@ -171,11 +167,9 @@ func TestDecryptToFlatAudioFileEdgeCasesAndGuards(t *testing.T) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not available")
 	}
-	cfg := config.Default()
-	cfg.Tools.FFmpeg = "ffmpeg"
-	proc := newMP4Processor(cfg)
+	proc := newMP4Processor(config.Default())
 
-	t.Run("ffmpeg-fallback-multi-entry-edts", func(t *testing.T) {
+	t.Run("multi-entry-edts-pure-go", func(t *testing.T) {
 		t.Parallel()
 		alacRaw := generateFragmentedALAC(t, "1", 44100, "s16p", "")
 		f, err := mp4ff.DecodeFile(bytes.NewReader(alacRaw))
@@ -192,23 +186,23 @@ func TestDecryptToFlatAudioFileEdgeCasesAndGuards(t *testing.T) {
 		if err := f.Encode(&withEdts); err != nil {
 			t.Fatal(err)
 		}
-		outPath := filepath.Join(t.TempDir(), "direct-fallback.m4a")
+		outPath := filepath.Join(t.TempDir(), "direct-edts.m4a")
 		afterInputCalled := false
 		res, err := proc.decryptToFlatAudioFile(context.Background(), bytes.NewReader(withEdts.Bytes()), outPath, identityKeySource, decryptToFlatOptions{
 			verifyInline: true,
 			afterInput:   func() { afterInputCalled = true },
 		})
 		if err != nil {
-			t.Fatalf("decryptToFlatAudioFile fallback: %v", err)
+			t.Fatalf("decryptToFlatAudioFile multi-entry edts: %v", err)
 		}
-		if res.usedPureGo {
-			t.Fatal("expected ffmpeg fallback")
+		if !res.check.verified || res.check.err != nil {
+			t.Fatalf("unexpected inline check: %+v", res.check)
 		}
 		if !afterInputCalled {
-			t.Fatal("afterInput was not called on fallback path")
+			t.Fatal("afterInput was not called")
 		}
-		if err := proc.checkIntegrityFile(context.Background(), outPath); err != nil {
-			t.Fatalf("fallback output invalid: %v", err)
+		if err := ffmpegDecodeVerify(context.Background(), outPath); err != nil {
+			t.Fatalf("multi-entry edts output invalid: %v", err)
 		}
 	})
 
@@ -305,9 +299,7 @@ func TestDecryptToFlatAudioFileConcurrentStreamsBitExact(t *testing.T) {
 	}
 	wantPCM := decodePCMSHA256(t, plainPath)
 
-	cfg := config.Default()
-	cfg.Tools.FFmpeg = filepath.Join(tmp, "no-such-ffmpeg")
-	proc := newMP4Processor(cfg)
+	proc := newMP4Processor(config.Default())
 
 	const streams = 8
 	var wg sync.WaitGroup
@@ -325,7 +317,7 @@ func TestDecryptToFlatAudioFileConcurrentStreamsBitExact(t *testing.T) {
 				errs[idx] = err
 				return
 			}
-			if !res.usedPureGo || !res.check.verified || res.check.err != nil {
+			if !res.check.verified || res.check.err != nil {
 				errs[idx] = fmt.Errorf("unexpected res: %+v", res)
 				return
 			}
@@ -450,9 +442,7 @@ func BenchmarkDecryptToFlatAudioFile(b *testing.B) {
 	cbcsKeyOf := func(int, bool) (ammp4.SampleDecrypter, error) { return fpDec, nil }
 
 	tmp := b.TempDir()
-	cfg := config.Default()
-	cfg.Tools.FFmpeg = filepath.Join(tmp, "no-such-ffmpeg")
-	proc := newMP4Processor(cfg)
+	proc := newMP4Processor(config.Default())
 	ctx := context.Background()
 
 	for _, tc := range []struct {
@@ -479,7 +469,7 @@ func BenchmarkDecryptToFlatAudioFile(b *testing.B) {
 						verifyInline: true,
 						workers:      w,
 					})
-					if err != nil || !res.usedPureGo || !res.check.verified || res.check.err != nil {
+					if err != nil || !res.check.verified || res.check.err != nil {
 						b.Fatalf("decryptToFlatAudioFile: res=%+v err=%v", res, err)
 					}
 				}

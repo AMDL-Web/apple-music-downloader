@@ -233,7 +233,7 @@ func newHarness(t *testing.T, cfg config.Config, store *db.Store, catalog *catal
 		store = dbtest.OpenWith(t, db.Options{DownloadsDir: cfg.Download.DownloadsDir})
 	}
 	logger := slog.New(slog.NewTextHandler(testLogWriter{t}, nil))
-	d := media.NewDownloaderFrom(config.NewStore(cfg), tokens, catalog, nil, nil, logger)
+	d := media.NewDownloaderFrom(config.NewStore(cfg), tokens, catalog, nil, logger)
 	hub := events.NewHub()
 	m := jobs.NewManager(store, hub, d, 2, logger)
 	m.SetConfig(func() config.Config { return cfg })

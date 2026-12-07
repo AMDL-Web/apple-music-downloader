@@ -16,8 +16,8 @@ import (
 // simulatedMedia is the simulate-mode backend. Catalog metadata and enhanced
 // media selection run for real before it is reached; everything it is asked to
 // do it only pretends, pacing transfers by a speed drawn from the configured
-// simulate range. It never touches the wrapper, ffmpeg or the disk, so test
-// mode needs neither a decryptor nor ffmpeg, and never deletes a real download
+// simulate range. It never touches the wrapper or the disk, so test
+// mode needs no decryptor, and never deletes a real download
 // even when replacing one. It only reads the disk: a track counts as on disk when a
 // real file is there or when outputs records a simulated commit of it.
 type simulatedMedia struct {
@@ -50,8 +50,6 @@ func (simulatedMedia) lyrics(context.Context, string, wrapper.LyricsRequestOptio
 func (simulatedMedia) lyricsPlain(context.Context, string, string) (string, error) {
 	return simulatedLyricsTTML, nil
 }
-
-func (simulatedMedia) requireTools(context.Context) error { return nil }
 
 func (simulatedMedia) resolveAACLC(context.Context, string) (aacLCMedia, error) {
 	return aacLCMedia{}, nil
@@ -148,7 +146,7 @@ func (m simulatedMedia) decrypt(ctx context.Context, req decryptRequest, hooks d
 	return simulatePause(ctx, simulatedRemuxPause)
 }
 
-func (simulatedMedia) verify(ctx context.Context, _ stagedFile, _ string) error {
+func (simulatedMedia) verify(ctx context.Context, _ stagedFile) error {
 	return simulatePause(ctx, simulatedVerifyPause)
 }
 

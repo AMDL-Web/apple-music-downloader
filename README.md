@@ -24,7 +24,7 @@ AMDL downloads songs, albums, playlists, artists, stations, and `isrc:` lookups 
 ## Highlights (`v2.2`)
 
 - **Full-fidelity audio, artwork & lyrics:** Lossless ALAC (up to 24-bit/192 kHz), Dolby Atmos (`ec3` / `ac3`), AAC fallback, up to 5000px static & motion artwork, and word-synced `.lrc` / `.ttml` lyrics (with translations and romanization).
-- **100% pure-Go, zero-FFmpeg engine:** Streaming progressive M4A muxer, inline packet verification (ALAC Rice entropy & terminator repair, Atmos CRC-16, AAC headers), and tail-`moov` fast tagging with no external `ffmpeg` required (`ffmpeg` remains strictly optional for `integrity_mode: full`).
+- **100% pure-Go, zero-FFmpeg engine:** Streaming progressive M4A muxer, inline packet verification (ALAC Rice entropy & terminator repair, Atmos CRC-16, AAC headers), and tail-`moov` fast tagging with zero external `ffmpeg` dependency.
 - **Zero-QEMU built-in multi-account wrapper:** Runs `native-lite` natively on macOS `arm64`, Windows `x64`, and Linux `x64` (no QEMU, no Docker, no Linux user namespaces); falls back to QEMU or Docker `wrapper-manager v2` on other architectures and NAS hosts.
 - **Fast, stall-resistant CDN transfers:** Adaptive 4-stream concurrent Range downloads with non-destructive tail hedging eliminate 60–90 s slow-edge stalls while keeping bit-exact PCM verification and resumable encrypted checkpoints.
 - **Rich catalog & queue controls:** Native 5-shelf artist views, `isrc:` search & direct downloads (`isrc:<code>` or `isrc:<sf>:<code>`), multi-account storefront routing, and one-click queue & history clear across every client.
@@ -130,7 +130,7 @@ Configure path templates and runtime settings in [`configs/config.example.yaml`]
 
 ## Contributing
 
-Requires Go (version in [`go.mod`](go.mod)) and Node.js 26 for script tests (`ffmpeg` is only needed for optional full-decode tests). Run `make dev` for a zero-wrapper simulate backend on `127.0.0.1:18080`, `make verify` before committing, and `make check` for the full CI gate. Submit pull requests from feature branches with DCO sign-off (`git commit -s`); see [CONTRIBUTING.md](CONTRIBUTING.md).
+Requires Go (version in [`go.mod`](go.mod)) and Node.js 26 for script tests (`ffmpeg` is only used by optional test-only golden reference checks in `internal/media`). Run `make dev` for a zero-wrapper simulate backend on `127.0.0.1:18080`, `make verify` before committing, and `make check` for the full CI gate. Submit pull requests from feature branches with DCO sign-off (`git commit -s`); see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

@@ -164,7 +164,7 @@ def track():
             "segments via adaptive 4-stream Range requests with non-destructive tail hedging) and a "
             "decrypt phase (decrypt in-process with internal/fairplay, stream straight into the pure-Go "
             "progressive M4A muxer with inline packet verification for ALAC Rice / Atmos CRC-16 / AAC, "
-            "check container layout or optional ffmpeg full decode when check_integrity is on, fast "
+            "pure-Go container layout verification when check_integrity is on, fast "
             "tail-moov tag, move into downloads_dir). Each phase has its own download.max_attempts "
             "budget; when one runs out the next codec is tried. End states: completed, skipped_existing, "
             "failed and cancelled.")
@@ -207,7 +207,7 @@ def track():
     s.edge(curve(MX, E['bottom'], MX, F['top'] - 1), "encrypted checkpoint\nin temp_dir", (MX, 862))
     G = s.node(MX, 1052, "Pure-Go prog. M4A mux\n+ inline packet verify", "draw", w=230)
     s.edge(curve(MX, F['bottom'], MX, G['top'] - 1), "streaming samples\n(0 plaintext on disk)", (MX, 1020))
-    H = s.node(MX, 1158, "Quick layout verify\n(or optional ffmpeg full)", "publish", w=230)
+    H = s.node(MX, 1158, "Pure-Go container\nlayout verify", "publish", w=230)
     s.edge(curve(MX, G['bottom'], MX, H['top'] - 1), "check_integrity:\ntrue", (MX, 1126))
     I = s.node(MX, 1258, "Fast tail-moov tag:\nmetadata, cover, lyrics", "publish", w=230)
     s.edge(curve(MX, H['bottom'], MX, I['top'] - 1), "ALAC / Atmos / AAC OK", (MX, 1228))

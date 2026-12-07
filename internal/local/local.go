@@ -78,14 +78,6 @@ type Backend struct {
 	Dirs Dirs
 	// Wrapper is the wrapper's address; empty keeps the one in config.yaml.
 	Wrapper string
-	// FFmpeg is the ffmpeg executable written to config.yaml; empty keeps
-	// the configured one.
-	FFmpeg string
-	// RuntimeFFmpeg pins tools.ffmpeg for this process's backend (and across
-	// in-process restarts) without writing it into config.yaml. The desktop
-	// app uses it for its bundled ffmpeg so moving or removing the app does
-	// not leave a broken path in the shared config file.
-	RuntimeFFmpeg string
 	// LogOutput receives the backend's console log; nil discards it.
 	LogOutput io.Writer
 	// LogFile is the file LogOutput writes, recorded in the runtime file.
@@ -103,11 +95,11 @@ type Backend struct {
 func (b Backend) ConfigPath() string { return filepath.Join(b.Dirs.ServerDir(), "config.yaml") }
 
 const configHeader = `# Written by the AMDL clients (the desktop app, amdl --server embedded) each
-# time they start the embedded backend: tools.ffmpeg comes from their
-# settings, and wrapper.address from the first start, an explicit --wrapper or
-# the desktop app's Apply, or the wrapper this computer runs; the other keys
-# are kept, and PUT /api/v1/config changes them. The documentation of every
-# key is configs/config.example.yaml in the amdl repository.
+# time they start the embedded backend: wrapper.address comes from the first
+# start, an explicit --wrapper or the desktop app's Apply, or the wrapper this
+# computer runs; the other keys are kept, and PUT /api/v1/config changes them.
+# The documentation of every key is configs/config.example.yaml in the amdl
+# repository.
 `
 
 // ErrNoWrapper means a first start was not told where the wrapper is.
@@ -146,9 +138,6 @@ func (b Backend) WriteConfig() error {
 	}
 	if b.Wrapper != "" {
 		cfg.Wrapper.Address = wrapper.NormalizeAddress(b.Wrapper)
-	}
-	if b.FFmpeg != "" {
-		cfg.Tools.FFmpeg = b.FFmpeg
 	}
 	if err := cfg.Validate(); err != nil {
 		return err
@@ -388,13 +377,12 @@ func (b Backend) run(ctx context.Context, ln net.Listener, logOut io.Writer, hos
 	addr := ln.Addr().String()
 	for {
 		err := server.Run(ctx, server.Options{
-			ConfigPath:     b.ConfigPath(),
-			HooksPath:      filepath.Join(b.Dirs.ServerDir(), "hooks.yaml"),
-			Listener:       ln,
-			LogOutput:      logOut,
-			Console:        b.Console,
-			WrapperHost:    host,
-			FFmpegOverride: b.RuntimeFFmpeg,
+			ConfigPath:  b.ConfigPath(),
+			HooksPath:   filepath.Join(b.Dirs.ServerDir(), "hooks.yaml"),
+			Listener:    ln,
+			LogOutput:   logOut,
+			Console:     b.Console,
+			WrapperHost: host,
 		})
 		if !errors.Is(err, server.ErrRestart) {
 			return err

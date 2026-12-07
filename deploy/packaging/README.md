@@ -6,8 +6,8 @@ attaches (`make dist`):
 - `amdl.rb.tmpl`: the Homebrew formula, for macOS and Linux.
 - `amdl.json.tmpl`: the Scoop manifest, for Windows.
 
-Both declare ffmpeg as a dependency, so a package-manager install brings it
-along. For each release the `binaries` job in `.github/workflows/release.yml`
+Both install the standalone pure-Go binary with no external media tool
+dependencies. For each release the `binaries` job in `.github/workflows/release.yml`
 renders them with `render.mjs` from the release's `SHA256SUMS` and attaches
 `amdl.rb` and `amdl.json` to the release next to the archives.
 

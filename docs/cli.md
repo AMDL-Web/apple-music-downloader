@@ -425,8 +425,7 @@ so local downloads go on with no window or terminal open, and starts it:
 
 The service listens on a loopback port picked at install, so its URL survives
 restarts, and every client finds it through the runtime file. `install` takes
-`--wrapper` like `--server embedded` and pins `tools.ffmpeg` to the ffmpeg on the
-current `PATH`, since a service starts with a shorter one; run it again after moving the
+`--wrapper` like `--server embedded`; run it again after moving the
 `amdl` binary. If another backend already runs on the files, the service waits for it
 to stop. `status` prints the manager's view and the running backend's PID, version, URL
 and log file. `stop` holds until the next login, and on Windows until `start`, where it
@@ -439,13 +438,11 @@ lingering is on (`loginctl enable-linger`).
 ## Checking a setup
 
 `amdl doctor` checks what downloading needs and never starts a backend: the server a
-command would use answers and has a ready wrapper; when that server runs on this machine's
-local files, optional `ffmpeg` status is also reported (non-required). It also reports
+command would use answers and has a ready wrapper. It also reports
 the local data directory and service, and, when the server is in simulate mode, a
 `simulate` entry (not required, so `ok` stays true) saying downloads write no file. Any
 required check failing exits 5 with `checks_failed`, whose own hint repeats the failed
-checks' hints. `amdl service install` works with or without `ffmpeg`, pinning its path if
-present on `PATH` ([install.md](install.md#ffmpeg)).
+checks' hints.
 
 ## A wrapper amdl runs
 

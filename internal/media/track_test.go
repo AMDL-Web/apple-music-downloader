@@ -116,10 +116,6 @@ func TestProcessTrackRefreshesHasLyricsFromCatalogSong(t *testing.T) {
 // webPlaybackErr stops the attempt.
 func aacLCRunConfig(t *testing.T) config.Config {
 	t.Helper()
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
 	cfg := config.Default()
 	cfg.Download.MaxAttempts = 1
 	cfg.Download.QualityPriority = []string{"aac-lc"}
@@ -128,7 +124,6 @@ func aacLCRunConfig(t *testing.T) config.Config {
 	cfg.Download.SaveArtistCover = false
 	cfg.Download.DownloadsDir = t.TempDir()
 	cfg.Download.TempDir = t.TempDir()
-	cfg.Tools.FFmpeg = exe
 	return cfg
 }
 
@@ -497,8 +492,7 @@ func TestEnrichRunsCoverLyricsDownloadAndKeyPrefetchConcurrently(t *testing.T) {
 				return nil
 			},
 		},
-		http:  server.Client(),
-		tools: NewToolChecker(cfg.Tools),
+		http: server.Client(),
 	})
 
 	reporter := &recordingReporter{}
@@ -712,7 +706,6 @@ func TestEnrichCancellationAndFailureDrainCleanly(t *testing.T) {
 						return "", ctx.Err()
 					},
 				},
-				tools: NewToolChecker(cfg.Tools),
 			})
 			reporter := &recordingReporter{}
 			err := d.processTrack(context.Background(), domain.Job{ID: "job-1"}, domain.JobItem{ID: "item-1", JobID: "job-1", AdamID: "song-1"},

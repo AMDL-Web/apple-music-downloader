@@ -1,19 +1,13 @@
 package media
 
 import (
-	"bytes"
 	"context"
-	"errors"
-	"fmt"
-	"io"
-	"os/exec"
 	"strconv"
 	"strings"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/logging"
-	"amdl/internal/sysproc"
 	"github.com/zhaarey/go-mp4tag"
 )
 
@@ -23,106 +17,6 @@ type MP4Processor struct {
 
 func newMP4Processor(cfg config.Config) *MP4Processor {
 	return &MP4Processor{cfg: cfg}
-}
-
-// produceToFlatFile connects a plaintext fragmented-MP4 producer directly to
-// ffmpeg's stdin and waits for the progressive M4A output to be finalized.
-// StdinPipe deliberately provides kernel backpressure: if ffmpeg exits early,
-// the producer's next write fails instead of an unbounded goroutine or buffer
-// retaining a whole track. cmd.Wait is called on every path after Start, even
-// when production, stdin close, or the context fails, so the child is reaped
-// and both producer and ffmpeg failures remain in the returned error chain.
-//
-// afterInput is invoked only after the producer succeeded and stdin was closed,
-// but before cmd.Wait. Callers use this exact boundary to publish remuxing while
-// ffmpeg is flushing its muxer trailer rather than after remuxing has finished.
-func (p *MP4Processor) produceToFlatFile(
-	ctx context.Context,
-	outPath string,
-	produce func(io.Writer) error,
-	afterInput func(),
-) error {
-	if produce == nil {
-		return errors.New("nil streamed flatten producer")
-	}
-	cmd := exec.CommandContext(ctx, p.cfg.Tools.FFmpeg,
-		"-y", "-threads", "1", "-f", "mp4", "-i", "pipe:0",
-		"-fflags", "+bitexact", "-map_metadata", "0",
-		"-c:a", "copy", "-c:v", "copy", "-f", "mp4", "-brand", "M4A ", outPath)
-	sysproc.NoConsole(cmd)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return fmt.Errorf("open streamed flatten stdin: %w", err)
-	}
-	if err := cmd.Start(); err != nil {
-		_ = stdin.Close()
-		return fmt.Errorf("start streamed flatten: %w", err)
-	}
-
-	produceErr := produce(stdin)
-	closeErr := stdin.Close()
-	if produceErr == nil && closeErr == nil && afterInput != nil {
-		afterInput()
-	}
-	waitErr := cmd.Wait()
-	if waitErr != nil && ctx.Err() != nil {
-		// CommandContext reports the process-level failure (usually signal:
-		// killed). Preserve it while also making errors.Is(err, ctx.Err()) work
-		// for callers deciding whether a retry should be suppressed.
-		waitErr = fmt.Errorf("%w (process wait: %w)", ctx.Err(), waitErr)
-	}
-
-	if produceErr != nil && closeErr != nil {
-		produceErr = fmt.Errorf("produce media: %w; close streamed flatten stdin: %w", produceErr, closeErr)
-	} else if closeErr != nil {
-		produceErr = fmt.Errorf("close streamed flatten stdin: %w", closeErr)
-	}
-
-	if produceErr != nil {
-		if waitErr != nil {
-			return fmt.Errorf("stream media: %w; streamed flatten: %w: %s", produceErr, waitErr, strings.TrimSpace(stderr.String()))
-		}
-		return produceErr
-	}
-	if waitErr != nil {
-		return fmt.Errorf("streamed flatten: %w: %s", waitErr, strings.TrimSpace(stderr.String()))
-	}
-	return nil
-}
-
-// checkIntegrityFile decodes the file at path completely with ffmpeg and
-// returns nil only when ffmpeg exits cleanly and reports nothing. The error
-// carries ffmpeg's own diagnostics, capped at maxToolDiagnosticBytes, because
-// it becomes the item's error and the only clue to what was wrong.
-func (p *MP4Processor) checkIntegrityFile(ctx context.Context, path string) error {
-	cmd := exec.CommandContext(ctx, p.cfg.Tools.FFmpeg, "-nostdin", "-y", "-v", "error", "-threads", "1", "-i", path, "-c:a", "pcm_s16le", "-f", "null", "/dev/null")
-	sysproc.NoConsole(cmd)
-	out, err := cmd.CombinedOutput()
-	diagnostic := toolDiagnostic(out)
-	switch {
-	case err != nil && diagnostic != "":
-		return fmt.Errorf("ffmpeg decode: %w: %s", err, diagnostic)
-	case err != nil:
-		return fmt.Errorf("ffmpeg decode: %w", err)
-	case diagnostic != "":
-		return fmt.Errorf("ffmpeg decode reported errors: %s", diagnostic)
-	}
-	return nil
-}
-
-// maxToolDiagnosticBytes bounds the ffmpeg output kept in an error. A corrupt
-// track can make ffmpeg print one line per damaged packet; the first lines say
-// what is wrong and the item's error must stay readable.
-const maxToolDiagnosticBytes = 1024
-
-func toolDiagnostic(out []byte) string {
-	text := strings.TrimSpace(string(out))
-	if len(text) <= maxToolDiagnosticBytes {
-		return text
-	}
-	return fmt.Sprintf("%s ... (%d more bytes)", trimToRuneBoundary(text, maxToolDiagnosticBytes), len(text)-maxToolDiagnosticBytes)
 }
 
 // writeMetadata writes the track's tags, lyrics and (when embed_cover is on)

@@ -4,9 +4,8 @@
 //
 // NewDownloader builds the Downloader whose ValidateRequest, ProcessJob and
 // CleanupJobArtifacts serve the job manager, and whose Wait drains background
-// work at shutdown; NewQualityService answers quality queries, ToolChecker
-// checks external tools, and CleanupStaleTemp clears stale scratch files at
-// startup.
+// work at shutdown; NewQualityService answers quality queries, and
+// CleanupStaleTemp clears stale scratch files at startup.
 //
 // A run of a record (an album or a catalog playlist) resolves the record in
 // the account storefront, hands the read to its jobs.RecordReporter, plans its

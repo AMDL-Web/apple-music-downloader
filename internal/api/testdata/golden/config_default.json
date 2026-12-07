@@ -26,7 +26,6 @@
       "embed_cover": true,
       "embed_lyrics": true,
       "give_up_after_runs": 3,
-      "integrity_mode": "quick",
       "library_path_format": "library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName}",
       "lyrics_extras": [],
       "lyrics_files": [],
