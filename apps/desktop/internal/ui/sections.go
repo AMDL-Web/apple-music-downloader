@@ -8,6 +8,7 @@ import (
 
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
+	"amdl/internal/client"
 	"amdl/internal/format"
 )
 
@@ -198,13 +199,177 @@ func (a *App) folderState(c *ui.Context, k *Tokens, key string) {
 	if key == "download.temp_dir" {
 		st = sv.TempStorage()
 	}
+	sameVol, sameKnown := sv.SameVolume()
 	ui.Row(c).Height(16).Children(func() {
 		switch {
 		case st == nil:
 		case st.Error != "":
 			ui.Text(c, locales.SettingsCantReadFolder(st.Error)).FontSize(11.5).TextColor(k.Warn).SingleLine().Ellipsis("…")
+		case key == "download.temp_dir" && sameKnown && sameVol:
+			ui.Text(c, locales.SettingsSameVolumeAsDownloads()).FontSize(11.5).TextColor(k.Faint)
 		case st.TotalBytes > 0:
 			ui.Text(c, locales.SettingsFreeOfTotal(format.Bytes(st.FreeBytes), format.Bytes(st.TotalBytes))).FontSize(11.5).TextColor(k.Faint)
+		}
+	})
+}
+
+func formatMBps(v float64) string {
+	if v <= 0 {
+		return ""
+	}
+	if v >= 100 {
+		return fmt.Sprintf("%.0f MB/s", v)
+	}
+	return fmt.Sprintf("%.1f MB/s", v)
+}
+
+func boolPtrEqual(a, b *bool) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+// storageAdviceCard renders the cross-volume topology & speed-probe advisory
+// directly beneath the Temporary folder field.
+func (a *App) storageAdviceCard(c *ui.Context, k *Tokens) {
+	sv := &a.Store.Server
+	if sv.System == nil || sv.System.StorageRelation == nil {
+		return
+	}
+	dl, tmp := sv.DownloadsStorage(), sv.TempStorage()
+	if dl == nil || tmp == nil || dl.Error != "" || tmp.Error != "" {
+		return
+	}
+	rel := sv.System.StorageRelation
+	var probe *client.StorageProbeResult
+	if p := sv.StorageProbe.Result; p != nil &&
+		p.Downloads.Path == dl.Path &&
+		p.Temp.Path == tmp.Path &&
+		(p.Downloads.VolumeID == "" || dl.VolumeID == "" || p.Downloads.VolumeID == dl.VolumeID) &&
+		(p.Temp.VolumeID == "" || tmp.VolumeID == "" || p.Temp.VolumeID == tmp.VolumeID) &&
+		boolPtrEqual(p.SameVolume, rel.SameVolume) &&
+		boolPtrEqual(p.SamePhysicalDisk, rel.SamePhysicalDisk) {
+		probe = p
+	} else if rel.CachedProbe != nil {
+		probe = rel.CachedProbe
+	}
+	rec := rel.Recommendation
+	if probe != nil && probe.Recommendation != "" {
+		rec = probe.Recommendation
+	}
+	if rec == "" || rec == "same_volume" || rec == "unknown" {
+		return
+	}
+	// Always use the freshly evaluated suggested_temp_dir from /system rather
+	// than an older cached probe's snapshot.
+	suggested := rel.SuggestedTempDir
+	dlNet := dl.IsNetwork != nil && *dl.IsNetwork
+	sameFS := rel.SameFilesystem != nil && *rel.SameFilesystem
+	sameVol := rel.SameVolume != nil && *rel.SameVolume
+
+	var title, body string
+	warn := false
+	canProbe := false
+	canMove := false
+	switch rec {
+	case "move_temp_same_disk":
+		warn = true
+		title = locales.StorageSameDiskTitle()
+		if sameFS && !sameVol {
+			body = locales.StorageSameFSBody()
+		} else {
+			body = locales.StorageSameDiskBody()
+		}
+		canMove = suggested != ""
+	case "keep_fast_temp":
+		if dlNet {
+			title = locales.StorageKeepNetworkTempTitle()
+			body = locales.StorageKeepNetworkTempBody()
+		} else {
+			title = locales.StorageKeepFastTempTitle()
+			body = locales.StorageKeepFastTempBody()
+			canProbe = true
+		}
+	case "move_temp_to_downloads":
+		warn = true
+		title = locales.StorageMoveToDownloadsTitle()
+		body = locales.StorageMoveToDownloadsBody()
+		canProbe = true
+		canMove = suggested != ""
+	case "cross_volume_untested":
+		title = locales.StorageUntestedTitle()
+		body = locales.StorageUntestedBody()
+		canProbe = true
+		canMove = suggested != ""
+	default:
+		return
+	}
+
+	var metrics string
+	if probe != nil && probe.Downloads.WriteMBps > 0 && probe.Temp.WriteMBps > 0 {
+		metrics = locales.StorageProbeMetrics(
+			formatMBps(probe.Temp.WriteMBps),
+			formatMBps(probe.Temp.ReadMBps),
+			formatMBps(probe.Downloads.WriteMBps),
+			formatMBps(probe.Downloads.ReadMBps),
+		)
+		if probe.ActiveDownloads {
+			metrics = locales.StorageProbeActiveNote(metrics)
+		}
+	}
+	probeErr := sv.StorageProbe.Err
+	if probeErr == "" && probe != nil {
+		if probe.Downloads.Error != "" {
+			probeErr = probe.Downloads.Error
+		} else if probe.Temp.Error != "" {
+			probeErr = probe.Temp.Error
+		}
+	}
+
+	bg := k.Raise2
+	border := k.Line
+	ic := icInfo
+	icCol := k.Muted
+	if warn {
+		bg = k.Warn.Alpha(0.10)
+		border = k.Warn.Alpha(0.32)
+		ic = icWarn
+		icCol = k.Warn
+	}
+
+	ui.Column(c.Key("storage-advice")).Padding(10, 12).Gap(6).Radius(radiusInner).Background(bg).Border(1, border).Children(func() {
+		ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, ic).FontSize(13).TextColor(icCol).Shrink(0)
+			ui.Text(c, title).FontSize(12.5).FontWeight(600).TextColor(k.Fg).Grow(1).Shrink(1)
+		})
+		ui.Text(c, body).FontSize(12).TextColor(k.Muted).LineHeight(1.45)
+		if metrics != "" {
+			mono(c, metrics, 11.5).TextColor(k.Faint)
+		}
+		if probeErr != "" {
+			ui.Text(c, probeErr).FontSize(11.5).TextColor(k.Bad).LineHeight(1.4)
+		}
+		if canMove || canProbe {
+			ui.Row(c).Gap(8).Padding(2, 0, 0, 0).AlignItems(ui.Center).Children(func() {
+				if canMove {
+					if button(c, k, buttonPlain, locales.StorageActionMoveTemp(), nil).Height(28).Clicked() {
+						a.confirmMoveTempDir(suggested)
+					}
+				}
+				if canProbe {
+					testing := sv.StorageProbe.Testing
+					verb := locales.StorageActionTestSpeed()
+					if testing {
+						verb = locales.StorageActionTesting()
+					} else if metrics != "" {
+						verb = locales.StorageActionRetestSpeed()
+					}
+					if buttonOff(c, k, buttonGhost, verb, nil, testing).Height(28).Clicked() && !testing {
+						a.Store.ProbeStorage(metrics != "")
+					}
+				}
+			})
 		}
 	})
 }

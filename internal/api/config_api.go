@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io/fs"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"amdl/internal/config"
@@ -106,9 +108,11 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 	// calls the closure, so an error with mutated still false is the file
 	// itself, not this request.
 	var reject func(http.ResponseWriter)
+	var prevTempDir string
 	mutated := false
 	updated, err := s.cfg.UpdateAndSave(func(current config.Config) (config.Config, error) {
 		mutated = true
+		prevTempDir = current.Download.TempDir
 		merged := current
 		decoder := json.NewDecoder(bytes.NewReader(body))
 		decoder.DisallowUnknownFields()
@@ -162,11 +166,29 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, CodeInternalError, "persist config: "+err.Error())
 		return
 	}
+	// When temp_dir changes to a new path whose parent directory already exists
+	// (such as a suggested sibling or hidden same-volume folder), create that
+	// single leaf directory best-effort so GET /system immediately inspects it
+	// without a transient ENOENT.
+	if updated.Download.TempDir != "" && updated.Download.TempDir != prevTempDir {
+		ensureLeafDir(updated.Download.TempDir)
+	}
 	// Another concurrent update may have committed after this one returned;
 	// apply the store's final snapshot so an older request cannot restore its
 	// logging level after a newer write.
 	s.applyLoggingConfig()
 	s.writeConfigResponse(w, updated, nil)
+}
+
+func ensureLeafDir(path string) {
+	if _, err := os.Stat(path); err == nil {
+		return
+	}
+	parent := filepath.Dir(filepath.Clean(path))
+	if info, err := os.Stat(parent); err != nil || !info.IsDir() {
+		return
+	}
+	_ = os.Mkdir(path, 0o755)
 }
 
 // redactedTokenPrefix is how a config response shows a set wrapper.token.

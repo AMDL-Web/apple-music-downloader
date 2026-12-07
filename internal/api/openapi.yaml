@@ -100,6 +100,48 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/system/storage-probe:
+    post:
+      tags: [System]
+      summary: Probe downloads_dir and temp_dir R/W throughput and topology
+      description: >-
+        Runs a serialized, bounded sequential read/write probe (up to 16 MiB
+        per directory with flush and cache bypass) on download.downloads_dir
+        and download.temp_dir when they sit on different volumes, and caches
+        the result per (downloads_dir, volume_id, temp_dir, volume_id) pair so
+        polled GET /api/v1/system never writes to disk. Pass refresh: true to
+        force a fresh measurement.
+      operationId: probeStorage
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                refresh:
+                  type: boolean
+                  description: Force a fresh probe instead of returning a matching cached result.
+      responses:
+        '200':
+          description: Storage topology, speed measurements, and recommendation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StorageProbeResult'
+        '400':
+          description: invalid_request or invalid_json.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Timed out waiting for an in-flight storage probe.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /api/v1/stats:
     get:
       tags: [System]
@@ -3642,8 +3684,26 @@ components:
                 type: integer
                 format: int64
                 minimum: 0
+              volume_id:
+                type: string
+                description: >-
+                  Opaque mount/volume identifier for the atomic rename boundary
+                  (mount id on Linux, volume GUID on Windows, fsid on macOS).
+              physical_disk_id:
+                type: string
+                description: >-
+                  Opaque underlying physical disk or container identifier when
+                  detectable without elevated privileges.
+              fs_type:
+                type: string
+                description: Lowercased filesystem type name when available (e.g. ext4, btrfs, apfs, ntfs, smbfs).
+              is_network:
+                type: boolean
+                description: True when the directory resides on a network filesystem (SMB/CIFS/NFS/etc.).
               error:
                 type: string
+        storage_relation:
+          $ref: '#/components/schemas/StorageRelation'
         pending_restart:
           type: array
           items:
@@ -3699,8 +3759,11 @@ components:
         jobs: {workers: 3, active: 1, queue_depth: 0, queue_capacity: 256, recovery_backlog: 0}
         pools: {downloads: 16, decrypts: 32, wrapper_requests: 4}
         storage:
-          - {name: downloads_dir, path: /srv/amdl/data/downloads, free_bytes: 512000000000, total_bytes: 1000000000000}
+          - {name: downloads_dir, path: /srv/amdl/data/downloads, free_bytes: 512000000000, total_bytes: 1000000000000, volume_id: 'mnt:58', physical_disk_id: 'linux:nvme0n1', fs_type: btrfs, is_network: false}
           - {name: temp_dir, path: /srv/amdl/data/tmp, error: 'statfs /srv/amdl/data/tmp: no such file or directory'}
+        storage_relation:
+          recommendation: unknown
+          probe_cached: false
         startup:
           config_path: /srv/amdl/configs/config.yaml
           wrapper_address: http://127.0.0.1:12340
@@ -3710,6 +3773,82 @@ components:
           catalog_language: en-US
           max_parallel_requests: 16
         pending_restart: []
+    StorageRecommendation:
+      type: string
+      enum:
+        - same_volume
+        - move_temp_same_disk
+        - keep_fast_temp
+        - move_temp_to_downloads
+        - cross_volume_untested
+        - unknown
+    StorageDirProbe:
+      type: object
+      required: [path]
+      properties:
+        path:
+          type: string
+        volume_id:
+          type: string
+        write_mbps:
+          type: number
+          minimum: 0
+        read_mbps:
+          type: number
+          minimum: 0
+        bytes_tested:
+          type: integer
+          format: int64
+          minimum: 0
+        duration_ms:
+          type: integer
+          format: int64
+          minimum: 0
+        error:
+          type: string
+    StorageProbeResult:
+      type: object
+      required: [measured_at, cached, active_downloads, recommendation, downloads, temp]
+      properties:
+        measured_at:
+          type: string
+          format: date-time
+        cached:
+          type: boolean
+        active_downloads:
+          type: boolean
+        same_volume:
+          type: boolean
+        same_physical_disk:
+          type: boolean
+        same_filesystem:
+          type: boolean
+        recommendation:
+          $ref: '#/components/schemas/StorageRecommendation'
+        suggested_temp_dir:
+          type: string
+        downloads:
+          $ref: '#/components/schemas/StorageDirProbe'
+        temp:
+          $ref: '#/components/schemas/StorageDirProbe'
+    StorageRelation:
+      type: object
+      required: [recommendation, probe_cached]
+      properties:
+        same_volume:
+          type: boolean
+        same_physical_disk:
+          type: boolean
+        same_filesystem:
+          type: boolean
+        recommendation:
+          $ref: '#/components/schemas/StorageRecommendation'
+        suggested_temp_dir:
+          type: string
+        probe_cached:
+          type: boolean
+        cached_probe:
+          $ref: '#/components/schemas/StorageProbeResult'
     Stats:
       type: object
       required: [generated_at, days, totals, daily, codecs, hooks]

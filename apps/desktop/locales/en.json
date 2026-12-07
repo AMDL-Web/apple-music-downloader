@@ -1321,6 +1321,50 @@
       }
     }
   },
+  "settingsSameVolumeAsDownloads": "Same volume as Downloads",
+  "storageSameDiskTitle": "Different volumes on the same physical disk",
+  "storageSameDiskBody": "Downloads and Temporary folders sit on different partitions of the same physical disk. Finished tracks incur an extra full copy and double disk writes with no speed gain — move the temporary folder to the Downloads volume for instant moves.",
+  "storageSameFSBody": "Downloads and Temporary folders point to separate mounts of the same filesystem, so finished tracks are copied instead of moved atomically. Use one shared mount or move the temporary folder onto the Downloads volume.",
+  "storageKeepFastTempTitle": "Cross-volume: temporary folder is much faster",
+  "storageKeepFastTempBody": "Temporary storage is significantly faster than the Downloads drive. Keeping them separate is recommended so decryption, remuxing and tagging stay fast while Downloads receives one sequential write.",
+  "storageKeepNetworkTempTitle": "Cross-volume: keeping fast local temporary folder",
+  "storageKeepNetworkTempBody": "Downloads points to a network share while Temporary sits on local storage. Keeping the temporary folder local is recommended so decryption, remuxing and tagging stay fast.",
+  "storageMoveToDownloadsTitle": "Cross-volume: consider moving the temporary folder",
+  "storageMoveToDownloadsBody": "Downloads and Temporary folders are on different volumes with comparable speed (or Downloads is already SSD-fast). Moving the temporary folder to the Downloads volume enables instant atomic moves and avoids extra copies.",
+  "storageUntestedTitle": "Downloads and temporary folders are on different volumes",
+  "storageUntestedBody": "Finished tracks will be copied across volumes instead of moved atomically. Test disk speed to check whether keeping a faster temporary drive helps or moving it to the Downloads volume is better.",
+  "storageProbeMetrics": "Temp {tempWrite} write / {tempRead} read · Downloads {dlWrite} write / {dlRead} read",
+  "@storageProbeMetrics": {
+    "placeholders": {
+      "tempWrite": {
+        "type": "String"
+      },
+      "tempRead": {
+        "type": "String"
+      },
+      "dlWrite": {
+        "type": "String"
+      },
+      "dlRead": {
+        "type": "String"
+      }
+    }
+  },
+  "storageProbeActiveNote": "{metrics} (downloads active)",
+  "@storageProbeActiveNote": {
+    "placeholders": {
+      "metrics": {
+        "type": "String"
+      }
+    }
+  },
+  "storageActionTestSpeed": "Test disk speed",
+  "storageActionRetestSpeed": "Re-test speed",
+  "storageActionTesting": "Testing…",
+  "storageActionMoveTemp": "Use same-volume folder…",
+  "storageConfirmMoveTitle": "Move temporary folder to Downloads volume?",
+  "storageConfirmMoveBody": "This updates the temporary folder to a path on the same volume as Downloads so finished tracks move atomically without copying.",
+  "storageConfirmMoveVerb": "Move temporary folder",
   "settingsConfigFile": "Configuration file",
   "settingsReloadFromFile": "Reload from file",
   "settingsNoConfigFile": "This backend keeps no config.yaml: changes last until it restarts.",

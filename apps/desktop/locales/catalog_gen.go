@@ -4305,6 +4305,220 @@ func (msgs Messages) SettingsFreeOfTotal(free string, total string) string {
 	return Catalog.Format(msgs.locale, "settingsFreeOfTotal", map[string]any{"free": free, "total": total})
 }
 
+// SettingsSameVolumeAsDownloads says "Same volume as Downloads"
+// in the language the app shows.
+func SettingsSameVolumeAsDownloads() string { return In(i18n.Locale()).SettingsSameVolumeAsDownloads() }
+
+// SettingsSameVolumeAsDownloads says "Same volume as Downloads"
+// in the language of msgs.
+func (msgs Messages) SettingsSameVolumeAsDownloads() string {
+	return Catalog.Format(msgs.locale, "settingsSameVolumeAsDownloads", nil)
+}
+
+// StorageSameDiskTitle says "Different volumes on the same physical disk"
+// in the language the app shows.
+func StorageSameDiskTitle() string { return In(i18n.Locale()).StorageSameDiskTitle() }
+
+// StorageSameDiskTitle says "Different volumes on the same physical disk"
+// in the language of msgs.
+func (msgs Messages) StorageSameDiskTitle() string {
+	return Catalog.Format(msgs.locale, "storageSameDiskTitle", nil)
+}
+
+// StorageSameDiskBody says "Downloads and Temporary folders sit on different partitions of the same physical disk. Finished tracks incur an extra…"
+// in the language the app shows.
+func StorageSameDiskBody() string { return In(i18n.Locale()).StorageSameDiskBody() }
+
+// StorageSameDiskBody says "Downloads and Temporary folders sit on different partitions of the same physical disk. Finished tracks incur an extra…"
+// in the language of msgs.
+func (msgs Messages) StorageSameDiskBody() string {
+	return Catalog.Format(msgs.locale, "storageSameDiskBody", nil)
+}
+
+// StorageSameFSBody says "Downloads and Temporary folders point to separate mounts of the same filesystem, so finished tracks are copied instea…"
+// in the language the app shows.
+func StorageSameFSBody() string { return In(i18n.Locale()).StorageSameFSBody() }
+
+// StorageSameFSBody says "Downloads and Temporary folders point to separate mounts of the same filesystem, so finished tracks are copied instea…"
+// in the language of msgs.
+func (msgs Messages) StorageSameFSBody() string {
+	return Catalog.Format(msgs.locale, "storageSameFSBody", nil)
+}
+
+// StorageKeepFastTempTitle says "Cross-volume: temporary folder is much faster"
+// in the language the app shows.
+func StorageKeepFastTempTitle() string { return In(i18n.Locale()).StorageKeepFastTempTitle() }
+
+// StorageKeepFastTempTitle says "Cross-volume: temporary folder is much faster"
+// in the language of msgs.
+func (msgs Messages) StorageKeepFastTempTitle() string {
+	return Catalog.Format(msgs.locale, "storageKeepFastTempTitle", nil)
+}
+
+// StorageKeepFastTempBody says "Temporary storage is significantly faster than the Downloads drive. Keeping them separate is recommended so decryptio…"
+// in the language the app shows.
+func StorageKeepFastTempBody() string { return In(i18n.Locale()).StorageKeepFastTempBody() }
+
+// StorageKeepFastTempBody says "Temporary storage is significantly faster than the Downloads drive. Keeping them separate is recommended so decryptio…"
+// in the language of msgs.
+func (msgs Messages) StorageKeepFastTempBody() string {
+	return Catalog.Format(msgs.locale, "storageKeepFastTempBody", nil)
+}
+
+// StorageKeepNetworkTempTitle says "Cross-volume: keeping fast local temporary folder"
+// in the language the app shows.
+func StorageKeepNetworkTempTitle() string { return In(i18n.Locale()).StorageKeepNetworkTempTitle() }
+
+// StorageKeepNetworkTempTitle says "Cross-volume: keeping fast local temporary folder"
+// in the language of msgs.
+func (msgs Messages) StorageKeepNetworkTempTitle() string {
+	return Catalog.Format(msgs.locale, "storageKeepNetworkTempTitle", nil)
+}
+
+// StorageKeepNetworkTempBody says "Downloads points to a network share while Temporary sits on local storage. Keeping the temporary folder local is reco…"
+// in the language the app shows.
+func StorageKeepNetworkTempBody() string { return In(i18n.Locale()).StorageKeepNetworkTempBody() }
+
+// StorageKeepNetworkTempBody says "Downloads points to a network share while Temporary sits on local storage. Keeping the temporary folder local is reco…"
+// in the language of msgs.
+func (msgs Messages) StorageKeepNetworkTempBody() string {
+	return Catalog.Format(msgs.locale, "storageKeepNetworkTempBody", nil)
+}
+
+// StorageMoveToDownloadsTitle says "Cross-volume: consider moving the temporary folder"
+// in the language the app shows.
+func StorageMoveToDownloadsTitle() string { return In(i18n.Locale()).StorageMoveToDownloadsTitle() }
+
+// StorageMoveToDownloadsTitle says "Cross-volume: consider moving the temporary folder"
+// in the language of msgs.
+func (msgs Messages) StorageMoveToDownloadsTitle() string {
+	return Catalog.Format(msgs.locale, "storageMoveToDownloadsTitle", nil)
+}
+
+// StorageMoveToDownloadsBody says "Downloads and Temporary folders are on different volumes with comparable speed (or Downloads is already SSD-fast). Mo…"
+// in the language the app shows.
+func StorageMoveToDownloadsBody() string { return In(i18n.Locale()).StorageMoveToDownloadsBody() }
+
+// StorageMoveToDownloadsBody says "Downloads and Temporary folders are on different volumes with comparable speed (or Downloads is already SSD-fast). Mo…"
+// in the language of msgs.
+func (msgs Messages) StorageMoveToDownloadsBody() string {
+	return Catalog.Format(msgs.locale, "storageMoveToDownloadsBody", nil)
+}
+
+// StorageUntestedTitle says "Downloads and temporary folders are on different volumes"
+// in the language the app shows.
+func StorageUntestedTitle() string { return In(i18n.Locale()).StorageUntestedTitle() }
+
+// StorageUntestedTitle says "Downloads and temporary folders are on different volumes"
+// in the language of msgs.
+func (msgs Messages) StorageUntestedTitle() string {
+	return Catalog.Format(msgs.locale, "storageUntestedTitle", nil)
+}
+
+// StorageUntestedBody says "Finished tracks will be copied across volumes instead of moved atomically. Test disk speed to check whether keeping a…"
+// in the language the app shows.
+func StorageUntestedBody() string { return In(i18n.Locale()).StorageUntestedBody() }
+
+// StorageUntestedBody says "Finished tracks will be copied across volumes instead of moved atomically. Test disk speed to check whether keeping a…"
+// in the language of msgs.
+func (msgs Messages) StorageUntestedBody() string {
+	return Catalog.Format(msgs.locale, "storageUntestedBody", nil)
+}
+
+// StorageProbeMetrics says "Temp {tempWrite} write / {tempRead} read · Downloads {dlWrite} write / {dlRead} read"
+// in the language the app shows.
+func StorageProbeMetrics(tempWrite string, tempRead string, dlWrite string, dlRead string) string {
+	return In(i18n.Locale()).StorageProbeMetrics(tempWrite, tempRead, dlWrite, dlRead)
+}
+
+// StorageProbeMetrics says "Temp {tempWrite} write / {tempRead} read · Downloads {dlWrite} write / {dlRead} read"
+// in the language of msgs.
+func (msgs Messages) StorageProbeMetrics(tempWrite string, tempRead string, dlWrite string, dlRead string) string {
+	return Catalog.Format(msgs.locale, "storageProbeMetrics", map[string]any{"tempWrite": tempWrite, "tempRead": tempRead, "dlWrite": dlWrite, "dlRead": dlRead})
+}
+
+// StorageProbeActiveNote says "{metrics} (downloads active)"
+// in the language the app shows.
+func StorageProbeActiveNote(metrics string) string {
+	return In(i18n.Locale()).StorageProbeActiveNote(metrics)
+}
+
+// StorageProbeActiveNote says "{metrics} (downloads active)"
+// in the language of msgs.
+func (msgs Messages) StorageProbeActiveNote(metrics string) string {
+	return Catalog.Format(msgs.locale, "storageProbeActiveNote", map[string]any{"metrics": metrics})
+}
+
+// StorageActionTestSpeed says "Test disk speed"
+// in the language the app shows.
+func StorageActionTestSpeed() string { return In(i18n.Locale()).StorageActionTestSpeed() }
+
+// StorageActionTestSpeed says "Test disk speed"
+// in the language of msgs.
+func (msgs Messages) StorageActionTestSpeed() string {
+	return Catalog.Format(msgs.locale, "storageActionTestSpeed", nil)
+}
+
+// StorageActionRetestSpeed says "Re-test speed"
+// in the language the app shows.
+func StorageActionRetestSpeed() string { return In(i18n.Locale()).StorageActionRetestSpeed() }
+
+// StorageActionRetestSpeed says "Re-test speed"
+// in the language of msgs.
+func (msgs Messages) StorageActionRetestSpeed() string {
+	return Catalog.Format(msgs.locale, "storageActionRetestSpeed", nil)
+}
+
+// StorageActionTesting says "Testing…"
+// in the language the app shows.
+func StorageActionTesting() string { return In(i18n.Locale()).StorageActionTesting() }
+
+// StorageActionTesting says "Testing…"
+// in the language of msgs.
+func (msgs Messages) StorageActionTesting() string {
+	return Catalog.Format(msgs.locale, "storageActionTesting", nil)
+}
+
+// StorageActionMoveTemp says "Use same-volume folder…"
+// in the language the app shows.
+func StorageActionMoveTemp() string { return In(i18n.Locale()).StorageActionMoveTemp() }
+
+// StorageActionMoveTemp says "Use same-volume folder…"
+// in the language of msgs.
+func (msgs Messages) StorageActionMoveTemp() string {
+	return Catalog.Format(msgs.locale, "storageActionMoveTemp", nil)
+}
+
+// StorageConfirmMoveTitle says "Move temporary folder to Downloads volume?"
+// in the language the app shows.
+func StorageConfirmMoveTitle() string { return In(i18n.Locale()).StorageConfirmMoveTitle() }
+
+// StorageConfirmMoveTitle says "Move temporary folder to Downloads volume?"
+// in the language of msgs.
+func (msgs Messages) StorageConfirmMoveTitle() string {
+	return Catalog.Format(msgs.locale, "storageConfirmMoveTitle", nil)
+}
+
+// StorageConfirmMoveBody says "This updates the temporary folder to a path on the same volume as Downloads so finished tracks move atomically withou…"
+// in the language the app shows.
+func StorageConfirmMoveBody() string { return In(i18n.Locale()).StorageConfirmMoveBody() }
+
+// StorageConfirmMoveBody says "This updates the temporary folder to a path on the same volume as Downloads so finished tracks move atomically withou…"
+// in the language of msgs.
+func (msgs Messages) StorageConfirmMoveBody() string {
+	return Catalog.Format(msgs.locale, "storageConfirmMoveBody", nil)
+}
+
+// StorageConfirmMoveVerb says "Move temporary folder"
+// in the language the app shows.
+func StorageConfirmMoveVerb() string { return In(i18n.Locale()).StorageConfirmMoveVerb() }
+
+// StorageConfirmMoveVerb says "Move temporary folder"
+// in the language of msgs.
+func (msgs Messages) StorageConfirmMoveVerb() string {
+	return Catalog.Format(msgs.locale, "storageConfirmMoveVerb", nil)
+}
+
 // SettingsConfigFile says "Configuration file"
 // in the language the app shows.
 func SettingsConfigFile() string { return In(i18n.Locale()).SettingsConfigFile() }

@@ -313,3 +313,83 @@ func TestPendingRestartOffersARestart(t *testing.T) {
 		t.Fatalf("pendingLabels = %q", got)
 	}
 }
+
+func TestStorageCrossVolumeAdviceAndConfirm(t *testing.T) {
+	t.Parallel()
+	b := func(v bool) *bool { return &v }
+
+	t.Run("same volume shows quiet badge and no advice card", func(t *testing.T) {
+		a, tt := filesApp(t)
+		a.Store.Server.System = &client.SystemInfo{
+			Storage: []client.Storage{
+				{Name: "downloads_dir", Path: "/music", FreeBytes: 500 << 30, TotalBytes: 1000 << 30, VolumeID: "mnt:1"},
+				{Name: "temp_dir", Path: "/music/tmp", FreeBytes: 500 << 30, TotalBytes: 1000 << 30, VolumeID: "mnt:1"},
+			},
+			StorageRelation: &client.StorageRelation{
+				SameVolume:     b(true),
+				Recommendation: "same_volume",
+			},
+		}
+		tt.Frame()
+		if !tt.HasText("Same volume as Downloads") {
+			t.Fatalf("missing same-volume badge in %q", tt.Texts())
+		}
+		if tt.HasText("Use same-volume folder…") || tt.HasText("Test disk speed") {
+			t.Fatalf("unexpected cross-volume actions on same volume: %q", tt.Texts())
+		}
+	})
+
+	t.Run("cross volume untested shows actions and opens confirmation dialog", func(t *testing.T) {
+		a, tt := filesApp(t)
+		a.Store.Server.System = &client.SystemInfo{
+			Storage: []client.Storage{
+				{Name: "downloads_dir", Path: "/mnt/d/music", FreeBytes: 500 << 30, TotalBytes: 1000 << 30, VolumeID: "mnt:2"},
+				{Name: "temp_dir", Path: "/tmp/amdl", FreeBytes: 10 << 30, TotalBytes: 16 << 30, VolumeID: "mnt:1"},
+			},
+			StorageRelation: &client.StorageRelation{
+				SameVolume:       b(false),
+				SamePhysicalDisk: b(false),
+				Recommendation:   "cross_volume_untested",
+				SuggestedTempDir: "/mnt/d/amdl-tmp",
+			},
+		}
+		tt.Frame()
+		if !tt.HasText("Downloads and temporary folders are on different volumes") || !tt.HasText("Test disk speed") {
+			t.Fatalf("missing untested cross-volume card in %q", tt.Texts())
+		}
+		if err := tt.Click("Use same-volume folder…"); err != nil {
+			t.Fatalf("click move action: %v", err)
+		}
+		if !tt.HasText("Move temporary folder to Downloads volume?") || !tt.HasText("/mnt/d/amdl-tmp") {
+			t.Fatalf("confirmation dialog missing target path: %q", tt.Texts())
+		}
+	})
+
+	t.Run("keep fast temp shows probed metrics and hides move button", func(t *testing.T) {
+		a, tt := filesApp(t)
+		a.Store.Server.System = &client.SystemInfo{
+			Storage: []client.Storage{
+				{Name: "downloads_dir", Path: "/mnt/hdd/music", FreeBytes: 500 << 30, TotalBytes: 1000 << 30, VolumeID: "mnt:2", IsNetwork: b(false)},
+				{Name: "temp_dir", Path: "/tmp/amdl", FreeBytes: 10 << 30, TotalBytes: 16 << 30, VolumeID: "mnt:1", IsNetwork: b(false)},
+			},
+			StorageRelation: &client.StorageRelation{
+				SameVolume:       b(false),
+				SamePhysicalDisk: b(false),
+				Recommendation:   "keep_fast_temp",
+				ProbeCached:      true,
+				CachedProbe: &client.StorageProbeResult{
+					Recommendation: "keep_fast_temp",
+					Downloads:      client.StorageDirProbe{Path: "/mnt/hdd/music", WriteMBps: 95.5, ReadMBps: 112.0},
+					Temp:           client.StorageDirProbe{Path: "/tmp/amdl", WriteMBps: 1480.0, ReadMBps: 2300.0},
+				},
+			},
+		}
+		tt.Frame()
+		if !tt.HasText("Cross-volume: temporary folder is much faster") || !tt.HasText("Re-test speed") {
+			t.Fatalf("missing keep_fast_temp card in %q", tt.Texts())
+		}
+		if tt.HasText("Use same-volume folder…") {
+			t.Fatalf("keep_fast_temp should not offer move button: %q", tt.Texts())
+		}
+	})
+}

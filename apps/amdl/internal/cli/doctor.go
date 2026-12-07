@@ -38,10 +38,13 @@ func doctorCmd(*flag.FlagSet) func(e *env, args []string) error {
 		if err != nil {
 			return err
 		}
-		srv := e.serverCheck(dirs)
+		srv, storageChk := e.serverCheck(dirs)
 		checks := []check{srv}
 		if srv.Detail["simulate"] == true {
 			checks = append(checks, simulateCheck())
+		}
+		if storageChk != nil {
+			checks = append(checks, *storageChk)
 		}
 		checks = append(checks, localCheck(dirs))
 		failed, hints := []string{}, []string{}
@@ -64,14 +67,16 @@ func doctorCmd(*flag.FlagSet) func(e *env, args []string) error {
 	}
 }
 
-// serverCheck reports the server a command would use and its wrapper state.
-func (e *env) serverCheck(dirs local.Dirs) check {
+// serverCheck reports the server a command would use, its wrapper state, and
+// an optional non-required storage topology check when /system reports
+// storage_relation.
+func (e *env) serverCheck(dirs local.Dirs) (check, *check) {
 	c := check{Name: "server", Required: true, Detail: map[string]any{}}
 	t, err := e.resolve()
 	if err != nil {
 		c.Detail["error"] = asCLIError(err).Message
 		c.Hint = "amdl context add <name> <url> for a server elsewhere, or amdl service install to run one here"
-		return c
+		return c, nil
 	}
 	rt, localUp := local.ReadRuntime(e.ctx, dirs)
 	if t.Embedded {
@@ -82,7 +87,7 @@ func (e *env) serverCheck(dirs local.Dirs) check {
 			if !c.OK {
 				c.Hint = "the first --server embedded command needs --wrapper http://<host>:<port>"
 			}
-			return c
+			return c, nil
 		}
 		t.URL = rt.URL
 	}
@@ -90,23 +95,26 @@ func (e *env) serverCheck(dirs local.Dirs) check {
 	cl, err := client.New(t.URL)
 	if err != nil {
 		c.Detail["error"] = err.Error()
-		return c
+		return c, nil
 	}
 	c.Detail["url"] = cl.Base()
 	raw, err := cl.Call(e.ctx, http.MethodGet, "/api/v1/system", nil, nil)
 	if err != nil {
 		c.Detail["error"] = asCLIError(err).Message
 		c.Hint = "is the backend running? amdl service status shows a local one"
-		return c
+		return c, nil
 	}
 	var sys struct {
-		Version  string `json:"version"`
-		Simulate bool   `json:"simulate"`
-		Startup  struct {
+		Version         string                  `json:"version"`
+		Simulate        bool                    `json:"simulate"`
+		Storage         []client.Storage        `json:"storage"`
+		StorageRelation *client.StorageRelation `json:"storage_relation"`
+		Startup         struct {
 			WrapperAddress string `json:"wrapper_address"`
 		} `json:"startup"`
 	}
 	_ = json.Unmarshal(raw, &sys) // missing fields stay empty
+	storageChk := storageTopologyCheck(sys.Storage, sys.StorageRelation, e.server)
 	c.OK = true
 	c.Detail["version"] = sys.Version
 	if sys.Simulate {
@@ -141,7 +149,104 @@ func (e *env) serverCheck(dirs local.Dirs) check {
 			c.OK, c.Hint = false, what+": "+fix
 		}
 	}
-	return c
+	return c, storageChk
+}
+
+// storageTopologyCheck turns GET /api/v1/system's storage_relation into a
+// non-required doctor check so CLI users also get cross-volume guidance.
+func storageTopologyCheck(storage []client.Storage, rel *client.StorageRelation, serverFlag string) *check {
+	if rel == nil || rel.Recommendation == "" || rel.Recommendation == "unknown" {
+		return nil
+	}
+	detail := map[string]any{
+		"recommendation": rel.Recommendation,
+	}
+	if rel.SameVolume != nil {
+		detail["same_volume"] = *rel.SameVolume
+	}
+	if rel.SamePhysicalDisk != nil {
+		detail["same_physical_disk"] = *rel.SamePhysicalDisk
+	}
+	if rel.SameFilesystem != nil {
+		detail["same_filesystem"] = *rel.SameFilesystem
+	}
+	if rel.SuggestedTempDir != "" {
+		detail["suggested_temp_dir"] = rel.SuggestedTempDir
+	}
+	for _, s := range storage {
+		if s.Name == "downloads_dir" || s.Name == "temp_dir" {
+			detail[s.Name] = s.Path
+		}
+	}
+	setTempCmd := func(dir string) string {
+		if !isSafeHintValue(dir) {
+			return ""
+		}
+		arg := shellQuoteArg("download.temp_dir=" + dir)
+		if serverFlag != "" && isSafeHintValue(serverFlag) {
+			return "amdl config set --server " + shellQuoteArg(serverFlag) + " " + arg
+		}
+		return "amdl config set " + arg
+	}
+	c := check{Name: "storage", Required: false, Detail: detail}
+	switch rel.Recommendation {
+	case "same_volume":
+		c.OK = true
+	case "keep_fast_temp":
+		c.OK = true
+		c.Hint = "downloads_dir and temp_dir are on different volumes, but temp_dir is faster (or local vs network downloads); keeping them separate is recommended"
+	case "move_temp_same_disk":
+		c.OK = false
+		if cmd := setTempCmd(rel.SuggestedTempDir); cmd != "" {
+			c.Hint = "downloads_dir and temp_dir are on different volumes/mounts of the same physical disk, causing unnecessary copies; move temp_dir to the Downloads volume: " + cmd
+		} else {
+			c.Hint = "downloads_dir and temp_dir are on different volumes/mounts of the same physical disk, causing unnecessary copies; move temp_dir onto the Downloads volume"
+		}
+	case "move_temp_to_downloads":
+		c.OK = false
+		if cmd := setTempCmd(rel.SuggestedTempDir); cmd != "" {
+			c.Hint = "downloads_dir and temp_dir are on different volumes with comparable speed; move temp_dir to the Downloads volume for instant atomic moves: " + cmd
+		} else {
+			c.Hint = "downloads_dir and temp_dir are on different volumes with comparable speed; move temp_dir onto the Downloads volume for instant atomic moves"
+		}
+	case "cross_volume_untested":
+		c.OK = true
+		c.Hint = "downloads_dir and temp_dir are on different volumes (finished tracks will copy instead of rename); test disk speed in Settings or POST /api/v1/system/storage-probe to check whether moving temp_dir helps"
+	default:
+		return nil
+	}
+	return &c
+}
+
+func isSafeHintValue(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// shellQuoteArg quotes a CLI argument without enabling shell expansion
+// (POSIX single-quoting on Unix; plain quoting on Windows where '%' and '"'
+// are neutralized).
+func shellQuoteArg(s string) string {
+	safe := true
+	for i := range len(s) {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '/' || c == '.' || c == '_' || c == '-' || c == '=' || c == ':') {
+			safe = false
+			break
+		}
+	}
+	if safe {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // simulateCheck warns that the server only pretends to download: records and
