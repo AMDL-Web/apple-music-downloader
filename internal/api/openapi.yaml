@@ -4399,6 +4399,28 @@ components:
             save_album_cover: {type: boolean}
             save_artist_cover: {type: boolean}
             save_playlist_cover: {type: boolean}
+            motion_cover_files:
+              type: array
+              description: >-
+                Animated cover MP4 files saved alongside standalone covers, each
+                variant at most once: `square` writes `cover.mp4` (1:1), `tall`
+                writes `cover_tall.mp4` (3:4). Saved in the album folder for
+                album/song library downloads and in the playlist folder for Apple
+                curated playlists. Independent of `catalog.motion_artwork_enabled`.
+                Empty disables motion cover disk saving.
+              items:
+                type: string
+                enum: [square, tall]
+            motion_cover_quality:
+              type: string
+              enum: [hevc, h264, balanced]
+              description: >-
+                Rendition quality picked from the animated cover HLS master
+                playlist when `motion_cover_files` is non-empty: `hevc` picks the
+                highest-resolution HEVC rendition (falling back to H.264), `h264`
+                picks the highest-resolution H.264 rendition (up to 1080p), and
+                `balanced` picks a mid-resolution H.264 rendition (~768p square /
+                ~664x886 tall).
             embed_lyrics:
               type: boolean
               description: >-

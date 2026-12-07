@@ -333,6 +333,14 @@ func (f fakeDownloaderCatalog) MotionArtworkViaWebToken(ctx context.Context, _, 
 	return f.motionArtwork, f.motionArtworkErr
 }
 
+func (f fakeDownloaderCatalog) PlaylistMotionArtworkViaWebToken(ctx context.Context, _, id string) (applemusic.MotionArtwork, error) {
+	f.calls.add("playlist_motion " + id)
+	if f.motionHook != nil {
+		return f.motionHook(ctx)
+	}
+	return f.motionArtwork, f.motionArtworkErr
+}
+
 // idCounts counts the SongMetadata and Album reads calls recorded, by id.
 func idCounts(calls *callLog) (songs, albums map[string]int) {
 	songs, albums = map[string]int{}, map[string]int{}

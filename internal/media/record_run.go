@@ -238,8 +238,7 @@ func (d *Downloader) saveRecordCovers(ctx context.Context, job domain.Job, parse
 		return nil
 	case parsed.Type == applemusic.TypePlaylist:
 		artist = ""
-		if cfg.SavePlaylistCover {
-			cover = domain.CoverDone
+		if cfg.SavePlaylistCover || len(cfg.MotionCoverFiles) > 0 {
 			first := resolved.Tracks[0]
 			if playlistFolderNeedsAlbumArtist(d.cfg.Download.PlaylistPathFormat) && first.AlbumArtist == "" && len(first.AlbumArtists) == 0 && first.ID != "" {
 				if enriched, err := newTrackMetadataResolver(d, parsed.Storefront).song(ctx, first, applemusic.TypePlaylist); err == nil && enriched.ID != "" {
@@ -247,8 +246,16 @@ func (d *Downloader) saveRecordCovers(ctx context.Context, job domain.Job, parse
 				}
 			}
 			folder := collectionFolderPath(d.cfg, first, parsed.Type, resolved.Name, resolved.ID)
-			if err := d.savePlaylistCover(ctx, resolved.ArtworkURL, folder, replace); err != nil {
-				cover = failed("playlist_cover", err)
+			if cfg.SavePlaylistCover {
+				cover = domain.CoverDone
+				if err := d.savePlaylistCover(ctx, resolved.ArtworkURL, folder, replace); err != nil {
+					cover = failed("playlist_cover", err)
+				}
+			}
+			if len(cfg.MotionCoverFiles) > 0 {
+				if err := d.savePlaylistMotionCovers(ctx, parsed.Storefront, resolved.ID, folder, replace); err != nil {
+					failed("motion_cover", err)
+				}
 			}
 		}
 	case len(resolved.Placements) > 0:
@@ -266,6 +273,11 @@ func (d *Downloader) saveRecordCovers(ctx context.Context, job domain.Job, parse
 			artist = domain.CoverDone
 			if err := d.saveArtistCover(ctx, song, parsed.Storefront, artistDir, replace); err != nil {
 				artist = failed("artist_cover", err)
+			}
+		}
+		if len(cfg.MotionCoverFiles) > 0 && placement.Album.ID != "" {
+			if err := d.saveAlbumMotionCovers(ctx, parsed.Storefront, placement.Album.ID, albumDir, replace); err != nil {
+				failed("motion_cover", err)
 			}
 		}
 	}
