@@ -15,6 +15,7 @@ import (
 // this computer runs has no key.
 func TestWrapperKeyField(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	setup := func(token string, managed bool) (*App, *fakeActions, *ui.Tester) {
 		a, act := newTestApp(remoteSettings())
 		a.GoSettings("connection")
@@ -25,7 +26,9 @@ func TestWrapperKeyField(t *testing.T) {
 			sv.Wrapper.Managed = &client.ManagedWrapper{Mode: "serving"}
 		}
 		a.Store.Config.Values = map[string]any{"wrapper": map[string]any{"address": "https://wrapper.example.com", "token": token}}
-		return a, act, ui.NewTester(a.View, 1280, 800)
+		tt := ui.NewTester(a.View, 1280, 800)
+		tt.Frame()
+		return a, act, tt
 	}
 
 	a, act, tt := setup("", false)

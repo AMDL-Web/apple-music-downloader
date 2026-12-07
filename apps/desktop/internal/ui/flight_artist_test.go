@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
@@ -54,17 +55,17 @@ func seedLongArtistJob(a *App, status domain.JobStatus, withArtistURL bool) {
 // (latest or running) nor overflows past the album page's right margin.
 func TestLongArtistHeroTagsStayFullAndPageClampsArtist(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 
 	// Measure the unshrunk widths of the two tags once.
 	var wantQualityW, wantTracksW float32
-	stillTester(func(c *ui.Context) {
-		wantQualityW, _ = c.MeasureText(0, tagSpan(c, "ALAC 16/44.1"))
-		wantTracksW, _ = c.MeasureText(0, tagSpan(c, "8 tracks"))
+	stillTester(func() {
+		wantQualityW = ui.ShapeRichText([]ui.Span{tagSpan("ALAC 16/44.1")}, style.Attr{}, 0).Width
+		wantTracksW = ui.ShapeRichText([]ui.Span{tagSpan("8 tracks")}, style.Attr{}, 0).Width
 	}, 400, 100).Frame()
 
 	for _, status := range []domain.JobStatus{domain.JobCompleted, domain.JobRunning} {
 		t.Run(string(status), func(t *testing.T) {
-			t.Parallel()
 			a, _ := newTestApp(remoteSettings())
 			a.PageMotion = false
 			a.Screen = ScreenQueue
@@ -100,7 +101,6 @@ func TestLongArtistHeroTagsStayFullAndPageClampsArtist(t *testing.T) {
 			name = "clickable_artist"
 		}
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
 			a, _ := newTestApp(remoteSettings())
 			a.PageMotion = false
 			a.Screen = ScreenQueue
@@ -140,6 +140,7 @@ func TestLongArtistHeroTagsStayFullAndPageClampsArtist(t *testing.T) {
 // title-only wordMorph on partArtist and smoothly settles both ways.
 func TestHeroArtistFlightNeverRunsWordMorph(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Theme = "light"
 	a.PageMotion = true
@@ -218,26 +219,27 @@ func TestHeroArtistFlightNeverRunsWordMorph(t *testing.T) {
 // smoothly spans src.box.W..dst.box.W when truncated.
 func TestArtistFlightWidthGuardsUntruncatedAndInterpolatesTruncated(t *testing.T) {
 	t.Parallel()
-	stillTester(func(c *ui.Context) {
+	ui.TakeTurn(t)
+	stillTester(func() {
 		shortText := "ReoNa"
-		fullShortSrc, _ := c.MeasureText(0, ui.Span{Text: shortText, Size: heroBy})
-		fullShortDst, _ := c.MeasureText(0, ui.Span{Text: shortText, Size: heroArtist})
+		fullShortSrc := ui.ShapeRichText([]ui.Span{{Text: shortText, Style: style.FontSize(heroBy)}}, style.Attr{}, 0).Width
+		fullShortDst := ui.ShapeRichText([]ui.Span{{Text: shortText, Style: style.FontSize(heroArtist)}}, style.Attr{}, 0).Width
 		shortSrc := flightSrc{text: shortText, size: heroBy, box: ui.Rect{W: fullShortSrc}}
 		shortDst := flightText{size: heroArtist, box: ui.Rect{W: fullShortDst}}
 		for _, k := range []float32{0, 0.5, 1} {
 			s := lerp(1, heroArtist/heroBy, k)
-			if w := artistFlightWidth(c, shortSrc, shortDst, k, s); w < fullShortSrc {
+			if w := artistFlightWidth(shortSrc, shortDst, k, s); w < fullShortSrc {
 				t.Errorf("short artist at t=%.1f: width %.2f < fullSrc %.2f", k, w, fullShortSrc)
 			}
 		}
 
 		longSrc := flightSrc{text: longHeroArtist, size: heroBy, box: ui.Rect{W: 410}}
 		longDst := flightText{size: heroArtist, box: ui.Rect{W: 704}}
-		if w0 := artistFlightWidth(c, longSrc, longDst, 0, 1); w0 != 410 {
+		if w0 := artistFlightWidth(longSrc, longDst, 0, 1); w0 != 410 {
 			t.Errorf("long artist at t=0: width %.2f, want 410", w0)
 		}
 		s1 := float32(heroArtist) / float32(heroBy)
-		if vis1 := artistFlightWidth(c, longSrc, longDst, 1, s1) * s1; vis1 < 703.5 || vis1 > 704.5 {
+		if vis1 := artistFlightWidth(longSrc, longDst, 1, s1) * s1; vis1 < 703.5 || vis1 > 704.5 {
 			t.Errorf("long artist visual width at t=1: %.2f, want 704", vis1)
 		}
 	}, 400, 100).Frame()
@@ -249,17 +251,18 @@ func TestArtistFlightWidthGuardsUntruncatedAndInterpolatesTruncated(t *testing.T
 // shifts between hero and album page.
 func TestWordMorphRespectsMaxLinesAndSingleLineHeight(t *testing.T) {
 	t.Parallel()
-	stillTester(func(c *ui.Context) {
+	ui.TakeTurn(t)
+	stillTester(func() {
 		const title = "The Dark Side of the Moon (50th Anniversary)"
-		w24 := titleWidth(c, title, heroTitleCompact)
+		w24 := titleWidth(title, heroTitleCompact)
 		compactSrc := flightSrc{
 			text:     title,
 			size:     heroTitleCompact,
 			maxLines: 1,
 			box:      ui.Rect{W: w24 * 0.65, H: heroTitleCompact * 1.15},
 		}
-		dst := ui.Rect{W: titleWidth(c, title, 26) * 0.8, H: 26 * 2.2}
-		if _, ok := wordMorph(c, compactSrc, displaySpan(title, 26), dst); ok {
+		dst := ui.Rect{W: titleWidth(title, 26) * 0.8, H: 26 * 2.2}
+		if _, ok := wordMorph(compactSrc, displaySpan(title, 26), dst); ok {
 			t.Errorf("wordMorph activated on single-line compact source (maxLines=1)")
 		}
 
@@ -267,10 +270,10 @@ func TestWordMorphRespectsMaxLinesAndSingleLineHeight(t *testing.T) {
 		singleHeightSrc := flightSrc{
 			text: title,
 			size: heroTitle,
-			box:  ui.Rect{W: titleWidth(c, title, heroTitle) * 0.65, H: heroTitle * 1.15},
+			box:  ui.Rect{W: titleWidth(title, heroTitle) * 0.65, H: heroTitle * 1.15},
 		}
-		dst2 := ui.Rect{W: titleWidth(c, title, 36) + 10, H: 36 * 1.15}
-		if _, ok := wordMorph(c, singleHeightSrc, displaySpan(title, 36), dst2); ok {
+		dst2 := ui.Rect{W: titleWidth(title, 36) + 10, H: 36 * 1.15}
+		if _, ok := wordMorph(singleHeightSrc, displaySpan(title, 36), dst2); ok {
 			t.Errorf("wordMorph split a single-line box height across multiple lines")
 		}
 
@@ -279,9 +282,9 @@ func TestWordMorphRespectsMaxLinesAndSingleLineHeight(t *testing.T) {
 			text:     title,
 			size:     heroTitle,
 			maxLines: 2,
-			box:      ui.Rect{W: titleWidth(c, title, heroTitle) * 0.65, H: heroTitle * 2.2},
+			box:      ui.Rect{W: titleWidth(title, heroTitle) * 0.65, H: heroTitle * 2.2},
 		}
-		if _, ok := wordMorph(c, twoLineSrc, displaySpan(title, 36), dst2); !ok {
+		if _, ok := wordMorph(twoLineSrc, displaySpan(title, 36), dst2); !ok {
 			t.Errorf("expected genuine 2-line to 1-line title to still use wordMorph")
 		}
 	}, 400, 100).Frame()

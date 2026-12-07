@@ -1,44 +1,28 @@
 package ui
 
-import "github.com/egoist/mygo/ui"
-
-// flyRise shows el, a part only the album page has, as this frame of a
-// flight has it: fading in as it rises into place, or in place while the
-// desktop asks for less motion.
-func (a *App) flyRise(el ui.Element) {
-	if a.fly.growing() {
-		el.Opacity(a.lateShown())
-		return
-	}
-	if a.fly.moving {
-		a.flyFade(el)
-		if !a.fly.still {
-			el.Translate(0, flightRise*(1-a.fly.travel()))
-		}
-	}
-}
-
-// flyRiseCover shows the album page's cover, when nothing under the page
-// matches it, as flyRise shows a part, but not blurred: a blurred layer is
-// cut to the cover's box, which would clip its shadow to a rectangle and
-// let the whole shadow pop out as the layer goes.
-func (a *App) flyRiseCover(el ui.Element) {
-	if f := &a.fly; f.growing() {
-		el.Opacity(a.lateShown())
-	} else if f.moving {
-		el.Opacity(unit((f.q - f.partsFrom()) / (1 - f.partsFrom())))
-		if !f.still {
-			el.Translate(0, flightRise*(1-f.travel()))
-		}
-	}
-}
+import (
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
 // flyEdge marks el, the top of the list of the screen under the page,
 // which the page's lower panel flies from and back to.
 func (a *App) flyEdge(el ui.Element) {
-	if f := &a.fly; f.moving && !f.still {
-		f.edge, f.edgeOK = el.Bounds().Y, true
+	f := &a.fly
+	f.edges = append(f.edges, el)
+	if f.moving && !f.still && el.Valid() {
+		if r := el.Bounds(); r.H > 0 {
+			f.edge, f.edgeOK = r.Y, true
+		}
 	}
+	ui.OnCleanup(func() {
+		for i, x := range f.edges {
+			if x == el {
+				f.edges = append(f.edges[:i], f.edges[i+1:]...)
+				break
+			}
+		}
+	})
 }
 
 // flyPanel shows the album page's opaque lower panel as this frame of a
@@ -48,22 +32,38 @@ func (a *App) flyEdge(el ui.Element) {
 // turns from the screens' to its own, so that it does not show as a layer
 // of its own while it fades.
 func (a *App) flyPanel(el ui.Element, k *Tokens) {
+	a.ensureSignals()
 	f := &a.fly
-	if !f.moving || f.growing() {
-		return
-	}
-	shown := f.groundShown()
-	el.Background(k.Ground.Mix(detailGround(k), f.light()).Alpha(shown)).
-		BorderColor(k.Line.Alpha(shown * unit((f.q-panelLined)/(1-panelLined))))
-	if f.still {
-		return
-	}
-	t := f.travel()
-	y := flightRise * (1 - t)
-	if dst := el.LayoutBounds(); f.edgeOK && dst.H > 0 {
-		y = lerp(f.edge, dst.Y, t) - dst.Y
-	}
-	el.Translate(0, y)
+	el.Style(
+		style.Background(func() style.Color {
+			_ = a.sig.fly.Get()
+			if !f.moving || f.growing() {
+				return detailGround(k)
+			}
+			shown := f.groundShown()
+			return k.Ground.Mix(detailGround(k), f.light()).Alpha(shown)
+		}),
+		style.BorderColor(func() style.Color {
+			_ = a.sig.fly.Get()
+			if !f.moving || f.growing() {
+				return k.Line
+			}
+			shown := f.groundShown()
+			return k.Line.Alpha(shown * unit((f.q-panelLined)/(1-panelLined)))
+		}),
+		ui.LivePose(func() style.Transform {
+			_ = a.sig.fly.Get()
+			if !f.moving || f.growing() || f.still {
+				return style.Transform{}
+			}
+			t := f.travel()
+			y := flightRise * (1 - t)
+			if dst := el.LayoutBounds(); f.edgeOK && dst.H > 0 {
+				y = lerp(f.edge, dst.Y, t) - dst.Y
+			}
+			return style.Transform{Y: y}
+		}),
+	)
 }
 
 // groundShown is how much of the lower panel's ground shows (cross): all of
@@ -74,11 +74,27 @@ func (f *flight) groundShown() float32 { return unit(2 * f.cross()) }
 // of a flight has it: fading in over the panel's ground once that is whole
 // (groundShown), so no row is drawn over the screen under the page.
 func (a *App) flyRows(el ui.Element) {
-	if f := &a.fly; f.growing() {
-		el.Opacity(a.lateShown())
-	} else if f.moving {
-		f.fade(el, unit(2*f.cross()-1))
-	}
+	a.ensureSignals()
+	f := &a.fly
+	el.Style(ui.LiveOpacity(func() float32 {
+		_ = a.sig.fly.Get()
+		if f.growing() {
+			return a.lateShown()
+		}
+		if f.moving {
+			return unit(2*f.cross() - 1)
+		}
+		return 1
+	})).Blur(func() float64 {
+		_ = a.sig.fly.Get()
+		if f.moving && !f.growing() && !f.still && !f.grow {
+			op := unit(2*f.cross() - 1)
+			if op > 0 && op < 1 {
+				return float64(flightBlur * (1 - op))
+			}
+		}
+		return 0
+	})
 }
 
 // bandRise is how far the hero's figures and bar rise as they come in and
@@ -90,28 +106,68 @@ const bandRise = 30
 // into place, and the same way back, sinking as far as it has faded, so
 // it moves for as long as it shows.
 func (a *App) flyBand(el ui.Element) {
+	a.ensureSignals()
 	f := &a.fly
-	if f.growing() || !f.moving {
-		a.flyRise(el)
-		return
-	}
-	from := f.partsFrom()
-	op := unit((f.q - from) / (1 - from))
-	f.fade(el, op)
-	if !f.still {
-		el.Translate(0, bandRise*(1-op))
-	}
+	el.Style(
+		ui.LiveOpacity(func() float32 {
+			_ = a.sig.fly.Get()
+			if f.growing() {
+				return a.lateShown()
+			}
+			if f.moving {
+				from := f.partsFrom()
+				return unit((f.q - from) / (1 - from))
+			}
+			return 1
+		}),
+		ui.LivePose(func() style.Transform {
+			_ = a.sig.fly.Get()
+			if f.moving && !f.growing() && !f.still {
+				from := f.partsFrom()
+				op := unit((f.q - from) / (1 - from))
+				return style.Transform{Y: bandRise * (1 - op)}
+			}
+			return style.Transform{}
+		}),
+	).Blur(func() float64 {
+		_ = a.sig.fly.Get()
+		if f.moving && !f.growing() && !f.still && !f.grow {
+			from := f.partsFrom()
+			op := unit((f.q - from) / (1 - from))
+			if op > 0 && op < 1 {
+				return float64(flightBlur * (1 - op))
+			}
+		}
+		return 0
+	})
 }
 
 // flyFade fades el in with the album page, in place, once the screen under
 // it is gone.
 func (a *App) flyFade(el ui.Element) {
-	if f := &a.fly; f.growing() {
-		el.Opacity(a.lateShown())
-	} else if f.moving {
-		from := f.partsFrom()
-		f.fade(el, unit((f.q-from)/(1-from)))
-	}
+	a.ensureSignals()
+	f := &a.fly
+	el.Style(ui.LiveOpacity(func() float32 {
+		_ = a.sig.fly.Get()
+		if f.growing() {
+			return a.lateShown()
+		}
+		if f.moving {
+			from := f.partsFrom()
+			return unit((f.q - from) / (1 - from))
+		}
+		return 1
+	})).Blur(func() float64 {
+		_ = a.sig.fly.Get()
+		if f.moving && !f.growing() && !f.still && !f.grow {
+			from := f.partsFrom()
+			op := unit((f.q - from) / (1 - from))
+			if op > 0 && op < 1 {
+				return float64(flightBlur * (1 - op))
+			}
+		}
+		return 0
+	})
 }
 
 // flyFadeClear fades el in with the album page as flyFade does, but not
@@ -120,13 +176,35 @@ func (a *App) flyFade(el ui.Element) {
 // otherwise show twice as the two cross. Going out the page's parts are
 // gone before the screen under shows again (outParts).
 func (a *App) flyFadeClear(el ui.Element) {
+	a.ensureSignals()
 	f := &a.fly
-	if f.growing() || !f.moving || f.out {
-		a.flyFade(el)
-		return
-	}
-	from := max(f.partsFrom(), inCross)
-	f.fade(el, unit((f.q-from)/(1-from)))
+	el.Style(ui.LiveOpacity(func() float32 {
+		_ = a.sig.fly.Get()
+		if f.growing() {
+			return a.lateShown()
+		}
+		if f.moving {
+			from := f.partsFrom()
+			if !f.out {
+				from = max(from, inCross)
+			}
+			return unit((f.q - from) / (1 - from))
+		}
+		return 1
+	})).Blur(func() float64 {
+		_ = a.sig.fly.Get()
+		if f.moving && !f.growing() && !f.still && !f.grow {
+			from := f.partsFrom()
+			if !f.out {
+				from = max(from, inCross)
+			}
+			op := unit((f.q - from) / (1 - from))
+			if op > 0 && op < 1 {
+				return float64(flightBlur * (1 - op))
+			}
+		}
+		return 0
+	})
 }
 
 // fade shows el, which fades in or out in a flight, at opacity op, and
@@ -134,9 +212,11 @@ func (a *App) flyFadeClear(el ui.Element) {
 // Whole, or gone, it is not blurred, which costs a layer; nor while the
 // desktop asks for less motion.
 func (f *flight) fade(el ui.Element, op float32) ui.Element {
-	el.Opacity(op)
+	el.Style(ui.LiveOpacity(op))
 	if op > 0 && op < 1 && !f.still && !f.grow {
-		el.Blur(flightBlur * (1 - op))
+		el.Blur(float64(flightBlur * (1 - op)))
+	} else {
+		el.Blur(0)
 	}
 	return el
 }

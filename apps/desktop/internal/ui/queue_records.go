@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
@@ -19,96 +20,225 @@ import (
 
 // queueRow is one row of the queue below Up next: a record, shown as its
 // run while one is under way, or a station's run.
-func (a *App) queueRow(c *ui.Context, k *Tokens, r store.QueueRow, compact bool) {
-	switch {
-	case r.Record == nil:
-		a.jobRow(c, k, r.Run, compact, nil)
-	case a.Store.LiveRun(r.Record) != nil:
-		a.jobRow(c, k, a.Store.LiveRun(r.Record), compact, nil)
-	default:
-		a.recordRow(c, k, r.Record, compact)
+func (a *App) queueRow(k *Tokens, r store.QueueRow, compact func() bool) {
+	if r.Record == nil {
+		a.jobRow(k, r.Run.ID, r.Run, compact, nil)
+		return
 	}
+	ref := r.Record.Ref
+	initial := r.Record
+	ui.DynamicOn(func() string {
+		_ = a.sig.rev.Get()
+		rec := a.Store.Queue.Find(ref)
+		if rec == nil {
+			rec = initial
+		}
+		if live := a.Store.LiveRun(rec); live != nil {
+			return "job:" + live.ID
+		}
+		return "rec"
+	}, func(mode string) {
+		if id, ok := strings.CutPrefix(mode, "job:"); ok {
+			a.jobRow(k, id, a.Store.Job(id), compact, nil)
+			return
+		}
+		a.recordRow(k, ref, initial, compact)
+	})
 }
 
 // recordRow is a record without a run under way, laid out as a job's row:
 // cover, names, how much is downloaded, its state, and a menu.
-func (a *App) recordRow(c *ui.Context, k *Tokens, r *store.Record, compact bool) {
+func (a *App) recordRow(k *Tokens, ref domain.ResourceRef, initial *store.Record, compact func() bool) {
 	s := a.Store
-	from := a.recordFrom(r.Ref)
-	pal := ParsePalette(r.Artwork.Colors.Bg, r.Artwork.Colors.Text1, r.Artwork.Colors.Text2, r.Artwork.Colors.Text3, r.Artwork.Colors.Text4)
-	last := s.LastRun(r.Ref)
-	if last != nil && last.Status == domain.JobCompleted {
+	curRecord := func() *store.Record {
+		if r := s.Queue.Find(ref); r != nil {
+			return r
+		}
+		return initial
+	}
+	from := a.recordFrom(ref)
+	if last := s.LastRun(ref); last != nil && last.Status == domain.JobCompleted {
 		s.WantTracks(last)
 	}
-	row := ui.Row(c.Key(a.rowKey(from))).Padding(10, 18).Gap(14).AlignItems(ui.Center).BorderWidth(0, 0, 1, 0).BorderColor(k.Line).Focusable().Label(recordName(*r))
+	row := ui.Row().Key(a.rowKey(from)).Style(
+		style.Padding(10, 18), style.Gap(14), style.Align(style.Center),
+		style.BorderColor(k.Line), style.BorderWidth(0, 0, 1, 0),
+	).Focusable().Label(func() string {
+		_ = a.sig.rev.Get()
+		return recordName(*curRecord())
+	})
 	paintRowHover(row, k.Track.Alpha(0.5), 0)
-	if row.Clicked() {
+	row.OnClick(func() {
+		r := curRecord()
 		a.showDetails(r, nil, from)
-	}
-	menu := func(m *ui.Menu) { a.rowMenu(m, r, nil) }
+	})
+	menu := func(m *ui.Menu) { a.rowMenu(m, curRecord(), nil) }
 	row.ContextMenu(menu)
 	row.Children(func() {
-		color, dim := float32(0.35), float32(0.2)
-		switch {
-		case r.State == domain.RecordComplete:
-			color, dim = 1, 0
-		case failedOf(r):
-			dim = 0.3
-		}
-		cover := a.rowCover(c, k, r.Artwork.URL, pal, color, dim)
-		if a.fly.from != "" {
-			a.flySourceCover(cover, from, radiusInner, color, dim, 0)
-		}
-		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, recordName(*r)).FontSize(13.5).FontWeight(600).Ellipsis("…").SingleLine()
-			a.rowSub(c, k, a.recordSub(r), a.recordRegion(r))
+		cover := a.rowCover(k, func() rowCoverState {
+			_ = a.sig.rev.Get()
+			r := curRecord()
+			pal := ParsePalette(r.Artwork.Colors.Bg, r.Artwork.Colors.Text1, r.Artwork.Colors.Text2, r.Artwork.Colors.Text3, r.Artwork.Colors.Text4)
+			color, dim := float32(0.35), float32(0.2)
+			switch {
+			case r.State == domain.RecordComplete:
+				color, dim = 1, 0
+			case failedOf(r):
+				dim = 0.3
+			}
+			return rowCoverState{url: r.Artwork.URL, pal: pal, color: color, dim: dim}
 		})
-		ui.Column(c).Width(220).Gap(6).Children(func() {
-			al := a.countsAlbum(r.TracksDone, 0, r.TracksFailed+r.TracksGivenUp, 0, r.TracksWanted, failedOf(r) && r.TracksWanted == 0)
-			widgets.AlbumBar{Album: al, Completed: k.OK, Skipped: k.Skip, Failed: k.Bad, Cancelled: k.Muted, Working: AccentFor(pal, k),
-				Live: k.Fg.Alpha(0.32), Track: k.Track}.Show(c, "bar")
-			ui.Row(c).Children(func() {
-				count := "—"
-				if r.TracksWanted > 0 {
-					count = a.texts.rowCount.of(rowCountKey{total: r.TracksWanted, done: r.TracksDone}, func(n rowCountKey) string { return fmt.Sprintf("%d/%d", n.done, n.total) })
-				}
-				mono(c, count, 11).TextColor(k.Muted)
-				ui.Spacer(c)
-				note, col := a.recordNote(r, k, last)
-				metaText(c, note, 11).TextColor(col).Ellipsis("…")
+		r0 := curRecord()
+		c0, d0 := float32(0.35), float32(0.2)
+		if r0.State == domain.RecordComplete {
+			c0, d0 = 1, 0
+		} else if failedOf(r0) {
+			d0 = 0.3
+		}
+		a.flySourceCover(cover, from, radiusInner, c0, d0, 0)
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+			ui.Text(func() string {
+				_ = a.sig.rev.Get()
+				return recordName(*curRecord())
+			}).Style(style.FontSize(13.5), style.FontWeight(600), style.Ellipsis("…"), style.SingleLine(true))
+			a.rowSubFn(k, func() string {
+				_ = a.sig.rev.Get()
+				return a.recordSub(curRecord())
+			}, func() string {
+				_ = a.sig.rev.Get()
+				return a.recordRegion(curRecord())
 			})
 		})
-		if !compact {
-			ui.Row(c).Width(pillColumn).AlignItems(ui.Center).Children(func() { a.recordPill(c, k, *r) })
-		}
-		more := ui.ButtonBase(c.Key("more")).Size(28, 28).Radius(radiusControl).Center().Label(a.moreActionsLabel())
-		col := k.Faint
-		if more.Hovered() {
-			more.Background(k.Track)
-			col = k.Fg
-		}
+		ui.Column().Style(style.Width(220), style.Gap(6)).Children(func() {
+			widgets.ShowAlbumBar("bar", func() widgets.AlbumBar {
+				_ = a.sig.rev.Get()
+				r := curRecord()
+				pal := ParsePalette(r.Artwork.Colors.Bg, r.Artwork.Colors.Text1, r.Artwork.Colors.Text2, r.Artwork.Colors.Text3, r.Artwork.Colors.Text4)
+				al := a.countsAlbum(r.TracksDone, 0, r.TracksFailed+r.TracksGivenUp, 0, r.TracksWanted, failedOf(r) && r.TracksWanted == 0)
+				return widgets.AlbumBar{
+					Album:     al,
+					Completed: k.OK,
+					Skipped:   k.Skip,
+					Failed:    k.Bad,
+					Cancelled: k.Muted,
+					Working:   AccentFor(pal, k),
+					Live:      k.Fg.Alpha(0.32),
+					Track:     k.Track,
+				}
+			})
+			ui.Row().Children(func() {
+				monoFn(func() string {
+					_ = a.sig.rev.Get()
+					r := curRecord()
+					if r.TracksWanted > 0 {
+						return a.texts.rowCount.of(rowCountKey{total: r.TracksWanted, done: r.TracksDone}, func(n rowCountKey) string {
+							return fmt.Sprintf("%d/%d", n.done, n.total)
+						})
+					}
+					return "—"
+				}, 11).Style(style.TextColor(k.Muted))
+				ui.Spacer()
+				metaTextFn(func() string {
+					_ = a.sig.rev.Get()
+					r := curRecord()
+					note, _ := a.recordNote(r, k, s.LastRun(ref))
+					return note
+				}, 11).Style(style.TextColor(func() style.Color {
+					_ = a.sig.rev.Get()
+					r := curRecord()
+					_, col := a.recordNote(r, k, s.LastRun(ref))
+					return col
+				}), style.Ellipsis("…"))
+			})
+		})
+		ui.Show(func() bool { return !compact() }, func() {
+			ui.Row().Style(style.Width(pillColumn), style.Align(style.Center)).Children(func() {
+				ui.DynamicOn(func() recordPillKey {
+					_ = a.sig.rev.Get()
+					r := *curRecord()
+					return recordPillKey{
+						active:     r.ActiveJobID != "",
+						paused:     r.Paused,
+						catalog:    r.Catalog,
+						failed:     r.TracksFailed+r.TracksGivenUp > 0,
+						missing:    r.TracksMissing > 0,
+						state:      r.State,
+						done:       r.TracksDone,
+						wanted:     r.TracksWanted,
+						resolvedAt: r.ResolvedAt,
+					}
+				}, func(_ recordPillKey) {
+					a.recordPill(k, *curRecord())
+				})
+			})
+		})
+		moreHot := ui.NewSignal(false)
+		more := ui.ButtonBase().Key("more").Style(
+			style.Width(28), style.Height(28), style.Radius(radiusControl),
+			style.Align(style.Center), style.Justify(style.Center),
+			style.Hover(style.Background(k.Track)), style.Cursor(style.CursorPointer),
+		).Label(a.moreActionsLabel()).OnHover(func(in bool) { moreHot.Set(in) })
 		more.PopoverMenuButton(menu)
-		more.Cursor(ui.CursorPointer).Children(func() { ui.Icon(c, icMore).FontSize(16).TextColor(col) })
+		more.Children(func() {
+			ui.Icon(icMore).Style(style.FontSize(16), style.TextColor(func() style.Color {
+				if moreHot.Get() {
+					return k.Fg
+				}
+				return k.Faint
+			}))
+		})
 	})
+}
+
+type recordPillKey struct {
+	active     bool
+	paused     bool
+	catalog    domain.CatalogState
+	failed     bool
+	missing    bool
+	state      domain.RecordState
+	done       int
+	wanted     int
+	resolvedAt bool
+}
+
+type rowCoverState struct {
+	url   string
+	pal   Palette
+	color float32
+	dim   float32
 }
 
 // rowCover is a row's cover slot, always drawn: the artwork over its
 // palette's ground, or, without artwork, the ground (the track color
 // without a palette) with a note, as the Apple grid shows a missing cover.
 // It returns the cover, which the album page flies from.
-func (a *App) rowCover(c *ui.Context, k *Tokens, url string, pal Palette, color, dim float32) ui.Element {
-	ground := pal.Bg
-	if !pal.OK {
-		ground = k.Track
-	}
+func (a *App) rowCover(k *Tokens, read func() rowCoverState) ui.Element {
 	var cover ui.Element
-	ui.Box(c).Size(44, 44).Shrink(0).Children(func() {
-		cover = widgets.Cover{Image: a.Art.Get(url, 88), Placeholder: ground, Size: 44, Radius: radiusInner, Color: color, Dim: dim}.Show(c)
-		if url == "" {
-			ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().PassThrough().Children(func() {
-				ui.Icon(c, icNote).FontSize(15).TextColor(k.Faint)
+	ui.Box().Style(style.Width(44), style.Height(44), style.NoShrink(true)).Children(func() {
+		cover = widgets.ShowCover(func() widgets.Cover {
+			st := read()
+			ground := st.pal.Bg
+			if !st.pal.OK {
+				ground = k.Track
+			}
+			return widgets.Cover{
+				Image:       a.Art.Get(st.url, 88),
+				Placeholder: ground,
+				Size:        44,
+				Radius:      radiusInner,
+				Color:       st.color,
+				Dim:         st.dim,
+			}
+		})
+		ui.Show(func() bool { return read().url == "" }, func() {
+			ui.Box().Style(
+				style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
+				style.Align(style.Center), style.Justify(style.Center),
+			).PassThrough(true).Children(func() {
+				ui.Icon(icNote).Style(style.FontSize(15), style.TextColor(k.Faint))
 			})
-		}
+		})
 	})
 	return cover
 }
@@ -142,7 +272,7 @@ type recordNoteKey struct{ failed, givenUp, missing, withheld int }
 // recordNote is what a record's row says under its bar's right end: the
 // tracks that failed, gave up or went missing, else the quality of its
 // last run.
-func (a *App) recordNote(r *store.Record, k *Tokens, last *store.Job) (string, ui.Color) {
+func (a *App) recordNote(r *store.Record, k *Tokens, last *store.Job) (string, style.Color) {
 	if r.TracksFailed+r.TracksGivenUp+r.TracksMissing > 0 {
 		col := k.Bad
 		if r.TracksFailed+r.TracksGivenUp == 0 {
@@ -168,24 +298,26 @@ func (a *App) recordNote(r *store.Record, k *Tokens, last *store.Job) (string, u
 	return "", k.Muted
 }
 
-// rowSub is a row's second line, after its region's tag when the accounts
-// span regions.
-func (a *App) rowSub(c *ui.Context, k *Tokens, sub, region string) {
-	if region == "" {
-		ui.Text(c, sub).FontSize(12).TextColor(k.Muted).Ellipsis("…").SingleLine()
-		return
-	}
-	ui.Row(c).Gap(6).AlignItems(ui.Center).MinWidth(0).Children(func() {
-		regionTag(c, k, region)
-		ui.Text(c, sub).FontSize(12).TextColor(k.Muted).Ellipsis("…").SingleLine().Shrink(1)
+// rowSubFn is a row's reactive second line, after its region's tag when the
+// accounts span regions.
+func (a *App) rowSubFn(k *Tokens, sub, region func() string) {
+	ui.Row().Style(style.Gap(6), style.Align(style.Center), style.MinWidth(0)).Children(func() {
+		ui.DynamicOn(region, func(reg string) {
+			if reg != "" {
+				regionTag(k, reg)
+			}
+		})
+		ui.Text(sub).Style(style.FontSize(12), style.TextColor(k.Muted), style.Ellipsis("…"), style.SingleLine(true), style.Shrink(1))
 	})
 }
 
 // regionTag is a storefront as a small tag, as an audio fact's.
-func regionTag(c *ui.Context, k *Tokens, region string) {
-	el, ink := tagBox(c, k, 0, k.Muted)
-	el.Height(15).PaddingX(5)
-	el.Children(func() { mono(c, region, 9.5).FontWeight(650).TextColor(ink) })
+func regionTag(k *Tokens, region string) {
+	el, ink := tagBox(k, 0, k.Muted)
+	el.Style(style.Height(15), style.Padding(0, 5, 0, 5))
+	el.Children(func() {
+		mono(region, 9.5).Style(style.FontWeight(650), style.TextColor(ink))
+	})
 }
 
 // region is the tag of storefront sf, "" for the default account's, while
@@ -218,30 +350,30 @@ func recordName(r store.Record) string {
 
 // recordPill is a record's state: in the queue wins, then paused, then
 // gone from Apple, then failed tracks, then how much is downloaded.
-func (a *App) recordPill(c *ui.Context, k *Tokens, r store.Record) {
+func (a *App) recordPill(k *Tokens, r store.Record) {
 	switch {
 	case r.ActiveJobID != "":
-		pill(c, k, pillRun, icDown, locales.TileInQueue())
+		pill(k, pillRun, icDown, locales.TileInQueue())
 	case r.Paused && r.State != domain.RecordComplete:
-		pill(c, k, pillWait, icPause, locales.TilePaused())
+		pill(k, pillWait, icPause, locales.TilePaused())
 	case r.Catalog == domain.CatalogGone:
-		pill(c, k, pillWarn, icWarn, locales.RecordStatusGoneFromApple())
+		pill(k, pillWarn, icWarn, locales.RecordStatusGoneFromApple())
 	case r.Catalog == domain.CatalogNotInStorefront:
-		pill(c, k, pillWarn, icWarn, locales.RecordStatusNotInRegion())
+		pill(k, pillWarn, icWarn, locales.RecordStatusNotInRegion())
 	case r.TracksFailed+r.TracksGivenUp > 0:
-		pill(c, k, pillBad, icCross, locales.QueueStatusFailed())
+		pill(k, pillBad, icCross, locales.QueueStatusFailed())
 	case r.TracksMissing > 0:
-		pill(c, k, pillWarn, icWarn, locales.RecordStatusMissing())
+		pill(k, pillWarn, icWarn, locales.RecordStatusMissing())
 	case r.State == domain.RecordComplete:
-		pill(c, k, pillOK, icCheck, locales.QueueStatusDone())
+		pill(k, pillOK, icCheck, locales.QueueStatusDone())
 	case r.State == domain.RecordPartial:
-		pill(c, k, pillWait, nil, a.texts.rowCount.of(rowCountKey{total: r.TracksWanted, done: r.TracksDone, percent: -1}, func(n rowCountKey) string {
+		pill(k, pillWait, nil, a.texts.rowCount.of(rowCountKey{total: r.TracksWanted, done: r.TracksDone, percent: -1}, func(n rowCountKey) string {
 			return locales.SidebarTracksProgress(n.done, n.total)
 		}))
 	case !r.ResolvedAt:
-		pill(c, k, pillWait, icClock, locales.RecordStatusNotReadYet())
+		pill(k, pillWait, icClock, locales.RecordStatusNotReadYet())
 	default:
-		pill(c, k, pillWait, nil, locales.RecordStatusNotDownloaded())
+		pill(k, pillWait, nil, locales.RecordStatusNotDownloaded())
 	}
 }
 
@@ -311,18 +443,25 @@ func (a *App) rowMenu(m *ui.Menu, r *store.Record, j *store.Job) {
 		from = "row:" + j.ID
 	}
 	if (r != nil && (r.Ref.Kind == domain.ResourceAlbum || r.Ref.Kind == domain.ResourcePlaylist)) || j != nil || (r != nil && s.LastRun(r.Ref) != nil) {
-		if m.Item(locales.RecordMenuShowDetails()).Chosen() {
+		m.Item(locales.RecordMenuShowDetails()).OnClick(func() {
 			a.showDetails(r, j, from)
-		}
+		})
 	}
 	if j != nil && j.Status == domain.JobQueued {
 		if q := s.Queued(); len(q) > 1 {
 			at := slices.Index(q, j)
-			if at > 0 && m.Item(locales.RecordMenuRunNext()).Chosen() {
-				s.MoveJob(j.ID, 0)
+			if at > 0 {
+				m.Item(locales.RecordMenuRunNext()).OnClick(func() {
+					s.MoveJob(j.ID, 0)
+					a.Sync()
+				})
 			}
-			if at >= 0 && at < len(q)-1 && m.Item(locales.RecordMenuRunLast()).Chosen() {
-				s.MoveJob(j.ID, len(q)-1)
+			if at >= 0 && at < len(q)-1 {
+				lastIdx := len(q) - 1
+				m.Item(locales.RecordMenuRunLast()).OnClick(func() {
+					s.MoveJob(j.ID, lastIdx)
+					a.Sync()
+				})
 			}
 		}
 	}
@@ -332,102 +471,129 @@ func (a *App) rowMenu(m *ui.Menu, r *store.Record, j *store.Job) {
 	}
 	switch {
 	case live && r != nil:
-		if m.Item(locales.ActionPause()).Chosen() {
+		m.Item(locales.ActionPause()).OnClick(func() {
 			s.Pause(r.Ref)
-		}
+			a.Sync()
+		})
 	case live:
-		if m.Item(locales.ActionCancel()).Chosen() {
+		m.Item(locales.ActionCancel()).OnClick(func() {
 			s.Cancel(j.ID)
-		}
+			a.Sync()
+		})
 	case r != nil && r.Paused && r.State != domain.RecordComplete:
-		if m.Item(locales.ActionResume()).Chosen() {
+		m.Item(locales.ActionResume()).OnClick(func() {
 			s.Resume(r.Ref)
-		}
+			a.Sync()
+		})
 	case r != nil && failedOf(r):
-		if m.Item(locales.ActionRetry()).Chosen() {
+		m.Item(locales.ActionRetry()).OnClick(func() {
 			s.DownloadRecord(r.Ref, name)
-		}
+			a.Sync()
+		})
 	case r != nil && r.State != domain.RecordComplete:
-		if m.Item(locales.ActionDownload()).Chosen() {
+		m.Item(locales.ActionDownload()).OnClick(func() {
 			s.DownloadRecord(r.Ref, name)
-		}
+			a.Sync()
+		})
 	case r == nil && j != nil && (j.Status == domain.JobFailed || j.Status == domain.JobCancelled):
-		if m.Item(locales.ActionRetry()).Chosen() {
+		m.Item(locales.ActionRetry()).OnClick(func() {
 			s.Retry(j.ID)
-		}
+			a.Sync()
+		})
 	}
-	if r != nil && !live && r.TracksDone > 0 && m.Item(locales.ActionDownloadAgain()).Chosen() {
-		s.Reset(r.Ref, nil, nil, name)
+	if r != nil && !live && r.TracksDone > 0 {
+		m.Item(locales.ActionDownloadAgain()).OnClick(func() {
+			s.Reset(r.Ref, nil, nil, name)
+			a.Sync()
+		})
 	}
 	run := j
 	if run == nil && r != nil {
 		run = s.LastRun(r.Ref)
 	}
 	if run != nil {
-		if dir := a.revealDir(run); dir != "" && m.Item(revealLabel()).Chosen() {
-			a.Act.Reveal(dir)
+		if dir := a.revealDir(run); dir != "" {
+			m.Item(revealLabel()).OnClick(func() {
+				a.Act.Reveal(dir)
+			})
 		}
 	}
 	m.Separator()
-	if m.Item(locales.ActionCopyLink()).Chosen() {
+	m.Item(locales.ActionCopyLink()).OnClick(func() {
 		if r != nil {
 			a.Act.CopyText(r.Link())
-		} else {
+		} else if j != nil {
 			a.Act.CopyText(j.Input)
 		}
-	}
+	})
 	switch {
 	case r != nil && !live:
 		m.Separator()
-		if m.Item(locales.RecordMenuRemoveFromAMDL()).Chosen() {
+		m.Item(locales.RecordMenuRemoveFromAMDL()).OnClick(func() {
 			rr := *r
 			a.removing, a.removeOpen = &rr, true
-		}
+			a.Sync()
+		})
 	case r == nil && j != nil && j.Status.IsTerminal():
 		m.Separator()
-		if m.Item(locales.ActionDelete() + "…").Chosen() {
+		m.Item(locales.ActionDelete() + "…").OnClick(func() {
 			a.askDelete(j)
-		}
+		})
 	}
 }
 
 // removeDialog confirms a record's removal, which keeps its files.
-func (a *App) removeDialog(c *ui.Context, k *Tokens) {
-	r := a.removing
-	if r == nil {
-		return
-	}
-	ui.DialogBase(c.Key("remove"), &a.removeOpen, func(back, panel ui.Element) {
-		back.Background(ui.RGBA(0, 0, 0, 0.45))
-		panel.Width(440).Padding(padCard).Gap(12).Radius(radiusCard).Background(k.Raise).Border(1, k.Line2).Shadow(0, 18, 48, 0, ui.RGBA(0, 0, 0, 0.4))
-		ui.Text(c, locales.RecordRemoveTitle(clip(recordName(*r), 48))).FontSize(15).FontWeight(650).MaxLines(2).Ellipsis("…")
-		ui.Text(c, locales.RecordRemoveBody()).FontSize(12.5).TextColor(k.Muted).LineHeight(1.5)
-		ui.Row(c).Gap(8).Justify(ui.End).Padding(6, 0, 0, 0).Children(func() {
-			if button(c, k, buttonPlain, locales.ActionCancel(), nil).Clicked() {
+func (a *App) removeDialog(k *Tokens) {
+	a.ensureSignals()
+	ui.Watch(a.sig.removeOpen.Get, func(open, _ bool) {
+		if !open {
+			a.removeOpen = false
+			a.removing = nil
+		}
+	})
+	ui.DialogBase(a.sig.removeOpen, func(back, panel ui.Element) {
+		r := a.removing
+		if r == nil {
+			return
+		}
+		back.Style(style.Background(style.RGBA(0, 0, 0, 0.45)))
+		panel.Key("remove").Style(
+			style.Width(440), style.Padding(padCard), style.Gap(12), style.Radius(radiusCard),
+			style.Background(k.Raise), style.BorderWidth(1), style.BorderColor(k.Line2),
+			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.4)}),
+		)
+		ui.Text(locales.RecordRemoveTitle(clip(recordName(*r), 48))).Style(style.FontSize(15), style.FontWeight(650), style.MaxLines(2), style.Ellipsis("…"))
+		ui.Text(locales.RecordRemoveBody()).Style(style.FontSize(12.5), style.TextColor(k.Muted), style.LineHeight(1.5))
+		ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(6, 0, 0, 0)).Children(func() {
+			button(k, buttonPlain, locales.ActionCancel(), nil).OnClick(func() {
 				a.removeOpen = false
-			}
-			ok := button(c, k, buttonPrimary, locales.ActionRemove(), nil)
-			ok.Background(k.Bad)
-			if ok.Clicked() {
+				a.removing = nil
+				a.Sync()
+			})
+			button(k, buttonPrimary, locales.ActionRemove(), nil).Style(style.Background(k.Bad)).OnClick(func() {
 				a.Store.RemoveRecord(r.Ref, recordName(*r))
 				a.removeOpen = false
-			}
+				a.removing = nil
+				a.Sync()
+			})
 		})
 	})
-	if !a.removeOpen {
-		a.removing = nil
-	}
 }
 
 // missingBar heads Done while records have files a disk check found
 // missing: a button to download them again.
-func (a *App) missingBar(c *ui.Context, k *Tokens) {
+func (a *App) missingBar(k *Tokens) {
 	s := a.Store
-	if sum := s.Queue.Summary; sum != nil && sum.Albums.Flags[store.FilterMissing]+sum.Playlists.Flags[store.FilterMissing] > 0 {
-		if button(c, k, buttonPlain, locales.RecordDownloadMissing(), icDown).Clicked() {
+	ui.Show(func() bool {
+		_ = a.sig.rev.Get()
+		sum := s.Queue.Summary
+		return sum != nil && sum.Albums.Flags[store.FilterMissing]+sum.Playlists.Flags[store.FilterMissing] > 0
+	}, func() {
+		button(k, buttonPlain, locales.RecordDownloadMissing(), icDown).OnClick(func() {
 			s.ResetFlagged(store.FilterMissing)
-		}
-	}
+			a.Sync()
+		})
+	})
 }
 
 // ago is how long ago t was, in the largest unit.
@@ -437,44 +603,52 @@ func ago(t time.Time) string {
 
 // failedAdds are the links the backend could not read into records, at
 // the top of Failed, each with Try again and Remove.
-func (a *App) failedAdds(c *ui.Context, k *Tokens, failed []domain.PendingAdd) {
+func (a *App) failedAdds(k *Tokens) {
 	s := a.Store
-	ui.Column(c).Padding(10, 18, 10, 18).Gap(6).Children(func() {
-		ui.Text(c, locales.RecordCouldntAddCount(len(failed))).FontSize(12).FontWeight(650).TextColor(k.Bad)
-		for _, p := range failed {
-			ui.Row(c.Key(p.ID)).Padding(8, 12).Gap(12).Radius(radiusControl).Background(k.BadSoft).AlignItems(ui.Center).Children(func() {
-				ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+	ui.Column().Style(style.Padding(10, 18, 10, 18), style.Gap(6)).Children(func() {
+		ui.Text(func() string {
+			_ = a.sig.rev.Get()
+			return locales.RecordCouldntAddCount(len(s.Queue.Adds))
+		}).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(k.Bad))
+		ui.For(func() []domain.PendingAdd {
+			_ = a.sig.rev.Get()
+			return s.Queue.Adds
+		}, func(p domain.PendingAdd) int64 { return p.ID }, func(p domain.PendingAdd) {
+			ui.Row().Key(p.ID).Style(style.Padding(8, 12), style.Gap(12), style.Radius(radiusControl), style.Background(k.BadSoft), style.Align(style.Center)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 						if region := a.region(p.Storefront); region != "" {
-							regionTag(c, k, region)
+							regionTag(k, region)
 						}
-						ui.Text(c, fmt.Sprintf("%s %s", pendingWord(p.Kind), p.CatalogID)).FontSize(13).FontWeight(600).SingleLine().Ellipsis("…").Shrink(1)
+						ui.Textf("%s %s", pendingWord(p.Kind), p.CatalogID).Style(style.FontSize(13), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
 					})
 					if p.LastError != "" {
-						ui.Text(c, p.LastError).FontSize(12).TextColor(k.Muted).SingleLine().Ellipsis("…")
+						ui.Text(p.LastError).Style(style.FontSize(12), style.TextColor(k.Muted), style.SingleLine(true), style.Ellipsis("…"))
 					}
 				})
-				if button(c, k, buttonPlain, locales.ActionTryAgain(), nil).Clicked() {
+				button(k, buttonPlain, locales.ActionTryAgain(), nil).OnClick(func() {
 					s.RetryAdd(p.ID)
-				}
-				if button(c, k, buttonGhost, locales.ActionRemove(), nil).Label(locales.RecordRemoveAddLabel()).Clicked() {
+					a.Sync()
+				})
+				button(k, buttonGhost, locales.ActionRemove(), nil).Label(locales.RecordRemoveAddLabel()).OnClick(func() {
 					s.DropAdd(p.ID)
-				}
+					a.Sync()
+				})
 			})
-		}
+		})
 	})
 }
 
 // queueFailed stands for a tab's list when its first read failed, with a
 // retry.
-func queueFailed(c *ui.Context, k *Tokens, why string, retry func()) {
-	ui.Column(c).Height(260).Center().Gap(8).Children(func() {
-		ui.Icon(c, icWarn).FontSize(26).TextColor(k.Bad)
-		ui.Text(c, locales.RecordQueueCouldNotRead()).FontSize(15).FontWeight(650)
-		ui.Text(c, why).FontSize(12.5).TextColor(k.Muted).MaxWidth(420).TextAlign(ui.Center).MaxLines(3).Ellipsis("…")
-		if button(c, k, buttonPlain, locales.ActionTryAgain(), nil).Clicked() {
+func queueFailed(k *Tokens, why string, retry func()) {
+	ui.Column().Style(style.Height(260), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
+		ui.Icon(icWarn).Style(style.FontSize(26), style.TextColor(k.Bad))
+		ui.Text(locales.RecordQueueCouldNotRead()).Style(style.FontSize(15), style.FontWeight(650))
+		ui.Text(why).Style(style.FontSize(12.5), style.TextColor(k.Muted), style.MaxWidth(420), style.TextAlign(style.Center), style.MaxLines(3), style.Ellipsis("…"))
+		button(k, buttonPlain, locales.ActionTryAgain(), nil).OnClick(func() {
 			retry()
-		}
+		})
 	})
 }
 

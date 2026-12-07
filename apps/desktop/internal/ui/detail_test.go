@@ -2,13 +2,17 @@ package ui
 
 import (
 	"fmt"
+	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/internal/testkit"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -60,20 +64,22 @@ func detailFixture(now time.Time) *store.Job {
 
 // detailView is the main window's column showing the album screen, without
 // the sidebar: the backdrop, the title strip and the page.
-func detailView(a *App) func(c *ui.Context) {
-	return func(c *ui.Context) {
-		k := a.tokens(c)
-		applyTheme(c, k)
-		c.Root().Background(k.Ground)
-		w, _ := c.Size()
-		ui.Box(c).Fill().Background(k.Ground).Clip().Children(func() {
-			paletteBackdrop(k, a.pagePalette(c), false).Show(c)
-			ui.Column(c.Key("content")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Children(func() {
-				ui.Row(c).Height(52)
-				ui.Column(c).Grow(1).MinHeight(0).Children(func() { a.albumScreen(c, k, w) })
+func detailView(a *App) func() {
+	return func() {
+		a.ensureSignals()
+		c := ui.Current()
+		k := a.tokens()
+		applyTheme(k)
+		c.Root().Style(s.Background(k.Ground))
+		size := c.Size()
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(k.Ground), s.Overflow(s.Clip)).Children(func() {
+			paletteBackdrop(k, a.pagePalette(), false).Show()
+			ui.Column().Key("content").Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0)).Children(func() {
+				ui.Row().Style(s.Height(52))
+				ui.Column().Style(s.Grow(1), s.MinHeight(0)).Children(func() { a.albumScreen(k, size.Peek().Width) })
 			})
 		})
-		a.scrollbars(c, k)
+		a.scrollbars()
 	}
 }
 
@@ -91,11 +97,12 @@ func newDetailTester(t *testing.T, w, h int) (*App, *store.Job, *ui.Tester) {
 	a, _ := newTestApp(remoteSettings())
 	a.Settings.HideSidebar = true
 	j := openFixture(a, detailFixture(time.Now()))
-	return a, j, stillTester(detailView(a), w, h)
+	return a, j, stillTester(detailView(a), float32(w), float32(h))
 }
 
 func TestActivityWrapsLongLines(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	const w = 1280
 	_, _, tt := newDetailTester(t, w, 800)
 	r, ok := tt.Find(longActivity)
@@ -115,6 +122,7 @@ func TestActivityWrapsLongLines(t *testing.T) {
 // the record, as the row's Remove from amdl does; a station run's goes alone.
 func TestARunPagesDeleteRemovesItsRecord(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	now := time.Now()
 	for _, tc := range []struct {
 		job    domain.Job
@@ -146,6 +154,7 @@ func TestARunPagesDeleteRemovesItsRecord(t *testing.T) {
 // its run as before.
 func TestAPartAlbumOpensItsRecordsPageNotItsRun(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	now := time.Now()
 	for _, tc := range []struct {
 		name string
@@ -188,6 +197,7 @@ func TestAPartAlbumOpensItsRecordsPageNotItsRun(t *testing.T) {
 // are not waiting with it, whatever else the page knows of them.
 func TestASongRunsPageLeavesTheOtherSongsOfItsAlbumOffTheQueue(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Settings.HideSidebar = true
 	now := time.Now()
@@ -215,6 +225,7 @@ func TestASongRunsPageLeavesTheOtherSongsOfItsAlbumOffTheQueue(t *testing.T) {
 // visible rows are built per frame.
 func TestDetailActivityListVirtualizesManyEvents(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Settings.HideSidebar = true
 	now := time.Now()
@@ -238,29 +249,41 @@ func TestDetailActivityListVirtualizesManyEvents(t *testing.T) {
 }
 
 // Hiding the window pauses the periodic ServerEvery timer so the hidden app
-// does not wake up and rebuild View every 15s; showing it resumes polling.
+// does not poll the backend every 15s; showing it resumes polling.
 func TestWindowHiddenPausesServerPolling(t *testing.T) {
 	t.Parallel()
-	a, _ := newTestApp(remoteSettings())
+	ui.TakeTurn(t)
+	var polls atomic.Int32
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/accounts": func(w http.ResponseWriter, _ *http.Request) {
+			n := polls.Add(1)
+			testkit.Reply(w, http.StatusOK, client.AccountList{
+				Accounts: []client.Account{{ID: fmt.Sprintf("a%d", n), Region: "us", Default: true, State: client.AccountActive}},
+			})
+		},
+	})
+	now := time.Now()
+	a.Store.SetClock(func() time.Time { return now })
 	a.Screen = ScreenQueue
 
-	builds := 0
-	tt := stillTester(func(c *ui.Context) {
-		builds++
-		a.View(c)
-	}, 1280, 800)
+	tt := stillTester(a.View, 1280, 800)
+	run(func() bool {
+		tt.Frame()
+		return len(a.Store.Server.Accounts) == 1 && a.Store.Server.Accounts[0].ID == "a1"
+	})
 
 	tt.SetWindowHidden(true)
-	builds = 0
+	now = now.Add(2 * store.ServerEvery)
 	tt.Advance(2 * store.ServerEvery)
-	if builds != 0 {
-		t.Errorf("hidden window rebuilt View %d times over 2*ServerEvery, want 0", builds)
+	if got := polls.Load(); got != 1 {
+		t.Errorf("hidden window polled accounts %d times over 2*ServerEvery, want 1 total", got)
 	}
 
 	tt.SetWindowHidden(false)
-	builds = 0
+	now = now.Add(store.ServerEvery + time.Second)
 	tt.Advance(store.ServerEvery + time.Second)
-	if builds == 0 {
-		t.Errorf("shown window did not resume ServerEvery polling")
-	}
+	run(func() bool {
+		tt.Frame()
+		return len(a.Store.Server.Accounts) == 1 && a.Store.Server.Accounts[0].ID == "a2"
+	})
 }

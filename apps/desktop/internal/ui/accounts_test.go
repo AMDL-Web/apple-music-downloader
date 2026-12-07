@@ -31,11 +31,14 @@ func accountsSettings(accounts []client.Account) (*App, *ui.Tester) {
 	sv.Read = time.Now()
 	sv.Wrapper = &client.WrapperStatus{Ready: true, LoggedIn: len(accounts) > 0, LoginSupported: true, Regions: []string{"us"}}
 	sv.Accounts = accounts
-	return a, ui.NewTester(a.View, 1280, 800)
+	tt := ui.NewTester(a.View, 1280, 800)
+	tt.Frame()
+	return a, tt
 }
 
 func TestAccountRowsNameEachAccountWithItsState(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	t.Run("none", func(t *testing.T) {
 		_, tt := accountsSettings([]client.Account{})
 		if tt.HasText("Apple library") || !tt.HasText("Log in with the Apple ID") {
@@ -89,6 +92,7 @@ func TestAccountRowsNameEachAccountWithItsState(t *testing.T) {
 
 func TestRemovingAnAccountAsksWithItsConsequence(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, tt := accountsSettings(threeAccounts())
 	if err := tt.Click("More actions for b@icloud.com · Japan"); err != nil {
 		t.Fatal(err)
@@ -106,6 +110,7 @@ func TestRemovingAnAccountAsksWithItsConsequence(t *testing.T) {
 
 func TestAddAccountOpensTheLoginAndCancelClosesIt(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, tt := accountsSettings(threeAccounts()[:1])
 	if err := tt.Click("Add account"); err != nil {
 		t.Fatal(err)
@@ -123,6 +128,7 @@ func TestAddAccountOpensTheLoginAndCancelClosesIt(t *testing.T) {
 	}
 	// The limit's refusal says the backend's words.
 	a.Store.Login.Err, a.Store.Login.Code = "the wrapper holds at most 10 accounts", "account_limit_reached"
+	a.Sync()
 	tt.Frame()
 	if !tt.HasText("the wrapper holds at most 10 accounts") {
 		t.Errorf("the limit is not shown: %q", tt.Texts())
@@ -187,6 +193,7 @@ func (f *fakeAccounts) sent() []string {
 
 func TestAccountSwitchesSendTheChangeAndTakeItBackWhenRefused(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	fake := &fakeAccounts{list: threeAccounts(), refuse: "apple_library"}
 	a, run := threadApp(t, remoteSettings(), testkit.Serve(t, fake), nil)
 	a.GoSettings("account")
@@ -195,6 +202,7 @@ func TestAccountSwitchesSendTheChangeAndTakeItBackWhenRefused(t *testing.T) {
 	sv.Wrapper = &client.WrapperStatus{Ready: true, LoggedIn: true, LoginSupported: true}
 	sv.Accounts = threeAccounts()
 	tt := liveTester(a)
+	tt.Frame()
 
 	if err := tt.Click("Library sync for b@icloud.com · Japan"); err != nil {
 		t.Fatal(err)
@@ -241,6 +249,7 @@ func appleLibraryApp(entries []client.AppleLibraryAccountStatus) (*App, *ui.Test
 
 func TestTheAppleLibrarySwitchesRegionsOnlyBetweenTwoOrMore(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	entries := []client.AppleLibraryAccountStatus{
 		{AccountID: "a1", Name: "a@icloud.com", Region: "us", Default: true, Enabled: true, Available: true},
 		{AccountID: "a2", Name: "b@icloud.com", Region: "jp", Enabled: true, Available: true},
@@ -266,6 +275,7 @@ func TestTheAppleLibrarySwitchesRegionsOnlyBetweenTwoOrMore(t *testing.T) {
 
 func TestAppleAccountLabelsTellOneRegionApart(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	labels, tips := appleAccountLabels([]client.AppleLibraryAccountStatus{
 		{AccountID: "a1", Name: "a@icloud.com", Region: "jp"},
 		{AccountID: "a2", Name: "b@icloud.com", Region: "jp"},
@@ -279,6 +289,7 @@ func TestAppleAccountLabelsTellOneRegionApart(t *testing.T) {
 
 func TestLibrarySyncShowsEachWatchingAccount(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	at := time.Date(2026, 11, 3, 10, 42, 0, 0, time.Local)
 	l := &client.LibrarySync{Enabled: true, Accounts: []client.LibrarySyncAccount{
 		{AccountID: "a1", Name: "a@icloud.com", Region: "us", Enabled: true, LastPollAt: &at, LastSubmitted: 2, AnchorSize: 40},
@@ -299,6 +310,7 @@ func TestLibrarySyncShowsEachWatchingAccount(t *testing.T) {
 	a.GoSettings("library_sync")
 	a.Store.Server.Read, a.Store.Server.Sync = time.Now(), l
 	tt := ui.NewTester(a.View, 1280, 800)
+	tt.Frame()
 	for _, want := range []string{"a@icloud.com · United States", "b@icloud.com · Japan", "token expired"} {
 		if !tt.HasText(want) {
 			t.Errorf("no %q: %q", want, tt.Texts())

@@ -7,6 +7,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/mode"
@@ -18,7 +19,8 @@ import (
 
 // toolRow is a host requirement (QEMU): found, or missing with its install
 // command, which runs only after Run, or under way with its output.
-func (a *App) toolRow(c *ui.Context, k *Tokens, name string, t setup.Tool, choose func()) {
+func (a *App) toolRow(k *Tokens, name string, t setup.Tool, choose func()) {
+	c := ui.Current()
 	s := a.Setup
 	f := &a.su
 	run := s.Run
@@ -27,36 +29,42 @@ func (a *App) toolRow(c *ui.Context, k *Tokens, name string, t setup.Tool, choos
 	}
 	switch {
 	case run != nil && run.State == setup.Working:
+		_ = waitedTick.Get()
 		elapsed := c.Now().Sub(run.Started)
-		c.After(time.Second - elapsed%time.Second)
-		setupRow(c, k, name, setup.Working, name, locales.SetupInstallingElapsed(clock(elapsed)), false, func() {
-			if button(c, k, buttonGhost, locales.ActionCancel(), nil).Clicked() {
+		cancel := c.After(time.Second-elapsed%time.Second, func() {
+			waitedTick.Set(waitedTick.Peek() + 1)
+		})
+		ui.OnCleanup(cancel)
+		setupRow(k, name, setup.Working, name, locales.SetupInstallingElapsed(clock(elapsed)), false, func() {
+			button(k, buttonGhost, locales.ActionCancel(), nil).OnClick(func() {
 				s.CancelRun()
-			}
+				a.Sync()
+			})
 		}, func() {
-			a.commandBox(c, k, run.Command, nil)
-			outputTail(c, k, run.Lines)
+			a.commandBox(k, run.Command, nil)
+			outputTail(k, run.Lines)
 		})
 	case run != nil && run.State == setup.Failed && t.State != setup.Ready:
 		status := locales.SetupFailedReason(run.Err)
 		if run.Canceled {
 			status = locales.SetupCanceled()
 		}
-		setupRow(c, k, name, setup.Failed, name, status, false, func() {
-			if choose != nil && button(c, k, buttonGhost, locales.ActionChooseEllipsis(), nil).Clicked() {
-				choose()
+		setupRow(k, name, setup.Failed, name, status, false, func() {
+			if choose != nil {
+				button(k, buttonGhost, locales.ActionChooseEllipsis(), nil).OnClick(choose)
 			}
-			if button(c, k, buttonPlain, locales.ActionTryAgain(), nil).Clicked() {
+			button(k, buttonPlain, locales.ActionTryAgain(), nil).OnClick(func() {
 				s.Install(name)
-			}
+				a.Sync()
+			})
 		}, func() {
-			a.commandBox(c, k, run.Command, nil)
+			a.commandBox(k, run.Command, nil)
 			if len(run.Lines) > 0 {
-				outputTail(c, k, run.Lines)
+				outputTail(k, run.Lines)
 			}
 		})
 	case t.State == setup.Ready:
-		setupRow(c, k, name, setup.Ready, name, t.Path, true, nil, nil)
+		setupRow(k, name, setup.Ready, name, t.Path, true, nil, nil)
 	case t.State == setup.Missing:
 		status := locales.SetupNotInstalled()
 		if t.Err != "" {
@@ -67,29 +75,33 @@ func (a *App) toolRow(c *ui.Context, k *Tokens, name string, t setup.Tool, choos
 		// A command the app may run shows once asked for; one only the user
 		// can run shows at once.
 		if asked || len(t.Install.Args) == 0 {
-			body = func() { a.installHow(c, k, name, t.Install) }
+			body = func() { a.installHow(k, name, t.Install) }
 		}
-		setupRow(c, k, name, setup.Missing, name, status, false, func() {
-			if choose != nil && button(c, k, buttonGhost, locales.ActionChooseEllipsis(), nil).Clicked() {
-				choose()
+		setupRow(k, name, setup.Missing, name, status, false, func() {
+			if choose != nil {
+				button(k, buttonGhost, locales.ActionChooseEllipsis(), nil).OnClick(choose)
 			}
-			if !asked && len(t.Install.Args) > 0 && button(c, k, buttonPlain, locales.ActionInstallEllipsis(), nil).Clicked() {
-				f.consent = name
+			if !asked && len(t.Install.Args) > 0 {
+				button(k, buttonPlain, locales.ActionInstallEllipsis(), nil).OnClick(func() {
+					f.consent = name
+					a.Sync()
+				})
 			}
 		}, body)
 	default:
-		setupRow(c, k, name, setup.Checking, name, "", false, nil, nil)
+		setupRow(k, name, setup.Checking, name, "", false, nil, nil)
 	}
 }
 
 // installHow is a missing tool's install command, with Run when the app may
 // run it, else with the page to get it from.
-func (a *App) installHow(c *ui.Context, k *Tokens, name string, in setup.Install) {
+func (a *App) installHow(k *Tokens, name string, in setup.Install) {
 	var run func()
 	if len(in.Args) > 0 {
 		run = func() {
 			a.su.consent = ""
 			a.Setup.Install(name)
+			a.Sync()
 		}
 	}
 	if len(in.Args) == 0 && in.URL != "" {
@@ -98,22 +110,22 @@ func (a *App) installHow(c *ui.Context, k *Tokens, name string, in setup.Install
 		if r, sz := utf8.DecodeRuneInString(text); r != utf8.RuneError {
 			text = string(unicode.ToUpper(r)) + text[sz:]
 		}
-		ui.Text(c, text).FontSize(12.5).TextColor(k.Muted).LineHeight(1.5)
+		ui.Text(text).Style(style.FontSize(12.5), style.TextColor(k.Muted), style.LineHeight(1.5))
 	} else {
-		a.commandBox(c, k, in.Command, run)
+		a.commandBox(k, in.Command, run)
 	}
 	if in.URL != "" {
-		ui.Row(c).Children(func() {
-			if button(c, k, buttonPlain, locales.SetupOpenSite(siteOf(in.URL)), nil).Clicked() {
+		ui.Row().Children(func() {
+			button(k, buttonPlain, locales.SetupOpenSite(siteOf(in.URL)), nil).OnClick(func() {
 				a.Act.OpenURL(in.URL)
-			}
+			})
 		})
 	}
 }
 
 // guestRow is the wrapper runtime or guest: installed, or its download with
 // progress, which a cancel keeps for the next try.
-func (a *App) guestRow(c *ui.Context, k *Tokens) {
+func (a *App) guestRow(k *Tokens) {
 	s := a.Setup
 	g := s.Guest
 	title := locales.GuestTitle()
@@ -123,22 +135,24 @@ func (a *App) guestRow(c *ui.Context, k *Tokens) {
 	switch g.State {
 	case setup.Ready:
 		if g.NeedsUpdate() {
-			setupRow(c, k, "guest", setup.Missing, title, locales.GuestNeedsUpdate(g.Installed.ID), false, func() {
-				if button(c, k, buttonPlain, locales.ActionUpdate(), nil).Clicked() {
+			setupRow(k, "guest", setup.Missing, title, locales.GuestNeedsUpdate(g.Installed.ID), false, func() {
+				button(k, buttonPlain, locales.ActionUpdate(), nil).OnClick(func() {
 					s.UpdateGuest()
-				}
+					a.Sync()
+				})
 			}, nil)
 			return
 		}
 		var act func()
 		if g.NativeAvailable(s.NativeHost()) {
 			act = func() {
-				if button(c, k, buttonPlain, locales.ActionSwitchToNativeEllipsis(), nil).Clicked() {
+				button(k, buttonPlain, locales.ActionSwitchToNativeEllipsis(), nil).OnClick(func() {
 					s.SwitchToNative()
-				}
+					a.Sync()
+				})
 			}
 		}
-		setupRow(c, k, "guest", setup.Ready, title, g.Installed.ID, true, act, nil)
+		setupRow(k, "guest", setup.Ready, title, g.Installed.ID, true, act, nil)
 	case setup.Working:
 		status, frac := locales.SetupDownloading(), -1.0
 		if g.Migrating {
@@ -155,38 +169,46 @@ func (a *App) guestRow(c *ui.Context, k *Tokens) {
 				status = locales.SetupUnpacking()
 			}
 		}
-		setupRow(c, k, "guest", setup.Working, title, status, false, func() {
-			if !g.Migrating && g.Progress.Phase == wrapperhost.Downloading && button(c, k, buttonGhost, locales.ActionCancel(), nil).Clicked() {
-				s.CancelGuest()
+		setupRow(k, "guest", setup.Working, title, status, false, func() {
+			if !g.Migrating && g.Progress.Phase == wrapperhost.Downloading {
+				button(k, buttonGhost, locales.ActionCancel(), nil).OnClick(func() {
+					s.CancelGuest()
+					a.Sync()
+				})
 			}
 		}, func() {
-			ui.Progress(c, frac).Height(6)
+			ui.ProgressBar(frac).Style(style.Height(6))
 			if !g.Migrating && g.Progress.Phase == wrapperhost.Downloading {
-				ui.Row(c).AlignItems(ui.Center).Children(func() {
-					mono(c, sizeOf(g.Progress.Done, g.Size), 12).TextColor(k.Muted).Grow(1)
+				ui.Row().Style(style.Align(style.Center)).Children(func() {
+					mono(sizeOf(g.Progress.Done, g.Size), 12).Style(style.TextColor(k.Muted), style.Grow(1))
 					if g.Rate > 0 {
-						mono(c, format.Rate(g.Rate), 12).TextColor(k.Muted)
+						mono(format.Rate(g.Rate), 12).Style(style.TextColor(k.Muted))
 					}
 				})
 			}
 		})
 	case setup.Failed:
-		setupRow(c, k, "guest", setup.Failed, title, g.Err, false, func() {
-			if button(c, k, buttonGhost, locales.ActionImportEllipsis(), nil).Clicked() {
-				a.Act.ChooseFile(title, func(p string) { s.ImportGuest(p) })
-			}
-			if button(c, k, buttonPlain, locales.ActionTryAgain(), nil).Clicked() {
+		setupRow(k, "guest", setup.Failed, title, g.Err, false, func() {
+			button(k, buttonGhost, locales.ActionImportEllipsis(), nil).OnClick(func() {
+				a.Act.ChooseFile(title, func(p string) {
+					s.ImportGuest(p)
+					a.Sync()
+				})
+			})
+			button(k, buttonPlain, locales.ActionTryAgain(), nil).OnClick(func() {
 				s.InstallGuest()
-			}
+				a.Sync()
+			})
 		}, nil)
 	case setup.Missing:
-		setupRow(c, k, "guest", setup.Missing, title, format.Bytes(g.Size), true, func() {
-			if button(c, k, buttonPlain, locales.ActionDownload(), nil).Clicked() {
+		setupRow(k, "guest", setup.Missing, title, format.Bytes(g.Size), true, func() {
+			button(k, buttonPlain, locales.ActionDownload(), nil).OnClick(func() {
 				s.InstallGuest()
-			}
+				a.Sync()
+			})
 		}, nil)
 	default:
-		setupRow(c, k, "guest", setup.Checking, title, "", false, nil, nil)
+		setupRow(k, "guest", setup.Checking, title, "", false, nil, nil)
 	}
 }
 
@@ -221,4 +243,5 @@ func (a *App) startLocal() {
 	}
 	f.bootSince, f.bootMode = time.Time{}, ""
 	a.Act.ApplySettings(next)
+	a.Sync()
 }

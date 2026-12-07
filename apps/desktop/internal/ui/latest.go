@@ -1,9 +1,11 @@
 package ui
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
@@ -19,59 +21,118 @@ const wallTile, wallCompact, wallGap = 64, 44, 12
 // latestHero shows the download that finished last while nothing
 // downloads, where the "downloading now" hero goes and in its colors: its
 // motion cover, and how much landed where the percent would be.
-func (a *App) latestHero(c *ui.Context, k *Tokens, j *store.Job, compact bool) {
-	a.Store.WantTracks(j)
+func (a *App) latestHero(k *Tokens, initial *store.Job, compact bool) {
+	jobID := initial.ID
+	curJob := func() *store.Job {
+		if j := a.Store.Job(jobID); j != nil {
+			return j
+		}
+		return initial
+	}
+	a.Store.WantTracks(initial)
 	size := float32(heroCover)
-	var video *ui.VideoPlayer
 	if compact {
 		size = heroCoverCompact
-	} else {
-		video = a.motionPlayer(c, j.MotionArtworkURL)
 	}
-	pal := jobPalette(j, video != nil)
-	hc := a.heroInk(c, pal, k)
-	ui.Row(c).Padding(18, 28, 20, 28).Gap(28).AlignItems(ui.End).Children(func() {
-		a.heroCover(c, j, func() ui.Element {
-			return widgets.Cover{Image: a.Art.Get(j.ArtworkURL, int(size*2)), Placeholder: pal.Bg, Size: size, Radius: radiusCover, Color: 1, Shadow: 1, Video: video}.Show(c)
+	hcLive := newHeroColorsLive(func() heroColors {
+		_ = a.sig.rev.Get()
+		j := curJob()
+		hasVideo := !compact && a.motionPlayer(j.MotionArtworkURL) != nil
+		return heroColorsFor(jobPalette(j, hasVideo), k)
+	})
+	ui.Row().Style(s.Padding(18, 28, 20, 28), s.Gap(28), s.Align(s.End)).Children(func() {
+		a.heroCover(initial, func() ui.Element {
+			return widgets.ShowCover(func() widgets.Cover {
+				_ = a.sig.rev.Get()
+				j := curJob()
+				var video *ui.VideoPlayer
+				if !compact {
+					video = a.motionPlayer(j.MotionArtworkURL)
+				}
+				pal := jobPalette(j, video != nil)
+				return widgets.Cover{
+					Image:       a.Art.Get(j.ArtworkURL, int(size*2)),
+					Placeholder: pal.Bg,
+					Size:        size,
+					Radius:      radiusCover,
+					Color:       1,
+					Shadow:      1,
+					Video:       video,
+				}
+			})
 		})
-		names := ui.Column(c.Key("latest-names")).Grow(1).Shrink(1).MinWidth(0).Gap(10)
-		if w := names.LayoutBounds().W; w > 0 {
-			a.heroNamesW[heroLatest] = w
-		}
-		names.Children(func() {
-			kicker := locales.LatestDownload()
-			if j.FinishedAt != nil {
-				kicker = locales.LatestDownloadFinished(dayClock(*j.FinishedAt, c.Now()))
+		names := ui.Column().Key("latest-names").Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(10))
+		namesW := ui.NewSignal(a.heroNamesW[heroLatest])
+		namesSize := names.Size()
+		ui.Watch(namesSize.Get, func(sz ui.Size, _ ui.Size) {
+			if sz.Width > 0 {
+				a.heroNamesW[heroLatest] = sz.Width
+				namesW.Set(sz.Width)
 			}
-			a.heroNames(c, k, j, kicker, hc, compact, a.heroNamesW[heroLatest])
+		})
+		names.Children(func() {
+			kickerFn := func() string {
+				j := curJob()
+				if j.FinishedAt != nil {
+					return locales.LatestDownloadFinished(dayClock(*j.FinishedAt, time.Now()))
+				}
+				return locales.LatestDownload()
+			}
+			a.heroNames(k, curJob, kickerFn, hcLive, compact, namesW)
 		})
 		if compact {
 			return
 		}
-		ui.Column(c).AlignItems(ui.End).Gap(10).Shrink(0).Children(func() {
-			if b := j.Bytes(); b > 0 {
-				num, unit, _ := strings.Cut(format.Bytes(b), " ")
-				ui.Row(c).Gap(4).AlignItems(ui.Baseline).Children(func() {
-					display(c, num, 52).LetterSpacing(-1.5).TextColor(hc.title).FontFeatures("tnum")
-					ui.Text(c, unit).FontSize(20).FontWeight(700).TextColor(hc.meta)
+		ui.Column().Style(s.Align(s.End), s.Gap(10), s.NoShrink(true)).Children(func() {
+			ui.Show(func() bool {
+				_ = a.sig.rev.Get()
+				return curJob().Bytes() > 0
+			}, func() {
+				ui.Row().Style(s.Gap(4), s.Align(s.Baseline)).Children(func() {
+					displayFn(func() string {
+						_ = a.sig.rev.Get()
+						num, _, _ := strings.Cut(format.Bytes(curJob().Bytes()), " ")
+						return num
+					}, 52).Style(s.LetterSpacing(-1.5), s.TextColor(hcLive.title.Get), s.FontFeatures("tnum"))
+					ui.Text(func() string {
+						_ = a.sig.rev.Get()
+						_, unit, _ := strings.Cut(format.Bytes(curJob().Bytes()), " ")
+						return unit
+					}).Style(s.FontSize(20), s.FontWeight(700), s.TextColor(hcLive.meta.Get))
 				})
-			}
-			ui.Row(c).Gap(8).Children(func() {
-				dir := a.revealDir(j)
-				details := func(b ui.Element) {
-					if b.Clicked() {
-						a.openingFrom(heroFrom(j))
-						a.OpenJob(j.ID)
+			})
+			ui.Row().Style(s.Gap(8)).Children(func() {
+				ui.DynamicOn(func() string {
+					_ = a.sig.rev.Get()
+					return a.revealDir(curJob())
+				}, func(dir string) {
+					openDetails := func() {
+						a.openingFrom(heroFrom(curJob()))
+						a.OpenJob(jobID)
 					}
-				}
-				if dir == "" {
-					details(artButton(c, locales.ActionDetails(), hc.title, hc.ink))
-					return
-				}
-				details(button(c, k, buttonOnArt, locales.ActionDetails(), nil))
-				if artButton(c, revealLabel(), hc.title, hc.ink).Clicked() {
-					a.Act.Reveal(dir)
-				}
+					if dir == "" {
+						b := ui.ButtonBase().Style(
+							s.Height(30), s.Padding(0, 12, 0, 12), s.Radius(radiusControl),
+							s.Align(s.Center), s.Justify(s.Center),
+							s.Background(hcLive.title.Get), s.Hover(s.Opacity(0.92)), s.Cursor(s.CursorPointer),
+						).OnClick(openDetails)
+						b.Children(func() {
+							ui.Text(locales.ActionDetails()).Style(s.FontSize(12.5), s.FontWeight(650), s.TextColor(hcLive.ink.Get), s.SingleLine(true))
+						})
+						return
+					}
+					button(k, buttonOnArt, locales.ActionDetails(), nil).OnClick(openDetails)
+					b := ui.ButtonBase().Style(
+						s.Height(30), s.Padding(0, 12, 0, 12), s.Radius(radiusControl),
+						s.Align(s.Center), s.Justify(s.Center),
+						s.Background(hcLive.title.Get), s.Hover(s.Opacity(0.92)), s.Cursor(s.CursorPointer),
+					).OnClick(func() {
+						a.Act.Reveal(dir)
+					})
+					b.Children(func() {
+						ui.Text(revealLabel()).Style(s.FontSize(12.5), s.FontWeight(650), s.TextColor(hcLive.ink.Get), s.SingleLine(true))
+					})
+				})
 			})
 		})
 	})
@@ -80,51 +141,91 @@ func (a *App) latestHero(c *ui.Context, k *Tokens, j *store.Job, compact bool) {
 // recentWall is the downloads that finished before the hero's, newest
 // first, as one row of covers as wide as the screen. A cover opens its
 // page, and its motion cover plays under the pointer.
-func (a *App) recentWall(c *ui.Context, k *Tokens, finished []*store.Job, hero *store.Job, compact bool) {
-	// A download run again shows its cover once.
-	seen := map[string]bool{}
-	if hero != nil {
-		seen[coverKey(hero)] = true
+func (a *App) recentWall(k *Tokens, compact func() bool) {
+	c := ui.Current()
+	winSize := c.Size()
+	type wallSnap struct {
+		jobs  []*store.Job
+		size  float32
+		n     int
+		shown int
 	}
-	var jobs []*store.Job
-	for _, j := range finished {
-		if key := coverKey(j); !seen[key] {
-			seen[key] = true
-			jobs = append(jobs, j)
+	wallInfo := func() wallSnap {
+		finished := a.Store.Finished()
+		var hero *store.Job
+		if a.Store.Now() == nil && len(finished) > 0 {
+			hero = finished[0]
 		}
-	}
-	if len(jobs) == 0 {
-		return
-	}
-	size, side := float32(wallTile), float32(232)
-	if compact {
-		size, side = wallCompact, 60
-	}
-	w, _ := c.Size()
-	n := min(len(jobs), max(1, int((w-side-56+wallGap)/(size+wallGap))))
-	shown := n
-	if hero != nil {
-		shown++
-	}
-	ui.Column(c).Padding(0, 28, 10, 28).Gap(8).Children(func() {
-		// The covers need no title; the count says how many more there are.
-		// Prefer the deduplicated record count from Queue.Summary when read so
-		// multi-run albums are not double-counted; fall back to job counts
-		// before the summary arrives.
-		done := a.Store.Count(store.TabDone)
-		if a.Store.Queue.Summary != nil {
-			done = a.Store.QueueCount(store.TabDone)
+		seen := map[string]bool{}
+		if hero != nil {
+			seen[coverKey(hero)] = true
 		}
-		if done > shown {
-			ui.Row(c).Children(func() {
-				ui.Spacer(c)
-				metaText(c, locales.LatestDownloadedCount(done), 11).TextColor(k.Muted)
-			})
-		}
-		ui.Row(c).Gap(wallGap).Padding(2, 0, 4, 0).Children(func() {
-			for _, j := range jobs[:n] {
-				a.wallCover(c, k, j, size)
+		var jobs []*store.Job
+		for _, j := range finished {
+			if key := coverKey(j); !seen[key] {
+				seen[key] = true
+				jobs = append(jobs, j)
 			}
+		}
+		if len(jobs) == 0 {
+			return wallSnap{}
+		}
+		size, side := float32(wallTile), float32(232)
+		if compact() {
+			size, side = wallCompact, 60
+		}
+		w := winSize.Get().Width
+		n := min(len(jobs), max(1, int((w-side-56+wallGap)/(size+wallGap))))
+		shown := n
+		if hero != nil {
+			shown++
+		}
+		return wallSnap{jobs: jobs[:n], size: size, n: n, shown: shown}
+	}
+
+	ui.DynamicOn(func() string {
+		_ = a.sig.rev.Get()
+		ws := wallInfo()
+		if len(ws.jobs) == 0 {
+			return ""
+		}
+		var sb strings.Builder
+		fmt.Fprintf(&sb, "%.0f:", ws.size)
+		for _, j := range ws.jobs {
+			sb.WriteString(j.ID)
+			sb.WriteByte(',')
+		}
+		return sb.String()
+	}, func(key string) {
+		if key == "" {
+			return
+		}
+		ws := ui.Untrack(wallInfo)
+		jobs, size, shown := ws.jobs, ws.size, ws.shown
+		if len(jobs) == 0 {
+			return
+		}
+		doneCount := func() int {
+			_ = a.sig.rev.Get()
+			if a.Store.Queue.Summary != nil {
+				return a.Store.QueueCount(store.TabDone)
+			}
+			return a.Store.Count(store.TabDone)
+		}
+		ui.Column().Style(s.Padding(0, 28, 10, 28), s.Gap(8)).Children(func() {
+			ui.Show(func() bool { return doneCount() > shown }, func() {
+				ui.Row().Children(func() {
+					ui.Spacer()
+					metaTextFn(func() string {
+						return locales.LatestDownloadedCount(doneCount())
+					}, 11).Style(s.TextColor(k.Muted))
+				})
+			})
+			ui.Row().Style(s.Gap(wallGap), s.Padding(2, 0, 4, 0)).Children(func() {
+				for _, j := range jobs {
+					a.wallCover(k, j, size)
+				}
+			})
 		})
 	})
 }
@@ -134,37 +235,73 @@ func coverKey(j *store.Job) string { return j.Type + "\x00" + j.Name() + "\x00" 
 // wallCover is one cover of the recent row, lifted and playing its motion
 // cover while hovered, and while the album page flies from or back to it,
 // so that the cover landing here goes on playing, then fades out.
-func (a *App) wallCover(c *ui.Context, k *Tokens, j *store.Job, size float32) {
-	t := ui.ButtonBase(c.Key(j.ID)).Size(size, size).Label(j.Name())
-	hover := t.Hovered()
-	lift := t.AnimateTo("lift", pick[float32](hover, 1, 0), ui.Snappy)
-	if t.Clicked() {
+func (a *App) wallCover(k *Tokens, j *store.Job, size float32) {
+	hover := ui.NewSignal(false)
+	lift := ui.AnimateTo(func() float32 {
+		return pick[float32](hover.Get(), 1, 0)
+	}, ui.Snappy)
+	t := ui.ButtonBase().Key(j.ID).Style(
+		s.Width(size), s.Height(size), s.Cursor(s.CursorPointer),
+	).Label(j.Name()).OnHover(func(in bool) {
+		hover.Set(in)
+	}).OnClick(func() {
 		a.openingFrom("wall:" + j.ID)
 		a.OpenJob(j.ID)
-	}
-	var video *ui.VideoPlayer
-	if hover || (a.fly.moving && a.fly.from == "wall:"+j.ID) {
-		video = a.motionPlayer(c, j.MotionArtworkURL)
-	}
-	t.Cursor(ui.CursorPointer).Children(func() {
-		frame := ui.Box(c).Size(size, size).Radius(radiusControl).Scale(1+0.06*lift, 1+0.06*lift)
+	})
+	t.Children(func() {
+		frame := ui.Box().Style(
+			s.Width(size), s.Height(size), s.Radius(radiusControl),
+			ui.LivePose(func() s.Transform {
+				sc := 1 + 0.06*lift.Get()
+				return s.Transform{Scale: sc}
+			}),
+			s.Shadow(func() []s.BoxShadow {
+				l := lift.Get()
+				if l <= 0.01 {
+					return nil
+				}
+				return []s.BoxShadow{{Y: 10 * l, Blur: 24 * l, Color: s.RGBA(0, 0, 0, 0.45*l)}}
+			}),
+			ui.LiveOpacity(func() float32 {
+				_ = a.sig.fly.Get()
+				f := &a.fly
+				if f.moving && f.ready && !f.grow && strings.HasPrefix(f.from, "hero:") && lift.Get() <= 0.01 {
+					return 0
+				}
+				return 1
+			}),
+		)
 		// A lifted cover's shadow is a hero cover's at its size, which the
 		// page's cover keeps as it leaves.
-		a.flySourceCover(frame, "wall:"+j.ID, radiusControl, 1, 0, lift)
-		if lift > 0.01 {
-			frame.Shadow(0, 10*lift, 24*lift, 0, ui.RGBA(0, 0, 0, 0.45*lift))
-		}
+		a.flySourceCover(frame, "wall:"+j.ID, radiusControl, 1, 0, 0)
 		cover := func() {
-			widgets.Cover{Image: a.Art.Get(j.ArtworkURL, int(size*2)), Placeholder: jobPalette(j, false).Bg, Size: size, Radius: radiusControl, Color: 1, Video: video}.Show(c)
+			widgets.ShowCover(func() widgets.Cover {
+				_ = a.sig.rev.Get()
+				_ = a.sig.fly.Get()
+				var video *ui.VideoPlayer
+				if hover.Get() || (a.fly.moving && a.fly.from == "wall:"+j.ID) {
+					video = a.motionPlayer(j.MotionArtworkURL)
+				}
+				return widgets.Cover{
+					Image:       a.Art.Get(j.ArtworkURL, int(size*2)),
+					Placeholder: jobPalette(j, false).Bg,
+					Size:        size,
+					Radius:      radiusControl,
+					Color:       1,
+					Video:       video,
+				}
+			})
 		}
 		frame.Children(cover)
-		if f := &a.fly; f.moving && f.ready && !f.grow && strings.HasPrefix(f.from, "hero:") && lift <= 0.01 {
-			// Its copy over the page stands for it (flightCopies), once
-			// the page shows: before, the page is laid out hidden, and
-			// its copy with it.
-			f.wall = append(f.wall, flightWall{box: frame.Bounds(), build: cover})
-			frame.Opacity(0)
-		}
+		ui.Effect(func() {
+			_ = a.sig.fly.Get()
+			if f := &a.fly; f.moving && f.ready && !f.grow && strings.HasPrefix(f.from, "hero:") && lift.Peek() <= 0.01 {
+				// Its copy over the page stands for it (flightCopies), once
+				// the page shows: before, the page is laid out hidden, and
+				// its copy with it.
+				f.wall = append(f.wall, flightWall{box: frame.Bounds(), build: cover})
+			}
+		})
 	})
 }
 

@@ -38,6 +38,7 @@ func restartBackend(tt *ui.Tester, a *App, live func() store.Server, inPlace fun
 // itself; a guest update that needs one restarts the backend once.
 func TestSettingsStayInPlaceAcrossABackendRestart(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	for _, section := range []string{"connection", "server", "logging", "appearance"} {
 		t.Run("reconnect in "+section, func(t *testing.T) {
 			a, _ := newTestApp(remoteSettings())
@@ -104,14 +105,14 @@ func TestSettingsStayInPlaceAcrossABackendRestart(t *testing.T) {
 		if st == nil {
 			t.Fatal("no settings scroll")
 		}
-		pinned := st.Y
-		tt.Scroll(900, 500, 0, 120)
+		pinned := st.Y()
+		tt.Scroll(ui.Point{X: 900, Y: 500}, 0, 120)
 		frames(6)
-		if st.Y <= pinned || a.set.page != "connection" {
-			t.Fatalf("the scroll down did not land in Connection: y %.0f (pinned %.0f), page %q", st.Y, pinned, a.set.page)
+		if st.Y() <= pinned || a.set.page != "connection" {
+			t.Fatalf("the scroll down did not land in Connection: y %.0f (pinned %.0f), page %q", st.Y(), pinned, a.set.page)
 		}
 		section := func() float32 { return a.set.tops["connection"] - a.set.areaTop }
-		y0, at0 := st.Y, section()
+		y0, at0 := st.Y(), section()
 
 		// The rows say what is wrong and offer the update, not a restart.
 		for _, want := range []string{"bde3335f47a3 · needs an update", "the guest needs an update; its account disk is kept, sign in again after"} {
@@ -145,12 +146,13 @@ func TestSettingsStayInPlaceAcrossABackendRestart(t *testing.T) {
 		inPlace("updating")
 		// The new guest is in; the backend that runs none starts again.
 		a.Setup.Guest = setup.Guest{State: setup.Ready, Replaced: true, Installed: wrapperhost.Installed{Kind: wrapperhost.ManagerGuest, ID: "34e9b5796c0d", Port: 52376}}
+		a.Sync()
 		frames(2)
 		if act.reconnects != 1 {
 			t.Fatalf("the backend restarted %d times, want once", act.reconnects)
 		}
 		restartBackend(tt, a, live, inPlace)
-		if d := st.Y - y0; d > 1 || d < -1 {
+		if d := st.Y() - y0; d > 1 || d < -1 {
 			t.Fatalf("the scroll moved %.0f DIPs across the update and restart", d)
 		}
 		if d := section() - at0; d > 1 || d < -1 {

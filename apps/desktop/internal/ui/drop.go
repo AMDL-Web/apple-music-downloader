@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
@@ -21,12 +22,23 @@ var linkDrop = transfer.DropOptions{Formats: []transfer.Format{transfer.URIList,
 // linkTarget makes root take links dropped from another app: linkOver says
 // a drag is over it, and a drop goes to dropLinks. Files dragged from
 // Finder come as a URI list too, and are no links.
-func (a *App) linkTarget(c *ui.Context, root ui.Element) {
-	offer, over := ui.DataDragOver(root, linkDrop)
-	a.linkOver = over && !slices.Contains(offer.Formats, transfer.FileList)
-	if d, ok := ui.DropData(root, linkDrop); ok {
+func (a *App) linkTarget(root ui.Element) {
+	c := ui.Current()
+	root.OnDataDragOver(func(offer transfer.Offer, over bool) {
+		next := over && !slices.Contains(offer.Formats, transfer.FileList)
+		if a.linkOver != next {
+			a.linkOver = next
+			a.ensureSignals()
+			a.sig.linkOver.Set(next)
+		}
+	})
+	root.OnDataDrop(linkDrop, func(d transfer.Drop) {
+		a.linkOver = false
+		a.ensureSignals()
+		a.sig.linkOver.Set(false)
 		a.dropLinks(c.Now(), d.Data)
-	}
+		a.Sync()
+	})
 }
 
 // dropLinks takes what was dropped on the window. A single standalone isrc:
@@ -96,20 +108,28 @@ func lookupHit(url string, l client.Lookup, resource *domain.ResourceMark) clien
 
 // dropZone is where links dragged over the window land, on a screen
 // without home's field: a card lifted over the page.
-func (a *App) dropZone(c *ui.Context, k *Tokens) {
-	fade := &ui.Motion{Opacity: 0}
-	veil := ui.Box(c.Key("drop")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Padding(24).Center().PassThrough().
-		Background(k.Ground.Alpha(0.72)).Transition(ui.ElementTransition{Duration: 150 * time.Millisecond, Enter: fade, Exit: fade})
+func (a *App) dropZone(k *Tokens) {
+	veil := ui.Box().Key("drop").Style(
+		s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
+		s.Padding(24), s.Align(s.Center), s.Justify(s.Center),
+		s.Background(k.Ground.Alpha(0.72)),
+		s.Enter(s.Opacity(0)),
+		s.Exit(s.Opacity(0)),
+		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}),
+	).PassThrough(true)
 	veil.Children(func() {
-		ui.Column(c.Key("drop-card")).Width(360).MaxWidthPercent(100).Height(176).Gap(12).Center().
-			Radius(radiusCard).Background(k.Raise).Border(1.5, k.Accent).BorderStyle(ui.BorderDashed).
-			Shadow(0, 24, 56, -12, ui.RGBA(0, 0, 0, 0.45)).
-			Transition(ui.ElementTransition{Duration: 150 * time.Millisecond, Enter: &ui.Motion{Opacity: 0, Scale: 0.96, Y: 8}}).
-			Children(func() {
-				ui.Box(c).Size(44, 44).Radius(radiusFull).Background(k.AccentSoft).Center().Children(func() {
-					ui.Icon(c, icLink).FontSize(22).TextColor(k.Accent)
-				})
-				ui.Text(c, locales.HomeDropToDownload()).FontSize(15).FontWeight(650)
+		ui.Column().Key("drop-card").Style(
+			s.Width(360), s.MaxWidth(s.Percent(100)), s.Height(176), s.Gap(12),
+			s.Align(s.Center), s.Justify(s.Center), s.Radius(radiusCard),
+			s.Background(k.Raise), s.BorderWidth(1.5), s.BorderColor(k.Accent), s.BorderStyle(s.Dashed),
+			s.Shadow(s.BoxShadow{X: 0, Y: 24, Blur: 56, Spread: -12, Color: s.RGBA(0, 0, 0, 0.45)}),
+			s.Enter(s.Opacity(0), s.Scale(0.96), s.Y(8)),
+			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true, Pose: true}),
+		).Children(func() {
+			ui.Box().Style(s.Width(44), s.Height(44), s.Radius(radiusFull), s.Background(k.AccentSoft), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				ui.Icon(icLink).Style(s.FontSize(22), s.TextColor(k.Accent))
 			})
+			ui.Text(locales.HomeDropToDownload()).Style(s.FontSize(15), s.FontWeight(650))
+		})
 	})
 }

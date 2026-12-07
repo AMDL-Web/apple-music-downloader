@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/locales"
@@ -12,43 +13,73 @@ type screenLayer Screen
 
 // screens builds the screen shown, and while the album page moves, the
 // page over the screen it came from.
-func (a *App) screens(c *ui.Context, k *Tokens, page float32) {
+func (a *App) screens(k *Tokens, page func() float32) {
 	f := &a.fly
-	inPage := a.Screen == ScreenAlbum
-	under := a.Screen
-	if inPage {
-		under = f.under
-	}
 	layer := func(s Screen) ui.Element {
-		return ui.Column(c.Key(screenLayer(s))).Absolute().Top(0).Left(0).Right(0).Bottom(0)
+		return ui.Column().Key(screenLayer(s)).Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0))
 	}
-	if under != ScreenAlbum && (!inPage || f.moving) {
-		l := layer(under)
-		if f.moving && !f.growing() {
-			if op := f.underShown(); op < 1 {
-				if f.out {
-					// Coming back to the front, the screen is not blurred.
-					l.Opacity(op)
-				} else {
-					f.fade(l, op)
+
+	underScreen := func() Screen {
+		_ = a.sig.fly.Get()
+		sc := a.sig.screen.Get()
+		if sc == ScreenAlbum {
+			return f.under
+		}
+		return sc
+	}
+	showUnder := func() bool {
+		_ = a.sig.fly.Get()
+		sc := a.sig.screen.Get()
+		u := underScreen()
+		return u != ScreenAlbum && (sc != ScreenAlbum || f.moving)
+	}
+
+	ui.Show(showUnder, func() {
+		ui.DynamicOn(underScreen, func(u Screen) {
+			l := layer(u)
+			l.Style(ui.LiveOpacity(func() float32 {
+				_ = a.sig.fly.Get()
+				if f.moving && !f.growing() {
+					if op := f.underShown(); op < 1 {
+						return op
+					}
 				}
-			}
-		}
-		l.Children(func() { a.screen(c, k, under, page) })
-	}
+				return 1
+			}))
+			ui.Effect(func() {
+				_ = a.sig.fly.Get()
+				if f.moving && !f.growing() && !f.out {
+					if op := f.underShown(); op < 1 {
+						f.fade(l, op)
+						return
+					}
+				}
+				l.Blur(0)
+			})
+			l.Children(func() { a.screen(k, u, page) })
+		})
+	})
+
 	// A page that grows is built over the whole column (growSurface).
-	if (inPage || f.moving) && !f.grow {
+	ui.Show(func() bool {
+		_ = a.sig.fly.Get()
+		sc := a.sig.screen.Get()
+		return (sc == ScreenAlbum || f.moving) && !f.grow
+	}, func() {
 		l := layer(ScreenAlbum)
-		if !f.ready {
-			// Laid out, then matched with what is under it, before it
-			// shows; the screen under it shows as it was meanwhile.
-			l.Invisible()
-		}
-		l.Children(func() { a.albumScreen(c, k, page) })
-	}
-	if f.moving && !f.grow {
-		a.flightGuard(c)
-	}
+		l.Style(style.Invisible(func() bool {
+			_ = a.sig.fly.Get()
+			return !f.ready
+		}))
+		l.Children(func() { a.albumScreen(k, page()) })
+	})
+
+	ui.Show(func() bool {
+		_ = a.sig.fly.Get()
+		return f.moving && !f.grow
+	}, func() {
+		a.flightGuard()
+	})
 }
 
 // flightGuard keeps the pointer from both screens while the page moves;
@@ -56,19 +87,39 @@ func (a *App) screens(c *ui.Context, k *Tokens, page float32) {
 // out, where its cover lands: the screen under it shows that cover's place
 // before it takes the pointer again. A page that grows is above the
 // screens, so its guard is built over it (growSurface's caller).
-func (a *App) flightGuard(c *ui.Context) {
+func (a *App) flightGuard() {
 	f := &a.fly
-	guard := ui.Box(c.Key("guard")).Absolute().Top(0).Left(0).Right(0).Bottom(0)
-	if src := f.src[partCover]; a.Screen != ScreenAlbum && src.ok {
-		o := guard.LayoutBounds()
-		guard.Children(func() {
-			again := ui.ButtonBase(c.Key("reopen")).Absolute().Left(src.box.X-o.X).Top(src.box.Y-o.Y).Size(src.box.W, src.box.H).
-				Label(locales.ActionOpenAgain()).Cursor(ui.CursorPointer)
-			if again.Clicked() {
+	guard := ui.Box().Key("guard").Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0))
+	guard.Children(func() {
+		ui.Show(func() bool {
+			_ = a.sig.fly.Get()
+			return a.sig.screen.Get() != ScreenAlbum && f.src[partCover].ok
+		}, func() {
+			again := ui.ButtonBase().Key("reopen").Label(locales.ActionOpenAgain()).Style(
+				style.Position(style.Absolute),
+				style.Left(func() style.Length {
+					_ = a.sig.fly.Get()
+					return style.Px(f.src[partCover].box.X - guard.LayoutBounds().X)
+				}),
+				style.Top(func() style.Length {
+					_ = a.sig.fly.Get()
+					return style.Px(f.src[partCover].box.Y - guard.LayoutBounds().Y)
+				}),
+				style.Width(func() style.Length {
+					_ = a.sig.fly.Get()
+					return style.Px(f.src[partCover].box.W)
+				}),
+				style.Height(func() style.Length {
+					_ = a.sig.fly.Get()
+					return style.Px(f.src[partCover].box.H)
+				}),
+				style.Cursor(style.CursorPointer),
+			)
+			again.OnClick(func() {
 				a.reopen()
-			}
+			})
 		})
-	}
+	})
 }
 
 // reopen turns the album page going out back in, from where it is: its
@@ -79,23 +130,17 @@ func (a *App) reopen() {
 }
 
 // screen builds s.
-func (a *App) screen(c *ui.Context, k *Tokens, s Screen, page float32) {
+func (a *App) screen(k *Tokens, s Screen, page func() float32) {
 	switch s {
 	case ScreenSettings:
-		a.settings(c, k)
+		a.settings(k)
 	case ScreenAlbum:
-		a.albumScreen(c, k, page)
+		a.albumScreen(k, page())
 	case ScreenQueue:
-		a.queueScreen(c, k, a.compact)
+		a.queueScreen(k, a.compact)
 	case ScreenLibrary:
-		// The last account's Apple library was switched off while it showed.
-		if a.Store.Server.Accounts != nil && !a.Store.AppleLibraryOn() {
-			a.Go(ScreenHome)
-			a.home(c, k, page)
-			return
-		}
-		a.libraryScreen(c, k, a.compact)
+		a.libraryScreen(k, a.compact)
 	default:
-		a.home(c, k, page)
+		a.home(k, page())
 	}
 }

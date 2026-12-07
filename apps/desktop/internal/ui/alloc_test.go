@@ -15,7 +15,7 @@ import (
 func TestEveryFramesSharedPartsDoNotAllocate(t *testing.T) {
 	a, _ := newTestApp(remoteSettings())
 	a.Screen = ScreenQueue
-	tt := ui.NewTester(func(c *ui.Context) { a.shortcuts(c) }, 200, 100)
+	tt := ui.NewTester(func() { a.shortcuts() }, 200, 100)
 	tt.Frame()
 	if n := testing.AllocsPerRun(20, func() { tt.Advance(refresh); tt.Frame() }); n != 0 {
 		t.Errorf("a frame's shortcuts allocate %.0f times", n)

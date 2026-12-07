@@ -160,13 +160,13 @@ func TestDesktopBackdropKeepsSingleStableKeyAndFlightEase(t *testing.T) {
 	var showFn *ast.FuncDecl
 	for _, decl := range f.Decls {
 		fd, ok := decl.(*ast.FuncDecl)
-		if ok && fd.Name.Name == "Show" && fd.Body != nil {
+		if ok && fd.Name.Name == "ShowBackdrop" && fd.Body != nil {
 			showFn = fd
 			break
 		}
 	}
 	if showFn == nil {
-		t.Fatalf("Backdrop.Show not found in %s", path)
+		t.Fatalf("ShowBackdrop not found in %s", path)
 	}
 
 	hasBackdropKey := false
@@ -202,7 +202,7 @@ func TestDesktopBackdropKeepsSingleStableKeyAndFlightEase(t *testing.T) {
 							}
 						}
 					}
-				case "AnimateColor":
+				case "AnimateColor", "NewAnimatedColor", "AnimateColorTo":
 					if insideFromNil {
 						guardedAnimateColor++
 					} else {

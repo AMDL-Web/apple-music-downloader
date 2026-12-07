@@ -32,7 +32,14 @@ func (a *App) captureScreens(dir string) error {
 		return err
 	}
 	var errs []error
-	if err := renderSetupShots(dir, a.dirs); err != nil {
+	// renderSetupShots builds offscreen ui.Testers and must run on the UI
+	// goroutine so it never overlaps with headlessLoop's ui.Tester or the
+	// process-global MyGo reactive graph.
+	setupErr := make(chan error, 1)
+	if !a.tryPost(func() { setupErr <- renderSetupShots(dir, a.dirs) }) {
+		return errors.New("ui loop stopped before setup shots")
+	}
+	if err := <-setupErr; err != nil {
 		a.log.Error("setup shots", "error", err)
 		errs = append(errs, fmt.Errorf("setup shots: %w", err))
 	}
@@ -135,7 +142,7 @@ func (a *App) motionStrip(dir, name string) error {
 		done := make(chan error, 1)
 		if !a.tryPost(func() {
 			if tt == nil {
-				tt = ui.NewTester(a.view.View, a.shotW, a.shotH)
+				tt = ui.NewTester(a.view.View, float32(a.shotW), float32(a.shotH))
 				tt.SetLocale(locales.Current())
 				tt.SetScale(a.shotScale)
 			}

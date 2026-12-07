@@ -3,6 +3,7 @@ package ui
 import (
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/widgets"
@@ -74,9 +75,6 @@ const (
 	textSwap = 0.12
 )
 
-// flightKey is q's key on the window's root.
-type flightKey struct{}
-
 // flightPart is a part of the page that can fly from the screen under it.
 type flightPart int
 
@@ -129,7 +127,7 @@ type flightSrc struct {
 	text     string
 	size     float32
 	maxLines int
-	color    ui.Color
+	color    style.Color
 	ink      float32
 	build    func() ui.Element
 	hi       bool
@@ -143,7 +141,7 @@ type flightSrc struct {
 type flightText struct {
 	box   ui.Rect
 	size  float32
-	color ui.Color
+	color style.Color
 }
 
 // flightLabel is where the page's label is laid out, what it says and its
@@ -151,7 +149,7 @@ type flightText struct {
 type flightLabel struct {
 	box   ui.Rect
 	text  string
-	color ui.Color
+	color style.Color
 }
 
 // flightTag is where the page's quality tag is laid out, what it says,
@@ -160,7 +158,63 @@ type flightTag struct {
 	box  ui.Rect
 	text string
 	hi   bool
-	fg   ui.Color
+	fg   style.Color
+}
+
+// flightSourceReg tracks a retained source element mounted on a screen under
+// the album page.
+type flightSourceReg struct {
+	el       ui.Element
+	from     string
+	part     flightPart
+	text     string
+	size     float32
+	maxLines int
+	color    style.Color
+	build    func() ui.Element
+	span     ui.Span
+	hasSpan  bool
+	hi       bool
+	hide     bool
+	tone     float32
+	dim      float32
+	shadow   float32
+	hidden   bool
+}
+
+type flightCardReg struct {
+	el     ui.Element
+	from   string
+	radius float32
+}
+
+type flightBadgeReg struct {
+	el     ui.Element
+	from   string
+	part   flightPart
+	build  func() ui.Element
+	hidden bool
+}
+
+type destKind uint8
+
+const (
+	destLabel destKind = iota
+	destTag
+	destText
+)
+
+type flightDestReg struct {
+	el      ui.Element
+	quality ui.Element
+	part    flightPart
+	text    string
+	size    float32
+	color   style.Color
+	hi      bool
+	span    ui.Span
+	room    float32
+	kind    destKind
 }
 
 // flight is the album page's way in and out.
@@ -222,9 +276,9 @@ type flight struct {
 	// frame builds it, when edgeOK: the lower panel's top flies from it.
 	edge   float32
 	edgeOK bool
-	// views are the boxes of the scroll containers this frame builds
-	// (fadeEdges), and viewsPrev the frame before's, which tell how the
-	// screen under the page clips its tile (flightClip).
+	// viewEls are the retained scroll containers registered by scroll.go,
+	// whose bounds populate views/viewsPrev each flight frame (flightClip).
+	viewEls          []ui.Element
 	views, viewsPrev []ui.Rect
 	// grow is set while the page shown opened from a cover it grows out of
 	// (flight_grow.go); main is the main column's box in the window as the
@@ -240,6 +294,8 @@ type flight struct {
 	ride, ridePrev ui.Point
 	growFrom       ui.Rect
 	growRadius     float32
+	growRect       ui.Rect
+	growRad        float32
 	// card is the whole card the page opened from grows out of, rather than
 	// its cover, as this frame builds it: the sidebar's (flySourceCard).
 	card flightSrc
@@ -247,6 +303,19 @@ type flight struct {
 	// the page is in, which of several elements of one name is the
 	// flight's source (sourceNearer).
 	pick ui.Rect
+
+	// Retained 1.0 animation state and element registries.
+	anim        *ui.Animated
+	loop        *ui.FrameLoop
+	animGoal    float32
+	animSpring  ui.Animation
+	animStarted bool
+	coverEl     ui.Element
+	sources     []*flightSourceReg
+	cards       []*flightCardReg
+	badges      []*flightBadgeReg
+	edges       []ui.Element
+	dests       []*flightDestReg
 }
 
 // flightWall is a recent cover of the queue: its box in the window and
@@ -262,17 +331,256 @@ type flightWall struct {
 // for the others.
 func (a *App) openingFrom(from string) { a.fly.next = from }
 
-// flightQ moves q towards the page while the album screen is shown, else
-// towards the screen under it, and notes where it is.
-func (a *App) flightQ(c *ui.Context, root ui.Element) {
+type flightWatchKey struct {
+	rev          uint64
+	screen       Screen
+	reduceMotion bool
+	tuneOpen     bool
+}
+
+// flightQ sets up the retained flight spring and frame loop on the window's
+// root, moving q towards the page while the album screen is shown, else
+// towards the screen under it.
+func (a *App) flightQ(_ ui.Element) {
+	a.ensureSignals()
+	c := ui.Current()
 	a.tune.load()
-	if a.tune.tuneFilmed(); a.tune.film != nil {
-		// The film's frames come from a goroutine: keep the window drawing.
-		c.AnimationFrame()
-	}
 	f := &a.fly
+
+	initQ := float32(0)
+	if a.Screen == ScreenAlbum && (!a.PageMotion || f.instant) {
+		initQ = 1
+	}
+	anim := ui.NewAnimated(initQ, flightSpring)
+	loop := ui.OnFrame(func(fr ui.Frame) bool {
+		return a.stepFlight(fr.Now)
+	})
+	loop.Stop()
+
+	f.anim = anim
+	f.loop = loop
+	f.animStarted = false
+	f.q = initQ
+
+	ui.OnCleanup(func() {
+		if f.loop == loop {
+			f.loop = nil
+		}
+		if f.anim == anim {
+			f.anim = nil
+			f.animStarted = false
+		}
+	})
+
+	ui.Watch(func() flightWatchKey {
+		return flightWatchKey{
+			rev:          a.sig.rev.Get(),
+			screen:       a.sig.screen.Get(),
+			reduceMotion: c.Preferences().ReduceMotion,
+			tuneOpen:     a.sig.tuneOpen.Get(),
+		}
+	}, func(_, _ flightWatchKey) {
+		a.syncFlight(c.Now())
+	})
+}
+
+// syncFlight reacts to navigation, tune, or preference changes, snapping or
+// kicking off the flight frame loop as needed.
+func (a *App) syncFlight(now time.Time) {
+	c := a.uiCtx()
+	f := &a.fly
+	if f.anim == nil || f.loop == nil {
+		return
+	}
+	a.tune.load()
+	a.tune.tuneFilmed()
 	f.still = c.Preferences().ReduceMotion
 	inPage := a.Screen == ScreenAlbum
+
+	// Capture the clicked source cover's box while the previous screen is still
+	// mounted and laid out, and snapshot current scroll container bounds.
+	if inPage && !f.moving && f.q == 0 && f.pick.W <= 0 && f.from != "" {
+		for _, reg := range f.sources {
+			if reg.part == partCover && reg.from == f.from && reg.el.Valid() {
+				if box := reg.el.Bounds(); box.W > 0 {
+					f.pick = box
+					break
+				}
+			}
+		}
+	}
+	if len(f.viewsPrev) == 0 {
+		f.snapshotViews()
+	}
+
+	if !a.PageMotion || f.instant {
+		target := float32(0)
+		if inPage {
+			target = 1
+		}
+		f.instant = false
+		f.anim.Jump(target)
+		f.animStarted = false
+		f.q, f.fadeFrom, f.fadeTo = target, target, target
+		f.moving = false
+		f.out = false
+		f.ready = inPage
+		f.matched = false
+		for i := range f.own {
+			f.own[i] = f.q == 1
+		}
+		f.clearSourceHiding()
+		if f.q == 0 {
+			f.pick = ui.Rect{}
+			f.wall = f.wall[:0]
+			if f.closeDetail {
+				f.closeDetail = false
+				a.Store.CloseDetail()
+			}
+		}
+		if a.tune.film == nil {
+			f.loop.Stop()
+		} else {
+			f.loop.Start()
+		}
+		a.bumpFly()
+		return
+	}
+
+	if a.tune.scrubbing && inPage && f.ready {
+		f.anim.Jump(a.tune.Scrub)
+		f.animStarted = false
+		f.q = a.tune.Scrub
+		f.moving = f.q != 1 || (f.q > 0 && f.q < 1)
+		f.out = false
+		a.evaluateFlightParts()
+		if f.grow {
+			f.growRect, f.growRad = f.growBox(f.main)
+			f.ridePrev, f.ride = f.ride, ui.Point{X: f.growRect.X, Y: f.growRect.Y}
+		}
+		if a.tune.film != nil {
+			f.loop.Start()
+		} else {
+			f.loop.Stop()
+		}
+		a.bumpFly()
+		return
+	}
+
+	needStart := false
+	switch {
+	case inPage && (!f.ready || f.q < 1 || f.moving):
+		needStart = true
+	case !inPage && (f.q > 0 || f.moving):
+		needStart = true
+	case a.tune.film != nil:
+		needStart = true
+	}
+	if !needStart {
+		return
+	}
+
+	// Start/update target immediately so the very next frame advances cleanly.
+	f.ready = f.ready || f.matched || f.still
+	target := float32(0)
+	if inPage && f.ready {
+		target = 1
+	}
+	f.out = target == 0 && !f.still
+
+	switch {
+	case f.still:
+		if target != f.fadeTo {
+			f.fadeFrom, f.fadeTo, f.fadeAt = f.q, target, now
+		}
+		f.anim.Jump(target)
+		f.animStarted = false
+	case f.grow && f.ready:
+		f.startSpring(target, a.tune.spring(target == 1))
+	case f.ready:
+		aim, spring := target, flightSpring
+		if f.out && f.q > 0 {
+			aim, spring = -flightPast, flightBack
+		}
+		f.startSpring(aim, a.tune.slowed(spring))
+	}
+
+	f.moving = f.q != target || (f.q > 0 && f.q < 1) || (inPage && !f.ready) || (!f.still && f.animStarted && !f.anim.Settled())
+	if f.grow && f.moving {
+		f.growRect, f.growRad = f.growBox(f.main)
+		f.ridePrev, f.ride = f.ride, ui.Point{X: f.growRect.X, Y: f.growRect.Y}
+	}
+	if f.moving || a.tune.film != nil {
+		// Ensure f.loop runs after f.anim's internal frame loop.
+		f.loop.Stop()
+		f.loop.Start()
+	} else {
+		f.loop.Stop()
+	}
+	a.bumpFly()
+}
+
+// startSpring heads f.anim towards aim with spring when the goal or spring
+// changed, preserving velocity across mid-flight reversals.
+func (f *flight) startSpring(aim float32, spring ui.Animation) {
+	if !f.animStarted || f.animGoal != aim || f.animSpring.Spring != spring.Spring || f.animSpring.Duration != spring.Duration {
+		f.animGoal = aim
+		f.animSpring = spring
+		f.animStarted = true
+		f.anim.Animate(aim, spring)
+	}
+}
+
+// snapshotViews refreshes f.viewsPrev / f.views from the mounted scroll
+// containers registered by scroll.go.
+func (f *flight) snapshotViews() {
+	f.viewsPrev, f.views = f.views, f.viewsPrev[:0]
+	for _, el := range f.viewEls {
+		if el.Valid() {
+			if r := el.Bounds(); r.W > 0 && r.H > 0 {
+				f.views = append(f.views, r)
+			}
+		}
+	}
+	if len(f.viewsPrev) == 0 && len(f.views) > 0 {
+		f.viewsPrev = append(f.viewsPrev[:0], f.views...)
+	}
+}
+
+// stepFlight advances one frame of the album page flight before layout and
+// paint, updating sources, matches, q, and grow geometry, then waking all
+// flight bindings via a.bumpFly().
+func (a *App) stepFlight(now time.Time) bool {
+	c := a.uiCtx()
+	f := &a.fly
+	if f.anim == nil {
+		return false
+	}
+	a.tune.load()
+	wasFilming := a.tune.film != nil
+	a.tune.tuneFilmed()
+	if wasFilming && a.tune.film == nil {
+		a.Sync()
+	}
+	f.still = c.Preferences().ReduceMotion
+	inPage := a.Screen == ScreenAlbum
+
+	f.snapshotViews()
+
+	// Refresh list top edge for the lower panel flight.
+	f.edgeOK = false
+	for _, el := range f.edges {
+		if el.Valid() {
+			if r := el.Bounds(); r.H > 0 {
+				f.edge, f.edgeOK = r.Y, true
+			}
+		}
+	}
+
+	// Phase 1 & 2: evaluate mounted sources and destinations to determine
+	// f.matched and f.paired for this frame.
+	a.evaluateFlightParts()
+
 	f.ready = f.ready || f.matched || f.still || !a.PageMotion
 	f.matched = false
 	target := float32(0)
@@ -280,20 +588,14 @@ func (a *App) flightQ(c *ui.Context, root ui.Element) {
 		target = 1
 	}
 	f.out = target == 0 && !f.still && a.PageMotion
-	f.pairWas, f.paired = f.paired, [flightParts]pairing{}
-	f.srcWas = f.src
-	f.src, f.texts, f.words, f.tag, f.label, f.edgeOK, f.cover = [flightParts]flightSrc{}, [flightParts]flightText{}, [flightParts]*wordFlight{}, flightTag{}, flightLabel{}, false, ui.Rect{}
-	f.viewsPrev, f.views = f.views, f.viewsPrev[:0]
-	f.card = flightSrc{}
-	f.wall = f.wall[:0]
-	// A click names what it opens from in the frame it opens; one that
-	// downloads instead leaves nothing for a later open.
-	f.next = ""
-	now := c.Now()
+
+	// Phase 3: advance q.
+	needReorder := false
 	switch {
 	case !a.PageMotion || f.instant:
 		f.instant = false
-		root.Jump(flightKey{}, target)
+		f.anim.Jump(target)
+		f.animStarted = false
 		f.q, f.fadeFrom, f.fadeTo = target, target, target
 	case f.still:
 		q := f.fadeTo
@@ -303,66 +605,184 @@ func (a *App) flightQ(c *ui.Context, root ui.Element) {
 		if target != f.fadeTo {
 			f.fadeFrom, f.fadeTo, f.fadeAt = q, target, now
 		}
-		if q != target {
-			c.AnimationFrame()
-		}
-		root.Jump(flightKey{}, target)
+		f.anim.Jump(target)
+		f.animStarted = false
 		f.q = q
 	case a.tune.scrubbing && inPage && f.ready:
-		root.Jump(flightKey{}, a.tune.Scrub)
+		f.anim.Jump(a.tune.Scrub)
+		f.animStarted = false
 		f.q = a.tune.Scrub
 	case f.grow:
-		f.q = root.AnimateTo(flightKey{}, target, a.tune.spring(target == 1))
+		if f.ready {
+			wasStarted := f.animStarted
+			f.startSpring(target, a.tune.spring(target == 1))
+			if !wasStarted && f.animStarted {
+				needReorder = true
+			}
+			f.q = f.anim.Peek()
+		}
 		f.fadeFrom, f.fadeTo = target, target
 		if target == 0 && f.q < growLand {
 			// The cover is within a DIP of its tile: the flight ends there
 			// rather than over the spring's tail, which would keep the
 			// screen under deaf to the pointer for a quarter second more.
-			root.Jump(flightKey{}, 0)
+			f.anim.Jump(0)
+			f.animStarted = false
 			f.q = 0
 		}
 	default:
-		aim, spring := target, flightSpring
-		if f.out && f.q > 0 {
-			// f.q is still the frame before's: at rest at 0, q aims at
-			// 0 and asks for no frames.
-			aim, spring = -flightPast, flightBack
+		if f.ready {
+			aim, spring := target, flightSpring
+			if f.out && f.q > 0 {
+				// f.q is still the frame before's: at rest at 0, q aims at
+				// 0 and asks for no frames.
+				aim, spring = -flightPast, flightBack
+			}
+			wasStarted := f.animStarted
+			f.startSpring(aim, a.tune.slowed(spring))
+			if !wasStarted && f.animStarted {
+				needReorder = true
+			}
+			f.q = f.anim.Peek()
 		}
-		f.q = root.AnimateTo(flightKey{}, aim, a.tune.slowed(spring))
 		f.fadeFrom, f.fadeTo = target, target
 		if f.out && f.q <= 0 {
 			// Going out, the cover has landed and the screens have crossed
 			// (cross): the flight ends there, so the screen under takes the
 			// pointer, and shows its tile's own shadow and marks, as the
 			// cover lands.
-			root.Jump(flightKey{}, 0)
+			f.anim.Jump(0)
+			f.animStarted = false
 			f.q = 0
 		}
 	}
-	f.moving = f.q != target || f.q > 0 && f.q < 1 || inPage && !f.ready
-	if inPage && !f.ready {
-		// The page's parts match in a frame and q reads it in the next:
-		// without asking for those, the page waits hidden, and the screen
-		// under it deaf to the pointer, until something else draws, as
-		// nothing does for an album opened again from what is cached.
-		c.AnimationFrame()
+
+	if f.animStarted && f.anim.Settled() {
+		f.animStarted = false
 	}
-	if !f.moving {
+	f.moving = f.q != target || (f.q > 0 && f.q < 1) || (inPage && !f.ready) || (!f.still && !a.tune.scrubbing && f.animStarted)
+
+	if f.moving {
+		// Re-run part visibility and text own-line transitions with the
+		// updated q and ready state.
+		a.updateTextOwnLines()
+		f.updateSourceHiding()
+		if f.grow {
+			f.growRect, f.growRad = f.growBox(f.main)
+			f.ridePrev, f.ride = f.ride, ui.Point{X: f.growRect.X, Y: f.growRect.Y}
+		}
+	} else {
+		f.clearSourceHiding()
 		// A text that morphs sets off in the lines of the side it leaves.
 		for i := range f.own {
 			f.own[i] = f.q == 1
 		}
+		f.ridePrev, f.ride = ui.Point{}, ui.Point{}
+		f.growRect, f.growRad = ui.Rect{}, 0
 	}
+
 	if !f.moving && f.q == 0 && a.tune.replay {
 		a.tune.replay, f.closeDetail = false, false
 		a.reopen()
+		return true
 	}
 	if !f.moving && f.q == 0 {
 		f.ready, f.pick = false, ui.Rect{}
+		f.wall = f.wall[:0]
 		if f.closeDetail {
 			f.closeDetail = false
 			a.Store.CloseDetail()
+			a.Sync()
 		}
+	}
+
+	a.bumpFly()
+
+	keepRunning := (f.moving && !(a.tune.scrubbing && inPage && f.ready)) || a.tune.film != nil
+	if keepRunning && needReorder && f.loop != nil {
+		// Move f.loop after f.anim's newly started loop so f.anim steps first.
+		f.loop.Stop()
+		f.loop.Start()
+	}
+	return keepRunning
+}
+
+// evaluateFlightParts runs Phase 1 (sources) and Phase 2 (destinations) in
+// deterministic order so paired/src/texts/words/tag/label/cover are always
+// consistent before a.bumpFly() wakes bindings.
+func (a *App) evaluateFlightParts() {
+	f := &a.fly
+	f.pairWas, f.paired = f.paired, [flightParts]pairing{}
+	f.srcWas = f.src
+	f.src, f.texts, f.words, f.tag, f.label, f.cover = [flightParts]flightSrc{}, [flightParts]flightText{}, [flightParts]*wordFlight{}, flightTag{}, flightLabel{}, ui.Rect{}
+	f.card = flightSrc{}
+
+	// Phase 1: sources (only when motion is enabled and a source is named).
+	if !f.still && f.from != "" {
+		for _, reg := range f.sources {
+			a.evalSourceReg(reg)
+		}
+		for _, reg := range f.cards {
+			if reg.from == f.from && reg.el.Valid() {
+				f.card = flightSrc{box: reg.el.Bounds(), size: reg.radius, ok: true}
+			}
+		}
+		for _, reg := range f.badges {
+			a.evalBadgeReg(reg)
+		}
+	}
+
+	// Phase 2: destinations (always run so f.matched becomes true even when
+	// opening without a matching source element).
+	if f.coverEl.Valid() {
+		dst := f.coverEl.LayoutBounds()
+		src := f.src[partCover]
+		if dst.W > 0 {
+			f.matched = true
+		}
+		if src.ok && dst.W > 0 && src.box.W > 0 && !f.still {
+			f.paired[partCover] = flies
+			if !f.growing() {
+				f.cover = dst
+			} else {
+				f.cover = ui.Rect{X: dst.X - f.ridePrev.X, Y: dst.Y - f.ridePrev.Y, W: dst.W, H: dst.H}
+			}
+		}
+	}
+	for _, d := range f.dests {
+		a.evalDestReg(d)
+	}
+}
+
+func (f *flight) clearSourceHiding() {
+	for _, reg := range f.sources {
+		reg.hidden = false
+	}
+	for _, reg := range f.badges {
+		reg.hidden = false
+	}
+}
+
+func (f *flight) updateSourceHiding() {
+	for _, reg := range f.sources {
+		if !reg.hide || !f.moving || f.still || !f.ready || reg.from == "" || reg.from != f.from || !reg.el.Valid() {
+			reg.hidden = false
+			continue
+		}
+		p := f.paired[reg.part]
+		if p == unpaired {
+			p = f.pairWas[reg.part]
+		}
+		if p != flies && p != morphs && p != swaps {
+			reg.hidden = false
+			continue
+		}
+		box := reg.el.Bounds()
+		cur := f.src[reg.part]
+		reg.hidden = cur.ok && centerDist(box, cur.box) <= max(2, min(cur.box.W, cur.box.H)/2)
+	}
+	for _, reg := range f.badges {
+		reg.hidden = f.moving && !f.still && f.ready && reg.from != "" && reg.from == f.from && f.src[reg.part].ok && reg.el.Valid()
 	}
 }
 
@@ -424,54 +844,113 @@ func (f *flight) lead() float32 { return f.q }
 // picture shows in this frame (widgets.Cover's Place), in place but while
 // it flies.
 func (a *App) flyPage(el ui.Element, part flightPart, text string, size float32) widgets.Placement {
+	a.ensureSignals()
 	f := &a.fly
 	rest := widgets.Placement{Scale: 1, Radius: size}
-	if !f.moving {
-		return rest
-	}
-	dst, src := el.LayoutBounds(), f.src[part]
-	if dst.W > 0 {
-		f.matched = true
-	}
-	p := unpaired
-	if src.ok && dst.W > 0 && src.box.W > 0 && !f.still {
-		p = flies
-		if text != src.text {
-			p = crosses
-		}
-	}
-	f.paired[part] = p
-	if p == unpaired {
-		if part == partCover {
-			a.flyRiseCover(el)
+	if part == partCover {
+		_ = a.sig.fly.Get()
+		f.coverEl = el
+		if !f.moving {
 			return rest
 		}
-		a.flyRise(el)
-		return rest
-	}
-	if part == partCover && f.growing() {
-		return f.growCover(src, dst, size)
-	}
-	t := f.travel()
-	if part == partCover {
-		t = f.lead()
-	}
-	s := float32(1)
-	switch part {
-	case partCover:
+		dst, src := el.LayoutBounds(), f.src[partCover]
+		if dst.W > 0 {
+			f.matched = true
+		}
+		if !src.ok || dst.W <= 0 || src.box.W <= 0 || f.still {
+			f.paired[partCover] = unpaired
+			if !f.growing() && !f.still {
+				rest.Y = flightRise * (1 - f.travel())
+			}
+			return rest
+		}
+		f.paired[partCover] = flies
+		if f.growing() {
+			return f.growCover(src, dst, size)
+		}
+		t := f.lead()
 		f.cover = dst
-		s = lerp(src.box.W, dst.W, t) / dst.W
-	case partTitle, partArtist:
-		s = lerp(src.size/size, 1, t)
+		sc := lerp(src.box.W, dst.W, t) / dst.W
+		return widgets.Placement{
+			X:      lerp(src.box.X, dst.X, t) - dst.X,
+			Y:      lerp(src.box.Y, dst.Y, t) - dst.Y,
+			Scale:  sc,
+			Radius: lerp(src.size, size, t),
+			Effect: f.clipCover(src.box, t),
+		}
 	}
-	if p == crosses {
-		f.fade(el, unit((f.q-f.partsFrom())/0.45))
-	}
-	if part == partCover {
-		return widgets.Placement{X: lerp(src.box.X, dst.X, t) - dst.X, Y: lerp(src.box.Y, dst.Y, t) - dst.Y, Scale: s,
-			Radius: lerp(src.size, size, t), Effect: f.clipCover(src.box, t)}
-	}
-	el.TransformOrigin(0, 0).Scale(s, s).Translate(lerp(src.box.X, dst.X, t)-dst.X, lerp(src.box.Y, dst.Y, t)-dst.Y)
+
+	// Non-cover fallback: bind reactive pose, opacity, and blur.
+	el.Style(
+		ui.LiveOpacity(func() float32 {
+			_ = a.sig.fly.Get()
+			if !f.moving {
+				return 1
+			}
+			switch f.paired[part] {
+			case unpaired:
+				if f.growing() {
+					return a.lateShown()
+				}
+				from := f.partsFrom()
+				return unit((f.q - from) / (1 - from))
+			case crosses:
+				return unit((f.q - f.partsFrom()) / 0.45)
+			default:
+				return 1
+			}
+		}),
+		ui.LivePose(func() style.Transform {
+			_ = a.sig.fly.Get()
+			if !f.moving || f.still {
+				return style.Transform{}
+			}
+			switch f.paired[part] {
+			case unpaired:
+				if !f.growing() {
+					return style.Transform{Y: flightRise * (1 - f.travel())}
+				}
+				return style.Transform{}
+			case flies, crosses:
+				src := f.src[part]
+				dst := el.LayoutBounds()
+				if !src.ok || dst.W <= 0 {
+					return style.Transform{}
+				}
+				t := f.travel()
+				sc := float32(1)
+				if (part == partTitle || part == partArtist) && size > 0 {
+					sc = lerp(src.size/size, 1, t)
+				}
+				return style.Transform{
+					X:       lerp(src.box.X, dst.X, t) - dst.X,
+					Y:       lerp(src.box.Y, dst.Y, t) - dst.Y,
+					Scale:   sc,
+					OriginX: style.Frac(0),
+					OriginY: style.Frac(0),
+				}
+			default:
+				return style.Transform{}
+			}
+		}),
+	).Blur(func() float64 {
+		_ = a.sig.fly.Get()
+		if !f.moving || f.still || f.grow {
+			return 0
+		}
+		var op float32 = 1
+		switch f.paired[part] {
+		case unpaired:
+			from := f.partsFrom()
+			op = unit((f.q - from) / (1 - from))
+		case crosses:
+			op = unit((f.q - f.partsFrom()) / 0.45)
+		}
+		if op > 0 && op < 1 {
+			return float64(flightBlur * (1 - op))
+		}
+		return 0
+	})
 	return rest
 }
 

@@ -6,6 +6,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
+
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/testkit"
 	"amdl/internal/client"
@@ -16,6 +18,7 @@ import (
 // and asks for confirmation before queuing a bulk artist download.
 func TestArtistDownloadAllOffersThePartsOfTheDiscography(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	artist := client.SearchHit{Type: "artist", ID: "9", Name: "Ado", URL: "https://music.apple.com/cn/artist/ado/9"}
 	var mu sync.Mutex
 	var submitted map[string]any
@@ -114,6 +117,7 @@ func TestArtistDownloadAllOffersThePartsOfTheDiscography(t *testing.T) {
 // hides shelves the artist does not have.
 func TestArtistShelfPillsHideEmptyAndSyncSplitButton(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	artist := client.SearchHit{Type: "artist", ID: "9", Name: "Yorushika", URL: "https://music.apple.com/cn/artist/yorushika/9"}
 	a, run := demoOver(t, map[string]http.HandlerFunc{
 		"GET /api/v1/artists/9/albums": func(w http.ResponseWriter, r *http.Request) {

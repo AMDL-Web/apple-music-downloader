@@ -3,11 +3,15 @@ package ui
 import (
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+
+	"amdl/apps/desktop/internal/mode"
 )
 
 func TestHeroColorsAndBackdropKeepContrastAcrossBrightAndDarkCovers(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	bright := ParsePalette("ffffff", "121214", "161211", "414243", "454140")
 	midGrey := ParsePalette("a4a0a0", "b4b4b4", "a8a8a8", "909090", "808080")
 	yellow := ParsePalette("f5d042", "181508", "2b2610", "453e1e", "5e552c")
@@ -35,7 +39,7 @@ func TestHeroColorsAndBackdropKeepContrastAcrossBrightAndDarkCovers(t *testing.T
 			lightBg := b.Ground.Mix(b.Light, b.Strength)
 			deepBg := b.Ground.Mix(b.Deep, da)
 			bothBg := lightBg.Mix(b.Deep, da)
-			for _, bg := range []ui.Color{b.Ground, lightBg, deepBg, bothBg} {
+			for _, bg := range []s.Color{b.Ground, lightBg, deepBg, bothBg} {
 				if c := Contrast(hc.title, bg); c < 4.5 {
 					t.Errorf("title contrast %.2f < 4.5 on %v", c, bg)
 				}
@@ -56,7 +60,7 @@ func TestHeroColorsAndBackdropKeepContrastAcrossBrightAndDarkCovers(t *testing.T
 				t.Errorf("button ink contrast %.2f < 4.5 on title %v", c, hc.title)
 			}
 			if tc.k.Dark {
-				for _, bg := range []ui.Color{b.Ground, lightBg, deepBg, bothBg} {
+				for _, bg := range []s.Color{b.Ground, lightBg, deepBg, bothBg} {
 					if c := Contrast(tc.k.Muted, bg); c < 4.5 {
 						t.Errorf("muted control contrast %.2f < 4.5 on dark backdrop %v", c, bg)
 					}
@@ -75,6 +79,7 @@ func TestHeroColorsAndBackdropKeepContrastAcrossBrightAndDarkCovers(t *testing.T
 
 func TestRenderedBrightAndDarkBackdropsStayReadable(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	bright := ParsePalette("ffffff", "121214", "161211", "414243", "454140")
 	black := ParsePalette("000000", "ffffff", "dcdcdc", "b5b5b5", "909090")
 
@@ -89,8 +94,8 @@ func TestRenderedBrightAndDarkBackdropsStayReadable(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			b := paletteBackdrop(tc.k, tc.pal, false)
 			hc := heroColorsFor(tc.pal, tc.k)
-			tt := stillTester(func(c *ui.Context) {
-				ui.Box(c).Fill().Background(tc.k.Ground).Children(func() { b.Show(c) })
+			tt := stillTester(func() {
+				ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(tc.k.Ground)).Children(func() { b.Show() })
 			}, 1050, 420)
 			tt.SetScale(1)
 			tt.Frame()
@@ -99,7 +104,7 @@ func TestRenderedBrightAndDarkBackdropsStayReadable(t *testing.T) {
 			// Sample across the back button (top-left), LightDisc, gap, and DeepDisc.
 			for _, pt := range [][2]int{{40, 26}, {190, 50}, {380, 140}, {550, 140}, {750, 140}, {930, 100}} {
 				px := img.RGBAAt(pt[0], pt[1])
-				bg := ui.Color{R: px.R, G: px.G, B: px.B, A: 255}
+				bg := s.RGB(px.R, px.G, px.B)
 				if c := Contrast(hc.title, bg); c < 5.5 {
 					t.Errorf("pixel (%d,%d) %v: title %v contrast %.2f < 5.5", pt[0], pt[1], bg, hc.title, c)
 				}
@@ -118,6 +123,7 @@ func TestRenderedBrightAndDarkBackdropsStayReadable(t *testing.T) {
 
 func TestPanelNowGradientContrastAcrossBrightAndDarkCovers(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	bright := ParsePalette("ffffff", "121214", "161211", "414243", "454140")
 	black := ParsePalette("000000", "ffffff", "dcdcdc", "b5b5b5", "909090")
 	for _, tc := range []struct {
@@ -129,11 +135,11 @@ func TestPanelNowGradientContrastAcrossBrightAndDarkCovers(t *testing.T) {
 		{"black cover in light mode", black, &LightTokens},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			light, deep := backdropColors(tc.k.Raise, tc.pal.Bg, 0.55, ui.Hex("#05104b"), 0.6, 0.55, tc.k.Dark, false)
+			light, deep := backdropColors(tc.k.Raise, tc.pal.Bg, 0.55, s.Hex("#05104b"), 0.6, 0.55, tc.k.Dark, false)
 			topBg, botBg := tc.k.Raise.Mix(light, 0.55), tc.k.Raise.Mix(deep, 0.55)
 			t1 := ReadableOn(tc.pal.Text1, tc.k, tc.k.Raise, topBg, botBg)
 			t2 := ReadableOn(tc.pal.Text2, tc.k, tc.k.Raise, topBg, botBg)
-			for _, bg := range []ui.Color{tc.k.Raise, topBg, botBg} {
+			for _, bg := range []s.Color{tc.k.Raise, topBg, botBg} {
 				if c := Contrast(t1, bg); c < 4.5 {
 					t.Errorf("panel title contrast %.2f < 4.5 on %v", c, bg)
 				}
@@ -147,6 +153,7 @@ func TestPanelNowGradientContrastAcrossBrightAndDarkCovers(t *testing.T) {
 
 func TestTranslucentTextAndTransparentBackdrop(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	// Translucent light text that fails 4.5:1 once composited over the dark ground
 	// must fall back to the theme's opaque foreground color.
 	faint := DarkTokens.Fg.Alpha(0.35)
@@ -155,8 +162,53 @@ func TestTranslucentTextAndTransparentBackdrop(t *testing.T) {
 	}
 
 	// Transparent background stays transparent instead of interpolating a glow.
-	light, deep := backdropColors(DarkTokens.Ground, ui.Transparent, 0.55, ui.Hex("#05081f"), 0.65, 0.8, true, true)
+	light, deep := backdropColors(DarkTokens.Ground, s.Transparent, 0.55, s.Hex("#05081f"), 0.65, 0.8, true, true)
 	if light.A != 0 || deep.A != 0 {
 		t.Errorf("transparent backdrop turned visible: light=%v deep=%v", light, deep)
+	}
+}
+
+func TestSystemThemeFollowsDarkModeChanges(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(mode.DefaultSettings())
+	a.Theme = ""
+	// DefaultSettings().Theme is "system", which must follow OS / Tester dark
+	// mode changes even after fadeScrollbars runs.
+	if a.Settings.Theme != "system" {
+		t.Fatalf("unexpected default Settings.Theme = %q, want system", a.Settings.Theme)
+	}
+	tt := stillTester(a.View, 1024, 640)
+	tt.SetScale(1)
+
+	pixelLum := func() float64 {
+		img := tt.Image()
+		// Sample content ground near the bottom-right corner.
+		px := img.RGBAAt(980, 600)
+		return luminance(s.RGB(px.R, px.G, px.B))
+	}
+
+	tt.SetDark(true)
+	if lum := pixelLum(); lum > 0.1 {
+		t.Fatalf("system theme after SetDark(true) rendered light ground (lum=%.3f)", lum)
+	}
+	tt.SetDark(false)
+	if lum := pixelLum(); lum < 0.7 {
+		t.Fatalf("system theme after SetDark(false) rendered dark ground (lum=%.3f)", lum)
+	}
+
+	// Explicit override pins dark regardless of system light mode, and
+	// clearing it returns to following system appearance.
+	a.Theme = "dark"
+	a.Sync()
+	tt.Frame()
+	if lum := pixelLum(); lum > 0.1 {
+		t.Fatalf("explicit dark override rendered light ground (lum=%.3f)", lum)
+	}
+	a.Theme = ""
+	a.Sync()
+	tt.SetDark(false)
+	if lum := pixelLum(); lum < 0.7 {
+		t.Fatalf("returned to system theme after SetDark(false) rendered dark ground (lum=%.3f)", lum)
 	}
 }

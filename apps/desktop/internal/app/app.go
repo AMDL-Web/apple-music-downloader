@@ -240,16 +240,18 @@ func (a *App) ready() {
 		TitleBarStyle:   mygo.TitleBarHidden,
 		Vibrancy:        vibrancy(),
 		BackgroundColor: "light-dark(#f6f7fa, #111219)",
-		Content: ui.View(func(c *ui.Context) {
-			a.view.View(c)
-			a.syncAppearance()
-			a.syncMenu()
+		Content: ui.View(func() {
+			a.view.View()
+			a.view.WatchChrome(func() {
+				a.syncAppearance()
+				a.syncMenu()
+			})
 		}),
 	})
 	keepOnScreen(a.win)
 	mygo.Theme.OnUpdated(func() {
 		opaque := a.opaque()
-		a.post(func() { a.view.Opaque = opaque })
+		a.post(func() { a.view.SetOpaque(opaque) })
 	})
 	mygo.App.OnLocaleChanged(func(string) {
 		a.post(func() {
@@ -440,25 +442,26 @@ func (a *App) runOnMain(fn func()) bool {
 // visible state change.
 func (a *App) postMaybe(fn func() bool) {
 	if a.headless != nil {
-		_ = a.headless.tryPost(func() { _ = fn() })
+		_ = a.headless.tryPost(func() {
+			if fn() && a.view != nil {
+				a.view.Sync()
+			}
+		})
 		return
 	}
 	mygo.RunOnMain(func() {
 		if fn() {
 			a.afterStoreChange()
-			if a.win != nil {
-				a.win.Invalidate()
-			}
 		}
 	})
 }
 
 func (a *App) afterStoreChange() {
+	if a.view != nil {
+		a.view.Sync()
+	}
 	if a.shell != nil {
 		a.shell.Sync(a.store.Summary())
-	}
-	if a.panel != nil {
-		a.panel.Invalidate()
 	}
 }
 
@@ -508,7 +511,9 @@ func (a *App) showWindow() {
 	}
 	a.win.Show()
 	a.win.Focus()
-	a.win.Invalidate()
+	if a.view != nil {
+		a.view.Sync()
+	}
 }
 
 // connect follows the backend the settings name, starting the embedded one

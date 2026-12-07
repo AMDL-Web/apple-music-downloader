@@ -3,6 +3,7 @@ package ui
 import (
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/widgets"
@@ -87,49 +88,128 @@ func (f *flight) growBox(main ui.Rect) (ui.Rect, float32) {
 // growSurface builds the album page as the surface it grows on: over the
 // main column, which is main in the window, its title bar and page in
 // their own layer, and the page's light inside it.
-func (a *App) growSurface(c *ui.Context, k *Tokens, sidebar bool, page float32) {
+func (a *App) growSurface(k *Tokens, sidebar func() bool, page func() float32) {
+	a.ensureSignals()
+	c := ui.Current()
+	winSize := c.Size()
 	f := &a.fly
-	main := f.main
-	box, radius := f.growBox(main)
-	f.ridePrev, f.ride = f.ride, ui.Point{X: box.X, Y: box.Y}
-	t := unit(f.q)
-	s := ui.Box(c.Key("surface")).Absolute().Left(box.X).Top(box.Y).Size(box.W, box.H).Clip().Radius(radius).Background(k.Ground)
-	if lift := 4 * t * (1 - t); f.growing() && lift > 0.01 {
-		s.Shadow(0, 10*lift, 24*lift, 0, ui.RGBA(0, 0, 0, 0.18*lift))
+	if f.growRect.W <= 0 && f.main.W > 0 {
+		f.growRect, f.growRad = f.growBox(f.main)
+		f.ridePrev, f.ride = f.ride, ui.Point{X: f.growRect.X, Y: f.growRect.Y}
 	}
-	if !f.ready {
-		// Laid out, then matched with what is under it, before it shows.
-		s.Invisible()
-	} else if f.overSidebar() {
-		// The card it grows out of stays in its place under it: the page
-		// shows over it as it leaves, and is gone from over it before the
-		// spring's slow last stretch, which would leave it veiled; gone,
-		// it leaves the pointer to the card, whose hover would else come
-		// back only after the flight.
-		if o := smoothstep(0.04, 0.2, f.q); o > 0 {
-			s.Opacity(o)
-		} else {
-			s.Invisible()
-		}
-	}
-	if f.moving {
-		// The pointer goes to the screens' guard meanwhile (screens).
-		s.PassThrough()
-	}
-	s.Children(func() {
-		ui.Box(c).Absolute().Top(0).Left(0).Size(main.W, main.H).Children(func() {
-			b := paletteBackdrop(k, a.screenPalette(c, ScreenAlbum), false)
-			if f.growing() {
-				plain := paletteBackdrop(k, Palette{}, false)
-				b.From, b.Mix = &plain, t
+
+	surf := ui.Box().Key("surface").Style(
+		style.Position(style.Absolute),
+		style.Left(func() style.Length {
+			_ = a.sig.fly.Get()
+			if !f.growing() {
+				return style.Px(0)
 			}
-			b.Flat = a.FlatBackdrop
-			b.Show(c)
-			ui.Column(c.Key("content")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Children(func() {
-				a.titleBar(c, k, sidebar, true)
-				ui.Box(c).Grow(1).MinHeight(0).Children(func() {
-					ui.Column(c.Key(screenLayer(ScreenAlbum))).Absolute().Top(0).Left(0).Right(0).Bottom(0).
-						Children(func() { a.albumScreen(c, k, page) })
+			return style.Px(f.growRect.X)
+		}),
+		style.Top(func() style.Length {
+			_ = a.sig.fly.Get()
+			if !f.growing() {
+				return style.Px(0)
+			}
+			return style.Px(f.growRect.Y)
+		}),
+		style.Width(func() style.Length {
+			_ = a.sig.fly.Get()
+			if !f.growing() {
+				return style.Fill
+			}
+			return style.Px(f.growRect.W)
+		}),
+		style.Height(func() style.Length {
+			_ = a.sig.fly.Get()
+			if !f.growing() {
+				return style.Fill
+			}
+			return style.Px(f.growRect.H)
+		}),
+		style.Overflow(style.Clip),
+		style.Radius(func() float32 {
+			_ = a.sig.fly.Get()
+			if !f.growing() {
+				return 0
+			}
+			return f.growRad
+		}),
+		style.Background(k.Ground),
+		style.Shadow(func() style.BoxShadow {
+			_ = a.sig.fly.Get()
+			t := unit(f.q)
+			if lift := 4 * t * (1 - t); f.growing() && lift > 0.01 {
+				return style.BoxShadow{X: 0, Y: 10 * lift, Blur: 24 * lift, Spread: 0, Color: style.RGBA(0, 0, 0, 0.18*lift)}
+			}
+			return style.BoxShadow{}
+		}),
+		style.Invisible(func() bool {
+			_ = a.sig.fly.Get()
+			if !f.ready {
+				// Laid out, then matched with what is under it, before it shows.
+				return true
+			}
+			if f.overSidebar() {
+				// The card it grows out of stays in its place under it: the page
+				// shows over it as it leaves, and is gone from over it before the
+				// spring's slow last stretch, which would leave it veiled; gone,
+				// it leaves the pointer to the card, whose hover would else come
+				// back only after the flight.
+				return smoothstep(0.04, 0.2, f.q) <= 0
+			}
+			return false
+		}),
+		ui.LiveOpacity(func() float32 {
+			_ = a.sig.fly.Get()
+			if f.ready && f.overSidebar() {
+				return smoothstep(0.04, 0.2, f.q)
+			}
+			return 1
+		}),
+	).PassThrough(func() bool {
+		// The pointer goes to the screens' guard meanwhile (screens).
+		_ = a.sig.fly.Get()
+		return f.moving
+	})
+
+	surf.Children(func() {
+		ui.Box().Style(
+			style.Position(style.Absolute), style.Top(0), style.Left(0),
+			style.Width(func() style.Length {
+				_ = a.sig.fly.Get()
+				_ = winSize.Get()
+				if f.main.W > 0 {
+					return style.Px(f.main.W)
+				}
+				return style.Fill
+			}),
+			style.Height(func() style.Length {
+				_ = a.sig.fly.Get()
+				_ = winSize.Get()
+				if f.main.H > 0 {
+					return style.Px(f.main.H)
+				}
+				return style.Fill
+			}),
+		).Children(func() {
+			widgets.ShowBackdrop(func() widgets.Backdrop {
+				_ = a.sig.rev.Get()
+				_ = a.sig.fly.Get()
+				b := paletteBackdrop(k, a.screenPalette(ScreenAlbum), false)
+				if f.growing() {
+					plain := paletteBackdrop(k, Palette{}, false)
+					b.From, b.Mix = &plain, unit(f.q)
+				}
+				b.Flat = a.FlatBackdrop
+				return b
+			})
+			ui.Column().Key("content").Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).Children(func() {
+				a.titleBar(k, sidebar, func() bool { return true })
+				ui.Box().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+					ui.Column().Key(screenLayer(ScreenAlbum)).Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).
+						Children(func() { a.albumScreen(k, page()) })
 				})
 			})
 		})
@@ -139,20 +219,36 @@ func (a *App) growSurface(c *ui.Context, k *Tokens, sidebar bool, page float32) 
 // growUnder shows the content column under the growing page, el, blurred
 // and dimmed as far as the page has come.
 func (a *App) growUnder(el ui.Element) {
-	if !a.fly.growing() {
-		return
-	}
-	if t := unit(a.fly.q); a.tune.Blur > 0 && t > 0 {
-		el.Blur(a.tune.Blur * t)
-	}
+	a.ensureSignals()
+	f := &a.fly
+	el.Blur(func() float64 {
+		_ = a.sig.fly.Get()
+		if !f.growing() {
+			return 0
+		}
+		if t := unit(f.q); a.tune.Blur > 0 && t > 0 {
+			return float64(a.tune.Blur * t)
+		}
+		return 0
+	})
 }
 
 // growDim dims the screen under the growing page.
-func (a *App) growDim(c *ui.Context) {
-	if f := &a.fly; f.growing() {
-		ui.Box(c.Key("grow-dim")).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().
-			Background(ui.RGBA(0, 0, 0, a.tune.Dim*unit(f.q)))
-	}
+func (a *App) growDim() {
+	a.ensureSignals()
+	f := &a.fly
+	ui.Show(func() bool {
+		_ = a.sig.fly.Get()
+		return f.growing()
+	}, func() {
+		ui.Box().Key("grow-dim").Style(
+			style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
+			style.Background(func() style.Color {
+				_ = a.sig.fly.Get()
+				return style.RGBA(0, 0, 0, a.tune.Dim*unit(f.q))
+			}),
+		).PassThrough(true)
+	})
 }
 
 // growCover shows el, the page's cover, laid out at dst, flying from src as
@@ -167,6 +263,11 @@ func (f *flight) growCover(src flightSrc, dst ui.Rect, size float32) widgets.Pla
 	at := ui.Rect{X: dst.X - f.ridePrev.X, Y: dst.Y - f.ridePrev.Y, W: dst.W, H: dst.H}
 	f.cover = at
 	t := f.lead()
-	return widgets.Placement{X: lerp(src.box.X, at.X, t) - (at.X + f.ride.X), Y: lerp(src.box.Y, at.Y, t) - (at.Y + f.ride.Y),
-		Scale: lerp(src.box.W, dst.W, t) / dst.W, Radius: lerp(src.size, size, t), Effect: f.clipCover(src.box, t)}
+	return widgets.Placement{
+		X:      lerp(src.box.X, at.X, t) - (at.X + f.ride.X),
+		Y:      lerp(src.box.Y, at.Y, t) - (at.Y + f.ride.Y),
+		Scale:  lerp(src.box.W, dst.W, t) / dst.W,
+		Radius: lerp(src.size, size, t),
+		Effect: f.clipCover(src.box, t),
+	}
 }

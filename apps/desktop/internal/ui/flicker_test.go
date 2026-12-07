@@ -144,7 +144,7 @@ func noFlashOn(t *testing.T, tt *ui.Tester, what string, act, answer func()) (be
 // so that the frame already shows its hover.
 func restOn(tt *ui.Tester, text string) frameSnap {
 	if r, ok := tt.Find(text); ok {
-		tt.Move(r.X+r.W/2, r.Y+r.H/2)
+		tt.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	}
 	tt.Frame()
 	return snapFrame(tt)
@@ -180,18 +180,29 @@ func fakeAmdl(w http.ResponseWriter, r *http.Request) {
 
 // liveTester is a Tester for a, whose store takes its time from it.
 func liveTester(a *App) *ui.Tester {
-	tt := ui.NewTester(a.View, 1280, 800)
-	a.Store.SetClock(tt.Now)
+	var nowFn func() time.Time
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		nowFn = c.Now
+		a.View()
+	}, 1280, 800)
+	if nowFn != nil {
+		a.Store.SetClock(nowFn)
+	}
 	return tt
 }
 
 func TestWrapperAddressTestKeepsStartWhileItRuns(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, act, tt, _, _ := setupApp(t, mode.DefaultSettings(), mode.Standalone)
 	if err := tt.Click("Another machine"); err != nil {
 		t.Fatal(err)
 	}
+	// Let the segmented control's slide settle before pixel-comparing frames.
+	tt.Advance(500 * time.Millisecond)
 	a.su.wrapperAddr = "http://nas:30020"
+	a.Sync()
 	checks := []mode.Check{{OK: true, Text: "Reached", Note: "wrapper-lite 1.0"}, {OK: true, Text: "someone@icloud.com"}}
 	answer := func() { act.wrapperDone(checks) }
 	tt.Frame()
@@ -212,6 +223,7 @@ func TestWrapperAddressTestKeepsStartWhileItRuns(t *testing.T) {
 // before; the fake backend's answers wait in the queue meanwhile.
 func TestWaitingStatesShowOnlyOnceTheRequestIsSlow(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	serving := &client.WrapperStatus{Ready: true, Regions: []string{}, LoginSupported: true,
 		Managed: &client.ManagedWrapper{Mode: "serving", Accel: "kvm"}}
 	cases := []struct {
@@ -241,7 +253,8 @@ func TestWaitingStatesShowOnlyOnceTheRequestIsSlow(t *testing.T) {
 			if err := tt.Click(tc.click); err != nil {
 				t.Fatal(err)
 			}
-			tt.Advance(statusDelay - time.Millisecond)
+			// Click runs one frame (+16ms) and Advance ends with one (+16ms).
+			tt.Advance(statusDelay - 2*16*time.Millisecond - time.Millisecond)
 			if d := snapFrame(tt).layoutDiffers(before); d != "" || tt.HasText(tc.word) {
 				t.Fatalf("before statusDelay the screen changed (%s)", d)
 			}
@@ -263,12 +276,14 @@ func TestWaitingStatesShowOnlyOnceTheRequestIsSlow(t *testing.T) {
 // dim. A first search's skeleton is TestTheFirstSearchComesInWithTheRise's.
 func TestASearchWaitsInPlaceUntilItIsSlow(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	stage := func(t *testing.T, words string) (*App, *ui.Tester, func(until func() bool)) {
 		a, run := liveApp(t, remoteSettings())
 		a.Screen = ScreenHome
 		tt := liveTester(a)
 		if words != "" {
 			a.Store.SetOmniText(words)
+			a.Sync()
 			tt.Frame()
 			run(func() bool { return a.Store.Search.Status == store.SearchReady })
 			// The field docks as the first key lands.
@@ -281,17 +296,18 @@ func TestASearchWaitsInPlaceUntilItIsSlow(t *testing.T) {
 	}
 	t.Run("more words", func(t *testing.T) {
 		a, tt, run := stage(t, "yoru")
-		noFlashOn(t, tt, "typing more words", func() { a.Store.SetOmniText("yoru elma") }, ready(a, run))
+		noFlashOn(t, tt, "typing more words", func() { a.Store.SetOmniText("yoru elma"); a.Sync() }, ready(a, run))
 	})
 	t.Run("more words, slow", func(t *testing.T) {
 		a, tt, run := stage(t, "yoru")
 		a.Store.SetOmniText("yoru elma")
+		a.Sync()
 		tt.Frame()
 		mid := snapFrame(tt)
 		run(func() bool { return !a.Store.Search.Sent.IsZero() })
 		// The window draws again as the store changes.
 		tt.Frame()
-		tt.Advance(statusDelay - time.Millisecond)
+		tt.Advance(statusDelay - 2*16*time.Millisecond - time.Millisecond)
 		if d := snapFrame(tt).differs(mid); d != "" {
 			t.Errorf("the results changed before statusDelay: %s", d)
 		}

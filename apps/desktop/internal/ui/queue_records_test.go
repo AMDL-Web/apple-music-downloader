@@ -76,6 +76,7 @@ func seededApp(regions ...string) *App {
 // say the same.
 func TestQueueRowsTagTheirRegionOnlyAcrossRegions(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	_, tt := seededQueue(t, "us")
 	for _, name := range []string{"Orchard Lights", "City Pop Essentials", "Late Bloom", "Tidal Rooms", "Chill Radio"} {
 		if n := strings.Count(strings.Join(tt.Texts(), "\n"), name); n != 2 {
@@ -105,6 +106,7 @@ func TestQueueRowsTagTheirRegionOnlyAcrossRegions(t *testing.T) {
 // store is loaded once they are read, so nothing pops in after it.
 func TestTheQueuesFirstFrameHoldsItsCountsAndRows(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, run := demoApp(t)
 	a.Screen = ScreenQueue
 	s := a.Store
