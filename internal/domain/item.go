@@ -169,6 +169,10 @@ type JobItem struct {
 	// written before that may hold a relative path. The pipeline sets it
 	// before the file exists; MarshalJSON decides what the API shows.
 	OutputPath string `json:"output_path,omitempty"`
+	// ALACDamage records Apple Music server-side escape-frame tail damage
+	// detected during inline verification or repair. Nil for clean tracks and
+	// non-ALAC codecs; cleared on retry.
+	ALACDamage *ALACDamage `json:"alac_damage,omitempty"`
 	// Slot, OwnerKind and OwnerID name the files row this item downloads:
 	// Slot is SlotMain or a codec id; the owner is empty for station items,
 	// and the job's resource names it for the others.
@@ -228,6 +232,7 @@ func (i *JobItem) ResetForRetry() {
 	i.Codec = ""
 	i.BitDepth, i.SampleRate, i.Bitrate = 0, 0, 0
 	i.FileSize = 0
+	i.ALACDamage = nil
 	i.LyricsStatus = LyricsPending
 	i.RetryKind = ""
 	i.Attempt = 0

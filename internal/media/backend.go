@@ -11,6 +11,7 @@ import (
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
+	"amdl/internal/domain"
 	"amdl/internal/limits"
 	"amdl/internal/logging"
 	"amdl/internal/wrapper"
@@ -78,9 +79,10 @@ type mediaBackend interface {
 	// sampleRate reads the sample rate in Hz the staged file declares, for an
 	// item whose manifest named none.
 	sampleRate(staged stagedFile) (int, error)
-	// repairALAC patches malformed ALAC packet terminators in the staged file
-	// in place. patched is called with the count before the file is rewritten.
-	repairALAC(ctx context.Context, staged stagedFile, patched func(int)) error
+	// repairALAC patches malformed ALAC packet terminators and dirty escape
+	// frame tails in the staged file in place. damaged is called with the
+	// summary before the file is rewritten.
+	repairALAC(ctx context.Context, staged stagedFile, damaged func(*domain.ALACDamage)) error
 	mkdirAll(dir string) error
 	// writeFile writes a standalone cover atomically.
 	writeFile(path string, data []byte) error
@@ -458,21 +460,23 @@ func (m realMedia) sampleRate(staged stagedFile) (int, error) {
 }
 
 // repairALAC reads the file back, patches malformed ALAC packet terminators
-// and writes the repaired bytes in place, keeping the whole-file read off the
-// common (already-valid) path.
-func (m realMedia) repairALAC(_ context.Context, staged stagedFile, patched func(int)) error {
+// and dirty escape-frame tails, and writes the repaired bytes in place,
+// keeping the whole-file read off the common (already-valid) path.
+func (m realMedia) repairALAC(_ context.Context, staged stagedFile, damaged func(*domain.ALACDamage)) error {
 	outBytes, err := os.ReadFile(staged.path)
 	if err != nil {
 		return fmt.Errorf("integrity check failed; read for alac repair: %w", err)
 	}
-	repaired, count, err := repairALACTerminators(outBytes)
+	repaired, dmg, err := repairALAC(outBytes)
 	if err != nil {
 		return fmt.Errorf("integrity check failed; alac repair failed: %w", err)
 	}
-	if count == 0 {
+	if !dmg.HasDamage() || dmg.PatchedPackets == 0 {
 		return fmt.Errorf("integrity check failed; alac repair found no malformed packets")
 	}
-	patched(count)
+	if damaged != nil {
+		damaged(dmg)
+	}
 	if err := os.WriteFile(staged.path, repaired, 0o644); err != nil {
 		return fmt.Errorf("integrity check failed; write repaired alac: %w", err)
 	}

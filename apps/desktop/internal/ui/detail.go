@@ -229,9 +229,51 @@ func (a *App) trackRow(c *ui.Context, k *Tokens, it *domain.JobItem, accent ui.C
 			trackNames(c, k, it.Title, false, a.trackSubText(it))
 			stageCell(c, k, it, accent, bar, still)
 			trackDuration(c, k, a.songLength(it.DurationMS))
-			ui.Row(c).Width(trackStateWidth).Height(trackControl).Gap(6).Justify(ui.End).AlignItems(ui.Center).Children(func() { trackState(c, k, it) })
+			state := ui.Row(c).Width(trackStateWidth).Height(trackControl).Gap(6).Justify(ui.End).AlignItems(ui.Center)
+			if it.Status == domain.ItemCompleted && it.ALACDamage.HasDamage() {
+				state.Tooltip(formatALACDamageNote(it.ALACDamage, it.SampleRate))
+			}
+			state.Children(func() { trackState(c, k, it) })
 		})
 	})
+}
+
+func alacStateLabel(dmg *domain.ALACDamage) string {
+	if dmg.HasEscapeDamage() {
+		return locales.TrackStateALACDamaged()
+	}
+	return locales.TrackStateALACPatched()
+}
+
+func formatALACDamageNote(dmg *domain.ALACDamage, sampleRate int) string {
+	n := dmg.AffectedFrames()
+	where := ""
+	if ts := dmg.Timestamps(sampleRate, 4); len(ts) > 0 {
+		where = strings.Join(ts, ", ")
+		if extra := n - len(ts); extra > 0 {
+			where += fmt.Sprintf(" +%d", extra)
+		}
+	} else if len(dmg.FrameIndices) > 0 {
+		limit := min(len(dmg.FrameIndices), 4)
+		parts := make([]string, limit)
+		for i := 0; i < limit; i++ {
+			parts[i] = fmt.Sprintf("#%d", dmg.FrameIndices[i])
+		}
+		where = strings.Join(parts, ", ")
+		if extra := n - limit; extra > 0 {
+			where += fmt.Sprintf(" +%d", extra)
+		}
+	}
+	if dmg.HasEscapeDamage() {
+		if where != "" {
+			return locales.TrackALACDamageNote(n, where)
+		}
+		return locales.TrackALACDamageNotePlain(n)
+	}
+	if where != "" {
+		return locales.TrackALACPatchedNote(n, where)
+	}
+	return locales.TrackALACPatchedNotePlain(n)
 }
 
 // stageCell is a track's stage bar in a column bar wide, which grows while
@@ -307,7 +349,11 @@ func trackState(c *ui.Context, k *Tokens, it *domain.JobItem) {
 	}
 	switch it.Status {
 	case domain.ItemCompleted:
-		show(icCheck, locales.TrackStateSaved(), k.OK)
+		if it.ALACDamage.HasDamage() {
+			show(icWarn, alacStateLabel(it.ALACDamage), k.Warn)
+		} else {
+			show(icCheck, locales.TrackStateSaved(), k.OK)
+		}
 	case domain.ItemSkipped:
 		show(icCheck, locales.TrackStateOnDisk(), k.Skip)
 	case domain.ItemUnavailable:

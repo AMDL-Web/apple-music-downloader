@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 
 	"amdl/apps/desktop/locales"
@@ -11,13 +12,18 @@ import (
 
 // eventItem is the part of an item event's payload an activity line needs.
 type eventItem struct {
-	Index    int    `json:"index"`
-	Title    string `json:"title"`
-	FileSize int64  `json:"file_size"`
-	Error    string `json:"error"`
-	Codec    string `json:"codec"`
-	BitDepth int    `json:"bit_depth"`
-	Rate     int    `json:"sample_rate"`
+	Index                  int    `json:"index"`
+	Title                  string `json:"title"`
+	FileSize               int64  `json:"file_size"`
+	Error                  string `json:"error"`
+	Codec                  string `json:"codec"`
+	BitDepth               int    `json:"bit_depth"`
+	Rate                   int    `json:"sample_rate"`
+	PatchedPackets         int    `json:"patched_packets"`
+	DamagedEscapeFrames    int    `json:"damaged_escape_frames"`
+	InvisibleDamagedFrames int    `json:"invisible_damaged_frames"`
+	FrameIndices           []int  `json:"frame_indices"`
+	SamplesPerFrame        uint32 `json:"samples_per_frame"`
 }
 
 // describe turns an event into an activity line; ok is false for events the
@@ -78,7 +84,28 @@ func describe(j *Job, e domain.Event) (text string, kind ActivityKind, ok bool) 
 	case domain.EventCodecFailed:
 		return locales.ActivityTrackPhaseFailed(track, strings.ToUpper(e.Phase)) + detail(e.Message), ActivityWarn, true
 	case domain.EventALACRepaired:
-		return locales.ActivityTrackALACRepaired(track), ActivityInfo, true
+		dmg := &domain.ALACDamage{
+			PatchedPackets:         it.PatchedPackets,
+			DamagedEscapeFrames:    it.DamagedEscapeFrames,
+			InvisibleDamagedFrames: it.InvisibleDamagedFrames,
+			FrameIndices:           it.FrameIndices,
+			SamplesPerFrame:        it.SamplesPerFrame,
+		}
+		if dmg.HasEscapeDamage() {
+			where := formatALACDamageWhere(dmg, it.Rate)
+			if where != "" {
+				return locales.ActivityTrackALACDamaged(track, dmg.DamagedEscapeFrames, where), ActivityWarn, true
+			}
+			return track + ": " + dmg.Summary(it.Rate), ActivityWarn, true
+		}
+		if dmg.HasDamage() {
+			where := formatALACDamageWhere(dmg, it.Rate)
+			if where != "" {
+				return locales.ActivityTrackALACPatched(track, dmg.PatchedPackets, where), ActivityWarn, true
+			}
+			return locales.ActivityTrackALACRepaired(track) + detail(e.Message), ActivityWarn, true
+		}
+		return locales.ActivityTrackALACRepaired(track) + detail(e.Message), ActivityWarn, true
 	case domain.EventIntegrityOverruled:
 		return locales.ActivityTrackIntegrityOverruled(track), ActivityInfo, true
 	case domain.EventOperationRetry:
@@ -101,6 +128,29 @@ func describe(j *Job, e domain.Event) (text string, kind ActivityKind, ok bool) 
 		return locales.ActivityCancelled(), ActivityWarn, true
 	}
 	return "", 0, false
+}
+
+func formatALACDamageWhere(dmg *domain.ALACDamage, sampleRate int) string {
+	if ts := dmg.Timestamps(sampleRate, 4); len(ts) > 0 {
+		out := strings.Join(ts, ", ")
+		if extra := dmg.AffectedFrames() - len(ts); extra > 0 {
+			out += " +" + strconv.Itoa(extra)
+		}
+		return out
+	}
+	if len(dmg.FrameIndices) > 0 {
+		limit := min(len(dmg.FrameIndices), 4)
+		parts := make([]string, limit)
+		for i := 0; i < limit; i++ {
+			parts[i] = "#" + strconv.Itoa(dmg.FrameIndices[i])
+		}
+		out := strings.Join(parts, ", ")
+		if extra := dmg.AffectedFrames() - limit; extra > 0 {
+			out += " +" + strconv.Itoa(extra)
+		}
+		return out
+	}
+	return ""
 }
 
 func firstNonEmpty(s ...string) string {

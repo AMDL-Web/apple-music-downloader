@@ -126,7 +126,7 @@ func TestParseTemplate(t *testing.T) {
 		{"register empty", edit(func(m map[string]any) { m["rax"] = "" }), true},
 		{"64-bit pointer register", edit(func(m map[string]any) { m["r9"] = "0x7f12345678ab" }), false},
 		{"missing register reads as zero", edit(func(m map[string]any) { delete(m, "rbp") }), false},
-		{"arm64 template", func() []byte {
+		{"arm64 template with unextractable zero tables fails closed", func() []byte {
 			x := make([]string, 31)
 			for i := range x {
 				x[i] = "0x0"
@@ -144,7 +144,7 @@ func TestParseTemplate(t *testing.T) {
 				t.Fatal(err)
 			}
 			return b
-		}(), false},
+		}(), true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

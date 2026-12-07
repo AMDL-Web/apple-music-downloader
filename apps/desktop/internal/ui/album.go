@@ -392,12 +392,30 @@ func (a *App) trackLine(c *ui.Context, k *Tokens, t client.AlbumTrack, albumArti
 			trackNames(c, k, t.Name, t.ContentRating == "explicit", sub)
 			stageCell(c, k, m.item, accent, bar, still)
 			trackDuration(c, k, a.songLength(t.DurationMS))
-			ui.Row(c).Width(trackStateWidth).Height(trackControl).Gap(6).Justify(ui.End).AlignItems(ui.Center).Children(func() {
+			state := ui.Row(c).Width(trackStateWidth).Height(trackControl).Gap(6).Justify(ui.End).AlignItems(ui.Center)
+			if m.mark == store.MarkDone || (m.item != nil && (m.item.Status == domain.ItemCompleted || m.item.Status == domain.ItemSkipped)) {
+				if dmg, sr := trackALACDamage(&s.Search.Album, t.ID, m.item); dmg.HasDamage() {
+					state.Tooltip(formatALACDamageNote(dmg, sr))
+				}
+			}
+			state.Children(func() {
 				switch {
 				case m.item != nil:
-					trackState(c, k, m.item)
+					if m.item.Status == domain.ItemCompleted || m.item.Status == domain.ItemSkipped {
+						if dmg, _ := trackALACDamage(&s.Search.Album, t.ID, m.item); dmg.HasDamage() {
+							stateWord(c, icWarn, alacStateLabel(dmg), k.Warn)
+						} else {
+							trackState(c, k, m.item)
+						}
+					} else {
+						trackState(c, k, m.item)
+					}
 				case m.mark == store.MarkDone:
-					stateWord(c, icCheck, locales.TrackStateOnDisk(), k.OK)
+					if dmg, _ := trackALACDamage(&s.Search.Album, t.ID, nil); dmg.HasDamage() {
+						stateWord(c, icWarn, alacStateLabel(dmg), k.Warn)
+					} else {
+						stateWord(c, icCheck, locales.TrackStateOnDisk(), k.OK)
+					}
 				case queued || m.mark == store.MarkActive && waiting(m.item):
 					stateWord(c, icClock, locales.TrackStateWaiting(), k.Muted)
 				case m.mark == store.MarkActive:

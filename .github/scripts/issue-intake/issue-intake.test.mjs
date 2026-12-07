@@ -797,7 +797,7 @@ test('review-gate: blocks do-not-merge label and enforces human maintainer appro
     'AUTO_PR_REVIEW_REQUIRED',
   );
 
-  // Stale approval on previous commit must be rejected
+  // Stale approval on previous commit must be rejected when commits chain is missing or rewritten
   const staleReview = [
     {
       id: 3,
@@ -810,6 +810,133 @@ test('review-gate: blocks do-not-merge label and enforces human maintainer appro
   ];
   assert.equal(
     evaluateReviewGate({ pr: botReadyPr, reviews: staleReview }).reasonCode,
+    'AUTO_PR_STALE_APPROVAL',
+  );
+
+  // Approval carries over across verified lyjw131[bot] follow-up commits (e.g. review bugfix / sync-main)
+  const trustedBotFollowUpCommits = [
+    {
+      sha: oldSha,
+      author: { login: 'lyjw131[bot]', type: 'Bot' },
+      committer: { login: 'web-flow', type: 'User' },
+      commit: { verification: { verified: true } },
+    },
+    {
+      sha: headSha,
+      author: { login: 'lyjw131[bot]', type: 'Bot' },
+      committer: { login: 'web-flow', type: 'User' },
+      commit: { verification: { verified: true } },
+    },
+  ];
+  assert.equal(
+    evaluateReviewGate({
+      pr: botReadyPr,
+      reviews: staleReview,
+      commits: trustedBotFollowUpCommits,
+      expectedHeadSha: headSha,
+    }).reasonCode,
+    'AUTO_PR_APPROVED',
+  );
+
+  // Unverified spoofed bot commit must NOT carry over approval
+  const spoofedBotCommits = [
+    trustedBotFollowUpCommits[0],
+    {
+      sha: headSha,
+      author: { login: 'lyjw131[bot]', type: 'Bot' },
+      committer: { login: 'attacker', type: 'User' },
+      commit: { verification: { verified: false } },
+    },
+  ];
+  assert.equal(
+    evaluateReviewGate({
+      pr: botReadyPr,
+      reviews: staleReview,
+      commits: spoofedBotCommits,
+      expectedHeadSha: headSha,
+    }).reasonCode,
+    'AUTO_PR_STALE_APPROVAL',
+  );
+
+  // Untrusted third-party follow-up commit must NOT carry over approval
+  const untrustedFollowUpCommits = [
+    trustedBotFollowUpCommits[0],
+    {
+      sha: headSha,
+      author: { login: 'random-user', type: 'User' },
+      committer: { login: 'random-user', type: 'User' },
+      commit: { verification: { verified: true } },
+    },
+  ];
+  assert.equal(
+    evaluateReviewGate({
+      pr: botReadyPr,
+      reviews: staleReview,
+      commits: untrustedFollowUpCommits,
+      approverPermissions: { LYJW131: 'admin', 'random-user': 'read' },
+      expectedHeadSha: headSha,
+    }).reasonCode,
+    'AUTO_PR_STALE_APPROVAL',
+  );
+
+  // Human maintainer follow-up commit carries over approval when write permission and signature are verified
+  const maintainerFollowUpCommits = [
+    trustedBotFollowUpCommits[0],
+    {
+      sha: headSha,
+      author: { login: 'LYJW131', type: 'User' },
+      committer: { login: 'web-flow', type: 'User' },
+      commit: { verification: { verified: true } },
+    },
+  ];
+  assert.equal(
+    evaluateReviewGate({
+      pr: botReadyPr,
+      reviews: staleReview,
+      commits: maintainerFollowUpCommits,
+      approverPermissions: { LYJW131: 'admin' },
+      expectedHeadSha: headSha,
+    }).reasonCode,
+    'AUTO_PR_APPROVED',
+  );
+
+  // Unverified commit attributed to a maintainer must NOT carry over approval (prevents email spoofing)
+  const unverifiedMaintainerCommits = [
+    trustedBotFollowUpCommits[0],
+    {
+      sha: headSha,
+      author: { login: 'LYJW131', type: 'User' },
+      committer: { login: 'LYJW131', type: 'User' },
+      commit: { verification: { verified: false } },
+    },
+  ];
+  assert.equal(
+    evaluateReviewGate({
+      pr: botReadyPr,
+      reviews: staleReview,
+      commits: unverifiedMaintainerCommits,
+      approverPermissions: { LYJW131: 'admin' },
+      expectedHeadSha: headSha,
+    }).reasonCode,
+    'AUTO_PR_STALE_APPROVAL',
+  );
+
+  // Force-push rewriting history (approved SHA missing from PR commits) must NOT carry over
+  const rewrittenCommits = [
+    {
+      sha: headSha,
+      author: { login: 'lyjw131[bot]', type: 'Bot' },
+      committer: { login: 'web-flow', type: 'User' },
+      commit: { verification: { verified: true } },
+    },
+  ];
+  assert.equal(
+    evaluateReviewGate({
+      pr: botReadyPr,
+      reviews: staleReview,
+      commits: rewrittenCommits,
+      expectedHeadSha: headSha,
+    }).reasonCode,
     'AUTO_PR_STALE_APPROVAL',
   );
 
@@ -1037,6 +1164,9 @@ test('workflows: issue-intake and do-not-merge guard upstream job results and bu
 
   const dnmSyncYml = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'do-not-merge-review-sync.yml'), 'utf8');
   assert.match(dnmSyncYml, /timeout-minutes:\s*10/);
+  assert.match(dnmSyncYml, /github\.event\.review\.user\.type == 'User'/);
+  assert.match(dnmSyncYml, /github\.event\.review\.state == 'approved'/);
+  assert.match(dnmSyncYml, /github\.event\.review\.state == 'changes_requested'/);
 
   // Issue intake supports release_tag backfill with dry-run default and isolates triage
   assert.match(intakeYml, /release_tag:/);

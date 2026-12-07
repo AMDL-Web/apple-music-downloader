@@ -15,6 +15,7 @@ import { getRecord, pauseRecord, resumeRecord, resetRecord, deleteRecord, downlo
 import { artPalette, paletteStyle, artWidths, trackLength, count } from '../lib/format.js';
 import { recordTitle, recordSub, recordArt, recordPalette, recordView, trackState, slotQuality, audioView, slotStates, hasExtraSlots, extraCodecs, runSlot, recordHasWork, trackCountText, kindWord, commonQuality, resetNote } from '../lib/records.js';
 import { slotChoices, CHOICE_LABEL } from '../lib/download-ask.js';
+import { alacDamageView } from '../lib/status.js';
 import { buildHash } from '../lib/route.js';
 import { artistIdFromUrl } from '../lib/links.js';
 import { useApp, Artwork, Badge, Button, Empty, ErrorNote, SkeletonRows, StatusText, Chip, Icon } from '../ui/components.js';
@@ -186,6 +187,9 @@ function RecordBody({ kind, record, runs, reload, onClose }) {
     }
   };
   const doneTracks = record.tracks_done || 0;
+  const alacViews = tracks.flatMap((t) => (Array.isArray(t.files) ? t.files : [])).map((f) => alacDamageView(f.alac_damage, f.sample_rate)).filter(Boolean);
+  const hasConfirmedALACDamage = alacViews.some((v) => v.confirmedEscape);
+  const hasALACPatchedOnly = !hasConfirmedALACDamage && alacViews.length > 0;
   const artistId = kind === 'albums' ? record.artist_id || artistIdFromUrl(record.artist_url) : '';
   return html`<div class="drawer-body">
     <header class="drawer-head" style=${paletteStyle(palette)}>
@@ -202,6 +206,11 @@ function RecordBody({ kind, record, runs, reload, onClose }) {
         <div class="drawer-badges">
           <${RegionTag} region=${region} />
           <${Badge} view=${view} />
+          ${hasConfirmedALACDamage
+            ? html`<span class="badge" data-role="warning" title="Apple Music server-side ALAC escape-frame tail damage detected; END tags patched for decodability (not bit-perfect lossless)"><${Icon} name="triangle-alert" size="sm" /><span class="badge-label">ALAC source damaged</span></span>`
+            : hasALACPatchedOnly
+              ? html`<span class="badge" data-role="warning" title="Missing ALAC END terminators were patched for decodability (source escape-frame damage unconfirmed)"><${Icon} name="triangle-alert" size="sm" /><span class="badge-label">ALAC patched</span></span>`
+              : null}
           ${flags.map((f) => html`<span key=${f.key} class="badge record-flag" data-flag=${f.key}><span class="badge-label">${f.label}</span></span>`)}
         </div>
       </div>
@@ -293,6 +302,8 @@ function RecordTrack({ t, n, artist, usual, multi, disabled, onReset }) {
   const slots = s.main && slotQuality(s.main) !== usual ? [s.main] : [];
   const each = multi && t.wanted && t.availability !== 'unavailable' ? slotStates(t) : [];
   const done = s.main && s.main.audio_state === 'done';
+  const damagedSlot = (s.main && alacDamageView(s.main.alac_damage, s.main.sample_rate) ? s.main : null) || s.extra.find((f) => Boolean(alacDamageView(f.alac_damage, f.sample_rate))) || null;
+  const dmg = damagedSlot ? alacDamageView(damagedSlot.alac_damage, damagedSlot.sample_rate) : null;
   return html`<li class="rtrack" data-row tabindex="-1" data-state=${s.main ? s.main.audio_state : 'none'} data-wanted=${t.wanted ? undefined : 'false'}>
     <span class="track-index num">${n}</span>
     <span class="track-main">
@@ -317,6 +328,11 @@ function RecordTrack({ t, n, artist, usual, multi, disabled, onReset }) {
         ? html`<${MenuButton} className="rtrack-btn" size="sm" label=${`Actions for ${t.name}`} title=${disabled ? 'Pause it first' : 'More actions'} heading=${t.name} disabled=${disabled} items=${TRACK_ITEMS} onChoose=${onReset} />`
         : null}
     </span>
-    ${s.note ? html`<p class="track-error">${s.note}</p>` : null}
+    ${s.note || dmg
+      ? html`<div class="rtrack-notes">
+          ${s.note ? html`<p class="track-error">${s.note}</p>` : null}
+          ${dmg ? html`<p class="track-warn"><${Icon} name="triangle-alert" size="sm" /><span>${dmg.detail}</span></p>` : null}
+        </div>`
+      : null}
   </li>`;
 }
