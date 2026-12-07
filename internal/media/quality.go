@@ -8,6 +8,7 @@ import (
 
 	"amdl/internal/applemusic"
 	"amdl/internal/logging"
+	amcore "github.com/SyngUp/amcore-hiro-go"
 )
 
 // QualityRequest asks which qualities the tracks behind URL are offered in.
@@ -130,16 +131,14 @@ func (d *Downloader) queryTrackQualities(ctx context.Context, parsed applemusic.
 
 func (d *Downloader) querySongQualities(ctx context.Context, storefront string, song applemusic.Song) ([]QualityOption, error) {
 	variants, _, err := retryValue(ctx, d.cfg.Download.MaxAttempts, retryBackoff, func(int) ([]variant, error) {
-		// The inventory lists ALAC among the codecs, so it reads the master
-		// playlist an ALAC download would.
-		resolved, err := d.resolveEnhancedMaster(ctx, storefront, song, "alac", false)
+		masterURL, err := d.resolveEnhancedMaster(ctx, storefront, song)
 		if err != nil {
 			return nil, err
 		}
-		variants, err := fetchMasterVariants(ctx, d.http, resolved.url, d.requestGate)
-		if err != nil {
-			// The next attempt asks the wrapper again.
-			d.deviceManifests.forget(deviceManifestKey{storefront: storefront, songID: song.ID})
+		variants, err := fetchMasterVariants(ctx, d.http, masterURL, d.requestGate)
+		if err != nil && d.wrapper != nil {
+			// Evict a potentially stale master URL so the next attempt asks afresh.
+			d.wrapper.InvalidateM3U8(amcore.WithAccount(ctx, storefront), song.ID)
 		}
 		return variants, err
 	}, nil)

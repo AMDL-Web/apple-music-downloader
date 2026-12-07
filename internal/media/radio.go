@@ -130,6 +130,7 @@ func (d *Downloader) processLiveStation(
 	}()
 
 	res, err := amhelper.StreamRadio(ctx, provider.RadioEngine(), parsed.ID, rawFile, amhelper.RadioStreamOptions{
+		Selector:   parsed.Storefront,
 		Storefront: parsed.Storefront,
 		Duration:   captureDur,
 		HTTPClient: d.http,

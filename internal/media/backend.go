@@ -15,6 +15,7 @@ import (
 	"amdl/internal/logging"
 	"amdl/internal/wrapper"
 
+	amcore "github.com/SyngUp/amcore-hiro-go"
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 	"github.com/zhaarey/go-mp4tag"
 )
@@ -253,20 +254,24 @@ func (m realMedia) coverArt(ctx context.Context, urls []string, format, size str
 // or the plain text it returns for the syllable=0 retry, so that retry
 // (fetchLyricsDocument) only follows a wrapper 404 and always goes to the
 // wrapper.
+func (m realMedia) accountCtx(ctx context.Context) context.Context {
+	return amcore.WithAccount(ctx, m.d.storefront)
+}
+
 func (m realMedia) lyrics(ctx context.Context, songID string, opts wrapper.LyricsRequestOptions) (string, error) {
 	if opts.Syllable {
 		if doc, handled, err := m.d.lyricsInProcess(ctx, songID, opts.Language, false); handled {
 			return doc, err
 		}
 	}
-	return m.d.wrapper.Lyrics(ctx, songID, opts)
+	return m.d.wrapper.Lyrics(m.accountCtx(ctx), songID, opts)
 }
 
 func (m realMedia) lyricsPlain(ctx context.Context, songID, language string) (string, error) {
 	if doc, handled, err := m.d.lyricsInProcess(ctx, songID, language, true); handled {
 		return doc, err
 	}
-	return m.d.wrapper.Lyrics(ctx, songID, wrapper.LyricsRequestOptions{Language: language, Syllable: false})
+	return m.d.wrapper.Lyrics(m.accountCtx(ctx), songID, wrapper.LyricsRequestOptions{Language: language, Syllable: false})
 }
 
 func (m realMedia) fetch(ctx context.Context, req fetchRequest, progress transferProgress) (encryptedMedia, error) {
@@ -316,7 +321,7 @@ func (m realMedia) prefetchKeys(ctx context.Context, songID string, keys []strin
 	if len(keys) == 0 {
 		return true, nil
 	}
-	if err := m.d.wrapper.PrefetchKeys(ctx, songID, keys); err != nil {
+	if err := m.d.wrapper.PrefetchKeys(m.accountCtx(ctx), songID, keys); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -326,7 +331,7 @@ func (m realMedia) prepareKeys(ctx context.Context, songID string, keys []string
 	if len(keys) == 0 {
 		return nil
 	}
-	return m.d.wrapper.PrepareKeys(ctx, songID, keys)
+	return m.d.wrapper.PrepareKeys(m.accountCtx(ctx), songID, keys)
 }
 
 func (m realMedia) decrypt(ctx context.Context, req decryptRequest, hooks decryptHooks) error {
@@ -377,7 +382,7 @@ func (m realMedia) enhancedKeySource(ctx context.Context, songID string, keys []
 		if fresh {
 			m.d.wrapper.InvalidateKey(keyURI)
 		}
-		dec, err := m.d.wrapper.Key(ctx, songID, keyURI)
+		dec, err := m.d.wrapper.Key(m.accountCtx(ctx), songID, keyURI)
 		if err != nil {
 			return nil, err
 		}

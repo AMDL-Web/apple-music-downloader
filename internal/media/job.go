@@ -134,9 +134,8 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 		return fmt.Errorf("%s download is not implemented in core phase", parsed.Type)
 	}
 
-	// The wrapper may change between submission and execution, so retain a
-	// defensive check even though Submit already validated this storefront.
-	d.awaitWrapper(ctx)
+	// The signed-in accounts may change between submission and execution, so
+	// retain a defensive check even though Submit already validated this storefront.
 	if err := d.validateStorefront(ctx, parsed.Storefront, "the link's storefront"); err != nil {
 		return err
 	}

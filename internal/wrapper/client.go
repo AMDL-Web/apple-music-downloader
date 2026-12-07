@@ -113,16 +113,28 @@ type Client struct {
 	mgr *amcore.Manager
 }
 
+// OpenOptions configures Open for the in-process native Apple Music engine.
+type OpenOptions struct {
+	KeyCacheDir string
+	MigrateFrom string
+	HTTPClient  *http.Client
+	AMPClient   *ampapi.Client
+}
+
 // Open opens (or initializes) a native Apple Music state directory. If
-// migrateFrom is non-empty and stateDir has no accounts yet while migrateFrom
-// contains accounts from an earlier local Hiro test layout, they are copied
-// into <stateDir>/accounts/ non-destructively.
-func Open(stateDir, keyCacheDir, migrateFrom string) (*Client, error) {
-	if migrateFrom != "" {
-		migrateLegacyHiroAccounts(migrateFrom, stateDir)
+// opts.MigrateFrom is non-empty and stateDir has no accounts yet while
+// opts.MigrateFrom contains accounts from an earlier local Hiro test layout,
+// they are copied into <stateDir>/accounts/ non-destructively. When
+// opts.HTTPClient or opts.AMPClient is non-nil it is shared across all managed
+// accounts.
+func Open(stateDir string, opts OpenOptions) (*Client, error) {
+	if opts.MigrateFrom != "" {
+		migrateLegacyHiroAccounts(opts.MigrateFrom, stateDir)
 	}
 	mgr, err := amcore.Open(stateDir, amcore.ManagerOptions{
-		KeyCacheDir: keyCacheDir,
+		KeyCacheDir: opts.KeyCacheDir,
+		HTTPClient:  opts.HTTPClient,
+		AMPClient:   opts.AMPClient,
 	})
 	if err != nil {
 		return nil, err
@@ -238,10 +250,16 @@ func (c *Client) LogoutAccount(_ context.Context, id string) error {
 // MusicToken mints or returns a cached media-user-token for instance (empty
 // selects the default account).
 func (c *Client) MusicToken(ctx context.Context, instance string) (TokenReply, error) {
+	return c.MusicTokenWithRefresh(ctx, instance, false)
+}
+
+// MusicTokenWithRefresh reads or force-refreshes a media-user-token directly
+// from the in-process native Apple Music engine.
+func (c *Client) MusicTokenWithRefresh(ctx context.Context, instance string, forceRefresh bool) (TokenReply, error) {
 	if c == nil || c.mgr == nil {
 		return TokenReply{}, ErrUnavailable
 	}
-	tok, err := c.mgr.MediaUserToken(ctx, instance, false)
+	tok, err := c.mgr.MediaUserToken(ctx, instance, forceRefresh)
 	if err != nil {
 		if errors.Is(err, amcore.ErrNoAccount) || errors.Is(err, amcore.ErrAccountNotFound) {
 			return TokenReply{}, ErrNoToken
@@ -256,6 +274,10 @@ func (c *Client) MusicToken(ctx context.Context, instance string) (TokenReply, e
 	}, nil
 }
 
+// prefetchKeyPriority places speculative background key prefetches behind
+// interactive / decrypt-ready requests inside amcore's per-account StoreGate.
+const prefetchKeyPriority int64 = 1 << 30
+
 // M3U8 returns the device master HLS playlist URL for adamID.
 func (c *Client) M3U8(ctx context.Context, adamID string) (string, error) {
 	if c == nil || c.mgr == nil {
@@ -268,14 +290,23 @@ func (c *Client) M3U8(ctx context.Context, adamID string) (string, error) {
 	return u, nil
 }
 
-// PrepareKeys fetches any uncached keys for adamID concurrently.
+// InvalidateM3U8 evicts cached master HLS playlist URLs for adamID.
+func (c *Client) InvalidateM3U8(ctx context.Context, adamID string) {
+	if c == nil || c.mgr == nil {
+		return
+	}
+	c.mgr.InvalidateM3U8(ctx, adamID)
+}
+
+// PrepareKeys fetches any uncached keys for adamID concurrently at normal priority.
 func (c *Client) PrepareKeys(ctx context.Context, adamID string, keys []string) error {
 	return c.fetchKeys(ctx, adamID, keys)
 }
 
-// PrefetchKeys speculatively fetches keys for adamID concurrently.
+// PrefetchKeys speculatively fetches keys for adamID at lower StoreGate priority
+// so decrypt-ready PrepareKeys/Key calls always cut ahead of background warming.
 func (c *Client) PrefetchKeys(ctx context.Context, adamID string, keys []string) error {
-	return c.fetchKeys(ctx, adamID, keys)
+	return c.fetchKeys(ampapi.WithPriority(ctx, prefetchKeyPriority), adamID, keys)
 }
 
 func (c *Client) fetchKeys(ctx context.Context, adamID string, keys []string) error {
@@ -310,22 +341,10 @@ func (c *Client) fetchKeys(ctx context.Context, adamID string, keys []string) er
 		mu       sync.Mutex
 		firstErr error
 	)
-	sem := make(chan struct{}, 4)
 	for _, uri := range uniq {
 		wg.Add(1)
 		go func(keyURI string) {
 			defer wg.Done()
-			select {
-			case sem <- struct{}{}:
-				defer func() { <-sem }()
-			case <-ctx.Done():
-				mu.Lock()
-				if firstErr == nil {
-					firstErr = ctx.Err()
-				}
-				mu.Unlock()
-				return
-			}
 			if _, err := c.mgr.Key(ctx, adamID, keyURI); err != nil {
 				mu.Lock()
 				if firstErr == nil {

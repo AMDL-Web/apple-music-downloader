@@ -1,22 +1,18 @@
 // Package accounts keeps the accounts table (internal/db) in step with the
-// Apple Music accounts the wrapper holds, and hands the result to the token
-// provider (internal/usertoken).
+// Apple Music accounts held by the in-process native engine, and hands the
+// result to the token provider (internal/usertoken).
 //
-// Discovery reads the wrapper's /status at start, every discoveryInterval,
-// a short while after a failed read, and when Nudge asks (a login, a logout,
-// a deleted account). A wrapper-manager lists its accounts in /status
-// instances, by instance id; a wrapper that does not (a bare wrapper-lite, an
-// older wrapper-manager) holds one implicit account (domain.ImplicitAccountID)
-// while it reports a region. An
-// account the wrapper stops reporting stays as missing, with its switches.
+// Discovery reads the native engine's accounts once at startup, retries after
+// failureRetry only when a discovery fails, and re-runs immediately whenever
+// Nudge asks (login, 2FA completion, logout, account deletion, or manual token
+// updates). An account the engine stops reporting stays as missing, with its
+// switches preserved.
 //
 // The first discovery that finds an account in an empty table hands it the
 // library-sync anchor and the Apple library cache of a database from before
-// accounts (db.AccountDiscovery.Adopt): the account whose current token is the
-// one amdl stored before (usertoken.Provider.MatchStored), else the first the
-// wrapper lists. It becomes the default with library sync as
-// library_sync.enabled had it and the Apple library on, so an upgrade keeps
-// syncing; every later account starts with both switches off.
+// accounts (db.AccountDiscovery.Adopt). It becomes the default with library
+// sync as library_sync.enabled had it and the Apple library on, so an upgrade
+// keeps syncing; every later account starts with both switches off.
 package accounts
 
 import (
@@ -37,11 +33,9 @@ import (
 
 // Discovery timing.
 const (
-	discoveryInterval = 10 * time.Minute
-	failureRetry      = 30 * time.Second
-	// discoveryTimeout bounds one discovery, the token reads of an adoption
-	// included.
-	discoveryTimeout = 2 * time.Minute
+	failureRetry = 30 * time.Second
+	// discoveryTimeout bounds one discovery.
+	discoveryTimeout = 30 * time.Second
 )
 
 // Wrapper is the slice of the wrapper client discovery and deletion use.
@@ -118,24 +112,30 @@ func (s *Service) Load(ctx context.Context) error {
 	return nil
 }
 
-// Run discovers until ctx ends, as the package comment says.
+// Run syncs accounts once on startup and then re-runs on Nudge (or after
+// failureRetry if a discovery failed) until ctx ends.
 func (s *Service) Run(ctx context.Context) {
 	if err := s.Load(ctx); err != nil && ctx.Err() == nil {
 		s.logger.Warn("read the stored accounts", "error", err)
 	}
 	for {
-		wait := discoveryInterval
-		if err := s.Discover(ctx); err != nil {
-			wait = failureRetry
+		err := s.Discover(ctx)
+		if err != nil {
+			timer := time.NewTimer(failureRetry)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			case <-s.nudge:
+				timer.Stop()
+			}
+			continue
 		}
-		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
-			timer.Stop()
 			return
-		case <-timer.C:
 		case <-s.nudge:
-			timer.Stop()
 		}
 	}
 }
@@ -189,13 +189,6 @@ func (s *Service) discoverLocked(ctx context.Context) error {
 	before, err := s.store.ListAccounts(ctx)
 	if err != nil {
 		return err
-	}
-	if len(before) == 0 && len(d.Seen) > 1 {
-		ids := make([]string, 0, len(d.Seen))
-		for _, seen := range d.Seen {
-			ids = append(ids, seen.ID)
-		}
-		d.Adopt = s.tokens.MatchStored(ctx, ids)
 	}
 	res, err := s.store.SyncAccounts(ctx, d)
 	if err != nil {

@@ -9,24 +9,32 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"amdl/internal/wrapper"
 )
 
-// instanceWrapper answers GET /token per instance: tokens[id], or a 503 when
-// it has none. It records the instances asked for.
-type instanceWrapper struct {
-	mu     sync.Mutex
-	tokens map[string]string
-	asked  []string
+type nativeCall struct {
+	instance     string
+	forceRefresh bool
 }
 
-func (w *instanceWrapper) fetch(_ context.Context, instance string) (wrapper.TokenReply, error) {
+// instanceNative answers native token reads per instance: tokens[id], or
+// ErrNoToken when absent.
+type instanceNative struct {
+	mu     sync.Mutex
+	tokens map[string]string
+	calls  []nativeCall
+	err    error
+}
+
+func (w *instanceNative) fetch(_ context.Context, instance string, forceRefresh bool) (wrapper.TokenReply, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.asked = append(w.asked, instance)
+	w.calls = append(w.calls, nativeCall{instance: instance, forceRefresh: forceRefresh})
+	if w.err != nil {
+		return wrapper.TokenReply{}, w.err
+	}
 	tok, ok := w.tokens[instance]
 	if !ok {
 		return wrapper.TokenReply{}, wrapper.ErrNoToken
@@ -34,11 +42,11 @@ func (w *instanceWrapper) fetch(_ context.Context, instance string) (wrapper.Tok
 	return wrapper.TokenReply{MusicToken: tok, NextRefreshAt: time.Now().Add(time.Hour).Unix()}, nil
 }
 
-func (w *instanceWrapper) askedFor(id string) bool {
+func (w *instanceNative) askedFor(id string) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	for _, a := range w.asked {
-		if a == id {
+	for _, c := range w.calls {
+		if c.instance == id {
 			return true
 		}
 	}
@@ -50,35 +58,29 @@ var (
 	jpTok = strings.Repeat("J", 200)
 )
 
-func accountsProvider(t *testing.T, w *instanceWrapper, dir string) *Provider {
-	t.Helper()
+func accountsProvider(w *instanceNative) *Provider {
 	p := New()
-	p.UseEndpoint(Endpoint{Fetch: w.fetch, Dir: dir, Address: testAddress, Logger: slog.New(slog.DiscardHandler)})
+	p.UseNative(NativeSource{Fetch: w.fetch, Logger: slog.New(slog.DiscardHandler)})
 	return p
 }
 
-// Each active account has its own GET /token loop, asked by instance id, and
-// TokenFor picks the account of the storefront, else the default.
+// Each active account reads directly from the native engine by instance id,
+// and TokenFor picks the account of the storefront, else the default.
 func TestTokenPerAccountAndByStorefront(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, testTokenPerAccountAndByStorefront)
-}
-
-func testTokenPerAccountAndByStorefront(t *testing.T) {
-	w := &instanceWrapper{tokens: map[string]string{"us-id": usTok, "jp-id": jpTok}}
-	p := accountsProvider(t, w, t.TempDir())
+	w := &instanceNative{tokens: map[string]string{"us-id": usTok, "jp-id": jpTok}}
+	p := accountsProvider(w)
 	p.SetAccounts([]Account{
 		{ID: "jp-id", Region: "JP", Position: 1, Active: true},
 		{ID: "us-id", Region: "us", Position: 0, Active: true},
 		{ID: "gone", Region: "kr", Position: 2, Active: false},
 	})
-	runLoop(t, p)
 	cfg := cfg0()
 	if p.Account(cfg, "us-id").Value != usTok || p.Account(cfg, "jp-id").Value != jpTok {
 		t.Fatal("the accounts' tokens were not fetched")
 	}
 	if w.askedFor("") || w.askedFor("gone") {
-		t.Fatalf("asked for %v; want only the active instances", w.asked)
+		t.Fatalf("asked for %v; want only the active instances", w.calls)
 	}
 	if got := p.TokenFor(cfg, "jp"); got.Value != jpTok || got.Account != "jp-id" {
 		t.Fatalf("TokenFor(jp) = %s from %q", got.Source, got.Account)
@@ -92,23 +94,18 @@ func testTokenPerAccountAndByStorefront(t *testing.T) {
 	if !p.Serves("JP") || p.Serves("kr") || p.DefaultRegion() != "us" {
 		t.Fatalf("Serves(JP)=%v Serves(kr)=%v DefaultRegion=%q", p.Serves("JP"), p.Serves("kr"), p.DefaultRegion())
 	}
-	// An account the wrapper no longer serves has no token.
+	// An inactive account stops serving and is never queried.
 	if got := p.Account(cfg, "gone"); got.Value != "" {
-		t.Fatalf("a non-default account fell back to %s", got.Source)
+		t.Fatalf("an inactive account returned %s", got.Source)
 	}
 }
 
 // Two accounts of one region: the lower position's token is used.
 func TestSameRegionLowerPositionWins(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, testSameRegionLowerPositionWins)
-}
-
-func testSameRegionLowerPositionWins(t *testing.T) {
-	w := &instanceWrapper{tokens: map[string]string{"a": usTok, "b": jpTok}}
-	p := accountsProvider(t, w, t.TempDir())
+	w := &instanceNative{tokens: map[string]string{"a": usTok, "b": jpTok}}
+	p := accountsProvider(w)
 	p.SetAccounts([]Account{{ID: "b", Region: "us", Position: 1, Active: true}, {ID: "a", Region: "us", Position: 0, Active: true}})
-	runLoop(t, p)
 	cfg := cfg0()
 	if got := p.TokenFor(cfg, "us"); got.Account != "a" || got.Value != usTok {
 		t.Fatalf("TokenFor(us) = %q, want a", got.Account)
@@ -119,17 +116,12 @@ func testSameRegionLowerPositionWins(t *testing.T) {
 	}
 }
 
-// Before any account is known the implicit account is asked for with a bare
-// GET /token; once instances are known its loop stops.
+// Before any account is known the implicit account queries instance "";
+// once instances are known SetAccounts switches to them immediately.
 func TestImplicitAccountUntilAccountsAreKnown(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, testImplicitAccountUntilAccountsAreKnown)
-}
-
-func testImplicitAccountUntilAccountsAreKnown(t *testing.T) {
-	w := &instanceWrapper{tokens: map[string]string{"": usTok, "jp-id": jpTok}}
-	p := accountsProvider(t, w, t.TempDir())
-	runLoop(t, p)
+	w := &instanceNative{tokens: map[string]string{"": usTok, "jp-id": jpTok}}
+	p := accountsProvider(w)
 	cfg := cfg0()
 	if p.Token(cfg).Value != usTok {
 		t.Fatal("no implicit token")
@@ -138,7 +130,6 @@ func testImplicitAccountUntilAccountsAreKnown(t *testing.T) {
 		t.Fatalf("default = %q", p.DefaultAccount())
 	}
 	p.SetAccounts([]Account{{ID: "jp-id", Region: "jp", Active: true}})
-	synctest.Wait()
 	if p.Token(cfg).Value != jpTok {
 		t.Fatal("no jp token after SetAccounts")
 	}
@@ -147,78 +138,43 @@ func testImplicitAccountUntilAccountsAreKnown(t *testing.T) {
 	}
 }
 
-// Forget drops a deleted account's stored copy.
-func TestForgetDropsTheStoredCopy(t *testing.T) {
+// Forget drops a deleted account's in-memory token, manual token, and any
+// legacy wrapper-era disk copy.
+func TestForgetDropsAccountStateAndLegacyCopy(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, testForgetDropsTheStoredCopy)
-}
-
-func testForgetDropsTheStoredCopy(t *testing.T) {
 	dir := t.TempDir()
-	w := &instanceWrapper{tokens: map[string]string{"jp-id": jpTok}}
-	p := accountsProvider(t, w, dir)
-	p.SetAccounts([]Account{{ID: "jp-id", Region: "jp", Active: true}})
-	runLoop(t, p)
-	path := filepath.Join(dir, "account-jp-id.json")
-	if _, err := os.Stat(path); err != nil {
-		t.Fatalf("no stored copy: %v", err)
+	w := &instanceNative{tokens: map[string]string{"jp-id": jpTok}}
+	p := accountsProvider(w)
+	if err := p.LoadManual(dir); err != nil {
+		t.Fatal(err)
 	}
+	p.SetAccounts([]Account{{ID: "jp-id", Region: "jp", Active: true}})
+	if p.Account(cfg0(), "jp-id").Value != jpTok {
+		t.Fatal("jp-id token was not fetched")
+	}
+	// Native mode writes no duplicate account-*.json copy to disk.
+	legacyPath := filepath.Join(dir, "account-jp-id.json")
+	if _, err := os.Stat(legacyPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("native mode unexpectedly wrote duplicate disk copy: %v", err)
+	}
+	// Plant a legacy pre-fusion file and verify Forget cleans it up too.
+	if err := os.WriteFile(legacyPath, []byte(`{"music_token":"legacy"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.SetManual("jp-id", usTok, ManualFallback); err != nil {
+		t.Fatal(err)
+	}
+	delete(w.tokens, "jp-id")
 	if err := p.Forget("jp-id"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("stored copy still there: %v", err)
+	if _, err := os.Stat(legacyPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("legacy copy still there: %v", err)
+	}
+	if _, ok := p.ManualFor("jp-id"); ok {
+		t.Fatal("manual token survived Forget")
 	}
 	if got := p.Account(cfg0(), "jp-id"); got.Value != "" {
 		t.Fatal("a forgotten account still has a token")
-	}
-}
-
-// MatchStored finds the account whose token the pre-accounts copy holds.
-func TestMatchStored(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	if err := (tokenStore{dir: dir}).save(storedToken{Address: testAddress, MusicToken: jpTok}); err != nil {
-		t.Fatal(err)
-	}
-	w := &instanceWrapper{tokens: map[string]string{"us-id": usTok, "jp-id": jpTok}}
-	p := accountsProvider(t, w, dir)
-	if got := p.MatchStored(context.Background(), []string{"us-id", "jp-id"}); got != "jp-id" {
-		t.Fatalf("MatchStored = %q, want jp-id", got)
-	}
-	if got := p.MatchStored(context.Background(), []string{"us-id"}); got != "" {
-		t.Fatalf("MatchStored without the owner = %q", got)
-	}
-}
-
-// SetAccounts called during or after RunEndpoint shutdown must not spawn a new
-// fetch loop after RunEndpoint returns.
-func TestSetAccountsAfterRunEndpointStopSpawnsNoLoop(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	w := &instanceWrapper{tokens: map[string]string{"us-id": usTok, "jp-id": jpTok}}
-	p := accountsProvider(t, w, dir)
-	p.SetAccounts([]Account{{ID: "us-id", Region: "us", Position: 0, Active: true}})
-
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		p.RunEndpoint(ctx)
-		close(done)
-	}()
-	cancel()
-	<-done
-
-	p.SetAccounts([]Account{
-		{ID: "us-id", Region: "us", Position: 0, Active: true},
-		{ID: "jp-id", Region: "jp", Position: 1, Active: true},
-	})
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.run != nil {
-		t.Fatal("p.run was not cleared on shutdown")
-	}
-	if len(p.stops) != 0 {
-		t.Fatalf("stops = %d after shutdown, want 0", len(p.stops))
 	}
 }

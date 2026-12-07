@@ -14,6 +14,7 @@ import (
 	"amdl/internal/jobs"
 	"amdl/internal/limits"
 	"amdl/internal/logging"
+	amcore "github.com/SyngUp/amcore-hiro-go"
 )
 
 // selectedDownloadMedia is one enhanced codec's chosen stream and, after the
@@ -42,13 +43,6 @@ func (d *Downloader) selectEnhancedMedia(ctx context.Context, job domain.Job, it
 	return selectedDownloadMedia{info: info, songID: song.ID, estimatedBytes: estimatedMediaBytes(song.DurationInMillis, info.Bandwidth)}, nil
 }
 
-// resolvedMaster is the result of resolving a song's native device HLS master
-// playlist.
-type resolvedMaster struct {
-	url    string
-	cached bool
-}
-
 // selectEnhancedStream is the download boundary between media discovery and
 // transfer. Quality inventory shares its source resolver and variant selector,
 // but stops at the master playlist instead of validating a concrete media
@@ -63,8 +57,8 @@ func (d *Downloader) selectEnhancedStream(ctx context.Context, storefront string
 			return info, nil
 		}
 		if d.wrapper != nil {
-			if resolved, err := d.resolveEnhancedMaster(ctx, storefront, song, codec, false); err == nil {
-				info, err := extractMedia(ctx, d.http, resolved.url, codec, d.cfg.Download.ALACMaxSampleRate, d.cfg.Download.ALACMaxBitDepth, d.requestGate)
+			if masterURL, err := d.resolveEnhancedMaster(ctx, storefront, song); err == nil {
+				info, err := extractMedia(ctx, d.http, masterURL, codec, d.cfg.Download.ALACMaxSampleRate, d.cfg.Download.ALACMaxBitDepth, d.requestGate)
 				if err != nil {
 					return selectedMediaInfo{}, fmt.Errorf("select %s media: %w", codec, err)
 				}
@@ -80,23 +74,26 @@ func (d *Downloader) selectEnhancedStream(ctx context.Context, storefront string
 			return selectedMediaInfo{}, fmt.Errorf("song %s: %w", song.ID, applemusic.ErrNoEnhancedHLS)
 		}
 	}
-	resolved, err := d.resolveEnhancedMaster(ctx, storefront, song, codec, false)
+	masterURL, err := d.resolveEnhancedMaster(ctx, storefront, song)
 	if err != nil {
 		return selectedMediaInfo{}, err
 	}
-	extract := func(r resolvedMaster) (selectedMediaInfo, error) {
-		return extractMedia(ctx, d.http, r.url, codec, d.cfg.Download.ALACMaxSampleRate, d.cfg.Download.ALACMaxBitDepth, d.requestGate)
+	extract := func(u string) (selectedMediaInfo, error) {
+		return extractMedia(ctx, d.http, u, codec, d.cfg.Download.ALACMaxSampleRate, d.cfg.Download.ALACMaxBitDepth, d.requestGate)
 	}
-	info, err := extract(resolved)
+	info, err := extract(masterURL)
 	var notFound codecNotFoundError
 	if err != nil && ctx.Err() == nil && !errors.As(err, &notFound) {
-		// A remembered device manifest URL may have gone stale; ask the native
-		// engine once for a fresh /m3u8 before giving up.
-		key := deviceManifestKey{storefront: storefront, songID: song.ID}
-		d.deviceManifests.forget(key)
-		if resolved.cached {
-			if fresh, resolveErr := d.resolveEnhancedMaster(ctx, storefront, song, codec, true); resolveErr == nil && fresh.url != resolved.url {
-				info, err = extract(fresh)
+		// A cached master playlist URL in amcore.Manager may have gone stale;
+		// evict it and ask once for a fresh URL before giving up.
+		acctCtx := amcore.WithAccount(ctx, storefront)
+		if d.wrapper != nil {
+			d.wrapper.InvalidateM3U8(acctCtx, song.ID)
+		}
+		if freshURL, resolveErr := d.resolveEnhancedMaster(ctx, storefront, song); resolveErr == nil && freshURL != masterURL {
+			info, err = extract(freshURL)
+			if err != nil && ctx.Err() == nil && !errors.As(err, &notFound) && d.wrapper != nil {
+				d.wrapper.InvalidateM3U8(acctCtx, song.ID)
 			}
 		}
 	}
@@ -106,35 +103,21 @@ func (d *Downloader) selectEnhancedStream(ctx context.Context, storefront string
 	return info, nil
 }
 
-// resolveEnhancedHLS resolves the song's native device master playlist URL
-// shared by downloads and quality inventory, cached per (storefront, song).
-func (d *Downloader) resolveEnhancedHLS(ctx context.Context, storefront string, song applemusic.Song, codec string) (master string, cached bool, err error) {
-	r, err := d.resolveEnhancedMaster(ctx, storefront, song, codec, false)
-	if err != nil {
-		return "", false, err
-	}
-	return r.url, r.cached, nil
-}
-
-func (d *Downloader) resolveEnhancedMaster(ctx context.Context, storefront string, song applemusic.Song, _ string, skipCache bool) (resolvedMaster, error) {
-	key := deviceManifestKey{storefront: storefront, songID: song.ID}
-	if !skipCache {
-		if url, ok := d.deviceManifests.get(key); ok {
-			return resolvedMaster{url: url, cached: true}, nil
-		}
-	}
+// resolveEnhancedMaster resolves the song's native device master playlist URL
+// through amcore.Manager (which provides per-account TTL/LRU caching and
+// singleflight deduplication).
+func (d *Downloader) resolveEnhancedMaster(ctx context.Context, storefront string, song applemusic.Song) (string, error) {
 	if d.wrapper == nil {
-		return resolvedMaster{}, fmt.Errorf("song %s: %w", song.ID, applemusic.ErrNoEnhancedHLS)
+		return "", fmt.Errorf("song %s: %w", song.ID, applemusic.ErrNoEnhancedHLS)
 	}
-	m3u8, err := d.wrapper.M3U8(ctx, song.ID)
+	m3u8, err := d.wrapper.M3U8(amcore.WithAccount(ctx, storefront), song.ID)
 	if err != nil {
-		return resolvedMaster{}, fmt.Errorf("request device m3u8: %w", err)
+		return "", fmt.Errorf("request device m3u8: %w", err)
 	}
 	if m3u8 == "" {
-		return resolvedMaster{}, fmt.Errorf("song %s: %w", song.ID, applemusic.ErrNoEnhancedHLS)
+		return "", fmt.Errorf("song %s: %w", song.ID, applemusic.ErrNoEnhancedHLS)
 	}
-	d.deviceManifests.put(key, m3u8)
-	return resolvedMaster{url: m3u8}, nil
+	return m3u8, nil
 }
 
 // acquirePermit takes a permit from sem, calling onWait only when no permit
@@ -196,16 +179,14 @@ func (d *Downloader) downloadSelectedEnhancedMedia(ctx context.Context, selected
 	return selected, nil
 }
 
-// keyPrefetch is one codec attempt's background fetch of its stream's keys.
-// wrapper-lite answers /key one at a time, about two seconds each, so fetching
-// them only after the download would line an album's tracks up behind one
-// another at the decrypt stage; fetched during it, the wait overlaps the
-// transfers. It belongs to the codec attempt, not to one transfer: a failed
-// transfer leaves the fetch running for the retry, which needs the same keys
-// and would otherwise queue again at the back. It starts only once the track
-// holds an in-flight permit, so at most that many tracks prefetch at a time.
-// A failure is logged and left to the decrypt phase, which asks again. It is
-// used from the track's own goroutine only.
+// keyPrefetch is one codec attempt's background fetch of its stream's keys so
+// FairPlay keys are warm before the transfer finishes and overlapped live
+// decryption can start immediately. It belongs to the codec attempt, not to
+// one transfer: a failed transfer leaves the fetch running for the retry. It
+// starts only once the track holds an in-flight permit and runs at lower
+// StoreGate priority behind decrypt-ready PrepareKeys/Key calls. A failure is
+// logged and left to the decrypt phase, which asks again. Used from the
+// track's own goroutine only.
 type keyPrefetch struct {
 	keys []string
 	stop context.CancelFunc

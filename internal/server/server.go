@@ -37,6 +37,8 @@ import (
 	"amdl/internal/sysproc"
 	"amdl/internal/usertoken"
 	"amdl/internal/wrapper"
+
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 )
 
 // Options are what Run needs from its caller.
@@ -200,23 +202,36 @@ func Run(ctx context.Context, opts Options) (err error) {
 		accountsDir = filepath.Join(filepath.Dir(cfg.Database.Path), "accounts")
 	}
 	keysDir := filepath.Join(filepath.Dir(cfg.Database.Path), "keys")
-	wrapperClient, err := wrapper.Open(accountsDir, keysDir, strings.TrimSpace(opts.LegacyAccountsDir))
+	proxyFn := func() string { return cfgStore.Get().Catalog.Proxy }
+	catalog := applemusic.NewCatalogClient(
+		cfg.Catalog,
+		logSystem.Logger.With("component", "catalog"),
+		applemusic.WithProxy(proxyFn),
+	)
+	nativeHTTP := applemusic.NewProxyHTTPClient(max(cfg.Catalog.MaxParallelRequests, 16), proxyFn)
+	sharedAMP := ampapi.NewClient(ampapi.Config{
+		HTTPClient:             nativeHTTP,
+		Logger:                 logSystem.Logger.With("component", "ampapi"),
+		Language:               cfg.Catalog.Language,
+		MaxParallelRequests:    cfg.Catalog.MaxParallelRequests,
+		RequestsPerSecond:      config.CatalogRequestsPerSecond,
+		RequestBurst:           config.CatalogRequestBurst,
+		DeveloperTokenProvider: catalog.WebToken,
+	})
+	wrapperClient, err := wrapper.Open(accountsDir, wrapper.OpenOptions{
+		KeyCacheDir: keysDir,
+		MigrateFrom: strings.TrimSpace(opts.LegacyAccountsDir),
+		HTTPClient:  nativeHTTP,
+		AMPClient:   sharedAMP,
+	})
 	if err != nil {
 		return fmt.Errorf("open native Apple Music engine: %w", err)
 	}
 	defer closeLogged(logger, "close native Apple Music engine", wrapperClient.Close)
-	tokens.UseEndpoint(usertoken.Endpoint{
-		Fetch:   wrapperClient.MusicToken,
-		Dir:     usertoken.StoreDir(cfg.Database.Path),
-		Address: "native",
-		Logger:  logSystem.Logger.With("component", "usertoken"),
+	tokens.UseNative(usertoken.NativeSource{
+		Fetch:  wrapperClient.MusicTokenWithRefresh,
+		Logger: logSystem.Logger.With("component", "usertoken"),
 	})
-
-	catalog := applemusic.NewCatalogClient(
-		cfg.Catalog,
-		logSystem.Logger.With("component", "catalog"),
-		applemusic.WithProxy(func() string { return cfgStore.Get().Catalog.Proxy }),
-	)
 	downloader := media.NewDownloader(cfgStore, tokens, catalog, wrapperClient, logSystem.Logger.With("component", "media"))
 	qualityService := media.NewQualityService(downloader)
 	manager := jobs.NewManager(store, hub, downloader, cfg.Download.MaxRunningJobs, logSystem.Logger.With("component", "jobs"))
@@ -318,7 +333,6 @@ func Run(ctx context.Context, opts Options) (err error) {
 	background.Go(func() { catalog.RunTokenRefresher(backgroundCtx) })
 	background.Go(func() { libraryWatcher.Run(backgroundCtx) })
 	background.Go(func() { appleLibrary.Run(backgroundCtx) })
-	background.Go(func() { tokens.RunEndpoint(backgroundCtx) })
 	background.Go(func() { accountService.Run(backgroundCtx) })
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpServer.Serve(listener) }()

@@ -8,14 +8,12 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"time"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/domain"
 	"amdl/internal/jobs"
 	"amdl/internal/limits"
-	"amdl/internal/logging"
 	"amdl/internal/usertoken"
 	"amdl/internal/wrapper"
 )
@@ -60,11 +58,8 @@ type Downloader struct {
 	// disableStreamOverlap forces serial download-then-decrypt (used by parity
 	// tests; production defaults to overlapped live decryption).
 	disableStreamOverlap bool
-	// deviceManifests is shared like the limiters above: a manifest one job
-	// asked the wrapper for serves every other job.
-	deviceManifests *deviceManifestCache
 	// lyricsTokens remembers recently validated media-user-tokens across jobs
-	// so genuine lyrics 404s avoid falling back to the wrapper twice.
+	// so genuine lyrics 404s avoid falling back to the native engine twice.
 	lyricsTokens *lyricsTokenState
 	// simulatedOutputs is shared like the limiters above: what one simulated
 	// job committed counts as on disk for every later job.
@@ -97,11 +92,12 @@ type Catalog interface {
 	PlaylistMotionArtworkViaWebToken(context.Context, string, string) (applemusic.MotionArtwork, error)
 }
 
-// Wrapper is the decryptor a Downloader asks for manifests, lyrics, keys and
-// decryption; *wrapper.Client is the production one.
+// Wrapper is the native Apple Music engine interface a Downloader asks for
+// manifests, lyrics, keys and decryption; *wrapper.Client is the production one.
 type Wrapper interface {
 	Status(context.Context) (wrapper.Status, error)
 	M3U8(context.Context, string) (string, error)
+	InvalidateM3U8(context.Context, string)
 	Lyrics(context.Context, string, wrapper.LyricsRequestOptions) (string, error)
 	Key(context.Context, string, string) (wrapper.SampleDecrypter, error)
 	InvalidateKey(string)
@@ -138,7 +134,6 @@ func NewDownloaderFrom(store *config.Store, tokens *usertoken.Provider, catalog 
 		inFlightLimit:    limits.NewSemaphore(cfg.Download.MaxParallelDownloads + config.MaxParallelDecrypts),
 		commitLimit:      limits.NewSemaphore(maxParallelCrossFSCommits),
 		segmentPool:      newSegmentPool(cfg.Download.MaxParallelDownloads),
-		deviceManifests:  newDeviceManifestCache(),
 		lyricsTokens:     newLyricsTokenState(),
 		simulatedOutputs: newOutputSet(),
 		background:       &sync.WaitGroup{},
@@ -309,49 +304,8 @@ func (d *Downloader) requestStorefront(ctx context.Context, typ applemusic.URLTy
 	return account, "the account storefront", true
 }
 
-// How long a run waits for a wrapper that does not answer or is not ready
-// yet, as when the backend starts it with runs to recover, and how often it
-// asks. Tests run the wait on synctest's virtual clock.
-const (
-	wrapperStartWait = 2 * time.Minute
-	wrapperStartPoll = 2 * time.Second
-)
-
-// awaitWrapper holds a run until the wrapper answers ready, for at most
-// wrapperStartWait or until ctx ends (a pause, a cancel, shutdown); the
-// run's validateStorefront then says what still stands in the way. A ready
-// wrapper whose account is logged out, or serves another storefront, is not
-// waited for: nothing would change by itself.
-func (d *Downloader) awaitWrapper(ctx context.Context) {
-	if d.cfg.Simulate.Enabled {
-		return
-	}
-	deadline := time.Now().Add(wrapperStartWait)
-	logged := false
-	for {
-		status, err := d.wrapper.Status(ctx)
-		if err == nil && status.Ready {
-			return
-		}
-		if ctx.Err() != nil || !time.Now().Before(deadline) {
-			return
-		}
-		if !logged {
-			logged = true
-			logging.FromContext(ctx, d.logger).Info("waiting for the wrapper before the run starts", "error", err)
-		}
-		timer := time.NewTimer(wrapperStartPoll)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-timer.C:
-		}
-	}
-}
-
-// validateStorefront checks that the wrapper's account serves storefront,
-// which a run reads in; which names it in the error. A mismatch is
+// validateStorefront checks that the native engine has an account serving
+// storefront, which a run reads in; which names it in the error. A mismatch is
 // decryptor_unavailable naming both.
 // signedOut is the Apple ID (else the id) of an account of storefront that
 // the wrapper lists but no longer serves, its Apple session gone; such an

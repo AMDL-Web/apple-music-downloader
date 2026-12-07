@@ -2,150 +2,67 @@ package media
 
 import (
 	"context"
-	"strconv"
+	"sync/atomic"
 	"testing"
-	"time"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
 )
 
-func TestDeviceManifestCacheExpiresAfterTTL(t *testing.T) {
-	t.Parallel()
-	now := time.Unix(1_700_000_000, 0)
-	cache := newDeviceManifestCache()
-	cache.now = func() time.Time { return now }
-	key := deviceManifestKey{storefront: "cn", songID: "1"}
-
-	cache.put(key, "https://cdn.invalid/a.m3u8")
-	now = now.Add(deviceManifestTTL - time.Second)
-	if url, ok := cache.get(key); !ok || url != "https://cdn.invalid/a.m3u8" {
-		t.Fatalf("get just before the TTL = %q, %v; want the stored URL", url, ok)
-	}
-	now = now.Add(time.Second)
-	if url, ok := cache.get(key); ok {
-		t.Fatalf("get at the TTL = %q, true; want a miss", url)
-	}
-}
-
-func TestDeviceManifestCacheKeysByStorefrontAndSong(t *testing.T) {
-	t.Parallel()
-	cache := newDeviceManifestCache()
-	cache.put(deviceManifestKey{storefront: "cn", songID: "1"}, "cn-1")
-	cache.put(deviceManifestKey{storefront: "us", songID: "1"}, "us-1")
-	if url, _ := cache.get(deviceManifestKey{storefront: "us", songID: "1"}); url != "us-1" {
-		t.Fatalf("us/1 = %q, want us-1", url)
-	}
-	if _, ok := cache.get(deviceManifestKey{storefront: "cn", songID: "2"}); ok {
-		t.Fatal("cn/2 hit, want a miss")
-	}
-	cache.forget(deviceManifestKey{storefront: "cn", songID: "1"})
-	if _, ok := cache.get(deviceManifestKey{storefront: "cn", songID: "1"}); ok {
-		t.Fatal("cn/1 hit after forget")
-	}
-	if _, ok := cache.get(deviceManifestKey{storefront: "us", songID: "1"}); !ok {
-		t.Fatal("forgetting cn/1 dropped us/1")
-	}
-}
-
-func TestDeviceManifestCacheIsBounded(t *testing.T) {
-	t.Parallel()
-	now := time.Unix(1_700_000_000, 0)
-	cache := newDeviceManifestCache()
-	cache.now = func() time.Time { return now }
-	for i := range deviceManifestCacheCap {
-		now = now.Add(time.Second)
-		cache.put(deviceManifestKey{storefront: "cn", songID: strconv.Itoa(i)}, "url")
-	}
-	now = now.Add(time.Second)
-	cache.put(deviceManifestKey{storefront: "cn", songID: "new"}, "url")
-
-	if len(cache.entries) != deviceManifestCacheCap {
-		t.Fatalf("entries = %d, want the cap %d", len(cache.entries), deviceManifestCacheCap)
-	}
-	if _, ok := cache.get(deviceManifestKey{storefront: "cn", songID: "0"}); ok {
-		t.Fatal("the oldest entry survived a full cache")
-	}
-	if _, ok := cache.get(deviceManifestKey{storefront: "cn", songID: "new"}); !ok {
-		t.Fatal("the newest entry is missing")
-	}
-
-	// Expired entries go first, so a full cache of stale entries loses all of them.
-	now = now.Add(deviceManifestTTL)
-	cache.put(deviceManifestKey{storefront: "cn", songID: "fresh"}, "url")
-	if len(cache.entries) != 1 {
-		t.Fatalf("entries after expiry = %d, want only the fresh one", len(cache.entries))
-	}
-}
-
-func TestSelectEnhancedStreamReusesTheDeviceManifest(t *testing.T) {
+func TestSelectEnhancedStreamInvalidatesAndRefreshesStaleManifest(t *testing.T) {
 	t.Parallel()
 	webMaster, deviceMaster := hiResManifests(t)
 	log := &callLog{}
+	var m3u8Calls atomic.Int32
+	var invalidated atomic.Int32
 	d := newTestDownloader(&Downloader{
-		cfg: config.Default(), wrapper: fakeDownloaderWrapper{status: readyWrapper, m3u8: deviceMaster, calls: log},
+		cfg: config.Default(),
+		wrapper: fakeDownloaderWrapper{
+			status: readyWrapper,
+			calls:  log,
+			m3u8Hook: func(_ context.Context, _ string) (string, error) {
+				if m3u8Calls.Add(1) == 1 {
+					return deviceMaster + ".gone", nil
+				}
+				return deviceMaster, nil
+			},
+			invalidateM3U8: func(_ context.Context, _ string) {
+				invalidated.Add(1)
+			},
+		},
 	})
-	song := applemusic.Song{ID: "song-1", EnhancedHLS: webMaster, HiResLossless: true}
-
-	for range 3 {
-		if _, err := d.selectEnhancedStream(context.Background(), "cn", song, "alac"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if calls := len(log.with("wrapper m3u8 ")); calls != 1 {
-		t.Fatalf("wrapper.M3U8 calls after three selections = %d, want 1", calls)
-	}
-	// A clone bound to a job's overrides shares the cache.
-	clone := d.withConfig(d.cfg)
-	if _, err := clone.selectEnhancedStream(context.Background(), "cn", song, "alac"); err != nil {
-		t.Fatal(err)
-	}
-	if calls := len(log.with("wrapper m3u8 ")); calls != 1 {
-		t.Fatalf("wrapper.M3U8 calls after a job-scoped clone = %d, want 1", calls)
-	}
-	if _, err := d.selectEnhancedStream(context.Background(), "us", song, "alac"); err != nil {
-		t.Fatal(err)
-	}
-	if calls := len(log.with("wrapper m3u8 ")); calls != 2 {
-		t.Fatalf("wrapper.M3U8 calls after another storefront = %d, want 2", calls)
-	}
-}
-
-func TestSelectEnhancedStreamAsksAgainWhenACachedManifestIsGone(t *testing.T) {
-	t.Parallel()
-	webMaster, deviceMaster := hiResManifests(t)
-	log := &callLog{}
-	d := newTestDownloader(&Downloader{
-		cfg: config.Default(), wrapper: fakeDownloaderWrapper{status: readyWrapper, m3u8: deviceMaster, calls: log},
-	})
-	key := deviceManifestKey{storefront: "cn", songID: "song-1"}
-	d.deviceManifests.put(key, deviceMaster+".gone")
 
 	info, err := d.selectEnhancedStream(context.Background(), "cn", applemusic.Song{ID: "song-1", EnhancedHLS: webMaster, HiResLossless: true}, "alac")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if calls := len(log.with("wrapper m3u8 ")); calls != 1 || info.SampleRate != 88200 {
-		t.Fatalf("selected %+v after %d wrapper.M3U8 calls, want the 88.2 kHz rendition from one fresh request", info, calls)
-	}
-	if url, _ := d.deviceManifests.get(key); url != deviceMaster {
-		t.Fatalf("cached URL = %q, want the wrapper's current answer %q", url, deviceMaster)
+	if m3u8Calls.Load() != 2 || invalidated.Load() != 1 || info.SampleRate != 88200 {
+		t.Fatalf("selected %+v after %d m3u8 calls and %d invalidations, want 88.2 kHz after 2 calls and 1 invalidation", info, m3u8Calls.Load(), invalidated.Load())
 	}
 }
 
-func TestSelectEnhancedStreamForgetsAManifestThatDoesNotLoad(t *testing.T) {
+func TestSelectEnhancedStreamInvalidatesManifestThatDoesNotLoad(t *testing.T) {
 	t.Parallel()
 	webMaster, deviceMaster := hiResManifests(t)
 	log := &callLog{}
+	var invalidated atomic.Int32
 	d := newTestDownloader(&Downloader{
-		cfg: config.Default(), wrapper: fakeDownloaderWrapper{status: readyWrapper, m3u8: deviceMaster + ".gone", calls: log},
+		cfg: config.Default(),
+		wrapper: fakeDownloaderWrapper{
+			status: readyWrapper,
+			m3u8:   deviceMaster + ".gone",
+			calls:  log,
+			invalidateM3U8: func(_ context.Context, _ string) {
+				invalidated.Add(1)
+			},
+		},
 	})
 	song := applemusic.Song{ID: "song-1", EnhancedHLS: webMaster, HiResLossless: true}
 
 	if _, err := d.selectEnhancedStream(context.Background(), "cn", song, "alac"); err == nil {
 		t.Fatal("selection from a manifest that does not exist succeeded")
 	}
-	if _, ok := d.deviceManifests.get(deviceManifestKey{storefront: "cn", songID: "song-1"}); ok {
-		t.Fatal("the failed manifest is still cached")
+	if invalidated.Load() == 0 {
+		t.Fatal("expected failed manifest fetch to invalidate cached M3U8")
 	}
 }

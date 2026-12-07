@@ -8,7 +8,7 @@ import (
 
 func TestOpenEmptyStatus(t *testing.T) {
 	dir := t.TempDir()
-	c, err := Open(dir, "", "")
+	c, err := Open(dir, OpenOptions{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}

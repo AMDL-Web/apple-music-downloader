@@ -3,6 +3,8 @@ package config
 import (
 	"runtime"
 	"time"
+
+	amcore "github.com/SyngUp/amcore-hiro-go"
 )
 
 // Config is the whole service configuration, one field per top-level section
@@ -98,13 +100,13 @@ type CatalogConfig struct {
 	// fields, which clients already have to handle — an album without an
 	// animated cover looks the same.
 	MotionArtworkEnabled bool `yaml:"motion_artwork_enabled" json:"motion_artwork_enabled"`
-	// Proxy routes Apple Music catalog/control-plane HTTP requests
-	// (music.apple.com, amp-api.music.apple.com, play.*.apple.com, artwork)
-	// through an HTTP, HTTPS, SOCKS5, or SOCKS5h proxy such as a local
-	// Cloudflare WARP proxy (for example "socks5://127.0.0.1:40000" or
-	// "socks5://warp:1080"). Media CDN transfers and wrapper traffic are not
-	// affected. Empty uses the process environment proxy settings (or direct
-	// connections when none are set).
+	// Proxy routes Apple Music control-plane HTTP requests (catalog, amp-api,
+	// artwork, and in-process native playback/key/account requests to
+	// play/buy/init.itunes.apple.com) through an HTTP, HTTPS, SOCKS5, or SOCKS5h
+	// proxy such as a local Cloudflare WARP proxy (for example
+	// "socks5://127.0.0.1:40000" or "socks5://warp:1080"). Media CDN transfers
+	// are not affected. Empty uses the process environment proxy settings (or
+	// direct connections when none are set).
 	Proxy string `yaml:"proxy" json:"proxy"`
 }
 
@@ -189,14 +191,11 @@ const (
 // max_parallel_downloads and catalog.max_parallel_requests they are not keys:
 // one install has no reason to tune them.
 const (
-	// MaxParallelWrapperRequests bounds wrapper lyrics, web playback and
-	// license requests across all jobs: the ones made while the backend has no
-	// usable media-user-token to send them to Apple itself. /key and /m3u8
-	// have their own, smaller bound in internal/wrapper. It is small because
-	// wrapper-lite answers on 8 threads that every open connection holds (see
-	// internal/wrapper#connectionLimit); one lyrics request takes about a
-	// second, so 4 still fetch an album's lyrics in a few seconds.
-	MaxParallelWrapperRequests = 4
+	// MaxParallelWrapperRequests reflects amcore's per-account StoreGate
+	// concurrency limit for native subPlaybackDispatch (/m3u8) and FairPlay
+	// /music/fps key delivery requests, exposed in GET /api/v1/system/info
+	// under pools.wrapper_requests.
+	MaxParallelWrapperRequests = amcore.DefaultStoreMaxParallel
 	// CatalogRequestsPerSecond and CatalogRequestBurst are the token bucket
 	// shared by authenticated Catalog API and amp-api requests.
 	CatalogRequestsPerSecond = 10

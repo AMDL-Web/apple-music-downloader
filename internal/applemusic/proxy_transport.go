@@ -2,10 +2,13 @@ package applemusic
 
 import (
 	"context"
+	"crypto/tls"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	"amdl/internal/config"
 )
@@ -40,6 +43,31 @@ type catalogTransport struct {
 	lastRaw  string
 	parsed   *url.URL
 	parseErr error
+}
+
+// NewProxyHTTPClient builds an *http.Client that dynamically follows
+// catalog.proxy (evicting idle connections on change and redacting embedded
+// proxy passwords in errors) without AMP-only redirect restrictions. Used so
+// in-process native Apple Music requests (subPlaybackDispatch, /music/fps,
+// login, token exchange, radio) share the exact same proxy policy as catalog
+// requests while leaving media CDN transfers untouched.
+func NewProxyHTTPClient(maxParallel int, proxyURL func() string) *http.Client {
+	if maxParallel <= 0 {
+		maxParallel = 1
+	}
+	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = dialer.DialContext
+	transport.TLSHandshakeTimeout = 15 * time.Second
+	transport.ResponseHeaderTimeout = 30 * time.Second
+	transport.MaxIdleConns = max(64, maxParallel*4)
+	transport.MaxIdleConnsPerHost = max(16, maxParallel*2)
+	transport.IdleConnTimeout = 90 * time.Second
+	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	return &http.Client{
+		Timeout:   30 * time.Second,
+		Transport: newCatalogTransport(transport, proxyURL),
+	}
 }
 
 func newCatalogTransport(base *http.Transport, proxyURL func() string) *catalogTransport {

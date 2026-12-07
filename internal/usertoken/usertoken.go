@@ -1,48 +1,27 @@
 // Package usertoken decides which Apple Music media-user-token the backend
-// uses for which account. The wrapper keeps each account's token and
-// refreshes it on its own; amdl reads it over HTTP and never takes one from
-// its config. The user may give one per account as well (manual.go), kept
-// next to the wrapper's copies as manual-<file>, which amdl never refreshes.
+// uses for which account. The in-process native engine (amcore.Manager) owns
+// each account's session.json and mints or refreshes tokens on demand; amdl
+// reads them directly in memory without background polling loops or duplicate
+// disk copies. The user may also supply a manual token per account (manual.go),
+// kept in <database dir>/usertoken/manual-*.json, which amdl never refreshes.
 //
-// Accounts are the rows of the accounts table (internal/db), which the
-// account discovery (internal/accounts) passes in with SetAccounts: a
-// wrapper-manager's instances by their id, or the one implicit account
-// (domain.ImplicitAccountID) of a wrapper that does not list accounts. The
-// account at position 0 is the default. Before the first SetAccounts, the
-// implicit account is the only one.
+// Accounts are the rows of the accounts table (internal/db), which account
+// discovery (internal/accounts) passes in with SetAccounts. The account at
+// position 0 is the default. Before the first SetAccounts, the implicit
+// account (domain.ImplicitAccountID) is the only one.
 //
 // Where an account's token comes from, first match wins:
 //
 //  0. A token the user gave for the account (SetManual, PUT
 //     /accounts/{id}/media-user-token) in override mode.
-//  1. The wrapper's GET /token (amdl's wrapper-lite fork; GET
-//     /token?instance=<id> on a wrapper-manager), held in memory from this
-//     run's last 200.
-//  2. amdl's stored copy of an earlier run's GET /token, until the wrapper
-//     answers in this run, so amdl keeps working while the wrapper restarts.
-//  3. A token the user gave in fallback mode, for a wrapper that has none.
+//  1. The in-process native engine (amcore.Manager.MediaUserToken), cached in
+//     memory until its next refresh time or invalidated by RefreshSoon /
+//     NoteRejected.
+//  2. A token the user gave in fallback mode, used when the native engine has
+//     no token for the account.
 //
 // TokenFor picks by storefront: the active account of that region with the
 // lowest position, else the default account.
-//
-// GET /token is asked by RunEndpoint's loops, one per active account, never
-// on a token read: once at start, then a few seconds after the wrapper's
-// next_refresh_at (clamped to one minute at the least and one hour at the
-// most), when RefreshSoon asks (a login, a logout, Apple refusing the token;
-// at most every 30 seconds), and after an error with backoff from 5 seconds
-// to 5 minutes. Each request is bounded by the wrapper client's request
-// timeout. A 200 replaces the in-memory token and the stored copy. A 503 (no
-// logged-in account) drops both, so a logged-out account's token is not used
-// on. A 404 (a wrapper without /token: upstream wrapper-lite, an older fork
-// build, a wrapper-manager that does not forward it) drops both too, since
-// the wrapper cannot vouch for them, and /token is not asked again for 30
-// minutes, RefreshSoon included. Any other failure keeps what amdl has.
-//
-// The stored copies live in <database dir>/usertoken (StoreDir), directory
-// 0700 and files 0600, written by a rename, and tied to the wrapper.address
-// they came from: wrapper-token.json for the implicit account,
-// account-<id>.json for another. The value is never logged and never part of
-// an error.
 package usertoken
 
 import (
@@ -54,9 +33,11 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"time"
 
 	"amdl/internal/config"
 	"amdl/internal/domain"
+	"amdl/internal/wrapper"
 )
 
 // Source says where an effective token came from.
@@ -65,8 +46,7 @@ type Source string
 const (
 	// SourceNone means amdl has no token for the account.
 	SourceNone Source = ""
-	// SourceWrapper is the wrapper's token: its GET /token, or amdl's stored
-	// copy of that.
+	// SourceWrapper is the native Apple Music engine's media-user-token.
 	SourceWrapper Source = "wrapper"
 	// SourceManual is a token the user gave (SetManual).
 	SourceManual Source = "manual"
@@ -85,6 +65,10 @@ const (
 	maxLen = 4096
 
 	implicitID = domain.ImplicitAccountID
+
+	nativeFetchTimeout = 15 * time.Second
+	nativeDefaultTTL   = time.Hour
+	nativeErrorRetry   = 10 * time.Second
 )
 
 // ErrInvalid means a value is not a media-user-token. The error never
@@ -92,8 +76,8 @@ const (
 var ErrInvalid = errors.New("not a media-user-token")
 
 // Account is what the provider knows of one account: its id, storefront
-// (lower case), position (0 is the default) and whether the wrapper reported
-// it at the last discovery.
+// (lower case), position (0 is the default) and whether the engine reported
+// it active at the last discovery.
 type Account struct {
 	ID       string
 	Region   string
@@ -101,22 +85,40 @@ type Account struct {
 	Active   bool
 }
 
-// Provider reads the wrapper's tokens and picks the effective one. The zero
-// value and a nil *Provider both behave as "no wrapper token". It is safe for
-// concurrent use.
+// NativeSource supplies an account's media-user-token directly from the
+// in-process native Apple Music engine (amcore.Manager.MediaUserToken).
+type NativeSource struct {
+	Fetch  func(ctx context.Context, instance string, forceRefresh bool) (wrapper.TokenReply, error)
+	Logger *slog.Logger
+}
+
+type nativeFlight struct {
+	done  chan struct{}
+	token string
+	err   error
+}
+
+type nativeSlot struct {
+	token        string
+	nextRefresh  time.Time
+	forceRefresh bool
+	retryAfter   time.Time
+	lastErr      string
+	flight       *nativeFlight
+}
+
+// Provider reads native engine tokens and manual overrides and picks the
+// effective one. The zero value and a nil *Provider both behave as "no token".
+// It is safe for concurrent use.
 type Provider struct {
-	// read is NewReading's source, nil without one.
-	read     func(accountID string) (string, error)
+	// read is NewReading's test source, nil without one.
+	read func(accountID string) (string, error)
+	now  func() time.Time
+
 	mu       sync.Mutex
-	endpoint *Endpoint
-	// accounts are sorted by position; empty until SetAccounts.
+	native   *NativeSource
 	accounts []Account
-	remotes  map[string]*remote
-	// run is RunEndpoint's context, nil before it starts; loops are the
-	// remotes' fetch loops started under it, and stops end one.
-	run   context.Context
-	stops map[string]context.CancelFunc
-	loops sync.WaitGroup
+	slots    map[string]*nativeSlot
 
 	// manualDir and manual are the tokens the user gave (manual.go); manual
 	// is nil until LoadManual.
@@ -127,51 +129,68 @@ type Provider struct {
 	lastErr string
 }
 
-// New returns a Provider without a GET /token source; UseEndpoint adds one.
+// New returns a Provider without a native source; UseNative adds one.
 func New() *Provider {
 	return &Provider{}
 }
 
 // NewReading returns a Provider that reads an account's raw token with read,
-// "" when it has none, ahead of the stored copy. Tests use it to stand in for
-// a wrapper.
+// "" when it has none. Tests use it to stand in for a native engine.
 func NewReading(read func(accountID string) (string, error)) *Provider {
 	return &Provider{read: read}
 }
 
-// UseEndpoint adds the wrapper's GET /token as a source and loads amdl's
-// stored copies from e.Dir; RunEndpoint then keeps them current. Call it
-// before the Provider is shared.
-func (p *Provider) UseEndpoint(e Endpoint) {
-	if p == nil || e.Fetch == nil {
+func (p *Provider) clock() time.Time {
+	if p != nil && p.now != nil {
+		return p.now()
+	}
+	return time.Now()
+}
+
+// UseNative attaches the in-process native Apple Music engine token source.
+// Call it before the Provider is shared.
+func (p *Provider) UseNative(src NativeSource) {
+	if p == nil || src.Fetch == nil {
 		return
+	}
+	if src.Logger == nil {
+		src.Logger = slog.Default().With("component", "usertoken")
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.endpoint = &e
-	p.syncRemotesLocked()
+	p.native = &src
+	if p.slots == nil {
+		p.slots = map[string]*nativeSlot{}
+	}
 }
 
-// SetAccounts replaces the accounts the provider picks among. An active
-// account gets a GET /token loop; an account no longer active loses its loop
-// and keeps its stored copy, which is used again once the account is back.
+// SetAccounts replaces the accounts the provider picks among. Inactive
+// accounts drop their cached in-memory token so they stop serving immediately.
 func (p *Provider) SetAccounts(accounts []Account) {
 	if p == nil {
 		return
 	}
 	sorted := make([]Account, 0, len(accounts))
+	active := make(map[string]bool, len(accounts))
 	for _, a := range accounts {
 		if a.ID == "" {
 			continue
 		}
 		a.Region = strings.ToLower(strings.TrimSpace(a.Region))
 		sorted = append(sorted, a)
+		if a.Active {
+			active[a.ID] = true
+		}
 	}
 	sortAccounts(sorted)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.accounts = sorted
-	p.syncRemotesLocked()
+	for id := range p.slots {
+		if len(sorted) > 0 && !active[id] {
+			delete(p.slots, id)
+		}
+	}
 }
 
 func sortAccounts(accounts []Account) {
@@ -192,110 +211,54 @@ func (p *Provider) Accounts() []Account {
 	return append([]Account(nil), p.accounts...)
 }
 
-// wantedRemotesLocked is the accounts that get a GET /token loop: the
-// active ones, or the implicit account before the first SetAccounts. The
-// value is the instance asked for.
-func (p *Provider) wantedRemotesLocked() map[string]string {
-	want := map[string]string{}
-	if len(p.accounts) == 0 {
-		want[implicitID] = ""
-		return want
-	}
-	for _, a := range p.accounts {
-		if !a.Active {
-			continue
-		}
-		if a.ID == implicitID {
-			want[a.ID] = ""
-		} else {
-			want[a.ID] = a.ID
-		}
-	}
-	return want
-}
-
-// syncRemotesLocked starts and stops remotes to match the accounts. A
-// stopped account's remote stays in remotes, so its stored copy still
-// serves; only its loop ends.
-func (p *Provider) syncRemotesLocked() {
-	if p.endpoint == nil {
-		return
-	}
-	if p.remotes == nil {
-		p.remotes = map[string]*remote{}
-		p.stops = map[string]context.CancelFunc{}
-	}
-	want := p.wantedRemotesLocked()
-	for id, instance := range want {
-		if _, ok := p.remotes[id]; !ok {
-			p.remotes[id] = newRemote(*p.endpoint, id, instance)
-		}
-		p.startLocked(id)
-	}
-	for id, stop := range p.stops {
-		if _, ok := want[id]; !ok {
-			stop()
-			delete(p.stops, id)
-		}
-	}
-}
-
-// startLocked runs id's fetch loop under RunEndpoint's context, once.
-func (p *Provider) startLocked(id string) {
-	if p.run == nil || p.stops[id] != nil {
-		return
-	}
-	ctx, stop := context.WithCancel(p.run)
-	p.stops[id] = stop
-	r := p.remotes[id]
-	p.loops.Go(func() { r.run(ctx) })
-}
-
-// RunEndpoint asks GET /token for every active account until ctx ends, as
-// the package comment says, and returns once every loop has stopped. It
-// returns at once without UseEndpoint.
-func (p *Provider) RunEndpoint(ctx context.Context) {
-	if p == nil {
-		return
-	}
-	p.mu.Lock()
-	if p.endpoint == nil {
-		p.mu.Unlock()
-		return
-	}
-	p.run = ctx
-	for id := range p.wantedRemotesLocked() {
-		p.startLocked(id)
-	}
-	p.mu.Unlock()
-	<-ctx.Done()
-	// Clear p.run under lock before waiting so a concurrent SetAccounts cannot
-	// start a new fetch loop while or after loops.Wait runs.
-	p.mu.Lock()
-	p.run = nil
-	for id, stop := range p.stops {
-		stop()
-		delete(p.stops, id)
-	}
-	p.mu.Unlock()
-	p.loops.Wait()
-}
-
-// RefreshSoon asks every GET /token loop to fetch now, without waiting for
-// it: after a login or a logout, or when Apple refused a token.
+// RefreshSoon invalidates cached native token timestamps and transient error
+// cooldowns so the next read re-queries the in-process native engine
+// immediately (after a login, logout, or account deletion).
 func (p *Provider) RefreshSoon() {
 	if p == nil {
 		return
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for id := range p.stops {
-		p.remotes[id].requestRefresh()
+	for _, slot := range p.slots {
+		slot.nextRefresh = time.Time{}
+		slot.retryAfter = time.Time{}
 	}
 }
 
-// Forget drops what amdl keeps of a deleted account: its stored copy, the
-// token the user gave for it and its loop.
+// NoteRejected marks every manual token equal to value as refused by Apple
+// (for display in GET /accounts) and marks any matching cached native account
+// token for immediate force-refresh on its next read. Tokens are compared by
+// digest and never logged.
+func (p *Provider) NoteRejected(value string) {
+	if p == nil || value == "" {
+		return
+	}
+	want := sha256.Sum256([]byte(value))
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for id, e := range p.manual {
+		got := sha256.Sum256([]byte(e.value))
+		if subtle.ConstantTimeCompare(want[:], got[:]) == 1 {
+			e.Rejected = true
+			p.manual[id] = e
+		}
+	}
+	for _, slot := range p.slots {
+		if slot.token == "" {
+			continue
+		}
+		got := sha256.Sum256([]byte(slot.token))
+		if subtle.ConstantTimeCompare(want[:], got[:]) == 1 {
+			slot.forceRefresh = true
+			slot.nextRefresh = time.Time{}
+			slot.retryAfter = time.Time{}
+		}
+	}
+}
+
+// Forget drops what amdl keeps of a deleted account: its in-memory cached
+// native token, its manual token, and any legacy stored wrapper copy on disk.
 func (p *Provider) Forget(accountID string) error {
 	if p == nil {
 		return nil
@@ -307,20 +270,10 @@ func (p *Provider) Forget(accountID string) error {
 		delete(p.manual, accountID)
 		manualErr = manualStore(p.manualDir, accountID).drop()
 	}
-	if stop := p.stops[accountID]; stop != nil {
-		stop()
-		delete(p.stops, accountID)
-	}
-	r := p.remotes[accountID]
-	delete(p.remotes, accountID)
-	if r != nil {
-		r.mu.Lock()
-		r.live, r.stored = "", ""
-		r.mu.Unlock()
-		return errors.Join(manualErr, r.store.drop())
-	}
-	if p.endpoint != nil {
-		return errors.Join(manualErr, tokenStore{dir: p.endpoint.Dir, name: storeFileName(accountID)}.drop())
+	delete(p.slots, accountID)
+	if p.manualDir != "" {
+		// Best-effort cleanup of any legacy wrapper-era account-*.json copy.
+		return errors.Join(manualErr, tokenStore{dir: p.manualDir, name: storeFileName(accountID)}.drop())
 	}
 	return manualErr
 }
@@ -399,11 +352,11 @@ func (p *Provider) TokenFor(cfg config.Config, storefront string) Token {
 }
 
 // Account returns an account's effective token in the package comment's
-// order (a given token, then Wrapper), none when amdl has none for it. An invalid NewReading value is logged once per distinct
-// error.
+// order (manual override, then native engine, then manual fallback), none when
+// amdl has none for it.
 func (p *Provider) Account(cfg config.Config, accountID string) Token {
-	// A token given for the implicit account, often before the wrapper
-	// listed any, serves every account that has none of its own.
+	// A token given for the implicit account, often before the engine listed
+	// any, serves every account that has none of its own.
 	given, hasGiven := p.manualToken(accountID)
 	if hasGiven && given.Mode == ManualOverride {
 		return Token{Value: given.value, Source: SourceManual, Account: accountID}
@@ -419,64 +372,138 @@ func (p *Provider) Account(cfg config.Config, accountID string) Token {
 	return Token{Account: accountID}
 }
 
-// Wrapper returns an account's wrapper token in the package comment's order:
-// "" with a nil error when there is none. GET /token's token is held in
-// memory.
+// Wrapper returns an account's native engine token: "" with a nil error when
+// there is none.
 func (p *Provider) Wrapper(_ config.Config, accountID string) (string, error) {
 	if p == nil {
 		return "", nil
 	}
-	p.mu.Lock()
-	r := p.remotes[accountID]
-	p.mu.Unlock()
-	if v := r.liveToken(); v != "" {
-		return v, nil
+	if v, err := p.fetchNative(accountID); err != nil || v != "" {
+		return v, err
 	}
-	v, err := p.readTest(accountID)
-	if err == nil && v != "" {
-		return v, nil
-	}
-	if s := r.storedToken(); s != "" {
-		return s, nil
-	}
-	return v, err
+	return p.readTest(accountID)
 }
 
-// MatchStored returns the account among candidates whose current GET /token
-// answer is the token in the implicit account's stored copy, the one amdl
-// used before it knew accounts; "" when none matches or there is no copy.
-// Each fetch is bounded by the wrapper client's request timeout. Tokens are
-// compared by digest and never logged.
-func (p *Provider) MatchStored(ctx context.Context, candidates []string) string {
-	if p == nil {
-		return ""
+func (p *Provider) activeInstanceLocked(accountID string) (instance string, ok bool) {
+	if len(p.accounts) == 0 {
+		if accountID == "" || accountID == implicitID {
+			return "", true
+		}
+		return accountID, true
 	}
+	for _, a := range p.accounts {
+		if a.ID == accountID {
+			if !a.Active {
+				return "", false
+			}
+			if a.ID == implicitID {
+				return "", true
+			}
+			return a.ID, true
+		}
+	}
+	return "", false
+}
+
+func (p *Provider) fetchNative(accountID string) (string, error) {
 	p.mu.Lock()
-	e := p.endpoint
+	if p.native == nil || p.native.Fetch == nil {
+		p.mu.Unlock()
+		return "", nil
+	}
+	instance, ok := p.activeInstanceLocked(accountID)
+	if !ok {
+		p.mu.Unlock()
+		return "", nil
+	}
+	if p.slots == nil {
+		p.slots = map[string]*nativeSlot{}
+	}
+	slot := p.slots[accountID]
+	if slot == nil {
+		slot = &nativeSlot{}
+		p.slots[accountID] = slot
+	}
+	now := p.clock()
+	if !slot.forceRefresh && slot.token != "" && !slot.nextRefresh.IsZero() && now.Before(slot.nextRefresh) {
+		tok := slot.token
+		p.mu.Unlock()
+		return tok, nil
+	}
+	if !slot.retryAfter.IsZero() && now.Before(slot.retryAfter) {
+		tok := slot.token
+		p.mu.Unlock()
+		return tok, nil
+	}
+	if f := slot.flight; f != nil {
+		p.mu.Unlock()
+		<-f.done
+		return f.token, f.err
+	}
+	force := slot.forceRefresh
+	f := &nativeFlight{done: make(chan struct{})}
+	slot.flight = f
+	fetch := p.native.Fetch
+	logger := p.native.Logger
 	p.mu.Unlock()
-	if e == nil || e.Fetch == nil {
-		return ""
+
+	ctx, cancel := context.WithTimeout(context.Background(), nativeFetchTimeout)
+	reply, err := fetch(ctx, instance, force)
+	cancel()
+
+	var validated string
+	if err == nil {
+		validated, err = Validate(reply.MusicToken)
 	}
-	stored, err := tokenStore{dir: e.Dir, name: StoreFileName}.load(e.Address)
-	if err != nil || stored == "" {
-		return ""
+
+	p.mu.Lock()
+	slot.flight = nil
+	stillPresent := p.slots[accountID] == slot
+	finished := p.clock()
+	switch {
+	case !stillPresent:
+		f.token, f.err = "", nil
+	case err == nil:
+		slot.token = validated
+		slot.forceRefresh = false
+		slot.retryAfter = time.Time{}
+		slot.lastErr = ""
+		if reply.NextRefreshAt > 0 {
+			slot.nextRefresh = time.Unix(reply.NextRefreshAt, 0)
+		} else {
+			slot.nextRefresh = finished.Add(nativeDefaultTTL)
+		}
+		f.token, f.err = validated, nil
+	case errors.Is(err, wrapper.ErrNoToken), errors.Is(err, wrapper.ErrAccountNotFound):
+		slot.token = ""
+		slot.nextRefresh = time.Time{}
+		slot.forceRefresh = false
+		slot.retryAfter = finished.Add(nativeErrorRetry)
+		slot.lastErr = ""
+		f.token, f.err = "", nil
+	case errors.Is(err, ErrInvalid):
+		slot.forceRefresh = false
+		slot.retryAfter = finished.Add(nativeErrorRetry)
+		f.token, f.err = "", err
+	default:
+		slot.retryAfter = finished.Add(nativeErrorRetry)
+		if force {
+			// The cached token was explicitly rejected by Apple and force-refresh
+			// failed transiently: drop it so fallback tokens (if any) can serve,
+			// while keeping forceRefresh=true for the next retry after cooldown.
+			slot.token = ""
+		}
+		if msg := err.Error(); msg != slot.lastErr {
+			slot.lastErr = msg
+			if logger != nil {
+				logger.Warn("native media-user-token fetch failed", "account", accountID, "force_refresh", force, "error", msg)
+			}
+		}
+		f.token, f.err = slot.token, nil
 	}
-	want := sha256.Sum256([]byte(stored))
-	for _, id := range candidates {
-		reply, err := e.Fetch(ctx, id)
-		if err != nil {
-			continue
-		}
-		v, err := Validate(reply.MusicToken)
-		if err != nil {
-			continue
-		}
-		got := sha256.Sum256([]byte(v))
-		if subtle.ConstantTimeCompare(want[:], got[:]) == 1 {
-			return id
-		}
-	}
-	return ""
+	p.mu.Unlock()
+	close(f.done)
+	return f.token, f.err
 }
 
 // readTest reads and validates NewReading's source; "" without one.
@@ -491,8 +518,8 @@ func (p *Provider) readTest(accountID string) (string, error) {
 	return Validate(raw)
 }
 
-// noteErr logs a wrapper token error when it differs from the last one, so a
-// bad file does not repeat on every download; nil forgets the last one.
+// noteErr logs a token error when it differs from the last one, so a bad value
+// does not repeat on every download; nil forgets the last one.
 func (p *Provider) noteErr(err error) {
 	if p == nil {
 		return
@@ -506,7 +533,7 @@ func (p *Provider) noteErr(err error) {
 	p.lastErr = msg
 	p.errMu.Unlock()
 	if msg != "" && !repeat {
-		slog.Default().Warn("the wrapper's media-user-token is unusable", "component", "usertoken", "error", msg)
+		slog.Default().Warn("the native media-user-token is unusable", "component", "usertoken", "error", msg)
 	}
 }
 

@@ -345,9 +345,9 @@ func TestResolveEnhancedHLSHiResDoesNotFallBackWhenCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	d := newTestDownloader(&Downloader{cfg: config.Default(), wrapper: fakeDownloaderWrapper{status: readyWrapper, m3u8Err: ctx.Err()}})
-	master, _, err := d.resolveEnhancedHLS(ctx, "cn", applemusic.Song{ID: "song-1", EnhancedHLS: "https://web.invalid/master.m3u8", HiResLossless: true}, "alac")
+	master, err := d.resolveEnhancedMaster(ctx, "cn", applemusic.Song{ID: "song-1", EnhancedHLS: "https://web.invalid/master.m3u8", HiResLossless: true})
 	if !errors.Is(err, context.Canceled) || master != "" {
-		t.Fatalf("resolveEnhancedHLS = %q, %v; want context.Canceled, not the web manifest", master, err)
+		t.Fatalf("resolveEnhancedMaster = %q, %v; want context.Canceled, not the web manifest", master, err)
 	}
 }
 

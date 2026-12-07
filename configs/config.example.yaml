@@ -97,12 +97,13 @@ catalog:
   #     renders animated covers and you would rather not generate undocumented-endpoint traffic.
   # This is the only amp-api traffic the backend makes purely for decoration.
   motion_artwork_enabled: true
-  # string URL: optional HTTP, HTTPS, SOCKS5, or SOCKS5h proxy for Apple Music catalog and metadata requests
-  # (music.apple.com web-token scraping, amp-api.music.apple.com, play.*.apple.com, and cover artwork), for
-  # example "socks5://127.0.0.1:40000" (local Cloudflare WARP proxy) or "socks5://warp:1080" (Compose WARP
-  # sidecar). Useful on cloud/VPS servers whose datacenter IPs hit 503 or rate limits on amp-api. Media CDN
-  # audio downloads (download.media_cdn_ip) and wrapper connections stay untouched. Empty (default) uses the
-  # process environment proxy variables (HTTP_PROXY/HTTPS_PROXY), or connects directly when none are set.
+  # string URL: optional HTTP, HTTPS, SOCKS5, or SOCKS5h proxy for Apple Music control-plane requests
+  # (music.apple.com, amp-api.music.apple.com, play/buy/init.itunes.apple.com native playback/key/account
+  # traffic, and cover artwork), for example "socks5://127.0.0.1:40000" (local Cloudflare WARP proxy) or
+  # "socks5://warp:1080" (Compose WARP sidecar). Useful on cloud/VPS servers whose datacenter IPs hit 503
+  # or rate limits on Apple control-plane endpoints. Media CDN audio downloads (download.media_cdn_ip) stay
+  # untouched. Empty (default) uses the process environment proxy variables (HTTP_PROXY/HTTPS_PROXY), or
+  # connects directly when none are set.
   # If the URL includes a password, GET /api/v1/config redacts it to "..." and a PUT sending that redacted URL
   # back keeps the saved password. Runtime: idle catalog connections are evicted and the next request uses the
   # new value immediately.
