@@ -346,6 +346,9 @@ func (s *Store) WatchRun(want bool) {
 	if m := s.HitRecord(p.Hit); m != nil {
 		key += ":" + strconv.Itoa(m.TracksDone)
 	}
+	if j := s.Detail(); j != nil {
+		key += ":" + j.ID + ":" + string(j.Status)
+	}
 	if p.Run.Key == key {
 		return
 	}

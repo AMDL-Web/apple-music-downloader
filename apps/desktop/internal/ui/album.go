@@ -394,17 +394,19 @@ func (a *App) trackLine(c *ui.Context, k *Tokens, t client.AlbumTrack, albumArti
 			trackDuration(c, k, a.songLength(t.DurationMS))
 			ui.Row(c).Width(trackStateWidth).Height(trackControl).Gap(6).Justify(ui.End).AlignItems(ui.Center).Children(func() {
 				switch {
-				case m.item != nil && m.item.Status == domain.ItemSkipped:
-					if rf, ok := s.Search.Album.Run.ALACDamage[t.ID]; ok && rf.Damage.HasDamage() {
-						stateWord(c, icWarn, alacStateLabel(rf.Damage), k.Warn)
+				case m.item != nil:
+					if m.item.Status == domain.ItemCompleted || m.item.Status == domain.ItemSkipped {
+						if dmg, _ := trackALACDamage(&s.Search.Album, t.ID, m.item); dmg.HasDamage() {
+							stateWord(c, icWarn, alacStateLabel(dmg), k.Warn)
+						} else {
+							trackState(c, k, m.item)
+						}
 					} else {
 						trackState(c, k, m.item)
 					}
-				case m.item != nil:
-					trackState(c, k, m.item)
 				case m.mark == store.MarkDone:
-					if rf, ok := s.Search.Album.Run.ALACDamage[t.ID]; ok && rf.Damage.HasDamage() {
-						stateWord(c, icWarn, alacStateLabel(rf.Damage), k.Warn)
+					if dmg, _ := trackALACDamage(&s.Search.Album, t.ID, nil); dmg.HasDamage() {
+						stateWord(c, icWarn, alacStateLabel(dmg), k.Warn)
 					} else {
 						stateWord(c, icCheck, locales.TrackStateOnDisk(), k.OK)
 					}
@@ -421,13 +423,9 @@ func (a *App) trackLine(c *ui.Context, k *Tokens, t client.AlbumTrack, albumArti
 				}
 			})
 		})
-		if m.item != nil && m.item.Status == domain.ItemCompleted {
-			if m.item.ALACDamage.HasDamage() {
-				alacDamageRow(c, k, m.item.ALACDamage, m.item.SampleRate)
-			}
-		} else if m.mark == store.MarkDone {
-			if rf, ok := s.Search.Album.Run.ALACDamage[t.ID]; ok && rf.Damage.HasDamage() {
-				alacDamageRow(c, k, rf.Damage, rf.SampleRate)
+		if m.mark == store.MarkDone || (m.item != nil && m.item.Status == domain.ItemCompleted) {
+			if dmg, sr := trackALACDamage(&s.Search.Album, t.ID, m.item); dmg.HasDamage() {
+				alacDamageRow(c, k, dmg, sr)
 			}
 		}
 	})

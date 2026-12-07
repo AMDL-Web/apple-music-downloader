@@ -276,7 +276,10 @@ func (c *Client) RecordFiles(ctx context.Context, ref domain.ResourceRef) (Recor
 				if out.ALACDamage == nil {
 					out.ALACDamage = make(map[string]RecordFileDamage)
 				}
-				if _, exists := out.ALACDamage[t.SongID]; !exists || f.Slot == "main" {
+				cur, exists := out.ALACDamage[t.SongID]
+				if !exists ||
+					(!cur.Damage.HasEscapeDamage() && f.ALACDamage.HasEscapeDamage()) ||
+					(cur.Damage.HasEscapeDamage() == f.ALACDamage.HasEscapeDamage() && f.Slot == "main") {
 					out.ALACDamage[t.SongID] = RecordFileDamage{Damage: f.ALACDamage, SampleRate: f.SampleRate}
 				}
 			}

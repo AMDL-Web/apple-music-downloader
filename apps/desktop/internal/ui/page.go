@@ -470,43 +470,50 @@ func jobTracks(j *store.Job) (done, total int) {
 	return al.OnDisk, al.Total
 }
 
+// trackALACDamage returns the effective ALAC damage warning and sample rate for
+// a track on an album page, preferring a completed item's own damage report and
+// otherwise keeping persisted record file damage (from SQLite files across all
+// slots, refreshed by WatchRun whenever the selected run finishes). This ensures
+// "Lyrics again", clean "Add quality" extra-slot runs, and "Download the rest"
+// follow-up runs never hide an existing damaged copy still on disk.
+func trackALACDamage(p *store.AlbumPage, songID string, it *domain.JobItem) (*domain.ALACDamage, int) {
+	if it != nil && it.Status == domain.ItemCompleted && it.ALACDamage.HasDamage() {
+		return it.ALACDamage, it.SampleRate
+	}
+	if p != nil && songID != "" {
+		if rf, ok := p.Run.ALACDamage[songID]; ok && rf.Damage.HasDamage() {
+			return rf.Damage, rf.SampleRate
+		}
+	}
+	return nil, 0
+}
+
 // albumALACWarningBadge returns the header warning tag text for an album page,
-// merging the selected run's items with persisted file metadata for earlier
-// saved tracks outside that run (for example after a "Download the rest" run).
-// Confirmed escape-frame damage takes precedence over patched-only repairs.
+// merging completed items from the selected run with persisted file metadata
+// across all slots on disk. Confirmed escape-frame damage takes precedence over
+// patched-only repairs.
 func albumALACWarningBadge(p *store.AlbumPage, j *store.Job) string {
 	var confirmedEscape, patchedOnly bool
-	var covered map[string]struct{}
-	if j != nil {
-		if len(j.Items) > 0 {
-			covered = make(map[string]struct{}, len(j.Items))
+	record := func(dmg *domain.ALACDamage) {
+		if dmg.HasEscapeDamage() {
+			confirmedEscape = true
+		} else if dmg.HasDamage() {
+			patchedOnly = true
 		}
+	}
+	if j != nil {
 		for i := range j.Items {
 			it := &j.Items[i]
-			if it.Status != domain.ItemCompleted {
-				continue
-			}
-			if it.AdamID != "" {
-				covered[it.AdamID] = struct{}{}
-			}
-			if it.ALACDamage.HasEscapeDamage() {
-				confirmedEscape = true
-			} else if it.ALACDamage.HasDamage() {
-				patchedOnly = true
+			if it.Status == domain.ItemCompleted {
+				record(it.ALACDamage)
 			}
 		}
 	}
 	if p != nil && !confirmedEscape {
-		for songID, rf := range p.Run.ALACDamage {
-			if _, inRun := covered[songID]; inRun {
-				continue
-			}
-			if rf.Damage.HasEscapeDamage() {
-				confirmedEscape = true
+		for _, rf := range p.Run.ALACDamage {
+			record(rf.Damage)
+			if confirmedEscape {
 				break
-			}
-			if rf.Damage.HasDamage() {
-				patchedOnly = true
 			}
 		}
 	}
