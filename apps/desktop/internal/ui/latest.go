@@ -249,7 +249,8 @@ func (a *App) wallCover(k *Tokens, j *store.Job, size float32) {
 		a.OpenJob(j.ID)
 	})
 	t.Children(func() {
-		frame := ui.Box().Style(
+		var frame ui.Element
+		frame = ui.Box().Style(
 			s.Width(size), s.Height(size), s.Radius(radiusControl),
 			ui.LivePose(func() s.Transform {
 				sc := 1 + 0.06*lift.Get()
@@ -265,7 +266,7 @@ func (a *App) wallCover(k *Tokens, j *store.Job, size float32) {
 			ui.LiveOpacity(func() float32 {
 				_ = a.sig.fly.Get()
 				f := &a.fly
-				if f.moving && f.ready && !f.grow && strings.HasPrefix(f.from, "hero:") && lift.Get() <= 0.01 {
+				if f.moving && f.ready && !f.grow && strings.HasPrefix(f.from, "hero:") && lift.Get() <= 0.01 && frame.Bounds().W > 0 {
 					return 0
 				}
 				return 1
@@ -293,15 +294,9 @@ func (a *App) wallCover(k *Tokens, j *store.Job, size float32) {
 			})
 		}
 		frame.Children(cover)
-		ui.Effect(func() {
-			_ = a.sig.fly.Get()
-			if f := &a.fly; f.moving && f.ready && !f.grow && strings.HasPrefix(f.from, "hero:") && lift.Peek() <= 0.01 {
-				// Its copy over the page stands for it (flightCopies), once
-				// the page shows: before, the page is laid out hidden, and
-				// its copy with it.
-				f.wall = append(f.wall, flightWall{box: frame.Bounds(), build: cover})
-			}
-		})
+		// Register once so evaluateFlightParts captures laid-out bounds each
+		// flight frame without leaking duplicate wall copies or zero-size boxes.
+		a.registerWall(&flightWallReg{id: j.ID, el: frame, lift: lift, build: cover})
 	})
 }
 

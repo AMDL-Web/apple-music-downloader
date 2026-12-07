@@ -99,16 +99,16 @@ func matchTagSeps(a, b []tagPiece) {
 // room they leave as they move, fading out or in, and units after the last
 // word come with it, so those the page adds grow out of the box as it
 // widens. Places are measured in the tag's own type.
-func tagMorph(from, to string, t float32, ink style.Color) {
+// tagMorph builds the retained piece elements for a quality tag morphing from
+// from to to: all piece widths and anchor positions are measured once on mount,
+// and each frame only updates GPU LivePose/LiveOpacity/TextColor via tFn/inkFn.
+func tagMorph(from, to string, tFn func() float32, inkFn func() style.Color) {
 	a, b := tagPieces(from), tagPieces(to)
 	matchTagWords(a, b)
 	matchTagSeps(a, b)
 	measure := func(s string) float32 {
 		return ui.ShapeRichText([]ui.Span{tagSpan(s)}, style.Attr{}, 0).Width
 	}
-	// A mark after the runes keeps a space they end in measured; strings
-	// without a trailing space are measured directly so proportional fonts do
-	// not pick up kerning against the sentinel bar.
 	bar := measure("|")
 	width := func(s string) float32 {
 		if s == "" {
@@ -119,18 +119,22 @@ func tagMorph(from, to string, t float32, ink style.Color) {
 		}
 		return measure(s)
 	}
-	// x is where piece i of ps begins in its own tag, text.
-	x := func(ps []tagPiece, text string, i int) float32 { return width(string([]rune(text)[:ps[i].at])) }
-	// place is where piece i of ps, which says own, is t of the way from
-	// src's text to dst's (src tells which ps is).
-	place := func(ps, other []tagPiece, own, theirs string, i int, src bool) float32 {
-		at := func(j int) float32 {
-			here, there := x(ps, own, j), x(other, theirs, ps[j].match)
-			if src {
-				return lerp(here, there, t)
-			}
-			return lerp(there, here, t)
-		}
+	// Precompute x and width of every piece once at mount time so per-frame
+	// updates do pure arithmetic with zero text shaping.
+	xa := make([]float32, len(a))
+	wa := make([]float32, len(a))
+	for i := range a {
+		xa[i] = width(string([]rune(from)[:a[i].at]))
+		wa[i] = width(a[i].text)
+	}
+	xb := make([]float32, len(b))
+	wb := make([]float32, len(b))
+	for i := range b {
+		xb[i] = width(string([]rune(to)[:b[i].at]))
+		wb[i] = width(b[i].text)
+	}
+
+	makePlaceFn := func(ps []tagPiece, xs, ws, oxs []float32, i int, src bool) func(t float32) float32 {
 		before, after := -1, -1
 		for j := i - 1; j >= 0 && before < 0; j-- {
 			if ps[j].word && ps[j].match >= 0 {
@@ -142,56 +146,68 @@ func tagMorph(from, to string, t float32, ink style.Color) {
 				after = j
 			}
 		}
-		p := x(ps, own, i)
+		p := xs[i]
+		at := func(j int, t float32) float32 {
+			here, there := xs[j], oxs[ps[j].match]
+			if src {
+				return lerp(here, there, t)
+			}
+			return lerp(there, here, t)
+		}
 		switch {
 		case before >= 0 && after >= 0:
-			w := width(ps[before].text)
-			from, to := x(ps, own, before)+w, x(ps, own, after)
-			now, next := at(before)+w, at(after)
-			if to <= from {
-				return now
+			bw := ws[before]
+			f0, t0 := xs[before]+bw, xs[after]
+			return func(t float32) float32 {
+				now, next := at(before, t)+bw, at(after, t)
+				if t0 <= f0 {
+					return now
+				}
+				return now + (p-f0)*(next-now)/(t0-f0)
 			}
-			return now + (p-from)*(next-now)/(to-from)
 		case before >= 0:
-			return at(before) + p - x(ps, own, before)
+			off := p - xs[before]
+			return func(t float32) float32 { return at(before, t) + off }
 		case after >= 0:
-			return at(after) - (x(ps, own, after) - p)
+			off := xs[after] - p
+			return func(t float32) float32 { return at(after, t) - off }
+		default:
+			return func(_ float32) float32 { return p }
 		}
-		return p
 	}
-	piece := func(key string, left, op float32, text string) {
-		// Spaces only place what they lead; a text of its own that ends in
-		// one would end in an ellipsis.
+
+	mountPiece := func(key, text string, leftFn func(t float32) float32, opFn func(t float32) float32) {
 		trimmed := strings.TrimLeft(text, " ")
-		left += width(text[:len(text)-len(trimmed)])
+		lead := width(text[:len(text)-len(trimmed)])
 		if trimmed = strings.TrimRight(trimmed, " "); trimmed == "" {
 			return
 		}
+		pw := measure(trimmed) + 2
 		ui.Row().Key(key).Style(
-			style.Position(style.Absolute), style.Left(left), style.Top(0), style.Bottom(0),
-			style.Width(measure(trimmed)+2), style.Align(style.Center), ui.LiveOpacity(op),
-		).Children(func() { tagText(trimmed, ink) })
+			style.Position(style.Absolute), style.Left(0), style.Top(0), style.Bottom(0),
+			style.Width(pw), style.Align(style.Center),
+			ui.LivePose(func() style.Transform {
+				return style.Transform{X: leftFn(tFn()) + lead}
+			}),
+			ui.LiveOpacity(func() float32 { return opFn(tFn()) }),
+		).Children(func() {
+			metaText(trimmed, 10).Style(style.FontWeight(600), style.TextColor(inkFn))
+		})
 	}
-	// gapAt is where the glyph of separator i of ps, which says own, is
-	// centered, as a share of the gap between the words around it.
-	gapAt := func(ps []tagPiece, own string, i, before, after int) float32 {
+
+	gapAt := func(ps []tagPiece, xs, ws []float32, i, before, after int) float32 {
 		s := ps[i].text
 		trimmed := strings.TrimLeft(s, " ")
-		c := x(ps, own, i) + width(s[:len(s)-len(trimmed)]) + width(strings.TrimRight(trimmed, " "))/2
-		l, r := x(ps, own, before)+width(ps[before].text), x(ps, own, after)
+		c := xs[i] + width(s[:len(s)-len(trimmed)]) + width(strings.TrimRight(trimmed, " "))/2
+		l, r := xs[before]+ws[before], xs[after]
 		if r <= l {
 			return 0.5
 		}
 		return (c - l) / (r - l)
 	}
+
 	for i, p := range a {
 		if p.match >= 0 && !p.word {
-			// The gap between the words around it opens or closes as they
-			// move, and the separator keeps its share of it, going from
-			// its share in the one tag to its share in the other between
-			// 0.3 and 0.6: the middle of the gap while it opens, then its
-			// place by the time what only the other says shows (from 0.4).
-			// Paired words stand on both sides (matchTagSeps).
 			before, after := i-1, i+1
 			for !a[before].word || a[before].match < 0 {
 				before--
@@ -200,25 +216,47 @@ func tagMorph(from, to string, t float32, ink style.Color) {
 				after++
 			}
 			q := b[p.match]
-			l := lerp(x(a, from, before)+width(a[before].text), x(b, to, a[before].match)+width(a[before].text), t)
-			r := lerp(x(a, from, after), x(b, to, a[after].match), t)
-			at := l + (r-l)*lerp(gapAt(a, from, i, before, after), gapAt(b, to, p.match, a[before].match, a[after].match), smoothstep(0.3, 0.6, t))
+			l0, l1 := xa[before]+wa[before], xb[a[before].match]+wa[before]
+			r0, r1 := xa[after], xb[a[after].match]
+			g0 := gapAt(a, xa, wa, i, before, after)
+			g1 := gapAt(b, xb, wb, p.match, a[before].match, a[after].match)
+			atFn := func(t float32) float32 {
+				l := lerp(l0, l1, t)
+				r := lerp(r0, r1, t)
+				return l + (r-l)*lerp(g0, g1, smoothstep(0.3, 0.6, t))
+			}
 			for _, g := range []struct {
-				key, text string
-				op        float32
-			}{{"a", p.text, 1 - t}, {"s", q.text, t}} {
+				prefix, text string
+				fadeOut      bool
+			}{{"a", p.text, true}, {"s", q.text, false}} {
 				glyph := strings.TrimSpace(g.text)
-				piece(g.key+strconv.Itoa(i), at-width(glyph)/2, g.op, glyph)
+				gw := width(glyph)
+				fadeOut := g.fadeOut
+				mountPiece(g.prefix+strconv.Itoa(i), glyph,
+					func(t float32) float32 { return atFn(t) - gw/2 },
+					func(t float32) float32 {
+						if fadeOut {
+							return 1 - t
+						}
+						return t
+					},
+				)
 			}
 		} else if p.match >= 0 {
-			piece("a"+strconv.Itoa(i), lerp(x(a, from, i), x(b, to, p.match), t), 1, p.text)
+			x0, x1 := xa[i], xb[p.match]
+			mountPiece("a"+strconv.Itoa(i), p.text,
+				func(t float32) float32 { return lerp(x0, x1, t) },
+				func(_ float32) float32 { return 1 },
+			)
 		} else {
-			piece("a"+strconv.Itoa(i), place(a, b, from, to, i, true), 1-unit(t/0.5), p.text)
+			pfn := makePlaceFn(a, xa, wa, xb, i, true)
+			mountPiece("a"+strconv.Itoa(i), p.text, pfn, func(t float32) float32 { return 1 - unit(t/0.5) })
 		}
 	}
 	for i, p := range b {
 		if p.match < 0 {
-			piece("b"+strconv.Itoa(i), place(b, a, to, from, i, false), unit((t-0.4)/0.5), p.text)
+			pfn := makePlaceFn(b, xb, wb, xa, i, false)
+			mountPiece("b"+strconv.Itoa(i), p.text, pfn, func(t float32) float32 { return unit((t - 0.4) / 0.5) })
 		}
 	}
 }
