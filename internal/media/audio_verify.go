@@ -12,13 +12,23 @@ import (
 	mp4ff "github.com/Eyevinn/mp4ff/mp4"
 )
 
-// ac3CRC16Table holds the ETSI TS 102 366 CRC-16 lookup table (polynomial
-// x^16 + x^15 + x^2 + 1 = 0x8005, MSB-first, initial remainder 0x0000).
-var ac3CRC16Table [256]uint16
+// ac3CRC16Tables holds the ETSI TS 102 366 CRC-16 slicing-by-8 lookup tables
+// (polynomial x^16 + x^15 + x^2 + 1 = 0x8005, MSB-first, initial remainder
+// 0x0000). Entry ac3CRC16Tables[k][v] equals (v * x^(16+8k)) mod poly.
+var ac3CRC16Tables [8][256]uint16
+
+// ac3CRC16Shift128 holds precomputed GF(2) zero-extension tables for advancing
+// a 16-bit CRC remainder by 128 zero bytes:
+//
+//	shift128(c) = ac3CRC16Shift128[0][c>>8] ^ ac3CRC16Shift128[1][c&0xff].
+//
+// This allows three independent slicing-by-8 lanes to run in parallel and
+// combine their remainders in two table lookups per lane.
+var ac3CRC16Shift128 [2][256]uint16
 
 func init() {
 	const poly uint16 = 0x8005
-	for i := range ac3CRC16Table {
+	for i := range 256 {
 		crc := uint16(i) << 8
 		for range 8 {
 			if crc&0x8000 != 0 {
@@ -27,16 +37,62 @@ func init() {
 				crc <<= 1
 			}
 		}
-		ac3CRC16Table[i] = crc
+		ac3CRC16Tables[0][i] = crc
+	}
+	for t := 1; t < 8; t++ {
+		for i := range 256 {
+			c := ac3CRC16Tables[t-1][i]
+			ac3CRC16Tables[t][i] = (c << 8) ^ ac3CRC16Tables[0][c>>8]
+		}
+	}
+	for i := range 256 {
+		hi := uint16(i) << 8
+		lo := uint16(i)
+		for range 128 {
+			hi = (hi << 8) ^ ac3CRC16Tables[0][hi>>8]
+			lo = (lo << 8) ^ ac3CRC16Tables[0][lo>>8]
+		}
+		ac3CRC16Shift128[0][i] = hi
+		ac3CRC16Shift128[1][i] = lo
 	}
 }
 
 func ac3CRC16(data []byte) uint16 {
-	var crc uint16
-	for _, b := range data {
-		crc = (crc << 8) ^ ac3CRC16Table[byte(crc>>8)^b]
+	var crc uint32
+	for len(data) >= 384 {
+		var crc1, crc2 uint32
+		blk := (*[384]byte)(data)
+		for i := 0; i < 128; i += 8 {
+			_ = blk[i+263]
+			crc = (uint32(ac3CRC16Tables[7][byte(crc>>8)^blk[i]]) ^ uint32(ac3CRC16Tables[6][byte(crc)^blk[i+1]])) ^
+				((uint32(ac3CRC16Tables[5][blk[i+2]]) ^ uint32(ac3CRC16Tables[4][blk[i+3]])) ^
+					(uint32(ac3CRC16Tables[3][blk[i+4]]) ^ uint32(ac3CRC16Tables[2][blk[i+5]])) ^
+					(uint32(ac3CRC16Tables[1][blk[i+6]]) ^ uint32(ac3CRC16Tables[0][blk[i+7]])))
+			crc1 = (uint32(ac3CRC16Tables[7][byte(crc1>>8)^blk[i+128]]) ^ uint32(ac3CRC16Tables[6][byte(crc1)^blk[i+129]])) ^
+				((uint32(ac3CRC16Tables[5][blk[i+130]]) ^ uint32(ac3CRC16Tables[4][blk[i+131]])) ^
+					(uint32(ac3CRC16Tables[3][blk[i+132]]) ^ uint32(ac3CRC16Tables[2][blk[i+133]])) ^
+					(uint32(ac3CRC16Tables[1][blk[i+134]]) ^ uint32(ac3CRC16Tables[0][blk[i+135]])))
+			crc2 = (uint32(ac3CRC16Tables[7][byte(crc2>>8)^blk[i+256]]) ^ uint32(ac3CRC16Tables[6][byte(crc2)^blk[i+257]])) ^
+				((uint32(ac3CRC16Tables[5][blk[i+258]]) ^ uint32(ac3CRC16Tables[4][blk[i+259]])) ^
+					(uint32(ac3CRC16Tables[3][blk[i+260]]) ^ uint32(ac3CRC16Tables[2][blk[i+261]])) ^
+					(uint32(ac3CRC16Tables[1][blk[i+262]]) ^ uint32(ac3CRC16Tables[0][blk[i+263]])))
+		}
+		crc = uint32(ac3CRC16Shift128[0][byte(crc>>8)]) ^ uint32(ac3CRC16Shift128[1][byte(crc)]) ^ crc1
+		crc = uint32(ac3CRC16Shift128[0][byte(crc>>8)]) ^ uint32(ac3CRC16Shift128[1][byte(crc)]) ^ crc2
+		data = data[384:]
 	}
-	return crc
+	for len(data) >= 8 {
+		b := (*[8]byte)(data)
+		crc = (uint32(ac3CRC16Tables[7][byte(crc>>8)^b[0]]) ^ uint32(ac3CRC16Tables[6][byte(crc)^b[1]])) ^
+			((uint32(ac3CRC16Tables[5][b[2]]) ^ uint32(ac3CRC16Tables[4][b[3]])) ^
+				(uint32(ac3CRC16Tables[3][b[4]]) ^ uint32(ac3CRC16Tables[2][b[5]])) ^
+				(uint32(ac3CRC16Tables[1][b[6]]) ^ uint32(ac3CRC16Tables[0][b[7]])))
+		data = data[8:]
+	}
+	for _, b := range data {
+		crc = ((crc << 8) & 0xffff) ^ uint32(ac3CRC16Tables[0][byte(crc>>8)^b])
+	}
+	return uint16(crc)
 }
 
 // ac3FrameSizeWords is ETSI TS 102 366 Table 4.13: AC-3 syncframe length in
@@ -117,12 +173,14 @@ func verifyDolbyPacket(codec string, pkt []byte) error {
 			}
 			frame := rem[:frameBytes]
 			// ETSI TS 102 366 §4.1.1: crc1 covers the first floor(5/8 * words)
-			// 16-bit words after the syncword.
+			// 16-bit words after the syncword. Because ac3CRC16 has zero initial
+			// remainder and no final XOR, once crc1 reduces to 0 the state at
+			// crc1End is already 0, so crc2 only needs to hash frame[crc1End:].
 			crc1End := ((5 * words) >> 3) * 2
 			if ac3CRC16(frame[2:crc1End]) != 0 {
 				return fmt.Errorf("AC-3 crc1 mismatch at offset %d", off)
 			}
-			if ac3CRC16(frame[2:frameBytes]) != 0 {
+			if ac3CRC16(frame[crc1End:frameBytes]) != 0 {
 				return fmt.Errorf("AC-3 crc2 mismatch at offset %d", off)
 			}
 			off += frameBytes
