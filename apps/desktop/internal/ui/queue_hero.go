@@ -154,8 +154,23 @@ func (a *App) heroNames(c *ui.Context, k *Tokens, j *store.Job, kicker string, h
 				// The page has no place for it: it fades with the queue.
 				tag(c, k, locales.CountTracks(n), false, hc.meta)
 			}
+			if jobHasALACDamage(j) {
+				warnTag(c, k, locales.AlbumBadgeALACDamaged())
+			}
 		})
 	})
+}
+
+func jobHasALACDamage(j *store.Job) bool {
+	if j == nil {
+		return false
+	}
+	for i := range j.Items {
+		if j.Items[i].ALACDamage.HasDamage() {
+			return true
+		}
+	}
+	return false
 }
 
 // heroTrackCount returns the track count shown on the hero tag: for a completed

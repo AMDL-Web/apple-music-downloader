@@ -397,7 +397,11 @@ func (a *App) trackLine(c *ui.Context, k *Tokens, t client.AlbumTrack, albumArti
 				case m.item != nil:
 					trackState(c, k, m.item)
 				case m.mark == store.MarkDone:
-					stateWord(c, icCheck, locales.TrackStateOnDisk(), k.OK)
+					if rf, ok := s.Search.Album.Run.ALACDamage[t.ID]; ok && rf.Damage.HasDamage() {
+						stateWord(c, icWarn, locales.TrackStateALACDamaged(), k.Warn)
+					} else {
+						stateWord(c, icCheck, locales.TrackStateOnDisk(), k.OK)
+					}
 				case queued || m.mark == store.MarkActive && waiting(m.item):
 					stateWord(c, icClock, locales.TrackStateWaiting(), k.Muted)
 				case m.mark == store.MarkActive:
@@ -411,6 +415,11 @@ func (a *App) trackLine(c *ui.Context, k *Tokens, t client.AlbumTrack, albumArti
 				}
 			})
 		})
+		if m.item != nil && m.item.Status == domain.ItemCompleted && m.item.ALACDamage.HasDamage() {
+			alacDamageRow(c, k, m.item.ALACDamage, m.item.SampleRate)
+		} else if rf, ok := s.Search.Album.Run.ALACDamage[t.ID]; ok && rf.Damage.HasDamage() {
+			alacDamageRow(c, k, rf.Damage, rf.SampleRate)
+		}
 	})
 }
 

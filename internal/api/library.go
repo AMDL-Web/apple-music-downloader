@@ -48,6 +48,7 @@ type fileSlot struct {
 	SampleRate    int                 `json:"sample_rate,omitempty"`
 	Bitrate       int                 `json:"bitrate,omitempty"`
 	FileSize      int64               `json:"file_size,omitempty"`
+	ALACDamage    *domain.ALACDamage  `json:"alac_damage,omitempty"`
 	Path          string              `json:"path,omitempty"`
 	Failures      int                 `json:"failures"`
 	NextAttemptAt *time.Time          `json:"next_attempt_at,omitempty"`
@@ -236,7 +237,7 @@ func (s *Server) recordBody(r *http.Request, kind domain.ResourceKind, id string
 	for _, f := range files {
 		slots[f.SongID] = append(slots[f.SongID], fileSlot{
 			Slot: f.Slot, AudioState: f.AudioState, LyricsState: f.LyricsState, Codec: f.Codec, QualityLabel: f.QualityLabel,
-			BitDepth: f.BitDepth, SampleRate: f.SampleRate, Bitrate: f.Bitrate, FileSize: f.FileSize,
+			BitDepth: f.BitDepth, SampleRate: f.SampleRate, Bitrate: f.Bitrate, FileSize: f.FileSize, ALACDamage: f.ALACDamage,
 			Path: domain.ResolveStoredPath(dir, f.Path), Failures: f.Failures, NextAttemptAt: f.NextAttemptAt,
 			LastError: f.LastError, LastJobID: f.LastRunID, CompletedAt: f.CompletedAt, CheckedAt: f.CheckedAt,
 		})

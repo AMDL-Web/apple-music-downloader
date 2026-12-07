@@ -107,9 +107,17 @@ handled in-process in pure Go.
 (`internal/media#MP4Processor.checkIntegrityQuick`). What it guards against, and
 where in a file each sits:
 
-- A malformed ALAC packet terminator: a single packet, anywhere in the track. An ALAC
-  track with missing terminators gets repaired (`alac_repaired` event) and is
-  checked again.
+- A damaged ALAC escape-frame tail or malformed packet terminator: a single packet,
+  anywhere in the track. Apple Music's server-side ALAC packager overwrites the final 4
+  bytes of uncompressed escape frames (23 bits of the last PCM sample plus the 3-bit
+  `TYPE_END` and 6 zero pad bits) with heap metadata. `amcore-go/mp4` inspects every
+  ALAC packet, enforcing strict `111` + zero padding on escape frames to catch both
+  missing-END frames and "invisible" frames whose overwritten tail still leaves `111`
+  with non-zero padding (which FFmpeg decodes silently). Affected packets are patched
+  in place to restore decodability, an `alac_repaired` warning event is emitted, and the
+  exact damage metadata (`alac_damage`: frame counts, indices, timestamps) is persisted
+  on both `run_items` and `files` because the overwritten source tail samples cannot be
+  recovered (the resulting file is playable, not bit-perfect lossless).
 - Garbage from the first frame on, such as a stale fragment data offset or corrupt
   codec frame.
 - A file cut short: samples past the end of its media data, or a box past the end of the

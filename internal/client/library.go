@@ -225,11 +225,20 @@ func (c *Client) ResetLibrary(ctx context.Context, what string, states, flags []
 }
 
 // RecordFiles is what GET /api/v1/library/{kind}s/{id} says of a record's
-// files: Size is its tracks' main slots' bytes added up, and Storefront the
-// one it is pinned to, else the one it was read in.
+// files: Size is its tracks' main slots' bytes added up, Storefront is the one
+// it is pinned to (else the one it was read in), and ALACDamage maps song IDs
+// whose downloaded ALAC file has persisted upstream escape-frame damage.
 type RecordFiles struct {
 	Size       int64
 	Storefront string
+	ALACDamage map[string]RecordFileDamage
+}
+
+// RecordFileDamage pairs a persisted ALACDamage with its slot sample rate for
+// timestamp formatting in album/library views.
+type RecordFileDamage struct {
+	Damage     *domain.ALACDamage
+	SampleRate int
 }
 
 // RecordFiles reads the record's files.
@@ -238,9 +247,12 @@ func (c *Client) RecordFiles(ctx context.Context, ref domain.ResourceRef) (Recor
 		PinnedStorefront string `json:"pinned_storefront"`
 		StorefrontRead   string `json:"storefront_read"`
 		Tracks           []struct {
-			Files []struct {
-				Slot     string `json:"slot"`
-				FileSize int64  `json:"file_size"`
+			SongID string `json:"song_id"`
+			Files  []struct {
+				Slot       string             `json:"slot"`
+				FileSize   int64              `json:"file_size"`
+				SampleRate int                `json:"sample_rate"`
+				ALACDamage *domain.ALACDamage `json:"alac_damage"`
 			} `json:"files"`
 		} `json:"tracks"`
 	}
@@ -259,6 +271,14 @@ func (c *Client) RecordFiles(ctx context.Context, ref domain.ResourceRef) (Recor
 		for _, f := range t.Files {
 			if f.Slot == "main" {
 				out.Size += f.FileSize
+			}
+			if f.ALACDamage.HasDamage() && t.SongID != "" {
+				if out.ALACDamage == nil {
+					out.ALACDamage = make(map[string]RecordFileDamage)
+				}
+				if _, exists := out.ALACDamage[t.SongID]; !exists || f.Slot == "main" {
+					out.ALACDamage[t.SongID] = RecordFileDamage{Damage: f.ALACDamage, SampleRate: f.SampleRate}
+				}
 			}
 		}
 	}

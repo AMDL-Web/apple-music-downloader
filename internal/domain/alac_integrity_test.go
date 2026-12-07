@@ -1,0 +1,40 @@
+package domain
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestALACDamageTimestampsAndSummary(t *testing.T) {
+	t.Parallel()
+	d := &ALACDamage{
+		PatchedPackets:         3,
+		DamagedEscapeFrames:    3,
+		InvisibleDamagedFrames: 1,
+		FrameIndices:           []int{1831, 1858, 1977},
+		SamplesPerFrame:        4096,
+	}
+	if !d.HasDamage() || d.AffectedFrames() != 3 {
+		t.Fatalf("HasDamage/AffectedFrames unexpected: %+v", d)
+	}
+	wantTS := []string{"2:36.2", "2:38.5", "2:48.7"}
+	if got := d.Timestamps(48000, 5); !reflect.DeepEqual(got, wantTS) {
+		t.Fatalf("Timestamps = %v, want %v", got, wantTS)
+	}
+	summary := d.Summary(48000)
+	for _, want := range []string{"3 ALAC escape frames damaged upstream", "1 invisible to FFmpeg", "2:36.2, 2:38.5, 2:48.7", "not bit-perfect lossless"} {
+		if !strings.Contains(summary, want) {
+			t.Errorf("Summary = %q, missing %q", summary, want)
+		}
+	}
+
+	raw := d.MarshalColumn()
+	parsed := ParseALACDamage(raw)
+	if !reflect.DeepEqual(parsed, d) {
+		t.Fatalf("round-trip ParseALACDamage = %+v, want %+v", parsed, d)
+	}
+	if ParseALACDamage("") != nil || ParseALACDamage("{bad") != nil || ParseALACDamage(`{"patched_packets":0}`) != nil {
+		t.Fatal("ParseALACDamage should return nil for empty/invalid/zero damage")
+	}
+}

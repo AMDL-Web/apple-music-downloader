@@ -231,7 +231,44 @@ func (a *App) trackRow(c *ui.Context, k *Tokens, it *domain.JobItem, accent ui.C
 			trackDuration(c, k, a.songLength(it.DurationMS))
 			ui.Row(c).Width(trackStateWidth).Height(trackControl).Gap(6).Justify(ui.End).AlignItems(ui.Center).Children(func() { trackState(c, k, it) })
 		})
+		if it.Status == domain.ItemCompleted && it.ALACDamage.HasDamage() {
+			alacDamageRow(c, k, it.ALACDamage, it.SampleRate)
+		}
 	})
+}
+
+func alacDamageRow(c *ui.Context, k *Tokens, dmg *domain.ALACDamage, sampleRate int) {
+	if !dmg.HasDamage() {
+		return
+	}
+	ui.Row(c).Gap(6).Padding(0, 8, 6, trackNumber+20).AlignItems(ui.Start).Children(func() {
+		ui.Icon(c, icWarn).FontSize(12).TextColor(k.Warn).Margin(1, 0, 0, 0).Shrink(0)
+		ui.Text(c, formatALACDamageNote(dmg, sampleRate)).FontSize(11).LineHeight(1.35).TextColor(k.Warn).Grow(1).Shrink(1).MinWidth(0)
+	})
+}
+
+func formatALACDamageNote(dmg *domain.ALACDamage, sampleRate int) string {
+	n := dmg.AffectedFrames()
+	if ts := dmg.Timestamps(sampleRate, 4); len(ts) > 0 {
+		where := strings.Join(ts, ", ")
+		if extra := n - len(ts); extra > 0 {
+			where += fmt.Sprintf(" +%d", extra)
+		}
+		return locales.TrackALACDamageNote(n, where)
+	}
+	if len(dmg.FrameIndices) > 0 {
+		limit := min(len(dmg.FrameIndices), 4)
+		parts := make([]string, limit)
+		for i := 0; i < limit; i++ {
+			parts[i] = fmt.Sprintf("#%d", dmg.FrameIndices[i])
+		}
+		where := strings.Join(parts, ", ")
+		if extra := n - limit; extra > 0 {
+			where += fmt.Sprintf(" +%d", extra)
+		}
+		return locales.TrackALACDamageNote(n, where)
+	}
+	return locales.TrackALACDamageNotePlain(n)
 }
 
 // stageCell is a track's stage bar in a column bar wide, which grows while
@@ -307,7 +344,11 @@ func trackState(c *ui.Context, k *Tokens, it *domain.JobItem) {
 	}
 	switch it.Status {
 	case domain.ItemCompleted:
-		show(icCheck, locales.TrackStateSaved(), k.OK)
+		if it.ALACDamage.HasDamage() {
+			show(icWarn, locales.TrackStateALACDamaged(), k.Warn)
+		} else {
+			show(icCheck, locales.TrackStateSaved(), k.OK)
+		}
 	case domain.ItemSkipped:
 		show(icCheck, locales.TrackStateOnDisk(), k.Skip)
 	case domain.ItemUnavailable:

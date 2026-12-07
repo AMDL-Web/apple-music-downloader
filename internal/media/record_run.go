@@ -456,6 +456,9 @@ func (r *trackRun) reportSlot(ctx context.Context, err error) {
 		out := db.FileOutcome{
 			Path: r.item.OutputPath, FileSize: r.item.FileSize, LyricsState: r.item.LyricsStatus,
 		}
+		if r.item.Codec == "alac" {
+			out.ALACDamage = r.item.ALACDamage.Clone()
+		}
 		// An adopted file's quality is the one adoptExisting left on the item.
 		out.Codec, out.QualityLabel = r.item.Codec, r.quality
 		out.BitDepth, out.SampleRate, out.Bitrate = r.item.BitDepth, r.item.SampleRate, r.item.Bitrate

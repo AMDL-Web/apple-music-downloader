@@ -304,10 +304,26 @@ func (a *App) pageHead(c *ui.Context, k *Tokens, l heroLayout, p *store.AlbumPag
 	} else if hints = qualityHints(f.traits); len(hints) > 0 {
 		h.quality, h.hi, hints = localizeQualityHint(hints[0]), hints[0] == "Hi-Res Lossless", hints[1:]
 	}
-	if len(hints) > 0 || f.explicit {
+	hasALACDamage := false
+	if j != nil {
+		for i := range j.Items {
+			if j.Items[i].ALACDamage.HasDamage() {
+				hasALACDamage = true
+				break
+			}
+		}
+	}
+	if !hasALACDamage && p != nil && len(p.Run.ALACDamage) > 0 {
+		hasALACDamage = true
+	}
+	if len(hints) > 0 || f.explicit || hasALACDamage {
 		h.tags = func() {
 			for _, q := range hints {
 				el := tag(c.Key("tag:"+q), k, localizeQualityHint(q), q == "Hi-Res Lossless", hc.meta)
+				a.restFadeTransition(el)
+			}
+			if hasALACDamage {
+				el := warnTag(c.Key("alac-damage"), k, locales.AlbumBadgeALACDamaged())
 				a.restFadeTransition(el)
 			}
 			if f.explicit {
@@ -465,14 +481,15 @@ func jobTracks(j *store.Job) (done, total int) {
 	return al.OnDisk, al.Total
 }
 
-// pageNeedsRun reports a page whose record is whole while no run of it is
-// in the store, which has the record's size and time to read (WatchRun).
+// pageNeedsRun reports a page whose record has downloaded tracks while no run
+// of it is in the store, so WatchRun loads its persisted file sizes, storefront,
+// and any persisted ALAC source-damage warnings.
 func (a *App) pageNeedsRun(p *store.AlbumPage, j *store.Job) bool {
 	if j != nil || p.ID == "" || p.Status != store.SearchReady {
 		return false
 	}
 	mark, _ := a.Store.HitMark(a.albumPageHit(p))
-	return mark == store.MarkDone
+	return mark == store.MarkDone || mark == store.MarkPartial
 }
 
 // pageRegion is the region the page's record was read in, by name: a run's

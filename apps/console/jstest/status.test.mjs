@@ -15,6 +15,8 @@ import {
   progressCells,
   progressLegend,
   CELL_MAX,
+  activityView,
+  alacDamageView,
 } from '../static/js/lib/status.js';
 
 const ROLES = new Set(['info', 'success', 'danger', 'warning', 'neutral', 'skipped']);
@@ -202,4 +204,34 @@ test('runningFirst lifts running jobs and keeps each group in order', () => {
   assert.deepEqual(runningFirst(jobs).map((j) => j.id), ['b', 'd', 'a', 'c']);
   const queuedOnly = jobs.filter((j) => j.status === 'queued');
   assert.equal(runningFirst(queuedOnly), queuedOnly, 'nothing to move returns the same list');
+});
+
+test('alac_repaired activity renders as warning and alacDamageView formats timestamps', () => {
+  const act = activityView({
+    type: 'alac_repaired',
+    phase: 'alac',
+    message: '3 ALAC escape frames damaged upstream at 2:36.2, 2:38.5, 2:48.7',
+  });
+  assert.equal(act.role, 'warning');
+  assert.equal(act.label, 'ALAC source damaged');
+  assert.match(act.text, /2:36\.2/);
+
+  assert.equal(alacDamageView(null, 48000), null);
+  assert.equal(alacDamageView({ patched_packets: 0, damaged_escape_frames: 0 }, 48000), null);
+
+  const dmg = alacDamageView(
+    {
+      patched_packets: 3,
+      damaged_escape_frames: 3,
+      invisible_damaged_frames: 1,
+      frame_indices: [1831, 1858, 1977],
+      samples_per_frame: 4096,
+    },
+    48000,
+  );
+  assert.equal(dmg.count, 3);
+  assert.equal(dmg.badge, '3 frames damaged');
+  assert.match(dmg.detail, /1 invisible to FFmpeg/);
+  assert.match(dmg.detail, /2:36\.2, 2:38\.5, 2:48\.7/);
+  assert.match(dmg.detail, /not bit-perfect lossless/);
 });

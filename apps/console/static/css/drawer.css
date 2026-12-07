@@ -349,6 +349,13 @@
   min-height: 44px;
 }
 
+.track:not([data-detail])[data-warn] {
+  grid-template-areas:
+    "idx main codec len size"
+    ". note note note note";
+  row-gap: var(--s-1);
+}
+
 /* A detail row keeps the codec column for its status line; with no chip in
    it, the title runs across it instead of stopping short. */
 .track[data-detail]:has(> .track-codec:empty) .track-main {
@@ -449,6 +456,7 @@
 }
 
 .track-error,
+.track-warn,
 .track-note {
   grid-area: note;
   font-size: var(--fs-12);
@@ -458,6 +466,23 @@
 
 .track-error {
   color: var(--danger-text);
+}
+
+.track-warn {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  color: var(--warning-text);
+}
+
+.track-warn .icon {
+  flex: none;
+  margin-top: 2px;
+}
+
+.drawer-badges .badge[data-role="warning"] {
+  color: var(--warning-text);
 }
 
 .track-note {
