@@ -95,3 +95,50 @@ func TestStageBarPartialFillDoesNotInflateNarrowSegments(t *testing.T) {
 		x += sw + gap
 	}
 }
+
+func TestShowStageBarEasesDiscreteProgressJumps(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	dl := ui.NewSignal(0.1)
+	tt := ui.NewTester(func() {
+		ui.Row().Style(style.Padding(0, 10)).Children(func() {
+			ui.Box().Style(style.Width(300)).Children(func() {
+				ShowStageBar("bar", func() StageBar {
+					return StageBar{
+						Stages: progress.Stages{1, dl.Get()},
+						Color:  toUI(red),
+						Track:  toUI(grey),
+						Height: 10,
+						Gap:    2,
+					}
+				})
+			})
+		})
+	}, 320, 10)
+	tt.SetScale(1)
+	tt.Advance(time.Second)
+
+	countRed := func() int {
+		img := tt.Image()
+		n := 0
+		for x := 10; x < 310; x++ {
+			if same(img.RGBAAt(x, 5), red) {
+				n++
+			}
+		}
+		return n
+	}
+
+	startW := countRed()
+	dl.Set(0.9)
+	tt.Advance(32 * time.Millisecond)
+	earlyW := countRed()
+	tt.Advance(100 * time.Millisecond)
+	midW := countRed()
+	tt.Advance(1500 * time.Millisecond)
+	endW := countRed()
+
+	if !(startW < earlyW && earlyW < midW && midW < endW) {
+		t.Fatalf("expected smooth progressive stage fill widths start < early < mid < end, got start=%d early=%d mid=%d end=%d", startW, earlyW, midW, endW)
+	}
+}

@@ -50,7 +50,8 @@ func (a *App) flightCopies(k *Tokens) {
 				if f.growing() {
 					// Where the surface carries the layer in this frame, not where it
 					// did in the frame before.
-					o.X, o.Y = o.X-f.ridePrev.X+f.ride.X, o.Y-f.ridePrev.Y+f.ride.Y
+					ridePrev := f.laidRide()
+					o.X, o.Y = o.X-ridePrev.X+f.ride.X, o.Y-ridePrev.Y+f.ride.Y
 				}
 				if f.paired[partTag] == morphs {
 					src, dst := f.src[partTag], f.tag

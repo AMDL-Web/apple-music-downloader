@@ -209,22 +209,40 @@ func (a *App) heroNames(k *Tokens, curJob func() *store.Job, kickerFn func() str
 			}).Style(s.FontSize(heroBy), s.TextColor(hc.meta.Get), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0))
 		}, ui.Span{Text: j0.By(), Style: s.FontSize(heroBy)}, from, partArtist, hc.meta.Peek(), 1)
 		ui.Row().Style(s.Gap(10), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-			ui.DynamicOn(func() [3]string {
+			type heroTagsKey struct {
+				quality, tracks, alac, fb string
+				fbWarn                    bool
+			}
+			ui.DynamicOn(func() heroTagsKey {
 				_ = a.sig.rev.Get()
 				j := curJob()
-				return [3]string{jobQuality(j), fmt.Sprint(a.heroTrackCount(j)), jobALACWarningBadge(j)}
-			}, func(vals [3]string) {
+				fb, fbWarn := jobFallbackBadge(j)
+				return heroTagsKey{
+					quality: jobQuality(j),
+					tracks:  fmt.Sprint(a.heroTrackCount(j)),
+					alac:    jobALACWarningBadge(j),
+					fb:      fb,
+					fbWarn:  fbWarn,
+				}
+			}, func(vals heroTagsKey) {
 				j := curJob()
 				metaCol := hc.meta.Peek()
-				if q := vals[0]; q != "" {
+				if q := vals.quality; q != "" {
 					a.flySourceTag(tag(k, q, isHiRes(q), metaCol), from, q, isHiRes(q), metaCol)
 				}
 				if n := a.heroTrackCount(j); n > 0 {
 					// The page has no place for it: it fades with the queue.
 					tag(k, locales.CountTracks(n), false, metaCol)
 				}
-				if badge := vals[2]; badge != "" {
+				if badge := vals.alac; badge != "" {
 					warnTag(k, badge)
+				}
+				if badge := vals.fb; badge != "" {
+					if vals.fbWarn {
+						warnTag(k, badge)
+					} else {
+						tag(k, badge, false, metaCol)
+					}
 				}
 			})
 		})
@@ -251,6 +269,25 @@ func jobALACWarningBadge(j *store.Job) string {
 		return locales.AlbumBadgeALACPatched()
 	}
 	return ""
+}
+
+func jobFallbackBadge(j *store.Job) (string, bool) {
+	if j == nil {
+		return "", false
+	}
+	var downCodecs, latCodecs []string
+	for i := range j.Items {
+		it := &j.Items[i]
+		if it.Status != domain.ItemCompleted || !it.CodecFallback.HasFallback() {
+			continue
+		}
+		if it.CodecFallback.IsLossyDowngrade() {
+			downCodecs = append(downCodecs, it.CodecFallback.ActualCodec)
+		} else {
+			latCodecs = append(latCodecs, it.CodecFallback.ActualCodec)
+		}
+	}
+	return formatFallbackBadge(downCodecs, latCodecs)
 }
 
 // heroTrackCount returns the track count shown on the hero tag: for a completed

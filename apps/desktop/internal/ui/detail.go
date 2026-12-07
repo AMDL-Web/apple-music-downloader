@@ -19,12 +19,19 @@ import (
 	"amdl/internal/progress"
 )
 
-// albumProgress is a job's album bar with how many tracks finished under
-// its left end, the failed ones counted apart, and the overall percent
-// under its right, which a job that failed or was cancelled leaves out
-// (the album page's, page, keeps it, as done over wanted). ink is the text
-// color the bar's live fill is drawn from.
-func albumProgress(k *Tokens, j *store.Job, key string, h float32, ink, track, working, text s.Color, size float32, page bool) {
+type albumProgressSnap struct {
+	album     progress.Album
+	done      int
+	failed    int
+	total     int
+	short     bool
+	resolving bool
+}
+
+func computeAlbumProgress(j *store.Job, page bool) albumProgressSnap {
+	if j == nil {
+		return albumProgressSnap{}
+	}
 	a := j.Album()
 	done, failed, total := a.OnDisk, a.Failed, a.Total
 	if total == 0 {
@@ -37,25 +44,60 @@ func albumProgress(k *Tokens, j *store.Job, key string, h float32, ink, track, w
 		// A run that ended shares what its tracks figure counts.
 		a.Percent = int(math.Round(float64(done) * 100 / float64(total)))
 	}
-	short := j.Status == domain.JobFailed || j.Status == domain.JobCancelled
-	resolving := total == 0 && (j.Status == domain.JobQueued || j.Status == domain.JobRunning)
+	return albumProgressSnap{
+		album:     a,
+		done:      done,
+		failed:    failed,
+		total:     total,
+		short:     j.Status == domain.JobFailed || j.Status == domain.JobCancelled,
+		resolving: total == 0 && (j.Status == domain.JobQueued || j.Status == domain.JobRunning),
+	}
+}
+
+// albumProgressFn is a reactive job album bar with its finished count and
+// overall percent, keeping widgets.ShowAlbumBar mounted across progress ticks
+// so live and done fills ease smoothly instead of snapping.
+func albumProgressFn(k *Tokens, readJob func() *store.Job, key string, h float32, ink, track, working, text func() s.Color, size float32, page bool) {
+	snap := func() albumProgressSnap {
+		return computeAlbumProgress(readJob(), page)
+	}
 	ui.Column().Style(s.Gap(5)).Children(func() {
-		widgets.AlbumBar{Album: a, Completed: k.OK, Skipped: k.Skip, Failed: k.Bad, Cancelled: k.Muted, Working: working,
-			Live: ink.Alpha(0.38), Track: track, Resolving: resolving, Height: h}.Show(key)
-		ui.Row().Style(s.Gap(8)).Children(func() {
-			if resolving {
-				metaText(locales.DetailResolvingTracks(), size).Style(s.TextColor(text))
-			} else {
-				count := locales.DetailFinishedCount(done, total)
-				if failed > 0 {
-					count = locales.DetailFinishedCountFailed(done, total, failed)
-				}
-				metaText(count, size).Style(s.TextColor(text))
-				ui.Spacer()
-				if !short || page {
-					mono(fmt.Sprintf("%d%%", a.Percent), size).Style(s.TextColor(text))
-				}
+		widgets.ShowAlbumBar(key, func() widgets.AlbumBar {
+			st := snap()
+			return widgets.AlbumBar{
+				Album:     st.album,
+				Completed: k.OK,
+				Skipped:   k.Skip,
+				Failed:    k.Bad,
+				Cancelled: k.Muted,
+				Working:   working(),
+				Live:      ink().Alpha(0.38),
+				Track:     track(),
+				Resolving: st.resolving,
+				Height:    h,
 			}
+		})
+		ui.Row().Style(s.Gap(8)).Children(func() {
+			ui.Show(func() bool { return snap().resolving }, func() {
+				metaText(locales.DetailResolvingTracks(), size).Style(s.TextColor(text))
+			}, func() {
+				metaTextFn(func() string {
+					st := snap()
+					if st.failed > 0 {
+						return locales.DetailFinishedCountFailed(st.done, st.total, st.failed)
+					}
+					return locales.DetailFinishedCount(st.done, st.total)
+				}, size).Style(s.TextColor(text))
+				ui.Spacer()
+				ui.Show(func() bool {
+					st := snap()
+					return !st.short || page
+				}, func() {
+					monoFn(func() string {
+						return fmt.Sprintf("%d%%", snap().album.Percent)
+					}, size).Style(s.TextColor(text))
+				})
+			})
 		})
 	})
 }
@@ -179,18 +221,37 @@ func stageWidth(page float32) float32 {
 // an album's.
 func (a *App) trackList(k *Tokens, accent func() s.Color, bar *ui.Animated) {
 	st := a.albumListState("items:" + a.detailJobID())
-	itemsFn := func() []domain.JobItem {
+	// Pass only stable item IDs to ui.List so per-tick Progress/Status mutations
+	// on domain.JobItem never make ui.List drop and remount rows (which would
+	// recreate StageBar's animated springs at the new value and lose easing).
+	itemIDsFn := func() []string {
 		_ = a.sig.rev.Get()
 		j := a.Store.Detail()
 		if j == nil {
 			return nil
 		}
-		return a.Store.JobItems(j.ID)
+		items := a.Store.JobItems(j.ID)
+		ids := make([]string, len(items))
+		for i := range items {
+			ids[i] = items[i].ID
+		}
+		return ids
+	}
+	lookupItem := func(id string) domain.JobItem {
+		if j := a.Store.Detail(); j != nil {
+			for _, it := range a.Store.JobItems(j.ID) {
+				if it.ID == id {
+					return it
+				}
+			}
+		}
+		return domain.JobItem{ID: id}
 	}
 	ui.Box().Key("album-area").Style(s.Grow(1), s.MinHeight(0)).Children(func() {
-		list := ui.List(itemsFn, func(it domain.JobItem) string { return it.ID }, func(it domain.JobItem, r ui.ListRow) {
+		list := ui.List(itemIDsFn, func(id string) string { return id }, func(id string, r ui.ListRow) {
+			initial := ui.Untrack(func() domain.JobItem { return lookupItem(id) })
 			ui.Column().Style(s.Width(s.Fill), s.Padding(0, scrollGutter, 0, 0)).Children(func() {
-				a.trackRow(k, it, r, accent, bar)
+				a.trackRow(k, initial, r, accent, bar)
 			})
 		}).Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0))
 		listEl := list.Key("album").TrackScroll(st)
@@ -304,8 +365,8 @@ func (a *App) trackRow(k *Tokens, initial domain.JobItem, r ui.ListRow, accent f
 			state.Tooltip(func() string {
 				_ = a.sig.rev.Get()
 				it, _ := curItem()
-				if it.Status == domain.ItemCompleted && it.ALACDamage.HasDamage() {
-					return formatALACDamageNote(it.ALACDamage, it.SampleRate)
+				if it.Status == domain.ItemCompleted {
+					return trackWarningTooltip(it.ALACDamage, it.SampleRate, it.CodecFallback)
 				}
 				return ""
 			})
@@ -356,6 +417,36 @@ func formatALACDamageNote(dmg *domain.ALACDamage, sampleRate int) string {
 		return locales.TrackALACPatchedNote(n, where)
 	}
 	return locales.TrackALACPatchedNotePlain(n)
+}
+
+func formatCodecFallbackNote(fb *domain.CodecFallback) string {
+	if !fb.HasFallback() {
+		return ""
+	}
+	req := locales.CodecName(fb.RequestedCodec)
+	act := locales.CodecName(fb.ActualCodec)
+	reason := strings.TrimSpace(fb.Reason)
+	if fb.IsLossyDowngrade() {
+		if reason != "" {
+			return locales.TrackCodecDowngradeNote(req, act, reason)
+		}
+		return locales.TrackCodecDowngradeNotePlain(req, act)
+	}
+	if reason != "" {
+		return locales.TrackCodecFallbackNote(req, act, reason)
+	}
+	return locales.TrackCodecFallbackNotePlain(req, act)
+}
+
+func trackWarningTooltip(dmg *domain.ALACDamage, sampleRate int, fb *domain.CodecFallback) string {
+	var parts []string
+	if dmg.HasDamage() {
+		parts = append(parts, formatALACDamageNote(dmg, sampleRate))
+	}
+	if fb.HasFallback() {
+		parts = append(parts, formatCodecFallbackNote(fb))
+	}
+	return strings.Join(parts, "\n")
 }
 
 // stageCellFn is a track's stage bar in a column bar wide, which grows while
@@ -447,6 +538,12 @@ func trackState(k *Tokens, it *domain.JobItem) {
 	case domain.ItemCompleted:
 		if it.ALACDamage.HasDamage() {
 			show(icWarn, alacStateLabel(it.ALACDamage), k.Warn)
+		} else if it.CodecFallback.HasFallback() {
+			if it.CodecFallback.IsLossyDowngrade() {
+				show(icWarn, locales.TrackStateDowngraded(), k.Warn)
+			} else {
+				show(icCheck, locales.TrackStateFallback(), k.Muted)
+			}
 		} else {
 			show(icCheck, locales.TrackStateSaved(), k.OK)
 		}

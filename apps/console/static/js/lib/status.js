@@ -362,11 +362,36 @@ export function activityView(entry) {
   const type = (entry && entry.type) || '';
   const known = ACTIVITY_VIEWS[type];
   const plain = type.replaceAll('_', ' ');
-  const label = known ? known[0] : plain.charAt(0).toUpperCase() + plain.slice(1);
+  let label = known ? known[0] : plain.charAt(0).toUpperCase() + plain.slice(1);
+  let role = known ? known[1] : 'neutral';
   const message = errorSummary(entry && entry.message);
   const phase = entry && entry.phase ? String(entry.phase).replaceAll('_', ' ') : '';
-  const text = message && message.toLowerCase() !== plain ? message : phase;
-  return { label, role: known ? known[1] : 'neutral', text };
+  let text = message && message.toLowerCase() !== plain ? message : phase;
+  if (type === 'codec_fallback') {
+    const payload = parseEventPayload(entry && entry.payload);
+    const from = (payload && (payload.requested_codec || payload.from_codec)) || '';
+    const to = (payload && payload.to_codec) || (entry && entry.phase) || '';
+    if (from && to && String(from).toLowerCase() !== String(to).toLowerCase()) {
+      const downgrade = Boolean(payload && payload.is_downgrade) || isCodecDowngrade(from, to);
+      label = downgrade ? 'Codec downgraded' : 'Codec fallback';
+      role = downgrade ? 'warning' : 'info';
+      const why = errorSummary(payload && payload.reason);
+      text = `${fallbackCodecLabel(from)} → ${fallbackCodecLabel(to)}${why ? `: ${why}` : ''}`;
+    }
+  }
+  return { label, role, text };
+}
+
+function parseEventPayload(payload) {
+  if (!payload) return null;
+  if (typeof payload === 'object') return payload;
+  if (typeof payload !== 'string') return null;
+  try {
+    const parsed = JSON.parse(payload);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -432,4 +457,101 @@ export function alacDamageView(dmg, sampleRate = 0) {
   const badge = `${count} ${pNoun} patched`;
   const detail = `ALAC terminator repaired on ${count} ${pNoun}${loc} — missing END tags patched for decodability (source escape-frame damage unconfirmed)`;
   return { count, confirmedEscape: false, badge, detail };
+}
+
+const FALLBACK_CODEC_NAMES = {
+  alac: 'ALAC',
+  ec3: 'Dolby Atmos',
+  ac3: 'Dolby Digital',
+  aac: 'AAC',
+  'aac-binaural': 'AAC Binaural',
+  'aac-downmix': 'AAC Downmix',
+  'aac-lc': 'AAC-LC',
+};
+
+function fallbackCodecLabel(codec) {
+  const key = String(codec || '').trim().toLowerCase();
+  return FALLBACK_CODEC_NAMES[key] || key.toUpperCase();
+}
+
+/**
+ * Reports whether moving from `requested` to `actual` is a lossy quality
+ * downgrade, matching internal/domain.IsCodecDowngrade.
+ */
+export function isCodecDowngrade(requested, actual) {
+  const req = String(requested || '').trim().toLowerCase();
+  const act = String(actual || '').trim().toLowerCase();
+  if (!req || !act || req === act) return false;
+  if (act === 'aac-lc') return true;
+  if (req === 'alac') return true;
+  if (req === 'ec3' || req === 'ac3') return act === 'aac' || act === 'aac-binaural' || act === 'aac-downmix';
+  return false;
+}
+
+/**
+ * Formats persisted codec fallback metadata (`item.codec_fallback` / `file.codec_fallback`)
+ * into a badge, severity role ('warning' for lossy downgrade, 'info' for lateral fallback),
+ * and full explanation text. Returns null when no fallback occurred.
+ */
+export function codecFallbackView(fb) {
+  if (!fb || typeof fb !== 'object') return null;
+  const requested = String(fb.requested_codec || '').trim().toLowerCase();
+  const actual = String(fb.actual_codec || '').trim().toLowerCase();
+  if (!requested || !actual || requested === actual) return null;
+  const isDowngrade = Boolean(fb.is_downgrade) || isCodecDowngrade(requested, actual);
+  const requestedLabel = fallbackCodecLabel(requested);
+  const actualLabel = fallbackCodecLabel(actual);
+  const reason = errorSummary(fb.reason);
+  const role = isDowngrade ? 'warning' : 'info';
+  const badge = isDowngrade ? `Downgraded · ${actualLabel}` : `Fallback · ${actualLabel}`;
+  const lead = isDowngrade ? `Downgraded from ${requestedLabel} to ${actualLabel}` : `Fell back from ${requestedLabel} to ${actualLabel}`;
+  const detail = reason ? `${lead}: ${reason}` : lead;
+  return { requested, actual, requestedLabel, actualLabel, reason, isDowngrade, role, badge, detail };
+}
+
+/**
+ * Summarizes persisted codec fallbacks across a job's completed items or a
+ * record's done slots for header badges and completion warning banners.
+ */
+export function fallbackSummary(fallbacks) {
+  const views = (Array.isArray(fallbacks) ? fallbacks : []).map(codecFallbackView).filter(Boolean);
+  if (views.length === 0) return null;
+  const downgraded = views.filter((v) => v.isDowngrade);
+  const lateral = views.filter((v) => !v.isDowngrade);
+  const uniformLabel = (list) => {
+    const labels = [...new Set(list.map((v) => v.actualLabel))];
+    return labels.length === 1 ? labels[0] : '';
+  };
+  if (downgraded.length > 0) {
+    const target = uniformLabel(downgraded);
+    const badge = target ? `Downgraded · ${target}` : 'Quality downgraded';
+    const noun = downgraded.length === 1 ? 'track' : 'tracks';
+    const banner = target
+      ? `${downgraded.length} ${noun} downgraded to ${target} because the preferred codec was unavailable.`
+      : `${downgraded.length} ${noun} downgraded to a lower codec because the preferred codec was unavailable.`;
+    return {
+      count: views.length,
+      downgradedCount: downgraded.length,
+      lateralCount: lateral.length,
+      isDowngrade: true,
+      role: 'warning',
+      badge,
+      banner,
+      title: banner,
+    };
+  }
+  const target = uniformLabel(lateral);
+  const badge = target ? `Fallback · ${target}` : 'Codec fallback';
+  const noun = lateral.length === 1 ? 'track' : 'tracks';
+  const title = target ? `${lateral.length} ${noun} fell back to ${target}.` : `${lateral.length} ${noun} fell back to another codec.`;
+  return {
+    count: views.length,
+    downgradedCount: 0,
+    lateralCount: lateral.length,
+    isDowngrade: false,
+    role: 'info',
+    badge,
+    banner: '',
+    title,
+  };
 }

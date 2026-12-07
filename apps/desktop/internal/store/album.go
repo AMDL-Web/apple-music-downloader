@@ -44,12 +44,13 @@ type AlbumPage struct {
 // took. Key names the record and its done tracks the figures were asked for,
 // OK is set once they came, and Took is zero when no run is left to ask.
 type PageRun struct {
-	Key        string
-	Size       int64
-	Took       time.Duration
-	Storefront string
-	ALACDamage map[string]client.RecordFileDamage
-	OK         bool
+	Key           string
+	Size          int64
+	Took          time.Duration
+	Storefront    string
+	ALACDamage    map[string]client.RecordFileDamage
+	CodecFallback map[string]*domain.CodecFallback
+	OK            bool
 }
 
 func newAlbumPage() AlbumPage {
@@ -369,7 +370,7 @@ func (s *Store) WatchRun(want bool) {
 		}
 		s.postIf(ctx, func() {
 			if q := &s.Search.Album; q.Run.Key == key && err == nil {
-				q.Run = PageRun{Key: key, Size: files.Size, Took: took, Storefront: files.Storefront, ALACDamage: files.ALACDamage, OK: true}
+				q.Run = PageRun{Key: key, Size: files.Size, Took: took, Storefront: files.Storefront, ALACDamage: files.ALACDamage, CodecFallback: files.CodecFallback, OK: true}
 			}
 		})
 	}()

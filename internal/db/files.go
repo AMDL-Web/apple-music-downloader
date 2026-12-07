@@ -14,19 +14,20 @@ import (
 var ErrFileNotFound = errors.New("file slot not found")
 
 const fileColumns = `owner_kind, owner_id, song_id, slot, audio_state, lyrics_state, quality_priority, codec, quality_label,
-	bit_depth, sample_rate, bitrate, file_size, alac_damage, path, failures, next_attempt_at, last_error, last_run_id, completed_at, checked_at, updated_at`
+	bit_depth, sample_rate, bitrate, file_size, alac_damage, codec_fallback, path, failures, next_attempt_at, last_error, last_run_id, completed_at, checked_at, updated_at`
 
 func scanFile(row jobScanner) (domain.File, error) {
 	var (
-		f                                             domain.File
-		ownerKind, audio, lyrics, alacDamage, updated string
-		priority, next, completed, checked            sql.NullString
+		f                                                            domain.File
+		ownerKind, audio, lyrics, alacDamage, codecFallback, updated string
+		priority, next, completed, checked                           sql.NullString
 	)
 	if err := row.Scan(&ownerKind, &f.OwnerID, &f.SongID, &f.Slot, &audio, &lyrics, &priority, &f.Codec, &f.QualityLabel,
-		&f.BitDepth, &f.SampleRate, &f.Bitrate, &f.FileSize, &alacDamage, &f.Path, &f.Failures, &next, &f.LastError, &f.LastRunID, &completed, &checked, &updated); err != nil {
+		&f.BitDepth, &f.SampleRate, &f.Bitrate, &f.FileSize, &alacDamage, &codecFallback, &f.Path, &f.Failures, &next, &f.LastError, &f.LastRunID, &completed, &checked, &updated); err != nil {
 		return domain.File{}, err
 	}
 	f.ALACDamage = domain.ParseALACDamage(alacDamage)
+	f.CodecFallback = domain.ParseCodecFallback(codecFallback)
 	f.OwnerKind = domain.ResourceKind(ownerKind)
 	f.AudioState = domain.AudioState(audio)
 	f.LyricsState = domain.LyricsStatus(lyrics)

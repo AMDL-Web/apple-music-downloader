@@ -67,8 +67,8 @@ export const FIELDS = [
     section: 'quality',
     type: 'list',
     label: 'Codec priority',
-    help: 'Tried top to bottom · AAC always last',
-    defaultValue: ['alac'],
+    help: 'Tried top to bottom when fallback is on',
+    defaultValue: ['alac', 'aac'],
     minItems: 1,
     addNoun: 'codec',
     options: [

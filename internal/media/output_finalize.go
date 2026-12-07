@@ -63,6 +63,7 @@ func (r *trackRun) adoptExisting(ctx context.Context, outPath string, size int64
 	}
 	item.OutputPath = domain.AbsolutePath(outPath)
 	item.Status = domain.ItemSkipped
+	item.CodecFallback = nil
 	markResolved(&item.Progress)
 	item.FileSize = size
 	item.RetryKind = ""

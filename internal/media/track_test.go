@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -779,7 +780,7 @@ func TestEnrichReusedAcrossCodecFallbackAndRetries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cfg := simulateConfig(t)
 		cfg.Download.MaxAttempts = 2
-		cfg.Download.QualityPriority = []string{"alac"}
+		cfg.Download.QualityPriority = []string{"alac", "aac"}
 		cfg.Download.CodecAlternative = true
 		cfg.Download.EmbedCover = true
 		cfg.Download.EmbedLyrics = true
@@ -877,4 +878,89 @@ func TestEnrichReusedAcrossCodecFallbackAndRetries(t *testing.T) {
 			t.Fatalf("second awaitEnrich mismatch: (%+v, %q) vs (%+v, %q)", l1, c1, l2, c2)
 		}
 	})
+}
+
+type slotFailureCapture struct {
+	jobs.RecordReporter
+	failedCause error
+}
+
+func (c *slotFailureCapture) ClaimSlot(context.Context, string, domain.FileKey, string) error {
+	return nil
+}
+
+func (c *slotFailureCapture) SlotFailed(_ context.Context, _ string, _ domain.FileKey, cause error) (domain.AudioState, error) {
+	c.failedCause = cause
+	if jobs.IsNonRetryable(cause) {
+		return domain.AudioGivenUp, nil
+	}
+	return domain.AudioFailed, nil
+}
+
+// TestRunCodecsPreservesRetryableErrorOverUnavailableFallback verifies that
+// when quality_priority lists an available codec whose fetch fails transiently
+// before an unavailable fallback codec (e.g. ["alac", "aac"]), the transient
+// error is preserved rather than letting the non-retryable fallback cause
+// SlotFailed to give up immediately.
+func TestRunCodecsPreservesRetryableErrorOverUnavailableFallback(t *testing.T) {
+	t.Parallel()
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/master.m3u8" {
+			_, _ = w.Write([]byte("#EXTM3U\n" +
+				"#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-alac-stereo-44100-16\",NAME=\"Lossless\",BIT-DEPTH=16,SAMPLE-RATE=44100\n" +
+				"#EXT-X-STREAM-INF:BANDWIDTH=1411200,AVERAGE-BANDWIDTH=1200000,AUDIO=\"audio-alac-stereo-44100-16\",CODECS=\"alac\"\n" +
+				"alac.m3u8\n"))
+			return
+		}
+		http.Error(w, "temporary 503", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(srv.Close)
+
+	cfg := aacLCRunConfig(t)
+	cfg.Download.QualityPriority = []string{"alac", "aac"}
+	cfg.Download.CodecAlternative = true
+	cfg.Download.EmbedCover = false
+	cfg.Download.EmbedLyrics = false
+
+	song := applemusic.Song{ID: "song-1", Name: "Track", ArtistName: "Artist", AlbumName: "Album", TrackNumber: 1}
+	d := newTestDownloader(&Downloader{
+		cfg:     cfg,
+		catalog: fakeDownloaderCatalog{song: song},
+		wrapper: fakeDownloaderWrapper{
+			m3u8: srv.URL + "/master.m3u8",
+		},
+	})
+	reporter := &recordingReporter{}
+	capture := &slotFailureCapture{}
+	target := trackTarget{
+		storefront: "cn", collectionType: applemusic.TypeAlbum,
+		collectionName: "Album", collectionID: "album-1", collectionIndex: 1,
+	}
+	run := d.newTrackRun(
+		domain.Job{ID: "job-1"},
+		domain.JobItem{ID: "item-1", JobID: "job-1", AdamID: "song-1"},
+		song, target, newTrackMetadataResolver(d, "cn"), reporter,
+	)
+	run.slot = &jobs.PlannedSlot{
+		FileKey: domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "album-1", SongID: "song-1", Slot: domain.SlotMain},
+	}
+	run.record = capture
+
+	err := run.run(context.Background())
+	if err == nil {
+		t.Fatal("run() = nil, want transient error")
+	}
+	if errors.As(err, new(slotUnavailableError)) {
+		t.Fatalf("run() returned slotUnavailableError (%v), want retryable failure", err)
+	}
+	if isNonRetryableError(err) || jobs.IsNonRetryable(err) {
+		t.Fatalf("run() error %v is marked non-retryable; unavailable fallback suppressed retry", err)
+	}
+	if !strings.Contains(err.Error(), "503") {
+		t.Fatalf("run() error = %v, want 503 transient failure", err)
+	}
+	if capture.failedCause == nil || jobs.IsNonRetryable(capture.failedCause) {
+		t.Fatalf("SlotFailed cause = %v (nonRetryable=%v), want retryable transient error", capture.failedCause, jobs.IsNonRetryable(capture.failedCause))
+	}
 }

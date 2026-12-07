@@ -81,8 +81,8 @@ func ShowCover(read func() Cover) ui.Element {
 			return cv.Size * p.Scale, p.Radius
 		}).Style(
 			s.Position(s.Absolute),
-			s.Left(func() s.Length { return s.Px(place().X) }),
-			s.Top(func() s.Length { return s.Px(place().Y) }),
+			s.Left(func() s.Length { return s.Offset(place().X) }),
+			s.Top(func() s.Length { return s.Offset(place().Y) }),
 		)
 		ui.Effect(func() {
 			p := place()

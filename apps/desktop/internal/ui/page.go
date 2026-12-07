@@ -459,14 +459,34 @@ func (a *App) pageBand(k *Tokens, l heroLayout, hcLive *heroColorsLive) {
 		}
 		bar := ui.Column().Key("bar").Style(barAttrs...)
 		bar.Children(func() {
-			ui.Dynamic(func() {
+			// Key by job ID rather than rebuilding on every a.sig.rev tick so
+			// widgets.ShowAlbumBar retains its Animated springs across SSE
+			// progress updates and eases smoothly.
+			ui.DynamicOn(func() string {
 				_ = a.sig.rev.Get()
-				j := s.Detail()
-				if j == nil {
+				if j := s.Detail(); j != nil {
+					return j.ID
+				}
+				return ""
+			}, func(jobID string) {
+				if jobID == "" {
 					return
 				}
-				hc := heroColorsFor(a.pagePalette(), k)
-				albumProgress(k, j, "album", 8, hc.title, hc.title.Alpha(0.16), hc.accent, hc.meta, 12, true)
+				albumProgressFn(
+					k,
+					func() *store.Job {
+						_ = a.sig.rev.Get()
+						return s.Detail()
+					},
+					"album",
+					8,
+					hcLive.title.Get,
+					func() style.Color { return hcLive.title.Get().Alpha(0.16) },
+					hcLive.accent.Get,
+					hcLive.meta.Get,
+					12,
+					true,
+				)
 			})
 		})
 	})
@@ -510,6 +530,7 @@ func (a *App) pageHead(k *Tokens, l heroLayout, p *store.AlbumPage, j *store.Job
 		h.quality, h.hi, h.hints = localizeQualityHint(hints[0]), hints[0] == "Hi-Res Lossless", hints[1:]
 	}
 	h.alacBadge = albumALACWarningBadge(p, j)
+	h.fallbackBadge, h.fallbackWarn = albumFallbackBadge(p, j)
 	h.explicit = f.explicit
 	return h
 }
@@ -697,6 +718,81 @@ func albumALACWarningBadge(p *store.AlbumPage, j *store.Job) string {
 		return locales.AlbumBadgeALACPatched()
 	}
 	return ""
+}
+
+// trackCodecFallback returns the effective persisted codec fallback for a
+// track on an album page, preferring a completed item's own fallback metadata
+// and otherwise keeping persisted record file metadata across all slots on disk.
+func trackCodecFallback(p *store.AlbumPage, songID string, it *domain.JobItem) *domain.CodecFallback {
+	if it != nil && it.Status == domain.ItemCompleted && it.CodecFallback.HasFallback() {
+		return it.CodecFallback
+	}
+	if p != nil && songID != "" {
+		if fb, ok := p.Run.CodecFallback[songID]; ok && fb.HasFallback() {
+			return fb
+		}
+	}
+	return nil
+}
+
+// albumFallbackBadge returns the header fallback/downgrade badge text and
+// whether it warrants amber warning styling (lossy downgrade vs calm lateral
+// fallback), merging completed items from the selected run with persisted file
+// metadata across all slots on disk.
+func albumFallbackBadge(p *store.AlbumPage, j *store.Job) (badge string, warn bool) {
+	var downCodecs, latCodecs []string
+	add := func(fb *domain.CodecFallback) {
+		if !fb.HasFallback() {
+			return
+		}
+		if fb.IsLossyDowngrade() {
+			downCodecs = append(downCodecs, fb.ActualCodec)
+		} else {
+			latCodecs = append(latCodecs, fb.ActualCodec)
+		}
+	}
+	if j != nil {
+		for i := range j.Items {
+			it := &j.Items[i]
+			if it.Status == domain.ItemCompleted {
+				add(it.CodecFallback)
+			}
+		}
+	}
+	if p != nil {
+		for _, fb := range p.Run.CodecFallback {
+			add(fb)
+		}
+	}
+	return formatFallbackBadge(downCodecs, latCodecs)
+}
+
+func formatFallbackBadge(downCodecs, latCodecs []string) (badge string, warn bool) {
+	uniform := func(list []string) string {
+		if len(list) == 0 {
+			return ""
+		}
+		first := list[0]
+		for _, c := range list[1:] {
+			if c != first {
+				return ""
+			}
+		}
+		return first
+	}
+	if len(downCodecs) > 0 {
+		if c := uniform(downCodecs); c != "" {
+			return locales.AlbumBadgeDowngradedCodec(locales.CodecName(c)), true
+		}
+		return locales.AlbumBadgeDowngraded(), true
+	}
+	if len(latCodecs) > 0 {
+		if c := uniform(latCodecs); c != "" {
+			return locales.AlbumBadgeFallbackCodec(locales.CodecName(c)), false
+		}
+		return locales.AlbumBadgeFallback(), false
+	}
+	return "", false
 }
 
 // pageNeedsRun reports a page whose record has saved tracks, so WatchRun loads

@@ -12,8 +12,7 @@ import (
 )
 
 // codecs are the qualities download.quality_priority takes, in the desktop
-// app's words (apps/desktop/internal/ui#configFields). AAC-LC is not one:
-// the server always tries it last.
+// app's words (apps/desktop/internal/ui#configFields).
 var codecs = []struct{ id, label string }{
 	{"alac", "ALAC (lossless)"}, {"ec3", "Dolby Atmos (E-AC-3)"}, {"ac3", "Dolby Digital (AC-3)"},
 	{"aac", "AAC (Enhanced HLS)"}, {"he", "HE-AAC (Efficient)"}, {"aac-binaural", "AAC binaural"}, {"aac-downmix", "AAC Dolby downmix"},
@@ -139,7 +138,7 @@ func (m *model) savePriority(on []string) tea.Cmd {
 	return m.do("quality priority", func(ctx context.Context) (string, error) {
 		body := map[string]any{"download": map[string]any{"quality_priority": on}}
 		_, err := m.c.Call(ctx, http.MethodPut, "/api/v1/config", nil, body)
-		return "quality priority: " + strings.Join(on, ", ") + ", then AAC/HE-AAC", err
+		return "quality priority: " + strings.Join(on, ", "), err
 	})
 }
 

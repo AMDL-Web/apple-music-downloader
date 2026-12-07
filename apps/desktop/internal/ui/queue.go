@@ -568,9 +568,11 @@ const (
 )
 
 type queueListItem struct {
-	part queuePart
-	key  string
-	row  store.QueueRow
+	part      queuePart
+	key       string
+	hasRecord bool
+	ref       domain.ResourceRef
+	jobID     string
 }
 
 // queueList is the queue's list of filter tab: Up next, the failed adds,
@@ -598,13 +600,13 @@ func (a *App) queueList(k *Tokens, tab store.Tab, compact func() bool) {
 			items = append(items, queueListItem{part: partEarlier, key: "earlier"})
 		}
 		for _, r := range snap.rows {
-			rk := ""
 			if r.Record != nil {
-				rk = "rec:" + string(r.Record.Ref.Kind) + ":" + r.Record.Ref.ID
+				rk := "rec:" + string(r.Record.Ref.Kind) + ":" + r.Record.Ref.ID
+				items = append(items, queueListItem{part: partRow, key: rk, hasRecord: true, ref: r.Record.Ref})
 			} else if r.Run != nil {
-				rk = "run:" + r.Run.ID
+				rk := "run:" + r.Run.ID
+				items = append(items, queueListItem{part: partRow, key: rk, jobID: r.Run.ID})
 			}
-			items = append(items, queueListItem{part: partRow, key: rk, row: r})
 		}
 		if failedMore {
 			items = append(items, queueListItem{part: partMore, key: "more"})
@@ -626,7 +628,7 @@ func (a *App) queueList(k *Tokens, tab store.Tab, compact func() bool) {
 					})
 				})
 			case partRow:
-				a.queueRow(k, it.row, compact)
+				a.queueRow(k, it, compact)
 			case partUpNext:
 				a.upNext(k, compact)
 			case partAdds:
@@ -676,6 +678,9 @@ func (a *App) jobRow(k *Tokens, jobID string, initial *store.Job, compact func()
 	s := a.Store
 	curJob := func() *store.Job {
 		if j := s.Job(jobID); j != nil {
+			return j
+		}
+		if j := s.Queue.FindRun(jobID); j != nil {
 			return j
 		}
 		return initial

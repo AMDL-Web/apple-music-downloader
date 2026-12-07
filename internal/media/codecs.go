@@ -28,9 +28,6 @@ func configuredCodecs(cfg config.DownloadConfig) ([]string, error) {
 	if !cfg.CodecAlternative && len(values) > 1 {
 		values = values[:1]
 	}
-	if cfg.CodecAlternative {
-		values = append(values, "aac", "he")
-	}
 	codecs := make([]string, 0, len(values))
 	seen := make(map[string]struct{}, len(values))
 	for _, value := range values {

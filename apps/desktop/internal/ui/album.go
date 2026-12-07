@@ -162,12 +162,14 @@ func (a *App) albumListState(key string) *ui.ScrollState {
 	return a.albumList
 }
 
+// albumRow carries only comparable row identity (no slices or mutable State)
+// so ui.List preserves mounted rows and their StageBar/hover animations across
+// store revisions.
 type albumRow struct {
 	key      string
 	disc     int
 	first    bool
 	trackIdx int
-	track    client.AlbumTrack
 }
 
 // albumTracks lists the album's songs by disc using a virtualized ui.List so
@@ -186,13 +188,13 @@ func (a *App) albumTracks(k *Tokens, accent func() style.Color, bar *ui.Animated
 				if i == 0 || t.DiscNumber != al.Tracks[i-1].DiscNumber {
 					rows = append(rows, albumRow{key: fmt.Sprint("disc", t.DiscNumber), disc: t.DiscNumber, first: i == 0, trackIdx: -1})
 				}
-				rows = append(rows, albumRow{key: t.ID, trackIdx: i, track: t})
+				rows = append(rows, albumRow{key: t.ID, trackIdx: i})
 			}
 			return rows
 		}
 		rows := make([]albumRow, len(al.Tracks))
 		for i, t := range al.Tracks {
-			rows[i] = albumRow{key: t.ID, trackIdx: i, track: t}
+			rows[i] = albumRow{key: t.ID, trackIdx: i}
 		}
 		return rows
 	}
@@ -210,7 +212,19 @@ func (a *App) albumTracks(k *Tokens, accent func() style.Color, bar *ui.Animated
 					})
 					return
 				}
-				a.trackLine(k, r.track, r.trackIdx, accent, bar)
+				tr := ui.Untrack(func() client.AlbumTrack {
+					tracks := s.Search.Album.Album.Tracks
+					if r.trackIdx >= 0 && r.trackIdx < len(tracks) && tracks[r.trackIdx].ID == r.key {
+						return tracks[r.trackIdx]
+					}
+					for _, t := range tracks {
+						if t.ID == r.key {
+							return t
+						}
+					}
+					return client.AlbumTrack{ID: r.key}
+				})
+				a.trackLine(k, tr, r.trackIdx, accent, bar)
 			})
 		}).Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0))
 		listEl := list.Key("album").TrackScroll(st)
@@ -427,43 +441,86 @@ func (a *App) trackLine(k *Tokens, t client.AlbumTrack, trackIdx int, accent fun
 				_ = a.sig.rev.Get()
 				_, _, _, m, _, _, _, _ := rowState()
 				if m.mark == store.MarkDone || (m.item != nil && (m.item.Status == domain.ItemCompleted || m.item.Status == domain.ItemSkipped)) {
-					if dmg, sr := trackALACDamage(&s.Search.Album, t.ID, m.item); dmg.HasDamage() {
-						return formatALACDamageNote(dmg, sr)
-					}
+					dmg, sr := trackALACDamage(&s.Search.Album, t.ID, m.item)
+					fb := trackCodecFallback(&s.Search.Album, t.ID, m.item)
+					return trackWarningTooltip(dmg, sr, fb)
 				}
 				return ""
 			})
 			state.Children(func() {
-				ui.Dynamic(func() {
+				type trackStateKey struct {
+					kind string
+					text string
+				}
+				ui.DynamicOn(func() trackStateKey {
 					_ = a.sig.rev.Get()
 					_, _, _, m, _, queued, wait, _ := rowState()
 					switch {
 					case m.item != nil:
 						if m.item.Status == domain.ItemCompleted || m.item.Status == domain.ItemSkipped {
 							if dmg, _ := trackALACDamage(&s.Search.Album, t.ID, m.item); dmg.HasDamage() {
-								stateWord(icWarn, alacStateLabel(dmg), k.Warn)
-							} else {
-								trackState(k, m.item)
+								return trackStateKey{kind: "warn", text: alacStateLabel(dmg)}
 							}
-						} else {
-							trackState(k, m.item)
+							if fb := trackCodecFallback(&s.Search.Album, t.ID, m.item); fb.HasFallback() {
+								if fb.IsLossyDowngrade() {
+									return trackStateKey{kind: "warn", text: locales.TrackStateDowngraded()}
+								}
+								return trackStateKey{kind: "fallback", text: locales.TrackStateFallback()}
+							}
 						}
+						_, txt, working := stateLabel(m.item)
+						if working {
+							return trackStateKey{kind: "item-work:" + string(m.item.Status), text: txt}
+						}
+						return trackStateKey{kind: "item:" + string(m.item.Status), text: txt}
 					case m.mark == store.MarkDone:
 						if dmg, _ := trackALACDamage(&s.Search.Album, t.ID, nil); dmg.HasDamage() {
-							stateWord(icWarn, alacStateLabel(dmg), k.Warn)
-						} else {
-							stateWord(icCheck, locales.TrackStateOnDisk(), k.OK)
+							return trackStateKey{kind: "warn", text: alacStateLabel(dmg)}
 						}
+						if fb := trackCodecFallback(&s.Search.Album, t.ID, nil); fb.HasFallback() {
+							if fb.IsLossyDowngrade() {
+								return trackStateKey{kind: "warn", text: locales.TrackStateDowngraded()}
+							}
+							return trackStateKey{kind: "fallback", text: locales.TrackStateFallback()}
+						}
+						return trackStateKey{kind: "done"}
 					case queued || m.mark == store.MarkActive && waiting(m.item):
-						stateWord(icClock, locales.TrackStateWaiting(), k.Muted)
+						return trackStateKey{kind: "waiting"}
 					case m.mark == store.MarkActive:
-						stateWord(icDown, locales.TileInQueue(), k.Accent)
+						return trackStateKey{kind: "active"}
 					case wait:
-						ui.Text("…").Style(style.FontSize(13), style.FontWeight(700), style.TextColor(k.Muted))
+						return trackStateKey{kind: "starting"}
 					case th.URL != "":
+						return trackStateKey{kind: "download"}
+					default:
+						return trackStateKey{}
+					}
+				}, func(sk trackStateKey) {
+					switch {
+					case sk.kind == "warn":
+						stateWord(icWarn, sk.text, k.Warn)
+					case sk.kind == "fallback":
+						stateWord(icCheck, sk.text, k.Muted)
+					case sk.kind == "done":
+						stateWord(icCheck, locales.TrackStateOnDisk(), k.OK)
+					case sk.kind == "waiting":
+						stateWord(icClock, locales.TrackStateWaiting(), k.Muted)
+					case sk.kind == "active":
+						stateWord(icDown, locales.TileInQueue(), k.Accent)
+					case sk.kind == "starting":
+						ui.Text("…").Style(style.FontSize(13), style.FontWeight(700), style.TextColor(k.Muted))
+					case sk.kind == "download":
 						// A song of a library playlist that the catalog does not
 						// have has no download.
 						a.trackDownload(k, th, pointed)
+					case sk.kind != "":
+						it := ui.Untrack(func() *domain.JobItem {
+							_, _, _, m, _, _, _, _ := rowState()
+							return m.item
+						})
+						if it != nil {
+							trackState(k, it)
+						}
 					}
 				})
 			})

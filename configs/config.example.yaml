@@ -119,10 +119,11 @@ download:
   # - aac-downmix: Dolby downmix AAC
   # - ec3: Dolby Digital Plus / Dolby Atmos
   # - ac3: Dolby Digital
-  # When codec_alternative is true, native AAC and HE-AAC are appended as final fallbacks. Default: ["alac"].
+  # Default: ["alac", "aac"].
   # Runtime-mutable through PUT /api/v1/config and config reload; no restart required.
-  quality_priority: ["alac"]
-  # bool: true tries the next codec in quality_priority after failure; false only tries the first codec.
+  quality_priority: ["alac", "aac"]
+  # bool: true walks quality_priority in order after a codec is unavailable or fails (never silently
+  # appending unlisted codecs); false only tries the first codec.
   # Runtime-mutable through PUT /api/v1/config and config reload; no restart required.
   codec_alternative: true
   # integer: maximum runs in flight (a run is one download pass over one album, playlist or

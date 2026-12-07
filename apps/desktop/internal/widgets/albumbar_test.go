@@ -81,3 +81,55 @@ func TestAlbumBarIsWholeWhenCellsWouldBeTooThin(t *testing.T) {
 		}
 	}
 }
+
+func TestShowAlbumBarEasesDiscreteProgressJumps(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	prog := ui.NewSignal(0.1)
+	tt := ui.NewTester(func() {
+		ui.Row().Style(style.Padding(0, 10)).Children(func() {
+			ui.Box().Style(style.Width(300)).Children(func() {
+				ShowAlbumBar("bar", func() AlbumBar {
+					v := prog.Get()
+					return AlbumBar{
+						Album: progress.Album{
+							Total: 1, Lit: 1, OnDisk: 1,
+							Done: v, Live: v,
+							Runs: []progress.Run{{Status: domain.ItemCompleted, Share: 1}},
+						},
+						Completed: toUI(green),
+						Live:      style.RGBA(0, 0, 0, 0),
+						Track:     toUI(grey),
+						Height:    10,
+					}
+				})
+			})
+		})
+	}, 320, 10)
+	tt.SetScale(1)
+	tt.Advance(time.Second)
+
+	countGreen := func() int {
+		img := tt.Image()
+		n := 0
+		for x := 10; x < 310; x++ {
+			if same(img.RGBAAt(x, 5), green) {
+				n++
+			}
+		}
+		return n
+	}
+
+	startW := countGreen()
+	prog.Set(0.9)
+	tt.Advance(32 * time.Millisecond)
+	earlyW := countGreen()
+	tt.Advance(100 * time.Millisecond)
+	midW := countGreen()
+	tt.Advance(1500 * time.Millisecond)
+	endW := countGreen()
+
+	if !(startW < earlyW && earlyW < midW && midW < endW) {
+		t.Fatalf("expected smooth progressive fill widths start < early < mid < end, got start=%d early=%d mid=%d end=%d", startW, earlyW, midW, endW)
+	}
+}

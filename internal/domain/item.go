@@ -173,6 +173,10 @@ type JobItem struct {
 	// detected during inline verification or repair. Nil for clean tracks and
 	// non-ALAC codecs; cleared on retry.
 	ALACDamage *ALACDamage `json:"alac_damage,omitempty"`
+	// CodecFallback records when the track did not land in the preferred
+	// (first) codec of quality_priority and instead fell back to a later codec.
+	// Nil when the preferred codec succeeded; cleared on retry.
+	CodecFallback *CodecFallback `json:"codec_fallback,omitempty"`
 	// Slot, OwnerKind and OwnerID name the files row this item downloads:
 	// Slot is SlotMain or a codec id; the owner is empty for station items,
 	// and the job's resource names it for the others.
@@ -233,6 +237,7 @@ func (i *JobItem) ResetForRetry() {
 	i.BitDepth, i.SampleRate, i.Bitrate = 0, 0, 0
 	i.FileSize = 0
 	i.ALACDamage = nil
+	i.CodecFallback = nil
 	i.LyricsStatus = LyricsPending
 	i.RetryKind = ""
 	i.Attempt = 0

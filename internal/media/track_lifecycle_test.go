@@ -32,9 +32,9 @@ func slowSimulatedAlbum(t *testing.T) (*Downloader, domain.Job, string) {
 	cfg := simulateConfig(t)
 	cfg.Simulate.MinSpeedKBps, cfg.Simulate.MaxSpeedKBps = 1, 1
 	cfg.Download.MaxAttempts = config.Default().Download.MaxAttempts
-	// No track has a manifest, so aac falls through to the AAC-LC floor at
-	// once (config validation does not accept aac-lc itself here).
-	cfg.Download.QualityPriority = []string{"aac"}
+	// No track has a manifest, so alac falls through to the configured aac
+	// fallback at once.
+	cfg.Download.QualityPriority = []string{"alac", "aac"}
 	cfg.Download.CodecAlternative = true
 	cfg.Download.MaxParallelDownloads = 1
 	cfg.Download.EmbedCover = false
@@ -86,6 +86,11 @@ func TestUserCancelFinishesEveryUnfinishedItemAsCancelled(t *testing.T) {
 			if item.Status != domain.ItemCancelled || item.StatusMessage != "Cancelled" {
 				t.Errorf("item %s = %s/%q, want cancelled/Cancelled", item.ID, item.Status, item.StatusMessage)
 			}
+			// Cancelling mid-fallback transfer must not persist a downgrade badge for
+			// an unsaved file.
+			if item.CodecFallback != nil {
+				t.Errorf("cancelled item %s persisted CodecFallback = %+v, want nil", item.ID, item.CodecFallback)
+			}
 		}
 		// Stream-only clients converge: every item's last event says cancelled.
 		last := map[string]domain.Event{}
@@ -102,6 +107,8 @@ func TestUserCancelFinishesEveryUnfinishedItemAsCancelled(t *testing.T) {
 			}
 			if snapshot := itemProgressSnapshot(t, ev); snapshot.Status != domain.ItemCancelled {
 				t.Errorf("cancelled event snapshot status = %s", snapshot.Status)
+			} else if snapshot.CodecFallback != nil {
+				t.Errorf("cancelled event snapshot persisted CodecFallback = %+v, want nil", snapshot.CodecFallback)
 			}
 		}
 		if _, err := os.Stat(checkpoint); !os.IsNotExist(err) {
@@ -124,6 +131,9 @@ func TestShutdownLeavesItemsAndCheckpointsForRecovery(t *testing.T) {
 		statuses := map[domain.ItemStatus]int{}
 		for _, item := range reporter.snapshot() {
 			statuses[item.Status]++
+			if item.CodecFallback != nil {
+				t.Errorf("unfinished item %s after shutdown persisted CodecFallback = %+v, want nil", item.ID, item.CodecFallback)
+			}
 			switch item.Status {
 			case domain.ItemCompleted, domain.ItemSkipped, domain.ItemFailed, domain.ItemCancelled:
 				t.Errorf("item %s = %s after shutdown, want it left mid-pipeline for recovery", item.ID, item.Status)
@@ -255,7 +265,7 @@ func TestMissingEnhancedManifestFallsBackWithoutRetrying(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cfg := simulateConfig(t)
 		cfg.Download.MaxAttempts = 3
-		cfg.Download.QualityPriority = []string{"alac"}
+		cfg.Download.QualityPriority = []string{"alac", "aac"}
 		cfg.Download.CodecAlternative = true
 		reporter := &recordingReporter{}
 		d := newTestDownloader(&Downloader{cfg: cfg})

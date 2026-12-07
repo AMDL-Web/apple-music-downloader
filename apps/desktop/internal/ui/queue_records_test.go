@@ -7,6 +7,7 @@ package ui
 
 import (
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/internal/testkit"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -124,5 +126,52 @@ func TestTheQueuesFirstFrameHoldsItsCountsAndRows(t *testing.T) {
 	tt.Frame()
 	if d := snapFrame(tt).layoutDiffers(first); d != "" {
 		t.Errorf("the frame after the first differs: %s", d)
+	}
+}
+
+// Older paginated station downloads that fell out of the 200-job live feed
+// snapshot (s.Job(id) == nil) still render in the queue via QueueList.FindRun.
+func TestQueueRendersOlderPaginatedStationRunOutsideFeedSnapshot(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	now := time.Now()
+	finishedAt := now.Add(-30 * time.Minute)
+	oldStation := domain.Job{
+		ID: "st-paginated-old", Type: "station", Status: domain.JobFailed,
+		Title: "Midnight Synth Radio", Storefront: "jp",
+		TotalItems: 8, CompletedItems: 2, FailedItems: 1,
+		Error: "station interrupted", CreatedAt: finishedAt, UpdatedAt: finishedAt, FinishedAt: &finishedAt,
+	}
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/downloads": func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("resource_kind") == "none" {
+				status := r.URL.Query().Get("status")
+				if status == "" || strings.Contains(status, string(domain.JobFailed)) {
+					testkit.Reply(w, http.StatusOK, client.DownloadList{Downloads: []domain.Job{oldStation}, Total: 1})
+					return
+				}
+			}
+			testkit.Reply(w, http.StatusOK, client.DownloadList{})
+		},
+	})
+	a.Screen = ScreenQueue
+	s := a.Store
+	run(func() bool { return s.Loaded })
+	if s.Job(oldStation.ID) != nil {
+		t.Fatalf("expected %q to be absent from the live feed snapshot", oldStation.ID)
+	}
+	if s.Queue.FindRun(oldStation.ID) == nil {
+		t.Fatalf("expected Queue.FindRun(%q) to find the paginated station run", oldStation.ID)
+	}
+
+	tt := stillTester(a.View, 1280, 1400)
+	if !tt.HasText("Midnight Synth Radio") {
+		t.Fatalf("All tab dropped older paginated station run: %q", tt.Texts())
+	}
+	a.Tab = int(store.TabFailed)
+	a.Sync()
+	tt.Frame()
+	if !tt.HasText("Midnight Synth Radio") {
+		t.Fatalf("Failed tab dropped older paginated station run: %q", tt.Texts())
 	}
 }

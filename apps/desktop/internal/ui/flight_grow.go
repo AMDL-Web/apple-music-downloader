@@ -70,6 +70,11 @@ func (f *flight) growBox(main ui.Rect) (ui.Rect, float32) {
 		b := src.box
 		b.Y, b.H = b.Y+top, max(0, b.H-top-bottom)
 		f.growFrom, f.growRadius = b, src.size
+	} else if f.growFrom.W <= 0 && f.pick.W > 0 {
+		// On the opening sync frame before evaluateFlightParts has populated
+		// f.src[partCover], seed from the clicked cover box so the initial
+		// invisible layout starts on the source tile instead of column center.
+		f.growFrom = f.pick
 	}
 	if f.card.ok {
 		f.growFrom, f.growRadius = f.card.box, f.card.size
@@ -103,16 +108,16 @@ func (a *App) growSurface(k *Tokens, sidebar func() bool, page func() float32) {
 		style.Left(func() style.Length {
 			_ = a.sig.fly.Get()
 			if !f.growing() {
-				return style.Px(0)
+				return style.Offset(0)
 			}
-			return style.Px(f.growRect.X)
+			return style.Offset(f.growRect.X)
 		}),
 		style.Top(func() style.Length {
 			_ = a.sig.fly.Get()
 			if !f.growing() {
-				return style.Px(0)
+				return style.Offset(0)
 			}
-			return style.Px(f.growRect.Y)
+			return style.Offset(f.growRect.Y)
 		}),
 		style.Width(func() style.Length {
 			_ = a.sig.fly.Get()
@@ -172,6 +177,12 @@ func (a *App) growSurface(k *Tokens, sidebar func() bool, page func() float32) {
 		// The pointer goes to the screens' guard meanwhile (screens).
 		_ = a.sig.fly.Get()
 		return f.moving
+	})
+	f.surfEl = surf
+	ui.OnCleanup(func() {
+		if f.surfEl == surf {
+			f.surfEl = ui.Element{}
+		}
 	})
 
 	surf.Children(func() {
@@ -259,8 +270,22 @@ func (a *App) growDim() {
 // laid out there rather than moved and scaled: under the surface's rounded
 // clip, a transformed picture would make MyGo mask that clip on the CPU in
 // every frame (widgets.Cover's face).
+// laidRide returns the surface offset produced by the most recent layout pass,
+// matching the layout pass that produced coverEl.LayoutBounds() and overlay
+// LayoutBounds() even when an unrelated reactive Sync fires between frames.
+func (f *flight) laidRide() ui.Point {
+	if f.surfEl.Valid() && f.main.W > 0 {
+		sb := f.surfEl.LayoutBounds()
+		if sb.W > 0 || sb.H > 0 {
+			return ui.Point{X: sb.X - f.main.X, Y: sb.Y - f.main.Y}
+		}
+	}
+	return f.ridePrev
+}
+
 func (f *flight) growCover(src flightSrc, dst ui.Rect, size float32) widgets.Placement {
-	at := ui.Rect{X: dst.X - f.ridePrev.X, Y: dst.Y - f.ridePrev.Y, W: dst.W, H: dst.H}
+	ridePrev := f.laidRide()
+	at := ui.Rect{X: dst.X - ridePrev.X, Y: dst.Y - ridePrev.Y, W: dst.W, H: dst.H}
 	f.cover = at
 	t := f.lead()
 	return widgets.Placement{

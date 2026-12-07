@@ -37,7 +37,7 @@ const SERVER = {
   lyrics_files: [],
   lyrics_timing: 'line',
   max_attempts: 3,
-  quality_priority: ['alac'],
+  quality_priority: ['alac', 'aac'],
   save_album_cover: true,
   save_artist_cover: true,
   save_playlist_cover: true,
@@ -50,15 +50,15 @@ test('the form edits quality only', () => {
 test('optionDefaults reads the edited keys from the server and nothing else', () => {
   const d = optionDefaults(SERVER);
   assert.deepEqual(Object.keys(d), OPTION_KEYS);
-  assert.deepEqual(d, { ...OPTION_DEFAULTS, quality_priority: ['alac'] });
+  assert.deepEqual(d, { ...OPTION_DEFAULTS, quality_priority: ['alac', 'aac'] });
   for (const key of ['downloads_dir', 'max_attempts', 'embed_lyrics', 'cover_size']) assert.equal(key in d, false, key);
 });
 
 test('optionDefaults falls back per key', () => {
   const d = optionDefaults({ quality_priority: ['aac', 'bogus'], alac_max_sample_rate: 0 });
-  assert.deepEqual(d.quality_priority, ['alac'], 'an unknown codec voids the list');
+  assert.deepEqual(d.quality_priority, ['alac', 'aac'], 'an unknown codec voids the list');
   assert.equal(d.alac_max_sample_rate, 192000);
-  assert.deepEqual(optionDefaults(null), { ...OPTION_DEFAULTS, quality_priority: ['alac'] });
+  assert.deepEqual(optionDefaults(null), { ...OPTION_DEFAULTS, quality_priority: ['alac', 'aac'] });
 });
 
 test('the form at its defaults sends no overrides', () => {
@@ -115,11 +115,11 @@ test('each preset maps to its overrides; following Settings sends none', () => {
   const d = optionDefaults(SERVER);
   assert.deepEqual(PRESETS.map((p) => p.id), ['follow', 'lossless', 'atmos', 'aac']);
   assert.deepEqual(presetOverrides(d, 'follow'), {});
-  assert.deepEqual(presetOverrides(d, 'lossless'), {}, 'Settings already downloads ALAC with the fallback on');
-  assert.deepEqual(presetOverrides(d, 'atmos'), { quality_priority: ['ec3', 'alac'] });
-  assert.deepEqual(presetOverrides(d, 'aac'), { quality_priority: ['aac'] });
+  assert.deepEqual(presetOverrides(d, 'lossless'), {}, 'Settings already downloads ALAC with explicit AAC fallback');
+  assert.deepEqual(presetOverrides(d, 'atmos'), { quality_priority: ['ec3', 'alac', 'aac'] });
+  assert.deepEqual(presetOverrides(d, 'aac'), { quality_priority: ['aac', 'he'] });
   const strict = optionDefaults({ ...SERVER, quality_priority: ['ec3'], codec_alternative: false });
-  assert.deepEqual(presetOverrides(strict, 'lossless'), { quality_priority: ['alac'], codec_alternative: true });
+  assert.deepEqual(presetOverrides(strict, 'lossless'), { quality_priority: ['alac', 'aac'], codec_alternative: true });
   assert.deepEqual(presetOverrides(strict, 'follow'), {});
 });
 
@@ -133,10 +133,10 @@ test('the custom preset sends its edited quality keys, never other keys', () => 
 
 test('qualityText, customLabel and probeWarning say what a download gets', () => {
   const d = optionDefaults(SERVER);
-  assert.equal(qualityText(d), 'ALAC (lossless) up to 24-bit / 192 kHz');
-  assert.equal(qualityText(presetValues(d, 'atmos')), 'Dolby Atmos, then ALAC (lossless) up to 24-bit / 192 kHz');
+  assert.equal(qualityText(d), 'ALAC (lossless) up to 24-bit / 192 kHz, then AAC');
+  assert.equal(qualityText(presetValues(d, 'atmos')), 'Dolby Atmos, then ALAC (lossless) up to 24-bit / 192 kHz, then AAC');
   assert.equal(qualityText({ ...d, quality_priority: ['aac', 'alac'], codec_alternative: false }), 'AAC only');
-  assert.equal(customLabel({ quality_priority: ['ec3', 'alac'] }), 'Custom: Dolby Atmos, ALAC');
+  assert.equal(customLabel({ quality_priority: ['ec3', 'alac', 'aac'] }), 'Custom: Dolby Atmos, ALAC, AAC');
   const slots = [
     { id: 'alac', tracks: 12, total: 12 },
     { id: 'ec3', tracks: 0, total: 12 },
@@ -151,8 +151,8 @@ test('qualityText, customLabel and probeWarning say what a download gets', () =>
     { id: 'ec3', tracks: 0, total: 12, best: '' },
   ];
   assert.deepEqual(probedQuality(presetValues(d, 'atmos'), probed), { text: 'ALAC (lossless), 24-bit / 44.1\u00a0kHz', warning: 'Dolby Atmos not offered' });
-  assert.equal(probedQuality({ ...presetValues(d, 'atmos'), codec_alternative: false }, probed).text, 'nothing', 'no fallback to AAC-LC');
-  assert.equal(probedQuality({ ...presetValues(d, 'atmos'), quality_priority: ['ec3'] }, probed).text, 'AAC-LC, 256 kbps');
+  assert.equal(probedQuality({ ...presetValues(d, 'atmos'), codec_alternative: false }, probed).text, 'nothing', 'no fallback when disabled');
+  assert.equal(probedQuality({ ...presetValues(d, 'atmos'), quality_priority: ['ec3'] }, probed).text, 'nothing', 'no implicit fallback when unlisted');
 });
 
 test('the dock says what the links will download once read, else what the choice asks for', () => {
@@ -161,16 +161,16 @@ test('the dock says what the links will download once read, else what the choice
   const hires = { text: 'ALAC (lossless), 24-bit / 96\u00a0kHz', warning: '' };
   assert.equal(dockQuality(d, [cd]), 'Will download: ALAC (lossless), 16-bit / 44.1\u00a0kHz', 'as the row says it');
   assert.equal(dockQuality(d, [cd, cd]), 'Will download: ALAC (lossless), 16-bit / 44.1\u00a0kHz');
-  assert.equal(dockQuality(d, [cd, null]), 'Asks for ALAC (lossless) up to 24-bit / 192 kHz', 'a link not read yet: the ceiling, said as one');
-  assert.equal(dockQuality(d, [cd, hires]), 'Asks for ALAC (lossless) up to 24-bit / 192 kHz', 'links that differ');
-  assert.equal(dockQuality(d, []), 'Asks for ALAC (lossless) up to 24-bit / 192 kHz');
+  assert.equal(dockQuality(d, [cd, null]), 'Asks for ALAC (lossless) up to 24-bit / 192 kHz, then AAC', 'a link not read yet: the ceiling, said as one');
+  assert.equal(dockQuality(d, [cd, hires]), 'Asks for ALAC (lossless) up to 24-bit / 192 kHz, then AAC', 'links that differ');
+  assert.equal(dockQuality(d, []), 'Asks for ALAC (lossless) up to 24-bit / 192 kHz, then AAC');
   assert.equal(dockQuality(null, [cd]), '');
 });
 
-test('linkQuality: the probe once read, else AAC-LC where the traits rule out enhanced formats', () => {
+test('linkQuality: the probe once read, else AAC-LC where the traits rule out enhanced formats and aac-lc is configured', () => {
   const d = optionDefaults(SERVER);
   const lossy = { audio_traits: ['lossy-stereo'] };
-  assert.deepEqual(linkQuality(d, null, lossy), { text: AAC_LC, warning: '' });
+  assert.equal(linkQuality(d, null, lossy), null, 'without aac-lc in priority, no AAC-LC claim');
   assert.equal(linkQuality(d, null, { audio_traits: ['lossless', 'lossy-stereo'] }), null, 'lossless: what it gets needs the probe');
   assert.equal(linkQuality(d, null, { audio_traits: ['atmos', 'lossy-stereo'] }), null);
   assert.equal(linkQuality(d, null, {}), null, 'no traits, no claim');
@@ -178,8 +178,7 @@ test('linkQuality: the probe once read, else AAC-LC where the traits rule out en
   assert.equal(linkQuality({ ...d, codec_alternative: false }, null, lossy), null, 'without the fallback it could fail, so no claim');
   assert.equal(linkQuality(null, null, lossy), null);
   const none = { tracks: [{ song: { id: '1', name: 'One' }, qualities: [{ id: 'alac', available: false }] }] };
-  assert.equal(linkQuality(d, none, { audio_traits: ['lossless'] }).text, AAC_LC, 'the probe wins over the traits');
-  assert.equal(dockQuality(d, [linkQuality(d, null, lossy)]), `Will download: ${AAC_LC}`);
+  assert.equal(linkQuality({ ...d, quality_priority: ['alac'] }, none, { audio_traits: ['lossless'] }).text, 'nothing');
 });
 
 test('codec labels and ALAC choices match the Settings fields', async () => {

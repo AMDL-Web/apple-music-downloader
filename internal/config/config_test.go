@@ -312,7 +312,7 @@ func TestLoadRejects(t *testing.T) {
 		// fail loudly instead of silently dropping the setting.
 		{"removed save_lyrics_file", "download:\n  save_lyrics_file: true\n", "save_lyrics_file"},
 		{"unknown lyrics extra", "download:\n  lyrics_extras: [translation, romanization]\n", "lyrics_extras"},
-		{"explicit AAC-LC in priority", "download:\n  quality_priority: [alac, aac-lc]\n", "aac-lc"},
+		{"unknown codec in priority", "download:\n  quality_priority: [alac, flac]\n", "flac"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -320,6 +320,26 @@ func TestLoadRejects(t *testing.T) {
 				t.Fatalf("Load() error = %v, want an error naming %q", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestLoadAcceptsExplicitFallbackAndHonorsExistingPriorityLiterally(t *testing.T) {
+	t.Parallel()
+	explicit, err := Load(writeConfig(t, "download:\n  quality_priority: [alac, aac, he]\n"))
+	if err != nil {
+		t.Fatalf("Load explicit priority: %v", err)
+	}
+	if !reflect.DeepEqual(explicit.Download.QualityPriority, []string{"alac", "aac", "he"}) {
+		t.Fatalf("explicit quality_priority = %v, want [alac aac he]", explicit.Download.QualityPriority)
+	}
+	// Existing config.yaml files with only ["alac"] must be honored literally
+	// without silently rewriting or appending fallbacks.
+	strict, err := Load(writeConfig(t, "download:\n  quality_priority: [alac]\n"))
+	if err != nil {
+		t.Fatalf("Load alac-only: %v", err)
+	}
+	if !reflect.DeepEqual(strict.Download.QualityPriority, []string{"alac"}) {
+		t.Fatalf("alac-only quality_priority = %v, want [alac]", strict.Download.QualityPriority)
 	}
 }
 

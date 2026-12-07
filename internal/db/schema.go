@@ -40,6 +40,7 @@ var migrations = []migrationStep{
 	{8, 9, migrateTo9},    // rollups of records with a main slot no codec offers
 	{9, 10, migrateTo10},  // runs.scope column + query indexes for runs, items, events, records, checks, apple_library
 	{10, 11, migrateTo11}, // persisted alac_damage JSON on run_items and files + backfill from alac_repaired events
+	{11, 12, migrateTo12}, // persisted codec_fallback JSON on run_items and files + backfill from codec_fallback events
 }
 
 // latestSchemaVersion is the user_version a database has after Open.

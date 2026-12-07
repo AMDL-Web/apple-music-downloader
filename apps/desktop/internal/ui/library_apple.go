@@ -475,10 +475,7 @@ func (a *App) appleTile(k *Tokens, kind string, it domain.AppleLibraryItem, size
 					})
 				}
 			})
-			ui.Dynamic(func() {
-				_ = a.sig.rev.Get()
-				a.appleControl(k, kind, it, hover.Get)
-			})
+			a.appleControl(k, kind, it, hover.Get)
 		})
 		ui.Column().Style(style.Gap(3)).Children(func() {
 			tileTitle(name, 2).Style(style.MaxWidth(size))
@@ -555,93 +552,117 @@ func (a *App) openAppleAlbum(it domain.AppleLibraryItem) {
 	a.Sync()
 }
 
+type appleControlKey struct {
+	mode    string
+	hasMark bool
+	sent    bool
+	status  domain.SubmitStatus
+	slow    bool
+}
+
 // appleControl is an Apple tile's control, as a search tile's: the check
 // of an item amdl keeps, which opens an album; a library-only playlist's
 // button that shows its tracks; else Add, shown while the tile is pointed
 // at, and what the add became.
 func (a *App) appleControl(k *Tokens, kind string, it domain.AppleLibraryItem, hover func() bool) {
-	c := ui.Current()
 	s := a.Store
 	l := &s.Library
-	done := markLook{bg: k.OK, fg: style.RGB(255, 255, 255), ic: icCheck}
-	if h, ok := a.appleHit(kind, it); ok {
-		// The record's own mark, as a search tile's: queued, paused, partly
-		// downloaded (its click adds the rest) or downloaded.
-		if mark, _ := s.HitMark(h); mark != store.MarkNone {
-			a.tileControlReactive(k, h, hover)
+	ui.DynamicOn(func() appleControlKey {
+		_ = a.sig.rev.Get()
+		if h, ok := a.appleHit(kind, it); ok {
+			// The record's own mark, as a search tile's: queued, paused, partly
+			// downloaded (its click adds the rest) or downloaded.
+			if mark, _ := s.HitMark(h); mark != store.MarkNone {
+				return appleControlKey{mode: "hit", hasMark: h.Resource != nil}
+			}
+		}
+		switch {
+		case it.CatalogID != "" && l.Kept[it.CatalogID]:
+			return appleControlKey{mode: "kept"}
+		case appleLibraryOnly(kind, it), it.URL == "":
+			return appleControlKey{mode: "none"}
+		}
+		st, sent := l.Added[it.URL]
+		slow := sent && st == "" && a.waited(true, a.lib.addedAt[it.URL])
+		return appleControlKey{mode: "add", sent: sent, status: st, slow: slow}
+	}, func(ck appleControlKey) {
+		c := ui.Current()
+		done := markLook{bg: k.OK, fg: style.RGB(255, 255, 255), ic: icCheck}
+		switch ck.mode {
+		case "hit":
+			if h, ok := a.appleHit(kind, it); ok {
+				a.tileControlReactive(k, h, hover)
+			}
+			return
+		case "kept":
+			b := tileCorner().Tooltip(locales.LibraryInLibraryBadge())
+			if kind == "albums" {
+				b.Label(locales.LibraryInLibraryOpenLabel()).Style(style.Cursor(style.CursorPointer)).OnClick(func() {
+					a.openingFrom(a.appleFrom(kind, it))
+					a.openAppleAlbum(it)
+				})
+			} else {
+				b.Label(locales.LibraryInLibraryBadge())
+			}
+			done.show(b, true, false)
+			done.fill(b)
+			return
+		case "none":
+			// Added song by song, on its page.
 			return
 		}
-	}
-	switch {
-	case it.CatalogID != "" && l.Kept[it.CatalogID]:
-		b := tileCorner().Tooltip(locales.LibraryInLibraryBadge())
-		if kind == "albums" {
-			b.Label(locales.LibraryInLibraryOpenLabel()).Style(style.Cursor(style.CursorPointer)).OnClick(func() {
-				a.openingFrom(a.appleFrom(kind, it))
-				a.openAppleAlbum(it)
+		b := tileCorner()
+		look, wait := markLook{glass: true, fg: k.Fg, ic: icPlus}, false
+		switch {
+		case ck.slow:
+			// The button changes only when the add is slow, as a pill does.
+			b.Label(locales.TileAddingItem(it.Name))
+			look.ic = nil
+		case ck.sent && ck.status == "":
+			b.Label(locales.TileAddItem(it.Name)).Style(style.Cursor(style.CursorPointer))
+			look.interactive = true
+		case ck.status == domain.SubmitAccepted:
+			b.Label(locales.TileInQueueLabel(it.Name)).Tooltip(locales.TileInQueue())
+			look = markLook{bg: k.Accent, fg: k.AccentInk, ic: icDown}
+			// As a search tile's mark of a download under way, it opens the page.
+			if kind == "albums" && it.CatalogID != "" {
+				b.Style(style.Cursor(style.CursorPointer)).OnClick(func() {
+					a.openingFrom(a.appleFrom(kind, it))
+					a.openAppleAlbum(it)
+				})
+			}
+		case ck.status == domain.SubmitPending:
+			b.Label(locales.TileAddingItem(it.Name)).Tooltip(locales.LibraryAdding())
+			look = markLook{bg: k.Raise2, fg: k.Fg, ic: icClock}
+		case ck.status == domain.SubmitAlreadyDownloaded:
+			b.Label(locales.TileInLibraryItemLabel(it.Name)).Tooltip(locales.LibraryInLibraryBadge())
+			look = done
+		default:
+			b.Label(locales.TileAddItem(it.Name)).Style(style.Cursor(style.CursorPointer))
+			look.interactive, wait = true, true
+			b.OnClick(func() {
+				if a.lib.addedAt == nil {
+					a.lib.addedAt = map[string]time.Time{}
+				}
+				a.lib.addedAt[it.URL] = c.Now()
+				s.AddApple(it.URL, it.Name)
+				a.Sync()
 			})
+		}
+		look.style(b)
+		if wait {
+			shownOp := ui.AnimateTo(func() float32 {
+				if hover() {
+					return 1
+				}
+				return 0
+			}, ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut})
+			b.Style(ui.LiveOpacity(shownOp)).Hidden(func() bool { return shownOp.Get() < 0.01 })
 		} else {
-			b.Label(locales.LibraryInLibraryBadge())
+			b.Style(ui.LiveOpacity(float32(1)))
 		}
-		done.show(b, true, false)
-		done.fill(b)
-		return
-	case appleLibraryOnly(kind, it), it.URL == "":
-		// Added song by song, on its page.
-		return
-	}
-	st, sent := l.Added[it.URL]
-	b := tileCorner()
-	look, wait := markLook{glass: true, fg: k.Fg, ic: icPlus}, false
-	switch {
-	case sent && st == "" && a.waited(true, a.lib.addedAt[it.URL]):
-		// The button changes only when the add is slow, as a pill does.
-		b.Label(locales.TileAddingItem(it.Name))
-		look.ic = nil
-	case sent && st == "":
-		b.Label(locales.TileAddItem(it.Name)).Style(style.Cursor(style.CursorPointer))
-		look.interactive = true
-	case st == domain.SubmitAccepted:
-		b.Label(locales.TileInQueueLabel(it.Name)).Tooltip(locales.TileInQueue())
-		look = markLook{bg: k.Accent, fg: k.AccentInk, ic: icDown}
-		// As a search tile's mark of a download under way, it opens the page.
-		if kind == "albums" && it.CatalogID != "" {
-			b.Style(style.Cursor(style.CursorPointer)).OnClick(func() {
-				a.openingFrom(a.appleFrom(kind, it))
-				a.openAppleAlbum(it)
-			})
-		}
-	case st == domain.SubmitPending:
-		b.Label(locales.TileAddingItem(it.Name)).Tooltip(locales.LibraryAdding())
-		look = markLook{bg: k.Raise2, fg: k.Fg, ic: icClock}
-	case st == domain.SubmitAlreadyDownloaded:
-		b.Label(locales.TileInLibraryItemLabel(it.Name)).Tooltip(locales.LibraryInLibraryBadge())
-		look = done
-	default:
-		b.Label(locales.TileAddItem(it.Name)).Style(style.Cursor(style.CursorPointer))
-		look.interactive, wait = true, true
-		b.OnClick(func() {
-			if a.lib.addedAt == nil {
-				a.lib.addedAt = map[string]time.Time{}
-			}
-			a.lib.addedAt[it.URL] = c.Now()
-			s.AddApple(it.URL, it.Name)
-			a.Sync()
-		})
-	}
-	look.style(b)
-	if wait {
-		shownOp := ui.AnimateTo(func() float32 {
-			if hover() {
-				return 1
-			}
-			return 0
-		}, ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut})
-		b.Style(ui.LiveOpacity(shownOp)).Hidden(func() bool { return shownOp.Get() < 0.01 })
-	} else {
-		b.Style(ui.LiveOpacity(float32(1)))
-	}
-	look.fill(b)
+		look.fill(b)
+	})
 }
 
 // appleAccounts switches between the accounts whose Apple library amdl

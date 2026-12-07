@@ -206,6 +206,7 @@ func (r *trackRun) finish(ctx context.Context, err error) error {
 		return err
 	}
 	r.item.Status = domain.ItemFailed
+	r.item.CodecFallback = nil
 	r.item.Error = err.Error()
 	if r.item.StatusMessage == "" || r.item.Attempt == 0 {
 		r.item.StatusMessage = "Download failed: " + err.Error()
@@ -458,9 +459,11 @@ func fetchCoverAsync(ctx context.Context, media mediaBackend, cfg config.Config,
 // remaining codec on a dead context, and a path another slot holds stops it
 // too: the next codec would claim the same path. When every codec was missing
 // from the track's manifest, a slot of a record run is unavailable
-// (slotUnavailableError), not failed.
+// (slotUnavailableError), not failed. When an earlier codec failed transiently
+// and a later fallback codec was simply unavailable (non-retryable), preserve
+// the retryable error so record slots retry instead of giving up immediately.
 func (r *trackRun) runCodecs(ctx context.Context, codecs []string, set publishStage) error {
-	var lastErr error
+	var lastErr, retryableErr error
 	notOffered := true
 	for i := range codecs {
 		done, err := r.runCodec(ctx, codecs, i, lastErr, set)
@@ -473,6 +476,9 @@ func (r *trackRun) runCodecs(ctx context.Context, codecs []string, set publishSt
 		if !errors.As(err, new(codecNotFoundError)) {
 			notOffered = false
 		}
+		if !isNonRetryableError(err) {
+			retryableErr = err
+		}
 		lastErr = err
 	}
 	if lastErr == nil {
@@ -481,6 +487,9 @@ func (r *trackRun) runCodecs(ctx context.Context, codecs []string, set publishSt
 	if notOffered && r.slot != nil {
 		return slotUnavailableError{lastErr}
 	}
+	if retryableErr != nil && isNonRetryableError(lastErr) {
+		return retryableErr
+	}
 	return lastErr
 }
 
@@ -488,6 +497,7 @@ func (r *trackRun) runCodecs(ctx context.Context, codecs []string, set publishSt
 // unavailable, not a failure.
 func (r *trackRun) finishUnavailable(ctx context.Context, err error) {
 	r.item.Status = domain.ItemUnavailable
+	r.item.CodecFallback = nil
 	r.item.OutputPath = ""
 	r.item.Error = ""
 	r.item.StatusMessage = "Not offered for this track: " + err.Error()

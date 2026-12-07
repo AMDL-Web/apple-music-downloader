@@ -613,3 +613,76 @@ func TestReopenedAlbumAfterFollowUpRunKeepsEarlierTrackALACDamage(t *testing.T) 
 		}
 	}
 }
+
+func TestAlbumCodecFallbackBadgesAndTooltipOnlyTrackState(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.PageMotion = false
+	a.Screen = ScreenAlbum
+	s := a.Store
+
+	h := client.SearchHit{
+		Type: "album", ID: "alb-fb", Name: "Fallback Album", ArtistName: "Tester",
+		URL: "https://music.apple.com/us/album/fallback-album/alb-fb", TrackCount: 2,
+		Resource: &domain.ResourceMark{
+			Kind: domain.ResourceAlbum, ID: "alb-fb", State: domain.RecordComplete,
+			TracksDone: 2, TracksWanted: 2, WantedAll: true,
+		},
+	}
+	a.OpenAlbum(h)
+	s.Search.Album.Status = store.SearchReady
+	s.Search.Album.Album = client.Album{
+		ID: h.ID, Title: h.Name, ArtistName: h.ArtistName, ReleaseDate: "2026-01-01",
+		TrackCount: 2, DiscCount: 1,
+		Tracks: []client.AlbumTrack{
+			{ID: "song-1", DiscNumber: 1, TrackNumber: 1, Name: "Track One", DurationMS: 200_000, State: domain.AudioDone},
+			{ID: "song-2", DiscNumber: 1, TrackNumber: 2, Name: "Track Two", DurationMS: 180_000, State: domain.AudioDone},
+		},
+	}
+
+	// Lossy downgrade to AAC-LC: header shows "Downgraded · AAC-LC", track row
+	// shows "Downgraded", and the full reason stays in tooltip only.
+	s.Search.Album.Run = store.PageRun{
+		Key: "album:alb-fb:2", OK: true,
+		CodecFallback: map[string]*domain.CodecFallback{
+			"song-1": domain.NewCodecFallback("alac", "aac-lc", "no enhanced hls manifest"),
+		},
+	}
+	tt := stillTester(a.View, 1280, 800)
+	tt.Frame()
+	if !tt.HasText("Downgraded · AAC-LC") {
+		t.Errorf("album header missing Downgraded · AAC-LC badge: %q", tt.Texts())
+	}
+	if !tt.HasText("Downgraded") {
+		t.Errorf("track 1 missing Downgraded state: %q", tt.Texts())
+	}
+	note := formatCodecFallbackNote(s.Search.Album.Run.CodecFallback["song-1"])
+	if !strings.Contains(note, "ALAC") || !strings.Contains(note, "AAC-LC") || !strings.Contains(note, "no enhanced hls manifest") {
+		t.Errorf("downgrade tooltip note = %q, want requested, actual, and reason", note)
+	}
+	for _, txt := range tt.Texts() {
+		if strings.Contains(txt, "no enhanced hls manifest") {
+			t.Errorf("track row rendered inline fallback reason %q; detail belongs in tooltip only", txt)
+		}
+	}
+
+	// Lateral non-lossy fallback (ec3 -> alac): calm "Fallback · ALAC" badge
+	// and "Fallback" state, never "Downgraded".
+	s.Search.Album.Run.CodecFallback = map[string]*domain.CodecFallback{
+		"song-1": domain.NewCodecFallback("ec3", "alac", "codec ec3 not found in manifest"),
+	}
+	a.Sync()
+	tt.Frame()
+	if !tt.HasText("Fallback · ALAC") {
+		t.Errorf("lateral fallback header missing Fallback · ALAC badge: %q", tt.Texts())
+	}
+	if !tt.HasText("Fallback") {
+		t.Errorf("lateral fallback track missing Fallback state: %q", tt.Texts())
+	}
+	for _, txt := range tt.Texts() {
+		if strings.Contains(txt, "Downgraded") {
+			t.Errorf("lateral fallback falsely showed Downgraded: %q", txt)
+		}
+	}
+}

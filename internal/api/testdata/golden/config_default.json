@@ -40,7 +40,8 @@
       "playlist_path_format": "playlists/{PlaylistName}/{SongNumber:02d}. {SongName}",
       "progress_event_interval_ms": 500,
       "quality_priority": [
-        "alac"
+        "alac",
+        "aac"
       ],
       "radio_duration_seconds": 30,
       "save_album_cover": true,

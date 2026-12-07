@@ -26,8 +26,7 @@ const CODEC_HINTS = {
 
 /**
  * Codecs of quality_priority, in the order Settings lists them, with
- * Settings' label and a one-line description. AAC-LC is always the last
- * fallback and is not listed.
+ * Settings' label and a one-line description.
  */
 export const CODECS = settingsOptions('quality_priority').map((o) => ({ value: o.value, label: o.label, hint: CODEC_HINTS[o.value] || '' }));
 const CODEC_VALUES = CODECS.map((c) => c.value);
@@ -38,7 +37,7 @@ export const BIT_DEPTHS = settingsOptions('alac_max_bit_depth').map((o) => o.val
 
 /** The documented defaults (configs/config.example.yaml), used for a key the server leaves out. */
 export const OPTION_DEFAULTS = Object.freeze({
-  quality_priority: ['alac'],
+  quality_priority: ['alac', 'aac'],
   codec_alternative: true,
   alac_max_sample_rate: 192000,
   alac_max_bit_depth: 24,
@@ -138,9 +137,9 @@ export const QUALITY_KEYS = ['quality_priority', 'codec_alternative', 'alac_max_
  */
 export const PRESETS = [
   { id: 'follow', label: 'Quality: Settings', values: {} },
-  { id: 'lossless', label: 'ALAC (lossless)', values: { quality_priority: ['alac'], codec_alternative: true } },
-  { id: 'atmos', label: 'Dolby Atmos, then ALAC', values: { quality_priority: ['ec3', 'alac'], codec_alternative: true } },
-  { id: 'aac', label: 'AAC', values: { quality_priority: ['aac'], codec_alternative: true } },
+  { id: 'lossless', label: 'ALAC (lossless)', values: { quality_priority: ['alac', 'aac'], codec_alternative: true } },
+  { id: 'atmos', label: 'Dolby Atmos, then ALAC', values: { quality_priority: ['ec3', 'alac', 'aac'], codec_alternative: true } },
+  { id: 'aac', label: 'AAC', values: { quality_priority: ['aac', 'he'], codec_alternative: true } },
 ];
 
 const pickQuality = (obj) => {
@@ -221,10 +220,19 @@ export function probedQuality(values, slots) {
   const list = values && Array.isArray(values.quality_priority) ? values.quality_priority : [];
   const tried = values && values.codec_alternative === false ? list.slice(0, 1) : list;
   const offered = (Array.isArray(slots) ? slots : []).filter((s) => s.tracks > 0);
-  const hit = tried.map((c) => offered.find((s) => s.id === c)).find(Boolean);
-  const best = hit && hit.best ? hit.best.split(' · ')[0] : '';
-  const fallback = values && values.codec_alternative === false ? 'nothing' : AAC_LC;
-  const text = hit ? `${codecName(hit.id, true)}${best ? `, ${best}` : ''}` : fallback;
+  let text = 'nothing';
+  for (const c of tried) {
+    if (c === 'aac-lc') {
+      text = AAC_LC;
+      break;
+    }
+    const hit = offered.find((s) => s.id === c);
+    if (hit) {
+      const best = hit.best ? hit.best.split(' · ')[0] : '';
+      text = `${codecName(hit.id, true)}${best ? `, ${best}` : ''}`;
+      break;
+    }
+  }
   return { text, warning: probeWarning(values, slots) };
 }
 
@@ -256,6 +264,8 @@ export function linkQuality(values, probe, preview) {
   if (!values) return null;
   if (probe) return probedQuality(values, qualityOverview(probe));
   const traits = preview && Array.isArray(preview.audio_traits) ? preview.audio_traits : [];
-  if (!traits.length || traits.some((t) => ENHANCED_TRAITS.includes(t)) || values.codec_alternative === false) return null;
+  const list = Array.isArray(values.quality_priority) ? values.quality_priority : [];
+  const tried = values.codec_alternative === false ? list.slice(0, 1) : list;
+  if (!traits.length || traits.some((t) => ENHANCED_TRAITS.includes(t)) || !tried.includes('aac-lc')) return null;
   return { text: AAC_LC, warning: '' };
 }

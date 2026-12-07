@@ -279,6 +279,36 @@ func TestSimulateTrackFallsBackToAACLCWithoutManifest(t *testing.T) {
 		if final.Codec != "aac" || final.Status != domain.ItemCompleted {
 			t.Fatalf("final item codec/status = %q/%s, want aac/completed", final.Codec, final.Status)
 		}
+		if final.CodecFallback == nil || final.CodecFallback.RequestedCodec != "alac" || final.CodecFallback.ActualCodec != "aac" || !final.CodecFallback.IsLossyDowngrade() {
+			t.Fatalf("final item CodecFallback = %+v, want alac -> aac downgrade", final.CodecFallback)
+		}
+	})
+}
+
+func TestSimulateTrackWithoutAACLCInPriorityDoesNotImplicitlyFallback(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		cfg := config.Default()
+		cfg.Simulate = config.SimulateConfig{Enabled: true, MinSpeedKBps: 1_000_000, MaxSpeedKBps: 1_000_000}
+		cfg.Download.DownloadsDir = t.TempDir()
+		cfg.Download.MaxAttempts = 1
+		cfg.Download.QualityPriority = []string{"alac"}
+		cfg.Download.CodecAlternative = true
+		downloader := newTestDownloader(&Downloader{
+			cfg:     cfg,
+			catalog: fakeDownloaderCatalog{song: applemusic.Song{ID: "song-1", Name: "Track", DurationInMillis: 1000}},
+		})
+		reporter := &recordingReporter{}
+
+		err := downloader.processTrack(context.Background(), domain.Job{ID: "job-1"}, domain.JobItem{ID: "item-1", JobID: "job-1"}, applemusic.Song{ID: "song-1"}, "cn", applemusic.TypeAlbum, "Album", "album-1", 1, reporter)
+		if err == nil {
+			t.Fatal("expected processTrack to fail when alac is unavailable and aac-lc is not in quality_priority")
+		}
+		for _, ev := range reporter.events {
+			if ev.Type == domain.EventCodecFallback {
+				t.Fatalf("unexpected codec_fallback event when aac-lc is not listed: %+v", ev)
+			}
+		}
 	})
 }
 

@@ -226,12 +226,14 @@ func (c *Client) ResetLibrary(ctx context.Context, what string, states, flags []
 
 // RecordFiles is what GET /api/v1/library/{kind}s/{id} says of a record's
 // files: Size is its tracks' main slots' bytes added up, Storefront is the one
-// it is pinned to (else the one it was read in), and ALACDamage maps song IDs
-// whose downloaded ALAC file has persisted upstream escape-frame damage.
+// it is pinned to (else the one it was read in), ALACDamage maps song IDs
+// whose downloaded ALAC file has persisted upstream escape-frame damage, and
+// CodecFallback maps song IDs whose downloaded file landed on a fallback codec.
 type RecordFiles struct {
-	Size       int64
-	Storefront string
-	ALACDamage map[string]RecordFileDamage
+	Size          int64
+	Storefront    string
+	ALACDamage    map[string]RecordFileDamage
+	CodecFallback map[string]*domain.CodecFallback
 }
 
 // RecordFileDamage pairs a persisted ALACDamage with its slot sample rate for
@@ -249,10 +251,11 @@ func (c *Client) RecordFiles(ctx context.Context, ref domain.ResourceRef) (Recor
 		Tracks           []struct {
 			SongID string `json:"song_id"`
 			Files  []struct {
-				Slot       string             `json:"slot"`
-				FileSize   int64              `json:"file_size"`
-				SampleRate int                `json:"sample_rate"`
-				ALACDamage *domain.ALACDamage `json:"alac_damage"`
+				Slot          string                `json:"slot"`
+				FileSize      int64                 `json:"file_size"`
+				SampleRate    int                   `json:"sample_rate"`
+				ALACDamage    *domain.ALACDamage    `json:"alac_damage"`
+				CodecFallback *domain.CodecFallback `json:"codec_fallback"`
 			} `json:"files"`
 		} `json:"tracks"`
 	}
@@ -281,6 +284,17 @@ func (c *Client) RecordFiles(ctx context.Context, ref domain.ResourceRef) (Recor
 					(!cur.Damage.HasEscapeDamage() && f.ALACDamage.HasEscapeDamage()) ||
 					(cur.Damage.HasEscapeDamage() == f.ALACDamage.HasEscapeDamage() && f.Slot == "main") {
 					out.ALACDamage[t.SongID] = RecordFileDamage{Damage: f.ALACDamage, SampleRate: f.SampleRate}
+				}
+			}
+			if f.CodecFallback.HasFallback() && t.SongID != "" {
+				if out.CodecFallback == nil {
+					out.CodecFallback = make(map[string]*domain.CodecFallback)
+				}
+				cur, exists := out.CodecFallback[t.SongID]
+				if !exists ||
+					(!cur.IsLossyDowngrade() && f.CodecFallback.IsLossyDowngrade()) ||
+					(cur.IsLossyDowngrade() == f.CodecFallback.IsLossyDowngrade() && f.Slot == "main") {
+					out.CodecFallback[t.SongID] = f.CodecFallback.Clone()
 				}
 			}
 		}

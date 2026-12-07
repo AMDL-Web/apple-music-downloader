@@ -95,8 +95,29 @@ func (a *App) Panel() {
 				a.panelHead(k, sum)
 				if sum.Now != nil {
 					a.panelChips(k, sum)
-					a.panelNow(k, sum.Now, &closing)
 				}
+			})
+			ui.DynamicOn(func() string {
+				_ = a.sig.rev.Get()
+				if now := s.Summary().Now; now != nil {
+					return now.ID
+				}
+				return ""
+			}, func(nowID string) {
+				if nowID == "" {
+					return
+				}
+				j := ui.Untrack(func() *store.Job { return s.Job(nowID) })
+				if j == nil {
+					j = ui.Untrack(func() *store.Job { return s.Summary().Now })
+				}
+				if j != nil {
+					a.panelNow(k, j, &closing)
+				}
+			})
+			ui.Dynamic(func() {
+				_ = a.sig.rev.Get()
+				sum := s.Summary()
 				ui.Box().Style(style.Columns(style.Repeat(2, style.Fr(1))), style.Gap(8)).Children(func() {
 					smallCard(k, "today", locales.PanelToday(), func() {
 						bigValue(k, fmt.Sprint(sum.TracksToday), locales.PanelTracksUnit(), 22)
@@ -117,16 +138,25 @@ func (a *App) Panel() {
 						meter(k, 1-float64(st.FreeBytes)/float64(st.TotalBytes), 5)
 					})
 				})
-				shown := 0
+			})
+			ui.For(func() []string {
+				_ = a.sig.rev.Get()
+				sum := s.Summary()
+				var ids []string
 				for _, j := range s.Jobs {
-					if shown == panelMiniRows {
+					if len(ids) == panelMiniRows {
 						break
 					}
 					if j == sum.Now || (j.Status != domain.JobRunning && j.Status != domain.JobQueued) {
 						continue
 					}
+					ids = append(ids, j.ID)
+				}
+				return ids
+			}, func(id string) string { return id }, func(id string) {
+				j := ui.Untrack(func() *store.Job { return s.Job(id) })
+				if j != nil {
 					a.panelMini(k, j)
-					shown++
 				}
 			})
 			ui.Row().Style(style.Gap(8), style.Margin(2, 0, 0, 0)).Children(func() {
@@ -271,8 +301,15 @@ func (a *App) panelChips(k *Tokens, sum store.Summary) {
 }
 
 // panelNow is the album downloading now, on a wash of its own colors.
-func (a *App) panelNow(k *Tokens, j *store.Job, closing *bool) {
-	pal := jobPalette(j, false)
+func (a *App) panelNow(k *Tokens, initial *store.Job, closing *bool) {
+	jobID := initial.ID
+	curJob := func() *store.Job {
+		if cur := a.Store.Job(jobID); cur != nil {
+			return cur
+		}
+		return initial
+	}
+	pal := jobPalette(initial, false)
 	accent := AccentFor(pal, k)
 	t1, t2 := k.Fg, k.Muted
 	attrs := []style.Attr{
@@ -291,44 +328,92 @@ func (a *App) panelNow(k *Tokens, j *store.Job, closing *bool) {
 	}
 	card := ui.ButtonBase().Key("now").Style(attrs...).Label(locales.SidebarDownloadingNow())
 	card.OnClick(func() {
-		a.OpenJob(j.ID)
+		a.OpenJob(jobID)
 		*closing = true
 		a.Act.ShowWindow()
 	})
 	card.Children(func() {
-		widgets.Cover{Image: a.Art.Get(j.ArtworkURL, 112), Placeholder: pal.Bg, Size: 56, Radius: radiusInner, Color: 1}.Show()
+		widgets.ShowCover(func() widgets.Cover {
+			_ = a.sig.rev.Get()
+			j := curJob()
+			p := jobPalette(j, false)
+			return widgets.Cover{Image: a.Art.Get(j.ArtworkURL, 112), Placeholder: p.Bg, Size: 56, Radius: radiusInner, Color: 1}
+		})
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(5)).Children(func() {
-			ui.Text(j.Name()).Style(style.FontSize(14), style.FontWeight(700), style.TextColor(t1), style.SingleLine(true), style.Ellipsis("…"))
-			mono(j.By(), 10.5).Style(style.TextColor(t2), style.Ellipsis("…"))
-			albumProgress(k, j, "panel-now", 5, t1, t1.Alpha(0.18), accent, t2, 10.5, false)
+			ui.Text(func() string {
+				_ = a.sig.rev.Get()
+				return curJob().Name()
+			}).Style(style.FontSize(14), style.FontWeight(700), style.TextColor(t1), style.SingleLine(true), style.Ellipsis("…"))
+			monoFn(func() string {
+				_ = a.sig.rev.Get()
+				return curJob().By()
+			}, 10.5).Style(style.TextColor(t2), style.Ellipsis("…"))
+			albumProgressFn(k, func() *store.Job {
+				_ = a.sig.rev.Get()
+				return curJob()
+			}, "panel-now", 5,
+				func() style.Color { return t1 },
+				func() style.Color { return t1.Alpha(0.18) },
+				func() style.Color { return accent },
+				func() style.Color { return t2 },
+				10.5, false,
+			)
 		})
 	})
 }
 
 // panelMini is one more running or queued job, small.
-func (a *App) panelMini(k *Tokens, j *store.Job) {
-	pal := jobPalette(j, false)
-	queued := j.Status == domain.JobQueued
-	ui.Row().Key(j.ID).Style(style.Gap(10), style.Align(style.Center)).Children(func() {
-		color, dim := float32(0.65), float32(0)
-		if queued {
-			color, dim = 0, 0.2
+func (a *App) panelMini(k *Tokens, initial *store.Job) {
+	jobID := initial.ID
+	curJob := func() *store.Job {
+		if cur := a.Store.Job(jobID); cur != nil {
+			return cur
 		}
-		widgets.Cover{Image: a.Art.Get(j.ArtworkURL, 64), Placeholder: pal.Bg, Size: 32, Radius: radiusInner, Color: color, Dim: dim}.Show()
+		return initial
+	}
+	ui.Row().Key(jobID).Style(style.Gap(10), style.Align(style.Center)).Children(func() {
+		widgets.ShowCover(func() widgets.Cover {
+			_ = a.sig.rev.Get()
+			j := curJob()
+			pal := jobPalette(j, false)
+			color, dim := float32(0.65), float32(0)
+			if j.Status == domain.JobQueued {
+				color, dim = 0, 0.2
+			}
+			return widgets.Cover{Image: a.Art.Get(j.ArtworkURL, 64), Placeholder: pal.Bg, Size: 32, Radius: radiusInner, Color: color, Dim: dim}
+		})
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-			ui.Text(j.Name()).Style(style.FontSize(12.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
+			ui.Text(func() string {
+				_ = a.sig.rev.Get()
+				return curJob().Name()
+			}).Style(style.FontSize(12.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
 			ui.Row().Children(func() {
-				mono(j.By(), 10.5).Style(style.TextColor(k.Muted), style.Shrink(1), style.Ellipsis("…"))
+				monoFn(func() string {
+					_ = a.sig.rev.Get()
+					return curJob().By()
+				}, 10.5).Style(style.TextColor(k.Muted), style.Shrink(1), style.Ellipsis("…"))
 				ui.Spacer()
-				state := locales.PanelQueuedLower()
-				if !queued {
-					state = fmt.Sprintf("%d/%d · %d%%", j.Done(), j.TotalItems, j.Percent())
-				}
-				metaText(state, 10.5).Style(style.TextColor(k.Muted))
+				metaTextFn(func() string {
+					_ = a.sig.rev.Get()
+					j := curJob()
+					if j.Status == domain.JobQueued {
+						return locales.PanelQueuedLower()
+					}
+					return fmt.Sprintf("%d/%d · %d%%", j.Done(), j.TotalItems, j.Percent())
+				}, 10.5).Style(style.TextColor(k.Muted))
 			})
-			al, resolving := a.jobAlbum(j)
-			widgets.AlbumBar{Album: al, Completed: k.OK, Skipped: k.Skip, Failed: k.Bad, Cancelled: k.Muted, Working: AccentFor(pal, k),
-				Live: k.Fg.Alpha(0.32), Track: k.Track, Resolving: resolving && !queued, Height: 3}.Show("mini")
+			widgets.ShowAlbumBar("mini", func() widgets.AlbumBar {
+				_ = a.sig.rev.Get()
+				j := curJob()
+				pal := jobPalette(j, false)
+				queued := j.Status == domain.JobQueued
+				al, resolving := a.jobAlbum(j)
+				return widgets.AlbumBar{
+					Album: al, Completed: k.OK, Skipped: k.Skip, Failed: k.Bad, Cancelled: k.Muted,
+					Working: AccentFor(pal, k), Live: k.Fg.Alpha(0.32), Track: k.Track,
+					Resolving: resolving && !queued, Height: 3,
+				}
+			})
 		})
 	})
 }

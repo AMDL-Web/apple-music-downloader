@@ -4321,6 +4321,126 @@ func (msgs Messages) TrackALACPatchedNotePlain(count int) string {
 	return Catalog.Format(msgs.locale, "trackALACPatchedNotePlain", map[string]any{"count": count})
 }
 
+// TrackStateDowngraded says "Downgraded"
+// in the language the app shows.
+func TrackStateDowngraded() string {
+	return i18n.Say(func(l string) string { return In(l).TrackStateDowngraded() })
+}
+
+// TrackStateDowngraded says "Downgraded"
+// in the language of msgs.
+func (msgs Messages) TrackStateDowngraded() string {
+	return Catalog.Format(msgs.locale, "trackStateDowngraded", nil)
+}
+
+// TrackStateFallback says "Fallback"
+// in the language the app shows.
+func TrackStateFallback() string {
+	return i18n.Say(func(l string) string { return In(l).TrackStateFallback() })
+}
+
+// TrackStateFallback says "Fallback"
+// in the language of msgs.
+func (msgs Messages) TrackStateFallback() string {
+	return Catalog.Format(msgs.locale, "trackStateFallback", nil)
+}
+
+// AlbumBadgeDowngradedCodec says "Downgraded · {codec}"
+// in the language the app shows.
+func AlbumBadgeDowngradedCodec(codec string) string {
+	return i18n.Say(func(l string) string { return In(l).AlbumBadgeDowngradedCodec(codec) })
+}
+
+// AlbumBadgeDowngradedCodec says "Downgraded · {codec}"
+// in the language of msgs.
+func (msgs Messages) AlbumBadgeDowngradedCodec(codec string) string {
+	return Catalog.Format(msgs.locale, "albumBadgeDowngradedCodec", map[string]any{"codec": codec})
+}
+
+// AlbumBadgeDowngraded says "Quality downgraded"
+// in the language the app shows.
+func AlbumBadgeDowngraded() string {
+	return i18n.Say(func(l string) string { return In(l).AlbumBadgeDowngraded() })
+}
+
+// AlbumBadgeDowngraded says "Quality downgraded"
+// in the language of msgs.
+func (msgs Messages) AlbumBadgeDowngraded() string {
+	return Catalog.Format(msgs.locale, "albumBadgeDowngraded", nil)
+}
+
+// AlbumBadgeFallbackCodec says "Fallback · {codec}"
+// in the language the app shows.
+func AlbumBadgeFallbackCodec(codec string) string {
+	return i18n.Say(func(l string) string { return In(l).AlbumBadgeFallbackCodec(codec) })
+}
+
+// AlbumBadgeFallbackCodec says "Fallback · {codec}"
+// in the language of msgs.
+func (msgs Messages) AlbumBadgeFallbackCodec(codec string) string {
+	return Catalog.Format(msgs.locale, "albumBadgeFallbackCodec", map[string]any{"codec": codec})
+}
+
+// AlbumBadgeFallback says "Codec fallback"
+// in the language the app shows.
+func AlbumBadgeFallback() string {
+	return i18n.Say(func(l string) string { return In(l).AlbumBadgeFallback() })
+}
+
+// AlbumBadgeFallback says "Codec fallback"
+// in the language of msgs.
+func (msgs Messages) AlbumBadgeFallback() string {
+	return Catalog.Format(msgs.locale, "albumBadgeFallback", nil)
+}
+
+// TrackCodecDowngradeNote says "Downgraded from {requested} to {actual} — {reason}"
+// in the language the app shows.
+func TrackCodecDowngradeNote(requested string, actual string, reason string) string {
+	return i18n.Say(func(l string) string { return In(l).TrackCodecDowngradeNote(requested, actual, reason) })
+}
+
+// TrackCodecDowngradeNote says "Downgraded from {requested} to {actual} — {reason}"
+// in the language of msgs.
+func (msgs Messages) TrackCodecDowngradeNote(requested string, actual string, reason string) string {
+	return Catalog.Format(msgs.locale, "trackCodecDowngradeNote", map[string]any{"requested": requested, "actual": actual, "reason": reason})
+}
+
+// TrackCodecDowngradeNotePlain says "Downgraded from {requested} to {actual} (preferred codec unavailable)"
+// in the language the app shows.
+func TrackCodecDowngradeNotePlain(requested string, actual string) string {
+	return i18n.Say(func(l string) string { return In(l).TrackCodecDowngradeNotePlain(requested, actual) })
+}
+
+// TrackCodecDowngradeNotePlain says "Downgraded from {requested} to {actual} (preferred codec unavailable)"
+// in the language of msgs.
+func (msgs Messages) TrackCodecDowngradeNotePlain(requested string, actual string) string {
+	return Catalog.Format(msgs.locale, "trackCodecDowngradeNotePlain", map[string]any{"requested": requested, "actual": actual})
+}
+
+// TrackCodecFallbackNote says "Fell back from {requested} to {actual} — {reason}"
+// in the language the app shows.
+func TrackCodecFallbackNote(requested string, actual string, reason string) string {
+	return i18n.Say(func(l string) string { return In(l).TrackCodecFallbackNote(requested, actual, reason) })
+}
+
+// TrackCodecFallbackNote says "Fell back from {requested} to {actual} — {reason}"
+// in the language of msgs.
+func (msgs Messages) TrackCodecFallbackNote(requested string, actual string, reason string) string {
+	return Catalog.Format(msgs.locale, "trackCodecFallbackNote", map[string]any{"requested": requested, "actual": actual, "reason": reason})
+}
+
+// TrackCodecFallbackNotePlain says "Fell back from {requested} to {actual}"
+// in the language the app shows.
+func TrackCodecFallbackNotePlain(requested string, actual string) string {
+	return i18n.Say(func(l string) string { return In(l).TrackCodecFallbackNotePlain(requested, actual) })
+}
+
+// TrackCodecFallbackNotePlain says "Fell back from {requested} to {actual}"
+// in the language of msgs.
+func (msgs Messages) TrackCodecFallbackNotePlain(requested string, actual string) string {
+	return Catalog.Format(msgs.locale, "trackCodecFallbackNotePlain", map[string]any{"requested": requested, "actual": actual})
+}
+
 // TrackStateNotOffered says "Not offered"
 // in the language the app shows.
 func TrackStateNotOffered() string {
@@ -6493,13 +6613,13 @@ func (msgs Messages) FieldQualityPriorityLabel() string {
 	return Catalog.Format(msgs.locale, "fieldQualityPriorityLabel", nil)
 }
 
-// FieldQualityPriorityHelp says "Drag or use arrows to reorder, and +/− to enable codecs. AAC is always tried last."
+// FieldQualityPriorityHelp says "Drag or use arrows to reorder, and +/− to enable codecs. Add AAC-LC (Web 256k) to allow lossy web fallback."
 // in the language the app shows.
 func FieldQualityPriorityHelp() string {
 	return i18n.Say(func(l string) string { return In(l).FieldQualityPriorityHelp() })
 }
 
-// FieldQualityPriorityHelp says "Drag or use arrows to reorder, and +/− to enable codecs. AAC is always tried last."
+// FieldQualityPriorityHelp says "Drag or use arrows to reorder, and +/− to enable codecs. Add AAC-LC (Web 256k) to allow lossy web fallback."
 // in the language of msgs.
 func (msgs Messages) FieldQualityPriorityHelp() string {
 	return Catalog.Format(msgs.locale, "fieldQualityPriorityHelp", nil)
@@ -6575,6 +6695,18 @@ func FieldOptAACDownmix() string {
 // in the language of msgs.
 func (msgs Messages) FieldOptAACDownmix() string {
 	return Catalog.Format(msgs.locale, "fieldOptAACDownmix", nil)
+}
+
+// FieldOptAACLC says "AAC-LC (Web 256k)"
+// in the language the app shows.
+func FieldOptAACLC() string {
+	return i18n.Say(func(l string) string { return In(l).FieldOptAACLC() })
+}
+
+// FieldOptAACLC says "AAC-LC (Web 256k)"
+// in the language of msgs.
+func (msgs Messages) FieldOptAACLC() string {
+	return Catalog.Format(msgs.locale, "fieldOptAACLC", nil)
 }
 
 // FieldCodecAltLabel says "Fall back to the next codec"
@@ -10619,6 +10751,30 @@ func ActivityTrackCodecFallback(track string) string {
 // in the language of msgs.
 func (msgs Messages) ActivityTrackCodecFallback(track string) string {
 	return Catalog.Format(msgs.locale, "activityTrackCodecFallback", map[string]any{"track": track})
+}
+
+// ActivityTrackCodecDowngraded says "{track} downgraded from {from} to {to}"
+// in the language the app shows.
+func ActivityTrackCodecDowngraded(track string, from string, to string) string {
+	return i18n.Say(func(l string) string { return In(l).ActivityTrackCodecDowngraded(track, from, to) })
+}
+
+// ActivityTrackCodecDowngraded says "{track} downgraded from {from} to {to}"
+// in the language of msgs.
+func (msgs Messages) ActivityTrackCodecDowngraded(track string, from string, to string) string {
+	return Catalog.Format(msgs.locale, "activityTrackCodecDowngraded", map[string]any{"track": track, "from": from, "to": to})
+}
+
+// ActivityTrackCodecFallbackTo says "{track} fell back from {from} to {to}"
+// in the language the app shows.
+func ActivityTrackCodecFallbackTo(track string, from string, to string) string {
+	return i18n.Say(func(l string) string { return In(l).ActivityTrackCodecFallbackTo(track, from, to) })
+}
+
+// ActivityTrackCodecFallbackTo says "{track} fell back from {from} to {to}"
+// in the language of msgs.
+func (msgs Messages) ActivityTrackCodecFallbackTo(track string, from string, to string) string {
+	return Catalog.Format(msgs.locale, "activityTrackCodecFallbackTo", map[string]any{"track": track, "from": from, "to": to})
 }
 
 // ActivityTrackPhaseFailed says "{track}: {phase} failed"

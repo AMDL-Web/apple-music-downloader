@@ -215,6 +215,7 @@ func isShutdown(ctx context.Context) bool {
 // last percentage.
 func (d *Downloader) markCancelled(ctx context.Context, reporter jobs.Reporter, jobID string, item *domain.JobItem) {
 	item.Status = domain.ItemCancelled
+	item.CodecFallback = nil
 	item.StatusMessage = cancelledMessage
 	d.persistTerminal(ctx, reporter, item, func() domain.Event {
 		return itemProgressEvent(jobID, *item)

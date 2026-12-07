@@ -134,6 +134,8 @@ func CodecName(c string) string {
 		return QualityAACBinaural()
 	case "aac-downmix":
 		return QualityAACDownmix()
+	case "aac-lc":
+		return "AAC-LC"
 	}
 	return c
 }
