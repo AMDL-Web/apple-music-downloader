@@ -254,6 +254,12 @@ func (s *Store) SetConfig(key string, v any) {
 			cf.edits++
 			// Folders and switches show in the server's state, such as
 			// the free space of a new downloads folder.
+			if key == "download.downloads_dir" || key == "download.temp_dir" {
+				s.Server.StorageProbe.Result = nil
+				s.Server.StorageProbe.Err = ""
+				s.Server.autoProbePending = true
+				s.Server.autoProbeAfterSeq = s.Server.readSeq
+			}
 			s.refreshServer()
 			if s.AutoRestart && len(ans.PendingRestart) > 0 {
 				s.RestartServer()

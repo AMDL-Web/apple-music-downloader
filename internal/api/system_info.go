@@ -29,6 +29,7 @@ type systemInfo struct {
 	Pools                systemPools         `json:"pools"`
 	Tools                []domain.Capability `json:"tools"`
 	Storage              []storageInfo       `json:"storage"`
+	StorageRelation      storageRelation     `json:"storage_relation"`
 	Startup              systemStartup       `json:"startup"`
 	// PendingRestart names the config keys saved with a value the next start
 	// applies (GET /config's pending_restart).
@@ -62,16 +63,6 @@ type systemPools struct {
 	WrapperRequests int `json:"wrapper_requests"`
 }
 
-// storageInfo is the free space of one configured directory. Either both
-// byte counts or Error is set.
-type storageInfo struct {
-	Name       string  `json:"name"`
-	Path       string  `json:"path"`
-	FreeBytes  *uint64 `json:"free_bytes,omitempty"`
-	TotalBytes *uint64 `json:"total_bytes,omitempty"`
-	Error      string  `json:"error,omitempty"`
-}
-
 // systemInfo reports the build, the runtime capacity and the host resources
 // the pipeline depends on. It reads no secret.
 func (s *Server) systemInfo(w http.ResponseWriter, r *http.Request) {
@@ -81,6 +72,10 @@ func (s *Server) systemInfo(w http.ResponseWriter, r *http.Request) {
 	// tools.ffmpeg is a file-only key, so the live snapshot names the binary
 	// the pipeline's own checker was built with.
 	tools := media.NewToolChecker(cfg.Tools).Check(r.Context())
+	dl := s.inspectDirFn()("downloads_dir", cfg.Download.DownloadsDir)
+	tmp := s.inspectDirFn()("temp_dir", cfg.Download.TempDir)
+	cached := s.lookupCachedStorageProbe(makeStorageProbeKey(dl, tmp))
+	rel := evaluateStorageRelation(dl, tmp, cached, s.pathVolumeIDFn(), s.dirWritableFunc())
 	writeJSON(w, http.StatusOK, systemInfo{
 		Version:              build.Version,
 		Commit:               build.Commit,
@@ -104,11 +99,9 @@ func (s *Server) systemInfo(w http.ResponseWriter, r *http.Request) {
 			Decrypts:        config.MaxParallelDecrypts,
 			WrapperRequests: config.MaxParallelWrapperRequests,
 		},
-		Tools: tools,
-		Storage: []storageInfo{
-			directorySpace("downloads_dir", cfg.Download.DownloadsDir),
-			directorySpace("temp_dir", cfg.Download.TempDir),
-		},
+		Tools:           tools,
+		Storage:         []storageInfo{dl.info, tmp.info},
+		StorageRelation: rel,
 		Startup: systemStartup{
 			ConfigPath:      s.configPath(),
 			WrapperAddress:  publicAddress(cfg.Wrapper.Address),
@@ -142,20 +135,6 @@ func publicAddress(address string) string {
 	}
 	u.User, u.RawQuery, u.Fragment = nil, "", ""
 	return u.String()
-}
-
-// directorySpace reports the free and total bytes of the file system that
-// holds path, or why they are unknown. The path is reported absolute, as the
-// backend resolves it.
-func directorySpace(name, path string) storageInfo {
-	info := storageInfo{Name: name, Path: domain.AbsolutePath(path)}
-	free, total, err := diskSpace(path)
-	if err != nil {
-		info.Error = err.Error()
-		return info
-	}
-	info.FreeBytes, info.TotalBytes = &free, &total
-	return info
 }
 
 // clock returns the current time; tests replace Server.now.

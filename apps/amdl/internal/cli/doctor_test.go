@@ -65,6 +65,24 @@ func TestDoctor(t *testing.T) {
 					t.Errorf("simulate check = %+v (present %v)", s, ok)
 				}
 			}},
+		{name: "same physical disk cross-volume reports non-required storage warning",
+			system:  `{"version":"2.2.3","simulate":false,"tools":[],"storage":[{"name":"downloads_dir","path":"/mnt/d/music"},{"name":"temp_dir","path":"/mnt/c/tmp"}],"storage_relation":{"same_volume":false,"same_physical_disk":true,"recommendation":"move_temp_same_disk","suggested_temp_dir":"/mnt/d/amdl-tmp","probe_cached":false},"startup":{}}`,
+			wrapper: `{"ready":true,"logged_in":true,"regions":["us"]}`, wantExit: 0,
+			check: func(t *testing.T, checks map[string]doctorCheck, _ string) {
+				st, ok := checks["storage"]
+				if !ok || st.OK || st.Required || !strings.Contains(st.Hint, "/mnt/d/amdl-tmp") {
+					t.Errorf("storage check = %+v (present %v)", st, ok)
+				}
+			}},
+		{name: "fast temp on separate disk reports ok informational storage check",
+			system:  `{"version":"2.2.3","simulate":false,"tools":[],"storage":[{"name":"downloads_dir","path":"/mnt/nas/music"},{"name":"temp_dir","path":"/var/tmp/amdl"}],"storage_relation":{"same_volume":false,"same_physical_disk":false,"recommendation":"keep_fast_temp","probe_cached":true},"startup":{}}`,
+			wrapper: `{"ready":true,"logged_in":true,"regions":["us"]}`, wantExit: 0,
+			check: func(t *testing.T, checks map[string]doctorCheck, _ string) {
+				st, ok := checks["storage"]
+				if !ok || !st.OK || st.Required || !strings.Contains(st.Hint, "keeping them separate") {
+					t.Errorf("storage check = %+v (present %v)", st, ok)
+				}
+			}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

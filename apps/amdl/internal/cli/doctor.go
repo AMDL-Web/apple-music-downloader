@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"amdl/apps/amdl/internal/service"
@@ -41,10 +42,13 @@ func doctorCmd(*flag.FlagSet) func(e *env, args []string) error {
 		if err != nil {
 			return err
 		}
-		srv, onThisMachine, runningFFmpeg := e.serverCheck(dirs)
+		srv, onThisMachine, runningFFmpeg, storageChk := e.serverCheck(dirs)
 		checks := []check{srv}
 		if srv.Detail["simulate"] == true {
 			checks = append(checks, simulateCheck())
+		}
+		if storageChk != nil {
+			checks = append(checks, *storageChk)
 		}
 		if onThisMachine {
 			checks = append(checks, ffmpegCheck(e, dirs, runningFFmpeg))
@@ -71,15 +75,16 @@ func doctorCmd(*flag.FlagSet) func(e *env, args []string) error {
 }
 
 // serverCheck reports the server a command would use, whether that server
-// runs (or would run) on this machine's local files, and the ffmpeg path the
-// running local backend reports when attached to one.
-func (e *env) serverCheck(dirs local.Dirs) (check, bool, string) {
+// runs (or would run) on this machine's local files, the ffmpeg path the
+// running local backend reports when attached to one, and an optional
+// non-required storage topology check when /system reports storage_relation.
+func (e *env) serverCheck(dirs local.Dirs) (check, bool, string, *check) {
 	c := check{Name: "server", Required: true, Detail: map[string]any{}}
 	t, err := e.resolve()
 	if err != nil {
 		c.Detail["error"] = asCLIError(err).Message
 		c.Hint = "amdl context add <name> <url> for a server elsewhere, or amdl service install to run one here"
-		return c, true, ""
+		return c, true, "", nil
 	}
 	rt, localUp := local.ReadRuntime(e.ctx, dirs)
 	if t.Embedded {
@@ -90,7 +95,7 @@ func (e *env) serverCheck(dirs local.Dirs) (check, bool, string) {
 			if !c.OK {
 				c.Hint = "the first --server embedded command needs --wrapper http://<host>:<port>"
 			}
-			return c, true, ""
+			return c, true, "", nil
 		}
 		t.URL = rt.URL
 	}
@@ -98,24 +103,27 @@ func (e *env) serverCheck(dirs local.Dirs) (check, bool, string) {
 	cl, err := client.New(t.URL)
 	if err != nil {
 		c.Detail["error"] = err.Error()
-		return c, onThisMachine, ""
+		return c, onThisMachine, "", nil
 	}
 	c.Detail["url"] = cl.Base()
 	raw, err := cl.Call(e.ctx, http.MethodGet, "/api/v1/system", nil, nil)
 	if err != nil {
 		c.Detail["error"] = asCLIError(err).Message
 		c.Hint = "is the backend running? amdl service status shows a local one"
-		return c, onThisMachine, ""
+		return c, onThisMachine, "", nil
 	}
 	var sys struct {
-		Version  string              `json:"version"`
-		Simulate bool                `json:"simulate"`
-		Tools    []domain.Capability `json:"tools"`
-		Startup  struct {
+		Version         string                  `json:"version"`
+		Simulate        bool                    `json:"simulate"`
+		Tools           []domain.Capability     `json:"tools"`
+		Storage         []client.Storage        `json:"storage"`
+		StorageRelation *client.StorageRelation `json:"storage_relation"`
+		Startup         struct {
 			WrapperAddress string `json:"wrapper_address"`
 		} `json:"startup"`
 	}
 	_ = json.Unmarshal(raw, &sys) // missing fields stay empty
+	storageChk := storageTopologyCheck(sys.Storage, sys.StorageRelation, e.server)
 	c.OK = true
 	c.Detail["version"] = sys.Version
 	if sys.Simulate {
@@ -157,7 +165,77 @@ func (e *env) serverCheck(dirs local.Dirs) (check, bool, string) {
 			c.OK, c.Hint = false, what+": "+fix
 		}
 	}
-	return c, onThisMachine, runningFFmpeg
+	return c, onThisMachine, runningFFmpeg, storageChk
+}
+
+// storageTopologyCheck turns GET /api/v1/system's storage_relation into a
+// non-required doctor check so CLI users also get cross-volume guidance.
+func storageTopologyCheck(storage []client.Storage, rel *client.StorageRelation, serverFlag string) *check {
+	if rel == nil || rel.Recommendation == "" || rel.Recommendation == "unknown" {
+		return nil
+	}
+	detail := map[string]any{
+		"recommendation": rel.Recommendation,
+	}
+	if rel.SameVolume != nil {
+		detail["same_volume"] = *rel.SameVolume
+	}
+	if rel.SamePhysicalDisk != nil {
+		detail["same_physical_disk"] = *rel.SamePhysicalDisk
+	}
+	if rel.SameFilesystem != nil {
+		detail["same_filesystem"] = *rel.SameFilesystem
+	}
+	if rel.SuggestedTempDir != "" {
+		detail["suggested_temp_dir"] = rel.SuggestedTempDir
+	}
+	for _, s := range storage {
+		if s.Name == "downloads_dir" || s.Name == "temp_dir" {
+			detail[s.Name] = s.Path
+		}
+	}
+	setTempCmd := func(dir string) string {
+		arg := "download.temp_dir=" + dir
+		if strings.ContainsAny(dir, " \t\"'\\") {
+			arg = "download.temp_dir=" + strconv.Quote(dir)
+		}
+		if serverFlag != "" {
+			srv := serverFlag
+			if strings.ContainsAny(srv, " \t\"'\\") {
+				srv = strconv.Quote(srv)
+			}
+			return "amdl config set --server " + srv + " " + arg
+		}
+		return "amdl config set " + arg
+	}
+	c := check{Name: "storage", Required: false, Detail: detail}
+	switch rel.Recommendation {
+	case "same_volume":
+		c.OK = true
+	case "keep_fast_temp":
+		c.OK = true
+		c.Hint = "downloads_dir and temp_dir are on different volumes, but temp_dir is faster (or local vs network downloads); keeping them separate is recommended"
+	case "move_temp_same_disk":
+		c.OK = false
+		if rel.SuggestedTempDir != "" {
+			c.Hint = "downloads_dir and temp_dir are on different volumes/mounts of the same physical disk, causing unnecessary copies; move temp_dir to the Downloads volume: " + setTempCmd(rel.SuggestedTempDir)
+		} else {
+			c.Hint = "downloads_dir and temp_dir are on different volumes/mounts of the same physical disk, causing unnecessary copies; move temp_dir onto the Downloads volume"
+		}
+	case "move_temp_to_downloads":
+		c.OK = false
+		if rel.SuggestedTempDir != "" {
+			c.Hint = "downloads_dir and temp_dir are on different volumes with comparable speed; move temp_dir to the Downloads volume for instant atomic moves: " + setTempCmd(rel.SuggestedTempDir)
+		} else {
+			c.Hint = "downloads_dir and temp_dir are on different volumes with comparable speed; move temp_dir onto the Downloads volume for instant atomic moves"
+		}
+	case "cross_volume_untested":
+		c.OK = true
+		c.Hint = "downloads_dir and temp_dir are on different volumes (finished tracks will copy instead of rename); test disk speed in Settings or POST /api/v1/system/storage-probe to check whether moving temp_dir helps"
+	default:
+		return nil
+	}
+	return &c
 }
 
 // simulateCheck warns that the server only pretends to download: records and

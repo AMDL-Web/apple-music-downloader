@@ -304,7 +304,8 @@ func (a *App) filesCard(c *ui.Context, k *Tokens, sv *store.Server, span int) ui
 		used := 1 - float64(st.FreeBytes)/float64(st.TotalBytes)
 		meter(c, k, used, 8)
 		foot := locales.StatusUsed(st.Path, int(used*100+0.5))
-		if t := sv.TempStorage(); t != nil && t.Error == "" && (t.TotalBytes != st.TotalBytes || t.FreeBytes != st.FreeBytes) {
+		sameVol, known := sv.SameVolume()
+		if t := sv.TempStorage(); t != nil && t.Error == "" && (!known || !sameVol) {
 			foot = locales.StatusTempFree(foot, format.Bytes(t.FreeBytes))
 		}
 		cardFoot(c, k, foot)

@@ -58,6 +58,23 @@ func (a *App) confirmField(f *configField, value string) {
 	e.confirm = pc
 }
 
+// confirmMoveTempDir asks before updating download.temp_dir to a suggested
+// same-volume folder.
+func (a *App) confirmMoveTempDir(target string) {
+	e := &a.set.edit
+	e.confirm = &pendingChange{
+		title:  locales.StorageConfirmMoveTitle(),
+		body:   locales.StorageConfirmMoveBody(),
+		verb:   locales.StorageConfirmMoveVerb(),
+		detail: target,
+		open:   true,
+		apply: func() {
+			delete(e.text, "download.temp_dir")
+			a.Store.SetConfig("download.temp_dir", target)
+		},
+	}
+}
+
 func (e *fieldEdit) init() {
 	if e.text == nil {
 		e.text, e.focus, e.errs, e.custom = map[string]string{}, map[string]bool{}, map[string]string{}, map[string]bool{}
@@ -464,6 +481,9 @@ func (a *App) pathField(c *ui.Context, k *Tokens, f *configField, saved string, 
 	})
 	if f.key == "download.downloads_dir" || f.key == "download.temp_dir" {
 		a.folderState(c, k, f.key)
+	}
+	if f.key == "download.temp_dir" {
+		a.storageAdviceCard(c, k)
 	}
 }
 
