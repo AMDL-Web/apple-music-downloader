@@ -24,3 +24,12 @@ func (a *App) motionShown(master string) bool {
 	c := a.uiCtx()
 	return a.Motion != nil && !a.NoMotion && master != "" && !c.Preferences().ReduceMotion && a.Motion.Has(master)
 }
+
+// holdMotion keeps an actively displayed VideoPlayer alive past idleClose
+// until its ShowCover element unmounts.
+func (a *App) holdMotion(p *ui.VideoPlayer) func() {
+	if a.Motion == nil {
+		return nil
+	}
+	return a.Motion.Hold(p)
+}

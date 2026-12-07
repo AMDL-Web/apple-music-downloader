@@ -95,8 +95,6 @@ func (f *flight) growBox(main ui.Rect) (ui.Rect, float32) {
 // their own layer, and the page's light inside it.
 func (a *App) growSurface(k *Tokens, sidebar func() bool, page func() float32) {
 	a.ensureSignals()
-	c := ui.Current()
-	winSize := c.Size()
 	f := &a.fly
 	if f.growRect.W <= 0 && f.main.W > 0 {
 		f.growRect, f.growRad = f.growBox(f.main)
@@ -190,7 +188,13 @@ func (a *App) growSurface(k *Tokens, sidebar func() bool, page func() float32) {
 			style.Position(style.Absolute), style.Top(0), style.Left(0),
 			style.Width(func() style.Length {
 				_ = a.sig.fly.Get()
-				_ = winSize.Get()
+				ms := a.sig.mainSize.Get()
+				if !f.growing() {
+					return style.Fill
+				}
+				if ms.Width > 0 {
+					return style.Px(ms.Width)
+				}
 				if f.main.W > 0 {
 					return style.Px(f.main.W)
 				}
@@ -198,7 +202,13 @@ func (a *App) growSurface(k *Tokens, sidebar func() bool, page func() float32) {
 			}),
 			style.Height(func() style.Length {
 				_ = a.sig.fly.Get()
-				_ = winSize.Get()
+				ms := a.sig.mainSize.Get()
+				if !f.growing() {
+					return style.Fill
+				}
+				if ms.Height > 0 {
+					return style.Px(ms.Height)
+				}
 				if f.main.H > 0 {
 					return style.Px(f.main.H)
 				}

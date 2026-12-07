@@ -182,7 +182,7 @@ func (a *App) resultsBody(k *Tokens, width func() float32) {
 	c := ui.Current()
 	s := a.Store
 	q := &s.Search
-	a.searchSlide.slide.ensureSignal()
+	a.searchSlide.slide.bind(c)
 
 	searchGen := ui.NewSignal(a.searchSlide.gen)
 	ui.Watch(func() uint64 {
@@ -226,6 +226,9 @@ func (a *App) resultsBody(k *Tokens, width func() float32) {
 		}
 		if a.searchSlide.shownTerm != "" && a.searchSlide.shownTerm != q.Term {
 			a.searchSlide.slide.reset()
+			if st := a.scrolls["home-body"]; st != nil {
+				st.ScrollTo(0, 0)
+			}
 		}
 		if !q.Stale {
 			a.searchSlide.shownTerm = q.Term
@@ -369,15 +372,8 @@ func groupTitle(g string) string {
 // switch (switch_motion.go).
 var groupFade = ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut}
 
-// groupMotion is the Transition of a group of the search or its grid,
-// as an Overview <-> single-group switch goes (switch_motion.go): a group the
-// tab left leaves goes out; one the tab chosen brings comes in; the one both
-// show glides. It is none without page motion or during a directional slide.
-func (a *App) groupMotion() style.Attr {
-	if !a.PageMotion || a.searchSlide.active || a.artistSlide.active {
-		return style.Attr{}
-	}
-	return style.Of(
+var (
+	groupMotionAttr = style.Of(
 		style.Enter(style.Opacity(0)),
 		style.Exit(style.Opacity(0)),
 		ui.Animate(&ui.Transition{
@@ -388,16 +384,7 @@ func (a *App) groupMotion() style.Attr {
 			ExitEase:     switchOut.Ease,
 		}),
 	)
-}
-
-// titleMotion is the Transition of a group's title or the row under a
-// group alone, which go out with the tab left and come in with the tab
-// chosen.
-func (a *App) titleMotion(withExit bool) style.Attr {
-	if !a.PageMotion || a.searchSlide.active || a.artistSlide.active {
-		return style.Attr{}
-	}
-	attrs := []style.Attr{
+	titleMotionEnterAttr = style.Of(
 		style.Enter(style.Opacity(0)),
 		ui.Animate(&ui.Transition{
 			Animation:    switchIn,
@@ -405,22 +392,18 @@ func (a *App) titleMotion(withExit bool) style.Attr {
 			ExitDuration: switchOut.Duration,
 			ExitEase:     switchOut.Ease,
 		}),
-	}
-	if withExit {
-		attrs = append(attrs, style.Exit(style.Opacity(0)))
-	}
-	return style.Of(attrs...)
-}
-
-// hitMotion is the Transition of a hit of the search: it settles as
-// its row lays out again and fades out when its group no longer shows it.
-// As an Overview <-> single-group tab changes, one the tab left leaves goes
-// out, one the tab chosen brings comes in, and one both show glides.
-func (a *App) hitMotion() style.Attr {
-	if !a.PageMotion || a.searchSlide.active || a.artistSlide.active {
-		return style.Attr{}
-	}
-	return style.Of(
+	)
+	titleMotionBothAttr = style.Of(
+		style.Enter(style.Opacity(0)),
+		style.Exit(style.Opacity(0)),
+		ui.Animate(&ui.Transition{
+			Animation:    switchIn,
+			Opacity:      true,
+			ExitDuration: switchOut.Duration,
+			ExitEase:     switchOut.Ease,
+		}),
+	)
+	hitMotionAttr = style.Of(
 		style.Enter(style.Opacity(0)),
 		style.Exit(style.Opacity(0)),
 		ui.Animate(&ui.Transition{
@@ -432,6 +415,47 @@ func (a *App) hitMotion() style.Attr {
 			ExitEase:     switchOut.Ease,
 		}),
 	)
+)
+
+func (a *App) slideMotionAttr(attr style.Attr) style.Attr {
+	if !a.PageMotion {
+		return style.Attr{}
+	}
+	return style.Dynamic(func() style.Attr {
+		if s, _, _ := a.searchSlide.slide.eval(a.PageMotion); s {
+			return ui.Animate(nil)
+		}
+		if s, _, _ := a.artistSlide.slide.eval(a.PageMotion); s {
+			return ui.Animate(nil)
+		}
+		return attr
+	})
+}
+
+// groupMotion is the Transition of a group of the search or its grid,
+// as an Overview <-> single-group switch goes (switch_motion.go): a group the
+// tab left leaves goes out; one the tab chosen brings comes in; the one both
+// show glides. It is none without page motion or during a directional slide.
+func (a *App) groupMotion() style.Attr {
+	return a.slideMotionAttr(groupMotionAttr)
+}
+
+// titleMotion is the Transition of a group's title or the row under a
+// group alone, which go out with the tab left and come in with the tab
+// chosen.
+func (a *App) titleMotion(withExit bool) style.Attr {
+	if withExit {
+		return a.slideMotionAttr(titleMotionBothAttr)
+	}
+	return a.slideMotionAttr(titleMotionEnterAttr)
+}
+
+// hitMotion is the Transition of a hit of the search: it settles as
+// its row lays out again and fades out when its group no longer shows it.
+// As an Overview <-> single-group tab changes, one the tab left leaves goes
+// out, one the tab chosen brings comes in, and one both show glides.
+func (a *App) hitMotion() style.Attr {
+	return a.slideMotionAttr(hitMotionAttr)
 }
 
 type groupContentMode int
@@ -612,6 +636,13 @@ func (a *App) groupMore(k *Tokens, g string) {
 		if q.More[g] == store.PageIdle && !q.Stale && q.Artist.ID == "" && !a.artistFly.moving {
 			if maxY-y < loadAhead {
 				s.MoreSearch(g)
+				if q.More[g] == store.PageLoading {
+					if a.groupsMoreAt == nil {
+						a.groupsMoreAt = map[string]time.Time{}
+					}
+					a.groupsMoreAt[g] = c.Now()
+					c.After(0, a.Sync)
+				}
 			}
 		}
 	})
@@ -828,9 +859,10 @@ func (a *App) groupPills(k *Tokens, q *store.Search) {
 		a.activeTab = segs[idx]
 	}
 
+	trackSize := track.Size()
 	ui.Watch(func() [2]float32 {
 		idx := sel.Get()
-		_ = track.Size().Get()
+		_ = trackSize.Get()
 		if idx < 0 || idx >= len(segs) {
 			return [2]float32{}
 		}
@@ -911,9 +943,10 @@ type artistBackCopy struct {
 // artistView is the open artist: its round cover, name and Download all
 // over its albums.
 func (a *App) artistView(k *Tokens, width func() float32) {
+	c := ui.Current()
 	s := a.Store
 	q := &s.Search
-	a.artistSlide.slide.ensureSignal()
+	a.artistSlide.slide.bind(c)
 
 	currentArtist := func() *store.ArtistPages {
 		ar := &q.Artist

@@ -50,6 +50,9 @@ func (a *App) scrollState(key string) *ui.ScrollState {
 // updating scrolledAt and scheduling scrollbar fade when it moves.
 func (a *App) watchScroll(key string, st *ui.ScrollState) {
 	c := ui.Current()
+	if _, ok := a.scrollSeen[key]; !ok {
+		a.scrollSeen[key] = ui.Untrack(st.Y)
+	}
 	ui.Watch(st.Y, func(y, _ float32) {
 		if seen, ok := a.scrollSeen[key]; ok && seen != y {
 			a.scrolledAt = c.Now()
@@ -112,6 +115,7 @@ func (a *App) fadeEdges(sc ui.Element, st *ui.ScrollState) {
 	v := edgeFade.NewValues()
 	fx := edgeFade.Effect(shader.Options{Values: v})
 	active := false
+	var lastTop, lastBottom float32
 	ui.Effect(func() {
 		_ = a.sig.rev.Get()
 		y, maxY := st.Y(), st.MaxY()
@@ -124,15 +128,20 @@ func (a *App) fadeEdges(sc ui.Element, st *ui.ScrollState) {
 		}
 		want := a.EdgeFades && (top > 0 || bottom > 0)
 		if want {
-			v.Float(edgeFadeTop, top).Float(edgeFadeBottom, bottom)
-			if !active {
-				active = true
-				sc.Effect(fx)
-			} else {
-				sc.Repaint()
+			changed := !active || top != lastTop || bottom != lastBottom
+			if changed {
+				lastTop, lastBottom = top, bottom
+				v.Float(edgeFadeTop, top).Float(edgeFadeBottom, bottom)
+				if !active {
+					active = true
+					sc.Effect(fx)
+				} else {
+					sc.Repaint()
+				}
 			}
 		} else if active {
 			active = false
+			lastTop, lastBottom = 0, 0
 			sc.Effect(nil)
 		}
 	})
@@ -152,6 +161,26 @@ func (a *App) noteView(sc ui.Element) {
 	})
 }
 
+// scrollbarAlpha computes the current scrollbar thumb alpha for the overlay
+// fade state so theme switches preserve resting overlay scrollbar visibility.
+func (a *App) scrollbarAlpha(c *ui.Context) float32 {
+	if a.ScrollbarsAlways {
+		return 0.34
+	}
+	if a.scrolledAt.IsZero() {
+		return 0
+	}
+	since := c.Now().Sub(a.scrolledAt)
+	switch {
+	case since < scrollHold:
+		return 0.34
+	case since < scrollHold+scrollFadeOut:
+		return 0.34 * (1 - float32(since-scrollHold)/float32(scrollFadeOut))
+	default:
+		return 0
+	}
+}
+
 // scrollbars installs an effect that updates the scrollbar thumb opacity as
 // scroll containers move and fade out after scrollHold.
 func (a *App) scrollbars() {
@@ -164,26 +193,21 @@ func (a *App) scrollbars() {
 	})
 	ui.Effect(func() {
 		_ = a.sig.scrolled.Get()
+		_ = a.sig.theme.Get()
 		if cancel != nil {
 			cancel()
 			cancel = nil
 		}
-		shown := float32(1)
-		if !a.ScrollbarsAlways {
+		if !a.scrolledAt.IsZero() {
 			since := c.Now().Sub(a.scrolledAt)
 			switch {
-			case a.scrolledAt.IsZero():
-				shown = 0
 			case since < scrollHold:
 				cancel = c.After(scrollHold-since, a.bumpScrolled)
-			case since < scrollHold+scrollFadeOut:
-				shown = 1 - float32(since-scrollHold)/float32(scrollFadeOut)
+			case !a.ScrollbarsAlways && since < scrollHold+scrollFadeOut:
 				cancel = c.After(16*time.Millisecond, a.bumpScrolled)
-			default:
-				shown = 0
 			}
 		}
-		a.syncThemeAlpha(c, 0.34*shown)
+		a.syncThemeAlpha(c, a.scrollbarAlpha(c))
 	})
 }
 

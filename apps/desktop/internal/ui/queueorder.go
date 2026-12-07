@@ -49,8 +49,10 @@ type queueDrag struct {
 	landed       string
 	land         style.Transform
 	landAt       time.Time
+	landGen      uint64
 	lastAt       ui.Point
 	dropped      bool
+	cancelLand   func()
 }
 
 // placeJob puts item among the queued jobs, below running rows that do not
@@ -87,8 +89,6 @@ func (a *App) upNextJobs() (running []*store.Job, order []string, byID map[strin
 		}
 		if slices.Contains(live, d.item) {
 			d.order, order = live, live
-		} else {
-			d.item = ""
 		}
 	}
 	return running, order, byID
@@ -99,6 +99,21 @@ func (a *App) upNextJobs() (running []*store.Job, order []string, byID map[strin
 // to another place, or move with Option-Up and Option-Down.
 func (a *App) upNext(k *Tokens, compact func() bool) {
 	d := &a.qd
+	ui.OnCleanup(func() {
+		if d.cancelLand != nil {
+			d.cancelLand()
+			d.cancelLand = nil
+		}
+	})
+	ui.Effect(func() {
+		_ = a.sig.rev.Get()
+		if d.item != "" {
+			_, _, byID := a.upNextJobs()
+			if byID[d.item] == nil {
+				d.item = ""
+			}
+		}
+	})
 	ui.Column().Key("up-next").Children(func() {
 		ui.Row().Style(style.Padding(14, 18, 6, 18), style.Gap(8), style.Align(style.Center)).Children(func() {
 			ui.DynamicOn(func() [2]int {
@@ -205,16 +220,16 @@ func (a *App) queuedRow(k *Tokens, row ui.Element, id string) {
 
 	landX := ui.NewAnimated(0, orderMotion)
 	landY := ui.NewAnimated(0, orderMotion)
-	var seenLandAt time.Time
-	ui.Watch(func() time.Time {
+	var seenLandGen uint64
+	ui.Watch(func() uint64 {
 		_ = a.sig.rev.Get()
 		if d.landed == id {
-			return d.landAt
+			return d.landGen
 		}
-		return time.Time{}
-	}, func(at, _ time.Time) {
-		if !at.IsZero() && !at.Equal(seenLandAt) {
-			seenLandAt = at
+		return 0
+	}, func(gen, _ uint64) {
+		if gen != 0 && gen != seenLandGen {
+			seenLandGen = gen
 			landX.Jump(d.land.X)
 			landY.Jump(d.land.Y)
 			landX.Set(0)
@@ -276,6 +291,7 @@ func (a *App) queuedRow(k *Tokens, row ui.Element, id string) {
 		switch ev.Kind {
 		case ui.PointerPress:
 			d.press, d.grabX, d.grabY = id, ev.X, ev.Y
+			d.lastAt = ev.Window
 		case ui.PointerRelease, ui.PointerCancel:
 			if d.press == id && d.item == "" {
 				d.press = ""
@@ -296,16 +312,29 @@ func (a *App) queuedRow(k *Tokens, row ui.Element, id string) {
 		if d.item == id {
 			if d.rows.Valid() && !d.dropped {
 				b := d.rows.Bounds()
-				at := slices.Index(d.order, d.item)
+				// On cancel/Escape, the row returns to its committed store slot,
+				// not the preview drag slot.
+				q := s.Queued()
+				at := slices.IndexFunc(q, func(j *store.Job) bool { return j.ID == id })
 				if at < 0 {
-					at = 0
+					at = max(0, slices.Index(d.order, d.item))
 				}
 				d.land = style.Transform{
 					X: (d.lastAt.X - b.X) - d.grabX,
 					Y: (d.lastAt.Y - b.Y) - d.grabY - float32(d.running+at)*queueRow,
 				}
+				d.landGen++
+				gen := d.landGen
 				d.landed, d.landAt = d.item, c.Now()
-				c.After(orderLanding, func() { a.Sync() })
+				if d.cancelLand != nil {
+					d.cancelLand()
+				}
+				d.cancelLand = c.After(orderLanding, func() {
+					if d.landGen == gen {
+						d.landed = ""
+						a.Sync()
+					}
+				})
 			}
 			d.item = ""
 			a.Sync()
@@ -376,8 +405,18 @@ func (a *App) bindQueueDrop(list ui.Element) {
 				idx = 0
 			}
 			d.land = style.Transform{X: px - d.grabX, Y: py - d.grabY - float32(d.running+idx)*queueRow}
+			d.landGen++
+			gen := d.landGen
 			d.landed, d.landAt = id, c.Now()
-			c.After(orderLanding, func() { a.Sync() })
+			if d.cancelLand != nil {
+				d.cancelLand()
+			}
+			d.cancelLand = c.After(orderLanding, func() {
+				if d.landGen == gen {
+					d.landed = ""
+					a.Sync()
+				}
+			})
 		}
 		idx := slices.Index(d.order, id)
 		d.dropped = true

@@ -83,24 +83,35 @@ const songGap = 12
 // songColumns is how many song cards a row width wide holds.
 func songColumns(width float32) int { return max(1, int((width+songGap)/(songMin+songGap))) }
 
-type keyedHit struct {
-	key string
-	hit client.SearchHit
-}
-
-func (a *App) keyedHits(hits []client.SearchHit) []keyedHit {
-	out := make([]keyedHit, len(hits))
+func (a *App) keyedHitKeys(hits []client.SearchHit) []string {
+	out := make([]string, len(hits))
 	seen := make(map[string]int, len(hits))
 	for i, h := range hits {
 		hk := a.hitKey(h)
 		if n := seen[hk]; n > 0 {
-			out[i] = keyedHit{key: fmt.Sprintf("%s#%d", hk, n), hit: h}
+			out[i] = fmt.Sprintf("%s#%d", hk, n)
 		} else {
-			out[i] = keyedHit{key: hk, hit: h}
+			out[i] = hk
 		}
 		seen[hk]++
 	}
 	return out
+}
+
+func (a *App) hitByKey(hits []client.SearchHit, target string) (client.SearchHit, bool) {
+	seen := make(map[string]int, len(hits))
+	for _, h := range hits {
+		hk := a.hitKey(h)
+		k := hk
+		if n := seen[hk]; n > 0 {
+			k = fmt.Sprintf("%s#%d", hk, n)
+		}
+		seen[hk]++
+		if k == target {
+			return h, true
+		}
+	}
+	return client.SearchHit{}, false
 }
 
 // tileGrid lays hits out as tiles of their covers, rows filling width.
@@ -120,12 +131,14 @@ func (a *App) tileGrid(k *Tokens, key string, hits func() []client.SearchHit, wh
 		mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(width()) }),
 		mygostyle.Wrap(true), mygostyle.GapX(tileGap), mygostyle.GapY(24),
 	).Children(func() {
-		ui.For(func() []keyedHit {
-			return a.keyedHits(hits())
-		}, func(it keyedHit) string {
-			return key + ":" + it.key
-		}, func(it keyedHit) {
-			a.hitTile(k, it.hit, key+":"+it.key, sizeFn, inArtistLayer)
+		ui.For(func() []string {
+			return a.keyedHitKeys(hits())
+		}, func(itKey string) string {
+			return key + ":" + itKey
+		}, func(itKey string) {
+			if h, ok := a.hitByKey(ui.Untrack(hits), itKey); ok {
+				a.hitTile(k, h, key+":"+itKey, sizeFn, inArtistLayer)
+			}
 		})
 	})
 }
@@ -456,6 +469,7 @@ func (a *App) tileControlReactive(k *Tokens, h client.SearchHit, shown func() bo
 			})
 
 		b.OnHover(func(in bool) { pointed.Set(in) })
+		ui.OnCleanup(func() { pointed.Set(false) })
 		look.style(b)
 
 		a.flySourceBadge(b, from, partMark, func() ui.Element {
@@ -636,12 +650,14 @@ func (a *App) songGrid(k *Tokens, hits func() []client.SearchHit, width func() f
 		mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(width()) }),
 		mygostyle.Wrap(true), mygostyle.Gap(songGap),
 	).Children(func() {
-		ui.For(func() []keyedHit {
-			return a.keyedHits(hits())
-		}, func(it keyedHit) string {
-			return "songs:" + it.key
-		}, func(it keyedHit) {
-			a.songCard(k, it.hit, "songs:"+it.key, cw, inArtistLayer)
+		ui.For(func() []string {
+			return a.keyedHitKeys(hits())
+		}, func(itKey string) string {
+			return "songs:" + itKey
+		}, func(itKey string) {
+			if h, ok := a.hitByKey(ui.Untrack(hits), itKey); ok {
+				a.songCard(k, h, "songs:"+itKey, cw, inArtistLayer)
+			}
 		})
 	})
 }
@@ -669,6 +685,7 @@ func (a *App) songCard(k *Tokens, h client.SearchHit, key string, width func() f
 	)
 	focusRingWhen(card, radiusTile, func() bool {
 		_ = a.sig.rev.Get()
+		_ = a.sig.fly.Get()
 		return isSelected() && a.keyedRing()
 	})
 	ui.Effect(func() {

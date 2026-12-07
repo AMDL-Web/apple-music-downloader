@@ -29,6 +29,11 @@ func (a *App) setupLocal(k *Tokens) {
 	}
 	f.ensureSignals()
 
+	hidden := c.WindowHidden()
+	appliedMemo := ui.NewMemo(func() bool {
+		_ = a.sig.rev.Get()
+		return a.localApplied()
+	})
 	pollTick := ui.NewSignal(uint64(0))
 	var cancelPoll func()
 	ui.OnCleanup(func() {
@@ -37,13 +42,13 @@ func (a *App) setupLocal(k *Tokens) {
 		}
 	})
 	ui.Effect(func() {
-		_ = a.sig.rev.Get()
+		applied := appliedMemo.Get()
 		_ = pollTick.Get()
 		if cancelPoll != nil {
 			cancelPoll()
 			cancelPoll = nil
 		}
-		if a.localApplied() {
+		if applied && !hidden.Get() {
 			a.Store.WatchServerWithin(serverEvery)
 			cancelPoll = c.After(serverEvery, func() {
 				pollTick.Set(pollTick.Peek() + 1)
@@ -81,45 +86,52 @@ func (a *App) setupLocal(k *Tokens) {
 		}, func() {
 			a.wrapperAddressRow(k)
 		}, func() {
-			ui.Dynamic(func() {
+			ui.Show(func() bool {
 				_ = a.sig.rev.Get()
-				if !s.Native {
-					a.toolRow(k, "QEMU", s.QEMU, nil)
-				}
-				a.guestRow(k)
-				a.wrapperRow(k, a.localApplied())
+				return !s.Native
+			}, func() {
+				a.toolRow(k, "QEMU", func() setup.Tool { return s.QEMU }, nil)
 			})
+			a.guestRow(k)
+			a.wrapperRow(k, a.localApplied)
 		})
 		a.accountRow(k)
 		setupSection(k, locales.SetupDownloads(), nil)
-		ui.Dynamic(func() {
-			_ = a.sig.rev.Get()
-			a.folderRow(k, a.localApplied())
-		})
+		a.folderRow(k, a.localApplied)
 	})
 
-	ui.Dynamic(func() {
+	type setupFootKey struct {
+		applied bool
+		ok      bool
+		ready   int
+		total   int
+	}
+	ui.DynamicOn(func() setupFootKey {
 		_ = a.sig.rev.Get()
 		applied := a.localApplied()
 		ready, total := a.setupLocalCounts(applied)
-		setupFoot(k, ready, total, func() {
+		ok := false
+		if !applied {
+			if f.elsewhere {
+				ok = a.wrapperReached()
+			} else {
+				ok = s.QEMU.State == setup.Ready && s.Guest.State == setup.Ready
+			}
+		}
+		return setupFootKey{applied: applied, ok: ok, ready: ready, total: total}
+	}, func(fk setupFootKey) {
+		setupFoot(k, fk.ready, fk.total, func() {
 			switch {
-			case !applied:
-				var ok bool
-				if f.elsewhere {
-					ok = a.wrapperReached()
-				} else {
-					ok = s.QEMU.State == setup.Ready && s.Guest.State == setup.Ready
-				}
-				if !ok {
+			case !fk.applied:
+				if !fk.ok {
 					button(k, buttonPlain, locales.SetupFinishLater(), nil).Style(style.Height(36), style.Padding(0, 18, 0, 18)).OnClick(func() {
 						a.Go(ScreenHome)
 					})
 				}
-				buttonOff(k, buttonPrimary, locales.ActionStart(), nil, !ok).Style(style.Height(36), style.Padding(0, 18, 0, 18)).OnClick(func() {
+				buttonOff(k, buttonPrimary, locales.ActionStart(), nil, !fk.ok).Style(style.Height(36), style.Padding(0, 18, 0, 18)).OnClick(func() {
 					a.startLocal()
 				})
-			case ready == total:
+			case fk.ready == fk.total:
 				button(k, buttonPrimary, locales.ActionOpenAMDL(), nil).Style(style.Height(36), style.Padding(0, 18, 0, 18)).OnClick(func() {
 					a.Go(ScreenHome)
 				})
@@ -210,7 +222,7 @@ func (a *App) wrapperRowState(applied bool) setup.State {
 }
 
 // wrapperRow is the guest running under this computer's backend.
-func (a *App) wrapperRow(k *Tokens, applied bool) setup.State {
+func (a *App) wrapperRow(k *Tokens, appliedFn func() bool) {
 	c := ui.Current()
 	f := &a.su
 	title := locales.SettingsWrapper()
@@ -220,107 +232,142 @@ func (a *App) wrapperRow(k *Tokens, applied bool) setup.State {
 			a.Sync()
 		})
 	}
-	w := a.Store.Server.Wrapper
-	g := a.Setup.Guest
-	switch {
-	case !applied:
-		setupRow(k, "wrapper", setup.Unchecked, title, locales.SetupNotRunning(), false, nil, nil)
-		return setup.Unchecked
-	case g.NeedsUpdate():
-		// Restarting runs nothing: the backend cannot run this guest or runtime.
-		reason := locales.SetupGuestUpdateReason()
-		if g.Installed.NativeLite() {
-			reason = locales.SetupNativeUpdateReason()
+	type wrapperRowKey struct {
+		mode   string
+		title  string
+		status string
+		state  setup.State
+		canAct bool
+	}
+	ui.DynamicOn(func() wrapperRowKey {
+		_ = a.sig.rev.Get()
+		applied := appliedFn()
+		w := a.Store.Server.Wrapper
+		g := a.Setup.Guest
+		switch {
+		case !applied:
+			return wrapperRowKey{mode: "static", title: title, state: setup.Unchecked, status: locales.SetupNotRunning()}
+		case g.NeedsUpdate():
+			reason := locales.SetupGuestUpdateReason()
+			if g.Installed.NativeLite() {
+				reason = locales.SetupNativeUpdateReason()
+			}
+			return wrapperRowKey{mode: "needs-update", title: title, state: setup.Missing, status: locales.SetupNotRunningReason(reason)}
+		case a.Act.Starting():
+			return wrapperRowKey{mode: "static", title: title, state: setup.Working, status: locales.SetupStartingAMDL()}
+		case a.Act.StartErr() != "":
+			return wrapperRowKey{mode: "restart", title: "AMDL", state: setup.Failed, status: a.Act.StartErr(), canAct: true}
+		case w == nil && a.Store.Server.WrapperErr != "":
+			return wrapperRowKey{mode: "restart", title: title, state: setup.Missing, status: locales.SetupNotRunning(), canAct: g.State == setup.Ready && a.Setup.QEMU.State != setup.Missing}
+		case w == nil:
+			return wrapperRowKey{mode: "static", title: title, state: setup.Checking}
+		case w.Managed == nil && a.Act.Shared() != "":
+			return wrapperRowKey{mode: "static", title: title, state: setup.Failed, status: locales.SetupNotRunByShared(a.Act.Shared())}
+		case w.Managed == nil:
+			return wrapperRowKey{mode: "restart", title: title, state: setup.Missing, status: locales.SetupNotRunning(), canAct: true}
 		}
-		setupRow(k, "wrapper", setup.Missing, title, locales.SetupNotRunningReason(reason), false, func() {
-			button(k, buttonPlain, locales.ActionUpdate(), nil).OnClick(func() {
-				a.Setup.UpdateGuest()
-				a.Sync()
-			})
-		}, nil)
-		return setup.Missing
-	case a.Act.Starting():
-		setupRow(k, "wrapper", setup.Working, title, locales.SetupStartingAMDL(), false, nil, nil)
-		return setup.Working
-	case a.Act.StartErr() != "":
-		// The backend itself did not start, often for a reason that is not the
-		// wrapper's (its database, its config), so the row names AMDL.
-		setupRow(k, "wrapper", setup.Failed, "AMDL", a.Act.StartErr(), false, restart, nil)
-		return setup.Failed
-	case w == nil && a.Store.Server.WrapperErr != "":
-		// No wrapper answers: a backend started before its guest was
-		// installed runs none until it starts again.
-		var act func()
-		if g.State == setup.Ready && a.Setup.QEMU.State != setup.Missing {
-			act = restart
+		m := w.Managed
+		if m.Mode != f.bootMode {
+			f.bootMode, f.bootSince = m.Mode, c.Now()
 		}
-		setupRow(k, "wrapper", setup.Missing, title, locales.SetupNotRunning(), false, act, nil)
-		return setup.Missing
-	case w == nil:
-		setupRow(k, "wrapper", setup.Checking, title, "", false, nil, nil)
-		return setup.Checking
-	case w.Managed == nil && a.Act.Shared() != "":
-		setupRow(k, "wrapper", setup.Failed, title, locales.SetupNotRunByShared(a.Act.Shared()), false, nil, nil)
-		return setup.Failed
-	case w.Managed == nil:
-		setupRow(k, "wrapper", setup.Missing, title, locales.SetupNotRunning(), false, restart, nil)
-		return setup.Missing
-	}
-	m := w.Managed
-	if m.Mode != f.bootMode {
-		f.bootMode, f.bootSince = m.Mode, c.Now()
-	}
-	accel := strings.ToUpper(m.Accel)
-	if m.AccelFallback {
-		accel = locales.SetupAccelFallback(accel)
-	}
-	switch {
-	case m.Mode == "serving" && w.Ready:
-		setupRow(k, "wrapper", setup.Ready, title, locales.SetupServingAccel(accel), false, nil, nil)
-		return setup.Ready
-	case m.Mode == "stopped":
-		setupRow(k, "wrapper", setup.Missing, title, locales.SetupStopped(), false, func() {
-			// With no guest installed the wrapper stays stopped until the
-			// guest row's download installs one.
-			if a.Setup.Guest.State == setup.Ready {
-				button(k, buttonPlain, locales.ActionStart(), nil).OnClick(func() {
-					_ = a.Setup.StartGuest() // a failure shows as the row staying stopped
-					a.Store.WatchServerWithin(0)
+		accel := strings.ToUpper(m.Accel)
+		if m.AccelFallback {
+			accel = locales.SetupAccelFallback(accel)
+		}
+		switch {
+		case m.Mode == "serving" && w.Ready:
+			return wrapperRowKey{mode: "static", title: title, state: setup.Ready, status: locales.SetupServingAccel(accel)}
+		case m.Mode == "stopped":
+			return wrapperRowKey{mode: "stopped", title: title, state: setup.Missing, status: locales.SetupStopped(), canAct: a.Setup.Guest.State == setup.Ready}
+		case m.Mode == "failed":
+			return wrapperRowKey{mode: "failed", title: title, state: setup.Failed, status: m.LastError}
+		case downloading(w) != nil:
+			return wrapperRowKey{mode: "downloading", title: title, state: setup.Working, status: locales.SetupDownloadingWrapperLite()}
+		}
+		status := locales.SetupStartingAccel(accel)
+		if m.Mode == "login" {
+			status = locales.SetupSigningInAccel(accel)
+		}
+		return wrapperRowKey{mode: "booting", title: title, state: setup.Working, status: status}
+	}, func(wk wrapperRowKey) {
+		switch wk.mode {
+		case "needs-update":
+			setupRow(k, "wrapper", wk.state, wk.title, wk.status, false, func() {
+				button(k, buttonPlain, locales.ActionUpdate(), nil).OnClick(func() {
+					a.Setup.UpdateGuest()
 					a.Sync()
 				})
+			}, nil)
+		case "restart":
+			var act func()
+			if wk.canAct {
+				act = restart
 			}
-		}, nil)
-		return setup.Missing
-	case m.Mode == "failed":
-		setupRow(k, "wrapper", setup.Failed, title, m.LastError, false, func() {
-			button(k, buttonGhost, locales.SetupLog(), nil).OnClick(func() {
-				a.Act.Reveal(a.Setup.GuestLog())
+			setupRow(k, "wrapper", wk.state, wk.title, wk.status, false, act, nil)
+		case "stopped":
+			var act func()
+			if wk.canAct {
+				act = func() {
+					button(k, buttonPlain, locales.ActionStart(), nil).OnClick(func() {
+						_ = a.Setup.StartGuest() // a failure shows as the row staying stopped
+						a.Store.WatchServerWithin(0)
+						a.Sync()
+					})
+				}
+			}
+			setupRow(k, "wrapper", wk.state, wk.title, wk.status, false, act, nil)
+		case "failed":
+			setupRow(k, "wrapper", wk.state, wk.title, wk.status, false, func() {
+				button(k, buttonGhost, locales.SetupLog(), nil).OnClick(func() {
+					a.Act.Reveal(a.Setup.GuestLog())
+				})
+			}, nil)
+		case "downloading":
+			setupRow(k, "wrapper", setup.Working, wk.title, wk.status, false, nil, func() {
+				ui.ProgressBar(func() float64 {
+					_ = a.sig.rev.Get()
+					if d := downloading(a.Store.Server.Wrapper); d != nil {
+						return float64(d.DoneBytes) / float64(d.TotalBytes)
+					}
+					return -1
+				}).Style(style.Height(6))
+				monoFn(func() string {
+					_ = a.sig.rev.Get()
+					if d := downloading(a.Store.Server.Wrapper); d != nil {
+						return sizeOf(d.DoneBytes, d.TotalBytes)
+					}
+					return ""
+				}, 12).Style(style.TextColor(k.Muted))
 			})
-		}, nil)
-		return setup.Failed
-	}
-	if d := downloading(w); d != nil {
-		frac := float64(d.DoneBytes) / float64(d.TotalBytes)
-		setupRow(k, "wrapper", setup.Working, title, locales.SetupDownloadingWrapperLite(), false, nil, func() {
-			ui.ProgressBar(frac).Style(style.Height(6))
-			mono(sizeOf(d.DoneBytes, d.TotalBytes), 12).Style(style.TextColor(k.Muted))
-		})
-		return setup.Working
-	}
-	status := locales.SetupStartingAccel(accel)
-	if m.Mode == "login" {
-		status = locales.SetupSigningInAccel(accel)
-	}
-	_ = waitedTick.Get()
-	elapsed := c.Now().Sub(f.bootSince)
-	cancel := c.After(time.Second-elapsed%time.Second, func() {
-		waitedTick.Set(waitedTick.Peek() + 1)
+		case "booting":
+			tick := ui.NewSignal(uint64(0))
+			var cancelTick func()
+			ui.OnCleanup(func() {
+				if cancelTick != nil {
+					cancelTick()
+				}
+			})
+			ui.Effect(func() {
+				_ = tick.Get()
+				if cancelTick != nil {
+					cancelTick()
+					cancelTick = nil
+				}
+				elapsed := max(0, c.Now().Sub(f.bootSince))
+				cancelTick = c.After(time.Second-elapsed%time.Second, func() {
+					tick.Set(tick.Peek() + 1)
+				})
+			})
+			setupRow(k, "wrapper", setup.Working, wk.title, wk.status, false, func() {
+				monoFn(func() string {
+					_ = tick.Get()
+					return clock(max(0, c.Now().Sub(f.bootSince)))
+				}, 12).Style(style.TextColor(k.Muted))
+			}, func() { ui.ProgressBar(-1).Style(style.Height(6)) })
+		default:
+			setupRow(k, "wrapper", wk.state, wk.title, wk.status, false, nil, nil)
+		}
 	})
-	ui.OnCleanup(cancel)
-	setupRow(k, "wrapper", setup.Working, title, status, false, func() {
-		mono(clock(elapsed), 12).Style(style.TextColor(k.Muted))
-	}, func() { ui.ProgressBar(-1).Style(style.Height(6)) })
-	return setup.Working
 }
 
 func (a *App) wrapperAddressState(applied bool) setup.State {
@@ -372,6 +419,12 @@ func (a *App) wrapperAddressRow(k *Tokens) {
 		})
 	}
 
+	if f.wrapperAuto {
+		f.wrapperAuto = false
+		if f.wrapperTested != f.wrapperAddr && !f.wrapperTesting && f.wrapperAddr != "" {
+			c.After(0, runTest)
+		}
+	}
 	ui.Watch(func() bool {
 		_ = a.sig.rev.Get()
 		return f.wrapperAuto
@@ -386,47 +439,51 @@ func (a *App) wrapperAddressRow(k *Tokens) {
 	})
 
 	ui.Column().Key("wrapper-address").Children(func() {
-		ui.Dynamic(func() {
+		type wrapAddrKey struct {
+			st      setup.State
+			status  string
+			restart bool
+		}
+		ui.DynamicOn(func() wrapAddrKey {
 			_ = a.sig.rev.Get()
 			applied := a.localApplied()
 			slow := a.waited(f.wrapperTesting, f.wrapperFrom)
-			st, status := setup.Missing, locales.SetupNotTested()
-			var restart func()
 			switch {
 			case applied && a.Act.StartErr() != "":
-				st, status = setup.Failed, a.Act.StartErr()
-				restart = func() {
+				return wrapAddrKey{st: setup.Failed, status: a.Act.StartErr(), restart: true}
+			case slow:
+				return wrapAddrKey{st: setup.Working, status: locales.SetupTesting()}
+			case len(f.wrapperChecks) > 0 && f.wrapperChecks[0].OK:
+				status := locales.SetupReached()
+				if n := f.wrapperChecks[len(f.wrapperChecks)-1].Note; n != "" {
+					status += " · " + n
+				}
+				return wrapAddrKey{st: setup.Ready, status: status}
+			case len(f.wrapperChecks) > 0:
+				return wrapAddrKey{st: setup.Failed, status: f.wrapperChecks[0].Text}
+			default:
+				return wrapAddrKey{st: setup.Missing, status: locales.SetupNotTested()}
+			}
+		}, func(wk wrapAddrKey) {
+			attrs := []style.Attr{style.MinHeight(60), style.Padding(12, 16, 12, 16), style.Gap(12), style.Align(style.Center)}
+			if wk.st == setup.Unchecked {
+				attrs = append(attrs, style.Opacity(0.45))
+			}
+			ui.Row().Style(attrs...).Children(func() {
+				setupGlyph(k, wk.st)
+				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Text(locales.SettingsWrapper()).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(true))
+					tAttrs := []style.Attr{style.FontSize(12), style.TextColor(k.Faint), style.LineHeight(1.4)}
+					if wk.st != setup.Failed {
+						tAttrs = append(tAttrs, style.SingleLine(true), style.Ellipsis("…"), style.Height(statusLine))
+					}
+					ui.Text(wk.status).Style(tAttrs...)
+				})
+				if wk.restart {
 					button(k, buttonPlain, locales.ActionRestart(), nil).OnClick(func() {
 						a.Act.Reconnect()
 						a.Sync()
 					})
-				}
-			case slow:
-				st, status = setup.Working, locales.SetupTesting()
-			case len(f.wrapperChecks) > 0 && f.wrapperChecks[0].OK:
-				st, status = setup.Ready, locales.SetupReached()
-				if n := f.wrapperChecks[len(f.wrapperChecks)-1].Note; n != "" {
-					status += " · " + n
-				}
-			case len(f.wrapperChecks) > 0:
-				st, status = setup.Failed, f.wrapperChecks[0].Text
-			}
-			attrs := []style.Attr{style.MinHeight(60), style.Padding(12, 16, 12, 16), style.Gap(12), style.Align(style.Center)}
-			if st == setup.Unchecked {
-				attrs = append(attrs, style.Opacity(0.45))
-			}
-			ui.Row().Style(attrs...).Children(func() {
-				setupGlyph(k, st)
-				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-					ui.Text(locales.SettingsWrapper()).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(true))
-					tAttrs := []style.Attr{style.FontSize(12), style.TextColor(k.Faint), style.LineHeight(1.4)}
-					if st != setup.Failed {
-						tAttrs = append(tAttrs, style.SingleLine(true), style.Ellipsis("…"), style.Height(statusLine))
-					}
-					ui.Text(status).Style(tAttrs...)
-				})
-				if restart != nil {
-					restart()
 				}
 			})
 		})
@@ -504,8 +561,12 @@ func (a *App) accountRow(k *Tokens) {
 		}
 		return setupAccountCreds
 	}, func(kind setupAccountKind) {
+		type acctRowKey struct {
+			st     setup.State
+			status string
+		}
 		if kind == setupAccountStatic {
-			ui.Dynamic(func() {
+			ui.DynamicOn(func() acctRowKey {
 				_ = a.sig.rev.Get()
 				applied := a.localApplied()
 				w := a.Store.Server.Wrapper
@@ -516,36 +577,37 @@ func (a *App) accountRow(k *Tokens) {
 						if ch.OK {
 							st = setup.Ready
 						}
-						setupRow(k, "account", st, title, ch.Text, false, nil, nil)
-						return
+						return acctRowKey{st: st, status: ch.Text}
 					}
-					setupRow(k, "account", setup.Unchecked, title, locales.SetupNotSignedIn(), false, nil, nil)
-					return
+					return acctRowKey{st: setup.Unchecked, status: locales.SetupNotSignedIn()}
 				}
 				if w.LoggedIn {
-					setupRow(k, "account", setup.Ready, title, setup.AccountText(a.Store.Server.Accounts, w.Regions), false, nil, nil)
-					return
+					return acctRowKey{st: setup.Ready, status: setup.AccountText(a.Store.Server.Accounts, w.Regions)}
 				}
-				setupRow(k, "account", setup.Missing, title, locales.SetupSignInOnWrapperMachine(), false, nil, nil)
+				return acctRowKey{st: setup.Missing, status: locales.SetupSignInOnWrapperMachine()}
+			}, func(ak acctRowKey) {
+				setupRow(k, "account", ak.st, title, ak.status, false, nil, nil)
 			})
 			return
 		}
 		// Retained sign-in form: header updates dynamically while inputs stay mounted.
 		ui.Column().Key("account").Children(func() {
-			ui.Dynamic(func() {
+			ui.DynamicOn(func() acctRowKey {
 				_ = a.sig.rev.Get()
-				st, status := setup.Missing, locales.SetupNotSignedIn()
 				switch {
 				case l.LoginID != "":
-					st, status = setup.Working, locales.SetupCodeSent()
+					return acctRowKey{st: setup.Working, status: locales.SetupCodeSent()}
 				case a.waited(l.Busy, l.Since):
-					st, status = setup.Working, locales.SetupSigningIn()
+					return acctRowKey{st: setup.Working, status: locales.SetupSigningIn()}
+				default:
+					return acctRowKey{st: setup.Missing, status: locales.SetupNotSignedIn()}
 				}
+			}, func(ak acctRowKey) {
 				ui.Row().Style(style.MinHeight(60), style.Padding(12, 16, 12, 16), style.Gap(12), style.Align(style.Center)).Children(func() {
-					setupGlyph(k, st)
+					setupGlyph(k, ak.st)
 					ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 						ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(true))
-						ui.Text(status).Style(style.FontSize(12), style.TextColor(k.Faint), style.LineHeight(1.4), style.SingleLine(true), style.Ellipsis("…"), style.Height(statusLine))
+						ui.Text(ak.status).Style(style.FontSize(12), style.TextColor(k.Faint), style.LineHeight(1.4), style.SingleLine(true), style.Ellipsis("…"), style.Height(statusLine))
 					})
 				})
 			})
@@ -671,27 +733,40 @@ func (a *App) setupCode(k *Tokens) {
 
 // folderRow is where downloads go and the room left there, as the running
 // backend reports it.
-func (a *App) folderRow(k *Tokens, applied bool) {
+func (a *App) folderRow(k *Tokens, appliedFn func() bool) {
 	title := locales.SetupFolder()
-	var st client.Storage
-	if sys := a.Store.Server.System; applied && sys != nil {
-		for _, s := range sys.Storage {
-			if s.Name == "downloads_dir" {
-				st = s
+	type folderRowKey struct {
+		path  string
+		state setup.State
+		text  string
+	}
+	ui.DynamicOn(func() folderRowKey {
+		_ = a.sig.rev.Get()
+		var st client.Storage
+		if sys := a.Store.Server.System; appliedFn() && sys != nil {
+			for _, s := range sys.Storage {
+				if s.Name == "downloads_dir" {
+					st = s
+				}
 			}
 		}
-	}
-	if st.Path == "" {
-		setupRow(k, "folder", setup.Unchecked, title, filepath.Join(a.Dirs.Music, "AMDL"), true, nil, nil)
-		return
-	}
-	line := setup.FolderLine(st)
-	setupRow(k, "folder", line.State, title, line.Text, false, func() {
-		button(k, buttonGhost, locales.ActionChangeEllipsis(), nil).OnClick(func() {
-			a.Act.ChooseFolder(st.Path, func(dir string) {
-				a.Store.SetConfig("download.downloads_dir", dir)
-				a.Sync()
+		if st.Path == "" {
+			return folderRowKey{state: setup.Unchecked, text: filepath.Join(a.Dirs.Music, "AMDL")}
+		}
+		line := setup.FolderLine(st)
+		return folderRowKey{path: st.Path, state: line.State, text: line.Text}
+	}, func(fk folderRowKey) {
+		if fk.path == "" {
+			setupRow(k, "folder", setup.Unchecked, title, fk.text, true, nil, nil)
+			return
+		}
+		setupRow(k, "folder", fk.state, title, fk.text, false, func() {
+			button(k, buttonGhost, locales.ActionChangeEllipsis(), nil).OnClick(func() {
+				a.Act.ChooseFolder(fk.path, func(dir string) {
+					a.Store.SetConfig("download.downloads_dir", dir)
+					a.Sync()
+				})
 			})
-		})
-	}, nil)
+		}, nil)
+	})
 }

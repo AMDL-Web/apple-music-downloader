@@ -72,11 +72,8 @@ func (a *App) sidebar(k *Tokens, vib ui.Reader[bool], side *ui.Animated) {
 				ui.Spacer()
 				ui.Column().Children(func() {
 					a.nowSlot(k)
-					ui.Dynamic(func() {
-						_ = a.sig.rev.Get()
-						a.updateSlot(k)
-						a.serverCard(k)
-					})
+					a.updateSlot(k)
+					a.serverCard(k)
 				})
 			})
 		})
@@ -120,14 +117,14 @@ func (a *App) sidebarToggle(k *Tokens) {
 	c := ui.Current()
 	bar := c.TitleBar()
 	labelFn := func() string {
-		if a.sig.sidebar.Get() {
+		if a.sidebarOpen() {
 			return locales.SidebarHide()
 		}
 		return locales.SidebarShow()
 	}
 	tooltipFn := func() string {
 		_ = a.sig.rev.Get()
-		if !a.sig.sidebar.Get() {
+		if !a.sidebarOpen() {
 			if st := a.serverState(k); st.tone != toneOK {
 				return st.host + ": " + st.word
 			}
@@ -151,7 +148,7 @@ func (a *App) sidebarToggle(k *Tokens) {
 		ui.Icon(icSidebar).Style(style.FontSize(18), style.TextColor(k.Muted))
 		ui.Show(func() bool {
 			_ = a.sig.rev.Get()
-			return !a.sig.sidebar.Get() && a.serverState(k).tone != toneOK
+			return !a.sidebarOpen() && a.serverState(k).tone != toneOK
 		}, func() {
 			ui.Box().Style(
 				style.Width(7), style.Height(7), style.Radius(radiusFull),
@@ -312,31 +309,44 @@ func (a *App) serverState(k *Tokens) serverStatus {
 // unskipped desktop update is available or installed and waiting for a
 // restart. Clicking opens Settings → Updates.
 func (a *App) updateSlot(k *Tokens) {
-	u := a.Updater
-	if u == nil || !u.HasPrompt() {
-		return
+	type updateKey struct {
+		show  bool
+		title string
+		sub   string
 	}
-	title, sub := locales.SidebarUpdateAvailable(), ""
-	if u.State == updater.PhaseReadyToRestart {
-		title = locales.SidebarUpdateReady()
-		sub = locales.SidebarRestartForVersion(u.Installed)
-	} else if u.Available != nil {
-		sub = "v" + u.Available.Version
-	}
-	card := ui.ButtonBase().Key("update-prompt").Style(style.Margin(0, 0, 8, 0), style.Padding(9, 10), style.Gap(10), style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer)).Label(title)
-	paintSideFill(card, k, k.AccentSoft, k.Track)
-	card.OnClick(func() {
-		a.GoSettings("updates")
-	})
-	card.Children(func() {
-		ui.Box().Style(style.Width(30), style.Height(30), style.Radius(radiusInner), style.Background(k.Accent), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-			ui.Icon(icDown).Style(style.FontSize(15), style.TextColor(k.AccentInk))
+	ui.DynamicOn(func() updateKey {
+		_ = a.sig.rev.Get()
+		u := a.Updater
+		if u == nil || !u.HasPrompt() {
+			return updateKey{}
+		}
+		title, sub := locales.SidebarUpdateAvailable(), ""
+		if u.State == updater.PhaseReadyToRestart {
+			title = locales.SidebarUpdateReady()
+			sub = locales.SidebarRestartForVersion(u.Installed)
+		} else if u.Available != nil {
+			sub = "v" + u.Available.Version
+		}
+		return updateKey{show: true, title: title, sub: sub}
+	}, func(uk updateKey) {
+		if !uk.show {
+			return
+		}
+		card := ui.ButtonBase().Key("update-prompt").Style(style.Margin(0, 0, 8, 0), style.Padding(9, 10), style.Gap(10), style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer)).Label(uk.title)
+		paintSideFill(card, k, k.AccentSoft, k.Track)
+		card.OnClick(func() {
+			a.GoSettings("updates")
 		})
-		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-			ui.Text(title).Style(style.FontSize(12.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
-			if sub != "" {
-				metaText(sub, 10.5).Style(style.TextColor(k.Accent), style.SingleLine(true), style.Ellipsis("…"))
-			}
+		card.Children(func() {
+			ui.Box().Style(style.Width(30), style.Height(30), style.Radius(radiusInner), style.Background(k.Accent), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				ui.Icon(icDown).Style(style.FontSize(15), style.TextColor(k.AccentInk))
+			})
+			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+				ui.Text(uk.title).Style(style.FontSize(12.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
+				if uk.sub != "" {
+					metaText(uk.sub, 10.5).Style(style.TextColor(k.Accent), style.SingleLine(true), style.Ellipsis("…"))
+				}
+			})
 		})
 	})
 }
@@ -345,7 +355,10 @@ func (a *App) updateSlot(k *Tokens) {
 // opens Settings at the connection, and shows selected while Settings is
 // up, as the sidebar's way there.
 func (a *App) serverCard(k *Tokens) {
-	st := a.serverState(k)
+	stateFn := func() serverStatus {
+		_ = a.sig.rev.Get()
+		return a.serverState(k)
+	}
 	card := ui.ButtonBase().Key("server").Style(style.Padding(9, 10), style.Gap(10), style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer)).
 		Label(locales.SidebarConnectionSettings())
 	paintSideFill(card, k, k.Wash, k.Track)
@@ -353,16 +366,28 @@ func (a *App) serverCard(k *Tokens) {
 		a.GoSettings("connection")
 	})
 	card.Children(func() {
-		ui.Box().Style(style.Width(30), style.Height(30), style.Radius(radiusInner), style.Background(st.soft), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-			ui.Icon(st.icon).Style(style.FontSize(15), style.TextColor(st.fg))
+		ui.Box().Style(
+			style.Width(30), style.Height(30), style.Radius(radiusInner),
+			style.Background(func() style.Color { return stateFn().soft }),
+			style.Align(style.Center), style.Justify(style.Center),
+		).Children(func() {
+			ui.Icon(func() *ui.SVG { return stateFn().icon }).Style(
+				style.FontSize(15),
+				style.TextColor(func() style.Color { return stateFn().fg }),
+			)
 		})
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-			ui.Text(st.host).Style(style.FontSize(12.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
-			word := k.Muted
-			if st.tone != toneOK {
-				word = st.fg
-			}
-			metaText(st.word, 10.5).Style(style.TextColor(word), style.SingleLine(true))
+			ui.Text(func() string { return stateFn().host }).Style(style.FontSize(12.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
+			metaTextFn(func() string { return stateFn().word }, 10.5).Style(
+				style.TextColor(func() style.Color {
+					st := stateFn()
+					if st.tone != toneOK {
+						return st.fg
+					}
+					return k.Muted
+				}),
+				style.SingleLine(true),
+			)
 		})
 	})
 }
@@ -446,8 +471,6 @@ func (a *App) nowSlot(k *Tokens) {
 
 func (a *App) nowCard(k *Tokens, j *store.Job) {
 	c := ui.Current()
-	pal := jobPalette(j, false)
-	accent := AccentFor(pal, k)
 	card := ui.ButtonBase().Key("now").Style(style.Height(nowHeight), style.Padding(8), style.Gap(10), style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer)).Label(locales.SidebarDownloadingNow())
 	paintSideFill(card, k, k.Wash, k.Track)
 	a.flySourceCard(card, "now:"+j.ID, radiusControl)
@@ -492,8 +515,9 @@ func (a *App) nowCard(k *Tokens, j *store.Job) {
 				if cur == nil {
 					cur = j
 				}
+				pal := jobPalette(cur, false)
 				al, resolving := a.jobAlbum(cur)
-				return widgets.AlbumBar{Album: al, Completed: k.OK, Skipped: k.Skip, Failed: k.Bad, Cancelled: k.Muted, Working: accent,
+				return widgets.AlbumBar{Album: al, Completed: k.OK, Skipped: k.Skip, Failed: k.Bad, Cancelled: k.Muted, Working: AccentFor(pal, k),
 					Live: k.Fg.Alpha(0.32), Track: k.Track, Resolving: resolving, Still: a.scrolling(), Height: 3}
 			})
 		})

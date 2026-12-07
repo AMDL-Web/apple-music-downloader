@@ -39,7 +39,11 @@ const coverClipMargin = 100
 func (f *flight) flightClip(box ui.Rect) (top, bottom float32) {
 	var view ui.Rect
 	cx, cy := box.X+box.W/2, box.Y+box.H/2
-	for _, r := range f.viewsPrev {
+	views := f.views
+	if len(views) == 0 {
+		views = f.viewsPrev
+	}
+	for _, r := range views {
 		if r.W <= 0 || r.H <= 0 || cx < r.X || cx > r.X+r.W || cy < r.Y || cy > r.Y+r.H {
 			continue
 		}

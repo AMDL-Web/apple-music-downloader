@@ -142,6 +142,11 @@ func (a *App) setupScreen(k *Tokens) {
 	}, nil)
 
 	// A tool installed in a terminal shows without a click.
+	hidden := c.WindowHidden()
+	isStandalone := ui.NewMemo(func() bool {
+		_ = a.sig.rev.Get()
+		return a.Setup != nil && f.mode == mode.Standalone
+	})
 	checkTick := ui.NewSignal(uint64(0))
 	var cancelCheck func()
 	ui.OnCleanup(func() {
@@ -150,14 +155,18 @@ func (a *App) setupScreen(k *Tokens) {
 		}
 	})
 	ui.Effect(func() {
-		_ = a.sig.rev.Get()
+		standalone := isStandalone.Get()
 		_ = checkTick.Get()
 		if cancelCheck != nil {
 			cancelCheck()
 			cancelCheck = nil
 		}
-		if a.Setup != nil && f.mode == mode.Standalone {
+		if standalone && !hidden.Get() {
+			prevQ, prevG := a.Setup.QEMU.State, a.Setup.Guest.State
 			a.Setup.Check()
+			if a.Setup.QEMU.State != prevQ || a.Setup.Guest.State != prevG {
+				c.After(0, a.Sync)
+			}
 			cancelCheck = c.After(2*time.Second, func() {
 				checkTick.Set(checkTick.Peek() + 1)
 			})
@@ -292,6 +301,14 @@ func setupSection(k *Tokens, title string, right func()) {
 // setupRow is one requirement: its state, title and status, the action at
 // its right, and below it, when body is set, what it needs now.
 func setupRow(k *Tokens, key string, st setup.State, title, status string, mono bool, action, body func()) {
+	var statusFn func() string
+	if status != "" {
+		statusFn = func() string { return status }
+	}
+	setupRowFn(k, key, st, title, statusFn, mono, action, body)
+}
+
+func setupRowFn(k *Tokens, key string, st setup.State, title string, statusFn func() string, mono bool, action, body func()) {
 	ui.Column().Key(key).Children(func() {
 		attrs := []style.Attr{style.MinHeight(60), style.Padding(12, 16, 12, 16), style.Gap(12), style.Align(style.Center)}
 		if st == setup.Unchecked {
@@ -301,7 +318,7 @@ func setupRow(k *Tokens, key string, st setup.State, title, status string, mono 
 			setupGlyph(k, st)
 			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 				ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(true))
-				if status != "" {
+				if statusFn != nil {
 					tAttrs := []style.Attr{style.FontSize(12), style.TextColor(k.Faint), style.LineHeight(1.4)}
 					if mono {
 						tAttrs = append(tAttrs, style.Font(MonoFont), style.FontSize(11.5))
@@ -312,7 +329,7 @@ func setupRow(k *Tokens, key string, st setup.State, title, status string, mono 
 					if st != setup.Failed {
 						tAttrs = append(tAttrs, style.SingleLine(true), style.Ellipsis("…"), style.Height(statusLine))
 					}
-					ui.Text(status).Style(tAttrs...)
+					ui.Text(statusFn).Style(tAttrs...)
 				}
 			})
 			if action != nil {
@@ -368,7 +385,7 @@ func setupFoot(k *Tokens, ready, total int, buttons func()) {
 // it is what the user agrees to. Copy and, when the app may run it, Run sit
 // at its right.
 func (a *App) commandBox(k *Tokens, cmd string, run func()) {
-	ui.Row().Style(style.MinHeight(40), style.PaddingStart(12), style.PaddingEnd(padControl), style.Padding(padControl, 0, padControl, 0), style.Gap(8), style.Radius(radiusControl), style.Background(k.Ink), style.BorderWidth(1), style.BorderColor(k.Line), style.Align(style.Start)).Children(func() {
+	ui.Row().Style(style.MinHeight(40), style.Padding(padControl, 0, padControl, 0), style.PaddingStart(12), style.PaddingEnd(padControl), style.Gap(8), style.Radius(radiusControl), style.Background(k.Ink), style.BorderWidth(1), style.BorderColor(k.Line), style.Align(style.Start)).Children(func() {
 		ui.Text("$").Style(style.Font(MonoFont), style.FontSize(12), style.LineHeight(1.5), style.Padding(6, 0, 6, 0), style.TextColor(k.Faint))
 		ui.Text(cmd).Style(style.Font(MonoFont), style.FontSize(12), style.LineHeight(1.5), style.Padding(6, 0, 6, 0), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 		// The buttons sit padControl inside the box, so they take the next

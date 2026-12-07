@@ -57,12 +57,14 @@ type orderDrag struct {
 	landed       string
 	land         s.Transform
 	landAt       time.Time
+	landGen      uint64
 }
 
 // settle lets the dragged codec go with the pointer at (px, py) in the
 // list, its row laid out in on and off.
 func (d *orderDrag) settle(now time.Time, on, off []string, px, py float32) {
 	use, i := where(on, off, d.item)
+	d.landGen++
 	d.landed, d.landAt = d.item, now
 	d.land = s.Transform{X: px - d.grabX - padControl, Y: py - d.grabY - blocksFor(len(on), len(off)).top(use, i)}
 	d.item = ""
@@ -199,9 +201,12 @@ func (a *App) orderField(k *Tokens, f *configField) {
 		if cancelLand != nil {
 			cancelLand()
 		}
+		gen := d.landGen
 		cancelLand = c.After(orderLanding, func() {
-			d.landed = ""
-			a.Sync()
+			if d.landGen == gen {
+				d.landed = ""
+				a.Sync()
+			}
 		})
 	}
 
@@ -316,6 +321,24 @@ func (a *App) codecRow(
 ) {
 	c := ui.Current()
 	d := &a.set.order
+	landX := ui.NewAnimated(0, orderMotion)
+	landY := ui.NewAnimated(0, orderMotion)
+	var seenLandGen uint64
+	ui.Watch(func() uint64 {
+		_ = a.sig.rev.Get()
+		if d.landed == v {
+			return d.landGen
+		}
+		return 0
+	}, func(gen, _ uint64) {
+		if gen != 0 && gen != seenLandGen {
+			seenLandGen = gen
+			landX.Jump(d.land.X)
+			landY.Jump(d.land.Y)
+			landX.Set(0)
+			landY.Set(0)
+		}
+	})
 	pos := func() (use bool, i int, on, off []string) {
 		on, off = curLists()
 		use, i = where(on, off, v)
@@ -354,6 +377,7 @@ func (a *App) codecRow(
 				}
 				return 1
 			}),
+			ui.LivePose(ui.AnimatedPose{X: landX, Y: landY}),
 			s.Dynamic(func() s.Attr {
 				_ = a.sig.rev.Get()
 				if d.item == v {

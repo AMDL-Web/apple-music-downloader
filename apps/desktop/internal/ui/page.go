@@ -289,7 +289,6 @@ func (a *App) albumScreen(k *Tokens, _ float32) {
 	type pageHeroMountKey struct {
 		albumID string
 		jobID   string
-		width   float32
 		compact bool
 	}
 
@@ -298,7 +297,6 @@ func (a *App) albumScreen(k *Tokens, _ float32) {
 			_ = a.sig.rev.Get()
 			_ = a.sig.screen.Get()
 			_ = winSize.Get()
-			_ = a.sig.sidebar.Get()
 			p, j := &s.Search.Album, s.Detail()
 			if p.ID == "" && j == nil {
 				return pageHeroMountKey{}
@@ -307,12 +305,11 @@ func (a *App) albumScreen(k *Tokens, _ float32) {
 			if p.ID == "" && j != nil {
 				jid = j.ID
 			}
-			return pageHeroMountKey{albumID: p.ID, jobID: jid, width: a.pageWidth(), compact: a.heroCompact()}
+			return pageHeroMountKey{albumID: p.ID, jobID: jid, compact: a.heroCompact()}
 		}, func(mk pageHeroMountKey) {
 			if mk.albumID == "" && mk.jobID == "" {
 				return
 			}
-			l := pageHero(mk.width, mk.compact)
 			specFn := func() heroSpec {
 				_ = a.sig.rev.Get()
 				p, j := &s.Search.Album, s.Detail()
@@ -321,10 +318,10 @@ func (a *App) albumScreen(k *Tokens, _ float32) {
 				}
 				pal := a.pagePalette()
 				hc := heroColorsFor(pal, k)
-				return a.pageHead(k, l, p, j, pal, hc, &hcLive)
+				return a.pageHead(k, ui.Untrack(layoutFn), p, j, pal, hc, &hcLive)
 			}
 			coverFn := func(size float32) ui.Element {
-				return widgets.ShowCover(func() widgets.Cover {
+				el := widgets.ShowCover(func() widgets.Cover {
 					_ = a.sig.rev.Get()
 					_ = a.sig.fly.Get()
 					p, j := &s.Search.Album, s.Detail()
@@ -345,14 +342,17 @@ func (a *App) albumScreen(k *Tokens, _ float32) {
 						Jump:        jump,
 						Shadow:      shadow,
 						Video:       video,
+						HoldVideo:   a.holdMotion,
 						Place:       a.placeCover,
 					}
 				}).Label(locales.AlbumArtworkLabel())
+				a.flyCoverSlot(el)
+				return el
 			}
 			bandFn := func() {
-				a.pageBand(k, l, &hcLive)
+				a.pageBand(k, layoutFn, &hcLive)
 			}
-			a.collectionHero(k, l, &hcLive, specFn, coverFn, bandFn)
+			a.collectionHero(k, layoutFn, &hcLive, specFn, coverFn, bandFn)
 		})
 	})
 	a.flightCopies(k)
@@ -367,18 +367,19 @@ func (a *App) placeCover(el ui.Element) widgets.Placement {
 // pageBand renders the four stat figures and optional progress bar under the
 // hero title, retaining each stat slot so unchanged figures stay steady across
 // SearchReady while changed figures fade in cleanly.
-func (a *App) pageBand(k *Tokens, l heroLayout, hcLive *heroColorsLive) {
+func (a *App) pageBand(k *Tokens, layoutFn func() heroLayout, hcLive *heroColorsLive) {
 	s := a.Store
+	l0 := ui.Untrack(layoutFn)
 	figsFn := func() []figure {
 		_ = a.sig.rev.Get()
 		p, j := &s.Search.Album, s.Detail()
 		if p.ID == "" && j == nil {
 			return nil
 		}
-		return a.pageFigures(l, p, j, albumOf(p))
+		return a.pageFigures(layoutFn(), p, j, albumOf(p))
 	}
 	statSize := float32(22)
-	if l.compact {
+	if l0.compact {
 		statSize = 18
 	}
 	type statValKey struct {
@@ -454,8 +455,14 @@ func (a *App) pageBand(k *Tokens, l heroLayout, hcLive *heroColorsLive) {
 		return s.Detail() != nil
 	}, func() {
 		barAttrs := []style.Attr{style.Width(style.Fill), style.MaxWidth(heroBand)}
-		if a.PageMotion && !a.fly.moving {
-			barAttrs = append(barAttrs, a.barMotion())
+		if a.PageMotion {
+			barAttrs = append(barAttrs, style.Dynamic(func() style.Attr {
+				_ = a.sig.fly.Get()
+				if a.fly.moving {
+					return ui.Animate(nil)
+				}
+				return a.barMotion()
+			}))
 		}
 		bar := ui.Column().Key("bar").Style(barAttrs...)
 		bar.Children(func() {
@@ -860,6 +867,13 @@ func (a *App) pageActions(k *Tokens, p *store.AlbumPage, j *store.Job, hc heroCo
 	if j == nil {
 		h = a.albumPageHit(p)
 	}
+	curHit := func() client.SearchHit {
+		p, j := &s.Search.Album, s.Detail()
+		if j == nil {
+			return a.albumPageHit(p)
+		}
+		return p.Hit
+	}
 	if link := a.pageURL(p, j); link != "" {
 		copied := a.copiedURL == link && !a.copiedAt.IsZero() && c.Now().Sub(a.copiedAt) < 1500*time.Millisecond
 		ic, lbl := icLink, locales.ActionCopyLink()
@@ -870,11 +884,15 @@ func (a *App) pageActions(k *Tokens, p *store.AlbumPage, j *store.Job, hc heroCo
 			if !live {
 				return
 			}
-			a.Act.CopyText(link)
-			a.copiedURL, a.copiedAt = link, c.Now()
+			curLink := a.pageURL(&s.Search.Album, s.Detail())
+			if curLink == "" {
+				return
+			}
+			a.Act.CopyText(curLink)
+			a.copiedURL, a.copiedAt = curLink, c.Now()
 			a.Sync()
 			c.After(1500*time.Millisecond, func() {
-				if a.copiedURL == link {
+				if a.copiedURL == curLink {
 					a.copiedURL = ""
 					a.copiedAt = time.Time{}
 					a.Sync()
@@ -885,13 +903,18 @@ func (a *App) pageActions(k *Tokens, p *store.AlbumPage, j *store.Job, hc heroCo
 	// A start that answers within a frame keeps the buttons as they were.
 	since, starting := s.Search.Starting[store.HitKey(h)]
 	wait := p.ID != "" && a.waited(starting, since)
+	downloadLive := func() {
+		if !live {
+			return
+		}
+		ch := curHit()
+		if _, busy := s.Search.Starting[store.HitKey(ch)]; busy {
+			return
+		}
+		a.download(ch)
+	}
 	again := func() {
-		buttonOff(k, buttonOnArt, locales.ActionDownloadAgain(), nil, wait).Label(locales.AlbumDownloadAgainLabel(h.Name)).OnClick(func() {
-			if !live || starting {
-				return
-			}
-			a.download(h)
-		})
+		buttonOff(k, buttonOnArt, locales.ActionDownloadAgain(), nil, wait).Label(locales.AlbumDownloadAgainLabel(h.Name)).OnClick(downloadLive)
 	}
 	if j == nil && h.URL == "" {
 		// A playlist only the Apple library has downloads song by song.
@@ -902,12 +925,7 @@ func (a *App) pageActions(k *Tokens, p *store.AlbumPage, j *store.Job, hc heroCo
 		case mark == store.MarkDone:
 			again()
 		case mark == store.MarkPartial:
-			artButton(locales.AlbumDownloadRest(), hc.title, hc.ink).Label(locales.AlbumDownloadRestLabel(h.Name)).OnClick(func() {
-				if !live || starting {
-					return
-				}
-				a.download(h)
-			})
+			artButton(locales.AlbumDownloadRest(), hc.title, hc.ink).Label(locales.AlbumDownloadRestLabel(h.Name)).OnClick(downloadLive)
 		case mark == store.MarkActive:
 			// The record names a run the store does not hold.
 			pill(k, pillRun, icDown, locales.TileInQueue())
@@ -916,17 +934,12 @@ func (a *App) pageActions(k *Tokens, p *store.AlbumPage, j *store.Job, hc heroCo
 				if !live {
 					return
 				}
-				a.download(h)
+				a.download(curHit())
 			})
 		case wait:
 			pill(k, pillWait, nil, locales.LinkStarting())
 		default:
-			artButton(locales.ActionDownload(), hc.title, hc.ink).Label(locales.TileDownloadItem(h.Name)).OnClick(func() {
-				if !live || starting {
-					return
-				}
-				a.download(h)
-			})
+			artButton(locales.ActionDownload(), hc.title, hc.ink).Label(locales.TileDownloadItem(h.Name)).OnClick(downloadLive)
 		}
 		return
 	}
@@ -935,7 +948,11 @@ func (a *App) pageActions(k *Tokens, p *store.AlbumPage, j *store.Job, hc heroCo
 			if !live {
 				return
 			}
-			a.Act.Reveal(dir)
+			if cur := s.Detail(); cur != nil {
+				if d := a.revealDir(cur); d != "" {
+					a.Act.Reveal(d)
+				}
+			}
 		})
 	}
 	switch j.Status {
@@ -944,16 +961,20 @@ func (a *App) pageActions(k *Tokens, p *store.AlbumPage, j *store.Job, hc heroCo
 			if !live {
 				return
 			}
-			s.Cancel(j.ID)
-			a.Sync()
+			if cur := s.Detail(); cur != nil {
+				s.Cancel(cur.ID)
+				a.Sync()
+			}
 		})
 	case domain.JobFailed, domain.JobCancelled:
 		button(k, buttonOnArt, retryWord(j), nil).OnClick(func() {
 			if !live {
 				return
 			}
-			s.Retry(j.ID)
-			a.Sync()
+			if cur := s.Detail(); cur != nil {
+				s.Retry(cur.ID)
+				a.Sync()
+			}
 		})
 	case domain.JobCompleted:
 		if p.ID != "" {
@@ -969,9 +990,78 @@ func (a *App) pageActions(k *Tokens, p *store.AlbumPage, j *store.Job, hc heroCo
 			if !live {
 				return
 			}
-			a.askDeleteRun(j)
+			if cur := s.Detail(); cur != nil {
+				a.askDeleteRun(cur)
+			}
 		})
 	}
+}
+
+// titleActionsBar mounts the album page's title bar buttons inside a keyed
+// ui.DynamicOn so 30 Hz download progress ticks never rebuild the buttons.
+func (a *App) titleActionsBar(k *Tokens, liveFn func() bool) {
+	c := ui.Current()
+	type actionsKey struct {
+		show      bool
+		live      bool
+		pageID    string
+		hitURL    string
+		hitName   string
+		jobID     string
+		jobStatus domain.JobStatus
+		hasRes    bool
+		revealDir string
+		link      string
+		copied    bool
+		wait      bool
+		mark      store.MarkState
+		titleCol  style.Color
+		inkCol    style.Color
+	}
+	ui.DynamicOn(func() actionsKey {
+		_ = a.sig.rev.Get()
+		live := liveFn()
+		s := a.Store
+		p, j := &s.Search.Album, s.Detail()
+		if p.ID == "" && j == nil {
+			return actionsKey{}
+		}
+		h := p.Hit
+		if j == nil {
+			h = a.albumPageHit(p)
+		}
+		link := a.pageURL(p, j)
+		copied := link != "" && a.copiedURL == link && !a.copiedAt.IsZero() && c.Now().Sub(a.copiedAt) < 1500*time.Millisecond
+		since, starting := s.Search.Starting[store.HitKey(h)]
+		wait := p.ID != "" && a.waited(starting, since)
+		hc := heroColorsFor(a.pagePalette(), k)
+		ak := actionsKey{
+			show:     true,
+			live:     live,
+			pageID:   p.ID,
+			hitURL:   h.URL,
+			hitName:  h.Name,
+			link:     link,
+			copied:   copied,
+			wait:     wait,
+			titleCol: hc.title,
+			inkCol:   hc.ink,
+		}
+		if j != nil {
+			ak.jobID = j.ID
+			ak.jobStatus = j.Status
+			ak.hasRes = j.ResourceID != ""
+			ak.revealDir = a.revealDir(j)
+		} else {
+			ak.mark, _ = s.HitMark(h)
+		}
+		return ak
+	}, func(ak actionsKey) {
+		if !ak.show {
+			return
+		}
+		a.titleActions(k, ak.live)
+	})
 }
 
 // titleActions are the album page's buttons in the title bar, while the
@@ -1043,6 +1133,5 @@ func (a *App) openArtistDirect(h client.SearchHit, storefront string) {
 	a.artistFly.reset()
 	a.artistFly.instant = true
 	a.Store.OpenArtistIn(h, storefront)
-	a.Go(ScreenHome)
-	a.focusField = false
+	a.goScreen(ScreenHome, false)
 }

@@ -24,6 +24,7 @@ type appSignals struct {
 	theme    *ui.Signal[string]
 	opaque   *ui.Signal[bool]
 	sidebar  *ui.Signal[bool]
+	mainSize *ui.Signal[ui.Size]
 	linkOver *ui.Signal[bool]
 
 	deleteOpen        *ui.Signal[bool]
@@ -51,6 +52,7 @@ func (a *App) ensureSignals() {
 	a.sig.theme = ui.NewSignal(a.effectiveTheme())
 	a.sig.opaque = ui.NewSignal(a.Opaque)
 	a.sig.sidebar = ui.NewSignal(a.SidebarShown())
+	a.sig.mainSize = ui.NewSignal(ui.Size{})
 	a.sig.linkOver = ui.NewSignal(a.linkOver)
 
 	a.sig.deleteOpen = ui.NewSignal(a.deleteOpen)
@@ -146,4 +148,35 @@ func (a *App) uiCtx() *ui.Context {
 		return a.sig.ctx
 	}
 	return ui.Current()
+}
+
+// sidebarOpen reports whether the sidebar is open for the current window width,
+// subscribing reactive callers to both user toggles and window resizes.
+func (a *App) sidebarOpen() bool {
+	if a.sig.ready {
+		_ = a.sig.sidebar.Get()
+		if c := a.uiCtx(); c != nil {
+			if w := c.Size().Get().Width; w > 0 && a.winW != w {
+				a.followWidth(w)
+			}
+		}
+	}
+	return a.SidebarShown()
+}
+
+// isCompact reports whether the content column is narrower than compactContent,
+// subscribing reactive callers to width, sidebar, and screen changes.
+func (a *App) isCompact() bool {
+	if a.sig.ready {
+		if c := a.uiCtx(); c != nil {
+			w := c.Size().Get().Width
+			target := float32(0)
+			if a.sidebarOpen() && a.sig.screen.Get() != ScreenSetup {
+				target = sidebarWidth
+			}
+			a.compact = w-target < compactContent
+			return a.compact
+		}
+	}
+	return a.compact
 }

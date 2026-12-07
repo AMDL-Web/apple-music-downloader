@@ -169,17 +169,24 @@ type flightSourceReg struct {
 	from     string
 	part     flightPart
 	text     string
+	textFn   func() string
 	size     float32
 	maxLines int
 	color    style.Color
+	colorFn  func() style.Color
 	build    func() ui.Element
 	span     ui.Span
+	spanFn   func() ui.Span
 	hasSpan  bool
 	hi       bool
+	hiFn     func() bool
 	hide     bool
 	tone     float32
+	toneFn   func() float32
 	dim      float32
+	dimFn    func() float32
 	shadow   float32
+	shadowFn func() float32
 	hidden   bool
 }
 
@@ -212,10 +219,27 @@ type flightDestReg struct {
 	text    string
 	size    float32
 	color   style.Color
+	colorFn func() style.Color
 	hi      bool
+	tagFn   func() (ui.Element, string, bool)
 	span    ui.Span
 	room    float32
+	roomFn  func() float32
 	kind    destKind
+}
+
+func (d *flightDestReg) destColor() style.Color {
+	if d.colorFn != nil {
+		return ui.Untrack(d.colorFn)
+	}
+	return d.color
+}
+
+func (d *flightDestReg) destRoom() float32 {
+	if d.roomFn != nil {
+		return ui.Untrack(d.roomFn)
+	}
+	return d.room
 }
 
 // flight is the album page's way in and out.
@@ -372,10 +396,13 @@ func (a *App) flightQ(_ ui.Element) {
 	c := ui.Current()
 	a.tune.load()
 	f := &a.fly
+	f.still = c.Preferences().ReduceMotion
 
-	initQ := float32(0)
+	initQ := f.q
 	if a.Screen == ScreenAlbum && (!a.PageMotion || f.instant) {
 		initQ = 1
+	} else if a.Screen != ScreenAlbum && !f.moving && f.q == 0 {
+		initQ = 0
 	}
 	anim := ui.NewAnimated(initQ, flightSpring)
 	loop := ui.OnFrame(func(fr ui.Frame) bool {
@@ -387,6 +414,9 @@ func (a *App) flightQ(_ ui.Element) {
 	f.loop = loop
 	f.animStarted = false
 	f.q = initQ
+	if f.moving || a.tune.film != nil {
+		loop.Start()
+	}
 
 	ui.OnCleanup(func() {
 		if f.loop == loop {
@@ -425,18 +455,27 @@ func (a *App) syncFlight(now time.Time) {
 
 	// Capture the clicked source cover's box while the previous screen is still
 	// mounted and laid out, and snapshot current scroll container bounds.
+	if len(f.viewsPrev) == 0 {
+		f.snapshotViews()
+	}
 	if inPage && !f.moving && f.q == 0 && f.pick.W <= 0 && f.from != "" {
+		var fallback ui.Rect
 		for _, reg := range f.sources {
 			if reg.part == partCover && reg.from == f.from && reg.el.Valid() {
-				if box := reg.el.Bounds(); box.W > 0 {
-					f.pick = box
-					break
+				if box := reg.el.Bounds(); box.W > 0 && box.H > 0 {
+					if f.onScreen(box) {
+						f.pick = box
+						break
+					}
+					if fallback.W <= 0 {
+						fallback = box
+					}
 				}
 			}
 		}
-	}
-	if len(f.viewsPrev) == 0 {
-		f.snapshotViews()
+		if f.pick.W <= 0 && fallback.W > 0 {
+			f.pick = fallback
+		}
 	}
 
 	if !a.PageMotion || f.instant {
@@ -445,6 +484,7 @@ func (a *App) syncFlight(now time.Time) {
 			target = 1
 		}
 		f.instant = false
+		f.closeWait = 0
 		f.anim.Jump(target)
 		f.animStarted = false
 		f.q, f.fadeFrom, f.fadeTo = target, target, target
@@ -452,6 +492,10 @@ func (a *App) syncFlight(now time.Time) {
 		f.out = false
 		f.ready = inPage
 		f.matched = false
+		f.grow = false
+		f.growRect, f.growRad = ui.Rect{}, 0
+		f.ride, f.ridePrev = ui.Point{}, ui.Point{}
+		f.views, f.viewsPrev = f.views[:0], f.viewsPrev[:0]
 		for i := range f.own {
 			f.own[i] = f.q == 1
 		}
@@ -477,9 +521,16 @@ func (a *App) syncFlight(now time.Time) {
 		f.anim.Jump(a.tune.Scrub)
 		f.animStarted = false
 		f.q = a.tune.Scrub
-		f.moving = f.q != 1 || (f.q > 0 && f.q < 1)
+		f.moving = f.q < 1
 		f.out = false
+		f.snapshotViews()
 		a.evaluateFlightParts()
+		a.updateTextOwnLines()
+		if f.moving {
+			f.updateSourceHiding()
+		} else {
+			f.clearSourceHiding()
+		}
 		if f.grow {
 			f.growRect, f.growRad = f.growBox(f.main)
 			f.ridePrev, f.ride = f.ride, ui.Point{X: f.growRect.X, Y: f.growRect.Y}
@@ -719,6 +770,7 @@ func (a *App) stepFlight(now time.Time) bool {
 		}
 		f.ridePrev, f.ride = ui.Point{}, ui.Point{}
 		f.growRect, f.growRad = ui.Rect{}, 0
+		f.views, f.viewsPrev = f.views[:0], f.viewsPrev[:0]
 	}
 
 	if !f.moving && f.q == 0 && a.tune.replay {
@@ -765,7 +817,9 @@ func (a *App) evaluateFlightParts() {
 		}
 		for _, reg := range f.cards {
 			if reg.from == f.from && reg.el.Valid() {
-				f.card = flightSrc{box: reg.el.Bounds(), size: reg.radius, ok: true}
+				if box := reg.el.Bounds(); box.W > 0 && box.H > 0 {
+					f.card = flightSrc{box: box, size: reg.radius, ok: true}
+				}
 			}
 		}
 		if f.moving && f.ready && !f.grow && strings.HasPrefix(f.from, "hero:") {
@@ -834,7 +888,13 @@ func (f *flight) updateSourceHiding() {
 		reg.hidden = cur.ok && centerDist(box, cur.box) <= max(2, min(cur.box.W, cur.box.H)/2)
 	}
 	for _, reg := range f.badges {
-		reg.hidden = f.moving && !f.still && f.ready && reg.from != "" && reg.from == f.from && f.src[reg.part].ok && reg.el.Valid()
+		if !f.moving || f.still || !f.ready || reg.from == "" || reg.from != f.from || !reg.el.Valid() {
+			reg.hidden = false
+			continue
+		}
+		cur := f.src[reg.part]
+		box := reg.el.Bounds()
+		reg.hidden = cur.ok && box.W > 0 && centerDist(box, cur.box) <= max(2, min(cur.box.W, cur.box.H)/2)
 	}
 }
 
@@ -1004,6 +1064,42 @@ func (a *App) flyPage(el ui.Element, part flightPart, text string, size float32)
 		return 0
 	})
 	return rest
+}
+
+// flyCoverSlot registers el as the album page's cover slot and binds its
+// unpaired fade and blur (for Reduce Motion and opens without a matching source
+// cover). Paired covers stay at opacity 1 and fly via placeCover.
+func (a *App) flyCoverSlot(el ui.Element) {
+	a.ensureSignals()
+	f := &a.fly
+	f.coverEl = el
+	ui.OnCleanup(func() {
+		if f.coverEl == el {
+			f.coverEl = ui.Element{}
+		}
+	})
+	el.Style(ui.LiveOpacity(func() float32 {
+		_ = a.sig.fly.Get()
+		if !f.moving || f.paired[partCover] == flies {
+			return 1
+		}
+		if f.growing() {
+			return a.lateShown()
+		}
+		from := f.partsFrom()
+		return unit((f.q - from) / (1 - from))
+	})).Blur(func() float64 {
+		_ = a.sig.fly.Get()
+		if !f.moving || f.paired[partCover] == flies || f.growing() || f.still || f.grow {
+			return 0
+		}
+		from := f.partsFrom()
+		op := unit((f.q - from) / (1 - from))
+		if op > 0 && op < 1 {
+			return float64(flightBlur * (1 - op))
+		}
+		return 0
+	})
 }
 
 // flyCover is the album page's cover's tone, dim and shadow in this frame

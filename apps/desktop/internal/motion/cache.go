@@ -77,6 +77,7 @@ type entry struct {
 	loading  bool
 	failedAt time.Time
 	used     time.Time
+	holders  int
 }
 
 // New returns a cache keeping renditions in dir, which hands players to
@@ -120,6 +121,7 @@ func (c *Cache) Close() {
 		if e.player != nil {
 			e.player.Close()
 		}
+		e.holders = 0
 		delete(c.entries, k)
 	}
 }
@@ -137,7 +139,44 @@ func (c *Cache) StopAll() {
 		if e.player != nil {
 			e.player.Close()
 		}
+		e.holders = 0
 		delete(c.entries, k)
+	}
+}
+
+// Hold marks p as actively mounted in a view so idleClose and maxPlayers
+// sweeps never close it while visible. The returned release function must be
+// called on unmount (from ui.OnCleanup) on the UI thread.
+func (c *Cache) Hold(p *ui.VideoPlayer) func() {
+	if p == nil || c.closed {
+		return nil
+	}
+	var held *entry
+	for _, e := range c.entries {
+		if e.player == p {
+			held = e
+			break
+		}
+	}
+	if held == nil {
+		return nil
+	}
+	held.holders++
+	held.used = c.now()
+	released := false
+	return func() {
+		if released {
+			return
+		}
+		released = true
+		if held.holders > 0 {
+			held.holders--
+		}
+		now := c.now()
+		held.used = now
+		if !c.closed && held.holders == 0 && held.player != nil {
+			c.sweepUntracked(now)
+		}
 	}
 }
 
@@ -160,7 +199,7 @@ func (c *Cache) Get(master string, px int) *ui.VideoPlayer {
 		return nil
 	}
 	now := c.now()
-	c.sweep(now)
+	c.sweepUntracked(now)
 	k := key{master, bucket(px)}
 	e := c.entries[k]
 	if e == nil {
@@ -231,41 +270,57 @@ func (c *Cache) Has(master string) bool {
 }
 
 // sweep stops players not asked for lately, and the least recently asked
-// for beyond maxPlayers. While players run it comes back by itself, for a
+// for beyond maxPlayers. Actively held players (e.holders > 0) stay open until
+// released. While unheld players remain open it comes back by itself, for a
 // window that stopped drawing.
 func (c *Cache) sweep(now time.Time) {
-	var live []key
+	var unheld []key
+	heldCount := 0
 	for k, e := range c.entries {
 		switch {
 		case e.loading:
-		case now.Sub(e.used) > idleClose:
-			if e.player != nil {
-				e.player.Close()
-			}
-			delete(c.entries, k)
 		case e.player != nil && e.player.Err() != nil:
 			c.log.Info("motion cover not played", "master", k.master, "error", e.player.Err())
 			e.player.Close()
 			e.player = nil
 			e.failedAt = now
+		case e.holders > 0 && e.player != nil:
+			e.used = now
+			heldCount++
+		case now.Sub(e.used) > idleClose:
+			if e.player != nil {
+				e.player.Close()
+			}
+			delete(c.entries, k)
 		case e.player != nil:
-			live = append(live, k)
+			unheld = append(unheld, k)
 		}
 	}
-	sort.Slice(live, func(i, j int) bool { return c.entries[live[i]].used.After(c.entries[live[j]].used) })
-	for _, k := range live[min(len(live), maxPlayers):] {
+	sort.Slice(unheld, func(i, j int) bool { return c.entries[unheld[i]].used.After(c.entries[unheld[j]].used) })
+	keep := max(maxPlayers-heldCount, 0)
+	for _, k := range unheld[min(len(unheld), keep):] {
 		c.entries[k].player.Close()
 		delete(c.entries, k)
 	}
-	if len(live) > 0 && !c.sweepAt {
+	remaining := min(len(unheld), keep)
+	if remaining > 0 && !c.sweepAt {
 		c.sweepAt = true
 		time.AfterFunc(idleClose, func() {
 			c.post(func() {
 				c.sweepAt = false
-				c.sweep(c.now())
+				if !c.closed {
+					c.sweepUntracked(c.now())
+				}
 			})
 		})
 	}
+}
+
+func (c *Cache) sweepUntracked(now time.Time) {
+	_ = ui.Untrack(func() struct{} {
+		c.sweep(now)
+		return struct{}{}
+	})
 }
 
 // load fetches k's cached rendition in one of the slots unless ctx ends first,

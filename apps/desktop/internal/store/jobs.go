@@ -70,6 +70,9 @@ type Activity struct {
 	id int64
 }
 
+// ID returns the event's stable sequence number (0 for synthetic entries).
+func (a Activity) ID() int64 { return a.id }
+
 // ActivityKind colors an activity line.
 type ActivityKind int
 

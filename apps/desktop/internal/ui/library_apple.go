@@ -79,11 +79,13 @@ func (a *App) appleList(k *Tokens) {
 	s := a.Store
 	l := &s.Library
 	f := &a.lib
+	f.slide.bind(c)
 	if idx := slices.Index(store.AppleKinds, l.AppleKind); idx >= 0 {
 		f.apple = idx
 	}
 	appleSig := ui.NewSignal(f.apple)
 	filterSig := ui.NewSignal(f.filter)
+	lastSyncedFilter := f.filter
 	f.appleSig = appleSig
 	f.filterSig = filterSig
 	ui.OnCleanup(func() {
@@ -95,7 +97,8 @@ func (a *App) appleList(k *Tokens) {
 		}
 	})
 
-	// Mirror store/plain-field updates into library signals.
+	// Mirror external store/plain-field updates into library signals without
+	// overwriting in-flight user typing on unrelated SSE ticks.
 	ui.Watch(func() uint64 { return a.sig.rev.Get() }, func(_, _ uint64) {
 		if idx := slices.Index(store.AppleKinds, l.AppleKind); idx >= 0 && idx != f.apple {
 			f.apple = idx
@@ -103,8 +106,11 @@ func (a *App) appleList(k *Tokens) {
 		if appleSig.Peek() != f.apple {
 			appleSig.Set(f.apple)
 		}
-		if filterSig.Peek() != f.filter {
-			filterSig.Set(f.filter)
+		if f.filter != lastSyncedFilter {
+			lastSyncedFilter = f.filter
+			if filterSig.Peek() != f.filter {
+				filterSig.Set(f.filter)
+			}
 		}
 	})
 
@@ -121,23 +127,24 @@ func (a *App) appleList(k *Tokens) {
 		f.apple = next
 		a.beginAppleSlide(switchDir(prev, next))
 		f.filter = ""
+		lastSyncedFilter = ""
 		filterSig.Set("")
 		s.SetAppleKind(wantKind)
 		a.Sync()
 	})
 
-	// Mirror user filter input into f.filter.
+	// Mirror user filter input into f.filter synchronously.
 	ui.Watch(filterSig.Get, func(v, _ string) {
 		f.filter = v
+		lastSyncedFilter = v
 	})
 
 	curFilter := func() string {
 		_ = a.sig.rev.Get()
-		sigVal := filterSig.Get()
-		if f.filter != sigVal {
+		if f.filter != lastSyncedFilter {
 			return f.filter
 		}
-		return sigVal
+		return filterSig.Get()
 	}
 
 	curState := func() string {
@@ -157,8 +164,9 @@ func (a *App) appleList(k *Tokens) {
 		}
 	}
 
-	ui.Watch(curState, func(state, _ string) {
-		if f.lastState == "reading" && state == "list" {
+	f.lastState = ui.Untrack(curState)
+	ui.Watch(curState, func(state, prev string) {
+		if (f.lastState == "reading" || prev == "reading") && state == "list" {
 			f.fadeInAt = c.Now()
 		}
 		f.lastState = state
@@ -222,8 +230,10 @@ func (a *App) appleList(k *Tokens) {
 				case "empty":
 					searchMessage(k, icLibrary, locales.LibraryNothingHere(), "")
 				case "nomatch":
-					ui.Dynamic(func() {
-						searchMessage(k, icSearch, locales.LibraryNoMatches(strings.TrimSpace(curFilter())), "")
+					ui.DynamicOn(func() string {
+						return strings.TrimSpace(curFilter())
+					}, func(q string) {
+						searchMessage(k, icSearch, locales.LibraryNoMatches(q), "")
 					})
 				case "list":
 					if sk.kind == "songs" {
@@ -296,6 +306,9 @@ func (a *App) appleFilterField(k *Tokens) {
 		in := ui.TextInputBase(f.filterSig).Placeholder(phFn).
 			Key("apple-filter").Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.FontSize(12.5)).
 			Label(phFn).FocusRing(false)
+		in.OnChange(func() {
+			f.filter = f.filterSig.Peek()
+		})
 		in.OnFocus(func(on bool) {
 			if focused != on {
 				focused = on
@@ -342,18 +355,34 @@ func (a *App) appleListState(account, kind string) *ui.ScrollState {
 	return st
 }
 
+func (a *App) appleItemByID(id string) (domain.AppleLibraryItem, bool) {
+	for _, it := range a.Store.Library.Apple.Items {
+		if it.ID == id {
+			return it, true
+		}
+	}
+	return domain.AppleLibraryItem{}, false
+}
+
 // appleSongsFor is the Apple library's songs for acct, a row each, built as
 // they show.
 func (a *App) appleSongsFor(k *Tokens, acct string, curFilter func() string) {
 	key := appleListKey(acct, "songs")
 	st := a.appleListState(acct, "songs")
-	itemsFn := func() []domain.AppleLibraryItem {
+	idsFn := func() []string {
 		_ = a.sig.rev.Get()
-		return filterAppleItems(a.Store.Library.Apple.Items, curFilter())
+		items := filterAppleItems(a.Store.Library.Apple.Items, curFilter())
+		ids := make([]string, len(items))
+		for i, it := range items {
+			ids[i] = it.ID
+		}
+		return ids
 	}
 	ui.Box().Key("apple-area-"+key).Style(style.Grow(1), style.MinHeight(0)).Children(func() {
-		list := ui.List(itemsFn, func(it domain.AppleLibraryItem) string { return it.ID }, func(it domain.AppleLibraryItem, _ ui.ListRow) {
-			a.appleRow(k, it)
+		list := ui.List(idsFn, func(id string) string { return id }, func(id string, _ ui.ListRow) {
+			if it, ok := a.appleItemByID(id); ok {
+				a.appleRow(k, it)
+			}
 		}).Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0))
 		listEl := list.Key("apple-" + key).TrackScroll(st)
 		a.watchScroll("apple-"+key, st)
@@ -366,9 +395,12 @@ func (a *App) appleSongsFor(k *Tokens, acct string, curFilter func() string) {
 // home's rows of tiles.
 const appleGridGapY = 24
 
+const maxAppleGridCols = 16
+
 type appleGridRow struct {
 	key   string
-	items []domain.AppleLibraryItem
+	count int
+	ids   [maxAppleGridCols]string
 	size  float32
 }
 
@@ -387,12 +419,25 @@ func (a *App) appleGridFor(k *Tokens, acct, kind string, curFilter func() string
 		if cols <= 0 {
 			cols = 1
 		}
+		if cols > maxAppleGridCols {
+			cols = maxAppleGridCols
+		}
 		nRows := (len(items) + cols - 1) / cols
 		rows := make([]appleGridRow, 0, nRows)
 		for r := range nRows {
 			slice := items[r*cols : min(len(items), (r+1)*cols)]
-			rk := fmt.Sprintf("%d:%.0f:%s:%d", cols, size, slice[0].ID, len(slice))
-			rows = append(rows, appleGridRow{key: rk, items: slice, size: size})
+			var row appleGridRow
+			row.count = len(slice)
+			row.size = size
+			var sb strings.Builder
+			fmt.Fprintf(&sb, "%d:%.0f:", cols, size)
+			for i, it := range slice {
+				row.ids[i] = it.ID
+				sb.WriteString(it.ID)
+				sb.WriteByte(',')
+			}
+			row.key = sb.String()
+			rows = append(rows, row)
 		}
 		return rows
 	}
@@ -400,8 +445,10 @@ func (a *App) appleGridFor(k *Tokens, acct, kind string, curFilter func() string
 	ui.Box().Key("apple-area-"+key).Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 		list := ui.List(rowsFn, func(r appleGridRow) string { return r.key }, func(r appleGridRow, _ ui.ListRow) {
 			ui.Row().Style(style.Padding(0, libraryPadX, appleGridGapY, libraryPadX), style.Gap(tileGap), style.Align(style.Start)).Children(func() {
-				for _, it := range r.items {
-					a.appleTile(k, kind, it, r.size)
+				for _, id := range r.ids[:r.count] {
+					if it, ok := a.appleItemByID(id); ok {
+						a.appleTile(k, kind, it, r.size)
+					}
 				}
 			})
 		}).Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0))
@@ -554,6 +601,7 @@ func (a *App) openAppleAlbum(it domain.AppleLibraryItem) {
 
 type appleControlKey struct {
 	mode    string
+	mark    store.MarkState
 	hasMark bool
 	sent    bool
 	status  domain.SubmitStatus
@@ -573,7 +621,7 @@ func (a *App) appleControl(k *Tokens, kind string, it domain.AppleLibraryItem, h
 			// The record's own mark, as a search tile's: queued, paused, partly
 			// downloaded (its click adds the rest) or downloaded.
 			if mark, _ := s.HitMark(h); mark != store.MarkNone {
-				return appleControlKey{mode: "hit", hasMark: h.Resource != nil}
+				return appleControlKey{mode: "hit", mark: mark, hasMark: h.Resource != nil}
 			}
 		}
 		switch {
@@ -778,8 +826,24 @@ func (a *App) appleRow(k *Tokens, it domain.AppleLibraryItem) {
 				ui.Text(sub).Style(style.FontSize(12), style.TextColor(k.Muted), style.SingleLine(true), style.Ellipsis("…"))
 			}
 		})
-		ui.Dynamic(func() {
+		type appleAddKey struct {
+			noURL  bool
+			mark   store.MarkState
+			sent   bool
+			status domain.SubmitStatus
+		}
+		ui.DynamicOn(func() appleAddKey {
 			_ = a.sig.rev.Get()
+			if it.URL == "" {
+				return appleAddKey{noURL: true}
+			}
+			mark, _ := store.MarkOf(a.Store.Latest(it.Resource), true, 0)
+			if mark != store.MarkNone {
+				return appleAddKey{mark: mark}
+			}
+			st, sent := a.Store.Library.Added[it.URL]
+			return appleAddKey{sent: sent, status: st}
+		}, func(_ appleAddKey) {
 			a.appleAdd(k, it)
 		})
 	})

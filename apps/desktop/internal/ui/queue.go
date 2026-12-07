@@ -221,7 +221,9 @@ const (
 // a narrow window or a short one.
 func (a *App) heroCompact() bool {
 	c := a.uiCtx()
-	return a.compact || c.Size().Get().Height < heroShort
+	compact := a.isCompact()
+	short := c.Size().Get().Height < heroShort
+	return compact || short
 }
 
 // queueSnap holds the current state of a queue filter tab.
@@ -313,8 +315,9 @@ func (a *App) queueTabSnapshot(tab store.Tab, hasLatest bool) queueSnap {
 }
 
 type queueStageKey struct {
-	tab   store.Tab
-	state string
+	tab    store.Tab
+	state  string
+	latest bool
 }
 
 type queueHeroKey struct {
@@ -331,11 +334,12 @@ func (a *App) queueScreen(k *Tokens, _ bool) {
 	a.ensureSignals()
 	c := ui.Current()
 	s := a.Store
+	a.qf.slide.bind(c)
 	winSize := c.Size()
 	isCompact := func() bool {
 		w := winSize.Get().Width
 		target := float32(0)
-		if a.sig.sidebar.Get() && a.sig.screen.Get() != ScreenSetup {
+		if a.sidebarOpen() && a.sig.screen.Get() != ScreenSetup {
 			target = sidebarWidth
 		}
 		return w-target < compactContent
@@ -379,7 +383,7 @@ func (a *App) queueScreen(k *Tokens, _ bool) {
 	}
 
 	// Track state transitions ("reading" -> non-"reading") for initial load fade-in.
-	ui.Watch(func() string {
+	queueStateFn := func() string {
 		_ = a.sig.rev.Get()
 		tab := store.Tab(a.sig.tab.Get())
 		if !s.Loaded {
@@ -387,9 +391,11 @@ func (a *App) queueScreen(k *Tokens, _ bool) {
 		}
 		hasLatest := s.Now() == nil && len(s.Finished()) > 0
 		return a.queueTabSnapshot(tab, hasLatest).state
-	}, func(state, prev string) {
+	}
+	a.qf.lastState = ui.Untrack(queueStateFn)
+	ui.Watch(queueStateFn, func(state, prev string) {
 		qf := &a.qf
-		if qf.lastState == "reading" && state != "reading" && state != "" {
+		if (qf.lastState == "reading" || prev == "reading") && state != "reading" && state != "" {
 			qf.fadeInAt = c.Now()
 		}
 		qf.lastState = state
@@ -448,41 +454,56 @@ func (a *App) queueScreen(k *Tokens, _ bool) {
 		a.flyEdge(top)
 		top.Children(func() {
 			display(locales.NavQueue(), 22).Style(style.SingleLine(true))
-			ui.DynamicOn(func() [3]int {
-				_ = a.sig.rev.Get()
-				return [3]int{
-					s.QueueCount(store.TabActive),
-					s.QueueCount(store.TabDone),
-					s.QueueCount(store.TabFailed),
+			// Each count keeps the room of two digits, so a count going from 9 to 10
+			// moves no tab; reactive labels keep the sliding pill mounted across
+			// live count changes.
+			roomCount := func(n int) string {
+				if n >= 100 {
+					return fmt.Sprint(n)
 				}
-			}, func(counts [3]int) {
-				activeCount, doneCount, failedCount := counts[0], counts[1], counts[2]
-				tabs := []string{
-					locales.QueueTabAll(),
-					locales.QueueTabActive(fmt.Sprint(activeCount)),
-					locales.QueueTabDone(fmt.Sprint(doneCount)),
-					locales.QueueTabFailed(fmt.Sprint(failedCount)),
-				}
-				// Each count keeps the room of two digits, so a count going from 9 to 10
-				// moves no tab.
-				roomCount := func(n int) string {
-					if n >= 100 {
-						return fmt.Sprint(n)
+				return "00"
+			}
+			segmentedRoomFn(k, "tabs", a.sig.tab,
+				[]func() string{
+					func() string { return locales.QueueTabAll() },
+					func() string {
+						_ = a.sig.rev.Get()
+						return locales.QueueTabActive(fmt.Sprint(s.QueueCount(store.TabActive)))
+					},
+					func() string {
+						_ = a.sig.rev.Get()
+						return locales.QueueTabDone(fmt.Sprint(s.QueueCount(store.TabDone)))
+					},
+					func() string {
+						_ = a.sig.rev.Get()
+						return locales.QueueTabFailed(fmt.Sprint(s.QueueCount(store.TabFailed)))
+					},
+				},
+				[]func() string{
+					nil,
+					func() string {
+						_ = a.sig.rev.Get()
+						return locales.QueueTabActive(roomCount(s.QueueCount(store.TabActive)))
+					},
+					func() string {
+						_ = a.sig.rev.Get()
+						return locales.QueueTabDone(roomCount(s.QueueCount(store.TabDone)))
+					},
+					func() string {
+						_ = a.sig.rev.Get()
+						return locales.QueueTabFailed(roomCount(s.QueueCount(store.TabFailed)))
+					},
+				},
+				func(idx int) style.Color {
+					if idx == int(store.TabFailed) {
+						_ = a.sig.rev.Get()
+						if s.QueueCount(store.TabFailed) > 0 {
+							return k.Bad
+						}
 					}
-					return "00"
-				}
-				room := []string{
-					locales.QueueTabAll(),
-					locales.QueueTabActive(roomCount(activeCount)),
-					locales.QueueTabDone(roomCount(doneCount)),
-					locales.QueueTabFailed(roomCount(failedCount)),
-				}
-				var tabColors map[int]style.Color
-				if failedCount > 0 {
-					tabColors = map[int]style.Color{int(store.TabFailed): k.Bad}
-				}
-				segmentedRoom(k, "tabs", a.sig.tab, tabs, room, tabColors)
-			})
+					return style.Color{}
+				},
+			)
 			ui.Spacer()
 			// As tall as a button whatever it holds, so Done's Download missing
 			// moves nothing.
@@ -514,7 +535,8 @@ func (a *App) queueScreen(k *Tokens, _ bool) {
 				_ = a.sig.rev.Get()
 				tab := store.Tab(a.sig.tab.Get())
 				hasLatest := s.Now() == nil && len(s.Finished()) > 0
-				return queueStageKey{tab: tab, state: a.queueTabSnapshot(tab, hasLatest).state}
+				st := a.queueTabSnapshot(tab, hasLatest).state
+				return queueStageKey{tab: tab, state: st, latest: st == "empty" && hasLatest}
 			}, func(sk queueStageKey) {
 				attrs := []style.Attr{
 					style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
@@ -653,7 +675,7 @@ func (a *App) queueList(k *Tokens, tab store.Tab, compact func() bool) {
 			_ = a.sig.rev.Get()
 			_, more := s.QueueRows(tab)
 			l := s.Queue.List(tab)
-			if more && l.More == store.PageIdle && st.MaxY()-st.Y() < loadAhead {
+			if more && l.More == store.PageIdle && st.MaxY() > 0 && st.MaxY()-st.Y() < loadAhead {
 				s.MoreQueue(tab)
 			}
 		})
@@ -694,6 +716,14 @@ func (a *App) jobRow(k *Tokens, jobID string, initial *store.Job, compact func()
 		// read from.
 		s.WantTracks(j0)
 	}
+	ui.Watch(func() bool {
+		_ = a.sig.rev.Get()
+		return curJob().Status == domain.JobCompleted
+	}, func(done, _ bool) {
+		if done {
+			s.WantTracks(curJob())
+		}
+	})
 	row := ui.Row().Key(a.rowKey(jobID)).Style(
 		style.Padding(10, 18), style.Gap(14), style.Align(style.Center),
 		style.BorderColor(k.Line), style.BorderWidth(0, 0, 1, 0),
@@ -710,11 +740,13 @@ func (a *App) jobRow(k *Tokens, jobID string, initial *store.Job, compact func()
 		_ = a.sig.rev.Get()
 		return curJob().Name()
 	})
-	var hoverInset float32
-	if j0.Status == domain.JobRunning {
-		hoverInset = 3
-	}
-	paintRowHover(row, k.Track.Alpha(0.5), hoverInset)
+	paintRowHoverFn(row, k.Track.Alpha(0.5), func() float32 {
+		_ = a.sig.rev.Get()
+		if curJob().Status == domain.JobRunning {
+			return 3
+		}
+		return 0
+	})
 	if place != nil {
 		place(row)
 	}
@@ -725,11 +757,8 @@ func (a *App) jobRow(k *Tokens, jobID string, initial *store.Job, compact func()
 	menu := func(m *ui.Menu) { a.jobMenu(m, curJob()) }
 	row.ContextMenu(menu)
 	row.Children(func() {
-		cover := a.rowCover(k, func() rowCoverState {
-			_ = a.sig.rev.Get()
-			j := curJob()
-			pal := jobPalette(j, false)
-			color, dim := float32(0), float32(0.2)
+		jobCoverTone := func(j *store.Job) (color, dim float32) {
+			color, dim = 0, 0.2
 			switch j.Status {
 			case domain.JobRunning:
 				color = 0.3 + 0.7*float32(j.Progress)
@@ -738,18 +767,20 @@ func (a *App) jobRow(k *Tokens, jobID string, initial *store.Job, compact func()
 			case domain.JobFailed, domain.JobCancelled:
 				dim = 0.3
 			}
+			return color, dim
+		}
+		cover := a.rowCover(k, func() rowCoverState {
+			_ = a.sig.rev.Get()
+			j := curJob()
+			pal := jobPalette(j, false)
+			color, dim := jobCoverTone(j)
 			return rowCoverState{url: j.ArtworkURL, pal: pal, color: color, dim: dim}
 		})
-		c0, d0 := float32(0), float32(0.2)
-		switch j0.Status {
-		case domain.JobRunning:
-			c0 = 0.3 + 0.7*float32(j0.Progress)
-		case domain.JobCompleted:
-			c0 = 1
-		case domain.JobFailed, domain.JobCancelled:
-			d0 = 0.3
-		}
-		a.flySourceCover(cover, "row:"+jobID, radiusInner, c0, d0, 0)
+		a.flySourceCoverFn(cover, "row:"+jobID, radiusInner,
+			func() float32 { c, _ := jobCoverTone(curJob()); return c },
+			func() float32 { _, d := jobCoverTone(curJob()); return d },
+			nil,
+		)
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 			ui.Text(func() string {
 				_ = a.sig.rev.Get()

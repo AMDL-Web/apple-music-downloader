@@ -127,7 +127,12 @@ func (a *App) Starting() bool { return a.starting }
 func (a *App) StartErr() string { return a.startErr }
 
 // Reconnect connects again, restarting the backend standalone mode runs.
-func (a *App) Reconnect() { a.connect() }
+func (a *App) Reconnect() {
+	a.connect()
+	if a.view != nil {
+		a.view.Sync()
+	}
+}
 
 // OpenURL opens url in the browser.
 func (a *App) OpenURL(url string) {
