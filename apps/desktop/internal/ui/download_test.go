@@ -1,13 +1,19 @@
 package ui
 
 import (
+	"encoding/json"
+	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/internal/testkit"
+	"amdl/internal/client"
+	"amdl/internal/domain"
 )
 
 // The choices go out as the job's overrides, or as the codec order of a
@@ -117,4 +123,221 @@ func TestASongInLosslessAndDolbyAsksWhichBeforeItDownloads(t *testing.T) {
 	if tt.HasText("Dolby Atmos") {
 		t.Errorf("the sheet stayed: %q", tt.Texts())
 	}
+}
+
+func TestCompletedJobDownloadAgainOpensSheetAndResetsOnFirstClick(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	var (
+		mu          sync.Mutex
+		submitCalls int
+		resets      []struct {
+			path string
+			req  client.RecordReset
+		}
+	)
+	c := testkit.Serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/downloads":
+			var req domain.DownloadRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			mu.Lock()
+			submitCalls++
+			mu.Unlock()
+			if len(req.URLs) == 1 && (strings.Contains(req.URLs[0], "?i=song-42") || strings.Contains(req.URLs[0], "?i=song-wait")) {
+				jobID := "j-song"
+				if strings.Contains(req.URLs[0], "?i=song-wait") {
+					jobID = "j-song-wait"
+				}
+				w.WriteHeader(http.StatusAccepted)
+				_ = json.NewEncoder(w).Encode(domain.BatchSubmitResponse{
+					Accepted: 1,
+					Results: []domain.SubmitResult{{
+						URL:      req.URLs[0],
+						Status:   domain.SubmitAccepted,
+						Resource: &domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-9"},
+						Job: &domain.Job{
+							ID: jobID, Type: "song", Status: domain.JobCompleted,
+							ResourceKind: domain.ResourceAlbum, ResourceID: "alb-9",
+						},
+					}},
+				})
+				return
+			}
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(domain.BatchSubmitResponse{
+				Accepted: 1,
+				Results: []domain.SubmitResult{{
+					Status:   domain.SubmitAlreadyDownloaded,
+					Resource: &domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-1"},
+				}},
+			})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/reset"):
+			var body client.RecordReset
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			resets = append(resets, struct {
+				path string
+				req  client.RecordReset
+			}{path: r.URL.Path, req: body})
+			resetIdx := len(resets)
+			mu.Unlock()
+			if len(body.Songs) > 0 && body.Songs[0] == "song-wait" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"job": nil})
+				return
+			}
+			jobID := "j-reset"
+			resID := "alb-1"
+			if len(body.Songs) > 0 {
+				jobID = "j-song-reset"
+				resID = "alb-9"
+			} else if resetIdx > 1 {
+				jobID = "j-reset-2"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"job": domain.Job{
+					ID: jobID, Type: "album", Status: domain.JobQueued,
+					ResourceKind: domain.ResourceAlbum, ResourceID: resID,
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	a, run := threadApp(t, remoteSettings(), c, nil)
+	s := a.Store
+
+	// 1. Completed job opened via OpenJob with no cached RecordMark or Queue entry.
+	doneJob := domain.Job{
+		ID: "j-done", Type: "album", Status: domain.JobCompleted,
+		Input:        "https://music.apple.com/us/album/moonshot/alb-1",
+		ResourceKind: domain.ResourceAlbum, ResourceID: "alb-1",
+		Title: "Moonshot", ArtistName: "Suisei", TotalItems: 5, CompletedItems: 5,
+	}
+	doneJob2 := domain.Job{
+		ID: "j-done-2", Type: "album", Status: domain.JobCompleted,
+		Input:        "https://music.apple.com/us/album/comet/alb-2",
+		ResourceKind: domain.ResourceAlbum, ResourceID: "alb-2",
+		Title: "Comet", ArtistName: "Suisei", TotalItems: 4, CompletedItems: 4,
+	}
+	s.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{doneJob, doneJob2}})
+	s.Config.Values = map[string]any{"download": map[string]any{"quality_priority": []any{"alac", "ec3"}}}
+	a.OpenJob(doneJob.ID)
+	s.Search.Album.Status = store.SearchReady
+	s.Search.Album.Album = client.Album{
+		ID: "alb-1", Title: "Moonshot", ArtistName: "Suisei",
+		AudioTraits: []string{"lossless", "atmos"},
+	}
+	a.Sync()
+
+	tt := stillTester(a.View, 1280, 800)
+	if err := tt.Click("Download Moonshot again"); err != nil {
+		t.Fatalf("click Download again: %v in %q", err, tt.Texts())
+	}
+	if a.asking == nil || !a.asking.open || a.asking.again != store.MarkDone {
+		t.Fatalf("first click did not open MarkDone sheet: %+v", a.asking)
+	}
+	if !slices.Equal(a.asking.codecs, []string{"alac", "ec3"}) {
+		t.Errorf("sheet codecs = %v, want [alac ec3] from SearchReady album traits", a.asking.codecs)
+	}
+
+	// Confirming the sheet calls Reset, never SubmitHit.
+	a.start(a.asking)
+	a.asking = nil
+	a.Sync()
+	run(func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(resets) == 1
+	})
+	mu.Lock()
+	gotSubmit := submitCalls
+	gotReset := resets[0]
+	mu.Unlock()
+	if gotSubmit != 0 {
+		t.Fatalf("SubmitHit was called %d times, want 0", gotSubmit)
+	}
+	if gotReset.path != "/api/v1/library/albums/alb-1/reset" || len(gotReset.req.Songs) != 0 {
+		t.Fatalf("unexpected reset call: %+v", gotReset)
+	}
+
+	// 2. OpenAlbum with Resource == nil binding a completed job still opens the redownload sheet.
+	a.OpenAlbum(client.SearchHit{
+		Type: "album", ID: "alb-2", Name: "Comet",
+		URL: "https://music.apple.com/us/album/comet/alb-2",
+	})
+	s.Search.Album.Status = store.SearchReady
+	s.Search.Album.Album = client.Album{ID: "alb-2", Title: "Comet", ArtistName: "Suisei"}
+	a.Sync()
+	tt.Frame()
+	if err := tt.Click("Download Comet again"); err != nil {
+		t.Fatalf("OpenAlbum bound completed job click Download again: %v in %q", err, tt.Texts())
+	}
+	if a.asking == nil || !a.asking.open || a.asking.again != store.MarkDone {
+		t.Fatalf("OpenAlbum bound completed job did not open MarkDone sheet: %+v", a.asking)
+	}
+	a.asking = nil
+
+	// 3. Redownloading a song whose Hit.Resource is nil (after its submitted job completed)
+	// resolves the song's album record via HitRef and calls Reset instead of SubmitHit.
+	song := client.SearchHit{
+		Type: "song", ID: "song-42", Name: "Moonshot",
+		URL: "https://music.apple.com/us/album/moonshot/alb-9?i=song-42",
+	}
+	s.SubmitHit(song, nil)
+	run(func() bool {
+		mark, _ := s.HitMark(song)
+		return mark == store.MarkDone
+	})
+	a.download(song)
+	if a.asking == nil || !a.asking.open || a.asking.again != store.MarkDone {
+		t.Fatalf("song redownload did not open MarkDone sheet: %+v", a.asking)
+	}
+	a.start(a.asking)
+	a.asking = nil
+	run(func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(resets) == 2
+	})
+	mu.Lock()
+	gotSubmit = submitCalls
+	songReset := resets[1]
+	mu.Unlock()
+	if gotSubmit != 1 {
+		t.Fatalf("song redownload fell back to SubmitHit (submitCalls=%d, want 1)", gotSubmit)
+	}
+	if songReset.path != "/api/v1/library/albums/alb-9/reset" || !slices.Equal(songReset.req.Songs, []string{"song-42"}) {
+		t.Fatalf("unexpected song reset call: %+v", songReset)
+	}
+	// After Reset queues the new song job, HitMark must point to the active reset
+	// job rather than staying stuck on the earlier completed run in Search.sent.
+	run(func() bool {
+		mark, jobID := s.HitMark(song)
+		return mark == store.MarkActive && jobID == "j-song-reset"
+	})
+
+	// 4. When Reset succeeds with job == nil (queue full / waiting), the stale
+	// completed song job is cleared from Search.sent so refreshed states apply.
+	waitSong := client.SearchHit{
+		Type: "song", ID: "song-wait", Name: "Waiting Song",
+		URL: "https://music.apple.com/us/album/moonshot/alb-9?i=song-wait",
+	}
+	s.SubmitHit(waitSong, nil)
+	run(func() bool {
+		mark, _ := s.HitMark(waitSong)
+		return mark == store.MarkDone
+	})
+	a.download(waitSong)
+	if a.asking == nil || !a.asking.open || a.asking.again != store.MarkDone {
+		t.Fatalf("waitSong redownload did not open MarkDone sheet: %+v", a.asking)
+	}
+	a.start(a.asking)
+	a.asking = nil
+	run(func() bool {
+		mark, _ := s.HitMark(waitSong)
+		return mark == store.MarkNone
+	})
 }

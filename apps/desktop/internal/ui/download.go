@@ -37,10 +37,21 @@ type downloadAsk struct {
 // one by one asks nothing about the library: its Download adds the whole
 // album, and the tracks already downloaded stay.
 func (a *App) download(h client.SearchHit) {
+	a.downloadWith(h, false)
+}
+
+// downloadAgain opens the download-again confirmation sheet for h even when the
+// store has not cached h's record mark yet (such as a completed job page opened
+// before any resource_updated event arrives).
+func (a *App) downloadAgain(h client.SearchHit) {
+	a.downloadWith(h, true)
+}
+
+func (a *App) downloadWith(h client.SearchHit, forceAgain bool) {
 	s := a.Store
 	mark, _ := s.HitMark(h)
 	r := s.HitRecord(h)
-	if mark == store.MarkPaused && r != nil {
+	if !forceAgain && mark == store.MarkPaused && r != nil {
 		s.Resume(domain.ResourceRef{Kind: r.Kind, ID: r.ID})
 		a.Sync()
 		return
@@ -48,7 +59,10 @@ func (a *App) download(h client.SearchHit) {
 	priority := strs(s.Config.Value("download.quality_priority"))
 	ask := downloadAsk{hit: h, priority: priority, codecs: format.QualityChoices(h.AudioTraits, priority)}
 	songsOnly := h.Type == "album" && r != nil && r.Kind == domain.ResourceAlbum && !r.WantedAll
-	if mark == store.MarkDone || (mark == store.MarkPartial && !songsOnly) {
+	switch {
+	case forceAgain:
+		ask.again = store.MarkDone
+	case mark == store.MarkDone || (mark == store.MarkPartial && !songsOnly):
 		ask.again = mark
 	}
 	if ask.codecs == nil && ask.again == store.MarkNone {
@@ -109,8 +123,12 @@ func (d *downloadAsk) replaces() bool {
 // a song's track alone, or a submit of the hit.
 func (a *App) start(d *downloadAsk) {
 	s := a.Store
-	r := s.HitRecord(d.hit)
-	if !d.replaces() || r == nil {
+	if !d.replaces() {
+		s.SubmitHit(d.hit, d.overrides())
+		return
+	}
+	ref, ok := s.HitRef(d.hit)
+	if !ok {
 		s.SubmitHit(d.hit, d.overrides())
 		return
 	}
@@ -118,7 +136,7 @@ func (a *App) start(d *downloadAsk) {
 	if d.hit.Type == "song" {
 		songs = []string{d.hit.ID}
 	}
-	s.Reset(domain.ResourceRef{Kind: r.Kind, ID: r.ID}, songs, d.codecOrder(), hitName(d.hit))
+	s.Reset(ref, songs, d.codecOrder(), hitName(d.hit))
 }
 
 // downloadSheet asks what download waits on: its quality, or whether to

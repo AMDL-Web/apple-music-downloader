@@ -195,10 +195,17 @@ func (s *Store) Latest(r *domain.ResourceMark) *domain.ResourceMark {
 }
 
 // RecordMark is the newest mark the store holds of record kind id, nil when
-// no answer or message named it.
+// no answer, queue read or feed message named it.
 func (s *Store) RecordMark(kind domain.ResourceKind, id string) *domain.ResourceMark {
-	if m, ok := s.Records.marks[domain.ResourceRef{Kind: kind, ID: id}]; ok {
+	ref := domain.ResourceRef{Kind: kind, ID: id}
+	if m, ok := s.Records.marks[ref]; ok {
 		return &m
+	}
+	if s.Records.gone[ref] {
+		return nil
+	}
+	if r := s.Queue.Find(ref); r != nil {
+		return s.Latest(r.Mark())
 	}
 	return nil
 }
@@ -270,7 +277,8 @@ func WantsMore(r *domain.ResourceMark, tracks int) bool {
 
 // HitRecord is the record a hit's mark reads, with the newest news: an
 // album's or playlist's own, a song's album record. An album or playlist
-// the search found without a record has one once the feed names it.
+// the search found without a record has one once the feed or queue names it;
+// a song submitted from here resolves its album record from the submitted run.
 func (s *Store) HitRecord(h client.SearchHit) *domain.ResourceMark {
 	if h.Resource != nil {
 		return s.Latest(h.Resource)
@@ -280,8 +288,33 @@ func (s *Store) HitRecord(h client.SearchHit) *domain.ResourceMark {
 		return s.Latest(s.RecordMark(domain.ResourceAlbum, h.ID))
 	case "playlist":
 		return s.Latest(s.RecordMark(domain.ResourcePlaylist, h.ID))
+	case "song":
+		if id := s.Search.sent[HitKey(h)]; id != "" && !s.Search.gone[id] {
+			if j := s.byID[id]; j != nil && j.ResourceKind != "" && j.ResourceID != "" {
+				if m := s.RecordMark(j.ResourceKind, j.ResourceID); m != nil {
+					return s.Latest(m)
+				}
+				return s.Latest(&domain.ResourceMark{Kind: j.ResourceKind, ID: j.ResourceID})
+			}
+		}
 	}
 	return nil
+}
+
+// HitRef is the record h belongs to for record actions such as Reset, falling
+// back to h's own album or playlist ref when no mark is cached yet and the
+// record has not been removed.
+func (s *Store) HitRef(h client.SearchHit) (domain.ResourceRef, bool) {
+	if r := s.HitRecord(h); r != nil && r.Kind != "" && r.ID != "" {
+		return domain.ResourceRef{Kind: r.Kind, ID: r.ID}, true
+	}
+	if h.ID != "" && (h.Type == "album" || h.Type == "playlist") {
+		ref := domain.ResourceRef{Kind: PageKind(h), ID: h.ID}
+		if !s.Records.gone[ref] {
+			return ref, true
+		}
+	}
+	return domain.ResourceRef{}, false
 }
 
 // Pause stops record ref: its run is cancelled with its partial downloads
@@ -353,8 +386,19 @@ func (s *Store) Reset(ref domain.ResourceRef, songs, codecs []string, name strin
 				mark := s.Records.marks[ref]
 				mark.Kind, mark.ID, mark.ActiveJobID = ref.Kind, ref.ID, job.ID
 				s.Records.marks[ref] = mark
+				for _, songID := range songs {
+					if songID != "" {
+						s.Search.sent[HitKey(client.SearchHit{Type: "song", ID: songID})] = job.ID
+						delete(s.Search.gone, job.ID)
+					}
+				}
 				s.setNotice(locales.StoreDownloadingAgain(name), false)
 			default:
+				for _, songID := range songs {
+					if songID != "" {
+						delete(s.Search.sent, HitKey(client.SearchHit{Type: "song", ID: songID}))
+					}
+				}
 				s.setNotice(locales.StoreWaitsToDownloadAgain(name), false)
 			}
 			s.recordsChanged()
