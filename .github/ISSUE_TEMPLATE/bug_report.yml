@@ -51,3 +51,12 @@ body:
       placeholder: Optional — leave blank if the summary/screenshot already shows the issue.
     validations:
       required: false
+
+  - type: checkboxes
+    id: intake_automation
+    attributes:
+      label: Automated issue triage
+      description: Optional. By default, AMDL's automated triage bot investigates new issues and posts PR/release status updates. Check below to opt out and wait directly for a human maintainer.
+      options:
+        - label: "Do not track this issue with automated triage (`intake: paused`)"
+          required: false

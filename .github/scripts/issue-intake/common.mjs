@@ -56,13 +56,17 @@ export const INTAKE_LABEL_SPECS = {
   'intake: merged-pending-release': { color: '5319e7', description: 'Fix merged to main; waiting for next release tag' },
   'intake: needs-human': { color: 'd93f0b', description: 'Automation paused; escalated to maintainer for decision' },
   'intake: rejected': { color: 'e4e669', description: 'Off-topic, spam, or junk issue rejected by automated intake' },
-  'intake: paused': { color: 'cfd3d7', description: 'Automation hard-muted by maintainer' },
+  'intake: paused': { color: 'cfd3d7', description: 'Automation hard-muted (by maintainer or author opt-out)' },
   'intake: done': { color: '0e8a16', description: 'Issue intake lifecycle completed (released or resolved)' },
   'intake: harm-flagged': { color: 'b60205', description: 'Flagged for potential abuse, spam, or prompt injection' },
 };
 
 // Automatic issue/comment events hard-stop at 0ms when any locked label is present.
 // Maintainers remove the label (or trigger workflow_dispatch) to resume automation.
+export const INTAKE_OPT_OUT_SECTION_HEADING = 'Automated issue triage';
+export const INTAKE_OPT_OUT_OPTION_LABEL =
+  'Do not track this issue with automated triage (`intake: paused`)';
+
 export const IGNORE_LABELS = new Set([
   'Automation',
   'intake: paused',
@@ -180,6 +184,82 @@ export function isNoopFollowup(rawText) {
   const tokens = normalized.split(' ');
   if (tokens.length > 6) return false;
   return tokens.every((t) => NOOP_TOKENS.has(t));
+}
+
+function normalizeOptOutLine(text) {
+  return cleanText(text).replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+const OPT_OUT_HEADING_NORMALIZED = normalizeOptOutLine(INTAKE_OPT_OUT_SECTION_HEADING);
+const OPT_OUT_LABEL_NORMALIZED = normalizeOptOutLine(INTAKE_OPT_OUT_OPTION_LABEL);
+const OPT_OUT_LABEL_PLAIN_NORMALIZED = normalizeOptOutLine(
+  INTAKE_OPT_OUT_OPTION_LABEL.replaceAll('`', ''),
+);
+
+function stripClosedCodeFences(lines) {
+  const out = [];
+  const noCloseMinLen = { '`': Infinity, '~': Infinity };
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i].trimEnd();
+    const open = line.match(/^ {0,3}(`{3,}|~{3,})/);
+    if (open) {
+      const ch = open[1][0];
+      const len = open[1].length;
+      if (len < noCloseMinLen[ch]) {
+        const closeRe = new RegExp(`^ {0,3}${ch}{${len},}$`);
+        let closeIdx = -1;
+        for (let j = i + 1; j < lines.length; j += 1) {
+          if (closeRe.test(lines[j].trimEnd())) {
+            closeIdx = j;
+            break;
+          }
+        }
+        if (closeIdx !== -1) {
+          i = closeIdx;
+          continue;
+        }
+        noCloseMinLen[ch] = len;
+      }
+    }
+    out.push(lines[i]);
+  }
+  return out;
+}
+
+export function hasIntakeOptOutCheckbox(issueBody) {
+  const unfenced = stripClosedCodeFences(cleanText(issueBody).split('\n')).join('\n');
+  const lines = unfenced.replace(/<!--[\s\S]*?-->/g, '').split('\n');
+  let inSection = false;
+  let sawSection = false;
+  let lastSectionChecked = false;
+
+  for (const rawLine of lines) {
+    const line = rawLine.trimEnd();
+    const headingMatch = line.match(/^ {0,3}(#{1,6})\s+(.+?)\s*#*$/);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      const title = normalizeOptOutLine(headingMatch[2]);
+      if (level === 3 && title === OPT_OUT_HEADING_NORMALIZED) {
+        inSection = true;
+        sawSection = true;
+        lastSectionChecked = false;
+      } else {
+        inSection = false;
+      }
+      continue;
+    }
+
+    if (!inSection) continue;
+    const boxMatch = line.match(/^ {0,3}-\s*\[([xX ])\]\s+(.+)$/);
+    if (!boxMatch) continue;
+    const label = normalizeOptOutLine(boxMatch[2]);
+    if (label === OPT_OUT_LABEL_NORMALIZED || label === OPT_OUT_LABEL_PLAIN_NORMALIZED) {
+      lastSectionChecked = boxMatch[1].toLowerCase() === 'x';
+    }
+  }
+
+  return sawSection && lastSectionChecked;
 }
 
 const SECRET_PATTERNS = [

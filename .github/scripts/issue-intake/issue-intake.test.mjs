@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { enforceOutcomeAudit } from './analyze.mjs';
 import {
   BOT_LOGIN,
+  INTAKE_OPT_OUT_OPTION_LABEL,
+  INTAKE_OPT_OUT_SECTION_HEADING,
   REPO_FULL_NAME,
   buildDeterministicOpId,
   countBotReplies,
@@ -16,6 +18,7 @@ import {
   extractIssueImageUrls,
   fetchTrustedIssueImages,
   hasExistingOpComment,
+  hasIntakeOptOutCheckbox,
   isNoopFollowup,
   parseAmcoreVersion,
   parseClosingIssues,
@@ -1345,4 +1348,203 @@ test('publish: release callback dry-run preview, idempotent rerun, tag verificat
     () => fetchPublishedReleaseByTag({ tagName: '../bad', token: 'tok', fetchImpl: mkRelMetaFetch(200, {}) }),
     /Invalid release tag/,
   );
+});
+
+test('issue templates & triage: opt-out checkbox pauses intake via label while preserving secret checks and maintainer resume', async () => {
+  // 1. Both issue form templates stay in lockstep with common.mjs parser constants
+  for (const name of ['bug_report.yml', 'feature_request.yml']) {
+    const raw = fs.readFileSync(path.join(repoRoot, '.github', 'ISSUE_TEMPLATE', name), 'utf8');
+    assert.ok(raw.includes('id: intake_automation'), `${name} should define intake_automation field`);
+    assert.ok(raw.includes(`label: ${INTAKE_OPT_OUT_SECTION_HEADING}`), `${name} should match section heading`);
+    assert.ok(raw.includes(INTAKE_OPT_OUT_OPTION_LABEL), `${name} should match opt-out checkbox option label`);
+  }
+
+  // 2. Deterministic checkbox parser edge cases
+  const optOutChecked = [
+    '### What happened?',
+    '',
+    'Bug details.',
+    '',
+    `### ${INTAKE_OPT_OUT_SECTION_HEADING}`,
+    '',
+    `- [X] ${INTAKE_OPT_OUT_OPTION_LABEL}`,
+  ].join('\n');
+  const optOutLowercaseChecked = optOutChecked.replace('- [X]', '- [x]');
+  const optOutUnchecked = optOutChecked.replace('- [X]', '- [ ]');
+  const optOutQuotedInFence = [
+    '### What happened?',
+    '',
+    '```markdown',
+    `### ${INTAKE_OPT_OUT_SECTION_HEADING}`,
+    '',
+    `- [X] ${INTAKE_OPT_OUT_OPTION_LABEL}`,
+    '```',
+    '',
+    `### ${INTAKE_OPT_OUT_SECTION_HEADING}`,
+    '',
+    `- [ ] ${INTAKE_OPT_OUT_OPTION_LABEL}`,
+  ].join('\n');
+  const optOutQuotedInlineBeforeRealSection = [
+    '### What happened?',
+    '',
+    `### ${INTAKE_OPT_OUT_SECTION_HEADING}`,
+    '',
+    `- [X] ${INTAKE_OPT_OUT_OPTION_LABEL}`,
+    '',
+    `### ${INTAKE_OPT_OUT_SECTION_HEADING}`,
+    '',
+    `- [ ] ${INTAKE_OPT_OUT_OPTION_LABEL}`,
+  ].join('\n');
+  const optOutAfterUnclosedFence = [
+    '### What happened?',
+    '',
+    '```',
+    'error log without closing fence',
+    '',
+    `### ${INTAKE_OPT_OUT_SECTION_HEADING}`,
+    '',
+    `- [X] ${INTAKE_OPT_OUT_OPTION_LABEL}`,
+  ].join('\n');
+
+  const optOutIndentedCodeBlock = [
+    'Example template output:',
+    '',
+    `    ### ${INTAKE_OPT_OUT_SECTION_HEADING}`,
+    '',
+    `    - [X] ${INTAKE_OPT_OUT_OPTION_LABEL}`,
+  ].join('\n');
+  const optOutInHtmlComment = [
+    '<!--',
+    `### ${INTAKE_OPT_OUT_SECTION_HEADING}`,
+    '',
+    `- [X] ${INTAKE_OPT_OUT_OPTION_LABEL}`,
+    '-->',
+  ].join('\n');
+
+  assert.equal(hasIntakeOptOutCheckbox(optOutChecked), true);
+  assert.equal(hasIntakeOptOutCheckbox(optOutLowercaseChecked), true);
+  assert.equal(hasIntakeOptOutCheckbox(optOutUnchecked), false);
+  assert.equal(hasIntakeOptOutCheckbox(optOutQuotedInFence), false);
+  assert.equal(hasIntakeOptOutCheckbox(optOutQuotedInlineBeforeRealSection), false);
+  assert.equal(hasIntakeOptOutCheckbox(optOutAfterUnclosedFence), true);
+  assert.equal(hasIntakeOptOutCheckbox(optOutIndentedCodeBlock), false);
+  assert.equal(hasIntakeOptOutCheckbox(optOutInHtmlComment), false);
+
+  // 3. Newly opened issue with opt-out checked -> triage returns opt_out (0 LLM) -> publish silently adds intake: paused
+  let vertexCalled = false;
+  const publishCalls = [];
+  const mkIssueFetch = ({ body, labels = ['bug'], comments = [] }) => async (url, init = {}) => {
+    const u = String(url);
+    const method = init.method ?? 'GET';
+    if (new URL(u).hostname === 'aiplatform.googleapis.com') {
+      vertexCalled = true;
+      return new Response('should not call Vertex', { status: 500 });
+    }
+    publishCalls.push({ method, u, body: init.body });
+    if (u.includes('/comments') && method === 'GET') {
+      return new Response(JSON.stringify(comments), { status: 200 });
+    }
+    if (u.includes('/labels') && (method === 'POST' || method === 'PATCH' || method === 'DELETE')) {
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }
+    return new Response(
+      JSON.stringify({
+        number: 302,
+        state: 'open',
+        title: '[Bug]: manual issue',
+        body,
+        html_url: 'https://github.com/AMDL-Web/apple-music-downloader/issues/302',
+        user: { login: 'alice' },
+        labels: labels.map((name) => ({ name })),
+      }),
+      { status: 200 },
+    );
+  };
+
+  const triageOptOut = await runTriage({
+    issueNumber: 302,
+    eventName: 'issues',
+    eventPayload: { action: 'opened', sender: { login: 'alice' } },
+    githubToken: 'tok',
+    vertexAccessToken: 'tok',
+    gcpProjectId: 'proj',
+    debounceSec: 0,
+    fetchImpl: mkIssueFetch({ body: optOutChecked }),
+  });
+  assert.equal(triageOptOut.verdict, 'opt_out');
+  assert.equal(triageOptOut.shouldAnalyze, false);
+  assert.equal(triageOptOut.shouldPublish, true);
+  assert.equal(triageOptOut.targetLabel, 'intake: paused');
+  assert.equal(vertexCalled, false);
+
+  const pubRes = await publishIssueOutcome({
+    issueNumber: 302,
+    outcomePayload: null,
+    triagePayload: triageOptOut,
+    token: 'tok',
+    t3WebhookUrl: 'https://t3.example.test/webhook',
+    t3WebhookSecret: 'secret123',
+    fetchImpl: mkIssueFetch({ body: optOutChecked }),
+  });
+  assert.equal(pubRes.action, 'triage_opt_out');
+  assert.equal(pubRes.postedCommentId, null);
+  assert.equal(pubRes.t3Handoff, null);
+  assert.deepEqual(pubRes.labels.added, ['intake: paused']);
+  assert.equal(publishCalls.filter((c) => c.u.includes('/comments') && c.method === 'POST').length, 0);
+
+  // 4. Secret leak detection still takes precedence over opt-out checkbox
+  const secretOptOut = await runTriage({
+    issueNumber: 302,
+    eventName: 'issues',
+    eventPayload: { action: 'opened', sender: { login: 'alice' } },
+    githubToken: 'tok',
+    debounceSec: 0,
+    skipModel: true,
+    fetchImpl: mkIssueFetch({
+      body: `${optOutChecked}\nmedia-user-token: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA`,
+    }),
+  });
+  assert.equal(secretOptOut.verdict, 'secret_leak');
+  assert.equal(secretOptOut.targetLabel, 'intake: needs-human');
+
+  // 5. Maintainer resume: once `intake: paused` is removed, follow-up comments or workflow_dispatch proceed
+  const resumedComment = await runTriage({
+    issueNumber: 302,
+    eventName: 'issue_comment',
+    eventPayload: { sender: { login: 'LYJW131' }, comment: { user: { login: 'LYJW131' } } },
+    githubToken: 'tok',
+    debounceSec: 0,
+    skipModel: true,
+    fetchImpl: mkIssueFetch({
+      body: optOutChecked,
+      labels: ['bug'],
+      comments: [{ id: 10, user: { login: 'LYJW131' }, body: 'Please investigate this now.' }],
+    }),
+  });
+  assert.equal(resumedComment.verdict, 'proceed');
+  assert.equal(resumedComment.shouldAnalyze, true);
+
+  const resumedDispatch = await runTriage({
+    issueNumber: 302,
+    eventName: 'workflow_dispatch',
+    githubToken: 'tok',
+    debounceSec: 0,
+    skipModel: true,
+    fetchImpl: mkIssueFetch({ body: optOutChecked, labels: ['bug'] }),
+  });
+  assert.equal(resumedDispatch.verdict, 'proceed');
+  assert.equal(resumedDispatch.shouldAnalyze, true);
+
+  // 6. Missing eventPayload.action (e.g. CLI --issue-number without event JSON) must not re-pause
+  const missingAction = await runTriage({
+    issueNumber: 302,
+    eventName: 'issues',
+    eventPayload: {},
+    githubToken: 'tok',
+    debounceSec: 0,
+    skipModel: true,
+    fetchImpl: mkIssueFetch({ body: optOutChecked, labels: ['bug'] }),
+  });
+  assert.equal(missingAction.verdict, 'proceed');
+  assert.equal(missingAction.shouldAnalyze, true);
 });
