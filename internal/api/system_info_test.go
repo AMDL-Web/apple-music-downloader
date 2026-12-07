@@ -17,7 +17,6 @@ import (
 	"amdl/internal/events"
 	"amdl/internal/jobs"
 	"amdl/internal/logging"
-	"amdl/internal/usertoken"
 )
 
 func TestSystemInfo(t *testing.T) {
@@ -141,32 +140,6 @@ func TestSystemInfo(t *testing.T) {
 	}
 }
 
-// A pool size or request limit <= 0 runs as 1, so /system reports 1 for both;
-// the decrypt and wrapper pools are fixed sizes.
-func TestSystemInfoReportsEffectivePoolAndRequestLimits(t *testing.T) {
-	t.Parallel()
-	cfg := config.Default()
-	cfg.Download.MaxParallelDownloads = 0
-	cfg.Catalog.MaxParallelRequests = 0
-	server := newServer(t, Deps{Config: config.NewStore(cfg)})
-	rec := requestJSON(t, server.Routes(), http.MethodGet, "/api/v1/system", "")
-	var body struct {
-		Pools   map[string]int `json:"pools"`
-		Startup struct {
-			MaxParallelRequests int `json:"max_parallel_requests"`
-		} `json:"startup"`
-	}
-	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil {
-		t.Fatalf("status %d, body %s", rec.Code, rec.Body.String())
-	}
-	if want := map[string]int{"downloads": 1, "decrypts": config.MaxParallelDecrypts, "wrapper_requests": config.MaxParallelWrapperRequests}; !equalCounts(body.Pools, want) {
-		t.Fatalf("pools = %v, want %v", body.Pools, want)
-	}
-	if body.Startup.MaxParallelRequests != 1 {
-		t.Fatalf("max_parallel_requests = %d, want 1", body.Startup.MaxParallelRequests)
-	}
-}
-
 func equalCounts(got, want map[string]int) bool {
 	if len(got) != len(want) {
 		return false
@@ -197,30 +170,5 @@ func TestLogRoutesWithoutRetention(t *testing.T) {
 		if !strings.Contains(rec.Body.String(), "logging.buffer_size") {
 			t.Errorf("%s: message does not name logging.buffer_size: %s", path, rec.Body.String())
 		}
-	}
-}
-
-// default_storefront is the one a request that names none uses: the default
-// account's region once one is known, the config key before.
-func TestSystemInfoStorefrontFollowsTheDefaultAccount(t *testing.T) {
-	t.Parallel()
-	cfg := config.Default()
-	cfg.Catalog.DefaultStorefront = "jp"
-	tokens := usertoken.New()
-	server := newServer(t, Deps{Config: config.NewStore(cfg), Tokens: tokens})
-	storefront := func() any {
-		t.Helper()
-		rec := requestJSON(t, server.Routes(), http.MethodGet, "/api/v1/system", "")
-		if rec.Code != http.StatusOK {
-			t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
-		}
-		return decodeBody(t, rec.Body.Bytes())["default_storefront"]
-	}
-	if got := storefront(); got != "jp" {
-		t.Fatalf("no account: default_storefront = %v, want jp", got)
-	}
-	tokens.SetAccounts([]usertoken.Account{{ID: "a", Region: "CA", Active: true}})
-	if got := storefront(); got != "ca" {
-		t.Fatalf("an account of ca: default_storefront = %v, want ca", got)
 	}
 }

@@ -36,9 +36,6 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// refresh is one display frame at 60 Hz.
-const refresh = time.Second / 60
-
 // threadApp is an App whose store reads c and, when covers is set, whose
 // covers come through it. What they post waits on the test's thread until
 // run applies it, in order, as the UI thread would (testkit.Thread), and

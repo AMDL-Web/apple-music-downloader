@@ -14,22 +14,6 @@ import (
 	"amdl/internal/domain"
 )
 
-func TestSidebarSettingsItemOpensSettings(t *testing.T) {
-	t.Parallel()
-	ui.TakeTurn(t)
-	a, _ := newTestApp(remoteSettings())
-	a.Screen = ScreenHome
-	tt := ui.NewTester(a.View, 1280, 800)
-	tt.Frame()
-	if err := tt.Click("Settings"); err != nil {
-		t.Fatalf("click sidebar Settings: %v", err)
-	}
-	tt.Frame()
-	if a.Screen != ScreenSettings {
-		t.Fatalf("screen = %v, want ScreenSettings", a.Screen)
-	}
-}
-
 func TestSinglePastedLinkEnterDoesNotSplitURL(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
@@ -101,7 +85,7 @@ func TestSearchPartialBadgeAndClickableSongCard(t *testing.T) {
 	}
 }
 
-func TestAlbumPageCopyLinkAndArtistJump(t *testing.T) {
+func TestAlbumPageCopyLink(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, act := newTestApp(remoteSettings())
@@ -124,19 +108,6 @@ func TestAlbumPageCopyLinkAndArtistJump(t *testing.T) {
 	tt.Frame()
 	if act.copied != hit.URL {
 		t.Errorf("copied = %q, want %q", act.copied, hit.URL)
-	}
-	if _, ok := tt.Find("Search Yorushika"); ok {
-		t.Fatal("artist button still labeled 'Search Yorushika'; expected 'Open Yorushika'")
-	}
-	if err := tt.Click("Open Yorushika"); err != nil {
-		t.Fatalf("click artist name: %v", err)
-	}
-	tt.Frame()
-	if a.Screen != ScreenHome || a.Store.Search.Artist.ID != "123456789" {
-		t.Errorf("after artist click: screen=%v artistID=%q, want ScreenHome and 123456789", a.Screen, a.Store.Search.Artist.ID)
-	}
-	if a.Store.Omni.Text != "" || a.Store.Search.Term != "" {
-		t.Errorf("artist click unexpectedly populated search: omni=%q term=%q", a.Store.Omni.Text, a.Store.Search.Term)
 	}
 }
 

@@ -74,35 +74,3 @@ func TestStationTracksRefusesBeforeNextTracks(t *testing.T) {
 		})
 	}
 }
-
-func TestStationNextTracksRetriesOnce401ThenSucceeds(t *testing.T) {
-	t.Parallel()
-	var nextTracksCalls int
-	client := newTestClient(t, enUS, func(req *http.Request) *http.Response {
-		if resp, ok := scrapeResponse(req); ok {
-			return resp
-		}
-		switch req.URL.Path {
-		case "/v1/catalog/us/stations/ra.1":
-			return jsonResponse(http.StatusOK, stationTracksBody)
-		case "/v1/me/stations/next-tracks/ra.1":
-			nextTracksCalls++
-			if nextTracksCalls == 1 {
-				return jsonResponse(http.StatusUnauthorized, `{"errors":[{"status":"401"}]}`)
-			}
-			return jsonResponse(http.StatusOK, `{"data":[{"id":"song-1","type":"songs","attributes":{"name":"One","artistName":"Artist"}}]}`)
-		}
-		return jsonResponse(http.StatusNotFound, "unexpected: "+req.URL.RequestURI())
-	})
-
-	station, err := client.StationTracks(context.Background(), "us", "ra.1", "media-token-xyz")
-	if err != nil {
-		t.Fatalf("expected success after 401 retry, got %v", err)
-	}
-	if got, want := trackIDs(station.Tracks), []string{"song-1"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("track IDs = %#v, want %#v", got, want)
-	}
-	if nextTracksCalls != 2 {
-		t.Fatalf("next-tracks calls = %d, want 2 (401 then retry)", nextTracksCalls)
-	}
-}

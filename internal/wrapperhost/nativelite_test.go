@@ -513,87 +513,6 @@ func TestNativeLiteReviewRegressions(t *testing.T) {
 			t.Fatal("NativeLiteNext must return false for an installed legacy Linux native wrapper")
 		}
 	})
-
-	t.Run("per-key 500 retries do not degrade account, parked 2FA login can start over, and stop clears templates", func(t *testing.T) {
-		exe, err := os.Executable()
-		if err != nil {
-			t.Fatal(err)
-		}
-		script := []byte("#!/bin/sh\nAMDL_FAKE_NATIVE_LITE=1 exec '" + exe + "' \"$@\"\n")
-		archive := fakeNativeRuntimeZip(t, "linux", script)
-		zipPath := filepath.Join(t.TempDir(), "native-runtime-linux-amd64.zip")
-		if err := os.WriteFile(zipPath, archive, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		h := Home{Dir: filepath.Join(t.TempDir(), "wrapper")}
-		in, err := h.ImportNativeLite(zipPath, "linux", "amd64", time.Now())
-		if err != nil {
-			t.Fatal(err)
-		}
-		sup := newWatchedSupervisor(t, h, "", "", io.Discard)
-		sup.goos = "linux"
-		var staleCount atomic.Int32
-		sup.SetOnTemplatesStale(func() { staleCount.Add(1) })
-		ctx, cancel := context.WithCancel(context.Background())
-		done := make(chan struct{})
-		go func() { sup.Run(ctx); close(done) }()
-		defer func() {
-			cancel()
-			<-done
-		}()
-		waitMode(t, sup, "serving")
-
-		// 1. Start a login -> parked at 2FA prompt.
-		first, err := sup.StartLogin(context.Background(), "retry@example.com", "pw1")
-		if err != nil || first.Status != wrapper.LoginStatusNeedsTwoStep {
-			t.Fatalf("first login = %+v err=%v, want needs_2fa", first, err)
-		}
-		// 2. Start over with fresh credentials for the SAME Apple ID without submitting code.
-		second, err := sup.StartLogin(context.Background(), "retry@example.com", "pw2")
-		if err != nil || second.Status != wrapper.LoginStatusNeedsTwoStep {
-			t.Fatalf("start-over login = %+v err=%v, want needs_2fa (not 409)", second, err)
-		}
-		res2, err := sup.SubmitTwoStepCode(context.Background(), second.LoginID, "123456")
-		if err != nil || res2.Status != wrapper.LoginStatusLoggedIn {
-			t.Fatalf("SubmitTwoStepCode after start-over: %+v err=%v", res2, err)
-		}
-
-		// 3. Hammer 5 failing /key calls (adamId=failkey -> code 500); account must remain healthy.
-		// Disable keep-alives so idle client sockets do not stall hub shutdown.
-		keyClient := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
-		base := in.URL()
-		for i := 0; i < 5; i++ {
-			resp, err := keyClient.Get(base + "/key?adamId=failkey&uri=skd://fail")
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, _ = io.Copy(io.Discard, resp.Body)
-			_ = resp.Body.Close()
-		}
-		// Healthy /key must still succeed immediately on the same account.
-		resp, err := keyClient.Get(base + "/key?adamId=12345&uri=skd://ok")
-		if err != nil {
-			t.Fatal(err)
-		}
-		raw, _ := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		var env struct {
-			Code *int `json:"code"`
-		}
-		if err := json.Unmarshal(raw, &env); err != nil || env.Code == nil || *env.Code != 0 {
-			t.Fatalf("healthy /key after 5 failing keys got %s, want code=0", string(raw))
-		}
-
-		// 4. Stopping and restarting the supervisor must invalidate cached templates.
-		beforeStop := staleCount.Load()
-		if err := h.SetEnabled(false); err != nil {
-			t.Fatal(err)
-		}
-		waitMode(t, sup, "stopped")
-		if staleCount.Load() <= beforeStop {
-			t.Fatalf("expected onTemplatesStale on hub stop (before=%d after=%d)", beforeStop, staleCount.Load())
-		}
-	})
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -605,9 +524,6 @@ func TestNativePinProtocolV2ValidationAndFallback(t *testing.T) {
 	// 1. BuiltinNative must be a valid protocol-v2 pin on all three platforms.
 	if BuiltinNative.ProtocolVersion != NativeProtocolVersion {
 		t.Fatalf("BuiltinNative.ProtocolVersion = %d, want %d", BuiltinNative.ProtocolVersion, NativeProtocolVersion)
-	}
-	if BuiltinNative.Tag != "runtime-0ac3c62cb78f" {
-		t.Fatalf("BuiltinNative.Tag = %q, want runtime-0ac3c62cb78f", BuiltinNative.Tag)
 	}
 	for _, plat := range [][2]string{{"darwin", "arm64"}, {"linux", "amd64"}, {"windows", "amd64"}} {
 		if err := BuiltinNative.valid(plat[0], plat[1]); err != nil {

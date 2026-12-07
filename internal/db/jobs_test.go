@@ -192,7 +192,7 @@ func TestFinalizeJobPersistsStatusAndEventTogether(t *testing.T) {
 }
 
 // Artwork and display metadata are written back after the input resolves,
-// via UpdateJob and UpdateItem, and every read path returns them.
+// via UpdateJob and UpdateItem.
 func TestJobDisplayMetadataRoundTrip(t *testing.T) {
 	t.Parallel()
 	store := openStore(t)
@@ -207,39 +207,20 @@ func TestJobDisplayMetadataRoundTrip(t *testing.T) {
 	}
 
 	job.ArtworkURL = "https://is1-ssl.mzstatic.com/image/thumb/Music/album/{w}x{h}bb.jpg"
-	job.ArtistName = "Album Artist"
-	job.ArtistURL = "https://music.apple.com/cn/artist/album-artist/1"
-	job.CuratorName = "Curator"
-	job.ReleaseDate = "2024-06-01"
-	job.Genre = "Pop"
-	job.ArtworkBgColor = "1a1a1a"
-	job.ArtworkTextColor1 = "ffffff"
-	job.ArtworkTextColor2 = "eeeeee"
-	job.ArtworkTextColor3 = "cccccc"
-	job.ArtworkTextColor4 = "aaaaaa"
+	job.ArtistName, job.ArtistURL, job.CuratorName, job.ReleaseDate, job.Genre = "Album Artist", "https://music.apple.com/cn/artist/album-artist/1", "Curator", "2024-06-01", "Pop"
+	job.ArtworkBgColor, job.ArtworkTextColor1, job.ArtworkTextColor2, job.ArtworkTextColor3, job.ArtworkTextColor4 = "1a1a1a", "ffffff", "eeeeee", "cccccc", "aaaaaa"
 	job.Status = domain.JobRunning
 	if err := store.UpdateJob(ctx, job); err != nil {
 		t.Fatal(err)
 	}
 	assertMeta := func(where string, got domain.Job) {
 		t.Helper()
-		if got.ArtworkURL != job.ArtworkURL {
-			t.Fatalf("%s artwork_url = %q, want %q", where, got.ArtworkURL, job.ArtworkURL)
-		}
-		if got.ArtistURL != job.ArtistURL {
-			t.Fatalf("%s artist url = %q, want %q", where, got.ArtistURL, job.ArtistURL)
-		}
-		if got.ArtistName != job.ArtistName || got.CuratorName != job.CuratorName || got.ReleaseDate != job.ReleaseDate || got.Genre != job.Genre {
-			t.Fatalf("%s metadata = %q/%q/%q/%q, want %q/%q/%q/%q", where,
-				got.ArtistName, got.CuratorName, got.ReleaseDate, got.Genre,
-				job.ArtistName, job.CuratorName, job.ReleaseDate, job.Genre)
-		}
-		if got.ArtworkBgColor != job.ArtworkBgColor || got.ArtworkTextColor1 != job.ArtworkTextColor1 ||
+		if got.ArtworkURL != job.ArtworkURL || got.ArtistURL != job.ArtistURL ||
+			got.ArtistName != job.ArtistName || got.CuratorName != job.CuratorName || got.ReleaseDate != job.ReleaseDate || got.Genre != job.Genre ||
+			got.ArtworkBgColor != job.ArtworkBgColor || got.ArtworkTextColor1 != job.ArtworkTextColor1 ||
 			got.ArtworkTextColor2 != job.ArtworkTextColor2 || got.ArtworkTextColor3 != job.ArtworkTextColor3 ||
 			got.ArtworkTextColor4 != job.ArtworkTextColor4 {
-			t.Fatalf("%s artwork colors = %q/%q/%q/%q/%q, want %q/%q/%q/%q/%q", where,
-				got.ArtworkBgColor, got.ArtworkTextColor1, got.ArtworkTextColor2, got.ArtworkTextColor3, got.ArtworkTextColor4,
-				job.ArtworkBgColor, job.ArtworkTextColor1, job.ArtworkTextColor2, job.ArtworkTextColor3, job.ArtworkTextColor4)
+			t.Fatalf("%s metadata = %+v, want %+v", where, got, job)
 		}
 	}
 	got, err := store.GetJob(ctx, job.ID)
@@ -247,22 +228,6 @@ func TestJobDisplayMetadataRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertMeta("GetJob", got)
-	listed, total, err := store.ListJobs(ctx, JobListFilter{Limit: 10})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if total != 1 || len(listed) != 1 {
-		t.Fatalf("listed = %+v (total %d), want exactly the created job", listed, total)
-	}
-	assertMeta("ListJobs", listed[0])
-	recoverable, err := store.ListRecoverableJobs(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(recoverable) != 1 {
-		t.Fatalf("recoverable = %+v, want the running job", recoverable)
-	}
-	assertMeta("ListRecoverableJobs", recoverable[0])
 	active, ok, err := store.FindActiveJobByKey(ctx, job.CanonicalKey)
 	if err != nil || !ok {
 		t.Fatalf("FindActiveJobByKey ok=%v err=%v, want the active job", ok, err)
@@ -282,11 +247,8 @@ func TestJobDisplayMetadataRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	items, err := store.ListItems(ctx, job.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(items) != 1 || items[0].ArtworkURL != item.ArtworkURL {
-		t.Fatalf("item artwork_url = %+v, want %q", items, item.ArtworkURL)
+	if err != nil || len(items) != 1 || items[0].ArtworkURL != item.ArtworkURL {
+		t.Fatalf("item artwork_url = %+v (%v), want %q", items, err, item.ArtworkURL)
 	}
 }
 

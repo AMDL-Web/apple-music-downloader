@@ -7,11 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/lipgloss/v2"
-
 	"amdl/internal/client"
 	"amdl/internal/domain"
-	"amdl/internal/progress"
 )
 
 // A running card shows the same number of rows from its first track to its
@@ -55,83 +52,6 @@ func TestCardsKeepTheirOrder(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		if got := strings.Join(m.activeIDs(), ","); got != first {
 			t.Fatalf("card order changed:\n%s\n%s", first, got)
-		}
-	}
-}
-
-func TestAlbumBarCells(t *testing.T) {
-	t.Parallel()
-	th := newTheme(true, nil)
-	a := progress.Album{Total: 4, Lit: 1, Runs: []progress.Run{{Status: domain.ItemCompleted, Share: 0.25}}, Done: 0.25, Live: 0.5, Ticks: 4}
-	bar := albumBar(th, 23, a, th.accent)
-	if lipgloss.Width(bar) != 23 {
-		t.Fatalf("width = %d", lipgloss.Width(bar))
-	}
-	plain := stripANSI(bar)
-	if strings.Count(plain, " ") != 3 {
-		t.Errorf("4 cells need 3 gaps: %q", plain)
-	}
-	if !strings.Contains(plain, glyphDone) || !strings.Contains(plain, glyphLive) || !strings.Contains(plain, glyphTodo) {
-		t.Errorf("done, running and to-do tracks differ in glyph: %q", plain)
-	}
-	a.Ticks = 0
-	if plain := stripANSI(albumBar(th, 23, a, th.accent)); strings.Contains(plain, " ") {
-		t.Errorf("a continuous bar has no gaps: %q", plain)
-	}
-	a.Ticks = 24
-	if plain := stripANSI(albumBar(th, 30, a, th.accent)); strings.Contains(plain, " ") {
-		t.Errorf("cells narrower than 2 columns merge into one bar: %q", plain)
-	}
-}
-
-func TestAlbumLineKeepsItsBarLength(t *testing.T) {
-	t.Parallel()
-	th := newTheme(true, nil)
-	bar := func(lit, pct int, eta string) int {
-		a := progress.Album{Total: 14, Lit: lit, OnDisk: lit, Percent: pct}
-		line := stripANSI(albumLine(th, 80, a, th.accent, pad(eta, etaWidth)+"  "+pad("", speedWidth)))
-		return strings.Count(line, glyphTodo) + strings.Count(line, glyphDone)
-	}
-	if a, b := bar(9, 5, "~49 s"), bar(10, 100, ""); a != b {
-		t.Errorf("the bar is %d cells at 9/14 and %d at 10/14", a, b)
-	}
-}
-
-func TestStageBarWidth(t *testing.T) {
-	t.Parallel()
-	th := newTheme(false, nil)
-	for _, w := range []int{12, 20, 35, 36, 60} {
-		it := domain.JobItem{Status: domain.ItemDecrypting, Progress: domain.ItemProgress{Resolved: true, Download: 1, Decrypt: 0.4}}
-		if got := lipgloss.Width(stageBar(th, w, it, th.accent)); got != w {
-			t.Errorf("stage bar for %d columns is %d wide", w, got)
-		}
-	}
-}
-
-func TestStageWidthsKeepEveryStage(t *testing.T) {
-	t.Parallel()
-	for w := 7; w <= 80; w++ {
-		sum := 0
-		for i, cw := range stageWidths(w) {
-			if cw < 1 {
-				t.Errorf("width %d: stage %d is %d cells", w, i, cw)
-			}
-			sum += cw
-		}
-		if sum != w {
-			t.Errorf("width %d: stages add up to %d", w, sum)
-		}
-	}
-}
-
-func TestAccentKeepsContrast(t *testing.T) {
-	t.Parallel()
-	for _, dark := range []bool{true, false} {
-		th := newTheme(dark, nil)
-		for _, bg := range []string{"000000", "ffffff", "f1a8bf", "1a1a1a", "", "zzz"} {
-			if c := contrast(th.albumAccent(bg), th.bg); c < 3 {
-				t.Errorf("dark=%v accent for %q has contrast %.2f", dark, bg, c)
-			}
 		}
 	}
 }

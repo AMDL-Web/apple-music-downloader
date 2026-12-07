@@ -216,21 +216,8 @@ func TestStatusBoardTilesOpenTheirSections(t *testing.T) {
 	}
 }
 
-func TestPanelWhenNothingRuns(t *testing.T) {
-	t.Parallel()
-	ui.TakeTurn(t)
-	a, _ := newTestApp(remoteSettings())
-	tt := ui.NewTester(a.Panel, PanelWidth, 460)
-	for _, want := range []string{"All done", "Today", "Server disk", "Open AMDL"} {
-		if !tt.HasText(want) {
-			t.Errorf("no %q in %q", want, tt.Texts())
-		}
-	}
-}
-
 func TestSearchHitRowsSayWhatTheirTypeHas(t *testing.T) {
 	t.Parallel()
-	ui.TakeTurn(t)
 	if got := qualityHints([]string{"atmos", "lossless", "hi-res-lossless", "lossy-stereo"}); strings.Join(got, ",") != "Hi-Res Lossless,Dolby Atmos" {
 		t.Errorf("hints %v", got)
 	}

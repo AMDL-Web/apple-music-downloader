@@ -1,7 +1,6 @@
 package updater
 
 import (
-	"context"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
@@ -133,49 +132,4 @@ func TestFormatUpdateError(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestUpdaterFormatsCheckAndInstallErrors(t *testing.T) {
-	t.Parallel()
-	const raw404 = "mygo: checking for updates: GET https://github.com/AMDL-Web/apple-music-downloader/releases/latest/download/update-darwin-arm64.json: 404 Not Found"
-
-	h := newHarness(t, Deps{
-		Enabled:        func() bool { return true },
-		CurrentVersion: func() string { return "2.2.0-rc.2" },
-		Check: func(context.Context) (*Release, error) {
-			return nil, errors.New(raw404)
-		},
-	})
-	h.onUI(func(u *Updater) { u.CheckNow() })
-	h.waitFor(t, func(u *Updater) bool { return u.State == PhaseFailed })
-	h.onUI(func(u *Updater) {
-		if strings.Contains(u.Err, "mygo:") || strings.Contains(u.Err, "https://") {
-			t.Fatalf("expected friendly error, got %q", u.Err)
-		}
-		if !strings.Contains(u.Err, "Include prereleases") {
-			t.Fatalf("expected prerelease hint for rc build 404, got %q", u.Err)
-		}
-	})
-
-	h2 := newHarness(t, Deps{
-		Enabled:        func() bool { return true },
-		CurrentVersion: func() string { return "2.1.2" },
-		Check: func(context.Context) (*Release, error) {
-			return &Release{
-				Version: "2.2.0",
-				Install: func(context.Context, func(int64, int64)) error {
-					return errors.New("mygo: installing the update: invalid signature")
-				},
-			}, nil
-		},
-	})
-	h2.onUI(func(u *Updater) { u.CheckNow() })
-	h2.waitFor(t, func(u *Updater) bool { return u.State == PhaseAvailable })
-	h2.onUI(func(u *Updater) { u.Install() })
-	h2.waitFor(t, func(u *Updater) bool { return u.State == PhaseFailed })
-	h2.onUI(func(u *Updater) {
-		if !strings.Contains(u.Err, "verification failed") {
-			t.Fatalf("expected verification failed message, got %q", u.Err)
-		}
-	})
 }

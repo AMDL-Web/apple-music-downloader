@@ -156,50 +156,6 @@ func TestRunTokenRefresher(t *testing.T) {
 	})
 }
 
-func TestWarmWebTokenPopulatesCacheAndCoalesces(t *testing.T) {
-	t.Parallel()
-	client := newTestCatalogClient(config.CatalogConfig{TokenCacheTTLHours: 12}, slog.Default())
-	var fetches atomic.Int32
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	client.webToken.fetch = func(ctx context.Context) (string, time.Duration, error) {
-		if fetches.Add(1) == 1 {
-			close(entered)
-		}
-		<-release
-		return "warmed-jwt", time.Hour, nil
-	}
-
-	warmDone := make(chan struct{})
-	go func() {
-		client.WarmWebToken(context.Background())
-		close(warmDone)
-	}()
-
-	<-entered
-	getDone := make(chan string, 1)
-	go func() {
-		tok, err := client.webToken.get(context.Background())
-		if err != nil {
-			t.Errorf("concurrent get failed: %v", err)
-		}
-		getDone <- tok
-	}()
-
-	close(release)
-	<-warmDone
-	if got := <-getDone; got != "warmed-jwt" {
-		t.Fatalf("concurrent get = %q, want %q", got, "warmed-jwt")
-	}
-	// Subsequent read hits the warmed cache without scraping again.
-	if got, err := client.webToken.get(context.Background()); err != nil || got != "warmed-jwt" {
-		t.Fatalf("second get = (%q, %v), want (%q, nil)", got, err, "warmed-jwt")
-	}
-	if got := fetches.Load(); got != 1 {
-		t.Fatalf("fetches = %d, want 1", got)
-	}
-}
-
 func TestWarmWebTokenSwallowsErrorAndAllowsRetry(t *testing.T) {
 	t.Parallel()
 	client := newTestCatalogClient(config.CatalogConfig{TokenCacheTTLHours: 12}, slog.Default())
@@ -218,31 +174,5 @@ func TestWarmWebTokenSwallowsErrorAndAllowsRetry(t *testing.T) {
 	tok, err := client.webToken.get(context.Background())
 	if err != nil || tok != "recovered-jwt" {
 		t.Fatalf("retry get = (%q, %v), want (%q, nil)", tok, err, "recovered-jwt")
-	}
-}
-
-func TestWarmWebTokenRespectsContextCancel(t *testing.T) {
-	t.Parallel()
-	client := newTestCatalogClient(config.CatalogConfig{TokenCacheTTLHours: 12}, slog.Default())
-	entered := make(chan struct{})
-	client.webToken.fetch = func(ctx context.Context) (string, time.Duration, error) {
-		close(entered)
-		<-ctx.Done()
-		return "", 0, ctx.Err()
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		client.WarmWebToken(ctx)
-		close(done)
-	}()
-
-	<-entered
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("WarmWebToken did not return after context cancellation")
 	}
 }

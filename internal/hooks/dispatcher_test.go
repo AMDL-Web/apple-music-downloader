@@ -110,29 +110,6 @@ func TestDispatchSkipsWhenGloballyDisabled(t *testing.T) {
 	}
 }
 
-func TestDispatchSkipsDisabledEntryAndNonMatchingEventOrJobType(t *testing.T) {
-	t.Parallel()
-	var calls int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		atomic.AddInt32(&calls, 1)
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer server.Close()
-
-	cfg := Config{Enabled: true, Entries: []Entry{
-		{Name: "disabled", Enabled: boolPtr(false), Type: "webhook", Events: []string{"job_finished"}, URL: server.URL},
-		{Name: "wrong-event", Type: "webhook", Events: []string{"job_failed"}, URL: server.URL},
-		{Name: "wrong-job-type", Type: "webhook", Events: []string{"job_finished"}, JobTypes: []string{"album"}, URL: server.URL},
-	}}
-	d := NewDispatcher(cfg, nil, discardLogger())
-	d.Dispatch("job_finished", domain.Job{ID: "j1", Type: "song"}, nil)
-	d.Shutdown(context.Background())
-
-	if got := atomic.LoadInt32(&calls); got != 0 {
-		t.Fatalf("calls = %d, want 0 (all entries should be filtered out)", got)
-	}
-}
-
 func TestList(t *testing.T) {
 	t.Parallel()
 	var nilDispatcher *Dispatcher

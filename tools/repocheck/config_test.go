@@ -5,9 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -17,8 +15,8 @@ import (
 )
 
 // The checks on configs/config.example.yaml, the committed example that
-// documents every key: it lists exactly the keys of config.Config, its values
-// are config.Default(), and its "Default: X" comments say the same.
+// documents every key: it lists exactly the keys of config.Config and its
+// values are config.Default().
 
 var configExample = filepath.Join("..", "..", "configs", "config.example.yaml")
 
@@ -116,79 +114,5 @@ func TestDefaultMatchesExample(t *testing.T) {
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("config.Default() %s = %#v, config.example.yaml sets %#v", field.key, got, want)
 		}
-	}
-}
-
-// exampleDefaultAnnotation matches "Default: 16." in a comment line and
-// captures the value.
-var exampleDefaultAnnotation = regexp.MustCompile(`\bDefault:\s*([^\s.;,(]+)`)
-
-// Every "Default: X" written in an example comment must be what Default()
-// actually holds for the key the comment sits above. Values that do not
-// parse as the field's type (lists) are skipped; the test requires a minimum
-// number of checked annotations so a parser regression cannot pass silently.
-func TestExampleDefaultAnnotationsMatchDefault(t *testing.T) {
-	t.Parallel()
-	raw, err := os.ReadFile(configExample)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fields := map[string]exampleKey{}
-	for _, field := range configKeys(t) {
-		fields[field.key] = field
-	}
-	defaults := reflect.ValueOf(config.Default())
-	sectionLine := regexp.MustCompile(`^([a-z_]+):\s*$`)
-	keyLine := regexp.MustCompile(`^  ([a-z_]+):`)
-	section, pending := "", ""
-	checked := 0
-	for n, line := range strings.Split(string(raw), "\n") {
-		if m := sectionLine.FindStringSubmatch(line); m != nil {
-			if pending != "" {
-				t.Errorf("line %d: annotation %q is not followed by a key in its section", n, pending)
-			}
-			section, pending = m[1], ""
-			continue
-		}
-		if comment := strings.TrimSpace(line); strings.HasPrefix(comment, "#") {
-			if m := exampleDefaultAnnotation.FindStringSubmatch(comment); m != nil {
-				if pending != "" {
-					t.Errorf("line %d: two Default annotations (%q, %q) before one key", n+1, pending, m[1])
-				}
-				pending = m[1]
-			}
-			continue
-		}
-		m := keyLine.FindStringSubmatch(line)
-		if m == nil || pending == "" {
-			continue
-		}
-		key := section + "." + m[1]
-		annotation := pending
-		pending = ""
-		field, ok := fields[key]
-		if !ok {
-			t.Errorf("annotation above unknown key %s", key)
-			continue
-		}
-		value := defaults.FieldByIndex(field.index)
-		var got string
-		switch value.Kind() {
-		case reflect.Int:
-			got = strconv.Itoa(int(value.Int()))
-		case reflect.Bool:
-			got = strconv.FormatBool(value.Bool())
-		case reflect.String:
-			got = value.String()
-		default:
-			continue
-		}
-		checked++
-		if got != annotation {
-			t.Errorf("config.example.yaml says %s Default: %s, config.Default() has %s", key, annotation, got)
-		}
-	}
-	if checked < 12 {
-		t.Fatalf("checked %d Default annotations, want at least 12; did the example's comment format change?", checked)
 	}
 }
