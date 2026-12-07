@@ -35,6 +35,14 @@ func TestAppleEndpointsClassifyRetries(t *testing.T) {
 				return err
 			},
 		},
+		{
+			name: "playlist motion artwork",
+			path: "/v1/catalog/us/playlists/pl.1",
+			call: func(c *CatalogClient) error {
+				_, err := c.PlaylistMotionArtworkViaWebToken(context.Background(), "us", "pl.1")
+				return err
+			},
+		},
 	}
 	statuses := []struct {
 		code             int
@@ -85,5 +93,37 @@ func TestAppleEndpointsClassifyRetries(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestPlaylistMotionArtworkViaWebToken(t *testing.T) {
+	t.Parallel()
+	var hits int
+	client := newTestClient(t, enUS, func(req *http.Request) *http.Response {
+		hits++
+		if req.URL.Path != "/v1/catalog/us/playlists/pl.curated" || req.URL.Query().Get("extend") != "editorialVideo" {
+			return jsonResponse(http.StatusTeapot, "unexpected "+req.URL.String())
+		}
+		return jsonResponse(http.StatusOK, `{"data":[{"id":"pl.curated","attributes":{"editorialVideo":{
+			"motionDetailSquare":{"video":"https://mvod.example/sq.m3u8","previewFrame":{"bgColor":"112233"}},
+			"motionTallVideo3x4":{"video":"https://mvod.example/tall.m3u8","previewFrame":{"bgColor":"445566"}}
+		}}}]}`)
+	})
+
+	// Personal library playlists (p.*) skip amp-api outright.
+	art, err := client.PlaylistMotionArtworkViaWebToken(context.Background(), "us", "p.personal123")
+	if err != nil || !art.IsZero() || hits != 0 {
+		t.Fatalf("personal playlist got (%+v, %v, hits=%d), want zero and 0 hits", art, err, hits)
+	}
+
+	art, err = client.PlaylistMotionArtworkViaWebToken(context.Background(), "us", "pl.curated")
+	if err != nil {
+		t.Fatalf("curated playlist error: %v", err)
+	}
+	if art.Square != "https://mvod.example/sq.m3u8" || art.Tall != "https://mvod.example/tall.m3u8" || art.SquareColors.BgColor != "112233" || art.TallColors.BgColor != "445566" {
+		t.Fatalf("curated playlist art = %+v", art)
+	}
+	if hits != 1 {
+		t.Fatalf("hits = %d, want 1", hits)
 	}
 }

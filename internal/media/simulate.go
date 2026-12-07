@@ -163,6 +163,8 @@ func (simulatedMedia) mkdirAll(string) error { return nil }
 
 func (simulatedMedia) writeFile(string, []byte) error { return nil }
 
+func (simulatedMedia) downloadMotionCover(context.Context, string, string, string) error { return nil }
+
 func (simulatedMedia) stageFile(string, []byte) (func() error, func(), error) {
 	return func() error { return nil }, func() {}, nil
 }

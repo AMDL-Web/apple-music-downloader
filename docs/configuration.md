@@ -212,6 +212,11 @@ album covers. When on, one extra `amp-api` request per album runs out of band on
 detached from the job — it can never block or fail a download, and the fields arrive a
 moment later via the `motion_artwork_resolved` event. Turn it off if nothing you use
 renders animated covers and you would rather not generate undocumented-endpoint traffic.
+Saving animated cover files to disk (`download.motion_cover_files`, default `[]`, values
+`square` / `tall`; `download.motion_cover_quality`, default `"hevc"`, values `hevc` / `h264` /
+`balanced`) is independent of this key: when non-empty, downloads look up `editorialVideo`
+for albums, library single songs, and Apple curated playlists even if UI animated-cover
+lookups are off.
 
 `catalog.proxy` (default empty) routes Apple Music catalog and control-plane HTTP requests
 — `music.apple.com` web-token scraping, `amp-api.music.apple.com` metadata/search/lyrics/library

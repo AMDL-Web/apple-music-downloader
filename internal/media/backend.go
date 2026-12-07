@@ -84,6 +84,9 @@ type mediaBackend interface {
 	mkdirAll(dir string) error
 	// writeFile writes a standalone cover atomically.
 	writeFile(path string, data []byte) error
+	// downloadMotionCover fetches one animated-cover HLS master playlist's
+	// selected rendition and commits the resulting MP4 atomically to path.
+	downloadMotionCover(ctx context.Context, masterURL, path, quality string) error
 	// stageFile writes a sidecar to a temp file beside path. install renames it
 	// onto path, replacing a file there; discard removes it unrenamed. path is
 	// untouched until install.
@@ -479,6 +482,10 @@ func (m realMedia) repairALAC(_ context.Context, staged stagedFile, patched func
 func (m realMedia) mkdirAll(dir string) error { return os.MkdirAll(dir, 0o755) }
 
 func (m realMedia) writeFile(path string, data []byte) error { return writeFileAtomic(path, data) }
+
+func (m realMedia) downloadMotionCover(ctx context.Context, masterURL, path, quality string) error {
+	return m.d.downloadMotionCoverFile(ctx, masterURL, path, quality)
+}
 
 func (m realMedia) stageFile(path string, data []byte) (func() error, func(), error) {
 	return stageFileAtomic(path, data)

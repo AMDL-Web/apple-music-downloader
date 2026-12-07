@@ -5591,6 +5591,96 @@ func (msgs Messages) FieldMotionArtworkHelp() string {
 	return Catalog.Format(msgs.locale, "fieldMotionArtworkHelp", nil)
 }
 
+// FieldMotionCoverFilesLabel says "Save animated cover files"
+// in the language the app shows.
+func FieldMotionCoverFilesLabel() string { return In(i18n.Locale()).FieldMotionCoverFilesLabel() }
+
+// FieldMotionCoverFilesLabel says "Save animated cover files"
+// in the language of msgs.
+func (msgs Messages) FieldMotionCoverFilesLabel() string {
+	return Catalog.Format(msgs.locale, "fieldMotionCoverFilesLabel", nil)
+}
+
+// FieldMotionCoverFilesHelp says "Saves cover.mp4 (1:1) and/or cover_tall.mp4 (3:4) in the album or curated playlist folder (5–60 MiB each)."
+// in the language the app shows.
+func FieldMotionCoverFilesHelp() string { return In(i18n.Locale()).FieldMotionCoverFilesHelp() }
+
+// FieldMotionCoverFilesHelp says "Saves cover.mp4 (1:1) and/or cover_tall.mp4 (3:4) in the album or curated playlist folder (5–60 MiB each)."
+// in the language of msgs.
+func (msgs Messages) FieldMotionCoverFilesHelp() string {
+	return Catalog.Format(msgs.locale, "fieldMotionCoverFilesHelp", nil)
+}
+
+// FieldOptMotionSquare says "1:1 Square"
+// in the language the app shows.
+func FieldOptMotionSquare() string { return In(i18n.Locale()).FieldOptMotionSquare() }
+
+// FieldOptMotionSquare says "1:1 Square"
+// in the language of msgs.
+func (msgs Messages) FieldOptMotionSquare() string {
+	return Catalog.Format(msgs.locale, "fieldOptMotionSquare", nil)
+}
+
+// FieldOptMotionTall says "3:4 Tall"
+// in the language the app shows.
+func FieldOptMotionTall() string { return In(i18n.Locale()).FieldOptMotionTall() }
+
+// FieldOptMotionTall says "3:4 Tall"
+// in the language of msgs.
+func (msgs Messages) FieldOptMotionTall() string {
+	return Catalog.Format(msgs.locale, "fieldOptMotionTall", nil)
+}
+
+// FieldMotionCoverQualityLabel says "Animated cover quality"
+// in the language the app shows.
+func FieldMotionCoverQualityLabel() string { return In(i18n.Locale()).FieldMotionCoverQualityLabel() }
+
+// FieldMotionCoverQualityLabel says "Animated cover quality"
+// in the language of msgs.
+func (msgs Messages) FieldMotionCoverQualityLabel() string {
+	return Catalog.Format(msgs.locale, "fieldMotionCoverQualityLabel", nil)
+}
+
+// FieldMotionCoverQualityHelp says "HEVC reaches 2160p and falls back to H.264; H.264 plays everywhere."
+// in the language the app shows.
+func FieldMotionCoverQualityHelp() string { return In(i18n.Locale()).FieldMotionCoverQualityHelp() }
+
+// FieldMotionCoverQualityHelp says "HEVC reaches 2160p and falls back to H.264; H.264 plays everywhere."
+// in the language of msgs.
+func (msgs Messages) FieldMotionCoverQualityHelp() string {
+	return Catalog.Format(msgs.locale, "fieldMotionCoverQualityHelp", nil)
+}
+
+// FieldOptMotionHEVC says "HEVC (up to 4K)"
+// in the language the app shows.
+func FieldOptMotionHEVC() string { return In(i18n.Locale()).FieldOptMotionHEVC() }
+
+// FieldOptMotionHEVC says "HEVC (up to 4K)"
+// in the language of msgs.
+func (msgs Messages) FieldOptMotionHEVC() string {
+	return Catalog.Format(msgs.locale, "fieldOptMotionHEVC", nil)
+}
+
+// FieldOptMotionH264 says "H.264 (up to 1080p)"
+// in the language the app shows.
+func FieldOptMotionH264() string { return In(i18n.Locale()).FieldOptMotionH264() }
+
+// FieldOptMotionH264 says "H.264 (up to 1080p)"
+// in the language of msgs.
+func (msgs Messages) FieldOptMotionH264() string {
+	return Catalog.Format(msgs.locale, "fieldOptMotionH264", nil)
+}
+
+// FieldOptMotionBalanced says "H.264 balanced (~768p)"
+// in the language the app shows.
+func FieldOptMotionBalanced() string { return In(i18n.Locale()).FieldOptMotionBalanced() }
+
+// FieldOptMotionBalanced says "H.264 balanced (~768p)"
+// in the language of msgs.
+func (msgs Messages) FieldOptMotionBalanced() string {
+	return Catalog.Format(msgs.locale, "fieldOptMotionBalanced", nil)
+}
+
 // FieldEmbedLyricsLabel says "Embed lyrics in each track"
 // in the language the app shows.
 func FieldEmbedLyricsLabel() string { return In(i18n.Locale()).FieldEmbedLyricsLabel() }

@@ -402,6 +402,12 @@ one-off run that downloads every track of its feed.
 - `download.save_album_cover: true` — `cover.jpg` (or `.png`) in the album directory.
 - `download.save_artist_cover: true` — `artist.jpg` (or `.png`) in the artist directory.
 - `download.save_playlist_cover: true` — `cover.jpg` (or `.png`) in the playlist directory.
+- `download.motion_cover_files: []` — optional animated cover `.mp4` loops (`square` writes
+  `cover.mp4`, `tall` writes `cover_tall.mp4`) in the album directory (for album and library
+  song downloads) or the playlist directory (for Apple curated playlists), using the rendition
+  selected by `download.motion_cover_quality` (`hevc`, `h264`, or `balanced`). A covers reset
+  rewrites enabled motion cover files alongside static covers; failures emit
+  `standalone_cover_failed` (`phase: "motion_cover"`) without failing audio downloads.
 
 Cover destinations are located through the library template's folders
 (`internal/media#libraryCoverDirs`): the album cover goes into the deepest folder naming

@@ -183,6 +183,8 @@ type DownloadConfig struct {
 	SaveAlbumCover     bool     `yaml:"save_album_cover" json:"save_album_cover"`
 	SaveArtistCover    bool     `yaml:"save_artist_cover" json:"save_artist_cover"`
 	SavePlaylistCover  bool     `yaml:"save_playlist_cover" json:"save_playlist_cover"`
+	MotionCoverFiles   []string `yaml:"motion_cover_files" json:"motion_cover_files"`
+	MotionCoverQuality string   `yaml:"motion_cover_quality" json:"motion_cover_quality"`
 	EmbedLyrics        bool     `yaml:"embed_lyrics" json:"embed_lyrics"`
 	LyricsFiles        []string `yaml:"lyrics_files" json:"lyrics_files"`
 	LyricsTiming       string   `yaml:"lyrics_timing" json:"lyrics_timing"`
@@ -277,6 +279,7 @@ func Default() Config {
 			ArtistSeparator:         "",
 			TempDir:                 "data/tmp", CoverSize: "5000x5000", CoverFormat: "jpg",
 			EmbedCover: true, SaveAlbumCover: true, SaveArtistCover: true, SavePlaylistCover: true,
+			MotionCoverFiles: []string{}, MotionCoverQuality: "hevc",
 			EmbedLyrics: true, LyricsFiles: []string{}, LyricsTiming: "line", LyricsExtras: []string{},
 			ALACMaxSampleRate: 192000, ALACMaxBitDepth: 24, CheckIntegrity: true,
 			MediaCDNIP: "",

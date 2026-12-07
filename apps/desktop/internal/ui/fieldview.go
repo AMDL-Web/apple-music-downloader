@@ -98,6 +98,8 @@ func (a *App) fieldOff(f *configField) bool {
 	switch f.key {
 	case "download.alac_max_sample_rate", "download.alac_max_bit_depth":
 		return !slices.Contains(strs(cf.Value("download.quality_priority")), "alac")
+	case "download.motion_cover_quality":
+		return len(strs(cf.Value("download.motion_cover_files"))) == 0
 	case "download.lyrics_timing", "download.lyrics_extras":
 		on, _ := cf.Value("download.embed_lyrics").(bool)
 		return !on && !slices.Contains(strs(cf.Value("download.lyrics_files")), "lrc")
