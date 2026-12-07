@@ -122,7 +122,7 @@ func aacLCRunConfig(t *testing.T) config.Config {
 	}
 	cfg := config.Default()
 	cfg.Download.MaxAttempts = 1
-	cfg.Download.QualityPriority = []string{"aac-lc"}
+	cfg.Download.QualityPriority = []string{"aac"}
 	cfg.Download.CodecAlternative = false
 	cfg.Download.SaveAlbumCover = false
 	cfg.Download.SaveArtistCover = false
@@ -168,7 +168,7 @@ func (m realEnrichMedia) lyricsPlain(ctx context.Context, songID, language strin
 func realEnrichAACLCConfig(t *testing.T) config.Config {
 	t.Helper()
 	cfg := simulateConfig(t)
-	cfg.Download.QualityPriority = []string{"aac-lc"}
+	cfg.Download.QualityPriority = []string{"aac"}
 	cfg.Download.CodecAlternative = false
 	return cfg
 }
@@ -200,7 +200,7 @@ func TestExistingTrackIsSkippedWithoutCoverOrLyricsRequests(t *testing.T) {
 			cfg.Download.EmbedLyrics = true
 			if onDisk {
 				target := trackTarget{storefront: "cn", collectionType: applemusic.TypeAlbum, collectionName: "Album", collectionID: "album-1", collectionIndex: 1}
-				outPath := target.outputPath(cfg, song, "aac-lc", aacLCQualityLabel)
+				outPath := target.outputPath(cfg, song, "aac", "256Kbps")
 				if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
 					t.Fatal(err)
 				}
@@ -476,6 +476,7 @@ func TestEnrichRunsCoverLyricsDownloadAndKeyPrefetchConcurrently(t *testing.T) {
 			},
 		},
 		wrapper: fakeDownloaderWrapper{
+			m3u8: server.URL + "/master.m3u8",
 			lyricsHook: func(ctx context.Context, _ wrapper.LyricsRequestOptions) (string, error) {
 				lyricsOnce.Do(func() { close(lyricsStarted) })
 				defer lyricsDoneOnce.Do(peersPassed.Done)
@@ -629,12 +630,12 @@ func TestEnrichJoinsBeforeTaggingWhenSlowerThanDownload(t *testing.T) {
 		}
 		if err := d.finalizeTrackOutput(context.Background(), spy, trackOutput{
 			job: domain.Job{ID: "job-1"}, item: &domain.JobItem{ID: "item-1", JobID: "job-1"},
-			reporter: &recordingReporter{}, song: song, codec: "aac-lc", quality: aacLCQualityLabel,
+			reporter: &recordingReporter{}, song: song, codec: "aac", quality: "256Kbps",
 			awaitEnrich: func(context.Context) (trackLyrics, []byte, error) {
 				return trackLyrics{lrc: "[00:01.00]hello async"}, wantCover, nil
 			},
 			staged: stagedFile{size: 10}, outPath: filepath.Join(cfg.Download.DownloadsDir, "out.m4a"),
-			labels: aacLCOutputLabels,
+			labels: enhancedOutputLabels,
 		}, func(domain.ItemStatus, string, func(*domain.ItemProgress)) {}); err != nil {
 			t.Fatalf("finalizeTrackOutput: %v", err)
 		}
@@ -705,7 +706,7 @@ func TestEnrichCancellationAndFailureDrainCleanly(t *testing.T) {
 					},
 				},
 				wrapper: fakeDownloaderWrapper{
-					webPlaybackErr: errStopAtWebPlayback,
+					m3u8Err: errStopAtWebPlayback,
 					lyricsHook: func(ctx context.Context, _ wrapper.LyricsRequestOptions) (string, error) {
 						<-ctx.Done()
 						lyricsCanceled.Store(true)

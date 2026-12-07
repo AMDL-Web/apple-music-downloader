@@ -7,8 +7,9 @@ import (
 	"amdl/internal/config"
 )
 
-// The codecs a download tries, in order: the quality priority, then AAC-LC
-// as the last fallback when codec_alternative is on; off, only the first.
+// The codecs a download tries, in order: the quality priority, then native
+// AAC and HE-AAC as the last fallbacks when codec_alternative is on; off, only
+// the first.
 func TestConfiguredCodecs(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -17,8 +18,8 @@ func TestConfiguredCodecs(t *testing.T) {
 		fallback bool
 		want     []string
 	}{
-		{"fallback chain ends in AAC-LC", []string{"alac", "aac"}, true, []string{"alac", "aac", "aac-lc"}},
-		{"no fallback keeps the first", []string{"alac", "aac-lc"}, false, []string{"alac"}},
+		{"fallback chain ends in native AAC and HE-AAC", []string{"alac", "aac"}, true, []string{"alac", "aac", "he"}},
+		{"no fallback keeps the first", []string{"alac", "aac"}, false, []string{"alac"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

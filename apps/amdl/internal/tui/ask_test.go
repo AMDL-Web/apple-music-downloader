@@ -166,7 +166,7 @@ func TestQualityPriorityIsEditedFromTheKeyboard(t *testing.T) {
 		t.Fatalf("panel %v", m.panel)
 	}
 	p := m.priority
-	if want := []string{"alac", "ec3", "ac3", "aac", "aac-binaural", "aac-downmix"}; !slices.Equal(p.rows(), want) {
+	if want := []string{"alac", "ec3", "ac3", "aac", "he", "aac-binaural", "aac-downmix"}; !slices.Equal(p.rows(), want) {
 		t.Fatalf("rows %v, want the one on first, then the rest", p.rows())
 	}
 	m.priorityKey("space")

@@ -165,6 +165,9 @@ type DownloadConfig struct {
 	// to a specific IPv4 or IPv6 edge address while preserving TLS SNI and the
 	// HTTP Host header. Empty uses normal DNS resolution.
 	MediaCDNIP string `yaml:"media_cdn_ip" json:"media_cdn_ip"`
+	// RadioDurationSeconds bounds how many seconds of audio a live radio
+	// station recording captures (1..3600). Default: 30.
+	RadioDurationSeconds int `yaml:"radio_duration_seconds" json:"radio_duration_seconds"`
 }
 
 const (
@@ -257,8 +260,9 @@ func Default() Config {
 			EmbedCover: true, SaveAlbumCover: true, SaveArtistCover: true, SavePlaylistCover: true,
 			EmbedLyrics: true, LyricsFiles: []string{}, LyricsTiming: "line", LyricsExtras: []string{},
 			ALACMaxSampleRate: 192000, ALACMaxBitDepth: 24, CheckIntegrity: true,
-			IntegrityMode: IntegrityModeQuick,
-			MediaCDNIP:    "",
+			IntegrityMode:        IntegrityModeQuick,
+			MediaCDNIP:           "",
+			RadioDurationSeconds: 30,
 		},
 		Tools:    ToolsConfig{FFmpeg: "ffmpeg"},
 		Simulate: SimulateConfig{Enabled: false, MinSpeedKBps: 512, MaxSpeedKBps: 4096},

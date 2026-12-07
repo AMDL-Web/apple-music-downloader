@@ -136,9 +136,6 @@ func (d *Downloader) querySongQualities(ctx context.Context, storefront string, 
 		if err != nil {
 			return nil, err
 		}
-		if resolved.body != "" {
-			return parseMaster(resolved.body, resolved.url), nil
-		}
 		variants, err := fetchMasterVariants(ctx, d.http, resolved.url, d.requestGate)
 		if err != nil {
 			// The next attempt asks the wrapper again.
@@ -196,6 +193,7 @@ type qualitySpec struct {
 
 var qualitySpecs = []qualitySpec{
 	{id: "aac", label: "AAC", codec: "AAC", channels: 2},
+	{id: "he", label: "HE-AAC", codec: "HE-AAC", channels: 2},
 	{id: "aac-binaural", label: "AAC Binaural", codec: "AAC", channels: 2},
 	{id: "aac-downmix", label: "AAC Downmix", codec: "AAC", channels: 2},
 	{id: "alac", label: "Lossless", codec: "ALAC", channels: 2},

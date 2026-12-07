@@ -16,7 +16,7 @@ import (
 // the server always tries it last.
 var codecs = []struct{ id, label string }{
 	{"alac", "ALAC (lossless)"}, {"ec3", "Dolby Atmos (E-AC-3)"}, {"ac3", "Dolby Digital (AC-3)"},
-	{"aac", "AAC (Enhanced HLS)"}, {"aac-binaural", "AAC binaural"}, {"aac-downmix", "AAC Dolby downmix"},
+	{"aac", "AAC (Enhanced HLS)"}, {"he", "HE-AAC (Efficient)"}, {"aac-binaural", "AAC binaural"}, {"aac-downmix", "AAC Dolby downmix"},
 }
 
 // priorityEdit is the /quality panel: the qualities the server tries, in
@@ -139,7 +139,7 @@ func (m *model) savePriority(on []string) tea.Cmd {
 	return m.do("quality priority", func(ctx context.Context) (string, error) {
 		body := map[string]any{"download": map[string]any{"quality_priority": on}}
 		_, err := m.c.Call(ctx, http.MethodPut, "/api/v1/config", nil, body)
-		return "quality priority: " + strings.Join(on, ", ") + ", then AAC-LC", err
+		return "quality priority: " + strings.Join(on, ", ") + ", then AAC/HE-AAC", err
 	})
 }
 

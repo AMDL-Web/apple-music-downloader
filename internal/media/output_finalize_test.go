@@ -133,8 +133,8 @@ func TestLyricsSidecarsAreWrittenNextToTheTrack(t *testing.T) {
 	}
 	out := filepath.Join(t.TempDir(), "Album", "01. Song.m4a")
 	err := d.finalizeTrackOutput(context.Background(), sidecarOnlyMedia{realMedia{d: d}}, trackOutput{
-		item: &domain.JobItem{ID: "item-1"}, song: applemusic.Song{Name: "Song"}, codec: "aac-lc",
-		lyrics: trackLyrics{lrc: "[00:01.00]line", ttml: "<tt/>"}, staged: stagedFile{path: staged}, outPath: out, labels: aacLCOutputLabels,
+		item: &domain.JobItem{ID: "item-1"}, song: applemusic.Song{Name: "Song"}, codec: "aac",
+		lyrics: trackLyrics{lrc: "[00:01.00]line", ttml: "<tt/>"}, staged: stagedFile{path: staged}, outPath: out, labels: enhancedOutputLabels,
 	}, noopStage)
 	if err != nil {
 		t.Fatal(err)
@@ -165,8 +165,8 @@ func TestEmbedLyricsOffKeepsLyricsOutOfTheTag(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "Album", "01. Song.m4a")
 	media := &tagRecordingMedia{realMedia: realMedia{d: d}}
 	err := d.finalizeTrackOutput(context.Background(), media, trackOutput{
-		item: &domain.JobItem{ID: "item-1"}, song: applemusic.Song{Name: "Song"}, codec: "aac-lc",
-		lyrics: trackLyrics{lrc: "[00:01.00]line", ttml: "<tt/>"}, staged: stagedFile{path: staged}, outPath: out, labels: aacLCOutputLabels,
+		item: &domain.JobItem{ID: "item-1"}, song: applemusic.Song{Name: "Song"}, codec: "aac",
+		lyrics: trackLyrics{lrc: "[00:01.00]line", ttml: "<tt/>"}, staged: stagedFile{path: staged}, outPath: out, labels: enhancedOutputLabels,
 	}, noopStage)
 	if err != nil {
 		t.Fatal(err)

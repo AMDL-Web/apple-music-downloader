@@ -75,7 +75,8 @@ export const FIELDS = [
       { value: 'alac', label: 'ALAC (lossless)', hint: 'Apple Lossless, up to the limits below' },
       { value: 'ec3', label: 'Dolby Atmos (E-AC-3)', hint: 'Dolby Atmos in Dolby Digital Plus' },
       { value: 'ac3', label: 'Dolby Digital (AC-3)', hint: 'Dolby Digital surround' },
-      { value: 'aac', label: 'AAC (Enhanced HLS)', hint: 'The Enhanced HLS AAC stream' },
+      { value: 'aac', label: 'AAC (Enhanced HLS)', hint: 'The native Enhanced HLS AAC stream' },
+      { value: 'he', label: 'HE-AAC (Efficient)', hint: 'High-Efficiency AAC (low bitrate)' },
       { value: 'aac-binaural', label: 'AAC binaural', hint: 'Spatial audio rendered for headphones' },
       { value: 'aac-downmix', label: 'AAC downmix', hint: 'Dolby spatial audio downmixed to stereo' },
     ],
@@ -125,6 +126,17 @@ export const FIELDS = [
       { value: 'song', label: 'Download that track' },
       { value: 'album', label: 'Download the whole album' },
     ],
+  },
+  {
+    key: 'download.radio_duration_seconds',
+    section: 'quality',
+    type: 'number',
+    label: 'Live radio recording length',
+    help: 'Seconds to capture from a live Apple Music radio station (0 defaults to 30, max 3600).',
+    defaultValue: 30,
+    min: 0,
+    max: 3600,
+    unit: 's',
   },
   // Storage & files
   {

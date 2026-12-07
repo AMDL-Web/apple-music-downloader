@@ -50,7 +50,7 @@ func TestSelectEnhancedMediaDoesNotDownloadEncryptedMedia(t *testing.T) {
 	downloader := newTestDownloader(&Downloader{
 		cfg:     cfg,
 		http:    server.Client(),
-		wrapper: fakeDownloaderWrapper{},
+		wrapper: fakeDownloaderWrapper{m3u8: server.URL + "/master.m3u8"},
 	})
 	item := &domain.JobItem{ID: "item-1"}
 	reporter := &recordingReporter{}

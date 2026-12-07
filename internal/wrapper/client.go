@@ -15,6 +15,7 @@ import (
 	"sync"
 
 	"github.com/SyngUp/amcore-hiro-go"
+	"github.com/SyngUp/amcore-hiro-go/amhelper"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 )
 
@@ -137,6 +138,15 @@ func NewFromManager(mgr *amcore.Manager) *Client {
 // Manager returns the underlying *amcore.Manager.
 func (c *Client) Manager() *amcore.Manager {
 	if c == nil {
+		return nil
+	}
+	return c.mgr
+}
+
+// RadioEngine returns the underlying live-radio engine (*amcore.Manager), or
+// nil when unavailable.
+func (c *Client) RadioEngine() amhelper.RadioEngine {
+	if c == nil || c.mgr == nil {
 		return nil
 	}
 	return c.mgr
@@ -366,30 +376,6 @@ func (c *Client) Lyrics(ctx context.Context, adamID string, opts LyricsRequestOp
 		return "", mapError(err)
 	}
 	return doc, nil
-}
-
-// WebPlayback returns the AAC-LC web-player HLS URL for adamID.
-func (c *Client) WebPlayback(ctx context.Context, adamID string) (string, error) {
-	if c == nil || c.mgr == nil {
-		return "", ErrUnavailable
-	}
-	u, err := c.mgr.WebPlaybackURL(ctx, adamID)
-	if err != nil {
-		return "", mapError(err)
-	}
-	return u, nil
-}
-
-// License exchanges a base64 Widevine challenge for a base64 license.
-func (c *Client) License(ctx context.Context, adamID, challenge, uri string) (string, error) {
-	if c == nil || c.mgr == nil {
-		return "", ErrUnavailable
-	}
-	lic, err := c.mgr.License(ctx, adamID, challenge, uri)
-	if err != nil {
-		return "", mapError(err)
-	}
-	return lic, nil
 }
 
 // Check runs a live FairPlay key health check against Apple FPS.

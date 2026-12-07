@@ -145,6 +145,13 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 	if err := reporter.SetJob(ctx, &job); err != nil {
 		return err
 	}
+	if parsed.Type == applemusic.TypeStation {
+		if sc, ok := d.catalog.(stationInfoCatalog); ok {
+			if info, serr := sc.Station(ctx, parsed.Storefront, parsed.ID); serr == nil && info.IsLiveStream() {
+				return d.processLiveStation(ctx, job, parsed, info, reporter)
+			}
+		}
+	}
 
 	resolved, _, err := retryValue(ctx, d.cfg.Download.MaxAttempts, retryBackoff, func(int) (resolvedCollection, error) {
 		return d.resolveCollection(ctx, parsed, true)

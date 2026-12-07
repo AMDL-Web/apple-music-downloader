@@ -13,7 +13,7 @@ func configuredCodec(value string) (string, error) {
 		return "", fmt.Errorf("codec in quality_priority cannot be empty")
 	}
 	switch codec {
-	case "alac", "aac", "aac-binaural", "aac-downmix", "ec3", "ac3", "aac-lc":
+	case "alac", "aac", "he", "xhe", "aac-binaural", "aac-downmix", "ec3", "ac3":
 		return codec, nil
 	default:
 		return "", fmt.Errorf("unsupported configured codec %q", value)
@@ -29,7 +29,7 @@ func configuredCodecs(cfg config.DownloadConfig) ([]string, error) {
 		values = values[:1]
 	}
 	if cfg.CodecAlternative {
-		values = append(values, "aac-lc")
+		values = append(values, "aac", "he")
 	}
 	codecs := make([]string, 0, len(values))
 	seen := make(map[string]struct{}, len(values))

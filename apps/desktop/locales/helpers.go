@@ -128,6 +128,8 @@ func CodecName(c string) string {
 		return "AC-3"
 	case "aac":
 		return "AAC"
+	case "he":
+		return "HE-AAC"
 	case "aac-binaural":
 		return QualityAACBinaural()
 	case "aac-downmix":

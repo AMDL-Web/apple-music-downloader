@@ -464,8 +464,8 @@ func (c *CatalogClient) StationTracks(ctx context.Context, storefront, id, media
 	if err != nil {
 		return Collection{}, err
 	}
-	if !info.Downloadable() {
-		return Collection{}, fmt.Errorf("station %q is not downloadable: only track-based stations (playParams.format=tracks) are supported, not live/stream stations", info.Name)
+	if info.Format != "tracks" {
+		return Collection{}, fmt.Errorf("station %q is not a track-based station (format=%q): live stations require live stream capture", info.Name, info.Format)
 	}
 	if strings.TrimSpace(mediaUserToken) == "" {
 		return Collection{}, fmt.Errorf("station downloads require a media-user-token")

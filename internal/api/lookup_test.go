@@ -172,6 +172,14 @@ func TestLookupStationAndArtist(t *testing.T) {
 	live := &fakeCatalog{t: t, station: &applemusic.StationInfo{Name: "Apple Music 1", Format: "stream", IsLive: true}}
 	recorder = requestJSON(t, newLookupServer(t, live, nil), http.MethodPost, "/api/v1/lookup",
 		`{"url":"https://music.apple.com/us/station/apple-music-1/ra.978194965"}`)
+	got = decodeLookup(t, recorder.Body.Bytes())
+	if recorder.Code != http.StatusOK || got["title"] != "Apple Music 1" || got["curator_name"] != applemusic.StationCuratorName {
+		t.Fatalf("live station: status %d, %v", recorder.Code, got)
+	}
+
+	unsupported := &fakeCatalog{t: t, station: &applemusic.StationInfo{Name: "Unsupported Station", Format: "unsupported"}}
+	recorder = requestJSON(t, newLookupServer(t, unsupported, nil), http.MethodPost, "/api/v1/lookup",
+		`{"url":"https://music.apple.com/us/station/unsupported/ra.999999"}`)
 	assertLookupErrorLink(t, recorder, http.StatusBadRequest, CodeInvalidRequest, "station")
 
 	artist := &fakeCatalog{t: t, artist: &applemusic.Artist{Name: "Taylor Swift", URL: "https://music.apple.com/us/artist/159260351", GenreNames: []string{"Music", "Pop"}, ArtworkURL: "ar-art"}}

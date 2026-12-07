@@ -129,9 +129,10 @@ var overrideExclusions = map[string]bool{
 	"download.lyrics_files":         true,
 	"download.lyrics_timing":        true,
 	"download.lyrics_extras":        true,
-	"download.check_integrity":      true,
-	"download.integrity_mode":       true,
-	"download.media_cdn_ip":         true,
+	"download.check_integrity":        true,
+	"download.integrity_mode":         true,
+	"download.media_cdn_ip":           true,
+	"download.radio_duration_seconds": true,
 	// Restart keys, so never runtime; listed to keep the godoc's list whole.
 	"download.max_running_jobs":       true,
 	"download.max_parallel_downloads": true,

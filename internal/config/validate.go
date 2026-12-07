@@ -136,7 +136,7 @@ const maxLogBufferSize = 100000
 // yields the same message.
 // Codecs are the codec ids download.quality_priority and a quality slot
 // name.
-var Codecs = []string{"alac", "aac", "aac-binaural", "aac-downmix", "ec3", "ac3"}
+var Codecs = []string{"alac", "aac", "he", "aac-binaural", "aac-downmix", "ec3", "ac3"}
 
 func (c Config) Validate() error {
 	switch c.Logging.Level {
@@ -218,6 +218,9 @@ func (c Config) Validate() error {
 	}
 	if err := ValidateMediaCDNIP(c.Download.MediaCDNIP); err != nil {
 		return err
+	}
+	if c.Download.RadioDurationSeconds < 0 || c.Download.RadioDurationSeconds > 3600 {
+		return fmt.Errorf("download.radio_duration_seconds must be between 0 and 3600")
 	}
 	if !coverSizePattern.MatchString(c.Download.CoverSize) {
 		return fmt.Errorf("download.cover_size must be {width}x{height} in pixels, for example 5000x5000")

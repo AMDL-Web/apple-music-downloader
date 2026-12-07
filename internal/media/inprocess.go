@@ -105,8 +105,6 @@ func (s *lyricsTokenState) trustMiss(token string) bool {
 type playbackClient interface {
 	AccountStorefront(ctx context.Context, mediaUserToken string) (string, error)
 	SongLyrics(ctx context.Context, mediaUserToken, storefront, id, language string) (string, error)
-	WebPlayback(ctx context.Context, mediaUserToken, adamID string) (string, error)
-	License(ctx context.Context, mediaUserToken, adamID, challenge, uri string) (string, error)
 }
 
 type hintedLyricsClient interface {
@@ -159,33 +157,6 @@ func (d *Downloader) lyricsInProcess(ctx context.Context, songID, language strin
 	default:
 		return "", true, err
 	}
-}
-
-// webPlaybackURL returns songID's AAC-LC WebPlayback playlist URL.
-func (d *Downloader) webPlaybackURL(ctx context.Context, songID string) (string, error) {
-	if token := d.inProcessToken(); token != "" {
-		playlistURL, err := d.playback.WebPlayback(ctx, token, songID)
-		if err == nil || !applemusic.IsUserTokenRejected(err) {
-			return playlistURL, err
-		}
-		d.lyricsTokens.forget(token)
-		d.noteWrapperFallback(ctx, "webPlayback", songID, err)
-	}
-	return d.wrapper.WebPlayback(ctx, songID)
-}
-
-// aacLCLicense trades a base64 Widevine challenge for songID's base64
-// license.
-func (d *Downloader) aacLCLicense(ctx context.Context, songID, challenge, keyURI string) (string, error) {
-	if token := d.inProcessToken(); token != "" {
-		license, err := d.playback.License(ctx, token, songID, challenge, keyURI)
-		if err == nil || !applemusic.IsUserTokenRejected(err) {
-			return license, err
-		}
-		d.lyricsTokens.forget(token)
-		d.noteWrapperFallback(ctx, "license", songID, err)
-	}
-	return d.wrapper.License(ctx, songID, challenge, keyURI)
 }
 
 // noteWrapperFallback logs an in-process request handed to the wrapper, and

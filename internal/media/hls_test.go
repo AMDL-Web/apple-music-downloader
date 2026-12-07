@@ -69,7 +69,7 @@ func TestParseMaster(t *testing.T) {
 #EXT-X-STREAM-INF:BANDWIDTH=4000000,AVERAGE-BANDWIDTH=3600000,CODECS="alac",AUDIO="audio-alac-stereo-96000-24"
 alac/96/media.m3u8
 `,
-			want: []variant{{URI: "https://cdn.example/hls/alac/96/media.m3u8", Audio: "audio-alac-stereo-96000-24", Bandwidth: 3600000, BitDepth: 24, SampleRate: 96000}},
+			want: []variant{{URI: "https://cdn.example/hls/alac/96/media.m3u8", Audio: "audio-alac-stereo-96000-24", Codecs: "alac", Bandwidth: 3600000, BitDepth: 24, SampleRate: 96000}},
 		},
 		{
 			name: "bandwidth without an average, no media group, absolute URI",

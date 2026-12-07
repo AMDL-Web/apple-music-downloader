@@ -27,6 +27,7 @@ type selectedMediaInfo struct {
 type variant struct {
 	URI        string
 	Audio      string
+	Codecs     string
 	Bandwidth  int
 	BitDepth   int
 	SampleRate int
@@ -83,6 +84,7 @@ func selectVariant(variants []variant, codec string, maxSampleRate, maxBitDepth 
 		av[i] = amhls.AudioVariant{
 			URI:        v.URI,
 			Audio:      v.Audio,
+			Codecs:     v.Codecs,
 			Bandwidth:  v.Bandwidth,
 			BitDepth:   v.BitDepth,
 			SampleRate: v.SampleRate,
@@ -101,6 +103,7 @@ func selectVariant(variants []variant, codec string, maxSampleRate, maxBitDepth 
 	return variant{
 		URI:        selected.URI,
 		Audio:      selected.Audio,
+		Codecs:     selected.Codecs,
 		Bandwidth:  selected.Bandwidth,
 		BitDepth:   selected.BitDepth,
 		SampleRate: selected.SampleRate,
@@ -117,6 +120,7 @@ func parseMaster(body, base string) []variant {
 		out[i] = variant{
 			URI:        v.URI,
 			Audio:      v.Audio,
+			Codecs:     v.Codecs,
 			Bandwidth:  v.Bandwidth,
 			BitDepth:   v.BitDepth,
 			SampleRate: v.SampleRate,
@@ -133,8 +137,12 @@ func parseMedia(body, base, codec string) (string, []string, error) {
 	keySuffix := map[string]string{
 		"alac":         "c23",
 		"aac":          "c22",
+		"he":           "c22",
+		"xhe":          "c22",
 		"aac-downmix":  "c24",
 		"aac-binaural": "c24",
+		"he-downmix":   "c24",
+		"he-binaural":  "c24",
 		"ec3":          "c24",
 		"ac3":          "c24",
 	}[codec]
@@ -142,10 +150,17 @@ func parseMedia(body, base, codec string) (string, []string, error) {
 		keySuffix = "c6"
 	}
 	keys := make([]string, 0, len(parsed.Keys))
+	hasContentKey := false
 	for _, key := range parsed.Keys {
 		if key == prefetchKey || strings.HasSuffix(key, keySuffix) || strings.HasSuffix(key, "c6") {
 			keys = append(keys, key)
+			if key != prefetchKey {
+				hasContentKey = true
+			}
 		}
+	}
+	if !hasContentKey && len(parsed.Keys) > len(keys) {
+		return parsed.MediaURI, parsed.Keys, nil
 	}
 	return parsed.MediaURI, keys, nil
 }

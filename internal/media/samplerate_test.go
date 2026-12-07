@@ -129,10 +129,10 @@ func TestAdoptedCodecReadsTheFileKind(t *testing.T) {
 		same                   bool
 	}{
 		{"alac", "alac", "alac", true},
-		{"mp4a", "aac-lc", "aac-lc", true},
+		{"mp4a", "he", "he", true},
 		{"mp4a", "aac", "aac", true},
 		{"ec-3", "ec3", "ec3", true},
-		{"alac", "aac-lc", "alac", false},
+		{"alac", "aac", "alac", false},
 		{"ec-3", "alac", "ec3", false},
 		{"ac-3", "alac", "ac3", false},
 		{"mp4a", "alac", "", false},

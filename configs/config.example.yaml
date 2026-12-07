@@ -111,14 +111,15 @@ catalog:
 download:
   # quality_priority and codec_alternative below are runtime-mutable;
   # they appear first to match the DownloadConfig field order.
-  # list enum: alac, aac, aac-binaural, aac-downmix, ec3, ac3.
+  # list enum: alac, aac, he, aac-binaural, aac-downmix, ec3, ac3.
   # - alac: Apple Lossless Audio Codec
   # - aac: standard Enhanced HLS AAC
+  # - he: High-Efficiency AAC (HE-AAC)
   # - aac-binaural: binaural AAC
   # - aac-downmix: Dolby downmix AAC
   # - ec3: Dolby Digital Plus / Dolby Atmos
   # - ac3: Dolby Digital
-  # AAC-LC does not need to be listed; it is always appended as the final fallback. Default: ["alac"].
+  # When codec_alternative is true, native AAC and HE-AAC are appended as final fallbacks. Default: ["alac"].
   # Runtime-mutable through PUT /api/v1/config and config reload; no restart required.
   quality_priority: ["alac"]
   # bool: true tries the next codec in quality_priority after failure; false only tries the first codec.
@@ -348,6 +349,9 @@ download:
   # affected. Empty (default) uses system DNS with automatic bad-edge deprioritization. Runtime key:
   # idle media connections are evicted and the next transfer uses the new address immediately.
   media_cdn_ip: ""
+  # integer seconds: capture duration for live radio station recordings (station/ra.xxxx where isLive=true).
+  # Allowed range: 1-3600 (0 uses the default 30s). Default: 30.
+  radio_duration_seconds: 30
 
 tools:
   # string path or command name: optional ffmpeg executable. Standard downloads

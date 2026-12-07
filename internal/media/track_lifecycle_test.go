@@ -184,7 +184,7 @@ func TestTerminalItemWriteIsRetriedOnce(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		cfg := simulateConfig(t)
-		cfg.Download.QualityPriority = []string{"aac-lc"}
+		cfg.Download.QualityPriority = []string{"aac"}
 		cfg.Download.CodecAlternative = false
 		// The first write of the completed state fails, the way SQLITE_BUSY would.
 		var failed atomic.Bool
@@ -347,7 +347,7 @@ func TestSimulatedTrackMatchesTheRealLifecycle(t *testing.T) {
 		cfg.Tools.FFmpeg = "ffmpeg"
 		d := newTestDownloader(&Downloader{
 			cfg: cfg, catalog: fakeDownloaderCatalog{song: song},
-			wrapper: fakeDownloaderWrapper{lyrics: simulatedLyricsTTML},
+			wrapper: fakeDownloaderWrapper{m3u8: server.URL + "/master.m3u8", lyrics: simulatedLyricsTTML},
 			http:    bubbleClient(), tools: NewToolChecker(cfg.Tools),
 		})
 		reporter := &recordingReporter{}

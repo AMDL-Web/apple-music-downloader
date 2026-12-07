@@ -68,8 +68,8 @@ func TestRecordAddsSimulateEndToEnd(t *testing.T) {
 		for _, f := range h.files(domain.ResourceAlbum, "100") {
 			n := strings.TrimPrefix(f.SongID, "100")
 			want := filepath.Join("library", "AC_DC", "Back in Black", "0"+n+". Song "+n+".m4a")
-			if f.AudioState != domain.AudioDone || f.Path != want || f.Codec != "aac-lc" || f.QualityLabel != "256Kbps" {
-				t.Fatalf("file %+v, want done at %s as aac-lc", f, want)
+			if f.AudioState != domain.AudioDone || f.Path != want || f.Codec != "aac" || f.QualityLabel != "256Kbps" {
+				t.Fatalf("file %+v, want done at %s as aac", f, want)
 			}
 		}
 		// An album-track link wants that one track of its album.
@@ -172,7 +172,7 @@ func TestRecordRunAdoptsAFileAtTheTarget(t *testing.T) {
 			t.Fatalf("the adopted alac file changed: %v", err)
 		}
 		key := adopted.FileKey
-		key.Slot = "aac-lc"
+		key.Slot = "aac"
 		if err := h.store.RequestSlot(context.Background(), key, time.Now()); err != nil {
 			t.Errorf("another quality of the adopted ALAC track: %v, want it added", err)
 		}
@@ -318,8 +318,11 @@ func TestRecordRunExtraSlotsAreSuffixedOrUnavailable(t *testing.T) {
 				body = "#EXTM3U\n" +
 					"#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-stereo-256\",NAME=\"AAC\"\n" +
 					"#EXT-X-STREAM-INF:BANDWIDTH=281000,AVERAGE-BANDWIDTH=256000,CODECS=\"mp4a.40.2\",AUDIO=\"audio-stereo-256\"\n" +
-					"media.m3u8\n"
-			case "/media.m3u8":
+					"media.m3u8\n" +
+					"#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-HE-stereo-64\",NAME=\"HE-AAC\"\n" +
+					"#EXT-X-STREAM-INF:BANDWIDTH=70000,AVERAGE-BANDWIDTH=64000,CODECS=\"mp4a.40.5\",AUDIO=\"audio-HE-stereo-64\"\n" +
+					"media-he.m3u8\n"
+			case "/media.m3u8", "/media-he.m3u8":
 				body = "#EXTM3U\n" +
 					"#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://itunes.apple.com/P000000000/s1/e1/c23\"\n" +
 					"#EXT-X-MAP:URI=\"encrypted.mp4\"\n"
@@ -346,7 +349,7 @@ func TestRecordRunExtraSlotsAreSuffixedOrUnavailable(t *testing.T) {
 		h.waitFor("the first run to end", h.idle())
 
 		ctx := context.Background()
-		for _, codec := range []string{"aac", "alac"} {
+		for _, codec := range []string{"he", "alac"} {
 			key := domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "100", SongID: "1001", Slot: codec}
 			if err := h.store.RequestSlot(ctx, key, time.Now().UTC()); err != nil {
 				t.Fatalf("request %s: %v", codec, err)
@@ -354,7 +357,7 @@ func TestRecordRunExtraSlotsAreSuffixedOrUnavailable(t *testing.T) {
 		}
 		// A requested slot can start a run of its own; the reset waits for it.
 		h.waitFor("the reset", func() bool {
-			_, err := h.m.Reset(ctx, jobs.ResetRequest{Kind: domain.ResourceAlbum, ID: "100", What: jobs.ResetAudio, Slot: "aac"})
+			_, err := h.m.Reset(ctx, jobs.ResetRequest{Kind: domain.ResourceAlbum, ID: "100", What: jobs.ResetAudio, Slot: "he"})
 			if errors.Is(err, db.ErrRunActive) {
 				return false
 			}
@@ -368,7 +371,7 @@ func TestRecordRunExtraSlotsAreSuffixedOrUnavailable(t *testing.T) {
 			for _, f := range h.files(domain.ResourceAlbum, "100") {
 				states[f.Slot] = f.AudioState
 			}
-			return states["aac"] == domain.AudioDone && states["alac"] == domain.AudioUnavailable && h.idle()()
+			return states["he"] == domain.AudioDone && states["alac"] == domain.AudioUnavailable && h.idle()()
 		})
 		byslot := map[string]domain.File{}
 		for _, f := range h.files(domain.ResourceAlbum, "100") {
@@ -378,8 +381,8 @@ func TestRecordRunExtraSlotsAreSuffixedOrUnavailable(t *testing.T) {
 		if got := byslot[domain.SlotMain].Path; got != filepath.Join(dir, "01. Song 1.m4a") {
 			t.Fatalf("main path = %q", got)
 		}
-		if got := byslot["aac"].Path; got != filepath.Join(dir, "01. Song 1 [AAC 256Kbps].m4a") {
-			t.Fatalf("aac path = %q, want the main name with the quality suffix", got)
+		if got := byslot["he"].Path; got != filepath.Join(dir, "01. Song 1 [HE 64Kbps].m4a") {
+			t.Fatalf("he path = %q, want the main name with the quality suffix", got)
 		}
 		runs := h.runsOf(domain.ResourceAlbum, "100")
 		if runs[0].Status != domain.JobCompleted {
@@ -633,8 +636,8 @@ func TestRecordRunRenamesASlotThatNeverCompleted(t *testing.T) {
 		h.waitFor("the album", h.albumComplete("100"))
 		h.waitFor("the run to end", h.idle())
 		f := h.files(domain.ResourceAlbum, "100")[0]
-		if want := "library/Artist/Album/01. Song 1 [AAC-LC 256Kbps].m4a"; f.Codec != "aac-lc" || f.Path != want {
-			t.Fatalf("slot = %s at %q, want aac-lc at %q", f.Codec, f.Path, want)
+		if want := "library/Artist/Album/01. Song 1 [AAC 256Kbps].m4a"; f.Codec != "aac" || f.Path != want {
+			t.Fatalf("slot = %s at %q, want aac at %q", f.Codec, f.Path, want)
 		}
 	})
 }

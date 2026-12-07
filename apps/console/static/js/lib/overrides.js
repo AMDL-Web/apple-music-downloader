@@ -16,7 +16,8 @@ import { sameValue } from './settings-draft.js';
 const settingsOptions = (key) => fieldByKey(`download.${key}`).options;
 const CODEC_HINTS = {
   alac: 'Apple Lossless, up to the sample rate and bit depth below',
-  aac: 'The Enhanced HLS AAC stream, not the AAC-LC fallback',
+  aac: 'The native Enhanced HLS AAC stream',
+  he: 'High-Efficiency AAC (low bitrate)',
   'aac-binaural': 'Spatial audio rendered for headphones',
   'aac-downmix': 'Spatial audio downmixed to stereo AAC',
   ec3: 'Dolby Atmos in Dolby Digital Plus',
@@ -164,7 +165,7 @@ export function presetOverrides(defaults, preset, custom = null) {
   return buildOverrides(defaults, presetValues(defaults, preset, custom));
 }
 
-const SHORT = { alac: 'ALAC', ec3: 'Dolby Atmos', ac3: 'Dolby Digital', aac: 'AAC', 'aac-binaural': 'AAC binaural', 'aac-downmix': 'AAC downmix' };
+const SHORT = { alac: 'ALAC', ec3: 'Dolby Atmos', ac3: 'Dolby Digital', aac: 'AAC', he: 'HE-AAC', 'aac-binaural': 'AAC binaural', 'aac-downmix': 'AAC downmix' };
 const LONG = { ...SHORT, alac: 'ALAC (lossless)' };
 
 /** A codec's short name ("Dolby Atmos"), as Settings and the record drawer say it; `long` spells ALAC as "ALAC (lossless)". */
