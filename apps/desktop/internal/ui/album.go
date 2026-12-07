@@ -392,7 +392,13 @@ func (a *App) trackLine(c *ui.Context, k *Tokens, t client.AlbumTrack, albumArti
 			trackNames(c, k, t.Name, t.ContentRating == "explicit", sub)
 			stageCell(c, k, m.item, accent, bar, still)
 			trackDuration(c, k, a.songLength(t.DurationMS))
-			ui.Row(c).Width(trackStateWidth).Height(trackControl).Gap(6).Justify(ui.End).AlignItems(ui.Center).Children(func() {
+			state := ui.Row(c).Width(trackStateWidth).Height(trackControl).Gap(6).Justify(ui.End).AlignItems(ui.Center)
+			if m.mark == store.MarkDone || (m.item != nil && (m.item.Status == domain.ItemCompleted || m.item.Status == domain.ItemSkipped)) {
+				if dmg, sr := trackALACDamage(&s.Search.Album, t.ID, m.item); dmg.HasDamage() {
+					state.Tooltip(formatALACDamageNote(dmg, sr))
+				}
+			}
+			state.Children(func() {
 				switch {
 				case m.item != nil:
 					if m.item.Status == domain.ItemCompleted || m.item.Status == domain.ItemSkipped {
@@ -423,11 +429,6 @@ func (a *App) trackLine(c *ui.Context, k *Tokens, t client.AlbumTrack, albumArti
 				}
 			})
 		})
-		if m.mark == store.MarkDone || (m.item != nil && m.item.Status == domain.ItemCompleted) {
-			if dmg, sr := trackALACDamage(&s.Search.Album, t.ID, m.item); dmg.HasDamage() {
-				alacDamageRow(c, k, dmg, sr)
-			}
-		}
 	})
 }
 

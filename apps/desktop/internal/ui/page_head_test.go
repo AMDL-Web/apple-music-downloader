@@ -527,15 +527,15 @@ func TestReopenedAlbumAfterFollowUpRunKeepsEarlierTrackALACDamage(t *testing.T) 
 	if !tt.HasText("Source damaged") {
 		t.Errorf("track 1 missing Source damaged state: %q", tt.Texts())
 	}
-	foundNote := false
-	for _, txt := range tt.Texts() {
-		if strings.Contains(txt, "2:36.3") && strings.Contains(txt, "not lossless") {
-			foundNote = true
-			break
-		}
+	// Detail note stays in tooltip (no extra row under the track).
+	note := formatALACDamageNote(s.Search.Album.Run.ALACDamage["song-1"].Damage, 48000)
+	if !strings.Contains(note, "2:36.3") || !strings.Contains(note, "not lossless") {
+		t.Errorf("escape-frame tooltip note = %q, want timestamp and not lossless", note)
 	}
-	if !foundNote {
-		t.Errorf("track 1 missing escape-frame timestamp note: %q", tt.Texts())
+	for _, txt := range tt.Texts() {
+		if strings.Contains(txt, "2:36.3") {
+			t.Errorf("track row rendered an extra inline note line %q; detail belongs in tooltip only", txt)
+		}
 	}
 
 	// A follow-up "Lyrics again" or clean "Add quality" run that completes items

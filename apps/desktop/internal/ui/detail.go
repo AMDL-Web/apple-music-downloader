@@ -229,21 +229,12 @@ func (a *App) trackRow(c *ui.Context, k *Tokens, it *domain.JobItem, accent ui.C
 			trackNames(c, k, it.Title, false, a.trackSubText(it))
 			stageCell(c, k, it, accent, bar, still)
 			trackDuration(c, k, a.songLength(it.DurationMS))
-			ui.Row(c).Width(trackStateWidth).Height(trackControl).Gap(6).Justify(ui.End).AlignItems(ui.Center).Children(func() { trackState(c, k, it) })
+			state := ui.Row(c).Width(trackStateWidth).Height(trackControl).Gap(6).Justify(ui.End).AlignItems(ui.Center)
+			if it.Status == domain.ItemCompleted && it.ALACDamage.HasDamage() {
+				state.Tooltip(formatALACDamageNote(it.ALACDamage, it.SampleRate))
+			}
+			state.Children(func() { trackState(c, k, it) })
 		})
-		if it.Status == domain.ItemCompleted && it.ALACDamage.HasDamage() {
-			alacDamageRow(c, k, it.ALACDamage, it.SampleRate)
-		}
-	})
-}
-
-func alacDamageRow(c *ui.Context, k *Tokens, dmg *domain.ALACDamage, sampleRate int) {
-	if !dmg.HasDamage() {
-		return
-	}
-	ui.Row(c).Gap(6).Padding(0, 8, 6, trackNumber+20).AlignItems(ui.Start).Children(func() {
-		ui.Icon(c, icWarn).FontSize(12).TextColor(k.Warn).Margin(1, 0, 0, 0).Shrink(0)
-		ui.Text(c, formatALACDamageNote(dmg, sampleRate)).FontSize(11).LineHeight(1.35).TextColor(k.Warn).Grow(1).Shrink(1).MinWidth(0)
 	})
 }
 
