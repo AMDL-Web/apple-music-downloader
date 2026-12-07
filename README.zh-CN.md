@@ -11,7 +11,7 @@
 
 <p align="center"><a href="README.md">English</a> · <strong>简体中文</strong></p>
 
-AMDL 将 Apple Music 上的单曲、专辑、歌单、艺人、电台及 `isrc:` 检索结果直接下载到你的本地磁盘，生成标签完整的 `.m4a` 文件——支持无损 ALAC、最高 24-bit/192 kHz Hi-Res、杜比全景声（Dolby Atmos）、最高 5000px 封面与逐字同步歌词。一套零外部 `ffmpeg` 依赖的纯 Go 引擎，同时驱动原生桌面应用、内嵌网页控制台、脚本化 CLI/TUI 以及 39 工具 MCP 服务。
+AMDL 将 Apple Music 上的单曲、专辑、歌单、艺人、电台及 `isrc:` 检索结果直接下载到你的本地磁盘，生成标签完整的 `.m4a` 文件——支持无损 ALAC、最高 24-bit/192 kHz Hi-Res、杜比全景声（Dolby Atmos）、最高 5000px 封面与逐字同步歌词。一套零外部 `ffmpeg` 依赖的纯 Go 引擎，同时驱动原生桌面应用、内嵌网页控制台、脚本化 CLI/TUI 以及覆盖 39 项能力的 4 工具渐进式 MCP 服务。
 
 <p align="center">
   <picture>
@@ -41,7 +41,7 @@ AMDL 将 Apple Music 上的单曲、专辑、歌单、艺人、电台及 `isrc:`
 | **桌面应用** | `apps/desktop` | 原生 macOS / Windows / Linux 客户端（英 / 简 / 繁 / 日），支持单机或远程连接、托盘面板与 Ed25519 校验自动更新 | [桌面应用](docs/install.md#the-desktop-app) |
 | **网页控制台** | `apps/console` | 内嵌于 `amdl serve` 的免构建 Preact 前端（`/console/`，预压缩 gzip 仅 `419 KiB`），自适应桌面与移动端 | [部署指南](docs/deployment.md) |
 | **CLI 与 TUI** | `apps/amdl` | 面向脚本的 JSON 优先命令行（`amdl cli search "<任务>"`）、20 Hz 交互式终端界面（`amdl`）与开机后台服务（`amdl service install`） | [CLI 与 TUI](docs/cli.md) |
-| **REST / SSE API 与 MCP** | `internal/api` | 版本化 `/api/v1` REST + SSE（[OpenAPI](internal/api/openapi.yaml)），以及为 AI Agent 提供 **39 个 MCP 工具**的 `amdl mcp` | [API](docs/api.md) · [MCP](docs/cli.md#mcp-server) |
+| **REST / SSE API 与 MCP** | `internal/api` | 版本化 `/api/v1` REST + SSE（[OpenAPI](internal/api/openapi.yaml)），以及暴露 **4 个渐进式 MCP 工具**覆盖 39 项能力的 `amdl mcp` | [API](docs/api.md) · [MCP](docs/cli.md#mcp-server) |
 
 ## 快速开始
 
@@ -113,7 +113,7 @@ downloads/
 | [docs/install.md](docs/install.md) | 桌面应用、二进制安装脚本、Homebrew / Scoop、内置 wrapper 与后台服务 |
 | [docs/deployment.md](docs/deployment.md) | Docker Compose、All-in-One 镜像、Cloudflare WARP 元数据代理（`catalog.proxy`）、`wrapper-manager v2`、目录挂载、`PUID`/`PGID` 与反向代理 |
 | [docs/configuration.md](docs/configuration.md) | `configs/config.yaml` 全配置项、热更新 / 重启生效 / 仅文件项与重载机制 |
-| [docs/cli.md](docs/cli.md) | `amdl` 命令行 JSON 契约、退出码、20 Hz TUI 与 39 工具 MCP 服务 |
+| [docs/cli.md](docs/cli.md) | `amdl` 命令行 JSON 契约、退出码、20 Hz TUI 与 4 工具渐进式 MCP 服务 |
 | [docs/api.md](docs/api.md) | `/api/v1` curl 示例、作业覆盖参数、错误码与 SSE 断线续传（[OpenAPI](internal/api/openapi.yaml)） |
 | [docs/architecture.md](docs/architecture.md) | 进程生命周期、包边界、存储、[仓库结构](docs/architecture.md#repository-layout)与[阅读地图](docs/architecture.md#reading-map) |
 | [docs/download-pipeline.md](docs/download-pipeline.md) | 单曲状态图、纯 Go 封装与校验、并发 Range、并发池、歌词与输出路径 |

@@ -305,11 +305,11 @@ function jsonLine(s) {
 }
 
 const TOOL_CALLS = [
-  ['search_catalog', '{"term":"Nightjar Coast","types":["albums"],"limit":3}',
+  ['call_read', '{"tool":"search_catalog","arguments":{"term":"Nightjar Coast","types":["albums"],"limit":3}}',
     `{"albums":{"items":[{"name":"Low Tide Signals","release_date":"${album('tide').date}","url":"…/920003"},{"name":"Salt & Static","release_date":"${album('salt').date}","url":"…/920004"}]}}`],
-  ['start_download', `{"urls":["${albumUrl(album('tide'))}"],"codec_priority":["ec3"]}`,
+  ['call_write', `{"tool":"start_download","arguments":{"urls":["${albumUrl(album('tide'))}"],"codec_priority":["ec3"]}}`,
     '{"accepted":[{"url":"…/920003","status":"accepted","job_id":"job_9b2c…","resource":{"kind":"album","id":"920003"}}],"rejected":[]}'],
-  ['wait_for_job', '{"job_id":"job_9b2c…","timeout_s":300}',
+  ['call_read', '{"tool":"wait_for_job","arguments":{"job_id":"job_9b2c…","timeout_s":300}}',
     '{"done":true,"job":{"status":"completed","album_progress":{"total":11,"done":11,"failed":0,"percent":100},…}}'],
 ];
 

@@ -199,12 +199,12 @@ func flagErr(fs *flag.FlagSet, err error) error {
 				return
 			}
 			own = append(own, "--"+f.Name)
-			if editDistance(m[1], f.Name) <= 2 {
+			if capability.EditDistance(m[1], f.Name) <= 2 {
 				near = append(near, "--"+f.Name)
 			}
 		})
 		sort.SliceStable(near, func(i, j int) bool {
-			return editDistance(m[1], near[i][2:]) < editDistance(m[1], near[j][2:])
+			return capability.EditDistance(m[1], near[i][2:]) < capability.EditDistance(m[1], near[j][2:])
 		})
 		ue.Details = mustJSON(map[string]any{"did_you_mean": near, "flags": own})
 		ue.Hint = fs.Name() + " --help"
