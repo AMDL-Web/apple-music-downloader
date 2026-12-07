@@ -1,138 +1,47 @@
 package media
 
 import (
-	"bytes"
 	"encoding/binary"
+	"slices"
 	"testing"
+
+	"amdl/internal/domain"
+	ammp4 "github.com/AMDL-Web/amcore-go/mp4"
 )
 
-func TestRepairALACTerminatorsPatchesMissingEndTag(t *testing.T) {
+// Bit-level ALAC packet inspection and terminator repair are tested in
+// amcore-go/mp4. This test covers amdl-owned report-to-domain conversion
+// including MaxALACDamageFrameIndices capping and defensive slice copying.
+func TestALACDamageFromReport(t *testing.T) {
 	t.Parallel()
-	bodyEndBit := 31
-	packet := minimalUncompressedALACPacket(false, true)
-	input := minimalALACMP4(packet)
-
-	repaired, patched, err := repairALACTerminators(input)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if patched != 1 {
-		t.Fatalf("patched packets = %d, want 1", patched)
-	}
-	if bytes.Equal(repaired, input) {
-		t.Fatal("repairALACTerminators did not change malformed ALAC packet")
+	if got := alacDamageFromReport(ammp4.ALACRepairReport{}); got != nil {
+		t.Fatalf("empty report = %+v, want nil", got)
 	}
 
-	repairedPacket := mdatPayload(t, repaired)
-	if got := showBits(repairedPacket, bodyEndBit, 3); got != 7 {
-		t.Fatalf("end tag bits = %03b, want 111", got)
+	indices := make([]int, domain.MaxALACDamageFrameIndices+5)
+	for i := range indices {
+		indices[i] = i + 1
 	}
-	for bit := bodyEndBit + 3; bit < len(repairedPacket)*8; bit++ {
-		if got := showBits(repairedPacket, bit, 1); got != 0 {
-			t.Fatalf("padding bit %d = %d, want 0", bit, got)
-		}
+	got := alacDamageFromReport(ammp4.ALACRepairReport{
+		PatchedPackets:         3,
+		DamagedEscapeFrames:    5,
+		InvisibleDamagedFrames: 2,
+		DamagedFrameIndices:    indices,
+		SamplesPerFrame:        4096,
+	})
+	if got == nil {
+		t.Fatal("non-empty report returned nil")
 	}
-}
-
-func mdatPayload(t *testing.T, data []byte) []byte {
-	t.Helper()
-	for pos := 0; pos <= len(data)-8; {
-		size := int(binary.BigEndian.Uint32(data[pos : pos+4]))
-		if size < 8 || pos+size > len(data) {
-			t.Fatalf("invalid MP4 box at offset %d", pos)
-		}
-		if string(data[pos+4:pos+8]) == "mdat" {
-			return data[pos+8 : pos+size]
-		}
-		pos += size
+	if got.PatchedPackets != 3 || got.DamagedEscapeFrames != 5 || got.InvisibleDamagedFrames != 2 || got.SamplesPerFrame != 4096 {
+		t.Fatalf("damage fields = %+v", got)
 	}
-	t.Fatal("mdat box not found")
-	return nil
-}
-
-func TestRepairALACTerminatorsLeavesCleanEscapePacketAlone(t *testing.T) {
-	t.Parallel()
-	packet := minimalUncompressedALACPacket(true, false)
-	input := minimalALACMP4(packet)
-
-	repaired, patched, err := repairALACTerminators(input)
-	if err != nil {
-		t.Fatal(err)
+	if len(got.FrameIndices) != domain.MaxALACDamageFrameIndices {
+		t.Fatalf("len(FrameIndices) = %d, want cap %d", len(got.FrameIndices), domain.MaxALACDamageFrameIndices)
 	}
-	if patched != 0 {
-		t.Fatalf("patched packets = %d, want 0", patched)
+	indices[0] = 999
+	if !slices.Equal(got.FrameIndices[:3], []int{1, 2, 3}) {
+		t.Fatalf("FrameIndices aliased caller slice: %v", got.FrameIndices[:3])
 	}
-	if !bytes.Equal(repaired, input) {
-		t.Fatal("repairALACTerminators changed clean escape packet")
-	}
-}
-
-func TestRepairALACCatchesInvisibleDamagedEscapePacket(t *testing.T) {
-	t.Parallel()
-	packet := minimalUncompressedALACPacket(true, true) // TYPE_END=111 but dirty 6-bit pad 0x2a
-	input := minimalALACMP4(packet)
-
-	repaired, dmg, err := repairALAC(input)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if dmg == nil || dmg.PatchedPackets != 1 || dmg.DamagedEscapeFrames != 1 || dmg.InvisibleDamagedFrames != 1 {
-		t.Fatalf("repairALAC damage = %+v, want patched=1 damaged=1 invisible=1", dmg)
-	}
-	if bytes.Equal(repaired, input) {
-		t.Fatal("repairALAC did not normalize dirty padding on invisible damaged escape packet")
-	}
-}
-
-func TestRepairALACTerminatorsSkipsNonALAC(t *testing.T) {
-	t.Parallel()
-	packet := minimalUncompressedALACPacket(false, true)
-	input := minimalAudioMP4("mp4a", packet)
-
-	repaired, patched, err := repairALACTerminators(input)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if patched != 0 {
-		t.Fatalf("patched packets = %d, want 0", patched)
-	}
-	if !bytes.Equal(repaired, input) {
-		t.Fatal("repairALACTerminators changed non-ALAC audio")
-	}
-}
-
-func minimalUncompressedALACPacket(withEndTag, dirtyPad bool) []byte {
-	b := newTestBitWriter()
-	b.write(0, 3)    // mono element
-	b.write(0, 4)    // unused
-	b.write(0, 12)   // unused
-	b.write(0, 1)    // has explicit size: false, use maxSamplesPerFrame
-	b.write(0, 2)    // extra bits
-	b.write(1, 1)    // not compressed
-	b.write(0xa5, 8) // one 8-bit sample
-	if withEndTag {
-		b.write(7, 3)
-	} else {
-		b.write(0, 3)
-	}
-	if dirtyPad {
-		b.write(0x2a, 6) // dirty tail/padding; repair should zero this after TYPE_END
-	} else {
-		b.write(0, 6) // canonical zero padding
-	}
-	return b.bytes()
-}
-
-func minimalALACMP4(packet []byte) []byte {
-	return minimalAudioMP4("alac", packet)
-}
-
-func minimalAudioMP4(sampleEntryType string, packet []byte) []byte {
-	ftyp := mp4Box("ftyp", append([]byte("M4A \x00\x00\x00\x00M4A "), []byte("mp42")...))
-	packetOffset := uint32(len(ftyp) + 8)
-	mdat := mp4Box("mdat", packet)
-	moov := minimalMoov(sampleEntryType, len(packet), packetOffset)
-	return append(append(ftyp, mdat...), moov...)
 }
 
 func minimalMoov(sampleEntryType string, sampleSize int, packetOffset uint32) []byte {
@@ -187,39 +96,5 @@ func fullBoxHeader() []byte {
 func u32(v uint32) []byte {
 	out := make([]byte, 4)
 	binary.BigEndian.PutUint32(out, v)
-	return out
-}
-
-type testBitWriter struct {
-	buf []byte
-	pos int
-}
-
-func newTestBitWriter() *testBitWriter {
-	return &testBitWriter{}
-}
-
-func (w *testBitWriter) write(v uint32, n int) {
-	for i := n - 1; i >= 0; i-- {
-		if w.pos%8 == 0 {
-			w.buf = append(w.buf, 0)
-		}
-		if (v>>uint(i))&1 == 1 {
-			w.buf[w.pos/8] |= 1 << uint(7-(w.pos&7))
-		}
-		w.pos++
-	}
-}
-
-func (w *testBitWriter) bytes() []byte {
-	return append([]byte(nil), w.buf...)
-}
-
-func showBits(buf []byte, bitOffset, n int) uint32 {
-	var out uint32
-	for i := 0; i < n; i++ {
-		bp := bitOffset + i
-		out = (out << 1) | uint32((buf[bp/8]>>uint(7-(bp&7)))&1)
-	}
 	return out
 }

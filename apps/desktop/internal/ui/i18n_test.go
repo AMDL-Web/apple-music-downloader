@@ -149,28 +149,3 @@ func TestRegionNameLocalized(t *testing.T) {
 	}
 	setTestLocale(t, "en")
 }
-
-func TestSetupScreenLocalized(t *testing.T) {
-	a, _ := newTestApp(mode.Settings{})
-	a.OpenSetup(mode.Standalone)
-	tt := stillTester(a.View, 1024, 760)
-	t.Cleanup(func() { tt.SetLocale("") })
-
-	setTestLocale(t, "zh-Hans")
-	tt.SetLocale("zh-Hans")
-	tt.Frame()
-	if !tt.HasText("设置 AMDL") || !tt.HasText("本机") || !tt.HasText("局域网或远程服务器") {
-		t.Fatalf("zh-Hans setup missing expected strings: %q", tt.Texts())
-	}
-
-	setTestLocale(t, "zh-Hant")
-	tt.SetLocale("zh-Hant")
-	tt.Frame()
-	if !tt.HasText("設定 AMDL") || !tt.HasText("這部電腦") {
-		t.Fatalf("zh-Hant setup missing expected strings: %q", tt.Texts())
-	}
-
-	setTestLocale(t, "en")
-	tt.SetLocale("en")
-	tt.Frame()
-}

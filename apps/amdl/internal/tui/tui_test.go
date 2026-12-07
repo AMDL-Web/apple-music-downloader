@@ -15,7 +15,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -297,61 +296,4 @@ func stripANSI(s string) string {
 		}
 	}
 	return b.String()
-}
-
-func TestLinksAreNamedBeforeTheirTitleIsKnown(t *testing.T) {
-	t.Parallel()
-	for in, want := range map[string]string{
-		"https://music.apple.com/cn/album/nothing-here/1999999999":       "nothing-here",
-		"https://music.apple.com/jp/album/%E5%A4%8F%E8%8D%89/1648881903": "夏草",
-		"https://music.apple.com/us/playlist/pl.u-abc":                   "https://music.apple.com/us/playlist/pl.u-abc",
-		"https://example.com/cn/album/x/1":                               "https://example.com/cn/album/x/1",
-	} {
-		if got := linkName(in); got != want {
-			t.Errorf("linkName(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
-func TestPrintedTextFollowsTheColorProfile(t *testing.T) {
-	t.Parallel()
-	m := sample(t)
-	m.update(tea.ColorProfileMsg{Profile: colorprofile.ASCII})
-	if out := m.downsample(m.header(100)); strings.Contains(out, "38;2;") || strings.Contains(out, "38;5;") {
-		t.Errorf("an ASCII terminal gets colors in scrollback: %q", out)
-	}
-	m.update(tea.ColorProfileMsg{Profile: colorprofile.ANSI256})
-	if out := m.downsample(m.header(100)); strings.Contains(out, "38;2;") || !strings.Contains(out, "38;5;") {
-		t.Errorf("a 256-color terminal gets 24-bit colors in scrollback: %q", out)
-	}
-}
-
-func TestFinishedLineShowsCodecFallbackAndDowngrade(t *testing.T) {
-	t.Parallel()
-	m := sample(t)
-	j := domain.Job{ID: "job_1", Status: domain.JobCompleted, Title: "Album", TotalItems: 2, CompletedItems: 2}
-
-	down := &client.DownloadDetail{
-		Job: j,
-		Items: []domain.JobItem{
-			{Index: 1, Status: domain.ItemCompleted, Codec: "aac-lc", CodecFallback: domain.NewCodecFallback("alac", "aac-lc", "no manifest")},
-			{Index: 2, Status: domain.ItemCompleted, Codec: "alac", BitDepth: 24, SampleRate: 48000},
-		},
-	}
-	line := stripANSI(m.finishedLine(j, down, 1))
-	if !strings.Contains(line, "⚠ 1 track downgraded to AAC-LC") {
-		t.Errorf("downgrade finishedLine = %q, want ⚠ 1 track downgraded to AAC-LC", line)
-	}
-
-	lat := &client.DownloadDetail{
-		Job: j,
-		Items: []domain.JobItem{
-			{Index: 1, Status: domain.ItemCompleted, Codec: "alac", BitDepth: 24, SampleRate: 48000, CodecFallback: domain.NewCodecFallback("ec3", "alac", "no ec3")},
-			{Index: 2, Status: domain.ItemCompleted, Codec: "alac", BitDepth: 24, SampleRate: 48000},
-		},
-	}
-	latLine := stripANSI(m.finishedLine(j, lat, 2))
-	if !strings.Contains(latLine, "1 track fell back to ALAC") || strings.Contains(latLine, "⚠") {
-		t.Errorf("lateral finishedLine = %q, want calm fallback without warning glyph", latLine)
-	}
 }

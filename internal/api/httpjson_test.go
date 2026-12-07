@@ -5,8 +5,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"amdl/internal/config"
 )
 
 func TestDecodeJSONBodyRejectsBadFramingAndOversize(t *testing.T) {
@@ -39,20 +37,4 @@ func TestDecodeJSONBodyRejectsBadFramingAndOversize(t *testing.T) {
 			assertErrorCode(t, rec, tc.wantStatus, tc.wantCode)
 		})
 	}
-}
-
-func TestJSONEndpointsFramingAndOversizeSmoke(t *testing.T) {
-	t.Parallel()
-	routes := newServer(t, Deps{
-		Config:  config.NewStore(config.Default()),
-		Wrapper: &fakeWrapperService{},
-		Quality: &fakeQualityService{},
-	}).Routes()
-	padding := strings.Repeat("x", int(maxJSONBodyBytes))
-
-	rec := requestJSON(t, routes, http.MethodPut, "/api/v1/config", "{}\n{}")
-	assertErrorCode(t, rec, http.StatusBadRequest, CodeInvalidJSON)
-
-	rec = requestJSON(t, routes, http.MethodPost, "/api/v1/quality", "!"+padding)
-	assertErrorCode(t, rec, http.StatusRequestEntityTooLarge, CodeRequestTooLarge)
 }

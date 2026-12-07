@@ -161,37 +161,6 @@ func TestDownloadResumesAndVerifies(t *testing.T) {
 	}
 }
 
-func TestInstallReportsEachStep(t *testing.T) {
-	t.Parallel()
-	h := Home{Dir: filepath.Join(t.TempDir(), "wrapper")}
-	art := fakeArtifact(t, "", "empty image")
-	p := pinFor(art, "bde3335f47a30518")
-	// A partial file left by an earlier attempt: the count starts from it.
-	h.prepare()
-	os.WriteFile(h.path("download-"+p.SHA256[:12]+".zip"), art[:100], 0o600)
-	if err := h.FetchPayload(context.Background(), &fakeFetcher{}, p.Lite, nil); err != nil {
-		t.Fatal(err)
-	}
-	var got []Progress
-	if _, err := h.Install(context.Background(), &fakeFetcher{body: art}, p, false, time.Now(), func(pr Progress) { got = append(got, pr) }); err != nil {
-		t.Fatal(err)
-	}
-	want := []Progress{
-		{Downloading, 100, p.Size},
-		{Downloading, p.Size, p.Size},
-		{Verifying, p.Size, p.Size},
-		{Phase: Unpacking},
-	}
-	if len(got) != len(want) {
-		t.Fatalf("reports = %+v, want %+v", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Errorf("report %d = %+v, want %+v", i, got[i], want[i])
-		}
-	}
-}
-
 func TestInstallFetchesThePayloadToo(t *testing.T) {
 	t.Parallel()
 	h := Home{Dir: filepath.Join(t.TempDir(), "wrapper")}

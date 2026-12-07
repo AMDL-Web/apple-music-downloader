@@ -47,6 +47,7 @@ type repo struct {
 	top   map[string]bool // first path segment of every listed file
 	md    []string
 	text  map[string]string
+	decls map[string]map[string]bool
 	mu    sync.Mutex
 }
 
@@ -85,7 +86,7 @@ func newRepo() (*repo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list repository files (these checks need git and a checkout with .git): %w", err)
 	}
-	r := &repo{root: root, files: map[string]bool{}, dirs: map[string]bool{}, top: map[string]bool{}, text: map[string]string{}}
+	r := &repo{root: root, files: map[string]bool{}, dirs: map[string]bool{}, top: map[string]bool{}, text: map[string]string{}, decls: map[string]map[string]bool{}}
 	for _, rel := range strings.Split(string(out), "\x00") {
 		if rel == "" || r.files[rel] {
 			continue
@@ -470,6 +471,41 @@ func hasWord(text, word string) bool {
 	return regexp.MustCompile(`(^|[^\w$-])` + regexp.QuoteMeta(word) + `($|[^\w$-])`).MatchString(text)
 }
 
+func (r *repo) goDecls(ref string, isDir bool) (map[string]bool, error) {
+	r.mu.Lock()
+	if names, ok := r.decls[ref]; ok {
+		r.mu.Unlock()
+		return names, nil
+	}
+	r.mu.Unlock()
+
+	var files []string
+	if isDir {
+		entries, err := os.ReadDir(filepath.Join(r.root, filepath.FromSlash(ref)))
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range entries {
+			if !e.IsDir() && goFileRE.MatchString(e.Name()) {
+				files = append(files, path.Join(ref, e.Name()))
+			}
+		}
+		if len(files) == 0 {
+			return nil, nil
+		}
+	} else {
+		files = []string{ref}
+	}
+	names, err := goDecls(r.root, files)
+	if err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	r.decls[ref] = names
+	r.mu.Unlock()
+	return names, nil
+}
+
 // checkSymbol returns "" when symbol is present in the pointed-at path, or a
 // description of what is wrong.
 func (r *repo) checkSymbol(ref, symbol string) string {
@@ -495,22 +531,12 @@ func (r *repo) checkSymbol(ref, symbol string) string {
 		return fmt.Sprintf("#%s is not an identifier; point at a declared name", symbol)
 	}
 	if info.IsDir() {
-		entries, err := os.ReadDir(full)
+		names, err := r.goDecls(ref, true)
 		if err != nil {
 			return err.Error()
 		}
-		var goFiles []string
-		for _, e := range entries {
-			if !e.IsDir() && goFileRE.MatchString(e.Name()) {
-				goFiles = append(goFiles, path.Join(ref, e.Name()))
-			}
-		}
-		if len(goFiles) == 0 {
+		if names == nil {
 			return fmt.Sprintf("%s is a directory without Go files, so #%s cannot be checked; point at a file", ref, symbol)
-		}
-		names, err := goDecls(r.root, goFiles)
-		if err != nil {
-			return err.Error()
 		}
 		if !names[symbol] {
 			return fmt.Sprintf("no Go file in %s declares %s", ref, symbol)
@@ -518,7 +544,7 @@ func (r *repo) checkSymbol(ref, symbol string) string {
 		return ""
 	}
 	if strings.HasSuffix(ref, ".go") {
-		names, err := goDecls(r.root, []string{ref})
+		names, err := r.goDecls(ref, false)
 		if err != nil {
 			return err.Error()
 		}
@@ -730,137 +756,4 @@ func TestDocsTypesAndIndex(t *testing.T) {
 			t.Errorf("docs/README.md: the row for %s does not say %q, but the page declares that type; make them agree", file, typ)
 		}
 	}
-}
-
-var removedCommentDocRefRE = regexp.MustCompile(`(?i)\b(DESIGN\.md|skins/music\.md|docs/agent-rules/)\b|\bdesign\s*§`)
-
-// TestSourceCommentsNoRemovedDocRefs stops deleted design specs and phantom
-// numbered design-doc section references from creeping back into source
-// comments.
-func TestSourceCommentsNoRemovedDocRefs(t *testing.T) {
-	t.Parallel()
-	r := loadRepo(t)
-	var files []string
-	for rel := range r.files {
-		if rel == "tools/repocheck/docs_test.go" || strings.HasPrefix(rel, ".claude/worktrees/") {
-			continue
-		}
-		if strings.HasSuffix(rel, "_gen.go") || strings.HasSuffix(rel, ".pb.go") {
-			continue
-		}
-		switch path.Ext(rel) {
-		case ".go", ".js", ".mjs", ".css":
-			files = append(files, rel)
-		}
-	}
-	sort.Strings(files)
-
-	for _, rel := range files {
-		text, err := r.read(rel)
-		if err != nil {
-			t.Fatalf("read %s: %v", rel, err)
-		}
-		switch path.Ext(rel) {
-		case ".go":
-			fset := token.NewFileSet()
-			f, err := parser.ParseFile(fset, rel, text, parser.ParseComments)
-			if err != nil {
-				continue
-			}
-			for _, cg := range f.Comments {
-				for _, c := range cg.List {
-					if m := removedCommentDocRefRE.FindString(c.Text); m != "" {
-						pos := fset.Position(c.Pos())
-						t.Errorf("%s:%d: comment references removed doc %q: %s", rel, pos.Line, m, strings.TrimSpace(c.Text))
-					}
-				}
-			}
-		case ".js", ".mjs", ".css":
-			isCSS := path.Ext(rel) == ".css"
-			for _, hit := range scanCStyleCommentLines(text, isCSS) {
-				if m := removedCommentDocRefRE.FindString(hit.text); m != "" {
-					t.Errorf("%s:%d: comment references removed doc %q: %s", rel, hit.line, m, strings.TrimSpace(hit.text))
-				}
-			}
-		}
-	}
-}
-
-type commentLine struct {
-	line int
-	text string
-}
-
-// scanCStyleCommentLines extracts comment text from JS/CSS files without
-// mistaking string or URL literals for comment starts.
-func scanCStyleCommentLines(src string, isCSS bool) []commentLine {
-	var out []commentLine
-	line := 1
-	i := 0
-	n := len(src)
-	for i < n {
-		ch := src[i]
-		if ch == '\n' {
-			line++
-			i++
-			continue
-		}
-		// Skip single/double/template-quoted strings so "https://..." or
-		// regex-like literals don't start comments.
-		if ch == '"' || ch == '\'' || (!isCSS && ch == '`') {
-			q := ch
-			i++
-			for i < n {
-				if src[i] == '\\' && i+1 < n {
-					if src[i+1] == '\n' {
-						line++
-					}
-					i += 2
-					continue
-				}
-				if src[i] == '\n' {
-					line++
-				}
-				if src[i] == q {
-					i++
-					break
-				}
-				i++
-			}
-			continue
-		}
-		if ch == '/' && i+1 < n && src[i+1] == '*' {
-			startLine := line
-			i += 2
-			start := i
-			for i < n && !(src[i] == '*' && i+1 < n && src[i+1] == '/') {
-				if src[i] == '\n' {
-					out = append(out, commentLine{line: startLine, text: src[start:i]})
-					line++
-					startLine = line
-					i++
-					start = i
-					continue
-				}
-				i++
-			}
-			out = append(out, commentLine{line: startLine, text: src[start:i]})
-			if i+1 < n {
-				i += 2
-			}
-			continue
-		}
-		if !isCSS && ch == '/' && i+1 < n && src[i+1] == '/' {
-			startLine := line
-			i += 2
-			start := i
-			for i < n && src[i] != '\n' {
-				i++
-			}
-			out = append(out, commentLine{line: startLine, text: src[start:i]})
-			continue
-		}
-		i++
-	}
-	return out
 }

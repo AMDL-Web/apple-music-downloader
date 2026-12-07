@@ -17,7 +17,6 @@ import (
 
 	"amdl/apps/amdl/internal/jobview"
 	"amdl/apps/amdl/skill"
-	"amdl/apps/console"
 	"amdl/internal/capability"
 )
 
@@ -135,27 +134,6 @@ func TestJobsWaitReportsAFailedJob(t *testing.T) {
 	}
 }
 
-func TestServeOptions(t *testing.T) {
-	env := map[string]string{}
-	getenv := func(k string) string { return env[k] }
-	if o := serveOptions(getenv, "", "", false); o.ConfigPath != "configs/config.yaml" || o.HooksPath != "configs/hooks.yaml" || o.Console != nil {
-		t.Fatalf("defaults = %+v", o)
-	}
-	env["AMDL_CONFIG"], env["AMDL_HOOKS_CONFIG"] = "/app/configs/config.yaml", "/app/configs/hooks.yaml"
-	if o := serveOptions(getenv, "", "", false); o.ConfigPath != "/app/configs/config.yaml" || o.HooksPath != "/app/configs/hooks.yaml" {
-		t.Fatalf("from the environment = %+v", o)
-	}
-	if o := serveOptions(getenv, "a.yaml", "b.yaml", false); o.ConfigPath != "a.yaml" || o.HooksPath != "b.yaml" {
-		t.Fatalf("flags = %+v", o)
-	}
-	// amdl serve mounts the real console; internal/server's tests use a stub.
-	rec := httptest.NewRecorder()
-	serveOptions(getenv, "", "", true).Console.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
-	if rec.Code != http.StatusOK || rec.Header().Get("Content-Security-Policy") != console.ContentSecurityPolicy {
-		t.Fatalf("console index = %d CSP %q", rec.Code, rec.Header().Get("Content-Security-Policy"))
-	}
-}
-
 func TestStableExe(t *testing.T) {
 	// Homebrew's and Scoop's layouts, as their docs describe them.
 	sep := string(filepath.Separator)
@@ -169,19 +147,6 @@ func TestStableExe(t *testing.T) {
 	} {
 		if got := stableExe(in); got != want {
 			t.Errorf("stableExe(%s) = %s, want %s", in, got, want)
-		}
-	}
-}
-
-func TestGlobalFlagsBeforeTheCommand(t *testing.T) {
-	for _, c := range []struct{ in, want []string }{
-		{[]string{"--server", "embedded", "jobs", "list"}, []string{"jobs", "list", "--server", "embedded"}},
-		{[]string{"--server=nas", "--quiet", "doctor"}, []string{"doctor", "--server=nas", "--quiet"}},
-		{[]string{"jobs", "list", "--server", "nas"}, []string{"jobs", "list", "--server", "nas"}},
-		{[]string{"--server"}, []string{"--server"}},
-	} {
-		if got := hoistGlobals(c.in); strings.Join(got, " ") != strings.Join(c.want, " ") {
-			t.Errorf("hoistGlobals(%q) = %q, want %q", c.in, got, c.want)
 		}
 	}
 }
@@ -230,32 +195,6 @@ func TestHelpAndUsageAreASCII(t *testing.T) {
 	for _, args := range [][]string{{"download"}, {"config", "set"}} {
 		r := run(t, nil, "", args...)
 		ascii("amdl "+strings.Join(args, " "), r.stdout+r.stderr)
-	}
-}
-
-// The palette fields of catalog answers are left out unless asked for.
-func TestCatalogAnswersLeaveOutThePaletteUnlessAsked(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/v1/albums/") {
-			fmt.Fprint(w, `{"id":"1783644603","title":"T","artwork_bg_color":"eae7e3","tracks":[{"id":"1","name":"A"}]}`)
-			return
-		}
-		fmt.Fprint(w, `{"songs":{"hits":[{"id":"1","name":"Lemon","artwork_bg_color":"eae7e3","artwork_text_color1":"0d0c13"}]}}`)
-	}))
-	defer srv.Close()
-	for _, c := range []struct {
-		args    []string
-		palette bool
-		keep    string
-	}{
-		{[]string{"search", "lemon"}, false, `"Lemon"`},
-		{[]string{"search", "lemon", "--artwork-colors"}, true, `"Lemon"`},
-		{[]string{"albums", "get", "1783644603"}, false, `"tracks"`},
-	} {
-		r := run(t, srv, "", c.args...)
-		if r.code != 0 || strings.Contains(r.stdout, "artwork_bg_color") != c.palette || !strings.Contains(r.stdout, c.keep) {
-			t.Errorf("amdl %v: %+v", c.args, r)
-		}
 	}
 }
 

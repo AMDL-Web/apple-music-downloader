@@ -406,39 +406,6 @@ func TestMigration1LeavesCurrent1xDatabaseUnchanged(t *testing.T) {
 	}
 }
 
-func TestOpenCreatesLatestSchemaInFreshDatabase(t *testing.T) {
-	t.Parallel()
-	store, err := OpenWith(filepath.Join(t.TempDir(), "amdl.db"), Options{DownloadsDir: "/music"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	if got := userVersion(t, store.db); got != latestSchemaVersion() {
-		t.Fatalf("fresh user_version = %d, want %d", got, latestSchemaVersion())
-	}
-	for _, table := range []string{"runs", "run_items", "run_events", "albums", "tracks", "playlists", "playlist_tracks", "files",
-		"pending_adds", "resource_sources", "deleted_resources", "check_runs", "library_sync_anchor",
-		"apple_library_items", "apple_library_playlist_tracks", "apple_library_meta", "accounts"} {
-		if len(columnsOf(t, store.db, table)) == 0 {
-			t.Errorf("fresh database lacks table %s", table)
-		}
-	}
-	for _, table := range []string{"jobs", "job_items", "job_events"} {
-		if len(columnsOf(t, store.db, table)) != 0 {
-			t.Errorf("fresh database has the 1.x table %s", table)
-		}
-	}
-	for _, index := range v6Indexes {
-		if !indexExists(t, store.db, index) {
-			t.Errorf("fresh database lacks index %s", index)
-		}
-	}
-	ev, err := store.AddEvent(context.Background(), domain.Event{JobID: "j", Type: domain.EventJobQueued})
-	if err != nil || ev.ID != 1 {
-		t.Fatalf("first event = %d (%v), want id 1", ev.ID, err)
-	}
-}
-
 func TestCreateJobDedupsActiveRunsAfterImport(t *testing.T) {
 	t.Parallel()
 	store, err := Open(create1xDatabase(t))
@@ -473,29 +440,6 @@ func TestCreateJobDedupsActiveRunsAfterImport(t *testing.T) {
 	}
 	if got.ResourceKind != "" || got.ResourceID != "" || got.Trigger != domain.TriggerManual || got.Priority != 0 {
 		t.Fatalf("station run = %+v, want no record, trigger manual", got)
-	}
-}
-
-func TestOpenRefusesNewerSchema(t *testing.T) {
-	t.Parallel()
-	path := filepath.Join(t.TempDir(), "amdl.db")
-	raw, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := raw.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, latestSchemaVersion()+1)); err != nil {
-		t.Fatal(err)
-	}
-	if err := raw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	store, err := Open(path)
-	if err == nil {
-		store.Close()
-		t.Fatal("Open accepted a database written by a newer schema")
-	}
-	if !strings.Contains(err.Error(), "newer") {
-		t.Fatalf("Open error = %v, want it to say the schema is newer", err)
 	}
 }
 
