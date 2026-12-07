@@ -16,6 +16,56 @@ export const AUTO_PR_BOT_LOGIN = 'lyjw131[bot]';
 const ALLOWED_MAINTAINER_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 const ALLOWED_WRITE_PERMISSIONS = new Set(['admin', 'maintain', 'write']);
 
+function isTrustedPostApprovalCommit(commit, approverPermissions = {}) {
+  if (!commit || typeof commit !== 'object') return false;
+  const authorLogin = String(commit?.author?.login || '');
+  const authorLoginLower = authorLogin.toLowerCase();
+  const authorType = String(commit?.author?.type || '');
+  const committerLoginLower = String(commit?.committer?.login || '').toLowerCase();
+  const verified = Boolean(commit?.commit?.verification?.verified);
+
+  // Verified bot commits minted by GitHub App API (`lyjw131[bot]` signed by GitHub web-flow)
+  if (
+    authorLoginLower === AUTO_PR_BOT_LOGIN.toLowerCase() &&
+    verified &&
+    (committerLoginLower === 'web-flow' || committerLoginLower === AUTO_PR_BOT_LOGIN.toLowerCase())
+  ) {
+    return true;
+  }
+
+  // Follow-up commits authored by a human maintainer with write/maintain/admin permission
+  if (
+    authorType === 'User' &&
+    authorLoginLower &&
+    (committerLoginLower === '' ||
+      committerLoginLower === authorLoginLower ||
+      committerLoginLower === 'web-flow')
+  ) {
+    const perm = approverPermissions[authorLogin] ?? approverPermissions[authorLoginLower];
+    if (perm !== undefined && ALLOWED_WRITE_PERMISSIONS.has(String(perm).toLowerCase())) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function canCarryOverApproval(approvedCommitId, headSha, commits, approverPermissions) {
+  if (!approvedCommitId || !headSha) return false;
+  if (approvedCommitId === headSha) return true;
+  if (!Array.isArray(commits) || commits.length === 0) return false;
+
+  const latestSha = String(commits[commits.length - 1]?.sha || '');
+  if (latestSha !== headSha) return false;
+
+  const approvedIdx = commits.findIndex((c) => String(c?.sha || '') === approvedCommitId);
+  if (approvedIdx < 0) return false;
+
+  const followUpCommits = commits.slice(approvedIdx + 1);
+  if (followUpCommits.length === 0) return true;
+  return followUpCommits.every((commit) => isTrustedPostApprovalCommit(commit, approverPermissions));
+}
+
 export function isAutoIntakePr(pr) {
   const headRef = String(pr?.head?.ref || '');
   const authorLogin = String(pr?.user?.login || '').toLowerCase();
@@ -29,7 +79,13 @@ export function isAutoIntakePr(pr) {
   );
 }
 
-export function evaluateReviewGate({ pr, reviews = [], expectedHeadSha = '', approverPermissions = {} }) {
+export function evaluateReviewGate({
+  pr,
+  reviews = [],
+  commits = [],
+  expectedHeadSha = '',
+  approverPermissions = {},
+}) {
   const labels = Array.isArray(pr?.labels)
     ? pr.labels.map((l) => String(typeof l === 'string' ? l : l?.name || '').toLowerCase())
     : [];
@@ -124,7 +180,7 @@ export function evaluateReviewGate({ pr, reviews = [], expectedHeadSha = '', app
     if (entry.state === 'CHANGES_REQUESTED') {
       changesRequested.push(entry.login);
     } else if (entry.state === 'APPROVED') {
-      if (entry.commitId === headSha) {
+      if (canCarryOverApproval(entry.commitId, headSha, commits, approverPermissions)) {
         currentApprovers.push(entry.login);
       } else {
         staleApprovers.push(entry.login);
@@ -146,14 +202,14 @@ export function evaluateReviewGate({ pr, reviews = [], expectedHeadSha = '', app
       return {
         ok: false,
         reasonCode: 'AUTO_PR_STALE_APPROVAL',
-        message: `Auto-opened intake/bot PR approval(s) from ${staleApprovers.join(', ')} are stale for head commit ${headSha.slice(0, 12)}. A human maintainer must re-approve the latest commit.`,
+        message: `Auto-opened intake/bot PR approval(s) from ${staleApprovers.join(', ')} could not carry over to head commit ${headSha.slice(0, 12)} (history rewritten or untrusted follow-up commit). A human maintainer must re-approve the latest commit.`,
         approvers: [],
       };
     }
     return {
       ok: false,
       reasonCode: 'AUTO_PR_REVIEW_REQUIRED',
-      message: `Auto-opened intake/bot PR requires at least 1 human maintainer APPROVED review on head commit ${headSha.slice(0, 12)} before merging.`,
+      message: `Auto-opened intake/bot PR requires at least 1 human maintainer APPROVED review before merging (head ${headSha.slice(0, 12)}).`,
       approvers: [],
     };
   }
@@ -161,7 +217,7 @@ export function evaluateReviewGate({ pr, reviews = [], expectedHeadSha = '', app
   return {
     ok: true,
     reasonCode: 'AUTO_PR_APPROVED',
-    message: `Auto-opened intake/bot PR approved on ${headSha.slice(0, 12)} by human maintainer(s): ${currentApprovers.join(', ')}.`,
+    message: `Auto-opened intake/bot PR approved for ${headSha.slice(0, 12)} by human maintainer(s): ${currentApprovers.join(', ')}.`,
     approvers: currentApprovers,
   };
 }
@@ -238,6 +294,23 @@ async function listAllReviews(repo, prNumber, token) {
   return all;
 }
 
+async function listAllCommits(repo, prNumber, token) {
+  const all = [];
+  for (let page = 1; page <= 10; page += 1) {
+    const res = await ghApi(
+      `https://api.github.com/repos/${repo}/pulls/${prNumber}/commits?per_page=100&page=${page}`,
+      { token },
+    );
+    if (!res.ok) {
+      throw new Error(`Failed to fetch PR #${prNumber} commits (HTTP ${res.status}).`);
+    }
+    const items = Array.isArray(res.data) ? res.data : [];
+    all.push(...items);
+    if (items.length < 100) break;
+  }
+  return all;
+}
+
 async function runCheckCli() {
   const repo = process.env.GITHUB_REPOSITORY || '';
   const token = process.env.GITHUB_TOKEN || '';
@@ -260,15 +333,22 @@ async function runCheckCli() {
   const pr = prRes.data;
 
   let reviews = [];
+  let commits = [];
   const approverPermissions = {};
   if (isAutoIntakePr(pr)) {
     reviews = await listAllReviews(repo, prNumber, token);
+    commits = await listAllCommits(repo, prNumber, token);
     const candidateLogins = new Set(
       reviews
         .filter((r) => r?.user?.type === 'User' && ALLOWED_MAINTAINER_ASSOCIATIONS.has(String(r?.author_association || '').toUpperCase()))
         .map((r) => String(r.user.login || ''))
         .filter(Boolean),
     );
+    for (const commit of commits) {
+      if (commit?.author?.type === 'User' && commit?.author?.login) {
+        candidateLogins.add(String(commit.author.login));
+      }
+    }
     for (const login of candidateLogins) {
       const permRes = await ghApi(
         `https://api.github.com/repos/${repo}/collaborators/${encodeURIComponent(login)}/permission`,
@@ -280,7 +360,7 @@ async function runCheckCli() {
     }
   }
 
-  const result = evaluateReviewGate({ pr, reviews, expectedHeadSha, approverPermissions });
+  const result = evaluateReviewGate({ pr, reviews, commits, expectedHeadSha, approverPermissions });
   console.log(`[review-gate] pr=#${prNumber} code=${result.reasonCode} ok=${result.ok} message=${result.message}`);
   if (!result.ok) {
     console.log(`::error::${result.message}`);
