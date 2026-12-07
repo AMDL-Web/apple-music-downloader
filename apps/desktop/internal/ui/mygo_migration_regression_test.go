@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"amdl/apps/desktop/internal/setup"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
+	"amdl/internal/client"
 	"amdl/internal/domain"
 )
 
@@ -768,5 +770,199 @@ func TestMyGoMigrationLiveLocaleSwitchUpdatesMountedViews(t *testing.T) {
 	tt.Frame()
 	if tt.HasText("Overview") || !strings.Contains(strings.Join(tt.Texts(), " "), "概览") {
 		t.Errorf("expected Chinese '概览' search tab after live locale switch; texts=%v", tt.Texts())
+	}
+}
+
+// TestMyGoMigrationSearchStorefrontSwitchReduceMotionUpdatesLinks verifies that
+// switching search storefronts with Reduce Motion enabled refreshes retained
+// tiles and song cards so shared catalog IDs use the new storefront's URL and
+// localized metadata instead of retaining the previous storefront's hit.
+func TestMyGoMigrationSearchStorefrontSwitchReduceMotionUpdatesLinks(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, run := demoApp(t)
+	run(func() bool { return a.Store.Loaded })
+	a.Go(ScreenHome)
+	a.Store.SetOmniText("shared")
+	a.Store.WantSearch("shared")
+	run(func() bool { return a.Store.Search.Status == store.SearchReady })
+
+	a.Store.Search.Region = "us"
+	a.Store.Search.Result = &client.SearchResult{
+		Songs: &client.HitGroup{Items: []client.SearchHit{{
+			Type:       "song",
+			ID:         "10001",
+			Name:       "Shared Song US",
+			ArtistName: "Artist",
+			URL:        "https://music.apple.com/us/song/shared/10001",
+		}}},
+		Albums: &client.HitGroup{Items: []client.SearchHit{{
+			Type:       "album",
+			ID:         "20001",
+			Name:       "Shared Album US",
+			ArtistName: "Artist",
+			URL:        "https://music.apple.com/us/album/shared/20001",
+		}}},
+	}
+	a.Sync()
+
+	tt := stillTester(a.View, 1280, 800)
+	tt.Frame()
+	if !tt.HasText("Shared Song US") || !tt.HasText("Shared Album US") {
+		t.Fatalf("initial US hits missing; texts=%v", tt.Texts())
+	}
+
+	// Switch storefront to jp with identical catalog IDs and new storefront URLs.
+	a.Store.Search.Region = "jp"
+	a.Store.Search.Result = &client.SearchResult{
+		Songs: &client.HitGroup{Items: []client.SearchHit{{
+			Type:       "song",
+			ID:         "10001",
+			Name:       "Shared Song JP",
+			ArtistName: "Artist",
+			URL:        "https://music.apple.com/jp/song/shared/10001",
+		}}},
+		Albums: &client.HitGroup{Items: []client.SearchHit{{
+			Type:       "album",
+			ID:         "20001",
+			Name:       "Shared Album JP",
+			ArtistName: "Artist",
+			URL:        "https://music.apple.com/jp/album/shared/20001",
+		}}},
+	}
+	a.Sync()
+	tt.Frame()
+
+	if tt.HasText("Shared Song US") || !tt.HasText("Shared Song JP") {
+		t.Errorf("song card retained stale US hit after JP storefront switch; texts=%v", tt.Texts())
+	}
+	if tt.HasText("Shared Album US") || !tt.HasText("Shared Album JP") {
+		t.Errorf("album tile retained stale US hit after JP storefront switch; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Shared Album JP"); err != nil {
+		t.Fatalf("click updated JP album tile: %v", err)
+	}
+	tt.Frame()
+	if got := a.Store.Search.Album.Hit.URL; got != "https://music.apple.com/jp/album/shared/20001" {
+		t.Errorf("clicked album opened URL %q, want JP URL", got)
+	}
+}
+
+// TestMyGoMigrationAppleLibraryRefreshUpdatesRetainedItems verifies that
+// refreshing Apple Library pages with unchanged IDs and positions updates
+// renamed playlist tiles and newly available song catalog links in place.
+func TestMyGoMigrationAppleLibraryRefreshUpdatesRetainedItems(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, _ := newTestApp(mode.Settings{Mode: mode.Remote, RemoteURL: "http://example"})
+	a.Screen = ScreenLibrary
+	a.Store.Library.AppleStatus = store.SearchReady
+	a.Store.Library.AppleKind = "playlists"
+	a.Store.Library.Apple = client.AppleLibraryPage{
+		Kind:  "playlists",
+		Total: 1,
+		Items: []domain.AppleLibraryItem{{
+			ID:         "p.1",
+			Name:       "Old Playlist Name",
+			ArtistName: "Curator",
+		}},
+	}
+
+	tt := stillTester(a.View, 1280, 800)
+	tt.Frame()
+	if !tt.HasText("Old Playlist Name") {
+		t.Fatalf("initial playlist missing; texts=%v", tt.Texts())
+	}
+
+	// Refresh same ID in same slot with renamed title.
+	a.Store.Library.Apple = client.AppleLibraryPage{
+		Kind:  "playlists",
+		Total: 1,
+		Items: []domain.AppleLibraryItem{{
+			ID:         "p.1",
+			Name:       "Renamed Playlist",
+			ArtistName: "Curator",
+		}},
+	}
+	a.Sync()
+	tt.Frame()
+	if tt.HasText("Old Playlist Name") || !tt.HasText("Renamed Playlist") {
+		t.Errorf("retained playlist tile kept stale title after refresh; texts=%v", tt.Texts())
+	}
+
+	// Switch to songs: start without catalog URL, then refresh with resolved URL.
+	a.Store.Library.AppleKind = "songs"
+	a.Store.Library.Apple = client.AppleLibraryPage{
+		Kind:  "songs",
+		Total: 1,
+		Items: []domain.AppleLibraryItem{{
+			ID:         "s.1",
+			Name:       "Song Before Link",
+			ArtistName: "Artist",
+		}},
+	}
+	a.Sync()
+	tt.Frame()
+	if !tt.HasText(locales.LibraryNoCatalogLink()) {
+		t.Fatalf("expected %q for song without URL; texts=%v", locales.LibraryNoCatalogLink(), tt.Texts())
+	}
+
+	a.Store.Library.Apple = client.AppleLibraryPage{
+		Kind:  "songs",
+		Total: 1,
+		Items: []domain.AppleLibraryItem{{
+			ID:         "s.1",
+			Name:       "Song With Link",
+			ArtistName: "Artist",
+			URL:        "https://music.apple.com/us/song/x/999",
+		}},
+	}
+	a.Sync()
+	tt.Frame()
+	if tt.HasText(locales.LibraryNoCatalogLink()) || !tt.HasText("Song With Link") || !tt.HasText(locales.ActionAdd()) {
+		t.Errorf("retained song row did not update title/Add action after URL resolved; texts=%v", tt.Texts())
+	}
+}
+
+// TestMyGoMigrationSetupInstallerTailUpdatesPast200Lines verifies that the
+// setup installer live output tail continues updating once setup.Run.Lines
+// reaches its 200-line ring buffer cap and replaces older lines without
+// changing slice length.
+func TestMyGoMigrationSetupInstallerTailUpdatesPast200Lines(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, _ := newTestApp(mode.Settings{})
+	a.OpenSetup(mode.Standalone)
+	lines := make([]string, 200)
+	for i := range lines {
+		lines[i] = fmt.Sprintf("install line %d", i+1)
+	}
+	a.Setup.QEMU = setup.Tool{State: setup.Working}
+	a.Setup.Run = &setup.Run{
+		Tool:    "QEMU",
+		Command: "brew install qemu",
+		State:   setup.Working,
+		Started: time.Unix(1_000_000, 0),
+		Lines:   lines,
+	}
+
+	tt := stillTester(a.View, 1280, 800)
+	tt.Frame()
+	if !tt.HasText("install line 200") {
+		t.Fatalf("expected line 200 in initial output tail; texts=%v", tt.Texts())
+	}
+
+	// Shift the 200-line buffer forward by one (length stays 200).
+	next := make([]string, 200)
+	copy(next, lines[1:])
+	next[199] = "install line 201"
+	a.Setup.Run.Lines = next
+	a.Sync()
+	tt.Frame()
+	if !tt.HasText("install line 201") {
+		t.Errorf("installer output tail froze at 200 lines; texts=%v", tt.Texts())
 	}
 }

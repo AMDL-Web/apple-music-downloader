@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -399,10 +400,18 @@ func (a *App) commandBox(k *Tokens, cmd string, run func()) {
 	})
 }
 
+const outputTailShown = 6
+
+// outputTailKey returns a comparable key covering the visible tail lines so
+// updates past the 200-line ring cap in setup.Run still re-render outputTail.
+func outputTailKey(lines []string) string {
+	from := max(0, len(lines)-outputTailShown)
+	return strings.Join(lines[from:], "\n")
+}
+
 // outputTail is the last lines a command printed, the oldest fading out.
 func outputTail(k *Tokens, lines []string) {
-	const shown = 6
-	from := max(0, len(lines)-shown)
+	from := max(0, len(lines)-outputTailShown)
 	box := ui.Box().Style(style.Height(112), style.Radius(radiusControl), style.Background(k.Ink), style.BorderWidth(1), style.BorderColor(k.Line), style.Overflow(style.Clip))
 	box.Children(func() {
 		ui.Column().Style(style.Position(style.Absolute), style.Left(12), style.Right(12), style.Bottom(8)).Children(func() {

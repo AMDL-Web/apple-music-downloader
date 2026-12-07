@@ -83,15 +83,20 @@ const songGap = 12
 // songColumns is how many song cards a row width wide holds.
 func songColumns(width float32) int { return max(1, int((width+songGap)/(songMin+songGap))) }
 
-func (a *App) keyedHitKeys(hits []client.SearchHit) []string {
-	out := make([]string, len(hits))
+type keyedHitKey struct {
+	key string
+	url string
+}
+
+func (a *App) keyedHitKeys(hits []client.SearchHit) []keyedHitKey {
+	out := make([]keyedHitKey, len(hits))
 	seen := make(map[string]int, len(hits))
 	for i, h := range hits {
 		hk := a.hitKey(h)
 		if n := seen[hk]; n > 0 {
-			out[i] = fmt.Sprintf("%s#%d", hk, n)
+			out[i] = keyedHitKey{key: fmt.Sprintf("%s#%d", hk, n), url: h.URL}
 		} else {
-			out[i] = hk
+			out[i] = keyedHitKey{key: hk, url: h.URL}
 		}
 		seen[hk]++
 	}
@@ -131,13 +136,13 @@ func (a *App) tileGrid(k *Tokens, key string, hits func() []client.SearchHit, wh
 		mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(width()) }),
 		mygostyle.Wrap(true), mygostyle.GapX(tileGap), mygostyle.GapY(24),
 	).Children(func() {
-		ui.For(func() []string {
+		ui.For(func() []keyedHitKey {
 			return a.keyedHitKeys(hits())
-		}, func(itKey string) string {
-			return key + ":" + itKey
-		}, func(itKey string) {
-			if h, ok := a.hitByKey(ui.Untrack(hits), itKey); ok {
-				a.hitTile(k, h, key+":"+itKey, sizeFn, inArtistLayer)
+		}, func(it keyedHitKey) string {
+			return key + ":" + it.key + "\x00" + it.url
+		}, func(it keyedHitKey) {
+			if h, ok := a.hitByKey(ui.Untrack(hits), it.key); ok {
+				a.hitTile(k, h, key+":"+it.key, sizeFn, inArtistLayer)
 			}
 		})
 	})
@@ -282,29 +287,12 @@ func (a *App) hitTile(k *Tokens, h client.SearchHit, key string, size func() flo
 	})
 }
 
-// tileOpen is a tile's cover, a button size square rounded at radius,
-// labeled label, which drops the tile's shadow; its children are the cover.
-func tileOpen(size, radius float32, label string) ui.Element {
-	return ui.ButtonBase().Key("open").Style(
-		mygostyle.Width(size), mygostyle.Height(size),
-		mygostyle.Radius(radius),
-		mygostyle.Shadow(mygostyle.BoxShadow{X: 0, Y: 12, Blur: 28, Spread: -14, Color: mygostyle.RGBA(0, 0, 0, 0.5)}),
-	).Label(label)
-}
-
 // tileTitle is a tile's title under its cover, on up to lines lines.
 func tileTitle(name string, lines int) ui.Element {
 	if lines <= 1 {
 		return ui.Text(name).Style(mygostyle.FontSize(13), mygostyle.FontWeight(600), mygostyle.Ellipsis("…"), mygostyle.SingleLine(true))
 	}
 	return ui.Text(name).Style(mygostyle.FontSize(13), mygostyle.FontWeight(600), mygostyle.Ellipsis("…"), mygostyle.MaxLines(lines))
-}
-
-// tileSub is a tile's line of facts under its title, when it has one.
-func tileSub(k *Tokens, sub string, size float32) {
-	if sub != "" {
-		ui.Text(sub).Style(mygostyle.FontSize(12), mygostyle.TextColor(k.Muted), mygostyle.SingleLine(true), mygostyle.Ellipsis("…"), mygostyle.MaxWidth(size))
-	}
 }
 
 // qualityHint is a tile's glass pill of its best quality.
@@ -650,13 +638,13 @@ func (a *App) songGrid(k *Tokens, hits func() []client.SearchHit, width func() f
 		mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(width()) }),
 		mygostyle.Wrap(true), mygostyle.Gap(songGap),
 	).Children(func() {
-		ui.For(func() []string {
+		ui.For(func() []keyedHitKey {
 			return a.keyedHitKeys(hits())
-		}, func(itKey string) string {
-			return "songs:" + itKey
-		}, func(itKey string) {
-			if h, ok := a.hitByKey(ui.Untrack(hits), itKey); ok {
-				a.songCard(k, h, "songs:"+itKey, cw, inArtistLayer)
+		}, func(it keyedHitKey) string {
+			return "songs:" + it.key + "\x00" + it.url
+		}, func(it keyedHitKey) {
+			if h, ok := a.hitByKey(ui.Untrack(hits), it.key); ok {
+				a.songCard(k, h, "songs:"+it.key, cw, inArtistLayer)
 			}
 		})
 	})

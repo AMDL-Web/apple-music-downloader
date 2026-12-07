@@ -99,13 +99,13 @@ func (a *App) toolRow(k *Tokens, name string, getTool func() setup.Tool, choose 
 				})
 			}, func() {
 				a.commandBox(k, tk.cmd, nil)
-				ui.DynamicOn(func() int {
+				ui.DynamicOn(func() string {
 					_ = a.sig.rev.Get()
 					if s.Run == nil {
-						return 0
+						return ""
 					}
-					return len(s.Run.Lines)
-				}, func(_ int) {
+					return outputTailKey(s.Run.Lines)
+				}, func(_ string) {
 					if s.Run != nil {
 						outputTail(k, s.Run.Lines)
 					}

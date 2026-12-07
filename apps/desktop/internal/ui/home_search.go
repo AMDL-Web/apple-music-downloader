@@ -212,6 +212,7 @@ func (a *App) resultsBody(k *Tokens, width func() float32) {
 			}
 			a.searchSlide.pendingGroupDir = 0
 		}
+		regionBumped := false
 		if dir := a.searchSlide.pendingRegionDir; dir != 0 {
 			switch {
 			case a.searchSlide.pendingRegionTrm != q.Term:
@@ -222,6 +223,7 @@ func (a *App) resultsBody(k *Tokens, width func() float32) {
 				a.groupsLast, a.groupsShown = q.Focus, q.Focus
 				searchGen.Set(a.searchSlide.gen)
 				a.searchSlide.pendingRegionDir = 0
+				regionBumped = true
 			}
 		}
 		if a.searchSlide.shownTerm != "" && a.searchSlide.shownTerm != q.Term {
@@ -231,6 +233,13 @@ func (a *App) resultsBody(k *Tokens, width func() float32) {
 			}
 		}
 		if !q.Stale {
+			// When Reduce Motion or PageMotion=false skips pendingRegionDir,
+			// a committed storefront switch still needs to remount retained
+			// tiles/song cards so localized titles and storefront URLs update.
+			if !regionBumped && a.searchSlide.shownRegion != "" && a.searchSlide.shownRegion != curRegion {
+				a.searchSlide.gen++
+				searchGen.Set(a.searchSlide.gen)
+			}
 			a.searchSlide.shownTerm = q.Term
 			a.searchSlide.shownRegion = curRegion
 			a.searchSlide.shownResult = q.Result

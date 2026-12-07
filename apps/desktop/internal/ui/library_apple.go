@@ -434,6 +434,8 @@ func (a *App) appleGridFor(k *Tokens, acct, kind string, curFilter func() string
 			for i, it := range slice {
 				row.ids[i] = it.ID
 				sb.WriteString(it.ID)
+				sb.WriteByte('|')
+				sb.WriteString(it.CatalogID)
 				sb.WriteByte(',')
 			}
 			row.key = sb.String()
@@ -465,12 +467,20 @@ func appleLibraryOnly(kind string, it domain.AppleLibraryItem) bool {
 	return kind == "playlists" && it.CatalogID == ""
 }
 
-// appleTile is an Apple album or playlist as home's tiles show one: its
-// cover large, which opens an album's page or a library-only playlist's
-// tracks, its title on up to two lines, its artist or curator, and its one
-// control in the cover's corner (appleControl).
-func (a *App) appleTile(k *Tokens, kind string, it domain.AppleLibraryItem, size float32) {
-	name, sub := it.Name, it.ArtistName
+func (a *App) appleItemReader(id string, initItem domain.AppleLibraryItem) func() domain.AppleLibraryItem {
+	last := initItem
+	return func() domain.AppleLibraryItem {
+		_ = a.sig.rev.Get()
+		if cur, ok := a.appleItemByID(id); ok {
+			last = cur
+			return cur
+		}
+		return last
+	}
+}
+
+func appleTileMeta(kind string, it domain.AppleLibraryItem) (name, sub string) {
+	name, sub = it.Name, it.ArtistName
 	if kind == "albums" {
 		var ak string
 		ak, name = store.AlbumKind(it.Name)
@@ -483,26 +493,48 @@ func (a *App) appleTile(k *Tokens, kind string, it domain.AppleLibraryItem, size
 			}
 		}
 	}
+	return name, sub
+}
+
+// appleTile is an Apple album or playlist as home's tiles show one: its
+// cover large, which opens an album's page or a library-only playlist's
+// tracks, its title on up to two lines, its artist or curator, and its one
+// control in the cover's corner (appleControl).
+func (a *App) appleTile(k *Tokens, kind string, it domain.AppleLibraryItem, size float32) {
+	curItem := a.appleItemReader(it.ID, it)
 	hover := ui.NewSignal(false)
 	ui.Column().Key(it.ID).Style(style.Width(size), style.Gap(10)).Children(func() {
 		art := ui.Box().Key("art").Style(style.Width(size), style.Height(size))
 		art.OnHover(func(in bool) { hover.Set(in) })
 		art.Children(func() {
-			open := tileOpen(size, radiusCover, name)
-			from := a.appleFrom(kind, it)
-			if act := a.appleOpen(kind, it); act != nil {
-				open.Style(style.Cursor(style.CursorPointer)).OnClick(func() {
+			open := ui.ButtonBase().Key("open").Style(
+				style.Width(size), style.Height(size),
+				style.Radius(radiusCover),
+				style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 28, Spread: -14, Color: style.RGBA(0, 0, 0, 0.5)}),
+				style.Cursor(func() style.CursorShape {
+					if a.appleOpen(kind, curItem()) != nil {
+						return style.CursorPointer
+					}
+					return style.CursorDefault
+				}),
+			).Label(func() string {
+				name, _ := appleTileMeta(kind, curItem())
+				return name
+			})
+			open.OnClick(func() {
+				cur := ui.Untrack(curItem)
+				if act := a.appleOpen(kind, cur); act != nil {
 					// The page grows out of this cover (flight_grow.go); a
 					// playlist's tracks open in place and fly nothing.
-					a.openingFrom(from)
+					a.openingFrom(a.appleFrom(kind, cur))
 					act()
-				})
-			}
+				}
+			})
 			open.Children(func() {
 				cover := widgets.ShowCover(func() widgets.Cover {
-					_ = a.sig.rev.Get()
+					cur := curItem()
 					return widgets.Cover{
-						Image:       a.Art.Get(it.ArtworkURL, int(2*size)),
+						Image:       a.Art.Get(cur.ArtworkURL, int(2*size)),
 						Placeholder: k.Track,
 						Size:        size,
 						Radius:      radiusCover,
@@ -512,21 +544,32 @@ func (a *App) appleTile(k *Tokens, kind string, it domain.AppleLibraryItem, size
 				if !k.Dark {
 					cover.Style(style.BorderWidth(1), style.BorderColor(k.Line))
 				}
-				a.flySource(cover, from, partCover, "", radiusCover)
-				if it.ArtworkURL == "" {
+				a.flySource(cover, a.appleFrom(kind, it), partCover, "", radiusCover)
+				ui.Show(func() bool { return curItem().ArtworkURL == "" }, func() {
 					ui.Box().Style(
 						style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
 						style.Align(style.Center), style.Justify(style.Center),
 					).PassThrough(true).Children(func() {
 						ui.Icon(icNote).Style(style.FontSize(size/4), style.TextColor(k.Faint))
 					})
-				}
+				})
 			})
-			a.appleControl(k, kind, it, hover.Get)
+			a.appleControl(k, kind, curItem, hover.Get)
 		})
 		ui.Column().Style(style.Gap(3)).Children(func() {
-			tileTitle(name, 2).Style(style.MaxWidth(size))
-			tileSub(k, sub, size)
+			ui.Text(func() string {
+				name, _ := appleTileMeta(kind, curItem())
+				return name
+			}).Style(style.FontSize(13), style.FontWeight(600), style.Ellipsis("…"), style.MaxLines(2), style.MaxWidth(size))
+			ui.Show(func() bool {
+				_, sub := appleTileMeta(kind, curItem())
+				return sub != ""
+			}, func() {
+				ui.Text(func() string {
+					_, sub := appleTileMeta(kind, curItem())
+					return sub
+				}).Style(style.FontSize(12), style.TextColor(k.Muted), style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(size))
+			})
 		})
 	})
 }
@@ -600,40 +643,44 @@ func (a *App) openAppleAlbum(it domain.AppleLibraryItem) {
 }
 
 type appleControlKey struct {
-	mode    string
-	mark    store.MarkState
-	hasMark bool
-	sent    bool
-	status  domain.SubmitStatus
-	slow    bool
+	mode      string
+	name      string
+	url       string
+	catalogID string
+	mark      store.MarkState
+	hasMark   bool
+	sent      bool
+	status    domain.SubmitStatus
+	slow      bool
 }
 
 // appleControl is an Apple tile's control, as a search tile's: the check
 // of an item amdl keeps, which opens an album; a library-only playlist's
 // button that shows its tracks; else Add, shown while the tile is pointed
 // at, and what the add became.
-func (a *App) appleControl(k *Tokens, kind string, it domain.AppleLibraryItem, hover func() bool) {
+func (a *App) appleControl(k *Tokens, kind string, curItem func() domain.AppleLibraryItem, hover func() bool) {
 	s := a.Store
 	l := &s.Library
 	ui.DynamicOn(func() appleControlKey {
-		_ = a.sig.rev.Get()
+		it := curItem()
 		if h, ok := a.appleHit(kind, it); ok {
 			// The record's own mark, as a search tile's: queued, paused, partly
 			// downloaded (its click adds the rest) or downloaded.
 			if mark, _ := s.HitMark(h); mark != store.MarkNone {
-				return appleControlKey{mode: "hit", mark: mark, hasMark: h.Resource != nil}
+				return appleControlKey{mode: "hit", name: it.Name, url: it.URL, catalogID: it.CatalogID, mark: mark, hasMark: h.Resource != nil}
 			}
 		}
 		switch {
 		case it.CatalogID != "" && l.Kept[it.CatalogID]:
-			return appleControlKey{mode: "kept"}
+			return appleControlKey{mode: "kept", name: it.Name, catalogID: it.CatalogID}
 		case appleLibraryOnly(kind, it), it.URL == "":
 			return appleControlKey{mode: "none"}
 		}
 		st, sent := l.Added[it.URL]
 		slow := sent && st == "" && a.waited(true, a.lib.addedAt[it.URL])
-		return appleControlKey{mode: "add", sent: sent, status: st, slow: slow}
+		return appleControlKey{mode: "add", name: it.Name, url: it.URL, catalogID: it.CatalogID, sent: sent, status: st, slow: slow}
 	}, func(ck appleControlKey) {
+		it := ui.Untrack(curItem)
 		c := ui.Current()
 		done := markLook{bg: k.OK, fg: style.RGB(255, 255, 255), ic: icCheck}
 		switch ck.mode {
@@ -646,8 +693,9 @@ func (a *App) appleControl(k *Tokens, kind string, it domain.AppleLibraryItem, h
 			b := tileCorner().Tooltip(locales.LibraryInLibraryBadge())
 			if kind == "albums" {
 				b.Label(locales.LibraryInLibraryOpenLabel()).Style(style.Cursor(style.CursorPointer)).OnClick(func() {
-					a.openingFrom(a.appleFrom(kind, it))
-					a.openAppleAlbum(it)
+					cur := ui.Untrack(curItem)
+					a.openingFrom(a.appleFrom(kind, cur))
+					a.openAppleAlbum(cur)
 				})
 			} else {
 				b.Label(locales.LibraryInLibraryBadge())
@@ -675,8 +723,9 @@ func (a *App) appleControl(k *Tokens, kind string, it domain.AppleLibraryItem, h
 			// As a search tile's mark of a download under way, it opens the page.
 			if kind == "albums" && it.CatalogID != "" {
 				b.Style(style.Cursor(style.CursorPointer)).OnClick(func() {
-					a.openingFrom(a.appleFrom(kind, it))
-					a.openAppleAlbum(it)
+					cur := ui.Untrack(curItem)
+					a.openingFrom(a.appleFrom(kind, cur))
+					a.openAppleAlbum(cur)
 				})
 			}
 		case ck.status == domain.SubmitPending:
@@ -689,11 +738,12 @@ func (a *App) appleControl(k *Tokens, kind string, it domain.AppleLibraryItem, h
 			b.Label(locales.TileAddItem(it.Name)).Style(style.Cursor(style.CursorPointer))
 			look.interactive, wait = true, true
 			b.OnClick(func() {
+				cur := ui.Untrack(curItem)
 				if a.lib.addedAt == nil {
 					a.lib.addedAt = map[string]time.Time{}
 				}
-				a.lib.addedAt[it.URL] = c.Now()
-				s.AddApple(it.URL, it.Name)
+				a.lib.addedAt[cur.URL] = c.Now()
+				s.AddApple(cur.URL, cur.Name)
 				a.Sync()
 			})
 		}
@@ -790,61 +840,68 @@ func appleAccountLabels(on []client.AppleLibraryAccountStatus) (labels, names []
 // appleRow is an Apple library song: its cover, title, artist and album,
 // and its Add or downloaded state.
 func (a *App) appleRow(k *Tokens, it domain.AppleLibraryItem) {
+	curItem := a.appleItemReader(it.ID, it)
+	subFn := func() string {
+		cur := curItem()
+		var parts []string
+		for _, p := range []string{cur.ArtistName, cur.AlbumName} {
+			if p != "" {
+				parts = append(parts, p)
+			}
+		}
+		return joinParts(parts)
+	}
 	ui.Row().Key(it.ID).Style(
 		style.Padding(8, libraryPadX), style.Gap(12), style.Align(style.Center),
 		style.BorderColor(k.Line), style.BorderWidth(0, 0, 1, 0),
 	).Children(func() {
 		ui.Box().Style(style.Width(40), style.Height(40), style.NoShrink(true)).Children(func() {
 			widgets.ShowCover(func() widgets.Cover {
-				_ = a.sig.rev.Get()
+				cur := curItem()
 				return widgets.Cover{
-					Image:       a.Art.Get(it.ArtworkURL, 80),
+					Image:       a.Art.Get(cur.ArtworkURL, 80),
 					Placeholder: k.Track,
 					Size:        40,
 					Radius:      radiusInner,
 					Color:       1,
 				}
 			})
-			if it.ArtworkURL == "" {
+			ui.Show(func() bool { return curItem().ArtworkURL == "" }, func() {
 				ui.Box().Style(
 					style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
 					style.Align(style.Center), style.Justify(style.Center),
 				).PassThrough(true).Children(func() {
 					ui.Icon(icNote).Style(style.FontSize(14), style.TextColor(k.Faint))
 				})
-			}
+			})
 		})
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-			ui.Text(it.Name).Style(style.FontSize(13), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
-			var parts []string
-			for _, p := range []string{it.ArtistName, it.AlbumName} {
-				if p != "" {
-					parts = append(parts, p)
-				}
-			}
-			if sub := joinParts(parts); sub != "" {
-				ui.Text(sub).Style(style.FontSize(12), style.TextColor(k.Muted), style.SingleLine(true), style.Ellipsis("…"))
-			}
+			ui.Text(func() string { return curItem().Name }).Style(style.FontSize(13), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
+			ui.Show(func() bool { return subFn() != "" }, func() {
+				ui.Text(subFn).Style(style.FontSize(12), style.TextColor(k.Muted), style.SingleLine(true), style.Ellipsis("…"))
+			})
 		})
 		type appleAddKey struct {
+			name   string
+			url    string
 			noURL  bool
 			mark   store.MarkState
 			sent   bool
 			status domain.SubmitStatus
 		}
 		ui.DynamicOn(func() appleAddKey {
-			_ = a.sig.rev.Get()
-			if it.URL == "" {
-				return appleAddKey{noURL: true}
+			cur := curItem()
+			if cur.URL == "" {
+				return appleAddKey{name: cur.Name, noURL: true}
 			}
-			mark, _ := store.MarkOf(a.Store.Latest(it.Resource), true, 0)
+			mark, _ := store.MarkOf(a.Store.Latest(cur.Resource), true, 0)
 			if mark != store.MarkNone {
-				return appleAddKey{mark: mark}
+				return appleAddKey{name: cur.Name, url: cur.URL, mark: mark}
 			}
-			st, sent := a.Store.Library.Added[it.URL]
-			return appleAddKey{sent: sent, status: st}
+			st, sent := a.Store.Library.Added[cur.URL]
+			return appleAddKey{name: cur.Name, url: cur.URL, sent: sent, status: st}
 		}, func(_ appleAddKey) {
-			a.appleAdd(k, it)
+			a.appleAdd(k, ui.Untrack(curItem))
 		})
 	})
 }
