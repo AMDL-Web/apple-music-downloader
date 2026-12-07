@@ -250,14 +250,15 @@ type File struct {
 	LyricsState LyricsStatus `json:"lyrics_state"`
 	// QualityPriority is the codec order chosen at add or reset for the main
 	// slot; nil means the config's.
-	QualityPriority []string    `json:"quality_priority,omitempty"`
-	Codec           string      `json:"codec,omitempty"`
-	QualityLabel    string      `json:"quality_label,omitempty"`
-	BitDepth        int         `json:"bit_depth,omitempty"`
-	SampleRate      int         `json:"sample_rate,omitempty"`
-	Bitrate         int         `json:"bitrate,omitempty"`
-	FileSize        int64       `json:"file_size,omitempty"`
-	ALACDamage      *ALACDamage `json:"alac_damage,omitempty"`
+	QualityPriority []string       `json:"quality_priority,omitempty"`
+	Codec           string         `json:"codec,omitempty"`
+	QualityLabel    string         `json:"quality_label,omitempty"`
+	BitDepth        int            `json:"bit_depth,omitempty"`
+	SampleRate      int            `json:"sample_rate,omitempty"`
+	Bitrate         int            `json:"bitrate,omitempty"`
+	FileSize        int64          `json:"file_size,omitempty"`
+	ALACDamage      *ALACDamage    `json:"alac_damage,omitempty"`
+	CodecFallback   *CodecFallback `json:"codec_fallback,omitempty"`
 	// Path is stored relative to download.downloads_dir when the file is under
 	// it, else absolute; resolve it with ResolveStoredPath.
 	Path          string     `json:"path,omitempty"`

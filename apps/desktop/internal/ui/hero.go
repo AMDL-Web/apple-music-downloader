@@ -81,6 +81,8 @@ type heroSpec struct {
 	hi            bool
 	hints         []string
 	alacBadge     string
+	fallbackBadge string
+	fallbackWarn  bool
 	explicit      bool
 	colors        heroColors
 	live          *heroColorsLive
@@ -221,6 +223,26 @@ func (a *App) collectionHero(k *Tokens, l heroLayout, hcLive *heroColorsLive, sp
 									return
 								}
 								el := warnTag(k, badge).Key("alac-damage")
+								a.restFadeTransition(el)
+							})
+							type fallbackKey struct {
+								badge string
+								warn  bool
+							}
+							ui.DynamicOn(func() fallbackKey {
+								h := spec()
+								return fallbackKey{badge: h.fallbackBadge, warn: h.fallbackWarn}
+							}, func(fb fallbackKey) {
+								if fb.badge == "" {
+									return
+								}
+								var el ui.Element
+								if fb.warn {
+									el = warnTag(k, fb.badge).Key("codec-fallback")
+								} else {
+									hc := ui.Untrack(spec).colors
+									el = tag(k, fb.badge, false, hc.meta).Key("codec-fallback")
+								}
 								a.restFadeTransition(el)
 							})
 							ui.Show(func() bool {

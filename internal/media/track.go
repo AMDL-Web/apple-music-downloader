@@ -206,6 +206,7 @@ func (r *trackRun) finish(ctx context.Context, err error) error {
 		return err
 	}
 	r.item.Status = domain.ItemFailed
+	r.item.CodecFallback = nil
 	r.item.Error = err.Error()
 	if r.item.StatusMessage == "" || r.item.Attempt == 0 {
 		r.item.StatusMessage = "Download failed: " + err.Error()
@@ -488,6 +489,7 @@ func (r *trackRun) runCodecs(ctx context.Context, codecs []string, set publishSt
 // unavailable, not a failure.
 func (r *trackRun) finishUnavailable(ctx context.Context, err error) {
 	r.item.Status = domain.ItemUnavailable
+	r.item.CodecFallback = nil
 	r.item.OutputPath = ""
 	r.item.Error = ""
 	r.item.StatusMessage = "Not offered for this track: " + err.Error()

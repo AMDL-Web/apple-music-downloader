@@ -152,6 +152,8 @@ func (m *model) finishedLine(j domain.Job, d *client.DownloadDetail, n int) stri
 		quality := ""
 		damagedFrames := 0
 		patchedOnlyPackets := 0
+		var downgradedCodecs []string
+		var lateralCodecs []string
 		for _, it := range d.Items {
 			size += it.FileSize
 			if quality == "" && it.Finished() {
@@ -161,6 +163,13 @@ func (m *model) finishedLine(j domain.Job, d *client.DownloadDetail, n int) stri
 				damagedFrames += it.ALACDamage.DamagedEscapeFrames
 			} else if it.ALACDamage.HasDamage() {
 				patchedOnlyPackets += it.ALACDamage.PatchedPackets
+			}
+			if it.Status == domain.ItemCompleted && it.CodecFallback.HasFallback() {
+				if it.CodecFallback.IsLossyDowngrade() {
+					downgradedCodecs = append(downgradedCodecs, it.CodecFallback.ActualCodec)
+				} else {
+					lateralCodecs = append(lateralCodecs, it.CodecFallback.ActualCodec)
+				}
 			}
 		}
 		if quality != "" {
@@ -181,6 +190,41 @@ func (m *model) finishedLine(j domain.Job, d *client.DownloadDetail, n int) stri
 				noun = "packet"
 			}
 			parts = append(parts, t.style(t.warn).Render(fmt.Sprintf("⚠ %d ALAC %s patched (END tags)", patchedOnlyPackets, noun)))
+		}
+		if n := len(downgradedCodecs); n > 0 {
+			noun := "tracks"
+			if n == 1 {
+				noun = "track"
+			}
+			uniform := downgradedCodecs[0]
+			for _, c := range downgradedCodecs[1:] {
+				if c != uniform {
+					uniform = ""
+					break
+				}
+			}
+			if uniform != "" {
+				parts = append(parts, t.style(t.warn).Render(fmt.Sprintf("⚠ %d %s downgraded to %s", n, noun, domain.CodecDisplayName(uniform))))
+			} else {
+				parts = append(parts, t.style(t.warn).Render(fmt.Sprintf("⚠ %d %s downgraded", n, noun)))
+			}
+		} else if n := len(lateralCodecs); n > 0 {
+			noun := "tracks"
+			if n == 1 {
+				noun = "track"
+			}
+			uniform := lateralCodecs[0]
+			for _, c := range lateralCodecs[1:] {
+				if c != uniform {
+					uniform = ""
+					break
+				}
+			}
+			if uniform != "" {
+				parts = append(parts, dim.Render(fmt.Sprintf("%d %s fell back to %s", n, noun, domain.CodecDisplayName(uniform))))
+			} else {
+				parts = append(parts, dim.Render(fmt.Sprintf("%d %s fell back", n, noun)))
+			}
 		}
 	}
 	if j.StartedAt != nil && j.FinishedAt != nil && j.FinishedAt.Sub(*j.StartedAt) >= time.Second {

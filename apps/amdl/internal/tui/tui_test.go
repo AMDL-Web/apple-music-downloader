@@ -325,3 +325,33 @@ func TestPrintedTextFollowsTheColorProfile(t *testing.T) {
 		t.Errorf("a 256-color terminal gets 24-bit colors in scrollback: %q", out)
 	}
 }
+
+func TestFinishedLineShowsCodecFallbackAndDowngrade(t *testing.T) {
+	t.Parallel()
+	m := sample(t)
+	j := domain.Job{ID: "job_1", Status: domain.JobCompleted, Title: "Album", TotalItems: 2, CompletedItems: 2}
+
+	down := &client.DownloadDetail{
+		Job: j,
+		Items: []domain.JobItem{
+			{Index: 1, Status: domain.ItemCompleted, Codec: "aac-lc", CodecFallback: domain.NewCodecFallback("alac", "aac-lc", "no manifest")},
+			{Index: 2, Status: domain.ItemCompleted, Codec: "alac", BitDepth: 24, SampleRate: 48000},
+		},
+	}
+	line := stripANSI(m.finishedLine(j, down, 1))
+	if !strings.Contains(line, "⚠ 1 track downgraded to AAC-LC") {
+		t.Errorf("downgrade finishedLine = %q, want ⚠ 1 track downgraded to AAC-LC", line)
+	}
+
+	lat := &client.DownloadDetail{
+		Job: j,
+		Items: []domain.JobItem{
+			{Index: 1, Status: domain.ItemCompleted, Codec: "alac", BitDepth: 24, SampleRate: 48000, CodecFallback: domain.NewCodecFallback("ec3", "alac", "no ec3")},
+			{Index: 2, Status: domain.ItemCompleted, Codec: "alac", BitDepth: 24, SampleRate: 48000},
+		},
+	}
+	latLine := stripANSI(m.finishedLine(j, lat, 2))
+	if !strings.Contains(latLine, "1 track fell back to ALAC") || strings.Contains(latLine, "⚠") {
+		t.Errorf("lateral finishedLine = %q, want calm fallback without warning glyph", latLine)
+	}
+}

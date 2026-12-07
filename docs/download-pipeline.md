@@ -75,29 +75,37 @@ handled in-process in pure Go.
 
 ## Retries and codec fallback
 
-- `download.quality_priority` — the ordered Enhanced HLS fallback chain. Supported:
-  `alac`, `aac`, `aac-binaural`, `aac-downmix`, `ec3`, `ac3`.
-- `aac-lc` never needs listing. With codec fallback enabled it is appended automatically
-  as the final WebPlayback floor. Its playlist and Widevine license come from the web
-  player's `play.music.apple.com` (`webPlayback`) and `play.itunes.apple.com`
+- `download.quality_priority` — the ordered codec fallback chain. Supported:
+  `alac`, `aac`, `aac-binaural`, `aac-downmix`, `ec3`, `ac3`, `aac-lc`. Default:
+  `["alac", "aac-lc"]`.
+- `aac-lc` is an explicit, selectable/orderable codec in `quality_priority` rather than a
+  hidden implicit fallback. Existing `config.yaml` files are honored literally on upgrade
+  (never rewritten); list `"aac-lc"` in `quality_priority` if you want lossy 256 kbps
+  WebPlayback fallback. Its playlist and Widevine license come from the web player's
+  `play.music.apple.com` (`webPlayback`) and `play.itunes.apple.com`
   (`acquireWebPlaybackLicense`), asked by the backend with the media-user-token, or from
   the wrapper's `/webplayback` and `/license` when it has none or Apple refuses it
   (`failureType`, `401`, `403`). Other failures follow the attempt budget below.
-- `download.codec_alternative` — whether to continue down the chain after a codec's
-  retries are exhausted. Off means only the first codec is tried.
+- `download.codec_alternative` — whether to walk the remaining codecs in
+  `download.quality_priority` in order after a codec is unavailable or exhausts retries
+  (never appending unlisted codecs). Off means only the first codec is tried.
 - `download.max_attempts` — maximum total attempts (including the first) for metadata,
   cover, lyrics, and each codec's download and decrypt phase. Positive values allow
-  `1-10`; `<= 0` behaves as 1 (one try, no retry). Every codec in the chain, including the
-  implicit AAC-LC floor, gets its own budget, and its download and decrypt phases count
-  separately.
+  `1-10`; `<= 0` behaves as 1 (one try, no retry). Every codec in the chain gets its own
+  budget, and its download and decrypt phases count separately.
 - Retryable errors use exponential backoff with jitter. When Apple's Catalog API returns
   `Retry-After`, the wait is never shorter than that hint, so a batch of requests cannot
   synchronously replay.
 - Errors that cannot change on retry stop a codec at once. A song without an Enhanced
-  HLS manifest, or whose manifest lacks the codec, falls back to the next codec after
-  one attempt.
-- Retries, exhaustion, recovery and codec fallback all surface as job SSE events. Each
-  item in the job detail also carries `retry_kind`, `attempt`, `max_attempts` and
+  HLS manifest, or whose manifest lacks the codec, falls back to the next configured codec
+  after one attempt.
+- Retries, exhaustion, recovery and codec fallback all surface as job SSE events. When a
+  track completes on a fallback codec, the fallback metadata (`codec_fallback`:
+  `requested_codec`, `actual_codec`, `reason`, `is_downgrade`) is persisted on both
+  `run_items` and `files` (cleared only when a later download replaces the file cleanly at
+  the preferred codec) so Desktop, Web Console, CLI, TUI, and MCP distinguish lossy
+  downgrades (amber warning) from non-lossy/lateral fallbacks (such as `ec3` -> `alac`).
+  Each item in the job detail also carries `retry_kind`, `attempt`, `max_attempts` and
   `status_message`, where `attempt` is the 1-based try number within the current
   `retry_kind` phase.
 

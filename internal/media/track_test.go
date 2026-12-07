@@ -778,7 +778,7 @@ func TestEnrichReusedAcrossCodecFallbackAndRetries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cfg := simulateConfig(t)
 		cfg.Download.MaxAttempts = 2
-		cfg.Download.QualityPriority = []string{"alac"}
+		cfg.Download.QualityPriority = []string{"alac", "aac-lc"}
 		cfg.Download.CodecAlternative = true
 		cfg.Download.EmbedCover = true
 		cfg.Download.EmbedLyrics = true

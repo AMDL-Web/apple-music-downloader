@@ -16,15 +16,17 @@ import (
 
 // Track is one item in the summary of a job.
 type Track struct {
-	Index       int                `json:"index"`
-	Title       string             `json:"title,omitempty"`
-	Status      string             `json:"status"`
-	Quality     string             `json:"quality,omitempty"`
-	FileSize    int64              `json:"file_size,omitempty"`
-	ALACDamage  *domain.ALACDamage `json:"alac_damage,omitempty"`
-	ALACWarning string             `json:"alac_warning,omitempty"`
-	OutputPath  string             `json:"output_path,omitempty"`
-	Error       string             `json:"error,omitempty"`
+	Index                int                   `json:"index"`
+	Title                string                `json:"title,omitempty"`
+	Status               string                `json:"status"`
+	Quality              string                `json:"quality,omitempty"`
+	FileSize             int64                 `json:"file_size,omitempty"`
+	ALACDamage           *domain.ALACDamage    `json:"alac_damage,omitempty"`
+	ALACWarning          string                `json:"alac_warning,omitempty"`
+	CodecFallback        *domain.CodecFallback `json:"codec_fallback,omitempty"`
+	CodecFallbackWarning string                `json:"codec_fallback_warning,omitempty"`
+	OutputPath           string                `json:"output_path,omitempty"`
+	Error                string                `json:"error,omitempty"`
 }
 
 // AlbumProgress is how far a job is in its summary: of Total tracks, Finished
@@ -57,6 +59,8 @@ func Summary(d client.DownloadDetail) map[string]any {
 		out["hooks_running"] = true
 	}
 	tracks := make([]Track, 0, len(d.Items))
+	downgradedTracks := 0
+	fallbackTracks := 0
 	for _, it := range d.Items {
 		t := Track{
 			Index: it.Index, Title: it.Title, Status: string(it.Status),
@@ -65,10 +69,24 @@ func Summary(d client.DownloadDetail) map[string]any {
 		if it.ALACDamage.HasDamage() {
 			t.ALACWarning = it.ALACDamage.Summary(it.SampleRate)
 		}
+		if it.Status == domain.ItemCompleted && it.CodecFallback.HasFallback() {
+			t.CodecFallback = it.CodecFallback
+			t.CodecFallbackWarning = it.CodecFallback.Summary()
+			fallbackTracks++
+			if it.CodecFallback.IsLossyDowngrade() {
+				downgradedTracks++
+			}
+		}
 		if it.Finished() {
 			t.Quality = format.Quality(it.Codec, it.BitDepth, it.SampleRate, it.Bitrate)
 		}
 		tracks = append(tracks, t)
+	}
+	if downgradedTracks > 0 {
+		out["downgraded_tracks"] = downgradedTracks
+	}
+	if fallbackTracks > 0 {
+		out["fallback_tracks"] = fallbackTracks
 	}
 	// The bar's drawing (runs, fill ends, ticks) is for the console; an
 	// agent reads how far the job is.

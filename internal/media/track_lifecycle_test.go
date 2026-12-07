@@ -32,9 +32,9 @@ func slowSimulatedAlbum(t *testing.T) (*Downloader, domain.Job, string) {
 	cfg := simulateConfig(t)
 	cfg.Simulate.MinSpeedKBps, cfg.Simulate.MaxSpeedKBps = 1, 1
 	cfg.Download.MaxAttempts = config.Default().Download.MaxAttempts
-	// No track has a manifest, so aac falls through to the AAC-LC floor at
-	// once (config validation does not accept aac-lc itself here).
-	cfg.Download.QualityPriority = []string{"aac"}
+	// No track has a manifest, so aac falls through to the configured aac-lc
+	// fallback at once.
+	cfg.Download.QualityPriority = []string{"aac", "aac-lc"}
 	cfg.Download.CodecAlternative = true
 	cfg.Download.MaxParallelDownloads = 1
 	cfg.Download.EmbedCover = false
@@ -255,7 +255,7 @@ func TestMissingEnhancedManifestFallsBackWithoutRetrying(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cfg := simulateConfig(t)
 		cfg.Download.MaxAttempts = 3
-		cfg.Download.QualityPriority = []string{"alac"}
+		cfg.Download.QualityPriority = []string{"alac", "aac-lc"}
 		cfg.Download.CodecAlternative = true
 		reporter := &recordingReporter{}
 		d := newTestDownloader(&Downloader{cfg: cfg})

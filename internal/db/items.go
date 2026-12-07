@@ -9,16 +9,16 @@ import (
 	"amdl/internal/domain"
 )
 
-const insertItemSQL = `INSERT INTO run_items(id,job_id,adam_id,kind,idx,title,artist,album,duration_ms,artwork_url,has_lyrics,lyrics_status,status,download_progress,decrypt_progress,download_bytes,progress_resolved,progress_remuxed,progress_verified,progress_tagged,progress_saved,codec,bit_depth,sample_rate,bitrate,file_size,alac_damage,retry_kind,attempt,max_attempts,status_message,output_path,error,slot,owner_kind,owner_id,created_at,updated_at)
-	VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+const insertItemSQL = `INSERT INTO run_items(id,job_id,adam_id,kind,idx,title,artist,album,duration_ms,artwork_url,has_lyrics,lyrics_status,status,download_progress,decrypt_progress,download_bytes,progress_resolved,progress_remuxed,progress_verified,progress_tagged,progress_saved,codec,bit_depth,sample_rate,bitrate,file_size,alac_damage,codec_fallback,retry_kind,attempt,max_attempts,status_message,output_path,error,slot,owner_kind,owner_id,created_at,updated_at)
+	VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
 
-const updateItemSQL = `UPDATE run_items SET title=?,artist=?,album=?,duration_ms=?,artwork_url=?,has_lyrics=?,lyrics_status=?,status=?,download_progress=?,decrypt_progress=?,download_bytes=?,progress_resolved=?,progress_remuxed=?,progress_verified=?,progress_tagged=?,progress_saved=?,codec=?,bit_depth=?,sample_rate=?,bitrate=?,file_size=?,alac_damage=?,retry_kind=?,attempt=?,max_attempts=?,status_message=?,output_path=?,error=?,updated_at=? WHERE id=?`
+const updateItemSQL = `UPDATE run_items SET title=?,artist=?,album=?,duration_ms=?,artwork_url=?,has_lyrics=?,lyrics_status=?,status=?,download_progress=?,decrypt_progress=?,download_bytes=?,progress_resolved=?,progress_remuxed=?,progress_verified=?,progress_tagged=?,progress_saved=?,codec=?,bit_depth=?,sample_rate=?,bitrate=?,file_size=?,alac_damage=?,codec_fallback=?,retry_kind=?,attempt=?,max_attempts=?,status_message=?,output_path=?,error=?,updated_at=? WHERE id=?`
 
 func itemInsertArgs(item domain.JobItem) []any {
 	return []any{
 		item.ID, item.JobID, item.AdamID, item.Kind, item.Index, item.Title, item.Artist, item.Album, item.DurationMS, item.ArtworkURL, item.HasLyrics, string(item.LyricsStatus),
 		string(item.Status), item.Progress.Download, item.Progress.Decrypt, item.Progress.DownloadBytes, item.Progress.Resolved, item.Progress.Remuxed, item.Progress.Verified, item.Progress.Tagged, item.Progress.Saved,
-		item.Codec, item.BitDepth, item.SampleRate, item.Bitrate, item.FileSize, item.ALACDamage.MarshalColumn(), item.RetryKind, item.Attempt, item.MaxAttempts, item.StatusMessage, item.OutputPath, item.Error, itemSlot(item.Slot), string(item.OwnerKind), item.OwnerID, formatTime(item.CreatedAt), formatTime(item.UpdatedAt),
+		item.Codec, item.BitDepth, item.SampleRate, item.Bitrate, item.FileSize, item.ALACDamage.MarshalColumn(), item.CodecFallback.MarshalColumn(), item.RetryKind, item.Attempt, item.MaxAttempts, item.StatusMessage, item.OutputPath, item.Error, itemSlot(item.Slot), string(item.OwnerKind), item.OwnerID, formatTime(item.CreatedAt), formatTime(item.UpdatedAt),
 	}
 }
 
@@ -26,7 +26,7 @@ func itemUpdateArgs(item domain.JobItem) []any {
 	return []any{
 		item.Title, item.Artist, item.Album, item.DurationMS, item.ArtworkURL, item.HasLyrics, string(item.LyricsStatus), string(item.Status),
 		item.Progress.Download, item.Progress.Decrypt, item.Progress.DownloadBytes, item.Progress.Resolved, item.Progress.Remuxed, item.Progress.Verified, item.Progress.Tagged, item.Progress.Saved,
-		item.Codec, item.BitDepth, item.SampleRate, item.Bitrate, item.FileSize, item.ALACDamage.MarshalColumn(), item.RetryKind, item.Attempt, item.MaxAttempts, item.StatusMessage, item.OutputPath, item.Error, formatTime(item.UpdatedAt), item.ID,
+		item.Codec, item.BitDepth, item.SampleRate, item.Bitrate, item.FileSize, item.ALACDamage.MarshalColumn(), item.CodecFallback.MarshalColumn(), item.RetryKind, item.Attempt, item.MaxAttempts, item.StatusMessage, item.OutputPath, item.Error, formatTime(item.UpdatedAt), item.ID,
 	}
 }
 
@@ -130,7 +130,7 @@ func (s *Store) ResetItems(ctx context.Context, jobID string, itemIDs []string, 
 		if _, err := s.db.ExecContext(ctx, `UPDATE run_items
 			SET status=?, download_progress=0, decrypt_progress=0, download_bytes=0,
 				progress_resolved=0, progress_remuxed=0, progress_verified=0, progress_tagged=0, progress_saved=0,
-				codec='', bit_depth=0, sample_rate=0, bitrate=0, file_size=0, alac_damage='',
+				codec='', bit_depth=0, sample_rate=0, bitrate=0, file_size=0, alac_damage='', codec_fallback='',
 				lyrics_status='', retry_kind='', attempt=0, max_attempts=0, status_message='', error='', updated_at=?
 			WHERE job_id=? AND status NOT IN (?,?) AND id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")+`)`, args...); err != nil {
 			return err
@@ -212,7 +212,7 @@ func (s *Store) ItemProgress(ctx context.Context, jobIDs []string) (map[string][
 }
 
 func (s *Store) ListItems(ctx context.Context, jobID string) ([]domain.JobItem, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,job_id,adam_id,kind,idx,title,artist,album,duration_ms,artwork_url,has_lyrics,lyrics_status,status,download_progress,decrypt_progress,download_bytes,progress_resolved,progress_remuxed,progress_verified,progress_tagged,progress_saved,codec,bit_depth,sample_rate,bitrate,file_size,alac_damage,retry_kind,attempt,max_attempts,status_message,output_path,error,slot,owner_kind,owner_id,created_at,updated_at FROM run_items WHERE job_id=? ORDER BY idx`, jobID)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,job_id,adam_id,kind,idx,title,artist,album,duration_ms,artwork_url,has_lyrics,lyrics_status,status,download_progress,decrypt_progress,download_bytes,progress_resolved,progress_remuxed,progress_verified,progress_tagged,progress_saved,codec,bit_depth,sample_rate,bitrate,file_size,alac_damage,codec_fallback,retry_kind,attempt,max_attempts,status_message,output_path,error,slot,owner_kind,owner_id,created_at,updated_at FROM run_items WHERE job_id=? ORDER BY idx`, jobID)
 	if err != nil {
 		return nil, err
 	}
@@ -230,11 +230,12 @@ func (s *Store) ListItems(ctx context.Context, jobID string) ([]domain.JobItem, 
 
 func scanItem(row jobScanner) (domain.JobItem, error) {
 	var item domain.JobItem
-	var lyricsStatus, status, alacDamage, ownerKind, created, updated string
+	var lyricsStatus, status, alacDamage, codecFallback, ownerKind, created, updated string
 	err := row.Scan(&item.ID, &item.JobID, &item.AdamID, &item.Kind, &item.Index, &item.Title, &item.Artist, &item.Album, &item.DurationMS, &item.ArtworkURL, &item.HasLyrics, &lyricsStatus, &status,
 		&item.Progress.Download, &item.Progress.Decrypt, &item.Progress.DownloadBytes, &item.Progress.Resolved, &item.Progress.Remuxed, &item.Progress.Verified, &item.Progress.Tagged, &item.Progress.Saved,
-		&item.Codec, &item.BitDepth, &item.SampleRate, &item.Bitrate, &item.FileSize, &alacDamage, &item.RetryKind, &item.Attempt, &item.MaxAttempts, &item.StatusMessage, &item.OutputPath, &item.Error, &item.Slot, &ownerKind, &item.OwnerID, &created, &updated)
+		&item.Codec, &item.BitDepth, &item.SampleRate, &item.Bitrate, &item.FileSize, &alacDamage, &codecFallback, &item.RetryKind, &item.Attempt, &item.MaxAttempts, &item.StatusMessage, &item.OutputPath, &item.Error, &item.Slot, &ownerKind, &item.OwnerID, &created, &updated)
 	item.ALACDamage = domain.ParseALACDamage(alacDamage)
+	item.CodecFallback = domain.ParseCodecFallback(codecFallback)
 	item.OwnerKind = domain.ResourceKind(ownerKind)
 	item.LyricsStatus = domain.LyricsStatus(lyricsStatus)
 	item.Status = domain.ItemStatus(status)

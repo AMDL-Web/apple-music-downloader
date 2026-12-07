@@ -455,8 +455,16 @@
   overflow-wrap: normal;
 }
 
+.track-notes {
+  grid-area: note;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+}
+
 .track-error,
 .track-warn,
+.track-fallback-info,
 .track-note {
   grid-area: note;
   font-size: var(--fs-12);
@@ -466,23 +474,37 @@
 
 .track-error {
   color: var(--danger-text);
+  margin: 0;
 }
 
-.track-warn {
+.track-warn,
+.track-fallback-info {
   display: flex;
   align-items: flex-start;
   gap: 6px;
   margin: 0;
+}
+
+.track-warn {
   color: var(--warning-text);
 }
 
-.track-warn .icon {
+.track-fallback-info {
+  color: var(--text-secondary);
+}
+
+.track-warn .icon,
+.track-fallback-info .icon {
   flex: none;
   margin-top: 2px;
 }
 
 .drawer-badges .badge[data-role="warning"] {
   color: var(--warning-text);
+}
+
+.drawer-badges .badge[data-role="info"] {
+  color: var(--text-secondary);
 }
 
 .track-note {

@@ -169,10 +169,10 @@
       "alac": "无损最高 24-bit / 192 kHz；纯 Go Rice 与终止符校验。",
       "ec3": "杜比全景声空间音频；ETSI CRC-16 逐帧校验。",
       "aac": "256 kbps 立体声音频；AAC 帧头语法校验。",
-      "aaclc": "Widevine 回退档位，始终自动垫底，无需列出。"
+      "aaclc": "256 kbps 网页有损回退档位，显式可控且可自由排序或移除。"
     },
     "also": "其他可选编码",
-    "caption": "在 `quality_priority` 中排列编码顺序（默认 `[\"alac\"]`）。全流式执行纯 Go Rice、CRC-16 或 AAC 校验，重试耗尽后自动回退下一顺位。"
+    "caption": "在 `quality_priority` 中排列编码顺序（默认 `[\"alac\", \"aac-lc\"]`）。全流式执行纯 Go Rice、CRC-16 或 AAC 校验，回退与降级均持久化可见。"
   },
   "apps": {
     "title": "同一个纯 Go 引擎，四种使用方式",

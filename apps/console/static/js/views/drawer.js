@@ -21,7 +21,7 @@ import {
   inputLabel,
 } from '../lib/format.js';
 import { drawerSummary, codecNote, isNotFound, rowView } from '../lib/jobview.js';
-import { jobStatusView, isTerminal, isPausedRun, alacDamageView } from '../lib/status.js';
+import { jobStatusView, isTerminal, isPausedRun, alacDamageView, fallbackSummary } from '../lib/status.js';
 import { jobAllows, actionDone, actionError, retryToast, openRecordLabel } from '../lib/jobactions.js';
 import { buildHash, parseHash, recordHash } from '../lib/route.js';
 import { artistIdFromUrl } from '../lib/links.js';
@@ -208,6 +208,7 @@ function DrawerBody({ detail, stale, streamEnded, onChanged, onDelete, onDetails
   const alacViews = items.map((it) => alacDamageView(it.alac_damage, it.sample_rate)).filter(Boolean);
   const hasConfirmedALACDamage = alacViews.some((v) => v.confirmedEscape);
   const hasALACPatchedOnly = !hasConfirmedALACDamage && alacViews.length > 0;
+  const fbSummary = fallbackSummary(items.filter((it) => it.status === 'completed').map((it) => it.codec_fallback));
   return html`<div class="drawer-body" data-stale=${stale ? '' : undefined} inert=${stale || undefined} aria-busy=${stale ? 'true' : undefined}>
     <header class="drawer-head" style=${paletteStyle(palette)}>
       <${Artwork} url=${job.artwork_url} bg=${palette && palette.bg} px=${240} widths=${HEAD_ART} sizes="(max-width: 639px) 88px, 112px" className="art-64" eager>
@@ -232,12 +233,18 @@ function DrawerBody({ detail, stale, streamEnded, onChanged, onDelete, onDetails
             : hasALACPatchedOnly
               ? html`<span class="badge" data-role="warning" title="Missing ALAC END terminators were patched for decodability (source escape-frame damage unconfirmed)"><${Icon} name="triangle-alert" size="sm" /><span class="badge-label">ALAC patched</span></span>`
               : null}
+          ${fbSummary
+            ? html`<span class="badge" data-role=${fbSummary.role} title=${fbSummary.title}><${Icon} name=${fbSummary.isDowngrade ? 'triangle-alert' : 'info'} size="sm" /><span class="badge-label">${fbSummary.badge}</span></span>`
+            : null}
           ${live ? html`<span class="live-tag"><span class="pulse-static" aria-hidden="true"></span>Live</span>` : null}
         </div>
       </div>
     </header>
 
     ${job.status === 'failed' && job.error ? html`<${FailureNotice} error=${job.error} />` : null}
+    ${fbSummary && fbSummary.isDowngrade
+      ? html`<div class="notice" data-role="warning"><${Icon} name="triangle-alert" /><div class="notice-body">${fbSummary.banner}</div></div>`
+      : null}
 
     <${Actions} job=${job} app=${app} onChanged=${onChanged} onDelete=${onDelete} />
 
