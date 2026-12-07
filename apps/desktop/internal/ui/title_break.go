@@ -5,6 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -14,8 +15,8 @@ import (
 // "「…」") or after a " - ", the earliest such place where both lines fit;
 // else where its two lines come out most even. Text that two lines do not
 // hold is left to wrap as it will and end in an ellipsis.
-func titleBreak(c *ui.Context, text string, size, width float32) string {
-	fits := func(s string) bool { return titleWidth(c, s, size) <= width+1 }
+func titleBreak(text string, size, width float32) string {
+	fits := func(s string) bool { return titleWidth(s, size) <= width+1 }
 	if width <= 0 || strings.Contains(text, "\n") || fits(text) {
 		return text
 	}
@@ -30,7 +31,7 @@ func titleBreak(c *ui.Context, text string, size, width float32) string {
 	for i := 1; i < len(pieces); i++ {
 		a := strings.TrimRight(strings.Join(pieces[:i], ""), " ")
 		b := strings.TrimRight(strings.Join(pieces[i:], ""), " ")
-		wa, wb := titleWidth(c, a, size), titleWidth(c, b, size)
+		wa, wb := titleWidth(a, size), titleWidth(b, size)
 		if wa > width+1 || wb > width+1 {
 			continue
 		}
@@ -43,9 +44,9 @@ func titleBreak(c *ui.Context, text string, size, width float32) string {
 
 // titleWidth is how wide s is set as display sets it at size: measured
 // before a bar, so trailing tracking counts as it does inside a line.
-func titleWidth(c *ui.Context, s string, size float32) float32 {
-	w, _ := c.MeasureText(0, displaySpan(s+"|", size))
-	bar, _ := c.MeasureText(0, displaySpan("|", size))
+func titleWidth(s string, size float32) float32 {
+	w := ui.ShapeRichText([]ui.Span{displaySpan(s+"|", size)}, style.Attr{}, 0).Width
+	bar := ui.ShapeRichText([]ui.Span{displaySpan("|", size)}, style.Attr{}, 0).Width
 	return w - bar
 }
 

@@ -7,7 +7,7 @@ import (
 )
 
 // cgroupSoftLimitFraction reserves ~22% of a container's cgroup memory ceiling
-// for non-Go-heap allocations (SQLite off-heap pages, ffmpeg, page cache).
+// for non-Go-heap allocations (SQLite off-heap pages, page cache).
 const cgroupSoftLimitFraction = 0.78
 
 // ApplyCgroupMemoryLimit sets Go's soft memory limit to 78% of the detected

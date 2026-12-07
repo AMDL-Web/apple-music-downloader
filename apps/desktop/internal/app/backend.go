@@ -9,7 +9,6 @@ import (
 	"io"
 	"time"
 
-	"amdl/apps/desktop/internal/ffmpeg"
 	"amdl/internal/local"
 )
 
@@ -51,13 +50,7 @@ func (a *App) localDirs() local.Dirs {
 
 // localBackend is the backend standalone mode runs, from the settings.
 func (a *App) localBackend() local.Backend {
-	b := local.Backend{Dirs: a.localDirs()}
-	if path, _, err := ffmpeg.Find(a.settings.FFmpeg); err == nil {
-		b.FFmpeg = path
-	} else if a.settings.FFmpeg != "" {
-		a.log.Warn("configured optional ffmpeg override not found", "path", a.settings.FFmpeg, "error", err)
-	}
-	return b
+	return local.Backend{Dirs: a.localDirs()}
 }
 
 // startOrAttach returns this computer's backend: another process's, named by

@@ -6,6 +6,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -98,13 +99,12 @@ func matchTagSeps(a, b []tagPiece) {
 // room they leave as they move, fading out or in, and units after the last
 // word come with it, so those the page adds grow out of the box as it
 // widens. Places are measured in the tag's own type.
-func tagMorph(c *ui.Context, from, to string, t float32, ink ui.Color) {
+func tagMorph(from, to string, t float32, ink style.Color) {
 	a, b := tagPieces(from), tagPieces(to)
 	matchTagWords(a, b)
 	matchTagSeps(a, b)
 	measure := func(s string) float32 {
-		w, _ := c.MeasureText(0, tagSpan(c, s))
-		return w
+		return ui.ShapeRichText([]ui.Span{tagSpan(s)}, style.Attr{}, 0).Width
 	}
 	// A mark after the runes keeps a space they end in measured; strings
 	// without a trailing space are measured directly so proportional fonts do
@@ -167,8 +167,10 @@ func tagMorph(c *ui.Context, from, to string, t float32, ink ui.Color) {
 		if trimmed = strings.TrimRight(trimmed, " "); trimmed == "" {
 			return
 		}
-		ui.Row(c.Key(key)).Absolute().Left(left).Top(0).Bottom(0).Width(measure(trimmed) + 2).AlignItems(ui.Center).Opacity(op).
-			Children(func() { tagText(c, trimmed, ink) })
+		ui.Row().Key(key).Style(
+			style.Position(style.Absolute), style.Left(left), style.Top(0), style.Bottom(0),
+			style.Width(measure(trimmed)+2), style.Align(style.Center), ui.LiveOpacity(op),
+		).Children(func() { tagText(trimmed, ink) })
 	}
 	// gapAt is where the glyph of separator i of ps, which says own, is
 	// centered, as a share of the gap between the words around it.

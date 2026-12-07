@@ -176,7 +176,7 @@
   },
   "apps": {
     "title": "同一个纯 Go 引擎，四种使用方式",
-    "lead": "同一个纯 Go 引擎同时驱动原生桌面端、内置网页控制台、交互式终端、JSON 命令行与 39 个 MCP 工具，可单机运行也可连接自托管服务端。",
+    "lead": "同一个纯 Go 引擎同时驱动原生桌面端、内置网页控制台、交互式终端、JSON 命令行与 4 工具渐进式 MCP 服务，可单机运行也可连接自托管服务端。",
     "shown": "以上界面图示采用英文与虚构音乐；桌面端原生支持 English、简体中文、繁體中文与日本語，并内置 Ed25519 签名自动更新。",
     "more": "同时提供：",
     "desktop": {
@@ -199,16 +199,16 @@
     },
     "agents": {
       "tab": "智能体（MCP）",
-      "caption": "`amdl mcp` 通过 stdio 提供 39 个工具并与 OpenAPI v2.2.0 REST/SSE 对齐；不含任何登录工具，Apple ID 密码绝不会经过模型。",
+      "caption": "`amdl mcp` 通过 stdio 暴露 4 个渐进式工具覆盖全部 39 项能力，并与 OpenAPI REST/SSE 对齐；不含任何登录工具，Apple ID 密码绝不会经过模型。",
       "doc": "阅读 MCP 文档",
-      "label": "对话记录：用户请求以杜比全景声格式下载 Nightjar Coast 的新专辑，代理依次调用 search_catalog、start_download 与 wait_for_job，随后告知 11 首曲目的保存路径。",
+      "label": "对话记录：用户请求以杜比全景声格式下载 Nightjar Coast 的新专辑，代理通过 call_read 与 call_write 依次调用 search_catalog、start_download 与 wait_for_job，随后告知 11 首曲目的保存路径。",
       "chat": {
         "you": "你",
         "agent": "智能体",
         "ask": "帮我下载 Nightjar Coast 的新专辑，要杜比全景声版本。",
         "reply": "已完成下载 Low Tide Signals（2026），全部 11 首杜比全景声曲目已保存至 `/volume1/music/library/Nightjar Coast/Low Tide Signals/`。"
       },
-      "tools": "全部 39 个 MCP 工具",
+      "tools": "全部 39 项 MCP 能力",
       "groups": {
         "catalog": "曲库与音质",
         "jobs": "下载任务",
@@ -262,7 +262,7 @@
         },
         {
           "title": "检查运行环境",
-          "text": "常规下载无需安装任何外部工具。随时运行 `amdl doctor` 可检查服务端、wrapper 与可选 `ffmpeg` 状态。"
+          "text": "无需安装任何外部工具。随时运行 `amdl doctor` 可检查服务端、wrapper 与本地服务状态。"
         },
         {
           "title": "安装或切换原生 wrapper",

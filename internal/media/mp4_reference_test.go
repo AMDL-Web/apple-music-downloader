@@ -163,17 +163,9 @@ func (p *MP4Processor) flattenToFile(ctx context.Context, song []byte, outPath s
 }
 
 // flattenFileToFile flattens the fragmented MP4 at inPath into a regular
-// progressive MP4 at outPath, with the same muxer flags produceToFlatFile uses.
+// progressive MP4 at outPath using ffmpeg as an external golden reference.
 func (p *MP4Processor) flattenFileToFile(ctx context.Context, inPath, outPath string) error {
-	// -f mp4 is required: ffmpeg infers the muxer from the .m4a extension
-	// otherwise, which selects the "ipod" muxer. That muxer's codec tag table
-	// has no entry for eac3 (EC-3/Dolby Atmos), so it refuses to write the
-	// header ("Could not find tag for codec eac3 ... not currently supported
-	// in container") and every EC-3 download fails at this step. The generic
-	// mp4 muxer supports the same tags plus ec-3; -brand "M4A " keeps the
-	// ftyp major_brand the ipod muxer would have written (its default is
-	// "isom" otherwise), matching the M4A brand callers document below.
-	return run(ctx, p.cfg.Tools.FFmpeg, "-y", "-i", inPath, "-fflags", "+bitexact", "-map_metadata", "0", "-c:a", "copy", "-c:v", "copy", "-f", "mp4", "-brand", "M4A ", outPath)
+	return run(ctx, "ffmpeg", "-y", "-i", inPath, "-fflags", "+bitexact", "-map_metadata", "0", "-c:a", "copy", "-c:v", "copy", "-f", "mp4", "-brand", "M4A ", outPath)
 }
 
 func (p *MP4Processor) fixEncapsulate(ctx context.Context, song []byte) ([]byte, error) {
@@ -189,7 +181,56 @@ func (p *MP4Processor) fixEncapsulate(ctx context.Context, song []byte) ([]byte,
 	return os.ReadFile(outPath)
 }
 
-// checkIntegrity runs checkIntegrityFile over in-memory bytes.
+// ffmpegFlattenPipe pipes plaintext fragmented MP4 produced by produce into
+// external ffmpeg to build a golden reference progressive M4A in tests.
+func ffmpegFlattenPipe(ctx context.Context, outPath string, produce func(io.Writer) error) error {
+	cmd := exec.CommandContext(ctx, "ffmpeg",
+		"-y", "-threads", "1", "-f", "mp4", "-i", "pipe:0",
+		"-fflags", "+bitexact", "-map_metadata", "0",
+		"-c:a", "copy", "-c:v", "copy", "-f", "mp4", "-brand", "M4A ", outPath)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		return err
+	}
+	prodErr := produce(stdin)
+	closeErr := stdin.Close()
+	waitErr := cmd.Wait()
+	if prodErr != nil {
+		return prodErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if waitErr != nil {
+		return fmt.Errorf("ffmpeg golden flatten: %w: %s", waitErr, strings.TrimSpace(stderr.String()))
+	}
+	return nil
+}
+
+// ffmpegDecodeVerify decodes path end-to-end with external ffmpeg as a test-only
+// golden oracle verifying that generated .m4a files are standards-compliant.
+func ffmpegDecodeVerify(ctx context.Context, path string) error {
+	cmd := exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-y", "-v", "error", "-threads", "1", "-i", path, "-c:a", "pcm_s16le", "-f", "null", "/dev/null")
+	out, err := cmd.CombinedOutput()
+	diag := strings.TrimSpace(string(out))
+	switch {
+	case err != nil && diag != "":
+		return fmt.Errorf("ffmpeg decode: %w: %s", err, diag)
+	case err != nil:
+		return fmt.Errorf("ffmpeg decode: %w", err)
+	case diag != "":
+		return fmt.Errorf("ffmpeg decode reported errors: %s", diag)
+	}
+	return nil
+}
+
+// checkIntegrity runs ffmpegDecodeVerify over in-memory bytes.
 func (p *MP4Processor) checkIntegrity(ctx context.Context, song []byte) error {
 	dir, err := os.MkdirTemp(p.cfg.Download.TempDir, "check-*")
 	if err != nil {
@@ -200,7 +241,7 @@ func (p *MP4Processor) checkIntegrity(ctx context.Context, song []byte) error {
 	if err := os.WriteFile(inPath, song, 0o644); err != nil {
 		return err
 	}
-	return p.checkIntegrityFile(ctx, inPath)
+	return ffmpegDecodeVerify(ctx, inPath)
 }
 
 func run(ctx context.Context, name string, args ...string) error {

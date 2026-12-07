@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/region"
@@ -86,7 +87,11 @@ func (a *App) openPage(album domain.ResourceRef, job string) {
 	if key := album.ID + "\x00" + job; key != a.pageKey {
 		a.pageKey = key
 		if st := a.scrolls["album"]; st != nil {
-			st.Y, a.scrollSeen["album"] = 0, 0
+			st.ScrollTo(0, 0)
+			a.scrollSeen["album"] = 0
+		}
+		if a.albumList != nil {
+			a.albumList.ScrollTo(0, 0)
 		}
 	}
 	a.albumSeen = ""
@@ -167,9 +172,9 @@ func clip(s string, n int) string {
 
 // pagePalette lights the album screen: the motion cover's palette while
 // that plays, else its download's, else the album's.
-func (a *App) pagePalette(c *ui.Context) Palette {
+func (a *App) pagePalette() Palette {
 	s := a.Store
-	if master, pal := a.pageMotion(); pal.OK && a.motionShown(c, master) {
+	if master, pal := a.pageMotion(); pal.OK && a.motionShown(master) {
 		return pal
 	}
 	if j := s.Detail(); j != nil {
@@ -197,58 +202,160 @@ func (a *App) pageMotion() (string, Palette) {
 // palette, four figures and, while a run holds the page, its bar, and what
 // can be done; the lower panel lists the songs, with the run's activity
 // beside them.
-func (a *App) albumScreen(c *ui.Context, k *Tokens, page float32) {
+func (a *App) albumScreen(k *Tokens, _ float32) {
+	a.ensureSignals()
+	c := ui.Current()
+	a.attachCtx(c)
 	s := a.Store
-	// Going out, the page shows what it showed.
-	in := a.Screen == ScreenAlbum
-	if in {
+	winSize := c.Size()
+
+	// Synchronize store watches and back-navigation when detail/album disappears.
+	if a.Screen == ScreenAlbum {
 		a.followAlbumJob()
 	}
-	p, j := &s.Search.Album, s.Detail()
-	s.WatchRun(a.pageNeedsRun(p, j))
-	if p.ID == "" && j == nil {
+	if p, j := &s.Search.Album, s.Detail(); p.ID != "" || j != nil {
+		s.WatchRun(a.pageNeedsRun(p, j))
+		s.WatchConfig()
+	}
+	ui.Watch(func() uint64 {
+		_ = a.sig.screen.Get()
+		return a.sig.rev.Get()
+	}, func(_, _ uint64) {
+		in := a.Screen == ScreenAlbum
 		if in {
-			a.Back()
+			a.followAlbumJob()
 		}
-		return
+		p, j := &s.Search.Album, s.Detail()
+		s.WatchRun(a.pageNeedsRun(p, j))
+		if p.ID == "" && j == nil {
+			if in {
+				a.Back()
+			}
+			return
+		}
+		s.WatchConfig()
+	})
+
+	hcLive := newHeroColorsLive(func() heroColors {
+		_ = a.sig.rev.Get()
+		_ = a.sig.fly.Get()
+		return heroColorsFor(a.pagePalette(), k)
+	})
+
+	layoutFn := func() heroLayout {
+		return pageHero(a.pageWidth(), a.heroCompact())
 	}
-	s.WatchConfig()
-	l := pageHero(page, a.heroCompact(c))
-	master, _ := a.pageMotion()
-	video := a.motionPlayer(c, master)
-	pal := a.pagePalette(c)
-	hc := heroColorsFor(pal, k)
-	if in {
-		hc = hc.eased(c)
-	}
+
 	// The head is as tall whatever its title (collectionHero), so the lower
 	// panel is placed under it, and built first: absolute layers paint in
 	// the order they are built, and the head's parts fly over the panel.
 	// Opaque, so the backdrop, which lights the head, ends under it.
-	lower := ui.Row(c).Absolute().Top(l.height()).Left(0).Right(0).Bottom(0).AlignItems(ui.Stretch).
-		Background(detailGround(k)).BorderWidth(1, 0, 0, 0).BorderColor(k.Line).Label(locales.AlbumTracksLabel())
+	lower := ui.Row().Style(
+		style.Position(style.Absolute),
+		style.Top(func() style.Length { return style.Px(layoutFn().height()) }),
+		style.Left(0), style.Right(0), style.Bottom(0),
+		style.Align(style.Stretch),
+		style.Background(detailGround(k)),
+		style.BorderColor(k.Line), style.BorderWidth(1, 0, 0, 0),
+	).Label(locales.AlbumTracksLabel())
 	a.flyPanel(lower, k)
-	accent := hc.accent
 	lower.Children(func() {
 		// The rows come and go once the panel's ground is whole
 		// (flyRows), so it never stands empty over the screen under it.
-		rows := ui.Row(c).Grow(1).Shrink(1).MinWidth(0).AlignItems(ui.Stretch)
+		rows := ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Align(style.Stretch))
 		a.flyRows(rows)
 		rows.Children(func() {
-			a.pageTracks(c, k, j, accent, stageWidth(page))
-			if j != nil {
-				activity := float32(280)
-				if page < 1000 {
-					activity = 240
+			a.pageTracks(k, hcLive.accent.Get)
+			ui.DynamicOn(func() string {
+				_ = a.sig.rev.Get()
+				if j := s.Detail(); j != nil {
+					return j.ID
 				}
-				a.activity(c, k, j, activity)
-			}
+				return ""
+			}, func(jobID string) {
+				if jobID == "" {
+					return
+				}
+				a.activity(k, jobID, func() float32 {
+					if a.pageWidth() < 1000 {
+						return 240
+					}
+					return 280
+				})
+			})
 		})
 	})
-	ui.Box(c).Absolute().Top(0).Left(0).Right(0).Children(func() {
-		a.collectionHero(c, k, l, a.pageHead(c, k, l, p, j, pal, hc, video))
+
+	type pageHeroMountKey struct {
+		albumID string
+		jobID   string
+		width   float32
+		compact bool
+	}
+
+	ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0)).Children(func() {
+		ui.DynamicOn(func() pageHeroMountKey {
+			_ = a.sig.rev.Get()
+			_ = a.sig.screen.Get()
+			_ = winSize.Get()
+			_ = a.sig.sidebar.Get()
+			p, j := &s.Search.Album, s.Detail()
+			if p.ID == "" && j == nil {
+				return pageHeroMountKey{}
+			}
+			jid := ""
+			if p.ID == "" && j != nil {
+				jid = j.ID
+			}
+			return pageHeroMountKey{albumID: p.ID, jobID: jid, width: a.pageWidth(), compact: a.heroCompact()}
+		}, func(mk pageHeroMountKey) {
+			if mk.albumID == "" && mk.jobID == "" {
+				return
+			}
+			l := pageHero(mk.width, mk.compact)
+			specFn := func() heroSpec {
+				_ = a.sig.rev.Get()
+				p, j := &s.Search.Album, s.Detail()
+				if p.ID == "" && j == nil {
+					return heroSpec{live: &hcLive}
+				}
+				pal := a.pagePalette()
+				hc := heroColorsFor(pal, k)
+				return a.pageHead(k, l, p, j, pal, hc, &hcLive)
+			}
+			coverFn := func(size float32) ui.Element {
+				return widgets.ShowCover(func() widgets.Cover {
+					_ = a.sig.rev.Get()
+					_ = a.sig.fly.Get()
+					p, j := &s.Search.Album, s.Detail()
+					artwork := albumOf(p).artwork
+					if j != nil && j.ArtworkURL != "" {
+						artwork = j.ArtworkURL
+					}
+					master, _ := a.pageMotion()
+					video := a.motionPlayer(master)
+					tone, dim, shadow, jump := a.flyCover()
+					return widgets.Cover{
+						Image:       a.Art.Get(artwork, 512),
+						Placeholder: a.pagePalette().Bg,
+						Size:        size,
+						Radius:      radiusCover,
+						Color:       tone,
+						Dim:         dim,
+						Jump:        jump,
+						Shadow:      shadow,
+						Video:       video,
+						Place:       a.placeCover,
+					}
+				}).Label(locales.AlbumArtworkLabel())
+			}
+			bandFn := func() {
+				a.pageBand(k, l, &hcLive)
+			}
+			a.collectionHero(k, l, &hcLive, specFn, coverFn, bandFn)
+		})
 	})
-	a.flightCopies(c, k)
+	a.flightCopies(k)
 }
 
 // placeCover places the album page's cover as this frame of a flight has
@@ -257,14 +364,122 @@ func (a *App) placeCover(el ui.Element) widgets.Placement {
 	return a.flyPage(el, partCover, "", radiusCover)
 }
 
+// pageBand renders the four stat figures and optional progress bar under the
+// hero title, retaining each stat slot so unchanged figures stay steady across
+// SearchReady while changed figures fade in cleanly.
+func (a *App) pageBand(k *Tokens, l heroLayout, hcLive *heroColorsLive) {
+	s := a.Store
+	figsFn := func() []figure {
+		_ = a.sig.rev.Get()
+		p, j := &s.Search.Album, s.Detail()
+		if p.ID == "" && j == nil {
+			return nil
+		}
+		return a.pageFigures(l, p, j, albumOf(p))
+	}
+	statSize := float32(22)
+	if l.compact {
+		statSize = 18
+	}
+	type statValKey struct {
+		key  string
+		unit string
+	}
+	ui.Row().Style(style.Gap(heroGap), style.MaxWidth(heroBand)).Children(func() {
+		for idx := range 4 {
+			i := idx
+			figAt := func() (figure, bool) {
+				figs := figsFn()
+				if i >= len(figs) {
+					return figure{}, false
+				}
+				return figs[i], true
+			}
+			ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {
+				ui.DynamicOn(func() string {
+					if f, ok := figAt(); ok {
+						return f.name
+					}
+					return ""
+				}, func(name string) {
+					if name == "" {
+						return
+					}
+					lbl := label(k, name).Key("lbl:" + name).Style(style.TextColor(func() style.Color {
+						return hcLive.meta.Get().Alpha(0.8)
+					}))
+					a.restFadeTransition(lbl)
+				})
+				ui.Box().Key("val").Style(style.Width(style.Fill)).Children(func() {
+					ui.DynamicOn(func() statValKey {
+						f, ok := figAt()
+						if !ok {
+							return statValKey{}
+						}
+						j := s.Detail()
+						if j != nil && !j.Status.IsTerminal() {
+							return statValKey{key: "live", unit: f.unit}
+						}
+						return statValKey{key: f.value, unit: f.unit}
+					}, func(vk statValKey) {
+						if vk.key == "" {
+							return
+						}
+						row := ui.Row().Key(vk.key + "\x00" + vk.unit).Style(style.Align(style.Baseline))
+						a.restFadeTransition(row)
+						row.Children(func() {
+							if vk.key == "live" {
+								ui.Text(func() string {
+									if f, ok := figAt(); ok {
+										return f.value
+									}
+									return ""
+								}).Style(metaTextStyle(statSize), style.FontWeight(600), style.TextColor(hcLive.title.Get), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
+							} else {
+								metaText(vk.key, statSize).Style(style.FontWeight(600), style.TextColor(hcLive.title.Get), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
+							}
+							if vk.unit != "" {
+								metaText(vk.unit, 14).Style(style.TextColor(func() style.Color {
+									return hcLive.meta.Get().Alpha(0.8)
+								}))
+							}
+						})
+					})
+				})
+			})
+		}
+	})
+	ui.Show(func() bool {
+		_ = a.sig.rev.Get()
+		return s.Detail() != nil
+	}, func() {
+		barAttrs := []style.Attr{style.Width(style.Fill), style.MaxWidth(heroBand)}
+		if a.PageMotion && !a.fly.moving {
+			barAttrs = append(barAttrs, a.barMotion())
+		}
+		bar := ui.Column().Key("bar").Style(barAttrs...)
+		bar.Children(func() {
+			ui.Dynamic(func() {
+				_ = a.sig.rev.Get()
+				j := s.Detail()
+				if j == nil {
+					return
+				}
+				hc := heroColorsFor(a.pagePalette(), k)
+				albumProgress(k, j, "album", 8, hc.title, hc.title.Alpha(0.16), hc.accent, hc.meta, 12, true)
+			})
+		})
+	})
+}
+
 // pageHead is the album screen's head: the record's names once read, else
 // what its run holds; the run's cover, which stays while the album is read
 // under another address of the same picture. Its kicker is the type alone;
 // the four figures are pageFigures.
-func (a *App) pageHead(c *ui.Context, k *Tokens, l heroLayout, p *store.AlbumPage, j *store.Job, pal Palette, hc heroColors, video *ui.VideoPlayer) heroSpec {
+func (a *App) pageHead(k *Tokens, l heroLayout, p *store.AlbumPage, j *store.Job, pal Palette, hc heroColors, hcLive *heroColorsLive) heroSpec {
 	album := p.ID != ""
 	f := albumOf(p)
-	h := heroSpec{colors: hc}
+	h := heroSpec{colors: hc, live: hcLive}
 	var kind string
 	switch {
 	case album && p.Kind() == domain.ResourcePlaylist:
@@ -283,57 +498,19 @@ func (a *App) pageHead(c *ui.Context, k *Tokens, l heroLayout, p *store.AlbumPag
 			}
 		}
 	}
-	artwork := f.artwork
-	if j != nil && j.ArtworkURL != "" {
-		artwork = j.ArtworkURL
-	}
-	h.cover = func(size float32) ui.Element {
-		tone, dim, shadow, jump := a.flyCover()
-		return widgets.Cover{Image: a.Art.Get(artwork, 512), Placeholder: pal.Bg, Size: size, Radius: radiusCover, Color: tone, Dim: dim, Jump: jump,
-			Shadow: shadow, Video: video, Place: a.placeCover}.Show(c).Label(locales.AlbumArtworkLabel())
-	}
 	// What the download made of it, once known, stands for what the album
 	// offers.
 	var it *domain.JobItem
 	if j != nil {
 		it = firstWithSpec(j)
 	}
-	var hints []string
 	if it != nil {
 		h.quality, h.hi = format.LongQuality(it.Codec, it.BitDepth, it.SampleRate), isHiRes(format.Quality(it.Codec, it.BitDepth, it.SampleRate, 0))
-	} else if hints = qualityHints(f.traits); len(hints) > 0 {
-		h.quality, h.hi, hints = localizeQualityHint(hints[0]), hints[0] == "Hi-Res Lossless", hints[1:]
+	} else if hints := qualityHints(f.traits); len(hints) > 0 {
+		h.quality, h.hi, h.hints = localizeQualityHint(hints[0]), hints[0] == "Hi-Res Lossless", hints[1:]
 	}
-	if len(hints) > 0 || f.explicit {
-		h.tags = func() {
-			for _, q := range hints {
-				el := tag(c.Key("tag:"+q), k, localizeQualityHint(q), q == "Hi-Res Lossless", hc.meta)
-				a.restFadeTransition(el)
-			}
-			if f.explicit {
-				el := explicitBadge(c.Key("explicit"), k)
-				a.restFadeTransition(el)
-			}
-		}
-	}
-	figs := a.pageFigures(c, l, p, j, f)
-	live := j != nil && !j.Status.IsTerminal()
-	h.band = func() {
-		ui.Row(c).Gap(heroGap).MaxWidth(heroBand).Children(func() {
-			for _, x := range figs {
-				a.heroStat(c, k, hc, l, x.name, x.value, x.unit, live)
-			}
-		})
-		if j != nil {
-			bar := ui.Column(c.Key("bar")).FillWidth().MaxWidth(heroBand)
-			if a.PageMotion && !a.fly.moving {
-				bar.Transition(a.barMotion(bar))
-			}
-			bar.Children(func() {
-				albumProgress(c, k, j, "album", 8, hc.title, hc.title.Alpha(0.16), hc.accent, hc.meta, 12, true)
-			})
-		}
-	}
+	h.alacBadge = albumALACWarningBadge(p, j)
+	h.explicit = f.explicit
 	return h
 }
 
@@ -354,7 +531,8 @@ type figure struct{ name, value, unit string }
 // and then what it made (its size, how long it took, its region). A run
 // adds only what is live while it works: the bytes moved, its speed and
 // the time it has left.
-func (a *App) pageFigures(c *ui.Context, l heroLayout, p *store.AlbumPage, j *store.Job, f albumFacts) []figure {
+func (a *App) pageFigures(l heroLayout, p *store.AlbumPage, j *store.Job, f albumFacts) []figure {
+	c := a.uiCtx()
 	s := a.Store
 	size := func(n int64) figure {
 		if n <= 0 {
@@ -369,7 +547,7 @@ func (a *App) pageFigures(c *ui.Context, l heroLayout, p *store.AlbumPage, j *st
 		}
 		return figure{locales.AlbumFigureTotalTime(), format.Duration(d), ""}
 	}
-	where := a.regionFigure(c, l, a.pageRegion(p, j))
+	where := a.regionFigure(l, a.pageRegion(p, j))
 	count := func(done, total int) figure {
 		if total <= 0 {
 			if done > 0 {
@@ -465,20 +643,76 @@ func jobTracks(j *store.Job) (done, total int) {
 	return al.OnDisk, al.Total
 }
 
-// pageNeedsRun reports a page whose record is whole while no run of it is
-// in the store, which has the record's size and time to read (WatchRun).
-func (a *App) pageNeedsRun(p *store.AlbumPage, j *store.Job) bool {
-	if j != nil || p.ID == "" || p.Status != store.SearchReady {
+// trackALACDamage returns the effective ALAC damage warning and sample rate for
+// a track on an album page, preferring a completed item's own damage report and
+// otherwise keeping persisted record file damage (from SQLite files across all
+// slots, refreshed by WatchRun whenever the selected run finishes). This ensures
+// "Lyrics again", clean "Add quality" extra-slot runs, and "Download the rest"
+// follow-up runs never hide an existing damaged copy still on disk.
+func trackALACDamage(p *store.AlbumPage, songID string, it *domain.JobItem) (*domain.ALACDamage, int) {
+	if it != nil && it.Status == domain.ItemCompleted && it.ALACDamage.HasDamage() {
+		return it.ALACDamage, it.SampleRate
+	}
+	if p != nil && songID != "" {
+		if rf, ok := p.Run.ALACDamage[songID]; ok && rf.Damage.HasDamage() {
+			return rf.Damage, rf.SampleRate
+		}
+	}
+	return nil, 0
+}
+
+// albumALACWarningBadge returns the header warning tag text for an album page,
+// merging completed items from the selected run with persisted file metadata
+// across all slots on disk. Confirmed escape-frame damage takes precedence over
+// patched-only repairs.
+func albumALACWarningBadge(p *store.AlbumPage, j *store.Job) string {
+	var confirmedEscape, patchedOnly bool
+	record := func(dmg *domain.ALACDamage) {
+		if dmg.HasEscapeDamage() {
+			confirmedEscape = true
+		} else if dmg.HasDamage() {
+			patchedOnly = true
+		}
+	}
+	if j != nil {
+		for i := range j.Items {
+			it := &j.Items[i]
+			if it.Status == domain.ItemCompleted {
+				record(it.ALACDamage)
+			}
+		}
+	}
+	if p != nil && !confirmedEscape {
+		for _, rf := range p.Run.ALACDamage {
+			record(rf.Damage)
+			if confirmedEscape {
+				break
+			}
+		}
+	}
+	if confirmedEscape {
+		return locales.AlbumBadgeALACDamaged()
+	}
+	if patchedOnly {
+		return locales.AlbumBadgeALACPatched()
+	}
+	return ""
+}
+
+// pageNeedsRun reports a page whose record has saved tracks, so WatchRun loads
+// its persisted file sizes, storefront, and any persisted ALAC damage warnings
+// (including earlier tracks outside a follow-up "Download the rest" run).
+func (a *App) pageNeedsRun(p *store.AlbumPage, _ *store.Job) bool {
+	if p.ID == "" || p.Status != store.SearchReady {
 		return false
 	}
 	mark, _ := a.Store.HitMark(a.albumPageHit(p))
-	return mark == store.MarkDone
+	return mark == store.MarkDone || mark == store.MarkPartial
 }
 
 // pageRegion is the region the page's record was read in, by name: a run's
 // storefront, else the record's (read with its size), else the one the page
-// was read from, else
-// the default account's; "—" when none is known.
+// was read from, else the default account's; "—" when none is known.
 func (a *App) pageRegion(p *store.AlbumPage, j *store.Job) string {
 	sf := ""
 	if j != nil {
@@ -499,7 +733,7 @@ func (a *App) pageRegion(p *store.AlbumPage, j *store.Job) string {
 // regionFigure is the Region figure for storefront sf: its name where the
 // name fits its column at the figure's size, else its code in capitals, and
 // "—" for none; never an ellipsis.
-func (a *App) regionFigure(c *ui.Context, l heroLayout, sf string) figure {
+func (a *App) regionFigure(l heroLayout, sf string) figure {
 	if sf == "" {
 		return figure{locales.AlbumFigureRegion(), "—", ""}
 	}
@@ -508,11 +742,11 @@ func (a *App) regionFigure(c *ui.Context, l heroLayout, sf string) figure {
 		size = 18
 	}
 	name := region.Name(sf)
-	span := ui.Span{Text: name, Size: size, Weight: 600}
-	if !isCJK(c) {
-		span.Font = MonoFont
+	st := style.Of(style.FontSize(size), style.FontWeight(600))
+	if !isCJK() {
+		st = style.Of(style.Font(MonoFont), style.FontSize(size), style.FontWeight(600))
 	}
-	if w, _ := c.MeasureText(0, span); w > (band-3*heroGap)/4 {
+	if ui.ShapeText(name, st, 0).Width > (band-3*heroGap)/4 {
 		name = strings.ToUpper(sf)
 	}
 	return figure{locales.AlbumFigureRegion(), name, ""}
@@ -523,35 +757,45 @@ func (a *App) regionFigure(c *ui.Context, l heroLayout, sf string) figure {
 // again once it is whole; and, while a run of it is in the store, that
 // run's folder, cancel or retry, and delete once it ended. They act only
 // while live: the page going out shows them as they were.
-func (a *App) pageActions(c *ui.Context, k *Tokens, p *store.AlbumPage, j *store.Job, hc heroColors, live bool) {
+func (a *App) pageActions(k *Tokens, p *store.AlbumPage, j *store.Job, hc heroColors, live bool) {
+	c := ui.Current()
 	s := a.Store
 	h := p.Hit
 	if j == nil {
 		h = a.albumPageHit(p)
 	}
-	clicked := func(b ui.Element) bool { return b.Clicked() && live }
 	if link := a.pageURL(p, j); link != "" {
 		copied := a.copiedURL == link && !a.copiedAt.IsZero() && c.Now().Sub(a.copiedAt) < 1500*time.Millisecond
-		if copied {
-			c.After(1500*time.Millisecond - c.Now().Sub(a.copiedAt))
-		}
 		ic, lbl := icLink, locales.ActionCopyLink()
 		if copied {
 			ic, lbl = icCheck, locales.ActionCopied()
 		}
-		cb := button(c, k, buttonOnArt, "", ic).Label(lbl).Tooltip(lbl)
-		if clicked(cb) {
+		button(k, buttonOnArt, "", ic).Label(lbl).Tooltip(lbl).OnClick(func() {
+			if !live {
+				return
+			}
 			a.Act.CopyText(link)
 			a.copiedURL, a.copiedAt = link, c.Now()
-		}
+			a.Sync()
+			c.After(1500*time.Millisecond, func() {
+				if a.copiedURL == link {
+					a.copiedURL = ""
+					a.copiedAt = time.Time{}
+					a.Sync()
+				}
+			})
+		})
 	}
 	// A start that answers within a frame keeps the buttons as they were.
 	since, starting := s.Search.Starting[store.HitKey(h)]
-	wait := p.ID != "" && waited(c, starting, since)
+	wait := p.ID != "" && a.waited(starting, since)
 	again := func() {
-		if clicked(buttonOff(c, k, buttonOnArt, locales.ActionDownloadAgain(), nil, wait).Label(locales.AlbumDownloadAgainLabel(h.Name))) && !starting {
+		buttonOff(k, buttonOnArt, locales.ActionDownloadAgain(), nil, wait).Label(locales.AlbumDownloadAgainLabel(h.Name)).OnClick(func() {
+			if !live || starting {
+				return
+			}
 			a.download(h)
-		}
+		})
 	}
 	if j == nil && h.URL == "" {
 		// A playlist only the Apple library has downloads song by song.
@@ -562,37 +806,59 @@ func (a *App) pageActions(c *ui.Context, k *Tokens, p *store.AlbumPage, j *store
 		case mark == store.MarkDone:
 			again()
 		case mark == store.MarkPartial:
-			if clicked(artButton(c, locales.AlbumDownloadRest(), hc.title, hc.ink).Label(locales.AlbumDownloadRestLabel(h.Name))) && !starting {
+			artButton(locales.AlbumDownloadRest(), hc.title, hc.ink).Label(locales.AlbumDownloadRestLabel(h.Name)).OnClick(func() {
+				if !live || starting {
+					return
+				}
 				a.download(h)
-			}
+			})
 		case mark == store.MarkActive:
 			// The record names a run the store does not hold.
-			pill(c, k, pillRun, icDown, locales.TileInQueue())
+			pill(k, pillRun, icDown, locales.TileInQueue())
 		case mark == store.MarkPaused:
-			if clicked(button(c, k, buttonOnArt, locales.ActionResume(), nil).Label(locales.AlbumResumeLabel(h.Name))) {
+			button(k, buttonOnArt, locales.ActionResume(), nil).Label(locales.AlbumResumeLabel(h.Name)).OnClick(func() {
+				if !live {
+					return
+				}
 				a.download(h)
-			}
+			})
 		case wait:
-			pill(c, k, pillWait, nil, locales.LinkStarting())
+			pill(k, pillWait, nil, locales.LinkStarting())
 		default:
-			if clicked(artButton(c, locales.ActionDownload(), hc.title, hc.ink).Label(locales.TileDownloadItem(h.Name))) && !starting {
+			artButton(locales.ActionDownload(), hc.title, hc.ink).Label(locales.TileDownloadItem(h.Name)).OnClick(func() {
+				if !live || starting {
+					return
+				}
 				a.download(h)
-			}
+			})
 		}
 		return
 	}
-	if dir := a.revealDir(j); dir != "" && clicked(button(c, k, buttonOnArt, revealLabel(), nil)) {
-		a.Act.Reveal(dir)
+	if dir := a.revealDir(j); dir != "" {
+		button(k, buttonOnArt, revealLabel(), nil).OnClick(func() {
+			if !live {
+				return
+			}
+			a.Act.Reveal(dir)
+		})
 	}
 	switch j.Status {
 	case domain.JobQueued, domain.JobRunning:
-		if clicked(button(c, k, buttonOnArt, cancelWord(j), nil)) {
+		button(k, buttonOnArt, cancelWord(j), nil).OnClick(func() {
+			if !live {
+				return
+			}
 			s.Cancel(j.ID)
-		}
+			a.Sync()
+		})
 	case domain.JobFailed, domain.JobCancelled:
-		if clicked(button(c, k, buttonOnArt, retryWord(j), nil)) {
+		button(k, buttonOnArt, retryWord(j), nil).OnClick(func() {
+			if !live {
+				return
+			}
 			s.Retry(j.ID)
-		}
+			a.Sync()
+		})
 	case domain.JobCompleted:
 		if p.ID != "" {
 			again()
@@ -603,25 +869,25 @@ func (a *App) pageActions(c *ui.Context, k *Tokens, p *store.AlbumPage, j *store
 		if j.ResourceID != "" {
 			word, lbl = locales.ActionRemove(), locales.AlbumRemoveFromAMDLLabel()
 		}
-		if clicked(button(c, k, buttonOnArt, word, nil).Label(lbl)) {
+		button(k, buttonOnArt, word, nil).Label(lbl).OnClick(func() {
+			if !live {
+				return
+			}
 			a.askDeleteRun(j)
-		}
+		})
 	}
 }
 
 // titleActions are the album page's buttons in the title bar, while the
 // page shows.
-func (a *App) titleActions(c *ui.Context, k *Tokens, live bool) {
+func (a *App) titleActions(k *Tokens, live bool) {
 	s := a.Store
 	p, j := &s.Search.Album, s.Detail()
 	if p.ID == "" && j == nil {
 		return
 	}
-	hc := heroColorsFor(a.pagePalette(c), k)
-	if live {
-		hc = hc.eased(c)
-	}
-	a.pageActions(c, k, p, j, hc, live)
+	hc := heroColorsFor(a.pagePalette(), k)
+	a.pageActions(k, p, j, hc, live)
 }
 
 // pageURL returns the Apple Music URL of the open album/playlist/job, or "".
@@ -676,7 +942,7 @@ func (a *App) openArtistDirect(h client.SearchHit, storefront string) {
 	a.searchSel, a.searchReveal, a.searchKeyed = "", false, false
 	a.backKeyed, a.focusArtistBack = false, false
 	if st := a.scrolls["home-artist"]; st != nil {
-		st.Y = 0
+		st.ScrollTo(0, 0)
 	}
 	a.artistFly.reset()
 	a.artistFly.instant = true

@@ -2,13 +2,11 @@ package cli
 
 import (
 	"flag"
-	"math"
 	"os"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"amdl/apps/amdl/skill"
 	"amdl/internal/capability"
@@ -142,95 +140,20 @@ func cliSearchCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 	}
 }
 
-// synonyms widen a command's words with the ones people use for them.
-var synonyms = map[string]string{
-	"download": "get fetch save grab rip add queue", "search": "find look query catalog song album artist",
-	"jobs": "job download downloads queue task tasks", "list": "show all failed running recent",
-	"delete": "remove rm clear", "cancel": "stop abort", "retry": "again rerun restart failed",
-	"move": "reorder order priority next first last front back up down drag",
-	"wait": "until finish done block", "watch": "follow events stream progress live",
-	"lookup": "preview info metadata link", "quality": "codec bitrate lossless alac atmos hires",
-	"logs": "log error errors debug", "config": "setting settings option options", "wrapper": "login account apple id signin",
-	"system": "status server version health disk space", "library": "finished completed downloaded collection",
-	"artists": "artist discography albums", "context": "server address remote nas host",
-	"wrapper login": "sign signin log authenticate password", "wrapper logout": "signout logoff",
-	"accounts": "account apple id region storefront multiple switch default login", "accounts set": "enable disable switch toggle default library sync region",
-	"wrapper 2fa": "code two step verification sms", "jobs get": "detail details tracks show file files path output location folder where",
-}
-
-func searchTerms(c command) []string {
-	text := c.Command + " " + c.Summary + " " + strings.Join(c.Args, " ")
-	for _, w := range strings.Fields(c.Command) {
-		text += " " + synonyms[w]
-	}
-	text += " " + synonyms[c.Command]
-	return tokens(text)
-}
-
-func tokens(s string) []string {
-	var out []string
-	for _, f := range strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
-		if len(f) > 1 && !stop[f] {
-			out = append(out, strings.TrimSuffix(f, "s"))
-		}
-	}
-	return out
-}
-
-var stop = map[string]bool{"the": true, "a": true, "an": true, "of": true, "to": true, "and": true, "or": true,
-	"in": true, "on": true, "for": true, "by": true, "with": true, "my": true, "me": true, "it": true, "is": true, "amdl": true}
-
-// bm25 scores one command's words against the query.
-func bm25(query, doc []string, df map[string]int, n int, avg float64) float64 {
-	const k1, b = 1.2, 0.75
-	tf := map[string]int{}
-	for _, t := range doc {
-		tf[t]++
-	}
-	score := 0.0
-	for _, q := range query {
-		f := float64(tf[q])
-		if f == 0 {
-			continue
-		}
-		idf := math.Log(1 + (float64(n)-float64(df[q])+0.5)/(float64(df[q])+0.5))
-		score += idf * f * (k1 + 1) / (f + k1*(1-b+b*float64(len(doc))/avg))
-	}
-	return score
-}
-
 // rank returns the commands that match a free-text task, best first.
 func rank(cmds []command, text string) []command {
-	docs := make([][]string, len(cmds))
-	df := map[string]int{}
-	avg := 0.0
+	items := make([]capability.Capability, len(cmds))
+	byID := make(map[string]command, len(cmds))
 	for i, c := range cmds {
-		docs[i] = searchTerms(c)
-		seen := map[string]bool{}
-		for _, t := range docs[i] {
-			if !seen[t] {
-				df[t]++
-				seen[t] = true
-			}
+		items[i] = c.Capability
+		byID[c.ID()] = c
+	}
+	hits := capability.Search(items, text)
+	out := make([]command, 0, len(hits))
+	for _, h := range hits {
+		if c, ok := byID[h.ID()]; ok {
+			out = append(out, c)
 		}
-		avg += float64(len(docs[i]))
-	}
-	avg /= float64(len(cmds))
-	query := tokens(text)
-	type scored struct {
-		c command
-		s float64
-	}
-	var hits []scored
-	for i, c := range cmds {
-		if s := bm25(query, docs[i], df, len(cmds), avg); s > 0 {
-			hits = append(hits, scored{c, s})
-		}
-	}
-	sort.SliceStable(hits, func(i, j int) bool { return hits[i].s > hits[j].s })
-	out := make([]command, len(hits))
-	for i, h := range hits {
-		out[i] = h.c
 	}
 	return out
 }
@@ -276,7 +199,7 @@ func spellingCost(command, typed []string) (int, bool) {
 	}
 	total := 0
 	for i, w := range typed {
-		switch d := editDistance(w, command[i]); {
+		switch d := capability.EditDistance(w, command[i]); {
 		case d == 0:
 		case len(w) >= 2 && strings.HasPrefix(command[i], w):
 			total++
@@ -287,28 +210,6 @@ func spellingCost(command, typed []string) (int, bool) {
 		}
 	}
 	return total, true
-}
-
-// editDistance is the Levenshtein distance between a and b.
-func editDistance(a, b string) int {
-	ra, rb := []rune(a), []rune(b)
-	prev := make([]int, len(rb)+1)
-	for j := range prev {
-		prev[j] = j
-	}
-	for i := 1; i <= len(ra); i++ {
-		cur := make([]int, len(rb)+1)
-		cur[0] = i
-		for j := 1; j <= len(rb); j++ {
-			cost := 1
-			if ra[i-1] == rb[j-1] {
-				cost = 0
-			}
-			cur[j] = min(prev[j]+1, cur[j-1]+1, prev[j-1]+cost)
-		}
-		prev = cur
-	}
-	return prev[len(rb)]
 }
 
 // agentsNote is the AGENTS.md or CLAUDE.md paragraph amdl cli setup prints.

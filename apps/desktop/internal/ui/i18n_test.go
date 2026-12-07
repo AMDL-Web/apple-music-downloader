@@ -20,6 +20,7 @@ func TestLocaleHotSwitchUpdatesScreens(t *testing.T) {
 	a, _ := newTestApp(mode.Settings{Mode: mode.Remote, RemoteURL: "http://nas:18570"})
 	a.Screen = ScreenQueue
 	tt := stillTester(a.View, 1280, 800)
+	t.Cleanup(func() { tt.SetLocale("") })
 
 	check := func(tag, wantNavHome, wantNavSettings, wantConnecting string) {
 		t.Helper()
@@ -122,6 +123,7 @@ func TestLanguageSelectorUpdatesLocale(t *testing.T) {
 		{chosen: "en-XA", want: "en-XA"},
 	} {
 		act.chosenLocale = tc.chosen
+		a.Sync()
 		tt.Frame()
 		if !tt.HasText(tc.want) {
 			t.Fatalf("chosenLocale %q: expected %q in %q", tc.chosen, tc.want, tt.Texts())
@@ -152,6 +154,7 @@ func TestSetupScreenLocalized(t *testing.T) {
 	a, _ := newTestApp(mode.Settings{})
 	a.OpenSetup(mode.Standalone)
 	tt := stillTester(a.View, 1024, 760)
+	t.Cleanup(func() { tt.SetLocale("") })
 
 	setTestLocale(t, "zh-Hans")
 	tt.SetLocale("zh-Hans")

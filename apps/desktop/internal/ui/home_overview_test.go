@@ -25,6 +25,7 @@ func overviewApp(t *testing.T) (*App, *ui.Tester, func(until func() bool)) {
 // stay in the tab, and the overview shows the cards it showed before.
 func TestTheOverviewKeepsEachGroupToItsRows(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, tt, run := overviewApp(t)
 	q := &a.Store.Search
 	shown := len(q.ShownHits())

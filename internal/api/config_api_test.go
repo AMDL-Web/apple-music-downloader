@@ -15,7 +15,7 @@ import (
 )
 
 // GET /config answers every runtime key of the default config (restart keys
-// included) and none of the file-only sections (server, database, tools),
+// included) and none of the file-only sections (server, database),
 // with persisted false: an in-memory store writes nothing back. The golden
 // body pins every key and default; a changed default shows up in its diff.
 func TestGetConfigReturnsEditableFields(t *testing.T) {
@@ -39,7 +39,7 @@ func TestUpdateConfigMergesAndTakesEffect(t *testing.T) {
 		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
 	}
 	// The response echoes the editable view only, never the file-only keys.
-	if strings.Contains(recorder.Body.String(), `"server"`) || strings.Contains(recorder.Body.String(), `"ffmpeg"`) {
+	if strings.Contains(recorder.Body.String(), `"server"`) || strings.Contains(recorder.Body.String(), `"database"`) {
 		t.Fatalf("update response leaks file-only fields: %s", recorder.Body.String())
 	}
 

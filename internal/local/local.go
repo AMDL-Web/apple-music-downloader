@@ -72,14 +72,6 @@ func (d Dirs) DefaultDownloads() string { return filepath.Join(d.Music, appName)
 // Backend describes the backend to run in-process.
 type Backend struct {
 	Dirs Dirs
-	// FFmpeg is the ffmpeg executable written to config.yaml; empty keeps
-	// the configured one.
-	FFmpeg string
-	// RuntimeFFmpeg pins tools.ffmpeg for this process's backend (and across
-	// in-process restarts) without writing it into config.yaml. The desktop
-	// app uses it for its bundled ffmpeg so moving or removing the app does
-	// not leave a broken path in the shared config file.
-	RuntimeFFmpeg string
 	// LogOutput receives the backend's console log; nil discards it.
 	LogOutput io.Writer
 	// LogFile is the file LogOutput writes, recorded in the runtime file.
@@ -92,8 +84,7 @@ type Backend struct {
 func (b Backend) ConfigPath() string { return filepath.Join(b.Dirs.ServerDir(), "config.yaml") }
 
 const configHeader = `# Written by the AMDL clients (the desktop app, amdl --server embedded) each
-# time they start the embedded backend: tools.ffmpeg comes from their
-# settings; the other keys are kept, and PUT /api/v1/config changes them.
+# time they start the embedded backend; PUT /api/v1/config changes runtime keys.
 # The documentation of every key is configs/config.example.yaml in the amdl repository.
 `
 
@@ -124,9 +115,6 @@ func (b Backend) WriteConfig() error {
 		cfg.Download.DownloadsDir = b.Dirs.DefaultDownloads()
 		// The listener comes from the caller, so this only has to be valid.
 		cfg.Server.Listen = "127.0.0.1:0"
-	}
-	if b.FFmpeg != "" {
-		cfg.Tools.FFmpeg = b.FFmpeg
 	}
 	if err := cfg.Validate(); err != nil {
 		return err
@@ -355,7 +343,6 @@ func (b Backend) run(ctx context.Context, ln net.Listener, logOut io.Writer) err
 			Console:           b.Console,
 			AccountsDir:       b.Dirs.AccountsDir(),
 			LegacyAccountsDir: filepath.Join(b.Dirs.Data, "wrapper", "hiro"),
-			FFmpegOverride:    b.RuntimeFFmpeg,
 		})
 		if !errors.Is(err, server.ErrRestart) {
 			return err

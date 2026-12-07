@@ -10,7 +10,8 @@ import "github.com/egoist/mygo/ui"
 // it shows, which plays on as the cover flies from a hovered recent cover
 // or a hero into the page and back, and lights the page with what it shows
 // (motionShown).
-func (a *App) motionPlayer(c *ui.Context, master string) *ui.VideoPlayer {
+func (a *App) motionPlayer(master string) *ui.VideoPlayer {
+	c := a.uiCtx()
 	if a.Motion == nil || a.NoMotion || master == "" || c.Preferences().ReduceMotion {
 		return nil
 	}
@@ -19,6 +20,7 @@ func (a *App) motionPlayer(c *ui.Context, master string) *ui.VideoPlayer {
 
 // motionShown reports whether master's motion cover plays somewhere, for
 // a view lit by the palette of what the cover shows.
-func (a *App) motionShown(c *ui.Context, master string) bool {
+func (a *App) motionShown(master string) bool {
+	c := a.uiCtx()
 	return a.Motion != nil && !a.NoMotion && master != "" && !c.Preferences().ReduceMotion && a.Motion.Has(master)
 }

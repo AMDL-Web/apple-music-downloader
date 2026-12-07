@@ -154,6 +154,7 @@ table files
   column completed_at TEXT notnull=0 default=NULL pk=0
   column checked_at TEXT notnull=0 default=NULL pk=0
   column updated_at TEXT notnull=1 default=NULL pk=0
+  column alac_damage TEXT notnull=1 default='' pk=0
   constraint pk(owner_kind, owner_id, song_id, slot)
 table library_sync_anchor
   column account_id TEXT notnull=1 default='' pk=1
@@ -267,6 +268,7 @@ table run_items
   column owner_id TEXT notnull=1 default='' pk=0
   column created_at TEXT notnull=1 default=NULL pk=0
   column updated_at TEXT notnull=1 default=NULL pk=0
+  column alac_damage TEXT notnull=1 default='' pk=0
   constraint pk(id)
   foreign key job_id -> runs(id) on update NO ACTION on delete NO ACTION
 table runs

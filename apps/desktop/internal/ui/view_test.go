@@ -58,20 +58,28 @@ func (f *fakeActions) SetLocale(tag string)            { f.chosenLocale = tag }
 // software, and a running stage bar's stripes ask for frames until 20 of
 // them ran; still, every input's frames settle at once, which keeps the
 // race detector's run of this package short.
-func stillTester(view func(*ui.Context), w, h int) *ui.Tester {
-	return ui.NewTesterWith(view, w, h, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+func stillTester(view func(), w, h float32) *ui.Tester {
+	return ui.NewTesterWith(view, w, h, ui.TesterOptions{ReduceMotion: true, Preferences: ui.Preferences{ReduceMotion: true}})
 }
 
 func newTestApp(s mode.Settings) (*App, *fakeActions) {
-	post := func(fn func()) { fn() }
+	var a *App
+	post := func(fn func()) {
+		fn()
+		if a != nil {
+			a.Sync()
+		}
+	}
 	act := &fakeActions{}
 	su, _ := fakeSetup(post)
 	// The backdrop's light is drawn only by the tests that look at it.
-	return &App{Store: store.New(post, nil), Art: artwork.New(post), Settings: s, Act: act, Theme: "dark", Setup: su, FlatBackdrop: true}, act
+	a = &App{Store: store.New(post, nil), Art: artwork.New(post), Settings: s, Act: act, Theme: "dark", Setup: su, FlatBackdrop: true}
+	return a, act
 }
 
 func TestQueueWaitsForTheFirstList(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(mode.Settings{Mode: mode.Remote, RemoteURL: "http://nas:18570"})
 	a.Screen = ScreenQueue
 	tt := ui.NewTester(a.View, 1280, 800)
@@ -79,7 +87,7 @@ func TestQueueWaitsForTheFirstList(t *testing.T) {
 		t.Fatalf("texts %q", tt.Texts())
 	}
 	// A window too narrow for the sidebar closes it.
-	tt.SetSize(820, 560)
+	tt.Resize(820, 560)
 	tt.Advance(sidebarSlide)
 	tt.Frame()
 	if tt.HasText("nas:18570") {
@@ -89,6 +97,7 @@ func TestQueueWaitsForTheFirstList(t *testing.T) {
 
 func TestSidebarFollowsTheUserThenTheWidth(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, act := newTestApp(remoteSettings())
 	tt := ui.NewTester(a.View, 1280, 800)
 	if !a.SidebarShown() {
@@ -110,7 +119,7 @@ func TestSidebarFollowsTheUserThenTheWidth(t *testing.T) {
 	}
 	// Narrowed, the window closes it; opened there, it stays until the
 	// window is wide again, which keeps the user's choice.
-	tt.SetSize(820, 560)
+	tt.Resize(820, 560)
 	tt.Frame()
 	if a.SidebarShown() {
 		t.Fatal("the narrow window kept the sidebar")
@@ -120,9 +129,9 @@ func TestSidebarFollowsTheUserThenTheWidth(t *testing.T) {
 	if !a.SidebarShown() || act.applied.HideSidebar {
 		t.Fatalf("opened in the narrow window: shown %v, saved %+v", a.SidebarShown(), act.applied)
 	}
-	tt.SetSize(1280, 800)
+	tt.Resize(1280, 800)
 	tt.Frame()
-	tt.SetSize(820, 560)
+	tt.Resize(820, 560)
 	tt.Frame()
 	if a.SidebarShown() {
 		t.Error("narrowed again, the window kept the sidebar the user opened in the last narrow spell")
@@ -145,6 +154,7 @@ func fakeSetup(post func(func()), opts ...func(*setup.Deps)) (*setup.Setup, *[][
 // opaque. Reduce Transparency (Opaque) gives the sidebar its own ground.
 func TestSidebarShowsTheMaterial(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(mode.Settings{Mode: mode.Remote, RemoteURL: "http://nas:18570"})
 	tt := ui.NewTester(a.View, 1280, 800)
 	tt.SetVibrancy(true)
@@ -159,7 +169,7 @@ func TestSidebarShowsTheMaterial(t *testing.T) {
 	if page.A != 255 {
 		t.Errorf("the content shows the material: %v", page)
 	}
-	a.Opaque = true
+	a.SetOpaque(true)
 	tt.Frame()
 	if side := tt.Image().RGBAAt(b.Dx()*100/1280, b.Dy()*700/800); side.A != 255 {
 		t.Errorf("with Reduce Transparency the sidebar is not opaque: %v", side)

@@ -164,7 +164,7 @@ def track():
             "segments via adaptive 4-stream Range requests with non-destructive tail hedging) and a "
             "decrypt phase (decrypt in-process with internal/fairplay, stream straight into the pure-Go "
             "progressive M4A muxer with inline packet verification for ALAC Rice / Atmos CRC-16 / AAC, "
-            "check container layout or optional ffmpeg full decode when check_integrity is on, fast "
+            "pure-Go container layout verification when check_integrity is on, fast "
             "tail-moov tag, move into downloads_dir). Each phase has its own download.max_attempts "
             "budget; when one runs out the next codec is tried. End states: completed, skipped_existing, "
             "failed and cancelled.")
@@ -207,7 +207,7 @@ def track():
     s.edge(curve(MX, E['bottom'], MX, F['top'] - 1), "encrypted checkpoint\nin temp_dir", (MX, 862))
     G = s.node(MX, 1052, "Pure-Go prog. M4A mux\n+ inline packet verify", "draw", w=230)
     s.edge(curve(MX, F['bottom'], MX, G['top'] - 1), "streaming samples\n(0 plaintext on disk)", (MX, 1020))
-    H = s.node(MX, 1158, "Quick layout verify\n(or optional ffmpeg full)", "publish", w=230)
+    H = s.node(MX, 1158, "Pure-Go container\nlayout verify", "publish", w=230)
     s.edge(curve(MX, G['bottom'], MX, H['top'] - 1), "check_integrity:\ntrue", (MX, 1126))
     I = s.node(MX, 1258, "Fast tail-moov tag:\nmetadata, cover, lyrics", "publish", w=230)
     s.edge(curve(MX, H['bottom'], MX, I['top'] - 1), "ALAC / Atmos / AAC OK", (MX, 1228))
@@ -246,7 +246,7 @@ def track():
 def architecture():
     s = SVG(1260, 610,
             "amdl v2.2 pure-Go architecture",
-            "Four client surfaces (Desktop App, Web Console, CLI and TUI, and MCP server with 39 tools) "
+            "Four client surfaces (Desktop App, Web Console, CLI and TUI, and MCP server with 4 progressive-disclosure tools covering 39 capabilities) "
             "share one pure-Go amdl engine over /api/v1 REST and SSE. Inside amdl, the HTTP API feeds "
             "the job queue backed by SQLite Schema v10, dispatches 7 built-in webhook presets or exec "
             "hooks, and runs each track through adaptive 4-stream Range downloads with tail hedging, "
@@ -272,7 +272,7 @@ def architecture():
     s.node(136, 154, "Desktop App\nmacOS · Win · Linux", "start", w=196)
     s.node(136, 220, "Web Console\n/console/ · 419 KiB gz", "start", w=196)
     s.node(136, 286, "CLI & 20 Hz TUI\nJSON · interactive", "start", w=196)
-    s.node(136, 352, "MCP (39 tools)\n& external scripts", "start", w=196)
+    s.node(136, 352, "MCP (4 tools / 39 ops)\n& external scripts", "start", w=196)
 
     s.group(24, 456, 224, 134, "Automation targets")
     HOOK_T = s.node(136, 498, "7 Presets & Exec\nPlex · Jellyfin · Emby\nNavidrome · Telegram", "start", w=196)

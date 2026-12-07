@@ -7,7 +7,7 @@ description: Download music from Apple Music with the amdl command line or the a
 
 One amdl server, two ways in:
 
-- **MCP tools** (`search_catalog`, `start_download`, `wait_for_job`, …) when this client has the amdl MCP server: use them in a conversation.
+- **MCP tools** (`search_tools`, `call_read`, `call_write`, `call_destructive`) when this client has the amdl MCP server: use them in a conversation. `search_tools` discovers all 39 capabilities and their input schemas; invoke each capability through its safety tier (`call_read`, `call_write`, or `call_destructive`).
 - **The `amdl` command** otherwise, and in shells, scripts and CI. `amdl cli search "<task>"` finds the command for a task; `amdl schema <command>` shows its flags, request and exit codes (`--view full` adds the body and output schemas).
 
 ## Download
@@ -59,6 +59,6 @@ A machine with no wrapper can run one: `amdl wrapper install`, then `amdl servic
 
 ## Setup and diagnosis
 
-- `amdl doctor` checks the server and its wrapper (and reports optional local `ffmpeg` status); every failure carries a hint, and a `simulate` entry says the server writes no files.
+- `amdl doctor` checks the server and its wrapper; every failure carries a hint, and a `simulate` entry says the server writes no files.
 - The server is `--server`, else `AMDL_URL`, else the current context (`amdl context list`), else this machine's backend.
 - `amdl cli setup` prints the MCP configuration for Claude Code, Codex and other clients, and this skill.

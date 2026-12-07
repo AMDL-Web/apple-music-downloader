@@ -8,14 +8,15 @@ import (
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
+	"amdl/internal/domain"
 	"amdl/internal/wrapper"
 )
 
 // simulatedMedia is the simulate-mode backend. Catalog metadata and enhanced
 // media selection run for real before it is reached; everything it is asked to
 // do it only pretends, pacing transfers by a speed drawn from the configured
-// simulate range. It never touches the wrapper, ffmpeg or the disk, so test
-// mode needs neither a decryptor nor ffmpeg, and never deletes a real download
+// simulate range. It never touches the wrapper or the disk, so test
+// mode needs no decryptor, and never deletes a real download
 // even when replacing one. It only reads the disk: a track counts as on disk when a
 // real file is there or when outputs records a simulated commit of it.
 type simulatedMedia struct {
@@ -47,8 +48,6 @@ func (simulatedMedia) lyrics(context.Context, string, wrapper.LyricsRequestOptio
 func (simulatedMedia) lyricsPlain(context.Context, string, string) (string, error) {
 	return simulatedLyricsTTML, nil
 }
-
-func (simulatedMedia) requireTools(context.Context) error { return nil }
 
 func (m simulatedMedia) fetch(ctx context.Context, req fetchRequest, progress transferProgress) (encryptedMedia, error) {
 	size := req.estimatedBytes
@@ -131,7 +130,7 @@ func (m simulatedMedia) decrypt(ctx context.Context, req decryptRequest, hooks d
 	return simulatePause(ctx, simulatedRemuxPause)
 }
 
-func (simulatedMedia) verify(ctx context.Context, _ stagedFile, _ string) error {
+func (simulatedMedia) verify(ctx context.Context, _ stagedFile) error {
 	return simulatePause(ctx, simulatedVerifyPause)
 }
 
@@ -139,7 +138,7 @@ func (simulatedMedia) verify(ctx context.Context, _ stagedFile, _ string) error 
 // manifest named, if any.
 func (simulatedMedia) sampleRate(stagedFile) (int, error) { return 0, nil }
 
-func (simulatedMedia) repairALAC(context.Context, stagedFile, func(int)) error {
+func (simulatedMedia) repairALAC(context.Context, stagedFile, func(*domain.ALACDamage)) error {
 	// verify never fails here, so the pipeline never asks.
 	return errors.New("simulated media has nothing to repair")
 }
@@ -147,6 +146,8 @@ func (simulatedMedia) repairALAC(context.Context, stagedFile, func(int)) error {
 func (simulatedMedia) mkdirAll(string) error { return nil }
 
 func (simulatedMedia) writeFile(string, []byte) error { return nil }
+
+func (simulatedMedia) downloadMotionCover(context.Context, string, string, string) error { return nil }
 
 func (simulatedMedia) stageFile(string, []byte) (func() error, func(), error) {
 	return func() error { return nil }, func() {}, nil

@@ -1,6 +1,7 @@
 package capability
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -109,5 +110,61 @@ func TestBuild(t *testing.T) {
 	}
 	if !Lookup("streamLogs").Stream {
 		t.Error("streamLogs should be a stream")
+	}
+}
+
+func TestToolGroupsAreCanonical(t *testing.T) {
+	for _, c := range All {
+		if c.Tool == "" {
+			if c.Group != "" {
+				t.Errorf("%s has no MCP tool but sets group %q", c.ID(), c.Group)
+			}
+			continue
+		}
+		if !slices.Contains(Groups, c.Group) {
+			t.Errorf("tool %s has invalid group %q; want one of %v", c.Tool, c.Group, Groups)
+		}
+	}
+}
+
+func TestSearchAndSuggestTools(t *testing.T) {
+	var tools []Capability
+	for _, c := range All {
+		if c.Tool != "" {
+			tools = append(tools, c)
+		}
+	}
+	if hits := SearchTools(tools, "reset_resource"); len(hits) == 0 || hits[0].Tool != "reset_resource" {
+		t.Errorf("SearchTools(reset_resource) = %v, want reset_resource first", hits)
+	}
+	if hits := SearchTools(tools, "search_catalog start_download"); len(hits) < 2 || hits[0].Tool != "search_catalog" || hits[1].Tool != "start_download" {
+		t.Errorf("SearchTools(search_catalog start_download) = %v, want search_catalog then start_download", hits)
+	}
+	if hits := SearchTools(tools, "retry failed download"); len(hits) == 0 || hits[0].Tool != "retry_job" {
+		t.Errorf("SearchTools(retry failed download) = %v, want retry_job first", hits)
+	}
+	if hits := SearchTools(tools, "history"); len(hits) == 0 || hits[0].Tool != "clear_downloads" {
+		t.Errorf("SearchTools(history) = %v, want clear_downloads first", hits)
+	}
+	if hits := Search(All, "stop the current download"); len(hits) == 0 || hits[0].Command != "jobs cancel" {
+		t.Errorf("Search(stop the current download) = %v, want jobs cancel first", hits)
+	}
+	if hits := SearchTools(tools, "stop the current download"); len(hits) == 0 || hits[0].Tool != "cancel_job" {
+		t.Errorf("SearchTools(stop the current download) = %v, want cancel_job first", hits)
+	}
+	var appleTools []Capability
+	for _, c := range tools {
+		if c.Group == "apple" {
+			appleTools = append(appleTools, c)
+		}
+	}
+	if hits := SearchTools(appleTools, "songs"); len(hits) == 0 || hits[0].Tool != "list_apple_library" {
+		t.Errorf("SearchTools(apple, songs) = %v, want list_apple_library first", hits)
+	}
+	if hits := SearchTools(appleTools, "start"); len(hits) != 0 {
+		t.Errorf("SearchTools(apple, start) = %v, want no hits from stripped sibling start_download", hits)
+	}
+	if got := SuggestTools(tools, "get_stauts"); len(got) == 0 || got[0] != "get_status" {
+		t.Errorf("SuggestTools(get_stauts) = %v, want get_status first", got)
 	}
 }

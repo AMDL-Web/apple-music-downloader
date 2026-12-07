@@ -113,6 +113,9 @@ export const testNetworkConfig = (target, value) =>
   request('POST', '/api/v1/config/test-network', undefined, { body: { target, value }, timeoutMs: LOOKUP_TIMEOUT_MS });
 /** Stops the server and starts it again in place (202); it does not answer until it is back up. */
 export const restartSystem = () => request('POST', '/api/v1/system/restart');
+/** Runs or returns a cached bounded R/W throughput probe for downloads_dir and temp_dir. */
+export const probeStorage = (refresh = false) =>
+  request('POST', '/api/v1/system/storage-probe', undefined, { body: refresh ? { refresh: true } : {}, timeoutMs: 20000 });
 export const getHooks = () => request('GET', '/api/v1/hooks');
 /** The services a webhook can be made from: {presets: [{id, name, kind, events, fields}]}; the backend builds each one's request. */
 export const getHookPresets = () => request('GET', '/api/v1/hooks/presets');

@@ -259,6 +259,15 @@ func (c *Client) System(ctx context.Context) (SystemInfo, error) {
 	return s, err
 }
 
+// ProbeStorage calls POST /api/v1/system/storage-probe to measure and cache
+// sequential R/W speed across downloads_dir and temp_dir.
+func (c *Client) ProbeStorage(ctx context.Context, refresh bool) (StorageProbeResult, error) {
+	var res StorageProbeResult
+	body := map[string]bool{"refresh": refresh}
+	err := c.WithTimeout(20*time.Second).do(ctx, http.MethodPost, "/api/v1/system/storage-probe", nil, body, &res)
+	return res, err
+}
+
 // WrapperStatus reads GET /api/v1/wrapper/status.
 func (c *Client) WrapperStatus(ctx context.Context) (WrapperStatus, error) {
 	var s WrapperStatus

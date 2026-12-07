@@ -39,6 +39,7 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 	// previous codec's quality paired with the new codec's name; setItemQuality
 	// repopulates them once the new attempt's actual quality is known.
 	item.BitDepth, item.SampleRate, item.Bitrate = 0, 0, 0
+	item.ALACDamage = nil
 	// Same reasoning for the progress breakdown: the stages this codec has yet
 	// to run must not still be reporting the previous codec's results.
 	item.Progress.ResetForAttempt()
@@ -89,6 +90,7 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 	// Decrypt phase: decrypt, remux, verify, tag and commit the bytes fetched
 	// above. A retry re-runs only this phase.
 	_, decryptAttempts, decryptErr := retryValue(ctx, maxAttempts, retryBackoff, func(n int) (struct{}, error) {
+		item.ALACDamage = nil
 		attempts := clampAttempts(maxAttempts)
 		d.setItemAttempt(ctx, r.reporter, item, "decrypt", n, attempts, fmt.Sprintf("Decrypting %s (%d/%d)", codecName, n, attempts))
 		return struct{}{}, d.downloadEnhancedCodec(ctx, r.job, item, r.song, codec, r.awaitEnrich, attempt.outPath, attempt.enhanced, &attempt.keys, r.reporter, set, &r.timings)

@@ -30,7 +30,6 @@ func TestSystemInfo(t *testing.T) {
 	cfg.Download.MaxParallelDownloads = 4
 	cfg.Download.DownloadsDir = t.TempDir()
 	cfg.Download.TempDir = filepath.Join(t.TempDir(), "missing")
-	cfg.Tools.FFmpeg = "amdl-test-tool-that-does-not-exist"
 	cfg.Server.Listen = "0.0.0.0:19090"
 	cfg.Database.Path = "data/test/amdl.db"
 	cfg.Logging.BufferSize = 321
@@ -69,14 +68,8 @@ func TestSystemInfo(t *testing.T) {
 		DefaultStorefront    *string        `json:"default_storefront"`
 		RawJobs              map[string]int `json:"jobs"`
 		RawPools             map[string]int `json:"pools"`
-		Tools                []struct {
-			Name      string `json:"name"`
-			Available bool   `json:"available"`
-			Path      string `json:"path"`
-			Error     string `json:"error"`
-		} `json:"tools"`
-		Startup map[string]any `json:"startup"`
-		Storage []struct {
+		Startup              map[string]any `json:"startup"`
+		Storage              []struct {
 			Name       string  `json:"name"`
 			Path       string  `json:"path"`
 			FreeBytes  *uint64 `json:"free_bytes"`
@@ -123,9 +116,6 @@ func TestSystemInfo(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got.Startup, wantStartup) {
 		t.Errorf("startup = %v, want %v", got.Startup, wantStartup)
-	}
-	if len(got.Tools) != 1 || got.Tools[0].Name != "ffmpeg" || got.Tools[0].Available || got.Tools[0].Error == "" {
-		t.Errorf("tools = %+v, want ffmpeg missing with an error", got.Tools)
 	}
 	if len(got.Storage) != 2 || got.Storage[0].Name != "downloads_dir" || got.Storage[1].Name != "temp_dir" {
 		t.Fatalf("storage = %+v, want downloads_dir and temp_dir", got.Storage)

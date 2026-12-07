@@ -14,6 +14,7 @@ import (
 
 func TestSettingsFieldsCoverRuntimeConfig(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	spec, err := os.ReadFile("../../../../internal/api/openapi.yaml")
 	if err != nil {
 		t.Fatalf("read the API contract: %v", err)
@@ -75,7 +76,9 @@ func filesApp(t *testing.T) (*App, *ui.Tester) {
 		"library_path_format": "library/{AlbumName}/{SongNumber}", "playlist_path_format": "playlists/{PlaylistName}",
 		"station_path_format": "stations/{StationName}",
 	}}
-	return a, ui.NewTester(a.View, 1280, 1600) // tall enough to show every field
+	tt := ui.NewTester(a.View, 1280, 1600) // tall enough to show every field
+	tt.Frame()
+	return a, tt
 }
 
 // clickFieldOf clicks the wide input under the field's last line of text,
@@ -87,11 +90,12 @@ func clickFieldOf(t *testing.T, tt *ui.Tester, text string) {
 	if !ok {
 		t.Fatalf("no field says %q: %q", text, tt.Texts())
 	}
-	tt.ClickAt(r.X+40, r.Y+r.H+10+16)
+	tt.ClickAt(ui.Point{X: r.X + 40, Y: r.Y + r.H + 10 + 16})
 }
 
 func TestFolderAndNameChangesAskFirst(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, tt := filesApp(t)
 	clickFieldOf(t, tt, "Downloads folder")
 	tt.Type("/new")
@@ -136,10 +140,12 @@ func TestFolderAndNameChangesAskFirst(t *testing.T) {
 // so the reason is about the text it shows; Revert or an edit drops both.
 func TestRefusedChangeStaysInItsField(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	const key, refused, why = "download.library_path_format", "library/{AlbumName}/{TrackNumber}", "file name needs {SongNumber}"
 	refuse := func(a *App, tt *ui.Tester) {
 		a.Store.Config.Failed = map[string]string{key: why}
 		a.Store.Config.Refused = map[string]any{key: refused}
+		a.Sync()
 		tt.Frame()
 	}
 	a, tt := filesApp(t)
@@ -171,6 +177,7 @@ func TestRefusedChangeStaysInItsField(t *testing.T) {
 
 func TestTemporaryFolderAppliesWithoutAsking(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	_, tt := filesApp(t)
 	clickFieldOf(t, tt, "Temporary folder")
 	tt.Type("/amdl")
@@ -183,6 +190,7 @@ func TestTemporaryFolderAppliesWithoutAsking(t *testing.T) {
 
 func TestAccountSectionOffersTheLoginOnlyWhereItWorks(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.GoSettings("account")
 	sv := &a.Store.Server
@@ -193,6 +201,7 @@ func TestAccountSectionOffersTheLoginOnlyWhereItWorks(t *testing.T) {
 		t.Errorf("native engine with no account: %q", tt.Texts())
 	}
 	a.Store.Login.Err, a.Store.Login.Code = "wrong", "authentication_failed"
+	a.Sync()
 	tt.Frame()
 	if !tt.HasText("Apple did not accept the Apple ID, the password or the code.") {
 		t.Errorf("a refused login: %q", tt.Texts())
@@ -204,6 +213,7 @@ func TestAccountSectionOffersTheLoginOnlyWhereItWorks(t *testing.T) {
 // is signed in.
 func TestStorefrontShowsOnlyWithoutAnAccount(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.GoSettings("account")
 	sv := &a.Store.Server
@@ -214,12 +224,14 @@ func TestStorefrontShowsOnlyWithoutAnAccount(t *testing.T) {
 		t.Fatalf("before the accounts are read: %q", tt.Texts())
 	}
 	sv.Wrapper, sv.Accounts = &client.WrapperStatus{Ready: true, LoginSupported: true}, []client.Account{}
+	a.Sync()
 	tt.Frame()
 	if !tt.HasText("Storefront") || !tt.HasText("Catalog language") {
 		t.Fatalf("no account: %q", tt.Texts())
 	}
 	sv.Wrapper.LoggedIn = true
 	sv.Accounts = []client.Account{{ID: "a", Name: "a@b.c", Region: "cn", Default: true, State: client.AccountActive}}
+	a.Sync()
 	tt.Frame()
 	if tt.HasText("Storefront") || !tt.HasText("Catalog language") {
 		t.Fatalf("an account is signed in: %q", tt.Texts())
@@ -228,6 +240,7 @@ func TestStorefrontShowsOnlyWithoutAnAccount(t *testing.T) {
 
 func TestSettingsOpenAtASectionAndScrollFreelyFromThere(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	// Nothing set up yet: Settings opens at Connection, below the
 	// backend's message.
 	a, _ := newTestApp(mode.Settings{})
@@ -237,16 +250,16 @@ func TestSettingsOpenAtASectionAndScrollFreelyFromThere(t *testing.T) {
 		tt.Frame()
 	}
 	st := a.scrolls["settings"]
-	if st == nil || st.Y == 0 || a.set.page != "connection" {
+	if st == nil || st.Y() == 0 || a.set.page != "connection" {
 		t.Fatalf("Settings opened at %+v marking %q, want Connection at the top", st, a.set.page)
 	}
 	// Scrolled back up, the page stays where the user put it.
-	st.Y = 0
+	st.ScrollTo(0, 0)
 	for range 5 {
 		tt.Frame()
 	}
-	if st.Y != 0 || a.set.pin != "" {
-		t.Errorf("the page went back to %v (pin %q) after the user scrolled", st.Y, a.set.pin)
+	if st.Y() != 0 || a.set.pin != "" {
+		t.Errorf("the page went back to %v (pin %q) after the user scrolled", st.Y(), a.set.pin)
 	}
 }
 
@@ -254,6 +267,7 @@ func TestSettingsOpenAtASectionAndScrollFreelyFromThere(t *testing.T) {
 // with no dot left hanging after it.
 func TestVersionLeavesOutWhatIsNotKnown(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	for _, c := range []struct{ version, commit, want string }{
 		{"dev", "", "dev"},
 		{"2.0.0", "4ee45a99f1c2", "2.0.0 · 4ee45a9"},
@@ -270,11 +284,13 @@ func TestVersionLeavesOutWhatIsNotKnown(t *testing.T) {
 // app runs restarts by itself, so it offers none.
 func TestPendingRestartOffersARestart(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.GoSettings("jobs")
 	a.Store.Server.Read = time.Now()
 	a.Store.Config.Values = map[string]any{"download": map[string]any{"max_running_jobs": 5.0}}
 	fieldY := func(tt *ui.Tester) float32 {
+		tt.Frame()
 		r, ok := tt.Find("Jobs at once")
 		if !ok {
 			t.Fatalf("no Jobs at once field in %q", tt.Texts())
@@ -282,9 +298,9 @@ func TestPendingRestartOffersARestart(t *testing.T) {
 		return r.Y
 	}
 	before := fieldY(ui.NewTester(a.View, 1280, 1600))
-	a.Store.Config.PendingRestart = []string{"download.max_running_jobs", "wrapper.address"}
+	a.Store.Config.PendingRestart = []string{"download.max_running_jobs", "catalog.language"}
 	tt := ui.NewTester(a.View, 1280, 1600)
-	if !tt.HasText("Restart to apply Jobs at once, Wrapper address") {
+	if !tt.HasText("Restart to apply Jobs at once, Catalog language") {
 		t.Fatalf("no restart offer: %q", tt.Texts())
 	}
 	// The bar floats over the sections: the fields stay where they were.
@@ -299,10 +315,94 @@ func TestPendingRestartOffersARestart(t *testing.T) {
 	a.Store.Config.Restarting = false
 	a.Store.AutoRestart = true
 	tt = ui.NewTester(a.View, 1280, 1600)
-	if tt.HasText("Restart to apply Jobs at once, Wrapper address") {
+	if tt.HasText("Restart to apply Jobs at once, Catalog language") {
 		t.Fatal("the app's own backend restarts by itself; no offer")
 	}
-	if got := pendingLabels([]string{"wrapper.address", "nope.key"}); len(got) != 2 || got[0] != "Wrapper address" || got[1] != "nope.key" {
+	if got := pendingLabels([]string{"catalog.language", "nope.key"}); len(got) != 2 || got[0] != "Catalog language" || got[1] != "nope.key" {
 		t.Fatalf("pendingLabels = %q", got)
 	}
+}
+
+func TestStorageCrossVolumeAdviceAndConfirm(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	b := func(v bool) *bool { return &v }
+
+	t.Run("same volume shows quiet badge and no advice card", func(t *testing.T) {
+		a, tt := filesApp(t)
+		a.Store.Server.System = &client.SystemInfo{
+			Storage: []client.Storage{
+				{Name: "downloads_dir", Path: "/music", FreeBytes: 500 << 30, TotalBytes: 1000 << 30, VolumeID: "mnt:1"},
+				{Name: "temp_dir", Path: "/music/tmp", FreeBytes: 500 << 30, TotalBytes: 1000 << 30, VolumeID: "mnt:1"},
+			},
+			StorageRelation: &client.StorageRelation{
+				SameVolume:     b(true),
+				Recommendation: "same_volume",
+			},
+		}
+		a.Sync()
+		tt.Frame()
+		if !tt.HasText("Same volume as Downloads") {
+			t.Fatalf("missing same-volume badge in %q", tt.Texts())
+		}
+		if tt.HasText("Use same-volume folder…") || tt.HasText("Test disk speed") {
+			t.Fatalf("unexpected cross-volume actions on same volume: %q", tt.Texts())
+		}
+	})
+
+	t.Run("cross volume untested shows actions and opens confirmation dialog", func(t *testing.T) {
+		a, tt := filesApp(t)
+		a.Store.Server.System = &client.SystemInfo{
+			Storage: []client.Storage{
+				{Name: "downloads_dir", Path: "/mnt/d/music", FreeBytes: 500 << 30, TotalBytes: 1000 << 30, VolumeID: "mnt:2"},
+				{Name: "temp_dir", Path: "/tmp/amdl", FreeBytes: 10 << 30, TotalBytes: 16 << 30, VolumeID: "mnt:1"},
+			},
+			StorageRelation: &client.StorageRelation{
+				SameVolume:       b(false),
+				SamePhysicalDisk: b(false),
+				Recommendation:   "cross_volume_untested",
+				SuggestedTempDir: "/mnt/d/amdl-tmp",
+			},
+		}
+		a.Sync()
+		tt.Frame()
+		if !tt.HasText("Downloads and temporary folders are on different volumes") || !tt.HasText("Test disk speed") {
+			t.Fatalf("missing untested cross-volume card in %q", tt.Texts())
+		}
+		if err := tt.Click("Use same-volume folder…"); err != nil {
+			t.Fatalf("click move action: %v", err)
+		}
+		if !tt.HasText("Move temporary folder to Downloads volume?") || !tt.HasText("/mnt/d/amdl-tmp") {
+			t.Fatalf("confirmation dialog missing target path: %q", tt.Texts())
+		}
+	})
+
+	t.Run("keep fast temp shows probed metrics and hides move button", func(t *testing.T) {
+		a, tt := filesApp(t)
+		a.Store.Server.System = &client.SystemInfo{
+			Storage: []client.Storage{
+				{Name: "downloads_dir", Path: "/mnt/hdd/music", FreeBytes: 500 << 30, TotalBytes: 1000 << 30, VolumeID: "mnt:2", IsNetwork: b(false)},
+				{Name: "temp_dir", Path: "/tmp/amdl", FreeBytes: 10 << 30, TotalBytes: 16 << 30, VolumeID: "mnt:1", IsNetwork: b(false)},
+			},
+			StorageRelation: &client.StorageRelation{
+				SameVolume:       b(false),
+				SamePhysicalDisk: b(false),
+				Recommendation:   "keep_fast_temp",
+				ProbeCached:      true,
+				CachedProbe: &client.StorageProbeResult{
+					Recommendation: "keep_fast_temp",
+					Downloads:      client.StorageDirProbe{Path: "/mnt/hdd/music", WriteMBps: 95.5, ReadMBps: 112.0},
+					Temp:           client.StorageDirProbe{Path: "/tmp/amdl", WriteMBps: 1480.0, ReadMBps: 2300.0},
+				},
+			},
+		}
+		a.Sync()
+		tt.Frame()
+		if !tt.HasText("Cross-volume: temporary folder is much faster") || !tt.HasText("Re-test speed") {
+			t.Fatalf("missing keep_fast_temp card in %q", tt.Texts())
+		}
+		if tt.HasText("Use same-volume folder…") {
+			t.Fatalf("keep_fast_temp should not offer move button: %q", tt.Texts())
+		}
+	})
 }

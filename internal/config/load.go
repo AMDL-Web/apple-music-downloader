@@ -32,12 +32,23 @@ func Load(path string) (Config, error) {
 // startup warning.
 var retiredKeys = map[string]string{
 	"download.force_overwrite":      "records decide what downloads; download.overwrite_existing replaces a file already at a track's path, and Reset downloads a record again",
+	"download.integrity_mode":       "amdl verifies all audio codecs in pure Go when download.check_integrity is enabled",
+	"tools.ffmpeg":                  "amdl muxes and verifies all audio codecs in pure Go and no longer uses ffmpeg",
 	"wrapper.data_dir":              "amdl now runs Apple Music natively in-process",
 	"wrapper.address":               "amdl now runs Apple Music natively in-process without an external wrapper",
 	"wrapper.token":                 "amdl now runs Apple Music natively in-process without an external wrapper",
 	"wrapper.timeout_seconds":       "amdl now runs Apple Music natively in-process without an external wrapper",
 	"wrapper.login_timeout_seconds": "amdl now runs Apple Music natively in-process without an external wrapper",
 	"catalog.media_user_token":      "amdl reads each account's media-user-token natively in-process",
+}
+
+// retiredSections are top-level YAML sections whose keys have all been retired.
+// If a config file leaves one empty or null (for example a commented-out tools
+// section) or becomes empty once its retired keys are dropped, the section node
+// itself is removed so unknownKeys does not reject it.
+var retiredSections = map[string]bool{
+	"tools":   true,
+	"wrapper": true,
 }
 
 // RetiredKey is a retired key found in a config file and what replaces it.
@@ -63,48 +74,166 @@ func RetiredKeys(path string) []RetiredKey {
 }
 
 // dropRetiredKeys returns raw without the retiredKeys leaves and the dotted
-// keys it removed, sorted. A document that does not parse as a map of sections
-// is returned unchanged, leaving the error to the typed decoder.
+// keys it removed, sorted. It operates on yaml.Node (resolving aliases and
+// YAML merge keys <<) so retired settings supplied via merges are dropped
+// while unquoted scalar spellings (such as numeric or date-like paths) remain
+// untouched for the typed decoder. A document that does not parse as a map of
+// sections is returned unchanged, leaving the error to the typed decoder.
 func dropRetiredKeys(raw []byte) ([]byte, []string) {
 	var doc yaml.Node
-	if err := yaml.Unmarshal(raw, &doc); err != nil || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+	if err := yaml.Unmarshal(raw, &doc); err != nil || len(doc.Content) != 1 {
+		return raw, nil
+	}
+	sections, ok := flattenMapping(doc.Content[0], 0)
+	if !ok {
 		return raw, nil
 	}
 	var dropped []string
-	root := doc.Content[0]
-	keptRoot := root.Content[:0:0]
-	for i := 0; i+1 < len(root.Content); i += 2 {
-		sectionNode, leaves := root.Content[i], root.Content[i+1]
+	changed := false
+	keptSections := make([]*yaml.Node, 0, len(sections))
+	for i := 0; i+1 < len(sections); i += 2 {
+		sectionNode, valNode := sections[i], sections[i+1]
+		if sectionNode.Kind != yaml.ScalarNode {
+			keptSections = append(keptSections, sectionNode, valNode)
+			continue
+		}
 		section := sectionNode.Value
-		if leaves.Kind != yaml.MappingNode {
-			keptRoot = append(keptRoot, sectionNode, leaves)
+		resolved := resolveAlias(valNode)
+		if retiredSections[section] && resolved != nil && resolved.Kind == yaml.ScalarNode && resolved.Tag == "!!null" {
+			changed = true
 			continue
 		}
-		kept := leaves.Content[:0:0]
-		for j := 0; j+1 < len(leaves.Content); j += 2 {
-			key := section + "." + leaves.Content[j].Value
-			if _, retired := retiredKeys[key]; retired {
-				dropped = append(dropped, key)
-				continue
+		leaves, isMap := flattenMapping(valNode, 0)
+		if !isMap {
+			keptSections = append(keptSections, sectionNode, valNode)
+			continue
+		}
+		kept := make([]*yaml.Node, 0, len(leaves))
+		for j := 0; j+1 < len(leaves); j += 2 {
+			if leaves[j].Kind == yaml.ScalarNode {
+				key := section + "." + leaves[j].Value
+				if _, retired := retiredKeys[key]; retired {
+					dropped = append(dropped, key)
+					changed = true
+					continue
+				}
 			}
-			kept = append(kept, leaves.Content[j], leaves.Content[j+1])
+			kept = append(kept, leaves[j], leaves[j+1])
 		}
-		leaves.Content = kept
-		if len(kept) == 0 && len(dropped) > 0 && section == "wrapper" {
+		if len(kept) == 0 && retiredSections[section] {
+			changed = true
 			continue
 		}
-		keptRoot = append(keptRoot, sectionNode, leaves)
+		keptSections = append(keptSections, sectionNode, &yaml.Node{
+			Kind:    yaml.MappingNode,
+			Tag:     "!!map",
+			Content: kept,
+		})
 	}
-	root.Content = keptRoot
-	if len(dropped) == 0 {
+	if !changed {
 		return raw, nil
 	}
-	out, err := yaml.Marshal(&doc)
+	rebuilt := yaml.Node{
+		Kind: yaml.DocumentNode,
+		Content: []*yaml.Node{{
+			Kind:    yaml.MappingNode,
+			Tag:     "!!map",
+			Content: keptSections,
+		}},
+	}
+	out, err := yaml.Marshal(&rebuilt)
 	if err != nil {
 		return raw, nil
 	}
 	slices.Sort(dropped)
+	dropped = slices.Compact(dropped)
 	return out, dropped
+}
+
+func resolveAlias(n *yaml.Node) *yaml.Node {
+	for i := 0; i < 16 && n != nil && n.Kind == yaml.AliasNode && n.Alias != nil; i++ {
+		n = n.Alias
+	}
+	return n
+}
+
+func cloneNode(n *yaml.Node, depth int) *yaml.Node {
+	if n == nil || depth > 32 {
+		return n
+	}
+	n = resolveAlias(n)
+	cp := *n
+	cp.Anchor = ""
+	if len(n.Content) > 0 {
+		cp.Content = make([]*yaml.Node, len(n.Content))
+		for i, child := range n.Content {
+			cp.Content[i] = cloneNode(child, depth+1)
+		}
+	}
+	return &cp
+}
+
+// flattenMapping expands YAML merge keys (<<) and aliases in a mapping node
+// with standard precedence (explicit keys win over merged keys; earlier
+// sequence merge entries win over later ones) while keeping every scalar node's
+// original spelling and preserving duplicate explicit keys for strict decoding.
+func flattenMapping(n *yaml.Node, depth int) ([]*yaml.Node, bool) {
+	n = resolveAlias(n)
+	if n == nil || n.Kind != yaml.MappingNode || depth > 16 {
+		return nil, false
+	}
+	out := make([]*yaml.Node, 0, len(n.Content))
+	seen := make(map[string]bool, len(n.Content)/2)
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		k, v := n.Content[i], n.Content[i+1]
+		if k.Kind == yaml.ScalarNode && k.Tag == "!!merge" {
+			continue
+		}
+		seen[k.Value] = true
+		out = append(out, cloneNode(k, depth+1), cloneNode(v, depth+1))
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		k, v := n.Content[i], n.Content[i+1]
+		if k.Kind != yaml.ScalarNode || k.Tag != "!!merge" {
+			continue
+		}
+		target := resolveAlias(v)
+		switch {
+		case target != nil && target.Kind == yaml.MappingNode:
+			if merged, ok := flattenMapping(target, depth+1); ok {
+				for j := 0; j+1 < len(merged); j += 2 {
+					if !seen[merged[j].Value] {
+						seen[merged[j].Value] = true
+						out = append(out, merged[j], merged[j+1])
+					}
+				}
+			}
+		case target != nil && target.Kind == yaml.SequenceNode:
+			validSeq := true
+			var seqMerged []*yaml.Node
+			for _, item := range target.Content {
+				merged, ok := flattenMapping(item, depth+1)
+				if !ok {
+					validSeq = false
+					break
+				}
+				seqMerged = append(seqMerged, merged...)
+			}
+			if validSeq {
+				for j := 0; j+1 < len(seqMerged); j += 2 {
+					if !seen[seqMerged[j].Value] {
+						seen[seqMerged[j].Value] = true
+						out = append(out, seqMerged[j], seqMerged[j+1])
+					}
+				}
+			} else {
+				out = append(out, cloneNode(k, depth+1), cloneNode(v, depth+1))
+			}
+		default:
+			out = append(out, cloneNode(k, depth+1), cloneNode(v, depth+1))
+		}
+	}
+	return out, true
 }
 
 // LoadGenerated is Load for a config.yaml a program writes for itself, as the

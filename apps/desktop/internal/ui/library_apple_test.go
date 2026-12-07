@@ -47,7 +47,7 @@ func bulkApp(t *testing.T, n, w int) (*App, *ui.Tester, func(until func() bool))
 	s := a.Store
 	run(func() bool { return s.Loaded })
 	a.Go(ScreenLibrary)
-	tt := stillTester(a.View, w, 800)
+	tt := stillTester(a.View, float32(w), 800)
 	run(func() bool { return s.Library.AppleStatus == store.SearchReady })
 	tt.Frame()
 	return a, tt, run
@@ -61,7 +61,7 @@ func pointAt(t *testing.T, tt *ui.Tester, text string) {
 	if !ok {
 		t.Fatalf("no element shows %q in %q", text, tt.Texts())
 	}
-	tt.Move(r.X+r.W/2, r.Y+r.H/2)
+	tt.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Advance(300 * time.Millisecond)
 	tt.Frame()
 }
@@ -81,6 +81,7 @@ func builtAlbums(tt *ui.Tester) int {
 // grid builds only the rows in view, down to the last album.
 func TestTheAppleGridBuildsOnlyTheRowsInView(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, tt, _ := bulkApp(t, 2000, 1280)
 	if n := len(a.Store.Library.Apple.Items); n != 2000 {
 		t.Fatalf("read %d of 2000 albums", n)
@@ -91,17 +92,17 @@ func TestTheAppleGridBuildsOnlyTheRowsInView(t *testing.T) {
 	}
 	scrollKey := "apple-" + appleListKey(a.Store.Library.AppleAccount, "albums")
 	st := a.scrolls[scrollKey]
-	if st == nil || st.MaxY <= 0 {
+	if st == nil || st.MaxY() <= 0 {
 		t.Fatalf("missing or non-scrollable apple grid state %q: %+v", scrollKey, st)
 	}
 	for _, pos := range []struct {
 		name string
 		y    float32
 	}{
-		{"mid", st.MaxY / 2},
-		{"bottom", st.MaxY},
+		{"mid", st.MaxY() / 2},
+		{"bottom", st.MaxY()},
 	} {
-		st.Y = pos.y
+		st.ScrollTo(0, pos.y)
 		tt.Frame()
 		if n := builtAlbums(tt); n < 10 || n > 60 {
 			t.Fatalf("scrolled to %s (y=%.0f), the grid built %d tiles", pos.name, pos.y, n)
@@ -127,6 +128,7 @@ func appleItem(s *store.Store, name string) domain.AppleLibraryItem {
 // catalog does not have.
 func TestALibraryOnlyPlaylistOpensItsPageWithItsSongs(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, run := demoApp(t)
 	s := a.Store
 	run(func() bool { return s.Loaded })
@@ -156,7 +158,7 @@ func TestALibraryOnlyPlaylistOpensItsPageWithItsSongs(t *testing.T) {
 	}
 	// A song's download shows while its row is pointed at.
 	row, _ := tt.Find("Paper Satellites")
-	tt.Move(row.X+row.W/2, row.Y+row.H/2)
+	tt.MoveTo(ui.Point{X: row.X + row.W/2, Y: row.Y + row.H/2})
 	tt.Advance(300 * time.Millisecond)
 	tt.Frame()
 	if _, ok := tt.Find("Download Paper Satellites"); !ok {
@@ -168,6 +170,7 @@ func TestALibraryOnlyPlaylistOpensItsPageWithItsSongs(t *testing.T) {
 // mark of a download under way does, opens the album's page when clicked.
 func TestAnAppleTileInTheQueueOpensItsAlbum(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, run := demoApp(t)
 	s := a.Store
 	run(func() bool { return s.Loaded })
@@ -184,7 +187,7 @@ func TestAnAppleTileInTheQueueOpensItsAlbum(t *testing.T) {
 	if !ok {
 		t.Fatalf("no queued mark on the tile: %q", tt.Texts())
 	}
-	tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+	tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Advance(500 * time.Millisecond)
 	if a.Screen != ScreenAlbum {
 		t.Errorf("a click on the queued mark left screen %v, want the album's page", a.Screen)
@@ -197,6 +200,7 @@ func TestAnAppleTileInTheQueueOpensItsAlbum(t *testing.T) {
 // the rest. Only the record decides; nothing reads the disk.
 func TestAnAppleTileOfAPartRecordOffersTheRest(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, run := demoApp(t)
 	s := a.Store
 	run(func() bool { return s.Loaded })
@@ -212,6 +216,7 @@ func TestAnAppleTileOfAPartRecordOffersTheRest(t *testing.T) {
 	s.Library.Kept[it.CatalogID] = true
 	s.Library.Marks[domain.ResourceRef{Kind: domain.ResourceAlbum, ID: it.CatalogID}] = &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: it.CatalogID,
 		State: domain.RecordComplete, TracksDone: 1, TracksWanted: 1}
+	a.Sync()
 	tt.Frame()
 	if _, ok := tt.Find("In Library: open it"); ok {
 		t.Fatal("a part record shows the plain check")
@@ -220,7 +225,7 @@ func TestAnAppleTileOfAPartRecordOffersTheRest(t *testing.T) {
 	if !ok {
 		t.Fatalf("no partial mark on the tile: %q", tt.Texts())
 	}
-	tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+	tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Frame()
 	if _, on := s.Search.Starting[store.HitKey(client.SearchHit{Type: "album", ID: it.CatalogID})]; !on {
 		t.Error("the click started no download of the album")
@@ -234,6 +239,7 @@ func TestAnAppleTileOfAPartRecordOffersTheRest(t *testing.T) {
 // download it again.
 func TestAnAppleTileOfADownloadedRecordOffersItAgain(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, run := demoApp(t)
 	s := a.Store
 	run(func() bool { return s.Loaded })
@@ -244,12 +250,13 @@ func TestAnAppleTileOfADownloadedRecordOffersItAgain(t *testing.T) {
 	s.Library.Kept[it.CatalogID] = true
 	s.Library.Marks[domain.ResourceRef{Kind: domain.ResourceAlbum, ID: it.CatalogID}] = &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: it.CatalogID,
 		State: domain.RecordComplete, TracksDone: 6, TracksWanted: 6, WantedAll: true}
+	a.Sync()
 	tt.Frame()
 	r, ok := tt.Find("Salt & Static is in your library: download again")
 	if !ok {
 		t.Fatalf("no downloaded mark on the tile: %q", tt.Texts())
 	}
-	tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+	tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Frame()
 	if a.asking == nil || !a.asking.open {
 		t.Errorf("a click on a downloaded album's mark asked nothing")
@@ -260,6 +267,7 @@ func TestAnAppleTileOfADownloadedRecordOffersItAgain(t *testing.T) {
 // the others, from the corner of a cover pointed at.
 func TestTheLibraryAddsFromTheAppleLibrary(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, run := demoApp(t)
 	s := a.Store
 	run(func() bool { return s.Loaded })
@@ -290,6 +298,7 @@ func TestTheLibraryAddsFromTheAppleLibrary(t *testing.T) {
 // nothing, the rest while it holds part, Download again once it is whole.
 func TestAnAppleAlbumOpenedFromTheLibraryOffersItsDownload(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	for _, c := range []struct {
 		name string
 		done int
@@ -337,6 +346,7 @@ func TestAnAppleAlbumOpenedFromTheLibraryOffersItsDownload(t *testing.T) {
 // so the new tab shows its items immediately without a stale "No matches" state.
 func TestLibraryTabSwitchClearsZeroMatchFilter(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, run := demoApp(t)
 	s := a.Store
 	run(func() bool { return s.Loaded })
@@ -346,6 +356,7 @@ func TestLibraryTabSwitchClearsZeroMatchFilter(t *testing.T) {
 	tt.Frame()
 
 	a.lib.filter = "no-such-item-anywhere"
+	a.Sync()
 	tt.Frame()
 	if !tt.HasText("No matches for “no-such-item-anywhere”") {
 		t.Fatalf("expected nomatch message before switching tabs: %q", tt.Texts())
@@ -363,6 +374,7 @@ func TestLibraryTabSwitchClearsZeroMatchFilter(t *testing.T) {
 // Each Apple Music account keeps its own Library scroll position per kind.
 func TestLibraryScrollStateIsScopedPerAccount(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	makeItems := func(prefix string, n int) []domain.AppleLibraryItem {
 		out := make([]domain.AppleLibraryItem, n)
 		for i := range n {
@@ -401,11 +413,11 @@ func TestLibraryScrollStateIsScopedPerAccount(t *testing.T) {
 	run(func() bool { return s.Library.AppleStatus == store.SearchReady && s.Library.AppleAccount == "cn" })
 	tt.Frame()
 
-	tt.Scroll(700, 500, 0, 120)
+	tt.Scroll(ui.Point{X: 700, Y: 500}, 0, 120)
 	tt.Frame()
 	cnKey := "apple-" + appleListKey("cn", "playlists")
 	jpKey := "apple-" + appleListKey("jp", "playlists")
-	if got := a.scrolls[cnKey].Y; abs32(got-120) > 1 {
+	if got := a.scrolls[cnKey].Y(); abs32(got-120) > 1 {
 		t.Fatalf("expected CN playlists scrolled to ~120, got %.1f", got)
 	}
 
@@ -414,7 +426,7 @@ func TestLibraryScrollStateIsScopedPerAccount(t *testing.T) {
 	}
 	run(func() bool { return s.Library.AppleStatus == store.SearchReady && s.Library.AppleAccount == "jp" })
 	tt.Frame()
-	if got := a.scrolls[jpKey].Y; got != 0 {
+	if got := a.scrolls[jpKey].Y(); got != 0 {
 		t.Errorf("JP playlists inherited CN scroll offset: got %.1f, want 0", got)
 	}
 	if !tt.HasText("JP Playlist 000") {
@@ -425,7 +437,7 @@ func TestLibraryScrollStateIsScopedPerAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if got := a.scrolls[cnKey].Y; abs32(got-120) > 1 {
+	if got := a.scrolls[cnKey].Y(); abs32(got-120) > 1 {
 		t.Errorf("CN playlists lost its scroll offset after switching back: got %.1f, want 120", got)
 	}
 }

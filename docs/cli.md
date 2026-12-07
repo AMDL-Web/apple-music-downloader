@@ -262,27 +262,51 @@ listening` log line carries `addr` and, unless `--no-console`, `console`, the UR
 
 `amdl mcp` serves the same capabilities to an MCP client over stdio, talking to the
 server picked as above: `claude mcp add amdl -- amdl mcp --server nas`. It answers the MCP
-handshake even when no server is configured or answering, so the client lists the tools;
-each call then fails with `server_unreachable`, naming the address and with a `hint` to
+handshake even when no server is configured or answering, so the client lists the tools and
+`search_tools` works offline; backend calls via `call_read`, `call_write`, and
+`call_destructive` fail with `server_unreachable`, naming the address and with a `hint` to
 start the backend or pass `--server`, until a server answers at
 `http://127.0.0.1:18080` or the `--server` the client passed. It takes neither `--dry-run`
-nor `--fields`. Each capability
-of `internal/capability#All` that names a tool becomes one, with the safety level as its
-annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint` for the
-tools that read Apple's catalog; `set_config` and `cancel_job` count as destructive too,
-`apps/amdl/internal/mcpserver#alsoDestructive`) and, for a tool that passes a request through, the
-operation's parameters and body fields as its input schema. Every parameter is described,
-and an argument the tool does not declare or of the wrong JSON type is refused, naming the
-field. A result is the JSON in one text block, with no structured copy of it. A failure is
-a tool error whose text is the error object of the [Errors](#errors-and-exit-statuses)
-table, with the same codes as the CLI: `invalid_request` for a bad argument,
-`config_key_not_found` for an unknown key of `get_config`, and `no_urls_accepted` when
-`start_download` queues nothing (`details.rejected` says why per link), except that links
-which are all queued or running already are not an error. `set_config`, like
-`config set`, answers with the keys it set, `persisted` and `pending_restart`.
+nor `--fields`.
 
-- **From a search to a download takes two calls**: `search_catalog`, then
-  `start_download` with the hits' `url` values. It answers at once with
+To keep upfront context compact (~3.1 KB for the MCP tool listing, vs ~34.7 KB for 39 flat schemas),
+`amdl mcp` exposes **4 static progressive-disclosure tools** partitioned by safety tier over
+all 39 capabilities in `internal/capability#All`:
+
+- **`search_tools`** (`readOnlyHint: true`): searches capabilities offline by keyword, tool
+  name, domain `group` (`catalog`, `jobs`, `library`, `apple`, `system`), or effective
+  `safety` (`read`, `write`, `destructive`), returning each match's exact name, caller,
+  description, annotations, and OpenAPI-derived `input_schema` (`include_schema` defaults to
+  `true` with a `query` and `false` when browsing).
+- **`call_read`** (`readOnlyHint: true`, `openWorldHint: true`): invokes any of the 22
+  read-only capabilities (`{tool, arguments?}`).
+- **`call_write`** (`readOnlyHint: false`, `destructiveHint: false`, `openWorldHint: true`): invokes any of the 9
+  non-destructive write capabilities (`start_download`, `retry_job`, `move_job`,
+  `download_resource`, `pause_resource`, `resume_resource`, `check_library`,
+  `sync_apple_library`, `update_account`).
+- **`call_destructive`** (`readOnlyHint: false`, `destructiveHint: true`): invokes any of
+  the 8 destructive or high-impact capabilities (`cancel_job`, `delete_job`, `clear_queue`,
+  `clear_downloads`, `reset_resource`, `delete_resource`, `delete_account`, `set_config`;
+  `set_config` and `cancel_job` count as destructive too,
+  `apps/amdl/internal/mcpserver#alsoDestructive`).
+
+The server enforces safety tiers on every call: invoking a capability through the wrong
+caller fails with `wrong_safety_tier` (naming `details.expected_caller`), and an unknown
+capability name fails with `unknown_tool` (with `details.did_you_mean`). Every parameter of
+every underlying capability is described, and an argument the capability does not declare or
+of the wrong JSON type is refused as `invalid_request`, naming the field. A result is the
+JSON in one text block, with no structured copy of it. A failure is a tool error whose text
+is the error object of the [Errors](#errors-and-exit-statuses) table, with the same codes as
+the CLI: `invalid_request` for a bad argument, `config_key_not_found` for an unknown key of
+`get_config`, and `no_urls_accepted` when `start_download` queues nothing (`details.rejected`
+says why per link), except that links which are all queued or running already are not an
+error. `set_config`, like `config set`, answers with the keys it set, `persisted` and
+`pending_restart`.
+
+- **From a search to a download takes two calls**: `call_read` with `search_catalog`, then
+  `call_write` with `start_download` and the hits' `url` values (the handshake `instructions`
+  include the quick-start signatures and grouped capability index so common flows need no
+  extra discovery turn). `start_download` answers at once with
   `accepted[]` (`{url, status, job_id?, resource?}`: `accepted` with the record's run,
   `pending` for a link read into records first, `already_downloaded` with nothing queued)
   and `rejected[]`; links already queued or running come back rejected with
@@ -297,7 +321,7 @@ which are all queued or running already are not an error. `set_config`, like
   prints the API's batch, whose jobs are `results[].job.id`. `search_catalog`,
   `list_artist_albums`, `get_album`, `get_playlist` and `lookup_link` leave out the artwork color palette unless
   `artwork_colors` is true.
-- **`wait_for_job`** follows one job for at most `timeout_s` seconds
+- **`wait_for_job`** (via `call_read`) follows one job for at most `timeout_s` seconds
   (`apps/amdl/internal/mcpserver#maxWait`, default 120; a value outside 1 to 300 is an
   `invalid_request` error) and answers `{done, job}`, the job in the summary view of
   `jobs get`, as soon as the job is finished, with `hooks_running: true` while its hooks
@@ -425,8 +449,7 @@ so local downloads go on with no window or terminal open, and starts it:
 
 The service listens on a loopback port picked at install, so its URL survives
 restarts, and every client finds it through the runtime file. `install` takes
-`--wrapper` like `--server embedded` and pins `tools.ffmpeg` to the ffmpeg on the
-current `PATH`, since a service starts with a shorter one; run it again after moving the
+`--wrapper` like `--server embedded`; run it again after moving the
 `amdl` binary. If another backend already runs on the files, the service waits for it
 to stop. `status` prints the manager's view and the running backend's PID, version, URL
 and log file. `stop` holds until the next login, and on Windows until `start`, where it
@@ -439,13 +462,11 @@ lingering is on (`loginctl enable-linger`).
 ## Checking a setup
 
 `amdl doctor` checks what downloading needs and never starts a backend: the server a
-command would use answers and has a ready wrapper; when that server runs on this machine's
-local files, optional `ffmpeg` status is also reported (non-required). It also reports
+command would use answers and has a ready wrapper. It also reports
 the local data directory and service, and, when the server is in simulate mode, a
 `simulate` entry (not required, so `ok` stays true) saying downloads write no file. Any
 required check failing exits 5 with `checks_failed`, whose own hint repeats the failed
-checks' hints. `amdl service install` works with or without `ffmpeg`, pinning its path if
-present on `PATH` ([install.md](install.md#ffmpeg)).
+checks' hints.
 
 ## A wrapper amdl runs
 

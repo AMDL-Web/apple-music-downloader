@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/plugins/glass"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
@@ -24,97 +25,218 @@ const (
 	dockPad = 8
 )
 
+// metaTextStyle returns the text style used by metaText, for reactive ui.Text bindings.
+func metaTextStyle(size float32) style.Attr {
+	if isCJK() {
+		return style.Of(style.FontSize(size), style.FontWeight(500), style.FontFeatures("tnum"), style.SingleLine(true))
+	}
+	return style.Of(style.Font(MonoFont), style.FontSize(size), style.FontWeight(500), style.FontFeatures("tnum"), style.SingleLine(true))
+}
+
 // linkCards preview the pasted links before they start: one row per link,
 // as wide as the field above them, with its catalog cover and facts and
 // whether it can start.
-func (a *App) linkCards(c *ui.Context, k *Tokens, width float32) {
-	ui.Column(c).Width(width).Gap(12).Children(func() {
-		for _, l := range a.Store.Omni.Links {
-			a.linkCard(c, k, l, width)
-		}
+func (a *App) linkCards(k *Tokens, width func() float32) {
+	ui.Column().Style(
+		style.Width(func() style.Length { return style.Px(width()) }),
+		style.Gap(12),
+	).Children(func() {
+		ui.For(func() []*store.Link {
+			_ = a.sig.rev.Get()
+			return a.Store.Omni.Links
+		}, func(l *store.Link) string {
+			return l.URL
+		}, func(l *store.Link) {
+			a.linkCard(k, l, width)
+		})
 	})
 }
 
-func (a *App) linkCard(c *ui.Context, k *Tokens, l *store.Link, width float32) {
+type linkCoverKey struct {
+	ready    bool
+	openable bool
+}
+
+type linkPillKey struct {
+	kind     int
+	openable bool
+}
+
+const (
+	linkPillNotConnected = iota
+	linkPillLookingUp
+	linkPillUnsupported
+	linkPillFailed
+	linkPillRunning
+	linkPillHeld
+	linkPillRefused
+	linkPillReady
+)
+
+func (a *App) linkCard(k *Tokens, l *store.Link, width func() float32) {
 	s := a.Store
-	lk := l.Lookup
-	open := a.linkOpenAction(l)
-	ui.Row(c.Key(l.URL)).Width(width).Padding(padTile).PaddingEnd(10).Gap(12).Radius(radiusTile).AlignItems(ui.Center).
-		Background(k.Raise).Border(1, k.Line).Children(func() {
-		pal := ParsePalette(lk.ArtworkBgColor, lk.ArtworkTextColor1, lk.ArtworkTextColor2, lk.ArtworkTextColor3, lk.ArtworkTextColor4)
-		if l.State == store.LinkReady {
-			drawCover := func() {
-				cover := widgets.Cover{Image: a.Art.Get(lk.ArtworkURL, 128), Placeholder: pal.Bg, Size: 64, Radius: radiusControl, Color: 1}.Show(c)
-				if !k.Dark {
-					cover.Border(1, k.Line)
-				}
+	ui.Row().Key(l.URL).Style(
+		style.Width(func() style.Length { return style.Px(width()) }),
+		style.Padding(padTile), style.PaddingEnd(10), style.Gap(12),
+		style.Radius(radiusTile), style.Align(style.Center),
+		style.Background(k.Raise), style.BorderWidth(1), style.BorderColor(k.Line),
+	).Children(func() {
+		ui.DynamicOn(func() linkCoverKey {
+			_ = a.sig.rev.Get()
+			return linkCoverKey{
+				ready:    l.State == store.LinkReady,
+				openable: a.linkOpenAction(l) != nil,
 			}
-			if open != nil {
-				lbl := locales.LinkOpen(title(l))
-				btn := ui.ButtonBase(c.Key("open-cover")).Size(64, 64).Radius(radiusControl).Label(lbl).Tooltip(lbl).Cursor(ui.CursorPointer)
-				if btn.Clicked() {
-					open()
+		}, func(ck linkCoverKey) {
+			if ck.ready {
+				drawCover := func() {
+					cover := widgets.ShowCover(func() widgets.Cover {
+						_ = a.sig.rev.Get()
+						lk := l.Lookup
+						pal := ParsePalette(lk.ArtworkBgColor, lk.ArtworkTextColor1, lk.ArtworkTextColor2, lk.ArtworkTextColor3, lk.ArtworkTextColor4)
+						return widgets.Cover{
+							Image:       a.Art.Get(lk.ArtworkURL, 128),
+							Placeholder: pal.Bg,
+							Size:        64,
+							Radius:      radiusControl,
+							Color:       1,
+						}
+					})
+					if !k.Dark {
+						cover.Style(style.BorderWidth(1), style.BorderColor(k.Line))
+					}
 				}
-				btn.Children(drawCover)
-			} else {
-				drawCover()
+				if ck.openable {
+					lbl := func() string {
+						_ = a.sig.rev.Get()
+						return locales.LinkOpen(title(l))
+					}
+					btn := ui.ButtonBase().Key("open-cover").Style(
+						style.Width(64), style.Height(64),
+						style.Radius(radiusControl), style.Cursor(style.CursorPointer),
+					).Label(lbl).Tooltip(lbl).OnClick(func() {
+						if open := a.linkOpenAction(l); open != nil {
+							open()
+						}
+					})
+					btn.Children(drawCover)
+				} else {
+					drawCover()
+				}
+				return
 			}
-		} else {
 			ic := icLink
 			if strings.Contains(l.URL, "/music-video/") {
 				ic = icVideo
 			}
-			ui.Box(c).Size(64, 64).Radius(radiusControl).Background(k.Raise2).Center().Children(func() {
-				ui.Icon(c, ic).FontSize(20).TextColor(k.Faint)
+			ui.Box().Style(
+				style.Width(64), style.Height(64),
+				style.Radius(radiusControl), style.Background(k.Raise2),
+				style.Align(style.Center), style.Justify(style.Center),
+			).Children(func() {
+				ui.Icon(ic).Style(style.FontSize(20), style.TextColor(k.Faint))
 			})
-		}
-		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
-			title, meta := linkText(l)
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, title).FontSize(13.5).FontWeight(600).Ellipsis("…").SingleLine().Shrink(1)
-				if lk.ContentRating == "explicit" {
-					explicitBadge(c, k)
+		})
+
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+				ui.Text(func() string {
+					_ = a.sig.rev.Get()
+					t, _ := linkText(l)
+					return t
+				}).Style(style.FontSize(13.5), style.FontWeight(600), style.Ellipsis("…"), style.SingleLine(true), style.Shrink(1))
+				ui.Show(func() bool {
+					_ = a.sig.rev.Get()
+					return l.Lookup.ContentRating == "explicit"
+				}, func() {
+					explicitBadge(k)
+				})
+			})
+			ui.Text(func() string {
+				_ = a.sig.rev.Get()
+				_, m := linkText(l)
+				return m
+			}).Style(metaTextStyle(11), style.TextColor(k.Faint), style.Ellipsis("…"), style.SingleLine(true))
+			ui.Show(func() bool {
+				_ = a.sig.rev.Get()
+				return refused(s, l) != ""
+			}, func() {
+				ui.Text(func() string {
+					_ = a.sig.rev.Get()
+					return refused(s, l)
+				}).Style(style.FontSize(12), style.TextColor(k.Bad), style.Ellipsis("…"), style.SingleLine(true))
+			})
+		})
+
+		ui.DynamicOn(func() linkPillKey {
+			_ = a.sig.rev.Get()
+			openable := a.linkOpenAction(l) != nil
+			switch {
+			case l.State == store.LinkPending && s.Client() == nil:
+				return linkPillKey{kind: linkPillNotConnected}
+			case l.State == store.LinkPending:
+				return linkPillKey{kind: linkPillLookingUp}
+			case l.State == store.LinkUnsupported:
+				return linkPillKey{kind: linkPillUnsupported}
+			case l.State == store.LinkFailed:
+				return linkPillKey{kind: linkPillFailed}
+			case s.Running(l) != nil:
+				return linkPillKey{kind: linkPillRunning}
+			case s.Held(l):
+				return linkPillKey{kind: linkPillHeld, openable: openable}
+			case refused(s, l) != "":
+				return linkPillKey{kind: linkPillRefused}
+			default:
+				return linkPillKey{kind: linkPillReady}
+			}
+		}, func(pk linkPillKey) {
+			switch pk.kind {
+			case linkPillNotConnected:
+				pill(k, pillWait, nil, locales.LinkNotConnected())
+			case linkPillLookingUp:
+				pill(k, pillWait, nil, locales.LinkLookingUp())
+			case linkPillUnsupported:
+				pill(k, pillBad, icCross, locales.LinkNotSupported())
+			case linkPillFailed:
+				pill(k, pillBad, icCross, locales.LinkNotFound())
+			case linkPillRunning:
+				pill(k, pillWarn, icWarn, locales.LinkAlreadyRunning())
+			case linkPillHeld:
+				if pk.openable {
+					btn := ui.ButtonBase().Key("open-held").Style(
+						style.Radius(radiusInner), style.Cursor(style.CursorPointer),
+					).Label(func() string {
+						_ = a.sig.rev.Get()
+						return locales.LinkOpenInLibrary(title(l))
+					}).Tooltip(locales.LinkOpenInLibraryTip()).OnClick(func() {
+						if open := a.linkOpenAction(l); open != nil {
+							open()
+						}
+					})
+					btn.Children(func() { pill(k, pillWait, icCheck, locales.LinkInYourLibrary()) })
+				} else {
+					pill(k, pillWait, icCheck, locales.LinkInYourLibrary())
 				}
-			})
-			metaText(c, meta, 11).TextColor(k.Faint).Ellipsis("…").SingleLine()
-			if why := refused(s, l); why != "" {
-				ui.Text(c, why).FontSize(12).TextColor(k.Bad).Ellipsis("…").SingleLine()
+			case linkPillRefused:
+				pill(k, pillBad, icCross, locales.LinkRefused())
+			default:
+				pill(k, pillOK, icCheck, locales.LinkReady())
 			}
 		})
-		switch {
-		case l.State == store.LinkPending && s.Client() == nil:
-			pill(c, k, pillWait, nil, locales.LinkNotConnected())
-		case l.State == store.LinkPending:
-			pill(c, k, pillWait, nil, locales.LinkLookingUp())
-		case l.State == store.LinkUnsupported:
-			pill(c, k, pillBad, icCross, locales.LinkNotSupported())
-		case l.State == store.LinkFailed:
-			pill(c, k, pillBad, icCross, locales.LinkNotFound())
-		case s.Running(l) != nil:
-			pill(c, k, pillWarn, icWarn, locales.LinkAlreadyRunning())
-		case s.Held(l):
-			if open != nil {
-				btn := ui.ButtonBase(c.Key("open-held")).Radius(radiusInner).Label(locales.LinkOpenInLibrary(title(l))).Tooltip(locales.LinkOpenInLibraryTip()).Cursor(ui.CursorPointer)
-				if btn.Clicked() {
-					open()
-				}
-				btn.Children(func() { pill(c, k, pillWait, icCheck, locales.LinkInYourLibrary()) })
-			} else {
-				pill(c, k, pillWait, icCheck, locales.LinkInYourLibrary())
-			}
-		case refused(s, l) != "":
-			pill(c, k, pillBad, icCross, locales.LinkRefused())
-		default:
-			pill(c, k, pillOK, icCheck, locales.LinkReady())
-		}
-		rm := ui.ButtonBase(c.Key("remove")).Size(28, 28).Radius(radiusFull).Center().Label(locales.LinkRemove(title(l)))
-		if rm.Hovered() {
-			rm.Background(k.Track)
-		}
-		if rm.Clicked() {
+
+		ui.ButtonBase().Key("remove").Style(
+			style.Width(28), style.Height(28), style.Radius(radiusFull),
+			style.Align(style.Center), style.Justify(style.Center),
+			style.Hover(style.Background(k.Track)),
+			style.Cursor(style.CursorPointer),
+		).Label(func() string {
+			_ = a.sig.rev.Get()
+			return locales.LinkRemove(title(l))
+		}).OnClick(func() {
 			a.removeLink(l.URL)
-		}
-		rm.Cursor(ui.CursorPointer).Children(func() { ui.Icon(c, icCross).FontSize(13).TextColor(k.Muted) })
+		}).Children(func() {
+			ui.Icon(icCross).Style(style.FontSize(13), style.TextColor(k.Muted))
+		})
 	})
 }
 
@@ -187,6 +309,7 @@ func (a *App) removeLink(url string) {
 		}
 	}
 	a.Store.SetOmniText(strings.Join(rest, "\n"))
+	a.Sync()
 }
 
 // linkText is a link card's title and its line of facts.
@@ -249,12 +372,10 @@ func (a *App) dockShown() bool {
 	return a.Screen == ScreenHome && len(a.Store.Omni.Links) > 0 && a.Store.Search.Artist.ID == ""
 }
 
-// dock is the glass bar over home's cards: what will start on the left,
-// the one button on the right.
-func (a *App) dock(c *ui.Context, k *Tokens, width float32) {
+func (a *App) dockStats() (start []*store.Link, tracks int, kinds map[string]int, notes []string) {
 	s := a.Store
-	start := s.Startable()
-	tracks, kinds := 0, map[string]int{}
+	start = s.Startable()
+	kinds = map[string]int{}
 	for _, l := range start {
 		tracks += l.Lookup.TrackCount
 		kinds[l.Lookup.Type]++
@@ -272,72 +393,137 @@ func (a *App) dock(c *ui.Context, k *Tokens, width float32) {
 			held++
 		}
 	}
-	ui.Row(c.Key("dock-lane")).Absolute().Left(0).Right(0).Bottom(dockBottom).Justify(ui.Center).PassThrough().Children(func() {
-		bar := ui.Row(c.Key("dock")).Width(width).Height(dockHeight).Padding(dockPad).PaddingStart(14).Gap(12).Radius(radiusFull).
-			AlignItems(ui.Center).Material(glass.Glass{}).Border(1, k.Line)
-		bar.Shadow(0, 18, 40, -14, ui.RGBA(0, 0, 0, 0.4))
+	if running > 0 {
+		notes = append(notes, locales.LinkSummaryAlreadyRunning(running))
+	}
+	if held > 0 {
+		notes = append(notes, locales.LinkSummaryInLibrary(held))
+	}
+	if unsupported > 0 {
+		notes = append(notes, locales.LinkSummaryNotSupported(unsupported))
+	}
+	if failed > 0 {
+		notes = append(notes, locales.LinkSummaryNotFound(failed))
+	}
+	if pending := len(s.Omni.Links) - len(start) - running - unsupported - failed - held; pending > 0 {
+		notes = append(notes, locales.LinkSummaryNotReady(pending))
+	}
+	return start, tracks, kinds, notes
+}
+
+// dock is the glass bar over home's cards: what will start on the left,
+// the one button on the right.
+func (a *App) dock(k *Tokens, width func() float32) {
+	s := a.Store
+	ui.Row().Key("dock-lane").Style(
+		style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(dockBottom),
+		style.Justify(style.Center),
+	).PassThrough(true).Children(func() {
+		bar := ui.Row().Key("dock").Style(
+			style.Width(func() style.Length { return style.Px(width()) }),
+			style.Height(dockHeight), style.Padding(dockPad), style.PaddingStart(14),
+			style.Gap(12), style.Radius(radiusFull), style.Align(style.Center),
+			style.BorderWidth(1), style.BorderColor(k.Line),
+			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 40, Spread: -14, Color: style.RGBA(0, 0, 0, 0.4)}),
+		).Material(glass.Glass{})
 		bar.Children(func() {
-			ui.Row(c).Children(func() {
-				for i, l := range start {
-					if i == 3 {
-						break
+			ui.Row().Children(func() {
+				ui.DynamicOn(func() [3]string {
+					_ = a.sig.rev.Get()
+					var urls [3]string
+					start := s.Startable()
+					for i := 0; i < len(start) && i < 3; i++ {
+						urls[i] = start[i].URL
 					}
-					pal := ParsePalette(l.Lookup.ArtworkBgColor, "", "", "", "")
-					cv := widgets.Cover{Image: a.Art.Get(l.Lookup.ArtworkURL, 72), Placeholder: pal.Bg, Size: 36, Radius: radiusControl, Color: 1}.Show(c)
-					if i > 0 {
-						cv.Margin(0, 0, 0, -12)
+					return urls
+				}, func(urls [3]string) {
+					for i, u := range urls {
+						if u == "" {
+							break
+						}
+						idx := i
+						url := u
+						cv := widgets.ShowCover(func() widgets.Cover {
+							_ = a.sig.rev.Get()
+							var artURL, bg string
+							for _, l := range s.Omni.Links {
+								if l.URL == url {
+									artURL, bg = l.Lookup.ArtworkURL, l.Lookup.ArtworkBgColor
+									break
+								}
+							}
+							pal := ParsePalette(bg, "", "", "", "")
+							return widgets.Cover{
+								Image:       a.Art.Get(artURL, 72),
+								Placeholder: pal.Bg,
+								Size:        36,
+								Radius:      radiusControl,
+								Color:       1,
+							}
+						})
+						attrs := []style.Attr{style.BorderWidth(1.5), style.BorderColor(k.Raise)}
+						if idx > 0 {
+							attrs = append(attrs, style.Margin(0, 0, 0, -12))
+						}
+						cv.Style(attrs...)
 					}
-					cv.Border(1.5, k.Raise)
-				}
+				})
 			})
-			ui.Column(c).Shrink(1).MinWidth(0).Gap(1).Children(func() {
-				ui.Text(c, summaryText(kinds, tracks)).FontSize(13.5).FontWeight(650).SingleLine().Ellipsis("…")
-				var notes []string
-				if running > 0 {
-					notes = append(notes, locales.LinkSummaryAlreadyRunning(running))
-				}
-				if held > 0 {
-					notes = append(notes, locales.LinkSummaryInLibrary(held))
-				}
-				if unsupported > 0 {
-					notes = append(notes, locales.LinkSummaryNotSupported(unsupported))
-				}
-				if failed > 0 {
-					notes = append(notes, locales.LinkSummaryNotFound(failed))
-				}
-				if pending := len(s.Omni.Links) - len(start) - running - unsupported - failed - held; pending > 0 {
-					notes = append(notes, locales.LinkSummaryNotReady(pending))
-				}
-				if len(notes) > 0 {
-					metaText(c, strings.Join(notes, " · "), 11).TextColor(k.Muted).SingleLine().Ellipsis("…")
-				}
+			ui.Column().Style(style.Shrink(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+				ui.Text(func() string {
+					_ = a.sig.rev.Get()
+					_, tracks, kinds, _ := a.dockStats()
+					return summaryText(kinds, tracks)
+				}).Style(style.FontSize(13.5), style.FontWeight(650), style.SingleLine(true), style.Ellipsis("…"))
+				ui.Show(func() bool {
+					_ = a.sig.rev.Get()
+					_, _, _, notes := a.dockStats()
+					return len(notes) > 0
+				}, func() {
+					ui.Text(func() string {
+						_ = a.sig.rev.Get()
+						_, _, _, notes := a.dockStats()
+						return strings.Join(notes, " · ")
+					}).Style(metaTextStyle(11), style.TextColor(k.Muted), style.SingleLine(true), style.Ellipsis("…"))
+				})
 			})
-			ui.Spacer(c)
-			text := locales.ActionDownload()
-			if n := len(start); n > 0 {
-				text = locales.LinkDownloadWithNoun(summaryNoun(kinds, n))
+			ui.Spacer()
+			buttonText := func() string {
+				_ = a.sig.rev.Get()
+				start, _, kinds, _ := a.dockStats()
+				// A submit that answers within a frame shows no Starting… and no
+				// dimmed button.
+				if a.waited(s.Omni.Submitting, s.Omni.SubmitSince) {
+					return locales.LinkStarting()
+				}
+				if n := len(start); n > 0 {
+					return locales.LinkDownloadWithNoun(summaryNoun(kinds, n))
+				}
+				return locales.ActionDownload()
 			}
-			// A submit that answers within a frame shows no Starting… and no
-			// dimmed button.
-			wait := waited(c, s.Omni.Submitting, s.Omni.SubmitSince)
-			if wait {
-				text = locales.LinkStarting()
+			isReady := func() bool {
+				_ = a.sig.rev.Get()
+				wait := a.waited(s.Omni.Submitting, s.Omni.SubmitSince)
+				return len(s.Startable()) > 0 && !wait
 			}
-			ready := len(start) > 0 && !wait
 			// A minimum width keeps the button's edge still as its words change.
-			b := ui.ButtonBase(c.Key("go")).Height(dockHeight - 2*dockPad).MinWidth(180).PaddingX(20).Gap(10).Radius(radiusFull).
-				AlignItems(ui.Center).Justify(ui.Center).Background(k.Pill).Disabled(!ready).Label(text)
-			if !ready {
-				b.Opacity(0.45)
-			} else if b.Hovered() {
-				b.Opacity(0.92)
-			}
-			if b.Clicked() && !s.Omni.Submitting {
-				s.Submit()
-			}
-			b.Cursor(ui.CursorPointer).Children(func() {
-				ui.Text(c, text).FontSize(14).FontWeight(650).TextColor(k.PillInk).SingleLine()
-				mono(c, submitLabel, 11).TextColor(k.PillInk.Alpha(0.6))
+			b := ui.ButtonBase().Key("go").Style(
+				style.Height(dockHeight-2*dockPad), style.MinWidth(180),
+				style.Padding(0, 20, 0, 20), style.Gap(10), style.Radius(radiusFull),
+				style.Align(style.Center), style.Justify(style.Center),
+				style.Background(k.Pill), style.Cursor(style.CursorPointer),
+				style.Hover(style.Opacity(0.92)),
+				style.Disabled(style.Opacity(0.45)),
+			).Disabled(func() bool { return !isReady() }).DimDisabled(false).Label(buttonText)
+			b.OnClick(func() {
+				if !s.Omni.Submitting {
+					s.Submit()
+					a.Sync()
+				}
+			})
+			b.Children(func() {
+				ui.Text(buttonText).Style(style.FontSize(14), style.FontWeight(650), style.TextColor(k.PillInk), style.SingleLine(true))
+				mono(submitLabel, 11).Style(style.TextColor(k.PillInk.Alpha(0.6)))
 			})
 		})
 	})

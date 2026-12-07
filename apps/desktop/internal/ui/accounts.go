@@ -3,6 +3,7 @@ package ui
 import (
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/region"
@@ -22,92 +23,183 @@ func accountLabel(a client.Account) string { return region.Label(a.Name, a.Regio
 // accountList is the wrapper's accounts, the default first: each with its
 // state, its library sync and Apple library switches, and in its menu Make
 // default and Remove. canAdd offers Add account, which opens the login.
-func (a *App) accountList(c *ui.Context, k *Tokens, canAdd bool) {
-	list := a.Store.Server.Accounts
-	ui.Column(c.Key("account-list")).Padding(4, padCard).Radius(radiusCard).Background(k.Raise).Dividers(1, k.Line).Children(func() {
-		ui.Row(c.Key("account-head")).Height(44).Gap(12).AlignItems(ui.Center).Children(func() {
-			if canAdd && button(c, k, buttonPlain, locales.AccountAdd(), icPlus).Clicked() {
-				a.set.login.adding = true
-			}
-			ui.Spacer(c)
+func (a *App) accountList(k *Tokens, canAdd func() bool) {
+	ui.Column().Key("account-list").Style(style.Padding(4, padCard), style.Radius(radiusCard), style.Background(k.Raise)).Dividers(style.Rule{Width: 1, Color: k.Line}).Children(func() {
+		ui.Row().Key("account-head").Style(style.Height(44), style.Gap(12), style.Align(style.Center)).Children(func() {
+			ui.Show(canAdd, func() {
+				button(k, buttonPlain, locales.AccountAdd(), icPlus).OnClick(func() {
+					a.set.login.adding = true
+					a.Sync()
+				})
+			})
+			ui.Spacer()
 			for _, h := range []struct{ title, tip string }{
 				{locales.AccountLibrarySync(), locales.AccountLibrarySyncTip()},
 				{locales.AccountAppleLibrary(), locales.AccountAppleLibraryTip()},
 			} {
-				ui.Text(c, h.title).FontSize(11.5).FontWeight(600).TextColor(k.Faint).Width(accountSwitchWidth).TextAlign(ui.Center).SingleLine().Tooltip(h.tip)
+				ui.Text(h.title).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(k.Faint), style.Width(accountSwitchWidth), style.TextAlign(style.Center), style.SingleLine(true)).Tooltip(h.tip)
 			}
-			ui.Box(c).Size(28, 28)
+			ui.Box().Style(style.Width(28), style.Height(28))
 		})
-		for i := range list {
-			a.accountListRow(c, k, list[i], i == 0 && len(list) > 1, canAdd)
-		}
+		ui.For(func() []client.Account {
+			_ = a.sig.rev.Get()
+			return a.Store.Server.Accounts
+		}, func(acc client.Account) string {
+			return acc.ID
+		}, func(acc client.Account) {
+			a.accountListRow(k, acc.ID, canAdd)
+		})
 	})
 }
 
-func (a *App) accountListRow(c *ui.Context, k *Tokens, acc client.Account, isDefault, canAdd bool) {
+func (a *App) accountListRow(k *Tokens, id string, canAdd func() bool) {
 	s := a.Store
-	name := accountLabel(acc)
-	id := acc.ID
-	ui.Row(c.Key("account-" + id)).Height(52).Gap(12).AlignItems(ui.Center).Children(func() {
-		dot, state, fg := k.OK, locales.AccountStatusActive(), k.Fg
-		switch {
-		case acc.State != client.AccountActive:
-			dot, state, fg = k.Faint, locales.AccountStatusMissing(), k.Muted
-		case acc.NeedsLogin:
-			dot, state = k.Warn, locales.AccountStatusNeedsLogin()
+	lookup := func() (acc client.Account, isDefault bool) {
+		_ = a.sig.rev.Get()
+		list := s.Server.Accounts
+		for i := range list {
+			if list[i].ID == id {
+				return list[i], i == 0 && len(list) > 1
+			}
 		}
-		ui.Box(c).Size(8, 8).Radius(radiusFull).Background(dot).Shrink(0).Label(state).Tooltip(state)
-		ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
-			t := ui.Text(c, name).FontSize(13).FontWeight(600).TextColor(fg).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
-			if acc.Name == "" && acc.Region == "" {
-				t.Font(MonoFont).FontSize(12)
+		return client.Account{ID: id}, false
+	}
+	initAcc := ui.Untrack(func() client.Account { acc, _ := lookup(); return acc })
+	syncSig := ui.NewSignal(initAcc.LibrarySync)
+	appleSig := ui.NewSignal(initAcc.AppleLibrary)
+	ui.Watch(func() [2]bool {
+		acc, _ := lookup()
+		return [2]bool{acc.LibrarySync, acc.AppleLibrary}
+	}, func(v, _ [2]bool) {
+		syncSig.Set(v[0])
+		appleSig.Set(v[1])
+	})
+
+	ui.Row().Key("account-"+id).Style(style.Height(52), style.Gap(12), style.Align(style.Center)).Children(func() {
+		statusFn := func() (dot style.Color, state string, fg style.Color) {
+			acc, _ := lookup()
+			dot, state, fg = k.OK, locales.AccountStatusActive(), k.Fg
+			switch {
+			case acc.State != client.AccountActive:
+				dot, state, fg = k.Faint, locales.AccountStatusMissing(), k.Muted
+			case acc.NeedsLogin:
+				dot, state = k.Warn, locales.AccountStatusNeedsLogin()
 			}
-			if isDefault {
-				chip(c, k, locales.AccountDefault(), ui.Color{}).Shrink(0)
-			}
-			if acc.NeedsLogin {
-				if canAdd && button(c, k, buttonPlain, locales.AccountLogInAgain(), nil).Label(locales.AccountLogInAgainLabel(name)).Clicked() {
+			return dot, state, fg
+		}
+		stateText := func() string {
+			_, st, _ := statusFn()
+			return st
+		}
+		ui.Box().Label(stateText).Tooltip(stateText).Style(
+			style.Width(8), style.Height(8), style.Radius(radiusFull), style.NoShrink(true),
+			style.Background(func() style.Color {
+				dot, _, _ := statusFn()
+				return dot
+			}),
+		)
+		ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Text(func() string {
+				acc, _ := lookup()
+				return accountLabel(acc)
+			}).Style(
+				style.FontSize(13), style.FontWeight(600),
+				style.TextColor(func() style.Color {
+					_, _, fg := statusFn()
+					return fg
+				}),
+				style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0),
+				style.Dynamic(func() style.Attr {
+					acc, _ := lookup()
+					if acc.Name == "" && acc.Region == "" {
+						return style.Of(style.Font(MonoFont), style.FontSize(12))
+					}
+					return style.Of()
+				}),
+			)
+			ui.Show(func() bool {
+				_, isDef := lookup()
+				return isDef
+			}, func() {
+				chip(k, locales.AccountDefault(), style.Color{}).Style(style.NoShrink(true))
+			})
+			ui.Show(func() bool {
+				acc, _ := lookup()
+				return acc.NeedsLogin && canAdd()
+			}, func() {
+				button(k, buttonPlain, locales.AccountLogInAgain(), nil).Label(func() string {
+					acc, _ := lookup()
+					return locales.AccountLogInAgainLabel(accountLabel(acc))
+				}).OnClick(func() {
+					acc := ui.Untrack(func() client.Account { acc, _ := lookup(); return acc })
 					a.set.login.adding, a.set.login.user = true, acc.Name
-				}
-			}
+					if a.set.login.userSig != nil {
+						a.set.login.userSig.Set(acc.Name)
+					}
+					a.Sync()
+				})
+			})
 		})
-		ui.Row(c).Width(accountSwitchWidth).Justify(ui.Center).Children(func() {
-			on := acc.LibrarySync
-			toggle(c, k, "sync-"+id, &on, locales.AccountLibrarySyncFor(name))
-			if on != acc.LibrarySync {
-				s.SetAccountLibrarySync(id, on)
-			}
+		ui.Row().Style(style.Width(accountSwitchWidth), style.Justify(style.Center)).Children(func() {
+			toggle(k, "sync-"+id, syncSig, locales.AccountLibrarySyncFor(accountLabel(initAcc))).
+				Label(func() string {
+					acc, _ := lookup()
+					return locales.AccountLibrarySyncFor(accountLabel(acc))
+				}).
+				OnChange(func() {
+					s.SetAccountLibrarySync(id, syncSig.Peek())
+					a.Sync()
+				})
 		})
-		ui.Row(c).Width(accountSwitchWidth).Justify(ui.Center).Children(func() {
-			on := acc.AppleLibrary
-			toggle(c, k, "apple-"+id, &on, locales.AccountAppleLibraryFor(name))
-			if on != acc.AppleLibrary {
-				s.SetAccountAppleLibrary(id, on)
-			}
+		ui.Row().Style(style.Width(accountSwitchWidth), style.Justify(style.Center)).Children(func() {
+			toggle(k, "apple-"+id, appleSig, locales.AccountAppleLibraryFor(accountLabel(initAcc))).
+				Label(func() string {
+					acc, _ := lookup()
+					return locales.AccountAppleLibraryFor(accountLabel(acc))
+				}).
+				OnChange(func() {
+					s.SetAccountAppleLibrary(id, appleSig.Peek())
+					a.Sync()
+				})
 		})
-		more := ui.ButtonBase(c.Key("more-"+id)).Size(28, 28).Radius(radiusControl).Center().Label(locales.AccountMoreActionsFor(name))
-		col := k.Faint
-		if more.Hovered() {
-			more.Background(k.Track)
-			col = k.Fg
-		}
-		first := acc.Default || acc.Position == 0
+		moreHot := ui.NewSignal(false)
+		more := ui.ButtonBase().Key("more-"+id).Label(func() string {
+			acc, _ := lookup()
+			return locales.AccountMoreActionsFor(accountLabel(acc))
+		}).Style(
+			style.Width(28), style.Height(28), style.Radius(radiusControl),
+			style.Align(style.Center), style.Justify(style.Center),
+			style.Cursor(style.CursorPointer),
+			style.Hover(style.Background(k.Track)),
+		)
+		more.OnHover(func(in bool) { moreHot.Set(in) })
 		more.PopoverMenuButton(func(m *ui.Menu) {
+			acc := ui.Untrack(func() client.Account { acc, _ := lookup(); return acc })
+			name := accountLabel(acc)
+			first := acc.Default || acc.Position == 0
 			if !first {
-				if m.Item(locales.AccountMakeDefault()).Chosen() {
+				m.Item(locales.AccountMakeDefault()).OnClick(func() {
 					s.SetDefaultAccount(id)
-				}
+					a.Sync()
+				})
 				m.Separator()
 			}
-			if m.Item(locales.AccountRemoveEllipsis()).Chosen() {
-				a.set.edit.confirm = &pendingChange{open: true, danger: true, verb: locales.ActionRemove(),
+			m.Item(locales.AccountRemoveEllipsis()).OnClick(func() {
+				a.openConfirm(&pendingChange{open: true, danger: true, verb: locales.ActionRemove(),
 					title: locales.AccountRemoveTitle(name),
 					body:  locales.AccountRemoveBody(),
 					apply: func() { s.DeleteAccount(id, name) },
-				}
-			}
+				})
+			})
 		})
-		more.Cursor(ui.CursorPointer).Children(func() { ui.Icon(c, icMore).FontSize(16).TextColor(col) })
+		more.Children(func() {
+			ui.Icon(icMore).Style(style.FontSize(16), style.TextColor(func() style.Color {
+				if moreHot.Get() {
+					return k.Fg
+				}
+				return k.Faint
+			}))
+		})
 	})
 }
 
@@ -149,50 +241,53 @@ func syncLabel(e client.LibrarySyncAccount) string {
 
 // syncAccounts is the library sync section's line per account, with Start
 // over for one that has seen albums; one account has only Start over.
-func (a *App) syncAccounts(c *ui.Context, k *Tokens) {
-	shown := syncShown(a.Store.Server.Sync)
-	startOver := func(e client.LibrarySyncAccount) {
-		id := e.AccountID
-		body := locales.AccountSyncResetBody()
-		if len(shown) > 1 {
-			body = locales.AccountSyncResetAccountBody(syncLabel(e))
-		}
-		a.set.edit.confirm = &pendingChange{open: true,
-			title: locales.AccountSyncResetTitle(), verb: locales.ActionStartOver(), danger: true,
-			body:  body,
-			apply: func() { a.Store.ResetLibrarySync(id) },
-		}
-	}
-	if len(shown) == 1 {
-		if e := shown[0]; e.AnchorSize > 0 {
-			actionRow(c, k, locales.AccountSyncResetDesc(), locales.AccountSyncResetBtn(), func() { startOver(e) })
-		}
-		return
-	}
-	if len(shown) == 0 {
-		return
-	}
-	ui.Column(c.Key("sync-accounts")).Padding(4, padCard).Radius(radiusCard).Background(k.Raise).Dividers(1, k.Line).Children(func() {
-		for _, e := range shown {
-			ui.Row(c.Key("sync-" + e.AccountID)).Height(48).Gap(12).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, syncLabel(e)).FontSize(13).FontWeight(600).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
-				col := k.Muted
-				if e.LastError != "" {
-					col = k.Bad
-				}
-				ui.Text(c, syncText(e)).FontSize(12).TextColor(col).Grow(1).Basis(0).MinWidth(0).TextAlign(ui.End).SingleLine().Ellipsis("…")
-				// Every row keeps the button's room, so the lines end in a
-				// column.
-				anchored := e.AnchorSize > 0
-				b := buttonOff(c, k, buttonGhost, locales.ActionStartOverEllipsis(), nil, !anchored).Label(locales.AccountStartOverFor(syncLabel(e)))
-				if !anchored {
-					b.Invisible()
-				}
-				if b.Clicked() && anchored {
-					startOver(e)
-				}
+func (a *App) syncAccounts(k *Tokens) {
+	ui.Dynamic(func() {
+		_ = a.sig.rev.Get()
+		shown := syncShown(a.Store.Server.Sync)
+		startOver := func(e client.LibrarySyncAccount) {
+			id := e.AccountID
+			body := locales.AccountSyncResetBody()
+			if len(shown) > 1 {
+				body = locales.AccountSyncResetAccountBody(syncLabel(e))
+			}
+			a.openConfirm(&pendingChange{open: true,
+				title: locales.AccountSyncResetTitle(), verb: locales.ActionStartOver(), danger: true,
+				body:  body,
+				apply: func() { a.Store.ResetLibrarySync(id) },
 			})
 		}
+		if len(shown) == 1 {
+			if e := shown[0]; e.AnchorSize > 0 {
+				actionRow(k, locales.AccountSyncResetDesc(), locales.AccountSyncResetBtn(), func() { startOver(e) })
+			}
+			return
+		}
+		if len(shown) == 0 {
+			return
+		}
+		ui.Column().Key("sync-accounts").Style(style.Padding(4, padCard), style.Radius(radiusCard), style.Background(k.Raise)).Dividers(style.Rule{Width: 1, Color: k.Line}).Children(func() {
+			for _, entry := range shown {
+				e := entry
+				ui.Row().Key("sync-"+e.AccountID).Style(style.Height(48), style.Gap(12), style.Align(style.Center)).Children(func() {
+					ui.Text(syncLabel(e)).Style(style.FontSize(13), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0))
+					col := k.Muted
+					if e.LastError != "" {
+						col = k.Bad
+					}
+					ui.Text(syncText(e)).Style(style.FontSize(12), style.TextColor(col), style.Grow(1), style.Basis(0), style.MinWidth(0), style.TextAlign(style.End), style.SingleLine(true), style.Ellipsis("…"))
+					// Every row keeps the button's room, so the lines end in a
+					// column.
+					anchored := e.AnchorSize > 0
+					b := buttonOff(k, buttonGhost, locales.ActionStartOverEllipsis(), nil, !anchored).Label(locales.AccountStartOverFor(syncLabel(e)))
+					if !anchored {
+						b.Style(style.Invisible(true))
+					} else {
+						b.OnClick(func() { startOver(e) })
+					}
+				})
+			}
+		})
 	})
 }
 

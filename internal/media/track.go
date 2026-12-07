@@ -340,9 +340,6 @@ func (r *trackRun) process(ctx context.Context) error {
 	}
 	r.timings.resolve += time.Since(resolveStart)
 	r.saveStandaloneCovers(ctx)
-	if err := r.media.requireTools(ctx); err != nil {
-		return err
-	}
 	codecs, err := r.slotCodecs()
 	if err != nil {
 		return err
@@ -384,7 +381,7 @@ func (r *trackRun) resolveMetadata(ctx context.Context) error {
 // A failure is reported on the item and never stops the download.
 func (r *trackRun) saveStandaloneCovers(ctx context.Context) {
 	cfg := r.d.cfg.Download
-	if !cfg.SaveAlbumCover && !cfg.SaveArtistCover {
+	if !cfg.SaveAlbumCover && !cfg.SaveArtistCover && len(cfg.MotionCoverFiles) == 0 {
 		return
 	}
 	albumDir, artistDir := r.target.coverDirs(r.d.cfg, r.song)

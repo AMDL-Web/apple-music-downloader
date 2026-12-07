@@ -84,7 +84,8 @@ var setupStages = []setupStage{
 		typeInto(tt, locales.AccountPassword(), "not-a-real-password")
 		tt.Key(ui.Shift, ui.KeyTab)
 		tt.Type("someone@icloud.com")
-		v.Store.Login.Busy, v.Store.Login.Since = true, tt.Now()
+		v.Store.Login.Busy, v.Store.Login.Since = true, time.Unix(1_000_000, 0)
+		v.Sync()
 		tt.Frame()
 		tt.Advance(3 * time.Second)
 	}},
@@ -123,12 +124,13 @@ func renderSetupShots(dir string, dirs mode.Dirs) error {
 				v := &appui.App{Store: store.New(post, nil), Art: artwork.New(post), Settings: settings, Dirs: dirs,
 					Act: st.act, Theme: theme, Setup: s, NoMotion: true}
 				v.OpenSetup(st.show)
-				tt := ui.NewTester(v.View, size[0], size[1])
+				tt := ui.NewTester(v.View, float32(size[0]), float32(size[1]))
 				tt.SetLocale(locales.Current())
 				tt.SetScale(2)
 				tt.Frame()
 				if st.stage != nil {
 					st.stage(v, s, tt)
+					v.Sync()
 				}
 				tt.Frame()
 				path := filepath.Join(dir, fmt.Sprintf("setup-%s-%s-%d.png", st.name, theme, size[0]))

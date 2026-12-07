@@ -14,6 +14,7 @@ import (
 
 func TestLogoutDialogKeepsInputWhileTyping(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(mode.Settings{Mode: mode.Standalone})
 	a.Store.Server.Read = time.Now()
 	a.Store.Server.Wrapper = &client.WrapperStatus{Ready: true, LoggedIn: true, LoginSupported: true}
@@ -44,6 +45,7 @@ func TestLogoutDialogKeepsInputWhileTyping(t *testing.T) {
 
 func TestGoSettingsStatusScrollsBackToTop(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Store.Server.Read = time.Now()
 	a.GoSettings("connection")
@@ -52,7 +54,7 @@ func TestGoSettingsStatusScrollsBackToTop(t *testing.T) {
 		tt.Frame()
 	}
 	st := a.scrolls["settings"]
-	if st == nil || st.Y <= 0 {
+	if st == nil || st.Y() <= 0 {
 		t.Fatalf("expected settings scrolled to connection, got %+v", st)
 	}
 	a.Go(ScreenHome)
@@ -61,13 +63,14 @@ func TestGoSettingsStatusScrollsBackToTop(t *testing.T) {
 	for range 6 {
 		tt.Frame()
 	}
-	if st.Y != 0 || a.set.page != "" {
-		t.Fatalf("GoSettings(\"\") left scroll at Y=%v page=%q, want Y=0 page=\"\"", st.Y, a.set.page)
+	if st.Y() != 0 || a.set.page != "" {
+		t.Fatalf("GoSettings(\"\") left scroll at Y=%v page=%q, want Y=0 page=\"\"", st.Y(), a.set.page)
 	}
 }
 
 func TestAppleSongsShowDownloadedStateAndEmptyLinkNote(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Screen = ScreenLibrary
 	a.lib.apple = 1
@@ -110,6 +113,7 @@ func TestAppleSongsShowDownloadedStateAndEmptyLinkNote(t *testing.T) {
 
 func TestFailedLinkCardsShowURLAndDockSeparatesFailed(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Screen = ScreenHome
 	a.Store.Omni.Text = "links"
@@ -132,6 +136,7 @@ func TestFailedLinkCardsShowURLAndDockSeparatesFailed(t *testing.T) {
 
 func TestFollowUpRunUsesFullAlbumTrackCount(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	now := time.Now()
 	a, _ := newTestApp(remoteSettings())
 	j := &store.Job{Job: domain.Job{
@@ -172,6 +177,7 @@ func TestFollowUpRunUsesFullAlbumTrackCount(t *testing.T) {
 
 func TestQueueActiveHeaderAndNoDeadCmdSelect(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	now := time.Now()
 	a, _ := newTestApp(mode.Settings{Mode: mode.Remote, RemoteURL: "http://example"})
 	a.Store.ApplySnapshot(client.DownloadList{
@@ -188,9 +194,13 @@ func TestQueueActiveHeaderAndNoDeadCmdSelect(t *testing.T) {
 	if !tt.HasText("1 running · 1 queued") {
 		t.Errorf("expected running+queued header summary: %q", tt.Texts())
 	}
-	if err := tt.ClickWith(ui.Cmd, "Queued Album"); err != nil {
-		t.Fatalf("click queued row: %v", err)
+	r, ok := tt.Find("Queued Album")
+	if !ok {
+		t.Fatalf("missing Queued Album in %q", tt.Texts())
 	}
+	p := ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}
+	tt.Press(p, ui.Cmd)
+	tt.Release(p)
 	tt.Frame()
 	if len(a.Store.Selection) != 0 {
 		t.Errorf("Cmd+Click set dead Selection=%v", a.Store.Selection)

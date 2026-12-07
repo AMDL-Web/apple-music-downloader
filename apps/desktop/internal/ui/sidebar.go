@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/mode"
@@ -28,32 +29,55 @@ import (
 // ground, and what sits on it fills with neutral washes (Wash, Track)
 // that darken or lighten it rather than cover it. Secondary text is Muted,
 // not Faint, to read over the material's darkest and lightest.
-func (a *App) sidebar(c *ui.Context, k *Tokens, vib bool, w float32) {
-	if w < 0.5 {
-		return
-	}
-	ui.Column(c.Key("sidebar")).Width(w).Clip().Children(func() {
-		col := ui.Column(c).Width(sidebarWidth).Grow(1).Padding(0, 10, 12, 10).Gap(14).BorderWidth(0, 1, 0, 0).BorderColor(k.Line)
-		if !vib || a.Opaque {
-			col.Background(k.Ground.Mix(k.Raise, 0.55))
-		}
-		col.Children(func() {
-			// The band of the traffic lights and the sidebar button
-			// (sidebarToggle), which drags the window.
-			ui.Box(c).Height(controlsBand(c.TitleBar())).Margin(0, -10, -6, -10).DragWindow()
-			ui.Column(c).Gap(2).Children(func() {
-				a.navItem(c, k, ScreenHome, icHome, "home", locales.NavHome(), "")
-				a.navItem(c, k, ScreenQueue, icQueue, "queue", locales.NavQueue(), countText(a.Store.Count(store.TabActive)))
-				if a.Store.AppleLibraryOn() {
-					a.navItem(c, k, ScreenLibrary, icShelf, "library", locales.NavLibrary(), "")
-				}
-				a.navItem(c, k, ScreenSettings, icSettings, "settings", locales.NavSettings(), "")
-			})
-			ui.Spacer(c)
-			ui.Column(c).Children(func() {
-				a.nowSlot(c, k)
-				a.updateSlot(c, k)
-				a.serverCard(c, k)
+func (a *App) sidebar(k *Tokens, vib ui.Reader[bool], side *ui.Animated) {
+	c := ui.Current()
+	bar := c.TitleBar()
+	ui.Show(func() bool { return side.Get() >= 0.5 }, func() {
+		ui.Column().Key("sidebar").Style(
+			style.Width(func() style.Length { return style.Px(side.Get()) }),
+			style.Overflow(style.Clip),
+		).Children(func() {
+			col := ui.Column().Style(
+				style.Width(sidebarWidth), style.Grow(1),
+				style.Padding(0, 10, 12, 10), style.Gap(14),
+				style.BorderColor(k.Line), style.BorderWidth(0, 1, 0, 0),
+				style.Dynamic(func() style.Attr {
+					if !vib.Get() || a.sig.opaque.Get() {
+						return style.Background(k.Ground.Mix(k.Raise, 0.55))
+					}
+					return style.Attr{}
+				}),
+			)
+			col.Children(func() {
+				// The band of the traffic lights and the sidebar button
+				// (sidebarToggle), which drags the window.
+				ui.Box().Style(
+					style.Height(func() style.Length { return style.Px(controlsBand(bar.Get())) }),
+					style.Margin(0, -10, -6, -10),
+				).DragWindow()
+				ui.Column().Style(style.Gap(2)).Children(func() {
+					a.navItem(k, ScreenHome, icHome, "home", locales.NavHome(), nil)
+					a.navItem(k, ScreenQueue, icQueue, "queue", locales.NavQueue(), func() string {
+						_ = a.sig.rev.Get()
+						return countText(a.Store.Count(store.TabActive))
+					})
+					ui.Show(func() bool {
+						_ = a.sig.rev.Get()
+						return a.Store.AppleLibraryOn()
+					}, func() {
+						a.navItem(k, ScreenLibrary, icShelf, "library", locales.NavLibrary(), nil)
+					})
+					a.navItem(k, ScreenSettings, icSettings, "settings", locales.NavSettings(), nil)
+				})
+				ui.Spacer()
+				ui.Column().Children(func() {
+					a.nowSlot(k)
+					ui.Dynamic(func() {
+						_ = a.sig.rev.Get()
+						a.updateSlot(k)
+						a.serverCard(k)
+					})
+				})
 			})
 		})
 	})
@@ -92,36 +116,53 @@ const toggleSize = 28
 // sidebarToggle is the sidebar button. It floats over the window's top-left
 // corner beside the traffic lights, so it stays put while the sidebar
 // opens and closes under it, as the system apps' does.
-func (a *App) sidebarToggle(c *ui.Context, k *Tokens) {
+func (a *App) sidebarToggle(k *Tokens) {
+	c := ui.Current()
 	bar := c.TitleBar()
-	label := locales.SidebarHide()
-	if !a.SidebarShown() {
-		label = locales.SidebarShow()
-	}
-	top := (controlsBand(bar) - toggleSize) / 2
-	b := ui.ButtonBase(c.Key("sidebar-toggle")).Size(toggleSize, toggleSize).Radius(radiusControl).Center().
-		Absolute().Left(toggleLeft(bar)).Top(top).Label(label).Tooltip(label)
-	switch {
-	case b.Pressed():
-		b.Background(k.Track.Mix(k.Fg, 0.08))
-	case b.Hovered():
-		b.Background(k.Track)
-	}
-	if b.Clicked() {
-		a.ToggleSidebar()
-	}
-	// With the sidebar closed its button carries the connection's dot,
-	// while the connection is not live.
-	st := a.serverState(k)
-	trouble := !a.SidebarShown() && st.tone != toneOK
-	if trouble {
-		b.Tooltip(st.host + ": " + st.word)
-	}
-	b.Cursor(ui.CursorPointer).Children(func() {
-		ui.Icon(c, icSidebar).FontSize(18).TextColor(k.Muted)
-		if trouble {
-			ui.Box(c).Size(7, 7).Radius(radiusFull).Background(st.fg).Border(1.5, k.Ground).Absolute().Top(3).Right(2)
+	labelFn := func() string {
+		if a.sig.sidebar.Get() {
+			return locales.SidebarHide()
 		}
+		return locales.SidebarShow()
+	}
+	tooltipFn := func() string {
+		_ = a.sig.rev.Get()
+		if !a.sig.sidebar.Get() {
+			if st := a.serverState(k); st.tone != toneOK {
+				return st.host + ": " + st.word
+			}
+		}
+		return labelFn()
+	}
+	b := ui.ButtonBase().Key("sidebar-toggle").Label(labelFn).Tooltip(tooltipFn).Style(
+		style.Width(toggleSize), style.Height(toggleSize),
+		style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Center),
+		style.Position(style.Absolute),
+		style.Left(func() style.Length { return style.Px(toggleLeft(bar.Get())) }),
+		style.Top(func() style.Length { return style.Px((controlsBand(bar.Get()) - toggleSize) / 2) }),
+		style.Hover(style.Background(k.Track)),
+		style.Pressed(style.Background(k.Track.Mix(k.Fg, 0.08))),
+		style.Cursor(style.CursorPointer),
+	)
+	b.OnClick(func() {
+		a.ToggleSidebar()
+	})
+	b.Children(func() {
+		ui.Icon(icSidebar).Style(style.FontSize(18), style.TextColor(k.Muted))
+		ui.Show(func() bool {
+			_ = a.sig.rev.Get()
+			return !a.sig.sidebar.Get() && a.serverState(k).tone != toneOK
+		}, func() {
+			ui.Box().Style(
+				style.Width(7), style.Height(7), style.Radius(radiusFull),
+				style.Background(func() style.Color {
+					_ = a.sig.rev.Get()
+					return a.serverState(k).fg
+				}),
+				style.BorderWidth(1.5), style.BorderColor(k.Ground),
+				style.Position(style.Absolute), style.Top(3), style.Right(2),
+			)
+		})
 	})
 }
 
@@ -155,6 +196,7 @@ func (a *App) ToggleSidebar() {
 		a.openNarrow = a.winW < sidebarFits
 	}
 	a.Act.ApplySettings(a.Settings)
+	a.Sync()
 }
 
 func countText(n int) string {
@@ -166,30 +208,45 @@ func countText(n int) string {
 
 // navItem is a section of the sidebar: its icon bare, as Settings' own
 // navigation draws them, and its reading.
-func (a *App) navItem(c *ui.Context, k *Tokens, s Screen, ic *ui.SVG, key, name, reading string) {
-	on := a.navScreen() == s
-	item := ui.ButtonBase(c.Key(key)).Height(30).PaddingX(10).Gap(10).Radius(radiusControl).AlignItems(ui.Center).Justify(ui.Start).Label(name)
-	// Under the pointer a row takes the faint wash, selected the stronger
-	// one, so the two never look alike.
-	rest, hover := ui.Transparent, k.Wash
-	if on {
-		rest, hover = k.Track, k.Track
+func (a *App) navItem(k *Tokens, s Screen, ic *ui.SVG, key, name string, reading func() string) {
+	isOn := func() bool {
+		_ = a.sig.screen.Get()
+		return a.navScreen() == s
 	}
-	paintSideFill(item, k, rest, hover)
-	if item.Clicked() {
+	item := ui.ButtonBase().Key(key).Label(name).Style(
+		style.Height(30), style.Padding(0, 10, 0, 10), style.Gap(10),
+		style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start),
+		style.Cursor(style.CursorPointer),
+		style.Dynamic(func() style.Attr {
+			if isOn() {
+				return style.Of(
+					style.Background(k.Track),
+					style.Pressed(style.Background(k.Track.Mix(k.Fg, 0.08))),
+				)
+			}
+			return style.Of(
+				style.Hover(style.Background(k.Wash)),
+				style.Pressed(style.Background(k.Track.Mix(k.Fg, 0.08))),
+			)
+		}),
+	)
+	item.OnClick(func() {
 		a.Go(s)
-	}
-	item.Cursor(ui.CursorPointer).Children(func() {
-		col := k.Muted
-		if on {
-			col = k.Fg
-		}
-		ui.Box(c).Size(22, 22).Center().Children(func() {
-			ui.Icon(c, ic).FontSize(14).TextColor(col)
+	})
+	item.Children(func() {
+		ui.Box().Style(style.Width(22), style.Height(22), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+			ui.Icon(ic).Style(style.FontSize(14), style.TextColor(func() style.Color {
+				if isOn() {
+					return k.Fg
+				}
+				return k.Muted
+			}))
 		})
-		ui.Text(c, name).FontSize(13).TextColor(k.Fg).Grow(1).SingleLine()
-		if reading != "" {
-			mono(c, reading, 11).FontWeight(500).TextColor(k.Muted)
+		ui.Text(name).Style(style.FontSize(13), style.TextColor(k.Fg), style.Grow(1), style.SingleLine(true))
+		if reading != nil {
+			ui.Show(func() bool { return reading() != "" }, func() {
+				ui.Text(reading).Style(style.Font(MonoFont), style.FontSize(11), style.FontWeight(500), style.FontFeatures("tnum"), style.SingleLine(true), style.TextColor(k.Muted))
+			})
 		}
 	})
 }
@@ -210,7 +267,7 @@ type serverStatus struct {
 	icon       *ui.SVG
 	host, word string
 	tone       connTone
-	fg, soft   ui.Color
+	fg, soft   style.Color
 }
 
 func (a *App) serverState(k *Tokens) serverStatus {
@@ -254,7 +311,7 @@ func (a *App) serverState(k *Tokens) serverStatus {
 // updateSlot shows a compact card above the connection card when an
 // unskipped desktop update is available or installed and waiting for a
 // restart. Clicking opens Settings → Updates.
-func (a *App) updateSlot(c *ui.Context, k *Tokens) {
+func (a *App) updateSlot(k *Tokens) {
 	u := a.Updater
 	if u == nil || !u.HasPrompt() {
 		return
@@ -266,20 +323,19 @@ func (a *App) updateSlot(c *ui.Context, k *Tokens) {
 	} else if u.Available != nil {
 		sub = "v" + u.Available.Version
 	}
-	card := ui.ButtonBase(c.Key("update-prompt")).Margin(0, 0, 8, 0).Padding(9, 10).Gap(10).Radius(radiusControl).
-		AlignItems(ui.Center).Justify(ui.Start).Label(title)
+	card := ui.ButtonBase().Key("update-prompt").Style(style.Margin(0, 0, 8, 0), style.Padding(9, 10), style.Gap(10), style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer)).Label(title)
 	paintSideFill(card, k, k.AccentSoft, k.Track)
-	if card.Clicked() {
+	card.OnClick(func() {
 		a.GoSettings("updates")
-	}
-	card.Cursor(ui.CursorPointer).Children(func() {
-		ui.Box(c).Size(30, 30).Radius(radiusInner).Background(k.Accent).Center().Children(func() {
-			ui.Icon(c, icDown).FontSize(15).TextColor(k.AccentInk)
+	})
+	card.Children(func() {
+		ui.Box().Style(style.Width(30), style.Height(30), style.Radius(radiusInner), style.Background(k.Accent), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+			ui.Icon(icDown).Style(style.FontSize(15), style.TextColor(k.AccentInk))
 		})
-		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, title).FontSize(12.5).FontWeight(600).SingleLine().Ellipsis("…")
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+			ui.Text(title).Style(style.FontSize(12.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
 			if sub != "" {
-				metaText(c, sub, 10.5).TextColor(k.Accent).SingleLine().Ellipsis("…")
+				metaText(sub, 10.5).Style(style.TextColor(k.Accent), style.SingleLine(true), style.Ellipsis("…"))
 			}
 		})
 	})
@@ -288,25 +344,25 @@ func (a *App) updateSlot(c *ui.Context, k *Tokens) {
 // serverCard says where downloads run and whether that place answers; it
 // opens Settings at the connection, and shows selected while Settings is
 // up, as the sidebar's way there.
-func (a *App) serverCard(c *ui.Context, k *Tokens) {
+func (a *App) serverCard(k *Tokens) {
 	st := a.serverState(k)
-	card := ui.ButtonBase(c.Key("server")).Padding(9, 10).Gap(10).Radius(radiusControl).AlignItems(ui.Center).Justify(ui.Start).
+	card := ui.ButtonBase().Key("server").Style(style.Padding(9, 10), style.Gap(10), style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer)).
 		Label(locales.SidebarConnectionSettings())
 	paintSideFill(card, k, k.Wash, k.Track)
-	if card.Clicked() {
+	card.OnClick(func() {
 		a.GoSettings("connection")
-	}
-	card.Cursor(ui.CursorPointer).Children(func() {
-		ui.Box(c).Size(30, 30).Radius(radiusInner).Background(st.soft).Center().Children(func() {
-			ui.Icon(c, st.icon).FontSize(15).TextColor(st.fg)
+	})
+	card.Children(func() {
+		ui.Box().Style(style.Width(30), style.Height(30), style.Radius(radiusInner), style.Background(st.soft), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+			ui.Icon(st.icon).Style(style.FontSize(15), style.TextColor(st.fg))
 		})
-		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, st.host).FontSize(12.5).FontWeight(600).SingleLine().Ellipsis("…")
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+			ui.Text(st.host).Style(style.FontSize(12.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
 			word := k.Muted
 			if st.tone != toneOK {
 				word = st.fg
 			}
-			metaText(c, st.word, 10.5).TextColor(word).SingleLine()
+			metaText(st.word, 10.5).Style(style.TextColor(word), style.SingleLine(true))
 		})
 	})
 }
@@ -329,55 +385,117 @@ const nowHeight, nowGap = 56, 8
 // sidebar's foot (MyGo 云音乐's now-playing card). It opens as a download
 // starts and closes after the last one, showing the job it last showed
 // while it closes.
-func (a *App) nowSlot(c *ui.Context, k *Tokens) {
-	j := a.Store.Now()
-	if j != nil {
+func (a *App) nowSlot(k *Tokens) {
+	nowJob := ui.NewSignal(a.Store.Now())
+	if j := nowJob.Peek(); j != nil {
 		a.nowShown = j
 	}
-	open := float32(0)
-	if j != nil {
-		open = 1
-	}
-	slot := ui.Column(c.Key("now-slot")).Clip()
-	shown := slot.AnimateWith("open", open, sidebarSlide, ui.EaseOut)
-	if shown < 0.01 {
-		slot.Height((nowHeight + nowGap) * shown)
-		if j == nil {
-			a.nowShown = nil
+	shown := ui.AnimateTo(func() float32 {
+		_ = a.sig.rev.Get()
+		if a.Store.Now() != nil {
+			return 1
 		}
-		return
-	}
-	if a.nowShown == nil {
-		slot.Height(0)
-		return
-	}
-	slot.Height((nowHeight + nowGap) * shown)
-	slot.Opacity(shown).Children(func() { a.nowCard(c, k, a.nowShown) })
+		return 0
+	}, ui.Animation{Duration: sidebarSlide, Ease: ui.EaseOut})
+
+	ui.Watch(func() *store.Job {
+		_ = a.sig.rev.Get()
+		return a.Store.Now()
+	}, func(j, _ *store.Job) {
+		if j != nil {
+			a.nowShown = j
+			nowJob.Set(j)
+		}
+	})
+	ui.Watch(func() bool {
+		_ = a.sig.rev.Get()
+		return a.Store.Now() == nil && (shown.Get() < 0.01 || a.nowShown == nil)
+	}, func(clear, _ bool) {
+		if clear {
+			a.nowShown = nil
+			nowJob.Set(nil)
+		}
+	})
+
+	slot := ui.Column().Key("now-slot").Style(
+		style.Overflow(style.Clip),
+		style.Height(func() style.Length {
+			if nowJob.Get() == nil {
+				return style.Px(0)
+			}
+			return style.Px((nowHeight + nowGap) * shown.Get())
+		}),
+		ui.LiveOpacity(shown),
+	)
+	slot.Children(func() {
+		ui.DynamicOn(func() string {
+			if j := nowJob.Get(); j != nil {
+				return j.ID
+			}
+			return ""
+		}, func(id string) {
+			if id == "" {
+				return
+			}
+			if j := nowJob.Peek(); j != nil {
+				a.nowCard(k, j)
+			}
+		})
+	})
 }
 
-func (a *App) nowCard(c *ui.Context, k *Tokens, j *store.Job) {
+func (a *App) nowCard(k *Tokens, j *store.Job) {
+	c := ui.Current()
 	pal := jobPalette(j, false)
 	accent := AccentFor(pal, k)
-	card := ui.ButtonBase(c.Key("now")).Height(nowHeight).Padding(8).Gap(10).Radius(radiusControl).AlignItems(ui.Center).Justify(ui.Start).Label(locales.SidebarDownloadingNow())
+	card := ui.ButtonBase().Key("now").Style(style.Height(nowHeight), style.Padding(8), style.Gap(10), style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer)).Label(locales.SidebarDownloadingNow())
 	paintSideFill(card, k, k.Wash, k.Track)
 	a.flySourceCard(card, "now:"+j.ID, radiusControl)
-	if card.Clicked() {
+	card.OnClick(func() {
 		a.openingFrom("now:" + j.ID)
 		a.OpenJob(j.ID)
-	}
-	card.Cursor(ui.CursorPointer).Children(func() {
-		cover := widgets.Cover{Image: a.Art.Get(j.ArtworkURL, 80), Placeholder: pal.Bg, Size: 40, Radius: radiusInner, Color: 1}.Show(c)
-		a.flySourceCoverShown(cover, "now:"+j.ID, radiusInner)
-		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, j.Name()).FontSize(12).FontWeight(600).Ellipsis("…").SingleLine()
-			line := locales.SidebarTracksProgress(j.Done(), j.TotalItems)
-			if sp := j.ShownSpeed(c.Now()); sp > 0 {
-				line += " · " + format.Rate(sp)
+	})
+	card.Children(func() {
+		cover := widgets.ShowCover(func() widgets.Cover {
+			_ = a.sig.rev.Get()
+			cur := a.Store.Job(j.ID)
+			if cur == nil {
+				cur = j
 			}
-			metaText(c, line, 10.5).TextColor(k.Muted).Margin(0, 0, 4, 0)
-			al, resolving := a.jobAlbum(j)
-			widgets.AlbumBar{Album: al, Completed: k.OK, Skipped: k.Skip, Failed: k.Bad, Cancelled: k.Muted, Working: accent,
-				Live: k.Fg.Alpha(0.32), Track: k.Track, Resolving: resolving, Still: a.scrolling(c), Height: 3}.Show(c, "now-bar")
+			p := jobPalette(cur, false)
+			return widgets.Cover{Image: a.Art.Get(cur.ArtworkURL, 80), Placeholder: p.Bg, Size: 40, Radius: radiusInner, Color: 1}
+		})
+		a.flySourceCoverShown(cover, "now:"+j.ID, radiusInner)
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+			ui.Text(func() string {
+				_ = a.sig.rev.Get()
+				if cur := a.Store.Job(j.ID); cur != nil {
+					return cur.Name()
+				}
+				return j.Name()
+			}).Style(style.FontSize(12), style.FontWeight(600), style.Ellipsis("…"), style.SingleLine(true))
+			ui.Text(func() string {
+				_ = a.sig.rev.Get()
+				cur := a.Store.Job(j.ID)
+				if cur == nil {
+					cur = j
+				}
+				line := locales.SidebarTracksProgress(cur.Done(), cur.TotalItems)
+				if sp := cur.ShownSpeed(c.Now()); sp > 0 {
+					line += " · " + format.Rate(sp)
+				}
+				return line
+			}).Style(style.FontSize(10.5), style.FontWeight(500), style.FontFeatures("tnum"), style.SingleLine(true), style.TextColor(k.Muted), style.Margin(0, 0, 4, 0))
+			widgets.ShowAlbumBar("now-bar", func() widgets.AlbumBar {
+				_ = a.sig.rev.Get()
+				cur := a.Store.Job(j.ID)
+				if cur == nil {
+					cur = j
+				}
+				al, resolving := a.jobAlbum(cur)
+				return widgets.AlbumBar{Album: al, Completed: k.OK, Skipped: k.Skip, Failed: k.Bad, Cancelled: k.Muted, Working: accent,
+					Live: k.Fg.Alpha(0.32), Track: k.Track, Resolving: resolving, Still: a.scrolling(), Height: 3}
+			})
 		})
 	})
 }
@@ -385,6 +503,6 @@ func (a *App) nowCard(c *ui.Context, k *Tokens, j *store.Job) {
 // paintSideFill paints a sidebar row or card's resting, hover, and pressed
 // fills in a Draw callback so pointer movement across sidebar items takes
 // MyGo's paint-only fast path without rebuilding the whole view.
-func paintSideFill(b ui.Element, k *Tokens, rest, hover ui.Color) {
+func paintSideFill(b ui.Element, k *Tokens, rest, hover style.Color) {
 	paintHoverBg(b, rest, hover, k.Track.Mix(k.Fg, 0.08), radiusControl)
 }

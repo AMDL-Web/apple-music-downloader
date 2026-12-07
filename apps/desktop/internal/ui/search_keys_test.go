@@ -53,6 +53,7 @@ func gridSearchApp(albums, songs, playlists, artists int) (*App, *ui.Tester) {
 // Shift+Tab clears the result card's ring so at most one focus ring shows.
 func TestTabLeavesOneFocusRing(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, run := liveApp(t, remoteSettings())
 	a.Screen = ScreenHome
 	tt := liveTester(a)
@@ -117,6 +118,7 @@ func TestTabLeavesOneFocusRing(t *testing.T) {
 
 func TestSearchFieldLeftRightEditText(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, tt := gridSearchApp(5, 6, 0, 0)
 	if err := tt.Click(fieldLabel); err != nil {
 		t.Fatal(err)
@@ -148,6 +150,7 @@ func TestSearchFieldLeftRightEditText(t *testing.T) {
 
 func TestSearchGridHorizontalAndVerticalNavigation(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	// At 1280x800 with sidebar open, results width is 960 DIPs:
 	// 5 tile columns, 3 song columns (6 songs = 2 rows of 3 in Overview).
 	a, tt := gridSearchApp(5, 6, 5, 5)
@@ -199,6 +202,7 @@ func TestSearchGridHorizontalAndVerticalNavigation(t *testing.T) {
 
 func TestSearchSingleGroupGridColumnsAndSnugRow(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	// 12 albums in Albums tab at 960 DIPs -> 5 cols (rows: 5, 5, 2).
 	a, tt := gridSearchApp(12, 8, 0, 0)
 	a.focusGroup("albums")
@@ -288,6 +292,7 @@ func TestSearchSingleGroupGridColumnsAndSnugRow(t *testing.T) {
 
 func TestSearchTopTabsThreeTierFlow(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, tt := gridSearchApp(5, 6, 0, 3)
 
 	// Start by clicking the search field (rt.focusVisible == false), then
@@ -365,6 +370,7 @@ func TestSearchTopTabsThreeTierFlow(t *testing.T) {
 
 func TestSearchArtistView2DNavAndBackButton(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, tt := gridSearchApp(3, 0, 0, 2)
 	artistAlbums := make([]client.SearchHit, 8)
 	for i := range artistAlbums {
@@ -460,6 +466,7 @@ func TestSearchArtistView2DNavAndBackButton(t *testing.T) {
 
 func TestSearchEscapeUnwindAndRegionMenuIsolation(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, tt := searchWithRegions("dark", 1280, 800, "us", "jp", "gb")
 	// Open the 3-region select menu and press arrow keys: background search
 	// grid must not steal selection or focus.
@@ -558,6 +565,7 @@ func TestSearchEscapeUnwindAndRegionMenuIsolation(t *testing.T) {
 
 func TestSearchSevenCompleteAlbumsStayOneRenderedRowAt960(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	// Verify gridCellWidth never exceeds width under MyGo's left-to-right
 	// float32 wrap accumulation across widths and column counts.
 	for _, gap := range []float32{tileGap, songGap} {
@@ -641,6 +649,7 @@ func TestSearchSevenCompleteAlbumsStayOneRenderedRowAt960(t *testing.T) {
 	tt2.Frame()
 	a2.Store.Search.Artist.Status = store.SearchReady
 	a2.Store.Search.Artist.Albums = client.HitGroup{Items: releases}
+	a2.Sync()
 	tt2.Frame()
 	assertSingleRenderedRow(t, tt2, releaseLabels)
 

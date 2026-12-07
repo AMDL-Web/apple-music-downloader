@@ -44,8 +44,7 @@ func (a *App) ApplySettings(s mode.Settings) {
 		s.SkippedVersion != prev.SkippedVersion) {
 		a.updater.ApplyPreferences(updaterPrefs(s))
 	}
-	if s.Mode != prev.Mode || s.RemoteURL != prev.RemoteURL ||
-		(s.Mode == mode.Standalone && s.FFmpeg != prev.FFmpeg) {
+	if s.Mode != prev.Mode || s.RemoteURL != prev.RemoteURL {
 		a.connect()
 	}
 	if a.shell != nil {

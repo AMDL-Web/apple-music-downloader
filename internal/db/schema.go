@@ -34,11 +34,12 @@ type migrationEnv struct {
 // refused (refuseReleaseCandidate).
 var migrations = []migrationStep{
 	{0, 1, func(ctx context.Context, tx *sql.Tx, _ migrationEnv) error { return migrateTo1(ctx, tx) }}, // the final 1.x schema, for databases created by any 1.x release
-	{1, 6, migrateTo6},   // 2.0: records, files, runs; imports the 1.x jobs
-	{6, 7, migrateTo7},   // accounts: per-account library state, record and pending-add storefronts
-	{7, 8, migrateTo8},   // runs that name a missing record name none
-	{8, 9, migrateTo9},   // rollups of records with a main slot no codec offers
-	{9, 10, migrateTo10}, // runs.scope column + query indexes for runs, items, events, records, checks, apple_library
+	{1, 6, migrateTo6},    // 2.0: records, files, runs; imports the 1.x jobs
+	{6, 7, migrateTo7},    // accounts: per-account library state, record and pending-add storefronts
+	{7, 8, migrateTo8},    // runs that name a missing record name none
+	{8, 9, migrateTo9},    // rollups of records with a main slot no codec offers
+	{9, 10, migrateTo10},  // runs.scope column + query indexes for runs, items, events, records, checks, apple_library
+	{10, 11, migrateTo11}, // persisted alac_damage JSON on run_items and files + backfill from alac_repaired events
 }
 
 // latestSchemaVersion is the user_version a database has after Open.

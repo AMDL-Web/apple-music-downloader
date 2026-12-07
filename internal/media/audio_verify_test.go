@@ -48,7 +48,6 @@ func TestQuickIntegrityPureGoDolbyAC3AndEAC3(t *testing.T) {
 	}
 
 	cfg := config.Default()
-	cfg.Tools.FFmpeg = "amdl-no-such-ffmpeg"
 	proc := newMP4Processor(cfg)
 
 	for _, tc := range cases {
@@ -101,7 +100,6 @@ func TestVerifyAACPacketSyntacticChecks(t *testing.T) {
 	t.Parallel()
 	// Generate real mono, stereo, and 5.1 AAC files and ensure every single packet passes.
 	cfg := config.Default()
-	cfg.Tools.FFmpeg = "amdl-no-such-ffmpeg"
 	proc := newMP4Processor(cfg)
 
 	for _, tc := range []struct {
@@ -204,8 +202,6 @@ func TestProgressiveMuxInlineVerifyAndPlausibilityForAACAndDolby(t *testing.T) {
 			tmp := t.TempDir()
 			cfg := config.Default()
 			cfg.Download.CheckIntegrity = true
-			cfg.Download.IntegrityMode = config.IntegrityModeQuick
-			cfg.Tools.FFmpeg = filepath.Join(tmp, "no-such-ffmpeg")
 
 			var invalidated []string
 			keyCalls := 0
@@ -246,9 +242,9 @@ func TestProgressiveMuxInlineVerifyAndPlausibilityForAACAndDolby(t *testing.T) {
 			if !gotCheck.verified || gotCheck.err != nil || gotCheck.sampleCount == 0 {
 				t.Fatalf("%s inline check = %+v, want verified clean", tc.name, gotCheck)
 			}
-			// Quick verify uses inline result + header-only container layout check, never ffmpeg.
-			if err := media.verify(context.Background(), stagedFile{path: outPath, inlineCheck: &gotCheck}, config.IntegrityModeQuick); err != nil {
-				t.Fatalf("%s quick verify after inline pass failed: %v", tc.name, err)
+			// Verify uses inline result + header-only container layout check, never ffmpeg.
+			if err := media.verify(context.Background(), stagedFile{path: outPath, inlineCheck: &gotCheck}); err != nil {
+				t.Fatalf("%s verify after inline pass failed: %v", tc.name, err)
 			}
 
 			// 2. Mid-track single corrupted packet is caught inline without ffmpeg!
@@ -278,8 +274,8 @@ func TestProgressiveMuxInlineVerifyAndPlausibilityForAACAndDolby(t *testing.T) {
 				t.Fatalf("%s corrupt inline check = %+v, want verified with non-nil err", tc.name, res.check)
 			}
 			checkCopy := res.check
-			if err := media.verify(context.Background(), stagedFile{path: badOut, inlineCheck: &checkCopy}, config.IntegrityModeQuick); err == nil {
-				t.Fatalf("%s quick verify passed corrupt inline result", tc.name)
+			if err := media.verify(context.Background(), stagedFile{path: badOut, inlineCheck: &checkCopy}); err == nil {
+				t.Fatalf("%s verify passed corrupt inline result", tc.name)
 			}
 		})
 	}
@@ -290,7 +286,6 @@ func TestProgressiveMuxInlineVerifyAndPlausibilityForAACAndDolby(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := config.Default()
-	cfg.Tools.FFmpeg = "amdl-no-such-ffmpeg"
 	if err := newMP4Processor(cfg).checkIntegrityQuick(context.Background(), empty); err == nil {
 		t.Fatal("checkIntegrityQuick passed empty file")
 	}

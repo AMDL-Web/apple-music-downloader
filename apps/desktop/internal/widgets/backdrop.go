@@ -1,6 +1,7 @@
 package widgets
 
 import (
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -11,10 +12,10 @@ import (
 // transparent Light) eases the light out.
 type Backdrop struct {
 	// Ground is the screen's ground, opaque, which the discs light.
-	Ground ui.Color
+	Ground s.Color
 	// Light and Deep are the two discs' colors: the palette's background
 	// and a darker shade of it.
-	Light, Deep ui.Color
+	Light, Deep s.Color
 	// Strength scales the discs' opacity: about 0.55 on dark grounds,
 	// 0.28 on light ones.
 	Strength float32
@@ -35,98 +36,133 @@ type Backdrop struct {
 }
 
 type backdropState struct {
-	init      bool
 	mixed     bool
 	lastMix   float32
-	slot      bool
-	lastLight ui.Color
-	lastDeep  ui.Color
+	lastLight s.Color
+	lastDeep  s.Color
+}
+
+type backdropPaint struct {
+	ground s.Color
+	light  s.Color
+	deep   s.Color
+	flat   bool
 }
 
 // Show builds the backdrop as a layer under its parent's other children.
-// It is built on every frame, with or without a palette, so that its light
-// eases in and out rather than coming and going at once.
-func (b Backdrop) Show(c *ui.Context) {
-	rawLight, rawDeep := b.discs()
-	height := b.Height
+func (b Backdrop) Show() {
+	ShowBackdrop(func() Backdrop { return b })
+}
 
-	host := ui.Box(c.Key("backdrop")).Absolute().Top(0).Left(0).Right(0).PassThrough().ClipX()
-	st := ui.Local(host, "state", func() backdropState { return backdropState{} })
-	if !st.init {
-		st.init = true
-		st.mixed = b.From != nil
-		st.lastMix = b.Mix
-	} else if b.From != nil {
-		if !st.mixed {
-			// Entering a flight mix: switch to a fresh inner slot when the
-			// destination palette differs from what was shown before so the
-			// destination starts at its own initial palette instead of easing
-			// from the previous screen, while still easing smoothly if the
-			// destination palette arrives or changes mid-flight.
-			if rawLight != st.lastLight || rawDeep != st.lastDeep {
-				st.slot = !st.slot
+// ShowBackdrop builds a reactive backdrop whose state follows read, easing
+// between palettes and blending across flights without snapping or jumping.
+func ShowBackdrop(read func() Backdrop) {
+	b0 := ui.Untrack(read)
+	rawLight0, rawDeep0 := b0.discs()
+	initH := b0.Height
+	if b0.From != nil {
+		initH = b0.From.Height + (b0.Height-b0.From.Height)*b0.Mix
+	}
+	st := &backdropState{
+		mixed:     b0.From != nil,
+		lastMix:   b0.Mix,
+		lastLight: rawLight0,
+		lastDeep:  rawDeep0,
+	}
+	lightAnim := ui.NewAnimatedColor(rawLight0, ui.Smooth)
+	deepAnim := ui.NewAnimatedColor(rawDeep0, ui.Smooth)
+	heightAnim := ui.NewAnimated(initH, ui.Smooth)
+
+	ui.Watch(read, func(b, _ Backdrop) {
+		rawLight, rawDeep := b.discs()
+		if b.From != nil {
+			if !st.mixed {
+				// Entering a flight mix: snap to the destination's initial palette
+				// when it differs from what was shown before so the destination
+				// starts cleanly instead of easing from the previous screen, while
+				// still easing smoothly if the palette arrives or changes mid-flight.
+				if rawLight != st.lastLight || rawDeep != st.lastDeep {
+					lightAnim.Jump(rawLight)
+					deepAnim.Jump(rawDeep)
+				}
+				st.mixed = true
 			}
-			st.mixed = true
+			st.lastMix = b.Mix
+			lightAnim.Set(rawLight)
+			deepAnim.Set(rawDeep)
+			heightAnim.Jump(b.From.Height + (b.Height-b.From.Height)*b.Mix)
+		} else {
+			if st.mixed {
+				st.mixed = false
+				if st.lastMix < 0.5 {
+					// Returned to the From side (e.g. Back landed): reset so the
+					// settled screen starts cleanly at its own color instead of
+					// easing from the leaving page's palette.
+					lightAnim.Jump(rawLight)
+					deepAnim.Jump(rawDeep)
+				}
+			}
+			lightAnim.Set(rawLight)
+			deepAnim.Set(rawDeep)
+			heightAnim.Set(b.Height)
 		}
-		st.lastMix = b.Mix
-	} else if st.mixed {
-		st.mixed = false
-		if st.lastMix < 0.5 {
-			// Returned to the From side (e.g. Back landed): reset to a fresh
-			// slot so the settled screen starts cleanly at its own color
-			// instead of easing from the leaving page's palette.
-			st.slot = !st.slot
-		}
-		// When st.lastMix >= 0.5, the flight landed on this backdrop: keep the
-		// same slot so any in-progress palette ease (e.g. SearchReady arriving
-		// during the opening flight) continues seamlessly at rest.
-	}
-	st.lastLight, st.lastDeep = rawLight, rawDeep
+		st.lastLight, st.lastDeep = rawLight, rawDeep
+	})
 
-	slotKey := "a"
-	if st.slot {
-		slotKey = "b"
-	}
+	paint := &backdropPaint{}
+	host := ui.Box().Key("backdrop").Style(
+		s.Position(s.Absolute),
+		s.Top(0),
+		s.Left(0),
+		s.Right(0),
+		s.Overflow(s.ClipX),
+		s.Height(func() s.Length { return s.Px(heightAnim.Get()) }),
+	).PassThrough(true)
+	var layer ui.Element
 	host.Children(func() {
-		layer := ui.Box(c.Key(slotKey)).Fill()
-		light := layer.AnimateColor("light", rawLight, ui.Smooth)
-		deep := layer.AnimateColor("deep", rawDeep, ui.Smooth)
+		layer = ui.Box().Key("layer").Style(s.Width(s.Fill), s.Height(s.Fill)).Cache().Draw(func(p *ui.Painter, r ui.Rect) {
+			if paint.flat || (paint.light.A == 0 && paint.deep.A == 0) {
+				return
+			}
+			drawGlow(p, r, paint.ground, paint.light, paint.deep)
+		})
+	})
+	ui.Effect(func() {
+		b := read()
+		light := lightAnim.Get()
+		deep := deepAnim.Get()
 		if b.From != nil {
 			from, fromDeep := b.From.discs()
 			light, deep = premix(from, light, b.Mix), premix(fromDeep, deep, b.Mix)
-			height = b.From.Height + (b.Height-b.From.Height)*b.Mix
-			layer.Jump("height", height)
-		} else {
-			height = layer.AnimateTo("height", b.Height, ui.Smooth)
 		}
-		if light.A == 0 && deep.A == 0 || b.Flat {
-			return
+		next := backdropPaint{ground: b.Ground, light: light, deep: deep, flat: b.Flat}
+		if *paint != next {
+			*paint = next
+			layer.Cache()
+			layer.Repaint()
 		}
-		ground := b.Ground
-		layer.Cache().Draw(func(p *ui.Painter, r ui.Rect) { drawGlow(p, r, ground, light, deep) })
 	})
-	host.Height(height)
 }
 
 // discs are the two discs' colors, Strength applied.
-func (b Backdrop) discs() (light, deep ui.Color) {
+func (b Backdrop) discs() (light, deep s.Color) {
 	if b.Light.A == 0 {
-		return ui.Transparent, ui.Transparent
+		return s.Transparent, s.Transparent
 	}
 	return b.Light.Alpha(b.Strength), b.Deep.Alpha(min(b.Strength*1.45, 1))
 }
 
 // premix is t of the way from a to b, mixed with premultiplied alpha as
 // AnimateColor mixes, so that a light fading out keeps its hue.
-func premix(a, b ui.Color, t float32) ui.Color {
+func premix(a, b s.Color, t float32) s.Color {
 	t = max(0, min(t, 1))
 	aa, ba := float32(a.A)/255, float32(b.A)/255
 	alpha := aa + (ba-aa)*t
 	if alpha <= 0 {
-		return ui.Transparent
+		return s.Transparent
 	}
 	ch := func(x, y uint8) uint8 {
 		return uint8(max(0, min((float32(x)*aa*(1-t)+float32(y)*ba*t)/alpha+0.5, 255)))
 	}
-	return ui.Color{R: ch(a.R, b.R), G: ch(a.G, b.G), B: ch(a.B, b.B), A: uint8(min(alpha*255+0.5, 255))}
+	return s.RGBA(ch(a.R, b.R), ch(a.G, b.G), ch(a.B, b.B), alpha)
 }

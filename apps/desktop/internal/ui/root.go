@@ -4,6 +4,7 @@ import (
 	"runtime"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
@@ -27,105 +28,214 @@ const (
 	sidebarSlide = 200 * time.Millisecond
 )
 
+// WatchChrome runs fn whenever theme, sidebar visibility, or UI locale changes
+// so the host window can sync native appearance and menus.
+func (a *App) WatchChrome(fn func()) {
+	a.ensureSignals()
+	c := ui.Current()
+	ui.Effect(func() {
+		_ = a.sig.theme.Get()
+		_ = a.sig.sidebar.Get()
+		_ = c.Locale()
+		fn()
+	})
+}
+
 // View builds the main window.
-func (a *App) View(c *ui.Context) {
+func (a *App) View() {
+	a.ensureSignals()
+	if a.Screen == ScreenAlbum && a.Store != nil {
+		a.followAlbumJob()
+	}
+	c := ui.Current()
+	a.attachCtx(c)
 	a.syncTextsLocale()
-	k := a.tokens(c)
-	applyTheme(c, k)
-	a.shortcuts(c)
-	a.set.login.settle(a.Store.Login)
-	a.su.login.settle(a.Store.Login)
-	w, _ := c.Size()
-	a.followWidth(w)
-	if a.Screen != ScreenSetup && !c.WindowHidden() {
-		a.Store.WatchAccounts()
-		c.After(store.ServerEvery)
-	}
-	// The setup screen has the window to itself; the sidebar keeps the
-	// user's choice for the screens after it.
-	inSetup := a.Screen == ScreenSetup
-	shown := a.SidebarShown() && !inSetup
-	target := float32(0)
-	if shown {
-		target = sidebarWidth
-	}
-	a.compact = w-target < compactContent
+	winSize := c.Size()
 	vib := c.Vibrancy()
-	root := ui.Box(c).Fill()
-	if !inSetup {
-		a.linkTarget(c, root)
-	}
-	// The sidebar's width as it slides; the page takes the rest.
-	side := root.AnimateWith("sidebar", target, sidebarSlide, ui.EaseOut)
-	page := w - side
-	a.flightQ(c, root)
-	root.Children(func() {
-		ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
-			a.sidebar(c, k, vib, side)
-			main := ui.Box(c).Grow(1).Shrink(1).MinWidth(0).Background(k.Ground)
-			if !a.fly.overSidebar() {
-				main.Clip()
-			}
-			a.fly.main = main.LayoutBounds()
-			main.Children(func() {
-				// Absolute children paint above the flow, in the order they
-				// are built, so the content is a layer of its own over the
-				// backdrop.
-				a.backdrop(c, k)
-				content := ui.Column(c.Key("content")).Absolute().Top(0).Left(0).Right(0).Bottom(0)
-				a.growUnder(content)
-				content.Children(func() {
-					if inSetup {
-						a.setupScreen(c, k)
-						return
-					}
-					a.titleBar(c, k, shown, !a.fly.grow)
-					ui.Box(c).Grow(1).MinHeight(0).Children(func() { a.screens(c, k, page) })
-				})
-				if a.fly.grow && !inSetup && (a.Screen == ScreenAlbum || a.fly.moving) {
-					a.growDim(c)
-					a.growSurface(c, k, shown, page)
-					if a.fly.moving {
-						a.flightGuard(c)
-					}
-				}
-				// Home's field is where links land there; elsewhere a card
-				// over the page shows it.
-				if a.linkOver && a.Screen != ScreenHome {
-					a.dropZone(c, k)
-				}
-			})
-		})
-		if !inSetup {
-			a.sidebarToggle(c, k)
+	hidden := c.WindowHidden()
+
+	a.shortcuts()
+
+	ui.Effect(func() {
+		_ = c.Locale()
+		a.syncTextsLocale()
+	})
+
+	ui.Effect(func() {
+		_ = a.sig.rev.Get()
+		a.set.login.settle(a.Store.Login)
+		a.su.login.settle(a.Store.Login)
+	})
+
+	// Follow window width for sidebar auto-collapse and compact layout.
+	ui.Watch(func() float32 { return winSize.Get().Width }, func(w, _ float32) {
+		a.followWidth(w)
+		a.sig.sidebar.Set(a.SidebarShown())
+	})
+	a.followWidth(winSize.Peek().Width)
+
+	// Redirect away from Library if the last Apple Library account is disabled.
+	ui.Watch(func() bool {
+		_ = a.sig.rev.Get()
+		return a.sig.screen.Get() == ScreenLibrary && a.Store.Server.Accounts != nil && !a.Store.AppleLibraryOn()
+	}, func(leave, _ bool) {
+		if leave {
+			a.Go(ScreenHome)
 		}
 	})
-	a.deleteDialog(c, k)
-	a.removeDialog(c, k)
-	a.clearDialog(c, k)
-	a.artistConfirmDialog(c, k)
-	a.downloadSheet(c, k)
-	a.hookDialog(c, k)
-	a.toast(c, k)
-	a.tunePanel(c, k)
-	a.scrollbars(c, k)
-	// Last: SetTheme, which scrollbars calls, gives the root the theme's
-	// ground, which would cover the window's material under the sidebar.
-	if vib {
-		c.Root().Background(ui.Transparent)
-	} else {
-		c.Root().Background(k.Ground)
-	}
+
+	// Poll server account status while visible and past setup.
+	var cancelPoll func()
+	ui.OnCleanup(func() {
+		if cancelPoll != nil {
+			cancelPoll()
+		}
+	})
+	ui.Effect(func() {
+		if cancelPoll != nil {
+			cancelPoll()
+			cancelPoll = nil
+		}
+		if a.sig.screen.Get() != ScreenSetup && !hidden.Get() {
+			var poll func()
+			poll = func() {
+				a.Store.WatchAccounts()
+				cancelPoll = c.After(store.ServerEvery, poll)
+			}
+			poll()
+		}
+	})
+
+	a.syncTheme(c)
+	ui.Watch(a.sig.theme.Get, func(string, string) {
+		a.syncTheme(c)
+	})
+
+	ui.DynamicOn(func() bool {
+		_ = a.sig.theme.Get()
+		return a.tokensFor(c).Dark
+	}, func(dark bool) {
+		k := &LightTokens
+		if dark {
+			k = &DarkTokens
+		}
+
+		shown := func() bool {
+			return a.sig.sidebar.Get() && a.sig.screen.Get() != ScreenSetup
+		}
+		side := ui.AnimateTo(func() float32 {
+			if shown() {
+				return sidebarWidth
+			}
+			return 0
+		}, ui.Animation{Duration: sidebarSlide, Ease: ui.EaseOut})
+
+		ui.Effect(func() {
+			w := winSize.Get().Width
+			target := float32(0)
+			if shown() {
+				target = sidebarWidth
+			}
+			a.compact = w-target < compactContent
+		})
+		pageWidth := func() float32 {
+			return winSize.Peek().Width - side.Peek()
+		}
+
+		root := ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill))
+		a.linkTarget(root)
+		a.flightQ(root)
+
+		root.Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+				a.sidebar(k, vib, side)
+				main := ui.Box().Style(
+					s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Background(k.Ground),
+					s.Overflow(func() s.OverflowMode {
+						_ = a.sig.fly.Get()
+						if !a.fly.overSidebar() {
+							return s.Clip
+						}
+						return s.Visible
+					}),
+				)
+				mainSize := main.Size()
+				ui.Effect(func() {
+					_ = mainSize.Get()
+					_ = a.sig.fly.Get()
+					a.fly.main = main.LayoutBounds()
+				})
+				main.Children(func() {
+					// Absolute children paint above the flow, in the order they
+					// are built, so the content is a layer of its own over the
+					// backdrop.
+					a.backdrop(k)
+					content := ui.Column().Key("content").Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0))
+					a.growUnder(content)
+					content.Children(func() {
+						ui.Show(func() bool { return a.sig.screen.Get() == ScreenSetup }, func() {
+							a.setupScreen(k)
+						}, func() {
+							a.titleBar(k, shown, func() bool {
+								_ = a.sig.fly.Get()
+								return !a.fly.grow
+							})
+							ui.Box().Style(s.Grow(1), s.MinHeight(0)).Children(func() { a.screens(k, pageWidth) })
+						})
+					})
+					ui.Show(func() bool {
+						_ = a.sig.fly.Get()
+						sc := a.sig.screen.Get()
+						return a.fly.grow && sc != ScreenSetup && (sc == ScreenAlbum || a.fly.moving)
+					}, func() {
+						a.growDim()
+						a.growSurface(k, shown, pageWidth)
+						ui.Show(func() bool {
+							_ = a.sig.fly.Get()
+							return a.fly.moving
+						}, func() {
+							a.flightGuard()
+						})
+					})
+					// Home's field is where links land there; elsewhere a card
+					// over the page shows it.
+					ui.Show(func() bool {
+						return a.sig.linkOver.Get() && a.sig.screen.Get() != ScreenHome && a.sig.screen.Get() != ScreenSetup
+					}, func() {
+						a.dropZone(k)
+					})
+				})
+			})
+			ui.Show(func() bool { return a.sig.screen.Get() != ScreenSetup }, func() {
+				a.sidebarToggle(k)
+			})
+		})
+		a.deleteDialog(k)
+		a.removeDialog(k)
+		a.clearDialog(k)
+		a.artistConfirmDialog(k)
+		a.downloadSheet(k)
+		a.hookDialog(k)
+		a.toast(k)
+		a.tunePanel(k)
+		a.scrollbars()
+		// Last: keep root transparent when vibrancy paints behind the sidebar.
+		c.Root().Style(s.Background(func() s.Color {
+			if vib.Get() {
+				return s.Transparent
+			}
+			return k.Ground
+		}))
+	})
 }
 
 // shortcuts are the window's keys: Cmd+1 home, Cmd+2 the queue, Cmd+3 the
 // library, Cmd+, settings, Cmd+L home's field from any screen, and the
 // sidebar's, which the View menu holds on macOS (sidebarKey).
-func (a *App) shortcuts(c *ui.Context) {
+func (a *App) shortcuts() {
+	a.ensureSignals()
 	k := &a.keys
 	if k.home == nil {
-		// Made once: bound here every frame, they would be allocated every
-		// frame.
 		k.toggle, k.field = a.ToggleSidebar, a.FocusField
 		k.home = func() { a.Go(ScreenHome) }
 		k.queue = func() { a.Go(ScreenQueue) }
@@ -135,25 +245,29 @@ func (a *App) shortcuts(c *ui.Context) {
 			}
 		}
 		k.settings = func() { a.Go(ScreenSettings) }
-		k.tune = func() { a.tune.load(); a.tune.open = !a.tune.open }
+		k.tune = func() {
+			a.tune.load()
+			a.tune.open = !a.tune.open
+			a.Sync()
+		}
 	}
 	if runtime.GOOS != "darwin" {
-		c.OnShortcut(sidebarMods, ui.KeyS, k.toggle)
+		ui.Shortcut(sidebarMods, ui.KeyS, k.toggle)
 	}
-	c.OnShortcut(ui.Cmd, ui.KeyL, k.field)
-	c.OnShortcut(ui.Cmd, ui.Key1, k.home)
-	c.OnShortcut(ui.Cmd, ui.Key2, k.queue)
-	c.OnShortcut(ui.Cmd, ui.Key3, k.library)
-	c.OnShortcut(ui.Cmd, ui.KeyComma, k.settings)
-	c.OnShortcut(ui.Ctrl|ui.Alt, ui.KeyM, k.tune)
-	switch a.Screen {
-	case ScreenAlbum:
-		if c.Shortcut(0, ui.KeyEscape) {
+	ui.Shortcut(ui.Cmd, ui.KeyL, k.field)
+	ui.Shortcut(ui.Cmd, ui.Key1, k.home)
+	ui.Shortcut(ui.Cmd, ui.Key2, k.queue)
+	ui.Shortcut(ui.Cmd, ui.Key3, k.library)
+	ui.Shortcut(ui.Cmd, ui.KeyComma, k.settings)
+	ui.Shortcut(ui.Ctrl|ui.Alt, ui.KeyM, k.tune)
+	ui.Show(func() bool { return a.sig.screen.Get() == ScreenAlbum }, func() {
+		ui.Shortcut(0, ui.KeyEscape, func() {
 			a.Back()
-		}
-	case ScreenHome:
-		a.homeKeys(c)
-	}
+		})
+	})
+	ui.Show(func() bool { return a.sig.screen.Get() == ScreenHome }, func() {
+		a.homeKeys()
+	})
 }
 
 // captionGap is the room kept between the title bar's buttons and the window
@@ -172,67 +286,116 @@ func captionGapFor(goos string) float32 {
 // titleBar is the content's top strip, which drags the window, clear of
 // the window controls; with the sidebar closed it keeps the traffic lights
 // and the sidebar button (sidebarToggle) on the content's own ground.
-func (a *App) titleBar(c *ui.Context, k *Tokens, sidebar, page bool) {
+func (a *App) titleBar(k *Tokens, sidebar, page func() bool) {
+	c := ui.Current()
 	bar := c.TitleBar()
-	right := float32(18)
-	if bar.Right > 0 {
-		right = bar.Right + captionGap
-	}
-	left := float32(18)
-	if !sidebar {
-		left = toggleRight(bar) + 10
-	}
-	ui.Row(c).Height(max(52, bar.Height)).PaddingStart(left).PaddingEnd(right).Gap(10).AlignItems(ui.Center).DragWindow().Children(func() {
+	ui.Row().Style(
+		s.Height(func() s.Length { return s.Px(max(52, bar.Get().Height)) }),
+		s.PaddingStart(func() float32 {
+			if !sidebar() {
+				return toggleRight(bar.Get()) + 10
+			}
+			return 18
+		}),
+		s.PaddingEnd(func() float32 {
+			if r := bar.Get().Right; r > 0 {
+				return r + captionGap
+			}
+			return 18
+		}),
+		s.Gap(10), s.Align(s.Center),
+	).DragWindow().Children(func() {
 		// Back and the page's buttons come and go with the page, Back
 		// naming where it went.
-		in := a.Screen == ScreenAlbum
-		if !page {
-			// The page's own title bar grows with it (growSurface).
-			return
-		}
-		if in {
-			a.fly.back = a.backLabel()
-		} else if !a.fly.moving {
-			return
-		}
-		b := button(c, k, buttonGhost, a.fly.back, icBack)
-		a.flyFade(b)
-		if b.Clicked() && in {
-			a.Back()
-		}
-		ui.Spacer(c)
-		acts := ui.Row(c).Gap(8).AlignItems(ui.Center)
-		a.flyFadeClear(acts)
-		acts.Children(func() { a.titleActions(c, k, in) })
+		ui.Show(func() bool {
+			_ = a.sig.fly.Get()
+			if !page() {
+				return false
+			}
+			return a.sig.screen.Get() == ScreenAlbum || a.fly.moving
+		}, func() {
+			ui.Dynamic(func() {
+				_ = a.sig.rev.Get()
+				_ = a.sig.fly.Get()
+				in := a.sig.screen.Get() == ScreenAlbum
+				if in {
+					a.fly.back = a.backLabel()
+				}
+				b := button(k, buttonGhost, a.fly.back, icBack)
+				a.flyFade(b)
+				b.OnClick(func() {
+					if a.Screen == ScreenAlbum {
+						a.Back()
+					}
+				})
+				ui.Spacer()
+				acts := ui.Row().Style(s.Gap(8), s.Align(s.Center))
+				a.flyFadeClear(acts)
+				acts.Children(func() { a.titleActions(k, in) })
+			})
+		})
 	})
 }
 
 // toast shows the store's latest notice for a few seconds.
-func (a *App) toast(c *ui.Context, k *Tokens) {
-	n := a.Store.Notice
-	ic, col := icCheck, k.OK
-	if n.Error {
-		ic, col = icCross, k.Bad
-	}
-	switch age := c.Now().Sub(n.At); {
-	case waited(c, a.dropping != "", a.dropSince):
-		n.Text, ic, col = locales.ToastLookingUpLink(), icLink, k.Accent
-	case n.Text == "" || age > 4*time.Second:
-		return
-	default:
-		c.After(4*time.Second - age)
-	}
-	// Over home's dock, the toast rises above it.
-	bottom := float32(24)
-	if a.dockShown() {
-		bottom = dockBottom + dockHeight + 12
-	}
-	ui.Overlay(c, func() {
-		ui.Row(c).Attach(ui.AnchorBottom, ui.AnchorBottom).Bottom(bottom).
-			PaddingX(14).PaddingY(9).Gap(8).Radius(radiusFull).AlignItems(ui.Center).
-			Background(k.Pill).Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, 0.35)).Children(func() {
-			ui.Icon(c, ic).FontSize(13).TextColor(col.Mix(k.PillInk, 0.2))
-			ui.Text(c, n.Text).FontSize(12.5).FontWeight(600).TextColor(k.PillInk)
+func (a *App) toast(k *Tokens) {
+	c := ui.Current()
+	tick := ui.NewSignal(uint64(0))
+	var cancel func()
+	ui.OnCleanup(func() {
+		if cancel != nil {
+			cancel()
+		}
+	})
+	ui.Effect(func() {
+		_ = a.sig.rev.Get()
+		_ = tick.Get()
+		if cancel != nil {
+			cancel()
+			cancel = nil
+		}
+		n := a.Store.Notice
+		if n.Text != "" {
+			if age := c.Now().Sub(n.At); age < 4*time.Second {
+				cancel = c.After(4*time.Second-age, func() { tick.Set(tick.Peek() + 1) })
+			}
+		}
+	})
+	ui.Show(func() bool {
+		_ = a.sig.rev.Get()
+		_ = tick.Get()
+		if a.waited(a.dropping != "", a.dropSince) {
+			return true
+		}
+		n := a.Store.Notice
+		return n.Text != "" && c.Now().Sub(n.At) <= 4*time.Second
+	}, func() {
+		ui.Overlay(func() {
+			ui.Dynamic(func() {
+				_ = a.sig.rev.Get()
+				_ = tick.Get()
+				n := a.Store.Notice
+				ic, col := icCheck, k.OK
+				if n.Error {
+					ic, col = icCross, k.Bad
+				}
+				if a.waited(a.dropping != "", a.dropSince) {
+					n.Text, ic, col = locales.ToastLookingUpLink(), icLink, k.Accent
+				}
+				bottom := float32(24)
+				if a.dockShown() {
+					bottom = dockBottom + dockHeight + 12
+				}
+				ui.Row().Style(
+					s.Attach(s.AnchorBottom, s.AnchorBottom), s.Bottom(bottom),
+					s.Padding(9, 14, 9, 14), s.Gap(8), s.Radius(radiusFull), s.Align(s.Center),
+					s.Background(k.Pill),
+					s.Shadow(s.BoxShadow{X: 0, Y: 12, Blur: 32, Spread: 0, Color: s.RGBA(0, 0, 0, 0.35)}),
+				).Children(func() {
+					ui.Icon(ic).Style(s.FontSize(13), s.TextColor(col.Mix(k.PillInk, 0.2)))
+					ui.Text(n.Text).Style(s.FontSize(12.5), s.FontWeight(600), s.TextColor(k.PillInk))
+				})
+			})
 		})
 	})
 }

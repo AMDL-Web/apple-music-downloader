@@ -13,7 +13,7 @@ import (
 
 // classOf puts a key it does not name in the file class, so a new key that
 // nobody classified shows up here instead of silently becoming uneditable.
-func TestFileClassIsTheThreeInstallKeys(t *testing.T) {
+func TestFileClassIsTheTwoInstallKeys(t *testing.T) {
 	t.Parallel()
 	var file []string
 	for _, field := range configFields() {
@@ -21,7 +21,7 @@ func TestFileClassIsTheThreeInstallKeys(t *testing.T) {
 			file = append(file, field.key)
 		}
 	}
-	if want := []string{"server.listen", "database.path", "tools.ffmpeg"}; !reflect.DeepEqual(file, want) {
+	if want := []string{"server.listen", "database.path"}; !reflect.DeepEqual(file, want) {
 		t.Fatalf("file-class keys = %v, want %v", file, want)
 	}
 }
@@ -44,8 +44,7 @@ func TestRuntimeLockedChangesNamesOnlyFileKeys(t *testing.T) {
 	updated = base
 	updated.Server.Listen = "0.0.0.0:9999"
 	updated.Database.Path = "/db"
-	updated.Tools.FFmpeg = "/opt/ffmpeg"
-	want := []string{"server.listen", "database.path", "tools.ffmpeg"}
+	want := []string{"server.listen", "database.path"}
 	if got := RuntimeLockedChanges(base, updated); !reflect.DeepEqual(got, want) {
 		t.Fatalf("locked changes = %v, want %v", got, want)
 	}
@@ -70,7 +69,7 @@ func TestMutableViewHasRuntimeAndRestartKeys(t *testing.T) {
 		t.Fatalf("view still has the wrapper section: %v", view["wrapper"])
 	}
 	download, _ := view["download"].(map[string]any)
-	if download["max_running_jobs"] != 3 || download["integrity_mode"] != IntegrityModeQuick {
+	if download["max_running_jobs"] != 3 || download["check_integrity"] != true {
 		t.Fatalf("download section = %v", view["download"])
 	}
 	catalog, _ := view["catalog"].(map[string]any)

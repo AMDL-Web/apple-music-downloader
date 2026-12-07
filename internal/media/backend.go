@@ -10,6 +10,7 @@ import (
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
+	"amdl/internal/domain"
 	"amdl/internal/limits"
 	"amdl/internal/logging"
 	"amdl/internal/wrapper"
@@ -21,7 +22,7 @@ import (
 const defaultEstimatedBitrate = 256000
 
 // mediaBackend is every piece of I/O one track performs: network transfers,
-// the wrapper, ffmpeg and the disk. The track pipeline (trackRun and the stage
+// the wrapper and the disk. The track pipeline (trackRun and the stage
 // functions it calls) owns every status, message, progress band, permit, retry
 // and event, and reaches the outside world only through this interface. So the
 // real backend and the simulated one (simulate mode) walk the same lifecycle by
@@ -34,8 +35,6 @@ type mediaBackend interface {
 	// lyricsPlain fetches plain/line lyrics directly when Apple reported
 	// hasLyrics=true and hasTimeSyncedLyrics=false, skipping /syllable-lyrics.
 	lyricsPlain(ctx context.Context, songID, language string) (string, error)
-	// requireTools fails when an external tool the backend needs is missing.
-	requireTools(ctx context.Context) error
 
 	// fetch transfers one codec's still-encrypted media.
 	fetch(ctx context.Context, req fetchRequest, progress transferProgress) (encryptedMedia, error)
@@ -69,19 +68,22 @@ type mediaBackend interface {
 	// decrypt decrypts req's input into the staged file, remuxing it into a
 	// progressive MP4 on the way.
 	decrypt(ctx context.Context, req decryptRequest, hooks decryptHooks) error
-	// verify checks the staged file in mode, a download.integrity_mode value:
-	// a full decode, or the quick checks of checkIntegrityQuick; nil means it
-	// passed.
-	verify(ctx context.Context, staged stagedFile, mode string) error
+	// verify runs pure-Go structural and bitstream integrity checks on the
+	// staged file; nil means it passed.
+	verify(ctx context.Context, staged stagedFile) error
 	// sampleRate reads the sample rate in Hz the staged file declares, for an
 	// item whose manifest named none.
 	sampleRate(staged stagedFile) (int, error)
-	// repairALAC patches malformed ALAC packet terminators in the staged file
-	// in place. patched is called with the count before the file is rewritten.
-	repairALAC(ctx context.Context, staged stagedFile, patched func(int)) error
+	// repairALAC patches malformed ALAC packet terminators and dirty escape
+	// frame tails in the staged file in place. damaged is called with the
+	// summary before the file is rewritten.
+	repairALAC(ctx context.Context, staged stagedFile, damaged func(*domain.ALACDamage)) error
 	mkdirAll(dir string) error
 	// writeFile writes a standalone cover atomically.
 	writeFile(path string, data []byte) error
+	// downloadMotionCover fetches one animated-cover HLS master playlist's
+	// selected rendition and commits the resulting MP4 atomically to path.
+	downloadMotionCover(ctx context.Context, masterURL, path, quality string) error
 	// stageFile writes a sidecar to a temp file beside path. install renames it
 	// onto path, replacing a file there; discard removes it unrenamed. path is
 	// untouched until install.
@@ -267,14 +269,6 @@ func (m realMedia) lyricsPlain(ctx context.Context, songID, language string) (st
 	return m.d.wrapper.Lyrics(ctx, songID, wrapper.LyricsRequestOptions{Language: language, Syllable: false})
 }
 
-func (m realMedia) requireTools(ctx context.Context) error {
-	cfg := m.cfg()
-	if cfg.Download.CheckIntegrity && cfg.Download.IntegrityMode == config.IntegrityModeFull {
-		return m.d.tools.Require(ctx)
-	}
-	return nil
-}
-
 func (m realMedia) fetch(ctx context.Context, req fetchRequest, progress transferProgress) (encryptedMedia, error) {
 	// Enhanced HLS streams the response to a resumable checkpoint in temp_dir
 	// and, when keys are warm, overlaps decryption and progressive M4A muxing
@@ -355,7 +349,7 @@ func (m realMedia) decrypt(ctx context.Context, req decryptRequest, hooks decryp
 	if err != nil {
 		return fmt.Errorf("decrypt and flatten media: %w", err)
 	}
-	if res.usedPureGo && res.check.verified && hooks.inlineChecked != nil {
+	if res.check.verified && hooks.inlineChecked != nil {
 		hooks.inlineChecked(res.check)
 	}
 	return nil
@@ -391,17 +385,14 @@ func (m realMedia) enhancedKeySource(ctx context.Context, songID string, keys []
 	}
 }
 
-func (m realMedia) verify(ctx context.Context, staged stagedFile, mode string) error {
-	if mode == config.IntegrityModeQuick {
-		if staged.inlineCheck != nil && staged.inlineCheck.verified {
-			if staged.inlineCheck.err != nil {
-				return staged.inlineCheck.err
-			}
-			return checkMP4ContainerLayout(staged.path, staged.inlineCheck.sampleCount)
+func (m realMedia) verify(ctx context.Context, staged stagedFile) error {
+	if staged.inlineCheck != nil && staged.inlineCheck.verified {
+		if staged.inlineCheck.err != nil {
+			return staged.inlineCheck.err
 		}
-		return m.d.mp4.checkIntegrityQuick(ctx, staged.path)
+		return checkMP4ContainerLayout(staged.path, staged.inlineCheck.sampleCount)
 	}
-	return m.d.mp4.checkIntegrityFile(ctx, staged.path)
+	return m.d.mp4.checkIntegrityQuick(ctx, staged.path)
 }
 
 func (m realMedia) sampleRate(staged stagedFile) (int, error) {
@@ -409,21 +400,23 @@ func (m realMedia) sampleRate(staged stagedFile) (int, error) {
 }
 
 // repairALAC reads the file back, patches malformed ALAC packet terminators
-// and writes the repaired bytes in place, keeping the whole-file read off the
-// common (already-valid) path.
-func (m realMedia) repairALAC(_ context.Context, staged stagedFile, patched func(int)) error {
+// and dirty escape-frame tails, and writes the repaired bytes in place,
+// keeping the whole-file read off the common (already-valid) path.
+func (m realMedia) repairALAC(_ context.Context, staged stagedFile, damaged func(*domain.ALACDamage)) error {
 	outBytes, err := os.ReadFile(staged.path)
 	if err != nil {
 		return fmt.Errorf("integrity check failed; read for alac repair: %w", err)
 	}
-	repaired, count, err := repairALACTerminators(outBytes)
+	repaired, dmg, err := repairALAC(outBytes)
 	if err != nil {
 		return fmt.Errorf("integrity check failed; alac repair failed: %w", err)
 	}
-	if count == 0 {
+	if !dmg.HasDamage() || dmg.PatchedPackets == 0 {
 		return fmt.Errorf("integrity check failed; alac repair found no malformed packets")
 	}
-	patched(count)
+	if damaged != nil {
+		damaged(dmg)
+	}
 	if err := os.WriteFile(staged.path, repaired, 0o644); err != nil {
 		return fmt.Errorf("integrity check failed; write repaired alac: %w", err)
 	}
@@ -433,6 +426,10 @@ func (m realMedia) repairALAC(_ context.Context, staged stagedFile, patched func
 func (m realMedia) mkdirAll(dir string) error { return os.MkdirAll(dir, 0o755) }
 
 func (m realMedia) writeFile(path string, data []byte) error { return writeFileAtomic(path, data) }
+
+func (m realMedia) downloadMotionCover(ctx context.Context, masterURL, path, quality string) error {
+	return m.d.downloadMotionCoverFile(ctx, masterURL, path, quality)
+}
 
 func (m realMedia) stageFile(path string, data []byte) (func() error, func(), error) {
 	return stageFileAtomic(path, data)

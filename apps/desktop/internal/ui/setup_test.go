@@ -30,6 +30,7 @@ func setupApp(t *testing.T, s mode.Settings, show mode.Kind, opts ...func(*setup
 
 func TestNativeStandaloneSetupShowsAccountAndFolderOnly(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, act, tt, _, _ := setupApp(t, mode.DefaultSettings(), mode.Standalone)
 	if tt.HasText("Another machine") || tt.HasText("QEMU") || tt.HasText("Wrapper") {
 		t.Fatalf("obsolete wrapper controls still shown: %q", tt.Texts())
@@ -43,6 +44,7 @@ func TestNativeStandaloneSetupShowsAccountAndFolderOnly(t *testing.T) {
 	a.Settings.Mode = mode.Standalone
 	a.Store.Server.Wrapper = &client.WrapperStatus{Ready: true, LoggedIn: true, LoginSupported: true, Regions: []string{"us"}}
 	a.Store.Server.Accounts = []client.Account{{ID: "a1", Name: "me@icloud.com", Region: "us", State: client.AccountActive}}
+	a.Sync()
 	tt.Frame()
 	if !tt.HasText("Open AMDL") || !tt.HasText("me@icloud.com") {
 		t.Fatalf("signed-in standalone setup missing Open AMDL or account: %q", tt.Texts())

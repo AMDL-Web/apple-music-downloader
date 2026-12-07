@@ -1088,6 +1088,48 @@
   "trackStateSaving": "Saving",
   "trackStateWorking": "Working",
   "trackStateSaved": "Saved",
+  "trackStateALACDamaged": "Source damaged",
+  "trackStateALACPatched": "ALAC patched",
+  "albumBadgeALACDamaged": "ALAC source damage",
+  "albumBadgeALACPatched": "ALAC patched",
+  "trackALACDamageNote": "Apple source: {count, plural, one {# escape frame} other {# escape frames}} damaged ({where}) · patched for decodability, not lossless",
+  "@trackALACDamageNote": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "where": {
+        "type": "String"
+      }
+    }
+  },
+  "trackALACDamageNotePlain": "Apple source: {count, plural, one {# escape frame} other {# escape frames}} damaged · patched for decodability, not lossless",
+  "@trackALACDamageNotePlain": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "trackALACPatchedNote": "ALAC terminator repaired on {count, plural, one {# packet} other {# packets}} ({where}) · source escape-frame damage unconfirmed",
+  "@trackALACPatchedNote": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "where": {
+        "type": "String"
+      }
+    }
+  },
+  "trackALACPatchedNotePlain": "ALAC terminator repaired on {count, plural, one {# packet} other {# packets}} · source escape-frame damage unconfirmed",
+  "@trackALACPatchedNotePlain": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "trackStateNotOffered": "Not offered",
   "trackStateFailed": "Failed",
   "trackStateCancelled": "Cancelled",
@@ -1279,6 +1321,50 @@
       }
     }
   },
+  "settingsSameVolumeAsDownloads": "Same volume as Downloads",
+  "storageSameDiskTitle": "Different volumes on the same physical disk",
+  "storageSameDiskBody": "Downloads and Temporary folders sit on different partitions of the same physical disk. Finished tracks incur an extra full copy and double disk writes with no speed gain — move the temporary folder to the Downloads volume for instant moves.",
+  "storageSameFSBody": "Downloads and Temporary folders point to separate mounts of the same filesystem, so finished tracks are copied instead of moved atomically. Use one shared mount or move the temporary folder onto the Downloads volume.",
+  "storageKeepFastTempTitle": "Cross-volume: temporary folder is much faster",
+  "storageKeepFastTempBody": "Temporary storage is significantly faster than the Downloads drive. Keeping them separate is recommended so decryption, remuxing and tagging stay fast while Downloads receives one sequential write.",
+  "storageKeepNetworkTempTitle": "Cross-volume: keeping fast local temporary folder",
+  "storageKeepNetworkTempBody": "Downloads points to a network share while Temporary sits on local storage. Keeping the temporary folder local is recommended so decryption, remuxing and tagging stay fast.",
+  "storageMoveToDownloadsTitle": "Cross-volume: consider moving the temporary folder",
+  "storageMoveToDownloadsBody": "Downloads and Temporary folders are on different volumes with comparable speed (or Downloads is already SSD-fast). Moving the temporary folder to the Downloads volume enables instant atomic moves and avoids extra copies.",
+  "storageUntestedTitle": "Downloads and temporary folders are on different volumes",
+  "storageUntestedBody": "Finished tracks will be copied across volumes instead of moved atomically. Test disk speed to check whether keeping a faster temporary drive helps or moving it to the Downloads volume is better.",
+  "storageProbeMetrics": "Temp {tempWrite} write / {tempRead} read · Downloads {dlWrite} write / {dlRead} read",
+  "@storageProbeMetrics": {
+    "placeholders": {
+      "tempWrite": {
+        "type": "String"
+      },
+      "tempRead": {
+        "type": "String"
+      },
+      "dlWrite": {
+        "type": "String"
+      },
+      "dlRead": {
+        "type": "String"
+      }
+    }
+  },
+  "storageProbeActiveNote": "{metrics} (downloads active)",
+  "@storageProbeActiveNote": {
+    "placeholders": {
+      "metrics": {
+        "type": "String"
+      }
+    }
+  },
+  "storageActionTestSpeed": "Test disk speed",
+  "storageActionRetestSpeed": "Re-test speed",
+  "storageActionTesting": "Testing…",
+  "storageActionMoveTemp": "Use same-volume folder…",
+  "storageConfirmMoveTitle": "Move temporary folder to Downloads volume?",
+  "storageConfirmMoveBody": "This updates the temporary folder to a path on the same volume as Downloads so finished tracks move atomically without copying.",
+  "storageConfirmMoveVerb": "Move temporary folder",
   "settingsConfigFile": "Configuration file",
   "settingsReloadFromFile": "Reload from file",
   "settingsNoConfigFile": "This backend keeps no config.yaml: changes last until it restarts.",
@@ -1294,9 +1380,6 @@
   "settingsFactWrapperReqs": "Wrapper requests at once",
   "settingsFactVersion": "Version",
   "settingsFactStarted": "Started",
-  "settingsFactMissing": "Missing",
-  "settingsFactOptionalMissing": "Not installed (optional)",
-  "settingsFFmpegOptionalHelp": "Optional. Only needed for full integrity decoding or rare non-standard containers.",
   "settingsFactListenAddr": "Listen address",
   "settingsFactDatabase": "Database",
   "settingsWrapperAddressLabel": "Wrapper address",
@@ -1526,6 +1609,15 @@
   "fieldSavePlaylistCoverLabel": "Save a playlist cover file",
   "fieldMotionArtworkLabel": "Look up animated covers",
   "fieldMotionArtworkHelp": "One extra request per album; it never holds up a download.",
+  "fieldMotionCoverFilesLabel": "Save animated cover files",
+  "fieldMotionCoverFilesHelp": "Saves cover.mp4 (1:1) and/or cover_tall.mp4 (3:4) in the album or curated playlist folder (5–60 MiB each).",
+  "fieldOptMotionSquare": "1:1 Square",
+  "fieldOptMotionTall": "3:4 Tall",
+  "fieldMotionCoverQualityLabel": "Animated cover quality",
+  "fieldMotionCoverQualityHelp": "HEVC reaches 2160p and falls back to H.264; H.264 plays everywhere.",
+  "fieldOptMotionHEVC": "HEVC (up to 4K)",
+  "fieldOptMotionH264": "H.264 (up to 1080p)",
+  "fieldOptMotionBalanced": "H.264 balanced (~768p)",
   "fieldEmbedLyricsLabel": "Embed lyrics in each track",
   "fieldLyricsFilesLabel": "Lyrics files next to each track",
   "fieldLyricsTimingLabel": "Lyrics timing",
@@ -1545,15 +1637,11 @@
   "fieldProgressIntervalLabel": "Progress updates every",
   "fieldProgressIntervalHelp": "0: one update per percent.",
   "fieldCheckIntegrityLabel": "Check file integrity",
-  "fieldCheckIntegrityHelp": "Also repairs known ALAC issues.",
-  "fieldIntegrityModeLabel": "Integrity check",
-  "fieldIntegrityModeHelp": "Quick verifies every audio packet in Go without ffmpeg; Full decodes with optional ffmpeg.",
+  "fieldCheckIntegrityHelp": "Verifies container and codec packets in pure Go, patches Apple's damaged ALAC escape-frame tails for decodability, and warns when source tail samples were lost.",
   "fieldMediaCDNIPLabel": "Apple media CDN IP",
   "fieldMediaCDNIPHelp": "Pin Apple media CDN edge IP. Blank uses DNS.",
   "fieldCatalogProxyLabel": "Catalog proxy",
   "fieldCatalogProxyHelp": "HTTP/SOCKS5 proxy for metadata only (e.g. WARP).",
-  "fieldOptFull": "Full",
-  "fieldOptQuick": "Quick",
   "fieldLibrarySyncEnabledLabel": "Watch my library",
   "fieldLibrarySyncEnabledHelp": "Automatically downloads new albums added to accounts with Library sync turned on in Account.",
   "fieldLibrarySyncIntervalLabel": "Check every",
@@ -2028,14 +2116,6 @@
       }
     }
   },
-  "statusToolMissing": "{name} is missing",
-  "@statusToolMissing": {
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
   "statusAllAnswer": "Database and wrapper both answer",
   "statusAllAnswerUptime": "Database and wrapper both answer · up {uptime}",
   "@statusAllAnswerUptime": {
@@ -2493,10 +2573,38 @@
       }
     }
   },
-  "activityTrackALACRepaired": "{track} repaired after the integrity check",
+  "activityTrackALACRepaired": "{track}: repaired ALAC packet terminators for decodability (source escape-frame damage unconfirmed)",
   "@activityTrackALACRepaired": {
     "placeholders": {
       "track": {
+        "type": "String"
+      }
+    }
+  },
+  "activityTrackALACDamaged": "{track}: {count, plural, one {# Apple source ALAC escape frame} other {# Apple source ALAC escape frames}} damaged ({where}) — patched for decodability (not lossless)",
+  "@activityTrackALACDamaged": {
+    "placeholders": {
+      "track": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      },
+      "where": {
+        "type": "String"
+      }
+    }
+  },
+  "activityTrackALACPatched": "{track}: repaired ALAC terminators on {count, plural, one {# packet} other {# packets}} ({where}) — source escape-frame damage unconfirmed",
+  "@activityTrackALACPatched": {
+    "placeholders": {
+      "track": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      },
+      "where": {
         "type": "String"
       }
     }
@@ -2649,8 +2757,6 @@
       }
     }
   },
-  "setupInstallHintHomebrew": "install Homebrew from https://brew.sh, then brew install ffmpeg",
-  "setupInstallHintFFmpeg": "install ffmpeg from https://ffmpeg.org/download.html",
   "updaterErrDownloadTimeout": "Update download timed out. Check your connection and try again.",
   "updaterErrCheckTimeout": "Update check timed out. Check your connection and try again.",
   "updaterErrCannotWrite": "Cannot write to the app folder. Move AMDL to a writable folder or download from Releases.",

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
@@ -23,12 +24,43 @@ type loginForm struct {
 	// adding shows the login while accounts are logged in, until one more
 	// is.
 	adding bool
+
+	userSig       *ui.Signal[string]
+	passSig       *ui.Signal[string]
+	codeSig       *ui.Signal[string]
+	logoutSig     *ui.Signal[string]
+	logoutOpenSig *ui.Signal[bool]
+}
+
+func (f *loginForm) ensureSignals() {
+	if f.userSig == nil {
+		f.userSig = ui.NewSignal(f.user)
+	}
+	if f.passSig == nil {
+		f.passSig = ui.NewSignal(f.pass)
+	}
+	if f.codeSig == nil {
+		f.codeSig = ui.NewSignal(f.code)
+	}
+	if f.logoutSig == nil {
+		f.logoutSig = ui.NewSignal(f.logout)
+	}
+	if f.logoutOpenSig == nil {
+		f.logoutOpenSig = ui.NewSignal(f.logoutOpen)
+	}
+}
+
+func (f *loginForm) syncSignals() {
+	f.ensureSignals()
+	f.userSig.Set(f.user)
+	f.passSig.Set(f.pass)
+	f.codeSig.Set(f.code)
+	f.logoutSig.Set(f.logout)
+	f.logoutOpenSig.Set(f.logoutOpen)
 }
 
 // settle forgets the password and the code once the step they went with has
-// its answer, and closes Add account once the login is through. The view
-// calls it every frame, so one that is no longer on screen forgets them
-// too.
+// its answer, and closes Add account once the login is through.
 func (f *loginForm) settle(l store.Login) {
 	if f.sent && !l.Busy {
 		if l.Err == "" && l.LoginID == "" {
@@ -38,160 +70,295 @@ func (f *loginForm) settle(l store.Login) {
 	}
 }
 
+type loginCardMode int
+
+const (
+	loginCardNone loginCardMode = iota
+	loginCardCode
+	loginCardCreds
+	loginCardCredsAdding
+	loginCardSignedIn
+	loginCardErrOnly
+)
+
 // accountSession is the Account section's accounts and sign-in: the list
 // of accounts, then the login form and its two-step code where the wrapper
 // logs in over the API, for the first account or one more. A backend
 // without the list offers log out by Apple ID; otherwise the next step is
 // on the wrapper's machine.
-func (a *App) accountSession(c *ui.Context, k *Tokens) {
+func (a *App) accountSession(k *Tokens) {
 	sv := &a.Store.Server
-	w := sv.Wrapper
-	if w == nil {
-		return
-	}
-	st := accountState(w, sv.WrapperErr)
 	l := &a.Store.Login
 	f := &a.set.login
-	listed := len(sv.Accounts) > 0
-	adding := f.adding && w.LoginSupported && !st.signIn
-	if listed {
-		a.accountList(c, k, w.LoginSupported && l.LoginID == "" && !adding && !st.signIn)
-	}
-	unlisted := !listed && w.LoggedIn && w.LoginSupported
-	// A local wrapper that is not serving has no step here: the head says
-	// what it does and the command that fixes it.
-	if l.LoginID == "" && !st.signIn && !adding && !unlisted && l.Err == "" {
-		return
-	}
-	card(c.Key("session"), k).Gap(12).Children(func() {
+	f.ensureSignals()
+	ui.WatchFunc(func() struct{} {
+		_ = a.sig.rev.Get()
+		return struct{}{}
+	}, func(_, _ struct{}) {
+		f.settle(a.Store.Login)
+		f.syncSignals()
+	}, nil)
+
+	ui.Show(func() bool {
+		_ = a.sig.rev.Get()
+		return sv.Wrapper != nil && len(sv.Accounts) > 0
+	}, func() {
+		a.accountList(k, func() bool {
+			_ = a.sig.rev.Get()
+			w := sv.Wrapper
+			if w == nil {
+				return false
+			}
+			st := accountState(w, sv.WrapperErr)
+			adding := f.adding && w.LoginSupported && !st.signIn
+			return w.LoginSupported && l.LoginID == "" && !adding && !st.signIn
+		})
+	})
+
+	ui.DynamicOn(func() loginCardMode {
+		_ = a.sig.rev.Get()
+		w := sv.Wrapper
+		if w == nil {
+			return loginCardNone
+		}
+		st := accountState(w, sv.WrapperErr)
+		listed := len(sv.Accounts) > 0
+		adding := f.adding && w.LoginSupported && !st.signIn
+		unlisted := !listed && w.LoggedIn && w.LoginSupported
 		switch {
 		case l.LoginID != "":
-			a.codeStep(c, k)
-		case st.signIn || adding:
-			a.credentials(c, k, adding)
+			return loginCardCode
+		case st.signIn:
+			return loginCardCreds
+		case adding:
+			return loginCardCredsAdding
 		case unlisted:
-			a.signedIn(c, k)
+			return loginCardSignedIn
+		case l.Err != "":
+			return loginCardErrOnly
+		default:
+			return loginCardNone
 		}
-		if l.Err != "" {
-			ui.Text(c, loginError(l.Code, l.Err)).FontSize(12.5).TextColor(k.Bad).LineHeight(1.45)
+	}, func(m loginCardMode) {
+		if m == loginCardNone {
+			return
 		}
+		card(k).Key("account-login").Style(style.Gap(12)).Children(func() {
+			switch m {
+			case loginCardCode:
+				a.codeStep(k)
+			case loginCardCreds:
+				a.credentials(k, false)
+			case loginCardCredsAdding:
+				a.credentials(k, true)
+			case loginCardSignedIn:
+				a.signedIn(k)
+			}
+			ui.Show(func() bool {
+				_ = a.sig.rev.Get()
+				return l.Err != ""
+			}, func() {
+				ui.Text(func() string {
+					_ = a.sig.rev.Get()
+					return loginError(l.Code, l.Err)
+				}).Style(style.FontSize(12.5), style.TextColor(k.Bad), style.LineHeight(1.45))
+			})
+		})
 	})
-	a.logoutDialog(c, k)
+	a.logoutDialog(k)
 }
 
 // credentials is the login's first step; another names a login while
 // accounts are logged in, which Cancel closes.
-func (a *App) credentials(c *ui.Context, k *Tokens, another bool) {
+func (a *App) credentials(k *Tokens, another bool) {
 	f := &a.set.login
 	l := &a.Store.Login
-	wait := waited(c, l.Busy, l.Since)
-	ui.Text(c, locales.AccountLoginPrompt()).FontSize(13).FontWeight(600)
-	ui.Row(c).Gap(8).Children(func() {
-		user := field(c, k, "apple-id", &f.user, locales.AccountAppleID(), false).Disabled(wait)
-		box, pass := fieldBox(c, k, "password", &f.pass, locales.AccountPassword(), false)
-		pass.Password().Disabled(wait)
-		box.Grow(1)
-		filled := f.user != "" && f.pass != ""
+	f.ensureSignals()
+	waitFn := func() bool {
+		_ = a.sig.rev.Get()
+		return a.waited(l.Busy, l.Since)
+	}
+	submit := func() {
+		u, p := f.userSig.Peek(), f.passSig.Peek()
+		f.user, f.pass = u, p
+		if u == "" || p == "" || l.Busy {
+			return
+		}
+		a.Store.StartLogin(u, p)
+		f.sent = true
+		a.Sync()
+	}
+	ui.Text(locales.AccountLoginPrompt()).Style(style.FontSize(13), style.FontWeight(600))
+	ui.Row().Style(style.Gap(8)).Children(func() {
+		user := field(k, "apple-id", f.userSig, locales.AccountAppleID(), false)
+		user.OnChange(func() {
+			f.user = f.userSig.Peek()
+			a.Sync()
+		}).OnSubmit(submit)
+		user.Disabled(waitFn)
+		box, pass := fieldBox(k, "password", f.passSig, locales.AccountPassword(), false)
+		pass.Password(true).OnChange(func() {
+			f.pass = f.passSig.Peek()
+			a.Sync()
+		}).OnSubmit(submit)
+		pass.Disabled(waitFn)
+		box.Style(style.Grow(1))
 		// Cancel stops a login on its way, which frees the account for the
 		// next one, or closes the form for one more account. Like the
 		// button's text, it shows once the step is slow, so an answer within
 		// a frame moves nothing; it sits before the button, which stays put.
-		if (wait || another) && button(c, k, buttonGhost, locales.ActionCancel(), nil).Height(32).Clicked() {
-			if l.Busy {
-				a.Store.CancelLogin()
-			} else {
-				f.adding, f.user, f.pass = false, "", ""
-				l.Err, l.Code = "", ""
+		ui.Show(func() bool {
+			return waitFn() || another
+		}, func() {
+			button(k, buttonGhost, locales.ActionCancel(), nil).Style(style.Height(32)).OnClick(func() {
+				if l.Busy {
+					a.Store.CancelLogin()
+				} else {
+					f.adding, f.user, f.pass = false, "", ""
+					f.userSig.Set("")
+					f.passSig.Set("")
+					l.Err, l.Code = "", ""
+				}
+				a.Sync()
+			})
+		})
+		ui.DynamicOn(waitFn, func(wait bool) {
+			text := locales.ActionLogIn()
+			if wait {
+				text = locales.ActionLoggingIn()
 			}
-		}
-		text := locales.ActionLogIn()
-		if wait {
-			text = locales.ActionLoggingIn()
-		}
-		if (buttonRoom(c, k, buttonPrimary, text, locales.ActionLoggingIn(), nil, !filled || wait).Height(32).Clicked() || pass.Submitted() || user.Submitted()) && filled && !l.Busy {
-			a.Store.StartLogin(f.user, f.pass)
-			f.sent = true
-		}
+			buttonRoom(k, buttonPrimary, text, locales.ActionLoggingIn(), nil, false).Disabled(func() bool {
+				return f.userSig.Get() == "" || f.passSig.Get() == "" || waitFn()
+			}).Style(style.Height(32)).OnClick(submit)
+		})
 	})
 }
 
-func (a *App) codeStep(c *ui.Context, k *Tokens) {
+func (a *App) codeStep(k *Tokens) {
 	f := &a.set.login
 	l := &a.Store.Login
-	wait := waited(c, l.Busy, l.Since)
-	ui.Text(c, locales.AccountCodePrompt()).FontSize(13).FontWeight(600)
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-		box, in := fieldBox(c, k, "code", &f.code, locales.AccountSixDigitCode(), true)
-		box.Grow(0).Width(160)
-		in.Disabled(wait)
-		text := locales.ActionVerify()
-		if wait {
-			text = locales.ActionVerifying()
+	f.ensureSignals()
+	waitFn := func() bool {
+		_ = a.sig.rev.Get()
+		return a.waited(l.Busy, l.Since)
+	}
+	submit := func() {
+		code := f.codeSig.Peek()
+		f.code = code
+		if !sixDigits(code) || l.Busy {
+			return
 		}
-		ready := sixDigits(f.code)
-		if (buttonRoom(c, k, buttonPrimary, text, locales.ActionVerifying(), nil, !ready || wait).Height(32).Clicked() || in.Submitted()) && ready && !l.Busy {
-			a.Store.SubmitCode(f.code)
-			f.sent = true
-		}
-		// While the code is checked, Cancel ends that check; either way the
-		// next login starts from the password.
-		again := locales.ActionStartOver()
-		if wait {
-			again = locales.ActionCancel()
-		}
-		if buttonRoom(c, k, buttonGhost, again, locales.ActionStartOver(), nil, false).Height(32).Clicked() {
-			a.Store.CancelLogin()
-			f.code = ""
-		}
+		a.Store.SubmitCode(code)
+		f.sent = true
+		a.Sync()
+	}
+	ui.Text(locales.AccountCodePrompt()).Style(style.FontSize(13), style.FontWeight(600))
+	ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+		box, in := fieldBox(k, "code", f.codeSig, locales.AccountSixDigitCode(), true)
+		box.Style(style.Grow(0), style.Width(160))
+		in.OnChange(func() {
+			f.code = f.codeSig.Peek()
+			a.Sync()
+		}).OnSubmit(submit)
+		in.Disabled(waitFn)
+		ui.DynamicOn(waitFn, func(wait bool) {
+			text := locales.ActionVerify()
+			if wait {
+				text = locales.ActionVerifying()
+			}
+			buttonRoom(k, buttonPrimary, text, locales.ActionVerifying(), nil, false).Disabled(func() bool {
+				return !sixDigits(f.codeSig.Get()) || waitFn()
+			}).Style(style.Height(32)).OnClick(submit)
+			// While the code is checked, Cancel ends that check; either way the
+			// next login starts from the password.
+			again := locales.ActionStartOver()
+			if wait {
+				again = locales.ActionCancel()
+			}
+			buttonRoom(k, buttonGhost, again, locales.ActionStartOver(), nil, false).Style(style.Height(32)).OnClick(func() {
+				a.Store.CancelLogin()
+				f.code = ""
+				f.codeSig.Set("")
+				a.Sync()
+			})
+		})
 	})
 }
 
 // signedIn is a logged-in wrapper's log out where the backend does not list
 // the accounts: the Apple ID is typed.
-func (a *App) signedIn(c *ui.Context, k *Tokens) {
+func (a *App) signedIn(k *Tokens) {
 	f := &a.set.login
 	l := &a.Store.Login
-	wait := waited(c, l.Busy, l.Since)
-	ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, locales.AccountLoggedIn()).FontSize(13).Grow(1)
-		if buttonOff(c, k, buttonPlain, locales.ActionLogOutEllipsis(), nil, wait).Clicked() {
+	f.ensureSignals()
+	waitFn := func() bool {
+		_ = a.sig.rev.Get()
+		return a.waited(l.Busy, l.Since)
+	}
+	ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
+		ui.Text(locales.AccountLoggedIn()).Style(style.FontSize(13), style.Grow(1))
+		button(k, buttonPlain, locales.ActionLogOutEllipsis(), nil).Disabled(waitFn).OnClick(func() {
 			f.logout, f.logoutAsk, f.logoutOpen = "", true, true
-		}
+			f.logoutSig.Set("")
+			f.logoutOpenSig.Set(true)
+			a.Sync()
+		})
 	})
 }
 
 // logoutDialog confirms a log out; the wrapper names no account, so the
 // Apple ID is typed when it is not known.
-func (a *App) logoutDialog(c *ui.Context, k *Tokens) {
+func (a *App) logoutDialog(k *Tokens) {
 	f := &a.set.login
-	if !f.logoutOpen {
-		return
-	}
-	named := !f.logoutAsk && f.logout != ""
-	ui.DialogBase(c.Key("logout"), &f.logoutOpen, func(back, panel ui.Element) {
-		back.Background(ui.RGBA(0, 0, 0, 0.45))
-		panel.Width(440).Padding(padCard).Gap(12).Radius(radiusCard).Background(k.Raise).Border(1, k.Line2).Shadow(0, 18, 48, 0, ui.RGBA(0, 0, 0, 0.4))
+	f.ensureSignals()
+	ui.Watch(f.logoutOpenSig.Get, func(open, prev bool) {
+		if prev && !open && f.logoutOpen {
+			f.logoutOpen = false
+			a.Sync()
+		}
+	})
+	ui.DialogBase(f.logoutOpenSig, func(back, panel ui.Element) {
+		back.Style(style.Background(style.RGBA(0, 0, 0, 0.45)))
+		panel.Key("logout").Style(
+			style.Width(440), style.Padding(padCard), style.Gap(12),
+			style.Radius(radiusCard), style.Background(k.Raise),
+			style.BorderWidth(1), style.BorderColor(k.Line2),
+			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.4)}),
+		)
+		named := !f.logoutAsk && f.logout != ""
 		title := locales.AccountLogOutTitle()
 		if named {
 			title = locales.AccountLogOutUserTitle(f.logout)
 		}
-		ui.Text(c, title).FontSize(15).FontWeight(650)
-		ui.Text(c, locales.AccountLogOutBody()).FontSize(12.5).TextColor(k.Muted)
-		var submitted bool
-		if !named {
-			in := field(c, k, "logout-id", &f.logout, locales.AccountAppleID(), false)
-			submitted = in.Submitted()
+		ui.Text(title).Style(style.FontSize(15), style.FontWeight(650))
+		ui.Text(locales.AccountLogOutBody()).Style(style.FontSize(12.5), style.TextColor(k.Muted))
+		submit := func() {
+			id := f.logoutSig.Peek()
+			f.logout = id
+			if id == "" {
+				return
+			}
+			a.Store.Logout(id)
+			f.logoutOpen = false
+			f.logoutOpenSig.Set(false)
+			a.Sync()
 		}
-		ui.Row(c).Gap(8).Justify(ui.End).Padding(6, 0, 0, 0).Children(func() {
-			if button(c, k, buttonPlain, locales.ActionCancel(), nil).Clicked() {
+		if !named {
+			in := field(k, "logout-id", f.logoutSig, locales.AccountAppleID(), false)
+			in.OnChange(func() {
+				f.logout = f.logoutSig.Peek()
+				a.Sync()
+			}).OnSubmit(submit)
+		}
+		ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(6, 0, 0, 0)).Children(func() {
+			button(k, buttonPlain, locales.ActionCancel(), nil).OnClick(func() {
 				f.logoutOpen = false
-			}
-			ok := buttonOff(c, k, buttonPrimary, locales.ActionLogOut(), nil, f.logout == "")
-			ok.Background(k.Bad)
-			if (ok.Clicked() || submitted) && f.logout != "" {
-				a.Store.Logout(f.logout)
-				f.logoutOpen = false
-			}
+				f.logoutOpenSig.Set(false)
+				a.Sync()
+			})
+			button(k, buttonPrimary, locales.ActionLogOut(), nil).Disabled(func() bool {
+				return f.logoutSig.Get() == ""
+			}).Style(style.Background(k.Bad)).OnClick(submit)
 		})
 	})
 }

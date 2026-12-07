@@ -81,13 +81,13 @@ test('dependent fields are disabled, never hidden, while what they need is off',
   const at = (values) => (k) => values[k];
   assert.equal(fieldDisabled('download.alac_max_bit_depth', at({ 'download.quality_priority': ['ec3', 'aac'] })), true);
   assert.equal(fieldDisabled('download.alac_max_bit_depth', at({ 'download.quality_priority': ['ec3', 'alac'] })), false);
+  assert.equal(fieldDisabled('download.motion_cover_quality', at({ 'download.motion_cover_files': [] })), true);
+  assert.equal(fieldDisabled('download.motion_cover_quality', at({ 'download.motion_cover_files': ['square'] })), false);
   assert.equal(fieldDisabled('download.lyrics_timing', at({ 'download.embed_lyrics': false, 'download.lyrics_files': ['ttml'] })), true);
   assert.equal(fieldDisabled('download.lyrics_timing', at({ 'download.embed_lyrics': false, 'download.lyrics_files': ['lrc'] })), false);
   assert.equal(fieldDisabled('download.lyrics_extras', at({ 'download.embed_lyrics': true, 'download.lyrics_files': [] })), false);
   assert.equal(fieldDisabled('simulate.max_speed_kbps', at({ 'simulate.enabled': false })), true);
   assert.equal(fieldDisabled('simulate.max_speed_kbps', at({ 'simulate.enabled': true })), false);
-  assert.equal(fieldDisabled('download.integrity_mode', at({ 'download.check_integrity': false })), true);
-  assert.equal(fieldDisabled('download.integrity_mode', at({ 'download.check_integrity': true })), false);
   assert.equal(fieldDisabled('download.cover_size', at({})), false, 'a field without a rule is never disabled');
 });
 

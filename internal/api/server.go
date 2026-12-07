@@ -106,6 +106,16 @@ type Server struct {
 	// probes in tests; nil runs the live network probes.
 	probeCatalogProxy func(ctx context.Context, proxyURL *url.URL) NetworkTestResult
 	probeMediaCDNIP   func(ctx context.Context, ip string) NetworkTestResult
+	// storageProbeSem serializes POST /system/storage-probe runs while honoring
+	// request cancellation; storageCacheMu protects storageCache so polled
+	// GET /system never blocks on a running probe.
+	storageProbeSem chan struct{}
+	storageCacheMu  sync.Mutex
+	storageCache    *cachedStorageProbe
+	inspectDir      func(name, path string) directoryInspection
+	probeStorageDir func(ctx context.Context, dir string, freeBytes uint64) storageDirProbe
+	volumeIDOf      func(path string) string
+	dirWritableFn   func(path string) bool
 	// streams is cancelled by EndStreams; every SSE loop also watches it.
 	streams    context.Context
 	endStreams context.CancelFunc
@@ -138,7 +148,8 @@ func New(deps Deps) (*Server, error) {
 		logger: deps.Logger, logSystem: deps.Logging,
 		wrapper: deps.Wrapper, quality: deps.Quality, librarySync: deps.LibrarySync, accounts: deps.Accounts, appleLibrary: deps.AppleLibrary,
 		catalog: deps.Catalog, accountStorefront: deps.AccountStorefront, tokens: deps.Tokens, console: deps.Console, hooks: deps.Hooks,
-		restart: deps.Restart,
+		restart:         deps.Restart,
+		storageProbeSem: make(chan struct{}, 1),
 	}
 	s.streams, s.endStreams = context.WithCancel(context.Background())
 	// logging.buffer_size is a restart key, so the snapshot read here is the
@@ -177,6 +188,7 @@ func (s *Server) routes() []route {
 		{http.MethodGet, "/api/v1/health", h(s.health)},
 		{http.MethodGet, "/api/v1/system", h(s.systemInfo)},
 		{http.MethodPost, "/api/v1/system/restart", h(s.restartSystem)},
+		{http.MethodPost, "/api/v1/system/storage-probe", h(s.probeStorage)},
 		{http.MethodGet, "/api/v1/stats", h(s.stats)},
 		{http.MethodGet, "/api/v1/logs", h(s.listLogs)},
 		{http.MethodGet, "/api/v1/logs/stream", h(s.streamLogs)},

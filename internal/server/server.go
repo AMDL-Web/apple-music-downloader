@@ -66,10 +66,6 @@ type Options struct {
 	// LegacyAccountsDir optionally points to an earlier local Hiro state
 	// directory whose accounts are copied once into AccountsDir if empty.
 	LegacyAccountsDir string
-	// FFmpegOverride, when set, pins tools.ffmpeg for this process without
-	// writing it into config.yaml, so an embedded app can run its bundled
-	// binary while leaving the shared file intact for CLI and service starts.
-	FFmpegOverride string
 }
 
 // loggedError is an error Run has already written to the configured log.
@@ -129,10 +125,6 @@ func Run(ctx context.Context, opts Options) (err error) {
 	cfg, err := config.Load(opts.ConfigPath)
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
-	}
-	ffmpegOverride := strings.TrimSpace(opts.FFmpegOverride)
-	if ffmpegOverride != "" {
-		cfg.Tools.FFmpeg = ffmpegOverride
 	}
 	logSystem, err := logging.NewTo(cfg.Logging, logOut)
 	if err != nil {
@@ -194,9 +186,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	// cfgStore is the live runtime config shared by the API layer and download
 	// pipeline. Process-wide concurrency pools are sized once from this startup
 	// snapshot; runtime-mutable fields are read when each job starts.
-	cfgStore := config.NewFileStoreWithOptions(cfg, opts.ConfigPath, config.FileStoreOptions{
-		FFmpeg: ffmpegOverride,
-	})
+	cfgStore := config.NewFileStore(cfg, opts.ConfigPath)
 	store.FollowDownloadsDir(func() string { return cfgStore.Get().Download.DownloadsDir })
 	// Resume checkpoints of records deleted or runs gone while the server was
 	// down: nothing resumes them.
@@ -227,13 +217,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		logSystem.Logger.With("component", "catalog"),
 		applemusic.WithProxy(func() string { return cfgStore.Get().Catalog.Proxy }),
 	)
-	toolChecker := media.NewToolChecker(cfg.Tools)
-	if cfg.Download.CheckIntegrity && cfg.Download.IntegrityMode == config.IntegrityModeFull && !cfg.Simulate.Enabled {
-		if err := toolChecker.Require(ctx); err != nil {
-			logger.Warn("download.integrity_mode is full, which requires ffmpeg", "error", err.Error())
-		}
-	}
-	downloader := media.NewDownloader(cfgStore, tokens, catalog, wrapperClient, toolChecker, logSystem.Logger.With("component", "media"))
+	downloader := media.NewDownloader(cfgStore, tokens, catalog, wrapperClient, logSystem.Logger.With("component", "media"))
 	qualityService := media.NewQualityService(downloader)
 	manager := jobs.NewManager(store, hub, downloader, cfg.Download.MaxRunningJobs, logSystem.Logger.With("component", "jobs"))
 	hookDispatcher := hooks.NewDispatcher(hooksCfg, manager.Event, logSystem.Logger.With("component", "hooks"))

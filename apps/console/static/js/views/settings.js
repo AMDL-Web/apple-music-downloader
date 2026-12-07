@@ -90,6 +90,7 @@ export function SettingsPage({ route }) {
   const [live, setLive] = useState('');
   const [loadSeq, setLoadSeq] = useState(0);
   const [failSeq, setFailSeq] = useState(0);
+  const [storageSavedSeq, setStorageSavedSeq] = useState(0);
   const errorRef = useRef(null);
 
   const sectionOf = (key) => (fieldByKey(key) || {}).section;
@@ -218,6 +219,9 @@ export function SettingsPage({ route }) {
       const res = await putConfig(body);
       quietZero.current = true;
       applyWritten(res, dirtyKeys);
+      if (dirtyKeys.includes('download.downloads_dir') || dirtyKeys.includes('download.temp_dir')) {
+        setStorageSavedSeq((n) => n + 1);
+      }
       setDraft((d) => draftAfterSave(d, sent));
       app.toast({ message: `Saved ${dirtyKeys.length === 1 ? '1 setting' : `${dirtyKeys.length} settings`}`, role: 'success' });
       return true;
@@ -394,6 +398,7 @@ export function SettingsPage({ route }) {
             st=${st}
             now=${now}
             offline=${offline}
+            storageSavedSeq=${storageSavedSeq}
           />
         </div>
       </section>`;

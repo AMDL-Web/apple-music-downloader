@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/mode"
@@ -26,99 +27,136 @@ const panelMiniRows = 2
 // Panel builds the tray icon's panel: how many downloads run, the album
 // downloading now, today's count, the free space, the next jobs, and the
 // way into the app.
-func (a *App) Panel(c *ui.Context) {
+func (a *App) Panel() {
+	a.ensureSignals()
+	c := ui.Current()
+	if a.sig.ctx == nil {
+		a.attachCtx(c)
+	}
 	a.syncTextsLocale()
-	k := a.tokens(c)
-	applyTheme(c, k)
 	if a.keys.panelPaste == nil {
 		a.keys.panelPaste = a.pasteLinkFromPanel
 	}
-	c.OnShortcut(ui.Cmd, ui.KeyL, a.keys.panelPaste)
-	c.OnShortcut(ui.Cmd, ui.KeyV, a.keys.panelPaste)
+	ui.Shortcut(ui.Cmd, ui.KeyL, a.keys.panelPaste)
+	ui.Shortcut(ui.Cmd, ui.KeyV, a.keys.panelPaste)
+
 	s := a.Store
-	s.WatchServer()
-	c.After(store.ServerEvery)
-	c.Root().Background(ui.Transparent)
-	box := ui.Column(c).Padding(padCard).Gap(10)
-	switch {
-	case c.Vibrancy(): // the popover's material on macOS
-	case runtime.GOOS == "windows": // which rounds and outlines the flyout
-		c.Root().Background(k.Raise)
-		box.Background(k.Raise)
-	default:
-		box.Background(k.Raise).Radius(radiusCard).Border(1, k.Line2)
+	var cancelPoll func()
+	var poll func()
+	poll = func() {
+		s.WatchServer()
+		cancelPoll = c.After(store.ServerEvery, poll)
 	}
-	closing := false
-	sum := s.Summary()
-	box.Children(func() {
-		a.panelHead(c, k, sum)
-		if sum.Now != nil {
-			a.panelChips(c, k, sum)
-			if a.panelNow(c, k, sum.Now) {
-				closing = true
-			}
+	poll()
+	ui.OnCleanup(func() {
+		if cancelPoll != nil {
+			cancelPoll()
 		}
-		ui.Grid(c).Columns(2).Gap(8).Children(func() {
-			smallCard(c, k, "today", locales.PanelToday(), func() {
-				bigValue(c, k, fmt.Sprint(sum.TracksToday), locales.PanelTracksUnit(), 22)
-				metaText(c, locales.PanelDownloadsFinished(sum.CompletedToday), 10.5).TextColor(k.Muted)
-			})
-			title := locales.PanelDisk()
-			if a.Settings.Mode == mode.Remote {
-				title = locales.PanelServerDisk()
-			}
-			smallCard(c, k, "disk", title, func() {
-				st := s.Server.DownloadsStorage()
-				if st == nil || st.TotalBytes == 0 {
-					bigValue(c, k, "—", "", 22)
-					return
-				}
-				v, unit := format.Scale(float64(st.FreeBytes))
-				bigValue(c, k, format.Number(v, 2), locales.PanelFreeUnit(unit), 22)
-				meter(c, k, 1-float64(st.FreeBytes)/float64(st.TotalBytes), 5)
-			})
-		})
-		shown := 0
-		for _, j := range s.Jobs {
-			if shown == panelMiniRows {
-				break
-			}
-			if j == sum.Now || (j.Status != domain.JobRunning && j.Status != domain.JobQueued) {
-				continue
-			}
-			a.panelMini(c, k, j)
-			shown++
-		}
-		ui.Row(c).Gap(8).Margin(2, 0, 0, 0).Children(func() {
-			if button(c, k, buttonPlain, locales.PanelPasteLink(shortcutLabel), nil).Grow(1).Clicked() {
-				closing = true
-				a.pasteLinkFromPanel()
-			}
-			b := ui.ButtonBase(c.Key("open")).Grow(1).Height(30).Radius(radiusControl).AlignItems(ui.Center).Justify(ui.Center).Background(k.Pill)
-			if b.Clicked() {
-				closing = true
-				a.Act.ShowWindow()
-			}
-			b.Cursor(ui.CursorPointer).Children(func() {
-				ui.Text(c, locales.ActionOpenAMDL()).FontSize(12.5).FontWeight(700).TextColor(k.PillInk)
-			})
-		})
 	})
-	if closing {
-		return
-	}
-	// The flyout does not size itself to native content: fit it to what
-	// the last frame laid out. Bounds are a frame late, so the frame that
-	// lays out another height asks for the next one as it paints: the
-	// store's change may be the last frame the panel gets for seconds.
-	if h := box.Bounds().H; h > 0 && h != a.panelH {
-		a.panelH = h
-		a.Act.FitPanel(h)
-	}
-	box.Draw(func(_ *ui.Painter, r ui.Rect) {
-		if r.H != a.panelH {
-			c.Invalidate()
+
+	a.syncTheme(c)
+	ui.Watch(a.sig.theme.Get, func(string, string) {
+		a.syncTheme(c)
+	})
+
+	ui.DynamicOn(func() bool {
+		_ = a.sig.theme.Get()
+		return a.tokensFor(c).Dark
+	}, func(dark bool) {
+		k := &LightTokens
+		if dark {
+			k = &DarkTokens
 		}
+		vib := c.Vibrancy()
+		c.Root().Style(style.Background(func() style.Color {
+			if !vib.Get() && runtime.GOOS == "windows" {
+				return k.Raise
+			}
+			return style.Transparent
+		}))
+		box := ui.Column().Style(
+			style.Padding(padCard), style.Gap(10),
+			style.Dynamic(func() style.Attr {
+				switch {
+				case vib.Get():
+					return style.Attr{}
+				case runtime.GOOS == "windows":
+					return style.Background(k.Raise)
+				default:
+					return style.Of(style.Background(k.Raise), style.Radius(radiusCard), style.BorderWidth(1), style.BorderColor(k.Line2))
+				}
+			}),
+		)
+		closing := false
+		box.Children(func() {
+			ui.Dynamic(func() {
+				_ = a.sig.rev.Get()
+				sum := s.Summary()
+				a.panelHead(k, sum)
+				if sum.Now != nil {
+					a.panelChips(k, sum)
+					a.panelNow(k, sum.Now, &closing)
+				}
+				ui.Box().Style(style.Columns(style.Repeat(2, style.Fr(1))), style.Gap(8)).Children(func() {
+					smallCard(k, "today", locales.PanelToday(), func() {
+						bigValue(k, fmt.Sprint(sum.TracksToday), locales.PanelTracksUnit(), 22)
+						metaText(locales.PanelDownloadsFinished(sum.CompletedToday), 10.5).Style(style.TextColor(k.Muted))
+					})
+					title := locales.PanelDisk()
+					if a.Settings.Mode == mode.Remote {
+						title = locales.PanelServerDisk()
+					}
+					smallCard(k, "disk", title, func() {
+						st := s.Server.DownloadsStorage()
+						if st == nil || st.TotalBytes == 0 {
+							bigValue(k, "—", "", 22)
+							return
+						}
+						v, unit := format.Scale(float64(st.FreeBytes))
+						bigValue(k, format.Number(v, 2), locales.PanelFreeUnit(unit), 22)
+						meter(k, 1-float64(st.FreeBytes)/float64(st.TotalBytes), 5)
+					})
+				})
+				shown := 0
+				for _, j := range s.Jobs {
+					if shown == panelMiniRows {
+						break
+					}
+					if j == sum.Now || (j.Status != domain.JobRunning && j.Status != domain.JobQueued) {
+						continue
+					}
+					a.panelMini(k, j)
+					shown++
+				}
+			})
+			ui.Row().Style(style.Gap(8), style.Margin(2, 0, 0, 0)).Children(func() {
+				button(k, buttonPlain, locales.PanelPasteLink(shortcutLabel), nil).Style(style.Grow(1)).OnClick(func() {
+					closing = true
+					a.pasteLinkFromPanel()
+				})
+				b := ui.ButtonBase().Key("open").Style(
+					style.Grow(1), style.Height(30), style.Radius(radiusControl),
+					style.Align(style.Center), style.Justify(style.Center),
+					style.Background(k.Pill), style.Cursor(style.CursorPointer),
+				)
+				b.OnClick(func() {
+					closing = true
+					a.Act.ShowWindow()
+				})
+				b.Children(func() {
+					ui.Text(locales.ActionOpenAMDL()).Style(style.FontSize(12.5), style.FontWeight(700), style.TextColor(k.PillInk))
+				})
+			})
+		})
+		boxSize := box.Size()
+		ui.Effect(func() {
+			h := boxSize.Get().Height
+			if closing || h <= 0 || h == a.panelH {
+				return
+			}
+			a.panelH = h
+			a.Act.FitPanel(h)
+		})
 	})
 }
 
@@ -180,123 +218,125 @@ func (a *App) clearSearchSelection() {
 	a.searchKeyed = false
 }
 
-func (a *App) panelHead(c *ui.Context, k *Tokens, sum store.Summary) {
-	ui.Row(c).Gap(8).AlignItems(ui.Baseline).Children(func() {
+func (a *App) panelHead(k *Tokens, sum store.Summary) {
+	ui.Row().Style(style.Gap(8), style.Align(style.Baseline)).Children(func() {
 		switch {
 		case sum.Running > 0:
-			bigValue(c, k, fmt.Sprint(sum.Running), "", 30)
-			ui.Text(c, locales.PanelDownloading()).FontWeight(600)
+			bigValue(k, fmt.Sprint(sum.Running), "", 30)
+			ui.Text(locales.PanelDownloading()).Style(style.FontWeight(600))
 		case sum.Queued > 0:
-			bigValue(c, k, fmt.Sprint(sum.Queued), "", 30)
-			ui.Text(c, locales.PanelQueued()).FontWeight(600)
+			bigValue(k, fmt.Sprint(sum.Queued), "", 30)
+			ui.Text(locales.PanelQueued()).Style(style.FontWeight(600))
 		default:
-			display(c, locales.PanelAllDone(), 24).SingleLine()
+			display(locales.PanelAllDone(), 24).Style(style.SingleLine(true))
 		}
-		ui.Spacer(c)
+		ui.Spacer()
 		local := a.Settings.Mode == mode.Standalone
 		switch a.Store.Conn.Phase {
 		case client.Live:
 			if local {
-				pill(c, k, pillOK, icCheck, locales.PanelLocalLive())
+				pill(k, pillOK, icCheck, locales.PanelLocalLive())
 			} else {
-				pill(c, k, pillOK, icCheck, locales.PanelServerLive())
+				pill(k, pillOK, icCheck, locales.PanelServerLive())
 			}
 		case client.Offline:
 			if local {
-				pill(c, k, pillBad, icCross, locales.PanelLocalOffline())
+				pill(k, pillBad, icCross, locales.PanelLocalOffline())
 			} else {
-				pill(c, k, pillBad, icCross, locales.PanelServerOffline())
+				pill(k, pillBad, icCross, locales.PanelServerOffline())
 			}
 		default:
-			pill(c, k, pillWait, nil, locales.SidebarConnecting())
+			pill(k, pillWait, nil, locales.SidebarConnecting())
 		}
 	})
 }
 
-func (a *App) panelChips(c *ui.Context, k *Tokens, sum store.Summary) {
+func (a *App) panelChips(k *Tokens, sum store.Summary) {
+	c := ui.Current()
 	j := sum.Now
-	ui.Row(c).Gap(6).Wrap().Children(func() {
+	ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
 		if sp := j.ShownSpeed(c.Now()); sp > 0 {
-			chip(c, k, format.Rate(sp), ui.Color{})
+			chip(k, format.Rate(sp), style.Color{})
 		}
 		if r := locales.FormatRemaining(j.Remaining); r != "" {
-			chip(c, k, locales.PanelTimeLeft(r), ui.Color{})
+			chip(k, locales.PanelTimeLeft(r), style.Color{})
 		}
 		if q := jobQuality(j); q != "" {
-			chip(c, k, q, ui.Color{})
+			chip(k, q, style.Color{})
 		}
 		if sum.FailedToday > 0 {
-			chip(c, k, locales.PanelFailedToday(sum.FailedToday), k.Bad)
+			chip(k, locales.PanelFailedToday(sum.FailedToday), k.Bad)
 		}
 	})
 }
 
 // panelNow is the album downloading now, on a wash of its own colors.
-// It reports whether clicking the card requested closing the panel.
-func (a *App) panelNow(c *ui.Context, k *Tokens, j *store.Job) bool {
+func (a *App) panelNow(k *Tokens, j *store.Job, closing *bool) {
 	pal := jobPalette(j, false)
 	accent := AccentFor(pal, k)
 	t1, t2 := k.Fg, k.Muted
-	card := ui.ButtonBase(c.Key("now")).Padding(8).Gap(12).Radius(radiusControl).AlignItems(ui.Center).Justify(ui.Start).Label(locales.SidebarDownloadingNow())
+	attrs := []style.Attr{
+		style.Padding(8), style.Gap(12), style.Radius(radiusControl),
+		style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer),
+	}
 	if pal.OK {
-		light, deep := backdropColors(k.Raise, pal.Bg, 0.55, ui.Hex("#05104b"), 0.6, 0.55, k.Dark, false)
-		card.LinearGradient(ui.LinearGradient{Angle: 135, Stops: []ui.GradientStop{{Color: light.Alpha(0.55), At: 0}, {Color: deep.Alpha(0.55), At: 1}}})
+		light, deep := backdropColors(k.Raise, pal.Bg, 0.55, style.Hex("#05104b"), 0.6, 0.55, k.Dark, false)
+		attrs = append(attrs, ui.GradientFill(ui.LinearGradient{Angle: 135, Stops: []ui.GradientStop{{Color: light.Alpha(0.55), At: 0}, {Color: deep.Alpha(0.55), At: 1}}}))
 		topBg, botBg := k.Raise.Mix(light, 0.55), k.Raise.Mix(deep, 0.55)
 		t1 = ReadableOn(pal.Text1, k, k.Raise, topBg, botBg)
 		t2 = ReadableOn(pal.Text2, k, k.Raise, topBg, botBg)
 		accent = t1.Mix(accent, 0.3)
 	} else {
-		card.Background(k.Raise2)
+		attrs = append(attrs, style.Background(k.Raise2))
 	}
-	clicked := false
-	if card.Clicked() {
+	card := ui.ButtonBase().Key("now").Style(attrs...).Label(locales.SidebarDownloadingNow())
+	card.OnClick(func() {
 		a.OpenJob(j.ID)
-		clicked = true
+		*closing = true
 		a.Act.ShowWindow()
-	}
-	card.Cursor(ui.CursorPointer).Children(func() {
-		widgets.Cover{Image: a.Art.Get(j.ArtworkURL, 112), Placeholder: pal.Bg, Size: 56, Radius: radiusInner, Color: 1}.Show(c)
-		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(5).Children(func() {
-			ui.Text(c, j.Name()).FontSize(14).FontWeight(700).TextColor(t1).SingleLine().Ellipsis("…")
-			mono(c, j.By(), 10.5).TextColor(t2).Ellipsis("…")
-			albumProgress(c, k, j, "panel-now", 5, t1, t1.Alpha(0.18), accent, t2, 10.5, false)
+	})
+	card.Children(func() {
+		widgets.Cover{Image: a.Art.Get(j.ArtworkURL, 112), Placeholder: pal.Bg, Size: 56, Radius: radiusInner, Color: 1}.Show()
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(5)).Children(func() {
+			ui.Text(j.Name()).Style(style.FontSize(14), style.FontWeight(700), style.TextColor(t1), style.SingleLine(true), style.Ellipsis("…"))
+			mono(j.By(), 10.5).Style(style.TextColor(t2), style.Ellipsis("…"))
+			albumProgress(k, j, "panel-now", 5, t1, t1.Alpha(0.18), accent, t2, 10.5, false)
 		})
 	})
-	return clicked
 }
 
 // panelMini is one more running or queued job, small.
-func (a *App) panelMini(c *ui.Context, k *Tokens, j *store.Job) {
+func (a *App) panelMini(k *Tokens, j *store.Job) {
 	pal := jobPalette(j, false)
 	queued := j.Status == domain.JobQueued
-	ui.Row(c.Key(j.ID)).Gap(10).AlignItems(ui.Center).Children(func() {
+	ui.Row().Key(j.ID).Style(style.Gap(10), style.Align(style.Center)).Children(func() {
 		color, dim := float32(0.65), float32(0)
 		if queued {
 			color, dim = 0, 0.2
 		}
-		widgets.Cover{Image: a.Art.Get(j.ArtworkURL, 64), Placeholder: pal.Bg, Size: 32, Radius: radiusInner, Color: color, Dim: dim}.Show(c)
-		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, j.Name()).FontSize(12.5).FontWeight(600).SingleLine().Ellipsis("…")
-			ui.Row(c).Children(func() {
-				mono(c, j.By(), 10.5).TextColor(k.Muted).Shrink(1).Ellipsis("…")
-				ui.Spacer(c)
+		widgets.Cover{Image: a.Art.Get(j.ArtworkURL, 64), Placeholder: pal.Bg, Size: 32, Radius: radiusInner, Color: color, Dim: dim}.Show()
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+			ui.Text(j.Name()).Style(style.FontSize(12.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
+			ui.Row().Children(func() {
+				mono(j.By(), 10.5).Style(style.TextColor(k.Muted), style.Shrink(1), style.Ellipsis("…"))
+				ui.Spacer()
 				state := locales.PanelQueuedLower()
 				if !queued {
 					state = fmt.Sprintf("%d/%d · %d%%", j.Done(), j.TotalItems, j.Percent())
 				}
-				metaText(c, state, 10.5).TextColor(k.Muted)
+				metaText(state, 10.5).Style(style.TextColor(k.Muted))
 			})
 			al, resolving := a.jobAlbum(j)
 			widgets.AlbumBar{Album: al, Completed: k.OK, Skipped: k.Skip, Failed: k.Bad, Cancelled: k.Muted, Working: AccentFor(pal, k),
-				Live: k.Fg.Alpha(0.32), Track: k.Track, Resolving: resolving && !queued, Height: 3}.Show(c, "mini")
+				Live: k.Fg.Alpha(0.32), Track: k.Track, Resolving: resolving && !queued, Height: 3}.Show("mini")
 		})
 	})
 }
 
 // smallCard is one of the panel's two small cards.
-func smallCard(c *ui.Context, k *Tokens, key, title string, body func()) {
-	ui.Column(c.Key(key)).Padding(10, 12).Gap(6).Radius(radiusControl).Background(k.Fg.Alpha(0.05)).MinWidth(0).Children(func() {
-		ui.Text(c, title).FontSize(11).FontWeight(600).TextColor(k.Muted)
+func smallCard(k *Tokens, key, title string, body func()) {
+	ui.Column().Key(key).Style(style.Padding(10, 12), style.Gap(6), style.Radius(radiusControl), style.Background(k.Fg.Alpha(0.05)), style.MinWidth(0)).Children(func() {
+		ui.Text(title).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(k.Muted))
 		body()
 	})
 }

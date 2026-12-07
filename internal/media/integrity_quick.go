@@ -9,14 +9,13 @@ import (
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
 
-// checkIntegrityQuick is download.integrity_mode quick: instead of decoding the
-// whole track with ffmpeg it runs pure-Go structural and bitstream checks
-// across every sample in the container:
+// checkIntegrityQuick runs pure-Go structural and bitstream checks across
+// every sample in the container:
 //
 //   - Every audio sample the sample table lists lies inside an mdat box within
 //     the file, which catches a truncated file or a stale data offset.
-//   - Every ALAC packet parses and closes with an END element, as ffmpeg's
-//     decoder requires.
+//   - Every ALAC packet parses and closes with an END element, as strict
+//     decoders require.
 //   - Every AC-3 and E-AC-3 (Dolby Digital Plus / Atmos) packet has a valid
 //     0x0B77 syncword, exact ETSI TS 102 366 frame tiling, and passing CRC-16
 //     (crc1+crc2 for AC-3; crc2 for every E-AC-3 substream).
@@ -40,8 +39,8 @@ func checkSampleLayout(ctx context.Context, path string) error {
 // moov sample tables, ALAC magic cookie, sample count and mdat sample bounds
 // using header/moov reads only (never re-reading mdat payload bytes). When
 // pure-Go progressive muxing already verified every packet's bitstream inline,
-// this closes the gap in quick mode by still independently confirming on disk
-// that the finalized container and sample offsets are intact.
+// this independently confirms on disk that the finalized container and sample
+// offsets are intact.
 func checkMP4ContainerLayout(path string, expectedSamples int) error {
 	f, err := os.Open(path)
 	if err != nil {

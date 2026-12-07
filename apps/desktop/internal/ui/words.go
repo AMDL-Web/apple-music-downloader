@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"strconv"
 	"strings"
 	"time"
 
@@ -47,7 +46,6 @@ type texts struct {
 	hints    words[hintsKey]
 	length   words[int]
 	trackSub words[trackSubKey]
-	gridKey  words[gridKey]
 	// recordNote is a record row's failed tracks, region a storefront's
 	// tag.
 	recordNote  words[recordNoteKey]
@@ -294,16 +292,6 @@ func (a *App) trackSubText(it *domain.JobItem) string {
 		return trackSub(&domain.JobItem{Codec: k.codec, BitDepth: k.depth, SampleRate: k.rate, Bitrate: k.bitrate, Status: k.status,
 			Attempt: k.attempt, MaxAttempts: k.attempts, FileSize: k.size, StatusMessage: k.message})
 	})
-}
-
-type gridKey struct {
-	group string
-	i     int
-}
-
-// tileKey is the key of a grid's i'th tile, made once.
-func (a *App) tileKey(group string, i int) string {
-	return a.texts.gridKey.of(gridKey{group, i}, func(k gridKey) string { return k.group + strconv.Itoa(k.i) })
 }
 
 // moreActionsLabel caches the "More actions" row button label per locale so

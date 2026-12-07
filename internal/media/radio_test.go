@@ -108,7 +108,6 @@ func TestProcessLiveStationCapturesFlattensAndTags(t *testing.T) {
 	cfg.Download.CheckIntegrity = true
 	cfg.Download.EmbedCover = false
 	cfg.Download.SavePlaylistCover = false
-	cfg.Tools.FFmpeg = filepath.Join(t.TempDir(), "no-such-ffmpeg") // prove pure-Go flattening needs no ffmpeg
 
 	engine := &fakeRadioEngine{
 		station: &amcore.RadioStationInfo{

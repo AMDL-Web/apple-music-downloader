@@ -9,8 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
-
 	"amdl/apps/desktop/internal/store"
 	"amdl/internal/client"
 	"amdl/internal/domain"
@@ -27,12 +25,12 @@ import (
 // over 30 times a row for the same words. A total count measured the fonts
 // installed rather than the app; what the app allocates is the same
 // everywhere.
-func perRow(t *testing.T, few, many int, build func(n int) (view func(*ui.Context), height int)) float64 {
+func perRow(t *testing.T, few, many int, build func(n int) (view func(), height int)) float64 {
 	t.Helper()
 	count := func(n int) float64 {
 		view, height := build(n)
 		frames := 0
-		tt := stillTester(func(c *ui.Context) { frames++; view(c) }, 1280, height)
+		tt := stillTester(func() { frames++; view() }, 1280, float32(height))
 		tt.SetScale(1)
 		for range 4 {
 			tt.Advance(refresh)
@@ -45,6 +43,9 @@ func perRow(t *testing.T, few, many int, build func(n int) (view func(*ui.Contex
 				tt.Frame()
 			}
 		})
+		if frames == 0 {
+			frames = 10
+		}
 		return float64(allocs) / float64(frames)
 	}
 	return (count(many) - count(few)) / float64(many-few)
@@ -112,7 +113,7 @@ func allocatedByApp(stack [32]uintptr) bool {
 // A row of the queue makes its words once, not on every frame: a frame
 // with more rows allocates hardly more, for MyGo's own share of a row.
 func TestAQueueRowAllocatesLittleEachFrame(t *testing.T) {
-	n := perRow(t, 4, 16, func(n int) (func(*ui.Context), int) {
+	n := perRow(t, 4, 16, func(n int) (func(), int) {
 		a, _ := newTestApp(remoteSettings())
 		a.Screen, a.Tab = ScreenQueue, int(store.TabDone)
 		now := time.Now()
@@ -135,7 +136,7 @@ func TestAQueueRowAllocatesLittleEachFrame(t *testing.T) {
 // A record's row, the queue's usual one, makes its words once too, its
 // region's tag included.
 func TestARecordRowAllocatesLittleEachFrame(t *testing.T) {
-	n := perRow(t, 4, 16, func(n int) (func(*ui.Context), int) {
+	n := perRow(t, 4, 16, func(n int) (func(), int) {
 		a, _ := newTestApp(remoteSettings())
 		a.Screen = ScreenQueue
 		a.Store.Loaded = true
@@ -165,7 +166,7 @@ func TestARecordRowAllocatesLittleEachFrame(t *testing.T) {
 
 // A tile of the search makes its words and keys once, not on every frame.
 func TestASearchTileAllocatesLittleEachFrame(t *testing.T) {
-	n := perRow(t, 6, 18, func(n int) (func(*ui.Context), int) {
+	n := perRow(t, 6, 18, func(n int) (func(), int) {
 		a, _ := newTestApp(remoteSettings())
 		s := a.Store
 		s.SetOmniText("elma")

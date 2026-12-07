@@ -13,7 +13,6 @@ type Config struct {
 	Logging  LoggingConfig  `yaml:"logging" json:"logging"`
 	Catalog  CatalogConfig  `yaml:"catalog" json:"catalog"`
 	Download DownloadConfig `yaml:"download" json:"download"`
-	Tools    ToolsConfig    `yaml:"tools" json:"tools"`
 	Simulate SimulateConfig `yaml:"simulate" json:"simulate"`
 	// LibrarySync is last so adding it left every existing section's position
 	// in the generated config.yaml unchanged.
@@ -153,6 +152,8 @@ type DownloadConfig struct {
 	SaveAlbumCover     bool     `yaml:"save_album_cover" json:"save_album_cover"`
 	SaveArtistCover    bool     `yaml:"save_artist_cover" json:"save_artist_cover"`
 	SavePlaylistCover  bool     `yaml:"save_playlist_cover" json:"save_playlist_cover"`
+	MotionCoverFiles   []string `yaml:"motion_cover_files" json:"motion_cover_files"`
+	MotionCoverQuality string   `yaml:"motion_cover_quality" json:"motion_cover_quality"`
 	EmbedLyrics        bool     `yaml:"embed_lyrics" json:"embed_lyrics"`
 	LyricsFiles        []string `yaml:"lyrics_files" json:"lyrics_files"`
 	LyricsTiming       string   `yaml:"lyrics_timing" json:"lyrics_timing"`
@@ -160,7 +161,6 @@ type DownloadConfig struct {
 	ALACMaxSampleRate  int      `yaml:"alac_max_sample_rate" json:"alac_max_sample_rate"`
 	ALACMaxBitDepth    int      `yaml:"alac_max_bit_depth" json:"alac_max_bit_depth"`
 	CheckIntegrity     bool     `yaml:"check_integrity" json:"check_integrity"`
-	IntegrityMode      string   `yaml:"integrity_mode" json:"integrity_mode"`
 	// MediaCDNIP pins Apple's media CDN hostnames (aod/audio/mvod.itunes.apple.com)
 	// to a specific IPv4 or IPv6 edge address while preserving TLS SNI and the
 	// HTTP Host header. Empty uses normal DNS resolution.
@@ -171,11 +171,6 @@ type DownloadConfig struct {
 }
 
 const (
-	// IntegrityModeFull and IntegrityModeQuick are the download.integrity_mode
-	// values.
-	IntegrityModeFull  = "full"
-	IntegrityModeQuick = "quick"
-
 	// These limits bound process-wide concurrency and retry fan-out while
 	// remaining comfortably above normal deployments.
 	maxRunningJobsLimit = 32
@@ -213,11 +208,6 @@ const (
 // in this process, so it is the number of CPUs Go uses (GOMAXPROCS, which
 // follows a container's CPU limit), read once at startup.
 var MaxParallelDecrypts = runtime.GOMAXPROCS(0)
-
-// ToolsConfig locates external executables.
-type ToolsConfig struct {
-	FFmpeg string `yaml:"ffmpeg" json:"ffmpeg"`
-}
 
 // SimulateConfig drives the local test mode: when enabled, download jobs run
 // through the exact same status/progress/event lifecycle as a real download,
@@ -258,13 +248,12 @@ func Default() Config {
 			ArtistSeparator:         "",
 			TempDir:                 "data/tmp", CoverSize: "5000x5000", CoverFormat: "jpg",
 			EmbedCover: true, SaveAlbumCover: true, SaveArtistCover: true, SavePlaylistCover: true,
+			MotionCoverFiles: []string{}, MotionCoverQuality: "hevc",
 			EmbedLyrics: true, LyricsFiles: []string{}, LyricsTiming: "line", LyricsExtras: []string{},
 			ALACMaxSampleRate: 192000, ALACMaxBitDepth: 24, CheckIntegrity: true,
-			IntegrityMode:        IntegrityModeQuick,
 			MediaCDNIP:           "",
 			RadioDurationSeconds: 30,
 		},
-		Tools:    ToolsConfig{FFmpeg: "ffmpeg"},
 		Simulate: SimulateConfig{Enabled: false, MinSpeedKBps: 512, MaxSpeedKBps: 4096},
 		// Off by default: this is the one feature that creates download jobs
 		// nobody asked for, so an install must opt in.

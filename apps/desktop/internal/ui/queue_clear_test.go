@@ -3,11 +3,14 @@ package ui
 import (
 	"testing"
 
+	"github.com/egoist/mygo/ui"
+
 	"amdl/apps/desktop/locales"
 )
 
 func TestQueueClearButtonAndConfirmDialog(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, run := demoApp(t)
 	run(func() bool { return a.Store.Loaded && a.Store.QueueCount(1) > 0 })
 	a.Go(ScreenQueue)

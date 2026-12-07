@@ -38,6 +38,7 @@ func fieldApp(t *testing.T, text string) (*App, *ui.Tester) {
 // and leaves each other row once, in its place.
 func TestRemovingALinkLeavesTheOthersOnce(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, tt := fieldApp(t, pastedLinks)
 	first, rest := title(a.Store.Omni.Links[0]), []string{title(a.Store.Omni.Links[1]), title(a.Store.Omni.Links[2])}
 	func() {

@@ -29,7 +29,7 @@ process-wide pools in [download-pipeline.md](download-pipeline.md#concurrency).
 ## Runtime, restart and file-only keys
 
 `config.yaml` is the one source of every setting. `PUT /api/v1/config` (the console's and
-the desktop app's Settings) changes every key except three, and rewrites the whole file,
+the desktop app's Settings) changes every key except two, and rewrites the whole file,
 dropping all comments in the process. It validates the result the way a start does, so a
 value it saves always loads. `internal/config#classOf` sorts the keys:
 
@@ -37,7 +37,7 @@ value it saves always loads. `internal/config#classOf` sorts the keys:
 | --- | --- |
 | **Runtime** | `logging.level`, `logging.access_log`, `catalog.default_storefront`, `catalog.album_track_url_mode`, `catalog.motion_artwork_enabled`, `catalog.proxy`, every `download.*` key except the two pools below, the whole `simulate` section, and the whole `library_sync` and `apple_library` sections. A change applies at once, to new requests and newly started jobs. |
 | **Restart** | `wrapper.address`, `wrapper.timeout_seconds`, `wrapper.login_timeout_seconds`, `catalog.language`, `catalog.token_cache_ttl_hours`, `logging.console`, `logging.buffer_size`, and the pool sizes `download.max_running_jobs`, `download.max_parallel_downloads`, `catalog.max_parallel_requests`. `PUT` saves the value; it applies when the backend starts again, since components built at startup hold the old one. |
-| **File only** | `server.listen` (a wrong value cuts the console off), `database.path` (a new path looks like lost history) and `tools.ffmpeg` (the desktop app uses its bundled ffmpeg in-process without rewriting `config.yaml`, and writes `tools.ffmpeg` only for an explicit override or system fallback; the container image keeps the default, its ffmpeg being on PATH). `PUT` refuses them with `422 config_key_not_mutable`; edit the file and restart. |
+| **File only** | `server.listen` (a wrong value cuts the console off) and `database.path` (a new path looks like lost history). `PUT` refuses them with `422 config_key_not_mutable`; edit the file and restart. |
 
 While this machine runs its own wrapper (`amdl wrapper install`), the backend writes
 `wrapper.address` itself and `PUT` refuses to change it (`config_key_not_mutable`,
@@ -75,7 +75,6 @@ Set these before first real use:
 - `database.path` — SQLite file (default `data/db/amdl.db`), in the file.
 - `download.downloads_dir` — where finished files go.
 - `logging.*` — level, stdout on or off, in-memory retention. There is no log file.
-- `tools.ffmpeg` — path or command name, in the file.
 
 ## Environment variables and first values
 
@@ -213,6 +212,11 @@ album covers. When on, one extra `amp-api` request per album runs out of band on
 detached from the job — it can never block or fail a download, and the fields arrive a
 moment later via the `motion_artwork_resolved` event. Turn it off if nothing you use
 renders animated covers and you would rather not generate undocumented-endpoint traffic.
+Saving animated cover files to disk (`download.motion_cover_files`, default `[]`, values
+`square` / `tall`; `download.motion_cover_quality`, default `"hevc"`, values `hevc` / `h264` /
+`balanced`) is independent of this key: when non-empty, downloads look up `editorialVideo`
+for albums, library single songs, and Apple curated playlists even if UI animated-cover
+lookups are off.
 
 `catalog.proxy` (default empty) routes Apple Music catalog and control-plane HTTP requests
 — `music.apple.com` web-token scraping, `amp-api.music.apple.com` metadata/search/lyrics/library
@@ -235,7 +239,7 @@ and a `PUT` sending that redacted URL back keeps the saved credentials.
 ## Simulate mode
 
 `simulate.enabled` runs the pipeline without downloading or decrypting anything: no
-`ffmpeg`, no output file, and the wrapper decryptor status check is skipped so jobs can be
+output file, and the wrapper decryptor status check is skipped so jobs can be
 submitted without a running wrapper. Catalog metadata and Enhanced HLS media selection
 still run for real, so titles, artwork and the reported bit depth / sample rate / bitrate
 are authentic and selection failures fall back through `quality_priority` exactly like a

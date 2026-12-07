@@ -112,14 +112,7 @@ func TestALACProgressiveMuxBitExactParity(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			refCfg := config.Default()
-			refCfg.Tools.FFmpeg = "ffmpeg"
-			refProc := newMP4Processor(refCfg)
-
-			// Point Tools.FFmpeg at a nonexistent binary to prove zero ffmpeg invocations.
-			pureCfg := config.Default()
-			pureCfg.Tools.FFmpeg = filepath.Join(tmp, "no-such-ffmpeg")
-			pureProc := newMP4Processor(pureCfg)
+			pureProc := newMP4Processor(config.Default())
 
 			afterInputCalled := false
 			res, err := pureProc.decryptToFlatAudioFile(context.Background(), bytes.NewReader(fixture.raw), purePath, keyOf, decryptToFlatOptions{
@@ -132,9 +125,6 @@ func TestALACProgressiveMuxBitExactParity(t *testing.T) {
 			if !afterInputCalled {
 				t.Fatal("afterInput hook was not called")
 			}
-			if !res.usedPureGo {
-				t.Fatal("expected pure-Go ALAC muxer path, got ffmpeg fallback")
-			}
 			if !res.check.verified || res.check.err != nil || res.check.repairedPackets != 0 {
 				t.Fatalf("unexpected inline check result: %+v", res.check)
 			}
@@ -142,8 +132,8 @@ func TestALACProgressiveMuxBitExactParity(t *testing.T) {
 			if err := ammp4.VerifyMP4FileLayout(context.Background(), purePath); err != nil {
 				t.Fatalf("VerifyMP4FileLayout(pure-go): %v", err)
 			}
-			if err := refProc.checkIntegrityFile(context.Background(), purePath); err != nil {
-				t.Fatalf("full ffmpeg integrity check(pure-go): %v", err)
+			if err := ffmpegDecodeVerify(context.Background(), purePath); err != nil {
+				t.Fatalf("golden ffmpeg decode check(pure-go): %v", err)
 			}
 
 			// Compare against the unencrypted ground-truth source (ffmpeg 6.1's
@@ -235,16 +225,14 @@ func TestALACProgressiveMuxAddsMetadataShellWhenInitLacksUdta(t *testing.T) {
 
 	tmp := t.TempDir()
 	outPath := filepath.Join(tmp, "no-input-udta.m4a")
-	cfg := config.Default()
-	cfg.Tools.FFmpeg = filepath.Join(tmp, "no-such-ffmpeg")
-	proc := newMP4Processor(cfg)
+	proc := newMP4Processor(config.Default())
 	res, err := proc.decryptToFlatAudioFile(context.Background(), bytes.NewReader(plain), outPath, identityKeySource, decryptToFlatOptions{
 		verifyInline: true,
 	})
 	if err != nil {
 		t.Fatalf("decryptToFlatAudioFile: %v", err)
 	}
-	if !res.usedPureGo || !res.check.verified || res.check.err != nil {
+	if !res.check.verified || res.check.err != nil {
 		t.Fatalf("unexpected result: %+v", res)
 	}
 
@@ -371,16 +359,14 @@ func TestALACProgressiveMuxAppleShapedInit(t *testing.T) {
 			if err := os.WriteFile(srcPath, raw, 0o644); err != nil {
 				t.Fatal(err)
 			}
-			cfg := config.Default()
-			cfg.Tools.FFmpeg = filepath.Join(tmp, "no-such-ffmpeg")
-			proc := newMP4Processor(cfg)
+			proc := newMP4Processor(config.Default())
 			res, err := proc.decryptToFlatAudioFile(context.Background(), bytes.NewReader(plain), outPath, identityKeySource, decryptToFlatOptions{
 				verifyInline: true,
 			})
 			if err != nil {
 				t.Fatalf("decryptToFlatAudioFile: %v", err)
 			}
-			if !res.usedPureGo || !res.check.verified || res.check.err != nil {
+			if !res.check.verified || res.check.err != nil {
 				t.Fatalf("unexpected result: %+v", res)
 			}
 
@@ -493,7 +479,6 @@ func TestALACProgressiveMuxInlineTerminatorRepair(t *testing.T) {
 
 	outPath := filepath.Join(tmp, "repaired-inline.m4a")
 	cfg := config.Default()
-	cfg.Tools.FFmpeg = "ffmpeg"
 	proc := newMP4Processor(cfg)
 
 	res, err := proc.decryptToFlatAudioFile(context.Background(), bytes.NewReader(broken.Bytes()), outPath, identityKeySource, decryptToFlatOptions{
@@ -502,7 +487,7 @@ func TestALACProgressiveMuxInlineTerminatorRepair(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decryptToFlatAudioFile: %v", err)
 	}
-	if !res.usedPureGo || !res.check.verified || res.check.err != nil {
+	if !res.check.verified || res.check.err != nil {
 		t.Fatalf("unexpected result: %+v", res)
 	}
 	if res.check.repairedPackets != 1 {
@@ -511,18 +496,17 @@ func TestALACProgressiveMuxInlineTerminatorRepair(t *testing.T) {
 	if err := ammp4.VerifyMP4FileLayout(context.Background(), outPath); err != nil {
 		t.Fatalf("VerifyMP4FileLayout after inline repair: %v", err)
 	}
-	if err := proc.checkIntegrityFile(context.Background(), outPath); err != nil {
-		t.Fatalf("full ffmpeg decode after inline repair: %v", err)
+	if err := ffmpegDecodeVerify(context.Background(), outPath); err != nil {
+		t.Fatalf("golden ffmpeg decode after inline repair: %v", err)
 	}
 	if gotPCM := decodePCMSHA256(t, outPath); gotPCM != wantPCM {
 		t.Fatalf("repaired PCM SHA-256 = %x, want %x", gotPCM, wantPCM)
 	}
 
-	// Verify finalizeTrackOutput emits EventALACRepaired and skips disk re-read in quick mode.
+	// Verify finalizeTrackOutput emits EventALACRepaired and skips disk re-read.
 	cfg.Download.DownloadsDir = filepath.Join(tmp, "dl")
 	cfg.Download.TempDir = tmp
 	cfg.Download.CheckIntegrity = true
-	cfg.Download.IntegrityMode = config.IntegrityModeQuick
 	cfg.Download.EmbedCover = false
 	d := newTestDownloader(&Downloader{cfg: cfg, mp4: proc})
 	reporter := &recordingReporter{}
@@ -568,9 +552,7 @@ func TestALACProgressiveMuxCo64Encoding(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cfg := config.Default()
-	cfg.Tools.FFmpeg = "ffmpeg"
-	proc := newMP4Processor(cfg)
+	proc := newMP4Processor(config.Default())
 
 	res, err := proc.decryptToFlatAudioFile(context.Background(), bytes.NewReader(plain), co64Path, identityKeySource, decryptToFlatOptions{
 		verifyInline: true,
@@ -579,7 +561,7 @@ func TestALACProgressiveMuxCo64Encoding(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decryptToFlatAudioFile(co64): %v", err)
 	}
-	if !res.usedPureGo || !res.check.verified || res.check.err != nil {
+	if !res.check.verified || res.check.err != nil {
 		t.Fatalf("unexpected co64 result: %+v", res)
 	}
 
@@ -599,8 +581,8 @@ func TestALACProgressiveMuxCo64Encoding(t *testing.T) {
 	if err := ammp4.VerifyMP4FileLayout(context.Background(), co64Path); err != nil {
 		t.Fatalf("VerifyMP4FileLayout(co64): %v", err)
 	}
-	if err := proc.checkIntegrityFile(context.Background(), co64Path); err != nil {
-		t.Fatalf("ffmpeg integrity check(co64): %v", err)
+	if err := ffmpegDecodeVerify(context.Background(), co64Path); err != nil {
+		t.Fatalf("golden ffmpeg decode check(co64): %v", err)
 	}
 	if got, want := decodePCMSHA256(t, co64Path), decodePCMSHA256(t, refPath); got != want {
 		t.Fatalf("co64 PCM mismatch: got %x, want %x", got, want)
@@ -610,14 +592,12 @@ func TestALACProgressiveMuxCo64Encoding(t *testing.T) {
 	}
 }
 
-func TestProgressiveMuxFallbackToFFmpeg(t *testing.T) {
+func TestProgressiveMuxExtendedContainerLayouts(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not available")
 	}
-	cfg := config.Default()
-	cfg.Tools.FFmpeg = "ffmpeg"
-	proc := newMP4Processor(cfg)
+	proc := newMP4Processor(config.Default())
 
 	t.Run("multi-entry edit list", func(t *testing.T) {
 		t.Parallel()
@@ -636,22 +616,38 @@ func TestProgressiveMuxFallbackToFFmpeg(t *testing.T) {
 		if err := f.Encode(&withEdts); err != nil {
 			t.Fatal(err)
 		}
-		outPath := filepath.Join(t.TempDir(), "edts-fallback.m4a")
+		outPath := filepath.Join(t.TempDir(), "edts-purego.m4a")
 		res, err := proc.decryptToFlatAudioFile(context.Background(), bytes.NewReader(withEdts.Bytes()), outPath, identityKeySource, decryptToFlatOptions{
 			verifyInline: true,
 		})
 		if err != nil {
 			t.Fatalf("decryptToFlatAudioFile(edts): %v", err)
 		}
-		if res.usedPureGo {
-			t.Fatal("expected ffmpeg fallback for multi-entry empty edit list")
+		if !res.check.verified || res.check.err != nil {
+			t.Fatalf("unexpected inline check: %+v", res.check)
 		}
-		if err := proc.checkIntegrityFile(context.Background(), outPath); err != nil {
-			t.Fatalf("edts fallback output invalid: %v", err)
+		outFile, err := os.Open(outPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := mp4ff.DecodeFile(outFile)
+		_ = outFile.Close()
+		if err != nil {
+			t.Fatalf("DecodeFile: %v", err)
+		}
+		outEdts := decoded.Moov.Traks[0].Edts
+		if outEdts == nil || len(outEdts.Elst) != 1 || len(outEdts.Elst[0].Entries) != 2 {
+			t.Fatalf("expected 2 elst entries in output, got %+v", outEdts)
+		}
+		if decoded.Moov.Mvhd.Duration != 45100 {
+			t.Fatalf("mvhd duration = %d, want 45100", decoded.Moov.Mvhd.Duration)
+		}
+		if err := ffmpegDecodeVerify(context.Background(), outPath); err != nil {
+			t.Fatalf("edts output invalid: %v", err)
 		}
 	})
 
-	t.Run("unsupported stbl sample group", func(t *testing.T) {
+	t.Run("non-roll stbl sample group", func(t *testing.T) {
 		t.Parallel()
 		aacRaw := fragmentedAAC(t, "1")
 		f, err := mp4ff.DecodeFile(bytes.NewReader(aacRaw))
@@ -670,18 +666,46 @@ func TestProgressiveMuxFallbackToFFmpeg(t *testing.T) {
 		if err := f.Encode(&withSgpd); err != nil {
 			t.Fatal(err)
 		}
-		outPath := filepath.Join(t.TempDir(), "sgpd-fallback.m4a")
-		res, err := proc.decryptToFlatAudioFile(context.Background(), bytes.NewReader(withSgpd.Bytes()), outPath, identityKeySource, decryptToFlatOptions{
+		outPath := filepath.Join(t.TempDir(), "sgpd-purego.m4a")
+		if _, err := proc.decryptToFlatAudioFile(context.Background(), bytes.NewReader(withSgpd.Bytes()), outPath, identityKeySource, decryptToFlatOptions{
 			verifyInline: false,
-		})
-		if err != nil {
+		}); err != nil {
 			t.Fatalf("decryptToFlatAudioFile(sgpd): %v", err)
 		}
-		if res.usedPureGo {
-			t.Fatal("expected ffmpeg fallback for non-roll sgpd")
+		outFile, err := os.Open(outPath)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if err := proc.checkIntegrityFile(context.Background(), outPath); err != nil {
-			t.Fatalf("sgpd fallback output invalid: %v", err)
+		decoded, err := mp4ff.DecodeFile(outFile)
+		_ = outFile.Close()
+		if err != nil {
+			t.Fatalf("DecodeFile: %v", err)
+		}
+		outStbl := decoded.Moov.Traks[0].Mdia.Minf.Stbl
+		if len(outStbl.Sgpds) != 1 || outStbl.Sgpds[0].GroupingType != "rap " {
+			t.Fatalf("expected preserved rap sgpd, got %+v", outStbl.Sgpds)
+		}
+		if err := ffmpegDecodeVerify(context.Background(), outPath); err != nil {
+			t.Fatalf("sgpd output invalid: %v", err)
+		}
+	})
+
+	t.Run("unsupported non-audio handler returns error", func(t *testing.T) {
+		t.Parallel()
+		alacRaw := generateFragmentedALAC(t, "1", 44100, "s16p", "")
+		f, err := mp4ff.DecodeFile(bytes.NewReader(alacRaw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Init.Moov.Traks[0].Mdia.Hdlr.HandlerType = "vide"
+		var bad bytes.Buffer
+		if err := f.Encode(&bad); err != nil {
+			t.Fatal(err)
+		}
+		outPath := filepath.Join(t.TempDir(), "vide-unsupported.m4a")
+		_, err = proc.decryptToFlatAudioFile(context.Background(), bytes.NewReader(bad.Bytes()), outPath, identityKeySource, decryptToFlatOptions{})
+		if err == nil || !strings.Contains(err.Error(), "non-audio handler") {
+			t.Fatalf("err = %v, want non-audio handler error", err)
 		}
 	})
 }
@@ -723,7 +747,6 @@ func TestALACProgressiveMuxWrongKeyRefreshesViaPlausibility(t *testing.T) {
 		keyCalls    int
 	)
 	cfg := config.Default()
-	cfg.Tools.FFmpeg = filepath.Join(tmp, "no-such-ffmpeg")
 	cfg.Download.CheckIntegrity = true
 	d := newTestDownloader(&Downloader{
 		cfg: cfg,
@@ -801,7 +824,6 @@ func TestALACProgressiveMuxCorruptPacketSurfacesInlineError(t *testing.T) {
 	tmp := t.TempDir()
 	outPath := filepath.Join(tmp, "corrupt.m4a")
 	cfg := config.Default()
-	cfg.Tools.FFmpeg = filepath.Join(tmp, "no-such-ffmpeg")
 	proc := newMP4Processor(cfg)
 
 	res, err := proc.decryptToFlatAudioFile(context.Background(), bytes.NewReader(corrupt.Bytes()), outPath, identityKeySource, decryptToFlatOptions{
@@ -810,23 +832,23 @@ func TestALACProgressiveMuxCorruptPacketSurfacesInlineError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decryptToFlatAudioFile(corrupt): %v", err)
 	}
-	if !res.usedPureGo || !res.check.verified || res.check.err == nil {
+	if !res.check.verified || res.check.err == nil {
 		t.Fatalf("expected inline parse error, got %+v", res)
 	}
 	if !strings.Contains(res.check.err.Error(), "does not parse") {
 		t.Fatalf("inline error = %v, want 'does not parse'", res.check.err)
 	}
 
-	// realMedia.verify in quick mode must surface the inline error directly without
-	// invoking ffmpeg or re-reading the file from disk.
+	// realMedia.verify must surface the inline error directly without
+	// re-reading the file from disk.
 	d := newTestDownloader(&Downloader{cfg: cfg, mp4: proc})
 	checkCopy := res.check
 	verifyErr := (realMedia{d: d}).verify(context.Background(), stagedFile{
 		path:        filepath.Join(tmp, "does-not-exist.m4a"),
 		inlineCheck: &checkCopy,
-	}, config.IntegrityModeQuick)
+	})
 	if verifyErr == nil || verifyErr.Error() != res.check.err.Error() {
-		t.Fatalf("verify quick = %v, want %v", verifyErr, res.check.err)
+		t.Fatalf("verify = %v, want %v", verifyErr, res.check.err)
 	}
 }
 
@@ -839,7 +861,6 @@ func TestALACQuickVerifyChecksContainerLayoutAfterInlinePass(t *testing.T) {
 	tmp := t.TempDir()
 	outPath := filepath.Join(tmp, "pure-go.m4a")
 	cfg := config.Default()
-	cfg.Tools.FFmpeg = filepath.Join(tmp, "no-such-ffmpeg")
 	proc := newMP4Processor(cfg)
 
 	res, err := proc.decryptToFlatAudioFile(context.Background(), bytes.NewReader(plain), outPath, identityKeySource, decryptToFlatOptions{
@@ -848,24 +869,24 @@ func TestALACQuickVerifyChecksContainerLayoutAfterInlinePass(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decryptToFlatAudioFile: %v", err)
 	}
-	if !res.usedPureGo || !res.check.verified || res.check.err != nil || res.check.sampleCount == 0 {
+	if !res.check.verified || res.check.err != nil || res.check.sampleCount == 0 {
 		t.Fatalf("unexpected inline check result: %+v", res.check)
 	}
 
 	d := newTestDownloader(&Downloader{cfg: cfg, mp4: proc})
 	media := realMedia{d: d}
 
-	// Intact container passes header-only quick layout check without invoking ffmpeg.
+	// Intact container passes header-only layout check.
 	okCheck := res.check
-	if err := media.verify(context.Background(), stagedFile{path: outPath, inlineCheck: &okCheck}, config.IntegrityModeQuick); err != nil {
-		t.Fatalf("verify quick on intact file: %v", err)
+	if err := media.verify(context.Background(), stagedFile{path: outPath, inlineCheck: &okCheck}); err != nil {
+		t.Fatalf("verify on intact file: %v", err)
 	}
 
 	// Sample-count mismatch between inline muxer accounting and on-disk moov is caught.
 	wrongCount := res.check
 	wrongCount.sampleCount++
-	if err := media.verify(context.Background(), stagedFile{path: outPath, inlineCheck: &wrongCount}, config.IntegrityModeQuick); err == nil || !strings.Contains(err.Error(), "muxed") {
-		t.Fatalf("verify quick with wrong sampleCount = %v, want sample count mismatch", err)
+	if err := media.verify(context.Background(), stagedFile{path: outPath, inlineCheck: &wrongCount}); err == nil || !strings.Contains(err.Error(), "muxed") {
+		t.Fatalf("verify with wrong sampleCount = %v, want sample count mismatch", err)
 	}
 
 	// Corrupted stco chunk offset pointing outside mdat is caught even when inline check passed.
@@ -891,8 +912,8 @@ func TestALACQuickVerifyChecksContainerLayoutAfterInlinePass(t *testing.T) {
 	if err := badFile.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := media.verify(context.Background(), stagedFile{path: badOffsetPath, inlineCheck: &okCheck}, config.IntegrityModeQuick); err == nil || !strings.Contains(err.Error(), "lies outside the media data") {
-		t.Fatalf("verify quick with out-of-bounds stco = %v, want out-of-bounds error", err)
+	if err := media.verify(context.Background(), stagedFile{path: badOffsetPath, inlineCheck: &okCheck}); err == nil || !strings.Contains(err.Error(), "lies outside the media data") {
+		t.Fatalf("verify with out-of-bounds stco = %v, want out-of-bounds error", err)
 	}
 
 	// Truncated container is caught on disk even when inline check passed.
@@ -904,8 +925,8 @@ func TestALACQuickVerifyChecksContainerLayoutAfterInlinePass(t *testing.T) {
 	if err := os.WriteFile(truncPath, raw[:len(raw)-32], 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := media.verify(context.Background(), stagedFile{path: truncPath, inlineCheck: &okCheck}, config.IntegrityModeQuick); err == nil {
-		t.Fatal("verify quick passed on truncated file")
+	if err := media.verify(context.Background(), stagedFile{path: truncPath, inlineCheck: &okCheck}); err == nil {
+		t.Fatal("verify passed on truncated file")
 	}
 }
 
@@ -915,9 +936,7 @@ func BenchmarkALACFlattenAndQuickVerify(b *testing.B) {
 	}
 	plain := generateFragmentedALAC(b, strconv.Itoa(12), 48000, "s32p", "1000000")
 	tmp := b.TempDir()
-	cfg := config.Default()
-	cfg.Tools.FFmpeg = "ffmpeg"
-	proc := newMP4Processor(cfg)
+	proc := newMP4Processor(config.Default())
 	ctx := context.Background()
 
 	b.Run("ffmpeg+diskQuickVerify", func(b *testing.B) {
@@ -925,11 +944,11 @@ func BenchmarkALACFlattenAndQuickVerify(b *testing.B) {
 		b.ReportAllocs()
 		b.ResetTimer()
 		for range b.N {
-			if err := proc.produceToFlatFile(ctx, outPath, func(dst io.Writer) error {
+			if err := ffmpegFlattenPipe(ctx, outPath, func(dst io.Writer) error {
 				return ammp4.DecryptStream(ctx, bytes.NewReader(plain), dst, identityKeySource, ammp4.StreamOptions{
 					Mode: ammp4.OutputPassthrough,
 				})
-			}, nil); err != nil {
+			}); err != nil {
 				b.Fatal(err)
 			}
 			if err := proc.checkIntegrityQuick(ctx, outPath); err != nil {
@@ -949,7 +968,7 @@ func BenchmarkALACFlattenAndQuickVerify(b *testing.B) {
 			if err != nil {
 				b.Fatal(err)
 			}
-			if !res.usedPureGo || !res.check.verified || res.check.err != nil {
+			if !res.check.verified || res.check.err != nil {
 				b.Fatalf("unexpected result: %+v", res)
 			}
 		}
@@ -1012,21 +1031,15 @@ func TestProgressiveMuxAllAudioCodecsParity(t *testing.T) {
 			refPath := filepath.Join(tmp, "ffmpeg-ref.m4a")
 			purePath := filepath.Join(tmp, "pure-go.m4a")
 
-			refCfg := config.Default()
-			refCfg.Tools.FFmpeg = "ffmpeg"
-			refProc := newMP4Processor(refCfg)
-			if err := refProc.produceToFlatFile(context.Background(), refPath, func(dst io.Writer) error {
+			if err := ffmpegFlattenPipe(context.Background(), refPath, func(dst io.Writer) error {
 				return ammp4.DecryptStream(context.Background(), bytes.NewReader(fixture.raw), dst, keyOf, ammp4.StreamOptions{
 					Mode: ammp4.OutputPassthrough,
 				})
-			}, nil); err != nil {
+			}); err != nil {
 				t.Fatalf("ffmpeg reference flatten: %v", err)
 			}
 
-			// Point ffmpeg at a nonexistent binary to prove the pure-Go path never spawns it.
-			pureCfg := config.Default()
-			pureCfg.Tools.FFmpeg = filepath.Join(tmp, "no-such-ffmpeg")
-			pureProc := newMP4Processor(pureCfg)
+			pureProc := newMP4Processor(config.Default())
 			var afterCalled bool
 			res, err := pureProc.decryptToFlatAudioFile(context.Background(), bytes.NewReader(fixture.raw), purePath, keyOf, decryptToFlatOptions{
 				verifyInline: false,
@@ -1037,9 +1050,6 @@ func TestProgressiveMuxAllAudioCodecsParity(t *testing.T) {
 			}
 			if !afterCalled {
 				t.Fatal("afterInput hook was not called")
-			}
-			if !res.usedPureGo {
-				t.Fatalf("expected pure-Go mux for %s", tc.name)
 			}
 			if res.codec != tc.wantCodec {
 				t.Fatalf("codec = %q, want %q", res.codec, tc.wantCodec)
@@ -1055,8 +1065,8 @@ func TestProgressiveMuxAllAudioCodecsParity(t *testing.T) {
 			if err := ammp4.VerifyMP4FileLayout(context.Background(), purePath); err != nil {
 				t.Fatalf("VerifyMP4FileLayout: %v", err)
 			}
-			if err := refProc.checkIntegrityFile(context.Background(), purePath); err != nil {
-				t.Fatalf("ffmpeg full decode check failed: %v", err)
+			if err := ffmpegDecodeVerify(context.Background(), purePath); err != nil {
+				t.Fatalf("golden ffmpeg decode check failed: %v", err)
 			}
 
 			// Tagging via writeMetadata (fast tail-moov path) must work without ffmpeg.
@@ -1082,8 +1092,8 @@ func TestProgressiveMuxAllAudioCodecsParity(t *testing.T) {
 			if got := readMP4CatalogID(purePath); got != 149257852 {
 				t.Fatalf("cnID = %d, want 149257852", got)
 			}
-			if err := refProc.checkIntegrityFile(context.Background(), purePath); err != nil {
-				t.Fatalf("ffmpeg full decode check failed after tagging: %v", err)
+			if err := ffmpegDecodeVerify(context.Background(), purePath); err != nil {
+				t.Fatalf("golden ffmpeg decode check failed after tagging: %v", err)
 			}
 
 			// Verify bit-exact coded samples and durations against the unencrypted
@@ -1202,16 +1212,10 @@ func TestProgressiveMuxEditListPriming(t *testing.T) {
 			purePath := filepath.Join(tmp, "pure-edts.m4a")
 			refPath := filepath.Join(tmp, "ref-edts.m4a")
 
-			pureCfg := config.Default()
-			pureCfg.Tools.FFmpeg = filepath.Join(tmp, "no-such-ffmpeg")
-			res, err := newMP4Processor(pureCfg).decryptToFlatAudioFile(context.Background(), bytes.NewReader(withEdts.Bytes()), purePath, identityKeySource, decryptToFlatOptions{
+			if _, err := newMP4Processor(config.Default()).decryptToFlatAudioFile(context.Background(), bytes.NewReader(withEdts.Bytes()), purePath, identityKeySource, decryptToFlatOptions{
 				verifyInline: false,
-			})
-			if err != nil {
+			}); err != nil {
 				t.Fatalf("decryptToFlatAudioFile: %v", err)
-			}
-			if !res.usedPureGo {
-				t.Fatal("expected pure-Go mux for single forward priming edit list")
 			}
 
 			outFile, err := os.Open(purePath)
@@ -1246,18 +1250,15 @@ func TestProgressiveMuxEditListPriming(t *testing.T) {
 				t.Fatalf("tkhd=%d mvhd=%d, want %d", outTrak.Tkhd.Duration, decoded.Moov.Mvhd.Duration, wantSegDur)
 			}
 
-			refCfg := config.Default()
-			refCfg.Tools.FFmpeg = "ffmpeg"
-			refProc := newMP4Processor(refCfg)
-			if err := refProc.produceToFlatFile(context.Background(), refPath, func(dst io.Writer) error {
+			if err := ffmpegFlattenPipe(context.Background(), refPath, func(dst io.Writer) error {
 				return ammp4.DecryptStream(context.Background(), bytes.NewReader(withEdts.Bytes()), dst, identityKeySource, ammp4.StreamOptions{
 					Mode: ammp4.OutputPassthrough,
 				})
-			}, nil); err != nil {
+			}); err != nil {
 				t.Fatalf("ffmpeg reference flatten: %v", err)
 			}
-			if err := refProc.checkIntegrityFile(context.Background(), purePath); err != nil {
-				t.Fatalf("ffmpeg integrity check failed: %v", err)
+			if err := ffmpegDecodeVerify(context.Background(), purePath); err != nil {
+				t.Fatalf("golden ffmpeg decode check failed: %v", err)
 			}
 			if tc.encoder == "aac" {
 				if got, want := decodePCMSHA256(t, purePath), decodePCMSHA256(t, refPath); got != want {
@@ -1307,13 +1308,10 @@ func TestProgressiveMuxEditListPriming(t *testing.T) {
 		}
 		tmp := t.TempDir()
 		outPath := filepath.Join(tmp, "elst-v1.m4a")
-		pureCfg := config.Default()
-		pureCfg.Tools.FFmpeg = filepath.Join(tmp, "no-such-ffmpeg")
-		res, err := newMP4Processor(pureCfg).decryptToFlatAudioFile(context.Background(), bytes.NewReader(buf.Bytes()), outPath, identityKeySource, decryptToFlatOptions{
+		if _, err := newMP4Processor(config.Default()).decryptToFlatAudioFile(context.Background(), bytes.NewReader(buf.Bytes()), outPath, identityKeySource, decryptToFlatOptions{
 			verifyInline: false,
-		})
-		if err != nil || !res.usedPureGo {
-			t.Fatalf("decryptToFlatAudioFile(elst v1): usedPureGo=%v err=%v", res.usedPureGo, err)
+		}); err != nil {
+			t.Fatalf("decryptToFlatAudioFile(elst v1): %v", err)
 		}
 		outFile, err := os.Open(outPath)
 		if err != nil {
@@ -1377,13 +1375,10 @@ func TestProgressiveMuxRollSampleGroups(t *testing.T) {
 
 		tmp := t.TempDir()
 		outPath := filepath.Join(tmp, "roll-init.m4a")
-		pureCfg := config.Default()
-		pureCfg.Tools.FFmpeg = filepath.Join(tmp, "no-such-ffmpeg")
-		res, err := newMP4Processor(pureCfg).decryptToFlatAudioFile(context.Background(), bytes.NewReader(buf.Bytes()), outPath, identityKeySource, decryptToFlatOptions{
+		if _, err := newMP4Processor(config.Default()).decryptToFlatAudioFile(context.Background(), bytes.NewReader(buf.Bytes()), outPath, identityKeySource, decryptToFlatOptions{
 			verifyInline: false,
-		})
-		if err != nil || !res.usedPureGo {
-			t.Fatalf("decryptToFlatAudioFile(roll init): usedPureGo=%v err=%v", res.usedPureGo, err)
+		}); err != nil {
+			t.Fatalf("decryptToFlatAudioFile(roll init): %v", err)
 		}
 
 		outFile, err := os.Open(outPath)
@@ -1404,10 +1399,8 @@ func TestProgressiveMuxRollSampleGroups(t *testing.T) {
 			outStbl.Sbgps[0].GroupDescriptionIndices[0] != 1 {
 			t.Fatalf("unexpected RLE output sbgps: %+v (want single run of %d -> 1)", outStbl.Sbgps, totalSamples)
 		}
-		refCfg := config.Default()
-		refCfg.Tools.FFmpeg = "ffmpeg"
-		if err := newMP4Processor(refCfg).checkIntegrityFile(context.Background(), outPath); err != nil {
-			t.Fatalf("ffmpeg decode check failed: %v", err)
+		if err := ffmpegDecodeVerify(context.Background(), outPath); err != nil {
+			t.Fatalf("golden ffmpeg decode check failed: %v", err)
 		}
 	})
 
@@ -1451,13 +1444,10 @@ func TestProgressiveMuxRollSampleGroups(t *testing.T) {
 
 		tmp := t.TempDir()
 		outPath := filepath.Join(tmp, "roll-frag-local.m4a")
-		pureCfg := config.Default()
-		pureCfg.Tools.FFmpeg = filepath.Join(tmp, "no-such-ffmpeg")
-		res, err := newMP4Processor(pureCfg).decryptToFlatAudioFile(context.Background(), bytes.NewReader(buf.Bytes()), outPath, identityKeySource, decryptToFlatOptions{
+		if _, err := newMP4Processor(config.Default()).decryptToFlatAudioFile(context.Background(), bytes.NewReader(buf.Bytes()), outPath, identityKeySource, decryptToFlatOptions{
 			verifyInline: false,
-		})
-		if err != nil || !res.usedPureGo {
-			t.Fatalf("decryptToFlatAudioFile(roll frag-local): usedPureGo=%v err=%v", res.usedPureGo, err)
+		}); err != nil {
+			t.Fatalf("decryptToFlatAudioFile(roll frag-local): %v", err)
 		}
 
 		outFile, err := os.Open(outPath)
@@ -1477,10 +1467,8 @@ func TestProgressiveMuxRollSampleGroups(t *testing.T) {
 			outStbl.Sbgps[0].SampleCounts[0] != totalSamples || outStbl.Sbgps[0].GroupDescriptionIndices[0] != 1 {
 			t.Fatalf("unexpected deduplicated sbgps: %+v (want %d -> 1)", outStbl.Sbgps, totalSamples)
 		}
-		refCfg := config.Default()
-		refCfg.Tools.FFmpeg = "ffmpeg"
-		if err := newMP4Processor(refCfg).checkIntegrityFile(context.Background(), outPath); err != nil {
-			t.Fatalf("ffmpeg decode check failed: %v", err)
+		if err := ffmpegDecodeVerify(context.Background(), outPath); err != nil {
+			t.Fatalf("golden ffmpeg decode check failed: %v", err)
 		}
 	})
 }

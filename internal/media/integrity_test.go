@@ -4,12 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -67,15 +66,13 @@ func breakMiddleALACTerminator(t *testing.T, path string) int {
 }
 
 func quickTestProcessor() *MP4Processor {
-	cfg := config.Default()
-	cfg.Tools.FFmpeg = "ffmpeg"
-	return newMP4Processor(cfg)
+	return newMP4Processor(config.Default())
 }
 
-// Quick mode must catch the one defect the gate is known to have caught in a
+// Pure-Go integrity must catch the one defect the gate is known to have caught in a
 // real library: a single ALAC packet without its END element, away from the
-// ends of the track. Decoding the ends alone misses it; the packet scan does
-// not, and the repaired file passes both modes.
+// ends of the track. The packet scan catches it, and the repaired file passes
+// both pure-Go integrity and external golden ffmpeg decoding.
 func TestQuickIntegrityCatchesABrokenALACTerminatorMidTrack(t *testing.T) {
 	t.Parallel()
 	path := quickTestALAC(t)
@@ -84,8 +81,8 @@ func TestQuickIntegrityCatchesABrokenALACTerminatorMidTrack(t *testing.T) {
 	if err := p.checkIntegrityQuick(ctx, path); err != nil {
 		t.Fatalf("quick check of a clean file: %v", err)
 	}
-	if err := p.checkIntegrityFile(ctx, path); err != nil {
-		t.Fatalf("full check of a clean file: %v", err)
+	if err := ffmpegDecodeVerify(ctx, path); err != nil {
+		t.Fatalf("golden ffmpeg decode of a clean file: %v", err)
 	}
 	clean, err := os.ReadFile(path)
 	if err != nil {
@@ -93,8 +90,8 @@ func TestQuickIntegrityCatchesABrokenALACTerminatorMidTrack(t *testing.T) {
 	}
 
 	index := breakMiddleALACTerminator(t, path)
-	if err := p.checkIntegrityFile(ctx, path); err == nil {
-		t.Fatal("full check passed a packet without its END element")
+	if err := ffmpegDecodeVerify(ctx, path); err == nil {
+		t.Fatal("golden ffmpeg decode passed a packet without its END element")
 	}
 	err = p.checkIntegrityQuick(ctx, path)
 	if err == nil || !strings.Contains(err.Error(), "lack a clean END element") {
@@ -132,9 +129,7 @@ func TestQuickIntegrityRunsTheALACRepair(t *testing.T) {
 	path := quickTestALAC(t)
 	breakMiddleALACTerminator(t, path)
 	cfg := config.Default()
-	cfg.Tools.FFmpeg = "ffmpeg"
 	cfg.Download.CheckIntegrity = true
-	cfg.Download.IntegrityMode = config.IntegrityModeQuick
 	d := newTestDownloader(&Downloader{cfg: cfg})
 	reporter := &recordingReporter{}
 	item := &domain.JobItem{ID: "item-1", JobID: "job-1"}
@@ -444,16 +439,13 @@ func TestQuickIntegrityStopsWhenCancelled(t *testing.T) {
 func TestQuickIntegrityOnALossyTrack(t *testing.T) {
 	t.Parallel()
 	f := loadQuickFixture(t, quickTestAAC(t, 3))
-	cfg := config.Default()
-	cfg.Tools.FFmpeg = "amdl-no-such-ffmpeg"
-	pNoFFmpeg := newMP4Processor(cfg)
-	pFull := quickTestProcessor()
+	p := quickTestProcessor()
 	ctx := context.Background()
-	if err := pNoFFmpeg.checkIntegrityQuick(ctx, f.path); err != nil {
+	if err := p.checkIntegrityQuick(ctx, f.path); err != nil {
 		t.Fatalf("quick check of a clean AAC track without ffmpeg: %v", err)
 	}
-	if err := pFull.checkIntegrityFile(ctx, f.path); err != nil {
-		t.Fatalf("full check of a clean AAC track: %v", err)
+	if err := ffmpegDecodeVerify(ctx, f.path); err != nil {
+		t.Fatalf("golden ffmpeg decode of a clean AAC track: %v", err)
 	}
 	damageRange := func(from, to int) string {
 		return f.save(t, f.damaged(func(d []byte) {
@@ -473,10 +465,10 @@ func TestQuickIntegrityOnALossyTrack(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if err := pFull.checkIntegrityFile(ctx, tc.path); err == nil {
-				t.Fatal("full check passed the damaged track; the fixture does not damage what ffmpeg reports")
+			if err := ffmpegDecodeVerify(ctx, tc.path); err == nil {
+				t.Fatal("golden ffmpeg decode passed the damaged track; the fixture does not damage what ffmpeg reports")
 			}
-			err := pNoFFmpeg.checkIntegrityQuick(ctx, tc.path)
+			err := p.checkIntegrityQuick(ctx, tc.path)
 			if err == nil || !strings.Contains(err.Error(), "mp4a packet") {
 				t.Fatalf("quick check of damage at the %s = %v, want mp4a packet error", tc.name, err)
 			}
@@ -487,9 +479,7 @@ func TestQuickIntegrityOnALossyTrack(t *testing.T) {
 func finalizeRealFile(t *testing.T, staged string, allowRepair bool) (*domain.JobItem, *recordingReporter, string, error) {
 	t.Helper()
 	cfg := config.Default()
-	cfg.Tools.FFmpeg = "ffmpeg"
 	cfg.Download.CheckIntegrity = true
-	cfg.Download.IntegrityMode = config.IntegrityModeQuick
 	d := newTestDownloader(&Downloader{cfg: cfg})
 	reporter := &recordingReporter{}
 	item := &domain.JobItem{ID: "item-1", JobID: "job-1"}
@@ -505,108 +495,23 @@ func finalizeRealFile(t *testing.T, staged string, allowRepair bool) (*domain.Jo
 	return item, reporter, out, err
 }
 
-// With the repair unavailable, a real file quick mode flags and a real full
-// decode confirms fails the track with the quick error, writes no output and
-// raises no overruled event.
+// With the repair unavailable, a real corrupt file fails the track with the
+// pure-Go integrity error and writes no output.
 func TestQuickFailureOnARealCorruptFileFailsTheTrack(t *testing.T) {
 	t.Parallel()
 	path := quickTestALAC(t)
 	breakMiddleALACTerminator(t, path)
-	item, reporter, out, err := finalizeRealFile(t, path, false)
+	item, _, out, err := finalizeRealFile(t, path, false)
 	if err == nil || !strings.Contains(err.Error(), "lack a clean END element") {
 		t.Fatalf("finalize = %v, want the quick check's terminator error", err)
 	}
 	if item.Progress.Verified || item.Status == domain.ItemCompleted {
 		t.Fatalf("verified = %v, status = %s; a corrupt track must not complete", item.Progress.Verified, item.Status)
 	}
-	if n := len(eventsOfType(reporter, domain.EventIntegrityOverruled)); n != 0 {
-		t.Fatalf("integrity_overruled events = %d, want none", n)
-	}
 	if _, err := os.Stat(out); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("output after a failed check: stat err = %v, want not-exist", err)
 	}
 }
-
-// A file whose audio the full decode reads fine but whose mdat box is gone from
-// the box list (renamed, as some muxers and editors leave it) is a quick-mode
-// false alarm: the full decode clears it and the track completes, with one
-// integrity_overruled event.
-func TestQuickFalseAlarmOnARealFileIsClearedByTheFullDecode(t *testing.T) {
-	t.Parallel()
-	f := loadQuickFixture(t, quickTestALAC(t))
-	mdat := bytes.Index(f.data[:f.moov.Start], []byte("mdat"))
-	if mdat < 0 {
-		t.Fatal("no mdat box")
-	}
-	path := f.save(t, f.damaged(func(d []byte) { copy(d[mdat:], "free") }))
-	p := quickTestProcessor()
-	if err := p.checkIntegrityFile(context.Background(), path); err != nil {
-		t.Skipf("this ffmpeg does not decode a file without an mdat box (%v); no false alarm to reproduce", err)
-	}
-	if err := p.checkIntegrityQuick(context.Background(), path); err == nil || !strings.Contains(err.Error(), "outside the media data") {
-		t.Fatalf("quick check = %v, want the sample layout error", err)
-	}
-	item, reporter, out, err := finalizeRealFile(t, path, false)
-	if err != nil {
-		t.Fatalf("finalize: %v", err)
-	}
-	if n := len(eventsOfType(reporter, domain.EventIntegrityOverruled)); n != 1 {
-		t.Fatalf("integrity_overruled events = %d, want 1", n)
-	}
-	if !item.Progress.Verified || item.Status != domain.ItemCompleted {
-		t.Fatalf("verified = %v, status = %s; want a verified, completed item", item.Progress.Verified, item.Status)
-	}
-	if _, err := os.Stat(out); err != nil {
-		t.Fatalf("output of the cleared track: %v", err)
-	}
-}
-
-// verdictMedia answers verify with a fixed verdict per integrity mode and
-// records the modes it was asked for, so the quick-then-full escalation runs
-// without a real file to decode.
-type verdictMedia struct {
-	sidecarOnlyMedia
-	quick, full error
-	asked       []string
-}
-
-func (m *verdictMedia) verify(_ context.Context, _ stagedFile, mode string) error {
-	m.asked = append(m.asked, mode)
-	if mode == config.IntegrityModeQuick {
-		return m.quick
-	}
-	return m.full
-}
-
-func (m *verdictMedia) repairALAC(context.Context, stagedFile, func(int)) error {
-	return errors.New("repair must not run")
-}
-
-func finalizeWithVerdicts(t *testing.T, mode string, media *verdictMedia, allowRepair bool) (*domain.JobItem, *recordingReporter, error) {
-	t.Helper()
-	cfg := config.Default()
-	cfg.Download.CheckIntegrity = true
-	cfg.Download.IntegrityMode = mode
-	d := newTestDownloader(&Downloader{cfg: cfg})
-	media.sidecarOnlyMedia = sidecarOnlyMedia{realMedia{d: d}}
-	staged := filepath.Join(t.TempDir(), "flat.m4a")
-	if err := os.WriteFile(staged, []byte("staged"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	reporter := &recordingReporter{}
-	item := &domain.JobItem{ID: "item-1", JobID: "job-1"}
-	err := d.finalizeTrackOutput(context.Background(), media, trackOutput{
-		job: domain.Job{ID: "job-1"}, item: item, reporter: reporter, song: applemusic.Song{Name: "Song"}, codec: "alac",
-		staged: stagedFile{path: staged}, outPath: filepath.Join(t.TempDir(), "Album", "01. Song.m4a"),
-		labels: enhancedOutputLabels, allowALACRepair: allowRepair,
-	}, func(_ domain.ItemStatus, _ string, mutate func(*domain.ItemProgress)) {
-		if mutate != nil {
-			mutate(&item.Progress)
-		}
-	})
-	return item, reporter, err
-}
-
 func eventsOfType(reporter *recordingReporter, typ domain.EventType) []domain.Event {
 	var out []domain.Event
 	for _, ev := range reporter.events {
@@ -617,66 +522,101 @@ func eventsOfType(reporter *recordingReporter, typ domain.EventType) []domain.Ev
 	return out
 }
 
-// A quick failure that a full decode does not confirm keeps the file: no
-// repair, no codec failure, one integrity_overruled event naming what quick
-// saw.
-func TestQuickFailureOverruledByAFullDecodeKeepsTheFile(t *testing.T) {
+// Non-inline disk-readback path must detect and normalize FFmpeg-invisible
+// damaged ALAC escape frames (TYPE_END=111 with non-zero trailing pad bits)
+// and persist ALACDamage + emit EventALACRepaired.
+func TestNonInlineInvisibleDamagedEscapeFrameCaughtAndNormalized(t *testing.T) {
 	t.Parallel()
-	media := &verdictMedia{quick: errors.New("3 ALAC packets of 900 lack a clean END element")}
-	item, reporter, err := finalizeWithVerdicts(t, config.IntegrityModeQuick, media, true)
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not available")
+	}
+	// Build a real playable 16-bit 44.1k stereo ALAC M4A with uncompressed escape frames.
+	tmp := t.TempDir()
+	staged := filepath.Join(tmp, "escape.m4a")
+	cmd := exec.Command("ffmpeg",
+		"-nostdin", "-y", "-v", "error",
+		"-f", "lavfi", "-i", "anoisesrc=d=0.5:c=white:a=0.6:r=44100",
+		"-ac", "2", "-c:a", "alac", "-compression_level", "0", "-sample_fmt", "s16p",
+		staged,
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg escape fixture: %v: %s", err, out)
+	}
+	raw, err := os.ReadFile(staged)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(media.asked, []string{config.IntegrityModeQuick, config.IntegrityModeFull}) {
-		t.Fatalf("verify asked for %v, want quick then full", media.asked)
+	layout, err := ammp4.InspectMP4Layout(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil || len(layout.Tracks) == 0 || layout.Tracks[0].ALAC == nil {
+		t.Fatalf("InspectMP4Layout = %v", err)
 	}
-	overruled := eventsOfType(reporter, domain.EventIntegrityOverruled)
-	if len(overruled) != 1 {
-		t.Fatalf("integrity_overruled events = %d, want 1", len(overruled))
+	tr := layout.Tracks[0]
+	// Dirty the trailing 6 pad bits of packet 1 while keeping TYPE_END=111 (0xC0 -> 0xFD),
+	// reproducing an FFmpeg-invisible damaged escape frame.
+	loc := tr.Samples[0]
+	pkt := raw[loc.Offset : loc.Offset+int64(loc.Size)]
+	if st := ammp4.InspectALACPacket(pkt, *tr.ALAC); !st.IsEscape || !st.CleanTerminator() {
+		t.Fatalf("fixture packet 1 not a clean escape frame: %+v", st)
 	}
-	var payload struct {
-		QuickError string `json:"quick_error"`
+	pkt[len(pkt)-1] |= 0x3D // keep top 2 END bits (11), dirty bottom 6 pad bits -> 0xFD
+	if err := os.WriteFile(staged, raw, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if err := json.Unmarshal(overruled[0].Payload, &payload); err != nil || payload.QuickError != media.quick.Error() {
-		t.Fatalf("payload %s (err %v), want quick_error %q", overruled[0].Payload, err, media.quick)
+
+	cfg := config.Default()
+	cfg.Download.CheckIntegrity = true
+	cfg.Download.EmbedCover = false
+	d := newTestDownloader(&Downloader{cfg: cfg, mp4: newMP4Processor(cfg)})
+	reporter := &recordingReporter{}
+	item := &domain.JobItem{ID: "item-inv", JobID: "job-inv", Index: 1, Codec: "alac", SampleRate: 44100}
+	outPath := filepath.Join(tmp, "out", "01. Escape.m4a")
+	if err := d.finalizeTrackOutput(context.Background(), sidecarOnlyMedia{realMedia{d: d}}, trackOutput{
+		job: domain.Job{ID: "job-inv"}, item: item, reporter: reporter,
+		song: applemusic.Song{ID: "1", Name: "Escape"}, codec: "alac", quality: "16-bit/44.1 kHz",
+		staged: stagedFile{path: staged}, outPath: outPath,
+		labels: enhancedOutputLabels, allowALACRepair: true,
+	}, func(_ domain.ItemStatus, _ string, mutate func(*domain.ItemProgress)) {
+		if mutate != nil {
+			mutate(&item.Progress)
+		}
+	}); err != nil {
+		t.Fatalf("finalizeTrackOutput: %v", err)
 	}
-	if overruled[0].ItemID != "item-1" || overruled[0].Phase != "alac" {
-		t.Fatalf("event item %q phase %q, want item-1 and the codec", overruled[0].ItemID, overruled[0].Phase)
+	if item.ALACDamage == nil || item.ALACDamage.DamagedEscapeFrames != 1 || item.ALACDamage.InvisibleDamagedFrames != 1 {
+		t.Fatalf("item.ALACDamage = %+v, want damaged=1 invisible=1", item.ALACDamage)
 	}
-	if !item.Progress.Verified || item.Status != domain.ItemCompleted {
-		t.Fatalf("verified = %v, status = %s; want a verified, completed item", item.Progress.Verified, item.Status)
+	if n := len(eventsOfType(reporter, domain.EventALACRepaired)); n != 1 {
+		t.Fatalf("alac_repaired events = %d, want 1", n)
+	}
+	if err := ammp4.VerifyMP4FileLayout(context.Background(), outPath); err != nil {
+		t.Fatalf("final file failed strict VerifyMP4FileLayout: %v", err)
 	}
 }
 
-// A quick failure the full decode confirms fails as before, with the quick
-// error, which names the defect, and no overruled event.
-func TestQuickFailureConfirmedByAFullDecodeFails(t *testing.T) {
+// A stale ALACDamage from an earlier failed ALAC attempt must never survive
+// into a subsequent non-ALAC (e.g. AAC) finalizeTrackOutput.
+func TestFinalizeTrackOutputClearsStaleALACDamageForFallbackCodec(t *testing.T) {
 	t.Parallel()
-	media := &verdictMedia{
-		quick: errors.New("aac sample 812 of 9000 lies outside the media data"),
-		full:  errors.New("ffmpeg decode reported errors: Invalid data found"),
+	cfg := config.Default()
+	cfg.Download.CheckIntegrity = false
+	d := newTestDownloader(&Downloader{cfg: cfg})
+	staged := filepath.Join(t.TempDir(), "aac.m4a")
+	if err := os.WriteFile(staged, []byte("aac"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	_, reporter, err := finalizeWithVerdicts(t, config.IntegrityModeQuick, media, false)
-	if err == nil || !strings.Contains(err.Error(), "outside the media data") {
-		t.Fatalf("error = %v, want the quick error", err)
+	item := &domain.JobItem{
+		ID: "item-1", JobID: "job-1", Codec: "aac",
+		ALACDamage: &domain.ALACDamage{PatchedPackets: 2, DamagedEscapeFrames: 2},
 	}
-	if !slices.Equal(media.asked, []string{config.IntegrityModeQuick, config.IntegrityModeFull}) {
-		t.Fatalf("verify asked for %v, want quick then full", media.asked)
+	if err := d.finalizeTrackOutput(context.Background(), sidecarOnlyMedia{realMedia{d: d}}, trackOutput{
+		job: domain.Job{ID: "job-1"}, item: item, reporter: &recordingReporter{},
+		song: applemusic.Song{Name: "Song"}, codec: "aac",
+		staged: stagedFile{path: staged}, outPath: filepath.Join(t.TempDir(), "01. Song.m4a"),
+		labels: enhancedOutputLabels, allowALACRepair: false,
+	}, func(domain.ItemStatus, string, func(*domain.ItemProgress)) {}); err != nil {
+		t.Fatalf("finalizeTrackOutput: %v", err)
 	}
-	if n := len(eventsOfType(reporter, domain.EventIntegrityOverruled)); n != 0 {
-		t.Fatalf("integrity_overruled events = %d, want none", n)
-	}
-}
-
-// Full mode is its own confirmation: a failure is not decoded a second time.
-func TestFullModeFailureIsNotDecodedAgain(t *testing.T) {
-	t.Parallel()
-	media := &verdictMedia{full: errors.New("ffmpeg decode reported errors: Invalid data found")}
-	_, _, err := finalizeWithVerdicts(t, config.IntegrityModeFull, media, false)
-	if err == nil {
-		t.Fatal("full-mode failure passed")
-	}
-	if !slices.Equal(media.asked, []string{config.IntegrityModeFull}) {
-		t.Fatalf("verify asked for %v, want full once", media.asked)
+	if item.ALACDamage != nil {
+		t.Fatalf("item.ALACDamage = %+v, want nil after AAC fallback", item.ALACDamage)
 	}
 }

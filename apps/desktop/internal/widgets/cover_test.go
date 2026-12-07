@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -29,22 +30,23 @@ func (redVideo) Rewind() error { return nil }
 // out over its still as it fades in, rather than leaving at once.
 func TestTheMotionCoverFadesOut(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	p, err := ui.NewVideoPlayer(redVideo{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	video := p
-	tt := ui.NewTester(func(c *ui.Context) {
-		Cover{Placeholder: ui.Hex("#0000ff"), Size: 40, Video: video}.Show(c)
+	video := ui.NewSignal(p)
+	tt := ui.NewTester(func() {
+		ShowCover(func() Cover {
+			return Cover{Placeholder: style.Hex("#0000ff"), Size: 40, Video: video.Get()}
+		})
 	}, 40, 40)
 	redness := func() uint8 { img := tt.Image(); return img.Pix[img.PixOffset(20, 20)] }
 	tt.Advance(time.Second)
 	if r := redness(); r < 250 {
 		t.Fatalf("the playing cover shows red %d, not its video", r)
 	}
-	video = nil
-	// The Tester does not hear of the change; the frame that shows it is
-	// built here, rather than whenever the player next asks for one.
+	video.Set(nil)
 	tt.Frame()
 	if r := redness(); r < 200 {
 		t.Errorf("the frame the video went in, the cover shows red %d: it left at once", r)
@@ -83,14 +85,17 @@ func halves() ui.ImageSource {
 // transition completes over coverSwap.
 func TestTheMotionCoverFadesInCleanlyOverTheStill(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	p, err := ui.NewVideoPlayer(redVideo{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var video *ui.VideoPlayer
+	video := ui.NewSignal[*ui.VideoPlayer](nil)
 	still := halves()
-	tt := ui.NewTester(func(c *ui.Context) {
-		Cover{Image: still, Placeholder: ui.Hex("#0000ff"), Size: 200, Color: 1, Video: video}.Show(c)
+	tt := ui.NewTester(func() {
+		ShowCover(func() Cover {
+			return Cover{Image: still, Placeholder: style.Hex("#0000ff"), Size: 200, Color: 1, Video: video.Get()}
+		})
 	}, 200, 200)
 	tt.Advance(time.Second)
 	px := func(x, y int) color.RGBA {
@@ -99,7 +104,7 @@ func TestTheMotionCoverFadesInCleanlyOverTheStill(t *testing.T) {
 		return img.RGBAAt(x*s, y*s)
 	}
 	sharp := int(px(100, 100).G) - int(px(99, 100).G)
-	video = p
+	video.Set(p)
 	tt.Frame()
 	tt.Advance(coverSwap / 2)
 	// Over the white half, the red video leaves green as the still shows.
@@ -142,13 +147,14 @@ func (f *failingRedVideo) Rewind() error { return nil }
 // its still placeholder rather than freezing on a broken player.
 func TestCoverFadesBackToStillOnVideoError(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	p, err := ui.NewVideoPlayer(&failingRedVideo{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer p.Close()
-	tt := ui.NewTester(func(c *ui.Context) {
-		Cover{Placeholder: ui.Hex("#0000ff"), Size: 40, Video: p}.Show(c)
+	tt := ui.NewTester(func() {
+		Cover{Placeholder: style.Hex("#0000ff"), Size: 40, Video: p}.Show()
 	}, 40, 40)
 	redness := func() uint8 { img := tt.Image(); return img.Pix[img.PixOffset(20, 20)] }
 	deadline := time.Now().Add(5 * time.Second)

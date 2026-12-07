@@ -19,7 +19,7 @@ type Dirs struct {
 	Logs string
 	// Music is the user's music folder, the default parent of downloads.
 	Music string
-	// Resources holds the files the app ships with, such as bin/ffmpeg.
+	// Resources holds the files the app ships with.
 	Resources string
 }
 

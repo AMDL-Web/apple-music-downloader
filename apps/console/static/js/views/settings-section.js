@@ -4,12 +4,15 @@
 // SETTINGS_GROUPS); a ?section= that names a group opens Server scrolled
 // to it.
 
-import { html } from '../ui/preact.js';
+import { html, useEffect, useRef, useState } from '../ui/preact.js';
+import { probeStorage, putConfig } from '../api.js';
+import { invalidateStatus } from '../ui/system-status.js';
 import { sectionFields, fieldDisabled } from '../lib/settings.js';
 import { SETTINGS_GROUPS } from '../lib/settings-sections.js';
 import { bytes, absTime } from '../lib/format.js';
-import { groupByDisk } from '../lib/storage.js';
-import { Notice, ErrorNote, SkeletonRows, Unavailable, Button, CopyButton, Icon } from '../ui/components.js';
+import { groupByDisk, storageAdvice } from '../lib/storage.js';
+import { Notice, ErrorNote, SkeletonRows, Unavailable, Button, CopyButton, Icon, useApp } from '../ui/components.js';
+import { ConfirmDialog } from '../ui/dialogs.js';
 import { SettingsField } from './settings-fields.js';
 import { AccountPanel } from './settings-account.js';
 import { SyncResetAction, SyncAccountLines, ConfigFilePanel } from './settings-panels.js';
@@ -67,6 +70,133 @@ function FolderStatus({ fieldKey, storage }) {
   </span>`;
 }
 
+/**
+ * Cross-volume topology & speed-probe advisory rendered directly beneath the
+ * Temporary folder field in Settings -> Storage & files.
+ */
+function StorageAdvicePanel({ sys, offline, dirty, storageSavedSeq, onReloaded }) {
+  const app = useApp();
+  const [probing, setProbing] = useState(false);
+  const [probeState, setProbeState] = useState(null);
+  const [probeErr, setProbeErr] = useState('');
+  const [confirmMove, setConfirmMove] = useState(false);
+  const [moving, setMoving] = useState(false);
+  const lastAutoSeq = useRef(0);
+  const probeReq = useRef(0);
+
+  const runProbe = async (refresh) => {
+    if (probing || offline) return;
+    const seq = ++probeReq.current;
+    setProbing(true);
+    setProbeErr('');
+    try {
+      const res = await probeStorage(refresh);
+      if (probeReq.current !== seq) return;
+      setProbeState(res);
+      invalidateStatus(['system']);
+    } catch (e) {
+      if (probeReq.current !== seq) return;
+      setProbeErr((e && e.message) || 'Disk speed probe failed.');
+    } finally {
+      if (probeReq.current === seq) setProbing(false);
+    }
+  };
+
+  // Clear local probe state whenever the user saves a folder change so stale
+  // readings cannot outlive the newly saved path pair.
+  useEffect(() => {
+    if (!storageSavedSeq) return;
+    setProbeState(null);
+    setProbeErr('');
+  }, [storageSavedSeq]);
+
+  // Auto-probe once after the user saves a downloads_dir or temp_dir change
+  // when the new pair sits on two different local physical disks (never
+  // auto-benchmarking network mounts). Wait if a previous probe is still
+  // finishing instead of dropping the trigger.
+  const rel = sys && sys.storage_relation;
+  const storageList = sys && Array.isArray(sys.storage) ? sys.storage : [];
+  const hasNetworkStorage = storageList.some((d) => d && d.is_network);
+  useEffect(() => {
+    if (!storageSavedSeq || storageSavedSeq === lastAutoSeq.current) return;
+    if (probing || offline) return;
+    if (!rel || rel.recommendation !== 'cross_volume_untested' || rel.probe_cached || hasNetworkStorage) return;
+    lastAutoSeq.current = storageSavedSeq;
+    runProbe(false);
+  }, [storageSavedSeq, probing, rel && rel.recommendation, rel && rel.probe_cached, hasNetworkStorage, offline]);
+
+  const advice = storageAdvice(sys, probeState);
+  if (!advice) return null;
+
+  const applySuggestedTemp = async () => {
+    if (moving || !advice.suggestedTempDir) return;
+    setMoving(true);
+    try {
+      const res = await putConfig({ download: { temp_dir: advice.suggestedTempDir } });
+      setConfirmMove(false);
+      setProbeState(null);
+      setProbeErr('');
+      if (onReloaded) onReloaded(res, ['download.temp_dir']);
+      if (app && app.toast) app.toast({ message: 'Moved temporary folder to Downloads volume', role: 'success' });
+    } catch (e) {
+      if (app && app.toast) app.toast({ message: (e && e.message) || 'Could not update temporary folder', role: 'danger' });
+    } finally {
+      setMoving(false);
+    }
+  };
+
+  const hasMetrics = Boolean(advice.metrics);
+  return html`<div class="storage-advice">
+    <${Notice} role=${advice.role} icon=${advice.icon}>
+      <div class="storage-advice-body">
+        <strong>${advice.title}</strong>
+        <p>${advice.body}</p>
+        ${hasMetrics
+          ? html`<p class="storage-advice-metrics mono">${advice.metrics}${advice.activeDownloads ? ' (downloads active)' : ''}</p>`
+          : null}
+        ${advice.probeError || probeErr
+          ? html`<p class="storage-advice-err">${probeErr || advice.probeError}</p>`
+          : null}
+        ${advice.canProbe || advice.canMove
+          ? html`<div class="storage-advice-actions">
+              ${advice.canMove
+                ? html`<${Button}
+                    variant="secondary"
+                    size="sm"
+                    disabled=${offline || dirty || moving}
+                    title=${dirty ? 'Save or discard unsaved changes first' : advice.suggestedTempDir}
+                    onClick=${() => setConfirmMove(true)}
+                  >Use same-volume folder…</${Button}>`
+                : null}
+              ${advice.canProbe
+                ? html`<${Button}
+                    variant="ghost"
+                    size="sm"
+                    disabled=${offline || probing}
+                    onClick=${() => runProbe(hasMetrics)}
+                  >${probing ? 'Testing disk speed…' : hasMetrics ? 'Re-test speed' : 'Test disk speed'}</${Button}>`
+                : null}
+            </div>`
+          : null}
+      </div>
+    </${Notice}>
+    ${confirmMove
+      ? html`<${ConfirmDialog}
+          title="Move temporary folder to Downloads volume?"
+          confirmLabel="Move temporary folder"
+          cancelLabel="Cancel"
+          busy=${moving}
+          busyLabel="Moving…"
+          onConfirm=${applySuggestedTemp}
+          onCancel=${() => setConfirmMove(false)}
+        >
+          <p>This sets <code>download.temp_dir</code> to a folder on the same volume as Downloads so finished tracks move atomically without copying:</p>
+          <p class="storage-confirm-path mono wrap-any">${advice.suggestedTempDir}</p>
+        </${ConfirmDialog}>`
+      : null}
+  </div>`;
+}
+
 /** One sub-group of a section, under its heading. */
 function Group({ group, children }) {
   const titleId = `${groupDomId(group.id)}-title`;
@@ -101,7 +231,7 @@ function serverFacts(sys, pending) {
  * `onReloaded` takes a ConfigResponse. `st` is the status store's entries,
  * `now` the shared clock, `offline` whether immediate actions are off.
  */
-export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st, now, offline }) {
+export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st, now, offline, storageSavedSeq = 0 }) {
   const fields = sectionFields(section.id);
   const sys = st.system && st.system.data;
   const sysPending = !st.system;
@@ -131,7 +261,17 @@ export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st
         <${AccountPanel} />`;
     case 'files': {
       const storage = sys && Array.isArray(sys.storage) ? sys.storage : null;
-      const after = Object.fromEntries(Object.keys(STORAGE_NAMES).map((k) => [k, html`<${FolderStatus} fieldKey=${k} storage=${storage} />`]));
+      const after = {
+        'download.downloads_dir': html`<${FolderStatus} fieldKey="download.downloads_dir" storage=${storage} />`,
+        'download.temp_dir': html`<${FolderStatus} fieldKey="download.temp_dir" storage=${storage} />
+          <${StorageAdvicePanel}
+            sys=${sys}
+            offline=${offline}
+            dirty=${dirty}
+            storageSavedSeq=${storageSavedSeq}
+            onReloaded=${onReloaded}
+          />`,
+      };
       return html`<${Notice} role="warning" icon="triangle-alert">
           After a folder or template change, tracks saved under the old names download again.
         </${Notice}>

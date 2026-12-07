@@ -2,6 +2,8 @@ package ui
 
 import (
 	"testing"
+
+	"github.com/egoist/mygo/ui"
 	"time"
 
 	"amdl/apps/desktop/internal/store"
@@ -13,6 +15,7 @@ import (
 // say, for each kind of input the key has to tell apart.
 func TestKeptWordsSayWhatTheyKeep(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	done := time.Date(2026, 11, 2, 9, 16, 0, 0, time.Local)
 	jobs := []*store.Job{
@@ -82,6 +85,7 @@ func joinDots(parts []string) string {
 
 func TestJobAlbumHandlesPartialItemsAndOutcomeCounters(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 
 	// Partial track list: 1 completed item out of 11 total must not jump to 100%.

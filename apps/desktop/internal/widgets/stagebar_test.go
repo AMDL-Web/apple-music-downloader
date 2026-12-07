@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/internal/progress"
@@ -52,6 +53,7 @@ func TestStageSegmentWidthsFitAndKeepEqualTrailingSegments(t *testing.T) {
 
 func TestStageBarPartialFillDoesNotInflateNarrowSegments(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	const (
 		width  = 600
 		height = 10
@@ -65,9 +67,9 @@ func TestStageBarPartialFillDoesNotInflateNarrowSegments(t *testing.T) {
 		Height: height,
 		Gap:    gap,
 	}
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Row(c).Padding(0, padX).Children(func() {
-			ui.Box(c).Width(width).Children(func() { bar.Show(c, "bar") })
+	tt := ui.NewTester(func() {
+		ui.Row().Style(style.Padding(0, padX)).Children(func() {
+			ui.Box().Style(style.Width(width)).Children(func() { bar.Show("bar") })
 		})
 	}, width+padX*2, height)
 	tt.SetScale(1)

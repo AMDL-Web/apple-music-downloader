@@ -281,10 +281,10 @@ func (p *keyPrefetch) end() {
 	}
 }
 
-// downloadEnhancedCodec is the enhanced codec's decrypt phase: it decrypts the
-// fetched media one fragment at a time straight into ffmpeg, then verifies,
-// tags and commits the result (finalizeTrackOutput). The encrypted input is
-// the fetch phase's checkpoint in temp_dir.
+// downloadEnhancedCodec is the enhanced codec's decrypt phase: it decrypts and
+// progressively muxes the fetched media one fragment at a time in pure Go, then
+// verifies, tags and commits the result (finalizeTrackOutput). The encrypted
+// input is the fetch phase's checkpoint in temp_dir.
 func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, item *domain.JobItem, song applemusic.Song, codec string, awaitEnrich enrichAwait, outPath string, selected selectedDownloadMedia, keys *keyPrefetch, reporter jobs.Reporter, set publishStage, timings *trackTimings) error {
 	backend := d.backend()
 	if live := selected.takeLiveDecrypt(); live != nil {

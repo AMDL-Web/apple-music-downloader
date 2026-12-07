@@ -4,7 +4,6 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -27,13 +26,8 @@ type Store struct {
 	// path is the backing config file; empty for in-memory stores. saveMu
 	// serializes Reload, UpdateAndSave and Saved so a file read, a file write
 	// and a snapshot swap never interleave with another one.
-	path string
-	// ffmpegOverride pins tools.ffmpeg in memory for the running process
-	// without writing it to config.yaml, so an embedded app can run its
-	// bundled binary while leaving the shared file intact for CLI and service
-	// starts.
-	ffmpegOverride string
-	saveMu         sync.Mutex
+	path   string
+	saveMu sync.Mutex
 	// savedCache avoids re-reading and re-parsing config.yaml on repeated
 	// Saved() calls (e.g. GET /config or /system) when the file's mtime and
 	// size have not changed. Guarded by saveMu.
@@ -53,28 +47,17 @@ func NewStore(cfg Config) *Store {
 // NewFileStore returns a Store holding cfg and backed by the config file at
 // path.
 func NewFileStore(cfg Config, path string) *Store {
-	return NewFileStoreWithFFmpeg(cfg, path, "")
+	return NewFileStoreWithOptions(cfg, path, FileStoreOptions{})
 }
 
 // FileStoreOptions pins runtime-managed fields on a file-backed Store.
-type FileStoreOptions struct {
-	FFmpeg string
-}
-
-// NewFileStoreWithFFmpeg returns a Store backed by path whose live
-// tools.ffmpeg is pinned to ffmpegOverride for the life of the process.
-// config.yaml keeps its own tools.ffmpeg and PendingRestart does not report
-// tools.ffmpeg while the override is active.
-func NewFileStoreWithFFmpeg(cfg Config, path, ffmpegOverride string) *Store {
-	return NewFileStoreWithOptions(cfg, path, FileStoreOptions{FFmpeg: ffmpegOverride})
-}
+type FileStoreOptions struct{}
 
 // NewFileStoreWithOptions returns a Store backed by path with the given
 // process-scoped overrides applied.
-func NewFileStoreWithOptions(cfg Config, path string, opts FileStoreOptions) *Store {
+func NewFileStoreWithOptions(cfg Config, path string, _ FileStoreOptions) *Store {
 	s := &Store{
-		path:           path,
-		ffmpegOverride: strings.TrimSpace(opts.FFmpeg),
+		path: path,
 	}
 	s.Set(cfg)
 	return s
@@ -98,9 +81,6 @@ func (s *Store) Get() Config {
 
 // Set replaces the snapshot without touching the backing file.
 func (s *Store) Set(cfg Config) {
-	if s.ffmpegOverride != "" {
-		cfg.Tools.FFmpeg = s.ffmpegOverride
-	}
 	s.current.Store(&cfg)
 }
 
@@ -196,13 +176,7 @@ func (s *Store) Saved() Config {
 // changes that apply when the backend starts again.
 func (s *Store) PendingRestart(saved Config) []string {
 	return changedKeys(s.Get(), saved, func(key string) bool {
-		if isRuntime(key) {
-			return false
-		}
-		if s.ffmpegOverride != "" && key == "tools.ffmpeg" {
-			return false
-		}
-		return true
+		return !isRuntime(key)
 	})
 }
 

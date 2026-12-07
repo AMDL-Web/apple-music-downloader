@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
@@ -36,69 +37,93 @@ const (
 // disc once read, in the state its download gives each, else the
 // download's own tracks. Skeleton rows stand for them until either is
 // there; a failed read of the album says so only where no download lists
-// them. The stage bars, stages wide, show while the download runs.
-func (a *App) pageTracks(c *ui.Context, k *Tokens, j *store.Job, accent ui.Color, stages float32) {
+// them. The stage bars show while the download runs.
+func (a *App) pageTracks(k *Tokens, accent func() style.Color) {
 	s := a.Store
-	p := &s.Search.Album
-	col := ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Padding(14, 24, 0, 32)
-	shown := float32(0)
-	if j != nil && !j.Status.IsTerminal() {
-		shown = stages
-	}
-	bar := col.AnimateTo("stages", shown, orderMotion)
-	col.Children(func() {
+	col := ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Padding(14, 24, 0, 32))
+	bar := ui.AnimateTo(func() float32 {
+		_ = a.sig.rev.Get()
+		j := s.Detail()
+		if j != nil && !j.Status.IsTerminal() {
+			return stageWidth(a.pageWidth())
+		}
+		return 0
+	}, orderMotion)
+
+	trackStateFn := func() string {
+		_ = a.sig.rev.Get()
+		p := &s.Search.Album
+		j := s.Detail()
 		var items []domain.JobItem
 		if j != nil {
 			items = s.JobItems(j.ID)
 		}
-		state := "skeleton"
 		switch {
 		case p.ID != "" && p.Status == store.SearchReady:
-			state = "ready"
+			return "ready"
 		case len(items) > 0:
-			state = "items"
+			return "items"
 		case p.ID != "" && p.Status == store.SearchFailed && j == nil:
-			state = "failed"
+			return "failed"
+		default:
+			return "skeleton"
 		}
+	}
+
+	col.Children(func() {
 		// Both "items" and "ready" render the real tracklist; share one pane key
 		// so SearchReady enriches the existing rows in place instead of fading
 		// the whole list out and back in.
-		paneKey := state
-		if paneKey == "items" || paneKey == "ready" {
-			paneKey = "tracks"
-		}
-		pane := ui.Column(c.Key(paneKey)).Grow(1).MinHeight(0)
-		a.restFadeTransition(pane)
-		pane.Children(func() {
-			switch state {
-			case "ready":
-				a.albumTracks(c, k, j, items, accent, bar)
-			case "items":
-				a.trackList(c, k, items, accent, bar)
-			case "failed":
-				searchFailed(c, k, p.Err, s.RetryAlbum)
-			default:
-				n := p.Hit.TrackCount
-				if j != nil && j.TotalItems > 0 {
-					n = j.TotalItems
-				}
-				for i := range min(max(n, 6), 14) {
-					ui.Row(c.Key(i)).Height(trackHeight).PaddingX(4).Gap(16).AlignItems(ui.Center).Children(func() {
-						ui.Row(c).Width(trackNumber).Justify(ui.End).Children(func() { skeleton(c, k, 18, 10) })
-						ui.Column(c).Grow(1).Children(func() { skeleton(c, k, float32(140+(i*53)%160), 10) })
-						skeleton(c, k, 32, 10)
-					})
-				}
+		ui.DynamicOn(func() string {
+			st := trackStateFn()
+			if st == "items" || st == "ready" {
+				return "tracks"
 			}
+			return st
+		}, func(paneKey string) {
+			pane := ui.Column().Key(paneKey).Style(style.Grow(1), style.MinHeight(0))
+			a.restFadeTransition(pane)
+			pane.Children(func() {
+				ui.DynamicOn(trackStateFn, func(state string) {
+					switch state {
+					case "ready":
+						a.albumTracks(k, accent, bar)
+					case "items":
+						a.trackList(k, accent, bar)
+					case "failed":
+						searchFailed(k, s.Search.Album.Err, func() {
+							s.RetryAlbum()
+							a.Sync()
+						})
+					default:
+						ui.DynamicOn(func() int {
+							_ = a.sig.rev.Get()
+							n := s.Search.Album.Hit.TrackCount
+							if j := s.Detail(); j != nil && j.TotalItems > 0 {
+								n = j.TotalItems
+							}
+							return min(max(n, 6), 14)
+						}, func(count int) {
+							for i := range count {
+								ui.Row().Key(i).Style(style.Height(trackHeight), style.Padding(0, 4, 0, 4), style.Gap(16), style.Align(style.Center)).Children(func() {
+									ui.Row().Style(style.Width(trackNumber), style.Justify(style.End)).Children(func() { skeleton(k, 18, 10) })
+									ui.Column().Style(style.Grow(1)).Children(func() { skeleton(k, float32(140+(i*53)%160), 10) })
+									skeleton(k, 32, 10)
+								})
+							}
+						})
+					}
+				})
+			})
 		})
 	})
 }
 
 // listStill reports whether the page's list scrolls, which holds its stage
 // bars still; its own scroll counts from this frame on.
-func (a *App) listStill(c *ui.Context) bool {
-	a.scrollState(c, "album")
-	return a.scrolling(c)
+func (a *App) listStill() bool {
+	a.scrollState("album")
+	return a.scrolling()
 }
 
 // jobMark is the mark a download gives its album's songs.
@@ -124,113 +149,113 @@ func runListed(j *store.Job, items []domain.JobItem) bool {
 
 // albumListState resets the virtualized album track list's scroll state when
 // switching to a different album or job.
-func (a *App) albumListState(key string) *ui.ListState {
-	if a.albumListKey != key {
+func (a *App) albumListState(key string) *ui.ScrollState {
+	if a.albumListKey != key || a.albumList == nil {
 		a.albumListKey = key
-		a.albumList = ui.ListState{}
+		a.albumList = ui.NewScrollState()
+		if a.scrolls == nil {
+			a.scrolls, a.scrollSeen = map[string]*ui.ScrollState{}, map[string]float32{}
+		}
+		a.scrolls["album"] = a.albumList
+		a.scrollSeen["album"] = 0
 	}
-	return &a.albumList
+	return a.albumList
+}
+
+type albumRow struct {
+	key      string
+	disc     int
+	first    bool
+	trackIdx int
+	track    client.AlbumTrack
 }
 
 // albumTracks lists the album's songs by disc using a virtualized ui.List so
 // long albums and playlists only build visible rows each frame, with O(1)
 // AdamID lookup into the active job's items.
-func (a *App) albumTracks(c *ui.Context, k *Tokens, j *store.Job, items []domain.JobItem, accent ui.Color, bar float32) {
+func (a *App) albumTracks(k *Tokens, accent func() style.Color, bar *ui.Animated) {
+	s := a.Store
+	st := a.albumListState("album:" + s.Search.Album.ID)
+
+	rowsFn := func() []albumRow {
+		_ = a.sig.rev.Get()
+		al := &s.Search.Album.Album
+		if al.DiscCount > 1 {
+			rows := make([]albumRow, 0, len(al.Tracks)+al.DiscCount)
+			for i, t := range al.Tracks {
+				if i == 0 || t.DiscNumber != al.Tracks[i-1].DiscNumber {
+					rows = append(rows, albumRow{key: fmt.Sprint("disc", t.DiscNumber), disc: t.DiscNumber, first: i == 0, trackIdx: -1})
+				}
+				rows = append(rows, albumRow{key: t.ID, trackIdx: i, track: t})
+			}
+			return rows
+		}
+		rows := make([]albumRow, len(al.Tracks))
+		for i, t := range al.Tracks {
+			rows[i] = albumRow{key: t.ID, trackIdx: i, track: t}
+		}
+		return rows
+	}
+
+	ui.Box().Key("album-area").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+		list := ui.List(rowsFn, func(r albumRow) string { return r.key }, func(r albumRow, _ ui.ListRow) {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(0, scrollGutter, 0, 0)).Children(func() {
+				if r.trackIdx < 0 {
+					top := float32(18)
+					if r.first {
+						top = 4
+					}
+					ui.Row().Key(r.key).Style(style.Height(28), style.PaddingStart(trackLead), style.Margin(top, 0, 2, 0), style.Align(style.Center)).Children(func() {
+						label(k, locales.AlbumDiscNumber(r.disc))
+					})
+					return
+				}
+				a.trackLine(k, r.track, r.trackIdx, accent, bar)
+			})
+		}).Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0))
+		listEl := list.Key("album").TrackScroll(st)
+		a.watchScroll("album", st)
+		a.fadeEdges(listEl, st)
+	})
+}
+
+func (a *App) albumTrackLive(t client.AlbumTrack, trackIdx int) (albumArtist string, albumMark store.MarkState, listed bool, m trackMark, nextLit bool) {
 	s := a.Store
 	p := &s.Search.Album
 	al := &p.Album
-	mark := store.MarkNone
+	albumArtist = al.ArtistName
+	j := s.Detail()
+	var items []domain.JobItem
 	run := j
 	if j != nil {
-		mark = jobMark(j)
+		albumMark = jobMark(j)
+		items = s.JobItems(j.ID)
 	} else {
 		var job string
-		if mark, job = s.HitMark(a.albumPageHit(p)); mark != store.MarkNone {
+		if albumMark, job = s.HitMark(a.albumPageHit(p)); albumMark != store.MarkNone {
 			items = s.JobItems(job)
 			run = s.Job(job)
 		}
 	}
-	listed := runListed(run, items)
-	var byAdam map[string]*domain.JobItem
-	if len(items) > 0 {
-		byAdam = make(map[string]*domain.JobItem, len(items))
-		for i := range items {
-			if id := items[i].AdamID; id != "" {
-				if _, exists := byAdam[id]; !exists {
-					byAdam[id] = &items[i]
-				}
-			}
-		}
-	}
-	itemOf := func(id string) *domain.JobItem {
-		if byAdam == nil {
+	listed = runListed(run, items)
+	findItem := func(id string) *domain.JobItem {
+		if id == "" {
 			return nil
 		}
-		return byAdam[id]
-	}
-	discs := al.DiscCount > 1
-	still := a.listStill(c)
-	st := a.scrollState(c, "album")
-	listState := a.albumListState("album:" + p.ID)
-
-	type albumRow struct {
-		disc  int
-		first bool
-		track int
-	}
-	var rows []albumRow
-	count := len(al.Tracks)
-	if discs {
-		rows = make([]albumRow, 0, len(al.Tracks)+al.DiscCount)
-		for i, t := range al.Tracks {
-			if i == 0 || t.DiscNumber != al.Tracks[i-1].DiscNumber {
-				rows = append(rows, albumRow{disc: t.DiscNumber, first: i == 0, track: -1})
+		for i := range items {
+			if items[i].AdamID == id {
+				return &items[i]
 			}
-			rows = append(rows, albumRow{track: i})
 		}
-		count = len(rows)
+		return nil
 	}
-
-	ui.Box(c.Key("album-area")).Grow(1).MinHeight(0).Children(func() {
-		list := ui.List(c.Key("album"), listState, count, func(idx int) {
-			ui.Column(c).FillWidth().Padding(0, scrollGutter, 0, 0).Children(func() {
-				if discs {
-					r := rows[idx]
-					if r.track < 0 {
-						top := float32(18)
-						if r.first {
-							top = 4
-						}
-						ui.Row(c.Key(fmt.Sprint("disc", r.disc))).Height(28).PaddingStart(trackLead).Margin(top, 0, 2, 0).AlignItems(ui.Center).Children(func() {
-							label(c, k, locales.AlbumDiscNumber(r.disc))
-						})
-						return
-					}
-					idx = r.track
-				}
-				t := al.Tracks[idx]
-				var m trackMark
-				m.mark, m.item = s.TrackMarkWith(t, mark, itemOf(t.ID))
-				nextLit := false
-				if idx+1 < len(al.Tracks) {
-					if nit := itemOf(al.Tracks[idx+1].ID); nit != nil && trackLit(nit) {
-						nextLit = true
-					}
-				}
-				a.trackLine(c, k, t, al.ArtistName, mark, listed, m, nextLit, accent, bar, still)
-			})
-		}).Absolute().Top(0).Left(0).Right(0).Bottom(0).ItemKey(func(idx int) any {
-			if discs {
-				r := rows[idx]
-				if r.track < 0 {
-					return fmt.Sprint("disc", r.disc)
-				}
-				return al.Tracks[r.track].ID
-			}
-			return al.Tracks[idx].ID
-		}).TrackScroll(st)
-		a.fadeEdges(list, st)
-	})
+	m.mark, m.item = s.TrackMarkWith(t, albumMark, findItem(t.ID))
+	if trackIdx+1 < len(al.Tracks) {
+		if nit := findItem(al.Tracks[trackIdx+1].ID); nit != nil && trackLit(nit) {
+			nextLit = true
+		}
+	}
+	return albumArtist, albumMark, listed, m, nextLit
 }
 
 // albumFacts are what the album screen shows of an album: the album once
@@ -306,35 +331,6 @@ func albumOf(p *store.AlbumPage) albumFacts {
 	return f
 }
 
-// heroStat is one figure of the head's band: its name over its value,
-// smaller in a compact head, where four figures share less room. At rest
-// outside a live download, value changes fade out-then-in in place while
-// live telemetry counters update immediately.
-func (a *App) heroStat(c *ui.Context, k *Tokens, hc heroColors, l heroLayout, name, value, unit string, live bool) ui.Element {
-	size := float32(22)
-	if l.compact {
-		size = 18
-	}
-	valKey := "live"
-	if !live {
-		valKey = value + "\x00" + unit
-	}
-	return ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(2).Children(func() {
-		lbl := label(c.Key("lbl:"+name), k, name).TextColor(hc.meta.Alpha(0.8))
-		a.restFadeTransition(lbl)
-		ui.Box(c.Key("val")).FillWidth().Children(func() {
-			row := ui.Row(c.Key(valKey)).AlignItems(ui.Baseline)
-			a.restFadeTransition(row)
-			row.Children(func() {
-				metaText(c, value, size).FontWeight(600).TextColor(hc.title).SingleLine().Ellipsis("…").Shrink(1)
-				if unit != "" {
-					metaText(c, unit, 14).TextColor(hc.meta.Alpha(0.8))
-				}
-			})
-		})
-	})
-}
-
 // trackMark is a song's mark and, while a job of its album holds it, the
 // job's track.
 type trackMark struct {
@@ -352,96 +348,162 @@ func (m trackMark) lit() bool { return m.item != nil && trackLit(m.item) }
 // length, and its state: the job's for a song its album's job holds, else
 // a check for one on disk, the queue's mark for one on its way, else a
 // download of the song alone while the row is pointed at.
-func (a *App) trackLine(c *ui.Context, k *Tokens, t client.AlbumTrack, albumArtist string, albumMark store.MarkState, listed bool, m trackMark, nextLit bool, accent ui.Color, bar float32, still bool) {
+func (a *App) trackLine(k *Tokens, t client.AlbumTrack, trackIdx int, accent func() style.Color, bar *ui.Animated) {
 	s := a.Store
-	// A job just started has not listed its tracks yet: they wait with it.
-	queued := albumMark == store.MarkActive && !listed && m.item == nil && m.mark == store.MarkNone
 	th := store.TrackHit(t)
-	since, starting := s.Search.Starting[a.hitKey(th)]
-	wait := waited(c, starting, since)
-	lit := m.lit()
-	line := k.Line
-	if lit || nextLit {
-		line = ui.Transparent
+	pointed := ui.NewSignal(false)
+
+	rowState := func() (albumArtist string, albumMark store.MarkState, listed bool, m trackMark, nextLit, queued, wait, lit bool) {
+		albumArtist, albumMark, listed, m, nextLit = a.albumTrackLive(t, trackIdx)
+		queued = albumMark == store.MarkActive && !listed && m.item == nil && m.mark == store.MarkNone
+		since, starting := s.Search.Starting[a.hitKey(th)]
+		wait = a.waited(starting, since)
+		lit = m.lit()
+		return
 	}
-	ui.Column(c.Key(t.ID)).PaddingY(trackInset).BorderWidth(0, 0, 1, 0).BorderColor(line).Children(func() {
-		row := ui.Row(c).Gap(16).Padding(trackPadY, 4).AlignItems(ui.Center).Radius(radiusControl)
-		// Only a row that downloads lights under the pointer.
-		pointed := row.Hovered()
-		switch {
-		case lit:
-			row.Background(k.AccentSoft.Alpha(0.45))
-		case pointed && m.mark == store.MarkNone && m.item == nil && !wait && !queued:
-			row.Background(k.Fg.Alpha(0.055))
-		}
-		row.Children(func() {
-			num := k.Faint
-			if m.mark == store.MarkDone {
-				num = k.Muted
+
+	ui.Column().Key(t.ID).Style(
+		style.Padding(trackInset, 0, trackInset, 0),
+		style.BorderColor(func() style.Color {
+			_ = a.sig.rev.Get()
+			_, _, _, _, nextLit, _, _, lit := rowState()
+			if lit || nextLit {
+				return style.Transparent
 			}
-			mono(c, strconv.Itoa(t.TrackNumber), 12).TextColor(num).Width(trackNumber).TextAlign(ui.End)
-			sub := ""
-			switch it := m.item; {
-			case it != nil && (lit || it.Status == domain.ItemFailed || it.Attempt > 1) && a.trackSubText(it) != "":
-				sub = a.trackSubText(it)
-			case t.ArtistName != "" && t.ArtistName != albumArtist:
-				sub = t.ArtistName
-			case it != nil:
-				sub = a.trackSubText(it)
-			}
-			trackNames(c, k, t.Name, t.ContentRating == "explicit", sub)
-			stageCell(c, k, m.item, accent, bar, still)
-			trackDuration(c, k, a.songLength(t.DurationMS))
-			ui.Row(c).Width(trackStateWidth).Height(trackControl).Gap(6).Justify(ui.End).AlignItems(ui.Center).Children(func() {
+			return k.Line
+		}),
+		style.BorderWidth(0, 0, 1, 0),
+	).Children(func() {
+		row := ui.Row().Style(
+			style.Gap(16), style.Padding(trackPadY, 4), style.Align(style.Center), style.Radius(radiusControl),
+			style.Background(func() style.Color {
+				_ = a.sig.rev.Get()
+				_, _, _, m, _, queued, wait, lit := rowState()
 				switch {
-				case m.item != nil:
-					trackState(c, k, m.item)
-				case m.mark == store.MarkDone:
-					stateWord(c, icCheck, locales.TrackStateOnDisk(), k.OK)
-				case queued || m.mark == store.MarkActive && waiting(m.item):
-					stateWord(c, icClock, locales.TrackStateWaiting(), k.Muted)
-				case m.mark == store.MarkActive:
-					stateWord(c, icDown, locales.TileInQueue(), k.Accent)
-				case wait:
-					ui.Text(c, "…").FontSize(13).FontWeight(700).TextColor(k.Muted)
-				case th.URL != "":
-					// A song of a library playlist that the catalog does not
-					// have has no download.
-					a.trackDownload(c, k, th, pointed)
+				case lit:
+					return k.AccentSoft.Alpha(0.45)
+				case pointed.Get() && m.mark == store.MarkNone && m.item == nil && !wait && !queued:
+					return k.Fg.Alpha(0.055)
+				default:
+					return style.Transparent
 				}
+			}),
+		)
+		row.OnHover(func(in bool) { pointed.Set(in) })
+		row.Children(func() {
+			mono(strconv.Itoa(t.TrackNumber), 12).Style(
+				style.TextColor(func() style.Color {
+					_ = a.sig.rev.Get()
+					_, _, _, m, _, _, _, _ := rowState()
+					if m.mark == store.MarkDone {
+						return k.Muted
+					}
+					return k.Faint
+				}),
+				style.Width(trackNumber), style.TextAlign(style.End),
+			)
+			trackNamesFn(k, func() string { return t.Name }, t.ContentRating == "explicit", func() string {
+				_ = a.sig.rev.Get()
+				albumArtist, _, _, m, _, _, _, lit := rowState()
+				switch it := m.item; {
+				case it != nil && (lit || it.Status == domain.ItemFailed || it.Attempt > 1) && a.trackSubText(it) != "":
+					return a.trackSubText(it)
+				case t.ArtistName != "" && t.ArtistName != albumArtist:
+					return t.ArtistName
+				case it != nil:
+					return a.trackSubText(it)
+				default:
+					return ""
+				}
+			})
+			stageCellFn(k, func() *domain.JobItem {
+				_ = a.sig.rev.Get()
+				_, _, _, m, _, _, _, _ := rowState()
+				return m.item
+			}, accent, bar, a.listStill)
+			trackDuration(k, a.songLength(t.DurationMS))
+			state := ui.Row().Style(style.Width(trackStateWidth), style.Height(trackControl), style.Gap(6), style.Justify(style.End), style.Align(style.Center))
+			state.Tooltip(func() string {
+				_ = a.sig.rev.Get()
+				_, _, _, m, _, _, _, _ := rowState()
+				if m.mark == store.MarkDone || (m.item != nil && (m.item.Status == domain.ItemCompleted || m.item.Status == domain.ItemSkipped)) {
+					if dmg, sr := trackALACDamage(&s.Search.Album, t.ID, m.item); dmg.HasDamage() {
+						return formatALACDamageNote(dmg, sr)
+					}
+				}
+				return ""
+			})
+			state.Children(func() {
+				ui.Dynamic(func() {
+					_ = a.sig.rev.Get()
+					_, _, _, m, _, queued, wait, _ := rowState()
+					switch {
+					case m.item != nil:
+						if m.item.Status == domain.ItemCompleted || m.item.Status == domain.ItemSkipped {
+							if dmg, _ := trackALACDamage(&s.Search.Album, t.ID, m.item); dmg.HasDamage() {
+								stateWord(icWarn, alacStateLabel(dmg), k.Warn)
+							} else {
+								trackState(k, m.item)
+							}
+						} else {
+							trackState(k, m.item)
+						}
+					case m.mark == store.MarkDone:
+						if dmg, _ := trackALACDamage(&s.Search.Album, t.ID, nil); dmg.HasDamage() {
+							stateWord(icWarn, alacStateLabel(dmg), k.Warn)
+						} else {
+							stateWord(icCheck, locales.TrackStateOnDisk(), k.OK)
+						}
+					case queued || m.mark == store.MarkActive && waiting(m.item):
+						stateWord(icClock, locales.TrackStateWaiting(), k.Muted)
+					case m.mark == store.MarkActive:
+						stateWord(icDown, locales.TileInQueue(), k.Accent)
+					case wait:
+						ui.Text("…").Style(style.FontSize(13), style.FontWeight(700), style.TextColor(k.Muted))
+					case th.URL != "":
+						// A song of a library playlist that the catalog does not
+						// have has no download.
+						a.trackDownload(k, th, pointed)
+					}
+				})
 			})
 		})
 	})
 }
 
-// trackNames is a row's title and, under it, sub; a row without one
+// trackNamesFn is a row's title and reactive subtitle; a row without one
 // centers its title in the same height, which lines it up with its number
 // and keeps the rows' rhythm.
-func trackNames(c *ui.Context, k *Tokens, title string, explicit bool, sub string) {
-	ui.Column(c).Grow(1).Shrink(1).MinWidth(0).MinHeight(trackNamesHeight).Gap(2).Justify(ui.Center).Children(func() {
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, title).FontWeight(600).SingleLine().Ellipsis("…").Shrink(1)
+func trackNamesFn(k *Tokens, title func() string, explicit bool, sub func() string) {
+	ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.MinHeight(trackNamesHeight), style.Gap(2), style.Justify(style.Center)).Children(func() {
+		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+			ui.Text(title).Style(style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
 			if explicit {
-				explicitBadge(c, k)
+				explicitBadge(k)
 			}
 		})
-		if sub != "" {
-			metaText(c, sub, 11).TextColor(k.Muted).Ellipsis("…")
-		}
+		ui.Show(func() bool { return sub() != "" }, func() {
+			metaTextFn(sub, 11).Style(style.TextColor(k.Muted), style.Ellipsis("…"))
+		})
 	})
 }
 
 // trackDuration is a song's length in its column, "" where it is not
 // known (songLength).
-func trackDuration(c *ui.Context, k *Tokens, length string) {
-	mono(c, length, 12).TextColor(k.Muted).Width(trackLength).TextAlign(ui.End)
+func trackDuration(k *Tokens, length string) {
+	mono(length, 12).Style(style.TextColor(k.Muted), style.Width(trackLength), style.TextAlign(style.End))
+}
+
+// trackDurationFn is trackDuration for a reactive length closure.
+func trackDurationFn(k *Tokens, length func() string) {
+	monoFn(length, 12).Style(style.TextColor(k.Muted), style.Width(trackLength), style.TextAlign(style.End))
 }
 
 // stateWord is a state in the track lists' state column: its icon and word
 // in col, as trackState draws a job's.
-func stateWord(c *ui.Context, ic *ui.SVG, text string, col ui.Color) {
-	ui.Icon(c, ic).FontSize(13).TextColor(col)
-	ui.Text(c, text).FontSize(12).FontWeight(600).TextColor(col).SingleLine()
+func stateWord(ic *ui.SVG, text string, col style.Color) {
+	ui.Icon(ic).Style(style.FontSize(13), style.TextColor(col))
+	ui.Text(text).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(col), style.SingleLine(true))
 }
 
 // waiting reports a track of a running job that has not started yet; nil
@@ -452,23 +514,36 @@ func waiting(it *domain.JobItem) bool {
 
 // trackDownload downloads one song of the album alone; it sits faint at rest
 // and rises to full strength when its row or button is pointed at.
-func (a *App) trackDownload(c *ui.Context, k *Tokens, th client.SearchHit, shown bool) {
-	b := ui.ButtonBase(c.Key("download")).Size(trackControl, trackControl).Radius(radiusFull).Center().Label(locales.TileDownloadItem(th.Name))
-	hovered := b.Hovered()
-	switch {
-	case hovered:
-		b.Background(k.Track)
-	case shown:
-		b.Background(k.Raise2)
-	}
-	show := float32(0.28)
-	if shown || hovered {
-		show = 1
-	}
-	op := b.AnimateWith("shown", show, 120*time.Millisecond, ui.EaseOut)
-	b.Opacity(op)
-	if b.Clicked() {
+func (a *App) trackDownload(k *Tokens, th client.SearchHit, rowHovered *ui.Signal[bool]) {
+	btnHovered := ui.NewSignal(false)
+	op := ui.AnimateTo(func() float32 {
+		if rowHovered.Get() || btnHovered.Get() {
+			return 1
+		}
+		return 0.28
+	}, ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut})
+
+	b := ui.ButtonBase().Key("download").Style(
+		style.Width(trackControl), style.Height(trackControl),
+		style.Radius(radiusFull), style.Align(style.Center), style.Justify(style.Center),
+		style.Cursor(style.CursorPointer),
+		style.Background(func() style.Color {
+			switch {
+			case btnHovered.Get():
+				return k.Track
+			case rowHovered.Get():
+				return k.Raise2
+			default:
+				return style.Transparent
+			}
+		}),
+		ui.LiveOpacity(op),
+	).Label(locales.TileDownloadItem(th.Name))
+	b.OnHover(func(in bool) { btnHovered.Set(in) })
+	b.OnClick(func() {
 		a.download(th)
-	}
-	b.Cursor(ui.CursorPointer).Children(func() { ui.Icon(c, icDown).FontSize(14).TextColor(k.Fg) })
+	})
+	b.Children(func() {
+		ui.Icon(icDown).Style(style.FontSize(14), style.TextColor(k.Fg))
+	})
 }

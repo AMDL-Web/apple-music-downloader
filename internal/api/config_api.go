@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io/fs"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"amdl/internal/config"
@@ -14,7 +16,7 @@ import (
 // getConfig returns the keys clients can change: the runtime keys as they
 // run, and the restart keys as saved in config.yaml, which apply on the next
 // start; pending_restart names the ones that differ from the running values.
-// The file-only keys (server.listen, database.path, tools.ffmpeg) are
+// The file-only keys (server.listen, database.path) are
 // omitted. A hand edit of a runtime key shows after POST /config/reload.
 func (s *Server) getConfig(w http.ResponseWriter, r *http.Request) {
 	s.writeConfigView(w, nil)
@@ -84,7 +86,7 @@ func (s *Server) writeConfigResponse(w http.ResponseWriter, cfg config.Config, r
 // keep their current values, present fields (including whole sections) are
 // replaced. The merged result must pass full config validation, the same
 // Validate a start runs, so a saved value always loads. The file-only keys
-// (server.listen, database.path, tools.ffmpeg) are rejected, and so is
+// (server.listen, database.path) are rejected, and so is
 // wrapper.address while this process runs the wrapper itself. Accepted
 // changes are written back to the combined config file; runtime keys apply to
 // new requests and newly started jobs at once, restart keys on the next start
@@ -101,9 +103,11 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 	// calls the closure, so an error with mutated still false is the file
 	// itself, not this request.
 	var reject func(http.ResponseWriter)
+	var prevTempDir string
 	mutated := false
 	updated, err := s.cfg.UpdateAndSave(func(current config.Config) (config.Config, error) {
 		mutated = true
+		prevTempDir = current.Download.TempDir
 		merged := current
 		decoder := json.NewDecoder(bytes.NewReader(body))
 		decoder.DisallowUnknownFields()
@@ -144,6 +148,13 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, CodeInternalError, "persist config: "+err.Error())
 		return
 	}
+	// When temp_dir changes to a new path whose parent directory already exists
+	// (such as a suggested sibling or hidden same-volume folder), create that
+	// single leaf directory best-effort so GET /system immediately inspects it
+	// without a transient ENOENT.
+	if updated.Download.TempDir != "" && updated.Download.TempDir != prevTempDir {
+		ensureLeafDir(updated.Download.TempDir)
+	}
 	// Another concurrent update may have committed after this one returned;
 	// apply the store's final snapshot so an older request cannot restore its
 	// logging level after a newer write.
@@ -151,6 +162,16 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 	s.writeConfigResponse(w, updated, nil)
 }
 
+func ensureLeafDir(path string) {
+	if _, err := os.Stat(path); err == nil {
+		return
+	}
+	parent := filepath.Dir(filepath.Clean(path))
+	if info, err := os.Stat(parent); err != nil || !info.IsDir() {
+		return
+	}
+	_ = os.Mkdir(path, 0o755)
+}
 // isFileAccessError reports an error reading or writing the config file
 // itself (permissions, I/O), as opposed to its content not validating.
 func isFileAccessError(err error) bool {

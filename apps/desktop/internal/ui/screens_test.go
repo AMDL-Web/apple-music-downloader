@@ -21,6 +21,7 @@ func remoteSettings() mode.Settings {
 
 func TestHomeSaysWhatWillStart(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Screen = ScreenHome
 	s := a.Store
@@ -42,6 +43,7 @@ func TestHomeSaysWhatWillStart(t *testing.T) {
 
 func TestQueueShowsTheLatestDownloadUntilOneRuns(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.Screen = ScreenQueue
 	s := a.Store
@@ -74,6 +76,7 @@ func TestQueueShowsTheLatestDownloadUntilOneRuns(t *testing.T) {
 		t.Errorf("the wall's count opened tab %d", a.Tab)
 	}
 	a.Tab = int(store.TabActive)
+	a.Sync()
 	tt.Frame()
 	// Counted as whole texts: the hero cover's label names the album too.
 	if got := strings.Count("\n"+strings.Join(tt.Texts(), "\n")+"\n", "\nNewest Album\n"); got != 1 {
@@ -83,6 +86,7 @@ func TestQueueShowsTheLatestDownloadUntilOneRuns(t *testing.T) {
 	// A download under way takes the hero's place; the covers stay. The
 	// Active tab lists neither finished album, so only the covers name them.
 	s.Jobs = append([]*store.Job{job("c", "Running Album", domain.JobRunning, now, nil)}, s.Jobs...)
+	a.Sync()
 	tt.Frame()
 	if _, ok := tt.Find("Open Running Album"); !ok || tt.HasText("LATEST DOWNLOAD · FINISHED "+strings.ToUpper(dayClock(later, now))) {
 		t.Errorf("with a download running: %q", tt.Texts())
@@ -94,6 +98,7 @@ func TestQueueShowsTheLatestDownloadUntilOneRuns(t *testing.T) {
 
 func TestQueueRowOpensOnAClickAndKeepsItsMenuForTheRightButton(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	// Seeded through the store's snapshot, as the feed does: the detail
 	// screen looks the job up by id and returns to the queue without it.
 	// The finished album takes the latest-download hero, so the failed
@@ -121,7 +126,7 @@ func TestQueueRowOpensOnAClickAndKeepsItsMenuForTheRightButton(t *testing.T) {
 	}
 
 	a, tt, r := setup()
-	tt.RightClickAt(r.X+r.W/2, r.Y+r.H/2)
+	tt.RightClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	if menu := tt.Menu(); len(menu) == 0 || menu[0] != "Show details" {
 		t.Errorf("a right click shows the menu %q, want the job's", menu)
 	}
@@ -130,7 +135,7 @@ func TestQueueRowOpensOnAClickAndKeepsItsMenuForTheRightButton(t *testing.T) {
 	}
 
 	a, tt, r = setup()
-	tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+	tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	if menu := tt.Menu(); menu != nil {
 		t.Errorf("a click shows the menu %q", menu)
 	}
@@ -144,6 +149,7 @@ func TestQueueRowOpensOnAClickAndKeepsItsMenuForTheRightButton(t *testing.T) {
 
 func TestQueueOpensOnAllAndTheHeroCoverOpensTheJob(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	for _, status := range []domain.JobStatus{domain.JobRunning, domain.JobCompleted} {
 		a, _ := newTestApp(remoteSettings())
 		a.Screen = ScreenQueue
@@ -179,6 +185,7 @@ func TestQueueOpensOnAllAndTheHeroCoverOpensTheJob(t *testing.T) {
 
 func TestStatusBoardTilesOpenTheirSections(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	a.GoSettings("")
 	sv := &a.Store.Server
@@ -186,7 +193,6 @@ func TestStatusBoardTilesOpenTheirSections(t *testing.T) {
 	sv.Health = &client.Health{Status: "ok"}
 	sv.System = &client.SystemInfo{Version: "2.0-dev", Commit: "01339f0aa", UptimeSeconds: 19 * 60, DefaultStorefront: "us"}
 	sv.System.Jobs.Workers = 3
-	sv.System.Tools = []domain.Capability{{Name: "ffmpeg", Available: true, Path: "/usr/bin/ffmpeg"}}
 	sv.System.Storage = []client.Storage{{Name: "downloads_dir", Path: "data/downloads", FreeBytes: 1_620_000_000_000, TotalBytes: 7_670_000_000_000}}
 	sv.Wrapper = &client.WrapperStatus{Ready: true, LoggedIn: true, Regions: []string{"cn", "us"}}
 	sv.Accounts = []client.Account{{ID: "a1", Name: "someone@example.com", Region: "cn", Default: true, State: client.AccountActive}}
@@ -212,6 +218,7 @@ func TestStatusBoardTilesOpenTheirSections(t *testing.T) {
 
 func TestPanelWhenNothingRuns(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	tt := ui.NewTester(a.Panel, PanelWidth, 460)
 	for _, want := range []string{"All done", "Today", "Server disk", "Open AMDL"} {
@@ -223,6 +230,7 @@ func TestPanelWhenNothingRuns(t *testing.T) {
 
 func TestSearchHitRowsSayWhatTheirTypeHas(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	if got := qualityHints([]string{"atmos", "lossless", "hi-res-lossless", "lossy-stereo"}); strings.Join(got, ",") != "Hi-Res Lossless,Dolby Atmos" {
 		t.Errorf("hints %v", got)
 	}

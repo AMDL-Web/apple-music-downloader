@@ -1,8 +1,11 @@
 name: Do Not Merge Review Sync
 
-# When a human maintainer submits or dismisses a review on an auto-opened
-# issue-intake / `lyjw131[bot]` PR, re-run the `do-not-merge` check bound to
-# the PR's head SHA so the required status check updates automatically.
+# When a human maintainer submits an APPROVED / CHANGES_REQUESTED review or
+# dismisses a review on an auto-opened issue-intake / `lyjw131[bot]` PR, re-run
+# the `do-not-merge` check bound to the PR's head SHA so the required status
+# check updates automatically. Ignore bot reviews and plain COMMENTED thread
+# replies (e.g. Devin Review or `amdl-bot-pr review-reply --resolve`) so they
+# never churn an already-green `do-not-merge` check.
 on:
   pull_request_review:
     types: [submitted, dismissed]
@@ -16,9 +19,17 @@ concurrency:
 jobs:
   sync-review-gate:
     if: >-
-      startsWith(github.event.pull_request.head.ref, 'intake/') ||
-      contains(github.event.pull_request.labels.*.name, 'intake: auto-pr') ||
-      github.event.pull_request.user.login == 'lyjw131[bot]'
+      (
+        startsWith(github.event.pull_request.head.ref, 'intake/') ||
+        contains(github.event.pull_request.labels.*.name, 'intake: auto-pr') ||
+        github.event.pull_request.user.login == 'lyjw131[bot]'
+      ) &&
+      github.event.review.user.type == 'User' &&
+      (
+        github.event.action == 'dismissed' ||
+        github.event.review.state == 'approved' ||
+        github.event.review.state == 'changes_requested'
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

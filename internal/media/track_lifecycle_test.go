@@ -344,11 +344,10 @@ func TestSimulatedTrackMatchesTheRealLifecycle(t *testing.T) {
 		cfg.Download.SaveArtistCover = false
 		// Every meter move is published, so the gate never holds one back.
 		cfg.Download.ProgressEventIntervalMS = 0
-		cfg.Tools.FFmpeg = "ffmpeg"
 		d := newTestDownloader(&Downloader{
 			cfg: cfg, catalog: fakeDownloaderCatalog{song: song},
 			wrapper: fakeDownloaderWrapper{m3u8: server.URL + "/master.m3u8", lyrics: simulatedLyricsTTML},
-			http:    bubbleClient(), tools: NewToolChecker(cfg.Tools),
+			http:    bubbleClient(),
 		})
 		reporter := &recordingReporter{}
 		if err := d.processTrack(context.Background(), domain.Job{ID: "job-1"}, domain.JobItem{ID: "item-1", JobID: "job-1"},

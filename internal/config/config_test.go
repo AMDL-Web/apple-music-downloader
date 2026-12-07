@@ -8,17 +8,97 @@ import (
 	"testing"
 )
 
-// Existing config files lack download.integrity_mode; they must keep loading,
-// with the quick check.
-func TestIntegrityModeDefaultLoadAndValidate(t *testing.T) {
+// Legacy config files may still carry tools.ffmpeg (or an empty tools section)
+// and download.integrity_mode (full or quick); Load drops them silently so
+// upgraded installs keep starting, and RetiredKeys reports them for startup
+// warnings.
+func TestLegacyFFmpegAndIntegrityModeLoadCompatibly(t *testing.T) {
 	t.Parallel()
-	cfg, err := Load(writeConfig(t, "download:\n  check_integrity: true\n"))
-	if err != nil || cfg.Download.IntegrityMode != IntegrityModeQuick {
-		t.Fatalf("Load() config without integrity_mode = %q, %v; want %q", cfg.Download.IntegrityMode, err, IntegrityModeQuick)
+	cases := []struct {
+		name        string
+		body        string
+		wantRetired []string
+		wantCheck   bool
+		wantAttempt int
+		wantDBPath  string
+		wantDLDir   string
+	}{
+		{
+			name:        "integrity_mode full and tools.ffmpeg",
+			body:        "download:\n  check_integrity: true\n  integrity_mode: full\ntools:\n  ffmpeg: /usr/local/bin/ffmpeg\n",
+			wantRetired: []string{"download.integrity_mode", "tools.ffmpeg"},
+			wantCheck:   true,
+		},
+		{
+			name:        "integrity_mode quick only",
+			body:        "download:\n  check_integrity: false\n  integrity_mode: quick\n",
+			wantRetired: []string{"download.integrity_mode"},
+			wantCheck:   false,
+		},
+		{
+			name:        "commented-out null tools section",
+			body:        "download:\n  check_integrity: true\ntools:\n  # ffmpeg: ffmpeg\n",
+			wantRetired: nil,
+			wantCheck:   true,
+		},
+		{
+			name:        "empty tools map",
+			body:        "download:\n  check_integrity: true\ntools: {}\n",
+			wantRetired: nil,
+			wantCheck:   true,
+		},
+		{
+			name:        "yaml merged tools.ffmpeg and download.integrity_mode",
+			body:        "download:\n  <<: {check_integrity: false, integrity_mode: full, max_attempts: 5}\ntools:\n  <<: {ffmpeg: /usr/bin/ffmpeg}\n",
+			wantRetired: []string{"download.integrity_mode", "tools.ffmpeg"},
+			wantCheck:   false,
+			wantAttempt: 5,
+		},
+		{
+			name:        "preserves unquoted numeric and date-like paths when stripping retired keys",
+			body:        "database:\n  path: 001\ndownload:\n  downloads_dir: 2026-01-01\n  check_integrity: true\n  integrity_mode: full\ntools:\n  ffmpeg: /usr/bin/ffmpeg\n",
+			wantRetired: []string{"download.integrity_mode", "tools.ffmpeg"},
+			wantCheck:   true,
+			wantDBPath:  "001",
+			wantDLDir:   "2026-01-01",
+		},
 	}
-	cfg, err = Load(writeConfig(t, "download:\n  integrity_mode: full\n"))
-	if err != nil || cfg.Download.IntegrityMode != IntegrityModeFull {
-		t.Fatalf("Load() full integrity mode = %q, %v", cfg.Download.IntegrityMode, err)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeConfig(t, tc.body)
+			cfg, err := Load(path)
+			if err != nil {
+				t.Fatalf("Load() error = %v, want backward-compatible load", err)
+			}
+			if cfg.Download.CheckIntegrity != tc.wantCheck {
+				t.Fatalf("CheckIntegrity = %v, want %v", cfg.Download.CheckIntegrity, tc.wantCheck)
+			}
+			if tc.wantAttempt > 0 && cfg.Download.MaxAttempts != tc.wantAttempt {
+				t.Fatalf("MaxAttempts = %d, want %d", cfg.Download.MaxAttempts, tc.wantAttempt)
+			}
+			if tc.wantDBPath != "" && cfg.Database.Path != tc.wantDBPath {
+				t.Fatalf("Database.Path = %q, want %q", cfg.Database.Path, tc.wantDBPath)
+			}
+			if tc.wantDLDir != "" && cfg.Download.DownloadsDir != tc.wantDLDir {
+				t.Fatalf("Download.DownloadsDir = %q, want %q", cfg.Download.DownloadsDir, tc.wantDLDir)
+			}
+			var got []string
+			for _, r := range RetiredKeys(path) {
+				got = append(got, r.Key)
+			}
+			if !reflect.DeepEqual(got, tc.wantRetired) {
+				t.Fatalf("RetiredKeys() = %v, want %v", got, tc.wantRetired)
+			}
+		})
+	}
+	// Unknown keys under tools (direct or via YAML merge) must still fail startup.
+	for _, body := range []string{
+		"tools:\n  unknown_tool: foo\n",
+		"tools:\n  <<: {ffmpeg: /usr/bin/ffmpeg, unknown_tool: foo}\n",
+	} {
+		if _, err := Load(writeConfig(t, body)); err == nil {
+			t.Fatalf("Load() accepted unknown key under tools in %q", body)
+		}
 	}
 }
 
@@ -224,13 +304,15 @@ func TestLoadRejects(t *testing.T) {
 		{"removed signing private key", "catalog:\n  apple_music_private_key_path: \"x\"\n", "apple_music_private_key_path"},
 		{"unknown lyrics file", "download:\n  lyrics_files: [json]\n", "lyrics_files"},
 		{"duplicate lyrics file", "download:\n  lyrics_files: [lrc, lrc]\n", "lyrics_files"},
+		{"unknown motion cover file", "download:\n  motion_cover_files: [wide]\n", "motion_cover_files"},
+		{"duplicate motion cover file", "download:\n  motion_cover_files: [square, square]\n", "motion_cover_files"},
+		{"unknown motion cover quality", "download:\n  motion_cover_quality: av1\n", "motion_cover_quality"},
 		{"unknown lyrics timing", "download:\n  lyrics_timing: syllable\n", "lyrics_timing"},
 		// 1.x lyrics keys are gone in 2.0; a config that still has one must
 		// fail loudly instead of silently dropping the setting.
 		{"removed save_lyrics_file", "download:\n  save_lyrics_file: true\n", "save_lyrics_file"},
 		{"unknown lyrics extra", "download:\n  lyrics_extras: [translation, romanization]\n", "lyrics_extras"},
 		{"explicit AAC-LC in priority", "download:\n  quality_priority: [alac, aac-lc]\n", "aac-lc"},
-		{"unknown integrity mode", "download:\n  integrity_mode: fast\n", "integrity_mode"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

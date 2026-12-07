@@ -88,9 +88,9 @@ func saveConfig(path string, cfg Config) error {
 
 // saveEditableFields rewrites the combined file with cfg's runtime and
 // restart values while retaining the file-class values on disk, so an API PUT
-// never undoes a config.yaml edit of server.listen, database.path or
-// tools.ffmpeg that waits for the next restart. A missing file is recreated
-// from the defaults plus cfg's runtime and restart values.
+// never undoes a config.yaml edit of server.listen or database.path that waits
+// for the next restart. A missing file is recreated from the defaults plus
+// cfg's runtime and restart values.
 func saveEditableFields(path string, cfg Config) error {
 	disk := Default()
 	if exists, err := fileExists(path); err != nil {
