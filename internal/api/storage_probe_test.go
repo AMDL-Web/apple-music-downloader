@@ -19,18 +19,27 @@ func boolPtr(v bool) *bool { return &v }
 
 func TestEvaluateStorageRelation(t *testing.T) {
 	t.Parallel()
+	mntMusic := filepath.FromSlash("/mnt/music")
+	mntMusicDL := filepath.FromSlash("/mnt/music/dl")
+	mntMusicTmp := filepath.FromSlash("/mnt/music/tmp")
+	mntNASTmp := filepath.FromSlash("/mnt/nas/tmp")
+	mntNASMusic := filepath.FromSlash("/mnt/nas/music")
+	varTmpAMDL := filepath.FromSlash("/var/tmp/amdl")
+	dockerMount := filepath.FromSlash("/docker-mount")
+	dockerTmp := filepath.FromSlash("/docker-tmp")
+	rootPath := filepath.FromSlash("/")
 	volMap := map[string]string{
-		"/mnt/music":    "mnt:10",
-		"/mnt/music/dl": "mnt:10",
-		"/docker-mount": "mnt:20",
-		"/":             "mnt:1",
+		mntMusic:    "mnt:10",
+		mntMusicDL:  "mnt:10",
+		dockerMount: "mnt:20",
+		rootPath:    "mnt:1",
 	}
 	volOf := func(p string) string { return volMap[p] }
 	writable := func(string) bool { return true }
 
 	t.Run("same volume", func(t *testing.T) {
-		dl := directoryInspection{info: storageInfo{Name: "downloads_dir", Path: "/mnt/music/dl", VolumeID: "mnt:10", PhysicalDiskID: "linux:nvme0n1", IsNetwork: boolPtr(false)}, fsid: "dev:259:1"}
-		tmp := directoryInspection{info: storageInfo{Name: "temp_dir", Path: "/mnt/music/tmp", VolumeID: "mnt:10", PhysicalDiskID: "linux:nvme0n1", IsNetwork: boolPtr(false)}, fsid: "dev:259:1"}
+		dl := directoryInspection{info: storageInfo{Name: "downloads_dir", Path: mntMusicDL, VolumeID: "mnt:10", PhysicalDiskID: "linux:nvme0n1", IsNetwork: boolPtr(false)}, fsid: "dev:259:1"}
+		tmp := directoryInspection{info: storageInfo{Name: "temp_dir", Path: mntMusicTmp, VolumeID: "mnt:10", PhysicalDiskID: "linux:nvme0n1", IsNetwork: boolPtr(false)}, fsid: "dev:259:1"}
 		rel := evaluateStorageRelation(dl, tmp, nil, volOf, writable)
 		if rel.Recommendation != StorageRecSameVolume {
 			t.Fatalf("recommendation = %q, want %q", rel.Recommendation, StorageRecSameVolume)
@@ -41,8 +50,8 @@ func TestEvaluateStorageRelation(t *testing.T) {
 	})
 
 	t.Run("same physical disk different partitions", func(t *testing.T) {
-		dl := directoryInspection{info: storageInfo{Name: "downloads_dir", Path: "/mnt/music/dl", VolumeID: "mnt:10", PhysicalDiskID: "linux:nvme0n1", IsNetwork: boolPtr(false)}, fsid: "dev:259:2"}
-		tmp := directoryInspection{info: storageInfo{Name: "temp_dir", Path: "/var/tmp/amdl", VolumeID: "mnt:11", PhysicalDiskID: "linux:nvme0n1", IsNetwork: boolPtr(false)}, fsid: "dev:259:1"}
+		dl := directoryInspection{info: storageInfo{Name: "downloads_dir", Path: mntMusicDL, VolumeID: "mnt:10", PhysicalDiskID: "linux:nvme0n1", IsNetwork: boolPtr(false)}, fsid: "dev:259:2"}
+		tmp := directoryInspection{info: storageInfo{Name: "temp_dir", Path: varTmpAMDL, VolumeID: "mnt:11", PhysicalDiskID: "linux:nvme0n1", IsNetwork: boolPtr(false)}, fsid: "dev:259:1"}
 		rel := evaluateStorageRelation(dl, tmp, nil, volOf, writable)
 		if rel.Recommendation != StorageRecMoveTempSameDisk {
 			t.Fatalf("recommendation = %q, want %q", rel.Recommendation, StorageRecMoveTempSameDisk)
@@ -50,18 +59,20 @@ func TestEvaluateStorageRelation(t *testing.T) {
 		if rel.SamePhysicalDisk == nil || !*rel.SamePhysicalDisk {
 			t.Fatalf("same_physical_disk = %v, want true", rel.SamePhysicalDisk)
 		}
-		if rel.SuggestedTempDir != "/mnt/music/amdl-tmp" {
-			t.Fatalf("suggested_temp_dir = %q, want /mnt/music/amdl-tmp", rel.SuggestedTempDir)
+		want := filepath.Join(mntMusic, "amdl-tmp")
+		if rel.SuggestedTempDir != want {
+			t.Fatalf("suggested_temp_dir = %q, want %q", rel.SuggestedTempDir, want)
 		}
 	})
 
 	t.Run("unwritable parent falls back to hidden folder inside downloads_dir", func(t *testing.T) {
-		dl := directoryInspection{info: storageInfo{Name: "downloads_dir", Path: "/mnt/music/dl", VolumeID: "mnt:10", PhysicalDiskID: "linux:nvme0n1", IsNetwork: boolPtr(false)}, fsid: "dev:259:2"}
-		tmp := directoryInspection{info: storageInfo{Name: "temp_dir", Path: "/var/tmp/amdl", VolumeID: "mnt:11", PhysicalDiskID: "linux:nvme0n1", IsNetwork: boolPtr(false)}, fsid: "dev:259:1"}
-		onlyDLWritable := func(p string) bool { return p == "/mnt/music/dl" }
+		dl := directoryInspection{info: storageInfo{Name: "downloads_dir", Path: mntMusicDL, VolumeID: "mnt:10", PhysicalDiskID: "linux:nvme0n1", IsNetwork: boolPtr(false)}, fsid: "dev:259:2"}
+		tmp := directoryInspection{info: storageInfo{Name: "temp_dir", Path: varTmpAMDL, VolumeID: "mnt:11", PhysicalDiskID: "linux:nvme0n1", IsNetwork: boolPtr(false)}, fsid: "dev:259:1"}
+		onlyDLWritable := func(p string) bool { return p == mntMusicDL }
 		rel := evaluateStorageRelation(dl, tmp, nil, volOf, onlyDLWritable)
-		if rel.SuggestedTempDir != "/mnt/music/dl/.amdl-tmp" {
-			t.Fatalf("suggested_temp_dir = %q, want /mnt/music/dl/.amdl-tmp", rel.SuggestedTempDir)
+		want := filepath.Join(mntMusicDL, ".amdl-tmp")
+		if rel.SuggestedTempDir != want {
+			t.Fatalf("suggested_temp_dir = %q, want %q", rel.SuggestedTempDir, want)
 		}
 	})
 
@@ -100,8 +111,8 @@ func TestEvaluateStorageRelation(t *testing.T) {
 	})
 
 	t.Run("network temp with local downloads recommends moving temp without probe", func(t *testing.T) {
-		dl := directoryInspection{info: storageInfo{Name: "downloads_dir", Path: "/mnt/music/dl", VolumeID: "mnt:10", PhysicalDiskID: "linux:nvme0n1", IsNetwork: boolPtr(false)}, fsid: "dev:259:1"}
-		tmp := directoryInspection{info: storageInfo{Name: "temp_dir", Path: "/mnt/nas/tmp", VolumeID: "mnt:99", FSType: "cifs", IsNetwork: boolPtr(true)}, fsid: "dev:0:99"}
+		dl := directoryInspection{info: storageInfo{Name: "downloads_dir", Path: mntMusicDL, VolumeID: "mnt:10", PhysicalDiskID: "linux:nvme0n1", IsNetwork: boolPtr(false)}, fsid: "dev:259:1"}
+		tmp := directoryInspection{info: storageInfo{Name: "temp_dir", Path: mntNASTmp, VolumeID: "mnt:99", FSType: "cifs", IsNetwork: boolPtr(true)}, fsid: "dev:0:99"}
 		rel := evaluateStorageRelation(dl, tmp, nil, volOf, writable)
 		if rel.Recommendation != StorageRecMoveTempToDownloads {
 			t.Fatalf("recommendation = %q, want %q", rel.Recommendation, StorageRecMoveTempToDownloads)
@@ -109,8 +120,8 @@ func TestEvaluateStorageRelation(t *testing.T) {
 	})
 
 	t.Run("docker dual bind mount same host filesystem", func(t *testing.T) {
-		dl := directoryInspection{info: storageInfo{Name: "downloads_dir", Path: "/docker-mount", VolumeID: "mnt:20", IsNetwork: boolPtr(false)}, fsid: "dev:8:1"}
-		tmp := directoryInspection{info: storageInfo{Name: "temp_dir", Path: "/docker-tmp", VolumeID: "mnt:21", IsNetwork: boolPtr(false)}, fsid: "dev:8:1"}
+		dl := directoryInspection{info: storageInfo{Name: "downloads_dir", Path: dockerMount, VolumeID: "mnt:20", IsNetwork: boolPtr(false)}, fsid: "dev:8:1"}
+		tmp := directoryInspection{info: storageInfo{Name: "temp_dir", Path: dockerTmp, VolumeID: "mnt:21", IsNetwork: boolPtr(false)}, fsid: "dev:8:1"}
 		rel := evaluateStorageRelation(dl, tmp, nil, volOf, writable)
 		if rel.Recommendation != StorageRecMoveTempSameDisk {
 			t.Fatalf("recommendation = %q, want %q", rel.Recommendation, StorageRecMoveTempSameDisk)
@@ -119,14 +130,15 @@ func TestEvaluateStorageRelation(t *testing.T) {
 			t.Fatalf("unexpected flags: %+v", rel)
 		}
 		// Parent "/" is on mnt:1 != mnt:20, so must fall back to hidden folder inside /docker-mount.
-		if rel.SuggestedTempDir != "/docker-mount/.amdl-tmp" {
-			t.Fatalf("suggested_temp_dir = %q, want /docker-mount/.amdl-tmp", rel.SuggestedTempDir)
+		want := filepath.Join(dockerMount, ".amdl-tmp")
+		if rel.SuggestedTempDir != want {
+			t.Fatalf("suggested_temp_dir = %q, want %q", rel.SuggestedTempDir, want)
 		}
 	})
 
 	t.Run("network downloads with local temp recommends keeping fast temp without probe", func(t *testing.T) {
-		dl := directoryInspection{info: storageInfo{Name: "downloads_dir", Path: "/mnt/nas/music", VolumeID: "mnt:99", FSType: "cifs", IsNetwork: boolPtr(true)}, fsid: "dev:0:99"}
-		tmp := directoryInspection{info: storageInfo{Name: "temp_dir", Path: "/var/tmp/amdl", VolumeID: "mnt:11", PhysicalDiskID: "linux:nvme0n1", IsNetwork: boolPtr(false)}, fsid: "dev:259:1"}
+		dl := directoryInspection{info: storageInfo{Name: "downloads_dir", Path: mntNASMusic, VolumeID: "mnt:99", FSType: "cifs", IsNetwork: boolPtr(true)}, fsid: "dev:0:99"}
+		tmp := directoryInspection{info: storageInfo{Name: "temp_dir", Path: varTmpAMDL, VolumeID: "mnt:11", PhysicalDiskID: "linux:nvme0n1", IsNetwork: boolPtr(false)}, fsid: "dev:259:1"}
 		rel := evaluateStorageRelation(dl, tmp, nil, volOf, writable)
 		if rel.Recommendation != StorageRecKeepFastTemp {
 			t.Fatalf("recommendation = %q, want %q", rel.Recommendation, StorageRecKeepFastTemp)
@@ -134,8 +146,8 @@ func TestEvaluateStorageRelation(t *testing.T) {
 	})
 
 	t.Run("different local disks untested then classified by probe", func(t *testing.T) {
-		dl := directoryInspection{info: storageInfo{Name: "downloads_dir", Path: "/mnt/music/dl", VolumeID: "mnt:10", PhysicalDiskID: "linux:sda", IsNetwork: boolPtr(false)}, fsid: "dev:8:1"}
-		tmp := directoryInspection{info: storageInfo{Name: "temp_dir", Path: "/var/tmp/amdl", VolumeID: "mnt:11", PhysicalDiskID: "linux:nvme0n1", IsNetwork: boolPtr(false)}, fsid: "dev:259:1"}
+		dl := directoryInspection{info: storageInfo{Name: "downloads_dir", Path: mntMusicDL, VolumeID: "mnt:10", PhysicalDiskID: "linux:sda", IsNetwork: boolPtr(false)}, fsid: "dev:8:1"}
+		tmp := directoryInspection{info: storageInfo{Name: "temp_dir", Path: varTmpAMDL, VolumeID: "mnt:11", PhysicalDiskID: "linux:nvme0n1", IsNetwork: boolPtr(false)}, fsid: "dev:259:1"}
 
 		rel := evaluateStorageRelation(dl, tmp, nil, volOf, writable)
 		if rel.Recommendation != StorageRecCrossVolumeUntested {
