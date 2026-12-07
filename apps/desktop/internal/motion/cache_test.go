@@ -498,3 +498,80 @@ func TestStartupTrimCompletesBeforeActiveFetchWritesPart(t *testing.T) {
 		t.Fatalf("stale.part still exists: err=%v", err)
 	}
 }
+
+// Zero-delay startup race guard (#259): real startup trimDir runs concurrently
+// with immediate Get bursts, StopAll, and Close without mocking trimDone.
+// Under -race, Close must drain both startup trimming and in-flight loads,
+// leaving zero stale or orphaned .part files in dir.
+func TestStartupTrimConcurrentGetStopAllAndClose(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	h := newHLS(t, fakeMedia)
+
+	for round := range 8 {
+		dir := t.TempDir()
+		for i := range 4 {
+			name := fmt.Sprintf("stale-%d-%d.part", round, i)
+			if err := os.WriteFile(filepath.Join(dir, name), []byte("leftover"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		posted := make(chan func(), 128)
+		c := New(func(fn func()) {
+			select {
+			case posted <- fn:
+			default:
+			}
+		}, dir, nil)
+		c.http = &http.Client{Timeout: 10 * time.Second}
+		c.openFile = func(string) (*ui.VideoPlayer, error) {
+			v := &fakeVideo{closed: make(chan struct{})}
+			p, err := ui.NewVideoPlayer(v)
+			if err != nil {
+				_ = v.Close()
+				return nil, err
+			}
+			return p, nil
+		}
+
+		// Immediately burst fetches while startup trimDir is still running.
+		for _, cover := range []string{"a", "b", "c", "d"} {
+			c.Get(h.master(cover), 512)
+		}
+		if round%2 == 0 {
+			c.StopAll()
+			c.Get(h.master("e"), 512)
+		}
+		// Drain any callbacks posted before Close.
+		for draining := true; draining; {
+			select {
+			case fn := <-posted:
+				fn()
+			default:
+				draining = false
+			}
+		}
+		c.Close()
+		// Drain any callbacks posted right before Close completed; they must
+		// see c.closed == true and become no-ops.
+		for draining := true; draining; {
+			select {
+			case fn := <-posted:
+				fn()
+			default:
+				draining = false
+			}
+		}
+
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if strings.HasSuffix(e.Name(), ".part") {
+				t.Fatalf("round %d: leftover .part file %s after Close", round, e.Name())
+			}
+		}
+	}
+}
