@@ -3913,13 +3913,13 @@ func (msgs Messages) AlbumFigureSize() string {
 	return Catalog.Format(msgs.locale, "albumFigureSize", nil)
 }
 
-// AlbumFigureTotalTime says "Total time"
+// AlbumFigureTotalTime says "Elapsed"
 // in the language the app shows.
 func AlbumFigureTotalTime() string {
 	return i18n.Say(func(l string) string { return In(l).AlbumFigureTotalTime() })
 }
 
-// AlbumFigureTotalTime says "Total time"
+// AlbumFigureTotalTime says "Elapsed"
 // in the language of msgs.
 func (msgs Messages) AlbumFigureTotalTime() string {
 	return Catalog.Format(msgs.locale, "albumFigureTotalTime", nil)

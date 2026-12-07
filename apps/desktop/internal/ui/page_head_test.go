@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
@@ -36,11 +37,30 @@ func TestAWholeRecordWithoutARunReadsItsSizeAndTime(t *testing.T) {
 	run(func() bool { return s.Search.Album.Status == store.SearchReady })
 	tt := stillTester(a.View, 1280, 800)
 	tt.Frame()
-	for _, want := range []string{"SIZE", "TOTAL TIME", "REGION", "TRACKS"} {
+	for _, want := range []string{"SIZE", "ELAPSED", "REGION", "TRACKS"} {
 		if !tt.HasText(want) {
 			t.Fatalf("a whole record's head lacks %q: %q", want, tt.Texts())
 		}
 	}
+	// Verify ELAPSED fits cleanly inside its hero column without clipping or
+	// colliding with REGION even in a narrow 900x560 window with sidebar open.
+	tt.Resize(900, 560)
+	if !a.SidebarShown() {
+		a.ToggleSidebar()
+	}
+	tt.Frame()
+	elRect, ok1 := tt.Find("ELAPSED")
+	regRect, ok2 := tt.Find("REGION")
+	if !ok1 || !ok2 {
+		t.Fatalf("compact head with sidebar missing ELAPSED or REGION: %q", tt.Texts())
+	}
+	colW := (pageHero(a.pageWidth(), a.heroCompact()).width - 3*heroGap) / 4
+	shapedW := ui.ShapeText("ELAPSED", style.Of(style.FontSize(11), style.FontWeight(600), style.LetterSpacing(0.77)), 0).Width
+	if shapedW > colW || elRect.X+elRect.W >= regRect.X {
+		t.Errorf("ELAPSED (shaped=%.1f, rect=%+v) exceeds column %.1f or overlaps REGION (%+v) at 900x560 with sidebar", shapedW, elRect, colW, regRect)
+	}
+	tt.Resize(1280, 800)
+	tt.Frame()
 	run(func() bool { a.Store.WatchRun(true); return s.Search.Album.Run.OK })
 	tt.Frame()
 	r := s.Search.Album.Run
