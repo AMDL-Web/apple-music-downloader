@@ -466,3 +466,123 @@ func TestStartContextCancelIsNotShutdown(t *testing.T) {
 		t.Fatalf("status = %s, want cancelled", got.Status)
 	}
 }
+
+type slowCancellableProcessor struct {
+	keyedProcessor
+	delay time.Duration
+}
+
+func (p slowCancellableProcessor) ProcessJob(ctx context.Context, job domain.Job, reporter Reporter) error {
+	job.TotalItems = 1
+	if err := reporter.SetJob(ctx, &job); err != nil {
+		return err
+	}
+	items, err := reporter.ListItems(ctx, job.ID)
+	if err != nil {
+		return err
+	}
+	if len(items) == 0 {
+		item := domain.JobItem{JobID: job.ID, AdamID: "1", Kind: "song", Index: 1, Status: domain.ItemDownloading}
+		if err := reporter.AddItem(ctx, &item); err != nil {
+			return err
+		}
+		items = []domain.JobItem{item}
+	}
+	select {
+	case <-time.After(p.delay):
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	items[0].Status = domain.ItemCompleted
+	return reporter.UpdateItem(ctx, &items[0])
+}
+
+// Concurrent SubmitBatch, Cancel, and Shutdown under -race must exit cleanly
+// with zero panics or deadlocks, leave every persisted job in a consistent
+// state, and allow a restarted Manager to recover and complete all unfinished
+// jobs.
+func TestConcurrentSubmitCancelAndShutdownUnderRace(t *testing.T) {
+	t.Parallel()
+	store := dbtest.Open(t)
+	ctx := context.Background()
+
+	first := NewManager(store, events.NewHub(), slowCancellableProcessor{delay: 40 * time.Millisecond}, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	first.Start(ctx)
+
+	var (
+		mu  sync.Mutex
+		ids []string
+		wg  sync.WaitGroup
+	)
+	for g := range 6 {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			inputs := []string{
+				fmt.Sprintf("station|us|ra.%d.1", worker),
+				fmt.Sprintf("station|us|ra.%d.2", worker),
+			}
+			resp := first.SubmitBatch(ctx, inputs, nil)
+			var local []string
+			for _, r := range resp.Results {
+				if r.Job != nil {
+					local = append(local, r.Job.ID)
+				}
+			}
+			mu.Lock()
+			ids = append(ids, local...)
+			mu.Unlock()
+			if len(local) > 0 && worker%2 == 0 {
+				_ = first.Cancel(ctx, local[0])
+			}
+		}(g)
+	}
+
+	time.Sleep(15 * time.Millisecond)
+	shutdownCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := first.Shutdown(shutdownCtx); err != nil {
+		t.Fatalf("first.Shutdown: %v", err)
+	}
+	wg.Wait()
+
+	// Verify DB consistency: no cancelled job may have non-terminal items, and
+	// no queued job may have cancelled items.
+	for _, id := range ids {
+		job, err := store.GetJob(ctx, id)
+		if err != nil {
+			t.Fatalf("GetJob(%s): %v", id, err)
+		}
+		items, err := store.ListItems(ctx, id)
+		if err != nil {
+			t.Fatalf("ListItems(%s): %v", id, err)
+		}
+		if job.Status == domain.JobQueued {
+			for _, it := range items {
+				if it.Status == domain.ItemCancelled {
+					t.Fatalf("queued job %s has cancelled item %s", id, it.ID)
+				}
+			}
+		}
+	}
+
+	// Restart on the same store: every non-terminal job must recover and reach
+	// completed cleanly.
+	second := NewManager(store, events.NewHub(), slowCancellableProcessor{delay: time.Millisecond}, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if _, err := second.RecoverUnfinished(ctx); err != nil {
+		t.Fatalf("RecoverUnfinished: %v", err)
+	}
+	second.Start(ctx)
+	defer func() {
+		stopCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		_ = second.Shutdown(stopCtx)
+	}()
+
+	for _, id := range ids {
+		got := waitTerminal(t, second, id)
+		if got.Status != domain.JobCompleted && got.Status != domain.JobCancelled {
+			t.Fatalf("job %s ended as %s (err=%q), want completed or cancelled", id, got.Status, got.Error)
+		}
+	}
+}

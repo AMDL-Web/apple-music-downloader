@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -1639,6 +1640,150 @@ func TestByteBudgetCancelDoesNotLeak(t *testing.T) {
 	b.mu.Unlock()
 	if avail != maxCap || waiters != 0 {
 		t.Fatalf("byteBudget leaked: avail=%d maxCap=%d waiters=%d", avail, maxCap, waiters)
+	}
+}
+
+// Under simultaneous budget saturation, mid-flight cancellation of peer tracks,
+// and transient HTTP 503 Range retries, surviving tracks must still complete
+// byte-exact with zero leaked memBudget/extraConns permits and bounded wakeups.
+func TestSegmentedDownloadSaturatedPoolWithCancelAndRetries(t *testing.T) {
+	t.Parallel()
+	const (
+		chunkSize = 64 * 1024
+		numChunks = 8
+	)
+	payload := deterministicPayload(numChunks * chunkSize)
+	wantHash := sha256.Sum256(payload)
+
+	var rangeReqs atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("ETag", `"sat-cancel-retry"`)
+		rh := r.Header.Get("Range")
+		if rh == "" {
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			w.WriteHeader(http.StatusOK)
+			for off := 0; off < len(payload); off += 32 * 1024 {
+				end := min(off+32*1024, len(payload))
+				if _, err := w.Write(payload[off:end]); err != nil {
+					return
+				}
+				w.(http.Flusher).Flush()
+				select {
+				case <-time.After(3 * time.Millisecond):
+				case <-r.Context().Done():
+					return
+				}
+			}
+			return
+		}
+		// Inject transient 503 on every 5th Range request to exercise retry
+		// handback under budget pressure.
+		if rangeReqs.Add(1)%5 == 0 {
+			w.Header().Set("Retry-After", "0")
+			http.Error(w, "busy", http.StatusServiceUnavailable)
+			return
+		}
+		start, end, ok := parseTestRangeHeader(rh, int64(len(payload)))
+		if !ok {
+			http.Error(w, "bad range", http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		part := payload[start : end+1]
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+		w.Header().Set("Content-Length", strconv.Itoa(len(part)))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(part)
+	}))
+	defer server.Close()
+
+	pool := &segmentPool{
+		extraConns: limits.NewSemaphore(2),
+		memBudget:  newByteBudget(chunkSize),
+	}
+	cfg := &segmentConfig{
+		perTrack:   4,
+		minBytes:   2 * chunkSize,
+		chunkBytes: chunkSize,
+		pool:       pool,
+		retryBackoff: func(int, time.Duration) time.Duration {
+			return time.Millisecond
+		},
+	}
+
+	dir := t.TempDir()
+	parentCtx, parentCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer parentCancel()
+
+	cancelCtx, cancelPeers := context.WithCancel(parentCtx)
+	defer cancelPeers()
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 4)
+	for i := range 4 {
+		wg.Add(1)
+		trackCtx := parentCtx
+		expectCancel := i%2 == 1
+		if expectCancel {
+			trackCtx = cancelCtx
+		}
+		go func(idx int, ctx context.Context, canceled bool) {
+			defer wg.Done()
+			p, err := downloadToCheckpointWithSegments(
+				ctx, server.Client(), server.URL, dir, testResumeOwner, fmt.Sprintf("mix-%d.m4a", idx),
+				5*time.Second, cfg, nil,
+			)
+			if canceled {
+				if err == nil {
+					return // finished before cancel landed
+				}
+				if !errors.Is(err, context.Canceled) {
+					errs <- fmt.Errorf("canceled track %d returned %v, want context.Canceled", idx, err)
+				}
+				return
+			}
+			if err != nil {
+				errs <- fmt.Errorf("surviving track %d: %w", idx, err)
+				return
+			}
+			raw, err := os.ReadFile(p)
+			if err != nil {
+				errs <- err
+				return
+			}
+			if sha256.Sum256(raw) != wantHash {
+				errs <- fmt.Errorf("surviving track %d hash mismatch", idx)
+			}
+		}(i, trackCtx, expectCancel)
+	}
+
+	// Cancel peer tracks mid-flight while budget and extraConns are contended.
+	time.Sleep(15 * time.Millisecond)
+	cancelPeers()
+
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+
+	pool.memBudget.mu.Lock()
+	avail, maxCap := pool.memBudget.avail, pool.memBudget.maxCap
+	waiters := len(pool.memBudget.waiters)
+	grants := pool.memBudget.waiterGrants
+	pool.memBudget.mu.Unlock()
+	if avail != maxCap || waiters != 0 {
+		t.Fatalf("memBudget leaked under cancel+retry saturation: avail=%d maxCap=%d waiters=%d", avail, maxCap, waiters)
+	}
+	if grants > 200 {
+		t.Fatalf("byteBudget waiterGrants = %d, want <= 200", grants)
+	}
+	for i := range 2 {
+		rel, ok := pool.extraConns.TryAcquire()
+		if !ok {
+			t.Fatalf("extraConns permit %d leaked", i)
+		}
+		defer rel()
 	}
 }
 
