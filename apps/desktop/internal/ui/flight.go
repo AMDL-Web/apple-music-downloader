@@ -124,15 +124,17 @@ const (
 // tone (widgets.Cover's Color), dim and how much of a hero cover's shadow
 // it drops, which the page's cover takes on its way (flySourceCover).
 type flightSrc struct {
-	box      ui.Rect
-	text     string
-	size     float32
-	maxLines int
-	color    style.Color
-	ink      float32
-	build    func() ui.Element
-	hi       bool
-	ok       bool
+	box        ui.Rect
+	text       string
+	size       float32
+	maxLines   int
+	color      style.Color
+	ink        float32
+	build      func() ui.Element
+	hi         bool
+	ok         bool
+	truncated  bool
+	truncKnown bool
 
 	tone, dim, shadow float32
 }
@@ -140,9 +142,11 @@ type flightSrc struct {
 // flightText is where a text of the page that morphs is laid out, its
 // font size and color.
 type flightText struct {
-	box   ui.Rect
-	size  float32
-	color style.Color
+	box        ui.Rect
+	size       float32
+	color      style.Color
+	truncated  bool
+	truncKnown bool
 }
 
 // flightLabel is where the page's label is laid out, what it says and its
@@ -187,6 +191,7 @@ type flightSourceReg struct {
 	dimFn    func() float32
 	shadow   float32
 	shadowFn func() float32
+	trunc    ui.Reader[bool]
 	hidden   bool
 }
 
@@ -225,6 +230,7 @@ type flightDestReg struct {
 	span    ui.Span
 	room    float32
 	roomFn  func() float32
+	trunc   ui.Reader[bool]
 	kind    destKind
 }
 
@@ -338,6 +344,7 @@ type flight struct {
 	closeWait   int
 	coverEl     ui.Element
 	surfEl      ui.Element
+	artistCopy  ui.Element
 	sources     []*flightSourceReg
 	cards       []*flightCardReg
 	badges      []*flightBadgeReg

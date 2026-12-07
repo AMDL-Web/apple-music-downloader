@@ -12,32 +12,7 @@ import (
 	mp4ff "github.com/Eyevinn/mp4ff/mp4"
 )
 
-// ac3CRC16Table holds the ETSI TS 102 366 CRC-16 lookup table (polynomial
-// x^16 + x^15 + x^2 + 1 = 0x8005, MSB-first, initial remainder 0x0000).
-var ac3CRC16Table [256]uint16
-
-func init() {
-	const poly uint16 = 0x8005
-	for i := range ac3CRC16Table {
-		crc := uint16(i) << 8
-		for range 8 {
-			if crc&0x8000 != 0 {
-				crc = (crc << 1) ^ poly
-			} else {
-				crc <<= 1
-			}
-		}
-		ac3CRC16Table[i] = crc
-	}
-}
-
-func ac3CRC16(data []byte) uint16 {
-	var crc uint16
-	for _, b := range data {
-		crc = (crc << 8) ^ ac3CRC16Table[byte(crc>>8)^b]
-	}
-	return crc
-}
+// ac3CRC16 is implemented in ac3_crc16_*.go / ac3_crc16_*.s.
 
 // ac3FrameSizeWords is ETSI TS 102 366 Table 4.13: AC-3 syncframe length in
 // 16-bit words indexed by [frmsizecod][fscod] (0=48 kHz, 1=44.1 kHz, 2=32 kHz).
@@ -117,12 +92,15 @@ func verifyDolbyPacket(codec string, pkt []byte) error {
 			}
 			frame := rem[:frameBytes]
 			// ETSI TS 102 366 §4.1.1: crc1 covers the first floor(5/8 * words)
-			// 16-bit words after the syncword.
+			// 16-bit words after the syncword. Because CRC-16 is linear with
+			// zero initial remainder, a zero crc1 residue means the remainder
+			// entering frame[crc1End:] is already 0, so crc2 only needs to
+			// continue over the remaining tail frame[crc1End:frameBytes].
 			crc1End := ((5 * words) >> 3) * 2
 			if ac3CRC16(frame[2:crc1End]) != 0 {
 				return fmt.Errorf("AC-3 crc1 mismatch at offset %d", off)
 			}
-			if ac3CRC16(frame[2:frameBytes]) != 0 {
+			if ac3CRC16(frame[crc1End:frameBytes]) != 0 {
 				return fmt.Errorf("AC-3 crc2 mismatch at offset %d", off)
 			}
 			off += frameBytes

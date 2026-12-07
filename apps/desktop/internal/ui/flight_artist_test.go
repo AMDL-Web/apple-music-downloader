@@ -215,22 +215,67 @@ func TestHeroArtistFlightNeverRunsWordMorph(t *testing.T) {
 }
 
 // TestArtistFlightWidthGuardsUntruncatedAndInterpolatesTruncated verifies that
-// artistFlightWidth never triggers a spurious ellipsis on short artists and
-// smoothly spans src.box.W..dst.box.W when truncated.
+// artistFlightWidth never triggers a spurious ellipsis on untruncated artists
+// (even when optical tracking or hinting makes dst narrower than linear scaling
+// of src) and smoothly spans src.box.W..dst.box.W when truncated.
 func TestArtistFlightWidthGuardsUntruncatedAndInterpolatesTruncated(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	stillTester(func() {
-		shortText := "ReoNa"
-		fullShortSrc := ui.ShapeRichText([]ui.Span{{Text: shortText, Style: style.FontSize(heroBy)}}, style.Attr{}, 0).Width
-		fullShortDst := ui.ShapeRichText([]ui.Span{{Text: shortText, Style: style.FontSize(heroArtist)}}, style.Attr{}, 0).Width
-		shortSrc := flightSrc{text: shortText, size: heroBy, box: ui.Rect{W: fullShortSrc}}
-		shortDst := flightText{size: heroArtist, box: ui.Rect{W: fullShortDst}}
-		for _, k := range []float32{0, 0.5, 1} {
-			s := lerp(1, heroArtist/heroBy, k)
-			if w := artistFlightWidth(shortSrc, shortDst, k, s); w < fullShortSrc {
-				t.Errorf("short artist at t=%.1f: width %.2f < fullSrc %.2f", k, w, fullShortSrc)
+		s1 := float32(heroArtist) / float32(heroBy)
+		for _, shortText := range []string{"ReoNa", "YOASOBI", "MyGO!!!!!"} {
+			fullShortSrc := ui.ShapeText(shortText, style.FontSize(heroBy), 0).Width
+			fullShortDst := ui.ShapeText(shortText, style.FontSize(heroArtist), 0).Width
+			shortSrc := flightSrc{text: shortText, size: heroBy, box: ui.Rect{W: fullShortSrc}}
+			shortDst := flightText{size: heroArtist, box: ui.Rect{W: fullShortDst}}
+			for _, k := range []float32{0, 0.05, 0.5, 1} {
+				s := lerp(1, s1, k)
+				if w := artistFlightWidth(shortSrc, shortDst, k, s); w < fullShortSrc {
+					t.Errorf("%q at t=%.2f (s=%.3f): width %.2f < fullSrc %.2f", shortText, k, s, w, fullShortSrc)
+				}
 			}
+		}
+
+		// Explicit macOS SF Pro optical-tracking case: 17pt advance (70pt) is
+		// narrower than linear 15pt*(17/15) (71.4pt), yet neither endpoint is
+		// truncated. Must never shrink below fullSrc (63pt) mid-flight.
+		sfSrc := flightSrc{text: "MyGO!!!!!", size: heroBy, box: ui.Rect{W: 63}}
+		sfDst := flightText{size: heroArtist, box: ui.Rect{W: 70}}
+		for _, k := range []float32{0, 0.03, 0.5, 1} {
+			s := lerp(1, s1, k)
+			if w := artistFlightWidthMeasured(sfSrc, sfDst, k, s, 63, 70); w < 64 {
+				t.Errorf("SF Pro optical tracking at t=%.2f: width %.2f < 64", k, w)
+			}
+		}
+
+		// Ground-truth truncKnown=true overrides shaping mismatch (e.g. locale
+		// fallback fonts) so an untruncated live element never spuriously clips.
+		locSrc := flightSrc{text: "MyGO!!!!!", size: heroBy, box: ui.Rect{W: 65}, truncated: false, truncKnown: true}
+		locDst := flightText{size: heroArtist, box: ui.Rect{W: 71}, truncated: false, truncKnown: true}
+		if w := artistFlightWidthMeasured(locSrc, locDst, 1, s1, 64, 73); w < 66 {
+			t.Errorf("truncKnown=false at t=1: width %.2f < 66", w)
+		}
+
+		// Mixed truncation: source truncated, destination untruncated reveals
+		// cleanly to full width at t=1.
+		mixSrc := flightSrc{text: "Medium Artist Name", size: heroBy, box: ui.Rect{W: 120}, truncated: true, truncKnown: true}
+		mixDst := flightText{size: heroArtist, box: ui.Rect{W: 175}, truncated: false, truncKnown: true}
+		if w0 := artistFlightWidthMeasured(mixSrc, mixDst, 0, 1, 160, 175); w0 != 120 {
+			t.Errorf("src-only truncated at t=0: width %.2f, want 120", w0)
+		}
+		if w1 := artistFlightWidthMeasured(mixSrc, mixDst, 1, s1, 160, 175); w1 < 161 {
+			t.Errorf("src-only truncated at t=1: width %.2f < 161", w1)
+		}
+
+		// Mixed truncation: source untruncated, destination truncated starts
+		// untruncated at t=0 and lands at dst.box.W at t=1.
+		revSrc := flightSrc{text: "Medium Artist Name", size: heroBy, box: ui.Rect{W: 160}, truncated: false, truncKnown: true}
+		revDst := flightText{size: heroArtist, box: ui.Rect{W: 140}, truncated: true, truncKnown: true}
+		if w0 := artistFlightWidthMeasured(revSrc, revDst, 0, 1, 160, 175); w0 < 161 {
+			t.Errorf("dst-only truncated at t=0: width %.2f < 161", w0)
+		}
+		if vis1 := artistFlightWidthMeasured(revSrc, revDst, 1, s1, 160, 175) * s1; vis1 < 139.5 || vis1 > 140.5 {
+			t.Errorf("dst-only truncated visual width at t=1: %.2f, want 140", vis1)
 		}
 
 		longSrc := flightSrc{text: longHeroArtist, size: heroBy, box: ui.Rect{W: 410}}
@@ -238,11 +283,156 @@ func TestArtistFlightWidthGuardsUntruncatedAndInterpolatesTruncated(t *testing.T
 		if w0 := artistFlightWidth(longSrc, longDst, 0, 1); w0 != 410 {
 			t.Errorf("long artist at t=0: width %.2f, want 410", w0)
 		}
-		s1 := float32(heroArtist) / float32(heroBy)
 		if vis1 := artistFlightWidth(longSrc, longDst, 1, s1) * s1; vis1 < 703.5 || vis1 > 704.5 {
 			t.Errorf("long artist visual width at t=1: %.2f, want 704", vis1)
 		}
 	}, 400, 100).Frame()
+}
+
+// TestHeroArtistFlightNeverSpuriouslyTruncatesUntruncatedArtist verifies that
+// every frame of opening and closing a queue hero -> album page flight keeps
+// untruncated artists (including ones whose 17pt advance is tighter than linear
+// scaling of 15pt, like "YOASOBI" / "ReoNa" on Linux Pango or "MyGO!!!!!" on
+// macOS SF Pro) wide enough to avoid any transient ellipsis.
+func TestHeroArtistFlightNeverSpuriouslyTruncatesUntruncatedArtist(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	for _, tc := range []struct {
+		name   string
+		title  string
+		artist string
+	}{
+		{"yoasobi", "THE BOOK 3", "YOASOBI"},
+		{"reona", "HUMAN", "ReoNa"},
+		{"mygo", "迷跡波", "MyGO!!!!!"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := newTestApp(remoteSettings())
+			a.Theme = "dark"
+			a.PageMotion = true
+			a.FlatBackdrop = true
+			a.Screen = ScreenQueue
+
+			now := time.Now()
+			started := now.Add(-21 * time.Second)
+			jobID := "j-" + tc.name
+			items := make([]domain.JobItem, 4)
+			for i := range items {
+				items[i] = domain.JobItem{
+					ID: fmt.Sprintf("it-%d", i+1), JobID: jobID, Index: i + 1,
+					Title: fmt.Sprintf("Track %d", i+1), AdamID: fmt.Sprintf("t-%d", i+1),
+					Status: domain.ItemCompleted, DurationMS: 210_000,
+					Codec: "alac", BitDepth: 24, SampleRate: 96000, FileSize: 80_000_000,
+				}
+			}
+			job := domain.Job{
+				ID: jobID, Type: "album", Status: domain.JobCompleted,
+				Input:        "https://music.apple.com/cn/album/test/1700000001",
+				ResourceKind: domain.ResourceAlbum, ResourceID: "1700000001",
+				Title: tc.title, ArtistName: tc.artist,
+				ArtistURL:  "https://music.apple.com/cn/artist/test/1600000001",
+				Storefront: "cn",
+				TotalItems: 4, CompletedItems: 4,
+				StartedAt: &started, FinishedAt: &now,
+			}
+			a.Store.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{job}})
+			a.Store.Job(jobID).Items = items
+
+			tt := ui.NewTester(a.View, 1280, 800)
+			tt.SetScale(2)
+			tt.SetDark(true)
+			tt.Frame()
+			tt.Frame()
+
+			fullSrc := ui.ShapeText(tc.artist, style.FontSize(heroBy), 0).Width
+			var watchedCopy ui.Element
+			var copyTrunc ui.Reader[bool]
+
+			checkFrame := func(dir string, step int) (morphed, checkedCopy bool) {
+				f := &a.fly
+				if !f.moving || f.paired[partArtist] != morphs {
+					return false, false
+				}
+				src := f.src[partArtist]
+				dst := f.texts[partArtist]
+				if src.truncKnown && src.truncated {
+					t.Fatalf("%s step %d: untruncated source artist %q marked truncated", dir, step, tc.artist)
+				}
+				if dst.truncKnown && dst.truncated {
+					t.Fatalf("%s step %d: untruncated dest artist %q marked truncated", dir, step, tc.artist)
+				}
+				tval := f.travel()
+				sc := float32(1)
+				if tval > 0 && src.size > 0 {
+					sc = lerp(1, dst.size/src.size, tval)
+				}
+				// Verify both the width formula and the actual mounted flying
+				// copy stay >= fullSrc and never report Truncated=true.
+				if w := artistFlightWidth(src, dst, tval, sc); w < fullSrc {
+					t.Fatalf("%s step %d (q=%.3f t=%.3f sc=%.3f): artistFlightWidth=%.2f < fullSrc=%.2f",
+						dir, step, f.q, tval, sc, w, fullSrc)
+				}
+				if f.artistCopy.Valid() {
+					if f.artistCopy != watchedCopy {
+						watchedCopy = f.artistCopy
+						copyTrunc = watchedCopy.Truncated()
+					}
+					if lb := f.artistCopy.LayoutBounds(); lb.W > 0 {
+						checkedCopy = true
+						if lb.W < fullSrc {
+							t.Fatalf("%s step %d (q=%.3f t=%.3f sc=%.3f): mounted artistCopy LayoutBounds.W=%.2f < fullSrc=%.2f",
+								dir, step, f.q, tval, sc, lb.W, fullSrc)
+						}
+					}
+					if copyTrunc != nil && copyTrunc.Peek() {
+						t.Fatalf("%s step %d (q=%.3f t=%.3f sc=%.3f): mounted artistCopy reported Truncated=true",
+							dir, step, f.q, tval, sc)
+					}
+				}
+				return true, checkedCopy
+			}
+
+			a.openingFrom(heroFrom(a.Store.Job(jobID)))
+			a.OpenJob(jobID)
+			a.Store.Search.Album.Status = store.SearchReady
+			a.Store.Search.Album.Album = client.Album{
+				ID: "1700000001", Title: tc.title, ArtistName: tc.artist,
+				ArtistID: "1600000001", Storefront: "cn", TrackCount: 4, DiscCount: 1,
+			}
+
+			tt.Frame()
+			sawOpen, sawOpenCopy := false, false
+			for step := range 25 {
+				tt.Advance(25 * time.Millisecond)
+				m, c := checkFrame("open", step)
+				sawOpen = sawOpen || m
+				sawOpenCopy = sawOpenCopy || c
+				if !a.fly.moving {
+					break
+				}
+			}
+			if !sawOpen || !sawOpenCopy {
+				t.Fatalf("expected opening flight to morph and inspect artistCopy for %q (morphed=%v copy=%v)", tc.artist, sawOpen, sawOpenCopy)
+			}
+
+			a.Back()
+			tt.Frame()
+			sawClose, sawCloseCopy := false, false
+			for step := range 25 {
+				tt.Advance(25 * time.Millisecond)
+				m, c := checkFrame("close", step)
+				sawClose = sawClose || m
+				sawCloseCopy = sawCloseCopy || c
+				if a.Screen == ScreenQueue && !a.fly.moving {
+					break
+				}
+			}
+			if !sawClose || !sawCloseCopy {
+				t.Fatalf("expected closing flight to morph and inspect artistCopy for %q (morphed=%v copy=%v)", tc.artist, sawClose, sawCloseCopy)
+			}
+		})
+	}
 }
 
 // TestWordMorphRespectsMaxLinesAndSingleLineHeight verifies that wordMorph

@@ -94,7 +94,7 @@ func TestAlbumOpensFromSearchAndBackReturnsThere(t *testing.T) {
 	}
 	// A whole record with no run in the store shows what it made, in the
 	// figures a finished run has, and no pill for being in the library.
-	for _, want := range []string{"SIZE", "TOTAL TIME", "REGION", "TRACKS"} {
+	for _, want := range []string{"SIZE", "ELAPSED", "REGION", "TRACKS"} {
 		if !tt.HasText(want) {
 			t.Errorf("no %q for a whole record with no run in the store", want)
 		}
