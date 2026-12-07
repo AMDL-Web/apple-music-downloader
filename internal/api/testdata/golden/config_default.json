@@ -34,6 +34,8 @@
       "max_parallel_downloads": 16,
       "max_running_jobs": 3,
       "media_cdn_ip": "",
+      "motion_cover_files": [],
+      "motion_cover_quality": "hevc",
       "overwrite_existing": false,
       "playlist_path_format": "playlists/{PlaylistName}/{SongNumber:02d}. {SongName}",
       "progress_event_interval_ms": 500,

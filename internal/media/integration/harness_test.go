@@ -186,6 +186,15 @@ func (c *catalog) MotionArtworkViaWebToken(context.Context, string, string) (app
 	return c.motion, nil
 }
 
+func (c *catalog) PlaylistMotionArtworkViaWebToken(context.Context, string, string) (applemusic.MotionArtwork, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.motion.IsZero() {
+		return applemusic.MotionArtwork{}, errors.New("no motion artwork")
+	}
+	return c.motion, nil
+}
+
 // testConfig simulates fast transfers into fresh directories. ALAC comes
 // first; a song without a manifest falls back to AAC-LC, which needs none.
 func testConfig(t *testing.T) config.Config {

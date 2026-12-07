@@ -125,6 +125,8 @@ var overrideExclusions = map[string]bool{
 	"download.save_album_cover":     true,
 	"download.save_artist_cover":    true,
 	"download.save_playlist_cover":  true,
+	"download.motion_cover_files":   true,
+	"download.motion_cover_quality": true,
 	"download.embed_lyrics":         true,
 	"download.lyrics_files":         true,
 	"download.lyrics_timing":        true,

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"amdl/internal/domain"
 	ammp4 "github.com/AMDL-Web/amcore-go/mp4"
 	mp4ff "github.com/Eyevinn/mp4ff/mp4"
 )
@@ -52,13 +53,16 @@ type decryptToFlatOptions struct {
 }
 
 type fragmentVerifyResult struct {
-	parseErrSample    int
-	unterminated      int
-	firstUnterminated int
-	repairedPackets   int
-	packetErrSample   int
-	packetErr         error
-	decryptErr        error
+	parseErrSample         int
+	unterminated           int
+	firstUnterminated      int
+	repairedPackets        int
+	damagedEscapeFrames    int
+	invisibleDamagedFrames int
+	damagedFrameIndices    []int
+	packetErrSample        int
+	packetErr              error
+	decryptErr             error
 }
 
 // decryptToFlatAudioFile streams an encrypted fragmented MP4 through
@@ -396,20 +400,36 @@ func (s *progressiveMuxSink) processSampleRange(
 		sampleNum := baseSampleNum + i
 		switch codec {
 		case "alac":
-			bodyEnd := ammp4.FindALACBodyEndBit(pkt, alacParams)
-			if bodyEnd < 0 {
+			st := ammp4.InspectALACPacket(pkt, alacParams)
+			if !st.Valid() {
 				if res.parseErrSample == 0 {
 					res.parseErrSample = sampleNum
 				}
 				continue
 			}
-			totalBits := len(pkt) * 8
-			if bodyEnd < totalBits && !ammp4.HasALACEndTag(pkt, bodyEnd) {
-				if patchALACPacketTerminator(pkt, bodyEnd) {
-					res.repairedPackets++
+			damagedEscape := st.DamagedEscape()
+			if damagedEscape {
+				res.damagedEscapeFrames++
+				if st.InvisibleDamagedEscape() {
+					res.invisibleDamagedFrames++
 				}
 			}
-			if ammp4.HasALACEndTag(pkt, bodyEnd) && totalBits-(bodyEnd+3) <= 8 {
+			patched := false
+			if st.NeedsRepair() {
+				if ammp4.PatchALACPacketTerminator(pkt, st.BodyEndBit) {
+					res.repairedPackets++
+					patched = true
+				}
+			}
+			if damagedEscape || patched {
+				if len(res.damagedFrameIndices) < domain.MaxALACDamageFrameIndices {
+					res.damagedFrameIndices = append(res.damagedFrameIndices, sampleNum)
+				}
+			}
+			if patched {
+				st = ammp4.InspectALACPacket(pkt, alacParams)
+			}
+			if st.CleanTerminator() {
 				continue
 			}
 			if res.unterminated == 0 {
@@ -444,6 +464,12 @@ func (s *progressiveMuxSink) mergeVerifyResult(r fragmentVerifyResult) {
 	}
 	s.unterminated += r.unterminated
 	s.repairedPackets += r.repairedPackets
+	s.damagedEscapeFrames += r.damagedEscapeFrames
+	s.invisibleDamagedFrames += r.invisibleDamagedFrames
+	if len(r.damagedFrameIndices) > 0 && len(s.damagedFrameIndices) < domain.MaxALACDamageFrameIndices {
+		rem := domain.MaxALACDamageFrameIndices - len(s.damagedFrameIndices)
+		s.damagedFrameIndices = append(s.damagedFrameIndices, r.damagedFrameIndices[:min(rem, len(r.damagedFrameIndices))]...)
+	}
 	if s.packetErr == nil && r.packetErr != nil {
 		s.packetErrSample = r.packetErrSample
 		s.packetErr = r.packetErr

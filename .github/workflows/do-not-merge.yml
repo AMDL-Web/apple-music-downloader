@@ -23,7 +23,9 @@ jobs:
   # 2. Blocks auto-opened issue-intake / `lyjw131[bot]` PRs (`intake/*`,
   #    `intake: auto-pr`, or author `lyjw131[bot]`) until they are Ready for
   #    Review AND carry at least one non-bot human maintainer APPROVED review
-  #    on the current head commit.
+  #    (carried over across verified `lyjw131[bot]` / maintainer follow-up
+  #    commits such as review fixes or main syncs, while still blocking any
+  #    CHANGES_REQUESTED, manual DISMISSED, force-push, or untrusted commits).
   do-not-merge:
     runs-on: ubuntu-latest
     timeout-minutes: 10

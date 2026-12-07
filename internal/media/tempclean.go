@@ -14,7 +14,7 @@ import (
 // fix- and check- ffmpeg working dirs). Resumable encrypted downloads use the
 // separate resume- prefix and intentionally survive startup cleanup so
 // RecoverUnfinished can continue them.
-var tempArtifactPrefixes = []string{"raw-", "dec-", "flat-", "fix-", "check-", ".mp4tag-shell-", ".amdl-probe-"}
+var tempArtifactPrefixes = []string{"raw-", "dec-", "flat-", "fix-", "check-", "motion-", ".mp4tag-shell-", ".amdl-probe-"}
 
 // CleanupStaleTemp removes leftover downloader scratch files and directories
 // from a previous run under dir. It only touches entries whose names match the

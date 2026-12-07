@@ -343,7 +343,7 @@ const ACTIVITY_VIEWS = {
   lyrics_refreshed: ['Lyrics refreshed', 'neutral'],
   codec_fallback: ['Codec fallback', 'warning'],
   codec_failed: ['Codec failed', 'warning'],
-  alac_repaired: ['ALAC repaired', 'neutral'],
+  alac_repaired: ['ALAC source damaged', 'warning'],
   integrity_overruled: ['Quick check overruled', 'neutral'],
   operation_retry: ['Retrying', 'warning'],
   operation_exhausted: ['Gave up', 'danger'],
@@ -384,4 +384,52 @@ const TERMINAL = new Set(['completed', 'failed', 'cancelled']);
 /** Whether a job status is terminal. */
 export function isTerminal(status) {
   return TERMINAL.has(status);
+}
+
+/**
+ * Formats persisted ALAC escape-frame damage (`item.alac_damage` / `file.alac_damage`)
+ * into a short badge label and a full detail sentence with timestamps.
+ * Returns null when no damage is recorded.
+ */
+export function alacDamageView(dmg, sampleRate = 0) {
+  if (!dmg || typeof dmg !== 'object') return null;
+  const escaped = Number(dmg.damaged_escape_frames) || 0;
+  const patched = Number(dmg.patched_packets) || 0;
+  const confirmedEscape = escaped > 0;
+  const count = confirmedEscape ? escaped : patched;
+  if (count <= 0) return null;
+  const invisible = Number(dmg.invisible_damaged_frames) || 0;
+  const indices = Array.isArray(dmg.frame_indices) ? dmg.frame_indices.filter((n) => Number.isFinite(n) && n > 0) : [];
+  const spf = Number(dmg.samples_per_frame) || 4096;
+  const rate = Number(sampleRate) || 0;
+
+  let where = '';
+  if (rate > 0 && indices.length > 0) {
+    const shown = indices.slice(0, 5).map((idx) => {
+      const tenths = Math.round((idx * spf * 10) / rate);
+      const mins = Math.floor(tenths / 600);
+      const secs = Math.floor((tenths % 600) / 10);
+      const frac = tenths % 10;
+      return `${mins}:${String(secs).padStart(2, '0')}.${frac}`;
+    });
+    where = shown.join(', ');
+    if (count > shown.length) where += ` (+${count - shown.length} more)`;
+  } else if (indices.length > 0) {
+    const shown = indices.slice(0, 5).map((idx) => `#${idx}`);
+    where = `frame ${shown.join(', ')}`;
+    if (count > shown.length) where += `, +${count - shown.length} more`;
+  }
+
+  const loc = where ? ` at ${where}` : '';
+  if (confirmedEscape) {
+    const noun = count === 1 ? 'frame' : 'frames';
+    const badge = `${count} ${noun} damaged`;
+    const invNote = invisible > 0 ? ` (${invisible} invisible to FFmpeg)` : '';
+    const detail = `Apple source: ${count} ALAC escape ${noun} damaged${invNote}${loc} — END tags patched for decodability; source tail samples lost (not bit-perfect lossless)`;
+    return { count, confirmedEscape: true, badge, detail };
+  }
+  const pNoun = count === 1 ? 'packet' : 'packets';
+  const badge = `${count} ${pNoun} patched`;
+  const detail = `ALAC terminator repaired on ${count} ${pNoun}${loc} — missing END tags patched for decodability (source escape-frame damage unconfirmed)`;
+  return { count, confirmedEscape: false, badge, detail };
 }

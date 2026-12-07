@@ -8,6 +8,7 @@ import (
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
+	"amdl/internal/domain"
 	"amdl/internal/wrapper"
 
 	"github.com/AMDL-Web/amcore-go/widevine"
@@ -154,7 +155,7 @@ func (simulatedMedia) verify(ctx context.Context, _ stagedFile) error {
 // manifest named, if any.
 func (simulatedMedia) sampleRate(stagedFile) (int, error) { return 0, nil }
 
-func (simulatedMedia) repairALAC(context.Context, stagedFile, func(int)) error {
+func (simulatedMedia) repairALAC(context.Context, stagedFile, func(*domain.ALACDamage)) error {
 	// verify never fails here, so the pipeline never asks.
 	return errors.New("simulated media has nothing to repair")
 }
@@ -162,6 +163,8 @@ func (simulatedMedia) repairALAC(context.Context, stagedFile, func(int)) error {
 func (simulatedMedia) mkdirAll(string) error { return nil }
 
 func (simulatedMedia) writeFile(string, []byte) error { return nil }
+
+func (simulatedMedia) downloadMotionCover(context.Context, string, string, string) error { return nil }
 
 func (simulatedMedia) stageFile(string, []byte) (func() error, func(), error) {
 	return func() error { return nil }, func() {}, nil

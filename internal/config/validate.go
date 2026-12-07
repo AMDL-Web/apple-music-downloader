@@ -238,6 +238,19 @@ func (c Config) Validate() error {
 	default:
 		return fmt.Errorf("download.cover_format must be jpg, jpeg, or png")
 	}
+	for i, variant := range c.Download.MotionCoverFiles {
+		if variant != "square" && variant != "tall" {
+			return fmt.Errorf("download.motion_cover_files contains unsupported value %q; use square or tall", variant)
+		}
+		if slices.Contains(c.Download.MotionCoverFiles[:i], variant) {
+			return fmt.Errorf("download.motion_cover_files lists %q twice", variant)
+		}
+	}
+	switch c.Download.MotionCoverQuality {
+	case "hevc", "h264", "balanced":
+	default:
+		return fmt.Errorf("download.motion_cover_quality must be hevc, h264, or balanced")
+	}
 	for i, format := range c.Download.LyricsFiles {
 		if format != "lrc" && format != "ttml" {
 			return fmt.Errorf("download.lyrics_files contains unsupported value %q; use lrc or ttml", format)

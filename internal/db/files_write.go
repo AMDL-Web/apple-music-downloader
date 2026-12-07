@@ -113,6 +113,7 @@ type FileOutcome struct {
 	SampleRate   int
 	Bitrate      int
 	FileSize     int64
+	ALACDamage   *domain.ALACDamage
 	LyricsState  domain.LyricsStatus
 	RunID        string
 	Now          time.Time
@@ -130,10 +131,10 @@ func (s *Store) MarkFileDone(ctx context.Context, key domain.FileKey, out FileOu
 		}
 		stamp := formatTime(out.Now)
 		res, err := tx.ExecContext(ctx, `UPDATE files SET audio_state = 'done', path = CASE WHEN ? <> '' THEN ? ELSE path END,
-				codec = ?, quality_label = ?, bit_depth = ?, sample_rate = ?, bitrate = ?, file_size = ?, lyrics_state = ?,
+				codec = ?, quality_label = ?, bit_depth = ?, sample_rate = ?, bitrate = ?, file_size = ?, alac_damage = ?, lyrics_state = ?,
 				failures = 0, next_attempt_at = NULL, last_error = '', last_run_id = ?, completed_at = ?, updated_at = ?
 			WHERE `+fileKeyWhere,
-			append([]any{stored, stored, out.Codec, out.QualityLabel, out.BitDepth, out.SampleRate, out.Bitrate, out.FileSize, string(out.LyricsState),
+			append([]any{stored, stored, out.Codec, out.QualityLabel, out.BitDepth, out.SampleRate, out.Bitrate, out.FileSize, out.ALACDamage.MarshalColumn(), string(out.LyricsState),
 				out.RunID, stamp, stamp}, fileKeyArgs(key)...)...)
 		if err := requireFileRow(res, err); err != nil {
 			return struct{}{}, err

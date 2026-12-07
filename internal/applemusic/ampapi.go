@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 )
 
 // ErrNoEnhancedHLS reports that the catalog lists no Enhanced HLS master
@@ -25,13 +26,28 @@ var ErrNoEnhancedHLS error = nonRetryableError("no enhanced hls manifest")
 // amp-api is Apple's internal web-player endpoint, not a documented API. Treat a
 // failure here as "this album has no motion artwork", never as a job error.
 func (c *CatalogClient) MotionArtworkViaWebToken(ctx context.Context, storefront, id string) (MotionArtwork, error) {
-	key := catalogCacheKey{kind: "motion", storefront: storefront, language: c.cfg.Language, id: id}
+	return c.motionArtworkViaWebToken(ctx, "motion", "albums", storefront, id)
+}
+
+// PlaylistMotionArtworkViaWebToken fetches an Apple Music catalog playlist's
+// animated cover loops (attributes.editorialVideo). Personal library playlists
+// (p.* IDs) do not exist in the public catalog and return an empty MotionArtwork
+// without issuing an amp-api request.
+func (c *CatalogClient) PlaylistMotionArtworkViaWebToken(ctx context.Context, storefront, id string) (MotionArtwork, error) {
+	if id == "" || strings.HasPrefix(id, "p.") {
+		return MotionArtwork{}, nil
+	}
+	return c.motionArtworkViaWebToken(ctx, "playlist_motion", "playlists", storefront, id)
+}
+
+func (c *CatalogClient) motionArtworkViaWebToken(ctx context.Context, cacheKind, resource, storefront, id string) (MotionArtwork, error) {
+	key := catalogCacheKey{kind: cacheKind, storefront: storefront, language: c.cfg.Language, id: id}
 	val, err := c.cache.do(ctx, key, motionArtworkCacheTTL, motionCacheBytes, func(fetchCtx context.Context) (any, error) {
 		params := url.Values{
 			"extend": []string{"editorialVideo"},
 			"l":      []string{c.cfg.Language},
 		}
-		endpoint := fmt.Sprintf("https://amp-api.music.apple.com/v1/catalog/%s/albums/%s?%s", storefront, id, params.Encode())
+		endpoint := fmt.Sprintf("https://amp-api.music.apple.com/v1/catalog/%s/%s/%s?%s", storefront, resource, id, params.Encode())
 		resp, err := c.doWithWebAuth(fetchCtx, appleRequest{method: http.MethodGet, url: endpoint})
 		if err != nil {
 			return MotionArtwork{}, fmt.Errorf("fetch motion artwork with web token: %w", err)
@@ -41,11 +57,11 @@ func (c *CatalogClient) MotionArtworkViaWebToken(ctx context.Context, storefront
 			return MotionArtwork{}, fmt.Errorf("fetch motion artwork with web token: %w", err)
 		}
 		if len(out.Data) == 0 {
-			return MotionArtwork{}, fmt.Errorf("album %s not found", id)
+			return MotionArtwork{}, fmt.Errorf("%s %s not found", resource, id)
 		}
 		video := out.Data[0].Attributes.EditorialVideo
-		// Most albums expose the motionDetail* pair; a few only carry the
-		// motion*Video* aliases, which hold the same asset.
+		// Most albums and playlists expose the motionDetail* pair; some only
+		// carry the motion*Video* aliases, which hold the same asset.
 		square := pickMotionClip(video.MotionDetailSquare, video.MotionSquareVideo1x1)
 		tall := pickMotionClip(video.MotionDetailTall, video.MotionTallVideo3x4)
 		return MotionArtwork{

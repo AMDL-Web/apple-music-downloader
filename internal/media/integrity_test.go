@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -509,5 +510,113 @@ func TestQuickFailureOnARealCorruptFileFailsTheTrack(t *testing.T) {
 	}
 	if _, err := os.Stat(out); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("output after a failed check: stat err = %v, want not-exist", err)
+	}
+}
+func eventsOfType(reporter *recordingReporter, typ domain.EventType) []domain.Event {
+	var out []domain.Event
+	for _, ev := range reporter.events {
+		if ev.Type == typ {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+// Non-inline disk-readback path must detect and normalize FFmpeg-invisible
+// damaged ALAC escape frames (TYPE_END=111 with non-zero trailing pad bits)
+// and persist ALACDamage + emit EventALACRepaired.
+func TestNonInlineInvisibleDamagedEscapeFrameCaughtAndNormalized(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not available")
+	}
+	// Build a real playable 16-bit 44.1k stereo ALAC M4A with uncompressed escape frames.
+	tmp := t.TempDir()
+	staged := filepath.Join(tmp, "escape.m4a")
+	cmd := exec.Command("ffmpeg",
+		"-nostdin", "-y", "-v", "error",
+		"-f", "lavfi", "-i", "anoisesrc=d=0.5:c=white:a=0.6:r=44100",
+		"-ac", "2", "-c:a", "alac", "-compression_level", "0", "-sample_fmt", "s16p",
+		staged,
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg escape fixture: %v: %s", err, out)
+	}
+	raw, err := os.ReadFile(staged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	layout, err := ammp4.InspectMP4Layout(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil || len(layout.Tracks) == 0 || layout.Tracks[0].ALAC == nil {
+		t.Fatalf("InspectMP4Layout = %v", err)
+	}
+	tr := layout.Tracks[0]
+	// Dirty the trailing 6 pad bits of packet 1 while keeping TYPE_END=111 (0xC0 -> 0xFD),
+	// reproducing an FFmpeg-invisible damaged escape frame.
+	loc := tr.Samples[0]
+	pkt := raw[loc.Offset : loc.Offset+int64(loc.Size)]
+	if st := ammp4.InspectALACPacket(pkt, *tr.ALAC); !st.IsEscape || !st.CleanTerminator() {
+		t.Fatalf("fixture packet 1 not a clean escape frame: %+v", st)
+	}
+	pkt[len(pkt)-1] |= 0x3D // keep top 2 END bits (11), dirty bottom 6 pad bits -> 0xFD
+	if err := os.WriteFile(staged, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Default()
+	cfg.Download.CheckIntegrity = true
+	cfg.Download.EmbedCover = false
+	d := newTestDownloader(&Downloader{cfg: cfg, mp4: newMP4Processor(cfg)})
+	reporter := &recordingReporter{}
+	item := &domain.JobItem{ID: "item-inv", JobID: "job-inv", Index: 1, Codec: "alac", SampleRate: 44100}
+	outPath := filepath.Join(tmp, "out", "01. Escape.m4a")
+	if err := d.finalizeTrackOutput(context.Background(), sidecarOnlyMedia{realMedia{d: d}}, trackOutput{
+		job: domain.Job{ID: "job-inv"}, item: item, reporter: reporter,
+		song: applemusic.Song{ID: "1", Name: "Escape"}, codec: "alac", quality: "16-bit/44.1 kHz",
+		staged: stagedFile{path: staged}, outPath: outPath,
+		labels: enhancedOutputLabels, allowALACRepair: true,
+	}, func(_ domain.ItemStatus, _ string, mutate func(*domain.ItemProgress)) {
+		if mutate != nil {
+			mutate(&item.Progress)
+		}
+	}); err != nil {
+		t.Fatalf("finalizeTrackOutput: %v", err)
+	}
+	if item.ALACDamage == nil || item.ALACDamage.DamagedEscapeFrames != 1 || item.ALACDamage.InvisibleDamagedFrames != 1 {
+		t.Fatalf("item.ALACDamage = %+v, want damaged=1 invisible=1", item.ALACDamage)
+	}
+	if n := len(eventsOfType(reporter, domain.EventALACRepaired)); n != 1 {
+		t.Fatalf("alac_repaired events = %d, want 1", n)
+	}
+	if err := ammp4.VerifyMP4FileLayout(context.Background(), outPath); err != nil {
+		t.Fatalf("final file failed strict VerifyMP4FileLayout: %v", err)
+	}
+}
+
+// A stale ALACDamage from an earlier failed ALAC attempt must never survive
+// into a subsequent non-ALAC (e.g. AAC) finalizeTrackOutput.
+func TestFinalizeTrackOutputClearsStaleALACDamageForFallbackCodec(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	cfg.Download.CheckIntegrity = false
+	d := newTestDownloader(&Downloader{cfg: cfg})
+	staged := filepath.Join(t.TempDir(), "aac.m4a")
+	if err := os.WriteFile(staged, []byte("aac"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	item := &domain.JobItem{
+		ID: "item-1", JobID: "job-1", Codec: "aac",
+		ALACDamage: &domain.ALACDamage{PatchedPackets: 2, DamagedEscapeFrames: 2},
+	}
+	if err := d.finalizeTrackOutput(context.Background(), sidecarOnlyMedia{realMedia{d: d}}, trackOutput{
+		job: domain.Job{ID: "job-1"}, item: item, reporter: &recordingReporter{},
+		song: applemusic.Song{Name: "Song"}, codec: "aac",
+		staged: stagedFile{path: staged}, outPath: filepath.Join(t.TempDir(), "01. Song.m4a"),
+		labels: enhancedOutputLabels, allowALACRepair: false,
+	}, func(domain.ItemStatus, string, func(*domain.ItemProgress)) {}); err != nil {
+		t.Fatalf("finalizeTrackOutput: %v", err)
+	}
+	if item.ALACDamage != nil {
+		t.Fatalf("item.ALACDamage = %+v, want nil after AAC fallback", item.ALACDamage)
 	}
 }

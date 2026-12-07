@@ -233,6 +233,30 @@ export const FIELDS = [
   { key: 'download.save_album_cover', section: 'lyrics_artwork', type: 'switch', label: 'Save an album cover file', defaultValue: true },
   { key: 'download.save_artist_cover', section: 'lyrics_artwork', type: 'switch', label: 'Save an artist picture file', help: 'Saved in the artist’s folder, when the path has one.', defaultValue: true },
   { key: 'download.save_playlist_cover', section: 'lyrics_artwork', type: 'switch', label: 'Save a playlist cover file', defaultValue: true },
+  {
+    key: 'download.motion_cover_files',
+    section: 'lyrics_artwork',
+    type: 'set',
+    label: 'Save animated cover files',
+    help: 'Writes cover.mp4 (1:1) and/or cover_tall.mp4 (3:4) in the album or curated playlist folder. Typically 5-60 MiB each.',
+    defaultValue: [],
+    options: [
+      { value: 'square', label: '1:1 Square' },
+      { value: 'tall', label: '3:4 Tall' },
+    ],
+  },
+  {
+    key: 'download.motion_cover_quality',
+    section: 'lyrics_artwork',
+    type: 'select',
+    label: 'Animated cover quality',
+    defaultValue: 'hevc',
+    options: [
+      { value: 'hevc', label: 'HEVC (up to 4K)', hint: 'Highest-resolution HEVC (up to 2160x2160 / 2048x2732), falling back to H.264.' },
+      { value: 'h264', label: 'H.264 (up to 1080p)', hint: 'Highest-resolution H.264 for broad player compatibility.' },
+      { value: 'balanced', label: 'H.264 balanced (~768p)', hint: 'Smaller H.264 files (~5-6 MiB each).' },
+    ],
+  },
   { key: 'download.embed_lyrics', section: 'lyrics_artwork', type: 'switch', label: 'Embed lyrics in each track', defaultValue: true },
   {
     key: 'download.lyrics_files',
@@ -310,7 +334,7 @@ export const FIELDS = [
     section: 'jobs',
     type: 'switch',
     label: 'Check file integrity',
-    help: 'Verifies container and codec packets in pure Go and repairs known ALAC issues.',
+    help: "Verifies container and codec packets in pure Go, patches Apple's damaged ALAC escape-frame tails for decodability, and warns when source tail samples were lost.",
     defaultValue: true,
   },
   {
@@ -434,6 +458,7 @@ const has = (list, v) => Array.isArray(list) && list.includes(v);
 const REQUIRES = {
   'download.alac_max_sample_rate': (v) => has(v('download.quality_priority'), 'alac'),
   'download.alac_max_bit_depth': (v) => has(v('download.quality_priority'), 'alac'),
+  'download.motion_cover_quality': (v) => Array.isArray(v('download.motion_cover_files')) && v('download.motion_cover_files').length > 0,
   'download.lyrics_timing': (v) => v('download.embed_lyrics') === true || has(v('download.lyrics_files'), 'lrc'),
   'download.lyrics_extras': (v) => v('download.embed_lyrics') === true || has(v('download.lyrics_files'), 'lrc'),
   'simulate.min_speed_kbps': (v) => v('simulate.enabled') === true,

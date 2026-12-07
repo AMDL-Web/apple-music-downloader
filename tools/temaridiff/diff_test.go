@@ -5,11 +5,13 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"amdl/internal/fairplay"
@@ -143,28 +145,47 @@ func compare(t *testing.T, lib *temari.Library, label string, body []byte, sampl
 	}
 }
 
-func TestRandomTemplatesMatchUpstream(t *testing.T) {
+// TestRandomTemplatesFailClosed verifies that amcore-go's ParseTemplate fails
+// closed with ErrAESExtractFailed on synthetic random tables (which upstream
+// Temari's raw white-box evaluator still accepts without AES key extraction).
+func TestRandomTemplatesFailClosed(t *testing.T) {
 	lib := loadUpstream(t)
 	r, seed := newRand(t)
 	t.Logf("seed %d, %d templates", seed, randomTemplates)
 	for i := range randomTemplates {
-		compare(t, lib, fmt.Sprintf("template %d", i), randomTemplate(r, ""), sampleSet(r))
+		body := randomTemplate(r, "")
+		up, err := lib.FromJSON(body)
+		if err != nil {
+			t.Fatalf("template %d: upstream rejected random template: %v", i, err)
+		}
+		up.Close()
+		_, err = fairplay.ParseTemplate(body)
+		if !errors.Is(err, fairplay.ErrAESExtractFailed) {
+			t.Fatalf("template %d: ParseTemplate err = %v, want errors.Is(_, ErrAESExtractFailed)", i, err)
+		}
 	}
 }
 
-// A random state puts most plaintext bytes at offsets outside their block, so
-// the reconstruction drops them and a fully random template compares only a
-// few bytes per block. Real states carry the block offsets (st[0x220] is 8 in
-// the golden template), so these templates keep the golden state and
-// randomize the tables and registers, which puts every byte on the line.
-func TestGoldenStateTemplatesMatchUpstream(t *testing.T) {
+// TestGoldenTemplateMatchesUpstream compares both implementations byte-for-byte
+// on the public golden template, and confirms that randomizing its tables while
+// keeping the golden state fails closed cleanly instead of silently diverging.
+func TestGoldenTemplateMatchesUpstream(t *testing.T) {
 	lib := loadUpstream(t)
 	r, seed := newRand(t)
 	golden, state := loadGolden(t)
-	t.Logf("seed %d, golden template and %d variants", seed, goldenStateTemplates)
+	t.Logf("seed %d, golden template and %d randomized variants", seed, goldenStateTemplates)
 	compare(t, lib, "golden template", golden, sampleSet(r))
 	for i := range goldenStateTemplates {
-		compare(t, lib, fmt.Sprintf("golden-state template %d", i), randomTemplate(r, state), sampleSet(r))
+		body := randomTemplate(r, state)
+		up, err := lib.FromJSON(body)
+		if err != nil {
+			t.Fatalf("golden-state template %d: upstream rejected template: %v", i, err)
+		}
+		up.Close()
+		_, err = fairplay.ParseTemplate(body)
+		if !errors.Is(err, fairplay.ErrAESExtractFailed) {
+			t.Fatalf("golden-state template %d: ParseTemplate err = %v, want errors.Is(_, ErrAESExtractFailed)", i, err)
+		}
 	}
 }
 
@@ -211,13 +232,15 @@ func TestRealTemplatesMatchUpstream(t *testing.T) {
 }
 
 // TestParseMatchesUpstream checks that both sides accept and reject the same
-// malformed templates, and agree on what an accepted one decrypts to.
+// malformed templates, that accepted variants of the golden template decrypt
+// identically, and that register mutations which break white-box/AES parity
+// fail closed with ErrAESVerifyFailed.
 func TestParseMatchesUpstream(t *testing.T) {
 	lib := loadUpstream(t)
 	r, _ := newRand(t)
 	var base map[string]string
-	_, state := loadGolden(t)
-	if err := json.Unmarshal(randomTemplate(r, state), &base); err != nil {
+	golden, _ := loadGolden(t)
+	if err := json.Unmarshal(golden, &base); err != nil {
 		t.Fatal(err)
 	}
 	edit := func(f func(m map[string]string)) []byte {
@@ -235,18 +258,19 @@ func TestParseMatchesUpstream(t *testing.T) {
 	shortCtx := base64.StdEncoding.EncodeToString(make([]byte, 0x8000-1))
 	shortState := base64.StdEncoding.EncodeToString(make([]byte, 0x2000-1))
 	cases := []struct {
-		name string
-		body []byte
+		name        string
+		body        []byte
+		wantFailErr error // non-nil when upstream accepts the mutated white-box but ParseTemplate intentionally fails closed
 	}{
-		{"not json", []byte("{ not json }")},
-		{"no ctx", edit(func(m map[string]string) { delete(m, "ctx") })},
-		{"no state", edit(func(m map[string]string) { delete(m, "state") })},
-		{"short ctx", edit(func(m map[string]string) { m["ctx"] = shortCtx })},
-		{"short state", edit(func(m map[string]string) { m["state"] = shortState })},
-		{"register not hex", edit(func(m map[string]string) { m["rdx"] = "0xzz" })},
-		{"no rcx", edit(func(m map[string]string) { delete(m, "rcx") })},
-		{"no r9 or rbp", edit(func(m map[string]string) { delete(m, "r9"); delete(m, "rbp") })},
-		{"register without 0x", edit(func(m map[string]string) { m["rax"] = "1f" })},
+		{"not json", []byte("{ not json }"), nil},
+		{"no ctx", edit(func(m map[string]string) { delete(m, "ctx") }), nil},
+		{"no state", edit(func(m map[string]string) { delete(m, "state") }), nil},
+		{"short ctx", edit(func(m map[string]string) { m["ctx"] = shortCtx }), nil},
+		{"short state", edit(func(m map[string]string) { m["state"] = shortState }), nil},
+		{"register not hex", edit(func(m map[string]string) { m["rdx"] = "0xzz" }), nil},
+		{"no rcx", edit(func(m map[string]string) { delete(m, "rcx") }), fairplay.ErrAESVerifyFailed},
+		{"no r9 or rbp", edit(func(m map[string]string) { delete(m, "r9"); delete(m, "rbp") }), nil},
+		{"register without 0x", edit(func(m map[string]string) { m["rax"] = strings.TrimPrefix(m["rax"], "0x") }), nil},
 	}
 	samples := sampleSet(r)
 	for _, c := range cases {
@@ -256,6 +280,15 @@ func TestParseMatchesUpstream(t *testing.T) {
 				up.Close()
 			}
 			_, ourErr := fairplay.ParseTemplate(c.body)
+			if c.wantFailErr != nil {
+				if upErr != nil {
+					t.Fatalf("upstream err = %v, want nil", upErr)
+				}
+				if !errors.Is(ourErr, c.wantFailErr) {
+					t.Fatalf("fairplay err = %v, want errors.Is(_, %v)", ourErr, c.wantFailErr)
+				}
+				return
+			}
 			if (upErr == nil) != (ourErr == nil) {
 				t.Fatalf("upstream err = %v, fairplay err = %v", upErr, ourErr)
 			}
