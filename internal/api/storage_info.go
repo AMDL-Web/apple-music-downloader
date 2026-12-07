@@ -72,8 +72,12 @@ type directoryInspection struct {
 }
 
 func inspectDirectory(name, path string) directoryInspection {
-	info := storageInfo{Name: name, Path: domain.AbsolutePath(path)}
-	details, err := inspectDisk(path)
+	absPath := ""
+	if path != "" {
+		absPath = domain.AbsolutePath(path)
+	}
+	info := storageInfo{Name: name, Path: absPath}
+	details, err := inspectDisk(absPath)
 	if err != nil {
 		info.Error = err.Error()
 		return directoryInspection{info: info}
@@ -142,6 +146,14 @@ func evaluateStorageRelation(dl, tmp directoryInspection, cached *storageProbeRe
 		}
 		return rel
 	}
+	if tmpNet && !dlNet {
+		rel.Recommendation = StorageRecMoveTempToDownloads
+		if cached != nil {
+			rel.ProbeCached = true
+			rel.CachedProbe = cached
+		}
+		return rel
+	}
 	if cached != nil {
 		rel.ProbeCached = true
 		rel.CachedProbe = cached
@@ -199,15 +211,19 @@ func suggestSameVolumeTempDir(downloadsAbs, downloadsVolID string, volOf func(st
 }
 
 func isUsableTempCandidate(cand, parent, downloadsVolID string, volOf func(string) string, writable func(string) bool) bool {
-	if fi, err := os.Stat(cand); err == nil {
-		if !fi.IsDir() {
+	if _, lerr := os.Lstat(cand); lerr == nil {
+		// Entry exists (possibly a symlink). Require the resolved target to
+		// exist as a writable directory on downloadsVolID so dangling symlinks
+		// and regular files are never suggested.
+		fi, err := os.Stat(cand)
+		if err != nil || !fi.IsDir() {
 			return false
 		}
 		if downloadsVolID != "" && volOf != nil && volOf(cand) != downloadsVolID {
 			return false
 		}
 		return writable(cand)
-	} else if !os.IsNotExist(err) {
+	} else if !os.IsNotExist(lerr) {
 		return false
 	}
 	if downloadsVolID != "" && volOf != nil && volOf(parent) != downloadsVolID {

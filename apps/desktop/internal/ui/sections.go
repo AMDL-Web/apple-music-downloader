@@ -261,10 +261,9 @@ func (a *App) storageAdviceCard(c *ui.Context, k *Tokens) {
 	if rec == "" || rec == "same_volume" || rec == "unknown" {
 		return
 	}
+	// Always use the freshly evaluated suggested_temp_dir from /system rather
+	// than an older cached probe's snapshot.
 	suggested := rel.SuggestedTempDir
-	if probe != nil && probe.SuggestedTempDir != "" {
-		suggested = probe.SuggestedTempDir
-	}
 	dlNet := dl.IsNetwork != nil && *dl.IsNetwork
 	sameFS := rel.SameFilesystem != nil && *rel.SameFilesystem
 	sameVol := rel.SameVolume != nil && *rel.SameVolume

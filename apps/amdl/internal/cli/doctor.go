@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
-	"strconv"
 	"strings"
 
 	"amdl/apps/amdl/internal/service"
@@ -180,16 +179,12 @@ func storageTopologyCheck(storage []client.Storage, rel *client.StorageRelation,
 		}
 	}
 	setTempCmd := func(dir string) string {
-		arg := "download.temp_dir=" + dir
-		if strings.ContainsAny(dir, " \t\"'\\") {
-			arg = "download.temp_dir=" + strconv.Quote(dir)
+		if !isSafeHintValue(dir) {
+			return ""
 		}
-		if serverFlag != "" {
-			srv := serverFlag
-			if strings.ContainsAny(srv, " \t\"'\\") {
-				srv = strconv.Quote(srv)
-			}
-			return "amdl config set --server " + srv + " " + arg
+		arg := shellQuoteArg("download.temp_dir=" + dir)
+		if serverFlag != "" && isSafeHintValue(serverFlag) {
+			return "amdl config set --server " + shellQuoteArg(serverFlag) + " " + arg
 		}
 		return "amdl config set " + arg
 	}
@@ -202,15 +197,15 @@ func storageTopologyCheck(storage []client.Storage, rel *client.StorageRelation,
 		c.Hint = "downloads_dir and temp_dir are on different volumes, but temp_dir is faster (or local vs network downloads); keeping them separate is recommended"
 	case "move_temp_same_disk":
 		c.OK = false
-		if rel.SuggestedTempDir != "" {
-			c.Hint = "downloads_dir and temp_dir are on different volumes/mounts of the same physical disk, causing unnecessary copies; move temp_dir to the Downloads volume: " + setTempCmd(rel.SuggestedTempDir)
+		if cmd := setTempCmd(rel.SuggestedTempDir); cmd != "" {
+			c.Hint = "downloads_dir and temp_dir are on different volumes/mounts of the same physical disk, causing unnecessary copies; move temp_dir to the Downloads volume: " + cmd
 		} else {
 			c.Hint = "downloads_dir and temp_dir are on different volumes/mounts of the same physical disk, causing unnecessary copies; move temp_dir onto the Downloads volume"
 		}
 	case "move_temp_to_downloads":
 		c.OK = false
-		if rel.SuggestedTempDir != "" {
-			c.Hint = "downloads_dir and temp_dir are on different volumes with comparable speed; move temp_dir to the Downloads volume for instant atomic moves: " + setTempCmd(rel.SuggestedTempDir)
+		if cmd := setTempCmd(rel.SuggestedTempDir); cmd != "" {
+			c.Hint = "downloads_dir and temp_dir are on different volumes with comparable speed; move temp_dir to the Downloads volume for instant atomic moves: " + cmd
 		} else {
 			c.Hint = "downloads_dir and temp_dir are on different volumes with comparable speed; move temp_dir onto the Downloads volume for instant atomic moves"
 		}
@@ -221,6 +216,37 @@ func storageTopologyCheck(storage []client.Storage, rel *client.StorageRelation,
 		return nil
 	}
 	return &c
+}
+
+func isSafeHintValue(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// shellQuoteArg quotes a CLI argument without enabling shell expansion
+// (POSIX single-quoting on Unix; plain quoting on Windows where '%' and '"'
+// are neutralized).
+func shellQuoteArg(s string) string {
+	safe := true
+	for i := range len(s) {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '/' || c == '.' || c == '_' || c == '-' || c == '=' || c == ':') {
+			safe = false
+			break
+		}
+	}
+	if safe {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // simulateCheck warns that the server only pretends to download: records and

@@ -144,27 +144,45 @@ func (s *Server) probeStorage(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	// Honor request cancellation and total timeout even if another probe is
-	// currently blocked on slow storage.
+	// currently blocked on slow storage. Ownership of the semaphore slot is
+	// transferred to the probe worker goroutine so a timed-out HTTP handler
+	// returns promptly without allowing additional concurrent probes to pile up
+	// behind a stalled mount.
 	sem := s.storageProbeSem
 	if sem != nil {
 		select {
 		case sem <- struct{}{}:
-			defer func() { <-sem }()
 		case <-ctx.Done():
 			writeError(w, http.StatusServiceUnavailable, CodeInternalError, "storage probe timed out waiting for an in-flight probe")
 			return
 		}
 	}
 
+	done := make(chan storageProbeResult, 1)
+	go func() {
+		if sem != nil {
+			defer func() { <-sem }()
+		}
+		done <- s.executeStorageProbe(ctx, req.Refresh)
+	}()
+
+	select {
+	case res := <-done:
+		writeJSON(w, http.StatusOK, res)
+	case <-ctx.Done():
+		writeError(w, http.StatusServiceUnavailable, CodeInternalError, "storage probe timed out")
+	}
+}
+
+func (s *Server) executeStorageProbe(ctx context.Context, refresh bool) storageProbeResult {
 	cfg := s.currentConfig()
 	dl := s.inspectDirFn()("downloads_dir", cfg.Download.DownloadsDir)
 	tmp := s.inspectDirFn()("temp_dir", cfg.Download.TempDir)
 	key := makeStorageProbeKey(dl, tmp)
 
-	if !req.Refresh {
+	if !refresh {
 		if cached := s.lookupCachedStorageProbe(key); cached != nil {
-			writeJSON(w, http.StatusOK, cached)
-			return
+			return *cached
 		}
 	}
 
@@ -191,8 +209,7 @@ func (s *Server) probeStorage(w http.ResponseWriter, r *http.Request) {
 	// Skip synthetic R/W probing when both folders already live on the same
 	// volume or one of them cannot be inspected.
 	if baseRel.Recommendation == StorageRecSameVolume || baseRel.Recommendation == StorageRecUnknown {
-		writeJSON(w, http.StatusOK, res)
-		return
+		return res
 	}
 
 	probeFn := s.probeStorageDir
@@ -208,17 +225,25 @@ func (s *Server) probeStorage(w http.ResponseWriter, r *http.Request) {
 		tmpFree = *tmp.info.FreeBytes
 	}
 
-	res.Downloads = runProbeBounded(ctx, probeFn, dl.info.Path, dl.info.VolumeID, dlFree)
-	res.Temp = runProbeBounded(ctx, probeFn, tmp.info.Path, tmp.info.VolumeID, tmpFree)
+	res.Downloads = probeFn(ctx, dl.info.Path, dlFree)
+	if res.Downloads.VolumeID == "" {
+		res.Downloads.VolumeID = dl.info.VolumeID
+	}
+	res.Temp = probeFn(ctx, tmp.info.Path, tmpFree)
+	if res.Temp.VolumeID == "" {
+		res.Temp.VolumeID = tmp.info.VolumeID
+	}
 	res.MeasuredAt = s.clock().UTC()
 
 	// Refine the recommendation using measured speeds when topology alone did
-	// not already force same-physical-disk or network-downloads advice.
+	// not already force same-physical-disk or local-vs-network advice.
 	if baseRel.Recommendation != StorageRecMoveTempSameDisk {
 		dlNet := dl.info.IsNetwork != nil && *dl.info.IsNetwork
 		tmpNet := tmp.info.IsNetwork != nil && *tmp.info.IsNetwork
 		if dlNet && !tmpNet {
 			res.Recommendation = StorageRecKeepFastTemp
+		} else if tmpNet && !dlNet {
+			res.Recommendation = StorageRecMoveTempToDownloads
 		} else if rec := classifyByProbe(&res); rec != "" {
 			res.Recommendation = rec
 		}
@@ -227,24 +252,7 @@ func (s *Server) probeStorage(w http.ResponseWriter, r *http.Request) {
 	if res.Downloads.Error == "" && res.Temp.Error == "" {
 		s.storeCachedStorageProbe(key, res)
 	}
-	writeJSON(w, http.StatusOK, res)
-}
-
-func runProbeBounded(ctx context.Context, probeFn func(context.Context, string, uint64) storageDirProbe, path, volID string, freeBytes uint64) storageDirProbe {
-	done := make(chan storageDirProbe, 1)
-	go func() {
-		p := probeFn(ctx, path, freeBytes)
-		if p.VolumeID == "" {
-			p.VolumeID = volID
-		}
-		done <- p
-	}()
-	select {
-	case p := <-done:
-		return p
-	case <-ctx.Done():
-		return storageDirProbe{Path: path, VolumeID: volID, Error: ctx.Err().Error()}
-	}
+	return res
 }
 
 func (s *Server) dirWritableFunc() func(string) bool {

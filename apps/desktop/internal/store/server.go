@@ -236,7 +236,9 @@ func (s *Store) WatchServerWithin(every time.Duration) {
 			shouldAutoProbe := false
 			if next.autoProbePending && mySeq > next.autoProbeAfterSeq && next.System != nil && !next.StorageProbe.Testing {
 				next.autoProbePending = false
-				if rel := next.System.StorageRelation; rel != nil && rel.Recommendation == "cross_volume_untested" && !rel.ProbeCached {
+				dl, tmp := next.DownloadsStorage(), next.TempStorage()
+				hasNetwork := (dl != nil && dl.IsNetwork != nil && *dl.IsNetwork) || (tmp != nil && tmp.IsNetwork != nil && *tmp.IsNetwork)
+				if rel := next.System.StorageRelation; rel != nil && rel.Recommendation == "cross_volume_untested" && !rel.ProbeCached && !hasNetwork {
 					shouldAutoProbe = true
 				}
 			}

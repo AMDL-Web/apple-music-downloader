@@ -65,23 +65,43 @@ test('storageAdvice classifies all cross-volume recommendations cleanly', () => 
   assert.equal(untested.canProbe, true);
   assert.equal(untested.canMove, true);
 
-  // Live probe overrides untested recommendation when path + volume match.
+  // Live probe overrides untested recommendation when path + volume match,
+  // while suggested_temp_dir always comes from the fresh /system relation.
   const liveProbe = {
     same_volume: false,
     same_physical_disk: false,
     recommendation: 'move_temp_to_downloads',
-    suggested_temp_dir: '/mnt/music/amdl-tmp',
+    suggested_temp_dir: '/mnt/music/stale-tmp',
     downloads: { path: '/mnt/music/dl', volume_id: 'mnt:2', write_mbps: 1200, read_mbps: 1800 },
     temp: { path: '/tmp/amdl', volume_id: 'mnt:1', write_mbps: 1500, read_mbps: 2100 },
   };
   const probed = storageAdvice(
-    baseSys({ recommendation: 'cross_volume_untested', same_volume: false, same_physical_disk: false }),
+    baseSys({
+      recommendation: 'cross_volume_untested',
+      same_volume: false,
+      same_physical_disk: false,
+      suggested_temp_dir: '/mnt/music/amdl-tmp',
+    }),
     liveProbe,
   );
   assert.equal(probed.role, 'warning');
   assert.equal(probed.canMove, true);
+  assert.equal(probed.suggestedTempDir, '/mnt/music/amdl-tmp');
   assert.match(probed.metrics, /Temp 1500 MB\/s write/);
   assert.match(formatStorageProbeMetrics(liveProbe), /Downloads 1200 MB\/s write/);
+
+  // When fresh /system clears suggested_temp_dir (unusable), stale probe cannot re-enable move.
+  const clearedTarget = storageAdvice(
+    baseSys({
+      recommendation: 'cross_volume_untested',
+      same_volume: false,
+      same_physical_disk: false,
+      suggested_temp_dir: '',
+    }),
+    liveProbe,
+  );
+  assert.equal(clearedTarget.canMove, false);
+  assert.equal(clearedTarget.suggestedTempDir, '');
 
   // Remounted volume at same path ignores stale client liveProbe.
   const remounted = storageAdvice(

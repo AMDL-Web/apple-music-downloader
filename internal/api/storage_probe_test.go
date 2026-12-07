@@ -82,6 +82,32 @@ func TestEvaluateStorageRelation(t *testing.T) {
 		}
 	})
 
+	t.Run("dangling symlink at sibling path falls back to hidden folder", func(t *testing.T) {
+		root := t.TempDir()
+		dlDir := filepath.Join(root, "downloads")
+		if err := os.MkdirAll(dlDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(root, "does-not-exist"), filepath.Join(root, "amdl-tmp")); err != nil {
+			t.Skipf("symlink unsupported: %v", err)
+		}
+		sameVolOf := func(string) string { return "mnt:test" }
+		got := suggestSameVolumeTempDir(dlDir, "mnt:test", sameVolOf, writable)
+		want := filepath.Join(dlDir, ".amdl-tmp")
+		if got != want {
+			t.Fatalf("suggestSameVolumeTempDir with dangling symlink = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("network temp with local downloads recommends moving temp without probe", func(t *testing.T) {
+		dl := directoryInspection{info: storageInfo{Name: "downloads_dir", Path: "/mnt/music/dl", VolumeID: "mnt:10", PhysicalDiskID: "linux:nvme0n1", IsNetwork: boolPtr(false)}, fsid: "dev:259:1"}
+		tmp := directoryInspection{info: storageInfo{Name: "temp_dir", Path: "/mnt/nas/tmp", VolumeID: "mnt:99", FSType: "cifs", IsNetwork: boolPtr(true)}, fsid: "dev:0:99"}
+		rel := evaluateStorageRelation(dl, tmp, nil, volOf, writable)
+		if rel.Recommendation != StorageRecMoveTempToDownloads {
+			t.Fatalf("recommendation = %q, want %q", rel.Recommendation, StorageRecMoveTempToDownloads)
+		}
+	})
+
 	t.Run("docker dual bind mount same host filesystem", func(t *testing.T) {
 		dl := directoryInspection{info: storageInfo{Name: "downloads_dir", Path: "/docker-mount", VolumeID: "mnt:20", IsNetwork: boolPtr(false)}, fsid: "dev:8:1"}
 		tmp := directoryInspection{info: storageInfo{Name: "temp_dir", Path: "/docker-tmp", VolumeID: "mnt:21", IsNetwork: boolPtr(false)}, fsid: "dev:8:1"}

@@ -111,16 +111,19 @@ function StorageAdvicePanel({ sys, offline, dirty, storageSavedSeq, onReloaded }
   }, [storageSavedSeq]);
 
   // Auto-probe once after the user saves a downloads_dir or temp_dir change
-  // when the new pair sits on two different local physical disks. Wait if a
-  // previous probe is still finishing instead of dropping the trigger.
+  // when the new pair sits on two different local physical disks (never
+  // auto-benchmarking network mounts). Wait if a previous probe is still
+  // finishing instead of dropping the trigger.
   const rel = sys && sys.storage_relation;
+  const storageList = sys && Array.isArray(sys.storage) ? sys.storage : [];
+  const hasNetworkStorage = storageList.some((d) => d && d.is_network);
   useEffect(() => {
     if (!storageSavedSeq || storageSavedSeq === lastAutoSeq.current) return;
     if (probing || offline) return;
-    if (!rel || rel.recommendation !== 'cross_volume_untested' || rel.probe_cached) return;
+    if (!rel || rel.recommendation !== 'cross_volume_untested' || rel.probe_cached || hasNetworkStorage) return;
     lastAutoSeq.current = storageSavedSeq;
     runProbe(false);
-  }, [storageSavedSeq, probing, rel && rel.recommendation, rel && rel.probe_cached, offline]);
+  }, [storageSavedSeq, probing, rel && rel.recommendation, rel && rel.probe_cached, hasNetworkStorage, offline]);
 
   const advice = storageAdvice(sys, probeState);
   if (!advice) return null;

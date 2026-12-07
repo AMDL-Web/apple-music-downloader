@@ -99,7 +99,9 @@ export function storageAdvice(sys, liveProbe = null) {
   const rec = (probe && probe.recommendation) || rel.recommendation;
   if (!rec || rec === 'same_volume' || rec === 'unknown') return null;
 
-  const suggestedTempDir = (probe && probe.suggested_temp_dir) || rel.suggested_temp_dir || '';
+  // Always trust the backend's freshly evaluated suggested_temp_dir from the
+  // latest /system snapshot instead of an older cached probe's snapshot.
+  const suggestedTempDir = rel.suggested_temp_dir || '';
   const metrics = formatStorageProbeMetrics(probe);
   const probeError = (probe && ((probe.downloads && probe.downloads.error) || (probe.temp && probe.temp.error))) || '';
   const activeDownloads = Boolean(probe && probe.active_downloads);

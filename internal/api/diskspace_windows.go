@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +20,9 @@ const ioctlVolumeGetVolumeDiskExtents = 0x00560000
 func inspectDisk(path string) (diskDetails, error) {
 	if path == "" {
 		return diskDetails{}, errors.New("no directory configured")
+	}
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
 	}
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
@@ -117,14 +121,39 @@ func windowsVolumePhysicalDisk(volGUID string) string {
 	return "win:disks:" + strings.Join(nums, "+")
 }
 
+const (
+	winFileAddFile         = windows.FILE_WRITE_DATA  // 0x00000002
+	winFileAddSubdirectory = windows.FILE_APPEND_DATA // 0x00000004
+)
+
 func dirWritable(path string) bool {
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return false
 	}
 	attrs, err := windows.GetFileAttributes(p)
+	if err != nil || attrs&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
+		return false
+	}
+	// Request FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY with
+	// FILE_FLAG_BACKUP_SEMANTICS so Windows evaluates the real NTFS/share ACL
+	// instead of relying on FILE_ATTRIBUTE_READONLY (which Windows sets on
+	// normal shell folders and clears on ACL-restricted system directories).
+	h, err := windows.CreateFile(
+		p,
+		winFileAddFile|winFileAddSubdirectory,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil,
+		windows.OPEN_EXISTING,
+		windows.FILE_FLAG_BACKUP_SEMANTICS,
+		0,
+	)
 	if err != nil {
 		return false
 	}
-	return attrs&windows.FILE_ATTRIBUTE_DIRECTORY != 0 && attrs&windows.FILE_ATTRIBUTE_READONLY == 0
+	_ = windows.CloseHandle(h)
+	return true
 }
