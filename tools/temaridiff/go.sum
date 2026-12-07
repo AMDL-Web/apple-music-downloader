@@ -1,5 +1,5 @@
-github.com/AMDL-Web/amcore-go v0.2.2 h1:ztT5qOvzJd8Fc40CBkGkTS88t5ZZGVX6jRTbaFkjArI=
-github.com/AMDL-Web/amcore-go v0.2.2/go.mod h1:pHDvx0YzYtgMGJhVPTSVp1DnfDH9yAwIlZwo7eojqsk=
+github.com/AMDL-Web/amcore-go v0.2.3 h1:cZgiP0RjrshDhYbgUcxBk9wXr9IsMNYqpYV682zUiYw=
+github.com/AMDL-Web/amcore-go v0.2.3/go.mod h1:pHDvx0YzYtgMGJhVPTSVp1DnfDH9yAwIlZwo7eojqsk=
 github.com/WorldObservationLog/Temari/bindings/go v0.5.1 h1:r3KuVTzI/BBQe4bYxoiMoBihcc2ZtkoOuj2IcZDS0vA=
 github.com/WorldObservationLog/Temari/bindings/go v0.5.1/go.mod h1:nP+2RcFABebLCpYt0nEBci1SbvkCys0F6hZsFgdCW2k=
 github.com/ebitengine/purego v0.11.3 h1:OB+JLpdm7ioymhyA+6s5kbb/uOuYycAgL8NNTFc5MLg=
