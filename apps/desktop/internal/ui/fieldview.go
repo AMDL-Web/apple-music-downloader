@@ -11,7 +11,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/mode"
-	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
 )
 
@@ -199,35 +198,49 @@ func (a *App) fieldRow(k *Tokens, f *configField) {
 				})
 				help := f.Help()
 				if f.probeTarget != "" {
-					ui.Dynamic(func() {
+					type probeRowKey struct {
+						hasProbe  bool
+						succeeded bool
+						latency   int64
+						detail    string
+						err       string
+					}
+					ui.DynamicOn(func() probeRowKey {
 						_ = a.sig.rev.Get()
-						var probe *store.NetworkProbe
 						curVal := valueText(cf.Value(f.key))
 						if draft, edited := a.set.edit.text[f.key]; edited {
 							curVal = draft
 						}
 						if p, ok := cf.Probes[f.key]; ok && p.Done && p.Value == curVal {
-							probe = &p
+							return probeRowKey{
+								hasProbe:  true,
+								succeeded: p.Succeeded,
+								latency:   p.LatencyMS,
+								detail:    p.Detail,
+								err:       p.Err,
+							}
 						}
+						return probeRowKey{}
+					}, func(pk probeRowKey) {
 						switch {
-						case probe != nil:
+						case pk.hasProbe:
 							ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
 								if help != "" {
 									ui.Text(help).Style(style.FontSize(11.5), style.TextColor(k.Faint), style.LineHeight(1.45), style.NoShrink(true))
 								}
-								if probe.Succeeded {
-									msg := strconv.FormatInt(probe.LatencyMS, 10) + " ms"
-									if probe.Detail != "" {
-										msg += " · " + probe.Detail
+								if pk.succeeded {
+									msg := strconv.FormatInt(pk.latency, 10) + " ms"
+									if pk.detail != "" {
+										msg += " · " + pk.detail
 									}
 									ui.Row().Style(style.Gap(4), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Tooltip(msg).Children(func() {
 										ui.Icon(icCheck).Style(style.FontSize(11.5), style.TextColor(k.OK), style.NoShrink(true))
 										ui.Text(msg).Style(style.FontSize(11.5), style.TextColor(k.OK), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
 									})
 								} else {
-									ui.Row().Style(style.Gap(4), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Tooltip(probe.Err).Children(func() {
+									ui.Row().Style(style.Gap(4), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Tooltip(pk.err).Children(func() {
 										ui.Icon(icCross).Style(style.FontSize(11.5), style.TextColor(k.Bad), style.NoShrink(true))
-										ui.Text(probe.Err).Style(style.FontSize(11.5), style.TextColor(k.Bad), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
+										ui.Text(pk.err).Style(style.FontSize(11.5), style.TextColor(k.Bad), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
 									})
 								}
 							})
@@ -541,33 +554,46 @@ func (a *App) pathField(k *Tokens, f *configField, off func() bool) {
 			}
 			a.Store.SetConfig(f.key, s)
 		})
-		ui.Dynamic(func() {
+		type pathBtnsKey struct {
+			isOff     bool
+			testing   bool
+			showApply bool
+			showRev   bool
+			choose    bool
+		}
+		ui.DynamicOn(func() pathBtnsKey {
 			_ = a.sig.rev.Get()
 			saved := valueText(cf.Value(f.key))
 			draft, edited := e.text[f.key]
-			curVal := saved
-			if edited {
-				curVal = draft
+			_, refused := cf.Refused[f.key]
+			return pathBtnsKey{
+				isOff:     off(),
+				testing:   f.probeTarget != "" && cf.Probes[f.key].Testing,
+				showApply: f.confirm && edited && draft != saved,
+				showRev:   refused && !edited,
+				choose:    f.kind == fieldPath && a.Settings.Mode == mode.Standalone,
 			}
-			isOff := off()
+		}, func(bk pathBtnsKey) {
 			if f.probeTarget != "" {
-				probe := cf.Probes[f.key]
-				testing := probe.Testing
 				verb := locales.ActionTest()
-				if testing {
+				if bk.testing {
 					verb = locales.ActionTesting()
 				}
-				buttonOff(k, buttonPlain, verb, nil, isOff || testing).Style(style.Height(32)).OnClick(func() {
+				buttonOff(k, buttonPlain, verb, nil, bk.isOff || bk.testing).Style(style.Height(32)).OnClick(func() {
 					if !cf.Probes[f.key].Testing {
+						curVal := valueText(cf.Value(f.key))
+						if draft, edited := e.text[f.key]; edited {
+							curVal = draft
+						}
 						a.Store.TestNetwork(f.key, f.probeTarget, curVal)
 						a.Sync()
 					}
 				})
 			}
-			if f.kind == fieldPath && a.Settings.Mode == mode.Standalone {
-				buttonOff(k, buttonPlain, locales.ActionChooseEllipsis(), nil, isOff).Style(style.Height(32)).OnClick(func() {
-					start := saved
-					if edited {
+			if bk.choose {
+				buttonOff(k, buttonPlain, locales.ActionChooseEllipsis(), nil, bk.isOff).Style(style.Height(32)).OnClick(func() {
+					start := valueText(cf.Value(f.key))
+					if draft, edited := e.text[f.key]; edited {
 						start = draft
 					}
 					a.Act.ChooseFolder(start, func(dir string) {
@@ -585,17 +611,18 @@ func (a *App) pathField(k *Tokens, f *configField, off func() bool) {
 					})
 				})
 			}
-			_, refused := cf.Refused[f.key]
 			switch {
-			case f.confirm && edited && draft != saved:
+			case bk.showApply:
 				button(k, buttonPrimary, locales.ActionApplyEllipsis(), nil).Style(style.Height(32)).OnClick(func() {
-					a.confirmField(f, draft)
+					if draft, edited := e.text[f.key]; edited {
+						a.confirmField(f, draft)
+					}
 				})
 				button(k, buttonPlain, locales.ActionRevert(), nil).Style(style.Height(32)).OnClick(func() {
 					delete(e.text, f.key)
 					a.Sync()
 				})
-			case refused && !edited:
+			case bk.showRev:
 				// Applying it again would be refused again: edit it, or go back.
 				button(k, buttonPlain, locales.ActionRevert(), nil).Style(style.Height(32)).OnClick(func() {
 					cf.ForgetRefusal(f.key)

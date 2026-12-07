@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"strings"
 	"time"
 
@@ -37,11 +36,11 @@ func (a *App) latestHero(k *Tokens, initial *store.Job, compact bool) {
 	hcLive := newHeroColorsLive(func() heroColors {
 		_ = a.sig.rev.Get()
 		j := curJob()
-		hasVideo := !compact && a.motionPlayer(j.MotionArtworkURL) != nil
+		hasVideo := !compact && a.motionShown(j.MotionArtworkURL)
 		return heroColorsFor(jobPalette(j, hasVideo), k)
 	})
 	ui.Row().Style(s.Padding(18, 28, 20, 28), s.Gap(28), s.Align(s.End)).Children(func() {
-		a.heroCover(initial, func() ui.Element {
+		a.heroCover(curJob, func() ui.Element {
 			return widgets.ShowCover(func() widgets.Cover {
 				_ = a.sig.rev.Get()
 				j := curJob()
@@ -58,6 +57,7 @@ func (a *App) latestHero(k *Tokens, initial *store.Job, compact bool) {
 					Color:       1,
 					Shadow:      1,
 					Video:       video,
+					HoldVideo:   a.holdMotion,
 				}
 			})
 		})
@@ -183,26 +183,19 @@ func (a *App) recentWall(k *Tokens, compact func() bool) {
 		return wallSnap{jobs: jobs[:n], size: size, n: n, shown: shown}
 	}
 
-	ui.DynamicOn(func() string {
+	type wallMountKey struct {
+		show bool
+		size float32
+	}
+	ui.DynamicOn(func() wallMountKey {
 		_ = a.sig.rev.Get()
 		ws := wallInfo()
 		if len(ws.jobs) == 0 {
-			return ""
+			return wallMountKey{}
 		}
-		var sb strings.Builder
-		fmt.Fprintf(&sb, "%.0f:", ws.size)
-		for _, j := range ws.jobs {
-			sb.WriteString(j.ID)
-			sb.WriteByte(',')
-		}
-		return sb.String()
-	}, func(key string) {
-		if key == "" {
-			return
-		}
-		ws := ui.Untrack(wallInfo)
-		jobs, size, shown := ws.jobs, ws.size, ws.shown
-		if len(jobs) == 0 {
+		return wallMountKey{show: true, size: ws.size}
+	}, func(mk wallMountKey) {
+		if !mk.show {
 			return
 		}
 		doneCount := func() int {
@@ -213,7 +206,10 @@ func (a *App) recentWall(k *Tokens, compact func() bool) {
 			return a.Store.Count(store.TabDone)
 		}
 		ui.Column().Style(s.Padding(0, 28, 10, 28), s.Gap(8)).Children(func() {
-			ui.Show(func() bool { return doneCount() > shown }, func() {
+			ui.Show(func() bool {
+				_ = a.sig.rev.Get()
+				return doneCount() > wallInfo().shown
+			}, func() {
 				ui.Row().Children(func() {
 					ui.Spacer()
 					metaTextFn(func() string {
@@ -222,9 +218,30 @@ func (a *App) recentWall(k *Tokens, compact func() bool) {
 				})
 			})
 			ui.Row().Style(s.Gap(wallGap), s.Padding(2, 0, 4, 0)).Children(func() {
-				for _, j := range jobs {
-					a.wallCover(k, j, size)
+				findJob := func(id string) *store.Job {
+					if j := a.Store.Job(id); j != nil {
+						return j
+					}
+					for _, j := range a.Store.Jobs {
+						if j.ID == id {
+							return j
+						}
+					}
+					return nil
 				}
+				ui.For(func() []string {
+					_ = a.sig.rev.Get()
+					ws := wallInfo()
+					ids := make([]string, len(ws.jobs))
+					for i, j := range ws.jobs {
+						ids[i] = j.ID
+					}
+					return ids
+				}, func(id string) string { return id }, func(id string) {
+					if j := findJob(id); j != nil {
+						a.wallCover(k, j, mk.size)
+					}
+				})
 			})
 		})
 	})
@@ -235,21 +252,37 @@ func coverKey(j *store.Job) string { return j.Type + "\x00" + j.Name() + "\x00" 
 // wallCover is one cover of the recent row, lifted and playing its motion
 // cover while hovered, and while the album page flies from or back to it,
 // so that the cover landing here goes on playing, then fades out.
-func (a *App) wallCover(k *Tokens, j *store.Job, size float32) {
+func (a *App) wallCover(k *Tokens, initial *store.Job, size float32) {
+	jobID := initial.ID
+	curJob := func() *store.Job {
+		if j := a.Store.Job(jobID); j != nil {
+			return j
+		}
+		for _, j := range a.Store.Jobs {
+			if j.ID == jobID {
+				return j
+			}
+		}
+		return initial
+	}
 	hover := ui.NewSignal(false)
 	lift := ui.AnimateTo(func() float32 {
 		return pick[float32](hover.Get(), 1, 0)
 	}, ui.Snappy)
-	t := ui.ButtonBase().Key(j.ID).Style(
+	t := ui.ButtonBase().Key(jobID).Style(
 		s.Width(size), s.Height(size), s.Cursor(s.CursorPointer),
-	).Label(j.Name()).OnHover(func(in bool) {
+	).Label(func() string {
+		_ = a.sig.rev.Get()
+		return curJob().Name()
+	}).OnHover(func(in bool) {
 		hover.Set(in)
 	}).OnClick(func() {
-		a.openingFrom("wall:" + j.ID)
-		a.OpenJob(j.ID)
+		a.openingFrom("wall:" + jobID)
+		a.OpenJob(jobID)
 	})
 	t.Children(func() {
-		frame := ui.Box().Style(
+		var frame ui.Element
+		frame = ui.Box().Style(
 			s.Width(size), s.Height(size), s.Radius(radiusControl),
 			ui.LivePose(func() s.Transform {
 				sc := 1 + 0.06*lift.Get()
@@ -265,7 +298,7 @@ func (a *App) wallCover(k *Tokens, j *store.Job, size float32) {
 			ui.LiveOpacity(func() float32 {
 				_ = a.sig.fly.Get()
 				f := &a.fly
-				if f.moving && f.ready && !f.grow && strings.HasPrefix(f.from, "hero:") && lift.Get() <= 0.01 {
+				if b := frame.Bounds(); f.moving && f.ready && !f.still && !f.grow && strings.HasPrefix(f.from, "hero:") && lift.Get() <= 0.01 && b.W > 0 && b.H > 0 {
 					return 0
 				}
 				return 1
@@ -273,13 +306,14 @@ func (a *App) wallCover(k *Tokens, j *store.Job, size float32) {
 		)
 		// A lifted cover's shadow is a hero cover's at its size, which the
 		// page's cover keeps as it leaves.
-		a.flySourceCover(frame, "wall:"+j.ID, radiusControl, 1, 0, 0)
+		a.flySourceCoverFn(frame, "wall:"+jobID, radiusControl, nil, nil, lift.Peek)
 		cover := func() {
 			widgets.ShowCover(func() widgets.Cover {
 				_ = a.sig.rev.Get()
 				_ = a.sig.fly.Get()
+				j := curJob()
 				var video *ui.VideoPlayer
-				if hover.Get() || (a.fly.moving && a.fly.from == "wall:"+j.ID) {
+				if hover.Get() || (a.fly.moving && a.fly.from == "wall:"+jobID) {
 					video = a.motionPlayer(j.MotionArtworkURL)
 				}
 				return widgets.Cover{
@@ -289,19 +323,14 @@ func (a *App) wallCover(k *Tokens, j *store.Job, size float32) {
 					Radius:      radiusControl,
 					Color:       1,
 					Video:       video,
+					HoldVideo:   a.holdMotion,
 				}
 			})
 		}
 		frame.Children(cover)
-		ui.Effect(func() {
-			_ = a.sig.fly.Get()
-			if f := &a.fly; f.moving && f.ready && !f.grow && strings.HasPrefix(f.from, "hero:") && lift.Peek() <= 0.01 {
-				// Its copy over the page stands for it (flightCopies), once
-				// the page shows: before, the page is laid out hidden, and
-				// its copy with it.
-				f.wall = append(f.wall, flightWall{box: frame.Bounds(), build: cover})
-			}
-		})
+		// Register once so evaluateFlightParts captures laid-out bounds each
+		// flight frame without leaking duplicate wall copies or zero-size boxes.
+		a.registerWall(&flightWallReg{id: jobID, el: frame, lift: lift, build: cover})
 	})
 }
 

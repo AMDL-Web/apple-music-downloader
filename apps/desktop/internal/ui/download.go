@@ -134,69 +134,73 @@ func (a *App) downloadSheet(k *Tokens) {
 		}
 	})
 	ui.DialogBase(a.sig.downloadOpen, func(back, panel ui.Element) {
-		d := a.asking
-		if d == nil {
-			return
-		}
-		codecSig := ui.NewSignal(d.codec)
-		allSig := ui.NewSignal(d.all)
-		ui.Watch(codecSig.Get, func(v, _ int) { d.codec = v })
-		ui.Watch(allSig.Get, func(v, _ int) { d.all = v })
-
 		back.Style(style.Background(style.RGBA(0, 0, 0, 0.45)))
 		panel.Key("download").Style(
 			style.Width(420), style.Padding(padCard), style.Gap(16), style.Radius(radiusCard),
 			style.Background(k.Raise), style.BorderWidth(1), style.BorderColor(k.Line2),
 			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.4)}),
 		)
-		name := clip(hitName(d.hit), 44)
-		title := locales.DownloadSheetTitle(name)
-		if d.again == store.MarkDone {
-			title = locales.DownloadSheetTitleAgain(name)
-		}
-		ui.Text(title).Style(style.FontSize(15), style.FontWeight(650), style.MaxLines(2), style.Ellipsis("…"))
-		if d.codecs != nil {
-			ui.Column().Style(style.Gap(8)).Children(func() {
-				label(k, locales.DownloadSheetQuality())
-				names := make([]string, len(d.codecs))
-				for i, cd := range d.codecs {
-					names[i] = downloadCodecName(cd)
-				}
-				// A row, so the track is as wide as its choices.
-				ui.Row().Children(func() { segmented(k, "codec", codecSig, names, nil) })
-			})
-		}
-		switch d.again {
-		case store.MarkPartial:
-			ui.Column().Style(style.Gap(8)).Children(func() {
-				label(k, locales.DownloadSheetInLibrary())
-				ui.Row().Children(func() {
-					segmented(k, "all", allSig, []string{locales.DownloadSheetMissingTracks(), locales.DownloadSheetAllTracks()}, nil)
+		ui.DynamicOn(func() *downloadAsk {
+			_ = a.sig.rev.Get()
+			return a.asking
+		}, func(d *downloadAsk) {
+			if d == nil {
+				return
+			}
+			codecSig := ui.NewSignal(d.codec)
+			allSig := ui.NewSignal(d.all)
+			ui.Watch(codecSig.Get, func(v, _ int) { d.codec = v })
+			ui.Watch(allSig.Get, func(v, _ int) { d.all = v })
+
+			name := clip(hitName(d.hit), 44)
+			title := locales.DownloadSheetTitle(name)
+			if d.again == store.MarkDone {
+				title = locales.DownloadSheetTitleAgain(name)
+			}
+			ui.Text(title).Style(style.FontSize(15), style.FontWeight(650), style.MaxLines(2), style.Ellipsis("…"))
+			if d.codecs != nil {
+				ui.Column().Style(style.Gap(8)).Children(func() {
+					label(k, locales.DownloadSheetQuality())
+					names := make([]string, len(d.codecs))
+					for i, cd := range d.codecs {
+						names[i] = downloadCodecName(cd)
+					}
+					// A row, so the track is as wide as its choices.
+					ui.Row().Children(func() { segmented(k, "codec", codecSig, names, nil) })
 				})
-			})
-		case store.MarkDone:
-			ui.Text(locales.DownloadSheetReplacesFiles()).Style(style.FontSize(13), style.TextColor(k.Muted))
-		}
-		ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(4, 0, 0, 0)).Children(func() {
-			button(k, buttonPlain, locales.ActionCancel(), nil).OnClick(func() {
-				d.open = false
-				a.asking = nil
-				a.Sync()
-			})
-			ui.DynamicOn(func() bool {
-				return d.again == store.MarkDone || (d.again == store.MarkPartial && allSig.Get() == 1)
-			}, func(replaces bool) {
-				text := locales.ActionDownload()
-				if replaces {
-					text = locales.ActionDownloadAgain()
-				}
-				button(k, buttonPrimary, text, icDown).OnClick(func() {
-					d.codec = codecSig.Peek()
-					d.all = allSig.Peek()
-					a.start(d)
+			}
+			switch d.again {
+			case store.MarkPartial:
+				ui.Column().Style(style.Gap(8)).Children(func() {
+					label(k, locales.DownloadSheetInLibrary())
+					ui.Row().Children(func() {
+						segmented(k, "all", allSig, []string{locales.DownloadSheetMissingTracks(), locales.DownloadSheetAllTracks()}, nil)
+					})
+				})
+			case store.MarkDone:
+				ui.Text(locales.DownloadSheetReplacesFiles()).Style(style.FontSize(13), style.TextColor(k.Muted))
+			}
+			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(4, 0, 0, 0)).Children(func() {
+				button(k, buttonPlain, locales.ActionCancel(), nil).OnClick(func() {
 					d.open = false
 					a.asking = nil
 					a.Sync()
+				})
+				ui.DynamicOn(func() bool {
+					return d.again == store.MarkDone || (d.again == store.MarkPartial && allSig.Get() == 1)
+				}, func(replaces bool) {
+					text := locales.ActionDownload()
+					if replaces {
+						text = locales.ActionDownloadAgain()
+					}
+					button(k, buttonPrimary, text, icDown).OnClick(func() {
+						d.codec = codecSig.Peek()
+						d.all = allSig.Peek()
+						a.start(d)
+						d.open = false
+						a.asking = nil
+						a.Sync()
+					})
 				})
 			})
 		})

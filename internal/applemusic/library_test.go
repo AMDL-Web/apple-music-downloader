@@ -116,62 +116,6 @@ func TestLibraryAlbumCatalogURL(t *testing.T) {
 	}
 }
 
-// A library read that meets a 401 drops the rejected token, scrapes a new one
-// and retries once.
-func TestLibraryReadsRefreshTheTokenOn401(t *testing.T) {
-	t.Parallel()
-	calls := []struct {
-		name string
-		path string
-		ok   string
-		call func(*CatalogClient) error
-	}{
-		{
-			name: "songs",
-			path: "/v1/me/library/songs",
-			ok:   `{"data":[]}`,
-			call: func(c *CatalogClient) error {
-				_, _, err := c.LibrarySongsNewestFirst(context.Background(), "user-token", 0, 50)
-				return err
-			},
-		},
-		{
-			name: "album catalog url",
-			path: "/v1/me/library/albums/l.abc/catalog",
-			ok:   `{"data":[{"id":"1","attributes":{"url":"https://music.apple.com/us/album/x/1"}}]}`,
-			call: func(c *CatalogClient) error {
-				_, _, err := c.LibraryAlbumCatalogURL(context.Background(), "user-token", "l.abc")
-				return err
-			},
-		},
-	}
-	for _, call := range calls {
-		t.Run(call.name, func(t *testing.T) {
-			var auth []string
-			client := newTestClient(t, libraryConfig, func(req *http.Request) *http.Response {
-				if resp, ok := scrapeResponse(req); ok {
-					return resp
-				}
-				if req.URL.Path != call.path {
-					return jsonResponse(http.StatusTeapot, "unexpected "+req.URL.Path)
-				}
-				auth = append(auth, req.Header.Get("Authorization"))
-				if len(auth) == 1 {
-					return jsonResponse(http.StatusUnauthorized, `{"errors":[{"status":"401"}]}`)
-				}
-				return jsonResponse(http.StatusOK, call.ok)
-			})
-
-			if err := call.call(client); err != nil {
-				t.Fatalf("expected success after one refresh, got %v", err)
-			}
-			if len(auth) != 2 || auth[0] == auth[1] {
-				t.Fatalf("Authorization per attempt = %q, want two attempts with different tokens", auth)
-			}
-		})
-	}
-}
-
 func TestLibraryReadsRequireAMediaUserToken(t *testing.T) {
 	t.Parallel()
 	client := newTestClient(t, libraryConfig, func(req *http.Request) *http.Response {

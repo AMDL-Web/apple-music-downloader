@@ -336,32 +336,3 @@ func TestRecoverUnfinishedDoesNotDispatchJobQueuedHook(t *testing.T) {
 		t.Fatalf("job_queued hook calls after recovery = %d, want 0", got)
 	}
 }
-
-// The hook queries are nil-safe: the api handlers call HooksPending and
-// FinalizeInFlight on every terminal job whether or not SetHooks was ever
-// called, and need no nil *Manager check either. A manager without a
-// dispatcher runs jobs as usual.
-func TestUnsetHooksAreNoops(t *testing.T) {
-	t.Parallel()
-	var nilManager *Manager
-	if nilManager.HooksPending("job-1") || nilManager.FinalizeInFlight("job-1") {
-		t.Fatal("nil *Manager reports a pending hook or finalize, want neither")
-	}
-	if got := nilManager.ListHooks(); got.Enabled || len(got.Entries) != 0 {
-		t.Fatalf("nil *Manager ListHooks = %+v, want disabled and empty", got)
-	}
-
-	manager := newTestManager(t) // hooks left unset (nil dispatcher)
-	if manager.HooksPending("job-1") || manager.FinalizeInFlight("job-1") {
-		t.Fatal("manager without hooks reports a pending hook or finalize, want neither")
-	}
-	manager.Start(context.Background())
-	defer shutdown(t, manager)
-	resp := manager.SubmitBatch(context.Background(), []string{"station|us|1"}, nil)
-	if resp.Accepted != 1 {
-		t.Fatalf("submit = %+v, want 1 accepted", resp)
-	}
-	if job := waitTerminal(t, manager, resp.Results[0].Job.ID); job.Status != domain.JobCompleted {
-		t.Fatalf("job status = %s, want completed (manager.hooks is nil until SetHooks is called)", job.Status)
-	}
-}

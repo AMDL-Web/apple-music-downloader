@@ -41,8 +41,9 @@ type settingsForm struct {
 	pinOff float32
 	// pinMax is the scroll's end when the pin last placed it: a scroll that
 	// moved because the page's length changed is not the user's.
-	pinMax  float32
-	gliding bool
+	pinMax       float32
+	gliding      bool
+	glidePending bool
 	// full is whether the backend's sections were all laid out with what it
 	// read, the last frame; a change (a reconnect drops them and brings them
 	// back) pins the section the user is in, so the page keeps its place.
@@ -67,6 +68,7 @@ type settingsForm struct {
 	remoteURLSig *ui.Signal[string]
 	followTick   *ui.Signal[uint64]
 	secEls       map[string]ui.Element
+	secSizes     map[string]ui.Reader[ui.Size]
 }
 
 func (f *settingsForm) ensureSignals() {
@@ -84,6 +86,9 @@ func (f *settingsForm) ensureSignals() {
 	}
 	if f.secEls == nil {
 		f.secEls = map[string]ui.Element{}
+	}
+	if f.secSizes == nil {
+		f.secSizes = map[string]ui.Reader[ui.Size]{}
 	}
 	if f.tops == nil {
 		f.tops = map[string]float32{}
@@ -153,7 +158,7 @@ func (a *App) GoSettings(page string) {
 // there until the user scrolls.
 func (a *App) showSection(id string) {
 	f := &a.set
-	f.page, f.pin, f.pinSet, f.pinY, f.pinPending, f.pinOff, f.gliding = id, id, true, -1, false, 0, false
+	f.page, f.pin, f.pinSet, f.pinY, f.pinPending, f.pinOff, f.gliding, f.glidePending = id, id, true, -1, false, 0, false, false
 	if f.pageSig != nil {
 		f.pageSig.Set(id)
 	}
@@ -301,6 +306,29 @@ func (a *App) settingsSections(k *Tokens, width func() float32) {
 			cancelPoll()
 		}
 	})
+	type pollModeKey struct {
+		restarting bool
+		needConfig bool
+		needServer bool
+	}
+	ui.Watch(func() pollModeKey {
+		_ = a.sig.rev.Get()
+		cf, sv := &s.Config, &s.Server
+		return pollModeKey{
+			restarting: cf.Restarting,
+			needConfig: cf.Values == nil || cf.Restarting,
+			needServer: sv.Read.IsZero(),
+		}
+	}, func(next, prev pollModeKey) {
+		if hidden.Peek() {
+			return
+		}
+		if (next.restarting && !prev.restarting) || (next.needConfig && !prev.needConfig) || (next.needServer && !prev.needServer) {
+			s.WatchServer()
+			s.WatchConfig()
+			pollTick.Set(pollTick.Peek() + 1)
+		}
+	})
 	ui.Effect(func() {
 		_ = pollTick.Get()
 		if cancelPoll != nil {
@@ -310,7 +338,11 @@ func (a *App) settingsSections(k *Tokens, width func() float32) {
 		if !hidden.Get() {
 			s.WatchServer()
 			s.WatchConfig()
-			cancelPoll = c.After(store.ServerEvery, func() {
+			every := store.ServerEvery
+			if s.Config.Restarting {
+				every = time.Second
+			}
+			cancelPoll = c.After(every, func() {
 				pollTick.Set(pollTick.Peek() + 1)
 			})
 		}
@@ -321,8 +353,25 @@ func (a *App) settingsSections(k *Tokens, width func() float32) {
 		return s.Server.Read.IsZero() && a.isUnreachable()
 	}
 	ui.Show(down, func() {
-		ui.Dynamic(func() {
+		type downKey struct {
+			mode     mode.Kind
+			remote   string
+			starting bool
+			startErr string
+			noClient bool
+			phase    client.Phase
+		}
+		ui.DynamicOn(func() downKey {
 			_ = a.sig.rev.Get()
+			return downKey{
+				mode:     a.Settings.Mode,
+				remote:   a.Settings.RemoteURL,
+				starting: a.Act.Starting(),
+				startErr: a.Act.StartErr(),
+				noClient: s.Client() == nil,
+				phase:    s.Conn.Phase,
+			}
+		}, func(_ downKey) {
 			a.unreachable(k)
 		})
 	})
@@ -361,9 +410,11 @@ func (a *App) settingsSection(k *Tokens, p settingsPage, body func()) {
 	f.ensureSignals()
 	sec := ui.Column().Key("section-" + p.id).Style(style.Gap(14))
 	f.secEls[p.id] = sec
+	f.secSizes[p.id] = sec.Size()
 	ui.OnCleanup(func() {
 		if cur, ok := f.secEls[p.id]; ok && cur == sec {
 			delete(f.secEls, p.id)
+			delete(f.secSizes, p.id)
 			delete(f.tops, p.id)
 		}
 	})
@@ -403,17 +454,17 @@ func (f *settingsForm) refreshBounds(area, contentEl ui.Element) {
 func (a *App) followSections(area, contentEl ui.Element) {
 	f := &a.set
 	st := a.scrollState("settings")
+	areaSize := area.Size()
+	contentSize := contentEl.Size()
 	ui.WatchFunc(func() struct{} {
 		_ = a.sig.rev.Get()
 		_ = st.Y()
 		_ = st.MaxY()
 		_ = st.Scrolling()
-		_ = area.Size().Get()
-		_ = contentEl.Size().Get()
-		for _, el := range f.secEls {
-			if el.Valid() {
-				_ = el.Size().Get()
-			}
+		_ = areaSize.Get()
+		_ = contentSize.Get()
+		for _, sz := range f.secSizes {
+			_ = sz.Get()
 		}
 		_ = f.followTick.Get()
 		return struct{}{}
@@ -427,7 +478,7 @@ func (a *App) followSections(area, contentEl ui.Element) {
 			if top, ok := f.tops[f.page]; ok {
 				off = yNow - top
 			}
-			f.pin, f.pinSet, f.pinY, f.pinPending, f.pinOff, f.gliding = f.page, true, -1, false, off, false
+			f.pin, f.pinSet, f.pinY, f.pinPending, f.pinOff, f.gliding, f.glidePending = f.page, true, -1, false, off, false, false
 		}
 		f.laid, f.full = true, full
 		f.laidY = yNow
@@ -449,16 +500,31 @@ func (a *App) followSections(area, contentEl ui.Element) {
 				y := max(0, min(top+f.pinOff, maxY))
 				f.page = f.pin
 				f.pageSig.Set(f.page)
-				if f.gliding && scrolling {
-					// The sections above may grow while it glides: it glides
-					// to where the section is now.
-					if y-f.glideTo > 1 || f.glideTo-y > 1 {
-						st.ScrollTo(0, y, ui.Smooth)
-						f.glideTo = y
+				if f.gliding {
+					if scrolling {
+						f.glidePending = false
+						// The sections above may grow while it glides: it glides
+						// to where the section is now.
+						if y-f.glideTo > 1 || f.glideTo-y > 1 {
+							st.ScrollTo(0, y, ui.Smooth)
+							f.glideTo = y
+						}
+						return
 					}
-					return
+					if f.glidePending {
+						if math.Abs(float64(y-yNow)) <= 0.5 {
+							f.gliding, f.glidePending = false, false
+						} else {
+							if y-f.glideTo > 1 || f.glideTo-y > 1 {
+								st.ScrollTo(0, y, ui.Smooth)
+								f.glideTo = y
+							}
+							return
+						}
+					} else {
+						f.gliding = false
+					}
 				}
-				f.gliding = false
 				if math.Abs(float64(y-yNow)) > 0.5 {
 					st.ScrollTo(0, y)
 					f.pinY, f.pinMax, f.pinPending = y, maxY, true
@@ -493,7 +559,6 @@ func (a *App) settingsNavItem(k *Tokens, p settingsPage) {
 	f := &a.set
 	title := p.label()
 	active := func() bool {
-		_ = a.sig.rev.Get()
 		return f.pageSig.Get() == p.id
 	}
 	it := ui.ButtonBase().Key("nav-"+p.id).Label(title).Style(
@@ -512,8 +577,14 @@ func (a *App) settingsNavItem(k *Tokens, p settingsPage) {
 		f.pageSig.Set(p.id)
 		if st := a.scrolls["settings"]; st != nil {
 			if top, ok := f.tops[p.id]; ok {
-				f.gliding, f.glideTo = true, max(0, min(top, st.MaxY()))
-				st.ScrollTo(0, f.glideTo, ui.Smooth)
+				target := max(0, min(top, st.MaxY()))
+				if a.PageMotion {
+					f.gliding, f.glidePending, f.glideTo = true, true, target
+					st.ScrollTo(0, target, ui.Smooth)
+				} else {
+					f.gliding, f.glidePending = false, false
+					st.ScrollTo(0, target)
+				}
 			}
 		}
 		a.Sync()
@@ -533,10 +604,17 @@ func (a *App) settingsNavItem(k *Tokens, p settingsPage) {
 	it.Children(func() {
 		ui.Icon(p.icon).Style(style.FontSize(14), style.TextColor(col))
 		ui.Text(title).Style(style.FontSize(13), style.FontWeight(weight), style.TextColor(col), style.Grow(1), style.SingleLine(true))
-		ui.Dynamic(func() {
+		type navMarkKey struct {
+			ic  *ui.SVG
+			col style.Color
+		}
+		ui.DynamicOn(func() navMarkKey {
 			_ = a.sig.rev.Get()
-			if ic, mark := a.navMark(k, p.id); ic != nil {
-				ui.Icon(ic).Style(style.FontSize(13), style.TextColor(mark))
+			ic, mark := a.navMark(k, p.id)
+			return navMarkKey{ic: ic, col: mark}
+		}, func(mk navMarkKey) {
+			if mk.ic != nil {
+				ui.Icon(mk.ic).Style(style.FontSize(13), style.TextColor(mk.col))
 			}
 		})
 	})
@@ -598,7 +676,6 @@ func fieldBoxUnit(k *Tokens, key string, value *ui.Signal[string], placeholder s
 		style.Gap(fieldUnitGap), style.Radius(radiusControl), style.Align(style.Center),
 		style.Background(k.Raise2), style.BorderWidth(1), style.BorderColor(k.Line2),
 	)
-	focused := false
 	box.Children(func() {
 		in = ui.TextInputBase(value).Placeholder(placeholder)
 		attrs := []style.Attr{style.Grow(1), style.MinWidth(0)}
@@ -608,21 +685,11 @@ func fieldBoxUnit(k *Tokens, key string, value *ui.Signal[string], placeholder s
 			attrs = append(attrs, style.FontSize(13))
 		}
 		in.Key(key).Label(placeholder).FocusRing(false).Style(attrs...)
-		in.OnFocus(func(f bool) {
-			if focused != f {
-				focused = f
-				box.Repaint()
-			}
-		})
 		if unit != "" {
 			ui.Text(unit).Style(style.FontSize(12), style.TextColor(k.Muted), style.SingleLine(true), style.NoShrink(true))
 		}
 	})
-	box.DrawOver(func(p *ui.Painter, r ui.Rect) {
-		if focused {
-			p.FocusRing(r, radiusControl)
-		}
-	})
+	focusRingWhen(box, radiusControl, in.Focused)
 	return box, in
 }
 

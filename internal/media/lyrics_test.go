@@ -2,12 +2,8 @@ package media
 
 import (
 	"context"
-	"flag"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 	"testing/synctest"
 
@@ -16,114 +12,9 @@ import (
 	"amdl/internal/wrapper"
 )
 
-var updateLyrics = flag.Bool("update", false, "rewrite the lyrics golden files under testdata/lyrics")
-
-// readLyricsInput is a lyrics document under testdata/lyrics, without the
-// newline the file ends with. word_timed.ttml has the shape wrapper-lite's
-// /lyrics?syllable=1 returns: per-syllable spans, a background vocal (an
-// untimed x-bg span around timed ones), a translation that carries the
-// background vocal as an untimed span, a romanization split by syllable with
-// Apple's double space between words, and a second line whose translation
-// and romanization only repeat it.
-func readLyricsInput(t *testing.T, name string) string {
-	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("testdata", "lyrics", name))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return strings.TrimSuffix(string(raw), "\n")
-}
-
-// TestLyricsLRC converts each document under testdata/lyrics to the .lrc
-// named for its case; -update rewrites the .lrc files from the output.
-func TestLyricsLRC(t *testing.T) {
-	t.Parallel()
-	both := []string{"translation", "pronunciation"}
-	tests := []struct {
-		name   string
-		input  string
-		word   bool
-		extras []string
-	}{
-		{"line_timed", "word_timed.ttml", false, nil},
-		// The background vocal stays in the translation; the syllables of a
-		// romanized word stay together; L2's extras only repeat the line.
-		{"line_timed_extras", "word_timed.ttml", false, both},
-		{"word_timed_extras", "word_timed.ttml", true, both},
-		{"word_timing_without_spans", "lines_only.ttml", true, nil},
-		{"word_no_paragraph_begin", "word_no_paragraph_begin.ttml", true, nil},
-		{"time_formats", "time_formats.ttml", false, nil},
-		{"timing_none", "timing_none.ttml", true, nil},
-		{"plain_text_passthrough", "plain.txt", false, []string{"translation"}},
-		{"text_attributes_and_escapes", "text_attributes.ttml", false, nil},
-		// Older documents carry translations and transliterations as text
-		// attributes.
-		{"extras_from_text_attributes", "extras_text_attributes.ttml", false, both},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := lyricsLRC(readLyricsInput(t, tt.input), tt.word, tt.extras)
-			if err != nil {
-				t.Fatal(err)
-			}
-			golden := filepath.Join("testdata", "lyrics", tt.name+".lrc")
-			if *updateLyrics {
-				if err := os.WriteFile(golden, []byte(got+"\n"), 0o644); err != nil {
-					t.Fatal(err)
-				}
-				return
-			}
-			want, err := os.ReadFile(golden)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got != strings.TrimSuffix(string(want), "\n") {
-				t.Fatalf("lyricsLRC(%s) =\n%s\nwant (%s):\n%s", tt.input, got, golden, want)
-			}
-		})
-	}
-}
-
-func TestLyricsLRCErrors(t *testing.T) {
-	t.Parallel()
-	tests := []struct{ name, doc, want string }{
-		{"untimed lines", `<tt><body><div><p>no time</p></div></body></tt>`, "synchronised"},
-		{"malformed TTML", `<tt><body>`, "lyrics"},
-	}
-	for _, tt := range tests {
-		if _, err := lyricsLRC(tt.doc, false, nil); err == nil || !strings.Contains(err.Error(), tt.want) {
-			t.Errorf("%s: error = %v, want one mentioning %q", tt.name, err, tt.want)
-		}
-	}
-}
-
-func TestTTMLSidecarSkipsPlainTextLyrics(t *testing.T) {
-	t.Parallel()
-	wordTimedLyrics := readLyricsInput(t, "word_timed.ttml")
-	untimed := `<tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal" itunes:timing="None"><body><div><p>first line</p></div></body></tt>`
-	cases := []struct {
-		name string
-		doc  string
-		want string
-	}{
-		{name: "word timed", doc: wordTimedLyrics, want: wordTimedLyrics},
-		{name: "untimed TTML", doc: untimed},
-		{name: "bare plain text", doc: "first line\nsecond line"},
-	}
-	for _, tc := range cases {
-		if got := ttmlSidecar(tc.doc); got != tc.want {
-			t.Errorf("%s: sidecar = %q, want %q", tc.name, got, tc.want)
-		}
-	}
-	lrc, err := lyricsLRC(untimed, false, nil)
-	if err != nil || lrc != "first line" {
-		t.Fatalf("untimed TTML keeps its .lrc and tag text: got %q, %v", lrc, err)
-	}
-}
-
-// A song without synced lyrics has no word-timed document, and wrapper-lite
-// falls back to plain text only for syllable=0. A miss on both is final, so
-// it is not retried.
+// TTML-to-LRC conversion and sidecar filtering are tested in amcore-go/lyrics.
+// This test covers amdl-owned fetchLyricsDocument fallback (syllable=true 404 ->
+// syllable=false) and non-retryable lyricsNotFoundError handling.
 func TestFetchLyricsAsksForPlainTextOnceAfterAWordTimedMiss(t *testing.T) {
 	t.Parallel()
 	notFound := &wrapper.ReplyError{Code: http.StatusNotFound, Body: "lyrics not found"}

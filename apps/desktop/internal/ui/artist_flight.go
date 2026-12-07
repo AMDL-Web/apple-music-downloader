@@ -267,10 +267,14 @@ func (a *App) artistFlightQ(stage ui.Element) {
 	f := &a.artistFly
 	f.stageEl = stage
 	f.stageBounds(stage)
+	f.still = c.Preferences().ReduceMotion
 
 	initQ := f.q
 	if a.Store.Search.Artist.ID != "" && (!a.PageMotion || f.instant) {
 		initQ = 1
+		f.instant = false
+		f.ready = true
+		f.moving = false
 	}
 	anim := ui.NewAnimated(initQ, flightSpring)
 	loop := ui.OnFrame(func(fr ui.Frame) bool {
@@ -282,6 +286,9 @@ func (a *App) artistFlightQ(stage ui.Element) {
 	f.loop = loop
 	f.animStarted = false
 	f.q = initQ
+	if f.moving {
+		loop.Start()
+	}
 
 	ui.OnCleanup(func() {
 		if f.stageEl == stage {
@@ -442,16 +449,24 @@ func (a *App) stepArtistFlight(now time.Time) bool {
 	f.dst, f.dstOK = ui.Rect{}, false
 
 	if !f.still {
+		was := f.srcWas
+		if !f.srcOKW || was.W <= 0 {
+			was = f.pick
+		}
 		for _, reg := range f.sources {
 			if reg.from == "" || reg.from != f.from || !reg.el.Valid() {
 				continue
 			}
 			box := reg.el.Bounds()
-			if f.onStage(box) {
-				f.src, f.srcOK = box, true
-				if reg.srcPx > 0 {
-					f.srcPx = reg.srcPx
-				}
+			if !f.onStage(box) {
+				continue
+			}
+			if f.srcOK && was.W > 0 && centerDist(box, was) >= centerDist(f.src, was) {
+				continue
+			}
+			f.src, f.srcOK = box, true
+			if reg.srcPx > 0 {
+				f.srcPx = reg.srcPx
 			}
 		}
 	}

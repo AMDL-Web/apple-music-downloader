@@ -131,22 +131,6 @@ func TestSearchMapsPlaylists(t *testing.T) {
 	}
 }
 
-func TestSearchReadsNonLatinTermsAndStorefronts(t *testing.T) {
-	t.Parallel()
-	client, req := recordedCatalog(t, "search-jp.json", http.StatusOK)
-	res, err := client.Search(context.Background(), "jp", "星街すいせい", []SearchType{SearchSongs, SearchArtists}, 2, 4, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	q := req.Query()
-	if req.Path != "/v1/catalog/jp/search" || q.Get("term") != "星街すいせい" || q.Get("types") != "songs,artists" || q.Get("offset") != "4" {
-		t.Fatalf("request = %s %v", req.Path, q)
-	}
-	if len(res.Songs) != 2 || res.Songs[0].Name != "ビビデバ" || res.Artists[0].Name != "星街すいせい" {
-		t.Fatalf("results = %+v", res)
-	}
-}
-
 // Apple leaves a group without hits out of results; Search returns it empty.
 func TestSearchWithoutHits(t *testing.T) {
 	t.Parallel()

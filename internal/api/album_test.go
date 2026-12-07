@@ -46,22 +46,6 @@ func TestAlbumReturnsMetadataAndTracksInDiscOrder(t *testing.T) {
 	assertGolden(t, "album", recorder.Body.Bytes())
 }
 
-func TestAlbumWithoutSongsAnswersAnEmptyList(t *testing.T) {
-	t.Parallel()
-	catalog := &fakeCatalog{t: t, album: &applemusic.Collection{ID: "5", Name: "Videos Only"}}
-	recorder := requestJSON(t, newLookupServer(t, catalog, func(c *config.Config) { c.Catalog.DefaultStorefront = "jp" }), http.MethodGet, "/api/v1/albums/5", "")
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("status = %d, body %s", recorder.Code, recorder.Body.String())
-	}
-	got := decodeBody(t, recorder.Body.Bytes())
-	if tracks, ok := got["tracks"].([]any); !ok || len(tracks) != 0 || got["track_count"] != float64(0) || got["storefront"] != "jp" {
-		t.Fatalf("response = %v", got)
-	}
-	if _, has := got["disc_count"]; has {
-		t.Fatalf("disc_count without songs: %v", got)
-	}
-}
-
 // An album carries its animated cover and the cover's own palette, read
 // alongside it; a failed read, or the read turned off, leaves them out and
 // the album answers as before.

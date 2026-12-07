@@ -1,184 +1,85 @@
 package media
 
-// The buffered MP4 reference path: parse every sample into memory, decrypt,
-// re-encapsulate and flatten through a temp file. Production streams one
-// fragment at a time via amcore-go/mp4.DecryptStream; the round-trip tests
-// decrypt and encode with this path in one shot and compare the two.
-
 import (
-	"bufio"
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
+	"testing"
 
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 	"github.com/Eyevinn/mp4ff/mp4"
 )
 
-type sampleInfo struct {
-	DescIndex int
-	Data      []byte
-	Duration  int
+// Test-only MP4 fixture and external ffmpeg oracle helpers shared across
+// internal/media tests (progressive_mux_test.go, progressive_decrypt_test.go,
+// aaclc_test.go, audio_verify_test.go, integrity_test.go, track_lifecycle_test.go).
+
+// fragmentedAAC is a fragmented AAC file ffmpeg writes with extra, encrypted
+// with CENC when extra asks for it.
+func fragmentedAAC(t *testing.T, seconds string, extra ...string) []byte {
+	t.Helper()
+	args := []string{"-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=" + seconds, "-c:a", "aac", "-b:a", "128k"}
+	args = append(args, extra...)
+	args = append(args, "-movflags", "frag_keyframe+empty_moov+default_base_moof")
+	key := "frag-aac-128k-" + seconds + "-" + strings.Join(extra, "_")
+	return cachedFFmpegFixture(t, key, ".mp4", args...)
 }
 
-// songInfo carries the parsed, still-encrypted media between extractSong and
-// encapsulate. The mp4ff init segment and fragments are retained so the
-// decrypted samples can be written back into the original container structure
-// without re-parsing.
-type songInfo struct {
-	Codec     string
-	Samples   []sampleInfo
-	init      *mp4.InitSegment
-	fragments []*mp4.Fragment
-	// fragSampleCounts[i] is the number of samples in fragments[i]; used to map
-	// the flat decrypted sample slice back onto each fragment's mdat.
-	fragSampleCounts []int
+// identityKeySource returns a SampleDecrypter that leaves samples unchanged:
+// the input is plaintext, or only the container is under test.
+func identityKeySource(_ int, _ bool) (ammp4.SampleDecrypter, error) {
+	return ammp4.SampleDecrypterFunc(func([]byte, ammp4.SampleEncryption) error { return nil }), nil
 }
 
-// extractSong parses the encrypted fragmented MP4 downloaded from the CDN and
-// pulls out the individual (still-encrypted) audio samples together with the
-// per-fragment sample-description index used to select the decryption key.
-// This replaces the previous gpac/MP4Box/mp4extract pipeline with pure-Go mp4ff
-// box parsing.
-func (p *MP4Processor) extractSong(_ context.Context, raw io.Reader, codec string) (songInfo, error) {
-	// Buffer the reader so the many small mp4ff box reads don't each hit the
-	// underlying *os.File; a bytes.Reader passed by tests is wrapped harmlessly.
-	r := bufio.NewReaderSize(raw, 1<<20)
-	var offset uint64
-	init, offset, err := ammp4.ReadInitSegment(r, offset)
+// encryptedFixture pairs the raw bytes of a genuinely CENC-encrypted
+// fragmented MP4 with the per-sample IVs used to encrypt it.
+type encryptedFixture struct {
+	raw         []byte
+	fragmentIVs [][]mp4.InitializationVector // per fragment, per sample
+}
+
+// buildEncryptedFixture takes a plain fragmented MP4 produced by ffmpeg and
+// re-encrypts it using mp4ff's CENC protect helpers (InitProtect + EncryptFragment).
+func buildEncryptedFixture(t testing.TB, plain []byte, key, iv []byte, kid mp4.UUID) encryptedFixture {
+	t.Helper()
+	file, err := mp4.DecodeFile(bytes.NewReader(plain))
 	if err != nil {
-		return songInfo{}, fmt.Errorf("read init segment: %w", err)
+		t.Fatalf("decode plain fixture: %v", err)
 	}
-	if init == nil || init.Moov == nil {
-		return songInfo{}, errors.New("no moov box in init segment")
+	if file.Init == nil || file.Init.Moov == nil {
+		t.Fatalf("plain fixture missing init segment")
 	}
-
-	var trex *mp4.TrexBox
-	if init.Moov.Mvex != nil && len(init.Moov.Mvex.Trexs) > 0 {
-		trex = init.Moov.Mvex.Trexs[0]
+	ipd, err := mp4.InitProtect(file.Init, key, iv, "cenc", kid, nil)
+	if err != nil {
+		t.Fatalf("InitProtect: %v", err)
 	}
-	defaultDescIndex := 1
-	if trex != nil && trex.DefaultSampleDescriptionIndex > 0 {
-		defaultDescIndex = int(trex.DefaultSampleDescriptionIndex)
-	}
-
-	var (
-		samples   []sampleInfo
-		fragments []*mp4.Fragment
-		counts    []int
-	)
-	for {
-		var frag *mp4.Fragment
-		frag, offset, err = ammp4.ReadNextFragment(r, offset)
-		if err != nil {
-			return songInfo{}, fmt.Errorf("read fragment: %w", err)
-		}
-		if frag == nil {
-			break
-		}
-		full, err := frag.GetFullSamples(trex)
-		if err != nil {
-			return songInfo{}, fmt.Errorf("get fragment samples: %w", err)
-		}
-
-		// The sample-description index is signalled per fragment via tfhd; fall
-		// back to the trex default when absent. It is 1-based in the container
-		// and selects one of the (typically two) decryption keys.
-		descIndex := defaultDescIndex
-		if len(frag.Moof.Trafs) > 0 {
-			tfhd := frag.Moof.Trafs[0].Tfhd
-			if tfhd != nil && tfhd.HasSampleDescriptionIndex() {
-				descIndex = int(tfhd.SampleDescriptionIndex)
-			}
-		}
-		keyIndex := max(0, descIndex-1)
-
-		for _, s := range full {
-			samples = append(samples, sampleInfo{DescIndex: keyIndex, Data: s.Data, Duration: int(s.Dur)})
-		}
-		fragments = append(fragments, frag)
-		counts = append(counts, len(full))
-	}
-	if len(samples) == 0 {
-		return songInfo{}, errors.New("no samples extracted from media")
-	}
-	return songInfo{Codec: codec, Samples: samples, init: init, fragments: fragments, fragSampleCounts: counts}, nil
+	return encryptAndEncode(t, file, key, iv, ipd)
 }
 
-// encapsulate rebuilds a playable (fragmented) MP4 from the decrypted samples by
-// stripping the encryption boxes from the init segment and fragments and writing
-// the plaintext sample data back into each mdat. The decoder configuration
-// (alac/mp4a/ec-3) is preserved from the original init segment, so no external
-// muxer is required. The fragmented output is flattened to a regular MP4 by the
-// subsequent ffmpeg copy pass (fixEncapsulate).
-func (p *MP4Processor) encapsulate(_ context.Context, info songInfo, decrypted [][]byte) ([]byte, error) {
-	if info.init == nil || info.init.Moov == nil {
-		return nil, errors.New("missing init segment")
-	}
-	if len(decrypted) != len(info.Samples) {
-		return nil, fmt.Errorf("decrypted sample count mismatch: got %d, want %d", len(decrypted), len(info.Samples))
-	}
-
-	if _, err := ammp4.PrepareInit(info.init); err != nil {
-		return nil, err
+func encryptAndEncode(t testing.TB, file *mp4.File, key, iv []byte, ipd *mp4.InitProtectData) encryptedFixture {
+	t.Helper()
+	var allIVs [][]mp4.InitializationVector
+	for _, seg := range file.Segments {
+		for _, frag := range seg.Fragments {
+			nextIV, err := mp4.EncryptFragment(frag, key, iv, ipd)
+			if err != nil {
+				t.Fatalf("EncryptFragment: %v", err)
+			}
+			iv = nextIV
+			senc := frag.Moof.Trafs[0].Senc
+			ivs := make([]mp4.InitializationVector, len(senc.IVs))
+			copy(ivs, senc.IVs)
+			allIVs = append(allIVs, ivs)
+		}
 	}
 	var buf bytes.Buffer
-	if err := info.init.Encode(&buf); err != nil {
-		return nil, fmt.Errorf("encode init segment: %w", err)
+	if err := file.Encode(&buf); err != nil {
+		t.Fatalf("encode encrypted fixture: %v", err)
 	}
-
-	sampleIdx := 0
-	for fi, frag := range info.fragments {
-		n := info.fragSampleCounts[fi]
-		if err := ammp4.EncodeDecryptedFragment(&buf, fi, frag, decrypted[sampleIdx:sampleIdx+n]); err != nil {
-			return nil, err
-		}
-		sampleIdx += n
-	}
-	if sampleIdx != len(decrypted) {
-		return nil, fmt.Errorf("consumed %d of %d decrypted samples", sampleIdx, len(decrypted))
-	}
-	return buf.Bytes(), nil
-}
-
-// flattenToFile flattens the fragmented MP4 in song into a regular progressive
-// MP4 at outPath through a fix-* temp directory.
-func (p *MP4Processor) flattenToFile(ctx context.Context, song []byte, outPath string) error {
-	dir, err := os.MkdirTemp(p.cfg.Download.TempDir, "fix-*")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(dir)
-	inPath := filepath.Join(dir, "in.m4a")
-	if err := os.WriteFile(inPath, song, 0o644); err != nil {
-		return err
-	}
-	return p.flattenFileToFile(ctx, inPath, outPath)
-}
-
-// flattenFileToFile flattens the fragmented MP4 at inPath into a regular
-// progressive MP4 at outPath using ffmpeg as an external golden reference.
-func (p *MP4Processor) flattenFileToFile(ctx context.Context, inPath, outPath string) error {
-	return run(ctx, "ffmpeg", "-y", "-i", inPath, "-fflags", "+bitexact", "-map_metadata", "0", "-c:a", "copy", "-c:v", "copy", "-f", "mp4", "-brand", "M4A ", outPath)
-}
-
-func (p *MP4Processor) fixEncapsulate(ctx context.Context, song []byte) ([]byte, error) {
-	dir, err := os.MkdirTemp(p.cfg.Download.TempDir, "fix-*")
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(dir)
-	outPath := filepath.Join(dir, "out.m4a")
-	if err := p.flattenToFile(ctx, song, outPath); err != nil {
-		return nil, err
-	}
-	return os.ReadFile(outPath)
+	return encryptedFixture{raw: buf.Bytes(), fragmentIVs: allIVs}
 }
 
 // ffmpegFlattenPipe pipes plaintext fragmented MP4 produced by produce into
@@ -226,29 +127,6 @@ func ffmpegDecodeVerify(ctx context.Context, path string) error {
 		return fmt.Errorf("ffmpeg decode: %w", err)
 	case diag != "":
 		return fmt.Errorf("ffmpeg decode reported errors: %s", diag)
-	}
-	return nil
-}
-
-// checkIntegrity runs ffmpegDecodeVerify over in-memory bytes.
-func (p *MP4Processor) checkIntegrity(ctx context.Context, song []byte) error {
-	dir, err := os.MkdirTemp(p.cfg.Download.TempDir, "check-*")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(dir)
-	inPath := filepath.Join(dir, "song.m4a")
-	if err := os.WriteFile(inPath, song, 0o644); err != nil {
-		return err
-	}
-	return ffmpegDecodeVerify(ctx, inPath)
-}
-
-func run(ctx context.Context, name string, args ...string) error {
-	cmd := exec.CommandContext(ctx, name, args...)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }

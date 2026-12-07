@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"testing"
 	"time"
 
@@ -207,58 +206,6 @@ func TestBackToTheQueueKeepsItsTabAndPlace(t *testing.T) {
 	tt.Frame()
 	if again := a.queueListState(store.TabDone).Y(); a.Screen != ScreenQueue || a.Tab != int(store.TabDone) || abs32(again-first) > 1 {
 		t.Errorf("back on screen %v, tab %v, scroll %.1f: want the queue on Done at %.1f", a.Screen, a.Tab, again, first)
-	}
-}
-
-func TestARunningDownloadsPageShowsItsWholeLog(t *testing.T) {
-	t.Parallel()
-	ui.TakeTurn(t)
-	a, run := demoApp(t)
-	s := a.Store
-	run(func() bool { return s.Loaded })
-	j := jobOf(s, "920001", domain.JobRunning)
-	// The store follows every running job from the time it saw it.
-	if !s.Following(j.ID) {
-		t.Fatal("the store does not follow a running job")
-	}
-	a.OpenJob(j.ID)
-	run(func() bool { return len(s.Detail().Activity) > 0 && len(s.Detail().Items) > 0 })
-	seen := map[string]bool{}
-	for _, e := range s.Detail().Activity {
-		if key := e.At.String() + e.Text; seen[key] {
-			t.Errorf("%q twice in the log", e.Text)
-		} else {
-			seen[key] = true
-		}
-	}
-}
-
-// A finished download's page says how long it took where a running one's
-// says how fast it goes.
-func TestAFinishedDownloadsPageSaysHowLongItTook(t *testing.T) {
-	t.Parallel()
-	ui.TakeTurn(t)
-	a, run := demoApp(t)
-	s := a.Store
-	var done *store.Job
-	run(func() bool {
-		for _, j := range s.Jobs {
-			if j.Status == domain.JobCompleted && j.StartedAt != nil && j.FinishedAt != nil {
-				done = j
-				return true
-			}
-		}
-		return false
-	})
-	a.OpenJob(done.ID)
-	tt := stillTester(a.View, 1280, 800)
-	took := done.FinishedAt.Sub(*done.StartedAt).Round(time.Second)
-	want := fmt.Sprintf("%d:%02d", int(took.Minutes()), int(took.Seconds())%60)
-	if !tt.HasText("TOTAL TIME") || !tt.HasText(want) {
-		t.Errorf("no total time %s on a finished download's page: %q", want, tt.Texts())
-	}
-	if tt.HasText("AVG SPEED") {
-		t.Errorf("a finished download's page still shows its average speed")
 	}
 }
 

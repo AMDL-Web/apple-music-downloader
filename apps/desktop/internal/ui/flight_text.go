@@ -42,13 +42,17 @@ func (a *App) evalDestReg(d *flightDestReg) {
 			return
 		}
 		f.paired[partKicker] = swaps
-		f.label = flightLabel{box: dst, text: d.text, color: d.color}
+		f.label = flightLabel{box: dst, text: d.text, color: d.destColor()}
 
 	case destTag:
 		src := f.src[partTag]
+		qual, text, hi := d.quality, d.text, d.hi
+		if d.tagFn != nil {
+			qual, text, hi = d.tagFn()
+		}
 		dst := ui.Rect{}
-		if d.text != "" && d.quality.Valid() {
-			dst = d.quality.LayoutBounds()
+		if text != "" && qual.Valid() {
+			dst = qual.LayoutBounds()
 		}
 		if dst.W > 0 {
 			f.matched = true
@@ -58,7 +62,7 @@ func (a *App) evalDestReg(d *flightDestReg) {
 			return
 		}
 		f.paired[partTag] = morphs
-		f.tag = flightTag{box: dst, text: d.text, hi: d.hi, fg: d.color}
+		f.tag = flightTag{box: dst, text: text, hi: hi, fg: d.destColor()}
 
 	case destText:
 		dst, src := d.el.LayoutBounds(), f.src[d.part]
@@ -69,17 +73,18 @@ func (a *App) evalDestReg(d *flightDestReg) {
 			f.paired[d.part] = unpaired
 			return
 		}
+		col := d.destColor()
 		if src.build == nil || !sameText(src.text, d.text) {
 			p := flies
 			if d.text != src.text {
 				p = crosses
 			}
 			f.paired[d.part] = p
-			f.texts[d.part] = flightText{box: dst, size: d.size, color: d.color}
+			f.texts[d.part] = flightText{box: dst, size: d.size, color: col}
 			return
 		}
 		f.paired[d.part] = morphs
-		f.texts[d.part] = flightText{box: dst, size: d.size, color: d.color}
+		f.texts[d.part] = flightText{box: dst, size: d.size, color: col}
 		if d.part == partTitle {
 			if w, ok := wordMorph(src, d.span, dst); ok {
 				f.words[d.part] = w
@@ -119,26 +124,26 @@ func (a *App) updateTextOwnLines() {
 			ink := ui.ShapeRichText([]ui.Span{d.span}, style.Attr{}, dst.W).Width
 			w = ink * lerp(src.size/d.size, 1, t)
 		}
-		if over := x+w > dst.X+d.room+0.5; in && (over || t >= 1-textSwap) || !in && (over || t <= textSwap) {
+		if over := x+w > dst.X+d.destRoom()+0.5; in && (over || t >= 1-textSwap) || !in && (over || t <= textSwap) {
 			f.own[d.part] = in
 		}
 	}
 }
 
-// flyLabel shows el, the album page's label saying text in color, as this
+// flyLabel shows el, the album page's label saying text in colorFn, as this
 // frame of a flight has it: it swaps with its match under the page; with
 // no match, it rises in. What the match's element has with no place on the
 // page, as the queue hero's track count, fades with its screen where it
 // is.
-func (a *App) flyLabel(el ui.Element, text string, color style.Color) {
+func (a *App) flyLabel(el ui.Element, text string, colorFn func() style.Color) {
 	a.ensureSignals()
 	f := &a.fly
 	a.registerDest(&flightDestReg{
-		el:    el,
-		part:  partKicker,
-		text:  text,
-		color: color,
-		kind:  destLabel,
+		el:      el,
+		part:    partKicker,
+		text:    text,
+		colorFn: colorFn,
+		kind:    destLabel,
 	})
 	el.Style(
 		style.Invisible(func() bool {
@@ -185,28 +190,19 @@ func (a *App) tagFlies() bool {
 }
 
 // flyTags shows the album page's row of tags as this frame of a flight has
-// it: its first, quality, which says text, gilt when hi, in fg, morphs from
-// its match under the page as one box, which flightCopies draws, its text
-// changing inside it, and the rest of the row moves with it; with no
-// match, the row rises.
-func (a *App) flyTags(row, quality ui.Element, text string, hi bool, fg style.Color) {
+// it: its first, quality, morphs from its match under the page as one box,
+// which flightCopies draws, its text changing inside it, and the rest of the
+// row moves with it; with no match, the row rises.
+func (a *App) flyTags(row ui.Element, tagFn func() (ui.Element, string, bool), fgFn func() style.Color) {
 	a.ensureSignals()
 	f := &a.fly
 	a.registerDest(&flightDestReg{
 		el:      row,
-		quality: quality,
 		part:    partTag,
-		text:    text,
-		hi:      hi,
-		color:   fg,
+		tagFn:   tagFn,
+		colorFn: fgFn,
 		kind:    destTag,
 	})
-	if text != "" && quality.Valid() {
-		quality.Style(style.Invisible(func() bool {
-			_ = a.sig.fly.Get()
-			return f.moving && f.paired[partTag] == morphs
-		}))
-	}
 	row.Style(
 		ui.LiveOpacity(func() float32 {
 			_ = a.sig.fly.Get()
@@ -252,24 +248,24 @@ func (a *App) flyTags(row, quality ui.Element, text string, hi bool, fg style.Co
 	})
 }
 
-// flyText shows el, a text of the album page set as span in color, at
-// most room wide, as this frame of a flight has it: when its match under
+// flyText shows el, a text of the album page set as span in colorFn, at
+// most roomFn() wide, as this frame of a flight has it: when its match under
 // the page says the same, or begins the same, it morphs, shown here in its
 // own lines and as a copy of its match before (flightCopies); otherwise as
 // flyPage shows a part.
-func (a *App) flyText(el ui.Element, part flightPart, span ui.Span, color style.Color, room float32) {
+func (a *App) flyText(el ui.Element, part flightPart, span ui.Span, colorFn func() style.Color, roomFn func() float32) {
 	a.ensureSignals()
 	f := &a.fly
 	size := spanSize(span)
 	a.registerDest(&flightDestReg{
-		el:    el,
-		part:  part,
-		text:  span.Text,
-		size:  size,
-		color: color,
-		span:  span,
-		room:  room,
-		kind:  destText,
+		el:      el,
+		part:    part,
+		text:    span.Text,
+		size:    size,
+		colorFn: colorFn,
+		span:    span,
+		roomFn:  roomFn,
+		kind:    destText,
 	})
 	el.Style(
 		style.Invisible(func() bool {
@@ -278,10 +274,11 @@ func (a *App) flyText(el ui.Element, part flightPart, span ui.Span, color style.
 		}),
 		style.TextColor(func() style.Color {
 			_ = a.sig.fly.Get()
+			col := colorFn()
 			if f.moving && f.paired[part] == morphs && f.words[part] == nil && f.own[part] {
-				return f.src[part].color.Mix(color, f.travel())
+				return f.src[part].color.Mix(col, f.travel())
 			}
-			return color
+			return col
 		}),
 		ui.LiveOpacity(func() float32 {
 			_ = a.sig.fly.Get()

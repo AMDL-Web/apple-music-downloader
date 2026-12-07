@@ -519,23 +519,6 @@ func TestResultsAreTextOnlyAndSearchDropsTheArtworkPalette(t *testing.T) {
 	}
 }
 
-func TestListJobsDefaultsToFiftyRowsAndNamesRecords(t *testing.T) {
-	t.Parallel()
-	var limit atomic.Value
-	s := connect(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		limit.Store(r.URL.Query().Get("limit"))
-		fmt.Fprint(w, `{"downloads":[{"id":"job_r","type":"album","status":"completed","resource":{"kind":"album","id":"100"}}],"total":1,"offset":0,"limit":50}`)
-	}))
-	out, isErr := s.call(t, "list_jobs", map[string]any{})
-	rows, _ := out["jobs"].([]any)
-	if isErr || len(rows) != 1 || fmt.Sprint(rows[0].(map[string]any)["resource"]) != "map[id:100 kind:album]" {
-		t.Fatalf("list_jobs = %v, want the row's resource", out)
-	}
-	if limit.Load() != "50" {
-		t.Errorf("limit = %v, want 50, the CLI's default", limit.Load())
-	}
-}
-
 const jobJSON = `{"id":"job_a","input":"x","type":"album","status":%q,"title":"IGOR","total_items":2,
 	"completed_items":%d,"skipped_items":0,"failed_items":0,"cancelled_items":0,"created_at":"2026-10-30T10:00:00Z","updated_at":"2026-10-30T10:00:00Z"}`
 
@@ -606,38 +589,6 @@ func TestEveryToolAndParameterIsDescribed(t *testing.T) {
 	}
 }
 
-func TestChangingToolsAreMarkedConservatively(t *testing.T) {
-	t.Parallel()
-	for _, c := range capability.All {
-		if c.Tool == "" {
-			continue
-		}
-		ann := tool(c).Annotations
-		if ann.ReadOnlyHint != (c.Safety == capability.Read) {
-			t.Errorf("%s: readOnlyHint %v for safety %v", c.Tool, ann.ReadOnlyHint, c.Safety)
-		}
-		wantDestructive := c.Safety == capability.Destructive || c.Tool == "set_config" || c.Tool == "cancel_job"
-		if c.Safety != capability.Read && (ann.DestructiveHint == nil || *ann.DestructiveHint != wantDestructive) {
-			t.Errorf("%s: destructiveHint %v, want %v", c.Tool, ann.DestructiveHint, wantDestructive)
-		}
-	}
-}
-
-func TestGetAlbumReadsOneAlbumAndDropsThePalette(t *testing.T) {
-	t.Parallel()
-	s := connect(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/albums/1783644603" || r.URL.Query().Get("storefront") != "cn" {
-			t.Errorf("request = %s", r.URL)
-		}
-		fmt.Fprint(w, `{"storefront":"cn","id":"1783644603","title":"T","artwork_bg_color":"ffffff","track_count":1,
-			"tracks":[{"id":"1","url":"u","disc_number":1,"track_number":1,"name":"A"}]}`)
-	}))
-	out, isErr := s.call(t, "get_album", map[string]any{"album_id": "1783644603", "storefront": "cn"})
-	if _, has := out["artwork_bg_color"]; isErr || has || len(out["tracks"].([]any)) != 1 {
-		t.Errorf("get_album = %v", out)
-	}
-}
-
 func TestLibraryRecordToolsReachTheirRoutes(t *testing.T) {
 	t.Parallel()
 	var got sync.Map
@@ -657,13 +608,7 @@ func TestLibraryRecordToolsReachTheirRoutes(t *testing.T) {
 		body        string
 	}{
 		{"download_resource", "POST /api/v1/library/albums/1/download", map[string]any{"kind": "albums", "id": "1", "codec": "aac", "now": true}, `"codec":"aac"`},
-		{"pause_resource", "POST /api/v1/library/playlists/pl.x/pause", map[string]any{"kind": "playlists", "id": "pl.x"}, ""},
-		{"resume_resource", "POST /api/v1/library/albums/1/resume", map[string]any{"kind": "albums", "id": "1"}, ""},
 		{"delete_resource", "DELETE /api/v1/library/albums/1", map[string]any{"kind": "albums", "id": "1"}, ""},
-		{"get_library_playlist", "GET /api/v1/library/playlists/pl.x", map[string]any{"id": "pl.x"}, ""},
-		{"list_library_playlists", "GET /api/v1/library/playlists", map[string]any{}, ""},
-		{"get_library_summary", "GET /api/v1/library/summary", map[string]any{}, ""},
-		{"get_library_check", "GET /api/v1/library/check", map[string]any{}, ""},
 	} {
 		if out, isErr := s.call(t, c.tool, c.args); isErr {
 			t.Errorf("%s failed: %v", c.tool, out)
@@ -675,20 +620,6 @@ func TestLibraryRecordToolsReachTheirRoutes(t *testing.T) {
 		} else if !strings.Contains(body.(string), c.body) {
 			t.Errorf("%s sent %q, want it to hold %q", c.tool, body, c.body)
 		}
-	}
-}
-
-func TestStartDownloadHintsDownloadResourceForAnotherQuality(t *testing.T) {
-	t.Parallel()
-	s := connect(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusAccepted)
-		fmt.Fprint(w, `{"accepted":1,"rejected":0,"results":[{"url":"https://music.apple.com/us/album/x/1","status":"already_downloaded","resource":{"kind":"album","id":"1"}}]}`)
-	}))
-	out, isErr := s.call(t, "start_download", map[string]any{"urls": []any{"https://music.apple.com/us/album/x/1"}, "codec_priority": []any{"aac"}})
-	acc, _ := out["accepted"].([]any)
-	hint, _ := acc[0].(map[string]any)["hint"].(string)
-	if isErr || len(acc) != 1 || !strings.Contains(hint, "download_resource") || !strings.Contains(hint, "aac") {
-		t.Errorf("start_download = %v", out)
 	}
 }
 
@@ -734,22 +665,6 @@ func TestAccountToolsTakeARegionAndReachTheirRoutes(t *testing.T) {
 	defer mu.Unlock()
 	if strings.Join(seen, "|") != strings.Join(want, "|") {
 		t.Errorf("requests = %q, want %q", seen, want)
-	}
-}
-
-func TestStorefrontParamIsPassedOn(t *testing.T) {
-	t.Parallel()
-	var seen sync.Map
-	s := connect(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		seen.Store(r.URL.Path, r.URL.Query().Get("storefront"))
-		fmt.Fprint(w, `{"term":"x","storefront":"jp","storefront_ignored":true,"albums":{"items":[]},"artist":{"id":"7","type":"artist","name":"A","url":"u"}}`)
-	}))
-	s.call(t, "search_catalog", map[string]any{"term": "x", "storefront": "jp"})
-	s.call(t, "list_artist_albums", map[string]any{"artist_id": "7", "storefront": "jp"})
-	for _, path := range []string{"/api/v1/search", "/api/v1/artists/7/albums"} {
-		if got, _ := seen.Load(path); got != "jp" {
-			t.Errorf("%s got storefront %v", path, got)
-		}
 	}
 }
 

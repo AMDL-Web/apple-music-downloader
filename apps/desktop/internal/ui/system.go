@@ -18,15 +18,138 @@ import (
 // each opening its section, as the web console's board.
 func (a *App) statusBoard(k *Tokens, widthFn func() float32) {
 	sv := &a.Store.Server
-	ui.Dynamic(func() {
+	type boardLayoutKey struct {
+		ready  bool
+		cols   int
+		narrow bool
+	}
+	type boardSnapKey struct {
+		readAt      int64
+		healthErr   string
+		wrapperErr  string
+		wPresent    bool
+		wReady      bool
+		wLoggedIn   bool
+		wLoginSup   bool
+		wMode       string
+		wAccel      string
+		wAccelFb    bool
+		wLastErr    string
+		wRegions    string
+		dlDone      int64
+		dlTotal     int64
+		activeLen   int
+		activeLast  int
+		accSummary  string
+		hooksN      int
+		hooksOn     bool
+		syncPresent bool
+		syncOn      bool
+		syncInt     int
+		syncFoot    string
+		firstCodec  string
+		dlFree      int64
+		dlBytes     int64
+		dlPath      string
+		dlErr       string
+		tmpFree     int64
+		jobsActive  int
+		jobsWorkers int
+		jobsDepth   int
+		jobsCap     int
+		statsTracks int
+		statsFailed int
+		statsBytes  int64
+		hooksRan    int
+		errPresent  bool
+		errOff      bool
+		errFull     bool
+		errN        int
+		errLast     string
+	}
+	snapKeyFn := func() boardSnapKey {
+		_ = a.sig.rev.Get()
+		sk := boardSnapKey{
+			readAt:     sv.Read.UnixNano(),
+			healthErr:  sv.HealthErr,
+			wrapperErr: sv.WrapperErr,
+			activeLen:  len(sv.Active),
+		}
+		if len(sv.Active) > 0 {
+			sk.activeLast = sv.Active[len(sv.Active)-1]
+		}
+		if w := sv.Wrapper; w != nil {
+			sk.wPresent = true
+			sk.wReady = w.Ready
+			sk.wLoggedIn = w.LoggedIn
+			sk.wLoginSup = w.LoginSupported
+			sk.wRegions = strings.Join(w.Regions, ",")
+		}
+		if len(sv.Accounts) > 0 {
+			var sb strings.Builder
+			for _, acc := range sv.Accounts {
+				fmt.Fprintf(&sb, "%s:%s:%s:%s;", acc.ID, acc.Name, acc.Region, acc.State)
+			}
+			sk.accSummary = sb.String()
+		}
+		if sv.System != nil {
+			sk.jobsActive = sv.System.Jobs.Active
+			sk.jobsWorkers = sv.System.Jobs.Workers
+			sk.jobsDepth = sv.System.Jobs.QueueDepth
+			sk.jobsCap = sv.System.Jobs.QueueCapacity
+		}
+		if st := sv.DownloadsStorage(); st != nil {
+			sk.dlFree, sk.dlBytes, sk.dlPath, sk.dlErr = st.FreeBytes, st.TotalBytes, st.Path, st.Error
+		}
+		if st := sv.TempStorage(); st != nil {
+			sk.tmpFree = st.FreeBytes
+		}
+		if sv.Stats != nil {
+			for _, d := range sv.Stats.Daily {
+				sk.statsTracks += d.TracksCompleted
+				sk.statsFailed += d.JobsFailed
+				sk.statsBytes += d.BytesWritten
+			}
+			for _, h := range sv.Stats.Hooks {
+				sk.hooksRan += h.Succeeded + h.Failed
+			}
+		}
+		if sv.Errors != nil {
+			sk.errPresent = true
+			sk.errOff = sv.Errors.Off
+			sk.errFull = sv.Errors.Full
+			sk.errN = len(sv.Errors.Times)
+			sk.errLast = sv.Errors.Last
+		}
+		if sv.Hooks != nil {
+			sk.hooksN, sk.hooksOn = len(sv.Hooks.Entries), sv.Hooks.Enabled
+		}
+		if sv.Sync != nil {
+			sk.syncPresent = true
+			sk.syncOn = sv.Sync.Enabled
+			sk.syncInt = sv.Sync.IntervalMinutes
+			sk.syncFoot = syncFoot(syncShown(sv.Sync))
+		}
+		if first := strs(a.Store.Config.Value("download.quality_priority")); len(first) > 0 {
+			sk.firstCodec = first[0]
+		}
+		return sk
+	}
+	ui.DynamicOn(func() boardLayoutKey {
 		_ = a.sig.rev.Get()
 		width := widthFn()
 		cols := 2
 		if width >= 960 {
 			cols = 4
 		}
-		ui.Box().Style(style.Columns(style.Repeat(cols, style.Fr(1))), style.Gap(14)).Children(func() {
-			if sv.Read.IsZero() {
+		return boardLayoutKey{
+			ready:  !sv.Read.IsZero(),
+			cols:   cols,
+			narrow: width < 780,
+		}
+	}, func(lk boardLayoutKey) {
+		ui.Box().Style(style.Columns(style.Repeat(lk.cols, style.Fr(1))), style.Gap(14)).Children(func() {
+			if !lk.ready {
 				// Grid cells size themselves: skeleton's full width would
 				// overflow them.
 				pulse := ui.Loop(1400*time.Millisecond, ui.Bounce(ui.EaseInOut))
@@ -43,15 +166,30 @@ func (a *App) statusBoard(k *Tokens, widthFn func() float32) {
 				id := domainID
 				span := 1
 				switch {
-				case cols == 4:
+				case lk.cols == 4:
 					span = max(1, wide[id])
-				case width < 780 && (id == "server" || id == "account"):
+				case lk.narrow && (id == "server" || id == "account"):
 					// Side by side, the server's word would be cut short.
 					span = 2
 				}
-				el := a.domainCard(k, id, span)
-				el.Style(style.Cursor(style.CursorPointer), style.Hover(style.Background(k.Raise2))).OnClick(func() {
-					a.showSection(id)
+				if id == "server" {
+					el := a.healthCard(k, sv, span)
+					el.Style(style.Cursor(style.CursorPointer), style.Hover(style.Background(k.Raise2))).OnClick(func() {
+						a.showSection(id)
+					})
+					continue
+				}
+				cell := ui.Box().Key("cell-" + id)
+				if span > 1 {
+					cell.Style(style.ColumnSpan(span))
+				}
+				cell.Children(func() {
+					ui.DynamicOn(snapKeyFn, func(_ boardSnapKey) {
+						el := a.domainCard(k, id, 1)
+						el.Style(style.Width(style.Fill), style.Height(style.Fill), style.Cursor(style.CursorPointer), style.Hover(style.Background(k.Raise2))).OnClick(func() {
+							a.showSection(id)
+						})
+					})
 				})
 			}
 		})
@@ -126,82 +264,136 @@ func cardFoot(k *Tokens, s string) {
 }
 
 func (a *App) healthCard(k *Tokens, sv *store.Server, span int) ui.Element {
-	word, col, glow := locales.StatusAllGood(), k.OK, k.Accent
-	var problems []string
-	switch {
-	case sv.Health == nil:
-		word, col, glow = locales.StatusUnreachable(), k.Bad, k.Bad
-		problems = append(problems, sv.HealthErr)
-	default:
-		if sv.Health.DatabaseError != "" {
-			problems = append(problems, locales.StatusDatabaseErr(sv.Health.DatabaseError))
-		}
-		if p := accountState(sv.Wrapper, sv.WrapperErr).problem; p != "" {
-			problems = append(problems, p)
-		}
-		if sv.Health.Status != "ok" || len(problems) > 0 {
-			word, col, glow = locales.StatusNeedsLook(), k.Warn, k.Warn
-		}
+	type healthState struct {
+		word string
+		col  style.Color
+		glow style.Color
+		ver  string
+		rev  string
+		foot string
 	}
-	var chips []string
-	foot := locales.StatusAllAnswer()
-	if sv.System != nil {
-		chips = []string{sv.System.Version, shortCommit(sv.System.Commit)}
-		foot = locales.StatusAllAnswerUptime(uptime(sv.System.UptimeSeconds))
+	readHealth := func() healthState {
+		_ = a.sig.rev.Get()
+		hs := healthState{
+			word: locales.StatusAllGood(),
+			col:  k.OK,
+			glow: k.Accent,
+			foot: locales.StatusAllAnswer(),
+		}
+		var problems []string
+		switch {
+		case sv.Health == nil:
+			hs.word, hs.col, hs.glow = locales.StatusUnreachable(), k.Bad, k.Bad
+			problems = append(problems, sv.HealthErr)
+		default:
+			if sv.Health.DatabaseError != "" {
+				problems = append(problems, locales.StatusDatabaseErr(sv.Health.DatabaseError))
+			}
+			if p := accountState(sv.Wrapper, sv.WrapperErr).problem; p != "" {
+				problems = append(problems, p)
+			}
+			if sv.Health.Status != "ok" || len(problems) > 0 {
+				hs.word, hs.col, hs.glow = locales.StatusNeedsLook(), k.Warn, k.Warn
+			}
+		}
+		if sv.System != nil {
+			hs.ver, hs.rev = sv.System.Version, shortCommit(sv.System.Commit)
+			hs.foot = locales.StatusAllAnswerUptime(uptime(sv.System.UptimeSeconds))
+		}
+		if len(problems) > 0 {
+			hs.foot = strings.Join(problems, " · ")
+		}
+		return hs
 	}
-	if len(problems) > 0 {
-		foot = strings.Join(problems, " · ")
+	el := card(k).Key("health").Label(locales.SettingsNavServer())
+	if span > 1 {
+		el.Style(style.ColumnSpan(span))
 	}
-	return moleCard(k, "health", span, k.TileSystem, icCheck, locales.SettingsNavServer(), col, chips, func() {
-		ui.Row().Style(style.Gap(18), style.Align(style.Center)).Children(func() {
-			display(word, 44).Style(style.SingleLine(true))
+	el.Children(func() {
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Box().Style(style.Width(18), style.Height(18), style.Radius(radiusInner), style.Background(k.TileSystem), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				ui.Icon(icCheck).Style(style.FontSize(11), style.TextColor(style.RGB(255, 255, 255)))
+			})
+			ui.Text(locales.SettingsNavServer()).Style(
+				style.FontSize(12), style.FontWeight(600),
+				style.TextColor(func() style.Color { return readHealth().col }),
+				style.SingleLine(true), style.NoShrink(true),
+			)
 			ui.Spacer()
-			planet(k, glow)
+			ui.DynamicOn(func() [2]string {
+				hs := readHealth()
+				return [2]string{hs.ver, hs.rev}
+			}, func(chips [2]string) {
+				for _, ch := range chips {
+					if ch != "" {
+						chip(k, ch, style.Color{}).Style(style.Shrink(1), style.MinWidth(0))
+					}
+				}
+			})
 		})
-		cardFoot(k, foot)
+		ui.Row().Style(style.Gap(18), style.Align(style.Center)).Children(func() {
+			displayFn(func() string { return readHealth().word }, 44).Style(style.SingleLine(true))
+			ui.Spacer()
+			planetFn(k, func() style.Color { return readHealth().glow })
+		})
+		footAttrs := []style.Attr{
+			style.FontSize(11.5), style.FontWeight(500), style.FontFeatures("tnum"),
+			style.LineHeight(1.45), style.TextColor(k.Muted), style.MaxLines(2), style.Ellipsis("…"),
+		}
+		if !isCJK() {
+			footAttrs = append(footAttrs, style.Font(MonoFont))
+		}
+		ui.Text(func() string { return readHealth().foot }).Style(footAttrs...)
 	})
+	return el
 }
 
-// planet is the health card's glowing sphere, lit from the top left in
-// the state's color. It breathes slowly unless the system asks for less
-// motion.
-func planet(k *Tokens, glow style.Color) {
+// planetFn is the health card's glowing sphere, lit from the top left in
+// glowFn()'s color. It breathes slowly unless the system asks for less motion,
+// responding live to ReduceMotion preference changes.
+func planetFn(k *Tokens, glowFn func() style.Color) {
 	c := ui.Current()
 	deep := style.Hex("#05104b")
-	var breathAnim *ui.Animated
-	if !c.Preferences().ReduceMotion {
-		breathAnim = ui.Loop(5*time.Second, ui.Bounce(ui.EaseInOut))
-	}
 	inset := style.BoxShadow{Spread: 1, Color: style.RGBA(255, 255, 255, 0.08), Inset: true}
-	attrs := []style.Attr{
-		style.Width(92), style.Height(92), style.Radius(radiusFull), style.Overflow(style.Clip),
-		ui.GradientFill(ui.LinearGradient{Angle: 135, Stops: []ui.GradientStop{
-			{Color: style.Hex("#f7ebf6"), At: 0},
-			{Color: glow, At: 0.3},
-			{Color: glow.Mix(deep, 0.7), At: 0.75},
-			{Color: deep, At: 1},
-		}}),
-		style.Shadow(func() []style.BoxShadow {
-			b := float32(0.5)
-			if breathAnim != nil && !c.Preferences().ReduceMotion {
-				b = breathAnim.Get()
+	ui.DynamicOn(func() bool {
+		return c.Preferences().ReduceMotion
+	}, func(reduced bool) {
+		var breathAnim *ui.Animated
+		if !reduced {
+			breathAnim = ui.Loop(5*time.Second, ui.Bounce(ui.EaseInOut))
+		}
+		ui.DynamicOn(glowFn, func(glow style.Color) {
+			attrs := []style.Attr{
+				style.Width(92), style.Height(92), style.Radius(radiusFull), style.Overflow(style.Clip),
+				ui.GradientFill(ui.LinearGradient{Angle: 135, Stops: []ui.GradientStop{
+					{Color: style.Hex("#f7ebf6"), At: 0},
+					{Color: glow, At: 0.3},
+					{Color: glow.Mix(deep, 0.7), At: 0.75},
+					{Color: deep, At: 1},
+				}}),
+				style.Shadow(func() []style.BoxShadow {
+					b := float32(0.5)
+					if breathAnim != nil {
+						b = breathAnim.Get()
+					}
+					return []style.BoxShadow{
+						{Blur: 32 + 16*b, Color: glow.Alpha(0.25 + 0.15*b)},
+						inset,
+					}
+				}),
 			}
-			return []style.BoxShadow{
-				{Blur: 32 + 16*b, Color: glow.Alpha(0.25 + 0.15*b)},
-				inset,
+			if !k.Dark {
+				attrs = append(attrs, style.BorderWidth(1), style.BorderColor(k.Line))
 			}
-		}),
-	}
-	if !k.Dark {
-		attrs = append(attrs, style.BorderWidth(1), style.BorderColor(k.Line))
-	}
-	// The light's reflection, high on the left.
-	ui.Box().Style(attrs...).Children(func() {
-		ui.Box().Style(
-			style.Width(34), style.Height(30), style.Radius(radiusFull),
-			style.Background(style.RGBA(255, 255, 255, 0.55)),
-			style.Position(style.Absolute), style.Left(16), style.Top(12),
-		).Blur(9)
+			// The light's reflection, high on the left.
+			ui.Box().Style(attrs...).Children(func() {
+				ui.Box().Style(
+					style.Width(34), style.Height(30), style.Radius(radiusFull),
+					style.Background(style.RGBA(255, 255, 255, 0.55)),
+					style.Position(style.Absolute), style.Left(16), style.Top(12),
+				).Blur(9)
+			})
+		})
 	})
 }
 

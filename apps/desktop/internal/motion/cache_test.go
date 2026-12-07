@@ -323,6 +323,45 @@ func TestACoverAwayKeepsItsPlayerForFiveMinutes(t *testing.T) {
 	}
 }
 
+// A cover actively held by a mounted view survives past idleClose (in MyGo 1.0,
+// retained views don't re-call Get on every frame) and is evicted only once
+// unmounted and idle past idleClose.
+func TestHeldCoverSurvivesIdleSweepUntilReleased(t *testing.T) {
+	t.Parallel()
+	h, f := newHLS(t, fakeMedia), newFakes(t)
+	m := h.master("a")
+	p := f.ready(t, m)
+	release := f.Hold(p)
+	if release == nil {
+		t.Fatal("Hold returned nil for an active player")
+	}
+
+	// Advance well past idleClose and run sweep: held player must stay open.
+	f.clock = f.clock.Add(idleClose + 2*time.Minute)
+	f.sweep(f.clock)
+	if isClosed(f.started()[0]) {
+		t.Fatal("held player was evicted while mounted")
+	}
+	if !f.Has(m) {
+		t.Fatal("Has returned false for held player")
+	}
+
+	// Opening three more covers also must not evict the held player under maxPlayers.
+	for _, id := range []string{"b", "c", "d"} {
+		_ = f.ready(t, h.master(id))
+		f.clock = f.clock.Add(time.Second)
+	}
+	if isClosed(f.started()[0]) {
+		t.Fatal("held player was evicted by maxPlayers cap")
+	}
+
+	// Releasing updates used timestamp; once idle past idleClose it closes cleanly.
+	release()
+	f.clock = f.clock.Add(idleClose + time.Second)
+	f.sweep(f.clock)
+	waitClosed(t, f.started()[0], "released idle player")
+}
+
 // A cover that cannot play leaves the still, without a crash, and is not
 // fetched again on every frame: an unsupported media system stops fetching
 // covers altogether; a video that will not decode or a cover the CDN no
@@ -496,5 +535,82 @@ func TestStartupTrimCompletesBeforeActiveFetchWritesPart(t *testing.T) {
 	}
 	if _, err := os.Stat(stale); !os.IsNotExist(err) {
 		t.Fatalf("stale.part still exists: err=%v", err)
+	}
+}
+
+// Zero-delay startup race guard (#259): real startup trimDir runs concurrently
+// with immediate Get bursts, StopAll, and Close without mocking trimDone.
+// Under -race, Close must drain both startup trimming and in-flight loads,
+// leaving zero stale or orphaned .part files in dir.
+func TestStartupTrimConcurrentGetStopAllAndClose(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	h := newHLS(t, fakeMedia)
+
+	for round := range 8 {
+		dir := t.TempDir()
+		for i := range 4 {
+			name := fmt.Sprintf("stale-%d-%d.part", round, i)
+			if err := os.WriteFile(filepath.Join(dir, name), []byte("leftover"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		posted := make(chan func(), 128)
+		c := New(func(fn func()) {
+			select {
+			case posted <- fn:
+			default:
+			}
+		}, dir, nil)
+		c.http = &http.Client{Timeout: 10 * time.Second}
+		c.openFile = func(string) (*ui.VideoPlayer, error) {
+			v := &fakeVideo{closed: make(chan struct{})}
+			p, err := ui.NewVideoPlayer(v)
+			if err != nil {
+				_ = v.Close()
+				return nil, err
+			}
+			return p, nil
+		}
+
+		// Immediately burst fetches while startup trimDir is still running.
+		for _, cover := range []string{"a", "b", "c", "d"} {
+			c.Get(h.master(cover), 512)
+		}
+		if round%2 == 0 {
+			c.StopAll()
+			c.Get(h.master("e"), 512)
+		}
+		// Drain any callbacks posted before Close.
+		for draining := true; draining; {
+			select {
+			case fn := <-posted:
+				fn()
+			default:
+				draining = false
+			}
+		}
+		c.Close()
+		// Drain any callbacks posted right before Close completed; they must
+		// see c.closed == true and become no-ops.
+		for draining := true; draining; {
+			select {
+			case fn := <-posted:
+				fn()
+			default:
+				draining = false
+			}
+		}
+
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if strings.HasSuffix(e.Name(), ".part") {
+				t.Fatalf("round %d: leftover .part file %s after Close", round, e.Name())
+			}
+		}
 	}
 }

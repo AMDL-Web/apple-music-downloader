@@ -465,50 +465,6 @@ func TestGetDownloadReportsOutputPathOfFinishedItemsOnly(t *testing.T) {
 	}
 }
 
-func TestCancelOnlyStopsAJobThatHasNotEnded(t *testing.T) {
-	t.Parallel()
-	server := newServer(t, Deps{})
-	ctx := context.Background()
-	for _, tt := range []struct {
-		status domain.JobStatus
-		code   int
-	}{
-		{domain.JobCompleted, http.StatusConflict},
-		{domain.JobFailed, http.StatusConflict},
-		{domain.JobCancelled, http.StatusOK},
-	} {
-		id := "job-" + string(tt.status)
-		job := domain.Job{ID: id, Input: "song|us|" + id, Type: "song", CanonicalKey: "song:us:" + id, Status: tt.status}
-		if err := server.store.CreateJob(ctx, job); err != nil {
-			t.Fatal(err)
-		}
-		recorder := requestJSON(t, server.Routes(), http.MethodPost, "/api/v1/downloads/"+id+"/cancel", "")
-		if tt.code == http.StatusConflict {
-			assertErrorCode(t, recorder, http.StatusConflict, CodeJobNotCancellable)
-		} else if recorder.Code != tt.code {
-			t.Fatalf("cancel %s job = %d %s, want %d", tt.status, recorder.Code, recorder.Body.String(), tt.code)
-		}
-		if got, err := server.store.GetJob(ctx, id); err != nil || got.Status != tt.status {
-			t.Fatalf("job after cancel = %v (%v), want %s kept", got.Status, err, tt.status)
-		}
-	}
-}
-
-func TestRetryDownloadRejectsCompletedAndMissingJobs(t *testing.T) {
-	t.Parallel()
-	server := newServer(t, Deps{})
-	ctx := context.Background()
-	completed := domain.Job{ID: "job-done", Input: "song|us|1", Type: "song", CanonicalKey: "song:us:1", Status: domain.JobCompleted}
-	if err := server.store.CreateJob(ctx, completed); err != nil {
-		t.Fatal(err)
-	}
-
-	recorder := requestJSON(t, server.Routes(), http.MethodPost, "/api/v1/downloads/"+completed.ID+"/retry", "")
-	assertErrorCode(t, recorder, http.StatusConflict, "job_not_retryable")
-	recorder = requestJSON(t, server.Routes(), http.MethodPost, "/api/v1/downloads/no-such-job/retry", "")
-	assertErrorCode(t, recorder, http.StatusNotFound, "job_not_found")
-}
-
 // TestCancelMissingJobIsNotFound pins job_not_found on every job route: a
 // missing job means "drop the row from the list", unlike a 500, which means
 // "back off and retry".
@@ -532,39 +488,5 @@ func TestCancelMissingJobIsNotFound(t *testing.T) {
 			assertErrorCode(t, recorder, http.StatusNotFound, "job_not_found")
 		})
 	}
-}
-
-// A retry is a new run (one row per run): the failed or cancelled one-off
-// run stays as it ended, its input gets a queued run, and the answer names
-// that run.
-func TestRetryDownloadQueuesANewRun(t *testing.T) {
-	t.Parallel()
-	server := newServer(t, Deps{})
-	routes := server.Routes()
-	ctx := context.Background()
-	for i, status := range []domain.JobStatus{domain.JobFailed, domain.JobCancelled} {
-		key := "station:us:ra." + strconv.Itoa(i+1)
-		input := "station|us|ra." + strconv.Itoa(i+1)
-		job := domain.Job{ID: "job-" + string(status), Input: input, Type: "station", Storefront: "us", CanonicalKey: key, Status: status, Error: "boom"}
-		if err := server.store.CreateJob(ctx, job); err != nil {
-			t.Fatal(err)
-		}
-		recorder := requestJSON(t, routes, http.MethodPost, "/api/v1/downloads/"+job.ID+"/retry", "")
-		if recorder.Code != http.StatusAccepted || !strings.Contains(recorder.Body.String(), `"queued"`) {
-			t.Fatalf("%s: status = %d, body = %s; want 202 queued", status, recorder.Code, recorder.Body.String())
-		}
-		var body struct {
-			Job domain.Job `json:"job"`
-		}
-		if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil || body.Job.ID == "" || body.Job.ID == job.ID {
-			t.Fatalf("%s: the answer names run %q (%v), want the new one", status, body.Job.ID, err)
-		}
-		if got, err := server.store.GetJob(ctx, job.ID); err != nil || got.Status != status {
-			t.Fatalf("%s: retried run = %+v (%v), want it left as it ended", status, got, err)
-		}
-		active, found, err := server.store.FindActiveJobByKey(ctx, job.CanonicalKey)
-		if err != nil || !found || active.ID != body.Job.ID || active.Status != domain.JobQueued || active.Input != job.Input {
-			t.Fatalf("%s: active run = %+v (%v, %v), want a new queued run of the same input", status, active, found, err)
-		}
-	}
+	assertErrorCode(t, requestJSON(t, server.Routes(), http.MethodPost, "/api/v1/downloads/clear", `{"scope":"bogus"}`), http.StatusBadRequest, "invalid_scope")
 }

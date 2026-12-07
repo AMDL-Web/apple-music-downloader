@@ -31,13 +31,13 @@ func (a *App) hero(k *Tokens, initial *store.Job, compact bool) {
 	hcLive := newHeroColorsLive(func() heroColors {
 		_ = a.sig.rev.Get()
 		j := curJob()
-		hasVideo := !compact && a.motionPlayer(j.MotionArtworkURL) != nil
+		hasVideo := !compact && a.motionShown(j.MotionArtworkURL)
 		return heroColorsFor(jobPalette(j, hasVideo), k)
 	})
 	// The words line up with the cover at its top and its bottom: the names
 	// at the top, the bar at the bottom, the percent and the buttons as well.
 	ui.Row().Style(s.Padding(18, 28, 24, 28), s.Gap(28), s.Align(s.Stretch)).Children(func() {
-		a.heroCover(initial, func() ui.Element {
+		a.heroCover(curJob, func() ui.Element {
 			return widgets.ShowCover(func() widgets.Cover {
 				_ = a.sig.rev.Get()
 				j := curJob()
@@ -54,6 +54,7 @@ func (a *App) hero(k *Tokens, initial *store.Job, compact bool) {
 					Color:       1,
 					Shadow:      1,
 					Video:       video,
+					HoldVideo:   a.holdMotion,
 				}
 			})
 		})
@@ -110,12 +111,8 @@ func (a *App) hero(k *Tokens, initial *store.Job, compact bool) {
 		})
 		// A narrow page has no room for the percent and the buttons: the
 		// cover opens the page, and the row's menu pauses.
-		winSize := a.uiCtx().Size()
 		ui.Show(func() bool {
-			_ = a.sig.rev.Get()
-			_ = a.sig.sidebar.Get()
-			_ = winSize.Get()
-			return !a.compact
+			return !a.isCompact()
 		}, func() {
 			ui.Column().Style(s.Align(s.End), s.Gap(10), s.Justify(s.SpaceBetween), s.NoShrink(true)).Children(func() {
 				// The number keeps the room of three digits, so reaching 100
@@ -134,9 +131,14 @@ func (a *App) hero(k *Tokens, initial *store.Job, compact bool) {
 					})
 				})
 				ui.Row().Style(s.Gap(8)).Children(func() {
-					button(k, buttonOnArt, cancelWord(initial), nil).OnClick(func() {
-						a.Store.Cancel(jobID)
-						a.Sync()
+					ui.DynamicOn(func() string {
+						_ = a.sig.rev.Get()
+						return cancelWord(curJob())
+					}, func(word string) {
+						button(k, buttonOnArt, word, nil).OnClick(func() {
+							a.Store.Cancel(jobID)
+							a.Sync()
+						})
 					})
 					b := ui.ButtonBase().Style(
 						s.Height(30), s.Padding(0, 12, 0, 12), s.Radius(radiusControl),
@@ -181,17 +183,22 @@ func heroFrom(j *store.Job) string { return "hero:" + j.ID }
 // tags, which fly to the album page's as it opens from the hero
 // (flySource); the title breaks at width (titleBreak).
 func (a *App) heroNames(k *Tokens, curJob func() *store.Job, kickerFn func() string, hc heroColorsLive, compact bool, widthSig *ui.Signal[float32]) {
-	j0 := curJob()
-	from := heroFrom(j0)
-	if kicker0 := ui.Untrack(kickerFn); kicker0 != "" {
-		el := label(k, kicker0).Style(s.TextColor(hc.label.Get))
-		a.flySourceLabel(el, from, partKicker, kicker0, hc.label.Peek())
-	}
+	from := heroFrom(curJob())
+	ui.Show(func() bool {
+		_ = a.sig.rev.Get()
+		return kickerFn() != ""
+	}, func() {
+		el := labelFn(k, func() string {
+			_ = a.sig.rev.Get()
+			return kickerFn()
+		}).Style(s.TextColor(hc.label.Get))
+		a.flySourceLabelFn(el, from, partKicker, kickerFn, hc.label.Get)
+	})
 	size, lines := float32(heroTitle), 2
 	if compact {
 		size, lines = heroTitleCompact, 1
 	}
-	a.flySourceText(func() ui.Element {
+	a.flySourceTextFn(func() ui.Element {
 		return displayFn(func() string {
 			_ = a.sig.rev.Get()
 			name := curJob().Name()
@@ -200,14 +207,18 @@ func (a *App) heroNames(k *Tokens, curJob func() *store.Job, kickerFn func() str
 			}
 			return titleBreak(name, heroTitle, widthSig.Get())
 		}, size).Style(s.TextColor(hc.title.Get), s.MaxLines(lines), s.Ellipsis("…"))
-	}, displaySpan(j0.Name(), size), from, partTitle, hc.title.Peek(), lines)
+	}, func() ui.Span {
+		return displaySpan(curJob().Name(), size)
+	}, from, partTitle, hc.title.Get, lines)
 	ui.Row().Style(s.Gap(10), s.Align(s.Center), s.MinWidth(0)).Children(func() {
-		a.flySourceText(func() ui.Element {
+		a.flySourceTextFn(func() ui.Element {
 			return ui.Text(func() string {
 				_ = a.sig.rev.Get()
 				return curJob().By()
 			}).Style(s.FontSize(heroBy), s.TextColor(hc.meta.Get), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0))
-		}, ui.Span{Text: j0.By(), Style: s.FontSize(heroBy)}, from, partArtist, hc.meta.Peek(), 1)
+		}, func() ui.Span {
+			return ui.Span{Text: curJob().By(), Style: s.FontSize(heroBy)}
+		}, from, partArtist, hc.meta.Get, 1)
 		ui.Row().Style(s.Gap(10), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 			type heroTagsKey struct {
 				quality, tracks, alac, fb string
@@ -226,13 +237,13 @@ func (a *App) heroNames(k *Tokens, curJob func() *store.Job, kickerFn func() str
 				}
 			}, func(vals heroTagsKey) {
 				j := curJob()
-				metaCol := hc.meta.Peek()
 				if q := vals.quality; q != "" {
-					a.flySourceTag(tag(k, q, isHiRes(q), metaCol), from, q, isHiRes(q), metaCol)
+					hi := isHiRes(q)
+					a.flySourceTagFn(tagFn(k, q, hi, hc.meta.Get), from, func() string { return q }, func() bool { return hi }, hc.meta.Get)
 				}
 				if n := a.heroTrackCount(j); n > 0 {
 					// The page has no place for it: it fades with the queue.
-					tag(k, locales.CountTracks(n), false, metaCol)
+					tagFn(k, locales.CountTracks(n), false, hc.meta.Get)
 				}
 				if badge := vals.alac; badge != "" {
 					warnTag(k, badge)
@@ -241,7 +252,7 @@ func (a *App) heroNames(k *Tokens, curJob func() *store.Job, kickerFn func() str
 					if vals.fbWarn {
 						warnTag(k, badge)
 					} else {
-						tag(k, badge, false, metaCol)
+						tagFn(k, badge, false, hc.meta.Get)
 					}
 				}
 			})
@@ -342,17 +353,23 @@ func (a *App) heroRateText(j *store.Job) string {
 // button does, lifting a little under the pointer; the cover flies to the
 // album page's. Another job's cover is another element, which takes
 // nothing over from this one, as its motion cover fading out.
-func (a *App) heroCover(j *store.Job, show func() ui.Element) {
-	b := ui.ButtonBase().Key("hero-cover:"+j.ID).Label(locales.TileOpenItem(j.Name())).Style(
+func (a *App) heroCover(curJob func() *store.Job, show func() ui.Element) {
+	j0 := curJob()
+	jobID := j0.ID
+	from := heroFrom(j0)
+	b := ui.ButtonBase().Key("hero-cover:"+jobID).Label(func() string {
+		_ = a.sig.rev.Get()
+		return locales.TileOpenItem(curJob().Name())
+	}).Style(
 		s.AlignSelf(s.Center), s.Cursor(s.CursorPointer),
 		s.Hover(s.Scale(1.02)),
 		ui.Animate(&ui.Transition{Pose: true, Animation: ui.Snappy}),
 	)
 	b.OnClick(func() {
-		a.openingFrom(heroFrom(j))
-		a.OpenJob(j.ID)
+		a.openingFrom(from)
+		a.OpenJob(jobID)
 	})
 	b.Children(func() {
-		a.flySourceCover(show(), heroFrom(j), radiusCover, 1, 0, 1)
+		a.flySourceCover(show(), from, radiusCover, 1, 0, 1)
 	})
 }

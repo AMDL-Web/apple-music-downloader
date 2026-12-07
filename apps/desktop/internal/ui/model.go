@@ -304,7 +304,9 @@ func (a *App) tokensFor(c *ui.Context) *Tokens {
 
 // Go switches the main window to a screen, forgetting where Back would
 // return. Home puts the keyboard in its field.
-func (a *App) Go(s Screen) {
+func (a *App) Go(s Screen) { a.goScreen(s, true) }
+
+func (a *App) goScreen(s Screen, focusHome bool) {
 	if s != ScreenAlbum {
 		a.Store.CloseDetail()
 	}
@@ -317,8 +319,10 @@ func (a *App) Go(s Screen) {
 	if s != ScreenLibrary {
 		a.Store.CloseLibrary()
 	}
-	if s == ScreenHome {
+	if s == ScreenHome && focusHome {
 		a.requestFieldFocus()
+	} else if s == ScreenHome {
+		a.focusField = false
 	}
 	if s == ScreenSettings && a.Settings.Mode == "" && !a.set.pinSet {
 		// With nothing set up, Connection is where Settings opens; once

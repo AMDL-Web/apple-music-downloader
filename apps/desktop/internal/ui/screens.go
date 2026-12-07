@@ -46,15 +46,14 @@ func (a *App) screens(k *Tokens, page func() float32) {
 				}
 				return 1
 			}))
-			ui.Effect(func() {
+			l.Blur(func() float64 {
 				_ = a.sig.fly.Get()
-				if f.moving && !f.growing() && !f.out {
-					if op := f.underShown(); op < 1 {
-						f.fade(l, op)
-						return
+				if f.moving && !f.growing() && !f.out && !f.still && !f.grow {
+					if op := f.underShown(); op > 0 && op < 1 {
+						return float64(flightBlur * (1 - op))
 					}
 				}
-				l.Blur(0)
+				return 0
 			})
 			l.Children(func() { a.screen(k, u, page) })
 		})

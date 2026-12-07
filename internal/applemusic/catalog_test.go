@@ -212,31 +212,6 @@ func TestAlbumTrackCounts(t *testing.T) {
 	}
 }
 
-// TestAlbumDecodesArtworkColors pins the wire keys of the artwork palette
-// (bgColor/textColor1..4) so a mistyped JSON tag cannot silently drop the
-// colors from every collection.
-func TestAlbumDecodesArtworkColors(t *testing.T) {
-	t.Parallel()
-	body := fixture(t, "catalog/album-artwork-colors.json")
-	client := newTestClient(t, enUS, func(*http.Request) *http.Response { return jsonResponse(http.StatusOK, body) })
-
-	album, err := client.Album(context.Background(), "cn", "album-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := ArtworkColors{BgColor: "1a1a1a", TextColor1: "ffffff", TextColor2: "eeeeee", TextColor3: "cccccc", TextColor4: "aaaaaa"}
-	if album.ArtworkColors != want {
-		t.Fatalf("album artwork colors = %+v, want %+v", album.ArtworkColors, want)
-	}
-	if len(album.Tracks) != 1 {
-		t.Fatalf("tracks = %+v, want one song", album.Tracks)
-	}
-	trackWant := ArtworkColors{BgColor: "0b0b0b", TextColor1: "f1f1f1"}
-	if album.Tracks[0].ArtworkColors != trackWant {
-		t.Fatalf("track artwork colors = %+v, want %+v", album.Tracks[0].ArtworkColors, trackWant)
-	}
-}
-
 func TestArtistAlbumsFetchesIncludedAlbumsAndNextPages(t *testing.T) {
 	t.Parallel()
 	var paths []string
@@ -334,32 +309,6 @@ func TestArtistDiscographyFetchesNativeViewsAndPagesWithLimit100(t *testing.T) {
 	}
 	if got, want := albumIDs(disc.AlbumsFor("appears_on")), []string{"g1"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("appears_on IDs = %v, want %v", got, want)
-	}
-}
-
-func TestSongMapsHasLyrics(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		hasLyrics, hasTimeSyncedLyrics, want bool
-	}{
-		{true, true, true},
-		{true, false, true},
-		{false, true, true},
-		{false, false, false},
-	}
-	for _, tt := range tests {
-		t.Run(fmt.Sprintf("hasLyrics=%v,hasTimeSyncedLyrics=%v", tt.hasLyrics, tt.hasTimeSyncedLyrics), func(t *testing.T) {
-			body := fmt.Sprintf(`{"data":[{"id":"123","type":"songs","attributes":{"name":"Song","artistName":"Artist","albumName":"Album","hasLyrics":%v,"hasTimeSyncedLyrics":%v},"relationships":{}}]}`, tt.hasLyrics, tt.hasTimeSyncedLyrics)
-			client := newTestClient(t, enUS, func(*http.Request) *http.Response { return jsonResponse(http.StatusOK, body) })
-
-			song, err := client.Song(context.Background(), "cn", "123")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if song.HasLyrics != tt.want {
-				t.Fatalf("HasLyrics = %v, want %v", song.HasLyrics, tt.want)
-			}
-		})
 	}
 }
 

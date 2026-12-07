@@ -32,8 +32,20 @@ test('one matching path among many is enough', () => {
 });
 
 test('an unknown change list runs every job', () => {
-  assert.deepEqual(classify([]), { go: true, guestboot: true, console: true });
-  assert.deepEqual(classify(['', '\n']), { go: true, guestboot: true, console: true });
+  assert.deepEqual(classify([]), { go: true, guestboot: true, windows_os: true, console: true });
+  assert.deepEqual(classify(['', '\n']), { go: true, guestboot: true, windows_os: true, console: true });
+});
+
+test('the windows OS boundary tests run only for Windows/OS-boundary paths', () => {
+  for (const f of ['internal/media/rename_windows.go', 'internal/media/rename.go',
+    'internal/sysproc/execfile.go', 'internal/local/lock.go',
+    'internal/api/storage_info.go', 'internal/api/storage_probe.go', 'apps/amdl/internal/service/service.go',
+    'go.mod', '.github/workflows/ci.yml']) {
+    assert.equal(classify([f]).windows_os, true, f);
+  }
+  for (const f of ['README.md', 'internal/jobs/jobs.go', 'apps/desktop/internal/ui/home.go', 'apps/console/static/app.js']) {
+    assert.equal(classify([f]).windows_os, false, f);
+  }
 });
 
 test('documentation, agent rules, the website and the console skip the Go jobs', () => {

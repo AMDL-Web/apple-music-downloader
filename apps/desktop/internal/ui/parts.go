@@ -24,6 +24,13 @@ func label(k *Tokens, s string) ui.Element {
 	return ui.Text(strings.ToUpper(s)).Style(style.FontSize(11), style.FontWeight(600), style.LetterSpacing(0.77), style.TextColor(k.Faint), style.SingleLine(true))
 }
 
+func labelFn(k *Tokens, text func() string) ui.Element {
+	if isCJK() {
+		return ui.Text(text).Style(style.FontSize(11), style.FontWeight(600), style.LetterSpacing(0.2), style.TextColor(k.Faint), style.SingleLine(true))
+	}
+	return ui.Text(func() string { return strings.ToUpper(text()) }).Style(style.FontSize(11), style.FontWeight(600), style.LetterSpacing(0.77), style.TextColor(k.Faint), style.SingleLine(true))
+}
+
 // mono sets an audio fact or a count in the monospace face with digits of
 // one width.
 func mono(s string, size float32) ui.Element {
@@ -109,6 +116,30 @@ func tag(k *Tokens, s string, hi bool, fg style.Color) ui.Element {
 	}
 	el, ink := tagBox(k, gold, fg)
 	el.Children(func() { tagText(s, ink) })
+	return el
+}
+
+// tagFn is tag whose non-gilt outline and ink track a reactive color fg.
+func tagFn(k *Tokens, s string, hi bool, fg func() style.Color) ui.Element {
+	if hi {
+		return tag(k, s, true, style.Color{})
+	}
+	col := func() style.Color {
+		c := fg()
+		if c.A == 0 {
+			return k.Muted
+		}
+		return c
+	}
+	el := ui.Row().Style(
+		style.Height(18), style.Padding(0, 6, 0, 6), style.Radius(radiusInner),
+		style.Align(style.Center), style.NoShrink(true),
+		style.BorderWidth(1),
+		style.BorderColor(func() style.Color { return col().Alpha(0.3) }),
+	)
+	el.Children(func() {
+		metaText(s, 10).Style(style.FontWeight(600), style.TextColor(col))
+	})
 	return el
 }
 
@@ -289,6 +320,31 @@ var segmentSlide = ui.Animation{Spring: ui.SpringOptions{Duration: 300 * time.Mi
 // slides to the chosen segment's box; a segment not laid out yet fills itself.
 // It returns the track and the currently selected segment.
 func segmentedTips(k *Tokens, key string, selected *ui.Signal[int], labels, room []string, colors map[int]style.Color, tips []string) (track, active ui.Element) {
+	labelFns := make([]func() string, len(labels))
+	roomFns := make([]func() string, len(labels))
+	for i, l := range labels {
+		s := l
+		labelFns[i] = func() string { return s }
+		if i < len(room) && room[i] != l && room[i] != "" {
+			r := room[i]
+			roomFns[i] = func() string { return r }
+		}
+	}
+	var colorFn func(int) style.Color
+	if len(colors) > 0 {
+		colorFn = func(i int) style.Color { return colors[i] }
+	}
+	return segmentedTipsFn(k, key, selected, labelFns, roomFns, colorFn, tips)
+}
+
+// segmentedRoomFn is segmentedRoom whose segment labels, room sizers, and tint
+// colors update reactively in place without remounting the track or
+// interrupting its pill slide animation.
+func segmentedRoomFn(k *Tokens, key string, selected *ui.Signal[int], labels, room []func() string, colors func(int) style.Color) (track, active ui.Element) {
+	return segmentedTipsFn(k, key, selected, labels, room, colors, nil)
+}
+
+func segmentedTipsFn(k *Tokens, key string, selected *ui.Signal[int], labels, room []func() string, colors func(int) style.Color, tips []string) (track, active ui.Element) {
 	parts := ui.SegmentedBase(selected)
 	track = parts.Group.Key(key).Style(
 		style.Height(groupRow), style.Padding(3), style.Gap(4),
@@ -303,8 +359,9 @@ func segmentedTips(k *Tokens, key string, selected *ui.Signal[int], labels, room
 	pillX, pillW = xAnim, wAnim
 
 	track.Children(func() {
-		for i, l := range labels {
+		for i, lFn := range labels {
 			idx := i
+			labelFn := lFn
 			seg := parts.Segment().Style(
 				style.Height(groupRow-6), style.Padding(0, 12), style.Radius(radiusFull),
 				style.Align(style.Center), style.Cursor(style.CursorPointer),
@@ -325,33 +382,36 @@ func segmentedTips(k *Tokens, key string, selected *ui.Signal[int], labels, room
 			if idx == selected.Peek() {
 				active = seg
 			}
-			baseFg := k.Muted
-			if col, ok := colors[idx]; ok {
-				baseFg = col
-			}
 			ink := ui.AnimateColorTo(func() style.Color {
 				if selected.Get() == idx {
 					return k.PillInk
 				}
-				return baseFg
+				if colors != nil {
+					if col := colors(idx); col.A > 0 {
+						return col
+					}
+				}
+				return k.Muted
 			}, segmentSlide)
 			// Each segment keeps the width of its widest label.
 			seg.Children(func() {
-				if room[idx] == l {
-					ui.Text(l).Style(style.FontSize(13.5), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(ink.Get), style.SingleLine(true))
+				if idx >= len(room) || room[idx] == nil {
+					ui.Text(labelFn).Style(style.FontSize(13.5), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(ink.Get), style.SingleLine(true))
 					return
 				}
+				roomFn := room[idx]
 				ui.Box().Children(func() {
-					ui.Text(room[idx]).Style(style.FontSize(13.5), style.FontWeight(600), style.FontFeatures("tnum"), style.SingleLine(true), style.Invisible(true))
-					ui.Text(l).Style(style.FontSize(13.5), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(ink.Get), style.SingleLine(true), style.TextAlign(style.Center), style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0))
+					ui.Text(roomFn).Style(style.FontSize(13.5), style.FontWeight(600), style.FontFeatures("tnum"), style.SingleLine(true), style.Invisible(true))
+					ui.Text(labelFn).Style(style.FontSize(13.5), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(ink.Get), style.SingleLine(true), style.TextAlign(style.Center), style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0))
 				})
 			})
 		}
 	})
 
+	trackSize := track.Size()
 	ui.Watch(func() [2]float32 {
 		sel := selected.Get()
-		_ = track.Size().Get()
+		_ = trackSize.Get()
 		if sel < 0 || sel >= len(segs) {
 			return [2]float32{}
 		}
@@ -437,6 +497,32 @@ func paintRowHover(row ui.Element, col style.Color, leftInset float32) {
 	row.Draw(func(p *ui.Painter, r ui.Rect) {
 		if hovered {
 			p.Fill(ui.Rect{X: r.X + leftInset, Y: r.Y, W: max(0, r.W-leftInset), H: max(0, r.H-1)}, col, 0)
+		}
+	})
+}
+
+// paintRowHoverFn is paintRowHover whose left inset tracks reactive state.
+func paintRowHoverFn(row ui.Element, col style.Color, leftInset func() float32) {
+	hovered := false
+	inset := ui.Untrack(leftInset)
+	ui.Effect(func() {
+		next := leftInset()
+		if next != inset {
+			inset = next
+			if hovered {
+				row.Repaint()
+			}
+		}
+	})
+	row.OnHover(func(in bool) {
+		if hovered != in {
+			hovered = in
+			row.Repaint()
+		}
+	})
+	row.Draw(func(p *ui.Painter, r ui.Rect) {
+		if hovered {
+			p.Fill(ui.Rect{X: r.X + inset, Y: r.Y, W: max(0, r.W-inset), H: max(0, r.H-1)}, col, 0)
 		}
 	})
 }

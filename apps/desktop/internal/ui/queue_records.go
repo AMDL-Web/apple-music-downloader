@@ -79,6 +79,19 @@ func (a *App) recordRow(k *Tokens, ref domain.ResourceRef, initial *store.Record
 	if last := s.LastRun(ref); last != nil && last.Status == domain.JobCompleted {
 		s.WantTracks(last)
 	}
+	ui.Watch(func() string {
+		_ = a.sig.rev.Get()
+		if last := s.LastRun(ref); last != nil && last.Status == domain.JobCompleted {
+			return last.ID
+		}
+		return ""
+	}, func(id, _ string) {
+		if id != "" {
+			if last := s.LastRun(ref); last != nil {
+				s.WantTracks(last)
+			}
+		}
+	})
 	row := ui.Row().Key(a.rowKey(from)).Style(
 		style.Padding(10, 18), style.Gap(14), style.Align(style.Center),
 		style.BorderColor(k.Line), style.BorderWidth(0, 0, 1, 0),
@@ -94,27 +107,28 @@ func (a *App) recordRow(k *Tokens, ref domain.ResourceRef, initial *store.Record
 	menu := func(m *ui.Menu) { a.rowMenu(m, curRecord(), nil) }
 	row.ContextMenu(menu)
 	row.Children(func() {
-		cover := a.rowCover(k, func() rowCoverState {
-			_ = a.sig.rev.Get()
-			r := curRecord()
-			pal := ParsePalette(r.Artwork.Colors.Bg, r.Artwork.Colors.Text1, r.Artwork.Colors.Text2, r.Artwork.Colors.Text3, r.Artwork.Colors.Text4)
-			color, dim := float32(0.35), float32(0.2)
+		recordCoverTone := func(r *store.Record) (color, dim float32) {
+			color, dim = 0.35, 0.2
 			switch {
 			case r.State == domain.RecordComplete:
 				color, dim = 1, 0
 			case failedOf(r):
 				dim = 0.3
 			}
+			return color, dim
+		}
+		cover := a.rowCover(k, func() rowCoverState {
+			_ = a.sig.rev.Get()
+			r := curRecord()
+			pal := ParsePalette(r.Artwork.Colors.Bg, r.Artwork.Colors.Text1, r.Artwork.Colors.Text2, r.Artwork.Colors.Text3, r.Artwork.Colors.Text4)
+			color, dim := recordCoverTone(r)
 			return rowCoverState{url: r.Artwork.URL, pal: pal, color: color, dim: dim}
 		})
-		r0 := curRecord()
-		c0, d0 := float32(0.35), float32(0.2)
-		if r0.State == domain.RecordComplete {
-			c0, d0 = 1, 0
-		} else if failedOf(r0) {
-			d0 = 0.3
-		}
-		a.flySourceCover(cover, from, radiusInner, c0, d0, 0)
+		a.flySourceCoverFn(cover, from, radiusInner,
+			func() float32 { c, _ := recordCoverTone(curRecord()); return c },
+			func() float32 { _, d := recordCoverTone(curRecord()); return d },
+			nil,
+		)
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 			ui.Text(func() string {
 				_ = a.sig.rev.Get()

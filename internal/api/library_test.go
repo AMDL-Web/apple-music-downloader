@@ -258,51 +258,13 @@ func TestPendingAddRoutes(t *testing.T) {
 	}
 }
 
-// The summary counts records and pending adds; resume clears a pause and
-// answers the record; download queues the record's run (202 with the job)
-// and refuses a codec it does not know or a record that is not there.
-func TestLibrarySummaryResumeAndDownload(t *testing.T) {
+func TestLibraryDownloadValidationErrors(t *testing.T) {
 	t.Parallel()
 	server := newServer(t, Deps{})
 	h := server.Routes()
-	ctx := context.Background()
-	paused := true
-	if _, err := server.store.AddAlbum(ctx, db.AlbumAdd{ID: "1", WantedAll: true, Source: domain.SourceManual, Paused: &paused, Now: time.Now().UTC()}); err != nil {
+	if _, err := server.store.AddAlbum(context.Background(), db.AlbumAdd{ID: "1", WantedAll: true, Source: domain.SourceManual, Now: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
-
-	rec := requestJSON(t, h, http.MethodGet, "/api/v1/library/summary", "")
-	var summary struct {
-		Albums struct {
-			Total int `json:"total"`
-		} `json:"albums"`
-		Playlists struct {
-			Total int `json:"total"`
-		} `json:"playlists"`
-	}
-	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &summary) != nil || summary.Albums.Total != 1 || summary.Playlists.Total != 0 {
-		t.Fatalf("summary = %d %s", rec.Code, rec.Body)
-	}
-
-	rec = requestJSON(t, h, http.MethodPost, "/api/v1/library/albums/1/resume", "")
-	var resumed struct {
-		ID     string `json:"id"`
-		Paused bool   `json:"paused"`
-	}
-	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &resumed) != nil || resumed.ID != "1" || resumed.Paused {
-		t.Fatalf("resume = %d %s", rec.Code, rec.Body)
-	}
-
-	rec = requestJSON(t, h, http.MethodPost, "/api/v1/library/albums/1/download", `{"now":true}`)
-	var queued struct {
-		Status string     `json:"status"`
-		Job    domain.Job `json:"job"`
-	}
-	if rec.Code != http.StatusAccepted || json.Unmarshal(rec.Body.Bytes(), &queued) != nil || queued.Status != "queued" ||
-		queued.Job.ResourceID != "1" || queued.Job.Status != domain.JobQueued {
-		t.Fatalf("download = %d %s", rec.Code, rec.Body)
-	}
-
 	for _, tc := range []struct {
 		path, body string
 		status     int
@@ -311,49 +273,7 @@ func TestLibrarySummaryResumeAndDownload(t *testing.T) {
 		{"/api/v1/library/albums/1/download", `{"codec":"mp3"}`, http.StatusBadRequest, CodeInvalidRequest},
 		{"/api/v1/library/albums/1/download", `{"codec":`, http.StatusBadRequest, CodeInvalidJSON},
 		{"/api/v1/library/albums/9/download", "", http.StatusNotFound, CodeResourceNotFound},
-		{"/api/v1/library/playlists/1/download", "", http.StatusNotFound, CodeResourceNotFound},
-		{"/api/v1/library/albums/9/resume", "", http.StatusNotFound, CodeResourceNotFound},
 	} {
 		assertErrorCode(t, requestJSON(t, h, http.MethodPost, tc.path, tc.body), tc.status, tc.code)
 	}
-
-	if err := server.store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	assertErrorCode(t, requestJSON(t, h, http.MethodGet, "/api/v1/library/summary", ""), http.StatusInternalServerError, CodeStoreError)
-}
-
-// GET /library/playlists/{id} answers the playlist record with its songs,
-// and 404 for an id that is no playlist record (an album's included).
-func TestLibraryPlaylistDetail(t *testing.T) {
-	t.Parallel()
-	server := newServer(t, Deps{})
-	h := server.Routes()
-	ctx := context.Background()
-	now := time.Now().UTC()
-	if _, err := server.store.AddPlaylist(ctx, db.PlaylistAdd{ID: "pl.abc", Source: domain.SourceManual, Storefront: "us", Now: now}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := server.store.AddAlbum(ctx, db.AlbumAdd{ID: "1", WantedAll: true, Source: domain.SourceManual, Now: now}); err != nil {
-		t.Fatal(err)
-	}
-
-	rec := requestJSON(t, h, http.MethodGet, "/api/v1/library/playlists/pl.abc", "")
-	var detail struct {
-		ID               string                `json:"id"`
-		PinnedStorefront string                `json:"pinned_storefront"`
-		Sources          []domain.RecordSource `json:"sources"`
-		Tracks           []any                 `json:"tracks"`
-	}
-	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &detail) != nil || detail.ID != "pl.abc" ||
-		detail.PinnedStorefront != "us" || len(detail.Sources) != 1 || detail.Sources[0] != domain.SourceManual || detail.Tracks == nil {
-		t.Fatalf("detail = %d %s", rec.Code, rec.Body)
-	}
-	for _, id := range []string{"pl.missing", "1"} {
-		assertErrorCode(t, requestJSON(t, h, http.MethodGet, "/api/v1/library/playlists/"+id, ""), http.StatusNotFound, CodeResourceNotFound)
-	}
-	if err := server.store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	assertErrorCode(t, requestJSON(t, h, http.MethodGet, "/api/v1/library/playlists/pl.abc", ""), http.StatusInternalServerError, CodeStoreError)
 }

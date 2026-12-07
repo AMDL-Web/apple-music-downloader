@@ -164,11 +164,3 @@ func parseMedia(body, base, codec string) (string, []string, error) {
 	}
 	return parsed.MediaURI, keys, nil
 }
-
-func parseAttrs(v string) map[string]string {
-	return amhls.ParseAttrs(v)
-}
-
-func absURL(base, ref string) string {
-	return amhls.ResolveURL(base, ref)
-}

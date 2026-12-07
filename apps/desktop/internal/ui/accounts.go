@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -249,8 +250,31 @@ func syncLabel(e client.LibrarySyncAccount) string {
 // syncAccounts is the library sync section's line per account, with Start
 // over for one that has seen albums; one account has only Start over.
 func (a *App) syncAccounts(k *Tokens) {
-	ui.Dynamic(func() {
+	ui.DynamicOn(func() string {
 		_ = a.sig.rev.Get()
+		shown := syncShown(a.Store.Server.Sync)
+		var sb strings.Builder
+		for _, e := range shown {
+			sb.WriteString(e.AccountID)
+			sb.WriteByte(':')
+			sb.WriteString(syncLabel(e))
+			sb.WriteByte(':')
+			sb.WriteString(syncText(e))
+			sb.WriteByte(':')
+			if e.AnchorSize > 0 {
+				sb.WriteByte('1')
+			} else {
+				sb.WriteByte('0')
+			}
+			sb.WriteByte(':')
+			sb.WriteString(e.LastError)
+			sb.WriteByte(';')
+		}
+		return sb.String()
+	}, func(sig string) {
+		if sig == "" {
+			return
+		}
 		shown := syncShown(a.Store.Server.Sync)
 		startOver := func(e client.LibrarySyncAccount) {
 			id := e.AccountID

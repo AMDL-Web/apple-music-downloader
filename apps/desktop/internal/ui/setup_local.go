@@ -23,6 +23,11 @@ func (a *App) setupLocal(k *Tokens) {
 	f := &a.su
 	f.ensureSignals()
 
+	hidden := c.WindowHidden()
+	appliedMemo := ui.NewMemo(func() bool {
+		_ = a.sig.rev.Get()
+		return a.localApplied()
+	})
 	pollTick := ui.NewSignal(uint64(0))
 	var cancelPoll func()
 	ui.OnCleanup(func() {
@@ -31,13 +36,13 @@ func (a *App) setupLocal(k *Tokens) {
 		}
 	})
 	ui.Effect(func() {
-		_ = a.sig.rev.Get()
+		applied := appliedMemo.Get()
 		_ = pollTick.Get()
 		if cancelPoll != nil {
 			cancelPoll()
 			cancelPoll = nil
 		}
-		if a.Settings.Mode == mode.Standalone {
+		if applied && !hidden.Get() {
 			a.Store.WatchServerWithin(serverEvery)
 			cancelPoll = c.After(serverEvery, func() {
 				pollTick.Set(pollTick.Peek() + 1)
@@ -57,23 +62,27 @@ func (a *App) setupLocal(k *Tokens) {
 		setupSection(k, locales.SettingsNavAccount(), nil)
 		a.accountRow(k)
 		setupSection(k, locales.SetupDownloads(), nil)
-		ui.Dynamic(func() {
-			_ = a.sig.rev.Get()
-			a.folderRow(k, a.Settings.Mode == mode.Standalone)
-		})
+		a.folderRow(k, a.localApplied)
 	})
 
-	ui.Dynamic(func() {
+	type setupFootKey struct {
+		applied bool
+		ready   int
+		total   int
+	}
+	ui.DynamicOn(func() setupFootKey {
 		_ = a.sig.rev.Get()
-		applied := a.Settings.Mode == mode.Standalone
+		applied := a.localApplied()
 		ready, total := a.setupLocalCounts(applied)
-		setupFoot(k, ready, total, func() {
+		return setupFootKey{applied: applied, ready: ready, total: total}
+	}, func(fk setupFootKey) {
+		setupFoot(k, fk.ready, fk.total, func() {
 			switch {
-			case !applied:
+			case !fk.applied:
 				button(k, buttonPrimary, locales.ActionStart(), nil).Style(style.Height(36), style.Padding(0, 18, 0, 18)).OnClick(func() {
 					a.startLocal()
 				})
-			case ready == total:
+			case fk.ready == fk.total:
 				button(k, buttonPrimary, locales.ActionOpenAMDL(), nil).Style(style.Height(36), style.Padding(0, 18, 0, 18)).OnClick(func() {
 					a.Go(ScreenHome)
 				})
@@ -92,6 +101,10 @@ func (a *App) setupLocalCounts(applied bool) (ready, total int) {
 		ready = 1
 	}
 	return ready, total
+}
+
+func (a *App) localApplied() bool {
+	return a.Settings.Mode == mode.Standalone
 }
 
 func (a *App) startLocal() {
@@ -193,7 +206,7 @@ func (a *App) accountRow(k *Tokens) {
 		case setupAccountCode, setupAccountCredentials:
 			statusKindFn := func() setup.State {
 				_ = a.sig.rev.Get()
-				return a.accountRowState(a.Settings.Mode == mode.Standalone)
+				return a.accountRowState(a.localApplied())
 			}
 			statusTextFn := func() string {
 				_ = a.sig.rev.Get()
@@ -340,27 +353,40 @@ func (a *App) setupCode(k *Tokens) {
 
 // folderRow is where downloads go and the room left there, as the running
 // backend reports it.
-func (a *App) folderRow(k *Tokens, applied bool) {
+func (a *App) folderRow(k *Tokens, appliedFn func() bool) {
 	title := locales.SetupFolder()
-	var st client.Storage
-	if sys := a.Store.Server.System; applied && sys != nil {
-		for _, s := range sys.Storage {
-			if s.Name == "downloads_dir" {
-				st = s
+	type folderRowKey struct {
+		path  string
+		state setup.State
+		text  string
+	}
+	ui.DynamicOn(func() folderRowKey {
+		_ = a.sig.rev.Get()
+		var st client.Storage
+		if sys := a.Store.Server.System; appliedFn() && sys != nil {
+			for _, s := range sys.Storage {
+				if s.Name == "downloads_dir" {
+					st = s
+				}
 			}
 		}
-	}
-	if st.Path == "" {
-		setupRow(k, "folder", setup.Unchecked, title, filepath.Join(a.Dirs.Music, "AMDL"), true, nil, nil)
-		return
-	}
-	line := setup.FolderLine(st)
-	setupRow(k, "folder", line.State, title, line.Text, false, func() {
-		button(k, buttonGhost, locales.ActionChangeEllipsis(), nil).OnClick(func() {
-			a.Act.ChooseFolder(st.Path, func(dir string) {
-				a.Store.SetConfig("download.downloads_dir", dir)
-				a.Sync()
+		if st.Path == "" {
+			return folderRowKey{state: setup.Unchecked, text: filepath.Join(a.Dirs.Music, "AMDL")}
+		}
+		line := setup.FolderLine(st)
+		return folderRowKey{path: st.Path, state: line.State, text: line.Text}
+	}, func(fk folderRowKey) {
+		if fk.path == "" {
+			setupRow(k, "folder", setup.Unchecked, title, fk.text, true, nil, nil)
+			return
+		}
+		setupRow(k, "folder", fk.state, title, fk.text, false, func() {
+			button(k, buttonGhost, locales.ActionChangeEllipsis(), nil).OnClick(func() {
+				a.Act.ChooseFolder(fk.path, func(dir string) {
+					a.Store.SetConfig("download.downloads_dir", dir)
+					a.Sync()
+				})
 			})
-		})
-	}, nil)
+		}, nil)
+	})
 }

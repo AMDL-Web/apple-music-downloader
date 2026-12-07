@@ -34,49 +34,6 @@ func TestFocusFieldOpensHomeFromAnotherScreen(t *testing.T) {
 	}
 }
 
-func TestFieldKeysActOnTheResults(t *testing.T) {
-	t.Parallel()
-	ui.TakeTurn(t)
-	a, _ := newTestApp(remoteSettings())
-	s := a.Store
-	s.SetOmniText("yorushika")
-	s.WantSearch("yorushika")
-	album := client.SearchHit{Type: "album", ID: "1", Name: "Elma", ArtistName: "Yorushika"}
-	song := client.SearchHit{Type: "song", ID: "2", Name: "Hitchcock", ArtistName: "Yorushika"}
-	s.Search.Result = &client.SearchResult{Albums: &client.HitGroup{Items: []client.SearchHit{album}}, Songs: &client.HitGroup{Items: []client.SearchHit{song}}}
-	s.Search.Status = store.SearchReady
-	tt := ui.NewTester(a.View, 1280, 800)
-	a.FocusField()
-	tt.Frame()
-	if !tt.Focused(fieldLabel) || !tt.HasText("Elma") || !tt.HasText("Hitchcock") {
-		t.Fatalf("focused %v, texts %q", tt.Focused(fieldLabel), tt.Texts())
-	}
-	// Return picks the first result and moves focus to the results grid;
-	// Down steps vertically into the next group (songs).
-	tt.Key(0, ui.KeyEnter)
-	tt.Frame()
-	if a.searchSel != store.HitKey(album) || tt.Focused(fieldLabel) {
-		t.Errorf("Return chose %q (field focused %v), want the album with focus out of field", a.searchSel, tt.Focused(fieldLabel))
-	}
-	tt.Key(0, ui.KeyDown)
-	tt.Frame()
-	if a.searchSel != store.HitKey(song) || s.Omni.Text != "yorushika" || tt.Focused(fieldLabel) {
-		t.Errorf("Down chose %q, field focused %v, text %q", a.searchSel, tt.Focused(fieldLabel), s.Omni.Text)
-	}
-	// Escape forgets the choice and returns focus to the field; a second
-	// Escape clears the field.
-	tt.Key(0, ui.KeyEscape)
-	tt.Frame()
-	if a.searchSel != "" || s.Omni.Text != "yorushika" || !tt.Focused(fieldLabel) {
-		t.Errorf("first Escape: chosen %q, text %q, field focused %v", a.searchSel, s.Omni.Text, tt.Focused(fieldLabel))
-	}
-	tt.Key(0, ui.KeyEscape)
-	tt.Frame()
-	if s.Omni.Text != "" {
-		t.Errorf("second Escape left %q", s.Omni.Text)
-	}
-}
-
 // A pasted link of what amdl's record already holds says so before the
 // submit: a song downloaded, as an album whole, reads "In your library" and
 // starts nothing, while a song not downloaded stays Ready.

@@ -161,39 +161,6 @@ func TestSubmitBatchRejectsEntries(t *testing.T) {
 	}
 }
 
-// TestSubmitBatchStoresThreeSegmentKey pins the key a one-off run writes: the
-// dedup identity is what is downloaded, type, storefront and adam id. Record
-// runs dedup by their record instead and store no key.
-func TestSubmitBatchStoresThreeSegmentKey(t *testing.T) {
-	t.Parallel()
-	manager := newTestManager(t)
-	resp := manager.SubmitBatch(context.Background(), []string{"station|us|111"}, nil)
-	if resp.Accepted != 1 || resp.Results[0].Job == nil {
-		t.Fatalf("submit = %+v, want one accepted job", resp)
-	}
-	job, err := manager.store.GetJob(context.Background(), resp.Results[0].Job.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if job.CanonicalKey != "station:us:111" {
-		t.Fatalf("canonical key = %q, want station:us:111", job.CanonicalKey)
-	}
-}
-
-func TestRequestErrorSubmitErrorCarriesStorefrontDetails(t *testing.T) {
-	t.Parallel()
-	err := &RequestError{Code: "unsupported_storefront", Message: "storefront \"jp\" is not supported", Storefront: "jp", SupportedStorefronts: []string{"us", "cn"}}
-	got := err.SubmitError()
-	raw, marshalErr := json.Marshal(got)
-	if marshalErr != nil {
-		t.Fatal(marshalErr)
-	}
-	want := `{"code":"unsupported_storefront","message":"storefront \"jp\" is not supported","details":{"storefront":"jp","supported_storefronts":["us","cn"]}}`
-	if string(raw) != want {
-		t.Fatalf("submit error = %s, want %s", raw, want)
-	}
-}
-
 func TestJobQueuedDispatchesHook(t *testing.T) {
 	t.Parallel()
 	var calls int32

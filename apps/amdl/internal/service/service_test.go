@@ -34,7 +34,11 @@ func golden(t *testing.T, name, got string) {
 	if err != nil {
 		t.Fatalf("%v (go test -update writes it)", err)
 	}
-	if got != string(want) {
+	wantStr := string(want)
+	if !strings.Contains(got, "\r\n") {
+		wantStr = strings.ReplaceAll(wantStr, "\r\n", "\n")
+	}
+	if got != wantStr {
 		t.Errorf("%s changed; go test ./apps/amdl/internal/service -update rewrites it. got:\n%s", path, got)
 	}
 }

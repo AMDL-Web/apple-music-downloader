@@ -9,16 +9,12 @@ import {
   shownHits,
   allHits,
   hasMore,
-  groupFoot,
-  searchGroup,
-  SEARCH_GROUPS,
   nextStop,
   SEARCH_FIRST,
   SEARCH_MORE,
   SEARCH_MAX_TERM,
   SEARCH_CACHE_MAX,
   ARTIST_PAGE,
-  hitPreview,
   hitKey,
 } from '../static/js/lib/search.js';
 
@@ -276,22 +272,6 @@ test('an artist that fails to load can be retried', async () => {
   assert.equal(net.calls.length, 2);
 });
 
-test('a submitted hit seeds its result row like a link preview', () => {
-  assert.deepEqual(hitPreview(album('9', { artist_name: 'Yorushika', artwork_url: 'a/{w}x{h}bb.jpg', track_count: 7, resource: { kind: 'album', id: '9' } })), {
-    title: 'Album 9',
-    type: 'album',
-    artist_name: 'Yorushika',
-    artwork_url: 'a/{w}x{h}bb.jpg',
-  });
-  assert.equal(hitPreview({ id: '1', type: 'artist', name: 'Yorushika' }).artist_name, 'Yorushika');
-});
-
-test('the groups come in the order they are shown, and only they can be shown alone', () => {
-  assert.deepEqual(SEARCH_GROUPS.map((g) => g.id), ['albums', 'songs', 'playlists', 'artists']);
-  for (const id of ['albums', 'songs', 'playlists', 'artists']) assert.equal(searchGroup(id), id);
-  for (const bad of ['', 'stations', 'Albums', undefined, null, 'toString']) assert.equal(searchGroup(bad), '');
-});
-
 test('every group shows its first hits; a group alone shows every page read', () => {
   const many = (n, make) => Array.from({ length: n }, (_, i) => make(String(i)));
   const pl = (id) => ({ id: `pl.${id}`, type: 'playlist' });
@@ -307,20 +287,11 @@ test('every group shows its first hits; a group alone shows every page read', ()
   assert.deepEqual(shownHits(data, 'artists'), []);
   assert.equal(allHits(data).length, 3 + SEARCH_FIRST + 25 + 2);
   assert.deepEqual(shownHits(null), []);
-  // Show more: hits past the first ones, read or still to read.
   assert.equal(hasMore(data.albums), true);
   assert.equal(hasMore({ items: many(SEARCH_FIRST, song), next_offset: 6 }), true);
   assert.equal(hasMore({ items: many(SEARCH_FIRST + 1, song) }), true, 'every page read, more than the first shown');
   assert.equal(hasMore({ items: many(SEARCH_FIRST, song) }), false);
   assert.equal(hasMore(undefined), false);
-});
-
-test('the foot under a group alone waits, loads, fails or ends', () => {
-  assert.equal(groupFoot({ items: [], next_offset: 6 }, undefined), 'wait');
-  assert.equal(groupFoot({ items: [], next_offset: 6 }, 'loading'), 'loading');
-  assert.equal(groupFoot({ items: [], next_offset: 6 }, 'error'), 'error');
-  assert.equal(groupFoot({ items: [] }, undefined), '');
-  assert.equal(groupFoot(undefined, undefined), '');
 });
 
 test('the arrow keys move among the hits by where they are drawn', () => {

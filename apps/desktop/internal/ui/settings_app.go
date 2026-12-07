@@ -34,6 +34,7 @@ func (a *App) connectionSettings(k *Tokens) {
 		d.Mode, f.checks = a.Settings.Mode, nil
 	}
 	f.ensureSignals()
+	f.remoteURLSig = ui.NewSignal(d.RemoteURL)
 
 	ui.WatchFunc(func() struct{} {
 		_ = a.sig.rev.Get()
@@ -76,7 +77,7 @@ func (a *App) connectionSettings(k *Tokens) {
 					}
 				})
 				cardEl.Children(func() {
-					ui.Icon(ic).Style(style.FontSize(22), style.TextColor(func() style.Color {
+					ui.Icon(ic).Style(style.AlignSelf(style.Start), style.FontSize(22), style.TextColor(func() style.Color {
 						if isOn() {
 							return k.Accent
 						}
@@ -105,7 +106,7 @@ func (a *App) connectionSettings(k *Tokens) {
 			return a.Act.Shared() != "" && here
 		}, func() {
 			ui.Row().Style(style.Padding(10, 14), style.Gap(10), style.Radius(radiusControl), style.Background(k.AccentSoft), style.Align(style.Start)).Children(func() {
-				ui.Icon(icLaptop).Style(style.FontSize(16), style.TextColor(k.Accent))
+				ui.Icon(icLaptop).Style(style.AlignSelf(style.Start), style.FontSize(16), style.TextColor(k.Accent))
 				ui.Column().Style(style.Grow(1), style.Shrink(1), style.Gap(3)).Children(func() {
 					ui.Text(locales.SettingsUsingSharedTitle()).Style(style.FontSize(12.5), style.FontWeight(650))
 					ui.Text(func() string {

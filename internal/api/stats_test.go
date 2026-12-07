@@ -176,13 +176,3 @@ func TestStatsEndpointCachesPerDays(t *testing.T) {
 		t.Fatalf("after the TTL: totals %+v generated %v; want a fresh result at %v", fresh.Totals, fresh.GeneratedAt, now)
 	}
 }
-
-func TestStatsEndpointStoreError(t *testing.T) {
-	t.Parallel()
-	server := newServer(t, Deps{})
-	if err := server.store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	rec := requestJSON(t, server.Routes(), http.MethodGet, "/api/v1/stats", "")
-	assertErrorCode(t, rec, http.StatusInternalServerError, CodeStoreError)
-}

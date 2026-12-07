@@ -198,7 +198,7 @@ func (a *App) pageWidth() float32 {
 	c := a.uiCtx()
 	w := c.Size().Get().Width
 	if a.sig.ready {
-		if a.sig.sidebar.Get() && a.sig.screen.Get() != ScreenSetup {
+		if a.sidebarOpen() && a.sig.screen.Get() != ScreenSetup {
 			w -= sidebarWidth
 		}
 		return w
@@ -220,7 +220,11 @@ func stageWidth(page float32) float32 {
 // the album's songs are listed until the album is read, or where it is not
 // an album's.
 func (a *App) trackList(k *Tokens, accent func() s.Color, bar *ui.Animated) {
-	st := a.albumListState("items:" + a.detailJobID())
+	listKey := "items:" + a.detailJobID()
+	if a.pageKey != "" {
+		listKey = "page:" + a.pageKey
+	}
+	st := a.albumListState(listKey)
 	// Pass only stable item IDs to ui.List so per-tick Progress/Status mutations
 	// on domain.JobItem never make ui.List drop and remount rows (which would
 	// recreate StageBar's animated springs at the new value and lose easing).
@@ -371,10 +375,13 @@ func (a *App) trackRow(k *Tokens, initial domain.JobItem, r ui.ListRow, accent f
 				return ""
 			})
 			state.Children(func() {
-				ui.Dynamic(func() {
+				ui.DynamicOn(func() trackStateDisp {
 					_ = a.sig.rev.Get()
 					it, _ := curItem()
-					trackState(k, &it)
+					return trackStateDisplay(k, &it)
+				}, func(d trackStateDisp) {
+					ui.Icon(d.ic).Style(s.FontSize(13), s.TextColor(d.col))
+					ui.Text(d.text).Style(s.FontSize(12), s.FontWeight(600), s.FontFeatures("tnum"), s.TextColor(d.col), s.SingleLine(true))
 				})
 			})
 		})
@@ -529,40 +536,46 @@ func stateLabel(it *domain.JobItem) (ic *ui.SVG, text string, working bool) {
 	return icNote, locales.TrackStateWorking(), true
 }
 
-func trackState(k *Tokens, it *domain.JobItem) {
-	show := func(ic *ui.SVG, text string, col s.Color) {
-		ui.Icon(ic).Style(s.FontSize(13), s.TextColor(col))
-		ui.Text(text).Style(s.FontSize(12), s.FontWeight(600), s.FontFeatures("tnum"), s.TextColor(col), s.SingleLine(true))
-	}
+type trackStateDisp struct {
+	ic   *ui.SVG
+	text string
+	col  s.Color
+}
+
+func trackStateDisplay(k *Tokens, it *domain.JobItem) trackStateDisp {
 	switch it.Status {
 	case domain.ItemCompleted:
 		if it.ALACDamage.HasDamage() {
-			show(icWarn, alacStateLabel(it.ALACDamage), k.Warn)
+			return trackStateDisp{ic: icWarn, text: alacStateLabel(it.ALACDamage), col: k.Warn}
 		} else if it.CodecFallback.HasFallback() {
 			if it.CodecFallback.IsLossyDowngrade() {
-				show(icWarn, locales.TrackStateDowngraded(), k.Warn)
-			} else {
-				show(icCheck, locales.TrackStateFallback(), k.Muted)
+				return trackStateDisp{ic: icWarn, text: locales.TrackStateDowngraded(), col: k.Warn}
 			}
-		} else {
-			show(icCheck, locales.TrackStateSaved(), k.OK)
+			return trackStateDisp{ic: icCheck, text: locales.TrackStateFallback(), col: k.Muted}
 		}
+		return trackStateDisp{ic: icCheck, text: locales.TrackStateSaved(), col: k.OK}
 	case domain.ItemSkipped:
-		show(icCheck, locales.TrackStateOnDisk(), k.Skip)
+		return trackStateDisp{ic: icCheck, text: locales.TrackStateOnDisk(), col: k.Skip}
 	case domain.ItemUnavailable:
-		show(icCross, locales.TrackStateNotOffered(), k.Skip)
+		return trackStateDisp{ic: icCross, text: locales.TrackStateNotOffered(), col: k.Skip}
 	case domain.ItemFailed:
-		show(icCross, locales.TrackStateFailed(), k.Bad)
+		return trackStateDisp{ic: icCross, text: locales.TrackStateFailed(), col: k.Bad}
 	case domain.ItemCancelled:
-		show(icCross, locales.TrackStateCancelled(), k.Muted)
+		return trackStateDisp{ic: icCross, text: locales.TrackStateCancelled(), col: k.Muted}
 	default:
 		ic, text, working := stateLabel(it)
 		col := k.Muted
 		if working {
 			col = k.Accent
 		}
-		show(ic, text, col)
+		return trackStateDisp{ic: ic, text: text, col: col}
 	}
+}
+
+func trackState(k *Tokens, it *domain.JobItem) {
+	d := trackStateDisplay(k, it)
+	ui.Icon(d.ic).Style(s.FontSize(13), s.TextColor(d.col))
+	ui.Text(d.text).Style(s.FontSize(12), s.FontWeight(600), s.FontFeatures("tnum"), s.TextColor(d.col), s.SingleLine(true))
 }
 
 func (a *App) activityListState(key string) *ui.ScrollState {
@@ -579,7 +592,7 @@ func (a *App) activityListState(key string) *ui.ScrollState {
 }
 
 type activityEntry struct {
-	idx int
+	key int64
 	ev  store.Activity
 }
 
@@ -597,9 +610,14 @@ func (a *App) activity(k *Tokens, jobID string, width func() float32) {
 		if j == nil {
 			return nil
 		}
-		out := make([]activityEntry, len(j.Activity))
+		n := len(j.Activity)
+		out := make([]activityEntry, n)
 		for i, ev := range j.Activity {
-			out[i] = activityEntry{idx: i, ev: ev}
+			ek := ev.ID()
+			if ek == 0 {
+				ek = -int64(n - i)
+			}
+			out[i] = activityEntry{key: ek, ev: ev}
 		}
 		return out
 	}
@@ -610,9 +628,9 @@ func (a *App) activity(k *Tokens, jobID string, width func() float32) {
 	).Children(func() {
 		label(k, locales.DetailActivity()).Style(s.Margin(0, 0, 6, 0))
 		ui.Box().Key("activity-area").Style(s.Grow(1), s.MinHeight(0)).Children(func() {
-			list := ui.List(itemsFn, func(e activityEntry) int { return e.idx }, func(e activityEntry, _ ui.ListRow) {
+			list := ui.List(itemsFn, func(e activityEntry) int64 { return e.key }, func(e activityEntry, _ ui.ListRow) {
 				ev := e.ev
-				ui.Row().Key(e.idx).Style(s.Width(s.Fill), s.Padding(6, scrollGutter, 6, 0), s.Gap(10), s.Align(s.Start)).Children(func() {
+				ui.Row().Key(e.key).Style(s.Width(s.Fill), s.Padding(6, scrollGutter, 6, 0), s.Gap(10), s.Align(s.Start)).Children(func() {
 					mono(format.Seconds(ev.At), 11).Style(s.TextColor(k.Faint), s.Width(62), s.NoShrink(true))
 					col := k.Fg
 					switch ev.Kind {

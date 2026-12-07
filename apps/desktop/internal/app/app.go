@@ -277,6 +277,7 @@ func (a *App) ready() {
 				if a.view.Motion != nil {
 					a.view.Motion.StopAll()
 				}
+				a.view.Sync()
 			}
 		}
 	})

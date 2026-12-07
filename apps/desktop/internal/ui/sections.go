@@ -166,14 +166,19 @@ func (a *App) facts(k *Tokens, id string) {
 	if id != "jobs" && id != "server" {
 		return
 	}
-	ui.Dynamic(func() {
+	type factsKey struct {
+		n     int
+		items [4]fact
+	}
+	ui.DynamicOn(func() factsKey {
 		_ = a.sig.rev.Get()
 		sv := &a.Store.Server
 		sys, st := sv.System, sv.Startup
-		var fs []fact
+		var fk factsKey
 		add := func(f fact) {
-			if f.value != "" {
-				fs = append(fs, f)
+			if f.value != "" && fk.n < len(fk.items) {
+				fk.items[fk.n] = f
+				fk.n++
 			}
 		}
 		switch id {
@@ -192,11 +197,13 @@ func (a *App) facts(k *Tokens, id string) {
 				add(fact{label: locales.SettingsFactDatabase(), value: st.DatabasePath, mono: true})
 			}
 		}
-		if len(fs) == 0 {
+		return fk
+	}, func(fk factsKey) {
+		if fk.n == 0 {
 			return
 		}
 		ui.Column().Key("facts").Style(style.Padding(4, padCard), style.Radius(radiusCard), style.Background(k.Raise)).Dividers(style.Rule{Width: 1, Color: k.Line}).Children(func() {
-			for _, f := range fs {
+			for _, f := range fk.items[:fk.n] {
 				ui.Row().Key(f.label).Style(style.Height(40), style.Gap(12), style.Align(style.Center)).Children(func() {
 					// The value takes the room the label leaves, so a long path
 					// shortens instead of pushing the label out.
@@ -228,8 +235,12 @@ func (a *App) facts(k *Tokens, id string) {
 // folderState is the free space of a saved folder, or why it cannot be
 // read.
 func (a *App) folderState(k *Tokens, key string) {
+	type folderKey struct {
+		text string
+		warn bool
+	}
 	ui.Row().Style(style.Height(16)).Children(func() {
-		ui.Dynamic(func() {
+		ui.DynamicOn(func() folderKey {
 			_ = a.sig.rev.Get()
 			sv := &a.Store.Server
 			st := sv.DownloadsStorage()
@@ -239,13 +250,24 @@ func (a *App) folderState(k *Tokens, key string) {
 			sameVol, sameKnown := sv.SameVolume()
 			switch {
 			case st == nil:
+				return folderKey{}
 			case st.Error != "":
-				ui.Text(locales.SettingsCantReadFolder(st.Error)).Style(style.FontSize(11.5), style.TextColor(k.Warn), style.SingleLine(true), style.Ellipsis("…"))
+				return folderKey{text: locales.SettingsCantReadFolder(st.Error), warn: true}
 			case key == "download.temp_dir" && sameKnown && sameVol:
-				ui.Text(locales.SettingsSameVolumeAsDownloads()).Style(style.FontSize(11.5), style.TextColor(k.Faint))
+				return folderKey{text: locales.SettingsSameVolumeAsDownloads()}
 			case st.TotalBytes > 0:
-				ui.Text(locales.SettingsFreeOfTotal(format.Bytes(st.FreeBytes), format.Bytes(st.TotalBytes))).Style(style.FontSize(11.5), style.TextColor(k.Faint))
+				return folderKey{text: locales.SettingsFreeOfTotal(format.Bytes(st.FreeBytes), format.Bytes(st.TotalBytes))}
 			}
+			return folderKey{}
+		}, func(fk folderKey) {
+			if fk.text == "" {
+				return
+			}
+			if fk.warn {
+				ui.Text(fk.text).Style(style.FontSize(11.5), style.TextColor(k.Warn), style.SingleLine(true), style.Ellipsis("…"))
+				return
+			}
+			ui.Text(fk.text).Style(style.FontSize(11.5), style.TextColor(k.Faint))
 		})
 	})
 }
@@ -270,15 +292,27 @@ func boolPtrEqual(a, b *bool) bool {
 // storageAdviceCard renders the cross-volume topology & speed-probe advisory
 // directly beneath the Temporary folder field.
 func (a *App) storageAdviceCard(k *Tokens) {
-	ui.Dynamic(func() {
+	type adviceKey struct {
+		show      bool
+		title     string
+		body      string
+		metrics   string
+		probeErr  string
+		suggested string
+		warn      bool
+		canProbe  bool
+		canMove   bool
+		testing   bool
+	}
+	ui.DynamicOn(func() adviceKey {
 		_ = a.sig.rev.Get()
 		sv := &a.Store.Server
 		if sv.System == nil || sv.System.StorageRelation == nil {
-			return
+			return adviceKey{}
 		}
 		dl, tmp := sv.DownloadsStorage(), sv.TempStorage()
 		if dl == nil || tmp == nil || dl.Error != "" || tmp.Error != "" {
-			return
+			return adviceKey{}
 		}
 		rel := sv.System.StorageRelation
 		var probe *client.StorageProbeResult
@@ -298,7 +332,7 @@ func (a *App) storageAdviceCard(k *Tokens) {
 			rec = probe.Recommendation
 		}
 		if rec == "" || rec == "same_volume" || rec == "unknown" {
-			return
+			return adviceKey{}
 		}
 		// Always use the freshly evaluated suggested_temp_dir from /system rather
 		// than an older cached probe's snapshot.
@@ -307,70 +341,74 @@ func (a *App) storageAdviceCard(k *Tokens) {
 		sameFS := rel.SameFilesystem != nil && *rel.SameFilesystem
 		sameVol := rel.SameVolume != nil && *rel.SameVolume
 
-		var title, body string
-		warn := false
-		canProbe := false
-		canMove := false
+		var ak adviceKey
+		ak.show = true
+		ak.suggested = suggested
 		switch rec {
 		case "move_temp_same_disk":
-			warn = true
-			title = locales.StorageSameDiskTitle()
+			ak.warn = true
+			ak.title = locales.StorageSameDiskTitle()
 			if sameFS && !sameVol {
-				body = locales.StorageSameFSBody()
+				ak.body = locales.StorageSameFSBody()
 			} else {
-				body = locales.StorageSameDiskBody()
+				ak.body = locales.StorageSameDiskBody()
 			}
-			canMove = suggested != ""
+			ak.canMove = suggested != ""
 		case "keep_fast_temp":
 			if dlNet {
-				title = locales.StorageKeepNetworkTempTitle()
-				body = locales.StorageKeepNetworkTempBody()
+				ak.title = locales.StorageKeepNetworkTempTitle()
+				ak.body = locales.StorageKeepNetworkTempBody()
 			} else {
-				title = locales.StorageKeepFastTempTitle()
-				body = locales.StorageKeepFastTempBody()
-				canProbe = true
+				ak.title = locales.StorageKeepFastTempTitle()
+				ak.body = locales.StorageKeepFastTempBody()
+				ak.canProbe = true
 			}
 		case "move_temp_to_downloads":
-			warn = true
-			title = locales.StorageMoveToDownloadsTitle()
-			body = locales.StorageMoveToDownloadsBody()
-			canProbe = true
-			canMove = suggested != ""
+			ak.warn = true
+			ak.title = locales.StorageMoveToDownloadsTitle()
+			ak.body = locales.StorageMoveToDownloadsBody()
+			ak.canProbe = true
+			ak.canMove = suggested != ""
 		case "cross_volume_untested":
-			title = locales.StorageUntestedTitle()
-			body = locales.StorageUntestedBody()
-			canProbe = true
-			canMove = suggested != ""
+			ak.title = locales.StorageUntestedTitle()
+			ak.body = locales.StorageUntestedBody()
+			ak.canProbe = true
+			ak.canMove = suggested != ""
 		default:
-			return
+			return adviceKey{}
 		}
 
-		var metrics string
 		if probe != nil && probe.Downloads.WriteMBps > 0 && probe.Temp.WriteMBps > 0 {
-			metrics = locales.StorageProbeMetrics(
+			ak.metrics = locales.StorageProbeMetrics(
 				formatMBps(probe.Temp.WriteMBps),
 				formatMBps(probe.Temp.ReadMBps),
 				formatMBps(probe.Downloads.WriteMBps),
 				formatMBps(probe.Downloads.ReadMBps),
 			)
 			if probe.ActiveDownloads {
-				metrics = locales.StorageProbeActiveNote(metrics)
+				ak.metrics = locales.StorageProbeActiveNote(ak.metrics)
 			}
 		}
-		probeErr := sv.StorageProbe.Err
-		if probeErr == "" && probe != nil {
+		ak.probeErr = sv.StorageProbe.Err
+		if ak.probeErr == "" && probe != nil {
 			if probe.Downloads.Error != "" {
-				probeErr = probe.Downloads.Error
+				ak.probeErr = probe.Downloads.Error
 			} else if probe.Temp.Error != "" {
-				probeErr = probe.Temp.Error
+				ak.probeErr = probe.Temp.Error
 			}
 		}
-
+		ak.testing = sv.StorageProbe.Testing
+		return ak
+	}, func(ak adviceKey) {
+		if !ak.show {
+			return
+		}
+		sv := &a.Store.Server
 		bg := k.Raise2
 		border := k.Line
 		ic := icInfo
 		icCol := k.Muted
-		if warn {
+		if ak.warn {
 			bg = k.Warn.Alpha(0.10)
 			border = k.Warn.Alpha(0.32)
 			ic = icWarn
@@ -380,32 +418,31 @@ func (a *App) storageAdviceCard(k *Tokens) {
 		ui.Column().Key("storage-advice").Style(style.Padding(10, 12), style.Gap(6), style.Radius(radiusInner), style.Background(bg), style.BorderWidth(1), style.BorderColor(border)).Children(func() {
 			ui.Row().Style(style.Gap(7), style.Align(style.Center)).Children(func() {
 				ui.Icon(ic).Style(style.FontSize(13), style.TextColor(icCol), style.NoShrink(true))
-				ui.Text(title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(k.Fg), style.Grow(1), style.Shrink(1))
+				ui.Text(ak.title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(k.Fg), style.Grow(1), style.Shrink(1))
 			})
-			ui.Text(body).Style(style.FontSize(12), style.TextColor(k.Muted), style.LineHeight(1.45))
-			if metrics != "" {
-				mono(metrics, 11.5).Style(style.TextColor(k.Faint))
+			ui.Text(ak.body).Style(style.FontSize(12), style.TextColor(k.Muted), style.LineHeight(1.45))
+			if ak.metrics != "" {
+				mono(ak.metrics, 11.5).Style(style.TextColor(k.Faint))
 			}
-			if probeErr != "" {
-				ui.Text(probeErr).Style(style.FontSize(11.5), style.TextColor(k.Bad), style.LineHeight(1.4))
+			if ak.probeErr != "" {
+				ui.Text(ak.probeErr).Style(style.FontSize(11.5), style.TextColor(k.Bad), style.LineHeight(1.4))
 			}
-			if canMove || canProbe {
+			if ak.canMove || ak.canProbe {
 				ui.Row().Style(style.Gap(8), style.Padding(2, 0, 0, 0), style.Align(style.Center)).Children(func() {
-					if canMove {
+					if ak.canMove {
 						button(k, buttonPlain, locales.StorageActionMoveTemp(), nil).Style(style.Height(28)).OnClick(func() {
-							a.confirmMoveTempDir(suggested)
+							a.confirmMoveTempDir(ak.suggested)
 						})
 					}
-					if canProbe {
-						testing := sv.StorageProbe.Testing
+					if ak.canProbe {
 						verb := locales.StorageActionTestSpeed()
-						if testing {
+						if ak.testing {
 							verb = locales.StorageActionTesting()
-						} else if metrics != "" {
+						} else if ak.metrics != "" {
 							verb = locales.StorageActionRetestSpeed()
 						}
-						force := metrics != ""
-						buttonOff(k, buttonGhost, verb, nil, testing).Style(style.Height(28)).OnClick(func() {
+						force := ak.metrics != ""
+						buttonOff(k, buttonGhost, verb, nil, ak.testing).Style(style.Height(28)).OnClick(func() {
 							if !sv.StorageProbe.Testing {
 								a.Store.ProbeStorage(force)
 								a.Sync()
@@ -432,9 +469,25 @@ func actionRow(k *Tokens, what, verb string, do func()) {
 // config.yaml, and reading it again after a hand edit.
 func (a *App) configFile(k *Tokens) {
 	cf := &a.Store.Config
-	ui.Dynamic(func() {
+	type configFileKey struct {
+		hasValues bool
+		persisted bool
+		wait      bool
+		reloadErr string
+	}
+	ui.DynamicOn(func() configFileKey {
 		_ = a.sig.rev.Get()
 		if cf.Values == nil {
+			return configFileKey{}
+		}
+		return configFileKey{
+			hasValues: true,
+			persisted: cf.Persisted,
+			wait:      a.waited(cf.Reloading, cf.ReloadSince),
+			reloadErr: cf.ReloadErr,
+		}
+	}, func(ck configFileKey) {
+		if !ck.hasValues {
 			return
 		}
 		label(k, locales.SettingsConfigFile()).Style(style.Padding(6, 0, 0, 0))
@@ -442,24 +495,23 @@ func (a *App) configFile(k *Tokens) {
 			ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
 				ui.Column().Style(style.Grow(1), style.Shrink(1), style.Gap(3)).Children(func() {
 					ui.Text(locales.SettingsReloadFromFile()).Style(style.FontSize(13), style.FontWeight(600))
-					if !cf.Persisted {
+					if !ck.persisted {
 						ui.Text(locales.SettingsNoConfigFile()).Style(style.FontSize(11.5), style.TextColor(k.Faint))
 					}
 				})
-				wait := a.waited(cf.Reloading, cf.ReloadSince)
 				text := locales.ActionReload()
-				if wait {
+				if ck.wait {
 					text = locales.ActionReloading()
 				}
-				buttonRoom(k, buttonPlain, text, locales.ActionReloading(), nil, wait).OnClick(func() {
+				buttonRoom(k, buttonPlain, text, locales.ActionReloading(), nil, ck.wait).OnClick(func() {
 					if !cf.Reloading {
 						a.Store.ReloadConfig()
 						a.Sync()
 					}
 				})
 			})
-			if cf.ReloadErr != "" {
-				ui.Text(locales.SettingsConfigNotUsed(cf.ReloadErr)).Style(style.FontSize(12), style.TextColor(k.Bad), style.LineHeight(1.45))
+			if ck.reloadErr != "" {
+				ui.Text(locales.SettingsConfigNotUsed(ck.reloadErr)).Style(style.FontSize(12), style.TextColor(k.Bad), style.LineHeight(1.45))
 			}
 		})
 	})

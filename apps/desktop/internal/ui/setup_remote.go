@@ -48,16 +48,36 @@ func (a *App) setupRemote(k *Tokens) {
 				return a.waited(testing, f.serverFrom) || addr == ""
 			}).OnClick(runTest)
 		})
-		ui.Dynamic(func() {
+		type remoteBodyKey struct {
+			tested  bool
+			slow    bool
+			state   setup.State
+			reach   setup.Line
+			account setup.Line
+			folder  setup.Line
+		}
+		ui.DynamicOn(func() remoteBodyKey {
 			_ = a.sig.rev.Get()
 			sv := s.Server
 			tested := sv.Address != "" && sv.Address == f.serverAddr
 			testing := s.Testing != "" && s.Testing == f.serverAddr
 			slow := a.waited(testing, f.serverFrom)
+			if !tested {
+				return remoteBodyKey{slow: slow}
+			}
+			return remoteBodyKey{
+				tested:  true,
+				slow:    slow,
+				state:   sv.State,
+				reach:   sv.Reach,
+				account: sv.Account,
+				folder:  sv.Folder,
+			}
+		}, func(rk remoteBodyKey) {
 			switch {
-			case tested:
+			case rk.tested:
 				attrs := []style.Attr{}
-				if slow {
+				if rk.slow {
 					attrs = append(attrs, style.Opacity(0.5))
 				}
 				list := ui.Column().Dividers(style.Rule{Width: 1, Color: k.Line})
@@ -65,29 +85,36 @@ func (a *App) setupRemote(k *Tokens) {
 					list.Style(attrs...)
 				}
 				list.Children(func() {
-					if slow {
+					if rk.slow {
 						setupRow(k, "server", setup.Working, locales.SetupServer(), locales.SetupTesting(), false, nil, nil)
 					} else {
-						remoteRow(k, "server", locales.SetupServer(), sv.Reach, true)
+						remoteRow(k, "server", locales.SetupServer(), rk.reach, true)
 					}
-					if sv.State != setup.Ready {
+					if rk.state != setup.Ready {
 						return
 					}
-					remoteRow(k, "account", locales.AccountAppleID(), sv.Account, true)
-					remoteRow(k, "folder", locales.SetupFolder(), sv.Folder, true)
+					remoteRow(k, "account", locales.AccountAppleID(), rk.account, true)
+					remoteRow(k, "folder", locales.SetupFolder(), rk.folder, true)
 				})
-			case slow:
+			case rk.slow:
 				setupRow(k, "server", setup.Working, locales.SetupServer(), locales.SetupTesting(), false, nil, nil)
 			}
 		})
 	})
 
-	ui.Dynamic(func() {
+	type remoteFootKey struct {
+		tested bool
+		same   bool
+		usable bool
+		ready  int
+		total  int
+	}
+	ui.DynamicOn(func() remoteFootKey {
 		_ = a.sig.rev.Get()
 		sv := s.Server
 		tested := sv.Address != "" && sv.Address == f.serverAddr
 		if !tested {
-			return
+			return remoteFootKey{}
 		}
 		testing := s.Testing != "" && s.Testing == f.serverAddr
 		slow := a.waited(testing, f.serverFrom)
@@ -98,15 +125,25 @@ func (a *App) setupRemote(k *Tokens) {
 				ready++
 			}
 		}
-		setupFoot(k, ready, total, func() {
-			if a.Settings.Mode == mode.Remote && a.Settings.RemoteURL == f.serverAddr {
+		return remoteFootKey{
+			tested: true,
+			same:   a.Settings.Mode == mode.Remote && a.Settings.RemoteURL == f.serverAddr,
+			usable: sv.Reach.State == setup.Ready && !slow,
+			ready:  ready,
+			total:  total,
+		}
+	}, func(fk remoteFootKey) {
+		if !fk.tested {
+			return
+		}
+		setupFoot(k, fk.ready, fk.total, func() {
+			if fk.same {
 				button(k, buttonPrimary, locales.ActionDone(), nil).Style(style.Height(36), style.Padding(0, 18, 0, 18)).OnClick(func() {
 					a.closeSetup()
 				})
 				return
 			}
-			usable := sv.Reach.State == setup.Ready && !slow
-			buttonOff(k, buttonPrimary, locales.SetupUseThisServer(), nil, !usable).Style(style.Height(36), style.Padding(0, 18, 0, 18)).OnClick(func() {
+			buttonOff(k, buttonPrimary, locales.SetupUseThisServer(), nil, !fk.usable).Style(style.Height(36), style.Padding(0, 18, 0, 18)).OnClick(func() {
 				next := a.Settings
 				next.Mode, next.RemoteURL = mode.Remote, f.serverAddr
 				a.Act.ApplySettings(next)
