@@ -49,6 +49,18 @@ export const rules = {
       /^\.github\/scripts\/changed-paths\./,
     ],
   },
+  windows_os: {
+    any: [
+      /(^|\/).*_windows(_test)?\.go$/,
+      /^internal\/media\/(rename|output_finalize|output_locks)/,
+      /^internal\/(sysproc|local)\//,
+      /^internal\/api\/(diskspace|storage_probe)/,
+      /^apps\/amdl\/internal\/service\//,
+      /^go\.(mod|sum)$/,
+      /^\.github\/workflows\/ci\.yml$/,
+      /^\.github\/scripts\/changed-paths\./,
+    ],
+  },
   console: {
     any: [
       /^apps\/console\//,
