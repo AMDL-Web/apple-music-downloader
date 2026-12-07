@@ -58,22 +58,13 @@ func (s *switchSlide) ensureSignal() {
 	}
 }
 
-func (s *switchSlide) start(pageMotion bool, dir int) {
-	c := ui.Current()
-	s.ctx = c
+// bind attaches a single retained FrameLoop to the mounted view's owner so
+// start() can be invoked safely from async Watch/Sync callbacks without
+// calling ui.Current() or leaking frame loops across tab switches.
+func (s *switchSlide) bind(c *ui.Context) {
 	s.ensureSignal()
-	if !pageMotion || c.Preferences().ReduceMotion || dir == 0 {
-		s.reset()
-		return
-	}
-	s.at = c.Now()
-	s.dir = dir
-	s.rev.Set(s.rev.Peek() + 1)
-	if s.loop != nil {
-		s.loop.Stop()
-		s.loop = nil
-	}
-	s.loop = ui.OnFrame(func(f ui.Frame) bool {
+	s.ctx = c
+	loop := ui.OnFrame(func(f ui.Frame) bool {
 		if s.at.IsZero() || s.dir == 0 {
 			return false
 		}
@@ -86,6 +77,35 @@ func (s *switchSlide) start(pageMotion bool, dir int) {
 		}
 		return true
 	})
+	if s.at.IsZero() || s.dir == 0 {
+		loop.Stop()
+	}
+	prev := s.loop
+	s.loop = loop
+	ui.OnCleanup(func() {
+		loop.Stop()
+		if s.loop == loop {
+			s.loop = prev
+		}
+		if s.ctx == c {
+			s.ctx = nil
+		}
+	})
+}
+
+func (s *switchSlide) start(pageMotion bool, dir int) {
+	s.ensureSignal()
+	c := s.ctx
+	if !pageMotion || c == nil || c.Preferences().ReduceMotion || dir == 0 {
+		s.reset()
+		return
+	}
+	s.at = c.Now()
+	s.dir = dir
+	s.rev.Set(s.rev.Peek() + 1)
+	if s.loop != nil {
+		s.loop.Start()
+	}
 }
 
 func (s *switchSlide) reset() {
@@ -93,7 +113,6 @@ func (s *switchSlide) reset() {
 	s.dir = 0
 	if s.loop != nil {
 		s.loop.Stop()
-		s.loop = nil
 	}
 	if s.rev != nil {
 		s.rev.Set(s.rev.Peek() + 1)
@@ -103,9 +122,8 @@ func (s *switchSlide) reset() {
 // eval reports whether the directional micro-slide is still active, returning
 // the incoming container's opacity and horizontal translation in DIPs.
 func (s *switchSlide) eval(pageMotion bool) (active bool, alpha, offsetX float32) {
-	if s.rev != nil {
-		_ = s.rev.Get()
-	}
+	s.ensureSignal()
+	_ = s.rev.Get()
 	if !pageMotion || s.at.IsZero() || s.dir == 0 {
 		return false, 1, 0
 	}
@@ -113,7 +131,7 @@ func (s *switchSlide) eval(pageMotion bool) (active bool, alpha, offsetX float32
 	if c == nil {
 		c = ui.Current()
 	}
-	if c.Preferences().ReduceMotion {
+	if c == nil || c.Preferences().ReduceMotion {
 		return false, 1, 0
 	}
 	since := c.Now().Sub(s.at)

@@ -90,7 +90,10 @@ func (a *App) accountSession(k *Tokens) {
 	sv := &a.Store.Server
 	l := &a.Store.Login
 	f := &a.set.login
-	f.ensureSignals()
+	f.settle(a.Store.Login)
+	f.userSig = ui.NewSignal(f.user)
+	f.passSig = ui.NewSignal(f.pass)
+	f.codeSig = ui.NewSignal(f.code)
 	ui.WatchFunc(func() struct{} {
 		_ = a.sig.rev.Get()
 		return struct{}{}

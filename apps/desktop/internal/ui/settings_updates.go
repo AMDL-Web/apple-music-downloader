@@ -16,9 +16,62 @@ import (
 // updatesSettings is Settings → Updates: the app's version, manual check and
 // install controls, and the user's automatic update preferences.
 func (a *App) updatesSettings(k *Tokens) {
+	c := ui.Current()
 	u := a.Updater
-	ui.Dynamic(func() {
+	type updateCardKey struct {
+		hasUpdater bool
+		version    string
+		state      updater.Phase
+		slow       bool
+		justNow    bool
+		checkedAt  int64
+		availVer   string
+		hasInstall bool
+		canInstall bool
+		canCheck   bool
+		demo       bool
+		isDev      bool
+		skipped    bool
+		installed  string
+		errMsg     string
+	}
+	ui.DynamicOn(func() updateCardKey {
 		_ = a.sig.rev.Get()
+		cur := a.Updater
+		version := buildinfo.Get().Version
+		if cur != nil && cur.Current != "" {
+			version = cur.Current
+		}
+		if cur == nil {
+			return updateCardKey{version: version}
+		}
+		uk := updateCardKey{
+			hasUpdater: true,
+			version:    version,
+			state:      cur.State,
+			canInstall: cur.CanInstall,
+			canCheck:   cur.CanCheck(),
+			demo:       cur.Demo,
+			isDev:      cur.IsDev(),
+			installed:  cur.Installed,
+			errMsg:     cur.Err,
+		}
+		if cur.Available != nil {
+			uk.availVer = cur.Available.Version
+			uk.hasInstall = cur.Available.Install != nil
+		}
+		if uk.availVer != "" {
+			uk.skipped = strings.TrimPrefix(strings.TrimSpace(a.Settings.SkippedVersion), "v") == uk.availVer
+		}
+		if cur.State == updater.PhaseChecking {
+			uk.slow = a.waited(true, cur.CheckedSince)
+		}
+		if cur.State == updater.PhaseUpToDate && !cur.CheckedAt.IsZero() {
+			uk.checkedAt = cur.CheckedAt.Unix()
+			uk.justNow = c.Now().Sub(cur.CheckedAt) < time.Minute
+		}
+		return uk
+	}, func(_ updateCardKey) {
 		a.updateStatusCard(k, a.Updater)
 	})
 
@@ -199,19 +252,25 @@ func (a *App) updateStatusCard(k *Tokens, u *updater.Updater) {
 		if u.Available != nil {
 			ver = u.Available.Version
 		}
-		status := locales.UpdatesDownloading(ver)
-		frac := -1.0
-		if u.Total > 0 {
-			frac = min(max(float64(u.Downloaded)/float64(u.Total), 0), 1)
-			status = locales.UpdatesDownloadingProgress(ver, format.Bytes(u.Downloaded), format.Bytes(u.Total))
-		}
-		updateRow(k, updateGlyphSpin, title, status, func() {
+		updateRowFn(k, updateGlyphSpin, title, func() string {
+			_ = a.sig.rev.Get()
+			if u.Total > 0 {
+				return locales.UpdatesDownloadingProgress(ver, format.Bytes(u.Downloaded), format.Bytes(u.Total))
+			}
+			return locales.UpdatesDownloading(ver)
+		}, func() {
 			button(k, buttonGhost, locales.ActionCancel(), nil).OnClick(func() {
 				u.Cancel()
 				a.Sync()
 			})
 		}, func() {
-			ui.ProgressBar(frac).Style(style.Height(6))
+			ui.ProgressBar(func() float64 {
+				_ = a.sig.rev.Get()
+				if u.Total > 0 {
+					return min(max(float64(u.Downloaded)/float64(u.Total), 0), 1)
+				}
+				return -1
+			}).Style(style.Height(6))
 		})
 
 	case updater.PhaseReadyToRestart:
@@ -284,6 +343,14 @@ const (
 )
 
 func updateRow(k *Tokens, kind updateGlyphKind, title, status string, action, body func()) {
+	var statusFn func() string
+	if status != "" {
+		statusFn = func() string { return status }
+	}
+	updateRowFn(k, kind, title, statusFn, action, body)
+}
+
+func updateRowFn(k *Tokens, kind updateGlyphKind, title string, statusFn func() string, action, body func()) {
 	ui.Column().Key("update-row").Style(style.Radius(radiusControl), style.BorderWidth(1), style.BorderColor(k.Line), style.Background(k.Raise)).Children(func() {
 		ui.Row().Style(style.Padding(12, 16), style.Gap(12), style.Align(style.Center)).Children(func() {
 			box := ui.Box().Style(style.Width(20), style.Height(20), style.Radius(radiusFull), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true))
@@ -309,12 +376,12 @@ func updateRow(k *Tokens, kind updateGlyphKind, title, status string, action, bo
 			}
 			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 				ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(true))
-				if status != "" {
+				if statusFn != nil {
 					attrs := []style.Attr{style.FontSize(12), style.TextColor(k.Faint), style.LineHeight(1.4)}
 					if kind != updateGlyphBad {
 						attrs = append(attrs, style.SingleLine(true), style.Ellipsis("…"))
 					}
-					ui.Text(status).Style(attrs...)
+					ui.Text(statusFn).Style(attrs...)
 				}
 			})
 			if action != nil {

@@ -142,16 +142,21 @@ func (a *App) motionStrip(dir, name string) error {
 		done := make(chan error, 1)
 		if !a.tryPost(func() {
 			if tt == nil {
-				tt = ui.NewTester(a.view.View, float32(a.shotW), float32(a.shotH))
-				tt.SetLocale(locales.Current())
-				tt.SetScale(a.shotScale)
+				if a.headless != nil && a.headless.tt != nil {
+					tt = a.headless.tt
+				} else {
+					tt = ui.NewTester(a.view.View, float32(a.shotW), float32(a.shotH))
+					tt.SetLocale(locales.Current())
+					tt.SetScale(a.shotScale)
+				}
 			}
 			tt.SetDark(a.headlessDark())
-			tt.Advance(d)
 			if path == "" {
+				a.withFastShaders(func() { tt.Advance(d) })
 				done <- nil
 				return
 			}
+			tt.Advance(d)
 			done <- writePNG(path, tt.Image())
 		}) {
 			done <- errors.New("ui loop stopped during motion capture")

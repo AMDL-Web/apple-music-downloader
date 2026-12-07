@@ -101,15 +101,18 @@ var setupStages = []setupStage{
 		tt.Frame()
 		_ = tt.Click(locales.ActionInstallEllipsis()) // QEMU's
 	}},
-	{name: "03b-consent-winget", show: mode.Standalone, stage: func(_ *appui.App, s *setup.Setup, tt *ui.Tester) {
+	{name: "03b-consent-winget", show: mode.Standalone, stage: func(v *appui.App, s *setup.Setup, tt *ui.Tester) {
 		cmd := "winget install --id SoftwareFreedomConservancy.QEMU -e --accept-package-agreements --accept-source-agreements --disable-interactivity"
 		s.QEMU = setup.Tool{State: setup.Missing, Install: setup.Install{Command: cmd, Args: []string{"winget.exe"}}}
+		v.Sync()
 		tt.Frame()
 		_ = tt.Click(locales.ActionInstallEllipsis())
 	}},
 	{name: "04-installing", show: mode.Standalone, stage: func(_ *appui.App, s *setup.Setup, _ *ui.Tester) {
 		s.QEMU.State = setup.Working
-		s.Run = &setup.Run{Tool: "QEMU", Command: "brew install qemu", State: setup.Working, Started: time.Now().Add(-72 * time.Second),
+		// ui.NewTester starts its synthetic clock at Unix 1_000_000; match it so
+		// the elapsed timer renders deterministically as 1:12.
+		s.Run = &setup.Run{Tool: "QEMU", Command: "brew install qemu", State: setup.Working, Started: time.Unix(1_000_000, 0).Add(-72 * time.Second),
 			Lines: []string{"==> Fetching dependencies for qemu: capstone, dtc, glib, gnutls, libslirp", "==> Fetching capstone",
 				"==> Downloading https://ghcr.io/v2/homebrew/core/capstone/manifests/5.0.3", "########################################### 100.0%",
 				"==> Fetching glib", "==> Downloading https://ghcr.io/v2/homebrew/core/glib/blobs/sha256:4f2a91"}}
@@ -132,6 +135,7 @@ var setupStages = []setupStage{
 		tools(s)
 		v.Store.Server.Wrapper = managed("starting", "tcg", false, false)
 		storage(&v.Store.Server)
+		v.Sync()
 		tt.Frame()
 		tt.Advance(34 * time.Second)
 	}},
@@ -150,6 +154,7 @@ var setupStages = []setupStage{
 		tools(s)
 		v.Store.Server.Wrapper = managed("serving", "tcg", true, false)
 		storage(&v.Store.Server)
+		v.Sync()
 		typeInto(tt, locales.AccountPassword(), "not-a-real-password")
 		tt.Key(ui.Shift, ui.KeyTab) // back to the Apple ID field; its row is titled the same
 		tt.Type("someone@icloud.com")
@@ -169,6 +174,7 @@ var setupStages = []setupStage{
 		v.Store.Server.Wrapper = managed("serving", "tcg", true, false)
 		v.Store.Login.LoginID = "staged"
 		storage(&v.Store.Server)
+		v.Sync()
 		typeInto(tt, locales.AccountSixDigitCode(), "123456")
 		v.Store.Login.Busy, v.Store.Login.Since = true, time.Unix(1_000_000, 0)
 		v.Sync()

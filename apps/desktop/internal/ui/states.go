@@ -29,36 +29,46 @@ func skeleton(k *Tokens, w, h float32) ui.Element {
 // loadingState holds the queue's place while the first list loads: rows
 // keep their height so nothing jumps when covers and titles arrive.
 func (a *App) loadingState(k *Tokens) {
-	if a.Act.StartErr() != "" {
-		a.startFailed(k)
-		return
-	}
-	ui.Column().Style(style.Grow(1)).Children(func() {
-		ui.Row().Style(style.Padding(18, 28), style.Gap(18), style.Align(style.Center)).Children(func() {
-			skeleton(k, 120, 120).Style(style.Radius(radiusCover))
-			ui.Column().Style(style.Grow(1), style.Gap(10)).Children(func() {
-				skeleton(k, 140, 10)
-				skeleton(k, 360, 22)
-				skeleton(k, 0, 8)
-			})
-		})
-		ui.Row().Style(style.Padding(14, 18, 10, 18), style.Gap(10), style.Align(style.Center)).Children(func() {
-			display(locales.NavQueue(), 22)
-			text := locales.SidebarConnecting()
-			if a.Act.Starting() {
-				text = locales.StateStartingBackend()
-			}
-			pill(k, pillWait, nil, text)
-		})
-		for i := 0; i < 5; i++ {
-			ui.Row().Key(i).Style(style.Padding(10, 18), style.Gap(14), style.Align(style.Center), style.BorderColor(k.Line), style.BorderWidth(1, 0, 0, 0)).Children(func() {
-				skeleton(k, 44, 44)
-				ui.Column().Style(style.Grow(1), style.Gap(7)).Children(func() {
-					skeleton(k, float32(120+i*37%140), 10)
-					skeleton(k, 0, 5)
+	ui.DynamicOn(func() string {
+		_ = a.sig.rev.Get()
+		return a.Act.StartErr()
+	}, func(startErr string) {
+		if startErr != "" {
+			a.startFailed(k)
+			return
+		}
+		ui.Column().Style(style.Grow(1)).Children(func() {
+			ui.Row().Style(style.Padding(18, 28), style.Gap(18), style.Align(style.Center)).Children(func() {
+				skeleton(k, 120, 120).Style(style.Radius(radiusCover))
+				ui.Column().Style(style.Grow(1), style.Gap(10)).Children(func() {
+					skeleton(k, 140, 10)
+					skeleton(k, 360, 22)
+					skeleton(k, 0, 8)
 				})
 			})
-		}
+			ui.Row().Style(style.Padding(14, 18, 10, 18), style.Gap(10), style.Align(style.Center)).Children(func() {
+				display(locales.NavQueue(), 22)
+				ui.DynamicOn(func() bool {
+					_ = a.sig.rev.Get()
+					return a.Act.Starting()
+				}, func(starting bool) {
+					text := locales.SidebarConnecting()
+					if starting {
+						text = locales.StateStartingBackend()
+					}
+					pill(k, pillWait, nil, text)
+				})
+			})
+			for i := 0; i < 5; i++ {
+				ui.Row().Key(i).Style(style.Padding(10, 18), style.Gap(14), style.Align(style.Center), style.BorderColor(k.Line), style.BorderWidth(1, 0, 0, 0)).Children(func() {
+					skeleton(k, 44, 44)
+					ui.Column().Style(style.Grow(1), style.Gap(7)).Children(func() {
+						skeleton(k, float32(120+i*37%140), 10)
+						skeleton(k, 0, 5)
+					})
+				})
+			}
+		})
 	})
 }
 
@@ -127,6 +137,9 @@ func (a *App) startFailed(k *Tokens) {
 // jobs, where an empty list says nothing about what downloads.
 func (a *App) narrowTab() bool {
 	t := store.Tab(a.Tab)
+	if a.sig.ready && a.sig.tab != nil {
+		t = store.Tab(a.sig.tab.Get())
+	}
 	return t == store.TabDone || t == store.TabFailed
 }
 

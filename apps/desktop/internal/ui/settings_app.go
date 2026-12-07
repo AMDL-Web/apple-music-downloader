@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/i18n"
@@ -41,6 +42,11 @@ func (a *App) connectionSettings(k *Tokens) {
 		f.wrapperBase = now
 	}
 	f.ensureSignals()
+	f.remoteURLSig = ui.NewSignal(d.RemoteURL)
+	f.wrapperAddrSig = ui.NewSignal(d.WrapperAddress)
+	f.uninstallOpen = ui.NewSignal(f.uninstall)
+	f.purgeSig = ui.NewSignal(f.purge)
+	f.switchNativeOpen = ui.NewSignal(f.switchNative)
 
 	ui.WatchFunc(func() struct{} {
 		_ = a.sig.rev.Get()
@@ -102,7 +108,7 @@ func (a *App) connectionSettings(k *Tokens) {
 					}
 				})
 				cardEl.Children(func() {
-					ui.Icon(ic).Style(style.FontSize(22), style.TextColor(func() style.Color {
+					ui.Icon(ic).Style(style.AlignSelf(style.Start), style.FontSize(22), style.TextColor(func() style.Color {
 						if isOn() {
 							return k.Accent
 						}
@@ -131,7 +137,7 @@ func (a *App) connectionSettings(k *Tokens) {
 			return a.Act.Shared() != "" && here
 		}, func() {
 			ui.Row().Style(style.Padding(10, 14), style.Gap(10), style.Radius(radiusControl), style.Background(k.AccentSoft), style.Align(style.Start)).Children(func() {
-				ui.Icon(icLaptop).Style(style.FontSize(16), style.TextColor(k.Accent))
+				ui.Icon(icLaptop).Style(style.AlignSelf(style.Start), style.FontSize(16), style.TextColor(k.Accent))
 				ui.Column().Style(style.Grow(1), style.Shrink(1), style.Gap(3)).Children(func() {
 					ui.Text(locales.SettingsUsingSharedTitle()).Style(style.FontSize(12.5), style.FontWeight(650))
 					ui.Text(func() string {
@@ -191,9 +197,15 @@ func (a *App) connectionSettings(k *Tokens) {
 					}
 					return 1
 				})).Children(func() {
-					ui.Dynamic(func() {
+					ui.DynamicOn(func() string {
 						_ = a.sig.rev.Get()
-						if len(f.checks) > 0 {
+						var sb strings.Builder
+						for _, ch := range f.checks {
+							fmt.Fprintf(&sb, "%t:%s:%s:%d;", ch.OK, ch.Text, ch.Note, ch.Taken)
+						}
+						return sb.String()
+					}, func(sig string) {
+						if sig != "" {
 							a.checkList(k, f.checks)
 						}
 					})
@@ -242,6 +254,7 @@ func (a *App) connectionSettings(k *Tokens) {
 				if !key.elsewhere {
 					// Stop, Start, an update's reboot and an uninstall move the
 					// guest within seconds, as the setup screen follows it.
+					hidden := c.WindowHidden()
 					pollTick := ui.NewSignal(uint64(0))
 					var cancelPoll func()
 					ui.OnCleanup(func() {
@@ -255,10 +268,12 @@ func (a *App) connectionSettings(k *Tokens) {
 							cancelPoll()
 							cancelPoll = nil
 						}
-						a.Store.WatchServerWithin(serverEvery)
-						cancelPoll = c.After(serverEvery, func() {
-							pollTick.Set(pollTick.Peek() + 1)
-						})
+						if !hidden.Get() {
+							a.Store.WatchServerWithin(serverEvery)
+							cancelPoll = c.After(serverEvery, func() {
+								pollTick.Set(pollTick.Peek() + 1)
+							})
+						}
 					})
 					ui.WatchFunc(func() struct{} {
 						_ = a.sig.rev.Get()
@@ -270,10 +285,8 @@ func (a *App) connectionSettings(k *Tokens) {
 							a.Act.Reconnect()
 						}
 					}, nil)
-					ui.Dynamic(func() {
-						_ = a.sig.rev.Get()
-						here := d.Mode == mode.Standalone && a.Settings.Mode == mode.Standalone
-						a.wrapperRow(k, here)
+					a.wrapperRow(k, func() bool {
+						return d.Mode == mode.Standalone && a.Settings.Mode == mode.Standalone
 					})
 					a.guestManageRow(k)
 					return
@@ -615,6 +628,7 @@ func (a *App) aboutSettings(k *Tokens) {
 // available, stop, and uninstall. One not installed, or being downloaded,
 // shows as the setup screen shows it.
 func (a *App) guestManageRow(k *Tokens) {
+	c := ui.Current()
 	s := a.Setup
 	if s == nil {
 		return
@@ -623,12 +637,25 @@ func (a *App) guestManageRow(k *Tokens) {
 		_ = a.sig.rev.Get()
 		if s.Guest.State == setup.Unchecked {
 			s.Check()
+			if s.Guest.State != setup.Unchecked {
+				c.After(0, a.Sync)
+			}
 		}
 		if s.Guest.State == setup.Ready && !s.Guest.Removing {
 			s.CheckGuestUpdate()
 		}
 	})
-	ui.Dynamic(func() {
+	type guestManageKey struct {
+		mode      string
+		title     string
+		status    string
+		state     setup.State
+		mono      bool
+		nativeBtn bool
+		updateBtn bool
+		running   bool
+	}
+	ui.DynamicOn(func() guestManageKey {
 		_ = a.sig.rev.Get()
 		g := s.Guest
 		title := locales.GuestTitle()
@@ -637,30 +664,47 @@ func (a *App) guestManageRow(k *Tokens) {
 		}
 		switch {
 		case g.Removing:
-			setupRow(k, "guest", setup.Working, title, locales.GuestRemoving(), false, nil, func() { ui.ProgressBar(-1).Style(style.Height(6)) })
-			return
+			return guestManageKey{mode: "removing", title: title}
 		case g.State != setup.Ready:
-			a.guestRow(k)
-			return
+			return guestManageKey{mode: "guest"}
 		}
 		status, state := guestStatus(g)
 		w := a.Store.Server.Wrapper
 		running := w != nil && w.Managed != nil && w.Managed.Mode != "stopped"
-		setupRow(k, "guest", state, title, status, !g.NeedsUpdate() && !g.UpdateAvailable(), func() {
-			if g.NativeAvailable(s.NativeHost()) {
+		return guestManageKey{
+			mode:      "ready",
+			title:     title,
+			status:    status,
+			state:     state,
+			mono:      !g.NeedsUpdate() && !g.UpdateAvailable(),
+			nativeBtn: g.NativeAvailable(s.NativeHost()),
+			updateBtn: g.UpdateAvailable(),
+			running:   running,
+		}
+	}, func(gk guestManageKey) {
+		switch gk.mode {
+		case "removing":
+			setupRow(k, "guest", setup.Working, gk.title, locales.GuestRemoving(), false, nil, func() { ui.ProgressBar(-1).Style(style.Height(6)) })
+			return
+		case "guest":
+			a.guestRow(k)
+			return
+		}
+		setupRow(k, "guest", gk.state, gk.title, gk.status, gk.mono, func() {
+			if gk.nativeBtn {
 				button(k, buttonPlain, locales.ActionSwitchToNativeEllipsis(), nil).OnClick(func() {
 					a.set.switchNative = true
 					a.set.switchNativeOpen.Set(true)
 					a.Sync()
 				})
 			}
-			if g.UpdateAvailable() {
+			if gk.updateBtn {
 				button(k, buttonPlain, locales.ActionUpdate(), nil).OnClick(func() {
 					s.UpdateGuest()
 					a.Sync()
 				})
 			}
-			if running {
+			if gk.running {
 				button(k, buttonPlain, locales.ActionStop(), nil).OnClick(func() {
 					_ = s.StopGuest() // a failure shows as the wrapper still serving
 					a.Store.WatchServerWithin(0)

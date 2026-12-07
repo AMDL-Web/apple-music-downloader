@@ -323,6 +323,45 @@ func TestACoverAwayKeepsItsPlayerForFiveMinutes(t *testing.T) {
 	}
 }
 
+// A cover actively held by a mounted view survives past idleClose (in MyGo 1.0,
+// retained views don't re-call Get on every frame) and is evicted only once
+// unmounted and idle past idleClose.
+func TestHeldCoverSurvivesIdleSweepUntilReleased(t *testing.T) {
+	t.Parallel()
+	h, f := newHLS(t, fakeMedia), newFakes(t)
+	m := h.master("a")
+	p := f.ready(t, m)
+	release := f.Hold(p)
+	if release == nil {
+		t.Fatal("Hold returned nil for an active player")
+	}
+
+	// Advance well past idleClose and run sweep: held player must stay open.
+	f.clock = f.clock.Add(idleClose + 2*time.Minute)
+	f.sweep(f.clock)
+	if isClosed(f.started()[0]) {
+		t.Fatal("held player was evicted while mounted")
+	}
+	if !f.Has(m) {
+		t.Fatal("Has returned false for held player")
+	}
+
+	// Opening three more covers also must not evict the held player under maxPlayers.
+	for _, id := range []string{"b", "c", "d"} {
+		_ = f.ready(t, h.master(id))
+		f.clock = f.clock.Add(time.Second)
+	}
+	if isClosed(f.started()[0]) {
+		t.Fatal("held player was evicted by maxPlayers cap")
+	}
+
+	// Releasing updates used timestamp; once idle past idleClose it closes cleanly.
+	release()
+	f.clock = f.clock.Add(idleClose + time.Second)
+	f.sweep(f.clock)
+	waitClosed(t, f.started()[0], "released idle player")
+}
+
 // A cover that cannot play leaves the still, without a crash, and is not
 // fetched again on every frame: an unsupported media system stops fetching
 // covers altogether; a video that will not decode or a cover the CDN no

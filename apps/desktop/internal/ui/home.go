@@ -56,6 +56,14 @@ func (a *App) home(k *Tokens, page float32) {
 
 	// A download's sheet reads the server's codec priority (download).
 	s.WatchConfig()
+	ui.Watch(func() bool {
+		_ = a.sig.rev.Get()
+		return s.Client() != nil
+	}, func(connected, _ bool) {
+		if connected {
+			s.WatchConfig()
+		}
+	})
 
 	// Keep the retained field signal aligned with any programmatic Omni.Text writes.
 	ui.Watch(func() string {
@@ -78,6 +86,14 @@ func (a *App) home(k *Tokens, page float32) {
 	}, func(term, _ string) {
 		beforeStatus, beforeTerm, beforeRes := s.Search.Status, s.Search.Term, s.Search.Result
 		s.WantSearch(term)
+		if !firstTerm && s.Search.Term != beforeTerm {
+			a.searchSel = ""
+			a.searchKeyed = false
+			a.searchReveal = false
+			if st := a.scrolls["home-body"]; st != nil {
+				st.ScrollTo(0, 0)
+			}
+		}
 		if !firstTerm && (s.Search.Status != beforeStatus || s.Search.Term != beforeTerm || s.Search.Result != beforeRes) {
 			a.Sync()
 		}
@@ -98,9 +114,10 @@ func (a *App) home(k *Tokens, page float32) {
 	})
 
 	root := ui.Box().Style(style.Grow(1), style.MinHeight(0))
+	rootSize := root.Size()
 
 	pageWidth := func() float32 {
-		if sz := root.Size().Get(); sz.Width > 0 {
+		if sz := rootSize.Get(); sz.Width > 0 {
 			return sz.Width
 		}
 		if page > 0 {
@@ -112,7 +129,7 @@ func (a *App) home(k *Tokens, page float32) {
 		_ = a.sig.rev.Get()
 		pw := pageWidth()
 		padX := float32(32)
-		if a.compact {
+		if a.isCompact() {
 			padX = 20
 		}
 		return max(min(pw-2*padX, homeMaxWidth), 280)
@@ -461,14 +478,18 @@ func (a *App) homeField(k *Tokens, width func() float32) {
 
 		// With the glide that docks it, so that what is below a field
 		// docking and growing at once moves one way.
+		inSize := in.Size()
 		ui.Watch(func() float32 {
 			if d := effectiveDrawn(); d > 0 {
 				return d
 			}
-			fits := in.Size().Get().Height
+			if !hasText() {
+				return fieldHeight
+			}
+			fits := inSize.Get().Height
 			return min(max(fits+2*padField+2*textY, fieldHeight), tallest())
 		}, func(target, _ float32) {
-			if dragging.Peek() {
+			if dragging.Peek() || !a.PageMotion {
 				heightAnim.Jump(target)
 				return
 			}

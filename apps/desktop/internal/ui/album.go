@@ -167,6 +167,7 @@ func (a *App) albumListState(key string) *ui.ScrollState {
 // store revisions.
 type albumRow struct {
 	key      string
+	trackID  string
 	disc     int
 	first    bool
 	trackIdx int
@@ -177,7 +178,11 @@ type albumRow struct {
 // AdamID lookup into the active job's items.
 func (a *App) albumTracks(k *Tokens, accent func() style.Color, bar *ui.Animated) {
 	s := a.Store
-	st := a.albumListState("album:" + s.Search.Album.ID)
+	listKey := "album:" + s.Search.Album.ID
+	if a.pageKey != "" {
+		listKey = "page:" + a.pageKey
+	}
+	st := a.albumListState(listKey)
 
 	rowsFn := func() []albumRow {
 		_ = a.sig.rev.Get()
@@ -188,13 +193,13 @@ func (a *App) albumTracks(k *Tokens, accent func() style.Color, bar *ui.Animated
 				if i == 0 || t.DiscNumber != al.Tracks[i-1].DiscNumber {
 					rows = append(rows, albumRow{key: fmt.Sprint("disc", t.DiscNumber), disc: t.DiscNumber, first: i == 0, trackIdx: -1})
 				}
-				rows = append(rows, albumRow{key: t.ID, trackIdx: i})
+				rows = append(rows, albumRow{key: fmt.Sprintf("%s#%d", t.ID, i), trackID: t.ID, trackIdx: i})
 			}
 			return rows
 		}
 		rows := make([]albumRow, len(al.Tracks))
 		for i, t := range al.Tracks {
-			rows[i] = albumRow{key: t.ID, trackIdx: i}
+			rows[i] = albumRow{key: fmt.Sprintf("%s#%d", t.ID, i), trackID: t.ID, trackIdx: i}
 		}
 		return rows
 	}
@@ -212,19 +217,26 @@ func (a *App) albumTracks(k *Tokens, accent func() style.Color, bar *ui.Animated
 					})
 					return
 				}
-				tr := ui.Untrack(func() client.AlbumTrack {
+				lookupTrack := func() client.AlbumTrack {
 					tracks := s.Search.Album.Album.Tracks
-					if r.trackIdx >= 0 && r.trackIdx < len(tracks) && tracks[r.trackIdx].ID == r.key {
+					if r.trackIdx >= 0 && r.trackIdx < len(tracks) && tracks[r.trackIdx].ID == r.trackID {
 						return tracks[r.trackIdx]
 					}
 					for _, t := range tracks {
-						if t.ID == r.key {
+						if t.ID == r.trackID {
 							return t
 						}
 					}
-					return client.AlbumTrack{ID: r.key}
-				})
-				a.trackLine(k, tr, r.trackIdx, accent, bar)
+					return client.AlbumTrack{ID: r.trackID}
+				}
+				initial := ui.Untrack(lookupTrack)
+				a.trackLine(k, initial, func() client.AlbumTrack {
+					t := lookupTrack()
+					if t.Name == "" && initial.Name != "" {
+						return initial
+					}
+					return t
+				}, r.key, r.trackIdx, accent, bar)
 			})
 		}).Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0))
 		listEl := list.Key("album").TrackScroll(st)
@@ -362,12 +374,13 @@ func (m trackMark) lit() bool { return m.item != nil && trackLit(m.item) }
 // length, and its state: the job's for a song its album's job holds, else
 // a check for one on disk, the queue's mark for one on its way, else a
 // download of the song alone while the row is pointed at.
-func (a *App) trackLine(k *Tokens, t client.AlbumTrack, trackIdx int, accent func() style.Color, bar *ui.Animated) {
+func (a *App) trackLine(k *Tokens, initial client.AlbumTrack, curTrack func() client.AlbumTrack, rowKey string, trackIdx int, accent func() style.Color, bar *ui.Animated) {
 	s := a.Store
-	th := store.TrackHit(t)
 	pointed := ui.NewSignal(false)
 
-	rowState := func() (albumArtist string, albumMark store.MarkState, listed bool, m trackMark, nextLit, queued, wait, lit bool) {
+	rowState := func() (t client.AlbumTrack, th client.SearchHit, albumArtist string, albumMark store.MarkState, listed bool, m trackMark, nextLit, queued, wait, lit bool) {
+		t = curTrack()
+		th = store.TrackHit(t)
 		albumArtist, albumMark, listed, m, nextLit = a.albumTrackLive(t, trackIdx)
 		queued = albumMark == store.MarkActive && !listed && m.item == nil && m.mark == store.MarkNone
 		since, starting := s.Search.Starting[a.hitKey(th)]
@@ -376,11 +389,11 @@ func (a *App) trackLine(k *Tokens, t client.AlbumTrack, trackIdx int, accent fun
 		return
 	}
 
-	ui.Column().Key(t.ID).Style(
+	ui.Column().Key(rowKey).Style(
 		style.Padding(trackInset, 0, trackInset, 0),
 		style.BorderColor(func() style.Color {
 			_ = a.sig.rev.Get()
-			_, _, _, _, nextLit, _, _, lit := rowState()
+			_, _, _, _, _, _, nextLit, _, _, lit := rowState()
 			if lit || nextLit {
 				return style.Transparent
 			}
@@ -392,7 +405,7 @@ func (a *App) trackLine(k *Tokens, t client.AlbumTrack, trackIdx int, accent fun
 			style.Gap(16), style.Padding(trackPadY, 4), style.Align(style.Center), style.Radius(radiusControl),
 			style.Background(func() style.Color {
 				_ = a.sig.rev.Get()
-				_, _, _, m, _, queued, wait, lit := rowState()
+				_, _, _, _, _, m, _, queued, wait, lit := rowState()
 				switch {
 				case lit:
 					return k.AccentSoft.Alpha(0.45)
@@ -405,10 +418,10 @@ func (a *App) trackLine(k *Tokens, t client.AlbumTrack, trackIdx int, accent fun
 		)
 		row.OnHover(func(in bool) { pointed.Set(in) })
 		row.Children(func() {
-			mono(strconv.Itoa(t.TrackNumber), 12).Style(
+			mono(strconv.Itoa(initial.TrackNumber), 12).Style(
 				style.TextColor(func() style.Color {
 					_ = a.sig.rev.Get()
-					_, _, _, m, _, _, _, _ := rowState()
+					_, _, _, _, _, m, _, _, _, _ := rowState()
 					if m.mark == store.MarkDone {
 						return k.Muted
 					}
@@ -416,9 +429,12 @@ func (a *App) trackLine(k *Tokens, t client.AlbumTrack, trackIdx int, accent fun
 				}),
 				style.Width(trackNumber), style.TextAlign(style.End),
 			)
-			trackNamesFn(k, func() string { return t.Name }, t.ContentRating == "explicit", func() string {
+			trackNamesFn(k, func() string {
 				_ = a.sig.rev.Get()
-				albumArtist, _, _, m, _, _, _, lit := rowState()
+				return curTrack().Name
+			}, initial.ContentRating == "explicit", func() string {
+				_ = a.sig.rev.Get()
+				t, _, albumArtist, _, _, m, _, _, _, lit := rowState()
 				switch it := m.item; {
 				case it != nil && (lit || it.Status == domain.ItemFailed || it.Attempt > 1) && a.trackSubText(it) != "":
 					return a.trackSubText(it)
@@ -432,14 +448,14 @@ func (a *App) trackLine(k *Tokens, t client.AlbumTrack, trackIdx int, accent fun
 			})
 			stageCellFn(k, func() *domain.JobItem {
 				_ = a.sig.rev.Get()
-				_, _, _, m, _, _, _, _ := rowState()
+				_, _, _, _, _, m, _, _, _, _ := rowState()
 				return m.item
 			}, accent, bar, a.listStill)
-			trackDuration(k, a.songLength(t.DurationMS))
+			trackDuration(k, a.songLength(initial.DurationMS))
 			state := ui.Row().Style(style.Width(trackStateWidth), style.Height(trackControl), style.Gap(6), style.Justify(style.End), style.Align(style.Center))
 			state.Tooltip(func() string {
 				_ = a.sig.rev.Get()
-				_, _, _, m, _, _, _, _ := rowState()
+				t, _, _, _, _, m, _, _, _, _ := rowState()
 				if m.mark == store.MarkDone || (m.item != nil && (m.item.Status == domain.ItemCompleted || m.item.Status == domain.ItemSkipped)) {
 					dmg, sr := trackALACDamage(&s.Search.Album, t.ID, m.item)
 					fb := trackCodecFallback(&s.Search.Album, t.ID, m.item)
@@ -454,7 +470,7 @@ func (a *App) trackLine(k *Tokens, t client.AlbumTrack, trackIdx int, accent fun
 				}
 				ui.DynamicOn(func() trackStateKey {
 					_ = a.sig.rev.Get()
-					_, _, _, m, _, queued, wait, _ := rowState()
+					t, th, _, _, _, m, _, queued, wait, _ := rowState()
 					switch {
 					case m.item != nil:
 						if m.item.Status == domain.ItemCompleted || m.item.Status == domain.ItemSkipped {
@@ -512,10 +528,10 @@ func (a *App) trackLine(k *Tokens, t client.AlbumTrack, trackIdx int, accent fun
 					case sk.kind == "download":
 						// A song of a library playlist that the catalog does not
 						// have has no download.
-						a.trackDownload(k, th, pointed)
+						a.trackDownload(k, store.TrackHit(ui.Untrack(curTrack)), pointed)
 					case sk.kind != "":
 						it := ui.Untrack(func() *domain.JobItem {
-							_, _, _, m, _, _, _, _ := rowState()
+							_, _, _, _, _, m, _, _, _, _ := rowState()
 							return m.item
 						})
 						if it != nil {

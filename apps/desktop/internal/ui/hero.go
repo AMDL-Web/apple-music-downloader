@@ -99,11 +99,24 @@ type heroSpec struct {
 // spec is read reactively inside targeted sub-slots so metadata arriving on
 // SearchReady fades newly added tags and stats in place without remounting
 // unchanged cover, title, artist, or quality elements.
-func (a *App) collectionHero(k *Tokens, l heroLayout, hcLive *heroColorsLive, spec func() heroSpec, cover func(size float32) ui.Element, band func()) {
+func (a *App) collectionHero(k *Tokens, layoutFn func() heroLayout, hcLive *heroColorsLive, spec func() heroSpec, cover func(size float32) ui.Element, band func()) {
 	labelCol := func() style.Color { return hcLive.label.Get() }
 	titleCol := func() style.Color { return hcLive.title.Get() }
 	metaCol := func() style.Color { return hcLive.meta.Get() }
+	l0 := ui.Untrack(layoutFn)
+	roomFn := func() float32 { return layoutFn().width }
+	maxWidthFn := func() style.Length {
+		if w := layoutFn().width; w > 0 {
+			return style.Px(w)
+		}
+		return style.Auto
+	}
 
+	type titleKey struct {
+		raw     string
+		wrapped string
+		size    float32
+	}
 	type artistKey struct {
 		name string
 		link bool
@@ -113,26 +126,26 @@ func (a *App) collectionHero(k *Tokens, l heroLayout, hcLive *heroColorsLive, sp
 		hi   bool
 	}
 
-	ui.Row().Style(style.Padding(l.top, heroPad, heroBottom, heroPad), style.Gap(l.gap), style.Align(style.Start)).Children(func() {
-		cover(l.cover)
-		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.MinHeight(l.cover), style.Gap(12), style.Justify(style.SpaceBetween)).Children(func() {
+	ui.Row().Style(style.Padding(l0.top, heroPad, heroBottom, heroPad), style.Gap(l0.gap), style.Align(style.Start)).Children(func() {
+		cover(l0.cover)
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.MinHeight(l0.cover), style.Gap(12), style.Justify(style.SpaceBetween)).Children(func() {
 			ui.Column().Style(style.Gap(12), style.MinWidth(0)).Children(func() {
 				ui.DynamicOn(func() string {
 					return spec().kicker
 				}, func(kicker string) {
-					hc := ui.Untrack(spec).colors
 					kickerEl := label(k, kicker).Key("kicker:" + kicker).Style(style.TextColor(labelCol))
 					a.restFadeTransition(kickerEl)
-					a.flyLabel(kickerEl, kicker, hc.label)
+					a.flyLabel(kickerEl, kicker, labelCol)
 				})
-				ui.DynamicOn(func() string {
-					return spec().title
-				}, func(title string) {
-					hc := ui.Untrack(spec).colors
+				ui.DynamicOn(func() titleKey {
+					title := spec().title
+					l := layoutFn()
 					size := l.titleSize(title)
-					titleEl := display(titleBreak(title, size, l.width), size).Key("title:"+title).Style(style.TextColor(titleCol), style.MaxLines(2), style.Ellipsis("…"))
+					return titleKey{raw: title, wrapped: titleBreak(title, size, l.width), size: size}
+				}, func(tk titleKey) {
+					titleEl := display(tk.wrapped, tk.size).Key("title:"+tk.raw).Style(style.TextColor(titleCol), style.MaxLines(2), style.Ellipsis("…"))
 					a.restFadeTransition(titleEl)
-					a.flyText(titleEl, partTitle, displaySpan(title, size), hc.title, l.width)
+					a.flyText(titleEl, partTitle, displaySpan(tk.raw, tk.size), titleCol, roomFn)
 				})
 				ui.Row().Style(style.Gap(10), style.Align(style.Center), style.Wrap(true), style.MinWidth(0)).Children(func() {
 					ui.DynamicOn(func() artistKey {
@@ -142,15 +155,19 @@ func (a *App) collectionHero(k *Tokens, l heroLayout, hcLive *heroColorsLive, sp
 						if ak.name == "" {
 							return
 						}
-						hc := ui.Untrack(spec).colors
-						ink := hc.title.Mix(hc.meta, 0.4)
 						if ak.link {
 							artistHot := ui.NewSignal(false)
-							btnAttrs := []style.Attr{style.Radius(radiusInner), style.Cursor(style.CursorPointer), style.Shrink(1), style.MinWidth(0)}
-							if l.width > 0 {
-								btnAttrs = append(btnAttrs, style.MaxWidth(l.width))
+							artistCol := func() style.Color {
+								t := titleCol()
+								if artistHot.Get() {
+									return t
+								}
+								return t.Mix(metaCol(), 0.4)
 							}
-							btn := ui.ButtonBase().Key("artist-btn").Style(btnAttrs...).Label(locales.TileOpenItem(ak.name)).Tooltip(locales.TileOpenItem(ak.name))
+							btn := ui.ButtonBase().Key("artist-btn").Style(
+								style.Radius(radiusInner), style.Cursor(style.CursorPointer),
+								style.Shrink(1), style.MinWidth(0), style.MaxWidth(maxWidthFn),
+							).Label(locales.TileOpenItem(ak.name)).Tooltip(locales.TileOpenItem(ak.name))
 							btn.OnHover(func(in bool) { artistHot.Set(in) })
 							btn.OnClick(func() {
 								if fn := ui.Untrack(spec).onArtist; fn != nil {
@@ -160,60 +177,80 @@ func (a *App) collectionHero(k *Tokens, l heroLayout, hcLive *heroColorsLive, sp
 							btn.Children(func() {
 								artistEl := ui.Text(ak.name).Key("artist:"+ak.name).Style(
 									style.FontSize(heroArtist),
-									style.TextColor(func() style.Color {
-										t := titleCol()
-										if artistHot.Get() {
-											return t
-										}
-										return t.Mix(metaCol(), 0.4)
-									}),
+									style.TextColor(artistCol),
 									style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0),
 								)
 								a.restFadeTransition(artistEl)
-								a.flyText(artistEl, partArtist, ui.Span{Text: ak.name, Style: style.FontSize(heroArtist)}, ink, l.width)
+								a.flyText(artistEl, partArtist, ui.Span{Text: ak.name, Style: style.FontSize(heroArtist)}, artistCol, roomFn)
 							})
 						} else {
-							artistAttrs := []style.Attr{
+							artistCol := func() style.Color { return titleCol().Mix(metaCol(), 0.4) }
+							artistEl := ui.Text(ak.name).Key("artist:"+ak.name).Style(
 								style.FontSize(heroArtist),
-								style.TextColor(func() style.Color { return titleCol().Mix(metaCol(), 0.4) }),
+								style.TextColor(artistCol),
 								style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0),
-							}
-							if l.width > 0 {
-								artistAttrs = append(artistAttrs, style.MaxWidth(l.width))
-							}
-							artistEl := ui.Text(ak.name).Key("artist:" + ak.name).Style(artistAttrs...)
+								style.MaxWidth(maxWidthFn),
+							)
 							a.restFadeTransition(artistEl)
-							a.flyText(artistEl, partArtist, ui.Span{Text: ak.name, Style: style.FontSize(heroArtist)}, ink, l.width)
+							a.flyText(artistEl, partArtist, ui.Span{Text: ak.name, Style: style.FontSize(heroArtist)}, artistCol, roomFn)
 						}
 					})
 					row := ui.Row().Key("tags").Style(style.Gap(10), style.Align(style.Center))
 					a.restFadeTransition(row)
-					var quality ui.Element
-					initH := ui.Untrack(spec)
+					var qEl ui.Element
+					var qText string
+					var qHi bool
 					row.Children(func() {
 						ui.DynamicOn(func() qualityKey {
 							h := spec()
 							return qualityKey{text: h.quality, hi: h.hi}
 						}, func(qk qualityKey) {
 							if qk.text == "" {
+								qEl, qText, qHi = ui.Element{}, "", false
 								return
 							}
-							hc := ui.Untrack(spec).colors
-							quality = a.qualityTag(k, qk.text, qk.hi, hc.meta)
-							a.flyTags(row, quality, qk.text, qk.hi, hc.meta)
+							quality := a.qualityTag(k, qk.text, qk.hi, metaCol)
+							quality.Style(style.Invisible(func() bool {
+								_ = a.sig.fly.Get()
+								return a.fly.moving && a.fly.paired[partTag] == morphs
+							}))
+							qEl, qText, qHi = quality, qk.text, qk.hi
+							ui.OnCleanup(func() {
+								if qEl == quality {
+									qEl, qText, qHi = ui.Element{}, "", false
+								}
+							})
 						})
-						rest := ui.Row().Key("tags-rest").Style(style.Gap(10), style.Align(style.Center))
-						if a.tagFlies() {
-							a.flyFade(rest)
-						} else {
-							a.restFadeTransition(rest)
-						}
+						rest := ui.Row().Key("tags-rest").Style(
+							style.Gap(10), style.Align(style.Center),
+							ui.LiveOpacity(func() float32 {
+								_ = a.sig.fly.Get()
+								if !a.tagFlies() {
+									return 1
+								}
+								if a.fly.growing() {
+									return a.lateShown()
+								}
+								from := a.fly.partsFrom()
+								return unit((a.fly.q - from) / (1 - from))
+							}),
+						).Blur(func() float64 {
+							_ = a.sig.fly.Get()
+							if !a.tagFlies() || a.fly.growing() || a.fly.still || a.fly.grow {
+								return 0
+							}
+							from := a.fly.partsFrom()
+							op := unit((a.fly.q - from) / (1 - from))
+							if op > 0 && op < 1 {
+								return float64(flightBlur * (1 - op))
+							}
+							return 0
+						})
 						rest.Children(func() {
 							ui.For(func() []string {
 								return spec().hints
 							}, func(q string) string { return q }, func(q string) {
-								hc := ui.Untrack(spec).colors
-								el := tag(k, localizeQualityHint(q), q == "Hi-Res Lossless", hc.meta).Key("tag:" + q)
+								el := tagFn(k, localizeQualityHint(q), q == "Hi-Res Lossless", metaCol).Key("tag:" + q)
 								a.restFadeTransition(el)
 							})
 							ui.DynamicOn(func() string {
@@ -240,8 +277,7 @@ func (a *App) collectionHero(k *Tokens, l heroLayout, hcLive *heroColorsLive, sp
 								if fb.warn {
 									el = warnTag(k, fb.badge).Key("codec-fallback")
 								} else {
-									hc := ui.Untrack(spec).colors
-									el = tag(k, fb.badge, false, hc.meta).Key("codec-fallback")
+									el = tagFn(k, fb.badge, false, metaCol).Key("codec-fallback")
 								}
 								a.restFadeTransition(el)
 							})
@@ -253,15 +289,23 @@ func (a *App) collectionHero(k *Tokens, l heroLayout, hcLive *heroColorsLive, sp
 							})
 						})
 					})
-					a.flyTags(row, quality, initH.quality, initH.hi, initH.colors.meta)
+					a.flyTags(row, func() (ui.Element, string, bool) {
+						return qEl, qText, qHi
+					}, metaCol)
 				})
 			})
 			if band != nil {
 				// At rest the band glides to its place when the bar under
 				// the figures opens or closes, which moves it up or down.
 				bandAttrs := []style.Attr{style.Gap(12)}
-				if a.PageMotion && !a.fly.moving {
-					bandAttrs = append(bandAttrs, ui.Animate(&ui.Transition{Animation: barIn, Position: true}))
+				if a.PageMotion {
+					bandAttrs = append(bandAttrs, style.Dynamic(func() style.Attr {
+						_ = a.sig.fly.Get()
+						if a.fly.moving {
+							return ui.Animate(nil)
+						}
+						return bandGlideAttr
+					}))
 				}
 				b := ui.Column().Style(bandAttrs...)
 				a.flyBand(b.Children(band))
@@ -270,24 +314,10 @@ func (a *App) collectionHero(k *Tokens, l heroLayout, hcLive *heroColorsLive, sp
 	})
 }
 
-// qualityTag is the head's quality tag, keyed by what it says: when that
-// changes on an open page, as the album's own hint gives way to its stream's
-// spec once the run knows it (specKnown) or arrives on SearchReady, the old
-// tag goes and the new one comes as a switch's content does (switchOut,
-// switchIn), not at once. While the tag itself flies from a match under the
-// page, flyTags owns it.
-func (a *App) qualityTag(k *Tokens, q string, hi bool, fg style.Color) ui.Element {
-	el := tag(k, q, hi, fg).Key("quality:" + q)
-	if a.PageMotion && a.pageCanSwapFade() && !a.tagFlies() {
-		el.Style(swapMotion(style.Opacity(0)))
-	}
-	return el
-}
-
-// barMotion returns the style attributes animating the head's progress bar in
-// and out under the figures as a download of the page's record starts or ends.
-func (a *App) barMotion() style.Attr {
-	return style.Of(
+var (
+	bandGlideAttr = ui.Animate(&ui.Transition{Animation: barIn, Position: true})
+	fadeSwapAttr  = fadeSwapMotion()
+	barMotionAttr = style.Of(
 		style.Enter(barGone),
 		style.Exit(barGone),
 		ui.Animate(&ui.Transition{
@@ -299,6 +329,33 @@ func (a *App) barMotion() style.Attr {
 			ExitEase:     switchOut.Ease,
 		}),
 	)
+)
+
+// qualityTag is the head's quality tag, keyed by what it says: when that
+// changes on an open page, as the album's own hint gives way to its stream's
+// spec once the run knows it (specKnown) or arrives on SearchReady, the old
+// tag goes and the new one comes as a switch's content does (switchOut,
+// switchIn), not at once. While the tag itself flies from a match under the
+// page, flyTags owns it.
+func (a *App) qualityTag(k *Tokens, q string, hi bool, fg func() style.Color) ui.Element {
+	el := tagFn(k, q, hi, fg).Key("quality:" + q)
+	if a.PageMotion {
+		el.Style(style.Dynamic(func() style.Attr {
+			_ = a.sig.fly.Get()
+			_ = a.sig.screen.Get()
+			if a.pageCanSwapFade() && !a.tagFlies() {
+				return fadeSwapAttr
+			}
+			return ui.Animate(nil)
+		}))
+	}
+	return el
+}
+
+// barMotion returns the style attributes animating the head's progress bar in
+// and out under the figures as a download of the page's record starts or ends.
+func (a *App) barMotion() style.Attr {
+	return barMotionAttr
 }
 
 // barIn is how the head's bar opens: switchIn's time and ease, at once.
@@ -355,7 +412,15 @@ func (a *App) pageCanSwapFade() bool {
 // enriched catalog ready) must share one Key(...) so the subtree updates in
 // place instead of unmounting and flickering out-then-in.
 func (a *App) restFadeTransition(el ui.Element) {
-	if a.PageMotion && a.pageCanSwapFade() {
-		el.Style(fadeSwapMotion())
+	if !a.PageMotion {
+		return
 	}
+	el.Style(style.Dynamic(func() style.Attr {
+		_ = a.sig.fly.Get()
+		_ = a.sig.screen.Get()
+		if a.pageCanSwapFade() {
+			return fadeSwapAttr
+		}
+		return ui.Animate(nil)
+	}))
 }

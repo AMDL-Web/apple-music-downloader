@@ -206,17 +206,3 @@ func (a *App) flyFadeClear(el ui.Element) {
 		return 0
 	})
 }
-
-// fade shows el, which fades in or out in a flight, at opacity op, and
-// blurred as far as it has faded, up to flightBlur: it goes soft as it goes.
-// Whole, or gone, it is not blurred, which costs a layer; nor while the
-// desktop asks for less motion.
-func (f *flight) fade(el ui.Element, op float32) ui.Element {
-	el.Style(ui.LiveOpacity(op))
-	if op > 0 && op < 1 && !f.still && !f.grow {
-		el.Blur(float64(flightBlur * (1 - op)))
-	} else {
-		el.Blur(0)
-	}
-	return el
-}

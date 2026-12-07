@@ -106,9 +106,9 @@ func (a *App) View() {
 		}
 	})
 
-	a.syncTheme(c)
+	a.syncThemeAlpha(c, a.scrollbarAlpha(c))
 	ui.Watch(a.sig.theme.Get, func(string, string) {
-		a.syncTheme(c)
+		a.syncThemeAlpha(c, a.scrollbarAlpha(c))
 	})
 
 	ui.DynamicOn(func() bool {
@@ -121,7 +121,7 @@ func (a *App) View() {
 		}
 
 		shown := func() bool {
-			return a.sig.sidebar.Get() && a.sig.screen.Get() != ScreenSetup
+			return a.sidebarOpen() && a.sig.screen.Get() != ScreenSetup
 		}
 		side := ui.AnimateTo(func() float32 {
 			if shown() {
@@ -131,12 +131,7 @@ func (a *App) View() {
 		}, ui.Animation{Duration: sidebarSlide, Ease: ui.EaseOut})
 
 		ui.Effect(func() {
-			w := winSize.Get().Width
-			target := float32(0)
-			if shown() {
-				target = sidebarWidth
-			}
-			a.compact = w-target < compactContent
+			_ = a.isCompact()
 		})
 		pageWidth := func() float32 {
 			return winSize.Peek().Width - side.Peek()
@@ -160,6 +155,10 @@ func (a *App) View() {
 					}),
 				)
 				mainSize := main.Size()
+				ui.Watch(mainSize.Get, func(sz, _ ui.Size) {
+					a.fly.main = main.LayoutBounds()
+					a.sig.mainSize.Set(sz)
+				})
 				ui.Effect(func() {
 					_ = mainSize.Get()
 					_ = a.sig.fly.Get()
@@ -338,10 +337,7 @@ func (a *App) titleBar(k *Tokens, sidebar, page func() bool) {
 			acts := ui.Row().Style(s.Gap(8), s.Align(s.Center))
 			a.flyFadeClear(acts)
 			acts.Children(func() {
-				ui.Dynamic(func() {
-					_ = a.sig.rev.Get()
-					a.titleActions(k, a.sig.screen.Get() == ScreenAlbum)
-				})
+				a.titleActionsBar(k, func() bool { return a.sig.screen.Get() == ScreenAlbum })
 			})
 		})
 	})
@@ -364,11 +360,23 @@ func (a *App) toast(k *Tokens) {
 			cancel()
 			cancel = nil
 		}
+		var nextWait time.Duration
+		if a.dropping != "" && !a.dropSince.IsZero() {
+			if age := c.Now().Sub(a.dropSince); age < statusDelay {
+				nextWait = statusDelay - age
+			}
+		}
 		n := a.Store.Notice
 		if n.Text != "" {
 			if age := c.Now().Sub(n.At); age < 4*time.Second {
-				cancel = c.After(4*time.Second-age, func() { tick.Set(tick.Peek() + 1) })
+				rem := 4*time.Second - age
+				if nextWait == 0 || rem < nextWait {
+					nextWait = rem
+				}
 			}
+		}
+		if nextWait > 0 {
+			cancel = c.After(nextWait, func() { tick.Set(tick.Peek() + 1) })
 		}
 	})
 	ui.Show(func() bool {
@@ -378,22 +386,35 @@ func (a *App) toast(k *Tokens) {
 			return true
 		}
 		n := a.Store.Notice
-		return n.Text != "" && c.Now().Sub(n.At) <= 4*time.Second
+		return n.Text != "" && c.Now().Sub(n.At) < 4*time.Second
 	}, func() {
 		ui.Overlay(func() {
-			ui.Dynamic(func() {
+			type toastKey struct {
+				text     string
+				err      bool
+				dropping bool
+				dock     bool
+			}
+			ui.DynamicOn(func() toastKey {
 				_ = a.sig.rev.Get()
 				_ = tick.Get()
+				dropping := a.waited(a.dropping != "", a.dropSince)
 				n := a.Store.Notice
+				text := n.Text
+				if dropping {
+					text = locales.ToastLookingUpLink()
+				}
+				return toastKey{text: text, err: n.Error && !dropping, dropping: dropping, dock: a.dockShown()}
+			}, func(tk toastKey) {
 				ic, col := icCheck, k.OK
-				if n.Error {
+				if tk.err {
 					ic, col = icCross, k.Bad
 				}
-				if a.waited(a.dropping != "", a.dropSince) {
-					n.Text, ic, col = locales.ToastLookingUpLink(), icLink, k.Accent
+				if tk.dropping {
+					ic, col = icLink, k.Accent
 				}
 				bottom := float32(24)
-				if a.dockShown() {
+				if tk.dock {
 					bottom = dockBottom + dockHeight + 12
 				}
 				ui.Row().Style(
@@ -403,7 +424,7 @@ func (a *App) toast(k *Tokens) {
 					s.Shadow(s.BoxShadow{X: 0, Y: 12, Blur: 32, Spread: 0, Color: s.RGBA(0, 0, 0, 0.35)}),
 				).Children(func() {
 					ui.Icon(ic).Style(s.FontSize(13), s.TextColor(col.Mix(k.PillInk, 0.2)))
-					ui.Text(n.Text).Style(s.FontSize(12.5), s.FontWeight(600), s.TextColor(k.PillInk))
+					ui.Text(tk.text).Style(s.FontSize(12.5), s.FontWeight(600), s.TextColor(k.PillInk))
 				})
 			})
 		})

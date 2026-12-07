@@ -68,26 +68,60 @@ func (a *App) evalSourceReg(reg *flightSourceReg) bool {
 		return false
 	}
 	box := reg.el.Bounds()
+	if box.W <= 0 || box.H <= 0 {
+		return false
+	}
 	if cur := f.src[reg.part]; cur.ok && !f.sourceNearer(reg.part, box, cur.box) {
 		return false
 	}
+	text := reg.text
+	if reg.textFn != nil {
+		text = ui.Untrack(reg.textFn)
+	}
+	color := reg.color
+	if reg.colorFn != nil {
+		color = ui.Untrack(reg.colorFn)
+	}
+	hi := reg.hi
+	if reg.hiFn != nil {
+		hi = ui.Untrack(reg.hiFn)
+	}
+	tone := reg.tone
+	if reg.toneFn != nil {
+		tone = ui.Untrack(reg.toneFn)
+	}
+	dim := reg.dim
+	if reg.dimFn != nil {
+		dim = ui.Untrack(reg.dimFn)
+	}
+	shadow := reg.shadow
+	if reg.shadowFn != nil {
+		shadow = ui.Untrack(reg.shadowFn)
+	}
+	size := reg.size
 	ink := float32(0)
 	if reg.hasSpan && box.W > 0 {
-		ink = ui.ShapeRichText([]ui.Span{reg.span}, s.Attr{}, box.W).Width
+		sp := reg.span
+		if reg.spanFn != nil {
+			sp = ui.Untrack(reg.spanFn)
+			text = sp.Text
+			size = spanSize(sp)
+		}
+		ink = ui.ShapeRichText([]ui.Span{sp}, s.Attr{}, box.W).Width
 	}
 	f.src[reg.part] = flightSrc{
 		box:      box,
-		text:     reg.text,
-		size:     reg.size,
+		text:     text,
+		size:     size,
 		maxLines: reg.maxLines,
-		color:    reg.color,
+		color:    color,
 		ink:      ink,
 		build:    reg.build,
-		hi:       reg.hi,
+		hi:       hi,
 		ok:       true,
-		tone:     reg.tone,
-		dim:      reg.dim,
-		shadow:   reg.shadow,
+		tone:     tone,
+		dim:      dim,
+		shadow:   shadow,
 	}
 	return true
 }
@@ -128,60 +162,6 @@ func centerDist(a, b ui.Rect) float32 {
 	return dx*dx + dy*dy
 }
 
-// flySourceLabel marks el, a label of the element from on the screen under
-// the page saying text in color, as flySource does, for the page's label
-// to swap with (flyLabel), as part.
-func (a *App) flySourceLabel(el ui.Element, from string, part flightPart, text string, color s.Color) {
-	a.registerSource(&flightSourceReg{
-		el:    el,
-		from:  from,
-		part:  part,
-		text:  text,
-		color: color,
-		hide:  true,
-		tone:  1,
-	})
-}
-
-// flySourceText builds a text of the element from on the screen under the
-// page with build, set as span and in color, clamped to at most maxLines lines,
-// and marks it as flySource does: build also builds the copy of it that morphs
-// into the page's (flightCopies).
-func (a *App) flySourceText(build func() ui.Element, span ui.Span, from string, part flightPart, color s.Color, maxLines int) ui.Element {
-	el := build()
-	a.registerSource(&flightSourceReg{
-		el:       el,
-		from:     from,
-		part:     part,
-		text:     span.Text,
-		size:     spanSize(span),
-		maxLines: maxLines,
-		color:    color,
-		build:    build,
-		span:     span,
-		hasSpan:  true,
-		hide:     true,
-		tone:     1,
-	})
-	return el
-}
-
-// flySourceTag marks el, the quality tag of the element from on the screen
-// under the page, saying text, gilt when hi, in fg: the page's flies from
-// it as one box (flyTags).
-func (a *App) flySourceTag(el ui.Element, from, text string, hi bool, fg s.Color) {
-	a.registerSource(&flightSourceReg{
-		el:    el,
-		from:  from,
-		part:  partTag,
-		text:  text,
-		color: fg,
-		hi:    hi,
-		hide:  true,
-		tone:  1,
-	})
-}
-
 // fliesFrom reports whether the album page is flying from or back to the
 // element from in this frame, whose parts then mark themselves.
 func (a *App) fliesFrom(from string) bool {
@@ -219,11 +199,14 @@ func (a *App) evalBadgeReg(reg *flightBadgeReg) {
 		return
 	}
 	f := &a.fly
-	cover := f.srcWas[partCover]
+	cover := f.src[partCover]
 	if !cover.ok {
-		cover = f.src[partCover]
+		cover = f.srcWas[partCover]
 	}
 	b := reg.el.Bounds()
+	if b.W <= 0 || b.H <= 0 {
+		return
+	}
 	if cx, cy := b.X+b.W/2, b.Y+b.H/2; cover.ok && (cx < cover.box.X || cx > cover.box.X+cover.box.W || cy < cover.box.Y || cy > cover.box.Y+cover.box.H) {
 		return
 	}
@@ -244,6 +227,70 @@ func (a *App) flySourceCover(el ui.Element, from string, radius, tone, dim, shad
 		tone:   tone,
 		dim:    dim,
 		shadow: shadow,
+	})
+}
+
+// flySourceCoverFn is flySourceCover whose tone, dim, and shadow are read live
+// on each flight frame (for retained rows and lifted wall covers).
+func (a *App) flySourceCoverFn(el ui.Element, from string, radius float32, toneFn, dimFn, shadowFn func() float32) {
+	a.registerSource(&flightSourceReg{
+		el:       el,
+		from:     from,
+		part:     partCover,
+		size:     radius,
+		hide:     true,
+		tone:     1,
+		toneFn:   toneFn,
+		dimFn:    dimFn,
+		shadowFn: shadowFn,
+	})
+}
+
+// flySourceLabelFn is flySourceLabel whose text and color are read live on each
+// flight frame.
+func (a *App) flySourceLabelFn(el ui.Element, from string, part flightPart, textFn func() string, colorFn func() s.Color) {
+	a.registerSource(&flightSourceReg{
+		el:      el,
+		from:    from,
+		part:    part,
+		textFn:  textFn,
+		colorFn: colorFn,
+		hide:    true,
+		tone:    1,
+	})
+}
+
+// flySourceTextFn is flySourceText whose span and color are read live on each
+// flight frame.
+func (a *App) flySourceTextFn(build func() ui.Element, spanFn func() ui.Span, from string, part flightPart, colorFn func() s.Color, maxLines int) ui.Element {
+	el := build()
+	a.registerSource(&flightSourceReg{
+		el:       el,
+		from:     from,
+		part:     part,
+		spanFn:   spanFn,
+		maxLines: maxLines,
+		colorFn:  colorFn,
+		build:    build,
+		hasSpan:  true,
+		hide:     true,
+		tone:     1,
+	})
+	return el
+}
+
+// flySourceTagFn is flySourceTag whose text, hi flag, and color are read live on
+// each flight frame.
+func (a *App) flySourceTagFn(el ui.Element, from string, textFn func() string, hiFn func() bool, fgFn func() s.Color) {
+	a.registerSource(&flightSourceReg{
+		el:      el,
+		from:    from,
+		part:    partTag,
+		textFn:  textFn,
+		hiFn:    hiFn,
+		colorFn: fgFn,
+		hide:    true,
+		tone:    1,
 	})
 }
 
@@ -277,6 +324,8 @@ func (a *App) flySourceCard(el ui.Element, from string, radius float32) {
 		}
 	})
 	if f.moving && !f.still && from != "" && from == f.from && el.Valid() {
-		f.card = flightSrc{box: el.Bounds(), size: radius, ok: true}
+		if box := el.Bounds(); box.W > 0 && box.H > 0 {
+			f.card = flightSrc{box: box, size: radius, ok: true}
+		}
 	}
 }

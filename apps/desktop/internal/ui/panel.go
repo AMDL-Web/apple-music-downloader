@@ -34,9 +34,12 @@ func (a *App) Panel() {
 		a.attachCtx(c)
 	}
 	a.syncTextsLocale()
-	if a.keys.panelPaste == nil {
-		a.keys.panelPaste = a.pasteLinkFromPanel
+	closing := false
+	pasteShortcut := func() {
+		closing = true
+		a.pasteLinkFromPanel()
 	}
+	a.keys.panelPaste = pasteShortcut
 	ui.Shortcut(ui.Cmd, ui.KeyL, a.keys.panelPaste)
 	ui.Shortcut(ui.Cmd, ui.KeyV, a.keys.panelPaste)
 
@@ -87,15 +90,68 @@ func (a *App) Panel() {
 				}
 			}),
 		)
-		closing := false
 		box.Children(func() {
-			ui.Dynamic(func() {
+			type headKey struct {
+				running int
+				queued  int
+				local   bool
+				phase   client.Phase
+			}
+			ui.DynamicOn(func() headKey {
 				_ = a.sig.rev.Get()
 				sum := s.Summary()
-				a.panelHead(k, sum)
-				if sum.Now != nil {
-					a.panelChips(k, sum)
+				return headKey{
+					running: sum.Running,
+					queued:  sum.Queued,
+					local:   a.Settings.Mode == mode.Standalone,
+					phase:   a.Store.Conn.Phase,
 				}
+			}, func(headKey) {
+				sum := ui.Untrack(s.Summary)
+				a.panelHead(k, sum)
+			})
+			type chipsKey struct {
+				hasNow bool
+				speed  string
+				rem    string
+				qual   string
+				failed int
+			}
+			ui.DynamicOn(func() chipsKey {
+				_ = a.sig.rev.Get()
+				sum := s.Summary()
+				if sum.Now == nil {
+					return chipsKey{}
+				}
+				var sp string
+				if v := sum.Now.ShownSpeed(c.Now()); v > 0 {
+					sp = format.Rate(v)
+				}
+				return chipsKey{
+					hasNow: true,
+					speed:  sp,
+					rem:    locales.FormatRemaining(sum.Now.Remaining),
+					qual:   jobQuality(sum.Now),
+					failed: sum.FailedToday,
+				}
+			}, func(ck chipsKey) {
+				if !ck.hasNow {
+					return
+				}
+				ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
+					if ck.speed != "" {
+						chip(k, ck.speed, style.Color{})
+					}
+					if ck.rem != "" {
+						chip(k, locales.PanelTimeLeft(ck.rem), style.Color{})
+					}
+					if ck.qual != "" {
+						chip(k, ck.qual, style.Color{})
+					}
+					if ck.failed > 0 {
+						chip(k, locales.PanelFailedToday(ck.failed), k.Bad)
+					}
+				})
 			})
 			ui.DynamicOn(func() string {
 				_ = a.sig.rev.Get()
@@ -115,27 +171,45 @@ func (a *App) Panel() {
 					a.panelNow(k, j, &closing)
 				}
 			})
-			ui.Dynamic(func() {
+			type statsKey struct {
+				tracks    int
+				completed int
+				remote    bool
+				free      int64
+				total     int64
+			}
+			ui.DynamicOn(func() statsKey {
 				_ = a.sig.rev.Get()
 				sum := s.Summary()
+				var free, total int64
+				if st := s.Server.DownloadsStorage(); st != nil {
+					free, total = st.FreeBytes, st.TotalBytes
+				}
+				return statsKey{
+					tracks:    sum.TracksToday,
+					completed: sum.CompletedToday,
+					remote:    a.Settings.Mode == mode.Remote,
+					free:      free,
+					total:     total,
+				}
+			}, func(sk statsKey) {
 				ui.Box().Style(style.Columns(style.Repeat(2, style.Fr(1))), style.Gap(8)).Children(func() {
 					smallCard(k, "today", locales.PanelToday(), func() {
-						bigValue(k, fmt.Sprint(sum.TracksToday), locales.PanelTracksUnit(), 22)
-						metaText(locales.PanelDownloadsFinished(sum.CompletedToday), 10.5).Style(style.TextColor(k.Muted))
+						bigValue(k, fmt.Sprint(sk.tracks), locales.PanelTracksUnit(), 22)
+						metaText(locales.PanelDownloadsFinished(sk.completed), 10.5).Style(style.TextColor(k.Muted))
 					})
 					title := locales.PanelDisk()
-					if a.Settings.Mode == mode.Remote {
+					if sk.remote {
 						title = locales.PanelServerDisk()
 					}
 					smallCard(k, "disk", title, func() {
-						st := s.Server.DownloadsStorage()
-						if st == nil || st.TotalBytes == 0 {
+						if sk.total == 0 {
 							bigValue(k, "—", "", 22)
 							return
 						}
-						v, unit := format.Scale(float64(st.FreeBytes))
+						v, unit := format.Scale(float64(sk.free))
 						bigValue(k, format.Number(v, 2), locales.PanelFreeUnit(unit), 22)
-						meter(k, 1-float64(st.FreeBytes)/float64(st.TotalBytes), 5)
+						meter(k, 1-float64(sk.free)/float64(sk.total), 5)
 					})
 				})
 			})
@@ -281,25 +355,6 @@ func (a *App) panelHead(k *Tokens, sum store.Summary) {
 	})
 }
 
-func (a *App) panelChips(k *Tokens, sum store.Summary) {
-	c := ui.Current()
-	j := sum.Now
-	ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
-		if sp := j.ShownSpeed(c.Now()); sp > 0 {
-			chip(k, format.Rate(sp), style.Color{})
-		}
-		if r := locales.FormatRemaining(j.Remaining); r != "" {
-			chip(k, locales.PanelTimeLeft(r), style.Color{})
-		}
-		if q := jobQuality(j); q != "" {
-			chip(k, q, style.Color{})
-		}
-		if sum.FailedToday > 0 {
-			chip(k, locales.PanelFailedToday(sum.FailedToday), k.Bad)
-		}
-	})
-}
-
 // panelNow is the album downloading now, on a wash of its own colors.
 func (a *App) panelNow(k *Tokens, initial *store.Job, closing *bool) {
 	jobID := initial.ID
@@ -309,24 +364,36 @@ func (a *App) panelNow(k *Tokens, initial *store.Job, closing *bool) {
 		}
 		return initial
 	}
-	pal := jobPalette(initial, false)
-	accent := AccentFor(pal, k)
-	t1, t2 := k.Fg, k.Muted
-	attrs := []style.Attr{
+	type nowColors struct {
+		pal         Palette
+		light, deep style.Color
+		t1, t2      style.Color
+		accent      style.Color
+	}
+	colors := ui.NewMemo(func() nowColors {
+		_ = a.sig.rev.Get()
+		pal := jobPalette(curJob(), false)
+		nc := nowColors{pal: pal, t1: k.Fg, t2: k.Muted, accent: AccentFor(pal, k)}
+		if pal.OK {
+			nc.light, nc.deep = backdropColors(k.Raise, pal.Bg, 0.55, style.Hex("#05104b"), 0.6, 0.55, k.Dark, false)
+			topBg, botBg := k.Raise.Mix(nc.light, 0.55), k.Raise.Mix(nc.deep, 0.55)
+			nc.t1 = ReadableOn(pal.Text1, k, k.Raise, topBg, botBg)
+			nc.t2 = ReadableOn(pal.Text2, k, k.Raise, topBg, botBg)
+			nc.accent = nc.t1.Mix(nc.accent, 0.3)
+		}
+		return nc
+	})
+	card := ui.ButtonBase().Key("now").Style(
 		style.Padding(8), style.Gap(12), style.Radius(radiusControl),
 		style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer),
-	}
-	if pal.OK {
-		light, deep := backdropColors(k.Raise, pal.Bg, 0.55, style.Hex("#05104b"), 0.6, 0.55, k.Dark, false)
-		attrs = append(attrs, ui.GradientFill(ui.LinearGradient{Angle: 135, Stops: []ui.GradientStop{{Color: light.Alpha(0.55), At: 0}, {Color: deep.Alpha(0.55), At: 1}}}))
-		topBg, botBg := k.Raise.Mix(light, 0.55), k.Raise.Mix(deep, 0.55)
-		t1 = ReadableOn(pal.Text1, k, k.Raise, topBg, botBg)
-		t2 = ReadableOn(pal.Text2, k, k.Raise, topBg, botBg)
-		accent = t1.Mix(accent, 0.3)
-	} else {
-		attrs = append(attrs, style.Background(k.Raise2))
-	}
-	card := ui.ButtonBase().Key("now").Style(attrs...).Label(locales.SidebarDownloadingNow())
+		style.Dynamic(func() style.Attr {
+			nc := colors.Get()
+			if nc.pal.OK {
+				return ui.GradientFill(ui.LinearGradient{Angle: 135, Stops: []ui.GradientStop{{Color: nc.light.Alpha(0.55), At: 0}, {Color: nc.deep.Alpha(0.55), At: 1}}})
+			}
+			return style.Background(k.Raise2)
+		}),
+	).Label(locales.SidebarDownloadingNow())
 	card.OnClick(func() {
 		a.OpenJob(jobID)
 		*closing = true
@@ -343,19 +410,19 @@ func (a *App) panelNow(k *Tokens, initial *store.Job, closing *bool) {
 			ui.Text(func() string {
 				_ = a.sig.rev.Get()
 				return curJob().Name()
-			}).Style(style.FontSize(14), style.FontWeight(700), style.TextColor(t1), style.SingleLine(true), style.Ellipsis("…"))
+			}).Style(style.FontSize(14), style.FontWeight(700), style.TextColor(func() style.Color { return colors.Get().t1 }), style.SingleLine(true), style.Ellipsis("…"))
 			monoFn(func() string {
 				_ = a.sig.rev.Get()
 				return curJob().By()
-			}, 10.5).Style(style.TextColor(t2), style.Ellipsis("…"))
+			}, 10.5).Style(style.TextColor(func() style.Color { return colors.Get().t2 }), style.Ellipsis("…"))
 			albumProgressFn(k, func() *store.Job {
 				_ = a.sig.rev.Get()
 				return curJob()
 			}, "panel-now", 5,
-				func() style.Color { return t1 },
-				func() style.Color { return t1.Alpha(0.18) },
-				func() style.Color { return accent },
-				func() style.Color { return t2 },
+				func() style.Color { return colors.Get().t1 },
+				func() style.Color { return colors.Get().t1.Alpha(0.18) },
+				func() style.Color { return colors.Get().accent },
+				func() style.Color { return colors.Get().t2 },
 				10.5, false,
 			)
 		})

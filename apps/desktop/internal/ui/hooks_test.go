@@ -115,12 +115,16 @@ func TestHooksSwitchAndDeleteReachTheBackend(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, tt, run := hooksApp(t)
+	before := a.Store.Server.Hooks
 	if err := tt.Click("Run hooks"); err != nil {
 		t.Fatal(err)
 	}
 	if a.Store.Server.Hooks.Enabled {
 		t.Errorf("the switch did not turn off at once")
 	}
+	// Wait for the async PUT /api/v1/hooks to commit before deleting so the
+	// two independent requests cannot complete out of order on the backend.
+	run(func() bool { return a.Store.Server.Hooks != before })
 	for _, step := range []string{"More actions for jellyfin", "Delete…", "Delete"} {
 		if err := tt.Click(step); err != nil {
 			t.Fatalf("%s: %v in %q", step, err, tt.Texts())

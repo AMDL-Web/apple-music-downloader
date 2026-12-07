@@ -178,7 +178,7 @@ func (a *App) hookList(k *Tokens) {
 					}
 					return keys
 				}, func(hk hookRowKey) string {
-					return hk.name
+					return hk.name + "\x00" + hk.typ + "\x00" + hk.preset
 				}, func(hk hookRowKey) {
 					a.hookRow(k, hk.name)
 				})
@@ -213,30 +213,47 @@ func (a *App) hookRow(k *Tokens, entryName string) {
 					return k.Fg
 				}),
 			)
-			ui.Dynamic(func() {
+			type hookSubKey struct {
+				sub string
+				col style.Color
+			}
+			ui.DynamicOn(func() hookSubKey {
 				_, e := lookup()
 				pr := a.hookPreset(e.Preset)
 				sub, col := a.hookSubtitle(k, &e, pr, e.Type != "webhook")
-				metaText(sub, 11).Style(style.TextColor(col), style.SingleLine(true), style.Ellipsis("…"))
+				return hookSubKey{sub: sub, col: col}
+			}, func(sk hookSubKey) {
+				metaText(sk.sub, 11).Style(style.TextColor(sk.col), style.SingleLine(true), style.Ellipsis("…"))
 			})
 		})
-		ui.Dynamic(func() {
+		type hookChipsKey struct {
+			events string
+			types  string
+			runs   string
+		}
+		ui.DynamicOn(func() hookChipsKey {
 			_, e := lookup()
+			var events []string
+			for _, ev := range hookEvents {
+				if slices.Contains(e.Events, ev.id) {
+					events = append(events, ev.label())
+				}
+			}
+			return hookChipsKey{
+				events: strings.Join(events, " · "),
+				types:  typesLabel(e.JobTypes),
+				runs:   a.hookRuns(entryName),
+			}
+		}, func(ck hookChipsKey) {
 			ui.Row().Style(style.Gap(6), style.Shrink(4), style.MinWidth(0)).Children(func() {
 				// One chip for the events, so a narrow row cuts one label.
-				var events []string
-				for _, ev := range hookEvents {
-					if slices.Contains(e.Events, ev.id) {
-						events = append(events, ev.label())
-					}
-				}
-				chip(k, strings.Join(events, " · "), style.Color{}).Style(style.Shrink(1), style.MinWidth(0))
-				if t := typesLabel(e.JobTypes); t != "" {
-					chip(k, t, style.Color{}).Style(style.Shrink(1), style.MinWidth(0))
+				chip(k, ck.events, style.Color{}).Style(style.Shrink(1), style.MinWidth(0))
+				if ck.types != "" {
+					chip(k, ck.types, style.Color{}).Style(style.Shrink(1), style.MinWidth(0))
 				}
 			})
-			if runs := a.hookRuns(entryName); runs != "" {
-				mono(runs, 11.5).Style(style.TextColor(k.Muted), style.SingleLine(true))
+			if ck.runs != "" {
+				mono(ck.runs, 11.5).Style(style.TextColor(k.Muted), style.SingleLine(true))
 			}
 		})
 		// One width for either kind of row, so the chips end in a line.
@@ -384,8 +401,19 @@ func typesLabel(types []string) string {
 
 // presetGrid is the services a new hook can call, by kind.
 func (a *App) presetGrid(k *Tokens, pick func(id string)) {
-	ui.Dynamic(func() {
+	ui.DynamicOn(func() string {
 		_ = a.sig.rev.Get()
+		var sb strings.Builder
+		for _, p := range a.Store.Server.HookPresets {
+			sb.WriteString(p.ID)
+			sb.WriteByte(':')
+			sb.WriteString(p.Kind)
+			sb.WriteByte(':')
+			sb.WriteString(p.Name)
+			sb.WriteByte(';')
+		}
+		return sb.String()
+	}, func(_ string) {
 		groups := []struct {
 			label string
 			kind  string
@@ -896,7 +924,7 @@ func (a *App) saveHook(d *hookSheet) {
 			}
 		}
 	}
-	d.busy, d.since, d.err = true, time.Now(), ""
+	d.busy, d.since, d.err = true, a.uiCtx().Now(), ""
 	a.Sync()
 	a.Store.PutHook(name, w, func(reason string) {
 		d.busy = false

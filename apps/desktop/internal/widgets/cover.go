@@ -29,6 +29,10 @@ type Cover struct {
 	// in once its first frame is there, and out, still playing, once Video
 	// is unset. The still stays underneath as its poster.
 	Video *ui.VideoPlayer
+	// HoldVideo, when set, is called when a VideoPlayer is mounted in the
+	// cover and returns a release callback run on unmount (keeping active
+	// motion covers alive past idleClose in retained mode).
+	HoldVideo func(*ui.VideoPlayer) func()
 	// Place, when set, makes the cover a slot of Size in its layout, in
 	// which its picture shows where Place puts it, as a flight does the
 	// album page's cover (face).
@@ -107,8 +111,11 @@ type coverState struct {
 }
 
 func showCoverFace(read func() Cover, dims func() (size, radius float32)) ui.Element {
+	videoAlive := func(p *ui.VideoPlayer) bool {
+		return p != nil && p.Playing() && p.Err() == nil
+	}
 	cv0 := ui.Untrack(read)
-	active0 := cv0.Video != nil && ui.Untrack(func() error { return cv0.Video.Err() }) == nil
+	active0 := ui.Untrack(func() bool { return videoAlive(cv0.Video) })
 	ready0 := active0 && ui.Untrack(func() bool { return cv0.Video.Ready() })
 	initVideo := float32(0)
 	if ready0 {
@@ -126,7 +133,7 @@ func showCoverFace(read func() Cover, dims func() (size, radius float32)) ui.Ele
 
 	ui.Watch(func() coverState {
 		cv := read()
-		active := cv.Video != nil && cv.Video.Err() == nil
+		active := videoAlive(cv.Video)
 		var st coverState
 		if active && cv.Video.Ready() {
 			st.videoTarget = 1
@@ -142,8 +149,14 @@ func showCoverFace(read func() Cover, dims func() (size, radius float32)) ui.Ele
 		videoAnim.Set(next.videoTarget)
 		if next.active {
 			shownPlayer.Set(next.player)
-		} else if videoAnim.Peek() < 0.001 {
-			shownPlayer.Set(nil)
+		} else {
+			prev := shownPlayer.Peek()
+			if prev != nil && (!prev.Playing() || ui.Untrack(func() error { return prev.Err() }) != nil) {
+				videoAnim.Jump(0)
+				shownPlayer.Set(nil)
+			} else if videoAnim.Peek() < 0.001 {
+				shownPlayer.Set(nil)
+			}
 		}
 		if next.jump {
 			colorAnim.Jump(next.color)
@@ -154,7 +167,7 @@ func showCoverFace(read func() Cover, dims func() (size, radius float32)) ui.Ele
 
 	ui.Watch(func() bool {
 		cv := read()
-		active := cv.Video != nil && cv.Video.Err() == nil
+		active := videoAlive(cv.Video)
 		return !active && videoAnim.Get() < 0.001
 	}, func(clear, _ bool) {
 		if clear {
@@ -177,7 +190,12 @@ func showCoverFace(read func() Cover, dims func() (size, radius float32)) ui.Ele
 		s.Width(func() s.Length { sz, _ := dims(); return s.Px(sz) }),
 		s.Height(func() s.Length { sz, _ := dims(); return s.Px(sz) }),
 		s.Radius(func() float32 { _, r := dims(); return r }),
-		s.Background(func() s.Color { return read().Placeholder }),
+		s.Background(func() s.Color {
+			if c := read().Placeholder; c.A > 0 {
+				return c
+			}
+			return s.Transparent
+		}),
 		s.Overflow(func() s.OverflowMode {
 			if clipped() {
 				return s.Clip
@@ -230,6 +248,11 @@ func showCoverFace(read func() Cover, dims func() (size, radius float32)) ui.Ele
 		ui.DynamicOn(shownPlayer.Get, func(p *ui.VideoPlayer) {
 			if p == nil {
 				return
+			}
+			if hold := ui.Untrack(read).HoldVideo; hold != nil {
+				if release := hold(p); release != nil {
+					ui.OnCleanup(release)
+				}
 			}
 			ui.Video(p).Fit(ui.Cover).Style(
 				s.Width(s.Fill), s.Height(s.Fill),
