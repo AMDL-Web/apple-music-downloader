@@ -58,7 +58,7 @@ paths:
         build time; version is dev and the other two come from the VCS stamp or
         are empty for a build without them), the Go runtime, process start and
         uptime, the simulate flag, the job workers and queue, the process-wide
-        pool sizes, the external tools, and the free space of
+        pool sizes, and the free space of
         download.downloads_dir and download.temp_dir. It never returns a secret.
       operationId: getSystem
       responses:
@@ -217,8 +217,8 @@ paths:
       tags: [System]
       summary: Read the configuration clients can change
       description: >-
-        Returns every key except the three that change only in configs/config.yaml
-        (server.listen, database.path, tools.ffmpeg). Runtime keys are returned as
+        Returns every key except the two that change only in configs/config.yaml
+        (server.listen, database.path). Runtime keys are returned as
         they run. Restart keys (marked x-applies: restart in RuntimeConfig:
         logging.console and buffer_size, the wrapper connection, catalog.language,
         token_cache_ttl_hours and max_parallel_requests, download.max_running_jobs
@@ -248,7 +248,7 @@ paths:
         same full validation a start runs, so a saved value always loads.
 
         Only the fields returned by GET can be changed. A request that changes
-        server.listen, database.path or tools.ffmpeg is rejected with 422
+        server.listen or database.path is rejected with 422
         config_key_not_mutable — edit configs/config.yaml and restart instead — and
         so is one that changes wrapper.address while this process runs the wrapper
         itself (details.reason managed_wrapper). An unknown field is 400
@@ -3543,7 +3543,7 @@ components:
           type: string
     SystemInfo:
       type: object
-      required: [version, commit, build_date, go_version, os, arch, started_at, uptime_seconds, simulate, motion_artwork_enabled, default_storefront, jobs, pools, tools, storage, startup, pending_restart]
+      required: [version, commit, build_date, go_version, os, arch, started_at, uptime_seconds, simulate, motion_artwork_enabled, default_storefront, jobs, pools, storage, startup, pending_restart]
       properties:
         version:
           type: string
@@ -3617,23 +3617,6 @@ components:
               type: integer
             wrapper_requests:
               type: integer
-        tools:
-          type: array
-          description: External commands the pipeline runs (ffmpeg), looked up on PATH.
-          items:
-            type: object
-            required: [name, available]
-            properties:
-              name:
-                type: string
-              available:
-                type: boolean
-              path:
-                type: string
-                description: Resolved executable path when available.
-              error:
-                type: string
-                description: Why the lookup failed.
         storage:
           type: array
           description: >-
@@ -3715,8 +3698,6 @@ components:
         motion_artwork_enabled: true
         jobs: {workers: 3, active: 1, queue_depth: 0, queue_capacity: 256, recovery_backlog: 0}
         pools: {downloads: 16, decrypts: 32, wrapper_requests: 4}
-        tools:
-          - {name: ffmpeg, available: true, path: /usr/bin/ffmpeg}
         storage:
           - {name: downloads_dir, path: /srv/amdl/data/downloads, free_bytes: 512000000000, total_bytes: 1000000000000}
           - {name: temp_dir, path: /srv/amdl/data/tmp, error: 'statfs /srv/amdl/data/tmp: no such file or directory'}
@@ -4218,8 +4199,8 @@ components:
         Per-record override layer for the quality keys of the download section
         of the runtime configuration; each field maps one-to-one onto the
         download key of the same name. Every other setting (directories, path
-        templates, lyrics, covers, max_attempts, check_integrity,
-        integrity_mode and hook selection) comes from the runtime configuration and hooks.yaml for
+        templates, lyrics, covers, max_attempts, check_integrity and hook selection)
+        comes from the runtime configuration and hooks.yaml for
         every job, and the media-user-token is the account's, which amdl reads
         from the wrapper. All fields are optional; on submission the
         full validation runs against "current runtime configuration + overrides",
@@ -4237,7 +4218,7 @@ components:
     RuntimeConfig:
       type: object
       description: >-
-        Every key except server.listen, database.path and tools.ffmpeg (see the
+        Every key except server.listen and database.path (see the
         comments in configs/config.example.yaml for field meanings, enum values and
         default behavior). Keys marked x-applies: restart are saved and take effect
         on the next start; the others take effect at once. GET returns this shape;
@@ -4461,14 +4442,6 @@ components:
                 Bits, a ceiling; 0 or less sets none. Apple Music serves 16- and 24-bit
                 ALAC.
             check_integrity: {type: boolean}
-            integrity_mode:
-              type: string
-              enum: [full, quick]
-              description: >-
-                How check_integrity checks a track; ignored when it is false. quick
-                (default) verifies container layout and every audio packet in pure Go
-                (ALAC entropy/END, AC-3/E-AC-3 CRC-16, AAC syntactic headers) without
-                ffmpeg. full decodes the whole track with optional ffmpeg.
             media_cdn_ip:
               type: string
               description: >-

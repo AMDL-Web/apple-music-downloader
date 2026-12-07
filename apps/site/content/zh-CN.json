@@ -262,7 +262,7 @@
         },
         {
           "title": "检查运行环境",
-          "text": "常规下载无需安装任何外部工具。随时运行 `amdl doctor` 可检查服务端、wrapper 与可选 `ffmpeg` 状态。"
+          "text": "无需安装任何外部工具。随时运行 `amdl doctor` 可检查服务端、wrapper 与本地服务状态。"
         },
         {
           "title": "安装或切换原生 wrapper",

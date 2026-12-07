@@ -83,7 +83,6 @@ func TestWidevineDecryptStreamsRealCENCToFlatFile(t *testing.T) {
 	}
 	cfg := config.Config{}
 	cfg.Download.TempDir = blockedFixDir
-	cfg.Tools.FFmpeg = "ffmpeg"
 	p := newMP4Processor(cfg)
 	flatPath := filepath.Join(tmp, "aaclc-flat.m4a")
 	callbackCalled := false
@@ -102,8 +101,8 @@ func TestWidevineDecryptStreamsRealCENCToFlatFile(t *testing.T) {
 	if len(flat) < 12 || string(flat[8:12]) != "M4A " {
 		t.Fatalf("flat output has invalid M4A brand: %q", flat[:min(len(flat), 12)])
 	}
-	if err := p.checkIntegrityFile(context.Background(), flatPath); err != nil {
-		t.Fatalf("streamed AAC-LC output failed integrity check: %v", err)
+	if err := ffmpegDecodeVerify(context.Background(), flatPath); err != nil {
+		t.Fatalf("streamed AAC-LC output failed golden ffmpeg decode check: %v", err)
 	}
 
 	// Decryption must be lossless: every AAC access unit and its duration

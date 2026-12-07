@@ -1,18 +1,11 @@
 // Read-only fact rows for the Settings sections: what GET /system reports that
-// the API cannot change (built-in pool sizes, the three keys set only in
+// the API cannot change (built-in pool sizes, the two keys set only in
 // config.yaml), and which saved config keys make the stores refetch. Pure.
 
 import { count } from './format.js';
 
 const num = (n) => (typeof n === 'number' && Number.isFinite(n) ? { text: count(n) } : null);
 const str = (s, mono = false) => (typeof s === 'string' && s !== '' ? (mono ? { text: s, mono: true } : { text: s }) : null);
-
-function ffmpeg(system) {
-  const tool = Array.isArray(system.tools) ? system.tools.find((t) => t && t.name === 'ffmpeg') : null;
-  if (!tool) return null;
-  if (tool.available) return tool.path ? { text: tool.path, mono: true } : { text: 'Available' };
-  return { text: 'Not installed (optional)', role: 'neutral' };
-}
 
 // { id, label, section, configKey?, chip: 'config' | 'builtin' | 'file' | 'managed', read(system) -> {text, mono?, role?} | null, title? }
 export const FIXED_ROWS = [
@@ -23,7 +16,6 @@ export const FIXED_ROWS = [
   { id: 'wrapper_requests', label: 'Session-service requests', section: 'jobs', chip: 'builtin', read: (s) => num(s.pools && s.pools.wrapper_requests) },
   { id: 'listen', label: 'Listen address', section: 'server', configKey: 'server.listen', chip: 'config', read: (s) => str(s.startup && s.startup.listen, true) },
   { id: 'database_path', label: 'Database', section: 'server', configKey: 'database.path', chip: 'config', read: (s) => str(s.startup && s.startup.database_path, true) },
-  { id: 'ffmpeg', label: 'ffmpeg', section: 'server', configKey: 'tools.ffmpeg', chip: 'config', read: ffmpeg },
   { id: 'hooks_file', label: 'Hooks file', section: 'hooks', chip: 'file', read: () => ({ text: 'hooks.yaml', mono: true }) },
 ].map((row) => ({ ...row, read: (system) => (system && typeof system === 'object' ? row.read(system) : null) }));
 

@@ -1,11 +1,12 @@
 name: ffmpeg
 description: >-
-  The media tests that remux, decode or integrity-check real audio skip when
-  ffmpeg is not on PATH, and the runner image does not ship it. `start`
-  restores a weekly cache of verified Ubuntu .deb archives (never dpkg state,
-  so apt still checks every package against the signed Ubuntu index) and runs
-  apt-get in the background while Go and Node set up; `wait` blocks until it
-  is ready (and saves the .deb cache when `save` is enabled).
+  Installs ffmpeg for test-only golden reference parity and fixture synthesis in
+  internal/media/*_test.go (AMDL itself has zero runtime ffmpeg dependency; the
+  tests skip when ffmpeg is absent, and the runner image does not ship it).
+  `start` restores a weekly cache of verified Ubuntu .deb archives (never dpkg
+  state, so apt still checks every package against the signed Ubuntu index) and
+  runs apt-get in the background while Go and Node set up; `wait` blocks until
+  it is ready (and saves the .deb cache when `save` is enabled).
 
 inputs:
   phase:

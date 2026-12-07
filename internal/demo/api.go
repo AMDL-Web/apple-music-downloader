@@ -126,7 +126,6 @@ func (b *Backend) system(w http.ResponseWriter, r *http.Request) {
 	info := client.SystemInfo{
 		Version: buildinfo.Get().Version, OS: "linux", Arch: "amd64", GoVersion: "go1.27",
 		StartedAt: b.now().Add(-26 * time.Hour), UptimeSeconds: 26 * 3600, DefaultStorefront: "us",
-		Tools: []domain.Capability{{Name: "ffmpeg", Available: true, Path: "/usr/bin/ffmpeg"}},
 		Storage: []client.Storage{
 			{Name: "downloads_dir", Path: musicDir, FreeBytes: 1_870_000_000_000, TotalBytes: 3_840_000_000_000},
 			{Name: "temp_dir", Path: "/tmp/amdl", FreeBytes: 41_000_000_000, TotalBytes: 64_000_000_000},

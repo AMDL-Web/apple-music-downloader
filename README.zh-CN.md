@@ -24,7 +24,7 @@ AMDL 将 Apple Music 上的单曲、专辑、歌单、艺人、电台及 `isrc:`
 ## 核心亮点（`v2.2`）
 
 - **全规格音频、封面与歌词：** 支持无损 ALAC（最高 24-bit/192 kHz）、Dolby Atmos（`ec3` / `ac3`）与 AAC 兜底，支持最高 5000px 静态与动态封面，以及逐字同步的 `.lrc` / `.ttml` 歌词（含翻译与罗马音）。
-- **100% 纯 Go、零 FFmpeg 媒体引擎：** 纯 Go 流式渐进式 M4A 封装器、流内逐包校验（ALAC Rice 熵编码与终止符修复、Atmos CRC-16、AAC 帧头）以及尾部 `moov` 快速打标签，完全不依赖外部 `ffmpeg`（`ffmpeg` 仅在启用 `integrity_mode: full` 时可选使用）。
+- **100% 纯 Go、零 FFmpeg 媒体引擎：** 纯 Go 流式渐进式 M4A 封装器、流内逐包校验（ALAC Rice 熵编码与终止符修复、Atmos CRC-16、AAC 帧头）以及尾部 `moov` 快速打标签，零外部 `ffmpeg` 依赖。
 - **免 QEMU 内置多账号 wrapper：** 在 macOS `arm64`、Windows `x64` 与 Linux `x64` 上直接原生运行 `native-lite`（无需 QEMU、Docker 或 Linux user namespaces）；其他架构及 NAS 环境支持 QEMU 或 Docker `wrapper-manager v2`。
 - **自适应并发 Range 与尾部对冲下载：** 4 路自适应并发 Range 下载配合无损尾部对冲（tail hedging），消除 60–90 秒慢边缘节点卡顿，同时保持逐比特一致的 PCM 校验与可断点续传的加密检查点。
 - **丰富的曲库浏览与队列控制：** 原生 5 栏艺人页视图、`isrc:` 检索与直下（`isrc:<code>` 或 `isrc:<sf>:<code>`）、多账号跨区路由，以及全端一键清空队列与历史记录。
@@ -130,7 +130,7 @@ downloads/
 
 ## 参与贡献
 
-开发需准备 Go（版本见 [`go.mod`](go.mod)）与用于脚本测试的 Node.js 26（`ffmpeg` 仅在运行可选完整解码测试时需要）。使用 `make dev` 可免 wrapper 在 `127.0.0.1:18080` 启动模拟后端，提交前运行 `make verify`，完整 CI 门禁见 `make check`。请从功能分支发起 PR 并附带 DCO 签名（`git commit -s`），详见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+开发需准备 Go（版本见 [`go.mod`](go.mod)）与用于脚本测试的 Node.js 26（`ffmpeg` 仅在运行 `internal/media` 可选外部黄金对照测试时需要）。使用 `make dev` 可免 wrapper 在 `127.0.0.1:18080` 启动模拟后端，提交前运行 `make verify`，完整 CI 门禁见 `make check`。请从功能分支发起 PR 并附带 DCO 签名（`git commit -s`），详见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 许可证
 

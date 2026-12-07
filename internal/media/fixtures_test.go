@@ -39,7 +39,7 @@ func newTestDownloader(lit *Downloader) *Downloader {
 	if store == nil {
 		store = config.NewStore(lit.cfg)
 	}
-	d := NewDownloaderFrom(store, lit.tokens, lit.catalog, lit.wrapper, lit.tools, lit.logger)
+	d := NewDownloaderFrom(store, lit.tokens, lit.catalog, lit.wrapper, lit.logger)
 	d.store = lit.store
 	d.storefront = lit.storefront
 	if lit.playback != nil {

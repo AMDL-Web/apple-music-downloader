@@ -33,7 +33,6 @@ const SERVER = {
   downloads_dir: '/data/downloads',
   embed_cover: true,
   embed_lyrics: true,
-  integrity_mode: 'full',
   lyrics_extras: [],
   lyrics_files: [],
   lyrics_timing: 'line',

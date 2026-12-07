@@ -4297,36 +4297,6 @@ func (msgs Messages) SettingsFactStarted() string {
 	return Catalog.Format(msgs.locale, "settingsFactStarted", nil)
 }
 
-// SettingsFactMissing says "Missing"
-// in the language the app shows.
-func SettingsFactMissing() string { return In(i18n.Locale()).SettingsFactMissing() }
-
-// SettingsFactMissing says "Missing"
-// in the language of msgs.
-func (msgs Messages) SettingsFactMissing() string {
-	return Catalog.Format(msgs.locale, "settingsFactMissing", nil)
-}
-
-// SettingsFactOptionalMissing says "Not installed (optional)"
-// in the language the app shows.
-func SettingsFactOptionalMissing() string { return In(i18n.Locale()).SettingsFactOptionalMissing() }
-
-// SettingsFactOptionalMissing says "Not installed (optional)"
-// in the language of msgs.
-func (msgs Messages) SettingsFactOptionalMissing() string {
-	return Catalog.Format(msgs.locale, "settingsFactOptionalMissing", nil)
-}
-
-// SettingsFFmpegOptionalHelp says "Optional. Only needed for full integrity decoding or rare non-standard containers."
-// in the language the app shows.
-func SettingsFFmpegOptionalHelp() string { return In(i18n.Locale()).SettingsFFmpegOptionalHelp() }
-
-// SettingsFFmpegOptionalHelp says "Optional. Only needed for full integrity decoding or rare non-standard containers."
-// in the language of msgs.
-func (msgs Messages) SettingsFFmpegOptionalHelp() string {
-	return Catalog.Format(msgs.locale, "settingsFFmpegOptionalHelp", nil)
-}
-
 // SettingsFactListenAddr says "Listen address"
 // in the language the app shows.
 func SettingsFactListenAddr() string { return In(i18n.Locale()).SettingsFactListenAddr() }
@@ -5813,34 +5783,14 @@ func (msgs Messages) FieldCheckIntegrityLabel() string {
 	return Catalog.Format(msgs.locale, "fieldCheckIntegrityLabel", nil)
 }
 
-// FieldCheckIntegrityHelp says "Also repairs known ALAC issues."
+// FieldCheckIntegrityHelp says "Verifies container and codec packets in pure Go and repairs known ALAC issues."
 // in the language the app shows.
 func FieldCheckIntegrityHelp() string { return In(i18n.Locale()).FieldCheckIntegrityHelp() }
 
-// FieldCheckIntegrityHelp says "Also repairs known ALAC issues."
+// FieldCheckIntegrityHelp says "Verifies container and codec packets in pure Go and repairs known ALAC issues."
 // in the language of msgs.
 func (msgs Messages) FieldCheckIntegrityHelp() string {
 	return Catalog.Format(msgs.locale, "fieldCheckIntegrityHelp", nil)
-}
-
-// FieldIntegrityModeLabel says "Integrity check"
-// in the language the app shows.
-func FieldIntegrityModeLabel() string { return In(i18n.Locale()).FieldIntegrityModeLabel() }
-
-// FieldIntegrityModeLabel says "Integrity check"
-// in the language of msgs.
-func (msgs Messages) FieldIntegrityModeLabel() string {
-	return Catalog.Format(msgs.locale, "fieldIntegrityModeLabel", nil)
-}
-
-// FieldIntegrityModeHelp says "Quick verifies every audio packet in Go without ffmpeg; Full decodes with optional ffmpeg."
-// in the language the app shows.
-func FieldIntegrityModeHelp() string { return In(i18n.Locale()).FieldIntegrityModeHelp() }
-
-// FieldIntegrityModeHelp says "Quick verifies every audio packet in Go without ffmpeg; Full decodes with optional ffmpeg."
-// in the language of msgs.
-func (msgs Messages) FieldIntegrityModeHelp() string {
-	return Catalog.Format(msgs.locale, "fieldIntegrityModeHelp", nil)
 }
 
 // FieldMediaCDNIPLabel says "Apple media CDN IP"
@@ -5881,26 +5831,6 @@ func FieldCatalogProxyHelp() string { return In(i18n.Locale()).FieldCatalogProxy
 // in the language of msgs.
 func (msgs Messages) FieldCatalogProxyHelp() string {
 	return Catalog.Format(msgs.locale, "fieldCatalogProxyHelp", nil)
-}
-
-// FieldOptFull says "Full"
-// in the language the app shows.
-func FieldOptFull() string { return In(i18n.Locale()).FieldOptFull() }
-
-// FieldOptFull says "Full"
-// in the language of msgs.
-func (msgs Messages) FieldOptFull() string {
-	return Catalog.Format(msgs.locale, "fieldOptFull", nil)
-}
-
-// FieldOptQuick says "Quick"
-// in the language the app shows.
-func FieldOptQuick() string { return In(i18n.Locale()).FieldOptQuick() }
-
-// FieldOptQuick says "Quick"
-// in the language of msgs.
-func (msgs Messages) FieldOptQuick() string {
-	return Catalog.Format(msgs.locale, "fieldOptQuick", nil)
 }
 
 // FieldLibrarySyncEnabledLabel says "Watch my library"
@@ -7737,16 +7667,6 @@ func (msgs Messages) StatusDatabaseErr(err string) string {
 	return Catalog.Format(msgs.locale, "statusDatabaseErr", map[string]any{"err": err})
 }
 
-// StatusToolMissing says "{name} is missing"
-// in the language the app shows.
-func StatusToolMissing(name string) string { return In(i18n.Locale()).StatusToolMissing(name) }
-
-// StatusToolMissing says "{name} is missing"
-// in the language of msgs.
-func (msgs Messages) StatusToolMissing(name string) string {
-	return Catalog.Format(msgs.locale, "statusToolMissing", map[string]any{"name": name})
-}
-
 // StatusAllAnswer says "Database and wrapper both answer"
 // in the language the app shows.
 func StatusAllAnswer() string { return In(i18n.Locale()).StatusAllAnswer() }
@@ -9051,26 +8971,6 @@ func SetupFolderFree(path string, free string) string {
 // in the language of msgs.
 func (msgs Messages) SetupFolderFree(path string, free string) string {
 	return Catalog.Format(msgs.locale, "setupFolderFree", map[string]any{"path": path, "free": free})
-}
-
-// SetupInstallHintHomebrew says "install Homebrew from https://brew.sh, then brew install ffmpeg"
-// in the language the app shows.
-func SetupInstallHintHomebrew() string { return In(i18n.Locale()).SetupInstallHintHomebrew() }
-
-// SetupInstallHintHomebrew says "install Homebrew from https://brew.sh, then brew install ffmpeg"
-// in the language of msgs.
-func (msgs Messages) SetupInstallHintHomebrew() string {
-	return Catalog.Format(msgs.locale, "setupInstallHintHomebrew", nil)
-}
-
-// SetupInstallHintFFmpeg says "install ffmpeg from https://ffmpeg.org/download.html"
-// in the language the app shows.
-func SetupInstallHintFFmpeg() string { return In(i18n.Locale()).SetupInstallHintFFmpeg() }
-
-// SetupInstallHintFFmpeg says "install ffmpeg from https://ffmpeg.org/download.html"
-// in the language of msgs.
-func (msgs Messages) SetupInstallHintFFmpeg() string {
-	return Catalog.Format(msgs.locale, "setupInstallHintFFmpeg", nil)
 }
 
 // UpdaterErrDownloadTimeout says "Update download timed out. Check your connection and try again."

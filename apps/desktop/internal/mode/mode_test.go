@@ -38,9 +38,10 @@ func TestSettingsRoundTrip(t *testing.T) {
 func TestSettingsUpgradeKeepsUpdateDefaults(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	// An older settings.json written before update preferences existed keeps
-	// the default of automatic checks on and automatic downloads off.
-	old := `{"mode":"remote","remote_url":"http://nas:18570","keep_awake":true,"notify":false,"theme":"dark"}`
+	// An older settings.json written before update preferences existed (or
+	// carrying the retired ffmpeg override) keeps update defaults and loads
+	// cleanly.
+	old := `{"mode":"remote","remote_url":"http://nas:18570","ffmpeg":"/usr/local/bin/ffmpeg","keep_awake":true,"notify":false,"theme":"dark"}`
 	if err := os.WriteFile(filepath.Join(dir, settingsFile), []byte(old), 0o600); err != nil {
 		t.Fatal(err)
 	}

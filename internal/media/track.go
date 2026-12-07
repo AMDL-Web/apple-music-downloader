@@ -340,9 +340,6 @@ func (r *trackRun) process(ctx context.Context) error {
 	}
 	r.timings.resolve += time.Since(resolveStart)
 	r.saveStandaloneCovers(ctx)
-	if err := r.media.requireTools(ctx); err != nil {
-		return err
-	}
 	codecs, err := r.slotCodecs()
 	if err != nil {
 		return err

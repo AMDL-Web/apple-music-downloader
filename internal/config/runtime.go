@@ -23,9 +23,7 @@ const (
 	// classFile keys change only in config.yaml and apply on the next start.
 	// A wrong value through the API would cut the console off
 	// (server.listen) or make the download history look lost
-	// (database.path), and tools.ffmpeg belongs to the install (the desktop
-	// app writes the ffmpeg it found on every start; the image keeps the
-	// default, as its ffmpeg is on PATH).
+	// (database.path).
 	classFile
 )
 
@@ -188,7 +186,7 @@ func MutableView(cfg Config) (map[string]any, error) {
 }
 
 // RuntimeLockedChanges returns the dotted keys of the file-class fields
-// (server.listen, database.path, tools.ffmpeg) that differ between old and
+// (server.listen, database.path) that differ between old and
 // updated. PUT /api/v1/config rejects an update whenever this returns a
 // non-empty list: those keys change only in config.yaml.
 func RuntimeLockedChanges(old, updated Config) []string {

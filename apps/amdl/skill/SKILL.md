@@ -59,6 +59,6 @@ A machine with no wrapper can run one: `amdl wrapper install`, then `amdl servic
 
 ## Setup and diagnosis
 
-- `amdl doctor` checks the server and its wrapper (and reports optional local `ffmpeg` status); every failure carries a hint, and a `simulate` entry says the server writes no files.
+- `amdl doctor` checks the server and its wrapper; every failure carries a hint, and a `simulate` entry says the server writes no files.
 - The server is `--server`, else `AMDL_URL`, else the current context (`amdl context list`), else this machine's backend.
 - `amdl cli setup` prints the MCP configuration for Claude Code, Codex and other clients, and this skill.

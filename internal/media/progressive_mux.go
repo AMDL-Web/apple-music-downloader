@@ -3,7 +3,6 @@ package media
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -11,11 +10,8 @@ import (
 	"math"
 	"math/bits"
 	"os"
-	"os/exec"
-	"strings"
 	"sync"
 
-	"amdl/internal/sysproc"
 	ammp4 "github.com/AMDL-Web/amcore-go/mp4"
 	mp4bits "github.com/Eyevinn/mp4ff/bits"
 	mp4ff "github.com/Eyevinn/mp4ff/mp4"
@@ -33,18 +29,9 @@ type inlineAudioCheck struct {
 }
 
 type progressiveMuxResult struct {
-	usedPureGo bool
-	codec      string
-	check      inlineAudioCheck
+	codec string
+	check inlineAudioCheck
 }
-
-type progressiveMuxMode int
-
-const (
-	progressiveMuxInit progressiveMuxMode = iota
-	progressiveMuxPureGo
-	progressiveMuxFFmpeg
-)
 
 const (
 	progressiveMuxWriteBufSize = 256 << 10
@@ -235,13 +222,9 @@ func encodeSampleGroupEntryBytes(entry mp4ff.SampleGroupEntry) (string, error) {
 }
 
 type progressiveMuxSink struct {
-	ctx          context.Context
-	ffmpegPath   string
 	outPath      string
 	verifyInline bool
 	forceCo64    bool
-
-	mode progressiveMuxMode
 
 	initMoov         *mp4ff.MoovBox
 	codec            string
@@ -278,17 +261,10 @@ type progressiveMuxSink struct {
 	packetErr         error
 	verifyResults     []fragmentVerifyResult
 
-	// Lazy ffmpeg fallback state.
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	stderr bytes.Buffer
 	closed bool
 }
 
 func (s *progressiveMuxSink) plausibilityCheck(samples [][]byte) bool {
-	if s.mode != progressiveMuxPureGo {
-		return true
-	}
 	switch s.codec {
 	case "alac":
 		return alacBatchPlausible(samples)
@@ -308,10 +284,6 @@ func (s *progressiveMuxSink) plausibilityCheck(samples [][]byte) bool {
 
 func isEncryptionGroupingType(typ string) bool {
 	return typ == "seig" || typ == "seam"
-}
-
-func isAudioRollGroupingType(typ string) bool {
-	return typ == "roll" || typ == "prol"
 }
 
 func inspectProgressiveAudioInit(ftyp *mp4ff.FtypBox, moov *mp4ff.MoovBox) (progressiveInitInfo, string, bool) {
@@ -354,9 +326,6 @@ func inspectProgressiveAudioInit(ftyp *mp4ff.FtypBox, moov *mp4ff.MoovBox) (prog
 			if isEncryptionGroupingType(sgpd.GroupingType) {
 				continue
 			}
-			if !isAudioRollGroupingType(sgpd.GroupingType) {
-				return progressiveInitInfo{}, "unsupported stbl sgpd grouping " + sgpd.GroupingType, false
-			}
 			if sgpd.Version < 1 {
 				return progressiveInitInfo{}, "unsupported stbl sgpd v0", false
 			}
@@ -372,9 +341,6 @@ func inspectProgressiveAudioInit(ftyp *mp4ff.FtypBox, moov *mp4ff.MoovBox) (prog
 			}
 			if isEncryptionGroupingType(sbgp.GroupingType) {
 				continue
-			}
-			if !isAudioRollGroupingType(sbgp.GroupingType) {
-				return progressiveInitInfo{}, "unsupported stbl sbgp grouping " + sbgp.GroupingType, false
 			}
 			if len(sbgp.SampleCounts) > 0 {
 				return progressiveInitInfo{}, "non-empty init stbl sbgp", false
@@ -428,19 +394,36 @@ func inspectProgressiveAudioInit(ftyp *mp4ff.FtypBox, moov *mp4ff.MoovBox) (prog
 }
 
 func validateProgressiveEditList(edts *mp4ff.EdtsBox) (string, bool) {
-	if edts == nil {
+	if edts == nil || len(edts.Elst) == 0 {
 		return "", true
 	}
 	if len(edts.Elst) != 1 || edts.Elst[0] == nil {
 		return fmt.Sprintf("unsupported edts elst count %d", len(edts.Elst)), false
 	}
 	elst := edts.Elst[0]
-	if len(elst.Entries) != 1 {
-		return fmt.Sprintf("unsupported elst entry count %d", len(elst.Entries)), false
+	if len(elst.Entries) == 0 {
+		return "", true
 	}
-	e := elst.Entries[0]
-	if e.MediaTime < 0 || e.MediaRateInteger != 1 || e.MediaRateFraction != 0 {
-		return "unsupported non-forward or empty edit list entry", false
+	indefiniteCount := 0
+	for _, e := range elst.Entries {
+		if e.MediaTime < -1 {
+			return "unsupported negative edit list media_time", false
+		}
+		if e.MediaTime == -1 {
+			if e.SegmentDuration == 0 {
+				return "unsupported zero-duration empty edit list entry", false
+			}
+			continue
+		}
+		if e.MediaRateInteger != 1 || e.MediaRateFraction != 0 {
+			return "unsupported non-forward edit list entry", false
+		}
+		if e.SegmentDuration == 0 {
+			indefiniteCount++
+			if indefiniteCount > 1 {
+				return "unsupported multiple indefinite edit list entries", false
+			}
+		}
 	}
 	return "", true
 }
@@ -579,7 +562,7 @@ func (s *progressiveMuxSink) beginPureGoOutput() error {
 		for _, sgpd := range s.initSgpds {
 			st, err := newSampleGroupStateFromInit(sgpd)
 			if err != nil {
-				return s.startFFmpegFallback("init sgpd encode failed: " + err.Error())
+				return fmt.Errorf("progressive mux: init sgpd encode failed: %w", err)
 			}
 			s.sampleGroups[st.groupingType] = st
 			s.sampleGroupOrder = append(s.sampleGroupOrder, st)
@@ -616,7 +599,6 @@ func (s *progressiveMuxSink) beginPureGoOutput() error {
 	s.outBuf = bw
 	s.outFtypSize = ftyp.Size()
 	s.outMdatDataPos = s.outFtypSize + 16
-	s.mode = progressiveMuxPureGo
 	return nil
 }
 
@@ -631,9 +613,6 @@ func (s *progressiveMuxSink) collectFragmentSampleGroups(traf *mp4ff.TrafBox, pr
 			if isEncryptionGroupingType(b.GroupingType) {
 				continue
 			}
-			if !isAudioRollGroupingType(b.GroupingType) {
-				return fmt.Errorf("progressive mux: unsupported fragment sgpd grouping %q", b.GroupingType)
-			}
 			if b.Version < 1 {
 				return fmt.Errorf("progressive mux: unsupported fragment sgpd v%d for %q", b.Version, b.GroupingType)
 			}
@@ -647,9 +626,6 @@ func (s *progressiveMuxSink) collectFragmentSampleGroups(traf *mp4ff.TrafBox, pr
 		case *mp4ff.SbgpBox:
 			if isEncryptionGroupingType(b.GroupingType) {
 				continue
-			}
-			if !isAudioRollGroupingType(b.GroupingType) {
-				return fmt.Errorf("progressive mux: unsupported fragment sbgp grouping %q", b.GroupingType)
 			}
 			if b.Version > 1 {
 				return fmt.Errorf("progressive mux: unsupported fragment sbgp v%d for %q", b.Version, b.GroupingType)
@@ -768,7 +744,7 @@ func patchALACPacketTerminator(pkt []byte, bodyEndBit int) bool {
 }
 
 func (s *progressiveMuxSink) finalizePureGo() (progressiveMuxResult, error) {
-	if s.mode != progressiveMuxPureGo || s.outFile == nil {
+	if s.outFile == nil {
 		return progressiveMuxResult{}, errors.New("progressive mux: stream ended before init moov")
 	}
 	if len(s.sampleSizes) == 0 {
@@ -859,7 +835,7 @@ func (s *progressiveMuxSink) finalizePureGo() (progressiveMuxResult, error) {
 			}
 		}
 	}
-	return progressiveMuxResult{usedPureGo: true, codec: s.codec, check: check}, nil
+	return progressiveMuxResult{codec: s.codec, check: check}, nil
 }
 
 func (s *progressiveMuxSink) buildProgressiveMoov() (*mp4ff.MoovBox, error) {
@@ -869,43 +845,65 @@ func (s *progressiveMuxSink) buildProgressiveMoov() (*mp4ff.MoovBox, error) {
 	inMvhd := inMoov.Mvhd
 	inTkhd := inTrak.Tkhd
 
-	movieTimescale := inMvhd.Timescale
-	if movieTimescale == 0 {
-		movieTimescale = inMdhd.Timescale
+	inMovieTimescale := inMvhd.Timescale
+	if inMovieTimescale == 0 {
+		inMovieTimescale = inMdhd.Timescale
+	}
+	movieTimescale := inMovieTimescale
+
+	hasEdts := inTrak.Edts != nil && len(inTrak.Edts.Elst) == 1 && len(inTrak.Edts.Elst[0].Entries) > 0
+	hasIndefiniteEdit := false
+	if hasEdts {
+		for _, e := range inTrak.Edts.Elst[0].Entries {
+			if e.MediaTime >= 0 && e.SegmentDuration == 0 {
+				hasIndefiniteEdit = true
+				break
+			}
+		}
 	}
 	// When a fragmented init carries a zero-duration priming placeholder
 	// (segment_duration=0, media_time=priming), a coarse movie timescale such
 	// as 1000 Hz would quantize elst.segment_duration to whole milliseconds and
 	// drop/pad trailing samples in gapless players. Adopting mdhd.Timescale
-	// (matching ffmpeg's progressive audio M4A muxer) keeps presentation
-	// duration exact to the single audio sample.
-	if inTrak.Edts != nil && inTrak.Edts.Elst[0].Entries[0].SegmentDuration == 0 {
+	// keeps presentation duration exact to the single audio sample.
+	if hasIndefiniteEdit {
 		movieTimescale = inMdhd.Timescale
 	}
 
 	movieDuration := mulDivRound(s.totalDuration, uint64(movieTimescale), uint64(inMdhd.Timescale))
 	var outEdts *mp4ff.EdtsBox
-	if inTrak.Edts != nil {
+	if hasEdts {
 		inElst := inTrak.Edts.Elst[0]
-		entry := inElst.Entries[0]
-		if entry.SegmentDuration == 0 {
-			mediaTime := uint64(entry.MediaTime)
-			if mediaTime >= s.totalDuration {
-				return nil, fmt.Errorf("progressive mux: edit list media_time %d >= media duration %d", mediaTime, s.totalDuration)
+		outEntries := make([]mp4ff.ElstEntry, len(inElst.Entries))
+		var totalEditDur uint64
+		needV1 := false
+		for i, entry := range inElst.Entries {
+			if entry.MediaTime >= 0 && entry.SegmentDuration == 0 {
+				mediaTime := uint64(entry.MediaTime)
+				if mediaTime >= s.totalDuration {
+					return nil, fmt.Errorf("progressive mux: edit list media_time %d >= media duration %d", mediaTime, s.totalDuration)
+				}
+				presentationMedia := s.totalDuration - mediaTime
+				segDur := mulDivRound(presentationMedia, uint64(movieTimescale), uint64(inMdhd.Timescale))
+				if segDur == 0 {
+					return nil, errors.New("progressive mux: edit list presentation duration rounds to zero")
+				}
+				entry.SegmentDuration = segDur
+			} else if movieTimescale != inMovieTimescale {
+				entry.SegmentDuration = mulDivRound(entry.SegmentDuration, uint64(movieTimescale), uint64(inMovieTimescale))
 			}
-			presentationMedia := s.totalDuration - mediaTime
-			segDur := mulDivRound(presentationMedia, uint64(movieTimescale), uint64(inMdhd.Timescale))
-			if segDur == 0 {
-				return nil, errors.New("progressive mux: edit list presentation duration rounds to zero")
+			outEntries[i] = entry
+			totalEditDur += entry.SegmentDuration
+			if entry.SegmentDuration > math.MaxUint32 || entry.MediaTime > math.MaxInt32 || entry.MediaTime < math.MinInt32 {
+				needV1 = true
 			}
-			entry.SegmentDuration = segDur
 		}
-		movieDuration = entry.SegmentDuration
+		movieDuration = totalEditDur
 		elst := &mp4ff.ElstBox{
 			Flags:   inElst.Flags,
-			Entries: []mp4ff.ElstEntry{entry},
+			Entries: outEntries,
 		}
-		if entry.SegmentDuration > math.MaxUint32 || entry.MediaTime > math.MaxInt32 || entry.MediaTime < math.MinInt32 {
+		if needV1 {
 			elst.Version = 1
 		} else {
 			elst.Version = 0
@@ -1123,57 +1121,6 @@ func mulDivRound(val, num, den uint64) uint64 {
 	return q
 }
 
-func (s *progressiveMuxSink) startFFmpegFallback(reason string) error {
-	cmd := exec.CommandContext(s.ctx, s.ffmpegPath,
-		"-y", "-threads", "1", "-f", "mp4", "-i", "pipe:0",
-		"-fflags", "+bitexact", "-map_metadata", "0",
-		"-c:a", "copy", "-c:v", "copy", "-f", "mp4", "-brand", "M4A ", s.outPath)
-	sysproc.NoConsole(cmd)
-	cmd.Stderr = &s.stderr
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return fmt.Errorf("open streamed flatten stdin: %w", err)
-	}
-	if err := cmd.Start(); err != nil {
-		_ = stdin.Close()
-		if reason != "" {
-			return fmt.Errorf("progressive mux fallback (%s): start ffmpeg: %w", reason, err)
-		}
-		return fmt.Errorf("start streamed flatten: %w", err)
-	}
-	s.cmd = cmd
-	s.stdin = stdin
-	s.mode = progressiveMuxFFmpeg
-	return nil
-}
-
-func (s *progressiveMuxSink) finishFFmpeg(produceErr error, afterInput func()) error {
-	closeErr := s.stdin.Close()
-	if produceErr == nil && closeErr == nil && afterInput != nil {
-		afterInput()
-	}
-	waitErr := s.cmd.Wait()
-	s.closed = true
-	if waitErr != nil && s.ctx.Err() != nil {
-		waitErr = fmt.Errorf("%w (process wait: %w)", s.ctx.Err(), waitErr)
-	}
-	if produceErr != nil && closeErr != nil {
-		produceErr = fmt.Errorf("produce media: %w; close streamed flatten stdin: %w", produceErr, closeErr)
-	} else if closeErr != nil {
-		produceErr = fmt.Errorf("close streamed flatten stdin: %w", closeErr)
-	}
-	if produceErr != nil {
-		if waitErr != nil {
-			return fmt.Errorf("stream media: %w; streamed flatten: %w: %s", produceErr, waitErr, strings.TrimSpace(s.stderr.String()))
-		}
-		return produceErr
-	}
-	if waitErr != nil {
-		return fmt.Errorf("streamed flatten: %w: %s", waitErr, strings.TrimSpace(s.stderr.String()))
-	}
-	return nil
-}
-
 func (s *progressiveMuxSink) abort() {
 	if s.closed {
 		return
@@ -1185,12 +1132,6 @@ func (s *progressiveMuxSink) abort() {
 	if s.outFile != nil {
 		_ = s.outFile.Close()
 		s.outFile = nil
-	}
-	if s.mode == progressiveMuxFFmpeg && s.cmd != nil {
-		if s.stdin != nil {
-			_ = s.stdin.Close()
-		}
-		_ = s.cmd.Wait()
 	}
 	s.closed = true
 }

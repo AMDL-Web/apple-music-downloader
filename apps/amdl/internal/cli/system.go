@@ -60,7 +60,7 @@ func configGetCmd(*flag.FlagSet) func(e *env, args []string) error {
 // unknownConfigKey is the error for a key the runtime config does not have,
 // naming the closest runtime key when one is a likely misspelling.
 func unknownConfigKey(key string, cfg map[string]any) error {
-	hint := "amdl config get lists the keys it can change; server.listen, database.path and tools.ffmpeg are under startup in amdl system get and change only in the file"
+	hint := "amdl config get lists the keys it can change; server.listen and database.path are under startup in amdl system get and change only in the file"
 	ce := &cliError{Code: "config_key_not_found", exit: exitNotFound,
 		Message: key + " is not a config key the API can change", Hint: hint}
 	best, bestCost := "", 3 // more edits than this is not a misspelling

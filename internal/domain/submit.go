@@ -115,10 +115,3 @@ func (b BatchSubmitResponse) AllDuplicates() bool {
 	}
 	return true
 }
-
-type Capability struct {
-	Name      string `json:"name"`
-	Available bool   `json:"available"`
-	Path      string `json:"path,omitempty"`
-	Error     string `json:"error,omitempty"`
-}

@@ -44,8 +44,7 @@ type SystemInfo struct {
 		Decrypts        int `json:"decrypts"`
 		WrapperRequests int `json:"wrapper_requests"`
 	} `json:"pools"`
-	Tools   []domain.Capability `json:"tools"`
-	Storage []Storage           `json:"storage"`
+	Storage []Storage `json:"storage"`
 	// PendingRestart names the config keys saved with a value the next
 	// start applies.
 	PendingRestart []string `json:"pending_restart"`

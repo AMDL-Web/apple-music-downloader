@@ -86,8 +86,6 @@ test('dependent fields are disabled, never hidden, while what they need is off',
   assert.equal(fieldDisabled('download.lyrics_extras', at({ 'download.embed_lyrics': true, 'download.lyrics_files': [] })), false);
   assert.equal(fieldDisabled('simulate.max_speed_kbps', at({ 'simulate.enabled': false })), true);
   assert.equal(fieldDisabled('simulate.max_speed_kbps', at({ 'simulate.enabled': true })), false);
-  assert.equal(fieldDisabled('download.integrity_mode', at({ 'download.check_integrity': false })), true);
-  assert.equal(fieldDisabled('download.integrity_mode', at({ 'download.check_integrity': true })), false);
   assert.equal(fieldDisabled('download.cover_size', at({})), false, 'a field without a rule is never disabled');
 });
 

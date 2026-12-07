@@ -228,8 +228,8 @@ func (d *Downloader) fetchAACLCMedia(ctx context.Context, job domain.Job, item *
 
 // decryptAACLC takes the already-downloaded encrypted bytes from
 // fetchAACLCMedia, acquires the license before claiming a CPU decrypt slot,
-// decrypts straight into ffmpeg and finalizes the file. On retry this re-runs
-// without downloading media again.
+// decrypts and progressively muxes into a flat M4A, and finalizes the file. On
+// retry this re-runs without downloading media again.
 func (d *Downloader) decryptAACLC(ctx context.Context, job domain.Job, item *domain.JobItem, song applemusic.Song, download aacLCDownload, awaitEnrich enrichAwait, outPath string, reporter jobs.Reporter, set publishStage, timings *trackTimings) error {
 	backend := d.backend()
 	// Flatten, verify, and tag on temp storage, then move the finished file to
@@ -265,9 +265,9 @@ func (d *Downloader) decryptAACLC(ctx context.Context, job domain.Job, item *dom
 	}
 	set(domain.ItemDecrypting, "decrypting AAC-LC", startDecrypt)
 	// afterInput is the successful producer boundary, while this defer covers
-	// producer, stdin, ffmpeg-start, and cancellation failures. Keep a local
-	// once even though Semaphore's release is itself idempotent: ownership is
-	// explicit here and future limiter implementations cannot over-release.
+	// producer, muxer, and cancellation failures. Keep a local once even though
+	// Semaphore's release is itself idempotent: ownership is explicit here and
+	// future limiter implementations cannot over-release.
 	var releaseDecryptOnce sync.Once
 	releaseDecryptPermit := func() { releaseDecryptOnce.Do(releaseDecrypt) }
 	defer releaseDecryptPermit()
@@ -300,9 +300,10 @@ func (d *Downloader) decryptAACLC(ctx context.Context, job domain.Job, item *dom
 	}
 	set(domain.ItemRemuxing, "AAC-LC remuxed", markRemuxed)
 
-	// The ffmpeg copy pass also normalises the M4A brand and creates the
-	// moov.udta.meta.ilst structure that go-mp4tag writes into. The decrypted
-	// WebPlayback asset has no udta box, so tagging would otherwise fail.
+	// The pure-Go progressive muxer also normalises the M4A brand and creates
+	// the moov.udta.meta.ilst structure that go-mp4tag writes into. The
+	// decrypted WebPlayback asset has no udta box, so tagging would otherwise
+	// fail.
 	return d.finalizeTrackOutput(ctx, backend, trackOutput{
 		job: job, item: item, reporter: reporter, song: song, codec: "aac-lc",
 		quality:     aacLCQualityLabel,

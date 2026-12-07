@@ -65,8 +65,7 @@ type fragmentVerifyResult struct {
 // amcore-go/mp4.DecryptFragments, fusing in-place sample decryption with
 // adaptive multi-core inline bitstream verification while sample bytes stay
 // hot in L1/L2 cache, and writes a progressive M4A directly to outPath without
-// intermediate fMP4 re-encoding. Unsupported container layouts switch
-// transparently into amcore-go's passthrough mode piped to ffmpeg.
+// intermediate fMP4 re-encoding or external tools.
 func (p *MP4Processor) decryptToFlatAudioFile(
 	ctx context.Context,
 	r io.Reader,
@@ -82,8 +81,6 @@ func (p *MP4Processor) decryptToFlatAudioFile(
 	}
 
 	sink := &progressiveMuxSink{
-		ctx:          ctx,
-		ffmpegPath:   p.cfg.Tools.FFmpeg,
 		outPath:      outPath,
 		verifyInline: opts.verifyInline,
 		forceCo64:    opts.forceCo64,
@@ -97,9 +94,6 @@ func (p *MP4Processor) decryptToFlatAudioFile(
 			if err := sink.initDirect(initSeg); err != nil {
 				return ammp4.InitDecision{}, err
 			}
-			if sink.mode == progressiveMuxFFmpeg {
-				return ammp4.InitDecision{Passthrough: sink.stdin}, nil
-			}
 			return ammp4.InitDecision{Check: sink.plausibilityCheck}, nil
 		},
 		OnFragment: func(fragCtx context.Context, frag *ammp4.FragmentInput) error {
@@ -108,10 +102,6 @@ func (p *MP4Processor) decryptToFlatAudioFile(
 		OnProgress: opts.onProgress,
 	})
 
-	if sink.mode == progressiveMuxFFmpeg {
-		return progressiveMuxResult{usedPureGo: false, codec: sink.codec},
-			sink.finishFFmpeg(streamErr, opts.afterInput)
-	}
 	if streamErr != nil {
 		return progressiveMuxResult{}, streamErr
 	}
@@ -130,13 +120,13 @@ func (s *progressiveMuxSink) initDirect(initSeg *mp4ff.InitSegment) error {
 		switch child.Type() {
 		case "ftyp", "moov", "free", "skip", "wide":
 		default:
-			return s.startFFmpegFallback("unexpected box " + child.Type() + " before moov")
+			return fmt.Errorf("progressive mux: unexpected box %s before moov", child.Type())
 		}
 	}
 	s.initMoov = initSeg.Moov
 	info, reason, eligible := inspectProgressiveAudioInit(initSeg.Ftyp, s.initMoov)
 	if !eligible {
-		return s.startFFmpegFallback(reason)
+		return fmt.Errorf("progressive mux: %s", reason)
 	}
 	s.codec = info.codec
 	s.alacParams = info.alacParams

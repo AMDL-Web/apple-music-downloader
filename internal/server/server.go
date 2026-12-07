@@ -65,10 +65,6 @@ type Options struct {
 	// (internal/wrapperhost): the wrapper routes log in through it and
 	// wrapper status reports it. The caller points wrapper.address at it.
 	WrapperHost *wrapperhost.Supervisor
-	// FFmpegOverride, when set, pins tools.ffmpeg for this process without
-	// writing it into config.yaml, so an embedded app can run its bundled
-	// binary while leaving the shared file intact for CLI and service starts.
-	FFmpegOverride string
 }
 
 // loggedError is an error Run has already written to the configured log.
@@ -128,10 +124,6 @@ func Run(ctx context.Context, opts Options) (err error) {
 	cfg, err := config.Load(opts.ConfigPath)
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
-	}
-	ffmpegOverride := strings.TrimSpace(opts.FFmpegOverride)
-	if ffmpegOverride != "" {
-		cfg.Tools.FFmpeg = ffmpegOverride
 	}
 	var wrapperAddressOverride string
 	if opts.WrapperHost != nil {
@@ -201,7 +193,6 @@ func Run(ctx context.Context, opts Options) (err error) {
 	// pipeline. Process-wide concurrency pools are sized once from this startup
 	// snapshot; runtime-mutable fields are read when each job starts.
 	cfgStore := config.NewFileStoreWithOptions(cfg, opts.ConfigPath, config.FileStoreOptions{
-		FFmpeg:         ffmpegOverride,
 		WrapperAddress: wrapperAddressOverride,
 	})
 	store.FollowDownloadsDir(func() string { return cfgStore.Get().Download.DownloadsDir })
@@ -235,13 +226,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		logSystem.Logger.With("component", "catalog"),
 		applemusic.WithProxy(func() string { return cfgStore.Get().Catalog.Proxy }),
 	)
-	toolChecker := media.NewToolChecker(cfg.Tools)
-	if cfg.Download.CheckIntegrity && cfg.Download.IntegrityMode == config.IntegrityModeFull && !cfg.Simulate.Enabled {
-		if err := toolChecker.Require(ctx); err != nil {
-			logger.Warn("download.integrity_mode is full, which requires ffmpeg", "error", err.Error())
-		}
-	}
-	downloader := media.NewDownloader(cfgStore, tokens, catalog, wrapperClient, toolChecker, logSystem.Logger.With("component", "media"))
+	downloader := media.NewDownloader(cfgStore, tokens, catalog, wrapperClient, logSystem.Logger.With("component", "media"))
 	qualityService := media.NewQualityService(downloader)
 	manager := jobs.NewManager(store, hub, downloader, cfg.Download.MaxRunningJobs, logSystem.Logger.With("component", "jobs"))
 	hookDispatcher := hooks.NewDispatcher(hooksCfg, manager.Event, logSystem.Logger.With("component", "hooks"))

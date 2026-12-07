@@ -381,7 +381,7 @@ Container variables:
 | `AMDL_HOOKS_CONFIG` | `/app/configs/hooks.yaml` | Hooks file path (native backend support). |
 
 Two ways to change configuration: the console's Settings page (`PUT /api/v1/config`),
-which changes every key except `server.listen`, `database.path` and `tools.ffmpeg`; restart
+which changes every key except `server.listen` and `database.path`; restart
 keys, such as the wrapper address and the pool sizes, apply after the restart its notice
 offers (`POST /api/v1/system/restart`, in place, no container restart). Or edit
 `config.yaml` in the mounted directory — runtime keys apply on

@@ -48,8 +48,7 @@ func (a *App) ApplySettings(s mode.Settings) {
 		a.wrapperApplied = true
 	}
 	if s.Mode != prev.Mode || s.RemoteURL != prev.RemoteURL || s.WrapperAddress != prev.WrapperAddress ||
-		s.WrapperElsewhere != prev.WrapperElsewhere ||
-		(s.Mode == mode.Standalone && s.FFmpeg != prev.FFmpeg) {
+		s.WrapperElsewhere != prev.WrapperElsewhere {
 		a.connect()
 	}
 	if a.shell != nil {

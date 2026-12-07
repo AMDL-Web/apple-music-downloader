@@ -1,6 +1,6 @@
 # Configuration example. config.yaml is the one source of every setting:
 # PUT /api/v1/config (the web console's and the desktop app's Settings)
-# changes every key except server.listen, database.path and tools.ffmpeg, and
+# changes every key except server.listen and database.path, and
 # rewrites the live file (comments are dropped there — this example is the
 # documented reference). Runtime keys apply at once; restart keys are saved
 # and apply when the backend starts again, which POST /api/v1/system/restart
@@ -300,7 +300,7 @@ download:
   # move is a cheap rename; if not, the finished file is copied across once. Put
   # temp_dir on fast local storage (e.g. SSD) to keep the flatten/verify/tag work
   # off a slower downloads volume. Enhanced HLS streams each encrypted track into a
-  # resumable checkpoint here and decrypts it back fragment by fragment into ffmpeg; the
+  # resumable checkpoint here and decrypts and muxes it progressively in pure Go; the
   # checkpoint and the flattened output can coexist, so peak usage is roughly two times
   # one track's size per held track (see max_parallel_downloads above). AAC-LC uses
   # roughly one track here. A temp_dir on a tmpfs keeps the checkpoints in RAM instead,
@@ -365,19 +365,12 @@ download:
   # integer bits: maximum selected ALAC bit depth; 0 or less sets no ceiling. Use 24 for up to 24-bit.
   # Apple Music serves 16- and 24-bit ALAC, so 16 to 23 keeps 16-bit streams only.
   alac_max_bit_depth: 24
-  # bool: true verifies output MP4 integrity and repairs known ALAC terminator issues; false skips both the
-  # check and the repair, so a damaged file is saved and its slot recorded as downloaded.
+  # bool: true verifies output MP4 integrity in pure Go (top-level layout, sample
+  # bounds inside mdat, ALAC entropy/END with inline terminator repair, AC-3 / E-AC-3
+  # ETSI TS 102 366 CRC-16, and AAC raw_data_block syntactic headers); false skips
+  # both the check and the repair, so a damaged file is saved and its slot recorded
+  # as downloaded.
   check_integrity: true
-  # enum: full, quick. How check_integrity checks each track; ignored when it is false.
-  # quick (default) runs entirely in Go with no ffmpeg dependency: it verifies top-level MP4 layout,
-  # confirms every sample lies inside mdat, parses every ALAC packet to its END element (repairing
-  # missing terminators inline), validates every AC-3 / E-AC-3 syncframe with ETSI TS 102 366 CRC-16,
-  # and validates every AAC (mp4a) raw_data_block syntactic header. full decodes the whole track with
-  # ffmpeg (requires optional tools.ffmpeg). When ffmpeg is installed, a quick failure is confirmed
-  # with a full decode before failing the track; if the decode passes, the file is kept and an
-  # integrity_overruled event is recorded. A change takes effect for newly started jobs, without a restart.
-  # Absent: quick. Default: quick.
-  integrity_mode: "quick"
   # string IP: optional IPv4 or IPv6 edge address used instead of DNS when dialing Apple's media CDN
   # hostnames (aod.itunes.apple.com, aod-ssl.itunes.apple.com, audio.itunes.apple.com,
   # audio-ssl.itunes.apple.com, mvod.itunes.apple.com), for example "17.253.85.134". TLS SNI and the
@@ -386,20 +379,11 @@ download:
   # idle media connections are evicted and the next transfer uses the new address immediately.
   media_cdn_ip: ""
 
-tools:
-  # string path or command name: optional ffmpeg executable. Standard downloads
-  # (progressive M4A muxing for ALAC/AAC/EC-3/AC-3/AAC-LC, tagging, cover art,
-  # and default quick integrity checks) run completely in Go and do not require
-  # ffmpeg. Set this only if you enable download.integrity_mode: full or need
-  # an ffmpeg fallback for non-standard multi-track/complex-edts containers.
-  # Set only in this file, not through the API; applies after a restart.
-  ffmpeg: "ffmpeg"
-
 simulate:
   # All simulate keys are runtime-mutable through PUT /api/v1/config and
   # config reload; no restart is required.
   # bool: true enables local test mode. The encrypted media transfer, decryption, remux, and disk
-  # writes are simulated: nothing is downloaded or decrypted, ffmpeg is not needed, and no output
+  # writes are simulated: nothing is downloaded or decrypted and no output
   # file is written. Catalog metadata and enhanced-HLS media selection still run for real, so
   # titles, albums, artwork, and the reported codec quality (bit depth / sample rate / bitrate) are
   # authentic values, and selection failures fall back through quality_priority exactly like a real

@@ -12,7 +12,6 @@ import (
 	"unicode/utf8"
 
 	"amdl/internal/applemusic"
-	"amdl/internal/config"
 	"amdl/internal/domain"
 	"amdl/internal/jobs"
 	"amdl/internal/limits"
@@ -270,32 +269,10 @@ func (d *Downloader) repairALACOutput(ctx context.Context, backend mediaBackend,
 	return nil
 }
 
-// verifyStaged checks the staged file in the configured integrity mode. The
-// quick checks stand in for the full decode, so a quick failure counts only
-// once a full decode confirms it: when the decode passes, the file is kept and
-// an integrity_overruled event records the disagreement. Without this, a quick
-// false positive would fail the codec and fall back to a lossy one.
+// verifyStaged runs pure-Go structural and bitstream integrity checks on the
+// staged file.
 func (d *Downloader) verifyStaged(ctx context.Context, backend mediaBackend, out trackOutput) error {
-	mode := d.cfg.Download.IntegrityMode
-	err := backend.verify(ctx, out.staged, mode)
-	if err == nil || mode != config.IntegrityModeQuick || ctx.Err() != nil {
-		return err
-	}
-	if fullErr := backend.verify(ctx, out.staged, config.IntegrityModeFull); fullErr != nil {
-		if ctx.Err() != nil {
-			return fullErr
-		}
-		// The quick error names the defect; the decode only confirms it.
-		return err
-	}
-	payload, _ := json.Marshal(map[string]any{"quick_error": err.Error()})
-	// The file passed a full decode; a lost event must not fail the track.
-	_ = out.reporter.Event(ctx, domain.Event{
-		JobID: out.job.ID, ItemID: out.item.ID, Type: domain.EventIntegrityOverruled, Phase: out.codec,
-		Message: "Quick integrity check failed but a full decode passed; the file was kept: " + err.Error(),
-		Payload: payload,
-	})
-	return nil
+	return backend.verify(ctx, out.staged)
 }
 
 // writeFileAtomic writes data to path through a temp file in the same
@@ -406,7 +383,7 @@ const maxStagingNameLen = 255
 // left in place for the caller's temp cleanup to remove.
 //
 // The finished file is forced to 0644 either way: staging goes through
-// os.CreateTemp (0600) and ffmpeg, so without this the download could inherit an
+// os.CreateTemp (0600), so without this the download could inherit an
 // owner-only mode instead of the world-readable one the direct-write path used.
 func finalizeToOutput(src, dst string) error {
 	return finalizeToOutputWithLimit(src, dst, nil)

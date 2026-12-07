@@ -14,7 +14,6 @@ type Config struct {
 	Wrapper  WrapperConfig  `yaml:"wrapper" json:"wrapper"`
 	Catalog  CatalogConfig  `yaml:"catalog" json:"catalog"`
 	Download DownloadConfig `yaml:"download" json:"download"`
-	Tools    ToolsConfig    `yaml:"tools" json:"tools"`
 	Simulate SimulateConfig `yaml:"simulate" json:"simulate"`
 	// LibrarySync is last so adding it left every existing section's position
 	// in the generated config.yaml unchanged.
@@ -191,7 +190,6 @@ type DownloadConfig struct {
 	ALACMaxSampleRate  int      `yaml:"alac_max_sample_rate" json:"alac_max_sample_rate"`
 	ALACMaxBitDepth    int      `yaml:"alac_max_bit_depth" json:"alac_max_bit_depth"`
 	CheckIntegrity     bool     `yaml:"check_integrity" json:"check_integrity"`
-	IntegrityMode      string   `yaml:"integrity_mode" json:"integrity_mode"`
 	// MediaCDNIP pins Apple's media CDN hostnames (aod/audio/mvod.itunes.apple.com)
 	// to a specific IPv4 or IPv6 edge address while preserving TLS SNI and the
 	// HTTP Host header. Empty uses normal DNS resolution.
@@ -199,11 +197,6 @@ type DownloadConfig struct {
 }
 
 const (
-	// IntegrityModeFull and IntegrityModeQuick are the download.integrity_mode
-	// values.
-	IntegrityModeFull  = "full"
-	IntegrityModeQuick = "quick"
-
 	// These limits bound process-wide concurrency and retry fan-out while
 	// remaining comfortably above normal deployments.
 	maxRunningJobsLimit = 32
@@ -241,11 +234,6 @@ const (
 // in this process, so it is the number of CPUs Go uses (GOMAXPROCS, which
 // follows a container's CPU limit), read once at startup.
 var MaxParallelDecrypts = runtime.GOMAXPROCS(0)
-
-// ToolsConfig locates external executables.
-type ToolsConfig struct {
-	FFmpeg string `yaml:"ffmpeg" json:"ffmpeg"`
-}
 
 // SimulateConfig drives the local test mode: when enabled, download jobs run
 // through the exact same status/progress/event lifecycle as a real download,
@@ -291,10 +279,8 @@ func Default() Config {
 			EmbedCover: true, SaveAlbumCover: true, SaveArtistCover: true, SavePlaylistCover: true,
 			EmbedLyrics: true, LyricsFiles: []string{}, LyricsTiming: "line", LyricsExtras: []string{},
 			ALACMaxSampleRate: 192000, ALACMaxBitDepth: 24, CheckIntegrity: true,
-			IntegrityMode: IntegrityModeQuick,
-			MediaCDNIP:    "",
+			MediaCDNIP: "",
 		},
-		Tools:    ToolsConfig{FFmpeg: "ffmpeg"},
 		Simulate: SimulateConfig{Enabled: false, MinSpeedKBps: 512, MaxSpeedKBps: 4096},
 		// Off by default: this is the one feature that creates download jobs
 		// nobody asked for, so an install must opt in.
