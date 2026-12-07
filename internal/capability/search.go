@@ -22,6 +22,7 @@ var synonyms = map[string]string{
 	"wrapper login": "sign signin log authenticate password", "wrapper logout": "signout logoff", "wrapper keygen": "key token secret generate random gateway cloudflare worker",
 	"accounts": "account apple id region storefront multiple switch default login", "accounts set": "enable disable switch toggle default library sync region",
 	"wrapper 2fa": "code two step verification sms", "jobs get": "detail details tracks show file files path output location folder where",
+	"jobs cancel": "stop abort running current download", "jobs clear": "history completed failed", "jobs list": "history",
 }
 
 var stop = map[string]bool{
@@ -29,13 +30,44 @@ var stop = map[string]bool{
 	"in": true, "on": true, "for": true, "by": true, "with": true, "my": true, "me": true, "it": true, "is": true, "amdl": true,
 }
 
-func searchTerms(c Capability) []string {
-	text := c.Command + " " + strings.ReplaceAll(c.Tool, "_", " ") + " " + c.Group + " " + c.Summary + " " + strings.Join(c.Args, " ")
+func cliSearchTerms(c Capability) []string {
+	text := c.Command + " " + c.Summary + " " + strings.Join(c.Args, " ")
 	for _, w := range strings.Fields(c.Command) {
 		text += " " + synonyms[w]
 	}
 	text += " " + synonyms[c.Command]
 	return tokens(text)
+}
+
+func toolSearchTerms(c Capability, toolNames map[string]bool) []string {
+	desc := c.Summary
+	if c.ToolSummary != "" {
+		desc = stripOtherToolRefs(c.ToolSummary, c.Tool, toolNames)
+	}
+	text := strings.ReplaceAll(c.Tool, "_", " ") + " " + c.Group + " " + c.Command + " " + desc + " " + strings.Join(c.Args, " ")
+	for _, w := range strings.Fields(c.Command) {
+		text += " " + synonyms[w]
+	}
+	text += " " + synonyms[c.Command]
+	return tokens(text)
+}
+
+// stripOtherToolRefs drops snake_case references to sibling MCP tools from a
+// capability's ToolSummary so cross-links (e.g. "follow with wait_for_job") do
+// not pollute searches for those other tools.
+func stripOtherToolRefs(text, self string, toolNames map[string]bool) string {
+	fields := strings.Fields(text)
+	kept := make([]string, 0, len(fields))
+	for _, f := range fields {
+		clean := strings.TrimFunc(strings.ToLower(f), func(r rune) bool {
+			return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_'
+		})
+		if clean != self && toolNames[clean] {
+			continue
+		}
+		kept = append(kept, f)
+	}
+	return strings.Join(kept, " ")
 }
 
 func tokens(s string) []string {
@@ -66,9 +98,24 @@ func bm25(query, doc []string, df map[string]int, n int, avg float64) float64 {
 	return score
 }
 
-// Search ranks items matching a free-text task or capability name, best first.
-// Exact tool or command matches rank above BM25 hits.
+// Search ranks CLI capabilities matching a free-text task or command name, best first.
 func Search(items []Capability, text string) []Capability {
+	return rankWith(items, text, func(c Capability) []string { return cliSearchTerms(c) })
+}
+
+// SearchTools ranks MCP capabilities matching a free-text task or tool name,
+// indexing each capability's MCP description (ToolSummary when set) and group.
+func SearchTools(items []Capability, text string) []Capability {
+	names := make(map[string]bool, len(items))
+	for _, c := range items {
+		if c.Tool != "" {
+			names[c.Tool] = true
+		}
+	}
+	return rankWith(items, text, func(c Capability) []string { return toolSearchTerms(c, names) })
+}
+
+func rankWith(items []Capability, text string, terms func(Capability) []string) []Capability {
 	if len(items) == 0 {
 		return nil
 	}
@@ -76,7 +123,7 @@ func Search(items []Capability, text string) []Capability {
 	df := map[string]int{}
 	avg := 0.0
 	for i, c := range items {
-		docs[i] = searchTerms(c)
+		docs[i] = terms(c)
 		seen := map[string]bool{}
 		for _, t := range docs[i] {
 			if !seen[t] {
@@ -153,7 +200,7 @@ func SuggestTools(items []Capability, typed string) []string {
 	for _, n := range nearby {
 		add(n.name)
 	}
-	for _, c := range Search(items, norm) {
+	for _, c := range SearchTools(items, norm) {
 		add(c.Tool)
 	}
 	return out

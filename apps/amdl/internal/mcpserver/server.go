@@ -216,7 +216,7 @@ func (r *registry) searchTools(_ context.Context, _ *mcp.CallToolRequest, args m
 
 	matched := pool
 	if query != "" {
-		matched = capability.Search(pool, query)
+		matched = capability.SearchTools(pool, query)
 	}
 
 	limit := len(matched)

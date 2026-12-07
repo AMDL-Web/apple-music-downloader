@@ -134,14 +134,23 @@ func TestSearchAndSuggestTools(t *testing.T) {
 			tools = append(tools, c)
 		}
 	}
-	if hits := Search(tools, "reset_resource"); len(hits) == 0 || hits[0].Tool != "reset_resource" {
-		t.Errorf("Search(reset_resource) = %v, want reset_resource first", hits)
+	if hits := SearchTools(tools, "reset_resource"); len(hits) == 0 || hits[0].Tool != "reset_resource" {
+		t.Errorf("SearchTools(reset_resource) = %v, want reset_resource first", hits)
 	}
-	if hits := Search(tools, "search_catalog start_download"); len(hits) < 2 || hits[0].Tool != "search_catalog" || hits[1].Tool != "start_download" {
-		t.Errorf("Search(search_catalog start_download) = %v, want search_catalog then start_download", hits)
+	if hits := SearchTools(tools, "search_catalog start_download"); len(hits) < 2 || hits[0].Tool != "search_catalog" || hits[1].Tool != "start_download" {
+		t.Errorf("SearchTools(search_catalog start_download) = %v, want search_catalog then start_download", hits)
 	}
-	if hits := Search(tools, "retry failed download"); len(hits) == 0 || hits[0].Tool != "retry_job" {
-		t.Errorf("Search(retry failed download) = %v, want retry_job first", hits)
+	if hits := SearchTools(tools, "retry failed download"); len(hits) == 0 || hits[0].Tool != "retry_job" {
+		t.Errorf("SearchTools(retry failed download) = %v, want retry_job first", hits)
+	}
+	if hits := SearchTools(tools, "history"); len(hits) == 0 || hits[0].Tool != "clear_downloads" {
+		t.Errorf("SearchTools(history) = %v, want clear_downloads first", hits)
+	}
+	if hits := Search(All, "stop the current download"); len(hits) == 0 || hits[0].Command != "jobs cancel" {
+		t.Errorf("Search(stop the current download) = %v, want jobs cancel first", hits)
+	}
+	if hits := SearchTools(tools, "stop the current download"); len(hits) == 0 || hits[0].Tool != "cancel_job" {
+		t.Errorf("SearchTools(stop the current download) = %v, want cancel_job first", hits)
 	}
 	if got := SuggestTools(tools, "get_stauts"); len(got) == 0 || got[0] != "get_status" {
 		t.Errorf("SuggestTools(get_stauts) = %v, want get_status first", got)
