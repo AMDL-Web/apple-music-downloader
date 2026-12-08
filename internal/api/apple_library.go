@@ -9,7 +9,9 @@ import (
 
 	"amdl/internal/applelibrary"
 	"amdl/internal/applemusic"
+	"amdl/internal/config"
 	"amdl/internal/domain"
+	"amdl/internal/jobs"
 )
 
 // AppleLibraryService is the cache of each account's Apple Music library and
@@ -180,6 +182,200 @@ func (s *Server) appleLibrarySync(w http.ResponseWriter, r *http.Request) {
 // appleLibraryStatus answers GET /apple-library/status.
 func (s *Server) appleLibraryStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.appleLibrary.Status(r.Context()))
+}
+
+type appleLibraryDownloadRequest struct {
+	Kind      string                    `json:"kind"`
+	Account   string                    `json:"account"`
+	Q         string                    `json:"q"`
+	DryRun    bool                      `json:"dry_run"`
+	Overrides *config.DownloadOverrides `json:"overrides,omitempty"`
+}
+
+type appleLibraryDownloadResponse struct {
+	Kind               string `json:"kind"`
+	Account            string `json:"account,omitempty"`
+	Q                  string `json:"q,omitempty"`
+	DryRun             bool   `json:"dry_run"`
+	Total              int    `json:"total"`
+	Eligible           int    `json:"eligible"`
+	Queued             int    `json:"queued"`
+	SkippedDownloaded  int    `json:"skipped_downloaded"`
+	SkippedActive      int    `json:"skipped_active"`
+	SkippedUnavailable int    `json:"skipped_unavailable"`
+	Failed             int    `json:"failed"`
+}
+
+// appleLibraryDownload answers POST /apple-library/download: scans the cached
+// Apple Music library of one kind (albums, songs, or playlists) and optional
+// filter q, classifies items against existing download records, and (unless
+// dry_run is true) submits all eligible URLs in controlled batches.
+func (s *Server) appleLibraryDownload(w http.ResponseWriter, r *http.Request) {
+	var req appleLibraryDownloadRequest
+	if !decodeJSONBody(w, r, &req, true) {
+		return
+	}
+	kind := strings.TrimSpace(req.Kind)
+	if !isAppleLibraryDownloadKind(kind) {
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "kind must be albums, songs or playlists")
+		return
+	}
+	text := strings.Join(strings.Fields(req.Q), " ")
+	if len([]rune(text)) > appleLibraryMaxQRunes {
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, fmt.Sprintf("q must be at most %d characters", appleLibraryMaxQRunes))
+		return
+	}
+	if req.Overrides != nil {
+		if _, err := req.Overrides.ApplyValidated(s.currentConfig()); err != nil {
+			writeError(w, http.StatusUnprocessableEntity, CodeInvalidOverrides, "invalid overrides: "+err.Error())
+			return
+		}
+	}
+
+	ctx := r.Context()
+	account := strings.TrimSpace(req.Account)
+	resp := appleLibraryDownloadResponse{
+		Kind:    kind,
+		Account: account,
+		Q:       text,
+		DryRun:  req.DryRun,
+	}
+
+	var pendingSongs map[string]bool
+	if kind == string(applemusic.LibrarySongs) && s.store != nil {
+		if pending, err := s.store.ListPending(ctx, domain.PendingAddPending); err == nil && len(pending) > 0 {
+			pendingSongs = make(map[string]bool, len(pending))
+			for _, p := range pending {
+				if p.Kind == domain.PendingSong && p.CatalogID != "" {
+					pendingSongs[p.CatalogID] = true
+				}
+			}
+		}
+	}
+
+	var candidates []string
+	seenURLs := map[string]bool{}
+	for offset := 0; ; {
+		page, err := s.appleLibrary.List(ctx, account, applelibrary.Query{
+			Kind: kind, Sort: "added", Desc: true, Q: text, Limit: appleLibraryMaxLimit, Offset: offset,
+		})
+		if err != nil {
+			writeAppleLibraryError(w, err, "list apple library for download")
+			return
+		}
+		if offset == 0 {
+			resp.Total = page.Total
+		}
+		if len(page.Items) == 0 {
+			break
+		}
+		s.markAppleLibraryItems(ctx, kind, page.Items)
+		for _, it := range page.Items {
+			u := strings.TrimSpace(it.URL)
+			if u == "" {
+				resp.SkippedUnavailable++
+				continue
+			}
+			if pendingSongs[it.CatalogID] {
+				resp.SkippedActive++
+				continue
+			}
+			switch classifyAppleLibraryItem(kind, it.Resource) {
+			case appleItemDownloaded:
+				resp.SkippedDownloaded++
+				continue
+			case appleItemActive:
+				resp.SkippedActive++
+				continue
+			}
+			if seenURLs[u] {
+				resp.SkippedActive++
+				continue
+			}
+			seenURLs[u] = true
+			candidates = append(candidates, u)
+		}
+		offset += len(page.Items)
+		if offset >= page.Total {
+			break
+		}
+	}
+	resp.Eligible = len(candidates)
+
+	if req.DryRun || len(candidates) == 0 {
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+
+	for start := 0; start < len(candidates); start += maxBatchSubmitURLs {
+		if err := ctx.Err(); err != nil {
+			break
+		}
+		end := min(start+maxBatchSubmitURLs, len(candidates))
+		batch := s.manager.SubmitBatchWith(ctx, candidates[start:end], req.Overrides, jobs.SubmitOptions{})
+		for _, res := range batch.Results {
+			switch res.Status {
+			case domain.SubmitAccepted, domain.SubmitPending:
+				resp.Queued++
+			case domain.SubmitAlreadyDownloaded:
+				resp.SkippedDownloaded++
+			case domain.SubmitDuplicateActive, domain.SubmitDuplicateInRequest:
+				resp.SkippedActive++
+			default:
+				resp.Failed++
+			}
+		}
+	}
+
+	status := http.StatusOK
+	if resp.Queued > 0 {
+		status = http.StatusAccepted
+	}
+	writeJSON(w, status, resp)
+}
+
+type appleItemClass int
+
+const (
+	appleItemEligible appleItemClass = iota
+	appleItemDownloaded
+	appleItemActive
+)
+
+func classifyAppleLibraryItem(kind string, mark *domain.ResourceMark) appleItemClass {
+	if mark == nil {
+		return appleItemEligible
+	}
+	switch kind {
+	case string(applemusic.LibraryAlbums):
+		if mark.ActiveJobID != "" {
+			return appleItemActive
+		}
+		if mark.State == domain.RecordComplete && mark.WantedAll {
+			return appleItemDownloaded
+		}
+	case string(applemusic.LibraryPlaylists):
+		if mark.ActiveJobID != "" {
+			return appleItemActive
+		}
+		if mark.State == domain.RecordComplete {
+			return appleItemDownloaded
+		}
+	case string(applemusic.LibrarySongs):
+		if mark.SongState == domain.AudioDone {
+			return appleItemDownloaded
+		}
+		if mark.ActiveJobID != "" && (mark.SongState == domain.AudioPending || mark.SongState == domain.AudioRunning) {
+			return appleItemActive
+		}
+	}
+	return appleItemEligible
+}
+
+func isAppleLibraryDownloadKind(kind string) bool {
+	return kind == string(applemusic.LibraryAlbums) ||
+		kind == string(applemusic.LibrarySongs) ||
+		kind == string(applemusic.LibraryPlaylists)
 }
 
 func writeAppleLibraryError(w http.ResponseWriter, err error, op string) {

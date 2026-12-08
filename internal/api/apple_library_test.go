@@ -292,3 +292,130 @@ func TestAppleLibraryListMarksDownloadedResources(t *testing.T) {
 		t.Fatalf("uploaded album carried resource: %v", albums[1])
 	}
 }
+
+func TestAppleLibraryDownloadDryRunEnqueueAndSkip(t *testing.T) {
+	t.Parallel()
+	server, engine, _ := newAppleLibraryServer(t, mutToken)
+	ctx := context.Background()
+	if _, err := engine.SyncNow(ctx, applelibrary.ModeFull); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
+	// Mark album 6814997249 (and its track Song 000 = catalog 1000) as complete.
+	if _, err := server.store.AddAlbum(ctx, db.AlbumAdd{ID: "6814997249", WantedAll: true, Source: domain.SourceManual, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.store.ApplyAlbumRead(ctx, db.AlbumRead{
+		Album:      domain.Album{ID: "6814997249", Name: "Encore", ArtistName: "Taylor Swift", ReleaseTrackCount: 1},
+		Tracks:     []domain.Track{{SongID: "1000", Name: "Song 000", DiscNumber: 1, TrackNumber: 1, SongNumber: 1}},
+		Storefront: "cn",
+		Now:        now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	slot := domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "6814997249", SongID: "1000", Slot: domain.SlotMain}
+	if err := server.store.ClaimPath(ctx, slot, "/music/Encore/01.m4a", "run-1", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.store.MarkFileDone(ctx, slot, db.FileOutcome{Codec: "alac", RunID: "run-1", Now: now}); err != nil {
+		t.Fatal(err)
+	}
+
+	handler := server.Routes()
+
+	// Albums dry_run: 1 complete (Encore) + 1 unavailable (Uploaded, no URL) -> 0 eligible.
+	rec := requestJSON(t, handler, http.MethodPost, "/api/v1/apple-library/download", `{"kind":"albums","dry_run":true}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("albums dry_run = %d %s", rec.Code, rec.Body)
+	}
+	got := decodeBody(t, rec.Body.Bytes())
+	if got["total"] != float64(2) || got["eligible"] != float64(0) || got["queued"] != float64(0) ||
+		got["skipped_downloaded"] != float64(1) || got["skipped_unavailable"] != float64(1) {
+		t.Fatalf("albums dry_run = %v", got)
+	}
+
+	// Songs dry_run: 130 total, 1 already done (1000) -> 129 eligible, 0 queued.
+	rec = requestJSON(t, handler, http.MethodPost, "/api/v1/apple-library/download", `{"kind":"songs","dry_run":true}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("songs dry_run = %d %s", rec.Code, rec.Body)
+	}
+	got = decodeBody(t, rec.Body.Bytes())
+	if got["total"] != float64(130) || got["eligible"] != float64(129) || got["queued"] != float64(0) || got["skipped_downloaded"] != float64(1) {
+		t.Fatalf("songs dry_run = %v", got)
+	}
+
+	// Songs filtered enqueue (q="Alpha"): 65 Alpha songs (i.001, i.003, ..., none downloaded) -> 65 queued.
+	rec = requestJSON(t, handler, http.MethodPost, "/api/v1/apple-library/download", `{"kind":"songs","q":"Alpha"}`)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("songs filtered enqueue = %d %s", rec.Code, rec.Body)
+	}
+	got = decodeBody(t, rec.Body.Bytes())
+	if got["total"] != float64(65) || got["eligible"] != float64(65) || got["queued"] != float64(65) || got["failed"] != float64(0) {
+		t.Fatalf("songs filtered enqueue = %v", got)
+	}
+
+	// Immediate follow-up dry_run over all songs sees those 65 pending songs as skipped_active,
+	// leaving 64 remaining eligible Beta songs (130 - 1 done - 65 pending).
+	rec = requestJSON(t, handler, http.MethodPost, "/api/v1/apple-library/download", `{"kind":"songs","dry_run":true}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("songs second dry_run = %d %s", rec.Code, rec.Body)
+	}
+	got = decodeBody(t, rec.Body.Bytes())
+	if got["total"] != float64(130) || got["eligible"] != float64(64) || got["skipped_downloaded"] != float64(1) || got["skipped_active"] != float64(65) {
+		t.Fatalf("songs second dry_run = %v", got)
+	}
+
+	// Queueing all songs without a filter submits the remaining 64 and leaves 0 eligible.
+	rec = requestJSON(t, handler, http.MethodPost, "/api/v1/apple-library/download", `{"kind":"songs"}`)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("songs remaining enqueue = %d %s", rec.Code, rec.Body)
+	}
+	got = decodeBody(t, rec.Body.Bytes())
+	if got["queued"] != float64(64) || got["skipped_downloaded"] != float64(1) || got["skipped_active"] != float64(65) {
+		t.Fatalf("songs remaining enqueue = %v", got)
+	}
+	// Repeating when everything is already downloaded or pending queues nothing and answers 200.
+	rec = requestJSON(t, handler, http.MethodPost, "/api/v1/apple-library/download", `{"kind":"songs"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("songs noop enqueue = %d %s", rec.Code, rec.Body)
+	}
+	got = decodeBody(t, rec.Body.Bytes())
+	if got["eligible"] != float64(0) || got["queued"] != float64(0) || got["skipped_active"] != float64(129) {
+		t.Fatalf("songs noop enqueue = %v", got)
+	}
+}
+
+func TestAppleLibraryDownloadChunksBeyondBatchLimit(t *testing.T) {
+	t.Parallel()
+	server, engine, _ := newAppleLibraryServer(t, mutToken)
+	if _, err := engine.SyncNow(context.Background(), applelibrary.ModeFull); err != nil {
+		t.Fatal(err)
+	}
+	// 130 songs exceeds maxBatchSubmitURLs (100), exercising multi-chunk submission.
+	rec := requestJSON(t, server.Routes(), http.MethodPost, "/api/v1/apple-library/download", `{"kind":"songs"}`)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("chunked enqueue = %d %s", rec.Code, rec.Body)
+	}
+	got := decodeBody(t, rec.Body.Bytes())
+	if got["total"] != float64(130) || got["eligible"] != float64(130) || got["queued"] != float64(130) || got["failed"] != float64(0) {
+		t.Fatalf("chunked enqueue = %v", got)
+	}
+}
+
+func TestAppleLibraryDownloadValidation(t *testing.T) {
+	t.Parallel()
+	server, _, _ := newAppleLibraryServer(t, mutToken)
+	handler := server.Routes()
+
+	for _, body := range []string{
+		`{}`,
+		`{"kind":"artists"}`,
+		`{"kind":"other"}`,
+		fmt.Sprintf(`{"kind":"albums","q":"%s"}`, strings.Repeat("a", appleLibraryMaxQRunes+1)),
+	} {
+		rec := requestJSON(t, handler, http.MethodPost, "/api/v1/apple-library/download", body)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("body %s: status = %d, want 400 (%s)", body, rec.Code, rec.Body)
+		}
+	}
+}

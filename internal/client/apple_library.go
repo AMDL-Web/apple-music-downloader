@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"amdl/internal/config"
 	"amdl/internal/domain"
 )
 
@@ -164,4 +165,37 @@ func (c *Client) AppleLibraryStatus(ctx context.Context) (AppleLibraryStatus, er
 	var s AppleLibraryStatus
 	err := c.do(ctx, http.MethodGet, "/api/v1/apple-library/status", nil, nil, &s)
 	return s, err
+}
+
+// AppleLibraryDownloadRequest is the AppleLibraryDownloadRequest schema.
+type AppleLibraryDownloadRequest struct {
+	Kind      string                    `json:"kind"`
+	Account   string                    `json:"account,omitempty"`
+	Q         string                    `json:"q,omitempty"`
+	DryRun    bool                      `json:"dry_run,omitempty"`
+	Overrides *config.DownloadOverrides `json:"overrides,omitempty"`
+}
+
+// AppleLibraryDownloadResponse is the AppleLibraryDownloadResponse schema.
+type AppleLibraryDownloadResponse struct {
+	Kind               string `json:"kind"`
+	Account            string `json:"account,omitempty"`
+	Q                  string `json:"q,omitempty"`
+	DryRun             bool   `json:"dry_run"`
+	Total              int    `json:"total"`
+	Eligible           int    `json:"eligible"`
+	Queued             int    `json:"queued"`
+	SkippedDownloaded  int    `json:"skipped_downloaded"`
+	SkippedActive      int    `json:"skipped_active"`
+	SkippedUnavailable int    `json:"skipped_unavailable"`
+	Failed             int    `json:"failed"`
+}
+
+// DownloadAppleLibrary previews (dry_run=true) or queues downloads for all
+// eligible cached items of one Apple library kind: POST
+// /api/v1/apple-library/download.
+func (c *Client) DownloadAppleLibrary(ctx context.Context, req AppleLibraryDownloadRequest) (AppleLibraryDownloadResponse, error) {
+	var out AppleLibraryDownloadResponse
+	err := c.do(ctx, http.MethodPost, "/api/v1/apple-library/download", nil, req, &out, http.StatusOK, http.StatusAccepted)
+	return out, err
 }

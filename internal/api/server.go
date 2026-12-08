@@ -216,9 +216,10 @@ func (s *Server) routes() []route {
 		{http.MethodDelete, "/api/v1/accounts/{account_id}/media-user-token", h(s.clearAccountToken)},
 		{http.MethodGet, "/api/v1/library-sync", h(s.librarySyncStatus)},
 		{http.MethodPost, "/api/v1/library-sync/reset", h(s.librarySyncReset)},
-		// The literal status and sync segments are more specific than {kind}.
+		// The literal status, sync, and download segments are more specific than {kind}.
 		{http.MethodGet, "/api/v1/apple-library/status", h(s.appleLibraryStatus)},
 		{http.MethodPost, "/api/v1/apple-library/sync", h(s.appleLibrarySync)},
+		{http.MethodPost, "/api/v1/apple-library/download", h(s.appleLibraryDownload)},
 		{http.MethodGet, "/api/v1/apple-library/{kind}", h(s.appleLibraryList)},
 		{http.MethodGet, "/api/v1/apple-library/playlists/{playlist_id}/tracks", h(s.appleLibraryPlaylistTracks)},
 		{http.MethodGet, "/api/v1/wrapper/status", h(s.wrapperStatus)},
