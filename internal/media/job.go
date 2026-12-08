@@ -8,6 +8,7 @@ import (
 	"os"
 	"runtime/debug"
 	"sync"
+	"time"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/domain"
@@ -23,6 +24,14 @@ import (
 // every unfinished item as cancelled; a cancel whose cause is
 // jobs.ErrShutdown leaves items and resume checkpoints for recovery.
 func (d *Downloader) ProcessJob(ctx context.Context, job domain.Job, reporter jobs.Reporter) error {
+	ctx = logging.WithPerfMeta(ctx, logging.PerfMeta{JobID: job.ID})
+	if !job.CreatedAt.IsZero() {
+		kind := "oneoff"
+		if job.ResourceID != "" {
+			kind = "record"
+		}
+		logging.RecordPerfSpan(ctx, d.logger, "job_queue_wait", job.CreatedAt, time.Now(), "detail", kind)
+	}
 	// Bind this job to its effective config: the live runtime snapshot with
 	// the job's submission-time overrides layered on top. Read once here so
 	// a concurrent runtime-config update never changes behavior mid-job.
@@ -146,11 +155,13 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 		return err
 	}
 
+	resolveSpan := logging.BeginPerfSpan(ctx, d.logger, "collection_resolve", "detail", string(parsed.Type))
 	resolved, _, err := retryValue(ctx, d.cfg.Download.MaxAttempts, retryBackoff, func(int) (resolvedCollection, error) {
 		return d.resolveCollection(ctx, parsed, true)
 	}, func(failure retryFailure) {
 		d.emitRetryEvent(ctx, reporter, job.ID, nil, "resolve_tracks", "", failure)
 	})
+	resolveSpan.End()
 	if err != nil {
 		return err
 	}

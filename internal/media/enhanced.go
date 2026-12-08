@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -162,10 +163,10 @@ func (d *Downloader) resolveEnhancedMaster(ctx context.Context, storefront strin
 	return resolvedMaster{url: master}, nil
 }
 
-// acquirePermit takes a permit from sem, calling onWait only when no permit
-// is immediately available so uncontended tracks do not emit a spurious
-// waiting state transition.
-func acquirePermit(ctx context.Context, sem *limits.Semaphore, onWait func()) (func(), error) {
+// acquirePermitSpan takes a permit from sem, calling onWait and emitting a
+// debug perf span only when no permit is immediately available so uncontended
+// tracks emit neither a spurious waiting transition nor a zero-ms span.
+func acquirePermitSpan(ctx context.Context, logger *slog.Logger, sem *limits.Semaphore, stage string, onWait func()) (func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -175,7 +176,14 @@ func acquirePermit(ctx context.Context, sem *limits.Semaphore, onWait func()) (f
 	if onWait != nil {
 		onWait()
 	}
-	return sem.Acquire(ctx)
+	span := logging.BeginPerfSpan(ctx, logger, stage)
+	release, err := sem.Acquire(ctx)
+	if err != nil {
+		span.End("err", err.Error())
+		return nil, err
+	}
+	span.End()
+	return release, nil
 }
 
 // downloadSelectedEnhancedMedia is the enhanced codec's fetch phase: it waits
@@ -193,17 +201,18 @@ func (d *Downloader) downloadSelectedEnhancedMedia(ctx context.Context, selected
 		set(domain.ItemDownloading, fmt.Sprintf("%s download %.0f%%", codecName, p*100), downloadProgress(done, p))
 	}
 	waitDownload := func() { set(domain.ItemWaitingDownload, "waiting for download slot", nil) }
-	releaseInFlight, err := acquirePermit(ctx, d.inFlightLimit, waitDownload)
+	releaseInFlight, err := acquirePermitSpan(ctx, d.logger, d.inFlightLimit, "wait_inflight", waitDownload)
 	if err != nil {
 		return selectedDownloadMedia{}, err
 	}
 	keys.start(ctx, d, selected.songID, selected.info.Keys)
-	releaseDownload, err := acquirePermit(ctx, d.downloadLimit, waitDownload)
+	releaseDownload, err := acquirePermitSpan(ctx, d.logger, d.downloadLimit, "wait_download", waitDownload)
 	if err != nil {
 		releaseInFlight()
 		return selectedDownloadMedia{}, err
 	}
 	set(domain.ItemDownloading, fmt.Sprintf("Downloading %s encrypted media", codecName), startDownload)
+	dlSpan := logging.BeginPerfSpan(ctx, d.logger, "cdn_download", "codec", codec)
 	media, err := func() (encryptedMedia, error) {
 		defer releaseDownload()
 		return d.backend().fetch(ctx, fetchRequest{
@@ -213,8 +222,14 @@ func (d *Downloader) downloadSelectedEnhancedMedia(ctx context.Context, selected
 		}, onProgress)
 	}()
 	if err != nil {
+		dlSpan.End("err", err.Error())
 		releaseInFlight()
 		return selectedDownloadMedia{}, fmt.Errorf("download encrypted media: %w", err)
+	}
+	if media.transferredBytes > 0 {
+		dlSpan.End("bytes", media.transferredBytes)
+	} else {
+		dlSpan.End()
 	}
 	media.releaseInFlight = wrapReleaseWithLive(releaseInFlight, media.live)
 	selected.encryptedMedia = media
@@ -264,14 +279,17 @@ func (p *keyPrefetch) start(ctx context.Context, d *Downloader, songID string, k
 	backend, log := d.backend(), logging.FromContext(ctx, d.logger)
 	go func() {
 		defer close(done)
+		span := logging.BeginPerfSpan(ctx, log, "prefetch_keys")
 		ok, err := backend.prefetchKeys(ctx, songID, keys)
 		if err != nil {
+			span.End("err", err.Error())
 			if ctx.Err() == nil {
 				failed.Store(true)
 				log.Warn("key prefetch failed; the decrypt stage asks again", "song_id", songID, "error", err)
 			}
 			return
 		}
+		span.End()
 		if ok {
 			warmed.Store(true)
 		}
@@ -319,6 +337,7 @@ func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, 
 			}
 		} else {
 			decStart := time.Now()
+			tailSpan := logging.BeginPerfSpan(ctx, d.logger, "decrypt_tail", "codec", codec)
 			if live.isDone() {
 				set(domain.ItemDecrypting, "opening decrypt session", startDecrypt)
 			} else {
@@ -336,11 +355,13 @@ func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, 
 						p := live.progress()
 						set(domain.ItemDecrypting, fmt.Sprintf("decrypting %.0f%%", p*100), decryptFrac(p))
 					case <-ctx.Done():
+						tailSpan.End("err", ctx.Err().Error())
 						live.abort()
 						return ctx.Err()
 					}
 				}
 			}
+			tailSpan.End()
 			if timings != nil {
 				timings.decrypt += time.Since(decStart)
 			}
@@ -389,7 +410,9 @@ func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, 
 	if len(selected.info.Keys) > 0 && !keys.ready(selected.info.Keys) {
 		set(domain.ItemWaitingDecrypt, "waiting for decryption key", nil)
 		keyStart := time.Now()
+		keySpan := logging.BeginPerfSpan(ctx, d.logger, "prepare_keys", "codec", codec)
 		_ = backend.prepareKeys(ctx, song.ID, selected.info.Keys)
+		keySpan.End()
 		if timings != nil {
 			timings.keyWait += time.Since(keyStart)
 		}
@@ -397,7 +420,7 @@ func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, 
 			return err
 		}
 	}
-	releaseDecrypt, err := acquirePermit(ctx, d.decryptLimit, func() {
+	releaseDecrypt, err := acquirePermitSpan(ctx, d.logger, d.decryptLimit, "wait_decrypt", func() {
 		set(domain.ItemWaitingDecrypt, "waiting for decrypt slot", nil)
 	})
 	if err != nil {
@@ -405,6 +428,7 @@ func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, 
 	}
 	set(domain.ItemDecrypting, "opening decrypt session", startDecrypt)
 	decStart := time.Now()
+	decSpan := logging.BeginPerfSpan(ctx, d.logger, "decrypt_mux", "codec", codec)
 	err = func() error {
 		defer releaseDecrypt()
 		return backend.decrypt(ctx, decryptRequest{
@@ -427,6 +451,11 @@ func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, 
 			},
 		})
 	}()
+	if err != nil {
+		decSpan.End("err", err.Error())
+	} else {
+		decSpan.End()
+	}
 	if timings != nil {
 		decDur := time.Since(decStart)
 		timings.decrypt += decDur

@@ -15,6 +15,7 @@ import (
 	"amdl/internal/domain"
 	"amdl/internal/jobs"
 	"amdl/internal/limits"
+	"amdl/internal/logging"
 
 	amhls "github.com/AMDL-Web/amcore-go/hls"
 	ammp4 "github.com/AMDL-Web/amcore-go/mp4"
@@ -179,30 +180,34 @@ func (d *Downloader) fetchAACLCMedia(ctx context.Context, job domain.Job, item *
 	backend := d.backend()
 	set(domain.ItemResolving, "requesting AAC-LC WebPlayback asset", nil)
 	selectStart := time.Now()
+	selectSpan := logging.BeginPerfSpan(ctx, d.logger, "select_stream", "codec", "aac-lc")
 	media, err := backend.resolveAACLC(ctx, song.ID)
 	if timings != nil {
 		timings.selectStream += time.Since(selectStart)
 	}
 	if err != nil {
+		selectSpan.End("err", err.Error())
 		return aacLCDownload{}, err
 	}
+	selectSpan.End("detail", "webplayback")
 	d.setItemQuality(ctx, reporter, item, 0, 0, aacLCBandwidth)
 	_ = reporter.Event(ctx, domain.Event{JobID: job.ID, ItemID: item.ID, Type: domain.EventCodecSelected, Phase: "aac-lc", Payload: domain.MarshalEventPayload(*item, map[string]any{
 		"codec_id": "aac-lc", "bitrate": aacLCBandwidth, "attempt": item.Attempt, "max_attempts": item.MaxAttempts,
 	})})
 
 	waitDownload := func() { set(domain.ItemWaitingDownload, "waiting for download slot", nil) }
-	releaseInFlight, err := acquirePermit(ctx, d.inFlightLimit, waitDownload)
+	releaseInFlight, err := acquirePermitSpan(ctx, d.logger, d.inFlightLimit, "wait_inflight", waitDownload)
 	if err != nil {
 		return aacLCDownload{}, err
 	}
-	releaseDownload, err := acquirePermit(ctx, d.downloadLimit, waitDownload)
+	releaseDownload, err := acquirePermitSpan(ctx, d.logger, d.downloadLimit, "wait_download", waitDownload)
 	if err != nil {
 		releaseInFlight()
 		return aacLCDownload{}, err
 	}
 	set(domain.ItemDownloading, "downloading encrypted AAC-LC media", startDownload)
 	dlStart := time.Now()
+	dlSpan := logging.BeginPerfSpan(ctx, d.logger, "cdn_download", "codec", "aac-lc")
 	encrypted, err := func() (encryptedMedia, error) {
 		defer releaseDownload()
 		return backend.fetch(ctx, fetchRequest{
@@ -219,9 +224,11 @@ func (d *Downloader) fetchAACLCMedia(ctx context.Context, job domain.Job, item *
 		timings.download += time.Since(dlStart)
 	}
 	if err != nil {
+		dlSpan.End("err", err.Error())
 		releaseInFlight()
 		return aacLCDownload{}, fmt.Errorf("download encrypted AAC-LC media: %w", err)
 	}
+	dlSpan.End("bytes", int64(len(encrypted.raw)))
 	encrypted.releaseInFlight = releaseInFlight
 	return aacLCDownload{media: media, encryptedMedia: encrypted}, nil
 }
@@ -249,15 +256,18 @@ func (d *Downloader) decryptAACLC(ctx context.Context, job domain.Job, item *dom
 	// decrypt slot so network latency never holds back parallel decryptions.
 	set(domain.ItemWaitingDecrypt, "acquiring Widevine license", nil)
 	keyStart := time.Now()
+	keySpan := logging.BeginPerfSpan(ctx, d.logger, "prepare_keys", "codec", "aac-lc", "detail", "widevine")
 	aacLCKeys, err := backend.prepareAACLCKeys(ctx, song.ID, download.media)
 	if timings != nil {
 		timings.keyWait += time.Since(keyStart)
 	}
 	if err != nil {
+		keySpan.End("err", err.Error())
 		return err
 	}
+	keySpan.End()
 
-	releaseDecrypt, err := acquirePermit(ctx, d.decryptLimit, func() {
+	releaseDecrypt, err := acquirePermitSpan(ctx, d.logger, d.decryptLimit, "wait_decrypt", func() {
 		set(domain.ItemWaitingDecrypt, "waiting for decrypt slot", nil)
 	})
 	if err != nil {
@@ -272,6 +282,7 @@ func (d *Downloader) decryptAACLC(ctx context.Context, job domain.Job, item *dom
 	releaseDecryptPermit := func() { releaseDecryptOnce.Do(releaseDecrypt) }
 	defer releaseDecryptPermit()
 	decStart := time.Now()
+	decSpan := logging.BeginPerfSpan(ctx, d.logger, "decrypt_mux", "codec", "aac-lc")
 	err = backend.decrypt(ctx, decryptRequest{
 		codec: "aac-lc", songID: song.ID, input: input, size: inputSize, staged: staged, aacLC: download.media, aacLCKeys: aacLCKeys,
 	}, decryptHooks{
@@ -296,8 +307,10 @@ func (d *Downloader) decryptAACLC(ctx context.Context, job domain.Job, item *dom
 		timings.decrypt += time.Since(decStart)
 	}
 	if err != nil {
+		decSpan.End("err", err.Error())
 		return err
 	}
+	decSpan.End()
 	set(domain.ItemRemuxing, "AAC-LC remuxed", markRemuxed)
 
 	// The pure-Go progressive muxer also normalises the M4A brand and creates

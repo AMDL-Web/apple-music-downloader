@@ -189,6 +189,11 @@ func downloadToCheckpointWithSegments(ctx context.Context, client *http.Client, 
 }
 
 func downloadToCheckpointWithOverlap(ctx context.Context, client *http.Client, uri, dir, owner, resumeKey string, stall time.Duration, segments *segmentConfig, onProgress transferProgress, onStreamReady checkpointStreamHook) (string, *liveDecryptSession, error) {
+	path, live, _, err := downloadToCheckpointWithStats(ctx, client, uri, dir, owner, resumeKey, stall, segments, onProgress, onStreamReady)
+	return path, live, err
+}
+
+func downloadToCheckpointWithStats(ctx context.Context, client *http.Client, uri, dir, owner, resumeKey string, stall time.Duration, segments *segmentConfig, onProgress transferProgress, onStreamReady checkpointStreamHook) (string, *liveDecryptSession, int64, error) {
 	path, metadataPath := resumableDownloadPaths(dir, owner, resumeKey)
 	offset, metadata := loadResumeCheckpoint(path, metadataPath, uri)
 	sink := &fileSink{path: path, n: offset, syncEvery: checkpointSyncBytes}
@@ -255,7 +260,7 @@ func downloadToCheckpointWithOverlap(ctx context.Context, client *http.Client, u
 			if flushErr := sink.flush(); flushErr != nil {
 				sink.abortStream(flushErr)
 				_ = sink.close()
-				return "", nil, flushErr
+				return "", nil, sink.written, flushErr
 			}
 			live = sink.finishStream()
 		} else {
@@ -263,11 +268,11 @@ func downloadToCheckpointWithOverlap(ctx context.Context, client *http.Client, u
 		}
 		closeErr := sink.close()
 		if err != nil {
-			return "", nil, unwrapBodyError(err)
+			return "", nil, sink.written, unwrapBodyError(err)
 		}
 		if closeErr != nil {
 			live.abort()
-			return "", nil, closeErr
+			return "", nil, sink.written, closeErr
 		}
 		done := checkpoint(transfer.meta, sink.Len(), true)
 		if done.Total <= 0 {
@@ -275,12 +280,12 @@ func downloadToCheckpointWithOverlap(ctx context.Context, client *http.Client, u
 		}
 		if err := writeResumeMetadata(metadataPath, done); err != nil {
 			live.abort()
-			return "", nil, err
+			return "", nil, sink.written, err
 		}
-		return path, live, nil
+		return path, live, sink.written, nil
 	}
 	sink.abortStream(errStreamReset)
-	return "", nil, fmt.Errorf("download %s returned an invalid range response", uri)
+	return "", nil, sink.written, fmt.Errorf("download %s returned an invalid range response", uri)
 }
 
 // rangeSink holds the bytes of one transfer. Its length is the offset the next
@@ -564,6 +569,7 @@ type fileSink struct {
 	// last sync; zero syncs only on close.
 	syncEvery int64
 	unsynced  int64
+	written   int64
 	// syncFailed stops reporting syncs once one failed: Linux reports a
 	// writeback error to one fsync only, so a later fsync can succeed while
 	// the pages it covered were lost.
@@ -651,6 +657,7 @@ func (s *fileSink) Write(p []byte) (int, error) {
 	}
 	n, err := s.bw.Write(p)
 	s.n += int64(n)
+	s.written += int64(n)
 	s.unsynced += int64(n)
 	if err == nil && s.syncEvery > 0 && s.unsynced >= s.syncEvery {
 		if err = s.bw.Flush(); err == nil {
