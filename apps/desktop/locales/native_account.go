@@ -179,3 +179,64 @@ func SetupUseLocalLink() string {
 		"← このパソコンでセットアップする",
 	)
 }
+
+func SetupWelcomeTitle() string {
+	return pickLang("Welcome to AMDL", "欢迎使用 AMDL", "歡迎使用 AMDL", "AMDL へようこそ")
+}
+
+func SetupWelcomeSubtitle() string {
+	return pickLang(
+		"Native lossless ALAC, Dolby Atmos & Apple Music library downloads.",
+		"原生无损 ALAC、杜比全景声与 Apple Music 资料库本地归档。",
+		"原生無損 ALAC、杜比全景聲與 Apple Music 資料庫本機歸檔。",
+		"ネイティブ ALAC ロスレス・Dolby Atmos・ライブラリ保存。",
+	)
+}
+
+func SetupSignInTitle() string {
+	return pickLang("Sign in to Apple Music", "登录 Apple Music", "登入 Apple Music", "Apple Music にサインイン")
+}
+
+func SetupSignInSubtitle() string {
+	return pickLang(
+		"Sign in with your Apple ID directly on this computer.",
+		"在本机直接使用 Apple ID 登录，无需配置任何外部服务。",
+		"在本機直接使用 Apple ID 登入，無需設定任何外部服務。",
+		"外部ツールなしでこのパソコンから Apple ID でサインインします。",
+	)
+}
+
+func SetupReadyTitle() string {
+	return pickLang("You’re all set", "一切就绪", "一切就緒", "準備が整いました")
+}
+
+func SetupReadySubtitle() string {
+	return pickLang(
+		"Your Apple Music account and downloads folder are ready.",
+		"你的 Apple Music 账号与下载目录均已配置妥当。",
+		"你的 Apple Music 帳號與下載目錄皆已設定完成。",
+		"Apple Music アカウントと保存先フォルダの準備ができています。",
+	)
+}
+
+func SetupRemoteTitle() string {
+	return pickLang("Connect to Remote AMDL", "连接远程 AMDL", "連線至遠端 AMDL", "リモート AMDL に接続")
+}
+
+func SetupRemoteSubtitle() string {
+	return pickLang(
+		"Enter the address of an AMDL server on your network.",
+		"输入局域网或远程主机上运行的 AMDL 服务器地址。",
+		"輸入區域網路或遠端主機上執行的 AMDL 伺服器位址。",
+		"LAN またはリモートホスト上の AMDL サーバーアドレスを入力してください。",
+	)
+}
+
+func SetupStartAccountHint() string {
+	return pickLang(
+		"Sign in with your Apple ID right after starting.",
+		"点击下方启动后即可直接登录你的 Apple ID。",
+		"點擊下方啟動後即可直接登入你的 Apple ID。",
+		"起動後すぐに Apple ID でサインインできます。",
+	)
+}

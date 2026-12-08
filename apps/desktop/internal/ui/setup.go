@@ -9,6 +9,7 @@ import (
 
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/setup"
+	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
 )
 
@@ -18,8 +19,8 @@ import (
 // again. It changes the settings only through its own buttons: Start for
 // this computer, Use this server for a remote one.
 
-// setupWidth is the setup column's width.
-const setupWidth = 600
+// setupWidth is the focused welcome card column's width.
+const setupWidth = 456
 
 // statusLine is the height of a row's one-line status, whichever face it is
 // in.
@@ -111,46 +112,119 @@ func (a *App) setupScreen(k *Tokens) {
 		f.syncSignals()
 	}, nil)
 
-	ui.Row().Style(
-		style.Height(func() style.Length { return style.Px(max(52, bar.Get().Height)) }),
-		style.PaddingStart(func() float32 { return bar.Get().Left + 12 }),
-		style.PaddingEnd(18), style.Align(style.Center),
-	).DragWindow()
-	a.scrollArea("setup", 0, func() {
-		ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Padding(4, 24, 40, 24)).Children(func() {
-			ui.Column().Style(style.Width(setupWidth), style.MaxWidth(setupWidth), style.Gap(24)).Children(func() {
-				a.setupHead(k)
-				ui.DynamicOn(func() mode.Kind {
+	ui.Box().Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Overflow(style.Clip)).Children(func() {
+		widgets.ShowPrismBackdrop(k.Ground, k.Dark, a.FlatBackdrop)
+
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			ui.Row().Style(
+				style.Height(func() style.Length { return style.Px(max(52, bar.Get().Height)) }),
+				style.PaddingStart(func() float32 { return bar.Get().Left + 12 }),
+				style.PaddingEnd(18), style.Align(style.Center), style.Justify(style.End),
+			).DragWindow().Children(func() {
+				ui.Show(func() bool {
 					_ = a.sig.rev.Get()
-					return f.mode
-				}, func(m mode.Kind) {
-					switch m {
-					case mode.Remote:
-						a.setupRemote(k)
-					default:
-						a.setupLocal(k)
-					}
-					a.setupModeFootnote(k, m)
+					return !a.su.first
+				}, func() {
+					button(k, buttonGhost, locales.ActionClose(), nil).Style(style.Height(30)).OnClick(func() {
+						a.closeSetup()
+					})
+				})
+			})
+			ui.Column().Style(
+				style.Grow(1), style.Width(style.Fill),
+				style.Align(style.Center), style.Justify(style.Center),
+				style.Padding(0, 24, 48, 24),
+			).Children(func() {
+				ui.Column().Style(style.Width(setupWidth), style.MaxWidth(setupWidth), style.Gap(20), style.Align(style.Stretch)).Children(func() {
+					ui.DynamicOn(func() mode.Kind {
+						_ = a.sig.rev.Get()
+						return f.mode
+					}, func(m mode.Kind) {
+						switch m {
+						case mode.Remote:
+							a.setupHero(k, true, locales.SetupRemoteTitle(), locales.SetupRemoteSubtitle())
+							a.setupRemote(k)
+						default:
+							a.setupLocal(k)
+						}
+						a.setupModeFootnote(k, m)
+					})
 				})
 			})
 		})
-	}).Style(style.Grow(1))
+	})
 }
 
-func (a *App) setupHead(k *Tokens) {
-	ui.Row().Style(style.Gap(14), style.Align(style.Center)).Children(func() {
-		ui.Box().Style(style.Width(44), style.Height(44), style.Radius(radiusControl+padControl), style.Background(k.TileHome), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-			ui.Icon(icNote).Style(style.FontSize(22), style.TextColor(style.RGB(255, 255, 255)))
-		})
-		display(locales.SetupTitle(), 28).Style(style.Grow(1))
-		ui.Show(func() bool {
-			_ = a.sig.rev.Get()
-			return !a.su.first
-		}, func() {
-			button(k, buttonPlain, locales.ActionClose(), nil).OnClick(func() {
-				a.closeSetup()
+func (a *App) setupHero(k *Tokens, remote bool, title, subtitle string) {
+	ui.Column().Style(style.Align(style.Center), style.Gap(10), style.Padding(0, 8, 4, 8)).Children(func() {
+		if remote {
+			ui.Box().Style(
+				style.Width(60), style.Height(60), style.Radius(16),
+				style.Align(style.Center), style.Justify(style.Center),
+				style.BorderWidth(1), style.BorderColor(style.RGB(255, 255, 255).Alpha(0.16)),
+				ui.GradientFill(ui.LinearGradient{
+					Angle: 145,
+					Stops: []ui.GradientStop{
+						{Color: widgets.IconIndigo, At: 0},
+						{Color: style.Hex("#425ad4"), At: 1},
+					},
+				}),
+			).Children(func() {
+				ui.Icon(icServer).Style(style.FontSize(26), style.TextColor(style.RGB(255, 255, 255)))
 			})
+		} else {
+			// Native vector rendition of AMDL's signature four-bar spectrum app icon.
+			rim := style.RGB(255, 255, 255).Alpha(0.14)
+			if !k.Dark {
+				rim = style.RGB(0, 0, 0).Alpha(0.10)
+			}
+			ui.Box().Style(
+				style.Width(60), style.Height(60), style.Radius(16),
+				style.Background(style.Hex("#0a0a0a")),
+				style.BorderWidth(1), style.BorderColor(rim),
+				style.Align(style.Center), style.Justify(style.Center),
+			).Children(func() {
+				ui.Row().Style(style.Height(34), style.Gap(4), style.Align(style.End)).Children(func() {
+					bar := func(h float32, col style.Color) {
+						ui.Box().Style(style.Width(7), style.Height(h), style.Radius(radiusFull), style.Background(col))
+					}
+					bar(20, widgets.IconRose)
+					bar(34, widgets.IconAmber)
+					bar(15, widgets.IconMint)
+					bar(27, widgets.IconIndigo)
+				})
+			})
+		}
+		display(title, 24).Style(style.TextAlign(style.Center), style.Padding(4, 0, 0, 0))
+		if subtitle != "" {
+			ui.Text(subtitle).Style(style.FontSize(13), style.TextColor(k.Muted), style.TextAlign(style.Center), style.LineHeight(1.5))
+		}
+	})
+}
+
+// setupInfoRow renders a clean macOS-style welcome list item with a soft-tinted
+// icon well, title + subtitle, and optional right-side action or status badge.
+func setupInfoRow(k *Tokens, key string, ic *ui.SVG, wellBg, icColor style.Color, title, sub string, monoSub bool, right func()) {
+	ui.Row().Key(key).Style(style.MinHeight(64), style.Padding(12, 16, 12, 16), style.Gap(14), style.Align(style.Center)).Children(func() {
+		ui.Box().Style(
+			style.Width(36), style.Height(36), style.Radius(10), style.NoShrink(true),
+			style.Background(wellBg), style.Align(style.Center), style.Justify(style.Center),
+		).Children(func() {
+			ui.Icon(ic).Style(style.FontSize(16), style.TextColor(icColor))
 		})
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+			ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(true))
+			if sub != "" {
+				attrs := []style.Attr{style.FontSize(12), style.TextColor(k.Muted), style.SingleLine(true), style.Ellipsis("…")}
+				if monoSub {
+					attrs = append(attrs, style.Font(MonoFont), style.FontSize(11.5))
+				}
+				ui.Text(sub).Style(attrs...)
+			}
+		})
+		if right != nil {
+			right()
+		}
 	})
 }
 

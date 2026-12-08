@@ -16,8 +16,9 @@ import (
 // serverEvery is how often the setup screen refreshes while waiting on local startup.
 const serverEvery = 2 * time.Second
 
-// setupLocal is this computer's native checklist: Apple ID sign-in and
-// downloads folder. Zero wrapper, QEMU, or guest runtime setup is needed.
+// setupLocal is the primary native welcome & setup experience on this computer:
+// centered hero, direct Apple ID sign-in or connected summary, downloads folder,
+// and a prominent primary action button.
 func (a *App) setupLocal(k *Tokens) {
 	c := ui.Current()
 	f := &a.su
@@ -67,49 +68,62 @@ func (a *App) setupLocal(k *Tokens) {
 		f.login.syncSignals()
 	}, nil)
 
-	card(k).Style(style.Padding(0), style.Gap(0)).Dividers(style.Rule{Width: 1, Color: k.Line}).Children(func() {
-		setupSection(k, locales.SettingsNavAccount(), nil)
-		a.accountRow(k)
-		setupSection(k, locales.SetupDownloads(), nil)
-		a.folderRow(k, a.localApplied)
-	})
-
-	type setupFootKey struct {
-		applied bool
-		ready   int
-		total   int
-	}
-	ui.DynamicOn(func() setupFootKey {
+	ui.DynamicOn(func() setupAccountKind {
 		_ = a.sig.rev.Get()
-		applied := a.localApplied()
-		ready, total := a.setupLocalCounts(applied)
-		return setupFootKey{applied: applied, ready: ready, total: total}
-	}, func(fk setupFootKey) {
-		setupFoot(k, fk.ready, fk.total, func() {
-			switch {
-			case !fk.applied:
-				button(k, buttonPrimary, locales.ActionStart(), nil).Style(style.Height(36), style.Padding(0, 18, 0, 18)).OnClick(func() {
-					a.startLocal()
-				})
-			case fk.ready == fk.total:
-				button(k, buttonPrimary, locales.ActionOpenAMDL(), nil).Style(style.Height(36), style.Padding(0, 18, 0, 18)).OnClick(func() {
+		return a.setupAccountMode()
+	}, func(kind setupAccountKind) {
+		title, sub := locales.SetupWelcomeTitle(), locales.SetupWelcomeSubtitle()
+		switch kind {
+		case setupAccountReady:
+			title, sub = locales.SetupReadyTitle(), locales.SetupReadySubtitle()
+		case setupAccountCredentials, setupAccountCode, setupAccountStarting, setupAccountChecking, setupAccountStartErr:
+			title, sub = locales.SetupSignInTitle(), locales.SetupSignInSubtitle()
+		}
+		a.setupHero(k, false, title, sub)
+
+		switch kind {
+		case setupAccountCredentials, setupAccountCode:
+			a.setupSignInCard(k, kind)
+			a.setupFolderCard(k, a.localApplied)
+			ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Margin(-4, 0, -8, 0)).Children(func() {
+				button(k, buttonGhost, locales.SetupFinishLater(), nil).Style(style.Height(30)).OnClick(func() {
 					a.Go(ScreenHome)
 				})
-			default:
-				button(k, buttonPlain, locales.SetupFinishLater(), nil).Style(style.Height(36), style.Padding(0, 18, 0, 18)).OnClick(func() {
-					a.Go(ScreenHome)
-				})
-			}
-		})
+			})
+		default:
+			card(k).Style(
+				style.Padding(0), style.Gap(0), style.Radius(20),
+				style.BorderWidth(1), style.BorderColor(k.Line),
+			).Dividers(style.Rule{Width: 1, Color: k.Line}).Children(func() {
+				a.accountSummaryRow(k, kind)
+				a.folderRow(k, a.localApplied)
+			})
+			a.setupLocalCTA(k, kind)
+		}
 	})
 }
 
-func (a *App) setupLocalCounts(applied bool) (ready, total int) {
-	total = 1
-	if a.accountRowState(applied) == setup.Ready {
-		ready = 1
+func (a *App) setupLocalCTA(k *Tokens, kind setupAccountKind) {
+	switch kind {
+	case setupAccountUnchecked:
+		button(k, buttonPrimary, locales.ActionStart(), nil).Style(
+			style.Width(style.Fill), style.Height(42), style.Radius(12),
+		).OnClick(func() {
+			a.startLocal()
+		})
+	case setupAccountReady:
+		button(k, buttonPrimary, locales.ActionOpenAMDL(), nil).Style(
+			style.Width(style.Fill), style.Height(42), style.Radius(12),
+		).OnClick(func() {
+			a.Go(ScreenHome)
+		})
+	default:
+		button(k, buttonPlain, locales.SetupFinishLater(), nil).Style(
+			style.Width(style.Fill), style.Height(40), style.Radius(12),
+		).OnClick(func() {
+			a.Go(ScreenHome)
+		})
 	}
-	return ready, total
 }
 
 func (a *App) localApplied() bool {
@@ -121,28 +135,6 @@ func (a *App) startLocal() {
 	next.Mode = mode.Standalone
 	a.Act.ApplySettings(next)
 	a.Sync()
-}
-
-func (a *App) accountRowState(applied bool) setup.State {
-	w := a.Store.Server.Wrapper
-	l := &a.Store.Login
-	switch {
-	case !applied:
-		return setup.Unchecked
-	case a.Act.Starting():
-		return setup.Working
-	case a.Act.StartErr() != "":
-		return setup.Failed
-	case w == nil || !w.Ready:
-		return setup.Checking
-	case w.LoggedIn:
-		return setup.Ready
-	case l.LoginID != "":
-		return setup.Working
-	case a.waited(l.Busy, l.Since):
-		return setup.Working
-	}
-	return setup.Missing
 }
 
 type setupAccountKind int
@@ -179,86 +171,62 @@ func (a *App) setupAccountMode() setupAccountKind {
 	}
 }
 
-// accountRow is the native Apple ID sign-in row, two-step code included.
-func (a *App) accountRow(k *Tokens) {
+func (a *App) accountSummaryRow(k *Tokens, kind setupAccountKind) {
 	title := locales.AccountAppleID()
-	ui.DynamicOn(func() setupAccountKind {
-		_ = a.sig.rev.Get()
-		return a.setupAccountMode()
-	}, func(kind setupAccountKind) {
-		switch kind {
-		case setupAccountUnchecked:
-			setupRow(k, "account", setup.Unchecked, title, locales.SetupNotSignedIn(), false, nil, nil)
-		case setupAccountStarting:
-			setupRow(k, "account", setup.Working, title, locales.SetupStartingAMDL(), false, nil, nil)
-		case setupAccountStartErr:
-			ui.Dynamic(func() {
-				_ = a.sig.rev.Get()
-				setupRow(k, "account", setup.Failed, "AMDL", a.Act.StartErr(), false, func() {
-					button(k, buttonPlain, locales.ActionRestart(), nil).OnClick(func() {
-						a.Act.Reconnect()
-						a.Sync()
-					})
-				}, nil)
-			})
-		case setupAccountChecking:
-			setupRow(k, "account", setup.Checking, title, "", false, nil, nil)
-		case setupAccountReady:
-			ui.Dynamic(func() {
-				_ = a.sig.rev.Get()
-				var regions []string
-				if w := a.Store.Server.Wrapper; w != nil {
-					regions = w.Regions
-				}
-				setupRow(k, "account", setup.Ready, title, setup.AccountText(a.Store.Server.Accounts, regions), false, nil, nil)
-			})
-		case setupAccountCode, setupAccountCredentials:
-			statusKindFn := func() setup.State {
-				_ = a.sig.rev.Get()
-				return a.accountRowState(a.localApplied())
-			}
-			statusTextFn := func() string {
-				_ = a.sig.rev.Get()
-				l := &a.Store.Login
-				switch {
-				case l.LoginID != "":
-					return locales.SetupCodeSent()
-				case a.waited(l.Busy, l.Since):
-					return locales.SetupSigningIn()
-				default:
-					return locales.SetupNotSignedIn()
-				}
-			}
-			ui.Column().Key("account").Style(style.Padding(12, padCard), style.Gap(10)).Children(func() {
-				ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
-					ui.Dynamic(func() {
-						setupGlyph(k, statusKindFn())
-					})
-					ui.Column().Style(style.Grow(1), style.Shrink(1), style.Gap(2)).Children(func() {
-						ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(600))
-						ui.Row().Style(style.Height(statusLine), style.Align(style.Center)).Children(func() {
-							ui.Text(statusTextFn).Style(style.FontSize(12), style.TextColor(k.Muted), style.SingleLine(true), style.Ellipsis("…"))
-						})
-					})
-				})
-				ui.Column().Style(style.PaddingStart(30), style.Gap(8)).Children(func() {
-					if kind == setupAccountCode {
-						a.setupCode(k)
-					} else {
-						a.setupCredentials(k)
-					}
-					ui.Show(func() bool {
-						_ = a.sig.rev.Get()
-						return a.Store.Login.Err != ""
-					}, func() {
-						ui.Text(func() string {
-							_ = a.sig.rev.Get()
-							return a.Store.Login.Err
-						}).Style(style.FontSize(12), style.TextColor(k.Bad))
-					})
+	switch kind {
+	case setupAccountUnchecked:
+		setupInfoRow(k, "account", icPerson, k.AccentSoft, k.Accent, title, locales.SetupStartAccountHint(), false, nil)
+	case setupAccountStarting:
+		setupInfoRow(k, "account", icPerson, k.Wash, k.Muted, title, locales.SetupStartingAMDL(), false, func() {
+			ui.Spinner().Style(style.FontSize(16), style.TextColor(k.Accent))
+		})
+	case setupAccountChecking:
+		setupInfoRow(k, "account", icPerson, k.Wash, k.Muted, title, locales.SetupStartingAMDL(), false, func() {
+			ui.Spinner().Style(style.FontSize(16), style.TextColor(k.Accent))
+		})
+	case setupAccountStartErr:
+		ui.Dynamic(func() {
+			_ = a.sig.rev.Get()
+			setupInfoRow(k, "account", icWarn, k.BadSoft, k.Bad, "AMDL", a.Act.StartErr(), false, func() {
+				button(k, buttonPlain, locales.ActionRestart(), nil).Style(style.Height(30)).OnClick(func() {
+					a.Act.Reconnect()
+					a.Sync()
 				})
 			})
+		})
+	case setupAccountReady:
+		ui.Dynamic(func() {
+			_ = a.sig.rev.Get()
+			var regions []string
+			if w := a.Store.Server.Wrapper; w != nil {
+				regions = w.Regions
+			}
+			setupInfoRow(k, "account", icPerson, k.OKSoft, k.OK, title, setup.AccountText(a.Store.Server.Accounts, regions), false, func() {
+				pill(k, pillOK, icCheck, locales.StatusSignedIn())
+			})
+		})
+	}
+}
+
+func (a *App) setupSignInCard(k *Tokens, kind setupAccountKind) {
+	card(k).Key("account").Style(
+		style.Padding(20), style.Gap(12), style.Radius(20),
+		style.BorderWidth(1), style.BorderColor(k.Line),
+	).Children(func() {
+		if kind == setupAccountCode {
+			a.setupCode(k)
+		} else {
+			a.setupCredentials(k)
 		}
+		ui.Show(func() bool {
+			_ = a.sig.rev.Get()
+			return a.Store.Login.Err != ""
+		}, func() {
+			ui.Text(func() string {
+				_ = a.sig.rev.Get()
+				return loginError(a.Store.Login.Code, a.Store.Login.Err)
+			}).Style(style.FontSize(12), style.TextColor(k.Bad), style.LineHeight(1.45))
+		})
 	})
 }
 
@@ -280,34 +248,39 @@ func (a *App) setupCredentials(k *Tokens) {
 		f.sent = true
 		a.Sync()
 	}
-	ui.Row().Style(style.Gap(8)).Children(func() {
-		user := field(k, "setup-apple-id", f.userSig, locales.AccountAppleID(), false)
+	ui.Column().Style(style.Gap(10)).Children(func() {
+		userBox, user := fieldBox(k, "setup-apple-id", f.userSig, locales.AccountAppleID(), false)
+		userBox.Style(style.Height(38), style.Width(style.Fill))
 		user.OnChange(func() {
 			f.user = f.userSig.Peek()
 			a.Sync()
 		}).OnSubmit(submit)
 		user.Disabled(waitFn)
+
 		box, pass := fieldBox(k, "setup-password", f.passSig, locales.AccountPassword(), false)
+		box.Style(style.Height(38), style.Width(style.Fill))
 		pass.Password(true).OnChange(func() {
 			f.pass = f.passSig.Peek()
 			a.Sync()
 		}).OnSubmit(submit)
 		pass.Disabled(waitFn)
-		box.Style(style.Grow(1))
-		ui.Show(waitFn, func() {
-			button(k, buttonGhost, locales.ActionCancel(), nil).Style(style.Height(32)).OnClick(func() {
-				a.Store.CancelLogin()
-				a.Sync()
+
+		ui.Row().Style(style.Gap(8), style.Padding(4, 0, 0, 0)).Children(func() {
+			ui.DynamicOn(waitFn, func(wait bool) {
+				text := locales.ActionLogIn()
+				if wait {
+					text = locales.ActionLoggingIn()
+				}
+				button(k, buttonPrimary, text, nil).Disabled(func() bool {
+					return f.userSig.Get() == "" || f.passSig.Get() == "" || waitFn()
+				}).Style(style.Grow(1), style.Height(40), style.Radius(10)).OnClick(submit)
 			})
-		})
-		ui.DynamicOn(waitFn, func(wait bool) {
-			text := locales.ActionLogIn()
-			if wait {
-				text = locales.ActionLoggingIn()
-			}
-			buttonRoom(k, buttonPrimary, text, locales.ActionLoggingIn(), nil, false).Disabled(func() bool {
-				return f.userSig.Get() == "" || f.passSig.Get() == "" || waitFn()
-			}).Style(style.Height(32)).OnClick(submit)
+			ui.Show(waitFn, func() {
+				button(k, buttonPlain, locales.ActionCancel(), nil).Style(style.Height(40), style.Radius(10)).OnClick(func() {
+					a.Store.CancelLogin()
+					a.Sync()
+				})
+			})
 		})
 	})
 }
@@ -330,40 +303,53 @@ func (a *App) setupCode(k *Tokens) {
 		f.sent = true
 		a.Sync()
 	}
-	ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+	ui.Column().Style(style.Gap(10)).Children(func() {
+		ui.Text(locales.AccountCodePrompt()).Style(style.FontSize(13), style.FontWeight(600))
 		box, in := fieldBox(k, "setup-code", f.codeSig, locales.AccountSixDigitCode(), true)
-		box.Style(style.Grow(0), style.Width(160))
+		box.Style(style.Height(40), style.Width(style.Fill))
 		in.OnChange(func() {
 			f.code = f.codeSig.Peek()
 			a.Sync()
 		}).OnSubmit(submit)
 		in.Disabled(waitFn)
-		ui.DynamicOn(waitFn, func(wait bool) {
-			text := locales.ActionVerify()
-			if wait {
-				text = locales.ActionVerifying()
-			}
-			buttonRoom(k, buttonPrimary, text, locales.ActionVerifying(), nil, false).Disabled(func() bool {
-				return !sixDigits(f.codeSig.Get()) || waitFn()
-			}).Style(style.Height(32)).OnClick(submit)
-			again := locales.ActionStartOver()
-			if wait {
-				again = locales.ActionCancel()
-			}
-			buttonRoom(k, buttonGhost, again, locales.ActionStartOver(), nil, false).Style(style.Height(32)).OnClick(func() {
-				a.Store.CancelLogin()
-				f.code = ""
-				f.codeSig.Set("")
-				a.Sync()
+
+		ui.Row().Style(style.Gap(8), style.Padding(4, 0, 0, 0)).Children(func() {
+			ui.DynamicOn(waitFn, func(wait bool) {
+				text := locales.ActionVerify()
+				if wait {
+					text = locales.ActionVerifying()
+				}
+				button(k, buttonPrimary, text, nil).Disabled(func() bool {
+					return !sixDigits(f.codeSig.Get()) || waitFn()
+				}).Style(style.Grow(1), style.Height(40), style.Radius(10)).OnClick(submit)
+				again := locales.ActionStartOver()
+				if wait {
+					again = locales.ActionCancel()
+				}
+				button(k, buttonPlain, again, nil).Style(style.Height(40), style.Radius(10)).OnClick(func() {
+					a.Store.CancelLogin()
+					f.code = ""
+					f.codeSig.Set("")
+					a.Sync()
+				})
 			})
 		})
+	})
+}
+
+func (a *App) setupFolderCard(k *Tokens, appliedFn func() bool) {
+	card(k).Style(
+		style.Padding(0), style.Gap(0), style.Radius(16),
+		style.BorderWidth(1), style.BorderColor(k.Line),
+	).Children(func() {
+		a.folderRow(k, appliedFn)
 	})
 }
 
 // folderRow is where downloads go and the room left there, as the running
 // backend reports it.
 func (a *App) folderRow(k *Tokens, appliedFn func() bool) {
-	title := locales.SetupFolder()
+	title := locales.SetupDownloads()
 	type folderRowKey struct {
 		path  string
 		state setup.State
@@ -386,16 +372,20 @@ func (a *App) folderRow(k *Tokens, appliedFn func() bool) {
 		return folderRowKey{path: st.Path, state: line.State, text: line.Text}
 	}, func(fk folderRowKey) {
 		if fk.path == "" {
-			setupRow(k, "folder", setup.Unchecked, title, fk.text, true, nil, nil)
+			setupInfoRow(k, "folder", icDisk, k.Wash, k.Muted, title, fk.text, true, nil)
 			return
 		}
-		setupRow(k, "folder", fk.state, title, fk.text, false, func() {
-			button(k, buttonGhost, locales.ActionChangeEllipsis(), nil).OnClick(func() {
+		wellBg, icColor := k.Wash, k.Muted
+		if fk.state == setup.Failed {
+			wellBg, icColor = k.BadSoft, k.Bad
+		}
+		setupInfoRow(k, "folder", icDisk, wellBg, icColor, title, fk.text, false, func() {
+			button(k, buttonGhost, locales.ActionChangeEllipsis(), nil).Style(style.Height(30)).OnClick(func() {
 				a.Act.ChooseFolder(fk.path, func(dir string) {
 					a.Store.SetConfig("download.downloads_dir", dir)
 					a.Sync()
 				})
 			})
-		}, nil)
+		})
 	})
 }
