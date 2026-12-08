@@ -8,16 +8,21 @@ name: Desktop
 # job. Run by hand via workflow_dispatch to rehearse (upload=false) or upload
 # directly to an existing release tag (upload=true).
 #
-# macOS runner routing:
-#   1. select-macos probes whether a repository self-hosted macOS runner
+# macOS runner routing (parallel race):
+#   1. macos-race probes whether a repository self-hosted macOS runner
 #      ([self-hosted, macOS, amdl-macos]) is online (via MACOS_RUNNER_PROBE_TOKEN
-#      with Administration: Read-only). Offline, missing token, disabled via
-#      vars.MACOS_SELF_HOSTED_ENABLED=false, or any API error falls back
-#      immediately to GitHub's macos-latest without queuing.
-#   2. Even if pre-flight selects the self-hosted runner, build-macos-selfhosted
-#      uses continue-on-error: true and exports `built=true` only after final
-#      artifact/release upload; any failure or timeout triggers build-macos on
-#      macos-latest automatically so releases never stall or fail on host issues.
+#      with Administration: Read-only).
+#   2. When an online self-hosted runner is available (and not disabled via
+#      vars.MACOS_SELF_HOSTED_ENABLED=false), macos-race dispatches two isolated
+#      desktop-macos-worker.yml runs in parallel — one on GitHub's official
+#      macos-latest runner and one on [self-hosted, macOS, amdl-macos].
+#   3. Whichever worker finishes first with a verified desktop-macOS artifact
+#      wins; macos-race cancels the slower run immediately (even if still
+#      queued), attaches the winning desktop-macOS artifact to this run, and
+#      performs the single authoritative release upload when upload=true.
+#   4. If the self-hosted runner is offline, disabled, on a fork, missing the
+#      probe token, or worker dispatch is unavailable, build-macos runs directly
+#      on macos-latest without dispatch overhead.
 on:
   workflow_call:
     inputs:
@@ -54,54 +59,6 @@ permissions:
   contents: read
 
 jobs:
-  select-macos:
-    name: Select macOS runner
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      use_self_hosted: ${{ steps.pick.outputs.use_self_hosted }}
-      macos_runner: ${{ steps.pick.outputs.macos_runner }}
-      reason: ${{ steps.pick.outputs.reason }}
-    steps:
-      - name: Checkout runner selector
-        uses: actions/checkout@v7
-        with:
-          sparse-checkout: .github/scripts/select-macos-runner.mjs
-          sparse-checkout-cone-mode: false
-          fetch-depth: 1
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: '26'
-
-      - name: Probe self-hosted macOS runner availability
-        id: pick
-        env:
-          MACOS_SELF_HOSTED_ENABLED: ${{ vars.MACOS_SELF_HOSTED_ENABLED }}
-          IS_OFFICIAL_REPO: ${{ github.repository == 'AMDL-Web/apple-music-downloader' }}
-          IS_ALLOWED_EVENT: ${{ github.event_name == 'workflow_call' || github.event_name == 'workflow_dispatch' }}
-          HAS_TOKEN: ${{ secrets.MACOS_RUNNER_PROBE_TOKEN != '' }}
-          MACOS_RUNNER_PROBE_TOKEN: ${{ secrets.MACOS_RUNNER_PROBE_TOKEN }}
-        run: |
-          set -eu
-          runners_file=""
-          probe_error=false
-          if [ "$HAS_TOKEN" = "true" ] && [ "$IS_OFFICIAL_REPO" = "true" ] && [ "$IS_ALLOWED_EVENT" = "true" ]; then
-            runners_file=$(mktemp)
-            if ! curl -fsS --connect-timeout 5 --max-time 15 \
-              -H "Accept: application/vnd.github+json" \
-              -H "Authorization: Bearer $MACOS_RUNNER_PROBE_TOKEN" \
-              -H "X-GitHub-Api-Version: 2022-11-28" \
-              "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runners?per_page=100" \
-              -o "$runners_file"; then
-              probe_error=true
-            fi
-          fi
-          RUNNERS_FILE="$runners_file" PROBE_ERROR="$probe_error" \
-            node .github/scripts/select-macos-runner.mjs
-          rm -f "$runners_file"
-
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
@@ -137,44 +94,155 @@ jobs:
           mygo-updater-public-key: ${{ vars.MYGO_UPDATER_PUBLIC_KEY }}
           mygo-updater-private-key: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
 
-  build-macos-selfhosted:
-    name: macOS (self-hosted)
-    needs: select-macos
-    if: ${{ needs.select-macos.outputs.use_self_hosted == 'true' }}
-    runs-on: [self-hosted, macOS, amdl-macos]
-    timeout-minutes: 15
-    continue-on-error: true
+  macos-race:
+    name: macOS (race)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write
+      actions: write
     outputs:
-      built: ${{ steps.desktop.outputs.built }}
+      use_self_hosted: ${{ steps.pick.outputs.use_self_hosted }}
+      macos_mode: ${{ steps.pick.outputs.macos_mode }}
+      reason: ${{ steps.pick.outputs.reason }}
+      fallback_direct: ${{ steps.pick.outputs.use_self_hosted != 'true' || steps.race.outputs.fallback_direct == 'true' }}
+      winner_runner: ${{ steps.race.outputs.winner_runner }}
+      winner_run_id: ${{ steps.race.outputs.winner_run_id }}
     steps:
-      - name: Checkout source
+      - name: Check the version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if ! printf '%s' "$VERSION" | grep -qxE 'v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?'; then
+            echo "::error::Version \"$VERSION\" is not vX.Y.Z (an optional suffix like -pre.1 or -rc.1 is allowed)."
+            exit 1
+          fi
+
+      - name: Checkout macOS race scripts
         uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
+          sparse-checkout: |
+            .github/scripts/select-macos-runner.mjs
+            .github/scripts/race-macos-builds.mjs
+          sparse-checkout-cone-mode: false
           fetch-depth: 1
 
-      - name: Build and verify desktop packages
-        id: desktop
-        uses: ./.github/actions/desktop-build
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
         with:
-          target-os: macOS
-          platforms: 'darwin/arm64,darwin/amd64'
-          files: '*/*.dmg'
-          count: '2'
-          version: ${{ inputs.version }}
-          commit: ${{ inputs.commit }}
-          build-date: ${{ inputs.build_date }}
-          upload: ${{ inputs.upload }}
-          gh-token: ${{ github.token }}
-          mygo-updater-public-key: ${{ vars.MYGO_UPDATER_PUBLIC_KEY }}
-          mygo-updater-private-key: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+          node-version: '26'
+
+      - name: Probe self-hosted macOS runner availability
+        id: pick
+        env:
+          MACOS_SELF_HOSTED_ENABLED: ${{ vars.MACOS_SELF_HOSTED_ENABLED }}
+          IS_OFFICIAL_REPO: ${{ github.repository == 'AMDL-Web/apple-music-downloader' }}
+          IS_ALLOWED_EVENT: ${{ github.event_name == 'workflow_call' || github.event_name == 'workflow_dispatch' }}
+          HAS_TOKEN: ${{ secrets.MACOS_RUNNER_PROBE_TOKEN != '' }}
+          MACOS_RUNNER_PROBE_TOKEN: ${{ secrets.MACOS_RUNNER_PROBE_TOKEN }}
+        run: |
+          set -eu
+          runners_file=""
+          probe_error=false
+          if [ "$HAS_TOKEN" = "true" ] && [ "$IS_OFFICIAL_REPO" = "true" ] && [ "$IS_ALLOWED_EVENT" = "true" ]; then
+            runners_file=$(mktemp)
+            if ! curl -fsS --connect-timeout 5 --max-time 15 \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer $MACOS_RUNNER_PROBE_TOKEN" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runners?per_page=100" \
+              -o "$runners_file"; then
+              probe_error=true
+            fi
+          fi
+          RUNNERS_FILE="$runners_file" PROBE_ERROR="$probe_error" \
+            node .github/scripts/select-macos-runner.mjs
+          rm -f "$runners_file"
+
+      - name: Race official and self-hosted macOS builds
+        id: race
+        if: steps.pick.outputs.use_self_hosted == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKER_WORKFLOW: desktop-macos-worker.yml
+          DISPATCH_REF: ${{ github.ref_name }}
+          CHECKOUT_REF: ${{ (inputs.upload == true || inputs.upload == 'true') && inputs.version || github.sha }}
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ inputs.commit }}
+          BUILD_DATE: ${{ inputs.build_date }}
+          RACE_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+          STATE_FILE: ${{ runner.temp }}/macos-race-state.json
+        run: node .github/scripts/race-macos-builds.mjs
+
+      - name: Cancel lingering macOS worker runs
+        if: always() && steps.pick.outputs.use_self_hosted == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATE_FILE: ${{ runner.temp }}/macos-race-state.json
+        run: node .github/scripts/race-macos-builds.mjs --cleanup
+
+      - name: Download winning macOS artifact
+        if: steps.pick.outputs.use_self_hosted == 'true' && steps.race.outputs.fallback_direct != 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: desktop-macOS
+          run-id: ${{ steps.race.outputs.winner_run_id }}
+          github-token: ${{ github.token }}
+          path: apps/desktop/out
+
+      - name: Verify winning macOS artifact layout
+        if: steps.pick.outputs.use_self_hosted == 'true' && steps.race.outputs.fallback_direct != 'true'
+        env:
+          SIGNED_UPDATES: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY != '' }}
+        run: |
+          set -eu
+          for arch in arm64 amd64; do
+            dmg=$(find apps/desktop/out/packages -maxdepth 1 -name "*-${arch}.dmg" | head -n 1)
+            if [ -z "$dmg" ]; then
+              echo "::error::winning macOS artifact missing DMG for $arch"
+              exit 1
+            fi
+            if [ "$SIGNED_UPDATES" = "true" ]; then
+              arc=$(find apps/desktop/out/packages -maxdepth 1 -name "*-darwin-${arch}.tar.gz" | head -n 1)
+              test -f "$arc"
+              test -f "apps/desktop/out/manifests/update-darwin-${arch}.json"
+            fi
+          done
+          ls -la apps/desktop/out/packages
+          if [ -d apps/desktop/out/manifests ]; then ls -la apps/desktop/out/manifests; fi
+
+      - name: Attach winning macOS artifact to run
+        if: steps.pick.outputs.use_self_hosted == 'true' && steps.race.outputs.fallback_direct != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-macOS
+          path: apps/desktop/out
+          overwrite: true
+          if-no-files-found: error
+
+      - name: Upload winning macOS packages to release
+        if: steps.pick.outputs.use_self_hosted == 'true' && steps.race.outputs.fallback_direct != 'true' && (inputs.upload == true || inputs.upload == 'true')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -eu
+          gh release upload "$VERSION" apps/desktop/out/packages/* --clobber --repo "$GITHUB_REPOSITORY"
+          manifests=()
+          if [ -d apps/desktop/out/manifests ]; then
+            for m in apps/desktop/out/manifests/*.json; do
+              if [ -f "$m" ]; then manifests+=("$m"); fi
+            done
+          fi
+          if [ "${#manifests[@]}" -gt 0 ]; then
+            gh release upload "$VERSION" "${manifests[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+          fi
 
   build-macos:
     name: macOS
-    needs: [select-macos, build-macos-selfhosted]
-    if: ${{ !cancelled() && (needs.select-macos.outputs.use_self_hosted != 'true' || needs.build-macos-selfhosted.outputs.built != 'true') }}
+    needs: macos-race
+    if: ${{ !cancelled() && needs.macos-race.result == 'success' && needs.macos-race.outputs.fallback_direct == 'true' }}
     runs-on: macos-latest
     timeout-minutes: 25
     permissions:
@@ -196,6 +264,7 @@ jobs:
           version: ${{ inputs.version }}
           commit: ${{ inputs.commit }}
           build-date: ${{ inputs.build_date }}
+          cache-scope: desktop-macOS-hosted
           upload: ${{ inputs.upload }}
           gh-token: ${{ github.token }}
           mygo-updater-public-key: ${{ vars.MYGO_UPDATER_PUBLIC_KEY }}
