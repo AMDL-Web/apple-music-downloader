@@ -142,3 +142,47 @@ func TestShowStageBarEasesDiscreteProgressJumps(t *testing.T) {
 		t.Fatalf("expected smooth progressive stage fill widths start < early < mid < end, got start=%d early=%d mid=%d end=%d", startW, earlyW, midW, endW)
 	}
 }
+
+func TestShowStageBarSkipsRepaintWhenStateUnchanged(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	rev := ui.NewSignal(uint64(1))
+	dl := ui.NewSignal(0.5)
+	tt := ui.NewTester(func() {
+		ui.Row().Style(style.Padding(0, 10)).Children(func() {
+			ui.Box().Style(style.Width(300)).Children(func() {
+				ShowStageBar("bar", func() StageBar {
+					_ = rev.Get()
+					return StageBar{
+						Stages: progress.Stages{1, dl.Get()},
+						Color:  toUI(red),
+						Track:  toUI(grey),
+						Height: 10,
+						Gap:    2,
+					}
+				})
+			})
+		})
+	}, 320, 10)
+	tt.SetScale(1)
+	tt.Advance(time.Second)
+	tt.Frame()
+
+	before := tt.Stats()
+	for i := uint64(2); i <= 10; i++ {
+		rev.Set(i)
+	}
+	if tt.FrameRequested() {
+		t.Fatal("unrelated rev bumps requested a repaint for an unchanged StageBar")
+	}
+	tt.Frame()
+	if got := tt.Stats().Painted; got != before.Painted {
+		t.Fatalf("unchanged StageBar repainted on unrelated rev bumps: painted %d -> %d", before.Painted, got)
+	}
+
+	// Genuine progress update still triggers animation and repaint.
+	dl.Set(0.9)
+	if !tt.FrameRequested() {
+		t.Fatal("expected repaint request after genuine stage change")
+	}
+}

@@ -184,6 +184,7 @@ func (a *App) albumTracks(k *Tokens, accent func() style.Color, bar *ui.Animated
 		listKey = "page:" + a.pageKey
 	}
 	st := a.albumListState(listKey)
+	live := &albumLiveCache{}
 
 	rows := ui.NewMemoFunc(func() []albumRow {
 		_ = a.sig.rev.Get()
@@ -231,7 +232,7 @@ func (a *App) albumTracks(k *Tokens, accent func() style.Color, bar *ui.Animated
 					return client.AlbumTrack{ID: r.trackID}
 				}
 				initial := ui.Untrack(lookupTrack)
-				a.trackLine(k, initial, func() client.AlbumTrack {
+				a.trackLine(k, live, initial, func() client.AlbumTrack {
 					t := lookupTrack()
 					if t.Name == "" && initial.Name != "" {
 						return initial
@@ -246,39 +247,77 @@ func (a *App) albumTracks(k *Tokens, accent func() style.Color, bar *ui.Animated
 	})
 }
 
-func (a *App) albumTrackLive(t client.AlbumTrack, trackIdx int) (albumArtist string, albumMark store.MarkState, listed bool, m trackMark, nextLit bool) {
+// albumLiveCache caches the active job's items and AdamID index once per
+// a.sig.rev revision so every visible trackLine binding resolves its item in
+// O(1) instead of rescanning the job item slice on every binding call.
+type albumLiveCache struct {
+	rev         uint64
+	albumArtist string
+	albumMark   store.MarkState
+	listed      bool
+	items       []domain.JobItem
+	byAdamID    map[string]int
+}
+
+func (c *albumLiveCache) refresh(a *App, rev uint64) {
+	if c.rev == rev {
+		return
+	}
+	c.rev = rev
 	s := a.Store
 	p := &s.Search.Album
-	al := &p.Album
-	albumArtist = al.ArtistName
+	c.albumArtist = p.Album.ArtistName
+	c.albumMark = store.MarkNone
+	c.items = nil
 	j := s.Detail()
-	var items []domain.JobItem
 	run := j
 	if j != nil {
-		albumMark = jobMark(j)
-		items = s.JobItems(j.ID)
+		c.albumMark = jobMark(j)
+		c.items = s.JobItems(j.ID)
 	} else {
 		var job string
-		if albumMark, job = s.HitMark(a.albumPageHit(p)); albumMark != store.MarkNone {
-			items = s.JobItems(job)
+		if c.albumMark, job = s.HitMark(a.albumPageHit(p)); c.albumMark != store.MarkNone {
+			c.items = s.JobItems(job)
 			run = s.Job(job)
 		}
 	}
-	listed = runListed(run, items)
-	findItem := func(id string) *domain.JobItem {
-		if id == "" {
-			return nil
-		}
-		for i := range items {
-			if items[i].AdamID == id {
-				return &items[i]
+	c.listed = runListed(run, c.items)
+	if len(c.items) == 0 {
+		clear(c.byAdamID)
+		return
+	}
+	if c.byAdamID == nil {
+		c.byAdamID = make(map[string]int, len(c.items))
+	} else {
+		clear(c.byAdamID)
+	}
+	for i := range c.items {
+		if aid := c.items[i].AdamID; aid != "" {
+			if _, exists := c.byAdamID[aid]; !exists {
+				c.byAdamID[aid] = i
 			}
 		}
+	}
+}
+
+func (c *albumLiveCache) item(adamID string) *domain.JobItem {
+	if adamID == "" || len(c.items) == 0 {
 		return nil
 	}
-	m.mark, m.item = s.TrackMarkWith(t, albumMark, findItem(t.ID))
+	if i, ok := c.byAdamID[adamID]; ok && i < len(c.items) {
+		return &c.items[i]
+	}
+	return nil
+}
+
+func (a *App) albumTrackLive(live *albumLiveCache, t client.AlbumTrack, trackIdx int) (albumArtist string, albumMark store.MarkState, listed bool, m trackMark, nextLit bool) {
+	live.refresh(a, a.sig.rev.Get())
+	s := a.Store
+	al := &s.Search.Album.Album
+	albumArtist, albumMark, listed = live.albumArtist, live.albumMark, live.listed
+	m.mark, m.item = s.TrackMarkWith(t, albumMark, live.item(t.ID))
 	if trackIdx+1 < len(al.Tracks) {
-		if nit := findItem(al.Tracks[trackIdx+1].ID); nit != nil && trackLit(nit) {
+		if nit := live.item(al.Tracks[trackIdx+1].ID); nit != nil && trackLit(nit) {
 			nextLit = true
 		}
 	}
@@ -381,14 +420,14 @@ func (m trackMark) lit() bool { return m.item != nil && trackLit(m.item) }
 // length, and its state: the job's for a song its album's job holds, else
 // a check for one on disk, the queue's mark for one on its way, else a
 // download of the song alone while the row is pointed at.
-func (a *App) trackLine(k *Tokens, initial client.AlbumTrack, curTrack func() client.AlbumTrack, rowKey string, trackIdx int, accent func() style.Color, bar *ui.Animated) {
+func (a *App) trackLine(k *Tokens, live *albumLiveCache, initial client.AlbumTrack, curTrack func() client.AlbumTrack, rowKey string, trackIdx int, accent func() style.Color, bar *ui.Animated) {
 	s := a.Store
 	pointed := ui.NewSignal(false)
 
 	rowState := func() (t client.AlbumTrack, th client.SearchHit, albumArtist string, albumMark store.MarkState, listed bool, m trackMark, nextLit, queued, wait, lit bool) {
 		t = curTrack()
 		th = store.TrackHit(t)
-		albumArtist, albumMark, listed, m, nextLit = a.albumTrackLive(t, trackIdx)
+		albumArtist, albumMark, listed, m, nextLit = a.albumTrackLive(live, t, trackIdx)
 		queued = albumMark == store.MarkActive && !listed && m.item == nil && m.mark == store.MarkNone
 		since, starting := s.Search.Starting[a.hitKey(th)]
 		wait = a.waited(starting, since)

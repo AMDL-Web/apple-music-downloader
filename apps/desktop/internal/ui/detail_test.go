@@ -287,3 +287,178 @@ func TestWindowHiddenPausesServerPolling(t *testing.T) {
 		return len(a.Store.Server.Accounts) == 1 && a.Store.Server.Accounts[0].ID == "a2"
 	})
 }
+
+// Regression test for #303: continuous scrolling in a 48-track multi-disc
+// album during an active download must keep scroll anchoring exact across
+// interleaved SSE progress Sync ticks, preserve scene reuse without per-frame
+// full-window SetThemes repaints, and settle cleanly after scrollHold+fadeOut.
+func TestAlbumTrackListScrollDuringDownloadAvoidsFullWindowRepaints(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "dark"
+	a.FlatBackdrop = true
+	a.EdgeFades = true
+
+	now := time.Now()
+	const totalTracks = 48
+	tracks := make([]client.AlbumTrack, totalTracks)
+	items := make([]domain.JobItem, totalTracks)
+	doneProg := domain.ItemProgress{Resolved: true, Download: 1, Decrypt: 1, Remuxed: true, Verified: true, Tagged: true, Saved: true}
+	for i := range totalTracks {
+		disc := 1
+		num := i + 1
+		if i >= 24 {
+			disc = 2
+			num = i - 23
+		}
+		adamID := fmt.Sprintf("trk-%02d", i+1)
+		title := fmt.Sprintf("Soundtrack Track %02d", i+1)
+		tracks[i] = client.AlbumTrack{
+			ID: adamID, DiscNumber: disc, TrackNumber: num,
+			Name: title, ArtistName: "Composer", DurationMS: 185000,
+		}
+		st := domain.ItemQueued
+		prog := domain.ItemProgress{}
+		var size int64
+		switch {
+		case i < 10:
+			st, prog, size = domain.ItemCompleted, doneProg, 12_000_000
+		case i == 10 || i == 11:
+			st = domain.ItemDownloading
+			prog = domain.ItemProgress{Resolved: true, Download: 0.25}
+		}
+		items[i] = domain.JobItem{
+			ID: fmt.Sprintf("it-%02d", i+1), JobID: "j-48", Index: i + 1,
+			AdamID: adamID, Title: title, Status: st, Progress: prog,
+			Codec: "alac", BitDepth: 16, SampleRate: 44100, FileSize: size, DurationMS: 185000,
+		}
+	}
+
+	job := domain.Job{
+		ID: "j-48", Type: "album", Status: domain.JobRunning,
+		Input:        "https://music.apple.com/cn/album/ost/4800",
+		ResourceKind: domain.ResourceAlbum, ResourceID: "4800",
+		Title: "OST Vol.3", ArtistName: "Composer", Storefront: "cn",
+		TotalItems: totalTracks, CompletedItems: 10, CreatedAt: now, StartedAt: &now,
+	}
+	a.Store.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{job}})
+	a.Store.Job("j-48").Items = items
+	a.OpenJob("j-48")
+	a.Store.Search.Album.Status = store.SearchReady
+	a.Store.Search.Album.Album = client.Album{
+		ID: "4800", Title: "OST Vol.3", ArtistName: "Composer",
+		DiscCount: 2, TrackCount: totalTracks, Tracks: tracks,
+	}
+	a.Sync()
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	tt.SetScale(1)
+	tt.SetDark(true)
+	for range 10 {
+		tt.Advance(30 * time.Millisecond)
+	}
+
+	scrollPt := ui.Point{X: 500, Y: 560}
+	// Enter active scrolling and scroll past the first few rows so the viewport
+	// sits mid-row (where a stale height wipe would jump).
+	tt.Scroll(scrollPt, 0, 80)
+	tt.Frame()
+	if !a.sig.scrolling.Peek() {
+		t.Fatal("expected scrolling signal to become true after first scroll")
+	}
+
+	// Capture steady-state scrolled counter and verify consecutive scroll frames
+	// neither re-run scrollbars/SetThemes nor lose scene-op reuse.
+	scrolledAfterStart := a.sig.scrolled.Peek()
+	var anchorTitle string
+	var anchorBefore ui.Rect
+	for i := range totalTracks {
+		name := fmt.Sprintf("Soundtrack Track %02d", i+1)
+		if r, ok := tt.Find(name); ok && r.Y > 420 && r.Y < 680 {
+			anchorTitle, anchorBefore = name, r
+			break
+		}
+	}
+	if anchorTitle == "" {
+		t.Fatalf("no visible anchor track found in %q", tt.Texts())
+	}
+
+	statsBefore := tt.Stats()
+	const steps = 4
+	const stepDY float32 = 12
+	for step := range steps {
+		// Simulate an SSE progress tick on active tracks before each scroll step.
+		a.Store.Job("j-48").Items[10].Progress.Download = 0.30 + float64(step)*0.1
+		a.Store.Job("j-48").Items[11].Progress.Download = 0.28 + float64(step)*0.08
+		a.Sync()
+		tt.Scroll(scrollPt, 0, stepDY)
+		tt.Frame()
+	}
+	statsAfter := tt.Stats()
+
+	if got := a.sig.scrolled.Peek(); got != scrolledAfterStart {
+		t.Errorf("continuous scrolling bumped sig.scrolled from %d to %d (redundant SetThemes / scrollbar wakeups)", scrolledAfterStart, got)
+	}
+	if statsAfter.Reused <= statsBefore.Reused {
+		t.Errorf("expected scene-op reuse during active scrolling (before=%d after=%d); full-window markAll(dirtyPaint) likely fired", statsBefore.Reused, statsAfter.Reused)
+	}
+	anchorAfter, ok := tt.Find(anchorTitle)
+	if !ok {
+		t.Fatalf("anchor track %q jumped out of view after %d steps", anchorTitle, steps)
+	}
+	wantShift := float32(steps) * stepDY
+	if got := anchorBefore.Y - anchorAfter.Y; abs32(got-wantShift) > 1.5 {
+		t.Fatalf("after interleaved Sync+Scroll(+%.0f), %q moved %.1f DIPs (want %.1f)", wantShift, anchorTitle, got, wantShift)
+	}
+
+	// Upward scroll immediately after an SSE Sync must move upward, never snap back down.
+	a.Store.Job("j-48").Items[10].Progress.Download = 0.85
+	a.Sync()
+	tt.Scroll(scrollPt, 0, -24)
+	tt.Frame()
+	anchorUp, ok := tt.Find(anchorTitle)
+	if !ok {
+		t.Fatalf("anchor track %q jumped out of view on upward scroll", anchorTitle)
+	}
+	if got := anchorUp.Y - anchorAfter.Y; abs32(got-24) > 1.5 {
+		t.Fatalf("after Sync+Scroll(-24), %q moved %.1f DIPs (want +24.0)", anchorTitle, got)
+	}
+
+	// Re-invoking syncThemeAlpha via bumpScrolled while alpha stays at 0.34
+	// must short-circuit without marking the whole window dirty.
+	tt.Frame()
+	paintedBeforeBump := tt.Stats().Painted
+	a.bumpScrolled()
+	tt.Frame()
+	if got := tt.Stats().Painted; got != paintedBeforeBump {
+		t.Errorf("bumpScrolled with unchanged alpha repainted %d nodes (want 0)", got-paintedBeforeBump)
+	}
+
+	// Scrolling again at 500ms (< scrollHold) must re-arm the hold timer so
+	// scrolling stays true past 700ms from the first scroll.
+	tt.Advance(500 * time.Millisecond)
+	tt.Scroll(scrollPt, 0, 12)
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	if !a.sig.scrolling.Peek() {
+		t.Error("expected scrolling signal to stay true after scrollHold re-armed on follow-up scroll")
+	}
+
+	// After scrollHold + scrollFadeOut elapse from the last scroll, scrolling clears cleanly with zero diagnostics.
+	tt.Advance(scrollHold + scrollFadeOut + 100*time.Millisecond)
+	tt.Frame()
+	if a.sig.scrolling.Peek() {
+		t.Error("expected scrolling signal to clear after scrollHold elapsed")
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("Untracked diagnostics: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("OwnedWrites diagnostics: %v", w)
+	}
+	if st := tt.StaticEffects(); len(st) > 0 {
+		t.Errorf("StaticEffects diagnostics: %v", st)
+	}
+}

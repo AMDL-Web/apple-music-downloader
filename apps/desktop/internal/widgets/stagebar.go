@@ -67,10 +67,11 @@ func ShowStageBar(key any, read func() StageBar) ui.Element {
 		d.anims[i] = ui.NewAnimated(float32(b0.Stages[i]), stageAnimation)
 		d.fill[i] = float32(b0.Stages[i])
 	}
+	bar := ui.NewMemo(read)
 	el := ui.Box().Key(key).Style(
 		style.Width(style.Fill),
 		style.Height(func() style.Length {
-			h := read().Height
+			h := bar.Get().Height
 			if h == 0 {
 				h = 6
 			}
@@ -78,7 +79,7 @@ func ShowStageBar(key any, read func() StageBar) ui.Element {
 		}),
 	)
 	ui.Watch(func() [progress.StageCount]float32 {
-		stages := read().Stages
+		stages := bar.Get().Stages
 		var out [progress.StageCount]float32
 		for i, v := range stages {
 			out[i] = float32(v)
@@ -89,8 +90,9 @@ func ShowStageBar(key any, read func() StageBar) ui.Element {
 			d.anims[i].Set(target)
 		}
 	})
+	synced := false
 	ui.Effect(func() {
-		b := read()
+		b := bar.Get()
 		h, gap := b.Height, b.Gap
 		if h == 0 {
 			h = 6
@@ -98,12 +100,18 @@ func ShowStageBar(key any, read func() StageBar) ui.Element {
 		if gap == 0 {
 			gap = 2
 		}
+		var fill [progress.StageCount]float32
 		for i := range d.anims {
-			d.fill[i] = d.anims[i].Get()
+			fill[i] = d.anims[i].Get()
 		}
-		d.b, d.h, d.gap = b, h, gap
+		reduce := b.Still || c.Preferences().ReduceMotion
+		if synced && b == d.b && h == d.h && gap == d.gap && fill == d.fill && reduce == d.reduce {
+			return
+		}
+		synced = true
+		d.b, d.h, d.gap, d.fill = b, h, gap, fill
 		d.current = b.Stages.Current()
-		d.reduce = b.Still || c.Preferences().ReduceMotion
+		d.reduce = reduce
 		el.Repaint()
 	})
 	el.Draw(d.fn)

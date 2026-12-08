@@ -168,9 +168,10 @@ type App struct {
 	ScrollbarsAlways bool
 	// scrolls are the places of the scroll containers by key, scrollSeen
 	// where each was last built, and scrolledAt when one last moved.
-	scrolls    map[string]*ui.ScrollState
-	scrollSeen map[string]float32
-	scrolledAt time.Time
+	scrolls       map[string]*ui.ScrollState
+	scrollSeen    map[string]float32
+	scrolledAt    time.Time
+	appliedThemes map[*ui.Context]appliedTheme
 
 	albumList       *ui.ScrollState
 	albumListKey    string
