@@ -100,12 +100,14 @@ catalog:
   # storefront, and GET /api/v1/system returns the one in use as default_storefront. Submissions never do: a link
   # without a storefront in its path is refused with invalid_url. Runtime: the next request uses a new value.
   default_storefront: "cn"
-  # string: Apple Music catalog language tag passed as the "l" query parameter, for example "en-US", "zh-Hans_CN", "ja-JP".
-  # It is also the language of lyrics translations (download.lyrics_extras, the .ttml sidecar), of the genre tag,
-  # and of the album, song and artist names Apple returns, which go into tags and output paths: changing it on an
-  # existing library can make the "already downloaded" check miss and download albums again under the new names.
+  # string: optional Apple Music catalog language tag passed as the "l" query parameter, for example "en-US",
+  # "zh-Hans_CN", or "ja-JP". Empty (the default) follows each storefront's default language: catalog requests omit
+  # "l", and in-process lyrics translations use the account storefront's default language.
+  # It also controls the genre tag and the album, song and artist names Apple returns, which go into tags and output
+  # paths: changing it on an existing library can make the "already downloaded" check miss and download albums again
+  # under the new names.
   # Saved through PUT /api/v1/config (the console's Settings); applies after a restart (POST /api/v1/system/restart).
-  language: "zh-Hans_CN"
+  language: ""
   # integer: maximum Apple control-plane HTTP requests in flight across the whole process, including Catalog API,
   # web-player token discovery, Enhanced HLS manifests, and artwork. Positive values allow 1-64; values <=0 behave
   # as 1; values above 64 in this file are clamped to 64. Default: 16.
@@ -261,7 +263,7 @@ download:
   # counting on across discs, so a track a storefront withholds keeps its number free (an
   # album whose tracks carry no numbers uses the track list order); a single song takes its
   # number from its album, which is read to place it.
-  # Names come from the album in catalog.language. A track keeps the path it was downloaded
+  # Names come from the album in catalog.language (or the storefront's default language when empty). A track keeps the path it was downloaded
   # to: changing the language, Apple renaming an album or editing this template applies to new
   # downloads only. Runtime key: applies to runs started after the change.
   library_path_format: "library/{AlbumArtist}/{AlbumName}/{SongNumber:02d}. {SongName}"
@@ -355,7 +357,7 @@ download:
   motion_cover_quality: "hevc"
   # Lyrics are fetched only when embed_lyrics is true or lyrics_files is not empty. The wrapper
   # serves them from its own account's storefront as Apple's word-timed TTML, with the translation
-  # in catalog.language when Apple has one.
+  # in catalog.language (or the account storefront's default language when empty) when Apple has one.
   # bool: true embeds the lyrics into the MP4 tag as LRC, shaped by lyrics_timing and lyrics_extras;
   # false leaves the tag without lyrics. Default: true.
   embed_lyrics: true

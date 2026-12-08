@@ -583,6 +583,7 @@
   "fieldCatalogLangLabel": "目錄中繼資料語言",
   "fieldCatalogLangHelp": "決定標籤與資料夾中的名稱，變更將使專輯重新下載。重新啟動後端後套用。",
   "fieldCatalogLangHint": "語言標籤，例如 ko-KR",
+  "fieldCatalogLangFollowStorefront": "跟隨商店區域",
   "fieldCatalogLangZhHans": "簡體中文",
   "fieldCatalogLangEnUS": "英語（美國）",
   "fieldCatalogLangJaJP": "日語",

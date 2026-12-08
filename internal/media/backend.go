@@ -542,9 +542,10 @@ func (m realMedia) commit(staged stagedFile, outPath string) (int64, error) {
 }
 
 // lyricsRequest builds the lyrics options: the translation comes in the
-// catalog language, and the romanization script stays wrapper-lite's default
-// (en-Latn, which applemusic.CatalogClient.SongLyrics sends too). Lyrics come
-// from the token account's storefront, whatever the job's.
+// catalog language (or the account storefront's default language when empty),
+// and the romanization script stays wrapper-lite's default (en-Latn, which
+// applemusic.CatalogClient.SongLyrics sends too). Lyrics come from the token
+// account's storefront, whatever the job's.
 func lyricsRequest(cfg config.Config, syllable bool) wrapper.LyricsRequestOptions {
 	return wrapper.LyricsRequestOptions{Language: cfg.Catalog.Language, Syllable: syllable}
 }

@@ -188,14 +188,18 @@ func (c *CatalogClient) SongLyrics(ctx context.Context, mediaUserToken, storefro
 // SongLyricsWithHint is SongLyrics with a catalog hint: when plainOnly is true
 // (Apple explicitly reported hasLyrics=true and hasTimeSyncedLyrics=false), it
 // skips the guaranteed 404 on /syllable-lyrics and queries /lyrics directly.
+// When language is empty, it uses the account storefront's defaultLanguageTag
+// cached by AccountStorefront (if known), or omits l[lyrics] otherwise.
 func (c *CatalogClient) SongLyricsWithHint(ctx context.Context, mediaUserToken, storefront, id, language string, plainOnly bool) (string, error) {
 	if language == "" {
-		language = "en"
+		language = c.cachedAccountLanguage(mediaUserToken)
 	}
 	params := url.Values{
-		"l[lyrics]": {language},
 		"extend":    {"ttmlLocalizations"},
 		"l[script]": {"en-Latn"},
+	}
+	if language != "" {
+		params.Set("l[lyrics]", language)
 	}
 	if plainOnly {
 		return c.fetchSongLyricsEndpoint(ctx, mediaUserToken, fmt.Sprintf("%s/v1/catalog/%s/songs/%s/lyrics", ampAPIBase, storefront, id), params)
@@ -246,52 +250,82 @@ func (c *CatalogClient) fetchSongLyricsEndpoint(ctx context.Context, mediaUserTo
 	return "", ErrNoLyrics
 }
 
+type accountStorefront struct {
+	id              string
+	defaultLanguage string
+}
+
+// cachedAccountLanguage returns the defaultLanguageTag Apple reported for
+// mediaUserToken's storefront on an earlier AccountStorefront call, or "".
+func (c *CatalogClient) cachedAccountLanguage(mediaUserToken string) string {
+	if mediaUserToken == "" {
+		return ""
+	}
+	key := sha256.Sum256([]byte(mediaUserToken))
+	c.accountMu.RLock()
+	lang := c.accountStorefronts[key].defaultLanguage
+	c.accountMu.RUnlock()
+	return lang
+}
+
 // AccountStorefront returns the storefront of the account mediaUserToken
 // belongs to, cached per SHA-256 token hash so concurrent multi-account
 // workloads never thrash a single slot. Concurrent misses on the same token
-// coalesce into one upstream request.
+// coalesce into one upstream request. The storefront's defaultLanguageTag from
+// the same response is cached alongside it for SongLyricsWithHint when
+// catalog.language is empty.
 func (c *CatalogClient) AccountStorefront(ctx context.Context, mediaUserToken string) (string, error) {
 	key := sha256.Sum256([]byte(mediaUserToken))
 	c.accountMu.RLock()
-	storefront := c.accountStorefronts[key]
+	entry := c.accountStorefronts[key]
 	flight := c.accountFlight
 	c.accountMu.RUnlock()
-	if storefront != "" {
-		return storefront, nil
+	if entry.id != "" {
+		return entry.id, nil
 	}
 	if flight == nil {
 		c.accountMu.Lock()
 		if c.accountFlight == nil {
-			c.accountFlight = newFlightGroup[[sha256.Size]byte, string]()
+			c.accountFlight = newFlightGroup[[sha256.Size]byte, accountStorefront]()
 		}
 		flight = c.accountFlight
 		c.accountMu.Unlock()
 	}
-	return flight.do(ctx, key, func(fetchCtx context.Context) (string, error) {
+	got, err := flight.do(ctx, key, func(fetchCtx context.Context) (accountStorefront, error) {
 		c.accountMu.RLock()
 		cached := c.accountStorefronts[key]
 		c.accountMu.RUnlock()
-		if cached != "" {
+		if cached.id != "" {
 			return cached, nil
 		}
 		var out struct {
 			Data []struct {
-				ID string `json:"id"`
+				ID         string `json:"id"`
+				Attributes struct {
+					DefaultLanguageTag string `json:"defaultLanguageTag"`
+				} `json:"attributes"`
 			} `json:"data"`
 		}
 		if err := c.getWithUserToken(fetchCtx, ampAPIBase+"/v1/me/storefront", nil, mediaUserToken, &out); err != nil {
-			return "", fmt.Errorf("read the account storefront: %w", err)
+			return accountStorefront{}, fmt.Errorf("read the account storefront: %w", err)
 		}
 		if len(out.Data) == 0 || out.Data[0].ID == "" {
-			return "", errors.New("read the account storefront: Apple named none")
+			return accountStorefront{}, errors.New("read the account storefront: Apple named none")
 		}
-		sf := out.Data[0].ID
+		sf := accountStorefront{
+			id:              out.Data[0].ID,
+			defaultLanguage: strings.TrimSpace(out.Data[0].Attributes.DefaultLanguageTag),
+		}
 		c.accountMu.Lock()
 		if c.accountStorefronts == nil {
-			c.accountStorefronts = make(map[[sha256.Size]byte]string)
+			c.accountStorefronts = make(map[[sha256.Size]byte]accountStorefront)
 		}
 		c.accountStorefronts[key] = sf
 		c.accountMu.Unlock()
 		return sf, nil
 	})
+	if err != nil {
+		return "", err
+	}
+	return got.id, nil
 }

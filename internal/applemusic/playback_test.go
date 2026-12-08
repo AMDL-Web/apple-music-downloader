@@ -241,12 +241,55 @@ func TestSongLyricsRequestShape(t *testing.T) {
 	if req.Header.Get("Media-User-Token") != testUserToken || req.Header.Get("Origin") != libraryOrigin || req.Header.Get("Authorization") != "Bearer cached-token" {
 		t.Fatal("syllable-lyrics needs the web JWT, Origin and Media-User-Token")
 	}
-	// Empty language defaults to wrapper-lite's "en".
+	// Empty language without a cached account storefront default omits l[lyrics].
 	if _, err := client.SongLyrics(context.Background(), testUserToken, "cn", "1", ""); err != nil {
 		t.Fatal(err)
 	}
-	if got := (*reqs)[1].URL.Query().Get("l[lyrics]"); got != "en" {
-		t.Fatalf("l[lyrics] = %q, want wrapper-lite's default en", got)
+	if q2 := (*reqs)[1].URL.Query(); q2.Has("l[lyrics]") || q2.Get("extend") != "ttmlLocalizations" || q2.Get("l[script]") != "en-Latn" {
+		t.Fatalf("query with empty language = %v, want l[lyrics] omitted", q2)
+	}
+}
+
+func TestSongLyricsEmptyLanguageUsesAccountDefaultLanguageTag(t *testing.T) {
+	t.Parallel()
+	cnToken := testUserToken
+	jpToken := "jp-account-media-user-token-01234"
+	client, reqs, _ := playbackClient(t, func(req *http.Request) *http.Response {
+		if req.URL.Path == "/v1/me/storefront" {
+			if req.Header.Get("Media-User-Token") == jpToken {
+				return jsonResponse(http.StatusOK, `{"data":[{"id":"jp","type":"storefronts","attributes":{"defaultLanguageTag":"ja"}}]}`)
+			}
+			return jsonResponse(http.StatusOK, `{"data":[{"id":"cn","type":"storefronts","attributes":{"defaultLanguageTag":"zh-Hans-CN"}}]}`)
+		}
+		return jsonResponse(http.StatusOK, `{"data":[{"id":"1","type":"syllable-lyrics","attributes":{"ttmlLocalizations":"<tt/>"}}]}`)
+	})
+	ctx := context.Background()
+	sfCN, err := client.AccountStorefront(ctx, cnToken)
+	if err != nil || sfCN != "cn" {
+		t.Fatalf("AccountStorefront(cn) = (%q, %v)", sfCN, err)
+	}
+	sfJP, err := client.AccountStorefront(ctx, jpToken)
+	if err != nil || sfJP != "jp" {
+		t.Fatalf("AccountStorefront(jp) = (%q, %v)", sfJP, err)
+	}
+	if _, err := client.SongLyrics(ctx, cnToken, sfCN, "1", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.SongLyrics(ctx, jpToken, sfJP, "1", ""); err != nil {
+		t.Fatal(err)
+	}
+	// An explicit language still overrides the storefront default.
+	if _, err := client.SongLyrics(ctx, cnToken, sfCN, "1", "en-US"); err != nil {
+		t.Fatal(err)
+	}
+	if got := (*reqs)[2].URL.Query().Get("l[lyrics]"); got != "zh-Hans-CN" {
+		t.Fatalf("cn l[lyrics] = %q, want zh-Hans-CN", got)
+	}
+	if got := (*reqs)[3].URL.Query().Get("l[lyrics]"); got != "ja" {
+		t.Fatalf("jp l[lyrics] = %q, want ja", got)
+	}
+	if got := (*reqs)[4].URL.Query().Get("l[lyrics]"); got != "en-US" {
+		t.Fatalf("explicit override l[lyrics] = %q, want en-US", got)
 	}
 }
 

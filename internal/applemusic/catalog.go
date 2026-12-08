@@ -39,8 +39,8 @@ type CatalogClient struct {
 	// accountMu guards the per-token AccountStorefront map keyed by SHA-256 of
 	// mediaUserToken so multi-account workloads never thrash a single slot.
 	accountMu          sync.RWMutex
-	accountStorefronts map[[sha256.Size]byte]string
-	accountFlight      *flightGroup[[sha256.Size]byte, string]
+	accountStorefronts map[[sha256.Size]byte]accountStorefront
+	accountFlight      *flightGroup[[sha256.Size]byte, accountStorefront]
 
 	// cache deduplicates and bounds process-wide catalog metadata reads
 	// (songs, albums, artists, motion artwork).
@@ -67,8 +67,8 @@ func NewCatalogClient(cfg config.CatalogConfig, logger *slog.Logger, opts ...Cat
 		logger:             logger,
 		gate:               limits.NewRequestGate(cfg.MaxParallelRequests, config.CatalogRequestsPerSecond, config.CatalogRequestBurst),
 		retryDelay:         defaultRetryDelay,
-		accountStorefronts: make(map[[sha256.Size]byte]string),
-		accountFlight:      newFlightGroup[[sha256.Size]byte, string](),
+		accountStorefronts: make(map[[sha256.Size]byte]accountStorefront),
+		accountFlight:      newFlightGroup[[sha256.Size]byte, accountStorefront](),
 		cache:              newCatalogCache(),
 	}
 	c.webToken.fetch = c.scrapeWebToken
@@ -87,6 +87,15 @@ func newCatalogHTTPClient(maxParallel int, proxyURL func() string) *http.Client 
 		Timeout:       30 * time.Second,
 		Transport:     newCatalogTransport(transport, proxyURL),
 		CheckRedirect: appleCheckRedirect,
+	}
+}
+
+// setLanguage adds the "l" query parameter when catalog.language is configured.
+// Leaving "l" absent lets Apple Music answer in the requested storefront's
+// default language.
+func (c *CatalogClient) setLanguage(params url.Values) {
+	if c.cfg.Language != "" {
+		params.Set("l", c.cfg.Language)
 	}
 }
 
@@ -133,8 +142,8 @@ func (c *CatalogClient) SongMetadata(ctx context.Context, storefront, id string)
 			"include": []string{"albums,artists"},
 			// extendedAssetUrls carries enhancedHls.
 			"extend": []string{"extendedAssetUrls"},
-			"l":      []string{c.cfg.Language},
 		}
+		c.setLanguage(params)
 		if err := c.get(fetchCtx, fmt.Sprintf("%s/v1/catalog/%s/songs/%s", ampAPIBase, storefront, id), params, &resp); err != nil {
 			return Song{}, err
 		}
@@ -178,8 +187,8 @@ func (c *CatalogClient) SongsBatch(ctx context.Context, storefront string, ids [
 			"ids":     []string{strings.Join(chunk, ",")},
 			"include": []string{"albums,artists"},
 			"extend":  []string{"extendedAssetUrls"},
-			"l":       []string{c.cfg.Language},
 		}
+		c.setLanguage(params)
 		if err := c.get(ctx, endpoint, params, &resp); err != nil {
 			if IsNotFound(err) {
 				// None of the IDs in this chunk exist in this storefront; leave
@@ -208,7 +217,7 @@ func (c *CatalogClient) Album(ctx context.Context, storefront, id string) (Colle
 	key := catalogCacheKey{kind: "album", storefront: storefront, language: c.cfg.Language, id: id}
 	val, err := c.cache.do(ctx, key, albumCacheTTL, collectionCacheBytes, func(fetchCtx context.Context) (any, error) {
 		var resp catalogAlbumResponse
-		if err := c.get(fetchCtx, fmt.Sprintf("%s/v1/catalog/%s/albums/%s", ampAPIBase, storefront, id), url.Values{
+		params := url.Values{
 			"include":        []string{"tracks,artists"},
 			"include[songs]": []string{"artists"},
 			// artistUrl is the only extended attribute Apple documents as available
@@ -219,8 +228,9 @@ func (c *CatalogClient) Album(ctx context.Context, storefront, id string) (Colle
 			// SongMetadata / SongsBatch request.
 			"extend":        []string{"artistUrl"},
 			"extend[songs]": []string{"extendedAssetUrls"},
-			"l":             []string{c.cfg.Language},
-		}, &resp); err != nil {
+		}
+		c.setLanguage(params)
+		if err := c.get(fetchCtx, fmt.Sprintf("%s/v1/catalog/%s/albums/%s", ampAPIBase, storefront, id), params, &resp); err != nil {
 			return Collection{}, err
 		}
 		if len(resp.Data) == 0 {
@@ -262,8 +272,8 @@ func (c *CatalogClient) AlbumsBatch(ctx context.Context, storefront string, ids 
 			"include[songs]": []string{"artists"},
 			"extend":         []string{"artistUrl"},
 			"extend[songs]":  []string{"extendedAssetUrls"},
-			"l":              []string{c.cfg.Language},
 		}
+		c.setLanguage(params)
 		if err := c.get(ctx, endpoint, params, &resp); err != nil {
 			if IsNotFound(err) {
 				continue
@@ -390,10 +400,11 @@ func dedupeNonEmpty(ids []string) []string {
 // carries the actual user-selected cover (see libraryArtworkURL).
 func (c *CatalogClient) Playlist(ctx context.Context, storefront, id, mediaUserToken string) (Collection, error) {
 	var resp catalogPlaylistResponse
-	if err := c.get(ctx, fmt.Sprintf("%s/v1/catalog/%s/playlists/%s", ampAPIBase, storefront, id), url.Values{
+	params := url.Values{
 		"include[songs]": []string{"artists"},
-		"l":              []string{c.cfg.Language},
-	}, &resp); err != nil {
+	}
+	c.setLanguage(params)
+	if err := c.get(ctx, fmt.Sprintf("%s/v1/catalog/%s/playlists/%s", ampAPIBase, storefront, id), params, &resp); err != nil {
 		return Collection{}, err
 	}
 	if len(resp.Data) == 0 {
@@ -432,10 +443,11 @@ func (c *CatalogClient) Playlist(ctx context.Context, storefront, id, mediaUserT
 // download proceeds without a playlist cover, it never fails the job.
 func (c *CatalogClient) libraryArtworkURL(ctx context.Context, storefront, id, mediaUserToken string) string {
 	var resp catalogPlaylistResponse
-	if err := c.getWithUserToken(ctx, fmt.Sprintf("%s/v1/catalog/%s/playlists/%s", ampAPIBase, storefront, id), url.Values{
+	params := url.Values{
 		"include": []string{"library"},
-		"l":       []string{c.cfg.Language},
-	}, mediaUserToken, &resp); err != nil {
+	}
+	c.setLanguage(params)
+	if err := c.getWithUserToken(ctx, fmt.Sprintf("%s/v1/catalog/%s/playlists/%s", ampAPIBase, storefront, id), params, mediaUserToken, &resp); err != nil {
 		c.logger.Warn("private playlist library artwork lookup failed; continuing without playlist cover", "playlist_id", id, "error", err)
 		return ""
 	}
@@ -455,9 +467,9 @@ func (c *CatalogClient) libraryArtworkURL(ctx context.Context, storefront, id, m
 // Format distinguishes a downloadable "tracks" station from a live "stream".
 func (c *CatalogClient) Station(ctx context.Context, storefront, id string) (StationInfo, error) {
 	var resp catalogStationResponse
-	if err := c.get(ctx, fmt.Sprintf("%s/v1/catalog/%s/stations/%s", ampAPIBase, storefront, id), url.Values{
-		"l": []string{c.cfg.Language},
-	}, &resp); err != nil {
+	params := url.Values{}
+	c.setLanguage(params)
+	if err := c.get(ctx, fmt.Sprintf("%s/v1/catalog/%s/stations/%s", ampAPIBase, storefront, id), params, &resp); err != nil {
 		return StationInfo{}, err
 	}
 	if len(resp.Data) == 0 {
@@ -518,8 +530,8 @@ func (c *CatalogClient) stationNextTracks(ctx context.Context, id, mediaUserToke
 	params := url.Values{
 		"include[songs]": []string{"artists,albums"},
 		"limit":          []string{strconv.Itoa(stationNextTracksLimit)},
-		"l":              []string{c.cfg.Language},
 	}
+	c.setLanguage(params)
 	endpoint := fmt.Sprintf("%s/v1/me/stations/next-tracks/%s?%s", ampAPIBase, id, params.Encode())
 	resp, err := c.doWithWebAuth(ctx, appleRequest{method: http.MethodPost, url: endpoint, mediaUserToken: mediaUserToken})
 	if err != nil {
@@ -534,10 +546,11 @@ func (c *CatalogClient) stationNextTracks(ctx context.Context, id, mediaUserToke
 // ArtistAlbums reads an artist and every page of its albums, deduplicated by id.
 func (c *CatalogClient) ArtistAlbums(ctx context.Context, storefront, id string) (ArtistAlbums, error) {
 	var resp catalogArtistResponse
-	if err := c.get(ctx, fmt.Sprintf("%s/v1/catalog/%s/artists/%s", ampAPIBase, storefront, id), url.Values{
+	params := url.Values{
 		"include": []string{"albums"},
-		"l":       []string{c.cfg.Language},
-	}, &resp); err != nil {
+	}
+	c.setLanguage(params)
+	if err := c.get(ctx, fmt.Sprintf("%s/v1/catalog/%s/artists/%s", ampAPIBase, storefront, id), params, &resp); err != nil {
 		return ArtistAlbums{}, err
 	}
 	if len(resp.Data) == 0 {
@@ -588,10 +601,11 @@ const artistDiscographyViewsParam = "full-albums,singles,live-albums,compilation
 // using limit=100. Only non-empty shelves appear in Sections.
 func (c *CatalogClient) ArtistDiscography(ctx context.Context, storefront, id string) (ArtistDiscography, error) {
 	var resp catalogArtistResponse
-	if err := c.get(ctx, fmt.Sprintf("%s/v1/catalog/%s/artists/%s", ampAPIBase, storefront, id), url.Values{
+	params := url.Values{
 		"views": []string{artistDiscographyViewsParam},
-		"l":     []string{c.cfg.Language},
-	}, &resp); err != nil {
+	}
+	c.setLanguage(params)
+	if err := c.get(ctx, fmt.Sprintf("%s/v1/catalog/%s/artists/%s", ampAPIBase, storefront, id), params, &resp); err != nil {
 		return ArtistDiscography{}, err
 	}
 	if len(resp.Data) == 0 {
@@ -696,9 +710,7 @@ func (d ArtistDiscography) PrimaryCount() int {
 func (c *CatalogClient) allViewAlbumPages(ctx context.Context, first relationshipAlbums) ([]catalogAlbumData, error) {
 	albums := append([]catalogAlbumData(nil), first.Data...)
 	defaults := url.Values{"limit": []string{"100"}}
-	if c.cfg.Language != "" {
-		defaults.Set("l", c.cfg.Language)
-	}
+	c.setLanguage(defaults)
 	for next := strings.TrimSpace(first.Next); next != ""; {
 		var page relationshipAlbums
 		if err := c.get(ctx, c.catalogNextURLWithParams(next, defaults), nil, &page); err != nil {
@@ -803,9 +815,9 @@ func (c *CatalogClient) Artist(ctx context.Context, storefront, id string) (Arti
 	key := catalogCacheKey{kind: "artist", storefront: storefront, language: c.cfg.Language, id: id}
 	val, err := c.cache.do(ctx, key, artistCacheTTL, artistCacheBytes, func(fetchCtx context.Context) (any, error) {
 		var resp catalogArtistResponse
-		if err := c.get(fetchCtx, fmt.Sprintf("%s/v1/catalog/%s/artists/%s", ampAPIBase, storefront, id), url.Values{
-			"l": []string{c.cfg.Language},
-		}, &resp); err != nil {
+		params := url.Values{}
+		c.setLanguage(params)
+		if err := c.get(fetchCtx, fmt.Sprintf("%s/v1/catalog/%s/artists/%s", ampAPIBase, storefront, id), params, &resp); err != nil {
 			return Artist{}, err
 		}
 		if len(resp.Data) == 0 {

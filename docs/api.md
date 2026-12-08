@@ -116,7 +116,7 @@ Returns what is running and what it has to work with:
   when the config is kept in memory only), `wrapper_address` (`wrapper.address`, without
   user info, query or fragment), `listen` (`server.listen`), `database_path`
   (`database.path`, absolute), `log_buffer_size`
-  (`logging.buffer_size`), `catalog_language` (`catalog.language`) and
+  (`logging.buffer_size`), `catalog_language` (`catalog.language`, `""` when following each storefront) and
   `max_parallel_requests` (`catalog.max_parallel_requests`, or 1 when it is 0 or less).
 - `pending_restart`: the config keys saved with a value the next start applies, as in
   the config answers below; `[]` when nothing waits.

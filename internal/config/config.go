@@ -116,7 +116,10 @@ func (c WrapperConfig) Timeout() time.Duration {
 // the shared Apple request limit, the web-player token lifetime, and the
 // runtime-mutable catalog behavior keys.
 type CatalogConfig struct {
-	DefaultStorefront   string `yaml:"default_storefront" json:"default_storefront"`
+	DefaultStorefront string `yaml:"default_storefront" json:"default_storefront"`
+	// Language overrides Apple Music's catalog and lyrics-translation language
+	// tag (the "l" / "l[lyrics]" query parameter). Empty (the default) follows
+	// each storefront's default language.
 	Language            string `yaml:"language" json:"language"`
 	MaxParallelRequests int    `yaml:"max_parallel_requests" json:"max_parallel_requests"`
 	TokenCacheTTLHours  int    `yaml:"token_cache_ttl_hours" json:"token_cache_ttl_hours"`
@@ -278,7 +281,7 @@ func Default() Config {
 			Address: "http://127.0.0.1:12340", TimeoutSeconds: 30, LoginTimeoutSeconds: 120,
 		},
 		Catalog: CatalogConfig{
-			DefaultStorefront: "cn", Language: "zh-Hans_CN",
+			DefaultStorefront: "cn", Language: "",
 			MaxParallelRequests:  16,
 			TokenCacheTTLHours:   12,
 			AlbumTrackURLMode:    "song",

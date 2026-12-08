@@ -45,8 +45,8 @@ func (c *CatalogClient) motionArtworkViaWebToken(ctx context.Context, cacheKind,
 	val, err := c.cache.do(ctx, key, motionArtworkCacheTTL, motionCacheBytes, func(fetchCtx context.Context) (any, error) {
 		params := url.Values{
 			"extend": []string{"editorialVideo"},
-			"l":      []string{c.cfg.Language},
 		}
+		c.setLanguage(params)
 		endpoint := fmt.Sprintf("https://amp-api.music.apple.com/v1/catalog/%s/%s/%s?%s", storefront, resource, id, params.Encode())
 		resp, err := c.doWithWebAuth(fetchCtx, appleRequest{method: http.MethodGet, url: endpoint})
 		if err != nil {

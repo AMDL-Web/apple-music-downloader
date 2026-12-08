@@ -126,8 +126,8 @@ func (c *CatalogClient) fetchSongsByISRC(ctx context.Context, storefront, isrc s
 		"filter[isrc]": []string{isrc},
 		"include":      []string{"albums,artists"},
 		"extend":       []string{"extendedAssetUrls"},
-		"l":            []string{c.cfg.Language},
 	}
+	c.setLanguage(params)
 	endpoint := fmt.Sprintf("%s/v1/catalog/%s/songs", ampAPIBase, storefront)
 	var resp catalogSongResponse
 	if err := c.get(ctx, endpoint, params, &resp); err != nil {

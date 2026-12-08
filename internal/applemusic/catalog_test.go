@@ -470,3 +470,86 @@ func TestCompilationAlbumIgnoresAlbumArtistList(t *testing.T) {
 		t.Fatalf("compilation song = %+v", song)
 	}
 }
+
+func TestEmptyCatalogLanguageOmitsQueryParam(t *testing.T) {
+	t.Parallel()
+	var seen []string
+	client := newTestClient(t, config.CatalogConfig{Language: ""}, func(req *http.Request) *http.Response {
+		if req.URL.Query().Has("l") {
+			t.Errorf("%s %s sent unexpected l=%q query parameter", req.Method, req.URL.Path, req.URL.Query().Get("l"))
+		}
+		seen = append(seen, req.Method+" "+req.URL.Path)
+		switch req.URL.Path {
+		case "/v1/catalog/us/songs/s1", "/v1/catalog/us/songs":
+			return jsonResponse(http.StatusOK, `{"data":[{"id":"s1","type":"songs","attributes":{"name":"Song"}}]}`)
+		case "/v1/catalog/us/albums/a1", "/v1/catalog/us/albums":
+			return jsonResponse(http.StatusOK, `{"data":[{"id":"a1","type":"albums","attributes":{"name":"Album","trackCount":1},"relationships":{"tracks":{"data":[{"id":"s1","type":"songs","attributes":{"name":"Song"}}]}}}]}`)
+		case "/v1/catalog/us/playlists/pl.u-1":
+			return jsonResponse(http.StatusOK, `{"data":[{"id":"pl.u-1","type":"playlists","attributes":{"name":"Mix"},"relationships":{"tracks":{"data":[]}}}]}`)
+		case "/v1/catalog/us/stations/ra.1":
+			return jsonResponse(http.StatusOK, `{"data":[{"id":"ra.1","type":"stations","attributes":{"name":"Radio","playParams":{"format":"tracks"}}}]}`)
+		case "/v1/me/stations/next-tracks/ra.1":
+			return jsonResponse(http.StatusOK, `{"data":[]}`)
+		case "/v1/catalog/us/artists/ar1":
+			return jsonResponse(http.StatusOK, `{"data":[{"id":"ar1","type":"artists","attributes":{"name":"Artist"},"relationships":{"albums":{"data":[]}},"views":{}}]}`)
+		case "/v1/catalog/us/artists/ar1/albums":
+			return jsonResponse(http.StatusOK, `{"data":[]}`)
+		case "/v1/catalog/us/search":
+			return jsonResponse(http.StatusOK, `{"results":{}}`)
+		case "/v1/me/library/albums", "/v1/me/library/playlists/p.1/tracks":
+			return jsonResponse(http.StatusOK, `{"data":[]}`)
+		default:
+			t.Fatalf("unexpected request: %s %s", req.Method, req.URL)
+			return nil
+		}
+	})
+	ctx := context.Background()
+	if _, err := client.SongMetadata(ctx, "us", "s1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.SongsBatch(ctx, "us", []string{"s2"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Album(ctx, "us", "a1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.AlbumsBatch(ctx, "us", []string{"a2"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Playlist(ctx, "us", "pl.u-1", "mut-token"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.StationTracks(ctx, "us", "ra.1", "mut-token"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Artist(ctx, "us", "ar1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.ArtistAlbums(ctx, "us", "ar1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.ArtistDiscography(ctx, "us", "ar1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.ArtistAlbumsPage(ctx, "us", "ar1", 10, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Search(ctx, "us", "test", []SearchType{SearchSongs}, 2, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.SongsByISRC(ctx, "us", "USUG11901472"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.LibraryItems(ctx, "mut-token", LibraryAlbums, false, 0, 10); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.LibraryPlaylistTracks(ctx, "mut-token", "p.1", 0, 10); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.MotionArtworkViaWebToken(ctx, "us", "a1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) < 15 {
+		t.Fatalf("checked only %d requests: %v", len(seen), seen)
+	}
+}

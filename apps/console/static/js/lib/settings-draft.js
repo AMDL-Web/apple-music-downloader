@@ -115,7 +115,8 @@ export function rangeError(field, v) {
  */
 export function fieldWarning(field, v) {
   if (!field) return '';
-  if (field.pattern && typeof v === 'string' && !new RegExp(field.pattern).test(v)) return field.patternHint;
+  const listed = Array.isArray(field.options) && field.options.some((o) => o.value === v);
+  if (!listed && field.pattern && typeof v === 'string' && !new RegExp(field.pattern).test(v)) return field.patternHint;
   if (field.type === 'template') {
     const unknown = templateUnknownVars(v);
     if (unknown.length) return `Not a known variable, kept literally: ${unknown.join(', ')}.`;

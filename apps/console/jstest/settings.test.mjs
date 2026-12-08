@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { FIELDS, FIELD_KEYS, NOT_EDITED, BY_KEY, fieldDisabled } from '../static/js/lib/settings.js';
+import { FIELDS, FIELD_KEYS, NOT_EDITED, BY_KEY, fieldDisabled, valueLabel } from '../static/js/lib/settings.js';
 import { SETTINGS_SECTIONS, SETTINGS_GROUPS, sectionById, groupById } from '../static/js/lib/settings-sections.js';
 import {
   flattenConfig,
@@ -256,6 +256,16 @@ test('fieldWarning and savedWarnings keep an unknown variable flagged after the 
   const base = { 'download.library_path_format': 'library/{Foo}', 'download.playlist_path_format': 'a/{SongName}', 'download.cover_size': '5000x5000' };
   assert.deepEqual(Object.keys(savedWarnings(base)), ['download.library_path_format']);
   assert.deepEqual(savedWarnings(base, { 'download.library_path_format': 'library/{AlbumName}/{SongNumber}' }), {}, 'a field under edit has its own warning');
+});
+
+test('catalog.language defaults to following storefront without triggering pattern warnings', () => {
+  const lang = BY_KEY.get('catalog.language');
+  assert.equal(lang.defaultValue, '');
+  assert.equal(valueLabel(lang, ''), 'Follow storefront');
+  assert.equal(fieldWarning(lang, ''), '');
+  assert.equal(fieldWarning(lang, 'ko-KR'), '');
+  assert.equal(fieldWarning(lang, 'not a tag'), lang.patternHint);
+  assert.deepEqual(savedWarnings({ 'catalog.language': '' }), {});
 });
 
 test('diffConfig returns changed keys in field order', () => {

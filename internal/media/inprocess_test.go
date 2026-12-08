@@ -199,6 +199,15 @@ func TestInProcessLyricsUseTheAccountStorefrontAndCatalogLanguage(t *testing.T) 
 	if args != [2]string{"jp", "ja"} {
 		t.Fatalf("SongLyrics got storefront and language %q, want the account's jp and catalog.language ja", args)
 	}
+
+	// Default empty catalog.language forwards "" so SongLyrics follows the account storefront.
+	d.cfg.Catalog.Language = ""
+	if _, err := (realMedia{d: d}).lyrics(context.Background(), "1", lyricsRequest(d.cfg, true)); err != nil {
+		t.Fatal(err)
+	}
+	if args != [2]string{"jp", ""} {
+		t.Fatalf("SongLyrics got storefront and language %q, want empty language to follow storefront", args)
+	}
 }
 
 // The syllable=0 request only follows a wrapper 404 for the word-timed one,
