@@ -223,7 +223,7 @@ func TestLiveAPICaptureAndSubmit(t *testing.T) {
 			if pollCount >= 2 {
 				status = "completed"
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": "job_live", "status": status})
+			_ = json.NewEncoder(w).Encode(map[string]any{"job": map[string]any{"id": "job_live", "status": status}})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads":
 			if !submitted {
 				_ = json.NewEncoder(w).Encode(map[string]any{"downloads": []any{}})
