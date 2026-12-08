@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -22,7 +23,10 @@ import {
   UPSTREAM_TRACKING_LABEL,
   buildUpstreamOpId,
   compareSemver,
+  computeItemDeadlineMs,
   computeUpstreamPayloadDigest,
+  computeUpstreamSpecDigest,
+  createUpstreamEvidenceTracker,
   discoverUpstreamWork,
   enforceUpstreamOutcomeAudit,
   isEligibleUpstreamTrackingIssue,
@@ -297,7 +301,7 @@ test('upstream-watch: publish verifies digest, keeps tracking on not_fixed, and 
       issueLabels: [UPSTREAM_BUG_LABEL, UPSTREAM_TRACKING_LABEL],
       botReplyCount: 0,
       opId: opNotFixed,
-      spec: { upstreamRepo: 'egoist/mygo', baselineVersion: 'v1.0.0-beta.2', bugSummary: 'scroll jump', fixCriteria: 'keep heights' },
+      spec: parseUpstreamTrackingIssue(SAMPLE_ISSUE_BODY).spec,
       targetRelease: { tagName: 'v1.0.0' },
     },
     verifiedToolRefs: ['egoist/mygo:ui/virtual.go'],
@@ -311,6 +315,7 @@ test('upstream-watch: publish verifies digest, keeps tracking on not_fixed, and 
     issueNumber: 402,
     upstreamRepo: 'egoist/mygo',
     targetTag: 'v1.0.1',
+    specDigest: computeUpstreamSpecDigest(parseUpstreamTrackingIssue(SAMPLE_ISSUE_BODY).spec),
     verdict: 'fixed',
     opId: opFixed,
     replyMarkdown: fixedBody,
@@ -328,6 +333,7 @@ test('upstream-watch: publish verifies digest, keeps tracking on not_fixed, and 
       return jsonResponse({
         number: 401,
         state: 'open',
+        body: SAMPLE_ISSUE_BODY,
         user: { login: 'LYJW131', id: 153256373 },
         labels: [{ name: UPSTREAM_BUG_LABEL }, { name: UPSTREAM_TRACKING_LABEL }],
       });
@@ -336,6 +342,7 @@ test('upstream-watch: publish verifies digest, keeps tracking on not_fixed, and 
       return jsonResponse({
         number: 402,
         state: 'open',
+        body: SAMPLE_ISSUE_BODY,
         user: { login: 'LYJW131', id: 153256373 },
         labels: [{ name: UPSTREAM_BUG_LABEL }, { name: UPSTREAM_TRACKING_LABEL }],
       });
@@ -365,6 +372,8 @@ test('upstream-watch: publish verifies digest, keeps tracking on not_fixed, and 
     throw new Error(`Unexpected fetch: ${method} ${s}`);
   };
 
+  const sampleSpecDigest = computeUpstreamSpecDigest(parseUpstreamTrackingIssue(SAMPLE_ISSUE_BODY).spec);
+
   const results = await publishUpstreamOutcomes({
     token: 'tok',
     runId: '123456',
@@ -375,6 +384,7 @@ test('upstream-watch: publish verifies digest, keeps tracking on not_fixed, and 
         issueNumber: 401,
         upstreamRepo: 'egoist/mygo',
         targetTag: 'v1.0.0',
+        specDigest: sampleSpecDigest,
         opId: opNotFixed,
         status: 'ready',
         verdict: 'not_fixed',
@@ -387,6 +397,7 @@ test('upstream-watch: publish verifies digest, keeps tracking on not_fixed, and 
         issueNumber: 402,
         upstreamRepo: 'egoist/mygo',
         targetTag: 'v1.0.1',
+        specDigest: sampleSpecDigest,
         opId: opFixed,
         status: 'ready',
         verdict: 'fixed',
@@ -399,6 +410,7 @@ test('upstream-watch: publish verifies digest, keeps tracking on not_fixed, and 
         issueNumber: 402,
         upstreamRepo: 'egoist/mygo',
         targetTag: 'v1.0.1',
+        specDigest: sampleSpecDigest,
         opId: opFixed,
         status: 'ready',
         verdict: 'fixed',
@@ -440,4 +452,239 @@ test('upstream-watch: eligibility rejects closed, paused, already-fixed, PRs, an
   assert.equal(isEligibleUpstreamTrackingIssue({ ...base, labels: [{ name: UPSTREAM_TRACKING_LABEL }, { name: 'intake: paused' }] }).ok, false);
   assert.equal(isEligibleUpstreamTrackingIssue({ ...base, labels: [{ name: UPSTREAM_TRACKING_LABEL }, { name: UPSTREAM_FIXED_LABEL }] }).ok, false);
   assert.equal(isEligibleUpstreamTrackingIssue({ ...base, user: { login: 'LYJW131', id: 1 } }).ok, false);
+});
+
+test('upstream-watch: Markdown ### subheadings inside textareas do not truncate fix_criteria or bug_summary', () => {
+  const bodyWithHeadings = [
+    '### Upstream repository',
+    '',
+    'egoist/mygo',
+    '',
+    '### Confirmed affected upstream version (baseline tag)',
+    '',
+    'v1.0.0-beta.2',
+    '',
+    '### Upstream files, symbols, or links',
+    '',
+    '- `ui/virtual.go`',
+    '',
+    '### Root cause & affected AMDL surface',
+    '',
+    '### Background',
+    'Root cause detail under a level-3 heading.',
+    '',
+    '### Fix verification criteria',
+    '',
+    '### Scrolling after resize',
+    'Must preserve measured row heights across sync() and resize.',
+  ].join('\n');
+
+  const parsed = parseUpstreamTrackingIssue(bodyWithHeadings);
+  assert.equal(parsed.ok, true);
+  assert.ok(parsed.spec.bugSummary.includes('### Background'));
+  assert.ok(parsed.spec.bugSummary.includes('Root cause detail'));
+  assert.ok(parsed.spec.fixCriteria.includes('### Scrolling after resize'));
+  assert.ok(parsed.spec.fixCriteria.includes('preserve measured row heights'));
+});
+
+test('upstream-watch: triage bootstraps tracking labels when maintainer opens upstream template on repo without labels', async () => {
+  const fetchImpl = async (url) => {
+    const s = String(url);
+    if (s.endsWith('/issues/410')) {
+      return jsonResponse({
+        number: 410,
+        state: 'open',
+        title: '[Upstream]: mygo scroll jump',
+        body: SAMPLE_ISSUE_BODY,
+        user: { login: 'LYJW131', id: 153256373 },
+        labels: [],
+      });
+    }
+    if (s.includes('/issues/410/comments')) {
+      return jsonResponse([]);
+    }
+    throw new Error(`Unexpected fetch: ${s}`);
+  };
+
+  const triageRes = await runTriage({
+    issueNumber: 410,
+    eventName: 'issues',
+    eventPayload: { action: 'opened', sender: { login: 'LYJW131' }, issue: { number: 410 } },
+    githubToken: 'tok',
+    skipModel: true,
+    fetchImpl,
+  });
+  assert.equal(triageRes.verdict, 'upstream_tracking_bootstrap');
+  assert.equal(triageRes.shouldAnalyze, false);
+  assert.equal(triageRes.shouldPublish, true);
+  assert.equal(triageRes.targetLabel, UPSTREAM_TRACKING_LABEL);
+  assert.deepEqual(triageRes.addFlags, [UPSTREAM_BUG_LABEL]);
+});
+
+test('upstream-watch: evidence tracker ignores ls/find/log/failed reads/empty diffs and requires real upstream source evidence', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'amdl-up-ev-'));
+  const amdlRoot = path.join(tmp, 'amdl');
+  const upstreamRoot = path.join(tmp, 'mygo');
+  fs.mkdirSync(path.join(upstreamRoot, 'ui'), { recursive: true });
+  fs.mkdirSync(amdlRoot, { recursive: true });
+  const virtualGo = path.join(upstreamRoot, 'ui', 'virtual.go');
+  const amdlGo = path.join(amdlRoot, 'main.go');
+  fs.writeFileSync(virtualGo, 'package ui\nfunc scrollBy() {}\n');
+  fs.writeFileSync(amdlGo, 'package main\n');
+
+  try {
+    const tracker = createUpstreamEvidenceTracker({ upstreamRoot, amdlRoot, upstreamRepo: 'egoist/mygo' });
+
+    // Non-qualifying calls: attempts, directory listings, AMDL reads, failed reads, commit logs, empty diffs
+    tracker.recordAttempt('egoist/mygo:ls:.');
+    assert.equal(tracker.recordToolResult({ toolName: 'ls', targetPath: upstreamRoot, isError: false, outputText: 'ui/' }), false);
+    assert.equal(tracker.recordToolResult({ toolName: 'find', targetPath: upstreamRoot, isError: false, outputText: 'ui/virtual.go' }), false);
+    assert.equal(tracker.recordToolResult({ toolName: 'read', targetPath: path.join(upstreamRoot, 'ui'), isError: false, outputText: 'dir' }), false);
+    assert.equal(tracker.recordToolResult({ toolName: 'read', targetPath: path.join(upstreamRoot, 'ui', 'missing.go'), isError: true, outputText: 'ENOENT' }), false);
+    assert.equal(tracker.recordToolResult({ toolName: 'read', targetPath: amdlGo, isError: false, outputText: 'package main' }), false);
+    assert.equal(tracker.recordToolResult({ toolName: 'grep', targetPath: upstreamRoot, isError: false, outputText: '   ' }), false);
+    assert.equal(tracker.recordUpstreamDiffResult({ mode: 'log', diffPath: 'ui/virtual.go', ok: true, outputText: 'abc123 fix scroll' }), false);
+    assert.equal(tracker.recordUpstreamDiffResult({ mode: 'diff', diffPath: 'ui/virtual.go', ok: true, outputText: '' }), false);
+    assert.equal(tracker.recordUpstreamDiffResult({ mode: 'diff', diffPath: 'ui/virtual.go', ok: false, outputText: 'fatal' }), false);
+
+    assert.equal(tracker.getVerifiedUpstreamRefs().length, 0);
+    const rejected = validateSubmittedUpstreamVerdict(
+      {
+        verdict: 'fixed',
+        language: 'zh',
+        summary: 'Fixed',
+        evidence: 'Release notes say fixed.',
+        replyMarkdown: '### 上游版本核查：`egoist/mygo` `v1.0.0` — 已修复',
+      },
+      { observedUpstreamRefs: tracker.getVerifiedUpstreamRefs() },
+    );
+    assert.equal(rejected.ok, false);
+
+    // Qualifying call: successful read of a real upstream source file
+    assert.equal(tracker.recordToolResult({ toolName: 'read', targetPath: virtualGo, isError: false, outputText: 'package ui' }), true);
+    assert.deepEqual(tracker.getVerifiedUpstreamRefs(), ['egoist/mygo:ui/virtual.go']);
+
+    // Qualifying call: non-empty upstream diff
+    assert.equal(tracker.recordUpstreamDiffResult({ mode: 'diff', diffPath: 'ui/virtual.go', ok: true, outputText: '+func keepHeights() {}' }), true);
+    assert.ok(tracker.getVerifiedUpstreamRefs().includes('upstream_git_diff:ui/virtual.go'));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('upstream-watch: publish aborts stale edited spec and reconciles fixed-label retries without reposting comment', async () => {
+  const origSpec = parseUpstreamTrackingIssue(SAMPLE_ISSUE_BODY).spec;
+  const origSpecDigest = computeUpstreamSpecDigest(origSpec);
+  const opFixed = buildUpstreamOpId({ issueNumber: 420, upstreamRepo: 'egoist/mygo', targetTag: 'v1.0.1' });
+  const fixedBody = '### 上游版本核查：`egoist/mygo` `v1.0.1` — 已修复\n\n- `ui/virtual.go` 已修复。';
+  const digest = computeUpstreamPayloadDigest({
+    repo: REPO_FULL_NAME,
+    issueNumber: 420,
+    upstreamRepo: 'egoist/mygo',
+    targetTag: 'v1.0.1',
+    specDigest: origSpecDigest,
+    verdict: 'fixed',
+    opId: opFixed,
+    replyMarkdown: fixedBody,
+  });
+
+  // 1. Maintainer edited fix_criteria during analysis -> stale abort, zero comments/labels written
+  let writeCount = 0;
+  const staleRes = await publishUpstreamOutcomes({
+    token: 'tok',
+    outcomes: [{
+      repo: REPO_FULL_NAME,
+      issueNumber: 420,
+      upstreamRepo: 'egoist/mygo',
+      targetTag: 'v1.0.1',
+      specDigest: origSpecDigest,
+      opId: opFixed,
+      status: 'ready',
+      verdict: 'fixed',
+      language: 'zh',
+      replyMarkdown: fixedBody,
+      payloadDigest: digest,
+    }],
+    fetchImpl: async (url, init = {}) => {
+      const method = (init.method ?? 'GET').toUpperCase();
+      if (method !== 'GET') writeCount += 1;
+      if (String(url).endsWith('/issues/420')) {
+        return jsonResponse({
+          number: 420,
+          state: 'open',
+          body: SAMPLE_ISSUE_BODY.replace('preserves measured row heights.', 'preserves measured row heights AND handles window resize.'),
+          user: { login: 'LYJW131', id: 153256373 },
+          labels: [{ name: UPSTREAM_BUG_LABEL }, { name: UPSTREAM_TRACKING_LABEL }],
+        });
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    },
+  });
+  assert.equal(staleRes[0].action, 'aborted_stale_spec');
+  assert.equal(staleRes[0].reasonCode, 'STALE_TRACKING_SPEC');
+  assert.equal(writeCount, 0);
+
+  // 2. Partial failure recovery: fixed comment already posted on prior attempt,
+  //    both tracking & fixed labels present (removal failed earlier) -> finishes label cleanup without reposting!
+  let commentPosts = 0;
+  const removedUrls = [];
+  const retryRes = await publishUpstreamOutcomes({
+    token: 'tok',
+    outcomes: [{
+      repo: REPO_FULL_NAME,
+      issueNumber: 420,
+      upstreamRepo: 'egoist/mygo',
+      targetTag: 'v1.0.1',
+      specDigest: origSpecDigest,
+      opId: opFixed,
+      status: 'ready',
+      verdict: 'fixed',
+      language: 'zh',
+      replyMarkdown: fixedBody,
+      payloadDigest: digest,
+    }],
+    fetchImpl: async (url, init = {}) => {
+      const s = String(url);
+      const method = (init.method ?? 'GET').toUpperCase();
+      if (method === 'GET' && s.endsWith('/issues/420')) {
+        return jsonResponse({
+          number: 420,
+          state: 'open',
+          body: SAMPLE_ISSUE_BODY,
+          user: { login: 'LYJW131', id: 153256373 },
+          labels: [{ name: UPSTREAM_BUG_LABEL }, { name: UPSTREAM_TRACKING_LABEL }, { name: UPSTREAM_FIXED_LABEL }],
+        });
+      }
+      if (method === 'GET' && s.includes('/comments')) {
+        return jsonResponse([
+          { id: 901, user: { login: BOT_LOGIN }, body: renderPublicComment(fixedBody, 'upstream', opFixed) },
+        ]);
+      }
+      if (method === 'POST' && s.includes('/comments')) {
+        commentPosts += 1;
+        return jsonResponse({ id: 902 }, 201);
+      }
+      if (method === 'DELETE' && s.includes('/labels/')) {
+        removedUrls.push(s);
+        return jsonResponse({}, 200);
+      }
+      throw new Error(`Unexpected fetch: ${method} ${s}`);
+    },
+  });
+  assert.equal(retryRes[0].action, 'published_fixed_stopped');
+  assert.equal(retryRes[0].alreadyExists, true);
+  assert.equal(commentPosts, 0);
+  assert.deepEqual(retryRes[0].labels.removed, [UPSTREAM_TRACKING_LABEL]);
+  assert.equal(removedUrls.length, 1);
+});
+
+test('upstream-watch: computeItemDeadlineMs caps items within shared batch deadline and defers when budget runs low', () => {
+  const now = 1_000_000;
+  const batchDeadline = now + 18 * 60_000;
+  // Ample budget -> capped at 6 min
+  assert.equal(computeItemDeadlineMs({ nowMs: now, batchDeadlineMs: batchDeadline }), now + 6 * 60_000);
+  // 4 min left with 90s reserve -> 2.5 min item budget
+  assert.equal(computeItemDeadlineMs({ nowMs: batchDeadline - 4 * 60_000, batchDeadlineMs: batchDeadline }), batchDeadline - 90_000);
+  // 2 min left with 90s reserve (30s < 90s min) -> defers cleanly (null)
+  assert.equal(computeItemDeadlineMs({ nowMs: batchDeadline - 2 * 60_000, batchDeadlineMs: batchDeadline }), null);
 });

@@ -12,6 +12,7 @@ import {
   COMPLEX_GEMINI_MODEL,
   DEFAULT_GEMINI_MODEL,
   IGNORE_LABELS,
+  MAINTAINER_USER_IDS,
   MAX_HOURLY_TRIGGERS,
   MAX_PUBLIC_REPLIES,
   REPO_FULL_NAME,
@@ -33,6 +34,7 @@ import {
   wrapUntrustedExternalInput,
 } from './common.mjs';
 import { restoreTrustedIssueSession } from './session-store.mjs';
+import { parseUpstreamTrackingIssue } from './upstream-watch.mjs';
 
 export function resolveAnalyzeTarget(complexity) {
   if (complexity === 'complex') {
@@ -117,6 +119,30 @@ export async function runTriage({
   const comments = await listAllIssueComments(repoFullName, issueNumber, githubToken, fetchImpl, sleepImpl);
   const botReplyCount = countBotReplies(comments);
   const latestHumanId = latestHumanCommentId(comments);
+
+  // 0ms fallback for maintainer-authored upstream tracking issues if template
+  // labels were not yet provisioned on the repository: provision and apply them
+  // via publish.mjs without running frontline triage or dispatching T3 handoff.
+  if (
+    !isManualDispatch &&
+    eventName === 'issues' &&
+    eventPayload?.action === 'opened' &&
+    MAINTAINER_USER_IDS.has(Number(issue.user?.id ?? 0)) &&
+    parseUpstreamTrackingIssue(issue.body ?? '').ok
+  ) {
+    return {
+      verdict: 'upstream_tracking_bootstrap',
+      reason: 'Maintainer opened an upstream tracking issue missing template labels; provisioning tracking labels.',
+      issueNumber,
+      latestHumanCommentId: latestHumanId,
+      botReplyCount,
+      labels,
+      shouldAnalyze: false,
+      shouldPublish: true,
+      targetLabel: 'intake: upstream-tracking',
+      addFlags: ['upstream-bug'],
+    };
+  }
 
   // Ignore silent issue body/title edits once automation has already engaged or replied
   if (!isManualDispatch && eventName === 'issues' && eventPayload?.action === 'edited') {

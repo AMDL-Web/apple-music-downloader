@@ -42,7 +42,7 @@ jobs:
   check:
     name: Discover & Verify Upstream Releases
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     permissions:
       contents: read
       issues: read
@@ -165,7 +165,7 @@ jobs:
 
       - name: Compare tracked issues against upstream release code
         if: ${{ steps.discover.outputs.has_work == 'true' }}
-        timeout-minutes: 15
+        timeout-minutes: 22
         env:
           PI_SDK_DIR: ${{ runner.temp }}/pi
           GOOGLE_CLOUD_PROJECT: ${{ vars.GCP_PROJECT_ID }}
@@ -179,6 +179,7 @@ jobs:
           GEMINI_MODEL: gemini-4-neon
           AUDIT_MODEL: gemini-4-hydrogen
           PI_THINKING: medium
+          BATCH_TIMEOUT_MIN: "18"
         run: |
           trap 'rm -f "$RUNNER_TEMP/gcp-adc.json" "$RUNNER_TEMP/gcp-adc-fallback.json"' EXIT
           env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \

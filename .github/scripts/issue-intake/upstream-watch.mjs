@@ -65,6 +65,19 @@ export const UPSTREAM_TRACKING_LABEL = 'intake: upstream-tracking';
 export const UPSTREAM_FIXED_LABEL = 'intake: upstream-fixed';
 export const UPSTREAM_BUG_LABEL = 'upstream-bug';
 export const MAX_UPSTREAM_CHECKS_PER_RUN = 5;
+export const DEFAULT_BATCH_TIMEOUT_MIN = 18;
+export const MAX_ITEM_PI_TIMEOUT_MIN = 6;
+export const BATCH_RESERVE_MS = 90_000;
+export const MIN_ITEM_BUDGET_MS = 90_000;
+
+const KNOWN_UPSTREAM_FORM_HEADINGS = new Set([
+  'upstream repository',
+  'confirmed affected upstream version (baseline tag)',
+  'baseline version',
+  'upstream files, symbols, or links',
+  'root cause & affected amdl surface',
+  'fix verification criteria',
+]);
 
 export const UPSTREAM_REGISTRY = Object.freeze({
   'egoist/mygo': Object.freeze({
@@ -228,10 +241,13 @@ function parseIssueFormSections(issueBody) {
   for (const line of lines) {
     const m = line.match(/^###\s+(.+?)\s*#*$/);
     if (m) {
-      flush();
-      currentKey = normalizeSectionHeading(m[1]);
-      buf = [];
-      continue;
+      const normalized = normalizeSectionHeading(m[1]);
+      if (KNOWN_UPSTREAM_FORM_HEADINGS.has(normalized)) {
+        flush();
+        currentKey = normalized;
+        buf = [];
+        continue;
+      }
     }
     if (currentKey) {
       buf.push(line);
@@ -300,7 +316,7 @@ export function extractLabelNames(issue) {
     .filter(Boolean);
 }
 
-export function isEligibleUpstreamTrackingIssue(issue) {
+export function isEligibleUpstreamTrackingIssue(issue, { allowPartialFixedCleanup = false } = {}) {
   if (!issue || issue.pull_request) {
     return { ok: false, reason: 'not_an_issue' };
   }
@@ -314,7 +330,7 @@ export function isEligibleUpstreamTrackingIssue(issue) {
   if (labels.includes('intake: paused')) {
     return { ok: false, reason: 'paused' };
   }
-  if (labels.includes(UPSTREAM_FIXED_LABEL)) {
+  if (!allowPartialFixedCleanup && labels.includes(UPSTREAM_FIXED_LABEL)) {
     return { ok: false, reason: 'already_fixed' };
   }
   const authorId = Number(issue.user?.id ?? 0);
@@ -328,11 +344,24 @@ export function buildUpstreamOpId({ repoFullName = REPO_FULL_NAME, issueNumber, 
   return buildDeterministicOpId([repoFullName, issueNumber, 'upstream', upstreamRepo.toLowerCase(), targetTag]);
 }
 
+export function computeUpstreamSpecDigest(spec) {
+  return sha256Hex(
+    JSON.stringify({
+      upstreamRepo: String(spec?.upstreamRepo ?? '').toLowerCase(),
+      baselineVersion: String(spec?.baselineVersion ?? '').trim(),
+      upstreamRefs: cleanText(spec?.upstreamRefs ?? '').trim(),
+      bugSummary: cleanText(spec?.bugSummary ?? '').trim(),
+      fixCriteria: cleanText(spec?.fixCriteria ?? '').trim(),
+    }),
+  );
+}
+
 export function computeUpstreamPayloadDigest({
   repo = REPO_FULL_NAME,
   issueNumber,
   upstreamRepo,
   targetTag,
+  specDigest = '',
   verdict,
   opId,
   replyMarkdown,
@@ -343,11 +372,85 @@ export function computeUpstreamPayloadDigest({
       issueNumber: Number(issueNumber),
       upstreamRepo: String(upstreamRepo ?? '').toLowerCase(),
       targetTag: String(targetTag ?? ''),
+      specDigest: String(specDigest ?? ''),
       verdict: String(verdict ?? ''),
       opId: String(opId ?? ''),
       replyMarkdown: cleanText(replyMarkdown ?? '').trim(),
     }),
   );
+}
+
+export function computeItemDeadlineMs({
+  nowMs = Date.now(),
+  batchDeadlineMs,
+  maxItemMs = MAX_ITEM_PI_TIMEOUT_MIN * 60_000,
+  reserveMs = BATCH_RESERVE_MS,
+  minItemBudgetMs = MIN_ITEM_BUDGET_MS,
+}) {
+  const availableMs = batchDeadlineMs - nowMs - reserveMs;
+  if (availableMs < minItemBudgetMs) {
+    return null;
+  }
+  return nowMs + Math.min(maxItemMs, availableMs);
+}
+
+export function createUpstreamEvidenceTracker({ upstreamRoot, amdlRoot, upstreamRepo }) {
+  const observedToolRefs = new Set();
+  const verifiedUpstreamRefs = new Set();
+
+  const recordObserved = (ref) => {
+    const cleaned = cleanText(ref).replace(/\s+/g, ' ').trim();
+    if (cleaned && observedToolRefs.size < 40) observedToolRefs.add(cut(cleaned, 140));
+  };
+  const recordVerified = (ref) => {
+    const cleaned = cleanText(ref).replace(/\s+/g, ' ').trim();
+    if (cleaned && verifiedUpstreamRefs.size < 40) verifiedUpstreamRefs.add(cut(cleaned, 140));
+    recordObserved(cleaned);
+  };
+
+  return {
+    recordAttempt(ref) {
+      recordObserved(ref);
+    },
+    recordToolResult({ toolName, targetPath, isError = false, outputText = '' }) {
+      if (isError || !String(outputText ?? '').trim()) return false;
+      if (toolName !== 'read' && toolName !== 'grep') return false;
+      const relUp = path.relative(upstreamRoot, targetPath);
+      const isInUpstream = !relUp.startsWith('..') && !path.isAbsolute(relUp);
+      if (!isInUpstream) {
+        const relAmdl = path.relative(amdlRoot, targetPath);
+        if (!relAmdl.startsWith('..') && !path.isAbsolute(relAmdl)) {
+          recordObserved(`amdl:${relAmdl || '.'}`);
+        }
+        return false;
+      }
+      if (toolName === 'read') {
+        try {
+          if (!fs.statSync(targetPath).isFile()) return false;
+        } catch {
+          return false;
+        }
+        recordVerified(`${upstreamRepo}:${relUp}`);
+        return true;
+      }
+      // toolName === 'grep' with non-empty matched output inside upstreamRoot
+      recordVerified(`${upstreamRepo}:grep:${relUp || '.'}`);
+      return true;
+    },
+    recordUpstreamDiffResult({ mode, diffPath = '', ok = false, outputText = '' }) {
+      const label = `upstream_git_${mode}:${diffPath || '*'}`;
+      recordObserved(label);
+      if (mode !== 'diff' || !ok || !String(outputText ?? '').trim()) return false;
+      recordVerified(label);
+      return true;
+    },
+    getObservedToolRefs() {
+      return [...observedToolRefs];
+    },
+    getVerifiedUpstreamRefs() {
+      return [...verifiedUpstreamRefs];
+    },
+  };
 }
 
 export async function fetchTargetUpstreamRelease({
@@ -511,6 +614,7 @@ export async function discoverUpstreamWork({
       issueLabels: entry.labels,
       botReplyCount: countBotReplies(comments),
       opId,
+      specDigest: computeUpstreamSpecDigest(entry.spec),
       spec: entry.spec,
       targetRelease: {
         tagName: targetRel.tagName,
@@ -805,6 +909,7 @@ export async function enforceUpstreamOutcomeAudit({
       issueNumber: item.issueNumber,
       upstreamRepo: item.spec.upstreamRepo,
       targetTag: item.targetRelease.tagName,
+      specDigest: item.specDigest ?? computeUpstreamSpecDigest(item.spec),
       verdict: candidate.verdict,
       opId: item.opId,
       replyMarkdown: candidate.replyMarkdown,
@@ -852,6 +957,7 @@ export async function publishUpstreamOutcomes({
       issueNumber: num,
       upstreamRepo: entry.upstreamRepo,
       targetTag: entry.targetTag,
+      specDigest: entry.specDigest ?? '',
       verdict: entry.verdict,
       opId: entry.opId,
       replyMarkdown: entry.replyMarkdown,
@@ -879,7 +985,9 @@ export async function publishUpstreamOutcomes({
       continue;
     }
 
-    const elig = isEligibleUpstreamTrackingIssue(issueRes.json);
+    const elig = isEligibleUpstreamTrackingIssue(issueRes.json, {
+      allowPartialFixedCleanup: entry.verdict === 'fixed',
+    });
     if (!elig.ok) {
       results.push({
         issueNumber: num,
@@ -891,8 +999,28 @@ export async function publishUpstreamOutcomes({
       continue;
     }
 
+    // Re-verify live tracking spec digest so maintainer edits mid-analysis never apply stale verdicts.
+    if (entry.specDigest) {
+      const liveParsed = parseUpstreamTrackingIssue(issueRes.json.body ?? '');
+      if (!liveParsed.ok || computeUpstreamSpecDigest(liveParsed.spec) !== entry.specDigest) {
+        results.push({
+          issueNumber: num,
+          action: 'aborted_stale_spec',
+          reasonCode: 'STALE_TRACKING_SPEC',
+          postedCommentId: null,
+          labels: { added: [], removed: [] },
+        });
+        continue;
+      }
+    }
+
     const liveComments = await listAllIssueComments(repoFullName, num, token, fetchImpl, sleepImpl);
-    if (hasExistingOpComment(liveComments, 'upstream', entry.opId)) {
+    const alreadyCommented = hasExistingOpComment(liveComments, 'upstream', entry.opId);
+    const needsFixedLabelSync =
+      entry.verdict === 'fixed' &&
+      (elig.labels.includes(UPSTREAM_TRACKING_LABEL) || !elig.labels.includes(UPSTREAM_FIXED_LABEL));
+
+    if (alreadyCommented && !needsFixedLabelSync) {
       results.push({
         issueNumber: num,
         action: 'skipped_idempotent',
@@ -946,45 +1074,68 @@ export async function publishUpstreamOutcomes({
         verdict: entry.verdict,
         upstreamRepo: entry.upstreamRepo,
         targetTag: entry.targetTag,
-        wouldTransitionToFixed: entry.verdict === 'fixed',
+        wouldPostComment: !alreadyCommented,
+        wouldTransitionToFixed: needsFixedLabelSync,
         postedCommentId: null,
         labels: { added: [], removed: [] },
       });
       continue;
     }
 
-    const postRes = await postOpCommentIdempotent({
-      repoFullName,
-      issueNumber: num,
-      opKind: 'upstream',
-      opId: entry.opId,
-      body: hardGate.renderedComment,
-      token,
-      fetchImpl,
-      sleepImpl,
-    });
-    if (!postRes.ok) {
-      results.push({
-        issueNumber: num,
-        action: 'failed_comment_post',
-        reasonCode: `COMMENT_HTTP_${postRes.status}`,
-        postedCommentId: null,
-        labels: { added: [], removed: [] },
-      });
-      continue;
-    }
-
-    let labels = { added: [], removed: [] };
-    if (entry.verdict === 'fixed') {
-      labels = await syncIntakeLabels({
+    let postedCommentId = null;
+    let alreadyExists = alreadyCommented;
+    if (!alreadyCommented) {
+      const postRes = await postOpCommentIdempotent({
         repoFullName,
         issueNumber: num,
-        currentLabels: elig.labels,
-        targetProgress: UPSTREAM_FIXED_LABEL,
+        opKind: 'upstream',
+        opId: entry.opId,
+        body: hardGate.renderedComment,
         token,
         fetchImpl,
         sleepImpl,
       });
+      if (!postRes.ok) {
+        results.push({
+          issueNumber: num,
+          action: 'failed_comment_post',
+          reasonCode: `COMMENT_HTTP_${postRes.status}`,
+          postedCommentId: null,
+          labels: { added: [], removed: [] },
+        });
+        continue;
+      }
+      postedCommentId = postRes.commentId;
+      alreadyExists = postRes.alreadyExists;
+    }
+
+    let labels = { added: [], removed: [] };
+    if (needsFixedLabelSync) {
+      try {
+        labels = await syncIntakeLabels({
+          repoFullName,
+          issueNumber: num,
+          currentLabels: elig.labels,
+          targetProgress: UPSTREAM_FIXED_LABEL,
+          token,
+          fetchImpl,
+          sleepImpl,
+        });
+      } catch (err) {
+        results.push({
+          issueNumber: num,
+          action: 'failed_label_sync',
+          reasonCode: 'LABEL_SYNC_FAILED',
+          error: cut(err instanceof Error ? err.message : String(err), 200),
+          verdict: entry.verdict,
+          upstreamRepo: entry.upstreamRepo,
+          targetTag: entry.targetTag,
+          postedCommentId,
+          alreadyExists,
+          labels: { added: [], removed: [] },
+        });
+        continue;
+      }
     }
 
     results.push({
@@ -994,8 +1145,8 @@ export async function publishUpstreamOutcomes({
       verdict: entry.verdict,
       upstreamRepo: entry.upstreamRepo,
       targetTag: entry.targetTag,
-      postedCommentId: postRes.commentId,
-      alreadyExists: postRes.alreadyExists,
+      postedCommentId,
+      alreadyExists,
       labels,
     });
   }
@@ -1024,21 +1175,18 @@ async function analyzeOneUpstreamItem({
   fallbackGcpProjectId,
   fallbackGcpLocation,
   piStateDir,
+  itemDeadlineMs,
 }) {
   const startedAtMs = Date.now();
   const readRoots = [amdlRoot, upstreamRoot];
   let submittedRaw = null;
   let inspectCalls = 0;
   let softNudgeSent = false;
-  const observedToolRefs = new Set();
-  const observedUpstreamRefs = new Set();
-
-  const recordToolRef = (ref, isUpstream = false) => {
-    const cleaned = cleanText(ref).replace(/\s+/g, ' ').trim();
-    if (!cleaned) return;
-    if (observedToolRefs.size < 40) observedToolRefs.add(cut(cleaned, 140));
-    if (isUpstream && observedUpstreamRefs.size < 40) observedUpstreamRefs.add(cut(cleaned, 140));
-  };
+  const evidence = createUpstreamEvidenceTracker({
+    upstreamRoot,
+    amdlRoot,
+    upstreamRepo: item.spec.upstreamRepo,
+  });
 
   const customTools = [
     {
@@ -1077,7 +1225,12 @@ async function analyzeOneUpstreamItem({
           : ['diff', '--unified=3', range];
         if (pathCheck.path) args.push('--', pathCheck.path);
         const res = gitRun(upstreamRoot, args);
-        recordToolRef(`upstream_git_${input?.mode}:${pathCheck.path || '*'}`, true);
+        evidence.recordUpstreamDiffResult({
+          mode: input?.mode,
+          diffPath: pathCheck.path,
+          ok: res.ok,
+          outputText: res.out,
+        });
         if (!res.ok) {
           return { content: [{ type: 'text', text: `git ${input?.mode} failed: ${cut(res.error ?? '', 200)}` }] };
         }
@@ -1097,7 +1250,7 @@ async function analyzeOneUpstreamItem({
       parameters: UPSTREAM_VERDICT_SCHEMA,
       execute: async (_id, input) => {
         const check = validateSubmittedUpstreamVerdict(input, {
-          observedUpstreamRefs: [...observedUpstreamRefs],
+          observedUpstreamRefs: evidence.getVerifiedUpstreamRefs(),
         });
         if (!check.ok) {
           return { content: [{ type: 'text', text: check.errorText }], isError: true };
@@ -1149,23 +1302,45 @@ async function analyzeOneUpstreamItem({
                 };
               }
               const relUp = path.relative(upstreamRoot, target);
-              if (!relUp.startsWith('..') && !path.isAbsolute(relUp)) {
-                recordToolRef(`${item.spec.upstreamRepo}:${relUp || '.'}`, true);
-              } else {
-                recordToolRef(`amdl:${path.relative(amdlRoot, target)}`, false);
-              }
+              const refLabel = !relUp.startsWith('..') && !path.isAbsolute(relUp)
+                ? `${item.spec.upstreamRepo}:${event.toolName}:${relUp || '.'}`
+                : `amdl:${event.toolName}:${path.relative(amdlRoot, target)}`;
+              evidence.recordAttempt(refLabel);
             }
             return undefined;
           });
 
-          pi.on('tool_result', (event) => {
-            if (event.toolName !== 'grep') return undefined;
-            const raw = typeof event.input?.path === 'string' && event.input.path ? event.input.path : '.';
-            const dir = piPaths.resolveToCwd(raw, upstreamRoot);
-            const content = (event.content ?? []).map((part) =>
-              part.type === 'text' ? { ...part, text: filterGrepOutput(part.text ?? '', dir).text } : part,
-            );
-            return { content, structuredContent: undefined };
+          pi.on('tool_result', async (event) => {
+            if (event.toolName === 'grep') {
+              const raw = typeof event.input?.path === 'string' && event.input.path ? event.input.path : '.';
+              const dir = piPaths.resolveToCwd(raw, upstreamRoot);
+              const content = (event.content ?? []).map((part) =>
+                part.type === 'text' ? { ...part, text: filterGrepOutput(part.text ?? '', dir).text } : part,
+              );
+              const combinedText = content.filter((p) => p.type === 'text').map((p) => p.text ?? '').join('\n');
+              evidence.recordToolResult({
+                toolName: 'grep',
+                targetPath: dir,
+                isError: Boolean(event.isError),
+                outputText: combinedText,
+              });
+              return { content, structuredContent: undefined };
+            }
+            if (event.toolName === 'read') {
+              const raw = typeof event.input?.path === 'string' && event.input.path ? event.input.path : '.';
+              const target = await piPaths.resolveReadPathAsync(raw, upstreamRoot);
+              const combinedText = (event.content ?? [])
+                .filter((p) => p.type === 'text')
+                .map((p) => p.text ?? '')
+                .join('\n');
+              evidence.recordToolResult({
+                toolName: 'read',
+                targetPath: target,
+                isError: Boolean(event.isError),
+                outputText: combinedText,
+              });
+            }
+            return undefined;
           });
         },
       },
@@ -1235,7 +1410,7 @@ async function analyzeOneUpstreamItem({
     }
   };
 
-  const deadlineMs = startedAtMs + MAX_PI_TIMEOUT_MIN * 60_000;
+  const deadlineMs = itemDeadlineMs ?? (startedAtMs + MAX_PI_TIMEOUT_MIN * 60_000);
   try {
     await runAnalysisPrompts({
       runPrompt: runBoundedPrompt,
@@ -1254,8 +1429,9 @@ async function analyzeOneUpstreamItem({
       deadlineMs,
     });
 
+    const verifiedUpstreamRefs = evidence.getVerifiedUpstreamRefs();
     let candidate = sanitizeUpstreamVerdict(submittedRaw, {
-      observedUpstreamRefs: [...observedUpstreamRefs],
+      observedUpstreamRefs: verifiedUpstreamRefs,
     });
     const stats = session.getSessionStats?.() ?? {};
     const durationMs = Date.now() - startedAtMs;
@@ -1274,6 +1450,7 @@ async function analyzeOneUpstreamItem({
         issueNumber: item.issueNumber,
         upstreamRepo: item.spec.upstreamRepo,
         targetTag: item.targetRelease.tagName,
+        specDigest: item.specDigest ?? computeUpstreamSpecDigest(item.spec),
         opId: item.opId,
         status: 'skipped_no_verdict',
         reasonCode: classifyAnalyzeFallbackReason({
@@ -1285,7 +1462,7 @@ async function analyzeOneUpstreamItem({
       };
     }
 
-    const verifiedToolRefs = [...observedToolRefs];
+    const verifiedToolRefs = verifiedUpstreamRefs.length > 0 ? verifiedUpstreamRefs : evidence.getObservedToolRefs();
     let audit = await enforceUpstreamOutcomeAudit({
       candidate,
       item,
@@ -1313,7 +1490,7 @@ async function analyzeOneUpstreamItem({
         revTimeoutMs,
       );
       const revised = sanitizeUpstreamVerdict(submittedRaw, {
-        observedUpstreamRefs: [...observedUpstreamRefs],
+        observedUpstreamRefs: verifiedUpstreamRefs,
       });
       if (revised && revised.replyMarkdown) {
         // Lock original verdict so revision cannot escalate to `fixed`
@@ -1341,6 +1518,7 @@ async function analyzeOneUpstreamItem({
         issueNumber: item.issueNumber,
         upstreamRepo: item.spec.upstreamRepo,
         targetTag: item.targetRelease.tagName,
+        specDigest: item.specDigest ?? computeUpstreamSpecDigest(item.spec),
         opId: item.opId,
         status: 'skipped_audit_failed',
         reasonCode: `OUTBOUND_GUARD_${audit.stage.toUpperCase()}:${(audit.reasonCodes ?? []).join(',')}`,
@@ -1354,6 +1532,7 @@ async function analyzeOneUpstreamItem({
       upstreamRepo: item.spec.upstreamRepo,
       targetTag: item.targetRelease.tagName,
       baselineVersion: item.spec.baselineVersion,
+      specDigest: item.specDigest ?? computeUpstreamSpecDigest(item.spec),
       opId: item.opId,
       status: 'ready',
       verdict: candidate.verdict,
@@ -1367,6 +1546,14 @@ async function analyzeOneUpstreamItem({
   } finally {
     session.dispose();
   }
+}
+
+function writeJsonAtomic(filePath, data) {
+  if (!filePath) return;
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2));
+  fs.renameSync(tmpPath, filePath);
 }
 
 function writeGithubOutput(pairs) {
@@ -1486,10 +1673,31 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       throw new Error(`Pi model catalog does not contain ${values.provider}/${values.model}.`);
     }
 
+    const batchTimeoutMin = Number(process.env.BATCH_TIMEOUT_MIN || DEFAULT_BATCH_TIMEOUT_MIN);
+    const batchDeadlineMs = Date.now() + (Number.isFinite(batchTimeoutMin) && batchTimeoutMin > 0 ? batchTimeoutMin : DEFAULT_BATCH_TIMEOUT_MIN) * 60_000;
     const checkoutCache = new Map();
     const outcomes = [];
+    const flushOutcomes = () => writeJsonAtomic(values['outcomes-out'], { version: 1, repo: repoFullName, outcomes });
     try {
       for (const item of items) {
+        const itemDeadlineMs = computeItemDeadlineMs({ nowMs: Date.now(), batchDeadlineMs });
+        if (itemDeadlineMs === null) {
+          console.log(
+            `[upstream-watch] mode=analyze issue=#${item.issueNumber} deferred=batch_budget_exhausted (persisting ${outcomes.length} completed outcomes)`,
+          );
+          outcomes.push({
+            repo: item.repo,
+            issueNumber: item.issueNumber,
+            upstreamRepo: item.spec.upstreamRepo,
+            targetTag: item.targetRelease.tagName,
+            specDigest: item.specDigest ?? computeUpstreamSpecDigest(item.spec),
+            opId: item.opId,
+            status: 'deferred_batch_timeout',
+            reasonCode: 'BATCH_BUDGET_EXHAUSTED',
+          });
+          flushOutcomes();
+          continue;
+        }
         const cacheKey = `${item.spec.upstreamRepo}@${item.targetRelease.tagName}..${item.spec.baselineVersion}`;
         if (!checkoutCache.has(cacheKey)) {
           const destDir = path.join(tmpWork, 'upstreams', `${item.spec.upstreamSlug}-${checkoutCache.size + 1}`);
@@ -1523,20 +1731,17 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
           fallbackGcpProjectId,
           fallbackGcpLocation,
           piStateDir,
+          itemDeadlineMs,
         });
         console.log(
           `[upstream-watch] mode=analyze issue=#${item.issueNumber} tag=${item.targetRelease.tagName} status=${res.status} verdict=${res.verdict ?? 'none'} code=${res.reasonCode ?? 'OK'}`,
         );
         outcomes.push(res);
+        flushOutcomes();
       }
     } finally {
+      flushOutcomes();
       fs.rmSync(tmpWork, { recursive: true, force: true });
-    }
-
-    const payload = { version: 1, repo: repoFullName, outcomes };
-    if (values['outcomes-out']) {
-      fs.mkdirSync(path.dirname(values['outcomes-out']), { recursive: true });
-      fs.writeFileSync(values['outcomes-out'], JSON.stringify(payload, null, 2));
     }
   } else if (values.mode === 'publish') {
     const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '';
