@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -233,3 +234,49 @@ func TestAnAlbumNotDownloadedPlaysItsMotionCover(t *testing.T) {
 		t.Errorf("with its download open the page plays %q in %+v, want the download's", master, pal)
 	}
 }
+
+func TestDesktopETATickClearsStalledRemaining(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Screen = ScreenQueue
+	tt := ui.NewTester(a.View, 1280, 800)
+	tt.Frame()
+	// Bind the store clock to the tester's virtual clock so tt.Advance drives
+	// both sample timestamps and the 2s etaTick timer together.
+	a.Store.SetClock(func() time.Time { return a.uiCtx().Now() })
+	a.Store.ApplySnapshot(client.DownloadList{
+		StatusCounts: domain.JobStatusCounts{Running: 1, Total: 1},
+		Downloads: []domain.Job{{
+			ID: "j", Type: "album", Status: domain.JobRunning, Title: "Album",
+			TotalItems: 10, CompletedItems: 0, Progress: ptrFloat(0.93),
+		}},
+	})
+	a.Sync()
+	tt.Frame()
+	// Advance 4 tracks over 8s (2s/track -> 6 left = ~12s).
+	for i := 1; i <= 4; i++ {
+		tt.Advance(2 * time.Second)
+		a.Store.ApplySnapshot(client.DownloadList{
+			StatusCounts: domain.JobStatusCounts{Running: 1, Total: 1},
+			Downloads: []domain.Job{{
+				ID: "j", Type: "album", Status: domain.JobRunning, Title: "Album",
+				TotalItems: 10, CompletedItems: i, Progress: ptrFloat(0.96),
+			}},
+		})
+	}
+	a.Sync()
+	tt.Frame()
+	if texts := strings.Join(tt.Texts(), " "); !strings.Contains(texts, "~12 s") {
+		t.Fatalf("queue hero missing initial ~12 s ETA: %q", texts)
+	}
+	// Stall silently past RateWindow without calling a.Sync(): the 2s etaTick
+	// timer inside View() must refresh and clear the stale ETA on its own.
+	tt.Advance(35 * time.Second)
+	tt.Frame()
+	if texts := strings.Join(tt.Texts(), " "); strings.Contains(texts, "left") {
+		t.Fatalf("queue hero still showed stale ETA after 35s silent stall: %q", texts)
+	}
+}
+
+func ptrFloat(v float64) *float64 { return &v }

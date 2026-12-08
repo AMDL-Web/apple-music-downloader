@@ -25,7 +25,7 @@ const OUTCOME_WORDS = { completed: 'saved', skipped_existing: 'already on disk',
  */
 export function AlbumProgress({ job, items }) {
   const p = albumProgress(job.status, items);
-  const rate = useJobRate(job, items, p.fraction);
+  const rate = useJobRate(job, items);
   const speed = [rate.avg, rate.left].filter(Boolean).join(' · ');
   const resolving = p.total === 0;
   // A run that failed, was cancelled or put nothing on disk drops its percent: 100% would read as done.

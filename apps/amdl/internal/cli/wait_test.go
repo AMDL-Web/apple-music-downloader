@@ -1,13 +1,17 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"amdl/internal/client"
 	"amdl/internal/domain"
 )
 
@@ -120,4 +124,72 @@ func TestDownloadWaitWithOnlyPendingLinksPrintsTheAnswer(t *testing.T) {
 	if r.code != 0 || json.Unmarshal([]byte(r.stdout), &got) != nil || len(got.Results) != 1 || got.Results[0].Status != domain.SubmitPending {
 		t.Fatalf("got %+v", r)
 	}
+}
+
+func TestFollowTTYRedrawsProgressOnStallTick(t *testing.T) {
+	t.Parallel()
+	streamStarted := make(chan struct{})
+	releaseStream := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/events") {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			close(streamStarted)
+			select {
+			case <-releaseStream:
+			case <-r.Context().Done():
+			}
+			return
+		}
+		fmt.Fprint(w, `{"job":{"id":"job_a","input":"x","type":"album","status":"running","title":"IGOR","total_items":1,"completed_items":0,"skipped_items":0,"failed_items":0,"cancelled_items":0,"created_at":"2026-10-30T10:00:00Z","updated_at":"2026-10-30T10:01:00Z"},"items":[{"id":"i1","index":1,"status":"downloading","progress":{"resolved":true,"download":0.5}}],"hooks":[],"event_cursor":9}`)
+	}))
+	defer srv.Close()
+
+	c, err := client.New(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr syncBuffer
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e := &env{ctx: ctx, c: c, ErrTTY: true, Stderr: &stderr}
+	done := make(chan error, 1)
+	go func() {
+		_, ferr := e.follow(ctx, "job_a", false, watchOpts{progressTick: 15 * time.Millisecond})
+		done <- ferr
+	}()
+	<-streamStarted
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Count(stderr.String(), "\r\x1b[K") >= 3 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	close(releaseStream)
+	<-done
+	if n := strings.Count(stderr.String(), "\r\x1b[K"); n < 3 {
+		t.Fatalf("expected periodic TTY progress redraws during stream silence, got %d redraws: %q", n, stderr.String())
+	}
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
