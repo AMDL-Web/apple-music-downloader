@@ -3,9 +3,12 @@ package media
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 
@@ -180,7 +183,7 @@ func TestTrackMetadataResolverPrefetchSongsAndAlbums(t *testing.T) {
 	d := newTestDownloader(&Downloader{cfg: config.Default(), catalog: cat})
 	res := newTrackMetadataResolver(d, "us")
 	tracks := []applemusic.Song{{ID: "s1"}, {ID: "s2"}, {ID: "s3"}}
-	prefetched := res.prefetchSongs(context.Background(), tracks)
+	prefetched := res.prefetchSongs(context.Background(), tracks, applemusic.TypePlaylist)
 	res.prefetchAlbums(context.Background(), prefetched)
 
 	for _, tr := range tracks {
@@ -335,4 +338,107 @@ func TestRefreshLyricsSkipsRedundantMetadataRead(t *testing.T) {
 			t.Fatalf("refreshLyrics item = %+v, want completed + fetched", last)
 		}
 	})
+}
+
+func TestRefreshLyricsRechecksSongMetadataWhenHasLyricsFalseEvenIfExtendedAssetURLsResolved(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		cfg := aacLCRunConfig(t)
+		cfg.Download.EmbedLyrics = true
+		cfg.Download.LyricsFiles = []string{"lrc"}
+		outPath := filepath.Join(cfg.Download.DownloadsDir, "track.m4a")
+		writeMinimalALACFile(t, outPath, 16, 44100)
+
+		calls := &callLog{}
+		d := newTestDownloader(&Downloader{
+			cfg: cfg,
+			catalog: fakeDownloaderCatalog{
+				calls: calls,
+				songs: map[string]applemusic.Song{
+					"song-1": {ID: "song-1", Name: "One", ArtistName: "Artist", AlbumName: "Album", HasLyrics: true},
+				},
+			},
+			wrapper: fakeDownloaderWrapper{calls: calls, lyrics: `<tt><body><div><p begin="00:01.000">hello</p></div></body></tt>`},
+		})
+		reporter := &recordingReporter{}
+		initial := applemusic.Song{
+			ID: "song-1", Name: "One", ArtistName: "Artist", AlbumName: "Album",
+			HasLyrics: false, ExtendedAssetURLsResolved: true,
+		}
+		target := trackTarget{storefront: "cn", collectionType: applemusic.TypeAlbum, fixedPath: outPath}
+		run := d.newTrackRun(domain.Job{ID: "job-1", Storefront: "cn"}, domain.JobItem{ID: "item-1", JobID: "job-1", AdamID: "song-1"}, initial, target, newTrackMetadataResolver(d, "cn"), reporter)
+		run.lyricsOnly = true
+		run.media = simulatedMedia{cfg: cfg, outputs: newOutputSet()}
+
+		if err := run.run(context.Background()); err != nil {
+			t.Fatalf("refreshLyrics failed: %v", err)
+		}
+		metaCalls, _ := idCounts(calls)
+		if metaCalls["song-1"] != 1 {
+			t.Fatalf("SongMetadata calls = %v, want 1 re-check for HasLyrics=false", metaCalls)
+		}
+		if last := reporter.items[len(reporter.items)-1]; last.Status != domain.ItemCompleted || last.LyricsStatus != domain.LyricsFetched {
+			t.Fatalf("refreshLyrics item = %+v, want completed + fetched", last)
+		}
+	})
+}
+
+func TestAlbumDownloadSkipsSongsBatchAndSongMetadataWhenExtendedAssetURLsResolved(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		tracks := []applemusic.Song{
+			{
+				ID: "song-1", Name: "One", ArtistName: "Artist", AlbumID: "album-1", AlbumName: "Album",
+				AlbumArtist: "Album Artist", TrackNumber: 1, TrackCount: 2, DiscNumber: 1, DiscCount: 1,
+				DurationInMillis: 1000, EnhancedHLS: "https://example.test/1.m3u8", ExtendedAssetURLsResolved: true,
+			},
+			{
+				ID: "song-2", Name: "Two", ArtistName: "Artist", AlbumID: "album-1", AlbumName: "Album",
+				AlbumArtist: "Album Artist", TrackNumber: 2, TrackCount: 2, DiscNumber: 1, DiscCount: 1,
+				DurationInMillis: 1000, EnhancedHLS: "", ExtendedAssetURLsResolved: true,
+			},
+		}
+		calls := &callLog{}
+		cat := &batchFakeCatalog{
+			fakeDownloaderCatalog: fakeDownloaderCatalog{
+				calls:   calls,
+				songErr: errors.New("SongMetadata must not be called for resolved album tracks"),
+				albums: map[string]applemusic.Collection{
+					"album-1": {ID: "album-1", Name: "Album", Artist: "Album Artist", Tracks: tracks},
+				},
+			},
+		}
+		cfg := simulateConfig(t)
+		cfg.Download.MaxParallelDownloads = 1
+		cfg.Download.EmbedCover = false
+		cfg.Download.EmbedLyrics = false
+		cfg.Download.QualityPriority = []string{"alac", "aac"}
+		httpClient := &http.Client{Transport: batchHLSStubTransport{}}
+		downloader := newTestDownloader(withDecryptLimit(&Downloader{cfg: cfg, catalog: cat, http: httpClient}, 1))
+		reporter := &recordingReporter{}
+		job := domain.Job{ID: "job-1", Input: "https://music.apple.com/jp/album/album/album-1", CanonicalKey: "album:jp:album-1"}
+
+		if err := downloader.ProcessJob(context.Background(), job, reporter); err != nil {
+			t.Fatal(err)
+		}
+		metadataCalls, albumCalls := idCounts(calls)
+		if cat.songBatchCalls != 0 || len(metadataCalls) != 0 || albumCalls["album-1"] != 1 {
+			t.Fatalf("songBatch=%d metadata=%v album=%v, want 0 batch, 0 SongMetadata, 1 Album", cat.songBatchCalls, metadataCalls, albumCalls)
+		}
+	})
+}
+
+type batchHLSStubTransport struct{}
+
+func (batchHLSStubTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	body := "#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:10\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:10.0,\nseg.mp4\n#EXT-X-ENDLIST\n"
+	if strings.HasSuffix(req.URL.Path, "/1.m3u8") {
+		body = "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-alac-stereo-44100-16\",NAME=\"ALAC\",CHANNELS=\"2\",URI=\"alac.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=900000,CODECS=\"alac\",AUDIO=\"audio-alac-stereo-44100-16\"\nalac.m3u8\n"
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/vnd.apple.mpegurl"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+		Request:    req,
+	}, nil
 }

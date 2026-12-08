@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"amdl/internal/applemusic"
+	"amdl/internal/logging"
 )
 
 type standaloneCoverState struct {
@@ -58,18 +59,30 @@ func (d *Downloader) saveStandaloneCovers(ctx context.Context, song applemusic.S
 	}
 	var saveErrors []error
 	if d.cfg.Download.SaveAlbumCover {
+		span := logging.BeginPerfSpan(ctx, d.logger, "save_album_cover")
 		if err := d.saveAlbumCover(ctx, song, albumDir, false); err != nil {
 			saveErrors = append(saveErrors, err)
+			span.End("err", err.Error())
+		} else {
+			span.End()
 		}
 	}
 	if d.cfg.Download.SaveArtistCover && artistDir != "" {
+		span := logging.BeginPerfSpan(ctx, d.logger, "save_artist_cover")
 		if err := d.saveArtistCover(ctx, song, storefront, artistDir, false); err != nil {
 			saveErrors = append(saveErrors, err)
+			span.End("err", err.Error())
+		} else {
+			span.End()
 		}
 	}
 	if len(d.cfg.Download.MotionCoverFiles) > 0 && song.AlbumID != "" {
+		span := logging.BeginPerfSpan(ctx, d.logger, "save_motion_cover")
 		if err := d.saveAlbumMotionCovers(ctx, storefront, song.AlbumID, albumDir, false); err != nil {
 			saveErrors = append(saveErrors, err)
+			span.End("err", err.Error())
+		} else {
+			span.End()
 		}
 	}
 	return errors.Join(saveErrors...)

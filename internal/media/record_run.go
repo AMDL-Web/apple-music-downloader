@@ -53,7 +53,9 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 		return err
 	}
 
+	resolveSpan := logging.BeginPerfSpan(ctx, d.logger, "record_resolve", "detail", string(parsed.Type))
 	resolved, err := d.resolveRecord(ctx, job, &parsed, record, reporter)
+	resolveSpan.End()
 	if err != nil {
 		return err
 	}
@@ -63,7 +65,9 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 		d.storefront = parsed.Storefront
 		job.Storefront = parsed.Storefront
 	}
+	planSpan := logging.BeginPerfSpan(ctx, d.logger, "plan_run")
 	plan, err := record.PlanRun(ctx, job)
+	planSpan.End()
 	if err != nil {
 		return err
 	}
@@ -117,11 +121,17 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 		for _, run := range runs {
 			run.lyricsOnly = true
 			if !run.initial.HasLyrics {
+				// Lyrics resets re-check song metadata when the album read
+				// reported no lyrics, so do not short-circuit on
+				// ExtendedAssetURLsResolved in prefetch or per-track resolve.
+				run.initial.ExtendedAssetURLsResolved = false
 				needMeta = append(needMeta, run.initial)
 			}
 		}
 		if len(needMeta) > 1 && len(runs) > 0 {
-			runs[0].metadata.prefetchSongs(ctx, needMeta)
+			metaSpan := logging.BeginPerfSpan(ctx, d.logger, "prefetch_metadata", "tracks", len(needMeta))
+			runs[0].metadata.prefetchSongs(ctx, needMeta, parsed.Type)
+			metaSpan.End()
 		}
 	} else if len(runs) > 1 {
 		// Batch-prefetch song metadata (and playlist albums) only for tracks
@@ -133,10 +143,12 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 				needed = append(needed, run.initial)
 			}
 		}
-		prefetched := metadata.prefetchSongs(ctx, needed)
+		metaSpan := logging.BeginPerfSpan(ctx, d.logger, "prefetch_metadata", "tracks", len(needed))
+		prefetched := metadata.prefetchSongs(ctx, needed, parsed.Type)
 		if parsed.Type == applemusic.TypePlaylist && len(prefetched) > 1 {
 			metadata.prefetchAlbums(ctx, prefetched)
 		}
+		metaSpan.End()
 	}
 	log := logging.FromContext(ctx, d.logger)
 	runErr := runTrackTasksBounded(ctx, log, len(runs), make([]bool, len(runs)), d.trackLookaheadLimit(), false, func(trackCtx context.Context, i int) error {
@@ -247,13 +259,21 @@ func (d *Downloader) saveRecordCovers(ctx context.Context, job domain.Job, parse
 			folder := collectionFolderPath(d.cfg, first, parsed.Type, resolved.Name, resolved.ID)
 			if cfg.SavePlaylistCover {
 				cover = domain.CoverDone
+				span := logging.BeginPerfSpan(ctx, d.logger, "save_playlist_cover")
 				if err := d.savePlaylistCover(ctx, resolved.ArtworkURL, folder, replace); err != nil {
 					cover = failed("playlist_cover", err)
+					span.End("err", err.Error())
+				} else {
+					span.End()
 				}
 			}
 			if len(cfg.MotionCoverFiles) > 0 {
+				span := logging.BeginPerfSpan(ctx, d.logger, "save_motion_cover")
 				if err := d.savePlaylistMotionCovers(ctx, parsed.Storefront, resolved.ID, folder, replace); err != nil {
 					failed("motion_cover", err)
+					span.End("err", err.Error())
+				} else {
+					span.End()
 				}
 			}
 		}
@@ -264,19 +284,31 @@ func (d *Downloader) saveRecordCovers(ctx context.Context, job domain.Job, parse
 		song.AlbumArtworkURL = firstNonEmpty(song.AlbumArtworkURL, placement.Album.ArtworkURL)
 		if cfg.SaveAlbumCover {
 			cover = domain.CoverDone
+			span := logging.BeginPerfSpan(ctx, d.logger, "save_album_cover")
 			if err := d.saveAlbumCover(ctx, song, albumDir, replace); err != nil {
 				cover = failed("album_cover", err)
+				span.End("err", err.Error())
+			} else {
+				span.End()
 			}
 		}
 		if cfg.SaveArtistCover && artistDir != "" {
 			artist = domain.CoverDone
+			span := logging.BeginPerfSpan(ctx, d.logger, "save_artist_cover")
 			if err := d.saveArtistCover(ctx, song, parsed.Storefront, artistDir, replace); err != nil {
 				artist = failed("artist_cover", err)
+				span.End("err", err.Error())
+			} else {
+				span.End()
 			}
 		}
 		if len(cfg.MotionCoverFiles) > 0 && placement.Album.ID != "" {
+			span := logging.BeginPerfSpan(ctx, d.logger, "save_motion_cover")
 			if err := d.saveAlbumMotionCovers(ctx, parsed.Storefront, placement.Album.ID, albumDir, replace); err != nil {
 				failed("motion_cover", err)
+				span.End("err", err.Error())
+			} else {
+				span.End()
 			}
 		}
 	}
@@ -536,8 +568,13 @@ func (r *trackRun) refreshLyrics(ctx context.Context) error {
 		r.item.HasLyrics = r.song.HasLyrics
 		markResolved(&r.item.Progress)
 		_ = r.reporter.UpdateItem(ctx, &r.item)
-	} else if err := r.resolveMetadata(ctx); err != nil {
-		return err
+	} else {
+		// Ensure direct refreshLyrics calls also bypass the album-track
+		// ExtendedAssetURLsResolved shortcut when re-checking HasLyrics=false.
+		r.initial.ExtendedAssetURLsResolved = false
+		if err := r.resolveMetadata(ctx); err != nil {
+			return err
+		}
 	}
 	path := r.target.fixedPath
 	if path == "" {

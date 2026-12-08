@@ -14,6 +14,7 @@ import (
 	"amdl/internal/domain"
 	"amdl/internal/jobs"
 	"amdl/internal/limits"
+	"amdl/internal/logging"
 )
 
 // handleExistingOutput looks at outPath before anything is downloaded to it.
@@ -145,6 +146,11 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 	set(domain.ItemSaving, out.labels.saving, nil)
 	if d.cfg.Download.CheckIntegrity {
 		verifyStart := time.Now()
+		verifyDetail := "full"
+		if out.staged.inlineCheck != nil && out.staged.inlineCheck.verified {
+			verifyDetail = "inline"
+		}
+		verifySpan := logging.BeginPerfSpan(ctx, d.logger, "verify", "codec", out.codec, "detail", verifyDetail)
 		alreadyRepairedInline := out.staged.inlineCheck != nil && out.staged.inlineCheck.verified && out.staged.inlineCheck.codec == "alac"
 		if out.staged.inlineCheck != nil && out.staged.inlineCheck.alacDamage.HasDamage() {
 			d.recordALACDamage(ctx, out, out.staged.inlineCheck.alacDamage)
@@ -152,14 +158,20 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 			d.recordALACDamage(ctx, out, &domain.ALACDamage{PatchedPackets: out.staged.inlineCheck.repairedPackets})
 		}
 		if err := d.verifyStaged(ctx, backend, out); err != nil {
+			verifySpan.End("err", err.Error())
 			if !out.allowALACRepair || alreadyRepairedInline {
 				return fmt.Errorf("%s: %w", out.labels.integrityFailed, err)
 			}
 			// The repair re-verifies, so reaching the mark below still means
 			// the file passed a real check.
+			repairSpan := logging.BeginPerfSpan(ctx, d.logger, "alac_repair", "codec", out.codec)
 			if err := d.repairALACOutput(ctx, backend, out); err != nil {
+				repairSpan.End("err", err.Error())
 				return err
 			}
+			repairSpan.End()
+		} else {
+			verifySpan.End()
 		}
 		if out.timings != nil {
 			out.timings.verify += time.Since(verifyStart)
@@ -184,14 +196,17 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 	lyrics, cover := out.lyrics, out.cover
 	if out.awaitEnrich != nil {
 		waitStart := time.Now()
+		enrichWaitSpan := logging.BeginPerfSpan(ctx, d.logger, "enrich_wait")
 		var err error
 		lyrics, cover, err = out.awaitEnrich(ctx)
 		if out.timings != nil {
 			out.timings.enrichWait += time.Since(waitStart)
 		}
 		if err != nil {
+			enrichWaitSpan.End("err", err.Error())
 			return err
 		}
+		enrichWaitSpan.End()
 	}
 	// The sidecars are staged beside their final names now and renamed into
 	// place once the track is committed, so a failed attempt never touches the
@@ -211,9 +226,12 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 	}
 	set(domain.ItemTagging, out.labels.tagging, nil)
 	tagStart := time.Now()
+	tagSpan := logging.BeginPerfSpan(ctx, d.logger, "tag", "codec", out.codec)
 	if err := backend.tag(ctx, out.staged, out.song, embedded, cover); err != nil {
+		tagSpan.End("err", err.Error())
 		return fmt.Errorf("%s: %w", out.labels.tagFailed, err)
 	}
+	tagSpan.End()
 	if out.timings != nil {
 		out.timings.tag += time.Since(tagStart)
 	}
@@ -229,13 +247,16 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 	staged.sampleRate = out.item.SampleRate
 	staged.bitrate = out.item.Bitrate
 	commitStart := time.Now()
+	commitSpan := logging.BeginPerfSpan(ctx, d.logger, "commit", "codec", out.codec)
 	size, err := backend.commit(staged, out.outPath)
 	if out.timings != nil {
 		out.timings.commit += time.Since(commitStart)
 	}
 	if err != nil {
+		commitSpan.End("err", err.Error())
 		return fmt.Errorf("%s: %w", out.labels.commitErr, err)
 	}
+	commitSpan.End("bytes", size)
 	if err := sidecars.install(); err != nil {
 		return fmt.Errorf("write lyrics file: %w", err)
 	}

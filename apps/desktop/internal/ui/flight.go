@@ -137,6 +137,7 @@ type flightSrc struct {
 	truncKnown bool
 
 	tone, dim, shadow float32
+	border            style.Color
 }
 
 // flightText is where a text of the page that morphs is laid out, its
@@ -191,6 +192,7 @@ type flightSourceReg struct {
 	dimFn    func() float32
 	shadow   float32
 	shadowFn func() float32
+	border   style.Color
 	trunc    ui.Reader[bool]
 	hidden   bool
 }
@@ -580,7 +582,11 @@ func (a *App) syncFlight(now time.Time) {
 		f.anim.Jump(target)
 		f.animStarted = false
 	case f.grow && f.ready:
-		f.startSpring(target, a.tune.spring(target == 1))
+		aim := target
+		if target == 0 && f.q > 0 {
+			aim = -growPast
+		}
+		f.startSpring(aim, a.tune.spring(target == 1))
 	case f.ready:
 		aim, spring := target, flightSpring
 		if f.out && f.q > 0 {
@@ -711,18 +717,22 @@ func (a *App) stepFlight(now time.Time) bool {
 		f.q = a.tune.Scrub
 	case f.grow:
 		if f.ready {
+			aim := target
+			if target == 0 && f.q > 0 {
+				// Aim slightly past 0 like flightBack so the closing spring
+				// crosses 0 smoothly instead of stalling in an asymptotic tail
+				// and snapping away the last several pixels of surface edge.
+				aim = -growPast
+			}
 			wasStarted := f.animStarted
-			f.startSpring(target, a.tune.spring(target == 1))
+			f.startSpring(aim, a.tune.spring(target == 1))
 			if !wasStarted && f.animStarted {
 				needReorder = true
 			}
 			f.q = f.anim.Peek()
 		}
 		f.fadeFrom, f.fadeTo = target, target
-		if target == 0 && f.q < growLand {
-			// The cover is within a DIP of its tile: the flight ends there
-			// rather than over the spring's tail, which would keep the
-			// screen under deaf to the pointer for a quarter second more.
+		if target == 0 && f.q <= 0 {
 			f.anim.Jump(0)
 			f.animStarted = false
 			f.q = 0
@@ -1109,20 +1119,22 @@ func (a *App) flyCoverSlot(el ui.Element) {
 	})
 }
 
-// flyCover is the album page's cover's tone, dim and shadow in this frame
-// (widgets.Cover's Color, Dim and Shadow): its own, but on the way to or
-// from the cover it flies from, as far between the two as it has come, a
-// search tile's shadow staying with its screen (hitTile); and
-// whether they change every frame, which the cover then shows at once
-// rather than easing to.
-func (a *App) flyCover() (tone, dim, shadow float32, jump bool) {
+// flyCover is the album page's cover's tone, dim, shadow, hairline border and
+// jump flag in this frame (widgets.Cover's Color, Dim, Shadow, Border and
+// Jump): its own, but on the way to or from the cover it flies from, as far
+// between the two as it has come, a search tile's shadow staying with its
+// screen (hitTile).
+func (a *App) flyCover() (tone, dim, shadow float32, border style.Color, jump bool) {
 	f := &a.fly
 	src := f.src[partCover]
 	if !f.moving || f.still || !src.ok {
-		return 1, 0, 1, false
+		return 1, 0, 1, style.Color{}, false
 	}
-	t := f.lead()
-	return lerp(src.tone, 1, t), lerp(src.dim, 0, t), lerp(src.shadow, 1, t), true
+	t := unit(f.lead())
+	if src.border.A > 0 && t < 1 {
+		border = src.border.Alpha(1 - t)
+	}
+	return lerp(src.tone, 1, t), lerp(src.dim, 0, t), lerp(src.shadow, 1, t), border, true
 }
 
 func lerp(a, b, k float32) float32 { return a + (b-a)*k }

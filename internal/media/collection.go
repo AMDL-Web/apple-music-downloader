@@ -124,9 +124,9 @@ func playlistCollection(playlist applemusic.Collection) resolvedCollection {
 	}
 }
 
-// resolveSong reads a single song. Its song read carries the stream
-// (extendedAssetUrls) the album's track entries lack, so that read stays the
-// track; with place, the album read adds the album-wide values and the song's
+// resolveSong reads a single song. The song URL carries no album id, so
+// SongMetadata runs first to discover AlbumID and fetch extendedAssetUrls;
+// with place, the album read adds the album-wide values and the song's
 // position for its library path. Without place (quality queries), SongMetadata
 // already carries everything needed so the extra album round-trip is skipped.
 func (d *Downloader) resolveSong(ctx context.Context, storefront, id string, place bool) (applemusic.Song, []libraryPlacement, error) {

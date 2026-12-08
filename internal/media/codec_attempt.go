@@ -152,10 +152,15 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 			"codec", codec, "fallback_from", fallbackCodec(codecs, index))
 	}
 	if !r.timings.startedAt.IsZero() {
+		totalDur := time.Since(r.timings.startedAt)
+		startNS := r.timings.startedAt.UnixNano()
 		logging.FromContext(ctx, d.logger).Debug("track timings",
 			"job_id", r.job.ID, "item_id", item.ID, "adam_id", item.AdamID,
-			"codec", codec, "bytes", item.FileSize,
-			"total_ms", time.Since(r.timings.startedAt).Milliseconds(),
+			"title", item.Title, "artist", item.Artist, "album", item.Album,
+			"codec", codec, "bit_depth", item.BitDepth, "sample_rate", item.SampleRate, "bitrate", item.Bitrate,
+			"bytes", item.FileSize,
+			"start_ns", startNS, "end_ns", startNS+totalDur.Nanoseconds(),
+			"total_ms", totalDur.Milliseconds(),
 			"resolve_ms", r.timings.resolve.Milliseconds(),
 			"select_ms", r.timings.selectStream.Milliseconds(),
 			"enrich_ms", r.timings.enrich.Milliseconds(),
@@ -202,11 +207,14 @@ func (r *trackRun) fetch(ctx context.Context, attempt *codecAttempt, n int, set 
 	}
 	d.setItemAttempt(ctx, r.reporter, item, "download", n, attempts, fmt.Sprintf("Selecting %s (%d/%d)", codecName, n, attempts))
 	selectStart := time.Now()
+	selectSpan := logging.BeginPerfSpan(ctx, d.logger, "select_stream", "codec", attempt.codec)
 	selected, err := d.selectEnhancedMedia(ctx, r.job, item, r.song, attempt.codec, r.reporter, set)
 	r.timings.selectStream += time.Since(selectStart)
 	if err != nil {
+		selectSpan.End("err", err.Error())
 		return err
 	}
+	selectSpan.End()
 	quality := qualityLabel(selected.info)
 	attempt.outPath = r.target.outputPath(d.cfg, r.song, attempt.codec, quality)
 	if skip, err := r.claimOutput(ctx, attempt.outPath, quality); skip || err != nil {

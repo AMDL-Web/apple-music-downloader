@@ -257,3 +257,50 @@ func TestTrackMetadataResolverEnrichesStationTracksWithAlbum(t *testing.T) {
 		t.Fatalf("metadata calls = %v, album calls = %v, want one song read each and one shared album read", metadataCalls, albumCalls)
 	}
 }
+
+func TestTrackMetadataResolverReusesResolvedAlbumAndArtistTracksWithoutRefetch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		collectionType applemusic.URLType
+		enhancedHLS    string
+	}{
+		{name: "album track with enhanced hls", collectionType: applemusic.TypeAlbum, enhancedHLS: "https://example.test/master.m3u8"},
+		{name: "album track without enhanced hls still skips refetch", collectionType: applemusic.TypeAlbum, enhancedHLS: ""},
+		{name: "artist track with enhanced hls", collectionType: applemusic.TypeArtist, enhancedHLS: "https://example.test/artist.m3u8"},
+		{name: "artist track without enhanced hls still skips refetch", collectionType: applemusic.TypeArtist, enhancedHLS: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			calls := &callLog{}
+			cat := &batchFakeCatalog{
+				fakeDownloaderCatalog: fakeDownloaderCatalog{calls: calls},
+			}
+			downloader := newTestDownloader(&Downloader{cfg: config.Default(), catalog: cat})
+			initial := applemusic.Song{
+				ID: "song-1", Name: "Track", ArtistName: "Artist", AlbumID: "album-1", AlbumName: "Album",
+				AlbumArtist: "Album Artist", AlbumArtworkURL: "album-art", TrackNumber: 1, TrackCount: 8,
+				DiscNumber: 1, DiscCount: 1, EnhancedHLS: tc.enhancedHLS, ExtendedAssetURLsResolved: true,
+			}
+			second := initial
+			second.ID = "song-2"
+			second.Name = "Track 2"
+
+			resolver := newTrackMetadataResolver(downloader, "jp")
+			if prefetched := resolver.prefetchSongs(context.Background(), []applemusic.Song{initial, second}, tc.collectionType); len(prefetched) != 0 {
+				t.Fatalf("prefetchSongs returned %d tracks, want 0", len(prefetched))
+			}
+			got, err := resolver.song(context.Background(), initial, tc.collectionType)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.ID != initial.ID || got.EnhancedHLS != tc.enhancedHLS || !got.ExtendedAssetURLsResolved {
+				t.Fatalf("song = %+v, want reused initial %+v", got, initial)
+			}
+			metadataCalls, albumCalls := idCounts(calls)
+			if cat.songBatchCalls != 0 || len(metadataCalls) != 0 || len(albumCalls) != 0 {
+				t.Fatalf("batch=%d metadata=%v album=%v, want zero catalog refetches", cat.songBatchCalls, metadataCalls, albumCalls)
+			}
+		})
+	}
+}

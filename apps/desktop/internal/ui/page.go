@@ -331,7 +331,7 @@ func (a *App) albumScreen(k *Tokens, _ float32) {
 					}
 					master, _ := a.pageMotion()
 					video := a.motionPlayer(master)
-					tone, dim, shadow, jump := a.flyCover()
+					tone, dim, shadow, border, jump := a.flyCover()
 					return widgets.Cover{
 						Image:       a.Art.Get(artwork, 512),
 						Placeholder: a.pagePalette().Bg,
@@ -341,6 +341,7 @@ func (a *App) albumScreen(k *Tokens, _ float32) {
 						Dim:         dim,
 						Jump:        jump,
 						Shadow:      shadow,
+						Border:      border,
 						Video:       video,
 						HoldVideo:   a.holdMotion,
 						Place:       a.placeCover,

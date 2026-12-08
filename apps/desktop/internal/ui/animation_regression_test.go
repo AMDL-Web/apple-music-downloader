@@ -1,13 +1,19 @@
 package ui
 
 import (
+	"bytes"
 	"image"
+	"image/color"
+	"image/png"
+	"io"
 	"math"
+	"net/http"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/artwork"
 	"amdl/apps/desktop/internal/store"
 	"amdl/internal/client"
 	"amdl/internal/domain"
@@ -1067,5 +1073,225 @@ func TestAlbumGrowBadgeGlassKeepsCoverBackdropDuringFlight(t *testing.T) {
 				t.Fatalf("expected bright glass badge after landing, got p75 luma=%d (want >= %d)", landedLuma, tc.minRestLuma)
 			}
 		})
+	}
+}
+
+type staticArtRT struct{ data []byte }
+
+func (rt staticArtRT) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"image/png"}},
+		Body:       io.NopCloser(bytes.NewReader(rt.data)),
+	}, nil
+}
+
+func regionMAD(aImg, bImg *image.RGBA, x0, x1, y0, y1 int) (mad float64, maxDiff int) {
+	b := aImg.Bounds()
+	x0 = max(x0, b.Min.X)
+	x1 = min(x1, b.Max.X)
+	y0 = max(y0, b.Min.Y)
+	y1 = min(y1, b.Max.Y)
+	var sum, count int64
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			oa, ob := aImg.PixOffset(x, y), bImg.PixOffset(x, y)
+			for c := range 3 {
+				d := int(aImg.Pix[oa+c]) - int(bImg.Pix[ob+c])
+				if d < 0 {
+					d = -d
+				}
+				sum += int64(d)
+				if d > maxDiff {
+					maxDiff = d
+				}
+			}
+			count += 3
+		}
+	}
+	if count == 0 {
+		return 0, 0
+	}
+	return float64(sum) / float64(count), maxDiff
+}
+
+// TestSearchCoverGrowCloseLandingHasNoBorderShrinkOrWhiteTail reproduces the
+// light-mode search-tile close landing jump and stall:
+//  1. Applying BorderWidth(1) to the outer cover box shrank the inner artwork
+//     by 2 DIP via border-box sizing, exposing Placeholder and shrinking the
+//     artwork radially on handoff.
+//  2. Targeting q=0 instead of -growPast lingered in an asymptotic spring tail
+//     while the blank growSurface still protruded past the cover and snapped
+//     away on settlement.
+func TestSearchCoverGrowCloseLandingHasNoBorderShrinkOrWhiteTail(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	// Encode a solid red artwork PNG distinct from the blue Placeholder so any
+	// border-box inset immediately shows up as a shrunken red rect + blue halo.
+	artImg := image.NewRGBA(image.Rect(0, 0, 64, 64))
+	for y := range 64 {
+		for x := range 64 {
+			artImg.SetRGBA(x, y, color.RGBA{R: 220, G: 36, B: 36, A: 255})
+		}
+	}
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, artImg); err != nil {
+		t.Fatalf("encode test artwork: %v", err)
+	}
+
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "light"
+	a.PageMotion = true
+	a.FlatBackdrop = true
+	artPost := make(chan func(), 16)
+	a.Art = artwork.NewWith(func(fn func()) {
+		artPost <- fn
+	}, staticArtRT{data: pngBuf.Bytes()})
+
+	const artURL = "https://art.test/cover/{w}x{h}bb.png"
+	alb := client.SearchHit{
+		Type: "album", ID: "alb-land-1", Name: "迷跡波", ArtistName: "MyGO!!!!!",
+		URL:            "https://music.apple.com/cn/album/meisekiha/alb-land-1",
+		ArtworkURL:     artURL,
+		ArtworkBgColor: "0040e0",
+	}
+	a.Screen = ScreenHome
+	a.Store.SetOmniText("mygo")
+	a.Store.WantSearch("mygo")
+	a.Store.Search.Status = store.SearchReady
+	a.Store.Search.Result = &client.SearchResult{
+		Albums: &client.HitGroup{Items: []client.SearchHit{alb}},
+	}
+	a.Sync()
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	tt.SetScale(1)
+	tt.SetDark(false)
+	// Kick off artwork decode and drain posted callbacks on the UI goroutine.
+	tt.Frame()
+	deadline := time.After(2 * time.Second)
+	for a.Art.Get(artURL, 512) == nil {
+		select {
+		case fn := <-artPost:
+			fn()
+			a.Sync()
+			tt.Frame()
+		case <-deadline:
+			t.Fatal("timed out waiting for in-memory test artwork")
+		}
+	}
+	for {
+		select {
+		case fn := <-artPost:
+			fn()
+		default:
+			goto artLoaded
+		}
+	}
+artLoaded:
+	a.Sync()
+	for range 6 {
+		tt.Advance(25 * time.Millisecond)
+	}
+
+	from := "hit:" + a.hitKey(alb)
+	var srcRect ui.Rect
+	for _, reg := range a.fly.sources {
+		if reg.part == partCover && reg.from == from && reg.el.Valid() {
+			srcRect = reg.el.Bounds()
+			break
+		}
+	}
+	if srcRect.W <= 0 {
+		t.Fatalf("missing source cover for %q", from)
+	}
+
+	// Verify rest artwork fills the entire cover box (not inset by 1 DIP on
+	// each side from outer border-box BorderWidth(1)).
+	restImg := cloneRGBAForTest(tt.Image())
+	sx0, sy0 := int(srcRect.X), int(srcRect.Y)
+	sx1, sy1 := int(srcRect.X+srcRect.W), int(srcRect.Y+srcRect.H)
+	restRed, ok := findRedBoundingBox(restImg, sx0-4, sx1+4, sy0-4, sy1+4)
+	if !ok {
+		t.Fatal("rest cover artwork not visible")
+	}
+	if math.Abs(float64(restRed.W-srcRect.W)) > 1 {
+		t.Fatalf("rest cover artwork shrank inside border-box: redW=%.1f, want %.1f (src=%+v)", restRed.W, srcRect.W, srcRect)
+	}
+
+	// Open the album and settle at q == 1.
+	a.openingFrom(from)
+	a.OpenAlbum(alb)
+	a.Store.Search.Album.Status = store.SearchReady
+	a.Store.Search.Album.Album = client.Album{
+		ID: "alb-land-1", Title: "迷跡波", ArtistName: "MyGO!!!!!",
+		ArtworkURL: artURL, ArtworkBgColor: "0040e0",
+		Tracks: []client.AlbumTrack{{ID: "t1", TrackNumber: 1, Name: "Track 1", DurationMS: 200000}},
+	}
+	a.Sync()
+	for range 25 {
+		tt.Advance(40 * time.Millisecond)
+		if !a.fly.moving && a.fly.q == 1 {
+			break
+		}
+	}
+	if a.fly.moving || a.fly.q != 1 {
+		t.Fatalf("open flight did not settle: moving=%v q=%.3f", a.fly.moving, a.fly.q)
+	}
+
+	// Press Back and step at 60fps until settled, tracking tail stall frames,
+	// growSurface margin tightness, and final handoff jump.
+	a.Back()
+	a.Sync()
+	tt.Frame()
+
+	tailFrames := 0
+	var lastMovingImg *image.RGBA
+	var lastMovingGrowW, lastMovingCovW float32
+	for range 60 {
+		tt.Advance(16 * time.Millisecond)
+		f := &a.fly
+		if f.moving {
+			if f.q > 0 && f.q < 0.02 {
+				tailFrames++
+			}
+			if f.q < 0.15 {
+				lastMovingImg = cloneRGBAForTest(tt.Image())
+			}
+			lastMovingGrowW = f.growRect.W
+			lastMovingCovW = lerp(srcRect.W, f.cover.W, f.lead())
+		} else if f.q == 0 {
+			break
+		}
+	}
+	if a.fly.moving || a.fly.q != 0 {
+		t.Fatalf("close flight did not settle: moving=%v q=%.3f", a.fly.moving, a.fly.q)
+	}
+	if lastMovingImg == nil {
+		t.Fatal("expected at least one late moving close frame (q < 0.15)")
+	}
+	if tailFrames > 2 {
+		t.Fatalf("close spring stalled in asymptotic tail: %d frames with 0 < q < 0.02 (want <= 2)", tailFrames)
+	}
+	if margin := lastMovingGrowW - lastMovingCovW; margin > 4 {
+		t.Fatalf("protruding blank growSurface on last close frame: growW=%.2f covW=%.2f (margin=%.2f > 4)",
+			lastMovingGrowW, lastMovingCovW, margin)
+	}
+
+	// Verify the final flying frame hands off to the rest tile without any
+	// border-box radial shrink jump on the cover artwork.
+	landedImg := cloneRGBAForTest(tt.Image())
+	lastRed, ok := findRedBoundingBox(lastMovingImg, sx0-16, sx1+16, sy0-16, sy1+16)
+	if !ok {
+		t.Fatal("last moving frame cover artwork not visible")
+	}
+	landedRed, ok := findRedBoundingBox(landedImg, sx0-4, sx1+4, sy0-4, sy1+4)
+	if !ok {
+		t.Fatal("landed cover artwork not visible")
+	}
+	if shrink := lastRed.W - landedRed.W; shrink > 1.5 || shrink < -1 {
+		t.Fatalf("cover artwork jumped radially on landing handoff: lastMovingW=%.1f -> landedW=%.1f (delta=%.1f)",
+			lastRed.W, landedRed.W, shrink)
 	}
 }

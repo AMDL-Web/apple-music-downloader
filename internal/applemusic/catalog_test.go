@@ -28,8 +28,8 @@ func TestSongRequestsAndMapsExtendedAssetURLs(t *testing.T) {
 	if extend != "extendedAssetUrls" {
 		t.Fatalf("extend query = %q, want extendedAssetUrls", extend)
 	}
-	if song.EnhancedHLS != "https://example.test/master.m3u8" {
-		t.Fatalf("EnhancedHLS = %q", song.EnhancedHLS)
+	if song.EnhancedHLS != "https://example.test/master.m3u8" || !song.ExtendedAssetURLsResolved {
+		t.Fatalf("EnhancedHLS = %q, ExtendedAssetURLsResolved = %v", song.EnhancedHLS, song.ExtendedAssetURLsResolved)
 	}
 }
 
@@ -84,23 +84,38 @@ func TestSongStillFollowsAlbumRelationshipForFullMetadata(t *testing.T) {
 
 func TestAlbumFallsBackToTheExtendedArtistURL(t *testing.T) {
 	t.Parallel()
-	var extend string
+	var extend, extendSongs string
 	client := newTestClient(t, enUS, func(req *http.Request) *http.Response {
 		extend = req.URL.Query().Get("extend")
+		extendSongs = req.URL.Query().Get("extend[songs]")
 		// Included artist without attributes.url — only the extended
 		// album attribute carries the page.
-		return jsonResponse(http.StatusOK, `{"data":[{"id":"album-1","type":"albums","attributes":{"name":"Album","artistName":"Album Artist","artistUrl":"https://music.apple.com/cn/artist/album-artist/artist-1","trackCount":1},"relationships":{"artists":{"data":[{"id":"artist-1","attributes":{"name":"Album Artist"}}]},"tracks":{"data":[{"id":"song-1","type":"songs","attributes":{"name":"Song","trackNumber":1,"discNumber":1}}]}}}]}`)
+		return jsonResponse(http.StatusOK, `{"data":[{"id":"album-1","type":"albums","attributes":{"name":"Album","artistName":"Album Artist","artistUrl":"https://music.apple.com/cn/artist/album-artist/artist-1","artwork":{"url":"album-art","bgColor":"102030"},"trackCount":2},"relationships":{"artists":{"data":[{"id":"artist-1","attributes":{"name":"Album Artist"}}]},"tracks":{"data":[{"id":"song-1","type":"songs","attributes":{"name":"Song","trackNumber":1,"discNumber":1,"extendedAssetUrls":{"enhancedHls":"https://example.test/s1.m3u8"}}},{"id":"song-2","type":"songs","attributes":{"name":"Legacy","trackNumber":2,"discNumber":1}}]}}}]}`)
 	})
 
 	album, err := client.Album(context.Background(), "cn", "album-1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if extend != "artistUrl" {
-		t.Fatalf("extend = %q, want artistUrl", extend)
+	if extend != "artistUrl" || extendSongs != "extendedAssetUrls" {
+		t.Fatalf("extend = %q, extend[songs] = %q, want artistUrl / extendedAssetUrls", extend, extendSongs)
 	}
 	if album.ArtistURL != "https://music.apple.com/cn/artist/album-artist/artist-1" {
 		t.Fatalf("album artist url = %q", album.ArtistURL)
+	}
+	if len(album.Tracks) != 2 {
+		t.Fatalf("tracks = %d, want 2", len(album.Tracks))
+	}
+	if album.Tracks[0].EnhancedHLS != "https://example.test/s1.m3u8" || !album.Tracks[0].ExtendedAssetURLsResolved {
+		t.Fatalf("track 0 = %+v, want EnhancedHLS and ExtendedAssetURLsResolved=true", album.Tracks[0])
+	}
+	if album.Tracks[0].AlbumArtworkURL != "album-art" || album.Tracks[0].AlbumArtworkColors.BgColor != "102030" || album.Tracks[0].ArtistURL != album.ArtistURL {
+		t.Fatalf("track 0 album art/artist url = %+v", album.Tracks[0])
+	}
+	// A track without an Enhanced HLS manifest in the album response must still
+	// be marked resolved so downstream downloaders do not refetch SongMetadata.
+	if album.Tracks[1].EnhancedHLS != "" || !album.Tracks[1].ExtendedAssetURLsResolved {
+		t.Fatalf("track 1 = %+v, want empty EnhancedHLS with ExtendedAssetURLsResolved=true", album.Tracks[1])
 	}
 }
 
@@ -126,8 +141,40 @@ func TestAlbumFetchesAllTrackPages(t *testing.T) {
 	if got, want := album.Tracks[2].DiscCount, 2; got != want {
 		t.Fatalf("last track DiscCount = %d, want %d", got, want)
 	}
-	if len(paths) != 2 || paths[1] != "/v1/catalog/cn/albums/album-1/tracks?include=artists&offset=1" {
+	if len(paths) != 2 || paths[1] != "/v1/catalog/cn/albums/album-1/tracks?extend=extendedAssetUrls&include=artists&offset=1" {
 		t.Fatalf("request paths = %#v", paths)
+	}
+	for _, tr := range album.Tracks {
+		if !tr.ExtendedAssetURLsResolved {
+			t.Fatalf("paged track %s missing ExtendedAssetURLsResolved", tr.ID)
+		}
+	}
+}
+
+func TestAlbumTrackPageMergesExistingExtendQuery(t *testing.T) {
+	t.Parallel()
+	var pageQuery string
+	client := newTestClient(t, enUS, func(req *http.Request) *http.Response {
+		switch req.URL.Path {
+		case "/v1/catalog/cn/albums/album-1":
+			return jsonResponse(http.StatusOK, `{"data":[{"id":"album-1","type":"albums","attributes":{"name":"Album","artistName":"Artist","trackCount":2},"relationships":{"tracks":{"data":[{"id":"s1","type":"songs","attributes":{"name":"One","trackNumber":1,"discNumber":1}}],"next":"/v1/catalog/cn/albums/album-1/tracks?extend=artistUrl&offset=1"}}}]}`)
+		case "/v1/catalog/cn/albums/album-1/tracks":
+			pageQuery = req.URL.Query().Get("extend")
+			return jsonResponse(http.StatusOK, `{"data":[{"id":"s2","type":"songs","attributes":{"name":"Two","trackNumber":2,"discNumber":1,"extendedAssetUrls":{"enhancedHls":"https://example.test/s2.m3u8"}}}]}`)
+		default:
+			return jsonResponse(http.StatusNotFound, `{}`)
+		}
+	})
+
+	album, err := client.Album(context.Background(), "cn", "album-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pageQuery != "artistUrl,extendedAssetUrls" {
+		t.Fatalf("paged tracks extend query = %q, want artistUrl,extendedAssetUrls", pageQuery)
+	}
+	if len(album.Tracks) != 2 || album.Tracks[1].EnhancedHLS != "https://example.test/s2.m3u8" || !album.Tracks[1].ExtendedAssetURLsResolved {
+		t.Fatalf("paged track = %+v", album.Tracks)
 	}
 }
 

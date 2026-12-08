@@ -517,7 +517,9 @@ func TestRecordLyricsAndCoversResets(t *testing.T) {
 		cfg.Download.SaveAlbumCover = true
 		cfg.Download.EmbedLyrics = true
 		catalog := newCatalog()
-		catalog.addAlbum("100", "Album", "Artist", 1, 1, 1000, "")
+		alb := catalog.addAlbum("100", "Album", "Artist", 1, 1, 1000, "")
+		alb.Tracks[0].ExtendedAssetURLsResolved = true
+		catalog.albums["100"] = alb
 		h := newHarness(t, cfg, nil, catalog, nil)
 		h.start()
 		h.submit("https://music.apple.com/cn/album/album/100")
@@ -700,6 +702,48 @@ func TestRecordResetKeepsTheStoredPath(t *testing.T) {
 		items, err := second.store.ListItems(context.Background(), result.Run.ID)
 		if err != nil || len(items) != 1 || items[0].Status != domain.ItemCompleted {
 			t.Fatalf("reset run items = %+v (err %v), want one completed, not adopted", items, err)
+		}
+	})
+}
+
+// When Album returns tracks already resolved with extend[songs]=extendedAssetUrls
+// (even when EnhancedHLS is empty), both whole-album and album?i=song record runs
+// complete all slots without calling SongsBatch or SongMetadata.
+func TestAlbumRecordRunsSkipRedundantSongMetadataFetches(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(t *testing.T) {
+		cfg := testConfig(t)
+		cat := newCatalog()
+		for _, id := range []string{"100", "200"} {
+			alb := cat.addAlbum(id, "Album "+id, "Artist", 3, 3, 1000, "")
+			for i := range alb.Tracks {
+				alb.Tracks[i].ExtendedAssetURLsResolved = true
+				cat.songs[alb.Tracks[i].ID] = alb.Tracks[i]
+			}
+			cat.albums[id] = alb
+		}
+		h := newHarness(t, cfg, nil, cat, nil)
+		h.start()
+
+		h.submit(
+			"https://music.apple.com/jp/album/album-100/100",
+			"https://music.apple.com/jp/album/album-200/200?i=2002",
+		)
+		h.waitFor("album records to finish", func() bool {
+			return h.albumComplete("100")() && h.albumComplete("200")() && h.idle()()
+		})
+
+		if got := h.album("100"); got.TracksDone != 3 {
+			t.Fatalf("album 100 = %+v, want 3 tracks done", got)
+		}
+		if files := h.files(domain.ResourceAlbum, "200"); len(files) != 1 || files[0].SongID != "2002" || files[0].AudioState != domain.AudioDone {
+			t.Fatalf("album 200 files = %+v, want single track 2002 done", files)
+		}
+		cat.mu.Lock()
+		metaCalls, batchCalls := cat.songMetaCalls, cat.songBatchCalls
+		cat.mu.Unlock()
+		if metaCalls != 0 || batchCalls != 0 {
+			t.Fatalf("SongMetadata calls = %d, SongsBatch calls = %d; want 0/0", metaCalls, batchCalls)
 		}
 	})
 }

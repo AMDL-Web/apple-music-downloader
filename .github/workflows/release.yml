@@ -483,7 +483,7 @@ jobs:
             exit 1
           fi
 
-          for os_dir in desktop-macOS desktop-Linux desktop-Windows; do
+          for os_dir in desktop-macOS-arm64 desktop-macOS-amd64 desktop-Linux desktop-Windows; do
             cp "staged/$os_dir/packages/"* upload/packages/
             if [ -d "staged/$os_dir/manifests" ]; then
               for m in "staged/$os_dir/manifests/"*.json; do

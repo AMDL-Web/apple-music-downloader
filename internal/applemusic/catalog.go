@@ -138,7 +138,9 @@ func (c *CatalogClient) SongMetadata(ctx context.Context, storefront, id string)
 		if len(resp.Data) == 0 {
 			return Song{}, fmt.Errorf("song %s not found", id)
 		}
-		return mapSong(resp.Data[0]), nil
+		s := mapSong(resp.Data[0])
+		s.ExtendedAssetURLsResolved = true
+		return s, nil
 	})
 	if err != nil {
 		return Song{}, err
@@ -188,6 +190,7 @@ func (c *CatalogClient) SongsBatch(ctx context.Context, storefront string, ids [
 				continue
 			}
 			s := mapSong(raw)
+			s.ExtendedAssetURLsResolved = true
 			key := catalogCacheKey{kind: "song", storefront: storefront, language: c.cfg.Language, id: s.ID}
 			c.cache.put(key, s, songCacheBytes(s), songCacheTTL)
 			out[s.ID] = cloneSong(s)
@@ -208,8 +211,12 @@ func (c *CatalogClient) Album(ctx context.Context, storefront, id string) (Colle
 			// artistUrl is the only extended attribute Apple documents as available
 			// to a third party on Albums, and it is a second source for the artist
 			// page below — the included artist resource may not always carry one.
-			"extend": []string{"artistUrl"},
-			"l":      []string{c.cfg.Language},
+			// extend[songs]=extendedAssetUrls fetches each track's enhancedHls in
+			// the same round-trip so album/artist downloads skip a follow-up
+			// SongMetadata / SongsBatch request.
+			"extend":        []string{"artistUrl"},
+			"extend[songs]": []string{"extendedAssetUrls"},
+			"l":             []string{c.cfg.Language},
 		}, &resp); err != nil {
 			return Collection{}, err
 		}
@@ -251,6 +258,7 @@ func (c *CatalogClient) AlbumsBatch(ctx context.Context, storefront string, ids 
 			"include":        []string{"tracks,artists"},
 			"include[songs]": []string{"artists"},
 			"extend":         []string{"artistUrl"},
+			"extend[songs]":  []string{"extendedAssetUrls"},
 			"l":              []string{c.cfg.Language},
 		}
 		if err := c.get(ctx, endpoint, params, &resp); err != nil {
@@ -276,7 +284,7 @@ func (c *CatalogClient) AlbumsBatch(ctx context.Context, storefront string, ids 
 }
 
 func (c *CatalogClient) buildAlbumCollection(ctx context.Context, album catalogAlbumData) (Collection, error) {
-	rawTracks, err := c.allTrackPages(ctx, album.Relationships.Tracks)
+	rawTracks, err := c.allTrackPages(ctx, album.Relationships.Tracks, true)
 	if err != nil {
 		return Collection{}, err
 	}
@@ -293,6 +301,8 @@ func (c *CatalogClient) buildAlbumCollection(ctx context.Context, album catalogA
 	}
 	albumArtistURL = firstNonEmpty(albumArtistURL, album.Attributes.ArtistURL)
 	albumArtistID = firstNonEmpty(albumArtistID, ArtistIDFromURL(albumArtistURL))
+	albumArtworkURL := album.Attributes.Artwork.URL
+	albumArtworkColors := album.Attributes.Artwork.colors()
 	tracks := make([]Song, 0, len(rawTracks))
 	discCount := 0
 	for _, raw := range rawTracks {
@@ -300,12 +310,18 @@ func (c *CatalogClient) buildAlbumCollection(ctx context.Context, album catalogA
 			continue
 		}
 		s := mapSong(raw)
+		s.ExtendedAssetURLsResolved = true
 		s.AlbumID = album.ID
 		s.AlbumName = firstNonEmpty(s.AlbumName, album.Attributes.Name)
 		s.AlbumArtist = album.Attributes.ArtistName
 		s.AlbumArtists = albumArtists
 		s.AlbumArtistID = albumArtistID
 		s.AlbumArtistArtworkURL = albumArtistArtworkURL
+		s.AlbumArtworkURL = albumArtworkURL
+		s.AlbumArtworkColors = albumArtworkColors
+		if s.ArtistURL == "" {
+			s.ArtistURL = albumArtistURL
+		}
 		s.AlbumRelease = album.Attributes.ReleaseDate
 		s.Copyright = album.Attributes.Copyright
 		s.RecordLabel = album.Attributes.RecordLabel
@@ -381,7 +397,7 @@ func (c *CatalogClient) Playlist(ctx context.Context, storefront, id, mediaUserT
 		return Collection{}, fmt.Errorf("playlist %s not found", id)
 	}
 	playlist := resp.Data[0]
-	rawTracks, err := c.allTrackPages(ctx, playlist.Relationships.Tracks)
+	rawTracks, err := c.allTrackPages(ctx, playlist.Relationships.Tracks, false)
 	if err != nil {
 		return Collection{}, err
 	}
@@ -694,17 +710,47 @@ func (c *CatalogClient) allViewAlbumPages(ctx context.Context, first relationshi
 	return albums, nil
 }
 
-func (c *CatalogClient) allTrackPages(ctx context.Context, first relationshipSongs) ([]catalogSongData, error) {
+func (c *CatalogClient) allTrackPages(ctx context.Context, first relationshipSongs, extendAssetURLs bool) ([]catalogSongData, error) {
 	tracks := append([]catalogSongData(nil), first.Data...)
 	for next := strings.TrimSpace(first.Next); next != ""; {
 		var page relationshipSongs
-		if err := c.get(ctx, c.catalogNextURLWithParams(next, url.Values{"include": []string{"artists"}}), nil, &page); err != nil {
+		pageURL := c.catalogNextTrackPageURL(next, extendAssetURLs)
+		if err := c.get(ctx, pageURL, nil, &page); err != nil {
 			return nil, err
 		}
 		tracks = append(tracks, page.Data...)
 		next = strings.TrimSpace(page.Next)
 	}
 	return tracks, nil
+}
+
+func (c *CatalogClient) catalogNextTrackPageURL(next string, extendAssetURLs bool) string {
+	raw := c.catalogNextURL(next)
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	q := u.Query()
+	ensureCSVQueryToken(q, "include", "artists")
+	if extendAssetURLs {
+		ensureCSVQueryToken(q, "extend", "extendedAssetUrls")
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+func ensureCSVQueryToken(q url.Values, key, token string) {
+	existing := strings.TrimSpace(q.Get(key))
+	if existing == "" {
+		q.Set(key, token)
+		return
+	}
+	for _, part := range strings.Split(existing, ",") {
+		if strings.TrimSpace(part) == token {
+			return
+		}
+	}
+	q.Set(key, existing+","+token)
 }
 
 func (c *CatalogClient) catalogNextURLWithParams(next string, defaults url.Values) string {

@@ -33,6 +33,11 @@ func TestPlaylistFetchesAllTrackPages(t *testing.T) {
 	if len(paths) != 2 || paths[1] != "/v1/catalog/cn/playlists/pl.1/tracks?include=artists&offset=1" {
 		t.Fatalf("request paths = %#v", paths)
 	}
+	for _, tr := range playlist.Tracks {
+		if tr.ExtendedAssetURLsResolved {
+			t.Fatalf("playlist track %s unexpectedly marked ExtendedAssetURLsResolved", tr.ID)
+		}
+	}
 }
 
 func TestPlaylistCoverEnrichment(t *testing.T) {

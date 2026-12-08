@@ -163,6 +163,11 @@ func (d *Downloader) newTrackRun(job domain.Job, item domain.JobItem, initial ap
 // record run, reports the slot's outcome. A panic anywhere in the pipeline
 // fails this item instead of the process.
 func (r *trackRun) run(ctx context.Context) (err error) {
+	ctx = logging.WithPerfMeta(ctx, logging.PerfMeta{
+		JobID:  r.job.ID,
+		ItemID: r.item.ID,
+		AdamID: firstNonEmpty(r.item.AdamID, r.initial.ID),
+	})
 	r.timings.startedAt = time.Now()
 	defer func() {
 		r.stopEnrich()
@@ -336,9 +341,12 @@ func (r *trackRun) process(ctx context.Context) error {
 	}
 	set(domain.ItemResolving, "resolving metadata", nil)
 	resolveStart := time.Now()
+	resolveSpan := logging.BeginPerfSpan(ctx, r.d.logger, "track_resolve")
 	if err := r.resolveMetadata(ctx); err != nil {
+		resolveSpan.End("err", err.Error())
 		return err
 	}
+	resolveSpan.End()
 	r.timings.resolve += time.Since(resolveStart)
 	// Record runs already fetch standalone album/artist/motion covers in a
 	// background goroutine (record_run.go#runRecord); calling saveStandaloneCovers
@@ -547,6 +555,7 @@ func (r *trackRun) startEnrich(ctx context.Context) {
 		defer close(e.done)
 		start := time.Now()
 		runCover := func() {
+			span := logging.BeginPerfSpan(enrichCtx, log, "enrich_cover")
 			defer func() {
 				if p := recover(); p != nil {
 					log.Error("cover enrich panicked",
@@ -554,16 +563,27 @@ func (r *trackRun) startEnrich(ctx context.Context) {
 						"panic", p, "stack", string(debug.Stack()))
 					e.cover.err = fmt.Errorf("cover enrich panicked: %v", p)
 				}
+				if e.cover.err != nil {
+					span.End("err", e.cover.err.Error())
+				} else {
+					span.End("bytes", len(e.cover.data))
+				}
 			}()
 			e.cover = fetchCoverAsync(enrichCtx, media, cfg, song, collectionType, maxAttempts)
 		}
 		runLyrics := func() {
+			span := logging.BeginPerfSpan(enrichCtx, log, "enrich_lyrics")
 			defer func() {
 				if p := recover(); p != nil {
 					log.Error("lyrics enrich panicked",
 						"job_id", jobID, "item_id", itemID, "adam_id", adamID,
 						"panic", p, "stack", string(debug.Stack()))
 					e.lyrics = lyricsResult{status: domain.LyricsFailed, err: fmt.Errorf("lyrics enrich panicked: %v", p)}
+				}
+				if e.lyrics.err != nil {
+					span.End("err", e.lyrics.err.Error())
+				} else {
+					span.End("detail", string(e.lyrics.status))
 				}
 			}()
 			e.lyrics = fetchLyricsAsync(enrichCtx, media, cfg, song, maxAttempts)

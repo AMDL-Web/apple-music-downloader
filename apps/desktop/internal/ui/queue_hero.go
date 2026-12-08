@@ -371,6 +371,6 @@ func (a *App) heroCover(curJob func() *store.Job, show func() ui.Element) {
 		a.OpenJob(jobID)
 	})
 	b.Children(func() {
-		a.flySourceCover(show(), from, radiusCover, 1, 0, 1)
+		a.flySourceCover(show(), from, radiusCover, 1, 0, 1, s.Color{})
 	})
 }

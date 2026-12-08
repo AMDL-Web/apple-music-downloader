@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"amdl/internal/logging"
 )
 
 const (
@@ -431,7 +433,18 @@ func (s *liveDecryptSession) run(
 		},
 	})
 	_ = reader.Close()
-	workDur := max(time.Since(workStart)-reader.waitDuration(), 0)
+	workEnd := time.Now()
+	waitDur := reader.waitDuration()
+	workDur := max(workEnd.Sub(workStart)-waitDur, 0)
+	spanAttrs := []any{
+		"codec", codec,
+		"work_ms", logging.RoundMS(workDur),
+		"wait_ms", logging.RoundMS(waitDur),
+	}
+	if decErr != nil {
+		spanAttrs = append(spanAttrs, "err", decErr.Error())
+	}
+	logging.RecordPerfSpan(s.ctx, d.logger, "live_decrypt_mux", workStart, workEnd, spanAttrs...)
 
 	if decErr != nil {
 		cleanup()

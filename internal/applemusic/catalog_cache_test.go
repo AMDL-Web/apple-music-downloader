@@ -56,8 +56,8 @@ func TestSongsBatchChunksAt64AndPopulatesCache(t *testing.T) {
 	if len(got) != 130 {
 		t.Fatalf("len(got) = %d, want 130", len(got))
 	}
-	if !got["s-000"].PlainLyricsOnly || got["s-000"].EnhancedHLS != "https://example.test/s-000.m3u8" {
-		t.Fatalf("song s-000 = %+v, want PlainLyricsOnly and EnhancedHLS", got["s-000"])
+	if !got["s-000"].PlainLyricsOnly || got["s-000"].EnhancedHLS != "https://example.test/s-000.m3u8" || !got["s-000"].ExtendedAssetURLsResolved {
+		t.Fatalf("song s-000 = %+v, want PlainLyricsOnly, EnhancedHLS and ExtendedAssetURLsResolved", got["s-000"])
 	}
 	if want := []int{64, 64, 2}; !slices.Equal(requests, want) {
 		t.Fatalf("chunk sizes = %v, want %v", requests, want)
@@ -87,6 +87,9 @@ func TestAlbumsBatchChunksAt12AndPagesTracks(t *testing.T) {
 	client := newTestClient(t, enUS, func(req *http.Request) *http.Response {
 		switch req.URL.Path {
 		case "/v1/catalog/us/albums":
+			if got := req.URL.Query().Get("extend[songs]"); got != "extendedAssetUrls" {
+				return jsonResponse(http.StatusBadRequest, "missing extend[songs]=extendedAssetUrls, got "+got)
+			}
 			ids := strings.Split(req.URL.Query().Get("ids"), ",")
 			mu.Lock()
 			batchSizes = append(batchSizes, len(ids))
@@ -95,7 +98,10 @@ func TestAlbumsBatchChunksAt12AndPagesTracks(t *testing.T) {
 			for _, id := range ids {
 				tracksRel := map[string]any{
 					"data": []map[string]any{
-						{"id": id + "-t1", "type": "songs", "attributes": map[string]any{"name": "T1", "trackNumber": 1, "discNumber": 1}},
+						{"id": id + "-t1", "type": "songs", "attributes": map[string]any{
+							"name": "T1", "trackNumber": 1, "discNumber": 1,
+							"extendedAssetUrls": map[string]any{"enhancedHls": "https://example.test/" + id + "-t1.m3u8"},
+						}},
 					},
 				}
 				if id == "a-00" {
@@ -111,10 +117,13 @@ func TestAlbumsBatchChunksAt12AndPagesTracks(t *testing.T) {
 			raw, _ := json.Marshal(map[string]any{"data": data})
 			return jsonResponse(http.StatusOK, string(raw))
 		case "/v1/catalog/us/albums/a-00/tracks":
+			if got := req.URL.Query().Get("extend"); got != "extendedAssetUrls" {
+				return jsonResponse(http.StatusBadRequest, "missing extend=extendedAssetUrls on paged tracks, got "+got)
+			}
 			mu.Lock()
 			pagedTracks++
 			mu.Unlock()
-			return jsonResponse(http.StatusOK, `{"data":[{"id":"a-00-t2","type":"songs","attributes":{"name":"T2","trackNumber":2,"discNumber":1}}]}`)
+			return jsonResponse(http.StatusOK, `{"data":[{"id":"a-00-t2","type":"songs","attributes":{"name":"T2","trackNumber":2,"discNumber":1,"extendedAssetUrls":{"enhancedHls":"https://example.test/a-00-t2.m3u8"}}}]}`)
 		default:
 			return jsonResponse(http.StatusNotFound, "unexpected "+req.URL.Path)
 		}
@@ -133,6 +142,10 @@ func TestAlbumsBatchChunksAt12AndPagesTracks(t *testing.T) {
 	}
 	if len(got["a-00"].Tracks) != 2 || got["a-00"].Tracks[1].ID != "a-00-t2" {
 		t.Fatalf("a-00 tracks = %+v, want 2 paged tracks", got["a-00"].Tracks)
+	}
+	if got["a-00"].Tracks[0].EnhancedHLS != "https://example.test/a-00-t1.m3u8" || !got["a-00"].Tracks[0].ExtendedAssetURLsResolved ||
+		got["a-00"].Tracks[1].EnhancedHLS != "https://example.test/a-00-t2.m3u8" || !got["a-00"].Tracks[1].ExtendedAssetURLsResolved {
+		t.Fatalf("a-00 tracks missing extended asset URLs: %+v", got["a-00"].Tracks)
 	}
 	if want := []int{12, 3}; !slices.Equal(batchSizes, want) {
 		t.Fatalf("album batch sizes = %v, want %v", batchSizes, want)

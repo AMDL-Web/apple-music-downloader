@@ -137,6 +137,9 @@ type encryptedMedia struct {
 	rawPath string
 	// size is the byte count of a simulated transfer, which has no bytes.
 	size int64
+	// transferredBytes is the number of bytes actually transferred over the
+	// network during this fetch attempt (excluding previously resumed bytes).
+	transferredBytes int64
 	// live holds an optional background decrypt+mux session started while
 	// rawPath was downloading. Claimed at most once by downloadEnhancedCodec
 	// on its first attempt; retries fall back cleanly to rawPath.
@@ -290,8 +293,8 @@ func (m realMedia) fetch(ctx context.Context, req fetchRequest, progress transfe
 			}
 		}
 	}
-	path, live, err := downloadToCheckpointWithOverlap(ctx, m.d.http, req.uri, m.cfg().Download.TempDir, req.owner, req.outPath, mediaStallTimeout, segCfg, progress, onStreamReady)
-	return encryptedMedia{rawPath: path, live: live}, err
+	path, live, transferred, err := downloadToCheckpointWithStats(ctx, m.d.http, req.uri, m.cfg().Download.TempDir, req.owner, req.outPath, mediaStallTimeout, segCfg, progress, onStreamReady)
+	return encryptedMedia{rawPath: path, live: live, transferredBytes: transferred}, err
 }
 
 func (m realMedia) discardCheckpoint(owner, outPath string) {
