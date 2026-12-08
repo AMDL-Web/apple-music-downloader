@@ -32,6 +32,10 @@ type ALACDamage struct {
 	// overwritten tail still left 0b111 in the TYPE_END slot with non-zero pad
 	// bits (passing FFmpeg and naive END-tag checks silently).
 	InvisibleDamagedFrames int `json:"invisible_damaged_frames,omitempty"`
+	// Concealed reports whether opt-in two-sided AR24 single-sample error
+	// concealment smoothed the overwritten escape-frame tail samples to
+	// suppress audible clicks. The file is still not bit-perfect lossless.
+	Concealed bool `json:"concealed,omitempty"`
 	// FrameIndices lists up to MaxALACDamageFrameIndices 1-based packet indices
 	// of affected frames in ascending order.
 	FrameIndices []int `json:"frame_indices,omitempty"`
@@ -177,7 +181,11 @@ func (d *ALACDamage) Summary(sampleRate int) string {
 		b.WriteByte(')')
 	}
 	if d.HasEscapeDamage() {
-		b.WriteString(" — END tags patched for decodability; source tail samples lost (not bit-perfect lossless)")
+		if d.Concealed {
+			b.WriteString(" — tail samples concealed via AR24 interpolation to suppress clicks; source tail samples lost (not bit-perfect lossless)")
+		} else {
+			b.WriteString(" — END tags patched for decodability; source tail samples lost (not bit-perfect lossless)")
+		}
 	} else {
 		b.WriteString(" — missing END tags repaired for decodability (source escape-frame damage unconfirmed)")
 	}

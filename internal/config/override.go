@@ -10,7 +10,7 @@ package config
 // (TestDownloadOverridesCoverRuntimeDownloadKeys). Every other runtime
 // download key is deliberately absent and comes only from the runtime config
 // (overrideExclusions): directories, path templates, disc_folder_format, artist_separator, overwrite_existing,
-// lyrics, covers, max_attempts, give_up_after_runs, check_integrity and
+// lyrics, covers, max_attempts, give_up_after_runs, check_integrity, alac_escape_repair and
 // media_cdn_ip are install settings that Settings changes for every job,
 // and progress_event_interval_ms
 // shapes the event stream every subscriber of a job shares. max_running_jobs

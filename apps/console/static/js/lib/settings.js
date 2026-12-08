@@ -333,6 +333,18 @@ export const FIELDS = [
     defaultValue: true,
   },
   {
+    key: 'download.alac_escape_repair',
+    section: 'jobs',
+    type: 'select',
+    label: 'ALAC damaged-frame repair',
+    help: 'Applies when integrity check is on. AR24 click concealment smooths overwritten escape-frame tail samples to remove clicks (lossy; source-damage warnings remain).',
+    defaultValue: 'end_only',
+    options: [
+      { value: 'end_only', label: 'End tag only (preserve source samples)' },
+      { value: 'conceal', label: 'AR24 click concealment (lossy smoothing)' },
+    ],
+  },
+  {
     key: 'download.media_cdn_ip',
     section: 'jobs',
     type: 'text',

@@ -104,9 +104,26 @@ test('alac_repaired activity renders as warning and alacDamageView formats times
   const patchedOnly = alacDamageView({ patched_packets: 2, damaged_escape_frames: 0 }, 48000);
   assert.equal(patchedOnly.count, 2);
   assert.equal(patchedOnly.confirmedEscape, false);
+  assert.equal(patchedOnly.concealed, false);
   assert.equal(patchedOnly.badge, '2 packets patched');
   assert.match(patchedOnly.detail, /source escape-frame damage unconfirmed/);
   assert.doesNotMatch(patchedOnly.detail, /not bit-perfect lossless|tail samples lost/);
+
+  const concealed = alacDamageView(
+    {
+      patched_packets: 1,
+      damaged_escape_frames: 1,
+      concealed: true,
+      frame_indices: [1292],
+      samples_per_frame: 4096,
+    },
+    48000,
+  );
+  assert.equal(concealed.confirmedEscape, true);
+  assert.equal(concealed.concealed, true);
+  assert.equal(concealed.badge, '1 frame damaged · concealed');
+  assert.match(concealed.detail, /AR24 interpolation/);
+  assert.match(concealed.detail, /not bit-perfect lossless/);
 });
 
 test('itemStatusView and jobWaitSummary surface active wait_notice and drop it on terminal items', () => {

@@ -223,10 +223,18 @@ func encodeSampleGroupEntryBytes(entry mp4ff.SampleGroupEntry) (string, error) {
 	return string(sw.Bytes()), nil
 }
 
+type pendingEscapeSample struct {
+	pkt       []byte
+	meta      ammp4.SampleMeta
+	sampleNum int
+	bodyEnd   int
+}
+
 type progressiveMuxSink struct {
-	outPath      string
-	verifyInline bool
-	forceCo64    bool
+	outPath           string
+	verifyInline      bool
+	concealALACEscape bool
+	forceCo64         bool
 
 	initMoov         *mp4ff.MoovBox
 	codec            string
@@ -261,7 +269,10 @@ type progressiveMuxSink struct {
 	repairedPackets        int
 	damagedEscapeFrames    int
 	invisibleDamagedFrames int
+	concealedEscapeFrames  int
 	damagedFrameIndices    []int
+	damagedLocalIndices    []int
+	pendingEscape          *pendingEscapeSample
 	packetErrSample        int
 	packetErr              error
 	verifyResults          []fragmentVerifyResult
@@ -730,6 +741,11 @@ func (s *progressiveMuxSink) finalizePureGo() (progressiveMuxResult, error) {
 	if s.outFile == nil {
 		return progressiveMuxResult{}, errors.New("progressive mux: stream ended before init moov")
 	}
+	if s.pendingEscape != nil {
+		if err := s.flushPendingEscape(nil); err != nil {
+			return progressiveMuxResult{}, err
+		}
+	}
 	if len(s.sampleSizes) == 0 {
 		return progressiveMuxResult{}, errors.New("progressive mux: no samples written")
 	}
@@ -801,6 +817,7 @@ func (s *progressiveMuxSink) finalizePureGo() (progressiveMuxResult, error) {
 					PatchedPackets:         s.repairedPackets,
 					DamagedEscapeFrames:    s.damagedEscapeFrames,
 					InvisibleDamagedFrames: s.invisibleDamagedFrames,
+					Concealed:              s.concealedEscapeFrames > 0,
 					FrameIndices:           indices,
 					SamplesPerFrame:        s.alacParams.MaxSamplesPerFrame,
 				}

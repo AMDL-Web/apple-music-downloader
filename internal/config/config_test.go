@@ -102,6 +102,28 @@ func TestLegacyFFmpegAndIntegrityModeLoadCompatibly(t *testing.T) {
 	}
 }
 
+func TestALACEscapeRepairDefaultLoadAndValidate(t *testing.T) {
+	t.Parallel()
+	cfg, err := Load(writeConfig(t, "download:\n  check_integrity: true\n"))
+	if err != nil || cfg.Download.ALACEscapeRepair != ALACEscapeRepairEndOnly {
+		t.Fatalf("Load() default alac_escape_repair = %q, %v; want %q", cfg.Download.ALACEscapeRepair, err, ALACEscapeRepairEndOnly)
+	}
+	for _, valid := range []string{ALACEscapeRepairEndOnly, ALACEscapeRepairConceal} {
+		c := Default()
+		c.Download.ALACEscapeRepair = valid
+		if err := c.Validate(); err != nil {
+			t.Errorf("Validate() rejected valid alac_escape_repair %q: %v", valid, err)
+		}
+	}
+	for _, bad := range []string{"", "ar24", "off", "END_ONLY"} {
+		c := Default()
+		c.Download.ALACEscapeRepair = bad
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "download.alac_escape_repair") {
+			t.Errorf("Validate() with alac_escape_repair=%q error = %v, want download.alac_escape_repair error", bad, err)
+		}
+	}
+}
+
 func TestMediaCDNIPDefaultLoadAndValidate(t *testing.T) {
 	t.Parallel()
 	cfg, err := Load(writeConfig(t, "download:\n  check_integrity: true\n"))

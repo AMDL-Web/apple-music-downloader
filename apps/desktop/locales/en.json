@@ -1111,6 +1111,25 @@
       }
     }
   },
+  "trackALACDamageConcealedNote": "Apple source: {count, plural, one {# escape frame} other {# escape frames}} damaged ({where}) · AR24 click concealment applied (lossy, not lossless)",
+  "@trackALACDamageConcealedNote": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "where": {
+        "type": "String"
+      }
+    }
+  },
+  "trackALACDamageConcealedNotePlain": "Apple source: {count, plural, one {# escape frame} other {# escape frames}} damaged · AR24 click concealment applied (lossy, not lossless)",
+  "@trackALACDamageConcealedNotePlain": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "trackALACPatchedNote": "ALAC terminator repaired on {count, plural, one {# packet} other {# packets}} ({where}) · source escape-frame damage unconfirmed",
   "@trackALACPatchedNote": {
     "placeholders": {
@@ -1709,6 +1728,10 @@
   "fieldProgressIntervalHelp": "0: one update per percent.",
   "fieldCheckIntegrityLabel": "Check file integrity",
   "fieldCheckIntegrityHelp": "Verifies container and codec packets in pure Go, patches Apple's damaged ALAC escape-frame tails for decodability, and warns when source tail samples were lost.",
+  "fieldALACEscapeRepairLabel": "ALAC damaged-frame repair",
+  "fieldALACEscapeRepairHelp": "Applies when integrity check is on. AR24 click concealment smooths overwritten escape-frame tail samples to suppress clicks (lossy; source-damage warnings remain).",
+  "fieldOptALACEscapeEndOnly": "End tag only (preserve source)",
+  "fieldOptALACEscapeConceal": "AR24 click concealment (lossy)",
   "fieldMediaCDNIPLabel": "Apple media CDN IP",
   "fieldMediaCDNIPHelp": "Pin Apple media CDN edge IP. Blank uses DNS.",
   "fieldCatalogProxyLabel": "Catalog proxy",
@@ -2682,6 +2705,20 @@
   },
   "activityTrackALACDamaged": "{track}: {count, plural, one {# Apple source ALAC escape frame} other {# Apple source ALAC escape frames}} damaged ({where}) — patched for decodability (not lossless)",
   "@activityTrackALACDamaged": {
+    "placeholders": {
+      "track": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      },
+      "where": {
+        "type": "String"
+      }
+    }
+  },
+  "activityTrackALACDamagedConcealed": "{track}: {count, plural, one {# Apple source ALAC escape frame} other {# Apple source ALAC escape frames}} damaged ({where}) — AR24 click concealment applied (lossy, not lossless)",
+  "@activityTrackALACDamagedConcealed": {
     "placeholders": {
       "track": {
         "type": "String"

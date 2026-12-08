@@ -156,7 +156,7 @@ Configure path templates and runtime settings in [`configs/config.example.yaml`]
 | [docs/architecture.md](docs/architecture.md) | Process lifecycle, package boundaries, storage, [repository layout](docs/architecture.md#repository-layout), and [reading map](docs/architecture.md#reading-map) |
 | [docs/download-pipeline.md](docs/download-pipeline.md) | Track statechart, pure-Go mux & verify, adaptive Range, concurrency pools, lyrics, output paths |
 | [docs/automation.md](docs/automation.md) | Job hooks (7 built-in presets + exec) and Apple Music library sync |
-| [docs/benchmarks.md](docs/benchmarks.md) | Verified `v2.2.0` performance benchmarks and historical v2.0 / v1.x snapshots |
+| [docs/benchmarks.md](docs/benchmarks.md) | Verified performance benchmarks and historical v2.0 / v1.x snapshots |
 | [docs/README.md](docs/README.md) | Complete index of all documentation pages |
 
 ## Limits

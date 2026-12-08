@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: AMDL Backend API
-  version: 2.2.0
+  version: 2.3.0
   description: |
     Apple Music download jobs and wrapper account management API. The URL prefix
     stays /api/v1; info.version is the version of this contract.
@@ -4604,6 +4604,15 @@ components:
                 Seconds of audio captured when downloading a live Apple Music radio
                 station. 0 defaults to 30 seconds; maximum is 3600 seconds.
             check_integrity: {type: boolean}
+            alac_escape_repair:
+              type: string
+              enum: [end_only, conceal]
+              description: >-
+                How upstream-damaged Apple Music ALAC uncompressed escape frames
+                are repaired while check_integrity is true. end_only (default)
+                patches TYPE_END and zero padding only; conceal runs opt-in
+                two-sided AR24 single-sample click concealment (lossy smoothing)
+                while keeping persisted source-damage warnings.
             media_cdn_ip:
               type: string
               description: >-
@@ -6960,7 +6969,7 @@ components:
             with an item_id: the public JobItem snapshot plus event-specific
             fields (for example attempts, will_retry, delay_ms, codec, or on
             alac_repaired: patched_packets, damaged_escape_frames,
-            invisible_damaged_frames, frame_indices, samples_per_frame), except
+            invisible_damaged_frames, concealed, frame_indices, samples_per_frame), except
             integrity_overruled, which carries only quick_error. operation_*
             without an item_id: operation, codec, attempt, max_attempts and the
             retry fields. hook_*: hook plus attempt and duration_ms, or attempts.
@@ -6987,6 +6996,9 @@ components:
         invisible_damaged_frames:
           type: integer
           description: Subset of damaged_escape_frames whose tail still left 0b111 in the END slot (invisible to FFmpeg).
+        concealed:
+          type: boolean
+          description: True when opt-in AR24 single-sample click concealment smoothed at least one damaged escape-frame tail (two-sided using the following packet, or causal one-sided fallback at EOF); lossy, not bit-perfect lossless.
         frame_indices:
           type: array
           items: {type: integer}
