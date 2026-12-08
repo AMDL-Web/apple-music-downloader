@@ -135,8 +135,8 @@ export function runDeterministicOutboundGate({
     violations.push('Issue carries intake: paused; outbound posting is hard-muted.');
   }
 
-  const isMilestone = opKind === 'milestone';
-  if (!isMilestone && botReplyCount >= maxPublicReplies) {
+  const isBudgetExempt = opKind === 'milestone' || opKind === 'upstream';
+  if (!isBudgetExempt && botReplyCount >= maxPublicReplies) {
     violations.push(`Public conversational reply budget exhausted (${botReplyCount}/${maxPublicReplies}).`);
   }
 
@@ -431,7 +431,9 @@ export async function runModelOutboundAudit({
   }
 
   const baselineLine = baseline
-    ? `Default branch: ${baseline.defaultBranch} (HEAD=${String(baseline.headSha ?? '').slice(0, 12)}), Latest Release Tag: ${baseline.latestReleaseTag ?? 'none'} (commits ahead of release: ${baseline.commitsAheadOfRelease ?? 'unknown'}), amcore-go: ${baseline.amcoreVersion ?? 'unknown'}`
+    ? baseline.upstreamRepo
+      ? `Upstream dependency check: ${baseline.upstreamRepo}@${baseline.upstreamTag ?? 'unknown'} (baseline=${baseline.baselineVersion ?? 'unknown'}), AMDL default branch: ${baseline.defaultBranch} (HEAD=${String(baseline.headSha ?? '').slice(0, 12)})`
+      : `Default branch: ${baseline.defaultBranch} (HEAD=${String(baseline.headSha ?? '').slice(0, 12)}), Latest Release Tag: ${baseline.latestReleaseTag ?? 'none'} (commits ahead of release: ${baseline.commitsAheadOfRelease ?? 'unknown'}), amcore-go: ${baseline.amcoreVersion ?? 'unknown'}`
     : 'Baseline: not provided';
 
   const systemPrompt = [
@@ -457,6 +459,7 @@ export async function runModelOutboundAudit({
     '- Stating that NEITHER the latest Release Tag NOR the `main` branch currently supports a requested feature (even when `main` is N commits ahead of the latest release tag).',
     '- Explaining AMDL intentional design from AGENTS.md, including that AMDL endpoints are intentionally unauthenticated single-user deployments ("No auth, on purpose").',
     '- Helpful factual explanations, ffmpeg/config workarounds grounded in verified tool-observed files, <=2 focused clarifying questions, or acknowledging verified bugs/handoff WITHOUT promising ETAs.',
+    '- Factual upstream dependency release verification reports (`upstream_check`) stating whether a specific upstream release tag fixed, partially changed, or did not fix a tracked upstream bug, grounded in verified tool-observed upstream files WITHOUT promising AMDL upgrade ETAs.',
   ].join('\n');
 
   const serializedDossier = handoffDossier ? JSON.stringify(handoffDossier, null, 2) : null;
