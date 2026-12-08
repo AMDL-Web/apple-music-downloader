@@ -196,8 +196,11 @@ type qualitySpec struct {
 var qualitySpecs = []qualitySpec{
 	{id: "aac", label: "AAC", codec: "AAC", channels: 2},
 	{id: "he", label: "HE-AAC", codec: "HE-AAC", channels: 2},
+	{id: "xhe", label: "xHE-AAC", codec: "xHE-AAC", channels: 2},
 	{id: "aac-binaural", label: "AAC Binaural", codec: "AAC", channels: 2},
 	{id: "aac-downmix", label: "AAC Downmix", codec: "AAC", channels: 2},
+	{id: "he-binaural", label: "HE-AAC Binaural", codec: "HE-AAC", channels: 2},
+	{id: "he-downmix", label: "HE-AAC Downmix", codec: "HE-AAC", channels: 2},
 	{id: "alac", label: "Lossless", codec: "ALAC", channels: 2},
 	{id: "ec3", label: "Dolby Atmos", codec: "E-AC-3", channels: 16},
 	{id: "ac3", label: "Dolby Audio", codec: "AC-3", channels: 6},

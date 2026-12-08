@@ -48,9 +48,9 @@ func IsCodecDowngrade(requested, actual string) bool {
 	case "alac":
 		return true
 	case "ec3", "ac3":
-		return act == "aac" || act == "he" || act == "aac-binaural" || act == "aac-downmix"
+		return act == "aac" || act == "he" || act == "xhe" || act == "aac-binaural" || act == "aac-downmix" || act == "he-binaural" || act == "he-downmix"
 	case "aac":
-		return act == "he"
+		return act == "he" || act == "xhe" || act == "he-binaural" || act == "he-downmix"
 	default:
 		return false
 	}
@@ -165,10 +165,16 @@ func CodecDisplayName(codec string) string {
 		return "AAC"
 	case "he":
 		return "HE-AAC"
+	case "xhe":
+		return "xHE-AAC"
 	case "aac-binaural":
 		return "AAC Binaural"
 	case "aac-downmix":
 		return "AAC Downmix"
+	case "he-binaural":
+		return "HE-AAC Binaural"
+	case "he-downmix":
+		return "HE-AAC Downmix"
 	case "aac-lc":
 		return "AAC-LC"
 	default:

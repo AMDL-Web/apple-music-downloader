@@ -112,12 +112,15 @@ catalog:
 download:
   # quality_priority and codec_alternative below are runtime-mutable;
   # they appear first to match the DownloadConfig field order.
-  # list enum: alac, aac, he, aac-binaural, aac-downmix, ec3, ac3.
+  # list enum: alac, aac, he, xhe, aac-binaural, aac-downmix, he-binaural, he-downmix, ec3, ac3.
   # - alac: Apple Lossless Audio Codec
   # - aac: standard Enhanced HLS AAC
   # - he: High-Efficiency AAC (HE-AAC)
+  # - xhe: Extended High-Efficiency AAC (xHE-AAC / USAC)
   # - aac-binaural: binaural AAC
   # - aac-downmix: Dolby downmix AAC
+  # - he-binaural: binaural HE-AAC
+  # - he-downmix: Dolby downmix HE-AAC
   # - ec3: Dolby Digital Plus / Dolby Atmos
   # - ac3: Dolby Digital
   # Default: ["alac", "aac"].

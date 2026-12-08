@@ -77,6 +77,20 @@ func (s *Store) loginStep(path string, body any) {
 		if err == nil {
 			err = json.Unmarshal(raw, &ans)
 		}
+		// Fetch the updated account list while Login.Busy is still true so the
+		// newly added account appears in the exact same UI tick that closes the
+		// login form — no blank/missing intermediate state.
+		var refreshedAccounts []client.Account
+		hasRefreshedAccounts := false
+		if err == nil && ans.Status != "needs_2fa" {
+			if listed, listErr := c.ListAccounts(ctx); listErr == nil {
+				refreshedAccounts = listed.Accounts
+				if refreshedAccounts == nil {
+					refreshedAccounts = []client.Account{}
+				}
+				hasRefreshedAccounts = true
+			}
+		}
 		// A canceled step's answer is dropped: CancelLogin already reset
 		// the login, and the next one may be on its way.
 		s.postIf(ctx, func() {
@@ -95,6 +109,10 @@ func (s *Store) loginStep(path string, body any) {
 			case ans.Status == "needs_2fa":
 				l.LoginID = ans.LoginID
 			default:
+				if hasRefreshedAccounts {
+					s.Server.Accounts = refreshedAccounts
+					s.accountsRead = s.now()
+				}
 				*l = Login{}
 				s.setNotice(locales.StoreSignedIn(), false)
 				if s.DeviceSlots.ReopenAfterLogin && s.DeviceSlots.AccountID != "" {
@@ -117,11 +135,27 @@ func (s *Store) Logout(user string) {
 	c := s.client.WithTimeout(client.LoginWait)
 	go func() {
 		_, err := c.Call(ctx, http.MethodPost, "/api/v1/wrapper/logout", nil, map[string]string{"username": user})
+		var refreshedAccounts []client.Account
+		hasRefreshedAccounts := false
+		if err == nil {
+			if listed, listErr := c.ListAccounts(ctx); listErr == nil {
+				refreshedAccounts = listed.Accounts
+				if refreshedAccounts == nil {
+					refreshedAccounts = []client.Account{}
+				}
+				hasRefreshedAccounts = true
+			}
+		}
 		s.postIf(ctx, func() {
-			s.Login.Busy, s.Login.Err, s.Login.Code = false, "", ""
+			cancel()
+			s.Login.Busy, s.Login.Err, s.Login.Code, s.Login.cancel = false, "", "", nil
 			if err != nil {
 				s.Login.Err, s.Login.Code = Reason(err), client.ErrorCode(err)
 				return
+			}
+			if hasRefreshedAccounts {
+				s.Server.Accounts = refreshedAccounts
+				s.accountsRead = s.now()
 			}
 			s.setNotice(locales.StoreSignedOut(), false)
 			s.refreshAccounts()

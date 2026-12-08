@@ -77,8 +77,11 @@ export const FIELDS = [
       { value: 'ac3', label: 'Dolby Digital (AC-3)', hint: 'Dolby Digital surround' },
       { value: 'aac', label: 'AAC (Enhanced HLS)', hint: 'The native Enhanced HLS AAC stream' },
       { value: 'he', label: 'HE-AAC (Efficient)', hint: 'High-Efficiency AAC (low bitrate)' },
+      { value: 'xhe', label: 'xHE-AAC (USAC)', hint: 'Extended High-Efficiency AAC (adaptive low bitrate)' },
       { value: 'aac-binaural', label: 'AAC binaural', hint: 'Spatial audio rendered for headphones' },
       { value: 'aac-downmix', label: 'AAC downmix', hint: 'Dolby spatial audio downmixed to stereo' },
+      { value: 'he-binaural', label: 'HE-AAC binaural', hint: 'Low-bitrate spatial audio rendered for headphones' },
+      { value: 'he-downmix', label: 'HE-AAC downmix', hint: 'Low-bitrate Dolby spatial audio downmixed to stereo' },
     ],
   },
   {

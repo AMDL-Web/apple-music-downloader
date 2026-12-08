@@ -136,7 +136,7 @@ const maxLogBufferSize = 100000
 // yields the same message.
 // Codecs are the codec ids download.quality_priority and a quality slot
 // name.
-var Codecs = []string{"alac", "aac", "he", "aac-binaural", "aac-downmix", "ec3", "ac3"}
+var Codecs = []string{"alac", "aac", "he", "xhe", "aac-binaural", "aac-downmix", "he-binaural", "he-downmix", "ec3", "ac3"}
 
 func (c Config) Validate() error {
 	switch c.Logging.Level {

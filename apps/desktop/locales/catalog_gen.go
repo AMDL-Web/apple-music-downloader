@@ -6637,13 +6637,13 @@ func (msgs Messages) FieldQualityPriorityLabel() string {
 	return Catalog.Format(msgs.locale, "fieldQualityPriorityLabel", nil)
 }
 
-// FieldQualityPriorityHelp says "Drag or use arrows to reorder, and +/− to enable codecs. Add AAC-LC (Web 256k) to allow lossy web fallback."
+// FieldQualityPriorityHelp says "Drag or use arrows to reorder, and +/− to enable codecs. Enable AAC or HE-AAC to allow lossy fallback."
 // in the language the app shows.
 func FieldQualityPriorityHelp() string {
 	return i18n.Say(func(l string) string { return In(l).FieldQualityPriorityHelp() })
 }
 
-// FieldQualityPriorityHelp says "Drag or use arrows to reorder, and +/− to enable codecs. Add AAC-LC (Web 256k) to allow lossy web fallback."
+// FieldQualityPriorityHelp says "Drag or use arrows to reorder, and +/− to enable codecs. Enable AAC or HE-AAC to allow lossy fallback."
 // in the language of msgs.
 func (msgs Messages) FieldQualityPriorityHelp() string {
 	return Catalog.Format(msgs.locale, "fieldQualityPriorityHelp", nil)
@@ -9721,25 +9721,25 @@ func (msgs Messages) StatusDatabaseErr(err string) string {
 	return Catalog.Format(msgs.locale, "statusDatabaseErr", map[string]any{"err": err})
 }
 
-// StatusAllAnswer says "Database and wrapper both answer"
+// StatusAllAnswer says "Database and Apple Music engine are ready"
 // in the language the app shows.
 func StatusAllAnswer() string {
 	return i18n.Say(func(l string) string { return In(l).StatusAllAnswer() })
 }
 
-// StatusAllAnswer says "Database and wrapper both answer"
+// StatusAllAnswer says "Database and Apple Music engine are ready"
 // in the language of msgs.
 func (msgs Messages) StatusAllAnswer() string {
 	return Catalog.Format(msgs.locale, "statusAllAnswer", nil)
 }
 
-// StatusAllAnswerUptime says "Database and wrapper both answer · up {uptime}"
+// StatusAllAnswerUptime says "Database and Apple Music engine are ready · up {uptime}"
 // in the language the app shows.
 func StatusAllAnswerUptime(uptime string) string {
 	return i18n.Say(func(l string) string { return In(l).StatusAllAnswerUptime(uptime) })
 }
 
-// StatusAllAnswerUptime says "Database and wrapper both answer · up {uptime}"
+// StatusAllAnswerUptime says "Database and Apple Music engine are ready · up {uptime}"
 // in the language of msgs.
 func (msgs Messages) StatusAllAnswerUptime(uptime string) string {
 	return Catalog.Format(msgs.locale, "statusAllAnswerUptime", map[string]any{"uptime": uptime})

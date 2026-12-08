@@ -1659,7 +1659,7 @@
   "fieldCatalogLangJaJP": "Japanese",
   "fieldCatalogLangZhHant": "Chinese, Traditional",
   "fieldQualityPriorityLabel": "Codec priority",
-  "fieldQualityPriorityHelp": "Drag or use arrows to reorder, and +/− to enable codecs. Add AAC-LC (Web 256k) to allow lossy web fallback.",
+  "fieldQualityPriorityHelp": "Drag or use arrows to reorder, and +/− to enable codecs. Enable AAC or HE-AAC to allow lossy fallback.",
   "fieldOptALAC": "ALAC (lossless)",
   "fieldOptEC3": "Dolby Atmos (E-AC-3)",
   "fieldOptAC3": "Dolby Digital (AC-3)",
@@ -2210,8 +2210,8 @@
       }
     }
   },
-  "statusAllAnswer": "Database and wrapper both answer",
-  "statusAllAnswerUptime": "Database and wrapper both answer · up {uptime}",
+  "statusAllAnswer": "Database and Apple Music engine are ready",
+  "statusAllAnswerUptime": "Database and Apple Music engine are ready · up {uptime}",
   "@statusAllAnswerUptime": {
     "placeholders": {
       "uptime": {

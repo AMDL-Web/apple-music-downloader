@@ -139,8 +139,11 @@ var configFields = []configField{
 			{value: "ac3", labelFn: locales.FieldOptAC3},
 			{value: "aac", labelFn: locales.FieldOptAAC},
 			{value: "he", label: "HE-AAC"},
+			{value: "xhe", label: "xHE-AAC (USAC)"},
 			{value: "aac-binaural", labelFn: locales.FieldOptAACBinaural},
 			{value: "aac-downmix", labelFn: locales.FieldOptAACDownmix},
+			{value: "he-binaural", labelFn: locales.FieldOptHEBinaural},
+			{value: "he-downmix", labelFn: locales.FieldOptHEDownmix},
 		}},
 	{key: "download.codec_alternative", section: "quality", kind: fieldSwitch, labelFn: locales.FieldCodecAltLabel},
 	{key: "download.alac_max_sample_rate", section: "quality", kind: fieldSelect, labelFn: locales.FieldALACRateLabel,
@@ -156,11 +159,9 @@ var configFields = []configField{
 			{value: "album", labelFn: locales.FieldOptWholeAlbum},
 		}},
 	{key: "download.radio_duration_seconds", section: "quality", kind: fieldNumber,
-		labelFn: func() string { return "Live radio recording length" },
-		helpFn: func() string {
-			return "Seconds to capture from a live Apple Music radio station (0 defaults to 30, max 3600)."
-		},
-		min: 0, max: 3600, unit: "s"},
+		labelFn: locales.FieldRadioDurationLabel,
+		helpFn:  locales.FieldRadioDurationHelp,
+		min:     0, max: 3600, unit: "s"},
 
 	{key: "download.downloads_dir", section: "files", kind: fieldPath, confirm: true, labelFn: locales.FieldDownloadsDirLabel},
 	{key: "download.temp_dir", section: "files", kind: fieldPath, labelFn: locales.FieldTempDirLabel},

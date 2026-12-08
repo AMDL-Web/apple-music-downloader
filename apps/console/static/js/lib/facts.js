@@ -9,7 +9,6 @@ const str = (s, mono = false) => (typeof s === 'string' && s !== '' ? (mono ? { 
 
 // { id, label, section, configKey?, chip: 'config' | 'builtin' | 'file', read(system) -> {text, mono?, role?} | null, title? }
 export const FIXED_ROWS = [
-  { id: 'decrypts', label: 'Decrypt slots', section: 'jobs', chip: 'builtin', title: 'One per CPU', read: (s) => num(s.pools && s.pools.decrypts) },
   { id: 'listen', label: 'Listen address', section: 'server', configKey: 'server.listen', chip: 'config', read: (s) => str(s.startup && s.startup.listen, true) },
   { id: 'database_path', label: 'Database', section: 'server', configKey: 'database.path', chip: 'config', read: (s) => str(s.startup && s.startup.database_path, true) },
   { id: 'hooks_file', label: 'Hooks file', section: 'hooks', chip: 'file', read: () => ({ text: 'hooks.yaml', mono: true }) },

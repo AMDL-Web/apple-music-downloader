@@ -4456,7 +4456,7 @@ components:
           type: array
           items:
             type: string
-            enum: [alac, aac, he, aac-binaural, aac-downmix, ec3, ac3]
+            enum: [alac, aac, he, xhe, aac-binaural, aac-downmix, he-binaural, he-downmix, ec3, ac3]
         codec_alternative: {type: boolean}
         alac_max_sample_rate: {type: integer}
         alac_max_bit_depth: {type: integer}
@@ -4539,7 +4539,7 @@ components:
               minItems: 1
               items:
                 type: string
-                enum: [alac, aac, he, aac-binaural, aac-downmix, ec3, ac3]
+                enum: [alac, aac, he, xhe, aac-binaural, aac-downmix, he-binaural, he-downmix, ec3, ac3]
             codec_alternative: {type: boolean}
             max_attempts:
               type: integer
@@ -5256,7 +5256,7 @@ components:
       properties:
         id:
           type: string
-          enum: [aac, he, aac-binaural, aac-downmix, alac, ec3, ac3]
+          enum: [aac, he, xhe, aac-binaural, aac-downmix, he-binaural, he-downmix, alac, ec3, ac3]
         label: {type: string}
         available:
           type: boolean
@@ -6272,7 +6272,7 @@ components:
           type: array
           items:
             type: string
-            enum: [alac, aac, he, aac-binaural, aac-downmix, ec3, ac3]
+            enum: [alac, aac, he, xhe, aac-binaural, aac-downmix, he-binaural, he-downmix, ec3, ac3]
           description: The codec order of the main slots the add creates (overrides.quality_priority).
         overrides:
           $ref: '#/components/schemas/DownloadOverrides'
@@ -6293,7 +6293,7 @@ components:
       properties:
         codec:
           type: string
-          enum: [alac, aac, he, aac-binaural, aac-downmix, ec3, ac3]
+          enum: [alac, aac, he, xhe, aac-binaural, aac-downmix, he-binaural, he-downmix, ec3, ac3]
           description: Another quality to download for each track whose main slot is done.
         songs:
           type: array
@@ -6325,7 +6325,7 @@ components:
           type: array
           items:
             type: string
-            enum: [alac, aac, he, aac-binaural, aac-downmix, ec3, ac3]
+            enum: [alac, aac, he, xhe, aac-binaural, aac-downmix, he-binaural, he-downmix, ec3, ac3]
           description: With audio and slot main, the main slots' new codec order.
         states:
           type: array

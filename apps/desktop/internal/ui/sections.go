@@ -163,7 +163,7 @@ const (
 // facts are the section's startup values. A value the backend did not
 // report is left out rather than shown as a dash.
 func (a *App) facts(k *Tokens, id string) {
-	if id != "jobs" && id != "server" {
+	if id != "server" {
 		return
 	}
 	type factsKey struct {
@@ -181,21 +181,13 @@ func (a *App) facts(k *Tokens, id string) {
 				fk.n++
 			}
 		}
-		switch id {
-		case "jobs":
-			if sys != nil {
-				add(fact{label: locales.SettingsFactDecryptSlots(), value: fmt.Sprint(sys.Pools.Decrypts), from: fromBuild})
-				add(fact{label: locales.SettingsFactWrapperReqs(), value: fmt.Sprint(sys.Pools.WrapperRequests), from: fromBuild})
-			}
-		case "server":
-			if sys != nil {
-				add(fact{label: locales.SettingsFactVersion(), value: versionText(sys.Version, sys.Commit), from: fromRun, mono: true})
-				add(fact{label: locales.SettingsFactStarted(), value: locales.FormatDateTime(sys.StartedAt.Local()), from: fromRun})
-			}
-			if st != nil {
-				add(fact{label: locales.SettingsFactListenAddr(), value: st.Listen, mono: true})
-				add(fact{label: locales.SettingsFactDatabase(), value: st.DatabasePath, mono: true})
-			}
+		if sys != nil {
+			add(fact{label: locales.SettingsFactVersion(), value: versionText(sys.Version, sys.Commit), from: fromRun, mono: true})
+			add(fact{label: locales.SettingsFactStarted(), value: locales.FormatDateTime(sys.StartedAt.Local()), from: fromRun})
+		}
+		if st != nil {
+			add(fact{label: locales.SettingsFactListenAddr(), value: st.Listen, mono: true})
+			add(fact{label: locales.SettingsFactDatabase(), value: st.DatabasePath, mono: true})
 		}
 		return fk
 	}, func(fk factsKey) {

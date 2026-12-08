@@ -421,7 +421,7 @@ func (a *App) workersCard(k *Tokens, sv *store.Server, span int) ui.Element {
 			ui.Box().Style(style.Height(barsHeight))
 		}
 		p := sv.System.Pools
-		cardFoot(k, locales.StatusPools(p.Downloads, p.Decrypts, p.WrapperRequests))
+		cardFoot(k, locales.StatusDownloadPool(p.Downloads))
 	})
 }
 

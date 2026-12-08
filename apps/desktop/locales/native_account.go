@@ -122,3 +122,33 @@ func LoginErrDeviceLimit() string {
 func ActionRefresh() string {
 	return pickLang("Refresh", "刷新", "重新整理", "更新")
 }
+
+func FieldOptHEBinaural() string {
+	return pickLang("HE-AAC binaural", "HE-AAC 双耳声道", "HE-AAC 雙耳音訊", "HE-AAC バイノーラル")
+}
+
+func FieldOptHEDownmix() string {
+	return pickLang("HE-AAC Dolby downmix", "HE-AAC 杜比混缩", "HE-AAC 杜比混縮", "HE-AAC Dolby ダウンミックス")
+}
+
+func FieldRadioDurationLabel() string {
+	return pickLang("Live radio recording length", "直播电台录制时长", "直播電台錄製時長", "ライブラジオ録音時間")
+}
+
+func FieldRadioDurationHelp() string {
+	return pickLang(
+		"Seconds to capture from a live Apple Music radio station (0 defaults to 30, max 3600).",
+		"从 Apple Music 直播电台录制的秒数（0 默认 30 秒，最长 3600 秒）。",
+		"從 Apple Music 直播電台錄製的秒數（0 預設 30 秒，最長 3600 秒）。",
+		"Apple Music ライブラジオ局から録音する秒数（0 で既定 30 秒、最大 3600 秒）。",
+	)
+}
+
+func StatusDownloadPool(dl int) string {
+	return fmt.Sprintf(pickLang(
+		"Max %d parallel downloads",
+		"并发下载上限 %d",
+		"同時下載上限 %d",
+		"同時ダウンロード上限 %d",
+	), dl)
+}

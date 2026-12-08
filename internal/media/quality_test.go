@@ -84,7 +84,7 @@ atmos/media.m3u8
 		"ec3":  {Available: true, CodecID: "audio-atmos-2448", Bitrate: 640000},
 	}
 	got := map[string]QualityOption{}
-	wantOrder := []string{"aac", "he", "aac-binaural", "aac-downmix", "alac", "ec3", "ac3"}
+	wantOrder := []string{"aac", "he", "xhe", "aac-binaural", "aac-downmix", "he-binaural", "he-downmix", "alac", "ec3", "ac3"}
 	for i, quality := range track.Qualities {
 		if quality.ID != wantOrder[i] {
 			t.Fatalf("quality order[%d] = %q, want %q", i, quality.ID, wantOrder[i])

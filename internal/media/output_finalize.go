@@ -79,7 +79,7 @@ func (r *trackRun) adoptExisting(ctx context.Context, outPath string, size int64
 // sampleEntryKinds is the audio sample entry type of each codec's file.
 var sampleEntryKinds = map[string]string{
 	"alac": "alac", "ec3": "ec-3", "ac3": "ac-3",
-	"aac": "mp4a", "he": "mp4a", "xhe": "mp4a", "aac-binaural": "mp4a", "aac-downmix": "mp4a",
+	"aac": "mp4a", "he": "mp4a", "xhe": "mp4a", "aac-binaural": "mp4a", "aac-downmix": "mp4a", "he-binaural": "mp4a", "he-downmix": "mp4a",
 }
 
 // adoptedCodec is the codec of a file adopted at a slot's path whose audio
