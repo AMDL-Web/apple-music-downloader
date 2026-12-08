@@ -163,7 +163,7 @@ func (m *model) card(t theme, w int, id string, tracks int) string {
 	a := m.album(st)
 	tail := ""
 	if w >= narrowCols {
-		tail = pad(format.Remaining(st.rate.Remaining()), etaWidth)
+		tail = pad(format.Remaining(st.rate.RemainingAt(m.now())), etaWidth)
 	}
 	if w >= mediumCols {
 		speed := ""

@@ -174,24 +174,25 @@ type model struct {
 	expanded bool
 	showAll  bool
 
-	panel    panelKind
-	menuSel  int
-	preview  []lookupResult
-	links    []string
-	res      *results
-	ask      *ask
-	priority *priorityEdit
-	queue    *queueEdit
-	moves    queueMoves
-	confirm  struct{ prompt, id string }
-	loginSt  struct{ step, username, password, loginID string }
-	quitHint time.Time
-	now      func() time.Time
-	busy     string
-	reqGen   int
-	reading  bool // busy is a read that esc can drop
-	spinning bool
-	spin     int
+	panel      panelKind
+	menuSel    int
+	preview    []lookupResult
+	links      []string
+	res        *results
+	ask        *ask
+	priority   *priorityEdit
+	queue      *queueEdit
+	moves      queueMoves
+	confirm    struct{ prompt, id string }
+	loginSt    struct{ step, username, password, loginID string }
+	quitHint   time.Time
+	now        func() time.Time
+	busy       string
+	reqGen     int
+	reading    bool // busy is a read that esc can drop
+	spinning   bool
+	spin       int
+	etaTicking bool
 	// titles names links whose title a preview or search already showed, for
 	// the queued line, since a new job has no title until it resolves.
 	titles map[string]string
@@ -221,6 +222,7 @@ type (
 	resizedMsg     struct{ gen int }
 	headerTimedOut struct{}
 	spinMsg        struct{}
+	etaTickMsg     struct{}
 )
 
 func (m *model) Init() tea.Cmd {
@@ -229,6 +231,15 @@ func (m *model) Init() tea.Cmd {
 }
 
 func jsonInto(raw []byte, v any) error { return json.Unmarshal(raw, v) }
+
+func (m *model) hasRunningJob() bool {
+	for _, st := range m.jobs {
+		if st.job.Status == domain.JobRunning {
+			return true
+		}
+	}
+	return false
+}
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	wasBusy := m.busy != ""
@@ -240,6 +251,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.spinning = true
 		cmd = tea.Batch(cmd, spinTick())
 	}
+	if m.hasRunningJob() && !m.etaTicking {
+		m.etaTicking = true
+		cmd = tea.Batch(cmd, etaTick())
+	}
 	return m, cmd
 }
 
@@ -247,8 +262,18 @@ func spinTick() tea.Cmd {
 	return tea.Tick(100*time.Millisecond, func(time.Time) tea.Msg { return spinMsg{} })
 }
 
+func etaTick() tea.Cmd {
+	return tea.Tick(2*time.Second, func(time.Time) tea.Msg { return etaTickMsg{} })
+}
+
 func (m *model) update(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
+	case etaTickMsg:
+		if !m.hasRunningJob() {
+			m.etaTicking = false
+			return nil
+		}
+		return etaTick()
 	case tea.WindowSizeMsg:
 		widthChanged := m.sized && msg.Width != m.width
 		m.width, m.height, m.sized = msg.Width, msg.Height, true
@@ -321,14 +346,14 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 		if st := m.jobs[msg.d.Job.ID]; st != nil {
 			d := msg.d
 			st.detail, st.index, st.job = &d, jobview.Index(d), d.Job
-			st.rate.Add(m.now(), progress.JobStages(d.Job, d.Items).Weighted())
+			st.rate.AddWork(m.now(), progress.JobWork(d.Job, d.Items))
 		}
 		return nil
 	case eventMsg:
 		if st := m.jobs[msg.ev.JobID]; st != nil && st.detail != nil {
 			jobview.Apply(st.detail, st.index, msg.ev)
 			st.job = st.detail.Job
-			st.rate.Add(m.now(), progress.JobStages(st.job, st.detail.Items).Weighted())
+			st.rate.AddWork(m.now(), progress.JobWork(st.job, st.detail.Items))
 		}
 		return nil
 	case eventBatchMsg:
@@ -341,7 +366,7 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 			}
 		}
 		if touched != nil {
-			touched.rate.Add(m.now(), progress.JobStages(touched.job, touched.detail.Items).Weighted())
+			touched.rate.AddWork(m.now(), progress.JobWork(touched.job, touched.detail.Items))
 		}
 		return nil
 	case followedMsg:

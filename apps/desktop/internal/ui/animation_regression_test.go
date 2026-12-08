@@ -877,3 +877,195 @@ func TestQueueHeroCloseFlightKeepsRecentCoversVisibleWithReduceMotion(t *testing
 		t.Fatalf("did not observe Reduce Motion close mid-fade (q=%.3f moving=%v still=%v)", a.fly.q, a.fly.moving, a.fly.still)
 	}
 }
+
+// TestAlbumGrowBadgeGlassKeepsCoverBackdropDuringFlight reproduces the dark-gray
+// flash on a search tile's Hi-Res glass badge during album grow open/close
+// flights. Wrapping the flying badge in an offscreen Element.Blur layer clears
+// its canvas to transparent black, starving glass.Glass{} of the cover pixels
+// behind it (light-mode glass maps black to ~54% luminance, ~138/255; dark-mode
+// glass maps black to ~15%, ~38/255).
+func TestAlbumGrowBadgeGlassKeepsCoverBackdropDuringFlight(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		theme       string
+		dark        bool
+		minRestLuma int
+		maxDrop     int
+	}{
+		{name: "light", theme: "light", dark: false, minRestLuma: 210, maxDrop: 25},
+		{name: "dark", theme: "dark", dark: true, minRestLuma: 105, maxDrop: 25},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ui.TakeTurn(t)
+			a, _ := newTestApp(remoteSettings())
+			a.Theme = tc.theme
+			a.PageMotion = true
+			a.FlatBackdrop = true
+
+			alb := client.SearchHit{
+				Type: "album", ID: "alb-glass-1", Name: "迷跡波", ArtistName: "MyGO!!!!!",
+				URL: "https://music.apple.com/cn/album/meisekiha/alb-glass-1",
+				// Pure-white cover so glass over the cover renders bright (~255
+				// in light mode, ~130 in dark mode), whereas glass rendered into
+				// an isolated transparent-black Blur layer drops sharply (~138 in
+				// light mode, ~38 in dark mode).
+				ArtworkBgColor: "ffffff",
+				AudioTraits:    []string{"hi-res-lossless"},
+			}
+			a.Screen = ScreenHome
+			a.Store.SetOmniText("mygo")
+			a.Store.WantSearch("mygo")
+			a.Store.Search.Status = store.SearchReady
+			a.Store.Search.Result = &client.SearchResult{
+				Albums: &client.HitGroup{Items: []client.SearchHit{alb}},
+			}
+			a.Sync()
+
+			tt := ui.NewTester(a.View, 1280, 800)
+			tt.SetScale(1)
+			tt.SetDark(tc.dark)
+			tt.Advance(200 * time.Millisecond)
+
+			from := "hit:" + a.hitKey(alb)
+			var coverBox, badgeBox ui.Rect
+			for _, reg := range a.fly.sources {
+				if reg.part == partCover && reg.from == from && reg.el.Valid() {
+					coverBox = reg.el.Bounds()
+					break
+				}
+			}
+			for _, reg := range a.fly.badges {
+				if reg.part == partHint && reg.from == from && reg.el.Valid() {
+					badgeBox = reg.el.Bounds()
+					break
+				}
+			}
+			if coverBox.W <= 0 || badgeBox.W <= 0 {
+				t.Fatalf("missing source cover/badge bounds: cover=%+v badge=%+v", coverBox, badgeBox)
+			}
+
+			// Measure the 75th-percentile luminance inside a badge rect so text
+			// glyphs do not dominate the reading of the glass pill surface itself.
+			pillLumaP75 := func(img *image.RGBA, r ui.Rect) int {
+				b := img.Bounds()
+				x0 := max(b.Min.X, int(r.X)+2)
+				x1 := min(b.Max.X, int(r.X+r.W)-2)
+				y0 := max(b.Min.Y, int(r.Y)+2)
+				y1 := min(b.Max.Y, int(r.Y+r.H)-2)
+				var vals []int
+				for y := y0; y < y1; y++ {
+					for x := x0; x < x1; x++ {
+						off := img.PixOffset(x, y)
+						l := (2126*int(img.Pix[off]) + 7152*int(img.Pix[off+1]) + 722*int(img.Pix[off+2])) / 10000
+						vals = append(vals, l)
+					}
+				}
+				if len(vals) == 0 {
+					return -1
+				}
+				for i := 1; i < len(vals); i++ {
+					v := vals[i]
+					j := i - 1
+					for j >= 0 && vals[j] > v {
+						vals[j+1] = vals[j]
+						j--
+					}
+					vals[j+1] = v
+				}
+				return vals[(len(vals)*3)/4]
+			}
+
+			badgeRectAt := func(f *flight) ui.Rect {
+				t := f.lead()
+				atX := lerp(coverBox.X, f.cover.X, t)
+				atY := lerp(coverBox.Y, f.cover.Y, t)
+				atH := lerp(coverBox.H, f.cover.H, t)
+				return ui.Rect{
+					X: atX + badgeBox.X - coverBox.X,
+					Y: atY + atH - (coverBox.Y + coverBox.H - badgeBox.Y),
+					W: badgeBox.W,
+					H: badgeBox.H,
+				}
+			}
+
+			restLuma := pillLumaP75(tt.Image(), badgeBox)
+			if restLuma < tc.minRestLuma {
+				t.Fatalf("expected bright glass badge over white cover at rest, got p75 luma=%d (want >= %d)", restLuma, tc.minRestLuma)
+			}
+
+			// Open album from search tile and inspect every early mid-flight frame
+			// while the flying quality badge is still visible (0.01 < q < 0.22).
+			a.openingFrom(from)
+			a.OpenAlbum(alb)
+			a.Store.Search.Album.Status = store.SearchReady
+			a.Store.Search.Album.Album = client.Album{
+				ID: "alb-glass-1", Title: "迷跡波", ArtistName: "MyGO!!!!!", ArtworkBgColor: "ffffff",
+				Tracks: []client.AlbumTrack{{ID: "t1", TrackNumber: 1, Name: "Track 1", DurationMS: 200000}},
+			}
+			a.Sync()
+
+			openSamples := 0
+			for range 25 {
+				tt.Advance(4 * time.Millisecond)
+				f := &a.fly
+				if f.moving && f.ready && f.q > 0.01 && f.q < 0.22 {
+					gotLuma := pillLumaP75(tt.Image(), badgeRectAt(f))
+					if gotLuma < restLuma-tc.maxDrop {
+						t.Fatalf("open mid-flight (q=%.3f): glass badge darkened to p75 luma=%d (rest=%d)",
+							f.q, gotLuma, restLuma)
+					}
+					openSamples++
+				}
+			}
+			if openSamples == 0 {
+				t.Fatalf("never observed open mid-flight badge window (q=%.3f moving=%v ready=%v)", a.fly.q, a.fly.moving, a.fly.ready)
+			}
+
+			// Settle at destination.
+			for range 25 {
+				tt.Advance(40 * time.Millisecond)
+				if !a.fly.moving && a.fly.q == 1 {
+					break
+				}
+			}
+			if a.fly.moving || a.fly.q != 1 {
+				t.Fatalf("open flight did not settle: moving=%v q=%.3f", a.fly.moving, a.fly.q)
+			}
+
+			// Press Back and inspect every late close mid-flight frame right before
+			// landing (0.005 < q < 0.22) where the badge fades back in over the
+			// shrinking cover.
+			a.Back()
+			closeSamples := 0
+			for range 90 {
+				tt.Advance(8 * time.Millisecond)
+				f := &a.fly
+				if f.moving && f.q > 0.005 && f.q < 0.22 {
+					gotLuma := pillLumaP75(tt.Image(), badgeRectAt(f))
+					if gotLuma < restLuma-tc.maxDrop {
+						t.Fatalf("close mid-flight (q=%.3f): glass badge darkened to p75 luma=%d (rest=%d)",
+							f.q, gotLuma, restLuma)
+					}
+					closeSamples++
+				}
+			}
+			if closeSamples == 0 {
+				t.Fatalf("never observed close mid-flight badge window (q=%.3f moving=%v)", a.fly.q, a.fly.moving)
+			}
+
+			// Settle back on home and confirm rest luminance still matches.
+			for range 30 {
+				tt.Advance(40 * time.Millisecond)
+				if !a.fly.moving {
+					break
+				}
+			}
+			landedLuma := pillLumaP75(tt.Image(), badgeBox)
+			if landedLuma < tc.minRestLuma {
+				t.Fatalf("expected bright glass badge after landing, got p75 luma=%d (want >= %d)", landedLuma, tc.minRestLuma)
+			}
+		})
+	}
+}

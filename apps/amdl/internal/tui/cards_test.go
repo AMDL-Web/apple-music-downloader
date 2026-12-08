@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -102,5 +103,45 @@ func TestTimeLeftSurvivesTracksFinishing(t *testing.T) {
 		if r := m.jobs["j"].rate.Remaining(); step >= 3 && r <= 0 {
 			t.Fatalf("step %d: no time left while progress rises", step)
 		}
+	}
+}
+
+func TestETATickAgesAndClearsStalledCard(t *testing.T) {
+	t.Parallel()
+	m := newModel(context.Background(), func() {}, Options{})
+	now := at(0)
+	m.now = func() time.Time { return now }
+	job := domain.Job{ID: "j", Title: "Album", Status: domain.JobRunning, TotalItems: 10}
+	items := make([]domain.JobItem, 10)
+	for i := range items {
+		items[i] = domain.JobItem{ID: fmt.Sprintf("t%d", i+1), Index: i + 1, Status: domain.ItemWaitingDecrypt, Progress: domain.ItemProgress{Resolved: true, Download: 1}}
+	}
+	m.jobs["j"] = &jobState{job: job}
+	_, cmd := m.Update(detailMsg{client.DownloadDetail{Job: job, Items: items}})
+	if !m.etaTicking || cmd == nil {
+		t.Fatalf("etaTick should arm when a running job is present")
+	}
+	doneProg := domain.ItemProgress{Resolved: true, Download: 1, Decrypt: 1, Remuxed: true, Verified: true, Tagged: true, Saved: true}
+	for i := range 4 {
+		now = at(0).Add(time.Duration(i+1) * 2 * time.Second)
+		it := domain.JobItem{ID: fmt.Sprintf("t%d", i+1), Index: i + 1, Status: domain.ItemCompleted, Progress: doneProg}
+		payload, _ := json.Marshal(it)
+		m.Update(eventMsg{domain.Event{ID: int64(i + 2), JobID: "j", ItemID: it.ID, Type: domain.EventItemProgress, Payload: payload}})
+	}
+	if card := m.card(m.theme, 100, "j", 0); !strings.Contains(card, "~12 s") {
+		t.Fatalf("card before stall missing ~12 s:\n%s", card)
+	}
+	now = now.Add(35 * time.Second)
+	_, cmd = m.Update(etaTickMsg{})
+	if cmd == nil {
+		t.Fatalf("etaTickMsg should reschedule while job is still running")
+	}
+	if card := m.card(m.theme, 100, "j", 0); strings.Contains(card, "~12 s") {
+		t.Fatalf("stalled card still showed stale ETA after >30s:\n%s", card)
+	}
+	m.jobs["j"].job.Status = domain.JobCompleted
+	_, cmd = m.Update(etaTickMsg{})
+	if m.etaTicking || cmd != nil {
+		t.Fatalf("etaTick should stop once no running jobs remain")
 	}
 }

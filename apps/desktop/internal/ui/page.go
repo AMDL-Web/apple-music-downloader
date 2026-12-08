@@ -372,6 +372,7 @@ func (a *App) pageBand(k *Tokens, layoutFn func() heroLayout, hcLive *heroColors
 	l0 := ui.Untrack(layoutFn)
 	figsFn := func() []figure {
 		_ = a.sig.rev.Get()
+		_ = a.sig.etaTick.Get()
 		p, j := &s.Search.Album, s.Detail()
 		if p.ID == "" && j == nil {
 			return nil
@@ -596,7 +597,7 @@ func (a *App) pageFigures(l heroLayout, p *store.AlbumPage, j *store.Job, f albu
 			v, u := format.Scale(sp)
 			out[1] = figure{locales.AlbumFigureSpeed(), format.Number(v, 1), " " + u + "/s"}
 		}
-		if r := locales.FormatRemaining(j.Remaining); r != "" {
+		if r := locales.FormatRemaining(j.RemainingAt(c.Now())); r != "" {
 			out[2] = figure{locales.AlbumFigureLeft(), r, ""}
 		}
 		done, total := jobTracks(j)

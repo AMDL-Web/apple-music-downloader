@@ -353,6 +353,37 @@ func TestWeightsMatchConsole(t *testing.T) {
 	}
 }
 
+// TestETAConstantsMatchConsole keeps the console's ETA estimator parameters in
+// lib/speed.js equal to internal/progress (eta.go), so both clients compute
+// identical remaining-time curves from the shared golden vectors.
+func TestETAConstantsMatchConsole(t *testing.T) {
+	t.Parallel()
+	src := readConsole(t, "js/lib/speed.js")
+	want := []struct {
+		name string
+		val  int64
+	}{
+		{"RATE_WINDOW_MS", progress.RateWindow.Milliseconds()},
+		{"RATE_MIN_WINDOW_MS", progress.RateMinWindow.Milliseconds()},
+		{"SAMPLE_GAP_MS", progress.RateSampleGap.Milliseconds()},
+		{"RATE_MIN_COMPLETIONS", progress.RateMinCompletions},
+		{"RATE_MIN_BACKLOG", progress.RateMinBacklog},
+		{"RATE_SUMMARY_MIN_COMPLETED", progress.RateSummaryMinCompleted},
+	}
+	for _, tc := range want {
+		re := regexp.MustCompile(`export const ` + tc.name + ` = (\d+);`)
+		m := re.FindStringSubmatch(src)
+		if m == nil {
+			t.Errorf("%s not found in js/lib/speed.js", tc.name)
+			continue
+		}
+		got, err := strconv.ParseInt(m[1], 10, 64)
+		if err != nil || got != tc.val {
+			t.Errorf("%s: console %q, Go %d", tc.name, m[1], tc.val)
+		}
+	}
+}
+
 var (
 	varRef  = regexp.MustCompile(`var\(\s*(--[A-Za-z0-9_-]+)`)
 	varDecl = regexp.MustCompile(`(?m)(?:^|[;{\s])(--[A-Za-z0-9_-]+)\s*:`)

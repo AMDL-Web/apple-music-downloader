@@ -18,6 +18,9 @@ type appSignals struct {
 	fly *ui.Signal[uint64]
 	// scrolled bumps when any scroll container moves or scrollbar fade steps.
 	scrolled *ui.Signal[uint64]
+	// etaTick bumps periodically while a job runs so speed and ETA age cleanly
+	// during stalls without rebuilding the rest of the window.
+	etaTick *ui.Signal[uint64]
 
 	screen   *ui.Signal[Screen]
 	tab      *ui.Signal[int]
@@ -46,6 +49,7 @@ func (a *App) ensureSignals() {
 	a.sig.rev = ui.NewSignal(uint64(1))
 	a.sig.fly = ui.NewSignal(uint64(1))
 	a.sig.scrolled = ui.NewSignal(uint64(1))
+	a.sig.etaTick = ui.NewSignal(uint64(1))
 
 	a.sig.screen = ui.NewSignal(a.Screen)
 	a.sig.tab = ui.NewSignal(a.Tab)
@@ -121,6 +125,12 @@ func (a *App) bumpFly() {
 func (a *App) bumpScrolled() {
 	a.ensureSignals()
 	a.sig.scrolled.Set(a.sig.scrolled.Peek() + 1)
+}
+
+// bumpETA wakes running-job speed and remaining-time readers without bumping rev.
+func (a *App) bumpETA() {
+	a.ensureSignals()
+	a.sig.etaTick.Set(a.sig.etaTick.Peek() + 1)
 }
 
 // SetOpaque updates a.Opaque and notifies the view.
