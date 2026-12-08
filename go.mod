@@ -9,7 +9,7 @@ require (
 	charm.land/bubbles/v2 v2.2.2
 	charm.land/bubbletea/v2 v2.2.0
 	charm.land/lipgloss/v2 v2.1.1
-	github.com/AMDL-Web/amcore-go v0.2.3
+	github.com/AMDL-Web/amcore-go v0.2.4
 	github.com/AMDL-Web/amcore-go/wrapperhost v0.3.2
 	github.com/Eyevinn/mp4ff v0.64.0
 	github.com/charmbracelet/colorprofile v0.4.3

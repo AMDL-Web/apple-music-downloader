@@ -123,9 +123,13 @@ where in a file each sits:
   missing-END frames and "invisible" frames whose overwritten tail still leaves `111`
   with non-zero padding (which FFmpeg decodes silently). Affected packets are patched
   in place to restore decodability, an `alac_repaired` warning event is emitted, and the
-  exact damage metadata (`alac_damage`: frame counts, indices, timestamps) is persisted
-  on both `run_items` and `files` because the overwritten source tail samples cannot be
-  recovered (the resulting file is playable, not bit-perfect lossless).
+  exact damage metadata (`alac_damage`: frame counts, indices, timestamps, and whether
+  opt-in concealment ran) is persisted on both `run_items` and `files` because the
+  overwritten source tail samples cannot be recovered (the resulting file is playable, not
+  bit-perfect lossless). Setting `download.alac_escape_repair: "conceal"` (default
+  `"end_only"`) enables opt-in pure-Go two-sided AR24 single-sample interpolation on
+  damaged escape tails to suppress audible impulse clicks while keeping the persisted
+  source-damage warning.
 - Garbage from the first frame on, such as a stale fragment data offset or corrupt
   codec frame.
 - A file cut short: samples past the end of its media data, or a box past the end of the

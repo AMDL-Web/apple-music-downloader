@@ -4297,6 +4297,30 @@ func (msgs Messages) TrackALACDamageNotePlain(count int) string {
 	return Catalog.Format(msgs.locale, "trackALACDamageNotePlain", map[string]any{"count": count})
 }
 
+// TrackALACDamageConcealedNote says "Apple source: {count, plural, one {# escape frame} other {# escape frames}} damaged ({where}) · AR24 click concealme…"
+// in the language the app shows.
+func TrackALACDamageConcealedNote(count int, where string) string {
+	return i18n.Say(func(l string) string { return In(l).TrackALACDamageConcealedNote(count, where) })
+}
+
+// TrackALACDamageConcealedNote says "Apple source: {count, plural, one {# escape frame} other {# escape frames}} damaged ({where}) · AR24 click concealme…"
+// in the language of msgs.
+func (msgs Messages) TrackALACDamageConcealedNote(count int, where string) string {
+	return Catalog.Format(msgs.locale, "trackALACDamageConcealedNote", map[string]any{"count": count, "where": where})
+}
+
+// TrackALACDamageConcealedNotePlain says "Apple source: {count, plural, one {# escape frame} other {# escape frames}} damaged · AR24 click concealment applied…"
+// in the language the app shows.
+func TrackALACDamageConcealedNotePlain(count int) string {
+	return i18n.Say(func(l string) string { return In(l).TrackALACDamageConcealedNotePlain(count) })
+}
+
+// TrackALACDamageConcealedNotePlain says "Apple source: {count, plural, one {# escape frame} other {# escape frames}} damaged · AR24 click concealment applied…"
+// in the language of msgs.
+func (msgs Messages) TrackALACDamageConcealedNotePlain(count int) string {
+	return Catalog.Format(msgs.locale, "trackALACDamageConcealedNotePlain", map[string]any{"count": count})
+}
+
 // TrackALACPatchedNote says "ALAC terminator repaired on {count, plural, one {# packet} other {# packets}} ({where}) · source escape-frame damage…"
 // in the language the app shows.
 func TrackALACPatchedNote(count int, where string) string {
@@ -7439,6 +7463,54 @@ func FieldCheckIntegrityHelp() string {
 // in the language of msgs.
 func (msgs Messages) FieldCheckIntegrityHelp() string {
 	return Catalog.Format(msgs.locale, "fieldCheckIntegrityHelp", nil)
+}
+
+// FieldALACEscapeRepairLabel says "ALAC damaged-frame repair"
+// in the language the app shows.
+func FieldALACEscapeRepairLabel() string {
+	return i18n.Say(func(l string) string { return In(l).FieldALACEscapeRepairLabel() })
+}
+
+// FieldALACEscapeRepairLabel says "ALAC damaged-frame repair"
+// in the language of msgs.
+func (msgs Messages) FieldALACEscapeRepairLabel() string {
+	return Catalog.Format(msgs.locale, "fieldALACEscapeRepairLabel", nil)
+}
+
+// FieldALACEscapeRepairHelp says "Applies when integrity check is on. AR24 click concealment smooths overwritten escape-frame tail samples to suppress …"
+// in the language the app shows.
+func FieldALACEscapeRepairHelp() string {
+	return i18n.Say(func(l string) string { return In(l).FieldALACEscapeRepairHelp() })
+}
+
+// FieldALACEscapeRepairHelp says "Applies when integrity check is on. AR24 click concealment smooths overwritten escape-frame tail samples to suppress …"
+// in the language of msgs.
+func (msgs Messages) FieldALACEscapeRepairHelp() string {
+	return Catalog.Format(msgs.locale, "fieldALACEscapeRepairHelp", nil)
+}
+
+// FieldOptALACEscapeEndOnly says "End tag only (preserve source)"
+// in the language the app shows.
+func FieldOptALACEscapeEndOnly() string {
+	return i18n.Say(func(l string) string { return In(l).FieldOptALACEscapeEndOnly() })
+}
+
+// FieldOptALACEscapeEndOnly says "End tag only (preserve source)"
+// in the language of msgs.
+func (msgs Messages) FieldOptALACEscapeEndOnly() string {
+	return Catalog.Format(msgs.locale, "fieldOptALACEscapeEndOnly", nil)
+}
+
+// FieldOptALACEscapeConceal says "AR24 click concealment (lossy)"
+// in the language the app shows.
+func FieldOptALACEscapeConceal() string {
+	return i18n.Say(func(l string) string { return In(l).FieldOptALACEscapeConceal() })
+}
+
+// FieldOptALACEscapeConceal says "AR24 click concealment (lossy)"
+// in the language of msgs.
+func (msgs Messages) FieldOptALACEscapeConceal() string {
+	return Catalog.Format(msgs.locale, "fieldOptALACEscapeConceal", nil)
 }
 
 // FieldMediaCDNIPLabel says "Apple media CDN IP"
@@ -10811,6 +10883,18 @@ func ActivityTrackALACDamaged(track string, count int, where string) string {
 // in the language of msgs.
 func (msgs Messages) ActivityTrackALACDamaged(track string, count int, where string) string {
 	return Catalog.Format(msgs.locale, "activityTrackALACDamaged", map[string]any{"track": track, "count": count, "where": where})
+}
+
+// ActivityTrackALACDamagedConcealed says "{track}: {count, plural, one {# Apple source ALAC escape frame} other {# Apple source ALAC escape frames}} damaged ({…"
+// in the language the app shows.
+func ActivityTrackALACDamagedConcealed(track string, count int, where string) string {
+	return i18n.Say(func(l string) string { return In(l).ActivityTrackALACDamagedConcealed(track, count, where) })
+}
+
+// ActivityTrackALACDamagedConcealed says "{track}: {count, plural, one {# Apple source ALAC escape frame} other {# Apple source ALAC escape frames}} damaged ({…"
+// in the language of msgs.
+func (msgs Messages) ActivityTrackALACDamagedConcealed(track string, count int, where string) string {
+	return Catalog.Format(msgs.locale, "activityTrackALACDamagedConcealed", map[string]any{"track": track, "count": count, "where": where})
 }
 
 // ActivityTrackALACPatched says "{track}: repaired ALAC terminators on {count, plural, one {# packet} other {# packets}} ({where}) — source escape-f…"

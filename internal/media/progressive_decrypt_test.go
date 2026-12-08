@@ -430,6 +430,170 @@ func encryptPlainMP4WithBenchCBCS(tb testing.TB, plain, key, iv []byte) []byte {
 	return out.Bytes()
 }
 
+func TestDecryptToFlatAudioFileCrossFragmentALACConcealment(t *testing.T) {
+	t.Parallel()
+	const (
+		fl         = 4096
+		sampleBits = 24
+		sampleRate = 48000
+	)
+	buildEscape := func(seed int, corruptTail bool) []byte {
+		const headerBits = 23
+		totalBits := headerBits + fl*2*sampleBits + 3
+		pkt := make([]byte, (totalBits+7)/8)
+		writeBits := func(bitPos int, val uint32, n int) {
+			for i := 0; i < n; i++ {
+				if (val>>uint(n-1-i))&1 != 0 {
+					pos := bitPos + i
+					pkt[pos>>3] |= 1 << uint(7-(pos&7))
+				}
+			}
+		}
+		// CPE(1), hasSize=0, shift=0, notCompressed=1
+		writeBits(0, (1<<20)|1, 23)
+		pos := 23
+		const mask24 = (1 << 24) - 1
+		for i := 0; i < fl; i++ {
+			x := seed + i
+			// Sharp step at the fragment 1 -> 2 boundary makes two-sided vs causal AR24
+			// produce measurably different concealed samples on packet #12.
+			lv := int32((x % 97) * 8000)
+			rv := int32(((x * 13) % 101) * 7500)
+			if x >= 12*fl {
+				rv = -rv
+			}
+			writeBits(pos, uint32(lv)&mask24, 24)
+			pos += 24
+			writeBits(pos, uint32(rv)&mask24, 24)
+			pos += 24
+		}
+		writeBits(pos, 0b111, 3)
+		if corruptTail {
+			copy(pkt[len(pkt)-4:], []byte{0x10, 0x60, 0x00, 0x00})
+		}
+		return pkt
+	}
+
+	// Build a 2-fragment fMP4 exercising parallel worker shards (>=12 samples in frag 1):
+	// - Frag 1 (12 samples): samples #1..#11 clean, sample #12 damaged (cross-fragment!)
+	// - Frag 2 (2 samples): sample #13 clean (right lookahead for #12), sample #14 damaged (EOF causal!)
+	frag1Pkts := make([][]byte, 12)
+	for i := range frag1Pkts {
+		frag1Pkts[i] = buildEscape(i*fl, i == 11)
+	}
+	p13 := buildEscape(12*fl, false)
+	p14 := buildEscape(13*fl, true)
+
+	initSeg := mp4ff.CreateEmptyInit()
+	trak := initSeg.AddEmptyTrack(sampleRate, "audio", "und")
+	entry := mp4ff.CreateAudioSampleEntryBox("alac", 2, sampleBits, sampleRate, nil)
+	cookie := make([]byte, 28)
+	binary.BigEndian.PutUint32(cookie[4:8], fl)
+	cookie[9] = sampleBits
+	cookie[10] = 40
+	cookie[11] = 10
+	cookie[12] = 14
+	cookie[13] = 2
+	binary.BigEndian.PutUint32(cookie[24:28], sampleRate)
+	alacAtom := make([]byte, 8+len(cookie))
+	binary.BigEndian.PutUint32(alacAtom[0:4], uint32(len(alacAtom)))
+	copy(alacAtom[4:8], "alac")
+	copy(alacAtom[8:], cookie)
+	unknownALAC, err := mp4ff.DecodeBox(0, bytes.NewReader(alacAtom))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry.AddChild(unknownALAC)
+	trak.Mdia.Minf.Stbl.Stsd.AddChild(entry)
+
+	var fmp4Buf bytes.Buffer
+	if err := initSeg.Encode(&fmp4Buf); err != nil {
+		t.Fatal(err)
+	}
+	writeFrag := func(seq uint32, baseDecode uint64, pkts ...[]byte) {
+		frag, err := mp4ff.CreateFragment(seq, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		frag.Moof.Traf.Tfdt = mp4ff.CreateTfdt(baseDecode)
+		for _, pkt := range pkts {
+			frag.AddFullSample(mp4ff.FullSample{
+				Sample: mp4ff.Sample{Flags: 0, Dur: fl, Size: uint32(len(pkt))},
+				Data:   pkt,
+			})
+		}
+		if err := frag.Encode(&fmp4Buf); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFrag(1, 0, frag1Pkts...)
+	writeFrag(2, 12*fl, p13, p14)
+
+	tmp := t.TempDir()
+	proc := newMP4Processor(config.Default())
+
+	endPath := filepath.Join(tmp, "end_only.m4a")
+	endRes, err := proc.decryptToFlatAudioFile(context.Background(), bytes.NewReader(fmp4Buf.Bytes()), endPath, identityKeySource, decryptToFlatOptions{
+		verifyInline:      true,
+		concealALACEscape: false,
+		workers:           4,
+	})
+	if err != nil {
+		t.Fatalf("end_only decrypt: %v", err)
+	}
+	if !endRes.check.verified || endRes.check.err != nil || endRes.check.alacDamage == nil || endRes.check.alacDamage.Concealed {
+		t.Fatalf("end_only check unexpected: %+v", endRes.check)
+	}
+
+	conPath := filepath.Join(tmp, "conceal.m4a")
+	conRes, err := proc.decryptToFlatAudioFile(context.Background(), bytes.NewReader(fmp4Buf.Bytes()), conPath, identityKeySource, decryptToFlatOptions{
+		verifyInline:      true,
+		concealALACEscape: true,
+		workers:           4,
+	})
+	if err != nil {
+		t.Fatalf("conceal decrypt: %v", err)
+	}
+	dmg := conRes.check.alacDamage
+	if !conRes.check.verified || conRes.check.err != nil || dmg == nil {
+		t.Fatalf("conceal check unexpected: %+v", conRes.check)
+	}
+	if !dmg.Concealed || dmg.DamagedEscapeFrames != 2 || dmg.PatchedPackets != 2 || !reflect.DeepEqual(dmg.FrameIndices, []int{12, 14}) {
+		t.Fatalf("conceal damage = %+v, want concealed=true damaged=2 indices=[12,14]", dmg)
+	}
+	if err := ammp4.VerifyMP4FileLayout(context.Background(), conPath); err != nil {
+		t.Fatalf("VerifyMP4FileLayout on concealed M4A: %v", err)
+	}
+	// Verify packet #12 in the muxed file used two-sided lookahead from packet #13
+	// (matching ConcealALACEscapePacket(p12, p13) byte-for-byte, and differing from causal-only).
+	conRaw, err := os.ReadFile(conPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	layout, err := ammp4.InspectMP4Layout(bytes.NewReader(conRaw), int64(len(conRaw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := *layout.Tracks[0].ALAC
+	loc12 := layout.Tracks[0].Samples[11]
+	got12 := conRaw[loc12.Offset : loc12.Offset+int64(loc12.Size)]
+
+	wantTwoSided := append([]byte(nil), frag1Pkts[11]...)
+	if !ammp4.ConcealALACEscapePacket(wantTwoSided, p13, params) {
+		t.Fatal("expected two-sided concealment on reference packet #12")
+	}
+	wantCausal := append([]byte(nil), frag1Pkts[11]...)
+	if !ammp4.ConcealALACEscapePacket(wantCausal, nil, params) {
+		t.Fatal("expected causal concealment on reference packet #12")
+	}
+	if bytes.Equal(wantTwoSided, wantCausal) {
+		t.Fatal("test fixture failed to distinguish two-sided from causal concealment")
+	}
+	if !bytes.Equal(got12, wantTwoSided) {
+		t.Fatal("cross-fragment packet #12 did not match two-sided concealment using fragment 2 packet #13")
+	}
+}
+
 func BenchmarkDecryptToFlatAudioFile(b *testing.B) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		b.Skip("ffmpeg not available")

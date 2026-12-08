@@ -22,6 +22,7 @@ type eventItem struct {
 	PatchedPackets         int    `json:"patched_packets"`
 	DamagedEscapeFrames    int    `json:"damaged_escape_frames"`
 	InvisibleDamagedFrames int    `json:"invisible_damaged_frames"`
+	Concealed              bool   `json:"concealed"`
 	FrameIndices           []int  `json:"frame_indices"`
 	SamplesPerFrame        uint32 `json:"samples_per_frame"`
 	FromCodec              string `json:"from_codec"`
@@ -102,12 +103,16 @@ func describe(j *Job, e domain.Event) (text string, kind ActivityKind, ok bool) 
 			PatchedPackets:         it.PatchedPackets,
 			DamagedEscapeFrames:    it.DamagedEscapeFrames,
 			InvisibleDamagedFrames: it.InvisibleDamagedFrames,
+			Concealed:              it.Concealed,
 			FrameIndices:           it.FrameIndices,
 			SamplesPerFrame:        it.SamplesPerFrame,
 		}
 		if dmg.HasEscapeDamage() {
 			where := formatALACDamageWhere(dmg, it.Rate)
 			if where != "" {
+				if dmg.Concealed {
+					return locales.ActivityTrackALACDamagedConcealed(track, dmg.DamagedEscapeFrames, where), ActivityWarn, true
+				}
 				return locales.ActivityTrackALACDamaged(track, dmg.DamagedEscapeFrames, where), ActivityWarn, true
 			}
 			return track + ": " + dmg.Summary(it.Rate), ActivityWarn, true

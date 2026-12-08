@@ -51,4 +51,18 @@ func TestALACDamageTimestampsAndSummary(t *testing.T) {
 	if strings.Contains(pSummary, "not bit-perfect") || strings.Contains(pSummary, "tail samples lost") {
 		t.Errorf("patchedOnly Summary = %q, must not claim sample loss", pSummary)
 	}
+
+	// Concealed escape-frame damage keeps sample-loss honesty while noting AR24
+	// click suppression, and round-trips through SQLite JSON cleanly.
+	concealed := d.Clone()
+	concealed.Concealed = true
+	cSummary := concealed.Summary(48000)
+	for _, want := range []string{"AR24 interpolation", "not bit-perfect lossless"} {
+		if !strings.Contains(cSummary, want) {
+			t.Errorf("concealed Summary = %q, missing %q", cSummary, want)
+		}
+	}
+	if parsedC := ParseALACDamage(concealed.MarshalColumn()); !reflect.DeepEqual(parsedC, concealed) {
+		t.Fatalf("concealed round-trip = %+v, want %+v", parsedC, concealed)
+	}
 }

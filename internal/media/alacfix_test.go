@@ -26,13 +26,14 @@ func TestALACDamageFromReport(t *testing.T) {
 		PatchedPackets:         3,
 		DamagedEscapeFrames:    5,
 		InvisibleDamagedFrames: 2,
+		ConcealedEscapeFrames:  4,
 		DamagedFrameIndices:    indices,
 		SamplesPerFrame:        4096,
 	})
 	if got == nil {
 		t.Fatal("non-empty report returned nil")
 	}
-	if got.PatchedPackets != 3 || got.DamagedEscapeFrames != 5 || got.InvisibleDamagedFrames != 2 || got.SamplesPerFrame != 4096 {
+	if got.PatchedPackets != 3 || got.DamagedEscapeFrames != 5 || got.InvisibleDamagedFrames != 2 || !got.Concealed || got.SamplesPerFrame != 4096 {
 		t.Fatalf("damage fields = %+v", got)
 	}
 	if len(got.FrameIndices) != domain.MaxALACDamageFrameIndices {

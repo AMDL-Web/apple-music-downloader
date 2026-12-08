@@ -192,11 +192,29 @@ type DownloadConfig struct {
 	ALACMaxSampleRate  int      `yaml:"alac_max_sample_rate" json:"alac_max_sample_rate"`
 	ALACMaxBitDepth    int      `yaml:"alac_max_bit_depth" json:"alac_max_bit_depth"`
 	CheckIntegrity     bool     `yaml:"check_integrity" json:"check_integrity"`
+	// ALACEscapeRepair controls how upstream-damaged Apple Music ALAC escape
+	// frames are repaired when CheckIntegrity is enabled:
+	//   - "end_only" (default): patch TYPE_END + zero padding only, preserving
+	//     Apple's source sample bytes untouched.
+	//   - "conceal": opt-in two-sided AR24 single-sample click concealment on
+	//     overwritten escape tails (perceptually smooth, lossy) before patching
+	//     TYPE_END. Upstream damage warnings are always persisted either way.
+	ALACEscapeRepair string `yaml:"alac_escape_repair" json:"alac_escape_repair"`
 	// MediaCDNIP pins Apple's media CDN hostnames (aod/audio/mvod.itunes.apple.com)
 	// to a specific IPv4 or IPv6 edge address while preserving TLS SNI and the
 	// HTTP Host header. Empty uses normal DNS resolution.
 	MediaCDNIP string `yaml:"media_cdn_ip" json:"media_cdn_ip"`
 }
+
+const (
+	// ALACEscapeRepairEndOnly patches only the ALAC TYPE_END terminator and
+	// trailing zero padding on damaged escape frames without modifying PCM bits.
+	ALACEscapeRepairEndOnly = "end_only"
+	// ALACEscapeRepairConceal runs opt-in two-sided AR24 single-sample error
+	// concealment on damaged escape-frame tails to suppress audible impulse
+	// clicks before writing TYPE_END and zero padding.
+	ALACEscapeRepairConceal = "conceal"
+)
 
 const (
 	// These limits bound process-wide concurrency and retry fan-out while
@@ -282,7 +300,8 @@ func Default() Config {
 			MotionCoverFiles: []string{}, MotionCoverQuality: "hevc",
 			EmbedLyrics: true, LyricsFiles: []string{}, LyricsTiming: "line", LyricsExtras: []string{},
 			ALACMaxSampleRate: 192000, ALACMaxBitDepth: 24, CheckIntegrity: true,
-			MediaCDNIP: "",
+			ALACEscapeRepair: ALACEscapeRepairEndOnly,
+			MediaCDNIP:       "",
 		},
 		Simulate: SimulateConfig{Enabled: false, MinSpeedKBps: 512, MaxSpeedKBps: 4096},
 		// Off by default: this is the one feature that creates download jobs
