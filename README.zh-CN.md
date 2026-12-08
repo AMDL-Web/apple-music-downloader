@@ -12,13 +12,13 @@
 <p align="center"><a href="README.md">English</a> · <strong>简体中文</strong></p>
 
 **最快的 Apple Music 下载器——纯 Go 零 CGO 引擎，零 FFmpeg、零 QEMU。**
-使用 AMDL 桌面端与内置 `native-lite` 实测（3 轮零本地缓存）：下载一首 Dolby Atmos 单曲仅 **0.94 秒**，无损 ALAC **1.3–2.0 秒**，**245 MiB 的 24-bit/192 kHz Hi-Res 单曲仅 5.34 秒**——下载完成 **2–9 毫秒内** 即生成带 5000px 封面、歌词与完整校验的 `.m4a` 文件。
 
-AMDL 将 Apple Music 上的单曲、专辑、歌单、艺人、电台及 `isrc:` 检索结果直接保存到本地磁盘（最高 24-bit/192 kHz 无损 ALAC 与 Dolby Atmos）。一套纯 Go 引擎同时驱动原生桌面应用、内嵌网页控制台、脚本化 CLI/TUI 以及覆盖 39 项能力的 4 工具渐进式 MCP 服务。
+实测下载一首 Dolby Atmos 单曲仅 **0.94 秒**，无损 ALAC **仅1.3 秒**，**24-bit/192 kHz Hi-Res 单曲仅 5.34 秒**。
+
+将单曲、专辑、歌单、艺人、电台及 `isrc:` 检索结果直接保存到本地磁盘（最高 24-bit/192 kHz 无损 ALAC 与 Dolby Atmos）。一套纯 Go 引擎同时驱动原生桌面应用、内嵌网页控制台、脚本化 CLI/TUI 以及覆盖 39 项能力的 4 工具渐进式 MCP 服务。
 
 <p align="center">
   <a href="https://github.com/AMDL-Web/apple-music-downloader/releases/latest"><img src="https://img.shields.io/badge/macOS_Apple_Silicon-.dmg-111827?style=for-the-badge&logo=apple&logoColor=white" alt="下载 macOS Apple Silicon (.dmg)"></a>
-  <a href="https://github.com/AMDL-Web/apple-music-downloader/releases/latest"><img src="https://img.shields.io/badge/macOS_Intel-.dmg-374151?style=for-the-badge&logo=apple&logoColor=white" alt="下载 macOS Intel (.dmg)"></a>
   <a href="https://github.com/AMDL-Web/apple-music-downloader/releases/latest"><img src="https://img.shields.io/badge/Windows_x64-setup.exe-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="下载 Windows x64 (setup.exe)"></a>
 </p>
 <p align="center">
@@ -35,7 +35,7 @@ AMDL 将 Apple Music 上的单曲、专辑、歌单、艺人、电台及 `isrc:`
 
 ## 为什么这么快
 
-**核心思路很简单：把除必要网络传输之外的本地开销压到近乎为零，再把其余请求通过并行藏进下载时间里——整首歌下多快，几乎只取决于你的网速。**
+**核心思路是把除必要网络传输之外的本地开销压到近乎为零，再把其余请求通过并行藏进下载时间里，所以总的下载速度几乎只取决于你的网速。**
 
 <p align="center">
   <picture>
@@ -49,11 +49,10 @@ AMDL 将 Apple Music 上的单曲、专辑、歌单、艺人、电台及 `isrc:`
 - **拉流吃满带宽：** ≥16 MiB 曲目自动 **4 路并发 Range 分段** + 慢节点尾部对冲，绕开单流限速与慢边缘卡顿，同时保留可断点续传的加密检查点。
 - **本地开销压进毫秒级：** 内置原生 `native-lite`（免 QEMU）；核心的 **FairPlay AES 解密、ALAC 逐包扫描、Atmos CRC-16 校验** 全部手写零 CGO 的 `amd64` / `arm64` Plan 9 汇编（AVX-512 / AVX2 / AES-NI / ARMv8 Crypto & PMULL）；零 FFmpeg 纯 Go 流式封装 + 尾部 `moov` 原地打标不重写整首歌——下载完成 **2–9 ms** 原子落盘（详见 [完整实测数据](docs/benchmarks.md)）。
 
-## 核心亮点（`v2.2`）
+## 其它亮点
 
 - **全规格音频、封面与歌词：** 支持无损 ALAC（最高 24-bit/192 kHz）、Dolby Atmos（`ec3` / `ac3`）与 AAC 兜底，支持最高 5000px 静态与动态封面，以及逐字同步的 `.lrc` / `.ttml` 歌词（含翻译与罗马音）。
 - **免 QEMU 内置多账号 wrapper：** 在 macOS `arm64`、Windows `x64` 与 Linux `x64` 上直接原生运行 `native-lite`（无需 QEMU、Docker 或 Linux user namespaces）；其他架构及 NAS 环境支持 QEMU 或 Docker `wrapper-manager v2`。
-- **丰富的曲库浏览与队列控制：** 原生 5 栏艺人页视图、`isrc:` 检索与直下（`isrc:<code>` 或 `isrc:<sf>:<code>`）、多账号跨区路由，以及全端一键清空队列与历史记录。
 - **全自动资料库同步与钩子：** 支持 Apple Music 资料库自动同步，内置 7 套常用 Webhook 预设（**Plex**、**Jellyfin**、**Emby**、**Navidrome**、**Telegram**、**Bark**、**ntfy**）与自定义命令钩子。
 
 <a id="web-console"></a>
