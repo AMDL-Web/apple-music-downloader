@@ -122,6 +122,10 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 		for _, run := range runs {
 			run.lyricsOnly = true
 			if !run.initial.HasLyrics {
+				// Lyrics resets re-check song metadata when the album read
+				// reported no lyrics, so do not short-circuit on
+				// ExtendedAssetURLsResolved in prefetch or per-track resolve.
+				run.initial.ExtendedAssetURLsResolved = false
 				needMeta = append(needMeta, run.initial)
 			}
 		}
@@ -565,8 +569,13 @@ func (r *trackRun) refreshLyrics(ctx context.Context) error {
 		r.item.HasLyrics = r.song.HasLyrics
 		markResolved(&r.item.Progress)
 		_ = r.reporter.UpdateItem(ctx, &r.item)
-	} else if err := r.resolveMetadata(ctx); err != nil {
-		return err
+	} else {
+		// Ensure direct refreshLyrics calls also bypass the album-track
+		// ExtendedAssetURLsResolved shortcut when re-checking HasLyrics=false.
+		r.initial.ExtendedAssetURLsResolved = false
+		if err := r.resolveMetadata(ctx); err != nil {
+			return err
+		}
 	}
 	path := r.target.fixedPath
 	if path == "" {

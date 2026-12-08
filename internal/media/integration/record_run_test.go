@@ -514,7 +514,9 @@ func TestRecordLyricsAndCoversResets(t *testing.T) {
 		cfg.Download.SaveAlbumCover = true
 		cfg.Download.EmbedLyrics = true
 		catalog := newCatalog()
-		catalog.addAlbum("100", "Album", "Artist", 1, 1, 1000, "")
+		alb := catalog.addAlbum("100", "Album", "Artist", 1, 1, 1000, "")
+		alb.Tracks[0].ExtendedAssetURLsResolved = true
+		catalog.albums["100"] = alb
 		h := newHarness(t, cfg, nil, catalog, nil)
 		h.start()
 		h.submit("https://music.apple.com/cn/album/album/100")

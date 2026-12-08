@@ -337,6 +337,49 @@ func TestRefreshLyricsSkipsRedundantMetadataRead(t *testing.T) {
 	})
 }
 
+func TestRefreshLyricsRechecksSongMetadataWhenHasLyricsFalseEvenIfExtendedAssetURLsResolved(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		cfg := aacLCRunConfig(t)
+		cfg.Download.EmbedLyrics = true
+		cfg.Download.LyricsFiles = []string{"lrc"}
+		outPath := filepath.Join(cfg.Download.DownloadsDir, "track.m4a")
+		writeMinimalALACFile(t, outPath, 16, 44100)
+
+		calls := &callLog{}
+		d := newTestDownloader(&Downloader{
+			cfg: cfg,
+			catalog: fakeDownloaderCatalog{
+				calls: calls,
+				songs: map[string]applemusic.Song{
+					"song-1": {ID: "song-1", Name: "One", ArtistName: "Artist", AlbumName: "Album", HasLyrics: true},
+				},
+			},
+			wrapper: fakeDownloaderWrapper{calls: calls, lyrics: `<tt><body><div><p begin="00:01.000">hello</p></div></body></tt>`},
+		})
+		reporter := &recordingReporter{}
+		initial := applemusic.Song{
+			ID: "song-1", Name: "One", ArtistName: "Artist", AlbumName: "Album",
+			HasLyrics: false, ExtendedAssetURLsResolved: true,
+		}
+		target := trackTarget{storefront: "cn", collectionType: applemusic.TypeAlbum, fixedPath: outPath}
+		run := d.newTrackRun(domain.Job{ID: "job-1", Storefront: "cn"}, domain.JobItem{ID: "item-1", JobID: "job-1", AdamID: "song-1"}, initial, target, newTrackMetadataResolver(d, "cn"), reporter)
+		run.lyricsOnly = true
+		run.media = simulatedMedia{cfg: cfg, outputs: newOutputSet()}
+
+		if err := run.run(context.Background()); err != nil {
+			t.Fatalf("refreshLyrics failed: %v", err)
+		}
+		metaCalls, _ := idCounts(calls)
+		if metaCalls["song-1"] != 1 {
+			t.Fatalf("SongMetadata calls = %v, want 1 re-check for HasLyrics=false", metaCalls)
+		}
+		if last := reporter.items[len(reporter.items)-1]; last.Status != domain.ItemCompleted || last.LyricsStatus != domain.LyricsFetched {
+			t.Fatalf("refreshLyrics item = %+v, want completed + fetched", last)
+		}
+	})
+}
+
 func TestAlbumDownloadSkipsSongsBatchAndSongMetadataWhenExtendedAssetURLsResolved(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
