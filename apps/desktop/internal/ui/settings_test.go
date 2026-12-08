@@ -58,8 +58,21 @@ func TestSettingsFieldsCoverRuntimeConfig(t *testing.T) {
 		shown[f.key] = true
 	}
 	// The Connection section sets the wrapper's address with the app's own
-	// settings.
-	shown["wrapper.address"] = true
+	// settings. Internal/developer tuning keys remain configurable in
+	// config.yaml / CLI / API but are intentionally hidden from the UI.
+	for _, hidden := range []string{
+		"wrapper.address",
+		"catalog.token_cache_ttl_hours",
+		"download.progress_event_interval_ms",
+		"logging.access_log",
+		"logging.console",
+		"logging.buffer_size",
+		"simulate.enabled",
+		"simulate.min_speed_kbps",
+		"simulate.max_speed_kbps",
+	} {
+		shown[hidden] = true
+	}
 	for key := range api {
 		if !shown[key] {
 			t.Errorf("Settings has no field for the runtime key %s", key)

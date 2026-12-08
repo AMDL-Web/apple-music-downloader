@@ -103,8 +103,6 @@ func fieldGroupLabel(g string) string {
 		return locales.FieldGroupFileNames()
 	case "Lyrics":
 		return locales.FieldGroupLyrics()
-	case "Simulate":
-		return locales.FieldGroupSimulate()
 	default:
 		return g
 	}
@@ -231,8 +229,6 @@ var configFields = []configField{
 		min: 1, max: 10},
 	{key: "download.give_up_after_runs", section: "jobs", kind: fieldNumber, labelFn: locales.FieldGiveUpRunsLabel,
 		helpFn: locales.FieldGiveUpRunsHelp, min: 0, max: 20, unitFn: locales.FieldUnitRuns},
-	{key: "download.progress_event_interval_ms", section: "jobs", kind: fieldNumber, labelFn: locales.FieldProgressIntervalLabel,
-		helpFn: locales.FieldProgressIntervalHelp, min: 0, max: 10000, unit: "ms"},
 	{key: "download.check_integrity", section: "jobs", kind: fieldSwitch, labelFn: locales.FieldCheckIntegrityLabel,
 		helpFn: locales.FieldCheckIntegrityHelp},
 	{key: "download.alac_escape_repair", section: "jobs", kind: fieldSelect, labelFn: locales.FieldALACEscapeRepairLabel,
@@ -260,20 +256,6 @@ var configFields = []configField{
 		options: []option{
 			{value: "debug", label: "Debug"}, {value: "info", label: "Info"}, {value: "warn", label: "Warn"}, {value: "error", label: "Error"},
 		}},
-	{key: "logging.access_log", section: "logging", kind: fieldSwitch, labelFn: locales.FieldAccessLogLabel},
-	{key: "logging.console", section: "logging", kind: fieldSwitch, labelFn: locales.FieldLogConsoleLabel,
-		helpFn: locales.FieldRestartHelp},
-	{key: "logging.buffer_size", section: "logging", kind: fieldNumber, labelFn: locales.FieldLogBufferLabel,
-		helpFn: locales.FieldLogBufferHelp, min: 0, max: 100000},
-
-	{key: "catalog.token_cache_ttl_hours", section: "server", kind: fieldNumber, labelFn: locales.FieldTokenTTLLabel,
-		helpFn: locales.FieldRestartHelp, min: 1, unitFn: locales.FieldUnitHour},
-
-	{key: "simulate.enabled", section: "server", group: "Simulate", kind: fieldSwitch, labelFn: locales.FieldSimulateEnabledLabel},
-	{key: "simulate.min_speed_kbps", section: "server", group: "Simulate", kind: fieldNumber, labelFn: locales.FieldSimMinSpeedLabel,
-		helpFn: locales.FieldSimMinSpeedHelp, min: 1, unit: "KB/s"},
-	{key: "simulate.max_speed_kbps", section: "server", group: "Simulate", kind: fieldNumber, labelFn: locales.FieldSimMaxSpeedLabel,
-		helpFn: locales.FieldSimMaxSpeedHelp, min: 1, unit: "KB/s"},
 }
 
 // fieldsOf are the section's fields, in order.

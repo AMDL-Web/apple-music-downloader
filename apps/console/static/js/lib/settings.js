@@ -317,17 +317,6 @@ export const FIELDS = [
     max: 20,
   },
   {
-    key: 'download.progress_event_interval_ms',
-    section: 'jobs',
-    type: 'number',
-    label: 'Progress updates every',
-    help: '0: one update per percent (0-10000).',
-    defaultValue: 500,
-    min: 0,
-    max: 10000,
-    unit: 'ms',
-  },
-  {
     key: 'download.check_integrity',
     section: 'jobs',
     type: 'switch',
@@ -432,29 +421,21 @@ export const FIELDS = [
       { value: 'error', label: 'Error' },
     ],
   },
-  { key: 'logging.access_log', section: 'logging', type: 'switch', label: 'HTTP access log', defaultValue: false },
-  { key: 'logging.console', section: 'logging', type: 'switch', label: 'Log to stdout', help: RESTART, defaultValue: true, restart: true },
-  { key: 'logging.buffer_size', section: 'logging', type: 'number', label: 'Log history', help: `0 keeps none. ${RESTART}`, defaultValue: 2000, min: 0, max: 100000, unit: 'lines', restart: true },
-  // Server › Apple Music
-  { key: 'catalog.token_cache_ttl_hours', section: 'server', group: 'apple', type: 'number', label: 'Web token lifetime', help: RESTART, defaultValue: 12, min: 1, unit: 'h', restart: true },
-  // Server › Simulate
-  {
-    key: 'simulate.enabled',
-    section: 'server',
-    group: 'simulate',
-    type: 'switch',
-    label: 'Simulate mode',
-    defaultValue: false,
-  },
-  { key: 'simulate.min_speed_kbps', section: 'server', group: 'simulate', type: 'number', label: 'Slowest simulated speed', help: 'At least 1.', defaultValue: 512, min: 1, unit: 'KB/s' },
-  { key: 'simulate.max_speed_kbps', section: 'server', group: 'simulate', type: 'number', label: 'Fastest simulated speed', help: 'At least the slowest speed.', defaultValue: 4096, min: 1, unit: 'KB/s' },
 ];
 
 /**
  * RuntimeConfig keys the page shows no field for, each with the reason.
- * Empty: every runtime key is editable here.
  */
-export const NOT_EDITED = {};
+export const NOT_EDITED = {
+  'catalog.token_cache_ttl_hours': 'internal developer token cache TTL (set in config.yaml)',
+  'download.progress_event_interval_ms': 'internal SSE progress throttling interval (set in config.yaml)',
+  'logging.access_log': 'server ops HTTP access log toggle (set in config.yaml)',
+  'logging.console': 'server ops stdout log toggle (set in config.yaml)',
+  'logging.buffer_size': 'internal in-memory log buffer size (set in config.yaml)',
+  'simulate.enabled': 'developer/CI test simulation mode (set in config.yaml or CLI)',
+  'simulate.min_speed_kbps': 'developer/CI test simulation speed bound (set in config.yaml or CLI)',
+  'simulate.max_speed_kbps': 'developer/CI test simulation speed bound (set in config.yaml or CLI)',
+};
 
 export const FIELD_KEYS = FIELDS.map((f) => f.key);
 export const BY_KEY = new Map(FIELDS.map((f) => [f.key, f]));
@@ -470,8 +451,6 @@ const REQUIRES = {
   'download.motion_cover_quality': (v) => Array.isArray(v('download.motion_cover_files')) && v('download.motion_cover_files').length > 0,
   'download.lyrics_timing': (v) => v('download.embed_lyrics') === true || has(v('download.lyrics_files'), 'lrc'),
   'download.lyrics_extras': (v) => v('download.embed_lyrics') === true || has(v('download.lyrics_files'), 'lrc'),
-  'simulate.min_speed_kbps': (v) => v('simulate.enabled') === true,
-  'simulate.max_speed_kbps': (v) => v('simulate.enabled') === true,
 };
 
 /** Whether the field of `key` takes no input under the values `valueOf` gives (the draft over the base). */

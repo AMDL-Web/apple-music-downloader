@@ -55,13 +55,21 @@ func (f *setupForm) syncSignals() {
 	f.login.syncSignals()
 }
 
-// OpenSetup shows the setup screen for m; an empty m starts from the choice
-// of mode.
+// OpenSetup shows the setup screen for m; an empty m opens directly in local
+// Standalone mode (or Remote in demo builds) so local Apple ID sign-in is the
+// primary flow.
 func (a *App) OpenSetup(m mode.Kind) {
 	f := &a.su
 	back := a.Screen
 	if back == ScreenSetup || back == ScreenAlbum {
 		back = ScreenSettings
+	}
+	if m == "" {
+		if a.Demo {
+			m = mode.Remote
+		} else {
+			m = mode.Standalone
+		}
 	}
 	*f = setupForm{first: a.Settings.Mode == "", back: back, mode: m,
 		serverAddr: a.Settings.RemoteURL}
@@ -112,17 +120,17 @@ func (a *App) setupScreen(k *Tokens) {
 		ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Padding(4, 24, 40, 24)).Children(func() {
 			ui.Column().Style(style.Width(setupWidth), style.MaxWidth(setupWidth), style.Gap(24)).Children(func() {
 				a.setupHead(k)
-				a.setupModes(k)
 				ui.DynamicOn(func() mode.Kind {
 					_ = a.sig.rev.Get()
 					return f.mode
 				}, func(m mode.Kind) {
 					switch m {
-					case mode.Standalone:
-						a.setupLocal(k)
 					case mode.Remote:
 						a.setupRemote(k)
+					default:
+						a.setupLocal(k)
 					}
+					a.setupModeFootnote(k, m)
 				})
 			})
 		})
@@ -146,71 +154,31 @@ func (a *App) setupHead(k *Tokens) {
 	})
 }
 
-// setupModes are the two places downloads can run, as cards.
-func (a *App) setupModes(k *Tokens) {
+// setupModeFootnote keeps local standalone setup as the primary flow and
+// offers remote server connection (or returning to local mode) as a quiet
+// small-text link underneath.
+func (a *App) setupModeFootnote(k *Tokens, current mode.Kind) {
 	f := &a.su
-	ui.Column().Style(style.Gap(10)).Children(func() {
-		ui.Show(func() bool {
-			_ = a.sig.rev.Get()
-			return f.mode == ""
-		}, func() {
-			label(k, locales.SetupWhereRun())
-		})
-		ui.Row().Style(style.Gap(14)).Children(func() {
-			modeCard := func(m mode.Kind, ic *ui.SVG, title string) {
-				off := a.Demo && m == mode.Standalone
-				isOn := func() bool {
-					_ = a.sig.rev.Get()
-					return f.mode == m
-				}
-				attrs := []style.Attr{
-					style.Grow(1), style.Basis(0), style.Height(64), style.Padding(0, 18, 0, 18),
-					style.Gap(12), style.Radius(radiusCard), style.BorderWidth(1),
-					style.Background(k.Raise), style.Align(style.Center),
-					style.Dynamic(func() style.Attr {
-						if isOn() {
-							return style.BorderColor(k.Accent)
-						}
-						if off {
-							return style.BorderColor(k.Line2)
-						}
-						return style.Of(style.BorderColor(k.Line2), style.Hover(style.Background(k.Raise2)))
-					}),
-				}
-				if off {
-					attrs = append(attrs, style.Opacity(0.5))
-				} else {
-					attrs = append(attrs, style.Cursor(style.CursorPointer))
-				}
-				b := ui.ButtonBase().Key("mode-" + string(m)).Disabled(off).Label(title).Style(attrs...)
-				b.OnClick(func() {
-					if f.mode != m {
-						f.mode = m
-						a.Sync()
-					}
-				})
-				b.Children(func() {
-					ui.Icon(ic).Style(style.FontSize(20), style.TextColor(func() style.Color {
-						if isOn() {
-							return k.Accent
-						}
-						return k.Muted
-					}))
-					ui.Column().Style(style.Grow(1), style.Shrink(1), style.Gap(2)).Children(func() {
-						ui.Text(title).Style(style.FontSize(14), style.FontWeight(650), style.SingleLine(true))
-						if off {
-							ui.Text(locales.SetupDemoNoLocal()).Style(style.FontSize(12), style.TextColor(k.Muted), style.SingleLine(true))
-						}
-					})
-					ui.Show(isOn, func() {
-						ui.Box().Style(style.Width(20), style.Height(20), style.Radius(radiusFull), style.Background(k.Accent), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-							ui.Icon(icCheck).Style(style.FontSize(12), style.TextColor(k.AccentInk))
-						})
-					})
-				})
+	if current == mode.Remote && a.Demo {
+		return
+	}
+	target := mode.Remote
+	text := locales.SetupUseRemoteLink()
+	if current == mode.Remote {
+		target = mode.Standalone
+		text = locales.SetupUseLocalLink()
+	}
+	ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Padding(4, 0, 0, 0)).Children(func() {
+		ui.ButtonBase().Key("setup-switch-"+string(target)).Label(text).Style(
+			style.Padding(4, 8), style.Radius(radiusControl), style.Cursor(style.CursorPointer),
+			style.Hover(style.Background(k.Raise)),
+		).OnClick(func() {
+			if f.mode != target {
+				f.mode = target
+				a.Sync()
 			}
-			modeCard(mode.Remote, icServer, locales.SettingsModeRemote())
-			modeCard(mode.Standalone, icLaptop, locales.SidebarThisComputer())
+		}).Children(func() {
+			ui.Text(text).Style(style.FontSize(12), style.TextColor(k.Faint))
 		})
 	})
 }

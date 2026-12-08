@@ -161,3 +161,21 @@ func FieldOptALACEscapeNone() string {
 		"元のまま（無変更）",
 	)
 }
+
+func SetupUseRemoteLink() string {
+	return pickLang(
+		"Connect to a LAN or remote server…",
+		"连接局域网或远程服务器…",
+		"連接區域網路或遠端伺服器…",
+		"LAN・リモートサーバーに接続…",
+	)
+}
+
+func SetupUseLocalLink() string {
+	return pickLang(
+		"← Set up on this computer instead",
+		"← 返回在本机运行",
+		"← 返回在本機執行",
+		"← このパソコンでセットアップする",
+	)
+}

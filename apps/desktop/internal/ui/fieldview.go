@@ -136,9 +136,6 @@ func (a *App) fieldOff(f *configField) bool {
 	case "download.lyrics_timing", "download.lyrics_extras":
 		on, _ := cf.Value("download.embed_lyrics").(bool)
 		return !on && !slices.Contains(strs(cf.Value("download.lyrics_files")), "lrc")
-	case "simulate.min_speed_kbps", "simulate.max_speed_kbps":
-		on, _ := cf.Value("simulate.enabled").(bool)
-		return !on
 	case "library_sync.interval_minutes":
 		on, _ := cf.Value("library_sync.enabled").(bool)
 		return !on

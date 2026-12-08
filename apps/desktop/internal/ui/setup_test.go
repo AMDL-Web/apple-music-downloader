@@ -49,4 +49,22 @@ func TestNativeStandaloneSetupShowsAccountAndFolderOnly(t *testing.T) {
 	if !tt.HasText("Open AMDL") || !tt.HasText("me@icloud.com") {
 		t.Fatalf("signed-in standalone setup missing Open AMDL or account: %q", tt.Texts())
 	}
+	if !tt.HasText("Connect to a LAN or remote server…") {
+		t.Fatalf("standalone setup missing subtle remote link: %q", tt.Texts())
+	}
+}
+
+func TestOpenSetupEmptyDefaultsToLocalWithRemoteFootnote(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _, tt, _, _ := setupApp(t, mode.DefaultSettings(), "")
+	if a.su.mode != mode.Standalone {
+		t.Fatalf("default setup mode = %q, want standalone", a.su.mode)
+	}
+	if err := tt.Click("Connect to a LAN or remote server…"); err != nil {
+		t.Fatalf("click remote footnote: %v", err)
+	}
+	if a.su.mode != mode.Remote {
+		t.Fatalf("after clicking remote footnote mode = %q, want remote", a.su.mode)
+	}
 }

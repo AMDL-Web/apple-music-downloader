@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
@@ -186,8 +187,12 @@ func (a *App) facts(k *Tokens, id string) {
 			add(fact{label: locales.SettingsFactStarted(), value: locales.FormatDateTime(sys.StartedAt.Local()), from: fromRun})
 		}
 		if st != nil {
-			add(fact{label: locales.SettingsFactListenAddr(), value: st.Listen, mono: true})
-			add(fact{label: locales.SettingsFactDatabase(), value: st.DatabasePath, mono: true})
+			if a.Settings.Mode == mode.Standalone {
+				add(fact{label: locales.SettingsFactDatabase(), value: st.DatabasePath, from: fromRun, mono: true})
+			} else {
+				add(fact{label: locales.SettingsFactListenAddr(), value: st.Listen, mono: true})
+				add(fact{label: locales.SettingsFactDatabase(), value: st.DatabasePath, mono: true})
+			}
 		}
 		return fk
 	}, func(fk factsKey) {
@@ -469,7 +474,7 @@ func (a *App) configFile(k *Tokens) {
 	}
 	ui.DynamicOn(func() configFileKey {
 		_ = a.sig.rev.Get()
-		if cf.Values == nil {
+		if a.Settings.Mode == mode.Standalone || cf.Values == nil {
 			return configFileKey{}
 		}
 		return configFileKey{
