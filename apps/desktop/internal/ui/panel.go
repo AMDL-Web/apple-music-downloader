@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -54,6 +55,29 @@ func (a *App) Panel() {
 	ui.OnCleanup(func() {
 		if cancelPoll != nil {
 			cancelPoll()
+		}
+	})
+
+	const etaRefreshEvery = 2 * time.Second
+	var cancelETA func()
+	ui.OnCleanup(func() {
+		if cancelETA != nil {
+			cancelETA()
+		}
+	})
+	ui.Effect(func() {
+		_ = a.sig.rev.Get()
+		if cancelETA != nil {
+			cancelETA()
+			cancelETA = nil
+		}
+		if s != nil && s.Now() != nil {
+			var tick func()
+			tick = func() {
+				a.bumpETA()
+				cancelETA = c.After(etaRefreshEvery, tick)
+			}
+			cancelETA = c.After(etaRefreshEvery, tick)
 		}
 	})
 
@@ -119,6 +143,7 @@ func (a *App) Panel() {
 			}
 			ui.DynamicOn(func() chipsKey {
 				_ = a.sig.rev.Get()
+				_ = a.sig.etaTick.Get()
 				sum := s.Summary()
 				if sum.Now == nil {
 					return chipsKey{}
@@ -130,7 +155,7 @@ func (a *App) Panel() {
 				return chipsKey{
 					hasNow: true,
 					speed:  sp,
-					rem:    locales.FormatRemaining(sum.Now.Remaining),
+					rem:    locales.FormatRemaining(sum.Now.RemainingAt(c.Now())),
 					qual:   jobQuality(sum.Now),
 					failed: sum.FailedToday,
 				}

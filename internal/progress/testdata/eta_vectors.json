@@ -1,0 +1,142 @@
+{
+  "version": 1,
+  "vectors": [
+    {
+      "name": "fast_link_96_tracks_detail",
+      "description": "96-track album on fast link with 26 in-flight slots and 2 tracks/s key+decrypt bottleneck (Issue #306)",
+      "steps": [
+        { "at_ms": 0, "job": { "status": "running", "total_items": 96 }, "item_groups": [{ "count": 96, "status": "queued" }], "expect_ms": 0 },
+        { "at_ms": 2000, "job": { "status": "running", "total_items": 96 }, "item_groups": [{ "count": 4, "status": "completed" }, { "count": 24, "status": "waiting_decrypt", "download": 1 }, { "count": 2, "status": "downloading", "download": 0.5 }, { "count": 66, "status": "queued" }], "expect_ms": 0 },
+        { "at_ms": 6000, "job": { "status": "running", "total_items": 96 }, "item_groups": [{ "count": 12, "status": "completed" }, { "count": 26, "status": "waiting_decrypt", "download": 1 }, { "count": 58, "status": "queued" }], "expect_ms": 42000 },
+        { "at_ms": 15000, "job": { "status": "running", "total_items": 96 }, "item_groups": [{ "count": 30, "status": "completed" }, { "count": 26, "status": "waiting_decrypt", "download": 1 }, { "count": 40, "status": "queued" }], "expect_ms": 33000 },
+        { "at_ms": 35000, "job": { "status": "running", "total_items": 96 }, "item_groups": [{ "count": 70, "status": "completed" }, { "count": 26, "status": "waiting_decrypt", "download": 1 }], "expect_ms": 13000 },
+        { "at_ms": 42000, "job": { "status": "running", "total_items": 96 }, "item_groups": [{ "count": 84, "status": "completed" }, { "count": 12, "status": "waiting_decrypt", "download": 1 }], "expect_ms": 6000 },
+        { "at_ms": 46000, "job": { "status": "running", "total_items": 96 }, "item_groups": [{ "count": 92, "status": "completed" }, { "count": 4, "status": "waiting_decrypt", "download": 1 }], "expect_ms": 2000 },
+        { "at_ms": 48000, "job": { "status": "running", "total_items": 96 }, "item_groups": [{ "count": 96, "status": "completed" }], "expect_ms": 0 }
+      ]
+    },
+    {
+      "name": "fast_link_96_tracks_summary",
+      "description": "Same 96-track fast-link run via Overview summary feed with job.progress clamped at 0.99",
+      "steps": [
+        { "at_ms": 0, "job": { "status": "running", "total_items": 96, "completed_items": 0, "progress": 0 }, "expect_ms": 0 },
+        { "at_ms": 2000, "job": { "status": "running", "total_items": 96, "completed_items": 4, "progress": 0.285 }, "expect_ms": 0 },
+        { "at_ms": 6000, "job": { "status": "running", "total_items": 96, "completed_items": 12, "progress": 0.377 }, "expect_ms": 42000 },
+        { "at_ms": 15000, "job": { "status": "running", "total_items": 96, "completed_items": 30, "progress": 0.564 }, "expect_ms": 33000 },
+        { "at_ms": 35000, "job": { "status": "running", "total_items": 96, "completed_items": 70, "progress": 0.981 }, "expect_ms": 13000 },
+        { "at_ms": 42000, "job": { "status": "running", "total_items": 96, "completed_items": 84, "progress": 0.99 }, "expect_ms": 6000 },
+        { "at_ms": 46000, "job": { "status": "running", "total_items": 96, "completed_items": 92, "progress": 0.99 }, "expect_ms": 2000 },
+        { "at_ms": 48000, "job": { "status": "running", "total_items": 96, "completed_items": 96, "progress": 1 }, "expect_ms": 0 }
+      ]
+    },
+    {
+      "name": "fast_link_20_tracks_all_queued_decrypt",
+      "description": "20-track album (N <= inFlightLimit) finishes downloading in 2s, hits 5s cold-start before track 1 saves, then decrypts at 1 track per 1.5s without cold-start skew",
+      "steps": [
+        { "at_ms": 0, "job": { "status": "running", "total_items": 20 }, "item_groups": [{ "count": 20, "status": "downloading", "resolved": true, "download": 0 }], "expect_ms": 0 },
+        { "at_ms": 2000, "job": { "status": "running", "total_items": 20 }, "item_groups": [{ "count": 20, "status": "waiting_decrypt", "resolved": true, "download": 1 }], "expect_ms": 0 },
+        { "at_ms": 7000, "job": { "status": "running", "total_items": 20 }, "item_groups": [{ "count": 1, "status": "completed" }, { "count": 19, "status": "waiting_decrypt", "resolved": true, "download": 1 }], "expect_ms": 0 },
+        { "at_ms": 10000, "job": { "status": "running", "total_items": 20 }, "item_groups": [{ "count": 3, "status": "completed" }, { "count": 17, "status": "waiting_decrypt", "resolved": true, "download": 1 }], "expect_ms": 25500 },
+        { "at_ms": 20500, "job": { "status": "running", "total_items": 20 }, "item_groups": [{ "count": 10, "status": "completed" }, { "count": 10, "status": "waiting_decrypt", "resolved": true, "download": 1 }], "expect_ms": 15000 },
+        { "at_ms": 29500, "job": { "status": "running", "total_items": 20 }, "item_groups": [{ "count": 16, "status": "completed" }, { "count": 4, "status": "waiting_decrypt", "resolved": true, "download": 1 }], "expect_ms": 6000 }
+      ]
+    },
+    {
+      "name": "slow_link_12_tracks_parallel_detail",
+      "description": "12 tracks downloading in parallel on slow link: Resolve jump ignored and first completions do not trigger starvation spike",
+      "steps": [
+        { "at_ms": 0, "job": { "status": "running", "total_items": 12 }, "item_groups": [{ "count": 12, "status": "resolving" }], "expect_ms": 0 },
+        { "at_ms": 1000, "job": { "status": "running", "total_items": 12 }, "item_groups": [{ "count": 12, "status": "downloading", "resolved": true, "download": 0 }], "expect_ms": 0 },
+        { "at_ms": 10000, "job": { "status": "running", "total_items": 12 }, "item_groups": [{ "count": 12, "status": "downloading", "resolved": true, "download": 0.1 }], "expect_ms": 90000 },
+        { "at_ms": 40000, "job": { "status": "running", "total_items": 12 }, "item_groups": [{ "count": 12, "status": "downloading", "resolved": true, "download": 0.4 }], "expect_ms": 58500 },
+        { "at_ms": 80000, "job": { "status": "running", "total_items": 12 }, "item_groups": [{ "count": 12, "status": "downloading", "resolved": true, "download": 0.8 }], "expect_ms": 20000 },
+        { "at_ms": 86000, "job": { "status": "running", "total_items": 12 }, "item_groups": [{ "count": 1, "status": "completed" }, { "count": 11, "status": "downloading", "resolved": true, "download": 0.85 }], "expect_ms": 13675.7 },
+        { "at_ms": 92000, "job": { "status": "running", "total_items": 12 }, "item_groups": [{ "count": 2, "status": "completed" }, { "count": 10, "status": "downloading", "resolved": true, "download": 0.9 }], "expect_ms": 8387.1 }
+      ]
+    },
+    {
+      "name": "single_track_download",
+      "description": "Single-track job ignores Resolve jump and tracks unclamped post-resolve progress smoothly",
+      "steps": [
+        { "at_ms": 0, "job": { "status": "running", "total_items": 1 }, "item_groups": [{ "count": 1, "status": "resolving" }], "expect_ms": 0 },
+        { "at_ms": 1000, "job": { "status": "running", "total_items": 1 }, "item_groups": [{ "count": 1, "status": "downloading", "resolved": true, "download": 0 }], "expect_ms": 0 },
+        { "at_ms": 11000, "job": { "status": "running", "total_items": 1 }, "item_groups": [{ "count": 1, "status": "downloading", "resolved": true, "download": 0.5 }], "expect_ms": 12925 },
+        { "at_ms": 21000, "job": { "status": "running", "total_items": 1 }, "item_groups": [{ "count": 1, "status": "downloading", "resolved": true, "download": 1.0 }], "expect_ms": 1837 }
+      ]
+    },
+    {
+      "name": "partial_resume_skipped_and_failed",
+      "description": "50-track job with 35 skipped_existing and 2 failed tracks excludes settled non-work tracks from rate and remaining work",
+      "steps": [
+        { "at_ms": 1000, "job": { "status": "running", "total_items": 50 }, "item_groups": [{ "count": 35, "status": "skipped_existing", "resolved": true }, { "count": 2, "status": "failed", "resolved": true }, { "count": 1, "status": "completed" }, { "count": 12, "status": "waiting_decrypt", "resolved": true, "download": 1 }], "expect_ms": 0 },
+        { "at_ms": 5000, "job": { "status": "running", "total_items": 50 }, "item_groups": [{ "count": 35, "status": "skipped_existing", "resolved": true }, { "count": 2, "status": "failed", "resolved": true }, { "count": 5, "status": "completed" }, { "count": 8, "status": "waiting_decrypt", "resolved": true, "download": 1 }], "expect_ms": 8000 },
+        { "at_ms": 10000, "job": { "status": "running", "total_items": 50 }, "item_groups": [{ "count": 35, "status": "skipped_existing", "resolved": true }, { "count": 2, "status": "failed", "resolved": true }, { "count": 10, "status": "completed" }, { "count": 3, "status": "waiting_decrypt", "resolved": true, "download": 1 }], "expect_ms": 3000 },
+        { "at_ms": 13000, "job": { "status": "running", "total_items": 50 }, "item_groups": [{ "count": 35, "status": "skipped_existing", "resolved": true }, { "count": 2, "status": "failed", "resolved": true }, { "count": 13, "status": "completed" }], "expect_ms": 0 }
+      ]
+    },
+    {
+      "name": "stall_aging_and_expiry",
+      "description": "Silent stall stretches ETA smoothly within 30s window and clears to 0 once stalled past 30s",
+      "steps": [
+        { "at_ms": 0, "job": { "status": "running", "total_items": 10 }, "item_groups": [{ "count": 1, "status": "completed" }, { "count": 9, "status": "waiting_decrypt", "resolved": true, "download": 1 }], "expect_ms": 0 },
+        { "at_ms": 10000, "job": { "status": "running", "total_items": 10 }, "item_groups": [{ "count": 5, "status": "completed" }, { "count": 5, "status": "waiting_decrypt", "resolved": true, "download": 1 }], "expect_ms": 12500 },
+        { "skip_add": true, "eval_at_ms": 20000, "expect_ms": 25000 },
+        { "skip_add": true, "eval_at_ms": 41000, "expect_ms": 0 }
+      ]
+    },
+    {
+      "name": "rapid_sub_500ms_events",
+      "description": "Sub-500ms progress bursts coalesce without clobbering the base anchor sample",
+      "steps": [
+        { "at_ms": 0, "job": { "status": "running", "total_items": 10 }, "item_groups": [{ "count": 10, "status": "downloading", "resolved": true, "download": 0 }], "expect_ms": 0 },
+        { "at_ms": 200, "job": { "status": "running", "total_items": 10 }, "item_groups": [{ "count": 10, "status": "downloading", "resolved": true, "download": 0.02 }], "expect_ms": 0 },
+        { "at_ms": 400, "job": { "status": "running", "total_items": 10 }, "item_groups": [{ "count": 10, "status": "downloading", "resolved": true, "download": 0.04 }], "expect_ms": 0 },
+        { "at_ms": 600, "job": { "status": "running", "total_items": 10 }, "item_groups": [{ "count": 10, "status": "downloading", "resolved": true, "download": 0.06 }], "expect_ms": 0 },
+        { "at_ms": 800, "job": { "status": "running", "total_items": 10 }, "item_groups": [{ "count": 10, "status": "downloading", "resolved": true, "download": 0.08 }], "expect_ms": 0 },
+        { "at_ms": 1000, "job": { "status": "running", "total_items": 10 }, "item_groups": [{ "count": 10, "status": "downloading", "resolved": true, "download": 0.1 }], "expect_ms": 0 },
+        { "at_ms": 3000, "job": { "status": "running", "total_items": 10 }, "item_groups": [{ "count": 10, "status": "downloading", "resolved": true, "download": 0.3 }], "expect_ms": 7000 },
+        { "at_ms": 3200, "job": { "status": "running", "total_items": 10 }, "item_groups": [{ "count": 10, "status": "downloading", "resolved": true, "download": 0.32 }], "expect_ms": 6800 }
+      ]
+    },
+    {
+      "name": "summary_resolve_only_no_phantom_eta",
+      "description": "Overview summary mode ignores pure Resolve progress (0 -> 0.13) when no bytes have downloaded",
+      "steps": [
+        { "at_ms": 0, "job": { "status": "running", "total_items": 12, "completed_items": 0, "progress": 0 }, "expect_ms": 0 },
+        { "at_ms": 4000, "job": { "status": "running", "total_items": 12, "completed_items": 0, "progress": 0.13 }, "expect_ms": 0 }
+      ]
+    },
+    {
+      "name": "summary_failed_residual_no_phantom_download",
+      "description": "Overview summary mode does not attribute failed tracks' stopped progress (2 of 4 failed at 92%) to queued active tracks",
+      "steps": [
+        { "at_ms": 0, "job": { "status": "running", "total_items": 4, "completed_items": 0, "failed_items": 0, "progress": 0 }, "expect_ms": 0 },
+        { "at_ms": 4000, "job": { "status": "running", "total_items": 4, "completed_items": 0, "failed_items": 2, "progress": 0.465 }, "expect_ms": 0 }
+      ]
+    },
+    {
+      "name": "summary_99_of_100_keeps_download_axis",
+      "description": "Overview summary mode does not short-circuit p=0.99 to download-complete when 99 of 100 tracks are done and the last track is still downloading",
+      "steps": [
+        { "at_ms": 0, "job": { "status": "running", "total_items": 100, "completed_items": 90, "progress": 0.986 }, "expect_ms": 0 },
+        { "at_ms": 10000, "job": { "status": "running", "total_items": 100, "completed_items": 99, "progress": 0.99 }, "expect_ms": 0 }
+      ]
+    },
+    {
+      "name": "summary_single_active_with_failed_residual",
+      "description": "When 1 of 2 tracks failed at 60% and the 1 active track moves from 10% to 20% over 5s, failed residue does not fabricate an unrealistically tiny ETA",
+      "steps": [
+        { "at_ms": 0, "job": { "status": "running", "total_items": 2, "failed_items": 1, "progress": 0.405 }, "expect_ms": 0 },
+        { "at_ms": 5000, "job": { "status": "running", "total_items": 2, "failed_items": 1, "progress": 0.445 }, "expect_ms": 0 }
+      ]
+    },
+    {
+      "name": "summary_resolve_3decimal_rounding_noise",
+      "description": "1 skipped + 11 resolved tracks (exact 0.2025 rounded to 0.203 by API) does not leak 3-decimal rounding noise into a phantom multi-hour ETA",
+      "steps": [
+        { "at_ms": 0, "job": { "status": "running", "total_items": 12, "skipped_items": 1, "progress": 0.083 }, "expect_ms": 0 },
+        { "at_ms": 5000, "job": { "status": "running", "total_items": 12, "skipped_items": 1, "progress": 0.203 }, "expect_ms": 0 }
+      ]
+    }
+  ]
+}

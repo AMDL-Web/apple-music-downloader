@@ -235,6 +235,15 @@ func (j *Job) Phase() Phase {
 	return PhaseDownloading
 }
 
+// RemainingAt returns the estimated time left evaluated at now, aging cleanly
+// when no new progress events have arrived since the last update.
+func (j *Job) RemainingAt(now time.Time) time.Duration {
+	if j.Status != domain.JobRunning {
+		return 0
+	}
+	return j.rate.RemainingAt(now)
+}
+
 // recompute refreshes the track counters and the derived progress fields.
 func (j *Job) recompute(now time.Time) {
 	j.recount()
@@ -242,8 +251,8 @@ func (j *Job) recompute(now time.Time) {
 	j.Stages = progress.JobStages(j.Job, j.Items)
 	j.Progress = j.Stages.Weighted()
 	if j.Status == domain.JobRunning {
-		j.rate.Add(now, j.Progress)
-		j.Remaining = j.rate.Remaining()
+		j.rate.AddWork(now, progress.JobWork(j.Job, j.Items))
+		j.Remaining = j.rate.RemainingAt(now)
 	} else {
 		j.rate, j.Remaining = progress.Rate{}, 0
 	}

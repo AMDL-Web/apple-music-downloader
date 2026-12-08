@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"amdl/apps/amdl/internal/jobview"
@@ -297,7 +298,11 @@ type watchOpts struct {
 	// stopAtTerminal returns once the job is finished instead of waiting for
 	// its post-download hooks.
 	stopAtTerminal bool
+	// progressTick overrides the 2s stall-refresh redraw interval on TTY stderr.
+	progressTick time.Duration
 }
+
+const defaultProgressTick = 2 * time.Second
 
 // follow follows one job until it is finished and returns its final detail. It
 // prints the job's events as NDJSON when lines is set, and a progress line on a
@@ -305,39 +310,95 @@ type watchOpts struct {
 // timeout, and a ctx that is over from the start makes follow a single look at
 // the job. On a timeout it returns the job's fresh detail with the error.
 func (e *env) follow(ctx context.Context, id string, lines bool, o watchOpts) (client.DownloadDetail, error) {
+	var mu sync.Mutex
 	var d client.DownloadDetail
+	var hasDetail bool
 	items := map[string]int{}
 	lastProgress := map[string]time.Time{}
 	var rate progress.Rate
 	var lineErr error
+
+	drawTTY := e.ErrTTY && !lines && !e.quiet
+	var stopTick context.CancelFunc
+	var tickDone chan struct{}
+	if drawTTY {
+		every := o.progressTick
+		if every <= 0 {
+			every = defaultProgressTick
+		}
+		var tickCtx context.Context
+		tickCtx, stopTick = context.WithCancel(ctx)
+		tickDone = make(chan struct{})
+		go func() {
+			defer close(tickDone)
+			ticker := time.NewTicker(every)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-tickCtx.Done():
+					return
+				case now := <-ticker.C:
+					mu.Lock()
+					if hasDetail {
+						e.renderProgressLine(d, &rate, now)
+					}
+					mu.Unlock()
+				}
+			}
+		}()
+	}
+
 	h := client.JobHandlers{
 		StopAtTerminal: o.stopAtTerminal,
 		Detail: func(dd client.DownloadDetail) {
+			mu.Lock()
 			d = dd
+			hasDetail = true
 			items = jobview.Index(d)
+			if drawTTY {
+				now := time.Now()
+				rate.AddWork(now, progress.JobWork(d.Job, d.Items))
+				e.renderProgressLine(d, &rate, now)
+			}
+			mu.Unlock()
 		},
 		Event: func(ev domain.Event) {
+			mu.Lock()
 			jobview.Apply(&d, items, ev)
+			hasDetail = true
 			if lines {
 				if len(o.types) > 0 && !o.types[string(ev.Type)] {
+					mu.Unlock()
 					return
 				}
 				if ev.Type == domain.EventItemProgress && o.interval > 0 {
 					if time.Since(lastProgress[ev.ItemID]) < o.interval {
+						mu.Unlock()
 						return
 					}
 					lastProgress[ev.ItemID] = time.Now()
 				}
-				if err := e.out.line(ev); err != nil && lineErr == nil {
+				err := e.out.line(ev)
+				if err != nil && lineErr == nil {
 					lineErr = err
 				}
+				mu.Unlock()
 				return
 			}
-			e.progressLine(d, &rate)
+			if drawTTY {
+				now := time.Now()
+				rate.AddWork(now, progress.JobWork(d.Job, d.Items))
+				e.renderProgressLine(d, &rate, now)
+			}
+			mu.Unlock()
 		},
 	}
 	err := e.c.FollowJob(ctx, id, h)
-	if e.ErrTTY && !lines && !e.quiet {
+	if stopTick != nil {
+		stopTick()
+		<-tickDone
+	}
+	if drawTTY {
 		fmt.Fprint(e.Stderr, "\r\x1b[K")
 	}
 	if lineErr != nil {
@@ -360,19 +421,18 @@ func (e *env) follow(ctx context.Context, id string, lines bool, o watchOpts) (c
 	return d, err
 }
 
-// progressLine redraws one line on a terminal's stderr: title, tracks done,
-// percent and time left.
-func (e *env) progressLine(d client.DownloadDetail, rate *progress.Rate) {
+// renderProgressLine redraws one line on a terminal's stderr: title, tracks
+// done, percent and time left evaluated at now. Caller holds mu.
+func (e *env) renderProgressLine(d client.DownloadDetail, rate *progress.Rate, now time.Time) {
 	if !e.ErrTTY || e.quiet {
 		return
 	}
 	a := progress.AlbumProgress(d.Job.Status, d.Items)
-	rate.Add(time.Now(), float64(a.Percent)/100)
 	title := d.Job.Title
 	if title == "" {
 		title = d.Job.ID
 	}
-	left := format.Remaining(rate.Remaining())
+	left := format.Remaining(rate.RemainingAt(now))
 	line := fmt.Sprintf("%s  %d/%d  %d%%", title, a.OnDisk, a.Total, a.Percent)
 	if left != "" {
 		line += "  " + left
