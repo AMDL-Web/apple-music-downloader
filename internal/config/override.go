@@ -35,7 +35,7 @@ func (o *DownloadOverrides) Apply(base Config) Config {
 	}
 	d := &base.Download
 	if o.QualityPriority != nil {
-		d.QualityPriority = *o.QualityPriority
+		d.QualityPriority = normalizeLegacyQualityPriority(*o.QualityPriority)
 	}
 	if o.CodecAlternative != nil {
 		d.CodecAlternative = *o.CodecAlternative

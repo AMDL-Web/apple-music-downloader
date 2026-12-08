@@ -287,10 +287,47 @@ func loadBytes(path string, raw []byte) (Config, error) {
 	// config API rejects the same values with an explicit error.
 	clampCatalogLimits(&cfg.Catalog)
 	clampDownloadLimits(&cfg.Download)
+	// Migrate retired codec aliases written by pre-2.4 configs (notably
+	// "aac-lc" -> "aac") before validation so upgraded installs start cleanly.
+	cfg.Download.QualityPriority = normalizeLegacyQualityPriority(cfg.Download.QualityPriority)
 	if err := cfg.Validate(); err != nil {
 		return cfg, err
 	}
 	return cfg, nil
+}
+
+// normalizeLegacyQualityPriority maps retired codec names from older AMDL
+// releases ("aac-lc" -> "aac") and removes duplicates introduced by the
+// mapping while preserving first-seen order. Unknown names are left untouched
+// so Validate still reports them.
+func normalizeLegacyQualityPriority(in []string) []string {
+	if len(in) == 0 {
+		return in
+	}
+	changed := false
+	for _, raw := range in {
+		if strings.EqualFold(strings.TrimSpace(raw), "aac-lc") {
+			changed = true
+			break
+		}
+	}
+	if !changed {
+		return in
+	}
+	out := make([]string, 0, len(in))
+	seen := make(map[string]bool, len(in))
+	for _, raw := range in {
+		q := strings.TrimSpace(raw)
+		if strings.EqualFold(q, "aac-lc") {
+			q = "aac"
+		}
+		if seen[q] {
+			continue
+		}
+		seen[q] = true
+		out = append(out, q)
+	}
+	return out
 }
 
 // unknownKeys returns the dotted keys (or whole sections) in a YAML document

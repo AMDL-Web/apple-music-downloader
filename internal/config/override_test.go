@@ -86,6 +86,35 @@ func TestDownloadOverridesApplyValidated(t *testing.T) {
 	if _, err := (&DownloadOverrides{QualityPriority: &good}).ApplyValidated(Default()); err != nil {
 		t.Fatalf("valid overrides rejected: %v", err)
 	}
+	legacy := []string{"alac", "aac-lc", "aac"}
+	got, err := (&DownloadOverrides{QualityPriority: &legacy}).ApplyValidated(Default())
+	if err != nil {
+		t.Fatalf("legacy aac-lc override rejected: %v", err)
+	}
+	if !reflect.DeepEqual(got.Download.QualityPriority, []string{"alac", "aac"}) {
+		t.Fatalf("legacy override quality_priority = %v, want [alac aac]", got.Download.QualityPriority)
+	}
+}
+
+func TestLoadBytesMigratesLegacyAACLC(t *testing.T) {
+	t.Parallel()
+	raw := []byte("download:\n  quality_priority:\n    - alac\n    - aac-lc\n")
+	cfg, err := loadBytes("config.yaml", raw)
+	if err != nil {
+		t.Fatalf("loadBytes with legacy aac-lc failed: %v", err)
+	}
+	if !reflect.DeepEqual(cfg.Download.QualityPriority, []string{"alac", "aac"}) {
+		t.Fatalf("quality_priority = %v, want [alac aac]", cfg.Download.QualityPriority)
+	}
+	// Duplicate aac-lc + aac collapses while preserving order.
+	rawDup := []byte("download:\n  quality_priority:\n    - aac-lc\n    - alac\n    - aac\n")
+	cfgDup, err := loadBytes("config.yaml", rawDup)
+	if err != nil {
+		t.Fatalf("loadBytes with duplicate aac-lc+aac failed: %v", err)
+	}
+	if !reflect.DeepEqual(cfgDup.Download.QualityPriority, []string{"aac", "alac"}) {
+		t.Fatalf("quality_priority = %v, want [aac alac]", cfgDup.Download.QualityPriority)
+	}
 }
 
 func TestOverridesEmptyListSurvivesJSONRoundTrip(t *testing.T) {
