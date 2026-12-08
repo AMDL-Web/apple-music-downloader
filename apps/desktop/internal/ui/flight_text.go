@@ -282,12 +282,13 @@ func (a *App) flyTags(row ui.Element, tagFn func() (ui.Element, string, bool), f
 				return style.Transform{}
 			}
 			if f.paired[partTag] == morphs {
-				src := f.src[partTag]
+				src := f.src[partTag].box
 				dst := f.tag.box
 				t := f.travel()
+				curRight := lerp(src.X, dst.X, t) + lerp(src.W, dst.W, f.tagExpand())
 				return style.Transform{
-					X: lerp(src.box.X, dst.X, t) - dst.X,
-					Y: lerp(src.box.Y, dst.Y, t) - dst.Y,
+					X: curRight - (dst.X + dst.W),
+					Y: lerp(src.Y, dst.Y, t) - dst.Y,
 				}
 			}
 			if !f.growing() && !f.still {
@@ -307,6 +308,35 @@ func (a *App) flyTags(row ui.Element, tagFn func() (ui.Element, string, bool), f
 		}
 		return 0
 	})
+}
+
+// flyHeroTrailTags keeps the queue hero's non-flying sibling tags (such as the
+// track-count capsule beside the quality tag) aligned on the same row and
+// spaced clear of the morphing quality tag's live right edge throughout a hero
+// flight, so the track-count capsule never appears detached on a lower line or
+// overlaps the returning quality tag on Close.
+func (a *App) flyHeroTrailTags(el ui.Element, from string) {
+	a.ensureSignals()
+	f := &a.fly
+	el.Style(ui.LivePose(func() style.Transform {
+		_ = a.sig.fly.Get()
+		if !f.moving || f.still || f.grow || f.from != from || f.paired[partTag] != morphs {
+			return style.Transform{}
+		}
+		src, dst := f.src[partTag].box, f.tag.box
+		if !f.src[partTag].ok || src.W <= 0 || dst.W <= 0 {
+			return style.Transform{}
+		}
+		t := f.travel()
+		if t <= 0 {
+			return style.Transform{}
+		}
+		curRight := lerp(src.X, dst.X, t) + lerp(src.W, dst.W, f.tagExpand())
+		return style.Transform{
+			X: curRight - (src.X + src.W),
+			Y: lerp(src.Y, dst.Y, t) - src.Y,
+		}
+	}))
 }
 
 // flyText shows el, a text of the album page set as span in colorFn, at

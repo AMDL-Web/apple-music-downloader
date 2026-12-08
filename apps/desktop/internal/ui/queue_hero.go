@@ -242,19 +242,27 @@ func (a *App) heroNames(k *Tokens, curJob func() *store.Job, kickerFn func() str
 					hi := isHiRes(q)
 					a.flySourceTagFn(tagFn(k, q, hi, hc.meta.Get), from, func() string { return q }, func() bool { return hi }, hc.meta.Get)
 				}
-				if n := a.heroTrackCount(j); n > 0 {
-					// The page has no place for it: it fades with the queue.
-					tagFn(k, locales.CountTracks(n), false, hc.meta.Get)
-				}
-				if badge := vals.alac; badge != "" {
-					warnTag(k, badge)
-				}
-				if badge := vals.fb; badge != "" {
-					if vals.fbWarn {
-						warnTag(k, badge)
-					} else {
-						tagFn(k, badge, false, hc.meta.Get)
-					}
+				n := a.heroTrackCount(j)
+				if n > 0 || vals.alac != "" || vals.fb != "" {
+					trail := ui.Row().Key("hero-tags-trail").Style(s.Gap(10), s.Align(s.Center), s.NoShrink(true))
+					a.flyHeroTrailTags(trail, from)
+					trail.Children(func() {
+						if n > 0 {
+							// The page has no place for it: it rides beside the
+							// morphing quality tag and fades with the queue.
+							tagFn(k, locales.CountTracks(n), false, hc.meta.Get)
+						}
+						if badge := vals.alac; badge != "" {
+							warnTag(k, badge)
+						}
+						if badge := vals.fb; badge != "" {
+							if vals.fbWarn {
+								warnTag(k, badge)
+							} else {
+								tagFn(k, badge, false, hc.meta.Get)
+							}
+						}
+					})
 				}
 			})
 		})

@@ -959,6 +959,13 @@ func (f *flight) travel() float32 {
 	return x * x * (3 - 2*x)
 }
 
+// tagExpand is the eased width and anchor-word progress for a morphing quality
+// tag, opening room ahead of arriving pieces when widening and holding room
+// open until departing pieces fade out when narrowing.
+func (f *flight) tagExpand() float32 {
+	return tagMorphExpand(f.src[partTag].box.W, f.tag.box.W, f.travel())
+}
+
 // lead is how far the cover has gone, from 0 (where the screen under the
 // page shows it) to 1 (where the page does): q itself, so that it sets off
 // in the first frame, ahead of what travels, and lands as the flight ends;

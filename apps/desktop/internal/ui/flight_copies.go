@@ -76,6 +76,10 @@ func (a *App) flightCopies(k *Tokens) {
 					_ = a.sig.fly.Get()
 					return f.travel()
 				}
+				expandFn := func() float32 {
+					_ = a.sig.fly.Get()
+					return f.tagExpand()
+				}
 				goldAndFg := func() (float32, style.Color) {
 					_ = a.sig.fly.Get()
 					t := f.travel()
@@ -106,8 +110,7 @@ func (a *App) flightCopies(k *Tokens) {
 					}),
 					style.Width(func() style.Length {
 						_ = a.sig.fly.Get()
-						t := f.travel()
-						return style.Px(lerp(f.src[partTag].box.W, f.tag.box.W, t))
+						return style.Px(lerp(f.src[partTag].box.W, f.tag.box.W, f.tagExpand()))
 					}),
 					style.Overflow(style.Clip),
 					style.Dynamic(func() style.Attr {
@@ -129,14 +132,13 @@ func (a *App) flightCopies(k *Tokens) {
 					}),
 				)
 				box.Children(func() {
+					// Clip inside the pill's horizontal padding (leaving 2 DIP
+					// of right overhang slack while staying 4 DIP clear of the
+					// right border) so arriving tail units never touch the frame.
 					ui.Box().Key("words").Style(
-						style.Position(style.Absolute), style.Left(6), style.Top(0), style.Bottom(0),
-						style.Width(func() style.Length {
-							_ = a.sig.fly.Get()
-							return style.Px(max(f.src[partTag].box.W, f.tag.box.W))
-						}),
-						style.Align(style.Center),
-					).Children(func() { tagMorph(tk.fromText, tk.toText, tFn, inkFn) })
+						style.Position(style.Absolute), style.Left(6), style.Right(4), style.Top(0), style.Bottom(0),
+						style.Overflow(style.Clip),
+					).Children(func() { tagMorph(tk.fromText, tk.toText, tFn, expandFn, inkFn) })
 				})
 			})
 

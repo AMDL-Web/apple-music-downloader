@@ -11,13 +11,13 @@ import (
 )
 
 // tagPiece is a run of a tag's text: a word (letters, digits and dots, as
-// "ALAC", "24" or "96") or what is between two, at rune offset at.
+// "ALAC", "24" or "44.1") or what is between two, at rune offset at.
 type tagPiece struct {
 	text string
 	at   int
 	word bool
-	// match is the index of the same word, or of the separator in the same
-	// place (matchTagSeps), in the other tag, -1 for none.
+	// match is the index of the same word, or of a pure separator paired across
+	// a word-free gap (matchTagSeps), in the other tag, -1 for none.
 	match int
 }
 
@@ -44,7 +44,7 @@ func tagPieces(s string) []tagPiece {
 func isTagWord(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '.' }
 
 // matchTagWords pairs the words two tags share, in their order: "ALAC
-// 24/96" and "ALAC 24-bit · 96 kHz" share ALAC, 24 and 96.
+// 16/44.1" and "ALAC 16-bit · 44.1 kHz" share ALAC, 16 and 44.1.
 func matchTagWords(a, b []tagPiece) {
 	from := 0
 	for i := range a {
@@ -60,18 +60,26 @@ func matchTagWords(a, b []tagPiece) {
 	}
 }
 
-// matchTagSeps pairs the separators that stand in the same place between
-// two words paired in order: the last one before the second word in each
-// tag, when both draw something. "/" in "24/96" pairs with " · " in
-// "24-bit · 96", which both lead into 96; "-" binds "bit" to 24 and stays
-// the page's own.
+func hasTagWord(ps []tagPiece, start, end int) bool {
+	for j := start; j < end; j++ {
+		if ps[j].word {
+			return true
+		}
+	}
+	return false
+}
+
+// matchTagSeps pairs visible separators standing between two consecutive paired
+// words only when neither side inserts extra words in that gap (such as
+// "24/96" ↔ "24 · 96"). Gaps that insert words (such as "16/44.1" ↔
+// "16-bit · 44.1") stay unpaired so "/" never drags across "-bit".
 func matchTagSeps(a, b []tagPiece) {
-	last := func(ps []tagPiece, from, to int) int {
+	onlySep := func(ps []tagPiece, from, to int) int {
+		if hasTagWord(ps, from+1, to) {
+			return -1
+		}
 		for j := to - 1; j > from; j-- {
-			if !ps[j].word {
-				if strings.TrimSpace(ps[j].text) == "" {
-					return -1
-				}
+			if !ps[j].word && strings.TrimSpace(ps[j].text) != "" {
 				return j
 			}
 		}
@@ -83,7 +91,7 @@ func matchTagSeps(a, b []tagPiece) {
 			continue
 		}
 		if prev >= 0 {
-			if si, sj := last(a, prev, i), last(b, a[prev].match, a[i].match); si >= 0 && sj >= 0 {
+			if si, sj := onlySep(a, prev, i), onlySep(b, a[prev].match, a[i].match); si >= 0 && sj >= 0 {
 				a[si].match, b[sj].match = sj, si
 			}
 		}
@@ -91,21 +99,65 @@ func matchTagSeps(a, b []tagPiece) {
 	}
 }
 
-// tagMorph builds the text of a tag morphing from src's text to dst's, t
-// of the way, in ink: the words both say move from their place in the one
-// to their place in the other, and a separator paired with the other's
-// (matchTagSeps) moves likewise, its glyph fading into the other's on t;
-// what only one says sits between the words around it, spread over the
-// room they leave as they move, fading out or in, and units after the last
-// word come with it, so those the page adds grow out of the box as it
-// widens. Places are measured in the tag's own type.
+// tagMorphExpand eases a morphing tag's box width and anchor-word positions
+// ahead of newly revealed pieces when widening (and holds room open until
+// departing pieces fade out when narrowing) so inserted runs such as
+// "-bit · " and " kHz" never collide with neighbors or clip against the border
+// in either Open or Close directions.
+func tagMorphExpand(fromW, toW, t float32) float32 {
+	t = unit(t)
+	if toW > fromW+0.5 {
+		u := 1 - t
+		return 1 - u*u
+	}
+	if fromW > toW+0.5 {
+		return t * t
+	}
+	return t
+}
+
+// tagMorphFade returns strictly non-overlapping (outOp, inOp) opacities for
+// departing (from-only) and arriving (to-only) runs across t in [0, 1],
+// ensuring old and new glyphs never double-expose on top of each other.
+func tagMorphFade(t float32, widening, narrowing bool) (outOp, inOp float32) {
+	t = unit(t)
+	switch {
+	case widening:
+		return 1 - smoothstep(0.06, 0.42, t), smoothstep(0.50, 0.88, t)
+	case narrowing:
+		return 1 - smoothstep(0.12, 0.50, t), smoothstep(0.58, 0.94, t)
+	default:
+		return 1 - smoothstep(0.08, 0.44, t), smoothstep(0.56, 0.92, t)
+	}
+}
+
+type tagAnchor struct {
+	aIdx, bIdx int
+}
+
+type tagRun struct {
+	text      string
+	leftX     float32
+	width     float32
+	singleSep bool
+	pairedSep int
+}
+
 // tagMorph builds the retained piece elements for a quality tag morphing from
 // from to to: all piece widths and anchor positions are measured once on mount,
-// and each frame only updates GPU LivePose/LiveOpacity/TextColor via tFn/inkFn.
-func tagMorph(from, to string, tFn func() float32, inkFn func() style.Color) {
+// and each frame only updates GPU LivePose/LiveOpacity/TextColor and gap clip
+// bounds via tFn/expandFn/inkFn.
+//
+// Shared words glide along expandFn from their source x to their destination x.
+// Contiguous non-shared runs between or beside shared words stay shaped as
+// single rigid strings (so "-bit · " never compresses onto itself), clip to
+// their live inter-anchor gap when bounded on both sides, and fade with
+// strictly non-overlapping out-then-in windows (tagMorphFade).
+func tagMorph(from, to string, tFn, expandFn func() float32, inkFn func() style.Color) {
 	a, b := tagPieces(from), tagPieces(to)
 	matchTagWords(a, b)
 	matchTagSeps(a, b)
+
 	measure := func(s string) float32 {
 		return ui.ShapeRichText([]ui.Span{tagSpan(s)}, style.Attr{}, 0).Width
 	}
@@ -119,144 +171,235 @@ func tagMorph(from, to string, tFn func() float32, inkFn func() style.Color) {
 		}
 		return measure(s)
 	}
+
+	fromRunes := []rune(from)
+	toRunes := []rune(to)
+	fromW, toW := width(from), width(to)
+	widening := toW > fromW+0.5
+	narrowing := fromW > toW+0.5
+	if expandFn == nil {
+		expandFn = func() float32 { return tagMorphExpand(fromW, toW, tFn()) }
+	}
+
 	// Precompute x and width of every piece once at mount time so per-frame
 	// updates do pure arithmetic with zero text shaping.
 	xa := make([]float32, len(a))
 	wa := make([]float32, len(a))
 	for i := range a {
-		xa[i] = width(string([]rune(from)[:a[i].at]))
+		xa[i] = width(string(fromRunes[:a[i].at]))
 		wa[i] = width(a[i].text)
 	}
 	xb := make([]float32, len(b))
 	wb := make([]float32, len(b))
 	for i := range b {
-		xb[i] = width(string([]rune(to)[:b[i].at]))
+		xb[i] = width(string(toRunes[:b[i].at]))
 		wb[i] = width(b[i].text)
 	}
 
-	makePlaceFn := func(ps []tagPiece, xs, ws, oxs []float32, i int, src bool) func(t float32) float32 {
-		before, after := -1, -1
-		for j := i - 1; j >= 0 && before < 0; j-- {
-			if ps[j].word && ps[j].match >= 0 {
-				before = j
-			}
-		}
-		for j := i + 1; j < len(ps) && after < 0; j++ {
-			if ps[j].word && ps[j].match >= 0 {
-				after = j
-			}
-		}
-		p := xs[i]
-		at := func(j int, t float32) float32 {
-			here, there := xs[j], oxs[ps[j].match]
-			if src {
-				return lerp(here, there, t)
-			}
-			return lerp(there, here, t)
-		}
-		switch {
-		case before >= 0 && after >= 0:
-			bw := ws[before]
-			f0, t0 := xs[before]+bw, xs[after]
-			return func(t float32) float32 {
-				now, next := at(before, t)+bw, at(after, t)
-				if t0 <= f0 {
-					return now
-				}
-				return now + (p-f0)*(next-now)/(t0-f0)
-			}
-		case before >= 0:
-			off := p - xs[before]
-			return func(t float32) float32 { return at(before, t) + off }
-		case after >= 0:
-			off := xs[after] - p
-			return func(t float32) float32 { return at(after, t) - off }
-		default:
-			return func(_ float32) float32 { return p }
+	var anchors []tagAnchor
+	for i, p := range a {
+		if p.word && p.match >= 0 {
+			anchors = append(anchors, tagAnchor{aIdx: i, bIdx: p.match})
 		}
 	}
 
-	mountPiece := func(key, text string, leftFn func(t float32) float32, opFn func(t float32) float32) {
-		trimmed := strings.TrimLeft(text, " ")
-		lead := width(text[:len(text)-len(trimmed)])
-		if trimmed = strings.TrimRight(trimmed, " "); trimmed == "" {
+	mountPiece := func(key, text string, leftFn func() float32, opFn func() float32) {
+		if text == "" {
 			return
 		}
-		pw := measure(trimmed) + 2
+		pw := measure(text) + 2
 		ui.Row().Key(key).Style(
 			style.Position(style.Absolute), style.Left(0), style.Top(0), style.Bottom(0),
 			style.Width(pw), style.Align(style.Center),
 			ui.LivePose(func() style.Transform {
-				return style.Transform{X: leftFn(tFn()) + lead}
+				return style.Transform{X: leftFn()}
 			}),
-			ui.LiveOpacity(func() float32 { return opFn(tFn()) }),
+			ui.LiveOpacity(opFn),
 		).Children(func() {
-			metaText(trimmed, 10).Style(style.FontWeight(600), style.TextColor(inkFn))
+			metaText(text, 10).Style(style.FontWeight(600), style.TextColor(inkFn))
 		})
 	}
 
-	gapAt := func(ps []tagPiece, xs, ws []float32, i, before, after int) float32 {
-		s := ps[i].text
-		trimmed := strings.TrimLeft(s, " ")
-		c := xs[i] + width(s[:len(s)-len(trimmed)]) + width(strings.TrimRight(trimmed, " "))/2
-		l, r := xs[before]+ws[before], xs[after]
-		if r <= l {
-			return 0.5
+	mountClippedGap := func(key, text string, nowFn, nextFn, relXFn, opFn func() float32) {
+		if text == "" {
+			return
 		}
-		return (c - l) / (r - l)
+		pw := measure(text) + 2
+		ui.Box().Key(key).Style(
+			style.Position(style.Absolute), style.Top(0), style.Bottom(0),
+			style.Left(func() style.Length { return style.Offset(nowFn()) }),
+			style.Width(func() style.Length { return style.Px(max(0, nextFn()-nowFn())) }),
+			style.Overflow(style.Clip),
+		).Children(func() {
+			ui.Row().Style(
+				style.Position(style.Absolute), style.Left(0), style.Top(0), style.Bottom(0),
+				style.Width(pw), style.Align(style.Center),
+				ui.LivePose(func() style.Transform {
+					return style.Transform{X: relXFn()}
+				}),
+				ui.LiveOpacity(opFn),
+			).Children(func() {
+				metaText(text, 10).Style(style.FontWeight(600), style.TextColor(inkFn))
+			})
+		})
 	}
 
-	for i, p := range a {
-		if p.match >= 0 && !p.word {
-			before, after := i-1, i+1
-			for !a[before].word || a[before].match < 0 {
-				before--
-			}
-			for !a[after].word || a[after].match < 0 {
-				after++
-			}
-			q := b[p.match]
-			l0, l1 := xa[before]+wa[before], xb[a[before].match]+wa[before]
-			r0, r1 := xa[after], xb[a[after].match]
-			g0 := gapAt(a, xa, wa, i, before, after)
-			g1 := gapAt(b, xb, wb, p.match, a[before].match, a[after].match)
-			atFn := func(t float32) float32 {
-				l := lerp(l0, l1, t)
-				r := lerp(r0, r1, t)
-				return l + (r-l)*lerp(g0, g1, smoothstep(0.3, 0.6, t))
-			}
-			for _, g := range []struct {
-				prefix, text string
-				fadeOut      bool
-			}{{"a", p.text, true}, {"s", q.text, false}} {
-				glyph := strings.TrimSpace(g.text)
-				gw := width(glyph)
-				fadeOut := g.fadeOut
-				mountPiece(g.prefix+strconv.Itoa(i), glyph,
-					func(t float32) float32 { return atFn(t) - gw/2 },
-					func(t float32) float32 {
-						if fadeOut {
-							return 1 - t
-						}
-						return t
-					},
-				)
-			}
-		} else if p.match >= 0 {
-			x0, x1 := xa[i], xb[p.match]
-			mountPiece("a"+strconv.Itoa(i), p.text,
-				func(t float32) float32 { return lerp(x0, x1, t) },
-				func(_ float32) float32 { return 1 },
-			)
-		} else {
-			pfn := makePlaceFn(a, xa, wa, xb, i, true)
-			mountPiece("a"+strconv.Itoa(i), p.text, pfn, func(t float32) float32 { return 1 - unit(t/0.5) })
+	extractRun := func(runes []rune, ps []tagPiece, start, end int) (tagRun, bool) {
+		if start >= end {
+			return tagRun{}, false
 		}
+		rStart := ps[start].at
+		rEnd := ps[end-1].at + utf8.RuneCountInString(ps[end-1].text)
+		raw := string(runes[rStart:rEnd])
+		trimL := strings.TrimLeft(raw, " ")
+		leadRunes := utf8.RuneCountInString(raw) - utf8.RuneCountInString(trimL)
+		trimmed := strings.TrimRight(trimL, " ")
+		if trimmed == "" {
+			return tagRun{}, false
+		}
+		leftX := width(string(runes[:rStart+leadRunes]))
+		pairedSep := -1
+		singleSep := !hasTagWord(ps, start, end)
+		if singleSep {
+			for j := start; j < end; j++ {
+				if !ps[j].word && ps[j].match >= 0 {
+					pairedSep = ps[j].match
+					break
+				}
+			}
+		}
+		return tagRun{
+			text:      trimmed,
+			leftX:     leftX,
+			width:     width(trimmed),
+			singleSep: singleSep,
+			pairedSep: pairedSep,
+		}, true
 	}
-	for i, p := range b {
-		if p.match < 0 {
-			pfn := makePlaceFn(b, xb, wb, xa, i, false)
-			mountPiece("b"+strconv.Itoa(i), p.text, pfn, func(t float32) float32 { return unit((t - 0.4) / 0.5) })
+
+	outOpFn := func() float32 {
+		out, _ := tagMorphFade(tFn(), widening, narrowing)
+		return out
+	}
+	inOpFn := func() float32 {
+		_, in := tagMorphFade(tFn(), widening, narrowing)
+		return in
+	}
+
+	// Mount shared anchor words first.
+	for _, anc := range anchors {
+		x0, x1 := xa[anc.aIdx], xb[anc.bIdx]
+		mountPiece("w"+strconv.Itoa(anc.aIdx), a[anc.aIdx].text,
+			func() float32 { return lerp(x0, x1, expandFn()) },
+			func() float32 { return 1 },
+		)
+	}
+
+	// Mount each non-shared region partitioned by the shared anchor words.
+	for r := 0; r <= len(anchors); r++ {
+		aStart, bStart := 0, 0
+		if r > 0 {
+			aStart = anchors[r-1].aIdx + 1
+			bStart = anchors[r-1].bIdx + 1
+		}
+		aEnd, bEnd := len(a), len(b)
+		if r < len(anchors) {
+			aEnd = anchors[r].aIdx
+			bEnd = anchors[r].bIdx
+		}
+		runA, okA := extractRun(fromRunes, a, aStart, aEnd)
+		runB, okB := extractRun(toRunes, b, bStart, bEnd)
+		if !okA && !okB {
+			continue
+		}
+
+		hasBefore := r > 0
+		hasAfter := r < len(anchors)
+		keySuffix := strconv.Itoa(r)
+
+		switch {
+		case hasBefore && hasAfter:
+			ba, bb := anchors[r-1].aIdx, anchors[r-1].bIdx
+			aa, ab := anchors[r].aIdx, anchors[r].bIdx
+			l0, l1 := xa[ba]+wa[ba], xb[bb]+wb[bb]
+			r0, r1 := xa[aa], xb[ab]
+			nowFn := func() float32 { return lerp(l0, l1, expandFn()) }
+			nextFn := func() float32 { return lerp(r0, r1, expandFn()) }
+
+			gapFrac := func(run tagRun, l, r float32) float32 {
+				if r <= l {
+					return 0.5
+				}
+				return (run.leftX + run.width/2 - l) / (r - l)
+			}
+
+			if okA && okB && runA.singleSep && runB.singleSep && runA.pairedSep >= 0 {
+				g0 := gapFrac(runA, l0, r0)
+				g1 := gapFrac(runB, l1, r1)
+				centerFn := func() float32 {
+					e := expandFn()
+					l, rr := lerp(l0, l1, e), lerp(r0, r1, e)
+					return l + (rr-l)*lerp(g0, g1, smoothstep(0.3, 0.6, e))
+				}
+				wA, wB := runA.width, runB.width
+				mountPiece("sa"+keySuffix, runA.text, func() float32 { return centerFn() - wA/2 }, outOpFn)
+				mountPiece("sb"+keySuffix, runB.text, func() float32 { return centerFn() - wB/2 }, inOpFn)
+				continue
+			}
+
+			mountGapSide := func(key string, run tagRun, f0, t0 float32, opFn func() float32) {
+				if run.singleSep {
+					g := gapFrac(run, f0, t0)
+					rw := run.width
+					mountPiece(key, run.text, func() float32 {
+						l, rr := nowFn(), nextFn()
+						return l + (rr-l)*g - rw/2
+					}, opFn)
+					return
+				}
+				relX := run.leftX - f0
+				mountClippedGap(key, run.text, nowFn, nextFn, func() float32 { return relX }, opFn)
+			}
+			if okA {
+				mountGapSide("ga"+keySuffix, runA, l0, r0, outOpFn)
+			}
+			if okB {
+				mountGapSide("gb"+keySuffix, runB, l1, r1, inOpFn)
+			}
+
+		case hasBefore:
+			ba, bb := anchors[r-1].aIdx, anchors[r-1].bIdx
+			x0, x1 := xa[ba], xb[bb]
+			if okA {
+				off := runA.leftX - x0
+				mountPiece("ta"+keySuffix, runA.text, func() float32 { return lerp(x0, x1, expandFn()) + off }, outOpFn)
+			}
+			if okB {
+				off := runB.leftX - x1
+				mountPiece("tb"+keySuffix, runB.text, func() float32 { return lerp(x0, x1, expandFn()) + off }, inOpFn)
+			}
+
+		case hasAfter:
+			aa, ab := anchors[r].aIdx, anchors[r].bIdx
+			x0, x1 := xa[aa], xb[ab]
+			if okA {
+				off := x0 - runA.leftX
+				mountPiece("ha"+keySuffix, runA.text, func() float32 { return lerp(x0, x1, expandFn()) - off }, outOpFn)
+			}
+			if okB {
+				off := x1 - runB.leftX
+				mountPiece("hb"+keySuffix, runB.text, func() float32 { return lerp(x0, x1, expandFn()) - off }, inOpFn)
+			}
+
+		default:
+			if okA {
+				x := runA.leftX
+				mountPiece("ua"+keySuffix, runA.text, func() float32 { return x }, outOpFn)
+			}
+			if okB {
+				x := runB.leftX
+				mountPiece("ub"+keySuffix, runB.text, func() float32 { return x }, inOpFn)
+			}
 		}
 	}
 }
