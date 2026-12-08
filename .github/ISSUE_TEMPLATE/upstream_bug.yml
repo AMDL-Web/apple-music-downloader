@@ -1,0 +1,56 @@
+name: "Upstream dependency bug (Maintainer)"
+description: "Maintainer-only tracking issue for a confirmed upstream dependency bug (auto-checked on new formal releases)"
+title: "[Upstream]: "
+labels: ["upstream-bug", "intake: upstream-tracking"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Maintainer tracking template.** Automated checks only run for tracking issues opened by repository maintainers, compare each new formal upstream release against the code-level criteria below, post a brief status comment as `lyjw131[bot]`, and stop automatically once fixed (without closing the issue or opening PRs).
+
+  - type: dropdown
+    id: upstream
+    attributes:
+      label: Upstream repository
+      options:
+        - egoist/mygo
+    validations:
+      required: true
+
+  - type: input
+    id: baseline_version
+    attributes:
+      label: Confirmed affected upstream version (baseline tag)
+      description: SemVer tag where this bug was confirmed present (e.g. `v1.0.0-beta.2` or `v1.0.0`). Automatic checks only inspect formal stable releases (`vX.Y.Z`) strictly newer than this baseline.
+      placeholder: v1.0.0-beta.2
+    validations:
+      required: true
+
+  - type: textarea
+    id: upstream_refs
+    attributes:
+      label: Upstream files, symbols, or links
+      description: Key files and functions in the upstream repository (plus any upstream issue or PR URL).
+      placeholder: |
+        - `ui/virtual.go` (`scrollBy`, `sync`, `rowHeights.clear`)
+        - Upstream issue: https://github.com/egoist/mygo/issues/...
+    validations:
+      required: true
+
+  - type: textarea
+    id: bug_summary
+    attributes:
+      label: Root cause & affected AMDL surface
+      description: What is broken upstream, which AMDL issues/files are impacted, and any local workaround currently in place.
+      placeholder: Briefly describe the upstream root cause, impacted AMDL files/issues, and current workaround...
+    validations:
+      required: true
+
+  - type: textarea
+    id: fix_criteria
+    attributes:
+      label: Fix verification criteria
+      description: Concrete code-level condition that proves an upstream release has fixed this bug.
+      placeholder: Describe what code change or behavior in the upstream release proves this bug is fixed...
+    validations:
+      required: true

@@ -22,6 +22,7 @@ export const light = [
   /^\.github\/release\.yml$/,
   /^\.github\/scripts\/issue-intake\//,
   /^\.github\/workflows\/issue-intake\.yml$/,
+  /^\.github\/workflows\/upstream-watch\.yml$/,
   /^\.claude\//,
   /^apps\/(site|console)\//,
   /^(README|README\.zh-CN|CONTRIBUTING|GLOSSARY)\.md$/,
