@@ -1623,7 +1623,8 @@ test('rootCauseCluster: dossier normalization, audit guard, digest binding, acti
   assert.ok(badClusterAudit.violations.some((v) => v.includes('rootCauseCluster.relatedIssues')));
   assert.equal(normalizeRootCauseCluster({}), null);
 
-  // Public outbound gate blocks accidental mention of internal cluster field names
+  // Public outbound gate blocks accidental mention of internal cluster field names,
+  // while handoff audit STILL allows legitimate bug reports whose title or key mentions those identifiers.
   const leakGate = runDeterministicOutboundGate({
     replyMarkdown: 'Matched rootCauseCluster desktop/ui-list.',
     opKind: 'reply',
@@ -1634,6 +1635,18 @@ test('rootCauseCluster: dossier normalization, audit guard, digest binding, acti
   assert.equal(leakGate.passed, false);
   assert.ok(leakGate.violations.some((v) => v.includes('internal_metadata_marker')));
 
+  const clusterBugAudit = auditHandoffDossier(
+    {
+      ...withCluster,
+      rootCauseCluster: {
+        ...withCluster.rootCauseCluster,
+        rootCauseKey: 'intake-rootcausecluster-missing-fingerprint',
+      },
+    },
+    'rootCauseCluster missing from handoffs',
+  );
+  assert.equal(clusterBugAudit.passed, true);
+
   // active_intake surfaces HTTP 403 explicitly instead of pretending empty results
   const failedSnap = await fetchActiveIntakeSnapshot({
     currentIssueNumber: 303,
@@ -1642,21 +1655,33 @@ test('rootCauseCluster: dossier normalization, audit guard, digest binding, acti
   });
   assert.equal(failedSnap.issuesLookupOk, false);
   assert.equal(failedSnap.prsLookupOk, false);
+  assert.ok(failedSnap.text.includes('lookup failed: researching: HTTP 403, handoff: HTTP 403'));
   assert.ok(failedSnap.text.includes('lookup failed: HTTP 403'));
 
-  // 2. active_intake snapshot combines open researching/handoff issues and open PR changed files
+  // 2. active_intake snapshot queries intake labels directly (immune to page-1 noise) and merges open PR files
+  const queriedIssueUrls = [];
   const snap = await fetchActiveIntakeSnapshot({
     currentIssueNumber: 303,
     githubToken: 'tok',
     fetchImpl: async (url) => {
       const u = String(url);
-      if (u.includes('/issues?state=open')) {
+      if (u.includes('/issues?state=open') && u.includes('intake%3A%20handoff')) {
+        queriedIssueUrls.push(u);
+        return new Response(
+          JSON.stringify([
+            { number: 304, title: 'Library scroll jump', labels: [{ name: 'bug' }, { name: 'intake: handoff' }] },
+            { number: 308, title: 'PR item', pull_request: {} },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (u.includes('/issues?state=open') && u.includes('intake%3A%20researching')) {
+        queriedIssueUrls.push(u);
         return new Response(
           JSON.stringify([
             { number: 303, title: 'self issue', labels: [{ name: 'intake: researching' }] },
-            { number: 304, title: 'Library scroll jump', labels: [{ name: 'bug' }, { name: 'intake: handoff' }] },
-            { number: 305, title: 'Paused issue', labels: [{ name: 'intake: paused' }] },
-            { number: 308, title: 'PR item', pull_request: {} },
+            { number: 304, title: 'Duplicate across both labels', labels: [{ name: 'intake: handoff' }, { name: 'intake: researching' }] },
+            { number: 295, title: 'Older researching issue', labels: [{ name: 'intake: researching' }] },
           ]),
           { status: 200 },
         );
@@ -1687,8 +1712,11 @@ test('rootCauseCluster: dossier normalization, audit guard, digest binding, acti
       return new Response('{}', { status: 404 });
     },
   });
-  assert.equal(snap.activeIssues.length, 1);
-  assert.equal(snap.activeIssues[0].number, 304);
+  assert.equal(queriedIssueUrls.length, 2);
+  assert.deepEqual(
+    snap.activeIssues.map((i) => i.number),
+    [304, 295],
+  );
   assert.equal(snap.openPrs.length, 1);
   assert.deepEqual(snap.openPrs[0].linkedIssues, [304]);
   assert.deepEqual(snap.openPrs[0].files, [

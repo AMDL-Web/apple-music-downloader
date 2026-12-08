@@ -625,27 +625,44 @@ export async function fetchActiveIntakeSnapshot({
   fetchImpl = globalThis.fetch,
 }) {
   const lim = Math.min(20, Math.max(1, Number(limit) || 10));
-  const [issuesRes, prsRes] = await Promise.all([
-    githubRest(`/repos/${repoFullName}/issues?state=open&per_page=40`, { token: githubToken, fetchImpl }),
+  const perPage = Math.min(50, lim + 10);
+  const [researchingRes, handoffRes, prsRes] = await Promise.all([
+    githubRest(
+      `/repos/${repoFullName}/issues?state=open&labels=${encodeURIComponent('intake: researching')}&per_page=${perPage}`,
+      { token: githubToken, fetchImpl },
+    ),
+    githubRest(
+      `/repos/${repoFullName}/issues?state=open&labels=${encodeURIComponent('intake: handoff')}&per_page=${perPage}`,
+      { token: githubToken, fetchImpl },
+    ),
     githubRest(`/repos/${repoFullName}/pulls?state=open&per_page=20`, { token: githubToken, fetchImpl }),
   ]);
 
+  const issueLookupErrors = [];
+  if (!researchingRes.ok) issueLookupErrors.push(`researching: HTTP ${researchingRes.status}`);
+  if (!handoffRes.ok) issueLookupErrors.push(`handoff: HTTP ${handoffRes.status}`);
+  const issuesLookupOk = researchingRes.ok && handoffRes.ok;
+
   const activeIssues = [];
-  if (issuesRes.ok && Array.isArray(issuesRes.json)) {
-    for (const it of issuesRes.json) {
-      if (it.pull_request || it.number === currentIssueNumber) continue;
-      const labels = (it.labels ?? [])
-        .map((l) => (typeof l === 'string' ? l : l?.name ?? ''))
-        .filter(Boolean);
-      const isActiveIntake = labels.includes('intake: researching') || labels.includes('intake: handoff');
-      if (!isActiveIntake) continue;
-      activeIssues.push({
-        number: it.number,
-        labels: labels.filter((l) => l.startsWith('intake:')),
-        title: cut(cleanText(it.title ?? ''), 140),
-      });
-      if (activeIssues.length >= lim) break;
-    }
+  const seenIssueNumbers = new Set();
+  const mergedRawIssues = [
+    ...(handoffRes.ok && Array.isArray(handoffRes.json) ? handoffRes.json : []),
+    ...(researchingRes.ok && Array.isArray(researchingRes.json) ? researchingRes.json : []),
+  ];
+  for (const it of mergedRawIssues) {
+    if (it.pull_request || it.number === currentIssueNumber || seenIssueNumbers.has(it.number)) continue;
+    const labels = (it.labels ?? [])
+      .map((l) => (typeof l === 'string' ? l : l?.name ?? ''))
+      .filter(Boolean);
+    const isActiveIntake = labels.includes('intake: researching') || labels.includes('intake: handoff');
+    if (!isActiveIntake) continue;
+    seenIssueNumbers.add(it.number);
+    activeIssues.push({
+      number: it.number,
+      labels: labels.filter((l) => l.startsWith('intake:')),
+      title: cut(cleanText(it.title ?? ''), 140),
+    });
+    if (activeIssues.length >= lim) break;
   }
 
   const openPrs = [];
@@ -677,9 +694,10 @@ export async function fetchActiveIntakeSnapshot({
 
   const lines = [];
   lines.push('Active intake issues (intake: researching / intake: handoff):');
-  if (!issuesRes.ok) {
-    lines.push(`- (lookup failed: HTTP ${issuesRes.status})`);
-  } else if (activeIssues.length === 0) {
+  if (issueLookupErrors.length > 0) {
+    lines.push(`- (lookup failed: ${issueLookupErrors.join(', ')})`);
+  }
+  if (activeIssues.length === 0 && issueLookupErrors.length === 0) {
     lines.push('- (none)');
   } else {
     for (const it of activeIssues) {
@@ -704,7 +722,7 @@ export async function fetchActiveIntakeSnapshot({
   return {
     activeIssues,
     openPrs,
-    issuesLookupOk: issuesRes.ok,
+    issuesLookupOk,
     prsLookupOk: prsRes.ok,
     text: lines.join('\n'),
   };

@@ -32,7 +32,11 @@ const FORBIDDEN_INTERNAL_PATTERNS = [
   { id: 'oidc_env_var', re: /\bACTIONS_ID_TOKEN_REQUEST_(?:URL|TOKEN)\b/ },
   { id: 'bot_key_var', re: /\b(?:BOT_PRIVATE_KEY|AVATAR_APP_PRIVATE_KEY|T3_HANDOFF_WEBHOOK_SECRET)\b/ },
   { id: 'private_ip', re: /\b(?:127\.0\.0\.1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b/ },
-  { id: 'internal_metadata_marker', re: /\b(?:authorTrust|jevScores|intake-stamp|rootCauseCluster|rootCauseKey|touchedSymbols)\b/i },
+  { id: 'internal_metadata_marker', re: /\b(?:authorTrust|jevScores|intake-stamp)\b/i },
+];
+
+const PUBLIC_ONLY_INTERNAL_PATTERNS = [
+  { id: 'internal_metadata_marker', re: /\b(?:rootCauseCluster|rootCauseKey|touchedSymbols)\b/i },
 ];
 
 const REPO_REL_PATH_RE = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
@@ -148,7 +152,7 @@ export function runDeterministicOutboundGate({
     violations.push(`Detected potential secret material in reply: ${secrets.join(', ')}`);
   }
 
-  for (const pat of FORBIDDEN_INTERNAL_PATTERNS) {
+  for (const pat of [...FORBIDDEN_INTERNAL_PATTERNS, ...PUBLIC_ONLY_INTERNAL_PATTERNS]) {
     if (pat.re.test(trimmed)) {
       violations.push(`Forbidden internal token/path detected (${pat.id}).`);
     }
