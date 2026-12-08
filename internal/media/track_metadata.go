@@ -45,10 +45,29 @@ func newTrackMetadataResolver(d *Downloader, storefront string) *trackMetadataRe
 	}
 }
 
+// canReuseResolvedTrack reports whether initial already carries every catalog
+// field a track run needs (including the extendedAssetUrls check from Album /
+// AlbumsBatch), so SongsBatch and SongMetadata can be skipped.
+func canReuseResolvedTrack(initial applemusic.Song, collectionType applemusic.URLType) bool {
+	if strings.TrimSpace(initial.Name) == "" {
+		return false
+	}
+	switch collectionType {
+	case applemusic.TypeSong:
+		return true
+	case applemusic.TypeAlbum, applemusic.TypeArtist:
+		return initial.ExtendedAssetURLsResolved
+	default:
+		return false
+	}
+}
+
 // prefetchSongs batch-fetches song metadata in chunks of 64 when the catalog
-// supports SongsBatch. Failures are best-effort and leave individual tracks to
-// fall back through SongMetadata with normal retry reporting.
-func (r *trackMetadataResolver) prefetchSongs(ctx context.Context, tracks []applemusic.Song) []applemusic.Song {
+// supports SongsBatch. Tracks whose resolved collection metadata already covers
+// SongMetadata (including extendedAssetUrls) are skipped. Failures are
+// best-effort and leave individual tracks to fall back through SongMetadata
+// with normal retry reporting.
+func (r *trackMetadataResolver) prefetchSongs(ctx context.Context, tracks []applemusic.Song, collectionType applemusic.URLType) []applemusic.Song {
 	if len(tracks) <= 1 || r.downloader == nil || r.downloader.catalog == nil {
 		return nil
 	}
@@ -60,7 +79,7 @@ func (r *trackMetadataResolver) prefetchSongs(ctx context.Context, tracks []appl
 	ids := make([]string, 0, len(tracks))
 	seen := make(map[string]struct{}, len(tracks))
 	for _, t := range tracks {
-		if t.ID == "" {
+		if t.ID == "" || canReuseResolvedTrack(t, collectionType) {
 			continue
 		}
 		if _, cached := r.songs[t.ID]; cached {
@@ -137,11 +156,11 @@ func (r *trackMetadataResolver) prefetchAlbums(ctx context.Context, songs []appl
 }
 
 func (r *trackMetadataResolver) song(ctx context.Context, initial applemusic.Song, collectionType applemusic.URLType) (applemusic.Song, error) {
-	// A single-song resolve read the song and its album immediately before the
-	// track run (resolveSong). Reusing it avoids fetching both twice. The name
-	// guard retains a defensive fallback for callers that provide only an Adam
-	// ID.
-	if collectionType == applemusic.TypeSong && strings.TrimSpace(initial.Name) != "" {
+	// Reuse already-complete track metadata from single-song resolves and
+	// album/artist resolves fetched with extend[songs]=extendedAssetUrls.
+	// The name guard retains a defensive fallback for callers that provide
+	// only an Adam ID or unresolved track stub.
+	if canReuseResolvedTrack(initial, collectionType) {
 		return initial, nil
 	}
 
@@ -237,6 +256,7 @@ func mergeResolvedSong(song, initial applemusic.Song) applemusic.Song {
 	song.ArtworkURL = firstNonEmpty(song.ArtworkURL, initial.ArtworkURL)
 	song.ArtistArtworkURL = firstNonEmpty(song.ArtistArtworkURL, initial.ArtistArtworkURL)
 	song.EnhancedHLS = firstNonEmpty(song.EnhancedHLS, initial.EnhancedHLS)
+	song.ExtendedAssetURLsResolved = song.ExtendedAssetURLsResolved || initial.ExtendedAssetURLsResolved
 	song.AlbumID = firstNonEmpty(song.AlbumID, initial.AlbumID)
 	song.ArtistID = firstNonEmpty(song.ArtistID, initial.ArtistID)
 

@@ -40,19 +40,26 @@ type Song struct {
 	ArtistArtworkURL   string
 	// ArtworkColors/AlbumArtworkColors are the palettes of the artwork behind
 	// ArtworkURL and AlbumArtworkURL respectively.
-	ArtworkColors         ArtworkColors
-	AlbumArtworkColors    ArtworkColors
-	EnhancedHLS           string
-	AlbumID               string
-	AlbumArtist           string
-	AlbumArtists          []string
-	AlbumArtistID         string
-	AlbumArtistArtworkURL string
-	AlbumRelease          string
-	Copyright             string
-	RecordLabel           string
-	UPC                   string
-	ArtistID              string
+	ArtworkColors      ArtworkColors
+	AlbumArtworkColors ArtworkColors
+	EnhancedHLS        string
+	// ExtendedAssetURLsResolved reports that the catalog request producing
+	// this Song explicitly asked Apple for extendedAssetUrls (via
+	// extend=extendedAssetUrls or extend[songs]=extendedAssetUrls). An empty
+	// EnhancedHLS with this flag set means the catalog genuinely lists no
+	// Enhanced HLS manifest for the song, so callers do not need a redundant
+	// SongMetadata / SongsBatch refetch just to confirm its absence.
+	ExtendedAssetURLsResolved bool
+	AlbumID                   string
+	AlbumArtist               string
+	AlbumArtists              []string
+	AlbumArtistID             string
+	AlbumArtistArtworkURL     string
+	AlbumRelease              string
+	Copyright                 string
+	RecordLabel               string
+	UPC                       string
+	ArtistID                  string
 	// ArtistURL is the artist's own music.apple.com page, taken from the
 	// included artist resource's attributes.url. Empty when the catalog
 	// response carries no artist relationship.

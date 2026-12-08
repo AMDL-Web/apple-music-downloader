@@ -105,7 +105,7 @@ func (d *Downloader) queryTrackQualities(ctx context.Context, parsed applemusic.
 	tracks := make([]QualityTrack, len(songs))
 	metadata := newTrackMetadataResolver(d, parsed.Storefront)
 	if parsed.Type != applemusic.TypeSong && len(songs) > 1 {
-		metadata.prefetchSongs(ctx, songs)
+		metadata.prefetchSongs(ctx, songs, parsed.Type)
 	}
 	finished := make([]bool, len(songs))
 	err := runTrackTasks(ctx, logging.FromContext(ctx, d.logger), len(songs), finished, true, func(trackCtx context.Context, i int) error {

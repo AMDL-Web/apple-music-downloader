@@ -228,7 +228,7 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 			}
 			needed = append(needed, tracks[i])
 		}
-		prefetched := metadata.prefetchSongs(ctx, needed)
+		prefetched := metadata.prefetchSongs(ctx, needed, parsed.Type)
 		if (parsed.Type == applemusic.TypePlaylist || parsed.Type == applemusic.TypeStation) && len(prefetched) > 1 {
 			metadata.prefetchAlbums(ctx, prefetched)
 		}
