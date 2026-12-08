@@ -952,3 +952,134 @@ func TestRunCodecsPreservesRetryableErrorOverUnavailableFallback(t *testing.T) {
 		t.Fatalf("SlotFailed cause = %v (nonRetryable=%v), want retryable transient error", capture.failedCause, jobs.IsNonRetryable(capture.failedCause))
 	}
 }
+
+// Record runs launch saveRecordCovers in the background and await it at the
+// end of the run (record_run.go). Planned slot tracks (r.slot != nil) must not
+// synchronously call saveStandaloneCovers before codec selection, or they block
+// on processOutputLocks waiting for cover.jpg/artist.jpg to finish downloading.
+func TestRecordSlotSkipsTrackStandaloneCover(t *testing.T) {
+	t.Parallel()
+
+	t.Run("record slot does not wait on standalone cover lock", func(t *testing.T) {
+		t.Parallel()
+		cfg := config.Default()
+		cfg.Download.DownloadsDir = t.TempDir()
+		cfg.Download.TempDir = t.TempDir()
+		cfg.Download.MaxAttempts = 1
+		cfg.Download.QualityPriority = []string{"alac"}
+		cfg.Download.CodecAlternative = false
+		cfg.Download.SaveAlbumCover = true
+		cfg.Download.SaveArtistCover = true
+		cfg.Download.EmbedCover = false
+
+		var coverCalls atomic.Int32
+		song := applemusic.Song{
+			ID:               "song-1",
+			Name:             "Track",
+			ArtistName:       "Artist",
+			AlbumName:        "Album",
+			AlbumArtist:      "Artist",
+			AlbumArtworkURL:  "https://example.invalid/cover.jpg",
+			ArtistArtworkURL: "https://example.invalid/artist.jpg",
+			TrackNumber:      1,
+		}
+		d := newTestDownloader(&Downloader{
+			cfg: cfg,
+			catalog: fakeDownloaderCatalog{
+				song: song,
+				cover: func(_ context.Context, _, _, _ string) ([]byte, error) {
+					coverCalls.Add(1)
+					return []byte("cover"), nil
+				},
+			},
+			wrapper: fakeDownloaderWrapper{},
+		})
+		target := trackTarget{
+			storefront: "cn", collectionType: applemusic.TypeAlbum,
+			collectionName: "Album", collectionID: "album-1", collectionIndex: 1,
+		}
+		albumDir, _ := target.coverDirs(cfg, song)
+		coverPath := filepath.Join(albumDir, "cover.jpg")
+		unlockCover, err := processOutputLocks.acquireContext(t.Context(), coverPath)
+		if err != nil {
+			t.Fatalf("acquire cover lock: %v", err)
+		}
+		defer unlockCover()
+
+		run := d.newTrackRun(
+			domain.Job{ID: "job-1"},
+			domain.JobItem{ID: "item-1", JobID: "job-1", AdamID: "song-1"},
+			song, target, newTrackMetadataResolver(d, "cn"), &recordingReporter{},
+		)
+		run.slot = &jobs.PlannedSlot{
+			FileKey: domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "album-1", SongID: "song-1", Slot: domain.SlotMain},
+		}
+		run.record = &slotFailureCapture{}
+
+		ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+		defer cancel()
+		err = run.run(ctx)
+		if ctx.Err() != nil {
+			t.Fatalf("record slot blocked on standalone cover lock until context expired (%v; run err = %v)", ctx.Err(), err)
+		}
+		if !errors.Is(err, applemusic.ErrNoEnhancedHLS) {
+			t.Fatalf("run() error = %v, want %v (codec selection reached immediately)", err, applemusic.ErrNoEnhancedHLS)
+		}
+		if got := coverCalls.Load(); got != 0 {
+			t.Fatalf("standalone cover fetches in record slot = %d, want 0", got)
+		}
+	})
+
+	t.Run("non-record track still saves standalone cover", func(t *testing.T) {
+		t.Parallel()
+		cfg := config.Default()
+		cfg.Download.DownloadsDir = t.TempDir()
+		cfg.Download.TempDir = t.TempDir()
+		cfg.Download.MaxAttempts = 1
+		cfg.Download.QualityPriority = []string{"alac"}
+		cfg.Download.CodecAlternative = false
+		cfg.Download.SaveAlbumCover = true
+		cfg.Download.SaveArtistCover = false
+		cfg.Download.EmbedCover = false
+
+		var coverCalls atomic.Int32
+		song := applemusic.Song{
+			ID:              "song-2",
+			Name:            "Track",
+			ArtistName:      "Artist",
+			AlbumName:       "Album",
+			AlbumArtist:     "Artist",
+			AlbumArtworkURL: "https://example.invalid/cover.jpg",
+			TrackNumber:     1,
+		}
+		d := newTestDownloader(&Downloader{
+			cfg: cfg,
+			catalog: fakeDownloaderCatalog{
+				song: song,
+				cover: func(_ context.Context, _, _, _ string) ([]byte, error) {
+					coverCalls.Add(1)
+					return []byte("cover-bytes"), nil
+				},
+			},
+			wrapper: fakeDownloaderWrapper{},
+		})
+		target := trackTarget{
+			storefront: "cn", collectionType: applemusic.TypeAlbum,
+			collectionName: "Album", collectionID: "album-2", collectionIndex: 1,
+		}
+		run := d.newTrackRun(
+			domain.Job{ID: "job-2"},
+			domain.JobItem{ID: "item-2", JobID: "job-2", AdamID: "song-2"},
+			song, target, newTrackMetadataResolver(d, "cn"), &recordingReporter{},
+		)
+
+		_ = run.run(t.Context())
+		if got := coverCalls.Load(); got != 1 {
+			t.Fatalf("non-record standalone cover fetches = %d, want 1", got)
+		}
+		albumDir, _ := target.coverDirs(cfg, song)
+		if data, err := os.ReadFile(filepath.Join(albumDir, "cover.jpg")); err != nil || string(data) != "cover-bytes" {
+			t.Fatalf("cover.jpg = (%q, %v), want (%q, nil)", string(data), err, "cover-bytes")
+		}
+	})
+}
