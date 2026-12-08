@@ -113,6 +113,43 @@ type hintedLyricsClient interface {
 	SongLyricsWithHint(ctx context.Context, mediaUserToken, storefront, id, language string, plainOnly bool) (string, error)
 }
 
+type storefrontLanguageLookup interface {
+	StorefrontDefaultLanguage(ctx context.Context, storefront string) (string, error)
+}
+
+// wrapperLyricsLanguage resolves the translation language to forward to
+// wrapper.Lyrics when catalog.language is empty ("follow storefront").
+// wrapper-lite defaults an omitted language parameter to "en", so resolving
+// the serving storefront's defaultLanguageTag keeps non-English storefronts on
+// localized translations even without GET /token or on wrapper fallback.
+func (d *Downloader) wrapperLyricsLanguage(ctx context.Context, language string) string {
+	if language != "" || ctx.Err() != nil {
+		return language
+	}
+	lookup, ok := d.playback.(storefrontLanguageLookup)
+	if !ok {
+		lookup, ok = d.catalog.(storefrontLanguageLookup)
+	}
+	if !ok {
+		return ""
+	}
+	var sf string
+	if d.storefront != "" && d.tokens.Serves(d.storefront) {
+		sf = d.storefront
+	} else {
+		var err error
+		sf, err = d.AccountStorefront(ctx)
+		if err != nil || sf == "" {
+			return ""
+		}
+	}
+	lang, err := lookup.StorefrontDefaultLanguage(ctx, sf)
+	if err != nil {
+		return ""
+	}
+	return lang
+}
+
 // inProcessToken is the media-user-token for an in-process request, or ""
 // when the request goes to the wrapper.
 func (d *Downloader) inProcessToken() string {

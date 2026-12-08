@@ -102,7 +102,7 @@ catalog:
   default_storefront: "cn"
   # string: optional Apple Music catalog language tag passed as the "l" query parameter, for example "en-US",
   # "zh-Hans_CN", or "ja-JP". Empty (the default) follows each storefront's default language: catalog requests omit
-  # "l", and in-process lyrics translations use the account storefront's default language.
+  # "l", and lyrics translations use the account storefront's default language.
   # It also controls the genre tag and the album, song and artist names Apple returns, which go into tags and output
   # paths: changing it on an existing library can make the "already downloaded" check miss and download albums again
   # under the new names.

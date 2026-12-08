@@ -36,11 +36,13 @@ type CatalogClient struct {
 	// every request.
 	webToken tokenCache
 
-	// accountMu guards the per-token AccountStorefront map keyed by SHA-256 of
-	// mediaUserToken so multi-account workloads never thrash a single slot.
-	accountMu          sync.RWMutex
-	accountStorefronts map[[sha256.Size]byte]accountStorefront
-	accountFlight      *flightGroup[[sha256.Size]byte, accountStorefront]
+	// accountMu guards the per-token AccountStorefront map and the per-storefront
+	// defaultLanguageTag cache so concurrent multi-account workloads never thrash.
+	accountMu            sync.RWMutex
+	accountStorefronts   map[[sha256.Size]byte]accountStorefront
+	accountFlight        *flightGroup[[sha256.Size]byte, accountStorefront]
+	storefrontLangs      map[string]string
+	storefrontLangFlight *flightGroup[string, string]
 
 	// cache deduplicates and bounds process-wide catalog metadata reads
 	// (songs, albums, artists, motion artwork).
@@ -61,15 +63,17 @@ func NewCatalogClient(cfg config.CatalogConfig, logger *slog.Logger, opts ...Cat
 		options.proxyURL = func() string { return staticProxy }
 	}
 	c := &CatalogClient{
-		cfg:                cfg,
-		http:               newCatalogHTTPClient(cfg.MaxParallelRequests, options.proxyURL),
-		artworkHTTP:        newArtworkHTTPClient(cfg.MaxParallelRequests, options.proxyURL),
-		logger:             logger,
-		gate:               limits.NewRequestGate(cfg.MaxParallelRequests, config.CatalogRequestsPerSecond, config.CatalogRequestBurst),
-		retryDelay:         defaultRetryDelay,
-		accountStorefronts: make(map[[sha256.Size]byte]accountStorefront),
-		accountFlight:      newFlightGroup[[sha256.Size]byte, accountStorefront](),
-		cache:              newCatalogCache(),
+		cfg:                  cfg,
+		http:                 newCatalogHTTPClient(cfg.MaxParallelRequests, options.proxyURL),
+		artworkHTTP:          newArtworkHTTPClient(cfg.MaxParallelRequests, options.proxyURL),
+		logger:               logger,
+		gate:                 limits.NewRequestGate(cfg.MaxParallelRequests, config.CatalogRequestsPerSecond, config.CatalogRequestBurst),
+		retryDelay:           defaultRetryDelay,
+		accountStorefronts:   make(map[[sha256.Size]byte]accountStorefront),
+		accountFlight:        newFlightGroup[[sha256.Size]byte, accountStorefront](),
+		storefrontLangs:      make(map[string]string),
+		storefrontLangFlight: newFlightGroup[string, string](),
+		cache:                newCatalogCache(),
 	}
 	c.webToken.fetch = c.scrapeWebToken
 	return c

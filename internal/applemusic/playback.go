@@ -189,10 +189,14 @@ func (c *CatalogClient) SongLyrics(ctx context.Context, mediaUserToken, storefro
 // (Apple explicitly reported hasLyrics=true and hasTimeSyncedLyrics=false), it
 // skips the guaranteed 404 on /syllable-lyrics and queries /lyrics directly.
 // When language is empty, it uses the account storefront's defaultLanguageTag
-// cached by AccountStorefront (if known), or omits l[lyrics] otherwise.
+// cached by AccountStorefront or StorefrontDefaultLanguage (if known), or omits
+// l[lyrics] otherwise.
 func (c *CatalogClient) SongLyricsWithHint(ctx context.Context, mediaUserToken, storefront, id, language string, plainOnly bool) (string, error) {
 	if language == "" {
 		language = c.cachedAccountLanguage(mediaUserToken)
+	}
+	if language == "" {
+		language = c.cachedStorefrontLanguage(storefront)
 	}
 	params := url.Values{
 		"extend":    {"ttmlLocalizations"},
@@ -268,6 +272,78 @@ func (c *CatalogClient) cachedAccountLanguage(mediaUserToken string) string {
 	return lang
 }
 
+// cachedStorefrontLanguage returns the cached defaultLanguageTag for storefront,
+// or "" if none has been fetched yet.
+func (c *CatalogClient) cachedStorefrontLanguage(storefront string) string {
+	sf := strings.ToLower(strings.TrimSpace(storefront))
+	if sf == "" {
+		return ""
+	}
+	c.accountMu.RLock()
+	lang := c.storefrontLangs[sf]
+	c.accountMu.RUnlock()
+	return lang
+}
+
+// StorefrontDefaultLanguage returns Apple Music's defaultLanguageTag for
+// storefront (for example "zh-Hans-CN" for "cn" or "ja" for "jp") via the
+// public /v1/storefronts/{storefront} endpoint, cached per storefront for the
+// lifetime of the client. Concurrent misses on the same storefront coalesce
+// into one upstream request.
+func (c *CatalogClient) StorefrontDefaultLanguage(ctx context.Context, storefront string) (string, error) {
+	sf := strings.ToLower(strings.TrimSpace(storefront))
+	if !ValidStorefront(sf) {
+		return "", fmt.Errorf("invalid storefront %q", storefront)
+	}
+	c.accountMu.RLock()
+	lang := c.storefrontLangs[sf]
+	flight := c.storefrontLangFlight
+	c.accountMu.RUnlock()
+	if lang != "" {
+		return lang, nil
+	}
+	if flight == nil {
+		c.accountMu.Lock()
+		if c.storefrontLangFlight == nil {
+			c.storefrontLangFlight = newFlightGroup[string, string]()
+		}
+		flight = c.storefrontLangFlight
+		c.accountMu.Unlock()
+	}
+	return flight.do(ctx, sf, func(fetchCtx context.Context) (string, error) {
+		c.accountMu.RLock()
+		cached := c.storefrontLangs[sf]
+		c.accountMu.RUnlock()
+		if cached != "" {
+			return cached, nil
+		}
+		var out struct {
+			Data []struct {
+				Attributes struct {
+					DefaultLanguageTag string `json:"defaultLanguageTag"`
+				} `json:"attributes"`
+			} `json:"data"`
+		}
+		if err := c.get(fetchCtx, fmt.Sprintf("%s/v1/storefronts/%s", ampAPIBase, sf), nil, &out); err != nil {
+			return "", fmt.Errorf("read storefront %s default language: %w", sf, err)
+		}
+		if len(out.Data) == 0 {
+			return "", fmt.Errorf("read storefront %s default language: Apple returned none", sf)
+		}
+		tag := strings.TrimSpace(out.Data[0].Attributes.DefaultLanguageTag)
+		if tag == "" {
+			return "", fmt.Errorf("read storefront %s default language: Apple named none", sf)
+		}
+		c.accountMu.Lock()
+		if c.storefrontLangs == nil {
+			c.storefrontLangs = make(map[string]string)
+		}
+		c.storefrontLangs[sf] = tag
+		c.accountMu.Unlock()
+		return tag, nil
+	})
+}
+
 // AccountStorefront returns the storefront of the account mediaUserToken
 // belongs to, cached per SHA-256 token hash so concurrent multi-account
 // workloads never thrash a single slot. Concurrent misses on the same token
@@ -321,6 +397,12 @@ func (c *CatalogClient) AccountStorefront(ctx context.Context, mediaUserToken st
 			c.accountStorefronts = make(map[[sha256.Size]byte]accountStorefront)
 		}
 		c.accountStorefronts[key] = sf
+		if sf.defaultLanguage != "" {
+			if c.storefrontLangs == nil {
+				c.storefrontLangs = make(map[string]string)
+			}
+			c.storefrontLangs[strings.ToLower(sf.id)] = sf.defaultLanguage
+		}
 		c.accountMu.Unlock()
 		return sf, nil
 	})

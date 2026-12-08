@@ -193,7 +193,7 @@ trusted. The backend holds no Apple developer key and never signs a token.
 `catalog.language` (default `""`, follow storefront) overrides the language Apple answers in:
 the genre tag, the album, song and artist names that go into tags and output paths, and lyrics
 translations. When empty, catalog requests omit `l` so each storefront answers in its own
-default language, and in-process lyrics translations use the account storefront's default
+default language, and lyrics translations use the account storefront's default
 language. Set an explicit language tag (such as `en-US`, `zh-Hans_CN`, or `ja-JP`) before the
 first download if you want a fixed language across storefronts; changing it later renames what
 new downloads write, so the "already downloaded" check misses files saved under the old names.

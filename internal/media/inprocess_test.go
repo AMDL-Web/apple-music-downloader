@@ -9,6 +9,7 @@ import (
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/usertoken"
+	"amdl/internal/wrapper"
 )
 
 const inProcessTestToken = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
@@ -221,5 +222,98 @@ func TestLineTimedLyricsRequestGoesToTheWrapper(t *testing.T) {
 	}
 	if want := []string{"wrapper lyrics"}; !slices.Equal(calls.list(), want) {
 		t.Fatalf("requests = %q, want %q", calls.list(), want)
+	}
+}
+
+type storefrontLangPlayback struct {
+	recordingPlayback
+	langs   map[string]string
+	langErr error
+	lookups *[]string
+}
+
+func (p storefrontLangPlayback) StorefrontDefaultLanguage(_ context.Context, storefront string) (string, error) {
+	if p.lookups != nil {
+		*p.lookups = append(*p.lookups, storefront)
+	}
+	if p.langErr != nil {
+		return "", p.langErr
+	}
+	return p.langs[storefront], nil
+}
+
+func TestWrapperOnlyLyricsResolvesStorefrontDefaultLanguage(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// Wrapper-lite without GET /token serving a non-English storefront ("cn")
+	// with blank catalog.language ("follow storefront") resolves "zh-Hans-CN".
+	var gotOpts []wrapper.LyricsRequestOptions
+	var lookups []string
+	cfg := config.Default()
+	cfg.Catalog.Language = ""
+	d := newTestDownloader(&Downloader{
+		cfg: cfg,
+		playback: storefrontLangPlayback{
+			recordingPlayback: recordingPlayback{calls: &callLog{}},
+			langs:             map[string]string{"cn": "zh-Hans-CN", "jp": "ja"},
+			lookups:           &lookups,
+		},
+		wrapper: fakeDownloaderWrapper{
+			status: wrapper.Status{Ready: true, LoggedIn: true, Regions: []string{"cn"}},
+			lyricsFor: func(opts wrapper.LyricsRequestOptions) (string, error) {
+				gotOpts = append(gotOpts, opts)
+				return "<tt/>", nil
+			},
+		},
+	})
+	if _, err := (realMedia{d: d}).lyrics(ctx, "1", lyricsRequest(d.cfg, true)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (realMedia{d: d}).lyricsPlain(ctx, "1", d.cfg.Catalog.Language); err != nil {
+		t.Fatal(err)
+	}
+	if len(gotOpts) != 2 || gotOpts[0].Language != "zh-Hans-CN" || !gotOpts[0].Syllable || gotOpts[1].Language != "zh-Hans-CN" || gotOpts[1].Syllable {
+		t.Fatalf("wrapper lyrics opts = %+v, want zh-Hans-CN for both syllable and plain", gotOpts)
+	}
+
+	// Explicit catalog.language overrides storefront lookup completely.
+	lookups = nil
+	gotOpts = nil
+	d.cfg.Catalog.Language = "en-US"
+	if _, err := (realMedia{d: d}).lyrics(ctx, "1", lyricsRequest(d.cfg, true)); err != nil {
+		t.Fatal(err)
+	}
+	if len(lookups) != 0 || len(gotOpts) != 1 || gotOpts[0].Language != "en-US" {
+		t.Fatalf("explicit override got lookups=%v opts=%+v, want no lookup and en-US", lookups, gotOpts)
+	}
+
+	// In-process fallback after a rejected token also forwards the storefront default.
+	gotOpts = nil
+	d.cfg.Catalog.Language = ""
+	d.tokens = usertoken.NewReading(func(string) (string, error) { return inProcessTestToken, nil })
+	d.playback = storefrontLangPlayback{
+		recordingPlayback: recordingPlayback{calls: &callLog{}, storefront: "jp", lyricsErr: tokenRejected{}},
+		langs:             map[string]string{"jp": "ja"},
+	}
+	if _, err := (realMedia{d: d}).lyrics(ctx, "1", lyricsRequest(d.cfg, true)); err != nil {
+		t.Fatal(err)
+	}
+	if len(gotOpts) != 1 || gotOpts[0].Language != "ja" {
+		t.Fatalf("fallback wrapper lyrics opts = %+v, want ja", gotOpts)
+	}
+
+	// Storefront language lookup errors degrade cleanly to "" without failing lyrics.
+	gotOpts = nil
+	d.tokens = nil
+	d.playback = storefrontLangPlayback{
+		recordingPlayback: recordingPlayback{calls: &callLog{}},
+		langErr:           errApple5xx,
+	}
+	if _, err := (realMedia{d: d}).lyrics(ctx, "1", lyricsRequest(d.cfg, true)); err != nil {
+		t.Fatal(err)
+	}
+	if len(gotOpts) != 1 || gotOpts[0].Language != "" {
+		t.Fatalf("lookup-error fallback opts = %+v, want empty language", gotOpts)
 	}
 }

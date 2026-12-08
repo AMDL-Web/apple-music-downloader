@@ -293,6 +293,47 @@ func TestSongLyricsEmptyLanguageUsesAccountDefaultLanguageTag(t *testing.T) {
 	}
 }
 
+func TestStorefrontDefaultLanguageCachesPerStorefront(t *testing.T) {
+	t.Parallel()
+	client, reqs, _ := playbackClient(t, func(req *http.Request) *http.Response {
+		switch req.URL.Path {
+		case "/v1/storefronts/cn":
+			return jsonResponse(http.StatusOK, `{"data":[{"id":"cn","type":"storefronts","attributes":{"defaultLanguageTag":"zh-Hans-CN"}}]}`)
+		case "/v1/storefronts/jp":
+			return jsonResponse(http.StatusOK, `{"data":[{"id":"jp","type":"storefronts","attributes":{"defaultLanguageTag":"ja"}}]}`)
+		case "/v1/me/storefront":
+			return jsonResponse(http.StatusOK, `{"data":[{"id":"tw","type":"storefronts","attributes":{"defaultLanguageTag":"zh-Hant-TW"}}]}`)
+		default:
+			return jsonResponse(http.StatusNotFound, `{}`)
+		}
+	})
+	ctx := context.Background()
+	if _, err := client.StorefrontDefaultLanguage(ctx, "invalid"); err == nil {
+		t.Fatal("StorefrontDefaultLanguage accepted invalid storefront")
+	}
+	for range 2 {
+		if got, err := client.StorefrontDefaultLanguage(ctx, "CN"); err != nil || got != "zh-Hans-CN" {
+			t.Fatalf("StorefrontDefaultLanguage(cn) = (%q, %v)", got, err)
+		}
+		if got, err := client.StorefrontDefaultLanguage(ctx, "jp"); err != nil || got != "ja" {
+			t.Fatalf("StorefrontDefaultLanguage(jp) = (%q, %v)", got, err)
+		}
+	}
+	if len(*reqs) != 2 {
+		t.Fatalf("requests = %d, want 2 (one per storefront)", len(*reqs))
+	}
+	// AccountStorefront seeds the storefront language cache too.
+	if sf, err := client.AccountStorefront(ctx, testUserToken); err != nil || sf != "tw" {
+		t.Fatalf("AccountStorefront = (%q, %v)", sf, err)
+	}
+	if got, err := client.StorefrontDefaultLanguage(ctx, "tw"); err != nil || got != "zh-Hant-TW" {
+		t.Fatalf("StorefrontDefaultLanguage(tw) = (%q, %v)", got, err)
+	}
+	if len(*reqs) != 3 {
+		t.Fatalf("requests = %d, want 3 (tw served from AccountStorefront cache)", len(*reqs))
+	}
+}
+
 func TestSongLyricsAnswers(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
