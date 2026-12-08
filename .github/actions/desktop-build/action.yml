@@ -36,6 +36,10 @@ inputs:
     description: 'Optional Go build cache scope override (defaults to desktop-<target-os>)'
     required: false
     default: ''
+  artifact-name:
+    description: 'Optional workflow artifact name override (defaults to desktop-<target-os>)'
+    required: false
+    default: ''
   artifact-retention-days:
     description: 'Optional retention days for the uploaded workflow artifact (0 uses repository default)'
     required: false
@@ -183,6 +187,7 @@ runs:
       shell: bash
       env:
         TARGET_OS: ${{ inputs.target-os }}
+        PLATFORMS: ${{ inputs.platforms }}
         SIGNED_UPDATES: ${{ inputs.mygo-updater-private-key != '' }}
       run: |
         set -eu
@@ -202,7 +207,8 @@ runs:
 
         case "$TARGET_OS" in
           macOS)
-            for arch in arm64 amd64; do
+            for plat in $(printf '%s' "$PLATFORMS" | tr ',' ' '); do
+              arch="${plat#*/}"
               dmg=$(find apps/desktop/out/packages -maxdepth 1 -name "*-${arch}.dmg" | head -n 1)
               if [ -z "$dmg" ]; then
                 echo "::error::missing macOS DMG for $arch"
@@ -256,7 +262,7 @@ runs:
     - name: Keep them with the run
       uses: actions/upload-artifact@v7
       with:
-        name: desktop-${{ inputs.target-os }}
+        name: ${{ inputs.artifact-name || format('desktop-{0}', inputs.target-os) }}
         path: apps/desktop/out
         retention-days: ${{ inputs.artifact-retention-days }}
         overwrite: true

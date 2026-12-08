@@ -5,7 +5,7 @@ name: Desktop macOS Worker
 # ([self-hosted, macOS, amdl-macos]). Whichever worker finishes first with a
 # verified desktop-macOS artifact wins; desktop.yml cancels the slower run
 # immediately and performs the single authoritative artifact/release upload.
-run-name: Desktop macOS (${{ inputs.runner }} · ${{ inputs.version }} · ${{ inputs.race_id }})
+run-name: Desktop macOS (${{ inputs.runner }} · ${{ inputs.arch }} · ${{ inputs.version }} · ${{ inputs.race_id }})
 
 on:
   workflow_dispatch:
@@ -39,6 +39,15 @@ on:
         description: 'Correlation ID from the parent desktop.yml race coordinator'
         required: true
         type: string
+      arch:
+        description: 'Target macOS architecture (arm64, amd64, or all)'
+        required: false
+        type: choice
+        default: all
+        options:
+          - all
+          - arm64
+          - amd64
 
 permissions:
   contents: read
@@ -60,14 +69,15 @@ jobs:
         uses: ./.github/actions/desktop-build
         with:
           target-os: macOS
-          platforms: 'darwin/arm64,darwin/amd64'
+          platforms: ${{ inputs.arch == 'all' && 'darwin/arm64,darwin/amd64' || format('darwin/{0}', inputs.arch) }}
           files: '*/*.dmg'
-          count: '2'
+          count: ${{ inputs.arch == 'all' && '2' || '1' }}
           version: ${{ inputs.version }}
           commit: ${{ inputs.commit }}
           build-date: ${{ inputs.build_date }}
           source-ref: ${{ inputs.checkout_ref != github.sha && inputs.checkout_ref || '' }}
-          cache-scope: desktop-macOS-hosted
+          cache-scope: ${{ inputs.arch == 'all' && 'desktop-macOS-hosted' || format('desktop-macOS-hosted-{0}', inputs.arch) }}
+          artifact-name: ${{ inputs.arch == 'all' && 'desktop-macOS' || format('desktop-macOS-{0}', inputs.arch) }}
           artifact-retention-days: '1'
           upload: 'false'
           gh-token: ${{ github.token }}
@@ -90,14 +100,15 @@ jobs:
         uses: ./.github/actions/desktop-build
         with:
           target-os: macOS
-          platforms: 'darwin/arm64,darwin/amd64'
+          platforms: ${{ inputs.arch == 'all' && 'darwin/arm64,darwin/amd64' || format('darwin/{0}', inputs.arch) }}
           files: '*/*.dmg'
-          count: '2'
+          count: ${{ inputs.arch == 'all' && '2' || '1' }}
           version: ${{ inputs.version }}
           commit: ${{ inputs.commit }}
           build-date: ${{ inputs.build_date }}
           source-ref: ${{ inputs.checkout_ref != github.sha && inputs.checkout_ref || '' }}
-          cache-scope: desktop-macOS-selfhosted
+          cache-scope: ${{ inputs.arch == 'all' && 'desktop-macOS-selfhosted' || format('desktop-macOS-selfhosted-{0}', inputs.arch) }}
+          artifact-name: ${{ inputs.arch == 'all' && 'desktop-macOS' || format('desktop-macOS-{0}', inputs.arch) }}
           artifact-retention-days: '1'
           upload: 'false'
           gh-token: ${{ github.token }}
