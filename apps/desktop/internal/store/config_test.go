@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"amdl/apps/desktop/internal/testkit"
+	"amdl/internal/client"
 )
 
 // fakeBackend answers the configuration and login routes as the API
@@ -340,5 +341,110 @@ func TestLoginKeepsTheLastErrorUntilTheNextAnswer(t *testing.T) {
 	settle(func() bool { return !s.Login.Busy })
 	if s.Login.LoginID != "l-1" || s.Login.Err != "" || s.Login.Code != "" {
 		t.Errorf("after the answer %+v; want the code step with the error gone", s.Login)
+	}
+}
+
+// EnableLibrarySync resets stale anchors strictly before enabling account
+// switches and library_sync.enabled so no watcher tick can read an old anchor.
+func TestEnableLibrarySyncResetsAnchorBeforeEnabling(t *testing.T) {
+	t.Parallel()
+	var (
+		mu    sync.Mutex
+		order []string
+	)
+	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/library-sync/reset":
+			mu.Lock()
+			order = append(order, r.Method+" "+r.URL.Path)
+			mu.Unlock()
+			testkit.Reply(w, http.StatusOK, map[string]any{"account": "a1", "cleared": true})
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/accounts/a1":
+			mu.Lock()
+			order = append(order, r.Method+" "+r.URL.Path)
+			mu.Unlock()
+			testkit.Reply(w, http.StatusOK, client.Account{ID: "a1", LibrarySync: true, AppleLibrary: true, State: client.AccountActive})
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/config":
+			mu.Lock()
+			order = append(order, r.Method+" "+r.URL.Path)
+			mu.Unlock()
+			testkit.Reply(w, http.StatusOK, map[string]any{
+				"config":    map[string]any{"library_sync": map[string]any{"enabled": true}},
+				"persisted": true,
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	s, settle := live(t, mux)
+	s.Server.Accounts = []client.Account{{ID: "a1", LibrarySync: false, AppleLibrary: true, State: client.AccountActive}}
+	s.Server.Sync = &client.LibrarySync{Accounts: []client.LibrarySyncAccount{{AccountID: "a1", AnchorSize: 50}}}
+	s.Config.Values = map[string]any{"library_sync": map[string]any{"enabled": false}}
+
+	s.EnableLibrarySync(true, []string{"a1"}, nil, []string{"a1"})
+	settle(func() bool {
+		enabled, _ := s.Config.Value("library_sync.enabled").(bool)
+		return !s.AccountChanging() && s.Config.edits > 0 && !s.Config.Saving["library_sync.enabled"] && enabled && s.Server.Accounts[0].LibrarySync
+	})
+
+	mu.Lock()
+	got := append([]string(nil), order...)
+	mu.Unlock()
+	want := []string{
+		"POST /api/v1/library-sync/reset",
+		"PATCH /api/v1/accounts/a1",
+		"PUT /api/v1/config",
+	}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
+		t.Fatalf("request order = %v, want %v", got, want)
+	}
+	if s.Server.Sync.Accounts[0].AnchorSize != 0 {
+		t.Errorf("cached AnchorSize = %d, want 0 after reset", s.Server.Sync.Accounts[0].AnchorSize)
+	}
+}
+
+// When resetting a stale anchor fails, EnableLibrarySync aborts without
+// turning on the account or master switch so historical albums cannot be queued.
+func TestEnableLibrarySyncAbortsWhenAnchorResetFails(t *testing.T) {
+	t.Parallel()
+	var (
+		mu    sync.Mutex
+		calls []string
+	)
+	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/library-sync/reset":
+			mu.Lock()
+			calls = append(calls, r.Method+" "+r.URL.Path)
+			mu.Unlock()
+			testkit.Fail(w, http.StatusInternalServerError, "internal_error", "db locked")
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/accounts/a1",
+			r.Method == http.MethodPut && r.URL.Path == "/api/v1/config":
+			mu.Lock()
+			calls = append(calls, r.Method+" "+r.URL.Path)
+			mu.Unlock()
+			testkit.Reply(w, http.StatusOK, map[string]any{})
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	s, settle := live(t, mux)
+	s.Server.Accounts = []client.Account{{ID: "a1", LibrarySync: false, State: client.AccountActive}}
+	s.Config.Values = map[string]any{"library_sync": map[string]any{"enabled": false}}
+
+	s.EnableLibrarySync(true, []string{"a1"}, nil, []string{"a1"})
+	settle(func() bool { return !s.AccountChanging() && s.Notice.Error })
+
+	mu.Lock()
+	got := append([]string(nil), calls...)
+	mu.Unlock()
+	if len(got) != 1 || got[0] != "POST /api/v1/library-sync/reset" {
+		t.Fatalf("expected abort after failed reset, got calls=%v", got)
+	}
+	if enabled, _ := s.Config.Value("library_sync.enabled").(bool); enabled {
+		t.Errorf("library_sync.enabled flipped true despite failed anchor reset")
+	}
+	if s.Server.Accounts[0].LibrarySync {
+		t.Errorf("account LibrarySync flipped true despite failed anchor reset")
 	}
 }

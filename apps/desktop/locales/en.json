@@ -1899,6 +1899,21 @@
   "accountSyncResetTitle": "Start library sync over from now?",
   "accountSyncResetDesc": "Forget the albums seen so far and watch from now on",
   "accountSyncResetBtn": "Start over from now…",
+  "syncGuideTitle": "Turn on library sync",
+  "syncGuideResumeTitle": "Resume library sync",
+  "syncGuideHowItWorks": "Only albums newly added to Apple Music from now on will be downloaded automatically — your existing library will not be downloaded.",
+  "syncGuideExistingHint": "To download albums already in your Apple Music library, add them on demand from the Library tab.",
+  "syncGuideAccountsLabel": "Accounts to watch",
+  "syncGuideHasAnchorBadge": "Previous checkpoint",
+  "syncGuideAlsoEnableMaster": "Also turn on “Watch my library”",
+  "syncGuideAlsoEnableMasterHelp": "Selected accounts will not poll while the master switch is off.",
+  "syncGuideStaleTitle": "Previous sync checkpoint found",
+  "syncGuideStaleBody": "Albums added to Apple Music while sync was off may be queued automatically. Choose where to start:",
+  "syncGuideStartFresh": "Start fresh from now",
+  "syncGuideStartFreshDesc": "Resets the old checkpoint and skips albums added while paused; only future additions will download.",
+  "syncGuideContinueOld": "Continue from last checkpoint",
+  "syncGuideContinueOldDesc": "Keeps the old checkpoint and automatically queues albums added while sync was off.",
+  "syncGuideConfirm": "Enable sync",
   "accountStartOverFor": "Start over {name}",
   "@accountStartOverFor": {
     "placeholders": {
@@ -2459,6 +2474,7 @@
     }
   },
   "storeLibrarySyncResetDone": "Library sync starts over from now",
+  "storeLibrarySyncEnabled": "Library sync enabled",
   "storeBackendTimeout": "the backend did not answer in time",
   "storeHooksDidNotChange": "Hooks did not change: {err}",
   "@storeHooksDidNotChange": {

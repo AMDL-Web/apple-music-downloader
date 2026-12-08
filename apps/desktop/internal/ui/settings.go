@@ -70,6 +70,8 @@ type settingsForm struct {
 	// switchNative is the open confirmation of switching this computer's
 	// wrapper from QEMU / legacy native to native-lite.
 	switchNative bool
+	// syncGuide is the open library-sync onboarding confirmation sheet.
+	syncGuide *syncGuideState
 
 	// Reactive signals and mounted element references.
 	pageSig          *ui.Signal[string]
@@ -79,6 +81,7 @@ type settingsForm struct {
 	uninstallOpen    *ui.Signal[bool]
 	purgeSig         *ui.Signal[bool]
 	switchNativeOpen *ui.Signal[bool]
+	syncGuideOpen    *ui.Signal[bool]
 	followTick       *ui.Signal[uint64]
 	secEls           map[string]ui.Element
 	secSizes         map[string]ui.Reader[ui.Size]
@@ -105,6 +108,9 @@ func (f *settingsForm) ensureSignals() {
 	}
 	if f.switchNativeOpen == nil {
 		f.switchNativeOpen = ui.NewSignal(f.switchNative)
+	}
+	if f.syncGuideOpen == nil {
+		f.syncGuideOpen = ui.NewSignal(f.syncGuide != nil && f.syncGuide.open)
 	}
 	if f.followTick == nil {
 		f.followTick = ui.NewSignal(uint64(0))
@@ -256,6 +262,7 @@ func (a *App) settings(k *Tokens) {
 	})
 	a.followSections(area, contentEl)
 	a.confirmDialog(k)
+	a.syncGuideDialog(k)
 }
 
 // Settings' page, in DIPs: the navigation's width, the room either side of
