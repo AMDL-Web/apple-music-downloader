@@ -104,6 +104,8 @@ func TestCommandsSendTheirRequests(t *testing.T) {
 			want: []string{"GET /api/v1/apple-library/playlists/p.1/tracks?account=b2"}},
 		{args: []string{"apple-library", "sync", "--account", "us", "--mode", "incremental"},
 			want: []string{`POST /api/v1/apple-library/sync {"account":"a1","mode":"incremental"}`}},
+		{args: []string{"apple-library", "download", "albums", "--account", "jp", "--preview"},
+			want: []string{`POST /api/v1/apple-library/download {"account":"b2","kind":"albums","preview":true}`}},
 		{args: []string{"library", "sync", "reset", "--account", "jp", "--yes"},
 			want: []string{`POST /api/v1/library-sync/reset {"account":"b2"}`}},
 		{args: []string{"library", "sync", "reset", "--yes"},

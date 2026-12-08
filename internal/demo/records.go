@@ -572,7 +572,7 @@ func (b *Backend) appleDownload(w http.ResponseWriter, r *http.Request) {
 		Kind:    req.Kind,
 		Account: req.Account,
 		Q:       strings.TrimSpace(req.Q),
-		DryRun:  req.DryRun,
+		Preview: req.Preview,
 	}
 	match := func(name, artist, album string) bool {
 		if q == "" {
@@ -584,6 +584,7 @@ func (b *Backend) appleDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	var urls []string
 	switch req.Kind {
 	case "albums":
 		for _, i := range appleAlbums {
@@ -594,15 +595,12 @@ func (b *Backend) appleDownload(w http.ResponseWriter, r *http.Request) {
 			resp.Total++
 			m, _ := b.albumMark(a)
 			switch {
-			case m != nil && m.ActiveJobID != "":
+			case m != nil && m.ActiveJobID != "" && m.WantedAll:
 				resp.SkippedActive++
 			case m != nil && m.State == domain.RecordComplete && m.WantedAll:
 				resp.SkippedDownloaded++
 			default:
-				resp.Eligible++
-				if !req.DryRun {
-					resp.Queued++
-				}
+				urls = append(urls, a.url())
 			}
 		}
 	case "songs":
@@ -613,17 +611,15 @@ func (b *Backend) appleDownload(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				resp.Total++
-				m := b.songMark(songID(a, k))
+				id := songID(a, k)
+				m := b.songMark(id)
 				switch {
 				case m != nil && m.SongState == domain.AudioDone:
 					resp.SkippedDownloaded++
 				case m != nil && m.ActiveJobID != "":
 					resp.SkippedActive++
 				default:
-					resp.Eligible++
-					if !req.DryRun {
-						resp.Queued++
-					}
+					urls = append(urls, a.url()+"?i="+id)
 				}
 			}
 		}
@@ -635,9 +631,27 @@ func (b *Backend) appleDownload(w http.ResponseWriter, r *http.Request) {
 		}
 		if match(p.name, p.curator, "") {
 			resp.Total++
-			resp.Eligible++
-			if !req.DryRun {
+			plURL := "https://music.apple.com/us/playlist/" + slug(p.name) + "/" + p.id
+			if a, _, ok := resolve(plURL); ok && b.active(a.url()) != nil {
+				resp.SkippedActive++
+			} else {
+				urls = append(urls, plURL)
+			}
+		}
+	}
+	resp.Eligible = len(urls)
+	if !req.Preview && len(urls) > 0 {
+		batch := b.submitURLsLocked(urls, b.now())
+		for _, res := range batch.Results {
+			switch res.Status {
+			case domain.SubmitAccepted, domain.SubmitPending:
 				resp.Queued++
+			case domain.SubmitAlreadyDownloaded:
+				resp.SkippedDownloaded++
+			case domain.SubmitDuplicateActive, domain.SubmitDuplicateInRequest:
+				resp.SkippedActive++
+			default:
+				resp.Failed++
 			}
 		}
 	}

@@ -65,7 +65,7 @@ func TestDiscoveryOfAManager(t *testing.T) {
 	}
 	list, _ := store.ListAccounts(ctx)
 	if len(list) != 2 || !list[0].LibrarySync || !list[0].AppleLibrary || list[0].Name != "u@icloud.com" ||
-		list[1].ID != "jp-id" || list[1].LibrarySync || list[1].AppleLibrary {
+		list[1].ID != "jp-id" || list[1].LibrarySync || !list[1].AppleLibrary {
 		t.Fatalf("accounts = %+v", list)
 	}
 	if changed != 1 || !tokens.Serves("jp") || tokens.DefaultAccount() != "us-id" {

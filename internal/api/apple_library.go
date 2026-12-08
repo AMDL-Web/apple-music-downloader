@@ -188,7 +188,7 @@ type appleLibraryDownloadRequest struct {
 	Kind      string                    `json:"kind"`
 	Account   string                    `json:"account"`
 	Q         string                    `json:"q"`
-	DryRun    bool                      `json:"dry_run"`
+	Preview   bool                      `json:"preview"`
 	Overrides *config.DownloadOverrides `json:"overrides,omitempty"`
 }
 
@@ -196,7 +196,7 @@ type appleLibraryDownloadResponse struct {
 	Kind               string `json:"kind"`
 	Account            string `json:"account,omitempty"`
 	Q                  string `json:"q,omitempty"`
-	DryRun             bool   `json:"dry_run"`
+	Preview            bool   `json:"preview"`
 	Total              int    `json:"total"`
 	Eligible           int    `json:"eligible"`
 	Queued             int    `json:"queued"`
@@ -209,7 +209,7 @@ type appleLibraryDownloadResponse struct {
 // appleLibraryDownload answers POST /apple-library/download: scans the cached
 // Apple Music library of one kind (albums, songs, or playlists) and optional
 // filter q, classifies items against existing download records, and (unless
-// dry_run is true) submits all eligible URLs in controlled batches.
+// preview is true) submits all eligible URLs in controlled batches.
 func (s *Server) appleLibraryDownload(w http.ResponseWriter, r *http.Request) {
 	var req appleLibraryDownloadRequest
 	if !decodeJSONBody(w, r, &req, true) {
@@ -220,7 +220,7 @@ func (s *Server) appleLibraryDownload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "kind must be albums, songs or playlists")
 		return
 	}
-	text := strings.Join(strings.Fields(req.Q), " ")
+	text := strings.TrimSpace(req.Q)
 	if len([]rune(text)) > appleLibraryMaxQRunes {
 		writeError(w, http.StatusBadRequest, CodeInvalidRequest, fmt.Sprintf("q must be at most %d characters", appleLibraryMaxQRunes))
 		return
@@ -238,7 +238,7 @@ func (s *Server) appleLibraryDownload(w http.ResponseWriter, r *http.Request) {
 		Kind:    kind,
 		Account: account,
 		Q:       text,
-		DryRun:  req.DryRun,
+		Preview: req.Preview,
 	}
 
 	var pendingSongs map[string]bool
@@ -253,47 +253,59 @@ func (s *Server) appleLibraryDownload(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Match q in Go with Unicode case folding (matching desktop filterAppleItems)
+	// rather than SQLite's ASCII-only LIKE, and preserve internal whitespace.
+	needle := strings.ToLower(text)
 	var candidates []string
 	seenURLs := map[string]bool{}
 	for offset := 0; ; {
 		page, err := s.appleLibrary.List(ctx, account, applelibrary.Query{
-			Kind: kind, Sort: "added", Desc: true, Q: text, Limit: appleLibraryMaxLimit, Offset: offset,
+			Kind: kind, Sort: "added", Desc: true, Limit: appleLibraryMaxLimit, Offset: offset,
 		})
 		if err != nil {
 			writeAppleLibraryError(w, err, "list apple library for download")
 			return
 		}
-		if offset == 0 {
-			resp.Total = page.Total
-		}
 		if len(page.Items) == 0 {
 			break
 		}
-		s.markAppleLibraryItems(ctx, kind, page.Items)
-		for _, it := range page.Items {
-			u := strings.TrimSpace(it.URL)
-			if u == "" {
-				resp.SkippedUnavailable++
-				continue
+		matched := page.Items
+		if needle != "" {
+			matched = matched[:0]
+			for _, it := range page.Items {
+				if appleLibraryItemMatches(it, needle) {
+					matched = append(matched, it)
+				}
 			}
-			if pendingSongs[it.CatalogID] {
-				resp.SkippedActive++
-				continue
+		}
+		if len(matched) > 0 {
+			resp.Total += len(matched)
+			s.markAppleLibraryItems(ctx, kind, matched)
+			for _, it := range matched {
+				u := strings.TrimSpace(it.URL)
+				if u == "" {
+					resp.SkippedUnavailable++
+					continue
+				}
+				if pendingSongs[it.CatalogID] {
+					resp.SkippedActive++
+					continue
+				}
+				switch classifyAppleLibraryItem(kind, it.Resource) {
+				case appleItemDownloaded:
+					resp.SkippedDownloaded++
+					continue
+				case appleItemActive:
+					resp.SkippedActive++
+					continue
+				}
+				if seenURLs[u] {
+					resp.SkippedActive++
+					continue
+				}
+				seenURLs[u] = true
+				candidates = append(candidates, u)
 			}
-			switch classifyAppleLibraryItem(kind, it.Resource) {
-			case appleItemDownloaded:
-				resp.SkippedDownloaded++
-				continue
-			case appleItemActive:
-				resp.SkippedActive++
-				continue
-			}
-			if seenURLs[u] {
-				resp.SkippedActive++
-				continue
-			}
-			seenURLs[u] = true
-			candidates = append(candidates, u)
 		}
 		offset += len(page.Items)
 		if offset >= page.Total {
@@ -302,7 +314,7 @@ func (s *Server) appleLibraryDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	resp.Eligible = len(candidates)
 
-	if req.DryRun || len(candidates) == 0 {
+	if req.Preview || len(candidates) == 0 {
 		writeJSON(w, http.StatusOK, resp)
 		return
 	}
@@ -348,7 +360,9 @@ func classifyAppleLibraryItem(kind string, mark *domain.ResourceMark) appleItemC
 	}
 	switch kind {
 	case string(applemusic.LibraryAlbums):
-		if mark.ActiveJobID != "" {
+		// Only skip an active album run when it already wants the entire album;
+		// a song-only run (WantedAll=false) can still be promoted to the full album.
+		if mark.ActiveJobID != "" && mark.WantedAll {
 			return appleItemActive
 		}
 		if mark.State == domain.RecordComplete && mark.WantedAll {
@@ -370,6 +384,12 @@ func classifyAppleLibraryItem(kind string, mark *domain.ResourceMark) appleItemC
 		}
 	}
 	return appleItemEligible
+}
+
+func appleLibraryItemMatches(it domain.AppleLibraryItem, needle string) bool {
+	return strings.Contains(strings.ToLower(it.Name), needle) ||
+		strings.Contains(strings.ToLower(it.ArtistName), needle) ||
+		strings.Contains(strings.ToLower(it.AlbumName), needle)
 }
 
 func isAppleLibraryDownloadKind(kind string) bool {

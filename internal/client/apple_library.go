@@ -172,7 +172,7 @@ type AppleLibraryDownloadRequest struct {
 	Kind      string                    `json:"kind"`
 	Account   string                    `json:"account,omitempty"`
 	Q         string                    `json:"q,omitempty"`
-	DryRun    bool                      `json:"dry_run,omitempty"`
+	Preview   bool                      `json:"preview,omitempty"`
 	Overrides *config.DownloadOverrides `json:"overrides,omitempty"`
 }
 
@@ -181,7 +181,7 @@ type AppleLibraryDownloadResponse struct {
 	Kind               string `json:"kind"`
 	Account            string `json:"account,omitempty"`
 	Q                  string `json:"q,omitempty"`
-	DryRun             bool   `json:"dry_run"`
+	Preview            bool   `json:"preview"`
 	Total              int    `json:"total"`
 	Eligible           int    `json:"eligible"`
 	Queued             int    `json:"queued"`
@@ -191,7 +191,7 @@ type AppleLibraryDownloadResponse struct {
 	Failed             int    `json:"failed"`
 }
 
-// DownloadAppleLibrary previews (dry_run=true) or queues downloads for all
+// DownloadAppleLibrary previews (preview=true) or queues downloads for all
 // eligible cached items of one Apple library kind: POST
 // /api/v1/apple-library/download.
 func (c *Client) DownloadAppleLibrary(ctx context.Context, req AppleLibraryDownloadRequest) (AppleLibraryDownloadResponse, error) {

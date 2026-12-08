@@ -751,7 +751,7 @@ paths:
         Scans the local cached copy of one downloadable kind (albums, songs, or
         playlists) for an account, optionally narrowed by q, skips items that
         are already downloaded, active/pending, or lack a catalog URL, and
-        submits all eligible URLs in controlled batches. Pass dry_run=true to
+        submits all eligible URLs in controlled batches. Pass preview=true to
         preview the exact counts without queueing anything.
       operationId: downloadAppleLibrary
       requestBody:
@@ -762,7 +762,7 @@ paths:
               $ref: '#/components/schemas/AppleLibraryDownloadRequest'
       responses:
         '200':
-          description: Dry-run summary, or no eligible items needed queueing.
+          description: Preview summary, or no eligible items needed queueing.
           content:
             application/json:
               schema:
@@ -902,7 +902,7 @@ paths:
         library switches and state. It makes no wrapper request: amdl reads
         the wrapper's accounts at start, every 10 minutes and after a login,
         logout or delete. Add an account with POST /wrapper/login; a new one
-        starts with both switches off.
+        starts with apple_library on and library_sync off.
       operationId: listAccounts
       responses:
         '200':
@@ -5029,15 +5029,15 @@ components:
           description: The account (Account.id) whose cached library to scan; empty uses the default account.
         q:
           type: string
-          description: Optional substring filter on name, artist, or album (matching GET /apple-library/{kind}?q=).
-        dry_run:
+          description: Optional case-insensitive substring filter on name, artist, or album.
+        preview:
           type: boolean
           description: When true, return counts without submitting any downloads.
         overrides:
           $ref: '#/components/schemas/DownloadOverrides'
     AppleLibraryDownloadResponse:
       type: object
-      required: [kind, dry_run, total, eligible, queued, skipped_downloaded, skipped_active, skipped_unavailable, failed]
+      required: [kind, preview, total, eligible, queued, skipped_downloaded, skipped_active, skipped_unavailable, failed]
       properties:
         kind:
           type: string
@@ -5046,7 +5046,7 @@ components:
           type: string
         q:
           type: string
-        dry_run:
+        preview:
           type: boolean
         total:
           type: integer
@@ -5056,7 +5056,7 @@ components:
           description: Distinct items with a downloadable URL that are neither complete nor active/pending.
         queued:
           type: integer
-          description: Items accepted into the queue or pending-add table (always 0 when dry_run is true).
+          description: Items accepted into the queue or pending-add table (always 0 when preview is true).
         skipped_downloaded:
           type: integer
           description: Items already completely downloaded.

@@ -433,6 +433,7 @@
   "storeLibraryBulkQueued": "已将 {items} 加入下载队列",
   "storeLibraryBulkQueuedFailed": "已将 {items} 加入下载队列（{failed} 项失败）",
   "storeLibraryBulkNone": "没有需要新增的项目，均已下载或在队列中",
+  "storeLibraryBulkFailed": "未能加入队列（{failed} 项失败），请检查账号登录状态后重试。",
   "libraryAdding": "添加中",
   "libraryAddingEllipsis": "正在添加…",
   "stateStartingBackend": "正在启动后端…",

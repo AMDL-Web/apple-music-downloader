@@ -323,25 +323,25 @@ func TestAppleLibraryDownloadDryRunEnqueueAndSkip(t *testing.T) {
 
 	handler := server.Routes()
 
-	// Albums dry_run: 1 complete (Encore) + 1 unavailable (Uploaded, no URL) -> 0 eligible.
-	rec := requestJSON(t, handler, http.MethodPost, "/api/v1/apple-library/download", `{"kind":"albums","dry_run":true}`)
+	// Albums preview: 1 complete (Encore) + 1 unavailable (Uploaded, no URL) -> 0 eligible.
+	rec := requestJSON(t, handler, http.MethodPost, "/api/v1/apple-library/download", `{"kind":"albums","preview":true}`)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("albums dry_run = %d %s", rec.Code, rec.Body)
+		t.Fatalf("albums preview = %d %s", rec.Code, rec.Body)
 	}
 	got := decodeBody(t, rec.Body.Bytes())
 	if got["total"] != float64(2) || got["eligible"] != float64(0) || got["queued"] != float64(0) ||
 		got["skipped_downloaded"] != float64(1) || got["skipped_unavailable"] != float64(1) {
-		t.Fatalf("albums dry_run = %v", got)
+		t.Fatalf("albums preview = %v", got)
 	}
 
-	// Songs dry_run: 130 total, 1 already done (1000) -> 129 eligible, 0 queued.
-	rec = requestJSON(t, handler, http.MethodPost, "/api/v1/apple-library/download", `{"kind":"songs","dry_run":true}`)
+	// Songs preview: 130 total, 1 already done (1000) -> 129 eligible, 0 queued.
+	rec = requestJSON(t, handler, http.MethodPost, "/api/v1/apple-library/download", `{"kind":"songs","preview":true}`)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("songs dry_run = %d %s", rec.Code, rec.Body)
+		t.Fatalf("songs preview = %d %s", rec.Code, rec.Body)
 	}
 	got = decodeBody(t, rec.Body.Bytes())
 	if got["total"] != float64(130) || got["eligible"] != float64(129) || got["queued"] != float64(0) || got["skipped_downloaded"] != float64(1) {
-		t.Fatalf("songs dry_run = %v", got)
+		t.Fatalf("songs preview = %v", got)
 	}
 
 	// Songs filtered enqueue (q="Alpha"): 65 Alpha songs (i.001, i.003, ..., none downloaded) -> 65 queued.
@@ -354,15 +354,15 @@ func TestAppleLibraryDownloadDryRunEnqueueAndSkip(t *testing.T) {
 		t.Fatalf("songs filtered enqueue = %v", got)
 	}
 
-	// Immediate follow-up dry_run over all songs sees those 65 pending songs as skipped_active,
+	// Immediate follow-up preview over all songs sees those 65 pending songs as skipped_active,
 	// leaving 64 remaining eligible Beta songs (130 - 1 done - 65 pending).
-	rec = requestJSON(t, handler, http.MethodPost, "/api/v1/apple-library/download", `{"kind":"songs","dry_run":true}`)
+	rec = requestJSON(t, handler, http.MethodPost, "/api/v1/apple-library/download", `{"kind":"songs","preview":true}`)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("songs second dry_run = %d %s", rec.Code, rec.Body)
+		t.Fatalf("songs second preview = %d %s", rec.Code, rec.Body)
 	}
 	got = decodeBody(t, rec.Body.Bytes())
 	if got["total"] != float64(130) || got["eligible"] != float64(64) || got["skipped_downloaded"] != float64(1) || got["skipped_active"] != float64(65) {
-		t.Fatalf("songs second dry_run = %v", got)
+		t.Fatalf("songs second preview = %v", got)
 	}
 
 	// Queueing all songs without a filter submits the remaining 64 and leaves 0 eligible.
@@ -399,6 +399,68 @@ func TestAppleLibraryDownloadChunksBeyondBatchLimit(t *testing.T) {
 	got := decodeBody(t, rec.Body.Bytes())
 	if got["total"] != float64(130) || got["eligible"] != float64(130) || got["queued"] != float64(130) || got["failed"] != float64(0) {
 		t.Fatalf("chunked enqueue = %v", got)
+	}
+}
+
+// Non-ASCII case folding matches desktop filterAppleItems, internal spaces are
+// preserved, and an active song-only album record (WantedAll=false) is not
+// skipped when bulk-downloading albums.
+func TestAppleLibraryDownloadUnicodeFilterAndPartialAlbumPromotion(t *testing.T) {
+	t.Parallel()
+	server, engine, apple := newAppleLibraryServer(t, mutToken)
+	apple.items[applemusic.LibraryAlbums] = append(apple.items[applemusic.LibraryAlbums], applemusic.LibraryItem{
+		ID: "l.3", CatalogID: "7777", CatalogURL: "https://music.apple.com/cn/album/b/7777",
+		Name: "Homecoming Live", ArtistName: "BEYONCÉ",
+	})
+	ctx := context.Background()
+	if _, err := engine.SyncNow(ctx, applelibrary.ModeFull); err != nil {
+		t.Fatal(err)
+	}
+	// Queue a single song for album 7777 (WantedAll=false with an active run).
+	now := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
+	if _, err := server.store.AddAlbum(ctx, db.AlbumAdd{
+		ID: "7777", WantedAll: false, SongIDs: []string{"s.1"}, Source: domain.SourceManual, Now: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.store.CreateJob(ctx, domain.Job{
+		ID: "job_partial_7777", Type: "album", Status: domain.JobQueued,
+		ResourceKind: domain.ResourceAlbum, ResourceID: "7777", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	handler := server.Routes()
+
+	// Unicode lowercase filter "beyoncé" matches cached "BEYONCÉ", and the active
+	// song-only record is still eligible for full-album promotion.
+	rec := requestJSON(t, handler, http.MethodPost, "/api/v1/apple-library/download", `{"kind":"albums","q":"beyoncé","preview":true}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unicode preview = %d %s", rec.Code, rec.Body)
+	}
+	got := decodeBody(t, rec.Body.Bytes())
+	if got["total"] != float64(1) || got["eligible"] != float64(1) || got["skipped_active"] != float64(0) {
+		t.Fatalf("unicode + partial album preview = %v", got)
+	}
+
+	// Internal double space is preserved rather than collapsed to single space.
+	rec = requestJSON(t, handler, http.MethodPost, "/api/v1/apple-library/download", `{"kind":"albums","q":"Homecoming  Live","preview":true}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("double-space preview = %d %s", rec.Code, rec.Body)
+	}
+	got = decodeBody(t, rec.Body.Bytes())
+	if got["total"] != float64(0) || got["eligible"] != float64(0) {
+		t.Fatalf("double-space preview = %v, want 0 matches", got)
+	}
+
+	// Confirming promotes album 7777 to WantedAll=true.
+	rec = requestJSON(t, handler, http.MethodPost, "/api/v1/apple-library/download", `{"kind":"albums","q":"beyoncé"}`)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("promote enqueue = %d %s", rec.Code, rec.Body)
+	}
+	marks, err := server.store.RecordMarks(ctx, domain.ResourceAlbum, []string{"7777"})
+	if err != nil || !marks["7777"].WantedAll {
+		t.Fatalf("album 7777 mark after promotion = %+v, err=%v", marks["7777"], err)
 	}
 }
 

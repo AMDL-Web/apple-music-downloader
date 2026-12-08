@@ -122,6 +122,9 @@ type Library struct {
 	// appleSyncedCount tracks the latest item count read per account+kind so
 	// sync status polls can trigger progressive list refreshes as rows land.
 	appleSyncedCount map[string]int
+	// autoSynced records account IDs for which the Library screen already
+	// auto-triggered an initial sync when switching to an empty, never-synced copy.
+	autoSynced map[string]bool
 	// Kept are the catalog ids amdl has a record of, marking Apple's items.
 	Kept map[string]bool
 	// Marks are the records' marks as the last read of them had them, by
@@ -488,6 +491,59 @@ func (l *Library) readApple(s *Store, gen int) {
 				l.appleSyncedCount = map[string]int{}
 			}
 			l.appleSyncedCount[key] = max(page.Total, len(page.Items))
+			if len(page.Items) == 0 && page.SyncedAt == nil {
+				s.maybeAutoSyncApple()
+			}
+		})
+	}()
+}
+
+// maybeAutoSyncApple silently triggers an initial full sync once when the user
+// views an enabled, available account whose library has never synced yet, so
+// switching to a newly added account starts populating immediately instead of
+// showing an empty screen until manually clicked.
+func (s *Store) maybeAutoSyncApple() {
+	l := &s.Library
+	if s.client == nil {
+		return
+	}
+	e := l.AppleEntry()
+	if e == nil || !e.Enabled || !e.Available || e.Current != nil || e.LastFullSyncAt != nil || e.LastSync != nil {
+		return
+	}
+	for _, n := range e.Counts {
+		if n > 0 {
+			return
+		}
+	}
+	id := e.AccountID
+	if l.autoSynced == nil {
+		l.autoSynced = map[string]bool{}
+	}
+	if l.autoSynced[id] {
+		return
+	}
+	l.autoSynced[id] = true
+	c, ctx := s.client, s.ctx
+	go func() {
+		st, err := c.SyncAppleLibrary(ctx, "full", id)
+		s.postIf(ctx, func() {
+			if err != nil {
+				var apiErr *client.APIError
+				if errors.As(err, &apiErr) && apiErr.Code == "apple_library_sync_running" {
+					s.PollAppleSync()
+				}
+				return
+			}
+			if l.AppleSync != nil {
+				for i := range l.AppleSync.Accounts {
+					if l.AppleSync.Accounts[i].AccountID == st.AccountID {
+						l.AppleSync.Accounts[i] = st
+					}
+				}
+			} else {
+				s.PollAppleSync()
+			}
 		})
 	}()
 }
@@ -689,7 +745,7 @@ func (s *Store) PreviewAppleBulkDownload(kind, account, q string) {
 		Kind:    kind,
 		Account: account,
 		Q:       q,
-		DryRun:  true,
+		Preview: true,
 	}
 	go func() {
 		res, err := c.DownloadAppleLibrary(ctx, req)
@@ -721,7 +777,7 @@ func (s *Store) ConfirmAppleBulkDownload() {
 		Kind:    b.Kind,
 		Account: b.Account,
 		Q:       b.Q,
-		DryRun:  false,
+		Preview: false,
 	}
 	go func() {
 		res, err := c.DownloadAppleLibrary(ctx, req)
@@ -732,6 +788,16 @@ func (s *Store) ConfirmAppleBulkDownload() {
 					b.Err = Reason(err)
 				} else {
 					s.setNotice(Reason(err), true)
+				}
+				return
+			}
+			if res.Queued == 0 && res.Failed > 0 {
+				msg := locales.StoreLibraryBulkFailed(res.Failed)
+				if b.gen == gen {
+					b.Submitting = false
+					b.Err = msg
+				} else {
+					s.setNotice(msg, true)
 				}
 				return
 			}

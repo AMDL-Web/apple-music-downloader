@@ -50,14 +50,14 @@ func TestLibraryBulkDownloadPreviewAndConfirm(t *testing.T) {
 				Kind:               req.Kind,
 				Account:            req.Account,
 				Q:                  req.Q,
-				DryRun:             req.DryRun,
+				Preview:            req.Preview,
 				Total:              20,
 				Eligible:           5,
 				SkippedDownloaded:  12,
 				SkippedActive:      2,
 				SkippedUnavailable: 1,
 			}
-			if !req.DryRun {
+			if !req.Preview {
 				resp.Queued = 5
 				testkit.Reply(w, http.StatusAccepted, resp)
 				return
@@ -108,8 +108,8 @@ func TestLibraryBulkDownloadPreviewAndConfirm(t *testing.T) {
 	mu.Lock()
 	got := append([]client.AppleLibraryDownloadRequest(nil), reqs...)
 	mu.Unlock()
-	if len(got) != 2 || !got[0].DryRun || got[1].DryRun || got[0].Kind != "albums" || got[1].Kind != "albums" {
-		t.Fatalf("requests = %+v, want dry_run=true then dry_run=false for albums", got)
+	if len(got) != 2 || !got[0].Preview || got[1].Preview || got[0].Kind != "albums" || got[1].Kind != "albums" {
+		t.Fatalf("requests = %+v, want preview=true then preview=false for albums", got)
 	}
 	if a.Store.Notice.Text != "Added 5 albums to the download queue" || a.Store.Notice.Error {
 		t.Fatalf("notice = %+v", a.Store.Notice)
@@ -157,7 +157,7 @@ func TestLibraryBulkDownloadFilteredAndZeroEligible(t *testing.T) {
 			lastReq = req
 			mu.Unlock()
 			testkit.Reply(w, http.StatusOK, client.AppleLibraryDownloadResponse{
-				Kind: req.Kind, Q: req.Q, DryRun: true, Total: 1, Eligible: 0, SkippedDownloaded: 1,
+				Kind: req.Kind, Q: req.Q, Preview: true, Total: 1, Eligible: 0, SkippedDownloaded: 1,
 			})
 		},
 	})
@@ -186,8 +186,8 @@ func TestLibraryBulkDownloadFilteredAndZeroEligible(t *testing.T) {
 	mu.Lock()
 	got := lastReq
 	mu.Unlock()
-	if got.Kind != "songs" || got.Q != "Jay" || !got.DryRun {
-		t.Fatalf("filtered preview req = %+v, want kind=songs q=Jay dry_run=true", got)
+	if got.Kind != "songs" || got.Q != "Jay" || !got.Preview {
+		t.Fatalf("filtered preview req = %+v, want kind=songs q=Jay preview=true", got)
 	}
 	if !tt.HasText("Matching “Jay”") || !tt.HasText("Everything downloadable here is already in your library or queue.") {
 		t.Fatalf("missing zero-eligible copy in %q", tt.Texts())
@@ -229,7 +229,7 @@ func TestLibraryBulkDownloadErrorAndRetry(t *testing.T) {
 				return
 			}
 			testkit.Reply(w, http.StatusOK, client.AppleLibraryDownloadResponse{
-				Kind: "albums", DryRun: true, Total: 1, Eligible: 1,
+				Kind: "albums", Preview: true, Total: 1, Eligible: 1,
 			})
 		},
 	})
@@ -263,5 +263,75 @@ func TestLibraryBulkDownloadErrorAndRetry(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("Will add 1 album to the download queue.") {
 		t.Fatalf("expected recovered preview, got %q", tt.Texts())
+	}
+}
+
+// When confirming bulk download returns Queued==0 and Failed>0 (e.g. wrapper
+// signed out), the dialog stays open with an error message rather than closing
+// with a misleading "nothing new to add" notice.
+func TestLibraryBulkDownloadTotalSubmissionFailureKeepsDialogOpen(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	now := time.Now().Add(-time.Minute)
+	albums := []domain.AppleLibraryItem{
+		{ID: "l.1", CatalogID: "1001", URL: "https://music.apple.com/cn/album/a/1001", Name: "Album One", ArtistName: "Artist A"},
+	}
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/apple-library/status": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.AppleLibraryStatus{
+				Accounts: []client.AppleLibraryAccountStatus{{
+					AccountID: "a1", Region: "cn", Default: true, Enabled: true, Available: true, State: "idle",
+					Counts: map[string]int{"albums": 5},
+				}},
+			})
+		},
+		"GET /api/v1/apple-library/albums": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.AppleLibraryPage{
+				Kind: "albums", Items: albums, Total: len(albums), SyncedAt: &now,
+			})
+		},
+		"POST /api/v1/apple-library/download": func(w http.ResponseWriter, r *http.Request) {
+			var req client.AppleLibraryDownloadRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req.Preview {
+				testkit.Reply(w, http.StatusOK, client.AppleLibraryDownloadResponse{
+					Kind: "albums", Preview: true, Total: 5, Eligible: 5,
+				})
+				return
+			}
+			testkit.Reply(w, http.StatusOK, client.AppleLibraryDownloadResponse{
+				Kind: "albums", Preview: false, Total: 5, Eligible: 5, Queued: 0, Failed: 5,
+			})
+		},
+	})
+	a.Go(ScreenLibrary)
+	tt := stillTester(a.View, 1280, 800)
+	run(func() bool {
+		tt.Frame()
+		return len(a.Store.Library.Apple.Items) == 1
+	})
+	tt.Frame()
+
+	if err := tt.Click("Download all albums"); err != nil {
+		t.Fatal(err)
+	}
+	run(func() bool {
+		tt.Frame()
+		return a.Store.Library.Bulk.Open && !a.Store.Library.Bulk.Loading && a.Store.Library.Bulk.Preview != nil
+	})
+	tt.Frame()
+	if err := tt.Click("Add to queue (5)"); err != nil {
+		t.Fatal(err)
+	}
+	run(func() bool {
+		tt.Frame()
+		return !a.Store.Library.Bulk.Submitting && a.Store.Library.Bulk.Err != ""
+	})
+	tt.Frame()
+	if !a.Store.Library.Bulk.Open {
+		t.Fatal("dialog closed despite total submission failure")
+	}
+	if !tt.HasText("Could not add 5 items to the download queue.") || !tt.HasText("Add to queue (5)") {
+		t.Fatalf("expected failure banner with retryable confirm button, got %q", tt.Texts())
 	}
 }

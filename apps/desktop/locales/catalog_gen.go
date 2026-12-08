@@ -5221,6 +5221,18 @@ func (msgs Messages) StoreLibraryBulkNone() string {
 	return Catalog.Format(msgs.locale, "storeLibraryBulkNone", nil)
 }
 
+// StoreLibraryBulkFailed says "Could not add {failed} items to the download queue. Check your account session and try again."
+// in the language the app shows.
+func StoreLibraryBulkFailed(failed int) string {
+	return i18n.Say(func(l string) string { return In(l).StoreLibraryBulkFailed(failed) })
+}
+
+// StoreLibraryBulkFailed says "Could not add {failed} items to the download queue. Check your account session and try again."
+// in the language of msgs.
+func (msgs Messages) StoreLibraryBulkFailed(failed int) string {
+	return Catalog.Format(msgs.locale, "storeLibraryBulkFailed", map[string]any{"failed": failed})
+}
+
 // LibraryAdding says "Adding"
 // in the language the app shows.
 func LibraryAdding() string {

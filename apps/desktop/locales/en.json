@@ -1458,6 +1458,14 @@
     }
   },
   "storeLibraryBulkNone": "Nothing new to add — everything is already downloaded or queued",
+  "storeLibraryBulkFailed": "Could not add {failed} items to the download queue. Check your account session and try again.",
+  "@storeLibraryBulkFailed": {
+    "placeholders": {
+      "failed": {
+        "type": "int"
+      }
+    }
+  },
   "libraryAdding": "Adding",
   "libraryAddingEllipsis": "Adding…",
   "stateStartingBackend": "Starting the backend…",
