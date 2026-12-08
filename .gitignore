@@ -3,6 +3,8 @@
 .claude/worktrees/
 # Personal Claude Code settings.
 .claude/settings.local.json
+# Cloudflare CLI local cache/state.
+.cloudflare/
 
 # Runtime data produced by the rewritten backend.
 data/

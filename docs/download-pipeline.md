@@ -17,7 +17,7 @@ queued → resolving → waiting_download → downloading → waiting_decrypt
 
 <p align="center">
   <img src="./assets/track-download.svg" width="100%"
-       alt="Statechart of one track: resolve, then per codec a fetch phase (choose a manifest, claim the output path, launch concurrent cover and lyrics enrichment in the background alongside adaptive 4-stream Range download with tail hedging and key prefetch) and a decrypt/mux phase (decrypt in-process with internal/fairplay, pure-Go progressive M4A mux with inline packet verification, pure-Go layout verify, join cover/lyrics enrichment, fast tail-moov tag, atomic move), falling back to the next codec when a phase runs out of attempts; ends completed, skipped_existing, failed or cancelled">
+       alt="Statechart of one track: resolve, then per codec a fetch phase (choose a manifest, claim the output path, launch concurrent cover and lyrics enrichment in the background alongside adaptive 4-stream Range download with tail hedging and key prefetch) and a decrypt/mux phase (decrypt in-process with amcore-go/fairplay hardware AES, pure-Go progressive M4A mux with inline packet verification, pure-Go layout verify, join cover/lyrics enrichment, fast tail-moov tag, atomic move), falling back to the next codec when a phase runs out of attempts; ends completed, skipped_existing, failed or cancelled">
 </p>
 
 Terminal item states are `completed`, `failed`, `skipped_existing` and `cancelled`.
@@ -188,11 +188,13 @@ one after a few seconds (`DefaultIdleConnTimeout`).
 | Catalog rate | 10 per second | Sustained authenticated amp-api and `play.*` rate |
 | Catalog burst | 16 | Token-bucket burst for the same traffic |
 
-Decryption runs in the backend: wrapper-lite's `/key` returns a white-box template per
-key URI, which is cached across jobs (`templateCacheSize` entries; the prefetch key's
-template is kept for the life of the process), so each key costs one `/key` request.
+Decryption runs in the backend via hardware AES-128-CBC (`amcore-go/fairplay`, no runtime
+white-box path): `/key` returns a compact AES-128-CBC key from `native-lite` (or a legacy
+wrapper-lite template resolved once to verified AES-128-CBC on parse), cached across jobs
+(`templateCacheSize` entries; the prefetch key is kept for the life of the process), so
+each key costs one `/key` request.
 wrapper-lite answers `/key` and `/m3u8` one at a time, a couple of seconds each, while
-decrypting a track with its template takes a fraction of a second. So once a track holds
+decrypting a track with its cached key takes milliseconds. So once a track holds
 its in-flight permit, its keys are fetched in the background while its media downloads
 (`internal/media#keyPrefetch`, `internal/wrapper#Client.PrefetchKeys`), and a downloaded
 track whose keys are not in yet stays `waiting_decrypt`, without a decrypt permit, until
