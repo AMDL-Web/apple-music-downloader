@@ -181,6 +181,34 @@ test('job_deleted marks the drawer deleted', () => {
   assert.equal(applyJobEvents(snapshot(), [{ id: 90, type: 'job_deleted' }]).deleted, true);
 });
 
+test('item_progress clears wait_notice when omitted from a resumed payload', () => {
+  let s = snapshot();
+  s = applyJobEvents(s, [
+    {
+      id: 51,
+      type: 'item_progress',
+      item_id: 'item_1',
+      payload: {
+        id: 'item_1',
+        status: 'downloading',
+        wait_notice: { code: 'cdn_stalled', stage: 'download', detail: 'CDN transfer stalled' },
+      },
+    },
+  ]);
+  assert.equal(s.items[0].wait_notice?.code, 'cdn_stalled');
+
+  s = applyJobEvents(s, [
+    {
+      id: 52,
+      type: 'item_progress',
+      item_id: 'item_1',
+      payload: { id: 'item_1', status: 'downloading' },
+    },
+  ]);
+  assert.equal(s.items[0].wait_notice, undefined);
+  assert.equal(s.items[0].index, 1, 'other item fields remain intact');
+});
+
 test('mergeSnapshot keeps the newer cursor and the activity seen so far', () => {
   let s = applyJobEvents(snapshot(), [{ id: 55, type: 'job_started', payload: { id: 'job_1', status: 'running' } }]);
   const merged = mergeSnapshot(s, { job: { id: 'job_1', status: 'running' }, items: [], hooks: [], event_cursor: 53 });

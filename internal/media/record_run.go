@@ -25,15 +25,25 @@ const (
 	// must never stall job completion.
 	standaloneCoverGraceTimeout = 2 * time.Second
 	// standaloneCoverBackgroundTimeout bounds detached standalone cover writes
-	// so a wedged upstream cannot hold a background goroutine indefinitely.
+	// after an audio run completes and detaches them so a wedged upstream
+	// cannot hold a background goroutine indefinitely.
 	standaloneCoverBackgroundTimeout = 30 * time.Second
 )
+
+var errStandaloneCoverTimeout = errors.New("standalone cover background timeout")
 
 func (d *Downloader) coverGraceTimeout() time.Duration {
 	if d.standaloneCoverGrace > 0 {
 		return d.standaloneCoverGrace
 	}
 	return standaloneCoverGraceTimeout
+}
+
+func (d *Downloader) coverBackgroundTimeout() time.Duration {
+	if d.standaloneCoverBackground > 0 {
+		return d.standaloneCoverBackground
+	}
+	return standaloneCoverBackgroundTimeout
 }
 
 // processRecordRun runs a run of a record in the order
@@ -119,19 +129,21 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 	}
 	var (
 		coverDone     chan error
-		cancelCover   context.CancelFunc
+		cancelCover   context.CancelCauseFunc
 		coverDetached bool
 	)
 	if plan.Scope == jobs.ScopeAudio {
 		// Detach cancellation from ctx so a slow standalone cover (such as
 		// saveArtistCover on a degraded CDN edge) can finish in d.background
 		// after all audio tracks complete, while explicit job cancellation or
-		// shutdown still cancels it promptly below.
+		// shutdown still cancels it promptly below. The background timeout only
+		// starts once audio finishes and cover writes detach, so a long album
+		// download never causes the cover deadline to expire mid-run.
 		var coverCtx context.Context
-		coverCtx, cancelCover = context.WithTimeout(context.WithoutCancel(ctx), standaloneCoverBackgroundTimeout)
+		coverCtx, cancelCover = context.WithCancelCause(context.WithoutCancel(ctx))
 		defer func() {
 			if !coverDetached {
-				cancelCover()
+				cancelCover(nil)
 			}
 		}()
 		coverDone = make(chan error, 1)
@@ -143,7 +155,7 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 	runs, err := d.slotRuns(job, plan, items, parsed, resolved, record, reporter)
 	if err != nil {
 		if cancelCover != nil {
-			cancelCover()
+			cancelCover(err)
 			<-coverDone
 		}
 		return err
@@ -193,7 +205,7 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 	})
 	if coverDone != nil {
 		if ctx.Err() != nil {
-			cancelCover()
+			cancelCover(ctx.Err())
 			<-coverDone
 			return runErr
 		}
@@ -201,28 +213,32 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 		select {
 		case coverErr := <-coverDone:
 			grace.Stop()
-			cancelCover()
-			if runErr == nil && coverErr != nil {
-				return coverErr
+			cancelCover(nil)
+			if coverErr != nil {
+				log.Warn("standalone cover writes ended with error", "job_id", job.ID, "error", coverErr)
 			}
 		case <-grace.C:
 			// Audio tracks have all finished; do not stall job completion on a
-			// slow standalone cover. Hand ownership to d.background so shutdown
-			// drains it cleanly while the job completes immediately.
+			// slow standalone cover. Hand ownership to d.background with a
+			// bounded post-detach timeout so shutdown drains it cleanly while
+			// the job completes immediately.
 			log.Info("standalone cover writes still in flight after audio completed; detaching to background",
 				"job_id", job.ID, "grace", d.coverGraceTimeout())
 			coverDetached = true
 			doneCh, cancelFn := coverDone, cancelCover
-			if d.background != nil {
-				d.background.Go(func() {
-					defer cancelFn()
-					<-doneCh
+			bgTimeout := d.coverBackgroundTimeout()
+			detach := func() {
+				timer := time.AfterFunc(bgTimeout, func() {
+					cancelFn(errStandaloneCoverTimeout)
 				})
+				defer timer.Stop()
+				defer cancelFn(nil)
+				<-doneCh
+			}
+			if d.background != nil {
+				d.background.Go(detach)
 			} else {
-				go func() {
-					defer cancelFn()
-					<-doneCh
-				}()
+				go detach()
 			}
 		}
 	}
@@ -299,10 +315,16 @@ func (d *Downloader) resolveRecord(ctx context.Context, job domain.Job, parsed *
 func (d *Downloader) saveRecordCovers(ctx context.Context, job domain.Job, parsed applemusic.ParsedURL, resolved resolvedCollection, record jobs.RecordReporter, reporter jobs.Reporter, replace bool) error {
 	cfg := d.cfg.Download
 	failed := func(phase string, err error) domain.CoverState {
+		eventCtx := ctx
 		if ctx.Err() != nil {
-			return ""
+			if !errors.Is(context.Cause(ctx), errStandaloneCoverTimeout) {
+				return ""
+			}
+			var cancel context.CancelFunc
+			eventCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), terminalWriteTimeout)
+			defer cancel()
 		}
-		_ = reporter.Event(ctx, domain.Event{JobID: job.ID, Type: domain.EventStandaloneCoverFailed, Phase: phase, Message: err.Error()})
+		_ = reporter.Event(eventCtx, domain.Event{JobID: job.ID, Type: domain.EventStandaloneCoverFailed, Phase: phase, Message: err.Error()})
 		return domain.CoverFailed
 	}
 	cover, artist := domain.CoverOff, domain.CoverOff
@@ -398,10 +420,16 @@ func (d *Downloader) saveRecordCovers(ctx context.Context, job domain.Job, parse
 		}
 		wg.Wait()
 	}
+	stateCtx := ctx
 	if err := ctx.Err(); err != nil {
-		return err
+		if !errors.Is(context.Cause(ctx), errStandaloneCoverTimeout) {
+			return err
+		}
+		var cancel context.CancelFunc
+		stateCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), terminalWriteTimeout)
+		defer cancel()
 	}
-	if err := record.SetCoverStates(ctx, job.ResourceKind, job.ResourceID, cover, artist); err != nil {
+	if err := record.SetCoverStates(stateCtx, job.ResourceKind, job.ResourceID, cover, artist); err != nil {
 		logging.FromContext(ctx, d.logger).Error("record the cover states", "job_id", job.ID, "error", err)
 	}
 	return nil

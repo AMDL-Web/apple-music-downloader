@@ -245,3 +245,118 @@ func TestFetchCoverBodyStallDeprioritizesEdgeIP(t *testing.T) {
 		t.Fatalf("expected stalled edge host %q to be recorded in artworkTransport.badIPs", host)
 	}
 }
+
+// Regression test: when a speculative hedge receives 404/403 before the primary
+// finishes delivering 200 OK, fetchCoverSizeHedged must NOT cancel the primary
+// or silently downgrade the resolution.
+func TestFetchCoverHedge404DoesNotCancelPrimaryDeliveringFullSize(t *testing.T) {
+	t.Parallel()
+	hedge404Sent := make(chan struct{})
+	var reqCount atomic.Int32
+	client := newTestClient(t, config.CatalogConfig{}, func(req *http.Request) *http.Response {
+		n := reqCount.Add(1)
+		if !strings.Contains(req.URL.Path, "5000x5000") {
+			t.Errorf("unexpected downgrade request %q", req.URL.Path)
+			return jsonResponse(http.StatusOK, "downgraded")
+		}
+		if n == 1 {
+			// Primary waits until the hedge has returned 404, then delivers 200 OK.
+			select {
+			case <-hedge404Sent:
+				return jsonResponse(http.StatusOK, "primary-5000px")
+			case <-req.Context().Done():
+				return jsonResponse(http.StatusInternalServerError, "canceled")
+			}
+		}
+		// Hedge rejects with 404 immediately.
+		defer func() {
+			select {
+			case <-hedge404Sent:
+			default:
+				close(hedge404Sent)
+			}
+		}()
+		return jsonResponse(http.StatusNotFound, "")
+	})
+	client.coverPolicy = coverFetchPolicy{
+		TotalBudget:    2 * time.Second,
+		AttemptTimeout: 1 * time.Second,
+		StallTimeout:   500 * time.Millisecond,
+		HedgeDelay:     20 * time.Millisecond,
+	}
+
+	data, err := client.FetchCover(t.Context(), []string{"https://is1-ssl.mzstatic.com/image/thumb/foo/{w}x{h}bb.jpg"}, "jpg", "5000x5000")
+	if err != nil {
+		t.Fatalf("FetchCover() error = %v", err)
+	}
+	if string(data) != "primary-5000px" {
+		t.Fatalf("FetchCover() = %q, want primary-5000px", data)
+	}
+}
+
+// Regression test: a fast HTTP 503 response on the primary edge marks that edge
+// degraded in artworkTransport and retries on a different edge IP instead of
+// reusing the failing keep-alive connection.
+func TestFetchCoverFast503DeprioritizesAndRetriesAlternateEdge(t *testing.T) {
+	t.Parallel()
+	var badHits atomic.Int32
+	badSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		badHits.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, "edge overloaded")
+	}))
+	defer badSrv.Close()
+	goodSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "healthy-edge-cover")
+	}))
+	defer goodSrv.Close()
+
+	badAddr := badSrv.Listener.Addr().String()
+	goodAddr := goodSrv.Listener.Addr().String()
+	badIP, _, _ := net.SplitHostPort(badAddr)
+	const goodIP = "198.51.100.77"
+
+	var firstDial atomic.Bool
+	baseDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, _, _ := net.SplitHostPort(addr)
+		switch host {
+		case badIP:
+			return (&net.Dialer{}).DialContext(ctx, network, badAddr)
+		case goodIP:
+			return (&net.Dialer{}).DialContext(ctx, network, goodAddr)
+		default:
+			if firstDial.CompareAndSwap(false, true) {
+				return (&net.Dialer{}).DialContext(ctx, network, badAddr)
+			}
+			return (&net.Dialer{}).DialContext(ctx, network, goodAddr)
+		}
+	}
+	lookup := func(_ context.Context, _ string) ([]net.IPAddr, error) {
+		return []net.IPAddr{{IP: net.ParseIP(badIP)}, {IP: net.ParseIP(goodIP)}}, nil
+	}
+
+	baseTr := http.DefaultTransport.(*http.Transport).Clone()
+	at := newArtworkTransportWith(baseTr, baseDial, lookup, func() string { return "" })
+	client := newTestCatalogClient(config.CatalogConfig{}, nil)
+	client.artworkHTTP = &http.Client{Transport: at}
+	client.coverPolicy = coverFetchPolicy{
+		TotalBudget:    2 * time.Second,
+		AttemptTimeout: 1 * time.Second,
+		StallTimeout:   500 * time.Millisecond,
+		HedgeDelay:     500 * time.Millisecond,
+	}
+
+	data, err := client.FetchCover(t.Context(), []string{"http://cdn.edge503.test/img/{w}x{h}bb.jpg"}, "jpg", "5000x5000")
+	if err != nil {
+		t.Fatalf("FetchCover() error = %v", err)
+	}
+	if string(data) != "healthy-edge-cover" {
+		t.Fatalf("FetchCover() = %q, want healthy-edge-cover", data)
+	}
+	if got := badHits.Load(); got != 1 {
+		t.Fatalf("503 edge hit %d times, want 1 (retry must move to healthy edge)", got)
+	}
+	if !at.hasBadIPForHost("cdn.edge503.test") {
+		t.Fatal("expected 503 edge host to be recorded in artworkTransport.badIPs")
+	}
+}

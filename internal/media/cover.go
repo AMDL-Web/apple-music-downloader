@@ -3,8 +3,10 @@ package media
 import (
 	"container/list"
 	"context"
+	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/sysproc"
@@ -54,6 +56,7 @@ func coverCacheLimitBytes() int64 {
 // job never aborts another job waiting on the same cover.
 type coverCache struct {
 	fetcher coverFetcher
+	budget  time.Duration
 
 	mu         sync.Mutex
 	results    map[coverCacheKey]*coverCacheResult
@@ -78,24 +81,49 @@ func (d *Downloader) fetchCover(ctx context.Context, artworkURLs []string, forma
 }
 
 func (c *coverCache) fetch(ctx context.Context, artworkURLs []string, format, size string) ([]byte, error) {
-	var lastErr error
+	budget := c.budget
+	if budget <= 0 {
+		budget = applemusic.DefaultCoverTotalBudget
+	}
+	budgetCtx, cancelBudget := context.WithTimeout(ctx, budget)
+	defer cancelBudget()
+
+	var lastErr, timeoutErr error
 	tried := false
 	for _, artworkURL := range artworkURLs {
 		if artworkURL == "" {
 			continue
 		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if budgetCtx.Err() != nil {
+			break
+		}
 		tried = true
-		data, err := c.fetchOne(ctx, coverCacheKey{url: artworkURL, format: format, size: size})
+		data, err := c.fetchOne(budgetCtx, coverCacheKey{url: artworkURL, format: format, size: size})
 		if err == nil {
 			return data, nil
 		}
 		lastErr = err
+		if (errors.Is(err, applemusic.ErrCoverTimeout) || errors.Is(err, context.DeadlineExceeded)) && timeoutErr == nil {
+			timeoutErr = err
+		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 	}
 	if !tried {
 		return nil, fmt.Errorf("no artwork url available")
+	}
+	if timeoutErr != nil {
+		if errors.Is(timeoutErr, applemusic.ErrCoverTimeout) && isNonRetryableError(timeoutErr) {
+			return nil, timeoutErr
+		}
+		return nil, applemusic.WrapCoverTimeout(size, timeoutErr)
+	}
+	if budgetCtx.Err() != nil {
+		return nil, applemusic.WrapCoverTimeout(size, lastErr)
 	}
 	return nil, lastErr
 }

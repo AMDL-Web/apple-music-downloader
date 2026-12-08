@@ -82,6 +82,9 @@ type Downloader struct {
 	// standaloneCoverGrace overrides the 2s grace window before an audio run
 	// detaches slow standalone cover writes into background (tests only).
 	standaloneCoverGrace time.Duration
+	// standaloneCoverBackground overrides the 30s timeout applied after a
+	// standalone cover write detaches into background (tests only).
+	standaloneCoverBackground time.Duration
 	// slowStage overrides default slow-step WaitNotice thresholds (tests only).
 	slowStage slowStageThresholds
 }

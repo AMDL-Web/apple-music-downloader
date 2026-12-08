@@ -218,7 +218,11 @@ export function applyJobEvents(state, events) {
         for (let k = 0; k < items.length; k++) itemIndex.set(items[k].id, k);
       }
       const i = itemIndex.get(ev.item_id);
-      if (i !== undefined) items[i] = { ...items[i], ...withoutMessage(payload) };
+      if (i !== undefined) {
+        const next = { ...items[i], ...withoutMessage(payload) };
+        if (!Object.hasOwn(payload, 'wait_notice')) delete next.wait_notice;
+        items[i] = next;
+      }
       else s = { ...s, needsRefetch: true };
     }
     if (HOOK_STATUS[ev.type]) {

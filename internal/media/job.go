@@ -177,7 +177,7 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 	// artwork CDN never delays resolving items or starting audio downloads.
 	var (
 		coverDone     chan struct{}
-		cancelCover   context.CancelFunc
+		cancelCover   context.CancelCauseFunc
 		coverDetached bool
 	)
 	if (parsed.Type == applemusic.TypePlaylist || parsed.Type == applemusic.TypeStation) && len(tracks) > 0 {
@@ -185,16 +185,31 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 		needMotion := parsed.Type == applemusic.TypePlaylist && len(d.cfg.Download.MotionCoverFiles) > 0
 		if needStatic || needMotion {
 			var coverCtx context.Context
-			coverCtx, cancelCover = context.WithTimeout(context.WithoutCancel(ctx), standaloneCoverBackgroundTimeout)
+			coverCtx, cancelCover = context.WithCancelCause(context.WithoutCancel(ctx))
 			defer func() {
 				if !coverDetached {
-					cancelCover()
+					cancelCover(nil)
 				}
 			}()
 			coverDone = make(chan struct{})
 			first := tracks[0]
 			go func() {
 				defer close(coverDone)
+				reportCoverErr := func(phase string, coverErr error) {
+					if coverErr == nil {
+						return
+					}
+					eventCtx := coverCtx
+					if coverCtx.Err() != nil {
+						if !errors.Is(context.Cause(coverCtx), errStandaloneCoverTimeout) {
+							return
+						}
+						var cancel context.CancelFunc
+						eventCtx, cancel = context.WithTimeout(context.WithoutCancel(coverCtx), terminalWriteTimeout)
+						defer cancel()
+					}
+					_ = reporter.Event(eventCtx, domain.Event{JobID: job.ID, Type: domain.EventStandaloneCoverFailed, Phase: phase, Message: coverErr.Error()})
+				}
 				if parsed.Type == applemusic.TypePlaylist && playlistFolderNeedsAlbumArtist(d.cfg.Download.PlaylistPathFormat) && first.AlbumArtist == "" && len(first.AlbumArtists) == 0 && first.ID != "" {
 					if enriched, err := newTrackMetadataResolver(d, parsed.Storefront).song(coverCtx, first, applemusic.TypePlaylist); err == nil && enriched.ID != "" {
 						first = enriched
@@ -206,18 +221,14 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 					wg.Add(1)
 					go func() {
 						defer wg.Done()
-						if coverErr := d.savePlaylistCover(coverCtx, resolved.ArtworkURL, folder, false); coverErr != nil && coverCtx.Err() == nil {
-							_ = reporter.Event(coverCtx, domain.Event{JobID: job.ID, Type: domain.EventStandaloneCoverFailed, Phase: "playlist_cover", Message: coverErr.Error()})
-						}
+						reportCoverErr("playlist_cover", d.savePlaylistCover(coverCtx, resolved.ArtworkURL, folder, false))
 					}()
 				}
 				if needMotion {
 					wg.Add(1)
 					go func() {
 						defer wg.Done()
-						if coverErr := d.savePlaylistMotionCovers(coverCtx, parsed.Storefront, collectionID, folder, false); coverErr != nil && coverCtx.Err() == nil {
-							_ = reporter.Event(coverCtx, domain.Event{JobID: job.ID, Type: domain.EventStandaloneCoverFailed, Phase: "motion_cover", Message: coverErr.Error()})
-						}
+						reportCoverErr("motion_cover", d.savePlaylistMotionCovers(coverCtx, parsed.Storefront, collectionID, folder, false))
 					}()
 				}
 				wg.Wait()
@@ -229,7 +240,7 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 			return
 		}
 		if ctx.Err() != nil {
-			cancelCover()
+			cancelCover(ctx.Err())
 			<-coverDone
 			return
 		}
@@ -237,20 +248,23 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 		select {
 		case <-coverDone:
 			grace.Stop()
-			cancelCover()
+			cancelCover(nil)
 		case <-grace.C:
 			coverDetached = true
 			doneCh, cancelFn := coverDone, cancelCover
-			if d.background != nil {
-				d.background.Go(func() {
-					defer cancelFn()
-					<-doneCh
+			bgTimeout := d.coverBackgroundTimeout()
+			detach := func() {
+				timer := time.AfterFunc(bgTimeout, func() {
+					cancelFn(errStandaloneCoverTimeout)
 				})
+				defer timer.Stop()
+				defer cancelFn(nil)
+				<-doneCh
+			}
+			if d.background != nil {
+				d.background.Go(detach)
 			} else {
-				go func() {
-					defer cancelFn()
-					<-doneCh
-				}()
+				go detach()
 			}
 		}
 	}
@@ -259,7 +273,7 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 	message := string(parsed.Type)
 	if err := reporter.Event(ctx, domain.Event{JobID: job.ID, Type: domain.EventResolvedInput, Message: message, Payload: domain.MarshalEventPayload(job, map[string]any{"message": message})}); err != nil {
 		if cancelCover != nil {
-			cancelCover()
+			cancelCover(err)
 			<-coverDone
 		}
 		return err
@@ -274,7 +288,7 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 	items, finished, err := syncJobItems(ctx, job, tracks, reporter)
 	if err != nil {
 		if cancelCover != nil {
-			cancelCover()
+			cancelCover(err)
 			<-coverDone
 		}
 		return err

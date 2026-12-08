@@ -19,6 +19,10 @@ const (
 	defaultCoverStallTimeout   = 8 * time.Second
 	defaultCoverHedgeDelay     = 3 * time.Second
 	coverReadBufferBytes       = 32 << 10
+
+	// DefaultCoverTotalBudget is the default wall-clock budget for fetching a
+	// track's cover across edge hedging, fresh-edge retries, and alternate URLs.
+	DefaultCoverTotalBudget = defaultCoverTotalBudget
 )
 
 var (
@@ -134,6 +138,15 @@ func (e coverTimeoutError) Unwrap() []error {
 // bounded total budget across multiple outer attempts.
 func (coverTimeoutError) NonRetryable() bool { return true }
 
+// WrapCoverTimeout wraps a timeout/deadline cause in a non-retryable
+// ErrCoverTimeout error so outer retry loops do not multiply the cover budget.
+func WrapCoverTimeout(size string, cause error) error {
+	if size == "" {
+		size = "5000x5000"
+	}
+	return coverTimeoutError{size: size, cause: cause}
+}
+
 // FetchCover downloads the first artwork in artworkURLs that answers.
 //
 // Explicit 4xx responses (such as 404/403 when a requested resolution does not
@@ -151,7 +164,7 @@ func (c *CatalogClient) FetchCover(ctx context.Context, artworkURLs []string, fo
 	budgetCtx, cancelBudget := context.WithTimeout(ctx, policy.TotalBudget)
 	defer cancelBudget()
 
-	var lastErr error
+	var lastErr, timeoutErr error
 	for _, artworkURL := range artworkURLs {
 		if artworkURL == "" {
 			continue
@@ -168,6 +181,9 @@ func (c *CatalogClient) FetchCover(ctx context.Context, artworkURLs []string, fo
 				return data, nil
 			}
 			lastErr = err
+			if isCoverTransientTimeout(err) && timeoutErr == nil {
+				timeoutErr = err
+			}
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
@@ -186,16 +202,20 @@ func (c *CatalogClient) FetchCover(ctx context.Context, artworkURLs []string, fo
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	if lastErr == nil {
+	if lastErr == nil && timeoutErr == nil {
 		return nil, fmt.Errorf("no artwork url available")
 	}
-	if isCoverTransientTimeout(lastErr) || budgetCtx.Err() != nil {
+	if timeoutErr != nil || isCoverTransientTimeout(lastErr) || budgetCtx.Err() != nil {
+		cause := timeoutErr
+		if cause == nil {
+			cause = lastErr
+		}
 		pref := size
 		if pref == "" {
 			pref = "5000x5000"
 		}
-		emitCoverEvent(ctx, CoverEvent{Kind: CoverEventTimeout, Size: pref, Err: lastErr})
-		return nil, coverTimeoutError{size: pref, cause: lastErr}
+		emitCoverEvent(ctx, CoverEvent{Kind: CoverEventTimeout, Size: pref, Err: cause})
+		return nil, coverTimeoutError{size: pref, cause: cause}
 	}
 	return nil, lastErr
 }
@@ -208,7 +228,7 @@ func (c *CatalogClient) fetchCoverSize(
 	artworkURL, format, coverSize string,
 	policy coverFetchPolicy,
 ) ([]byte, error) {
-	data, err := c.fetchCoverSizeHedged(budgetCtx, callerCtx, artworkURL, format, coverSize, policy)
+	data, failedIP, err := c.fetchCoverSizeHedged(budgetCtx, callerCtx, artworkURL, format, coverSize, policy)
 	if err == nil && len(data) > 0 {
 		return data, nil
 	}
@@ -221,10 +241,11 @@ func (c *CatalogClient) fetchCoverSize(
 	}
 	// Primary (and any hedge) failed transiently and deprioritized their bad
 	// edge IPs. If enough budget remains, try the same resolution once more on
-	// a fresh edge before giving up.
+	// a fresh connection avoiding the failed edge before giving up.
 	if deadline, ok := budgetCtx.Deadline(); !ok || time.Until(deadline) > time.Second {
 		emitCoverEvent(callerCtx, CoverEvent{Kind: CoverEventRetry, Size: coverSize, Err: err})
-		data2, err2 := c.fetchCoverAttempt(budgetCtx, artworkURL, format, coverSize, policy, nil)
+		retryCtx := withCoverHedgeDial(budgetCtx, failedIP)
+		data2, err2 := c.fetchCoverAttempt(retryCtx, artworkURL, format, coverSize, policy, nil)
 		if err2 == nil && len(data2) > 0 {
 			return data2, nil
 		}
@@ -239,7 +260,7 @@ func (c *CatalogClient) fetchCoverSizeHedged(
 	budgetCtx, callerCtx context.Context,
 	artworkURL, format, coverSize string,
 	policy coverFetchPolicy,
-) ([]byte, error) {
+) ([]byte, string, error) {
 	type attemptResult struct {
 		data []byte
 		err  error
@@ -265,19 +286,41 @@ func (c *CatalogClient) fetchCoverSizeHedged(
 
 	select {
 	case res := <-primaryCh:
-		return res.data, res.err
+		return res.data, loadArtworkIP(&primaryPeer), res.err
 	case <-hedgeFire:
 		// Primary has not finished within HedgeDelay: launch one speculative
 		// request on an alternate edge IP for the same resolution.
 		emitCoverEvent(callerCtx, CoverEvent{Kind: CoverEventHedge, Size: coverSize})
 		hedgeCtx := withCoverHedgeDial(raceCtx, loadArtworkIP(&primaryPeer))
+		var hedgePeer atomic.Pointer[string]
 		hedgeCh := make(chan attemptResult, 1)
 		go func() {
-			data, err := c.fetchCoverAttempt(hedgeCtx, artworkURL, format, coverSize, policy, nil)
+			data, err := c.fetchCoverAttempt(hedgeCtx, artworkURL, format, coverSize, policy, &hedgePeer)
 			hedgeCh <- attemptResult{data: data, err: err}
 		}()
 
-		var firstErr error
+		var (
+			transientErr     error
+			unavailableErr   error
+			unavailableCount int
+		)
+		recordFailure := func(err error) {
+			if err == nil {
+				err = errors.New("empty artwork response")
+			}
+			var httpErr coverHTTPError
+			if errors.As(err, &httpErr) && httpErr.sizeUnavailable() {
+				unavailableCount++
+				if unavailableErr == nil {
+					unavailableErr = err
+				}
+				return
+			}
+			if transientErr == nil {
+				transientErr = err
+			}
+		}
+
 		remaining := 2
 		for remaining > 0 {
 			select {
@@ -289,19 +332,9 @@ func (c *CatalogClient) fetchCoverSizeHedged(
 					if remaining > 0 {
 						<-hedgeCh
 					}
-					return res.data, nil
+					return res.data, "", nil
 				}
-				var httpErr coverHTTPError
-				if errors.As(res.err, &httpErr) && httpErr.sizeUnavailable() {
-					cancelRace(errCoverHedgeLost)
-					if remaining > 0 {
-						<-hedgeCh
-					}
-					return nil, res.err
-				}
-				if firstErr == nil {
-					firstErr = res.err
-				}
+				recordFailure(res.err)
 			case res := <-hedgeCh:
 				hedgeCh = nil
 				remaining--
@@ -310,22 +343,25 @@ func (c *CatalogClient) fetchCoverSizeHedged(
 					if remaining > 0 {
 						<-primaryCh
 					}
-					return res.data, nil
+					return res.data, "", nil
 				}
-				var httpErr coverHTTPError
-				if errors.As(res.err, &httpErr) && httpErr.sizeUnavailable() {
-					cancelRace(errCoverHedgeLost)
-					if remaining > 0 {
-						<-primaryCh
-					}
-					return nil, res.err
-				}
-				if firstErr == nil {
-					firstErr = res.err
-				}
+				recordFailure(res.err)
 			}
 		}
-		return nil, firstErr
+		failedIP := loadArtworkIP(&primaryPeer)
+		if failedIP == "" {
+			failedIP = loadArtworkIP(&hedgePeer)
+		}
+		// Only report size-unavailable (allowing fallback to smaller dimensions)
+		// when BOTH edges rejected the size; a single edge's 403/404 must not
+		// cancel or override a peer that was delivering or transiently failed.
+		if unavailableCount == 2 && unavailableErr != nil {
+			return nil, failedIP, unavailableErr
+		}
+		if transientErr != nil {
+			return nil, failedIP, transientErr
+		}
+		return nil, failedIP, unavailableErr
 	}
 }
 
@@ -426,7 +462,9 @@ func (c *CatalogClient) fetchCoverAttempt(
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		drainBody(resp.Body)
+		if !isArtworkDegradedStatus(resp.StatusCode) {
+			drainBody(resp.Body)
+		}
 		return nil, coverHTTPError{statusCode: resp.StatusCode, status: resp.Status}
 	}
 	return readCoverBodyWithStall(attemptCtx, cancelAttempt, resp.Body, maxArtworkBytes, policy.StallTimeout, policy.AttemptTimeout, size)

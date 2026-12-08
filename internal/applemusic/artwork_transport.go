@@ -174,6 +174,11 @@ func (at *artworkTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		}
 		return nil, sanitizeProxyError(err, proxy)
 	}
+	peer := loadArtworkIP(&peerIP)
+	degraded := proxy == nil && isArtworkDegradedStatus(resp.StatusCode)
+	if degraded {
+		at.markBadIP(host, peer)
+	}
 	if resp.Body == nil || proxy != nil {
 		return resp, nil
 	}
@@ -181,8 +186,9 @@ func (at *artworkTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		ReadCloser: resp.Body,
 		at:         at,
 		host:       host,
-		peerIP:     loadArtworkIP(&peerIP),
+		peerIP:     peer,
 		reqCtx:     ctx,
+		degraded:   degraded,
 	}
 	return resp, nil
 }
@@ -193,6 +199,7 @@ type artworkWatchingBody struct {
 	host     string
 	peerIP   string
 	reqCtx   context.Context
+	degraded bool
 	reported bool
 }
 
@@ -205,6 +212,20 @@ func (b *artworkWatchingBody) Read(p []byte) (int, error) {
 		}
 	}
 	return n, err
+}
+
+func (b *artworkWatchingBody) Close() error {
+	err := b.ReadCloser.Close()
+	if (b.degraded || b.reported) && b.at != nil && b.at.transport != nil {
+		// Evict any keep-alive connection that became idle when Close returned
+		// (for example after a fast 503 with a drained body).
+		b.at.transport.CloseIdleConnections()
+	}
+	return err
+}
+
+func isArtworkDegradedStatus(code int) bool {
+	return code >= 500 || code == http.StatusRequestTimeout || code == http.StatusTooManyRequests
 }
 
 func (at *artworkTransport) syncProxy() (*url.URL, error) {

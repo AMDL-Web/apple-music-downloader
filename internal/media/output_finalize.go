@@ -151,7 +151,6 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 	out.item.ALACDamage = nil
 	set(domain.ItemSaving, out.labels.saving, nil)
 	if d.cfg.Download.CheckIntegrity {
-		stopVerifyWatch := d.watchSlowStage(ctx, d.slowThresholds().Decrypt, domain.WaitDecryptSlow, "decrypt", "verifying audio integrity")
 		verifyStart := time.Now()
 		verifyDetail := "full"
 		if out.staged.inlineCheck != nil && out.staged.inlineCheck.verified {
@@ -164,18 +163,19 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 		} else if out.staged.inlineCheck != nil && out.staged.inlineCheck.repairedPackets > 0 {
 			d.recordALACDamage(ctx, out, &domain.ALACDamage{PatchedPackets: out.staged.inlineCheck.repairedPackets})
 		}
-		if err := d.verifyStaged(ctx, backend, out); err != nil {
-			verifySpan.End("err", err.Error())
+		stopVerifyWatch := d.watchSlowStage(ctx, d.slowThresholds().Decrypt, domain.WaitDecryptSlow, "decrypt", "verifying audio integrity")
+		verifyErr := d.verifyStaged(ctx, backend, out)
+		stopVerifyWatch()
+		if verifyErr != nil {
+			verifySpan.End("err", verifyErr.Error())
 			if !out.allowALACRepair || alreadyRepairedInline {
-				stopVerifyWatch()
-				return fmt.Errorf("%s: %w", out.labels.integrityFailed, err)
+				return fmt.Errorf("%s: %w", out.labels.integrityFailed, verifyErr)
 			}
 			// The repair re-verifies, so reaching the mark below still means
 			// the file passed a real check.
 			repairSpan := logging.BeginPerfSpan(ctx, d.logger, "alac_repair", "codec", out.codec)
 			if err := d.repairALACOutput(ctx, backend, out); err != nil {
 				repairSpan.End("err", err.Error())
-				stopVerifyWatch()
 				return err
 			}
 			repairSpan.End()
@@ -185,7 +185,6 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 		if out.timings != nil {
 			out.timings.verify += time.Since(verifyStart)
 		}
-		stopVerifyWatch()
 		set(domain.ItemSaving, out.labels.verified, markVerified)
 	}
 	// AAC variants name no sample rate in the master playlist, so the staged

@@ -9,7 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -785,5 +787,187 @@ func TestAwaitEnrichPublishesWaitNoticeAndClearsOnFinish(t *testing.T) {
 	}
 	if run.item.WaitNotice != nil {
 		t.Fatalf("WaitNotice remained set after awaitEnrich completed: %+v", run.item.WaitNotice)
+	}
+}
+
+// Regression test: an audio run must NOT fail when a slow standalone cover hits
+// its post-detach background timeout; instead, the timeout starts only after
+// detachment, audio completes cleanly, and detached cover states are still
+// persisted (album done, artist failed).
+func TestProcessRecordRunCoverBackgroundTimeoutDoesNotFailAudioRun(t *testing.T) {
+	t.Parallel()
+	catalog := fakeDownloaderCatalog{
+		albums: map[string]applemusic.Collection{
+			"alb-long": {
+				ID:         "alb-long",
+				Name:       "Long Album",
+				Artist:     "Artist",
+				ArtistID:   "art-long",
+				ArtworkURL: "https://art.test/album/{w}x{h}bb.jpg",
+				Tracks: []applemusic.Song{{
+					ID:               "song-1",
+					Name:             "Track One",
+					ArtistName:       "Artist",
+					AlbumName:        "Long Album",
+					AlbumArtist:      "Artist",
+					AlbumArtistID:    "art-long",
+					AlbumID:          "alb-long",
+					DiscNumber:       1,
+					TrackNumber:      1,
+					AlbumArtworkURL:  "https://art.test/album/{w}x{h}bb.jpg",
+					DurationInMillis: 1000,
+				}},
+			},
+		},
+		artist: applemusic.Artist{
+			ID:         "art-long",
+			Name:       "Artist",
+			ArtworkURL: "https://art.test/artist-stuck/{w}x{h}bb.jpg",
+		},
+		cover: func(ctx context.Context, url, _, _ string) ([]byte, error) {
+			if strings.Contains(url, "artist-stuck") {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return []byte("album-bytes"), nil
+		},
+	}
+
+	cfg := config.Default()
+	cfg.Download.DownloadsDir = t.TempDir()
+	cfg.Download.TempDir = t.TempDir()
+	cfg.Download.SaveAlbumCover = true
+	cfg.Download.SaveArtistCover = true
+
+	d := newTestDownloader(&Downloader{
+		cfg:                       cfg,
+		catalog:                   catalog,
+		wrapper:                   &fakeDownloaderWrapper{status: wrapper.Status{Ready: true, LoggedIn: true, Regions: []string{"jp"}}},
+		background:                &sync.WaitGroup{},
+		standaloneCoverGrace:      15 * time.Millisecond,
+		standaloneCoverBackground: 25 * time.Millisecond,
+	})
+	d.standaloneCoverState = newStandaloneCoverState()
+
+	existingTrack := filepath.Join(cfg.Download.DownloadsDir, "existing.m4a")
+	if err := os.WriteFile(existingTrack, []byte("existing"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := &detachTestRecordReporter{
+		recordingReporter: recordingReporter{},
+		job: domain.Job{
+			ID: "job-long", ResourceKind: domain.ResourceAlbum, ResourceID: "alb-long",
+			Input: "https://music.apple.com/jp/album/alb-long", Storefront: "jp",
+		},
+		items: []domain.JobItem{{ID: "item-1", JobID: "job-long", AdamID: "song-1", Index: 1, Title: "Track One"}},
+		plan: jobs.Plan{
+			Scope: jobs.ScopeAudio,
+			Slots: []jobs.PlannedSlot{{
+				ItemID: "item-1", Position: 1, FixedPath: existingTrack,
+				FileKey: domain.FileKey{SongID: "song-1", Slot: domain.SlotMain},
+			}},
+		},
+	}
+
+	if err := d.processRecordRun(t.Context(), rec.job, rec); err != nil {
+		t.Fatalf("processRecordRun() failed on detached cover timeout: %v", err)
+	}
+	waitCtx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if err := d.Wait(waitCtx); err != nil {
+		t.Fatalf("Downloader.Wait() error = %v", err)
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if rec.cover != domain.CoverDone || rec.artist != domain.CoverFailed {
+		t.Fatalf("cover states = (cover:%q, artist:%q), want (done, failed)", rec.cover, rec.artist)
+	}
+}
+
+// Regression test: resolveMetadata's slow-stage watchdog must not race with
+// retry state updates, progressGate flushes, or item metadata writes under -race.
+func TestResolveMetadataWaitTimerRaceFreeUnderRetries(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	catalog := fakeDownloaderCatalog{
+		song: applemusic.Song{ID: "s-race", Name: "Resolved", ArtistName: "Artist", AlbumName: "Album", DurationInMillis: 120000},
+		songHook: func(ctx context.Context, _ string) error {
+			n := calls.Add(1)
+			select {
+			case <-time.After(15 * time.Millisecond):
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			if n == 1 {
+				return errors.New("transient catalog blip")
+			}
+			return nil
+		},
+	}
+	cfg := config.Default()
+	cfg.Download.MaxAttempts = 2
+	d := newTestDownloader(&Downloader{
+		cfg:       cfg,
+		catalog:   catalog,
+		slowStage: slowStageThresholds{Resolve: 5 * time.Millisecond},
+	})
+	rep := &recordingReporter{}
+	song := applemusic.Song{ID: "s-race", Name: "Initial"}
+	item := domain.JobItem{ID: "it-race", JobID: "j-race", AdamID: "s-race", Status: domain.ItemResolving}
+	run := d.newTrackRun(domain.Job{ID: "j-race"}, item, song, trackTarget{storefront: "jp", collectionType: applemusic.TypeAlbum}, newTrackMetadataResolver(d, "jp"), rep)
+
+	ctx := withWaitNoticeSink(t.Context(), func(n *domain.WaitNotice) {
+		run.setWaitNotice(t.Context(), n)
+	})
+	if err := run.resolveMetadata(ctx); err != nil {
+		t.Fatalf("resolveMetadata() error = %v", err)
+	}
+	if run.item.WaitNotice != nil {
+		t.Fatalf("WaitNotice remained set after resolveMetadata: %+v", run.item.WaitNotice)
+	}
+	if run.item.Title != "Resolved" {
+		t.Fatalf("item.Title = %q, want Resolved", run.item.Title)
+	}
+}
+
+// Regression test: for playlist/station tracks with multiple candidate artwork
+// URLs, coverCache shares one fetch budget across candidates and preserves a
+// non-retryable ErrCoverTimeout even if a later candidate returns 404.
+func TestCoverCacheMultiURLRespectsSingleBudgetAndPreservesNonRetryableTimeout(t *testing.T) {
+	t.Parallel()
+	var url1Calls, url2Calls atomic.Int32
+	fetcher := fakeDownloaderCatalog{
+		cover: func(_ context.Context, url, _, size string) ([]byte, error) {
+			if strings.Contains(url, "song-timeout") {
+				url1Calls.Add(1)
+				return nil, applemusic.WrapCoverTimeout(size, errors.New("edge stalled"))
+			}
+			url2Calls.Add(1)
+			return nil, errors.New("cover request failed: 404 Not Found")
+		},
+	}
+	cfg := config.Default()
+	cfg.Download.EmbedCover = true
+	cfg.Download.MaxAttempts = 3
+	d := newTestDownloader(&Downloader{
+		cfg:     cfg,
+		catalog: fetcher,
+		covers:  &coverCache{fetcher: fetcher, budget: 80 * time.Millisecond, results: make(map[coverCacheKey]*coverCacheResult), maxBytes: defaultCoverCacheBytes},
+	})
+	song := applemusic.Song{
+		ID:              "s-pl",
+		ArtworkURL:      "https://art.test/song-timeout/{w}x{h}bb.jpg",
+		AlbumArtworkURL: "https://art.test/album-404/{w}x{h}bb.jpg",
+	}
+	res := fetchCoverAsync(t.Context(), d.backend(), cfg, song, applemusic.TypePlaylist, cfg.Download.MaxAttempts, nil)
+	if !errors.Is(res.err, applemusic.ErrCoverTimeout) {
+		t.Fatalf("fetchCoverAsync err = %v, want ErrCoverTimeout", res.err)
+	}
+	if res.attempts != 1 {
+		t.Fatalf("fetchCoverAsync attempts = %d, want 1 (non-retryable timeout must not be masked by later 404)", res.attempts)
+	}
+	if url1Calls.Load() != 1 || url2Calls.Load() != 1 {
+		t.Fatalf("calls = (url1:%d, url2:%d), want (1, 1)", url1Calls.Load(), url2Calls.Load())
 	}
 }

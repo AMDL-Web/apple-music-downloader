@@ -241,14 +241,15 @@ func (r *trackRun) publishLocked(ctx context.Context) {
 	r.lastStatus = r.item.Status
 	r.lastProgress = r.item.Progress
 	r.gate.emitted()
+	snap := r.item
 	if pub, ok := r.base.(itemProgressPublisher); ok {
-		_ = pub.PublishItemProgress(ctx, &r.item, func() domain.Event {
-			return itemProgressEvent(r.job.ID, r.item)
+		_ = pub.PublishItemProgress(ctx, &snap, func() domain.Event {
+			return itemProgressEvent(r.job.ID, snap)
 		})
 		return
 	}
-	_ = r.base.UpdateItem(ctx, &r.item)
-	_ = r.base.Event(ctx, itemProgressEvent(r.job.ID, r.item))
+	_ = r.base.UpdateItem(ctx, &snap)
+	_ = r.base.Event(ctx, itemProgressEvent(r.job.ID, snap))
 }
 
 func (r *trackRun) setWaitNotice(ctx context.Context, notice *domain.WaitNotice) {
@@ -384,13 +385,14 @@ func (r *trackRun) process(ctx context.Context) error {
 }
 
 func (r *trackRun) resolveMetadata(ctx context.Context) error {
-	stopWatch := r.d.watchSlowStage(ctx, r.d.slowThresholds().Resolve, domain.WaitCatalogSlow, "resolve", "waiting for Apple Music catalog metadata")
-	defer stopWatch()
 	d, item := r.d, &r.item
 	attempts := clampAttempts(r.maxAttempts())
 	song, metadataAttempts, err := retryValue(ctx, r.maxAttempts(), retryBackoff, func(attempt int) (applemusic.Song, error) {
 		d.setItemAttempt(ctx, r.reporter, item, "metadata", attempt, attempts, fmt.Sprintf("Fetching track metadata (%d/%d)", attempt, attempts))
-		return r.metadata.song(ctx, r.initial, r.target.collectionType)
+		stopWatch := r.d.watchSlowStage(ctx, r.d.slowThresholds().Resolve, domain.WaitCatalogSlow, "resolve", "waiting for Apple Music catalog metadata")
+		song, err := r.metadata.song(ctx, r.initial, r.target.collectionType)
+		stopWatch()
+		return song, err
 	}, func(failure retryFailure) {
 		d.setRetryFailure(ctx, r.reporter, item, "metadata", "metadata", failure)
 		d.emitRetryEvent(ctx, r.reporter, r.job.ID, item, "metadata", "", failure)
@@ -486,10 +488,9 @@ func (e *trackEnrichment) recordCoverEvent(ev applemusic.CoverEvent) {
 	cp := ev
 	e.coverEvent.Store(&cp)
 	e.eventMu.Lock()
-	cb := e.onCoverEvent
-	e.eventMu.Unlock()
-	if cb != nil {
-		cb(ev)
+	defer e.eventMu.Unlock()
+	if e.onCoverEvent != nil {
+		e.onCoverEvent(ev)
 	}
 }
 
