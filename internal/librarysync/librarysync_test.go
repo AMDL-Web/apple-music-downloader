@@ -576,3 +576,28 @@ func TestRefusedPassMarksTheGivenToken(t *testing.T) {
 		t.Fatal("the given token Apple refused is not marked")
 	}
 }
+
+// Status reports the persisted anchor size on cold start before any poll runs,
+// and drops to 0 after ResetAnchor so clients detect stale anchors across restarts.
+func TestStatusLoadsPersistedAnchorSizeBeforeFirstPoll(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	cfg.LibrarySync.Enabled = false
+	store := &fakeStore{
+		anchor: []domain.LibraryAnchorEntry{
+			{SongID: "i.1", Name: "One"},
+			{SongID: "i.2", Name: "Two"},
+			{SongID: "i.3", Name: "Three"},
+		},
+	}
+	w := New(config.NewStore(cfg), nil, nil, &fakeLibrary{}, store, &fakeSubmitter{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if st := w.statusOf(t); st.AnchorSize != 3 {
+		t.Fatalf("cold-start Status AnchorSize = %d, want 3", st.AnchorSize)
+	}
+	if _, err := w.ResetAnchor(context.Background(), testAccount); err != nil {
+		t.Fatal(err)
+	}
+	if st := w.statusOf(t); st.AnchorSize != 0 {
+		t.Fatalf("post-reset Status AnchorSize = %d, want 0", st.AnchorSize)
+	}
+}

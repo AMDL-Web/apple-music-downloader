@@ -8329,6 +8329,186 @@ func (msgs Messages) AccountSyncResetBtn() string {
 	return Catalog.Format(msgs.locale, "accountSyncResetBtn", nil)
 }
 
+// SyncGuideTitle says "Turn on library sync"
+// in the language the app shows.
+func SyncGuideTitle() string {
+	return i18n.Say(func(l string) string { return In(l).SyncGuideTitle() })
+}
+
+// SyncGuideTitle says "Turn on library sync"
+// in the language of msgs.
+func (msgs Messages) SyncGuideTitle() string {
+	return Catalog.Format(msgs.locale, "syncGuideTitle", nil)
+}
+
+// SyncGuideResumeTitle says "Resume library sync"
+// in the language the app shows.
+func SyncGuideResumeTitle() string {
+	return i18n.Say(func(l string) string { return In(l).SyncGuideResumeTitle() })
+}
+
+// SyncGuideResumeTitle says "Resume library sync"
+// in the language of msgs.
+func (msgs Messages) SyncGuideResumeTitle() string {
+	return Catalog.Format(msgs.locale, "syncGuideResumeTitle", nil)
+}
+
+// SyncGuideHowItWorks says "Only albums newly added to Apple Music from now on will be downloaded automatically — your existing library will no…"
+// in the language the app shows.
+func SyncGuideHowItWorks() string {
+	return i18n.Say(func(l string) string { return In(l).SyncGuideHowItWorks() })
+}
+
+// SyncGuideHowItWorks says "Only albums newly added to Apple Music from now on will be downloaded automatically — your existing library will no…"
+// in the language of msgs.
+func (msgs Messages) SyncGuideHowItWorks() string {
+	return Catalog.Format(msgs.locale, "syncGuideHowItWorks", nil)
+}
+
+// SyncGuideExistingHint says "To download albums already in your Apple Music library, add them on demand from the Library tab."
+// in the language the app shows.
+func SyncGuideExistingHint() string {
+	return i18n.Say(func(l string) string { return In(l).SyncGuideExistingHint() })
+}
+
+// SyncGuideExistingHint says "To download albums already in your Apple Music library, add them on demand from the Library tab."
+// in the language of msgs.
+func (msgs Messages) SyncGuideExistingHint() string {
+	return Catalog.Format(msgs.locale, "syncGuideExistingHint", nil)
+}
+
+// SyncGuideAccountsLabel says "Accounts to watch"
+// in the language the app shows.
+func SyncGuideAccountsLabel() string {
+	return i18n.Say(func(l string) string { return In(l).SyncGuideAccountsLabel() })
+}
+
+// SyncGuideAccountsLabel says "Accounts to watch"
+// in the language of msgs.
+func (msgs Messages) SyncGuideAccountsLabel() string {
+	return Catalog.Format(msgs.locale, "syncGuideAccountsLabel", nil)
+}
+
+// SyncGuideHasAnchorBadge says "Previous checkpoint"
+// in the language the app shows.
+func SyncGuideHasAnchorBadge() string {
+	return i18n.Say(func(l string) string { return In(l).SyncGuideHasAnchorBadge() })
+}
+
+// SyncGuideHasAnchorBadge says "Previous checkpoint"
+// in the language of msgs.
+func (msgs Messages) SyncGuideHasAnchorBadge() string {
+	return Catalog.Format(msgs.locale, "syncGuideHasAnchorBadge", nil)
+}
+
+// SyncGuideAlsoEnableMaster says "Also turn on “Watch my library”"
+// in the language the app shows.
+func SyncGuideAlsoEnableMaster() string {
+	return i18n.Say(func(l string) string { return In(l).SyncGuideAlsoEnableMaster() })
+}
+
+// SyncGuideAlsoEnableMaster says "Also turn on “Watch my library”"
+// in the language of msgs.
+func (msgs Messages) SyncGuideAlsoEnableMaster() string {
+	return Catalog.Format(msgs.locale, "syncGuideAlsoEnableMaster", nil)
+}
+
+// SyncGuideAlsoEnableMasterHelp says "Selected accounts will not poll while the master switch is off."
+// in the language the app shows.
+func SyncGuideAlsoEnableMasterHelp() string {
+	return i18n.Say(func(l string) string { return In(l).SyncGuideAlsoEnableMasterHelp() })
+}
+
+// SyncGuideAlsoEnableMasterHelp says "Selected accounts will not poll while the master switch is off."
+// in the language of msgs.
+func (msgs Messages) SyncGuideAlsoEnableMasterHelp() string {
+	return Catalog.Format(msgs.locale, "syncGuideAlsoEnableMasterHelp", nil)
+}
+
+// SyncGuideStaleTitle says "Previous sync checkpoint found"
+// in the language the app shows.
+func SyncGuideStaleTitle() string {
+	return i18n.Say(func(l string) string { return In(l).SyncGuideStaleTitle() })
+}
+
+// SyncGuideStaleTitle says "Previous sync checkpoint found"
+// in the language of msgs.
+func (msgs Messages) SyncGuideStaleTitle() string {
+	return Catalog.Format(msgs.locale, "syncGuideStaleTitle", nil)
+}
+
+// SyncGuideStaleBody says "Albums added to Apple Music while sync was off may be queued automatically. Choose where to start:"
+// in the language the app shows.
+func SyncGuideStaleBody() string {
+	return i18n.Say(func(l string) string { return In(l).SyncGuideStaleBody() })
+}
+
+// SyncGuideStaleBody says "Albums added to Apple Music while sync was off may be queued automatically. Choose where to start:"
+// in the language of msgs.
+func (msgs Messages) SyncGuideStaleBody() string {
+	return Catalog.Format(msgs.locale, "syncGuideStaleBody", nil)
+}
+
+// SyncGuideStartFresh says "Start fresh from now"
+// in the language the app shows.
+func SyncGuideStartFresh() string {
+	return i18n.Say(func(l string) string { return In(l).SyncGuideStartFresh() })
+}
+
+// SyncGuideStartFresh says "Start fresh from now"
+// in the language of msgs.
+func (msgs Messages) SyncGuideStartFresh() string {
+	return Catalog.Format(msgs.locale, "syncGuideStartFresh", nil)
+}
+
+// SyncGuideStartFreshDesc says "Resets the old checkpoint and skips albums added while paused; only future additions will download."
+// in the language the app shows.
+func SyncGuideStartFreshDesc() string {
+	return i18n.Say(func(l string) string { return In(l).SyncGuideStartFreshDesc() })
+}
+
+// SyncGuideStartFreshDesc says "Resets the old checkpoint and skips albums added while paused; only future additions will download."
+// in the language of msgs.
+func (msgs Messages) SyncGuideStartFreshDesc() string {
+	return Catalog.Format(msgs.locale, "syncGuideStartFreshDesc", nil)
+}
+
+// SyncGuideContinueOld says "Continue from last checkpoint"
+// in the language the app shows.
+func SyncGuideContinueOld() string {
+	return i18n.Say(func(l string) string { return In(l).SyncGuideContinueOld() })
+}
+
+// SyncGuideContinueOld says "Continue from last checkpoint"
+// in the language of msgs.
+func (msgs Messages) SyncGuideContinueOld() string {
+	return Catalog.Format(msgs.locale, "syncGuideContinueOld", nil)
+}
+
+// SyncGuideContinueOldDesc says "Keeps the old checkpoint and automatically queues albums added while sync was off."
+// in the language the app shows.
+func SyncGuideContinueOldDesc() string {
+	return i18n.Say(func(l string) string { return In(l).SyncGuideContinueOldDesc() })
+}
+
+// SyncGuideContinueOldDesc says "Keeps the old checkpoint and automatically queues albums added while sync was off."
+// in the language of msgs.
+func (msgs Messages) SyncGuideContinueOldDesc() string {
+	return Catalog.Format(msgs.locale, "syncGuideContinueOldDesc", nil)
+}
+
+// SyncGuideConfirm says "Enable sync"
+// in the language the app shows.
+func SyncGuideConfirm() string {
+	return i18n.Say(func(l string) string { return In(l).SyncGuideConfirm() })
+}
+
+// SyncGuideConfirm says "Enable sync"
+// in the language of msgs.
+func (msgs Messages) SyncGuideConfirm() string {
+	return Catalog.Format(msgs.locale, "syncGuideConfirm", nil)
+}
+
 // AccountStartOverFor says "Start over {name}"
 // in the language the app shows.
 func AccountStartOverFor(name string) string {
@@ -10463,6 +10643,18 @@ func StoreLibrarySyncResetDone() string {
 // in the language of msgs.
 func (msgs Messages) StoreLibrarySyncResetDone() string {
 	return Catalog.Format(msgs.locale, "storeLibrarySyncResetDone", nil)
+}
+
+// StoreLibrarySyncEnabled says "Library sync enabled"
+// in the language the app shows.
+func StoreLibrarySyncEnabled() string {
+	return i18n.Say(func(l string) string { return In(l).StoreLibrarySyncEnabled() })
+}
+
+// StoreLibrarySyncEnabled says "Library sync enabled"
+// in the language of msgs.
+func (msgs Messages) StoreLibrarySyncEnabled() string {
+	return Catalog.Format(msgs.locale, "storeLibrarySyncEnabled", nil)
 }
 
 // StoreBackendTimeout says "the backend did not answer in time"

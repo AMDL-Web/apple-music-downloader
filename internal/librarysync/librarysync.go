@@ -138,6 +138,7 @@ type accountState struct {
 	lastSubmitted  int
 	totalSubmitted int
 	anchorSize     int
+	anchorLoaded   bool
 	// idleReason is remembered so an account that cannot run (no token) says
 	// so once per distinct reason rather than every tick.
 	idleReason string
@@ -471,6 +472,7 @@ func (w *Watcher) Status(ctx context.Context) (Status, error) {
 	}
 	for _, a := range accounts {
 		st := w.state(a.ID)
+		w.ensureAnchorLoaded(ctx, st)
 		st.mu.Lock()
 		out.Accounts = append(out.Accounts, AccountStatus{
 			AccountID: a.ID, Name: a.Name, Region: a.Region, Enabled: a.LibrarySync,
@@ -485,9 +487,35 @@ func (w *Watcher) Status(ctx context.Context) (Status, error) {
 	return out, nil
 }
 
+// ensureAnchorLoaded populates st.anchorSize from the persistent anchor store
+// on cold start (before the first poll runs) so GET /api/v1/library-sync
+// accurately reports existing anchors across restarts.
+func (w *Watcher) ensureAnchorLoaded(ctx context.Context, st *accountState) {
+	st.mu.Lock()
+	loaded := st.anchorLoaded
+	st.mu.Unlock()
+	if loaded || w.store == nil {
+		return
+	}
+	st.anchorMu.Lock()
+	defer st.anchorMu.Unlock()
+	st.mu.Lock()
+	if st.anchorLoaded {
+		st.mu.Unlock()
+		return
+	}
+	st.mu.Unlock()
+	anchor, err := w.store.LoadLibrarySyncAnchor(ctx, st.id)
+	if err != nil {
+		return
+	}
+	st.setAnchorSize(len(anchor))
+}
+
 func (st *accountState) setAnchorSize(n int) {
 	st.mu.Lock()
 	st.anchorSize = n
+	st.anchorLoaded = true
 	st.mu.Unlock()
 }
 

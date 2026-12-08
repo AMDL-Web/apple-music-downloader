@@ -155,7 +155,13 @@ func (a *App) accountListRow(k *Tokens, id string, canAdd func() bool) {
 					return locales.AccountLibrarySyncFor(accountLabel(acc))
 				}).
 				OnChange(func() {
-					s.SetAccountLibrarySync(id, syncSig.Peek())
+					next := syncSig.Peek()
+					if next && a.shouldGuideAccountLibrarySync(id) {
+						syncSig.Set(false)
+						a.openSyncGuide(syncGuideFromAccount, id)
+						return
+					}
+					s.SetAccountLibrarySync(id, next)
 					a.Sync()
 				})
 		})

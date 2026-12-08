@@ -56,7 +56,7 @@ func (b *Backend) handler() http.Handler {
 		writeJSON(w, http.StatusOK, demoLibrarySync)
 	})
 	m.HandleFunc("POST /api/v1/library-sync/reset", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, client.LibrarySyncReset{Account: demoAccountID, Cleared: true, Status: demoLibrarySync})
+		writeJSON(w, http.StatusOK, client.LibrarySyncReset{Account: demoAccountID, Cleared: 1, Status: demoLibrarySync})
 	})
 	m.HandleFunc("GET /api/v1/hooks", b.listHooks)
 	m.HandleFunc("PUT /api/v1/hooks", b.setHooksEnabled)
