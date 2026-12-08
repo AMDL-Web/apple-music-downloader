@@ -340,10 +340,13 @@ func (c *apiClient) submitAndWait(ctx context.Context, urls []string, overrides 
 				if isTerminalJobStatus(st) {
 					continue
 				}
-				var job downloadJobSummary
-				if err := c.getJSON(ctx, "/api/v1/downloads/"+url.PathEscape(id), &job); err != nil {
+				var detail struct {
+					Job downloadJobSummary `json:"job"`
+				}
+				if err := c.getJSON(ctx, "/api/v1/downloads/"+url.PathEscape(id), &detail); err != nil {
 					return submitOutcome{}, fmt.Errorf("poll job %s: %w", id, err)
 				}
+				job := detail.Job
 				tracked[id] = job.Status
 				if !isTerminalJobStatus(job.Status) {
 					activeTracked++
