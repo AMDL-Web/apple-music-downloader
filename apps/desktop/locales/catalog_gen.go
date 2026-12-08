@@ -4633,6 +4633,186 @@ func (msgs Messages) LibrarySyncNowLabel() string {
 	return Catalog.Format(msgs.locale, "librarySyncNowLabel", nil)
 }
 
+// LibrarySyncing says "Syncing…"
+// in the language the app shows.
+func LibrarySyncing() string {
+	return i18n.Say(func(l string) string { return In(l).LibrarySyncing() })
+}
+
+// LibrarySyncing says "Syncing…"
+// in the language of msgs.
+func (msgs Messages) LibrarySyncing() string {
+	return Catalog.Format(msgs.locale, "librarySyncing", nil)
+}
+
+// LibrarySyncingTitle says "Syncing Apple Music library"
+// in the language the app shows.
+func LibrarySyncingTitle() string {
+	return i18n.Say(func(l string) string { return In(l).LibrarySyncingTitle() })
+}
+
+// LibrarySyncingTitle says "Syncing Apple Music library"
+// in the language of msgs.
+func (msgs Messages) LibrarySyncingTitle() string {
+	return Catalog.Format(msgs.locale, "librarySyncingTitle", nil)
+}
+
+// LibrarySyncingConnecting says "Connecting to Apple Music…"
+// in the language the app shows.
+func LibrarySyncingConnecting() string {
+	return i18n.Say(func(l string) string { return In(l).LibrarySyncingConnecting() })
+}
+
+// LibrarySyncingConnecting says "Connecting to Apple Music…"
+// in the language of msgs.
+func (msgs Messages) LibrarySyncingConnecting() string {
+	return Catalog.Format(msgs.locale, "librarySyncingConnecting", nil)
+}
+
+// LibrarySyncingLists says "Reading your library…"
+// in the language the app shows.
+func LibrarySyncingLists() string {
+	return i18n.Say(func(l string) string { return In(l).LibrarySyncingLists() })
+}
+
+// LibrarySyncingLists says "Reading your library…"
+// in the language of msgs.
+func (msgs Messages) LibrarySyncingLists() string {
+	return Catalog.Format(msgs.locale, "librarySyncingLists", nil)
+}
+
+// LibrarySyncingPages says "Read {pages} pages so far…"
+// in the language the app shows.
+func LibrarySyncingPages(pages int) string {
+	return i18n.Say(func(l string) string { return In(l).LibrarySyncingPages(pages) })
+}
+
+// LibrarySyncingPages says "Read {pages} pages so far…"
+// in the language of msgs.
+func (msgs Messages) LibrarySyncingPages(pages int) string {
+	return Catalog.Format(msgs.locale, "librarySyncingPages", map[string]any{"pages": pages})
+}
+
+// LibrarySyncingPlaylists says "Syncing playlist tracks ({done} / {total})"
+// in the language the app shows.
+func LibrarySyncingPlaylists(done int, total int) string {
+	return i18n.Say(func(l string) string { return In(l).LibrarySyncingPlaylists(done, total) })
+}
+
+// LibrarySyncingPlaylists says "Syncing playlist tracks ({done} / {total})"
+// in the language of msgs.
+func (msgs Messages) LibrarySyncingPlaylists(done int, total int) string {
+	return Catalog.Format(msgs.locale, "librarySyncingPlaylists", map[string]any{"done": done, "total": total})
+}
+
+// LibrarySyncingHint says "Items appear here progressively as they sync."
+// in the language the app shows.
+func LibrarySyncingHint() string {
+	return i18n.Say(func(l string) string { return In(l).LibrarySyncingHint() })
+}
+
+// LibrarySyncingHint says "Items appear here progressively as they sync."
+// in the language of msgs.
+func (msgs Messages) LibrarySyncingHint() string {
+	return Catalog.Format(msgs.locale, "librarySyncingHint", nil)
+}
+
+// LibrarySyncingBanner says "Syncing library"
+// in the language the app shows.
+func LibrarySyncingBanner() string {
+	return i18n.Say(func(l string) string { return In(l).LibrarySyncingBanner() })
+}
+
+// LibrarySyncingBanner says "Syncing library"
+// in the language of msgs.
+func (msgs Messages) LibrarySyncingBanner() string {
+	return Catalog.Format(msgs.locale, "librarySyncingBanner", nil)
+}
+
+// LibrarySyncCountPair says "{label} {read}/{total}"
+// in the language the app shows.
+func LibrarySyncCountPair(label string, read int, total int) string {
+	return i18n.Say(func(l string) string { return In(l).LibrarySyncCountPair(label, read, total) })
+}
+
+// LibrarySyncCountPair says "{label} {read}/{total}"
+// in the language of msgs.
+func (msgs Messages) LibrarySyncCountPair(label string, read int, total int) string {
+	return Catalog.Format(msgs.locale, "librarySyncCountPair", map[string]any{"label": label, "read": read, "total": total})
+}
+
+// LibraryLoadingMore says "Loading {loaded} / {total}…"
+// in the language the app shows.
+func LibraryLoadingMore(loaded int, total int) string {
+	return i18n.Say(func(l string) string { return In(l).LibraryLoadingMore(loaded, total) })
+}
+
+// LibraryLoadingMore says "Loading {loaded} / {total}…"
+// in the language of msgs.
+func (msgs Messages) LibraryLoadingMore(loaded int, total int) string {
+	return Catalog.Format(msgs.locale, "libraryLoadingMore", map[string]any{"loaded": loaded, "total": total})
+}
+
+// LibrarySyncFailedTitle says "Library sync failed"
+// in the language the app shows.
+func LibrarySyncFailedTitle() string {
+	return i18n.Say(func(l string) string { return In(l).LibrarySyncFailedTitle() })
+}
+
+// LibrarySyncFailedTitle says "Library sync failed"
+// in the language of msgs.
+func (msgs Messages) LibrarySyncFailedTitle() string {
+	return Catalog.Format(msgs.locale, "librarySyncFailedTitle", nil)
+}
+
+// LibraryReasonDisabled says "This account's Apple library is turned off. Enable it in Settings → Account."
+// in the language the app shows.
+func LibraryReasonDisabled() string {
+	return i18n.Say(func(l string) string { return In(l).LibraryReasonDisabled() })
+}
+
+// LibraryReasonDisabled says "This account's Apple library is turned off. Enable it in Settings → Account."
+// in the language of msgs.
+func (msgs Messages) LibraryReasonDisabled() string {
+	return Catalog.Format(msgs.locale, "libraryReasonDisabled", nil)
+}
+
+// LibraryReasonNoToken says "Sign in to your Apple Music account in Settings → Account to browse your library."
+// in the language the app shows.
+func LibraryReasonNoToken() string {
+	return i18n.Say(func(l string) string { return In(l).LibraryReasonNoToken() })
+}
+
+// LibraryReasonNoToken says "Sign in to your Apple Music account in Settings → Account to browse your library."
+// in the language of msgs.
+func (msgs Messages) LibraryReasonNoToken() string {
+	return Catalog.Format(msgs.locale, "libraryReasonNoToken", nil)
+}
+
+// LibraryReasonTokenRefused says "Apple refused this account's session token. Sign in again in Settings → Account."
+// in the language the app shows.
+func LibraryReasonTokenRefused() string {
+	return i18n.Say(func(l string) string { return In(l).LibraryReasonTokenRefused() })
+}
+
+// LibraryReasonTokenRefused says "Apple refused this account's session token. Sign in again in Settings → Account."
+// in the language of msgs.
+func (msgs Messages) LibraryReasonTokenRefused() string {
+	return Catalog.Format(msgs.locale, "libraryReasonTokenRefused", nil)
+}
+
+// LibraryOpenAccountSettings says "Account settings"
+// in the language the app shows.
+func LibraryOpenAccountSettings() string {
+	return i18n.Say(func(l string) string { return In(l).LibraryOpenAccountSettings() })
+}
+
+// LibraryOpenAccountSettings says "Account settings"
+// in the language of msgs.
+func (msgs Messages) LibraryOpenAccountSettings() string {
+	return Catalog.Format(msgs.locale, "libraryOpenAccountSettings", nil)
+}
+
 // LibraryCountFiltered says "{shown} of {total}"
 // in the language the app shows.
 func LibraryCountFiltered(shown int, total string) string {
@@ -10367,6 +10547,18 @@ func StoreSyncingLibrary() string {
 // in the language of msgs.
 func (msgs Messages) StoreSyncingLibrary() string {
 	return Catalog.Format(msgs.locale, "storeSyncingLibrary", nil)
+}
+
+// StoreSyncAlreadyRunning says "Apple Music library sync is already in progress"
+// in the language the app shows.
+func StoreSyncAlreadyRunning() string {
+	return i18n.Say(func(l string) string { return In(l).StoreSyncAlreadyRunning() })
+}
+
+// StoreSyncAlreadyRunning says "Apple Music library sync is already in progress"
+// in the language of msgs.
+func (msgs Messages) StoreSyncAlreadyRunning() string {
+	return Catalog.Format(msgs.locale, "storeSyncAlreadyRunning", nil)
 }
 
 // StoreDownloadingItem says "Downloading {name}"

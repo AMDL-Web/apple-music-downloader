@@ -104,7 +104,7 @@ func TestActivityWrapsLongLines(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	const w = 1280
-	_, _, tt := newDetailTester(t, w, 800)
+	a, j, tt := newDetailTester(t, w, 800)
 	r, ok := tt.Find(longActivity)
 	if !ok {
 		t.Fatalf("no long activity line in %q", tt.Texts())
@@ -115,6 +115,41 @@ func TestActivityWrapsLongLines(t *testing.T) {
 	}
 	if r.H < 40 {
 		t.Errorf("the line is %v tall: not wrapped", r.H)
+	}
+	// The next activity entry must start below the wrapped text's bottom, never overlapping it.
+	nextText := "Track 12 failed — wrapper /lyrics: context deadline exceeded"
+	nextR, ok := tt.Find(nextText)
+	if !ok {
+		t.Fatalf("next activity line missing in %q", tt.Texts())
+	}
+	if r.Y+r.H > nextR.Y+0.5 {
+		t.Errorf("wrapped activity row (bottom=%.1f, rect=%+v) overlaps next row (top=%.1f, rect=%+v)", r.Y+r.H, r, nextR.Y, nextR)
+	}
+
+	// Mixed CJK + unbroken HLS URL token at narrow width (240px activity pane)
+	// must also measure at the actual row width and never overlap the following row.
+	const hlsRetry = `第 12 首：正在重试 — download attempt 1/3 failed: select alac media: Get "https://aod.itunes.apple.com/itunes-assets/HLSMusic211/v4/9d/b3/5a/9db35a4d-d2b4-b95a-b116-16d81300dc89/P1480208326_lossless.m3u8": EOF`
+	const afterRetry = "已选择音质 ALAC 24/96"
+	now := time.Now()
+	j.Activity = []store.Activity{
+		{At: now.Add(-1 * time.Second), Text: "第 5 首 已保存 · 73.5 MB", Kind: store.ActivityDone},
+		{At: now.Add(-8 * time.Second), Text: hlsRetry, Kind: store.ActivityWarn},
+		{At: now.Add(-9 * time.Second), Text: afterRetry, Kind: store.ActivityInfo},
+		{At: now.Add(-10 * time.Second), Text: "解析到 13 首曲目", Kind: store.ActivityInfo},
+	}
+	a.Sync()
+	tt.Resize(960, 720)
+	tt.Frame()
+	retryR, ok := tt.Find(hlsRetry)
+	if !ok {
+		t.Fatalf("HLS retry line missing in %q", tt.Texts())
+	}
+	afterR, ok := tt.Find(afterRetry)
+	if !ok {
+		t.Fatalf("line after HLS retry missing in %q", tt.Texts())
+	}
+	if retryR.Y+retryR.H > afterR.Y+0.5 {
+		t.Errorf("CJK+URL activity row (bottom=%.1f, rect=%+v) overlaps next row (top=%.1f, rect=%+v)", retryR.Y+retryR.H, retryR, afterR.Y, afterR)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -519,5 +520,139 @@ func TestAppleGridScrollStaysAnchoredAcrossUnrelatedSync(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("Album 0199") || tt.HasText(anchorName) {
 		t.Errorf("filter update did not refresh memoized grid: texts=%q", tt.Texts())
+	}
+}
+
+// First-time Library open during an active initial sync shows clear sync
+// progress instead of "Nothing here yet", then progressively reveals albums
+// with a compact progress banner as pages land, and settles cleanly once done.
+func TestLibraryInitialSyncShowsProgressAndStreamsItems(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	var mu sync.Mutex
+	syncedCount := 0
+	syncing := true
+	const totalAlbums = 20
+
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/apple-library/status": func(w http.ResponseWriter, _ *http.Request) {
+			mu.Lock()
+			n, active := syncedCount, syncing
+			mu.Unlock()
+			entry := client.AppleLibraryAccountStatus{
+				AccountID: "cn", Name: "user@icloud.com", Region: "cn",
+				Default: true, Enabled: true, Available: true, State: "idle",
+				Counts: map[string]int{"albums": n, "songs": n * 10, "playlists": 0, "artists": 0},
+			}
+			if active {
+				entry.State = "running"
+				entry.Current = &client.AppleLibraryProgress{
+					ID: "als_init", Mode: "full", Trigger: "schedule", Phase: "lists", Kind: "albums",
+					PagesRead: max(1, n/5), Requests: max(2, n/5+1),
+					ItemsRead: map[string]int{"albums": n, "songs": n * 10},
+					Totals:    map[string]int{"albums": totalAlbums, "songs": totalAlbums * 10},
+				}
+			} else {
+				now := time.Now()
+				entry.LastSync = &client.AppleLibraryRun{ID: "als_init", Mode: "full", Trigger: "schedule", FinishedAt: &now, OK: true}
+			}
+			testkit.Reply(w, http.StatusOK, client.AppleLibraryStatus{Accounts: []client.AppleLibraryAccountStatus{entry}})
+		},
+		"GET /api/v1/apple-library/albums": func(w http.ResponseWriter, _ *http.Request) {
+			mu.Lock()
+			n := syncedCount
+			mu.Unlock()
+			items := make([]domain.AppleLibraryItem, n)
+			for i := range n {
+				id := strconv.Itoa(9500000 + i)
+				items[i] = domain.AppleLibraryItem{
+					Kind: "albums", ID: "l." + id, CatalogID: id,
+					Name: fmt.Sprintf("Synced Album %02d", i), ArtistName: "Artist",
+				}
+			}
+			testkit.Reply(w, http.StatusOK, client.AppleLibraryPage{Kind: "albums", Items: items, Total: n})
+		},
+	})
+	s := a.Store
+	run(func() bool { return s.Loaded })
+	a.Go(ScreenLibrary)
+	tt := stillTester(a.View, 1280, 800)
+	run(func() bool { return s.Library.AppleStatus == store.SearchReady && s.Library.AppleSyncing() })
+	tt.Frame()
+
+	// Phase 1: 0 items cached while syncing -> centered sync progress view, NOT "Nothing here yet".
+	if !tt.HasText("Syncing Apple Music library") {
+		t.Fatalf("expected syncing progress title, got %q", tt.Texts())
+	}
+	if tt.HasText("Nothing here yet") {
+		t.Fatalf("initial sync showed misleading empty state: %q", tt.Texts())
+	}
+	if !tt.HasText("Syncing…") {
+		t.Fatalf("sync button should show Syncing… while active: %q", tt.Texts())
+	}
+
+	// Phase 2: partial items arrive while sync continues -> grid appears progressively + compact banner.
+	mu.Lock()
+	syncedCount = 6
+	mu.Unlock()
+	tt.Advance(store.AppleSyncPollEvery + 50*time.Millisecond)
+	run(func() bool { tt.Frame(); return len(s.Library.Apple.Items) == 6 })
+	tt.Frame()
+	if !tt.HasText("Synced Album 00") || !tt.HasText("Syncing library") {
+		t.Fatalf("expected progressive grid + compact sync banner, got %q", tt.Texts())
+	}
+	if tt.HasText("Syncing Apple Music library") {
+		t.Fatalf("centered empty sync view should not duplicate compact banner once items appear: %q", tt.Texts())
+	}
+
+	// Phase 3: sync finishes -> banner clears, Sync now returns, final albums show.
+	mu.Lock()
+	syncedCount = totalAlbums
+	syncing = false
+	mu.Unlock()
+	tt.Advance(store.AppleSyncPollEvery + 50*time.Millisecond)
+	run(func() bool { tt.Frame(); return !s.Library.AppleSyncing() && len(s.Library.Apple.Items) == totalAlbums })
+	tt.Frame()
+	if tt.HasText("Syncing library") || !tt.HasText("Sync now") || !tt.HasText("Synced Album 00") {
+		t.Fatalf("post-sync state mismatch: %q", tt.Texts())
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("Untracked diagnostics: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("OwnedWrites diagnostics: %v", w)
+	}
+	if st := tt.StaticEffects(); len(st) > 0 {
+		t.Errorf("StaticEffects diagnostics: %v", st)
+	}
+}
+
+// When the initial sync fails with an empty cache, Library surfaces the error
+// with a retry action instead of showing a blank "Nothing here yet" state.
+func TestLibrarySyncFailedShowsRetry(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	now := time.Now()
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/apple-library/status": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.AppleLibraryStatus{Accounts: []client.AppleLibraryAccountStatus{{
+				AccountID: "cn", Region: "cn", Default: true, Enabled: true, Available: true, State: "failed",
+				LastSync: &client.AppleLibraryRun{ID: "als_err", Mode: "full", Trigger: "schedule", FinishedAt: &now, OK: false, Error: "upstream timeout"},
+				Counts:   map[string]int{"albums": 0},
+			}}})
+		},
+		"GET /api/v1/apple-library/albums": func(w http.ResponseWriter, _ *http.Request) {
+			testkit.Reply(w, http.StatusOK, client.AppleLibraryPage{Kind: "albums", Items: []domain.AppleLibraryItem{}, Total: 0})
+		},
+	})
+	s := a.Store
+	run(func() bool { return s.Loaded })
+	a.Go(ScreenLibrary)
+	tt := stillTester(a.View, 1280, 800)
+	run(func() bool { return s.Library.AppleStatus == store.SearchReady })
+	tt.Frame()
+	if !tt.HasText("Library sync failed") || !tt.HasText("upstream timeout") || !tt.HasText("Try again") {
+		t.Fatalf("expected sync failure state with retry button, got %q", tt.Texts())
 	}
 }

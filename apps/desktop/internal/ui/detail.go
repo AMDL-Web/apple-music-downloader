@@ -767,7 +767,7 @@ func (a *App) activity(k *Tokens, jobID string, width func() float32) {
 					// inside the column.
 					ui.Text(ev.Text).Style(s.FontSize(12), s.LineHeight(1.35), s.TextColor(col), s.Grow(1), s.Shrink(1), s.MinWidth(0))
 				})
-			}).EstimatedRowHeight(36)
+			}).RowStyle(s.Width(s.Fill)).EstimatedRowHeight(36)
 			listEl := list.Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0)).Key("activity").TrackScroll(st)
 			a.watchScroll("activity", st)
 			a.fadeEdges(listEl, st)

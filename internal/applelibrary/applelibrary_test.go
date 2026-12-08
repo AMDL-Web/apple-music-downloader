@@ -484,3 +484,60 @@ func TestSetRefreshAfterRunStopSpawnsNoLoop(t *testing.T) {
 type accountsFunc func(context.Context) ([]domain.Account, error)
 
 func (f accountsFunc) List(ctx context.Context) ([]domain.Account, error) { return f(ctx) }
+
+func TestSyncProgressReportsTotalsAndItemsRead(t *testing.T) {
+	t.Parallel()
+	e, apple, _ := newEngine(t, testToken)
+	paused := make(chan struct{})
+	resume := make(chan struct{})
+	var pauseOnce sync.Once
+	apple.onPage = func(kind applemusic.LibraryKind, offset int) {
+		if kind == applemusic.LibrarySongs && offset == 100 {
+			pauseOnce.Do(func() {
+				close(paused)
+				<-resume
+			})
+		}
+	}
+
+	done := make(chan Run, 1)
+	go func() {
+		run, err := e.SyncNow(context.Background(), ModeFull)
+		if err != nil {
+			t.Errorf("SyncNow error: %v", err)
+		}
+		done <- run
+	}()
+
+	<-paused
+	st := e.Status(context.Background())
+	if st.State != "running" || st.Current == nil {
+		close(resume)
+		t.Fatalf("expected running progress mid-sync, got %+v", st)
+	}
+	if st.Current.Phase != "lists" {
+		close(resume)
+		t.Fatalf("phase = %q, want lists", st.Current.Phase)
+	}
+	if st.Current.Totals["songs"] != 250 {
+		close(resume)
+		t.Fatalf("totals[songs] = %d, want 250", st.Current.Totals["songs"])
+	}
+	if st.Current.ItemsRead["songs"] < 100 {
+		close(resume)
+		t.Fatalf("items_read[songs] = %d, want >= 100", st.Current.ItemsRead["songs"])
+	}
+	// Mutating the snapshot returned by Status must not race with the running pass.
+	st.Current.Totals["songs"] = -1
+	st.Current.ItemsRead["songs"] = -1
+
+	close(resume)
+	run := <-done
+	if !run.OK {
+		t.Fatalf("run failed: %+v", run)
+	}
+	final := e.Status(context.Background())
+	if final.Current != nil || final.State != "idle" || final.Counts["songs"] != 250 {
+		t.Fatalf("final status = %+v", final)
+	}
+}

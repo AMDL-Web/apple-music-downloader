@@ -27,7 +27,7 @@ func (a *App) appleSyncBar(k *Tokens, compact func() bool) {
 			return false
 		}
 		st := s.Library.AppleEntry()
-		return st != nil && st.LastSync != nil && st.LastSync.FinishedAt != nil
+		return st != nil && st.Current == nil && st.LastSync != nil && st.LastSync.FinishedAt != nil
 	}, func() {
 		ui.Text(func() string {
 			_ = a.sig.rev.Get()
@@ -40,10 +40,17 @@ func (a *App) appleSyncBar(k *Tokens, compact func() bool) {
 	})
 	ui.DynamicOn(func() bool {
 		_ = a.sig.rev.Get()
-		st := s.Library.AppleEntry()
-		return st != nil && st.Current != nil
+		return s.Library.AppleSyncing()
 	}, func(syncing bool) {
-		buttonOff(k, buttonPlain, locales.LibrarySyncNow(), icSync, syncing).Label(locales.LibrarySyncNowLabel()).OnClick(func() {
+		text := locales.LibrarySyncNow()
+		if syncing {
+			text = locales.LibrarySyncing()
+		}
+		room := locales.LibrarySyncNow()
+		if len(locales.LibrarySyncing()) > len(room) {
+			room = locales.LibrarySyncing()
+		}
+		buttonRoom(k, buttonPlain, text, room, icSync, syncing).Label(locales.LibrarySyncNowLabel()).OnClick(func() {
 			if !syncing {
 				s.SyncApple()
 				a.Sync()
@@ -139,6 +146,35 @@ func (a *App) appleList(k *Tokens) {
 		lastSyncedFilter = v
 	})
 
+	// Poll sync status while a backend Apple library sync pass is running so
+	// progress bars stay live and newly synced items stream into the view.
+	hidden := c.WindowHidden()
+	syncingSig := ui.NewMemo(func() bool {
+		_ = a.sig.rev.Get()
+		return l.AppleSyncing()
+	})
+	pollTick := ui.NewSignal(uint64(0))
+	var cancelPoll func()
+	ui.OnCleanup(func() {
+		if cancelPoll != nil {
+			cancelPoll()
+		}
+	})
+	ui.Effect(func() {
+		_ = pollTick.Get()
+		if cancelPoll != nil {
+			cancelPoll()
+			cancelPoll = nil
+		}
+		if hidden.Get() || !syncingSig.Get() {
+			return
+		}
+		cancelPoll = c.After(store.AppleSyncPollEvery, func() {
+			s.PollAppleSync()
+			pollTick.Set(pollTick.Peek() + 1)
+		})
+	})
+
 	curFilter := func() string {
 		_ = a.sig.rev.Get()
 		if f.filter != lastSyncedFilter {
@@ -150,27 +186,34 @@ func (a *App) appleList(k *Tokens) {
 	curState := func() string {
 		_ = a.sig.rev.Get()
 		items := filterAppleItems(l.Apple.Items, curFilter())
+		st := l.AppleEntry()
+		syncing := st != nil && st.Current != nil
 		switch {
-		case l.AppleStatus == store.SearchFailed:
+		case l.AppleStatus == store.SearchFailed && len(l.Apple.Items) == 0:
 			return "failed"
+		case len(l.Apple.Items) > 0:
+			if len(items) == 0 {
+				return "nomatch"
+			}
+			return "list"
+		case syncing:
+			return "syncing"
 		case l.AppleStatus != store.SearchReady:
 			return "reading"
-		case len(l.Apple.Items) == 0:
-			return "empty"
-		case len(items) == 0:
-			return "nomatch"
+		case st != nil && st.State == "failed" && st.LastSync != nil && st.LastSync.Error != "":
+			return "sync_failed"
 		default:
-			return "list"
+			return "empty"
 		}
 	}
 
 	f.lastState = ui.Untrack(curState)
 	ui.Watch(curState, func(state, prev string) {
-		if (f.lastState == "reading" || prev == "reading") && state == "list" {
+		if (f.lastState == "reading" || f.lastState == "syncing" || prev == "reading" || prev == "syncing") && state == "list" {
 			f.fadeInAt = c.Now()
 		}
 		f.lastState = state
-		if state == "reading" {
+		if state == "reading" || state == "syncing" {
 			f.slide.reset()
 		}
 	})
@@ -179,21 +222,33 @@ func (a *App) appleList(k *Tokens) {
 		segmented(k, "apple", f.appleSig, []string{locales.SearchGroupAlbums(), locales.SearchGroupSongs(), locales.SearchGroupPlaylists()}, nil)
 		ui.Show(func() bool {
 			_ = a.sig.rev.Get()
-			return l.AppleStatus == store.SearchReady && len(l.Apple.Items) > 0
+			return len(l.Apple.Items) > 0
 		}, func() {
 			metaTextFn(func() string {
 				_ = a.sig.rev.Get()
 				total := max(l.Apple.Total, len(l.Apple.Items))
+				if l.AppleLoadingMore && len(l.Apple.Items) < total {
+					return locales.LibraryLoadingMore(len(l.Apple.Items), total)
+				}
 				count := appleKindCount(l.AppleKind, total)
 				if q := curFilter(); strings.TrimSpace(q) != "" {
 					count = locales.LibraryCountFiltered(len(filterAppleItems(l.Apple.Items, q)), count)
 				}
 				return count
-			}, 11.5).Style(style.TextColor(k.Muted), style.SingleLine(true))
+			}, 11.5).Style(style.TextColor(k.Muted), style.SingleLine(true), style.FontFeatures("tnum"))
 		})
 		ui.Spacer()
 		a.appleFilterField(k)
 		a.appleAccounts(k)
+	})
+
+	// Compact sync progress strip while items are already visible and syncing
+	// continues in the background (avoids duplicating the centered sync card).
+	ui.Show(func() bool {
+		_ = a.sig.rev.Get()
+		return l.AppleSyncing() && len(l.Apple.Items) > 0
+	}, func() {
+		a.appleSyncProgressBanner(k)
 	})
 
 	ui.Box().Key("apple-stage").Style(style.Grow(1), style.MinHeight(0), style.Overflow(style.Clip)).Children(func() {
@@ -219,14 +274,20 @@ func (a *App) appleList(k *Tokens) {
 				}),
 			}
 			if a.PageMotion && !f.fadeInAt.IsZero() && c.Now().Equal(f.fadeInAt) {
-				// Only an initial async load ("reading" -> "list") fades in.
+				// Only an initial async load ("reading"/"syncing" -> "list") fades in.
 				attrs = append(attrs, style.Enter(style.Opacity(0)), ui.Animate(&ui.Transition{Animation: groupFade, Opacity: true, Colors: true}))
 			}
 			shown := ui.Column().Key(sk.kind + "/" + sk.account + "/" + sk.state).Style(attrs...)
 			shown.Children(func() {
 				switch sk.state {
 				case "failed":
-					searchMessage(k, icWarn, locales.LibraryUnavailable(), l.AppleErr)
+					a.appleUnavailableView(k)
+				case "sync_failed":
+					a.appleSyncFailedView(k)
+				case "syncing":
+					a.appleSyncingView(k)
+				case "reading":
+					a.appleReadingSkeleton(k, sk.kind)
 				case "empty":
 					searchMessage(k, icLibrary, locales.LibraryNothingHere(), "")
 				case "nomatch":
@@ -242,6 +303,285 @@ func (a *App) appleList(k *Tokens) {
 					}
 					a.appleGridFor(k, sk.account, sk.kind, curFilter)
 				}
+			})
+		})
+	})
+}
+
+type appleSyncProgressSnap struct {
+	fraction float32 // <0 means indeterminate
+	detail   string
+}
+
+func clampUnit(v float32) float32 {
+	return min(max(v, 0), 1)
+}
+
+func appleSyncProgress(st *client.AppleLibraryAccountStatus) appleSyncProgressSnap {
+	if st == nil || st.Current == nil {
+		return appleSyncProgressSnap{fraction: -1}
+	}
+	cur := st.Current
+	if cur.Phase == "connecting" {
+		return appleSyncProgressSnap{fraction: -1, detail: locales.LibrarySyncingConnecting()}
+	}
+	if cur.Phase == "playlist_tracks" || cur.Kind == "playlist_tracks" {
+		if cur.PlaylistsTotal > 0 {
+			done := min(cur.PlaylistsDone, cur.PlaylistsTotal)
+			frac := clampUnit(float32(done) / float32(cur.PlaylistsTotal))
+			if frac < 0.03 {
+				frac = 0.03
+			}
+			return appleSyncProgressSnap{
+				fraction: frac,
+				detail:   locales.LibrarySyncingPlaylists(done, cur.PlaylistsTotal),
+			}
+		}
+		return appleSyncProgressSnap{fraction: -1, detail: locales.LibrarySyncingLists()}
+	}
+
+	readOf := func(kind string) int {
+		r := cur.ItemsRead[kind]
+		if c := st.Counts[kind]; c > r {
+			r = c
+		}
+		return r
+	}
+
+	var sumRead, sumTotal int
+	var parts []string
+	kindLabels := []struct {
+		key   string
+		label string
+	}{
+		{"albums", locales.SearchGroupAlbums()},
+		{"songs", locales.SearchGroupSongs()},
+		{"playlists", locales.SearchGroupPlaylists()},
+	}
+	for _, kl := range kindLabels {
+		tot := cur.Totals[kl.key]
+		if tot <= 0 {
+			continue
+		}
+		rd := min(readOf(kl.key), tot)
+		sumRead += rd
+		sumTotal += tot
+		parts = append(parts, locales.LibrarySyncCountPair(kl.label, rd, tot))
+	}
+	if artTot := cur.Totals["artists"]; artTot > 0 {
+		sumRead += min(readOf("artists"), artTot)
+		sumTotal += artTot
+	}
+
+	if sumTotal > 0 {
+		frac := clampUnit(float32(sumRead) / float32(sumTotal))
+		if frac < 0.03 {
+			frac = 0.03
+		}
+		if frac > 0.99 {
+			frac = 0.99
+		}
+		detail := joinParts(parts)
+		if detail == "" {
+			detail = locales.LibrarySyncingLists()
+		}
+		return appleSyncProgressSnap{fraction: frac, detail: detail}
+	}
+	if cur.PagesRead > 0 {
+		return appleSyncProgressSnap{fraction: -1, detail: locales.LibrarySyncingPages(cur.PagesRead)}
+	}
+	return appleSyncProgressSnap{fraction: -1, detail: locales.LibrarySyncingLists()}
+}
+
+func appleProgressBar(k *Tokens, fracFn func() float32, height float32) {
+	c := ui.Current()
+	ui.DynamicOn(func() [2]bool {
+		return [2]bool{fracFn() >= 0, c.Preferences().ReduceMotion}
+	}, func(mode [2]bool) {
+		determinate, reduced := mode[0], mode[1]
+		track := ui.Box().Style(
+			style.Width(style.Fill), style.Height(height), style.Radius(radiusFull),
+			style.Background(k.Track), style.Overflow(style.Clip),
+		)
+		track.Children(func() {
+			if determinate {
+				if reduced {
+					ui.Box().Style(
+						style.Height(height), style.Radius(radiusFull), style.Background(k.Accent),
+						style.Width(func() style.Length { return style.Percent(clampUnit(fracFn()) * 100) }),
+					)
+					return
+				}
+				fill := ui.AnimateTo(func() float32 { return clampUnit(fracFn()) }, ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseOut})
+				ui.Box().Style(
+					style.Height(height), style.Radius(radiusFull), style.Background(k.Accent),
+					style.Width(func() style.Length { return style.Percent(fill.Get() * 100) }),
+				)
+				return
+			}
+			if reduced {
+				ui.Box().Style(style.Width(style.Percent(32)), style.Height(height), style.Radius(radiusFull), style.Background(k.Accent.Alpha(0.65)))
+				return
+			}
+			sweep := ui.Loop(1300*time.Millisecond, ui.EaseInOut)
+			ui.Box().Style(
+				style.Position(style.Absolute), style.Top(0), style.Bottom(0),
+				style.Width(style.Percent(32)), style.Radius(radiusFull), style.Background(k.Accent),
+				style.Left(func() style.Length { return style.Percent(-32 + sweep.Get()*132) }),
+			)
+		})
+	})
+}
+
+func (a *App) appleSyncingView(k *Tokens) {
+	l := &a.Store.Library
+	snap := func() appleSyncProgressSnap {
+		_ = a.sig.rev.Get()
+		return appleSyncProgress(l.AppleEntry())
+	}
+	ui.Column().Key("apple-syncing").Style(
+		style.Grow(1), style.Align(style.Center), style.Justify(style.Center),
+		style.Padding(0, 24, 40, 24), style.Gap(12),
+	).Children(func() {
+		ui.Icon(icSync).Style(style.FontSize(26), style.TextColor(k.Accent))
+		ui.Text(locales.LibrarySyncingTitle()).Style(style.FontSize(15), style.FontWeight(650), style.TextAlign(style.Center))
+		ui.Box().Style(style.Width(320), style.MaxWidth(style.Fill)).Children(func() {
+			appleProgressBar(k, func() float32 { return snap().fraction }, 5)
+		})
+		ui.Text(func() string { return snap().detail }).Style(
+			style.FontSize(12.5), style.TextColor(k.Muted), style.FontFeatures("tnum"),
+			style.MaxWidth(440), style.TextAlign(style.Center),
+		)
+		ui.Text(locales.LibrarySyncingHint()).Style(
+			style.FontSize(11.5), style.TextColor(k.Faint), style.TextAlign(style.Center),
+		)
+	})
+}
+
+func (a *App) appleSyncProgressBanner(k *Tokens) {
+	l := &a.Store.Library
+	snap := func() appleSyncProgressSnap {
+		_ = a.sig.rev.Get()
+		return appleSyncProgress(l.AppleEntry())
+	}
+	ui.Box().Key("apple-sync-banner-wrap").Style(style.Padding(0, libraryPadX, 10, libraryPadX)).Children(func() {
+		ui.Row().Key("apple-sync-banner").Style(
+			style.Padding(8, 12), style.Gap(10), style.Align(style.Center),
+			style.Radius(radiusControl), style.Background(k.Raise),
+			style.BorderWidth(1), style.BorderColor(k.Line),
+		).Children(func() {
+			ui.Icon(icSync).Style(style.FontSize(13), style.TextColor(k.Accent), style.NoShrink(true))
+			ui.Text(locales.LibrarySyncingBanner()).Style(style.FontSize(12.5), style.FontWeight(600), style.SingleLine(true), style.NoShrink(true))
+			ui.Text(func() string { return snap().detail }).Style(
+				style.FontSize(12), style.TextColor(k.Muted), style.FontFeatures("tnum"),
+				style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0),
+			)
+			ui.Box().Style(style.Width(136), style.NoShrink(true)).Children(func() {
+				appleProgressBar(k, func() float32 { return snap().fraction }, 4)
+			})
+		})
+	})
+}
+
+func (a *App) appleReadingSkeleton(k *Tokens, kind string) {
+	l := &a.Store.Library
+	ui.Show(func() bool {
+		_ = a.sig.rev.Get()
+		return a.waited(true, l.AppleReadSince)
+	}, func() {
+		if kind == "songs" {
+			ui.Column().Key("apple-skeleton-songs").Style(style.Padding(0, libraryPadX)).Children(func() {
+				for i := range 8 {
+					ui.Row().Key(i).Style(
+						style.Padding(8, 0), style.Gap(12), style.Align(style.Center),
+						style.BorderColor(k.Line), style.BorderWidth(0, 0, 1, 0),
+					).Children(func() {
+						skeleton(k, 40, 40)
+						ui.Column().Style(style.Grow(1), style.Gap(6)).Children(func() {
+							skeleton(k, float32(140+(i*47)%140), 12)
+							skeleton(k, float32(90+(i*31)%100), 10)
+						})
+					})
+				}
+			})
+			return
+		}
+		width := a.pageWidth() - 2*libraryPadX
+		cols, size := tileColumns(width), tileSize(width, 0)
+		if cols <= 0 {
+			cols = 1
+		}
+		ui.Column().Key("apple-skeleton-grid").Style(style.Padding(0, libraryPadX), style.Gap(appleGridGapY)).Children(func() {
+			for r := range 2 {
+				ui.Row().Key(r).Style(style.Gap(tileGap)).Children(func() {
+					for c := range cols {
+						ui.Column().Key(c).Style(style.Width(size), style.Gap(10)).Children(func() {
+							skeleton(k, size, size).Style(style.Radius(radiusCover))
+							ui.Column().Style(style.Gap(5)).Children(func() {
+								skeleton(k, size*0.78, 12)
+								skeleton(k, size*0.52, 10)
+							})
+						})
+					}
+				})
+			}
+		})
+	})
+}
+
+func (a *App) appleUnavailableView(k *Tokens) {
+	l := &a.Store.Library
+	st := l.AppleEntry()
+	reason := ""
+	if st != nil {
+		reason = st.Reason
+	}
+	help := l.AppleErr
+	canOpenAccount := false
+	switch reason {
+	case "disabled":
+		help = locales.LibraryReasonDisabled()
+		canOpenAccount = true
+	case "no_token":
+		help = locales.LibraryReasonNoToken()
+		canOpenAccount = true
+	case "token_refused":
+		help = locales.LibraryReasonTokenRefused()
+		canOpenAccount = true
+	}
+	ui.Column().Key("apple-unavailable").Style(style.Height(260), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
+		ui.Icon(icWarn).Style(style.FontSize(26), style.TextColor(k.Faint))
+		ui.Text(locales.LibraryUnavailable()).Style(style.FontSize(15), style.FontWeight(650), style.TextAlign(style.Center))
+		if help != "" {
+			ui.Text(help).Style(style.FontSize(12.5), style.TextColor(k.Muted), style.MaxWidth(420), style.TextAlign(style.Center))
+		}
+		if canOpenAccount {
+			ui.Box().Style(style.Padding(4, 0, 0, 0)).Children(func() {
+				button(k, buttonPlain, locales.LibraryOpenAccountSettings(), icSettings).OnClick(func() {
+					a.GoSettings("account")
+				})
+			})
+		}
+	})
+}
+
+func (a *App) appleSyncFailedView(k *Tokens) {
+	s := a.Store
+	st := s.Library.AppleEntry()
+	why := ""
+	if st != nil && st.LastSync != nil {
+		why = st.LastSync.Error
+	}
+	ui.Column().Key("apple-sync-failed").Style(style.Height(260), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
+		ui.Icon(icWarn).Style(style.FontSize(26), style.TextColor(k.Bad))
+		ui.Text(locales.LibrarySyncFailedTitle()).Style(style.FontSize(15), style.FontWeight(650), style.TextAlign(style.Center))
+		if why != "" {
+			ui.Text(why).Style(style.FontSize(12.5), style.TextColor(k.Muted), style.MaxWidth(420), style.TextAlign(style.Center), style.MaxLines(3), style.Ellipsis("…"))
+		}
+		ui.Box().Style(style.Padding(4, 0, 0, 0)).Children(func() {
+			button(k, buttonPlain, locales.ActionTryAgain(), icSync).OnClick(func() {
+				s.SyncApple()
+				a.Sync()
 			})
 		})
 	})

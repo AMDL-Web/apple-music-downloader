@@ -97,7 +97,7 @@ func TestTheAppleTabReachesEveryItemOfALongLibrary(t *testing.T) {
 	// A fresh read, as after an add, still reads every item.
 	l.Apple.Items = []domain.AppleLibraryItem{}
 	l.refresh(s)
-	settle(func() bool { return len(l.Apple.Items) > 0 })
+	settle(func() bool { return len(l.Apple.Items) > 0 && !l.AppleLoadingMore })
 	if err := inOrder(l.Apple.Items, "albums"); err != nil || len(l.Apple.Items) != 343 {
 		t.Errorf("after a fresh read: %d items, %v", len(l.Apple.Items), err)
 	}
@@ -288,5 +288,152 @@ func TestRecordTrackCountDistinguishesUnknownPartialAlbums(t *testing.T) {
 	}
 	if got := playlist.TrackCount(); got != 25 {
 		t.Errorf("playlist TrackCount = %d, want 25", got)
+	}
+}
+
+// Page 0 of a multi-page Apple library lands immediately with AppleLoadingMore
+// set, even while page 1 is still blocked on the backend, so the UI renders
+// progressively instead of waiting for every page.
+func TestAppleListLoadsFirstPageProgressively(t *testing.T) {
+	t.Parallel()
+	holdPage1 := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(holdPage1) }) }
+	t.Cleanup(release)
+
+	const total = 343
+	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/apple-library/status":
+			_ = json.NewEncoder(w).Encode(client.AppleLibraryStatus{Accounts: []client.AppleLibraryAccountStatus{
+				{AccountID: "cn", Default: true, Enabled: true, Available: true},
+			}})
+		case "/api/v1/apple-library/albums":
+			limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+			offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+			if offset > 0 {
+				select {
+				case <-holdPage1:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			items := make([]domain.AppleLibraryItem, 0, min(limit, max(0, total-offset)))
+			for i := offset; i < min(offset+limit, total); i++ {
+				items = append(items, domain.AppleLibraryItem{Kind: "albums", ID: fmt.Sprintf("l.albums%d", i)})
+			}
+			_ = json.NewEncoder(w).Encode(client.AppleLibraryPage{Kind: "albums", Items: items, Total: total, Offset: offset})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "total": 0})
+		}
+	})
+
+	s, settle := live(t, mux)
+	l := &s.Library
+	s.OpenLibrary()
+	settle(func() bool { return len(l.Apple.Items) == applePage && l.AppleLoadingMore })
+	if l.Apple.Total != total {
+		t.Fatalf("page 0 total = %d, want %d", l.Apple.Total, total)
+	}
+	release()
+	settle(func() bool { return l.AppleStatus == SearchReady && !l.AppleLoadingMore })
+	if err := inOrder(l.Apple.Items, "albums"); err != nil || len(l.Apple.Items) != total {
+		t.Fatalf("after releasing page 1: %d items, err=%v", len(l.Apple.Items), err)
+	}
+}
+
+// PollAppleSync refreshes the visible list progressively as a running backend
+// sync persists more items, and refreshes once more when the sync finishes.
+func TestPollAppleSyncStreamsNewItemsAndFinishes(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	count := 0
+	syncing := true
+
+	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		n, run := count, syncing
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/api/v1/apple-library/status":
+			entry := client.AppleLibraryAccountStatus{
+				AccountID: "cn", Default: true, Enabled: true, Available: true, State: "idle",
+				Counts: map[string]int{"albums": n, "songs": 0, "playlists": 0, "artists": 0},
+			}
+			if run {
+				entry.State = "running"
+				entry.Current = &client.AppleLibraryProgress{
+					ID: "als_1", Mode: "full", Trigger: "schedule", Phase: "lists", Kind: "albums",
+					ItemsRead: map[string]int{"albums": n}, Totals: map[string]int{"albums": 10},
+				}
+			}
+			_ = json.NewEncoder(w).Encode(client.AppleLibraryStatus{Accounts: []client.AppleLibraryAccountStatus{entry}})
+		case "/api/v1/apple-library/albums":
+			items := make([]domain.AppleLibraryItem, n)
+			for i := range n {
+				items[i] = domain.AppleLibraryItem{Kind: "albums", ID: fmt.Sprintf("l.albums%d", i)}
+			}
+			_ = json.NewEncoder(w).Encode(client.AppleLibraryPage{Kind: "albums", Items: items, Total: n})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "total": 0})
+		}
+	})
+
+	s, settle := live(t, mux)
+	l := &s.Library
+	s.OpenLibrary()
+	settle(func() bool { return l.AppleStatus == SearchReady && l.AppleSyncing() })
+	if len(l.Apple.Items) != 0 {
+		t.Fatalf("initial items = %d, want 0", len(l.Apple.Items))
+	}
+
+	mu.Lock()
+	count = 5
+	mu.Unlock()
+	s.PollAppleSync()
+	settle(func() bool { return len(l.Apple.Items) == 5 && !l.appleReading })
+
+	mu.Lock()
+	count = 10
+	syncing = false
+	mu.Unlock()
+	s.PollAppleSync()
+	settle(func() bool { return len(l.Apple.Items) == 10 && !l.AppleSyncing() })
+}
+
+// Clicking Sync now while a sync is already running attaches to the running
+// sync status instead of surfacing a raw English 409 error toast.
+func TestSyncAppleAlreadyRunningAttachesWithoutError(t *testing.T) {
+	t.Parallel()
+	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v1/apple-library/sync" && r.Method == http.MethodPost:
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]any{
+					"code":    "apple_library_sync_running",
+					"message": "an Apple library sync is already running",
+				},
+			})
+		case r.URL.Path == "/api/v1/apple-library/status":
+			_ = json.NewEncoder(w).Encode(client.AppleLibraryStatus{Accounts: []client.AppleLibraryAccountStatus{{
+				AccountID: "cn", Default: true, Enabled: true, Available: true, State: "running",
+				Current: &client.AppleLibraryProgress{ID: "als_1", Mode: "full", Trigger: "schedule", Phase: "lists", Kind: "albums"},
+				Counts:  map[string]int{"albums": 0},
+			}}})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "total": 0})
+		}
+	})
+
+	s, settle := live(t, mux)
+	s.Library.open = true
+	s.SyncApple()
+	settle(func() bool { return s.Notice.Text != "" && s.Library.AppleSyncing() })
+	if s.Notice.Error {
+		t.Errorf("already-running sync set Error toast: %+v", s.Notice)
+	}
+	if s.Notice.Text == "an Apple library sync is already running" {
+		t.Errorf("already-running sync leaked raw backend error: %q", s.Notice.Text)
 	}
 }
