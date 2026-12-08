@@ -340,7 +340,13 @@ func (r *trackRun) process(ctx context.Context) error {
 		return err
 	}
 	r.timings.resolve += time.Since(resolveStart)
-	r.saveStandaloneCovers(ctx)
+	// Record runs already fetch standalone album/artist/motion covers in a
+	// background goroutine (record_run.go#runRecord); calling saveStandaloneCovers
+	// here would contend on processOutputLocks and stall track downloads until
+	// those covers finish.
+	if r.slot == nil {
+		r.saveStandaloneCovers(ctx)
+	}
 	codecs, err := r.slotCodecs()
 	if err != nil {
 		return err
