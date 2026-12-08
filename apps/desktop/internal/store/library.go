@@ -122,6 +122,9 @@ type Library struct {
 	// appleSyncedCount tracks the latest item count read per account+kind so
 	// sync status polls can trigger progressive list refreshes as rows land.
 	appleSyncedCount map[string]int
+	// autoSynced records account IDs for which the Library screen already
+	// auto-triggered an initial sync when switching to an empty, never-synced copy.
+	autoSynced map[string]bool
 	// Kept are the catalog ids amdl has a record of, marking Apple's items.
 	Kept map[string]bool
 	// Marks are the records' marks as the last read of them had them, by
@@ -129,11 +132,27 @@ type Library struct {
 	Marks map[domain.ResourceRef]*domain.ResourceMark
 	// Added are the Apple items added here, by URL.
 	Added map[string]domain.SubmitStatus
+	// Bulk holds the open bulk-download preview/confirmation dialog state.
+	Bulk AppleBulkDownload
 
 	open         bool
 	appleReading bool
 	syncPolling  bool
 	gen          int
+}
+
+// AppleBulkDownload holds the preview and confirmation state for downloading
+// all (or filtered) cached Apple Music library items of one kind.
+type AppleBulkDownload struct {
+	Open       bool
+	Kind       string
+	Account    string
+	Q          string
+	Loading    bool
+	Submitting bool
+	Err        string
+	Preview    *client.AppleLibraryDownloadResponse
+	gen        uint64
 }
 
 func (l *Library) reset() {
@@ -472,6 +491,59 @@ func (l *Library) readApple(s *Store, gen int) {
 				l.appleSyncedCount = map[string]int{}
 			}
 			l.appleSyncedCount[key] = max(page.Total, len(page.Items))
+			if len(page.Items) == 0 && page.SyncedAt == nil {
+				s.maybeAutoSyncApple()
+			}
+		})
+	}()
+}
+
+// maybeAutoSyncApple silently triggers an initial full sync once when the user
+// views an enabled, available account whose library has never synced yet, so
+// switching to a newly added account starts populating immediately instead of
+// showing an empty screen until manually clicked.
+func (s *Store) maybeAutoSyncApple() {
+	l := &s.Library
+	if s.client == nil {
+		return
+	}
+	e := l.AppleEntry()
+	if e == nil || !e.Enabled || !e.Available || e.Current != nil || e.LastFullSyncAt != nil || e.LastSync != nil {
+		return
+	}
+	for _, n := range e.Counts {
+		if n > 0 {
+			return
+		}
+	}
+	id := e.AccountID
+	if l.autoSynced == nil {
+		l.autoSynced = map[string]bool{}
+	}
+	if l.autoSynced[id] {
+		return
+	}
+	l.autoSynced[id] = true
+	c, ctx := s.client, s.ctx
+	go func() {
+		st, err := c.SyncAppleLibrary(ctx, "full", id)
+		s.postIf(ctx, func() {
+			if err != nil {
+				var apiErr *client.APIError
+				if errors.As(err, &apiErr) && apiErr.Code == "apple_library_sync_running" {
+					s.PollAppleSync()
+				}
+				return
+			}
+			if l.AppleSync != nil {
+				for i := range l.AppleSync.Accounts {
+					if l.AppleSync.Accounts[i].AccountID == st.AccountID {
+						l.AppleSync.Accounts[i] = st
+					}
+				}
+			} else {
+				s.PollAppleSync()
+			}
 		})
 	}()
 }
@@ -648,6 +720,127 @@ func (s *Store) SyncApple() {
 			s.setNotice(locales.StoreSyncingLibrary(), false)
 		})
 	}()
+}
+
+// PreviewAppleBulkDownload opens the bulk-download confirmation sheet and
+// runs a dry-run against POST /api/v1/apple-library/download to count eligible
+// and skipped items before queueing anything.
+func (s *Store) PreviewAppleBulkDownload(kind, account, q string) {
+	c, ctx := s.client, s.ctx
+	if c == nil {
+		return
+	}
+	b := &s.Library.Bulk
+	b.gen++
+	gen := b.gen
+	b.Open = true
+	b.Kind = kind
+	b.Account = account
+	b.Q = q
+	b.Loading = true
+	b.Submitting = false
+	b.Err = ""
+	b.Preview = nil
+	req := client.AppleLibraryDownloadRequest{
+		Kind:    kind,
+		Account: account,
+		Q:       q,
+		Preview: true,
+	}
+	go func() {
+		res, err := c.DownloadAppleLibrary(ctx, req)
+		s.postIf(ctx, func() {
+			if b.gen != gen || !b.Open {
+				return
+			}
+			b.Loading = false
+			if err != nil {
+				b.Err = Reason(err)
+				return
+			}
+			b.Preview = &res
+		})
+	}()
+}
+
+// ConfirmAppleBulkDownload submits the previewed bulk library download.
+func (s *Store) ConfirmAppleBulkDownload() {
+	c, ctx := s.client, s.ctx
+	b := &s.Library.Bulk
+	if c == nil || !b.Open || b.Loading || b.Submitting || b.Preview == nil || b.Preview.Eligible == 0 {
+		return
+	}
+	gen := b.gen
+	b.Submitting = true
+	b.Err = ""
+	req := client.AppleLibraryDownloadRequest{
+		Kind:    b.Kind,
+		Account: b.Account,
+		Q:       b.Q,
+		Preview: false,
+	}
+	go func() {
+		res, err := c.DownloadAppleLibrary(ctx, req)
+		s.postIf(ctx, func() {
+			if err != nil {
+				if b.gen == gen {
+					b.Submitting = false
+					b.Err = Reason(err)
+				} else {
+					s.setNotice(Reason(err), true)
+				}
+				return
+			}
+			if res.Queued == 0 && res.Failed > 0 {
+				msg := locales.StoreLibraryBulkFailed(res.Failed)
+				if b.gen == gen {
+					b.Submitting = false
+					b.Err = msg
+				} else {
+					s.setNotice(msg, true)
+				}
+				return
+			}
+			if b.gen == gen {
+				b.Submitting = false
+				b.Open = false
+				b.Preview = nil
+				b.Err = ""
+			}
+			switch {
+			case res.Queued == 0:
+				s.setNotice(locales.StoreLibraryBulkNone(), false)
+			case res.Failed > 0:
+				s.setNotice(locales.StoreLibraryBulkQueuedFailed(bulkKindCount(res.Kind, res.Queued), res.Failed), true)
+			default:
+				s.setNotice(locales.StoreLibraryBulkQueued(bulkKindCount(res.Kind, res.Queued)), false)
+			}
+			s.Library.refresh(s)
+		})
+	}()
+}
+
+// CloseAppleBulkDownload dismisses the bulk-download dialog and ignores any
+// in-flight preview response.
+func (s *Store) CloseAppleBulkDownload() {
+	b := &s.Library.Bulk
+	b.gen++
+	b.Open = false
+	b.Loading = false
+	b.Submitting = false
+	b.Err = ""
+	b.Preview = nil
+}
+
+func bulkKindCount(kind string, n int) string {
+	switch kind {
+	case "songs":
+		return locales.CountSongs(n)
+	case "playlists":
+		return locales.CountPlaylists(n)
+	default:
+		return locales.CountAlbums(n)
+	}
 }
 
 // AddApple adds an Apple library item amdl has no record of.

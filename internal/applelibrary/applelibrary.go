@@ -216,6 +216,7 @@ type Engine struct {
 	capNoted map[string]bool
 	loaded   bool
 	passes   sync.WaitGroup
+	wake     chan struct{}
 }
 
 // New builds the engine of the token provider's default account (an Engine
@@ -227,7 +228,20 @@ func New(cfg *config.Store, tokens *usertoken.Provider, apple Apple, store *db.S
 
 func newAccountEngine(cfg *config.Store, tokens *usertoken.Provider, apple Apple, store *db.Store, logger *slog.Logger, account string, enabled func() bool) *Engine {
 	return &Engine{cfg: cfg, tokens: tokens, apple: apple, store: store, logger: logger, now: time.Now, capNoted: map[string]bool{},
-		account: account, enabled: enabled}
+		account: account, enabled: enabled, wake: make(chan struct{}, 1)}
+}
+
+// Wake nudges a running schedule loop to re-check due() immediately (for
+// example right after an account's apple_library switch is turned on) instead
+// of waiting for the next tick.
+func (e *Engine) Wake() {
+	if e.wake == nil {
+		return
+	}
+	select {
+	case e.wake <- struct{}{}:
+	default:
+	}
 }
 
 func (e *Engine) isEnabled() bool { return e.enabled == nil || e.enabled() }
@@ -260,6 +274,7 @@ func (e *Engine) loop(ctx context.Context, every time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
+		case <-e.wake:
 		}
 	}
 }

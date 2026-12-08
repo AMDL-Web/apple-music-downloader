@@ -101,9 +101,9 @@ type AccountsSync struct {
 
 // SyncAccounts applies a discovery in one transaction. A known account takes
 // the name and region the wrapper reports (an empty one keeps the stored
-// value) and becomes active; a new one is appended after the others with both
-// switches off, except the first account of an empty table, which adopts the
-// rows without an account (AccountDiscovery.Adopt). Rows without an account
+// value) and becomes active; a new one is appended after the others with
+// apple_library on and library_sync off, except the first account of an empty
+// table, which adopts the rows without an account (AccountDiscovery.Adopt). Rows without an account
 // found later, when the table has accounts, go to the default account with
 // its switches unchanged. With Complete, an account
 // the discovery did not report is marked missing; it keeps its row, position
@@ -153,7 +153,7 @@ func (s *Store) SyncAccounts(ctx context.Context, d AccountDiscovery) (AccountsS
 				}
 				continue
 			}
-			position, librarySync, appleLibrary := next, false, false
+			position, librarySync, appleLibrary := next, false, true
 			if seen.ID == adopt {
 				position, librarySync, appleLibrary = 0, d.AdoptLibrarySync, true
 			} else {

@@ -38,6 +38,7 @@ func (a *App) appleSyncBar(k *Tokens, compact func() bool) {
 			return locales.LibrarySyncedAgo(ago(*st.LastSync.FinishedAt))
 		}).Style(style.FontSize(12), style.TextColor(k.Muted), style.SingleLine(true))
 	})
+	a.appleDownloadAllButton(k)
 	ui.DynamicOn(func() bool {
 		_ = a.sig.rev.Get()
 		return s.Library.AppleSyncing()

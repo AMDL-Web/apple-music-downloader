@@ -85,6 +85,13 @@ func (f *fakeQualityService) QueryQuality(_ context.Context, req media.QualityRe
 type stubProcessor struct{}
 
 func (stubProcessor) ValidateRequest(_ context.Context, url string) (jobs.ValidationResult, error) {
+	if strings.HasPrefix(url, "https://music.apple.com/") {
+		parsed, err := applemusic.ParseWithAlbumTrackMode(url, "song")
+		if err != nil {
+			return jobs.ValidationResult{}, &jobs.RequestError{Code: "invalid_url", Message: err.Error(), Cause: err}
+		}
+		return jobs.ValidationResult{Type: string(parsed.Type), Storefront: parsed.Storefront, ID: parsed.ID}, nil
+	}
 	parts := strings.SplitN(url, "|", 3)
 	if len(parts) != 3 {
 		return jobs.ValidationResult{}, &jobs.RequestError{Code: "invalid_url", Message: "malformed test url"}

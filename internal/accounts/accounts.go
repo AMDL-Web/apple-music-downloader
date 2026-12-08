@@ -16,7 +16,7 @@
 // one amdl stored before (usertoken.Provider.MatchStored), else the first the
 // wrapper lists. It becomes the default with library sync as
 // library_sync.enabled had it and the Apple library on, so an upgrade keeps
-// syncing; every later account starts with both switches off.
+// syncing; every later account starts with apple_library on and library_sync off.
 package accounts
 
 import (

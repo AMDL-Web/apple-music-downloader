@@ -17,6 +17,7 @@ type libraryForm struct {
 	filter    string
 	appleSig  *ui.Signal[int]
 	filterSig *ui.Signal[string]
+	bulkOpen  *ui.Signal[bool]
 	// lastState is the previous rendered state ("reading", "list", ...) so
 	// only an initial async load ("reading" -> "list") fades in.
 	lastState string
@@ -36,6 +37,9 @@ func (f *libraryForm) ensureSignals() {
 	}
 	if f.filterSig == nil {
 		f.filterSig = ui.NewSignal(f.filter)
+	}
+	if f.bulkOpen == nil {
+		f.bulkOpen = ui.NewSignal(false)
 	}
 }
 
@@ -72,6 +76,7 @@ func (a *App) libraryScreen(k *Tokens, _ bool) {
 		a.appleSyncBar(k, isCompact)
 	})
 	a.appleList(k)
+	a.libraryBulkDownloadDialog(k)
 }
 
 func joinParts(parts []string) string {

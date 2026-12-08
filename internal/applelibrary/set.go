@@ -126,10 +126,15 @@ func (s *Set) Refresh(ctx context.Context) {
 	seen := map[string]bool{}
 	for _, a := range accounts {
 		seen[a.ID] = true
+		prev, hadPrev := s.known[a.ID]
+		wasOn := hadPrev && prev.AppleLibrary && prev.State == domain.AccountActive
+		nowOn := a.AppleLibrary && a.State == domain.AccountActive
 		s.known[a.ID] = a
 		if s.engines[a.ID] == nil {
 			s.engines[a.ID] = &setEngine{Engine: s.newEngineLocked(a.ID)}
 			s.startLocked(s.engines[a.ID])
+		} else if nowOn && !wasOn {
+			s.engines[a.ID].Wake()
 		}
 	}
 	for id, e := range s.engines {
