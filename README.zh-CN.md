@@ -20,6 +20,7 @@
 <p align="center">
   <a href="https://github.com/AMDL-Web/apple-music-downloader/releases/latest"><img src="https://img.shields.io/badge/macOS_Apple_Silicon-.dmg-111827?style=for-the-badge&logo=apple&logoColor=white" alt="下载 macOS Apple Silicon (.dmg)"></a>
   <a href="https://github.com/AMDL-Web/apple-music-downloader/releases/latest"><img src="https://img.shields.io/badge/Windows_x64-setup.exe-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="下载 Windows x64 (setup.exe)"></a>
+  <a href="https://github.com/AMDL-Web/apple-music-downloader/releases/latest"><img src="https://img.shields.io/badge/Windows_x64_Portable-.tar.gz-0369A1?style=for-the-badge&logo=windows&logoColor=white" alt="下载 Windows x64 便携版 (.tar.gz)"></a>
 </p>
 <p align="center">
   <sub>无需 Docker、QEMU 或 FFmpeg · <a href="#linux-install">Linux 终端安装</a> · <a href="https://github.com/AMDL-Web/apple-music-downloader/releases/latest">所有版本与 SHA256</a> · <a href="#docker-compose">Docker / NAS</a></sub>
@@ -74,7 +75,7 @@
 
 ### 1. 桌面应用（推荐 macOS / Windows 用户）
 
-点击顶部对应平台徽章前往 [GitHub Releases](https://github.com/AMDL-Web/apple-music-downloader/releases/latest) 下载安装包（macOS `.dmg` / Windows `setup.exe`）。首次启动引导会自动安装原生 `native-lite` wrapper 并引导登录 Apple Music——无需 Docker、QEMU 或 `ffmpeg`。详见 [docs/install.md](docs/install.md#the-desktop-app)。
+点击顶部对应平台徽章前往 [GitHub Releases](https://github.com/AMDL-Web/apple-music-downloader/releases/latest) 下载安装包（macOS `.dmg` / Windows `setup.exe` / Windows 便携版 `.tar.gz`）。首次启动引导会自动安装原生 `native-lite` wrapper 并引导登录 Apple Music——无需 Docker、QEMU 或 `ffmpeg`。详见 [docs/install.md](docs/install.md#the-desktop-app)。
 
 <a id="linux-install"></a>
 
