@@ -18,7 +18,7 @@ export default {
   // Isolated local-private Hiro test build; never shadows production AMDL.app.
   slug: "amdl-hiro",
   identifier: "me.lyjw.amdl.hiro",
-  version: process.env.DESKTOP_VERSION || "2.2.2-hiro",
+  version: process.env.DESKTOP_VERSION || "2.4.0-hiro",
   icon: "icon.png",
   out: "build",
   i18n: {
