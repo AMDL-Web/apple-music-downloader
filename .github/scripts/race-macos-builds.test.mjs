@@ -1,0 +1,369 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { cleanupRaceRuns, raceMacOSBuilds } from './race-macos-builds.mjs';
+
+function jsonResponse(status, body) {
+  const text = body === undefined ? '' : JSON.stringify(body);
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    async text() {
+      return text;
+    },
+  };
+}
+
+function baseOpts(fetchImpl, extra = {}) {
+  return {
+    fetchImpl,
+    sleep: async () => {},
+    log: () => {},
+    repo: 'AMDL-Web/apple-music-downloader',
+    token: 'test-token',
+    dispatchRef: 'main',
+    checkoutRef: 'abcdef123456',
+    version: 'v2.2.3-rc.2',
+    commit: 'abcdef12',
+    buildDate: '2026-12-08T02:00:00Z',
+    raceId: '999-1',
+    pollIntervalMs: 0,
+    artifactVerifyIntervalMs: 0,
+    retryDelayMs: 0,
+    discoveryIntervalMs: 0,
+    ...extra,
+  };
+}
+
+test('hosted winner immediately cancels slower in-progress self-hosted run', async () => {
+  const cancelled = [];
+  let pollCount = 0;
+
+  const fetchImpl = async (url, init = {}) => {
+    const method = init.method || 'GET';
+    if (method === 'POST' && url.endsWith('/dispatches')) {
+      const body = JSON.parse(init.body);
+      const id = body.inputs.runner === 'hosted' ? 101 : 202;
+      return jsonResponse(200, {
+        workflow_run_id: id,
+        html_url: `https://github.com/AMDL-Web/apple-music-downloader/actions/runs/${id}`,
+      });
+    }
+    if (method === 'GET' && url.endsWith('/actions/runs/101')) {
+      pollCount += 1;
+      return jsonResponse(200, {
+        id: 101,
+        status: pollCount >= 2 ? 'completed' : 'in_progress',
+        conclusion: pollCount >= 2 ? 'success' : null,
+        updated_at: '2026-12-08T02:02:00Z',
+      });
+    }
+    if (method === 'GET' && url.endsWith('/actions/runs/202')) {
+      return jsonResponse(200, {
+        id: 202,
+        status: 'in_progress',
+        conclusion: null,
+        updated_at: '2026-12-08T02:01:00Z',
+      });
+    }
+    if (method === 'GET' && url.includes('/actions/runs/101/artifacts')) {
+      return jsonResponse(200, {
+        artifacts: [{ id: 1, name: 'desktop-macOS', expired: false, size_in_bytes: 1234 }],
+      });
+    }
+    if (method === 'POST' && url.endsWith('/actions/runs/202/cancel')) {
+      cancelled.push(202);
+      return jsonResponse(202, {});
+    }
+    throw new Error(`unexpected request: ${method} ${url}`);
+  };
+
+  const result = await raceMacOSBuilds(baseOpts(fetchImpl));
+  assert.equal(result.fallbackDirect, false);
+  assert.equal(result.winner.runner, 'hosted');
+  assert.equal(result.winner.runId, 101);
+  assert.deepEqual(cancelled, [202]);
+  assert.equal(result.loser.cancelResult, 'cancelled');
+});
+
+test('self-hosted winner immediately cancels queued hosted run without waiting', async () => {
+  const cancelled = [];
+
+  const fetchImpl = async (url, init = {}) => {
+    const method = init.method || 'GET';
+    if (method === 'POST' && url.endsWith('/dispatches')) {
+      const body = JSON.parse(init.body);
+      const id = body.inputs.runner === 'hosted' ? 301 : 302;
+      return jsonResponse(200, { workflow_run_id: id });
+    }
+    if (method === 'GET' && url.endsWith('/actions/runs/301')) {
+      return jsonResponse(200, { id: 301, status: 'queued', conclusion: null });
+    }
+    if (method === 'GET' && url.endsWith('/actions/runs/302')) {
+      return jsonResponse(200, {
+        id: 302,
+        status: 'completed',
+        conclusion: 'success',
+        updated_at: '2026-12-08T02:01:30Z',
+      });
+    }
+    if (method === 'GET' && url.includes('/actions/runs/302/artifacts')) {
+      return jsonResponse(200, {
+        artifacts: [{ id: 2, name: 'desktop-macOS', expired: false }],
+      });
+    }
+    if (method === 'POST' && url.endsWith('/actions/runs/301/cancel')) {
+      cancelled.push(301);
+      return jsonResponse(202, {});
+    }
+    throw new Error(`unexpected request: ${method} ${url}`);
+  };
+
+  const result = await raceMacOSBuilds(baseOpts(fetchImpl));
+  assert.equal(result.winner.runner, 'self-hosted');
+  assert.equal(result.winner.runId, 302);
+  assert.deepEqual(cancelled, [301]);
+});
+
+test('photo finish picks earliest completed run and skips cancelling already-completed loser', async () => {
+  const cancelled = [];
+
+  const fetchImpl = async (url, init = {}) => {
+    const method = init.method || 'GET';
+    if (method === 'POST' && url.endsWith('/dispatches')) {
+      const body = JSON.parse(init.body);
+      const id = body.inputs.runner === 'hosted' ? 401 : 402;
+      return jsonResponse(200, { workflow_run_id: id });
+    }
+    if (method === 'GET' && url.endsWith('/actions/runs/401')) {
+      return jsonResponse(200, {
+        id: 401,
+        status: 'completed',
+        conclusion: 'success',
+        updated_at: '2026-12-08T02:03:05Z',
+      });
+    }
+    if (method === 'GET' && url.endsWith('/actions/runs/402')) {
+      return jsonResponse(200, {
+        id: 402,
+        status: 'completed',
+        conclusion: 'success',
+        updated_at: '2026-12-08T02:03:01Z',
+      });
+    }
+    if (method === 'GET' && url.includes('/artifacts')) {
+      return jsonResponse(200, {
+        artifacts: [{ id: 9, name: 'desktop-macOS', expired: false }],
+      });
+    }
+    if (method === 'POST' && url.endsWith('/cancel')) {
+      cancelled.push(url);
+      return jsonResponse(409, {});
+    }
+    throw new Error(`unexpected request: ${method} ${url}`);
+  };
+
+  const result = await raceMacOSBuilds(baseOpts(fetchImpl));
+  assert.equal(result.winner.runner, 'self-hosted');
+  assert.equal(result.winner.runId, 402);
+  assert.deepEqual(cancelled, []);
+});
+
+test('survives single-lane failure and adopts the other runner once it succeeds', async () => {
+  let hostedPolls = 0;
+
+  const fetchImpl = async (url, init = {}) => {
+    const method = init.method || 'GET';
+    if (method === 'POST' && url.endsWith('/dispatches')) {
+      const body = JSON.parse(init.body);
+      return jsonResponse(200, { workflow_run_id: body.inputs.runner === 'hosted' ? 501 : 502 });
+    }
+    if (method === 'GET' && url.endsWith('/actions/runs/502')) {
+      return jsonResponse(200, { id: 502, status: 'completed', conclusion: 'failure' });
+    }
+    if (method === 'GET' && url.endsWith('/actions/runs/501')) {
+      hostedPolls += 1;
+      return jsonResponse(200, {
+        id: 501,
+        status: hostedPolls >= 2 ? 'completed' : 'in_progress',
+        conclusion: hostedPolls >= 2 ? 'success' : null,
+        updated_at: '2026-12-08T02:04:00Z',
+      });
+    }
+    if (method === 'GET' && url.includes('/actions/runs/501/artifacts')) {
+      return jsonResponse(200, {
+        artifacts: [{ id: 5, name: 'desktop-macOS', expired: false }],
+      });
+    }
+    throw new Error(`unexpected request: ${method} ${url}`);
+  };
+
+  const result = await raceMacOSBuilds(baseOpts(fetchImpl));
+  assert.equal(result.winner.runner, 'hosted');
+  assert.equal(result.winner.runId, 501);
+  assert.equal(result.loser.conclusion, 'failure');
+});
+
+test('rejects when both workers fail', async () => {
+  const fetchImpl = async (url, init = {}) => {
+    const method = init.method || 'GET';
+    if (method === 'POST' && url.endsWith('/dispatches')) {
+      const body = JSON.parse(init.body);
+      return jsonResponse(200, { workflow_run_id: body.inputs.runner === 'hosted' ? 601 : 602 });
+    }
+    if (method === 'GET' && url.endsWith('/actions/runs/601')) {
+      return jsonResponse(200, { id: 601, status: 'completed', conclusion: 'failure' });
+    }
+    if (method === 'GET' && url.endsWith('/actions/runs/602')) {
+      return jsonResponse(200, { id: 602, status: 'completed', conclusion: 'timed_out' });
+    }
+    throw new Error(`unexpected request: ${method} ${url}`);
+  };
+
+  await assert.rejects(
+    () => raceMacOSBuilds(baseOpts(fetchImpl)),
+    /All macOS race workers failed: hosted=failure.*self-hosted=timed_out/,
+  );
+});
+
+test('falls back directly to macos-latest when neither worker can be dispatched', async () => {
+  const fetchImpl = async (url, init = {}) => {
+    if (init.method === 'POST' && url.endsWith('/dispatches')) {
+      return jsonResponse(404, { message: 'Not Found' });
+    }
+    throw new Error(`unexpected request: ${init.method} ${url}`);
+  };
+
+  const result = await raceMacOSBuilds(baseOpts(fetchImpl));
+  assert.equal(result.fallbackDirect, true);
+  assert.equal(result.winner, null);
+});
+
+test('discovers run IDs by race_id when dispatch returns 204 No Content and tolerates delayed artifact listing', async () => {
+  let artifactChecks = 0;
+
+  const fetchImpl = async (url, init = {}) => {
+    const method = init.method || 'GET';
+    if (method === 'POST' && url.endsWith('/dispatches')) {
+      return jsonResponse(204);
+    }
+    if (method === 'GET' && url.includes('/runs?event=workflow_dispatch')) {
+      return jsonResponse(200, {
+        workflow_runs: [
+          { id: 701, name: 'Desktop macOS (hosted · v2.2.3-rc.2 · 999-1-hosted)' },
+          { id: 702, name: 'Desktop macOS (self-hosted · v2.2.3-rc.2 · 999-1-self-hosted)' },
+        ],
+      });
+    }
+    if (method === 'GET' && url.endsWith('/actions/runs/701')) {
+      return jsonResponse(200, {
+        id: 701,
+        status: 'completed',
+        conclusion: 'success',
+        updated_at: '2026-12-08T02:02:00Z',
+      });
+    }
+    if (method === 'GET' && url.endsWith('/actions/runs/702')) {
+      return jsonResponse(200, { id: 702, status: 'in_progress', conclusion: null });
+    }
+    if (method === 'GET' && url.includes('/actions/runs/701/artifacts')) {
+      artifactChecks += 1;
+      return jsonResponse(200, {
+        artifacts: artifactChecks >= 2 ? [{ id: 7, name: 'desktop-macOS', expired: false }] : [],
+      });
+    }
+    if (method === 'POST' && url.endsWith('/actions/runs/702/cancel')) {
+      return jsonResponse(202, {});
+    }
+    throw new Error(`unexpected request: ${method} ${url}`);
+  };
+
+  const result = await raceMacOSBuilds(baseOpts(fetchImpl));
+  assert.equal(result.winner.runner, 'hosted');
+  assert.equal(result.winner.runId, 701);
+  assert.equal(artifactChecks, 2);
+});
+
+test('skips a succeeded run missing desktop-macOS artifact and falls back to remaining runner', async () => {
+  const fetchImpl = async (url, init = {}) => {
+    const method = init.method || 'GET';
+    if (method === 'POST' && url.endsWith('/dispatches')) {
+      const body = JSON.parse(init.body);
+      return jsonResponse(200, { workflow_run_id: body.inputs.runner === 'hosted' ? 801 : 802 });
+    }
+    if (method === 'GET' && url.endsWith('/actions/runs/802')) {
+      return jsonResponse(200, {
+        id: 802,
+        status: 'completed',
+        conclusion: 'success',
+        updated_at: '2026-12-08T02:01:00Z',
+      });
+    }
+    if (method === 'GET' && url.endsWith('/actions/runs/801')) {
+      return jsonResponse(200, {
+        id: 801,
+        status: 'completed',
+        conclusion: 'success',
+        updated_at: '2026-12-08T02:02:00Z',
+      });
+    }
+    if (method === 'GET' && url.includes('/actions/runs/802/artifacts')) {
+      return jsonResponse(200, { artifacts: [] });
+    }
+    if (method === 'GET' && url.includes('/actions/runs/801/artifacts')) {
+      return jsonResponse(200, {
+        artifacts: [{ id: 8, name: 'desktop-macOS', expired: false }],
+      });
+    }
+    throw new Error(`unexpected request: ${method} ${url}`);
+  };
+
+  const result = await raceMacOSBuilds(baseOpts(fetchImpl, { artifactVerifyAttempts: 1 }));
+  assert.equal(result.winner.runner, 'hosted');
+  assert.equal(result.winner.runId, 801);
+});
+
+test('cleanupRaceRuns cancels lingering non-winner runs and leaves winner untouched', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'amdl-macos-race-'));
+  const stateFile = join(dir, 'state.json');
+  try {
+    const cancelled = [];
+    const fetchImpl = async (url, init = {}) => {
+      const method = init.method || 'GET';
+      if (method === 'POST' && url.endsWith('/dispatches')) {
+        const body = JSON.parse(init.body);
+        return jsonResponse(200, { workflow_run_id: body.inputs.runner === 'hosted' ? 901 : 902 });
+      }
+      if (method === 'GET' && url.endsWith('/actions/runs/901')) {
+        return jsonResponse(200, { id: 901, status: 'completed', conclusion: 'success' });
+      }
+      if (method === 'GET' && url.endsWith('/actions/runs/902')) {
+        return jsonResponse(200, { id: 902, status: 'in_progress', conclusion: null });
+      }
+      if (method === 'GET' && url.includes('/actions/runs/901/artifacts')) {
+        return jsonResponse(200, {
+          artifacts: [{ id: 91, name: 'desktop-macOS', expired: false }],
+        });
+      }
+      if (method === 'POST' && url.endsWith('/actions/runs/902/cancel')) {
+        cancelled.push(902);
+        return jsonResponse(202, {});
+      }
+      throw new Error(`unexpected request: ${method} ${url}`);
+    };
+
+    await raceMacOSBuilds(baseOpts(fetchImpl, { stateFile }));
+    const saved = JSON.parse(readFileSync(stateFile, 'utf8'));
+    assert.equal(saved.winnerRunId, 901);
+
+    cancelled.length = 0;
+    const cleaned = await cleanupRaceRuns({ fetchImpl, log: () => {}, token: 't', stateFile });
+    assert.equal(cleaned.checked, 1);
+    assert.deepEqual(cleaned.cancelled, [902]);
+    assert.deepEqual(cancelled, [902]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
