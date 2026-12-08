@@ -532,6 +532,29 @@ func TestDecryptToFlatAudioFileCrossFragmentALACConcealment(t *testing.T) {
 	tmp := t.TempDir()
 	proc := newMP4Processor(config.Default())
 
+	nonePath := filepath.Join(tmp, "none.m4a")
+	noneRes, err := proc.decryptToFlatAudioFile(context.Background(), bytes.NewReader(fmp4Buf.Bytes()), nonePath, identityKeySource, decryptToFlatOptions{
+		verifyInline:   true,
+		skipALACRepair: true,
+		workers:        4,
+	})
+	if err != nil {
+		t.Fatalf("none decrypt: %v", err)
+	}
+	if !noneRes.check.verified || noneRes.check.err != nil || noneRes.check.alacDamage == nil {
+		t.Fatalf("none check unexpected: %+v", noneRes.check)
+	}
+	if noneRes.check.alacDamage.PatchedPackets != 0 || noneRes.check.alacDamage.Concealed || noneRes.check.alacDamage.DamagedEscapeFrames != 2 {
+		t.Fatalf("none damage = %+v, want patched=0 concealed=false damaged=2", noneRes.check.alacDamage)
+	}
+	noneRaw, err := os.ReadFile(nonePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(noneRaw, frag1Pkts[11]) || !bytes.Contains(noneRaw, p14) {
+		t.Fatalf("none mode modified damaged ALAC packets; expected source bytes untouched")
+	}
+
 	endPath := filepath.Join(tmp, "end_only.m4a")
 	endRes, err := proc.decryptToFlatAudioFile(context.Background(), bytes.NewReader(fmp4Buf.Bytes()), endPath, identityKeySource, decryptToFlatOptions{
 		verifyInline:      true,

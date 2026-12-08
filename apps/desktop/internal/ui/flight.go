@@ -405,7 +405,7 @@ func (a *App) flightQ(_ ui.Element) {
 	c := ui.Current()
 	a.tune.load()
 	f := &a.fly
-	f.still = c.Preferences().ReduceMotion
+	f.still = ui.Untrack(func() bool { return c.Preferences().ReduceMotion })
 
 	initQ := f.q
 	if a.Screen == ScreenAlbum && (!a.PageMotion || f.instant) {
@@ -459,7 +459,7 @@ func (a *App) syncFlight(now time.Time) {
 	}
 	a.tune.load()
 	a.tune.tuneFilmed()
-	f.still = c.Preferences().ReduceMotion
+	f.still = ui.Untrack(func() bool { return c.Preferences().ReduceMotion })
 	inPage := a.Screen == ScreenAlbum
 
 	// Capture the clicked source cover's box while the previous screen is still
@@ -652,7 +652,7 @@ func (a *App) stepFlight(now time.Time) bool {
 	if wasFilming && a.tune.film == nil {
 		a.Sync()
 	}
-	f.still = c.Preferences().ReduceMotion
+	f.still = ui.Untrack(func() bool { return c.Preferences().ReduceMotion })
 	inPage := a.Screen == ScreenAlbum
 
 	f.snapshotViews()

@@ -108,7 +108,7 @@ func TestALACEscapeRepairDefaultLoadAndValidate(t *testing.T) {
 	if err != nil || cfg.Download.ALACEscapeRepair != ALACEscapeRepairEndOnly {
 		t.Fatalf("Load() default alac_escape_repair = %q, %v; want %q", cfg.Download.ALACEscapeRepair, err, ALACEscapeRepairEndOnly)
 	}
-	for _, valid := range []string{ALACEscapeRepairEndOnly, ALACEscapeRepairConceal} {
+	for _, valid := range []string{ALACEscapeRepairNone, ALACEscapeRepairEndOnly, ALACEscapeRepairConceal} {
 		c := Default()
 		c.Download.ALACEscapeRepair = valid
 		if err := c.Validate(); err != nil {

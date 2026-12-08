@@ -152,3 +152,12 @@ func StatusDownloadPool(dl int) string {
 		"同時ダウンロード上限 %d",
 	), dl)
 }
+
+func FieldOptALACEscapeNone() string {
+	return pickLang(
+		"Keep as-is (untouched)",
+		"保持原样（不修改）",
+		"保持原樣（不修改）",
+		"元のまま（無変更）",
+	)
+}

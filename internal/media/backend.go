@@ -348,9 +348,12 @@ func (m realMedia) decrypt(ctx context.Context, req decryptRequest, hooks decryp
 	}
 	keyOf := m.enhancedKeySource(ctx, req.songID, req.keys)
 	verifyInline := m.cfg().Download.CheckIntegrity
-	concealALACEscape := verifyInline && m.cfg().Download.ALACEscapeRepair == config.ALACEscapeRepairConceal
+	repairMode := m.cfg().Download.ALACEscapeRepair
+	skipALACRepair := verifyInline && repairMode == config.ALACEscapeRepairNone
+	concealALACEscape := verifyInline && repairMode == config.ALACEscapeRepairConceal
 	res, err := m.d.mp4.decryptToFlatAudioFile(ctx, req.input, req.staged.path, keyOf, decryptToFlatOptions{
 		verifyInline:      verifyInline,
+		skipALACRepair:    skipALACRepair,
 		concealALACEscape: concealALACEscape,
 		workers:           config.MaxParallelDecrypts,
 		onProgress:        onProgress,

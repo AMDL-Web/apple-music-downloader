@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"amdl/internal/applemusic"
+	"amdl/internal/config"
 	"amdl/internal/domain"
 	"amdl/internal/jobs"
 	"amdl/internal/limits"
@@ -162,7 +163,7 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 		stopVerifyWatch()
 		if verifyErr != nil {
 			verifySpan.End("err", verifyErr.Error())
-			if !out.allowALACRepair || alreadyRepairedInline {
+			if !out.allowALACRepair || alreadyRepairedInline || d.cfg.Download.ALACEscapeRepair == config.ALACEscapeRepairNone {
 				return fmt.Errorf("%s: %w", out.labels.integrityFailed, verifyErr)
 			}
 			// The repair re-verifies, so reaching the mark below still means

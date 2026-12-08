@@ -4718,13 +4718,15 @@ components:
             check_integrity: {type: boolean}
             alac_escape_repair:
               type: string
-              enum: [end_only, conceal]
+              enum: [none, end_only, conceal]
               description: >-
                 How upstream-damaged Apple Music ALAC uncompressed escape frames
-                are repaired while check_integrity is true. end_only (default)
-                patches TYPE_END and zero padding only; conceal runs opt-in
-                two-sided AR24 single-sample click concealment (lossy smoothing)
-                while keeping persisted source-damage warnings.
+                are handled while check_integrity is true. none leaves decrypted
+                packets bit-identical without patching or concealment (damage
+                warnings still report); end_only (default) patches TYPE_END and
+                zero padding only; conceal runs opt-in bilateral VAR(16)/AR24
+                single-sample click concealment (lossy smoothing) while keeping
+                persisted source-damage warnings.
             media_cdn_ip:
               type: string
               description: >-

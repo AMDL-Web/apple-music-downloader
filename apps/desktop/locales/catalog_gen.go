@@ -7657,13 +7657,13 @@ func (msgs Messages) FieldALACEscapeRepairLabel() string {
 	return Catalog.Format(msgs.locale, "fieldALACEscapeRepairLabel", nil)
 }
 
-// FieldALACEscapeRepairHelp says "Applies when integrity check is on. AR24 click concealment smooths overwritten escape-frame tail samples to suppress …"
+// FieldALACEscapeRepairHelp says "Applies when integrity check is on. Keep as-is leaves packets untouched; VAR(16)/AR24 concealment smooths overwritten…"
 // in the language the app shows.
 func FieldALACEscapeRepairHelp() string {
 	return i18n.Say(func(l string) string { return In(l).FieldALACEscapeRepairHelp() })
 }
 
-// FieldALACEscapeRepairHelp says "Applies when integrity check is on. AR24 click concealment smooths overwritten escape-frame tail samples to suppress …"
+// FieldALACEscapeRepairHelp says "Applies when integrity check is on. Keep as-is leaves packets untouched; VAR(16)/AR24 concealment smooths overwritten…"
 // in the language of msgs.
 func (msgs Messages) FieldALACEscapeRepairHelp() string {
 	return Catalog.Format(msgs.locale, "fieldALACEscapeRepairHelp", nil)
@@ -7681,13 +7681,13 @@ func (msgs Messages) FieldOptALACEscapeEndOnly() string {
 	return Catalog.Format(msgs.locale, "fieldOptALACEscapeEndOnly", nil)
 }
 
-// FieldOptALACEscapeConceal says "AR24 click concealment (lossy)"
+// FieldOptALACEscapeConceal says "VAR(16)/AR24 click concealment (lossy)"
 // in the language the app shows.
 func FieldOptALACEscapeConceal() string {
 	return i18n.Say(func(l string) string { return In(l).FieldOptALACEscapeConceal() })
 }
 
-// FieldOptALACEscapeConceal says "AR24 click concealment (lossy)"
+// FieldOptALACEscapeConceal says "VAR(16)/AR24 click concealment (lossy)"
 // in the language of msgs.
 func (msgs Messages) FieldOptALACEscapeConceal() string {
 	return Catalog.Format(msgs.locale, "fieldOptALACEscapeConceal", nil)

@@ -233,6 +233,7 @@ type pendingEscapeSample struct {
 type progressiveMuxSink struct {
 	outPath           string
 	verifyInline      bool
+	skipALACRepair    bool
 	concealALACEscape bool
 	forceCo64         bool
 

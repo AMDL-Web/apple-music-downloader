@@ -238,6 +238,7 @@ var configFields = []configField{
 	{key: "download.alac_escape_repair", section: "jobs", kind: fieldSelect, labelFn: locales.FieldALACEscapeRepairLabel,
 		helpFn: locales.FieldALACEscapeRepairHelp,
 		options: []option{
+			{value: "none", labelFn: locales.FieldOptALACEscapeNone},
 			{value: "end_only", labelFn: locales.FieldOptALACEscapeEndOnly},
 			{value: "conceal", labelFn: locales.FieldOptALACEscapeConceal},
 		}},

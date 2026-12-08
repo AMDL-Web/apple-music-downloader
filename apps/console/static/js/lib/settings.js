@@ -340,11 +340,12 @@ export const FIELDS = [
     section: 'jobs',
     type: 'select',
     label: 'ALAC damaged-frame repair',
-    help: 'Applies when integrity check is on. AR24 click concealment smooths overwritten escape-frame tail samples to remove clicks (lossy; source-damage warnings remain).',
+    help: 'Applies when integrity check is on. Keep as-is leaves decrypted packets untouched; VAR(16)/AR24 click concealment smooths overwritten escape-frame tail samples to remove clicks (lossy; source-damage warnings remain).',
     defaultValue: 'end_only',
     options: [
+      { value: 'none', label: 'Keep as-is (untouched)' },
       { value: 'end_only', label: 'End tag only (preserve source samples)' },
-      { value: 'conceal', label: 'AR24 click concealment (lossy smoothing)' },
+      { value: 'conceal', label: 'VAR(16)/AR24 click concealment (lossy smoothing)' },
     ],
   },
   {

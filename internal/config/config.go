@@ -164,12 +164,16 @@ type DownloadConfig struct {
 	ALACMaxBitDepth    int      `yaml:"alac_max_bit_depth" json:"alac_max_bit_depth"`
 	CheckIntegrity     bool     `yaml:"check_integrity" json:"check_integrity"`
 	// ALACEscapeRepair controls how upstream-damaged Apple Music ALAC escape
-	// frames are repaired when CheckIntegrity is enabled:
+	// frames are handled when CheckIntegrity is enabled:
+	//   - "none": keep decrypted ALAC packets bit-identical without patching
+	//     terminators or concealing tail samples (upstream damage warnings
+	//     are still reported).
 	//   - "end_only" (default): patch TYPE_END + zero padding only, preserving
 	//     Apple's source sample bytes untouched.
-	//   - "conceal": opt-in two-sided AR24 single-sample click concealment on
-	//     overwritten escape tails (perceptually smooth, lossy) before patching
-	//     TYPE_END. Upstream damage warnings are always persisted either way.
+	//   - "conceal": opt-in bilateral VAR(16)/AR24 single-sample click
+	//     concealment on overwritten escape tails (perceptually smooth, lossy)
+	//     before patching TYPE_END. Upstream damage warnings are always
+	//     persisted either way.
 	ALACEscapeRepair string `yaml:"alac_escape_repair" json:"alac_escape_repair"`
 	// MediaCDNIP pins Apple's media CDN hostnames (aod/audio/mvod.itunes.apple.com)
 	// to a specific IPv4 or IPv6 edge address while preserving TLS SNI and the
@@ -181,12 +185,16 @@ type DownloadConfig struct {
 }
 
 const (
+	// ALACEscapeRepairNone leaves decrypted ALAC packets completely untouched
+	// (no TYPE_END patching and no concealment) while still verifying integrity
+	// and reporting upstream-damaged escape frames.
+	ALACEscapeRepairNone = "none"
 	// ALACEscapeRepairEndOnly patches only the ALAC TYPE_END terminator and
 	// trailing zero padding on damaged escape frames without modifying PCM bits.
 	ALACEscapeRepairEndOnly = "end_only"
-	// ALACEscapeRepairConceal runs opt-in two-sided AR24 single-sample error
-	// concealment on damaged escape-frame tails to suppress audible impulse
-	// clicks before writing TYPE_END and zero padding.
+	// ALACEscapeRepairConceal runs opt-in bilateral VAR(16)/AR24 single-sample
+	// error concealment on damaged escape-frame tails to suppress audible
+	// impulse clicks before writing TYPE_END and zero padding.
 	ALACEscapeRepairConceal = "conceal"
 )
 
