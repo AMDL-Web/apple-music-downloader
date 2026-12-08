@@ -35,21 +35,22 @@
 | `v2.0.0` | G2 本地白盒 · QEMU `wrapper-lite` | `35.14 s` | `3.13 s` | `1,232 ms` | `10.62 s` | `326 MiB` *(90 + 236M)* | `952 MiB` (`2.06×`) |
 | `v2.1.2` | G2 本地白盒 · QEMU `wrapper-lite` | `35.37 s` | `3.22 s` | `1,222 ms` | `10.59 s` | `335 MiB` *(99 + 236M)* | `952 MiB` (`2.06×`) |
 | `v2.2.0` | G3 AES 硬件加速 · `native-lite` v2 | `17.51 s` | `1.99 s` | `831 ms` | `2.58 s` | `223 MiB` *(173 + 50M)* | `953 MiB` (`2.06×`) |
-| `main` (`v2.2.3`) | G3 边下边解 · `native-lite` v2 | **`13.55 s`** | **`0.84 s`** | `2.4 ms` | **`2.00 s`** | `244 MiB` *(194 + 50M)* | `953 MiB` (`2.06×`) |
-| **`AMDL Hiro`** | **G4 纯 Go 进程内原生（零 Wrapper/QEMU/ELF）** | **`14.24 s`** *(暖 Key `14.15 s`)* | **`0.95 s`** *(首轮 `0.57 s`)* | **`2.2 ms`** | `2.36 s` *(本地 `1.65 s`)* | **`217 MiB`** *(单进程 `217 + 0M`)* | `954 MiB` (`2.06×`) |
+| `main` (`v2.2.3`) | G3 边下边解 · `native-lite` v2 | `13.55 s` | **`0.84 s`** | `2.4 ms` | **`2.00 s`** | `244 MiB` *(194 + 50M)* | `953 MiB` (`2.06×`) |
+| **`AMDL Hiro`** *(优化前纯原生选流)* | G4 纯 Go 进程内（全曲走 `subPlaybackDispatch`） | `14.24 s` *(暖 Key `14.15 s`)* | `0.95 s` *(首轮 `0.57 s`)* | `2.2 ms` | `2.36 s` *(本地 `1.65 s`)* | `217 MiB` *(217 + 0M)* | `954 MiB` (`2.06×`) |
+| **`AMDL Hiro`（最新）** | **G4 纯 Go 进程内 + 非 Hi-Res `extendedAssetUrls` 快路径** | **`13.11 s`** *(暖 Key `13.04 s`)* | `1.14 s` *(首轮 `0.57 s`)* | **`2.1 ms`** | `2.39 s` *(本地 `1.66 s`)* | **`208 MiB`** *(单进程 `208 + 0M`)* | `953 MiB` (`2.06×`) |
 
-### 逐曲对照（`evoreplay` 标定网络：公开 `main` vs 私有 `AMDL Hiro`）
+### 逐曲对照（`evoreplay` 标定网络：公开 `main` vs `AMDL Hiro` 优化前后）
 
-| 曲目 | 规格 / 大小 | `main` (`v2.2.3` + `native-lite`) | `AMDL Hiro`（冷 Key 真实直连 Store/FPS） | `AMDL Hiro`（暖磁盘 `KeyStore`） | 差值与归因 |
-| --- | --- | ---: | ---: | ---: | --- |
-| *Blinding Lights* | Atmos (`22.4 MiB`) | `1,400 ms` (`sel 223 / key 441`) | `1,809 ms` (`sel 564 / key 466`) | `1,754 ms` (`key 0.1 ms`) | Hiro 对非 Hi-Res 也走了 `subPlaybackDispatch`（`+341 ms`） |
-| *夜に駆ける* | ALAC 16/44.1 (`34.7 MiB`) | `1,314 ms` (`sel 221 / key 441`) | `1,663 ms` (`sel 590 / key 310`) | `1,637 ms` (`key 0.0 ms`) | 同上（`+369 ms`），但直连 `/fps` 快 `131 ms` |
-| *群青* | ALAC 24/48 (`60.2 MiB`) | `1,757 ms` (`sel 221 / key 441`) | `2,084 ms` (`sel 578 / key 298`) | `2,102 ms` (`key 0.0 ms`) | 同上（`+357 ms`），直连 `/fps` 快 `143 ms` |
-| ***生命線*** | **ALAC 24/96 (`99.7 MiB`)** | `3,130 ms` (`sel 802 / key 441`) | **`2,886 ms`** (`sel 568 / key 320`) | **`2,888 ms`** (`key 0.1 ms`) | **Hiro 快 `244 ms`（-7.8%）**：免 wrapper 跳数，选流快 `234 ms`、拿 Key 快 `121 ms` |
-| ***Hotel California*** | **ALAC 24/192 (`245.0 MiB`)** | `5,907 ms` (`sel 803 / key 441`) | **`5,709 ms`** (`sel 574 / key 305`) | **`5,704 ms`** (`key 0.1 ms`) | **Hiro 快 `198 ms`（-3.4%）**：选流快 `229 ms`、拿 Key 快 `136 ms`，尾延迟 **`2.2 ms`** |
+| 曲目 | 规格 / 大小 | `main` (`v2.2.3`) | `Hiro`（优化前） | **`Hiro`（快路径·冷 Key）** | **`Hiro`（快路径·暖 Key）** | 相对 `main` 变化 |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| *Blinding Lights* | Atmos (`22.4 MiB`) | `1,400 ms` | `1,809 ms` | **`1,474 ms`** (`sel 222 / key 488`) | **`1,418 ms`** (`key 0.0`) | 选流 `-342 ms` 打平；仅冷启 2 枚 Atmos `/fps` 多 `47 ms` |
+| ***夜に駆ける*** | **ALAC 16/44.1 (`34.7 MiB`)** | `1,314 ms` | `1,663 ms` | **`1,292 ms`** (`sel 221 / key 307`) | **`1,293 ms`** (`key 0.0`) | **反超 `main` `-22 ms`**（较优化前 **`-371 ms`**） |
+| ***群青*** | **ALAC 24/48 (`60.2 MiB`)** | `1,757 ms` | `2,084 ms` | **`1,737 ms`** (`sel 222 / key 305`) | **`1,732 ms`** (`key 0.1`) | **反超 `main` `-20 ms`**（较优化前 **`-347 ms`**） |
+| ***生命線*** | **ALAC 24/96 (`99.7 MiB`)** | `3,130 ms` | `2,886 ms` | **`2,916 ms`** (`sel 603 / key 309`) | **`2,889 ms`** (`key 0.1`) | **领先 `main` `-214 ms`（-6.8%）** |
+| ***Hotel California*** | **ALAC 24/192 (`245.0 MiB`)** | `5,907 ms` | `5,709 ms` | **`5,725 ms`** (`sel 606 / key 332`) | **`5,713 ms`** (`key 0.0`) | **领先 `main` `-182 ms`（-3.1%）**，尾延迟 **`2.1 ms`** |
+| **5 首合计（3 轮中位）** | **`462.1 MiB`** | `13.55 s` | `14.24 s` | **`13.11 s`** *(`13.18/13.11/13.08`)* | **`13.04 s`** *(`12.99/13.12/13.04`)* | **全面反超 `main` `-0.44 s`（-3.2%），相对 `v1.0.0` `3.71×`** |
 
-> **关键发现（可立刻落地的下一步优化）**：
-> 在必须调用原生播放下发的 **2 首 Hi-Res** 曲目上，`AMDL Hiro` 已全面反超 `main`（合计快 `442 ms`）；5 首总耗时略多出的 `0.69 s` 全部来自 `amdl-hiro-port` 提交 `9bce0016` 对 3 首非 Hi-Res 曲目也强制调用 `subPlaybackDispatch`（未复用 `main` PR `#316` 的 `extendedAssetUrls` 零额外往返快路径）。若后续仅在 `extendedAssetUrls` 未覆盖目标音质（如 Hi-Res 24/96、24/192）时回退 `subPlaybackDispatch`，5 首标定总耗时预计可再降 `~1.05 s`，压进 **`~13.1 s`**，实现全曲目反超 `main`。
+> **优化实现说明**：在 `internal/media/enhanced.go` 恢复 `wantsDeviceManifest` 判定——非 Hi-Res ALAC / Atmos / AAC（及 `ALACMaxSampleRate <= 48000` 封顶场景）直接复用目录 `extendedAssetUrls.enhancedHls`（0 次 `subPlaybackDispatch`，失败时自动回退原生设备清单）；Hi-Res ALAC（`>48 kHz` 或不限速）、`he`（HE-AAC）及缺省 `enhancedHls` 直接走进程内 `subPlaybackDispatch`（跳过 `main` 先探 web 清单浪费的 ~200 ms）。实测 5 首中仅 2 首 Hi-Res 触发 `subPlaybackDispatch`，5/5 音轨文件字节与 `-map 0:a` PCM SHA-256 与优化前及 `main` 保持 100% 逐比特一致。原始复测数据：`/home/lyjw/.cache/amdl-hiro-bench/results_hiro_evo_v2.json`。
 
 ---
 
@@ -61,7 +62,7 @@
 | 冷启动至就绪 P50 / P95 | `9,351 / 12,275 ms` *(DS923+)* | `3,066 / 3,317 ms` *(DS923+)* | **`49.7 / 59.5 ms`** *(10 轮实测)* | **快 188×（vs QEMU）/ ~62×（vs `native-lite`）** |
 | 整机空转 30s RSS | `~253 MiB` *(18 + 235M)* | `~88 MiB` *(40 + 47M)* | **`34.7 → 47.1 MiB`** *(单进程全栈)* | **-81%（vs QEMU）/ -46% ~ -60%（vs G3）** |
 | 空转 30s CPU | `0.99 s` *(仅 wrapper)* | `0.05 s` *(仅 wrapper)* | **`0.03 s`** *(含后端与协议栈)* | **省 33×（vs QEMU）** |
-| 5 首 462 MiB 整机峰值 RSS | `326–335 MiB` | `223–244 MiB` | **`217 MiB`** *(单进程 `217 + 0M`)* | **全代最低整机峰值内存** |
+| 5 首 462 MiB 整机峰值 RSS | `326–335 MiB` | `223–244 MiB` | **`208 MiB`** *(单进程 `208 + 0M`)* | **全代最低整机峰值内存** |
 | 内核 / 运行时依赖 | `/dev/kvm` 或软仿 QEMU | `GLIBC_2.38` + OS 专用加载器 | **纯 `CGO_ENABLED=0` 静态二进制** | 零 glibc/内核门槛（老群晖/Alpine/桌面全通） |
 
 ---

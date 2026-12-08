@@ -66,3 +66,105 @@ func TestSelectEnhancedStreamInvalidatesManifestThatDoesNotLoad(t *testing.T) {
 		t.Fatal("expected failed manifest fetch to invalidate cached M3U8")
 	}
 }
+
+func TestSelectEnhancedStreamReusesExtendedAssetURLsForNonHiResAndCappedALAC(t *testing.T) {
+	t.Parallel()
+	webMaster, deviceMaster := hiResManifests(t)
+
+	t.Run("non-hires alac skips subPlaybackDispatch", func(t *testing.T) {
+		t.Parallel()
+		var m3u8Calls atomic.Int32
+		d := newTestDownloader(&Downloader{
+			cfg: config.Default(),
+			wrapper: fakeDownloaderWrapper{
+				status: readyWrapper,
+				m3u8Hook: func(_ context.Context, _ string) (string, error) {
+					m3u8Calls.Add(1)
+					return deviceMaster, nil
+				},
+			},
+		})
+		info, err := d.selectEnhancedStream(context.Background(), "jp", applemusic.Song{
+			ID: "song-std", EnhancedHLS: webMaster, HiResLossless: false,
+		}, "alac")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m3u8Calls.Load() != 0 {
+			t.Fatalf("wrapper M3U8 called %d time(s) for non-Hi-Res ALAC, want 0", m3u8Calls.Load())
+		}
+		if info.SampleRate != 48000 {
+			t.Fatalf("sample rate = %d, want 48000 from web manifest", info.SampleRate)
+		}
+	})
+
+	t.Run("hires alac capped at 48kHz skips subPlaybackDispatch", func(t *testing.T) {
+		t.Parallel()
+		var m3u8Calls atomic.Int32
+		cfg := config.Default()
+		cfg.Download.ALACMaxSampleRate = 48000
+		d := newTestDownloader(&Downloader{
+			cfg: cfg,
+			wrapper: fakeDownloaderWrapper{
+				status: readyWrapper,
+				m3u8Hook: func(_ context.Context, _ string) (string, error) {
+					m3u8Calls.Add(1)
+					return deviceMaster, nil
+				},
+			},
+		})
+		info, err := d.selectEnhancedStream(context.Background(), "jp", applemusic.Song{
+			ID: "song-cap", EnhancedHLS: webMaster, HiResLossless: true,
+		}, "alac")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m3u8Calls.Load() != 0 {
+			t.Fatalf("wrapper M3U8 called %d time(s) when capped <=48kHz, want 0", m3u8Calls.Load())
+		}
+		if info.SampleRate != 48000 {
+			t.Fatalf("sample rate = %d, want 48000", info.SampleRate)
+		}
+	})
+
+	t.Run("stale enhancedHls falls back to native device m3u8", func(t *testing.T) {
+		t.Parallel()
+		var m3u8Calls atomic.Int32
+		d := newTestDownloader(&Downloader{
+			cfg: config.Default(),
+			wrapper: fakeDownloaderWrapper{
+				status: readyWrapper,
+				m3u8Hook: func(_ context.Context, _ string) (string, error) {
+					m3u8Calls.Add(1)
+					return deviceMaster, nil
+				},
+			},
+		})
+		info, err := d.selectEnhancedStream(context.Background(), "jp", applemusic.Song{
+			ID: "song-stale", EnhancedHLS: webMaster + ".gone", HiResLossless: false,
+		}, "alac")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m3u8Calls.Load() != 1 {
+			t.Fatalf("wrapper M3U8 called %d time(s) on stale enhancedHls fallback, want 1", m3u8Calls.Load())
+		}
+		if info.SampleRate != 88200 {
+			t.Fatalf("sample rate = %d, want 88200 from device fallback", info.SampleRate)
+		}
+	})
+
+	t.Run("he codec always uses native device m3u8", func(t *testing.T) {
+		t.Parallel()
+		d := newTestDownloader(&Downloader{cfg: config.Default()})
+		if !d.wantsDeviceManifest(applemusic.Song{ID: "song-he", EnhancedHLS: webMaster, HiResLossless: false}, "he") {
+			t.Fatal("wantsDeviceManifest(he) = false, want true")
+		}
+		if !d.wantsDeviceManifest(applemusic.Song{ID: "song-hires", EnhancedHLS: webMaster, HiResLossless: true}, "alac") {
+			t.Fatal("wantsDeviceManifest(hires alac) = false, want true")
+		}
+		if d.wantsDeviceManifest(applemusic.Song{ID: "song-atmos", EnhancedHLS: webMaster, HiResLossless: true}, "ec3") {
+			t.Fatal("wantsDeviceManifest(ec3) = true, want false")
+		}
+	})
+}
