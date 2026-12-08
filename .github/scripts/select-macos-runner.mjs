@@ -1,19 +1,19 @@
 #!/usr/bin/env node
-// Selects whether macOS desktop packaging runs on the repository's self-hosted
-// macOS runner ([self-hosted, macOS, amdl-macos]) or falls back to GitHub's
-// hosted macos-latest runner.
+// Selects whether macOS desktop packaging races the repository's self-hosted
+// macOS runner ([self-hosted, macOS, amdl-macos]) in parallel with GitHub's
+// hosted macos-latest runner, or runs directly on macos-latest alone.
 //
-// Fallback triggers (fail-safe to macos-latest):
-//   1. MACOS_SELF_HOSTED_ENABLED=false|0|no (repository variable kill switch)
+// Direct hosted-only triggers (skip self-hosted leg, no race overhead):
+//   1. MACOS_SELF_HOSTED_ENABLED=false|0|no|off|hosted|official (kill switch)
 //   2. Non-official repository (forks never touch self-hosted runners)
 //   3. Disallowed event (only maintainer-triggered workflow_call / workflow_dispatch)
 //   4. Missing MACOS_RUNNER_PROBE_TOKEN (unless MACOS_SELF_HOSTED_ENABLED=force)
 //   5. Runners API probe failure, timeout, or unparseable JSON
 //   6. No online self-hosted macOS runner matching the required label
 //
-// Even when pre-flight selects the self-hosted runner, desktop.yml also keeps
-// a runtime fallback job on macos-latest if the self-hosted build fails or
-// times out.
+// When use_self_hosted=true, desktop.yml dispatches both macos-latest and
+// [self-hosted, macOS, amdl-macos] in parallel, adopts whichever finishes first
+// with a verified desktop-macOS artifact, and cancels the slower run immediately.
 import { appendFileSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
@@ -61,9 +61,17 @@ export function selectMacOSRunner({
   requiredLabel = DEFAULT_SELF_HOSTED_LABEL,
 } = {}) {
   const normEnabled = String(enabled).trim().toLowerCase();
-  if (normEnabled === 'false' || normEnabled === '0' || normEnabled === 'no') {
+  if (
+    normEnabled === 'false' ||
+    normEnabled === '0' ||
+    normEnabled === 'no' ||
+    normEnabled === 'off' ||
+    normEnabled === 'hosted' ||
+    normEnabled === 'official'
+  ) {
     return {
       use_self_hosted: 'false',
+      macos_mode: 'hosted',
       macos_runner: GITHUB_MACOS_RUNNER,
       reason: 'disabled-by-var',
     };
@@ -73,6 +81,7 @@ export function selectMacOSRunner({
   if (!official) {
     return {
       use_self_hosted: 'false',
+      macos_mode: 'hosted',
       macos_runner: GITHUB_MACOS_RUNNER,
       reason: 'non-official-repo',
     };
@@ -82,6 +91,7 @@ export function selectMacOSRunner({
   if (!allowed) {
     return {
       use_self_hosted: 'false',
+      macos_mode: 'hosted',
       macos_runner: GITHUB_MACOS_RUNNER,
       reason: 'disallowed-event',
     };
@@ -91,12 +101,14 @@ export function selectMacOSRunner({
     if (normEnabled === 'force' || normEnabled === 'always') {
       return {
         use_self_hosted: 'true',
+        macos_mode: 'race',
         macos_runner: requiredLabel,
         reason: 'forced-by-var-without-token',
       };
     }
     return {
       use_self_hosted: 'false',
+      macos_mode: 'hosted',
       macos_runner: GITHUB_MACOS_RUNNER,
       reason: 'no-probe-token',
     };
@@ -105,6 +117,7 @@ export function selectMacOSRunner({
   if (probeError) {
     return {
       use_self_hosted: 'false',
+      macos_mode: 'hosted',
       macos_runner: GITHUB_MACOS_RUNNER,
       reason: 'probe-failed',
     };
@@ -116,6 +129,7 @@ export function selectMacOSRunner({
   } catch {
     return {
       use_self_hosted: 'false',
+      macos_mode: 'hosted',
       macos_runner: GITHUB_MACOS_RUNNER,
       reason: 'probe-unparseable',
     };
@@ -125,6 +139,7 @@ export function selectMacOSRunner({
   if (stats === null) {
     return {
       use_self_hosted: 'false',
+      macos_mode: 'hosted',
       macos_runner: GITHUB_MACOS_RUNNER,
       reason: 'probe-unparseable',
     };
@@ -133,6 +148,7 @@ export function selectMacOSRunner({
   if (stats.total === 0) {
     return {
       use_self_hosted: 'false',
+      macos_mode: 'hosted',
       macos_runner: GITHUB_MACOS_RUNNER,
       reason: 'self-hosted-offline',
     };
@@ -140,6 +156,7 @@ export function selectMacOSRunner({
 
   return {
     use_self_hosted: 'true',
+    macos_mode: 'race',
     macos_runner: requiredLabel,
     reason:
       stats.idle > 0
@@ -172,6 +189,7 @@ if (process.argv[1] && process.argv[1] === fileURLToPath(import.meta.url)) {
   const out =
     [
       `use_self_hosted=${decision.use_self_hosted}`,
+      `macos_mode=${decision.macos_mode}`,
       `macos_runner=${decision.macos_runner}`,
       `reason=${decision.reason}`,
     ].join('\n') + '\n';
@@ -180,6 +198,6 @@ if (process.argv[1] && process.argv[1] === fileURLToPath(import.meta.url)) {
     appendFileSync(process.env.GITHUB_OUTPUT, out);
   }
   console.log(
-    `macos-runner-select: use_self_hosted=${decision.use_self_hosted} macos_runner=${decision.macos_runner} reason=${decision.reason}`,
+    `macos-runner-select: mode=${decision.macos_mode} use_self_hosted=${decision.use_self_hosted} macos_runner=${decision.macos_runner} reason=${decision.reason}`,
   );
 }

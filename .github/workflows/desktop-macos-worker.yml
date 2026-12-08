@@ -1,0 +1,105 @@
+name: Desktop macOS Worker
+
+# Dispatched in parallel by desktop.yml (`macos-race`) to race GitHub's hosted
+# macos-latest runner against the repository's self-hosted macOS runner
+# ([self-hosted, macOS, amdl-macos]). Whichever worker finishes first with a
+# verified desktop-macOS artifact wins; desktop.yml cancels the slower run
+# immediately and performs the single authoritative artifact/release upload.
+run-name: Desktop macOS (${{ inputs.runner }} · ${{ inputs.version }} · ${{ inputs.race_id }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: 'Target macOS runner lane'
+        required: true
+        type: choice
+        options:
+          - hosted
+          - self-hosted
+      checkout_ref:
+        description: 'Exact git SHA or tag to build'
+        required: true
+        type: string
+      version:
+        description: 'Version to stamp (e.g. v2.2.3-rc.2)'
+        required: true
+        type: string
+      commit:
+        description: 'Optional short commit SHA stamped into buildinfo'
+        required: false
+        type: string
+        default: ''
+      build_date:
+        description: 'Optional UTC RFC3339 build timestamp stamped into buildinfo'
+        required: false
+        type: string
+        default: ''
+      race_id:
+        description: 'Correlation ID from the parent desktop.yml race coordinator'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-hosted:
+    name: macOS (hosted)
+    if: ${{ inputs.runner == 'hosted' }}
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout workflow tooling
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+
+      - name: Build and verify desktop packages
+        uses: ./.github/actions/desktop-build
+        with:
+          target-os: macOS
+          platforms: 'darwin/arm64,darwin/amd64'
+          files: '*/*.dmg'
+          count: '2'
+          version: ${{ inputs.version }}
+          commit: ${{ inputs.commit }}
+          build-date: ${{ inputs.build_date }}
+          source-ref: ${{ inputs.checkout_ref != github.sha && inputs.checkout_ref || '' }}
+          cache-scope: desktop-macOS-hosted
+          artifact-retention-days: '1'
+          upload: 'false'
+          gh-token: ${{ github.token }}
+          mygo-updater-public-key: ${{ vars.MYGO_UPDATER_PUBLIC_KEY }}
+          mygo-updater-private-key: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+
+  build-selfhosted:
+    name: macOS (self-hosted)
+    if: ${{ inputs.runner == 'self-hosted' && github.repository == 'AMDL-Web/apple-music-downloader' }}
+    runs-on: [self-hosted, macOS, amdl-macos]
+    timeout-minutes: 15
+    steps:
+      - name: Checkout workflow tooling
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+
+      - name: Build and verify desktop packages
+        uses: ./.github/actions/desktop-build
+        with:
+          target-os: macOS
+          platforms: 'darwin/arm64,darwin/amd64'
+          files: '*/*.dmg'
+          count: '2'
+          version: ${{ inputs.version }}
+          commit: ${{ inputs.commit }}
+          build-date: ${{ inputs.build_date }}
+          source-ref: ${{ inputs.checkout_ref != github.sha && inputs.checkout_ref || '' }}
+          cache-scope: desktop-macOS-selfhosted
+          artifact-retention-days: '1'
+          upload: 'false'
+          gh-token: ${{ github.token }}
+          mygo-updater-public-key: ${{ vars.MYGO_UPDATER_PUBLIC_KEY }}
+          mygo-updater-private-key: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
