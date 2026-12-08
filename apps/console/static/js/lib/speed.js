@@ -324,7 +324,8 @@ export function remainingMs(rate, nowMs) {
       ? dlRem <= WORK_EPSILON || (w.backlog >= RATE_MIN_BACKLOG && w.completed >= RATE_SUMMARY_MIN_COMPLETED)
       : dlRem <= WORK_EPSILON || w.backlog >= RATE_MIN_BACKLOG;
     if (finGated) {
-      const r = windowRatePerMs(rate.fin, now, RATE_MIN_COMPLETIONS);
+      const minComp = dlRem <= WORK_EPSILON && w.active <= RATE_MIN_COMPLETIONS + 1 ? 1 : RATE_MIN_COMPLETIONS;
+      const r = windowRatePerMs(rate.fin, now, minComp);
       if (r > 0) finMs = finRem / r;
     }
     const out = Math.max(dlMs, finMs);

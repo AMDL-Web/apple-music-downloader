@@ -410,7 +410,11 @@ func (r *Rate) RemainingAt(now time.Time) time.Duration {
 			finGated = dlRem <= workEpsilon || w.Backlog >= RateMinBacklog
 		}
 		if finGated {
-			if rate := r.fin.rateAt(now, float64(RateMinCompletions)); rate > 0 {
+			minComp := float64(RateMinCompletions)
+			if dlRem <= workEpsilon && w.Active <= RateMinCompletions+1 {
+				minComp = 1
+			}
+			if rate := r.fin.rateAt(now, minComp); rate > 0 {
 				finSec = finRem / rate
 			}
 		}

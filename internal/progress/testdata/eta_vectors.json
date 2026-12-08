@@ -137,6 +137,15 @@
         { "at_ms": 0, "job": { "status": "running", "total_items": 12, "skipped_items": 1, "progress": 0.083 }, "expect_ms": 0 },
         { "at_ms": 5000, "job": { "status": "running", "total_items": 12, "skipped_items": 1, "progress": 0.203 }, "expect_ms": 0 }
       ]
+    },
+    {
+      "name": "short_3_track_drain",
+      "description": "3-track job draining post-download reports ETA for the final track once the inter-completion interval between track 1 and track 2 is measured",
+      "steps": [
+        { "at_ms": 0, "job": { "status": "running", "total_items": 3 }, "item_groups": [{ "count": 3, "status": "waiting_decrypt", "resolved": true, "download": 1 }], "expect_ms": 0 },
+        { "at_ms": 4000, "job": { "status": "running", "total_items": 3 }, "item_groups": [{ "count": 1, "status": "completed" }, { "count": 2, "status": "waiting_decrypt", "resolved": true, "download": 1 }], "expect_ms": 0 },
+        { "at_ms": 9000, "job": { "status": "running", "total_items": 3 }, "item_groups": [{ "count": 2, "status": "completed" }, { "count": 1, "status": "waiting_decrypt", "resolved": true, "download": 1 }], "expect_ms": 5000 }
+      ]
     }
   ]
 }
