@@ -1,10 +1,17 @@
 package ui
 
 import (
+	"math"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+
+	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/locales"
+	"amdl/internal/client"
+	"amdl/internal/domain"
 )
 
 // TestTagSpanMatchesTagTextFont verifies that tagSpan uses MonoFont in Latin
@@ -30,6 +37,291 @@ func TestTagSpanMatchesTagTextFont(t *testing.T) {
 			resolved := style.Resolve(got.Style)
 			if resolved.Font() != tc.wantFont || resolved.FontSize() != 10 || resolved.FontWeight() != 600 || resolved.FontFeatures() != "tnum" {
 				t.Fatalf("locale %q: tagSpan = %+v, want Font=%q Size=10 Weight=600 Features=\"tnum\"", tc.locale, got, tc.wantFont)
+			}
+		})
+	}
+}
+
+// TestTagMorphNonOverlappingFadeAndSepPairing verifies that tagMorph never
+// drags "/" across an inserted "-bit" word, still pairs pure word-free
+// separator swaps, keeps departing/arriving opacities strictly non-overlapping,
+// and eases width ahead of arriving text when widening (or holds open when
+// narrowing).
+func TestTagMorphNonOverlappingFadeAndSepPairing(t *testing.T) {
+	t.Parallel()
+
+	// Word-inserting gaps must NOT pair "/" with " · ".
+	for _, pair := range [][2]string{
+		{"ALAC 16/44.1", "ALAC 16-bit · 44.1 kHz"},
+		{"ALAC 24/96", "ALAC 24-bit · 96 kHz"},
+		{"ALAC 24/192", "ALAC 24-bit · 192 kHz"},
+	} {
+		a, b := tagPieces(pair[0]), tagPieces(pair[1])
+		matchTagWords(a, b)
+		matchTagSeps(a, b)
+		for _, p := range a {
+			if !p.word && p.match >= 0 {
+				t.Errorf("%q -> %q: non-word separator %q unexpectedly paired with %q across word-inserting gap",
+					pair[0], pair[1], p.text, b[p.match].text)
+			}
+		}
+	}
+
+	// Pure word-free separator swap still pairs "/" with " · ".
+	{
+		a, b := tagPieces("ALAC 24/96"), tagPieces("ALAC 24 · 96")
+		matchTagWords(a, b)
+		matchTagSeps(a, b)
+		pairedSep := false
+		for _, p := range a {
+			if !p.word && p.text == "/" && p.match >= 0 && b[p.match].text == " · " {
+				pairedSep = true
+			}
+		}
+		if !pairedSep {
+			t.Errorf("expected pure word-free separator swap \"ALAC 24/96\" -> \"ALAC 24 · 96\" to pair \"/\" with \" · \"")
+		}
+	}
+
+	// Opacity windows must be strictly disjoint (outOp*inOp == 0) for all t.
+	for _, mode := range []struct {
+		name      string
+		widening  bool
+		narrowing bool
+	}{
+		{"widening", true, false},
+		{"narrowing", false, true},
+		{"equal", false, false},
+	} {
+		out0, in0 := tagMorphFade(0, mode.widening, mode.narrowing)
+		if out0 != 1 || in0 != 0 {
+			t.Errorf("%s at t=0: got (%.2f, %.2f), want (1, 0)", mode.name, out0, in0)
+		}
+		out1, in1 := tagMorphFade(1, mode.widening, mode.narrowing)
+		if out1 != 0 || in1 != 1 {
+			t.Errorf("%s at t=1: got (%.2f, %.2f), want (0, 1)", mode.name, out1, in1)
+		}
+		for i := 0; i <= 100; i++ {
+			k := float32(i) / 100
+			outOp, inOp := tagMorphFade(k, mode.widening, mode.narrowing)
+			if outOp > 0 && inOp > 0 {
+				t.Errorf("%s at t=%.2f: departing (%.3f) and arriving (%.3f) opacities overlap", mode.name, k, outOp, inOp)
+			}
+		}
+	}
+
+	// tagMorphExpand leads when widening, trails when narrowing, and hits exact endpoints.
+	if got := tagMorphExpand(80, 122, 0); got != 0 {
+		t.Errorf("widening t=0: got %.3f, want 0", got)
+	}
+	if got := tagMorphExpand(80, 122, 1); got != 1 {
+		t.Errorf("widening t=1: got %.3f, want 1", got)
+	}
+	if got := tagMorphExpand(80, 122, 0.5); got <= 0.5 {
+		t.Errorf("widening t=0.5: got %.3f, want > 0.5 so room opens ahead of fade-in", got)
+	}
+	if got := tagMorphExpand(122, 80, 0.5); got >= 0.5 {
+		t.Errorf("narrowing t=0.5: got %.3f, want < 0.5 so room stays open during fade-out", got)
+	}
+}
+
+// TestHeroQualityTagFlightKeepsTrailTagAlignedAndZeroPop verifies that opening
+// and closing an album from the queue hero (both non-Hi-Res outlined
+// "ALAC 16/44.1" on a long-titled 96-track album and Hi-Res gold "ALAC 24/96"):
+//  1. Keeps the sibling track-count capsule aligned on the same row and clear
+//     of the flying quality tag's live right edge whenever visible during Open
+//     and Close (never dropping onto a lower line or overlapping borders).
+//  2. Keeps the morphing quality tag text pixel-aligned at both Open and Close
+//     settlement (zero handoff jump).
+func TestHeroQualityTagFlightKeepsTrailTagAlignedAndZeroPop(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	for _, tc := range []struct {
+		name     string
+		title    string
+		artist   string
+		bitDepth int
+		sampleHz int
+		tracks   int
+	}{
+		{
+			name:     "alac_16_441_long_title",
+			title:    "月姫 -A piece of blue glass moon- Original Soundtrack",
+			artist:   "群星",
+			bitDepth: 16,
+			sampleHz: 44100,
+			tracks:   96,
+		},
+		{
+			name:     "alac_24_96_hires",
+			title:    "迷跡波",
+			artist:   "MyGO!!!!!",
+			bitDepth: 24,
+			sampleHz: 96000,
+			tracks:   13,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := newTestApp(remoteSettings())
+			a.Theme = "light"
+			a.PageMotion = true
+			a.FlatBackdrop = true
+			a.Screen = ScreenQueue
+
+			now := time.Now()
+			started := now.Add(-52 * time.Second)
+			jobID := "j-" + tc.name
+			job := domain.Job{
+				ID: jobID, Type: "album", Status: domain.JobCompleted,
+				Input:        "https://music.apple.com/cn/album/test/1",
+				ResourceKind: domain.ResourceAlbum, ResourceID: "1",
+				Title: tc.title, ArtistName: tc.artist, Storefront: "cn",
+				TotalItems: tc.tracks, CompletedItems: tc.tracks,
+				StartedAt: &started, FinishedAt: &now,
+			}
+			a.Store.ApplySnapshot(client.DownloadList{
+				StatusCounts: domain.JobStatusCounts{Completed: 1, Total: 1},
+				Downloads:    []domain.Job{job},
+			})
+			a.Store.Job(jobID).Items = []domain.JobItem{
+				{
+					ID: "it-1", JobID: jobID, Index: 1, Title: "Track 1", AdamID: "t-1",
+					Status: domain.ItemCompleted, DurationMS: 220_000,
+					Codec: "alac", BitDepth: tc.bitDepth, SampleRate: tc.sampleHz,
+				},
+			}
+			a.Sync()
+
+			tt := ui.NewTester(a.View, 1600, 900)
+			tt.SetScale(1)
+			tt.SetDark(false)
+			for range 6 {
+				tt.Advance(20 * time.Millisecond)
+			}
+
+			tracksLabel := locales.CountTracks(tc.tracks)
+			if _, ok := tt.Find(tracksLabel); !ok {
+				t.Fatalf("missing queue hero track-count tag %q in %q", tracksLabel, tt.Texts())
+			}
+
+			checkTrailAlignment := func(phase string, step int) bool {
+				f := &a.fly
+				if !f.moving || f.paired[partTag] != morphs || f.underShown() <= 0.05 {
+					return false
+				}
+				tr, ok := tt.Find(tracksLabel)
+				if !ok {
+					return false
+				}
+				tv := f.travel()
+				wt := f.tagExpand()
+				src, dst := f.src[partTag].box, f.tag.box
+				tagX := lerp(src.X, dst.X, tv)
+				tagY := lerp(src.Y, dst.Y, tv)
+				tagW := lerp(src.W, dst.W, wt)
+				tagRight := tagX + tagW
+
+				// Track-count text sits vertically centered inside its 18 DIP pill,
+				// matching the quality tag pill's vertical center.
+				tagMidY := tagY + src.H/2
+				trMidY := tr.Y + tr.H/2
+				if math.Abs(float64(trMidY-tagMidY)) > 2.5 {
+					t.Fatalf("%s step %d (q=%.3f t=%.3f under=%.2f): track-count tag dropped off quality tag row: trMidY=%.1f vs tagMidY=%.1f (tr=%+v tagY=%.1f)",
+						phase, step, f.q, tv, f.underShown(), trMidY, tagMidY, tr, tagY)
+				}
+				// Track-count pill left border sits 10 DIP right of tagRight, and
+				// its inner text starts 6-7 DIP inside the pill border, so tr.X
+				// must stay well clear of tagRight (zero border overlap).
+				if tr.X < tagRight+10 {
+					t.Fatalf("%s step %d (q=%.3f t=%.3f under=%.2f): track-count tag overlaps quality tag: tr.X=%.1f < tagRight+10=%.1f (tagX=%.1f tagW=%.1f)",
+						phase, step, f.q, tv, f.underShown(), tr.X, tagRight+10, tagX, tagW)
+				}
+				return true
+			}
+
+			// Open Detail from Queue Hero.
+			a.openingFrom(heroFrom(a.Store.Job(jobID)))
+			a.OpenJob(jobID)
+			a.Store.Search.Album.Status = store.SearchReady
+			a.Store.Search.Album.Album = client.Album{
+				ID: "1", Title: tc.title, ArtistName: tc.artist,
+				Storefront: "cn", TrackCount: tc.tracks, DiscCount: 1,
+			}
+			a.Sync()
+			tt.Frame()
+
+			checkedOpen := false
+			var lastOpenImg = cloneRGBAForTest(tt.Image())
+			var dstTagBox ui.Rect
+			for step := range 50 {
+				tt.Advance(16 * time.Millisecond)
+				if checkTrailAlignment("open", step) {
+					checkedOpen = true
+				}
+				if a.fly.moving && a.fly.paired[partTag] == morphs && a.fly.q > 0.96 {
+					lastOpenImg = cloneRGBAForTest(tt.Image())
+					dstTagBox = a.fly.tag.box
+				}
+				if !a.fly.moving && a.fly.q == 1 {
+					break
+				}
+			}
+			if !checkedOpen {
+				t.Fatal("never observed visible track-count tag during Open flight")
+			}
+			if a.fly.moving || a.fly.q != 1 {
+				t.Fatalf("open did not settle: moving=%v q=%.3f", a.fly.moving, a.fly.q)
+			}
+			if dstTagBox.W > 0 {
+				settledOpen := cloneRGBAForTest(tt.Image())
+				mad, maxD := regionMAD(
+					lastOpenImg, settledOpen,
+					int(math.Floor(float64(dstTagBox.X)))-1, int(math.Ceil(float64(dstTagBox.X+dstTagBox.W)))+1,
+					int(math.Floor(float64(dstTagBox.Y)))-1, int(math.Ceil(float64(dstTagBox.Y+dstTagBox.H)))+1,
+				)
+				if mad > 1.5 || maxD > 20 {
+					t.Fatalf("quality tag popped on Open settle: MAD=%.3f max=%d", mad, maxD)
+				}
+			}
+
+			// Close Back to Queue Hero.
+			a.Back()
+			a.Sync()
+			tt.Frame()
+
+			checkedClose := false
+			var lastCloseImg = cloneRGBAForTest(tt.Image())
+			var srcTagBox ui.Rect
+			for step := range 60 {
+				tt.Advance(16 * time.Millisecond)
+				if checkTrailAlignment("close", step) {
+					checkedClose = true
+				}
+				if a.fly.moving && a.fly.paired[partTag] == morphs && a.fly.q < 0.20 {
+					lastCloseImg = cloneRGBAForTest(tt.Image())
+					srcTagBox = a.fly.src[partTag].box
+				}
+				if !a.fly.moving && a.fly.q == 0 {
+					break
+				}
+			}
+			if !checkedClose {
+				t.Fatal("never observed visible track-count tag during Close flight")
+			}
+			if a.fly.moving || a.fly.q != 0 {
+				t.Fatalf("close did not settle: moving=%v q=%.3f", a.fly.moving, a.fly.q)
+			}
+			if srcTagBox.W > 0 {
+				settledClose := cloneRGBAForTest(tt.Image())
+				mad, maxD := regionMAD(
+					lastCloseImg, settledClose,
+					int(math.Floor(float64(srcTagBox.X)))-1, int(math.Ceil(float64(srcTagBox.X+srcTagBox.W)))+1,
+					int(math.Floor(float64(srcTagBox.Y)))-1, int(math.Ceil(float64(srcTagBox.Y+srcTagBox.H)))+1,
+				)
+				if mad > 1.5 || maxD > 20 {
+					t.Fatalf("quality tag popped on Close settle: MAD=%.3f max=%d", mad, maxD)
+				}
 			}
 		})
 	}
