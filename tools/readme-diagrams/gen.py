@@ -162,7 +162,7 @@ def track():
             "alac_max_sample_rate is above 48 kHz or sets no ceiling, or webplayback for aac-lc; claim "
             "the output path; fetch the embedded cover and lyrics once per track; download encrypted "
             "segments via adaptive 4-stream Range requests with non-destructive tail hedging) and a "
-            "decrypt phase (decrypt in-process with internal/fairplay, stream straight into the pure-Go "
+            "decrypt phase (decrypt in-process with amcore-go/fairplay hardware AES, stream straight into the pure-Go "
             "progressive M4A muxer with inline packet verification for ALAC Rice / Atmos CRC-16 / AAC, "
             "pure-Go container layout verification when check_integrity is on, fast "
             "tail-moov tag, move into downloads_dir). Each phase has its own download.max_attempts "
@@ -203,7 +203,7 @@ def track():
     s.edge(f"M {D['right']} {D['cy']} C 760 {D['cy']} 780 {SK['cy']} {SK['left'] - 1} {SK['cy']}",
            "file exists,\nno overwrite_existing", (742, D['cy'] + 2))
 
-    F = s.node(MX, 948, "Decrypting in-process\ninternal/fairplay", "draw", w=230)
+    F = s.node(MX, 948, "Decrypting in-process\namcore-go · hardware AES", "draw", w=230)
     s.edge(curve(MX, E['bottom'], MX, F['top'] - 1), "encrypted checkpoint\nin temp_dir", (MX, 862))
     G = s.node(MX, 1052, "Pure-Go prog. M4A mux\n+ inline packet verify", "draw", w=230)
     s.edge(curve(MX, F['bottom'], MX, G['top'] - 1), "streaming samples\n(0 plaintext on disk)", (MX, 1020))
@@ -250,11 +250,11 @@ def architecture():
             "share one pure-Go amdl engine over /api/v1 REST and SSE. Inside amdl, the HTTP API feeds "
             "the job queue backed by SQLite Schema v10, dispatches 7 built-in webhook presets or exec "
             "hooks, and runs each track through adaptive 4-stream Range downloads with tail hedging, "
-            "in-process FairPlay decryption (internal/fairplay), and a pure-Go streaming progressive M4A "
+            "in-process FairPlay decryption (amcore-go/fairplay, hardware AES), and a pure-Go streaming progressive M4A "
             "muxer with inline packet verification (ALAC Rice, Atmos CRC-16, AAC) and fast tail-moov "
             "tagging with zero external FFmpeg required. The built-in multi-account native-lite wrapper "
             "runs with no QEMU on macOS arm64, Windows x64, and Linux x64 (with wrapper-manager v2 or "
-            "QEMU available for Docker, NAS, and other architectures) to supply white-box key templates "
+            "QEMU available for Docker, NAS, and other architectures) to supply per-track AES-128-CBC keys "
             "and Hi-Res device manifests, while Apple's amp-api, play hosts, and Media CDN serve catalog "
             "metadata, lyrics, licenses, and encrypted HLS segments.")
     s.heading = "amdl v2.2 — one pure-Go engine, four surfaces"
@@ -282,7 +282,7 @@ def architecture():
     API = s.node(450, 158, "HTTP API & SSE\ninternal/api", "check", w=196)
     JOBS = s.node(732, 158, "Job Queue & Sync\ninternal/jobs", "check", w=196)
     DB = s.node(450, 290, "SQLite (Schema v10)\nrecords · runs · events", "wrote", w=196)
-    PIPE = s.node(732, 266, "Fetch & FairPlay\n4-stream Range · hedge\ninternal/fairplay", "check", w=196)
+    PIPE = s.node(732, 266, "Fetch & FairPlay\n4-stream Range · hedge\namcore-go · hardware AES", "check", w=196)
     MUX = s.node(732, 392, "Pure-Go Prog. M4A\nALAC · Atmos · AAC\ninline verify · fast tag", "check", w=196)
     HOOKS = s.node(450, 506, "Job Hooks\ninternal/hooks", "check", w=196)
     DD = s.node(732, 514, "downloads_dir\ntagged .m4a · lyrics", "wrote", w=196)
@@ -314,7 +314,7 @@ def architecture():
 
     # Right -> Center edges (gap x=850..992 is 142px wide, centered at x=921)
     s.edge(hcurve(992, 224, PIPE['right'] + 1, PIPE['cy'] - 14),
-           "/key template\n/m3u8 Hi-Res", (921, 224))
+           "/key AES-128-CBC\n/m3u8 Hi-Res", (921, 224))
     s.edge(hcurve(992, AMP['cy'], PIPE['right'] + 1, PIPE['cy'] + 6),
            "catalog, lyrics\nwebplayback", (921, 368))
     s.edge(hcurve(992, CDN['cy'], PIPE['right'] + 1, PIPE['cy'] + 22),

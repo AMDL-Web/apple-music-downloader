@@ -1,15 +1,16 @@
 // Package fairplay re-exports [github.com/AMDL-Web/amcore-go/fairplay] so
-// internal callers and tools/temaridiff continue to reference amdl/internal/fairplay
-// while sharing the single pure-Go Temari white-box implementation in amcore-go.
+// tools/temaridiff can continue referencing amdl/internal/fairplay while
+// sharing the single implementation in amcore-go.
 package fairplay
 
 import amfairplay "github.com/AMDL-Web/amcore-go/fairplay"
 
-// Template is a parsed FairPlay white-box decryption template.
+// Template is a parsed FairPlay content key resolved to verified standard
+// AES-128-CBC by amcore-go/fairplay (with no runtime white-box execution).
 type Template = amfairplay.Template
 
-// Sentinel errors returned by [ParseTemplate] when white-box AES-128-CBC key
-// extraction or 3-block self-verification fails.
+// Sentinel errors returned by [ParseTemplate] when legacy template AES-128-CBC
+// key extraction or 3-block self-verification fails.
 var (
 	ErrAESExtractFailed = amfairplay.ErrAESExtractFailed
 	ErrAESVerifyFailed  = amfairplay.ErrAESVerifyFailed

@@ -24,10 +24,10 @@ wins when they disagree, so details are not copied here.
 
 | Term | Meaning | Source |
 | --- | --- | --- |
-| wrapper, wrapper-lite | The HTTP service that holds the Apple account session and serves device manifests and per-key decryption templates, and lyrics and AAC-LC licenses when the backend has no media-user-token to ask Apple itself; required for real downloads | `internal/wrapper#Client` |
+| wrapper, wrapper-lite | The HTTP service that holds the Apple account session and serves device manifests and per-key FairPlay `/key` responses, and lyrics and AAC-LC licenses when the backend has no media-user-token to ask Apple itself; required for real downloads | `internal/wrapper#Client` |
 | wrapper-manager | Upstream v2 gateway in front of one wrapper-lite per account (at most 10 accounts); the only upstream wrapper with the login API behind the console's Account page (`login_supported`) | `internal/api#WrapperService`, `internal/wrapper#Client` |
 | Managed wrapper | A wrapper-lite that amdl runs itself on the backend's machine, under wrapper-manager in a QEMU guest or, on Linux x86_64, natively (`amdl wrapper install`); it logs in through the manager's HTTP login, and `GET /wrapper/status` describes it in `managed` | `internal/wrapperhost#Supervisor` |
-| Key template | The `ctx` and `state` tables wrapper-lite's `/key` returns for a FairPlay key URI; `internal/fairplay` decrypts samples with it, in-process | `internal/fairplay#Template` |
+| Key template | The parsed FairPlay `/key` payload (`native-lite` serves compact AES-128-CBC keys directly; legacy wrapper-lite templates are resolved once to verified AES-128-CBC at parse time) decrypted in-process via hardware AES in `amcore-go/fairplay` | `internal/fairplay#Template` |
 | Record | An album or catalog playlist amdl keeps: its tracks and per track its slots; the only truth of what is downloaded. The API calls it a resource | `internal/domain#Album`, `internal/domain#Playlist` |
 | Slot | One quality of one track copy: `main`, the first quality with the plain file name, or a codec, another quality with a suffixed name | `internal/domain#File` |
 | Job, run | One download pass over one record (or a station): `/api/v1/downloads` and hooks call it a job | `internal/domain#Job` |
