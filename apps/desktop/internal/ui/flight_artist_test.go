@@ -2,6 +2,8 @@ package ui
 
 import (
 	"fmt"
+	"image"
+	"math"
 	"testing"
 	"time"
 
@@ -478,4 +480,158 @@ func TestWordMorphRespectsMaxLinesAndSingleLineHeight(t *testing.T) {
 			t.Errorf("expected genuine 2-line to 1-line title to still use wordMorph")
 		}
 	}, 400, 100).Frame()
+}
+
+// TestUntruncatedHeroArtistHandsOffMidFlightAndStaysCrispOnClose verifies the
+// two fixes eliminating the queue-hero artist landing pop (e.g. "MyGO!!!!!"):
+//  1. Untruncated artists hand off f.own[partArtist] mid-flight via textSwap
+//     so the final Open settle frame has near-zero pixel delta (no snap from
+//     scaled 15pt copy to native 17pt glyphs), while truncated artists stay on
+//     the resized copy.
+//  2. textFlightPose drops sub-pixel residual Scale inside MyGo's unscaled()
+//     slack (~0.43%) to 1 and rounds sub-DIP translation so Close landing does
+//     not drop glyph supersampling and blur-pop on the last frames.
+func TestUntruncatedHeroArtistHandsOffMidFlightAndStaysCrispOnClose(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	// Unit checks for artistNeedsCopy and textFlightPose.
+	untruncSrc := flightSrc{text: "MyGO!!!!!", size: heroBy, box: ui.Rect{W: 65}, truncated: false, truncKnown: true}
+	untruncDst := flightText{size: heroArtist, box: ui.Rect{W: 72}, truncated: false, truncKnown: true}
+	if artistNeedsCopy(untruncSrc, untruncDst) {
+		t.Fatal("expected untruncated artist not to require permanent copy")
+	}
+	truncSrc := flightSrc{text: longHeroArtist, size: heroBy, box: ui.Rect{W: 300}, truncated: true, truncKnown: true}
+	if !artistNeedsCopy(truncSrc, untruncDst) {
+		t.Fatal("expected truncated source artist to require copy")
+	}
+	if !artistNeedsCopy(untruncSrc, flightText{size: heroArtist, box: ui.Rect{W: 40}, truncated: true, truncKnown: true}) {
+		t.Fatal("expected truncated dest artist to require copy")
+	}
+
+	if got := textFlightPose(0.2, -0.3, 1.0018, 65); got != (style.Transform{}) {
+		t.Fatalf("sub-half-DIP pose inside unscaled slack should snap to identity, got %+v", got)
+	}
+	if got := textFlightPose(1.6, -1.2, 1.0018, 65); got != (style.Transform{X: 2, Y: -1}) {
+		t.Fatalf("near-1 scale with >0.5 DIP translation should integer-align without Scale, got %+v", got)
+	}
+	if got := textFlightPose(12.5, -8.25, 1.12, 65); got.Scale != 1.12 || got.X != 12.5 || got.Y != -8.25 {
+		t.Fatalf("mid-flight scale should preserve fractional transform, got %+v", got)
+	}
+
+	// Integration check: Queue Hero -> Album Page -> Back with "MyGO!!!!!".
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "light"
+	a.PageMotion = true
+	a.FlatBackdrop = true
+	a.Screen = ScreenQueue
+
+	now := time.Now()
+	started := now.Add(-15 * time.Second)
+	job := domain.Job{
+		ID: "j-mygo", Type: "album", Status: domain.JobCompleted,
+		Input:        "https://music.apple.com/cn/album/ato/1700000002",
+		ResourceKind: domain.ResourceAlbum, ResourceID: "1700000002",
+		Title: "跡暖空", ArtistName: "MyGO!!!!!",
+		ArtistURL:  "https://music.apple.com/cn/artist/mygo/1600000002",
+		Storefront: "cn", TotalItems: 5, CompletedItems: 5,
+		StartedAt: &started, FinishedAt: &now,
+	}
+	a.Store.ApplySnapshot(client.DownloadList{Downloads: []domain.Job{job}})
+	a.Store.Job("j-mygo").Items = []domain.JobItem{
+		{ID: "it-1", JobID: "j-mygo", Index: 1, Title: "跡暖空", AdamID: "t-1", Status: domain.ItemCompleted, Codec: "alac", BitDepth: 24, SampleRate: 96000, DurationMS: 220_000},
+	}
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	tt.SetScale(1)
+	tt.SetDark(false)
+	for range 6 {
+		tt.Advance(20 * time.Millisecond)
+	}
+
+	srcArtistBox, ok := tt.Find("MyGO!!!!!")
+	if !ok {
+		t.Fatalf("missing queue hero artist in %q", tt.Texts())
+	}
+
+	a.openingFrom(heroFrom(a.Store.Job("j-mygo")))
+	a.OpenJob("j-mygo")
+	a.Store.Search.Album.Status = store.SearchReady
+	a.Store.Search.Album.Album = client.Album{
+		ID: "1700000002", Title: "跡暖空", ArtistName: "MyGO!!!!!",
+		ArtistID: "1600000002", Storefront: "cn", TrackCount: 5, DiscCount: 1,
+	}
+	a.Sync()
+
+	tt.Frame()
+	sawOwnOpen := false
+	var lastOpenMoving *image.RGBA
+	for range 60 {
+		tt.Advance(16 * time.Millisecond)
+		if a.fly.moving {
+			if a.fly.paired[partArtist] == morphs && a.fly.own[partArtist] {
+				sawOwnOpen = true
+			}
+			if a.fly.q > 0.96 {
+				lastOpenMoving = cloneRGBAForTest(tt.Image())
+			}
+		} else if a.fly.q == 1 {
+			break
+		}
+	}
+	if a.fly.moving || a.fly.q != 1 {
+		t.Fatalf("open did not settle: moving=%v q=%.3f", a.fly.moving, a.fly.q)
+	}
+	if !sawOwnOpen || lastOpenMoving == nil {
+		t.Fatalf("expected untruncated hero artist to hand off mid-flight before Open settled (own=%v snap=%v)", sawOwnOpen, lastOpenMoving != nil)
+	}
+	settledOpen := cloneRGBAForTest(tt.Image())
+	dstArtistBox, ok := tt.Find("MyGO!!!!!")
+	if !ok {
+		t.Fatalf("missing album page artist in %q", tt.Texts())
+	}
+	openMAD, openMax := regionMAD(
+		lastOpenMoving, settledOpen,
+		int(math.Floor(float64(dstArtistBox.X)))-2, int(math.Ceil(float64(dstArtistBox.X+dstArtistBox.W)))+2,
+		int(math.Floor(float64(dstArtistBox.Y)))-2, int(math.Ceil(float64(dstArtistBox.Y+dstArtistBox.H)))+2,
+	)
+	if openMAD > 1.5 || openMax > 24 {
+		t.Fatalf("untruncated artist popped on Open settle: MAD=%.3f max=%d (want MAD<=1.5 max<=24)", openMAD, openMax)
+	}
+
+	// Fly Back to Queue and verify mid-flight handoff + crisp zero-pop Close landing.
+	a.Back()
+	a.Sync()
+	tt.Frame()
+
+	sawCopyClose := false
+	var lastCloseMoving *image.RGBA
+	for range 60 {
+		tt.Advance(16 * time.Millisecond)
+		if a.fly.moving {
+			if a.fly.paired[partArtist] == morphs && !a.fly.own[partArtist] {
+				sawCopyClose = true
+			}
+			if a.fly.q < 0.25 {
+				lastCloseMoving = cloneRGBAForTest(tt.Image())
+			}
+		} else if a.fly.q == 0 {
+			break
+		}
+	}
+	if a.fly.moving || a.fly.q != 0 {
+		t.Fatalf("close did not settle: moving=%v q=%.3f", a.fly.moving, a.fly.q)
+	}
+	if !sawCopyClose || lastCloseMoving == nil {
+		t.Fatalf("expected untruncated artist to switch back to source copy mid-flight on Close (copy=%v snap=%v)", sawCopyClose, lastCloseMoving != nil)
+	}
+	settledClose := cloneRGBAForTest(tt.Image())
+	closeMAD, closeMax := regionMAD(
+		lastCloseMoving, settledClose,
+		int(math.Floor(float64(srcArtistBox.X)))-2, int(math.Ceil(float64(srcArtistBox.X+srcArtistBox.W)))+2,
+		int(math.Floor(float64(srcArtistBox.Y)))-2, int(math.Ceil(float64(srcArtistBox.Y+srcArtistBox.H)))+2,
+	)
+	if closeMAD > 1.5 || closeMax > 24 {
+		t.Fatalf("untruncated artist popped on Close landing: MAD=%.3f max=%d (want MAD<=1.5 max<=24)", closeMAD, closeMax)
+	}
 }

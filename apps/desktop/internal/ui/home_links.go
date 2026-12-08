@@ -90,7 +90,7 @@ func (a *App) linkCard(k *Tokens, l *store.Link, width func() float32) {
 		}, func(ck linkCoverKey) {
 			if ck.ready {
 				drawCover := func() {
-					cover := widgets.ShowCover(func() widgets.Cover {
+					widgets.ShowCover(func() widgets.Cover {
 						_ = a.sig.rev.Get()
 						lk := l.Lookup
 						pal := ParsePalette(lk.ArtworkBgColor, lk.ArtworkTextColor1, lk.ArtworkTextColor2, lk.ArtworkTextColor3, lk.ArtworkTextColor4)
@@ -100,11 +100,9 @@ func (a *App) linkCard(k *Tokens, l *store.Link, width func() float32) {
 							Size:        64,
 							Radius:      radiusControl,
 							Color:       1,
+							Border:      lightCoverBorder(k),
 						}
 					})
-					if !k.Dark {
-						cover.Style(style.BorderWidth(1), style.BorderColor(k.Line))
-					}
 				}
 				if ck.openable {
 					lbl := func() string {

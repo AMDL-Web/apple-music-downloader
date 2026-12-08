@@ -223,6 +223,7 @@ func (a *App) hitTile(k *Tokens, h client.SearchHit, key string, size func() flo
 			// screen, which fades it out and back in as the page comes and
 			// goes, so the tile has it when the cover lands (flyCover).
 			open.Children(func() {
+				coverBorder := lightCoverBorder(k)
 				cover := widgets.ShowCover(func() widgets.Cover {
 					_ = a.sig.rev.Get()
 					sz := size()
@@ -232,15 +233,13 @@ func (a *App) hitTile(k *Tokens, h client.SearchHit, key string, size func() flo
 						Size:        sz,
 						Radius:      radius,
 						Color:       1,
+						Border:      coverBorder,
 					}
 				})
-				if !k.Dark {
-					cover.Style(mygostyle.BorderWidth(1), mygostyle.BorderColor(k.Line))
-				}
 				if round {
 					a.artistFlySource(cover, from, int(2*ui.Untrack(size)))
 				} else {
-					a.flySource(cover, from, partCover, "", radius)
+					a.flySourceCover(cover, from, radius, 1, 0, 0, coverBorder)
 				}
 			})
 
@@ -697,6 +696,7 @@ func (a *App) songCard(k *Tokens, h client.SearchHit, key string, width func() f
 			a.Sync()
 		})
 		openBtn.Children(func() {
+			coverBorder := lightCoverBorder(k)
 			cover := widgets.ShowCover(func() widgets.Cover {
 				_ = a.sig.rev.Get()
 				return widgets.Cover{
@@ -705,12 +705,10 @@ func (a *App) songCard(k *Tokens, h client.SearchHit, key string, width func() f
 					Size:        songHeight - 2*padTile,
 					Radius:      radiusControl,
 					Color:       1,
+					Border:      coverBorder,
 				}
 			})
-			if !k.Dark {
-				cover.Style(mygostyle.BorderWidth(1), mygostyle.BorderColor(k.Line))
-			}
-			a.flySource(cover, "song:"+hk, partCover, "", radiusControl)
+			a.flySourceCover(cover, "song:"+hk, radiusControl, 1, 0, 0, coverBorder)
 			ui.Column().Style(mygostyle.Grow(1), mygostyle.Shrink(1), mygostyle.MinWidth(0), mygostyle.Gap(3)).Children(func() {
 				ui.Row().Style(mygostyle.Gap(6), mygostyle.Align(mygostyle.Center)).Children(func() {
 					ui.Text(h.Name).Style(mygostyle.FontSize(13), mygostyle.FontWeight(600), mygostyle.Ellipsis("…"), mygostyle.SingleLine(true), mygostyle.Shrink(1))

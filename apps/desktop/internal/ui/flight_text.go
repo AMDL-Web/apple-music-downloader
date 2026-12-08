@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"math"
+
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -99,9 +101,56 @@ func (a *App) evalDestReg(d *flightDestReg) {
 				return
 			}
 		}
-		if d.part == partArtist && src.text == d.text {
+		if d.part == partArtist && src.text == d.text && artistNeedsCopy(src, ft) {
 			f.own[d.part] = false
 		}
+	}
+}
+
+// artistNeedsCopy reports whether a morphing artist text must stay on the
+// dynamically resized source copy because either endpoint is ellipsized. When
+// neither endpoint is truncated, partArtist follows the standard textSwap
+// handoff so native 15pt/17pt glyphs swap mid-flight instead of popping at
+// rest or on the first close frame.
+func artistNeedsCopy(src flightSrc, dst flightText) bool {
+	srcTrunc := src.truncated
+	if !src.truncKnown && src.size > 0 && src.box.W > 0 {
+		srcTrunc = ui.ShapeText(src.text, style.FontSize(src.size), 0).Width > src.box.W+0.5
+	}
+	dstTrunc := dst.truncated
+	if !dst.truncKnown && dst.size > 0 && dst.box.W > 0 {
+		dstTrunc = ui.ShapeText(src.text, style.FontSize(dst.size), 0).Width > dst.box.W+0.5
+	}
+	return srcTrunc || dstTrunc
+}
+
+// textFlightPose builds the LivePose transform for a flying/morphing text at
+// offset (dx, dy) and scale sc over a box of width span. Once sc enters MyGo's
+// rasterscale unscaled() slack (~0.43%) and contributes less than half a DIP
+// across the text, it drops Scale to 1 and integer-aligns the residual
+// translation so MyGo does not drop glyph supersampling and bilinear-blur the
+// 1x glyph atlas on the final landing frames.
+func textFlightPose(dx, dy, sc, span float32) style.Transform {
+	if sc == 0 {
+		sc = 1
+	}
+	ds := math.Abs(float64(sc - 1))
+	if ds < 0.0043 && ds*float64(max(span, 1)) < 0.5 {
+		sc = 1
+	}
+	if sc == 1 {
+		rx, ry := float32(math.Round(float64(dx))), float32(math.Round(float64(dy)))
+		if rx == 0 && ry == 0 {
+			return style.Transform{}
+		}
+		return style.Transform{X: rx, Y: ry}
+	}
+	return style.Transform{
+		X:       dx,
+		Y:       dy,
+		Scale:   sc,
+		OriginX: style.Frac(0),
+		OriginY: style.Frac(0),
 	}
 }
 
@@ -117,7 +166,11 @@ func (a *App) updateTextOwnLines() {
 		}
 		src := f.src[d.part]
 		if d.part == partArtist && src.text == d.text {
-			f.own[d.part] = false
+			if artistNeedsCopy(src, f.texts[d.part]) {
+				f.own[d.part] = false
+			} else if in && t >= 1-textSwap || !in && t <= textSwap {
+				f.own[d.part] = in
+			}
 			continue
 		}
 		dst := f.texts[d.part].box
@@ -328,13 +381,7 @@ func (a *App) flyText(el ui.Element, part flightPart, span ui.Span, colorFn func
 				if (part == partTitle || part == partArtist) && size > 0 {
 					sc = lerp(src.size/size, 1, t)
 				}
-				return style.Transform{
-					X:       lerp(src.box.X, dst.X, t) - dst.X,
-					Y:       lerp(src.box.Y, dst.Y, t) - dst.Y,
-					Scale:   sc,
-					OriginX: style.Frac(0),
-					OriginY: style.Frac(0),
-				}
+				return textFlightPose(lerp(src.box.X, dst.X, t)-dst.X, lerp(src.box.Y, dst.Y, t)-dst.Y, sc, max(dst.W, dst.H))
 			case morphs:
 				if f.words[part] != nil || !f.own[part] {
 					return style.Transform{}
@@ -346,13 +393,7 @@ func (a *App) flyText(el ui.Element, part flightPart, span ui.Span, colorFn func
 				}
 				t := f.travel()
 				sc := lerp(src.size/size, 1, t)
-				return style.Transform{
-					X:       lerp(src.box.X, dst.X, t) - dst.X,
-					Y:       lerp(src.box.Y, dst.Y, t) - dst.Y,
-					Scale:   sc,
-					OriginX: style.Frac(0),
-					OriginY: style.Frac(0),
-				}
+				return textFlightPose(lerp(src.box.X, dst.X, t)-dst.X, lerp(src.box.Y, dst.Y, t)-dst.Y, sc, max(dst.W, dst.H))
 			default:
 				return style.Transform{}
 			}

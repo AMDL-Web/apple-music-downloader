@@ -25,6 +25,9 @@ type Cover struct {
 	// Shadow is how much of a hero cover's large soft shadow it drops: 0
 	// none, 1 all of it.
 	Shadow float32
+	// Border, when set (alpha > 0), draws a 1 DIP hairline outline over the
+	// cover's rounded corners without shrinking the inner artwork box.
+	Border s.Color
 	// Video, when set, plays over the still: the motion cover, which fades
 	// in once its first frame is there, and out, still playing, once Video
 	// is unset. The still stays underneath as its poster.
@@ -259,6 +262,16 @@ func showCoverFace(read func() Cover, dims func() (size, radius float32)) ui.Ele
 				s.Position(s.Absolute), s.Top(0), s.Left(0),
 				ui.LiveOpacity(videoAnim),
 			)
+		})
+		ui.Show(func() bool {
+			return read().Border.A > 0
+		}, func() {
+			ui.Box().Style(
+				s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
+				s.Radius(func() float32 { _, r := dims(); return r }),
+				s.BorderWidth(1),
+				s.BorderColor(func() s.Color { return read().Border }),
+			).PassThrough(true)
 		})
 	})
 	return box
