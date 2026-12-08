@@ -499,6 +499,7 @@ export function classifyAnalyzeFallbackReason({
 export async function runAnalysisPrompts({
   runPrompt,
   setActiveTools = () => {},
+  submitToolName = 'submit_outcome',
   initialPrompt,
   images = [],
   isSubmitted,
@@ -532,11 +533,11 @@ export async function runAnalysisPrompts({
       );
       if (cooldownMs > 0) await sleepImpl(cooldownMs);
       if (state.inspectCalls >= maxInspectCalls) {
-        setActiveTools(['submit_outcome']);
+        setActiveTools([submitToolName]);
       }
       const recoveryTimeoutMs = Math.min(nudgeTimeoutCapMs, Math.max(1_000, deadlineMs - now()));
       await runPrompt(
-        'The previous turn ended due to a transient provider error. Continue from your verified findings above and call `submit_outcome` once ready.',
+        `The previous turn ended due to a transient provider error. Continue from your verified findings above and call \`${submitToolName}\` once ready.`,
         recoveryTimeoutMs,
       );
     }
@@ -549,19 +550,19 @@ export async function runAnalysisPrompts({
     const remMs = deadlineMs - now();
     if (state.stopReason !== 'error' && remMs >= minRemainingForFollowupMs) {
       logger(
-        `[analyze] No outcome submitted after turn (stopReason=${state.stopReason ?? 'none'} raw=${state.rawStopReason ?? 'none'} tools=${state.inspectCalls}); restricting active tools to submit_outcome and nudging.`,
+        `[analyze] No outcome submitted after turn (stopReason=${state.stopReason ?? 'none'} raw=${state.rawStopReason ?? 'none'} tools=${state.inspectCalls}); restricting active tools to ${submitToolName} and nudging.`,
       );
-      setActiveTools(['submit_outcome']);
+      setActiveTools([submitToolName]);
       const nudgeTimeoutMs = Math.min(nudgeTimeoutCapMs, Math.max(1_000, deadlineMs - now()));
       await runPrompt(
-        'You have not called `submit_outcome` yet. All read/search tools are now disabled. Call `submit_outcome` immediately with your verified findings rather than replying with plain text.',
+        `You have not called \`${submitToolName}\` yet. All read/search tools are now disabled. Call \`${submitToolName}\` immediately with your verified findings rather than replying with plain text.`,
         nudgeTimeoutMs,
       );
     }
   }
 }
 
-async function loadPiSdk(piSdkDir) {
+export async function loadPiSdk(piSdkDir) {
   const candidates = [
     piSdkDir && path.join(piSdkDir, 'node_modules', '@earendil-works', 'pi-coding-agent'),
     piSdkDir && path.join(piSdkDir, '@earendil-works', 'pi-coding-agent'),

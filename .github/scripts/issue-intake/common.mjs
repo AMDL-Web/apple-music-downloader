@@ -8,6 +8,8 @@ export const REPO_FULL_NAME = 'AMDL-Web/apple-music-downloader';
 export const AMCORE_REPO = 'AMDL-Web/amcore-go';
 export const BOT_LOGIN = 'lyjw131[bot]';
 export const BOT_APP_CLIENT_ID = 'Iv23liSmKTDKh0bxIfzB';
+// Authoritative numeric GitHub user IDs allowed to open automated upstream-watch tracking issues.
+export const MAINTAINER_USER_IDS = new Set([153256373]);
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
 export const COMPLEX_GEMINI_MODEL = 'gemini-4-neon';
@@ -34,6 +36,7 @@ export const MAX_PUBLIC_REPLY_CHARS = 3500;
 
 export const OP_REPLY_PREFIX = '<!-- intake-op:reply:';
 export const OP_MILESTONE_PREFIX = '<!-- intake-op:milestone:';
+export const OP_UPSTREAM_PREFIX = '<!-- intake-op:upstream:';
 export const OP_SUFFIX = ' -->';
 
 export const PROGRESS_LABELS = new Set([
@@ -46,6 +49,8 @@ export const PROGRESS_LABELS = new Set([
   'intake: rejected',
   'intake: paused',
   'intake: done',
+  'intake: upstream-tracking',
+  'intake: upstream-fixed',
 ]);
 
 export const INTAKE_LABEL_SPECS = {
@@ -59,6 +64,9 @@ export const INTAKE_LABEL_SPECS = {
   'intake: paused': { color: 'cfd3d7', description: 'Automation hard-muted (by maintainer or author opt-out)' },
   'intake: done': { color: '0e8a16', description: 'Issue intake lifecycle completed (released or resolved)' },
   'intake: harm-flagged': { color: 'b60205', description: 'Flagged for potential abuse, spam, or prompt injection' },
+  'upstream-bug': { color: 'd4c5f9', description: 'Confirmed upstream dependency bug tracked for future releases' },
+  'intake: upstream-tracking': { color: '5319e7', description: 'Upstream bug actively checked against new formal upstream releases' },
+  'intake: upstream-fixed': { color: '0e8a16', description: 'Upstream release verified to fix the tracked bug; watch stopped' },
 };
 
 // Automatic issue/comment events hard-stop at 0ms when any locked label is present.
@@ -69,6 +77,7 @@ export const INTAKE_OPT_OUT_OPTION_LABEL =
 
 export const IGNORE_LABELS = new Set([
   'Automation',
+  'upstream-bug',
   'intake: paused',
   'intake: harm-flagged',
   'intake: needs-human',
@@ -77,6 +86,8 @@ export const IGNORE_LABELS = new Set([
   'intake: handoff',
   'intake: merged-pending-release',
   'intake: done',
+  'intake: upstream-tracking',
+  'intake: upstream-fixed',
 ]);
 
 export const PR_PREVIEW_IMAGE_HOSTS = [
@@ -441,8 +452,14 @@ export function formatTelemetryFooter({
   return `<sub>${parts.join(' · ')}</sub>`;
 }
 
+function opPrefixForKind(opKind) {
+  if (opKind === 'milestone') return OP_MILESTONE_PREFIX;
+  if (opKind === 'upstream') return OP_UPSTREAM_PREFIX;
+  return OP_REPLY_PREFIX;
+}
+
 export function renderPublicComment(bodyMarkdown, opKind, opId, footer = '') {
-  const prefix = opKind === 'milestone' ? OP_MILESTONE_PREFIX : OP_REPLY_PREFIX;
+  const prefix = opPrefixForKind(opKind);
   const cleanBody = neutralizeHtmlComments(cleanText(bodyMarkdown)).trim();
   const cleanFooter = neutralizeHtmlComments(cleanText(footer)).trim();
   const sections = [cleanBody];
@@ -463,7 +480,7 @@ export function countBotReplies(comments) {
 }
 
 export function hasExistingOpComment(comments, opKind, opId) {
-  const prefix = opKind === 'milestone' ? OP_MILESTONE_PREFIX : OP_REPLY_PREFIX;
+  const prefix = opPrefixForKind(opKind);
   const marker = `${prefix}${opId}${OP_SUFFIX}`;
   for (const c of comments ?? []) {
     const author = c.user?.login ?? c.author ?? '';
