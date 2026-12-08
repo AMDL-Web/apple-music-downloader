@@ -163,10 +163,13 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 		} else if out.staged.inlineCheck != nil && out.staged.inlineCheck.repairedPackets > 0 {
 			d.recordALACDamage(ctx, out, &domain.ALACDamage{PatchedPackets: out.staged.inlineCheck.repairedPackets})
 		}
-		if err := d.verifyStaged(ctx, backend, out); err != nil {
-			verifySpan.End("err", err.Error())
+		stopVerifyWatch := d.watchSlowStage(ctx, d.slowThresholds().Decrypt, domain.WaitDecryptSlow, "decrypt", "verifying audio integrity")
+		verifyErr := d.verifyStaged(ctx, backend, out)
+		stopVerifyWatch()
+		if verifyErr != nil {
+			verifySpan.End("err", verifyErr.Error())
 			if !out.allowALACRepair || alreadyRepairedInline {
-				return fmt.Errorf("%s: %w", out.labels.integrityFailed, err)
+				return fmt.Errorf("%s: %w", out.labels.integrityFailed, verifyErr)
 			}
 			// The repair re-verifies, so reaching the mark below still means
 			// the file passed a real check.
@@ -231,6 +234,8 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 		embedded = lyrics.lrc
 	}
 	set(domain.ItemTagging, out.labels.tagging, nil)
+	stopDiskWatch := d.watchSlowStage(ctx, d.slowThresholds().Disk, domain.WaitDiskSlow, "save", "writing tags and committing to destination storage")
+	defer stopDiskWatch()
 	tagStart := time.Now()
 	tagSpan := logging.BeginPerfSpan(ctx, d.logger, "tag", "codec", out.codec)
 	if err := backend.tag(ctx, out.staged, out.song, embedded, cover); err != nil {
@@ -266,6 +271,7 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 	if err := sidecars.install(); err != nil {
 		return fmt.Errorf("write lyrics file: %w", err)
 	}
+	stopDiskWatch()
 	item := out.item
 	item.Status = domain.ItemCompleted
 	markSaved(&item.Progress)

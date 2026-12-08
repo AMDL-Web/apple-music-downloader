@@ -57,34 +57,56 @@ func (d *Downloader) saveStandaloneCovers(ctx context.Context, song applemusic.S
 	if !inLibrary(collectionType) {
 		return nil
 	}
-	var saveErrors []error
+	var (
+		wg         sync.WaitGroup
+		mu         sync.Mutex
+		saveErrors []error
+	)
+	recordErr := func(err error) {
+		mu.Lock()
+		saveErrors = append(saveErrors, err)
+		mu.Unlock()
+	}
 	if d.cfg.Download.SaveAlbumCover {
-		span := logging.BeginPerfSpan(ctx, d.logger, "save_album_cover")
-		if err := d.saveAlbumCover(ctx, song, albumDir, false); err != nil {
-			saveErrors = append(saveErrors, err)
-			span.End("err", err.Error())
-		} else {
-			span.End()
-		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			span := logging.BeginPerfSpan(ctx, d.logger, "save_album_cover")
+			if err := d.saveAlbumCover(ctx, song, albumDir, false); err != nil {
+				recordErr(err)
+				span.End("err", err.Error())
+			} else {
+				span.End()
+			}
+		}()
 	}
 	if d.cfg.Download.SaveArtistCover && artistDir != "" {
-		span := logging.BeginPerfSpan(ctx, d.logger, "save_artist_cover")
-		if err := d.saveArtistCover(ctx, song, storefront, artistDir, false); err != nil {
-			saveErrors = append(saveErrors, err)
-			span.End("err", err.Error())
-		} else {
-			span.End()
-		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			span := logging.BeginPerfSpan(ctx, d.logger, "save_artist_cover")
+			if err := d.saveArtistCover(ctx, song, storefront, artistDir, false); err != nil {
+				recordErr(err)
+				span.End("err", err.Error())
+			} else {
+				span.End()
+			}
+		}()
 	}
 	if len(d.cfg.Download.MotionCoverFiles) > 0 && song.AlbumID != "" {
-		span := logging.BeginPerfSpan(ctx, d.logger, "save_motion_cover")
-		if err := d.saveAlbumMotionCovers(ctx, storefront, song.AlbumID, albumDir, false); err != nil {
-			saveErrors = append(saveErrors, err)
-			span.End("err", err.Error())
-		} else {
-			span.End()
-		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			span := logging.BeginPerfSpan(ctx, d.logger, "save_motion_cover")
+			if err := d.saveAlbumMotionCovers(ctx, storefront, song.AlbumID, albumDir, false); err != nil {
+				recordErr(err)
+				span.End("err", err.Error())
+			} else {
+				span.End()
+			}
+		}()
 	}
+	wg.Wait()
 	return errors.Join(saveErrors...)
 }
 

@@ -173,27 +173,98 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 	if err := reporter.SetJob(ctx, &job); err != nil {
 		return err
 	}
-	// The simulate backend makes this a no-op that writes nothing.
+	// Start standalone playlist/station covers in the background so a slow
+	// artwork CDN never delays resolving items or starting audio downloads.
+	var (
+		coverDone     chan struct{}
+		cancelCover   context.CancelCauseFunc
+		coverDetached bool
+	)
 	if (parsed.Type == applemusic.TypePlaylist || parsed.Type == applemusic.TypeStation) && len(tracks) > 0 {
 		needStatic := d.cfg.Download.SavePlaylistCover
 		needMotion := parsed.Type == applemusic.TypePlaylist && len(d.cfg.Download.MotionCoverFiles) > 0
 		if needStatic || needMotion {
+			var coverCtx context.Context
+			coverCtx, cancelCover = context.WithCancelCause(context.WithoutCancel(ctx))
+			defer func() {
+				if !coverDetached {
+					cancelCover(nil)
+				}
+			}()
+			coverDone = make(chan struct{})
 			first := tracks[0]
-			if parsed.Type == applemusic.TypePlaylist && playlistFolderNeedsAlbumArtist(d.cfg.Download.PlaylistPathFormat) && first.AlbumArtist == "" && len(first.AlbumArtists) == 0 && first.ID != "" {
-				if enriched, err := newTrackMetadataResolver(d, parsed.Storefront).song(ctx, first, applemusic.TypePlaylist); err == nil && enriched.ID != "" {
-					first = enriched
+			go func() {
+				defer close(coverDone)
+				reportCoverErr := func(phase string, coverErr error) {
+					if coverErr == nil {
+						return
+					}
+					eventCtx := coverCtx
+					if coverCtx.Err() != nil {
+						if !errors.Is(context.Cause(coverCtx), errStandaloneCoverTimeout) {
+							return
+						}
+						var cancel context.CancelFunc
+						eventCtx, cancel = context.WithTimeout(context.WithoutCancel(coverCtx), terminalWriteTimeout)
+						defer cancel()
+					}
+					_ = reporter.Event(eventCtx, domain.Event{JobID: job.ID, Type: domain.EventStandaloneCoverFailed, Phase: phase, Message: coverErr.Error()})
 				}
+				if parsed.Type == applemusic.TypePlaylist && playlistFolderNeedsAlbumArtist(d.cfg.Download.PlaylistPathFormat) && first.AlbumArtist == "" && len(first.AlbumArtists) == 0 && first.ID != "" {
+					if enriched, err := newTrackMetadataResolver(d, parsed.Storefront).song(coverCtx, first, applemusic.TypePlaylist); err == nil && enriched.ID != "" {
+						first = enriched
+					}
+				}
+				folder := collectionFolderPath(d.cfg, first, parsed.Type, collectionName, collectionID)
+				var wg sync.WaitGroup
+				if needStatic {
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						reportCoverErr("playlist_cover", d.savePlaylistCover(coverCtx, resolved.ArtworkURL, folder, false))
+					}()
+				}
+				if needMotion {
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						reportCoverErr("motion_cover", d.savePlaylistMotionCovers(coverCtx, parsed.Storefront, collectionID, folder, false))
+					}()
+				}
+				wg.Wait()
+			}()
+		}
+	}
+	stopOrDetachCovers := func() {
+		if coverDone == nil {
+			return
+		}
+		if ctx.Err() != nil {
+			cancelCover(ctx.Err())
+			<-coverDone
+			return
+		}
+		grace := time.NewTimer(d.coverGraceTimeout())
+		select {
+		case <-coverDone:
+			grace.Stop()
+			cancelCover(nil)
+		case <-grace.C:
+			coverDetached = true
+			doneCh, cancelFn := coverDone, cancelCover
+			bgTimeout := d.coverBackgroundTimeout()
+			detach := func() {
+				timer := time.AfterFunc(bgTimeout, func() {
+					cancelFn(errStandaloneCoverTimeout)
+				})
+				defer timer.Stop()
+				defer cancelFn(nil)
+				<-doneCh
 			}
-			folder := collectionFolderPath(d.cfg, first, parsed.Type, collectionName, collectionID)
-			if needStatic {
-				if coverErr := d.savePlaylistCover(ctx, resolved.ArtworkURL, folder, false); coverErr != nil && ctx.Err() == nil {
-					_ = reporter.Event(ctx, domain.Event{JobID: job.ID, Type: domain.EventStandaloneCoverFailed, Phase: "playlist_cover", Message: coverErr.Error()})
-				}
-			}
-			if needMotion {
-				if coverErr := d.savePlaylistMotionCovers(ctx, parsed.Storefront, collectionID, folder, false); coverErr != nil && ctx.Err() == nil {
-					_ = reporter.Event(ctx, domain.Event{JobID: job.ID, Type: domain.EventStandaloneCoverFailed, Phase: "motion_cover", Message: coverErr.Error()})
-				}
+			if d.background != nil {
+				d.background.Go(detach)
+			} else {
+				go detach()
 			}
 		}
 	}
@@ -201,9 +272,14 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 	// can push a download_upserted with the real name (not just the URL).
 	message := string(parsed.Type)
 	if err := reporter.Event(ctx, domain.Event{JobID: job.ID, Type: domain.EventResolvedInput, Message: message, Payload: domain.MarshalEventPayload(job, map[string]any{"message": message})}); err != nil {
+		if cancelCover != nil {
+			cancelCover(err)
+			<-coverDone
+		}
 		return err
 	}
 	if len(tracks) == 0 {
+		stopOrDetachCovers()
 		return fmt.Errorf("no downloadable songs found")
 	}
 	d.startMotionArtworkBackfill(ctx, job.ID, parsed, tracks, reporter)
@@ -211,6 +287,10 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 	targets := d.trackTargets(parsed, resolved)
 	items, finished, err := syncJobItems(ctx, job, tracks, reporter)
 	if err != nil {
+		if cancelCover != nil {
+			cancelCover(err)
+			<-coverDone
+		}
 		return err
 	}
 	metadata := newTrackMetadataResolver(d, parsed.Storefront)
@@ -235,9 +315,11 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 	}
 
 	log := logging.FromContext(ctx, d.logger)
-	return runTrackTasksBounded(ctx, log, len(tracks), finished, d.trackLookaheadLimit(), false, func(trackCtx context.Context, i int) error {
+	runErr := runTrackTasksBounded(ctx, log, len(tracks), finished, d.trackLookaheadLimit(), false, func(trackCtx context.Context, i int) error {
 		return d.runLogged(trackCtx, d.newTrackRun(job, items[i], tracks[i], targets[i], metadata, reporter))
 	})
+	stopOrDetachCovers()
+	return runErr
 }
 
 // describeJob copies the resolved collection's display values onto job.

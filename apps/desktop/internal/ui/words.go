@@ -284,8 +284,13 @@ type trackSubKey struct {
 	message              string
 }
 
-// trackSubText is trackSub, made once for what it says.
+// trackSubText is trackSub, made once for what it says. An active WaitNotice
+// ticks live elapsed seconds, so it formats directly without churning the
+// static subtitle cache.
 func (a *App) trackSubText(it *domain.JobItem) string {
+	if n := itemWaitActive(it); n != nil {
+		return locales.WaitReasonText(n.Code, itemWaitSeconds(n, a.uiCtx().Now()))
+	}
 	k := trackSubKey{codec: it.Codec, depth: it.BitDepth, rate: it.SampleRate, bitrate: it.Bitrate, status: it.Status,
 		attempt: it.Attempt, attempts: it.MaxAttempts, size: it.FileSize, message: it.StatusMessage}
 	return a.texts.trackSub.of(k, func(k trackSubKey) string {

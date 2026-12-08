@@ -27,7 +27,45 @@ const (
 	ItemCancelled   ItemStatus = "cancelled"
 )
 
-// LyricsStatus records the durable outcome of one download attempt's lyrics
+// WaitCode classifies why an active track is currently taking longer than
+// normal. Clients localize these codes into concise status annotations beside
+// the stage label while using WaitNotice.Since to tick elapsed wait seconds
+// locally without extra backend writes.
+type WaitCode string
+
+const (
+	WaitCatalogSlow  WaitCode = "catalog_slow"
+	WaitManifestSlow WaitCode = "manifest_slow"
+	WaitKeySlow      WaitCode = "key_wait"
+	WaitCDNSlow      WaitCode = "cdn_slow"
+	WaitCDNStalled   WaitCode = "cdn_stalled"
+	WaitCoverWait    WaitCode = "cover_wait"
+	WaitCoverTimeout WaitCode = "cover_timeout"
+	WaitLyricsWait   WaitCode = "lyrics_wait"
+	WaitDecryptSlow  WaitCode = "decrypt_slow"
+	WaitDiskSlow     WaitCode = "disk_slow"
+)
+
+// WaitNotice is a transient runtime notice attached to an active JobItem when
+// a pipeline stage exceeds its slow-step threshold or hits a slow-edge retry.
+// It is cleared automatically once the stage advances or the item reaches a
+// terminal state.
+type WaitNotice struct {
+	Code   WaitCode  `json:"code"`
+	Stage  string    `json:"stage,omitempty"`
+	Since  time.Time `json:"since"`
+	Detail string    `json:"detail,omitempty"`
+}
+
+// Clone returns a shallow copy of n, or nil when n is nil.
+func (n *WaitNotice) Clone() *WaitNotice {
+	if n == nil {
+		return nil
+	}
+	cp := *n
+	return &cp
+}
+
 // fetch, complementing JobItem.HasLyrics: HasLyrics is the catalog's claim
 // that lyrics exist, LyricsStatus is what actually happened when the backend
 // tried to get them. Cleared on retry (see ResetForRetry) because the next
@@ -163,6 +201,10 @@ type JobItem struct {
 	Attempt       int    `json:"attempt,omitempty"`
 	MaxAttempts   int    `json:"max_attempts,omitempty"`
 	StatusMessage string `json:"status_message,omitempty"`
+	// WaitNotice reports why an in-flight track is waiting longer than normal
+	// (e.g. waiting on a slow cover CDN edge, decryption key, or slow NAS
+	// write). Transient: omitted once the stage clears or the item ends.
+	WaitNotice *WaitNotice `json:"wait_notice,omitempty"`
 	// OutputPath is where the pipeline writes (or found) the track's file,
 	// made absolute against the working directory of the run that wrote it, so
 	// a later start from another directory still points at the file. Rows
@@ -196,8 +238,12 @@ func (i JobItem) MarshalJSON() ([]byte, error) {
 	type plain JobItem
 	if i.Finished() {
 		i.OutputPath = AbsolutePath(i.OutputPath)
+		i.WaitNotice = nil
 	} else {
 		i.OutputPath = ""
+		if i.Status == ItemFailed || i.Status == ItemCancelled || i.Status == ItemUnavailable {
+			i.WaitNotice = nil
+		}
 	}
 	return json.Marshal(plain(i))
 }
@@ -243,5 +289,6 @@ func (i *JobItem) ResetForRetry() {
 	i.Attempt = 0
 	i.MaxAttempts = 0
 	i.StatusMessage = ""
+	i.WaitNotice = nil
 	i.Error = ""
 }

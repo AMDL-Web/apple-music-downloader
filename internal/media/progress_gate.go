@@ -2,6 +2,7 @@ package media
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"amdl/internal/config"
@@ -42,16 +43,15 @@ const eventItemProgress = domain.EventItemProgress
 //     monotonic and in causal order, and a client resuming from an event
 //     cursor reads exactly what a live client saw.
 //
-// Not safe for concurrent use, and deliberately so: one gate belongs to one
-// item, and an item is driven start to finish by a single goroutine (the media
-// producer runs inline, never in a goroutine of its own). There is no
-// background timer for the same reason — a timer firing after the item's
-// terminal event would rewind the item's state on every client.
+// Safe for concurrent calls between the track's main goroutine and slow-stage
+// watchdogs emitting out-of-band WaitNotice updates: mu guards lastEmit and
+// held and is never held while calling emit.
 type progressGate struct {
 	// The embedded Reporter carries every method through untouched; only
 	// Event is intercepted.
 	jobs.Reporter
 
+	mu       sync.Mutex
 	interval time.Duration
 	now      func() time.Time
 	lastEmit time.Time
@@ -79,6 +79,8 @@ func progressEventInterval(cfg config.Config) time.Duration {
 // update of an item always passes, so a meter starts moving without waiting
 // out an interval.
 func (g *progressGate) allow() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	if g.interval <= 0 || g.lastEmit.IsZero() {
 		return true
 	}
@@ -87,27 +89,41 @@ func (g *progressGate) allow() bool {
 
 // hold records that a progress update was suppressed, so the value is still
 // published if nothing supersedes it.
-func (g *progressGate) hold() { g.held = true }
+func (g *progressGate) hold() {
+	g.mu.Lock()
+	g.held = true
+	g.mu.Unlock()
+}
 
 // emitted is called by the emit function once an item_progress has actually
 // been published, whether the gate allowed it or a flush forced it.
 func (g *progressGate) emitted() {
+	g.mu.Lock()
 	g.lastEmit = g.now()
 	g.held = false
+	g.mu.Unlock()
 }
 
 // flush publishes a suppressed progress update, if one is pending.
 func (g *progressGate) flush(ctx context.Context) {
+	g.mu.Lock()
 	if !g.held || g.emit == nil {
+		g.mu.Unlock()
 		return
 	}
 	g.held = false
-	g.emit(ctx)
+	emit := g.emit
+	g.mu.Unlock()
+	emit(ctx)
 }
 
 // discard drops a suppressed progress update without publishing it, for a
 // terminal write whose own event carries the full snapshot anyway.
-func (g *progressGate) discard() { g.held = false }
+func (g *progressGate) discard() {
+	g.mu.Lock()
+	g.held = false
+	g.mu.Unlock()
+}
 
 // Event publishes any held meter value before the event that supersedes it, so
 // the last progress value before a state change is never dropped and never

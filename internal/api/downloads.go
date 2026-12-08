@@ -298,6 +298,7 @@ func (s *Server) getDownload(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, "list items", err)
 		return
 	}
+	s.manager.AttachLiveNotices(items)
 	p := jobProgress(job.Status, items)
 	job.Progress = &p
 	// The snapshot and the SSE stream are two access modes of one state, so

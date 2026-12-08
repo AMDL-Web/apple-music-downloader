@@ -46,6 +46,7 @@ func (m *Manager) AddItems(ctx context.Context, items []domain.JobItem) error {
 
 func (m *Manager) UpdateItem(ctx context.Context, item *domain.JobItem) error {
 	item.UpdatedAt = time.Now().UTC()
+	m.recordLiveNotice(*item)
 	return m.store.UpdateItem(ctx, *item)
 }
 
@@ -59,7 +60,12 @@ func (m *Manager) RemoveItems(ctx context.Context, itemIDs []string) error {
 }
 
 func (m *Manager) ListItems(ctx context.Context, jobID string) ([]domain.JobItem, error) {
-	return m.store.ListItems(ctx, jobID)
+	items, err := m.store.ListItems(ctx, jobID)
+	if err != nil {
+		return nil, err
+	}
+	m.AttachLiveNotices(items)
+	return items, nil
 }
 
 func (m *Manager) Event(ctx context.Context, ev domain.Event) error {
@@ -79,6 +85,7 @@ func (m *Manager) Event(ctx context.Context, ev domain.Event) error {
 // transaction, then publishes the stored event to the hub.
 func (m *Manager) PublishItemProgress(ctx context.Context, item *domain.JobItem, buildEvent func() domain.Event) error {
 	item.UpdatedAt = time.Now().UTC()
+	m.recordLiveNotice(*item)
 	ev := buildEvent()
 	if len(ev.Payload) == 0 && ev.Message != "" {
 		ev.Payload, _ = json.Marshal(map[string]string{"message": ev.Message})
@@ -95,6 +102,7 @@ func (m *Manager) PublishItemProgress(ctx context.Context, item *domain.JobItem,
 // bulk UPDATE and persists all accompanying events in the same transaction,
 // publishing each stored event to the hub.
 func (m *Manager) CancelUnfinishedItemsWithEvents(ctx context.Context, jobID, message string, updatedAt time.Time, events []domain.Event) error {
+	m.clearJobLiveNotices(jobID)
 	stored, err := m.store.CancelUnfinishedItemsWithEvents(ctx, jobID, message, updatedAt, events)
 	if err != nil {
 		return err

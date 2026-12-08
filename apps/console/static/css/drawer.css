@@ -310,9 +310,14 @@
   flex: none;
 }
 
-.abar-rate::before {
+.abar-rate::before,
+.abar-wait::before {
   content: "\00b7";
   margin-inline: var(--s-2);
+}
+
+.abar-wait {
+  color: var(--warning-text);
 }
 
 .tracks {
@@ -509,6 +514,10 @@
 
 .track-note {
   color: var(--text-secondary);
+}
+
+.track-note[data-role="warning"] {
+  color: var(--warning-text);
 }
 
 .hook-list,

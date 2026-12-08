@@ -11688,3 +11688,255 @@ func StoreNothingToClear() string {
 func (msgs Messages) StoreNothingToClear() string {
 	return Catalog.Format(msgs.locale, "storeNothingToClear", nil)
 }
+
+// TrackStateWaitCover says "Waiting cover"
+// in the language the app shows.
+func TrackStateWaitCover() string {
+	return i18n.Say(func(l string) string { return In(l).TrackStateWaitCover() })
+}
+
+// TrackStateWaitCover says "Waiting cover"
+// in the language of msgs.
+func (msgs Messages) TrackStateWaitCover() string {
+	return Catalog.Format(msgs.locale, "trackStateWaitCover", nil)
+}
+
+// TrackStateWaitCoverSlow says "Cover slow"
+// in the language the app shows.
+func TrackStateWaitCoverSlow() string {
+	return i18n.Say(func(l string) string { return In(l).TrackStateWaitCoverSlow() })
+}
+
+// TrackStateWaitCoverSlow says "Cover slow"
+// in the language of msgs.
+func (msgs Messages) TrackStateWaitCoverSlow() string {
+	return Catalog.Format(msgs.locale, "trackStateWaitCoverSlow", nil)
+}
+
+// TrackStateWaitLyrics says "Waiting lyrics"
+// in the language the app shows.
+func TrackStateWaitLyrics() string {
+	return i18n.Say(func(l string) string { return In(l).TrackStateWaitLyrics() })
+}
+
+// TrackStateWaitLyrics says "Waiting lyrics"
+// in the language of msgs.
+func (msgs Messages) TrackStateWaitLyrics() string {
+	return Catalog.Format(msgs.locale, "trackStateWaitLyrics", nil)
+}
+
+// TrackStateWaitCDNSlow says "CDN slow"
+// in the language the app shows.
+func TrackStateWaitCDNSlow() string {
+	return i18n.Say(func(l string) string { return In(l).TrackStateWaitCDNSlow() })
+}
+
+// TrackStateWaitCDNSlow says "CDN slow"
+// in the language of msgs.
+func (msgs Messages) TrackStateWaitCDNSlow() string {
+	return Catalog.Format(msgs.locale, "trackStateWaitCDNSlow", nil)
+}
+
+// TrackStateWaitCDNStalled says "Stalled"
+// in the language the app shows.
+func TrackStateWaitCDNStalled() string {
+	return i18n.Say(func(l string) string { return In(l).TrackStateWaitCDNStalled() })
+}
+
+// TrackStateWaitCDNStalled says "Stalled"
+// in the language of msgs.
+func (msgs Messages) TrackStateWaitCDNStalled() string {
+	return Catalog.Format(msgs.locale, "trackStateWaitCDNStalled", nil)
+}
+
+// TrackStateWaitKey says "Waiting key"
+// in the language the app shows.
+func TrackStateWaitKey() string {
+	return i18n.Say(func(l string) string { return In(l).TrackStateWaitKey() })
+}
+
+// TrackStateWaitKey says "Waiting key"
+// in the language of msgs.
+func (msgs Messages) TrackStateWaitKey() string {
+	return Catalog.Format(msgs.locale, "trackStateWaitKey", nil)
+}
+
+// TrackStateWaitManifest says "Manifest slow"
+// in the language the app shows.
+func TrackStateWaitManifest() string {
+	return i18n.Say(func(l string) string { return In(l).TrackStateWaitManifest() })
+}
+
+// TrackStateWaitManifest says "Manifest slow"
+// in the language of msgs.
+func (msgs Messages) TrackStateWaitManifest() string {
+	return Catalog.Format(msgs.locale, "trackStateWaitManifest", nil)
+}
+
+// TrackStateWaitCatalog says "Catalog slow"
+// in the language the app shows.
+func TrackStateWaitCatalog() string {
+	return i18n.Say(func(l string) string { return In(l).TrackStateWaitCatalog() })
+}
+
+// TrackStateWaitCatalog says "Catalog slow"
+// in the language of msgs.
+func (msgs Messages) TrackStateWaitCatalog() string {
+	return Catalog.Format(msgs.locale, "trackStateWaitCatalog", nil)
+}
+
+// TrackStateWaitDecrypt says "Decrypt slow"
+// in the language the app shows.
+func TrackStateWaitDecrypt() string {
+	return i18n.Say(func(l string) string { return In(l).TrackStateWaitDecrypt() })
+}
+
+// TrackStateWaitDecrypt says "Decrypt slow"
+// in the language of msgs.
+func (msgs Messages) TrackStateWaitDecrypt() string {
+	return Catalog.Format(msgs.locale, "trackStateWaitDecrypt", nil)
+}
+
+// TrackStateWaitDisk says "Disk slow"
+// in the language the app shows.
+func TrackStateWaitDisk() string {
+	return i18n.Say(func(l string) string { return In(l).TrackStateWaitDisk() })
+}
+
+// TrackStateWaitDisk says "Disk slow"
+// in the language of msgs.
+func (msgs Messages) TrackStateWaitDisk() string {
+	return Catalog.Format(msgs.locale, "trackStateWaitDisk", nil)
+}
+
+// TrackWaitCover says "Waiting for cover artwork ({sec}s)"
+// in the language the app shows.
+func TrackWaitCover(sec int) string {
+	return i18n.Say(func(l string) string { return In(l).TrackWaitCover(sec) })
+}
+
+// TrackWaitCover says "Waiting for cover artwork ({sec}s)"
+// in the language of msgs.
+func (msgs Messages) TrackWaitCover(sec int) string {
+	return Catalog.Format(msgs.locale, "trackWaitCover", map[string]any{"sec": sec})
+}
+
+// TrackWaitCoverTimeout says "Cover CDN slow, switching edge ({sec}s)"
+// in the language the app shows.
+func TrackWaitCoverTimeout(sec int) string {
+	return i18n.Say(func(l string) string { return In(l).TrackWaitCoverTimeout(sec) })
+}
+
+// TrackWaitCoverTimeout says "Cover CDN slow, switching edge ({sec}s)"
+// in the language of msgs.
+func (msgs Messages) TrackWaitCoverTimeout(sec int) string {
+	return Catalog.Format(msgs.locale, "trackWaitCoverTimeout", map[string]any{"sec": sec})
+}
+
+// TrackWaitLyrics says "Waiting for track lyrics ({sec}s)"
+// in the language the app shows.
+func TrackWaitLyrics(sec int) string {
+	return i18n.Say(func(l string) string { return In(l).TrackWaitLyrics(sec) })
+}
+
+// TrackWaitLyrics says "Waiting for track lyrics ({sec}s)"
+// in the language of msgs.
+func (msgs Messages) TrackWaitLyrics(sec int) string {
+	return Catalog.Format(msgs.locale, "trackWaitLyrics", map[string]any{"sec": sec})
+}
+
+// TrackWaitCDNSlow says "Waiting for CDN response ({sec}s)"
+// in the language the app shows.
+func TrackWaitCDNSlow(sec int) string {
+	return i18n.Say(func(l string) string { return In(l).TrackWaitCDNSlow(sec) })
+}
+
+// TrackWaitCDNSlow says "Waiting for CDN response ({sec}s)"
+// in the language of msgs.
+func (msgs Messages) TrackWaitCDNSlow(sec int) string {
+	return Catalog.Format(msgs.locale, "trackWaitCDNSlow", map[string]any{"sec": sec})
+}
+
+// TrackWaitCDNStalled says "Transfer stalled, waiting for data ({sec}s)"
+// in the language the app shows.
+func TrackWaitCDNStalled(sec int) string {
+	return i18n.Say(func(l string) string { return In(l).TrackWaitCDNStalled(sec) })
+}
+
+// TrackWaitCDNStalled says "Transfer stalled, waiting for data ({sec}s)"
+// in the language of msgs.
+func (msgs Messages) TrackWaitCDNStalled(sec int) string {
+	return Catalog.Format(msgs.locale, "trackWaitCDNStalled", map[string]any{"sec": sec})
+}
+
+// TrackWaitKey says "Waiting for decryption key ({sec}s)"
+// in the language the app shows.
+func TrackWaitKey(sec int) string {
+	return i18n.Say(func(l string) string { return In(l).TrackWaitKey(sec) })
+}
+
+// TrackWaitKey says "Waiting for decryption key ({sec}s)"
+// in the language of msgs.
+func (msgs Messages) TrackWaitKey(sec int) string {
+	return Catalog.Format(msgs.locale, "trackWaitKey", map[string]any{"sec": sec})
+}
+
+// TrackWaitManifest says "Waiting for track manifest ({sec}s)"
+// in the language the app shows.
+func TrackWaitManifest(sec int) string {
+	return i18n.Say(func(l string) string { return In(l).TrackWaitManifest(sec) })
+}
+
+// TrackWaitManifest says "Waiting for track manifest ({sec}s)"
+// in the language of msgs.
+func (msgs Messages) TrackWaitManifest(sec int) string {
+	return Catalog.Format(msgs.locale, "trackWaitManifest", map[string]any{"sec": sec})
+}
+
+// TrackWaitCatalog says "Waiting for Apple Music catalog ({sec}s)"
+// in the language the app shows.
+func TrackWaitCatalog(sec int) string {
+	return i18n.Say(func(l string) string { return In(l).TrackWaitCatalog(sec) })
+}
+
+// TrackWaitCatalog says "Waiting for Apple Music catalog ({sec}s)"
+// in the language of msgs.
+func (msgs Messages) TrackWaitCatalog(sec int) string {
+	return Catalog.Format(msgs.locale, "trackWaitCatalog", map[string]any{"sec": sec})
+}
+
+// TrackWaitDecrypt says "Decrypting / verifying slowly ({sec}s)"
+// in the language the app shows.
+func TrackWaitDecrypt(sec int) string {
+	return i18n.Say(func(l string) string { return In(l).TrackWaitDecrypt(sec) })
+}
+
+// TrackWaitDecrypt says "Decrypting / verifying slowly ({sec}s)"
+// in the language of msgs.
+func (msgs Messages) TrackWaitDecrypt(sec int) string {
+	return Catalog.Format(msgs.locale, "trackWaitDecrypt", map[string]any{"sec": sec})
+}
+
+// TrackWaitDisk says "Writing to destination storage ({sec}s)"
+// in the language the app shows.
+func TrackWaitDisk(sec int) string {
+	return i18n.Say(func(l string) string { return In(l).TrackWaitDisk(sec) })
+}
+
+// TrackWaitDisk says "Writing to destination storage ({sec}s)"
+// in the language of msgs.
+func (msgs Messages) TrackWaitDisk(sec int) string {
+	return Catalog.Format(msgs.locale, "trackWaitDisk", map[string]any{"sec": sec})
+}
+
+// QueueHeroWaitSummary says "{count} tracks · {reason}"
+// in the language the app shows.
+func QueueHeroWaitSummary(count int, reason string) string {
+	return i18n.Say(func(l string) string { return In(l).QueueHeroWaitSummary(count, reason) })
+}
+
+// QueueHeroWaitSummary says "{count} tracks · {reason}"
+// in the language of msgs.
+func (msgs Messages) QueueHeroWaitSummary(count int, reason string) string {
+	return Catalog.Format(msgs.locale, "queueHeroWaitSummary", map[string]any{"count": count, "reason": reason})
+}
