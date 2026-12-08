@@ -1,10 +1,12 @@
 package ui
 
 import (
+	"image"
 	"os"
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"gopkg.in/yaml.v3"
 
@@ -405,4 +407,151 @@ func TestStorageCrossVolumeAdviceAndConfirm(t *testing.T) {
 			t.Fatalf("keep_fast_temp should not offer move button: %q", tt.Texts())
 		}
 	})
+}
+
+func colorAt(img *image.RGBA, x, y int) style.Color {
+	c := img.RGBAAt(x, y)
+	return style.Color{R: c.R, G: c.G, B: c.B, A: c.A}
+}
+
+func maxBoxContrast(img *image.RGBA, r ui.Rect, bg style.Color) float64 {
+	b := img.Bounds()
+	x0 := max(b.Min.X, int(r.X)+2)
+	y0 := max(b.Min.Y, int(r.Y)+2)
+	x1 := min(b.Max.X, int(r.X+r.W)-2)
+	y1 := min(b.Max.Y, int(r.Y+r.H)-2)
+	best := 1.0
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			if c := Contrast(colorAt(img, x, y), bg); c > best {
+				best = c
+			}
+		}
+	}
+	return best
+}
+
+func colorDist(a, b style.Color) int {
+	abs := func(v int) int {
+		if v < 0 {
+			return -v
+		}
+		return v
+	}
+	return abs(int(a.R)-int(b.R)) + abs(int(a.G)-int(b.G)) + abs(int(a.B)-int(b.B))
+}
+
+func TestSetFieldSelectedKeepsReadableAccentSoftLook(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	for _, tc := range []struct {
+		name  string
+		theme string
+		dark  bool
+		k     *Tokens
+	}{
+		{name: "dark", theme: "dark", dark: true, k: &DarkTokens},
+		{name: "light", theme: "light", dark: false, k: &LightTokens},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := newTestApp(remoteSettings())
+			a.Theme = tc.theme
+			a.GoSettings("lyrics_artwork")
+			a.Store.Server.Read = time.Now()
+			a.Store.Config.Values = map[string]any{"download": map[string]any{
+				"embed_lyrics":  true,
+				"lyrics_files":  []any{"lrc"},
+				"lyrics_timing": "line",
+				"lyrics_extras": []any{"pronunciation"},
+			}}
+			tt := ui.NewTester(a.View, 1280, 1400)
+			tt.SetScale(1)
+			tt.SetDark(tc.dark)
+			tt.Frame()
+
+			if !tt.Checked("LRC") || tt.Checked("TTML") {
+				t.Fatalf("expected LRC checked and TTML unchecked (LRC=%v TTML=%v)", tt.Checked("LRC"), tt.Checked("TTML"))
+			}
+			r, ok := tt.Find("LRC")
+			if !ok {
+				t.Fatalf("missing LRC button in %q", tt.Texts())
+			}
+			img := tt.Image()
+			// Sample inner background padding inside the button (away from the 1px border and centered label).
+			bg := colorAt(img, int(r.X)+4, int(r.Y)+4)
+			if colorDist(bg, tc.k.Accent) < 40 {
+				t.Fatalf("%s: selected LRC button painted with solid Accent (%v), hiding Accent text", tc.name, bg)
+			}
+			if got := maxBoxContrast(img, r, bg); got < 2.5 {
+				t.Fatalf("%s: selected LRC label unreadable against interior fill %v (max contrast %.2f)", tc.name, bg, got)
+			}
+		})
+	}
+}
+
+func TestSelectPopupFocusedCheckedOptionKeepsReadableContrast(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	for _, tc := range []struct {
+		name  string
+		theme string
+		dark  bool
+		k     *Tokens
+	}{
+		{name: "dark", theme: "dark", dark: true, k: &DarkTokens},
+		{name: "light", theme: "light", dark: false, k: &LightTokens},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := newTestApp(remoteSettings())
+			a.Theme = tc.theme
+			a.GoSettings("lyrics_artwork")
+			a.Store.Server.Read = time.Now()
+			a.Store.Config.Values = map[string]any{"download": map[string]any{
+				"embed_lyrics":  true,
+				"lyrics_files":  []any{"lrc"},
+				"lyrics_timing": "line",
+				"lyrics_extras": []any{"pronunciation"},
+			}}
+			tt := ui.NewTester(a.View, 1280, 1400)
+			tt.SetScale(1)
+			tt.SetDark(tc.dark)
+			tt.Frame()
+
+			if err := tt.Click("Line by line"); err != nil {
+				t.Fatalf("open lyrics_timing select: %v", err)
+			}
+			tt.Frame()
+			// Top-layer Find returns the focused+checked option in the open popup.
+			r, ok := tt.Find("Line by line")
+			if !ok {
+				t.Fatalf("missing popup option in %q", tt.Texts())
+			}
+			img := tt.Image()
+			bg := colorAt(img, int(r.X)+3, int(r.Y)+3)
+			if colorDist(bg, tc.k.Accent) > 30 {
+				t.Fatalf("%s: focused+checked select option background is %v, want Accent %v (style.Checked overrode style.Focused)", tc.name, bg, tc.k.Accent)
+			}
+			if got := maxBoxContrast(img, r, bg); got < 3.0 {
+				t.Fatalf("%s: focused+checked select option label unreadable against %v (max contrast %.2f)", tc.name, bg, got)
+			}
+			// Moving focus to the unchecked option keeps checked option on Raise and focused option on Accent.
+			tt.Key(0, ui.KeyDown)
+			tt.Frame()
+			rChecked, ok := tt.Find("Line by line")
+			if !ok {
+				t.Fatalf("missing checked popup option after KeyDown")
+			}
+			rFocused, ok := tt.Find("Word by word")
+			if !ok {
+				t.Fatalf("missing focused popup option after KeyDown")
+			}
+			img = tt.Image()
+			if bgChecked := colorAt(img, int(rChecked.X)+3, int(rChecked.Y)+3); colorDist(bgChecked, tc.k.Raise) > 20 {
+				t.Fatalf("%s: unfocused checked option background is %v, want Raise %v", tc.name, bgChecked, tc.k.Raise)
+			}
+			if bgFocused := colorAt(img, int(rFocused.X)+3, int(rFocused.Y)+3); colorDist(bgFocused, tc.k.Accent) > 30 {
+				t.Fatalf("%s: focused unchecked option background is %v, want Accent %v", tc.name, bgFocused, tc.k.Accent)
+			}
+		})
+	}
 }

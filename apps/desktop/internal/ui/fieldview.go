@@ -469,25 +469,7 @@ func (a *App) selectField(k *Tokens, f *configField, off func() bool) {
 			}
 			for _, lbl := range labels {
 				l := lbl
-				item := sel.Item(l).Style(
-					style.Height(28), style.Padding(0, 10, 0, 10),
-					style.Radius(radiusControl), style.Align(style.Center),
-					style.Cursor(style.CursorPointer),
-					style.Checked(style.Background(k.Raise)),
-					style.Focused(style.Background(k.Accent)),
-				)
-				item.Children(func() {
-					ui.Text(l).Style(
-						style.FontSize(12.5),
-						style.TextColor(func() style.Color {
-							if item.Focused() {
-								return k.AccentInk
-							}
-							return k.Fg
-						}),
-						style.SingleLine(true),
-					)
-				})
+				styleSelectItem(k, sel.Item(l), l, func() bool { return curSig.Get() == l })
 			}
 		})
 		trigger.OnChange(func() {
@@ -714,16 +696,12 @@ func (a *App) setField(k *Tokens, f *configField, off func() bool) {
 				_ = a.sig.rev.Get()
 				return slices.Contains(strs(cf.Value(f.key)), v)
 			}
-			b := ui.ButtonBase().Key(v).Label(lbl).Selected(isOn).Disabled(off).Style(
+			b := ui.ButtonBase().Key(v).Label(lbl).Checked(isOn).Disabled(off).Style(
 				style.Height(28), style.Padding(0, 10, 0, 10), style.Radius(radiusControl),
 				style.Align(style.Center), style.Cursor(style.CursorPointer),
 				style.BorderWidth(1),
-				style.Dynamic(func() style.Attr {
-					if isOn() {
-						return style.Of(style.Background(k.AccentSoft), style.BorderColor(k.Accent))
-					}
-					return style.Of(style.Background(k.Raise2), style.BorderColor(k.Line2))
-				}),
+				style.Background(k.Raise2), style.BorderColor(k.Line2),
+				style.Checked(style.Background(k.AccentSoft), style.BorderColor(k.Accent)),
 			)
 			b.OnClick(func() {
 				items := strs(cf.Value(f.key))

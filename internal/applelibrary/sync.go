@@ -146,13 +146,69 @@ func (p *passRun) progress(kind string, pages int) {
 	p.e.mu.Unlock()
 }
 
+func (p *passRun) setPhase(phase string) {
+	p.e.mu.Lock()
+	if p.e.running != nil {
+		p.e.running.Phase = phase
+	}
+	p.e.mu.Unlock()
+}
+
+func (p *passRun) recordKindTotal(kind applemusic.LibraryKind, total int) {
+	if total < 0 {
+		return
+	}
+	p.e.mu.Lock()
+	if p.e.running != nil {
+		if p.e.running.Totals == nil {
+			p.e.running.Totals = map[string]int{}
+		}
+		p.e.running.Totals[string(kind)] = total
+	}
+	p.e.mu.Unlock()
+}
+
+func (p *passRun) recordKindRead(kind applemusic.LibraryKind, count int) {
+	if count <= 0 {
+		return
+	}
+	p.e.mu.Lock()
+	if p.e.running != nil {
+		if p.e.running.ItemsRead == nil {
+			p.e.running.ItemsRead = map[string]int{}
+		}
+		p.e.running.ItemsRead[string(kind)] += count
+	}
+	p.e.mu.Unlock()
+}
+
+func (p *passRun) setPlaylistsTotal(total int) {
+	p.e.mu.Lock()
+	if p.e.running != nil {
+		p.e.running.Phase = "playlist_tracks"
+		p.e.running.PlaylistsTotal = total
+		p.e.running.PlaylistsDone = 0
+	}
+	p.e.mu.Unlock()
+}
+
+func (p *passRun) recordPlaylistDone() {
+	p.e.mu.Lock()
+	if p.e.running != nil {
+		p.e.running.PlaylistsDone++
+	}
+	p.e.mu.Unlock()
+}
+
 func (p *passRun) sync(ctx context.Context) error {
+	p.setPhase("connecting")
 	sf, err := p.e.apple.AccountStorefront(ctx, p.token)
 	p.recordRequest()
 	if err != nil {
 		return err
 	}
 	p.storefront = sf
+	p.setPhase("lists")
 
 	// Sync all four library kinds concurrently; each kind writes disjoint rows
 	// (keyed by kind) and shares Apple's process-wide RequestGate at background
@@ -244,10 +300,12 @@ func (p *passRun) fullKind(ctx context.Context, kind applemusic.LibraryKind) err
 		return err
 	}
 	startTotal := page0.Total
+	p.recordKindTotal(kind, startTotal)
 	minTotal, maxTotal, endTotal := startTotal, startTotal, startTotal
 	if err := p.upsert(ctx, kind, p.mapPageItems(kind, page0, startTotal, 0), true); err != nil {
 		return err
 	}
+	p.recordKindRead(kind, len(page0.Items))
 	pagesRead := 1
 	offset := len(page0.Items)
 	complete := !page0.HasMore || len(page0.Items) == 0
@@ -315,6 +373,7 @@ func (p *passRun) fullKind(ctx context.Context, kind applemusic.LibraryKind) err
 							stateMu.Unlock()
 							return
 						}
+						p.recordKindRead(kind, len(page.Items))
 						stateMu.Lock()
 						if page.Total < minTotal {
 							minTotal = page.Total
@@ -364,6 +423,7 @@ func (p *passRun) fullKind(ctx context.Context, kind applemusic.LibraryKind) err
 		if err := p.upsert(ctx, kind, p.mapPageItems(kind, page, startTotal, offset), true); err != nil {
 			return err
 		}
+		p.recordKindRead(kind, len(page.Items))
 		offset += len(page.Items)
 		if !page.HasMore || len(page.Items) == 0 {
 			complete = true
@@ -434,6 +494,7 @@ func (p *passRun) headKind(ctx context.Context, kind applemusic.LibraryKind, st 
 			return err
 		}
 		total = page.Total
+		p.recordKindTotal(kind, total)
 		ids := make([]string, len(page.Items))
 		for i, raw := range page.Items {
 			ids[i] = raw.ID
@@ -468,6 +529,7 @@ func (p *passRun) headKind(ctx context.Context, kind applemusic.LibraryKind, st 
 		if err := p.upsert(ctx, kind, added, true); err != nil {
 			return err
 		}
+		p.recordKindRead(kind, len(added))
 	}
 	return p.reconcileTotal(ctx, kind, st, total)
 }
@@ -478,6 +540,7 @@ func (p *passRun) artistsTotal(ctx context.Context, st kindState) error {
 	if err != nil {
 		return err
 	}
+	p.recordKindTotal(applemusic.LibraryArtists, page.Total)
 	return p.reconcileTotal(ctx, applemusic.LibraryArtists, st, page.Total)
 }
 
@@ -535,6 +598,7 @@ func (p *passRun) refreshTracks(ctx context.Context) error {
 	if len(todo) == 0 {
 		return nil
 	}
+	p.setPlaylistsTotal(len(todo))
 
 	deadline, hasDeadline := ctx.Deadline()
 	workers := min(playlistTrackWorkers, len(todo))
@@ -567,6 +631,7 @@ func (p *passRun) refreshTracks(ctx context.Context) error {
 				if err := p.playlistTracks(trackCtx, st); err != nil {
 					if applemusic.IsNotFound(err) {
 						// Deleted since the list was read; the next list read drops it.
+						p.recordPlaylistDone()
 						continue
 					}
 					errMu.Lock()
@@ -577,6 +642,7 @@ func (p *passRun) refreshTracks(ctx context.Context) error {
 					errMu.Unlock()
 					return
 				}
+				p.recordPlaylistDone()
 			}
 		})
 	}

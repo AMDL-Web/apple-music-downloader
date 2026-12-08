@@ -39,6 +39,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"sync"
 	"time"
 
@@ -113,13 +114,18 @@ type Run struct {
 
 // Progress is the pass under way (the AppleLibrarySyncProgress schema).
 type Progress struct {
-	ID        string    `json:"id"`
-	Mode      string    `json:"mode"`
-	Trigger   string    `json:"trigger"`
-	StartedAt time.Time `json:"started_at"`
-	Kind      string    `json:"kind"`
-	PagesRead int       `json:"pages_read"`
-	Requests  int       `json:"requests"`
+	ID             string         `json:"id"`
+	Mode           string         `json:"mode"`
+	Trigger        string         `json:"trigger"`
+	StartedAt      time.Time      `json:"started_at"`
+	Phase          string         `json:"phase,omitempty"`
+	Kind           string         `json:"kind"`
+	PagesRead      int            `json:"pages_read"`
+	Requests       int            `json:"requests"`
+	ItemsRead      map[string]int `json:"items_read,omitempty"`
+	Totals         map[string]int `json:"totals,omitempty"`
+	PlaylistsDone  int            `json:"playlists_done,omitempty"`
+	PlaylistsTotal int            `json:"playlists_total,omitempty"`
 }
 
 // Status is one account's sync state, the fields of the
@@ -324,7 +330,15 @@ func (e *Engine) begin(mode, trigger string) error {
 	if e.running != nil {
 		return ErrRunning
 	}
-	e.running = &Progress{ID: newRunID(), Mode: mode, Trigger: trigger, StartedAt: e.now().UTC()}
+	e.running = &Progress{
+		ID:        newRunID(),
+		Mode:      mode,
+		Trigger:   trigger,
+		StartedAt: e.now().UTC(),
+		Phase:     "connecting",
+		ItemsRead: map[string]int{},
+		Totals:    map[string]int{},
+	}
 	return nil
 }
 
@@ -417,6 +431,8 @@ func (e *Engine) Status(ctx context.Context) Status {
 	}
 	if e.running != nil {
 		p := *e.running
+		p.ItemsRead = maps.Clone(e.running.ItemsRead)
+		p.Totals = maps.Clone(e.running.Totals)
 		st.Current, st.State = &p, "running"
 	}
 	if st.Available {

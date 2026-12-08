@@ -4934,6 +4934,10 @@ components:
         mode: {type: string, enum: [full, incremental]}
         trigger: {type: string, enum: [manual, schedule]}
         started_at: {type: string, format: date-time}
+        phase:
+          type: string
+          enum: [connecting, lists, playlist_tracks]
+          description: Coarse sync phase (connecting, reading library lists, or refreshing playlist tracks).
         kind:
           type: string
           description: What is being read now; a kind, or playlist_tracks.
@@ -4941,6 +4945,20 @@ components:
         requests:
           type: integer
           description: Apple requests made so far.
+        items_read:
+          type: object
+          additionalProperties: {type: integer}
+          description: Items persisted so far in this pass, keyed by library kind.
+        totals:
+          type: object
+          additionalProperties: {type: integer}
+          description: Total items reported by Apple per library kind once its first page is read.
+        playlists_done:
+          type: integer
+          description: Playlists processed for track refresh so far in this pass.
+        playlists_total:
+          type: integer
+          description: Total playlists queued for track refresh in this pass.
     AppleLibrarySyncRun:
       type: object
       description: The last finished sync; absent from AppleLibraryStatus before the first.

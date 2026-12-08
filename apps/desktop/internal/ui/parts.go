@@ -570,3 +570,36 @@ func artButton(text string, bg, fg style.Color) ui.Element {
 	})
 	return b
 }
+
+// styleSelectItem styles a SelectBase popup option so focus (Accent +
+// AccentInk) always wins over the checked fill (Raise + Fg); MyGo applies
+// style.Checked after style.Focused, which would otherwise paint Raise behind
+// AccentInk text when the currently selected option is focused.
+func styleSelectItem(k *Tokens, item ui.Element, label string, checked func() bool) {
+	item.Style(
+		style.Height(28), style.Padding(0, 10, 0, 10),
+		style.Radius(radiusControl), style.Align(style.Center),
+		style.Cursor(style.CursorPointer),
+		style.Background(func() style.Color {
+			if item.Focused() {
+				return k.Accent
+			}
+			if checked() {
+				return k.Raise
+			}
+			return style.Color{}
+		}),
+	)
+	item.Children(func() {
+		ui.Text(label).Style(
+			style.FontSize(12.5),
+			style.TextColor(func() style.Color {
+				if item.Focused() {
+					return k.AccentInk
+				}
+				return k.Fg
+			}),
+			style.SingleLine(true),
+		)
+	})
+}

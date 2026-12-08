@@ -105,24 +105,7 @@ func regionMenu(k *Tokens, sel *ui.Signal[int], labels []string) {
 		)
 		for _, l := range labels {
 			lbl := l
-			item := m.Item(lbl).Label(lbl).Style(
-				style.Height(28), style.PaddingX(10), style.Radius(radiusControl),
-				style.Align(style.Center), style.Cursor(style.CursorPointer),
-				style.Checked(style.Background(k.Raise)),
-				style.Focused(style.Background(k.Accent)),
-			)
-			item.Children(func() {
-				ui.Text(lbl).Style(
-					style.FontSize(12.5),
-					style.TextColor(func() style.Color {
-						if item.Focused() {
-							return k.AccentInk
-						}
-						return k.Fg
-					}),
-					style.SingleLine(true),
-				)
-			})
+			styleSelectItem(k, m.Item(lbl).Label(lbl), lbl, func() bool { return cur.Get() == lbl })
 		}
 	})
 }
