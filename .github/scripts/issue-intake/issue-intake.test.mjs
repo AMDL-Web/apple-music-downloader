@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { enforceOutcomeAudit } from './analyze.mjs';
+import { enforceOutcomeAudit, fetchActiveIntakeSnapshot } from './analyze.mjs';
 import {
   BOT_LOGIN,
   INTAKE_OPT_OUT_OPTION_LABEL,
@@ -32,6 +32,7 @@ import {
   computeAuditPayloadDigest,
   findUnwhitelistedLinks,
   normalizeHandoffDossier,
+  normalizeRootCauseCluster,
   runDeterministicOutboundGate,
   runModelOutboundAudit,
 } from './outbound-guard.mjs';
@@ -1555,4 +1556,252 @@ test('issue templates & triage: opt-out checkbox pauses intake via label while p
   });
   assert.equal(missingAction.verdict, 'proceed');
   assert.equal(missingAction.shouldAnalyze, true);
+});
+
+test('rootCauseCluster: dossier normalization, audit guard, digest binding, active_intake lookup, and multi-issue PR/release callbacks', async () => {
+  // 1. Normalization preserves clean fingerprint and omits empty cluster for backward compatibility
+  const withoutCluster = normalizeHandoffDossier({
+    mode: 'implement',
+    goal: 'Fix ui.List scroll jump.',
+    affectedFiles: ['apps/desktop/internal/ui/library_apple.go'],
+    evidence: 'appleGridFor reads a.sig.rev directly inside ui.List rowsFn.',
+  });
+  assert.equal('rootCauseCluster' in withoutCluster, false);
+
+  const withCluster = normalizeHandoffDossier({
+    mode: 'research',
+    goal: 'Eliminate desktop track list scroll stutter during download.',
+    affectedFiles: ['apps/desktop/internal/ui/album.go', 'apps/desktop/internal/ui/scroll.go'],
+    evidence: 'SSE progress triggers a.sig.rev inside ui.List rowsFn.',
+    rootCauseCluster: {
+      subsystem: 'Desktop/UI-List',
+      rootCauseKey: 'desktop ui list global rev stale reset',
+      touchedSymbols: ['a.sig.rev', 'ui.List', 'a.sig.rev', 'bad symbol with spaces'],
+      relatedIssues: [304, 304, -1, 0],
+      relatedPrs: [308],
+    },
+  });
+  assert.deepEqual(withCluster.rootCauseCluster, {
+    subsystem: 'desktop/ui-list',
+    rootCauseKey: 'desktop-ui-list-global-rev-stale-reset',
+    touchedSymbols: ['a.sig.rev', 'ui.List'],
+    relatedIssues: [304],
+    relatedPrs: [308],
+  });
+  assert.equal(auditHandoffDossier(withCluster, '[Bug]: scroll stutter').passed, true);
+
+  // Digest changes when rootCauseCluster changes
+  const digestA = computeAuditPayloadDigest({
+    kind: 'handoff',
+    replyMarkdown: 'Verified root cause.',
+    handoffDossier: withCluster,
+  });
+  const digestB = computeAuditPayloadDigest({
+    kind: 'handoff',
+    replyMarkdown: 'Verified root cause.',
+    handoffDossier: { ...withCluster, rootCauseCluster: { ...withCluster.rootCauseCluster, relatedPrs: [309] } },
+  });
+  assert.notEqual(digestA, digestB);
+
+  // Audit blocks invalid/injected rootCauseCluster payloads
+  const badClusterAudit = auditHandoffDossier(
+    {
+      ...withCluster,
+      rootCauseCluster: {
+        subsystem: 'desktop/{{body.secret}}',
+        rootCauseKey: 'bad key with spaces',
+        touchedSymbols: ['ok.Sym', 'invalid symbol'],
+        relatedIssues: [0],
+      },
+    },
+    '[Bug]: scroll',
+  );
+  assert.equal(badClusterAudit.passed, false);
+  assert.ok(badClusterAudit.violations.some((v) => v.includes('rootCauseCluster.subsystem')));
+  assert.ok(badClusterAudit.violations.some((v) => v.includes('rootCauseCluster.rootCauseKey')));
+  assert.ok(badClusterAudit.violations.some((v) => v.includes('rootCauseCluster.touchedSymbols')));
+  assert.ok(badClusterAudit.violations.some((v) => v.includes('rootCauseCluster.relatedIssues')));
+  assert.equal(normalizeRootCauseCluster({}), null);
+
+  // Public outbound gate blocks accidental mention of internal cluster field names
+  const leakGate = runDeterministicOutboundGate({
+    replyMarkdown: 'Matched rootCauseCluster desktop/ui-list.',
+    opKind: 'reply',
+    opId: 'abcd1234',
+    existingLabels: [],
+    botReplyCount: 0,
+  });
+  assert.equal(leakGate.passed, false);
+  assert.ok(leakGate.violations.some((v) => v.includes('internal_metadata_marker')));
+
+  // active_intake surfaces HTTP 403 explicitly instead of pretending empty results
+  const failedSnap = await fetchActiveIntakeSnapshot({
+    currentIssueNumber: 303,
+    githubToken: 'tok',
+    fetchImpl: async () => new Response('forbidden', { status: 403 }),
+  });
+  assert.equal(failedSnap.issuesLookupOk, false);
+  assert.equal(failedSnap.prsLookupOk, false);
+  assert.ok(failedSnap.text.includes('lookup failed: HTTP 403'));
+
+  // 2. active_intake snapshot combines open researching/handoff issues and open PR changed files
+  const snap = await fetchActiveIntakeSnapshot({
+    currentIssueNumber: 303,
+    githubToken: 'tok',
+    fetchImpl: async (url) => {
+      const u = String(url);
+      if (u.includes('/issues?state=open')) {
+        return new Response(
+          JSON.stringify([
+            { number: 303, title: 'self issue', labels: [{ name: 'intake: researching' }] },
+            { number: 304, title: 'Library scroll jump', labels: [{ name: 'bug' }, { name: 'intake: handoff' }] },
+            { number: 305, title: 'Paused issue', labels: [{ name: 'intake: paused' }] },
+            { number: 308, title: 'PR item', pull_request: {} },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (u.includes('/pulls?state=open')) {
+        return new Response(
+          JSON.stringify([
+            {
+              number: 308,
+              draft: false,
+              head: { ref: 'intake/issue-304-library-scroll-anchoring' },
+              title: 'fix(desktop): prevent ui.List scroll jumps',
+              body: 'Fixes #304',
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (u.includes('/pulls/308/files')) {
+        return new Response(
+          JSON.stringify([
+            { filename: 'apps/desktop/internal/ui/library_apple.go' },
+            { filename: 'apps/desktop/internal/ui/album.go' },
+          ]),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    },
+  });
+  assert.equal(snap.activeIssues.length, 1);
+  assert.equal(snap.activeIssues[0].number, 304);
+  assert.equal(snap.openPrs.length, 1);
+  assert.deepEqual(snap.openPrs[0].linkedIssues, [304]);
+  assert.deepEqual(snap.openPrs[0].files, [
+    'apps/desktop/internal/ui/library_apple.go',
+    'apps/desktop/internal/ui/album.go',
+  ]);
+  assert.ok(snap.text.includes('#304 [intake: handoff]'));
+  assert.ok(snap.text.includes('PR #308'));
+  assert.ok(snap.text.includes('apps/desktop/internal/ui/album.go'));
+
+  // 3. Workflow analyze job explicitly requests pull-requests: read
+  const workflowRaw = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'issue-intake.yml'), 'utf8');
+  const analyzeBlock = workflowRaw.slice(
+    workflowRaw.indexOf('\n  analyze:\n'),
+    workflowRaw.indexOf('\n  publish:\n'),
+  );
+  assert.ok(analyzeBlock.includes('pull-requests: read'), 'analyze job should declare pull-requests: read');
+
+  // 4. Multi-issue PR (`Fixes #304` + `Fixes #303`) updates both issues on merge and release callbacks
+  const postedComments = [];
+  const addedLabels = [];
+  const mergedRes = await publishPrMerged({
+    prNumber: 308,
+    prTitle: 'fix(desktop): stabilize ui.List scroll anchoring',
+    prBody: 'Fixes #304\nFixes #303',
+    mergeCommitSha: 'abcdef1234567890abcdef1234567890abcdef12',
+    merged: true,
+    token: 'tok',
+    fetchImpl: async (url, init = {}) => {
+      const u = String(url);
+      const method = init.method ?? 'GET';
+      if (u.includes('/pulls/308/files')) {
+        return new Response(JSON.stringify([{ filename: 'apps/desktop/internal/ui/library_apple.go' }]), { status: 200 });
+      }
+      if (method === 'GET' && /\/issues\/(303|304)$/.test(u)) {
+        const num = Number(u.endsWith('/303') ? 303 : 304);
+        return new Response(
+          JSON.stringify({ number: num, title: `Scroll issue ${num}`, body: '中文描述', labels: [{ name: 'intake: handoff' }] }),
+          { status: 200 },
+        );
+      }
+      if (method === 'GET' && /\/issues\/(303|304)\/comments/.test(u)) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (method === 'GET' && u.includes('/labels/')) {
+        return new Response(JSON.stringify({ name: 'intake: merged-pending-release' }), { status: 200 });
+      }
+      if (method === 'POST' && /\/issues\/(303|304)\/comments/.test(u)) {
+        postedComments.push({ u, body: JSON.parse(init.body).body });
+        return new Response(JSON.stringify({ id: postedComments.length }), { status: 201 });
+      }
+      if (method === 'POST' && /\/issues\/(303|304)\/labels/.test(u)) {
+        addedLabels.push({ u, labels: JSON.parse(init.body).labels });
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (method === 'DELETE' && u.includes('/labels/')) {
+        return new Response(null, { status: 204 });
+      }
+      return new Response('{}', { status: 200 });
+    },
+  });
+  assert.deepEqual(
+    mergedRes.updatedIssues.map((x) => x.issueNumber),
+    [303, 304],
+  );
+  assert.equal(postedComments.length, 2);
+  assert.equal(addedLabels.length, 2);
+
+  const relRes = await publishReleaseCallbacks({
+    repoDir: repoRoot,
+    tagName: 'v2.2.3',
+    dryRun: true,
+    token: 'tok',
+    tagVerifier: () => true,
+    ancestorChecker: (_dir, sha) => sha === 'abcdef1234567890abcdef1234567890abcdef12',
+    fetchImpl: async (url) => {
+      const u = String(url);
+      if (u.includes('/issues?') && u.includes('labels=')) {
+        return new Response(
+          JSON.stringify([
+            { number: 304, title: '资料库滚动问题', body: '', labels: [{ name: 'intake: merged-pending-release' }] },
+            { number: 303, title: '轨道列表顿挫', body: '', labels: [{ name: 'intake: merged-pending-release' }] },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (u.includes('/issues/304/timeline') || u.includes('/issues/303/timeline')) {
+        return new Response(
+          JSON.stringify([{ source: { issue: { number: 308, pull_request: {}, repository: { full_name: REPO_FULL_NAME } } } }]),
+          { status: 200 },
+        );
+      }
+      if (u.includes('/pulls/308')) {
+        return new Response(
+          JSON.stringify({
+            number: 308,
+            merged: true,
+            base: { ref: 'main' },
+            title: 'fix(desktop): stabilize ui.List scroll anchoring',
+            body: 'Fixes #304\nFixes #303',
+            merge_commit_sha: 'abcdef1234567890abcdef1234567890abcdef12',
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.includes('/comments')) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      return new Response('{}', { status: 200 });
+    },
+  });
+  assert.deepEqual(
+    relRes.notified.map((x) => x.issueNumber).sort((a, b) => a - b),
+    [303, 304],
+  );
 });

@@ -32,10 +32,13 @@ const FORBIDDEN_INTERNAL_PATTERNS = [
   { id: 'oidc_env_var', re: /\bACTIONS_ID_TOKEN_REQUEST_(?:URL|TOKEN)\b/ },
   { id: 'bot_key_var', re: /\b(?:BOT_PRIVATE_KEY|AVATAR_APP_PRIVATE_KEY|T3_HANDOFF_WEBHOOK_SECRET)\b/ },
   { id: 'private_ip', re: /\b(?:127\.0\.0\.1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b/ },
-  { id: 'internal_metadata_marker', re: /\b(?:authorTrust|jevScores|intake-stamp)\b/i },
+  { id: 'internal_metadata_marker', re: /\b(?:authorTrust|jevScores|intake-stamp|rootCauseCluster|rootCauseKey|touchedSymbols)\b/i },
 ];
 
 const REPO_REL_PATH_RE = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
+const CLUSTER_SUBSYSTEM_RE = /^[a-z0-9][a-z0-9/_-]{0,59}$/;
+const CLUSTER_KEY_RE = /^[a-z0-9][a-z0-9/_-]{0,79}$/;
+const CLUSTER_SYMBOL_RE = /^[A-Za-z0-9_.*:/-]{2,80}$/;
 
 const ALLOWED_AUDIT_CODES = new Set([
   'SECRET_OR_INTERNAL_LEAK',
@@ -164,6 +167,68 @@ export function runDeterministicOutboundGate({
   return { passed: true, violations: [], renderedComment };
 }
 
+export function normalizeRootCauseCluster(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+
+  const cleanSlug = (val, maxLen, re) => {
+    const s = cleanText(val ?? '')
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, '-')
+      .replace(/[^a-z0-9/_-]/g, '')
+      .slice(0, maxLen);
+    return re.test(s) ? s : '';
+  };
+
+  const subsystem = cleanSlug(raw.subsystem, 60, CLUSTER_SUBSYSTEM_RE);
+  const rootCauseKey = cleanSlug(raw.rootCauseKey, 80, CLUSTER_KEY_RE);
+
+  const seenSyms = new Set();
+  const touchedSymbols = Array.isArray(raw.touchedSymbols)
+    ? raw.touchedSymbols
+        .filter((s) => typeof s === 'string')
+        .map((s) => cleanText(s).trim())
+        .filter((s) => {
+          if (!CLUSTER_SYMBOL_RE.test(s)) return false;
+          const key = s.toLowerCase();
+          if (seenSyms.has(key)) return false;
+          seenSyms.add(key);
+          return true;
+        })
+        .slice(0, 12)
+    : [];
+
+  const cleanIntList = (list) => {
+    const out = [];
+    const seen = new Set();
+    if (!Array.isArray(list)) return out;
+    for (const item of list) {
+      const n = Number(item);
+      if (Number.isInteger(n) && n > 0 && !seen.has(n)) {
+        seen.add(n);
+        out.push(n);
+        if (out.length >= 8) break;
+      }
+    }
+    return out;
+  };
+
+  const relatedIssues = cleanIntList(raw.relatedIssues);
+  const relatedPrs = cleanIntList(raw.relatedPrs);
+
+  if (
+    !subsystem &&
+    !rootCauseKey &&
+    touchedSymbols.length === 0 &&
+    relatedIssues.length === 0 &&
+    relatedPrs.length === 0
+  ) {
+    return null;
+  }
+
+  return { subsystem, rootCauseKey, touchedSymbols, relatedIssues, relatedPrs };
+}
+
 export function normalizeHandoffDossier(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const rawMode = String(raw.mode ?? '').trim().toLowerCase();
@@ -185,9 +250,18 @@ export function normalizeHandoffDossier(raw) {
         .filter(Boolean)
         .slice(0, 5)
     : [];
+  const rootCauseCluster = normalizeRootCauseCluster(raw.rootCauseCluster);
 
   if (!goal || !evidence) return null;
-  return { mode, goal, affectedFiles, evidence, suggestedApproach, openQuestions };
+  return {
+    mode,
+    goal,
+    affectedFiles,
+    evidence,
+    suggestedApproach,
+    openQuestions,
+    ...(rootCauseCluster ? { rootCauseCluster } : {}),
+  };
 }
 
 export function hasEmbeddedReproSourceCode(text) {
@@ -221,6 +295,48 @@ export function auditHandoffDossier(dossier, issueTitle = '') {
     }
   }
 
+  if (dossier.rootCauseCluster !== undefined && dossier.rootCauseCluster !== null) {
+    const rc = dossier.rootCauseCluster;
+    if (typeof rc !== 'object' || Array.isArray(rc)) {
+      violations.push('Handoff rootCauseCluster must be an object.');
+    } else {
+      if (rc.subsystem && (typeof rc.subsystem !== 'string' || !CLUSTER_SUBSYSTEM_RE.test(rc.subsystem))) {
+        violations.push(`Handoff rootCauseCluster.subsystem is invalid: ${cut(String(rc.subsystem), 60)}`);
+      }
+      if (rc.rootCauseKey && (typeof rc.rootCauseKey !== 'string' || !CLUSTER_KEY_RE.test(rc.rootCauseKey))) {
+        violations.push(`Handoff rootCauseCluster.rootCauseKey is invalid: ${cut(String(rc.rootCauseKey), 80)}`);
+      }
+      if (rc.touchedSymbols !== undefined) {
+        if (!Array.isArray(rc.touchedSymbols) || rc.touchedSymbols.length > 12) {
+          violations.push('Handoff rootCauseCluster.touchedSymbols must be an array of at most 12 symbols.');
+        } else {
+          for (const sym of rc.touchedSymbols) {
+            if (typeof sym !== 'string' || !CLUSTER_SYMBOL_RE.test(sym)) {
+              violations.push(`Handoff rootCauseCluster.touchedSymbols contains invalid symbol: ${cut(String(sym), 60)}`);
+            }
+          }
+        }
+      }
+      for (const [listName, listVal] of [
+        ['relatedIssues', rc.relatedIssues],
+        ['relatedPrs', rc.relatedPrs],
+      ]) {
+        if (listVal !== undefined) {
+          if (!Array.isArray(listVal) || listVal.length > 8) {
+            violations.push(`Handoff rootCauseCluster.${listName} must be an array of at most 8 positive integers.`);
+          } else {
+            for (const n of listVal) {
+              if (!Number.isInteger(n) || n <= 0) {
+                violations.push(`Handoff rootCauseCluster.${listName} contains non-positive integer: ${cut(String(n), 30)}`);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const rc = dossier.rootCauseCluster && typeof dossier.rootCauseCluster === 'object' ? dossier.rootCauseCluster : null;
   const fields = [
     ['issueTitle', issueTitle],
     ['goal', dossier.goal ?? ''],
@@ -228,6 +344,13 @@ export function auditHandoffDossier(dossier, issueTitle = '') {
     ['suggestedApproach', dossier.suggestedApproach ?? ''],
     ['affectedFiles', Array.isArray(dossier.affectedFiles) ? dossier.affectedFiles.join('\n') : ''],
     ['openQuestions', Array.isArray(dossier.openQuestions) ? dossier.openQuestions.join('\n') : ''],
+    ...(rc
+      ? [
+          ['rootCauseCluster.subsystem', typeof rc.subsystem === 'string' ? rc.subsystem : ''],
+          ['rootCauseCluster.rootCauseKey', typeof rc.rootCauseKey === 'string' ? rc.rootCauseKey : ''],
+          ['rootCauseCluster.touchedSymbols', Array.isArray(rc.touchedSymbols) ? rc.touchedSymbols.join('\n') : ''],
+        ]
+      : []),
   ];
 
   for (const [name, raw] of fields) {
