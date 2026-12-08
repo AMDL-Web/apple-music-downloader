@@ -8,6 +8,7 @@ import (
 
 	"amdl/internal/db"
 	"amdl/internal/domain"
+	"amdl/internal/logging"
 )
 
 // Catalog is the catalog reads the resolver makes to turn a pending add into
@@ -197,7 +198,25 @@ func (m *Manager) resolveOne(ctx context.Context, row domain.PendingAdd) {
 
 // resolveRow makes the records of one pending add and queues their runs. An
 // album or playlist row (the 1.x import's stopped jobs) needs no read.
-func (m *Manager) resolveRow(ctx context.Context, row domain.PendingAdd) error {
+func (m *Manager) resolveRow(ctx context.Context, row domain.PendingAdd) (retErr error) {
+	span := logging.BeginPerfSpan(ctx, m.logger, "pending_resolve", "detail", string(row.Kind))
+	var resolvedJobID string
+	defer func() {
+		var extra []any
+		if resolvedJobID != "" {
+			extra = append(extra, "job_id", resolvedJobID)
+		}
+		if row.Kind == domain.PendingSong && row.CatalogID != "" {
+			extra = append(extra, "adam_id", row.CatalogID)
+		}
+		if !row.AddedAt.IsZero() {
+			extra = append(extra, "added_ns", row.AddedAt.UnixNano())
+		}
+		if retErr != nil {
+			extra = append(extra, "err", retErr.Error())
+		}
+		span.End(extra...)
+	}()
 	now := time.Now().UTC()
 	trigger := triggerFor(row.Source)
 	// A paused row (the 1.x import) makes paused records. A manual add of one
@@ -214,10 +233,13 @@ func (m *Manager) resolveRow(ctx context.Context, row domain.PendingAdd) error {
 	// An add whose tracks are all downloaded queues no run, and the pending
 	// row is deleted once it resolves: the log says what became of it.
 	album := func(id string, wantedAll bool, songIDs []string, source domain.RecordSource) error {
-		outcome, _, err := m.addAlbum(ctx, db.AlbumAdd{
+		outcome, job, err := m.addAlbum(ctx, db.AlbumAdd{
 			ID: id, WantedAll: wantedAll, SongIDs: songIDs, Source: source, Priority: row.Priority,
 			Overrides: row.Overrides, Paused: paused, Storefront: row.Storefront, Now: now,
 		}, triggerFor(source))
+		if job.ID != "" && resolvedJobID == "" {
+			resolvedJobID = job.ID
+		}
 		if err == nil && outcome == AddAlreadyDone {
 			m.logger.Info("pending add already downloaded", "pending_id", row.ID, "kind", row.Kind, "catalog_id", row.CatalogID, "album_id", id)
 		}
@@ -245,7 +267,10 @@ func (m *Manager) resolveRow(ctx context.Context, row domain.PendingAdd) error {
 		}); err != nil {
 			return err
 		}
-		_, _, err := m.afterAddLocked(ctx, domain.ResourcePlaylist, row.CatalogID, trigger, now)
+		_, job, err := m.afterAddLocked(ctx, domain.ResourcePlaylist, row.CatalogID, trigger, now)
+		if job.ID != "" {
+			resolvedJobID = job.ID
+		}
 		return err
 	case domain.PendingSong:
 		albumID := row.AlbumHint
