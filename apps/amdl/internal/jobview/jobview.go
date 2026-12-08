@@ -209,7 +209,13 @@ func Apply(d *client.DownloadDetail, index map[string]int, ev domain.Event) {
 		d.Items = append(d.Items, it)
 		return
 	}
-	_ = json.Unmarshal(ev.Payload, &d.Items[i]) // as above
+	// Clear transient omitempty fields before merging the fresh snapshot so a
+	// resumed or completed item whose payload omits wait_notice clears it.
+	prev := d.Items[i]
+	prev.WaitNotice = nil
+	if json.Unmarshal(ev.Payload, &prev) == nil {
+		d.Items[i] = prev
+	}
 }
 
 // Index maps the items of a detail by id, for Apply.

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
@@ -71,9 +72,17 @@ type Downloader struct {
 	standaloneCoverState *standaloneCoverState
 
 	// background tracks work a job starts but does not wait for (the
-	// motion-artwork backfill). A pointer, so every withConfig clone adds to
-	// the one Wait drains.
+	// motion-artwork backfill and detached standalone covers). A pointer, so
+	// every withConfig clone adds to the one Wait drains.
 	background *sync.WaitGroup
+	// standaloneCoverGrace overrides the 2s grace window before an audio run
+	// detaches slow standalone cover writes into background (tests only).
+	standaloneCoverGrace time.Duration
+	// standaloneCoverBackground overrides the 30s timeout applied after a
+	// standalone cover write detaches into background (tests only).
+	standaloneCoverBackground time.Duration
+	// slowStage overrides default slow-step WaitNotice thresholds (tests only).
+	slowStage slowStageThresholds
 }
 
 // Catalog is the Apple Music catalog a Downloader reads metadata and

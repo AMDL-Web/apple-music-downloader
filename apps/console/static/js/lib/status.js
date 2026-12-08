@@ -83,8 +83,62 @@ const ITEM_STAGES = {
   saving: ['save', 'Saving'],
 };
 
-/** @returns {StatusView & {retry?: string}} */
-export function itemStatusView(item) {
+const WAIT_NOTICE_COPY = {
+  cover_wait: ['Waiting cover', 'Waiting for cover artwork'],
+  cover_timeout: ['Cover slow', 'Cover CDN slow, switching edge'],
+  lyrics_wait: ['Waiting lyrics', 'Waiting for track lyrics'],
+  cdn_slow: ['CDN slow', 'Waiting for CDN response'],
+  cdn_stalled: ['Stalled', 'Transfer stalled, waiting for data'],
+  key_wait: ['Waiting key', 'Waiting for decryption key'],
+  manifest_slow: ['Manifest slow', 'Waiting for track manifest'],
+  catalog_slow: ['Catalog slow', 'Waiting for Apple Music catalog'],
+  decrypt_slow: ['Decrypt slow', 'Decrypting / verifying slowly'],
+  disk_slow: ['Disk slow', 'Writing to destination storage'],
+};
+
+const TERMINAL_ITEM_STATUSES = ['completed', 'skipped_existing', 'unavailable', 'failed', 'cancelled'];
+
+/** Format a transient WaitNotice for single-line inline display (no height change). */
+export function waitNoticeView(notice, nowMs = Date.now()) {
+  if (!notice || !notice.code) return null;
+  const [shortLabel, reason] = WAIT_NOTICE_COPY[notice.code] || ['Slow', 'Stage taking longer than usual'];
+  const sinceMs = notice.since ? Date.parse(notice.since) : NaN;
+  const sec = Number.isFinite(sinceMs) ? Math.max(1, Math.floor((nowMs - sinceMs) / 1000)) : 1;
+  const text = `${reason} (${sec}s)`;
+  const detail = notice.detail ? `${text} — ${notice.detail}` : text;
+  return { code: notice.code, shortLabel, reason, sec, text, detail };
+}
+
+/** Aggregate active item wait notices into one concise job-level summary line. */
+export function jobWaitSummary(items, nowMs = Date.now()) {
+  if (!Array.isArray(items) || items.length === 0) return null;
+  const counts = new Map();
+  const earliest = new Map();
+  let bestCode = '';
+  let bestCount = 0;
+  for (const it of items) {
+    if (!it || !it.wait_notice || !it.wait_notice.code || TERMINAL_ITEM_STATUSES.includes(it.status)) continue;
+    const code = it.wait_notice.code;
+    const next = (counts.get(code) || 0) + 1;
+    counts.set(code, next);
+    const ms = it.wait_notice.since ? Date.parse(it.wait_notice.since) : nowMs;
+    const prev = earliest.get(code);
+    if (prev === undefined || (Number.isFinite(ms) && ms < prev)) {
+      earliest.set(code, Number.isFinite(ms) ? ms : nowMs);
+    }
+    if (next > bestCount || (next === bestCount && bestCode && earliest.get(code) < earliest.get(bestCode))) {
+      bestCount = next;
+      bestCode = code;
+    }
+  }
+  if (!bestCode) return null;
+  const view = waitNoticeView({ code: bestCode, since: new Date(earliest.get(bestCode)).toISOString() }, nowMs);
+  const text = bestCount > 1 ? `${bestCount} tracks · ${view.text}` : view.text;
+  return { ...view, count: bestCount, text };
+}
+
+/** @returns {StatusView & {retry?: string, wait?: {code: string, shortLabel: string, text: string, detail: string}}} */
+export function itemStatusView(item, nowMs = Date.now()) {
   const status = item && item.status;
   let view;
   if (ITEM_STAGES[status]) {
@@ -118,6 +172,12 @@ export function itemStatusView(item) {
         break;
       default:
         view = { icon: 'circle-help', role: 'neutral', label: status ? String(status) : 'Unknown' };
+    }
+  }
+  if (item && item.wait_notice && !TERMINAL_ITEM_STATUSES.includes(status)) {
+    const wait = waitNoticeView(item.wait_notice, nowMs);
+    if (wait) {
+      view = { icon: 'triangle-alert', role: 'warning', label: wait.shortLabel, detail: wait.detail, wait };
     }
   }
   if (item && item.attempt > 1 && !['completed', 'skipped_existing', 'unavailable', 'cancelled'].includes(status)) {

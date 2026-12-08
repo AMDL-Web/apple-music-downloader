@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -59,28 +60,42 @@ func computeAlbumProgress(j *store.Job, page bool) albumProgressSnap {
 // overall percent, keeping widgets.ShowAlbumBar mounted across progress ticks
 // so live and done fills ease smoothly instead of snapping.
 func albumProgressFn(k *Tokens, readJob func() *store.Job, key string, h float32, ink, track, working, text func() s.Color, size float32, page bool) {
+	c := ui.Current()
 	snap := func() albumProgressSnap {
 		return computeAlbumProgress(readJob(), page)
+	}
+	waitText := func() string {
+		j := readJob()
+		if j == nil {
+			return ""
+		}
+		return jobWaitSummary(j, c.Now())
 	}
 	ui.Column().Style(s.Gap(5)).Children(func() {
 		widgets.ShowAlbumBar(key, func() widgets.AlbumBar {
 			st := snap()
+			workCol := working()
+			if waitText() != "" {
+				workCol = k.Warn
+			}
 			return widgets.AlbumBar{
 				Album:     st.album,
 				Completed: k.OK,
 				Skipped:   k.Skip,
 				Failed:    k.Bad,
 				Cancelled: k.Muted,
-				Working:   working(),
+				Working:   workCol,
 				Live:      ink().Alpha(0.38),
 				Track:     track(),
 				Resolving: st.resolving,
 				Height:    h,
 			}
 		})
-		ui.Row().Style(s.Gap(8)).Children(func() {
+		// Strictly single-line caption row so slow/timeout notices never
+		// change container height (0px layout shift).
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Show(func() bool { return snap().resolving }, func() {
-				metaText(locales.DetailResolvingTracks(), size).Style(s.TextColor(text))
+				metaText(locales.DetailResolvingTracks(), size).Style(s.TextColor(text), s.SingleLine(true))
 			}, func() {
 				metaTextFn(func() string {
 					st := snap()
@@ -88,7 +103,15 @@ func albumProgressFn(k *Tokens, readJob func() *store.Job, key string, h float32
 						return locales.DetailFinishedCountFailed(st.done, st.total, st.failed)
 					}
 					return locales.DetailFinishedCount(st.done, st.total)
-				}, size).Style(s.TextColor(text))
+				}, size).Style(s.TextColor(text), s.SingleLine(true), s.NoShrink(true))
+				ui.Show(func() bool { return waitText() != "" }, func() {
+					metaTextFn(func() string {
+						if w := waitText(); w != "" {
+							return "· " + w
+						}
+						return ""
+					}, size).Style(s.TextColor(k.Warn), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0))
+				})
 				ui.Spacer()
 				ui.Show(func() bool {
 					st := snap()
@@ -96,11 +119,79 @@ func albumProgressFn(k *Tokens, readJob func() *store.Job, key string, h float32
 				}, func() {
 					monoFn(func() string {
 						return fmt.Sprintf("%d%%", snap().album.Percent)
-					}, size).Style(s.TextColor(text))
+					}, size).Style(s.TextColor(text), s.NoShrink(true))
 				})
 			})
 		})
 	})
+}
+
+func itemWaitSeconds(n *domain.WaitNotice, now time.Time) int {
+	if n == nil {
+		return 0
+	}
+	if n.Since.IsZero() {
+		return 1
+	}
+	sec := int(now.Sub(n.Since).Seconds())
+	if sec < 1 {
+		return 1
+	}
+	return sec
+}
+
+func itemWaitActive(it *domain.JobItem) *domain.WaitNotice {
+	if it == nil || it.WaitNotice == nil || !itemRunning(it) {
+		return nil
+	}
+	return it.WaitNotice
+}
+
+// jobWaitSummary aggregates active track WaitNotices into a single-line reason
+// for the album progress caption and queue hero (empty when no track is slow).
+func jobWaitSummary(j *store.Job, now time.Time) string {
+	if j == nil || j.Status != domain.JobRunning {
+		return ""
+	}
+	counts := map[domain.WaitCode]int{}
+	earliest := map[domain.WaitCode]time.Time{}
+	var bestCode domain.WaitCode
+	bestCount := 0
+	for i := range j.Items {
+		n := itemWaitActive(&j.Items[i])
+		if n == nil {
+			continue
+		}
+		counts[n.Code]++
+		if prev, ok := earliest[n.Code]; !ok || (!n.Since.IsZero() && n.Since.Before(prev)) {
+			earliest[n.Code] = n.Since
+		}
+		if c := counts[n.Code]; c > bestCount || (c == bestCount && bestCode != "" && earliest[n.Code].Before(earliest[bestCode])) {
+			bestCount = c
+			bestCode = n.Code
+		}
+	}
+	if bestCount == 0 {
+		return ""
+	}
+	sec := itemWaitSeconds(&domain.WaitNotice{Code: bestCode, Since: earliest[bestCode]}, now)
+	reason := locales.WaitReasonText(bestCode, sec)
+	if bestCount > 1 {
+		return locales.QueueHeroWaitSummary(bestCount, reason)
+	}
+	return reason
+}
+
+func waitNoticeTooltip(n *domain.WaitNotice, now time.Time) string {
+	if n == nil {
+		return ""
+	}
+	sec := itemWaitSeconds(n, now)
+	line := locales.WaitReasonText(n.Code, sec)
+	if detail := strings.TrimSpace(n.Detail); detail != "" {
+		return line + "\n" + detail
+	}
+	return line
 }
 
 // countsBar is the bar of a run whose tracks are not here yet, drawn from
@@ -335,6 +426,9 @@ func (a *App) trackRow(k *Tokens, initial domain.JobItem, r ui.ListRow, accent f
 			s.Background(func() s.Color {
 				_ = a.sig.rev.Get()
 				it, _ := curItem()
+				if itemWaitActive(&it) != nil {
+					return k.WarnSoft.Alpha(0.55)
+				}
 				if trackLit(&it) {
 					return k.AccentSoft.Alpha(0.45)
 				}
@@ -347,14 +441,22 @@ func (a *App) trackRow(k *Tokens, initial domain.JobItem, r ui.ListRow, accent f
 				it, _ := curItem()
 				return fmt.Sprint(it.Index)
 			}, 12).Style(s.TextColor(k.Faint), s.Width(trackNumber), s.TextAlign(s.End))
-			trackNamesFn(k, func() string {
+			trackNamesColoredFn(k, func() string {
 				_ = a.sig.rev.Get()
 				it, _ := curItem()
 				return it.Title
 			}, false, func() string {
 				_ = a.sig.rev.Get()
+				_ = a.sig.etaTick.Get()
 				it, _ := curItem()
 				return a.trackSubText(&it)
+			}, func() s.Color {
+				_ = a.sig.rev.Get()
+				it, _ := curItem()
+				if itemWaitActive(&it) != nil {
+					return k.Warn
+				}
+				return k.Muted
 			})
 			stageCellFn(k, func() *domain.JobItem {
 				_ = a.sig.rev.Get()
@@ -369,7 +471,11 @@ func (a *App) trackRow(k *Tokens, initial domain.JobItem, r ui.ListRow, accent f
 			state := ui.Row().Style(s.Width(trackStateWidth), s.Height(trackControl), s.Gap(6), s.Justify(s.End), s.Align(s.Center))
 			state.Tooltip(func() string {
 				_ = a.sig.rev.Get()
+				_ = a.sig.etaTick.Get()
 				it, _ := curItem()
+				if n := itemWaitActive(&it); n != nil {
+					return waitNoticeTooltip(n, a.uiCtx().Now())
+				}
 				if it.Status == domain.ItemCompleted {
 					return trackWarningTooltip(it.ALACDamage, it.SampleRate, it.CodecFallback)
 				}
@@ -469,9 +575,13 @@ func stageCellFn(k *Tokens, itemFn func() *domain.JobItem, accent func() s.Color
 					if it == nil {
 						return widgets.StageBar{}
 					}
+					col := accent()
+					if itemWaitActive(it) != nil {
+						col = k.Warn
+					}
 					return widgets.StageBar{
 						Stages:        progress.ItemStages(*it),
-						Color:         accent(),
+						Color:         col,
 						Track:         k.Track,
 						Running:       itemRunning(it),
 						Still:         still(),
@@ -564,6 +674,9 @@ func trackStateDisplay(k *Tokens, it *domain.JobItem) trackStateDisp {
 	case domain.ItemCancelled:
 		return trackStateDisp{ic: icCross, text: locales.TrackStateCancelled(), col: k.Muted}
 	default:
+		if n := itemWaitActive(it); n != nil {
+			return trackStateDisp{ic: icWarn, text: locales.WaitStateLabel(n.Code), col: k.Warn}
+		}
 		ic, text, working := stateLabel(it)
 		col := k.Muted
 		if working {

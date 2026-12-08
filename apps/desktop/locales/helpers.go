@@ -204,3 +204,64 @@ func ArtistSectionLabel(include, fallback string) string {
 	}
 	return domain.ArtistSectionLabel(include)
 }
+
+// WaitStateLabel returns the compact status-column label for an active track's
+// slow/timeout WaitNotice code (fits inside trackStateWidth without clipping).
+func WaitStateLabel(code domain.WaitCode) string {
+	switch code {
+	case domain.WaitCoverWait:
+		return TrackStateWaitCover()
+	case domain.WaitCoverTimeout:
+		return TrackStateWaitCoverSlow()
+	case domain.WaitLyricsWait:
+		return TrackStateWaitLyrics()
+	case domain.WaitCDNSlow:
+		return TrackStateWaitCDNSlow()
+	case domain.WaitCDNStalled:
+		return TrackStateWaitCDNStalled()
+	case domain.WaitKeySlow:
+		return TrackStateWaitKey()
+	case domain.WaitManifestSlow:
+		return TrackStateWaitManifest()
+	case domain.WaitCatalogSlow:
+		return TrackStateWaitCatalog()
+	case domain.WaitDecryptSlow:
+		return TrackStateWaitDecrypt()
+	case domain.WaitDiskSlow:
+		return TrackStateWaitDisk()
+	default:
+		return TrackStateWorking()
+	}
+}
+
+// WaitReasonText returns the single-line localized explanation with elapsed
+// seconds for an active WaitNotice.
+func WaitReasonText(code domain.WaitCode, sec int) string {
+	if sec < 1 {
+		sec = 1
+	}
+	switch code {
+	case domain.WaitCoverWait:
+		return TrackWaitCover(sec)
+	case domain.WaitCoverTimeout:
+		return TrackWaitCoverTimeout(sec)
+	case domain.WaitLyricsWait:
+		return TrackWaitLyrics(sec)
+	case domain.WaitCDNSlow:
+		return TrackWaitCDNSlow(sec)
+	case domain.WaitCDNStalled:
+		return TrackWaitCDNStalled(sec)
+	case domain.WaitKeySlow:
+		return TrackWaitKey(sec)
+	case domain.WaitManifestSlow:
+		return TrackWaitManifest(sec)
+	case domain.WaitCatalogSlow:
+		return TrackWaitCatalog(sec)
+	case domain.WaitDecryptSlow:
+		return TrackWaitDecrypt(sec)
+	case domain.WaitDiskSlow:
+		return TrackWaitDisk(sec)
+	default:
+		return TrackWaitCover(sec)
+	}
+}

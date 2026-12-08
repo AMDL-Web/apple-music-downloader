@@ -443,6 +443,7 @@ func (a *App) panelNow(k *Tokens, initial *store.Job, closing *bool) {
 			}, 10.5).Style(style.TextColor(func() style.Color { return colors.Get().t2 }), style.Ellipsis("…"))
 			albumProgressFn(k, func() *store.Job {
 				_ = a.sig.rev.Get()
+				_ = a.sig.etaTick.Get()
 				return curJob()
 			}, "panel-now", 5,
 				func() style.Color { return colors.Get().t1 },

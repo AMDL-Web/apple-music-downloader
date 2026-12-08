@@ -3005,5 +3005,106 @@
       }
     }
   },
-  "storeNothingToClear": "Nothing to clear"
+  "storeNothingToClear": "Nothing to clear",
+  "trackStateWaitCover": "Waiting cover",
+  "trackStateWaitCoverSlow": "Cover slow",
+  "trackStateWaitLyrics": "Waiting lyrics",
+  "trackStateWaitCDNSlow": "CDN slow",
+  "trackStateWaitCDNStalled": "Stalled",
+  "trackStateWaitKey": "Waiting key",
+  "trackStateWaitManifest": "Manifest slow",
+  "trackStateWaitCatalog": "Catalog slow",
+  "trackStateWaitDecrypt": "Decrypt slow",
+  "trackStateWaitDisk": "Disk slow",
+  "trackWaitCover": "Waiting for cover artwork ({sec}s)",
+  "@trackWaitCover": {
+    "placeholders": {
+      "sec": {
+        "type": "int"
+      }
+    }
+  },
+  "trackWaitCoverTimeout": "Cover CDN slow, switching edge ({sec}s)",
+  "@trackWaitCoverTimeout": {
+    "placeholders": {
+      "sec": {
+        "type": "int"
+      }
+    }
+  },
+  "trackWaitLyrics": "Waiting for track lyrics ({sec}s)",
+  "@trackWaitLyrics": {
+    "placeholders": {
+      "sec": {
+        "type": "int"
+      }
+    }
+  },
+  "trackWaitCDNSlow": "Waiting for CDN response ({sec}s)",
+  "@trackWaitCDNSlow": {
+    "placeholders": {
+      "sec": {
+        "type": "int"
+      }
+    }
+  },
+  "trackWaitCDNStalled": "Transfer stalled, waiting for data ({sec}s)",
+  "@trackWaitCDNStalled": {
+    "placeholders": {
+      "sec": {
+        "type": "int"
+      }
+    }
+  },
+  "trackWaitKey": "Waiting for decryption key ({sec}s)",
+  "@trackWaitKey": {
+    "placeholders": {
+      "sec": {
+        "type": "int"
+      }
+    }
+  },
+  "trackWaitManifest": "Waiting for track manifest ({sec}s)",
+  "@trackWaitManifest": {
+    "placeholders": {
+      "sec": {
+        "type": "int"
+      }
+    }
+  },
+  "trackWaitCatalog": "Waiting for Apple Music catalog ({sec}s)",
+  "@trackWaitCatalog": {
+    "placeholders": {
+      "sec": {
+        "type": "int"
+      }
+    }
+  },
+  "trackWaitDecrypt": "Decrypting / verifying slowly ({sec}s)",
+  "@trackWaitDecrypt": {
+    "placeholders": {
+      "sec": {
+        "type": "int"
+      }
+    }
+  },
+  "trackWaitDisk": "Writing to destination storage ({sec}s)",
+  "@trackWaitDisk": {
+    "placeholders": {
+      "sec": {
+        "type": "int"
+      }
+    }
+  },
+  "queueHeroWaitSummary": "{count} tracks · {reason}",
+  "@queueHeroWaitSummary": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "reason": {
+        "type": "String"
+      }
+    }
+  }
 }

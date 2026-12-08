@@ -31,7 +31,9 @@ type selectedDownloadMedia struct {
 
 func (d *Downloader) selectEnhancedMedia(ctx context.Context, job domain.Job, item *domain.JobItem, song applemusic.Song, codec string, reporter jobs.Reporter, set publishStage) (selectedDownloadMedia, error) {
 	set(domain.ItemResolving, fmt.Sprintf("Selecting %s media stream", strings.ToUpper(codec)), nil)
+	stopWatch := d.watchSlowStage(ctx, d.slowThresholds().Select, domain.WaitManifestSlow, "select", fmt.Sprintf("waiting for %s stream manifest", strings.ToUpper(codec)))
 	info, err := d.selectEnhancedStream(ctx, job.Storefront, song, codec)
+	stopWatch()
 	if err != nil {
 		return selectedDownloadMedia{}, err
 	}
@@ -189,7 +191,9 @@ func acquirePermitSpan(ctx context.Context, logger *slog.Logger, sem *limits.Sem
 // selected.releaseInFlight, until decryption has consumed the bytes.
 func (d *Downloader) downloadSelectedEnhancedMedia(ctx context.Context, selected selectedDownloadMedia, codec, owner, outPath string, keys *keyPrefetch, set publishStage) (selectedDownloadMedia, error) {
 	codecName := strings.ToUpper(codec)
+	var cdnWatch *cdnActivityWatchdog
 	onProgress := func(done, total int64) {
+		cdnWatch.noteBytes(done)
 		if total <= 0 {
 			return // Content-Length unknown; the meter stays at 0
 		}
@@ -208,8 +212,10 @@ func (d *Downloader) downloadSelectedEnhancedMedia(ctx context.Context, selected
 		return selectedDownloadMedia{}, err
 	}
 	set(domain.ItemDownloading, fmt.Sprintf("Downloading %s encrypted media", codecName), startDownload)
+	cdnWatch = d.startCDNWatchdog(ctx, codecName)
 	dlSpan := logging.BeginPerfSpan(ctx, d.logger, "cdn_download", "codec", codec)
 	media, err := func() (encryptedMedia, error) {
+		defer cdnWatch.stop()
 		defer releaseDownload()
 		return d.backend().fetch(ctx, fetchRequest{
 			codec: codec, uri: selected.info.MediaURI, owner: owner, outPath: outPath,
@@ -403,10 +409,12 @@ func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, 
 	// use and reports what went wrong.
 	if len(selected.info.Keys) > 0 && !keys.ready(selected.info.Keys) {
 		set(domain.ItemWaitingDecrypt, "waiting for decryption key", nil)
+		stopKeyWatch := d.watchSlowStage(ctx, d.slowThresholds().KeyWait, domain.WaitKeySlow, "key", "waiting for FairPlay decryption key from wrapper")
 		keyStart := time.Now()
 		keySpan := logging.BeginPerfSpan(ctx, d.logger, "prepare_keys", "codec", codec)
 		_ = backend.prepareKeys(ctx, song.ID, selected.info.Keys)
 		keySpan.End()
+		stopKeyWatch()
 		if timings != nil {
 			timings.keyWait += time.Since(keyStart)
 		}
@@ -421,9 +429,11 @@ func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, 
 		return err
 	}
 	set(domain.ItemDecrypting, "opening decrypt session", startDecrypt)
+	stopDecWatch := d.watchSlowStage(ctx, d.slowThresholds().Decrypt, domain.WaitDecryptSlow, "decrypt", "decrypting and remuxing audio")
 	decStart := time.Now()
 	decSpan := logging.BeginPerfSpan(ctx, d.logger, "decrypt_mux", "codec", codec)
 	err = func() error {
+		defer stopDecWatch()
 		defer releaseDecrypt()
 		return backend.decrypt(ctx, decryptRequest{
 			codec: codec, songID: song.ID, input: input, size: inputSize, staged: staged, keys: selected.info.Keys,

@@ -6737,6 +6737,8 @@ components:
         attempt: {type: integer}
         max_attempts: {type: integer}
         status_message: {type: string}
+        wait_notice:
+          $ref: '#/components/schemas/WaitNotice'
         error: {type: string}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
@@ -7015,6 +7017,38 @@ components:
             True for lossy quality downgrades (for example alac or ec3 to aac
             or aac-lc, or any fallback to web aac-lc); false for non-lossy /
             lateral fallbacks such as ec3 to alac.
+    WaitNotice:
+      type: object
+      required: [code, since]
+      description: >-
+        Transient runtime notice attached to an active JobItem when a pipeline
+        stage exceeds its slow-step threshold or hits a slow-edge retry/timeout.
+        Omitted once the stage advances or the item reaches a terminal state.
+      properties:
+        code:
+          type: string
+          enum:
+            - catalog_slow
+            - manifest_slow
+            - key_wait
+            - cdn_slow
+            - cdn_stalled
+            - cover_wait
+            - cover_timeout
+            - lyrics_wait
+            - decrypt_slow
+            - disk_slow
+          description: Machine-readable slow/timeout reason code for localization and status styling.
+        stage:
+          type: string
+          description: Pipeline stage experiencing the delay (resolve, select, download, key, enrich, decrypt, save).
+        since:
+          type: string
+          format: date-time
+          description: Timestamp when the slow wait began; clients compute live elapsed seconds locally.
+        detail:
+          type: string
+          description: Human-readable English diagnostic detail (for tooltips and activity logs).
     HookState:
       type: object
       required: [name, status]

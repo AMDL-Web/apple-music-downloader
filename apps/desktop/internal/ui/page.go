@@ -485,6 +485,7 @@ func (a *App) pageBand(k *Tokens, layoutFn func() heroLayout, hcLive *heroColors
 					k,
 					func() *store.Job {
 						_ = a.sig.rev.Get()
+						_ = a.sig.etaTick.Get()
 						return s.Detail()
 					},
 					"album",

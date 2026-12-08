@@ -5,6 +5,7 @@ import (
 	"image/color"
 	"sort"
 	"strings"
+	"time"
 
 	"charm.land/lipgloss/v2"
 
@@ -240,11 +241,13 @@ func (m *model) trackRow(t theme, w int, it domain.JobItem, accent color.Color) 
 		t.style(titleC).Render(pad(trunc(it.Title, titleW), titleW)) + "  " + stageBar(t, barW, it, accent)
 	if metaW > 0 {
 		c := t.dim
-		switch it.Status {
-		case domain.ItemFailed:
+		switch {
+		case it.Status == domain.ItemFailed:
 			c = t.bad
-		case domain.ItemCompleted:
+		case it.Status == domain.ItemCompleted:
 			c = t.ok
+		case it.WaitNotice != nil && !it.Finished() && it.Status != domain.ItemCancelled && it.Status != domain.ItemUnavailable:
+			c = t.warn
 		}
 		state := itemState(it)
 		if it.Status == domain.ItemWaitingDecrypt && lipgloss.Width(state) > metaW {
@@ -256,6 +259,9 @@ func (m *model) trackRow(t theme, w int, it domain.JobItem, accent color.Color) 
 }
 
 func itemState(it domain.JobItem) string {
+	if it.WaitNotice != nil && !it.Finished() && it.Status != domain.ItemFailed && it.Status != domain.ItemCancelled && it.Status != domain.ItemUnavailable {
+		return itemWaitState(it.WaitNotice)
+	}
 	p := it.Progress
 	switch it.Status {
 	case domain.ItemDownloading:
@@ -293,4 +299,37 @@ func itemState(it domain.JobItem) string {
 		return "Cancelled"
 	}
 	return "Queued"
+}
+
+func itemWaitState(n *domain.WaitNotice) string {
+	sec := 1
+	if !n.Since.IsZero() {
+		if d := int(time.Since(n.Since).Seconds()); d > 1 {
+			sec = d
+		}
+	}
+	label := "Slow"
+	switch n.Code {
+	case domain.WaitCoverWait:
+		label = "Waiting cover"
+	case domain.WaitCoverTimeout:
+		label = "Cover slow"
+	case domain.WaitLyricsWait:
+		label = "Waiting lyrics"
+	case domain.WaitCDNSlow:
+		label = "CDN slow"
+	case domain.WaitCDNStalled:
+		label = "Stalled"
+	case domain.WaitKeySlow:
+		label = "Waiting key"
+	case domain.WaitManifestSlow:
+		label = "Manifest slow"
+	case domain.WaitCatalogSlow:
+		label = "Catalog slow"
+	case domain.WaitDecryptSlow:
+		label = "Decrypt slow"
+	case domain.WaitDiskSlow:
+		label = "Disk slow"
+	}
+	return fmt.Sprintf("%s (%ds)", label, sec)
 }

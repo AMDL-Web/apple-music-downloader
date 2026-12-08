@@ -453,6 +453,8 @@ func (a *App) trackLine(k *Tokens, live *albumLiveCache, initial client.AlbumTra
 				_ = a.sig.rev.Get()
 				_, _, _, _, _, m, _, queued, wait, lit := rowState()
 				switch {
+				case m.item != nil && itemWaitActive(m.item) != nil:
+					return k.WarnSoft.Alpha(0.55)
 				case lit:
 					return k.AccentSoft.Alpha(0.45)
 				case pointed.Get() && m.mark == store.MarkNone && m.item == nil && !wait && !queued:
@@ -475,13 +477,16 @@ func (a *App) trackLine(k *Tokens, live *albumLiveCache, initial client.AlbumTra
 				}),
 				style.Width(trackNumber), style.TextAlign(style.End),
 			)
-			trackNamesFn(k, func() string {
+			trackNamesColoredFn(k, func() string {
 				_ = a.sig.rev.Get()
 				return curTrack().Name
 			}, initial.ContentRating == "explicit", func() string {
 				_ = a.sig.rev.Get()
+				_ = a.sig.etaTick.Get()
 				t, _, albumArtist, _, _, m, _, _, _, lit := rowState()
 				switch it := m.item; {
+				case it != nil && itemWaitActive(it) != nil:
+					return a.trackSubText(it)
 				case it != nil && (lit || it.Status == domain.ItemFailed || it.Attempt > 1) && a.trackSubText(it) != "":
 					return a.trackSubText(it)
 				case t.ArtistName != "" && t.ArtistName != albumArtist:
@@ -491,6 +496,13 @@ func (a *App) trackLine(k *Tokens, live *albumLiveCache, initial client.AlbumTra
 				default:
 					return ""
 				}
+			}, func() style.Color {
+				_ = a.sig.rev.Get()
+				_, _, _, _, _, m, _, _, _, _ := rowState()
+				if m.item != nil && itemWaitActive(m.item) != nil {
+					return k.Warn
+				}
+				return k.Muted
 			})
 			stageCellFn(k, func() *domain.JobItem {
 				_ = a.sig.rev.Get()
@@ -501,7 +513,13 @@ func (a *App) trackLine(k *Tokens, live *albumLiveCache, initial client.AlbumTra
 			state := ui.Row().Style(style.Width(trackStateWidth), style.Height(trackControl), style.Gap(6), style.Justify(style.End), style.Align(style.Center))
 			state.Tooltip(func() string {
 				_ = a.sig.rev.Get()
+				_ = a.sig.etaTick.Get()
 				t, _, _, _, _, m, _, _, _, _ := rowState()
+				if m.item != nil {
+					if n := itemWaitActive(m.item); n != nil {
+						return waitNoticeTooltip(n, a.uiCtx().Now())
+					}
+				}
 				if m.mark == store.MarkDone || (m.item != nil && (m.item.Status == domain.ItemCompleted || m.item.Status == domain.ItemSkipped)) {
 					dmg, sr := trackALACDamage(&s.Search.Album, t.ID, m.item)
 					fb := trackCodecFallback(&s.Search.Album, t.ID, m.item)
@@ -529,6 +547,9 @@ func (a *App) trackLine(k *Tokens, live *albumLiveCache, initial client.AlbumTra
 								}
 								return trackStateKey{kind: "fallback", text: locales.TrackStateFallback()}
 							}
+						}
+						if n := itemWaitActive(m.item); n != nil {
+							return trackStateKey{kind: "warn", text: locales.WaitStateLabel(n.Code)}
 						}
 						_, txt, working := stateLabel(m.item)
 						if working {
@@ -593,7 +614,7 @@ func (a *App) trackLine(k *Tokens, live *albumLiveCache, initial client.AlbumTra
 // trackNamesFn is a row's title and reactive subtitle; a row without one
 // centers its title in the same height, which lines it up with its number
 // and keeps the rows' rhythm.
-func trackNamesFn(k *Tokens, title func() string, explicit bool, sub func() string) {
+func trackNamesColoredFn(k *Tokens, title func() string, explicit bool, sub func() string, subCol func() style.Color) {
 	ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.MinHeight(trackNamesHeight), style.Gap(2), style.Justify(style.Center)).Children(func() {
 		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 			ui.Text(title).Style(style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
@@ -602,7 +623,7 @@ func trackNamesFn(k *Tokens, title func() string, explicit bool, sub func() stri
 			}
 		})
 		ui.Show(func() bool { return sub() != "" }, func() {
-			metaTextFn(sub, 11).Style(style.TextColor(k.Muted), style.Ellipsis("…"))
+			metaTextFn(sub, 11).Style(style.TextColor(subCol), style.SingleLine(true), style.Ellipsis("…"))
 		})
 	})
 }

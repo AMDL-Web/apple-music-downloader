@@ -2,10 +2,10 @@
 // its artist, codec chip and status with stage meters appear only when they
 // say something (lib/jobview.js trackView).
 
-import { html } from '../ui/preact.js';
+import { html, useEffect, useState } from '../ui/preact.js';
 import { trackLength, bytes, codecMeaning } from '../lib/format.js';
 import { albumCodec, trackView, trackNote, stagePercent } from '../lib/jobview.js';
-import { itemStatusView, isTerminal, isPausedRun, alacDamageView, codecFallbackView } from '../lib/status.js';
+import { itemStatusView, jobWaitSummary, isTerminal, isPausedRun, alacDamageView, codecFallbackView } from '../lib/status.js';
 import { albumProgress } from '../lib/album-progress.js';
 import { useJobRate } from '../ui/job-rate.js';
 import { StatusText, StageTrack, Icon, Chip } from '../ui/components.js';
@@ -23,7 +23,21 @@ const OUTCOME_WORDS = { completed: 'saved', skipped_existing: 'already on disk',
  * from the first render, resolving included, so nothing below it moves when
  * tracks arrive or the job ends.
  */
+function useWaitClock(active) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return undefined;
+    setNow(Date.now());
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [active]);
+  return now;
+}
+
 export function AlbumProgress({ job, items }) {
+  const hasWait = Array.isArray(items) && items.some((it) => it && it.wait_notice && !isTerminal(it.status));
+  const now = useWaitClock(hasWait && job.status === 'running');
+  const wait = job.status === 'running' ? jobWaitSummary(items, now) : null;
   const p = albumProgress(job.status, items);
   const rate = useJobRate(job, items);
   const speed = [rate.avg, rate.left].filter(Boolean).join(' · ');
@@ -59,7 +73,7 @@ export function AlbumProgress({ job, items }) {
       </span>
     </div>
     <div class="abar-caption num" aria-hidden="true">
-      <span class="abar-count">${resolving ? 'Resolving' : `${p.onDisk} / ${p.total}${failed}`}${speed ? html`<span class="abar-rate" title=${speed}>${speed}</span>` : null}</span>
+      <span class="abar-count">${resolving ? 'Resolving' : `${p.onDisk} / ${p.total}${failed}`}${wait ? html`<span class="abar-wait" title=${wait.detail}>${wait.text}</span>` : speed ? html`<span class="abar-rate" title=${speed}>${speed}</span>` : null}</span>
       <span class="abar-pct">${resolving || short || p.total === 1 || job.status === 'queued' ? '' : `${p.percent}%`}</span>
     </div>
   </div>`;
@@ -67,17 +81,21 @@ export function AlbumProgress({ job, items }) {
 
 /** `paused`: the run ended because its record was paused, so its stopped tracks read Paused. */
 export function TrackList({ items, albumArtist, keepStatus, paused = false }) {
+  const hasWait = Array.isArray(items) && items.some((it) => it && it.wait_notice && !isTerminal(it.status));
+  const now = useWaitClock(hasWait);
   const mode = albumCodec(items);
   return html`<ol class="tracks">
     ${items.map((it) => {
-      const v = paused && it.status === 'cancelled' ? { icon: 'pause', role: 'neutral', label: 'Paused' } : itemStatusView(it);
+      const v = paused && it.status === 'cancelled' ? { icon: 'pause', role: 'neutral', label: 'Paused' } : itemStatusView(it, now);
       const t = trackView(it, albumArtist, mode, keepStatus);
       const dmg = it.status === 'completed' ? alacDamageView(it.alac_damage, it.sample_rate) : null;
       const fb = it.status === 'completed' ? codecFallbackView(it.codec_fallback) : null;
-      const note = (it.status === 'failed' && it.error) || (paused && it.status === 'cancelled') ? '' : trackNote(it, v.label);
+      const waitNote = v.wait ? v.wait.text : '';
+      const note = waitNote || ((it.status === 'failed' && it.error) || (paused && it.status === 'cancelled') ? '' : trackNote(it, v.label));
+      const noteTitle = v.wait ? v.wait.detail : note;
       const pct = it.file_size > 0 ? '' : stagePercent(it);
       const hasNoteRow = Boolean((it.status === 'failed' && it.error) || dmg || fb);
-      return html`<li key=${it.id} class="track" data-row tabindex="-1" data-status=${it.status} data-detail=${t.status ? '' : undefined} data-warn=${dmg || fb ? '' : undefined}>
+      return html`<li key=${it.id} class="track" data-row tabindex="-1" data-status=${it.status} data-detail=${t.status ? '' : undefined} data-warn=${dmg || fb || v.wait ? '' : undefined}>
         <span class="track-index num">${it.index}</span>
         <span class="track-main">
           <span class="track-title" dir="auto" title=${it.title}>${it.title || html`<span class="muted">Untitled</span>`}</span>
@@ -91,7 +109,7 @@ export function TrackList({ items, albumArtist, keepStatus, paused = false }) {
               <span class="track-status">
                 <${StatusText} view=${v} />
                 ${v.retry ? html`<span class="badge" data-role="warning"><${Icon} name="rotate" size="sm" /><span class="badge-label">${v.retry}</span></span>` : null}
-                ${note ? html`<span class="track-note" title=${note}>${note}</span>` : null}
+                ${note ? html`<span class="track-note" data-role=${v.wait ? 'warning' : undefined} title=${noteTitle}>${note}</span>` : null}
               </span>`
           : null}
         ${hasNoteRow

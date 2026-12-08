@@ -126,3 +126,49 @@ func TestSummarySurfacesCodecFallbackCountsAndWarnings(t *testing.T) {
 		t.Errorf("lateral track[2] missing non-downgrade fallback metadata: %+v", tracks[2])
 	}
 }
+
+func TestApplyClearsWaitNoticeWhenOmittedFromItemProgress(t *testing.T) {
+	t.Parallel()
+	d := client.DownloadDetail{
+		Job:   domain.Job{ID: "job_1", Status: domain.JobRunning},
+		Items: []domain.JobItem{{ID: "item_1", Title: "One", Status: domain.ItemDownloading}},
+	}
+	idx := Index(d)
+
+	stalled := domain.JobItem{
+		ID:     "item_1",
+		Title:  "One",
+		Status: domain.ItemDownloading,
+		WaitNotice: &domain.WaitNotice{
+			Code:   domain.WaitCDNStalled,
+			Stage:  "download",
+			Detail: "CDN transfer stalled",
+		},
+	}
+	Apply(&d, idx, domain.Event{
+		ID:      1,
+		JobID:   "job_1",
+		ItemID:  "item_1",
+		Type:    domain.EventItemProgress,
+		Payload: domain.MarshalEventPayload(stalled, nil),
+	})
+	if d.Items[0].WaitNotice == nil || d.Items[0].WaitNotice.Code != domain.WaitCDNStalled {
+		t.Fatalf("after stalled event WaitNotice = %+v, want cdn_stalled", d.Items[0].WaitNotice)
+	}
+
+	resumed := domain.JobItem{
+		ID:     "item_1",
+		Title:  "One",
+		Status: domain.ItemDownloading,
+	}
+	Apply(&d, idx, domain.Event{
+		ID:      2,
+		JobID:   "job_1",
+		ItemID:  "item_1",
+		Type:    domain.EventItemProgress,
+		Payload: domain.MarshalEventPayload(resumed, nil),
+	})
+	if d.Items[0].WaitNotice != nil {
+		t.Fatalf("after resumed event WaitNotice = %+v, want nil", d.Items[0].WaitNotice)
+	}
+}

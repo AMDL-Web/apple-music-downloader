@@ -4,6 +4,8 @@ import {
   isAlreadyInLibrary,
   wroteNothing,
   jobStatusView,
+  itemStatusView,
+  jobWaitSummary,
   stageSegments,
   STAGE_WEIGHTS,
   activityView,
@@ -105,4 +107,27 @@ test('alac_repaired activity renders as warning and alacDamageView formats times
   assert.equal(patchedOnly.badge, '2 packets patched');
   assert.match(patchedOnly.detail, /source escape-frame damage unconfirmed/);
   assert.doesNotMatch(patchedOnly.detail, /not bit-perfect lossless|tail samples lost/);
+});
+
+test('itemStatusView and jobWaitSummary surface active wait_notice and drop it on terminal items', () => {
+  const now = Date.parse('2026-12-08T10:00:12Z');
+  const since = '2026-12-08T10:00:04Z';
+  const active = {
+    status: 'saving',
+    wait_notice: { code: 'cover_timeout', stage: 'enrich', since, detail: '5000x5000 slow on edge' },
+  };
+  const v = itemStatusView(active, now);
+  assert.equal(v.role, 'warning');
+  assert.equal(v.label, 'Cover slow');
+  assert.match(v.wait.text, /Cover CDN slow, switching edge \(8s\)/);
+  assert.match(v.wait.detail, /5000x5000 slow on edge/);
+
+  const done = { ...active, status: 'completed' };
+  const vd = itemStatusView(done, now);
+  assert.equal(vd.role, 'success');
+  assert.equal(vd.wait, undefined);
+
+  const summary = jobWaitSummary([active, { ...active }, done], now);
+  assert.equal(summary.count, 2);
+  assert.match(summary.text, /^2 tracks · Cover CDN slow, switching edge \(8s\)$/);
 });

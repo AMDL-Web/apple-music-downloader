@@ -422,6 +422,7 @@ func (m *Manager) finalizeJob(ctx context.Context, job domain.Job, eventType dom
 // terminal status with the terminal event still missing and wrongly conclude
 // no more events are pending.
 func (m *Manager) persistTerminal(ctx context.Context, job domain.Job, eventType domain.EventType, message string) (domain.Job, error) {
+	m.clearJobLiveNotices(job.ID)
 	finishedAt := job.UpdatedAt
 	job.FinishedAt = &finishedAt
 	ev := domain.Event{JobID: job.ID, Type: eventType, Message: message, Payload: domain.MarshalEventPayload(job, map[string]any{"message": message})}
