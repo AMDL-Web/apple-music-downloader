@@ -565,6 +565,40 @@ func (c *Client) RemoveDeviceSlot(ctx context.Context, selector, guid string) er
 	return mapError(err)
 }
 
+// EnsurePlaybackLease starts or renews an active subscription playback lease for selector.
+func (c *Client) EnsurePlaybackLease(ctx context.Context, selector, adamID string) (*amcore.LeaseState, error) {
+	if c == nil || c.mgr == nil {
+		return nil, ErrUnavailable
+	}
+	lease, err := c.mgr.EnsurePlaybackLease(ctx, selector, adamID)
+	c.observeError(ctx, selector, err)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return lease, nil
+}
+
+// DownloadLease requests a download-scoped subscription lease for (selector, adamID).
+func (c *Client) DownloadLease(ctx context.Context, selector, adamID string) (*amcore.LeaseState, error) {
+	if c == nil || c.mgr == nil {
+		return nil, ErrUnavailable
+	}
+	lease, err := c.mgr.DownloadLease(ctx, selector, adamID)
+	c.observeError(ctx, selector, err)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return lease, nil
+}
+
+// StopLease drops the local playback lease state for selector.
+func (c *Client) StopLease(selector string) {
+	if c == nil || c.mgr == nil {
+		return
+	}
+	c.mgr.StopLease(selector)
+}
+
 func mapError(err error) error {
 	if err == nil {
 		return nil
