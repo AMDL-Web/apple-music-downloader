@@ -441,3 +441,83 @@ func TestLibraryScrollStateIsScopedPerAccount(t *testing.T) {
 		t.Errorf("CN playlists lost its scroll offset after switching back: got %.1f, want 120", got)
 	}
 }
+
+// Regression test for #304: unrelated a.Sync() ticks (artwork loads, SSE
+// progress, account polls) must not mark the virtualized Apple Library grid
+// stale or clear its measured row heights, which previously caused scrollBy
+// to teleport downward by many rows on both downward and upward scroll events.
+func TestAppleGridScrollStaysAnchoredAcrossUnrelatedSync(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt, _ := bulkApp(t, 200, 1280)
+	scrollKey := "apple-" + appleListKey(a.Store.Library.AppleAccount, "albums")
+	st := a.scrolls[scrollKey]
+	if st == nil || st.MaxY() <= 0 {
+		t.Fatalf("missing or non-scrollable apple grid state %q", scrollKey)
+	}
+
+	// Scroll down into the middle of a row so v.off >> mygo's 26 DIP default
+	// fallback height.
+	for range 10 {
+		tt.Scroll(ui.Point{X: 700, Y: 450}, 0, 150)
+		tt.Frame()
+	}
+
+	// Pick an album currently visible inside the viewport to track exact motion.
+	var anchorName string
+	var before ui.Rect
+	for i := range 200 {
+		name := fmt.Sprintf("Album %04d", i)
+		if r, ok := tt.Find(name); ok && r.Y > 220 && r.Y < 500 {
+			anchorName, before = name, r
+			break
+		}
+	}
+	if anchorName == "" {
+		t.Fatalf("no visible anchor album found in viewport: texts=%q", tt.Texts())
+	}
+	y0, maxY0 := st.Y(), st.MaxY()
+
+	// 1. Unrelated Sync at rest (without scrolling) must not clear the measured
+	// row-height cache or drift st.Y()/st.MaxY().
+	a.Sync()
+	tt.Frame()
+	if abs32(st.Y()-y0) > 0.5 || abs32(st.MaxY()-maxY0) > 0.5 {
+		t.Fatalf("unrelated Sync at rest drifted scroll metrics: Y %.1f->%.1f MaxY %.1f->%.1f", y0, st.Y(), maxY0, st.MaxY())
+	}
+
+	// 2. Unrelated Sync followed immediately by a +10 DIP downward scroll
+	// before layout runs: anchor must move up by exactly 10 DIPs (not jump rows).
+	a.Sync()
+	tt.Scroll(ui.Point{X: 700, Y: 450}, 0, 10)
+	tt.Frame()
+	afterDown, ok := tt.Find(anchorName)
+	if !ok {
+		t.Fatalf("after Sync+Scroll(+10), %q jumped out of view (st.Y %.1f -> %.1f)", anchorName, y0, st.Y())
+	}
+	if got := before.Y - afterDown.Y; abs32(got-10) > 1 {
+		t.Fatalf("after Sync+Scroll(+10), %q moved %.1f DIPs (want 10.0, st.Y %.1f -> %.1f)", anchorName, got, y0, st.Y())
+	}
+
+	// 3. Unrelated Sync followed immediately by a -20 DIP upward scroll before
+	// layout runs: anchor must move down by 20 DIPs (previously jumped downward).
+	y1 := st.Y()
+	a.Sync()
+	tt.Scroll(ui.Point{X: 700, Y: 450}, 0, -20)
+	tt.Frame()
+	afterUp, ok := tt.Find(anchorName)
+	if !ok {
+		t.Fatalf("after Sync+Scroll(-20), %q jumped out of view (st.Y %.1f -> %.1f)", anchorName, y1, st.Y())
+	}
+	if got := afterUp.Y - afterDown.Y; abs32(got-20) > 1 {
+		t.Fatalf("after Sync+Scroll(-20), %q moved %.1f DIPs (want +20.0, st.Y %.1f -> %.1f)", anchorName, got, y1, st.Y())
+	}
+
+	// 4. Real filter updates must still propagate through the memoized list.
+	a.lib.filter = "Album 0199"
+	a.Sync()
+	tt.Frame()
+	if !tt.HasText("Album 0199") || tt.HasText(anchorName) {
+		t.Errorf("filter update did not refresh memoized grid: texts=%q", tt.Texts())
+	}
+}
