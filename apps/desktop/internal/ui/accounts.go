@@ -234,7 +234,7 @@ func (a *App) accountListRow(k *Tokens, id string, canAdd func() bool) {
 			}
 			if acc.State == client.AccountActive {
 				m.Item(locales.AccountManageDevicesEllipsis()).OnClick(func() {
-					s.OpenDeviceSlots(id, name)
+					s.OpenDeviceSlots(id, name, acc.Name)
 					a.Sync()
 				})
 				m.Separator()

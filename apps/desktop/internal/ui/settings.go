@@ -317,7 +317,7 @@ func (a *App) settingsSections(k *Tokens, width func() float32) {
 		return pollModeKey{
 			restarting: cf.Restarting,
 			needConfig: cf.Values == nil || cf.Restarting,
-			needServer: sv.Read.IsZero(),
+			needServer: sv.Read.IsZero() || sv.Stale(),
 		}
 	}, func(next, prev pollModeKey) {
 		if hidden.Peek() {

@@ -80,7 +80,7 @@ func (s *Server) wrapperLogin(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusAccepted
 	} else {
 		s.tokens.RefreshSoon()
-		s.nudgeAccounts()
+		s.syncAccountsNow(r.Context())
 	}
 	writeJSON(w, status, result)
 }
@@ -103,7 +103,7 @@ func (s *Server) wrapperTwoStep(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.tokens.RefreshSoon()
-	s.nudgeAccounts()
+	s.syncAccountsNow(r.Context())
 	writeJSON(w, http.StatusOK, result)
 }
 
@@ -136,7 +136,7 @@ func (s *Server) wrapperLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.tokens.RefreshSoon()
-	s.nudgeAccounts()
+	s.syncAccountsNow(r.Context())
 	out := map[string]string{"status": "logged_out"}
 	if req.AccountID != "" {
 		out["account_id"] = req.AccountID
@@ -156,6 +156,8 @@ func writeWrapperError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, CodeInvalidRequest, err.Error())
 	case errors.Is(err, wrapper.ErrSessionExpired):
 		writeError(w, http.StatusUnauthorized, CodeSessionExpired, err.Error())
+	case errors.Is(err, wrapper.ErrReauthRequired):
+		writeError(w, http.StatusUnauthorized, CodeReauthRequired, err.Error())
 	case errors.Is(err, wrapper.ErrDeviceLimitReached):
 		writeError(w, http.StatusConflict, CodeDeviceLimitReached, err.Error())
 	case errors.Is(err, wrapper.ErrAuthenticationFailed):
@@ -187,4 +189,20 @@ func (s *Server) nudgeAccounts() {
 	if s.accounts != nil {
 		s.accounts.Nudge()
 	}
+}
+
+// syncAccountsNow runs an immediate synchronous discovery when the accounts
+// service supports it (sub-millisecond for the in-process native engine) so
+// accounts added or removed via login/2FA/logout appear in GET /api/v1/accounts
+// immediately instead of racing the background discovery loop.
+func (s *Server) syncAccountsNow(ctx context.Context) {
+	if s.accounts == nil {
+		return
+	}
+	if syncer, ok := s.accounts.(interface{ Discover(context.Context) error }); ok {
+		if err := syncer.Discover(ctx); err == nil {
+			return
+		}
+	}
+	s.accounts.Nudge()
 }

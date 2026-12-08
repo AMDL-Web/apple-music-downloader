@@ -405,7 +405,11 @@ func (a *App) deviceSlotsDialog(k *Tokens) {
 				ui.Text(locales.AccountDevicesSummary(ds.List.Total, ds.List.Limit)).Style(style.FontSize(12.5), style.TextColor(k.Muted), style.LineHeight(1.45))
 			}
 			if ds.Err != "" {
-				ui.Text(ds.Err).Style(style.FontSize(12.5), style.TextColor(k.Bad), style.LineHeight(1.45))
+				errColor := k.Bad
+				if ds.ReauthRequired {
+					errColor = k.Warn
+				}
+				ui.Text(ds.Err).Style(style.FontSize(12.5), style.TextColor(errColor), style.LineHeight(1.45))
 			}
 			switch {
 			case ds.Loading && ds.List == nil:
@@ -423,6 +427,21 @@ func (a *App) deviceSlotsDialog(k *Tokens) {
 				})
 			}
 			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(4, 0, 0, 0)).Children(func() {
+				if ds.ReauthRequired {
+					appleID := ds.AppleID
+					button(k, buttonPrimary, locales.AccountReauthAction(), nil).OnClick(func() {
+						a.Store.ArmReopenDeviceSlots()
+						openSig.Set(false)
+						a.set.login.adding = true
+						if appleID != "" {
+							a.set.login.user = appleID
+							if a.set.login.userSig != nil {
+								a.set.login.userSig.Set(appleID)
+							}
+						}
+						a.Sync()
+					})
+				}
 				button(k, buttonPlain, locales.ActionRefresh(), nil).Disabled(func() bool {
 					_ = a.sig.rev.Get()
 					return a.Store.DeviceSlots.Loading || a.Store.DeviceSlots.RemovingGUID != ""
@@ -430,7 +449,11 @@ func (a *App) deviceSlotsDialog(k *Tokens) {
 					a.Store.RefreshDeviceSlots()
 					a.Sync()
 				})
-				button(k, buttonPrimary, locales.ActionClose(), nil).OnClick(func() {
+				closeKind := buttonPrimary
+				if ds.ReauthRequired {
+					closeKind = buttonPlain
+				}
+				button(k, closeKind, locales.ActionClose(), nil).OnClick(func() {
 					a.Store.CloseDeviceSlots()
 					openSig.Set(false)
 					a.Sync()

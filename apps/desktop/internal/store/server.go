@@ -82,6 +82,11 @@ type StorageProbeState struct {
 // keeping the last read on screen until the new one lands.
 func (s *Store) refreshServer() { s.Server.stale = true }
 
+// Stale reports whether a mutation marked the server snapshot stale and no
+// refresh is currently in flight, so retained views can kick off WatchServer
+// immediately instead of waiting for the next ServerEvery poll tick.
+func (sv *Server) Stale() bool { return sv.stale && !sv.reading }
+
 // AppleLibraryOn reports whether an account has amdl copy its Apple Music
 // library, the one thing the Library screen shows.
 func (s *Store) AppleLibraryOn() bool {

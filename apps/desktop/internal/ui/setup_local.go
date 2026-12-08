@@ -35,6 +35,15 @@ func (a *App) setupLocal(k *Tokens) {
 			cancelPoll()
 		}
 	})
+	ui.Watch(func() bool {
+		_ = a.sig.rev.Get()
+		return appliedMemo.Peek() && a.Store.Server.Stale()
+	}, func(stale, prev bool) {
+		if stale && !prev && !hidden.Peek() {
+			a.Store.WatchServerWithin(serverEvery)
+			pollTick.Set(pollTick.Peek() + 1)
+		}
+	})
 	ui.Effect(func() {
 		applied := appliedMemo.Get()
 		_ = pollTick.Get()

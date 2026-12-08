@@ -1067,7 +1067,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/AccountSubscription'
         '401':
-          description: session_expired; Apple rejected the stored session.
+          description: session_expired or reauth_required; Apple rejected the stored session or requires fresh authentication for device slot management.
           content:
             application/json:
               schema:
@@ -1097,7 +1097,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/DeviceSlotList'
         '401':
-          description: session_expired; Apple rejected the stored session.
+          description: session_expired or reauth_required; Apple rejected the stored session or requires fresh authentication for device slot management.
           content:
             application/json:
               schema:
@@ -1140,7 +1140,7 @@ paths:
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
-          description: session_expired; Apple rejected the stored session.
+          description: session_expired or reauth_required; Apple rejected the stored session or requires fresh authentication for device slot management.
           content:
             application/json:
               schema:
@@ -3427,6 +3427,7 @@ components:
         - invalid_scope
         - authentication_failed
         - session_expired
+        - reauth_required
         - route_not_found
         - job_not_found
         - login_not_found

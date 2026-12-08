@@ -97,6 +97,10 @@ func (s *Store) loginStep(path string, body any) {
 			default:
 				*l = Login{}
 				s.setNotice(locales.StoreSignedIn(), false)
+				if s.DeviceSlots.ReopenAfterLogin && s.DeviceSlots.AccountID != "" {
+					id, label, appleID := s.DeviceSlots.AccountID, s.DeviceSlots.Label, s.DeviceSlots.AppleID
+					s.OpenDeviceSlots(id, label, appleID)
+				}
 			}
 			s.refreshAccounts()
 		})
@@ -254,13 +258,16 @@ type AccountSubState struct {
 
 // DeviceSlotsState holds the state of the "Manage Devices" modal dialog.
 type DeviceSlotsState struct {
-	Open         bool
-	AccountID    string
-	Label        string
-	Loading      bool
-	RemovingGUID string
-	Err          string
-	List         *client.DeviceSlotList
+	Open             bool
+	AccountID        string
+	Label            string
+	AppleID          string
+	Loading          bool
+	RemovingGUID     string
+	ReauthRequired   bool
+	ReopenAfterLogin bool
+	Err              string
+	List             *client.DeviceSlotList
 }
 
 const subCacheTTL = 10 * time.Minute
@@ -306,19 +313,29 @@ func (s *Store) EnsureAccountSubscription(id string, force bool) {
 }
 
 // OpenDeviceSlots opens the Manage Devices modal for account id and loads its slots.
-func (s *Store) OpenDeviceSlots(id, label string) {
+func (s *Store) OpenDeviceSlots(id, label, appleID string) {
 	s.DeviceSlots = DeviceSlotsState{
 		Open:      true,
 		AccountID: id,
 		Label:     label,
+		AppleID:   appleID,
 	}
 	s.RefreshDeviceSlots()
+}
+
+// ArmReopenDeviceSlots closes the Manage Devices modal so the user can complete
+// a fresh Apple ID sign-in, and automatically re-opens it once sign-in succeeds.
+func (s *Store) ArmReopenDeviceSlots() {
+	s.DeviceSlots.Open = false
+	s.DeviceSlots.RemovingGUID = ""
+	s.DeviceSlots.ReopenAfterLogin = s.DeviceSlots.AccountID != ""
 }
 
 // CloseDeviceSlots closes the Manage Devices modal.
 func (s *Store) CloseDeviceSlots() {
 	s.DeviceSlots.Open = false
 	s.DeviceSlots.RemovingGUID = ""
+	s.DeviceSlots.ReopenAfterLogin = false
 }
 
 // RefreshDeviceSlots reloads remote device slots for the open dialog's account.
@@ -329,6 +346,7 @@ func (s *Store) RefreshDeviceSlots() {
 		return
 	}
 	s.DeviceSlots.Loading = true
+	s.DeviceSlots.ReauthRequired = false
 	s.DeviceSlots.Err = ""
 	go func() {
 		list, err := c.AccountDevices(ctx, id)
@@ -338,9 +356,16 @@ func (s *Store) RefreshDeviceSlots() {
 			}
 			s.DeviceSlots.Loading = false
 			if err != nil {
-				s.DeviceSlots.Err = Reason(err)
-				if client.ErrorCode(err) == "session_expired" {
+				switch client.ErrorCode(err) {
+				case "reauth_required":
+					s.DeviceSlots.ReauthRequired = true
+					s.DeviceSlots.Err = locales.AccountDevicesReauthRequired()
+				case "session_expired":
+					s.DeviceSlots.ReauthRequired = true
+					s.DeviceSlots.Err = locales.LoginErrSessionExpired()
 					s.refreshAccounts()
+				default:
+					s.DeviceSlots.Err = Reason(err)
 				}
 				return
 			}
@@ -358,6 +383,7 @@ func (s *Store) RemoveDeviceSlot(guid, name string) {
 		return
 	}
 	s.DeviceSlots.RemovingGUID = guid
+	s.DeviceSlots.ReauthRequired = false
 	s.DeviceSlots.Err = ""
 	go func() {
 		_, err := c.RemoveAccountDevice(ctx, id, guid)
@@ -367,12 +393,19 @@ func (s *Store) RemoveDeviceSlot(guid, name string) {
 			}
 			s.DeviceSlots.RemovingGUID = ""
 			if err != nil {
-				reason := Reason(err)
-				s.DeviceSlots.Err = locales.AccountDeviceRemoveFailed(reason)
-				s.setNotice(s.DeviceSlots.Err, true)
-				if client.ErrorCode(err) == "session_expired" {
+				switch client.ErrorCode(err) {
+				case "reauth_required":
+					s.DeviceSlots.ReauthRequired = true
+					s.DeviceSlots.Err = locales.AccountDevicesReauthRequired()
+				case "session_expired":
+					s.DeviceSlots.ReauthRequired = true
+					s.DeviceSlots.Err = locales.LoginErrSessionExpired()
 					s.refreshAccounts()
+				default:
+					reason := Reason(err)
+					s.DeviceSlots.Err = locales.AccountDeviceRemoveFailed(reason)
 				}
+				s.setNotice(s.DeviceSlots.Err, true)
 				return
 			}
 			if name == "" {

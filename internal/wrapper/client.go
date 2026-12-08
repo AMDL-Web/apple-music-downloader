@@ -37,6 +37,7 @@ var (
 	ErrTokenUnsupported     = errors.New("token unsupported")
 	ErrNoToken              = errors.New("no logged-in account")
 	ErrSessionExpired       = errors.New("session expired")
+	ErrReauthRequired       = errors.New("fresh authentication required")
 	ErrDeviceLimitReached   = errors.New("device slot limit reached")
 )
 
@@ -606,6 +607,8 @@ func mapError(err error) error {
 	switch {
 	case errors.Is(err, amcore.ErrSessionExpired):
 		return fmt.Errorf("%w: %v", ErrSessionExpired, err)
+	case errors.Is(err, amcore.ErrReauthRequired):
+		return fmt.Errorf("%w: %v", ErrReauthRequired, err)
 	case errors.Is(err, amcore.ErrDeviceLimitReached):
 		return fmt.Errorf("%w: %v", ErrDeviceLimitReached, err)
 	case errors.Is(err, amcore.ErrCredentialsUnusable):

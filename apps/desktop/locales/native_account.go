@@ -45,6 +45,19 @@ func AccountDevicesEmpty() string {
 	return pickLang("No bound devices reported.", "未查询到已绑定设备。", "未查詢到已綁定裝置。", "関連付けられたデバイスはありません。")
 }
 
+func AccountDevicesReauthRequired() string {
+	return pickLang(
+		"Apple requires a fresh Apple ID sign-in before viewing or unbinding authorized devices. Normal downloads are unaffected — sign in again to continue.",
+		"Apple 要求刚刚完成 Apple ID 重新验证后才能查看或解绑已授权设备（不影响正常下载）。请点击下方「重新登录验证」后重试。",
+		"Apple 要求剛完成 Apple ID 重新驗證後才能檢視或解除綁定已授權裝置（不影響正常下載）。請點擊下方「重新登入驗證」後重試。",
+		"認証済みデバイスの確認・解除には直近の Apple ID 再認証が必要です（通常のダウンロードには影響しません）。下の「再認証して続行」からサインインしてください。",
+	)
+}
+
+func AccountReauthAction() string {
+	return pickLang("Re-authenticate", "重新登录验证", "重新登入驗證", "再認証して続行")
+}
+
 func AccountDeviceCurrent() string {
 	return pickLang("This Device", "当前设备", "目前裝置", "このデバイス")
 }

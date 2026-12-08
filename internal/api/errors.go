@@ -25,6 +25,7 @@ const (
 	// 401
 	CodeAuthenticationFailed ErrorCode = "authentication_failed"
 	CodeSessionExpired       ErrorCode = "session_expired"
+	CodeReauthRequired       ErrorCode = "reauth_required"
 	// 404
 	CodeRouteNotFound   ErrorCode = "route_not_found"
 	CodeJobNotFound     ErrorCode = "job_not_found"
