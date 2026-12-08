@@ -5,29 +5,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// flySource marks el as part of the element from on the screen under the
-// page: while the page moves, the page's part flies from it, and it hides
-// as long as that part flies or morphs. It reports whether el is the part's
-// source in this frame: several elements can go by one name, as two tiles
-// of one album, and only one is, the one where the source was in the frame
-// before (sourceNearer); only that one hides.
-func (a *App) flySource(el ui.Element, from string, part flightPart, text string, size float32) bool {
-	return a.markSource(el, from, part, text, size, true)
-}
-
-// markSource is flySource, hiding el while its part flies only if hide.
-func (a *App) markSource(el ui.Element, from string, part flightPart, text string, size float32, hide bool) bool {
-	return a.registerSource(&flightSourceReg{
-		el:   el,
-		from: from,
-		part: part,
-		text: text,
-		size: size,
-		hide: hide,
-		tone: 1,
-	})
-}
-
 // registerSource records a mounted source element on a.fly.sources so
 // stepFlight evaluates its bounds each frame, attaches its reactive
 // visibility binding, and removes it when its component unmounts.
@@ -132,6 +109,7 @@ func (a *App) evalSourceReg(reg *flightSourceReg) bool {
 		tone:       tone,
 		dim:        dim,
 		shadow:     shadow,
+		border:     reg.border,
 	}
 	return true
 }
@@ -224,10 +202,10 @@ func (a *App) evalBadgeReg(reg *flightBadgeReg) {
 }
 
 // flySourceCover marks el, the cover of the element from with corners of
-// radius, as flySource does, with its tone and dim (widgets.Cover's Color
-// and Dim) and how much of a hero cover's shadow it drops: the page's cover
-// leaves and lands with them (flyCover), not with its own.
-func (a *App) flySourceCover(el ui.Element, from string, radius, tone, dim, shadow float32) {
+// radius, as flySource does, with its tone, dim, hero shadow and optional
+// light-mode hairline border (widgets.Cover's Color, Dim, Shadow and Border):
+// the page's cover leaves and lands with them (flyCover), not with its own.
+func (a *App) flySourceCover(el ui.Element, from string, radius, tone, dim, shadow float32, border s.Color) {
 	a.registerSource(&flightSourceReg{
 		el:     el,
 		from:   from,
@@ -237,7 +215,17 @@ func (a *App) flySourceCover(el ui.Element, from string, radius, tone, dim, shad
 		tone:   tone,
 		dim:    dim,
 		shadow: shadow,
+		border: border,
 	})
+}
+
+// lightCoverBorder returns the subtle 1 DIP hairline outline for covers on
+// light surfaces, or transparent in dark mode.
+func lightCoverBorder(k *Tokens) s.Color {
+	if k.Dark {
+		return s.Color{}
+	}
+	return k.Line
 }
 
 // flySourceCoverFn is flySourceCover whose tone, dim, and shadow are read live

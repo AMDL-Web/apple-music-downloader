@@ -369,13 +369,7 @@ func (a *App) flightCopies(k *Tokens) {
 									if src.size > 0 {
 										sc = lerp(1, dst.size/src.size, t)
 									}
-									return style.Transform{
-										X:       t * (dst.box.X - src.box.X),
-										Y:       t * (dst.box.Y - src.box.Y),
-										Scale:   sc,
-										OriginX: style.Frac(0),
-										OriginY: style.Frac(0),
-									}
+									return textFlightPose(t*(dst.box.X-src.box.X), t*(dst.box.Y-src.box.Y), sc, max(src.box.W, src.box.H))
 								}),
 							)
 							if part == partArtist {
@@ -437,7 +431,7 @@ func (a *App) flyBadges(origin func() ui.Rect) {
 					t := f.lead()
 					switch {
 					case f.growing():
-						return 1 - smoothstep(0, 0.3, t)
+						return 1 - smoothstep(0.02, 0.3, t)
 					case f.out:
 						return f.underShown()
 					default:

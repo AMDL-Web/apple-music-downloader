@@ -550,6 +550,7 @@ func (a *App) appleTile(k *Tokens, kind string, it domain.AppleLibraryItem, size
 				}
 			})
 			open.Children(func() {
+				coverBorder := lightCoverBorder(k)
 				cover := widgets.ShowCover(func() widgets.Cover {
 					cur := curItem()
 					return widgets.Cover{
@@ -558,12 +559,10 @@ func (a *App) appleTile(k *Tokens, kind string, it domain.AppleLibraryItem, size
 						Size:        size,
 						Radius:      radiusCover,
 						Color:       1,
+						Border:      coverBorder,
 					}
 				})
-				if !k.Dark {
-					cover.Style(style.BorderWidth(1), style.BorderColor(k.Line))
-				}
-				a.flySource(cover, a.appleFrom(kind, it), partCover, "", radiusCover)
+				a.flySourceCover(cover, a.appleFrom(kind, it), radiusCover, 1, 0, 0, coverBorder)
 				ui.Show(func() bool { return curItem().ArtworkURL == "" }, func() {
 					ui.Box().Style(
 						style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),

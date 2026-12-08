@@ -21,8 +21,16 @@ import (
 // (lateShown). Going out runs the same way back. The hero's page morphs
 // into place instead (flight.go).
 
-// growLand is the q at which a page going back into its cover has landed.
-const growLand = 0.002
+// growPast is how far below 0 q aims going out on a grow flight, mirroring
+// flightPast so the cover crosses 0 smoothly without lingering in the spring's
+// asymptotic tail.
+const growPast = 0.015
+
+// growSurfaceTighten is the q below which the growing surface's surrounding
+// blank ground (whose album content has already faded out via lateShown)
+// eases tightly onto the flying cover box so no white margin lingers past the
+// cover and snaps away at settlement.
+const growSurfaceTighten = 0.12
 
 // growsFrom reports whether a page opened from from grows out of its cover.
 func growsFrom(from string) bool { return from != "" && !strings.HasPrefix(from, "hero:") }
@@ -85,9 +93,26 @@ func (f *flight) growBox(main ui.Rect) (ui.Rect, float32) {
 		from = ui.Rect{X: main.X + main.W/2, Y: main.Y + main.H/2}
 	}
 	from.X, from.Y = from.X-main.X, from.Y-main.Y
-	q := f.q
-	r := ui.Rect{X: lerp(from.X, 0, q), Y: lerp(from.Y, 0, q), W: lerp(from.W, full.W, q), H: lerp(from.H, full.H, q)}
-	return r, lerp(f.growRadius, 0, unit(q))
+	q := max(0, f.q)
+	surfQ := q
+	if !f.card.ok {
+		surfQ = q * smoothstep(0, growSurfaceTighten, q)
+	}
+	r := ui.Rect{X: lerp(from.X, 0, surfQ), Y: lerp(from.Y, 0, surfQ), W: lerp(from.W, full.W, surfQ), H: lerp(from.H, full.H, surfQ)}
+	if !f.card.ok && surfQ < q && f.cover.W > 0 {
+		// Always enclose the flying cover so tightening the surface margin
+		// never clips any edge of the cover artwork.
+		covX := lerp(from.X, f.cover.X-main.X, q)
+		covY := lerp(from.Y, f.cover.Y-main.Y, q)
+		covW := lerp(from.W, f.cover.W, q)
+		covH := lerp(from.H, f.cover.H, q)
+		x0 := min(r.X, covX)
+		y0 := min(r.Y, covY)
+		x1 := max(r.X+r.W, covX+covW)
+		y1 := max(r.Y+r.H, covY+covH)
+		r = ui.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}
+	}
+	return r, lerp(f.growRadius, 0, unit(surfQ))
 }
 
 // growSurface builds the album page as the surface it grows on: over the
