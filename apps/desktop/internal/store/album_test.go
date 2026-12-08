@@ -102,3 +102,92 @@ func TestAnAlbumJobSaysItsKindApart(t *testing.T) {
 		}
 	}
 }
+
+func TestCompletedJobAlbumAndRecordMarkResolveWithoutFeed(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestStore(t)
+
+	// 1. Completed job opened before Queue loads leaves h.Resource nil so a later
+	// Queue load (e.g. partial/paused record) takes effect instead of freezing a
+	// stale or fabricated mark, while HitRef still resolves the album ref.
+	doneJob := &Job{Job: domain.Job{
+		ID: "j-done", Type: "album", Status: domain.JobCompleted,
+		ResourceKind: domain.ResourceAlbum, ResourceID: "alb-1",
+		Title: "Album One", Input: "https://music.apple.com/us/album/one/alb-1",
+		TotalItems: 1, CompletedItems: 1,
+	}}
+	h, ok := s.JobAlbum(doneJob)
+	if !ok {
+		t.Fatal("JobAlbum returned false for completed album job")
+	}
+	if h.Resource != nil {
+		t.Fatalf("JobAlbum(completed) froze Resource = %+v, want nil for dynamic lookup", h.Resource)
+	}
+	if ref, ok := s.HitRef(h); !ok || ref != (domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-1"}) {
+		t.Fatalf("HitRef = (%+v, %v), want album alb-1", ref, ok)
+	}
+	// Once Queue loads the real partial record, HitMark reflects it immediately.
+	s.SeedQueue([]Record{{
+		Ref:       domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-1"},
+		Rollup:    domain.Rollup{State: domain.RecordComplete, TracksDone: 1, TracksWanted: 1},
+		WantedAll: false,
+	}})
+	hFull := h
+	hFull.TrackCount = 10
+	if mark, _ := s.HitMark(hFull); mark != MarkPartial {
+		t.Fatalf("HitMark after Queue load of single-track album = %v, want MarkPartial", mark)
+	}
+
+	// 2. applyAlbum populates p.Hit.Resource from the catalog response's Resource when unset.
+	offlineClient(t, s)
+	s.OpenAlbum(client.SearchHit{Type: "album", ID: "alb-cat", Name: "Catalog Album"})
+	s.applyAlbum(s.Search.Album.gen, "alb-cat", client.Album{
+		ID:       "alb-cat",
+		Title:    "Catalog Album",
+		Resource: &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: "alb-cat", State: domain.RecordComplete, TracksDone: 1, TracksWanted: 1, WantedAll: false},
+		Tracks:   []client.AlbumTrack{{ID: "t1"}, {ID: "t2"}, {ID: "t3"}},
+	}, nil)
+	if s.Search.Album.Hit.Resource == nil || s.Search.Album.Hit.Resource.TracksDone != 1 || s.Search.Album.Hit.Resource.WantedAll {
+		t.Fatalf("applyAlbum did not propagate album Resource: %+v", s.Search.Album.Hit.Resource)
+	}
+
+	// 3. RecordMark falls back to Queue records, prefers fresher feed marks, and respects forgetRecord.
+	alb2 := domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-2"}
+	s.SeedQueue([]Record{{
+		Ref:       alb2,
+		Rollup:    domain.Rollup{State: domain.RecordComplete, TracksDone: 8, TracksWanted: 8},
+		WantedAll: true,
+	}})
+	m := s.RecordMark(domain.ResourceAlbum, "alb-2")
+	if m == nil || m.State != domain.RecordComplete || m.TracksDone != 8 {
+		t.Fatalf("RecordMark from Queue = %+v, want complete 8/8", m)
+	}
+	s.putMark(domain.ResourceMark{Kind: domain.ResourceAlbum, ID: "alb-2", State: domain.RecordPartial, TracksDone: 4, TracksWanted: 8, WantedAll: true})
+	if m := s.RecordMark(domain.ResourceAlbum, "alb-2"); m == nil || m.State != domain.RecordPartial || m.TracksDone != 4 {
+		t.Fatalf("RecordMark did not prefer feed mark: %+v", m)
+	}
+	s.forgetRecord(alb2)
+	if m := s.RecordMark(domain.ResourceAlbum, "alb-2"); m != nil {
+		t.Fatalf("RecordMark after forgetRecord = %+v, want nil", m)
+	}
+	if _, ok := s.HitRef(client.SearchHit{Type: "album", ID: "alb-2"}); ok {
+		t.Fatal("HitRef returned ok for forgotten album")
+	}
+
+	// 4. A song hit with Resource == nil resolves its album record from its submitted run.
+	song := client.SearchHit{Type: "song", ID: "song-9", Name: "Song 9", URL: "https://music.apple.com/us/album/x/alb-9?i=song-9"}
+	s.Search.sent[HitKey(song)] = "j-song"
+	s.upsert(domain.Job{
+		ID: "j-song", Type: "song", Status: domain.JobCompleted,
+		ResourceKind: domain.ResourceAlbum, ResourceID: "alb-9",
+	})
+	if mark, _ := s.HitMark(song); mark != MarkDone {
+		t.Fatalf("HitMark(song) = %v, want MarkDone", mark)
+	}
+	if r := s.HitRecord(song); r == nil || r.Kind != domain.ResourceAlbum || r.ID != "alb-9" {
+		t.Fatalf("HitRecord(song) = %+v, want album alb-9", r)
+	}
+	if ref, ok := s.HitRef(song); !ok || ref != (domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-9"}) {
+		t.Fatalf("HitRef(song) = (%+v, %v), want album alb-9", ref, ok)
+	}
+}

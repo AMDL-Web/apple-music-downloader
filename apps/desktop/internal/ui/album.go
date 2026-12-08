@@ -301,18 +301,24 @@ type albumFacts struct {
 	motionPal Palette
 }
 
-// albumPageHit returns p.Hit enriched with the resolved release track count once
-// SearchReady, adding back WithheldCount when tracks come from len(p.Album.Tracks)
-// (available tracks) so MarkTotal never subtracts withheld tracks twice.
+// albumPageHit returns p.Hit enriched with the resolved release track count
+// and audio traits once SearchReady, adding back WithheldCount when tracks come
+// from len(p.Album.Tracks) (available tracks) so MarkTotal never subtracts
+// withheld tracks twice.
 func (a *App) albumPageHit(p *store.AlbumPage) client.SearchHit {
 	h := p.Hit
-	if p.Status == store.SearchReady && len(p.Album.Tracks) > 0 {
-		tracks := len(p.Album.Tracks)
-		if r := a.Store.HitRecord(h); r != nil && r.WithheldCount > 0 {
-			tracks += r.WithheldCount
+	if p.Status == store.SearchReady {
+		if len(p.Album.Tracks) > 0 {
+			tracks := len(p.Album.Tracks)
+			if r := a.Store.HitRecord(h); r != nil && r.WithheldCount > 0 {
+				tracks += r.WithheldCount
+			}
+			if tracks > h.TrackCount {
+				h.TrackCount = tracks
+			}
 		}
-		if tracks > h.TrackCount {
-			h.TrackCount = tracks
+		if len(h.AudioTraits) == 0 && len(p.Album.AudioTraits) > 0 {
+			h.AudioTraits = p.Album.AudioTraits
 		}
 	}
 	return h

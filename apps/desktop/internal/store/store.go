@@ -252,8 +252,11 @@ func (s *Store) reset() {
 	s.Library.reset()
 }
 
-func (s *Store) bumpJobs()  { s.jobsVer++ }
-func (s *Store) bumpQueue() { s.queueVer++ }
+func (s *Store) bumpJobs() { s.jobsVer++ }
+func (s *Store) bumpQueue() {
+	s.queueVer++
+	s.Queue.byRefValid = false
+}
 
 func (s *Store) jobsStamp() jobsKey {
 	var h uint64 = 14695981039346656037
