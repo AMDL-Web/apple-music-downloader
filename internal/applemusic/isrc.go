@@ -145,6 +145,7 @@ func (c *CatalogClient) fetchSongsByISRC(ctx context.Context, storefront, isrc s
 		}
 		seen[raw.ID] = struct{}{}
 		song := mapSong(raw)
+		song.ExtendedAssetURLsResolved = true
 		songKey := catalogCacheKey{kind: "song", storefront: storefront, language: c.cfg.Language, id: song.ID}
 		c.cache.put(songKey, song, songCacheBytes(song), songCacheTTL)
 		isCompilation := len(raw.Relationships.Albums.Data) > 0 && raw.Relationships.Albums.Data[0].Attributes.IsCompilation

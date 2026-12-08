@@ -67,6 +67,9 @@ type catalog struct {
 	only map[string]string
 	// motion is every album's animated cover; zero has none.
 	motion applemusic.MotionArtwork
+	// songMetaCalls and songBatchCalls record per-song and batched catalog reads.
+	songMetaCalls  int
+	songBatchCalls int
 }
 
 func newCatalog() *catalog {
@@ -99,10 +102,24 @@ func (c *catalog) addAlbum(id, name, artist string, n, release int, durationMS i
 func (c *catalog) SongMetadata(_ context.Context, _, id string) (applemusic.Song, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.songMetaCalls++
 	if song, ok := c.songs[id]; ok {
 		return song, nil
 	}
 	return applemusic.Song{}, errNotFound{"song " + id}
+}
+
+func (c *catalog) SongsBatch(_ context.Context, _ string, ids []string) (map[string]applemusic.Song, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.songBatchCalls++
+	out := make(map[string]applemusic.Song, len(ids))
+	for _, id := range ids {
+		if song, ok := c.songs[id]; ok {
+			out[id] = song
+		}
+	}
+	return out, nil
 }
 
 func (c *catalog) SongsByISRC(_ context.Context, _, isrc string) ([]applemusic.Song, error) {

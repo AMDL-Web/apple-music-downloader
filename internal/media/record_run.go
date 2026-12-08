@@ -127,7 +127,7 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 		}
 		if len(needMeta) > 1 && len(runs) > 0 {
 			metaSpan := logging.BeginPerfSpan(ctx, d.logger, "prefetch_metadata", "tracks", len(needMeta))
-			runs[0].metadata.prefetchSongs(ctx, needMeta)
+			runs[0].metadata.prefetchSongs(ctx, needMeta, parsed.Type)
 			metaSpan.End()
 		}
 	} else if len(runs) > 1 {
@@ -141,7 +141,7 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 			}
 		}
 		metaSpan := logging.BeginPerfSpan(ctx, d.logger, "prefetch_metadata", "tracks", len(needed))
-		prefetched := metadata.prefetchSongs(ctx, needed)
+		prefetched := metadata.prefetchSongs(ctx, needed, parsed.Type)
 		if parsed.Type == applemusic.TypePlaylist && len(prefetched) > 1 {
 			metadata.prefetchAlbums(ctx, prefetched)
 		}

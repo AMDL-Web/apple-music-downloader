@@ -180,7 +180,7 @@ func TestTrackMetadataResolverPrefetchSongsAndAlbums(t *testing.T) {
 	d := newTestDownloader(&Downloader{cfg: config.Default(), catalog: cat})
 	res := newTrackMetadataResolver(d, "us")
 	tracks := []applemusic.Song{{ID: "s1"}, {ID: "s2"}, {ID: "s3"}}
-	prefetched := res.prefetchSongs(context.Background(), tracks)
+	prefetched := res.prefetchSongs(context.Background(), tracks, applemusic.TypePlaylist)
 	res.prefetchAlbums(context.Background(), prefetched)
 
 	for _, tr := range tracks {
@@ -333,6 +333,50 @@ func TestRefreshLyricsSkipsRedundantMetadataRead(t *testing.T) {
 		}
 		if last := reporter.items[len(reporter.items)-1]; last.Status != domain.ItemCompleted || last.LyricsStatus != domain.LyricsFetched {
 			t.Fatalf("refreshLyrics item = %+v, want completed + fetched", last)
+		}
+	})
+}
+
+func TestAlbumDownloadSkipsSongsBatchAndSongMetadataWhenExtendedAssetURLsResolved(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		tracks := []applemusic.Song{
+			{
+				ID: "song-1", Name: "One", ArtistName: "Artist", AlbumID: "album-1", AlbumName: "Album",
+				AlbumArtist: "Album Artist", TrackNumber: 1, TrackCount: 2, DiscNumber: 1, DiscCount: 1,
+				DurationInMillis: 1000, EnhancedHLS: "https://example.test/1.m3u8", ExtendedAssetURLsResolved: true,
+			},
+			{
+				ID: "song-2", Name: "Two", ArtistName: "Artist", AlbumID: "album-1", AlbumName: "Album",
+				AlbumArtist: "Album Artist", TrackNumber: 2, TrackCount: 2, DiscNumber: 1, DiscCount: 1,
+				DurationInMillis: 1000, EnhancedHLS: "", ExtendedAssetURLsResolved: true,
+			},
+		}
+		calls := &callLog{}
+		cat := &batchFakeCatalog{
+			fakeDownloaderCatalog: fakeDownloaderCatalog{
+				calls:   calls,
+				songErr: errors.New("SongMetadata must not be called for resolved album tracks"),
+				albums: map[string]applemusic.Collection{
+					"album-1": {ID: "album-1", Name: "Album", Artist: "Album Artist", Tracks: tracks},
+				},
+			},
+		}
+		cfg := simulateConfig(t)
+		cfg.Download.MaxParallelDownloads = 1
+		cfg.Download.EmbedCover = false
+		cfg.Download.EmbedLyrics = false
+		cfg.Download.QualityPriority = []string{"alac", "aac-lc"}
+		downloader := newTestDownloader(withDecryptLimit(&Downloader{cfg: cfg, catalog: cat}, 1))
+		reporter := &recordingReporter{}
+		job := domain.Job{ID: "job-1", Input: "https://music.apple.com/jp/album/album/album-1", CanonicalKey: "album:jp:album-1"}
+
+		if err := downloader.ProcessJob(context.Background(), job, reporter); err != nil {
+			t.Fatal(err)
+		}
+		metadataCalls, albumCalls := idCounts(calls)
+		if cat.songBatchCalls != 0 || len(metadataCalls) != 0 || albumCalls["album-1"] != 1 {
+			t.Fatalf("songBatch=%d metadata=%v album=%v, want 0 batch, 0 SongMetadata, 1 Album", cat.songBatchCalls, metadataCalls, albumCalls)
 		}
 	})
 }
