@@ -7,23 +7,73 @@
 - **测试时间**：2026-12-08（UTC+8）
 - **测试主机**：AMD Ryzen 9 9900X（24 线程，Linux `amd64`，Btrfs NVMe）
 - **被测代码基线**：
-  - `amdl-hiro-port` 分支 `local-private/hiro-port` @ `3cc2fd56`（已完整同步合并公开 `AMDL-Web/apple-music-downloader` 最新 `origin/main` = `ce58f7fc` / `v2.2.3-rc.4`，含 PR `#316`–`#321`）
+  - `amdl-hiro-port` 分支 `local-private/hiro-port` @ `5d530d2f`（已完整同步合并公开 `AMDL-Web/apple-music-downloader` 最新 `origin/main` = `b5c02ef9` / PR `#322`，含 `#316`–`#322` 与非 Hi-Res `extendedAssetUrls` 快路径优化）
   - `amcore-hiro-go` 分支 `main` @ `2b0e9e5`（已同步 `amcore-go v0.2.3` 三套零 CGO Plan 9 汇编内核：AVX-512 VAES、BMI2 ALAC Rice、AVX-512 VPCLMULQDQ AC-3 CRC-16）
   - 编译参数：`CGO_ENABLED=0` 单一静态二进制（`38 MiB`），外部依赖进程数 **`0`**（无 `wrapper`、无 QEMU、无 `native-lite`、无 FFmpeg）
-- **对比基准**：与公开压测线程同口径的 5 首日区实曲（合计 `462.1 MiB`）：
+
+---
+
+## 2. 复杂整专主测试：4 张完整专辑 · 74 首曲目 · 241 分钟 · `4,036.5 MiB`（全 9 阶段今日同机从头重测）
+
+> **为什么升级为整专复杂负载**：早期 5 首单曲（`462.1 MiB`）每轮只提交单曲，无法压出大曲数多碟调度、WAL 并发、跨音质自动回退、大内存写放大以及 `v2.2.0` 的 `#266 memBudget` 自旋缺陷。本节将 **G0–G4 共 9 个历史与最新阶段全部按整专提交、今日同机全新重测**（不混用任何旧单曲历史数字）。
+
+### 2.1 复杂整专样本矩阵
+
+| 专辑键 | 专辑（Apple Music ID） | 曲目 / 碟数 | 规格 / 成品体积 | 压测目的 |
+| --- | --- | --- | --- | --- |
+| `mahoyo_ost` | *劇場アニメーション『魔法使いの夜』Original Soundtrack* — 深澤秀行 (`6839489816`) | 40 首 / 2 碟 | ALAC Lossless (`1,089.8 MiB`) | 多碟大曲数 OST 并发调度、SQLite WAL、快路径与真实音轨 ALAC 合理性重试（第 `6839490024` 轨触发 `fresh=true` `/music/fps`） |
+| `tsukihime_ep` | *月姫 -A piece of blue glass moon- THEME SONG E.P.* — ReoNa (`1580904295`) | 8 首 / 1 碟 | 全专 Hi-Res 24/96 (`852.7 MiB`) | 8/8 全曲触发原生 `/m3u8` / `subPlaybackDispatch` |
+| `hotel_ca` | *Hotel California* — Eagles (`635770200`) | 9 首 / 1 碟 | 全专 Hi-Res 24/192 (`1,617.2 MiB`) | 超大单专内存峰值与写放大极限压测 |
+| `after_hours` | *After Hours (Deluxe)* — The Weeknd (`1505683705`) | 17 首 / 1 碟 | `["ec3","ac3","alac"]`：14 Atmos + 3 ALAC 回退 (`476.8 MiB`) | 空间音频 / 无损混合回退、歌词与封面高并发 |
+| **合计** | **4 张完整专辑** | **74 首（241 min）** | **`4,036.5 MiB`（`3.94 GiB` / `4,232.6 MB`）** | `55.0 MB/s` 标定总带宽下理论物理线速极限 **`76.96 s`** |
+
+- **测试口径与真实性**：
+  - 全 9 阶段均运行于同一 `evoreplay-album` 离线回放池（`/home/lyjw/.cache/amdl-album-bench/cache`），严格 **0 GET 缓存穿透**。
+  - **标定网络**：单流 `18.9 MB/s`、总带宽 `55.0 MB/s`、`amp-api` `180 ms`、`mzstatic` `130 ms`、`aod` `110 ms`、`music.apple.com` `120 ms`。
+  - **纯本地无网**：`0 ms` RTT、不限速，直测本地解密 / 封包 / 调度 / 磁盘 I/O 上限。
+  - **G0 (`ver2/3.0`, `ver4.6.4`) & G1 (`v1.0.0`, `v1.7.2`)**：每个版本独立拉起全新真实 `v1` `wrapper-manager v0.2.1` + `Wrapper.x86_64.latest` Docker 容器，cgroup v2 实测 `cpu.stat` 与 `memory.peak`；本机 Ryzen 9 9900X 上真实 `v1` 容器 5 轮冷启动耗时 `[4.867, 4.270, 16.968, 4.256, 12.910] s`（中位数 **`4.87 s`**）。
+  - **G1 Hi-Res 对齐**：隔离构建的 `v1.0.0`/`v1.7.2` 补丁放行全部 17 首 Hi-Res 曲目走 `/m3u8`，保证与 G2–G4 完全同等的 `74/74` 首 `4,036.5 MiB` 负载。
+  - **G4 `AMDL Hiro`**：标定网络中 `subPlaybackDispatch` 与 FairPlay `/music/fps` 均为进程内纯 Go **真实直连 Apple 现网**（不模拟 wrapper）；本地模式重放 `subPlaybackDispatch`（`0 ms`），仅对魔夜第 `6839490024` 轨的 ALAC 合理性重试放行 1 次真实 `/music/fps`（`+0.6 s`）。
+  - 抽样 `ffmpeg -v error -f null -` 解码全部 0 报错；原始实测 JSON 归档于 [results_albums_modern.json](file:///home/lyjw/.cache/amdl-album-bench/results_albums_modern.json) 与 [results_albums_v1_g0.json](file:///home/lyjw/.cache/amdl-album-bench/results_albums_v1_g0.json)。
+
+### 2.2 标定网络 & 纯本地 9 阶段全栈对照总表
+
+| 版本 / 方案 | 代际 | 标定 4 整专总计（魔夜40 / 月姫8 / 加州9 / AfterHrs17） | 本地 4 整专总计（魔夜40 / 月姫8 / 加州9 / AfterHrs17） | 标定系统总 CPU | 本地系统总 CPU | 整机峰值 RSS（标定 / 本地，含运行时） | 磁盘总写盘（写放大） |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `ver2 / 3.0` | G0 | `384.66 s` (`123.94 / 75.05 / 131.56 / 54.11*`) | `145.67 s` (`47.06 / 26.02 / 44.44 / 28.15*`) | `93.66 s` *(16.92+76.74)* | `103.84 s` *(24.52+79.32)* | `2.00G` / `2.00G` *(1829+213M)* | `~11.1 GiB` (`~3.0×`) |
+| `ver4.6.4` | G0 | `364.93 s` (`113.08 / 74.25 / 136.74 / 40.86*`) | `132.69 s` (`40.76 / 26.04 / 47.68 / 18.21*`) | `92.29 s` *(15.78+76.51)* | `98.06 s` *(16.54+81.53)* | `2.06G+` / `2.01G+` *(1842+270M+)* | `~11.1 GiB` (`~3.0×`) |
+| `v1.0.0` | G1 | `174.29 s` (`49.83 / 37.45 / 60.86 / 26.15`) | `74.93 s` (`25.89 / 12.05 / 22.88 / 14.11`) | `181.44 s` *(87.78+93.66)* | `183.09 s` *(87.24+95.85)* | `4.09G` / `4.73G` *(4605+242M)* | `19.27 GiB` (`4.89×`) |
+| `v1.7.2` | G1 | `117.74 s` (`33.39 / 24.42 / 41.89 / 18.04`) | `59.24 s` (`26.71 / 7.65 / 12.79 / 12.09`) | `190.12 s` *(85.47+104.65)* | `182.03 s` *(79.72+102.31)* | `582M` / `735M` *(360+375M)* | `7.99 GiB` (`2.03×`) |
+| `v2.0.0` | G2 | `86.34 s` (`21.37 / 18.60 / 36.45 / 9.91`) | `10.82 s` (`3.32 / 1.70 / 3.49 / 2.31`) | `84.10 s` | `87.06 s` | `369M` / `534M` *(+236M QEMU)* | `8.03 GiB` (`2.04×`) |
+| `v2.1.2` | G2 | `85.52 s` (`21.28 / 19.10 / 35.27 / 9.86`) | `11.34 s` (`3.39 / 2.24 / 3.52 / 2.19`) | `85.86 s` | `88.90 s` | `429M` / `564M` *(+236M QEMU)* | `8.03 GiB` (`2.04×`) |
+| `v2.2.0` | G3 | `80.29 s` (`20.83 / 17.92 / 32.49 / 9.05`) | `6.00 s` (`0.94 / 1.97 / 2.52 / 0.57`) | `53.10 s`† | `24.63 s` | `391M` / `445M` *(+50M nl)* | `8.05 GiB` (`2.04×`) |
+| `main (#322)` | G3 | **`77.30 s`** (`20.45 / 17.18 / 31.37 / 8.30`) | **`3.45 s`** (`0.85 / 0.59 / 1.59 / 0.41`) | `13.57 s` | `19.76 s` | `421M` / `411M` *(+50M nl)* | `8.06 GiB` (`2.04×`) |
+| **`AMDL Hiro`** | **G4** | **`77.39 s`** (`20.51 / 16.89 / 31.68 / 8.31`) | **`4.07 s`**‡ (`0.71 / 0.69 / 2.28 / 0.40`) | **`13.53 s`** | **`17.76 s`** | `380M` / **`308M`** *(0 外部进程)* | `8.04 GiB` (`2.04×`) |
+
+> `*` G0 `--atmos` 仅拉取 *After Hours (Deluxe)* 中 14 首 Atmos（漏下 3 首非 Atmos ALAC 曲目，合计 `71/74` 首、`3,800 MiB`）；且未计入其配套 Flask/Python/Nginx/OAuth2/Redis 容器内存，写盘按 `runv2` + `MP4Box` + `go-mp4tag` 三次全写估算 `~11.1 GiB`。
+> `†` `v2.2.0` 标定 CPU 高达 `53.10 s`（是其自身本地 CPU `24.63 s` 的 `2.16×`），完整复现了仅在多轨高并发限速下暴露的 `#266 memBudget` 忙等自旋缺陷；`main` 与 `Hiro` 已根治至 `13.53–13.57 s`（直省 **3.9×**）。
+> `‡` `Hiro` 纯本地 `4.07 s` 包含魔夜第 `6839490024` 轨触发的 1 次真实现网 ALAC 合理性重试 `/music/fps`（`~0.6 s`）；在 40 首多碟 *魔夜 OST*（`0.71 s` vs `main` `0.85 s`）与 17 首 *After Hours*（`0.40 s` vs `main` `0.41 s`）上，Hiro 均快于 `main`，且纯本地系统 CPU（`17.76 s` vs `19.76 s`）与整机峰值 RSS（`308 MiB` vs `411 MiB`，**-25%**）均创全代最低。
+
+### 2.3 整专压测才暴露的 5 个关键架构结论
+
+1. **G0 vs G1 叙事反转**：单曲测速里 G0（`42.5 s`）曾因无并发调度开销小胜 `v1.0.0`（`48.7 s`）；但切到 4 整专后，G0 单曲完全串行需要 **`365–385 s`（6 分钟+）**，立即被 G1 多轨并行拉开 **`2.2–3.3×`**（`174.3 / 117.7 s`），被 G4 Hiro 拉开 **`4.97×`**（`77.39 s`，吃满 `55 MB/s` 理论线速 **99.4%**）。
+2. **`v1.0.0` 内存与写盘灾难放大**：在 4 GiB 多整专压力下，`v1.0.0` 整机峰值 RSS 飙至 **`4.73 GiB`**、磁盘写入高达 **`19.27 GiB`（`4.89×` 写放大）**；`v1.7.2` 流式管道将 RSS 砍至 `582–735 MiB`、写盘砍至 `7.99 GiB`，但真实 `v1` 容器逐帧解密仍狂烧 **`190.1 s` 总 CPU**（Hiro 的 **14.1×**）。
+3. **`v2.2.0` `#266 memBudget` 自旋缺陷现形**：单曲压测中几乎不可见，但在 74 首整专标定网络下 `v2.2.0` CPU 飙升到 **`53.10 s`**，修复后的 `main (#322)`（`13.57 s`）与 `Hiro`（`13.53 s`）把整专 CPU 直接削掉 **74.5%**。
+4. **G4 `AMDL Hiro` 在真实整专下兼得线速极限与全代最低资源开销**：标定网络直连真实 Apple 现网仍以 **`77.39 s`** 贴死 `76.96 s` 物理线速（其中全专 Hi-Res 24/96 *月姫 EP* **`16.89 s`** 全代最快），同时拿到**全代最低标定 CPU（`13.53 s`）**、**全代最低本地 CPU（`17.76 s`）**、**全代最低本地整机峰值 RSS（`308 MiB`）**、**零外部进程**与 **`49.7 ms` 冷启动**。
+5. **真实曲库边界验证**：*魔夜 OST* 曲目 `6839490024`（*窮地 / herald -movie ver.I-*）触发了 AMDL 的 ALAC 解码合理性校验重试（`InvalidateKey` + `fresh=true` `/music/fps`），`main` 与 `Hiro` 均顺利自愈并通过解码检验。
+
+---
+
+## 3. 历史对照：5 首单曲（`462.1 MiB`）五代 9 阶段演进与逐曲细项
+
+- **单曲对比样本**（与公开压测线程同口径的 5 首日区实曲，合计 `462.1 MiB`）：
   1. *Blinding Lights*（The Weeknd）— Dolby Atmos E-AC-3（`22.4 MiB`）
   2. *夜に駆ける*（YOASOBI）— ALAC 16-bit/44.1 kHz（`34.7 MiB`）
   3. *群青*（YOASOBI）— ALAC 24-bit/48 kHz（`60.2 MiB`）
   4. *生命線*（ReoNa）— ALAC 24-bit/96 kHz（`99.7 MiB`）
   5. *Hotel California*（Eagles）— ALAC 24-bit/192 kHz（`245.0 MiB`）
-- **数据与一致性校验**：
-  - 全部成品均通过 `ffmpeg -v error -f null -` 零错解码。
-  - 与公开 `main`（`v2.2.3`）逐曲对拍：**5/5 文件字节数完全一致**，**5/5 音频流 `-map 0:a` PCM SHA-256 100% 逐比特一致**。
-  - 受控压测原始数据：`/home/lyjw/.cache/amdl-hiro-bench/results_hiro_evo.json`、`results_hiro_live.json`（历史 6 代基线：`/home/lyjw/.cache/amdl-evo-bench/results.json`、`results_v1_real.json`）。
-
----
-
-## 2. 五代（9 阶段）全谱系演进总表（2025.02 史前古董 → 2026.12 G4 `AMDL Hiro`，`evoreplay` 同口径 5 首 `462.1 MiB`）
+- **一致性校验**：全部成品 `ffmpeg -v error -f null -` 零错解码；与公开 `main` 逐曲对拍 **5/5 文件字节数完全一致**、**5/5 `-map 0:a` PCM SHA-256 100% 逐比特一致**。
+- **单曲原始数据**：`/home/lyjw/.cache/amdl-hiro-bench/results_hiro_evo.json`、`results_hiro_evo_v2.json`、`results_hiro_live.json`（历史基线：`/home/lyjw/.cache/amdl-evo-bench/results.json`、`results_v1_real.json`）。
 
 > 标定网络口径与公开压测完全一致：单流 `18.9 MB/s`、总带宽 `55.0 MB/s`、`amp-api` `180 ms`、`mzstatic` `130 ms`、`aod` `110 ms`、`music.apple.com` `120 ms`，严格 `0` GET 缓存穿透。
 > `G0` 古董实测数据来自同回放池 + 真实 `v1` wrapper 的 [antique_5track_bench.json](file:///home/lyjw/.cache/amdl-antiques/antique_5track_bench.json)（`ver2/3.0` 热 `GOCACHE`，冷编译另加 `+3.8 s / +31 s` 多核 CPU；`G0` 整机 RSS 未叠加上层 Flask/Python/Nginx/OAuth2/Redis 容器，写盘按 `runv2` + `MP4Box` + `go-mp4tag` 三次全写估算 `~1.32 GiB`）。
@@ -57,20 +107,21 @@
 
 ---
 
-## 3. 运行时层代差：冷启动、空转资源与平台部署（QEMU → `native-lite` → `AMDL Hiro`）
+## 4. 运行时层代差：冷启动、空转资源与平台部署（v1 容器 / QEMU → `native-lite` → `AMDL Hiro`）
 
-| 指标 | G2：QEMU `wrapper-lite` | G3：`native-lite` v2 + `amdl` | **G4：`AMDL Hiro`（单进程纯 Go）** | 相比 G2 / G3 变化 |
-| --- | ---: | ---: | ---: | --- |
-| 外部进程 / 虚拟化 | QEMU VM + 256M ext4 镜像 | 外部兼容层（Android ELF 加载器） | **0 外部进程 / 0 虚拟化 / 0 ELF** | 彻底消除跨进程部署面 |
-| 冷启动至就绪 P50 / P95 | `9,351 / 12,275 ms` *(DS923+)* | `3,066 / 3,317 ms` *(DS923+)* | **`49.7 / 59.5 ms`** *(10 轮实测)* | **快 188×（vs QEMU）/ ~62×（vs `native-lite`）** |
-| 整机空转 30s RSS | `~253 MiB` *(18 + 235M)* | `~88 MiB` *(40 + 47M)* | **`34.7 → 47.1 MiB`** *(单进程全栈)* | **-81%（vs QEMU）/ -46% ~ -60%（vs G3）** |
-| 空转 30s CPU | `0.99 s` *(仅 wrapper)* | `0.05 s` *(仅 wrapper)* | **`0.03 s`** *(含后端与协议栈)* | **省 33×（vs QEMU）** |
-| 5 首 462 MiB 整机峰值 RSS | `326–335 MiB` | `223–244 MiB` | **`208 MiB`** *(单进程 `208 + 0M`)* | **全代最低整机峰值内存** |
-| 内核 / 运行时依赖 | `/dev/kvm` 或软仿 QEMU | `GLIBC_2.38` + OS 专用加载器 | **纯 `CGO_ENABLED=0` 静态二进制** | 零 glibc/内核门槛（老群晖/Alpine/桌面全通） |
+| 指标 | G0/G1：真实 `v1` 容器 | G2：QEMU `wrapper-lite` | G3：`native-lite` v2 + `amdl` | **G4：`AMDL Hiro`（单进程纯 Go）** | 相比 G1 / G2 / G3 变化 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 外部进程 / 虚拟化 | 特权 Docker + `Wrapper.x86_64` | QEMU VM + 256M ext4 镜像 | 外部兼容层（Android ELF 加载器） | **0 外部进程 / 0 虚拟化 / 0 ELF** | 彻底消除跨进程部署面 |
+| 冷启动至就绪 P50 / P95 | **`4,867 / 16,968 ms`** *(9900X 5 轮)* | `9,351 / 12,275 ms` *(DS923+)* | `3,066 / 3,317 ms` *(DS923+)* | **`49.7 / 59.5 ms`** *(9900X 10 轮)* | **快 98×（vs v1）/ 188×（vs QEMU）/ ~62×（vs `native-lite`）** |
+| 整机空转 30s RSS | `~213–375 MiB` *(仅容器峰值)* | `~253 MiB` *(18 + 235M)* | `~88 MiB` *(40 + 47M)* | **`34.7 → 47.1 MiB`** *(单进程全栈)* | **-81%（vs QEMU）/ -46% ~ -60%（vs G3）** |
+| 空转 30s CPU | — | `0.99 s` *(仅 wrapper)* | `0.05 s` *(仅 wrapper)* | **`0.03 s`** *(含后端与协议栈)* | **省 33×（vs QEMU）** |
+| 4 整专 3.94 GiB 本地峰值 RSS | `735 MiB – 4.73 GiB` | `534–564 MiB` | `411–445 MiB` | **`308 MiB`** *(单进程 `308 + 0M`)* | **全代最低（较 `main` `-25%` / 较 `v1.0` `-93%`）** |
+| 5 首 462 MiB 整机峰值 RSS | `308 MiB – 2.45 GiB` | `326–335 MiB` | `223–244 MiB` | **`208 MiB`** *(单进程 `208 + 0M`)* | **全代最低整机峰值内存** |
+| 内核 / 运行时依赖 | Docker + `Wrapper.x86_64` | `/dev/kvm` 或软仿 QEMU | `GLIBC_2.38` + OS 专用加载器 | **纯 `CGO_ENABLED=0` 静态二进制** | 零 glibc/内核门槛（老群晖/Alpine/桌面全通） |
 
 ---
 
-## 4. `AMDL Hiro` 实盘 3 轮干净下载（与 `docs/benchmarks.md` 第 1 节同口径）
+## 5. `AMDL Hiro` 实盘 3 轮干净下载（与 `docs/benchmarks.md` 第 1 节同口径）
 
 > 测试条件：100% 直连 Apple 现网与真实 CDN（无代理），1 次 CDN 预热后每首执行 **3 轮完全独立干净下载**（全新 `amdl-hiro` 进程、空 SQLite DB、空 `keys/` 目录、空 Btrfs NVMe 输出目录），15/15 成品均通过 `ffmpeg -v error -f null -` 零错校验。
 > 下表 Job 墙钟与 `docs/benchmarks.md` 第 1 节严格同口径（`record_resolve` 起始至 `commit` 结束）；单进程峰值 RSS 为整机全栈内存（无任何外部 wrapper 进程）。
