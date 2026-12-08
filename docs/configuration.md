@@ -116,7 +116,7 @@ account sessions. All its keys apply after a restart.
   apart from `/status` and reports it as `login_supported` in
   `GET /api/v1/wrapper/status`. Container setups for both are in
   [Deployment](deployment.md#the-wrapper); what the backend asks of the wrapper is in
-  [Architecture](architecture.md#21-the-wrapper-and-decryption).
+  [Architecture](architecture.md#21-native-apple-music-engine-and-decryption).
 - `wrapper.timeout_seconds` (default 30) bounds one wrapper HTTP request; a failed key
   template request is retried up to three more times, 1, 2 and 4 seconds apart. A `/key` or
   `/m3u8` waits at most ten times this for a free playback slot. A `/key` that runs out of

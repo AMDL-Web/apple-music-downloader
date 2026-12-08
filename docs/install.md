@@ -204,113 +204,30 @@ Notes on `wrapper-lite-qemu`, from its sources:
 ### A wrapper amdl runs
 
 ```bash
-amdl wrapper install          # the wrapper-manager guest, and QEMU where it needs one
-amdl service install          # runs the backend, which runs the wrapper
+amdl service install          # runs the backend with native in-process Apple Music support
 amdl wrapper login            # asks for the Apple ID, password and any two-step code
 ```
 
-On macOS arm64, Linux x86_64, and Windows x86_64, a new install needs no QEMU and no
-Linux user namespaces: `amdl wrapper install` downloads the pinned self-contained
-`native-runtime-<os>-<arch>.zip` (~30 MB) from `internal/wrapperhost#NativeLiteRepo`,
-verifies its sha256 against `internal/wrapperhost#NativeManifestURL` (falling back to
-`internal/wrapperhost#BuiltinNative`), and runs its multi-account `native-lite-server`
-supervisor directly inside the backend. Pass `--qemu <path>` (or run
-`amdl wrapper switch --qemu`) to install the QEMU guest instead.
-See [The native manager](#the-native-manager). An existing QEMU install stays in QEMU
-until you switch it with `amdl wrapper switch --native` (or Desktop Settings > Connection),
-which migrates signed-in accounts from `data.img` automatically without a fresh login and
-keeps a `data-qemu-backup.img` copy for `amdl wrapper switch --qemu` rollback.
+AMDL runs Apple Music device provisioning, login/2FA, manifest resolution, and FairPlay
+AES-128-CBC decryption natively in pure Go (`amcore-hiro-go`, `CGO_ENABLED=0`) inside the
+backend process on **every** platform: no external wrapper daemon, no `native-lite` runtime
+download, no QEMU VM, and no Linux user namespaces.
 
-Everywhere else, `amdl wrapper install` needs QEMU (`qemu-system-x86_64`). Without it, it offers to run
-`brew install qemu` on macOS or `winget install --id SoftwareFreedomConservancy.QEMU -e`
-on Windows (pass `--yes` when no one can answer), and prints the package command on
-Linux, where it needs `sudo`; `--qemu PATH` names one elsewhere. It then downloads
-the guest: the kernel, manager initramfs and empty ext4 disk of the
-`manager-qemu-guest` artifact from the `manager.yml` workflow on the `amdl` branch
-of `internal/wrapperhost#GuestRepo`. The manager guest is defined in
-[manager/guest](https://github.com/AMDL-Web/wrapper/tree/amdl/manager/guest).
-That repository's `publish` workflow puts each successful build on `amdl` up as a
-release asset, `guest-<commit12>/manager-qemu-guest.zip`, byte for byte the
-artifact's zip; amdl downloads it from there, over several connections that resume
-after an interruption, and installs it only if its sha256 matches
-`internal/wrapperhost#Builtin` or the newer pin at `internal/wrapperhost#ManifestURL`.
-Release assets do not expire. When no pin is downloadable, fetch the asset and run
-`amdl wrapper import <zip|dir>`; bare-lite guest packages are refused.
-Guest files are downloaded at install time, rather than shipped with amdl. The
-guest does not contain wrapper-lite: amdl pins that payload too, as `lite` in the
-same pin: the `wrapper-lite-linux-x86_64` artifact of one successful `build-lite` run
-on `amdl` (the guest is x86_64 on every host), published as
-`lite-<commit12>/wrapper-lite-linux-x86_64.zip`. `amdl wrapper install` and `update`
-download it with the guest, and the backend downloads it before a boot when it is
-missing, with progress in `managed.download`. The host serves it to the guest on a
-loopback port for the boot; the manager installs it into its disk on first boot and
-whenever the pin changes, checks it against the sha256 it is given
-(`-payload-sha256`), and refuses a mismatch. An imported guest takes the payload pin
-built into amdl.
-Running `amdl wrapper install` again replaces a guest whose sha256 differs from the pin.
-
-The desktop app's setup screen does the same in standalone mode, row by row (no QEMU
-row where the manager runs natively): it shows the QEMU package command and runs it after Run (it only shows a command that
-needs `sudo`), downloads and checks the guest with progress and Cancel, starts the
-backend and takes the Apple ID and two-step code.
-
-The backend runs the guest whenever it runs on the local files with this machine's
-wrapper installed (the service, `amdl serve --local` and the desktop app; not a
-per-command `--server embedded`), points `wrapper.address` at it, restarts it after a
-crash and stops it with itself. Its port is on `127.0.0.1` only. Log in from the
-console's Account page, the terminal interface's `/login`, or `amdl wrapper login`;
-`amdl wrapper status` shows its `managed` state, `amdl wrapper logs` its console with
-secrets redacted, and `amdl wrapper stop` / `start` turn it off and on.
-
-While the guest is installed, a `--wrapper` address given to that backend is ignored,
-with a line in its log, and `amdl config set wrapper.address=...` is refused. That
-lasts until the backend's process starts again, which `amdl system restart` does not
-do. To use another wrapper instead, run `amdl wrapper uninstall`, then
-`amdl service install --wrapper <address>`; or restart the service (or reopen the
-desktop app), then `amdl config set wrapper.address=<address>` and
-`amdl system restart`.
-
-| Host | Acceleration |
+| Host | Runtime |
 | --- | --- |
-| macOS arm64 (Apple Silicon) | none needed: runs natively (`accel` is `native`, no QEMU) |
-| Linux x86_64 | none needed: runs natively (`accel` is `native`, no QEMU or user namespaces) |
-| Windows x64 | none needed: runs natively (`accel` is `native`, no QEMU) |
-| Linux arm64 (QEMU) | KVM when `/dev/kvm` opens for you (the `kvm` group), else TCG |
-| Intel Mac (QEMU) | HVF |
-| Windows on ARM | not supported locally (use a remote wrapper) |
-
-TCG is plain emulation. Memory is sized at each guest restart as a base plus
-one allocation per logged-in account, capped by `internal/wrapperhost#MaxAccounts`.
-`internal/wrapperhost#GuestMemoryMB` contains the provisional figures; account
-changes do not hot-resize a running guest.
-
-The manager starts in /data on the persistent ext4 disk. Its registry is
-/data/data/instances.json; account directories are under
-/data/data/wrapper/rootfs/data/instances/. The whole manager state and payload
-stay in the owner-only data.img across updates and uninstall without purge. /data
-mounts with `commit=1,nodelalloc`, and amdl stops the guest by asking the manager to
-sync and power off (`POST /shutdown`), killing QEMU only after 10 seconds without
-it, so a stop or a crash of the host loses no installed payload or login.
-Accounts are discovered through GET /status's data.instances; each token is read
-through GET /token?instance=<id>, and logout removes just that id. Credentials
-travel over the loopback HTTP login API, never boot arguments.
+| macOS arm64 (Apple Silicon) | native pure-Go in-process (`CGO_ENABLED=0`) |
+| macOS amd64 (Intel Mac) | native pure-Go in-process (`CGO_ENABLED=0`) |
+| Linux x86_64 | native pure-Go in-process (`CGO_ENABLED=0`) |
+| Linux arm64 | native pure-Go in-process (`CGO_ENABLED=0`) |
+| Windows x64 | native pure-Go in-process (`CGO_ENABLED=0`) |
+| Windows arm64 | native pure-Go in-process (`CGO_ENABLED=0`) |
 
 #### The native manager
 
-On macOS arm64, Linux x86_64, and Windows x86_64, a native-lite install unpacks its
-runtime into `assets/<id>/` and stores account state in `native-lite/` under the wrapper
-directory (`native-lite/instances.json` and `native-lite/instances/<id>/`). The backend
-hosts the multi-account HTTP hub directly on `127.0.0.1` at the port kept in
-`native.json` and supervises one `native-lite-server` child per logged-in account (up to
-`internal/wrapperhost#MaxAccounts`), decrypting all samples locally in Go from `/key`
-templates (`amcore-go`). Both `native.json` and `native-lite/` survive updates and
-uninstalls without `--purge`.
-
-To move an existing QEMU or legacy Linux rootless install to native-lite without signing
-in again, run `amdl wrapper switch --native` (or click **Switch to native…** in Desktop
-Settings > Connection). amdl reads existing accounts out of `data.img` via its built-in
-ext4 reader, copies them into `native-lite/instances/`, and backs up `data.img` as
-`data-qemu-backup.img`. Run `amdl wrapper switch --qemu` to roll back.
+Account state (device provisioning credentials and cached `session.json` AMP tokens) is
+stored with `0600`/`0700` permissions in the backend's local account state directory. The
+in-process manager (`internal/wrapper#Open`) handles multiple signed-in accounts,
+subscription status checks, and remote device slot management directly in Go.
 
 Updating a bare-lite guest preserves its entire disk as an owner-only
 `data-lite-*.img` backup beside data.img, recorded in installed.json's legacy_disk.

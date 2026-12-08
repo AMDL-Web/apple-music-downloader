@@ -34,9 +34,9 @@ type fakeActions struct {
 func (f *fakeActions) ApplySettings(s mode.Settings)         { f.applied = &s }
 func (f *fakeActions) TestServer(string, func([]mode.Check)) {}
 func (f *fakeActions) Reveal(string)                         {}
-func (f *fakeActions) CopyText(s string)                 { f.copied = s }
-func (f *fakeActions) ClipboardText() string             { return f.clipboard }
-func (f *fakeActions) ChooseFolder(string, func(string)) {}
+func (f *fakeActions) CopyText(s string)                     { f.copied = s }
+func (f *fakeActions) ClipboardText() string                 { return f.clipboard }
+func (f *fakeActions) ChooseFolder(string, func(string))     {}
 func (f *fakeActions) ShowWindow() {
 	f.shown++
 	if f.onShow != nil {

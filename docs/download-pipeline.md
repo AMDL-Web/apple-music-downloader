@@ -163,8 +163,8 @@ representations. AAC-LC's in-memory transfer never resumes; its retry starts ove
 All pools are process-wide, shared across every job, sized at startup, and not shared
 between backend replicas. The three config keys need a restart to change; the rest are
 fixed sizes in `internal/config` (`MaxParallelDecrypts`, `MaxParallelWrapperRequests`,
-`CatalogRequestsPerSecond`, `CatalogRequestBurst`) and `amcore-go/wrapper`
-(`DefaultPlaybackLimit`, `DefaultManifestLimit`, wired by `internal/wrapper#NewClient`).
+`CatalogRequestsPerSecond`, `CatalogRequestBurst`) and `amcore-hiro-go`'s per-account
+`StoreGate` (wired by `internal/wrapper#Open`).
 A `/key` or `/m3u8` gives up after waiting 10 wrapper request timeouts for its permits,
 however often higher-priority requests overtake it.
 

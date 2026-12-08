@@ -478,8 +478,8 @@ jobs:
 
           cp staged/cli-dist/* upload/packages/
           cli_count=$(find staged/cli-dist -maxdepth 1 -type f | wc -l)
-          if [ "$cli_count" -ne 8 ]; then
-            echo "::error::expected 8 CLI files, got $cli_count"
+          if [ "$cli_count" -ne 9 ]; then
+            echo "::error::expected 9 CLI files, got $cli_count"
             exit 1
           fi
 
@@ -492,15 +492,15 @@ jobs:
             fi
           done
 
-          # Verify expected desktop installers are present.
+          # Verify expected desktop installers are present (all 6 pure-Go platforms).
           test "$(find upload/packages -maxdepth 1 -name 'amdl-desktop-*.dmg' | wc -l)" -eq 2
-          test "$(find upload/packages -maxdepth 1 -name 'amdl-desktop-setup-*.exe' | wc -l)" -eq 1
-          test "$(find upload/packages -maxdepth 1 -name 'amdl-desktop-*-linux-amd64.tar.gz' | wc -l)" -eq 1
-          test "$(find upload/packages -maxdepth 1 -name 'amdl-desktop_*_amd64.deb' | wc -l)" -eq 1
+          test "$(find upload/packages -maxdepth 1 -name 'amdl-desktop-setup-*.exe' | wc -l)" -eq 2
+          test "$(find upload/packages -maxdepth 1 -name 'amdl-desktop-*-linux-*.tar.gz' | wc -l)" -eq 2
+          test "$(find upload/packages -maxdepth 1 -name 'amdl-desktop_*_*.deb' | wc -l)" -eq 2
 
           if [ "$SIGNED_UPDATES" = "true" ]; then
             expected_ver="${VERSION#v}"
-            for target in darwin-arm64 darwin-amd64 linux-amd64 windows-amd64; do
+            for target in darwin-arm64 darwin-amd64 linux-amd64 linux-arm64 windows-amd64 windows-arm64; do
               manifest="upload/manifests/update-${target}.json"
               if [ ! -f "$manifest" ]; then
                 echo "::error::missing signed update manifest $manifest"

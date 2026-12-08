@@ -1,32 +1,29 @@
-# All-in-one single-container deployment for x86_64 NAS and older Linux hosts
-# (such as Synology DSM 7.x on kernel 4.4+, Unraid, TrueNAS, or Debian/Ubuntu
-# servers whose host glibc is older than 2.38 or whose kernel disables user
-# namespaces).
-#
-# Runs both the amdl backend and the built-in native-lite runtime in one
-# unprivileged container — no separate wrapper-manager container, no QEMU, no
-# /dev/kvm, and no --privileged flag.
+# Single-container deployment (now identical to deploy/docker-compose.yml).
+# AMDL runs Apple Music provisioning, login, and FairPlay decryption natively in
+# pure Go — no external wrapper container, no native-lite runtime, no QEMU, no
+# /dev/kvm, and no --privileged flag. Works on both linux/amd64 and linux/arm64
+# NAS hosts (Synology DSM, Unraid, TrueNAS, Raspberry Pi, Debian/Ubuntu).
 #
 #   docker compose -f docker-compose.allinone.yml up -d
 #
 # After starting, open http://<nas-ip>:18080/console/ and sign in on the
 # Account page. Signed-in Apple Music accounts persist under ./data/wrapper
-# across container upgrades.
+# (native account state) across container upgrades.
 services:
   amdl:
-    # Prebuilt linux/amd64 all-in-one image from GHCR. Pin a concrete release
-    # tag such as :2.2.0-allinone if you prefer explicit upgrades.
+    # Prebuilt multi-arch (linux/amd64 + linux/arm64) pure-Go Alpine image from
+    # GHCR. :latest-allinone is kept as an alias of :latest so existing NAS
+    # installations upgrade seamlessly.
     image: ghcr.io/amdl-web/apple-music-downloader:latest-allinone
     # To build locally from source on the NAS (works with Synology DSM's
     # classic docker build without Buildx), uncomment the block below and run
     # from deploy/:
     # build:
     #   context: ..
-    #   dockerfile: deploy/server/Dockerfile.allinone
+    #   dockerfile: deploy/server/Dockerfile
     #   args:
     #     GOPROXY: "https://goproxy.cn,direct"
     #     ALPINE_MIRROR: "https://mirrors.tuna.tsinghua.edu.cn/alpine"
-    #     APT_MIRROR: "mirrors.tuna.tsinghua.edu.cn"
     container_name: amdl-allinone
     restart: unless-stopped
     # Matches amdl's bounded shutdown (~105 s worst case) plus managed wrapper

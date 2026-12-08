@@ -23,6 +23,7 @@ here or its type here disagrees with the page.
 | [install.md](install.md) | runbook | Installing the `amdl` binary on macOS, Linux and Windows: install scripts, Homebrew and Scoop, the wrapper options, the background service, upgrade and uninstall |
 | [deployment.md](deployment.md) | runbook | Docker, all-in-one image, Cloudflare WARP catalog proxy, mounts, `PUID`/`PGID`, config seeding, releases and image tags |
 | [benchmarks.md](benchmarks.md) | record | Measured memory-mode, post-decrypt and end-to-end results |
+| [hiro-benchmarks.md](hiro-benchmarks.md) | record | Local-private Hiro pure-Go in-process benchmark comparison (`SyngUp-Local-Only`) |
 | [references.md](references.md) | reference | Outside practices this repo adopted, adapted or declined, and where they landed |
 
 New pages get a row here in the same commit. The website's build and preview steps

@@ -40,10 +40,10 @@ type IO struct {
 // env is one command's run: its IO, the global flags and the server.
 type env struct {
 	IO
-	ctx     context.Context
-	out     *printer
-	server  string
-	target  string
+	ctx    context.Context
+	out    *printer
+	server string
+	target string
 	// running is the backend this run started for --server embedded.
 	running *local.Running
 	quiet   bool

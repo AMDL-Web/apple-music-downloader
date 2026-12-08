@@ -86,10 +86,9 @@ older than `native-lite`'s `GLIBC_2.38` build baseline) — running an external 
 previously forced either `--privileged` `chroot` or a QEMU KVM virtual machine with
 `/dev/kvm` and a `data.img` disk image.
 
-`deploy/server/Dockerfile.allinone` (`ghcr.io/amdl-web/apple-music-downloader:latest-allinone`,
-`linux/amd64`) eliminates that second container by bundling `amdl` and the pinned
-`native-lite` runtime inside a single unprivileged **Ubuntu 24.04** container (`glibc 2.39`,
-`libcurl4t64`, `gosu`):
+`deploy/server/Dockerfile` (`ghcr.io/amdl-web/apple-music-downloader:latest` and the
+legacy `:latest-allinone` alias, multi-arch `linux/amd64` + `linux/arm64`) now runs Apple
+Music natively in pure Go inside a single lightweight unprivileged **Alpine** container:
 
 - **Zero virtualization or elevated privileges**: no `--privileged`, no `/dev/kvm`, no
   QEMU guest, no Linux user namespaces, and no VMM boot-order race scripts.
@@ -622,9 +621,9 @@ reference when `publish_docker` is disabled).
 
 `Docker Publish` builds linux/amd64 + linux/arm64 for `deploy/server/Dockerfile` and pushes
 to `ghcr.io/amdl-web/apple-music-downloader` with tags `{version}`, `{major}.{minor}`
-and, conditionally, `latest`, plus the `linux/amd64` all-in-one NAS image from
-`deploy/server/Dockerfile.allinone` under `{version}-allinone`, `{major}.{minor}-allinone`
-and, conditionally, `latest-allinone`. It can also be dispatched manually against an existing tag
+and, conditionally, `latest` — plus the backwards-compatible `{version}-allinone`,
+`{major}.{minor}-allinone`, and `latest-allinone` aliases pointing to the same pure-Go
+multi-arch image. It can also be dispatched manually against an existing tag
 to re-issue an image; manual runs do **not** move `latest` unless you tick the option, so
 re-publishing an old version cannot drag `latest` backwards. Releases published by hand
 from the GitHub UI trigger it too, and prereleases never move `latest`.

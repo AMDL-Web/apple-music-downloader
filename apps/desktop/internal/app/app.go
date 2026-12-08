@@ -72,8 +72,8 @@ type App struct {
 	shotScale float32
 	headless  *headlessLoop
 	log       *slog.Logger
-	dirs     mode.Dirs
-	settings mode.Settings
+	dirs      mode.Dirs
+	settings  mode.Settings
 
 	win *mygo.Window
 	// panel is the tray icon's open panel, or nil.

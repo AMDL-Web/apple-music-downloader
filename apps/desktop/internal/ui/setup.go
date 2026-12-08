@@ -37,7 +37,7 @@ type setupForm struct {
 	serverAddr string
 	// serverFrom is when the test of serverAddr that is running began.
 	serverFrom time.Time
-	login loginForm
+	login      loginForm
 
 	serverAddrSig *ui.Signal[string]
 }

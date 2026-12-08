@@ -117,7 +117,7 @@ Open `http://localhost:18080/`, go to **Settings › Account**, set **Session se
   <img src="./docs/assets/architecture.svg" width="100%" alt="AMDL v2.2 pure-Go architecture: four client surfaces talk over /api/v1 REST and SSE to a single zero-FFmpeg Go binary backed by SQLite Schema v10, adaptive 4-stream Range transfers, in-process FairPlay decryption, pure-Go progressive M4A muxing and verification, and a built-in native-lite wrapper">
 </p>
 
-AMDL never stores your Apple password or FairPlay keys: the wrapper serves white-box key templates (`/key`) and Hi-Res device manifests (`/m3u8`), while `internal/fairplay` decrypts samples in-process and streams them directly into the pure-Go progressive M4A muxer so no whole-track plaintext ever touches disk. See [docs/architecture.md](docs/architecture.md) and [docs/download-pipeline.md](docs/download-pipeline.md) for the full track statechart, concurrency pools, and codec fallback chain.
+AMDL runs Apple Music provisioning, FairPlay key acquisition, and hardware-accelerated AES-128-CBC decryption natively in-process via `amcore-hiro-go` and streams samples directly into the pure-Go progressive M4A muxer so no whole-track plaintext ever touches disk. See [docs/architecture.md](docs/architecture.md) and [docs/download-pipeline.md](docs/download-pipeline.md) for the full track statechart, concurrency pools, and codec fallback chain.
 
 Measured performance summary (full methodology, hardware provenance, and historical baselines in [docs/benchmarks.md](docs/benchmarks.md)):
 
@@ -172,4 +172,4 @@ Requires Go (version in [`go.mod`](go.mod)) and Node.js 26 for script tests (`ff
 
 ## License
 
-[AGPL-3.0](LICENSE). `internal/fairplay` is a pure-Go translation of [Temari](https://github.com/WorldObservationLog/Temari) (MIT); see its notice in [`internal/fairplay/doc.go`](internal/fairplay/doc.go).
+[AGPL-3.0](LICENSE). Native Apple Music protocol and FairPlay support is provided by [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go).

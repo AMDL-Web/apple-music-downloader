@@ -235,18 +235,12 @@ wait (at most 75 seconds) and, once a code is submitted, until its verification 
 `needs_2fa` response. With a wrapper-manager it is never written to disk. A wrong code ends
 the login; start again from the password.
 
-With a wrapper amdl runs, login and two-step verification use the guest manager's
-HTTP API on loopback. They do not restart the guest or put credentials in boot
-arguments; `managed.login_residue` is false for manager guests. A login or code
-request is bounded by `internal/wrapperhost#LoginLimit`; the manager's own wait ends
-first and answers `504 upstream_timeout`. A client that closes the login or code request
-cancels the login: the manager stops it and frees the account, so a retry starts at once.
-A new login of an account replaces one that waits for its code. A code that is not six
-digits is `400 invalid_request` and leaves the pending login available. While
-`amdl wrapper stop` has turned the wrapper off, login is `503 wrapper_unavailable`.
-The local manager holds at most ten accounts. Local logout resolves the supplied
-account name to its manager instance id and removes only that account. Updating a bare-lite guest preserves its disk and
-requires login again ([Install](install.md#a-wrapper-amdl-runs)).
+With AMDL's native in-process account manager (`amcore-hiro-go`), login and two-step
+verification run directly inside the backend process without launching any external guest
+or helper daemon. A login or 2FA code request is bounded by the backend's login timeout
+(`internal/wrapper#Open`), and cancelling the HTTP request cancels the in-flight Apple
+login immediately. A code that is not six digits is `400 invalid_request` and leaves the
+pending login available. Local logout removes only the selected account.
 
 ```bash
 curl -X POST http://localhost:18080/api/v1/wrapper/login/{login_id}/2fa \

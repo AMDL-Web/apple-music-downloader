@@ -184,7 +184,7 @@ production containers; DSM `7.4.1-90080`, Linux kernel `4.4.302+`, NVMe `/volume
   `CONFIG_USER_NS` (`unshare(CLONE_NEWUSER)` returns `EINVAL`), blocking
   `wrapper-lite-rootless`, and DSM host `glibc 2.36` / `libstdc++ 6.0.31` is older than
   official `native-lite`'s `GLIBC_2.38` / `GLIBCXX_3.4.32` build baseline. Inside an
-  unprivileged **Ubuntu 24.04** container (`deploy/server/Dockerfile.allinone`, **zero
+  unprivileged **Ubuntu 24.04** container (the historical all-in-one NAS Dockerfile, **zero
   `--privileged`, zero `/dev/kvm`, zero user namespaces**), `native-lite`
   (`runtime-0ac3c62cb78f`) + `amcore-go/wrapperhost v0.3.1` (`NativeHub`) ran cleanly on
   DSM kernel `4.4.302+`.

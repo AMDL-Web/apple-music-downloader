@@ -157,7 +157,9 @@ var configFields = []configField{
 		}},
 	{key: "download.radio_duration_seconds", section: "quality", kind: fieldNumber,
 		labelFn: func() string { return "Live radio recording length" },
-		helpFn:  func() string { return "Seconds to capture from a live Apple Music radio station (0 defaults to 30, max 3600)." },
+		helpFn: func() string {
+			return "Seconds to capture from a live Apple Music radio station (0 defaults to 30, max 3600)."
+		},
 		min: 0, max: 3600, unit: "s"},
 
 	{key: "download.downloads_dir", section: "files", kind: fieldPath, confirm: true, labelFn: locales.FieldDownloadsDirLabel},

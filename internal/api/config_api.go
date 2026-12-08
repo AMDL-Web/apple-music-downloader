@@ -172,6 +172,7 @@ func ensureLeafDir(path string) {
 	}
 	_ = os.Mkdir(path, 0o755)
 }
+
 // isFileAccessError reports an error reading or writing the config file
 // itself (permissions, I/O), as opposed to its content not validating.
 func isFileAccessError(err error) bool {

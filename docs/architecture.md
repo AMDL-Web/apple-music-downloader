@@ -58,8 +58,7 @@ passes it on through `internal/api#Deps`, and the API leaves `/` and `/console/`
 | `internal/jobs` | admission, queue, workers, terminal-state rules, hook dispatch trigger | know about HTTP |
 | `internal/media` | the per-track pipeline: select, fetch, decrypt, remux, tag, finalize; simulate backend | write job rows except through `jobs.Reporter` |
 | `internal/applemusic` | amp-api, the web-player token, catalog and library reads | fail a job because an optional read (motion artwork, a playlist track's album enrichment, a library cover) failed |
-| `internal/wrapper` | the wrapper HTTP client (status, manifests, licenses, lyrics, console login) and the decrypt sessions that run key templates through `internal/fairplay` | |
-| `internal/fairplay` | the pure-Go FairPlay sample decryptor, a translation of Temari v0.5.1 | import other internal packages |
+| `internal/wrapper` | in-process native Apple Music adapter backed by `amcore-hiro-go` (account login/2FA, device slots, subscription status, Hi-Res manifests, FairPlay content keys, live radio) and the decrypt sessions used by `internal/media` | |
 | `internal/db` | SQLite schema, versioned migrations, queries | contain business rules |
 | `internal/domain` | shared types, enums and event type constants | import internal packages other than `internal/config` |
 | `internal/events` | in-process wake signals for streams | carry events (subscribers re-read the store) |
@@ -77,42 +76,28 @@ passes it on through `internal/api#Deps`, and the API leaves `/` and `/console/`
 | `internal/progress` | the clients' stage weights, stage bar, album bar and remaining-time estimate, kept equal to the console's by a test | |
 | `internal/format` | sizes, durations, rates and quality labels the clients show, and which qualities a download asks between | |
 | `internal/capability` | the one table of client capabilities (CLI command, MCP tool, safety) and the operations parsed from the embedded spec | hold behaviour; a capability without an operation runs in its client |
-| `internal/wrapperhost` | the wrapper amdl runs natively on macOS arm64, Linux x86_64 and Windows x86_64 (in-process multi-account `native-lite` hub) or in a QEMU guest elsewhere: pinned downloads from `AMDL-Web/native-lite` and `AMDL-Web/wrapper`, account migration, QEMU arguments, supervisor and HTTP login | ship upstream's files or put a credential on a command line |
 | `internal/demo` | a made-up backend held in memory behind an `http.RoundTripper`, for the products' browser demos | open a port or reach anything outside the process |
 | `internal/local` | the backend run inside a client's process (the desktop app, `amdl --server embedded`): its directories, its config, and the runtime file that lets a second client find it, and the lock that keeps one backend per data directory | |
 
-### 2.1 The wrapper and decryption
+### 2.1 Native Apple Music engine and decryption
 
-The backend holds no Apple account session and no decryption keys of its own. It talks
-over HTTP (`wrapper.address`) to one of two services, which look the same to
-`internal/wrapper#Client`: [wrapper-lite](https://github.com/AMDL-Web/wrapper/tree/amdl) (AMDL-Web's fork, [why](deployment.md#the-wrapper)),
-which holds one logged-in account, or [wrapper-manager
-v2](https://github.com/AMDL-Web/wrapper/tree/amdl/manager), which runs one
-wrapper-lite per account behind a single port (at most 10 accounts) and forwards each
-request to an account whose storefront can serve it. `internal/accounts` reads the
-accounts from `/status` into the `accounts` table; `internal/usertoken` picks the
-media-user-token of each. The managed wrapper (`internal/wrapperhost`) runs an in-process
-multi-account `native-lite` HTTP hub directly on macOS arm64, Linux x86_64 and Windows
-x86_64 (supervising one `native-lite-server` per account), or wrapper-manager in a QEMU
-guest on other hosts. What the backend asks for:
+The backend embeds `amcore-hiro-go` directly in process via `internal/wrapper#Client`
+(`internal/wrapper#Open`) with zero external wrapper daemon, QEMU guest, or
+`native-lite` runtime. `internal/accounts` reads accounts directly from the native manager;
+`internal/usertoken` reads each account's media-user-token directly from the native session
+cache. What the native engine supplies:
 
-- `/key`: for each FairPlay key URI, a white-box template (`ctx` and `state`). The client
-  caches templates across jobs, and `internal/fairplay#Template` decrypts samples in
-  this process, so decryption needs no wrapper request per sample and is limited by CPUs,
-  not by the wrapper. `/key` and `/m3u8` share one lock in wrapper-lite, so the client
-  keeps at most 2 of them in flight, at most 1 of them `/m3u8`: a batch of quality probes
-  never holds both permits while a `/key` waits. A `/key` or `/m3u8` waits at most 10
-  request timeouts (`playbackWaitTimeouts`) for its permits and then has its full request
-  timeout, so the wait does not use up a `/key`'s retries. A template fetch shared by
-  several tracks keeps running while any of them waits for it and stops once all have
-  given up.
-- `/m3u8`: the device master playlist, asked for only by a Hi-Res Lossless track whose
-  ALAC may exceed 48 kHz, because the web player's playlist can omit the higher
-  renditions; every other master playlist comes from the catalog response.
-- `/lyrics`, `/webplayback` (the AAC-LC fallback) and `/license` (Widevine), 4 at a time,
-  only when the backend cannot send them to Apple itself: it has no media-user-token
-  ([The media-user-token](configuration.md#the-media-user-token)), or Apple refused the one
-  it read. With a token, lyrics come from amp-api and the AAC-LC playlist and license from
+- **FairPlay keys (`Key`)**: for each FairPlay `skd://` key URI, `amcore-hiro-go` performs
+  SPC v2 / CKC acquisition directly against Apple's FPS endpoint and returns a hardware-accelerated
+  AES-128-CBC content key (`amcore-hiro-go/fairplay`). Keys are cached in memory and on disk
+  (`KeyStore`) across jobs, and sample decryption runs directly inside this process bounded
+  only by CPU cores.
+- **Device manifests (`M3U8`)**: fetched via native `subPlaybackDispatch` for Hi-Res ALAC
+  and codecs absent from catalog `enhancedHls`, with single-flight deduplication and LRU
+  caching across tracks.
+- **AMP tokens, lyrics & subscriptions**: `Media-User-Token` is exchanged natively via
+  signed-actions `/apiToken` -> `createMusicToken` and persisted in `session.json`, with
+  automatic refresh on 401/403.
   the web player's `play.music.apple.com` and `play.itunes.apple.com`
   (`internal/media#playbackClient`).
 - `/status`: connectivity, the storefront regions served, and for a wrapper-manager
@@ -382,8 +367,8 @@ so it stays valid when files inside the package are split.
 | How are jobs queued, run, cancelled and retried? | `internal/jobs#Manager` |
 | How is one track downloaded, decrypted, remuxed and tagged? | `internal/media#Downloader` |
 | Which Apple host answers a request? | `internal/applemusic#ampAPIBase`, `internal/applemusic#CatalogClient.doWithWebAuth` |
-| How does amdl talk to the wrapper? | `internal/wrapper#Client` |
-| How are samples decrypted? | `internal/fairplay#Template` |
+| How does amdl run Apple Music natively? | `internal/wrapper#Client`, `internal/wrapper#Open` |
+| How are samples decrypted? | `internal/wrapper#SampleDecrypter` |
 | Where are jobs stored, and how does the schema migrate? | `internal/db#Store` |
 | How is config loaded and validated? | `internal/config#Load`, `internal/config#Config.Validate` |
 | What do job hooks send? | `internal/hooks#Dispatcher` |
@@ -393,5 +378,4 @@ so it stays valid when files inside the package are split.
 | How does the terminal interface work? | `apps/amdl/internal/tui#Run` |
 | How do the clients call the API? | `internal/client#Client` |
 | How does a client run the backend on this machine? | `internal/local#Backend` |
-| How does amdl run a wrapper in QEMU or natively? | `internal/wrapperhost#Supervisor` |
 | How is the website built? | `apps/site/build.mjs#renderPage` |

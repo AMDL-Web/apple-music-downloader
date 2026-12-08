@@ -93,8 +93,8 @@ type Server struct {
 	console           http.Handler
 	artistCacheMu     sync.Mutex
 	artistCache       map[string]cachedDiscography
-	hooks   HooksService
-	restart func()
+	hooks             HooksService
+	restart           func()
 	// now is the clock of GET /system uptime and the GET /stats window and
 	// cache; nil means time.Now.
 	now        func() time.Time

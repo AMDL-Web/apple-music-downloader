@@ -20,8 +20,8 @@ import (
 	"amdl/internal/config"
 	"amdl/internal/domain"
 	"amdl/internal/wrapper"
-	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 	mp4ff "github.com/Eyevinn/mp4ff/mp4"
+	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 	"github.com/zhaarey/go-mp4tag"
 )
 

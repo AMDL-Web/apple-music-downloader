@@ -1,5 +1,8 @@
 # AMDL Hiro（G4 纯 Go 进程内原生方案）实测对比报告（私有）
 
+> Type: record
+> Verified at ebbd522b on 2026-12-08; snapshot, not maintained.
+>
 > **保密声明（`SyngUp-Local-Only`）**：本文档仅用于 `lyjw` 本机私有验证与架构演进对照，**严禁**合入公开 `main` 分支、写入公开 `README.md` / `docs/benchmarks.md`、推送至公开远端或上传公网 Artideck。
 
 ## 1. 测试基线与同步状态

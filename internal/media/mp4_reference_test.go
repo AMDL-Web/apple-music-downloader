@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 	"github.com/Eyevinn/mp4ff/mp4"
+	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
 
 // Test-only MP4 fixture and external ffmpeg oracle helpers shared across

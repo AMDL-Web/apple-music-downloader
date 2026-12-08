@@ -25,7 +25,7 @@ DEV_DIR := data/dev
 DEV_LISTEN := 127.0.0.1:18080
 DOCKER_IMAGE ?= amdl-backend:dev
 
-.PHONY: help build run dev fmt fmt-check vet i18n-check tui-web test test-short cover race lint vuln node-test verify check console-e2e temaridiff guestboot upgradecheck docker dist dist-check desktop desktop-web site
+.PHONY: help build run dev fmt fmt-check vet i18n-check tui-web test test-short cover race lint vuln node-test verify check console-e2e upgradecheck docker dist dist-check desktop desktop-web site
 
 help: ## List the targets
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{ printf "  %-13s %s\n", $$1, $$2 }'
@@ -59,9 +59,8 @@ fmt-check: ## Fail if any Go file is not gofmt-formatted
 		exit 1; \
 	fi
 
-vet: ## go vet every package, cross-OS (windows/darwin) backend packages, the desktop browser build, MyGo vet, and guest boot test
+vet: ## go vet every package, cross-OS (windows/darwin) backend packages, the desktop browser build, and MyGo vet
 	$(GO) vet ./...
-	$(GO) vet -tags guestboot ./internal/wrapperhost/
 	GOOS=windows $(GO) vet ./internal/... ./apps/amdl/...
 	GOOS=darwin $(GO) vet ./internal/... ./apps/amdl/...
 	GOOS=js GOARCH=wasm $(GO) vet ./apps/desktop/...
@@ -156,16 +155,6 @@ check: fmt-check build vet i18n-check lint tui-web test race vuln node-test ## T
 console-e2e: ## Run the console's browser tests (Playwright)
 	cd apps/console/e2e && npm ci && GO=$(GO) npm test
 
-temaridiff: ## Compare internal/fairplay with upstream Temari (own CI job; downloads Temari's cdylib)
-	cd tools/temaridiff && $(GO) test -count=1 ./...
-
-# TestGuestBoot downloads the pinned guest and payload (about 80 MB, kept in
-# GUESTBOOT_CACHE_DIR when set) and boots them; without KVM it takes ten minutes
-# or more. CI runs it as its own job (.github/actions/guestboot), so `make check`
-# leaves it out. Its environment variables are listed in the test file.
-guestboot: ## Boot the pinned wrapper guest in QEMU and wait for its manager (needs qemu and network; its own CI job)
-	$(GO) test -tags guestboot -run '^TestGuestBoot$$' -count=1 -timeout 30m -v ./internal/wrapperhost/
-
 # Starts the build on the files the newest release wrote (a server install, the
 # embedded backend, a desktop install with a retired guest); see
 # tools/upgradecheck/run.sh. Downloads that release with gh. CI runs it as its
@@ -178,15 +167,12 @@ upgradecheck: build ## Start this build on the files the newest release wrote (n
 	@test -n "$(PREV)" || { echo "upgradecheck: no release found (gh release list failed or took over 60 s); set PREV=<tag>" >&2; exit 1; }
 	tools/upgradecheck/run.sh "$(PREV)" bin/amdl
 
-docker: ## Build the server image locally (single arch, not pushed)
+docker: ## Build the pure-Go server image locally (single arch, not pushed)
 	docker build -f deploy/server/Dockerfile -t $(DOCKER_IMAGE) .
 
-docker-allinone: ## Build the all-in-one linux/amd64 NAS image locally (not pushed)
-	docker build -f deploy/server/Dockerfile.allinone -t $(DOCKER_IMAGE)-allinone .
-
-# The platforms the release attaches an amdl binary for. modernc.org/sqlite is
-# pure Go, so CGO_ENABLED=0 cross-compiles each from any host.
-DIST_TARGETS = linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64
+# The platforms the release attaches an amdl binary for. Both modernc.org/sqlite
+# and amcore-hiro-go are pure Go, so CGO_ENABLED=0 cross-compiles all six targets.
+DIST_TARGETS = linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64
 
 dist: ## Cross-compile amdl for every release platform into dist/, one archive each plus SHA256SUMS
 	@rm -rf dist && mkdir -p dist
@@ -202,8 +188,8 @@ dist: ## Cross-compile amdl for every release platform into dist/, one archive e
 	done
 	@cd dist && { sha256sum *.tar.gz *.zip 2>/dev/null || shasum -a 256 *.tar.gz *.zip; } > SHA256SUMS
 
-# What a release attaches: five archives, SHA256SUMS, amdl.rb and amdl.json.
-DIST_FILES = 8
+# What a release attaches: six archives, SHA256SUMS, amdl.rb and amdl.json.
+DIST_FILES = 9
 
 dist-check: ## Build and render the release files as a release does, for a made-up version, and count them
 	@$(MAKE) --no-print-directory dist VERSION=v0.0.0-ci
