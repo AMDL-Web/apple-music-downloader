@@ -558,25 +558,7 @@ func (a *App) languageSettingRow(k *Tokens) {
 			)
 			for _, choice := range choices {
 				ch := choice
-				item := sel.Item(ch.label).Style(
-					style.Height(28), style.Padding(0, 10, 0, 10),
-					style.Radius(radiusControl), style.Align(style.Center),
-					style.Cursor(style.CursorPointer),
-					style.Checked(style.Background(k.Raise)),
-					style.Focused(style.Background(k.Accent)),
-				)
-				item.Children(func() {
-					ui.Text(ch.label).Style(
-						style.FontSize(12.5),
-						style.TextColor(func() style.Color {
-							if item.Focused() {
-								return k.AccentInk
-							}
-							return k.Fg
-						}),
-						style.SingleLine(true),
-					)
-				})
+				styleSelectItem(k, sel.Item(ch.label), ch.label, func() bool { return curSig.Get() == ch.label })
 			}
 		})
 		trigger.OnChange(func() {
