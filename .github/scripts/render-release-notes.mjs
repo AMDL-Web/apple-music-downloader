@@ -97,7 +97,7 @@ function renderDownloadsFooter({ version, prerelease, docker = true, repo }) {
     '',
     '## Packages & Install · 安装包与说明',
     '',
-    `- **Desktop app / 桌面端**: \`amdl-desktop-*\` for macOS (\`.dmg\`, Apple Silicon \`arm64\` / Intel \`amd64\`), Windows (\`-setup-*.exe\`), and Linux (\`.deb\`, \`.tar.gz\`). No external runtime tools (such as FFmpeg) are required. Packages are not yet code-signed, so the OS prompts once on first launch:`,
+    `- **Desktop app / 桌面端**: \`amdl-desktop-*\` for macOS (\`.dmg\`, Apple Silicon \`arm64\` / Intel \`amd64\`), Windows (\`-setup-*.exe\`, portable \`.tar.gz\`), and Linux (\`.deb\`, \`.tar.gz\`). No external runtime tools (such as FFmpeg) are required. Packages are not yet code-signed, so the OS prompts once on first launch:`,
     '  - **macOS**: drag **AMDL** to Applications and open it. If Gatekeeper blocks it, allow it in *System Settings › Privacy & Security › Open Anyway*, or run `xattr -dr com.apple.quarantine /Applications/AMDL.app`.（首次打开若被拦，请在「系统设置 › 隐私与安全性」点击「仍要打开」，或执行上述 `xattr` 命令。）',
     '  - **Windows**: click *More info › Run anyway* when SmartScreen prompts.（SmartScreen 提示时点「更多信息 › 仍要运行」。）',
     `- **CLI & Server / 命令行与服务端**: ${cliParts.join(' · ')}`,

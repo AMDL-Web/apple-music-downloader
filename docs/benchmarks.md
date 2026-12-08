@@ -2,13 +2,13 @@
 
 > Type: record
 >
-> Verified at 99406277 on 2026-12-08 (v2.2.3 3-run clean live perftrace downloads & zero-CGO Plan 9
+> Verified at 99406277 on 2026-12-08 (v2.3.0 3-run clean live perftrace downloads & zero-CGO Plan 9
 > assembly kernels), at 71b51d3b on 2026-12-06 (v2.2.1 5-host/6-tier fused decryption & Enhanced HLS
 > overlap benchmarks), at a1c1a39c on 2026-12-05 (v2.2.0 verified benchmarks), at 72994e3 on
 > 2026-11-01 (memory modes after in-process decryption), and at a6a6b46 on 2026-08-10 (earlier
 > baseline sections); snapshot, not maintained.
 
-Verified performance measurements across v2.2.3 (3-run clean live end-to-end `perftrace`
+Verified performance measurements across v2.3.0 (3-run clean live end-to-end `perftrace`
 benchmarks with built-in `native-lite`, `extend[songs]=extendedAssetUrls` album fast path,
 and all three zero-CGO Plan 9 `amd64`/`arm64` assembly kernels), v2.2.1 (fused fragment
 decryption, parallel ALAC Rice verification, converged Enhanced HLS download/decrypt overlap
@@ -16,7 +16,7 @@ across 5 hosts and 6 storage tiers), v2.2.0 (pure-Go muxing/verification, live C
 concurrent Range downloading, 3-OS native wrapper soak, SQLite Schema v10, and Synology
 DS923+ weak-CPU NAS benchmarks), followed by the historical v2.0 and v1.x baseline snapshots.
 
-## v2.2.3 live end-to-end download & zero-CGO assembly benchmarks
+## v2.3.0 live end-to-end download & zero-CGO assembly benchmarks
 
 Measured on 2026-12-08 at `99406277` (`amcore-go v0.2.3`, `wrapperhost v0.3.2`, including
 PR `#315`, `#316`, `#318`, `#319`) on an AMD Ryzen 9 9900X (24 threads, Linux `amd64`, Btrfs
