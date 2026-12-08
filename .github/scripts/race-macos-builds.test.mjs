@@ -458,3 +458,46 @@ test('cleanupRaceRuns cancels workers mid-dispatch using persisted IDs and pre-r
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('forwards arch in dispatch inputs and verifies per-arch artifactName', async () => {
+  const dispatchedInputs = [];
+  const fetchImpl = async (url, init = {}) => {
+    const method = init.method || 'GET';
+    if (method === 'POST' && url.endsWith('/dispatches')) {
+      const body = JSON.parse(init.body);
+      dispatchedInputs.push(body.inputs);
+      return jsonResponse(200, { workflow_run_id: body.inputs.runner === 'hosted' ? 1101 : 1102 });
+    }
+    if (method === 'GET' && url.endsWith('/actions/runs/1101')) {
+      return jsonResponse(200, { id: 1101, status: 'completed', conclusion: 'success' });
+    }
+    if (method === 'GET' && url.endsWith('/actions/runs/1102')) {
+      return jsonResponse(200, { id: 1102, status: 'queued', conclusion: null });
+    }
+    if (method === 'GET' && url.includes('/actions/runs/1101/artifacts')) {
+      return jsonResponse(200, {
+        artifacts: [{ id: 11, name: 'desktop-macOS-arm64', expired: false }],
+      });
+    }
+    if (method === 'POST' && url.endsWith('/actions/runs/1102/cancel')) {
+      return jsonResponse(202, {});
+    }
+    throw new Error(`unexpected request: ${method} ${url}`);
+  };
+
+  const result = await raceMacOSBuilds(
+    baseOpts(fetchImpl, {
+      raceId: '999-1-arm64',
+      arch: 'arm64',
+      artifactName: 'desktop-macOS-arm64',
+    }),
+  );
+  assert.equal(result.winner.runId, 1101);
+  assert.deepEqual(
+    dispatchedInputs.map((i) => ({ runner: i.runner, arch: i.arch, race_id: i.race_id })),
+    [
+      { runner: 'hosted', arch: 'arm64', race_id: '999-1-arm64-hosted' },
+      { runner: 'self-hosted', arch: 'arm64', race_id: '999-1-arm64-self-hosted' },
+    ],
+  );
+});

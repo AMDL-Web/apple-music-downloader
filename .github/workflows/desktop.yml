@@ -8,21 +8,22 @@ name: Desktop
 # job. Run by hand via workflow_dispatch to rehearse (upload=false) or upload
 # directly to an existing release tag (upload=true).
 #
-# macOS runner routing (parallel race):
-#   1. macos-race probes whether a repository self-hosted macOS runner
+# macOS runner routing (per-arch parallel race):
+#   1. macos-probe checks whether a repository self-hosted macOS runner
 #      ([self-hosted, macOS, amdl-macos]) is online (via MACOS_RUNNER_PROBE_TOKEN
 #      with Administration: Read-only).
 #   2. When an online self-hosted runner is available (and not disabled via
-#      vars.MACOS_SELF_HOSTED_ENABLED=false), macos-race dispatches two isolated
-#      desktop-macos-worker.yml runs in parallel — one on GitHub's official
-#      macos-latest runner and one on [self-hosted, macOS, amdl-macos].
-#   3. Whichever worker finishes first with a verified desktop-macOS artifact
-#      wins; macos-race cancels the slower run immediately (even if still
-#      queued), attaches the winning desktop-macOS artifact to this run, and
-#      performs the single authoritative release upload when upload=true.
+#      vars.MACOS_SELF_HOSTED_ENABLED=false), macos-race runs a [arm64, amd64]
+#      matrix in parallel. Each arch dispatches two isolated
+#      desktop-macos-worker.yml runs — one on GitHub's official macos-latest
+#      runner and one on [self-hosted, macOS, amdl-macos].
+#   3. Whichever worker finishes first with a verified desktop-macOS-<arch>
+#      artifact wins; macos-race cancels the slower run immediately (even if
+#      still queued), attaches the winning desktop-macOS-<arch> artifact to this
+#      run, and performs the single authoritative release upload when upload=true.
 #   4. If the self-hosted runner is offline, disabled, on a fork, missing the
-#      probe token, or worker dispatch is unavailable, build-macos runs directly
-#      on macos-latest without dispatch overhead.
+#      probe token, or worker dispatch is unavailable, build-macos runs the
+#      [arm64, amd64] matrix directly on macos-latest without dispatch overhead.
 on:
   workflow_call:
     inputs:
@@ -94,20 +95,14 @@ jobs:
           mygo-updater-public-key: ${{ vars.MYGO_UPDATER_PUBLIC_KEY }}
           mygo-updater-private-key: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
 
-  macos-race:
-    name: macOS (race)
+  macos-probe:
+    name: macOS (probe)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: write
-      actions: write
+    timeout-minutes: 10
     outputs:
       use_self_hosted: ${{ steps.pick.outputs.use_self_hosted }}
       macos_mode: ${{ steps.pick.outputs.macos_mode }}
       reason: ${{ steps.pick.outputs.reason }}
-      fallback_direct: ${{ steps.pick.outputs.use_self_hosted != 'true' || steps.race.outputs.fallback_direct == 'true' }}
-      winner_runner: ${{ steps.race.outputs.winner_runner }}
-      winner_run_id: ${{ steps.race.outputs.winner_run_id }}
     steps:
       - name: Check the version
         env:
@@ -122,9 +117,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
-          sparse-checkout: |
-            .github/scripts/select-macos-runner.mjs
-            .github/scripts/race-macos-builds.mjs
+          sparse-checkout: .github/scripts/select-macos-runner.mjs
           sparse-checkout-cone-mode: false
           fetch-depth: 1
 
@@ -160,9 +153,39 @@ jobs:
             node .github/scripts/select-macos-runner.mjs
           rm -f "$runners_file"
 
+  macos-race:
+    name: macOS (${{ matrix.arch }} race)
+    needs: macos-probe
+    if: ${{ needs.macos-probe.outputs.use_self_hosted == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      actions: write
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, amd64]
+    outputs:
+      fallback_direct: ${{ steps.race.outputs.fallback_direct }}
+      winner_runner: ${{ steps.race.outputs.winner_runner }}
+      winner_run_id: ${{ steps.race.outputs.winner_run_id }}
+    steps:
+      - name: Checkout macOS race scripts
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: .github/scripts/race-macos-builds.mjs
+          sparse-checkout-cone-mode: false
+          fetch-depth: 1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+
       - name: Race official and self-hosted macOS builds
         id: race
-        if: steps.pick.outputs.use_self_hosted == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           WORKER_WORKFLOW: desktop-macos-worker.yml
@@ -171,58 +194,59 @@ jobs:
           VERSION: ${{ inputs.version }}
           COMMIT: ${{ inputs.commit }}
           BUILD_DATE: ${{ inputs.build_date }}
-          RACE_ID: ${{ github.run_id }}-${{ github.run_attempt }}
-          STATE_FILE: ${{ runner.temp }}/macos-race-state.json
+          ARCH: ${{ matrix.arch }}
+          ARTIFACT_NAME: desktop-macOS-${{ matrix.arch }}
+          RACE_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}
+          STATE_FILE: ${{ runner.temp }}/macos-race-state-${{ matrix.arch }}.json
         run: node .github/scripts/race-macos-builds.mjs
 
       - name: Cancel lingering macOS worker runs
-        if: always() && steps.pick.outputs.use_self_hosted == 'true'
+        if: always()
         env:
           GH_TOKEN: ${{ github.token }}
-          STATE_FILE: ${{ runner.temp }}/macos-race-state.json
+          STATE_FILE: ${{ runner.temp }}/macos-race-state-${{ matrix.arch }}.json
         run: node .github/scripts/race-macos-builds.mjs --cleanup
 
       - name: Download winning macOS artifact
-        if: steps.pick.outputs.use_self_hosted == 'true' && steps.race.outputs.fallback_direct != 'true'
+        if: steps.race.outputs.fallback_direct != 'true'
         uses: actions/download-artifact@v8
         with:
-          name: desktop-macOS
+          name: desktop-macOS-${{ matrix.arch }}
           run-id: ${{ steps.race.outputs.winner_run_id }}
           github-token: ${{ github.token }}
           path: apps/desktop/out
 
       - name: Verify winning macOS artifact layout
-        if: steps.pick.outputs.use_self_hosted == 'true' && steps.race.outputs.fallback_direct != 'true'
+        if: steps.race.outputs.fallback_direct != 'true'
         env:
+          ARCH: ${{ matrix.arch }}
           SIGNED_UPDATES: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY != '' }}
         run: |
           set -eu
-          for arch in arm64 amd64; do
-            dmg=$(find apps/desktop/out/packages -maxdepth 1 -name "*-${arch}.dmg" | head -n 1)
-            if [ -z "$dmg" ]; then
-              echo "::error::winning macOS artifact missing DMG for $arch"
-              exit 1
-            fi
-            if [ "$SIGNED_UPDATES" = "true" ]; then
-              arc=$(find apps/desktop/out/packages -maxdepth 1 -name "*-darwin-${arch}.tar.gz" | head -n 1)
-              test -f "$arc"
-              test -f "apps/desktop/out/manifests/update-darwin-${arch}.json"
-            fi
-          done
+          dmg=$(find apps/desktop/out/packages -maxdepth 1 -name "*-${ARCH}.dmg" | head -n 1)
+          if [ -z "$dmg" ]; then
+            echo "::error::winning macOS artifact missing DMG for $ARCH"
+            exit 1
+          fi
+          if [ "$SIGNED_UPDATES" = "true" ]; then
+            arc=$(find apps/desktop/out/packages -maxdepth 1 -name "*-darwin-${ARCH}.tar.gz" | head -n 1)
+            test -f "$arc"
+            test -f "apps/desktop/out/manifests/update-darwin-${ARCH}.json"
+          fi
           ls -la apps/desktop/out/packages
           if [ -d apps/desktop/out/manifests ]; then ls -la apps/desktop/out/manifests; fi
 
       - name: Attach winning macOS artifact to run
-        if: steps.pick.outputs.use_self_hosted == 'true' && steps.race.outputs.fallback_direct != 'true'
+        if: steps.race.outputs.fallback_direct != 'true'
         uses: actions/upload-artifact@v7
         with:
-          name: desktop-macOS
+          name: desktop-macOS-${{ matrix.arch }}
           path: apps/desktop/out
           overwrite: true
           if-no-files-found: error
 
       - name: Upload winning macOS packages to release
-        if: steps.pick.outputs.use_self_hosted == 'true' && steps.race.outputs.fallback_direct != 'true' && (inputs.upload == true || inputs.upload == 'true')
+        if: steps.race.outputs.fallback_direct != 'true' && (inputs.upload == true || inputs.upload == 'true')
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
@@ -240,13 +264,17 @@ jobs:
           fi
 
   build-macos:
-    name: macOS
-    needs: macos-race
-    if: ${{ !cancelled() && needs.macos-race.result == 'success' && needs.macos-race.outputs.fallback_direct == 'true' }}
+    name: macOS (${{ matrix.arch }})
+    needs: [macos-probe, macos-race]
+    if: ${{ !cancelled() && needs.macos-probe.result == 'success' && (needs.macos-probe.outputs.use_self_hosted != 'true' || needs.macos-race.outputs.fallback_direct == 'true') }}
     runs-on: macos-latest
     timeout-minutes: 25
     permissions:
       contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, amd64]
     steps:
       - name: Checkout source
         uses: actions/checkout@v7
@@ -258,13 +286,14 @@ jobs:
         uses: ./.github/actions/desktop-build
         with:
           target-os: macOS
-          platforms: 'darwin/arm64,darwin/amd64'
+          platforms: darwin/${{ matrix.arch }}
           files: '*/*.dmg'
-          count: '2'
+          count: '1'
           version: ${{ inputs.version }}
           commit: ${{ inputs.commit }}
           build-date: ${{ inputs.build_date }}
-          cache-scope: desktop-macOS-hosted
+          cache-scope: desktop-macOS-hosted-${{ matrix.arch }}
+          artifact-name: desktop-macOS-${{ matrix.arch }}
           upload: ${{ inputs.upload }}
           gh-token: ${{ github.token }}
           mygo-updater-public-key: ${{ vars.MYGO_UPDATER_PUBLIC_KEY }}
