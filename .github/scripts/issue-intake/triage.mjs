@@ -22,6 +22,7 @@ import {
   detectHarm,
   detectSecrets,
   githubRest,
+  hasIntakeOptOutCheckbox,
   isBotActor,
   isNoopFollowup,
   latestHumanCommentId,
@@ -222,6 +223,28 @@ export async function runTriage({
       shouldAnalyze: false,
       shouldPublish: true,
       targetLabel: 'intake: needs-human',
+      addFlags: [],
+    };
+  }
+
+  // 0ms author opt-out from issue template checkbox (checked only on newly opened
+  // issues so maintainers can remove `intake: paused` later to resume automation).
+  if (
+    !isManualDispatch &&
+    eventName === 'issues' &&
+    eventPayload?.action === 'opened' &&
+    hasIntakeOptOutCheckbox(issue.body ?? '')
+  ) {
+    return {
+      verdict: 'opt_out',
+      reason: 'Issue author opted out of automated intake via issue template checkbox.',
+      issueNumber,
+      latestHumanCommentId: latestHumanId,
+      botReplyCount,
+      labels,
+      shouldAnalyze: false,
+      shouldPublish: true,
+      targetLabel: 'intake: paused',
       addFlags: [],
     };
   }
