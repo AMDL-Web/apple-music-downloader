@@ -170,20 +170,14 @@ func (a *App) syncGuideDialog(k *Tokens) {
 
 			selectedIDs := func() []string {
 				_ = selTick.Get()
-				var ids []string
-				for _, acc := range a.activeAccounts() {
-					if g.selected[acc.ID] {
-						ids = append(ids, acc.ID)
-					}
-				}
-				if g.source == syncGuideFromAccount && g.accountID != "" && !slices.Contains(ids, g.accountID) && g.selected[g.accountID] {
-					ids = append(ids, g.accountID)
-				}
-				return ids
+				return a.syncGuideAffectedIDs(g, false)
 			}
 			hasStaleAnchor := func() bool {
 				_ = a.sig.rev.Get()
-				for _, id := range selectedIDs() {
+				_ = selTick.Get()
+				masterOn, _ := a.masterLibrarySyncEnabled()
+				willEnableMaster := g.source == syncGuideFromMaster || (alsoMasterSig.Get() && !masterOn)
+				for _, id := range a.syncGuideAffectedIDs(g, willEnableMaster) {
 					if a.syncAnchorSize(id) > 0 {
 						return true
 					}
@@ -290,20 +284,48 @@ func (a *App) syncGuideDialog(k *Tokens) {
 	})
 }
 
+// syncGuideAffectedIDs returns every active account that will be polling once
+// g is confirmed. When triggered from an account row with master-switch
+// coordination enabled, other active accounts whose LibrarySync switch is
+// already on will also start polling and must be included in stale-checkpoint
+// checks and resets.
+func (a *App) syncGuideAffectedIDs(g *syncGuideState, willEnableMaster bool) []string {
+	var ids []string
+	switch g.source {
+	case syncGuideFromAccount:
+		if g.accountID != "" && g.selected[g.accountID] {
+			ids = append(ids, g.accountID)
+		}
+		if willEnableMaster {
+			for _, acc := range a.activeAccounts() {
+				if acc.LibrarySync && !slices.Contains(ids, acc.ID) {
+					ids = append(ids, acc.ID)
+				}
+			}
+		}
+	default:
+		for _, acc := range a.activeAccounts() {
+			if g.selected[acc.ID] {
+				ids = append(ids, acc.ID)
+			}
+		}
+	}
+	return ids
+}
+
 func (a *App) applySyncGuide(g *syncGuideState) {
 	if g == nil {
 		return
 	}
 	var enableAccounts, disableAccounts, resetAccounts []string
 	resetStale := g.startMode == 0
+	masterOn, _ := a.masterLibrarySyncEnabled()
+	enableMaster := g.source == syncGuideFromMaster || (g.alsoMaster && !masterOn)
 
 	switch g.source {
 	case syncGuideFromAccount:
 		if g.accountID != "" {
 			enableAccounts = append(enableAccounts, g.accountID)
-			if resetStale && a.syncAnchorSize(g.accountID) > 0 {
-				resetAccounts = append(resetAccounts, g.accountID)
-			}
 		}
 	default:
 		for _, acc := range a.activeAccounts() {
@@ -312,16 +334,18 @@ func (a *App) applySyncGuide(g *syncGuideState) {
 				if !acc.LibrarySync {
 					enableAccounts = append(enableAccounts, acc.ID)
 				}
-				if resetStale && a.syncAnchorSize(acc.ID) > 0 {
-					resetAccounts = append(resetAccounts, acc.ID)
-				}
 			} else if acc.LibrarySync {
 				disableAccounts = append(disableAccounts, acc.ID)
 			}
 		}
 	}
+	if resetStale {
+		for _, id := range a.syncGuideAffectedIDs(g, enableMaster) {
+			if a.syncAnchorSize(id) > 0 {
+				resetAccounts = append(resetAccounts, id)
+			}
+		}
+	}
 
-	masterOn, _ := a.masterLibrarySyncEnabled()
-	enableMaster := g.source == syncGuideFromMaster || (g.alsoMaster && !masterOn)
 	a.Store.EnableLibrarySync(enableMaster, enableAccounts, disableAccounts, resetAccounts)
 }

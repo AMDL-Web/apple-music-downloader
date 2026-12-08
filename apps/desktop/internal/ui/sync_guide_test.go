@@ -76,10 +76,16 @@ func (f *fakeSyncGuideBackend) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		f.requestOrder = append(f.requestOrder, "POST /api/v1/library-sync/reset:"+body.Account)
 		f.anchorSizes[body.Account] = 0
-		testkit.Reply(w, http.StatusOK, map[string]any{"account": body.Account, "cleared": true})
+		testkit.Reply(w, http.StatusOK, map[string]any{"account": body.Account, "cleared": 50})
 	default:
 		testkit.Reply(w, http.StatusOK, map[string]any{})
 	}
+}
+
+func (f *fakeSyncGuideBackend) isMasterOn() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.masterOn
 }
 
 func (f *fakeSyncGuideBackend) requests() []string {
@@ -155,7 +161,7 @@ func TestSyncGuideFromMasterFirstTimeAndCancel(t *testing.T) {
 	run(func() bool {
 		tt.Frame()
 		enabled, _ := a.Store.Config.Value("library_sync.enabled").(bool)
-		return enabled && a.Store.Server.Accounts[0].LibrarySync && !a.Store.AccountChanging()
+		return enabled && fake.isMasterOn() && !a.Store.Config.Saving["library_sync.enabled"] && a.Store.Server.Accounts[0].LibrarySync && !a.Store.AccountChanging()
 	})
 	tt.Frame()
 	reqs := fake.requests()
@@ -201,7 +207,7 @@ func TestSyncGuideStaleAnchorDefaultsToStartFreshAndResetsFirst(t *testing.T) {
 	run(func() bool {
 		tt.Frame()
 		enabled, _ := a.Store.Config.Value("library_sync.enabled").(bool)
-		return enabled && !a.Store.AccountChanging()
+		return enabled && fake.isMasterOn() && !a.Store.Config.Saving["library_sync.enabled"] && !a.Store.AccountChanging()
 	})
 	reqs := fake.requests()
 	if len(reqs) != 2 || reqs[0] != "POST /api/v1/library-sync/reset:a1" || reqs[1] != "PUT /api/v1/config" {
@@ -237,7 +243,7 @@ func TestSyncGuideFromAccountCoordinatesMasterSwitch(t *testing.T) {
 	run(func() bool {
 		tt.Frame()
 		enabled, _ := a.Store.Config.Value("library_sync.enabled").(bool)
-		return enabled && a.Store.Server.Accounts[0].LibrarySync && !a.Store.AccountChanging()
+		return enabled && fake.isMasterOn() && !a.Store.Config.Saving["library_sync.enabled"] && a.Store.Server.Accounts[0].LibrarySync && !a.Store.AccountChanging()
 	})
 	tt.Frame()
 
@@ -303,10 +309,74 @@ func TestSyncGuideContinueCheckpointAndDynamicStaleToggle(t *testing.T) {
 	run(func() bool {
 		tt.Frame()
 		enabled, _ := a.Store.Config.Value("library_sync.enabled").(bool)
-		return enabled && !a.Store.AccountChanging()
+		return enabled && fake.isMasterOn() && !a.Store.Config.Saving["library_sync.enabled"] && !a.Store.AccountChanging()
 	})
 	reqs := fake.requests()
 	if len(reqs) != 1 || reqs[0] != "PUT /api/v1/config" {
 		t.Fatalf("expected no reset when continuing from last checkpoint, got %v", reqs)
+	}
+}
+
+// When enabling a fresh account B from the Accounts page while the master
+// switch is off and another active account A already has LibrarySync enabled
+// with a stale checkpoint, enabling the master switch must warn about A and
+// reset A's stale checkpoint first; unchecking the master switch option hides
+// the warning dynamically.
+func TestSyncGuideFromAccountIncludesOtherEnabledStaleAccountsWhenEnablingMaster(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	fake := &fakeSyncGuideBackend{
+		masterOn: false,
+		accounts: []client.Account{
+			{ID: "a1", Name: "cn@icloud.com", Region: "cn", Position: 0, Default: true, LibrarySync: true, AppleLibrary: true, State: client.AccountActive},
+			{ID: "a2", Name: "us@icloud.com", Region: "us", Position: 1, Default: false, LibrarySync: false, AppleLibrary: true, State: client.AccountActive},
+		},
+		anchorSizes: map[string]int{"a1": 50},
+	}
+	a, tt, run := newSyncGuideApp(t, fake, "account")
+
+	if err := tt.Click("Library sync for us@icloud.com · United States"); err != nil {
+		t.Fatalf("click fresh account b2 sync switch: %v in %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if !tt.HasText("Resume library sync") || !tt.HasText("Previous sync checkpoint found") {
+		t.Fatalf("expected stale warning because enabling master resumes a1, got %q", tt.Texts())
+	}
+
+	// Unchecking master-switch coordination means a1 stays paused, so the
+	// stale-checkpoint warning disappears dynamically.
+	if err := tt.Click("Also turn on “Watch my library”"); err != nil {
+		t.Fatalf("toggle master coordination off: %v in %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if tt.HasText("Previous sync checkpoint found") || !tt.HasText("Turn on library sync") {
+		t.Fatalf("expected stale warning to hide when master stays off, got %q", tt.Texts())
+	}
+
+	// Re-checking master coordination restores the warning and resets a1 before
+	// enabling a2 and the master switch.
+	if err := tt.Click("Also turn on “Watch my library”"); err != nil {
+		t.Fatalf("toggle master coordination back on: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Previous sync checkpoint found") {
+		t.Fatalf("expected stale warning back after re-enabling master option, got %q", tt.Texts())
+	}
+	if err := tt.Click("Enable sync"); err != nil {
+		t.Fatal(err)
+	}
+	run(func() bool {
+		tt.Frame()
+		enabled, _ := a.Store.Config.Value("library_sync.enabled").(bool)
+		return enabled && fake.isMasterOn() && !a.Store.Config.Saving["library_sync.enabled"] && a.Store.Server.Accounts[1].LibrarySync && !a.Store.AccountChanging()
+	})
+	reqs := fake.requests()
+	want := []string{
+		"POST /api/v1/library-sync/reset:a1",
+		"PATCH /api/v1/accounts/a2",
+		"PUT /api/v1/config",
+	}
+	if len(reqs) != len(want) || reqs[0] != want[0] || reqs[1] != want[1] || reqs[2] != want[2] {
+		t.Fatalf("request order = %v, want %v", reqs, want)
 	}
 }

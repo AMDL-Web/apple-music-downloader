@@ -358,7 +358,7 @@ func TestEnableLibrarySyncResetsAnchorBeforeEnabling(t *testing.T) {
 			mu.Lock()
 			order = append(order, r.Method+" "+r.URL.Path)
 			mu.Unlock()
-			testkit.Reply(w, http.StatusOK, map[string]any{"account": "a1", "cleared": true})
+			testkit.Reply(w, http.StatusOK, map[string]any{"account": "a1", "cleared": 50})
 		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/accounts/a1":
 			mu.Lock()
 			order = append(order, r.Method+" "+r.URL.Path)

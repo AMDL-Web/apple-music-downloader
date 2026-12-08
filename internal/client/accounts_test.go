@@ -106,6 +106,22 @@ func TestAccountCallsTheSpecRoutes(t *testing.T) {
 	}
 }
 
+// ResetLibrarySync decodes the contract-shaped integer count in "cleared"
+// (OpenAPI LibrarySyncResetResponse).
+func TestResetLibrarySyncDecodesClearedCount(t *testing.T) {
+	t.Parallel()
+	c := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, `{"account":"a1","cleared":50,"status":{"enabled":false,"interval_minutes":15,"accounts":[]}}`)
+	}))
+	res, err := c.ResetLibrarySync(context.Background(), "a1")
+	if err != nil {
+		t.Fatalf("ResetLibrarySync error: %v", err)
+	}
+	if res.Account != "a1" || res.Cleared != 50 {
+		t.Fatalf("ResetLibrarySync = %+v, want account=a1 cleared=50", res)
+	}
+}
+
 func TestResolveAccountsRewritesOnlyWhatIsThere(t *testing.T) {
 	t.Parallel()
 	calls := 0
