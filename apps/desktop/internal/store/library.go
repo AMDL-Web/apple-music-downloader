@@ -27,8 +27,11 @@ const (
 	applePage  = 200
 	applePages = 50
 	// AppleSyncPollEvery is how often the Library screen polls Apple library
-	// sync status while a backend sync pass is running.
-	AppleSyncPollEvery = 1500 * time.Millisecond
+	// sync status while a backend sync pass is running, and
+	// AppleSyncIdlePollEvery is the slower cadence while Library is visible and
+	// idle so scheduled syncs are picked up automatically.
+	AppleSyncPollEvery     = 1500 * time.Millisecond
+	AppleSyncIdlePollEvery = 15 * time.Second
 )
 
 // AppleKinds are the Apple library lists the Apple tab shows.
@@ -207,6 +210,66 @@ func (l *Library) AppleEntry() *client.AppleLibraryAccountStatus {
 	return nil
 }
 
+// reconcileAccountStatus updates AppleSync, purges cached pages for accounts
+// no longer listed in st, and switches/clears the active account when the
+// previous selection was removed or replaced by an enabled account. It reports
+// whether the selected account changed.
+func (l *Library) reconcileAccountStatus(st client.AppleLibraryStatus) bool {
+	present := make(map[string]bool, len(st.Accounts))
+	for _, e := range st.Accounts {
+		present[e.AccountID] = true
+	}
+	for k := range l.appleRead {
+		if acct, _, ok := cutNull(k); ok && acct != "" && !present[acct] {
+			delete(l.appleRead, k)
+		}
+	}
+	for k := range l.appleSyncedCount {
+		if acct, _, ok := cutNull(k); ok && acct != "" && !present[acct] {
+			delete(l.appleSyncedCount, k)
+		}
+	}
+
+	prev := l.AppleAccount
+	l.AppleSync = &st
+	next := appleAccountOf(st, prev)
+	if next != "" && !present[next] {
+		// The previously selected account was removed and no enabled account
+		// replaced it: clear the stale selection and any displayed rows.
+		next = ""
+		if len(st.Accounts) > 0 {
+			next = st.Accounts[0].AccountID
+		}
+		l.AppleAccount = next
+		l.Apple = client.AppleLibraryPage{}
+		l.AppleLoadingMore = false
+		return true
+	}
+	if next != prev {
+		l.AppleAccount = next
+		l.showApple()
+		return true
+	}
+	return false
+}
+
+func cutNull(s string) (string, string, bool) {
+	for i := 0; i < len(s); i++ {
+		if s[i] == 0 {
+			return s[:i], s[i+1:], true
+		}
+	}
+	return "", "", false
+}
+
+// appleSyncRunID returns the last completed run's ID for entry, or "".
+func appleSyncRunID(e *client.AppleLibraryAccountStatus) string {
+	if e == nil || e.LastSync == nil {
+		return ""
+	}
+	return e.LastSync.ID
+}
+
 // appleAccountOf is the account the Apple tab shows of st when it showed
 // was: was while its copy is on, else the default's, else the first with
 // its copy on, else was.
@@ -310,17 +373,27 @@ func (l *Library) readApple(s *Store, gen int) {
 	go func() {
 		st, stErr := c.AppleLibraryStatus(ctx)
 		if stErr == nil {
-			account = appleAccountOf(st, account)
+			resolved := appleAccountOf(st, account)
+			present := false
+			for _, e := range st.Accounts {
+				if e.AccountID == resolved {
+					present = true
+					break
+				}
+			}
+			if resolved != "" && !present {
+				resolved = ""
+				if len(st.Accounts) > 0 {
+					resolved = st.Accounts[0].AccountID
+				}
+			}
+			account = resolved
 			statusCopy := st
-			resolvedAccount := account
 			s.postIf(ctx, func() {
 				if l.gen != gen {
 					return
 				}
-				l.AppleSync = &statusCopy
-				if l.AppleAccount != resolvedAccount {
-					l.AppleAccount = resolvedAccount
-				}
+				l.reconcileAccountStatus(statusCopy)
 			})
 		}
 		var (
@@ -335,7 +408,7 @@ func (l *Library) readApple(s *Store, gen int) {
 			defer wg.Done()
 			page, err = readAppleList(ctx, c, kind, account, func(partial client.AppleLibraryPage) {
 				s.postIf(ctx, func() {
-					if l.gen != gen {
+					if l.gen != gen || l.AppleAccount != account {
 						return
 					}
 					// Never shrink an already-populated list during a background refresh.
@@ -374,9 +447,8 @@ func (l *Library) readApple(s *Store, gen int) {
 			l.appleReading = false
 			l.AppleLoadingMore = false
 			if stErr == nil {
-				l.AppleSync = &st
-			}
-			if l.AppleAccount != account {
+				l.reconcileAccountStatus(st)
+			} else if l.AppleAccount != account {
 				l.AppleAccount = account
 			}
 			// A record the store learned of while the read was out may be
@@ -386,6 +458,7 @@ func (l *Library) readApple(s *Store, gen int) {
 			}
 			l.Kept, l.Marks = kept, marks
 			if err != nil {
+				l.Apple = client.AppleLibraryPage{}
 				l.AppleStatus, l.AppleErr = SearchFailed, Reason(err)
 				return
 			}
@@ -513,21 +586,28 @@ func (s *Store) PollAppleSync() {
 			}
 			prevEntry := l.AppleEntry()
 			wasSyncing := prevEntry != nil && prevEntry.Current != nil
+			prevRunID := appleSyncRunID(prevEntry)
 
-			l.AppleSync = &st
-			if nextAcct := appleAccountOf(st, l.AppleAccount); nextAcct != "" && nextAcct != l.AppleAccount {
-				l.AppleAccount = nextAcct
-			}
+			acctChanged := l.reconcileAccountStatus(st)
 			curEntry := l.AppleEntry()
 			nowSyncing := curEntry != nil && curEntry.Current != nil
+			curRunID := appleSyncRunID(curEntry)
 
-			if !l.open || l.appleReading || curEntry == nil {
+			if !l.open || l.appleReading {
+				return
+			}
+			if acctChanged {
+				l.refresh(s)
+				return
+			}
+			if curEntry == nil {
 				return
 			}
 			key := l.AppleAccount + "\x00" + l.AppleKind
 			serverCount := curEntry.Counts[l.AppleKind]
 			lastCount := max(l.appleSyncedCount[key], len(l.Apple.Items))
-			if serverCount > lastCount || (wasSyncing && !nowSyncing) {
+			completedNewRun := curRunID != "" && curRunID != prevRunID
+			if serverCount > lastCount || (wasSyncing && !nowSyncing) || completedNewRun {
 				l.refresh(s)
 			}
 		})

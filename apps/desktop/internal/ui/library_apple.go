@@ -166,10 +166,14 @@ func (a *App) appleList(k *Tokens) {
 			cancelPoll()
 			cancelPoll = nil
 		}
-		if hidden.Get() || !syncingSig.Get() {
+		if hidden.Get() {
 			return
 		}
-		cancelPoll = c.After(store.AppleSyncPollEvery, func() {
+		every := store.AppleSyncIdlePollEvery
+		if syncingSig.Get() {
+			every = store.AppleSyncPollEvery
+		}
+		cancelPoll = c.After(every, func() {
 			s.PollAppleSync()
 			pollTick.Set(pollTick.Peek() + 1)
 		})
@@ -189,7 +193,7 @@ func (a *App) appleList(k *Tokens) {
 		st := l.AppleEntry()
 		syncing := st != nil && st.Current != nil
 		switch {
-		case l.AppleStatus == store.SearchFailed && len(l.Apple.Items) == 0:
+		case l.AppleStatus == store.SearchFailed:
 			return "failed"
 		case len(l.Apple.Items) > 0:
 			if len(items) == 0 {

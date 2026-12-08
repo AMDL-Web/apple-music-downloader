@@ -437,3 +437,111 @@ func TestSyncAppleAlreadyRunningAttachesWithoutError(t *testing.T) {
 		t.Errorf("already-running sync leaked raw backend error: %q", s.Notice.Text)
 	}
 }
+
+// Removing the selected account when no enabled replacement remains clears its
+// cached and displayed items and reports SearchFailed rather than leaving stale
+// rows interactive.
+func TestRemovedAccountInvalidatesCachedRows(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	removed := false
+
+	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gone := removed
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/api/v1/apple-library/status":
+			if !gone {
+				_ = json.NewEncoder(w).Encode(client.AppleLibraryStatus{Accounts: []client.AppleLibraryAccountStatus{
+					{AccountID: "a1", Default: true, Enabled: true, Available: true, Counts: map[string]int{"albums": 1}},
+					{AccountID: "a2", Enabled: false, Available: false, Reason: "disabled"},
+				}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(client.AppleLibraryStatus{Accounts: []client.AppleLibraryAccountStatus{
+				{AccountID: "a2", Default: true, Enabled: false, Available: false, Reason: "disabled"},
+			}})
+		case "/api/v1/apple-library/albums":
+			if !gone && r.URL.Query().Get("account") == "a1" {
+				_ = json.NewEncoder(w).Encode(client.AppleLibraryPage{
+					Kind: "albums", Total: 1,
+					Items: []domain.AppleLibraryItem{{Kind: "albums", ID: "l.1", Name: "Old Account Album"}},
+				})
+				return
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]any{"code": "apple_library_unavailable", "message": "disabled"},
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "total": 0})
+		}
+	})
+
+	s, settle := live(t, mux)
+	l := &s.Library
+	s.OpenLibrary()
+	settle(func() bool { return l.AppleStatus == SearchReady && len(l.Apple.Items) == 1 })
+
+	mu.Lock()
+	removed = true
+	mu.Unlock()
+	s.CloseLibrary()
+	s.OpenLibrary()
+	settle(func() bool { return l.AppleStatus == SearchFailed && !l.appleReading })
+	if len(l.Apple.Items) != 0 {
+		t.Errorf("removed account left %d stale items visible", len(l.Apple.Items))
+	}
+	if l.AppleAccount != "a2" {
+		t.Errorf("AppleAccount = %q, want a2", l.AppleAccount)
+	}
+	if _, ok := l.appleRead["a1\x00albums"]; ok {
+		t.Errorf("removed account cache entry was not purged")
+	}
+}
+
+// PollAppleSync refreshes the open list when a scheduled sync starts and
+// finishes between idle polls (detected via LastSync.ID), even if item counts
+// stayed unchanged.
+func TestPollAppleSyncRefreshesOnCompletedRunID(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	runID := "als_1"
+	albumName := "Initial Album"
+
+	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		rid, name := runID, albumName
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/api/v1/apple-library/status":
+			_ = json.NewEncoder(w).Encode(client.AppleLibraryStatus{Accounts: []client.AppleLibraryAccountStatus{{
+				AccountID: "cn", Default: true, Enabled: true, Available: true, State: "idle",
+				LastSync: &client.AppleLibraryRun{ID: rid, OK: true},
+				Counts:   map[string]int{"albums": 1},
+			}}})
+		case "/api/v1/apple-library/albums":
+			_ = json.NewEncoder(w).Encode(client.AppleLibraryPage{
+				Kind: "albums", Total: 1,
+				Items: []domain.AppleLibraryItem{{Kind: "albums", ID: "l." + rid, Name: name}},
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "total": 0})
+		}
+	})
+
+	s, settle := live(t, mux)
+	l := &s.Library
+	s.OpenLibrary()
+	settle(func() bool {
+		return l.AppleStatus == SearchReady && len(l.Apple.Items) == 1 && l.Apple.Items[0].Name == "Initial Album"
+	})
+
+	mu.Lock()
+	runID = "als_2"
+	albumName = "Replaced Album"
+	mu.Unlock()
+	s.PollAppleSync()
+	settle(func() bool { return len(l.Apple.Items) == 1 && l.Apple.Items[0].Name == "Replaced Album" })
+}

@@ -495,7 +495,6 @@ func (p *passRun) headKind(ctx context.Context, kind applemusic.LibraryKind, st 
 		}
 		total = page.Total
 		p.recordKindTotal(kind, total)
-		p.recordKindRead(kind, len(page.Items))
 		ids := make([]string, len(page.Items))
 		for i, raw := range page.Items {
 			ids[i] = raw.ID
@@ -530,6 +529,7 @@ func (p *passRun) headKind(ctx context.Context, kind applemusic.LibraryKind, st 
 		if err := p.upsert(ctx, kind, added, true); err != nil {
 			return err
 		}
+		p.recordKindRead(kind, len(added))
 	}
 	return p.reconcileTotal(ctx, kind, st, total)
 }

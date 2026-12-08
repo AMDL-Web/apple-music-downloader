@@ -656,3 +656,61 @@ func TestLibrarySyncFailedShowsRetry(t *testing.T) {
 		t.Fatalf("expected sync failure state with retry button, got %q", tt.Texts())
 	}
 }
+
+// Leaving Library open while idle still picks up a later scheduled sync on the
+// slower idle poll cadence and switches to live progress + refreshed items.
+func TestLibraryIdleOpenPicksUpScheduledSync(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	var mu sync.Mutex
+	runID := "als_1"
+	albumName := "Before Scheduled Sync"
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/apple-library/status": func(w http.ResponseWriter, _ *http.Request) {
+			mu.Lock()
+			rid := runID
+			mu.Unlock()
+			now := time.Now()
+			testkit.Reply(w, http.StatusOK, client.AppleLibraryStatus{Accounts: []client.AppleLibraryAccountStatus{{
+				AccountID: "cn", Region: "cn", Default: true, Enabled: true, Available: true, State: "idle",
+				LastSync: &client.AppleLibraryRun{ID: rid, OK: true, FinishedAt: &now},
+				Counts:   map[string]int{"albums": 1},
+			}}})
+		},
+		"GET /api/v1/apple-library/albums": func(w http.ResponseWriter, _ *http.Request) {
+			mu.Lock()
+			rid, name := runID, albumName
+			mu.Unlock()
+			testkit.Reply(w, http.StatusOK, client.AppleLibraryPage{
+				Kind: "albums", Total: 1,
+				Items: []domain.AppleLibraryItem{{Kind: "albums", ID: "l." + rid, Name: name}},
+			})
+		},
+	})
+	s := a.Store
+	run(func() bool { return s.Loaded })
+	a.Go(ScreenLibrary)
+	tt := stillTester(a.View, 1280, 800)
+	run(func() bool {
+		tt.Frame()
+		return s.Library.AppleStatus == store.SearchReady && len(s.Library.Apple.Items) == 1
+	})
+	tt.Frame()
+	if !tt.HasText("Before Scheduled Sync") {
+		t.Fatalf("initial album missing: %q", tt.Texts())
+	}
+
+	mu.Lock()
+	runID = "als_2"
+	albumName = "After Scheduled Sync"
+	mu.Unlock()
+	tt.Advance(store.AppleSyncIdlePollEvery + 50*time.Millisecond)
+	run(func() bool {
+		tt.Frame()
+		return len(s.Library.Apple.Items) == 1 && s.Library.Apple.Items[0].Name == "After Scheduled Sync"
+	})
+	tt.Frame()
+	if !tt.HasText("After Scheduled Sync") {
+		t.Fatalf("idle open Library missed scheduled sync refresh: %q", tt.Texts())
+	}
+}

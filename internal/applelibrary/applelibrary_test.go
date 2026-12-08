@@ -540,4 +540,39 @@ func TestSyncProgressReportsTotalsAndItemsRead(t *testing.T) {
 	if final.Current != nil || final.State != "idle" || final.Counts["songs"] != 250 {
 		t.Fatalf("final status = %+v", final)
 	}
+
+	// Incremental pass with zero new items must not report fetched-but-unwritten rows in ItemsRead.
+	incPaused := make(chan struct{})
+	incResume := make(chan struct{})
+	var incOnce sync.Once
+	apple.onPage = func(kind applemusic.LibraryKind, offset int) {
+		if kind == applemusic.LibraryArtists && offset == 0 {
+			incOnce.Do(func() {
+				close(incPaused)
+				<-incResume
+			})
+		}
+	}
+	incDone := make(chan Run, 1)
+	go func() {
+		run, err := e.SyncNow(context.Background(), ModeIncremental)
+		if err != nil {
+			t.Errorf("incremental SyncNow error: %v", err)
+		}
+		incDone <- run
+	}()
+	<-incPaused
+	incSt := e.Status(context.Background())
+	if incSt.Current == nil {
+		close(incResume)
+		t.Fatalf("expected running incremental status, got %+v", incSt)
+	}
+	if got := incSt.Current.ItemsRead["songs"]; got != 0 {
+		close(incResume)
+		t.Fatalf("unchanged incremental pass reported items_read[songs] = %d, want 0", got)
+	}
+	close(incResume)
+	if run := <-incDone; !run.OK {
+		t.Fatalf("incremental run failed: %+v", run)
+	}
 }

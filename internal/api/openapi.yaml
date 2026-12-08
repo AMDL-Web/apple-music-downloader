@@ -4868,7 +4868,7 @@ components:
           description: Total items reported by Apple per library kind once its first page is read.
         playlists_done:
           type: integer
-          description: Playlists whose track lists finished refreshing in this pass.
+          description: Playlists processed for track refresh so far in this pass.
         playlists_total:
           type: integer
           description: Total playlists queued for track refresh in this pass.
