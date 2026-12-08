@@ -95,7 +95,7 @@ func TestAnalyzeDiagnosticsCompareAndRender(t *testing.T) {
 			{Stage: "record_resolve", StartNS: ms(0), EndNS: ms(180), DurMS: 180, JobID: "job_new"},
 			{Stage: "track_resolve", StartNS: ms(180), EndNS: ms(180.1), DurMS: 0.1, JobID: "job_new", ItemID: "i2", AdamID: "100"},
 			{Stage: "select_stream", StartNS: ms(180.1), EndNS: ms(480.1), DurMS: 300, JobID: "job_new", ItemID: "i2", AdamID: "100", Codec: "alac"},
-			{Stage: "cdn_download", StartNS: ms(480.1), EndNS: ms(1480.1), DurMS: 1000, JobID: "job_new", ItemID: "i2", AdamID: "100", Codec: "alac"},
+			{Stage: "cdn_download", StartNS: ms(480.1), EndNS: ms(1480.1), DurMS: 1000, JobID: "job_new", ItemID: "i2", AdamID: "100", Codec: "alac", Bytes: 52428800},
 			{Stage: "prefetch_keys", StartNS: ms(480.2), EndNS: ms(820.2), DurMS: 340, JobID: "job_new", ItemID: "i2", AdamID: "100"},
 			{Stage: "live_decrypt_mux", StartNS: ms(820.3), EndNS: ms(1475.0), DurMS: 654.7, WorkMS: 28.4, WaitMS: 626.3, JobID: "job_new", ItemID: "i2", AdamID: "100", Codec: "alac"},
 			{Stage: "enrich_cover", StartNS: ms(480.2), EndNS: ms(550.2), DurMS: 70, JobID: "job_new", ItemID: "i2", AdamID: "100"},
@@ -217,18 +217,23 @@ func TestLiveAPICaptureAndSubmit(t *testing.T) {
 					{"url": "https://music.apple.com/jp/song/123", "status": "accepted", "job": map[string]any{"id": "job_live"}},
 				},
 			})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads":
-			if !submitted {
-				_ = json.NewEncoder(w).Encode(map[string]any{"downloads": []any{}})
-				return
-			}
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads/job_live":
 			pollCount++
 			status := "running"
 			if pollCount >= 2 {
 				status = "completed"
 			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "job_live", "status": status})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads":
+			if !submitted {
+				_ = json.NewEncoder(w).Encode(map[string]any{"downloads": []any{}})
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"downloads": []map[string]any{{"id": "job_live", "status": status}},
+				"downloads": []map[string]any{
+					{"id": "job_live", "status": "completed"},
+					{"id": "job_unrelated", "status": "running"},
+				},
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/pending":
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}})
@@ -304,5 +309,159 @@ func TestLiveAPICaptureAndSubmit(t *testing.T) {
 		if info, err := os.Stat(p); err != nil || info.Size() == 0 {
 			t.Errorf("expected non-empty output file %s: err=%v", p, err)
 		}
+	}
+}
+
+func TestLegacyTrackTimingsBaselineComparison(t *testing.T) {
+	t.Parallel()
+	const legacy = `time=2026-12-08T12:00:05.000Z level=DEBUG msg="track timings" job_id=job_legacy item_id=item_old adam_id=1558534271 codec=alac bytes=52428800 total_ms=2500 resolve_ms=300 select_ms=500 download_ms=1500 decrypt_ms=100 tag_ms=10 commit_ms=5`
+	baseParsed, err := parseInput(strings.NewReader(legacy))
+	if err != nil {
+		t.Fatalf("parseInput legacy: %v", err)
+	}
+	base := analyze(baseParsed, "legacy.log", FilterOptions{})
+	if base.Summary.Tracks != 1 {
+		t.Fatalf("expected 1 track from legacy track timings log, got %d", base.Summary.Tracks)
+	}
+	tr := base.Jobs[0].Tracks[0]
+	if tr.WallMS != 2500 || tr.StageMS["cdn_download"] != 1500 || tr.StageMS["track_resolve"] != 300 {
+		t.Fatalf("unexpected legacy track report: wall=%.1f stages=%v", tr.WallMS, tr.StageMS)
+	}
+
+	baseNS := int64(1700000000_000_000_000)
+	cur := analyze(&ParsedLog{
+		Spans: []RawSpan{
+			{Stage: "cdn_download", StartNS: baseNS, EndNS: baseNS + 1500*1e6, DurMS: 1500, JobID: "job_cur", ItemID: "item_cur", AdamID: "1558534271", Bytes: 52428800},
+		},
+		Timings: []TrackTiming{
+			{JobID: "job_cur", ItemID: "item_cur", AdamID: "1558534271", StartNS: baseNS, EndNS: baseNS + 1800*1e6, TotalMS: 1800},
+		},
+	}, "cur.log", FilterOptions{})
+	cmp := compareReports(base, cur)
+	if cmp.MatchedTracks != 1 || cmp.DeltaTotalMS != -700 {
+		t.Fatalf("unexpected legacy compare result: %+v", cmp)
+	}
+}
+
+func TestThroughputUsesCDNTransferredBytesAndOverlapExcludesWaits(t *testing.T) {
+	t.Parallel()
+	baseNS := int64(1700000000_000_000_000)
+	ms := func(v float64) int64 { return baseNS + int64(v*1e6) }
+
+	// Resumed 100 MiB file where CDN only fetched 10 MiB in 1000 ms; cover art
+	// took 800 ms [0->800] but enrich_wait stalled for 600 ms [200->800].
+	parsed := &ParsedLog{
+		Spans: []RawSpan{
+			{Stage: "cdn_download", StartNS: ms(0), EndNS: ms(1000), DurMS: 1000, JobID: "j1", ItemID: "i1", AdamID: "1", Bytes: 10 * 1024 * 1024},
+			{Stage: "enrich_cover", StartNS: ms(0), EndNS: ms(800), DurMS: 800, JobID: "j1", ItemID: "i1", AdamID: "1"},
+			{Stage: "enrich_lyrics", StartNS: ms(0), EndNS: ms(400), DurMS: 400, JobID: "j1", ItemID: "i1", AdamID: "1"},
+			{Stage: "enrich_wait", StartNS: ms(200), EndNS: ms(800), DurMS: 600, JobID: "j1", ItemID: "i1", AdamID: "1"},
+			{Stage: "live_decrypt_mux", StartNS: ms(100), EndNS: ms(1050), DurMS: 950, WorkMS: 80, JobID: "j1", ItemID: "i1", AdamID: "1"},
+			{Stage: "decrypt_tail", StartNS: ms(1000), EndNS: ms(1050), DurMS: 50, JobID: "j1", ItemID: "i1", AdamID: "1"},
+			{Stage: "commit", StartNS: ms(1050), EndNS: ms(1051), DurMS: 1, JobID: "j1", ItemID: "i1", AdamID: "1", Bytes: 100 * 1024 * 1024},
+		},
+	}
+	rep := analyze(parsed, "resume.log", FilterOptions{})
+	tr := rep.Jobs[0].Tracks[0]
+	if tr.ThroughputMiBS != 10.0 {
+		t.Fatalf("resumed throughput = %.2f MiB/s, want 10.00 MiB/s", tr.ThroughputMiBS)
+	}
+	// Enrich union [0..800] minus enrich_wait [200..800] = 200ms; live work 80ms minus decrypt_tail 50ms = 30ms -> 230ms.
+	if tr.HiddenOverlapMS != 230.0 {
+		t.Fatalf("hidden_overlap_ms = %.1f, want 230.0", tr.HiddenOverlapMS)
+	}
+}
+
+func TestLiveDeferredResourceAndFailureReporting(t *testing.T) {
+	t.Parallel()
+	var (
+		mu    sync.Mutex
+		polls int
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/config":
+			_ = json.NewEncoder(w).Encode(map[string]any{"config": map[string]any{"logging": map[string]any{"level": "debug"}}})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/downloads":
+			// Full queue: accepted album deferred with no immediate job ID.
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"accepted": 1,
+				"results": []map[string]any{
+					{"url": "https://music.apple.com/jp/album/alb1", "status": "accepted", "resource": map[string]any{"kind": "album", "id": "alb1"}},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads":
+			polls++
+			if polls <= 2 {
+				// Before picker admits alb1, an unrelated job appears.
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"downloads": []map[string]any{
+						{"id": "job_unrelated", "status": "running", "resource_kind": "album", "resource_id": "other"},
+					},
+				})
+				return
+			}
+			// Picker admits alb1 as job_deferred, which then fails.
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"downloads": []map[string]any{
+					{"id": "job_unrelated", "status": "running", "resource_kind": "album", "resource_id": "other"},
+					{"id": "job_deferred", "status": "failed", "resource_kind": "album", "resource_id": "alb1", "error": "boom"},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/library/pending":
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/logs":
+			_ = json.NewEncoder(w).Encode(map[string]any{"logs": []any{}, "next_cursor": 1, "oldest_sequence": 1})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	var stdout, stderr bytes.Buffer
+	err := run([]string{"-url", srv.URL, "-submit", "https://music.apple.com/jp/album/alb1", "-format", "none"}, strings.NewReader(""), &stdout, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "job_deferred") || !strings.Contains(err.Error(), "failed") {
+		t.Fatalf("expected failure error naming job_deferred, got: %v", err)
+	}
+}
+
+func TestFetchLogsForwardPaginationFromSeq1(t *testing.T) {
+	t.Parallel()
+	var seenAfter []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		after := r.URL.Query().Get("after")
+		if r.URL.Query().Get("limit") == "1" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"logs": []any{}, "next_cursor": 1400, "oldest_sequence": 1})
+			return
+		}
+		seenAfter = append(seenAfter, after)
+		switch after {
+		case "1":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"logs":        []apiLogEntry{{Sequence: 2, Level: "debug", Message: "perf span", Attributes: map[string]any{"stage": "tag", "start_ns": 1000, "end_ns": 2000, "job_id": "j1"}}},
+				"next_cursor": 1001, "oldest_sequence": 1,
+			})
+		case "1001":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"logs":        []apiLogEntry{{Sequence: 1400, Level: "debug", Message: "perf span", Attributes: map[string]any{"stage": "commit", "start_ns": 2000, "end_ns": 3000, "job_id": "j1"}}},
+				"next_cursor": 1400, "oldest_sequence": 1,
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"logs": []any{}, "next_cursor": 1400, "oldest_sequence": 1})
+		}
+	}))
+	defer srv.Close()
+
+	parsed, _, err := newAPIClient(srv.URL).fetchLogs(t.Context(), 0)
+	if err != nil {
+		t.Fatalf("fetchLogs: %v", err)
+	}
+	if len(parsed.Spans) != 2 {
+		t.Fatalf("expected 2 spans across forward pages from seq 1, got %d (after=%v)", len(parsed.Spans), seenAfter)
 	}
 }

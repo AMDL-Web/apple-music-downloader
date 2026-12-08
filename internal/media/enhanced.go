@@ -226,7 +226,11 @@ func (d *Downloader) downloadSelectedEnhancedMedia(ctx context.Context, selected
 		releaseInFlight()
 		return selectedDownloadMedia{}, fmt.Errorf("download encrypted media: %w", err)
 	}
-	dlSpan.End()
+	if media.transferredBytes > 0 {
+		dlSpan.End("bytes", media.transferredBytes)
+	} else {
+		dlSpan.End()
+	}
 	media.releaseInFlight = wrapReleaseWithLive(releaseInFlight, media.live)
 	selected.encryptedMedia = media
 	return selected, nil

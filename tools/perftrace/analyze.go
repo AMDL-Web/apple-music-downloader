@@ -247,7 +247,8 @@ func buildJobReport(jobID string, spans []RawSpan, timings []TrackTiming) JobRep
 		consider(s.StartNS, s.EndNS)
 	}
 	for _, tt := range timings {
-		consider(tt.StartNS, tt.EndNS)
+		sNS, eNS := timingBounds(tt)
+		consider(sNS, eNS)
 	}
 
 	toRel := func(s RawSpan) RelSpan {
@@ -286,8 +287,9 @@ func buildJobReport(jobID string, spans []RawSpan, timings []TrackTiming) JobRep
 		if key != "" {
 			cp := tt
 			trackTimings[key] = &cp
-			if tt.StartNS > 0 && (trackOrder[key] == 0 || tt.StartNS < trackOrder[key]) {
-				trackOrder[key] = tt.StartNS
+			sNS, _ := timingBounds(tt)
+			if cur, exists := trackOrder[key]; !exists || (sNS > 0 && (cur == 0 || sNS < cur)) {
+				trackOrder[key] = sNS
 			}
 		}
 	}
@@ -358,13 +360,11 @@ func buildTrackReport(jobID string, rawSpans []RawSpan, tt *TrackTiming, originN
 	}
 
 	var firstNS, lastNS int64
-	if tt != nil && tt.StartNS > 0 {
-		firstNS = tt.StartNS
-	}
-	if tt != nil && tt.EndNS > 0 {
-		lastNS = tt.EndNS
+	if tt != nil {
+		firstNS, lastNS = timingBounds(*tt)
 	}
 
+	var cdnBytes int64
 	relSpans := make([]RelSpan, 0, len(rawSpans))
 	for _, s := range rawSpans {
 		if tr.ItemID == "" && s.ItemID != "" {
@@ -375,6 +375,9 @@ func buildTrackReport(jobID string, rawSpans []RawSpan, tt *TrackTiming, originN
 		}
 		if tr.Codec == "" && s.Codec != "" {
 			tr.Codec = s.Codec
+		}
+		if s.Stage == "cdn_download" && s.Bytes > 0 {
+			cdnBytes += s.Bytes
 		}
 		if s.Stage == "commit" && s.Bytes > 0 {
 			tr.Bytes = s.Bytes
@@ -390,6 +393,24 @@ func buildTrackReport(jobID string, rawSpans []RawSpan, tt *TrackTiming, originN
 		rs := toRel(s)
 		relSpans = append(relSpans, rs)
 		tr.StageMS[s.Stage] = round3(tr.StageMS[s.Stage] + rs.DurMS)
+	}
+	// Populate coarse per-stage totals from legacy "track timings" logs that
+	// predate perf span instrumentation so -compare still works on them.
+	if len(relSpans) == 0 && tt != nil {
+		addLegacy := func(stage string, ms int64) {
+			if ms > 0 {
+				tr.StageMS[stage] = float64(ms)
+			}
+		}
+		addLegacy("track_resolve", tt.ResolveMS)
+		addLegacy("select_stream", tt.SelectMS)
+		addLegacy("cdn_download", tt.DownloadMS)
+		addLegacy("prepare_keys", tt.KeyWaitMS)
+		addLegacy("enrich_wait", tt.EnrichWaitMS)
+		addLegacy("decrypt_mux", tt.DecryptMS)
+		addLegacy("verify", tt.VerifyMS)
+		addLegacy("tag", tt.TagMS)
+		addLegacy("commit", tt.CommitMS)
 	}
 	sortRelSpans(relSpans)
 	tr.Spans = relSpans
@@ -407,23 +428,15 @@ func buildTrackReport(jobID string, rawSpans []RawSpan, tt *TrackTiming, originN
 		tr.WallMS = float64(tt.TotalMS)
 	}
 
-	if dlMS := tr.StageMS["cdn_download"]; dlMS > 0 && tr.Bytes > 0 {
-		mib := float64(tr.Bytes) / (1024 * 1024)
+	// Compute CDN throughput strictly from bytes actually transferred during
+	// cdn_download attempts so resumed checkpoints never inflate throughput
+	// with bytes that were already on disk.
+	if dlMS := tr.StageMS["cdn_download"]; dlMS > 0 && cdnBytes > 0 {
+		mib := float64(cdnBytes) / (1024 * 1024)
 		tr.ThroughputMiBS = round2(mib / (dlMS / 1000.0))
 	}
 
-	// Estimate work hidden behind parallel overlap: background prefetch_keys,
-	// enrich_cover, enrich_lyrics, plus active CPU/IO work done by live_decrypt_mux.
-	var hidden float64
-	for _, sp := range relSpans {
-		switch sp.Stage {
-		case "prefetch_keys", "enrich_cover", "enrich_lyrics":
-			hidden += sp.DurMS
-		case "live_decrypt_mux":
-			hidden += sp.WorkMS
-		}
-	}
-	if hidden > 0 {
+	if hidden := computeHiddenOverlapMS(relSpans, tr.StageMS); hidden > 0 {
 		tr.HiddenOverlapMS = round3(hidden)
 	}
 
@@ -791,6 +804,109 @@ func percentile(sorted []float64, p float64) float64 {
 	}
 	frac := idx - float64(lo)
 	return sorted[lo]*(1-frac) + sorted[hi]*frac
+}
+
+func timingBounds(tt TrackTiming) (startNS, endNS int64) {
+	if tt.StartNS > 0 || tt.EndNS > 0 {
+		return tt.StartNS, tt.EndNS
+	}
+	if !tt.Time.IsZero() {
+		endNS = tt.Time.UnixNano()
+		if tt.TotalMS > 0 {
+			startNS = endNS - tt.TotalMS*1e6
+		} else {
+			startNS = endNS
+		}
+	}
+	return startNS, endNS
+}
+
+type timeInterval struct {
+	start float64
+	end   float64
+}
+
+func mergeIntervals(in []timeInterval) []timeInterval {
+	if len(in) == 0 {
+		return nil
+	}
+	sorted := make([]timeInterval, 0, len(in))
+	for _, iv := range in {
+		if iv.end > iv.start {
+			sorted = append(sorted, iv)
+		}
+	}
+	if len(sorted) == 0 {
+		return nil
+	}
+	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].start != sorted[j].start {
+			return sorted[i].start < sorted[j].start
+		}
+		return sorted[i].end < sorted[j].end
+	})
+	merged := []timeInterval{sorted[0]}
+	for _, iv := range sorted[1:] {
+		last := &merged[len(merged)-1]
+		if iv.start <= last.end {
+			if iv.end > last.end {
+				last.end = iv.end
+			}
+		} else {
+			merged = append(merged, iv)
+		}
+	}
+	return merged
+}
+
+func unionMinusWaitMS(work, waits []timeInterval) float64 {
+	mWork := mergeIntervals(work)
+	if len(mWork) == 0 {
+		return 0
+	}
+	mWaits := mergeIntervals(waits)
+	var total, exposed float64
+	for _, w := range mWork {
+		total += w.end - w.start
+		for _, wt := range mWaits {
+			lo := max(w.start, wt.start)
+			hi := min(w.end, wt.end)
+			if hi > lo {
+				exposed += hi - lo
+			}
+		}
+	}
+	return max(total-exposed, 0)
+}
+
+// computeHiddenOverlapMS estimates background work hidden behind independent
+// foreground stages without crediting exposed join waits (enrich_wait,
+// prepare_keys, decrypt_tail) or double-counting concurrent cover/lyrics spans.
+func computeHiddenOverlapMS(spans []RelSpan, stageMS map[string]float64) float64 {
+	var (
+		enrichWork, enrichWaits []timeInterval
+		keyWork, keyWaits       []timeInterval
+		liveWorkMS              float64
+	)
+	for _, sp := range spans {
+		iv := timeInterval{start: sp.RelStartMS, end: sp.RelEndMS}
+		switch sp.Stage {
+		case "enrich_cover", "enrich_lyrics":
+			enrichWork = append(enrichWork, iv)
+		case "enrich_wait":
+			enrichWaits = append(enrichWaits, iv)
+		case "prefetch_keys":
+			keyWork = append(keyWork, iv)
+		case "prepare_keys":
+			keyWaits = append(keyWaits, iv)
+		case "live_decrypt_mux":
+			liveWorkMS += sp.WorkMS
+		}
+	}
+	hiddenEnrich := unionMinusWaitMS(enrichWork, enrichWaits)
+	hiddenKeys := unionMinusWaitMS(keyWork, keyWaits)
+	hiddenDecrypt := max(liveWorkMS-stageMS["decrypt_tail"], 0)
+	return hiddenEnrich + hiddenKeys + hiddenDecrypt
 }
 
 func round2(v float64) float64 { return math.Round(v*100) / 100 }

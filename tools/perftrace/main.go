@@ -33,7 +33,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -102,13 +104,16 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), *waitTimeout)
+	sigCtx, stopSig := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSig()
+	ctx, cancel := context.WithTimeout(sigCtx, *waitTimeout)
 	defer cancel()
 
 	var (
-		parsed     *ParsedLog
-		sourceDesc string
-		err        error
+		parsed         *ParsedLog
+		sourceDesc     string
+		submitFailures []string
+		err            error
 	)
 
 	if *inPath != "" {
@@ -137,12 +142,13 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 			if err != nil {
 				return fmt.Errorf("read initial log cursor: %w", err)
 			}
-			jobIDs, err := client.submitAndWait(ctx, submitURLs, overrides, 250*time.Millisecond)
+			outcome, err := client.submitAndWait(ctx, submitURLs, overrides, 250*time.Millisecond)
 			if err != nil {
 				return err
 			}
-			if len(jobFilter) == 0 && len(jobIDs) > 0 {
-				jobFilter = append(jobFilter, jobIDs...)
+			submitFailures = outcome.Failures
+			if len(jobFilter) == 0 && len(outcome.JobIDs) > 0 {
+				jobFilter = append(jobFilter, outcome.JobIDs...)
 			}
 		}
 		var truncated bool
@@ -193,16 +199,23 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 
 	switch strings.ToLower(strings.TrimSpace(*format)) {
 	case "text":
-		return renderText(stdout, report)
+		err = renderText(stdout, report)
 	case "md", "markdown":
-		return renderMarkdown(stdout, report)
+		err = renderMarkdown(stdout, report)
 	case "json":
-		return renderJSON(stdout, report)
+		err = renderJSON(stdout, report)
 	case "none":
-		return nil
+		err = nil
 	default:
 		return fmt.Errorf("unsupported -format %q (use text, md, json, or none)", *format)
 	}
+	if err != nil {
+		return err
+	}
+	if len(submitFailures) > 0 {
+		return fmt.Errorf("submitted download(s) did not complete cleanly: %s", strings.Join(submitFailures, "; "))
+	}
+	return nil
 }
 
 func loadFromPath(path string, stdin io.Reader) (*ParsedLog, string, error) {

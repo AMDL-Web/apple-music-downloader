@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -174,7 +175,7 @@ func (p *ParsedLog) ingestAPIEntry(e apiLogEntry) {
 			Bytes:   attrInt64(e.Attributes, "bytes"),
 			WorkMS:  attrFloat64(e.Attributes, "work_ms"),
 			WaitMS:  attrFloat64(e.Attributes, "wait_ms"),
-			Tracks:  int(attrInt64(e.Attributes, "tracks")),
+			Tracks:  attrInt(e.Attributes, "tracks"),
 			AddedNS: attrInt64(e.Attributes, "added_ns"),
 			Detail:  attrString(e.Attributes, "detail"),
 			Err:     attrString(e.Attributes, "err"),
@@ -195,9 +196,9 @@ func (p *ParsedLog) ingestAPIEntry(e apiLogEntry) {
 			Artist:        attrString(e.Attributes, "artist"),
 			Album:         attrString(e.Attributes, "album"),
 			Codec:         attrString(e.Attributes, "codec"),
-			BitDepth:      int(attrInt64(e.Attributes, "bit_depth")),
-			SampleRate:    int(attrInt64(e.Attributes, "sample_rate")),
-			Bitrate:       int(attrInt64(e.Attributes, "bitrate")),
+			BitDepth:      attrInt(e.Attributes, "bit_depth"),
+			SampleRate:    attrInt(e.Attributes, "sample_rate"),
+			Bitrate:       attrInt(e.Attributes, "bitrate"),
 			Bytes:         attrInt64(e.Attributes, "bytes"),
 			StartNS:       attrInt64(e.Attributes, "start_ns"),
 			EndNS:         attrInt64(e.Attributes, "end_ns"),
@@ -332,6 +333,14 @@ func attrString(m map[string]any, key string) string {
 	default:
 		return fmt.Sprint(x)
 	}
+}
+
+func attrInt(m map[string]any, key string) int {
+	n := attrInt64(m, key)
+	if n < math.MinInt || n > math.MaxInt {
+		return 0
+	}
+	return int(n)
 }
 
 func attrInt64(m map[string]any, key string) int64 {

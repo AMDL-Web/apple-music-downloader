@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -98,14 +99,23 @@ func (c *apiClient) fetchLogs(ctx context.Context, afterCursor uint64) (*ParsedL
 	truncated := false
 
 	if cursor == 0 {
-		// Probe the oldest retained sequence so we page chronologically from
-		// the start of the ring rather than tailing only the last 1000 entries.
 		var probe logsAPIResponse
 		if err := c.getJSON(ctx, "/api/v1/logs?limit=1", &probe); err != nil {
 			return nil, false, err
 		}
+		if probe.NextCursor == 0 {
+			return out, false, nil
+		}
+		// Store.List without "after" returns only the newest Limit entries
+		// (tailing). When the ring has <= 1000 total sequences, a single tail
+		// request returns every retained debug record including sequence 1.
+		// When sequence 1 is still retained and > 1000 records exist, page
+		// forward from after=1 (after checking sequence 1's own tail when
+		// needed) so entries 2..NextCursor are never silently dropped.
 		if probe.OldestSequence > 1 {
 			cursor = probe.OldestSequence - 1
+		} else if probe.NextCursor > 1000 {
+			cursor = 1
 		}
 	}
 
@@ -130,8 +140,6 @@ func (c *apiClient) fetchLogs(ctx context.Context, afterCursor uint64) (*ParsedL
 		if page.NextCursor == 0 || page.NextCursor == cursor {
 			break
 		}
-		// When cursor started at 0 and the first page returned fewer than 1000
-		// entries, all retained debug records were already returned.
 		if firstPage && cursor == 0 && len(page.Logs) < 1000 {
 			break
 		}
@@ -180,9 +188,13 @@ type submitAPIResponse struct {
 	Accepted int `json:"accepted"`
 	Rejected int `json:"rejected"`
 	Results  []struct {
-		URL    string `json:"url"`
-		Status string `json:"status"`
-		Job    *struct {
+		URL      string `json:"url"`
+		Status   string `json:"status"`
+		Resource *struct {
+			Kind string `json:"kind"`
+			ID   string `json:"id"`
+		} `json:"resource"`
+		Job *struct {
 			ID string `json:"id"`
 		} `json:"job"`
 		Error *struct {
@@ -192,38 +204,68 @@ type submitAPIResponse struct {
 	} `json:"results"`
 }
 
+type downloadJobSummary struct {
+	ID           string `json:"id"`
+	Status       string `json:"status"`
+	ResourceKind string `json:"resource_kind"`
+	ResourceID   string `json:"resource_id"`
+	Error        string `json:"error"`
+}
+
 type downloadsListResponse struct {
-	Downloads []struct {
-		ID     string `json:"id"`
-		Status string `json:"status"`
-	} `json:"downloads"`
-	StatusCounts struct {
-		Queued  int `json:"queued"`
-		Running int `json:"running"`
-	} `json:"status_counts"`
+	Downloads []downloadJobSummary `json:"downloads"`
 }
 
 type pendingListResponse struct {
 	Items []struct {
-		ID int64 `json:"id"`
+		ID        int64  `json:"id"`
+		Kind      string `json:"kind"`
+		CatalogID string `json:"catalog_id"`
+		Error     string `json:"error"`
 	} `json:"items"`
 }
 
+type submitOutcome struct {
+	JobIDs   []string
+	Failures []string
+}
+
+func resourceKey(kind, id string) string {
+	if kind == "" || id == "" {
+		return ""
+	}
+	return kind + ":" + id
+}
+
 // submitAndWait submits urls via POST /api/v1/downloads and waits until all
-// resulting pending adds and download jobs finish. It returns the job IDs
-// observed during the run so callers can scope the report cleanly.
-func (c *apiClient) submitAndWait(ctx context.Context, urls []string, overrides map[string]any, pollInterval time.Duration) ([]string, error) {
+// submitted jobs, deferred accepted resources, and newly created pending adds
+// reach terminal states. It avoids waiting on or adopting unrelated background
+// jobs when explicit job IDs or resource references are returned, and reports
+// any failed/cancelled jobs or failed pending adds in submitOutcome.Failures.
+func (c *apiClient) submitAndWait(ctx context.Context, urls []string, overrides map[string]any, pollInterval time.Duration) (submitOutcome, error) {
 	if pollInterval <= 0 {
 		pollInterval = 250 * time.Millisecond
 	}
 
-	// Snapshot existing jobs before submit so we can recognize newly created
-	// jobs spawned asynchronously by pending song/artist resolution.
 	preJobs := map[string]bool{}
 	var preList downloadsListResponse
 	if err := c.getJSON(ctx, "/api/v1/downloads?limit=200", &preList); err == nil {
 		for _, j := range preList.Downloads {
 			preJobs[j.ID] = true
+		}
+	}
+	prePending := map[int64]bool{}
+	preFailedPending := map[int64]bool{}
+	var prePendList pendingListResponse
+	if err := c.getJSON(ctx, "/api/v1/library/pending?state=pending", &prePendList); err == nil {
+		for _, it := range prePendList.Items {
+			prePending[it.ID] = true
+		}
+	}
+	var preFailList pendingListResponse
+	if err := c.getJSON(ctx, "/api/v1/library/pending?state=failed", &preFailList); err == nil {
+		for _, it := range preFailList.Items {
+			preFailedPending[it.ID] = true
 		}
 	}
 
@@ -233,20 +275,34 @@ func (c *apiClient) submitAndWait(ctx context.Context, urls []string, overrides 
 	}
 	var submitResp submitAPIResponse
 	if err := c.sendJSON(ctx, http.MethodPost, "/api/v1/downloads", payload, &submitResp); err != nil {
-		return nil, fmt.Errorf("submit downloads: %w", err)
+		return submitOutcome{}, fmt.Errorf("submit downloads: %w", err)
 	}
 	if submitResp.Accepted == 0 {
-		return nil, errors.New("server accepted 0 URLs (already downloaded or invalid)")
+		return submitOutcome{}, errors.New("server accepted 0 URLs (already downloaded or invalid)")
 	}
 
-	tracked := map[string]bool{}
-	hadPending := false
+	tracked := map[string]string{}   // job_id -> last observed status
+	deferredRes := map[string]bool{} // "album:<id>" for accepted-without-job deferred runs
+	hasAsyncPending := false
 	for _, r := range submitResp.Results {
-		if r.Job != nil && r.Job.ID != "" {
-			tracked[r.Job.ID] = true
+		switch {
+		case r.Job != nil && r.Job.ID != "":
+			tracked[r.Job.ID] = "queued"
+		case r.Status == "accepted" && r.Resource != nil:
+			if rk := resourceKey(r.Resource.Kind, r.Resource.ID); rk != "" {
+				deferredRes[rk] = true
+			}
+		case r.Status == "pending":
+			hasAsyncPending = true
 		}
-		if r.Status == "pending" {
-			hadPending = true
+	}
+
+	var failures []string
+	recordedFail := map[string]bool{}
+	addFailure := func(key, msg string) {
+		if !recordedFail[key] {
+			recordedFail[key] = true
+			failures = append(failures, msg)
 		}
 	}
 
@@ -254,36 +310,80 @@ func (c *apiClient) submitAndWait(ctx context.Context, urls []string, overrides 
 	defer ticker.Stop()
 
 	for {
-		var pendingResp pendingListResponse
-		pendingCount := 0
-		if err := c.getJSON(ctx, "/api/v1/library/pending?state=pending", &pendingResp); err == nil {
-			pendingCount = len(pendingResp.Items)
+		newPendingActive := 0
+		if hasAsyncPending {
+			var pendingResp pendingListResponse
+			if err := c.getJSON(ctx, "/api/v1/library/pending?state=pending", &pendingResp); err == nil {
+				for _, it := range pendingResp.Items {
+					if !prePending[it.ID] {
+						newPendingActive++
+					}
+				}
+			}
+			var failedPend pendingListResponse
+			if err := c.getJSON(ctx, "/api/v1/library/pending?state=failed", &failedPend); err == nil {
+				for _, it := range failedPend.Items {
+					if !preFailedPending[it.ID] {
+						addFailure(fmt.Sprintf("pending:%d", it.ID),
+							fmt.Sprintf("pending %s %s failed: %s", it.Kind, it.CatalogID, it.Error))
+					}
+				}
+			}
 		}
 
-		var list downloadsListResponse
-		if err := c.getJSON(ctx, "/api/v1/downloads?limit=200", &list); err != nil {
-			return nil, fmt.Errorf("poll downloads: %w", err)
-		}
+		// When we only have explicit job IDs (no deferred resources or async
+		// pending adds), poll each tracked job directly via GET /downloads/{id}
+		// so unrelated jobs cannot interfere or exceed the list limit.
 		activeTracked := 0
-		for _, j := range list.Downloads {
-			if !preJobs[j.ID] {
-				tracked[j.ID] = true
+		if len(deferredRes) == 0 && !hasAsyncPending {
+			for id, st := range tracked {
+				if isTerminalJobStatus(st) {
+					continue
+				}
+				var job downloadJobSummary
+				if err := c.getJSON(ctx, "/api/v1/downloads/"+url.PathEscape(id), &job); err != nil {
+					return submitOutcome{}, fmt.Errorf("poll job %s: %w", id, err)
+				}
+				tracked[id] = job.Status
+				if !isTerminalJobStatus(job.Status) {
+					activeTracked++
+				} else if job.Status != "completed" {
+					addFailure("job:"+id, fmt.Sprintf("job %s ended with status %s (%s)", id, job.Status, job.Error))
+				}
 			}
-			if tracked[j.ID] && (j.Status == "queued" || j.Status == "running") {
-				activeTracked++
+		} else {
+			var list downloadsListResponse
+			if err := c.getJSON(ctx, "/api/v1/downloads?limit=200", &list); err != nil {
+				return submitOutcome{}, fmt.Errorf("poll downloads: %w", err)
+			}
+			for _, j := range list.Downloads {
+				rk := resourceKey(j.ResourceKind, j.ResourceID)
+				if !preJobs[j.ID] {
+					if deferredRes[rk] {
+						tracked[j.ID] = j.Status
+						delete(deferredRes, rk)
+					} else if hasAsyncPending {
+						tracked[j.ID] = j.Status
+					}
+				}
+				if _, ok := tracked[j.ID]; ok {
+					tracked[j.ID] = j.Status
+					if !isTerminalJobStatus(j.Status) {
+						activeTracked++
+					} else if j.Status != "completed" {
+						addFailure("job:"+j.ID, fmt.Sprintf("job %s ended with status %s (%s)", j.ID, j.Status, j.Error))
+					}
+				}
 			}
 		}
 
-		// Wait until all pending adds resolved and all tracked jobs reached a
-		// terminal status (and if only pending adds were submitted, wait until
-		// at least one job appeared or pending drained).
-		if pendingCount == 0 && activeTracked == 0 && (!hadPending || len(tracked) > 0 || list.StatusCounts.Queued+list.StatusCounts.Running == 0) {
+		if newPendingActive == 0 && len(deferredRes) == 0 && activeTracked == 0 {
 			break
 		}
 
 		select {
 		case <-ctx.Done():
-			return nil, fmt.Errorf("wait for downloads: %w", ctx.Err())
+			return submitOutcome{}, fmt.Errorf("wait for downloads: %w", ctx.Err())
 		case <-ticker.C:
 		}
 	}
@@ -292,5 +392,10 @@ func (c *apiClient) submitAndWait(ctx context.Context, urls []string, overrides 
 	for id := range tracked {
 		ids = append(ids, id)
 	}
-	return ids, nil
+	sort.Strings(ids)
+	return submitOutcome{JobIDs: ids, Failures: failures}, nil
+}
+
+func isTerminalJobStatus(status string) bool {
+	return status == "completed" || status == "failed" || status == "cancelled"
 }
