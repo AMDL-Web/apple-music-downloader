@@ -522,6 +522,12 @@ func formatALACDamageNote(dmg *domain.ALACDamage, sampleRate int) string {
 		}
 	}
 	if dmg.HasEscapeDamage() {
+		if dmg.Concealed {
+			if where != "" {
+				return locales.TrackALACDamageConcealedNote(n, where)
+			}
+			return locales.TrackALACDamageConcealedNotePlain(n)
+		}
 		if where != "" {
 			return locales.TrackALACDamageNote(n, where)
 		}

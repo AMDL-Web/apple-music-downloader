@@ -45,11 +45,12 @@ func writeDirectChunked(bw *bufio.Writer, p []byte) error {
 }
 
 type decryptToFlatOptions struct {
-	verifyInline bool
-	forceCo64    bool
-	workers      int
-	onProgress   func(consumed uint64)
-	afterInput   func()
+	verifyInline      bool
+	concealALACEscape bool
+	forceCo64         bool
+	workers           int
+	onProgress        func(consumed uint64)
+	afterInput        func()
 }
 
 type fragmentVerifyResult struct {
@@ -60,6 +61,7 @@ type fragmentVerifyResult struct {
 	damagedEscapeFrames    int
 	invisibleDamagedFrames int
 	damagedFrameIndices    []int
+	damagedLocalIndices    []int
 	packetErrSample        int
 	packetErr              error
 	decryptErr             error
@@ -85,9 +87,10 @@ func (p *MP4Processor) decryptToFlatAudioFile(
 	}
 
 	sink := &progressiveMuxSink{
-		outPath:      outPath,
-		verifyInline: opts.verifyInline,
-		forceCo64:    opts.forceCo64,
+		outPath:           outPath,
+		verifyInline:      opts.verifyInline,
+		concealALACEscape: opts.concealALACEscape,
+		forceCo64:         opts.forceCo64,
 	}
 	defer sink.abort()
 
@@ -150,6 +153,9 @@ func (s *progressiveMuxSink) consumeDirectFragment(
 	metas := frag.Metas
 	n := len(samples)
 	priorSamples := uint64(len(s.sampleSizes))
+	if s.pendingEscape != nil {
+		priorSamples++
+	}
 	if err := s.collectFragmentSampleGroups(frag.Traf, priorSamples, uint64(n)); err != nil {
 		return err
 	}
@@ -157,6 +163,7 @@ func (s *progressiveMuxSink) consumeDirectFragment(
 		return nil
 	}
 
+	s.damagedLocalIndices = s.damagedLocalIndices[:0]
 	// Decrypt (for indices >= frag.DecryptFrom) and/or run inline bitstream
 	// verification while sample bytes remain hot in CPU cache.
 	if frag.DecryptFrom < n || s.verifyInline {
@@ -168,18 +175,61 @@ func (s *progressiveMuxSink) consumeDirectFragment(
 		}
 	}
 
+	// Conceal any damaged escape sample held over from the previous fragment now
+	// that samples[0] is decrypted and available as right-side lookahead.
+	if s.pendingEscape != nil {
+		if err := s.flushPendingEscape(samples[0]); err != nil {
+			return err
+		}
+	}
+
+	// Conceal damaged escape frames within this fragment after all samples in
+	// the fragment are decrypted; if the very last sample is a damaged escape
+	// frame, hold it until the next fragment (or EOF) supplies lookahead.
+	deferLast := false
+	if s.concealALACEscape && s.codec == "alac" && len(s.damagedLocalIndices) > 0 {
+		for _, localIdx := range s.damagedLocalIndices {
+			sampleNum := int(priorSamples) + localIdx + 1
+			if localIdx == n-1 {
+				st := ammp4.InspectALACPacket(samples[localIdx], s.alacParams)
+				s.pendingEscape = &pendingEscapeSample{
+					pkt:       append([]byte(nil), samples[localIdx]...),
+					meta:      metas[localIdx],
+					sampleNum: sampleNum,
+					bodyEnd:   st.BodyEndBit,
+				}
+				deferLast = true
+				continue
+			}
+			s.concealOrPatchALACPacket(samples[localIdx], samples[localIdx+1], sampleNum, -1)
+		}
+	}
+
+	writeCount := n
+	if deferLast {
+		writeCount = n - 1
+	}
+	if writeCount == 0 {
+		return nil
+	}
+
 	// Record chunk metadata and write decrypted (and possibly repaired) payload.
 	s.chunkOffsets = append(s.chunkOffsets, s.outMdatDataPos+s.outMdatWritten)
-	s.chunkSampleCnts = append(s.chunkSampleCnts, uint32(n))
+	s.chunkSampleCnts = append(s.chunkSampleCnts, uint32(writeCount))
 
 	if frag.Contiguous {
-		if frag.ContigEnd > frag.ContigStart {
-			if err := writeDirectChunked(s.outBuf, frag.MdatPayload[frag.ContigStart:frag.ContigEnd]); err != nil {
+		contigEnd := frag.ContigEnd
+		if deferLast {
+			contigEnd -= uint64(len(samples[n-1]))
+		}
+		if contigEnd > frag.ContigStart {
+			if err := writeDirectChunked(s.outBuf, frag.MdatPayload[frag.ContigStart:contigEnd]); err != nil {
 				return fmt.Errorf("progressive mux: write fragment samples: %w", err)
 			}
 		}
 	} else {
-		for i, pkt := range samples {
+		for i := range writeCount {
+			pkt := samples[i]
 			if len(pkt) > 0 {
 				if err := writeDirectChunked(s.outBuf, pkt); err != nil {
 					return fmt.Errorf("progressive mux: write sample %d: %w", int(priorSamples)+i+1, err)
@@ -188,35 +238,83 @@ func (s *progressiveMuxSink) consumeDirectFragment(
 		}
 	}
 
-	s.sampleSizes = slices.Grow(s.sampleSizes, n)
+	s.sampleSizes = slices.Grow(s.sampleSizes, writeCount)
 	var written uint64
 	var totalDur uint64
-	for i := range n {
+	for i := range writeCount {
 		sz := uint32(len(samples[i]))
 		written += uint64(sz)
 		s.sampleSizes = append(s.sampleSizes, sz)
-
-		dur := metas[i].Duration
-		if l := len(s.sttsDeltas); l > 0 && s.sttsDeltas[l-1] == dur {
-			s.sttsCounts[l-1]++
-		} else {
-			s.sttsCounts = append(s.sttsCounts, 1)
-			s.sttsDeltas = append(s.sttsDeltas, dur)
-		}
-		cts := metas[i].CompositionTimeOffset
-		if cts != 0 {
-			s.hasCtts = true
-		}
-		if l := len(s.cttsOffsets); l > 0 && s.cttsOffsets[l-1] == cts {
-			s.cttsCounts[l-1]++
-		} else {
-			s.cttsCounts = append(s.cttsCounts, 1)
-			s.cttsOffsets = append(s.cttsOffsets, cts)
-		}
-		totalDur += uint64(dur)
+		s.recordSampleTiming(metas[i])
+		totalDur += uint64(metas[i].Duration)
 	}
 	s.outMdatWritten += written
 	s.totalDuration += totalDur
+	return nil
+}
+
+func (s *progressiveMuxSink) recordSampleTiming(meta ammp4.SampleMeta) {
+	dur := meta.Duration
+	if l := len(s.sttsDeltas); l > 0 && s.sttsDeltas[l-1] == dur {
+		s.sttsCounts[l-1]++
+	} else {
+		s.sttsCounts = append(s.sttsCounts, 1)
+		s.sttsDeltas = append(s.sttsDeltas, dur)
+	}
+	cts := meta.CompositionTimeOffset
+	if cts != 0 {
+		s.hasCtts = true
+	}
+	if l := len(s.cttsOffsets); l > 0 && s.cttsOffsets[l-1] == cts {
+		s.cttsCounts[l-1]++
+	} else {
+		s.cttsCounts = append(s.cttsCounts, 1)
+		s.cttsOffsets = append(s.cttsOffsets, cts)
+	}
+}
+
+func (s *progressiveMuxSink) concealOrPatchALACPacket(pkt, nextPkt []byte, sampleNum, bodyEndHint int) {
+	if ammp4.ConcealALACEscapePacket(pkt, nextPkt, s.alacParams) {
+		s.concealedEscapeFrames++
+		s.repairedPackets++
+	} else {
+		bodyEnd := bodyEndHint
+		if bodyEnd < 0 {
+			bodyEnd = ammp4.InspectALACPacket(pkt, s.alacParams).BodyEndBit
+		}
+		if bodyEnd >= 0 && ammp4.PatchALACPacketTerminator(pkt, bodyEnd) {
+			s.repairedPackets++
+		}
+	}
+	st := ammp4.InspectALACPacket(pkt, s.alacParams)
+	if !st.CleanTerminator() {
+		if s.firstUnterminated == 0 || sampleNum < s.firstUnterminated {
+			s.firstUnterminated = sampleNum
+		}
+		s.unterminated++
+	}
+}
+
+func (s *progressiveMuxSink) flushPendingEscape(nextPkt []byte) error {
+	pe := s.pendingEscape
+	s.pendingEscape = nil
+	if pe == nil {
+		return nil
+	}
+	s.concealOrPatchALACPacket(pe.pkt, nextPkt, pe.sampleNum, pe.bodyEnd)
+
+	s.chunkOffsets = append(s.chunkOffsets, s.outMdatDataPos+s.outMdatWritten)
+	s.chunkSampleCnts = append(s.chunkSampleCnts, 1)
+	if len(pe.pkt) > 0 {
+		if err := writeDirectChunked(s.outBuf, pe.pkt); err != nil {
+			return fmt.Errorf("progressive mux: write concealed sample %d: %w", pe.sampleNum, err)
+		}
+	}
+	sz := uint32(len(pe.pkt))
+	s.sampleSizes = append(s.sampleSizes, sz)
+	s.recordSampleTiming(pe.meta)
+	s.outMdatWritten += uint64(sz)
+	s.totalDuration += uint64(pe.meta.Duration)
 	return nil
 }
 
@@ -413,6 +511,13 @@ func (s *progressiveMuxSink) processSampleRange(
 				if st.InvisibleDamagedEscape() {
 					res.invisibleDamagedFrames++
 				}
+				if s.concealALACEscape {
+					if len(res.damagedFrameIndices) < domain.MaxALACDamageFrameIndices {
+						res.damagedFrameIndices = append(res.damagedFrameIndices, sampleNum)
+					}
+					res.damagedLocalIndices = append(res.damagedLocalIndices, i)
+					continue
+				}
 			}
 			patched := false
 			if st.NeedsRepair() {
@@ -459,7 +564,7 @@ func (s *progressiveMuxSink) mergeVerifyResult(r fragmentVerifyResult) {
 	if s.parseErrSample == 0 && r.parseErrSample > 0 {
 		s.parseErrSample = r.parseErrSample
 	}
-	if s.unterminated == 0 && r.firstUnterminated > 0 {
+	if r.firstUnterminated > 0 && (s.firstUnterminated == 0 || r.firstUnterminated < s.firstUnterminated) {
 		s.firstUnterminated = r.firstUnterminated
 	}
 	s.unterminated += r.unterminated
@@ -469,6 +574,9 @@ func (s *progressiveMuxSink) mergeVerifyResult(r fragmentVerifyResult) {
 	if len(r.damagedFrameIndices) > 0 && len(s.damagedFrameIndices) < domain.MaxALACDamageFrameIndices {
 		rem := domain.MaxALACDamageFrameIndices - len(s.damagedFrameIndices)
 		s.damagedFrameIndices = append(s.damagedFrameIndices, r.damagedFrameIndices[:min(rem, len(r.damagedFrameIndices))]...)
+	}
+	if len(r.damagedLocalIndices) > 0 {
+		s.damagedLocalIndices = append(s.damagedLocalIndices, r.damagedLocalIndices...)
 	}
 	if s.packetErr == nil && r.packetErr != nil {
 		s.packetErrSample = r.packetErrSample

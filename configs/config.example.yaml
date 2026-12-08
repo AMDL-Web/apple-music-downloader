@@ -394,6 +394,13 @@ download:
   # the check and the repair, so a damaged file is saved and its slot recorded
   # as downloaded.
   check_integrity: true
+  # enum: end_only, conceal. Controls how upstream-damaged Apple Music ALAC uncompressed escape
+  # frames (whose final 4-byte clear tail was overwritten with heap metadata) are repaired while
+  # check_integrity is true. "end_only" (default) patches only the missing TYPE_END terminator and
+  # zero padding without modifying PCM sample bits; "conceal" runs opt-in two-sided AR24
+  # single-sample interpolation to suppress audible impulse clicks (perceptually smooth, lossy).
+  # Persisted source-damage warnings remain visible in both modes. Runtime key: applies immediately.
+  alac_escape_repair: "end_only"
   # string IP: optional IPv4 or IPv6 edge address used instead of DNS when dialing Apple's media CDN
   # hostnames (aod.itunes.apple.com, aod-ssl.itunes.apple.com, audio.itunes.apple.com,
   # audio-ssl.itunes.apple.com, mvod.itunes.apple.com), for example "17.253.85.134". TLS SNI and the

@@ -227,6 +227,11 @@ func (c Config) Validate() error {
 	if c.Download.ProgressEventIntervalMS > maxProgressEventIntervalMSLimit {
 		return fmt.Errorf("download.progress_event_interval_ms must be at most %d", maxProgressEventIntervalMSLimit)
 	}
+	switch c.Download.ALACEscapeRepair {
+	case ALACEscapeRepairEndOnly, ALACEscapeRepairConceal:
+	default:
+		return fmt.Errorf("download.alac_escape_repair must be %s or %s", ALACEscapeRepairEndOnly, ALACEscapeRepairConceal)
+	}
 	if err := ValidateMediaCDNIP(c.Download.MediaCDNIP); err != nil {
 		return err
 	}

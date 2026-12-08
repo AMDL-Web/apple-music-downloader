@@ -299,6 +299,9 @@ func (d *Downloader) recordALACDamage(ctx context.Context, out trackOutput, dmg 
 	if cp.InvisibleDamagedFrames > 0 {
 		extra["invisible_damaged_frames"] = cp.InvisibleDamagedFrames
 	}
+	if cp.Concealed {
+		extra["concealed"] = true
+	}
 	if len(cp.FrameIndices) > 0 {
 		extra["frame_indices"] = cp.FrameIndices
 	}

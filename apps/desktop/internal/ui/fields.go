@@ -232,6 +232,12 @@ var configFields = []configField{
 		helpFn: locales.FieldProgressIntervalHelp, min: 0, max: 10000, unit: "ms"},
 	{key: "download.check_integrity", section: "jobs", kind: fieldSwitch, labelFn: locales.FieldCheckIntegrityLabel,
 		helpFn: locales.FieldCheckIntegrityHelp},
+	{key: "download.alac_escape_repair", section: "jobs", kind: fieldSelect, labelFn: locales.FieldALACEscapeRepairLabel,
+		helpFn: locales.FieldALACEscapeRepairHelp,
+		options: []option{
+			{value: "end_only", labelFn: locales.FieldOptALACEscapeEndOnly},
+			{value: "conceal", labelFn: locales.FieldOptALACEscapeConceal},
+		}},
 	{key: "download.media_cdn_ip", section: "jobs", kind: fieldText, labelFn: locales.FieldMediaCDNIPLabel,
 		helpFn: locales.FieldMediaCDNIPHelp, placeholder: "17.253.85.134", probeTarget: "media_cdn_ip"},
 	{key: "catalog.proxy", section: "jobs", kind: fieldText, labelFn: locales.FieldCatalogProxyLabel,

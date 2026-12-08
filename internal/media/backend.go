@@ -370,11 +370,13 @@ func (m realMedia) decrypt(ctx context.Context, req decryptRequest, hooks decryp
 	}
 	keyOf := m.enhancedKeySource(ctx, req.songID, req.keys)
 	verifyInline := m.cfg().Download.CheckIntegrity
+	concealALACEscape := verifyInline && m.cfg().Download.ALACEscapeRepair == config.ALACEscapeRepairConceal
 	res, err := m.d.mp4.decryptToFlatAudioFile(ctx, req.input, req.staged.path, keyOf, decryptToFlatOptions{
-		verifyInline: verifyInline,
-		workers:      config.MaxParallelDecrypts,
-		onProgress:   onProgress,
-		afterInput:   hooks.afterInput,
+		verifyInline:      verifyInline,
+		concealALACEscape: concealALACEscape,
+		workers:           config.MaxParallelDecrypts,
+		onProgress:        onProgress,
+		afterInput:        hooks.afterInput,
 	})
 	if err != nil {
 		return fmt.Errorf("decrypt and flatten media: %w", err)
@@ -470,7 +472,8 @@ func (m realMedia) repairALAC(_ context.Context, staged stagedFile, damaged func
 	if err != nil {
 		return fmt.Errorf("integrity check failed; read for alac repair: %w", err)
 	}
-	repaired, dmg, err := repairALAC(outBytes)
+	conceal := m.cfg().Download.ALACEscapeRepair == config.ALACEscapeRepairConceal
+	repaired, dmg, err := repairALAC(outBytes, conceal)
 	if err != nil {
 		return fmt.Errorf("integrity check failed; alac repair failed: %w", err)
 	}
