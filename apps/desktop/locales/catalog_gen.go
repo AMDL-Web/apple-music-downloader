@@ -4969,6 +4969,270 @@ func (msgs Messages) LibraryInLibraryOpenLabel() string {
 	return Catalog.Format(msgs.locale, "libraryInLibraryOpenLabel", nil)
 }
 
+// LibraryDownloadAllAlbums says "Download all albums"
+// in the language the app shows.
+func LibraryDownloadAllAlbums() string {
+	return i18n.Say(func(l string) string { return In(l).LibraryDownloadAllAlbums() })
+}
+
+// LibraryDownloadAllAlbums says "Download all albums"
+// in the language of msgs.
+func (msgs Messages) LibraryDownloadAllAlbums() string {
+	return Catalog.Format(msgs.locale, "libraryDownloadAllAlbums", nil)
+}
+
+// LibraryDownloadAllSongs says "Download all songs"
+// in the language the app shows.
+func LibraryDownloadAllSongs() string {
+	return i18n.Say(func(l string) string { return In(l).LibraryDownloadAllSongs() })
+}
+
+// LibraryDownloadAllSongs says "Download all songs"
+// in the language of msgs.
+func (msgs Messages) LibraryDownloadAllSongs() string {
+	return Catalog.Format(msgs.locale, "libraryDownloadAllSongs", nil)
+}
+
+// LibraryDownloadAllPlaylists says "Download all playlists"
+// in the language the app shows.
+func LibraryDownloadAllPlaylists() string {
+	return i18n.Say(func(l string) string { return In(l).LibraryDownloadAllPlaylists() })
+}
+
+// LibraryDownloadAllPlaylists says "Download all playlists"
+// in the language of msgs.
+func (msgs Messages) LibraryDownloadAllPlaylists() string {
+	return Catalog.Format(msgs.locale, "libraryDownloadAllPlaylists", nil)
+}
+
+// LibraryDownloadFiltered says "Download filtered"
+// in the language the app shows.
+func LibraryDownloadFiltered() string {
+	return i18n.Say(func(l string) string { return In(l).LibraryDownloadFiltered() })
+}
+
+// LibraryDownloadFiltered says "Download filtered"
+// in the language of msgs.
+func (msgs Messages) LibraryDownloadFiltered() string {
+	return Catalog.Format(msgs.locale, "libraryDownloadFiltered", nil)
+}
+
+// LibraryBulkTitleAlbums says "Download albums from library"
+// in the language the app shows.
+func LibraryBulkTitleAlbums() string {
+	return i18n.Say(func(l string) string { return In(l).LibraryBulkTitleAlbums() })
+}
+
+// LibraryBulkTitleAlbums says "Download albums from library"
+// in the language of msgs.
+func (msgs Messages) LibraryBulkTitleAlbums() string {
+	return Catalog.Format(msgs.locale, "libraryBulkTitleAlbums", nil)
+}
+
+// LibraryBulkTitleSongs says "Download songs from library"
+// in the language the app shows.
+func LibraryBulkTitleSongs() string {
+	return i18n.Say(func(l string) string { return In(l).LibraryBulkTitleSongs() })
+}
+
+// LibraryBulkTitleSongs says "Download songs from library"
+// in the language of msgs.
+func (msgs Messages) LibraryBulkTitleSongs() string {
+	return Catalog.Format(msgs.locale, "libraryBulkTitleSongs", nil)
+}
+
+// LibraryBulkTitlePlaylists says "Download playlists from library"
+// in the language the app shows.
+func LibraryBulkTitlePlaylists() string {
+	return i18n.Say(func(l string) string { return In(l).LibraryBulkTitlePlaylists() })
+}
+
+// LibraryBulkTitlePlaylists says "Download playlists from library"
+// in the language of msgs.
+func (msgs Messages) LibraryBulkTitlePlaylists() string {
+	return Catalog.Format(msgs.locale, "libraryBulkTitlePlaylists", nil)
+}
+
+// LibraryBulkFilterScope says "Matching “{term}”"
+// in the language the app shows.
+func LibraryBulkFilterScope(term string) string {
+	return i18n.Say(func(l string) string { return In(l).LibraryBulkFilterScope(term) })
+}
+
+// LibraryBulkFilterScope says "Matching “{term}”"
+// in the language of msgs.
+func (msgs Messages) LibraryBulkFilterScope(term string) string {
+	return Catalog.Format(msgs.locale, "libraryBulkFilterScope", map[string]any{"term": term})
+}
+
+// LibraryBulkChecking says "Checking your library…"
+// in the language the app shows.
+func LibraryBulkChecking() string {
+	return i18n.Say(func(l string) string { return In(l).LibraryBulkChecking() })
+}
+
+// LibraryBulkChecking says "Checking your library…"
+// in the language of msgs.
+func (msgs Messages) LibraryBulkChecking() string {
+	return Catalog.Format(msgs.locale, "libraryBulkChecking", nil)
+}
+
+// LibraryBulkWillQueue says "Will add {items} to the download queue."
+// in the language the app shows.
+func LibraryBulkWillQueue(items string) string {
+	return i18n.Say(func(l string) string { return In(l).LibraryBulkWillQueue(items) })
+}
+
+// LibraryBulkWillQueue says "Will add {items} to the download queue."
+// in the language of msgs.
+func (msgs Messages) LibraryBulkWillQueue(items string) string {
+	return Catalog.Format(msgs.locale, "libraryBulkWillQueue", map[string]any{"items": items})
+}
+
+// LibraryBulkNothingToQueue says "Everything downloadable here is already in your library or queue."
+// in the language the app shows.
+func LibraryBulkNothingToQueue() string {
+	return i18n.Say(func(l string) string { return In(l).LibraryBulkNothingToQueue() })
+}
+
+// LibraryBulkNothingToQueue says "Everything downloadable here is already in your library or queue."
+// in the language of msgs.
+func (msgs Messages) LibraryBulkNothingToQueue() string {
+	return Catalog.Format(msgs.locale, "libraryBulkNothingToQueue", nil)
+}
+
+// LibraryBulkSkippedDownloaded says "Already downloaded: {n}"
+// in the language the app shows.
+func LibraryBulkSkippedDownloaded(n int) string {
+	return i18n.Say(func(l string) string { return In(l).LibraryBulkSkippedDownloaded(n) })
+}
+
+// LibraryBulkSkippedDownloaded says "Already downloaded: {n}"
+// in the language of msgs.
+func (msgs Messages) LibraryBulkSkippedDownloaded(n int) string {
+	return Catalog.Format(msgs.locale, "libraryBulkSkippedDownloaded", map[string]any{"n": n})
+}
+
+// LibraryBulkSkippedActive says "In queue: {n}"
+// in the language the app shows.
+func LibraryBulkSkippedActive(n int) string {
+	return i18n.Say(func(l string) string { return In(l).LibraryBulkSkippedActive(n) })
+}
+
+// LibraryBulkSkippedActive says "In queue: {n}"
+// in the language of msgs.
+func (msgs Messages) LibraryBulkSkippedActive(n int) string {
+	return Catalog.Format(msgs.locale, "libraryBulkSkippedActive", map[string]any{"n": n})
+}
+
+// LibraryBulkSkippedUnavailable says "Unavailable: {n}"
+// in the language the app shows.
+func LibraryBulkSkippedUnavailable(n int) string {
+	return i18n.Say(func(l string) string { return In(l).LibraryBulkSkippedUnavailable(n) })
+}
+
+// LibraryBulkSkippedUnavailable says "Unavailable: {n}"
+// in the language of msgs.
+func (msgs Messages) LibraryBulkSkippedUnavailable(n int) string {
+	return Catalog.Format(msgs.locale, "libraryBulkSkippedUnavailable", map[string]any{"n": n})
+}
+
+// LibraryBulkAlbumsNote says "Queues full albums. To download only the individual tracks you added, switch to the Songs tab."
+// in the language the app shows.
+func LibraryBulkAlbumsNote() string {
+	return i18n.Say(func(l string) string { return In(l).LibraryBulkAlbumsNote() })
+}
+
+// LibraryBulkAlbumsNote says "Queues full albums. To download only the individual tracks you added, switch to the Songs tab."
+// in the language of msgs.
+func (msgs Messages) LibraryBulkAlbumsNote() string {
+	return Catalog.Format(msgs.locale, "libraryBulkAlbumsNote", nil)
+}
+
+// LibraryBulkSyncingNote says "Library sync is still running; counts reflect items cached so far."
+// in the language the app shows.
+func LibraryBulkSyncingNote() string {
+	return i18n.Say(func(l string) string { return In(l).LibraryBulkSyncingNote() })
+}
+
+// LibraryBulkSyncingNote says "Library sync is still running; counts reflect items cached so far."
+// in the language of msgs.
+func (msgs Messages) LibraryBulkSyncingNote() string {
+	return Catalog.Format(msgs.locale, "libraryBulkSyncingNote", nil)
+}
+
+// LibraryBulkConfirm says "Add to queue ({n})"
+// in the language the app shows.
+func LibraryBulkConfirm(n int) string {
+	return i18n.Say(func(l string) string { return In(l).LibraryBulkConfirm(n) })
+}
+
+// LibraryBulkConfirm says "Add to queue ({n})"
+// in the language of msgs.
+func (msgs Messages) LibraryBulkConfirm(n int) string {
+	return Catalog.Format(msgs.locale, "libraryBulkConfirm", map[string]any{"n": n})
+}
+
+// LibraryBulkQueueing says "Adding to queue…"
+// in the language the app shows.
+func LibraryBulkQueueing() string {
+	return i18n.Say(func(l string) string { return In(l).LibraryBulkQueueing() })
+}
+
+// LibraryBulkQueueing says "Adding to queue…"
+// in the language of msgs.
+func (msgs Messages) LibraryBulkQueueing() string {
+	return Catalog.Format(msgs.locale, "libraryBulkQueueing", nil)
+}
+
+// StoreLibraryBulkQueued says "Added {items} to the download queue"
+// in the language the app shows.
+func StoreLibraryBulkQueued(items string) string {
+	return i18n.Say(func(l string) string { return In(l).StoreLibraryBulkQueued(items) })
+}
+
+// StoreLibraryBulkQueued says "Added {items} to the download queue"
+// in the language of msgs.
+func (msgs Messages) StoreLibraryBulkQueued(items string) string {
+	return Catalog.Format(msgs.locale, "storeLibraryBulkQueued", map[string]any{"items": items})
+}
+
+// StoreLibraryBulkQueuedFailed says "Added {items} to the download queue ({failed} failed)"
+// in the language the app shows.
+func StoreLibraryBulkQueuedFailed(items string, failed int) string {
+	return i18n.Say(func(l string) string { return In(l).StoreLibraryBulkQueuedFailed(items, failed) })
+}
+
+// StoreLibraryBulkQueuedFailed says "Added {items} to the download queue ({failed} failed)"
+// in the language of msgs.
+func (msgs Messages) StoreLibraryBulkQueuedFailed(items string, failed int) string {
+	return Catalog.Format(msgs.locale, "storeLibraryBulkQueuedFailed", map[string]any{"items": items, "failed": failed})
+}
+
+// StoreLibraryBulkNone says "Nothing new to add — everything is already downloaded or queued"
+// in the language the app shows.
+func StoreLibraryBulkNone() string {
+	return i18n.Say(func(l string) string { return In(l).StoreLibraryBulkNone() })
+}
+
+// StoreLibraryBulkNone says "Nothing new to add — everything is already downloaded or queued"
+// in the language of msgs.
+func (msgs Messages) StoreLibraryBulkNone() string {
+	return Catalog.Format(msgs.locale, "storeLibraryBulkNone", nil)
+}
+
+// StoreLibraryBulkFailed says "Could not add {failed} items to the download queue. Check your account session and try again."
+// in the language the app shows.
+func StoreLibraryBulkFailed(failed int) string {
+	return i18n.Say(func(l string) string { return In(l).StoreLibraryBulkFailed(failed) })
+}
+
+// StoreLibraryBulkFailed says "Could not add {failed} items to the download queue. Check your account session and try again."
+// in the language of msgs.
+func (msgs Messages) StoreLibraryBulkFailed(failed int) string {
+	return Catalog.Format(msgs.locale, "storeLibraryBulkFailed", map[string]any{"failed": failed})
+}
+
 // LibraryAdding says "Adding"
 // in the language the app shows.
 func LibraryAdding() string {
@@ -8329,6 +8593,186 @@ func (msgs Messages) AccountSyncResetBtn() string {
 	return Catalog.Format(msgs.locale, "accountSyncResetBtn", nil)
 }
 
+// SyncGuideTitle says "Turn on library sync"
+// in the language the app shows.
+func SyncGuideTitle() string {
+	return i18n.Say(func(l string) string { return In(l).SyncGuideTitle() })
+}
+
+// SyncGuideTitle says "Turn on library sync"
+// in the language of msgs.
+func (msgs Messages) SyncGuideTitle() string {
+	return Catalog.Format(msgs.locale, "syncGuideTitle", nil)
+}
+
+// SyncGuideResumeTitle says "Resume library sync"
+// in the language the app shows.
+func SyncGuideResumeTitle() string {
+	return i18n.Say(func(l string) string { return In(l).SyncGuideResumeTitle() })
+}
+
+// SyncGuideResumeTitle says "Resume library sync"
+// in the language of msgs.
+func (msgs Messages) SyncGuideResumeTitle() string {
+	return Catalog.Format(msgs.locale, "syncGuideResumeTitle", nil)
+}
+
+// SyncGuideHowItWorks says "Only albums newly added to Apple Music from now on will be downloaded automatically — your existing library will no…"
+// in the language the app shows.
+func SyncGuideHowItWorks() string {
+	return i18n.Say(func(l string) string { return In(l).SyncGuideHowItWorks() })
+}
+
+// SyncGuideHowItWorks says "Only albums newly added to Apple Music from now on will be downloaded automatically — your existing library will no…"
+// in the language of msgs.
+func (msgs Messages) SyncGuideHowItWorks() string {
+	return Catalog.Format(msgs.locale, "syncGuideHowItWorks", nil)
+}
+
+// SyncGuideExistingHint says "To download albums already in your Apple Music library, add them on demand from the Library tab."
+// in the language the app shows.
+func SyncGuideExistingHint() string {
+	return i18n.Say(func(l string) string { return In(l).SyncGuideExistingHint() })
+}
+
+// SyncGuideExistingHint says "To download albums already in your Apple Music library, add them on demand from the Library tab."
+// in the language of msgs.
+func (msgs Messages) SyncGuideExistingHint() string {
+	return Catalog.Format(msgs.locale, "syncGuideExistingHint", nil)
+}
+
+// SyncGuideAccountsLabel says "Accounts to watch"
+// in the language the app shows.
+func SyncGuideAccountsLabel() string {
+	return i18n.Say(func(l string) string { return In(l).SyncGuideAccountsLabel() })
+}
+
+// SyncGuideAccountsLabel says "Accounts to watch"
+// in the language of msgs.
+func (msgs Messages) SyncGuideAccountsLabel() string {
+	return Catalog.Format(msgs.locale, "syncGuideAccountsLabel", nil)
+}
+
+// SyncGuideHasAnchorBadge says "Previous checkpoint"
+// in the language the app shows.
+func SyncGuideHasAnchorBadge() string {
+	return i18n.Say(func(l string) string { return In(l).SyncGuideHasAnchorBadge() })
+}
+
+// SyncGuideHasAnchorBadge says "Previous checkpoint"
+// in the language of msgs.
+func (msgs Messages) SyncGuideHasAnchorBadge() string {
+	return Catalog.Format(msgs.locale, "syncGuideHasAnchorBadge", nil)
+}
+
+// SyncGuideAlsoEnableMaster says "Also turn on “Watch my library”"
+// in the language the app shows.
+func SyncGuideAlsoEnableMaster() string {
+	return i18n.Say(func(l string) string { return In(l).SyncGuideAlsoEnableMaster() })
+}
+
+// SyncGuideAlsoEnableMaster says "Also turn on “Watch my library”"
+// in the language of msgs.
+func (msgs Messages) SyncGuideAlsoEnableMaster() string {
+	return Catalog.Format(msgs.locale, "syncGuideAlsoEnableMaster", nil)
+}
+
+// SyncGuideAlsoEnableMasterHelp says "Selected accounts will not poll while the master switch is off."
+// in the language the app shows.
+func SyncGuideAlsoEnableMasterHelp() string {
+	return i18n.Say(func(l string) string { return In(l).SyncGuideAlsoEnableMasterHelp() })
+}
+
+// SyncGuideAlsoEnableMasterHelp says "Selected accounts will not poll while the master switch is off."
+// in the language of msgs.
+func (msgs Messages) SyncGuideAlsoEnableMasterHelp() string {
+	return Catalog.Format(msgs.locale, "syncGuideAlsoEnableMasterHelp", nil)
+}
+
+// SyncGuideStaleTitle says "Previous sync checkpoint found"
+// in the language the app shows.
+func SyncGuideStaleTitle() string {
+	return i18n.Say(func(l string) string { return In(l).SyncGuideStaleTitle() })
+}
+
+// SyncGuideStaleTitle says "Previous sync checkpoint found"
+// in the language of msgs.
+func (msgs Messages) SyncGuideStaleTitle() string {
+	return Catalog.Format(msgs.locale, "syncGuideStaleTitle", nil)
+}
+
+// SyncGuideStaleBody says "Albums added to Apple Music while sync was off may be queued automatically. Choose where to start:"
+// in the language the app shows.
+func SyncGuideStaleBody() string {
+	return i18n.Say(func(l string) string { return In(l).SyncGuideStaleBody() })
+}
+
+// SyncGuideStaleBody says "Albums added to Apple Music while sync was off may be queued automatically. Choose where to start:"
+// in the language of msgs.
+func (msgs Messages) SyncGuideStaleBody() string {
+	return Catalog.Format(msgs.locale, "syncGuideStaleBody", nil)
+}
+
+// SyncGuideStartFresh says "Start fresh from now"
+// in the language the app shows.
+func SyncGuideStartFresh() string {
+	return i18n.Say(func(l string) string { return In(l).SyncGuideStartFresh() })
+}
+
+// SyncGuideStartFresh says "Start fresh from now"
+// in the language of msgs.
+func (msgs Messages) SyncGuideStartFresh() string {
+	return Catalog.Format(msgs.locale, "syncGuideStartFresh", nil)
+}
+
+// SyncGuideStartFreshDesc says "Resets the old checkpoint and skips albums added while paused; only future additions will download."
+// in the language the app shows.
+func SyncGuideStartFreshDesc() string {
+	return i18n.Say(func(l string) string { return In(l).SyncGuideStartFreshDesc() })
+}
+
+// SyncGuideStartFreshDesc says "Resets the old checkpoint and skips albums added while paused; only future additions will download."
+// in the language of msgs.
+func (msgs Messages) SyncGuideStartFreshDesc() string {
+	return Catalog.Format(msgs.locale, "syncGuideStartFreshDesc", nil)
+}
+
+// SyncGuideContinueOld says "Continue from last checkpoint"
+// in the language the app shows.
+func SyncGuideContinueOld() string {
+	return i18n.Say(func(l string) string { return In(l).SyncGuideContinueOld() })
+}
+
+// SyncGuideContinueOld says "Continue from last checkpoint"
+// in the language of msgs.
+func (msgs Messages) SyncGuideContinueOld() string {
+	return Catalog.Format(msgs.locale, "syncGuideContinueOld", nil)
+}
+
+// SyncGuideContinueOldDesc says "Keeps the old checkpoint and automatically queues albums added while sync was off."
+// in the language the app shows.
+func SyncGuideContinueOldDesc() string {
+	return i18n.Say(func(l string) string { return In(l).SyncGuideContinueOldDesc() })
+}
+
+// SyncGuideContinueOldDesc says "Keeps the old checkpoint and automatically queues albums added while sync was off."
+// in the language of msgs.
+func (msgs Messages) SyncGuideContinueOldDesc() string {
+	return Catalog.Format(msgs.locale, "syncGuideContinueOldDesc", nil)
+}
+
+// SyncGuideConfirm says "Enable sync"
+// in the language the app shows.
+func SyncGuideConfirm() string {
+	return i18n.Say(func(l string) string { return In(l).SyncGuideConfirm() })
+}
+
+// SyncGuideConfirm says "Enable sync"
+// in the language of msgs.
+func (msgs Messages) SyncGuideConfirm() string {
+	return Catalog.Format(msgs.locale, "syncGuideConfirm", nil)
+}
+
 // AccountStartOverFor says "Start over {name}"
 // in the language the app shows.
 func AccountStartOverFor(name string) string {
@@ -10463,6 +10907,18 @@ func StoreLibrarySyncResetDone() string {
 // in the language of msgs.
 func (msgs Messages) StoreLibrarySyncResetDone() string {
 	return Catalog.Format(msgs.locale, "storeLibrarySyncResetDone", nil)
+}
+
+// StoreLibrarySyncEnabled says "Library sync enabled"
+// in the language the app shows.
+func StoreLibrarySyncEnabled() string {
+	return i18n.Say(func(l string) string { return In(l).StoreLibrarySyncEnabled() })
+}
+
+// StoreLibrarySyncEnabled says "Library sync enabled"
+// in the language of msgs.
+func (msgs Messages) StoreLibrarySyncEnabled() string {
+	return Catalog.Format(msgs.locale, "storeLibrarySyncEnabled", nil)
 }
 
 // StoreBackendTimeout says "the backend did not answer in time"

@@ -576,3 +576,64 @@ func TestSyncProgressReportsTotalsAndItemsRead(t *testing.T) {
 		t.Fatalf("incremental run failed: %+v", run)
 	}
 }
+
+type mutableAccounts struct {
+	mu   sync.Mutex
+	list []domain.Account
+}
+
+func (m *mutableAccounts) List(context.Context) ([]domain.Account, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]domain.Account(nil), m.list...), nil
+}
+
+// Turning apple_library on for an already-running engine wakes it immediately
+// via Set.Refresh instead of waiting up to the 15s schedule tick.
+func TestSetRefreshWakesEngineImmediatelyWhenAccountEnabled(t *testing.T) {
+	t.Parallel()
+	_, apple, store := newEngine(t, "")
+	accts := &mutableAccounts{list: []domain.Account{
+		{ID: "jp", Region: "jp", Position: 0, AppleLibrary: false, State: domain.AccountActive},
+	}}
+	tokens := usertoken.NewReading(func(string) (string, error) { return strings.Repeat("T", 100), nil })
+	tokens.SetAccounts([]usertoken.Account{{ID: "jp", Region: "jp", Active: true}})
+	set := NewSet(config.NewStore(config.Default()), tokens, apple, store, accts, slog.Default())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		set.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	// Wait until the engine exists and is parked (disabled).
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if st := set.Status(ctx); len(st.Accounts) == 1 && st.Accounts[0].Reason == ReasonDisabled {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Flip AppleLibrary on and notify Set.Refresh: sync must complete quickly
+	// (far faster than the 15s ticker).
+	accts.mu.Lock()
+	accts.list[0].AppleLibrary = true
+	accts.mu.Unlock()
+	set.Refresh(ctx)
+
+	wakeDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(wakeDeadline) {
+		st := set.Status(ctx)
+		if len(st.Accounts) == 1 && st.Accounts[0].LastFullSyncAt != nil {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("engine did not sync immediately after Set.Refresh woke it: status=%+v", set.Status(ctx))
+}

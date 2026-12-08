@@ -62,13 +62,17 @@ type settingsForm struct {
 	edit     fieldEdit
 	login    loginForm
 	order    orderDrag
+	// syncGuide is the open library-sync onboarding confirmation sheet.
+	syncGuide *syncGuideState
+
 	// Reactive signals and mounted element references.
-	pageSig      *ui.Signal[string]
-	themeSig     *ui.Signal[int]
-	remoteURLSig *ui.Signal[string]
-	followTick   *ui.Signal[uint64]
-	secEls       map[string]ui.Element
-	secSizes     map[string]ui.Reader[ui.Size]
+	pageSig       *ui.Signal[string]
+	themeSig      *ui.Signal[int]
+	remoteURLSig  *ui.Signal[string]
+	syncGuideOpen *ui.Signal[bool]
+	followTick    *ui.Signal[uint64]
+	secEls        map[string]ui.Element
+	secSizes      map[string]ui.Reader[ui.Size]
 }
 
 func (f *settingsForm) ensureSignals() {
@@ -80,6 +84,9 @@ func (f *settingsForm) ensureSignals() {
 	}
 	if f.remoteURLSig == nil {
 		f.remoteURLSig = ui.NewSignal(f.draft.RemoteURL)
+	}
+	if f.syncGuideOpen == nil {
+		f.syncGuideOpen = ui.NewSignal(f.syncGuide != nil && f.syncGuide.open)
 	}
 	if f.followTick == nil {
 		f.followTick = ui.NewSignal(uint64(0))
@@ -231,6 +238,7 @@ func (a *App) settings(k *Tokens) {
 	})
 	a.followSections(area, contentEl)
 	a.confirmDialog(k)
+	a.syncGuideDialog(k)
 }
 
 // Settings' page, in DIPs: the navigation's width, the room either side of

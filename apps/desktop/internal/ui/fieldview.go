@@ -283,7 +283,13 @@ func (a *App) fieldControl(k *Tokens, f *configField, off func() bool) {
 			sig.Set(v)
 		})
 		toggle(k, f.key, sig, f.Label()).Disabled(off).OnChange(func() {
-			a.Store.SetConfig(f.key, sig.Peek())
+			next := sig.Peek()
+			if f.key == "library_sync.enabled" && next {
+				sig.Set(false)
+				a.openSyncGuide(syncGuideFromMaster, "")
+				return
+			}
+			a.Store.SetConfig(f.key, next)
 			a.Sync()
 		})
 	case fieldSelect:

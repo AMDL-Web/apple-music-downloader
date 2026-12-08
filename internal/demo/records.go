@@ -42,6 +42,7 @@ func (b *Backend) libraryRoutes(m *http.ServeMux) {
 	})
 	m.HandleFunc("GET /api/v1/apple-library/status", b.appleStatus)
 	m.HandleFunc("POST /api/v1/apple-library/sync", b.appleStatus)
+	m.HandleFunc("POST /api/v1/apple-library/download", b.appleDownload)
 	m.HandleFunc("GET /api/v1/apple-library/{kind}", b.appleList)
 	m.HandleFunc("GET /api/v1/apple-library/playlists/{id}/tracks", b.appleTracks)
 }
@@ -554,6 +555,111 @@ func (b *Backend) appleList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, client.AppleLibraryPage{Kind: kind, Items: items, Total: len(items), SyncedAt: &t})
+}
+
+func (b *Backend) appleDownload(w http.ResponseWriter, r *http.Request) {
+	var req client.AppleLibraryDownloadRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	if req.Kind != "albums" && req.Kind != "songs" && req.Kind != "playlists" {
+		writeError(w, http.StatusBadRequest, "invalid_request", "kind must be albums, songs or playlists")
+		return
+	}
+	q := strings.ToLower(strings.TrimSpace(req.Q))
+	resp := client.AppleLibraryDownloadResponse{
+		Kind:    req.Kind,
+		Account: req.Account,
+		Q:       strings.TrimSpace(req.Q),
+		Preview: req.Preview,
+	}
+	match := func(name, artist, album string) bool {
+		if q == "" {
+			return true
+		}
+		return strings.Contains(strings.ToLower(name), q) ||
+			strings.Contains(strings.ToLower(artist), q) ||
+			strings.Contains(strings.ToLower(album), q)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var urls []string
+	switch req.Kind {
+	case "albums":
+		for _, i := range appleAlbums {
+			a := albums[i]
+			if !match(a.title, a.artist.name, "") {
+				continue
+			}
+			resp.Total++
+			m, _ := b.albumMark(a)
+			switch {
+			case m != nil && m.ActiveJobID != "" && m.WantedAll:
+				resp.SkippedActive++
+			case m != nil && m.State == domain.RecordComplete && m.WantedAll:
+				resp.SkippedDownloaded++
+			default:
+				urls = append(urls, a.url())
+			}
+		}
+	case "songs":
+		for _, i := range appleAlbums[:2] {
+			a := albums[i]
+			for k := range min(6, len(a.tracks)) {
+				if !match(a.tracks[k], a.artist.name, a.title) {
+					continue
+				}
+				resp.Total++
+				id := songID(a, k)
+				m := b.songMark(id)
+				switch {
+				case m != nil && m.SongState == domain.AudioDone:
+					resp.SkippedDownloaded++
+				case m != nil && m.ActiveJobID != "":
+					resp.SkippedActive++
+				default:
+					urls = append(urls, a.url()+"?i="+id)
+				}
+			}
+		}
+	case "playlists":
+		p := playlists[0]
+		if match("Favourite Songs", "", "") {
+			resp.Total++
+			resp.SkippedUnavailable++
+		}
+		if match(p.name, p.curator, "") {
+			resp.Total++
+			plURL := "https://music.apple.com/us/playlist/" + slug(p.name) + "/" + p.id
+			if a, _, ok := resolve(plURL); ok && b.active(a.url()) != nil {
+				resp.SkippedActive++
+			} else {
+				urls = append(urls, plURL)
+			}
+		}
+	}
+	resp.Eligible = len(urls)
+	if !req.Preview && len(urls) > 0 {
+		batch := b.submitURLsLocked(urls, b.now())
+		for _, res := range batch.Results {
+			switch res.Status {
+			case domain.SubmitAccepted, domain.SubmitPending:
+				resp.Queued++
+			case domain.SubmitAlreadyDownloaded:
+				resp.SkippedDownloaded++
+			case domain.SubmitDuplicateActive, domain.SubmitDuplicateInRequest:
+				resp.SkippedActive++
+			default:
+				resp.Failed++
+			}
+		}
+	}
+	status := http.StatusOK
+	if resp.Queued > 0 {
+		status = http.StatusAccepted
+	}
+	writeJSON(w, status, resp)
 }
 
 func (b *Backend) appleTracks(w http.ResponseWriter, r *http.Request) {

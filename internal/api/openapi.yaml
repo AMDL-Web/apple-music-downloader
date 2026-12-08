@@ -743,6 +743,44 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
           $ref: '#/components/responses/AppleLibraryUnavailable'
+  /api/v1/apple-library/download:
+    post:
+      tags: [Apple library]
+      summary: Queue downloads for cached Apple library items
+      description: >-
+        Scans the local cached copy of one downloadable kind (albums, songs, or
+        playlists) for an account, optionally narrowed by q, skips items that
+        are already downloaded, active/pending, or lack a catalog URL, and
+        submits all eligible URLs in controlled batches. Pass preview=true to
+        preview the exact counts without queueing anything.
+      operationId: downloadAppleLibrary
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AppleLibraryDownloadRequest'
+      responses:
+        '200':
+          description: Preview summary, or no eligible items needed queueing.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppleLibraryDownloadResponse'
+        '202':
+          description: One or more eligible items were accepted into the download queue.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppleLibraryDownloadResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/AccountNotFound'
+        '422':
+          $ref: '#/components/responses/InvalidOverrides'
+        '503':
+          $ref: '#/components/responses/AppleLibraryUnavailable'
   /api/v1/apple-library/{kind}:
     get:
       tags: [Apple library]
@@ -864,7 +902,7 @@ paths:
         library switches and state. It makes no wrapper request: amdl reads
         the wrapper's accounts at start, every 10 minutes and after a login,
         logout or delete. Add an account with POST /wrapper/login; a new one
-        starts with both switches off.
+        starts with apple_library on and library_sync off.
       operationId: listAccounts
       responses:
         '200':
@@ -5067,6 +5105,59 @@ components:
         resource:
           $ref: '#/components/schemas/ResourceMark'
           description: Record mark when amdl already holds this album, playlist, or song.
+    AppleLibraryDownloadRequest:
+      type: object
+      required: [kind]
+      properties:
+        kind:
+          type: string
+          enum: [albums, songs, playlists]
+          description: Which cached Apple library kind to scan and enqueue.
+        account:
+          type: string
+          description: The account (Account.id) whose cached library to scan; empty uses the default account.
+        q:
+          type: string
+          description: Optional case-insensitive substring filter on name, artist, or album.
+        preview:
+          type: boolean
+          description: When true, return counts without submitting any downloads.
+        overrides:
+          $ref: '#/components/schemas/DownloadOverrides'
+    AppleLibraryDownloadResponse:
+      type: object
+      required: [kind, preview, total, eligible, queued, skipped_downloaded, skipped_active, skipped_unavailable, failed]
+      properties:
+        kind:
+          type: string
+          enum: [albums, songs, playlists]
+        account:
+          type: string
+        q:
+          type: string
+        preview:
+          type: boolean
+        total:
+          type: integer
+          description: Total cached items matching kind and q.
+        eligible:
+          type: integer
+          description: Distinct items with a downloadable URL that are neither complete nor active/pending.
+        queued:
+          type: integer
+          description: Items accepted into the queue or pending-add table (always 0 when preview is true).
+        skipped_downloaded:
+          type: integer
+          description: Items already completely downloaded.
+        skipped_active:
+          type: integer
+          description: Items already queued, running, pending resolution, or duplicated by URL.
+        skipped_unavailable:
+          type: integer
+          description: Items without a downloadable catalog URL (e.g. uploaded or withdrawn items).
+        failed:
+          type: integer
+          description: Eligible items rejected during submission.
     AppleLibraryTracks:
       type: object
       required: [playlist_id, items, total]

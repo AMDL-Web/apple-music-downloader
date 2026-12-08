@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"sync"
 	"testing"
+	"time"
 
 	"amdl/internal/client"
 	"amdl/internal/domain"
@@ -544,4 +545,83 @@ func TestPollAppleSyncRefreshesOnCompletedRunID(t *testing.T) {
 	mu.Unlock()
 	s.PollAppleSync()
 	settle(func() bool { return len(l.Apple.Items) == 1 && l.Apple.Items[0].Name == "Replaced Album" })
+}
+
+// Switching to an enabled, available second account whose Apple library has
+// never synced yet automatically triggers its initial sync once so the user
+// sees live sync progress instead of an empty screen.
+func TestSetAppleAccountAutoTriggersInitialSyncWhenNeverSynced(t *testing.T) {
+	t.Parallel()
+	var (
+		mu        sync.Mutex
+		syncCalls []string
+		jpRunning bool
+	)
+	now := time.Now().Add(-time.Minute)
+	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/apple-library/status":
+			mu.Lock()
+			running := jpRunning
+			mu.Unlock()
+			jp := client.AppleLibraryAccountStatus{
+				AccountID: "jp", Region: "jp", Enabled: true, Available: true, State: "idle",
+				Counts: map[string]int{"albums": 0, "songs": 0, "playlists": 0},
+			}
+			if running {
+				jp.State = "running"
+				jp.Current = &client.AppleLibraryProgress{ID: "als_jp_1", Mode: "full", Trigger: "manual", Phase: "lists", Kind: "albums"}
+			}
+			_ = json.NewEncoder(w).Encode(client.AppleLibraryStatus{Accounts: []client.AppleLibraryAccountStatus{
+				{
+					AccountID: "cn", Region: "cn", Default: true, Enabled: true, Available: true, State: "idle",
+					LastFullSyncAt: &now, LastSync: &client.AppleLibraryRun{ID: "als_cn_1", OK: true},
+					Counts: map[string]int{"albums": 1},
+				},
+				jp,
+			}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/apple-library/albums":
+			if r.URL.Query().Get("account") == "jp" {
+				_ = json.NewEncoder(w).Encode(client.AppleLibraryPage{Kind: "albums", Total: 0, Items: []domain.AppleLibraryItem{}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(client.AppleLibraryPage{
+				Kind: "albums", Total: 1, SyncedAt: &now,
+				Items: []domain.AppleLibraryItem{{Kind: "albums", ID: "l.1", Name: "CN Album"}},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/apple-library/sync":
+			var body struct {
+				Account string `json:"account"`
+				Mode    string `json:"mode"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			syncCalls = append(syncCalls, body.Account+":"+body.Mode)
+			jpRunning = true
+			mu.Unlock()
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(client.AppleLibraryAccountStatus{
+				AccountID: body.Account, Region: "jp", Enabled: true, Available: true, State: "running",
+				Current: &client.AppleLibraryProgress{ID: "als_jp_1", Mode: "full", Trigger: "manual", Phase: "lists", Kind: "albums"},
+				Counts:  map[string]int{},
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "total": 0})
+		}
+	})
+
+	s, settle := live(t, mux)
+	l := &s.Library
+	s.OpenLibrary()
+	settle(func() bool { return l.AppleStatus == SearchReady && len(l.Apple.Items) == 1 })
+
+	s.SetAppleAccount("jp")
+	settle(func() bool { return l.AppleAccount == "jp" && l.AppleSyncing() })
+
+	mu.Lock()
+	got := append([]string(nil), syncCalls...)
+	mu.Unlock()
+	if len(got) != 1 || got[0] != "jp:full" {
+		t.Fatalf("auto sync calls = %v, want [jp:full]", got)
+	}
 }

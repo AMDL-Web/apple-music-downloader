@@ -477,6 +477,48 @@ func testRecordActionsMatchTheBackend(t *testing.T) {
 	t.Fatal("the feed did not say the record was removed")
 }
 
+func TestAppleLibraryBulkDownloadEnqueuesDemoJobs(t *testing.T) {
+	t.Parallel()
+	_, c, _ := newDemo(t)
+	ctx := context.Background()
+
+	before, err := c.Downloads(ctx, client.ListQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev, err := c.DownloadAppleLibrary(ctx, client.AppleLibraryDownloadRequest{Kind: "albums", Preview: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prev.Eligible == 0 || prev.Queued != 0 {
+		t.Fatalf("preview = %+v, want eligible > 0 and queued == 0", prev)
+	}
+	afterPrev, err := c.Downloads(ctx, client.ListQuery{})
+	if err != nil || len(afterPrev.Downloads) != len(before.Downloads) {
+		t.Fatalf("preview modified queue: before=%d after=%d err=%v", len(before.Downloads), len(afterPrev.Downloads), err)
+	}
+
+	res, err := c.DownloadAppleLibrary(ctx, client.AppleLibraryDownloadRequest{Kind: "albums"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Queued != prev.Eligible {
+		t.Fatalf("confirm = %+v, want queued=%d", res, prev.Eligible)
+	}
+	afterConfirm, err := c.Downloads(ctx, client.ListQuery{})
+	if err != nil || len(afterConfirm.Downloads) != len(before.Downloads)+res.Queued {
+		t.Fatalf("confirm queue len = %d, want %d (err=%v)", len(afterConfirm.Downloads), len(before.Downloads)+res.Queued, err)
+	}
+
+	second, err := c.DownloadAppleLibrary(ctx, client.AppleLibraryDownloadRequest{Kind: "albums", Preview: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Eligible != 0 {
+		t.Fatalf("second preview = %+v, want eligible == 0 after queueing", second)
+	}
+}
+
 // received reports whether c has a value ready, without waiting.
 func received[T any](c <-chan T) bool {
 	select {

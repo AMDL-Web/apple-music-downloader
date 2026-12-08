@@ -230,7 +230,7 @@ func (c *Client) ResolveAccounts(ctx context.Context, values map[string]any) err
 // LibrarySyncReset is the LibrarySyncResetResponse schema.
 type LibrarySyncReset struct {
 	Account string      `json:"account"`
-	Cleared bool        `json:"cleared"`
+	Cleared int64       `json:"cleared"`
 	Status  LibrarySync `json:"status"`
 }
 

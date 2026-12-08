@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -343,6 +344,92 @@ func (s *Store) ResetLibrarySync(account string) {
 			s.refreshServer()
 		})
 	}()
+}
+
+// EnableLibrarySync applies the library-sync onboarding confirmation in strict
+// safe order: first clearing anchors for every account in resetAccounts (aborting
+// if any reset fails so no stale anchor can trigger unexpected historical
+// downloads), then applying account LibrarySync switches, and finally enabling
+// library_sync.enabled when enableMaster is true.
+func (s *Store) EnableLibrarySync(enableMaster bool, enableAccounts, disableAccounts, resetAccounts []string) {
+	if s.client == nil {
+		return
+	}
+	if len(resetAccounts) == 0 && len(enableAccounts) == 0 && len(disableAccounts) == 0 {
+		if enableMaster {
+			s.SetConfig("library_sync.enabled", true)
+		}
+		return
+	}
+	c, ctx := s.client, s.ctx
+	resets := append([]string(nil), resetAccounts...)
+	enables := append([]string(nil), enableAccounts...)
+	disables := append([]string(nil), disableAccounts...)
+	s.accountOps++
+	go func() {
+		for _, id := range resets {
+			if _, err := c.ResetLibrarySync(ctx, id); err != nil {
+				s.postIf(ctx, func() {
+					s.accountOps--
+					s.setNotice(locales.StoreLibrarySyncResetFailed(Reason(err)), true)
+					s.refreshServer()
+				})
+				return
+			}
+		}
+		updated := make([]client.Account, 0, len(enables)+len(disables))
+		on, off := true, false
+		for _, id := range enables {
+			got, err := c.UpdateAccount(ctx, id, client.AccountPatch{LibrarySync: &on})
+			if err != nil {
+				s.postIf(ctx, func() {
+					s.accountOps--
+					s.applyUpdatedAccounts(updated)
+					s.setNotice(locales.StoreAccountDidNotChange(Reason(err)), true)
+					s.refreshServer()
+				})
+				return
+			}
+			updated = append(updated, got)
+		}
+		for _, id := range disables {
+			got, err := c.UpdateAccount(ctx, id, client.AccountPatch{LibrarySync: &off})
+			if err != nil {
+				s.postIf(ctx, func() {
+					s.accountOps--
+					s.applyUpdatedAccounts(updated)
+					s.setNotice(locales.StoreAccountDidNotChange(Reason(err)), true)
+					s.refreshServer()
+				})
+				return
+			}
+			updated = append(updated, got)
+		}
+		s.postIf(ctx, func() {
+			s.accountOps--
+			s.applyUpdatedAccounts(updated)
+			if s.Server.Sync != nil && len(resets) > 0 {
+				for i := range s.Server.Sync.Accounts {
+					if slices.Contains(resets, s.Server.Sync.Accounts[i].AccountID) {
+						s.Server.Sync.Accounts[i].AnchorSize = 0
+					}
+				}
+			}
+			if enableMaster {
+				s.SetConfig("library_sync.enabled", true)
+			}
+			s.setNotice(locales.StoreLibrarySyncEnabled(), false)
+			s.refreshServer()
+		})
+	}()
+}
+
+func (s *Store) applyUpdatedAccounts(updated []client.Account) {
+	for _, got := range updated {
+		if a := s.account(got.ID); a != nil {
+			*a = got
+		}
+	}
 }
 
 // Reason is an error in the backend's words: its message, or the error.

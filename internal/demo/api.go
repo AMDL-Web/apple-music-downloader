@@ -56,7 +56,7 @@ func (b *Backend) handler() http.Handler {
 		writeJSON(w, http.StatusOK, demoLibrarySync)
 	})
 	m.HandleFunc("POST /api/v1/library-sync/reset", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, client.LibrarySyncReset{Account: demoAccountID, Cleared: true, Status: demoLibrarySync})
+		writeJSON(w, http.StatusOK, client.LibrarySyncReset{Account: demoAccountID, Cleared: 1, Status: demoLibrarySync})
 	})
 	m.HandleFunc("GET /api/v1/hooks", b.listHooks)
 	m.HandleFunc("PUT /api/v1/hooks", b.setHooksEnabled)
@@ -445,9 +445,19 @@ func (b *Backend) submit(w http.ResponseWriter, r *http.Request) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	now := b.now()
+	res := b.submitURLsLocked(req.URLs, b.now())
+	if res.Accepted == 0 {
+		writeErrorDetails(w, http.StatusUnprocessableEntity, "no_urls_accepted", "no URL was accepted; see details.results", res)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, res)
+}
+
+// submitURLsLocked validates and queues links into the simulated backend.
+// Caller holds b.mu.
+func (b *Backend) submitURLsLocked(urls []string, now time.Time) domain.BatchSubmitResponse {
 	var res domain.BatchSubmitResponse
-	for _, link := range req.URLs {
+	for _, link := range urls {
 		a, one, ok := resolve(link)
 		if !ok {
 			res.Rejected++
@@ -471,11 +481,7 @@ func (b *Backend) submit(w http.ResponseWriter, r *http.Request) {
 		res.Accepted++
 		res.Results = append(res.Results, domain.SubmitResult{URL: link, Status: domain.SubmitAccepted, Job: &snap})
 	}
-	if res.Accepted == 0 {
-		writeErrorDetails(w, http.StatusUnprocessableEntity, "no_urls_accepted", "no URL was accepted; see details.results", res)
-		return
-	}
-	writeJSON(w, http.StatusAccepted, res)
+	return res
 }
 
 // feedStream is GET /downloads/events: every message from now on. It

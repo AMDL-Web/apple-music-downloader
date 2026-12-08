@@ -37,7 +37,7 @@ func TestSyncAccountsAdoptsUnownedRows(t *testing.T) {
 	if len(accounts) != 2 || accounts[0].ID != "us" || accounts[0].Position != 0 || !accounts[0].LibrarySync || !accounts[0].AppleLibrary {
 		t.Fatalf("default = %+v", accounts)
 	}
-	if jp := accounts[1]; jp.ID != "jp" || jp.Position != 1 || jp.LibrarySync || jp.AppleLibrary || jp.Region != "jp" || jp.Name != "jp@example.com" {
+	if jp := accounts[1]; jp.ID != "jp" || jp.Position != 1 || jp.LibrarySync || !jp.AppleLibrary || jp.Region != "jp" || jp.Name != "jp@example.com" {
 		t.Fatalf("second = %+v", jp)
 	}
 	anchor, err := store.LoadLibrarySyncAnchor(ctx, "us")

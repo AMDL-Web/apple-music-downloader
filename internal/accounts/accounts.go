@@ -12,7 +12,8 @@
 // library-sync anchor and the Apple library cache of a database from before
 // accounts (db.AccountDiscovery.Adopt). It becomes the default with library
 // sync as library_sync.enabled had it and the Apple library on, so an upgrade
-// keeps syncing; every later account starts with both switches off.
+// keeps syncing; every later account starts with apple_library on and
+// library_sync off.
 package accounts
 
 import (
