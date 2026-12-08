@@ -179,9 +179,11 @@ type aacLCDownload struct {
 func (d *Downloader) fetchAACLCMedia(ctx context.Context, job domain.Job, item *domain.JobItem, song applemusic.Song, reporter jobs.Reporter, set publishStage, timings *trackTimings) (aacLCDownload, error) {
 	backend := d.backend()
 	set(domain.ItemResolving, "requesting AAC-LC WebPlayback asset", nil)
+	stopSelectWatch := d.watchSlowStage(ctx, d.slowThresholds().Select, domain.WaitManifestSlow, "select", "waiting for AAC-LC WebPlayback manifest")
 	selectStart := time.Now()
 	selectSpan := logging.BeginPerfSpan(ctx, d.logger, "select_stream", "codec", "aac-lc")
 	media, err := backend.resolveAACLC(ctx, song.ID)
+	stopSelectWatch()
 	if timings != nil {
 		timings.selectStream += time.Since(selectStart)
 	}
@@ -206,14 +208,17 @@ func (d *Downloader) fetchAACLCMedia(ctx context.Context, job domain.Job, item *
 		return aacLCDownload{}, err
 	}
 	set(domain.ItemDownloading, "downloading encrypted AAC-LC media", startDownload)
+	cdnWatch := d.startCDNWatchdog(ctx, "AAC-LC")
 	dlStart := time.Now()
 	dlSpan := logging.BeginPerfSpan(ctx, d.logger, "cdn_download", "codec", "aac-lc")
 	encrypted, err := func() (encryptedMedia, error) {
+		defer cdnWatch.stop()
 		defer releaseDownload()
 		return backend.fetch(ctx, fetchRequest{
 			codec: "aac-lc", uri: media.MediaURI,
 			estimatedBytes: estimatedMediaBytes(song.DurationInMillis, aacLCBandwidth),
 		}, func(done, total int64) {
+			cdnWatch.noteBytes(done)
 			if total > 0 {
 				p := clampFrac(float64(done) / float64(total))
 				set(domain.ItemDownloading, fmt.Sprintf("downloading %.0f%%", p*100), downloadProgress(done, p))
@@ -255,9 +260,11 @@ func (d *Downloader) decryptAACLC(ctx context.Context, job domain.Job, item *dom
 	// Acquire the Widevine license over the network BEFORE claiming a CPU
 	// decrypt slot so network latency never holds back parallel decryptions.
 	set(domain.ItemWaitingDecrypt, "acquiring Widevine license", nil)
+	stopKeyWatch := d.watchSlowStage(ctx, d.slowThresholds().KeyWait, domain.WaitKeySlow, "key", "waiting for Widevine decryption license")
 	keyStart := time.Now()
 	keySpan := logging.BeginPerfSpan(ctx, d.logger, "prepare_keys", "codec", "aac-lc", "detail", "widevine")
 	aacLCKeys, err := backend.prepareAACLCKeys(ctx, song.ID, download.media)
+	stopKeyWatch()
 	if timings != nil {
 		timings.keyWait += time.Since(keyStart)
 	}
@@ -274,6 +281,8 @@ func (d *Downloader) decryptAACLC(ctx context.Context, job domain.Job, item *dom
 		return err
 	}
 	set(domain.ItemDecrypting, "decrypting AAC-LC", startDecrypt)
+	stopDecWatch := d.watchSlowStage(ctx, d.slowThresholds().Decrypt, domain.WaitDecryptSlow, "decrypt", "decrypting and remuxing AAC-LC audio")
+	defer stopDecWatch()
 	// afterInput is the successful producer boundary, while this defer covers
 	// producer, muxer, and cancellation failures. Keep a local once even though
 	// Semaphore's release is itself idempotent: ownership is explicit here and
@@ -307,9 +316,11 @@ func (d *Downloader) decryptAACLC(ctx context.Context, job domain.Job, item *dom
 		timings.decrypt += time.Since(decStart)
 	}
 	if err != nil {
+		stopDecWatch()
 		decSpan.End("err", err.Error())
 		return err
 	}
+	stopDecWatch()
 	decSpan.End()
 	set(domain.ItemRemuxing, "AAC-LC remuxed", markRemuxed)
 

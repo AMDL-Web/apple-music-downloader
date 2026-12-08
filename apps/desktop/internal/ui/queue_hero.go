@@ -82,13 +82,17 @@ func (a *App) hero(k *Tokens, initial *store.Job, compact bool) {
 					_ = a.sig.rev.Get()
 					j := curJob()
 					al, resolving := a.jobAlbum(j)
+					workCol := hcLive.accent.Get()
+					if jobWaitSummary(j, a.uiCtx().Now()) != "" {
+						workCol = k.Warn
+					}
 					return widgets.AlbumBar{
 						Album:     al,
 						Completed: k.OK,
 						Skipped:   k.Skip,
 						Failed:    k.Bad,
 						Cancelled: k.Muted,
-						Working:   hcLive.accent.Get(),
+						Working:   workCol,
 						Live:      hcLive.title.Get().Alpha(0.38),
 						Track:     hcLive.title.Get().Alpha(0.16),
 						Resolving: resolving,
@@ -96,17 +100,30 @@ func (a *App) hero(k *Tokens, initial *store.Job, compact bool) {
 						Height:    10,
 					}
 				})
-				ui.Row().Children(func() {
+				// Single-line caption row (0px height change): append active
+				// slow/timeout summary inline beside finished count with
+				// single-line ellipsis.
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 					metaTextFn(func() string {
 						_ = a.sig.rev.Get()
+						_ = a.sig.etaTick.Get()
 						return a.heroProgressText(curJob())
-					}, 11.5).Style(s.TextColor(hcLive.meta.Get))
+					}, 11.5).Style(
+						s.TextColor(func() s.Color {
+							_ = a.sig.rev.Get()
+							if jobWaitSummary(curJob(), a.uiCtx().Now()) != "" {
+								return k.Warn
+							}
+							return hcLive.meta.Get()
+						}),
+						s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
+					)
 					ui.Spacer()
 					metaTextFn(func() string {
 						_ = a.sig.rev.Get()
 						_ = a.sig.etaTick.Get()
 						return a.heroRateText(curJob())
-					}, 11.5).Style(s.TextColor(hcLive.meta.Get))
+					}, 11.5).Style(s.TextColor(hcLive.meta.Get), s.SingleLine(true), s.NoShrink(true))
 				})
 			})
 		})
@@ -324,7 +341,14 @@ func (a *App) heroTrackCount(j *store.Job) int {
 }
 
 func (a *App) heroProgressText(j *store.Job) string {
+	if j.TotalItems == 0 {
+		return locales.QueueHeroResolvingLink()
+	}
 	parts := []string{locales.QueueHeroProgress(j.Done(), locales.CountTracks(j.TotalItems))}
+	if wait := jobWaitSummary(j, a.uiCtx().Now()); wait != "" {
+		parts = append(parts, wait)
+		return strings.Join(parts, " · ")
+	}
 	var down, dec int
 	for _, it := range j.Items {
 		switch it.Status {
@@ -339,9 +363,6 @@ func (a *App) heroProgressText(j *store.Job) string {
 	}
 	if dec > 0 {
 		parts = append(parts, locales.QueueHeroDecryptingCount(dec))
-	}
-	if j.TotalItems == 0 {
-		return locales.QueueHeroResolvingLink()
 	}
 	return strings.Join(parts, " · ")
 }

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
+	"time"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/db"
@@ -13,6 +15,26 @@ import (
 	"amdl/internal/jobs"
 	"amdl/internal/logging"
 )
+
+const (
+	// standaloneCoverGraceTimeout is how long an audio run waits for its
+	// parallel standalone cover writes (cover.<ext>, artist.<ext>, motion
+	// covers) after all audio tracks have finished before detaching the
+	// remaining cover work into d.background. Normal cover writes finish in
+	// <1s while audio is still transferring; a slow CDN edge on artist artwork
+	// must never stall job completion.
+	standaloneCoverGraceTimeout = 2 * time.Second
+	// standaloneCoverBackgroundTimeout bounds detached standalone cover writes
+	// so a wedged upstream cannot hold a background goroutine indefinitely.
+	standaloneCoverBackgroundTimeout = 30 * time.Second
+)
+
+func (d *Downloader) coverGraceTimeout() time.Duration {
+	if d.standaloneCoverGrace > 0 {
+		return d.standaloneCoverGrace
+	}
+	return standaloneCoverGraceTimeout
+}
 
 // processRecordRun runs a run of a record in the order
 // jobs.RecordReporter states: resolve the record in its storefront (its pin,
@@ -96,13 +118,22 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 		return nil
 	}
 	var (
-		coverDone   chan error
-		cancelCover context.CancelFunc
+		coverDone     chan error
+		cancelCover   context.CancelFunc
+		coverDetached bool
 	)
 	if plan.Scope == jobs.ScopeAudio {
+		// Detach cancellation from ctx so a slow standalone cover (such as
+		// saveArtistCover on a degraded CDN edge) can finish in d.background
+		// after all audio tracks complete, while explicit job cancellation or
+		// shutdown still cancels it promptly below.
 		var coverCtx context.Context
-		coverCtx, cancelCover = context.WithCancel(ctx)
-		defer cancelCover()
+		coverCtx, cancelCover = context.WithTimeout(context.WithoutCancel(ctx), standaloneCoverBackgroundTimeout)
+		defer func() {
+			if !coverDetached {
+				cancelCover()
+			}
+		}()
 		coverDone = make(chan error, 1)
 		go func() {
 			coverDone <- d.saveRecordCovers(coverCtx, job, parsed, resolved, record, reporter, false)
@@ -161,8 +192,38 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 		return err
 	})
 	if coverDone != nil {
-		if coverErr := <-coverDone; runErr == nil && coverErr != nil {
-			return coverErr
+		if ctx.Err() != nil {
+			cancelCover()
+			<-coverDone
+			return runErr
+		}
+		grace := time.NewTimer(d.coverGraceTimeout())
+		select {
+		case coverErr := <-coverDone:
+			grace.Stop()
+			cancelCover()
+			if runErr == nil && coverErr != nil {
+				return coverErr
+			}
+		case <-grace.C:
+			// Audio tracks have all finished; do not stall job completion on a
+			// slow standalone cover. Hand ownership to d.background so shutdown
+			// drains it cleanly while the job completes immediately.
+			log.Info("standalone cover writes still in flight after audio completed; detaching to background",
+				"job_id", job.ID, "grace", d.coverGraceTimeout())
+			coverDetached = true
+			doneCh, cancelFn := coverDone, cancelCover
+			if d.background != nil {
+				d.background.Go(func() {
+					defer cancelFn()
+					<-doneCh
+				})
+			} else {
+				go func() {
+					defer cancelFn()
+					<-doneCh
+				}()
+			}
 		}
 	}
 	return runErr
@@ -258,60 +319,84 @@ func (d *Downloader) saveRecordCovers(ctx context.Context, job domain.Job, parse
 				}
 			}
 			folder := collectionFolderPath(d.cfg, first, parsed.Type, resolved.Name, resolved.ID)
+			var wg sync.WaitGroup
 			if cfg.SavePlaylistCover {
 				cover = domain.CoverDone
-				span := logging.BeginPerfSpan(ctx, d.logger, "save_playlist_cover")
-				if err := d.savePlaylistCover(ctx, resolved.ArtworkURL, folder, replace); err != nil {
-					cover = failed("playlist_cover", err)
-					span.End("err", err.Error())
-				} else {
-					span.End()
-				}
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					span := logging.BeginPerfSpan(ctx, d.logger, "save_playlist_cover")
+					if err := d.savePlaylistCover(ctx, resolved.ArtworkURL, folder, replace); err != nil {
+						cover = failed("playlist_cover", err)
+						span.End("err", err.Error())
+					} else {
+						span.End()
+					}
+				}()
 			}
 			if len(cfg.MotionCoverFiles) > 0 {
-				span := logging.BeginPerfSpan(ctx, d.logger, "save_motion_cover")
-				if err := d.savePlaylistMotionCovers(ctx, parsed.Storefront, resolved.ID, folder, replace); err != nil {
-					failed("motion_cover", err)
-					span.End("err", err.Error())
-				} else {
-					span.End()
-				}
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					span := logging.BeginPerfSpan(ctx, d.logger, "save_motion_cover")
+					if err := d.savePlaylistMotionCovers(ctx, parsed.Storefront, resolved.ID, folder, replace); err != nil {
+						failed("motion_cover", err)
+						span.End("err", err.Error())
+					} else {
+						span.End()
+					}
+				}()
 			}
+			wg.Wait()
 		}
 	case len(resolved.Placements) > 0:
 		placement := resolved.Placements[0]
 		albumDir, artistDir := libraryCoverDirs(d.cfg, placement.Album)
 		song := resolved.Tracks[0]
 		song.AlbumArtworkURL = firstNonEmpty(song.AlbumArtworkURL, placement.Album.ArtworkURL)
+		var wg sync.WaitGroup
 		if cfg.SaveAlbumCover {
 			cover = domain.CoverDone
-			span := logging.BeginPerfSpan(ctx, d.logger, "save_album_cover")
-			if err := d.saveAlbumCover(ctx, song, albumDir, replace); err != nil {
-				cover = failed("album_cover", err)
-				span.End("err", err.Error())
-			} else {
-				span.End()
-			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				span := logging.BeginPerfSpan(ctx, d.logger, "save_album_cover")
+				if err := d.saveAlbumCover(ctx, song, albumDir, replace); err != nil {
+					cover = failed("album_cover", err)
+					span.End("err", err.Error())
+				} else {
+					span.End()
+				}
+			}()
 		}
 		if cfg.SaveArtistCover && artistDir != "" {
 			artist = domain.CoverDone
-			span := logging.BeginPerfSpan(ctx, d.logger, "save_artist_cover")
-			if err := d.saveArtistCover(ctx, song, parsed.Storefront, artistDir, replace); err != nil {
-				artist = failed("artist_cover", err)
-				span.End("err", err.Error())
-			} else {
-				span.End()
-			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				span := logging.BeginPerfSpan(ctx, d.logger, "save_artist_cover")
+				if err := d.saveArtistCover(ctx, song, parsed.Storefront, artistDir, replace); err != nil {
+					artist = failed("artist_cover", err)
+					span.End("err", err.Error())
+				} else {
+					span.End()
+				}
+			}()
 		}
 		if len(cfg.MotionCoverFiles) > 0 && placement.Album.ID != "" {
-			span := logging.BeginPerfSpan(ctx, d.logger, "save_motion_cover")
-			if err := d.saveAlbumMotionCovers(ctx, parsed.Storefront, placement.Album.ID, albumDir, replace); err != nil {
-				failed("motion_cover", err)
-				span.End("err", err.Error())
-			} else {
-				span.End()
-			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				span := logging.BeginPerfSpan(ctx, d.logger, "save_motion_cover")
+				if err := d.saveAlbumMotionCovers(ctx, parsed.Storefront, placement.Album.ID, albumDir, replace); err != nil {
+					failed("motion_cover", err)
+					span.End("err", err.Error())
+				} else {
+					span.End()
+				}
+			}()
 		}
+		wg.Wait()
 	}
 	if err := ctx.Err(); err != nil {
 		return err

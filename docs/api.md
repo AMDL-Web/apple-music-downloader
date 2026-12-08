@@ -731,7 +731,13 @@ milestones reach the overview feed: the job lifecycle types, `resolved_input`,
 `motion_artwork_resolved`, `item_completed`, `item_skipped`, `item_unavailable`,
 `lyrics_refreshed`, `item_failed` and `record_changed`.
 `item_progress` events are kept while a job runs and deleted when it finishes; the
-item rows keep their final state.
+item rows keep their final state. When an active stage exceeds its slow-step
+threshold or retries a slow CDN edge, the `JobItem` snapshot (in both
+`item_progress` SSE payloads and `GET /api/v1/downloads/{id}`) carries a
+transient `wait_notice` object (`{code, stage, since, detail}`) so clients can
+surface the wait cause and live elapsed time beside the status without extra
+polling or database writes. It is cleared automatically once the stage advances
+or the item finishes.
 
 `download.progress_event_interval_ms` (default 500, range 0–10000) is the minimum gap
 between two `item_progress` events for the same item in the same state. It throttles only

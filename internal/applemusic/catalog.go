@@ -23,10 +23,12 @@ import (
 // client is shared process-wide; it owns the Apple request gate and the token
 // cache.
 type CatalogClient struct {
-	cfg    config.CatalogConfig
-	http   *http.Client
-	logger *slog.Logger
-	gate   *limits.RequestGate
+	cfg         config.CatalogConfig
+	http        *http.Client
+	artworkHTTP *http.Client
+	coverPolicy coverFetchPolicy
+	logger      *slog.Logger
+	gate        *limits.RequestGate
 	// retryDelay is replaceable by same-package tests so 429 behavior can be
 	// verified without sleeping through the production fallback delay.
 	retryDelay func(http.Header) time.Duration
@@ -61,6 +63,7 @@ func NewCatalogClient(cfg config.CatalogConfig, logger *slog.Logger, opts ...Cat
 	c := &CatalogClient{
 		cfg:                cfg,
 		http:               newCatalogHTTPClient(cfg.MaxParallelRequests, options.proxyURL),
+		artworkHTTP:        newArtworkHTTPClient(cfg.MaxParallelRequests, options.proxyURL),
 		logger:             logger,
 		gate:               limits.NewRequestGate(cfg.MaxParallelRequests, config.CatalogRequestsPerSecond, config.CatalogRequestBurst),
 		retryDelay:         defaultRetryDelay,

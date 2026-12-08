@@ -9,6 +9,7 @@ import (
 
 	"amdl/internal/config"
 	"amdl/internal/db"
+	"amdl/internal/domain"
 	"amdl/internal/events"
 	"amdl/internal/hooks"
 )
@@ -78,6 +79,12 @@ type Manager struct {
 	// (SetStorefronts), guarded by catalogMu.
 	storefronts Storefronts
 
+	// liveNotices holds transient WaitNotice entries for active items so REST
+	// snapshots (GET /downloads/{id}) reflect the same slow/timeout reason the
+	// SSE stream pushes without adding SQLite schema columns or write churn.
+	liveNoticeMu sync.RWMutex
+	liveNotices  map[string]liveWaitEntry
+
 	// lifecycle makes worker shutdown observable. In particular, callers must
 	// not close the store or processor dependencies until Shutdown/Wait says
 	// every worker (including an in-flight ProcessJob) has returned.
@@ -97,8 +104,72 @@ func NewManager(store *db.Store, hub *events.Hub, processor Processor, workers i
 		store: store, hub: hub, processor: processor,
 		logger: logger, cancels: map[string]context.CancelCauseFunc{}, finalizing: map[string]bool{}, workers: workers,
 		capacity: queueCapacity, unclaimable: map[string]bool{}, workerDone: make(chan struct{}),
-		backoff: map[recordKey]recordBackoff{},
+		backoff: map[recordKey]recordBackoff{}, liveNotices: map[string]liveWaitEntry{},
 	}
+}
+
+type liveWaitEntry struct {
+	jobID  string
+	notice domain.WaitNotice
+}
+
+func (m *Manager) recordLiveNotice(item domain.JobItem) {
+	if m == nil {
+		return
+	}
+	active := !item.Finished() &&
+		item.Status != domain.ItemFailed &&
+		item.Status != domain.ItemCancelled &&
+		item.Status != domain.ItemUnavailable
+	m.liveNoticeMu.Lock()
+	if active && item.WaitNotice != nil {
+		if m.liveNotices == nil {
+			m.liveNotices = map[string]liveWaitEntry{}
+		}
+		m.liveNotices[item.ID] = liveWaitEntry{jobID: item.JobID, notice: *item.WaitNotice}
+	} else {
+		delete(m.liveNotices, item.ID)
+	}
+	m.liveNoticeMu.Unlock()
+}
+
+func (m *Manager) clearJobLiveNotices(jobID string) {
+	if m == nil || jobID == "" {
+		return
+	}
+	m.liveNoticeMu.Lock()
+	for id, entry := range m.liveNotices {
+		if entry.jobID == jobID {
+			delete(m.liveNotices, id)
+		}
+	}
+	m.liveNoticeMu.Unlock()
+}
+
+// AttachLiveNotices overlays any active transient WaitNotice onto items read
+// from the store so REST snapshots stay consistent with SSE item_progress.
+func (m *Manager) AttachLiveNotices(items []domain.JobItem) {
+	if m == nil || len(items) == 0 {
+		return
+	}
+	m.liveNoticeMu.RLock()
+	if len(m.liveNotices) == 0 {
+		m.liveNoticeMu.RUnlock()
+		return
+	}
+	for i := range items {
+		if items[i].Finished() ||
+			items[i].Status == domain.ItemFailed ||
+			items[i].Status == domain.ItemCancelled ||
+			items[i].Status == domain.ItemUnavailable {
+			continue
+		}
+		if entry, ok := m.liveNotices[items[i].ID]; ok {
+			cp := entry.notice
+			items[i].WaitNotice = &cp
+		}
+	}
+	m.liveNoticeMu.RUnlock()
 }
 
 // SetHooks wires the post-download hook dispatcher. Called after

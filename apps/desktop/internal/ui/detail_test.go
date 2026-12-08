@@ -462,3 +462,74 @@ func TestAlbumTrackListScrollDuringDownloadAvoidsFullWindowRepaints(t *testing.T
 		t.Errorf("StaticEffects diagnostics: %v", st)
 	}
 }
+
+// Regression test: attaching a WaitNotice to an active track surfaces the
+// localized slow/timeout label and reason inline without shifting the height
+// of either the detail track rows or the queue hero (0px layout shift).
+func TestWaitNoticeDisplaysReasonWithZeroHeightShift(t *testing.T) {
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Settings.HideSidebar = true
+	now := time.Now()
+	j := openFixture(a, detailFixture(now))
+	j.Items[6].Status = domain.ItemSaving
+	j.Items[6].Progress = domain.ItemProgress{Resolved: true, Download: 1, Decrypt: 1, Remuxed: true, Verified: true}
+	tt := stillTester(a.View, 1280, 800)
+	now = a.uiCtx().Now()
+	a.Sync()
+	tt.Frame()
+
+	nextBefore, ok := tt.Find("Track Number 8")
+	if !ok {
+		t.Fatal("Track Number 8 not found before WaitNotice")
+	}
+	j.Items[6].WaitNotice = &domain.WaitNotice{
+		Code:   domain.WaitCoverTimeout,
+		Stage:  "enrich",
+		Since:  now.Add(-8 * time.Second),
+		Detail: "cover 5000x5000 slow on CDN; switching edge",
+	}
+	a.Sync()
+	tt.Frame()
+
+	texts := strings.Join(tt.Texts(), " | ")
+	if !strings.Contains(texts, "Cover slow") || !strings.Contains(texts, "Cover CDN slow, switching edge (8s)") {
+		t.Fatalf("detail view missing localized wait notice text: %s", texts)
+	}
+	nextAfter, ok := tt.Find("Track Number 8")
+	if !ok {
+		t.Fatal("Track Number 8 not found after WaitNotice")
+	}
+	if nextAfter.Y != nextBefore.Y {
+		t.Fatalf("WaitNotice shifted Track Number 8 Y from %.1f to %.1f (want 0px height change)", nextBefore.Y, nextAfter.Y)
+	}
+
+	// Queue hero must also keep exact single-line height when WaitNotice toggles.
+	a.Screen = ScreenQueue
+	j.Items[6].WaitNotice = nil
+	a.Sync()
+	tt.Frame()
+	detailsBefore, ok := tt.Find("Details")
+	if !ok {
+		t.Fatal("hero Details button not found before WaitNotice")
+	}
+	j.Items[6].WaitNotice = &domain.WaitNotice{
+		Code:   domain.WaitCoverTimeout,
+		Stage:  "enrich",
+		Since:  now.Add(-8 * time.Second),
+		Detail: "cover 5000x5000 slow on CDN; switching edge",
+	}
+	a.Sync()
+	tt.Frame()
+	heroTexts := strings.Join(tt.Texts(), " | ")
+	if !strings.Contains(heroTexts, "Cover CDN slow, switching edge (8s)") {
+		t.Fatalf("queue hero missing aggregated wait notice: %s", heroTexts)
+	}
+	detailsAfter, ok := tt.Find("Details")
+	if !ok {
+		t.Fatal("hero Details button not found after WaitNotice")
+	}
+	if detailsAfter.Y != detailsBefore.Y || detailsAfter.H != detailsBefore.H {
+		t.Fatalf("WaitNotice shifted queue hero layout: before=%+v after=%+v", detailsBefore, detailsAfter)
+	}
+}

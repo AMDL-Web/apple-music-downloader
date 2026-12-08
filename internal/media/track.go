@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"amdl/internal/applemusic"
@@ -99,7 +100,10 @@ type trackRun struct {
 	metadata *trackMetadataResolver
 
 	// base is the job's reporter; reporter is the progress gate in front of it.
-	// Everything reports through the gate except publish itself.
+	// Everything reports through the gate except publish itself. itemMu
+	// serializes r.item updates between the track's main goroutine and any
+	// slow-stage watchdog firing an out-of-band WaitNotice.
+	itemMu   sync.Mutex
 	base     jobs.Reporter
 	reporter jobs.Reporter
 	gate     *progressGate
@@ -168,6 +172,9 @@ func (r *trackRun) run(ctx context.Context) (err error) {
 		ItemID: r.item.ID,
 		AdamID: firstNonEmpty(r.item.AdamID, r.initial.ID),
 	})
+	ctx = withWaitNoticeSink(ctx, func(notice *domain.WaitNotice) {
+		r.setWaitNotice(ctx, notice)
+	})
 	r.timings.startedAt = time.Now()
 	defer func() {
 		r.stopEnrich()
@@ -225,6 +232,12 @@ func (r *trackRun) finish(ctx context.Context, err error) error {
 // publish persists the item and emits it as an item_progress event. The full
 // JobItem rides in the payload so a client updates from the stream alone.
 func (r *trackRun) publish(ctx context.Context) {
+	r.itemMu.Lock()
+	r.publishLocked(ctx)
+	r.itemMu.Unlock()
+}
+
+func (r *trackRun) publishLocked(ctx context.Context) {
 	r.lastStatus = r.item.Status
 	r.lastProgress = r.item.Progress
 	r.gate.emitted()
@@ -238,37 +251,45 @@ func (r *trackRun) publish(ctx context.Context) {
 	_ = r.base.Event(ctx, itemProgressEvent(r.job.ID, r.item))
 }
 
-// stageSetter returns the publishStage the pipeline reports through. Each call
-// updates the item and decides whether to publish it.
-//
-// Two gates decide whether a call publishes, and both cover the DB write and
-// the event together: intermediate progress has no durability value (an
-// unfinished item is reset to queued on resume), so persisting it more finely
-// than it is streamed would only serve REST polling.
-//
-// The value gate: publish when the status changed, a pipeline stage finished,
-// or one of the two meters landed on a different whole percent. That is
-// rounding, not a 1pp delta: 0.4% → 0.6% crosses because it rounds 0 → 1. It
-// keeps one 32KB download chunk from becoming one SQLite UPDATE.
-//
-// The time gate (progressGate): a meter-only move additionally has to clear
-// download.progress_event_interval_ms since the last publish, because the value
-// gate alone puts no floor on spacing. Status changes and stage completions
-// skip the time gate so no transition is ever delayed, and a suppressed meter
-// value is flushed by progressGate.Event ahead of whatever event supersedes it.
+func (r *trackRun) setWaitNotice(ctx context.Context, notice *domain.WaitNotice) {
+	r.itemMu.Lock()
+	defer r.itemMu.Unlock()
+	if r.item.Finished() ||
+		r.item.Status == domain.ItemFailed ||
+		r.item.Status == domain.ItemCancelled ||
+		r.item.Status == domain.ItemUnavailable {
+		return
+	}
+	if notice == nil && r.item.WaitNotice == nil {
+		return
+	}
+	if notice != nil && r.item.WaitNotice != nil &&
+		notice.Code == r.item.WaitNotice.Code &&
+		notice.Stage == r.item.WaitNotice.Stage &&
+		notice.Detail == r.item.WaitNotice.Detail {
+		return
+	}
+	r.item.WaitNotice = notice.Clone()
+	r.publishLocked(ctx)
+}
+
 func (r *trackRun) stageSetter(ctx context.Context) publishStage {
 	return func(status domain.ItemStatus, message string, mutate func(*domain.ItemProgress)) {
+		r.itemMu.Lock()
+		defer r.itemMu.Unlock()
 		r.item.Status = status
 		r.item.StatusMessage = message
 		if mutate != nil {
 			mutate(&r.item.Progress)
 		}
-		switch {
-		case status != r.lastStatus || stagesChanged(r.lastProgress, r.item.Progress):
-			r.publish(ctx)
-		case metersChanged(r.lastProgress, r.item.Progress):
+		if status != r.lastStatus || stagesChanged(r.lastProgress, r.item.Progress) {
+			r.item.WaitNotice = nil
+			r.publishLocked(ctx)
+			return
+		}
+		if metersChanged(r.lastProgress, r.item.Progress) {
 			if r.gate.allow() {
-				r.publish(ctx)
+				r.publishLocked(ctx)
 			} else {
 				r.gate.hold()
 			}
@@ -363,6 +384,8 @@ func (r *trackRun) process(ctx context.Context) error {
 }
 
 func (r *trackRun) resolveMetadata(ctx context.Context) error {
+	stopWatch := r.d.watchSlowStage(ctx, r.d.slowThresholds().Resolve, domain.WaitCatalogSlow, "resolve", "waiting for Apple Music catalog metadata")
+	defer stopWatch()
 	d, item := r.d, &r.item
 	attempts := clampAttempts(r.maxAttempts())
 	song, metadataAttempts, err := retryValue(ctx, r.maxAttempts(), retryBackoff, func(attempt int) (applemusic.Song, error) {
@@ -443,22 +466,50 @@ type trackEnrichment struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 
+	needCover  bool
+	needLyrics bool
+	coverDone  atomic.Bool
+	lyricsDone atomic.Bool
+	coverEvent atomic.Pointer[applemusic.CoverEvent]
+	// onCoverEvent is set only while awaitEnrich is actively waiting so a live
+	// slow-edge hedge/retry upgrades the visible WaitNotice immediately.
+	eventMu      sync.Mutex
+	onCoverEvent func(applemusic.CoverEvent)
+
 	cover   coverResult
 	lyrics  lyricsResult
 	elapsed time.Duration
 	err     error
 }
 
+func (e *trackEnrichment) recordCoverEvent(ev applemusic.CoverEvent) {
+	cp := ev
+	e.coverEvent.Store(&cp)
+	e.eventMu.Lock()
+	cb := e.onCoverEvent
+	e.eventMu.Unlock()
+	if cb != nil {
+		cb(ev)
+	}
+}
+
+func (e *trackEnrichment) setCoverEventListener(fn func(applemusic.CoverEvent)) {
+	e.eventMu.Lock()
+	e.onCoverEvent = fn
+	e.eventMu.Unlock()
+}
+
 // fetchCoverAsync fetches the embedded cover without touching trackRun's
 // mutable state. Exhausting its retries only drops the cover.
-func fetchCoverAsync(ctx context.Context, media mediaBackend, cfg config.Config, song applemusic.Song, collectionType applemusic.URLType, maxAttempts int) coverResult {
+func fetchCoverAsync(ctx context.Context, media mediaBackend, cfg config.Config, song applemusic.Song, collectionType applemusic.URLType, maxAttempts int, onEvent func(applemusic.CoverEvent)) coverResult {
 	if !cfg.Download.EmbedCover {
 		return coverResult{}
 	}
 	urls := trackCoverURLs(song, collectionType)
+	obsCtx := withCoverCacheObserver(applemusic.WithCoverProgressHook(ctx, onEvent), onEvent)
 	var failures []retryFailure
-	cover, attempts, err := retryValue(ctx, maxAttempts, retryBackoff, func(_ int) ([]byte, error) {
-		return media.coverArt(ctx, urls, cfg.Download.CoverFormat, cfg.Download.CoverSize)
+	cover, attempts, err := retryValue(obsCtx, maxAttempts, retryBackoff, func(_ int) ([]byte, error) {
+		return media.coverArt(obsCtx, urls, cfg.Download.CoverFormat, cfg.Download.CoverSize)
 	}, func(failure retryFailure) {
 		failures = append(failures, failure)
 	})
@@ -540,8 +591,16 @@ func (r *trackRun) startEnrich(ctx context.Context) {
 
 	enrichCtx, cancel := context.WithCancel(ctx)
 	e := &trackEnrichment{
-		cancel: cancel,
-		done:   make(chan struct{}),
+		cancel:     cancel,
+		done:       make(chan struct{}),
+		needCover:  needCover,
+		needLyrics: needLyrics,
+	}
+	if !needCover {
+		e.coverDone.Store(true)
+	}
+	if !needLyrics {
+		e.lyricsDone.Store(true)
 	}
 	r.enrichment = e
 
@@ -568,8 +627,9 @@ func (r *trackRun) startEnrich(ctx context.Context) {
 				} else {
 					span.End("bytes", len(e.cover.data))
 				}
+				e.coverDone.Store(true)
 			}()
-			e.cover = fetchCoverAsync(enrichCtx, media, cfg, song, collectionType, maxAttempts)
+			e.cover = fetchCoverAsync(enrichCtx, media, cfg, song, collectionType, maxAttempts, e.recordCoverEvent)
 		}
 		runLyrics := func() {
 			span := logging.BeginPerfSpan(enrichCtx, log, "enrich_lyrics")
@@ -585,6 +645,7 @@ func (r *trackRun) startEnrich(ctx context.Context) {
 				} else {
 					span.End("detail", string(e.lyrics.status))
 				}
+				e.lyricsDone.Store(true)
 			}()
 			e.lyrics = fetchLyricsAsync(enrichCtx, media, cfg, song, maxAttempts)
 		}
@@ -630,9 +691,62 @@ func (r *trackRun) awaitEnrich(ctx context.Context) (trackLyrics, []byte, error)
 		}
 	}
 	e := r.enrichment
+	buildEnrichNotice := func(startedAt time.Time) *domain.WaitNotice {
+		if !e.coverDone.Load() {
+			if ev := e.coverEvent.Load(); ev != nil {
+				detail := fmt.Sprintf("cover %s slow on CDN; switching edge", ev.Size)
+				if ev.Kind == applemusic.CoverEventRetry {
+					detail = fmt.Sprintf("cover %s timed out; retrying alternate edge", ev.Size)
+				}
+				return &domain.WaitNotice{
+					Code:   domain.WaitCoverTimeout,
+					Stage:  "enrich",
+					Since:  startedAt,
+					Detail: detail,
+				}
+			}
+			return &domain.WaitNotice{
+				Code:   domain.WaitCoverWait,
+				Stage:  "enrich",
+				Since:  startedAt,
+				Detail: "waiting for album cover artwork",
+			}
+		}
+		if !e.lyricsDone.Load() {
+			return &domain.WaitNotice{
+				Code:   domain.WaitLyricsWait,
+				Stage:  "enrich",
+				Since:  startedAt,
+				Detail: "waiting for track lyrics",
+			}
+		}
+		return nil
+	}
+	waitStarted := time.Now().UTC()
+	var noticeActive atomic.Bool
+	stopWatch := watchSlowStageFunc(ctx, r.d.slowThresholds().Enrich, func(startedAt time.Time) *domain.WaitNotice {
+		n := buildEnrichNotice(startedAt)
+		if n != nil {
+			noticeActive.Store(true)
+		}
+		return n
+	})
+	e.setCoverEventListener(func(ev applemusic.CoverEvent) {
+		if !noticeActive.Load() && time.Since(waitStarted) < r.d.slowThresholds().Enrich {
+			return
+		}
+		if n := buildEnrichNotice(waitStarted); n != nil {
+			noticeActive.Store(true)
+			publishWaitNotice(ctx, n)
+		}
+	})
 	select {
 	case <-e.done:
+		e.setCoverEventListener(nil)
+		stopWatch()
 	case <-ctx.Done():
+		e.setCoverEventListener(nil)
+		stopWatch()
 		e.cancel()
 		<-e.done
 		r.enrichment = nil
@@ -665,6 +779,19 @@ func (r *trackRun) applyEnrich(ctx context.Context, e *trackEnrichment) {
 	}
 	if e.cover.err == nil && e.cover.attempts > 1 {
 		d.emitRecoveredEvent(ctx, r.reporter, r.job.ID, item, "cover", "", e.cover.attempts)
+	}
+	if e.cover.err != nil {
+		msg := "Embedded cover skipped: " + e.cover.err.Error()
+		logging.FromContext(ctx, d.logger).Warn("embedded cover fetch failed; continuing without embedded cover",
+			"item_id", item.ID, "adam_id", item.AdamID, "error", e.cover.err)
+		_ = r.reporter.Event(ctx, domain.Event{
+			JobID:   r.job.ID,
+			ItemID:  item.ID,
+			Type:    domain.EventStandaloneCoverFailed,
+			Phase:   "embed_cover",
+			Message: msg,
+			Payload: domain.MarshalEventPayload(*item, map[string]any{"message": msg}),
+		})
 	}
 	for _, failure := range e.lyrics.failures {
 		d.emitRetryEvent(ctx, r.reporter, r.job.ID, item, "lyrics", "", failure)

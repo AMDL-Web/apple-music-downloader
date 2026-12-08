@@ -9,13 +9,17 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
+	"amdl/internal/db"
 	"amdl/internal/domain"
 	"amdl/internal/jobs"
+	"amdl/internal/wrapper"
 )
 
 func TestTrackCoverURLs(t *testing.T) {
@@ -560,4 +564,226 @@ func TestPlaylistCoverFolderEnrichesAlbumArtistsWhenTemplateUsesThem(t *testing.
 			t.Fatalf("unexpected catalog lookups for default template: songs=%v albums=%v", songs, albums)
 		}
 	})
+}
+
+// Regression test: when all audio tracks finish while saveArtistCover is still
+// blocked on a slow CDN edge, processRecordRun detaches the remaining cover
+// write to d.background after the short grace window instead of holding the
+// job open at 100%, and Downloader.Wait drains it cleanly once it unblocks.
+func TestRecordRunDetachesSlowArtistCoverAfterGraceWindow(t *testing.T) {
+	t.Parallel()
+	artistStarted := make(chan struct{})
+	releaseArtist := make(chan struct{})
+	catalog := fakeDownloaderCatalog{
+		albums: map[string]applemusic.Collection{
+			"alb-1": {
+				ID: "alb-1", Name: "After Hours", Artist: "The Weeknd", ArtistID: "art-1",
+				ArtworkURL: "https://art.test/album/{w}x{h}bb.jpg",
+				Tracks: []applemusic.Song{{
+					ID: "song-1", Name: "Alone Again", ArtistName: "The Weeknd",
+					AlbumID: "alb-1", AlbumName: "After Hours", AlbumArtist: "The Weeknd",
+					AlbumArtistID: "art-1", TrackNumber: 1, DiscNumber: 1,
+					ArtworkURL:            "https://art.test/album/{w}x{h}bb.jpg",
+					AlbumArtistArtworkURL: "https://art.test/artist/{w}x{h}bb.jpg",
+				}},
+			},
+		},
+		cover: func(ctx context.Context, url, _, _ string) ([]byte, error) {
+			if url == "https://art.test/artist/{w}x{h}bb.jpg" {
+				select {
+				case <-artistStarted:
+				default:
+					close(artistStarted)
+				}
+				select {
+				case <-releaseArtist:
+					return []byte("artist-bytes"), nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			return []byte("album-bytes"), nil
+		},
+	}
+
+	cfg := config.Default()
+	cfg.Download.DownloadsDir = t.TempDir()
+	cfg.Download.TempDir = t.TempDir()
+	cfg.Download.SaveAlbumCover = true
+	cfg.Download.SaveArtistCover = true
+
+	d := newTestDownloader(&Downloader{
+		cfg:                  cfg,
+		catalog:              catalog,
+		wrapper:              &fakeDownloaderWrapper{status: wrapper.Status{Ready: true, LoggedIn: true, Regions: []string{"jp"}}},
+		background:           &sync.WaitGroup{},
+		standaloneCoverGrace: 30 * time.Millisecond,
+	})
+	d.standaloneCoverState = newStandaloneCoverState()
+
+	// Pre-create the track on disk so the slot adopts it immediately via
+	// earlySkipPath while real coverArt runs saveAlbumCover + saveArtistCover.
+	existingTrack := filepath.Join(cfg.Download.DownloadsDir, "existing.m4a")
+	if err := os.WriteFile(existingTrack, []byte("existing"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := &detachTestRecordReporter{
+		recordingReporter: recordingReporter{},
+		job: domain.Job{
+			ID: "job-detach", ResourceKind: domain.ResourceAlbum, ResourceID: "alb-1",
+			Input: "https://music.apple.com/jp/album/alb-1", Storefront: "jp",
+		},
+		items: []domain.JobItem{{ID: "item-1", JobID: "job-detach", AdamID: "song-1", Index: 1, Title: "Alone Again"}},
+		plan: jobs.Plan{
+			Scope: jobs.ScopeAudio,
+			Slots: []jobs.PlannedSlot{{
+				ItemID: "item-1", Position: 1, FixedPath: existingTrack,
+				FileKey: domain.FileKey{SongID: "song-1", Slot: domain.SlotMain},
+			}},
+		},
+	}
+
+	start := time.Now()
+	if err := d.processRecordRun(t.Context(), rec.job, rec); err != nil {
+		t.Fatalf("processRecordRun() error = %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("processRecordRun() blocked for %v waiting on slow saveArtistCover", elapsed)
+	}
+	// processRecordRun returned while releaseArtist is still open, proving slow
+	// saveArtistCover was detached instead of blocking job completion.
+	<-artistStarted
+	close(releaseArtist)
+	waitCtx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if err := d.Wait(waitCtx); err != nil {
+		t.Fatalf("Downloader.Wait() error = %v", err)
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if rec.artist != domain.CoverDone {
+		t.Fatalf("detached artist cover state = %q, want done", rec.artist)
+	}
+}
+
+type detachTestRecordReporter struct {
+	recordingReporter
+	mu     sync.Mutex
+	job    domain.Job
+	items  []domain.JobItem
+	plan   jobs.Plan
+	cover  domain.CoverState
+	artist domain.CoverState
+}
+
+func (r *detachTestRecordReporter) ListItems(context.Context, string) ([]domain.JobItem, error) {
+	return append([]domain.JobItem(nil), r.items...), nil
+}
+func (r *detachTestRecordReporter) RecordPin(context.Context, domain.ResourceKind, string) (string, error) {
+	return "jp", nil
+}
+func (r *detachTestRecordReporter) SetRecordPin(context.Context, domain.ResourceKind, string, string) error {
+	return nil
+}
+func (r *detachTestRecordReporter) SetCatalogState(context.Context, domain.ResourceKind, string, domain.CatalogState) error {
+	return nil
+}
+func (r *detachTestRecordReporter) ApplyAlbumRead(context.Context, db.AlbumRead) error { return nil }
+func (r *detachTestRecordReporter) ApplyPlaylistRead(context.Context, db.PlaylistRead) error {
+	return nil
+}
+func (r *detachTestRecordReporter) PlanRun(context.Context, domain.Job) (jobs.Plan, error) {
+	return r.plan, nil
+}
+func (r *detachTestRecordReporter) ClaimSlot(context.Context, string, domain.FileKey, string) error {
+	return nil
+}
+func (r *detachTestRecordReporter) SlotDone(context.Context, string, domain.FileKey, db.FileOutcome) error {
+	return nil
+}
+func (r *detachTestRecordReporter) SlotFailed(context.Context, string, domain.FileKey, error) (domain.AudioState, error) {
+	return domain.AudioFailed, nil
+}
+func (r *detachTestRecordReporter) SlotUnavailable(context.Context, string, domain.FileKey) error {
+	return nil
+}
+func (r *detachTestRecordReporter) SlotLyrics(context.Context, string, domain.FileKey, domain.LyricsStatus) error {
+	return nil
+}
+func (r *detachTestRecordReporter) SetRecordMotionArtwork(context.Context, string, domain.MotionArtwork) error {
+	return nil
+}
+func (r *detachTestRecordReporter) SetCoverStates(_ context.Context, _ domain.ResourceKind, _ string, cover, artist domain.CoverState) error {
+	r.mu.Lock()
+	r.cover, r.artist = cover, artist
+	r.mu.Unlock()
+	return nil
+}
+
+// Regression test: when awaitEnrich blocks waiting for a slow cover fetch,
+// trackRun publishes a WaitNotice on item_progress and clears it once cover
+// enrichment finishes.
+func TestAwaitEnrichPublishesWaitNoticeAndClearsOnFinish(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	catalog, _ := coverCatalog(func(ctx context.Context, _, _, _ string) ([]byte, error) {
+		select {
+		case <-release:
+			return []byte("cover-ok"), nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	})
+	cfg := config.Default()
+	cfg.Download.EmbedCover = true
+	d := newTestDownloader(&Downloader{
+		cfg:       cfg,
+		catalog:   catalog,
+		slowStage: slowStageThresholds{Enrich: 20 * time.Millisecond},
+	})
+	rep := &recordingReporter{}
+	song := applemusic.Song{ID: "s1", Name: "Alone Again", ArtworkURL: "https://art.test/slow/{w}x{h}bb.jpg"}
+	item := domain.JobItem{ID: "it1", JobID: "j1", AdamID: "s1", Status: domain.ItemSaving}
+	run := d.newTrackRun(domain.Job{ID: "j1"}, item, song, trackTarget{storefront: "jp", collectionType: applemusic.TypeAlbum}, newTrackMetadataResolver(d, "jp"), rep)
+	run.song = song
+
+	ctx := withWaitNoticeSink(t.Context(), func(n *domain.WaitNotice) {
+		run.setWaitNotice(t.Context(), n)
+	})
+	run.startEnrich(ctx)
+
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := run.awaitEnrich(ctx)
+		done <- err
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	seenCoverWait := false
+	for time.Now().Before(deadline) {
+		rep.mu.Lock()
+		for _, it := range rep.items {
+			if it.WaitNotice != nil && it.WaitNotice.Code == domain.WaitCoverWait {
+				seenCoverWait = true
+			}
+		}
+		rep.mu.Unlock()
+		if seenCoverWait {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !seenCoverWait {
+		close(release)
+		t.Fatal("expected WaitNotice{Code: cover_wait} to be published while awaiting slow cover")
+	}
+
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("awaitEnrich() error = %v", err)
+	}
+	if run.item.WaitNotice != nil {
+		t.Fatalf("WaitNotice remained set after awaitEnrich completed: %+v", run.item.WaitNotice)
+	}
 }

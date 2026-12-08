@@ -72,6 +72,10 @@ func newTestDownloader(lit *Downloader) *Downloader {
 	if lit.background != nil {
 		d.background = lit.background
 	}
+	if lit.standaloneCoverGrace > 0 {
+		d.standaloneCoverGrace = lit.standaloneCoverGrace
+	}
+	d.slowStage = lit.slowStage
 	return d
 }
 

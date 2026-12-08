@@ -151,6 +151,7 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 	out.item.ALACDamage = nil
 	set(domain.ItemSaving, out.labels.saving, nil)
 	if d.cfg.Download.CheckIntegrity {
+		stopVerifyWatch := d.watchSlowStage(ctx, d.slowThresholds().Decrypt, domain.WaitDecryptSlow, "decrypt", "verifying audio integrity")
 		verifyStart := time.Now()
 		verifyDetail := "full"
 		if out.staged.inlineCheck != nil && out.staged.inlineCheck.verified {
@@ -166,6 +167,7 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 		if err := d.verifyStaged(ctx, backend, out); err != nil {
 			verifySpan.End("err", err.Error())
 			if !out.allowALACRepair || alreadyRepairedInline {
+				stopVerifyWatch()
 				return fmt.Errorf("%s: %w", out.labels.integrityFailed, err)
 			}
 			// The repair re-verifies, so reaching the mark below still means
@@ -173,6 +175,7 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 			repairSpan := logging.BeginPerfSpan(ctx, d.logger, "alac_repair", "codec", out.codec)
 			if err := d.repairALACOutput(ctx, backend, out); err != nil {
 				repairSpan.End("err", err.Error())
+				stopVerifyWatch()
 				return err
 			}
 			repairSpan.End()
@@ -182,6 +185,7 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 		if out.timings != nil {
 			out.timings.verify += time.Since(verifyStart)
 		}
+		stopVerifyWatch()
 		set(domain.ItemSaving, out.labels.verified, markVerified)
 	}
 	// AAC variants name no sample rate in the master playlist, so the staged
@@ -231,6 +235,8 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 		embedded = lyrics.lrc
 	}
 	set(domain.ItemTagging, out.labels.tagging, nil)
+	stopDiskWatch := d.watchSlowStage(ctx, d.slowThresholds().Disk, domain.WaitDiskSlow, "save", "writing tags and committing to destination storage")
+	defer stopDiskWatch()
 	tagStart := time.Now()
 	tagSpan := logging.BeginPerfSpan(ctx, d.logger, "tag", "codec", out.codec)
 	if err := backend.tag(ctx, out.staged, out.song, embedded, cover); err != nil {
@@ -266,6 +272,7 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 	if err := sidecars.install(); err != nil {
 		return fmt.Errorf("write lyrics file: %w", err)
 	}
+	stopDiskWatch()
 	item := out.item
 	item.Status = domain.ItemCompleted
 	markSaved(&item.Progress)
