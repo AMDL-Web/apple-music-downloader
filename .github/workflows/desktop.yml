@@ -153,12 +153,10 @@ jobs:
             node .github/scripts/select-macos-runner.mjs
           rm -f "$runners_file"
 
-  macos-race:
-    name: macOS (${{ matrix.arch }} race)
+  macos:
+    name: macOS (${{ matrix.arch }})
     needs: macos-probe
-    if: ${{ needs.macos-probe.outputs.use_self_hosted == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    if: ${{ needs.macos-probe.result == 'success' }}
     permissions:
       contents: write
       actions: write
@@ -166,135 +164,13 @@ jobs:
       fail-fast: false
       matrix:
         arch: [arm64, amd64]
-    outputs:
-      fallback_direct: ${{ steps.race.outputs.fallback_direct }}
-      winner_runner: ${{ steps.race.outputs.winner_runner }}
-      winner_run_id: ${{ steps.race.outputs.winner_run_id }}
-    steps:
-      - name: Checkout macOS race scripts
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.sha }}
-          sparse-checkout: .github/scripts/race-macos-builds.mjs
-          sparse-checkout-cone-mode: false
-          fetch-depth: 1
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: '26'
-
-      - name: Race official and self-hosted macOS builds
-        id: race
-        env:
-          GH_TOKEN: ${{ github.token }}
-          WORKER_WORKFLOW: desktop-macos-worker.yml
-          DISPATCH_REF: ${{ github.ref_name }}
-          CHECKOUT_REF: ${{ (inputs.upload == true || inputs.upload == 'true') && inputs.version || github.sha }}
-          VERSION: ${{ inputs.version }}
-          COMMIT: ${{ inputs.commit }}
-          BUILD_DATE: ${{ inputs.build_date }}
-          ARCH: ${{ matrix.arch }}
-          ARTIFACT_NAME: desktop-macOS-${{ matrix.arch }}
-          RACE_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}
-          STATE_FILE: ${{ runner.temp }}/macos-race-state-${{ matrix.arch }}.json
-        run: node .github/scripts/race-macos-builds.mjs
-
-      - name: Cancel lingering macOS worker runs
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-          STATE_FILE: ${{ runner.temp }}/macos-race-state-${{ matrix.arch }}.json
-        run: node .github/scripts/race-macos-builds.mjs --cleanup
-
-      - name: Download winning macOS artifact
-        if: steps.race.outputs.fallback_direct != 'true'
-        uses: actions/download-artifact@v8
-        with:
-          name: desktop-macOS-${{ matrix.arch }}
-          run-id: ${{ steps.race.outputs.winner_run_id }}
-          github-token: ${{ github.token }}
-          path: apps/desktop/out
-
-      - name: Verify winning macOS artifact layout
-        if: steps.race.outputs.fallback_direct != 'true'
-        env:
-          ARCH: ${{ matrix.arch }}
-          SIGNED_UPDATES: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY != '' }}
-        run: |
-          set -eu
-          dmg=$(find apps/desktop/out/packages -maxdepth 1 -name "*-${ARCH}.dmg" | head -n 1)
-          if [ -z "$dmg" ]; then
-            echo "::error::winning macOS artifact missing DMG for $ARCH"
-            exit 1
-          fi
-          if [ "$SIGNED_UPDATES" = "true" ]; then
-            arc=$(find apps/desktop/out/packages -maxdepth 1 -name "*-darwin-${ARCH}.tar.gz" | head -n 1)
-            test -f "$arc"
-            test -f "apps/desktop/out/manifests/update-darwin-${ARCH}.json"
-          fi
-          ls -la apps/desktop/out/packages
-          if [ -d apps/desktop/out/manifests ]; then ls -la apps/desktop/out/manifests; fi
-
-      - name: Attach winning macOS artifact to run
-        if: steps.race.outputs.fallback_direct != 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: desktop-macOS-${{ matrix.arch }}
-          path: apps/desktop/out
-          overwrite: true
-          if-no-files-found: error
-
-      - name: Upload winning macOS packages to release
-        if: steps.race.outputs.fallback_direct != 'true' && (inputs.upload == true || inputs.upload == 'true')
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version }}
-        run: |
-          set -eu
-          gh release upload "$VERSION" apps/desktop/out/packages/* --clobber --repo "$GITHUB_REPOSITORY"
-          manifests=()
-          if [ -d apps/desktop/out/manifests ]; then
-            for m in apps/desktop/out/manifests/*.json; do
-              if [ -f "$m" ]; then manifests+=("$m"); fi
-            done
-          fi
-          if [ "${#manifests[@]}" -gt 0 ]; then
-            gh release upload "$VERSION" "${manifests[@]}" --clobber --repo "$GITHUB_REPOSITORY"
-          fi
-
-  build-macos:
-    name: macOS (${{ matrix.arch }})
-    needs: [macos-probe, macos-race]
-    if: ${{ !cancelled() && needs.macos-probe.result == 'success' && (needs.macos-probe.outputs.use_self_hosted != 'true' || needs.macos-race.outputs.fallback_direct == 'true') }}
-    runs-on: macos-latest
-    timeout-minutes: 25
-    permissions:
-      contents: write
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [arm64, amd64]
-    steps:
-      - name: Checkout source
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 1
-
-      - name: Build and verify desktop packages
-        uses: ./.github/actions/desktop-build
-        with:
-          target-os: macOS
-          platforms: darwin/${{ matrix.arch }}
-          files: '*/*.dmg'
-          count: '1'
-          version: ${{ inputs.version }}
-          commit: ${{ inputs.commit }}
-          build-date: ${{ inputs.build_date }}
-          cache-scope: desktop-macOS-hosted-${{ matrix.arch }}
-          artifact-name: desktop-macOS-${{ matrix.arch }}
-          upload: ${{ inputs.upload }}
-          gh-token: ${{ github.token }}
-          mygo-updater-public-key: ${{ vars.MYGO_UPDATER_PUBLIC_KEY }}
-          mygo-updater-private-key: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+    uses: ./.github/workflows/desktop-macos-race.yml
+    with:
+      arch: ${{ matrix.arch }}
+      version: ${{ inputs.version }}
+      upload: ${{ inputs.upload }}
+      commit: ${{ inputs.commit }}
+      build_date: ${{ inputs.build_date }}
+      use_self_hosted: ${{ needs.macos-probe.outputs.use_self_hosted == 'true' }}
+    secrets:
+      MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
