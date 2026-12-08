@@ -70,13 +70,18 @@ type AppleLibraryAccountStatus struct {
 
 // AppleLibraryProgress is the AppleLibrarySyncProgress schema.
 type AppleLibraryProgress struct {
-	ID        string    `json:"id"`
-	Mode      string    `json:"mode"`
-	Trigger   string    `json:"trigger"`
-	StartedAt time.Time `json:"started_at"`
-	Kind      string    `json:"kind"`
-	PagesRead int       `json:"pages_read"`
-	Requests  int       `json:"requests"`
+	ID             string         `json:"id"`
+	Mode           string         `json:"mode"`
+	Trigger        string         `json:"trigger"`
+	StartedAt      time.Time      `json:"started_at"`
+	Phase          string         `json:"phase,omitempty"`
+	Kind           string         `json:"kind"`
+	PagesRead      int            `json:"pages_read"`
+	Requests       int            `json:"requests"`
+	ItemsRead      map[string]int `json:"items_read,omitempty"`
+	Totals         map[string]int `json:"totals,omitempty"`
+	PlaylistsDone  int            `json:"playlists_done,omitempty"`
+	PlaylistsTotal int            `json:"playlists_total,omitempty"`
 }
 
 // AppleLibraryRun is the AppleLibrarySyncRun schema.

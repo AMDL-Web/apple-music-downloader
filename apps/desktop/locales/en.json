@@ -1286,6 +1286,61 @@
   },
   "librarySyncNow": "Sync now",
   "librarySyncNowLabel": "Sync your Apple Music library",
+  "librarySyncing": "Syncing…",
+  "librarySyncingTitle": "Syncing Apple Music library",
+  "librarySyncingConnecting": "Connecting to Apple Music…",
+  "librarySyncingLists": "Reading your library…",
+  "librarySyncingPages": "Read {pages} pages so far…",
+  "@librarySyncingPages": {
+    "placeholders": {
+      "pages": {
+        "type": "int"
+      }
+    }
+  },
+  "librarySyncingPlaylists": "Syncing playlist tracks ({done} / {total})",
+  "@librarySyncingPlaylists": {
+    "placeholders": {
+      "done": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "librarySyncingHint": "Items appear here progressively as they sync.",
+  "librarySyncingBanner": "Syncing library",
+  "librarySyncCountPair": "{label} {read}/{total}",
+  "@librarySyncCountPair": {
+    "placeholders": {
+      "label": {
+        "type": "String"
+      },
+      "read": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "libraryLoadingMore": "Loading {loaded} / {total}…",
+  "@libraryLoadingMore": {
+    "placeholders": {
+      "loaded": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "librarySyncFailedTitle": "Library sync failed",
+  "libraryReasonDisabled": "This account's Apple library is turned off. Enable it in Settings → Account.",
+  "libraryReasonNoToken": "Sign in to your Apple Music account in Settings → Account to browse your library.",
+  "libraryReasonTokenRefused": "Apple refused this account's session token. Sign in again in Settings → Account.",
+  "libraryOpenAccountSettings": "Account settings",
   "libraryCountFiltered": "{shown} of {total}",
   "@libraryCountFiltered": {
     "placeholders": {
@@ -2455,6 +2510,7 @@
     }
   },
   "storeSyncingLibrary": "Syncing your Apple Music library",
+  "storeSyncAlreadyRunning": "Apple Music library sync is already in progress",
   "storeDownloadingItem": "Downloading {name}",
   "@storeDownloadingItem": {
     "placeholders": {
