@@ -2,16 +2,73 @@
 
 > Type: record
 >
-> Verified at 71b51d3b on 2026-12-06 (v2.2.1 5-host/6-tier fused decryption & Enhanced HLS
+> Verified at 99406277 on 2026-12-08 (v2.2.3 3-run clean live perftrace downloads & zero-CGO Plan 9
+> assembly kernels), at 71b51d3b on 2026-12-06 (v2.2.1 5-host/6-tier fused decryption & Enhanced HLS
 > overlap benchmarks), at a1c1a39c on 2026-12-05 (v2.2.0 verified benchmarks), at 72994e3 on
 > 2026-11-01 (memory modes after in-process decryption), and at a6a6b46 on 2026-08-10 (earlier
 > baseline sections); snapshot, not maintained.
 
-Verified performance measurements across v2.2.1 (fused fragment decryption, parallel ALAC
-Rice verification, converged Enhanced HLS download/decrypt overlap across 5 hosts and 6
-storage tiers), v2.2.0 (pure-Go muxing/verification, live CDN adaptive concurrent Range
-downloading, 3-OS native wrapper soak, SQLite Schema v10, and Synology DS923+ weak-CPU NAS
-benchmarks), followed by the historical v2.0 and v1.x baseline snapshots.
+Verified performance measurements across v2.2.3 (3-run clean live end-to-end `perftrace`
+benchmarks with built-in `native-lite`, `extend[songs]=extendedAssetUrls` album fast path,
+and all three zero-CGO Plan 9 `amd64`/`arm64` assembly kernels), v2.2.1 (fused fragment
+decryption, parallel ALAC Rice verification, converged Enhanced HLS download/decrypt overlap
+across 5 hosts and 6 storage tiers), v2.2.0 (pure-Go muxing/verification, live CDN adaptive
+concurrent Range downloading, 3-OS native wrapper soak, SQLite Schema v10, and Synology
+DS923+ weak-CPU NAS benchmarks), followed by the historical v2.0 and v1.x baseline snapshots.
+
+## v2.2.3 live end-to-end download & zero-CGO assembly benchmarks
+
+Measured on 2026-12-08 at `99406277` (`amcore-go v0.2.3`, `wrapperhost v0.3.2`, including
+PR `#315`, `#316`, `#318`, `#319`) on an AMD Ryzen 9 9900X (24 threads, Linux `amd64`, Btrfs
+NVMe) running the built-in `native-lite` runtime (zero QEMU, zero FFmpeg).
+
+- **Methodology**: 1 CDN warmup pass followed by **3 independent clean runs** per track
+  (fresh backend process, empty SQLite DB, empty output directory on real Btrfs NVMe for
+  each run), traced end-to-end with `tools/perftrace -submit` debug spans.
+- **Integrity**: Every downloaded `.m4a` passed full `ffmpeg -v error -f null -` decoding
+  with zero errors.
+
+### 1. 3-run clean single-track end-to-end downloads (Desktop + `native-lite`)
+
+| Track | Codec / Size | 3 Runs (Wall) | Median | Mean | CDN Mean | Live Decrypt Compute | Post-CDN Tail (`decrypt_tail + verify + enrich_wait + tag + commit`) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| *Blinding Lights* (The Weeknd) | Dolby Atmos E-AC-3 (`22.4 MiB`) | `0.99 / 0.94 / 0.90 s` | **0.94 s** | **0.94 s** | `715.8 ms` (`25.8 MiB/s`) | `5.3 ms` *(finished 6 ms before CDN)* | **4.0 ms** (`0.24 + 0.05 + 0.0 + 3.62 + 0.04 ms`) |
+| *夜に駆ける* (YOASOBI) | ALAC 16-bit/44.1 kHz (`34.7 MiB`) | `1.09 / 1.33 / 3.15 s` | **1.33 s** | `1.86 s` | `1,705.9 ms` (`23.6 MiB/s`) | `13.0 ms` | **2.2 ms** (`0.21 + 0.02 + 0.0 + 1.97 + 0.03 ms`) |
+| *群青* (YOASOBI) | ALAC 24-bit/48 kHz (`60.2 MiB`) | `3.32 / 1.49 / 1.97 s` | **1.97 s** | `2.26 s` | `2,041.6 ms` (`31.4 MiB/s`) | `18.3 ms` | **9.5 ms** (`2.34 + 0.04 + 0.0 + 7.09 + 0.04 ms`) |
+| *生命線* (ReoNa) | ALAC 24-bit/96 kHz (`99.7 MiB`) | `2.55 / 2.80 / 4.08 s` | **2.80 s** | `3.14 s` | `2,418.1 ms` (`43.6 MiB/s`) | `31.7 ms` | **2.3 ms** (`0.30 + 0.04 + 0.0 + 1.88 + 0.03 ms`) |
+| *Hotel California* (Eagles) | ALAC 24-bit/192 kHz (`245.0 MiB`) | `5.55 / 5.01 / 5.47 s` | `5.47 s` | **5.34 s** | `4,325.0 ms` (`56.5 MiB/s`) | `89.4 ms` | **8.7 ms** (`5.29 + 0.11 + 0.0 + 3.30 + 0.03 ms`) |
+
+> Note: Across all 5 tracks and all 15 clean runs, `enrich_wait` averaged **`0.0 ms`** —
+> FairPlay key prefetch (`422–463 ms`), 5000px standalone/embedded artwork (`178–499 ms`),
+> TTML/LRC lyrics (`311–584 ms`), and live decrypt+verify (`5.3–89.4 ms` compute) all
+> finished inside the CDN transfer window.
+
+### 2. Stage-by-stage parallel swimlane breakdown (3-run means, README traces)
+
+These exact 3-run mean spans back the transparent dark/light swimlane SVGs in
+[`README.md`](../README.md) and [`README.zh-CN.md`](../README.zh-CN.md):
+
+| Stage | *Hotel California* (`245.0 MiB`, `5.34 s`) | *Blinding Lights* (`22.4 MiB`, `0.94 s`) | Path |
+| --- | ---: | ---: | --- |
+| `record_resolve` (metadata) | `361.4 ms` | `40.1 ms` | Critical path |
+| `select_stream` (HLS / m3u8) | `640.8 ms` | `161.4 ms` | Critical path |
+| `cdn_download` (4-stream Range) | `4,325.0 ms` (`56.5 MiB/s`) | `715.8 ms` (`25.8 MiB/s`) | Critical path |
+| `save_album_cover` + `save_artist_cover` | `408.8 + 90.3 ms` | `272.5 + 174.6 ms` | Parallel (hidden) |
+| `enrich_cover` + `enrich_lyrics` | `0.01 ms` / *(no lyrics)* | `120.9 + 312.6 ms` | Parallel (hidden, `enrich_wait = 0 ms`) |
+| `prefetch_keys` (FairPlay `/key`) | `462.6 ms` | `422.2 ms` | Parallel (hidden, `0 ms` wait) |
+| `live_decrypt_mux` (in-process compute) | `89.4 ms` *(across `3,859 ms` window)* | `5.3 ms` *(finished `6 ms` before CDN)* | Parallel (hidden) |
+| `decrypt_tail` + `verify` + `tag` + `commit` | `5.29 + 0.11 + 3.30 + 0.03 ms` = **`8.7 ms`** | `0.24 + 0.05 + 3.62 + 0.04 ms` = **`4.0 ms`** | Post-CDN tail |
+
+### 3. Zero-CGO Plan 9 `amd64` / `arm64` assembly kernels
+
+All three media hot paths compile with `CGO_ENABLED=0` and select the widest supported
+instruction set at runtime with pure-Go fallbacks:
+
+| Kernel | Source | ISA Dispatch | Measured Throughput (Ryzen 9 9900X) | Speed-up vs Pure Go |
+| --- | --- | --- | --- | --- |
+| **FairPlay AES-128-CBC** | `amcore-go/fairplay/aescbc_{amd64,arm64}.s` | 32-way AVX-512 VAES / 16-way AVX2 VAES / 8-way AES-NI / 8-way ARMv8 Crypto | **12–46 GB/s** (`0 allocs/op`) | Hardware multi-block parallel CBC |
+| **ALAC Rice entropy scan** | `amcore-go/mp4/alacrice_{amd64,arm64}.s` (`v0.2.3`) | 2×-unrolled BMI2 / LZCNT / MOVBE & ARMv8 | **1,110 MB/s** | **1.56–1.71×** over pure Go |
+| **Dolby Atmos / AC-3 CRC-16** | `internal/media/ac3_crc16_{amd64,arm64}.s` | AVX-512 VPCLMULQDQ / PCLMULQDQ / ARMv8 PMULL | **75.6 GB/s** (`40.6 ns` per `3,070 B` 768k Atmos frame; **84.0 GB/s** at `64 KiB`) | **26.5×** vs slicing-by-8 Go (`2,846 MB/s`), **126×** vs byte-at-a-time (`599 MB/s`) |
 
 ## v2.2.1 verified performance benchmarks
 
