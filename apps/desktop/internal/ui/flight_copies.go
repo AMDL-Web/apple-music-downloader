@@ -445,22 +445,11 @@ func (a *App) flyBadges(origin func() ui.Rect) {
 					}
 				}),
 			)
-			ui.Effect(func() {
-				_ = a.sig.fly.Get()
-				t := f.lead()
-				op := 1 - unit(t/0.35)
-				switch {
-				case f.growing():
-					op = 1 - smoothstep(0, 0.3, t)
-				case f.out:
-					op = f.underShown()
-				}
-				if f.still {
-					box.Blur(0)
-				} else {
-					box.Blur(float64(flightBlur * (1 - op)))
-				}
-			})
+			// Do not wrap flying cover badges in Element.Blur: grow transitions
+			// never blur flying parts, and Element.Blur renders its subtree into
+			// an isolated transparent-black offscreen canvas that starves
+			// glass.Glass{} badges (qualityHint / glass tile controls) of the
+			// cover pixels behind them, causing a dark-gray flash during flight.
 			box.Children(func() { build() })
 		})
 	}

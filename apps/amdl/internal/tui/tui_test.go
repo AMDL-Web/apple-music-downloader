@@ -33,6 +33,7 @@ func sample(t *testing.T) *model {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	m := newModel(ctx, cancel, Options{Client: c, Target: "nas (http://nas.local:18570)", Version: "2.0.0"})
+	m.now = func() time.Time { return at(20) }
 	started := at(0)
 	job := domain.Job{ID: "job_a", Input: "x", Type: "album", Status: domain.JobRunning, Title: "IGOR", ArtistName: "Tyler, The Creator",
 		ArtworkBgColor: "f1a8bf", TotalItems: 12, CompletedItems: 2, SkippedItems: 1, StartedAt: &started, CreatedAt: at(0)}

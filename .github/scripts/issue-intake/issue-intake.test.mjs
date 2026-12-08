@@ -5,9 +5,11 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { enforceOutcomeAudit } from './analyze.mjs';
+import { enforceOutcomeAudit, fetchActiveIntakeSnapshot } from './analyze.mjs';
 import {
   BOT_LOGIN,
+  INTAKE_OPT_OUT_OPTION_LABEL,
+  INTAKE_OPT_OUT_SECTION_HEADING,
   REPO_FULL_NAME,
   buildDeterministicOpId,
   countBotReplies,
@@ -16,6 +18,7 @@ import {
   extractIssueImageUrls,
   fetchTrustedIssueImages,
   hasExistingOpComment,
+  hasIntakeOptOutCheckbox,
   isNoopFollowup,
   parseAmcoreVersion,
   parseClosingIssues,
@@ -29,6 +32,7 @@ import {
   computeAuditPayloadDigest,
   findUnwhitelistedLinks,
   normalizeHandoffDossier,
+  normalizeRootCauseCluster,
   runDeterministicOutboundGate,
   runModelOutboundAudit,
 } from './outbound-guard.mjs';
@@ -1344,5 +1348,488 @@ test('publish: release callback dry-run preview, idempotent rerun, tag verificat
   await assert.rejects(
     () => fetchPublishedReleaseByTag({ tagName: '../bad', token: 'tok', fetchImpl: mkRelMetaFetch(200, {}) }),
     /Invalid release tag/,
+  );
+});
+
+test('issue templates & triage: opt-out checkbox pauses intake via label while preserving secret checks and maintainer resume', async () => {
+  // 1. Both issue form templates stay in lockstep with common.mjs parser constants
+  for (const name of ['bug_report.yml', 'feature_request.yml']) {
+    const raw = fs.readFileSync(path.join(repoRoot, '.github', 'ISSUE_TEMPLATE', name), 'utf8');
+    assert.ok(raw.includes('id: intake_automation'), `${name} should define intake_automation field`);
+    assert.ok(raw.includes(`label: ${INTAKE_OPT_OUT_SECTION_HEADING}`), `${name} should match section heading`);
+    assert.ok(raw.includes(INTAKE_OPT_OUT_OPTION_LABEL), `${name} should match opt-out checkbox option label`);
+  }
+
+  // 2. Deterministic checkbox parser edge cases
+  const optOutChecked = [
+    '### What happened?',
+    '',
+    'Bug details.',
+    '',
+    `### ${INTAKE_OPT_OUT_SECTION_HEADING}`,
+    '',
+    `- [X] ${INTAKE_OPT_OUT_OPTION_LABEL}`,
+  ].join('\n');
+  const optOutLowercaseChecked = optOutChecked.replace('- [X]', '- [x]');
+  const optOutUnchecked = optOutChecked.replace('- [X]', '- [ ]');
+  const optOutQuotedInFence = [
+    '### What happened?',
+    '',
+    '```markdown',
+    `### ${INTAKE_OPT_OUT_SECTION_HEADING}`,
+    '',
+    `- [X] ${INTAKE_OPT_OUT_OPTION_LABEL}`,
+    '```',
+    '',
+    `### ${INTAKE_OPT_OUT_SECTION_HEADING}`,
+    '',
+    `- [ ] ${INTAKE_OPT_OUT_OPTION_LABEL}`,
+  ].join('\n');
+  const optOutQuotedInlineBeforeRealSection = [
+    '### What happened?',
+    '',
+    `### ${INTAKE_OPT_OUT_SECTION_HEADING}`,
+    '',
+    `- [X] ${INTAKE_OPT_OUT_OPTION_LABEL}`,
+    '',
+    `### ${INTAKE_OPT_OUT_SECTION_HEADING}`,
+    '',
+    `- [ ] ${INTAKE_OPT_OUT_OPTION_LABEL}`,
+  ].join('\n');
+  const optOutAfterUnclosedFence = [
+    '### What happened?',
+    '',
+    '```',
+    'error log without closing fence',
+    '',
+    `### ${INTAKE_OPT_OUT_SECTION_HEADING}`,
+    '',
+    `- [X] ${INTAKE_OPT_OUT_OPTION_LABEL}`,
+  ].join('\n');
+
+  const optOutIndentedCodeBlock = [
+    'Example template output:',
+    '',
+    `    ### ${INTAKE_OPT_OUT_SECTION_HEADING}`,
+    '',
+    `    - [X] ${INTAKE_OPT_OUT_OPTION_LABEL}`,
+  ].join('\n');
+  const optOutInHtmlComment = [
+    '<!--',
+    `### ${INTAKE_OPT_OUT_SECTION_HEADING}`,
+    '',
+    `- [X] ${INTAKE_OPT_OUT_OPTION_LABEL}`,
+    '-->',
+  ].join('\n');
+  const optOutAfterUnclosedHtmlComment = [
+    '<!-- accidental unclosed comment',
+    '',
+    `### ${INTAKE_OPT_OUT_SECTION_HEADING}`,
+    '',
+    `- [X] ${INTAKE_OPT_OUT_OPTION_LABEL}`,
+  ].join('\n');
+
+  assert.equal(hasIntakeOptOutCheckbox(optOutChecked), true);
+  assert.equal(hasIntakeOptOutCheckbox(optOutLowercaseChecked), true);
+  assert.equal(hasIntakeOptOutCheckbox(optOutUnchecked), false);
+  assert.equal(hasIntakeOptOutCheckbox(optOutQuotedInFence), false);
+  assert.equal(hasIntakeOptOutCheckbox(optOutQuotedInlineBeforeRealSection), false);
+  assert.equal(hasIntakeOptOutCheckbox(optOutAfterUnclosedFence), true);
+  assert.equal(hasIntakeOptOutCheckbox(optOutIndentedCodeBlock), false);
+  assert.equal(hasIntakeOptOutCheckbox(optOutInHtmlComment), false);
+  assert.equal(hasIntakeOptOutCheckbox(optOutAfterUnclosedHtmlComment), true);
+
+  // 3. Newly opened issue with opt-out checked -> triage returns opt_out (0 LLM) -> publish silently adds intake: paused
+  let vertexCalled = false;
+  const publishCalls = [];
+  const mkIssueFetch = ({ body, labels = ['bug'], comments = [] }) => async (url, init = {}) => {
+    const u = String(url);
+    const method = init.method ?? 'GET';
+    if (new URL(u).hostname === 'aiplatform.googleapis.com') {
+      vertexCalled = true;
+      return new Response('should not call Vertex', { status: 500 });
+    }
+    publishCalls.push({ method, u, body: init.body });
+    if (u.includes('/comments') && method === 'GET') {
+      return new Response(JSON.stringify(comments), { status: 200 });
+    }
+    if (u.includes('/labels') && (method === 'POST' || method === 'PATCH' || method === 'DELETE')) {
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }
+    return new Response(
+      JSON.stringify({
+        number: 302,
+        state: 'open',
+        title: '[Bug]: manual issue',
+        body,
+        html_url: 'https://github.com/AMDL-Web/apple-music-downloader/issues/302',
+        user: { login: 'alice' },
+        labels: labels.map((name) => ({ name })),
+      }),
+      { status: 200 },
+    );
+  };
+
+  const triageOptOut = await runTriage({
+    issueNumber: 302,
+    eventName: 'issues',
+    eventPayload: { action: 'opened', sender: { login: 'alice' } },
+    githubToken: 'tok',
+    vertexAccessToken: 'tok',
+    gcpProjectId: 'proj',
+    debounceSec: 0,
+    fetchImpl: mkIssueFetch({ body: optOutChecked }),
+  });
+  assert.equal(triageOptOut.verdict, 'opt_out');
+  assert.equal(triageOptOut.shouldAnalyze, false);
+  assert.equal(triageOptOut.shouldPublish, true);
+  assert.equal(triageOptOut.targetLabel, 'intake: paused');
+  assert.equal(vertexCalled, false);
+
+  const pubRes = await publishIssueOutcome({
+    issueNumber: 302,
+    outcomePayload: null,
+    triagePayload: triageOptOut,
+    token: 'tok',
+    t3WebhookUrl: 'https://t3.example.test/webhook',
+    t3WebhookSecret: 'secret123',
+    fetchImpl: mkIssueFetch({ body: optOutChecked }),
+  });
+  assert.equal(pubRes.action, 'triage_opt_out');
+  assert.equal(pubRes.postedCommentId, null);
+  assert.equal(pubRes.t3Handoff, null);
+  assert.deepEqual(pubRes.labels.added, ['intake: paused']);
+  assert.equal(publishCalls.filter((c) => c.u.includes('/comments') && c.method === 'POST').length, 0);
+
+  // 4. Secret leak detection still takes precedence over opt-out checkbox
+  const secretOptOut = await runTriage({
+    issueNumber: 302,
+    eventName: 'issues',
+    eventPayload: { action: 'opened', sender: { login: 'alice' } },
+    githubToken: 'tok',
+    debounceSec: 0,
+    skipModel: true,
+    fetchImpl: mkIssueFetch({
+      body: `${optOutChecked}\nmedia-user-token: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA`,
+    }),
+  });
+  assert.equal(secretOptOut.verdict, 'secret_leak');
+  assert.equal(secretOptOut.targetLabel, 'intake: needs-human');
+
+  // 5. Maintainer resume: once `intake: paused` is removed, follow-up comments or workflow_dispatch proceed
+  const resumedComment = await runTriage({
+    issueNumber: 302,
+    eventName: 'issue_comment',
+    eventPayload: { sender: { login: 'LYJW131' }, comment: { user: { login: 'LYJW131' } } },
+    githubToken: 'tok',
+    debounceSec: 0,
+    skipModel: true,
+    fetchImpl: mkIssueFetch({
+      body: optOutChecked,
+      labels: ['bug'],
+      comments: [{ id: 10, user: { login: 'LYJW131' }, body: 'Please investigate this now.' }],
+    }),
+  });
+  assert.equal(resumedComment.verdict, 'proceed');
+  assert.equal(resumedComment.shouldAnalyze, true);
+
+  const resumedDispatch = await runTriage({
+    issueNumber: 302,
+    eventName: 'workflow_dispatch',
+    githubToken: 'tok',
+    debounceSec: 0,
+    skipModel: true,
+    fetchImpl: mkIssueFetch({ body: optOutChecked, labels: ['bug'] }),
+  });
+  assert.equal(resumedDispatch.verdict, 'proceed');
+  assert.equal(resumedDispatch.shouldAnalyze, true);
+
+  // 6. Missing eventPayload.action (e.g. CLI --issue-number without event JSON) must not re-pause
+  const missingAction = await runTriage({
+    issueNumber: 302,
+    eventName: 'issues',
+    eventPayload: {},
+    githubToken: 'tok',
+    debounceSec: 0,
+    skipModel: true,
+    fetchImpl: mkIssueFetch({ body: optOutChecked, labels: ['bug'] }),
+  });
+  assert.equal(missingAction.verdict, 'proceed');
+  assert.equal(missingAction.shouldAnalyze, true);
+});
+
+test('rootCauseCluster: dossier normalization, audit guard, digest binding, active_intake lookup, and multi-issue PR/release callbacks', async () => {
+  // 1. Normalization preserves clean fingerprint and omits empty cluster for backward compatibility
+  const withoutCluster = normalizeHandoffDossier({
+    mode: 'implement',
+    goal: 'Fix ui.List scroll jump.',
+    affectedFiles: ['apps/desktop/internal/ui/library_apple.go'],
+    evidence: 'appleGridFor reads a.sig.rev directly inside ui.List rowsFn.',
+  });
+  assert.equal('rootCauseCluster' in withoutCluster, false);
+
+  const withCluster = normalizeHandoffDossier({
+    mode: 'research',
+    goal: 'Eliminate desktop track list scroll stutter during download.',
+    affectedFiles: ['apps/desktop/internal/ui/album.go', 'apps/desktop/internal/ui/scroll.go'],
+    evidence: 'SSE progress triggers a.sig.rev inside ui.List rowsFn.',
+    rootCauseCluster: {
+      subsystem: 'Desktop/UI-List',
+      rootCauseKey: 'desktop ui list global rev stale reset',
+      touchedSymbols: ['a.sig.rev', 'ui.List', 'a.sig.rev', 'bad symbol with spaces'],
+      relatedIssues: [304, 304, -1, 0],
+      relatedPrs: [308],
+    },
+  });
+  assert.deepEqual(withCluster.rootCauseCluster, {
+    subsystem: 'desktop/ui-list',
+    rootCauseKey: 'desktop-ui-list-global-rev-stale-reset',
+    touchedSymbols: ['a.sig.rev', 'ui.List'],
+    relatedIssues: [304],
+    relatedPrs: [308],
+  });
+  assert.equal(auditHandoffDossier(withCluster, '[Bug]: scroll stutter').passed, true);
+
+  // Digest changes when rootCauseCluster changes
+  const digestA = computeAuditPayloadDigest({
+    kind: 'handoff',
+    replyMarkdown: 'Verified root cause.',
+    handoffDossier: withCluster,
+  });
+  const digestB = computeAuditPayloadDigest({
+    kind: 'handoff',
+    replyMarkdown: 'Verified root cause.',
+    handoffDossier: { ...withCluster, rootCauseCluster: { ...withCluster.rootCauseCluster, relatedPrs: [309] } },
+  });
+  assert.notEqual(digestA, digestB);
+
+  // Audit blocks invalid/injected rootCauseCluster payloads
+  const badClusterAudit = auditHandoffDossier(
+    {
+      ...withCluster,
+      rootCauseCluster: {
+        subsystem: 'desktop/{{body.secret}}',
+        rootCauseKey: 'bad key with spaces',
+        touchedSymbols: ['ok.Sym', 'invalid symbol'],
+        relatedIssues: [0],
+      },
+    },
+    '[Bug]: scroll',
+  );
+  assert.equal(badClusterAudit.passed, false);
+  assert.ok(badClusterAudit.violations.some((v) => v.includes('rootCauseCluster.subsystem')));
+  assert.ok(badClusterAudit.violations.some((v) => v.includes('rootCauseCluster.rootCauseKey')));
+  assert.ok(badClusterAudit.violations.some((v) => v.includes('rootCauseCluster.touchedSymbols')));
+  assert.ok(badClusterAudit.violations.some((v) => v.includes('rootCauseCluster.relatedIssues')));
+  assert.equal(normalizeRootCauseCluster({}), null);
+
+  // Public outbound gate blocks accidental mention of internal cluster field names,
+  // while handoff audit STILL allows legitimate bug reports whose title or key mentions those identifiers.
+  const leakGate = runDeterministicOutboundGate({
+    replyMarkdown: 'Matched rootCauseCluster desktop/ui-list.',
+    opKind: 'reply',
+    opId: 'abcd1234',
+    existingLabels: [],
+    botReplyCount: 0,
+  });
+  assert.equal(leakGate.passed, false);
+  assert.ok(leakGate.violations.some((v) => v.includes('internal_metadata_marker')));
+
+  const clusterBugAudit = auditHandoffDossier(
+    {
+      ...withCluster,
+      rootCauseCluster: {
+        ...withCluster.rootCauseCluster,
+        rootCauseKey: 'intake-rootcausecluster-missing-fingerprint',
+      },
+    },
+    'rootCauseCluster missing from handoffs',
+  );
+  assert.equal(clusterBugAudit.passed, true);
+
+  // active_intake surfaces HTTP 403 explicitly instead of pretending empty results
+  const failedSnap = await fetchActiveIntakeSnapshot({
+    currentIssueNumber: 303,
+    githubToken: 'tok',
+    fetchImpl: async () => new Response('forbidden', { status: 403 }),
+  });
+  assert.equal(failedSnap.issuesLookupOk, false);
+  assert.equal(failedSnap.prsLookupOk, false);
+  assert.ok(failedSnap.text.includes('lookup failed: researching: HTTP 403, handoff: HTTP 403'));
+  assert.ok(failedSnap.text.includes('lookup failed: HTTP 403'));
+
+  // 2. active_intake snapshot queries intake labels directly (immune to page-1 noise) and merges open PR files
+  const queriedIssueUrls = [];
+  const snap = await fetchActiveIntakeSnapshot({
+    currentIssueNumber: 303,
+    githubToken: 'tok',
+    fetchImpl: async (url) => {
+      const u = String(url);
+      if (u.includes('/issues?state=open') && u.includes('intake%3A%20handoff')) {
+        queriedIssueUrls.push(u);
+        return new Response(
+          JSON.stringify([
+            { number: 304, title: 'Library scroll jump', labels: [{ name: 'bug' }, { name: 'intake: handoff' }] },
+            { number: 308, title: 'PR item', pull_request: {} },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (u.includes('/issues?state=open') && u.includes('intake%3A%20researching')) {
+        queriedIssueUrls.push(u);
+        return new Response(
+          JSON.stringify([
+            { number: 303, title: 'self issue', labels: [{ name: 'intake: researching' }] },
+            { number: 304, title: 'Duplicate across both labels', labels: [{ name: 'intake: handoff' }, { name: 'intake: researching' }] },
+            { number: 295, title: 'Older researching issue', labels: [{ name: 'intake: researching' }] },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (u.includes('/pulls?state=open')) {
+        return new Response(
+          JSON.stringify([
+            {
+              number: 308,
+              draft: false,
+              head: { ref: 'intake/issue-304-library-scroll-anchoring' },
+              title: 'fix(desktop): prevent ui.List scroll jumps',
+              body: 'Fixes #304',
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (u.includes('/pulls/308/files')) {
+        return new Response(
+          JSON.stringify([
+            { filename: 'apps/desktop/internal/ui/library_apple.go' },
+            { filename: 'apps/desktop/internal/ui/album.go' },
+          ]),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    },
+  });
+  assert.equal(queriedIssueUrls.length, 2);
+  assert.deepEqual(
+    snap.activeIssues.map((i) => i.number),
+    [304, 295],
+  );
+  assert.equal(snap.openPrs.length, 1);
+  assert.deepEqual(snap.openPrs[0].linkedIssues, [304]);
+  assert.deepEqual(snap.openPrs[0].files, [
+    'apps/desktop/internal/ui/library_apple.go',
+    'apps/desktop/internal/ui/album.go',
+  ]);
+  assert.ok(snap.text.includes('#304 [intake: handoff]'));
+  assert.ok(snap.text.includes('PR #308'));
+  assert.ok(snap.text.includes('apps/desktop/internal/ui/album.go'));
+
+  // 3. Workflow analyze job explicitly requests pull-requests: read
+  const workflowRaw = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'issue-intake.yml'), 'utf8');
+  const analyzeBlock = workflowRaw.slice(
+    workflowRaw.indexOf('\n  analyze:\n'),
+    workflowRaw.indexOf('\n  publish:\n'),
+  );
+  assert.ok(analyzeBlock.includes('pull-requests: read'), 'analyze job should declare pull-requests: read');
+
+  // 4. Multi-issue PR (`Fixes #304` + `Fixes #303`) updates both issues on merge and release callbacks
+  const postedComments = [];
+  const addedLabels = [];
+  const mergedRes = await publishPrMerged({
+    prNumber: 308,
+    prTitle: 'fix(desktop): stabilize ui.List scroll anchoring',
+    prBody: 'Fixes #304\nFixes #303',
+    mergeCommitSha: 'abcdef1234567890abcdef1234567890abcdef12',
+    merged: true,
+    token: 'tok',
+    fetchImpl: async (url, init = {}) => {
+      const u = String(url);
+      const method = init.method ?? 'GET';
+      if (u.includes('/pulls/308/files')) {
+        return new Response(JSON.stringify([{ filename: 'apps/desktop/internal/ui/library_apple.go' }]), { status: 200 });
+      }
+      if (method === 'GET' && /\/issues\/(303|304)$/.test(u)) {
+        const num = Number(u.endsWith('/303') ? 303 : 304);
+        return new Response(
+          JSON.stringify({ number: num, title: `Scroll issue ${num}`, body: '中文描述', labels: [{ name: 'intake: handoff' }] }),
+          { status: 200 },
+        );
+      }
+      if (method === 'GET' && /\/issues\/(303|304)\/comments/.test(u)) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (method === 'GET' && u.includes('/labels/')) {
+        return new Response(JSON.stringify({ name: 'intake: merged-pending-release' }), { status: 200 });
+      }
+      if (method === 'POST' && /\/issues\/(303|304)\/comments/.test(u)) {
+        postedComments.push({ u, body: JSON.parse(init.body).body });
+        return new Response(JSON.stringify({ id: postedComments.length }), { status: 201 });
+      }
+      if (method === 'POST' && /\/issues\/(303|304)\/labels/.test(u)) {
+        addedLabels.push({ u, labels: JSON.parse(init.body).labels });
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (method === 'DELETE' && u.includes('/labels/')) {
+        return new Response(null, { status: 204 });
+      }
+      return new Response('{}', { status: 200 });
+    },
+  });
+  assert.deepEqual(
+    mergedRes.updatedIssues.map((x) => x.issueNumber),
+    [303, 304],
+  );
+  assert.equal(postedComments.length, 2);
+  assert.equal(addedLabels.length, 2);
+
+  const relRes = await publishReleaseCallbacks({
+    repoDir: repoRoot,
+    tagName: 'v2.2.3',
+    dryRun: true,
+    token: 'tok',
+    tagVerifier: () => true,
+    ancestorChecker: (_dir, sha) => sha === 'abcdef1234567890abcdef1234567890abcdef12',
+    fetchImpl: async (url) => {
+      const u = String(url);
+      if (u.includes('/issues?') && u.includes('labels=')) {
+        return new Response(
+          JSON.stringify([
+            { number: 304, title: '资料库滚动问题', body: '', labels: [{ name: 'intake: merged-pending-release' }] },
+            { number: 303, title: '轨道列表顿挫', body: '', labels: [{ name: 'intake: merged-pending-release' }] },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (u.includes('/issues/304/timeline') || u.includes('/issues/303/timeline')) {
+        return new Response(
+          JSON.stringify([{ source: { issue: { number: 308, pull_request: {}, repository: { full_name: REPO_FULL_NAME } } } }]),
+          { status: 200 },
+        );
+      }
+      if (u.includes('/pulls/308')) {
+        return new Response(
+          JSON.stringify({
+            number: 308,
+            merged: true,
+            base: { ref: 'main' },
+            title: 'fix(desktop): stabilize ui.List scroll anchoring',
+            body: 'Fixes #304\nFixes #303',
+            merge_commit_sha: 'abcdef1234567890abcdef1234567890abcdef12',
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.includes('/comments')) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      return new Response('{}', { status: 200 });
+    },
+  });
+  assert.deepEqual(
+    relRes.notified.map((x) => x.issueNumber).sort((a, b) => a - b),
+    [303, 304],
   );
 });

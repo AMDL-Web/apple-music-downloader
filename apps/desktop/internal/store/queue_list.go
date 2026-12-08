@@ -113,8 +113,10 @@ type QueueList struct {
 	countBusy      bool
 	countAgain     bool
 	// countsIn is set once the first read of the counts landed or failed.
-	countsIn bool
-	open     bool
+	countsIn   bool
+	open       bool
+	byRef      map[domain.ResourceRef]*Record
+	byRefValid bool
 }
 
 func (q *QueueList) reset() { *q = QueueList{} }
@@ -332,16 +334,27 @@ func (s *Store) QueueRows(t Tab) (rows []QueueRow, more bool) {
 
 // Find is record ref as a tab's list last read it, or nil.
 func (q *QueueList) Find(ref domain.ResourceRef) *Record {
-	for t := range q.tabs {
-		for i := range q.tabs[t].streams[:streamStations] {
-			for _, r := range q.tabs[t].streams[i].items {
-				if r.Record.Ref == ref {
-					return r.Record
+	if !q.byRefValid {
+		if q.byRef == nil {
+			q.byRef = map[domain.ResourceRef]*Record{}
+		} else {
+			clear(q.byRef)
+		}
+		for t := range q.tabs {
+			for i := range q.tabs[t].streams[:streamStations] {
+				for _, r := range q.tabs[t].streams[i].items {
+					if r.Record == nil {
+						continue
+					}
+					if _, exists := q.byRef[r.Record.Ref]; !exists {
+						q.byRef[r.Record.Ref] = r.Record
+					}
 				}
 			}
 		}
+		q.byRefValid = true
 	}
-	return nil
+	return q.byRef[ref]
 }
 
 // FindRun is run id as a tab's station stream last read it, or nil. This
@@ -850,6 +863,7 @@ func (q *QueueList) runGone(s *Store, id string) {
 
 // dropRecord takes a removed record out of every tab's list.
 func (q *QueueList) dropRecord(ref domain.ResourceRef) {
+	q.byRefValid = false
 	for t := range q.tabs {
 		for i := range q.tabs[t].streams[:streamStations] {
 			st := &q.tabs[t].streams[i]

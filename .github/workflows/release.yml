@@ -435,6 +435,7 @@ jobs:
     secrets: inherit
     permissions:
       contents: write
+      actions: write
     with:
       version: ${{ needs.prepare.outputs.version }}
       commit: ${{ needs.prepare.outputs.commit }}

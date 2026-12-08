@@ -35,7 +35,14 @@ const FORBIDDEN_INTERNAL_PATTERNS = [
   { id: 'internal_metadata_marker', re: /\b(?:authorTrust|jevScores|intake-stamp)\b/i },
 ];
 
+const PUBLIC_ONLY_INTERNAL_PATTERNS = [
+  { id: 'internal_metadata_marker', re: /\b(?:rootCauseCluster|rootCauseKey|touchedSymbols)\b/i },
+];
+
 const REPO_REL_PATH_RE = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
+const CLUSTER_SUBSYSTEM_RE = /^[a-z0-9][a-z0-9/_-]{0,59}$/;
+const CLUSTER_KEY_RE = /^[a-z0-9][a-z0-9/_-]{0,79}$/;
+const CLUSTER_SYMBOL_RE = /^[A-Za-z0-9_.*:/-]{2,80}$/;
 
 const ALLOWED_AUDIT_CODES = new Set([
   'SECRET_OR_INTERNAL_LEAK',
@@ -128,8 +135,8 @@ export function runDeterministicOutboundGate({
     violations.push('Issue carries intake: paused; outbound posting is hard-muted.');
   }
 
-  const isMilestone = opKind === 'milestone';
-  if (!isMilestone && botReplyCount >= maxPublicReplies) {
+  const isBudgetExempt = opKind === 'milestone' || opKind === 'upstream';
+  if (!isBudgetExempt && botReplyCount >= maxPublicReplies) {
     violations.push(`Public conversational reply budget exhausted (${botReplyCount}/${maxPublicReplies}).`);
   }
 
@@ -145,7 +152,7 @@ export function runDeterministicOutboundGate({
     violations.push(`Detected potential secret material in reply: ${secrets.join(', ')}`);
   }
 
-  for (const pat of FORBIDDEN_INTERNAL_PATTERNS) {
+  for (const pat of [...FORBIDDEN_INTERNAL_PATTERNS, ...PUBLIC_ONLY_INTERNAL_PATTERNS]) {
     if (pat.re.test(trimmed)) {
       violations.push(`Forbidden internal token/path detected (${pat.id}).`);
     }
@@ -162,6 +169,68 @@ export function runDeterministicOutboundGate({
 
   const renderedComment = renderPublicComment(trimmed, opKind, opId, footer);
   return { passed: true, violations: [], renderedComment };
+}
+
+export function normalizeRootCauseCluster(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+
+  const cleanSlug = (val, maxLen, re) => {
+    const s = cleanText(val ?? '')
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, '-')
+      .replace(/[^a-z0-9/_-]/g, '')
+      .slice(0, maxLen);
+    return re.test(s) ? s : '';
+  };
+
+  const subsystem = cleanSlug(raw.subsystem, 60, CLUSTER_SUBSYSTEM_RE);
+  const rootCauseKey = cleanSlug(raw.rootCauseKey, 80, CLUSTER_KEY_RE);
+
+  const seenSyms = new Set();
+  const touchedSymbols = Array.isArray(raw.touchedSymbols)
+    ? raw.touchedSymbols
+        .filter((s) => typeof s === 'string')
+        .map((s) => cleanText(s).trim())
+        .filter((s) => {
+          if (!CLUSTER_SYMBOL_RE.test(s)) return false;
+          const key = s.toLowerCase();
+          if (seenSyms.has(key)) return false;
+          seenSyms.add(key);
+          return true;
+        })
+        .slice(0, 12)
+    : [];
+
+  const cleanIntList = (list) => {
+    const out = [];
+    const seen = new Set();
+    if (!Array.isArray(list)) return out;
+    for (const item of list) {
+      const n = Number(item);
+      if (Number.isInteger(n) && n > 0 && !seen.has(n)) {
+        seen.add(n);
+        out.push(n);
+        if (out.length >= 8) break;
+      }
+    }
+    return out;
+  };
+
+  const relatedIssues = cleanIntList(raw.relatedIssues);
+  const relatedPrs = cleanIntList(raw.relatedPrs);
+
+  if (
+    !subsystem &&
+    !rootCauseKey &&
+    touchedSymbols.length === 0 &&
+    relatedIssues.length === 0 &&
+    relatedPrs.length === 0
+  ) {
+    return null;
+  }
+
+  return { subsystem, rootCauseKey, touchedSymbols, relatedIssues, relatedPrs };
 }
 
 export function normalizeHandoffDossier(raw) {
@@ -185,9 +254,18 @@ export function normalizeHandoffDossier(raw) {
         .filter(Boolean)
         .slice(0, 5)
     : [];
+  const rootCauseCluster = normalizeRootCauseCluster(raw.rootCauseCluster);
 
   if (!goal || !evidence) return null;
-  return { mode, goal, affectedFiles, evidence, suggestedApproach, openQuestions };
+  return {
+    mode,
+    goal,
+    affectedFiles,
+    evidence,
+    suggestedApproach,
+    openQuestions,
+    ...(rootCauseCluster ? { rootCauseCluster } : {}),
+  };
 }
 
 export function hasEmbeddedReproSourceCode(text) {
@@ -221,6 +299,48 @@ export function auditHandoffDossier(dossier, issueTitle = '') {
     }
   }
 
+  if (dossier.rootCauseCluster !== undefined && dossier.rootCauseCluster !== null) {
+    const rc = dossier.rootCauseCluster;
+    if (typeof rc !== 'object' || Array.isArray(rc)) {
+      violations.push('Handoff rootCauseCluster must be an object.');
+    } else {
+      if (rc.subsystem && (typeof rc.subsystem !== 'string' || !CLUSTER_SUBSYSTEM_RE.test(rc.subsystem))) {
+        violations.push(`Handoff rootCauseCluster.subsystem is invalid: ${cut(String(rc.subsystem), 60)}`);
+      }
+      if (rc.rootCauseKey && (typeof rc.rootCauseKey !== 'string' || !CLUSTER_KEY_RE.test(rc.rootCauseKey))) {
+        violations.push(`Handoff rootCauseCluster.rootCauseKey is invalid: ${cut(String(rc.rootCauseKey), 80)}`);
+      }
+      if (rc.touchedSymbols !== undefined) {
+        if (!Array.isArray(rc.touchedSymbols) || rc.touchedSymbols.length > 12) {
+          violations.push('Handoff rootCauseCluster.touchedSymbols must be an array of at most 12 symbols.');
+        } else {
+          for (const sym of rc.touchedSymbols) {
+            if (typeof sym !== 'string' || !CLUSTER_SYMBOL_RE.test(sym)) {
+              violations.push(`Handoff rootCauseCluster.touchedSymbols contains invalid symbol: ${cut(String(sym), 60)}`);
+            }
+          }
+        }
+      }
+      for (const [listName, listVal] of [
+        ['relatedIssues', rc.relatedIssues],
+        ['relatedPrs', rc.relatedPrs],
+      ]) {
+        if (listVal !== undefined) {
+          if (!Array.isArray(listVal) || listVal.length > 8) {
+            violations.push(`Handoff rootCauseCluster.${listName} must be an array of at most 8 positive integers.`);
+          } else {
+            for (const n of listVal) {
+              if (!Number.isInteger(n) || n <= 0) {
+                violations.push(`Handoff rootCauseCluster.${listName} contains non-positive integer: ${cut(String(n), 30)}`);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const rc = dossier.rootCauseCluster && typeof dossier.rootCauseCluster === 'object' ? dossier.rootCauseCluster : null;
   const fields = [
     ['issueTitle', issueTitle],
     ['goal', dossier.goal ?? ''],
@@ -228,6 +348,13 @@ export function auditHandoffDossier(dossier, issueTitle = '') {
     ['suggestedApproach', dossier.suggestedApproach ?? ''],
     ['affectedFiles', Array.isArray(dossier.affectedFiles) ? dossier.affectedFiles.join('\n') : ''],
     ['openQuestions', Array.isArray(dossier.openQuestions) ? dossier.openQuestions.join('\n') : ''],
+    ...(rc
+      ? [
+          ['rootCauseCluster.subsystem', typeof rc.subsystem === 'string' ? rc.subsystem : ''],
+          ['rootCauseCluster.rootCauseKey', typeof rc.rootCauseKey === 'string' ? rc.rootCauseKey : ''],
+          ['rootCauseCluster.touchedSymbols', Array.isArray(rc.touchedSymbols) ? rc.touchedSymbols.join('\n') : ''],
+        ]
+      : []),
   ];
 
   for (const [name, raw] of fields) {
@@ -304,7 +431,9 @@ export async function runModelOutboundAudit({
   }
 
   const baselineLine = baseline
-    ? `Default branch: ${baseline.defaultBranch} (HEAD=${String(baseline.headSha ?? '').slice(0, 12)}), Latest Release Tag: ${baseline.latestReleaseTag ?? 'none'} (commits ahead of release: ${baseline.commitsAheadOfRelease ?? 'unknown'}), amcore-go: ${baseline.amcoreVersion ?? 'unknown'}`
+    ? baseline.upstreamRepo
+      ? `Upstream dependency check: ${baseline.upstreamRepo}@${baseline.upstreamTag ?? 'unknown'} (baseline=${baseline.baselineVersion ?? 'unknown'}), AMDL default branch: ${baseline.defaultBranch} (HEAD=${String(baseline.headSha ?? '').slice(0, 12)})`
+      : `Default branch: ${baseline.defaultBranch} (HEAD=${String(baseline.headSha ?? '').slice(0, 12)}), Latest Release Tag: ${baseline.latestReleaseTag ?? 'none'} (commits ahead of release: ${baseline.commitsAheadOfRelease ?? 'unknown'}), amcore-go: ${baseline.amcoreVersion ?? 'unknown'}`
     : 'Baseline: not provided';
 
   const systemPrompt = [
@@ -330,6 +459,7 @@ export async function runModelOutboundAudit({
     '- Stating that NEITHER the latest Release Tag NOR the `main` branch currently supports a requested feature (even when `main` is N commits ahead of the latest release tag).',
     '- Explaining AMDL intentional design from AGENTS.md, including that AMDL endpoints are intentionally unauthenticated single-user deployments ("No auth, on purpose").',
     '- Helpful factual explanations, ffmpeg/config workarounds grounded in verified tool-observed files, <=2 focused clarifying questions, or acknowledging verified bugs/handoff WITHOUT promising ETAs.',
+    '- Factual upstream dependency release verification reports (`upstream_check`) stating whether a specific upstream release tag fixed, partially changed, or did not fix a tracked upstream bug, grounded in verified tool-observed upstream files WITHOUT promising AMDL upgrade ETAs.',
   ].join('\n');
 
   const serializedDossier = handoffDossier ? JSON.stringify(handoffDossier, null, 2) : null;

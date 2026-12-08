@@ -372,6 +372,7 @@ func (a *App) pageBand(k *Tokens, layoutFn func() heroLayout, hcLive *heroColors
 	l0 := ui.Untrack(layoutFn)
 	figsFn := func() []figure {
 		_ = a.sig.rev.Get()
+		_ = a.sig.etaTick.Get()
 		p, j := &s.Search.Album, s.Detail()
 		if p.ID == "" && j == nil {
 			return nil
@@ -596,7 +597,7 @@ func (a *App) pageFigures(l heroLayout, p *store.AlbumPage, j *store.Job, f albu
 			v, u := format.Scale(sp)
 			out[1] = figure{locales.AlbumFigureSpeed(), format.Number(v, 1), " " + u + "/s"}
 		}
-		if r := locales.FormatRemaining(j.Remaining); r != "" {
+		if r := locales.FormatRemaining(j.RemainingAt(c.Now())); r != "" {
 			out[2] = figure{locales.AlbumFigureLeft(), r, ""}
 		}
 		done, total := jobTracks(j)
@@ -872,7 +873,11 @@ func (a *App) pageActions(k *Tokens, p *store.AlbumPage, j *store.Job, hc heroCo
 		if j == nil {
 			return a.albumPageHit(p)
 		}
-		return p.Hit
+		ch := p.Hit
+		if p.Status == store.SearchReady && len(ch.AudioTraits) == 0 && len(p.Album.AudioTraits) > 0 {
+			ch.AudioTraits = p.Album.AudioTraits
+		}
+		return ch
 	}
 	if link := a.pageURL(p, j); link != "" {
 		copied := a.copiedURL == link && !a.copiedAt.IsZero() && c.Now().Sub(a.copiedAt) < 1500*time.Millisecond
@@ -903,18 +908,24 @@ func (a *App) pageActions(k *Tokens, p *store.AlbumPage, j *store.Job, hc heroCo
 	// A start that answers within a frame keeps the buttons as they were.
 	since, starting := s.Search.Starting[store.HitKey(h)]
 	wait := p.ID != "" && a.waited(starting, since)
-	downloadLive := func() {
-		if !live {
-			return
+	downloadLive := func(forceAgain bool) func() {
+		return func() {
+			if !live {
+				return
+			}
+			ch := curHit()
+			if _, busy := s.Search.Starting[store.HitKey(ch)]; busy {
+				return
+			}
+			if forceAgain {
+				a.downloadAgain(ch)
+			} else {
+				a.download(ch)
+			}
 		}
-		ch := curHit()
-		if _, busy := s.Search.Starting[store.HitKey(ch)]; busy {
-			return
-		}
-		a.download(ch)
 	}
 	again := func() {
-		buttonOff(k, buttonOnArt, locales.ActionDownloadAgain(), nil, wait).Label(locales.AlbumDownloadAgainLabel(h.Name)).OnClick(downloadLive)
+		buttonOff(k, buttonOnArt, locales.ActionDownloadAgain(), nil, wait).Label(locales.AlbumDownloadAgainLabel(h.Name)).OnClick(downloadLive(true))
 	}
 	if j == nil && h.URL == "" {
 		// A playlist only the Apple library has downloads song by song.
@@ -925,7 +936,7 @@ func (a *App) pageActions(k *Tokens, p *store.AlbumPage, j *store.Job, hc heroCo
 		case mark == store.MarkDone:
 			again()
 		case mark == store.MarkPartial:
-			artButton(locales.AlbumDownloadRest(), hc.title, hc.ink).Label(locales.AlbumDownloadRestLabel(h.Name)).OnClick(downloadLive)
+			artButton(locales.AlbumDownloadRest(), hc.title, hc.ink).Label(locales.AlbumDownloadRestLabel(h.Name)).OnClick(downloadLive(false))
 		case mark == store.MarkActive:
 			// The record names a run the store does not hold.
 			pill(k, pillRun, icDown, locales.TileInQueue())
@@ -939,7 +950,7 @@ func (a *App) pageActions(k *Tokens, p *store.AlbumPage, j *store.Job, hc heroCo
 		case wait:
 			pill(k, pillWait, nil, locales.LinkStarting())
 		default:
-			artButton(locales.ActionDownload(), hc.title, hc.ink).Label(locales.TileDownloadItem(h.Name)).OnClick(downloadLive)
+			artButton(locales.ActionDownload(), hc.title, hc.ink).Label(locales.TileDownloadItem(h.Name)).OnClick(downloadLive(false))
 		}
 		return
 	}

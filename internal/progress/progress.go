@@ -7,8 +7,6 @@
 package progress
 
 import (
-	"time"
-
 	"amdl/internal/domain"
 )
 
@@ -160,49 +158,4 @@ func JobStages(j domain.Job, items []domain.JobItem) Stages {
 		s[i] /= float64(total)
 	}
 	return s
-}
-
-// rateWindow is how far back the samples behind the remaining-time estimate
-// reach.
-const rateWindow = 30 * time.Second
-
-// Rate estimates the time left from how fast a job's progress moved over the
-// last rateWindow. The zero value is ready to use.
-type Rate struct {
-	samples []sample
-}
-
-type sample struct {
-	at       time.Time
-	progress float64
-}
-
-// Add records a job's progress at a moment and drops samples older than the
-// window, keeping the oldest one inside it as the rate's base. Progress that
-// went back (a retry) starts over.
-func (r *Rate) Add(at time.Time, progress float64) {
-	if n := len(r.samples); n > 0 && progress < r.samples[n-1].progress {
-		r.samples = r.samples[:0]
-	}
-	r.samples = append(r.samples, sample{at, progress})
-	cut := 0
-	for cut < len(r.samples)-2 && at.Sub(r.samples[cut+1].at) > rateWindow {
-		cut++
-	}
-	r.samples = r.samples[cut:]
-}
-
-// Remaining returns the estimated time left, or 0 when there is not enough to
-// go on.
-func (r *Rate) Remaining() time.Duration {
-	if len(r.samples) < 2 {
-		return 0
-	}
-	first, last := r.samples[0], r.samples[len(r.samples)-1]
-	dt := last.at.Sub(first.at)
-	dp := last.progress - first.progress
-	if dt < 3*time.Second || dp <= 0 || last.progress >= 1 {
-		return 0
-	}
-	return time.Duration(float64(dt) * (1 - last.progress) / dp)
 }

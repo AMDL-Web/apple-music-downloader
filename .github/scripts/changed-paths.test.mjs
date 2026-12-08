@@ -53,7 +53,8 @@ test('documentation, agent rules, the website and the console skip the Go jobs',
     'internal/db/AGENTS.md', '.claude/hooks/guard-commands.mjs', 'apps/site/build.mjs', 'apps/console/static/app.js',
     '.github/ISSUE_TEMPLATE/bug_report.yml', '.github/pull_request_template.md',
     '.github/release-notes/v2.0.0.md', '.github/release.yml',
-    '.github/scripts/issue-intake/publish.mjs', '.github/workflows/issue-intake.yml', 'LICENSE']) {
+    '.github/scripts/issue-intake/publish.mjs', '.github/workflows/issue-intake.yml',
+    '.github/workflows/upstream-watch.yml', 'LICENSE']) {
     assert.equal(classify([f]).go, false, f);
   }
   assert.equal(classify(['docs/api.md', 'apps/console/static/app.js', 'apps/site/content/en.json']).go, false);

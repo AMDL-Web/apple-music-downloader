@@ -81,6 +81,9 @@ func (s *Store) OpenAlbumFrom(h client.SearchHit, from PageSource) {
 	p.Run = PageRun{}
 	if a, ok := p.cache.get(p.cacheKey()); ok {
 		p.Status, p.Album = SearchReady, a
+		if p.Hit.Resource == nil && a.Resource != nil {
+			p.Hit.Resource = a.Resource
+		}
 		return
 	}
 	s.readAlbum()
@@ -146,11 +149,10 @@ func (s *Store) JobAlbum(j *Job) (client.SearchHit, bool) {
 	h := client.SearchHit{Type: typ, ID: id, Name: j.Title, URL: j.Input, ArtistName: j.ArtistName, ArtistID: applemusic.ArtistIDFromURL(j.ArtistURL), ArtworkURL: j.ArtworkURL,
 		ArtworkBgColor: j.ArtworkBgColor, ArtworkTextColor1: j.ArtworkTextColor1, ArtworkTextColor2: j.ArtworkTextColor2,
 		ArtworkTextColor3: j.ArtworkTextColor3, ArtworkTextColor4: j.ArtworkTextColor4, TrackCount: j.TotalItems}
-	h.Resource = s.RecordMark(kind, id)
-	if h.Resource == nil {
-		h.Resource = &domain.ResourceMark{Kind: kind, ID: id}
-		if j.Status == domain.JobQueued || j.Status == domain.JobRunning {
-			h.Resource.ActiveJobID = j.ID
+	if j.Status == domain.JobQueued || j.Status == domain.JobRunning {
+		h.Resource = s.RecordMark(kind, id)
+		if h.Resource == nil {
+			h.Resource = &domain.ResourceMark{Kind: kind, ID: id, ActiveJobID: j.ID}
 		}
 	}
 	return h, true
@@ -259,6 +261,9 @@ func (s *Store) applyAlbum(gen int, id string, a client.Album, err error) {
 	}
 	p.cache.put(p.cacheKey(), a)
 	p.Status, p.Album = SearchReady, a
+	if p.Hit.Resource == nil && a.Resource != nil {
+		p.Hit.Resource = a.Resource
+	}
 }
 
 // JobItems are the tracks of job id: the store's live copy while the feed

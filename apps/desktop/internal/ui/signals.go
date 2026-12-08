@@ -16,8 +16,17 @@ type appSignals struct {
 	rev *ui.Signal[uint64]
 	// fly bumps during shared-element flight and slide animation frames.
 	fly *ui.Signal[uint64]
-	// scrolled bumps when any scroll container moves or scrollbar fade steps.
+	// scrolled bumps when scrollbar hold/fade transitions need to run.
 	scrolled *ui.Signal[uint64]
+	// scrolling tracks whether any scroll container moved within scrollHold,
+	// avoiding per-frame wakeups on stage/album bars while scrolling continues.
+	scrolling *ui.Signal[bool]
+	// edgeFades mirrors App.EdgeFades so fadeEdges effects only wake when the
+	// setting toggles rather than on every store revision tick.
+	edgeFades *ui.Signal[bool]
+	// etaTick bumps periodically while a job runs so speed and ETA age cleanly
+	// during stalls without rebuilding the rest of the window.
+	etaTick *ui.Signal[uint64]
 
 	screen   *ui.Signal[Screen]
 	tab      *ui.Signal[int]
@@ -46,6 +55,9 @@ func (a *App) ensureSignals() {
 	a.sig.rev = ui.NewSignal(uint64(1))
 	a.sig.fly = ui.NewSignal(uint64(1))
 	a.sig.scrolled = ui.NewSignal(uint64(1))
+	a.sig.scrolling = ui.NewSignal(false)
+	a.sig.edgeFades = ui.NewSignal(a.EdgeFades)
+	a.sig.etaTick = ui.NewSignal(uint64(1))
 
 	a.sig.screen = ui.NewSignal(a.Screen)
 	a.sig.tab = ui.NewSignal(a.Tab)
@@ -89,6 +101,7 @@ func (a *App) Sync() {
 	a.sig.tab.Set(a.Tab)
 	a.sig.theme.Set(a.effectiveTheme())
 	a.sig.opaque.Set(a.Opaque)
+	a.sig.edgeFades.Set(a.EdgeFades)
 	a.sig.sidebar.Set(a.SidebarShown())
 	a.sig.linkOver.Set(a.linkOver)
 	a.sig.deleteOpen.Set(a.deleteOpen)
@@ -121,6 +134,12 @@ func (a *App) bumpFly() {
 func (a *App) bumpScrolled() {
 	a.ensureSignals()
 	a.sig.scrolled.Set(a.sig.scrolled.Peek() + 1)
+}
+
+// bumpETA wakes running-job speed and remaining-time readers without bumping rev.
+func (a *App) bumpETA() {
+	a.ensureSignals()
+	a.sig.etaTick.Set(a.sig.etaTick.Peek() + 1)
 }
 
 // SetOpaque updates a.Opaque and notifies the view.

@@ -6,6 +6,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -228,7 +229,7 @@ func (a *App) trackList(k *Tokens, accent func() s.Color, bar *ui.Animated) {
 	// Pass only stable item IDs to ui.List so per-tick Progress/Status mutations
 	// on domain.JobItem never make ui.List drop and remount rows (which would
 	// recreate StageBar's animated springs at the new value and lose easing).
-	itemIDsFn := func() []string {
+	itemIDs := ui.NewMemoFunc(func() []string {
 		_ = a.sig.rev.Get()
 		j := a.Store.Detail()
 		if j == nil {
@@ -240,7 +241,7 @@ func (a *App) trackList(k *Tokens, accent func() s.Color, bar *ui.Animated) {
 			ids[i] = items[i].ID
 		}
 		return ids
-	}
+	}, slices.Equal)
 	lookupItem := func(id string) domain.JobItem {
 		if j := a.Store.Detail(); j != nil {
 			for _, it := range a.Store.JobItems(j.ID) {
@@ -252,13 +253,13 @@ func (a *App) trackList(k *Tokens, accent func() s.Color, bar *ui.Animated) {
 		return domain.JobItem{ID: id}
 	}
 	ui.Box().Key("album-area").Style(s.Grow(1), s.MinHeight(0)).Children(func() {
-		list := ui.List(itemIDsFn, func(id string) string { return id }, func(id string, r ui.ListRow) {
+		list := ui.List(itemIDs, func(id string) string { return id }, func(id string, r ui.ListRow) {
 			initial := ui.Untrack(func() domain.JobItem { return lookupItem(id) })
 			ui.Column().Style(s.Width(s.Fill), s.Padding(0, scrollGutter, 0, 0)).Children(func() {
 				a.trackRow(k, initial, r, accent, bar)
 			})
-		}).Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0))
-		listEl := list.Key("album").TrackScroll(st)
+		}).EstimatedRowHeight(56)
+		listEl := list.Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0)).Key("album").TrackScroll(st)
 		a.watchScroll("album", st)
 		a.fadeEdges(listEl, st)
 	})
@@ -604,7 +605,7 @@ func (a *App) activity(k *Tokens, jobID string, width func() float32) {
 		}
 		return a.Store.Job(jobID)
 	}
-	itemsFn := func() []activityEntry {
+	items := ui.NewMemoFunc(func() []activityEntry {
 		_ = a.sig.rev.Get()
 		j := curJob()
 		if j == nil {
@@ -620,7 +621,11 @@ func (a *App) activity(k *Tokens, jobID string, width func() float32) {
 			out[i] = activityEntry{key: ek, ev: ev}
 		}
 		return out
-	}
+	}, func(a, b []activityEntry) bool {
+		return slices.EqualFunc(a, b, func(x, y activityEntry) bool {
+			return x.key == y.key && x.ev.Kind == y.ev.Kind && x.ev.Text == y.ev.Text && x.ev.At.Equal(y.ev.At)
+		})
+	})
 
 	ui.Column().Style(
 		s.Width(func() s.Length { return s.Px(width()) }),
@@ -628,7 +633,7 @@ func (a *App) activity(k *Tokens, jobID string, width func() float32) {
 	).Children(func() {
 		label(k, locales.DetailActivity()).Style(s.Margin(0, 0, 6, 0))
 		ui.Box().Key("activity-area").Style(s.Grow(1), s.MinHeight(0)).Children(func() {
-			list := ui.List(itemsFn, func(e activityEntry) int64 { return e.key }, func(e activityEntry, _ ui.ListRow) {
+			list := ui.List(items, func(e activityEntry) int64 { return e.key }, func(e activityEntry, _ ui.ListRow) {
 				ev := e.ev
 				ui.Row().Key(e.key).Style(s.Width(s.Fill), s.Padding(6, scrollGutter, 6, 0), s.Gap(10), s.Align(s.Start)).Children(func() {
 					mono(format.Seconds(ev.At), 11).Style(s.TextColor(k.Faint), s.Width(62), s.NoShrink(true))
@@ -643,8 +648,8 @@ func (a *App) activity(k *Tokens, jobID string, width func() float32) {
 					// inside the column.
 					ui.Text(ev.Text).Style(s.FontSize(12), s.LineHeight(1.35), s.TextColor(col), s.Grow(1), s.Shrink(1), s.MinWidth(0))
 				})
-			}).Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0))
-			listEl := list.Key("activity").TrackScroll(st)
+			}).EstimatedRowHeight(36)
+			listEl := list.Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0)).Key("activity").TrackScroll(st)
 			a.watchScroll("activity", st)
 			a.fadeEdges(listEl, st)
 		})

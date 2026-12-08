@@ -13,6 +13,7 @@ import (
 
 	"amdl/internal/client"
 	"amdl/internal/domain"
+	"amdl/internal/progress"
 )
 
 type recorder struct{ finished []string }
@@ -277,6 +278,43 @@ func TestRemainingSurvivesTracksFinishing(t *testing.T) {
 		if r := s.Job("j").Remaining; step >= 3 && r <= 0 {
 			t.Fatalf("step %d: no time left estimate while progress rises (progress %.3f)", step, s.Job("j").Progress)
 		}
+	}
+}
+
+func TestRemainingTracksDecryptBottleneckAndAgesOnStall(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestStore(t)
+	now := at(0)
+	s.now = func() time.Time { return now }
+	const total = 20
+	job := domain.Job{ID: "j", Status: domain.JobRunning, TotalItems: total}
+	items := make([]domain.JobItem, total)
+	for i := range items {
+		items[i] = domain.JobItem{
+			ID:       fmt.Sprintf("t%d", i+1),
+			Index:    i + 1,
+			Status:   domain.ItemWaitingDecrypt,
+			Progress: domain.ItemProgress{Resolved: true, Download: 1},
+		}
+	}
+	s.applyDetail("j", client.DownloadDetail{Job: job, EventCursor: 1, Items: items})
+	doneProg := domain.ItemProgress{Resolved: true, Download: 1, Decrypt: 1, Remuxed: true, Verified: true, Tagged: true, Saved: true}
+	var id int64 = 1
+	for i := range 6 {
+		now = at(0).Add(time.Duration(i+1) * 2 * time.Second) // 1 track every 2s -> 14 tracks left = 28s at t=12s
+		id++
+		it := domain.JobItem{ID: fmt.Sprintf("t%d", i+1), Index: i + 1, Status: domain.ItemCompleted, Progress: doneProg}
+		s.applyEvent("j", domain.Event{ID: id, ItemID: it.ID, Type: domain.EventItemProgress, Payload: mustJSON(it)})
+	}
+	j := s.Job("j")
+	if got := j.RemainingAt(now); got < 26*time.Second || got > 30*time.Second {
+		t.Fatalf("decrypt-bound remaining at 6/20 = %v, want ~28s", got)
+	}
+	if aged := j.RemainingAt(now.Add(12 * time.Second)); aged <= j.RemainingAt(now) {
+		t.Fatalf("stalled remaining did not age upward: %v <= %v", aged, j.RemainingAt(now))
+	}
+	if expired := j.RemainingAt(now.Add(progress.RateWindow + time.Second)); expired != 0 {
+		t.Fatalf("remaining after full stall window = %v, want 0", expired)
 	}
 }
 

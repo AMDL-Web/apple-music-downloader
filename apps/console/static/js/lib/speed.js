@@ -1,16 +1,46 @@
-// A running job's average download speed and the time it has left, as the
-// desktop app computes them (apps/desktop/internal/store/jobs.go Transferred
-// and AvgSpeed, internal/progress#Rate, internal/format#Rate and #Remaining;
-// keep the two in step). The API reports no live transfer rate, so the speed
-// is an average over the run, and the time left comes from how fast the
-// job's overall progress moved over the last RATE_WINDOW_MS.
+// A running job's average download speed and the time it has left, mirroring
+// internal/progress (eta.go, speed.go) and internal/format (Rate, Remaining).
+// TestETAConstantsMatchConsole in tools/repocheck and apps/console/jstest/speed.test.mjs
+// keep both implementations aligned against the same shared golden vectors.
 
-/** How far back the samples behind the time-left estimate reach (internal/progress rateWindow). */
+import { STAGE_WEIGHTS } from './status.js';
+
+/** How far back rolling-window samples reach (internal/progress RateWindow). */
 export const RATE_WINDOW_MS = 30000;
 
-/** Samples closer than this are one: the drawer's tracks update many times a second. */
-const SAMPLE_GAP_MS = 500;
+/** Shortest elapsed span needed before reporting an ETA (internal/progress RateMinWindow). */
+export const RATE_MIN_WINDOW_MS = 3000;
 
+/** Coalescing gap for rapid event bursts (internal/progress RateSampleGap). */
+export const SAMPLE_GAP_MS = 500;
+
+/** Minimum newly completed tracks in window before trusting completion rate. */
+export const RATE_MIN_COMPLETIONS = 2;
+
+/** Minimum downloaded-but-uncompleted tracks to treat post-download as bottlenecked. */
+export const RATE_MIN_BACKLOG = 2;
+
+/** Minimum completed tracks in summary-only mode before inferred backlog engages completion rate. */
+export const RATE_SUMMARY_MIN_COMPLETED = 4;
+
+const WORK_EPSILON = 1e-6;
+const SUMMARY_ROUNDING_SLACK = 0.00051;
+
+const STATUS_RANK = {
+  queued: 0,
+  resolving: 1,
+  waiting_download: 2,
+  downloading: 3,
+  waiting_decrypt: 4,
+  decrypting: 5,
+  remuxing: 6,
+  saving: 7,
+  tagging: 8,
+  completed: 9,
+};
+
+const clamp01 = (v) => (typeof v === 'number' && v > 0 ? Math.min(1, v) : 0);
+const nonNegInt = (n) => (typeof n === 'number' && n > 0 ? Math.floor(n) : 0);
 const bytesOf = (n) => (typeof n === 'number' && n > 0 ? n : 0);
 
 /**
@@ -41,37 +71,267 @@ export function avgSpeed(job, items, nowMs) {
   return transferred(items) / elapsed;
 }
 
-/** An empty set of progress samples. */
-export function createRate() {
-  return { samples: [] };
+function itemDownloadFraction(it) {
+  const status = it && it.status;
+  const p = (it && it.progress) || {};
+  if (status === 'completed' || p.saved) return 1;
+  const rank = Object.prototype.hasOwnProperty.call(STATUS_RANK, status) ? STATUS_RANK[status] : -1;
+  if (rank >= STATUS_RANK.waiting_decrypt) return 1;
+  return clamp01(p.download);
+}
+
+function singleTrackProgress(it) {
+  const status = it && it.status;
+  const p = (it && it.progress) || {};
+  if (status === 'completed' || p.saved) return 1;
+  const rank = Object.prototype.hasOwnProperty.call(STATUS_RANK, status) ? STATUS_RANK[status] : -1;
+  const done = (flag, past) => (flag || (rank >= 0 && rank >= STATUS_RANK[past]) ? 1 : 0);
+  const frac = (v, past) => (rank >= 0 && rank >= STATUS_RANK[past] ? 1 : clamp01(v));
+  const postResolveWeight = 1 - STAGE_WEIGHTS.resolve;
+  const sum =
+    STAGE_WEIGHTS.download * frac(p.download, 'waiting_decrypt') +
+    STAGE_WEIGHTS.decrypt * frac(p.decrypt, 'remuxing') +
+    STAGE_WEIGHTS.remux * done(Boolean(p.remuxed), 'saving') +
+    STAGE_WEIGHTS.verify * done(Boolean(p.verified), 'tagging') +
+    STAGE_WEIGHTS.tag * done(Boolean(p.tagged), 'completed') +
+    STAGE_WEIGHTS.save * done(Boolean(p.saved), 'completed');
+  return postResolveWeight > 0 ? clamp01(sum / postResolveWeight) : clamp01(sum);
 }
 
 /**
- * Records a job's overall progress (0..1) at a moment, dropping samples older
- * than the window but keeping the oldest one inside it as the rate's base.
+ * Builds an ETA Work snapshot from per-track items when available, or infers
+ * it from scalar job counters and job.progress (overview feed).
+ */
+export function jobWork(job, items) {
+  const list = Array.isArray(items) ? items.filter(Boolean) : [];
+  if (list.length === 0) return jobWorkFromSummary(job);
+
+  let active = 0;
+  let downloadDone = 0;
+  let completed = 0;
+  let backlog = 0;
+  let onlyActive = null;
+  let haveOnlyActive = false;
+
+  for (const it of list) {
+    const status = it.status;
+    if (status === 'skipped_existing' || status === 'unavailable' || status === 'failed' || status === 'cancelled') {
+      continue;
+    }
+    active++;
+    if (active === 1) {
+      onlyActive = it;
+      haveOnlyActive = true;
+    } else {
+      haveOnlyActive = false;
+    }
+    if (status === 'completed' || (it.progress && it.progress.saved)) {
+      completed++;
+      downloadDone += 1;
+      continue;
+    }
+    const dl = itemDownloadFraction(it);
+    downloadDone += dl;
+    if (dl >= 1) backlog++;
+  }
+
+  const totalItems = nonNegInt(job && job.total_items);
+  if (totalItems > list.length) {
+    active += totalItems - list.length;
+    haveOnlyActive = false;
+  }
+
+  const singleProgress = active === 1 && haveOnlyActive ? singleTrackProgress(onlyActive) : 0;
+  return { active, downloadDone, completed, backlog, singleProgress, summary: false };
+}
+
+function jobWorkFromSummary(job) {
+  const total = nonNegInt(job && job.total_items);
+  const skipped = nonNegInt(job && job.skipped_items);
+  const failed = nonNegInt(job && job.failed_items);
+  const cancelled = nonNegInt(job && job.cancelled_items);
+  const completed = nonNegInt(job && job.completed_items);
+  const active = Math.max(0, total - skipped - failed - cancelled);
+  const done = Math.min(completed, active);
+  const work = { active, downloadDone: done, completed: done, backlog: 0, singleProgress: 0, summary: true };
+  if (active === 0) return work;
+  if (!job || typeof job.progress !== 'number') {
+    if (active === 1 && done >= 1) work.singleProgress = 1;
+    return work;
+  }
+  const p = clamp01(job.progress);
+  const nonDone = active - done;
+  const slack = SUMMARY_ROUNDING_SLACK * total;
+  if (active === 1) {
+    if (done >= 1) {
+      work.singleProgress = 1;
+      work.downloadDone = 1;
+      return work;
+    }
+    const inFlight = clamp01(p * total - skipped - (failed + cancelled) - slack);
+    const postResolveWeight = 1 - STAGE_WEIGHTS.resolve;
+    work.singleProgress = postResolveWeight > 0 ? clamp01((inFlight - STAGE_WEIGHTS.resolve) / postResolveWeight) : inFlight;
+    work.downloadDone = work.singleProgress;
+    return work;
+  }
+  if (nonDone <= 0) {
+    work.downloadDone = active;
+    return work;
+  }
+  const inFlightWeighted = p * total - skipped - done - (failed + cancelled) - slack;
+  const dlWeighted = inFlightWeighted - nonDone * STAGE_WEIGHTS.resolve;
+  const dlAhead = STAGE_WEIGHTS.download > 0 && dlWeighted > 0 ? Math.min(nonDone, dlWeighted / STAGE_WEIGHTS.download) : 0;
+  work.downloadDone = done + dlAhead;
+  work.backlog = Math.floor(dlAhead);
+  return work;
+}
+
+function trimWindow(samples, atMs) {
+  let cut = 0;
+  while (cut < samples.length - 2 && atMs - samples[cut + 1].at > RATE_WINDOW_MS) cut++;
+  if (cut > 0) samples.splice(0, cut);
+}
+
+function addWindowSample(samples, atMs, val) {
+  const n = samples.length;
+  if (n > 0) {
+    const last = samples[n - 1];
+    if (atMs < last.at) return;
+    if (val < last.val - 1e-9) {
+      samples.length = 0;
+    } else if (n >= 2 && atMs - samples[n - 2].at < SAMPLE_GAP_MS) {
+      samples[n - 1] = { at: atMs, val };
+      trimWindow(samples, atMs);
+      return;
+    }
+  }
+  samples.push({ at: atMs, val });
+  trimWindow(samples, atMs);
+}
+
+function windowRatePerMs(samples, nowMs, minDelta) {
+  if (samples.length < 2) return 0;
+  const last = samples[samples.length - 1];
+  let end = last.at;
+  if (nowMs > end) {
+    if (nowMs - last.at > RATE_WINDOW_MS) return 0;
+    end = nowMs;
+  }
+  let cut = 0;
+  while (cut < samples.length - 2 && end - samples[cut + 1].at > RATE_WINDOW_MS) cut++;
+  const first = samples[cut];
+  const dt = end - first.at;
+  const dv = last.val - first.val;
+  if (dt < RATE_MIN_WINDOW_MS || dv < minDelta || dv <= 0) return 0;
+  return dv / dt;
+}
+
+/** An empty ETA estimator state. */
+export function createRate() {
+  return {
+    mode: 'none',
+    samples: [],
+    lastScalar: 0,
+    dl: [],
+    fin: [],
+    single: [],
+    lastWork: null,
+    lastAt: null,
+  };
+}
+
+/**
+ * Records a scalar overall progress (0..1) at a moment, dropping samples older
+ * than the window while keeping the oldest sample inside it as the base.
  * Progress that went back (a retry) starts over.
  */
 export function addSample(rate, atMs, progress) {
-  const s = rate.samples;
-  const last = s[s.length - 1];
-  if (last && progress < last.progress) s.length = 0;
-  else if (last && atMs - last.at < SAMPLE_GAP_MS) s.pop();
-  s.push({ at: atMs, progress });
-  let cut = 0;
-  while (cut < s.length - 2 && atMs - s[cut + 1].at > RATE_WINDOW_MS) cut++;
-  if (cut > 0) s.splice(0, cut);
+  if (rate.mode !== 'scalar') {
+    rate.mode = 'scalar';
+    rate.samples.length = 0;
+  } else if (rate.lastAt !== null && atMs < rate.lastAt) {
+    return;
+  }
+  addWindowSample(rate.samples, atMs, progress);
+  rate.lastScalar = progress;
+  rate.lastAt = atMs;
 }
 
-/** The estimated milliseconds left, or 0 with too little to go on. */
-export function remainingMs(rate) {
-  const s = rate.samples;
-  if (s.length < 2) return 0;
-  const first = s[0];
-  const last = s[s.length - 1];
-  const dt = last.at - first.at;
-  const dp = last.progress - first.progress;
-  if (dt < 3000 || dp <= 0 || last.progress >= 1) return 0;
-  return (dt * (1 - last.progress)) / dp;
+/** Records a dual-axis Work snapshot at a moment. */
+export function addWork(rate, atMs, work) {
+  const prev = rate.lastWork;
+  if (rate.mode !== 'work') {
+    rate.mode = 'work';
+    rate.dl.length = 0;
+    rate.fin.length = 0;
+    rate.single.length = 0;
+    rate.lastWork = null;
+  } else if (rate.lastAt !== null && atMs < rate.lastAt) {
+    return;
+  }
+  rate.lastWork = work;
+  rate.lastAt = atMs;
+
+  if (!work || work.active <= 0) {
+    rate.dl.length = 0;
+    rate.fin.length = 0;
+    rate.single.length = 0;
+    return;
+  }
+  if (work.active === 1) {
+    if (!prev || prev.active !== 1 || prev.summary !== work.summary) rate.single.length = 0;
+    addWindowSample(rate.single, atMs, work.singleProgress);
+    return;
+  }
+  if (!prev || prev.active <= 1 || prev.summary !== work.summary) rate.dl.length = 0;
+  addWindowSample(rate.dl, atMs, work.downloadDone);
+
+  if (work.completed >= 1) addWindowSample(rate.fin, atMs, work.completed);
+}
+
+/**
+ * The estimated milliseconds left evaluated at `nowMs` (defaulting to the last
+ * sample timestamp), or 0 when there is too little to go on or the job has
+ * stalled past RATE_WINDOW_MS.
+ */
+export function remainingMs(rate, nowMs) {
+  if (!rate || rate.lastAt === null) return 0;
+  const now = typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : rate.lastAt;
+  if (rate.mode === 'scalar') {
+    if (rate.lastScalar >= 1) return 0;
+    const r = windowRatePerMs(rate.samples, now, 0);
+    return r > 0 ? (1 - rate.lastScalar) / r : 0;
+  }
+  if (rate.mode === 'work') {
+    const w = rate.lastWork;
+    if (!w || w.active <= 0 || w.completed >= w.active) return 0;
+    if (w.active === 1) {
+      if (w.singleProgress >= 1) return 0;
+      const r = windowRatePerMs(rate.single, now, 0);
+      return r > 0 ? (1 - w.singleProgress) / r : 0;
+    }
+    const dlRem = Math.max(0, w.active - w.downloadDone);
+    const finRem = w.active - w.completed;
+
+    let dlMs = 0;
+    if (dlRem > WORK_EPSILON) {
+      const r = windowRatePerMs(rate.dl, now, 0);
+      if (r > 0) dlMs = dlRem / r;
+    }
+
+    let finMs = 0;
+    const finGated = w.summary
+      ? dlRem <= WORK_EPSILON || (w.backlog >= RATE_MIN_BACKLOG && w.completed >= RATE_SUMMARY_MIN_COMPLETED)
+      : dlRem <= WORK_EPSILON || w.backlog >= RATE_MIN_BACKLOG;
+    if (finGated) {
+      const minComp = dlRem <= WORK_EPSILON && w.active <= RATE_MIN_COMPLETIONS + 1 ? 1 : RATE_MIN_COMPLETIONS;
+      const r = windowRatePerMs(rate.fin, now, minComp);
+      if (r > 0) finMs = finRem / r;
+    }
+    const out = Math.max(dlMs, finMs);
+    return Number.isFinite(out) && out > 0 ? out : 0;
+  }
+  return 0;
 }
 
 const trimmed = (v) => String(Number(v.toFixed(1)));

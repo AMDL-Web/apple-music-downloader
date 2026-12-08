@@ -8,6 +8,8 @@ export const REPO_FULL_NAME = 'AMDL-Web/apple-music-downloader';
 export const AMCORE_REPO = 'AMDL-Web/amcore-go';
 export const BOT_LOGIN = 'lyjw131[bot]';
 export const BOT_APP_CLIENT_ID = 'Iv23liSmKTDKh0bxIfzB';
+// Authoritative numeric GitHub user IDs allowed to open automated upstream-watch tracking issues.
+export const MAINTAINER_USER_IDS = new Set([153256373]);
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
 export const COMPLEX_GEMINI_MODEL = 'gemini-4-neon';
@@ -34,6 +36,7 @@ export const MAX_PUBLIC_REPLY_CHARS = 3500;
 
 export const OP_REPLY_PREFIX = '<!-- intake-op:reply:';
 export const OP_MILESTONE_PREFIX = '<!-- intake-op:milestone:';
+export const OP_UPSTREAM_PREFIX = '<!-- intake-op:upstream:';
 export const OP_SUFFIX = ' -->';
 
 export const PROGRESS_LABELS = new Set([
@@ -46,6 +49,8 @@ export const PROGRESS_LABELS = new Set([
   'intake: rejected',
   'intake: paused',
   'intake: done',
+  'intake: upstream-tracking',
+  'intake: upstream-fixed',
 ]);
 
 export const INTAKE_LABEL_SPECS = {
@@ -56,15 +61,23 @@ export const INTAKE_LABEL_SPECS = {
   'intake: merged-pending-release': { color: '5319e7', description: 'Fix merged to main; waiting for next release tag' },
   'intake: needs-human': { color: 'd93f0b', description: 'Automation paused; escalated to maintainer for decision' },
   'intake: rejected': { color: 'e4e669', description: 'Off-topic, spam, or junk issue rejected by automated intake' },
-  'intake: paused': { color: 'cfd3d7', description: 'Automation hard-muted by maintainer' },
+  'intake: paused': { color: 'cfd3d7', description: 'Automation hard-muted (by maintainer or author opt-out)' },
   'intake: done': { color: '0e8a16', description: 'Issue intake lifecycle completed (released or resolved)' },
   'intake: harm-flagged': { color: 'b60205', description: 'Flagged for potential abuse, spam, or prompt injection' },
+  'upstream-bug': { color: 'd4c5f9', description: 'Confirmed upstream dependency bug tracked for future releases' },
+  'intake: upstream-tracking': { color: '5319e7', description: 'Upstream bug actively checked against new formal upstream releases' },
+  'intake: upstream-fixed': { color: '0e8a16', description: 'Upstream release verified to fix the tracked bug; watch stopped' },
 };
 
 // Automatic issue/comment events hard-stop at 0ms when any locked label is present.
 // Maintainers remove the label (or trigger workflow_dispatch) to resume automation.
+export const INTAKE_OPT_OUT_SECTION_HEADING = 'Automated issue triage';
+export const INTAKE_OPT_OUT_OPTION_LABEL =
+  'Do not track this issue with automated triage (`intake: paused`)';
+
 export const IGNORE_LABELS = new Set([
   'Automation',
+  'upstream-bug',
   'intake: paused',
   'intake: harm-flagged',
   'intake: needs-human',
@@ -73,6 +86,8 @@ export const IGNORE_LABELS = new Set([
   'intake: handoff',
   'intake: merged-pending-release',
   'intake: done',
+  'intake: upstream-tracking',
+  'intake: upstream-fixed',
 ]);
 
 export const PR_PREVIEW_IMAGE_HOSTS = [
@@ -180,6 +195,135 @@ export function isNoopFollowup(rawText) {
   const tokens = normalized.split(' ');
   if (tokens.length > 6) return false;
   return tokens.every((t) => NOOP_TOKENS.has(t));
+}
+
+function normalizeOptOutLine(text) {
+  return cleanText(text).replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+const OPT_OUT_HEADING_NORMALIZED = normalizeOptOutLine(INTAKE_OPT_OUT_SECTION_HEADING);
+const OPT_OUT_LABEL_NORMALIZED = normalizeOptOutLine(INTAKE_OPT_OUT_OPTION_LABEL);
+const OPT_OUT_LABEL_PLAIN_NORMALIZED = normalizeOptOutLine(
+  INTAKE_OPT_OUT_OPTION_LABEL.replaceAll('`', ''),
+);
+
+function stripClosedCodeFences(lines) {
+  const out = [];
+  const noCloseMinLen = { '`': Infinity, '~': Infinity };
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i].trimEnd();
+    const open = line.match(/^ {0,3}(`{3,}|~{3,})/);
+    if (open) {
+      const ch = open[1][0];
+      const len = open[1].length;
+      if (len < noCloseMinLen[ch]) {
+        const closeRe = new RegExp(`^ {0,3}${ch}{${len},}$`);
+        let closeIdx = -1;
+        for (let j = i + 1; j < lines.length; j += 1) {
+          if (closeRe.test(lines[j].trimEnd())) {
+            closeIdx = j;
+            break;
+          }
+        }
+        if (closeIdx !== -1) {
+          i = closeIdx;
+          continue;
+        }
+        noCloseMinLen[ch] = len;
+      }
+    }
+    out.push(lines[i]);
+  }
+  return out;
+}
+
+function findClosedHtmlCommentSpans(text) {
+  const spans = [];
+  let pos = 0;
+  while (pos < text.length) {
+    const start = text.indexOf('<!--', pos);
+    if (start === -1) break;
+    const end = text.indexOf('-->', start + 4);
+    if (end === -1) break;
+    spans.push([start, end + 3]);
+    pos = end + 3;
+  }
+  return spans;
+}
+
+function stripCommentSpansFromLine(text, lineStart, lineEnd, spans, spanCursor) {
+  let cursor = spanCursor;
+  while (cursor < spans.length && spans[cursor][1] <= lineStart) {
+    cursor += 1;
+  }
+  if (cursor >= spans.length || spans[cursor][0] >= lineEnd) {
+    return { line: text.slice(lineStart, lineEnd), nextCursor: cursor };
+  }
+  const parts = [];
+  let pos = lineStart;
+  let i = cursor;
+  while (i < spans.length && spans[i][0] < lineEnd) {
+    const [s, e] = spans[i];
+    if (s > pos) parts.push(text.slice(pos, s));
+    pos = Math.max(pos, Math.min(e, lineEnd));
+    if (e <= lineEnd) {
+      i += 1;
+    } else {
+      break;
+    }
+  }
+  if (pos < lineEnd) parts.push(text.slice(pos, lineEnd));
+  return { line: parts.join(' '), nextCursor: i };
+}
+
+export function hasIntakeOptOutCheckbox(issueBody) {
+  const unfenced = stripClosedCodeFences(cleanText(issueBody).split('\n')).join('\n');
+  const commentSpans = findClosedHtmlCommentSpans(unfenced);
+  let spanCursor = 0;
+  let inSection = false;
+  let sawSection = false;
+  let lastSectionChecked = false;
+
+  for (let lineStart = 0; lineStart <= unfenced.length; ) {
+    const nl = unfenced.indexOf('\n', lineStart);
+    const lineEnd = nl === -1 ? unfenced.length : nl;
+    const { line: rawLine, nextCursor } = stripCommentSpansFromLine(
+      unfenced,
+      lineStart,
+      lineEnd,
+      commentSpans,
+      spanCursor,
+    );
+    spanCursor = nextCursor;
+
+    const line = rawLine.trimEnd();
+    const headingMatch = line.match(/^ {0,3}(#{1,6})\s+(.+?)\s*#*$/);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      const title = normalizeOptOutLine(headingMatch[2]);
+      if (level === 3 && title === OPT_OUT_HEADING_NORMALIZED) {
+        inSection = true;
+        sawSection = true;
+        lastSectionChecked = false;
+      } else {
+        inSection = false;
+      }
+    } else if (inSection) {
+      const boxMatch = line.match(/^ {0,3}-\s*\[([xX ])\]\s+(.+)$/);
+      if (boxMatch) {
+        const label = normalizeOptOutLine(boxMatch[2]);
+        if (label === OPT_OUT_LABEL_NORMALIZED || label === OPT_OUT_LABEL_PLAIN_NORMALIZED) {
+          lastSectionChecked = boxMatch[1].toLowerCase() === 'x';
+        }
+      }
+    }
+
+    if (nl === -1) break;
+    lineStart = nl + 1;
+  }
+
+  return sawSection && lastSectionChecked;
 }
 
 const SECRET_PATTERNS = [
@@ -308,8 +452,14 @@ export function formatTelemetryFooter({
   return `<sub>${parts.join(' · ')}</sub>`;
 }
 
+function opPrefixForKind(opKind) {
+  if (opKind === 'milestone') return OP_MILESTONE_PREFIX;
+  if (opKind === 'upstream') return OP_UPSTREAM_PREFIX;
+  return OP_REPLY_PREFIX;
+}
+
 export function renderPublicComment(bodyMarkdown, opKind, opId, footer = '') {
-  const prefix = opKind === 'milestone' ? OP_MILESTONE_PREFIX : OP_REPLY_PREFIX;
+  const prefix = opPrefixForKind(opKind);
   const cleanBody = neutralizeHtmlComments(cleanText(bodyMarkdown)).trim();
   const cleanFooter = neutralizeHtmlComments(cleanText(footer)).trim();
   const sections = [cleanBody];
@@ -330,7 +480,7 @@ export function countBotReplies(comments) {
 }
 
 export function hasExistingOpComment(comments, opKind, opId) {
-  const prefix = opKind === 'milestone' ? OP_MILESTONE_PREFIX : OP_REPLY_PREFIX;
+  const prefix = opPrefixForKind(opKind);
   const marker = `${prefix}${opId}${OP_SUFFIX}`;
   for (const c of comments ?? []) {
     const author = c.user?.login ?? c.author ?? '';

@@ -1,0 +1,251 @@
+name: Upstream Bug Watch
+
+# Periodically checks maintainer-authored `intake: upstream-tracking` issues
+# against newly published formal SemVer releases (`vX.Y.Z`) of tracked upstream
+# repositories (starting with `egoist/mygo`).
+# - Reuses AMDL's issue-intake architecture: read-only `check` job (0-LLM fast
+#   short-circuit when nothing is pending; Pi SDK + Vertex WIF OIDC + dual-layer
+#   Outbound Guard when pending) and isolated `publish` job (`lyjw131[bot]`,
+#   `issues: write` only).
+# - Only posts idempotent status comments and transitions
+#   `intake: upstream-tracking` -> `intake: upstream-fixed` when a release fixes
+#   the tracked bug. Never closes issues, opens PRs, or dispatches T3 handoffs.
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: "Optional upstream release tag override (e.g. v1.0.0 or v1.0.0-beta.6); leave blank to check the latest formal vX.Y.Z release"
+        required: false
+        type: string
+        default: ""
+      issue_number:
+        description: "Optional single AMDL tracking issue number to check"
+        required: false
+        type: string
+        default: ""
+      dry_run:
+        description: "Preview comparison outcomes without posting comments or changing labels"
+        required: false
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: upstream-watch
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Discover & Verify Upstream Releases
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: read
+      id-token: write
+    outputs:
+      has_work: ${{ steps.discover.outputs.has_work }}
+      work_count: ${{ steps.discover.outputs.work_count }}
+    steps:
+      - name: Checkout trusted main branch
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+
+      - name: Discover pending upstream tracking checks (0-LLM fast path)
+        id: discover
+        timeout-minutes: 3
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          INPUT_ISSUE_NUMBER: ${{ inputs.issue_number }}
+          INPUT_UPSTREAM_TAG: ${{ inputs.upstream_tag }}
+        run: |
+          set -eu
+          args=(
+            --mode discover
+            --plan-out "$RUNNER_TEMP/upstream-watch/plan.json"
+          )
+          if [ -n "$INPUT_ISSUE_NUMBER" ]; then
+            args+=(--issue-number "$INPUT_ISSUE_NUMBER")
+          fi
+          if [ -n "$INPUT_UPSTREAM_TAG" ]; then
+            args+=(--upstream-tag "$INPUT_UPSTREAM_TAG")
+          fi
+          env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+            node .github/scripts/issue-intake/upstream-watch.mjs "${args[@]}"
+
+      - name: Install ripgrep for read-only Pi inspection
+        if: ${{ steps.discover.outputs.has_work == 'true' }}
+        run: |
+          if ! command -v rg >/dev/null 2>&1; then
+            sudo timeout -k 10 180 sh -c 'apt-get update -qq && apt-get install -y -qq --no-install-recommends ripgrep > /dev/null'
+          fi
+
+      - name: Install pinned Pi SDK (install scripts disabled)
+        if: ${{ steps.discover.outputs.has_work == 'true' }}
+        run: |
+          rm -rf "$RUNNER_TEMP/pi"
+          npm install --ignore-scripts --userconfig /dev/null --registry https://registry.npmjs.org/ --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/pi" "@earendil-works/pi-coding-agent@1.7.0"
+
+      - name: Mint Vertex AI access token (for clean independent outbound audit)
+        id: vertex_token
+        if: ${{ steps.discover.outputs.has_work == 'true' && vars.GCP_WIF_PROVIDER != '' && vars.GCP_SERVICE_ACCOUNT != '' }}
+        continue-on-error: true
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/cloud-platform
+          create_credentials_file: false
+          export_environment_variables: false
+
+      - name: Mint fallback Vertex AI access token (optional 429 failover)
+        id: vertex_token_fallback
+        if: ${{ steps.discover.outputs.has_work == 'true' && vars.GCP_FALLBACK_WIF_PROVIDER != '' && vars.GCP_FALLBACK_SERVICE_ACCOUNT != '' }}
+        continue-on-error: true
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_FALLBACK_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_FALLBACK_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/cloud-platform
+          create_credentials_file: false
+          export_environment_variables: false
+
+      - name: Authenticate to Vertex AI via keyless OIDC ADC (for Pi SDK)
+        id: gcp_adc_primary
+        if: ${{ steps.discover.outputs.has_work == 'true' && vars.GCP_WIF_PROVIDER != '' && vars.GCP_SERVICE_ACCOUNT != '' }}
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Authenticate fallback Vertex AI via keyless OIDC ADC (optional 429 failover)
+        id: gcp_adc_fallback
+        if: ${{ steps.discover.outputs.has_work == 'true' && vars.GCP_FALLBACK_WIF_PROVIDER != '' && vars.GCP_FALLBACK_SERVICE_ACCOUNT != '' }}
+        continue-on-error: true
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_FALLBACK_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_FALLBACK_SERVICE_ACCOUNT }}
+          create_credentials_file: true
+          export_environment_variables: false
+
+      - name: Move GCP ADC files out of workspace before read-only analysis
+        if: ${{ steps.discover.outputs.has_work == 'true' }}
+        env:
+          PRIMARY_ADC_SRC: ${{ steps.gcp_adc_primary.outputs.credentials_file_path }}
+          FALLBACK_ADC_SRC: ${{ steps.gcp_adc_fallback.outputs.credentials_file_path }}
+        run: |
+          src_primary="${PRIMARY_ADC_SRC:-$GOOGLE_APPLICATION_CREDENTIALS}"
+          if [ -n "$src_primary" ] && [ -f "$src_primary" ]; then
+            mv "$src_primary" "$RUNNER_TEMP/gcp-adc.json"
+            chmod 600 "$RUNNER_TEMP/gcp-adc.json"
+            echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/gcp-adc.json" >> "$GITHUB_ENV"
+            echo "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE=$RUNNER_TEMP/gcp-adc.json" >> "$GITHUB_ENV"
+            echo "GOOGLE_GHA_CREDS_PATH=$RUNNER_TEMP/gcp-adc.json" >> "$GITHUB_ENV"
+          fi
+          if [ -n "$FALLBACK_ADC_SRC" ] && [ -f "$FALLBACK_ADC_SRC" ]; then
+            mv "$FALLBACK_ADC_SRC" "$RUNNER_TEMP/gcp-adc-fallback.json"
+            chmod 600 "$RUNNER_TEMP/gcp-adc-fallback.json"
+            echo "GCP_FALLBACK_CREDENTIALS=$RUNNER_TEMP/gcp-adc-fallback.json" >> "$GITHUB_ENV"
+          fi
+          rm -f "$GITHUB_WORKSPACE"/gha-creds-*.json
+
+      - name: Compare tracked issues against upstream release code
+        if: ${{ steps.discover.outputs.has_work == 'true' }}
+        timeout-minutes: 22
+        env:
+          PI_SDK_DIR: ${{ runner.temp }}/pi
+          GOOGLE_CLOUD_PROJECT: ${{ vars.GCP_PROJECT_ID }}
+          GOOGLE_CLOUD_LOCATION: global
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          GCP_LOCATION: global
+          VERTEX_ACCESS_TOKEN: ${{ steps.vertex_token.outputs.access_token }}
+          GCP_FALLBACK_PROJECT_ID: ${{ vars.GCP_FALLBACK_PROJECT_ID }}
+          GCP_FALLBACK_LOCATION: global
+          VERTEX_FALLBACK_ACCESS_TOKEN: ${{ steps.vertex_token_fallback.outputs.access_token }}
+          GEMINI_MODEL: gemini-4-neon
+          AUDIT_MODEL: gemini-4-hydrogen
+          PI_THINKING: medium
+          BATCH_TIMEOUT_MIN: "18"
+        run: |
+          trap 'rm -f "$RUNNER_TEMP/gcp-adc.json" "$RUNNER_TEMP/gcp-adc-fallback.json"' EXIT
+          env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+            node .github/scripts/issue-intake/upstream-watch.mjs \
+              --mode analyze \
+              --amdl-root "$GITHUB_WORKSPACE" \
+              --plan-in "$RUNNER_TEMP/upstream-watch/plan.json" \
+              --outcomes-out "$RUNNER_TEMP/upstream-watch/outcomes.json"
+
+      - name: Upload audited upstream watch outcomes
+        if: ${{ steps.discover.outputs.has_work == 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: upstream-watch-outcomes-${{ github.run_id }}
+          path: ${{ runner.temp }}/upstream-watch/outcomes.json
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    name: Publish Upstream Check Comments as lyjw131[bot]
+    needs: [check]
+    if: ${{ needs.check.result == 'success' && needs.check.outputs.has_work == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read
+    steps:
+      - name: Checkout trusted main branch
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+
+      - name: Download audited outcomes artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: upstream-watch-outcomes-${{ github.run_id }}
+          path: ${{ runner.temp }}/upstream-watch
+
+      - name: Mint minimal lyjw131[bot] token (issues:write only)
+        id: app
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.dry_run == true) }}
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: Iv23liSmKTDKh0bxIfzB
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          permission-issues: write
+
+      - name: Post idempotent comments and stop tracking when fixed
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run == true) && github.token || steps.app.outputs.token }}
+          INPUT_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true && 'true' || 'false' }}
+        run: |
+          set -eu
+          args=(
+            --mode publish
+            --outcomes-in "$RUNNER_TEMP/upstream-watch/outcomes.json"
+          )
+          if [ "$INPUT_DRY_RUN" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          node .github/scripts/issue-intake/upstream-watch.mjs "${args[@]}"

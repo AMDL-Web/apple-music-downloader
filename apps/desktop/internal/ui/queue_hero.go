@@ -104,6 +104,7 @@ func (a *App) hero(k *Tokens, initial *store.Job, compact bool) {
 					ui.Spacer()
 					metaTextFn(func() string {
 						_ = a.sig.rev.Get()
+						_ = a.sig.etaTick.Get()
 						return a.heroRateText(curJob())
 					}, 11.5).Style(s.TextColor(hcLive.meta.Get))
 				})
@@ -343,7 +344,7 @@ func (a *App) heroRateText(j *store.Job) string {
 	if sp := j.ShownSpeed(c.Now()); sp > 0 {
 		parts = append(parts, locales.QueueHeroAvgRate(format.Rate(sp)))
 	}
-	if r := locales.FormatRemaining(j.Remaining); r != "" {
+	if r := locales.FormatRemaining(j.RemainingAt(c.Now())); r != "" {
 		parts = append(parts, locales.PanelTimeLeft(r))
 	}
 	return strings.Join(parts, " · ")

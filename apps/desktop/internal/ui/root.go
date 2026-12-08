@@ -106,6 +106,32 @@ func (a *App) View() {
 		}
 	})
 
+	// Refresh running jobs' speed and ETA every 2s so stalled downloads age
+	// and clear even when no new progress events arrive.
+	const etaRefreshEvery = 2 * time.Second
+	var cancelETA func()
+	ui.OnCleanup(func() {
+		if cancelETA != nil {
+			cancelETA()
+		}
+	})
+	ui.Effect(func() {
+		_ = a.sig.rev.Get()
+		if cancelETA != nil {
+			cancelETA()
+			cancelETA = nil
+		}
+		if a.Store != nil && a.Store.Now() != nil && !hidden.Get() {
+			var tick func()
+			tick = func() {
+				a.bumpETA()
+				cancelETA = c.After(etaRefreshEvery, tick)
+			}
+			cancelETA = c.After(etaRefreshEvery, tick)
+		}
+	})
+
+	ui.OnCleanup(func() { a.forgetTheme(c) })
 	a.syncThemeAlpha(c, a.scrollbarAlpha(c))
 	ui.Watch(a.sig.theme.Get, func(string, string) {
 		a.syncThemeAlpha(c, a.scrollbarAlpha(c))

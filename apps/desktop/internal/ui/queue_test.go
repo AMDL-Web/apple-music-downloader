@@ -1,12 +1,16 @@
 package ui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
+	"amdl/internal/client"
+	"amdl/internal/domain"
 )
 
 func TestTheRowMenuOpensOnAClickAndDeletesOnlyAFinishedJob(t *testing.T) {
@@ -95,4 +99,83 @@ func TestEveryFinishedRowShowsItsQuality(t *testing.T) {
 		}
 		return true
 	})
+}
+
+// Regression test: SSE progress Sync ticks while scrolled in the Queue list
+// must not wipe ui.List measured row heights or jump the scroll position.
+func TestQueueListScrollStaysAnchoredAcrossSSESync(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Screen = ScreenQueue
+	a.Tab = int(store.TabAll)
+	s := a.Store
+	now := time.Now()
+	s.ApplySnapshot(client.DownloadList{
+		StatusCounts: domain.JobStatusCounts{Running: 1, Queued: 2, Total: 3},
+		Downloads: []domain.Job{
+			{ID: "run-1", Type: "album", Status: domain.JobRunning, Title: "Active Album", TotalItems: 10, CompletedItems: 4, CreatedAt: now, UpdatedAt: now},
+			{ID: "q-1", Type: "album", Status: domain.JobQueued, Title: "Queued Album 1", TotalItems: 8, CreatedAt: now, UpdatedAt: now},
+			{ID: "q-2", Type: "album", Status: domain.JobQueued, Title: "Queued Album 2", TotalItems: 8, CreatedAt: now, UpdatedAt: now},
+		},
+	})
+	recs := make([]store.Record, 30)
+	for i := range recs {
+		r := store.Record{
+			Ref:        domain.ResourceRef{Kind: domain.ResourceAlbum, ID: fmt.Sprintf("950%03d", i)},
+			Name:       fmt.Sprintf("Queue Album %02d", i),
+			By:         "Artist",
+			ResolvedAt: true,
+			Catalog:    domain.CatalogOK,
+			ActivityAt: now.Add(-time.Duration(i+1) * time.Minute),
+		}
+		r.State, r.TracksDone, r.TracksWanted, r.WantedAll = domain.RecordComplete, 10, 10, true
+		recs[i] = r
+	}
+	s.SeedQueue(recs)
+
+	tt := stillTester(a.View, 1280, 600)
+	tt.Frame()
+
+	// Scroll down partway into the queue list (past Up Next / into rows).
+	for range 4 {
+		tt.Scroll(ui.Point{X: 700, Y: 400}, 0, 120)
+		tt.Frame()
+	}
+	var anchorName string
+	var before ui.Rect
+	for i := range 30 {
+		name := fmt.Sprintf("Queue Album %02d", i)
+		if r, ok := tt.Find(name); ok && r.Y > 180 && r.Y < 450 {
+			anchorName, before = name, r
+			break
+		}
+	}
+	if anchorName == "" {
+		t.Fatalf("no visible anchor queue row found: texts=%q", tt.Texts())
+	}
+
+	// Simulate an SSE progress tick immediately before a small scroll.
+	a.Sync()
+	tt.Scroll(ui.Point{X: 700, Y: 400}, 0, 10)
+	tt.Frame()
+	after, ok := tt.Find(anchorName)
+	if !ok {
+		t.Fatalf("after Sync+Scroll(+10), %q jumped out of view", anchorName)
+	}
+	if got := before.Y - after.Y; abs32(got-10) > 1 {
+		t.Fatalf("after Sync+Scroll(+10), %q moved %.1f DIPs (want 10.0)", anchorName, got)
+	}
+
+	// Also verify upward scroll immediately after Sync does not jump downward.
+	a.Sync()
+	tt.Scroll(ui.Point{X: 700, Y: 400}, 0, -20)
+	tt.Frame()
+	afterUp, ok := tt.Find(anchorName)
+	if !ok {
+		t.Fatalf("after Sync+Scroll(-20), %q jumped out of view", anchorName)
+	}
+	if got := afterUp.Y - after.Y; abs32(got-20) > 1 {
+		t.Fatalf("after Sync+Scroll(-20), %q moved %.1f DIPs (want +20.0)", anchorName, got)
+	}
 }

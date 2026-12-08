@@ -28,6 +28,18 @@ inputs:
     description: 'Optional UTC RFC3339 build timestamp stamped into buildinfo'
     required: false
     default: ''
+  source-ref:
+    description: 'Optional git ref (SHA or tag) to check out before building; defaults to inputs.version when upload=true'
+    required: false
+    default: ''
+  cache-scope:
+    description: 'Optional Go build cache scope override (defaults to desktop-<target-os>)'
+    required: false
+    default: ''
+  artifact-retention-days:
+    description: 'Optional retention days for the uploaded workflow artifact (0 uses repository default)'
+    required: false
+    default: '0'
   upload:
     description: 'Upload directly to an existing GitHub Release tag when true'
     required: false
@@ -63,18 +75,18 @@ runs:
           exit 1
         fi
 
-    - name: Checkout release tag
-      if: inputs.upload == 'true'
+    - name: Checkout target source
+      if: inputs.source-ref != '' || inputs.upload == 'true'
       uses: actions/checkout@v7
       with:
-        ref: ${{ inputs.version }}
+        ref: ${{ inputs.source-ref || inputs.version }}
         fetch-depth: 1
 
     - name: Set up Go
       uses: ./.github/actions/go
       with:
         name: desktop
-        scope: desktop-${{ inputs.target-os }}
+        scope: ${{ inputs.cache-scope || format('desktop-{0}', inputs.target-os) }}
 
     # MyGo's CLI evaluates apps/desktop/mygo.config.ts with Node.js.
     - name: Set up Node.js
@@ -175,13 +187,18 @@ runs:
       run: |
         set -eu
         WORK=$(mktemp -d)
+        cleaned=0
         cleanup() {
+          if [ "$cleaned" -eq 1 ]; then return; fi
+          cleaned=1
           if [ -d "$WORK/mnt" ] && command -v hdiutil >/dev/null 2>&1; then
             hdiutil detach -force "$WORK/mnt" >/dev/null 2>&1 || true
           fi
           rm -rf "$WORK"
         }
         trap cleanup EXIT
+        trap 'cleanup; exit 130' INT
+        trap 'cleanup; exit 143' TERM
 
         case "$TARGET_OS" in
           macOS)
@@ -241,6 +258,7 @@ runs:
       with:
         name: desktop-${{ inputs.target-os }}
         path: apps/desktop/out
+        retention-days: ${{ inputs.artifact-retention-days }}
         overwrite: true
         if-no-files-found: error
 
@@ -253,15 +271,14 @@ runs:
       run: |
         set -eu
         gh release upload "$VERSION" apps/desktop/out/packages/* --clobber --repo "$GITHUB_REPOSITORY"
-        manifests=""
+        manifests=()
         for m in apps/desktop/out/manifests/*.json; do
-          if [ -f "$m" ]; then manifests="$manifests $m"; fi
+          if [ -f "$m" ]; then manifests+=("$m"); fi
         done
-        if [ -n "$manifests" ]; then
+        if [ "${#manifests[@]}" -gt 0 ]; then
           # Upload manifests last so installed apps never read a manifest
           # whose archive or delta is still uploading.
-          # shellcheck disable=SC2086
-          gh release upload "$VERSION" $manifests --clobber --repo "$GITHUB_REPOSITORY"
+          gh release upload "$VERSION" "${manifests[@]}" --clobber --repo "$GITHUB_REPOSITORY"
         fi
 
     - name: Record completion
