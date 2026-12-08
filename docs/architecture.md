@@ -58,8 +58,8 @@ passes it on through `internal/api#Deps`, and the API leaves `/` and `/console/`
 | `internal/jobs` | admission, queue, workers, terminal-state rules, hook dispatch trigger | know about HTTP |
 | `internal/media` | the per-track pipeline: select, fetch, decrypt, remux, tag, finalize; simulate backend | write job rows except through `jobs.Reporter` |
 | `internal/applemusic` | amp-api, the web-player token, catalog and library reads | fail a job because an optional read (motion artwork, a playlist track's album enrichment, a library cover) failed |
-| `internal/wrapper` | the wrapper HTTP client (status, manifests, licenses, lyrics, console login) and the decrypt sessions that run key templates through `internal/fairplay` | |
-| `internal/fairplay` | the pure-Go FairPlay sample decryptor, a translation of Temari v0.5.1 | import other internal packages |
+| `internal/wrapper` | the wrapper HTTP client (status, manifests, licenses, lyrics, console login) and decrypt sessions backed by `amcore-go/fairplay` | |
+| `internal/fairplay` | thin re-export of `github.com/AMDL-Web/amcore-go/fairplay` kept for `tools/temaridiff` parity checks | import other internal packages |
 | `internal/db` | SQLite schema, versioned migrations, queries | contain business rules |
 | `internal/domain` | shared types, enums and event type constants | import internal packages other than `internal/config` |
 | `internal/events` | in-process wake signals for streams | carry events (subscribers re-read the store) |
@@ -96,14 +96,17 @@ multi-account `native-lite` HTTP hub directly on macOS arm64, Linux x86_64 and W
 x86_64 (supervising one `native-lite-server` per account), or wrapper-manager in a QEMU
 guest on other hosts. What the backend asks for:
 
-- `/key`: for each FairPlay key URI, a white-box template (`ctx` and `state`). The client
-  caches templates across jobs, and `internal/fairplay#Template` decrypts samples in
-  this process, so decryption needs no wrapper request per sample and is limited by CPUs,
-  not by the wrapper. `/key` and `/m3u8` share one lock in wrapper-lite, so the client
+- `/key`: for each FairPlay key URI, a per-track AES-128-CBC content key (`native-lite`
+  serves compact `/key?format=aes128cbc` JSON directly; legacy `wrapper-lite` templates
+  are resolved once to verified standard AES-128-CBC at parse time and discarded, with no
+  runtime white-box path). The client caches parsed keys across jobs, and
+  `amcore-go/fairplay` (re-exported as `internal/fairplay#Template`) decrypts samples in
+  this process via hardware AES, so decryption needs no wrapper request per sample and is
+  limited by CPUs, not by the wrapper. `/key` and `/m3u8` share one lock in wrapper-lite, so the client
   keeps at most 2 of them in flight, at most 1 of them `/m3u8`: a batch of quality probes
   never holds both permits while a `/key` waits. A `/key` or `/m3u8` waits at most 10
   request timeouts (`playbackWaitTimeouts`) for its permits and then has its full request
-  timeout, so the wait does not use up a `/key`'s retries. A template fetch shared by
+  timeout, so the wait does not use up a `/key`'s retries. A key fetch shared by
   several tracks keeps running while any of them waits for it and stops once all have
   given up.
 - `/m3u8`: the device master playlist, asked for only by a Hi-Res Lossless track whose

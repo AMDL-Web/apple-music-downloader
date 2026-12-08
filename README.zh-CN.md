@@ -117,7 +117,7 @@ docker compose up -d
   <img src="./docs/assets/architecture.svg" width="100%" alt="AMDL v2.2 纯 Go 架构图：四种客户端经 /api/v1 REST 与 SSE 访问零 FFmpeg 单体 Go 引擎，后端由 SQLite Schema v10、4 路自适应 Range 传输、进程内 FairPlay 解密、纯 Go 渐进式 M4A 封装校验与内置 native-lite wrapper 组成">
 </p>
 
-AMDL 本身不保存 Apple 密码与密钥：wrapper 仅提供白盒密钥模板（`/key`）与 Hi-Res 设备清单（`/m3u8`），`internal/fairplay` 在进程内完成解密并直接流式写入纯 Go 渐进式 M4A 封装器，整首曲目的明文从不落盘。完整单曲状态图、并发池与编码回退链见 [docs/architecture.md](docs/architecture.md) 与 [docs/download-pipeline.md](docs/download-pipeline.md)。
+AMDL 本身不保存 Apple 密码与密钥：wrapper 仅提供单曲 AES-128-CBC 内容密钥（`/key`）与 Hi-Res 设备清单（`/m3u8`），由 `amcore-go` 在进程内通过硬件 AES 完成解密并直接流式写入纯 Go 渐进式 M4A 封装器，整首曲目的明文从不落盘。完整单曲状态图、并发池与编码回退链见 [docs/architecture.md](docs/architecture.md) 与 [docs/download-pipeline.md](docs/download-pipeline.md)。
 
 实测性能摘要（完整测试环境、硬件口径与历史基线见 [docs/benchmarks.md](docs/benchmarks.md)）：
 
@@ -172,4 +172,4 @@ downloads/
 
 ## 许可证
 
-[AGPL-3.0](LICENSE)。`internal/fairplay` 为 [Temari](https://github.com/WorldObservationLog/Temari)（MIT 许可）的纯 Go 翻译，许可声明见 [`internal/fairplay/doc.go`](internal/fairplay/doc.go)。
+[AGPL-3.0](LICENSE)。
