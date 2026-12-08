@@ -213,9 +213,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		HTTPClient:             nativeHTTP,
 		Logger:                 logSystem.Logger.With("component", "ampapi"),
 		Language:               cfg.Catalog.Language,
-		MaxParallelRequests:    cfg.Catalog.MaxParallelRequests,
-		RequestsPerSecond:      config.CatalogRequestsPerSecond,
-		RequestBurst:           config.CatalogRequestBurst,
+		Gate:                   catalog.RequestGate(),
 		DeveloperTokenProvider: catalog.WebToken,
 	})
 	wrapperClient, err := wrapper.Open(accountsDir, wrapper.OpenOptions{
