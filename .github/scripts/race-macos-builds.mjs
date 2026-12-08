@@ -7,7 +7,7 @@
 // the slower run is cancelled immediately (even while still queued) so it never
 // blocks downstream release jobs or wastes runner time, and only the single
 // coordinator uploads the canonical `desktop-macOS` artifact / release assets.
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
@@ -256,7 +256,9 @@ export async function cancelRun({
 function saveState(stateFile, state) {
   if (!stateFile) return;
   try {
-    writeFileSync(stateFile, JSON.stringify(state, null, 2) + '\n', 'utf8');
+    const tmp = `${stateFile}.tmp`;
+    writeFileSync(tmp, JSON.stringify(state, null, 2) + '\n', 'utf8');
+    renameSync(tmp, stateFile);
   } catch {
     // Best-effort state persistence for post-job cleanup.
   }
@@ -323,9 +325,44 @@ export async function raceMacOSBuilds({
   }
 
   const startedAt = now();
-  const dispatchResults = await Promise.all(
-    runners.map((runner) =>
-      dispatchCandidate({
+  const candidates = runners.map((runner) => ({
+    runner,
+    candidateRaceId: `${raceId}-${runner}`,
+    runId: null,
+    htmlUrl: null,
+    status: 'dispatching',
+    conclusion: null,
+    updatedAt: null,
+    terminal: false,
+    failed: false,
+    cancelResult: null,
+    dispatchError: null,
+    dispatchRejected: false,
+  }));
+
+  const persistState = (winnerRunId = null) => {
+    saveState(stateFile, {
+      repo,
+      apiBase,
+      workflow,
+      winnerRunId,
+      runs: candidates.map((c) => ({
+        runner: c.runner,
+        candidateRaceId: c.candidateRaceId,
+        runId: c.runId,
+        htmlUrl: c.htmlUrl,
+        dispatchRejected: c.dispatchRejected,
+      })),
+    });
+  };
+
+  // Persist correlation IDs before sending dispatches so --cleanup can cancel
+  // any run accepted by GitHub even if the parent job is cancelled mid-dispatch.
+  persistState(null);
+
+  await Promise.all(
+    candidates.map(async (c) => {
+      const d = await dispatchCandidate({
         fetchImpl,
         sleep,
         apiBase,
@@ -338,49 +375,31 @@ export async function raceMacOSBuilds({
         commit,
         buildDate,
         raceId,
-        runner,
+        runner: c.runner,
         retryDelayMs,
         discoveryAttempts,
         discoveryIntervalMs,
-      }),
-    ),
-  );
+      });
 
-  const candidates = dispatchResults.map((d) =>
-    d.ok
-      ? {
-          runner: d.runner,
-          runId: d.runId,
-          htmlUrl: d.htmlUrl,
-          status: 'queued',
-          conclusion: null,
-          updatedAt: null,
-          terminal: false,
-          failed: false,
-          cancelResult: null,
-          dispatchError: null,
-        }
-      : {
-          runner: d.runner,
-          runId: null,
-          htmlUrl: null,
-          status: 'dispatch_failed',
-          conclusion: 'dispatch_failed',
-          updatedAt: null,
-          terminal: true,
-          failed: true,
-          cancelResult: null,
-          dispatchError: d.error,
-        },
+      if (d.ok) {
+        c.runId = d.runId;
+        c.htmlUrl = d.htmlUrl;
+        c.status = 'queued';
+        log(`macos-race: dispatched ${c.runner} worker -> run #${c.runId} (${c.htmlUrl})`);
+      } else {
+        c.status = 'dispatch_failed';
+        c.conclusion = 'dispatch_failed';
+        c.terminal = true;
+        c.failed = true;
+        c.dispatchError = d.error;
+        // HTTP 4xx/5xx means GitHub rejected the dispatch; status 0 (network
+        // error) or 204 (undiscovered run) may still have spawned a run.
+        c.dispatchRejected = d.status >= 400;
+        log(`::warning::macos-race: failed to dispatch ${c.runner} worker: ${c.dispatchError}`);
+      }
+      persistState(null);
+    }),
   );
-
-  for (const c of candidates) {
-    if (c.runId) {
-      log(`macos-race: dispatched ${c.runner} worker -> run #${c.runId} (${c.htmlUrl})`);
-    } else {
-      log(`::warning::macos-race: failed to dispatch ${c.runner} worker: ${c.dispatchError}`);
-    }
-  }
 
   const activeInitially = candidates.filter((c) => c.runId !== null);
   if (activeInitially.length === 0) {
@@ -394,20 +413,6 @@ export async function raceMacOSBuilds({
       candidates,
     };
   }
-
-  const persistState = (winnerRunId = null) => {
-    saveState(stateFile, {
-      repo,
-      apiBase,
-      winnerRunId,
-      runs: activeInitially.map((c) => ({
-        runner: c.runner,
-        runId: c.runId,
-        htmlUrl: c.htmlUrl,
-      })),
-    });
-  };
-  persistState(null);
 
   let consecutivePollFailures = 0;
 
@@ -574,9 +579,12 @@ export async function raceMacOSBuilds({
 
 export async function cleanupRaceRuns({
   fetchImpl = fetch,
+  sleep = delay,
   log = console.log,
   token,
   stateFile,
+  discoveryAttempts = 3,
+  discoveryIntervalMs = 2000,
 }) {
   if (!stateFile || !existsSync(stateFile)) {
     return { checked: 0, cancelled: [] };
@@ -594,17 +602,37 @@ export async function cleanupRaceRuns({
   }
 
   const apiBase = state.apiBase || DEFAULT_API_BASE;
+  const workflow = state.workflow || DEFAULT_WORKER_WORKFLOW;
   const cancelled = [];
   let checked = 0;
 
   for (const r of state.runs) {
-    if (!r || !r.runId || r.runId === state.winnerRunId) continue;
+    if (!r) continue;
+    let runId = r.runId || null;
+    if (!runId) {
+      if (r.dispatchRejected || !r.candidateRaceId) continue;
+      const found = await discoverDispatchedRun({
+        fetchImpl,
+        sleep,
+        apiBase,
+        repo: state.repo,
+        token,
+        workflow,
+        candidateRaceId: r.candidateRaceId,
+        attempts: discoveryAttempts,
+        intervalMs: discoveryIntervalMs,
+      });
+      if (!found || !found.runId) continue;
+      runId = found.runId;
+    }
+
+    if (runId === state.winnerRunId) continue;
     checked += 1;
     let status = 'unknown';
     try {
       const res = await githubRequest(
         fetchImpl,
-        `${apiBase}/repos/${state.repo}/actions/runs/${r.runId}`,
+        `${apiBase}/repos/${state.repo}/actions/runs/${runId}`,
         { token },
       );
       if (res.ok && res.json && res.json.status) {
@@ -623,11 +651,11 @@ export async function cleanupRaceRuns({
       apiBase,
       repo: state.repo,
       token,
-      runId: r.runId,
+      runId,
     });
-    log(`macos-race cleanup: ${r.runner} (#${r.runId}, was ${status}) -> ${result.status}`);
+    log(`macos-race cleanup: ${r.runner} (#${runId}, was ${status}) -> ${result.status}`);
     if (result.status === 'cancelled') {
-      cancelled.push(r.runId);
+      cancelled.push(runId);
     }
   }
 

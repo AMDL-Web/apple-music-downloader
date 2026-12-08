@@ -359,10 +359,101 @@ test('cleanupRaceRuns cancels lingering non-winner runs and leaves winner untouc
     assert.equal(saved.winnerRunId, 901);
 
     cancelled.length = 0;
-    const cleaned = await cleanupRaceRuns({ fetchImpl, log: () => {}, token: 't', stateFile });
+    const cleaned = await cleanupRaceRuns({
+      fetchImpl,
+      sleep: async () => {},
+      log: () => {},
+      token: 't',
+      stateFile,
+    });
     assert.equal(cleaned.checked, 1);
     assert.deepEqual(cleaned.cancelled, [902]);
     assert.deepEqual(cancelled, [902]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('cleanupRaceRuns cancels workers mid-dispatch using persisted IDs and pre-recorded race IDs', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'amdl-macos-race-mid-'));
+  const stateFile = join(dir, 'state.json');
+  try {
+    let releaseHostedDispatch;
+    const hostedBlocked = new Promise((resolve) => {
+      releaseHostedDispatch = resolve;
+    });
+    let selfHostedPersisted;
+    const waitSelfHostedPersisted = new Promise((resolve) => {
+      selfHostedPersisted = resolve;
+    });
+
+    const raceFetch = async (url, init = {}) => {
+      const method = init.method || 'GET';
+      if (method === 'POST' && url.endsWith('/dispatches')) {
+        const body = JSON.parse(init.body);
+        if (body.inputs.runner === 'self-hosted') {
+          queueMicrotask(selfHostedPersisted);
+          return jsonResponse(200, { workflow_run_id: 1002 });
+        }
+        // Hold hosted dispatch open to simulate cancellation mid-dispatch.
+        await hostedBlocked;
+        return jsonResponse(404, { message: 'cancelled' });
+      }
+      if (method === 'GET' && url.endsWith('/actions/runs/1002')) {
+        return jsonResponse(200, { id: 1002, status: 'completed', conclusion: 'cancelled' });
+      }
+      throw new Error(`unexpected race request: ${method} ${url}`);
+    };
+
+    const racePromise = raceMacOSBuilds(baseOpts(raceFetch, { stateFile }));
+    await waitSelfHostedPersisted;
+    // Allow persistState after self-hosted resolution to flush.
+    await new Promise((r) => setTimeout(r, 10));
+
+    const midState = JSON.parse(readFileSync(stateFile, 'utf8'));
+    assert.equal(midState.runs.find((r) => r.runner === 'self-hosted').runId, 1002);
+    assert.equal(midState.runs.find((r) => r.runner === 'hosted').runId, null);
+    assert.equal(midState.runs.find((r) => r.runner === 'hosted').candidateRaceId, '999-1-hosted');
+
+    const cancelled = [];
+    const cleanupFetch = async (url, init = {}) => {
+      const method = init.method || 'GET';
+      if (method === 'GET' && url.includes('/runs?event=workflow_dispatch')) {
+        return jsonResponse(200, {
+          workflow_runs: [
+            { id: 1001, name: 'Desktop macOS (hosted · v2.2.3-rc.2 · 999-1-hosted)' },
+          ],
+        });
+      }
+      if (method === 'GET' && (url.endsWith('/actions/runs/1001') || url.endsWith('/actions/runs/1002'))) {
+        return jsonResponse(200, { status: 'queued', conclusion: null });
+      }
+      if (method === 'POST' && url.endsWith('/actions/runs/1001/cancel')) {
+        cancelled.push(1001);
+        return jsonResponse(202, {});
+      }
+      if (method === 'POST' && url.endsWith('/actions/runs/1002/cancel')) {
+        cancelled.push(1002);
+        return jsonResponse(202, {});
+      }
+      throw new Error(`unexpected cleanup request: ${method} ${url}`);
+    };
+
+    const cleaned = await cleanupRaceRuns({
+      fetchImpl: cleanupFetch,
+      sleep: async () => {},
+      log: () => {},
+      token: 't',
+      stateFile,
+      discoveryAttempts: 1,
+      discoveryIntervalMs: 0,
+    });
+    assert.equal(cleaned.checked, 2);
+    assert.deepEqual(cleaned.cancelled.sort((a, b) => a - b), [1001, 1002]);
+    assert.deepEqual(cancelled.sort((a, b) => a - b), [1001, 1002]);
+
+    releaseHostedDispatch();
+    await assert.rejects(() => racePromise, /All macOS race workers failed/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
