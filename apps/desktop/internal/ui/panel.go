@@ -81,6 +81,7 @@ func (a *App) Panel() {
 		}
 	})
 
+	ui.OnCleanup(func() { a.forgetTheme(c) })
 	a.syncTheme(c)
 	ui.Watch(a.sig.theme.Get, func(string, string) {
 		a.syncTheme(c)

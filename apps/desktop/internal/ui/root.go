@@ -131,6 +131,7 @@ func (a *App) View() {
 		}
 	})
 
+	ui.OnCleanup(func() { a.forgetTheme(c) })
 	a.syncThemeAlpha(c, a.scrollbarAlpha(c))
 	ui.Watch(a.sig.theme.Get, func(string, string) {
 		a.syncThemeAlpha(c, a.scrollbarAlpha(c))

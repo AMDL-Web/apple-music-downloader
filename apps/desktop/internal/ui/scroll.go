@@ -46,6 +46,17 @@ func (a *App) scrollState(key string) *ui.ScrollState {
 	return st
 }
 
+// noteScrolled records scroll movement at c.Now(), only notifying reactive
+// scrollbar/stillness subscribers on the transition from rest to scrolling.
+func (a *App) noteScrolled(c *ui.Context) {
+	a.ensureSignals()
+	a.scrolledAt = c.Now()
+	if !a.sig.scrolling.Peek() {
+		a.sig.scrolling.Set(true)
+		a.bumpScrolled()
+	}
+}
+
 // watchScroll tracks movement on a ScrollState bound inside a retained view,
 // updating scrolledAt and scheduling scrollbar fade when it moves.
 func (a *App) watchScroll(key string, st *ui.ScrollState) {
@@ -55,8 +66,7 @@ func (a *App) watchScroll(key string, st *ui.ScrollState) {
 	}
 	ui.Watch(st.Y, func(y, _ float32) {
 		if seen, ok := a.scrollSeen[key]; ok && seen != y {
-			a.scrolledAt = c.Now()
-			a.bumpScrolled()
+			a.noteScrolled(c)
 		}
 		a.scrollSeen[key] = y
 	})
@@ -117,7 +127,7 @@ func (a *App) fadeEdges(sc ui.Element, st *ui.ScrollState) {
 	active := false
 	var lastTop, lastBottom float32
 	ui.Effect(func() {
-		_ = a.sig.rev.Get()
+		enabled := a.sig.edgeFades.Get()
 		y, maxY := st.Y(), st.MaxY()
 		var top, bottom float32
 		if y > 1 {
@@ -126,7 +136,7 @@ func (a *App) fadeEdges(sc ui.Element, st *ui.ScrollState) {
 		if maxY-y > 1 {
 			bottom = min(scrollFade, scrollFadeRamp*(maxY-y))
 		}
-		want := a.EdgeFades && (top > 0 || bottom > 0)
+		want := enabled && (top > 0 || bottom > 0)
 		if want {
 			changed := !active || top != lastTop || bottom != lastBottom
 			if changed {
@@ -184,13 +194,32 @@ func (a *App) scrollbarAlpha(c *ui.Context) float32 {
 // scrollbars installs an effect that updates the scrollbar thumb opacity as
 // scroll containers move and fade out after scrollHold.
 func (a *App) scrollbars() {
+	a.ensureSignals()
 	c := ui.Current()
 	var cancel func()
 	ui.OnCleanup(func() {
 		if cancel != nil {
 			cancel()
+			cancel = nil
 		}
+		a.forgetTheme(c)
 	})
+	var onTimer func()
+	onTimer = func() {
+		cancel = nil
+		if a.scrolledAt.IsZero() {
+			a.sig.scrolling.Set(false)
+			a.bumpScrolled()
+			return
+		}
+		since := c.Now().Sub(a.scrolledAt)
+		if since < scrollHold {
+			cancel = c.After(scrollHold-since, onTimer)
+			return
+		}
+		a.sig.scrolling.Set(false)
+		a.bumpScrolled()
+	}
 	ui.Effect(func() {
 		_ = a.sig.scrolled.Get()
 		_ = a.sig.theme.Get()
@@ -202,9 +231,11 @@ func (a *App) scrollbars() {
 			since := c.Now().Sub(a.scrolledAt)
 			switch {
 			case since < scrollHold:
-				cancel = c.After(scrollHold-since, a.bumpScrolled)
+				cancel = c.After(scrollHold-since, onTimer)
 			case !a.ScrollbarsAlways && since < scrollHold+scrollFadeOut:
-				cancel = c.After(16*time.Millisecond, a.bumpScrolled)
+				cancel = c.After(16*time.Millisecond, onTimer)
+			case a.sig.scrolling.Peek():
+				cancel = c.After(0, onTimer)
 			}
 		}
 		a.syncThemeAlpha(c, a.scrollbarAlpha(c))
@@ -214,9 +245,14 @@ func (a *App) scrollbars() {
 // scrolling reports whether a list moved within scrollHold, or whether the
 // album page moves in or out.
 func (a *App) scrolling() bool {
+	if a.sig.ready {
+		if a.sig.scrolling.Get() {
+			return true
+		}
+		_ = a.sig.fly.Get()
+		return a.fly.moving
+	}
 	c := a.uiCtx()
-	_ = a.sig.scrolled.Get()
-	_ = a.sig.fly.Get()
 	if a.fly.moving {
 		return true
 	}

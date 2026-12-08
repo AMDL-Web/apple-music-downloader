@@ -149,13 +149,37 @@ func (a *App) syncTheme(c *ui.Context) {
 	a.syncThemeAlpha(c, 0.34)
 }
 
+type appliedTheme struct {
+	mode  string
+	alpha float32
+}
+
+// forgetTheme releases the cached theme entry for c when its window view
+// unmounts so closed windows (such as the tray panel) are not retained.
+func (a *App) forgetTheme(c *ui.Context) {
+	delete(a.appliedThemes, c)
+}
+
 // syncThemeAlpha applies the app's appearance preference with the given
 // scrollbar opacity (used by both initial mount/theme switches and scrollbar
-// fade transitions).
+// fade transitions), skipping redundant SetTheme/SetThemes calls when the
+// context's theme mode and scrollbar alpha are unchanged.
 func (a *App) syncThemeAlpha(c *ui.Context, scrollbarAlpha float32) {
+	mode := a.effectiveTheme()
+	if mode != "light" && mode != "dark" {
+		mode = "system"
+	}
+	want := appliedTheme{mode: mode, alpha: scrollbarAlpha}
+	if cur, ok := a.appliedThemes[c]; ok && cur == want {
+		return
+	}
+	if a.appliedThemes == nil {
+		a.appliedThemes = map[*ui.Context]appliedTheme{}
+	}
+	a.appliedThemes[c] = want
 	light := themeFromTokens(&LightTokens, scrollbarAlpha)
 	dark := themeFromTokens(&DarkTokens, scrollbarAlpha)
-	switch a.effectiveTheme() {
+	switch mode {
 	case "light":
 		c.SetTheme(light)
 	case "dark":
