@@ -177,9 +177,9 @@ func (s *Service) discoverLocked(ctx context.Context) error {
 	case status.Listed:
 		for _, in := range status.Instances {
 			d.Seen = append(d.Seen, db.SeenAccount{ID: in.ID, Name: in.Name, Region: in.Region})
-			// A manager drops the region of an instance it stopped routing
-			// to; one without the ready flag still reports its region.
-			if !in.Ready && in.Region == "" {
+			// Mark an account as needing login if the engine reports an expired
+			// session or if a wrapper-manager dropped its region.
+			if in.NeedsLogin || (!in.Ready && in.Region == "") {
 				signedOut[in.ID] = true
 			}
 		}

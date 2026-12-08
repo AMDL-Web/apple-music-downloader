@@ -73,6 +73,11 @@ func (a *App) accountListRow(k *Tokens, id string, canAdd func() bool) {
 		return client.Account{ID: id}, false
 	}
 	initAcc := ui.Untrack(func() client.Account { acc, _ := lookup(); return acc })
+	if initAcc.State == client.AccountActive && !initAcc.NeedsLogin {
+		ui.Current().Post(func() {
+			s.EnsureAccountSubscription(id, false)
+		})
+	}
 	syncSig := ui.NewSignal(initAcc.LibrarySync)
 	appleSig := ui.NewSignal(initAcc.AppleLibrary)
 	ui.Watch(func() [2]bool {
@@ -131,6 +136,41 @@ func (a *App) accountListRow(k *Tokens, id string, canAdd func() bool) {
 			}, func() {
 				chip(k, locales.AccountDefault(), style.Color{}).Style(style.NoShrink(true))
 			})
+			ui.DynamicOn(func() string {
+				_ = a.sig.rev.Get()
+				st := s.AccountSubs[id]
+				if st.Sub == nil {
+					return ""
+				}
+				if st.Sub.Active != nil {
+					if *st.Sub.Active {
+						return "active"
+					}
+					if strings.EqualFold(st.Sub.State, "expired") {
+						return "expired"
+					}
+					return "inactive"
+				}
+				return ""
+			}, func(subKind string) {
+				if subKind == "" {
+					return
+				}
+				var label string
+				var color style.Color
+				switch subKind {
+				case "active":
+					label, color = locales.AccountSubActive(), k.OK
+				case "expired":
+					label, color = locales.AccountSubExpired(), k.Bad
+				default:
+					label, color = locales.AccountSubInactive(), k.Warn
+				}
+				c := chip(k, label, color).Style(style.NoShrink(true))
+				if st := s.AccountSubs[id]; st.Sub != nil && st.Sub.ExpiresAt != nil {
+					c.Tooltip(locales.AccountSubExpiresTip(st.Sub.ExpiresAt.Local().Format("2006-01-02")))
+				}
+			})
 			ui.Show(func() bool {
 				acc, _ := lookup()
 				return acc.NeedsLogin && canAdd()
@@ -188,6 +228,13 @@ func (a *App) accountListRow(k *Tokens, id string, canAdd func() bool) {
 			if !first {
 				m.Item(locales.AccountMakeDefault()).OnClick(func() {
 					s.SetDefaultAccount(id)
+					a.Sync()
+				})
+				m.Separator()
+			}
+			if acc.State == client.AccountActive {
+				m.Item(locales.AccountManageDevicesEllipsis()).OnClick(func() {
+					s.OpenDeviceSlots(id, name)
 					a.Sync()
 				})
 				m.Separator()

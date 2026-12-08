@@ -1048,6 +1048,115 @@ paths:
           $ref: '#/components/responses/AccountNotFound'
         '500':
           $ref: '#/components/responses/StoreError'
+  /api/v1/accounts/{account_id}/subscription:
+    parameters:
+      - name: account_id
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [Accounts]
+      summary: Query an account's Apple Music subscription status
+      operationId: getAccountSubscription
+      responses:
+        '200':
+          description: Current Apple Music subscription status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountSubscription'
+        '401':
+          description: session_expired; Apple rejected the stored session.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/AccountNotFound'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /api/v1/accounts/{account_id}/devices:
+    parameters:
+      - name: account_id
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [Accounts]
+      summary: List remote device slots bound to an Apple ID (10 max)
+      operationId: listAccountDevices
+      responses:
+        '200':
+          description: Bound device slots and capacity counts.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceSlotList'
+        '401':
+          description: session_expired; Apple rejected the stored session.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/AccountNotFound'
+        '409':
+          description: device_limit_reached; Apple's 10-device slot limit (3058) was reached.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /api/v1/accounts/{account_id}/devices/{guid}:
+    parameters:
+      - name: account_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: guid
+        in: path
+        required: true
+        schema:
+          type: string
+    delete:
+      tags: [Accounts]
+      summary: Unbind a remote device slot by GUID
+      operationId: removeAccountDevice
+      responses:
+        '200':
+          description: Device slot removed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceSlotRemoved'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          description: session_expired; Apple rejected the stored session.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/AccountNotFound'
+        '409':
+          description: device_limit_reached; Apple's 10-device slot limit (3058) was reached.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+        '502':
+          $ref: '#/components/responses/BadGateway'
   /api/v1/wrapper/status:
     get:
       tags: [Wrapper]
@@ -3317,6 +3426,7 @@ components:
         - invalid_json
         - invalid_scope
         - authentication_failed
+        - session_expired
         - route_not_found
         - job_not_found
         - login_not_found
@@ -3333,6 +3443,7 @@ components:
         - already_logged_in
         - login_pending
         - account_limit_reached
+        - device_limit_reached
         - hook_read_only
         - apple_library_sync_running
         - run_active
@@ -7080,3 +7191,68 @@ components:
         error:
           type: string
           description: The last error message when status is failed; omitted for other statuses.
+    AccountSubscription:
+      type: object
+      required: [state]
+      properties:
+        active:
+          type: ['boolean', 'null']
+        state:
+          type: string
+        raw_status:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+        reason:
+          type: string
+        source:
+          type: string
+    DeviceSlot:
+      type: object
+      required: [guid, unlink_disabled, removable]
+      properties:
+        guid:
+          type: string
+        device_name:
+          type: string
+        product_name:
+          type: string
+        register_date:
+          type: string
+        unlink_disabled:
+          type: boolean
+        removable:
+          type: boolean
+        days_remaining:
+          type: string
+        is_current_device:
+          type: boolean
+    DeviceSlotList:
+      type: object
+      required: [endpoint, total, limit, removable_count, locked_count, at_limit, slots]
+      properties:
+        endpoint:
+          type: string
+        pod:
+          type: string
+        total:
+          type: integer
+        limit:
+          type: integer
+        removable_count:
+          type: integer
+        locked_count:
+          type: integer
+        at_limit:
+          type: boolean
+        slots:
+          type: array
+          items:
+            $ref: '#/components/schemas/DeviceSlot'
+    DeviceSlotRemoved:
+      type: object
+      required: [removed]
+      properties:
+        removed:
+          type: string

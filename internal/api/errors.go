@@ -24,6 +24,7 @@ const (
 	CodeInvalidScope ErrorCode = "invalid_scope"
 	// 401
 	CodeAuthenticationFailed ErrorCode = "authentication_failed"
+	CodeSessionExpired       ErrorCode = "session_expired"
 	// 404
 	CodeRouteNotFound   ErrorCode = "route_not_found"
 	CodeJobNotFound     ErrorCode = "job_not_found"
@@ -46,6 +47,8 @@ const (
 	CodeLoginPending      ErrorCode = "login_pending"
 	// CodeAccountLimit: the wrapper holds its most accounts (10).
 	CodeAccountLimit ErrorCode = "account_limit_reached"
+	// CodeDeviceLimitReached: Apple's 10-device slot limit (3058) was hit.
+	CodeDeviceLimitReached ErrorCode = "device_limit_reached"
 	// CodeAppleLibrarySyncRunning: POST /apple-library/sync while a pass runs.
 	CodeAppleLibrarySyncRunning ErrorCode = "apple_library_sync_running"
 	CodeHookReadOnly            ErrorCode = "hook_read_only"

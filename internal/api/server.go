@@ -208,6 +208,9 @@ func (s *Server) routes() []route {
 		{http.MethodGet, "/api/v1/accounts/{account_id}/media-user-token", h(s.getAccountToken)},
 		{http.MethodPut, "/api/v1/accounts/{account_id}/media-user-token", h(s.setAccountToken)},
 		{http.MethodDelete, "/api/v1/accounts/{account_id}/media-user-token", h(s.clearAccountToken)},
+		{http.MethodGet, "/api/v1/accounts/{account_id}/subscription", h(s.getAccountSubscription)},
+		{http.MethodGet, "/api/v1/accounts/{account_id}/devices", h(s.listAccountDevices)},
+		{http.MethodDelete, "/api/v1/accounts/{account_id}/devices/{guid}", h(s.removeAccountDevice)},
 		{http.MethodGet, "/api/v1/library-sync", h(s.librarySyncStatus)},
 		{http.MethodPost, "/api/v1/library-sync/reset", h(s.librarySyncReset)},
 		// The literal status and sync segments are more specific than {kind}.

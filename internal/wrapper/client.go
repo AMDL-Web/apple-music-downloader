@@ -36,6 +36,8 @@ var (
 	ErrUnauthorized         = errors.New("unauthorized")
 	ErrTokenUnsupported     = errors.New("token unsupported")
 	ErrNoToken              = errors.New("no logged-in account")
+	ErrSessionExpired       = errors.New("session expired")
+	ErrDeviceLimitReached   = errors.New("device slot limit reached")
 )
 
 const (
@@ -51,10 +53,11 @@ type SampleDecrypter interface {
 
 // Instance describes one authenticated Apple Music account.
 type Instance struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Region string `json:"region"`
-	Ready  bool   `json:"ready"`
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Region     string `json:"region"`
+	Ready      bool   `json:"ready"`
+	NeedsLogin bool   `json:"needs_login,omitempty"`
 }
 
 // LoginResult is returned by StartLogin and SubmitTwoStepCode.
@@ -111,6 +114,101 @@ type Status struct {
 // or external wrapper processes.
 type Client struct {
 	mgr *amcore.Manager
+
+	stateMu          sync.RWMutex
+	expired          map[string]bool
+	onSessionExpired func(accountID string)
+}
+
+// SetSessionExpiredHandler registers a callback invoked whenever an account's
+// Store session is rejected by Apple with ErrSessionExpired.
+func (c *Client) SetSessionExpiredHandler(fn func(accountID string)) {
+	if c == nil {
+		return
+	}
+	c.stateMu.Lock()
+	c.onSessionExpired = fn
+	c.stateMu.Unlock()
+}
+
+func (c *Client) resolveAccountID(selector string) string {
+	if c == nil || c.mgr == nil {
+		return strings.TrimSpace(selector)
+	}
+	sel := strings.TrimSpace(selector)
+	accts := c.mgr.Accounts()
+	if sel == "" {
+		if len(accts) > 0 {
+			return accts[0].ID
+		}
+		return ""
+	}
+	for _, a := range accts {
+		if strings.EqualFold(a.ID, sel) || strings.EqualFold(a.Name, sel) || strings.EqualFold(a.Region, sel) {
+			return a.ID
+		}
+	}
+	return sel
+}
+
+func (c *Client) markSessionExpired(selector string) {
+	if c == nil {
+		return
+	}
+	id := c.resolveAccountID(selector)
+	if id == "" {
+		return
+	}
+	c.stateMu.Lock()
+	if c.expired == nil {
+		c.expired = make(map[string]bool)
+	}
+	changed := !c.expired[id]
+	c.expired[id] = true
+	cb := c.onSessionExpired
+	c.stateMu.Unlock()
+	if changed && cb != nil {
+		cb(id)
+	}
+}
+
+func (c *Client) clearSessionExpired(selector string) {
+	if c == nil {
+		return
+	}
+	id := c.resolveAccountID(selector)
+	if id == "" {
+		return
+	}
+	c.stateMu.Lock()
+	delete(c.expired, id)
+	c.stateMu.Unlock()
+}
+
+func (c *Client) isSessionExpired(id string) bool {
+	if c == nil {
+		return false
+	}
+	c.stateMu.RLock()
+	exp := c.expired[id]
+	c.stateMu.RUnlock()
+	return exp
+}
+
+func (c *Client) observeError(ctx context.Context, selector string, err error) {
+	if c == nil {
+		return
+	}
+	if selector == "" && ctx != nil {
+		selector = amcore.AccountFromContext(ctx)
+	}
+	if err == nil {
+		c.clearSessionExpired(selector)
+		return
+	}
+	if errors.Is(err, amcore.ErrSessionExpired) {
+		c.markSessionExpired(selector)
+	}
 }
 
 // OpenOptions configures Open for the in-process native Apple Music engine.
@@ -184,11 +282,13 @@ func (c *Client) Status(_ context.Context) (Status, error) {
 	}
 	instances := make([]Instance, 0, len(accts))
 	for _, a := range accts {
+		expired := c.isSessionExpired(a.ID)
 		instances = append(instances, Instance{
-			ID:     a.ID,
-			Name:   a.Name,
-			Region: a.Region,
-			Ready:  a.Ready,
+			ID:         a.ID,
+			Name:       a.Name,
+			Region:     a.Region,
+			Ready:      a.Ready && !expired,
+			NeedsLogin: expired || !a.Ready,
 		})
 	}
 	return Status{
@@ -210,6 +310,12 @@ func (c *Client) StartLogin(ctx context.Context, username, password string) (Log
 	if err != nil {
 		return LoginResult{}, mapError(err)
 	}
+	if res.Status == LoginStatusLoggedIn {
+		c.clearSessionExpired(username)
+		if res.Account != nil && res.Account.ID != "" {
+			c.clearSessionExpired(res.Account.ID)
+		}
+	}
 	return LoginResult{
 		Status:  res.Status,
 		LoginID: res.LoginID,
@@ -225,6 +331,12 @@ func (c *Client) SubmitTwoStepCode(ctx context.Context, loginID, code string) (L
 	if err != nil {
 		return LoginResult{}, mapError(err)
 	}
+	if res.Status == LoginStatusLoggedIn {
+		c.clearSessionExpired(loginID)
+		if res.Account != nil && res.Account.ID != "" {
+			c.clearSessionExpired(res.Account.ID)
+		}
+	}
 	return LoginResult{
 		Status:  res.Status,
 		LoginID: res.LoginID,
@@ -236,6 +348,7 @@ func (c *Client) Logout(_ context.Context, username string) error {
 	if c == nil || c.mgr == nil {
 		return ErrUnavailable
 	}
+	c.clearSessionExpired(username)
 	return mapError(c.mgr.RemoveAccount(username))
 }
 
@@ -244,6 +357,7 @@ func (c *Client) LogoutAccount(_ context.Context, id string) error {
 	if c == nil || c.mgr == nil {
 		return ErrUnavailable
 	}
+	c.clearSessionExpired(id)
 	return mapError(c.mgr.RemoveAccount(id))
 }
 
@@ -260,6 +374,7 @@ func (c *Client) MusicTokenWithRefresh(ctx context.Context, instance string, for
 		return TokenReply{}, ErrUnavailable
 	}
 	tok, err := c.mgr.MediaUserToken(ctx, instance, forceRefresh)
+	c.observeError(ctx, instance, err)
 	if err != nil {
 		if errors.Is(err, amcore.ErrNoAccount) || errors.Is(err, amcore.ErrAccountNotFound) {
 			return TokenReply{}, ErrNoToken
@@ -284,6 +399,7 @@ func (c *Client) M3U8(ctx context.Context, adamID string) (string, error) {
 		return "", ErrUnavailable
 	}
 	u, err := c.mgr.M3U8(ctx, adamID)
+	c.observeError(ctx, "", err)
 	if err != nil {
 		return "", mapError(err)
 	}
@@ -334,6 +450,7 @@ func (c *Client) fetchKeys(ctx context.Context, adamID string, keys []string) er
 	}
 	if len(uniq) == 1 {
 		_, err := c.mgr.Key(ctx, adamID, uniq[0])
+		c.observeError(ctx, "", err)
 		return mapError(err)
 	}
 	var (
@@ -346,6 +463,7 @@ func (c *Client) fetchKeys(ctx context.Context, adamID string, keys []string) er
 		go func(keyURI string) {
 			defer wg.Done()
 			if _, err := c.mgr.Key(ctx, adamID, keyURI); err != nil {
+				c.observeError(ctx, "", err)
 				mu.Lock()
 				if firstErr == nil {
 					firstErr = mapError(err)
@@ -364,6 +482,7 @@ func (c *Client) Key(ctx context.Context, adamID, keyURI string) (SampleDecrypte
 		return nil, ErrUnavailable
 	}
 	k, err := c.mgr.Key(ctx, adamID, keyURI)
+	c.observeError(ctx, "", err)
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -403,10 +522,47 @@ func (c *Client) Check(ctx context.Context, selector string) (amcore.CheckResult
 		return amcore.CheckResult{}, ErrUnavailable
 	}
 	res, err := c.mgr.Check(ctx, selector)
+	c.observeError(ctx, selector, err)
 	if err != nil {
 		return amcore.CheckResult{}, mapError(err)
 	}
 	return res, nil
+}
+
+// SubscriptionStatus queries the Apple Music subscription state of selector.
+func (c *Client) SubscriptionStatus(ctx context.Context, selector string) (amcore.SubscriptionStatus, error) {
+	if c == nil || c.mgr == nil {
+		return amcore.SubscriptionStatus{}, ErrUnavailable
+	}
+	res, err := c.mgr.SubscriptionStatus(ctx, selector)
+	c.observeError(ctx, selector, err)
+	if err != nil {
+		return amcore.SubscriptionStatus{}, mapError(err)
+	}
+	return res, nil
+}
+
+// ListDeviceSlots lists all remote device slots bound to selector (10 max).
+func (c *Client) ListDeviceSlots(ctx context.Context, selector string) (*amcore.DeviceSlotList, error) {
+	if c == nil || c.mgr == nil {
+		return nil, ErrUnavailable
+	}
+	res, err := c.mgr.ListDeviceSlots(ctx, selector)
+	c.observeError(ctx, selector, err)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return res, nil
+}
+
+// RemoveDeviceSlot unbinds a remote device slot by GUID from selector.
+func (c *Client) RemoveDeviceSlot(ctx context.Context, selector, guid string) error {
+	if c == nil || c.mgr == nil {
+		return ErrUnavailable
+	}
+	err := c.mgr.RemoveDeviceSlot(ctx, selector, guid)
+	c.observeError(ctx, selector, err)
+	return mapError(err)
 }
 
 func mapError(err error) error {
@@ -414,6 +570,10 @@ func mapError(err error) error {
 		return nil
 	}
 	switch {
+	case errors.Is(err, amcore.ErrSessionExpired):
+		return fmt.Errorf("%w: %v", ErrSessionExpired, err)
+	case errors.Is(err, amcore.ErrDeviceLimitReached):
+		return fmt.Errorf("%w: %v", ErrDeviceLimitReached, err)
 	case errors.Is(err, amcore.ErrCredentialsUnusable):
 		return fmt.Errorf("%w: %v", ErrCredentialsUnusable, err)
 	case errors.Is(err, amcore.ErrAuthenticationFailed):

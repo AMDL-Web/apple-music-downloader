@@ -6,8 +6,19 @@ import (
 	"net/http"
 	"strings"
 
+	amcore "github.com/SyngUp/amcore-hiro-go"
+
 	"amdl/internal/wrapper"
 )
+
+// NativeAccountManager is an optional capability implemented by the in-process
+// native engine (*wrapper.Client) to inspect Apple Music subscription status
+// and manage Apple's 10-device remote slots.
+type NativeAccountManager interface {
+	SubscriptionStatus(ctx context.Context, selector string) (amcore.SubscriptionStatus, error)
+	ListDeviceSlots(ctx context.Context, selector string) (*amcore.DeviceSlotList, error)
+	RemoveDeviceSlot(ctx context.Context, selector, guid string) error
+}
 
 // WrapperService is the wrapper client: account status, login with an optional
 // two-step code, and logout. The last three need a wrapper-manager; a bare
@@ -143,6 +154,10 @@ func writeWrapperError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusServiceUnavailable, CodeWrapperUnauthorized, err.Error())
 	case errors.Is(err, wrapper.ErrCredentialsUnusable), errors.Is(err, wrapper.ErrInvalidTwoStepCode):
 		writeError(w, http.StatusBadRequest, CodeInvalidRequest, err.Error())
+	case errors.Is(err, wrapper.ErrSessionExpired):
+		writeError(w, http.StatusUnauthorized, CodeSessionExpired, err.Error())
+	case errors.Is(err, wrapper.ErrDeviceLimitReached):
+		writeError(w, http.StatusConflict, CodeDeviceLimitReached, err.Error())
 	case errors.Is(err, wrapper.ErrAuthenticationFailed):
 		writeError(w, http.StatusUnauthorized, CodeAuthenticationFailed, err.Error())
 	case errors.Is(err, wrapper.ErrAlreadyLoggedIn):

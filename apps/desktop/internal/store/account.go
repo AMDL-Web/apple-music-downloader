@@ -237,8 +237,149 @@ func (s *Store) DeleteAccount(id, label string) {
 				return
 			}
 			s.Server.Accounts = slices.DeleteFunc(s.Server.Accounts, func(a client.Account) bool { return a.ID == id })
+			delete(s.AccountSubs, id)
 			s.setNotice(locales.StoreRemovedItem(label), false)
 			s.refreshAccounts()
+		})
+	}()
+}
+
+// AccountSubState holds the last fetched Apple Music subscription status for one account.
+type AccountSubState struct {
+	Loading   bool
+	CheckedAt time.Time
+	Sub       *client.AccountSubscription
+	Err       string
+}
+
+// DeviceSlotsState holds the state of the "Manage Devices" modal dialog.
+type DeviceSlotsState struct {
+	Open         bool
+	AccountID    string
+	Label        string
+	Loading      bool
+	RemovingGUID string
+	Err          string
+	List         *client.DeviceSlotList
+}
+
+const subCacheTTL = 10 * time.Minute
+
+// EnsureAccountSubscription fetches an account's subscription status at most
+// once per subCacheTTL unless force is true.
+func (s *Store) EnsureAccountSubscription(id string, force bool) {
+	c, ctx := s.client, s.ctx
+	if c == nil || id == "" {
+		return
+	}
+	if s.AccountSubs == nil {
+		s.AccountSubs = map[string]AccountSubState{}
+	}
+	cur := s.AccountSubs[id]
+	if cur.Loading {
+		return
+	}
+	if !force && !cur.CheckedAt.IsZero() && s.now().Sub(cur.CheckedAt) < subCacheTTL {
+		return
+	}
+	cur.Loading = true
+	s.AccountSubs[id] = cur
+	go func() {
+		sub, err := c.AccountSubscription(ctx, id)
+		s.postIf(ctx, func() {
+			if s.AccountSubs == nil {
+				s.AccountSubs = map[string]AccountSubState{}
+			}
+			st := AccountSubState{CheckedAt: s.now()}
+			if err != nil {
+				st.Err = Reason(err)
+				if client.ErrorCode(err) == "session_expired" {
+					s.refreshAccounts()
+				}
+			} else {
+				cp := sub
+				st.Sub = &cp
+			}
+			s.AccountSubs[id] = st
+		})
+	}()
+}
+
+// OpenDeviceSlots opens the Manage Devices modal for account id and loads its slots.
+func (s *Store) OpenDeviceSlots(id, label string) {
+	s.DeviceSlots = DeviceSlotsState{
+		Open:      true,
+		AccountID: id,
+		Label:     label,
+	}
+	s.RefreshDeviceSlots()
+}
+
+// CloseDeviceSlots closes the Manage Devices modal.
+func (s *Store) CloseDeviceSlots() {
+	s.DeviceSlots.Open = false
+	s.DeviceSlots.RemovingGUID = ""
+}
+
+// RefreshDeviceSlots reloads remote device slots for the open dialog's account.
+func (s *Store) RefreshDeviceSlots() {
+	c, ctx := s.client, s.ctx
+	id := s.DeviceSlots.AccountID
+	if c == nil || id == "" || s.DeviceSlots.Loading {
+		return
+	}
+	s.DeviceSlots.Loading = true
+	s.DeviceSlots.Err = ""
+	go func() {
+		list, err := c.AccountDevices(ctx, id)
+		s.postIf(ctx, func() {
+			if s.DeviceSlots.AccountID != id {
+				return
+			}
+			s.DeviceSlots.Loading = false
+			if err != nil {
+				s.DeviceSlots.Err = Reason(err)
+				if client.ErrorCode(err) == "session_expired" {
+					s.refreshAccounts()
+				}
+				return
+			}
+			cp := list
+			s.DeviceSlots.List = &cp
+		})
+	}()
+}
+
+// RemoveDeviceSlot unbinds a single device slot by GUID and refreshes the list.
+func (s *Store) RemoveDeviceSlot(guid, name string) {
+	c, ctx := s.client, s.ctx
+	id := s.DeviceSlots.AccountID
+	if c == nil || id == "" || guid == "" || s.DeviceSlots.RemovingGUID != "" {
+		return
+	}
+	s.DeviceSlots.RemovingGUID = guid
+	s.DeviceSlots.Err = ""
+	go func() {
+		_, err := c.RemoveAccountDevice(ctx, id, guid)
+		s.postIf(ctx, func() {
+			if s.DeviceSlots.AccountID != id {
+				return
+			}
+			s.DeviceSlots.RemovingGUID = ""
+			if err != nil {
+				reason := Reason(err)
+				s.DeviceSlots.Err = locales.AccountDeviceRemoveFailed(reason)
+				s.setNotice(s.DeviceSlots.Err, true)
+				if client.ErrorCode(err) == "session_expired" {
+					s.refreshAccounts()
+				}
+				return
+			}
+			if name == "" {
+				name = guid
+			}
+			s.setNotice(locales.AccountDeviceRemovedNotice(name), false)
+			s.RefreshDeviceSlots()
 		})
 	}()
 }

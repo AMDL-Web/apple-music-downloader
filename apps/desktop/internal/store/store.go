@@ -188,6 +188,10 @@ type Store struct {
 	Config Config
 	// Login is the Apple Music sign-in Settings runs.
 	Login Login
+	// AccountSubs caches Apple Music subscription probes per account ID.
+	AccountSubs map[string]AccountSubState
+	// DeviceSlots holds the state of the "Manage Devices" dialog.
+	DeviceSlots DeviceSlotsState
 	// accountOps counts the account changes waiting for their answer.
 	accountOps int
 	// accountsRead is when the accounts were last read, by WatchAccounts or
@@ -246,6 +250,8 @@ func (s *Store) reset() {
 	s.Omni.reset()
 	s.Search.reset()
 	s.Server, s.Config, s.Login, s.accountOps = Server{}, Config{}, Login{}, 0
+	s.AccountSubs = map[string]AccountSubState{}
+	s.DeviceSlots = DeviceSlotsState{}
 	s.accountsRead, s.accountsReading = time.Time{}, false
 	s.Records.reset()
 	s.Queue.reset()

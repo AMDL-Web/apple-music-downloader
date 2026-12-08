@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
+
+	amcore "github.com/SyngUp/amcore-hiro-go"
 
 	"amdl/internal/accounts"
 	"amdl/internal/db"
@@ -214,4 +217,86 @@ func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request) {
 	s.librarySync.Forget(id)
 	s.tokens.RefreshSoon()
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": id, "logged_out": loggedOut})
+}
+
+func (s *Server) nativeAccountManager(w http.ResponseWriter) (NativeAccountManager, bool) {
+	mgr, ok := s.wrapper.(NativeAccountManager)
+	if !ok || mgr == nil {
+		writeError(w, http.StatusNotImplemented, CodeLoginUnsupported, "native account management is unavailable")
+		return nil, false
+	}
+	return mgr, true
+}
+
+// getAccountSubscription answers GET /accounts/{account_id}/subscription.
+func (s *Server) getAccountSubscription(w http.ResponseWriter, r *http.Request) {
+	mgr, ok := s.nativeAccountManager(w)
+	if !ok {
+		return
+	}
+	id := r.PathValue("account_id")
+	if _, found, err := s.findAccount(r.Context(), id); err != nil {
+		writeStoreError(w, "list accounts", err)
+		return
+	} else if !found {
+		writeError(w, http.StatusNotFound, CodeAccountNotFound, "no account has id "+id)
+		return
+	}
+	sub, err := mgr.SubscriptionStatus(r.Context(), id)
+	if err != nil {
+		writeWrapperError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, sub)
+}
+
+// listAccountDevices answers GET /accounts/{account_id}/devices.
+func (s *Server) listAccountDevices(w http.ResponseWriter, r *http.Request) {
+	mgr, ok := s.nativeAccountManager(w)
+	if !ok {
+		return
+	}
+	id := r.PathValue("account_id")
+	if _, found, err := s.findAccount(r.Context(), id); err != nil {
+		writeStoreError(w, "list accounts", err)
+		return
+	} else if !found {
+		writeError(w, http.StatusNotFound, CodeAccountNotFound, "no account has id "+id)
+		return
+	}
+	slots, err := mgr.ListDeviceSlots(r.Context(), id)
+	if err != nil {
+		writeWrapperError(w, err)
+		return
+	}
+	if slots.Slots == nil {
+		slots.Slots = []amcore.DeviceSlot{}
+	}
+	writeJSON(w, http.StatusOK, slots)
+}
+
+// removeAccountDevice answers DELETE /accounts/{account_id}/devices/{guid}.
+func (s *Server) removeAccountDevice(w http.ResponseWriter, r *http.Request) {
+	mgr, ok := s.nativeAccountManager(w)
+	if !ok {
+		return
+	}
+	id := r.PathValue("account_id")
+	guid := strings.TrimSpace(r.PathValue("guid"))
+	if guid == "" {
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "device guid is required")
+		return
+	}
+	if _, found, err := s.findAccount(r.Context(), id); err != nil {
+		writeStoreError(w, "list accounts", err)
+		return
+	} else if !found {
+		writeError(w, http.StatusNotFound, CodeAccountNotFound, "no account has id "+id)
+		return
+	}
+	if err := mgr.RemoveDeviceSlot(r.Context(), id, guid); err != nil {
+		writeWrapperError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"removed": guid})
 }

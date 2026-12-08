@@ -239,6 +239,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 	manager.SetCatalog(downloader)
 	manager.SetStorefronts(tokens)
 	accountService := accounts.New(store, wrapperClient, tokens, cfgStore.Get, logSystem.Logger.With("component", "accounts"))
+	wrapperClient.SetSessionExpiredHandler(func(string) {
+		accountService.Nudge()
+	})
 	// Tokens and storefronts are known before the first discovery answers.
 	// Startup store work runs to completion even if a signal has already
 	// arrived, as recovery below does.
