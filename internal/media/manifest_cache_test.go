@@ -167,4 +167,27 @@ func TestSelectEnhancedStreamReusesExtendedAssetURLsForNonHiResAndCappedALAC(t *
 			t.Fatal("wantsDeviceManifest(ec3) = true, want false")
 		}
 	})
+
+	t.Run("missing codec in web enhancedHls falls back to native device m3u8", func(t *testing.T) {
+		t.Parallel()
+		var m3u8Calls atomic.Int32
+		d := newTestDownloader(&Downloader{
+			cfg: config.Default(),
+			wrapper: fakeDownloaderWrapper{
+				status: readyWrapper,
+				m3u8Hook: func(_ context.Context, _ string) (string, error) {
+					m3u8Calls.Add(1)
+					return deviceMaster, nil
+				},
+			},
+		})
+		// Request ec3 which is not in webMaster; selectEnhancedStream must fall
+		// back once to deviceMaster before reporting codecNotFound.
+		_, _ = d.selectEnhancedStream(context.Background(), "jp", applemusic.Song{
+			ID: "song-fallback-codec", EnhancedHLS: webMaster, HiResLossless: false,
+		}, "ec3")
+		if m3u8Calls.Load() != 1 {
+			t.Fatalf("wrapper M3U8 called %d time(s) on web codecNotFound fallback, want 1", m3u8Calls.Load())
+		}
+	})
 }

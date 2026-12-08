@@ -133,6 +133,9 @@ func (d *Downloader) querySongQualities(ctx context.Context, storefront string, 
 	variants, _, err := retryValue(ctx, d.cfg.Download.MaxAttempts, retryBackoff, func(int) ([]variant, error) {
 		masterURL, err := d.resolveEnhancedMaster(ctx, storefront, song)
 		if err != nil {
+			if errors.Is(err, applemusic.ErrNoEnhancedHLS) && strings.TrimSpace(song.EnhancedHLS) != "" {
+				return fetchMasterVariants(ctx, d.http, song.EnhancedHLS, d.requestGate)
+			}
 			return nil, err
 		}
 		variants, err := fetchMasterVariants(ctx, d.http, masterURL, d.requestGate)

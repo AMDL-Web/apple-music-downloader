@@ -111,12 +111,13 @@ func (d *Downloader) selectEnhancedStream(ctx context.Context, storefront string
 		if err == nil {
 			return info, nil
 		}
-		if ctx.Err() != nil || errors.As(err, &notFound) || d.wrapper == nil {
+		if ctx.Err() != nil || d.wrapper == nil {
 			return selectedMediaInfo{}, fmt.Errorf("select %s media: %w", codec, err)
 		}
-		// The web catalog's enhancedHls URL failed to load (e.g. stale/404);
-		// fall back once to the native device subPlaybackDispatch manifest.
-		logging.FromContext(ctx, d.logger).Warn("catalog enhancedHls fetch failed; falling back to native device m3u8",
+		// The web catalog's enhancedHls URL failed to load (e.g. stale/404) or
+		// omitted the requested codec rendition; fall back once to the native
+		// device subPlaybackDispatch manifest before giving up.
+		logging.FromContext(ctx, d.logger).Warn("catalog enhancedHls unavailable for codec; falling back to native device m3u8",
 			"song_id", song.ID, "codec", codec, "error", err)
 	}
 	masterURL, err := d.resolveEnhancedMaster(ctx, storefront, song)
