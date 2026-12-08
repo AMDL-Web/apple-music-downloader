@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -604,7 +605,7 @@ func (a *App) queueList(k *Tokens, tab store.Tab, compact func() bool) {
 	key := queueScrollKey(tab)
 	st := a.queueListState(tab)
 
-	itemsFn := func() []queueListItem {
+	items := ui.NewMemoFunc(func() []queueListItem {
 		_ = a.sig.rev.Get()
 		snap := a.queueTabSnapshot(tab, false)
 		l := s.Queue.List(tab)
@@ -634,12 +635,12 @@ func (a *App) queueList(k *Tokens, tab store.Tab, compact func() bool) {
 			items = append(items, queueListItem{part: partMore, key: "more"})
 		}
 		return items
-	}
+	}, slices.Equal)
 
 	// The list fades under the bar above it (fadeEdges), over the ground,
 	// not the backdrop behind the page.
 	ui.Box().Key("queue-area-"+key).Style(style.Grow(1), style.MinHeight(0), style.Background(k.Ground)).Children(func() {
-		list := ui.List(itemsFn, func(it queueListItem) string { return it.key }, func(it queueListItem, _ ui.ListRow) {
+		list := ui.List(items, func(it queueListItem) string { return it.key }, func(it queueListItem, _ ui.ListRow) {
 			switch it.part {
 			case partMore:
 				ui.Row().Key("more").Style(style.Height(44), style.Gap(10), style.Justify(style.Center), style.Align(style.Center)).Children(func() {
@@ -664,8 +665,8 @@ func (a *App) queueList(k *Tokens, tab store.Tab, compact func() bool) {
 					})
 				})
 			}
-		}).Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0))
-		listEl := list.Key(key).TrackScroll(st)
+		}).EstimatedRowHeight(72)
+		listEl := list.Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).Key(key).TrackScroll(st)
 		a.watchScroll(key, st)
 		a.fadeEdges(listEl, st)
 		a.noteView(listEl)

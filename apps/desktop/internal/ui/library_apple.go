@@ -369,7 +369,10 @@ func (a *App) appleItemByID(id string) (domain.AppleLibraryItem, bool) {
 func (a *App) appleSongsFor(k *Tokens, acct string, curFilter func() string) {
 	key := appleListKey(acct, "songs")
 	st := a.appleListState(acct, "songs")
-	idsFn := func() []string {
+	// Memoize the ID list with slice equality so unrelated a.Sync() ticks
+	// (artwork loads, SSE progress, account polls) do not re-trigger ui.List
+	// setItems and wipe its measured row-height cache mid-scroll.
+	ids := ui.NewMemoFunc(func() []string {
 		_ = a.sig.rev.Get()
 		items := filterAppleItems(a.Store.Library.Apple.Items, curFilter())
 		ids := make([]string, len(items))
@@ -377,14 +380,14 @@ func (a *App) appleSongsFor(k *Tokens, acct string, curFilter func() string) {
 			ids[i] = it.ID
 		}
 		return ids
-	}
+	}, slices.Equal)
 	ui.Box().Key("apple-area-"+key).Style(style.Grow(1), style.MinHeight(0)).Children(func() {
-		list := ui.List(idsFn, func(id string) string { return id }, func(id string, _ ui.ListRow) {
+		list := ui.List(ids, func(id string) string { return id }, func(id string, _ ui.ListRow) {
 			if it, ok := a.appleItemByID(id); ok {
 				a.appleRow(k, it)
 			}
-		}).Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0))
-		listEl := list.Key("apple-" + key).TrackScroll(st)
+		}).EstimatedRowHeight(58)
+		listEl := list.Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).Key("apple-" + key).TrackScroll(st)
 		a.watchScroll("apple-"+key, st)
 		a.fadeEdges(listEl, st)
 		a.noteView(listEl)
@@ -394,6 +397,19 @@ func (a *App) appleSongsFor(k *Tokens, acct string, curFilter func() string) {
 // appleGridGapY is the room between two rows of the Apple grid, as between
 // home's rows of tiles.
 const appleGridGapY = 24
+
+// appleGridRowChrome is the upper-bound vertical overhead of an Apple grid row
+// beyond its square cover: 10px cover-to-text gap, up to 2 lines of 13px title,
+// 3px gap, 1 line of 12px subtitle, and appleGridGapY bottom padding.
+const appleGridRowChrome = 92
+
+func appleGridEstimatedRowHeight(listWidth float32) float32 {
+	w := listWidth - 2*libraryPadX
+	if w <= 0 {
+		return tileMin + appleGridRowChrome
+	}
+	return tileSize(w, 0) + appleGridRowChrome
+}
 
 const maxAppleGridCols = 16
 
@@ -411,7 +427,7 @@ func (a *App) appleGridFor(k *Tokens, acct, kind string, curFilter func() string
 	key := appleListKey(acct, kind)
 	st := a.appleListState(acct, kind)
 
-	rowsFn := func() []appleGridRow {
+	rows := ui.NewMemoFunc(func() []appleGridRow {
 		_ = a.sig.rev.Get()
 		items := filterAppleItems(a.Store.Library.Apple.Items, curFilter())
 		width := a.pageWidth() - 2*libraryPadX
@@ -442,10 +458,10 @@ func (a *App) appleGridFor(k *Tokens, acct, kind string, curFilter func() string
 			rows = append(rows, row)
 		}
 		return rows
-	}
+	}, slices.Equal)
 
 	ui.Box().Key("apple-area-"+key).Style(style.Grow(1), style.MinHeight(0)).Children(func() {
-		list := ui.List(rowsFn, func(r appleGridRow) string { return r.key }, func(r appleGridRow, _ ui.ListRow) {
+		list := ui.List(rows, func(r appleGridRow) string { return r.key }, func(r appleGridRow, _ ui.ListRow) {
 			ui.Row().Style(style.Padding(0, libraryPadX, appleGridGapY, libraryPadX), style.Gap(tileGap), style.Align(style.Start)).Children(func() {
 				for _, id := range r.ids[:r.count] {
 					if it, ok := a.appleItemByID(id); ok {
@@ -453,8 +469,11 @@ func (a *App) appleGridFor(k *Tokens, acct, kind string, curFilter func() string
 					}
 				}
 			})
-		}).Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0))
-		listEl := list.Key("apple-" + key).TrackScroll(st)
+		}).EstimatedRowHeight(appleGridEstimatedRowHeight(ui.Untrack(a.pageWidth)))
+		list.OnWidth(func(w float32) {
+			list.EstimatedRowHeight(appleGridEstimatedRowHeight(w))
+		})
+		listEl := list.Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).Key("apple-" + key).TrackScroll(st)
 		a.watchScroll("apple-"+key, st)
 		a.fadeEdges(listEl, st)
 		a.noteView(listEl)

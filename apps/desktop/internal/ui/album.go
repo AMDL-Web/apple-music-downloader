@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -184,7 +185,7 @@ func (a *App) albumTracks(k *Tokens, accent func() style.Color, bar *ui.Animated
 	}
 	st := a.albumListState(listKey)
 
-	rowsFn := func() []albumRow {
+	rows := ui.NewMemoFunc(func() []albumRow {
 		_ = a.sig.rev.Get()
 		al := &s.Search.Album.Album
 		if al.DiscCount > 1 {
@@ -202,10 +203,10 @@ func (a *App) albumTracks(k *Tokens, accent func() style.Color, bar *ui.Animated
 			rows[i] = albumRow{key: fmt.Sprintf("%s#%d", t.ID, i), trackID: t.ID, trackIdx: i}
 		}
 		return rows
-	}
+	}, slices.Equal)
 
 	ui.Box().Key("album-area").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
-		list := ui.List(rowsFn, func(r albumRow) string { return r.key }, func(r albumRow, _ ui.ListRow) {
+		list := ui.List(rows, func(r albumRow) string { return r.key }, func(r albumRow, _ ui.ListRow) {
 			ui.Column().Style(style.Width(style.Fill), style.Padding(0, scrollGutter, 0, 0)).Children(func() {
 				if r.trackIdx < 0 {
 					top := float32(18)
@@ -238,8 +239,8 @@ func (a *App) albumTracks(k *Tokens, accent func() style.Color, bar *ui.Animated
 					return t
 				}, r.key, r.trackIdx, accent, bar)
 			})
-		}).Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0))
-		listEl := list.Key("album").TrackScroll(st)
+		}).EstimatedRowHeight(56)
+		listEl := list.Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).Key("album").TrackScroll(st)
 		a.watchScroll("album", st)
 		a.fadeEdges(listEl, st)
 	})
