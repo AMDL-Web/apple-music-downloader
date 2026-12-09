@@ -46,6 +46,11 @@ on:
         required: false
         type: string
         default: ''
+      draft:
+        description: 'Keep the GitHub Release as a Draft (skips public publish, Homebrew/Scoop, Docker, and issue callbacks)'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -61,6 +66,7 @@ jobs:
     outputs:
       version: ${{ steps.meta.outputs.version }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
+      draft: ${{ steps.meta.outputs.draft }}
       run_gates: ${{ steps.meta.outputs.run_gates }}
       publish_docker: ${{ steps.meta.outputs.publish_docker }}
       commit: ${{ steps.meta.outputs.commit }}
@@ -76,6 +82,7 @@ jobs:
           REPO: ${{ github.repository }}
           GITHUB_REF_FULL: ${{ github.ref }}
           INPUT_VERSION: ${{ github.event.inputs.version }}
+          INPUT_DRAFT: ${{ github.event.inputs.draft }}
           INPUT_RUN_GATES: ${{ github.event.inputs.run_gates }}
           INPUT_PUBLISH_DOCKER: ${{ github.event.inputs.publish_docker }}
           SOURCE_SHA: ${{ github.sha }}
@@ -132,10 +139,18 @@ jobs:
             PUBLISH_DOCKER=false
           fi
 
+          if [ "$INPUT_DRAFT" = "true" ]; then
+            DRAFT=true
+            PUBLISH_DOCKER=false
+          else
+            DRAFT=false
+          fi
+
           BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           {
             echo "version=$VERSION"
             echo "prerelease=$PRERELEASE"
+            echo "draft=$DRAFT"
             echo "run_gates=$RUN_GATES"
             echo "publish_docker=$PUBLISH_DOCKER"
             echo "commit=${SOURCE_SHA:0:8}"
@@ -544,6 +559,7 @@ jobs:
           REPO: ${{ github.repository }}
           VERSION: ${{ needs.prepare.outputs.version }}
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          DRAFT: ${{ needs.prepare.outputs.draft }}
           SOURCE_SHA: ${{ github.sha }}
         run: |
           set -eu
@@ -602,8 +618,10 @@ jobs:
             exit 1
           fi
 
-          # Publish atomically once every asset is verified.
-          if [ "$PRERELEASE" = "true" ]; then
+          # Publish atomically once every asset is verified, unless draft=true.
+          if [ "$DRAFT" = "true" ]; then
+            echo "Keeping $VERSION as a Draft release (draft=true)."
+          elif [ "$PRERELEASE" = "true" ]; then
             gh release edit "$VERSION" --repo "$REPO" --draft=false --prerelease --latest=false
           else
             gh release edit "$VERSION" --repo "$REPO" --draft=false --prerelease=false --latest
@@ -615,7 +633,7 @@ jobs:
   packaging:
     name: Publish to the Homebrew tap and the Scoop bucket
     needs: [prepare, publish]
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.publish.result == 'success' && vars.PACKAGING_PUBLISH == 'true' && needs.prepare.outputs.prerelease != 'true' }}
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.publish.result == 'success' && vars.PACKAGING_PUBLISH == 'true' && needs.prepare.outputs.prerelease != 'true' && needs.prepare.outputs.draft != 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -672,7 +690,7 @@ jobs:
   issue_release_callback:
     name: Notify released issues
     needs: [prepare, publish]
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.publish.result == 'success' && needs.prepare.outputs.prerelease != 'true' }}
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.publish.result == 'success' && needs.prepare.outputs.prerelease != 'true' && needs.prepare.outputs.draft != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
