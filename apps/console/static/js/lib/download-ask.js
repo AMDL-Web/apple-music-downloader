@@ -13,10 +13,10 @@ const LOSSLESS = ['lossless', 'hi-res-lossless'];
 const DOLBY = ['ec3', 'ac3'];
 
 /** The question's name for a codec: its name everywhere in the console (lib/overrides.js codecName). */
-export const CHOICE_LABEL = Object.fromEntries(['alac', 'ec3', 'ac3', 'aac', 'aac-binaural', 'aac-downmix', 'aac-lc'].map((c) => [c, codecName(c)]));
+export const CHOICE_LABEL = Object.fromEntries(['alac', 'ec3', 'ac3', 'aac', 'he', 'xhe', 'aac-binaural', 'aac-downmix', 'he-binaural', 'he-downmix'].map((c) => [c, codecName(c)]));
 
 // The codecs another slot may be, in the order the menu lists them.
-const SLOT_CODECS = ['alac', 'ec3', 'ac3', 'aac', 'aac-binaural', 'aac-downmix', 'aac-lc'];
+const SLOT_CODECS = ['alac', 'ec3', 'ac3', 'aac', 'he', 'xhe', 'aac-binaural', 'aac-downmix', 'he-binaural', 'he-downmix'];
 
 /**
  * The codecs to choose between, in the server's priority order (the first

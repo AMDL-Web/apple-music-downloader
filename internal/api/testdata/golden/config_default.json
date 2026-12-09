@@ -42,8 +42,9 @@
       "progress_event_interval_ms": 500,
       "quality_priority": [
         "alac",
-        "aac-lc"
+        "aac"
       ],
+      "radio_duration_seconds": 30,
       "save_album_cover": true,
       "save_artist_cover": true,
       "save_playlist_cover": true,
@@ -66,8 +67,7 @@
       "min_speed_kbps": 512
     },
     "wrapper": {
-      "address": "http://127.0.0.1:12340",
-      "login_timeout_seconds": 120,
+      "address": "",
       "timeout_seconds": 30,
       "token": ""
     }

@@ -2,7 +2,6 @@ package api
 
 import (
 	"net/http"
-	"net/url"
 	"runtime"
 	"time"
 
@@ -39,7 +38,6 @@ type systemInfo struct {
 // (pending_restart). It carries no credential.
 type systemStartup struct {
 	ConfigPath          string `json:"config_path"`
-	WrapperAddress      string `json:"wrapper_address"`
 	Listen              string `json:"listen"`
 	DatabasePath        string `json:"database_path"`
 	LogBufferSize       int    `json:"log_buffer_size"`
@@ -98,7 +96,6 @@ func (s *Server) systemInfo(w http.ResponseWriter, r *http.Request) {
 		StorageRelation: rel,
 		Startup: systemStartup{
 			ConfigPath:      s.configPath(),
-			WrapperAddress:  publicAddress(cfg.Wrapper.Address),
 			Listen:          cfg.Server.Listen,
 			DatabasePath:    domain.AbsolutePath(cfg.Database.Path),
 			LogBufferSize:   cfg.Logging.BufferSize,
@@ -117,18 +114,6 @@ func (s *Server) configPath() string {
 		return ""
 	}
 	return domain.AbsolutePath(s.cfg.Path())
-}
-
-// publicAddress drops what could carry a credential from a configured URL: the
-// user info, the query and the fragment. An address that does not parse is
-// reported empty rather than echoed.
-func publicAddress(address string) string {
-	u, err := url.Parse(address)
-	if err != nil {
-		return ""
-	}
-	u.User, u.RawQuery, u.Fragment = nil, "", ""
-	return u.String()
 }
 
 // clock returns the current time; tests replace Server.now.

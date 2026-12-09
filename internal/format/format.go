@@ -87,10 +87,24 @@ func Quality(codec string, bitDepth, sampleRate, bitrate int) string {
 		return "Atmos"
 	case "ac3":
 		return "Dolby Digital"
+	case "he":
+		if bitrate > 0 {
+			return fmt.Sprintf("HE-AAC %d", bitrate/1000)
+		}
+		return "HE-AAC"
+	case "xhe":
+		if bitrate > 0 {
+			return fmt.Sprintf("xHE-AAC %d", bitrate/1000)
+		}
+		return "xHE-AAC"
 	case "aac-binaural":
 		return "AAC Binaural"
 	case "aac-downmix":
 		return "AAC Downmix"
+	case "he-binaural":
+		return "HE-AAC Binaural"
+	case "he-downmix":
+		return "HE-AAC Downmix"
 	}
 	label := strings.ToUpper(codec)
 	if bitrate > 0 {

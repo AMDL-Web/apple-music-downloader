@@ -10,7 +10,7 @@ export const WORKER_CELLS_MAX = 24;
 export const STATS_DAYS = 14;
 
 const HOUR_MS = 60 * 60 * 1000;
-const KNOWN_CODECS = ['alac', 'aac', 'aac-binaural', 'aac-downmix', 'ec3', 'ac3', 'aac-lc'];
+const KNOWN_CODECS = ['alac', 'aac', 'he', 'aac-binaural', 'aac-downmix', 'ec3', 'ac3'];
 
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
 

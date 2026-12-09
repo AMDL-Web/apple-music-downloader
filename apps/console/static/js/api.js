@@ -18,11 +18,10 @@ export class ApiError extends Error {
 }
 
 const REQUEST_TIMEOUT_MS = 15000;
-// A login or 2FA answer comes within wrapper.login_timeout_seconds (120 s by
-// default) from a wrapper-manager, and within several minutes from a wrapper
-// amdl runs, which reboots its guest; keep in sync with client.LoginWait,
-// which console_test.go checks. A quality probe reads one master playlist per
-// track and has no server-side deadline. Both outlast the default bound.
+// A login or 2FA round-trip may wait for Apple authentication and two-step
+// verification; keep in sync with client.LoginWait, which console_test.go
+// checks. A quality probe reads one master playlist per track and has no
+// server-side deadline. Both outlast the default bound.
 const LOGIN_TIMEOUT_MS = 600000;
 const QUALITY_TIMEOUT_MS = 180000;
 // The server bounds a lookup at 15 s and a search at 10 s and answers 504;
@@ -108,9 +107,12 @@ export const getSystem = () => request('GET', '/api/v1/system');
 export const getStats = (days = 14) => request('GET', '/api/v1/stats', { days });
 export const getConfig = () => request('GET', '/api/v1/config');
 export const reloadConfig = () => request('POST', '/api/v1/config/reload');
-/** Probes connectivity for a candidate catalog_proxy URL or media_cdn_ip; resolves to {succeeded, latency_ms, detail?, error?}. */
-export const testNetworkConfig = (target, value) =>
-  request('POST', '/api/v1/config/test-network', undefined, { body: { target, value }, timeoutMs: LOOKUP_TIMEOUT_MS });
+/** Probes connectivity for a candidate catalog_proxy, media_cdn_ip, or remote_wrapper; resolves to {succeeded, latency_ms, detail?, error?}. */
+export const testNetworkConfig = (target, value, token) => {
+  const body = { target, value };
+  if (token) body.token = token;
+  return request('POST', '/api/v1/config/test-network', undefined, { body, timeoutMs: LOOKUP_TIMEOUT_MS });
+};
 /** Stops the server and starts it again in place (202); it does not answer until it is back up. */
 export const restartSystem = () => request('POST', '/api/v1/system/restart');
 /** Runs or returns a cached bounded R/W throughput probe for downloads_dir and temp_dir. */

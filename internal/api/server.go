@@ -58,10 +58,6 @@ type Deps struct {
 	// Hooks writes hooks.yaml for the hook routes that change it; nil
 	// answers them 503 feature_unavailable.
 	Hooks HooksService
-	// WrapperManaged is set when this process runs the wrapper itself
-	// (internal/wrapperhost): the process writes wrapper.address, so PUT
-	// /config refuses to change it.
-	WrapperManaged bool
 	// Restart asks the process to stop and start again (POST
 	// /system/restart); it must not block. Nil answers that route 503
 	// feature_unavailable.
@@ -98,9 +94,7 @@ type Server struct {
 	artistCacheMu     sync.Mutex
 	artistCache       map[string]cachedDiscography
 	hooks             HooksService
-	// wrapperManaged and restart are Deps.WrapperManaged and Deps.Restart.
-	wrapperManaged bool
-	restart        func()
+	restart           func()
 	// now is the clock of GET /system uptime and the GET /stats window and
 	// cache; nil means time.Now.
 	now        func() time.Time
@@ -108,10 +102,11 @@ type Server struct {
 	// readEvents reads a page of a job's events for the job event streams;
 	// nil reads the store. Tests make reads fail through it.
 	readEvents func(ctx context.Context, jobID string, afterID int64, limit int) ([]domain.Event, error)
-	// probeCatalogProxy and probeMediaCDNIP override POST /config/test-network
-	// probes in tests; nil runs the live network probes.
-	probeCatalogProxy func(ctx context.Context, proxyURL *url.URL) NetworkTestResult
-	probeMediaCDNIP   func(ctx context.Context, ip string) NetworkTestResult
+	// probeCatalogProxy, probeMediaCDNIP, and probeRemoteWrapper override
+	// POST /config/test-network probes in tests; nil runs the live probes.
+	probeCatalogProxy  func(ctx context.Context, proxyURL *url.URL) NetworkTestResult
+	probeMediaCDNIP    func(ctx context.Context, ip string) NetworkTestResult
+	probeRemoteWrapper func(ctx context.Context, cfg config.WrapperConfig) NetworkTestResult
 	// storageProbeSem serializes POST /system/storage-probe runs while honoring
 	// request cancellation; storageCacheMu protects storageCache so polled
 	// GET /system never blocks on a running probe.
@@ -154,7 +149,7 @@ func New(deps Deps) (*Server, error) {
 		logger: deps.Logger, logSystem: deps.Logging,
 		wrapper: deps.Wrapper, quality: deps.Quality, librarySync: deps.LibrarySync, accounts: deps.Accounts, appleLibrary: deps.AppleLibrary,
 		catalog: deps.Catalog, accountStorefront: deps.AccountStorefront, tokens: deps.Tokens, console: deps.Console, hooks: deps.Hooks,
-		wrapperManaged: deps.WrapperManaged, restart: deps.Restart,
+		restart:         deps.Restart,
 		storageProbeSem: make(chan struct{}, 1),
 	}
 	s.streams, s.endStreams = context.WithCancel(context.Background())
@@ -214,6 +209,9 @@ func (s *Server) routes() []route {
 		{http.MethodGet, "/api/v1/accounts/{account_id}/media-user-token", h(s.getAccountToken)},
 		{http.MethodPut, "/api/v1/accounts/{account_id}/media-user-token", h(s.setAccountToken)},
 		{http.MethodDelete, "/api/v1/accounts/{account_id}/media-user-token", h(s.clearAccountToken)},
+		{http.MethodGet, "/api/v1/accounts/{account_id}/subscription", h(s.getAccountSubscription)},
+		{http.MethodGet, "/api/v1/accounts/{account_id}/devices", h(s.listAccountDevices)},
+		{http.MethodDelete, "/api/v1/accounts/{account_id}/devices/{guid}", h(s.removeAccountDevice)},
 		{http.MethodGet, "/api/v1/library-sync", h(s.librarySyncStatus)},
 		{http.MethodPost, "/api/v1/library-sync/reset", h(s.librarySyncReset)},
 		// The literal status, sync, and download segments are more specific than {kind}.

@@ -8,6 +8,7 @@ import (
 
 	"amdl/internal/applemusic"
 	"amdl/internal/logging"
+	amcore "github.com/SyngUp/amcore-hiro-go"
 )
 
 // QualityRequest asks which qualities the tracks behind URL are offered in.
@@ -130,19 +131,17 @@ func (d *Downloader) queryTrackQualities(ctx context.Context, parsed applemusic.
 
 func (d *Downloader) querySongQualities(ctx context.Context, storefront string, song applemusic.Song) ([]QualityOption, error) {
 	variants, _, err := retryValue(ctx, d.cfg.Download.MaxAttempts, retryBackoff, func(int) ([]variant, error) {
-		// The inventory lists ALAC among the codecs, so it reads the master
-		// playlist an ALAC download would.
-		resolved, err := d.resolveEnhancedMaster(ctx, storefront, song, "alac", false)
+		masterURL, err := d.resolveEnhancedMaster(ctx, storefront, song)
 		if err != nil {
+			if errors.Is(err, applemusic.ErrNoEnhancedHLS) && strings.TrimSpace(song.EnhancedHLS) != "" {
+				return fetchMasterVariants(ctx, d.http, song.EnhancedHLS, d.requestGate)
+			}
 			return nil, err
 		}
-		if resolved.body != "" {
-			return parseMaster(resolved.body, resolved.url), nil
-		}
-		variants, err := fetchMasterVariants(ctx, d.http, resolved.url, d.requestGate)
-		if err != nil {
-			// The next attempt asks the wrapper again.
-			d.deviceManifests.forget(deviceManifestKey{storefront: storefront, songID: song.ID})
+		variants, err := fetchMasterVariants(ctx, d.http, masterURL, d.requestGate)
+		if err != nil && d.wrapper != nil {
+			// Evict a potentially stale master URL so the next attempt asks afresh.
+			d.wrapper.InvalidateM3U8(amcore.WithAccount(ctx, storefront), song.ID)
 		}
 		return variants, err
 	}, nil)
@@ -196,8 +195,12 @@ type qualitySpec struct {
 
 var qualitySpecs = []qualitySpec{
 	{id: "aac", label: "AAC", codec: "AAC", channels: 2},
+	{id: "he", label: "HE-AAC", codec: "HE-AAC", channels: 2},
+	{id: "xhe", label: "xHE-AAC", codec: "xHE-AAC", channels: 2},
 	{id: "aac-binaural", label: "AAC Binaural", codec: "AAC", channels: 2},
 	{id: "aac-downmix", label: "AAC Downmix", codec: "AAC", channels: 2},
+	{id: "he-binaural", label: "HE-AAC Binaural", codec: "HE-AAC", channels: 2},
+	{id: "he-downmix", label: "HE-AAC Downmix", codec: "HE-AAC", channels: 2},
 	{id: "alac", label: "Lossless", codec: "ALAC", channels: 2},
 	{id: "ec3", label: "Dolby Atmos", codec: "E-AC-3", channels: 16},
 	{id: "ac3", label: "Dolby Audio", codec: "AC-3", channels: 6},

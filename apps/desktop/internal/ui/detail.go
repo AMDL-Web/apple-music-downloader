@@ -434,7 +434,14 @@ func (a *App) trackRow(k *Tokens, initial domain.JobItem, r ui.ListRow, accent f
 				}
 				return s.Transparent
 			}),
-		)
+		).Tooltip(func() string {
+			_ = a.sig.rev.Get()
+			it, _ := curItem()
+			if it.Status == domain.ItemFailed {
+				return a.trackSubText(&it)
+			}
+			return ""
+		})
 		row.Children(func() {
 			monoFn(func() string {
 				_ = a.sig.rev.Get()
@@ -455,6 +462,9 @@ func (a *App) trackRow(k *Tokens, initial domain.JobItem, r ui.ListRow, accent f
 				it, _ := curItem()
 				if itemWaitActive(&it) != nil {
 					return k.Warn
+				}
+				if it.Status == domain.ItemFailed {
+					return k.Bad
 				}
 				return k.Muted
 			})
@@ -522,16 +532,23 @@ func formatALACDamageNote(dmg *domain.ALACDamage, sampleRate int) string {
 		}
 	}
 	if dmg.HasEscapeDamage() {
-		if dmg.Concealed {
+		switch {
+		case dmg.Concealed:
 			if where != "" {
 				return locales.TrackALACDamageConcealedNote(n, where)
 			}
 			return locales.TrackALACDamageConcealedNotePlain(n)
+		case dmg.Untouched():
+			if where != "" {
+				return locales.TrackALACDamageUntouchedNote(n, where)
+			}
+			return locales.TrackALACDamageUntouchedNotePlain(n)
+		default:
+			if where != "" {
+				return locales.TrackALACDamageNote(n, where)
+			}
+			return locales.TrackALACDamageNotePlain(n)
 		}
-		if where != "" {
-			return locales.TrackALACDamageNote(n, where)
-		}
-		return locales.TrackALACDamageNotePlain(n)
 	}
 	if where != "" {
 		return locales.TrackALACPatchedNote(n, where)
@@ -614,8 +631,14 @@ func trackSub(it *domain.JobItem) string {
 		return locales.TrackSubCodecRetry(q, it.Attempt, it.MaxAttempts)
 	case it.FileSize > 0:
 		return q + " · " + format.Bytes(it.FileSize)
-	case it.StatusMessage != "" && it.Status == domain.ItemFailed:
-		return it.StatusMessage
+	case it.Status == domain.ItemFailed && (it.Error != "" || it.StatusMessage != ""):
+		if msg := store.FriendlyDownloadError(it.Error); msg != "" && msg != it.Error {
+			return msg
+		}
+		if it.StatusMessage != "" {
+			return store.FriendlyDownloadError(it.StatusMessage)
+		}
+		return it.Error
 	case it.Status == domain.ItemResolving:
 		return locales.TrackSubFetchingMeta()
 	}

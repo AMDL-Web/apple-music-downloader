@@ -231,27 +231,33 @@ runs:
             done
             ;;
           Linux)
-            tgz=$(find apps/desktop/out/packages -maxdepth 1 -name "*-linux-amd64.tar.gz" | head -n 1)
-            deb=$(find apps/desktop/out/packages -maxdepth 1 -name "*.deb" | head -n 1)
-            test -f "$tgz"
-            test -f "$deb"
-            if tar -tzf "$tgz" | grep -q "/bin/ffmpeg$"; then
-              echo "::error::$tgz unexpectedly bundles ffmpeg"
-              exit 1
-            fi
+            for plat in $(printf '%s' "$PLATFORMS" | tr ',' ' '); do
+              arch="${plat#*/}"
+              tgz=$(find apps/desktop/out/packages -maxdepth 1 -name "*-linux-${arch}.tar.gz" | head -n 1)
+              deb=$(find apps/desktop/out/packages -maxdepth 1 -name "*_${arch}.deb" | head -n 1)
+              test -f "$tgz"
+              test -f "$deb"
+              if tar -tzf "$tgz" | grep -q "/bin/ffmpeg$"; then
+                echo "::error::$tgz unexpectedly bundles ffmpeg"
+                exit 1
+              fi
+            done
             ;;
           Windows)
-            exe=$(find apps/desktop/out/packages -maxdepth 1 -name "*-setup-*.exe" | head -n 1)
-            test -f "$exe"
             sevenz=$(command -v 7z || command -v 7zz)
-            if "$sevenz" l -slt "$exe" | tr '\\' '/' | grep -Fq "bin/ffmpeg.exe"; then
-              echo "::error::$exe unexpectedly bundles ffmpeg"
-              exit 1
-            fi
-            if [ "$SIGNED_UPDATES" = "true" ]; then
-              arc=$(find apps/desktop/out/packages -maxdepth 1 -name "*-windows-amd64.tar.gz" | head -n 1)
-              test -f "$arc"
-            fi
+            for plat in $(printf '%s' "$PLATFORMS" | tr ',' ' '); do
+              arch="${plat#*/}"
+              exe=$(find apps/desktop/out/packages -maxdepth 1 -name "*-setup-*-${arch}.exe" | head -n 1)
+              test -f "$exe"
+              if "$sevenz" l -slt "$exe" | tr '\\' '/' | grep -Fq "bin/ffmpeg.exe"; then
+                echo "::error::$exe unexpectedly bundles ffmpeg"
+                exit 1
+              fi
+              if [ "$SIGNED_UPDATES" = "true" ]; then
+                arc=$(find apps/desktop/out/packages -maxdepth 1 -name "*-windows-${arch}.tar.gz" | head -n 1)
+                test -f "$arc"
+              fi
+            done
             ;;
           *)
             echo "::error::unexpected TARGET_OS: $TARGET_OS"

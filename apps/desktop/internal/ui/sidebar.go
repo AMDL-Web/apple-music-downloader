@@ -290,6 +290,8 @@ func (a *App) serverState(k *Tokens) serverStatus {
 		st.word, st.tone = locales.SidebarOffline(), toneBad
 	case a.Store.Conn.Phase == client.Connecting:
 		st.word, st.tone = locales.SidebarConnecting(), toneWait
+	case slices.ContainsFunc(a.Store.Server.Accounts, func(acc client.Account) bool { return acc.DeviceLimitReached }):
+		st.word, st.tone = locales.SidebarAccountDeviceLimit(), toneWait
 	case slices.ContainsFunc(a.Store.Server.Accounts, func(acc client.Account) bool { return acc.NeedsLogin }):
 		st.word, st.tone = locales.SidebarAccountNeedsLogin(), toneWait
 	case a.Store.Server.Health != nil && a.Store.Server.Health.Status != "ok":
@@ -310,15 +312,14 @@ func (a *App) serverState(k *Tokens) serverStatus {
 // restart. Clicking opens Settings → Updates.
 func (a *App) updateSlot(k *Tokens) {
 	type updateKey struct {
-		show  bool
 		title string
 		sub   string
 	}
-	ui.DynamicOn(func() updateKey {
+	readKey := func() (updateKey, bool) {
 		_ = a.sig.rev.Get()
 		u := a.Updater
 		if u == nil || !u.HasPrompt() {
-			return updateKey{}
+			return updateKey{}, false
 		}
 		title, sub := locales.SidebarUpdateAvailable(), ""
 		if u.State == updater.PhaseReadyToRestart {
@@ -327,25 +328,45 @@ func (a *App) updateSlot(k *Tokens) {
 		} else if u.Available != nil {
 			sub = "v" + u.Available.Version
 		}
-		return updateKey{show: true, title: title, sub: sub}
-	}, func(uk updateKey) {
-		if !uk.show {
-			return
-		}
-		card := ui.ButtonBase().Key("update-prompt").Style(style.Margin(0, 0, 8, 0), style.Padding(9, 10), style.Gap(10), style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer)).Label(uk.title)
-		paintSideFill(card, k, k.AccentSoft, k.Track)
-		card.OnClick(func() {
-			a.GoSettings("updates")
+		return updateKey{title: title, sub: sub}, true
+	}
+	ui.Show(func() bool {
+		_, ok := readKey()
+		return ok
+	}, func() {
+		lastKey := ui.Untrack(func() updateKey {
+			uk, _ := readKey()
+			return uk
 		})
-		card.Children(func() {
-			ui.Box().Style(style.Width(30), style.Height(30), style.Radius(radiusInner), style.Background(k.Accent), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-				ui.Icon(icDown).Style(style.FontSize(15), style.TextColor(k.AccentInk))
-			})
-			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-				ui.Text(uk.title).Style(style.FontSize(12.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
-				if uk.sub != "" {
-					metaText(uk.sub, 10.5).Style(style.TextColor(k.Accent), style.SingleLine(true), style.Ellipsis("…"))
+		ui.Box().Key("update-slot-wrap").Style(
+			style.Padding(0, 0, 8, 0),
+			a.revealMotion(),
+		).Children(func() {
+			ui.DynamicOn(func() updateKey {
+				if uk, ok := readKey(); ok {
+					lastKey = uk
 				}
+				return lastKey
+			}, func(uk updateKey) {
+				if uk.title == "" {
+					return
+				}
+				card := ui.ButtonBase().Key("update-prompt").Style(style.Padding(9, 10), style.Gap(10), style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer)).Label(uk.title)
+				paintSideFill(card, k, k.AccentSoft, k.Track)
+				card.OnClick(func() {
+					a.GoSettings("updates")
+				})
+				card.Children(func() {
+					ui.Box().Style(style.Width(30), style.Height(30), style.Radius(radiusInner), style.Background(k.Accent), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+						ui.Icon(icDown).Style(style.FontSize(15), style.TextColor(k.AccentInk))
+					})
+					ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+						ui.Text(uk.title).Style(style.FontSize(12.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
+						if uk.sub != "" {
+							metaText(uk.sub, 10.5).Style(style.TextColor(k.Accent), style.SingleLine(true), style.Ellipsis("…"))
+						}
+					})
+				})
 			})
 		})
 	})
@@ -363,7 +384,13 @@ func (a *App) serverCard(k *Tokens) {
 		Label(locales.SidebarConnectionSettings())
 	paintSideFill(card, k, k.Wash, k.Track)
 	card.OnClick(func() {
-		a.GoSettings("connection")
+		if slices.ContainsFunc(a.Store.Server.Accounts, func(acc client.Account) bool {
+			return acc.DeviceLimitReached || acc.NeedsLogin
+		}) {
+			a.GoSettings("account")
+			return
+		}
+		a.GoSettings("status")
 	})
 	card.Children(func() {
 		ui.Box().Style(

@@ -282,6 +282,7 @@ type trackSubKey struct {
 	attempt, attempts    int
 	size                 int64
 	message              string
+	err                  string
 }
 
 // trackSubText is trackSub, made once for what it says. An active WaitNotice
@@ -292,10 +293,10 @@ func (a *App) trackSubText(it *domain.JobItem) string {
 		return locales.WaitReasonText(n.Code, itemWaitSeconds(n, a.uiCtx().Now()))
 	}
 	k := trackSubKey{codec: it.Codec, depth: it.BitDepth, rate: it.SampleRate, bitrate: it.Bitrate, status: it.Status,
-		attempt: it.Attempt, attempts: it.MaxAttempts, size: it.FileSize, message: it.StatusMessage}
+		attempt: it.Attempt, attempts: it.MaxAttempts, size: it.FileSize, message: it.StatusMessage, err: it.Error}
 	return a.texts.trackSub.of(k, func(k trackSubKey) string {
 		return trackSub(&domain.JobItem{Codec: k.codec, BitDepth: k.depth, SampleRate: k.rate, Bitrate: k.bitrate, Status: k.status,
-			Attempt: k.attempt, MaxAttempts: k.attempts, FileSize: k.size, StatusMessage: k.message})
+			Attempt: k.attempt, MaxAttempts: k.attempts, FileSize: k.size, StatusMessage: k.message, Error: k.err})
 	})
 }
 

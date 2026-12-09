@@ -101,40 +101,28 @@ type StorageProbeResult struct {
 	Temp             StorageDirProbe `json:"temp"`
 }
 
+// RemoteWrapperStatus describes the optional remote wrapper connection
+// (SyngUp/wrapper lite, multi-region wrapper-manager relay, or native-lite).
+type RemoteWrapperStatus struct {
+	Configured  bool     `json:"configured"`
+	Active      bool     `json:"active"`
+	Address     string   `json:"address,omitempty"`
+	Ready       bool     `json:"ready"`
+	Regions     []string `json:"regions,omitempty"`
+	ClientCount int      `json:"client_count,omitempty"`
+	Degraded    int      `json:"degraded,omitempty"`
+	CompactKey  bool     `json:"compact_key,omitempty"`
+	Error       string   `json:"error,omitempty"`
+}
+
 // WrapperStatus is the WrapperStatus schema.
 type WrapperStatus struct {
-	Ready          bool     `json:"ready"`
-	LoggedIn       bool     `json:"logged_in"`
-	Regions        []string `json:"regions"`
-	LoginSupported bool     `json:"login_supported"`
-	// Managed is set when the backend runs the wrapper on its machine.
-	Managed *ManagedWrapper `json:"managed,omitempty"`
-	// TokenSet says wrapper.token is set: the backend sends it as a bearer
-	// key to a wrapper behind a gateway or proxy.
-	TokenSet bool `json:"token_set"`
-}
-
-// ManagedWrapper is the ManagedWrapper schema.
-type ManagedWrapper struct {
-	Mode          string `json:"mode"`
-	Accel         string `json:"accel"`
-	AccelFallback bool   `json:"accel_fallback"`
-	QEMU          string `json:"qemu"`
-	Guest         string `json:"guest"`
-	LoginResidue  bool   `json:"login_residue"`
-	LastError     string `json:"last_error,omitempty"`
-	// Download is the host's download of the wrapper-lite payload, while
-	// mode is starting.
-	Download *WrapperDownload `json:"download,omitempty"`
-	// NativeAvailable is true when this host supports native-lite and an older
-	// QEMU or legacy native wrapper is currently installed.
-	NativeAvailable bool `json:"native_available,omitempty"`
-}
-
-// WrapperDownload is the WrapperDownload schema: a download's progress in bytes.
-type WrapperDownload struct {
-	DoneBytes  int64 `json:"done_bytes"`
-	TotalBytes int64 `json:"total_bytes"`
+	Ready          bool                 `json:"ready"`
+	LoggedIn       bool                 `json:"logged_in"`
+	Regions        []string             `json:"regions"`
+	LoginSupported bool                 `json:"login_supported"`
+	TokenSet       bool                 `json:"token_set,omitempty"`
+	Remote         *RemoteWrapperStatus `json:"remote,omitempty"`
 }
 
 // DownloadList is the DownloadList schema.

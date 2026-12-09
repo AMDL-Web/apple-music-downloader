@@ -94,7 +94,7 @@ function remember(cache, key, value) {
  * read with more() included; an error is never cached.
  */
 export function createSearcher({ search, onChange = () => {}, cache = new Map() }) {
-  let st = { term: '', status: 'idle', data: null, error: null, stale: false, more: {} };
+  let st = { term: '', storefront: '', status: 'idle', data: null, error: null, stale: false, more: {} };
   let ctrl = null;
   const moreCtrls = new Map();
   let disposed = false;
@@ -106,69 +106,77 @@ export function createSearcher({ search, onChange = () => {}, cache = new Map() 
     for (const c of moreCtrls.values()) c.abort();
     moreCtrls.clear();
   };
+  const keyOf = (term, sf) => (sf ? `${sf}\0${term}` : term);
 
-  function start(term) {
+  function start(term, sf = '') {
     if (ctrl) ctrl.abort();
     const mine = new AbortController();
     ctrl = mine;
-    set({ term, status: 'loading', data: st.data, error: null, stale: Boolean(st.data), more: {} });
+    set({ term, storefront: sf, status: 'loading', data: st.data, error: null, stale: Boolean(st.data), more: {} });
+    const query = sf ? { term, storefront: sf, limit: SEARCH_FIRST } : { term, limit: SEARCH_FIRST };
     Promise.resolve()
-      .then(unlessAborted(mine.signal, () => search({ term, limit: SEARCH_FIRST }, mine.signal)))
+      .then(unlessAborted(mine.signal, () => search(query, mine.signal)))
       .then(
         (data) => {
           if (ctrl !== mine || mine.signal.aborted) return;
           ctrl = null;
-          remember(cache, term, data);
-          set({ term, status: 'ready', data, error: null, stale: false, more: {} });
+          remember(cache, keyOf(term, sf), data);
+          set({ term, storefront: sf, status: 'ready', data, error: null, stale: false, more: {} });
         },
         (error) => {
           if (ctrl !== mine || mine.signal.aborted || ABORTED(error)) return;
           ctrl = null;
-          set({ term, status: 'error', data: null, error, stale: false, more: {} });
+          set({ term, storefront: sf, status: 'error', data: null, error, stale: false, more: {} });
         },
       );
   }
 
   return {
-    run(term) {
+    run(term, storefront = '') {
       const t = typeof term === 'string' ? term : '';
-      if (t === st.term && st.status !== 'idle' && st.status !== 'error') return;
+      const sf = typeof storefront === 'string' ? storefront.trim().toLowerCase() : '';
+      if (t === st.term && sf === st.storefront && st.status !== 'idle' && st.status !== 'error') return;
       abortMore();
       if (!t) {
         if (ctrl) ctrl.abort();
         ctrl = null;
-        set({ term: '', status: 'idle', data: null, error: null, stale: false, more: {} });
+        set({ term: '', storefront: sf, status: 'idle', data: null, error: null, stale: false, more: {} });
         return;
       }
-      if (cache.has(t)) {
+      const key = keyOf(t, sf);
+      if (cache.has(key)) {
         if (ctrl) ctrl.abort();
         ctrl = null;
-        const data = cache.get(t);
-        remember(cache, t, data);
-        set({ term: t, status: 'ready', data, error: null, stale: false, more: {} });
+        const data = cache.get(key);
+        remember(cache, key, data);
+        set({ term: t, storefront: sf, status: 'ready', data, error: null, stale: false, more: {} });
         return;
       }
-      start(t);
+      start(t, sf);
     },
     retry() {
-      if (st.term && st.status === 'error') start(st.term);
+      if (st.term && st.status === 'error') start(st.term, st.storefront);
     },
     more(group) {
       const data = st.status === 'ready' ? st.data : null;
       const g = data && data[group];
       if (!g || !g.next_offset || moreCtrls.has(group)) return;
       const term = st.term;
+      const sf = st.storefront;
       const mine = new AbortController();
       moreCtrls.set(group, mine);
       set({ ...st, more: { ...st.more, [group]: 'loading' } });
+      const query = sf
+        ? { term, storefront: sf, types: group, offset: g.next_offset, limit: SEARCH_MORE }
+        : { term, types: group, offset: g.next_offset, limit: SEARCH_MORE };
       Promise.resolve()
-        .then(unlessAborted(mine.signal, () => search({ term, types: group, offset: g.next_offset, limit: SEARCH_MORE }, mine.signal)))
+        .then(unlessAborted(mine.signal, () => search(query, mine.signal)))
         .then(
           (page) => {
             if (moreCtrls.get(group) !== mine || mine.signal.aborted) return;
             moreCtrls.delete(group);
             const next = { ...st.data, [group]: appendPage(st.data[group], page && page[group]) };
-            remember(cache, term, next);
+            remember(cache, keyOf(term, sf), next);
             const more = { ...st.more };
             delete more[group];
             set({ ...st, data: next, more });
@@ -203,7 +211,7 @@ export function createSearcher({ search, onChange = () => {}, cache = new Map() 
  *   albums, error, more}.
  */
 export function createArtistPages({ load, onChange = () => {}, cache = new Map() }) {
-  const empty = () => ({ id: '', include: 'all', primaryTotal: 0, sections: [], switching: false, status: 'idle', artist: null, albums: null, error: null, more: '' });
+  const empty = () => ({ id: '', storefront: '', include: 'all', primaryTotal: 0, sections: [], switching: false, status: 'idle', artist: null, albums: null, error: null, more: '' });
   let st = empty();
   let ctrl = null;
   let disposed = false;
@@ -215,20 +223,24 @@ export function createArtistPages({ load, onChange = () => {}, cache = new Map()
     if (ctrl) ctrl.abort();
     ctrl = null;
   };
-  const cacheKey = (id, include) => `${id}\0${include || 'all'}`;
-  const queryOf = (include, extra = {}) => (include && include !== 'all' ? { include, ...extra } : extra);
+  const cacheKey = (id, include, sf = '') => (sf ? `${sf}\0${id}\0${include || 'all'}` : `${id}\0${include || 'all'}`);
+  const queryOf = (include, sf, extra = {}) => {
+    const q = include && include !== 'all' ? { include, ...extra } : { ...extra };
+    if (sf) q.storefront = sf;
+    return q;
+  };
 
-  function first(id, include = 'all', switching = false) {
+  function first(id, include = 'all', switching = false, sf = '') {
     abort();
     const mine = new AbortController();
     ctrl = mine;
     if (switching) {
-      set({ ...st, id, include, switching: true, error: null, more: '' });
+      set({ ...st, id, storefront: sf, include, switching: true, error: null, more: '' });
     } else {
-      set({ ...empty(), id, include, status: 'loading' });
+      set({ ...empty(), id, storefront: sf, include, status: 'loading' });
     }
     Promise.resolve()
-      .then(unlessAborted(mine.signal, () => load(id, queryOf(include, { limit: ARTIST_PAGE }), mine.signal)))
+      .then(unlessAborted(mine.signal, () => load(id, queryOf(include, sf, { limit: ARTIST_PAGE }), mine.signal)))
       .then(
         (resp) => {
           if (ctrl !== mine || mine.signal.aborted) return;
@@ -236,43 +248,45 @@ export function createArtistPages({ load, onChange = () => {}, cache = new Map()
           const sections = Array.isArray(resp.sections) && resp.sections.length ? resp.sections : switching ? st.sections : [];
           const primaryTotal = typeof resp.primary_total === 'number' && (resp.primary_total > 0 || sections.length) ? resp.primary_total : switching ? st.primaryTotal : 0;
           const entry = { artist: resp.artist || st.artist, albums: appendPage(null, resp.albums), sections, primaryTotal };
-          remember(cache, cacheKey(id, include), entry);
-          set({ id, include, switching: false, status: 'ready', ...entry, error: null, more: '' });
+          remember(cache, cacheKey(id, include, sf), entry);
+          set({ id, storefront: sf, include, switching: false, status: 'ready', ...entry, error: null, more: '' });
         },
         (error) => {
           if (ctrl !== mine || mine.signal.aborted || ABORTED(error)) return;
           ctrl = null;
-          set({ ...st, id, include, switching: false, status: 'error', error, more: '' });
+          set({ ...st, id, storefront: sf, include, switching: false, status: 'error', error, more: '' });
         },
       );
   }
 
   return {
-    open(id) {
+    open(id, storefront = '') {
       const want = typeof id === 'string' ? id : '';
-      if (want === st.id && st.status !== 'idle') return;
+      const sf = typeof storefront === 'string' ? storefront.trim().toLowerCase() : '';
+      if (want === st.id && sf === st.storefront && st.status !== 'idle') return;
       abort();
       if (!want) {
         set(empty());
         return;
       }
-      const key = cacheKey(want, 'all');
+      const key = cacheKey(want, 'all', sf);
       if (cache.has(key)) {
         const entry = cache.get(key);
-        set({ id: want, include: 'all', switching: false, status: 'ready', ...entry, error: null, more: '' });
+        set({ id: want, storefront: sf, include: 'all', switching: false, status: 'ready', ...entry, error: null, more: '' });
         return;
       }
-      first(want, 'all', false);
+      first(want, 'all', false, sf);
     },
     select(include) {
       if (!st.id) return;
       const want = include || 'all';
       if (want === st.include && !st.switching && st.status === 'ready') return;
-      const key = cacheKey(st.id, want);
+      const key = cacheKey(st.id, want, st.storefront);
       if (cache.has(key)) {
         const entry = cache.get(key);
         set({
           id: st.id,
+          storefront: st.storefront,
           include: want,
           switching: false,
           status: 'ready',
@@ -285,26 +299,27 @@ export function createArtistPages({ load, onChange = () => {}, cache = new Map()
         });
         return;
       }
-      first(st.id, want, st.status === 'ready');
+      first(st.id, want, st.status === 'ready', st.storefront);
     },
     retry() {
-      if (st.id && st.status === 'error') first(st.id, st.include || 'all', false);
+      if (st.id && st.status === 'error') first(st.id, st.include || 'all', false, st.storefront);
     },
     more() {
       if (st.status !== 'ready' || st.switching || !st.albums || !st.albums.next_offset || ctrl) return;
       const id = st.id;
+      const sf = st.storefront;
       const include = st.include || 'all';
       const mine = new AbortController();
       ctrl = mine;
       set({ ...st, more: 'loading' });
       Promise.resolve()
-        .then(unlessAborted(mine.signal, () => load(id, queryOf(include, { offset: st.albums.next_offset, limit: ARTIST_PAGE }), mine.signal)))
+        .then(unlessAborted(mine.signal, () => load(id, queryOf(include, sf, { offset: st.albums.next_offset, limit: ARTIST_PAGE }), mine.signal)))
         .then(
           (resp) => {
             if (ctrl !== mine || mine.signal.aborted) return;
             ctrl = null;
             const entry = { artist: st.artist, albums: appendPage(st.albums, resp.albums), sections: st.sections, primaryTotal: st.primaryTotal };
-            remember(cache, cacheKey(id, include), entry);
+            remember(cache, cacheKey(id, include, sf), entry);
             set({ ...st, ...entry, more: '' });
           },
           (error) => {

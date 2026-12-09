@@ -21,7 +21,7 @@ const ARTISTS = new Map();
  * retry, artistMore, artistRetry, runNow, markOf, recordSent}.
  * `subscribeFeed` keeps the record marks live.
  */
-export function useSearch({ term, debounced, artistId, epoch, subscribeFeed }) {
+export function useSearch({ term, debounced, artistId, storefront = '', epoch, subscribeFeed }) {
   const [, setTick] = useState(0);
   const rerender = () => setTick((n) => n + 1);
   const searcher = useRef(null);
@@ -37,8 +37,8 @@ export function useSearch({ term, debounced, artistId, epoch, subscribeFeed }) {
     },
     [],
   );
-  useEffect(() => searcher.current.run(debounced), [debounced]);
-  useEffect(() => artists.current.open(artistId || ''), [artistId]);
+  useEffect(() => searcher.current.run(debounced, storefront), [debounced, storefront]);
+  useEffect(() => artists.current.open(artistId || '', storefront), [artistId, storefront]);
   // After a feed resync a failed search or artist runs again.
   const firstEpoch = useRef(epoch);
   useEffect(() => {
@@ -82,7 +82,7 @@ export function useSearch({ term, debounced, artistId, epoch, subscribeFeed }) {
     artistMore: () => artists.current.more(),
     artistRetry: () => artists.current.retry(),
     artistSelect: (include) => artists.current.select(include),
-    runNow: () => searcher.current.run(term),
+    runNow: () => searcher.current.run(term, storefront),
     markOf,
     /** Takes a submit's or a reset's result for a hit into its mark at once. */
     recordSent: (hit, result) => {

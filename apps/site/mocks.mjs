@@ -211,7 +211,7 @@ function run([cls, s]) {
 }
 const tline = (runs, sel = false) => (sel ? `<span class="t-sel">${runs.map(run).join('')}</span>` : runs.map(run).join(''));
 
-const LOGO1 = [['', sp(3)], ['b2', '██'], ['', sp(4)], ['b4', '▄▄'], ['', sp(3)], ['bold', 'amdl'], ['dim', ' 2.2.0']];
+const LOGO1 = [['', sp(3)], ['b2', '██'], ['', sp(4)], ['b4', '▄▄'], ['', sp(3)], ['bold', 'amdl'], ['dim', ' 2.3.0']];
 const LOGO3 = [['b1', '██'], ['', ' '], ['b2', '██'], ['', ' '], ['b3', '██'], ['', ' '], ['b4', '██'], ['', sp(3)], ['dim', '/volume1/music · 1.2 TB free']];
 const logo2 = (tail) => [['b1', '██'], ['', ' '], ['b2', '██'], ['', ' '], ['b3', '▄▄'], ['', ' '], ['b4', '██'], ['', sp(3)], ['dim', tail]];
 const COUNTS = [['dim', '  128 saved · '], ['bad', '2 failed']];
@@ -229,7 +229,7 @@ const ASK = [['b1', '> '], ['fg', 'mira solenne']];
 
 const TUI_WIDE = [
   LOGO1,
-  logo2('nas · nas.local:18570 · wrapper ready (us)'),
+  logo2('nas · nas.local:18570 · native ready (us)'),
   LOGO3,
   [],
   COUNTS,
@@ -257,7 +257,7 @@ const SEL_WIDE = [['', '  '], ['b1', '▸ '], ['dim', '○ '], ['dim', 'album   
 
 const TUI_NARROW = [
   LOGO1,
-  logo2('nas · nas.local:18570 · wrapper…'),
+  logo2('nas · nas.local:18570 · native…'),
   LOGO3,
   [],
   COUNTS,
@@ -356,7 +356,7 @@ export function shelf(h) {
     return `<button type="button" class="sleeve-btn sleeve-${item.pos}" data-sleeve-file="${esc(item.file)}" data-sleeve-codec="${esc(item.codec)}" data-sleeve-meta="${esc(meta)}" aria-pressed="${i === defaultIdx}" aria-label="${esc(`${item.title} — ${item.artist}`)}"><svg viewBox="0 0 300 300" aria-hidden="true" focusable="false"><use href="#cv-${item.key}"/></svg></button>`;
   }).join('');
   const chip = `<div class="file-chip" aria-live="polite"><span class="file-chip-icon" aria-hidden="true">${sized(ICON.note, 18)}</span><span class="file-chip-main"><b id="shelf-file">${esc(current.file)}</b><span class="file-chip-meta" id="shelf-meta">${esc(h.sleeves[current.key])}</span></span><span class="codec-tag" id="shelf-codec">${esc(current.codec)}</span></div>`;
-  return `<div class="shelf-stage" role="region" aria-label="${esc(h.shelfLabel)}"><div class="shelf-header"><span class="shelf-prompt">${esc(h.shelfPrompt)}</span><span class="shelf-badge">0 ffmpeg</span></div><div class="shelf-sleeves">${buttons}</div>${chip}</div>`;
+  return `<div class="shelf-stage" role="region" aria-label="${esc(h.shelfLabel)}"><div class="shelf-header"><span class="shelf-prompt">${esc(h.shelfPrompt)}</span><span class="shelf-badge">0 wrapper · 0 ffmpeg</span></div><div class="shelf-sleeves">${buttons}</div>${chip}</div>`;
 }
 
 export { ALBUMS };

@@ -32,9 +32,9 @@ func slowSimulatedAlbum(t *testing.T) (*Downloader, domain.Job, string) {
 	cfg := simulateConfig(t)
 	cfg.Simulate.MinSpeedKBps, cfg.Simulate.MaxSpeedKBps = 1, 1
 	cfg.Download.MaxAttempts = config.Default().Download.MaxAttempts
-	// No track has a manifest, so aac falls through to the configured aac-lc
+	// No track has a manifest, so alac falls through to the configured aac
 	// fallback at once.
-	cfg.Download.QualityPriority = []string{"aac", "aac-lc"}
+	cfg.Download.QualityPriority = []string{"alac", "aac"}
 	cfg.Download.CodecAlternative = true
 	cfg.Download.MaxParallelDownloads = 1
 	cfg.Download.EmbedCover = false
@@ -194,7 +194,7 @@ func TestTerminalItemWriteIsRetriedOnce(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		cfg := simulateConfig(t)
-		cfg.Download.QualityPriority = []string{"aac-lc"}
+		cfg.Download.QualityPriority = []string{"aac"}
 		cfg.Download.CodecAlternative = false
 		// The first write of the completed state fails, the way SQLITE_BUSY would.
 		var failed atomic.Bool
@@ -265,7 +265,7 @@ func TestMissingEnhancedManifestFallsBackWithoutRetrying(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cfg := simulateConfig(t)
 		cfg.Download.MaxAttempts = 3
-		cfg.Download.QualityPriority = []string{"alac", "aac-lc"}
+		cfg.Download.QualityPriority = []string{"alac", "aac"}
 		cfg.Download.CodecAlternative = true
 		reporter := &recordingReporter{}
 		d := newTestDownloader(&Downloader{cfg: cfg})
@@ -356,7 +356,7 @@ func TestSimulatedTrackMatchesTheRealLifecycle(t *testing.T) {
 		cfg.Download.ProgressEventIntervalMS = 0
 		d := newTestDownloader(&Downloader{
 			cfg: cfg, catalog: fakeDownloaderCatalog{song: song},
-			wrapper: fakeDownloaderWrapper{lyrics: simulatedLyricsTTML},
+			wrapper: fakeDownloaderWrapper{m3u8: server.URL + "/master.m3u8", lyrics: simulatedLyricsTTML},
 			http:    bubbleClient(),
 		})
 		reporter := &recordingReporter{}

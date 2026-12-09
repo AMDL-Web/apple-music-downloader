@@ -2,11 +2,13 @@ package ui
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
@@ -33,23 +35,12 @@ func (a *App) backendSection(k *Tokens, id string) {
 	}
 }
 
-// unfieldedLabel names the keys Settings sets outside configFields.
-func unfieldedLabel(key string) string {
-	if key == "wrapper.address" {
-		return locales.SettingsWrapperAddressLabel()
-	}
-	return ""
-}
-
 // pendingLabels are the labels of the keys in pending, in its order; a key
 // with no label keeps its dotted name.
 func pendingLabels(pending []string) []string {
 	out := make([]string, 0, len(pending))
 	for _, key := range pending {
 		label := key
-		if l := unfieldedLabel(key); l != "" {
-			label = l
-		}
 		for i := range configFields {
 			if configFields[i].key == key {
 				label = configFields[i].Label()
@@ -137,12 +128,202 @@ func (a *App) sectionFields(k *Tokens, id string) {
 			if g != "" {
 				label(k, fieldGroupLabel(g)).Style(style.Padding(6, 0, 0, 0))
 			}
-			ui.Column().Key("fields-"+g).Style(style.Padding(4, padCard), style.Radius(radiusCard), style.Background(k.Raise)).Dividers(style.Rule{Width: 1, Color: k.Line}).Children(func() {
-				for _, f := range in {
-					a.fieldRow(k, f)
-				}
-			})
+			if g == "Remote wrapper" {
+				ui.Column().Key("fields-"+g).Style(style.Padding(4, padCard), style.Radius(radiusCard), style.Background(k.Raise)).Children(func() {
+					a.remoteWrapperStatusRow(k)
+					ui.Column().Style(style.Width(style.Fill)).Dividers(style.Rule{Width: 1, Color: k.Line}).Children(func() {
+						for _, f := range in {
+							a.fieldRow(k, f)
+						}
+					})
+				})
+			} else {
+				ui.Column().Key("fields-"+g).Style(style.Padding(4, padCard), style.Radius(radiusCard), style.Background(k.Raise)).Dividers(style.Rule{Width: 1, Color: k.Line}).Children(func() {
+					for _, f := range in {
+						a.fieldRow(k, f)
+					}
+				})
+			}
 		}
+	})
+}
+
+func (a *App) remoteWrapperStatusRow(k *Tokens) {
+	type rwStatusKey struct {
+		show        bool
+		active      bool
+		ready       bool
+		regionsText string
+		regionCount int
+		clientCount int
+		degraded    int
+		compactKey  bool
+		errText     string
+	}
+	readStatus := func() rwStatusKey {
+		_ = a.sig.rev.Get()
+		w := a.Store.Server.Wrapper
+		if w == nil || w.Remote == nil || !w.Remote.Configured {
+			return rwStatusKey{}
+		}
+		r := w.Remote
+		regions := make([]string, 0, len(r.Regions))
+		for _, reg := range r.Regions {
+			if reg != "" {
+				regions = append(regions, strings.ToUpper(reg))
+			}
+		}
+		preview := ""
+		if len(regions) > 8 {
+			preview = strings.Join(regions[:8], ", ") + "…"
+		} else if len(regions) > 0 {
+			preview = strings.Join(regions, ", ")
+		}
+		return rwStatusKey{
+			show:        true,
+			active:      r.Active,
+			ready:       r.Ready,
+			regionsText: preview,
+			regionCount: len(regions),
+			clientCount: r.ClientCount,
+			degraded:    r.Degraded,
+			compactKey:  r.CompactKey,
+			errText:     r.Error,
+		}
+	}
+	isOpen := func() bool { return readStatus().show }
+	initProg := float32(0)
+	if ui.Untrack(isOpen) {
+		initProg = 1
+	}
+	drawerProg := ui.NewAnimated(initProg, ui.Animation{
+		Spring: ui.SpringOptions{Duration: 280 * time.Millisecond},
+	})
+	var lastShown rwStatusKey
+	if initKey := ui.Untrack(readStatus); initKey.show {
+		lastShown = initKey
+	}
+	ui.Watch(isOpen, func(open, _ bool) {
+		if open {
+			drawerProg.Set(1)
+		} else {
+			drawerProg.Set(0)
+		}
+	})
+
+	ui.Show(func() bool {
+		return isOpen() || drawerProg.Get() > 0.005
+	}, func() {
+		var innerSize ui.Reader[ui.Size]
+		var measuredH float32
+		clip := ui.Column().Key("remote-wrapper-status-clip").Style(
+			style.Overflow(style.Clip),
+			style.Width(style.Fill),
+			style.Height(func() style.Length {
+				p := drawerProg.Get()
+				if p < 0 {
+					p = 0
+				}
+				if p > 1 {
+					p = 1
+				}
+				if p >= 0.999 && isOpen() {
+					return style.Auto
+				}
+				h := measuredH
+				if innerSize != nil {
+					if cur := innerSize.Get().Height; cur > 0 {
+						h = cur
+						measuredH = cur
+					}
+				}
+				if h <= 0 {
+					h = 68
+				}
+				return style.Px(h * p)
+			}),
+		)
+		clip.Children(func() {
+			inner := ui.Column().Style(
+				style.Width(style.Fill),
+				style.NoShrink(true),
+			)
+			innerSize = inner.Size()
+			inner.Children(func() {
+				ui.DynamicOn(func() rwStatusKey {
+					cur := readStatus()
+					if cur.show {
+						lastShown = cur
+						return cur
+					}
+					return lastShown
+				}, func(rk rwStatusKey) {
+					if !rk.show {
+						return
+					}
+					ui.Row().Key("remote-wrapper-status").Style(
+						style.Padding(12, 0, 12, 0), style.Gap(12), style.Align(style.Center),
+						ui.LiveOpacity(func() float32 {
+							return smoothstep(0.15, 0.80, drawerProg.Get())
+						}),
+					).Children(func() {
+						ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+							ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+								dotCol := k.OK
+								stateText := locales.RemoteWrapperConnected()
+								switch {
+								case !rk.active:
+									dotCol = k.Warn
+									stateText = locales.RemoteWrapperPaused()
+								case !rk.ready:
+									dotCol = k.Bad
+									stateText = locales.RemoteWrapperUnavailable()
+								}
+								ui.Box().Style(style.Width(7), style.Height(7), style.Radius(radiusFull), style.Background(dotCol), style.NoShrink(true))
+								ui.Text(stateText).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(k.Fg), style.NoShrink(true))
+								var meta []string
+								if rk.compactKey {
+									meta = append(meta, "aes128cbc")
+								}
+								if rk.clientCount > 0 {
+									meta = append(meta, locales.RemoteWrapperNodes(rk.clientCount, rk.degraded))
+								}
+								if len(meta) > 0 {
+									ui.Text("· "+strings.Join(meta, " · ")).Style(
+										style.FontSize(12), style.TextColor(k.Muted),
+										style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0),
+									)
+								}
+							})
+							switch {
+							case rk.active && !rk.ready && rk.errText != "":
+								ui.Text(rk.errText).Style(style.FontSize(11.5), style.TextColor(k.Bad), style.LineHeight(1.45))
+							case rk.regionCount > 0:
+								summary := locales.RemoteWrapperRegionsCount(rk.regionCount)
+								if rk.regionsText != "" {
+									summary += " · " + rk.regionsText
+								}
+								ui.Text(summary).Style(style.FontSize(11.5), style.TextColor(k.Muted), style.LineHeight(1.45), style.SingleLine(true), style.Ellipsis("…"))
+							}
+						})
+						button(k, buttonGhost, locales.ActionClear(), nil).Style(style.Height(30), style.NoShrink(true)).OnClick(func() {
+							delete(a.set.edit.text, "wrapper.address")
+							delete(a.set.edit.text, "wrapper.token")
+							a.Store.ClearRemoteWrapper()
+							a.Sync()
+						})
+					})
+				})
+				ui.Box().Key("remote-wrapper-status-divider").Style(
+					style.Width(style.Fill),
+					style.Height(1),
+					style.Background(k.Line),
+					ui.LiveOpacity(func() float32 {
+						return smoothstep(0.12, 0.55, drawerProg.Get())
+					}),
+				)
+			})
+		})
 	})
 }
 
@@ -174,7 +355,7 @@ const (
 // facts are the section's startup values. A value the backend did not
 // report is left out rather than shown as a dash.
 func (a *App) facts(k *Tokens, id string) {
-	if id != "jobs" && id != "server" {
+	if id != "server" {
 		return
 	}
 	type factsKey struct {
@@ -192,18 +373,14 @@ func (a *App) facts(k *Tokens, id string) {
 				fk.n++
 			}
 		}
-		switch id {
-		case "jobs":
-			if sys != nil {
-				add(fact{label: locales.SettingsFactDecryptSlots(), value: fmt.Sprint(sys.Pools.Decrypts), from: fromBuild})
-				add(fact{label: locales.SettingsFactWrapperReqs(), value: fmt.Sprint(sys.Pools.WrapperRequests), from: fromBuild})
-			}
-		case "server":
-			if sys != nil {
-				add(fact{label: locales.SettingsFactVersion(), value: versionText(sys.Version, sys.Commit), from: fromRun, mono: true})
-				add(fact{label: locales.SettingsFactStarted(), value: locales.FormatDateTime(sys.StartedAt.Local()), from: fromRun})
-			}
-			if st != nil {
+		if sys != nil {
+			add(fact{label: locales.SettingsFactVersion(), value: versionText(sys.Version, sys.Commit), from: fromRun, mono: true})
+			add(fact{label: locales.SettingsFactStarted(), value: locales.FormatDateTime(sys.StartedAt.Local()), from: fromRun})
+		}
+		if st != nil {
+			if a.Settings.Mode == mode.Standalone {
+				add(fact{label: locales.SettingsFactDatabase(), value: st.DatabasePath, from: fromRun, mono: true})
+			} else {
 				add(fact{label: locales.SettingsFactListenAddr(), value: st.Listen, mono: true})
 				add(fact{label: locales.SettingsFactDatabase(), value: st.DatabasePath, mono: true})
 			}
@@ -244,42 +421,41 @@ func (a *App) facts(k *Tokens, id string) {
 }
 
 // folderState is the free space of a saved folder, or why it cannot be
-// read.
+// read, placed directly under the field title to keep the uniform
+// title -> description -> input order across Settings.
 func (a *App) folderState(k *Tokens, key string) {
 	type folderKey struct {
 		text string
 		warn bool
 	}
-	ui.Row().Style(style.Height(16)).Children(func() {
-		ui.DynamicOn(func() folderKey {
-			_ = a.sig.rev.Get()
-			sv := &a.Store.Server
-			st := sv.DownloadsStorage()
-			if key == "download.temp_dir" {
-				st = sv.TempStorage()
-			}
-			sameVol, sameKnown := sv.SameVolume()
-			switch {
-			case st == nil:
-				return folderKey{}
-			case st.Error != "":
-				return folderKey{text: locales.SettingsCantReadFolder(st.Error), warn: true}
-			case key == "download.temp_dir" && sameKnown && sameVol:
-				return folderKey{text: locales.SettingsSameVolumeAsDownloads()}
-			case st.TotalBytes > 0:
-				return folderKey{text: locales.SettingsFreeOfTotal(format.Bytes(st.FreeBytes), format.Bytes(st.TotalBytes))}
-			}
+	ui.DynamicOn(func() folderKey {
+		_ = a.sig.rev.Get()
+		sv := &a.Store.Server
+		st := sv.DownloadsStorage()
+		if key == "download.temp_dir" {
+			st = sv.TempStorage()
+		}
+		sameVol, sameKnown := sv.SameVolume()
+		switch {
+		case st == nil:
 			return folderKey{}
-		}, func(fk folderKey) {
-			if fk.text == "" {
-				return
-			}
-			if fk.warn {
-				ui.Text(fk.text).Style(style.FontSize(11.5), style.TextColor(k.Warn), style.SingleLine(true), style.Ellipsis("…"))
-				return
-			}
-			ui.Text(fk.text).Style(style.FontSize(11.5), style.TextColor(k.Faint))
-		})
+		case st.Error != "":
+			return folderKey{text: locales.SettingsCantReadFolder(st.Error), warn: true}
+		case key == "download.temp_dir" && sameKnown && sameVol:
+			return folderKey{text: locales.SettingsSameVolumeAsDownloads()}
+		case st.TotalBytes > 0:
+			return folderKey{text: locales.SettingsFreeOfTotal(format.Bytes(st.FreeBytes), format.Bytes(st.TotalBytes))}
+		}
+		return folderKey{}
+	}, func(fk folderKey) {
+		if fk.text == "" {
+			return
+		}
+		if fk.warn {
+			ui.Text(fk.text).Style(style.FontSize(11.5), style.TextColor(k.Warn), style.LineHeight(1.45), style.SingleLine(true), style.Ellipsis("…"))
+			return
+		}
+		ui.Text(fk.text).Style(style.FontSize(11.5), style.TextColor(k.Faint), style.LineHeight(1.45))
 	})
 }
 
@@ -446,14 +622,16 @@ func (a *App) storageAdviceCard(k *Tokens) {
 						})
 					}
 					if ak.canProbe {
-						verb := locales.StorageActionTestSpeed()
+						idleVerb := locales.StorageActionTestSpeed()
+						if ak.metrics != "" {
+							idleVerb = locales.StorageActionRetestSpeed()
+						}
+						verb, room := idleVerb, locales.StorageActionTesting()
 						if ak.testing {
-							verb = locales.StorageActionTesting()
-						} else if ak.metrics != "" {
-							verb = locales.StorageActionRetestSpeed()
+							verb, room = room, idleVerb
 						}
 						force := ak.metrics != ""
-						buttonOff(k, buttonGhost, verb, nil, ak.testing).Style(style.Height(28)).OnClick(func() {
+						buttonRoom(k, buttonGhost, verb, room, nil, ak.testing).Style(style.Height(28)).OnClick(func() {
 							if !sv.StorageProbe.Testing {
 								a.Store.ProbeStorage(force)
 								a.Sync()
@@ -488,7 +666,7 @@ func (a *App) configFile(k *Tokens) {
 	}
 	ui.DynamicOn(func() configFileKey {
 		_ = a.sig.rev.Get()
-		if cf.Values == nil {
+		if a.Settings.Mode == mode.Standalone || cf.Values == nil {
 			return configFileKey{}
 		}
 		return configFileKey{

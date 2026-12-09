@@ -1,8 +1,6 @@
 package usertoken
 
 import (
-	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -194,23 +192,4 @@ func (p *Provider) manualToken(accountID string) (manualEntry, bool) {
 		e, ok = p.manual[implicitID]
 	}
 	return e, ok
-}
-
-// NoteRejected marks every given token equal to value as refused by Apple,
-// so the accounts list can say so. amdl keeps using it: the user decides
-// whether to replace or drop it. Tokens are compared by digest.
-func (p *Provider) NoteRejected(value string) {
-	if p == nil || value == "" {
-		return
-	}
-	want := sha256.Sum256([]byte(value))
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for id, e := range p.manual {
-		got := sha256.Sum256([]byte(e.value))
-		if subtle.ConstantTimeCompare(want[:], got[:]) == 1 {
-			e.Rejected = true
-			p.manual[id] = e
-		}
-	}
 }

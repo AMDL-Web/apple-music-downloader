@@ -40,16 +40,6 @@ export const light = [
 // and the CI files.
 export const rules = {
   go: { unless: light },
-  guestboot: {
-    any: [
-      /^internal\/(wrapperhost|client|config|domain|ext4|fairplay|limits|sysproc|wrapper)\//,
-      /^go\.(mod|sum)$/,
-      /^\.github\/scripts\/wrapper-pin/,
-      /^\.github\/actions\/guestboot\//,
-      /^\.github\/workflows\/(ci|guestboot|wrapper-pin)\.yml$/,
-      /^\.github\/scripts\/changed-paths\./,
-    ],
-  },
   windows_os: {
     any: [
       /(^|\/).*_windows(_test)?\.go$/,

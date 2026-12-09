@@ -29,7 +29,7 @@ const GROUPED = new Set(['list', 'set']);
  * but takes no input (it applies only while another setting allows it);
  * `after` is a line under the row (a folder's free space).
  */
-export function SettingsField({ field, value, changed, error, warning, showKeys, disabled, after, onChange, onRevert }) {
+export function SettingsField({ field, value, probeToken, changed, error, warning, showKeys, disabled, after, onChange, onRevert }) {
   const id = fieldId(field.key);
   const hasDefault = field.defaultValue !== undefined;
   const cur = value === undefined ? '' : String(value);
@@ -39,7 +39,8 @@ export function SettingsField({ field, value, changed, error, warning, showKeys,
     const seq = ++probeReq.current;
     setProbe({ testing: true, value: cur });
     try {
-      const res = await testNetworkConfig(field.probeTarget, cur);
+      const tok = field.probeTarget === 'remote_wrapper' && probeToken && probeToken !== '...' ? String(probeToken) : '';
+      const res = await testNetworkConfig(field.probeTarget, cur, tok);
       if (probeReq.current !== seq) return;
       setProbe({ testing: false, value: cur, ok: Boolean(res && res.succeeded), ms: res ? res.latency_ms : 0, detail: (res && res.detail) || '', error: (res && res.error) || '' });
     } catch (e) {

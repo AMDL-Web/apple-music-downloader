@@ -267,7 +267,7 @@ func (a *App) artistFlightQ(stage ui.Element) {
 	f := &a.artistFly
 	f.stageEl = stage
 	f.stageBounds(stage)
-	f.still = c.Preferences().ReduceMotion
+	f.still = ui.Untrack(func() bool { return c.Preferences().ReduceMotion })
 
 	initQ := f.q
 	if a.Store.Search.Artist.ID != "" && (!a.PageMotion || f.instant) {
@@ -331,7 +331,7 @@ func (a *App) syncArtistFlight(now time.Time) {
 		return
 	}
 	f.stageBounds(f.stageEl)
-	f.still = c.Preferences().ReduceMotion
+	f.still = ui.Untrack(func() bool { return c.Preferences().ReduceMotion })
 	inArtist := q.Artist.ID != ""
 
 	if inArtist && f.artistID != q.Artist.ID {
@@ -422,7 +422,7 @@ func (a *App) stepArtistFlight(now time.Time) bool {
 		return false
 	}
 	f.stageBounds(f.stageEl)
-	f.still = c.Preferences().ReduceMotion
+	f.still = ui.Untrack(func() bool { return c.Preferences().ReduceMotion })
 	inArtist := q.Artist.ID != ""
 
 	if inArtist && f.artistID != q.Artist.ID {

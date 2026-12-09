@@ -56,6 +56,12 @@ func (d *ALACDamage) HasEscapeDamage() bool {
 	return d != nil && d.DamagedEscapeFrames > 0
 }
 
+// Untouched reports whether upstream escape-frame damage was detected and
+// recorded without modifying any ALAC packet bytes (alac_escape_repair=none).
+func (d *ALACDamage) Untouched() bool {
+	return d.HasEscapeDamage() && !d.Concealed && d.PatchedPackets == 0
+}
+
 // AffectedFrames returns the number of upstream-damaged escape frames when
 // known, falling back to PatchedPackets for non-escape or legacy-migrated rows.
 func (d *ALACDamage) AffectedFrames() int {
@@ -181,9 +187,12 @@ func (d *ALACDamage) Summary(sampleRate int) string {
 		b.WriteByte(')')
 	}
 	if d.HasEscapeDamage() {
-		if d.Concealed {
+		switch {
+		case d.Concealed:
 			b.WriteString(" — tail samples concealed via AR24 interpolation to suppress clicks; source tail samples lost (not bit-perfect lossless)")
-		} else {
+		case d.Untouched():
+			b.WriteString(" — kept untouched as configured; source tail samples lost (not bit-perfect lossless)")
+		default:
 			b.WriteString(" — END tags patched for decodability; source tail samples lost (not bit-perfect lossless)")
 		}
 	} else {

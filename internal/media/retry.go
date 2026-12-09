@@ -5,6 +5,8 @@ import (
 	"errors"
 	"math/rand/v2"
 	"time"
+
+	"amdl/internal/wrapper"
 )
 
 type retryFailure struct {
@@ -23,7 +25,18 @@ type retryDelayHint interface {
 	RetryDelay() time.Duration
 }
 
+// isAccountFatalError reports account-level hard errors (10-device slot limit
+// or expired Apple session) that remain after same-region failover is exhausted.
+// Retrying the same phase or falling back to a lower codec cannot recover from
+// these and would only waste bandwidth or overwrite the original error.
+func isAccountFatalError(err error) bool {
+	return errors.Is(err, wrapper.ErrDeviceLimitReached) || errors.Is(err, wrapper.ErrSessionExpired)
+}
+
 func isNonRetryableError(err error) bool {
+	if isAccountFatalError(err) {
+		return true
+	}
 	var marker nonRetryable
 	return errors.As(err, &marker) && marker.NonRetryable()
 }

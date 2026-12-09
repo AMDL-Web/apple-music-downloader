@@ -77,6 +77,20 @@ func (s *Store) loginStep(path string, body any) {
 		if err == nil {
 			err = json.Unmarshal(raw, &ans)
 		}
+		// Fetch the updated account list while Login.Busy is still true so the
+		// newly added account appears in the exact same UI tick that closes the
+		// login form — no blank/missing intermediate state.
+		var refreshedAccounts []client.Account
+		hasRefreshedAccounts := false
+		if err == nil && ans.Status != "needs_2fa" {
+			if listed, listErr := c.ListAccounts(ctx); listErr == nil {
+				refreshedAccounts = listed.Accounts
+				if refreshedAccounts == nil {
+					refreshedAccounts = []client.Account{}
+				}
+				hasRefreshedAccounts = true
+			}
+		}
 		// A canceled step's answer is dropped: CancelLogin already reset
 		// the login, and the next one may be on its way.
 		s.postIf(ctx, func() {
@@ -95,8 +109,16 @@ func (s *Store) loginStep(path string, body any) {
 			case ans.Status == "needs_2fa":
 				l.LoginID = ans.LoginID
 			default:
+				if hasRefreshedAccounts {
+					s.Server.Accounts = refreshedAccounts
+					s.accountsRead = s.now()
+				}
 				*l = Login{}
 				s.setNotice(locales.StoreSignedIn(), false)
+				if s.DeviceSlots.ReopenAfterLogin && s.DeviceSlots.AccountID != "" {
+					id, label, appleID := s.DeviceSlots.AccountID, s.DeviceSlots.Label, s.DeviceSlots.AppleID
+					s.OpenDeviceSlots(id, label, appleID)
+				}
 			}
 			s.refreshAccounts()
 		})
@@ -113,11 +135,27 @@ func (s *Store) Logout(user string) {
 	c := s.client.WithTimeout(client.LoginWait)
 	go func() {
 		_, err := c.Call(ctx, http.MethodPost, "/api/v1/wrapper/logout", nil, map[string]string{"username": user})
+		var refreshedAccounts []client.Account
+		hasRefreshedAccounts := false
+		if err == nil {
+			if listed, listErr := c.ListAccounts(ctx); listErr == nil {
+				refreshedAccounts = listed.Accounts
+				if refreshedAccounts == nil {
+					refreshedAccounts = []client.Account{}
+				}
+				hasRefreshedAccounts = true
+			}
+		}
 		s.postIf(ctx, func() {
-			s.Login.Busy, s.Login.Err, s.Login.Code = false, "", ""
+			cancel()
+			s.Login.Busy, s.Login.Err, s.Login.Code, s.Login.cancel = false, "", "", nil
 			if err != nil {
 				s.Login.Err, s.Login.Code = Reason(err), client.ErrorCode(err)
 				return
+			}
+			if hasRefreshedAccounts {
+				s.Server.Accounts = refreshedAccounts
+				s.accountsRead = s.now()
 			}
 			s.setNotice(locales.StoreSignedOut(), false)
 			s.refreshAccounts()
@@ -237,8 +275,187 @@ func (s *Store) DeleteAccount(id, label string) {
 				return
 			}
 			s.Server.Accounts = slices.DeleteFunc(s.Server.Accounts, func(a client.Account) bool { return a.ID == id })
+			delete(s.AccountSubs, id)
 			s.setNotice(locales.StoreRemovedItem(label), false)
 			s.refreshAccounts()
+		})
+	}()
+}
+
+// AccountSubState holds the last fetched Apple Music subscription status for one account.
+type AccountSubState struct {
+	Loading   bool
+	CheckedAt time.Time
+	Sub       *client.AccountSubscription
+	Err       string
+}
+
+// DeviceSlotsState holds the state of the "Manage Devices" modal dialog.
+type DeviceSlotsState struct {
+	Open             bool
+	AccountID        string
+	Label            string
+	AppleID          string
+	Loading          bool
+	RemovingGUID     string
+	ReauthRequired   bool
+	ReopenAfterLogin bool
+	Err              string
+	List             *client.DeviceSlotList
+}
+
+const (
+	subCacheTTL     = 10 * time.Minute
+	subFailRetryTTL = 15 * time.Second
+)
+
+// EnsureAccountSubscription fetches an account's subscription status at most
+// once per subCacheTTL once a definitive active/inactive answer is cached, or
+// retries after subFailRetryTTL when an earlier probe failed or returned
+// unavailable (Active == nil).
+func (s *Store) EnsureAccountSubscription(id string, force bool) {
+	c, ctx := s.client, s.ctx
+	if c == nil || id == "" {
+		return
+	}
+	if s.AccountSubs == nil {
+		s.AccountSubs = map[string]AccountSubState{}
+	}
+	cur := s.AccountSubs[id]
+	if cur.Loading {
+		return
+	}
+	ttl := subCacheTTL
+	if cur.Err != "" || cur.Sub == nil || cur.Sub.Active == nil {
+		ttl = subFailRetryTTL
+	}
+	if !force && !cur.CheckedAt.IsZero() && s.now().Sub(cur.CheckedAt) < ttl {
+		return
+	}
+	cur.Loading = true
+	s.AccountSubs[id] = cur
+	go func() {
+		sub, err := c.AccountSubscription(ctx, id)
+		s.postIf(ctx, func() {
+			if s.AccountSubs == nil {
+				s.AccountSubs = map[string]AccountSubState{}
+			}
+			st := AccountSubState{CheckedAt: s.now()}
+			if err != nil {
+				st.Err = Reason(err)
+				if client.ErrorCode(err) == "session_expired" {
+					s.refreshAccounts()
+				}
+			} else {
+				cp := sub
+				st.Sub = &cp
+			}
+			s.AccountSubs[id] = st
+		})
+	}()
+}
+
+// OpenDeviceSlots opens the Manage Devices modal for account id and loads its slots.
+func (s *Store) OpenDeviceSlots(id, label, appleID string) {
+	s.DeviceSlots = DeviceSlotsState{
+		Open:      true,
+		AccountID: id,
+		Label:     label,
+		AppleID:   appleID,
+	}
+	s.RefreshDeviceSlots()
+}
+
+// ArmReopenDeviceSlots closes the Manage Devices modal so the user can complete
+// a fresh Apple ID sign-in, and automatically re-opens it once sign-in succeeds.
+func (s *Store) ArmReopenDeviceSlots() {
+	s.DeviceSlots.Open = false
+	s.DeviceSlots.RemovingGUID = ""
+	s.DeviceSlots.ReopenAfterLogin = s.DeviceSlots.AccountID != ""
+}
+
+// CloseDeviceSlots closes the Manage Devices modal.
+func (s *Store) CloseDeviceSlots() {
+	s.DeviceSlots.Open = false
+	s.DeviceSlots.RemovingGUID = ""
+	s.DeviceSlots.ReopenAfterLogin = false
+}
+
+// RefreshDeviceSlots reloads remote device slots for the open dialog's account.
+func (s *Store) RefreshDeviceSlots() {
+	c, ctx := s.client, s.ctx
+	id := s.DeviceSlots.AccountID
+	if c == nil || id == "" || s.DeviceSlots.Loading {
+		return
+	}
+	s.DeviceSlots.Loading = true
+	s.DeviceSlots.ReauthRequired = false
+	s.DeviceSlots.Err = ""
+	go func() {
+		list, err := c.AccountDevices(ctx, id)
+		s.postIf(ctx, func() {
+			if s.DeviceSlots.AccountID != id {
+				return
+			}
+			s.DeviceSlots.Loading = false
+			if err != nil {
+				switch client.ErrorCode(err) {
+				case "reauth_required":
+					s.DeviceSlots.ReauthRequired = true
+					s.DeviceSlots.Err = locales.AccountDevicesReauthRequired()
+				case "session_expired":
+					s.DeviceSlots.ReauthRequired = true
+					s.DeviceSlots.Err = locales.LoginErrSessionExpired()
+					s.refreshAccounts()
+				default:
+					s.DeviceSlots.Err = Reason(err)
+				}
+				return
+			}
+			cp := list
+			s.DeviceSlots.List = &cp
+		})
+	}()
+}
+
+// RemoveDeviceSlot unbinds a single device slot by GUID and refreshes the list.
+func (s *Store) RemoveDeviceSlot(guid, name string) {
+	c, ctx := s.client, s.ctx
+	id := s.DeviceSlots.AccountID
+	if c == nil || id == "" || guid == "" || s.DeviceSlots.RemovingGUID != "" {
+		return
+	}
+	s.DeviceSlots.RemovingGUID = guid
+	s.DeviceSlots.ReauthRequired = false
+	s.DeviceSlots.Err = ""
+	go func() {
+		_, err := c.RemoveAccountDevice(ctx, id, guid)
+		s.postIf(ctx, func() {
+			if s.DeviceSlots.AccountID != id {
+				return
+			}
+			s.DeviceSlots.RemovingGUID = ""
+			if err != nil {
+				switch client.ErrorCode(err) {
+				case "reauth_required":
+					s.DeviceSlots.ReauthRequired = true
+					s.DeviceSlots.Err = locales.AccountDevicesReauthRequired()
+				case "session_expired":
+					s.DeviceSlots.ReauthRequired = true
+					s.DeviceSlots.Err = locales.LoginErrSessionExpired()
+					s.refreshAccounts()
+				default:
+					reason := Reason(err)
+					s.DeviceSlots.Err = locales.AccountDeviceRemoveFailed(reason)
+				}
+				s.setNotice(s.DeviceSlots.Err, true)
+				return
+			}
+			if name == "" {
+				name = guid
+			}
+			s.setNotice(locales.AccountDeviceRemovedNotice(name), false)
+			s.RefreshDeviceSlots()
 		})
 	}()
 }

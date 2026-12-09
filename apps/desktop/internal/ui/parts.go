@@ -138,7 +138,7 @@ func tagFn(k *Tokens, s string, hi bool, fg func() style.Color) ui.Element {
 		style.BorderColor(func() style.Color { return col().Alpha(0.3) }),
 	)
 	el.Children(func() {
-		metaText(s, 10).Style(style.FontWeight(600), style.TextColor(col))
+		ui.Text(s).Style(tagTextStyle(), style.SingleLine(true), style.TextColor(col))
 	})
 	return el
 }
@@ -146,9 +146,8 @@ func tagFn(k *Tokens, s string, hi bool, fg func() style.Color) ui.Element {
 // warnTag is a compact amber warning pill matching tag's height for source
 // integrity notices such as Apple Music ALAC escape-frame damage.
 func warnTag(k *Tokens, s string) ui.Element {
-	el := ui.Row().Style(style.Height(18), style.Padding(0, 6, 0, 6), style.Gap(4), style.Radius(radiusInner), style.Align(style.Center), style.NoShrink(true), style.Background(k.Warn.Alpha(0.18)), style.BorderWidth(1), style.BorderColor(k.Warn.Alpha(0.55)))
+	el := ui.Row().Style(style.Height(18), style.Padding(0, 6, 0, 6), style.Radius(radiusInner), style.Align(style.Center), style.NoShrink(true), style.Background(k.Warn.Alpha(0.18)), style.BorderWidth(1), style.BorderColor(k.Warn.Alpha(0.55)))
 	el.Children(func() {
-		ui.Icon(icWarn).Style(style.FontSize(10), style.TextColor(k.Warn))
 		tagText(s, k.Warn)
 	})
 	return el
@@ -172,17 +171,35 @@ func tagBox(k *Tokens, gold float32, fg style.Color) (el ui.Element, ink style.C
 	return el, fg.Mix(style.Hex("#2a2210"), gold)
 }
 
+// tagTextStyle returns the typography attributes shared by tagText, tagFn,
+// tagMorph, and tag width measurement, including OpenType tabular numerals
+// ("tnum") so proportional system UI fonts (e.g. SF Pro on macOS, Adwaita Sans
+// on Linux) render and measure identical digit advances.
+func tagTextStyle() style.Attr {
+	if !isCJK() {
+		return style.Of(style.Font(MonoFont), style.FontSize(10), style.FontWeight(600), style.FontFeatures("tnum"))
+	}
+	return style.Of(style.FontSize(10), style.FontWeight(600), style.FontFeatures("tnum"))
+}
+
 // tagText is what a tag says, in ink.
 func tagText(s string, ink style.Color) ui.Element {
-	return metaText(s, 10).Style(style.FontWeight(600), style.TextColor(ink))
+	return ui.Text(s).Style(tagTextStyle(), style.SingleLine(true), style.TextColor(ink))
 }
 
 // tagSpan is s set as tagText sets it, to measure.
 func tagSpan(s string) ui.Span {
-	if !isCJK() {
-		return ui.Span{Text: s, Style: style.Of(style.Font(MonoFont), style.FontSize(10), style.FontWeight(600), style.FontFeatures("tnum"))}
+	return ui.Span{Text: s, Style: tagTextStyle()}
+}
+
+// tagTextWidth measures s with the exact typography of tagText. Passing
+// tagTextStyle as ShapeRichText's base style (with an unstyled span) preserves
+// both KeepSpaces and FontFeatures("tnum"), which ui.Span.Style alone drops.
+func tagTextWidth(s string) float32 {
+	if s == "" {
+		return 0
 	}
-	return ui.Span{Text: s, Style: style.Of(style.FontSize(10), style.FontWeight(600), style.FontFeatures("tnum"))}
+	return ui.ShapeRichText([]ui.Span{{Text: s}}, tagTextStyle(), 0).Width
 }
 
 // chip is the Mole card's small tag at the right of a heading.
@@ -285,11 +302,15 @@ func buttonRoom(k *Tokens, kind buttonKind, text, room string, ic *ui.SVG, off b
 					return k.Muted
 				})
 			}
-			if room == text {
+			if room == "" || room == text {
 				ui.Text(text).Style(style.FontSize(size), style.FontWeight(style.Weight(w)), colAttr, style.SingleLine(true))
 				return
 			}
-			minW := c.ShapeText(room, style.Of(style.FontSize(size), style.FontWeight(style.Weight(w))), 0).Width
+			fontStyle := style.Of(style.FontSize(size), style.FontWeight(style.Weight(w)))
+			minW := max(
+				c.ShapeText(text, fontStyle, 0).Width,
+				c.ShapeText(room, fontStyle, 0).Width,
+			)
 			ui.Text(text).Style(style.FontSize(size), style.FontWeight(style.Weight(w)), colAttr, style.SingleLine(true), style.TextAlign(style.Center), style.MinWidth(minW))
 		}
 	})

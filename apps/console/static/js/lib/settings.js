@@ -24,23 +24,6 @@ const RESTART = 'Applies after a restart.';
 export const FIELDS = [
   // Account
   {
-    key: 'wrapper.address',
-    section: 'account',
-    type: 'text',
-    label: 'Session service',
-    help: RESTART,
-    defaultValue: 'http://127.0.0.1:12340',
-    restart: true,
-  },
-  {
-    key: 'wrapper.token',
-    section: 'account',
-    type: 'token',
-    label: 'Session service key',
-    help: 'Only for a session service behind a gateway, such as a Cloudflare Worker.',
-    defaultValue: '',
-  },
-  {
     key: 'catalog.default_storefront',
     section: 'account',
     type: 'select',
@@ -79,24 +62,43 @@ export const FIELDS = [
     pattern: '^[A-Za-z]{2,3}([-_][A-Za-z0-9]+)*$',
     patternHint: 'Write a language tag, for example ko-KR.',
   },
+  {
+    key: 'wrapper.address',
+    section: 'account',
+    type: 'text',
+    label: 'Remote wrapper URL',
+    placeholder: 'https://wrapper.example.com',
+    probeTarget: 'remote_wrapper',
+    defaultValue: '',
+  },
+  {
+    key: 'wrapper.token',
+    section: 'account',
+    type: 'token',
+    label: 'Access token',
+    defaultValue: '',
+  },
   // Quality
   {
     key: 'download.quality_priority',
     section: 'quality',
     type: 'list',
     label: 'Codec priority',
-    help: 'Tried top to bottom when fallback is on · include AAC-LC (Web 256k) to allow lossy web fallback',
-    defaultValue: ['alac', 'aac-lc'],
+    help: 'Tried top to bottom when fallback is on',
+    defaultValue: ['alac', 'aac'],
     minItems: 1,
     addNoun: 'codec',
     options: [
       { value: 'alac', label: 'ALAC (lossless)', hint: 'Apple Lossless, up to the limits below' },
       { value: 'ec3', label: 'Dolby Atmos (E-AC-3)', hint: 'Dolby Atmos in Dolby Digital Plus' },
       { value: 'ac3', label: 'Dolby Digital (AC-3)', hint: 'Dolby Digital surround' },
-      { value: 'aac', label: 'AAC (Enhanced HLS)', hint: 'The Enhanced HLS AAC stream' },
+      { value: 'aac', label: 'AAC (Enhanced HLS)', hint: 'The native Enhanced HLS AAC stream' },
+      { value: 'he', label: 'HE-AAC (Efficient)', hint: 'High-Efficiency AAC (low bitrate)' },
+      { value: 'xhe', label: 'xHE-AAC (USAC)', hint: 'Extended High-Efficiency AAC (adaptive low bitrate)' },
       { value: 'aac-binaural', label: 'AAC binaural', hint: 'Spatial audio rendered for headphones' },
       { value: 'aac-downmix', label: 'AAC downmix', hint: 'Dolby spatial audio downmixed to stereo' },
-      { value: 'aac-lc', label: 'AAC-LC (Web 256k)', hint: 'Lossy 256 kbps WebPlayback fallback' },
+      { value: 'he-binaural', label: 'HE-AAC binaural', hint: 'Low-bitrate spatial audio rendered for headphones' },
+      { value: 'he-downmix', label: 'HE-AAC downmix', hint: 'Low-bitrate Dolby spatial audio downmixed to stereo' },
     ],
   },
   {
@@ -144,6 +146,17 @@ export const FIELDS = [
       { value: 'song', label: 'Download that track' },
       { value: 'album', label: 'Download the whole album' },
     ],
+  },
+  {
+    key: 'download.radio_duration_seconds',
+    section: 'quality',
+    type: 'number',
+    label: 'Live radio recording length',
+    help: 'Seconds to capture from a live Apple Music radio station (0 defaults to 30, max 3600).',
+    defaultValue: 30,
+    min: 0,
+    max: 3600,
+    unit: 's',
   },
   // Storage & files
   {
@@ -321,17 +334,6 @@ export const FIELDS = [
     max: 20,
   },
   {
-    key: 'download.progress_event_interval_ms',
-    section: 'jobs',
-    type: 'number',
-    label: 'Progress updates every',
-    help: '0: one update per percent (0-10000).',
-    defaultValue: 500,
-    min: 0,
-    max: 10000,
-    unit: 'ms',
-  },
-  {
     key: 'download.check_integrity',
     section: 'jobs',
     type: 'switch',
@@ -344,11 +346,12 @@ export const FIELDS = [
     section: 'jobs',
     type: 'select',
     label: 'ALAC damaged-frame repair',
-    help: 'Applies when integrity check is on. AR24 click concealment smooths overwritten escape-frame tail samples to remove clicks (lossy; source-damage warnings remain).',
+    help: 'Applies when integrity check is on. Keep as-is leaves decrypted packets untouched; VAR(16)/AR24 click concealment smooths overwritten escape-frame tail samples to remove clicks (lossy; source-damage warnings remain).',
     defaultValue: 'end_only',
     options: [
+      { value: 'none', label: 'Keep as-is (untouched)' },
       { value: 'end_only', label: 'End tag only (preserve source samples)' },
-      { value: 'conceal', label: 'AR24 click concealment (lossy smoothing)' },
+      { value: 'conceal', label: 'VAR(16)/AR24 click concealment (lossy smoothing)' },
     ],
   },
   {
@@ -435,31 +438,22 @@ export const FIELDS = [
       { value: 'error', label: 'Error' },
     ],
   },
-  { key: 'logging.access_log', section: 'logging', type: 'switch', label: 'HTTP access log', defaultValue: false },
-  { key: 'logging.console', section: 'logging', type: 'switch', label: 'Log to stdout', help: RESTART, defaultValue: true, restart: true },
-  { key: 'logging.buffer_size', section: 'logging', type: 'number', label: 'Log history', help: `0 keeps none. ${RESTART}`, defaultValue: 2000, min: 0, max: 100000, unit: 'lines', restart: true },
-  // Server › Session service
-  { key: 'wrapper.timeout_seconds', section: 'server', group: 'wrapper', type: 'number', label: 'Session service timeout', help: RESTART, defaultValue: 30, min: 1, unit: 's', restart: true },
-  { key: 'wrapper.login_timeout_seconds', section: 'server', group: 'wrapper', type: 'number', label: 'Sign-in timeout', help: RESTART, defaultValue: 120, min: 1, unit: 's', restart: true },
-  { key: 'catalog.token_cache_ttl_hours', section: 'server', group: 'wrapper', type: 'number', label: 'Web token lifetime', help: RESTART, defaultValue: 12, min: 1, unit: 'h', restart: true },
-  // Server › Simulate
-  {
-    key: 'simulate.enabled',
-    section: 'server',
-    group: 'simulate',
-    type: 'switch',
-    label: 'Simulate mode',
-    defaultValue: false,
-  },
-  { key: 'simulate.min_speed_kbps', section: 'server', group: 'simulate', type: 'number', label: 'Slowest simulated speed', help: 'At least 1.', defaultValue: 512, min: 1, unit: 'KB/s' },
-  { key: 'simulate.max_speed_kbps', section: 'server', group: 'simulate', type: 'number', label: 'Fastest simulated speed', help: 'At least the slowest speed.', defaultValue: 4096, min: 1, unit: 'KB/s' },
 ];
 
 /**
  * RuntimeConfig keys the page shows no field for, each with the reason.
- * Empty: every runtime key is editable here.
  */
-export const NOT_EDITED = {};
+export const NOT_EDITED = {
+  'wrapper.timeout_seconds': 'remote wrapper HTTP timeout in seconds (set in config.yaml)',
+  'catalog.token_cache_ttl_hours': 'internal developer token cache TTL (set in config.yaml)',
+  'download.progress_event_interval_ms': 'internal SSE progress throttling interval (set in config.yaml)',
+  'logging.access_log': 'server ops HTTP access log toggle (set in config.yaml)',
+  'logging.console': 'server ops stdout log toggle (set in config.yaml)',
+  'logging.buffer_size': 'internal in-memory log buffer size (set in config.yaml)',
+  'simulate.enabled': 'developer/CI test simulation mode (set in config.yaml or CLI)',
+  'simulate.min_speed_kbps': 'developer/CI test simulation speed bound (set in config.yaml or CLI)',
+  'simulate.max_speed_kbps': 'developer/CI test simulation speed bound (set in config.yaml or CLI)',
+};
 
 export const FIELD_KEYS = FIELDS.map((f) => f.key);
 export const BY_KEY = new Map(FIELDS.map((f) => [f.key, f]));
@@ -475,8 +469,6 @@ const REQUIRES = {
   'download.motion_cover_quality': (v) => Array.isArray(v('download.motion_cover_files')) && v('download.motion_cover_files').length > 0,
   'download.lyrics_timing': (v) => v('download.embed_lyrics') === true || has(v('download.lyrics_files'), 'lrc'),
   'download.lyrics_extras': (v) => v('download.embed_lyrics') === true || has(v('download.lyrics_files'), 'lrc'),
-  'simulate.min_speed_kbps': (v) => v('simulate.enabled') === true,
-  'simulate.max_speed_kbps': (v) => v('simulate.enabled') === true,
 };
 
 /** Whether the field of `key` takes no input under the values `valueOf` gives (the draft over the base). */

@@ -30,6 +30,9 @@ type Account struct {
 	// NeedsLogin is an active account whose Apple session stopped working
 	// in the wrapper: it serves nothing until it logs in again.
 	NeedsLogin bool `json:"needs_login"`
+	// DeviceLimitReached is an active account that recently hit Apple's
+	// 10-device slot limit (3058) and needs an unused device unbound.
+	DeviceLimitReached bool `json:"device_limit_reached,omitempty"`
 }
 
 // Account states.
@@ -57,11 +60,71 @@ type AccountDeleted struct {
 	LoggedOut bool   `json:"logged_out"`
 }
 
+// AccountSubscription is the AccountSubscription schema.
+type AccountSubscription struct {
+	Active    *bool      `json:"active"`
+	State     string     `json:"state"`
+	RawStatus string     `json:"raw_status,omitempty"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	Reason    string     `json:"reason,omitempty"`
+	Source    string     `json:"source,omitempty"`
+}
+
+// DeviceSlot is one bound remote device slot (out of 10 max).
+type DeviceSlot struct {
+	GUID            string `json:"guid"`
+	DeviceName      string `json:"device_name,omitempty"`
+	ProductName     string `json:"product_name,omitempty"`
+	RegisterDate    string `json:"register_date,omitempty"`
+	UnlinkDisabled  bool   `json:"unlink_disabled"`
+	Removable       bool   `json:"removable"`
+	DaysRemaining   string `json:"days_remaining,omitempty"`
+	IsCurrentDevice bool   `json:"is_current_device,omitempty"`
+}
+
+// DeviceSlotList is the DeviceSlotList schema.
+type DeviceSlotList struct {
+	Endpoint       string       `json:"endpoint"`
+	Pod            string       `json:"pod,omitempty"`
+	Total          int          `json:"total"`
+	Limit          int          `json:"limit"`
+	RemovableCount int          `json:"removable_count"`
+	LockedCount    int          `json:"locked_count"`
+	AtLimit        bool         `json:"at_limit"`
+	Slots          []DeviceSlot `json:"slots"`
+}
+
+// DeviceSlotRemoved is the DeviceSlotRemoved schema.
+type DeviceSlotRemoved struct {
+	Removed string `json:"removed"`
+}
+
 // ListAccounts reads GET /api/v1/accounts.
 func (c *Client) ListAccounts(ctx context.Context) (AccountList, error) {
 	var l AccountList
 	err := c.do(ctx, http.MethodGet, "/api/v1/accounts", nil, nil, &l)
 	return l, err
+}
+
+// AccountSubscription reads GET /api/v1/accounts/{account_id}/subscription.
+func (c *Client) AccountSubscription(ctx context.Context, id string) (AccountSubscription, error) {
+	var s AccountSubscription
+	err := c.do(ctx, http.MethodGet, "/api/v1/accounts/"+url.PathEscape(id)+"/subscription", nil, nil, &s)
+	return s, err
+}
+
+// AccountDevices reads GET /api/v1/accounts/{account_id}/devices.
+func (c *Client) AccountDevices(ctx context.Context, id string) (DeviceSlotList, error) {
+	var d DeviceSlotList
+	err := c.do(ctx, http.MethodGet, "/api/v1/accounts/"+url.PathEscape(id)+"/devices", nil, nil, &d)
+	return d, err
+}
+
+// RemoveAccountDevice unbinds guid via DELETE /api/v1/accounts/{account_id}/devices/{guid}.
+func (c *Client) RemoveAccountDevice(ctx context.Context, id, guid string) (DeviceSlotRemoved, error) {
+	var r DeviceSlotRemoved
+	err := c.do(ctx, http.MethodDelete, "/api/v1/accounts/"+url.PathEscape(id)+"/devices/"+url.PathEscape(guid), nil, nil, &r)
+	return r, err
 }
 
 // UpdateAccount changes an account's switches or position: PATCH

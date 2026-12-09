@@ -11,7 +11,6 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/testkit"
 	"amdl/internal/client"
@@ -192,40 +191,12 @@ func liveTester(a *App) *ui.Tester {
 	return tt
 }
 
-func TestWrapperAddressTestKeepsStartWhileItRuns(t *testing.T) {
-	t.Parallel()
-	ui.TakeTurn(t)
-	a, act, tt, _, _ := setupApp(t, mode.DefaultSettings(), mode.Standalone)
-	if err := tt.Click("Another machine"); err != nil {
-		t.Fatal(err)
-	}
-	// Let the segmented control's slide settle before pixel-comparing frames.
-	tt.Advance(500 * time.Millisecond)
-	a.su.wrapperAddr = "http://nas:30020"
-	a.Sync()
-	checks := []mode.Check{{OK: true, Text: "Reached", Note: "wrapper-lite 1.0"}, {OK: true, Text: "someone@icloud.com"}}
-	answer := func() { act.wrapperDone(checks) }
-	tt.Frame()
-	noFlash(t, tt, "Test connection", answer)
-	if err := tt.Click("Start"); err != nil || act.applied == nil {
-		t.Fatalf("Start after a good test: %v, applied %+v", err, act.applied)
-	}
-	act.applied = nil
-	// Testing again leaves Start, the account row and the footer as they
-	// were.
-	before, _, after := noFlash(t, tt, "Test connection", answer)
-	if d := before.differs(after); d != "" {
-		t.Errorf("an unchanged answer changed the screen: %s", d)
-	}
-}
-
 // A request that is slow says so, once statusDelay has passed and not
 // before; the fake backend's answers wait in the queue meanwhile.
 func TestWaitingStatesShowOnlyOnceTheRequestIsSlow(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
-	serving := &client.WrapperStatus{Ready: true, Regions: []string{}, LoginSupported: true,
-		Managed: &client.ManagedWrapper{Mode: "serving", Accel: "kvm"}}
+	serving := &client.WrapperStatus{Ready: true, Regions: []string{}, LoginSupported: true}
 	cases := []struct {
 		name, click, word string
 		stage             func(t *testing.T) (*ui.Tester, func(until func() bool), func() bool)

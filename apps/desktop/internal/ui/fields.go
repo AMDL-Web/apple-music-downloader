@@ -2,7 +2,9 @@ package ui
 
 import (
 	"regexp"
+	"strings"
 
+	"amdl/apps/desktop/internal/region"
 	"amdl/apps/desktop/locales"
 )
 
@@ -52,10 +54,12 @@ type configField struct {
 	key, section, group string
 	kind                fieldKind
 	labelFn, helpFn     func() string
-	options             []option
-	min, max            int
-	unit                string
-	unitFn              func() string
+	// helpValFn returns dynamic help copy based on the field's current value.
+	helpValFn func(v any) string
+	options   []option
+	min, max  int
+	unit      string
+	unitFn    func() string
 	// custom lets a select take any other value that pattern matches.
 	custom  bool
 	pattern *regexp.Regexp
@@ -103,27 +107,37 @@ func fieldGroupLabel(g string) string {
 		return locales.FieldGroupFileNames()
 	case "Lyrics":
 		return locales.FieldGroupLyrics()
-	case "Wrapper":
-		return locales.FieldGroupWrapper()
-	case "Simulate":
-		return locales.FieldGroupSimulate()
+	case "Remote wrapper":
+		return locales.FieldGroupRemoteWrapper()
 	default:
 		return g
 	}
 }
 
+func storefrontOption(code string) option {
+	upper := strings.ToUpper(code)
+	return option{
+		value: code,
+		labelFn: func() string {
+			name := region.Name(code)
+			if name == "" || strings.EqualFold(name, code) {
+				return upper
+			}
+			return name + " (" + upper + ")"
+		},
+	}
+}
+
 var configFields = []configField{
-	// Shown in Connection (wrapperKeyCard).
-	{key: "wrapper.token", section: "connection", kind: fieldToken, labelFn: locales.FieldWrapperTokenLabel},
 	// Shown only while no account is known (fieldHidden).
 	{key: "catalog.default_storefront", section: "account", kind: fieldSelect, labelFn: locales.FieldStorefrontLabel,
 		options: []option{
-			{value: "cn", labelFn: locales.FieldStorefrontCN},
-			{value: "us", labelFn: locales.FieldStorefrontUS},
-			{value: "jp", labelFn: locales.FieldStorefrontJP},
-			{value: "gb", labelFn: locales.FieldStorefrontGB},
-			{value: "hk", labelFn: locales.FieldStorefrontHK},
-			{value: "tw", labelFn: locales.FieldStorefrontTW},
+			storefrontOption("cn"),
+			storefrontOption("us"),
+			storefrontOption("jp"),
+			storefrontOption("gb"),
+			storefrontOption("hk"),
+			storefrontOption("tw"),
 		},
 		custom: true, pattern: regexp.MustCompile(`^[a-z]{2}$`), hintFn: locales.FieldStorefrontHint},
 	{key: "catalog.language", section: "account", kind: fieldSelect, labelFn: locales.FieldCatalogLangLabel,
@@ -136,16 +150,22 @@ var configFields = []configField{
 			{value: "zh-Hant_TW", labelFn: locales.FieldCatalogLangZhHant},
 		},
 		custom: true, pattern: regexp.MustCompile(`^[A-Za-z]{2,3}([-_][A-Za-z0-9]+)*$`), hintFn: locales.FieldCatalogLangHint},
+	{key: "wrapper.address", section: "account", group: "Remote wrapper", kind: fieldText, labelFn: locales.FieldWrapperAddressLabel,
+		placeholder: "https://wrapper.example.com", probeTarget: "remote_wrapper"},
+	{key: "wrapper.token", section: "account", group: "Remote wrapper", kind: fieldToken, labelFn: locales.FieldRemoteWrapperTokenLabel},
 
 	{key: "download.quality_priority", section: "quality", kind: fieldList, labelFn: locales.FieldQualityPriorityLabel,
-		helpFn: locales.FieldQualityPriorityHelp, min: 1, options: []option{
+		min: 1, options: []option{
 			{value: "alac", labelFn: locales.FieldOptALAC},
 			{value: "ec3", labelFn: locales.FieldOptEC3},
 			{value: "ac3", labelFn: locales.FieldOptAC3},
 			{value: "aac", labelFn: locales.FieldOptAAC},
+			{value: "he", label: "HE-AAC"},
+			{value: "xhe", label: "xHE-AAC (USAC)"},
 			{value: "aac-binaural", labelFn: locales.FieldOptAACBinaural},
 			{value: "aac-downmix", labelFn: locales.FieldOptAACDownmix},
-			{value: "aac-lc", labelFn: locales.FieldOptAACLC},
+			{value: "he-binaural", labelFn: locales.FieldOptHEBinaural},
+			{value: "he-downmix", labelFn: locales.FieldOptHEDownmix},
 		}},
 	{key: "download.codec_alternative", section: "quality", kind: fieldSwitch, labelFn: locales.FieldCodecAltLabel},
 	{key: "download.alac_max_sample_rate", section: "quality", kind: fieldSelect, labelFn: locales.FieldALACRateLabel,
@@ -155,16 +175,28 @@ var configFields = []configField{
 		}},
 	{key: "download.alac_max_bit_depth", section: "quality", kind: fieldSelect, labelFn: locales.FieldALACDepthLabel,
 		options: []option{{value: 16.0, label: "16-bit"}, {value: 24.0, label: "24-bit"}}},
-	{key: "catalog.album_track_url_mode", section: "quality", kind: fieldSelect, labelFn: locales.FieldAlbumTrackModeLabel,
+	{key: "download.check_integrity", section: "quality", kind: fieldSwitch, labelFn: locales.FieldCheckIntegrityLabel,
+		helpFn: locales.FieldCheckIntegrityHelp},
+	{key: "download.alac_escape_repair", section: "quality", kind: fieldSelect, labelFn: locales.FieldALACEscapeRepairLabel,
+		helpValFn: func(v any) string {
+			switch valueText(v) {
+			case "end_only":
+				return locales.FieldALACEscapeRepairHelpEndOnly()
+			case "conceal":
+				return locales.FieldALACEscapeRepairHelpConceal()
+			default:
+				return locales.FieldALACEscapeRepairHelpNone()
+			}
+		},
 		options: []option{
-			{value: "song", labelFn: locales.FieldOptTrackOnly},
-			{value: "album", labelFn: locales.FieldOptWholeAlbum},
+			{value: "none", labelFn: locales.FieldOptALACEscapeNone},
+			{value: "end_only", labelFn: locales.FieldOptALACEscapeEndOnly},
+			{value: "conceal", labelFn: locales.FieldOptALACEscapeConceal},
 		}},
 
 	{key: "download.downloads_dir", section: "files", kind: fieldPath, confirm: true, labelFn: locales.FieldDownloadsDirLabel},
 	{key: "download.temp_dir", section: "files", kind: fieldPath, labelFn: locales.FieldTempDirLabel},
-	{key: "download.overwrite_existing", section: "files", kind: fieldSwitch, labelFn: locales.FieldOverwriteLabel,
-		helpFn: locales.FieldOverwriteHelp},
+	{key: "download.overwrite_existing", section: "files", kind: fieldSwitch, labelFn: locales.FieldOverwriteLabel},
 	{key: "download.library_path_format", section: "files", group: "File names", kind: fieldTemplate, confirm: true, labelFn: locales.FieldLibraryPathLabel,
 		helpFn: locales.FieldLibraryPathHelp},
 	{key: "download.playlist_path_format", section: "files", group: "File names", kind: fieldTemplate, confirm: true, labelFn: locales.FieldPlaylistPathLabel,
@@ -180,7 +212,7 @@ var configFields = []configField{
 		helpFn: locales.FieldArtistSepHelp},
 
 	{key: "download.cover_size", section: "lyrics_artwork", kind: fieldSelect, labelFn: locales.FieldCoverSizeLabel,
-		helpFn: locales.FieldCoverSizeHelp, options: []option{
+		options: []option{
 			{value: "5000x5000", label: "5000 × 5000 px"}, {value: "3000x3000", label: "3000 × 3000 px"}, {value: "1400x1400", label: "1400 × 1400 px"},
 			{value: "600x600", label: "600 × 600 px"}, {value: "300x300", label: "300 × 300 px"},
 		}, custom: true, pattern: regexp.MustCompile(`^[1-9][0-9]*x[1-9][0-9]*$`),
@@ -189,13 +221,10 @@ var configFields = []configField{
 		options: []option{{value: "jpg", label: "JPEG (.jpg)"}, {value: "jpeg", label: "JPEG (.jpeg)"}, {value: "png", label: "PNG (.png)"}}},
 	{key: "download.embed_cover", section: "lyrics_artwork", kind: fieldSwitch, labelFn: locales.FieldEmbedCoverLabel},
 	{key: "download.save_album_cover", section: "lyrics_artwork", kind: fieldSwitch, labelFn: locales.FieldSaveAlbumCoverLabel},
-	{key: "download.save_artist_cover", section: "lyrics_artwork", kind: fieldSwitch, labelFn: locales.FieldSaveArtistCoverLabel,
-		helpFn: locales.FieldSaveArtistCoverHelp},
+	{key: "download.save_artist_cover", section: "lyrics_artwork", kind: fieldSwitch, labelFn: locales.FieldSaveArtistCoverLabel},
 	{key: "download.save_playlist_cover", section: "lyrics_artwork", kind: fieldSwitch, labelFn: locales.FieldSavePlaylistCoverLabel},
-	{key: "catalog.motion_artwork_enabled", section: "lyrics_artwork", kind: fieldSwitch, labelFn: locales.FieldMotionArtworkLabel,
-		helpFn: locales.FieldMotionArtworkHelp},
+	{key: "catalog.motion_artwork_enabled", section: "lyrics_artwork", kind: fieldSwitch, labelFn: locales.FieldMotionArtworkLabel},
 	{key: "download.motion_cover_files", section: "lyrics_artwork", kind: fieldSet, labelFn: locales.FieldMotionCoverFilesLabel,
-		helpFn: locales.FieldMotionCoverFilesHelp,
 		options: []option{
 			{value: "square", labelFn: locales.FieldOptMotionSquare},
 			{value: "tall", labelFn: locales.FieldOptMotionTall},
@@ -220,24 +249,19 @@ var configFields = []configField{
 		}},
 
 	{key: "download.max_running_jobs", section: "jobs", kind: fieldNumber, labelFn: locales.FieldMaxJobsLabel,
-		helpFn: locales.FieldRestartHelp, min: 1, max: 32},
+		min: 1, max: 32},
 	{key: "download.max_parallel_downloads", section: "jobs", kind: fieldNumber, labelFn: locales.FieldMaxParallelDownloadsLabel,
-		helpFn: locales.FieldRestartHelp, min: 1, max: 64},
+		min: 1, max: 64},
 	{key: "catalog.max_parallel_requests", section: "jobs", kind: fieldNumber, labelFn: locales.FieldMaxParallelRequestsLabel,
-		helpFn: locales.FieldRestartHelp, min: 1, max: 64},
+		min: 1, max: 64},
 	{key: "download.max_attempts", section: "jobs", kind: fieldNumber, labelFn: locales.FieldMaxAttemptsLabel,
 		min: 1, max: 10},
 	{key: "download.give_up_after_runs", section: "jobs", kind: fieldNumber, labelFn: locales.FieldGiveUpRunsLabel,
 		helpFn: locales.FieldGiveUpRunsHelp, min: 0, max: 20, unitFn: locales.FieldUnitRuns},
-	{key: "download.progress_event_interval_ms", section: "jobs", kind: fieldNumber, labelFn: locales.FieldProgressIntervalLabel,
-		helpFn: locales.FieldProgressIntervalHelp, min: 0, max: 10000, unit: "ms"},
-	{key: "download.check_integrity", section: "jobs", kind: fieldSwitch, labelFn: locales.FieldCheckIntegrityLabel,
-		helpFn: locales.FieldCheckIntegrityHelp},
-	{key: "download.alac_escape_repair", section: "jobs", kind: fieldSelect, labelFn: locales.FieldALACEscapeRepairLabel,
-		helpFn: locales.FieldALACEscapeRepairHelp,
+	{key: "catalog.album_track_url_mode", section: "jobs", kind: fieldSelect, labelFn: locales.FieldAlbumTrackModeLabel,
 		options: []option{
-			{value: "end_only", labelFn: locales.FieldOptALACEscapeEndOnly},
-			{value: "conceal", labelFn: locales.FieldOptALACEscapeConceal},
+			{value: "song", labelFn: locales.FieldOptTrackOnly},
+			{value: "album", labelFn: locales.FieldOptWholeAlbum},
 		}},
 	{key: "download.media_cdn_ip", section: "jobs", kind: fieldText, labelFn: locales.FieldMediaCDNIPLabel,
 		helpFn: locales.FieldMediaCDNIPHelp, placeholder: "17.253.85.134", probeTarget: "media_cdn_ip"},
@@ -257,24 +281,6 @@ var configFields = []configField{
 		options: []option{
 			{value: "debug", label: "Debug"}, {value: "info", label: "Info"}, {value: "warn", label: "Warn"}, {value: "error", label: "Error"},
 		}},
-	{key: "logging.access_log", section: "logging", kind: fieldSwitch, labelFn: locales.FieldAccessLogLabel},
-	{key: "logging.console", section: "logging", kind: fieldSwitch, labelFn: locales.FieldLogConsoleLabel,
-		helpFn: locales.FieldRestartHelp},
-	{key: "logging.buffer_size", section: "logging", kind: fieldNumber, labelFn: locales.FieldLogBufferLabel,
-		helpFn: locales.FieldLogBufferHelp, min: 0, max: 100000},
-
-	{key: "wrapper.timeout_seconds", section: "server", group: "Wrapper", kind: fieldNumber, labelFn: locales.FieldWrapperTimeoutLabel,
-		helpFn: locales.FieldRestartHelp, min: 1, unitFn: locales.FieldUnitSec},
-	{key: "wrapper.login_timeout_seconds", section: "server", group: "Wrapper", kind: fieldNumber, labelFn: locales.FieldLoginTimeoutLabel,
-		helpFn: locales.FieldRestartHelp, min: 1, unitFn: locales.FieldUnitSec},
-	{key: "catalog.token_cache_ttl_hours", section: "server", group: "Wrapper", kind: fieldNumber, labelFn: locales.FieldTokenTTLLabel,
-		helpFn: locales.FieldRestartHelp, min: 1, unitFn: locales.FieldUnitHour},
-
-	{key: "simulate.enabled", section: "server", group: "Simulate", kind: fieldSwitch, labelFn: locales.FieldSimulateEnabledLabel},
-	{key: "simulate.min_speed_kbps", section: "server", group: "Simulate", kind: fieldNumber, labelFn: locales.FieldSimMinSpeedLabel,
-		helpFn: locales.FieldSimMinSpeedHelp, min: 1, unit: "KB/s"},
-	{key: "simulate.max_speed_kbps", section: "server", group: "Simulate", kind: fieldNumber, labelFn: locales.FieldSimMaxSpeedLabel,
-		helpFn: locales.FieldSimMaxSpeedHelp, min: 1, unit: "KB/s"},
 }
 
 // fieldsOf are the section's fields, in order.

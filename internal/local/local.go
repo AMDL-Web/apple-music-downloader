@@ -14,9 +14,7 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
@@ -26,8 +24,6 @@ import (
 	"amdl/internal/buildinfo"
 	"amdl/internal/config"
 	"amdl/internal/server"
-	"amdl/internal/wrapper"
-	"amdl/internal/wrapperhost"
 )
 
 // appName is the directory name under the user's config, cache and music
@@ -64,8 +60,8 @@ func DefaultDirs() (Dirs, error) {
 	return Dirs{Data: filepath.Join(data, appName), Cache: filepath.Join(cache, appName), Music: filepath.Join(home, "Music")}, nil
 }
 
-// WrapperDir holds the wrapper amdl runs on this machine (internal/wrapperhost).
-func (d Dirs) WrapperDir() string { return filepath.Join(d.Data, "wrapper") }
+// AccountsDir holds the native Apple Music accounts state directory.
+func (d Dirs) AccountsDir() string { return filepath.Join(d.Data, "accounts") }
 
 // ServerDir holds the embedded backend's files.
 func (d Dirs) ServerDir() string { return filepath.Join(d.Data, "server") }
@@ -76,34 +72,21 @@ func (d Dirs) DefaultDownloads() string { return filepath.Join(d.Music, appName)
 // Backend describes the backend to run in-process.
 type Backend struct {
 	Dirs Dirs
-	// Wrapper is the wrapper's address; empty keeps the one in config.yaml.
-	Wrapper string
 	// LogOutput receives the backend's console log; nil discards it.
 	LogOutput io.Writer
 	// LogFile is the file LogOutput writes, recorded in the runtime file.
 	LogFile string
 	// Console serves the web console next to the API; nil serves the API alone.
 	Console http.Handler
-	// ManageWrapper runs the wrapper installed in Dirs.WrapperDir, when there
-	// is one, for as long as the backend runs, and points wrapper.address at
-	// it. Long-lived backends set it (serve --local, the service, the desktop
-	// app); a per-command embedded backend does not boot a guest.
-	ManageWrapper bool
 }
 
 // ConfigPath is the embedded backend's config.yaml.
 func (b Backend) ConfigPath() string { return filepath.Join(b.Dirs.ServerDir(), "config.yaml") }
 
 const configHeader = `# Written by the AMDL clients (the desktop app, amdl --server embedded) each
-# time they start the embedded backend: wrapper.address comes from the first
-# start, an explicit --wrapper or the desktop app's Apply, or the wrapper this
-# computer runs; the other keys are kept, and PUT /api/v1/config changes them.
-# The documentation of every key is configs/config.example.yaml in the amdl
-# repository.
+# time they start the embedded backend; PUT /api/v1/config changes runtime keys.
+# The documentation of every key is configs/config.example.yaml in the amdl repository.
 `
-
-// ErrNoWrapper means a first start was not told where the wrapper is.
-var ErrNoWrapper = errors.New("no wrapper address: the embedded backend needs one on its first start")
 
 // WriteConfig writes the embedded backend's config.yaml. A first start begins
 // from the shipped example (config.FromExample) with every path made absolute, since an app has
@@ -124,9 +107,6 @@ func (b Backend) WriteConfig() error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	} else {
-		if b.Wrapper == "" {
-			return ErrNoWrapper
-		}
 		if cfg, err = config.FromExample(configs.Example); err != nil {
 			return err
 		}
@@ -135,9 +115,6 @@ func (b Backend) WriteConfig() error {
 		cfg.Download.DownloadsDir = b.Dirs.DefaultDownloads()
 		// The listener comes from the caller, so this only has to be valid.
 		cfg.Server.Listen = "127.0.0.1:0"
-	}
-	if b.Wrapper != "" {
-		cfg.Wrapper.Address = wrapper.NormalizeAddress(b.Wrapper)
 	}
 	if err := cfg.Validate(); err != nil {
 		return err
@@ -265,9 +242,6 @@ type Running struct {
 	lock   *os.File
 	cancel context.CancelFunc
 	done   chan error
-	// hostDone is closed when the managed wrapper's supervisor has stopped
-	// its guest; nil without one.
-	hostDone chan struct{}
 }
 
 // healthDeadline bounds how long Start waits for the backend to answer.
@@ -330,13 +304,6 @@ func (b Backend) launch(addr string, l *os.File) (*Running, error) {
 	if logOut == nil {
 		logOut = io.Discard
 	}
-	host := b.wrapperHost()
-	if host != nil {
-		if b.Wrapper != "" && wrapper.NormalizeAddress(b.Wrapper) != host.URL() {
-			fmt.Fprintf(logOut, "wrapper address %s ignored: this machine runs its own wrapper; after amdl wrapper uninstall, the address applies once this process starts again\n", b.Wrapper)
-		}
-		b.Wrapper = host.URL()
-	}
 	if err := b.WriteConfig(); err != nil {
 		l.Close()
 		return nil, err
@@ -348,14 +315,7 @@ func (b Backend) launch(addr string, l *os.File) (*Running, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &Running{Base: "http://" + ln.Addr().String(), dirs: b.Dirs, lock: l, cancel: cancel, done: make(chan error, 1)}
-	if host != nil {
-		r.hostDone = make(chan struct{})
-		go func() {
-			defer close(r.hostDone)
-			host.Run(ctx)
-		}()
-	}
-	go func() { r.done <- b.run(ctx, ln, logOut, host) }()
+	go func() { r.done <- b.run(ctx, ln, logOut) }()
 	if err := r.waitHealthy(); err != nil {
 		_ = r.Stop() // the startup error is what matters
 		return nil, err
@@ -372,17 +332,17 @@ func (b Backend) launch(addr string, l *os.File) (*Running, error) {
 // run serves the backend on ln until ctx ends. When POST
 // /api/v1/system/restart stops it, it listens again on the same address, so
 // Base and the runtime file stay right, and runs it again from config.yaml.
-// The managed wrapper keeps running across the restart.
-func (b Backend) run(ctx context.Context, ln net.Listener, logOut io.Writer, host *wrapperhost.Supervisor) error {
+func (b Backend) run(ctx context.Context, ln net.Listener, logOut io.Writer) error {
 	addr := ln.Addr().String()
 	for {
 		err := server.Run(ctx, server.Options{
-			ConfigPath:  b.ConfigPath(),
-			HooksPath:   filepath.Join(b.Dirs.ServerDir(), "hooks.yaml"),
-			Listener:    ln,
-			LogOutput:   logOut,
-			Console:     b.Console,
-			WrapperHost: host,
+			ConfigPath:        b.ConfigPath(),
+			HooksPath:         filepath.Join(b.Dirs.ServerDir(), "hooks.yaml"),
+			Listener:          ln,
+			LogOutput:         logOut,
+			Console:           b.Console,
+			AccountsDir:       b.Dirs.AccountsDir(),
+			LegacyAccountsDir: filepath.Join(b.Dirs.Data, "wrapper", "hiro"),
 		})
 		if !errors.Is(err, server.ErrRestart) {
 			return err
@@ -434,14 +394,6 @@ func (r *Running) Stop() error {
 	}
 	r.cancel()
 	defer r.lock.Close() // closing the file releases the lock
-	if r.hostDone != nil {
-		defer func() {
-			select {
-			case <-r.hostDone:
-			case <-time.After(stopDeadline):
-			}
-		}()
-	}
 	select {
 	case err := <-r.done:
 		r.done <- err // a second Stop returns the same
@@ -471,50 +423,4 @@ func OpenLog(d Dirs) (*os.File, error) {
 		_ = os.Rename(path, path+".1") // on failure the file keeps growing, which is no worse
 	}
 	return os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
-}
-
-// wrapperHost returns the supervisor of the installed managed wrapper, or nil
-// when there is none to run. A wrapper that cannot run, such as one whose
-// QEMU was uninstalled, is reported on LogOutput and left out, so the backend
-// still starts and says why downloads fail.
-func (b Backend) wrapperHost() *wrapperhost.Supervisor {
-	if !b.ManageWrapper {
-		return nil
-	}
-	h := wrapperhost.Home{Dir: b.Dirs.WrapperDir()}
-	in, err := h.Current()
-	if err != nil {
-		return nil
-	}
-	logOut := b.LogOutput
-	if logOut == nil {
-		logOut = io.Discard
-	}
-	qemu := in.QEMU
-	if qemu == "" && !in.Native() {
-		if qemu, err = wrapperhost.FindQEMU("", runtime.GOOS, exec.LookPath, exists); err != nil {
-			fmt.Fprintf(logOut, "the local wrapper is installed but cannot run: %v\n", err)
-			return nil
-		}
-	}
-	console, err := os.OpenFile(h.LogPath(), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
-	if err != nil {
-		fmt.Fprintf(logOut, "the local wrapper's log %s: %v\n", h.LogPath(), err)
-		console = nil
-	}
-	var w io.Writer = io.Discard
-	if console != nil {
-		w = console // open for the life of the process, like the backend's own log
-	}
-	host, err := wrapperhost.NewSupervisor(h, qemu, wrapperhost.Accel(runtime.GOOS, runtime.GOARCH, wrapperhost.KVMUsable()), w)
-	if err != nil {
-		fmt.Fprintf(logOut, "the local wrapper cannot run: %v\n", err)
-		return nil
-	}
-	return host
-}
-
-func exists(p string) bool {
-	_, err := os.Stat(p)
-	return err == nil
 }

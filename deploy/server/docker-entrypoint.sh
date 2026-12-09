@@ -19,19 +19,10 @@ DIST_DIR="/opt/amdl"
 PUID="${PUID:-1000}"
 PGID="${PGID:-1000}"
 
-# Container defaults: two of the repository defaults do not work inside a
-# container, so the backend writes container values into config.yaml when it
-# creates it (amdl serve --init); after that the file, which Settings edits,
-# is the one source:
-#   - server.listen   defaults to 127.0.0.1:18080, unreachable from outside
-#                     the container; :18080. A loopback value in an existing
-#                     file (an install from before 2.0, which set it through
-#                     an environment variable) is rewritten to :18080 on
-#                     every start, with a warning.
-#   - wrapper.address defaults to http://127.0.0.1:12340, which points at
-#                     the container itself; the host's port 12340.
+# Container default: server.listen defaults to 127.0.0.1:18080, unreachable
+# from outside the container; override to :18080 on initial creation (and on
+# startup if a pre-2.0 loopback value is present).
 INIT_LISTEN=":18080"
-INIT_WRAPPER="http://host.docker.internal:12340"
 
 mkdir -p "$CONFIG_DIR"
 
@@ -99,15 +90,16 @@ if [ "$(id -u)" = "0" ]; then
         *) own_path "$DB_DIR" ;;
     esac
     own_path "$DB_PATH" "$DB_PATH-wal" "$DB_PATH-shm" "$DB_PATH-journal"
-    # The backend's copy of the wrapper's token (internal/usertoken#StoreDir),
-    # 0700 and 0600, so only its owner can replace it after a PUID change.
+    # Native Apple Music account state, FairPlay key cache, and usertoken copy.
+    own_tree "$DB_DIR/accounts"
+    own_tree "$DB_DIR/keys"
     own_tree "$DB_DIR/usertoken"
     own_tree /app/data/tmp
 
     if [ -d "$DOWNLOADS_DIR" ] && ! su-exec "$PUID:$PGID" test -w "$DOWNLOADS_DIR"; then
         echo "warning: $DOWNLOADS_DIR is not writable by $PUID:$PGID; give the host directory to that uid/gid (docs/deployment.md, Ownership)" >&2
     fi
-    exec su-exec "$PUID:$PGID" /app/amdl serve --init "server.listen=$INIT_LISTEN" --init "wrapper.address=$INIT_WRAPPER" "$@"
+    exec su-exec "$PUID:$PGID" /app/amdl serve --init "server.listen=$INIT_LISTEN" "$@"
 fi
 
-exec /app/amdl serve --init "server.listen=$INIT_LISTEN" --init "wrapper.address=$INIT_WRAPPER" "$@"
+exec /app/amdl serve --init "server.listen=$INIT_LISTEN" "$@"

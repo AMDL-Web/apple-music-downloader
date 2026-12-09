@@ -3,7 +3,6 @@ package applemusic
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,62 +10,9 @@ import (
 	"strings"
 )
 
-// The web player's playback hosts. They are not catalog reads: webPlayback
-// names the AAC-LC rendition of one song and acquireWebPlaybackLicense trades
-// a Widevine challenge for its license. Both take the scraped web JWT (Apple
-// refuses the license to the Android developer token) and the
-// media-user-token in X-Apple-Music-User-Token.
-const (
-	webPlaybackURL = "https://play.music.apple.com/WebObjects/MZPlay.woa/wa/webPlayback"
-	webLicenseURL  = "https://play.itunes.apple.com/WebObjects/MZPlay.woa/wa/acquireWebPlaybackLicense"
-	playUserHeader = "X-Apple-Music-User-Token"
-	// webAACLCFlavor is the asset flavor of the 256 kbps AAC-LC rendition,
-	// read when an answer carries no hls-playlist-url.
-	webAACLCFlavor = "28:ctrp256"
-)
-
 // ErrNoLyrics is a lyrics answer that holds neither a TTML document nor
 // plain text.
 var ErrNoLyrics error = nonRetryableError("Apple Music returned no lyrics")
-
-// errNoWebPlaybackAsset is a webPlayback answer without an AAC-LC rendition.
-var errNoWebPlaybackAsset error = nonRetryableError("Apple Music webPlayback returned no AAC-LC asset")
-
-// playbackRejectedError is a play.* answer that carries a failureType instead
-// of a result, with HTTP 200. Apple answers failureType 2002 to a missing,
-// invalid or expired media-user-token, and 3076/3077 when the track is
-// unavailable in the account's storefront/region.
-type playbackRejectedError struct {
-	endpoint        string
-	failureType     string
-	customerMessage string
-}
-
-func (e playbackRejectedError) Error() string {
-	if e.customerMessage != "" {
-		return fmt.Sprintf("Apple Music %s refused request (failureType %s): %s", e.endpoint, e.failureType, e.customerMessage)
-	}
-	return fmt.Sprintf("Apple Music %s refused the media-user-token (failureType %s)", e.endpoint, e.failureType)
-}
-
-// NonRetryable reports true: the same token/track gets the same answer.
-func (playbackRejectedError) NonRetryable() bool { return true }
-
-// UserTokenRejected reports true only for failureType 2002 (expired/invalid
-// media-user-token), NOT for region-unavailability codes 3076/3077.
-func (e playbackRejectedError) UserTokenRejected() bool { return e.failureType == "2002" }
-
-// UnavailableInRegion reports true for failureType 3076 or 3077.
-func (e playbackRejectedError) UnavailableInRegion() bool {
-	return e.failureType == "3076" || e.failureType == "3077"
-}
-
-// IsRegionUnavailable reports whether err indicates track unavailability in
-// the account's storefront (Apple failureType 3076/3077).
-func IsRegionUnavailable(err error) bool {
-	var marker interface{ UnavailableInRegion() bool }
-	return errors.As(err, &marker) && marker.UnavailableInRegion()
-}
 
 // UserTokenRejected reports an HTTP 401 or 403, which doWithWebAuth returns
 // only after a freshly scraped web JWT was refused too.
@@ -75,104 +21,10 @@ func (e catalogRequestError) UserTokenRejected() bool {
 }
 
 // IsUserTokenRejected reports whether err, or an error it wraps, is Apple
-// refusing the media-user-token a WebPlayback, License or SongLyrics request
-// carried: HTTP 401 or 403, or a play.* failureType. Another token for the
-// same account (the wrapper's own) may still be accepted.
+// refusing the media-user-token a SongLyrics or account request carried.
 func IsUserTokenRejected(err error) bool {
 	var marker interface{ UserTokenRejected() bool }
 	return errors.As(err, &marker) && marker.UserTokenRejected()
-}
-
-// WebPlayback returns the web player's playlist URL for song adamID, which
-// carries its AAC-LC rendition, asking as the account mediaUserToken belongs
-// to.
-func (c *CatalogClient) WebPlayback(ctx context.Context, mediaUserToken, adamID string) (string, error) {
-	body, err := json.Marshal(map[string]string{"salableAdamId": adamID})
-	if err != nil {
-		return "", err
-	}
-	var out struct {
-		FailureType     json.RawMessage `json:"failureType"`
-		CustomerMessage string          `json:"customerMessage"`
-		SongList        []struct {
-			HLSPlaylistURL string `json:"hls-playlist-url"`
-			Assets         []struct {
-				Flavor string `json:"flavor"`
-				URL    string `json:"URL"`
-			} `json:"assets"`
-		} `json:"songList"`
-	}
-	if err := c.postPlayback(ctx, webPlaybackURL, mediaUserToken, body, &out); err != nil {
-		return "", fmt.Errorf("webPlayback: %w", err)
-	}
-	if failure := failureType(out.FailureType); failure != "" {
-		return "", playbackRejectedError{endpoint: "webPlayback", failureType: failure, customerMessage: out.CustomerMessage}
-	}
-	if len(out.SongList) == 0 {
-		return "", errNoWebPlaybackAsset
-	}
-	song := out.SongList[0]
-	if song.HLSPlaylistURL != "" {
-		return song.HLSPlaylistURL, nil
-	}
-	for _, asset := range song.Assets {
-		if asset.Flavor == webAACLCFlavor && asset.URL != "" {
-			return asset.URL, nil
-		}
-	}
-	return "", errNoWebPlaybackAsset
-}
-
-// License trades a base64 Widevine challenge for the base64 license of key
-// uri in song adamID, asking as the account mediaUserToken belongs to.
-func (c *CatalogClient) License(ctx context.Context, mediaUserToken, adamID, challenge, uri string) (string, error) {
-	body, err := json.Marshal(map[string]any{
-		"challenge":      challenge,
-		"uri":            uri,
-		"key-system":     "com.widevine.alpha",
-		"adamId":         adamID,
-		"isLibrary":      false,
-		"user-initiated": true,
-	})
-	if err != nil {
-		return "", err
-	}
-	var out struct {
-		FailureType     json.RawMessage `json:"failureType"`
-		CustomerMessage string          `json:"customerMessage"`
-		Status          int             `json:"status"`
-		License         string          `json:"license"`
-	}
-	if err := c.postPlayback(ctx, webLicenseURL, mediaUserToken, body, &out); err != nil {
-		return "", fmt.Errorf("acquireWebPlaybackLicense: %w", err)
-	}
-	if failure := failureType(out.FailureType); failure != "" {
-		return "", playbackRejectedError{endpoint: "acquireWebPlaybackLicense", failureType: failure, customerMessage: out.CustomerMessage}
-	}
-	if out.License == "" {
-		return "", fmt.Errorf("acquireWebPlaybackLicense: no license in the answer (status %d)", out.Status)
-	}
-	return out.License, nil
-}
-
-func (c *CatalogClient) postPlayback(ctx context.Context, endpoint, mediaUserToken string, body []byte, out any) error {
-	resp, err := c.doWithWebAuth(ctx, appleRequest{
-		method: http.MethodPost, url: endpoint, body: body,
-		mediaUserToken: mediaUserToken, userTokenHeader: playUserHeader,
-	})
-	if err != nil {
-		return err
-	}
-	return decodeCatalogResponse(resp, out)
-}
-
-// failureType reads a failureType that Apple sends as a string or a number.
-func failureType(raw json.RawMessage) string {
-	v := strings.Trim(strings.TrimSpace(string(raw)), `"`)
-	if v == "null" {
-		return ""
-	}
-	return v
 }
 
 // SongLyrics returns song id's lyrics in storefront, which must be the

@@ -61,6 +61,37 @@ func TestDescribeALACRepairedEmitsWarningWithTrackAndTimestamps(t *testing.T) {
 	if strings.Contains(legacyText, "not lossless") || strings.Contains(legacyText, "not bit-perfect") || strings.Contains(legacyText, "escape frame damaged") {
 		t.Errorf("legacy activity text = %q, must not claim confirmed escape-frame sample loss", legacyText)
 	}
+
+	// Untouched mode (alac_escape_repair=none: patched_packets=0, concealed=false)
+	// must not claim that END tags were patched or concealed.
+	untouchedPayload, err := json.Marshal(map[string]any{
+		"index":                 1,
+		"sample_rate":           44100,
+		"patched_packets":       0,
+		"damaged_escape_frames": 4,
+		"frame_indices":         []int{997, 1252, 1253, 1879},
+		"samples_per_frame":     4096,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	untouchedText, untouchedKind, untouchedOK := describe(&Job{}, domain.Event{
+		ItemID:  "item-3",
+		Type:    domain.EventALACRepaired,
+		Phase:   "alac",
+		Payload: untouchedPayload,
+	})
+	if !untouchedOK || untouchedKind != ActivityWarn {
+		t.Fatalf("untouched describe = (%v, %v), want (true, ActivityWarn)", untouchedOK, untouchedKind)
+	}
+	for _, want := range []string{"4", "1:32.6", "kept untouched"} {
+		if !strings.Contains(untouchedText, want) {
+			t.Errorf("untouched activity text = %q, missing %q", untouchedText, want)
+		}
+	}
+	if strings.Contains(untouchedText, "patched") || strings.Contains(untouchedText, "AR24") {
+		t.Errorf("untouched activity text = %q, must not claim patching or concealment", untouchedText)
+	}
 }
 
 func TestDescribeCodecFallbackDistinguishesDowngradeAndLateral(t *testing.T) {

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -27,14 +26,8 @@ type Store struct {
 	// path is the backing config file; empty for in-memory stores. saveMu
 	// serializes Reload, UpdateAndSave and Saved so a file read, a file write
 	// and a snapshot swap never interleave with another one.
-	path string
-	// wrapperAddressOverride pins wrapper.address to the managed wrapper
-	// started by this process (for example amdl serve --wrapper-dir in an
-	// all-in-one container), so an existing config.yaml carrying a previous
-	// remote URL still routes to the managed loopback hub and Settings saves
-	// keep working without spurious PendingRestart entries.
-	wrapperAddressOverride string
-	saveMu                 sync.Mutex
+	path   string
+	saveMu sync.Mutex
 	// savedCache avoids re-reading and re-parsing config.yaml on repeated
 	// Saved() calls (e.g. GET /config or /system) when the file's mtime and
 	// size have not changed. Guarded by saveMu.
@@ -58,16 +51,13 @@ func NewFileStore(cfg Config, path string) *Store {
 }
 
 // FileStoreOptions pins runtime-managed fields on a file-backed Store.
-type FileStoreOptions struct {
-	WrapperAddress string
-}
+type FileStoreOptions struct{}
 
 // NewFileStoreWithOptions returns a Store backed by path with the given
 // process-scoped overrides applied.
-func NewFileStoreWithOptions(cfg Config, path string, opts FileStoreOptions) *Store {
+func NewFileStoreWithOptions(cfg Config, path string, _ FileStoreOptions) *Store {
 	s := &Store{
-		path:                   path,
-		wrapperAddressOverride: strings.TrimSpace(opts.WrapperAddress),
+		path: path,
 	}
 	s.Set(cfg)
 	return s
@@ -91,9 +81,6 @@ func (s *Store) Get() Config {
 
 // Set replaces the snapshot without touching the backing file.
 func (s *Store) Set(cfg Config) {
-	if s.wrapperAddressOverride != "" {
-		cfg.Wrapper.Address = s.wrapperAddressOverride
-	}
 	s.current.Store(&cfg)
 }
 
@@ -116,9 +103,6 @@ func (s *Store) UpdateAndSave(mutate func(current Config) (Config, error)) (Conf
 	base, err := s.readLocked(live, func(string) bool { return true }, true)
 	if err != nil {
 		return Config{}, err
-	}
-	if s.wrapperAddressOverride != "" {
-		base.Wrapper.Address = s.wrapperAddressOverride
 	}
 	updated, err := mutate(base)
 	if err != nil {
@@ -184,9 +168,6 @@ func (s *Store) Saved() Config {
 	}
 	saved := live
 	copyFields(&saved, s.savedCfg, func(key string) bool { return !isRuntime(key) })
-	if s.wrapperAddressOverride != "" {
-		saved.Wrapper.Address = s.wrapperAddressOverride
-	}
 	return saved
 }
 
@@ -195,13 +176,7 @@ func (s *Store) Saved() Config {
 // changes that apply when the backend starts again.
 func (s *Store) PendingRestart(saved Config) []string {
 	return changedKeys(s.Get(), saved, func(key string) bool {
-		if isRuntime(key) {
-			return false
-		}
-		if s.wrapperAddressOverride != "" && key == "wrapper.address" {
-			return false
-		}
-		return true
+		return !isRuntime(key)
 	})
 }
 

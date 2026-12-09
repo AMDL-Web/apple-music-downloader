@@ -189,7 +189,9 @@ function RecordBody({ kind, record, runs, reload, onClose }) {
   const doneTracks = record.tracks_done || 0;
   const allFiles = tracks.flatMap((t) => (Array.isArray(t.files) ? t.files : []));
   const alacViews = allFiles.map((f) => alacDamageView(f.alac_damage, f.sample_rate)).filter(Boolean);
-  const hasConfirmedALACDamage = alacViews.some((v) => v.confirmedEscape);
+  const confirmedALACViews = alacViews.filter((v) => v.confirmedEscape);
+  const hasConfirmedALACDamage = confirmedALACViews.length > 0;
+  const allConfirmedALACUntouched = hasConfirmedALACDamage && confirmedALACViews.every((v) => v.untouched);
   const hasALACPatchedOnly = !hasConfirmedALACDamage && alacViews.length > 0;
   const fbSummary = fallbackSummary(allFiles.map((f) => f.codec_fallback));
   const artistId = kind === 'albums' ? record.artist_id || artistIdFromUrl(record.artist_url) : '';
@@ -209,7 +211,7 @@ function RecordBody({ kind, record, runs, reload, onClose }) {
           <${RegionTag} region=${region} />
           <${Badge} view=${view} />
           ${hasConfirmedALACDamage
-            ? html`<span class="badge" data-role="warning" title="Apple Music server-side ALAC escape-frame tail damage detected; END tags patched for decodability (not bit-perfect lossless)"><${Icon} name="triangle-alert" size="sm" /><span class="badge-label">ALAC source damaged</span></span>`
+            ? html`<span class="badge" data-role="warning" title=${allConfirmedALACUntouched ? 'Apple Music server-side ALAC escape-frame tail damage detected; kept untouched as configured (not bit-perfect lossless)' : 'Apple Music server-side ALAC escape-frame tail damage detected (not bit-perfect lossless)'}><${Icon} name="triangle-alert" size="sm" /><span class="badge-label">ALAC source damaged</span></span>`
             : hasALACPatchedOnly
               ? html`<span class="badge" data-role="warning" title="Missing ALAC END terminators were patched for decodability (source escape-frame damage unconfirmed)"><${Icon} name="triangle-alert" size="sm" /><span class="badge-label">ALAC patched</span></span>`
               : null}

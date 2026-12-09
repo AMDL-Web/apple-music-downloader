@@ -100,23 +100,28 @@ func (a *App) offlineBanner(k *Tokens) {
 			cancel = c.After(time.Second, func() { tick.Set(tick.Peek() + 1) })
 		}
 	})
-	ui.Column().Style(style.Margin(10, 18, 0, 18), style.Padding(padCard), style.Gap(8), style.Radius(radiusCard), style.Background(k.BadSoft)).Children(func() {
-		ui.Text(heading).Style(style.FontWeight(600), style.TextColor(k.Bad))
-		ui.Text(func() string {
-			_ = a.sig.rev.Get()
-			_ = tick.Get()
-			msg := locales.StateNoAnswerFrom(where)
-			if wait := s.Conn.RetryAt.Sub(c.Now()); wait > 0 {
-				msg += " " + locales.StateTryingAgainIn(int(wait.Seconds()+0.99))
-			}
-			if !s.LastLive.IsZero() {
-				msg += " " + locales.StateListFromTime(format.Clock(s.LastLive))
-			}
-			return msg
-		}).Style(style.FontSize(12.5))
-		ui.Row().Style(style.Gap(8)).Children(func() {
-			button(k, buttonPlain, locales.StateChangeServer(), nil).OnClick(func() {
-				a.GoSettings("connection")
+	ui.Box().Key("offline-banner-wrap").Style(
+		style.Padding(10, 18, 0, 18),
+		a.revealMotion(),
+	).Children(func() {
+		ui.Column().Style(style.Padding(padCard), style.Gap(8), style.Radius(radiusCard), style.Background(k.BadSoft)).Children(func() {
+			ui.Text(heading).Style(style.FontWeight(600), style.TextColor(k.Bad))
+			ui.Text(func() string {
+				_ = a.sig.rev.Get()
+				_ = tick.Get()
+				msg := locales.StateNoAnswerFrom(where)
+				if wait := s.Conn.RetryAt.Sub(c.Now()); wait > 0 {
+					msg += " " + locales.StateTryingAgainIn(int(wait.Seconds()+0.99))
+				}
+				if !s.LastLive.IsZero() {
+					msg += " " + locales.StateListFromTime(format.Clock(s.LastLive))
+				}
+				return msg
+			}).Style(style.FontSize(12.5))
+			ui.Row().Style(style.Gap(8)).Children(func() {
+				button(k, buttonPlain, locales.StateChangeServer(), nil).OnClick(func() {
+					a.GoSettings("connection")
+				})
 			})
 		})
 	})

@@ -36,7 +36,6 @@ func TestRuntimeLockedChangesNamesOnlyFileKeys(t *testing.T) {
 	updated.Download.QualityPriority = []string{"aac"}
 	updated.Catalog.DefaultStorefront = "jp"
 	updated.Logging.Console = false
-	updated.Wrapper.Address = "http://10.0.0.1:12340"
 	updated.Catalog.Language = "en-US"
 	updated.Download.MaxRunningJobs = 5
 	if got := RuntimeLockedChanges(base, updated); len(got) != 0 {
@@ -66,8 +65,8 @@ func TestMutableViewHasRuntimeAndRestartKeys(t *testing.T) {
 	if _, ok := view["tools"]; ok {
 		t.Fatal("view has the tools section")
 	}
-	wrapper, _ := view["wrapper"].(map[string]any)
-	if wrapper["address"] != "http://127.0.0.1:12340" || wrapper["timeout_seconds"] != 30 {
+	wrapperView, ok := view["wrapper"].(map[string]any)
+	if !ok || wrapperView["address"] != "" || len(wrapperView) != 3 {
 		t.Fatalf("wrapper section = %v", view["wrapper"])
 	}
 	download, _ := view["download"].(map[string]any)
@@ -97,7 +96,7 @@ func TestStoreSavesRestartKeysForTheNextStart(t *testing.T) {
 	}
 	store := NewFileStore(live, path)
 	saved, err := store.UpdateAndSave(func(current Config) (Config, error) {
-		current.Wrapper.Address = "http://wrapper:12340"
+		current.Catalog.Language = "en-US"
 		current.Download.MaxRunningJobs = 5
 		current.Catalog.DefaultStorefront = "jp"
 		return current, nil
@@ -105,13 +104,13 @@ func TestStoreSavesRestartKeysForTheNextStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := store.Get(); got.Wrapper.Address != live.Wrapper.Address || got.Download.MaxRunningJobs != live.Download.MaxRunningJobs {
-		t.Fatalf("restart keys became live: %q, %d", got.Wrapper.Address, got.Download.MaxRunningJobs)
+	if got := store.Get(); got.Catalog.Language != live.Catalog.Language || got.Download.MaxRunningJobs != live.Download.MaxRunningJobs {
+		t.Fatalf("restart keys became live: %q, %d", got.Catalog.Language, got.Download.MaxRunningJobs)
 	}
 	if got := store.Get().Catalog.DefaultStorefront; got != "jp" {
 		t.Fatalf("default_storefront = %q, want jp at once", got)
 	}
-	want := []string{"wrapper.address", "download.max_running_jobs"}
+	want := []string{"catalog.language", "download.max_running_jobs"}
 	if got := store.PendingRestart(saved); !reflect.DeepEqual(got, want) {
 		t.Fatalf("PendingRestart(saved) = %v, want %v", got, want)
 	}
@@ -126,15 +125,15 @@ func TestStoreSavesRestartKeysForTheNextStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if saved.Wrapper.Address != "http://wrapper:12340" {
-		t.Fatalf("second save reverted wrapper.address to %q", saved.Wrapper.Address)
+	if saved.Catalog.Language != "en-US" {
+		t.Fatalf("second save reverted catalog.language to %q", saved.Catalog.Language)
 	}
 	next, err := Load(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if next.Wrapper.Address != "http://wrapper:12340" || next.Download.MaxRunningJobs != 5 || next.Logging.BufferSize != 100 {
-		t.Fatalf("next start loads %q, %d, %d", next.Wrapper.Address, next.Download.MaxRunningJobs, next.Logging.BufferSize)
+	if next.Catalog.Language != "en-US" || next.Download.MaxRunningJobs != 5 || next.Logging.BufferSize != 100 {
+		t.Fatalf("next start loads %q, %d, %d", next.Catalog.Language, next.Download.MaxRunningJobs, next.Logging.BufferSize)
 	}
 	if got := NewFileStore(next, path); len(got.PendingRestart(got.Saved())) != 0 {
 		t.Fatalf("after a restart pending = %v", got.PendingRestart(got.Saved()))
@@ -170,7 +169,7 @@ func TestSavedReportsHandEditsWaitingForARestart(t *testing.T) {
 func TestEnsureFileWritesSeedsIntoTheExample(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	seeds := []Seed{{"server.listen", ":18080"}, {"wrapper.address", "http://host.docker.internal:12340"}}
+	seeds := []Seed{{"server.listen", ":18080"}, {"catalog.language", "en-US"}}
 	b, err := EnsureFile(path, configs.Example, seeds...)
 	if err != nil || !b.Created {
 		t.Fatalf("EnsureFile = %+v, %v", b, err)
@@ -187,13 +186,13 @@ func TestEnsureFileWritesSeedsIntoTheExample(t *testing.T) {
 		t.Fatal("seeded file lost the example's comments")
 	}
 	cfg, err := Load(path)
-	if err != nil || cfg.Server.Listen != ":18080" || cfg.Wrapper.Address != "http://host.docker.internal:12340" {
-		t.Fatalf("seeded config = %q %q, %v", cfg.Server.Listen, cfg.Wrapper.Address, err)
+	if err != nil || cfg.Server.Listen != ":18080" || cfg.Catalog.Language != "en-US" {
+		t.Fatalf("seeded config = %q %q, %v", cfg.Server.Listen, cfg.Catalog.Language, err)
 	}
 	// The file exists now: a seed no longer applies, and a differing one is
 	// reported.
-	b, err = EnsureFile(path, configs.Example, Seed{"server.listen", ":18080"}, Seed{"wrapper.address", "http://other:12340"})
-	if err != nil || b.Created || len(b.Repaired) != 0 || len(b.Kept) != 1 || b.Kept[0].Key != "wrapper.address" {
+	b, err = EnsureFile(path, configs.Example, Seed{"server.listen", ":18080"}, Seed{"catalog.language", "ja-JP"})
+	if err != nil || b.Created || len(b.Repaired) != 0 || len(b.Kept) != 1 || b.Kept[0].Key != "catalog.language" {
 		t.Fatalf("second EnsureFile = %+v, %v", b, err)
 	}
 	if after, _ := os.ReadFile(path); string(after) != string(raw) {
@@ -241,7 +240,7 @@ func TestEnsureFileRepairsLoopbackListen(t *testing.T) {
 
 func TestParseSeed(t *testing.T) {
 	t.Parallel()
-	if s, err := ParseSeed("wrapper.address=http://w:1"); err != nil || s != (Seed{"wrapper.address", "http://w:1"}) {
+	if s, err := ParseSeed("catalog.language=en-US"); err != nil || s != (Seed{"catalog.language", "en-US"}) {
 		t.Fatalf("ParseSeed = %+v, %v", s, err)
 	}
 	for _, bad := range []string{"nokey", "=x", "server.port=1", "download.quality_priority=[alac]"} {

@@ -13,6 +13,7 @@ import (
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/testkit"
 	"amdl/internal/client"
+	"amdl/internal/domain"
 )
 
 func threeAccounts() []client.Account {
@@ -112,21 +113,41 @@ func TestAddAccountOpensTheLoginAndCancelClosesIt(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, tt := accountsSettings(threeAccounts()[:1])
+	tt.SetReduceMotion(true)
+	tt.Frame()
+	addRect, ok := tt.Find("Add account")
+	if !ok {
+		t.Fatalf("missing Add account button: %q", tt.Texts())
+	}
 	if err := tt.Click("Add account"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText("Log in with the Apple ID") || tt.HasText("Add account") {
-		t.Fatalf("Add account did not open the login: %q", tt.Texts())
+	if !tt.HasText("Cancel sign-in") || !tt.HasText("Log in") || tt.HasText("Add account") {
+		t.Fatalf("Add account did not expand inline login with Cancel sign-in: %q", tt.Texts())
 	}
-	if err := tt.Click("Cancel"); err != nil {
+	cancelRect, ok := tt.Find("Cancel sign-in")
+	if !ok {
+		t.Fatalf("missing Cancel sign-in button: %q", tt.Texts())
+	}
+	if diff := addRect.W - cancelRect.W; diff < -1 || diff > 1 {
+		t.Errorf("Add account button width shifted from %.1f to %.1f when toggling to Cancel sign-in", addRect.W, cancelRect.W)
+	}
+	if tt.HasText("Cancel") {
+		for _, txt := range tt.Texts() {
+			if txt == "Cancel" {
+				t.Fatalf("unexpected duplicate inline Cancel button when header says Cancel sign-in: %q", tt.Texts())
+			}
+		}
+	}
+	if err := tt.Click("Cancel sign-in"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if tt.HasText("Log in with the Apple ID") || !tt.HasText("Add account") || a.set.login.adding {
-		t.Errorf("Cancel left the login open: %q", tt.Texts())
+	if tt.HasText("Cancel sign-in") || tt.HasText("Log in") || !tt.HasText("Add account") || a.set.login.adding {
+		t.Errorf("Cancel sign-in left the login open: %q", tt.Texts())
 	}
-	// The limit's refusal says the backend's words.
+	// The limit's refusal says the backend's words inside the account card.
 	a.Store.Login.Err, a.Store.Login.Code = "the wrapper holds at most 10 accounts", "account_limit_reached"
 	a.Sync()
 	tt.Frame()
@@ -321,5 +342,184 @@ func TestLibrarySyncShowsEachWatchingAccount(t *testing.T) {
 	}
 	if pc := a.set.edit.confirm; pc == nil || !strings.Contains(pc.body, "a@icloud.com · United States") {
 		t.Errorf("start over asks %+v", pc)
+	}
+}
+
+func TestAccountInlineLoginDividerFadesOutBeforeUnmount(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "light"
+	a.PageMotion = true
+	a.GoSettings("account")
+	sv := &a.Store.Server
+	sv.Read = time.Now()
+	sv.Wrapper = &client.WrapperStatus{Ready: true, LoggedIn: true, LoginSupported: true}
+	sv.Accounts = threeAccounts()[:2]
+	a.Sync()
+
+	tt := ui.NewTester(a.View, 1100, 820)
+	tt.SetScale(1)
+	tt.SetDark(false)
+	for range 6 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	closedImg := cloneRGBAForTest(tt.Image())
+
+	// Expand inline login drawer.
+	if err := tt.Click("Add account"); err != nil {
+		t.Fatal(err)
+	}
+	for range 40 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	if !tt.HasText("Cancel sign-in") {
+		t.Fatalf("expected Cancel sign-in after expanding drawer: %q", tt.Texts())
+	}
+	rowRect, ok := tt.Find("b@icloud.com · Japan")
+	if !ok {
+		t.Fatalf("missing second account row: %q", tt.Texts())
+	}
+
+	// Collapse via Cancel sign-in: the horizontal hairline below the last
+	// account row must fade out well before the drawer unmounts (never sitting
+	// at full opacity near the bottom of the card and popping out at the end).
+	if err := tt.Click("Cancel sign-in"); err != nil {
+		t.Fatal(err)
+	}
+	// After ~240ms of the 280ms spring, drawerProg is well below 0.12 so the
+	// top hairline must already match the fully closed card's background.
+	for range 15 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	lateCloseImg := cloneRGBAForTest(tt.Image())
+	// Advance until completely unmounted and settled.
+	for range 30 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	settledImg := cloneRGBAForTest(tt.Image())
+
+	// Sample the horizontal band directly below the second account row where
+	// the old outer Dividers rule used to linger at full opacity.
+	y0 := int(rowRect.Y + rowRect.H + 8)
+	y1 := y0 + 18
+	x0 := int(rowRect.X)
+	x1 := x0 + 260
+	_, maxLate := regionMAD(lateCloseImg, settledImg, x0, x1, y0, y1)
+	if maxLate > 8 {
+		t.Fatalf("inline login divider lingered near unmount: max pixel diff between late close and settled = %d (want <= 8)", maxLate)
+	}
+	_, maxClosed := regionMAD(closedImg, settledImg, x0, x1, y0, y1)
+	if maxClosed > 2 {
+		t.Fatalf("settled closed card diverged from initial closed card: max pixel diff = %d", maxClosed)
+	}
+}
+
+func TestAddAccountClearsPreviousLoginEmailWhileLogInAgainPrefills(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	// 1. Successful login settle clears f.user, whereas a failed login keeps it
+	// so the user can correct the password without retyping their Apple ID.
+	var form loginForm
+	form.adding, form.user, form.pass, form.code, form.sent = true, "yuriik@126.com", "secret", "123456", true
+	form.settle(store.Login{Err: "wrong password"})
+	if form.user != "yuriik@126.com" || form.pass != "" || form.code != "" || form.sent || !form.adding {
+		t.Fatalf("failed settle state = %+v, want user preserved and pass/code/sent cleared", form)
+	}
+	form.pass, form.sent = "secret2", true
+	form.settle(store.Login{})
+	if form.user != "" || form.pass != "" || form.code != "" || form.sent || form.adding {
+		t.Fatalf("successful settle state = %+v, want user/pass/code/adding all cleared", form)
+	}
+
+	// 2. Clicking "Add account" clears any residual user draft (e.g. from a
+	// previous re-login attempt) so the Apple ID input starts empty.
+	accts := threeAccounts()[:2]
+	accts[1].NeedsLogin = true
+	a, tt := accountsSettings(accts)
+	tt.SetReduceMotion(true)
+	a.set.login.user = "yuriik@126.com"
+	a.set.login.syncSignals()
+	tt.Frame()
+
+	if err := tt.Click("Add account"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.set.login.user != "" || a.set.login.userSig.Peek() != "" {
+		t.Fatalf("Add account kept stale user draft: user=%q sig=%q", a.set.login.user, a.set.login.userSig.Peek())
+	}
+
+	// 3. Cancel sign-in, then clicking "Log in again" on an expired row must
+	// still intentionally prefill that account's Apple ID.
+	if err := tt.Click("Cancel sign-in"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("Log in b@icloud.com · Japan again"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.set.login.user != "b@icloud.com" || a.set.login.userSig.Peek() != "b@icloud.com" {
+		t.Fatalf("Log in again did not prefill target Apple ID: user=%q sig=%q", a.set.login.user, a.set.login.userSig.Peek())
+	}
+}
+
+func TestDeviceLimitAndNeedsLoginGuideToManageDevices(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	// 1. Settings → Account exposes inline Manage Devices on both DeviceLimitReached
+	// and NeedsLogin accounts, plus a concise guidance hint inside the card.
+	accts := threeAccounts()[:2]
+	accts[0].DeviceLimitReached = true
+	accts[1].NeedsLogin = true
+	a, tt := accountsSettings(accts)
+	a.Store.Conn.Phase = client.Live
+	a.Sync()
+	tt.SetReduceMotion(true)
+	tt.Frame()
+
+	if !tt.HasText("Manage Devices") || !tt.HasText("Log in again") {
+		t.Fatalf("expected inline Manage Devices and Log in again buttons: %q", tt.Texts())
+	}
+	if !tt.HasText("10-device limit (3058)") {
+		t.Fatalf("expected device-limit guidance hint: %q", tt.Texts())
+	}
+	// Sidebar reflects device limit and clicking it navigates straight to Settings → Account.
+	if !tt.HasText("Device limit reached") {
+		t.Fatalf("expected sidebar device-limit status: %q", tt.Texts())
+	}
+	a.GoSettings("status")
+	tt.Frame()
+	if err := tt.Click("Connection settings"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.set.page != "account" {
+		t.Fatalf("clicking sidebar connection card during device limit opened section %q, want account", a.set.page)
+	}
+
+	// Clicking inline Manage Devices on the affected row opens DeviceSlots for that account.
+	if err := tt.Click("Manage devices for a@icloud.com · United States"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.Store.DeviceSlots.Open || a.Store.DeviceSlots.AccountID != "a1" {
+		t.Fatalf("DeviceSlots = %+v, want open for a1", a.Store.DeviceSlots)
+	}
+
+	// Opening devices from a failed job matches the named account and jumps to Settings → Account.
+	a.Store.CloseDeviceSlots()
+	a.GoSettings("status")
+	failedJob := &store.Job{Job: domain.Job{
+		ID: "job-failed", Storefront: "jp", Status: domain.JobFailed,
+		Error: "decrypt and flatten media: session expired: account b@icloud.com: /music/fps store rejected session (status=-1004)",
+	}}
+	_, acctHint := store.ClassifyJobAccountIssue(failedJob)
+	a.openAccountDevicesForJob(failedJob, acctHint)
+	if a.set.page != "account" || !a.Store.DeviceSlots.Open || a.Store.DeviceSlots.AccountID != "a2" {
+		t.Fatalf("openAccountDevicesForJob -> section=%q slots=%+v, want account & open a2", a.set.page, a.Store.DeviceSlots)
 	}
 }

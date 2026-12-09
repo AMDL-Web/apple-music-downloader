@@ -16,7 +16,6 @@ type codecAttempt struct {
 	outPath  string
 	skipped  bool
 	enhanced selectedDownloadMedia
-	aacLC    aacLCDownload
 	// keys fetches the enhanced stream's keys across the fetch phase's
 	// attempts until the codec is done.
 	keys keyPrefetch
@@ -24,7 +23,6 @@ type codecAttempt struct {
 
 func (a *codecAttempt) releaseInFlight() {
 	a.enhanced.release()
-	a.aacLC.release()
 	a.keys.end()
 }
 
@@ -100,9 +98,6 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 		item.ALACDamage = nil
 		attempts := clampAttempts(maxAttempts)
 		d.setItemAttempt(ctx, r.reporter, item, "decrypt", n, attempts, fmt.Sprintf("Decrypting %s (%d/%d)", codecName, n, attempts))
-		if codec == "aac-lc" {
-			return struct{}{}, d.decryptAACLC(ctx, r.job, item, r.song, attempt.aacLC, r.awaitEnrich, attempt.outPath, r.reporter, set, &r.timings)
-		}
 		return struct{}{}, d.downloadEnhancedCodec(ctx, r.job, item, r.song, codec, r.awaitEnrich, attempt.outPath, attempt.enhanced, &attempt.keys, r.reporter, set, &r.timings)
 	}, func(failure retryFailure) {
 		discardFailedOutput()
@@ -190,24 +185,6 @@ func (r *trackRun) fetch(ctx context.Context, attempt *codecAttempt, n int, set 
 	d, item := r.d, &r.item
 	codecName := strings.ToUpper(attempt.codec)
 	attempts := clampAttempts(r.maxAttempts())
-	if attempt.codec == "aac-lc" {
-		d.setItemAttempt(ctx, r.reporter, item, "download", n, attempts, fmt.Sprintf("Downloading %s (%d/%d)", codecName, n, attempts))
-		// No per-track manifest to read quality from for aac-lc (unlike the
-		// enhanced codecs' HLS variant); leave bit_depth/sample_rate/bitrate at
-		// 0 (omitted from the API response) rather than assert a value.
-		attempt.outPath = r.target.outputPath(d.cfg, r.song, attempt.codec, aacLCQualityLabel)
-		if skip, err := r.claimOutput(ctx, attempt.outPath, aacLCQualityLabel); skip || err != nil {
-			attempt.skipped = skip
-			return err
-		}
-		r.startEnrich(ctx)
-		download, err := d.fetchAACLCMedia(ctx, r.job, item, r.song, r.reporter, set, &r.timings)
-		if err != nil {
-			return err
-		}
-		attempt.aacLC = download
-		return nil
-	}
 	// When the output path does not depend on codec/quality (the default
 	// template on playlists/stations where early placement skip did not run)
 	// and an existing file would be adopted, check disk BEFORE requesting the

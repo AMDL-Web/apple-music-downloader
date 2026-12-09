@@ -536,7 +536,7 @@ func (r *trackRun) runCodecs(ctx context.Context, codecs []string, set publishSt
 		if done {
 			return err
 		}
-		if ctx.Err() != nil || errors.Is(err, db.ErrPathTaken) {
+		if ctx.Err() != nil || errors.Is(err, db.ErrPathTaken) || isAccountFatalError(err) {
 			return err
 		}
 		if !errors.As(err, new(codecNotFoundError)) {

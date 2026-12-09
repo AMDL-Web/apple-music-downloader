@@ -530,7 +530,7 @@ export function parseClosingIssues(text, repoFullName = REPO_FULL_NAME) {
 }
 
 export function parseAmcoreVersion(goModText) {
-  const m = String(goModText ?? '').match(/github\.com\/AMDL-Web\/amcore-go\s+(v[^\s]+)/);
+  const m = String(goModText ?? '').match(/github\.com\/(?:SyngUp\/amcore-hiro-go|AMDL-Web\/amcore-go)\s+(v[^\s]+)/);
   return m ? m[1] : null;
 }
 

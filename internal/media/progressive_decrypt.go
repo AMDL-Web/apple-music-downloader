@@ -12,8 +12,8 @@ import (
 	"sync/atomic"
 
 	"amdl/internal/domain"
-	ammp4 "github.com/AMDL-Web/amcore-go/mp4"
 	mp4ff "github.com/Eyevinn/mp4ff/mp4"
+	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
 
 const (
@@ -46,6 +46,7 @@ func writeDirectChunked(bw *bufio.Writer, p []byte) error {
 
 type decryptToFlatOptions struct {
 	verifyInline      bool
+	skipALACRepair    bool
 	concealALACEscape bool
 	forceCo64         bool
 	workers           int
@@ -89,6 +90,7 @@ func (p *MP4Processor) decryptToFlatAudioFile(
 	sink := &progressiveMuxSink{
 		outPath:           outPath,
 		verifyInline:      opts.verifyInline,
+		skipALACRepair:    opts.skipALACRepair,
 		concealALACEscape: opts.concealALACEscape,
 		forceCo64:         opts.forceCo64,
 	}
@@ -520,7 +522,7 @@ func (s *progressiveMuxSink) processSampleRange(
 				}
 			}
 			patched := false
-			if st.NeedsRepair() {
+			if st.NeedsRepair() && !s.skipALACRepair {
 				if ammp4.PatchALACPacketTerminator(pkt, st.BodyEndBit) {
 					res.repairedPackets++
 					patched = true
@@ -534,7 +536,7 @@ func (s *progressiveMuxSink) processSampleRange(
 			if patched {
 				st = ammp4.InspectALACPacket(pkt, alacParams)
 			}
-			if st.CleanTerminator() {
+			if st.CleanTerminator() || (s.skipALACRepair && st.NeedsRepair()) {
 				continue
 			}
 			if res.unterminated == 0 {

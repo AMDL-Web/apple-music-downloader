@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -31,7 +30,6 @@ import (
 	"amdl/internal/buildinfo"
 	"amdl/internal/client"
 	"amdl/internal/demo"
-	"amdl/internal/wrapperhost"
 )
 
 // Options are the command line's choices. The flags exist for development
@@ -39,9 +37,9 @@ import (
 type Options struct {
 	// DataDir replaces the user data directory, to keep a test run apart.
 	DataDir string
-	// Remote, or Wrapper, starts in that mode with that address instead of
-	// the saved settings, without saving them.
-	Remote, Wrapper string
+	// Remote starts in remote mode with that address instead of the saved
+	// settings, without saving it.
+	Remote string
 	// Theme forces "light" or "dark".
 	Theme string
 	// Lang forces a BCP 47 UI language tag (or pseudo-locale such as en-XA)
@@ -76,9 +74,6 @@ type App struct {
 	log       *slog.Logger
 	dirs      mode.Dirs
 	settings  mode.Settings
-	// wrapperApplied is set when Apply changed the wrapper address: the next
-	// start of this computer's backend writes it to config.yaml.
-	wrapperApplied bool
 
 	win *mygo.Window
 	// panel is the tray icon's open panel, or nil.
@@ -184,11 +179,7 @@ func (a *App) initView() error {
 	a.view = &appui.App{Store: a.store, Art: art, Settings: a.settings, Dirs: dirs, Act: a, Theme: a.opts.Theme, Demo: a.demo != nil, PageMotion: a.opts.Shots == "", EdgeFades: true}
 	a.view.Motion = motion.New(a.post, filepath.Join(dirs.Cache, "motion"), a.log)
 	a.view.ScrollbarsAlways = scrollbarsAlways()
-	deps := setup.SystemDeps(wrapperhost.Home{Dir: a.wrapperDir()},
-		wrapperhost.Releases{Client: &http.Client{}}, func(ctx context.Context) (wrapperhost.Pin, error) {
-			pin, _, err := wrapperhost.CurrentPin(ctx, &http.Client{})
-			return pin, err
-		})
+	deps := setup.SystemDeps()
 	deps.Diagnose = func(ctx context.Context, address string) setup.Server {
 		c, err := a.newClient(address)
 		if err != nil {
@@ -209,6 +200,17 @@ func (a *App) initView() error {
 	switch {
 	case a.settings.Mode == "":
 		a.view.OpenSetup("")
+		if a.demo == nil && a.opts.Shots == "" {
+			// Default first launch straight into local Standalone mode so the
+			// embedded backend starts immediately and lands on Apple ID sign-in
+			// without an extra "Start" click. OpenSetup("") already recorded
+			// first=true before Mode is populated.
+			a.settings.Mode = mode.Standalone
+			a.view.Settings = a.settings
+			if err := mode.SaveSettings(a.dirs.Data, a.settings); err != nil {
+				a.log.Error("settings not saved", "error", err)
+			}
+		}
 	case a.demo != nil:
 		// The demo opens where its jobs move.
 		a.view.Go(appui.ScreenQueue)
@@ -323,10 +325,6 @@ func (a *App) load() error {
 	switch {
 	case a.opts.Remote != "":
 		a.settings.Mode, a.settings.RemoteURL = mode.Remote, a.opts.Remote
-	case a.opts.Wrapper != "":
-		a.settings.Mode, a.settings.WrapperAddress = mode.Standalone, a.opts.Wrapper
-		a.settings.WrapperElsewhere = true
-		a.wrapperApplied = true
 	}
 	return nil
 }

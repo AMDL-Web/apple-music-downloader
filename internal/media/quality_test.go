@@ -68,7 +68,7 @@ atmos/media.m3u8
 	cfg.Download.ALACMaxSampleRate = 96000
 	service := newTestQualityService(cfg, fakeDownloaderCatalog{song: applemusic.Song{
 		ID: "song-1", Name: "Song", ArtistName: "Artist", AlbumName: "Album", EnhancedHLS: manifest.URL + "/master.m3u8",
-	}}, fakeDownloaderWrapper{status: readyWrapper})
+	}}, fakeDownloaderWrapper{status: readyWrapper, m3u8: manifest.URL + "/master.m3u8"})
 	result, err := service.QueryQuality(context.Background(), QualityRequest{URL: "https://music.apple.com/cn/song/example/song-1"})
 	if err != nil {
 		t.Fatal(err)
@@ -84,7 +84,7 @@ atmos/media.m3u8
 		"ec3":  {Available: true, CodecID: "audio-atmos-2448", Bitrate: 640000},
 	}
 	got := map[string]QualityOption{}
-	wantOrder := []string{"aac", "aac-binaural", "aac-downmix", "alac", "ec3", "ac3"}
+	wantOrder := []string{"aac", "he", "xhe", "aac-binaural", "aac-downmix", "he-binaural", "he-downmix", "alac", "ec3", "ac3"}
 	for i, quality := range track.Qualities {
 		if quality.ID != wantOrder[i] {
 			t.Fatalf("quality order[%d] = %q, want %q", i, quality.ID, wantOrder[i])
@@ -150,7 +150,7 @@ func TestQualityQueryUsesDownloadStorefrontValidation(t *testing.T) {
 	}
 }
 
-func TestQualityQueryUsesCatalogManifestWithoutWrapperM3U8(t *testing.T) {
+func TestQualityQueryUsesNativeDeviceManifest(t *testing.T) {
 	t.Parallel()
 	manifest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -163,15 +163,15 @@ audio.m3u8
 	defer manifest.Close()
 
 	service := newTestQualityService(config.Default(), fakeDownloaderCatalog{song: applemusic.Song{
-		ID: "song-1", Name: "Song", ArtistName: "Artist", AlbumName: "Album", HasLyrics: true, EnhancedHLS: manifest.URL + "/master.m3u8",
-	}}, fakeDownloaderWrapper{status: readyWrapper})
+		ID: "song-1", Name: "Song", ArtistName: "Artist", AlbumName: "Album", HasLyrics: true,
+	}}, fakeDownloaderWrapper{status: readyWrapper, m3u8: manifest.URL + "/master.m3u8"})
 
 	result, err := service.QueryQuality(context.Background(), QualityRequest{URL: "https://music.apple.com/cn/song/example/song-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(result.Tracks) != 1 || len(result.Tracks[0].Qualities) == 0 || !result.Tracks[0].Qualities[0].Available {
-		t.Fatalf("expected catalog manifest qualities, got %#v", result.Tracks)
+		t.Fatalf("expected native device manifest qualities, got %#v", result.Tracks)
 	}
 	if !result.Tracks[0].Song.HasLyrics {
 		t.Fatalf("song = %+v, want has_lyrics propagated from catalog", result.Tracks[0].Song)
@@ -188,8 +188,8 @@ func TestQualityQuerySongWithoutEnhancedHLSOffersNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("QueryQuality = %v, want every codec reported as not offered", err)
 	}
-	if len(result.Tracks) != 1 || len(result.Tracks[0].Qualities) != 6 {
-		t.Fatalf("tracks = %#v, want one track with all six codecs", result.Tracks)
+	if len(result.Tracks) != 1 || len(result.Tracks[0].Qualities) != len(qualitySpecs) {
+		t.Fatalf("tracks = %#v, want one track with all %d codecs", result.Tracks, len(qualitySpecs))
 	}
 	for _, q := range result.Tracks[0].Qualities {
 		if q.Available {
@@ -277,13 +277,13 @@ func TestQualityQueryHiResTrackReadsDeviceManifest(t *testing.T) {
 		maxRate       int // alac_max_sample_rate; 0 keeps the default
 		wrapper       fakeDownloaderWrapper
 		wantRate      int
+		wantErr       bool
 		wantM3U8Calls int
 	}{
 		{name: "hi-res track takes the device manifest", hiRes: true, wrapper: fakeDownloaderWrapper{status: readyWrapper, m3u8: deviceMaster}, wantRate: 88200, wantM3U8Calls: 1},
-		{name: "wrapper error keeps the web manifest", hiRes: true, wrapper: fakeDownloaderWrapper{status: readyWrapper, m3u8Err: errors.New("wrapper m3u8: no session")}, wantRate: 48000, wantM3U8Calls: 1},
-		{name: "empty device manifest keeps the web manifest", hiRes: true, wrapper: fakeDownloaderWrapper{status: readyWrapper}, wantRate: 48000, wantM3U8Calls: 1},
-		{name: "other tracks never ask the wrapper", hiRes: false, wrapper: fakeDownloaderWrapper{status: readyWrapper, m3u8: deviceMaster}, wantRate: 48000, wantM3U8Calls: 0},
-		{name: "a 48 kHz cap never asks the wrapper", hiRes: true, maxRate: 48000, wrapper: fakeDownloaderWrapper{status: readyWrapper, m3u8: deviceMaster}, wantRate: 48000, wantM3U8Calls: 0},
+		{name: "wrapper error propagates instead of falling back to web", hiRes: true, wrapper: fakeDownloaderWrapper{status: readyWrapper, m3u8Err: errors.New("wrapper m3u8: no session")}, wantErr: true, wantM3U8Calls: 1},
+		{name: "non-hi-res track also reads the native device manifest", hiRes: false, wrapper: fakeDownloaderWrapper{status: readyWrapper, m3u8: deviceMaster}, wantRate: 88200, wantM3U8Calls: 1},
+		{name: "a 48 kHz cap selects 48 kHz from the device manifest", hiRes: true, maxRate: 48000, wrapper: fakeDownloaderWrapper{status: readyWrapper, m3u8: deviceMaster}, wantRate: 48000, wantM3U8Calls: 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -299,6 +299,12 @@ func TestQualityQueryHiResTrackReadsDeviceManifest(t *testing.T) {
 			}}, tt.wrapper)
 
 			result, err := service.QueryQuality(context.Background(), QualityRequest{URL: "https://music.apple.com/cn/song/example/song-1"})
+			if tt.wantErr {
+				if err == nil {
+					t.Fatal("QueryQuality succeeded, want wrapper error")
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -339,9 +345,9 @@ func TestResolveEnhancedHLSHiResDoesNotFallBackWhenCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	d := newTestDownloader(&Downloader{cfg: config.Default(), wrapper: fakeDownloaderWrapper{status: readyWrapper, m3u8Err: ctx.Err()}})
-	master, _, err := d.resolveEnhancedHLS(ctx, "cn", applemusic.Song{ID: "song-1", EnhancedHLS: "https://web.invalid/master.m3u8", HiResLossless: true}, "alac")
+	master, err := d.resolveEnhancedMaster(ctx, "cn", applemusic.Song{ID: "song-1", EnhancedHLS: "https://web.invalid/master.m3u8", HiResLossless: true})
 	if !errors.Is(err, context.Canceled) || master != "" {
-		t.Fatalf("resolveEnhancedHLS = %q, %v; want context.Canceled, not the web manifest", master, err)
+		t.Fatalf("resolveEnhancedMaster = %q, %v; want context.Canceled, not the web manifest", master, err)
 	}
 }
 
@@ -434,7 +440,14 @@ func TestQualityQuerySupportsCollectionURLTypes(t *testing.T) {
 			service := NewQualityService(newTestDownloader(&Downloader{
 				cfg:     config.Default(),
 				tokens:  usertoken.NewReading(func(string) (string, error) { return "  " + userToken + "  ", nil }),
-				catalog: catalog, wrapper: fakeDownloaderWrapper{status: readyWrapper},
+				catalog: catalog, wrapper: fakeDownloaderWrapper{
+					status: readyWrapper,
+					m3u8For: map[string]string{
+						"s1": manifest.URL + "/s1.m3u8",
+						"s2": manifest.URL + "/s2.m3u8",
+						"s3": manifest.URL + "/s3.m3u8",
+					},
+				},
 			}))
 
 			result, err := service.QueryQuality(context.Background(), QualityRequest{URL: tt.url})
@@ -485,7 +498,12 @@ func TestQualityQueryAlbumTrackModeUsesUnifiedTracks(t *testing.T) {
 	catalog := newCollectionQualityCatalog(manifest.URL, calls)
 	cfg := config.Default()
 	cfg.Catalog.AlbumTrackURLMode = "song"
-	service := newTestQualityService(cfg, catalog, fakeDownloaderWrapper{status: readyWrapper})
+	m3u8For := map[string]string{
+		"s1": manifest.URL + "/s1.m3u8",
+		"s2": manifest.URL + "/s2.m3u8",
+		"s3": manifest.URL + "/s3.m3u8",
+	}
+	service := newTestQualityService(cfg, catalog, fakeDownloaderWrapper{status: readyWrapper, m3u8For: m3u8For})
 	result, err := service.QueryQuality(context.Background(), QualityRequest{URL: "https://music.apple.com/cn/album/example/a1?i=s1"})
 	if err != nil {
 		t.Fatal(err)
@@ -502,7 +520,7 @@ func TestQualityQueryAlbumTrackModeUsesUnifiedTracks(t *testing.T) {
 	}
 
 	cfg.Catalog.AlbumTrackURLMode = "album"
-	service = newTestQualityService(cfg, catalog, fakeDownloaderWrapper{status: readyWrapper})
+	service = newTestQualityService(cfg, catalog, fakeDownloaderWrapper{status: readyWrapper, m3u8For: m3u8For})
 	result, err = service.QueryQuality(context.Background(), QualityRequest{URL: "https://music.apple.com/cn/album/example/a1?i=s1"})
 	if err != nil {
 		t.Fatal(err)
@@ -529,7 +547,7 @@ func TestQualityQueryReadsTheTokenOnEveryQuery(t *testing.T) {
 	service := NewQualityService(newTestDownloader(&Downloader{
 		cfg:     cfg,
 		tokens:  usertoken.NewReading(func(string) (string, error) { return current.Load().(string), nil }),
-		catalog: catalog, wrapper: fakeDownloaderWrapper{status: readyWrapper},
+		catalog: catalog, wrapper: fakeDownloaderWrapper{status: readyWrapper, m3u8For: map[string]string{"s1": manifest.URL + "/s1.m3u8"}},
 	}))
 	url := "https://music.apple.com/cn/station/example/ra.1"
 	if _, err := service.QueryQuality(context.Background(), QualityRequest{URL: url}); err != nil {
@@ -544,7 +562,7 @@ func TestQualityQueryReadsTheTokenOnEveryQuery(t *testing.T) {
 	}
 }
 
-func TestQualityQueryCollectionAsksTheWrapperOnlyForHiResTracks(t *testing.T) {
+func TestQualityQueryCollectionAsksTheWrapperForEveryTrack(t *testing.T) {
 	t.Parallel()
 	manifest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeQualityTestPlaylist(w, r, qualityTestMaster)
@@ -557,7 +575,14 @@ func TestQualityQueryCollectionAsksTheWrapperOnlyForHiResTracks(t *testing.T) {
 	hiRes.HiResLossless = true
 	catalog.songs["s1"] = hiRes
 	wrapperCalls := &callLog{}
-	wrapper := fakeDownloaderWrapper{status: readyWrapper, m3u8For: map[string]string{"s1": manifest.URL + "/s1-device.m3u8"}, calls: wrapperCalls}
+	wrapper := fakeDownloaderWrapper{
+		status: readyWrapper,
+		m3u8For: map[string]string{
+			"s1": manifest.URL + "/s1-device.m3u8",
+			"s2": manifest.URL + "/s2-device.m3u8",
+		},
+		calls: wrapperCalls,
+	}
 	service := newTestQualityService(config.Default(), catalog, wrapper)
 	result, err := service.QueryQuality(context.Background(), QualityRequest{URL: "https://music.apple.com/cn/album/example/a1"})
 	if err != nil {
@@ -566,8 +591,10 @@ func TestQualityQueryCollectionAsksTheWrapperOnlyForHiResTracks(t *testing.T) {
 	if len(result.Tracks) != 2 {
 		t.Fatalf("tracks = %#v", result.Tracks)
 	}
-	if got := wrapperCalls.with("wrapper m3u8 "); !slices.Equal(got, []string{"s1"}) {
-		t.Fatalf("wrapper.M3U8 calls = %#v, want only the hi-res track s1", got)
+	got := wrapperCalls.with("wrapper m3u8 ")
+	slices.Sort(got)
+	if !slices.Equal(got, []string{"s1", "s2"}) {
+		t.Fatalf("wrapper.M3U8 calls = %#v, want every track [s1 s2]", got)
 	}
 }
 
@@ -629,15 +656,17 @@ func TestQualityQueryUsesSharedRequestGateAndPreservesOrder(t *testing.T) {
 	calls := &callLog{}
 	catalog := newCollectionQualityCatalog(manifest.URL, calls)
 	tracks := make([]applemusic.Song, 8)
+	m3u8For := map[string]string{}
 	for i := range tracks {
 		id := "s" + string(rune('a'+i))
 		tracks[i] = applemusic.Song{ID: id, Name: id}
 		catalog.songs[id] = applemusic.Song{ID: id, Name: id, EnhancedHLS: manifest.URL + "/" + id + ".m3u8"}
+		m3u8For[id] = manifest.URL + "/" + id + ".m3u8"
 	}
 	catalog.albums["many"] = applemusic.Collection{ID: "many", Tracks: tracks}
 	cfg := config.Default()
 	cfg.Download.MaxAttempts = 1
-	service := newTestQualityService(cfg, catalog, fakeDownloaderWrapper{status: readyWrapper})
+	service := newTestQualityService(cfg, catalog, fakeDownloaderWrapper{status: readyWrapper, m3u8For: m3u8For})
 	service.downloader.requestGate = limits.NewRequestGate(maxParallelRequests, 1000, len(tracks))
 	type queryResult struct {
 		result QualityResult
@@ -723,7 +752,13 @@ func TestQualityQueryCancelsSiblingProbesAfterFirstFailure(t *testing.T) {
 	catalog.songs["blocked"] = applemusic.Song{ID: "blocked", EnhancedHLS: manifest.URL + "/blocked.m3u8"}
 	cfg := config.Default()
 	cfg.Download.MaxAttempts = 1
-	service := newTestQualityService(cfg, catalog, fakeDownloaderWrapper{status: readyWrapper})
+	service := newTestQualityService(cfg, catalog, fakeDownloaderWrapper{
+		status: readyWrapper,
+		m3u8For: map[string]string{
+			"failed":  manifest.URL + "/failed.m3u8",
+			"blocked": manifest.URL + "/blocked.m3u8",
+		},
+	})
 	done := make(chan error, 1)
 	go func() {
 		_, err := service.QueryQuality(context.Background(), QualityRequest{URL: "https://music.apple.com/cn/album/example/cancel"})

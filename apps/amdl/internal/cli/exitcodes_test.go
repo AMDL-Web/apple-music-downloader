@@ -30,13 +30,8 @@ func TestAPIErrorsMapToExitStatuses(t *testing.T) {
 		{503, `{"error":{"code":"queue_full","message":"full"}}`, "queue_full", exitUnavailable, ""},
 		{401, `{"error":{"code":"authentication_failed","message":"no"}}`, "authentication_failed", exitAuth, ""},
 		{500, `{"error":{"code":"store_error","message":"disk"}}`, "store_error", exitInternal, ""},
-		// A gateway that refuses the wrapper key: exit 6 and how to set it.
-		{503, `{"error":{"code":"wrapper_unauthorized","message":"wrapper /status: the wrapper refused the key (HTTP 401); check wrapper.token"}}`,
-			"wrapper_unauthorized", exitAuth, "amdl config set wrapper.token=<key>"},
-		{502, `{"error":{"code":"wrapper_unavailable","message":"down"}}`, "wrapper_unavailable", exitUnavailable, "amdl system restart"},
+		{502, `{"error":{"code":"wrapper_unavailable","message":"down"}}`, "wrapper_unavailable", exitUnavailable, "native Apple Music engine is unavailable"},
 		{400, `{"error":{"code":"config_key_not_mutable","message":"file only"}}`, "config_key_not_mutable", exitInput, "edit the file at startup.config_path"},
-		{400, `{"error":{"code":"config_key_not_mutable","message":"file only","details":{"reason":"managed_wrapper"}}}`,
-			"config_key_not_mutable", exitInput, "amdl wrapper uninstall"},
 		// An answer without a code is classed by its status.
 		{502, ``, "http_502", exitUnavailable, ""},
 		{418, ``, "http_418", exitInput, ""},

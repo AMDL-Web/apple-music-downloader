@@ -4,7 +4,7 @@ verified against the release's SHA256SUMS. Running it again upgrades in place.
 docs/install.md has the details.
 
   irm https://raw.githubusercontent.com/AMDL-Web/apple-music-downloader/main/deploy/install/install.ps1 | iex
-  & ([scriptblock]::Create((irm …/install.ps1))) -Service -Wrapper http://nas:30020
+  & ([scriptblock]::Create((irm …/install.ps1))) -Service
 #>
 [CmdletBinding()]
 param(
@@ -14,7 +14,7 @@ param(
     [string]$InstallDir = $env:AMDL_INSTALL_DIR,
     # Run amdl as a background service afterwards (amdl service install).
     [switch]$Service,
-    # The wrapper address the service uses on its first start.
+    # Legacy option kept for script compatibility; not needed with native pure-Go amdl.
     [string]$Wrapper,
     # Reinstall even when this version is already installed.
     [switch]$Force,

@@ -1,8 +1,0 @@
-github.com/AMDL-Web/amcore-go v0.2.4 h1:hbNr49570SnlDDppmts+CLqiB9bay6hwlpNJG2kLhCo=
-github.com/AMDL-Web/amcore-go v0.2.4/go.mod h1:pHDvx0YzYtgMGJhVPTSVp1DnfDH9yAwIlZwo7eojqsk=
-github.com/WorldObservationLog/Temari/bindings/go v0.5.1 h1:r3KuVTzI/BBQe4bYxoiMoBihcc2ZtkoOuj2IcZDS0vA=
-github.com/WorldObservationLog/Temari/bindings/go v0.5.1/go.mod h1:nP+2RcFABebLCpYt0nEBci1SbvkCys0F6hZsFgdCW2k=
-github.com/ebitengine/purego v0.11.3 h1:OB+JLpdm7ioymhyA+6s5kbb/uOuYycAgL8NNTFc5MLg=
-github.com/ebitengine/purego v0.11.3/go.mod h1:DCHPP08djqhNSoTfImcnHYQRZmd0qhakvrozqaEYhGQ=
-golang.org/x/sys v0.50.0 h1:dkKZEFTEKaLr1sjhs0WiKqoi8Jj5nHbS3Njmx1UoMJs=
-golang.org/x/sys v0.50.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=

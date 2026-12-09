@@ -23,15 +23,15 @@ func TestPutRestartKeyIsSavedForTheNextStart(t *testing.T) {
 	routes := server.Routes()
 
 	recorder := requestJSON(t, routes, http.MethodPut, "/api/v1/config",
-		`{"wrapper":{"address":"http://wrapper-manager:8080"},"catalog":{"default_storefront":"jp"}}`)
+		`{"catalog":{"language":"en-US","default_storefront":"jp"}}`)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("PUT = %d %s", recorder.Code, recorder.Body.String())
 	}
 	var resp struct {
 		Config struct {
-			Wrapper struct {
-				Address string `json:"address"`
-			} `json:"wrapper"`
+			Catalog struct {
+				Language string `json:"language"`
+			} `json:"catalog"`
 		} `json:"config"`
 		PendingRestart []string `json:"pending_restart"`
 	}
@@ -43,25 +43,25 @@ func TestPutRestartKeyIsSavedForTheNextStart(t *testing.T) {
 		}
 	}
 	decode()
-	if resp.Config.Wrapper.Address != "http://wrapper-manager:8080" || !reflect.DeepEqual(resp.PendingRestart, []string{"wrapper.address"}) {
+	if resp.Config.Catalog.Language != "en-US" || !reflect.DeepEqual(resp.PendingRestart, []string{"catalog.language"}) {
 		t.Fatalf("PUT response = %s", recorder.Body.String())
 	}
-	if got := server.cfg.Get(); got.Wrapper.Address != config.Default().Wrapper.Address || got.Catalog.DefaultStorefront != "jp" {
-		t.Fatalf("running config = %q, %q; want the old wrapper and the new storefront", got.Wrapper.Address, got.Catalog.DefaultStorefront)
+	if got := server.cfg.Get(); got.Catalog.Language != config.Default().Catalog.Language || got.Catalog.DefaultStorefront != "jp" {
+		t.Fatalf("running config = %q, %q; want the old language and the new storefront", got.Catalog.Language, got.Catalog.DefaultStorefront)
 	}
 	recorder = requestJSON(t, routes, http.MethodGet, "/api/v1/config", "")
 	decode()
-	if resp.Config.Wrapper.Address != "http://wrapper-manager:8080" || !reflect.DeepEqual(resp.PendingRestart, []string{"wrapper.address"}) {
+	if resp.Config.Catalog.Language != "en-US" || !reflect.DeepEqual(resp.PendingRestart, []string{"catalog.language"}) {
 		t.Fatalf("GET after PUT = %s", recorder.Body.String())
 	}
 	recorder = requestJSON(t, routes, http.MethodGet, "/api/v1/system", "")
-	if !strings.Contains(recorder.Body.String(), `"pending_restart":["wrapper.address"]`) {
+	if !strings.Contains(recorder.Body.String(), `"pending_restart":["catalog.language"]`) {
 		t.Fatalf("GET /system = %s", recorder.Body.String())
 	}
 
 	next, err := config.Load(path)
-	if err != nil || next.Wrapper.Address != "http://wrapper-manager:8080" {
-		t.Fatalf("next start loads %q, %v", next.Wrapper.Address, err)
+	if err != nil || next.Catalog.Language != "en-US" {
+		t.Fatalf("next start loads %q, %v", next.Catalog.Language, err)
 	}
 	restarted := newServer(t, Deps{Config: config.NewFileStore(next, path)})
 	recorder = requestJSON(t, restarted.Routes(), http.MethodGet, "/api/v1/config", "")
@@ -101,22 +101,6 @@ func TestPutReportsHandEditedFileOnlyKeysAsPending(t *testing.T) {
 	get := pending(requestJSON(t, routes, http.MethodGet, "/api/v1/config", ""))
 	if want := []string{"server.listen"}; !reflect.DeepEqual(put, want) || !reflect.DeepEqual(get, want) {
 		t.Fatalf("pending_restart: PUT %v, GET %v; want %v from both", put, get, want)
-	}
-}
-
-func TestPutWrapperAddressIsRefusedWhileTheWrapperIsManaged(t *testing.T) {
-	t.Parallel()
-	server := newServer(t, Deps{WrapperManaged: true})
-	recorder := requestJSON(t, server.Routes(), http.MethodPut, "/api/v1/config", `{"wrapper":{"address":"http://elsewhere:12340"}}`)
-	assertErrorCode(t, recorder, http.StatusUnprocessableEntity, "config_key_not_mutable")
-	if body := recorder.Body.String(); !strings.Contains(body, `"reason":"managed_wrapper"`) || !strings.Contains(body, `"keys":["wrapper.address"]`) {
-		t.Fatalf("body = %s", body)
-	}
-	// Other wrapper keys, and writing the address back unchanged, are fine.
-	recorder = requestJSON(t, server.Routes(), http.MethodPut, "/api/v1/config",
-		`{"wrapper":{"address":"http://127.0.0.1:12340","timeout_seconds":60}}`)
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("PUT = %d %s", recorder.Code, recorder.Body.String())
 	}
 }
 

@@ -1,0 +1,456 @@
+package locales
+
+import "fmt"
+
+func pickLang(en, zhHans, zhHant, ja string) string {
+	switch Current() {
+	case "zh-Hans":
+		return zhHans
+	case "zh-Hant":
+		return zhHant
+	case "ja":
+		return ja
+	default:
+		return en
+	}
+}
+
+func AccountManageDevicesEllipsis() string {
+	return pickLang("Manage Devices…", "管理设备槽位…", "管理裝置槽位…", "デバイスを管理…")
+}
+
+func AccountManageDevices() string {
+	return pickLang("Manage Devices", "管理设备", "管理裝置", "デバイスを管理")
+}
+
+func AccountManageDevicesFor(name string) string {
+	return fmt.Sprintf(pickLang(
+		"Manage devices for %s",
+		"管理 %s 的设备",
+		"管理 %s 的裝置",
+		"%s のデバイスを管理",
+	), name)
+}
+
+func AccountStatusDeviceLimit() string {
+	return pickLang("Device limit", "设备已达上限", "裝置已達上限", "デバイス上限")
+}
+
+func SidebarAccountDeviceLimit() string {
+	return pickLang("Device limit reached", "设备已达上限", "裝置已達上限", "デバイス上限")
+}
+
+func AccountNoticeDeviceLimit() string {
+	return pickLang(
+		"Apple ID reached the 10-device limit (3058). Click Manage Devices to unbind unused devices (re-authenticate first if prompted).",
+		"账号已达 Apple ID 10 台设备上限（3058）。点击「管理设备」解绑不再使用的旧设备（如提示需验证，重登后会自动打开设备列表）。",
+		"帳號已達 Apple ID 10 台裝置上限（3058）。點擊「管理裝置」解除未使用的舊裝置（如提示需驗證，重登後會自動開啟裝置列表）。",
+		"Apple ID の 10 台デバイス上限（3058）に達しました。「デバイスを管理」から不要なデバイスを解除してください（再認証が必要な場合は完了後に自動で開きます）。",
+	)
+}
+
+func AccountNoticeNeedsLogin() string {
+	return pickLang(
+		"Apple rejected this session, which may be an expired login or the 10-device limit. Sign in again, or click Manage Devices to unbind unused devices.",
+		"账号授权被拒，可能是会话过期或已绑满 10 台设备。可点「重新登录」，若仍失败请点「管理设备」（重登验证后会自动打开设备列表）删除不再使用的设备。",
+		"帳號授權被拒，可能是工作階段過期或已綁滿 10 台裝置。可點「重新登入」，若仍失敗請點「管理裝置」（重登驗證後會自動開啟裝置列表）移除未使用的裝置。",
+		"セッション期限切れ、または 10 台デバイス上限により認証が拒否されました。再ログインしても解消しない場合は「デバイスを管理」から不要なデバイスを解除してください。",
+	)
+}
+
+func DownloadErrDeviceLimit(account string) string {
+	if account != "" {
+		return fmt.Sprintf(pickLang(
+			"%s reached Apple's 10-device limit (3058). Open Settings → Account → Manage Devices to unbind an unused device.",
+			"%s 已达 Apple ID 10 台设备上限（3058），请前往设置 → 账号点击「管理设备」删除不再使用的设备",
+			"%s 已達 Apple ID 10 台裝置上限（3058），請前往設定 → 帳號點擊「管理裝置」移除未使用的裝置",
+			"%s はデバイス上限（10 台・3058）に達しました。「設定 → アカウント → デバイスを管理」から不要なデバイスを解除してください",
+		), account)
+	}
+	return pickLang(
+		"Apple ID reached the 10-device limit (3058). Open Settings → Account → Manage Devices to unbind an unused device.",
+		"Apple ID 已达 10 台设备上限（3058），请前往设置 → 账号点击「管理设备」删除不再使用的设备",
+		"Apple ID 已達 10 台裝置上限（3058），請前往設定 → 帳號點擊「管理裝置」移除未使用的裝置",
+		"Apple ID のデバイス上限（10 台・3058）に達しました。「設定 → アカウント → デバイスを管理」から不要なデバイスを解除してください",
+	)
+}
+
+func DownloadErrSessionExpired(account string) string {
+	if account != "" {
+		return fmt.Sprintf(pickLang(
+			"%s session expired or hit the 10-device limit. Open Settings → Account to sign in again or unbind an unused device in Manage Devices.",
+			"%s 授权已失效或已达 10 台设备上限，请前往设置 → 账号重新登录，或点「管理设备」删除不再使用的设备",
+			"%s 授權已失效或已達 10 台裝置上限，請前往設定 → 帳號重新登入，或點「管理裝置」移除未使用的裝置",
+			"%s の認証が失効したかデバイス上限（10 台）に達しました。「設定 → アカウント」で再ログインするか「デバイスを管理」で不要なデバイスを解除してください",
+		), account)
+	}
+	return pickLang(
+		"Apple ID session expired or hit the 10-device limit. Open Settings → Account to sign in again or unbind an unused device in Manage Devices.",
+		"Apple ID 授权已失效或已达 10 台设备上限，请前往设置 → 账号重新登录，或点「管理设备」删除不再使用的设备",
+		"Apple ID 授權已失效或已達 10 台裝置上限，請前往設定 → 帳號重新登入，或點「管理裝置」移除未使用的裝置",
+		"Apple ID の認証が失効したかデバイス上限（10 台）に達しました。「設定 → アカウント」で再ログインするか「デバイスを管理」で不要なデバイスを解除してください",
+	)
+}
+
+func AccountDevicesTitle(name string) string {
+	return fmt.Sprintf(pickLang(
+		"Authorized Devices — %s",
+		"已授权设备 — %s",
+		"已授權裝置 — %s",
+		"認証済みデバイス — %s",
+	), name)
+}
+
+func AccountDevicesSummary(total, limit int) string {
+	return fmt.Sprintf(pickLang(
+		"%d of %d Apple ID device slots used. Unbinding an unused device frees a slot immediately.",
+		"已使用 %d / %d 个 Apple ID 设备槽位。解绑未使用的旧设备可立即释放名额。",
+		"已使用 %d / %d 個 Apple ID 裝置槽位。解除綁定未使用的舊裝置可立即釋放名額。",
+		"Apple ID のデバイス枠 %d / %d を使用中。不要なデバイスを解除するとすぐに空きができます。",
+	), total, limit)
+}
+
+func AccountDevicesLoading() string {
+	return pickLang("Loading devices…", "正在读取设备列表…", "正在讀取裝置列表…", "デバイスを読み込み中…")
+}
+
+func AccountDevicesEmpty() string {
+	return pickLang("No bound devices reported.", "未查询到已绑定设备。", "未查詢到已綁定裝置。", "関連付けられたデバイスはありません。")
+}
+
+func AccountDevicesReauthRequired() string {
+	return pickLang(
+		"Apple only allows viewing or unbinding authorized devices right after a fresh sign-in. Click below to re-authenticate and the device list will open automatically.",
+		"Apple 仅在刚重新登录后的短时间内允许查看或解绑已授权设备。点击下方按钮完成验证后，会自动打开设备列表。",
+		"Apple 僅在剛重新登入後的短時間內允許檢視或解除綁定已授權裝置。點擊下方按鈕完成驗證後，會自動開啟裝置列表。",
+		"認証済みデバイスの確認・解除は再認証直後のみ可能です。下のボタンからサインインすると、完了後にデバイス一覧が自動で開きます。",
+	)
+}
+
+func AccountReauthAction() string {
+	return pickLang("Re-authenticate & open devices", "重新登录并打开设备列表", "重新登入並開啟裝置列表", "再認証して一覧を開く")
+}
+
+func AccountDeviceCurrent() string {
+	return pickLang("This Device", "当前设备", "目前裝置", "このデバイス")
+}
+
+func AccountDeviceLocked(days string) string {
+	if days != "" {
+		return fmt.Sprintf(pickLang("Locked (%s d)", "锁定中（余 %s 天）", "鎖定中（餘 %s 天）", "ロック中（残 %s 日）"), days)
+	}
+	return pickLang("Locked", "锁定中", "鎖定中", "ロック中")
+}
+
+func AccountDeviceUnbind() string {
+	return pickLang("Unbind", "解绑", "解除綁定", "解除")
+}
+
+func AccountDeviceUnbinding() string {
+	return pickLang("Unbinding…", "解绑中…", "解除中…", "解除中…")
+}
+
+func AccountDeviceRemovedNotice(name string) string {
+	return fmt.Sprintf(pickLang("Unbound device %s.", "已解绑设备 %s。", "已解除綁定裝置 %s。", "デバイス %s を解除しました。"), name)
+}
+
+func AccountDeviceRemoveFailed(reason string) string {
+	return fmt.Sprintf(pickLang("Couldn't unbind device: %s", "无法解绑设备：%s", "無法解除綁定裝置：%s", "デバイスを解除できませんでした: %s"), reason)
+}
+
+func AccountSubActive() string {
+	return pickLang("Subscribed", "已订阅", "已訂閱", "登録中")
+}
+
+func AccountSubInactive() string {
+	return pickLang("No Subscription", "未订阅", "未訂閱", "未登録")
+}
+
+func AccountSubExpired() string {
+	return pickLang("Sub Expired", "订阅已过期", "訂閱已過期", "期限切れ")
+}
+
+func AccountSubExpiresTip(date string) string {
+	return fmt.Sprintf(pickLang("Apple Music subscription active until %s", "Apple Music 订阅有效期至 %s", "Apple Music 訂閱有效期限至 %s", "Apple Music サブスクリプション有効期限: %s"), date)
+}
+
+func LoginErrSessionExpired() string {
+	return pickLang(
+		"Your Apple ID session expired. Sign in again to refresh it.",
+		"Apple ID 会话已过期，请重新登录以刷新授权。",
+		"Apple ID 工作階段已過期，請重新登入以重新整理授權。",
+		"Apple ID のセッション期限が切れました。再度サインインしてください。",
+	)
+}
+
+func LoginErrDeviceLimit() string {
+	return pickLang(
+		"This Apple ID reached Apple's 10-device limit (3058). Open Manage Devices to unbind an older device.",
+		"该 Apple ID 已达苹果 10 台设备上限（3058），请打开「管理设备槽位」解绑旧设备。",
+		"此 Apple ID 已達蘋果 10 台裝置上限（3058），請開啟「管理裝置槽位」解除舊裝置。",
+		"この Apple ID は上限（10 台・3058）に達しています。「デバイスを管理」から古いデバイスを解除してください。",
+	)
+}
+
+func ActionRefresh() string {
+	return pickLang("Refresh", "刷新", "重新整理", "更新")
+}
+
+func FieldOptHEBinaural() string {
+	return pickLang("HE-AAC binaural", "HE-AAC 双耳声道", "HE-AAC 雙耳音訊", "HE-AAC バイノーラル")
+}
+
+func FieldOptHEDownmix() string {
+	return pickLang("HE-AAC Dolby downmix", "HE-AAC 杜比混缩", "HE-AAC 杜比混縮", "HE-AAC Dolby ダウンミックス")
+}
+
+func FieldRadioDurationLabel() string {
+	return pickLang("Live radio recording length", "直播电台录制时长", "直播電台錄製時長", "ライブラジオ録音時間")
+}
+
+func FieldRadioDurationHelp() string {
+	return pickLang(
+		"Seconds to capture from a live Apple Music radio station (0 defaults to 30, max 3600).",
+		"从 Apple Music 直播电台录制的秒数（0 默认 30 秒，最长 3600 秒）。",
+		"從 Apple Music 直播電台錄製的秒數（0 預設 30 秒，最長 3600 秒）。",
+		"Apple Music ライブラジオ局から録音する秒数（0 で既定 30 秒、最大 3600 秒）。",
+	)
+}
+
+func StatusDownloadPool(dl int) string {
+	return fmt.Sprintf(pickLang(
+		"Max %d parallel downloads",
+		"并发下载上限 %d",
+		"同時下載上限 %d",
+		"同時ダウンロード上限 %d",
+	), dl)
+}
+
+func FieldOptALACEscapeNone() string {
+	return pickLang(
+		"Keep as-is (untouched)",
+		"保持原样（不修改）",
+		"保持原樣（不修改）",
+		"元のまま（無変更）",
+	)
+}
+
+func ActivityTrackALACDamagedUntouched(track string, count int, where string) string {
+	enNoun := "frames"
+	if count == 1 {
+		enNoun = "frame"
+	}
+	return pickLang(
+		fmt.Sprintf("%s: %d Apple source ALAC escape %s damaged (%s) — kept untouched as configured (not lossless)", track, count, enNoun, where),
+		fmt.Sprintf("%s：%d 个苹果源端 ALAC 逃逸帧受损（%s）— 已按设置保持原样未修改，末尾采样已损（非无损）", track, count, where),
+		fmt.Sprintf("%s：%d 個 Apple 來源 ALAC 逃逸幀受損（%s）— 已按設定保持原樣未修改，末尾取樣已損（非無損）", track, count, where),
+		fmt.Sprintf("%s: Apple ソースの ALAC エスケープフレーム %d 件が破損（%s）— 設定に従い無変更で保持（非ロスレス）", track, count, where),
+	)
+}
+
+func TrackALACDamageUntouchedNote(count int, where string) string {
+	enNoun := "escape frames"
+	if count == 1 {
+		enNoun = "escape frame"
+	}
+	return pickLang(
+		fmt.Sprintf("Apple source: %d %s damaged (%s) · kept untouched as configured, not lossless", count, enNoun, where),
+		fmt.Sprintf("苹果源端 %d 个逃逸帧受损（%s）· 已按设置保持原样未修改，末尾采样已损（非无损）", count, where),
+		fmt.Sprintf("Apple 來源 %d 個逃逸幀受損（%s）· 已按設定保持原樣未修改，末尾取樣已損（非無損）", count, where),
+		fmt.Sprintf("Apple ソースのエスケープフレーム %d 件が破損（%s）· 設定に従い無変更で保持（非ロスレス）", count, where),
+	)
+}
+
+func TrackALACDamageUntouchedNotePlain(count int) string {
+	enNoun := "escape frames"
+	if count == 1 {
+		enNoun = "escape frame"
+	}
+	return pickLang(
+		fmt.Sprintf("Apple source: %d %s damaged · kept untouched as configured, not lossless", count, enNoun),
+		fmt.Sprintf("苹果源端 %d 个逃逸帧受损 · 已按设置保持原样未修改，末尾采样已损（非无损）", count),
+		fmt.Sprintf("Apple 來源 %d 個逃逸幀受損 · 已按設定保持原樣未修改，末尾取樣已損（非無損）", count),
+		fmt.Sprintf("Apple ソースのエスケープフレーム %d 件が破損 · 設定に従い無変更で保持（非ロスレス）", count),
+	)
+}
+
+func SetupUseRemoteLink() string {
+	return pickLang(
+		"Connect to remote AMDL server",
+		"连接远程 AMDL 服务端",
+		"連接遠端 AMDL 伺服器",
+		"リモート AMDL サーバーに接続",
+	)
+}
+
+func SetupUseLocalLink() string {
+	return pickLang(
+		"Set up on this computer instead",
+		"返回在本机运行",
+		"返回在本機執行",
+		"このパソコンでセットアップする",
+	)
+}
+
+func SetupWelcomeTitle() string {
+	return pickLang("Welcome to AMDL", "欢迎使用 AMDL", "歡迎使用 AMDL", "AMDL へようこそ")
+}
+
+func SetupWelcomeSubtitle() string {
+	return pickLang(
+		"Native lossless ALAC, Dolby Atmos & Apple Music library downloads.",
+		"原生无损 ALAC、杜比全景声与 Apple Music 资料库本地归档。",
+		"原生無損 ALAC、杜比全景聲與 Apple Music 資料庫本機歸檔。",
+		"ネイティブ ALAC ロスレス・Dolby Atmos・ライブラリ保存。",
+	)
+}
+
+func SetupSignInTitle() string {
+	return pickLang("Sign in to Apple Music", "登录 Apple Music", "登入 Apple Music", "Apple Music にサインイン")
+}
+
+func SetupSignInSubtitle() string {
+	return pickLang(
+		"Sign in with your Apple ID directly on this computer.",
+		"在本机直接使用 Apple ID 登录，无需配置任何外部服务。",
+		"在本機直接使用 Apple ID 登入，無需設定任何外部服務。",
+		"外部ツールなしでこのパソコンから Apple ID でサインインします。",
+	)
+}
+
+func SetupReadyTitle() string {
+	return pickLang("You’re all set", "一切就绪", "一切就緒", "準備が整いました")
+}
+
+func SetupReadySubtitle() string {
+	return pickLang(
+		"Your Apple Music account and downloads folder are ready.",
+		"你的 Apple Music 账号与下载目录均已配置妥当。",
+		"你的 Apple Music 帳號與下載目錄皆已設定完成。",
+		"Apple Music アカウントと保存先フォルダの準備ができています。",
+	)
+}
+
+func SetupRemoteTitle() string {
+	return pickLang("Connect to Remote AMDL", "连接远程 AMDL", "連線至遠端 AMDL", "リモート AMDL に接続")
+}
+
+func SetupRemoteSubtitle() string {
+	return pickLang(
+		"Enter the address of an AMDL server on your network.",
+		"输入局域网或远程主机上运行的 AMDL 服务器地址。",
+		"輸入區域網路或遠端主機上執行的 AMDL 伺服器位址。",
+		"LAN またはリモートホスト上の AMDL サーバーアドレスを入力してください。",
+	)
+}
+
+func SetupStartAccountHint() string {
+	return pickLang(
+		"Sign in with your Apple ID right after starting.",
+		"点击下方启动后即可直接登录你的 Apple ID。",
+		"點擊下方啟動後即可直接登入你的 Apple ID。",
+		"起動後すぐに Apple ID でサインインできます。",
+	)
+}
+
+func FieldGroupRemoteWrapper() string {
+	return pickLang("Remote wrapper (decryption backend)", "远程 Wrapper（解密后端）", "遠端 Wrapper（解密後端）", "リモート Wrapper（復号バックエンド）")
+}
+
+func FieldWrapperAddressLabel() string {
+	return pickLang("Remote wrapper URL", "远程 Wrapper 地址", "遠端 Wrapper 位址", "リモート Wrapper URL")
+}
+
+func FieldRemoteWrapperTokenLabel() string {
+	return pickLang("Access token", "访问密钥（Token）", "存取金鑰（Token）", "アクセストークン")
+}
+
+func RemoteWrapperConnected() string {
+	return pickLang("Connected", "已连接", "已連線", "接続済み")
+}
+
+func RemoteWrapperPaused() string {
+	return pickLang("Paused", "已暂停", "已暫停", "一時停止")
+}
+
+func RemoteWrapperUnavailable() string {
+	return pickLang("Unavailable", "不可用", "無法連線", "利用不可")
+}
+
+func RemoteWrapperNotConfigured() string {
+	return pickLang("Not configured", "未配置", "未設定", "未設定")
+}
+
+func RemoteWrapperRegionsCount(n int) string {
+	if n == 1 {
+		return pickLang("1 region", "1 个区域", "1 個區域", "1 地域")
+	}
+	return fmt.Sprintf(pickLang("%d regions", "%d 个区域", "%d 個區域", "%d 地域"), n)
+}
+
+func RemoteWrapperExtraRegions(n int) string {
+	return fmt.Sprintf(pickLang("+ %d remote regions", "+ %d 个远程区域", "+ %d 個遠端區域", "+ リモート %d 地域"), n)
+}
+
+func RemoteWrapperNodes(total, degraded int) string {
+	if degraded > 0 {
+		return fmt.Sprintf(pickLang("%d nodes (%d degraded)", "%d 节点（%d 降级）", "%d 節點（%d 降級）", "%d ノード（%d 低下）"), total, degraded)
+	}
+	return fmt.Sprintf(pickLang("%d nodes", "%d 节点", "%d 節點", "%d ノード"), total)
+}
+
+func SetupUseRemoteWrapperLink() string {
+	return pickLang(
+		"Add decrypt-only remote wrapper",
+		"添加仅解密远程 Wrapper",
+		"新增僅解密遠端 Wrapper",
+		"復号専用リモート Wrapper を追加",
+	)
+}
+
+func SetupBackToAppleIDLink() string {
+	return pickLang(
+		"Sign in with Apple ID instead",
+		"返回使用 Apple ID 登录",
+		"返回使用 Apple ID 登入",
+		"Apple ID サインインに戻る",
+	)
+}
+
+func SetupRemoteWrapperTitle() string {
+	return pickLang("Connect Remote Wrapper", "连接远程 Wrapper", "連線至遠端 Wrapper", "リモート Wrapper に接続")
+}
+
+func SetupRemoteWrapperSubtitle() string {
+	return pickLang(
+		"Use a remote wrapper for decryption without signing in.",
+		"使用远程 Wrapper 作为解密后端，无需本机登录。",
+		"使用遠端 Wrapper 作為解密後端，無需本機登入。",
+		"本機サインイン不要でリモート Wrapper を復号に使用します。",
+	)
+}
+
+func SetupRemoteWrapperTokenPlaceholder() string {
+	return pickLang("Access token (optional, or embed in URL)", "访问密钥（可选，或直接写在 URL 中）", "存取金鑰（選填，或直接寫在 URL 中）", "アクセストークン（任意・URL 埋込可）")
+}
+
+func SetupReadyRemoteWrapperSubtitle() string {
+	return pickLang(
+		"Your remote decryption backend and downloads folder are ready.",
+		"你的远程解密后端与下载目录均已配置妥当。",
+		"你的遠端解密後端與下載目錄皆已設定完成。",
+		"リモート復号バックエンドと保存先フォルダの準備ができています。",
+	)
+}
+
+func ActionConnect() string {
+	return pickLang("Connect", "连接并继续", "連線並繼續", "接続して続行")
+}
+
+func ActionConnecting() string {
+	return pickLang("Connecting…", "连接中…", "連線中…", "接続中…")
+}
+
+func ActionTestFailed() string {
+	return pickLang("Failed", "失败", "失敗", "失敗")
+}

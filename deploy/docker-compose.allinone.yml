@@ -1,42 +1,39 @@
-# All-in-one single-container deployment for x86_64 NAS and older Linux hosts
-# (such as Synology DSM 7.x on kernel 4.4+, Unraid, TrueNAS, or Debian/Ubuntu
-# servers whose host glibc is older than 2.38 or whose kernel disables user
-# namespaces).
-#
-# Runs both the amdl backend and the built-in native-lite runtime in one
-# unprivileged container — no separate wrapper-manager container, no QEMU, no
-# /dev/kvm, and no --privileged flag.
+# Single-container deployment (now identical to deploy/docker-compose.yml).
+# AMDL runs Apple Music provisioning, login, and FairPlay decryption natively in
+# pure Go — no external wrapper container, no native-lite runtime, no QEMU, no
+# /dev/kvm, and no --privileged flag. Works on both linux/amd64 and linux/arm64
+# NAS hosts (Synology DSM, Unraid, TrueNAS, Raspberry Pi, Debian/Ubuntu).
 #
 #   docker compose -f docker-compose.allinone.yml up -d
 #
 # After starting, open http://<nas-ip>:18080/console/ and sign in on the
-# Account page. Signed-in Apple Music accounts persist under ./data/wrapper
-# across container upgrades.
+# Account page. Signed-in Apple Music accounts and FairPlay key cache persist
+# under ./data/db across container upgrades.
 services:
   amdl:
-    # Prebuilt linux/amd64 all-in-one image from GHCR. Pin a concrete release
-    # tag such as :2.2.0-allinone if you prefer explicit upgrades.
+    # Prebuilt multi-arch (linux/amd64 + linux/arm64) pure-Go Alpine image from
+    # GHCR. :latest-allinone is kept as an alias of :latest so existing NAS
+    # installations upgrade seamlessly.
     image: ghcr.io/amdl-web/apple-music-downloader:latest-allinone
     # To build locally from source on the NAS (works with Synology DSM's
     # classic docker build without Buildx), uncomment the block below and run
     # from deploy/:
     # build:
     #   context: ..
-    #   dockerfile: deploy/server/Dockerfile.allinone
+    #   dockerfile: deploy/server/Dockerfile
     #   args:
     #     GOPROXY: "https://goproxy.cn,direct"
     #     ALPINE_MIRROR: "https://mirrors.tuna.tsinghua.edu.cn/alpine"
-    #     APT_MIRROR: "mirrors.tuna.tsinghua.edu.cn"
     container_name: amdl-allinone
     restart: unless-stopped
-    # Matches amdl's bounded shutdown (~105 s worst case) plus managed wrapper
-    # teardown so active downloads stop cleanly instead of receiving SIGKILL.
+    # Matches amdl's bounded shutdown (~105 s worst case) so active downloads
+    # stop cleanly instead of receiving SIGKILL.
     stop_grace_period: 2m
     ports:
       - "18080:18080"
     # Ownership option 1 (default): set PUID/PGID to the host uid/gid that owns
-    # the downloads directory. The entrypoint re-owns configs, db, tmp, and
-    # wrapper state, then drops privileges via gosu.
+    # the downloads directory. The entrypoint re-owns configs, db (including
+    # accounts, keys, and usertoken), and tmp, then drops privileges via su-exec.
     environment:
       TZ: "UTC"
       # PUID: "1000"
@@ -44,16 +41,16 @@ services:
     # Ownership option 2 (Synology DSM shared-folder ACLs): comment out PUID /
     # PGID above and uncomment user + group_add below so the process keeps the
     # Synology administrators group (gid 101). Pre-create and chown configs,
-    # data/db, data/tmp, and data/wrapper to 1026:100 on the host first.
+    # data/db, and data/tmp to 1026:100 on the host first.
     # user: "1026:100"
     # group_add:
     #   - "101"
     volumes:
       - ./configs:/app/configs
+      # Persists amdl.db, signed-in Apple Music accounts (accounts/), FairPlay
+      # key cache (keys/), and media-user-tokens (usertoken/). Keep on SSD/NVMe
+      # when available.
       - ./data/db:/app/data/db
-      # Persists the unpacked native-lite runtime and signed-in accounts
-      # (native-lite/instances/). Keep this on SSD/NVMe when available.
-      - ./data/wrapper:/app/data/wrapper
       # Scratch directory for resumable encrypted chunks and flattened staging
       # files. Placing this on an NVMe volume keeps HDD music pools quiet.
       - ./data/tmp:/app/data/tmp

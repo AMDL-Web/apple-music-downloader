@@ -20,7 +20,7 @@ func TestSimulatedTrackPerfSpansDebugGating(t *testing.T) {
 				t.Fatalf("logging.NewTo(%s): %v", level, err)
 			}
 			cfg := simulateConfig(t)
-			cfg.Download.QualityPriority = []string{"aac-lc"}
+			cfg.Download.QualityPriority = []string{"aac"}
 			cfg.Download.CodecAlternative = false
 			cfg.Download.EmbedCover = false
 			cfg.Download.CheckIntegrity = true
@@ -59,7 +59,7 @@ func TestSimulatedTrackPerfSpansDebugGating(t *testing.T) {
 			}
 			_ = i
 		}
-		for _, want := range []string{"track_resolve", "select_stream", "cdn_download", "prepare_keys", "decrypt_mux", "verify", "tag", "commit"} {
+		for _, want := range []string{"track_resolve", "select_stream", "cdn_download", "decrypt_mux", "verify", "tag", "commit"} {
 			entry, ok := stages[want]
 			if !ok {
 				t.Errorf("missing perf span for stage %q (got %v)", want, stages)

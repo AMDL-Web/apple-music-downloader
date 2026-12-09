@@ -2,7 +2,7 @@ package media
 
 import (
 	"amdl/internal/domain"
-	ammp4 "github.com/AMDL-Web/amcore-go/mp4"
+	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
 
 func repairALAC(song []byte, conceal bool) ([]byte, *domain.ALACDamage, error) {

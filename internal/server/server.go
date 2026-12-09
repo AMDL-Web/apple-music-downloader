@@ -37,7 +37,8 @@ import (
 	"amdl/internal/sysproc"
 	"amdl/internal/usertoken"
 	"amdl/internal/wrapper"
-	"amdl/internal/wrapperhost"
+
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 )
 
 // Options are what Run needs from its caller.
@@ -61,10 +62,12 @@ type Options struct {
 	// client that embeds the backend and prints its own results there passes
 	// another writer.
 	LogOutput io.Writer
-	// WrapperHost, when set, runs the wrapper on this machine
-	// (internal/wrapperhost): the wrapper routes log in through it and
-	// wrapper status reports it. The caller points wrapper.address at it.
-	WrapperHost *wrapperhost.Supervisor
+	// AccountsDir holds the native Apple Music accounts state directory. When
+	// empty, it defaults to an "accounts" directory next to database.path.
+	AccountsDir string
+	// LegacyAccountsDir optionally points to an earlier local Hiro state
+	// directory whose accounts are copied once into AccountsDir if empty.
+	LegacyAccountsDir string
 }
 
 // loggedError is an error Run has already written to the configured log.
@@ -124,13 +127,6 @@ func Run(ctx context.Context, opts Options) (err error) {
 	cfg, err := config.Load(opts.ConfigPath)
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
-	}
-	var wrapperAddressOverride string
-	if opts.WrapperHost != nil {
-		if managedURL := strings.TrimSpace(opts.WrapperHost.URL()); managedURL != "" {
-			wrapperAddressOverride = managedURL
-			cfg.Wrapper.Address = managedURL
-		}
 	}
 	logSystem, err := logging.NewTo(cfg.Logging, logOut)
 	if err != nil {
@@ -192,9 +188,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	// cfgStore is the live runtime config shared by the API layer and download
 	// pipeline. Process-wide concurrency pools are sized once from this startup
 	// snapshot; runtime-mutable fields are read when each job starts.
-	cfgStore := config.NewFileStoreWithOptions(cfg, opts.ConfigPath, config.FileStoreOptions{
-		WrapperAddress: wrapperAddressOverride,
-	})
+	cfgStore := config.NewFileStore(cfg, opts.ConfigPath)
 	store.FollowDownloadsDir(func() string { return cfgStore.Get().Download.DownloadsDir })
 	// Resume checkpoints of records deleted or runs gone while the server was
 	// down: nothing resumes them.
@@ -203,29 +197,40 @@ func Run(ctx context.Context, opts Options) (err error) {
 	} else {
 		media.CleanupStaleResume(cfg.Download.TempDir, owners, logSystem.Logger.With("component", "media"))
 	}
-	// A wrapper behind a gateway or reverse proxy takes requests with the
-	// key in wrapper.token, read per request; empty sends none.
-	wrapperClient, err := wrapper.NewClient(cfg.Wrapper, wrapper.WithToken(func() string { return cfgStore.Get().Wrapper.Token }))
-	if err != nil {
-		return fmt.Errorf("set up wrapper client: %w", err)
+	accountsDir := strings.TrimSpace(opts.AccountsDir)
+	if accountsDir == "" {
+		accountsDir = filepath.Join(filepath.Dir(cfg.Database.Path), "accounts")
 	}
-	defer closeLogged(logger, "close wrapper client", wrapperClient.Close)
-	if opts.WrapperHost != nil {
-		opts.WrapperHost.SetOnTemplatesStale(wrapperClient.ClearTemplates)
-	}
-	wrapperSvc := wrapperService(wrapperClient, opts.WrapperHost)
-	tokens.UseEndpoint(usertoken.Endpoint{
-		Fetch:   wrapperClient.MusicToken,
-		Dir:     usertoken.StoreDir(cfg.Database.Path),
-		Address: cfg.Wrapper.Address,
-		Logger:  logSystem.Logger.With("component", "usertoken"),
-	})
-
+	keysDir := filepath.Join(filepath.Dir(cfg.Database.Path), "keys")
+	proxyFn := func() string { return cfgStore.Get().Catalog.Proxy }
 	catalog := applemusic.NewCatalogClient(
 		cfg.Catalog,
 		logSystem.Logger.With("component", "catalog"),
-		applemusic.WithProxy(func() string { return cfgStore.Get().Catalog.Proxy }),
+		applemusic.WithProxy(proxyFn),
 	)
+	nativeHTTP := applemusic.NewProxyHTTPClient(max(cfg.Catalog.MaxParallelRequests, 16), proxyFn)
+	sharedAMP := ampapi.NewClient(ampapi.Config{
+		HTTPClient:             nativeHTTP,
+		Logger:                 logSystem.Logger.With("component", "ampapi"),
+		Language:               cfg.Catalog.Language,
+		Gate:                   catalog.RequestGate(),
+		DeveloperTokenProvider: catalog.WebToken,
+	})
+	wrapperClient, err := wrapper.Open(accountsDir, wrapper.OpenOptions{
+		KeyCacheDir: keysDir,
+		MigrateFrom: strings.TrimSpace(opts.LegacyAccountsDir),
+		HTTPClient:  nativeHTTP,
+		AMPClient:   sharedAMP,
+		Wrapper:     cfg.Wrapper,
+	})
+	if err != nil {
+		return fmt.Errorf("open native Apple Music engine: %w", err)
+	}
+	defer closeLogged(logger, "close native Apple Music engine", wrapperClient.Close)
+	tokens.UseNative(usertoken.NativeSource{
+		Fetch:  wrapperClient.MusicTokenWithRefresh,
+		Logger: logSystem.Logger.With("component", "usertoken"),
+	})
 	downloader := media.NewDownloader(cfgStore, tokens, catalog, wrapperClient, logSystem.Logger.With("component", "media"))
 	qualityService := media.NewQualityService(downloader)
 	manager := jobs.NewManager(store, hub, downloader, cfg.Download.MaxRunningJobs, logSystem.Logger.With("component", "jobs"))
@@ -234,7 +239,13 @@ func Run(ctx context.Context, opts Options) (err error) {
 	manager.SetConfig(cfgStore.Get)
 	manager.SetCatalog(downloader)
 	manager.SetStorefronts(tokens)
-	accountService := accounts.New(store, wrapperSvc, tokens, cfgStore.Get, logSystem.Logger.With("component", "accounts"))
+	accountService := accounts.New(store, wrapperClient, tokens, cfgStore.Get, logSystem.Logger.With("component", "accounts"))
+	wrapperClient.SetSessionExpiredHandler(func(string) {
+		accountService.Nudge()
+	})
+	wrapperClient.SetDeviceLimitHandler(func(string) {
+		accountService.Nudge()
+	})
 	// Tokens and storefronts are known before the first discovery answers.
 	// Startup store work runs to completion even if a signal has already
 	// arrived, as recovery below does.
@@ -284,9 +295,9 @@ func Run(ctx context.Context, opts Options) (err error) {
 	apiServer, err := api.New(api.Deps{
 		Config: cfgStore, Store: store, Hub: hub, Manager: manager,
 		Logger: logSystem.Logger, Logging: logSystem,
-		Wrapper: wrapperSvc, Quality: qualityService, LibrarySync: libraryWatcher, Accounts: accountService,
+		Wrapper: wrapperClient, Quality: qualityService, LibrarySync: libraryWatcher, Accounts: accountService,
 		AppleLibrary: appleLibrary, Catalog: catalog, Tokens: tokens, Console: opts.Console, Hooks: hooksEditor,
-		WrapperManaged: opts.WrapperHost != nil, AccountStorefront: downloader.AccountStorefront,
+		AccountStorefront: downloader.AccountStorefront,
 		Restart: func() {
 			select {
 			case restart <- struct{}{}:
@@ -327,7 +338,6 @@ func Run(ctx context.Context, opts Options) (err error) {
 	background.Go(func() { catalog.RunTokenRefresher(backgroundCtx) })
 	background.Go(func() { libraryWatcher.Run(backgroundCtx) })
 	background.Go(func() { appleLibrary.Run(backgroundCtx) })
-	background.Go(func() { tokens.RunEndpoint(backgroundCtx) })
 	background.Go(func() { accountService.Run(backgroundCtx) })
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpServer.Serve(listener) }()
@@ -397,13 +407,4 @@ func isLoopbackHost(host string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
-}
-
-// wrapperService is the wrapper client, or the managed wrapper in front of
-// it when this process runs one.
-func wrapperService(c *wrapper.Client, host *wrapperhost.Supervisor) api.WrapperService {
-	if host == nil {
-		return c
-	}
-	return wrapperhost.Service{Wrapper: c, Sup: host}
 }

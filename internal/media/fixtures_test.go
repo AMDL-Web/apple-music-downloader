@@ -63,9 +63,6 @@ func newTestDownloader(lit *Downloader) *Downloader {
 	if lit.requestGate != nil {
 		d.requestGate = lit.requestGate
 	}
-	if lit.deviceManifests != nil {
-		d.deviceManifests = lit.deviceManifests
-	}
 	if lit.simulatedOutputs != nil {
 		d.simulatedOutputs = lit.simulatedOutputs
 	}
@@ -388,10 +385,12 @@ type fakeDownloaderWrapper struct {
 	statusHook func() (wrapper.Status, error)
 
 	// m3u8 is the device manifest of every song, m3u8For of the ones it
-	// names.
-	m3u8    string
-	m3u8For map[string]string
-	m3u8Err error
+	// names, and m3u8Hook (when set) overrides both with access to ctx.
+	m3u8           string
+	m3u8For        map[string]string
+	m3u8Err        error
+	m3u8Hook       func(ctx context.Context, id string) (string, error)
+	invalidateM3U8 func(ctx context.Context, id string)
 
 	lyrics    string
 	lyricsErr error
@@ -425,12 +424,22 @@ func (f fakeDownloaderWrapper) Status(context.Context) (wrapper.Status, error) {
 	return f.status, f.statusErr
 }
 
-func (f fakeDownloaderWrapper) M3U8(_ context.Context, id string) (string, error) {
+func (f fakeDownloaderWrapper) M3U8(ctx context.Context, id string) (string, error) {
 	f.calls.add("wrapper m3u8 " + id)
+	if f.m3u8Hook != nil {
+		return f.m3u8Hook(ctx, id)
+	}
 	if m3u8, ok := f.m3u8For[id]; ok {
 		return m3u8, f.m3u8Err
 	}
 	return f.m3u8, f.m3u8Err
+}
+
+func (f fakeDownloaderWrapper) InvalidateM3U8(ctx context.Context, id string) {
+	f.calls.add("wrapper invalidateM3U8 " + id)
+	if f.invalidateM3U8 != nil {
+		f.invalidateM3U8(ctx, id)
+	}
 }
 
 func (f fakeDownloaderWrapper) Lyrics(ctx context.Context, _ string, opts wrapper.LyricsRequestOptions) (string, error) {

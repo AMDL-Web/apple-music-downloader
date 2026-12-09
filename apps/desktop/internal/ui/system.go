@@ -31,13 +31,7 @@ func (a *App) statusBoard(k *Tokens, widthFn func() float32) {
 		wReady      bool
 		wLoggedIn   bool
 		wLoginSup   bool
-		wMode       string
-		wAccel      string
-		wAccelFb    bool
-		wLastErr    string
 		wRegions    string
-		dlDone      int64
-		dlTotal     int64
 		activeLen   int
 		activeLast  int
 		accSummary  string
@@ -84,15 +78,6 @@ func (a *App) statusBoard(k *Tokens, widthFn func() float32) {
 			sk.wLoggedIn = w.LoggedIn
 			sk.wLoginSup = w.LoginSupported
 			sk.wRegions = strings.Join(w.Regions, ",")
-			if m := w.Managed; m != nil {
-				sk.wMode = m.Mode
-				sk.wAccel = m.Accel
-				sk.wAccelFb = m.AccelFallback
-				sk.wLastErr = m.LastError
-			}
-			if d := downloading(w); d != nil {
-				sk.dlDone, sk.dlTotal = d.DoneBytes, d.TotalBytes
-			}
 		}
 		if len(sv.Accounts) > 0 {
 			var sb strings.Builder
@@ -430,7 +415,7 @@ func (a *App) workersCard(k *Tokens, sv *store.Server, span int) ui.Element {
 			ui.Box().Style(style.Height(barsHeight))
 		}
 		p := sv.System.Pools
-		cardFoot(k, locales.StatusPools(p.Downloads, p.Decrypts, p.WrapperRequests))
+		cardFoot(k, locales.StatusDownloadPool(p.Downloads))
 	})
 }
 
@@ -576,25 +561,6 @@ func accountState(w *client.WrapperStatus, err string) account {
 }
 
 func wrapperWords(w *client.WrapperStatus) account {
-	if m := w.Managed; m != nil {
-		switch m.Mode {
-		case "starting":
-			if d := m.Download; d != nil && d.TotalBytes > 0 {
-				return account{word: locales.SetupDownloading(), state: locales.SetupDownloading(), kind: pillWait, note: "wrapper-lite · " + sizeOf(d.DoneBytes, d.TotalBytes)}
-			}
-			return account{word: locales.StatusStarting(), state: locales.StatusBooting(), kind: pillWait}
-		case "login":
-			return account{word: locales.StatusLoggingIn(), state: locales.StatusLoggingIn(), kind: pillWait}
-		case "stopped":
-			return account{word: locales.SetupStopped(), state: locales.SetupNotRunning(), kind: pillWarn, icon: icWarn, note: locales.StatusStartWrapperHint()}
-		case "failed":
-			note := locales.StatusSeeWrapperLogs()
-			if m.LastError != "" {
-				note = m.LastError + " · amdl wrapper logs"
-			}
-			return account{word: locales.QueueStatusFailed(), state: locales.SetupNotRunning(), kind: pillBad, icon: icCross, note: note}
-		}
-	}
 	switch {
 	case !w.Ready:
 		return account{word: locales.StatusStarting(), state: locales.StatusNotReady(), kind: pillWait, note: locales.StatusWrapperNotReady()}
@@ -612,27 +578,21 @@ func wrapperWords(w *client.WrapperStatus) account {
 	return account{word: locales.StatusSignedIn(), state: locales.SetupReady(), kind: pillOK, icon: icCheck, note: note}
 }
 
-// wrapperKind names the wrapper: one amdl runs here, or wrapper-manager or
-// wrapper-lite on another machine; only the first two log in over the API.
-func wrapperKind(w *client.WrapperStatus) string {
-	switch {
-	case w == nil:
-		return ""
-	case w.Managed != nil:
-		if w.Managed.AccelFallback || w.Managed.Accel == "tcg" {
-			return locales.StatusLocalWrapperEmulated()
-		}
-		return locales.StatusLocalWrapper()
-	case w.LoginSupported:
-		return "wrapper-manager"
-	}
-	return "wrapper-lite"
-}
-
 func (a *App) accountCard(k *Tokens, sv *store.Server, span int) ui.Element {
 	w := sv.Wrapper
 	st := accountState(w, sv.WrapperErr)
-	return moleCard(k, "account", span, k.TileSettings, icPerson, locales.SettingsNavAccount(), style.Color{}, []string{wrapperKind(w)}, func() {
+	var chips []string
+	if w != nil && w.Ready {
+		switch {
+		case w.Remote != nil && w.Remote.Active && w.Remote.Ready && len(sv.Accounts) == 0:
+			chips = []string{"Remote"}
+		case w.Remote != nil && w.Remote.Active && w.Remote.Ready:
+			chips = []string{"Hybrid"}
+		default:
+			chips = []string{"Native"}
+		}
+	}
+	return moleCard(k, "account", span, k.TileSettings, icPerson, locales.SettingsNavAccount(), style.Color{}, chips, func() {
 		ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
 			display(st.word, 24).Style(style.SingleLine(true))
 			pill(k, st.kind, st.icon, st.state)
@@ -651,25 +611,10 @@ func (a *App) accountCard(k *Tokens, sv *store.Server, span int) ui.Element {
 				}
 			})
 		}
-		if d := downloading(w); d != nil {
-			meter(k, float64(d.DoneBytes)/float64(d.TotalBytes), 6)
-		}
 		if st.note != "" {
 			cardFoot(k, st.note)
 		}
 	})
-}
-
-// downloading is the local wrapper's payload download while it is starting,
-// else nil.
-func downloading(w *client.WrapperStatus) *client.WrapperDownload {
-	if w == nil || w.Managed == nil || w.Managed.Mode != "starting" {
-		return nil
-	}
-	if d := w.Managed.Download; d != nil && d.TotalBytes > 0 {
-		return d
-	}
-	return nil
 }
 
 func syncCard(k *Tokens, sv *store.Server, span int) ui.Element {

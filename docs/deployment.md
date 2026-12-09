@@ -8,12 +8,20 @@ without Docker, see [install.md](install.md).
 ## Docker
 
 [`deploy/docker-compose.yml`](../deploy/docker-compose.yml) pulls the prebuilt multi-arch
-image (linux/amd64 + linux/arm64) from GHCR, so nothing is built locally. Copy it to an
-empty directory and start it there:
+image (`linux/amd64` + `linux/arm64`) from GHCR, so nothing is built locally. Because AMDL
+embeds [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) natively in pure Go
+(`CGO_ENABLED=0`), a **single unprivileged Alpine container** handles everything — API,
+embedded web console, Apple ID + 2FA sign-in, FairPlay decryption, and pure-Go M4A muxing
+— with zero external wrapper sidecar, zero QEMU, zero `/dev/kvm`, and zero `ffmpeg`. Copy
+`deploy/docker-compose.yml` to an empty directory and start it there:
 
 ```bash
 docker compose up -d
 ```
+
+Open `http://localhost:18080/console/`, go to **Account**, and sign in with your Apple ID.
+Signed-in accounts and the disk FairPlay key cache persist under `./data/db/` alongside
+the SQLite database.
 
 Image tags follow the release version — `v1.2.3` publishes `1.2.3`, `1.2` and `latest`.
 Pin a version by replacing `:latest` in the compose file with a concrete tag.
@@ -41,7 +49,6 @@ docker run -d --name amdl-backend \
   -v ./configs:/app/configs \
   -v ./data/db:/app/data/db \
   -v ./data/downloads:/app/data/downloads \
-  --add-host host.docker.internal:host-gateway \
   amdl-backend
 ```
 
@@ -77,44 +84,39 @@ The container health check hits `GET /api/v1/health` on port 18080, the
 another port in the file fails the check; publish another host port with the compose
 `ports` mapping instead.
 
-## All-in-one NAS image
+<a id="all-in-one-nas-image"></a>
 
-The default multi-arch image (`deploy/server/Dockerfile`) uses `alpine:3.24` (musl) and
-pairs with an external wrapper service. On **x86_64 NAS appliances and older Linux hosts**
-— such as Synology DSM 7.x (kernel `4.4.302+` without `CONFIG_USER_NS`, host `glibc 2.36`
-older than `native-lite`'s `GLIBC_2.38` build baseline) — running an external wrapper
-previously forced either `--privileged` `chroot` or a QEMU KVM virtual machine with
-`/dev/kvm` and a `data.img` disk image.
+## Single-container NAS deployment (`amd64` & `arm64`)
 
-`deploy/server/Dockerfile.allinone` (`ghcr.io/amdl-web/apple-music-downloader:latest-allinone`,
-`linux/amd64`) eliminates that second container by bundling `amdl` and the pinned
-`native-lite` runtime inside a single unprivileged **Ubuntu 24.04** container (`glibc 2.39`,
-`libcurl4t64`, `gosu`):
+`deploy/server/Dockerfile` (`ghcr.io/amdl-web/apple-music-downloader:latest` and the
+backwards-compatible `:latest-allinone` alias, multi-arch `linux/amd64` + `linux/arm64`)
+runs the entire backend and Apple Music protocol/DRM stack natively in pure Go inside a
+single lightweight unprivileged **Alpine** container (`CGO_ENABLED=0`, static binary, zero
+glibc or kernel feature requirements):
 
+- **Works on every NAS and SBC architecture**: runs identically on `linux/amd64` and
+  `linux/arm64` — Synology DSM (including older kernel `4.4.302+` without
+  `CONFIG_USER_NS`), Unraid, TrueNAS, Raspberry Pi, and Debian/Ubuntu servers.
 - **Zero virtualization or elevated privileges**: no `--privileged`, no `/dev/kvm`, no
-  QEMU guest, no Linux user namespaces, and no VMM boot-order race scripts.
-- **Offline first start & safe upgrades**: `native-runtime-linux-amd64.zip` is baked into
-  `/opt/amdl/` and imported automatically into `/app/data/wrapper` on first boot (or
-  whenever an image upgrade ships a newer runtime), while signed-in accounts under
-  `/app/data/wrapper/native-lite/` and the managed loopback port persist untouched.
-- **Same managed-wrapper lifecycle as desktop/service**: `amdl serve --wrapper-dir
-  /app/data/wrapper --wrapper-bundle /opt/amdl/native-runtime-linux-amd64.zip` supervises
-  `native-lite` in-process via `NativeHub` (automatic crash recovery, `512 MiB` default
-  Linux RSS soft-recycle, and Console Account page 2FA login). `wrapper.address` is pinned
-  to the managed loopback hub automatically, even if you migrate an existing `config.yaml`
-  that previously pointed at `http://wrapper-manager:8080`.
-- **When to stick with the two-container setup**: use the default Alpine image plus an
-  external wrapper when running on `linux/arm64` (no native Linux arm64 loader) or when
-  multiple clients across your LAN share one wrapper session.
+  external wrapper container, no QEMU guest, no Linux user namespaces, and no external
+  runtime downloads.
+- **Unified persistent state**: signed-in Apple Music accounts (`/app/data/db/accounts/`),
+  FairPlay disk key cache (`/app/data/db/keys/`), and manual token overrides
+  (`/app/data/db/usertoken/`) all persist inside the `./data/db:/app/data/db` mount and
+  survive container recreations and image upgrades automatically.
+- **Seamless upgrades**: `:latest-allinone` is an alias of `:latest`, and
+  [`deploy/docker-compose.allinone.yml`](../deploy/docker-compose.allinone.yml) continues
+  to work unchanged for existing NAS installations.
 
 ### Worked example: Synology DS923+ (DSM 7.4.1, kernel 4.4.302+)
 
 Verified on a Synology DS923+ (AMD Ryzen Embedded R1600 2C/4T, DSM 7.4.1-90080, kernel
-`4.4.302+`, NVMe `/volume3` + HDD `/volume1`; see [Benchmarks](benchmarks.md#6-synology-ds923-weak-cpu-nas-benchmark-all-in-one-native-lite--v22-vs-qemu-kvm--v20)):
+`4.4.302+`, NVMe `/volume3` + HDD `/volume1`; historical NAS comparison in
+[Benchmarks](benchmarks.md#6-synology-ds923-weak-cpu-nas-benchmark-all-in-one-native-lite--v22-vs-qemu-kvm--v20)):
 
-1. **Find your DSM user's UID/GID and pre-create directories** (keep metadata, wrapper
-   state, and `tmp` on NVMe `/volume3`; keep finished audio on the HDD music share
-   `/volume1`):
+1. **Find your DSM user's UID/GID and pre-create directories** (keep config, database,
+   account state, key cache, and `tmp` on NVMe `/volume3`; keep finished audio on the HDD
+   music share `/volume1`):
 
    ```bash
    id <your-dsm-user>
@@ -122,22 +124,20 @@ Verified on a Synology DS923+ (AMD Ryzen Embedded R1600 2C/4T, DSM 7.4.1-90080, 
 
    mkdir -p /volume3/docker/amdl/configs \
             /volume3/docker/amdl/data/db \
-            /volume3/docker/amdl/data/wrapper \
             /volume3/docker/amdl/data/tmp \
             /volume1/music/amdl
    chown -R 1026:100 /volume3/docker/amdl/configs \
                      /volume3/docker/amdl/data
    ```
 
-2. **Create `/volume3/docker/amdl/compose.yaml`** (adapted from
-   [`deploy/docker-compose.allinone.yml`](../deploy/docker-compose.allinone.yml)):
+2. **Create `/volume3/docker/amdl/compose.yaml`**:
 
    ```yaml
    name: amdl
 
    services:
      amdl:
-       image: ghcr.io/amdl-web/apple-music-downloader:latest-allinone
+       image: ghcr.io/amdl-web/apple-music-downloader:latest
        container_name: amdl
        restart: unless-stopped
        stop_grace_period: 2m
@@ -153,7 +153,6 @@ Verified on a Synology DS923+ (AMD Ryzen Embedded R1600 2C/4T, DSM 7.4.1-90080, 
        volumes:
          - ./configs:/app/configs
          - ./data/db:/app/data/db
-         - ./data/wrapper:/app/data/wrapper
          - ./data/tmp:/app/data/tmp
          - /volume1/music/amdl:/app/data/downloads
    ```
@@ -168,27 +167,22 @@ Verified on a Synology DS923+ (AMD Ryzen Embedded R1600 2C/4T, DSM 7.4.1-90080, 
    docker compose up -d
    ```
 
-   Wait ~10 s, verify `curl -fsS http://127.0.0.1:18080/api/v1/wrapper/status` reports
-   `"managed":{"mode":"serving",...}`, then open `http://<nas-ip>:18080/console/` →
+   Verify `curl -fsS http://127.0.0.1:18080/api/v1/wrapper/status` reports
+   `"ready":true,"login_supported":true`, then open `http://<nas-ip>:18080/console/` →
    **Account** to sign in with your Apple ID (2FA is handled directly in the Console).
 
 4. **Building locally on DSM** (no Buildx required; supports China mirrors):
 
    ```bash
-   docker build -f deploy/server/Dockerfile.allinone \
+   docker build -f deploy/server/Dockerfile \
      --build-arg GOPROXY=https://goproxy.cn,direct \
      --build-arg ALPINE_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/alpine \
-     --build-arg APT_MIRROR=mirrors.tuna.tsinghua.edu.cn \
-     -t amdl-allinone .
+     -t amdl-backend .
    ```
 
-   Optional `NATIVE_LITE_URL` overrides the GitHub download URL for
-   `native-runtime-linux-amd64.zip` while still enforcing `NATIVE_LITE_SHA256`.
-
-5. **Upgrading**: pull the new `:latest-allinone` tag and run `docker compose up -d`.
-   Signed-in sessions in `/volume3/docker/amdl/data/wrapper/native-lite/` survive
-   upgrades automatically; the new image unpacks its bundled `native-lite` runtime and
-   prunes the previous `assets/` directory.
+5. **Upgrading**: pull the new `:latest` (or `:latest-allinone`) tag and run
+   `docker compose up -d`. Signed-in sessions under `/volume3/docker/amdl/data/db/accounts/`
+   and cached FairPlay keys under `data/db/keys/` survive upgrades automatically.
 
 ## Stopping and restarting
 
@@ -196,8 +190,6 @@ Verified on a Synology DS923+ (AMD Ryzen Embedded R1600 2C/4T, DSM 7.4.1-90080, 
 run. On SIGTERM the backend stops taking requests, ends open event streams, and stops
 its workers without cancelling their jobs: those stay `running` in the database and
 resume on the next start (`job_recovered`), skipping tracks whose files are already there.
-A run that starts while the wrapper does not answer yet, or is not ready, waits for it
-(`internal/media#Downloader.awaitWrapper`, about two minutes at most) before it fails.
 Partial transfers resume too while the container's `data/tmp` survives (a restart keeps
 it; recreating the container starts those tracks over). Each shutdown step is bounded,
 about 105 s in the worst case, so the container needs more than Docker's default 10 s:
@@ -237,25 +229,14 @@ Cloudflare WARP.
 
 ### Option 1: Docker Compose WARP sidecar (`--profile warp`)
 
-Pick the Compose file that matches your VPS:
-
-- **`linux/amd64` VPS (recommended)**: use [`deploy/docker-compose.allinone.yml`](../deploy/docker-compose.allinone.yml).
-  It bundles `amdl` and the `native-lite` wrapper in one unprivileged container — no separate
-  wrapper container to build or configure.
-- **`linux/arm64` VPS or external wrapper**: use [`deploy/docker-compose.yml`](../deploy/docker-compose.yml)
-  and also uncomment `wrapper-manager` (or point `wrapper.address` at an existing wrapper),
-  otherwise real downloads have no wrapper session.
-
-Both Compose files include an optional `warp` sidecar (`caomingjun/warp`, `linux/amd64` +
-`linux/arm64`) under the `warp` profile. It persists registration under `./data/warp`,
-exposes SOCKS5 and HTTP internally on `warp:1080`, and never publishes port `1080` on the host:
+Both [`deploy/docker-compose.yml`](../deploy/docker-compose.yml) and
+[`deploy/docker-compose.allinone.yml`](../deploy/docker-compose.allinone.yml) run the
+single pure-Go multi-arch `amdl` container (`linux/amd64` + `linux/arm64`) with an
+optional `warp` sidecar (`caomingjun/warp`, `linux/amd64` + `linux/arm64`) under the
+`warp` profile. It persists registration under `./data/warp`, exposes SOCKS5 and HTTP
+internally on `warp:1080`, and never publishes port `1080` on the host:
 
 ```bash
-# Recommended on linux/amd64 VPS (all-in-one with built-in wrapper):
-docker compose -f docker-compose.allinone.yml --profile warp up -d
-docker compose -f docker-compose.allinone.yml --profile warp ps
-
-# Or with the standard Compose file (remember to configure a wrapper too):
 docker compose --profile warp up -d
 docker compose --profile warp ps
 ```
@@ -269,10 +250,10 @@ docker compose --profile warp ps
    the bottom — `catalog.proxy` applies immediately with no restart.
 
 Host notes for `caomingjun/warp`:
-- The `amdl` container itself stays unprivileged in `docker-compose.allinone.yml`; only the
-  optional `warp` sidecar requires `NET_ADMIN` and `/dev/net/tun`. On restricted hosts
-  without `/dev/net/tun` (some OpenVZ/unprivileged LXC containers or locked-down NAS boxes),
-  skip `--profile warp` and point `catalog.proxy` at any reachable external SOCKS5/HTTP proxy.
+- The `amdl` container itself stays unprivileged; only the optional `warp` sidecar
+  requires `NET_ADMIN` and `/dev/net/tun`. On restricted hosts without `/dev/net/tun`
+  (some OpenVZ/unprivileged LXC containers or locked-down NAS boxes), skip `--profile
+  warp` and point `catalog.proxy` at any reachable external SOCKS5/HTTP proxy.
 - If the host kernel disables IPv6 (`ipv6.disable=1`), remove the
   `net.ipv6.conf.all.disable_ipv6=0` line under `warp.sysctls`.
 
@@ -336,12 +317,13 @@ bridge-mode Docker containers cannot reach the host's loopback `127.0.0.1:40000`
 
 ### Scope boundary
 
-`catalog.proxy` covers every Apple request sent by the `amdl` backend itself (web-token
-scraping, catalog lookups, search, animated covers, personal library sync, cover artwork, and
-in-process lyrics / WebPlayback / license requests when a `media-user-token` is available).
-Media CDN audio downloads (`aod/audio/mvod.itunes.apple.com`) remain direct for full
-throughput. Outbound Apple requests initiated by the wrapper itself (2FA sign-in, `/key`, and
-Hi-Res `/m3u8` manifests) are separate from `catalog.proxy`.
+`catalog.proxy` covers every Apple control-plane HTTP request sent by the `amdl` backend:
+web-token scraping (`music.apple.com`), catalog lookups, search, animated covers, personal
+library sync, cover artwork, lyrics, and the in-process native engine's
+`play/buy/init.itunes.apple.com` requests (Apple ID + 2FA sign-in, Hi-Res
+`subPlaybackDispatch` manifests, FairPlay `/music/fps` key delivery, and
+`media-user-token` exchange). Media CDN audio downloads
+(`aod/audio/mvod.itunes.apple.com`) remain direct for full throughput.
 
 ## Config seeding
 
@@ -356,13 +338,13 @@ The entrypoint syncs the image's bundled examples into `/app/configs`:
 `config.yaml` is generated by the backend on first start and never touched by the
 entrypoint, so what `PUT /api/v1/config` writes survives a container rebuild.
 
-Two repository defaults are unusable inside a container, so the entrypoint passes
-container values to `amdl serve --init`, which writes them when it creates `config.yaml`:
-`server.listen` `:18080` (a container must not listen on loopback) and `wrapper.address`
-`http://host.docker.internal:12340`. After that the file is the one source; change the
-wrapper address in the console's Settings. An existing `config.yaml` whose `server.listen`
-is on loopback, as an install from before 2.0 kept it while an environment variable set
-the real address, is rewritten to `:18080` on every start with a warning in the log.
+Because a container must not listen on loopback, the entrypoint passes
+`server.listen=:18080` to `amdl serve --init`, which writes it when creating
+`config.yaml`. An existing `config.yaml` whose `server.listen` is on loopback, as an
+install from before 2.0 kept it while an environment variable set the real address, is
+rewritten to `:18080` on every start with a warning in the log. Retired `wrapper.*` keys
+left in an older `config.yaml` are ignored with a startup warning and removed on the next
+Settings save.
 
 ## Environment variables
 
@@ -382,7 +364,7 @@ Container variables:
 
 Two ways to change configuration: the console's Settings page (`PUT /api/v1/config`),
 which changes every key except `server.listen` and `database.path`; restart
-keys, such as the wrapper address and the pool sizes, apply after the restart its notice
+keys, such as `catalog.language` and the pool sizes, apply after the restart its notice
 offers (`POST /api/v1/system/restart`, in place, no container restart). Or edit
 `config.yaml` in the mounted directory — runtime keys apply on
 `POST /api/v1/config/reload` (see [Stopping and restarting](#stopping-and-restarting)),
@@ -421,7 +403,7 @@ The mounts still need write access for that uid or one of its groups.
 | Host | Container | Contents |
 | --- | --- | --- |
 | `./configs` | `/app/configs` | `config.yaml`, `config.example.yaml`, `hooks.yaml` |
-| `./data/db` | `/app/data/db` | SQLite database (`database.path`, default `data/db/amdl.db`) |
+| `./data/db` | `/app/data/db` | SQLite database (`database.path`, default `data/db/amdl.db`), native Apple Music account state (`accounts/`), FairPlay key cache (`keys/`), and manual token overrides (`usertoken/`) |
 | `./data/downloads` | `/app/data/downloads` | Finished files. Change the host side to put them elsewhere, e.g. `/path/to/music:/app/data/downloads` |
 
 `data/tmp` stays inside the container and needs no mount, whatever uid the backend runs
@@ -445,7 +427,8 @@ differs:
 - the config directory itself, `config.yaml`, `config.example.yaml` and `hooks.yaml`;
 - `/app/data` itself;
 - the database directory and its files (`amdl.db`, `-wal`, `-shm`, `-journal`), at
-  the default `data/db/amdl.db`;
+  the default `data/db/amdl.db`, plus its `accounts/`, `keys/`, and `usertoken/`
+  subdirectories;
 - `/app/data/tmp` and everything in it, without crossing into another mount.
 
 It never touches `/app/data/downloads`, which is usually a music library. That directory
@@ -460,135 +443,31 @@ differs from the owner of a bind-mounted downloads directory holding a file, the
 `stat -c '%u:%g'` of that directory and file before and after: neither may change, while
 `/app/data/tmp` and the database files now belong to `PUID:PGID`.
 
-## The wrapper
+<a id="the-wrapper"></a>
 
-Real downloads need a wrapper: the HTTP service that holds the Apple Music account
-session and serves device manifests, lyrics, web playback and Widevine licenses, plus a
-decryption template per key that the backend runs in-process. Upstream publishes no
-container image for either option below, so the compose file builds them from their
-repositories. Neither the backend nor the console needs the wrapper to start; verify the
-connection with `GET /api/v1/wrapper/status`.
+## Native Apple Music engine (no external wrapper)
 
-| Option | Upstream | Port | Login |
-| --- | --- | --- | --- |
-| wrapper-manager v2 (recommended) | [AMDL-Web's wrapper-manager, `manager/` in AMDL-Web/wrapper](https://github.com/AMDL-Web/wrapper/tree/amdl/manager): supervises one wrapper-lite per account behind one HTTP port, at most 10 accounts | 8080 | From the console's Account page, through its `POST /login` |
-| wrapper-lite | [AMDL-Web's wrapper fork, `amdl` branch](https://github.com/AMDL-Web/wrapper/tree/amdl): one account | 12340 | On its own command line (`--login user:pass`, with `--code-from-file` for 2FA); the console shows that command |
+AMDL embeds [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) directly inside the
+backend binary (`CGO_ENABLED=0`) on both `linux/amd64` and `linux/arm64`. No external
+wrapper container, sidecar, QEMU VM, `/dev/kvm`, or Linux user namespaces are needed:
 
-The local managed guest runs wrapper-manager too. Wrapper-manager holds up to 10 accounts, and amdl serves them all: each account's
-storefront is served by its own account, and the console's Settings page switches library
-sync and the Apple library per account. A bare wrapper-lite holds one. A wrapper-manager
-behind a gateway that checks a key (a Cloudflare Worker, or a reverse proxy) takes the same key on both
-sides: make one with `amdl wrapper keygen` (or Generate in the desktop app), set it on the gateway, and
-run `amdl config set wrapper.token=<key>` ([configuration.md](configuration.md#wrapper)). Bind a custom
-domain to a Worker: mainland China blocks `workers.dev`.
-
-The wrapper-lite that amdl points to is AMDL-Web's fork of
-[upstream's `lite` branch](https://github.com/WorldObservationLog/wrapper/tree/lite),
-on the fork's `amdl` branch. Upstream builds older than the fork's fixes, which
-upstream merged (WorldObservationLog/wrapper#78 and #79), keep the FairPlay decrypt
-context of every `/key`; after 1024 of them in one process every `/key` fails
-(`KDCanProcessCKC status: -42786` in the wrapper's log, `wrapper /key: code 500` in
-amdl's) until the wrapper restarts. Current upstream frees each context once its
-template is copied and fetches the persistent key once per `/key` instead of twice,
-which halves the time a `/key` takes. The fork adds `GET /token`, which returns the
-account's music token: whoever reaches the wrapper's port can read it. It also
-records the Apple ID an account logged in with for `/status` and refreshes a stale
-token a few seconds after it starts. The managed wrapper and both compose wrapper
-services run the fork.
-
-wrapper-manager is AMDL-Web's MIT re-implementation of
-[upstream's `v2` branch](https://github.com/WorldObservationLog/wrapper-manager/tree/v2),
-written from a description of its behavior without its code. It serves the same API,
-forwards the fork's `GET /token`, and installs the wrapper-lite release asset it pins
-(`lite-<commit12>` of the fork), checked against its sha256. It records where its
-installed payload came from and, on start, replaces one from any other source, such
-as upstream's wrapper-manager or an earlier build, keeping the accounts; an existing
-`wrapper-data` volume or QEMU `data.img` switches on the first start of a new build.
-If that download fails, it keeps the old payload and tries again on the next start; a
-download whose sha256 differs stops the manager. Neither upstream nor the fork builds
-a native arm64 wrapper-lite, so on arm64 wrapper-manager runs only as its QEMU
-variant.
-
-Run natively or in upstream's Docker image, both use `wrapper-lite-rootless`, which needs
-user namespaces and `chroot` on a Linux host: `unshare -Ur true` must
-succeed there. Docker blocks them by default, so the wrapper-manager service runs
-`privileged: true` (upstream's compose) and the wrapper-lite service
-`security_opt: seccomp:unconfined` (upstream's compose); a seccomp profile that allows
-`unshare` is the alternative.
-
-A host without user namespaces, such as Synology DSM, cannot run that launcher. For most
-x86_64 NAS deployments, prefer the single-container
-[all-in-one `-allinone` image](#all-in-one-nas-image) above — it
-runs `native-lite` directly without `/dev/kvm` or QEMU. If you specifically need a
-standalone external wrapper service on DSM (for example to share sessions across multiple
-clients on `arm64` or LAN hosts), run wrapper-manager v2's QEMU variant instead (the fork's section
-["Run on any OS via QEMU (wrapper-manager-qemu)"](https://github.com/AMDL-Web/wrapper/tree/amdl/manager#run-on-any-os-via-qemu-wrapper-manager-qemu)),
-which runs the manager inside a QEMU guest with its own kernel and needs `/dev/kvm`:
-
-- The container needs access to `/dev/kvm` and nothing else: no `privileged` and no added
-  capabilities.
-- On DSM, `/dev/kvm` exists only after the Virtual Machine Manager package loads the kvm
-  modules, which can come after Container Manager starts containers at boot. A container
-  started with `--device /dev/kvm` then fails with `error gathering device information
-  while adding custom device "/dev/kvm": no such file or directory`, and Docker does not
-  retry it, so the wrapper stays down until someone starts it by hand. Grant the device by
-  number instead and create the node once the module is loaded:
-
-  ```yaml
-  wrapper-manager:
-    device_cgroup_rules:
-      - "c 10:232 rwm"
-    entrypoint:
-      - sh
-      - -c
-      - |
-        until [ -e /sys/class/misc/kvm/dev ]; do sleep 5; done
-        mm=$$(cat /sys/class/misc/kvm/dev)
-        [ -e /dev/kvm ] || mknod /dev/kvm c "$${mm%%:*}" "$${mm##*:}"
-        exec "$$@"
-      - sh
-    command: [wrapper-manager-qemu, --host, 0.0.0.0, --host-port, "8080"]
-  ```
-
-- Start the launcher with `--host 0.0.0.0` so the published port reaches it.
-- The QEMU in the container must have the `user` (slirp) network backend. DSM's own QEMU
-  8.1.5 lacks it; Alpine's `qemu-system-x86_64` package has it.
-- On a Synology DS923+ (DSM 7.3.2), a guest started this way answered `/status` with
-  `ready: true`, kept its Apple account login when the container was recreated, and
-  served downloads.
-
-`deploy/docker-compose.yml` has both as commented services. To use one, uncomment it,
-start it, and set Settings › Account › Session service (`wrapper.address`) to its URL,
-then restart from the notice:
-
-- wrapper-manager as a compose service: `http://wrapper-manager:8080`. It keeps its
-  accounts and the wrapper-lite payload in the `wrapper-data` volume; the first start
-  downloads the payload release asset it pins from GitHub, so it needs internet access. Log in on the
-  console's Account page, then check that `GET /api/v1/wrapper/status` lists a region and `GET /api/v1/accounts` the account.
-- wrapper-lite as a compose service: `http://wrapper-lite:12340`. Put `USERNAME` and
-  `PASSWORD` in a `.env` file next to the compose file for the first start, which logs
-  in; with a 2FA code, write it to `2fa.txt` in the mounted data directory. The image
-  build downloads the Android NDK and is slow.
-- wrapper-lite on the host: keep the default `http://host.docker.internal:12340`. The
-  compose file's `extra_hosts: host-gateway` entry makes that name resolvable on Linux
-  too. Start it with `--host 0.0.0.0` so the container can reach it, as `--host` defaults
-  to `127.0.0.1`.
-- Outside Docker, set `wrapper.address` in `config.yaml` to the URL, `http://127.0.0.1:12340`
-  by default. A bare `host:port` fails startup, and `https://` verifies the certificate
-  against the system trust store.
-
-The backend reads each account's media-user-token from the wrapper over HTTP, so station
-downloads, private playlist covers and library sync need nothing mounted or pasted
-([configuration.md](configuration.md#the-media-user-token)): `GET /token?instance=<id>` on a
-wrapper-manager, `GET /token` on amdl's wrapper-lite fork, both at `wrapper.address`. It
-keeps its own copy of the last answer in the database volume (`data/db/usertoken/`, mode
-0600), which carries it through a wrapper restart. A wrapper without that route (upstream
-wrapper-lite) gives the backend no token: albums, songs and playlists still download;
-stations, private playlist covers, library sync and the Apple library do not work.
-
-wrapper-lite's API has no authentication, upstream says so, and wrapper-manager's README
-documents none, so keep both ports off any network you do not trust, as with this
-service's own.
+- **Sign in directly in the Console or CLI**: Open `http://<host>:18080/console/` →
+  **Account** (or run `amdl wrapper login`) to sign in with your Apple ID and 2FA code.
+  Verify readiness with `GET /api/v1/wrapper/status` (`ready: true`,
+  `login_supported: true`) and list accounts with `GET /api/v1/accounts`.
+- **Up to 10 accounts in one container**: Each account serves its own storefront, with
+  independent `library_sync` and `apple_library` switches, subscription checks
+  (`GET /api/v1/accounts/{account_id}/subscription`), and remote 10-device slot management
+  (`GET`/`DELETE /api/v1/accounts/{account_id}/devices`).
+- **Automatic `media-user-token` management**: Each signed-in account's `media-user-token`
+  is exchanged and refreshed natively in-process (`session.json`), so radio stations,
+  lyrics, private playlist covers, library sync, and the Apple library cache work out of
+  the box ([configuration.md](configuration.md#the-media-user-token)).
+- **Persistent state**: Account credentials (`accounts/`, mode `0700`/`0600`) and the disk
+  FairPlay key cache (`keys/`) live inside `/app/data/db/` (your `./data/db` mount) and
+  survive container upgrades automatically. Keep the AMDL API port off untrusted networks,
+  or place an authenticated reverse proxy in front of it
+  ([Behind a reverse proxy](#behind-a-reverse-proxy)).
 
 ## Releases
 
@@ -624,9 +503,9 @@ reference when `publish_docker` is disabled).
 
 `Docker Publish` builds linux/amd64 + linux/arm64 for `deploy/server/Dockerfile` and pushes
 to `ghcr.io/amdl-web/apple-music-downloader` with tags `{version}`, `{major}.{minor}`
-and, conditionally, `latest`, plus the `linux/amd64` all-in-one NAS image from
-`deploy/server/Dockerfile.allinone` under `{version}-allinone`, `{major}.{minor}-allinone`
-and, conditionally, `latest-allinone`. It can also be dispatched manually against an existing tag
+and, conditionally, `latest` — plus the backwards-compatible `{version}-allinone`,
+`{major}.{minor}-allinone`, and `latest-allinone` aliases pointing to the same pure-Go
+multi-arch image. It can also be dispatched manually against an existing tag
 to re-issue an image; manual runs do **not** move `latest` unless you tick the option, so
 re-publishing an old version cannot drag `latest` backwards. Releases published by hand
 from the GitHub UI trigger it too, and prereleases never move `latest`.

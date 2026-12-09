@@ -15,8 +15,6 @@ import (
 
 	"amdl/apps/amdl/internal/service"
 	"amdl/internal/local"
-	"amdl/internal/wrapper"
-	"amdl/internal/wrapperhost"
 )
 
 // serviceStatus is what amdl service status and the other service commands
@@ -132,25 +130,17 @@ func (e *env) awaitRunning(want bool, before serviceStatus) error {
 func serviceInstallCmd(*flag.FlagSet) func(e *env, args []string) error {
 	return func(e *env, args []string) error {
 		if len(args) > 0 {
-			return usageErr("usage: amdl service install [--wrapper url]")
+			return usageErr("usage: amdl service install")
 		}
 		dirs, err := local.DefaultDirs()
 		if err != nil {
 			return err
 		}
-		b := local.Backend{Dirs: dirs, Wrapper: e.wrapper}
-		if in, err := (wrapperhost.Home{Dir: dirs.WrapperDir()}).Current(); err == nil && b.Wrapper == "" {
-			b.Wrapper = in.URL() // the service runs the local wrapper
-		}
-		if e.dry {
-			// WriteConfig is what fails without a wrapper; check that without writing.
-			if _, err := os.Stat(b.ConfigPath()); errors.Is(err, os.ErrNotExist) && b.Wrapper == "" {
-				return errNoWrapper()
+		b := local.Backend{Dirs: dirs}
+		if !e.dry {
+			if err := b.WriteConfig(); err != nil {
+				return err
 			}
-		} else if err := b.WriteConfig(); errors.Is(err, local.ErrNoWrapper) {
-			return errNoWrapper()
-		} else if err != nil {
-			return err
 		}
 		exe, err := os.Executable()
 		if err != nil {
@@ -176,8 +166,8 @@ func serviceInstallCmd(*flag.FlagSet) func(e *env, args []string) error {
 			args[len(args)-1] = "127.0.0.1:<port>"
 			plan := servicePlan{DryRun: true, Action: "install", Manager: st.Manager, Definition: st.Definition,
 				Installed: st.Installed, Exe: spec.Exe, Args: args, Log: spec.Log, Config: b.ConfigPath(),
-				Wrapper: wrapper.NormalizeAddress(b.Wrapper), Console: "http://127.0.0.1:<port>/console/",
-				Note: "the port is a free one picked when the service is installed and kept from then on; amdl service status shows the console's URL"}
+				Console: "http://127.0.0.1:<port>/console/",
+				Note:    "the port is a free one picked when the service is installed and kept from then on; amdl service status shows the console's URL"}
 			if rt, ok := local.ReadRuntime(e.ctx, dirs); ok {
 				plan.Note += fmt.Sprintf("; a backend (pid %d) already runs on these files, and the service waits until it stops", rt.PID)
 			}

@@ -165,6 +165,8 @@ func (a *App) View() {
 
 		root := ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill))
 		a.linkTarget(root)
+		a.bindOrderRoot(root)
+		a.bindQueueRoot(root)
 		a.flightQ(root)
 
 		root.Children(func() {
@@ -234,6 +236,8 @@ func (a *App) View() {
 			ui.Show(func() bool { return a.sig.screen.Get() != ScreenSetup }, func() {
 				a.sidebarToggle(k)
 			})
+			a.codecDragGhost(k)
+			a.queueDragGhost(k)
 		})
 		a.deleteDialog(k)
 		a.removeDialog(k)

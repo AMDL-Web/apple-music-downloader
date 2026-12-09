@@ -143,9 +143,8 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 		return fmt.Errorf("%s download is not implemented in core phase", parsed.Type)
 	}
 
-	// The wrapper may change between submission and execution, so retain a
-	// defensive check even though Submit already validated this storefront.
-	d.awaitWrapper(ctx)
+	// The signed-in accounts may change between submission and execution, so
+	// retain a defensive check even though Submit already validated this storefront.
 	if err := d.validateStorefront(ctx, parsed.Storefront, "the link's storefront"); err != nil {
 		return err
 	}
@@ -153,6 +152,13 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 	job.Storefront = parsed.Storefront
 	if err := reporter.SetJob(ctx, &job); err != nil {
 		return err
+	}
+	if parsed.Type == applemusic.TypeStation {
+		if sc, ok := d.catalog.(stationInfoCatalog); ok {
+			if info, serr := sc.Station(ctx, parsed.Storefront, parsed.ID); serr == nil && info.IsLiveStream() {
+				return d.processLiveStation(ctx, job, parsed, info, reporter)
+			}
+		}
 	}
 
 	resolveSpan := logging.BeginPerfSpan(ctx, d.logger, "collection_resolve", "detail", string(parsed.Type))

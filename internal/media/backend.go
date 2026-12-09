@@ -3,7 +3,6 @@ package media
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -16,10 +15,12 @@ import (
 	"amdl/internal/logging"
 	"amdl/internal/wrapper"
 
-	ammp4 "github.com/AMDL-Web/amcore-go/mp4"
-	"github.com/AMDL-Web/amcore-go/widevine"
+	amcore "github.com/SyngUp/amcore-hiro-go"
+	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 	"github.com/zhaarey/go-mp4tag"
 )
+
+const defaultEstimatedBitrate = 256000
 
 // mediaBackend is every piece of I/O one track performs: network transfers,
 // the wrapper and the disk. The track pipeline (trackRun and the stage
@@ -36,8 +37,6 @@ type mediaBackend interface {
 	// hasLyrics=true and hasTimeSyncedLyrics=false, skipping /syllable-lyrics.
 	lyricsPlain(ctx context.Context, songID, language string) (string, error)
 
-	// resolveAACLC resolves a song's AAC-LC WebPlayback asset.
-	resolveAACLC(ctx context.Context, songID string) (aacLCMedia, error)
 	// fetch transfers one codec's still-encrypted media.
 	fetch(ctx context.Context, req fetchRequest, progress transferProgress) (encryptedMedia, error)
 	// discardCheckpoint drops owner's resumable transfer for outPath that is
@@ -67,9 +66,6 @@ type mediaBackend interface {
 	// prepareKeys returns once the stream's keys are fetched, joining a fetch
 	// already in flight: the decrypt phase needs them now.
 	prepareKeys(ctx context.Context, songID string, keys []string) error
-	// prepareAACLCKeys acquires and parses the Widevine license keys for an
-	// AAC-LC track before a CPU decrypt permit is held.
-	prepareAACLCKeys(ctx context.Context, songID string, media aacLCMedia) ([]widevine.Key, error)
 	// decrypt decrypts req's input into the staged file, remuxing it into a
 	// progressive MP4 on the way.
 	decrypt(ctx context.Context, req decryptRequest, hooks decryptHooks) error
@@ -195,7 +191,7 @@ func estimatedMediaBytes(durationMS, bandwidth int) int64 {
 		seconds = 210
 	}
 	if bandwidth <= 0 {
-		bandwidth = aacLCBandwidth
+		bandwidth = defaultEstimatedBitrate
 	}
 	return int64(float64(bandwidth) / 8 * seconds)
 }
@@ -226,11 +222,8 @@ type decryptRequest struct {
 	// size is the byte count of input, or 0 when unknown.
 	size   int64
 	staged stagedFile
-	// keys are the enhanced codec's key URIs; aacLC carries AAC-LC's
-	// Widevine metadata and aacLCKeys carries pre-fetched Widevine keys.
-	keys      []string
-	aacLC     aacLCMedia
-	aacLCKeys []widevine.Key
+	// keys are the enhanced codec's FairPlay key URIs.
+	keys []string
 }
 
 // decryptHooks let the pipeline publish the decrypt stage's transitions at
@@ -264,6 +257,10 @@ func (m realMedia) coverArt(ctx context.Context, urls []string, format, size str
 // or the plain text it returns for the syllable=0 retry, so that retry
 // (fetchLyricsDocument) only follows a wrapper 404 and always goes to the
 // wrapper.
+func (m realMedia) accountCtx(ctx context.Context) context.Context {
+	return amcore.WithAccount(ctx, m.d.storefront)
+}
+
 func (m realMedia) lyrics(ctx context.Context, songID string, opts wrapper.LyricsRequestOptions) (string, error) {
 	if opts.Syllable {
 		if doc, handled, err := m.d.lyricsInProcess(ctx, songID, opts.Language, false); handled {
@@ -271,36 +268,20 @@ func (m realMedia) lyrics(ctx context.Context, songID string, opts wrapper.Lyric
 		}
 	}
 	opts.Language = m.d.wrapperLyricsLanguage(ctx, opts.Language)
-	return m.d.wrapper.Lyrics(ctx, songID, opts)
+	return m.d.wrapper.Lyrics(m.accountCtx(ctx), songID, opts)
 }
 
 func (m realMedia) lyricsPlain(ctx context.Context, songID, language string) (string, error) {
 	if doc, handled, err := m.d.lyricsInProcess(ctx, songID, language, true); handled {
 		return doc, err
 	}
-	return m.d.wrapper.Lyrics(ctx, songID, wrapper.LyricsRequestOptions{
+	return m.d.wrapper.Lyrics(m.accountCtx(ctx), songID, wrapper.LyricsRequestOptions{
 		Language: m.d.wrapperLyricsLanguage(ctx, language),
 		Syllable: false,
 	})
 }
 
-func (m realMedia) resolveAACLC(ctx context.Context, songID string) (aacLCMedia, error) {
-	playlistURL, err := m.d.webPlaybackURL(ctx, songID)
-	if err != nil {
-		return aacLCMedia{}, fmt.Errorf("request AAC-LC WebPlayback: %w", err)
-	}
-	media, err := extractAACLCMedia(ctx, m.d.http, playlistURL, m.d.requestGate)
-	if err != nil {
-		return aacLCMedia{}, fmt.Errorf("parse AAC-LC media playlist: %w", err)
-	}
-	return media, nil
-}
-
 func (m realMedia) fetch(ctx context.Context, req fetchRequest, progress transferProgress) (encryptedMedia, error) {
-	if req.codec == "aac-lc" {
-		raw, err := downloadBytes(ctx, m.d.http, req.uri, progress)
-		return encryptedMedia{raw: raw, transferredBytes: int64(len(raw))}, err
-	}
 	// Enhanced HLS streams the response to a resumable checkpoint in temp_dir
 	// and, when keys are warm, overlaps decryption and progressive M4A muxing
 	// directly off the growing checkpoint file.
@@ -347,7 +328,7 @@ func (m realMedia) prefetchKeys(ctx context.Context, songID string, keys []strin
 	if len(keys) == 0 {
 		return true, nil
 	}
-	if err := m.d.wrapper.PrefetchKeys(ctx, songID, keys); err != nil {
+	if err := m.d.wrapper.PrefetchKeys(m.accountCtx(ctx), songID, keys); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -357,13 +338,10 @@ func (m realMedia) prepareKeys(ctx context.Context, songID string, keys []string
 	if len(keys) == 0 {
 		return nil
 	}
-	return m.d.wrapper.PrepareKeys(ctx, songID, keys)
+	return m.d.wrapper.PrepareKeys(m.accountCtx(ctx), songID, keys)
 }
 
 func (m realMedia) decrypt(ctx context.Context, req decryptRequest, hooks decryptHooks) error {
-	if req.codec == "aac-lc" {
-		return m.decryptAACLC(ctx, req, hooks)
-	}
 	if hooks.ready != nil {
 		hooks.ready()
 	}
@@ -374,9 +352,12 @@ func (m realMedia) decrypt(ctx context.Context, req decryptRequest, hooks decryp
 	}
 	keyOf := m.enhancedKeySource(ctx, req.songID, req.keys)
 	verifyInline := m.cfg().Download.CheckIntegrity
-	concealALACEscape := verifyInline && m.cfg().Download.ALACEscapeRepair == config.ALACEscapeRepairConceal
+	repairMode := m.cfg().Download.ALACEscapeRepair
+	skipALACRepair := verifyInline && repairMode == config.ALACEscapeRepairNone
+	concealALACEscape := verifyInline && repairMode == config.ALACEscapeRepairConceal
 	res, err := m.d.mp4.decryptToFlatAudioFile(ctx, req.input, req.staged.path, keyOf, decryptToFlatOptions{
 		verifyInline:      verifyInline,
+		skipALACRepair:    skipALACRepair,
 		concealALACEscape: concealALACEscape,
 		workers:           config.MaxParallelDecrypts,
 		onProgress:        onProgress,
@@ -413,45 +394,12 @@ func (m realMedia) enhancedKeySource(ctx context.Context, songID string, keys []
 		if fresh {
 			m.d.wrapper.InvalidateKey(keyURI)
 		}
-		dec, err := m.d.wrapper.Key(ctx, songID, keyURI)
+		dec, err := m.d.wrapper.Key(m.accountCtx(ctx), songID, keyURI)
 		if err != nil {
 			return nil, err
 		}
 		return ammp4.NewFairPlayDecrypter(dec)
 	}
-}
-
-func (m realMedia) prepareAACLCKeys(ctx context.Context, songID string, media aacLCMedia) ([]widevine.Key, error) {
-	challenge, parseLicense, err := newWidevineSession(media.KID)
-	if err != nil {
-		return nil, err
-	}
-	license, err := m.d.aacLCLicense(ctx, songID, base64.StdEncoding.EncodeToString(challenge), media.KeyURI)
-	if err != nil {
-		return nil, fmt.Errorf("request AAC-LC license: %w", err)
-	}
-	return parseWidevineLicenseKeys(license, parseLicense)
-}
-
-func (m realMedia) decryptAACLC(ctx context.Context, req decryptRequest, hooks decryptHooks) error {
-	keys := req.aacLCKeys
-	if len(keys) == 0 {
-		var err error
-		keys, err = m.prepareAACLCKeys(ctx, req.songID, req.aacLC)
-		if err != nil {
-			return err
-		}
-	}
-	hooks.ready()
-	verifyInline := m.cfg().Download.CheckIntegrity
-	res, err := m.d.mp4.decryptWidevineToFlatFile(ctx, req.input, keys, req.staged.path, verifyInline, hooks.afterInput)
-	if err != nil {
-		return fmt.Errorf("normalize AAC-LC container: %w", err)
-	}
-	if res.check.verified && hooks.inlineChecked != nil {
-		hooks.inlineChecked(res.check)
-	}
-	return nil
 }
 
 func (m realMedia) verify(ctx context.Context, staged stagedFile) error {

@@ -5,6 +5,9 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
+
+	amcore "github.com/SyngUp/amcore-hiro-go"
 
 	"amdl/internal/db"
 	"amdl/internal/usertoken"
@@ -149,4 +152,92 @@ func TestAccountTokenRoutes(t *testing.T) {
 	if got["source"] != "manual" || got["manual"].(map[string]any)["account"] != "wrapper" {
 		t.Fatalf("jp-id inheriting = %v", got)
 	}
+}
+
+type fakeNativeWrapper struct {
+	*fakeWrapperService
+	sub       amcore.SubscriptionStatus
+	subErr    error
+	slots     *amcore.DeviceSlotList
+	slotsErr  error
+	removeErr error
+	removed   []string
+}
+
+func (f *fakeNativeWrapper) SubscriptionStatus(_ context.Context, _ string) (amcore.SubscriptionStatus, error) {
+	return f.sub, f.subErr
+}
+
+func (f *fakeNativeWrapper) ListDeviceSlots(_ context.Context, _ string) (*amcore.DeviceSlotList, error) {
+	return f.slots, f.slotsErr
+}
+
+func (f *fakeNativeWrapper) RemoveDeviceSlot(_ context.Context, _, guid string) error {
+	if f.removeErr != nil {
+		return f.removeErr
+	}
+	f.removed = append(f.removed, guid)
+	return nil
+}
+
+func TestAccountSubscriptionAndDeviceSlots(t *testing.T) {
+	t.Parallel()
+	active := true
+	exp := time.Date(2027, 1, 15, 0, 0, 0, 0, time.UTC)
+	fw := &fakeNativeWrapper{
+		fakeWrapperService: &fakeWrapperService{
+			statusResult: wrapper.Status{
+				Ready:          true,
+				Listed:         true,
+				LoginSupported: true,
+				Instances:      []wrapper.Instance{{ID: "us-id", Region: "us", Name: "u@icloud.com", Ready: true}},
+			},
+		},
+		sub: amcore.SubscriptionStatus{
+			Active:    &active,
+			State:     "active",
+			ExpiresAt: &exp,
+		},
+		slots: &amcore.DeviceSlotList{
+			Endpoint:       "https://buy.itunes.apple.com/account/v1/devices/manageDevicesSlotInfo",
+			Total:          2,
+			Limit:          10,
+			RemovableCount: 1,
+			LockedCount:    1,
+			Slots: []amcore.DeviceSlot{
+				{GUID: "guid-1", DeviceName: "My Mac", Removable: true, IsCurrentDevice: true},
+				{GUID: "guid-2", DeviceName: "Old Phone", UnlinkDisabled: true, Removable: false, DaysRemaining: "42"},
+			},
+		},
+	}
+	server := newServer(t, Deps{Wrapper: fw})
+	if _, err := server.store.SyncAccounts(context.Background(), db.AccountDiscovery{
+		Seen: []db.SeenAccount{{ID: "us-id", Name: "u@icloud.com", Region: "us"}}, Complete: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	handler := server.Routes()
+
+	sub := decodeBody(t, requestJSON(t, handler, http.MethodGet, "/api/v1/accounts/us-id/subscription", "").Body.Bytes())
+	if sub["state"] != "active" || sub["active"] != true {
+		t.Fatalf("subscription = %v", sub)
+	}
+
+	devs := decodeBody(t, requestJSON(t, handler, http.MethodGet, "/api/v1/accounts/us-id/devices", "").Body.Bytes())
+	if int(devs["total"].(float64)) != 2 || int(devs["limit"].(float64)) != 10 {
+		t.Fatalf("devices = %v", devs)
+	}
+
+	rem := decodeBody(t, requestJSON(t, handler, http.MethodDelete, "/api/v1/accounts/us-id/devices/guid-1", "").Body.Bytes())
+	if rem["removed"] != "guid-1" || len(fw.removed) != 1 || fw.removed[0] != "guid-1" {
+		t.Fatalf("remove = %v, removed=%v", rem, fw.removed)
+	}
+
+	fw.subErr = wrapper.ErrSessionExpired
+	assertErrorCode(t, requestJSON(t, handler, http.MethodGet, "/api/v1/accounts/us-id/subscription", ""), http.StatusUnauthorized, CodeSessionExpired)
+
+	fw.slotsErr = wrapper.ErrDeviceLimitReached
+	assertErrorCode(t, requestJSON(t, handler, http.MethodGet, "/api/v1/accounts/us-id/devices", ""), http.StatusConflict, CodeDeviceLimitReached)
+
+	assertErrorCode(t, requestJSON(t, handler, http.MethodGet, "/api/v1/accounts/missing/devices", ""), http.StatusNotFound, CodeAccountNotFound)
 }

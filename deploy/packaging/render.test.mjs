@@ -15,13 +15,15 @@ const sumsText = [
   `${hash('c')}  amdl_v2.0.0_linux_amd64.tar.gz`,
   `${hash('d')}  amdl_v2.0.0_linux_arm64.tar.gz`,
   `${hash('e')}  amdl_v2.0.0_windows_amd64.zip`,
+  `${hash('0')}  amdl_v2.0.0_windows_arm64.zip`,
   `${hash('f')}  amdl_v1.9.0_windows_amd64.zip`,
 ].join('\n');
 
 test('parseSums keeps the tag\'s archives', () => {
   const sums = parseSums(sumsText, tag);
-  assert.deepEqual(Object.keys(sums).sort(), ['darwin_amd64', 'darwin_arm64', 'linux_amd64', 'linux_arm64', 'windows_amd64']);
+  assert.deepEqual(Object.keys(sums).sort(), ['darwin_amd64', 'darwin_arm64', 'linux_amd64', 'linux_arm64', 'windows_amd64', 'windows_arm64']);
   assert.equal(sums.windows_amd64, hash('e'));
+  assert.equal(sums.windows_arm64, hash('0'));
 });
 
 test('the formula names each platform\'s archive with its hash', () => {

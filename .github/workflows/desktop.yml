@@ -71,8 +71,8 @@ jobs:
       matrix:
         include:
           # count is how many packages the row makes; files finds them.
-          - { name: Windows, os: ubuntu-latest, platforms: windows/amd64, files: '*/*-setup-*.exe', count: 1 }
-          - { name: Linux, os: ubuntu-latest, platforms: linux/amd64, files: '*/*.tar.gz */*.deb', count: 2 }
+          - { name: Windows, os: ubuntu-latest, platforms: 'windows/amd64,windows/arm64', files: '*/*-setup-*.exe', count: 2 }
+          - { name: Linux, os: ubuntu-latest, platforms: 'linux/amd64,linux/arm64', files: '*/*.tar.gz */*.deb', count: 4 }
     steps:
       - name: Checkout source
         uses: actions/checkout@v7

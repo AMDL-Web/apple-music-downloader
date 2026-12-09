@@ -44,7 +44,7 @@ func TestSimulateUsesSharedPipelinedMediaPools(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		cfg := simulateConfig(t)
-		cfg.Download.QualityPriority = []string{"aac-lc"}
+		cfg.Download.QualityPriority = []string{"aac"}
 		cfg.Download.CodecAlternative = false
 		cfg.Download.MaxParallelDownloads = 1
 		cfg.Download.EmbedCover = false
@@ -270,17 +270,17 @@ func TestSimulateTrackFallsBackToAACLCWithoutManifest(t *testing.T) {
 			t.Fatalf("item_completed events = %d, want 1", completed)
 		}
 		if !remuxing {
-			t.Error("AAC-LC fallback did not publish the production remuxing phase")
+			t.Error("AAC fallback did not publish the production remuxing phase")
 		}
 		final := reporter.items[len(reporter.items)-1]
 		if final.OutputPath == "" {
 			t.Fatal("final item OutputPath is empty, want non-empty simulated output path")
 		}
-		if final.Codec != "aac-lc" || final.Status != domain.ItemCompleted {
-			t.Fatalf("final item codec/status = %q/%s, want aac-lc/completed", final.Codec, final.Status)
+		if final.Codec != "aac" || final.Status != domain.ItemCompleted {
+			t.Fatalf("final item codec/status = %q/%s, want aac/completed", final.Codec, final.Status)
 		}
-		if final.CodecFallback == nil || final.CodecFallback.RequestedCodec != "alac" || final.CodecFallback.ActualCodec != "aac-lc" || !final.CodecFallback.IsLossyDowngrade() {
-			t.Fatalf("final item CodecFallback = %+v, want alac -> aac-lc downgrade", final.CodecFallback)
+		if final.CodecFallback == nil || final.CodecFallback.RequestedCodec != "alac" || final.CodecFallback.ActualCodec != "aac" || !final.CodecFallback.IsLossyDowngrade() {
+			t.Fatalf("final item CodecFallback = %+v, want alac -> aac downgrade", final.CodecFallback)
 		}
 	})
 }

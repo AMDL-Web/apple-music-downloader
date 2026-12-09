@@ -246,8 +246,8 @@ func TestRuntimeConfigMarksRestartKeys(t *testing.T) {
 			}
 		}
 	}
-	if marked != 10 {
-		t.Fatalf("%d keys marked x-applies: restart, want 10", marked)
+	if marked != 7 {
+		t.Fatalf("%d keys marked x-applies: restart, want 7", marked)
 	}
 }
 

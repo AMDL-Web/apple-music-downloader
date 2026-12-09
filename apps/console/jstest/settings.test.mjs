@@ -46,7 +46,11 @@ test('sections and fields: every field names a section, keys are unique dotted l
     if (f.group) assert.equal(groupById(f.group).section, f.section, `${f.key} names a group of another section`);
     if (f.type === 'select' || f.type === 'list' || f.type === 'set') assert.ok(f.options.length > 0, `${f.key} has options`);
   }
-  assert.deepEqual(NOT_EDITED, {});
+  for (const [k, reason] of Object.entries(NOT_EDITED)) {
+    assert.match(k, /^[a-z_]+\.[a-z0-9_]+$/);
+    assert.ok(typeof reason === 'string' && reason.length > 0, `${k} has a reason`);
+    assert.ok(!BY_KEY.has(k), `${k} is not both edited and NOT_EDITED`);
+  }
   assert.equal(sectionById('nope').id, 'account', 'the first section');
   assert.equal(sectionById('account').id, 'account');
 });
@@ -86,8 +90,6 @@ test('dependent fields are disabled, never hidden, while what they need is off',
   assert.equal(fieldDisabled('download.lyrics_timing', at({ 'download.embed_lyrics': false, 'download.lyrics_files': ['ttml'] })), true);
   assert.equal(fieldDisabled('download.lyrics_timing', at({ 'download.embed_lyrics': false, 'download.lyrics_files': ['lrc'] })), false);
   assert.equal(fieldDisabled('download.lyrics_extras', at({ 'download.embed_lyrics': true, 'download.lyrics_files': [] })), false);
-  assert.equal(fieldDisabled('simulate.max_speed_kbps', at({ 'simulate.enabled': false })), true);
-  assert.equal(fieldDisabled('simulate.max_speed_kbps', at({ 'simulate.enabled': true })), false);
   assert.equal(fieldDisabled('download.cover_size', at({})), false, 'a field without a rule is never disabled');
 });
 
@@ -111,13 +113,13 @@ test('buildPatch sends only changed leaves and lists whole', () => {
     'download.quality_priority': ['ec3', 'alac'],
     'download.lyrics_extras': [],
     'logging.level': 'info',
-    'simulate.max_speed_kbps': 8000,
+    'catalog.max_parallel_requests': 12,
     'download.downloads_dir': '/elsewhere',
   };
   const body = buildPatch(base, draft);
   assert.deepEqual(body, {
     download: { max_attempts: 4, quality_priority: ['ec3', 'alac'], downloads_dir: '/elsewhere' },
-    simulate: { max_speed_kbps: 8000 },
+    catalog: { max_parallel_requests: 12 },
   });
   assert.notEqual(body.download.quality_priority, draft['download.quality_priority'], 'lists are copied');
   // A shorter list replaces the old one on the server, so it is sent as is.
@@ -145,8 +147,8 @@ test('fieldErrors maps 422 and 400 answers onto fields', () => {
   const codec = fieldErrors(new ApiError(422, 'invalid_config', 'unsupported codec "flac" in download.quality_priority'));
   assert.deepEqual(Object.keys(codec.fields), ['download.quality_priority'], 'the key may come last');
 
-  const speeds = fieldErrors(new ApiError(422, 'invalid_config', 'simulate.max_speed_kbps must be >= simulate.min_speed_kbps'));
-  assert.deepEqual(Object.keys(speeds.fields), ['simulate.min_speed_kbps', 'simulate.max_speed_kbps'], 'both keys named get it');
+  const speeds = fieldErrors(new ApiError(422, 'invalid_config', 'download.max_attempts and download.give_up_after_runs are out of range'));
+  assert.deepEqual(Object.keys(speeds.fields), ['download.max_attempts', 'download.give_up_after_runs'], 'both keys named get it');
 
   const type = fieldErrors(new ApiError(400, 'invalid_request', 'json: cannot unmarshal string into Go struct field DownloadConfig.download.max_attempts of type int'));
   assert.deepEqual(Object.keys(type.fields), ['download.max_attempts']);
@@ -167,14 +169,14 @@ test('keysInMessage matches whole keys only', () => {
 test('validateDraft blocks unsendable numbers and warns on odd values', () => {
   const { errors, warnings } = validateDraft({
     'download.max_attempts': '',
-    'simulate.min_speed_kbps': 'fast',
+    'download.give_up_after_runs': 'fast',
     'library_sync.interval_minutes': 2000,
     'download.cover_size': 'big',
     'download.library_path_format': 'library/{AlbumName}/{Track}. {SongName}',
     'download.playlist_path_format': 'lists/{TrackNumber:02d}. {SongName}',
     'download.quality_priority': [],
   });
-  assert.deepEqual(Object.keys(errors).sort(), ['download.max_attempts', 'download.quality_priority', 'library_sync.interval_minutes', 'simulate.min_speed_kbps']);
+  assert.deepEqual(Object.keys(errors).sort(), ['download.give_up_after_runs', 'download.max_attempts', 'download.quality_priority', 'library_sync.interval_minutes']);
   assert.ok('download.cover_size' in warnings);
   for (const [v, warned] of [['0x0', true], ['05000x5000', true], ['5000x0', true], ['5000x5000', false], ['1400x1400', false]]) {
     assert.equal('download.cover_size' in validateDraft({ 'download.cover_size': v }).warnings, warned, v);
@@ -296,9 +298,9 @@ test('a number outside its range is caught before any PUT and ordered by field o
   assert.ok(rangeError(attempts, 99));
   assert.ok(rangeError(attempts, 0));
   assert.equal(rangeError(attempts, 10), '');
-  assert.ok(rangeError(BY_KEY.get('simulate.min_speed_kbps'), 0));
-  assert.equal(rangeError(BY_KEY.get('simulate.min_speed_kbps'), 99999), '');
-  const { errors } = validateDraft({ 'download.max_attempts': 99, 'download.progress_event_interval_ms': 500 });
+  assert.ok(rangeError(BY_KEY.get('download.give_up_after_runs'), -1));
+  assert.equal(rangeError(BY_KEY.get('download.give_up_after_runs'), 10), '');
+  const { errors } = validateDraft({ 'download.max_attempts': 99, 'download.give_up_after_runs': 3 });
   assert.deepEqual(Object.keys(errors), ['download.max_attempts']);
   assert.equal(firstErrorKey({ 'logging.level': 'x', 'download.max_attempts': 'y' }), 'download.max_attempts', 'field order, not insertion order');
   assert.equal(firstErrorKey({}), '');

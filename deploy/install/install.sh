@@ -4,7 +4,7 @@
 # Running it again upgrades in place. docs/install.md has the details.
 #
 #   curl -fsSL https://raw.githubusercontent.com/AMDL-Web/apple-music-downloader/main/deploy/install/install.sh | sh
-#   curl -fsSL …/install.sh | sh -s -- --service --wrapper http://nas:30020
+#   curl -fsSL …/install.sh | sh -s -- --service
 set -eu
 
 repo=AMDL-Web/apple-music-downloader
@@ -27,7 +27,6 @@ usage: install.sh [options]
   --bin-dir DIR      install into DIR (default: ~/.local/bin)
   --system           install into /usr/local/bin, with sudo when it is not writable
   --service          run amdl as a background service afterwards (amdl service install)
-  --wrapper URL      the wrapper address the service uses on its first start
   --force            reinstall even when this version is already installed
   --dry-run          print what would happen and change nothing
 USAGE

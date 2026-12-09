@@ -13,13 +13,20 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AMDL-Web/amcore-go/ampapi"
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 )
 
 var (
 	indexJSPattern = regexp.MustCompile(`/assets/index[~-][^"'\s]+\.js`)
 	jwtPattern     = regexp.MustCompile(`eyJ[A-Za-z0-9_\-=]+\.[A-Za-z0-9_\-=]+\.[A-Za-z0-9_\-=]+`)
 )
+
+// WebToken satisfies ampapi.DeveloperTokenProvider so an embedded
+// *amcore.Manager shares this CatalogClient's scraped web-player JWT cache
+// instead of scraping music.apple.com independently.
+func (c *CatalogClient) WebToken(ctx context.Context, forceRefresh bool) (string, time.Time, error) {
+	return c.webToken.getWithExpiry(ctx, forceRefresh)
+}
 
 // scrapeWebToken is webToken's fetch: it reads the web-player JWT out of
 // music.apple.com's JS bundle, matching both index~ and index- bundle names,

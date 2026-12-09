@@ -6,8 +6,25 @@ import (
 	"net/http"
 	"strings"
 
+	amcore "github.com/SyngUp/amcore-hiro-go"
+
+	"amdl/internal/config"
 	"amdl/internal/wrapper"
 )
+
+type remoteWrapperConfigurer interface {
+	ConfigureRemote(cfg config.WrapperConfig) error
+	TokenSet() bool
+}
+
+// NativeAccountManager is an optional capability implemented by the in-process
+// native engine (*wrapper.Client) to inspect Apple Music subscription status
+// and manage Apple's 10-device remote slots.
+type NativeAccountManager interface {
+	SubscriptionStatus(ctx context.Context, selector string) (amcore.SubscriptionStatus, error)
+	ListDeviceSlots(ctx context.Context, selector string) (*amcore.DeviceSlotList, error)
+	RemoveDeviceSlot(ctx context.Context, selector, guid string) error
+}
 
 // WrapperService is the wrapper client: account status, login with an optional
 // two-step code, and logout. The last three need a wrapper-manager; a bare
@@ -41,7 +58,11 @@ func (s *Server) wrapperStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, CodeWrapperUnavailable, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, wrapperStatusResponse{Status: status, TokenSet: s.currentConfig().Wrapper.Token != ""})
+	tokenSet := strings.TrimSpace(s.currentConfig().Wrapper.Token) != ""
+	if cfgAware, ok := s.wrapper.(remoteWrapperConfigurer); ok && cfgAware.TokenSet() {
+		tokenSet = true
+	}
+	writeJSON(w, http.StatusOK, wrapperStatusResponse{Status: status, TokenSet: tokenSet})
 }
 
 func (s *Server) wrapperLogin(w http.ResponseWriter, r *http.Request) {
@@ -69,7 +90,7 @@ func (s *Server) wrapperLogin(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusAccepted
 	} else {
 		s.tokens.RefreshSoon()
-		s.nudgeAccounts()
+		s.syncAccountsNow(r.Context())
 	}
 	writeJSON(w, status, result)
 }
@@ -92,7 +113,7 @@ func (s *Server) wrapperTwoStep(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.tokens.RefreshSoon()
-	s.nudgeAccounts()
+	s.syncAccountsNow(r.Context())
 	writeJSON(w, http.StatusOK, result)
 }
 
@@ -125,7 +146,7 @@ func (s *Server) wrapperLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.tokens.RefreshSoon()
-	s.nudgeAccounts()
+	s.syncAccountsNow(r.Context())
 	out := map[string]string{"status": "logged_out"}
 	if req.AccountID != "" {
 		out["account_id"] = req.AccountID
@@ -143,6 +164,12 @@ func writeWrapperError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusServiceUnavailable, CodeWrapperUnauthorized, err.Error())
 	case errors.Is(err, wrapper.ErrCredentialsUnusable), errors.Is(err, wrapper.ErrInvalidTwoStepCode):
 		writeError(w, http.StatusBadRequest, CodeInvalidRequest, err.Error())
+	case errors.Is(err, wrapper.ErrSessionExpired):
+		writeError(w, http.StatusUnauthorized, CodeSessionExpired, err.Error())
+	case errors.Is(err, wrapper.ErrReauthRequired):
+		writeError(w, http.StatusUnauthorized, CodeReauthRequired, err.Error())
+	case errors.Is(err, wrapper.ErrDeviceLimitReached):
+		writeError(w, http.StatusConflict, CodeDeviceLimitReached, err.Error())
 	case errors.Is(err, wrapper.ErrAuthenticationFailed):
 		writeError(w, http.StatusUnauthorized, CodeAuthenticationFailed, err.Error())
 	case errors.Is(err, wrapper.ErrAlreadyLoggedIn):
@@ -166,10 +193,18 @@ func writeWrapperError(w http.ResponseWriter, err error) {
 	}
 }
 
-// nudgeAccounts asks for an account discovery soon, when there is an
-// accounts service.
-func (s *Server) nudgeAccounts() {
-	if s.accounts != nil {
-		s.accounts.Nudge()
+// syncAccountsNow runs an immediate synchronous discovery when the accounts
+// service supports it (sub-millisecond for the in-process native engine) so
+// accounts added or removed via login/2FA/logout appear in GET /api/v1/accounts
+// immediately instead of racing the background discovery loop.
+func (s *Server) syncAccountsNow(ctx context.Context) {
+	if s.accounts == nil {
+		return
 	}
+	if syncer, ok := s.accounts.(interface{ Discover(context.Context) error }); ok {
+		if err := syncer.Discover(ctx); err == nil {
+			return
+		}
+	}
+	s.accounts.Nudge()
 }

@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"amdl/internal/applemusic"
+	"amdl/internal/config"
 	"amdl/internal/domain"
 	"amdl/internal/jobs"
 	"amdl/internal/limits"
@@ -79,7 +80,7 @@ func (r *trackRun) adoptExisting(ctx context.Context, outPath string, size int64
 // sampleEntryKinds is the audio sample entry type of each codec's file.
 var sampleEntryKinds = map[string]string{
 	"alac": "alac", "ec3": "ec-3", "ac3": "ac-3",
-	"aac": "mp4a", "aac-binaural": "mp4a", "aac-downmix": "mp4a", "aac-lc": "mp4a",
+	"aac": "mp4a", "he": "mp4a", "xhe": "mp4a", "aac-binaural": "mp4a", "aac-downmix": "mp4a", "he-binaural": "mp4a", "he-downmix": "mp4a",
 }
 
 // adoptedCodec is the codec of a file adopted at a slot's path whose audio
@@ -111,16 +112,10 @@ type outputLabels struct {
 	integrityFailed, tagFailed, commitErr string
 }
 
-var (
-	enhancedOutputLabels = outputLabels{
-		saving: "saving", verified: "integrity verified", tagging: "writing metadata", tagged: "metadata written",
-		integrityFailed: "integrity check failed", tagFailed: "write metadata", commitErr: "finalize output file",
-	}
-	aacLCOutputLabels = outputLabels{
-		saving: "saving AAC-LC", verified: "AAC-LC integrity verified", tagging: "writing AAC-LC metadata", tagged: "AAC-LC metadata written",
-		integrityFailed: "AAC-LC integrity check failed", tagFailed: "write AAC-LC metadata", commitErr: "finalize AAC-LC output file",
-	}
-)
+var enhancedOutputLabels = outputLabels{
+	saving: "saving", verified: "integrity verified", tagging: "writing metadata", tagged: "metadata written",
+	integrityFailed: "integrity check failed", tagFailed: "write metadata", commitErr: "finalize output file",
+}
 
 // trackOutput is a decrypted, remuxed track on temp storage and everything
 // needed to finish it.
@@ -168,7 +163,7 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 		stopVerifyWatch()
 		if verifyErr != nil {
 			verifySpan.End("err", verifyErr.Error())
-			if !out.allowALACRepair || alreadyRepairedInline {
+			if !out.allowALACRepair || alreadyRepairedInline || d.cfg.Download.ALACEscapeRepair == config.ALACEscapeRepairNone {
 				return fmt.Errorf("%s: %w", out.labels.integrityFailed, verifyErr)
 			}
 			// The repair re-verifies, so reaching the mark below still means

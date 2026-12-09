@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 
@@ -20,6 +21,7 @@ type fakeWrapper struct {
 	err       error
 	loggedOut []string
 	logoutErr error
+	orders    [][]string
 }
 
 func (f *fakeWrapper) Status(context.Context) (wrapper.Status, error) { return f.status, f.err }
@@ -27,6 +29,10 @@ func (f *fakeWrapper) Status(context.Context) (wrapper.Status, error) { return f
 func (f *fakeWrapper) LogoutAccount(_ context.Context, id string) error {
 	f.loggedOut = append(f.loggedOut, id)
 	return f.logoutErr
+}
+
+func (f *fakeWrapper) SetAccountOrder(ids []string) {
+	f.orders = append(f.orders, append([]string(nil), ids...))
 }
 
 func newService(t *testing.T, w *fakeWrapper, cfg config.Config) (*Service, *db.Store, *usertoken.Provider) {
@@ -204,5 +210,70 @@ func TestAnAccountWhoseSessionWentNeedsLogin(t *testing.T) {
 	}
 	if list, _ = s.List(ctx); list[0].NeedsLogin || changed != 2 {
 		t.Errorf("logged in again: %+v, heard %d", list[0], changed)
+	}
+}
+
+func TestAccountOrderSyncedToWrapperOnLoadDiscoverUpdateAndDelete(t *testing.T) {
+	t.Parallel()
+	w := &fakeWrapper{status: manager(
+		wrapper.Instance{ID: "cn-first", Region: "cn", Name: "first@example.com", Ready: true},
+		wrapper.Instance{ID: "jp-mid", Region: "jp", Name: "jp@example.com", Ready: true},
+		wrapper.Instance{ID: "cn-second", Region: "cn", Name: "second@example.com", Ready: true},
+	)}
+	s, _, _ := newService(t, w, config.Default())
+	ctx := context.Background()
+
+	if err := s.Discover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(w.orders) == 0 || !slices.Equal(w.orders[len(w.orders)-1], []string{"cn-first", "jp-mid", "cn-second"}) {
+		t.Fatalf("after Discover orders = %v, want [cn-first jp-mid cn-second]", w.orders)
+	}
+
+	// Promoting cn-second to position 0 (default) must immediately push the new
+	// priority order to the wrapper client.
+	zero := 0
+	if _, err := s.Update(ctx, "cn-second", db.AccountPatch{Position: &zero}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(w.orders[len(w.orders)-1], []string{"cn-second", "cn-first", "jp-mid"}) {
+		t.Fatalf("after Update(position=0) orders = %v, want [cn-second cn-first jp-mid]", w.orders)
+	}
+
+	// Load on startup must also push the stored order before discovery runs.
+	beforeLoad := len(w.orders)
+	if err := s.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(w.orders) != beforeLoad+1 || !slices.Equal(w.orders[len(w.orders)-1], []string{"cn-second", "cn-first", "jp-mid"}) {
+		t.Fatalf("after Load orders = %v, want [cn-second cn-first jp-mid]", w.orders)
+	}
+
+	// Deleting an account must push the remaining active accounts in position order.
+	if _, err := s.Delete(ctx, "cn-first"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(w.orders[len(w.orders)-1], []string{"cn-second", "jp-mid"}) {
+		t.Fatalf("after Delete orders = %v, want [cn-second jp-mid]", w.orders)
+	}
+}
+
+func TestDeviceLimitReachedPropagatesToAccountList(t *testing.T) {
+	t.Parallel()
+	w := &fakeWrapper{status: manager(
+		wrapper.Instance{ID: "cn-1", Region: "cn", Name: "yuriik@example.com", Ready: false, DeviceLimitReached: true},
+		wrapper.Instance{ID: "cn-2", Region: "cn", Name: "lyjw@example.com", Ready: true},
+	)}
+	s, _, _ := newService(t, w, config.Default())
+	ctx := context.Background()
+	if err := s.Discover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 || !list[0].DeviceLimitReached || list[0].NeedsLogin || list[1].DeviceLimitReached {
+		t.Fatalf("accounts = %+v, want cn-1 DeviceLimitReached=true NeedsLogin=false", list)
 	}
 }

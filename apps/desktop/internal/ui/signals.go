@@ -80,6 +80,8 @@ func (a *App) ensureSignals() {
 		txt = a.Store.Omni.Text
 	}
 	a.sig.fieldTxt = ui.NewSignal(txt)
+	a.set.order.ensureSignals()
+	a.qd.ensureSignals()
 }
 
 func (a *App) effectiveTheme() string {

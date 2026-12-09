@@ -1,20 +1,15 @@
 name: amcore-sync
 
-# Checks AMDL-Web/amcore-go for newer released semver tags (root v* and
-# wrapperhost/v*), updates go.mod / go.sum and tools/temaridiff, verifies Go
-# checks, and opens or updates a PR via lyjw131[bot] so downstream repos stay
-# aligned without pseudo-version drift.
+# Checks SyngUp/amcore-hiro-go for newer released semver tags (root v*),
+# updates go.mod / go.sum, verifies Go checks, and opens or updates a PR via
+# lyjw131[bot] so downstream repos stay aligned without pseudo-version drift.
 on:
   schedule:
     - cron: '23 4 * * 1'
   workflow_dispatch:
     inputs:
       root_tag:
-        description: 'Optional amcore-go root tag (e.g. v0.2.1); defaults to latest v* tag'
-        required: false
-        type: string
-      wrapperhost_tag:
-        description: 'Optional amcore-go/wrapperhost version (e.g. v0.3.2); defaults to latest wrapperhost/v* tag'
+        description: 'Optional amcore-hiro-go root tag (e.g. v1.0.1); defaults to latest v* tag'
         required: false
         type: string
 
@@ -50,70 +45,60 @@ jobs:
           scope: amcore-sync
           save: 'false'
 
-      - name: Resolve latest amcore-go tags
+      - name: Resolve latest amcore-hiro-go tag
         id: tags
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           INPUT_ROOT: ${{ github.event.inputs.root_tag }}
-          INPUT_WH: ${{ github.event.inputs.wrapperhost_tag }}
         run: |
           set -euo pipefail
-          all_tags=$(gh api --paginate repos/AMDL-Web/amcore-go/tags --jq '.[].name')
+          all_tags=$(gh api --paginate repos/SyngUp/amcore-hiro-go/tags --jq '.[].name')
           root_tag="$INPUT_ROOT"
           if [ -z "$root_tag" ]; then
             root_tag=$(printf '%s\n' "$all_tags" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
           fi
-          wh_ver="$INPUT_WH"
-          if [ -z "$wh_ver" ]; then
-            wh_ver=$(printf '%s\n' "$all_tags" | grep -E '^wrapperhost/v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's|^wrapperhost/||' | sort -V | tail -n 1)
-          fi
-          cur_root=$(awk '$1 == "github.com/AMDL-Web/amcore-go" { print $2; exit }' go.mod)
-          cur_wh=$(awk '$1 == "github.com/AMDL-Web/amcore-go/wrapperhost" { print $2; exit }' go.mod)
+          cur_root=$(awk '$1 == "github.com/SyngUp/amcore-hiro-go" { print $2; exit }' go.mod)
           echo "root_tag=$root_tag" >> "$GITHUB_OUTPUT"
-          echo "wh_ver=$wh_ver" >> "$GITHUB_OUTPUT"
-          if [ "$cur_root" = "$root_tag" ] && [ "$cur_wh" = "$wh_ver" ]; then
+          if [ "$cur_root" = "$root_tag" ]; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
-            echo "amcore-go already current ($cur_root, wrapperhost $cur_wh)"
+            echo "amcore-hiro-go already current ($cur_root)"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
-            echo "Updating amcore-go: $cur_root -> $root_tag, wrapperhost: $cur_wh -> $wh_ver"
+            echo "Updating amcore-hiro-go: $cur_root -> $root_tag"
           fi
 
       - name: Bump go.mod and verify
         if: steps.tags.outputs.changed == 'true'
         env:
           ROOT_TAG: ${{ steps.tags.outputs.root_tag }}
-          WH_VER: ${{ steps.tags.outputs.wh_ver }}
         run: |
           set -euo pipefail
-          go get "github.com/AMDL-Web/amcore-go@${ROOT_TAG}" "github.com/AMDL-Web/amcore-go/wrapperhost@${WH_VER}"
+          go get "github.com/SyngUp/amcore-hiro-go@${ROOT_TAG}"
           go mod tidy
-          (cd tools/temaridiff && go mod tidy && go test -count=1 ./...)
           go vet ./...
-          go test ./internal/media ./internal/wrapper ./internal/wrapperhost
+          go test ./internal/media ./internal/wrapper
 
       - name: Open or update pull request
         if: steps.tags.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           ROOT_TAG: ${{ steps.tags.outputs.root_tag }}
-          WH_VER: ${{ steps.tags.outputs.wh_ver }}
         run: |
           set -euo pipefail
           if git diff --quiet; then
             echo "No effective diff after go mod tidy."
             exit 0
           fi
-          branch="chore/amcore-go-sync"
+          branch="chore/amcore-hiro-go-sync"
           git config user.name 'lyjw131[bot]'
           git config user.email '5201294+lyjw131[bot]@users.noreply.github.com'
           git checkout -B "$branch"
-          git add go.mod go.sum tools/temaridiff/go.mod tools/temaridiff/go.sum
-          title="chore(deps): bump amcore-go to ${ROOT_TAG} and wrapperhost to ${WH_VER}"
+          git add go.mod go.sum
+          title="chore(deps): bump amcore-hiro-go to ${ROOT_TAG}"
           git commit -s -m "$title"
           git push --force-with-lease origin "$branch"
           existing=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')
-          body=$(printf 'Automated sync to released `AMDL-Web/amcore-go` semver tags:\n- `github.com/AMDL-Web/amcore-go` -> `%s`\n- `github.com/AMDL-Web/amcore-go/wrapperhost` -> `%s`\n- Synced `tools/temaridiff/go.mod`.\n' "$ROOT_TAG" "$WH_VER")
+          body=$(printf 'Automated sync to released `SyngUp/amcore-hiro-go` semver tag:\n- `github.com/SyngUp/amcore-hiro-go` -> `%s`\n' "$ROOT_TAG")
           if [ -n "$existing" ]; then
             gh pr edit "$existing" --title "$title" --body "$body"
           else

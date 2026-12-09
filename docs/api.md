@@ -31,16 +31,17 @@ write it lists the offending keys, on a failed `POST /lookup` it holds the parse
 | Status | Codes |
 | --- | --- |
 | 400 | `invalid_request` (query or body validation, a malformed stream cursor), `invalid_json` (the body is not well-formed JSON), `invalid_scope` (a reset or check names no valid scope) |
-| 401 | `authentication_failed` |
+| 401 | `authentication_failed`, `session_expired`, `reauth_required` |
 | 404 | `route_not_found`, `job_not_found`, `login_not_found`, `account_not_found`, `catalog_not_found`, `hook_not_found`, `resource_not_found` (no record or pending add) |
 | 405 | `method_not_allowed`, with an `Allow` header |
-| 409 | `job_active`, `job_not_retryable`, `job_not_cancellable`, `job_not_queued`, `duplicate_active`, `already_logged_in`, `login_pending`, `account_limit_reached`, `hook_read_only`, `apple_library_sync_running`, `run_active`, `main_not_done`, `quality_present`, `check_running` |
+| 409 | `job_active`, `job_not_retryable`, `job_not_cancellable`, `job_not_queued`, `duplicate_active`, `already_logged_in`, `login_pending`, `account_limit_reached`, `device_limit_reached`, `hook_read_only`, `apple_library_sync_running`, `run_active`, `main_not_done`, `quality_present`, `check_running` |
 | 413 | `request_too_large` (JSON bodies are capped at 1 MiB) |
 | 422 | `invalid_overrides`, `config_key_not_mutable`, `invalid_config`, `invalid_hook`, `invalid_hooks_file`, `no_urls_accepted` |
+| 429 | `upstream_rate_limited` (Apple returned 429; forwards `Retry-After`) |
 | 500 | `internal_error`, `store_error` (the job store failed; retrying may succeed) |
 | 501 | `login_unsupported` |
 | 502 | `upstream_error` |
-| 503 | `queue_full`, `wrapper_unavailable`, `wrapper_unauthorized` (the wrapper's gateway refused `wrapper.token`), `feature_unavailable`, `apple_library_unavailable`, `downloads_dir_unavailable` |
+| 503 | `queue_full`, `wrapper_unavailable`, `wrapper_unauthorized` (legacy compatibility code), `feature_unavailable`, `apple_library_unavailable`, `downloads_dir_unavailable` |
 | 504 | `upstream_timeout` |
 
 An unknown path under `/api/` answers `404 route_not_found`; a path that exists with other
@@ -113,8 +114,7 @@ Returns what is running and what it has to work with:
 - `startup`: the configuration this process read when it started, as it runs (a restart
   key saved since then shows here after the next start):
   `config_path` (the absolute path of the config file the file-only keys are edited in, `""`
-  when the config is kept in memory only), `wrapper_address` (`wrapper.address`, without
-  user info, query or fragment), `listen` (`server.listen`), `database_path`
+  when the config is kept in memory only), `listen` (`server.listen`), `database_path`
   (`database.path`, absolute), `log_buffer_size`
   (`logging.buffer_size`), `catalog_language` (`catalog.language`, `""` when following each storefront) and
   `max_parallel_requests` (`catalog.max_parallel_requests`, or 1 when it is 0 or less).
@@ -190,36 +190,26 @@ restart.
 
 ## Wrapper
 
+The `/api/v1/wrapper/*` route namespace is kept for client compatibility and is backed
+directly in-process by AMDL's native Apple Music engine
+([amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go)) — no external wrapper
+service is required.
+
 ```bash
 curl http://localhost:18080/api/v1/wrapper/status
 ```
 
-Returns `ready`, `logged_in`, `regions`, `login_supported` and
-`token_set`. `logged_in` is true
-when an account is logged in and serves a storefront. `regions` lists each storefront the
-wrapper's accounts serve once; the accounts themselves are under
-[Accounts](#accounts). `login_supported` is true when the wrapper is a wrapper-manager, or a
-wrapper amdl runs on this machine; the three routes below need one of them. The backend
-does not contact the wrapper at startup, so it starts fine without a reachable wrapper,
-and this endpoint is how you verify connectivity; an unreachable wrapper is
-`503 wrapper_unavailable`.
+Returns `ready`, `logged_in`, `regions`, `login_supported` and `token_set`. `ready` and
+`login_supported` are `true` whenever the in-process native engine is initialized;
+`logged_in` is `true` when at least one Apple Music account is signed in; `regions` lists
+each storefront the signed-in accounts serve once (the accounts themselves are under
+[Accounts](#accounts)); `token_set` is always `false` (retained in the response schema
+for backwards compatibility).
 
-`token_set` says the backend sends `wrapper.token` as a bearer key, for a wrapper behind a
-gateway or proxy that checks one ([configuration.md](configuration.md#wrapper)); the key
-itself is never in a response. A gateway that answers `401` to it is
-`503 wrapper_unauthorized`, here and on every route that asks the wrapper.
-
-No response carries a media-user-token. The backend reads each account's from the wrapper's
-`GET /token` ([configuration.md](configuration.md#the-media-user-token)); stations, private
-playlist covers, library sync and the Apple library need it.
-
-When amdl runs the wrapper itself (`amdl wrapper install`, [install.md](install.md#the-wrapper)),
-the response also carries `managed`: `mode` (`starting`, `serving`, `login`, `stopped` or
-`failed`), the QEMU `accel` in use (`native` when the manager runs without QEMU) and
-whether it fell back to TCG (`accel_fallback`), the `qemu` binary (empty when native), the installed `guest`, `last_error`, and `login_residue`. While mode is
-`starting` and the backend downloads the guest's wrapper-lite payload before the boot,
-`download` carries its `done_bytes` and `total_bytes`. A booting or stopped managed
-wrapper answers `200` with `ready` false rather than `503`.
+No response carries a `media-user-token`. The native engine mints and caches each signed-in
+account's token in-process (`session.json`, [configuration.md](configuration.md#the-media-user-token));
+stations, lyrics, private playlist covers, library sync and the Apple library use it
+automatically.
 
 ```bash
 curl -X POST http://localhost:18080/api/v1/wrapper/login \
@@ -227,26 +217,14 @@ curl -X POST http://localhost:18080/api/v1/wrapper/login \
   -d '{"username":"apple-id@example.com","password":"password"}'
 ```
 
-The username is trimmed; the password is forwarded exactly as sent, because spaces can be
-part of it. If the response contains `"status":"needs_2fa"`, submit the code within 60
-seconds using the `login_id` from that response. The password is held in memory for that
-wait (at most 75 seconds) and, once a code is submitted, until its verification ends: at most
-75 seconds plus `wrapper.login_timeout_seconds` (195 seconds by default) after the
-`needs_2fa` response. With a wrapper-manager it is never written to disk. A wrong code ends
-the login; start again from the password.
-
-With a wrapper amdl runs, login and two-step verification use the guest manager's
-HTTP API on loopback. They do not restart the guest or put credentials in boot
-arguments; `managed.login_residue` is false for manager guests. A login or code
-request is bounded by `internal/wrapperhost#LoginLimit`; the manager's own wait ends
-first and answers `504 upstream_timeout`. A client that closes the login or code request
-cancels the login: the manager stops it and frees the account, so a retry starts at once.
-A new login of an account replaces one that waits for its code. A code that is not six
-digits is `400 invalid_request` and leaves the pending login available. While
-`amdl wrapper stop` has turned the wrapper off, login is `503 wrapper_unavailable`.
-The local manager holds at most ten accounts. Local logout resolves the supplied
-account name to its manager instance id and removes only that account. Updating a bare-lite guest preserves its disk and
-requires login again ([Install](install.md#a-wrapper-amdl-runs)).
+The username is trimmed; the password is sent to Apple exactly as given, because spaces
+can be part of it, and is never written to disk. With AMDL's native in-process account
+manager (`amcore-hiro-go`), login and two-step verification run directly inside the
+backend process without launching any external guest or helper daemon. If the response
+returns `202` with `"status":"needs_2fa"`, submit the six-digit code using the `login_id`
+from that response. Cancelling the HTTP request cancels the in-flight Apple login
+immediately. A code that is not six digits is `400 invalid_request` and leaves the
+pending login available. A wrong code ends the login; start again from the password.
 
 ```bash
 curl -X POST http://localhost:18080/api/v1/wrapper/login/{login_id}/2fa \
@@ -261,22 +239,24 @@ curl -X POST http://localhost:18080/api/v1/wrapper/logout \
 ```
 
 The body names the account by `username` or by `account_id` (an [account](#accounts)'s id),
-exactly one of them. The answer is `status` `logged_out` with the field you sent. amdl keeps
-the account's row, which becomes `missing`; `DELETE /accounts/{account_id}` removes it.
+exactly one of them. The answer is `status` `logged_out` with the field you sent. Local
+logout removes only the selected account from the native engine; amdl keeps the account's
+SQLite row, which becomes `missing` (`DELETE /accounts/{account_id}` removes it too).
 
-Login errors: `401 authentication_failed`, `409 already_logged_in` (the account already
-has a wrapper), `409 account_limit_reached` (a wrapper-manager holds at most 10 accounts,
-logins in flight included), `409 login_pending` (a login for the account, or this session's two-step
-code, is already in progress), `404 login_not_found` (the two-step session expired),
-`404 account_not_found` (logout of an account with no wrapper), `501 login_unsupported`
-(the wrapper is a bare wrapper-lite: log in with `wrapper-lite-rootless --login` on its
-host), `502 upstream_error`, `504 upstream_timeout`.
+Login / logout errors: `401 authentication_failed`, `401 session_expired`, `401
+reauth_required`, `409 already_logged_in`, `409 account_limit_reached` (at most 10
+accounts, logins in flight included), `409 device_limit_reached` (Apple's 10-device slot
+limit reached — remove an unused slot via `DELETE /accounts/{account_id}/devices/{guid}`),
+`409 login_pending` (a login for the account, or this session's two-step code, is already
+in progress), `404 login_not_found` (the two-step session expired), `404
+account_not_found`, `502 upstream_error`, `503 wrapper_unavailable`, `504
+upstream_timeout`.
 
 ## Accounts
 
-amdl serves several Apple Music accounts held by one wrapper-manager (at most 10). Its
-`/status` lists them as instances, by instance id, and `GET /token?instance=<id>` hands
-over each one's media-user-token. A wrapper that lists none (a bare wrapper-lite) counts as one implicit account with the id `wrapper`.
+amdl serves up to 10 signed-in Apple Music accounts managed in-process by `amcore-hiro-go`.
+Each account has its own storefront, provisioning state, and natively minted
+`media-user-token`.
 
 ```bash
 curl http://localhost:18080/api/v1/accounts
@@ -290,15 +270,14 @@ curl http://localhost:18080/api/v1/accounts
 
 The list is sorted by `position`; position 0 is the default account, which reads records
 with no pinned storefront and links whose storefront no account serves. `name` is the
-Apple ID, `""` when the wrapper does not say; `region` is the storefront, `""` while
-unknown. `state` is `active` or `missing` (the wrapper no longer reports it; its row
-and switches stay). `needs_login` is an active account whose Apple session stopped
-working in the wrapper: the wrapper-manager lists it but routes nothing to it, so a
-download of its region fails, naming the account, until it logs in again. The route makes no wrapper request: amdl reads the wrapper's accounts
-at start, every 10 minutes and after a login, logout or delete, so refetch a second or two
-after a login. A new account starts with `library_sync` and `apple_library` off; the one
-that adopts the library state of a database from before accounts takes `library_sync` from
-`library_sync.enabled` and `apple_library` on.
+Apple ID; `region` is the storefront (`""` while unknown). `state` is `active` or
+`missing` (logged out of the engine; its row and switches stay). `needs_login` is `true`
+when Apple rejects the account's Store session (`session_expired`), so downloads for its
+region fail, naming the account, until it signs in again. Login, 2FA, and logout trigger
+synchronous account discovery (`syncAccountsNow`), so changes appear immediately in
+`GET /api/v1/accounts`. A new account starts with `library_sync` and `apple_library` off;
+the one that adopts the library state of a database from before accounts takes
+`library_sync` from `library_sync.enabled` and `apple_library` on.
 
 ```bash
 curl -X PATCH http://localhost:18080/api/v1/accounts/6f1c… \
@@ -306,42 +285,60 @@ curl -X PATCH http://localhost:18080/api/v1/accounts/6f1c… \
 ```
 
 Any of `library_sync`, `apple_library` and `position` (an integer from 0), at least one.
+`position: 0` makes the account the default. The answer is the updated account;
+`404 account_not_found`.
+
+### Subscription status and remote device slots
+
+The in-process native engine also exposes live Apple Music subscription checks and
+management of Apple's 10-device slot limit per account:
+
+```bash
+curl http://localhost:18080/api/v1/accounts/6f1c…/subscription
+curl http://localhost:18080/api/v1/accounts/6f1c…/devices
+curl -X DELETE http://localhost:18080/api/v1/accounts/6f1c…/devices/{guid}
+```
+
+- `GET /accounts/{account_id}/subscription` queries the account's Apple Music
+  subscription state.
+- `GET /accounts/{account_id}/devices` lists all remote device slots currently bound to
+  the account (`10` max).
+- `DELETE /accounts/{account_id}/devices/{guid}` unbinds a remote device slot by GUID
+  (useful when signing in hits `409 device_limit_reached`), answering
+  `{"removed": "<guid>"}`.
 
 ### A media-user-token given by hand
 
-When the wrapper has no token for an account (logged out, an upstream wrapper-lite without
-`GET /token`), or you want amdl to use another one, give it yourself:
+The native engine normally mints and refreshes each signed-in account's `media-user-token`
+automatically. If you want amdl to use a different token (or supply one while no account
+is signed in), give it yourself:
 
 ```bash
 curl -X PUT http://localhost:18080/api/v1/accounts/wrapper/media-user-token \
   -d '{"token":"<media-user-token>","mode":"fallback"}'
 ```
 
-`mode` `fallback` (the default) uses it only while the wrapper has none for the account;
-`override` uses it ahead of the wrapper's. The id `wrapper` is always accepted, so a token
-can be given before the wrapper lists any account. A token given for `wrapper` also serves every account
-that has none of its own, so one given before a wrapper-manager listed its accounts keeps working
-after. amdl keeps it in `usertoken/` next to the
-database (mode 0600), never in `config.yaml`, never refreshes it and never returns it. Each
+`mode` `fallback` (the default) uses it only when the native engine has none for the
+account; `override` uses it ahead of the native engine's. The implicit id `wrapper` is
+always accepted, so a token can be given before any account is signed in and also serves
+any account without one of its own. amdl keeps it in `usertoken/` next to the database
+(mode `0600`), never in `config.yaml`, never refreshes it and never returns it. Each
 account's `media_user_token` says where its token comes from (`source` `wrapper`, `manual`
-or `none`) and, for a given one, the `account` it was given for (this one or `wrapper`), its
-`mode`, `set_at` and `rejected` (Apple refused it).
-`GET /accounts/{account_id}/media-user-token` answers that object on its own, `wrapper`
-included before the wrapper lists any account. `DELETE /accounts/{account_id}/media-user-token`
-goes back to the wrapper's alone.
-`position: 0` makes the account the default. The answer is the updated account;
-`404 account_not_found`.
+or `none`) and, for a given one, the `account` it was given for (this one or `wrapper`),
+its `mode`, `set_at` and `rejected` (Apple refused it).
+`GET /accounts/{account_id}/media-user-token` answers that object on its own.
+`DELETE /accounts/{account_id}/media-user-token` clears the manual token and returns to
+the native engine's token alone.
 
 ```bash
 curl -X DELETE http://localhost:18080/api/v1/accounts/6f1c…
 ```
 
-Logs the account out of the wrapper and drops its row, its library-sync anchor, its Apple
-library cache and its stored token; files, records and runs stay. The answer is
-`{"deleted":"<id>","logged_out":true|false}`. `404 account_not_found`; `501
-login_unsupported` for the active implicit account of a bare wrapper-lite; wrapper
-errors `502` and `503`. Records pinned to the deleted account's storefront read in it
-while another account serves it, else they fail with `decryptor_unavailable`.
+Logs the account out of the native engine and drops its row, its library-sync anchor, its
+Apple library cache and its stored token; files, records and runs stay. The answer is
+`{"deleted":"<id>","logged_out":true|false}`. `404 account_not_found`; engine errors `502`
+and `503`. Records pinned to the deleted account's storefront read in it while another
+account serves it, else they fail with `decryptor_unavailable`.
 
 A link is pinned to its storefront when an account serves that storefront, and read in the
 default account's storefront when none does. A record carries that as `pinned_storefront`
@@ -554,8 +551,8 @@ terminal write drops them.
 
 Station links (`https://music.apple.com/us/station/.../ra.xxxx`) are supported when they
 resolve to a track list — personalised and curated stations. They need an Apple Music
-subscription token, which the backend reads from the wrapper; a wrapper without `GET /token`
-gives none, so station links do not download.
+subscription token (`media-user-token`), which the in-process native engine mints
+automatically for any signed-in account (or from a manual token override).
 
 ```bash
 curl -X POST http://localhost:18080/api/v1/downloads \
@@ -983,12 +980,11 @@ including a URL it cannot parse, is `502 upstream_error`.
 The success path reads one master playlist per track occurrence and summarises every
 quality from it; on failure it re-acquires the source per `download.max_attempts`. It does
 not read individual media playlists, verify media segments or enter encrypted media
-transfer. Region validation requires the wrapper to be ready and the URL's
-storefront to be among the regions it reports.
+transfer. Region validation requires a signed-in account serving the URL's storefront.
 
 All link types return per-track `tracks`; a song returns one element, collections keep
-Apple Music's original order and duplicate track occurrences. Stations use the wrapper's
-media-user-token.
+Apple Music's original order and duplicate track occurrences. Stations use the account's
+`media-user-token`.
 
 ## Config and hooks
 
@@ -1020,9 +1016,8 @@ comments and custom formatting are not preserved. Runtime keys apply at once; re
 are saved, listed in the answer's `pending_restart`, and apply on the next start
 (`POST /api/v1/system/restart`). It validates the result as a start does, so a saved
 value always loads, and re-reads the file first, so a hand edit made since the last
-reload is kept. Errors: `422 config_key_not_mutable` (a file-only key, or
-`wrapper.address` while this machine runs its own wrapper, with `details.reason`
-`managed_wrapper`), listing the dotted key names in `details.keys`;
+reload is kept. Errors: `422 config_key_not_mutable` (a file-only key: `server.listen` or
+`database.path`), listing the dotted key names in `details.keys`;
 `422 invalid_config` (the result fails validation, or the file on disk no longer
 validates); `400 invalid_request` for an unknown key. See [configuration.md](configuration.md).
 

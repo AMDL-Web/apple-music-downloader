@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -118,7 +119,7 @@ func aacLCRunConfig(t *testing.T) config.Config {
 	t.Helper()
 	cfg := config.Default()
 	cfg.Download.MaxAttempts = 1
-	cfg.Download.QualityPriority = []string{"aac-lc"}
+	cfg.Download.QualityPriority = []string{"aac"}
 	cfg.Download.CodecAlternative = false
 	cfg.Download.SaveAlbumCover = false
 	cfg.Download.SaveArtistCover = false
@@ -163,7 +164,7 @@ func (m realEnrichMedia) lyricsPlain(ctx context.Context, songID, language strin
 func realEnrichAACLCConfig(t *testing.T) config.Config {
 	t.Helper()
 	cfg := simulateConfig(t)
-	cfg.Download.QualityPriority = []string{"aac-lc"}
+	cfg.Download.QualityPriority = []string{"aac"}
 	cfg.Download.CodecAlternative = false
 	return cfg
 }
@@ -195,7 +196,7 @@ func TestExistingTrackIsSkippedWithoutCoverOrLyricsRequests(t *testing.T) {
 			cfg.Download.EmbedLyrics = true
 			if onDisk {
 				target := trackTarget{storefront: "cn", collectionType: applemusic.TypeAlbum, collectionName: "Album", collectionID: "album-1", collectionIndex: 1}
-				outPath := target.outputPath(cfg, song, "aac-lc", aacLCQualityLabel)
+				outPath := target.outputPath(cfg, song, "aac", "256Kbps")
 				if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
 					t.Fatal(err)
 				}
@@ -471,6 +472,7 @@ func TestEnrichRunsCoverLyricsDownloadAndKeyPrefetchConcurrently(t *testing.T) {
 			},
 		},
 		wrapper: fakeDownloaderWrapper{
+			m3u8: server.URL + "/master.m3u8",
 			lyricsHook: func(ctx context.Context, _ wrapper.LyricsRequestOptions) (string, error) {
 				lyricsOnce.Do(func() { close(lyricsStarted) })
 				defer lyricsDoneOnce.Do(peersPassed.Done)
@@ -623,12 +625,12 @@ func TestEnrichJoinsBeforeTaggingWhenSlowerThanDownload(t *testing.T) {
 		}
 		if err := d.finalizeTrackOutput(context.Background(), spy, trackOutput{
 			job: domain.Job{ID: "job-1"}, item: &domain.JobItem{ID: "item-1", JobID: "job-1"},
-			reporter: &recordingReporter{}, song: song, codec: "aac-lc", quality: aacLCQualityLabel,
+			reporter: &recordingReporter{}, song: song, codec: "aac", quality: "256Kbps",
 			awaitEnrich: func(context.Context) (trackLyrics, []byte, error) {
 				return trackLyrics{lrc: "[00:01.00]hello async"}, wantCover, nil
 			},
 			staged: stagedFile{size: 10}, outPath: filepath.Join(cfg.Download.DownloadsDir, "out.m4a"),
-			labels: aacLCOutputLabels,
+			labels: enhancedOutputLabels,
 		}, func(domain.ItemStatus, string, func(*domain.ItemProgress)) {}); err != nil {
 			t.Fatalf("finalizeTrackOutput: %v", err)
 		}
@@ -699,7 +701,7 @@ func TestEnrichCancellationAndFailureDrainCleanly(t *testing.T) {
 					},
 				},
 				wrapper: fakeDownloaderWrapper{
-					webPlaybackErr: errStopAtWebPlayback,
+					m3u8Err: errStopAtWebPlayback,
 					lyricsHook: func(ctx context.Context, _ wrapper.LyricsRequestOptions) (string, error) {
 						<-ctx.Done()
 						lyricsCanceled.Store(true)
@@ -778,7 +780,7 @@ func TestEnrichReusedAcrossCodecFallbackAndRetries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cfg := simulateConfig(t)
 		cfg.Download.MaxAttempts = 2
-		cfg.Download.QualityPriority = []string{"alac", "aac-lc"}
+		cfg.Download.QualityPriority = []string{"alac", "aac"}
 		cfg.Download.CodecAlternative = true
 		cfg.Download.EmbedCover = true
 		cfg.Download.EmbedLyrics = true
@@ -896,27 +898,36 @@ func (c *slotFailureCapture) SlotFailed(_ context.Context, _ string, _ domain.Fi
 }
 
 // TestRunCodecsPreservesRetryableErrorOverUnavailableFallback verifies that
-// when quality_priority lists aac-lc before an unavailable enhanced codec
-// (e.g. ["aac-lc", "alac"]), a transient failure on aac-lc followed by
-// codecNotFoundError on alac returns the retryable error rather than letting
-// the non-retryable fallback cause SlotFailed to give up immediately.
+// when quality_priority lists an available codec whose fetch fails transiently
+// before an unavailable fallback codec (e.g. ["alac", "aac"]), the transient
+// error is preserved rather than letting the non-retryable fallback cause
+// SlotFailed to give up immediately.
 func TestRunCodecsPreservesRetryableErrorOverUnavailableFallback(t *testing.T) {
 	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/master.m3u8" {
+			_, _ = w.Write([]byte("#EXTM3U\n" +
+				"#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-alac-stereo-44100-16\",NAME=\"Lossless\",BIT-DEPTH=16,SAMPLE-RATE=44100\n" +
+				"#EXT-X-STREAM-INF:BANDWIDTH=1411200,AVERAGE-BANDWIDTH=1200000,AUDIO=\"audio-alac-stereo-44100-16\",CODECS=\"alac\"\n" +
+				"alac.m3u8\n"))
+			return
+		}
+		http.Error(w, "temporary 503", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(srv.Close)
+
 	cfg := aacLCRunConfig(t)
-	cfg.Download.QualityPriority = []string{"aac-lc", "alac"}
+	cfg.Download.QualityPriority = []string{"alac", "aac"}
 	cfg.Download.CodecAlternative = true
 	cfg.Download.EmbedCover = false
 	cfg.Download.EmbedLyrics = false
 
-	transientErr := errors.New("temporary 503 from webplayback")
 	song := applemusic.Song{ID: "song-1", Name: "Track", ArtistName: "Artist", AlbumName: "Album", TrackNumber: 1}
 	d := newTestDownloader(&Downloader{
 		cfg:     cfg,
 		catalog: fakeDownloaderCatalog{song: song},
 		wrapper: fakeDownloaderWrapper{
-			webPlaybackErr: transientErr,
-			// Empty m3u8 + empty song.ExtendedAssetURLs -> alac fails with
-			// non-retryable codecNotFoundError.
+			m3u8: srv.URL + "/master.m3u8",
 		},
 	})
 	reporter := &recordingReporter{}
@@ -945,8 +956,8 @@ func TestRunCodecsPreservesRetryableErrorOverUnavailableFallback(t *testing.T) {
 	if isNonRetryableError(err) || jobs.IsNonRetryable(err) {
 		t.Fatalf("run() error %v is marked non-retryable; unavailable fallback suppressed retry", err)
 	}
-	if !errors.Is(err, transientErr) {
-		t.Fatalf("run() error = %v, want wrapped %v", err, transientErr)
+	if !strings.Contains(err.Error(), "503") {
+		t.Fatalf("run() error = %v, want 503 transient failure", err)
 	}
 	if capture.failedCause == nil || jobs.IsNonRetryable(capture.failedCause) {
 		t.Fatalf("SlotFailed cause = %v (nonRetryable=%v), want retryable transient error", capture.failedCause, jobs.IsNonRetryable(capture.failedCause))
@@ -1082,4 +1093,80 @@ func TestRecordSlotSkipsTrackStandaloneCover(t *testing.T) {
 			t.Fatalf("cover.jpg = (%q, %v), want (%q, nil)", string(data), err, "cover-bytes")
 		}
 	})
+}
+
+func TestAccountFatalErrorsStopRetryAndPreventCodecDowngrade(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "device_limit_3058", err: wrapper.ErrDeviceLimitReached},
+		{name: "session_expired", err: wrapper.ErrSessionExpired},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var m3u8Calls atomic.Int32
+			cfg := aacLCRunConfig(t)
+			cfg.Download.MaxAttempts = 3
+			cfg.Download.QualityPriority = []string{"alac", "aac"}
+			cfg.Download.CodecAlternative = true
+			cfg.Download.EmbedCover = false
+			cfg.Download.EmbedLyrics = false
+
+			song := applemusic.Song{
+				ID: "song-1", Name: "Track", ArtistName: "Artist", AlbumName: "Album", TrackNumber: 1,
+				HiResLossless: true,
+			}
+			d := newTestDownloader(&Downloader{
+				cfg:     cfg,
+				catalog: fakeDownloaderCatalog{song: song},
+				wrapper: fakeDownloaderWrapper{
+					m3u8Hook: func(_ context.Context, _ string) (string, error) {
+						m3u8Calls.Add(1)
+						return "", tc.err
+					},
+				},
+			})
+			reporter := &recordingReporter{}
+			capture := &slotFailureCapture{}
+			target := trackTarget{
+				storefront: "cn", collectionType: applemusic.TypeAlbum,
+				collectionName: "Album", collectionID: "album-1", collectionIndex: 1,
+			}
+			run := d.newTrackRun(
+				domain.Job{ID: "job-1"},
+				domain.JobItem{ID: "item-1", JobID: "job-1", AdamID: "song-1"},
+				song, target, newTrackMetadataResolver(d, "cn"), reporter,
+			)
+			run.slot = &jobs.PlannedSlot{
+				FileKey: domain.FileKey{OwnerKind: domain.ResourceAlbum, OwnerID: "album-1", SongID: "song-1", Slot: domain.SlotMain},
+			}
+			run.record = capture
+
+			err := run.run(context.Background())
+			if !errors.Is(err, tc.err) {
+				t.Fatalf("run() err = %v, want %v", err, tc.err)
+			}
+			if got := m3u8Calls.Load(); got != 1 {
+				t.Fatalf("M3U8 attempts = %d, want 1 (must not retry or downgrade codec)", got)
+			}
+			reporter.mu.Lock()
+			evs := append([]domain.Event(nil), reporter.events...)
+			reporter.mu.Unlock()
+			for _, ev := range evs {
+				if ev.Type == domain.EventCodecFallback {
+					t.Fatalf("unexpected codec_fallback event on %s: %+v", tc.name, ev)
+				}
+			}
+			// SlotFailed must keep the record slot failed (retriable in a later run
+			// after the user fixes their account), not permanently gave_up.
+			if capture.failedCause == nil || !errors.Is(capture.failedCause, tc.err) {
+				t.Fatalf("SlotFailed cause = %v, want %v", capture.failedCause, tc.err)
+			}
+			if jobs.IsNonRetryable(capture.failedCause) {
+				t.Fatalf("SlotFailed cause %v must not permanently give up the record slot", capture.failedCause)
+			}
+		})
+	}
 }

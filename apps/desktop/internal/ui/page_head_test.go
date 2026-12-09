@@ -566,6 +566,15 @@ func TestReopenedAlbumAfterFollowUpRunKeepsEarlierTrackALACDamage(t *testing.T) 
 	if !strings.Contains(note, "2:36.3") || !strings.Contains(note, "not lossless") {
 		t.Errorf("escape-frame tooltip note = %q, want timestamp and not lossless", note)
 	}
+	untouchedNote := formatALACDamageNote(&domain.ALACDamage{
+		PatchedPackets:      0,
+		DamagedEscapeFrames: 2,
+		FrameIndices:        []int{1832, 1859},
+		SamplesPerFrame:     4096,
+	}, 48000)
+	if !strings.Contains(untouchedNote, "2:36.3") || !strings.Contains(untouchedNote, "kept untouched") || strings.Contains(untouchedNote, "patched") {
+		t.Errorf("untouched tooltip note = %q, want untouched wording without patched", untouchedNote)
+	}
 	for _, txt := range tt.Texts() {
 		if strings.Contains(txt, "2:36.3") {
 			t.Errorf("track row rendered an extra inline note line %q; detail belongs in tooltip only", txt)

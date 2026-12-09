@@ -4,6 +4,7 @@
 const codecNames = {
   alac: 'ALAC',
   aac: 'AAC',
+  he: 'HE-AAC',
   'aac-lc': 'AAC-LC',
   'aac-binaural': 'AAC Binaural',
   'aac-downmix': 'AAC Downmix',

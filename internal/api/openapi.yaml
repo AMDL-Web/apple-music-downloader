@@ -291,10 +291,8 @@ paths:
 
         Only the fields returned by GET can be changed. A request that changes
         server.listen or database.path is rejected with 422
-        config_key_not_mutable — edit configs/config.yaml and restart instead — and
-        so is one that changes wrapper.address while this process runs the wrapper
-        itself (details.reason managed_wrapper). An unknown field is 400
-        invalid_request.
+        config_key_not_mutable — edit configs/config.yaml and restart instead.
+        An unknown field is 400 invalid_request.
 
         Runtime keys take effect immediately for new requests and newly started jobs
         (running jobs keep the configuration snapshot taken when they started).
@@ -339,9 +337,8 @@ paths:
           $ref: '#/components/responses/JSONBodyTooLarge'
         '422':
           description: >-
-            config_key_not_mutable: the request changes a file-only field, or
-            wrapper.address while this process runs the wrapper (details.keys lists
-            them; details.reason is managed_wrapper for the latter); invalid_config:
+            config_key_not_mutable: the request changes a file-only field
+            (details.keys lists them); invalid_config:
             the merged result fails configuration validation, or
             the config file on disk no longer validates.
           content:
@@ -392,10 +389,13 @@ paths:
               properties:
                 target:
                   type: string
-                  enum: [catalog_proxy, media_cdn_ip]
+                  enum: [catalog_proxy, media_cdn_ip, remote_wrapper]
                 value:
                   type: string
-                  description: Candidate proxy URL or IP address; empty tests the default route.
+                  description: Candidate proxy URL, CDN IP address, or remote wrapper base URL.
+                token:
+                  type: string
+                  description: Optional Bearer token for remote_wrapper probes ("..." reuses the saved token).
       responses:
         '200':
           description: Probe outcome (connectivity failures still answer 200 with succeeded false).
@@ -974,9 +974,9 @@ paths:
         token. Downloaded files, records and runs stay. A missing account is
         not logged out, and one the wrapper no longer knows is deleted all the
         same. Records pinned to its storefront read in it while another
-        account serves it, else they fail with decryptor_unavailable. The
-        active account of a wrapper without the login API (id wrapper, a bare
-        wrapper-lite) cannot be logged out from here: 501 login_unsupported.
+        account serves it, else they fail with decryptor_unavailable. If the
+        account backend does not support logout, this route answers 501
+        login_unsupported.
       operationId: deleteAccount
       responses:
         '200':
@@ -1086,17 +1086,125 @@ paths:
           $ref: '#/components/responses/AccountNotFound'
         '500':
           $ref: '#/components/responses/StoreError'
+  /api/v1/accounts/{account_id}/subscription:
+    parameters:
+      - name: account_id
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [Accounts]
+      summary: Query an account's Apple Music subscription status
+      operationId: getAccountSubscription
+      responses:
+        '200':
+          description: Current Apple Music subscription status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountSubscription'
+        '401':
+          description: session_expired or reauth_required; Apple rejected the stored session or requires fresh authentication for device slot management.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/AccountNotFound'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /api/v1/accounts/{account_id}/devices:
+    parameters:
+      - name: account_id
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [Accounts]
+      summary: List remote device slots bound to an Apple ID (10 max)
+      operationId: listAccountDevices
+      responses:
+        '200':
+          description: Bound device slots and capacity counts.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceSlotList'
+        '401':
+          description: session_expired or reauth_required; Apple rejected the stored session or requires fresh authentication for device slot management.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/AccountNotFound'
+        '409':
+          description: device_limit_reached; Apple's 10-device slot limit (3058) was reached.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+  /api/v1/accounts/{account_id}/devices/{guid}:
+    parameters:
+      - name: account_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: guid
+        in: path
+        required: true
+        schema:
+          type: string
+    delete:
+      tags: [Accounts]
+      summary: Unbind a remote device slot by GUID
+      operationId: removeAccountDevice
+      responses:
+        '200':
+          description: Device slot removed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceSlotRemoved'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          description: session_expired or reauth_required; Apple rejected the stored session or requires fresh authentication for device slot management.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/AccountNotFound'
+        '409':
+          description: device_limit_reached; Apple's 10-device slot limit (3058) was reached.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+        '502':
+          $ref: '#/components/responses/BadGateway'
   /api/v1/wrapper/status:
     get:
       tags: [Wrapper]
       summary: Get wrapper status
       description: >-
-        Probes the wrapper (wrapper-lite, or the wrapper-manager in front of it)
-        for connectivity and runtime state such as login and regions; use it
-        before downloading or managing accounts. login_supported tells whether
-        the login routes work against this wrapper. The accounts themselves are
-        GET /accounts. token_set says whether amdl sends wrapper.token; a
-        gateway that refuses it is 503 wrapper_unauthorized.
+        Reports the in-process native Apple Music session engine's readiness,
+        sign-in status, and served storefronts; use it before downloading or
+        managing accounts. login_supported is true for the native engine. The
+        accounts themselves are listed by GET /accounts. token_set is retained
+        for contract compatibility (false in native mode).
       operationId: getWrapperStatus
       responses:
         '200':
@@ -1107,9 +1215,9 @@ paths:
                 $ref: '#/components/schemas/WrapperStatus'
         '503':
           description: >-
-            wrapper_unavailable, the wrapper did not answer; or
-            wrapper_unauthorized, its gateway or proxy answered 401 to
-            wrapper.token (or wants one that is not set).
+            wrapper_unavailable, the session engine is not ready; or
+            wrapper_unauthorized, authentication with an upstream session
+            gateway failed (retained for contract compatibility).
           content:
             application/json:
               schema:
@@ -1119,25 +1227,17 @@ paths:
       tags: [Wrapper]
       summary: Log in to a wrapper account
       description: >-
-        Login may succeed immediately, or return a login_id that requires a
-        two-step verification code. The username is trimmed; the password is
-        forwarded exactly as sent, because spaces can be part of it (a password
-        that is only whitespace is 400 invalid_request). The password of a login
-        that waits for its code is kept in memory for at most 75 seconds while
-        no code has arrived and, once a code is submitted, until its
-        verification ends: at most 75 seconds plus wrapper.login_timeout_seconds
-        (195 seconds by default) after the needs_2fa response. It is never
-        written to disk by a wrapper-manager. A wrapper amdl runs on this
-        machine (WrapperStatus.managed) logs in through its guest manager's
-        loopback HTTP API, within two minutes; the manager's own 90-second wait
-        ends first, as 504 upstream_timeout. A caller that disconnects before
-        this call answers cancels the login: amdl's wrapper-manager kills the
-        login process and frees the account, so a retry starts at once. A new
-        login of an account replaces one that waits for its code. A username with a colon, or either
-        value with a line break or NUL, is 400 invalid_request, and a managed
-        wrapper turned off with amdl wrapper stop is 503 wrapper_unavailable.
-        Needs a wrapper-manager or a managed wrapper; a bare wrapper-lite
-        answers 501 login_unsupported.
+        Authenticates an Apple ID natively in-process. Login may succeed
+        immediately, or return a login_id that requires a two-step verification
+        code. The username is trimmed; the password is forwarded exactly as
+        sent, because spaces can be part of it (a password that is only
+        whitespace is 400 invalid_request). Credentials waiting for a two-step
+        code are held only in memory for the pending session and never written
+        to disk. Disconnecting before the call answers cancels the in-flight
+        login, and a new login for the same account replaces one waiting for
+        its code. A username with a colon, or either value with a line break or
+        NUL, is 400 invalid_request. 501 login_unsupported and 503
+        wrapper_unavailable are retained for contract compatibility.
       operationId: loginWrapper
       requestBody:
         required: true
@@ -1171,7 +1271,7 @@ paths:
         '502':
           $ref: '#/components/responses/BadGateway'
         '503':
-          description: wrapper_unavailable; the managed wrapper is stopped.
+          description: wrapper_unavailable; the session engine is unavailable.
           content:
             application/json:
               schema:
@@ -1183,13 +1283,12 @@ paths:
       tags: [Wrapper]
       summary: Submit a two-step verification code
       description: >-
-        Finishes the login that returned the login_id. The wrapper gives up on a
-        login 60 seconds after it asks for the code (four minutes for a
-        managed wrapper), so submit it promptly. The
-        login ends with this call even when the code is wrong; start again from
-        POST /wrapper/login. A managed wrapper answers a code that is not six
-        digits with 400 invalid_request and keeps the login waiting for the
-        right one.
+        Finishes the pending native login that returned the login_id. Submit
+        the six-digit code promptly before the pending sign-in expires. A code
+        that is not six digits is rejected with 400 invalid_request while
+        keeping the login waiting; once submitted to Apple, the pending login
+        ends even when the code is wrong, so start again from POST
+        /wrapper/login.
       operationId: submitWrapperTwoStepCode
       parameters:
         - $ref: '#/components/parameters/LoginID'
@@ -1225,12 +1324,12 @@ paths:
       tags: [Wrapper]
       summary: Log out of a wrapper account
       description: >-
-        Ends the account's login in the wrapper-manager and deletes its data
-        there; the body names it by Apple ID (username) or by account id
-        (account_id, Account.id). amdl keeps the account's row, switches and
-        library state, so they apply again when it logs in again; DELETE
-        /accounts/{account_id} removes those too. A bare wrapper-lite answers
-        501 login_unsupported.
+        Ends the account's native session and deletes its local credentials;
+        the body names it by Apple ID (username) or by account id (account_id,
+        Account.id). amdl keeps the account's row, switches and library state,
+        so they apply again when it logs in again; DELETE /accounts/{account_id}
+        removes those too. 501 login_unsupported is retained for contract
+        compatibility.
       operationId: logoutWrapper
       requestBody:
         required: true
@@ -3256,18 +3355,19 @@ components:
             $ref: '#/components/schemas/ErrorResponse'
     Conflict:
       description: >-
-        already_logged_in: the account already has a wrapper; login_pending: a
+        already_logged_in: the account is already signed in; login_pending: a
         login for the account (or this session's two-step code) is already in
-        progress; account_limit_reached: the wrapper-manager holds its most
-        accounts (10, logins in progress included), so log one out first.
+        progress; account_limit_reached: the account limit has been reached, so
+        log one out first; device_limit_reached: Apple's 10-device slot limit
+        has been reached for this Apple ID.
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
     NotImplemented:
       description: >-
-        login_unsupported; the wrapper is a bare wrapper-lite, which logs in only
-        from its own command line. Log in on the wrapper host instead.
+        login_unsupported; retained for contract compatibility when an account
+        backend does not expose interactive login or logout.
       content:
         application/json:
           schema:
@@ -3317,9 +3417,7 @@ components:
               description: >-
                 Code-specific data. no_urls_accepted and store_error from POST
                 /downloads: the BatchSubmitResponse. config_key_not_mutable:
-                {"keys": [...]}, the rejected fields as dotted key names, and
-                "reason": "managed_wrapper" when the wrapper this machine runs
-                sets wrapper.address. Errors
+                {"keys": [...]}, the rejected fields as dotted key names. Errors
                 of POST /lookup after the link parsed: {"link": LookupLink}.
     ErrorCode:
       type: string
@@ -3344,8 +3442,9 @@ components:
         throttled the catalog read; Retry-After is forwarded when Apple sent
         one); 500 internal_error, store_error
         (retrying may succeed); 501 login_unsupported; 502 upstream_error; 503 queue_full,
-        wrapper_unavailable, wrapper_unauthorized (the wrapper's gateway refused
-        wrapper.token), feature_unavailable (the process keeps no log
+        wrapper_unavailable, wrapper_unauthorized (upstream session
+        authentication failed; retained for contract compatibility),
+        feature_unavailable (the process keeps no log
         history, so the log routes cannot answer, or has no hooks.yaml to
         write), apple_library_unavailable (no usable media-user-token and
         nothing cached), downloads_dir_unavailable (download.downloads_dir is
@@ -3355,6 +3454,8 @@ components:
         - invalid_json
         - invalid_scope
         - authentication_failed
+        - session_expired
+        - reauth_required
         - route_not_found
         - job_not_found
         - login_not_found
@@ -3371,6 +3472,7 @@ components:
         - already_logged_in
         - login_pending
         - account_limit_reached
+        - device_limit_reached
         - hook_read_only
         - apple_library_sync_running
         - run_active
@@ -3399,17 +3501,16 @@ components:
     Account:
       type: object
       description: >-
-        One Apple Music account the wrapper holds, with amdl's switches for it.
-        A wrapper-manager's accounts are its instances, by instance id; a
-        wrapper that does not list accounts (a bare wrapper-lite) holds one,
-        with id wrapper. amdl
-        reads the wrapper's accounts at start, every 10 minutes and after a
-        login or logout.
+        One Apple Music account held by the native session engine, with amdl's
+        switches for it. Each signed-in account has a stable id (the legacy
+        placeholder id "wrapper" is still accepted by token routes). amdl
+        refreshes the account list at start, periodically, and after a login or
+        logout.
       required: [id, name, region, position, default, library_sync, apple_library, state, added_at, needs_login]
       properties:
         id:
           type: string
-          description: The wrapper-manager instance id (stable across logins of one Apple ID), or wrapper.
+          description: Stable account id across logins of one Apple ID (or "wrapper" for legacy token fallback).
         name:
           type: string
           description: The Apple ID the account signed in with, as the wrapper reports it; "" when it does not.
@@ -3449,10 +3550,14 @@ components:
         needs_login:
           type: boolean
           description: >-
-            An active account whose Apple session stopped working in the
-            wrapper at the last discovery: the wrapper-manager lists it but
-            routes nothing to it, so its region's downloads fail until it
-            logs in again.
+            An active account whose Apple session stopped working at the last
+            discovery: the account remains listed but cannot decrypt or fetch
+            streams until it signs in again.
+        device_limit_reached:
+          type: boolean
+          description: >-
+            An active account that recently hit Apple's 10-device authorization
+            limit (3058) and needs an unused device slot unbound.
         media_user_token:
           $ref: '#/components/schemas/AccountToken'
     AccountToken:
@@ -3533,40 +3638,59 @@ components:
         ready:
           type: boolean
           description: >-
-            The wrapper answered; for a wrapper-manager, also that it has
-            restored its accounts after a start.
+            The native Apple Music session engine is ready and has loaded its
+            saved accounts.
         logged_in:
           type: boolean
           description: An account is logged in and serves at least one storefront.
         regions:
           type: array
           description: >-
-            Storefronts the wrapper's accounts serve, each once; an empty array
-            when none. The accounts are GET /accounts.
+            Storefronts the signed-in accounts serve, each once; an empty array
+            when none. The accounts are listed by GET /accounts.
           items:
             type: string
         login_supported:
           type: boolean
           description: >-
-            The wrapper is a wrapper-manager or a managed wrapper, so POST
-            /wrapper/login and /wrapper/logout work. False for a bare
-            wrapper-lite, which those routes answer with 501 login_unsupported;
-            no login can start there, so /wrapper/login/{login_id}/2fa has no
-            session to find.
+            Whether POST /wrapper/login and POST /wrapper/logout are supported.
+        remote:
+          $ref: '#/components/schemas/RemoteWrapperStatus'
         managed:
           $ref: '#/components/schemas/ManagedWrapper'
         token_set:
           type: boolean
           description: >-
-            wrapper.token is set: amdl sends it as a bearer key to a wrapper
-            behind a gateway or proxy. The key itself is never in a response.
+            Whether wrapper.token is configured for a remote wrapper.
+    RemoteWrapperStatus:
+      type: object
+      required: [configured, active, ready, regions]
+      properties:
+        configured:
+          type: boolean
+        active:
+          type: boolean
+        address:
+          type: string
+        ready:
+          type: boolean
+        regions:
+          type: array
+          items:
+            type: string
+        client_count:
+          type: integer
+        degraded:
+          type: integer
+        compact_key:
+          type: boolean
+        error:
+          type: string
     ManagedWrapper:
       type: object
       description: >-
-        Present only when amdl runs the wrapper on this machine (amdl wrapper
-        install), natively (macOS arm64, Linux x86_64, Windows x86_64) or in a
-        QEMU guest. While it starts or is stopped,
-        GET /wrapper/status answers 200 with ready false instead of 503.
+        Legacy schema retained for contract compatibility; omitted by the
+        in-process pure-Go native engine (no external runtime or VM is used).
       required: [mode, accel, accel_fallback, qemu, guest, login_residue]
       properties:
         mode:
@@ -3574,36 +3698,31 @@ components:
           enum: [starting, serving, login, stopped, failed]
         accel:
           type: string
-          description: The QEMU accelerator in use, such as kvm, whpx, hvf or tcg (plain emulation), or native when the wrapper runs natively on this machine without QEMU.
+          description: Legacy runtime accelerator field; unused in pure-Go native mode.
         accel_fallback:
           type: boolean
-          description: The chosen accelerator failed and the guest runs on tcg.
+          description: Legacy accelerator fallback flag; unused in pure-Go native mode.
         qemu:
           type: string
-          description: The QEMU binary that runs the guest; empty when accel is native.
+          description: Legacy emulator path field; unused in pure-Go native mode.
         guest:
           type: string
-          description: The installed guest or native-lite runtime, named by the commit it was built from or as an import.
+          description: Legacy runtime version identifier; unused in pure-Go native mode.
         login_residue:
           type: boolean
-          description: >-
-            The guest disk may still hold the last login's arguments, password
-            included: amdl zeroes them before the next serving boot.
+          description: Legacy flag retained for contract compatibility; unused in pure-Go native mode.
         last_error:
           type: string
         download:
           $ref: '#/components/schemas/WrapperDownload'
         native_available:
           type: boolean
-          description: >-
-            True when this host supports the native-lite runtime without QEMU
-            (macOS arm64, Linux x86_64, Windows x86_64) and an older QEMU or
-            legacy Linux native wrapper is currently installed.
+          description: Legacy migration flag retained for contract compatibility; unused in pure-Go native mode.
     WrapperDownload:
       type: object
       description: >-
-        The backend's download of the guest's wrapper-lite payload, present
-        while mode is starting and the guest has not booted for want of it.
+        Legacy download progress schema retained for contract compatibility;
+        unused in pure-Go native mode.
       required: [done_bytes, total_bytes]
       properties:
         done_bytes:
@@ -3749,7 +3868,7 @@ components:
           description: Config keys saved with a value the next start applies (ConfigResponse.pending_restart).
         startup:
           type: object
-          required: [config_path, wrapper_address, listen, database_path, log_buffer_size, catalog_language, max_parallel_requests]
+          required: [config_path, listen, database_path, log_buffer_size, catalog_language, max_parallel_requests]
           description: >-
             Configuration this process read when it started, as it runs. A restart
             key saved through PUT /config shows here only after the next start
@@ -3760,11 +3879,6 @@ components:
               description: >-
                 Absolute path of the config file PUT /config writes and the file-only
                 keys are edited in; "" when the backend keeps its config in memory only.
-            wrapper_address:
-              type: string
-              description: >-
-                wrapper.address without user info, query or fragment, so an
-                address written with credentials is not echoed back.
             listen:
               type: string
               description: server.listen.
@@ -3804,7 +3918,6 @@ components:
           probe_cached: false
         startup:
           config_path: /srv/amdl/configs/config.yaml
-          wrapper_address: http://127.0.0.1:12340
           listen: 127.0.0.1:18080
           database_path: /srv/amdl/data/db/amdl.db
           log_buffer_size: 2000
@@ -4239,7 +4352,7 @@ components:
           example: user@example.com
         account_id:
           type: string
-          description: The account's id (Account.id), a wrapper-manager instance id.
+          description: The account's stable id (Account.id).
     LoggedInResponse:
       type: object
       required: [status]
@@ -4388,7 +4501,7 @@ components:
           type: array
           items:
             type: string
-            enum: [alac, aac, aac-binaural, aac-downmix, ec3, ac3, aac-lc]
+            enum: [alac, aac, he, xhe, aac-binaural, aac-downmix, he-binaural, he-downmix, ec3, ac3]
         codec_alternative: {type: boolean}
         alac_max_sample_rate: {type: integer}
         alac_max_bit_depth: {type: integer}
@@ -4402,6 +4515,25 @@ components:
         a PUT may submit only the fields to change, and omitted fields keep their
         current values.
       properties:
+        wrapper:
+          type: object
+          properties:
+            address:
+              type: string
+              description: >-
+                Optional decrypt-only remote wrapper base URL (http:// or https://).
+                Local Apple IDs serve their own storefronts first; uncovered storefronts
+                route directly to the remote wrapper. Embedded userinfo such as
+                https://<key>@wrapper.example.com is extracted into wrapper.token on save.
+            token:
+              type: string
+              description: >-
+                Optional Bearer API key sent on remote wrapper requests.
+            timeout_seconds:
+              type: integer
+              minimum: 0
+              maximum: 600
+              description: Per-request timeout in seconds for remote wrapper HTTP calls (0 defaults to 30).
         catalog:
           type: object
           properties:
@@ -4473,7 +4605,7 @@ components:
               minItems: 1
               items:
                 type: string
-                enum: [alac, aac, aac-binaural, aac-downmix, ec3, ac3, aac-lc]
+                enum: [alac, aac, he, xhe, aac-binaural, aac-downmix, he-binaural, he-downmix, ec3, ac3]
             codec_alternative: {type: boolean}
             max_attempts:
               type: integer
@@ -4643,16 +4775,25 @@ components:
               description: >-
                 Bits, a ceiling; 0 or less sets none. Apple Music serves 16- and 24-bit
                 ALAC.
+            radio_duration_seconds:
+              type: integer
+              minimum: 0
+              maximum: 3600
+              description: >-
+                Seconds of audio captured when downloading a live Apple Music radio
+                station. 0 defaults to 30 seconds; maximum is 3600 seconds.
             check_integrity: {type: boolean}
             alac_escape_repair:
               type: string
-              enum: [end_only, conceal]
+              enum: [none, end_only, conceal]
               description: >-
                 How upstream-damaged Apple Music ALAC uncompressed escape frames
-                are repaired while check_integrity is true. end_only (default)
-                patches TYPE_END and zero padding only; conceal runs opt-in
-                two-sided AR24 single-sample click concealment (lossy smoothing)
-                while keeping persisted source-damage warnings.
+                are handled while check_integrity is true. none leaves decrypted
+                packets bit-identical without patching or concealment (damage
+                warnings still report); end_only (default) patches TYPE_END and
+                zero padding only; conceal runs opt-in bilateral VAR(16)/AR24
+                single-sample click concealment (lossy smoothing) while keeping
+                persisted source-damage warnings.
             media_cdn_ip:
               type: string
               description: >-
@@ -4680,32 +4821,6 @@ components:
               maximum: 100000
               x-applies: restart
               description: Log records kept in memory for GET /logs; 0 keeps none.
-        wrapper:
-          type: object
-          properties:
-            address:
-              type: string
-              x-applies: restart
-              description: >-
-                The wrapper's URL, http:// or https:// with a host. Rejected with
-                config_key_not_mutable (reason managed_wrapper) while this process
-                runs the wrapper itself.
-            timeout_seconds:
-              type: integer
-              x-applies: restart
-              description: Bound on one wrapper request; values <= 0 mean 30.
-            login_timeout_seconds:
-              type: integer
-              x-applies: restart
-              description: Bound on one console login request; values <= 0 mean 120.
-            token:
-              type: string
-              description: >-
-                An optional key sent as a bearer token on every wrapper request,
-                for a wrapper behind a gateway or reverse proxy (a Cloudflare
-                Worker); one word without spaces or control characters; "" sends
-                none. Write-only: responses show a set key as "...", and a PUT
-                that sends "..." back keeps the saved one.
         simulate:
           type: object
           properties:
@@ -5281,7 +5396,7 @@ components:
       properties:
         id:
           type: string
-          enum: [aac, aac-binaural, aac-downmix, alac, ec3, ac3]
+          enum: [aac, he, xhe, aac-binaural, aac-downmix, he-binaural, he-downmix, alac, ec3, ac3]
         label: {type: string}
         available:
           type: boolean
@@ -6297,7 +6412,7 @@ components:
           type: array
           items:
             type: string
-            enum: [alac, aac, aac-binaural, aac-downmix, ec3, ac3, aac-lc]
+            enum: [alac, aac, he, xhe, aac-binaural, aac-downmix, he-binaural, he-downmix, ec3, ac3]
           description: The codec order of the main slots the add creates (overrides.quality_priority).
         overrides:
           $ref: '#/components/schemas/DownloadOverrides'
@@ -6318,7 +6433,7 @@ components:
       properties:
         codec:
           type: string
-          enum: [alac, aac, aac-binaural, aac-downmix, ec3, ac3, aac-lc]
+          enum: [alac, aac, he, xhe, aac-binaural, aac-downmix, he-binaural, he-downmix, ec3, ac3]
           description: Another quality to download for each track whose main slot is done.
         songs:
           type: array
@@ -6350,7 +6465,7 @@ components:
           type: array
           items:
             type: string
-            enum: [alac, aac, aac-binaural, aac-downmix, ec3, ac3, aac-lc]
+            enum: [alac, aac, he, xhe, aac-binaural, aac-downmix, he-binaural, he-downmix, ec3, ac3]
           description: With audio and slot main, the main slots' new codec order.
         states:
           type: array
@@ -7217,3 +7332,68 @@ components:
         error:
           type: string
           description: The last error message when status is failed; omitted for other statuses.
+    AccountSubscription:
+      type: object
+      required: [state]
+      properties:
+        active:
+          type: ['boolean', 'null']
+        state:
+          type: string
+        raw_status:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+        reason:
+          type: string
+        source:
+          type: string
+    DeviceSlot:
+      type: object
+      required: [guid, unlink_disabled, removable]
+      properties:
+        guid:
+          type: string
+        device_name:
+          type: string
+        product_name:
+          type: string
+        register_date:
+          type: string
+        unlink_disabled:
+          type: boolean
+        removable:
+          type: boolean
+        days_remaining:
+          type: string
+        is_current_device:
+          type: boolean
+    DeviceSlotList:
+      type: object
+      required: [endpoint, total, limit, removable_count, locked_count, at_limit, slots]
+      properties:
+        endpoint:
+          type: string
+        pod:
+          type: string
+        total:
+          type: integer
+        limit:
+          type: integer
+        removable_count:
+          type: integer
+        locked_count:
+          type: integer
+        at_limit:
+          type: boolean
+        slots:
+          type: array
+          items:
+            $ref: '#/components/schemas/DeviceSlot'
+    DeviceSlotRemoved:
+      type: object
+      required: [removed]
+      properties:
+        removed:
+          type: string

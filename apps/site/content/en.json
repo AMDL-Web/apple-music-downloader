@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "AMDL — Self-hosted Apple Music downloader",
-    "description": "Self-hosted pure-Go Apple Music downloader with zero FFmpeg required. Saves tagged ALAC, Dolby Atmos, and AAC files via desktop app, web console, TUI, CLI, and MCP.",
+    "description": "Self-hosted pure-Go Apple Music downloader with zero external wrapper or FFmpeg. Saves tagged ALAC, Dolby Atmos, and AAC files via desktop app, web console, TUI, CLI, and MCP.",
     "ogAlt": "The AMDL headline beside three album covers, showing Apple Music on your own disk."
   },
   "ui": {
@@ -54,9 +54,9 @@
     }
   },
   "benchmarks": {
-    "title": "Verified v2.2.0 engineering benchmarks",
-    "lead": "Measured across the v2.2.0 release series. Every audio benchmark verified bit-exact PCM equivalence against decoded reference outputs.",
-    "tabsLabel": "Verified v2.2.0 benchmarks",
+    "title": "Verified engineering benchmarks",
+    "lead": "Measured on real hardware against historical wrapper and FFmpeg baselines. Every audio output verified bit-exact PCM equivalence.",
+    "tabsLabel": "Verified engineering benchmarks",
     "more": "Read full benchmarks",
     "items": {
       "mux": {
@@ -66,21 +66,21 @@
         "copy": "Replaces `ffmpeg` subprocesses with a pure-Go progressive M4A muxer across ALAC, Dolby Atmos (`ec3`), AC-3, AAC, and Widevine AAC-LC — 0 post-mux `mdat` disk re-reads, with the 27.2× tail-`moov` fast tagger preserved.",
         "meta": "Ryzen 9 9900X · 12 s 24-bit/48 kHz ALAC · 1,370 KB → 347 KB heap",
         "bars": {
-          "old": "v2.1 (ffmpeg + disk re-read)",
-          "new": "v2.2 (pure-Go + inline verify)"
+          "old": "Historical FFmpeg + disk re-read",
+          "new": "Pure-Go + inline verify"
         }
       },
       "native": {
-        "title": "Apple Silicon native-lite RAM",
-        "ref": "50.0 MB RAM · 9–24× less CPU",
-        "heading": "60-minute 3-OS real-account soak: native-lite vs QEMU",
-        "copy": "Runs `native-lite` directly without QEMU or Linux user namespaces on macOS `arm64`, Windows `x64`, and Linux `x64`. Apple Silicon drops CPU 24.5× and cold start 5.0×; Windows 11 drops WorkingSet ~94 MB and cold start 2.36×.",
-        "meta": "amcore-go v0.2.0 AES 12–46 GB/s single core (0 allocs/op) · up to 10 accounts",
+        "title": "In-process pure-Go cold start",
+        "ref": "0 wrappers · 308 MiB peak RSS",
+        "heading": "Single-process amcore-hiro-go vs historical wrapper baselines",
+        "copy": "`amcore-hiro-go` runs Apple Music provisioning, FairPlay keys, and hardware AES (`12–46 GB/s`, `0 allocs/op`) in one `CGO_ENABLED=0` binary across all 6 desktop and server platforms — zero external wrapper, QEMU, or `native-lite`, up to 10 accounts.",
+        "meta": "4 albums (74 tracks, 3.94 GiB) in 77.39 s · 13.53 s CPU · 34.7–47.1 MiB idle RSS",
         "bars": {
-          "ramOld": "macOS arm64 P50 RAM (QEMU)",
-          "ramNew": "macOS arm64 P50 RAM (native-lite)",
-          "cpuOld": "Windows 11 60m CPU (QEMU)",
-          "cpuNew": "Windows 11 60m CPU (native-lite)"
+          "bootOld": "Historical v1 container cold start (9900X)",
+          "bootNew": "Pure-Go single binary cold start (9900X)",
+          "rssOld": "4-album 3.94 GiB peak RSS (QEMU / v2.1)",
+          "rssNew": "4-album 3.94 GiB peak RSS (Pure-Go)"
         }
       },
       "cdn": {
@@ -92,8 +92,8 @@
         "bars": {
           "trackOld": "164 MiB track (single stream)",
           "trackNew": "164 MiB track (4× Range + hedge)",
-          "albumOld": "311 MiB 3-track album (v2.1)",
-          "albumNew": "311 MiB 3-track album (v2.2)"
+          "albumOld": "311 MiB 3-track album (single stream)",
+          "albumNew": "311 MiB 3-track album (4× Range + hedge)"
         }
       },
       "sqlite": {
@@ -113,7 +113,7 @@
   },
   "how": {
     "title": "From a link to a verified file, entirely in Go",
-    "lead": "Resolve links, 5-shelf artist pages, or `isrc:` queries. AMDL downloads with concurrent Range streams, decrypts in-process with your wrapper, and muxes `.m4a` with zero `ffmpeg`.",
+    "lead": "Resolve links, 5-shelf artist pages, or `isrc:` queries. AMDL downloads with concurrent Range streams, decrypts in-process via `amcore-hiro-go`, and muxes `.m4a` with zero `ffmpeg`.",
     "link": {
       "title": "A link, search, or ISRC",
       "text": "Pass a song, album, playlist, 5-shelf artist, or station link, search the catalog, or look up by `isrc:`.",
@@ -128,7 +128,7 @@
         },
         {
           "name": "Decrypt",
-          "text": "In-process FairPlay + hardware AES via your wrapper."
+          "text": "In-process FairPlay + hardware AES via `amcore-hiro-go`."
         },
         {
           "name": "Mux & verify",
@@ -139,7 +139,7 @@
           "text": "Fast tail-`moov` embeds tags, 5000px cover, and synced lyrics."
         }
       ],
-      "note": "Zero external runtime tools; automatic codec fallback."
+      "note": "Zero external wrapper or ffmpeg; auto codec fallback."
     },
     "file": {
       "title": "Files on your disk",
@@ -193,7 +193,7 @@
     },
     "terminal": {
       "tab": "Terminal",
-      "caption": "Run `amdl` with no arguments for the 20 Hz interactive terminal UI. Scriptable subcommands support `isrc:` lookup, `amdl wrapper switch --native`, and structured JSON output.",
+      "caption": "Run `amdl` with no arguments for the 20 Hz interactive terminal UI. Scriptable subcommands support `isrc:` lookup, `amdl wrapper login`, and structured JSON output.",
       "doc": "Read terminal docs",
       "label": "Terminal UI showing the AMDL banner, Glass Weather downloading track by track, the command prompt, and catalog search results for Mira Solenne."
     },
@@ -227,7 +227,7 @@
   },
   "install": {
     "title": "Install on your desktop, terminal, or NAS",
-    "lead": "Requires your own active Apple Music subscription. Zero `ffmpeg` required anywhere; macOS `arm64`, Windows `x64`, and Linux `x64` run `native-lite` directly without QEMU.",
+    "lead": "Requires your own active Apple Music subscription. Single pure-Go binary across all 6 desktop and server platforms — zero external wrapper, QEMU, or `ffmpeg`.",
     "tabsLabel": "Installation method",
     "tabs": {
       "desktop": "Desktop app",
@@ -238,15 +238,15 @@
       "steps": [
         {
           "title": "Download the installer",
-          "text": "Get the installer for your OS from [GitHub Releases]({repo}/releases/latest) (`macOS arm64/amd64 .dmg`, `Windows setup.exe`, `Linux .deb/.tar.gz`) — zero `ffmpeg` or QEMU needed."
+          "text": "Get the installer for your OS from [GitHub Releases]({repo}/releases/latest) (`macOS arm64/amd64 .dmg`, `Windows setup.exe`, `Linux .deb/.tar.gz`) — zero external wrapper, QEMU, or `ffmpeg`."
         },
         {
           "title": "Pick local or remote mode",
           "text": "On first launch, choose **This computer** for the embedded pure-Go engine, or point the desktop app at a remote NAS running AMDL."
         },
         {
-          "title": "One-click native-lite setup",
-          "text": "Guided setup installs `native-lite` natively without QEMU on macOS `arm64`, Windows `x64`, and Linux `x64` (up to 10 accounts). Existing QEMU installs migrate losslessly."
+          "title": "Sign in with your Apple ID",
+          "text": "Sign straight in with Apple ID and 2FA inside the app — `amcore-hiro-go` runs provisioning and FairPlay in-process for up to 10 accounts with zero sidecars."
         },
         {
           "title": "Download and stay current",
@@ -261,16 +261,16 @@
           "text": "The script verifies `SHA256SUMS` and installs `amdl` into `~/.local/bin` on macOS and Linux, or `%LOCALAPPDATA%\\Programs\\amdl` on Windows."
         },
         {
-          "title": "Check your setup",
-          "text": "No external runtime tools are needed. Run `amdl doctor` at any time to check your server, wrapper, and local service."
-        },
-        {
-          "title": "Install or switch wrapper",
-          "text": "Runs `native-lite` natively without QEMU on macOS `arm64`, Windows `x64`, and Linux `x64` (other architectures use QEMU). Existing QEMU installs switch via `amdl wrapper switch --native`."
-        },
-        {
           "title": "Start the backend service",
-          "text": "Starts the backend at login. `amdl service status` prints the console address; sign in there or with `amdl wrapper login`. For a remote wrapper, pass `--wrapper <url>`."
+          "text": "Starts the pure-Go backend at login across macOS, Linux, and Windows (`amd64` / `arm64`) with zero external wrapper. `amdl service status` prints the console URL."
+        },
+        {
+          "title": "Sign in with your Apple ID",
+          "text": "Sign in directly from the terminal with Apple ID and 2FA (up to 10 accounts), or open the web console's **Settings › Account** page."
+        },
+        {
+          "title": "Verify your setup",
+          "text": "No external runtime tools, QEMU, or `ffmpeg` are needed. Run `amdl doctor` at any time to check your local service and signed-in accounts."
         }
       ]
     },
@@ -278,27 +278,22 @@
       "steps": [
         {
           "title": "Get the Compose file",
-          "text": "In an empty directory, fetch the Compose file, create `data/downloads`, and match `PUID`/`PGID` (`1000:1000` by default). The container image runs pure Go with no `ffmpeg` required."
+          "text": "In an empty directory, fetch the Compose file, create `data/downloads`, and match `PUID`/`PGID` (`1000:1000` by default). Single pure-Go container — no sidecar or `ffmpeg`."
         },
         {
-          "title": "Enable the wrapper service",
-          "text": "Open `docker-compose.yml` and uncomment the `wrapper-manager` service block along with the `volumes:` section at the bottom of the file."
+          "title": "Start the container",
+          "text": "Pulls one unprivileged multi-arch Alpine image (`linux/amd64` + `linux/arm64`) with auto 78% cgroup `GOMEMLIMIT` — zero `--privileged`, `/dev/kvm`, or QEMU."
         },
         {
-          "title": "Start the containers",
-          "text": "Pulls the lean multi-arch backend image (auto 78% cgroup `GOMEMLIMIT` for 512 MiB NAS hosts) and builds `wrapper-manager` on first start."
-        },
-        {
-          "title": "Connect and sign in",
-          "text": "Open `http://localhost:18080/`, go to **Settings › Account**, set **Session service** to the address below, then save and restart from the notice.",
-          "after": "Sign in with your Apple ID and paste a link into **New download**. Finished files are saved to `./data/downloads`."
+          "title": "Sign in and download",
+          "text": "Open `http://localhost:18080/`, go to **Settings › Account**, and sign in directly with Apple ID and 2FA (up to 10 accounts). Paste a link into **New download**; files land in `./data/downloads`."
         }
       ]
     },
     "nas": {
       "label": "Docker & NAS",
-      "text": "In Docker, `wrapper-manager` needs Linux `x86_64` with user namespaces (`unshare -Ur true` must succeed). On `arm64` or hosts without them like Synology DSM, use wrapper-manager v2's QEMU variant with `/dev/kvm`.",
-      "link": "Read wrapper guide"
+      "text": "One unprivileged `CGO_ENABLED=0` Alpine container runs natively on `linux/amd64` and `linux/arm64`, including Synology DSM and older kernels — zero glibc floor, user namespaces, or `/dev/kvm`.",
+      "link": "Read deployment guide"
     },
     "more": "See the [install guide]({blob}/docs/install.md) and [deployment guide]({blob}/docs/deployment.md). Schema v10 backs up `amdl.db.v9.bak` automatically; from 1.x, read the [2.0 upgrade guide]({blob}/docs/upgrading-to-2.0.md) first."
   },

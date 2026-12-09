@@ -202,13 +202,13 @@ func TestStoreReloadAppliesOnlyRuntimeFieldsAndKeepsLastGoodSnapshot(t *testing.
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	base := Default()
-	base.Wrapper.Address = "http://running-wrapper:12340"
+	base.Catalog.Language = "en-US"
 	base.Download.MaxRunningJobs = maxRunningJobsLimit
 	writeFullConfig(t, path, base)
 	store := NewFileStore(base, path)
 
 	edited := base
-	edited.Wrapper.Address = "http://next-restart-wrapper:12340"
+	edited.Catalog.Language = "ja-JP"
 	edited.Download.MaxRunningJobs = 1
 	edited.Download.CoverFormat = "png"
 	edited.Catalog.AlbumTrackURLMode = "album"
@@ -221,8 +221,8 @@ func TestStoreReloadAppliesOnlyRuntimeFieldsAndKeepsLastGoodSnapshot(t *testing.
 	if got.Download.CoverFormat != "png" || got.Catalog.AlbumTrackURLMode != "album" || got.Logging.Level != "debug" {
 		t.Fatalf("runtime edits not reloaded: %+v", got)
 	}
-	if got.Wrapper.Address != "http://running-wrapper:12340" || got.Download.MaxRunningJobs != maxRunningJobsLimit {
-		t.Fatalf("startup edits became live: wrapper=%q max_running_jobs=%d", got.Wrapper.Address, got.Download.MaxRunningJobs)
+	if got.Catalog.Language != "en-US" || got.Download.MaxRunningJobs != maxRunningJobsLimit {
+		t.Fatalf("startup edits became live: lang=%q max_running_jobs=%d", got.Catalog.Language, got.Download.MaxRunningJobs)
 	}
 
 	if err := os.WriteFile(path, []byte("download: ["), 0o600); err != nil {
@@ -231,7 +231,7 @@ func TestStoreReloadAppliesOnlyRuntimeFieldsAndKeepsLastGoodSnapshot(t *testing.
 	if err := store.Reload(); err == nil {
 		t.Fatal("expected reload error for broken config")
 	}
-	if after := store.Get(); after.Download.CoverFormat != "png" || after.Wrapper.Address != "http://running-wrapper:12340" {
+	if after := store.Get(); after.Download.CoverFormat != "png" || after.Catalog.Language != "en-US" {
 		t.Fatalf("failed reload changed snapshot: %+v", after)
 	}
 	if err := NewStore(Default()).Reload(); err != nil {

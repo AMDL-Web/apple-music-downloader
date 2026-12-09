@@ -29,7 +29,6 @@ func TestSystemInfo(t *testing.T) {
 	cfg.Download.MaxParallelDownloads = 4
 	cfg.Download.DownloadsDir = t.TempDir()
 	cfg.Download.TempDir = filepath.Join(t.TempDir(), "missing")
-	cfg.Wrapper.Address = "https://wrapper-user:wrapper-secret@wrapper.example:8443/prefix?token=wrapper-query-secret#frag"
 	cfg.Server.Listen = "0.0.0.0:19090"
 	cfg.Database.Path = "data/test/amdl.db"
 	cfg.Logging.BufferSize = 321
@@ -110,7 +109,7 @@ func TestSystemInfo(t *testing.T) {
 	// An in-memory store has no config file; a relative database path is
 	// reported against the working directory.
 	wantStartup := map[string]any{
-		"config_path": "", "wrapper_address": "https://wrapper.example:8443/prefix", "listen": "0.0.0.0:19090",
+		"config_path": "", "listen": "0.0.0.0:19090",
 		"database_path": filepath.Join(wd, "data", "test", "amdl.db"), "log_buffer_size": float64(321),
 		"catalog_language": "ja-JP", "max_parallel_requests": float64(7),
 	}

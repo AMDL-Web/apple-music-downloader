@@ -20,9 +20,8 @@ import (
 	"amdl/internal/config"
 	"amdl/internal/domain"
 	"amdl/internal/wrapper"
-	ammp4 "github.com/AMDL-Web/amcore-go/mp4"
-	"github.com/AMDL-Web/amcore-go/widevine"
 	mp4ff "github.com/Eyevinn/mp4ff/mp4"
+	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 	"github.com/zhaarey/go-mp4tag"
 )
 
@@ -1154,47 +1153,6 @@ func TestProgressiveMuxAllAudioCodecsParity(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestProgressiveMuxWidevineAACLCWithoutFFmpeg(t *testing.T) {
-	t.Parallel()
-	if _, err := exec.LookPath("ffmpeg"); err != nil {
-		t.Skip("ffmpeg not available")
-	}
-	plain := generateFragmentedAudio(t, "aac", "frag_keyframe+empty_moov+default_base_moof", "2", "500000")
-	key := []byte("0123456789abcdef")
-	iv := []byte("12345678")
-	kid := mp4ff.UUID([]byte("fedcba9876543210"))
-	fixture := buildEncryptedFixture(t, plain, key, iv, kid)
-	keys := []widevine.Key{{Type: widevine.KeyTypeContent, KID: kid, Key: key}}
-
-	tmp := t.TempDir()
-	pureProc := newMP4Processor(config.Default())
-
-	outPath := filepath.Join(tmp, "widevine-aaclc.m4a")
-	afterCalled := false
-	res, err := pureProc.decryptWidevineToFlatFile(context.Background(), bytes.NewReader(fixture.raw), keys, outPath, true, func() {
-		afterCalled = true
-	})
-	if err != nil {
-		t.Fatalf("decryptWidevineToFlatFile without ffmpeg: %v", err)
-	}
-	if !res.check.verified || res.check.err != nil || res.check.sampleCount == 0 {
-		t.Fatalf("unexpected Widevine AAC-LC inline check: %+v", res)
-	}
-	if !afterCalled {
-		t.Fatal("afterInput callback not invoked")
-	}
-	song := applemusic.Song{ID: "999", Name: "AAC-LC Track", ArtistName: "Artist", AlbumName: "Album", TrackNumber: 1}
-	if err := pureProc.writeMetadata(context.Background(), outPath, song, "", nil); err != nil {
-		t.Fatalf("writeMetadata on Widevine AAC-LC: %v", err)
-	}
-	if err := ammp4.VerifyMP4FileLayout(context.Background(), outPath); err != nil {
-		t.Fatalf("VerifyMP4FileLayout: %v", err)
-	}
-	if err := ffmpegDecodeVerify(context.Background(), outPath); err != nil {
-		t.Fatalf("golden ffmpeg decode check on Widevine AAC-LC: %v", err)
 	}
 }
 

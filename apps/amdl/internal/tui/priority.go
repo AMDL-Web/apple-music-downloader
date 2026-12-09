@@ -15,8 +15,7 @@ import (
 // app's words (apps/desktop/internal/ui#configFields).
 var codecs = []struct{ id, label string }{
 	{"alac", "ALAC (lossless)"}, {"ec3", "Dolby Atmos (E-AC-3)"}, {"ac3", "Dolby Digital (AC-3)"},
-	{"aac", "AAC (Enhanced HLS)"}, {"aac-binaural", "AAC binaural"}, {"aac-downmix", "AAC Dolby downmix"},
-	{"aac-lc", "AAC-LC (Web 256k)"},
+	{"aac", "AAC (Enhanced HLS)"}, {"he", "HE-AAC (Efficient)"}, {"aac-binaural", "AAC binaural"}, {"aac-downmix", "AAC Dolby downmix"},
 }
 
 // priorityEdit is the /quality panel: the qualities the server tries, in

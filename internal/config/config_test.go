@@ -108,7 +108,7 @@ func TestALACEscapeRepairDefaultLoadAndValidate(t *testing.T) {
 	if err != nil || cfg.Download.ALACEscapeRepair != ALACEscapeRepairEndOnly {
 		t.Fatalf("Load() default alac_escape_repair = %q, %v; want %q", cfg.Download.ALACEscapeRepair, err, ALACEscapeRepairEndOnly)
 	}
-	for _, valid := range []string{ALACEscapeRepairEndOnly, ALACEscapeRepairConceal} {
+	for _, valid := range []string{ALACEscapeRepairNone, ALACEscapeRepairEndOnly, ALACEscapeRepairConceal} {
 		c := Default()
 		c.Download.ALACEscapeRepair = valid
 		if err := c.Validate(); err != nil {
@@ -310,25 +310,6 @@ func TestValidateCoverSize(t *testing.T) {
 	}
 }
 
-func TestValidateWrapperAddress(t *testing.T) {
-	t.Parallel()
-	for _, address := range []string{"http://127.0.0.1:12340", "https://wrapper.example.com", "http://wrapper:12340/lite"} {
-		cfg := Default()
-		cfg.Wrapper.Address = address
-		if err := cfg.Validate(); err != nil {
-			t.Errorf("Validate() rejected wrapper.address %q: %v", address, err)
-		}
-	}
-	for _, address := range []string{"", "127.0.0.1:8080", "wrapper:8080", "grpc://127.0.0.1:8080", "ftp://wrapper", "http://", "/lite"} {
-		cfg := Default()
-		cfg.Wrapper.Address = address
-		err := cfg.Validate()
-		if err == nil || !strings.HasPrefix(err.Error(), "wrapper.address ") || !strings.Contains(err.Error(), UpgradeGuide) {
-			t.Errorf("Validate() with wrapper.address %q = %v, want a wrapper.address error naming %s", address, err, UpgradeGuide)
-		}
-	}
-}
-
 // Load fails on a value it cannot honour, and the error names the offending
 // key so an operator knows what to edit.
 func TestLoadRejects(t *testing.T) {
@@ -364,17 +345,17 @@ func TestLoadRejects(t *testing.T) {
 	}
 }
 
-func TestLoadAcceptsExplicitAACLCAndHonorsExistingPriorityLiterally(t *testing.T) {
+func TestLoadAcceptsExplicitFallbackAndHonorsExistingPriorityLiterally(t *testing.T) {
 	t.Parallel()
-	explicit, err := Load(writeConfig(t, "download:\n  quality_priority: [alac, aac-lc]\n"))
+	explicit, err := Load(writeConfig(t, "download:\n  quality_priority: [alac, aac, he]\n"))
 	if err != nil {
-		t.Fatalf("Load explicit aac-lc: %v", err)
+		t.Fatalf("Load explicit priority: %v", err)
 	}
-	if !reflect.DeepEqual(explicit.Download.QualityPriority, []string{"alac", "aac-lc"}) {
-		t.Fatalf("explicit quality_priority = %v, want [alac aac-lc]", explicit.Download.QualityPriority)
+	if !reflect.DeepEqual(explicit.Download.QualityPriority, []string{"alac", "aac", "he"}) {
+		t.Fatalf("explicit quality_priority = %v, want [alac aac he]", explicit.Download.QualityPriority)
 	}
 	// Existing config.yaml files with only ["alac"] must be honored literally
-	// without silently rewriting or appending aac-lc.
+	// without silently rewriting or appending fallbacks.
 	strict, err := Load(writeConfig(t, "download:\n  quality_priority: [alac]\n"))
 	if err != nil {
 		t.Fatalf("Load alac-only: %v", err)
@@ -452,12 +433,15 @@ func TestLoadDropsRetiredKeys(t *testing.T) {
 			},
 		},
 		{
-			name:        "wrapper token sources",
-			body:        "wrapper:\n  address: \"http://10.0.0.1:12340\"\n  data_dir: /wrapper-data\ncatalog:\n  media_user_token: old-token\n  language: en-US\n",
-			wantRetired: []string{"catalog.media_user_token", "wrapper.data_dir"},
+			name:        "wrapper retired keys",
+			body:        "wrapper:\n  address: \"http://10.0.0.1:12340\"\n  data_dir: /wrapper-data\n  login_timeout_seconds: 90\ncatalog:\n  media_user_token: old-token\n  language: en-US\n",
+			wantRetired: []string{"catalog.media_user_token", "wrapper.data_dir", "wrapper.login_timeout_seconds"},
 			check: func(t *testing.T, cfg Config) {
-				if cfg.Wrapper.Address != "http://10.0.0.1:12340" || cfg.Catalog.Language != "en-US" {
-					t.Fatalf("kept keys lost: wrapper %+v, catalog %+v", cfg.Wrapper, cfg.Catalog)
+				if cfg.Catalog.Language != "en-US" {
+					t.Fatalf("kept keys lost: catalog %+v", cfg.Catalog)
+				}
+				if cfg.Wrapper.Address != "http://10.0.0.1:12340" {
+					t.Fatalf("wrapper keys lost: %+v", cfg.Wrapper)
 				}
 			},
 		},
@@ -512,7 +496,7 @@ func TestValidateGiveUpAfterRuns(t *testing.T) {
 // and keeps every other value.
 func TestLoadGeneratedDropsRemovedKeys(t *testing.T) {
 	t.Parallel()
-	path := writeConfig(t, "download:\n  memory_mode: low\n  max_attempts: 7\nstorage:\n  path: x\nwrapper:\n  address: http://127.0.0.1:12340\n")
+	path := writeConfig(t, "download:\n  memory_mode: low\n  max_attempts: 7\nstorage:\n  path: x\ncatalog:\n  language: en-US\n")
 	if _, err := Load(path); err == nil {
 		t.Fatal("Load accepted removed keys")
 	}
@@ -523,8 +507,8 @@ func TestLoadGeneratedDropsRemovedKeys(t *testing.T) {
 	if strings.Join(dropped, ",") != "download.memory_mode,storage" {
 		t.Errorf("dropped %v", dropped)
 	}
-	if cfg.Download.MaxAttempts != 7 || cfg.Wrapper.Address != "http://127.0.0.1:12340" {
-		t.Errorf("kept max_attempts %d, wrapper %q", cfg.Download.MaxAttempts, cfg.Wrapper.Address)
+	if cfg.Download.MaxAttempts != 7 || cfg.Catalog.Language != "en-US" {
+		t.Errorf("kept max_attempts %d, language %q", cfg.Download.MaxAttempts, cfg.Catalog.Language)
 	}
 }
 

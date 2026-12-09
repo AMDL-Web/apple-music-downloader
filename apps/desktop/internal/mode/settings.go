@@ -1,7 +1,7 @@
 // Package mode decides where downloads run: on a remote amdl the app only
 // shows and controls, or on this computer, where the app runs the backend
-// in-process and only the wrapper is remote. It keeps the app's settings and
-// directories, starts and stops the embedded backend, and tests connections.
+// natively in-process. It keeps the app's settings and directories, starts and
+// stops the embedded backend, and tests connections.
 package mode
 
 import (
@@ -27,14 +27,6 @@ type Settings struct {
 	Mode Kind `json:"mode"`
 	// RemoteURL is the address of the amdl the remote mode uses.
 	RemoteURL string `json:"remote_url,omitempty"`
-	// WrapperAddress is the wrapper the standalone backend decrypts with. It
-	// is written to config.yaml only on the backend's first start and after
-	// Apply changed it; afterwards config.yaml owns the address.
-	WrapperAddress string `json:"wrapper_address,omitempty"`
-	// WrapperElsewhere is the setup screen's "Another machine": the
-	// standalone backend uses WrapperAddress even when a wrapper is
-	// installed on this computer, and leaves that one stopped.
-	WrapperElsewhere bool `json:"wrapper_elsewhere,omitempty"`
 	// KeepAwake keeps the computer from idle sleep while downloads run.
 	KeepAwake bool `json:"keep_awake"`
 	// Notify shows a notification when a download finishes or fails.

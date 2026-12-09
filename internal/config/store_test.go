@@ -9,66 +9,24 @@ func TestSavedCacheReflectsDiskChanges(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	disk := Default()
-	disk.Wrapper.Address = "http://127.0.0.1:20020"
+	disk.Catalog.Language = "en-US"
 	if err := saveConfig(path, disk); err != nil {
 		t.Fatal(err)
 	}
 	store := NewFileStore(disk, path)
-	if got := store.Saved().Wrapper.Address; got != "http://127.0.0.1:20020" {
-		t.Fatalf("first Saved() = %q, want 20020", got)
+	if got := store.Saved().Catalog.Language; got != "en-US" {
+		t.Fatalf("first Saved() = %q, want en-US", got)
 	}
 	// Second read hits cache cleanly.
-	if got := store.Saved().Wrapper.Address; got != "http://127.0.0.1:20020" {
-		t.Fatalf("cached Saved() = %q, want 20020", got)
+	if got := store.Saved().Catalog.Language; got != "en-US" {
+		t.Fatalf("cached Saved() = %q, want en-US", got)
 	}
 	// External edit to disk changes size/mtime and invalidates the cache.
-	disk.Wrapper.Address = "http://127.0.0.1:200210"
+	disk.Catalog.Language = "zh-Hans_CN"
 	if err := saveConfig(path, disk); err != nil {
 		t.Fatal(err)
 	}
-	if got := store.Saved().Wrapper.Address; got != "http://127.0.0.1:200210" {
-		t.Fatalf("Saved() after external edit = %q, want 200210", got)
-	}
-}
-
-func TestFileStoreWithWrapperAddressOverride(t *testing.T) {
-	t.Parallel()
-	path := filepath.Join(t.TempDir(), "config.yaml")
-	disk := Default()
-	disk.Wrapper.Address = "http://wrapper-manager:8080"
-	if err := saveConfig(path, disk); err != nil {
-		t.Fatal(err)
-	}
-
-	const managed = "http://127.0.0.1:41234"
-	store := NewFileStoreWithOptions(disk, path, FileStoreOptions{WrapperAddress: managed})
-
-	if got := store.Get().Wrapper.Address; got != managed {
-		t.Fatalf("live wrapper.address = %q, want %q", got, managed)
-	}
-	if got := store.Saved().Wrapper.Address; got != managed {
-		t.Fatalf("saved wrapper.address = %q, want %q", got, managed)
-	}
-	if pending := store.PendingRestart(store.Saved()); len(pending) != 0 {
-		t.Fatalf("PendingRestart(Saved) = %v, want empty", pending)
-	}
-
-	// Updating another setting sees the managed address in mutate(cur) so
-	// managed_wrapper checks do not reject unrelated Settings saves.
-	updated, err := store.UpdateAndSave(func(cur Config) (Config, error) {
-		if cur.Wrapper.Address != managed {
-			t.Fatalf("mutate cur.Wrapper.Address = %q, want %q", cur.Wrapper.Address, managed)
-		}
-		cur.Logging.Level = "debug"
-		return cur, nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if pending := store.PendingRestart(updated); len(pending) != 0 {
-		t.Fatalf("PendingRestart(updated) = %v, want empty", pending)
-	}
-	if got := store.Get().Logging.Level; got != "debug" {
-		t.Fatalf("live logging.level = %q, want debug", got)
+	if got := store.Saved().Catalog.Language; got != "zh-Hans_CN" {
+		t.Fatalf("Saved() after external edit = %q, want zh-Hans_CN", got)
 	}
 }

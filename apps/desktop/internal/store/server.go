@@ -82,6 +82,11 @@ type StorageProbeState struct {
 // keeping the last read on screen until the new one lands.
 func (s *Store) refreshServer() { s.Server.stale = true }
 
+// Stale reports whether a mutation marked the server snapshot stale and no
+// refresh is currently in flight, so retained views can kick off WatchServer
+// immediately instead of waiting for the next ServerEvery poll tick.
+func (sv *Server) Stale() bool { return sv.stale && !sv.reading }
+
 // AppleLibraryOn reports whether an account has amdl copy its Apple Music
 // library, the one thing the Library screen shows.
 func (s *Store) AppleLibraryOn() bool {
@@ -134,7 +139,8 @@ func (s *Store) WatchServer() { s.WatchServerWithin(ServerEvery) }
 // a booting wrapper, and reads when the last read is older than every.
 func (s *Store) WatchServerWithin(every time.Duration) {
 	sv := &s.Server
-	if s.client == nil || sv.reading || (!sv.stale && s.now().Sub(sv.Read) < every) {
+	now := s.now()
+	if s.client == nil || sv.reading || s.Config.Restarting || (!sv.stale && now.Sub(sv.Read) < every) {
 		return
 	}
 	sv.reading, sv.stale = true, false
@@ -165,7 +171,7 @@ func (s *Store) WatchServerWithin(every time.Duration) {
 				next.System, next.Startup = &v.SystemInfo, v.Startup
 			}
 		})
-		read(func(ctx context.Context) { next.Errors = readErrors(ctx, c, s.now()) })
+		read(func(ctx context.Context) { next.Errors = readErrors(ctx, c, now) })
 		read(func(ctx context.Context) {
 			if v, err := c.WrapperStatus(ctx); err == nil {
 				next.Wrapper = &v
@@ -207,6 +213,15 @@ func (s *Store) WatchServerWithin(every time.Duration) {
 		}
 		wg.Wait()
 		s.postIf(ctx, func() {
+			// Drop transient disconnect snapshots that raced with an in-place
+			// backend restart so the status board never flashes "Unable to
+			// connect" while the embedded server is coming right back up.
+			if next.Health == nil && next.System == nil && sv.Health != nil &&
+				(s.Config.Restarting || (!s.Config.restartSince.IsZero() && s.now().Sub(s.Config.restartSince) < restartWithin)) {
+				sv.reading = false
+				sv.stale = true
+				return
+			}
 			// A change made while this read ran asks for one more.
 			next.Read, next.Active, next.stale = s.now(), sv.Active, sv.stale
 			next.StorageProbe = sv.StorageProbe
@@ -253,7 +268,6 @@ func (s *Store) WatchServerWithin(every time.Duration) {
 // Startup is /system's startup block: configuration the backend reads only
 // when it starts, which Settings shows as facts.
 type Startup struct {
-	WrapperAddress      string `json:"wrapper_address"`
 	Listen              string `json:"listen"`
 	DatabasePath        string `json:"database_path"`
 	LogBufferSize       int    `json:"log_buffer_size"`

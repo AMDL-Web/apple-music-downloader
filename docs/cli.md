@@ -65,14 +65,15 @@ by meaning.
 | `system restart` | `POST /system/restart` | write |
 | `hooks presets`, `hooks switch --enabled`, `hooks set <name> [--preset <id> --values <json>] [--url] [--events] [--headers <json>] [--body] ...`, `hooks test <name>`, `hooks delete <name>` | `GET /hooks/presets`, `PUT /hooks`, `PUT`/`DELETE /hooks/{name}`, `POST …/test` | read, write, write, write, destructive |
 | `config get [key...]`, `config set <key=value>...`, `config reload` | `GET`/`PUT /config`, `…/reload` | read, write, write |
-| `wrapper status`, `wrapper login [--username <id>] [--password-stdin]`, `wrapper 2fa <login_id>`, `wrapper logout --username <id>\|--account-id <id>`, `wrapper keygen` | `/wrapper/*`, local | read, write, write, destructive, read |
+| `wrapper status`, `wrapper login [--username <id>] [--password-stdin]`, `wrapper 2fa <login_id>`, `wrapper logout --username <id>\|--account-id <id>` | `/wrapper/*` | read, write, write, destructive |
 | `context list\|add <name> <url>\|use <name>\|remove <name>`, `version` | local, `/system` | |
 | `serve [--config] [--hooks] [--init key=value]... [--no-console]` | runs the backend in this process | |
 
-`accounts` lists the Apple Music accounts the wrapper holds, the default first: `id`,
-`name` (the Apple ID), `region`, `default`, `state` (`active`, or `missing` once the wrapper
-no longer reports it) and the two switches `library_sync` and `apple_library`; add
-`--fields id,name,region,default,state,library_sync,apple_library` to keep just those.
+`accounts` lists the Apple Music accounts signed into the in-process native engine, the
+default first: `id`, `name` (the Apple ID), `region`, `default`, `state` (`active`, or
+`missing` once the engine no longer holds it) and the two switches `library_sync` and
+`apple_library`; add `--fields id,name,region,default,state,library_sync,apple_library` to
+keep just those.
 Wherever a command takes an account (`accounts set` and `delete`, `--account` on
 `apple-library list`, `tracks`, `sync` and `library sync reset`, `wrapper logout
 --account-id`), it may be given as the account's id, its Apple ID, or its region
@@ -81,11 +82,10 @@ refused as `invalid_request` and the message lists their ids, and with none as
 `account_not_found` (exit 3). Without `--account`, the apple-library commands and
 `library sync reset` act on the default account. `accounts set` takes at least one
 switch or `--default`; `--default` is `--position 0`. `accounts delete` logs the account
-out of the wrapper and drops its switches, library sync anchor, Apple library cache and
-stored token, while downloaded files and records stay; `wrapper logout` keeps the row
+out of the native engine and drops its switches, library sync anchor, Apple library cache
+and stored token, while downloaded files and records stay; `wrapper logout` keeps the row
 and its switches for when the account logs in again. Adding an account is `wrapper
-login`, which fails with `account_limit_reached` (exit 4) once the wrapper-manager holds
-ten.
+login`, which fails with `account_limit_reached` (exit 4) once the engine holds ten.
 
 `download -` reads links from stdin, any number per line. `config set` checks its keys
 against the runtime config first and refuses an unknown one as `config_key_not_found`,
@@ -98,11 +98,8 @@ when `--username` is missing, then for the password and, when Apple sends one, t
 two-step code, neither echoed. Elsewhere it needs `--username` and `--password-stdin`
 and reads the password from the first line of stdin; a `needs_2fa` answer then carries
 the `login_id` for `wrapper 2fa <login_id>`, which reads the code the same way (a
-prompt in a terminal, else stdin's first line) and has to follow within 60 seconds.
-
-`wrapper keygen` prints `{"key": …}`, a strong random key for `wrapper.token` (32 random
-bytes, base64url), and contacts no server: set it on the wrapper's gateway and with
-`amdl config set wrapper.token=<key>` ([configuration.md](configuration.md#wrapper)).
+prompt in a terminal, else stdin's first line) and has to follow before the session
+expires.
 
 `--storefront` (the `storefront` argument of `search_catalog`, `list_artist_albums`, `get_album` and `get_playlist`)
 reads the catalog of another region: pass one a logged-in account serves (`accounts` shows each
@@ -186,7 +183,7 @@ to run next.
 | 3 | Not found | the 404 codes, `context_not_found`, `config_key_not_found` |
 | 4 | State conflict | the 409 codes |
 | 5 | Unavailable; retry later | 502, 503 and 504 codes, `server_unreachable`, `server_not_configured` |
-| 6 | Wrapper sign-in failed, or its gateway refused the key | `authentication_failed`, `login_unsupported`, `wrapper_unauthorized` |
+| 6 | Apple Music sign-in or auth failed | `authentication_failed`, `login_unsupported`, `wrapper_unauthorized` |
 | 7 | A waited-for job failed or was cancelled | `job_failed` |
 | 8 | The wait ended before the job did | `wait_timeout` |
 | 10 | Confirmation needed; nothing was changed | `confirmation_required` |
@@ -198,9 +195,8 @@ and prints the batch, whose results carry `existing_job_id`.
 ## Safety
 
 - **Destructive commands** (`jobs delete`, `jobs clear-queue`, `jobs clear`, `library reset`, `library reset-all`,
-  `library delete`, `library pending delete`, `library sync reset`, `accounts delete`, `wrapper logout`,
-  `wrapper uninstall --purge`, and `wrapper install` when it
-  would install QEMU) ask `[y/N]` when stdin and stderr are a terminal and otherwise
+  `library delete`, `library pending delete`, `library sync reset`, `accounts delete`, and
+  `wrapper logout`) ask `[y/N]` when stdin and stderr are a terminal and otherwise
   need `--yes`; without it they exit 10 before changing anything.
 - **`--dry-run`** on every command that changes something, except `mcp`, prints
   `{"method","url","body"}` and sends nothing; it needs no reachable server.
@@ -236,22 +232,17 @@ before it starts; the result is `{name, url, current, reachable}` plus a `hint` 
 
 ## Serving
 
-`amdl serve` runs the backend and web console in the process, as
-`internal/server#Run`: `--config` (default `$AMDL_CONFIG`, else
-`configs/config.yaml`) and `--hooks` (default `$AMDL_HOOKS_CONFIG`, else
-`configs/hooks.yaml`), stopping on SIGINT or SIGTERM and ignoring SIGHUP. It listens
+`amdl serve` runs the backend, in-process native Apple Music engine (`amcore-hiro-go`),
+and web console in the process, as `internal/server#Run`: `--config` (default
+`$AMDL_CONFIG`, else `configs/config.yaml`) and `--hooks` (default `$AMDL_HOOKS_CONFIG`,
+else `configs/hooks.yaml`), stopping on SIGINT or SIGTERM and ignoring SIGHUP. It listens
 on `server.listen` from the config; a missing config is created from the built-in example,
 with each repeatable `--init key=value` written into it
 ([configuration.md](configuration.md#environment-variables-and-first-values)). No
 environment variable sets a key. `POST /api/v1/system/restart` (`amdl system restart`)
-stops it and starts it again in the same process. Pass `--wrapper-dir <dir>` (and
-optionally `--wrapper-bundle <archive-or-dir>`) to supervise a built-in `native-lite`
-wrapper in the same process for all-in-one server or container deployments
-([deployment.md](deployment.md#all-in-one-nas-image)): when
-`--wrapper-bundle` is supplied, the archive is imported only on first start or when its
-SHA-256 changes, preserving signed-in accounts under `<dir>/native-lite/`, and
-`wrapper.address` is pinned to the managed loopback hub automatically. Trying it in simulate mode with no wrapper:
-[install.md](install.md#try-it-without-a-wrapper). `amdl serve --local` uses this machine's local files instead
+stops it and starts it again in the same process. Trying it in simulate mode without
+signing in: [install.md](install.md#try-it-without-a-wrapper). `amdl serve --local` uses
+this machine's local files instead
 ([Running the backend in amdl](#running-the-backend-in-amdl)), on a free loopback port
 or `--listen`; with `--background` it logs to `logs/server.log` beside them and, on
 Windows, closes a console window it was given alone. Either way the `amdl backend
@@ -366,8 +357,8 @@ it up.
   the prompt.
 - **`/quality`** lists the qualities of `download.quality_priority`, the ones on in the
   order the server tries them, then the rest: shift+↑↓ moves one a place, shift+Home and
-  shift+End to the first or last place, Space turns one on or off (one stays on; include
-  AAC-LC explicitly if you want lossy web fallback), Enter saves.
+  shift+End to the first or last place, Space turns one on or off (one stays on), Enter
+  saves.
 - **`/queue`** lists the queued jobs in the order the server starts them, with the same
   keys: shift+↑↓ moves one a place, shift+Home and shift+End to the front or the back.
   Each move goes to the server at once (`POST /downloads/{id}/move`), one at a time, and
@@ -420,16 +411,16 @@ on too.
 
 `--server embedded` runs a command against a backend inside the amdl process, the way
 the desktop app's standalone mode does, with the same files (`internal/local#Dirs`):
-the config, database and runtime file under `AMDL/server` in the user config directory,
-scratch files in the user cache directory, downloads in `~/Music/AMDL` unless the config
-says otherwise. When a backend is already running there, such as the desktop app's, the
-command connects to it instead, and so does a command that names no server at all.
+the config, database and runtime file under `AMDL/server` and native Apple Music accounts
+under `AMDL/accounts` in the user config directory, scratch files in the user cache
+directory, and downloads in `~/Music/AMDL` unless the config says otherwise. When a
+backend is already running there, such as the desktop app's, the command connects to it
+instead, and so does a command that names no server at all.
 Otherwise amdl starts one on a loopback port and stops it when the command ends;
 unfinished jobs resume on its next start, and a `download` waits for its jobs so they
-can finish. A `pending` link has no job to wait for; the backend reads it on its next start. The first start needs the wrapper's address, from `--wrapper`, and fails with
-`wrapper_not_configured` without it. Later starts keep the address in the config, which
-`amdl config set wrapper.address=...` and `amdl system restart` change; `--wrapper`
-writes a new one.
+can finish. A `pending` link has no job to wait for; the backend reads it on its next
+start. Sign in once with `amdl --server embedded wrapper login` (or in the desktop app /
+background service), and every local client shares the same signed-in accounts.
 
 Whichever process runs the backend holds `backend.lock` beside the database, and the
 OS releases it when that process exits. A second `--server embedded` finds it held and
@@ -448,57 +439,37 @@ so local downloads go on with no window or terminal open, and starts it:
 | Windows | a logon task in Task Scheduler (a real service needs an administrator) | by a trigger that repeats every 5 minutes |
 
 The service listens on a loopback port picked at install, so its URL survives
-restarts, and every client finds it through the runtime file. `install` takes
-`--wrapper` like `--server embedded`; run it again after moving the
-`amdl` binary. If another backend already runs on the files, the service waits for it
-to stop. `status` prints the manager's view and the running backend's PID, version, URL
-and log file. `stop` holds until the next login, and on Windows until `start`, where it
-ends the process outright and its jobs resume on the next start. `uninstall` removes
-the registration and leaves the data. `stop` and `uninstall` with no service installed
-(or, for `stop`, already stopped) return at once with a `note`, and name the PID of a
-backend that `amdl serve` or the desktop app runs, which the service does not own. A `systemd --user` unit stops at logout unless
-lingering is on (`loginctl enable-linger`).
+restarts, and every client finds it through the runtime file. Run `amdl service install`
+again after moving the `amdl` binary. If another backend already runs on the files, the
+service waits for it to stop. `status` prints the manager's view and the running backend's
+PID, version, URL and log file. `stop` holds until the next login, and on Windows until
+`start`, where it ends the process outright and its jobs resume on the next start.
+`uninstall` removes the registration and leaves the data. `stop` and `uninstall` with no
+service installed (or, for `stop`, already stopped) return at once with a `note`, and name
+the PID of a backend that `amdl serve` or the desktop app runs, which the service does not
+own. A `systemd --user` unit stops at logout unless lingering is on
+(`loginctl enable-linger`).
 
 ## Checking a setup
 
 `amdl doctor` checks what downloading needs and never starts a backend: the server a
-command would use answers and has a ready wrapper. It also reports
-the local data directory and service, and, when the server is in simulate mode, a
-`simulate` entry (not required, so `ok` stays true) saying downloads write no file. Any
-required check failing exits 5 with `checks_failed`, whose own hint repeats the failed
-checks' hints.
+command would use answers and has at least one signed-in Apple Music account ready. It
+also reports storage topology (`downloads_dir` vs `temp_dir`), the local data directory
+and service, and, when the server is in simulate mode, a `simulate` entry (not required,
+so `ok` stays true) saying downloads write no file. Any required check failing exits 5
+with `checks_failed`, whose own hint repeats the failed checks' hints.
 
-## A wrapper amdl runs
+<a id="a-wrapper-amdl-runs"></a>
 
-`amdl wrapper install|update|switch|import|uninstall|start|stop|logs` manage a wrapper that the
-local backend runs, natively on macOS arm64, Linux x86_64 and Windows x86_64 and in a QEMU guest elsewhere
-(`internal/wrapperhost`); the steps, platforms and
-limits are in [install.md](install.md#a-wrapper-amdl-runs). These commands work on the
-local files and talk to no server. `wrapper status`, `login`, `2fa` and `logout` stay API
-commands: with a managed wrapper the backend logs in through the managed hub or guest, so they work as
-with a wrapper-manager, and they wait up to `internal/client#LoginWait`, longer than the backend spends on one (`internal/wrapperhost#LoginLimit`).
+## Native Apple Music engine
 
-`wrapper install` installs the native-lite runtime by default on supported hosts
-(`--qemu <path>` forces the QEMU guest). `wrapper switch --native` migrates an existing QEMU or legacy
-Linux native install to native-lite without losing signed-in accounts (backing up
-`data.img` to `data-qemu-backup.img`), and `wrapper switch --qemu` switches back.
-
-`wrapper install` and `update` download the guest. Their progress goes to stderr, never
-stdout, which keeps only the final JSON: one line rewritten in place on a terminal, else
-a line at each 10% or every 15 seconds, then a line each for the sha256 check and the
-unpack. `--quiet` silences it. After `wrapper uninstall` the result omits `enabled`,
-which only describes an installed guest, and `log` once `--purge` deleted it; `next`
-says what is left to do.
-
-While the guest is installed, `--wrapper` does not apply to a backend that runs on the
-local files: it logs that the address is ignored and keeps using the guest, and the API
-refuses to change `wrapper.address` (`config_key_not_mutable`, reason `managed_wrapper`).
-The refusal lasts until the backend's process starts again; `amdl system restart` keeps
-the process, so it does not lift it. To use another wrapper, run `amdl wrapper uninstall`,
-then `amdl service install --wrapper <address>`; or restart the service (or reopen the
-desktop app), then `amdl config set wrapper.address=<address>` and `amdl system restart`. `amdl system get`
-shows the address in use as `startup.wrapper_address`, and every hint about the
-wrapper's address says the same.
+AMDL runs Apple Music natively in-process via
+[amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) on every supported platform
+(`darwin/{arm64,amd64}`, `windows/{amd64,arm64}`, `linux/{amd64,arm64}`), so no external
+wrapper installation, QEMU guest, or runtime loader download is needed. `wrapper status`,
+`wrapper login`, `wrapper 2fa`, and `wrapper logout` (as well as `accounts` commands)
+operate directly against the in-process account manager (`internal/wrapper#Open`), with
+login requests bounded by `internal/client#LoginWait`.
 
 ## Agent setup
 

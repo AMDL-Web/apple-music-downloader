@@ -5,15 +5,12 @@ import (
 	"flag"
 	"net/http"
 	"os"
-	"os/exec"
-	"runtime"
 	"strings"
 
 	"amdl/apps/amdl/internal/service"
 	"amdl/internal/client"
 	"amdl/internal/config"
 	"amdl/internal/local"
-	"amdl/internal/wrapperhost"
 )
 
 // check is one line of amdl doctor's report. A check that is not required
@@ -82,16 +79,13 @@ func (e *env) serverCheck(dirs local.Dirs) (check, *check) {
 	if t.Embedded {
 		if !localUp {
 			_, statErr := os.Stat(local.Backend{Dirs: dirs}.ConfigPath())
-			c.OK = statErr == nil
+			c.OK = true
 			c.Detail["mode"] = "embedded, started per command"
-			if !c.OK {
-				c.Hint = "the first --server embedded command needs --wrapper http://<host>:<port>"
-			}
+			c.Detail["configured"] = statErr == nil
 			return c, nil
 		}
 		t.URL = rt.URL
 	}
-	onThisMachine := t.Embedded || (localUp && t.URL == rt.URL)
 	cl, err := client.New(t.URL)
 	if err != nil {
 		c.Detail["error"] = err.Error()
@@ -109,9 +103,6 @@ func (e *env) serverCheck(dirs local.Dirs) (check, *check) {
 		Simulate        bool                    `json:"simulate"`
 		Storage         []client.Storage        `json:"storage"`
 		StorageRelation *client.StorageRelation `json:"storage_relation"`
-		Startup         struct {
-			WrapperAddress string `json:"wrapper_address"`
-		} `json:"startup"`
 	}
 	_ = json.Unmarshal(raw, &sys) // missing fields stay empty
 	storageChk := storageTopologyCheck(sys.Storage, sys.StorageRelation, e.server)
@@ -127,20 +118,12 @@ func (e *env) serverCheck(dirs local.Dirs) (check, *check) {
 		c.Detail["wrapper_error"] = asCLIError(err).Message
 		if !sys.Simulate {
 			c.OK = false
-			c.Detail["wrapper_address"] = sys.Startup.WrapperAddress
-			c.Hint = "the wrapper at " + or(sys.Startup.WrapperAddress, "its configured address") +
-				" does not answer; start it, or point the backend at another: " + restartWithWrapper
-			if onThisMachine && localQEMUMissing(dirs) != "" {
-				c.Hint = "this machine's wrapper is installed but cannot run without QEMU; see the local check"
-			}
+			c.Hint = "native Apple Music account service did not answer; check server logs"
 		}
 	default:
 		c.Detail["wrapper_ready"], c.Detail["wrapper_logged_in"], c.Detail["regions"] = w.Ready, w.LoggedIn, w.Regions
-		if m := w.Managed; m != nil {
-			c.Detail["wrapper_managed"] = m
-			if m.LoginResidue {
-				c.Hint = "the local wrapper's disk may still hold the last login's password; amdl clears it before the wrapper's next boot, and amdl wrapper logs says why when it could not"
-			}
+		if w.Remote != nil && w.Remote.Configured {
+			c.Detail["remote_wrapper"] = w.Remote
 		}
 		if sys.Simulate {
 			break
@@ -260,41 +243,13 @@ func simulateCheck() check {
 // required.
 func localCheck(dirs local.Dirs) check {
 	c := check{Name: "local", OK: true, Detail: map[string]any{"data_dir": dirs.ServerDir()}}
-	if cfg, err := config.Load(local.Backend{Dirs: dirs}.ConfigPath()); err == nil {
+	if _, err := config.Load(local.Backend{Dirs: dirs}.ConfigPath()); err == nil {
 		c.Detail["configured"] = true
-		c.Detail["wrapper"] = cfg.Wrapper.Address
 	} else {
 		c.Detail["configured"] = false
 	}
 	if st, err := service.Query(); err == nil {
 		c.Detail["service"] = st
 	}
-	if in, err := (wrapperhost.Home{Dir: dirs.WrapperDir()}).Current(); err == nil && in.NativeLiteIncompatible() {
-		c.Detail["needs_update"] = true
-		c.Hint = "the installed native-lite runtime uses an older protocol; run: amdl wrapper update (signed-in accounts are preserved)"
-	} else if fix := localQEMUMissing(dirs); fix != "" {
-		c.Hint = "the local wrapper is installed but QEMU is not found, so the backend runs no wrapper: " + fix
-		if wrapperhost.NativeLiteHost(runtime.GOOS, runtime.GOARCH) {
-			c.Detail["native_available"] = true
-			c.Hint = "native-lite runtime is available (no QEMU needed, keeps signed-in accounts); run: amdl wrapper switch --native"
-		}
-	} else if (wrapperhost.Home{Dir: dirs.WrapperDir()}).NativeAvailable(runtime.GOOS, runtime.GOARCH) {
-		c.Detail["native_available"] = true
-		c.Hint = "native-lite runtime is available (no QEMU needed, keeps signed-in accounts); run: amdl wrapper switch --native"
-	}
 	return c
-}
-
-// localQEMUMissing returns how to install QEMU when this machine's wrapper
-// is installed and the backend would find no QEMU to run it, else "".
-func localQEMUMissing(dirs local.Dirs) string {
-	in, err := wrapperhost.Home{Dir: dirs.WrapperDir()}.Current()
-	if err != nil || in.QEMU != "" || in.Native() {
-		return ""
-	}
-	if _, err := wrapperhost.FindQEMU("", runtime.GOOS, exec.LookPath, exists); err == nil {
-		return ""
-	}
-	cmd, _ := wrapperhost.QEMUInstall(runtime.GOOS, func(name string) bool { _, err := exec.LookPath(name); return err == nil })
-	return cmd
 }

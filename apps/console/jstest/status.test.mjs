@@ -124,6 +124,23 @@ test('alac_repaired activity renders as warning and alacDamageView formats times
   assert.equal(concealed.badge, '1 frame damaged · concealed');
   assert.match(concealed.detail, /AR24 interpolation/);
   assert.match(concealed.detail, /not bit-perfect lossless/);
+
+  const untouched = alacDamageView(
+    {
+      patched_packets: 0,
+      damaged_escape_frames: 4,
+      frame_indices: [997, 1252, 1253, 1879],
+      samples_per_frame: 4096,
+    },
+    44100,
+  );
+  assert.equal(untouched.confirmedEscape, true);
+  assert.equal(untouched.concealed, false);
+  assert.equal(untouched.untouched, true);
+  assert.equal(untouched.badge, '4 frames damaged · untouched');
+  assert.match(untouched.detail, /kept untouched/);
+  assert.match(untouched.detail, /not bit-perfect lossless/);
+  assert.doesNotMatch(untouched.detail, /END tags patched|AR24 interpolation/);
 });
 
 test('itemStatusView and jobWaitSummary surface active wait_notice and drop it on terminal items', () => {

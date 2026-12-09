@@ -9,13 +9,15 @@ import (
 	"amdl/internal/client"
 )
 
-// SearchRegions are the storefronts the logged-in accounts serve, the
-// default account's first, each once. Search can read any of them; with
-// fewer than two there is nothing to choose.
+// SearchRegions are the storefronts the logged-in accounts and any active
+// remote wrapper serve, with the default account's region first (or the
+// backend's default storefront when only remote regions are present), each
+// once. Search can read any of them; with fewer than two there is nothing to
+// choose.
 func (s *Store) SearchRegions() []string {
 	var out []string
 	for _, a := range s.Server.Accounts {
-		r := strings.ToLower(a.Region)
+		r := strings.ToLower(strings.TrimSpace(a.Region))
 		if a.State == client.AccountMissing || r == "" || slices.Contains(out, r) {
 			continue
 		}
@@ -23,6 +25,26 @@ func (s *Store) SearchRegions() []string {
 			out = slices.Insert(out, 0, r)
 		} else {
 			out = append(out, r)
+		}
+	}
+	hasLocal := len(out) > 0
+	if w := s.Server.Wrapper; w != nil && len(w.Regions) > 0 {
+		var extra []string
+		for _, raw := range w.Regions {
+			r := strings.ToLower(strings.TrimSpace(raw))
+			if r == "" || slices.Contains(out, r) || slices.Contains(extra, r) {
+				continue
+			}
+			extra = append(extra, r)
+		}
+		slices.Sort(extra)
+		out = append(out, extra...)
+	}
+	if !hasLocal && len(out) > 1 && s.Server.System != nil {
+		def := strings.ToLower(strings.TrimSpace(s.Server.System.DefaultStorefront))
+		if idx := slices.Index(out, def); idx > 0 {
+			out = slices.Delete(out, idx, idx+1)
+			out = slices.Insert(out, 0, def)
 		}
 	}
 	return out

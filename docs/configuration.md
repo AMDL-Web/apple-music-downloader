@@ -22,9 +22,13 @@ sparse file behaves the way the example documents. Tests in `internal/config` ho
 `Default()`.
 
 Unknown keys fail startup with an error naming each one; keys removed in 2.0 are listed in
-[Upgrading to 2.0](upgrading-to-2.0.md#config-and-environment). That includes the old
-per-job concurrency keys such as `download.max_parallel_tracks`, replaced by the
-process-wide pools in [download-pipeline.md](download-pipeline.md#concurrency).
+[Upgrading to 2.0](upgrading-to-2.0.md#config-and-environment). Retired keys from earlier
+2.x releases (`wrapper.*`, `tools.ffmpeg`, `catalog.media_user_token`,
+`download.force_overwrite`, `download.integrity_mode`) are dropped automatically at
+startup with a warning (`internal/config#RetiredKeys`) and removed on the next Settings
+save; legacy `"aac-lc"` in `download.quality_priority` is migrated to `"aac"` on load.
+Other removed keys such as `download.max_parallel_tracks` (replaced by the process-wide
+pools in [download-pipeline.md](download-pipeline.md#concurrency)) still fail startup.
 
 ## Runtime, restart and file-only keys
 
@@ -36,18 +40,13 @@ value it saves always loads. `internal/config#classOf` sorts the keys:
 | | |
 | --- | --- |
 | **Runtime** | `logging.level`, `logging.access_log`, `catalog.default_storefront`, `catalog.album_track_url_mode`, `catalog.motion_artwork_enabled`, `catalog.proxy`, every `download.*` key except the two pools below, the whole `simulate` section, and the whole `library_sync` and `apple_library` sections. A change applies at once, to new requests and newly started jobs. |
-| **Restart** | `wrapper.address`, `wrapper.timeout_seconds`, `wrapper.login_timeout_seconds`, `catalog.language`, `catalog.token_cache_ttl_hours`, `logging.console`, `logging.buffer_size`, and the pool sizes `download.max_running_jobs`, `download.max_parallel_downloads`, `catalog.max_parallel_requests`. `PUT` saves the value; it applies when the backend starts again, since components built at startup hold the old one. |
+| **Restart** | `catalog.language`, `catalog.token_cache_ttl_hours`, `logging.console`, `logging.buffer_size`, and the pool sizes `download.max_running_jobs`, `download.max_parallel_downloads`, `catalog.max_parallel_requests`. `PUT` saves the value; it applies when the backend starts again, since components built at startup hold the old one. |
 | **File only** | `server.listen` (a wrong value cuts the console off) and `database.path` (a new path looks like lost history). `PUT` refuses them with `422 config_key_not_mutable`; edit the file and restart. |
-
-While this machine runs its own wrapper (`amdl wrapper install`), the backend writes
-`wrapper.address` itself and `PUT` refuses to change it (`config_key_not_mutable`,
-`details.reason` `managed_wrapper`).
-The desktop app's "Another machine" leaves an installed wrapper stopped and uses the
-address it names instead.
 
 The `config.yaml` the desktop app and other clients write for the backend they run
 (`internal/local`) drops keys this version removed and names them in the backend log; a
-`config.yaml` you keep fails startup on them, as the upgrade guide lists.
+`config.yaml` you keep drops retired 2.x keys with a warning and fails startup on any
+other unknown key.
 
 `GET /api/v1/config` returns runtime keys as they run and restart keys as saved;
 `pending_restart` in its answer, in the `PUT` answer and in `GET /api/v1/system` names the
@@ -71,7 +70,6 @@ Hand edits reach the running service like this:
 Set these before first real use:
 
 - `server.listen` — API listen address, in the file.
-- `wrapper.address` — the wrapper's URL ([Wrapper](#wrapper)), in Settings.
 - `database.path` — SQLite file (default `data/db/amdl.db`), in the file.
 - `download.downloads_dir` — where finished files go.
 - `logging.*` — level, stdout on or off, in-memory retention. There is no log file.
@@ -93,96 +91,66 @@ Settings.
 An install type that knows better first values than the example passes them to
 `amdl serve --init key=value` (repeatable): they are written into `config.yaml` only when
 `serve` creates it, keeping the example's comments, and validated first. The container
-image passes `server.listen=:18080` and `wrapper.address=http://host.docker.internal:12340`.
+image passes `server.listen=:18080`.
 Once the file exists it wins; startup logs each `--init` value the file differs from. The
 one exception: a `--init server.listen` that is not loopback rewrites a loopback
 `server.listen` in an existing file on every start, with a warning, since a loopback
 address cannot be reached from outside a container. Once rewritten, later starts change
 nothing.
 
-## Wrapper
+<a id="wrapper"></a>
 
-The `wrapper` section points the backend at the HTTP service that holds the Apple Music
-account sessions. All its keys apply after a restart.
+## Native Apple Music engine and accounts
 
-- `wrapper.address` is `http://host:port` or `https://host:port`, with an optional path
-  prefix for a reverse proxy; the default is `http://127.0.0.1:12340`. A bare `host:port`
-  fails startup. The scheme picks the transport: `http` is plaintext, `https` is TLS 1.2+
-  with the certificate and hostname verified against the system trust store. There is no
-  option to skip verification.
-- The URL is either a wrapper-lite or a wrapper-manager v2 in front of one. Both serve
-  manifests, lyrics, licenses and the decryption templates; only wrapper-manager has the
-  login API, so only it lets the console's Account page log in. The backend tells them
-  apart from `/status` and reports it as `login_supported` in
-  `GET /api/v1/wrapper/status`. Container setups for both are in
-  [Deployment](deployment.md#the-wrapper); what the backend asks of the wrapper is in
-  [Architecture](architecture.md#21-the-wrapper-and-decryption).
-- `wrapper.timeout_seconds` (default 30) bounds one wrapper HTTP request; a failed key
-  template request is retried up to three more times, 1, 2 and 4 seconds apart. A `/key` or
-  `/m3u8` waits at most ten times this for a free playback slot. A `/key` that runs out of
-  that wait skips the retries above, though the track's decrypt attempts
-  (`download.max_attempts`) still apply; a `/m3u8` falls back to the web manifest.
-  Decryption runs in the backend and has no wrapper timeout.
-- `wrapper.login_timeout_seconds` (default 120) bounds one console login request to a
-  wrapper-manager. A login that needs a two-step code takes two requests.
-- `wrapper.token` (default empty) is an optional key for a wrapper behind a gateway that
-  checks one, such as a Cloudflare Worker in front of a wrapper-manager, or a reverse
-  proxy. The backend sends it as `Authorization: Bearer <key>` on every wrapper request;
-  set the same key on the gateway (several backends may share one). `amdl wrapper keygen`,
-  or Generate in the desktop app's Connection settings, makes a strong one (32 random
-  bytes, base64url). It is a runtime key and write-only: `GET /config` shows a set key as
-  `...`, and `GET /wrapper/status` says `token_set`. A gateway that answers `401` fails
-  the wrapper requests with `wrapper_unauthorized` (not retried). Empty sends no header, as
-  a wrapper on the LAN expects.
-- A wrapper at `*.workers.dev` that times out or loses its connection gets a hint in the
-  error: mainland China blocks `workers.dev`, so bind a custom domain to the Worker and
-  set `wrapper.address` to it.
-- The wrapper may hold several accounts: a wrapper-manager holds at most 10. The backend
-  learns them from the wrapper's `/status` (a wrapper-manager lists them as instances) and
-  keeps one row per account, with its switches, in the database
-  ([Accounts](api.md#accounts)); the keys of `library_sync` and `apple_library` are shared
-  by all of them.
-- Simulate mode (below) skips the wrapper status check, so jobs can be submitted without one.
+AMDL embeds [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) directly in-process
+(`internal/wrapper#Open`), so `config.yaml` has **no `wrapper` section**. Legacy keys from
+external-wrapper releases (`wrapper.address`, `wrapper.token`, `wrapper.timeout_seconds`,
+`wrapper.login_timeout_seconds`, `wrapper.data_dir`) are retired: if present in an older
+`config.yaml`, startup logs a warning and ignores them, and the next Settings save removes
+them automatically.
+
+- **Account state & key cache**: In `amdl serve` / Docker, signed-in Apple Music accounts
+  are persisted in `accounts/` next to `database.path` (default `data/db/accounts/`, mode
+  `0700`/`0600`), and the disk FairPlay key cache is stored in `keys/` next to
+  `database.path` (`data/db/keys/`). In local/desktop/service mode (`internal/local#Dirs`),
+  accounts live under `AMDL/accounts/` beside `AMDL/server/`.
+- **Multi-account support**: The in-process engine holds up to 10 signed-in accounts
+  simultaneously across storefronts. Sign in via the Console/Desktop **Account** page or
+  `amdl wrapper login` (2FA supported directly). The backend keeps one row per account,
+  with its `library_sync` and `apple_library` switches, in SQLite
+  ([Accounts](api.md#accounts)); the schedule keys of `library_sync` and `apple_library`
+  are shared by all accounts.
+- **Simulate mode**: `simulate.enabled` skips the signed-in account check so jobs can be
+  submitted without signing in.
+- What the native engine supplies at runtime is documented in
+  [Architecture](architecture.md#21-native-apple-music-engine-and-decryption).
 
 ### The media-user-token
 
-Station downloads, private playlist covers, library sync and the Apple library cache (with
-the `in_apple_library` mark on search hits) need the Apple Music
-media-user-token of a subscribed account. Each account has its own: library sync and the
+Station downloads, private playlist covers, lyrics, library sync, and the Apple library
+cache (with the `in_apple_library` mark on search hits) need the Apple Music
+`media-user-token` of a subscribed account. Each account has its own: library sync and the
 Apple library use the token of the account they run for, and any other request uses the
 token of the active account that serves the request's storefront (the one with the lowest
-position when several do), else the default account's. With one, the backend also fetches lyrics and the
-AAC-LC playlist and license from Apple itself rather than through the wrapper
-([Download pipeline](download-pipeline.md#lyrics)); without one, the wrapper does that.
+position when several do), else the default account's.
 
-The wrapper holds each logged-in account's token and refreshes it itself; the backend
-never takes one from the user. It reads the token over HTTP: `GET /token?instance=<id>` on a
-wrapper-manager (the wrapper amdl runs itself, `amdl wrapper install`, is read this way
-too), `GET /token` on amdl's wrapper-lite fork, so it works for a wrapper on another machine
-or in another container with nothing to configure beyond `wrapper.address` and, behind a
-gateway, `wrapper.token`. Accounts come from the wrapper-manager's `/status` instances. The backend
-asks at startup, again a few seconds after the wrapper's own next refresh
-(`next_refresh_at`; at least one minute and at most one hour apart), after a console login
-or logout, and when Apple refuses the token.
+`amcore-hiro-go` exchanges each signed-in account's `media-user-token` natively in-process
+via Apple's signed-actions `/apiToken` → `createMusicToken` flow and persists it in that
+account's `session.json` (mode `0600`). `internal/usertoken#Provider` reads tokens directly
+in memory on demand, refreshing automatically near expiry or whenever Apple rejects a
+token (`401`/`403`) — with zero external HTTP polling or separate token service to
+configure.
 
-The backend keeps its own copy of the last token `GET /token` returned for each account, in
-`usertoken/` next to the database file (`wrapper-token.json` for the implicit account,
-`account-<id>.json` for another; directory mode 0700, file 0600). It lets the backend work
-on while the wrapper restarts. It is replaced by every new token, deleted when the wrapper
-answers that no account is logged in (`503`) or that it has no `GET /token` (`404`), and not
-used once `wrapper.address` points at another wrapper. The token is never logged and no API
-response carries it.
+If you want to supply a manual `media-user-token` for an account (as a fallback or
+override), set it via `PUT /api/v1/accounts/{account_id}/media-user-token`
+([Accounts](api.md#a-media-user-token-given-by-hand)). Manual overrides are kept in
+`usertoken/` next to the database file (mode `0600`), are never logged, and are never
+returned in any API response.
 
-A wrapper without `GET /token` (upstream wrapper-lite, older fork builds, a wrapper-manager
-that does not forward the route) answers `404`; the backend asks again only every 30
-minutes and has no token meanwhile. Albums, songs and playlists still download, with
-lyrics and AAC-LC licenses from the wrapper; stations, private playlist covers, library
-sync and the Apple library do not work.
-
-`catalog.default_storefront` applies only while no account is known: a fresh install before
-the first sign-in, or a backend without a wrapper or with `simulate.enabled`. Search,
-browse, record reads and links without a region then use it. Once an account exists, the
-default account's region wins, and `GET /api/v1/system` reports the effective value.
+`catalog.default_storefront` applies only while no account is signed in (or while
+`simulate.enabled` is true). Search, browse, record reads and links without a region then
+use it. Once an account exists, the default account's region wins, and
+`GET /api/v1/system` reports the effective value.
 
 ## Catalog tokens and the Hi-Res manifest
 
@@ -198,17 +166,18 @@ language. Set an explicit language tag (such as `en-US`, `zh-Hans_CN`, or `ja-JP
 first download if you want a fixed language across storefronts; changing it later renames what
 new downloads write, so the "already downloaded" check misses files saved under the old names.
 
-The Enhanced HLS master playlist normally comes from the catalog response (`enhancedHls`).
-The web player's playlist can leave out a Hi-Res track's higher ALAC renditions that the
-wrapper's device manifest lists: an 88.2, 96 or 192 kHz stream may be missing while 48 kHz
-is there, and nothing in the playlist says so. So a track with the `hi-res-lossless` audio
-trait takes the device manifest from the wrapper (`/m3u8`) when `download.alac_max_sample_rate`
-is above 48000 or is 0 or less (no ceiling) and the codec is ALAC. From 1 to 48000, for Atmos
-and AAC, and for any other track, the catalog playlist is used and the wrapper is not asked, because the wrapper serves
-`/m3u8` and `/key` from one lock. The answer is remembered per storefront and song for 12
-hours (at most 1024 songs), and dropped as soon as the playlist it points to fails to load.
-If the wrapper cannot supply a manifest the track keeps the catalog playlist and may be
-capped at 48 kHz. `download.alac_max_sample_rate` then picks from whichever playlist was read.
+The Enhanced HLS master playlist normally comes from the catalog response
+(`extendedAssetUrls.enhancedHls`). The web player's playlist can leave out a Hi-Res track's
+higher ALAC renditions (88.2, 96 or 192 kHz) that Apple's device manifest lists, while
+leaving 48 kHz in place. So a track with the `hi-res-lossless` audio trait fetches its
+device manifest in-process via `amcore-hiro-go`'s native `subPlaybackDispatch` (`M3U8`)
+when `download.alac_max_sample_rate` is above 48000 or is 0 or less (no ceiling) and the
+codec is ALAC (as well as for `he` or tracks lacking a catalog `enhancedHls`). From 1 to
+48000, and for non-Hi-Res ALAC, Atmos and standard AAC, the catalog playlist is reused
+directly without a `subPlaybackDispatch` call (falling back to the native device manifest
+only if needed). Native manifest lookups are deduplicated in flight and cached in memory
+with LRU eviction; `download.alac_max_sample_rate` and `download.alac_max_bit_depth` then
+pick from whichever playlist was read.
 
 `catalog.motion_artwork_enabled` (default `true`) controls the lookup of Apple's animated
 album covers. When on, one extra `amp-api` request per album runs out of band on a context
@@ -221,18 +190,19 @@ Saving animated cover files to disk (`download.motion_cover_files`, default `[]`
 for albums, library single songs, and Apple curated playlists even if UI animated-cover
 lookups are off.
 
-`catalog.proxy` (default empty) routes Apple Music catalog and control-plane HTTP requests
-— `music.apple.com` web-token scraping, `amp-api.music.apple.com` metadata/search/lyrics/library
-sync, `play.music.apple.com`/`play.itunes.apple.com` web playback and license requests, and
-cover artwork — through an `http://`, `https://`, `socks5://`, or `socks5h://` proxy (Go
+`catalog.proxy` (default empty) routes Apple Music control-plane HTTP requests —
+`music.apple.com` web-token scraping, `amp-api.music.apple.com` metadata/search/lyrics/library
+sync, cover artwork, and the in-process native engine's `play/buy/init.itunes.apple.com`
+requests (account login/2FA, `subPlaybackDispatch`, FairPlay `/music/fps` key delivery, and
+token exchange) — through an `http://`, `https://`, `socks5://`, or `socks5h://` proxy (Go
 resolves hostnames on the proxy side for both `socks5` and `socks5h`). It is primarily meant
-for cloud/VPS hosts whose datacenter IPs hit `503` or rate limits on `amp-api.music.apple.com`
-(for example `socks5://127.0.0.1:40000` with a local Cloudflare WARP proxy, or
+for cloud/VPS hosts whose datacenter IPs hit `503` or rate limits on Apple control-plane
+endpoints (for example `socks5://127.0.0.1:40000` with a local Cloudflare WARP proxy, or
 `socks5://warp:1080` with the Compose WARP sidecar; see
 [Deployment](deployment.md#catalog-proxy-cloudflare-warp)). Media CDN audio transfers
-(`download.media_cdn_ip`) and wrapper requests are never routed through `catalog.proxy`.
+(`download.media_cdn_ip`) are never routed through `catalog.proxy`.
 When empty, the backend keeps Go's standard `HTTP_PROXY`/`HTTPS_PROXY` environment behavior
-(direct connections when unset). It is a runtime key: changing it evicts idle catalog
+(direct connections when unset). It is a runtime key: changing it evicts idle control-plane
 connections and applies to the next request without a restart. Both `catalog.proxy` and
 `download.media_cdn_ip` offer a **Test** button in Settings (`POST /api/v1/config/test-network`)
 that probes the candidate value without saving it; click **Save** after verifying to apply
@@ -242,15 +212,15 @@ and a `PUT` sending that redacted URL back keeps the saved credentials.
 ## Simulate mode
 
 `simulate.enabled` runs the pipeline without downloading or decrypting anything: no
-output file, and the wrapper decryptor status check is skipped so jobs can be
-submitted without a running wrapper. Catalog metadata and Enhanced HLS media selection
-still run for real, so titles, artwork and the reported bit depth / sample rate / bitrate
-are authentic and selection failures fall back through `quality_priority` exactly like a
-real download. Every API response, status, progress breakdown and SSE event matches a real
-job. Transfer speed is randomised between `min_speed_kbps` and `max_speed_kbps`; raise
-both for a Hi-Res album to finish in seconds. A
-simulated run records its slots as downloaded like a real one, across restarts, but writes
-no file, so a disk check (`POST /api/v1/library/check`) finds them missing.
+output file, and the signed-in account check is skipped so jobs can be submitted without
+signing into Apple Music. Catalog metadata and Enhanced HLS media selection still run for
+real, so titles, artwork and the reported bit depth / sample rate / bitrate are authentic
+and selection failures fall back through `quality_priority` exactly like a real download.
+Every API response, status, progress breakdown and SSE event matches a real job. Transfer
+speed is randomised between `min_speed_kbps` and `max_speed_kbps`; raise both for a Hi-Res
+album to finish in seconds. A simulated run records its slots as downloaded like a real
+one, across restarts, but writes no file, so a disk check (`POST /api/v1/library/check`)
+finds them missing.
 
-Without a running wrapper a Hi-Res track keeps the catalog playlist, which may lack its
+Without a signed-in account a Hi-Res track keeps the catalog playlist, which may lack its
 88.2 kHz and higher ALAC renditions.

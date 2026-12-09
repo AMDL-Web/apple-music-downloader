@@ -3,6 +3,8 @@ package config
 import (
 	"runtime"
 	"time"
+
+	amcore "github.com/SyngUp/amcore-hiro-go"
 )
 
 // Config is the whole service configuration, one field per top-level section
@@ -82,29 +84,24 @@ type LoggingConfig struct {
 	BufferSize int    `yaml:"buffer_size" json:"buffer_size"`
 }
 
-// WrapperConfig is the wrapper-lite connection. Address is an http:// or
-// https:// URL; https uses TLS 1.2+ and verifies the certificate; amdl also
-// asks it for the account's media-user-token (GET /token). Token is a key sent as a bearer token on every wrapper request, for a
-// wrapper behind a gateway or reverse proxy; empty sends none
-// (internal/wrapper#WithToken).
+// WrapperConfig configures an optional decrypt-only remote wrapper backend
+// (SyngUp/wrapper wrapper-lite, multi-region relays, or AMDL-Web/native-lite).
+// When Address is non-empty, ready local Hiro accounts serve their own
+// storefronts first, and storefronts covered only by the remote wrapper route
+// directly to it. Empty Address runs purely in-process. All fields are
+// runtime-mutable and take effect immediately without a server restart.
 type WrapperConfig struct {
-	Address             string `yaml:"address" json:"address"`
-	Token               string `yaml:"token" json:"token"`
-	TimeoutSeconds      int    `yaml:"timeout_seconds" json:"timeout_seconds"`
-	LoginTimeoutSeconds int    `yaml:"login_timeout_seconds" json:"login_timeout_seconds"`
+	// Address is the remote wrapper base URL ("http://..." or "https://...").
+	// Embedded URL userinfo (such as "https://<key>@wrapper.example.com") is supported
+	// and automatically extracted into Bearer auth. Empty disables remote use.
+	Address string `yaml:"address" json:"address"`
+	// Token is an optional Bearer API key sent on every remote wrapper request.
+	Token string `yaml:"token" json:"token"`
+	// TimeoutSeconds bounds one remote wrapper HTTP request (defaults to 30).
+	TimeoutSeconds int `yaml:"timeout_seconds" json:"timeout_seconds"`
 }
 
-// LoginTimeout bounds a wrapper login including its 2FA step; values <= 0 fall
-// back to 120 seconds.
-func (c WrapperConfig) LoginTimeout() time.Duration {
-	if c.LoginTimeoutSeconds <= 0 {
-		return 120 * time.Second
-	}
-	return time.Duration(c.LoginTimeoutSeconds) * time.Second
-}
-
-// Timeout bounds one wrapper HTTP request; values <= 0 fall back to 30
-// seconds.
+// Timeout bounds one remote wrapper HTTP request; values <= 0 fall back to 30s.
 func (c WrapperConfig) Timeout() time.Duration {
 	if c.TimeoutSeconds <= 0 {
 		return 30 * time.Second
@@ -132,13 +129,13 @@ type CatalogConfig struct {
 	// fields, which clients already have to handle — an album without an
 	// animated cover looks the same.
 	MotionArtworkEnabled bool `yaml:"motion_artwork_enabled" json:"motion_artwork_enabled"`
-	// Proxy routes Apple Music catalog/control-plane HTTP requests
-	// (music.apple.com, amp-api.music.apple.com, play.*.apple.com, artwork)
-	// through an HTTP, HTTPS, SOCKS5, or SOCKS5h proxy such as a local
-	// Cloudflare WARP proxy (for example "socks5://127.0.0.1:40000" or
-	// "socks5://warp:1080"). Media CDN transfers and wrapper traffic are not
-	// affected. Empty uses the process environment proxy settings (or direct
-	// connections when none are set).
+	// Proxy routes Apple Music control-plane HTTP requests (catalog, amp-api,
+	// artwork, and in-process native playback/key/account requests to
+	// play/buy/init.itunes.apple.com) through an HTTP, HTTPS, SOCKS5, or SOCKS5h
+	// proxy such as a local Cloudflare WARP proxy (for example
+	// "socks5://127.0.0.1:40000" or "socks5://warp:1080"). Media CDN transfers
+	// are not affected. Empty uses the process environment proxy settings (or
+	// direct connections when none are set).
 	Proxy string `yaml:"proxy" json:"proxy"`
 }
 
@@ -196,26 +193,37 @@ type DownloadConfig struct {
 	ALACMaxBitDepth    int      `yaml:"alac_max_bit_depth" json:"alac_max_bit_depth"`
 	CheckIntegrity     bool     `yaml:"check_integrity" json:"check_integrity"`
 	// ALACEscapeRepair controls how upstream-damaged Apple Music ALAC escape
-	// frames are repaired when CheckIntegrity is enabled:
+	// frames are handled when CheckIntegrity is enabled:
+	//   - "none": keep decrypted ALAC packets bit-identical without patching
+	//     terminators or concealing tail samples (upstream damage warnings
+	//     are still reported).
 	//   - "end_only" (default): patch TYPE_END + zero padding only, preserving
 	//     Apple's source sample bytes untouched.
-	//   - "conceal": opt-in two-sided AR24 single-sample click concealment on
-	//     overwritten escape tails (perceptually smooth, lossy) before patching
-	//     TYPE_END. Upstream damage warnings are always persisted either way.
+	//   - "conceal": opt-in bilateral VAR(16)/AR24 single-sample click
+	//     concealment on overwritten escape tails (perceptually smooth, lossy)
+	//     before patching TYPE_END. Upstream damage warnings are always
+	//     persisted either way.
 	ALACEscapeRepair string `yaml:"alac_escape_repair" json:"alac_escape_repair"`
 	// MediaCDNIP pins Apple's media CDN hostnames (aod/audio/mvod.itunes.apple.com)
 	// to a specific IPv4 or IPv6 edge address while preserving TLS SNI and the
 	// HTTP Host header. Empty uses normal DNS resolution.
 	MediaCDNIP string `yaml:"media_cdn_ip" json:"media_cdn_ip"`
+	// RadioDurationSeconds bounds how many seconds of audio a live radio
+	// station recording captures (1..3600). Default: 30.
+	RadioDurationSeconds int `yaml:"radio_duration_seconds" json:"radio_duration_seconds"`
 }
 
 const (
+	// ALACEscapeRepairNone leaves decrypted ALAC packets completely untouched
+	// (no TYPE_END patching and no concealment) while still verifying integrity
+	// and reporting upstream-damaged escape frames.
+	ALACEscapeRepairNone = "none"
 	// ALACEscapeRepairEndOnly patches only the ALAC TYPE_END terminator and
 	// trailing zero padding on damaged escape frames without modifying PCM bits.
 	ALACEscapeRepairEndOnly = "end_only"
-	// ALACEscapeRepairConceal runs opt-in two-sided AR24 single-sample error
-	// concealment on damaged escape-frame tails to suppress audible impulse
-	// clicks before writing TYPE_END and zero padding.
+	// ALACEscapeRepairConceal runs opt-in bilateral VAR(16)/AR24 single-sample
+	// error concealment on damaged escape-frame tails to suppress audible
+	// impulse clicks before writing TYPE_END and zero padding.
 	ALACEscapeRepairConceal = "conceal"
 )
 
@@ -238,14 +246,11 @@ const (
 // max_parallel_downloads and catalog.max_parallel_requests they are not keys:
 // one install has no reason to tune them.
 const (
-	// MaxParallelWrapperRequests bounds wrapper lyrics, web playback and
-	// license requests across all jobs: the ones made while the backend has no
-	// usable media-user-token to send them to Apple itself. /key and /m3u8
-	// have their own, smaller bound in internal/wrapper. It is small because
-	// wrapper-lite answers on 8 threads that every open connection holds (see
-	// internal/wrapper#connectionLimit); one lyrics request takes about a
-	// second, so 4 still fetch an album's lyrics in a few seconds.
-	MaxParallelWrapperRequests = 4
+	// MaxParallelWrapperRequests reflects amcore's per-account StoreGate
+	// concurrency limit for native subPlaybackDispatch (/m3u8) and FairPlay
+	// /music/fps key delivery requests, exposed in GET /api/v1/system/info
+	// under pools.wrapper_requests.
+	MaxParallelWrapperRequests = amcore.DefaultStoreMaxParallel
 	// CatalogRequestsPerSecond and CatalogRequestBurst are the token bucket
 	// shared by authenticated Catalog API and amp-api requests.
 	CatalogRequestsPerSecond = 10
@@ -277,9 +282,7 @@ func Default() Config {
 		Server:   ServerConfig{Listen: "127.0.0.1:18080"},
 		Database: DatabaseConfig{Path: "data/db/amdl.db"},
 		Logging:  LoggingConfig{Level: "info", Console: true, AccessLog: false, BufferSize: 2000},
-		Wrapper: WrapperConfig{
-			Address: "http://127.0.0.1:12340", TimeoutSeconds: 30, LoginTimeoutSeconds: 120,
-		},
+		Wrapper:  WrapperConfig{Address: "", Token: "", TimeoutSeconds: 30},
 		Catalog: CatalogConfig{
 			DefaultStorefront: "cn", Language: "",
 			MaxParallelRequests:  16,
@@ -289,7 +292,7 @@ func Default() Config {
 			Proxy:                "",
 		},
 		Download: DownloadConfig{
-			QualityPriority: []string{"alac", "aac-lc"}, CodecAlternative: true,
+			QualityPriority: []string{"alac", "aac"}, CodecAlternative: true,
 			MaxRunningJobs: 3, MaxParallelDownloads: 16, MaxAttempts: 3, GiveUpAfterRuns: 3,
 			ProgressEventIntervalMS: 500,
 			DownloadsDir:            "data/downloads",
@@ -303,8 +306,9 @@ func Default() Config {
 			MotionCoverFiles: []string{}, MotionCoverQuality: "hevc",
 			EmbedLyrics: true, LyricsFiles: []string{}, LyricsTiming: "line", LyricsExtras: []string{},
 			ALACMaxSampleRate: 192000, ALACMaxBitDepth: 24, CheckIntegrity: true,
-			ALACEscapeRepair: ALACEscapeRepairEndOnly,
-			MediaCDNIP:       "",
+			ALACEscapeRepair:     ALACEscapeRepairEndOnly,
+			MediaCDNIP:           "",
+			RadioDurationSeconds: 30,
 		},
 		Simulate: SimulateConfig{Enabled: false, MinSpeedKBps: 512, MaxSpeedKBps: 4096},
 		// Off by default: this is the one feature that creates download jobs

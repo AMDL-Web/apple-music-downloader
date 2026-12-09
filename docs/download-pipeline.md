@@ -17,7 +17,7 @@ queued → resolving → waiting_download → downloading → waiting_decrypt
 
 <p align="center">
   <img src="./assets/track-download.svg" width="100%"
-       alt="Statechart of one track: resolve, then per codec a fetch phase (choose a manifest, claim the output path, launch concurrent cover and lyrics enrichment in the background alongside adaptive 4-stream Range download with tail hedging and key prefetch) and a decrypt/mux phase (decrypt in-process with amcore-go/fairplay hardware AES, pure-Go progressive M4A mux with inline packet verification, pure-Go layout verify, join cover/lyrics enrichment, fast tail-moov tag, atomic move), falling back to the next codec when a phase runs out of attempts; ends completed, skipped_existing, failed or cancelled">
+       alt="Statechart of one track: resolve, then per codec a fetch phase (choose a manifest, claim the output path, launch concurrent cover and lyrics enrichment in the background alongside adaptive 4-stream Range download with tail hedging and key prefetch) and a decrypt/mux phase (decrypt in-process with amcore-hiro-go/fairplay hardware AES, pure-Go progressive M4A mux with inline packet verification, pure-Go layout verify, join cover/lyrics enrichment, fast tail-moov tag, atomic move), falling back to the next codec when a phase runs out of attempts; ends completed, skipped_existing, failed or cancelled">
 </p>
 
 Terminal item states are `completed`, `failed`, `skipped_existing` and `cancelled`.
@@ -76,16 +76,9 @@ handled in-process in pure Go.
 ## Retries and codec fallback
 
 - `download.quality_priority` — the ordered codec fallback chain. Supported:
-  `alac`, `aac`, `aac-binaural`, `aac-downmix`, `ec3`, `ac3`, `aac-lc`. Default:
-  `["alac", "aac-lc"]`.
-- `aac-lc` is an explicit, selectable/orderable codec in `quality_priority` rather than a
-  hidden implicit fallback. Existing `config.yaml` files are honored literally on upgrade
-  (never rewritten); list `"aac-lc"` in `quality_priority` if you want lossy 256 kbps
-  WebPlayback fallback. Its playlist and Widevine license come from the web player's
-  `play.music.apple.com` (`webPlayback`) and `play.itunes.apple.com`
-  (`acquireWebPlaybackLicense`), asked by the backend with the media-user-token, or from
-  the wrapper's `/webplayback` and `/license` when it has none or Apple refuses it
-  (`failureType`, `401`, `403`). Other failures follow the attempt budget below.
+  `alac`, `aac`, `he`, `xhe`, `aac-binaural`, `aac-downmix`, `he-binaural`, `he-downmix`,
+  `ec3`, `ac3`. Default: `["alac", "aac"]`. (Legacy `"aac-lc"` entries in older
+  `config.yaml` files are automatically migrated to `"aac"` on load.)
 - `download.codec_alternative` — whether to walk the remaining codecs in
   `download.quality_priority` in order after a codec is unavailable or exhausts retries
   (never appending unlisted codecs). Off means only the first codec is tried.
@@ -118,16 +111,17 @@ where in a file each sits:
 - A damaged ALAC escape-frame tail or malformed packet terminator: a single packet,
   anywhere in the track. Apple Music's server-side ALAC packager overwrites the final 4
   bytes of uncompressed escape frames (23 bits of the last PCM sample plus the 3-bit
-  `TYPE_END` and 6 zero pad bits) with heap metadata. `amcore-go/mp4` inspects every
+  `TYPE_END` and 6 zero pad bits) with heap metadata. `amcore-hiro-go/mp4` inspects every
   ALAC packet, enforcing strict `111` + zero padding on escape frames to catch both
   missing-END frames and "invisible" frames whose overwritten tail still leaves `111`
   with non-zero padding (which FFmpeg decodes silently). Affected packets are patched
-  in place to restore decodability, an `alac_repaired` warning event is emitted, and the
+  in place to restore decodability (unless `download.alac_escape_repair: "none"` keeps
+  decrypted packets bit-identical), an `alac_repaired` warning event is emitted, and the
   exact damage metadata (`alac_damage`: frame counts, indices, timestamps, and whether
   opt-in concealment ran) is persisted on both `run_items` and `files` because the
   overwritten source tail samples cannot be recovered (the resulting file is playable, not
   bit-perfect lossless). Setting `download.alac_escape_repair: "conceal"` (default
-  `"end_only"`) enables opt-in pure-Go two-sided AR24 single-sample interpolation on
+  `"end_only"`) enables opt-in pure-Go bilateral VAR(16)/AR24 single-sample interpolation on
   damaged escape tails to suppress audible impulse clicks while keeping the persisted
   source-damage warning.
 - Garbage from the first frame on, such as a stale fragment data offset or corrupt
@@ -156,58 +150,39 @@ Playlists and manifests keep a 30-second limit on the whole request.
 A checkpoint resumes with `Range`/`If-Range`: a resumed response is used only when its
 `Content-Range` and validator prove it belongs to the bytes already held, and a server
 that ignores the range restarts the transfer from zero rather than mixing two
-representations. AAC-LC's in-memory transfer never resumes; its retry starts over.
+representations.
 
 ## Concurrency
 
 All pools are process-wide, shared across every job, sized at startup, and not shared
 between backend replicas. The three config keys need a restart to change; the rest are
 fixed sizes in `internal/config` (`MaxParallelDecrypts`, `MaxParallelWrapperRequests`,
-`CatalogRequestsPerSecond`, `CatalogRequestBurst`) and `amcore-go/wrapper`
-(`DefaultPlaybackLimit`, `DefaultManifestLimit`, wired by `internal/wrapper#NewClient`).
-A `/key` or `/m3u8` gives up after waiting 10 wrapper request timeouts for its permits,
-however often higher-priority requests overtake it.
-
-The wrapper pools are small because of how wrapper-lite serves HTTP: a fixed set of
-threads, each held by one connection until that connection has been idle for 30 seconds.
-A request sent on a connection beyond them is not read until one idles out, which takes
-as long as the default request timeout. The `amcore-go/wrapper` client therefore keeps
-no more connections than the wrapper permits plus one `/status` call
-(`DefaultConnectionLimit`), which leaves a thread for another client, and closes an idle
-one after a few seconds (`DefaultIdleConnTimeout`).
+`CatalogRequestsPerSecond`, `CatalogRequestBurst`) and `amcore-hiro-go`'s per-account
+`StoreGate` (wired by `internal/wrapper#Open`).
 
 | Pool | Size | Bounds |
 | --- | ---: | --- |
 | `download.max_running_jobs` | 3 (default) | Worker slots — concurrently running jobs |
 | `download.max_parallel_downloads` | 16 (default) | Encrypted media transfers in flight |
 | Decrypts | CPUs (`GOMAXPROCS`) | Tracks in the decrypt stage, and the goroutines decrypting their samples |
-| Wrapper requests | 4 | Wrapper lyrics, web playback and license requests, sent only without a usable media-user-token |
-| Wrapper playback requests | 2 | Wrapper `/key` and `/m3u8`, which wrapper-lite answers one at a time |
-| Wrapper manifest requests | 1 | Wrapper `/m3u8`, and `/key` fetched ahead of need, holding or waiting for a playback permit, so they never hold both |
-| `catalog.max_parallel_requests` | 16 (default) | Apple control-plane HTTP: Catalog API, web token, HLS manifests, artwork, web playback and licenses |
-| Catalog rate | 10 per second | Sustained authenticated amp-api and `play.*` rate |
+| Native store requests (`pools.wrapper_requests`) | 4 per account | Per-account `amcore-hiro-go` `StoreGate` concurrency for native `subPlaybackDispatch` manifests and FairPlay `/music/fps` key delivery |
+| `catalog.max_parallel_requests` | 16 (default) | Apple control-plane HTTP: Catalog API, web token, HLS manifests, artwork, and lyrics |
+| Catalog rate | 10 per second | Sustained authenticated amp-api rate |
 | Catalog burst | 16 | Token-bucket burst for the same traffic |
 
-Decryption runs in the backend via hardware AES-128-CBC (`amcore-go/fairplay`, no runtime
-white-box path): `/key` returns a compact AES-128-CBC key from `native-lite` (or a legacy
-wrapper-lite template resolved once to verified AES-128-CBC on parse), cached across jobs
-(`templateCacheSize` entries; the prefetch key is kept for the life of the process), so
-each key costs one `/key` request.
-wrapper-lite answers `/key` and `/m3u8` one at a time, a couple of seconds each, while
-decrypting a track with its cached key takes milliseconds. So once a track holds
-its in-flight permit, its keys are fetched in the background while its media downloads
-(`internal/media#keyPrefetch`, `internal/wrapper#Client.PrefetchKeys`), and a downloaded
-track whose keys are not in yet stays `waiting_decrypt`, without a decrypt permit, until
-they are. The fetch belongs to the codec attempt, so a transfer retry does not ask
-again. A key fetched ahead of need waits in the manifest lane behind every queued
-`/m3u8` of its job and older jobs (`internal/wrapper#Client.PrefetchKeys` /
-`internal/wrapper#Client.PrepareKeys` over `amcore-go/wrapper`): a track
-cannot start its download before its stream is chosen, and its key is only needed once
-that download ends. When the track's download ends first, the decrypt stage's wait takes
-the key out of that lane to compete at the track's own rank. An album's tracks then
-queue for their keys during the transfers instead of one after another at the decrypt
-stage, but the wrapper still answers one key at a time, so on a fast link the tracks of
-an album finish about one key apart.
+Decryption runs directly in-process via hardware-accelerated AES-128-CBC
+(`amcore-hiro-go/fairplay`, zero-CGO Plan 9 AVX-512 VAES / AVX2 VAES / AES-NI / ARMv8
+Crypto kernels, with pure-Go fallback): for each FairPlay `skd://` key URI,
+`amcore-hiro-go` performs SPC v2 / CKC acquisition directly against Apple's FPS endpoint
+and caches the unwrapped content key in memory and on disk (`KeyStore` under `keys/`)
+across jobs and restarts, so repeated or retried tracks reuse cached keys with zero extra
+network round-trips. Once a track holds its in-flight permit, its uncached keys are
+fetched in the background while its media downloads (`internal/media#keyPrefetch`,
+`internal/wrapper#Client.PrefetchKeys`), queued at lower `StoreGate` priority
+(`ampapi.WithPriority`) so decrypt-ready `PrepareKeys`/`Key` calls cut ahead of
+speculative background prefetches. The fetch belongs to the codec attempt, so a transfer
+retry does not ask again; a downloaded track whose keys are not in yet stays
+`waiting_decrypt`, without holding a decrypt permit, until they arrive.
 Media already downloaded but not yet decrypted is additionally held back by internal
 in-flight backpressure — with `D` download and `X` decrypt permits the internal in-flight
 ceiling is `D+X`.
@@ -240,11 +215,6 @@ retry or a restart, and belongs to its job: a failed or recoverable job keeps it
 retry, while a completed, cancelled or deleted job removes it. Pointing `temp_dir` at a
 tmpfs keeps the checkpoints in RAM, which then has to hold that peak.
 
-AAC-LC WebPlayback has no checkpoint: its encrypted track stays in memory as the retry
-buffer (at most 512 MiB) and the decrypted output streams straight into the pure-Go
-progressive M4A muxer. The Widevine parser may still hold decoded track structures until
-that stream completes.
-
 2.0 removed `download.memory_mode`, whose `high` value kept each encrypted track in RAM
 instead of a checkpoint;
 [benchmarks.md](benchmarks.md#memory-modes-after-in-process-decryption) has the measurements
@@ -263,17 +233,14 @@ empty, when Apple has one) and the romanization, or
 Apple's plain text when that is all there is, always from the storefront of the account
 whose media-user-token it carries.
 
-- With a media-user-token ([Configuration](configuration.md#the-media-user-token)), the
-  backend asks amp-api's `syllable-lyrics` itself, after reading the account's storefront
-  from `/v1/me/storefront` once per token. Apple answers a song without lyrics and a
-  refused token with the same `404`, so a `404`, a `401` or `403`, an answer with no
-  lyrics document, or an unreadable storefront hands the request to the wrapper as below;
-  a `5xx`, `429` or timeout is retried like any other required read
-  (`download.max_attempts`).
-- Otherwise the wrapper's `/lyrics` with `syllable=1`, which answers from its own account's
-  storefront. A song with only plain-text lyrics has no such document there, so a `404`
-  asks once more with `syllable=0`, which falls back to the plain text; a second `404` is
-  final and not retried.
+- With a `media-user-token` ([Configuration](configuration.md#the-media-user-token)), the
+  backend asks `amp-api`'s `syllable-lyrics` directly (`internal/media#playbackClient`),
+  sharing the catalog gate and `catalog.proxy`. If Apple rejects the token (`401`/`403`)
+  or returns an unproven `404` (before the token has recently succeeded on lyrics), the
+  request falls back to the in-process native engine (`amcore.Manager.Lyrics`), which can
+  force-refresh the `media-user-token` and retry once (with plain-text fallback when a
+  song has no syllable-timed document). `5xx`, `429` or timeouts are retried like any
+  other required read (`download.max_attempts`).
 
 Everything else is derived from that one document:
 
@@ -281,7 +248,7 @@ Everything else is derived from that one document:
 - `download.lyrics_files` — sidecars next to the audio: `lrc` (the same LRC as the tag)
   and `ttml` (Apple's document unchanged, which keeps word timing, the translation, the
   romanization, background vocals and duet voices). A song with only plain-text lyrics
-  gets no `.ttml`, whether the wrapper sends bare text or a TTML document marked
+  gets no `.ttml`, even when Apple wraps it in a TTML document marked
   `itunes:timing="None"`.
 - `download.lyrics_timing` — `line` stamps each LRC line; `word` writes enhanced LRC
   (`[mm:ss.xx]<mm:ss.xx>word <mm:ss.xx>word<mm:ss.xx>`). Songs Apple does not time word by
@@ -300,13 +267,12 @@ without lyrics and the item's status explains why. Each item also carries a
 Enhanced HLS media selection run for real, and then the same pipeline code runs as for
 a real download: the same statuses, progress bands, status messages, events, retries
 and codec fallback. Only the backend's work is pretended: transfers and decryption are
-paced by a speed drawn from `simulate.min_speed_kbps`..`max_speed_kbps`, the AAC-LC
-WebPlayback asset, cover art and lyrics are stand-ins, and nothing is written, deleted
-or run (no wrapper). An output that already exists on disk is still reported
-as skipped (with `download.overwrite_existing`, as downloaded again), and simulate mode
-never deletes or replaces a real file. A simulated run
-records its slots as downloaded like a real one, so a disk check finds their files
-missing.
+paced by a speed drawn from `simulate.min_speed_kbps`..`max_speed_kbps`, cover art and
+lyrics are stand-ins, and nothing is written, deleted or sent to Apple's playback/key
+endpoints (no signed-in account required). An output that already exists on disk is still
+reported as skipped (with `download.overwrite_existing`, as downloaded again), and
+simulate mode never deletes or replaces a real file. A simulated run records its slots as
+downloaded like a real one, so a disk check finds their files missing.
 
 ## Output paths
 

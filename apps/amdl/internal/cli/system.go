@@ -6,13 +6,10 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
-	"runtime"
 	"sort"
 	"strings"
-	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -25,7 +22,6 @@ import (
 	"amdl/internal/local"
 	"amdl/internal/server"
 	"amdl/internal/sysproc"
-	"amdl/internal/wrapperhost"
 )
 
 func version() string { return buildinfo.Version }
@@ -218,8 +214,6 @@ func serveCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 	onLocal := fs.Bool("local", false, "use this machine's local files, the desktop app's, instead of --config and --hooks")
 	background := fs.Bool("background", false, "with --local: log to the log file instead of the terminal, as amdl service runs it")
 	listen := fs.String("listen", "", "with --local: the loopback address to listen on (default a free port)")
-	wrapperDir := fs.String("wrapper-dir", "", "run a managed native-lite wrapper in this directory (for all-in-one server/container installs)")
-	wrapperBundle := fs.String("wrapper-bundle", "", "with --wrapper-dir: native-runtime archive or directory imported when missing or updated")
 	var seeds []config.Seed
 	fs.Func("init", "key=value written into config.yaml when serve creates it; repeatable (a loopback server.listen in an existing file is also rewritten to a server.listen given here)", func(s string) error {
 		seed, err := config.ParseSeed(s)
@@ -230,35 +224,19 @@ func serveCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 	})
 	return func(e *env, args []string) error {
 		if len(args) > 0 {
-			return usageErr("usage: amdl serve [--config path] [--hooks path] [--init key=value]... [--wrapper-dir dir [--wrapper-bundle path]] | amdl serve --local [--background] [--listen addr]")
+			return usageErr("usage: amdl serve [--config path] [--hooks path] [--init key=value]... | amdl serve --local [--background] [--listen addr]")
 		}
 		if *onLocal {
 			if len(seeds) > 0 {
 				return usageErr("--init goes without --local; the local backend writes its own config.yaml")
-			}
-			if *wrapperDir != "" || *wrapperBundle != "" {
-				return usageErr("--wrapper-dir and --wrapper-bundle go without --local; --local manages its own wrapper directory")
 			}
 			return serveLocal(e, *background, *listen, !*noConsole)
 		}
 		if *background || *listen != "" {
 			return usageErr("--background and --listen go with --local; elsewhere server.listen in the config sets the address")
 		}
-		if *wrapperBundle != "" && *wrapperDir == "" {
-			return usageErr("--wrapper-bundle requires --wrapper-dir")
-		}
 		opts := serveOptions(e.Getenv, *cfg, *hooks, !*noConsole)
 		opts.Init = seeds
-		if *wrapperDir != "" {
-			host, stopHost, err := startManagedWrapper(e.ctx, *wrapperDir, *wrapperBundle)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "amdl managed wrapper failed: %v\n", err)
-				return &cliError{Code: "serve_failed", Message: err.Error(), exit: exitInternal}
-			}
-			defer stopHost()
-			opts.WrapperHost = host
-			opts.Init = withSeed(opts.Init, config.Seed{Key: "wrapper.address", Value: host.URL()})
-		}
 		if err := runRestarting(e.ctx, opts); err != nil {
 			if !server.Logged(err) {
 				fmt.Fprintf(os.Stderr, "amdl backend failed: %v\n", err)
@@ -296,7 +274,7 @@ func serveLocal(e *env, background bool, listen string, withConsole bool) error 
 	if err != nil {
 		return err
 	}
-	b := local.Backend{Dirs: dirs, Wrapper: e.wrapper, LogOutput: os.Stdout, ManageWrapper: true}
+	b := local.Backend{Dirs: dirs, LogOutput: os.Stdout}
 	if withConsole {
 		b.Console = console.Handler()
 	}
@@ -310,9 +288,6 @@ func serveLocal(e *env, background bool, listen string, withConsole bool) error 
 		sysproc.DetachConsole()
 	}
 	err = b.Serve(e.ctx, or(listen, "127.0.0.1:0"))
-	if errors.Is(err, local.ErrNoWrapper) {
-		return errNoWrapper()
-	}
 	if err != nil {
 		fmt.Fprintf(b.LogOutput, "amdl backend failed: %v\n", err)
 		return &cliError{Code: "serve_failed", Message: err.Error(), exit: exitInternal}
@@ -357,77 +332,4 @@ func or(a, b string) string {
 		return a
 	}
 	return b
-}
-
-const managedWrapperStopTimeout = 20 * time.Second
-
-func startManagedWrapper(ctx context.Context, dir, bundle string) (*wrapperhost.Supervisor, func(), error) {
-	if !wrapperhost.NativeLiteHost(runtime.GOOS, runtime.GOARCH) {
-		return nil, nil, fmt.Errorf("managed native-lite wrapper is not supported on %s/%s", runtime.GOOS, runtime.GOARCH)
-	}
-	h := wrapperhost.Home{Dir: dir}
-	if bundle != "" {
-		in, updated, err := h.EnsureNativeLiteBundle(bundle, runtime.GOOS, runtime.GOARCH, time.Now())
-		if err != nil {
-			return nil, nil, fmt.Errorf("prepare native-lite runtime from %s: %w", bundle, err)
-		}
-		if updated {
-			fmt.Fprintf(os.Stderr, "managed native-lite runtime ready id=%s port=%d\n", in.ID, in.Port)
-		}
-	}
-	in, err := h.Current()
-	if err != nil {
-		return nil, nil, fmt.Errorf("no native-lite runtime installed in %s (pass --wrapper-bundle to import one): %w", dir, err)
-	}
-	if !in.NativeLite() {
-		return nil, nil, fmt.Errorf("wrapper in %s uses runner %q; --wrapper-dir requires native-lite", dir, in.Runner)
-	}
-	logFile, err := os.OpenFile(h.LogPath(), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
-	var logWriter io.Writer = io.Discard
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "warning: could not open managed wrapper log %s: %v\n", h.LogPath(), err)
-	} else {
-		logWriter = logFile
-	}
-	sup, err := wrapperhost.NewSupervisor(h, "", wrapperhost.NativeAccel, logWriter)
-	if err != nil {
-		if logFile != nil {
-			_ = logFile.Close()
-		}
-		return nil, nil, fmt.Errorf("start managed wrapper supervisor: %w", err)
-	}
-	hostCtx, hostCancel := context.WithCancel(ctx)
-	hostDone := make(chan struct{})
-	go func() {
-		defer close(hostDone)
-		sup.Run(hostCtx)
-	}()
-	stop := func() {
-		hostCancel()
-		select {
-		case <-hostDone:
-		case <-time.After(managedWrapperStopTimeout):
-		}
-		if logFile != nil {
-			_ = logFile.Close()
-		}
-	}
-	return sup, stop, nil
-}
-
-func withSeed(seeds []config.Seed, seed config.Seed) []config.Seed {
-	out := make([]config.Seed, 0, len(seeds)+1)
-	replaced := false
-	for _, s := range seeds {
-		if s.Key == seed.Key {
-			out = append(out, seed)
-			replaced = true
-			continue
-		}
-		out = append(out, s)
-	}
-	if !replaced {
-		out = append(out, seed)
-	}
-	return out
 }

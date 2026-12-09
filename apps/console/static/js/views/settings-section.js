@@ -35,6 +35,7 @@ function FieldRows({ fields, form, after = {} }) {
         key=${f.key}
         field=${f}
         value=${form.valueOf(f.key)}
+        probeToken=${f.probeTarget === 'remote_wrapper' ? form.valueOf('wrapper.token') : undefined}
         changed=${form.dirtyKeys.includes(f.key)}
         error=${form.errors[f.key]}
         warning=${form.warnings[f.key]}
@@ -255,16 +256,10 @@ export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st
   };
 
   switch (section.id) {
-    case 'account': {
-      const wrapper = st.wrapper && st.wrapper.data;
-      // While amdl runs the wrapper itself, its fact row (factRows) stands in
-      // for the wrapper.address field, which the API refuses to change.
-      const managed = !sysPending && Boolean(wrapper && wrapper.managed);
-      const shown = fields.filter((f) => !(managed && (f.key === 'wrapper.address' || f.key === 'wrapper.token')));
-      return html`<${FactRows} section="account" system=${sys} pending=${sysPending} showKeys=${form.showKeys} wrapper=${wrapper} />
-        ${fieldRows(shown)}
+    case 'account':
+      return html`<${FactRows} section="account" system=${sys} pending=${sysPending} showKeys=${form.showKeys} />
+        ${fieldRows(fields)}
         <${AccountPanel} />`;
-    }
     case 'files': {
       const storage = sys && Array.isArray(sys.storage) ? sys.storage : null;
       const after = {

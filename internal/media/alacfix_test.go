@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"amdl/internal/domain"
-	ammp4 "github.com/AMDL-Web/amcore-go/mp4"
+	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
 
 // Bit-level ALAC packet inspection and terminator repair are tested in

@@ -79,7 +79,7 @@ func describe(j *Job, e domain.Event) (text string, kind ActivityKind, ok bool) 
 	case domain.EventLyricsRefreshed:
 		return locales.ActivityTrackLyricsWritten(track), ActivityDone, true
 	case domain.EventItemFailed:
-		return locales.ActivityTrackFailed(track) + detail(firstNonEmpty(it.Error, e.Message)), ActivityFailed, true
+		return locales.ActivityTrackFailed(track) + detail(FriendlyDownloadError(firstNonEmpty(it.Error, e.Message))), ActivityFailed, true
 	case domain.EventCodecSelected:
 		if q := format.Quality(it.Codec, it.BitDepth, it.Rate, 0); q != "" && it.Index == 1 {
 			return locales.ActivityPickedQuality(q), ActivityInfo, true
@@ -97,7 +97,7 @@ func describe(j *Job, e domain.Event) (text string, kind ActivityKind, ok bool) 
 		}
 		return locales.ActivityTrackCodecFallback(track) + detail(e.Message), ActivityWarn, true
 	case domain.EventCodecFailed:
-		return locales.ActivityTrackPhaseFailed(track, strings.ToUpper(e.Phase)) + detail(e.Message), ActivityWarn, true
+		return locales.ActivityTrackPhaseFailed(track, strings.ToUpper(e.Phase)) + detail(FriendlyDownloadError(e.Message)), ActivityWarn, true
 	case domain.EventALACRepaired:
 		dmg := &domain.ALACDamage{
 			PatchedPackets:         it.PatchedPackets,
@@ -110,10 +110,14 @@ func describe(j *Job, e domain.Event) (text string, kind ActivityKind, ok bool) 
 		if dmg.HasEscapeDamage() {
 			where := formatALACDamageWhere(dmg, it.Rate)
 			if where != "" {
-				if dmg.Concealed {
+				switch {
+				case dmg.Concealed:
 					return locales.ActivityTrackALACDamagedConcealed(track, dmg.DamagedEscapeFrames, where), ActivityWarn, true
+				case dmg.Untouched():
+					return locales.ActivityTrackALACDamagedUntouched(track, dmg.DamagedEscapeFrames, where), ActivityWarn, true
+				default:
+					return locales.ActivityTrackALACDamaged(track, dmg.DamagedEscapeFrames, where), ActivityWarn, true
 				}
-				return locales.ActivityTrackALACDamaged(track, dmg.DamagedEscapeFrames, where), ActivityWarn, true
 			}
 			return track + ": " + dmg.Summary(it.Rate), ActivityWarn, true
 		}
@@ -128,9 +132,9 @@ func describe(j *Job, e domain.Event) (text string, kind ActivityKind, ok bool) 
 	case domain.EventIntegrityOverruled:
 		return locales.ActivityTrackIntegrityOverruled(track), ActivityInfo, true
 	case domain.EventOperationRetry:
-		return locales.ActivityTrackRetrying(track) + detail(e.Message), ActivityWarn, true
+		return locales.ActivityTrackRetrying(track) + detail(FriendlyDownloadError(e.Message)), ActivityWarn, true
 	case domain.EventOperationExhausted:
-		return locales.ActivityTrackGaveUp(track) + detail(e.Message), ActivityFailed, true
+		return locales.ActivityTrackGaveUp(track) + detail(FriendlyDownloadError(e.Message)), ActivityFailed, true
 	case domain.EventOperationRecovered:
 		return locales.ActivityTrackRecovered(track), ActivityInfo, true
 	case domain.EventHookStarted:
@@ -142,7 +146,7 @@ func describe(j *Job, e domain.Event) (text string, kind ActivityKind, ok bool) 
 	case domain.EventJobFinished:
 		return locales.ActivityFinished(), ActivityDone, true
 	case domain.EventJobFailed:
-		return locales.ActivityFailed() + detail(firstNonEmpty(e.Message, j.Error)), ActivityFailed, true
+		return locales.ActivityFailed() + detail(FriendlyDownloadError(firstNonEmpty(e.Message, j.Error))), ActivityFailed, true
 	case domain.EventJobCancelled:
 		return locales.ActivityCancelled(), ActivityWarn, true
 	}

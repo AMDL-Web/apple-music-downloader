@@ -57,9 +57,22 @@ func TestSettingsFieldsCoverRuntimeConfig(t *testing.T) {
 		}
 		shown[f.key] = true
 	}
-	// The Connection section sets the wrapper's address with the app's own
-	// settings.
-	shown["wrapper.address"] = true
+	// Internal/developer tuning keys remain configurable in
+	// config.yaml / CLI / API but are intentionally hidden from the UI.
+	for _, hidden := range []string{
+		"wrapper.timeout_seconds",
+		"catalog.token_cache_ttl_hours",
+		"download.progress_event_interval_ms",
+		"download.radio_duration_seconds",
+		"logging.access_log",
+		"logging.console",
+		"logging.buffer_size",
+		"simulate.enabled",
+		"simulate.min_speed_kbps",
+		"simulate.max_speed_kbps",
+	} {
+		shown[hidden] = true
+	}
 	for key := range api {
 		if !shown[key] {
 			t.Errorf("Settings has no field for the runtime key %s", key)
@@ -197,20 +210,12 @@ func TestAccountSectionOffersTheLoginOnlyWhereItWorks(t *testing.T) {
 	a.GoSettings("account")
 	sv := &a.Store.Server
 	sv.Read = time.Now()
-	sv.Wrapper = &client.WrapperStatus{Ready: true, Regions: []string{}, LoginSupported: true,
-		Managed: &client.ManagedWrapper{Mode: "serving", Accel: "kvm"}}
+	sv.Wrapper = &client.WrapperStatus{Ready: true, Regions: []string{}, LoginSupported: true}
 	tt := ui.NewTester(a.View, 1280, 800)
-	if !tt.HasText("Log in with the Apple ID that has the Apple Music subscription") || !tt.HasText("local wrapper") {
-		t.Errorf("a serving local wrapper with no account: %q", tt.Texts())
-	}
-	sv.Wrapper.Managed = &client.ManagedWrapper{Mode: "failed", LastError: "qemu exited: status 1"}
-	a.Sync()
-	tt.Frame()
-	if tt.HasText("Log in with") || !tt.HasText("amdl wrapper logs") || !tt.HasText("qemu exited: status 1") {
-		t.Errorf("a failed local wrapper: %q", tt.Texts())
+	if !tt.HasText("Log in with the Apple ID that has the Apple Music subscription") || !tt.HasText("Native") {
+		t.Errorf("native engine with no account: %q", tt.Texts())
 	}
 	a.Store.Login.Err, a.Store.Login.Code = "wrong", "authentication_failed"
-	sv.Wrapper.Managed.Mode = "serving"
 	a.Sync()
 	tt.Frame()
 	if !tt.HasText("Apple did not accept the Apple ID, the password or the code.") {
@@ -337,9 +342,9 @@ func TestPendingRestartOffersARestart(t *testing.T) {
 		return r.Y
 	}
 	before := fieldY(ui.NewTester(a.View, 1280, 1600))
-	a.Store.Config.PendingRestart = []string{"download.max_running_jobs", "wrapper.address"}
+	a.Store.Config.PendingRestart = []string{"download.max_running_jobs", "catalog.language"}
 	tt := ui.NewTester(a.View, 1280, 1600)
-	if !tt.HasText("Restart to apply Jobs at once, Wrapper address") {
+	if !tt.HasText("Restart to apply Jobs at once, Catalog language") {
 		t.Fatalf("no restart offer: %q", tt.Texts())
 	}
 	// The bar floats over the sections: the fields stay where they were.
@@ -354,11 +359,80 @@ func TestPendingRestartOffersARestart(t *testing.T) {
 	a.Store.Config.Restarting = false
 	a.Store.AutoRestart = true
 	tt = ui.NewTester(a.View, 1280, 1600)
-	if tt.HasText("Restart to apply Jobs at once, Wrapper address") {
+	if tt.HasText("Restart to apply Jobs at once, Catalog language") {
 		t.Fatal("the app's own backend restarts by itself; no offer")
 	}
-	if got := pendingLabels([]string{"wrapper.address", "nope.key"}); len(got) != 2 || got[0] != "Wrapper address" || got[1] != "nope.key" {
+	if got := pendingLabels([]string{"catalog.language", "nope.key"}); len(got) != 2 || got[0] != "Catalog language" || got[1] != "nope.key" {
 		t.Fatalf("pendingLabels = %q", got)
+	}
+}
+
+func TestALACEscapeRepairHelpFollowsSelectedOption(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.GoSettings("quality")
+	a.Store.Server.Read = time.Now()
+	a.Store.Config.Values = map[string]any{"download": map[string]any{
+		"quality_priority":   []any{"alac"},
+		"check_integrity":    true,
+		"alac_escape_repair": "none",
+	}}
+	tt := ui.NewTester(a.View, 1280, 1400)
+	tt.Frame()
+	if !tt.HasText("Leaves damaged ALAC packets untouched.") {
+		t.Fatalf("none mode missing expected help: %q", tt.Texts())
+	}
+	if tt.HasText("VAR(16)/AR24") {
+		t.Fatalf("none mode should not show conceal copy: %q", tt.Texts())
+	}
+
+	a.Store.Config.Values["download"].(map[string]any)["alac_escape_repair"] = "end_only"
+	a.Sync()
+	tt.Frame()
+	if !tt.HasText("Patches missing packet terminators while keeping original samples.") {
+		t.Fatalf("end_only mode missing expected help: %q", tt.Texts())
+	}
+
+	a.Store.Config.Values["download"].(map[string]any)["alac_escape_repair"] = "conceal"
+	a.Sync()
+	tt.Frame()
+	if !tt.HasText("Smooths damaged frame tail samples to remove clicks.") {
+		t.Fatalf("conceal mode missing expected help: %q", tt.Texts())
+	}
+}
+
+func TestFolderDescriptionAppearsBetweenTitleAndInput(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt := filesApp(t)
+	a.Store.Server.System = &client.SystemInfo{
+		Storage: []client.Storage{
+			{Name: "downloads_dir", Path: "/music", FreeBytes: 100 << 30, TotalBytes: 500 << 30, VolumeID: "mnt:1"},
+			{Name: "temp_dir", Path: "/music/tmp", FreeBytes: 100 << 30, TotalBytes: 500 << 30, VolumeID: "mnt:1"},
+		},
+		StorageRelation: &client.StorageRelation{
+			SameVolume: func(v bool) *bool { return &v }(true),
+		},
+	}
+	a.Sync()
+	tt.Frame()
+	texts := tt.Texts()
+	titleIdx, helpIdx, inputIdx := -1, -1, -1
+	for i, txt := range texts {
+		switch txt {
+		case "Temporary folder":
+			if titleIdx == -1 {
+				titleIdx = i
+			} else if inputIdx == -1 {
+				inputIdx = i
+			}
+		case "Same volume as Downloads":
+			helpIdx = i
+		}
+	}
+	if !(titleIdx >= 0 && helpIdx > titleIdx && inputIdx > helpIdx) {
+		t.Fatalf("want title (%d) < help (%d) < input (%d) in %q", titleIdx, helpIdx, inputIdx, texts)
 	}
 }
 
@@ -590,5 +664,42 @@ func TestSelectPopupFocusedCheckedOptionKeepsReadableContrast(t *testing.T) {
 				t.Fatalf("%s: focused unchecked option background is %v, want Accent %v", tc.name, bgFocused, tc.k.Accent)
 			}
 		})
+	}
+}
+
+func TestAccountSettingsRemoteWrapperModes(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.GoSettings("account")
+	a.Store.Server.Read = time.Now()
+	a.Store.Server.Accounts = []client.Account{}
+	a.Store.Server.Wrapper = &client.WrapperStatus{
+		Ready:          true,
+		LoggedIn:       true,
+		LoginSupported: false,
+		Regions:        []string{"us", "jp", "cn"},
+		Remote: &client.RemoteWrapperStatus{
+			Configured:  true,
+			Active:      true,
+			Address:     "https://wrapper.example.com",
+			Ready:       true,
+			Regions:     []string{"us", "jp", "cn"},
+			ClientCount: 28,
+			Degraded:    5,
+			CompactKey:  true,
+		},
+	}
+	a.Store.Config.Values = map[string]any{
+		"catalog": map[string]any{"default_storefront": "cn", "language": ""},
+		"wrapper": map[string]any{"address": "https://wrapper.example.com", "token": "..."},
+	}
+	tt := ui.NewTester(a.View, 1280, 1400)
+	tt.Frame()
+	if !tt.HasText("Connected") || !tt.HasText("aes128cbc") || !tt.HasText("Clear") {
+		t.Fatalf("remote wrapper status missing: %q", tt.Texts())
+	}
+	if tt.HasText("Log out…") || tt.HasText("Apple ID") {
+		t.Fatalf("remote-only mode should not show local Apple ID login/logout: %q", tt.Texts())
 	}
 }

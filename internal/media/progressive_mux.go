@@ -13,9 +13,9 @@ import (
 	"sync"
 
 	"amdl/internal/domain"
-	ammp4 "github.com/AMDL-Web/amcore-go/mp4"
 	mp4bits "github.com/Eyevinn/mp4ff/bits"
 	mp4ff "github.com/Eyevinn/mp4ff/mp4"
+	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
 
 // inlineAudioCheck records the outcome of the inline pure-Go bitstream check
@@ -233,6 +233,7 @@ type pendingEscapeSample struct {
 type progressiveMuxSink struct {
 	outPath           string
 	verifyInline      bool
+	skipALACRepair    bool
 	concealALACEscape bool
 	forceCo64         bool
 

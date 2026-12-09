@@ -20,19 +20,16 @@ func tempDirs(t *testing.T) Dirs {
 func TestWriteConfig(t *testing.T) {
 	t.Parallel()
 	d := tempDirs(t)
-	if err := (Backend{Dirs: d}).WriteConfig(); !errors.Is(err, ErrNoWrapper) {
-		t.Fatalf("a first start without a wrapper: %v", err)
-	}
-	if err := (Backend{Dirs: d, Wrapper: "nas:30020"}).WriteConfig(); err != nil {
+	if err := (Backend{Dirs: d}).WriteConfig(); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := config.Load(filepath.Join(d.ServerDir(), "config.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Wrapper.Address != "http://nas:30020" || cfg.Download.DownloadsDir != filepath.Join(d.Music, "AMDL") ||
+	if cfg.Download.DownloadsDir != filepath.Join(d.Music, "AMDL") ||
 		cfg.Database.Path != filepath.Join(d.ServerDir(), "db", "amdl.db") || !filepath.IsAbs(cfg.Download.TempDir) {
-		t.Errorf("first config = wrapper %q, downloads %q, db %q, temp %q", cfg.Wrapper.Address, cfg.Download.DownloadsDir, cfg.Database.Path, cfg.Download.TempDir)
+		t.Errorf("first config = downloads %q, db %q, temp %q", cfg.Download.DownloadsDir, cfg.Database.Path, cfg.Download.TempDir)
 	}
 	// A new install numbers library tracks across discs, as the example does;
 	// {TrackNumber} restarts on every disc and collides.
@@ -43,9 +40,6 @@ func TestWriteConfig(t *testing.T) {
 	if err := (Backend{Dirs: d}).WriteConfig(); err != nil {
 		t.Fatal(err)
 	}
-	if again, _ := config.Load(filepath.Join(d.ServerDir(), "config.yaml")); again.Wrapper.Address != "http://nas:30020" {
-		t.Errorf("wrapper after a bare start = %q", again.Wrapper.Address)
-	}
 }
 
 // A config.yaml an older version wrote still starts the backend, without
@@ -53,7 +47,7 @@ func TestWriteConfig(t *testing.T) {
 func TestWriteConfigDropsRemovedKeys(t *testing.T) {
 	t.Parallel()
 	d := tempDirs(t)
-	if err := (Backend{Dirs: d, Wrapper: "nas:30020"}).WriteConfig(); err != nil {
+	if err := (Backend{Dirs: d}).WriteConfig(); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(d.ServerDir(), "config.yaml")
@@ -72,12 +66,11 @@ func TestWriteConfigDropsRemovedKeys(t *testing.T) {
 	if err := (Backend{Dirs: d, LogOutput: &log}).WriteConfig(); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := config.Load(path)
-	if err != nil {
+	if _, err := config.Load(path); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Wrapper.Address != "http://nas:30020" || !strings.Contains(log.String(), "download.memory_mode") {
-		t.Errorf("wrapper %q, log %q", cfg.Wrapper.Address, log.String())
+	if !strings.Contains(log.String(), "download.memory_mode") {
+		t.Errorf("log %q missing download.memory_mode", log.String())
 	}
 }
 
@@ -87,7 +80,7 @@ func TestStartFindStop(t *testing.T) {
 	if _, ok := Find(context.Background(), d); ok {
 		t.Fatal("nothing runs yet")
 	}
-	r, err := Backend{Dirs: d, Wrapper: "http://127.0.0.1:9"}.Start()
+	r, err := Backend{Dirs: d}.Start()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +104,7 @@ func TestOneBackendPerDataDirectory(t *testing.T) {
 	defer func(prev time.Duration) { lockPoll = prev }(lockPoll)
 	lockPoll = 10 * time.Millisecond
 	d := tempDirs(t)
-	b := Backend{Dirs: d, Wrapper: "http://127.0.0.1:9"}
+	b := Backend{Dirs: d}
 	first, err := b.Start()
 	if err != nil {
 		t.Fatal(err)

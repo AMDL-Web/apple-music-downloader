@@ -63,14 +63,14 @@ func (a *App) searchRegion(k *Tokens) {
 			track.OnShortcut(0, ui.KeyUp, a.requestFieldFocus)
 			track.OnShortcut(0, ui.KeyDown, func() { a.enterResults(false) })
 		} else {
-			regionMenu(k, sel, labels)
+			regionMenu(k, sel, regions, labels)
 		}
 	})
 }
 
-// regionMenu is the chosen region in a pill like a tab that opens the list
-// of regions.
-func regionMenu(k *Tokens, sel *ui.Signal[int], labels []string) {
+// regionMenu is the chosen region in a pill like a tab that opens a scrollable
+// list of storefronts, keeping built-in logged-in account regions first.
+func regionMenu(k *Tokens, sel *ui.Signal[int], regions, labels []string) {
 	cur := ui.NewSignal(labels[sel.Peek()])
 	ui.Watch(sel.Get, func(idx, _ int) {
 		if idx >= 0 && idx < len(labels) && cur.Peek() != labels[idx] {
@@ -80,7 +80,7 @@ func regionMenu(k *Tokens, sel *ui.Signal[int], labels []string) {
 	m := ui.SelectBase(cur)
 	m.Trigger.Key("search-region").Label(locales.HomeRegionLabel()).Style(
 		style.Height(groupRow), style.PaddingX(14), style.Gap(6),
-		style.Radius(radiusFull), style.Align(style.Center),
+		style.Radius(radiusFull), style.Align(style.Center), style.NoShrink(true),
 		style.Cursor(style.CursorPointer),
 		style.Background(func() style.Color {
 			if m.Open() {
@@ -99,13 +99,58 @@ func regionMenu(k *Tokens, sel *ui.Signal[int], labels []string) {
 	})
 	m.Popup(func(panel ui.Element) {
 		panel.Style(
-			style.Padding(padControl), style.Gap(1), style.Radius(radiusMenu),
+			style.Padding(padControl), style.Gap(1), style.Radius(radiusMenu), style.MinWidth(184),
 			style.Background(k.Raise2), style.BorderWidth(1), style.BorderColor(k.Line2),
 			style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: 0, Color: style.RGBA(0, 0, 0, 0.3)}),
 		)
-		for _, l := range labels {
-			lbl := l
-			styleSelectItem(k, m.Item(lbl).Label(lbl), lbl, func() bool { return cur.Get() == lbl })
+		renderItems := func() {
+			for i, l := range labels {
+				lbl := l
+				code := strings.ToUpper(regions[i])
+				item := m.Item(lbl).Label(lbl)
+				item.Style(
+					style.Height(28), style.Padding(0, 10, 0, 10), style.Gap(10),
+					style.Radius(radiusControl), style.Align(style.Center),
+					style.Cursor(style.CursorPointer),
+					style.Background(func() style.Color {
+						if item.Focused() {
+							return k.Accent
+						}
+						if cur.Get() == lbl {
+							return k.Raise
+						}
+						return style.Color{}
+					}),
+				)
+				item.Children(func() {
+					ui.Text(lbl).Style(
+						style.FontSize(12.5), style.Grow(1), style.MinWidth(0),
+						style.TextColor(func() style.Color {
+							if item.Focused() {
+								return k.AccentInk
+							}
+							return k.Fg
+						}),
+						style.SingleLine(true), style.Ellipsis("…"),
+					)
+					ui.Text(code).Style(
+						style.Font(MonoFont), style.FontSize(10.5), style.NoShrink(true),
+						style.TextColor(func() style.Color {
+							if item.Focused() {
+								return k.AccentInk
+							}
+							return k.Faint
+						}),
+					)
+				})
+			}
+		}
+		if len(labels) > 8 {
+			ui.ScrollView().Style(style.MaxHeight(300), style.Width(style.Fill)).Children(func() {
+				ui.Column().Style(style.Gap(1), style.Width(style.Fill)).Children(renderItems)
+			})
+		} else {
+			renderItems()
 		}
 	})
 }

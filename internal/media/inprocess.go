@@ -4,11 +4,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/logging"
+
+	amcore "github.com/SyngUp/amcore-hiro-go"
 )
 
 const (
@@ -86,27 +89,16 @@ func (s *lyricsTokenState) trustMiss(token string) bool {
 	return true
 }
 
-// playbackClient sends the lyrics, WebPlayback and license requests that
-// wrapper-lite would otherwise make for us with the account's
-// media-user-token (applemusic.CatalogClient). The Downloader uses it whenever
-// it can read a media-user-token (internal/usertoken, afresh on every
-// request), and the wrapper when it cannot, as before. These requests take
-// the Apple request gate, not the wrapper's permits.
-//
-// A failed in-process request goes to the wrapper only when Apple refused the
-// token (applemusic.IsUserTokenRejected): amdl's copy may be older than the
-// token the wrapper has in memory, which still works. Lyrics also go
-// to the wrapper on a 404 when the token has not yet been proven valid for
-// lyrics (or after consecutive misses), because Apple answers a rejected token
-// there with the same 404 as a song without lyrics, and on an account
-// storefront that cannot be read. Every other failure (Apple 5xx, 429, a
-// timeout) is returned for the pipeline's retries: the wrapper would meet it
-// too.
+// playbackClient sends lyrics requests through applemusic.CatalogClient using
+// the account's media-user-token (internal/usertoken, afresh on every request),
+// sharing the catalog RequestGate and proxy transport. When Apple refuses the
+// token (applemusic.IsUserTokenRejected) or returns an unproven 404, the call
+// falls back to the in-process native engine (amcore.Manager.Lyrics), which can
+// force-refresh the media-user-token and retry once. Every other failure (Apple
+// 5xx, 429, timeout) is returned for the pipeline's retries.
 type playbackClient interface {
 	AccountStorefront(ctx context.Context, mediaUserToken string) (string, error)
 	SongLyrics(ctx context.Context, mediaUserToken, storefront, id, language string) (string, error)
-	WebPlayback(ctx context.Context, mediaUserToken, adamID string) (string, error)
-	License(ctx context.Context, mediaUserToken, adamID, challenge, uri string) (string, error)
 }
 
 type hintedLyricsClient interface {
@@ -159,9 +151,16 @@ func (d *Downloader) inProcessToken() string {
 	return d.mediaUserToken()
 }
 
+type remoteRoutingWrapper interface {
+	UsesRemoteFor(ctx context.Context) bool
+}
+
 // lyricsInProcess fetches songID's lyrics document from Apple. handled is
 // false when the wrapper should be asked instead.
 func (d *Downloader) lyricsInProcess(ctx context.Context, songID, language string, plainOnly bool) (doc string, handled bool, err error) {
+	if rr, ok := d.wrapper.(remoteRoutingWrapper); ok && rr.UsesRemoteFor(amcore.WithAccount(ctx, d.storefront)) {
+		return "", false, nil
+	}
 	token := d.inProcessToken()
 	if token == "" {
 		return "", false, nil
@@ -171,7 +170,7 @@ func (d *Downloader) lyricsInProcess(ctx context.Context, songID, language strin
 		if ctx.Err() != nil {
 			return "", true, ctx.Err()
 		}
-		d.noteWrapperFallback(ctx, "lyrics", songID, err)
+		d.noteWrapperFallback(ctx, "lyrics", songID, token, err)
 		return "", false, nil
 	}
 	if hinted, ok := d.playback.(hintedLyricsClient); ok && plainOnly {
@@ -185,54 +184,32 @@ func (d *Downloader) lyricsInProcess(ctx context.Context, songID, language strin
 		return doc, true, nil
 	case applemusic.IsUserTokenRejected(err):
 		d.lyricsTokens.forget(token)
-		d.noteWrapperFallback(ctx, "lyrics", songID, err)
+		d.noteWrapperFallback(ctx, "lyrics", songID, token, err)
 		return "", false, nil
 	case applemusic.IsNotFound(err), errors.Is(err, applemusic.ErrNoLyrics):
+		if d.storefront != "" && storefront != "" && !strings.EqualFold(storefront, d.storefront) {
+			// Local token belongs to a different storefront than this cross-region
+			// track (e.g. served via remote wrapper): let wrapper.Lyrics answer.
+			return "", false, nil
+		}
 		if d.lyricsTokens.trustMiss(token) {
 			return "", true, lyricsNotFoundError{err}
 		}
-		d.noteWrapperFallback(ctx, "lyrics", songID, err)
+		d.noteWrapperFallback(ctx, "lyrics", songID, token, err)
 		return "", false, nil
 	default:
 		return "", true, err
 	}
 }
 
-// webPlaybackURL returns songID's AAC-LC WebPlayback playlist URL.
-func (d *Downloader) webPlaybackURL(ctx context.Context, songID string) (string, error) {
-	if token := d.inProcessToken(); token != "" {
-		playlistURL, err := d.playback.WebPlayback(ctx, token, songID)
-		if err == nil || !applemusic.IsUserTokenRejected(err) {
-			return playlistURL, err
-		}
-		d.lyricsTokens.forget(token)
-		d.noteWrapperFallback(ctx, "webPlayback", songID, err)
-	}
-	return d.wrapper.WebPlayback(ctx, songID)
-}
-
-// aacLCLicense trades a base64 Widevine challenge for songID's base64
-// license.
-func (d *Downloader) aacLCLicense(ctx context.Context, songID, challenge, keyURI string) (string, error) {
-	if token := d.inProcessToken(); token != "" {
-		license, err := d.playback.License(ctx, token, songID, challenge, keyURI)
-		if err == nil || !applemusic.IsUserTokenRejected(err) {
-			return license, err
-		}
-		d.lyricsTokens.forget(token)
-		d.noteWrapperFallback(ctx, "license", songID, err)
-	}
-	return d.wrapper.License(ctx, songID, challenge, keyURI)
-}
-
-// noteWrapperFallback logs an in-process request handed to the wrapper, and
-// when Apple refused the token asks the token provider to fetch the wrapper's
-// again. err comes from applemusic, whose messages never carry a token.
-func (d *Downloader) noteWrapperFallback(ctx context.Context, request, songID string, err error) {
+// noteWrapperFallback logs an in-process request handed to the native engine's
+// fallback lyrics path, and when Apple refused token marks it for immediate
+// native force-refresh. err comes from applemusic, whose messages never carry
+// a token.
+func (d *Downloader) noteWrapperFallback(ctx context.Context, request, songID, token string, err error) {
 	if applemusic.IsUserTokenRejected(err) {
-		d.tokens.NoteRejected(d.inProcessToken())
-		d.tokens.RefreshSoon()
+		d.tokens.NoteRejected(token)
 	}
-	logging.FromContext(ctx, d.logger).Info("in-process request not answered; asking the wrapper",
+	logging.FromContext(ctx, d.logger).Info("in-process request not answered; asking native engine fallback",
 		"request", request, "song_id", songID, "error", err)
 }

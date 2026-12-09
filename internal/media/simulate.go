@@ -10,8 +10,6 @@ import (
 	"amdl/internal/config"
 	"amdl/internal/domain"
 	"amdl/internal/wrapper"
-
-	"github.com/AMDL-Web/amcore-go/widevine"
 )
 
 // simulatedMedia is the simulate-mode backend. Catalog metadata and enhanced
@@ -34,7 +32,6 @@ const simulatedLyricsTTML = `<tt><body><div><p begin="00:00.000">Simulated lyric
 // enough for a client to see each state.
 const (
 	simulatedKeyPause    = 100 * time.Millisecond
-	simulatedAACLCPause  = 200 * time.Millisecond
 	simulatedRemuxPause  = 200 * time.Millisecond
 	simulatedVerifyPause = 100 * time.Millisecond
 	simulatedTagPause    = 150 * time.Millisecond
@@ -50,10 +47,6 @@ func (simulatedMedia) lyrics(context.Context, string, wrapper.LyricsRequestOptio
 
 func (simulatedMedia) lyricsPlain(context.Context, string, string) (string, error) {
 	return simulatedLyricsTTML, nil
-}
-
-func (simulatedMedia) resolveAACLC(context.Context, string) (aacLCMedia, error) {
-	return aacLCMedia{}, nil
 }
 
 func (m simulatedMedia) fetch(ctx context.Context, req fetchRequest, progress transferProgress) (encryptedMedia, error) {
@@ -122,26 +115,16 @@ func (simulatedMedia) prepareKeys(ctx context.Context, _ string, _ []string) err
 	return simulatePause(ctx, simulatedKeyPause)
 }
 
-func (simulatedMedia) prepareAACLCKeys(ctx context.Context, _ string, _ aacLCMedia) ([]widevine.Key, error) {
-	return nil, simulatePause(ctx, simulatedKeyPause)
-}
-
 func (m simulatedMedia) decrypt(ctx context.Context, req decryptRequest, hooks decryptHooks) error {
 	hooks.ready()
-	if req.codec == "aac-lc" {
-		if err := simulatePause(ctx, simulatedAACLCPause); err != nil {
-			return err
-		}
-	} else {
-		// Decrypt works on bytes already held, so pace it faster than the
-		// network transfer: the same speed range over a third of the size.
-		progress := hooks.progress
-		if progress == nil {
-			progress = func(float64) {}
-		}
-		if err := m.transfer(ctx, req.size/3, progress); err != nil {
-			return err
-		}
+	// Decrypt works on bytes already held, so pace it faster than the
+	// network transfer: the same speed range over a third of the size.
+	progress := hooks.progress
+	if progress == nil {
+		progress = func(float64) {}
+	}
+	if err := m.transfer(ctx, req.size/3, progress); err != nil {
+		return err
 	}
 	hooks.afterInput()
 	return simulatePause(ctx, simulatedRemuxPause)

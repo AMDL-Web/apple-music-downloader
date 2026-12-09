@@ -29,16 +29,6 @@ var coverSizePattern = regexp.MustCompile(`^[1-9][0-9]*x[1-9][0-9]*$`)
 // are allowed: they are kept literally on purpose.
 var formatSpecPattern = regexp.MustCompile(`\{[A-Za-z]+:([^}]*)\}`)
 
-// validateWrapperAddress requires the URL wrapper-lite listens on, so a bare
-// host:port fails at startup instead of on the first download.
-func validateWrapperAddress(address string) error {
-	u, err := url.Parse(address)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return fmt.Errorf("wrapper.address must be an http:// or https:// URL such as http://127.0.0.1:12340, got %q (see %s)", address, UpgradeGuide)
-	}
-	return nil
-}
-
 // validatePathFormat checks one *_path_format template beyond non-emptiness.
 // Each segment is sanitized independently at expansion time, so an absolute
 // template or a ".." segment can never escape download.downloads_dir — they
@@ -151,7 +141,7 @@ const maxLogBufferSize = 100000
 // yields the same message.
 // Codecs are the codec ids download.quality_priority and a quality slot
 // name.
-var Codecs = []string{"alac", "aac", "aac-binaural", "aac-downmix", "ec3", "ac3", "aac-lc"}
+var Codecs = []string{"alac", "aac", "he", "xhe", "aac-binaural", "aac-downmix", "he-binaural", "he-downmix", "ec3", "ac3"}
 
 func (c Config) Validate() error {
 	switch c.Logging.Level {
@@ -165,11 +155,8 @@ func (c Config) Validate() error {
 	if c.Logging.BufferSize < 0 || c.Logging.BufferSize > maxLogBufferSize {
 		return fmt.Errorf("logging.buffer_size must be between 0 and %d", maxLogBufferSize)
 	}
-	if err := validateWrapperAddress(c.Wrapper.Address); err != nil {
+	if err := validateWrapperConfig(c.Wrapper); err != nil {
 		return err
-	}
-	if strings.ContainsFunc(strings.TrimSpace(c.Wrapper.Token), func(r rune) bool { return r <= ' ' || r == 0x7f }) {
-		return fmt.Errorf("wrapper.token must be one word, without spaces or control characters")
 	}
 	if c.Catalog.Language != "" && !catalogLanguagePattern.MatchString(c.Catalog.Language) {
 		return fmt.Errorf("catalog.language must be empty (follow storefront) or a language tag such as en-US, zh-Hans_CN, or ja-JP")
@@ -236,12 +223,15 @@ func (c Config) Validate() error {
 		return fmt.Errorf("download.progress_event_interval_ms must be at most %d", maxProgressEventIntervalMSLimit)
 	}
 	switch c.Download.ALACEscapeRepair {
-	case ALACEscapeRepairEndOnly, ALACEscapeRepairConceal:
+	case ALACEscapeRepairNone, ALACEscapeRepairEndOnly, ALACEscapeRepairConceal:
 	default:
-		return fmt.Errorf("download.alac_escape_repair must be %s or %s", ALACEscapeRepairEndOnly, ALACEscapeRepairConceal)
+		return fmt.Errorf("download.alac_escape_repair must be %s, %s, or %s", ALACEscapeRepairNone, ALACEscapeRepairEndOnly, ALACEscapeRepairConceal)
 	}
 	if err := ValidateMediaCDNIP(c.Download.MediaCDNIP); err != nil {
 		return err
+	}
+	if c.Download.RadioDurationSeconds < 0 || c.Download.RadioDurationSeconds > 3600 {
+		return fmt.Errorf("download.radio_duration_seconds must be between 0 and 3600")
 	}
 	if !coverSizePattern.MatchString(c.Download.CoverSize) {
 		return fmt.Errorf("download.cover_size must be {width}x{height} in pixels, for example 5000x5000")
@@ -435,4 +425,86 @@ func RedactProxyURL(raw string) string {
 	cp := *u
 	cp.User = url.UserPassword(u.User.Username(), "...")
 	return cp.String()
+}
+
+const maxWrapperTimeoutSeconds = 600
+
+// NormalizeWrapperConfig trims wrapper fields and splits any embedded URL
+// userinfo (such as "https://<key>@wrapper.example.com") into Token when Token
+// is empty.
+func NormalizeWrapperConfig(w WrapperConfig) WrapperConfig {
+	w.Address = strings.TrimRight(strings.TrimSpace(w.Address), "/")
+	w.Token = strings.TrimSpace(w.Token)
+	if w.Address != "" && !strings.Contains(w.Address, "://") {
+		w.Address = "http://" + w.Address
+	}
+	if w.Address != "" {
+		if u, err := url.Parse(w.Address); err == nil && u.User != nil {
+			tok := strings.TrimSpace(u.User.Username())
+			if tok == "" {
+				if pw, ok := u.User.Password(); ok {
+					tok = strings.TrimSpace(pw)
+				}
+			}
+			if tok != "" && w.Token == "" {
+				w.Token = tok
+			}
+			u.User = nil
+			w.Address = strings.TrimRight(u.String(), "/")
+		}
+	}
+	return w
+}
+
+// RedactWrapperAddress strips any embedded URL userinfo from a wrapper address
+// so API keys never appear in GET /api/v1/config or logs.
+func RedactWrapperAddress(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		if strings.Contains(raw, "@") {
+			return "..."
+		}
+		return raw
+	}
+	if u.User == nil {
+		return strings.TrimRight(raw, "/")
+	}
+	cp := *u
+	cp.User = nil
+	return strings.TrimRight(cp.String(), "/")
+}
+
+func validateWrapperConfig(w WrapperConfig) error {
+	if w.TimeoutSeconds < 0 || w.TimeoutSeconds > maxWrapperTimeoutSeconds {
+		return fmt.Errorf("wrapper.timeout_seconds must be between 0 and %d", maxWrapperTimeoutSeconds)
+	}
+	addr := strings.TrimSpace(w.Address)
+	if addr == "" {
+		return nil
+	}
+	if strings.ContainsFunc(addr, func(r rune) bool { return r <= ' ' || r == 0x7f }) {
+		return fmt.Errorf("wrapper.address must be a valid http:// or https:// URL without spaces")
+	}
+	if !strings.Contains(addr, "://") {
+		addr = "http://" + addr
+	}
+	u, err := url.Parse(addr)
+	if err != nil {
+		return fmt.Errorf("wrapper.address is not a valid URL: %w", err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if (scheme != "http" && scheme != "https") || u.Opaque != "" || u.Host == "" || u.Hostname() == "" || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("wrapper.address must be an http:// or https:// URL such as https://wrapper.example.com or http://127.0.0.1:12340")
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return fmt.Errorf("wrapper.address has invalid port %q", port)
+		}
+	}
+	return nil
 }

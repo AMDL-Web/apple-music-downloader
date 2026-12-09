@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"strings"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -9,6 +8,7 @@ import (
 
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/setup"
+	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
 )
 
@@ -18,8 +18,8 @@ import (
 // again. It changes the settings only through its own buttons: Start for
 // this computer, Use this server for a remote one.
 
-// setupWidth is the setup column's width.
-const setupWidth = 600
+// setupWidth is the focused welcome card column's width.
+const setupWidth = 456
 
 // statusLine is the height of a row's one-line status, whichever face it is
 // in.
@@ -31,48 +31,37 @@ type setupForm struct {
 	// back is the screen a later setup returns to.
 	first bool
 	back  Screen
-	// mode is the mode the screen shows, which applies with its button;
-	// elsewhere marks a wrapper on another machine in standalone mode.
-	mode      mode.Kind
-	elsewhere bool
-	// serverAddr and wrapperAddr are the addresses typed here.
-	serverAddr, wrapperAddr string
-	// wrapperChecks are the last test of wrapperAddr, from wrapperFrom.
-	wrapperChecks  []mode.Check
-	wrapperTesting bool
-	wrapperTested  string
-	wrapperFrom    time.Time
-	// wrapperAuto asks the address row to test on its next frame, set when
-	// the wrapper is switched to another machine.
-	wrapperAuto bool
+	// mode is the mode the screen shows, which applies with its button.
+	mode mode.Kind
+	// serverAddr is the remote server address typed here.
+	serverAddr string
 	// serverFrom is when the test of serverAddr that is running began.
 	serverFrom time.Time
-	// consent names the tool whose install command shows with Run.
-	consent string
-	// bootSince is when the guest was first seen starting, for the time
-	// it has taken; bootMode is the managed mode it was seen in.
-	bootSince time.Time
-	bootMode  string
-	login     loginForm
+	login      loginForm
 
-	serverAddrSig  *ui.Signal[string]
-	wrapperAddrSig *ui.Signal[string]
-	placeSig       *ui.Signal[int]
+	// remoteWrapperMode flips the sign-in card in place to connect a remote
+	// wrapper (wrapper-lite, native-lite, or multi-region relay) instead of
+	// signing into a local Apple ID.
+	remoteWrapperMode bool
+	rwAddr            string
+	rwToken           string
+	rwSaving          bool
+	rwErr             string
+
+	serverAddrSig *ui.Signal[string]
+	rwAddrSig     *ui.Signal[string]
+	rwTokenSig    *ui.Signal[string]
 }
 
 func (f *setupForm) ensureSignals() {
 	if f.serverAddrSig == nil {
 		f.serverAddrSig = ui.NewSignal(f.serverAddr)
 	}
-	if f.wrapperAddrSig == nil {
-		f.wrapperAddrSig = ui.NewSignal(f.wrapperAddr)
+	if f.rwAddrSig == nil {
+		f.rwAddrSig = ui.NewSignal(f.rwAddr)
 	}
-	if f.placeSig == nil {
-		place := 0
-		if f.elsewhere {
-			place = 1
-		}
-		f.placeSig = ui.NewSignal(place)
+	if f.rwTokenSig == nil {
+		f.rwTokenSig = ui.NewSignal(f.rwToken)
 	}
 	f.login.ensureSignals()
 }
@@ -80,32 +69,31 @@ func (f *setupForm) ensureSignals() {
 func (f *setupForm) syncSignals() {
 	f.ensureSignals()
 	f.serverAddrSig.Set(f.serverAddr)
-	f.wrapperAddrSig.Set(f.wrapperAddr)
-	place := 0
-	if f.elsewhere {
-		place = 1
-	}
-	f.placeSig.Set(place)
+	f.rwAddrSig.Set(f.rwAddr)
+	f.rwTokenSig.Set(f.rwToken)
 	f.login.syncSignals()
 }
 
-// OpenSetup shows the setup screen for m; an empty m starts from the choice
-// of mode.
+// OpenSetup shows the setup screen for m; an empty m opens directly in local
+// Standalone mode (or Remote in demo builds) so local Apple ID sign-in is the
+// primary flow.
 func (a *App) OpenSetup(m mode.Kind) {
 	f := &a.su
 	back := a.Screen
 	if back == ScreenSetup || back == ScreenAlbum {
 		back = ScreenSettings
 	}
+	if m == "" {
+		if a.Demo {
+			m = mode.Remote
+		} else {
+			m = mode.Standalone
+		}
+	}
 	*f = setupForm{first: a.Settings.Mode == "", back: back, mode: m,
-		serverAddr: a.Settings.RemoteURL, wrapperAddr: a.Settings.WrapperAddress}
+		serverAddr: a.Settings.RemoteURL}
 	if a.Setup != nil {
 		a.Setup.ForgetServer()
-		a.Setup.Recheck()
-		a.Setup.Check()
-		// A standalone mode without a guest here uses the wrapper it names.
-		f.elsewhere = a.Settings.Mode == mode.Standalone && a.Settings.WrapperAddress != "" &&
-			(a.Settings.WrapperElsewhere || a.Setup.Guest.State != setup.Ready)
 	}
 	f.ensureSignals()
 	a.Store.CloseDetail()
@@ -142,160 +130,286 @@ func (a *App) setupScreen(k *Tokens) {
 		f.syncSignals()
 	}, nil)
 
-	// A tool installed in a terminal shows without a click.
-	hidden := c.WindowHidden()
-	isStandalone := ui.NewMemo(func() bool {
-		_ = a.sig.rev.Get()
-		return a.Setup != nil && f.mode == mode.Standalone
+	ui.Box().Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Overflow(style.Clip)).Children(func() {
+		widgets.ShowPrismBackdrop(k.Ground, k.Dark, a.FlatBackdrop)
+
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			ui.Row().Style(
+				style.Height(func() style.Length { return style.Px(max(52, bar.Get().Height)) }),
+				style.PaddingStart(func() float32 { return bar.Get().Left + 12 }),
+				style.PaddingEnd(18), style.Align(style.Center), style.Justify(style.End),
+			).DragWindow().Children(func() {
+				ui.Show(func() bool {
+					_ = a.sig.rev.Get()
+					return !a.su.first
+				}, func() {
+					button(k, buttonGhost, locales.ActionClose(), nil).Style(style.Height(30)).OnClick(func() {
+						a.closeSetup()
+					})
+				})
+			})
+			ui.Column().Style(
+				style.Grow(1), style.Width(style.Fill),
+				style.Align(style.Center), style.Justify(style.Center),
+				style.Padding(0, 24, 48, 24),
+			).Children(func() {
+				ui.Column().Style(style.Width(setupWidth), style.MaxWidth(setupWidth), style.Gap(20), style.Align(style.Stretch)).Children(func() {
+					ui.DynamicOn(func() mode.Kind {
+						_ = a.sig.rev.Get()
+						return f.mode
+					}, func(m mode.Kind) {
+						switch m {
+						case mode.Remote:
+							a.setupHero(k, true, locales.SetupRemoteTitle(), locales.SetupRemoteSubtitle())
+							a.setupRemote(k)
+						default:
+							a.setupLocal(k)
+						}
+					})
+				})
+				a.setupModeFootnote(k)
+			})
+		})
 	})
-	checkTick := ui.NewSignal(uint64(0))
-	var cancelCheck func()
-	ui.OnCleanup(func() {
-		if cancelCheck != nil {
-			cancelCheck()
-		}
-	})
-	ui.Effect(func() {
-		standalone := isStandalone.Get()
-		_ = checkTick.Get()
-		if cancelCheck != nil {
-			cancelCheck()
-			cancelCheck = nil
-		}
-		if standalone && !hidden.Get() {
-			prevQ, prevG := a.Setup.QEMU.State, a.Setup.Guest.State
-			a.Setup.Check()
-			if a.Setup.QEMU.State != prevQ || a.Setup.Guest.State != prevG {
-				c.After(0, a.Sync)
+}
+
+func (a *App) setupHero(k *Tokens, remote bool, title, subtitle string) {
+	a.setupHeroFn(k, remote, func() (string, string) { return title, subtitle })
+}
+
+func (a *App) setupHeroFn(k *Tokens, remote bool, copyFn func() (title, subtitle string)) {
+	ui.Column().Style(style.Align(style.Center), style.Gap(10), style.Padding(0, 8, 4, 8)).Children(func() {
+		if remote {
+			ui.Box().Style(
+				style.Width(60), style.Height(60), style.Radius(16),
+				style.Align(style.Center), style.Justify(style.Center),
+				style.BorderWidth(1), style.BorderColor(style.RGB(255, 255, 255).Alpha(0.16)),
+				ui.GradientFill(ui.LinearGradient{
+					Angle: 145,
+					Stops: []ui.GradientStop{
+						{Color: widgets.IconIndigo, At: 0},
+						{Color: style.Hex("#425ad4"), At: 1},
+					},
+				}),
+			).Children(func() {
+				ui.Icon(icServer).Style(style.FontSize(26), style.TextColor(style.RGB(255, 255, 255)))
+			})
+		} else {
+			// Native vector rendition of AMDL's signature four-bar spectrum app icon.
+			rim := style.RGB(255, 255, 255).Alpha(0.14)
+			if !k.Dark {
+				rim = style.RGB(0, 0, 0).Alpha(0.10)
 			}
-			cancelCheck = c.After(2*time.Second, func() {
-				checkTick.Set(checkTick.Peek() + 1)
+			ui.Box().Style(
+				style.Width(60), style.Height(60), style.Radius(16),
+				style.Background(style.Hex("#0a0a0a")),
+				style.BorderWidth(1), style.BorderColor(rim),
+				style.Align(style.Center), style.Justify(style.Center),
+			).Children(func() {
+				ui.Row().Style(style.Height(34), style.Gap(4), style.Align(style.End)).Children(func() {
+					bar := func(h float32, col style.Color) {
+						ui.Box().Style(style.Width(7), style.Height(h), style.Radius(radiusFull), style.Background(col))
+					}
+					bar(20, widgets.IconRose)
+					bar(34, widgets.IconAmber)
+					bar(15, widgets.IconMint)
+					bar(27, widgets.IconIndigo)
+				})
 			})
 		}
-	})
-
-	ui.Row().Style(
-		style.Height(func() style.Length { return style.Px(max(52, bar.Get().Height)) }),
-		style.PaddingStart(func() float32 { return bar.Get().Left + 12 }),
-		style.PaddingEnd(18), style.Align(style.Center),
-	).DragWindow()
-	a.scrollArea("setup", 0, func() {
-		ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Padding(4, 24, 40, 24)).Children(func() {
-			ui.Column().Style(style.Width(setupWidth), style.MaxWidth(setupWidth), style.Gap(24)).Children(func() {
-				a.setupHead(k)
-				a.setupModes(k)
-				ui.DynamicOn(func() mode.Kind {
-					_ = a.sig.rev.Get()
-					return f.mode
-				}, func(m mode.Kind) {
-					switch m {
-					case mode.Standalone:
-						a.setupLocal(k)
-					case mode.Remote:
-						a.setupRemote(k)
+		a.setupAnimatedHeight("setup-hero-copy", func() {
+			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
+				ui.DynamicOn(func() [2]string {
+					t, sub := copyFn()
+					return [2]string{t, sub}
+				}, func(v [2]string) {
+					display(v[0], 24).Style(style.TextAlign(style.Center), style.Padding(4, 0, 0, 0))
+					if v[1] != "" {
+						ui.Text(v[1]).Style(style.FontSize(13), style.TextColor(k.Muted), style.TextAlign(style.Center), style.LineHeight(1.5))
 					}
 				})
 			})
 		})
-	}).Style(style.Grow(1))
-}
-
-func (a *App) setupHead(k *Tokens) {
-	ui.Row().Style(style.Gap(14), style.Align(style.Center)).Children(func() {
-		ui.Box().Style(style.Width(44), style.Height(44), style.Radius(radiusControl+padControl), style.Background(k.TileHome), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-			ui.Icon(icNote).Style(style.FontSize(22), style.TextColor(style.RGB(255, 255, 255)))
-		})
-		display(locales.SetupTitle(), 28).Style(style.Grow(1))
-		ui.Show(func() bool {
-			_ = a.sig.rev.Get()
-			return !a.su.first
-		}, func() {
-			button(k, buttonPlain, locales.ActionClose(), nil).OnClick(func() {
-				a.closeSetup()
-			})
-		})
 	})
 }
 
-// setupModes are the two places downloads can run, as cards.
-func (a *App) setupModes(k *Tokens) {
-	f := &a.su
-	ui.Column().Style(style.Gap(10)).Children(func() {
-		ui.Show(func() bool {
-			_ = a.sig.rev.Get()
-			return f.mode == ""
-		}, func() {
-			label(k, locales.SetupWhereRun())
-		})
-		ui.Row().Style(style.Gap(14)).Children(func() {
-			modeCard := func(m mode.Kind, ic *ui.SVG, title string) {
-				off := a.Demo && m == mode.Standalone
-				isOn := func() bool {
-					_ = a.sig.rev.Get()
-					return f.mode == m
-				}
-				attrs := []style.Attr{
-					style.Grow(1), style.Basis(0), style.Height(64), style.Padding(0, 18, 0, 18),
-					style.Gap(12), style.Radius(radiusCard), style.BorderWidth(1),
-					style.Background(k.Raise), style.Align(style.Center),
-					style.Dynamic(func() style.Attr {
-						if isOn() {
-							return style.BorderColor(k.Accent)
-						}
-						if off {
-							return style.BorderColor(k.Line2)
-						}
-						return style.Of(style.BorderColor(k.Line2), style.Hover(style.Background(k.Raise2)))
-					}),
-				}
-				if off {
-					attrs = append(attrs, style.Opacity(0.5))
-				} else {
-					attrs = append(attrs, style.Cursor(style.CursorPointer))
-				}
-				b := ui.ButtonBase().Key("mode-" + string(m)).Disabled(off).Label(title).Style(attrs...)
-				b.OnClick(func() {
-					if f.mode != m {
-						f.mode, f.consent = m, ""
-						if a.Setup != nil {
-							a.Setup.Recheck()
-						}
-						a.Sync()
-					}
-				})
-				b.Children(func() {
-					ui.Icon(ic).Style(style.FontSize(20), style.TextColor(func() style.Color {
-						if isOn() {
-							return k.Accent
-						}
-						return k.Muted
-					}))
-					ui.Column().Style(style.Grow(1), style.Shrink(1), style.Gap(2)).Children(func() {
-						ui.Text(title).Style(style.FontSize(14), style.FontWeight(650), style.SingleLine(true))
-						if off {
-							ui.Text(locales.SetupDemoNoLocal()).Style(style.FontSize(12), style.TextColor(k.Muted), style.SingleLine(true))
-						}
-					})
-					ui.Show(isOn, func() {
-						ui.Box().Style(style.Width(20), style.Height(20), style.Radius(radiusFull), style.Background(k.Accent), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-							ui.Icon(icCheck).Style(style.FontSize(12), style.TextColor(k.AccentInk))
-						})
-					})
-				})
+// setupAnimatedHeight wraps a setup card body in a clipped spring-animated
+// height container (matching Settings -> Account's 280ms inline login drawer)
+// so step switches and inline status/error lines glide smoothly without jumping.
+func (a *App) setupAnimatedHeight(key string, body func()) {
+	c := ui.Current()
+	heightAnim := ui.NewAnimated(0, ui.Animation{
+		Spring: ui.SpringOptions{Duration: 280 * time.Millisecond},
+	})
+	seeded := ui.NewSignal(false)
+
+	clip := ui.Column().Key(key).Style(
+		style.Width(style.Fill),
+		style.Overflow(style.Clip),
+		style.Height(func() style.Length {
+			h := heightAnim.Get()
+			if !seeded.Get() || a.NoMotion || c.Preferences().ReduceMotion || h <= 0 {
+				return style.Auto
 			}
-			modeCard(mode.Remote, icServer, locales.SettingsModeRemote())
-			modeCard(mode.Standalone, icLaptop, locales.SidebarThisComputer())
+			return style.Px(h)
+		}),
+	)
+	clip.Children(func() {
+		inner := ui.Column().Style(
+			style.Width(style.Fill),
+			style.NoShrink(true),
+		)
+		innerSize := inner.Size()
+		inner.Children(body)
+
+		ui.Watch(func() float32 {
+			return innerSize.Get().Height
+		}, func(h, _ float32) {
+			if h <= 0 {
+				return
+			}
+			if !seeded.Peek() || a.NoMotion || c.Preferences().ReduceMotion {
+				heightAnim.Jump(h)
+				seeded.Set(true)
+				return
+			}
+			heightAnim.Set(h)
 		})
 	})
 }
 
-// setupSection is a checklist card's heading, with what sits at its right.
-func setupSection(k *Tokens, title string, right func()) {
-	ui.Row().Style(style.Height(48), style.Padding(0, 16, 0, 16), style.Gap(12), style.Align(style.Center)).Children(func() {
-		label(k, title).Style(style.Grow(1))
+// setupInfoRow renders a clean macOS-style welcome list item with a soft-tinted
+// icon well, title + subtitle, and optional right-side action or status badge.
+func setupInfoRow(k *Tokens, key string, ic *ui.SVG, wellBg, icColor style.Color, title, sub string, monoSub bool, right func()) {
+	ui.Row().Key(key).Style(style.MinHeight(64), style.Padding(12, 16, 12, 16), style.Gap(14), style.Align(style.Center)).Children(func() {
+		ui.Box().Style(
+			style.Width(36), style.Height(36), style.Radius(10), style.NoShrink(true),
+			style.Background(wellBg), style.Align(style.Center), style.Justify(style.Center),
+		).Children(func() {
+			ui.Icon(ic).Style(style.FontSize(16), style.TextColor(icColor))
+		})
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+			ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(true))
+			if sub != "" {
+				attrs := []style.Attr{style.FontSize(12), style.TextColor(k.Muted), style.SingleLine(true), style.Ellipsis("…")}
+				if monoSub {
+					attrs = append(attrs, style.Font(MonoFont), style.FontSize(11.5))
+				}
+				ui.Text(sub).Style(attrs...)
+			}
+		})
 		if right != nil {
 			right()
 		}
+	})
+}
+
+func setupFootnoteLink(k *Tokens, key, label string, onClick func()) {
+	ui.ButtonBase().Key(key).Label(label).Style(
+		style.Padding(4, 6), style.Radius(radiusControl), style.Cursor(style.CursorPointer),
+		style.Hover(style.Background(k.Raise)),
+	).OnClick(onClick).Children(func() {
+		ui.Text(label).Style(style.FontSize(12), style.TextColor(k.Faint), style.SingleLine(true))
+	})
+}
+
+// setupModeFootnote keeps local standalone setup as the primary flow and
+// groups all secondary footer actions (Finish later, Apple ID <-> remote
+// wrapper switch, and remote AMDL server switch) into one quiet centered row.
+func (a *App) setupModeFootnote(k *Tokens) {
+	f := &a.su
+	type footKey struct {
+		mode          mode.Kind
+		kind          setupAccountKind
+		remoteWrapper bool
+	}
+	ui.DynamicOn(func() footKey {
+		_ = a.sig.rev.Get()
+		var kind setupAccountKind
+		if f.mode != mode.Remote {
+			kind = a.setupAccountMode()
+		}
+		return footKey{
+			mode:          f.mode,
+			kind:          kind,
+			remoteWrapper: kind == setupAccountCredentials && f.remoteWrapperMode,
+		}
+	}, func(fk footKey) {
+		if fk.mode == mode.Remote && a.Demo {
+			return
+		}
+		type footItem struct {
+			key     string
+			label   string
+			onClick func()
+		}
+		var items []footItem
+		if fk.mode == mode.Remote {
+			items = append(items, footItem{
+				key:   "setup-switch-" + string(mode.Standalone),
+				label: locales.SetupUseLocalLink(),
+				onClick: func() {
+					if f.mode != mode.Standalone {
+						f.mode = mode.Standalone
+						a.Sync()
+					}
+				},
+			})
+		} else {
+			if fk.kind == setupAccountCredentials || fk.kind == setupAccountCode {
+				items = append(items, footItem{
+					key:   "setup-finish-later",
+					label: locales.SetupFinishLater(),
+					onClick: func() {
+						a.Go(ScreenHome)
+					},
+				})
+			}
+			if fk.kind == setupAccountCredentials {
+				if fk.remoteWrapper {
+					items = append(items, footItem{
+						key:   "setup-back-apple-id",
+						label: locales.SetupBackToAppleIDLink(),
+						onClick: func() {
+							f.remoteWrapperMode = false
+							f.rwErr = ""
+							a.Sync()
+						},
+					})
+				} else {
+					items = append(items, footItem{
+						key:   "setup-use-remote-wrapper",
+						label: locales.SetupUseRemoteWrapperLink(),
+						onClick: func() {
+							f.remoteWrapperMode = true
+							f.rwErr = ""
+							a.Sync()
+						},
+					})
+				}
+			}
+			items = append(items, footItem{
+				key:   "setup-switch-" + string(mode.Remote),
+				label: locales.SetupUseRemoteLink(),
+				onClick: func() {
+					if f.mode != mode.Remote {
+						f.mode = mode.Remote
+						a.Sync()
+					}
+				},
+			})
+		}
+		ui.Row().Style(
+			style.Width(style.Fill), style.Justify(style.Center), style.Align(style.Center),
+			style.Gap(4), style.Wrap(true), style.Padding(16, 0, 0, 0),
+		).Children(func() {
+			for i, it := range items {
+				if i > 0 {
+					ui.Text("·").Style(style.FontSize(12), style.TextColor(k.Faint))
+				}
+				setupFootnoteLink(k, it.key, it.label, it.onClick)
+			}
+		})
 	})
 }
 
@@ -367,58 +481,4 @@ func setupGlyph(k *Tokens, st setup.State) {
 	default:
 		box.Style(style.BorderWidth(2), style.BorderColor(k.Line2))
 	}
-}
-
-// setupFoot is the line under the checklist: how many requirements are met,
-// and the screen's button.
-func setupFoot(k *Tokens, ready, total int, buttons func()) {
-	ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
-		text := locales.SetupReady()
-		if ready < total {
-			text = locales.SetupOfReady(ready, total)
-		}
-		ui.Text(text).Style(style.FontSize(12), style.TextColor(k.Faint), style.Grow(1))
-		buttons()
-	})
-}
-
-// commandBox shows a command as it will run, whole, wrapping when long:
-// it is what the user agrees to. Copy and, when the app may run it, Run sit
-// at its right.
-func (a *App) commandBox(k *Tokens, cmd string, run func()) {
-	ui.Row().Style(style.MinHeight(40), style.Padding(padControl, 0, padControl, 0), style.PaddingStart(12), style.PaddingEnd(padControl), style.Gap(8), style.Radius(radiusControl), style.Background(k.Ink), style.BorderWidth(1), style.BorderColor(k.Line), style.Align(style.Start)).Children(func() {
-		ui.Text("$").Style(style.Font(MonoFont), style.FontSize(12), style.LineHeight(1.5), style.Padding(6, 0, 6, 0), style.TextColor(k.Faint))
-		ui.Text(cmd).Style(style.Font(MonoFont), style.FontSize(12), style.LineHeight(1.5), style.Padding(6, 0, 6, 0), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-		// The buttons sit padControl inside the box, so they take the next
-		// radius in.
-		button(k, buttonGhost, locales.ActionCopy(), nil).Style(style.Height(32), style.Radius(radiusInner), style.AlignSelf(style.Center)).OnClick(func() {
-			a.Act.CopyText(cmd)
-		})
-		if run != nil {
-			button(k, buttonPrimary, locales.ActionRun(), nil).Style(style.Height(32), style.Radius(radiusInner), style.AlignSelf(style.Center)).OnClick(run)
-		}
-	})
-}
-
-const outputTailShown = 6
-
-// outputTailKey returns a comparable key covering the visible tail lines so
-// updates past the 200-line ring cap in setup.Run still re-render outputTail.
-func outputTailKey(lines []string) string {
-	from := max(0, len(lines)-outputTailShown)
-	return strings.Join(lines[from:], "\n")
-}
-
-// outputTail is the last lines a command printed, the oldest fading out.
-func outputTail(k *Tokens, lines []string) {
-	from := max(0, len(lines)-outputTailShown)
-	box := ui.Box().Style(style.Height(112), style.Radius(radiusControl), style.Background(k.Ink), style.BorderWidth(1), style.BorderColor(k.Line), style.Overflow(style.Clip))
-	box.Children(func() {
-		ui.Column().Style(style.Position(style.Absolute), style.Left(12), style.Right(12), style.Bottom(8)).Children(func() {
-			for i, l := range lines[from:] {
-				ui.Text(l).Key(i).Style(style.Font(MonoFont), style.FontSize(11), style.LineHeight(1.6), style.TextColor(k.Faint), style.SingleLine(true))
-			}
-		})
-		ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0), style.Height(28), ui.GradientFill(ui.LinearGradient{From: k.Ink, To: k.Ink.Alpha(0), Angle: 180})).PassThrough(true)
-	})
 }

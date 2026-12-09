@@ -206,7 +206,9 @@ function DrawerBody({ detail, stale, streamEnded, onChanged, onDelete, onDetails
   const tracks = items.length > 0 || !isTerminal(job.status);
 
   const alacViews = items.map((it) => alacDamageView(it.alac_damage, it.sample_rate)).filter(Boolean);
-  const hasConfirmedALACDamage = alacViews.some((v) => v.confirmedEscape);
+  const confirmedALACViews = alacViews.filter((v) => v.confirmedEscape);
+  const hasConfirmedALACDamage = confirmedALACViews.length > 0;
+  const allConfirmedALACUntouched = hasConfirmedALACDamage && confirmedALACViews.every((v) => v.untouched);
   const hasALACPatchedOnly = !hasConfirmedALACDamage && alacViews.length > 0;
   const fbSummary = fallbackSummary(items.filter((it) => it.status === 'completed').map((it) => it.codec_fallback));
   return html`<div class="drawer-body" data-stale=${stale ? '' : undefined} inert=${stale || undefined} aria-busy=${stale ? 'true' : undefined}>
@@ -229,7 +231,7 @@ function DrawerBody({ detail, stale, streamEnded, onChanged, onDelete, onDetails
         <div class="drawer-badges">
           <${Badge} view=${jobStatusView(job, items)} />
           ${hasConfirmedALACDamage
-            ? html`<span class="badge" data-role="warning" title="Apple Music server-side ALAC escape-frame tail damage detected; END tags patched for decodability (not bit-perfect lossless)"><${Icon} name="triangle-alert" size="sm" /><span class="badge-label">ALAC source damaged</span></span>`
+            ? html`<span class="badge" data-role="warning" title=${allConfirmedALACUntouched ? 'Apple Music server-side ALAC escape-frame tail damage detected; kept untouched as configured (not bit-perfect lossless)' : 'Apple Music server-side ALAC escape-frame tail damage detected (not bit-perfect lossless)'}><${Icon} name="triangle-alert" size="sm" /><span class="badge-label">ALAC source damaged</span></span>`
             : hasALACPatchedOnly
               ? html`<span class="badge" data-role="warning" title="Missing ALAC END terminators were patched for decodability (source escape-frame damage unconfirmed)"><${Icon} name="triangle-alert" size="sm" /><span class="badge-label">ALAC patched</span></span>`
               : null}

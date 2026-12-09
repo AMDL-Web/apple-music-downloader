@@ -16,7 +16,7 @@ import (
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/domain"
-	amhls "github.com/AMDL-Web/amcore-go/hls"
+	amhls "github.com/SyngUp/amcore-hiro-go/hls"
 )
 
 const testMotionSquareMaster = `#EXTM3U

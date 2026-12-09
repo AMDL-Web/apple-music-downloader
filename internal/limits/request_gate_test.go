@@ -224,9 +224,7 @@ func TestRequestGateDoWith429RetryResendsTheBody(t *testing.T) {
 }
 
 func cooldownRemaining(g *RequestGate) time.Duration {
-	g.cooldownMu.Lock()
-	defer g.cooldownMu.Unlock()
-	return time.Until(g.cooldownUntil)
+	return g.CooldownRemaining("")
 }
 
 // A huge Retry-After must not freeze every Apple request for its full length:

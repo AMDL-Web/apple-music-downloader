@@ -39,7 +39,6 @@ jobs:
     timeout-minutes: 5
     outputs:
       go: ${{ steps.paths.outputs.go }}
-      guestboot: ${{ steps.paths.outputs.guestboot }}
       windows_os: ${{ steps.paths.outputs.windows_os }}
       console: ${{ steps.paths.outputs.console }}
       heavy_runner: ${{ steps.runner.outputs.heavy_runner }}
@@ -297,26 +296,6 @@ jobs:
       - name: Script tests
         run: make node-test
 
-  # Boots the pinned manager guest in QEMU the way the desktop app does and
-  # waits for its manager (internal/wrapperhost, TestGuestBoot). It runs when a
-  # change touches the code behind it (changes job); guestboot.yml runs it
-  # weekly for the days nothing changes but the artifacts expire or upstream
-  # moves.
-  guestboot:
-    name: Guest boot
-    needs: changes
-    if: needs.changes.outputs.guestboot == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 1
-
-      - name: Boot the guest
-        uses: ./.github/actions/guestboot
-
   # Runs Windows OS-boundary unit tests (cross-drive MoveFileExW rename fallback,
   # process creation/consoles, file locks, storage topology probing, and service
   # plumbing) only when a PR touches OS-boundary or *_windows.go files.
@@ -360,7 +339,7 @@ jobs:
   # until the defect is fixed.
   build-and-test:
     name: Build and test
-    needs: [changes, unit, test, light, console-e2e, temaridiff, dist, upgrade, docker, guestboot, windows-os]
+    needs: [changes, unit, test, light, console-e2e, dist, upgrade, docker, windows-os]
     if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -369,9 +348,9 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
           GO: ${{ needs.changes.outputs.go }}
-          GATED: unit test temaridiff dist upgrade docker
+          GATED: unit test dist upgrade docker
           LIGHT: light
-          OPTIONAL: guestboot console-e2e windows-os
+          OPTIONAL: console-e2e windows-os
           ADVISORY: ''
         run: |
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
@@ -386,36 +365,6 @@ jobs:
                 or (has($light; $k) and $go == "true")
                 or has($optional; $k)))
               or has($advisory; $k)))' > /dev/null
-
-  # make temaridiff checks internal/fairplay byte for byte against the upstream
-  # Temari library it was translated from, and checks that rounds_gen.go is the
-  # translation of the Temari version pinned in tools/temaridiff/go.mod. It
-  # downloads Temari and loads its prebuilt cdylib, which `make check` must not
-  # depend on, so it is a job of its own. Renovate opens a separate PR for each
-  # Temari release; red there means upstream changed the algorithm and
-  # internal/fairplay needs re-translating (tools/temaridiff/doc.go).
-  temaridiff:
-    name: Temari parity
-    needs: changes
-    if: needs.changes.outputs.go == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 1
-
-      - name: Set up Go
-        uses: ./.github/actions/go
-        with:
-          name: temaridiff
-          scope: temaridiff
-          mod-scope: temaridiff
-          mod-sum-path: tools/temaridiff/go.sum
-
-      - name: Compare with upstream Temari
-        run: make temaridiff
 
   # The release's binaries job runs during Release, so a broken cross-build or
   # render would fail a release. This builds and renders them for a made-up
@@ -514,19 +463,6 @@ jobs:
             COMMIT=${{ steps.build.outputs.commit }}
             BUILD_DATE=${{ steps.build.outputs.date }}
 
-      - name: Build all-in-one image (Blacksmith)
-        if: needs.changes.outputs.use_blacksmith == 'true'
-        uses: useblacksmith/build-push-action@v2
-        with:
-          context: .
-          file: deploy/server/Dockerfile.allinone
-          platforms: linux/amd64
-          push: false
-          build-args: |
-            VERSION=dev
-            COMMIT=${{ steps.build.outputs.commit }}
-            BUILD_DATE=${{ steps.build.outputs.date }}
-
       - name: Build image
         if: needs.changes.outputs.use_blacksmith != 'true'
         uses: docker/build-push-action@v7
@@ -541,18 +477,3 @@ jobs:
             BUILD_DATE=${{ steps.build.outputs.date }}
           cache-from: type=gha,scope=ci-amd64
           cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,scope=ci-amd64,mode=max,ignore-error=true' || '' }}
-
-      - name: Build all-in-one image
-        if: needs.changes.outputs.use_blacksmith != 'true'
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: deploy/server/Dockerfile.allinone
-          platforms: linux/amd64
-          push: false
-          build-args: |
-            VERSION=dev
-            COMMIT=${{ steps.build.outputs.commit }}
-            BUILD_DATE=${{ steps.build.outputs.date }}
-          cache-from: type=gha,scope=ci-allinone-amd64
-          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,scope=ci-allinone-amd64,mode=max,ignore-error=true' || '' }}

@@ -154,27 +154,43 @@ type tagRun struct {
 // their live inter-anchor gap when bounded on both sides, and fade with
 // strictly non-overlapping out-then-in windows (tagMorphFade).
 func tagMorph(from, to string, tFn, expandFn func() float32, inkFn func() style.Color) {
+	tagMorphStyled(from, to, tagTextStyle(), tFn, expandFn, inkFn)
+}
+
+func tagMorphStyled(from, to string, st style.Attr, tFn, expandFn func() float32, inkFn func() style.Color) {
 	a, b := tagPieces(from), tagPieces(to)
 	matchTagWords(a, b)
 	matchTagSeps(a, b)
 
-	measure := func(s string) float32 {
-		return ui.ShapeRichText([]ui.Span{tagSpan(s)}, style.Attr{}, 0).Width
+	// Shape each endpoint once with st on ShapeRichText's base style (and an
+	// unstyled span) so MyGo keeps KeepSpaces=true AND propagates OpenType
+	// FontFeatures ("tnum") into text.Params.Style; ui.Span.Style drops
+	// FontFeatures, which caused proportional system fonts (SF Pro on macOS,
+	// Adwaita Sans on Linux) to measure narrow '1's while rendering wide
+	// tabular '1's. Reading piece offsets from CaretAt on the full shaped
+	// string also eliminates prefix-shaping kerning drift and trailing-space
+	// workarounds.
+	shape := func(s string) (float32, func(int) float32) {
+		if s == "" {
+			return 0, func(int) float32 { return 0 }
+		}
+		l := ui.ShapeRichText([]ui.Span{{Text: s}}, st, 0)
+		return l.Width, func(idx int) float32 {
+			x, _, _ := l.CaretAt(ui.TextCaretPosition{Index: idx, Affinity: ui.TextDownstream})
+			return x
+		}
 	}
-	bar := measure("|")
-	width := func(s string) float32 {
+	measurePiece := func(s string) float32 {
 		if s == "" {
 			return 0
 		}
-		if strings.HasSuffix(s, " ") {
-			return measure(s+"|") - bar
-		}
-		return measure(s)
+		return ui.ShapeRichText([]ui.Span{{Text: s}}, st, 0).Width
 	}
 
 	fromRunes := []rune(from)
 	toRunes := []rune(to)
-	fromW, toW := width(from), width(to)
+	fromW, fromCaret := shape(from)
+	toW, toCaret := shape(to)
 	widening := toW > fromW+0.5
 	narrowing := fromW > toW+0.5
 	if expandFn == nil {
@@ -186,14 +202,14 @@ func tagMorph(from, to string, tFn, expandFn func() float32, inkFn func() style.
 	xa := make([]float32, len(a))
 	wa := make([]float32, len(a))
 	for i := range a {
-		xa[i] = width(string(fromRunes[:a[i].at]))
-		wa[i] = width(a[i].text)
+		xa[i] = fromCaret(a[i].at)
+		wa[i] = fromCaret(a[i].at+utf8.RuneCountInString(a[i].text)) - xa[i]
 	}
 	xb := make([]float32, len(b))
 	wb := make([]float32, len(b))
 	for i := range b {
-		xb[i] = width(string(toRunes[:b[i].at]))
-		wb[i] = width(b[i].text)
+		xb[i] = toCaret(b[i].at)
+		wb[i] = toCaret(b[i].at+utf8.RuneCountInString(b[i].text)) - xb[i]
 	}
 
 	var anchors []tagAnchor
@@ -207,7 +223,7 @@ func tagMorph(from, to string, tFn, expandFn func() float32, inkFn func() style.
 		if text == "" {
 			return
 		}
-		pw := measure(text) + 2
+		pw := measurePiece(text) + 2
 		ui.Row().Key(key).Style(
 			style.Position(style.Absolute), style.Left(0), style.Top(0), style.Bottom(0),
 			style.Width(pw), style.Align(style.Center),
@@ -216,7 +232,7 @@ func tagMorph(from, to string, tFn, expandFn func() float32, inkFn func() style.
 			}),
 			ui.LiveOpacity(opFn),
 		).Children(func() {
-			metaText(text, 10).Style(style.FontWeight(600), style.TextColor(inkFn))
+			ui.Text(text).Style(st, style.SingleLine(true), style.TextColor(inkFn))
 		})
 	}
 
@@ -224,7 +240,7 @@ func tagMorph(from, to string, tFn, expandFn func() float32, inkFn func() style.
 		if text == "" {
 			return
 		}
-		pw := measure(text) + 2
+		pw := measurePiece(text) + 2
 		ui.Box().Key(key).Style(
 			style.Position(style.Absolute), style.Top(0), style.Bottom(0),
 			style.Left(func() style.Length { return style.Offset(nowFn()) }),
@@ -239,12 +255,12 @@ func tagMorph(from, to string, tFn, expandFn func() float32, inkFn func() style.
 				}),
 				ui.LiveOpacity(opFn),
 			).Children(func() {
-				metaText(text, 10).Style(style.FontWeight(600), style.TextColor(inkFn))
+				ui.Text(text).Style(st, style.SingleLine(true), style.TextColor(inkFn))
 			})
 		})
 	}
 
-	extractRun := func(runes []rune, ps []tagPiece, start, end int) (tagRun, bool) {
+	extractRun := func(runes []rune, ps []tagPiece, start, end int, caret func(int) float32) (tagRun, bool) {
 		if start >= end {
 			return tagRun{}, false
 		}
@@ -257,7 +273,9 @@ func tagMorph(from, to string, tFn, expandFn func() float32, inkFn func() style.
 		if trimmed == "" {
 			return tagRun{}, false
 		}
-		leftX := width(string(runes[:rStart+leadRunes]))
+		trimStart := rStart + leadRunes
+		trimEnd := trimStart + utf8.RuneCountInString(trimmed)
+		leftX := caret(trimStart)
 		pairedSep := -1
 		singleSep := !hasTagWord(ps, start, end)
 		if singleSep {
@@ -271,7 +289,7 @@ func tagMorph(from, to string, tFn, expandFn func() float32, inkFn func() style.
 		return tagRun{
 			text:      trimmed,
 			leftX:     leftX,
-			width:     width(trimmed),
+			width:     caret(trimEnd) - leftX,
 			singleSep: singleSep,
 			pairedSep: pairedSep,
 		}, true
@@ -307,8 +325,8 @@ func tagMorph(from, to string, tFn, expandFn func() float32, inkFn func() style.
 			aEnd = anchors[r].aIdx
 			bEnd = anchors[r].bIdx
 		}
-		runA, okA := extractRun(fromRunes, a, aStart, aEnd)
-		runB, okB := extractRun(toRunes, b, bStart, bEnd)
+		runA, okA := extractRun(fromRunes, a, aStart, aEnd, fromCaret)
+		runB, okB := extractRun(toRunes, b, bStart, bEnd, toCaret)
 		if !okA && !okB {
 			continue
 		}

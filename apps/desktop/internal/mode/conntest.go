@@ -8,8 +8,6 @@ import (
 
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
-	"amdl/internal/config"
-	"amdl/internal/wrapper"
 )
 
 // Check is one line of a connection test.
@@ -51,46 +49,17 @@ func TestServer(ctx context.Context, c *client.Client) []Check {
 	if err != nil {
 		return append(checks, Check{Text: locales.ConnServerCannotReachWrapper(), Note: shortErr(err)})
 	}
-	return append(checks, accountCheck(ws.Ready, ws.LoggedIn, ws.Regions, ws.LoginSupported, time.Since(start)))
+	return append(checks, accountCheck(ws.Ready, ws.LoggedIn, ws.Regions, time.Since(start)))
 }
 
-// TestWrapper checks a wrapper address the standalone backend would use:
-// that it answers and has an account signed in.
-func TestWrapper(ctx context.Context, address string) []Check {
-	ctx, cancel := context.WithTimeout(ctx, testTimeout)
-	defer cancel()
-	cfg := config.Default().Wrapper
-	cfg.Address = wrapper.NormalizeAddress(address)
-	cfg.TimeoutSeconds = 10
-	w, err := wrapper.NewClient(cfg)
-	if err != nil {
-		return []Check{{Text: err.Error()}}
-	}
-	defer w.Close()
-	start := time.Now()
-	st, err := w.Status(ctx)
-	taken := time.Since(start)
-	if err != nil {
-		return []Check{{Text: locales.ConnNoAnswerWrapper(), Note: shortErr(err)}}
-	}
-	return []Check{
-		{OK: true, Text: locales.ConnReachedWrapper(), Taken: taken},
-		accountCheck(st.Ready, st.LoggedIn, st.Regions, st.LoginSupported, 0),
-	}
-}
-
-func accountCheck(ready, signedIn bool, regions []string, manager bool, taken time.Duration) Check {
-	kind := "wrapper-lite"
-	if manager {
-		kind = "wrapper-manager"
-	}
+func accountCheck(ready, signedIn bool, regions []string, taken time.Duration) Check {
 	switch {
 	case !ready:
-		return Check{Text: locales.ConnWrapperStarting(), Note: kind, Taken: taken}
+		return Check{Text: locales.ConnWrapperStarting(), Taken: taken}
 	case !signedIn:
-		return Check{Text: locales.ConnNoAccountWrapper(), Note: kind, Taken: taken}
+		return Check{Text: locales.ConnNoAccountWrapper(), Taken: taken}
 	}
-	return Check{OK: true, Text: locales.ConnAccountSignedInStorefronts(strings.Join(regions, ", ")), Note: kind, Taken: taken}
+	return Check{OK: true, Text: locales.ConnAccountSignedInStorefronts(strings.Join(regions, ", ")), Taken: taken}
 }
 
 func shortErr(err error) string {

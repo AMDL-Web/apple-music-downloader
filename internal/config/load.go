@@ -31,11 +31,12 @@ func Load(path string) (Config, error) {
 // starting; the loader drops them instead and RetiredKeys names them for a
 // startup warning.
 var retiredKeys = map[string]string{
-	"download.force_overwrite": "records decide what downloads; download.overwrite_existing replaces a file already at a track's path, and Reset downloads a record again",
-	"download.integrity_mode":  "amdl verifies all audio codecs in pure Go when download.check_integrity is enabled",
-	"tools.ffmpeg":             "amdl muxes and verifies all audio codecs in pure Go and no longer uses ffmpeg",
-	"wrapper.data_dir":         "amdl reads each account's media-user-token from the wrapper's GET /token",
-	"catalog.media_user_token": "amdl reads each account's media-user-token from the wrapper's GET /token",
+	"download.force_overwrite":      "records decide what downloads; download.overwrite_existing replaces a file already at a track's path, and Reset downloads a record again",
+	"download.integrity_mode":       "amdl verifies all audio codecs in pure Go when download.check_integrity is enabled",
+	"tools.ffmpeg":                  "amdl muxes and verifies all audio codecs in pure Go and no longer uses ffmpeg",
+	"wrapper.data_dir":              "amdl now runs Apple Music natively in-process; remote wrappers are configured via wrapper.address",
+	"wrapper.login_timeout_seconds": "remote wrapper compatibility no longer performs remote account login",
+	"catalog.media_user_token":      "amdl reads each account's media-user-token natively in-process",
 }
 
 // retiredSections are top-level YAML sections whose keys have all been retired.
@@ -282,10 +283,47 @@ func loadBytes(path string, raw []byte) (Config, error) {
 	// config API rejects the same values with an explicit error.
 	clampCatalogLimits(&cfg.Catalog)
 	clampDownloadLimits(&cfg.Download)
+	// Migrate retired codec aliases written by pre-2.4 configs (notably
+	// "aac-lc" -> "aac") before validation so upgraded installs start cleanly.
+	cfg.Download.QualityPriority = normalizeLegacyQualityPriority(cfg.Download.QualityPriority)
 	if err := cfg.Validate(); err != nil {
 		return cfg, err
 	}
 	return cfg, nil
+}
+
+// normalizeLegacyQualityPriority maps retired codec names from older AMDL
+// releases ("aac-lc" -> "aac") and removes duplicates introduced by the
+// mapping while preserving first-seen order. Unknown names are left untouched
+// so Validate still reports them.
+func normalizeLegacyQualityPriority(in []string) []string {
+	if len(in) == 0 {
+		return in
+	}
+	changed := false
+	for _, raw := range in {
+		if strings.EqualFold(strings.TrimSpace(raw), "aac-lc") {
+			changed = true
+			break
+		}
+	}
+	if !changed {
+		return in
+	}
+	out := make([]string, 0, len(in))
+	seen := make(map[string]bool, len(in))
+	for _, raw := range in {
+		q := strings.TrimSpace(raw)
+		if strings.EqualFold(q, "aac-lc") {
+			q = "aac"
+		}
+		if seen[q] {
+			continue
+		}
+		seen[q] = true
+		out = append(out, q)
+	}
+	return out
 }
 
 // unknownKeys returns the dotted keys (or whole sections) in a YAML document

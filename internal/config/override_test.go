@@ -86,6 +86,35 @@ func TestDownloadOverridesApplyValidated(t *testing.T) {
 	if _, err := (&DownloadOverrides{QualityPriority: &good}).ApplyValidated(Default()); err != nil {
 		t.Fatalf("valid overrides rejected: %v", err)
 	}
+	legacy := []string{"alac", "aac-lc", "aac"}
+	got, err := (&DownloadOverrides{QualityPriority: &legacy}).ApplyValidated(Default())
+	if err != nil {
+		t.Fatalf("legacy aac-lc override rejected: %v", err)
+	}
+	if !reflect.DeepEqual(got.Download.QualityPriority, []string{"alac", "aac"}) {
+		t.Fatalf("legacy override quality_priority = %v, want [alac aac]", got.Download.QualityPriority)
+	}
+}
+
+func TestLoadBytesMigratesLegacyAACLC(t *testing.T) {
+	t.Parallel()
+	raw := []byte("download:\n  quality_priority:\n    - alac\n    - aac-lc\n")
+	cfg, err := loadBytes("config.yaml", raw)
+	if err != nil {
+		t.Fatalf("loadBytes with legacy aac-lc failed: %v", err)
+	}
+	if !reflect.DeepEqual(cfg.Download.QualityPriority, []string{"alac", "aac"}) {
+		t.Fatalf("quality_priority = %v, want [alac aac]", cfg.Download.QualityPriority)
+	}
+	// Duplicate aac-lc + aac collapses while preserving order.
+	rawDup := []byte("download:\n  quality_priority:\n    - aac-lc\n    - alac\n    - aac\n")
+	cfgDup, err := loadBytes("config.yaml", rawDup)
+	if err != nil {
+		t.Fatalf("loadBytes with duplicate aac-lc+aac failed: %v", err)
+	}
+	if !reflect.DeepEqual(cfgDup.Download.QualityPriority, []string{"aac", "alac"}) {
+		t.Fatalf("quality_priority = %v, want [aac alac]", cfgDup.Download.QualityPriority)
+	}
 }
 
 func TestOverridesEmptyListSurvivesJSONRoundTrip(t *testing.T) {
@@ -109,31 +138,32 @@ func TestOverridesEmptyListSurvivesJSONRoundTrip(t *testing.T) {
 var overrideExclusions = map[string]bool{
 	"download.progress_event_interval_ms": true,
 	// Install settings that Settings changes for every job.
-	"download.max_attempts":         true,
-	"download.give_up_after_runs":   true,
-	"download.downloads_dir":        true,
-	"download.overwrite_existing":   true,
-	"download.library_path_format":  true,
-	"download.playlist_path_format": true,
-	"download.station_path_format":  true,
-	"download.disc_folder_format":   true,
-	"download.artist_separator":     true,
-	"download.temp_dir":             true,
-	"download.cover_size":           true,
-	"download.cover_format":         true,
-	"download.embed_cover":          true,
-	"download.save_album_cover":     true,
-	"download.save_artist_cover":    true,
-	"download.save_playlist_cover":  true,
-	"download.motion_cover_files":   true,
-	"download.motion_cover_quality": true,
-	"download.embed_lyrics":         true,
-	"download.lyrics_files":         true,
-	"download.lyrics_timing":        true,
-	"download.lyrics_extras":        true,
-	"download.check_integrity":      true,
-	"download.alac_escape_repair":   true,
-	"download.media_cdn_ip":         true,
+	"download.max_attempts":           true,
+	"download.give_up_after_runs":     true,
+	"download.downloads_dir":          true,
+	"download.overwrite_existing":     true,
+	"download.library_path_format":    true,
+	"download.playlist_path_format":   true,
+	"download.station_path_format":    true,
+	"download.disc_folder_format":     true,
+	"download.artist_separator":       true,
+	"download.temp_dir":               true,
+	"download.cover_size":             true,
+	"download.cover_format":           true,
+	"download.embed_cover":            true,
+	"download.save_album_cover":       true,
+	"download.save_artist_cover":      true,
+	"download.save_playlist_cover":    true,
+	"download.motion_cover_files":     true,
+	"download.motion_cover_quality":   true,
+	"download.embed_lyrics":           true,
+	"download.lyrics_files":           true,
+	"download.lyrics_timing":          true,
+	"download.lyrics_extras":          true,
+	"download.check_integrity":        true,
+	"download.alac_escape_repair":     true,
+	"download.media_cdn_ip":           true,
+	"download.radio_duration_seconds": true,
 	// Restart keys, so never runtime; listed to keep the godoc's list whole.
 	"download.max_running_jobs":       true,
 	"download.max_parallel_downloads": true,

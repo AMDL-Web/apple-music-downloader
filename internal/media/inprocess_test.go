@@ -22,10 +22,6 @@ type recordingPlayback struct {
 	storefrontErr error
 	lyrics        string
 	lyricsErr     error
-	webPlayback   string
-	webErr        error
-	license       string
-	licenseErr    error
 	// lyricsArgs receives the storefront and language SongLyrics was given.
 	lyricsArgs *[2]string
 }
@@ -50,16 +46,6 @@ func (p recordingPlayback) SongLyrics(_ context.Context, token, storefront, _, l
 	return p.lyrics, p.lyricsErr
 }
 
-func (p recordingPlayback) WebPlayback(_ context.Context, token, _ string) (string, error) {
-	p.record("webPlayback", token)
-	return p.webPlayback, p.webErr
-}
-
-func (p recordingPlayback) License(_ context.Context, token, _, _, _ string) (string, error) {
-	p.record("license", token)
-	return p.license, p.licenseErr
-}
-
 type tokenRejected struct{}
 
 func (tokenRejected) Error() string           { return "token rejected" }
@@ -82,8 +68,8 @@ func inProcessDownloader(token string, playback playbackClient, calls *callLog) 
 		tokens:   usertoken.NewReading(func(string) (string, error) { return token, nil }),
 		playback: playback,
 		wrapper: fakeDownloaderWrapper{
-			lyrics: "wrapper lyrics doc", webPlayback: "https://wrapper.example/playlist.m3u8", license: "wrapper-license",
-			calls: calls,
+			lyrics: "wrapper lyrics doc",
+			calls:  calls,
 		},
 	})
 }
@@ -95,7 +81,7 @@ func TestInProcessRequestsPickTheirRoute(t *testing.T) {
 		token    string
 		playback func(*callLog) playbackClient
 		want     []string
-		// wantErr names the error webPlayback, license and lyrics return.
+		// wantErr names the error lyrics returns.
 		wantErr error
 	}{
 		{
@@ -104,37 +90,37 @@ func TestInProcessRequestsPickTheirRoute(t *testing.T) {
 			playback: func(calls *callLog) playbackClient {
 				return recordingPlayback{calls: calls}
 			},
-			want: []string{"wrapper webPlayback", "wrapper license", "wrapper lyrics"},
+			want: []string{"wrapper lyrics"},
 		},
 		{
 			name:     "no in-process client goes to the wrapper",
 			token:    inProcessTestToken,
 			playback: func(*callLog) playbackClient { return nil },
-			want:     []string{"wrapper webPlayback", "wrapper license", "wrapper lyrics"},
+			want:     []string{"wrapper lyrics"},
 		},
 		{
 			name:  "a media-user-token asks Apple directly",
 			token: inProcessTestToken,
 			playback: func(calls *callLog) playbackClient {
-				return recordingPlayback{calls: calls, storefront: "cn", lyrics: "<tt/>", webPlayback: "https://apple.example/p.m3u8", license: "apple-license"}
+				return recordingPlayback{calls: calls, storefront: "cn", lyrics: "<tt/>"}
 			},
-			want: []string{"webPlayback", "license", "storefront", "lyrics"},
+			want: []string{"storefront", "lyrics"},
 		},
 		{
 			name:  "a rejected token falls back to the wrapper",
 			token: inProcessTestToken,
 			playback: func(calls *callLog) playbackClient {
-				return recordingPlayback{calls: calls, storefront: "cn", lyricsErr: tokenRejected{}, webErr: tokenRejected{}, licenseErr: tokenRejected{}}
+				return recordingPlayback{calls: calls, storefront: "cn", lyricsErr: tokenRejected{}}
 			},
-			want: []string{"webPlayback", "wrapper webPlayback", "license", "wrapper license", "storefront", "lyrics", "wrapper lyrics"},
+			want: []string{"storefront", "lyrics", "wrapper lyrics"},
 		},
 		{
 			name:  "a transient Apple failure is returned for the pipeline's retries",
 			token: inProcessTestToken,
 			playback: func(calls *callLog) playbackClient {
-				return recordingPlayback{calls: calls, storefront: "cn", lyricsErr: errApple5xx, webErr: errApple5xx, licenseErr: errApple5xx}
+				return recordingPlayback{calls: calls, storefront: "cn", lyricsErr: errApple5xx}
 			},
-			want:    []string{"webPlayback", "license", "storefront", "lyrics"},
+			want:    []string{"storefront", "lyrics"},
 			wantErr: errApple5xx,
 		},
 	}
@@ -143,12 +129,6 @@ func TestInProcessRequestsPickTheirRoute(t *testing.T) {
 			calls := &callLog{}
 			d := inProcessDownloader(tc.token, tc.playback(calls), calls)
 			ctx := context.Background()
-			if _, err := d.webPlaybackURL(ctx, "1"); !errors.Is(err, tc.wantErr) {
-				t.Fatalf("webPlaybackURL error = %v, want %v", err, tc.wantErr)
-			}
-			if _, err := d.aacLCLicense(ctx, "1", "Y2hhbGxlbmdl", "data:;base64,AAAA"); !errors.Is(err, tc.wantErr) {
-				t.Fatalf("aacLCLicense error = %v, want %v", err, tc.wantErr)
-			}
 			if _, err := (realMedia{d: d}).lyrics(ctx, "1", lyricsRequest(d.cfg, true)); !errors.Is(err, tc.wantErr) {
 				t.Fatalf("lyrics error = %v, want %v", err, tc.wantErr)
 			}

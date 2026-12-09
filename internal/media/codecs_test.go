@@ -18,12 +18,12 @@ func TestConfiguredCodecs(t *testing.T) {
 		fallback bool
 		want     []string
 	}{
-		{"fallback walks configured list without implicit aac-lc", []string{"alac", "aac"}, true, []string{"alac", "aac"}},
-		{"single alac with fallback on does not append aac-lc", []string{"alac"}, true, []string{"alac"}},
-		{"explicit aac-lc in priority is honored in order", []string{"alac", "aac", "aac-lc"}, true, []string{"alac", "aac", "aac-lc"}},
-		{"default alac then aac-lc", config.Default().Download.QualityPriority, true, []string{"alac", "aac-lc"}},
-		{"no fallback keeps the first", []string{"alac", "aac-lc"}, false, []string{"alac"}},
-		{"deduplicates repeated entries", []string{"alac", "aac-lc", "alac"}, true, []string{"alac", "aac-lc"}},
+		{"fallback walks configured list without implicit codecs", []string{"alac", "aac"}, true, []string{"alac", "aac"}},
+		{"single alac with fallback on does not append unlisted codecs", []string{"alac"}, true, []string{"alac"}},
+		{"explicit he in priority is honored in order", []string{"alac", "aac", "he"}, true, []string{"alac", "aac", "he"}},
+		{"default alac then aac", config.Default().Download.QualityPriority, true, []string{"alac", "aac"}},
+		{"no fallback keeps the first", []string{"alac", "aac"}, false, []string{"alac"}},
+		{"deduplicates repeated entries", []string{"alac", "aac", "alac"}, true, []string{"alac", "aac"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

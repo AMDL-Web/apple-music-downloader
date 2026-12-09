@@ -509,17 +509,24 @@ export function alacDamageView(dmg, sampleRate = 0) {
   if (confirmedEscape) {
     const noun = count === 1 ? 'frame' : 'frames';
     const concealed = Boolean(dmg.concealed);
-    const badge = concealed ? `${count} ${noun} damaged · concealed` : `${count} ${noun} damaged`;
+    const untouched = !concealed && patched === 0;
+    const badge = concealed
+      ? `${count} ${noun} damaged · concealed`
+      : untouched
+        ? `${count} ${noun} damaged · untouched`
+        : `${count} ${noun} damaged`;
     const invNote = invisible > 0 ? ` (${invisible} invisible to FFmpeg)` : '';
     const detail = concealed
       ? `Apple source: ${count} ALAC escape ${noun} damaged${invNote}${loc} — tail samples concealed via AR24 interpolation to suppress clicks; source tail samples lost (not bit-perfect lossless)`
-      : `Apple source: ${count} ALAC escape ${noun} damaged${invNote}${loc} — END tags patched for decodability; source tail samples lost (not bit-perfect lossless)`;
-    return { count, confirmedEscape: true, concealed, badge, detail };
+      : untouched
+        ? `Apple source: ${count} ALAC escape ${noun} damaged${invNote}${loc} — kept untouched as configured; source tail samples lost (not bit-perfect lossless)`
+        : `Apple source: ${count} ALAC escape ${noun} damaged${invNote}${loc} — END tags patched for decodability; source tail samples lost (not bit-perfect lossless)`;
+    return { count, confirmedEscape: true, concealed, untouched, badge, detail };
   }
   const pNoun = count === 1 ? 'packet' : 'packets';
   const badge = `${count} ${pNoun} patched`;
   const detail = `ALAC terminator repaired on ${count} ${pNoun}${loc} — missing END tags patched for decodability (source escape-frame damage unconfirmed)`;
-  return { count, confirmedEscape: false, concealed: false, badge, detail };
+  return { count, confirmedEscape: false, concealed: false, untouched: false, badge, detail };
 }
 
 const FALLBACK_CODEC_NAMES = {
@@ -527,8 +534,12 @@ const FALLBACK_CODEC_NAMES = {
   ec3: 'Dolby Atmos',
   ac3: 'Dolby Digital',
   aac: 'AAC',
+  he: 'HE-AAC',
+  xhe: 'xHE-AAC',
   'aac-binaural': 'AAC Binaural',
   'aac-downmix': 'AAC Downmix',
+  'he-binaural': 'HE-AAC Binaural',
+  'he-downmix': 'HE-AAC Downmix',
   'aac-lc': 'AAC-LC',
 };
 
@@ -547,7 +558,8 @@ export function isCodecDowngrade(requested, actual) {
   if (!req || !act || req === act) return false;
   if (act === 'aac-lc') return true;
   if (req === 'alac') return true;
-  if (req === 'ec3' || req === 'ac3') return act === 'aac' || act === 'aac-binaural' || act === 'aac-downmix';
+  if (req === 'ec3' || req === 'ac3') return act === 'aac' || act === 'he' || act === 'xhe' || act === 'aac-binaural' || act === 'aac-downmix' || act === 'he-binaural' || act === 'he-downmix';
+  if (req === 'aac') return act === 'he' || act === 'xhe' || act === 'he-binaural' || act === 'he-downmix';
   return false;
 }
 

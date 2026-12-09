@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -10,7 +9,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/mode"
-	"amdl/apps/desktop/internal/setup"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
@@ -209,49 +207,14 @@ func TestMyGoMigrationHomeOmniboxHeightEmptyAndMultiline(t *testing.T) {
 	}
 }
 
-// TestMyGoMigrationSettingsModeCardIconAndCommandBoxPadding verifies two MyGo 1.0
-// layout regressions: modeCard icons must stay left-aligned (not centered by
-// ui.Icon's default AlignSelf(Center)), and Setup's commandBox must keep its
-// 12px leading padding.
+// TestMyGoMigrationSettingsModeCardIconAndCommandBoxPadding verifies the MyGo
+// 1.0 layout regression where Settings Connection modeCard icons must stay
+// left-aligned (not centered by ui.Icon's default AlignSelf(Center)).
 func TestMyGoMigrationSettingsModeCardIconAndCommandBoxPadding(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 
-	// 1. Setup commandBox left padding: "$" must sit at least 10px inside the box.
-	a, _ := newTestApp(mode.Settings{})
-	a.OpenSetup(mode.Standalone)
-	a.Setup.QEMU = setup.Tool{
-		State:   setup.Missing,
-		Install: setup.Install{Command: "brew install qemu", Args: []string{"brew", "install", "qemu"}},
-	}
-	tt := ui.NewTester(a.View, 1280, 800)
-	tt.Frame()
-	if err := tt.Click(locales.ActionInstallEllipsis()); err != nil {
-		t.Fatalf("click Install... on setup screen: %v (texts=%v)", err, tt.Texts())
-	}
-	tt.Frame()
-	dollarRect, ok := tt.Find("$")
-	if !ok {
-		t.Fatalf("commandBox '$' prefix not found on setup consent screen; texts=%v", tt.Texts())
-	}
-	cmdRect, ok := tt.Find("brew install qemu")
-	if !ok {
-		t.Fatalf("commandBox command text not found on setup consent screen; texts=%v", tt.Texts())
-	}
-	cardTitle, ok := tt.Find("QEMU")
-	if !ok {
-		t.Fatalf("consent screen missing QEMU title; texts=%v", tt.Texts())
-	}
-	// '$' sits inside commandBox (aligned with cardTitle.X + 12px PaddingStart).
-	if dollarRect.X < cardTitle.X+10 {
-		t.Errorf("commandBox '$' X=%.1f is too close to card edge X=%.1f (missing 12px leading padding)",
-			dollarRect.X, cardTitle.X)
-	}
-	if cmdRect.X <= dollarRect.X+dollarRect.W {
-		t.Errorf("command text X=%.1f overlaps '$' rect %+v", cmdRect.X, dollarRect)
-	}
-
-	// 2. Settings Connection modeCard: left-aligned icon above card title (not centered).
+	// Settings Connection modeCard: left-aligned icon above card title (not centered).
 	da, run := demoApp(t)
 	run(func() bool { return da.Store.Loaded })
 	da.GoSettings("connection")
@@ -923,46 +886,5 @@ func TestMyGoMigrationAppleLibraryRefreshUpdatesRetainedItems(t *testing.T) {
 	tt.Frame()
 	if tt.HasText(locales.LibraryNoCatalogLink()) || !tt.HasText("Song With Link") || !tt.HasText(locales.ActionAdd()) {
 		t.Errorf("retained song row did not update title/Add action after URL resolved; texts=%v", tt.Texts())
-	}
-}
-
-// TestMyGoMigrationSetupInstallerTailUpdatesPast200Lines verifies that the
-// setup installer live output tail continues updating once setup.Run.Lines
-// reaches its 200-line ring buffer cap and replaces older lines without
-// changing slice length.
-func TestMyGoMigrationSetupInstallerTailUpdatesPast200Lines(t *testing.T) {
-	t.Parallel()
-	ui.TakeTurn(t)
-
-	a, _ := newTestApp(mode.Settings{})
-	a.OpenSetup(mode.Standalone)
-	lines := make([]string, 200)
-	for i := range lines {
-		lines[i] = fmt.Sprintf("install line %d", i+1)
-	}
-	a.Setup.QEMU = setup.Tool{State: setup.Working}
-	a.Setup.Run = &setup.Run{
-		Tool:    "QEMU",
-		Command: "brew install qemu",
-		State:   setup.Working,
-		Started: time.Unix(1_000_000, 0),
-		Lines:   lines,
-	}
-
-	tt := stillTester(a.View, 1280, 800)
-	tt.Frame()
-	if !tt.HasText("install line 200") {
-		t.Fatalf("expected line 200 in initial output tail; texts=%v", tt.Texts())
-	}
-
-	// Shift the 200-line buffer forward by one (length stays 200).
-	next := make([]string, 200)
-	copy(next, lines[1:])
-	next[199] = "install line 201"
-	a.Setup.Run.Lines = next
-	a.Sync()
-	tt.Frame()
-	if !tt.HasText("install line 201") {
-		t.Errorf("installer output tail froze at 200 lines; texts=%v", tt.Texts())
 	}
 }

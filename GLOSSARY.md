@@ -10,11 +10,11 @@ wins when they disagree, so details are not copied here.
 | --- | --- | --- |
 | amp-api | `amp-api.music.apple.com`: Apple's undocumented web-player API, called with a scraped JWT and an `Origin` header; the only source of some fields | `internal/applemusic#CatalogClient.doWithWebAuth` |
 | Web-player JWT | The token scraped from music.apple.com's JS bundle that amp-api requires | `internal/applemusic#CatalogClient.doWithWebAuth` |
-| Media-user-token | An account's token; radio stations, private playlists, library sync and the Apple library need it, and with it the backend fetches lyrics and the AAC-LC playlist and license from Apple itself. Read from the wrapper over HTTP for that account (`GET /token`, with `?instance=<id>` on a wrapper-manager); a wrapper without that route gives none | `internal/usertoken#Provider.Token` |
+| Media-user-token | An account's subscription token; radio stations, private playlists, lyrics, library sync and the Apple library need it. Minted and refreshed natively in-process by `amcore-hiro-go` (`session.json`), with optional manual overrides via `PUT /api/v1/accounts/{account_id}/media-user-token` | `internal/usertoken#Provider.Token` |
 | Storefront | The country code in a link (`us`, `cn`) that selects Apple's regional catalog; `catalog.default_storefront` stands in only while no account is known | `configs/config.example.yaml#catalog.default_storefront` |
-| Account | One Apple Music account a wrapper holds (a wrapper-manager instance, at most 10), with amdl's `library_sync` and `apple_library` switches and a position; `GET /api/v1/accounts` | `internal/accounts` |
-| Default account | The account at position 0: it reads records with no pinned storefront and and links whose storefront no account serves | `internal/usertoken#Provider` |
-| Implicit account | The one account (id `wrapper`) of a wrapper that does not list its accounts, such as a bare wrapper-lite | `internal/domain#ImplicitAccountID` |
+| Account | One Apple Music account signed into the in-process `amcore-hiro-go` manager (at most 10), with amdl's `library_sync` and `apple_library` switches and a position; `GET /api/v1/accounts` | `internal/accounts` |
+| Default account | The account at position 0: it reads records with no pinned storefront and links whose storefront no account serves | `internal/usertoken#Provider` |
+| Implicit account | Fallback account id (`wrapper`) kept for manual-token API compatibility before any account is signed in | `internal/domain#ImplicitAccountID` |
 | Pinned storefront | The storefront a record's runs read it in (`pinned_storefront`, a pending add's `storefront`): the link's when an account serves it, else the default account's; not `storefront_read`, which is the storefront of the last track-list read | `internal/media#Downloader.RunStorefront` |
 | enhancedHls | The amp-api-only HLS manifest that lists the lossless and spatial variants | `internal/applemusic#Song` |
 | editorialVideo, motion artwork | Animated album covers, amp-api only; absence is normal, never an error | `internal/applemusic#CatalogClient.MotionArtworkViaWebToken` |
@@ -24,10 +24,9 @@ wins when they disagree, so details are not copied here.
 
 | Term | Meaning | Source |
 | --- | --- | --- |
-| wrapper, wrapper-lite | The HTTP service that holds the Apple account session and serves device manifests and per-key FairPlay `/key` responses, and lyrics and AAC-LC licenses when the backend has no media-user-token to ask Apple itself; required for real downloads | `internal/wrapper#Client` |
-| wrapper-manager | Upstream v2 gateway in front of one wrapper-lite per account (at most 10 accounts); the only upstream wrapper with the login API behind the console's Account page (`login_supported`) | `internal/api#WrapperService`, `internal/wrapper#Client` |
-| Managed wrapper | A wrapper-lite that amdl runs itself on the backend's machine, under wrapper-manager in a QEMU guest or, on Linux x86_64, natively (`amdl wrapper install`); it logs in through the manager's HTTP login, and `GET /wrapper/status` describes it in `managed` | `internal/wrapperhost#Supervisor` |
-| Key template | The parsed FairPlay `/key` payload (`native-lite` serves compact AES-128-CBC keys directly; legacy wrapper-lite templates are resolved once to verified AES-128-CBC at parse time) decrypted in-process via hardware AES in `amcore-go/fairplay` | `internal/fairplay#Template` |
+| wrapper (API/CLI namespace) | Legacy route (`/api/v1/wrapper/*`) and CLI (`amdl wrapper ...`) namespace retained for compatibility; backed directly in-process by `amcore-hiro-go` with no external wrapper process | `internal/wrapper#Client`, `internal/api#WrapperService` |
+| Native account manager | The in-process `amcore-hiro-go` manager that handles Apple ID login, 2FA, FairPlay key delivery, and device manifest acquisition directly in Go (`GET /api/v1/accounts`) | `internal/wrapper#Open` |
+| FairPlay content key | The AES-128-CBC content key unwrapped in-process via FairPlay SPC/CKC (`amcore-hiro-go/fairplay`) and used to decrypt fMP4 samples directly in Go | `internal/wrapper#SampleDecrypter` |
 | Record | An album or catalog playlist amdl keeps: its tracks and per track its slots; the only truth of what is downloaded. The API calls it a resource | `internal/domain#Album`, `internal/domain#Playlist` |
 | Slot | One quality of one track copy: `main`, the first quality with the plain file name, or a codec, another quality with a suffixed name | `internal/domain#File` |
 | Job, run | One download pass over one record (or a station): `/api/v1/downloads` and hooks call it a job | `internal/domain#Job` |
@@ -37,10 +36,10 @@ wins when they disagree, so details are not copied here.
 | Canonical key | A one-off run's (a station's) dedup identity: type, storefront and id; record runs dedup by their record | `internal/jobs#canonicalKey` |
 | Run order | The order queued jobs start in, lowest `queue_order` first; a move changes it | `internal/db#Store.MoveQueuedJob` |
 | Quality priority | The ordered codec list a track is tried in | `configs/config.example.yaml#download.quality_priority` |
-| Codec fallback | Moving to the next codec in `download.quality_priority` when one codec is unavailable or runs out of attempts; `aac-lc` (WebPlayback 256k) is listed explicitly | [docs/download-pipeline.md](docs/download-pipeline.md#retries-and-codec-fallback) |
+| Codec fallback | Moving to the next codec in `download.quality_priority` (`alac`, `aac`, `he`, `xhe`, `ec3`, `ac3`, etc.) when one codec is unavailable or runs out of attempts | [docs/download-pipeline.md](docs/download-pipeline.md#retries-and-codec-fallback) |
 | Checkpoint | The resumable on-disk copy of an Enhanced HLS track's encrypted media in `download.temp_dir`, read back fragment by fragment during decrypt | [docs/download-pipeline.md](docs/download-pipeline.md#encrypted-checkpoints) |
-| Simulate mode | Real catalog data and media selection, then the real pipeline over a pretend media backend: paced transfers, no disk writes, no wrapper | `internal/media#simulatedMedia` |
-| Media backend | The I/O side of the per-track pipeline (transfers, wrapper, disk); production and simulate mode differ only here | `internal/media#mediaBackend` |
+| Simulate mode | Real catalog data and media selection, then the real pipeline over a pretend media backend: paced transfers, no disk writes, no signed-in account needed | `internal/media#simulatedMedia` |
+| Media backend | The I/O side of the per-track pipeline (transfers, native engine, disk); production and simulate mode differ only here | `internal/media#mediaBackend` |
 | Path template | The format that decides where a finished track lands: one library template for songs, albums and artists, one each for playlists and stations | `internal/media#libraryTrackPath`, `internal/media#outputPath` |
 | Library, library layout | The folder tree songs, albums and artists share under `download.library_path_format`: one path per track copy and slot whichever add downloads it; another quality gets a quality suffix. Playlists and stations are not part of it | [docs/download-pipeline.md](docs/download-pipeline.md#library-records-and-slots) |
 | Record mark | The `resource` field of search hits, lookups and the album page: the record holding the item and its state, read from the records, never the disk | `internal/domain#ResourceMark` |

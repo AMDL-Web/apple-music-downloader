@@ -33,15 +33,26 @@ func cacheUntil(now time.Time, ttl time.Duration) time.Time {
 // get returns the cached token, fetching a new one when the cache is empty or
 // expired.
 func (t *tokenCache) get(ctx context.Context) (string, error) {
-	if token, ok := t.current(); ok {
-		return token, nil
+	token, _, err := t.getWithExpiry(ctx, false)
+	return token, err
+}
+
+// getWithExpiry returns the cached token and its cache deadline, forcing a
+// refresh when forceRefresh is true.
+func (t *tokenCache) getWithExpiry(ctx context.Context, forceRefresh bool) (string, time.Time, error) {
+	if !forceRefresh {
+		if token, until, ok := t.currentWithExpiry(); ok {
+			return token, until, nil
+		}
 	}
 	t.refreshMu.Lock()
 	defer t.refreshMu.Unlock()
-	if token, ok := t.current(); ok {
-		return token, nil
+	if !forceRefresh {
+		if token, until, ok := t.currentWithExpiry(); ok {
+			return token, until, nil
+		}
 	}
-	return t.refreshLocked(ctx)
+	return t.refreshLockedWithExpiry(ctx)
 }
 
 // invalidate clears rejected only while it is still the cached token. A
@@ -70,17 +81,22 @@ func (t *tokenCache) refreshIfExpiring(ctx context.Context, lead time.Duration) 
 	if !t.expiring(lead) {
 		return nil
 	}
-	_, err := t.refreshLocked(ctx)
+	_, _, err := t.refreshLockedWithExpiry(ctx)
 	return err
 }
 
 func (t *tokenCache) current() (string, bool) {
+	v, _, ok := t.currentWithExpiry()
+	return v, ok
+}
+
+func (t *tokenCache) currentWithExpiry() (string, time.Time, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.value != "" && time.Now().Before(t.until) {
-		return t.value, true
+		return t.value, t.until, true
 	}
-	return "", false
+	return "", time.Time{}, false
 }
 
 func (t *tokenCache) expiring(lead time.Duration) bool {
@@ -89,15 +105,16 @@ func (t *tokenCache) expiring(lead time.Duration) bool {
 	return t.value != "" && !time.Now().Before(t.until.Add(-lead))
 }
 
-// refreshLocked fetches and stores a new token. The caller holds refreshMu.
-func (t *tokenCache) refreshLocked(ctx context.Context) (string, error) {
+// refreshLockedWithExpiry fetches and stores a new token. The caller holds refreshMu.
+func (t *tokenCache) refreshLockedWithExpiry(ctx context.Context) (string, time.Time, error) {
 	token, ttl, err := t.fetch(ctx)
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
+	until := cacheUntil(time.Now(), ttl)
 	t.mu.Lock()
 	t.value = token
-	t.until = cacheUntil(time.Now(), ttl)
+	t.until = until
 	t.mu.Unlock()
-	return token, nil
+	return token, until, nil
 }

@@ -5089,6 +5089,54 @@ func (msgs Messages) LibraryBulkWillQueue(items string) string {
 	return Catalog.Format(msgs.locale, "libraryBulkWillQueue", map[string]any{"items": items})
 }
 
+// LibraryBulkQueueLabel says "To add to queue"
+// in the language the app shows.
+func LibraryBulkQueueLabel() string {
+	return i18n.Say(func(l string) string { return In(l).LibraryBulkQueueLabel() })
+}
+
+// LibraryBulkQueueLabel says "To add to queue"
+// in the language of msgs.
+func (msgs Messages) LibraryBulkQueueLabel() string {
+	return Catalog.Format(msgs.locale, "libraryBulkQueueLabel", nil)
+}
+
+// LibraryBulkLabelDownloaded says "Already downloaded"
+// in the language the app shows.
+func LibraryBulkLabelDownloaded() string {
+	return i18n.Say(func(l string) string { return In(l).LibraryBulkLabelDownloaded() })
+}
+
+// LibraryBulkLabelDownloaded says "Already downloaded"
+// in the language of msgs.
+func (msgs Messages) LibraryBulkLabelDownloaded() string {
+	return Catalog.Format(msgs.locale, "libraryBulkLabelDownloaded", nil)
+}
+
+// LibraryBulkLabelActive says "In queue"
+// in the language the app shows.
+func LibraryBulkLabelActive() string {
+	return i18n.Say(func(l string) string { return In(l).LibraryBulkLabelActive() })
+}
+
+// LibraryBulkLabelActive says "In queue"
+// in the language of msgs.
+func (msgs Messages) LibraryBulkLabelActive() string {
+	return Catalog.Format(msgs.locale, "libraryBulkLabelActive", nil)
+}
+
+// LibraryBulkLabelUnavailable says "Unavailable"
+// in the language the app shows.
+func LibraryBulkLabelUnavailable() string {
+	return i18n.Say(func(l string) string { return In(l).LibraryBulkLabelUnavailable() })
+}
+
+// LibraryBulkLabelUnavailable says "Unavailable"
+// in the language of msgs.
+func (msgs Messages) LibraryBulkLabelUnavailable() string {
+	return Catalog.Format(msgs.locale, "libraryBulkLabelUnavailable", nil)
+}
+
 // LibraryBulkNothingToQueue says "Everything downloadable here is already in your library or queue."
 // in the language the app shows.
 func LibraryBulkNothingToQueue() string {
@@ -5137,13 +5185,13 @@ func (msgs Messages) LibraryBulkSkippedUnavailable(n int) string {
 	return Catalog.Format(msgs.locale, "libraryBulkSkippedUnavailable", map[string]any{"n": n})
 }
 
-// LibraryBulkAlbumsNote says "Queues full albums. To download only the individual tracks you added, switch to the Songs tab."
+// LibraryBulkAlbumsNote says "Queues full albums. Switch to Songs to download individual tracks."
 // in the language the app shows.
 func LibraryBulkAlbumsNote() string {
 	return i18n.Say(func(l string) string { return In(l).LibraryBulkAlbumsNote() })
 }
 
-// LibraryBulkAlbumsNote says "Queues full albums. To download only the individual tracks you added, switch to the Songs tab."
+// LibraryBulkAlbumsNote says "Queues full albums. Switch to Songs to download individual tracks."
 // in the language of msgs.
 func (msgs Messages) LibraryBulkAlbumsNote() string {
 	return Catalog.Format(msgs.locale, "libraryBulkAlbumsNote", nil)
@@ -5161,16 +5209,16 @@ func (msgs Messages) LibraryBulkSyncingNote() string {
 	return Catalog.Format(msgs.locale, "libraryBulkSyncingNote", nil)
 }
 
-// LibraryBulkConfirm says "Add to queue ({n})"
+// LibraryBulkConfirm says "Add to queue"
 // in the language the app shows.
-func LibraryBulkConfirm(n int) string {
-	return i18n.Say(func(l string) string { return In(l).LibraryBulkConfirm(n) })
+func LibraryBulkConfirm() string {
+	return i18n.Say(func(l string) string { return In(l).LibraryBulkConfirm() })
 }
 
-// LibraryBulkConfirm says "Add to queue ({n})"
+// LibraryBulkConfirm says "Add to queue"
 // in the language of msgs.
-func (msgs Messages) LibraryBulkConfirm(n int) string {
-	return Catalog.Format(msgs.locale, "libraryBulkConfirm", map[string]any{"n": n})
+func (msgs Messages) LibraryBulkConfirm() string {
+	return Catalog.Format(msgs.locale, "libraryBulkConfirm", nil)
 }
 
 // LibraryBulkQueueing says "Adding to queue…"
@@ -6505,30 +6553,6 @@ func (msgs Messages) GuestCommitAvailable(id string, commit string) string {
 	return Catalog.Format(msgs.locale, "guestCommitAvailable", map[string]any{"id": id, "commit": commit})
 }
 
-// GuestSwitchNativeTitle says "Switch to native runtime?"
-// in the language the app shows.
-func GuestSwitchNativeTitle() string {
-	return i18n.Say(func(l string) string { return In(l).GuestSwitchNativeTitle() })
-}
-
-// GuestSwitchNativeTitle says "Switch to native runtime?"
-// in the language of msgs.
-func (msgs Messages) GuestSwitchNativeTitle() string {
-	return Catalog.Format(msgs.locale, "guestSwitchNativeTitle", nil)
-}
-
-// GuestSwitchNativeBody says "Downloads the native runtime (~30 MB) and automatically copies your signed-in Apple Music accounts — no QEMU needed…"
-// in the language the app shows.
-func GuestSwitchNativeBody() string {
-	return i18n.Say(func(l string) string { return In(l).GuestSwitchNativeBody() })
-}
-
-// GuestSwitchNativeBody says "Downloads the native runtime (~30 MB) and automatically copies your signed-in Apple Music accounts — no QEMU needed…"
-// in the language of msgs.
-func (msgs Messages) GuestSwitchNativeBody() string {
-	return Catalog.Format(msgs.locale, "guestSwitchNativeBody", nil)
-}
-
 // GuestUninstallTitle says "Uninstall the wrapper?"
 // in the language the app shows.
 func GuestUninstallTitle() string {
@@ -6913,78 +6937,6 @@ func (msgs Messages) FieldStorefrontHint() string {
 	return Catalog.Format(msgs.locale, "fieldStorefrontHint", nil)
 }
 
-// FieldStorefrontCN says "China (CN)"
-// in the language the app shows.
-func FieldStorefrontCN() string {
-	return i18n.Say(func(l string) string { return In(l).FieldStorefrontCN() })
-}
-
-// FieldStorefrontCN says "China (CN)"
-// in the language of msgs.
-func (msgs Messages) FieldStorefrontCN() string {
-	return Catalog.Format(msgs.locale, "fieldStorefrontCN", nil)
-}
-
-// FieldStorefrontUS says "United States (US)"
-// in the language the app shows.
-func FieldStorefrontUS() string {
-	return i18n.Say(func(l string) string { return In(l).FieldStorefrontUS() })
-}
-
-// FieldStorefrontUS says "United States (US)"
-// in the language of msgs.
-func (msgs Messages) FieldStorefrontUS() string {
-	return Catalog.Format(msgs.locale, "fieldStorefrontUS", nil)
-}
-
-// FieldStorefrontJP says "Japan (JP)"
-// in the language the app shows.
-func FieldStorefrontJP() string {
-	return i18n.Say(func(l string) string { return In(l).FieldStorefrontJP() })
-}
-
-// FieldStorefrontJP says "Japan (JP)"
-// in the language of msgs.
-func (msgs Messages) FieldStorefrontJP() string {
-	return Catalog.Format(msgs.locale, "fieldStorefrontJP", nil)
-}
-
-// FieldStorefrontGB says "United Kingdom (GB)"
-// in the language the app shows.
-func FieldStorefrontGB() string {
-	return i18n.Say(func(l string) string { return In(l).FieldStorefrontGB() })
-}
-
-// FieldStorefrontGB says "United Kingdom (GB)"
-// in the language of msgs.
-func (msgs Messages) FieldStorefrontGB() string {
-	return Catalog.Format(msgs.locale, "fieldStorefrontGB", nil)
-}
-
-// FieldStorefrontHK says "Hong Kong (HK)"
-// in the language the app shows.
-func FieldStorefrontHK() string {
-	return i18n.Say(func(l string) string { return In(l).FieldStorefrontHK() })
-}
-
-// FieldStorefrontHK says "Hong Kong (HK)"
-// in the language of msgs.
-func (msgs Messages) FieldStorefrontHK() string {
-	return Catalog.Format(msgs.locale, "fieldStorefrontHK", nil)
-}
-
-// FieldStorefrontTW says "Taiwan (TW)"
-// in the language the app shows.
-func FieldStorefrontTW() string {
-	return i18n.Say(func(l string) string { return In(l).FieldStorefrontTW() })
-}
-
-// FieldStorefrontTW says "Taiwan (TW)"
-// in the language of msgs.
-func (msgs Messages) FieldStorefrontTW() string {
-	return Catalog.Format(msgs.locale, "fieldStorefrontTW", nil)
-}
-
 // FieldCatalogLangLabel says "Catalog language"
 // in the language the app shows.
 func FieldCatalogLangLabel() string {
@@ -6997,13 +6949,13 @@ func (msgs Messages) FieldCatalogLangLabel() string {
 	return Catalog.Format(msgs.locale, "fieldCatalogLangLabel", nil)
 }
 
-// FieldCatalogLangHelp says "Names in tags and folders, so a change downloads albums again. Applies after a restart."
+// FieldCatalogLangHelp says "Used for tags and folder names; changing it redownloads albums."
 // in the language the app shows.
 func FieldCatalogLangHelp() string {
 	return i18n.Say(func(l string) string { return In(l).FieldCatalogLangHelp() })
 }
 
-// FieldCatalogLangHelp says "Names in tags and folders, so a change downloads albums again. Applies after a restart."
+// FieldCatalogLangHelp says "Used for tags and folder names; changing it redownloads albums."
 // in the language of msgs.
 func (msgs Messages) FieldCatalogLangHelp() string {
 	return Catalog.Format(msgs.locale, "fieldCatalogLangHelp", nil)
@@ -7093,13 +7045,13 @@ func (msgs Messages) FieldQualityPriorityLabel() string {
 	return Catalog.Format(msgs.locale, "fieldQualityPriorityLabel", nil)
 }
 
-// FieldQualityPriorityHelp says "Drag or use arrows to reorder, and +/− to enable codecs. Add AAC-LC (Web 256k) to allow lossy web fallback."
+// FieldQualityPriorityHelp says "Drag or use arrows to reorder, and +/− to enable codecs. Enable AAC or HE-AAC to allow lossy fallback."
 // in the language the app shows.
 func FieldQualityPriorityHelp() string {
 	return i18n.Say(func(l string) string { return In(l).FieldQualityPriorityHelp() })
 }
 
-// FieldQualityPriorityHelp says "Drag or use arrows to reorder, and +/− to enable codecs. Add AAC-LC (Web 256k) to allow lossy web fallback."
+// FieldQualityPriorityHelp says "Drag or use arrows to reorder, and +/− to enable codecs. Enable AAC or HE-AAC to allow lossy fallback."
 // in the language of msgs.
 func (msgs Messages) FieldQualityPriorityHelp() string {
 	return Catalog.Format(msgs.locale, "fieldQualityPriorityHelp", nil)
@@ -7429,13 +7381,13 @@ func (msgs Messages) FieldArtistSepLabel() string {
 	return Catalog.Format(msgs.locale, "fieldArtistSepLabel", nil)
 }
 
-// FieldArtistSepHelp says "Joins multiple artists in path templates and embedded M4A artist tags, such as \"; \", or leave blank to keep Apple’s…"
+// FieldArtistSepHelp says "Separator between multiple artists (e.g. \"; \"); blank keeps Apple’s wording."
 // in the language the app shows.
 func FieldArtistSepHelp() string {
 	return i18n.Say(func(l string) string { return In(l).FieldArtistSepHelp() })
 }
 
-// FieldArtistSepHelp says "Joins multiple artists in path templates and embedded M4A artist tags, such as \"; \", or leave blank to keep Apple’s…"
+// FieldArtistSepHelp says "Separator between multiple artists (e.g. \"; \"); blank keeps Apple’s wording."
 // in the language of msgs.
 func (msgs Messages) FieldArtistSepHelp() string {
 	return Catalog.Format(msgs.locale, "fieldArtistSepHelp", nil)
@@ -7633,13 +7585,13 @@ func (msgs Messages) FieldMotionCoverQualityLabel() string {
 	return Catalog.Format(msgs.locale, "fieldMotionCoverQualityLabel", nil)
 }
 
-// FieldMotionCoverQualityHelp says "HEVC reaches 2160p and falls back to H.264; H.264 plays everywhere."
+// FieldMotionCoverQualityHelp says "HEVC for highest quality; H.264 for widest compatibility."
 // in the language the app shows.
 func FieldMotionCoverQualityHelp() string {
 	return i18n.Say(func(l string) string { return In(l).FieldMotionCoverQualityHelp() })
 }
 
-// FieldMotionCoverQualityHelp says "HEVC reaches 2160p and falls back to H.264; H.264 plays everywhere."
+// FieldMotionCoverQualityHelp says "HEVC for highest quality; H.264 for widest compatibility."
 // in the language of msgs.
 func (msgs Messages) FieldMotionCoverQualityHelp() string {
 	return Catalog.Format(msgs.locale, "fieldMotionCoverQualityHelp", nil)
@@ -7909,13 +7861,13 @@ func (msgs Messages) FieldCheckIntegrityLabel() string {
 	return Catalog.Format(msgs.locale, "fieldCheckIntegrityLabel", nil)
 }
 
-// FieldCheckIntegrityHelp says "Verifies container and codec packets in pure Go, patches Apple's damaged ALAC escape-frame tails for decodability, an…"
+// FieldCheckIntegrityHelp says "Verifies downloaded container and audio packet integrity."
 // in the language the app shows.
 func FieldCheckIntegrityHelp() string {
 	return i18n.Say(func(l string) string { return In(l).FieldCheckIntegrityHelp() })
 }
 
-// FieldCheckIntegrityHelp says "Verifies container and codec packets in pure Go, patches Apple's damaged ALAC escape-frame tails for decodability, an…"
+// FieldCheckIntegrityHelp says "Verifies downloaded container and audio packet integrity."
 // in the language of msgs.
 func (msgs Messages) FieldCheckIntegrityHelp() string {
 	return Catalog.Format(msgs.locale, "fieldCheckIntegrityHelp", nil)
@@ -7933,16 +7885,52 @@ func (msgs Messages) FieldALACEscapeRepairLabel() string {
 	return Catalog.Format(msgs.locale, "fieldALACEscapeRepairLabel", nil)
 }
 
-// FieldALACEscapeRepairHelp says "Applies when integrity check is on. AR24 click concealment smooths overwritten escape-frame tail samples to suppress …"
+// FieldALACEscapeRepairHelp says "Applies when integrity check is on. Keep as-is leaves packets untouched; VAR(16)/AR24 concealment smooths overwritten…"
 // in the language the app shows.
 func FieldALACEscapeRepairHelp() string {
 	return i18n.Say(func(l string) string { return In(l).FieldALACEscapeRepairHelp() })
 }
 
-// FieldALACEscapeRepairHelp says "Applies when integrity check is on. AR24 click concealment smooths overwritten escape-frame tail samples to suppress …"
+// FieldALACEscapeRepairHelp says "Applies when integrity check is on. Keep as-is leaves packets untouched; VAR(16)/AR24 concealment smooths overwritten…"
 // in the language of msgs.
 func (msgs Messages) FieldALACEscapeRepairHelp() string {
 	return Catalog.Format(msgs.locale, "fieldALACEscapeRepairHelp", nil)
+}
+
+// FieldALACEscapeRepairHelpNone says "Leaves damaged ALAC packets untouched."
+// in the language the app shows.
+func FieldALACEscapeRepairHelpNone() string {
+	return i18n.Say(func(l string) string { return In(l).FieldALACEscapeRepairHelpNone() })
+}
+
+// FieldALACEscapeRepairHelpNone says "Leaves damaged ALAC packets untouched."
+// in the language of msgs.
+func (msgs Messages) FieldALACEscapeRepairHelpNone() string {
+	return Catalog.Format(msgs.locale, "fieldALACEscapeRepairHelpNone", nil)
+}
+
+// FieldALACEscapeRepairHelpEndOnly says "Patches missing packet terminators while keeping original samples."
+// in the language the app shows.
+func FieldALACEscapeRepairHelpEndOnly() string {
+	return i18n.Say(func(l string) string { return In(l).FieldALACEscapeRepairHelpEndOnly() })
+}
+
+// FieldALACEscapeRepairHelpEndOnly says "Patches missing packet terminators while keeping original samples."
+// in the language of msgs.
+func (msgs Messages) FieldALACEscapeRepairHelpEndOnly() string {
+	return Catalog.Format(msgs.locale, "fieldALACEscapeRepairHelpEndOnly", nil)
+}
+
+// FieldALACEscapeRepairHelpConceal says "Smooths damaged frame tail samples to remove clicks."
+// in the language the app shows.
+func FieldALACEscapeRepairHelpConceal() string {
+	return i18n.Say(func(l string) string { return In(l).FieldALACEscapeRepairHelpConceal() })
+}
+
+// FieldALACEscapeRepairHelpConceal says "Smooths damaged frame tail samples to remove clicks."
+// in the language of msgs.
+func (msgs Messages) FieldALACEscapeRepairHelpConceal() string {
+	return Catalog.Format(msgs.locale, "fieldALACEscapeRepairHelpConceal", nil)
 }
 
 // FieldOptALACEscapeEndOnly says "End tag only (preserve source)"
@@ -7957,13 +7945,13 @@ func (msgs Messages) FieldOptALACEscapeEndOnly() string {
 	return Catalog.Format(msgs.locale, "fieldOptALACEscapeEndOnly", nil)
 }
 
-// FieldOptALACEscapeConceal says "AR24 click concealment (lossy)"
+// FieldOptALACEscapeConceal says "VAR(16)/AR24 click concealment (lossy)"
 // in the language the app shows.
 func FieldOptALACEscapeConceal() string {
 	return i18n.Say(func(l string) string { return In(l).FieldOptALACEscapeConceal() })
 }
 
-// FieldOptALACEscapeConceal says "AR24 click concealment (lossy)"
+// FieldOptALACEscapeConceal says "VAR(16)/AR24 click concealment (lossy)"
 // in the language of msgs.
 func (msgs Messages) FieldOptALACEscapeConceal() string {
 	return Catalog.Format(msgs.locale, "fieldOptALACEscapeConceal", nil)
@@ -8029,13 +8017,13 @@ func (msgs Messages) FieldLibrarySyncEnabledLabel() string {
 	return Catalog.Format(msgs.locale, "fieldLibrarySyncEnabledLabel", nil)
 }
 
-// FieldLibrarySyncEnabledHelp says "Automatically downloads new albums added to accounts with Library sync turned on in Account."
+// FieldLibrarySyncEnabledHelp says "Automatically downloads new albums added to synced accounts."
 // in the language the app shows.
 func FieldLibrarySyncEnabledHelp() string {
 	return i18n.Say(func(l string) string { return In(l).FieldLibrarySyncEnabledHelp() })
 }
 
-// FieldLibrarySyncEnabledHelp says "Automatically downloads new albums added to accounts with Library sync turned on in Account."
+// FieldLibrarySyncEnabledHelp says "Automatically downloads new albums added to synced accounts."
 // in the language of msgs.
 func (msgs Messages) FieldLibrarySyncEnabledHelp() string {
 	return Catalog.Format(msgs.locale, "fieldLibrarySyncEnabledHelp", nil)
@@ -8303,6 +8291,18 @@ func AccountAdd() string {
 // in the language of msgs.
 func (msgs Messages) AccountAdd() string {
 	return Catalog.Format(msgs.locale, "accountAdd", nil)
+}
+
+// AccountCancelSignIn says "Cancel sign-in"
+// in the language the app shows.
+func AccountCancelSignIn() string {
+	return i18n.Say(func(l string) string { return In(l).AccountCancelSignIn() })
+}
+
+// AccountCancelSignIn says "Cancel sign-in"
+// in the language of msgs.
+func (msgs Messages) AccountCancelSignIn() string {
+	return Catalog.Format(msgs.locale, "accountCancelSignIn", nil)
 }
 
 // AccountLibrarySync says "Library sync"
@@ -8629,28 +8629,16 @@ func (msgs Messages) SyncGuideResumeTitle() string {
 	return Catalog.Format(msgs.locale, "syncGuideResumeTitle", nil)
 }
 
-// SyncGuideHowItWorks says "Only albums newly added to Apple Music from now on will be downloaded automatically — your existing library will no…"
+// SyncGuideHowItWorks says "Only albums added from now on download automatically. Add existing albums on demand from Library."
 // in the language the app shows.
 func SyncGuideHowItWorks() string {
 	return i18n.Say(func(l string) string { return In(l).SyncGuideHowItWorks() })
 }
 
-// SyncGuideHowItWorks says "Only albums newly added to Apple Music from now on will be downloaded automatically — your existing library will no…"
+// SyncGuideHowItWorks says "Only albums added from now on download automatically. Add existing albums on demand from Library."
 // in the language of msgs.
 func (msgs Messages) SyncGuideHowItWorks() string {
 	return Catalog.Format(msgs.locale, "syncGuideHowItWorks", nil)
-}
-
-// SyncGuideExistingHint says "To download albums already in your Apple Music library, add them on demand from the Library tab."
-// in the language the app shows.
-func SyncGuideExistingHint() string {
-	return i18n.Say(func(l string) string { return In(l).SyncGuideExistingHint() })
-}
-
-// SyncGuideExistingHint says "To download albums already in your Apple Music library, add them on demand from the Library tab."
-// in the language of msgs.
-func (msgs Messages) SyncGuideExistingHint() string {
-	return Catalog.Format(msgs.locale, "syncGuideExistingHint", nil)
 }
 
 // SyncGuideAccountsLabel says "Accounts to watch"
@@ -8665,13 +8653,13 @@ func (msgs Messages) SyncGuideAccountsLabel() string {
 	return Catalog.Format(msgs.locale, "syncGuideAccountsLabel", nil)
 }
 
-// SyncGuideHasAnchorBadge says "Previous checkpoint"
+// SyncGuideHasAnchorBadge says "Previously synced"
 // in the language the app shows.
 func SyncGuideHasAnchorBadge() string {
 	return i18n.Say(func(l string) string { return In(l).SyncGuideHasAnchorBadge() })
 }
 
-// SyncGuideHasAnchorBadge says "Previous checkpoint"
+// SyncGuideHasAnchorBadge says "Previously synced"
 // in the language of msgs.
 func (msgs Messages) SyncGuideHasAnchorBadge() string {
 	return Catalog.Format(msgs.locale, "syncGuideHasAnchorBadge", nil)
@@ -8701,28 +8689,16 @@ func (msgs Messages) SyncGuideAlsoEnableMasterHelp() string {
 	return Catalog.Format(msgs.locale, "syncGuideAlsoEnableMasterHelp", nil)
 }
 
-// SyncGuideStaleTitle says "Previous sync checkpoint found"
+// SyncGuideStaleTitle says "Sync starting point"
 // in the language the app shows.
 func SyncGuideStaleTitle() string {
 	return i18n.Say(func(l string) string { return In(l).SyncGuideStaleTitle() })
 }
 
-// SyncGuideStaleTitle says "Previous sync checkpoint found"
+// SyncGuideStaleTitle says "Sync starting point"
 // in the language of msgs.
 func (msgs Messages) SyncGuideStaleTitle() string {
 	return Catalog.Format(msgs.locale, "syncGuideStaleTitle", nil)
-}
-
-// SyncGuideStaleBody says "Albums added to Apple Music while sync was off may be queued automatically. Choose where to start:"
-// in the language the app shows.
-func SyncGuideStaleBody() string {
-	return i18n.Say(func(l string) string { return In(l).SyncGuideStaleBody() })
-}
-
-// SyncGuideStaleBody says "Albums added to Apple Music while sync was off may be queued automatically. Choose where to start:"
-// in the language of msgs.
-func (msgs Messages) SyncGuideStaleBody() string {
-	return Catalog.Format(msgs.locale, "syncGuideStaleBody", nil)
 }
 
 // SyncGuideStartFresh says "Start fresh from now"
@@ -8737,13 +8713,13 @@ func (msgs Messages) SyncGuideStartFresh() string {
 	return Catalog.Format(msgs.locale, "syncGuideStartFresh", nil)
 }
 
-// SyncGuideStartFreshDesc says "Resets the old checkpoint and skips albums added while paused; only future additions will download."
+// SyncGuideStartFreshDesc says "Skips albums added while paused; downloads future additions only."
 // in the language the app shows.
 func SyncGuideStartFreshDesc() string {
 	return i18n.Say(func(l string) string { return In(l).SyncGuideStartFreshDesc() })
 }
 
-// SyncGuideStartFreshDesc says "Resets the old checkpoint and skips albums added while paused; only future additions will download."
+// SyncGuideStartFreshDesc says "Skips albums added while paused; downloads future additions only."
 // in the language of msgs.
 func (msgs Messages) SyncGuideStartFreshDesc() string {
 	return Catalog.Format(msgs.locale, "syncGuideStartFreshDesc", nil)
@@ -8761,13 +8737,13 @@ func (msgs Messages) SyncGuideContinueOld() string {
 	return Catalog.Format(msgs.locale, "syncGuideContinueOld", nil)
 }
 
-// SyncGuideContinueOldDesc says "Keeps the old checkpoint and automatically queues albums added while sync was off."
+// SyncGuideContinueOldDesc says "Automatically queues albums added while sync was off."
 // in the language the app shows.
 func SyncGuideContinueOldDesc() string {
 	return i18n.Say(func(l string) string { return In(l).SyncGuideContinueOldDesc() })
 }
 
-// SyncGuideContinueOldDesc says "Keeps the old checkpoint and automatically queues albums added while sync was off."
+// SyncGuideContinueOldDesc says "Automatically queues albums added while sync was off."
 // in the language of msgs.
 func (msgs Messages) SyncGuideContinueOldDesc() string {
 	return Catalog.Format(msgs.locale, "syncGuideContinueOldDesc", nil)
@@ -8843,42 +8819,6 @@ func AccountSyncCountQueued(accounts string, clock string, albums string) string
 // in the language of msgs.
 func (msgs Messages) AccountSyncCountQueued(accounts string, clock string, albums string) string {
 	return Catalog.Format(msgs.locale, "accountSyncCountQueued", map[string]any{"accounts": accounts, "clock": clock, "albums": albums})
-}
-
-// AccountNativeBannerTitle says "Native wrapper runtime available"
-// in the language the app shows.
-func AccountNativeBannerTitle() string {
-	return i18n.Say(func(l string) string { return In(l).AccountNativeBannerTitle() })
-}
-
-// AccountNativeBannerTitle says "Native wrapper runtime available"
-// in the language of msgs.
-func (msgs Messages) AccountNativeBannerTitle() string {
-	return Catalog.Format(msgs.locale, "accountNativeBannerTitle", nil)
-}
-
-// AccountNativeBannerBody says "Run Apple Music decryption natively without QEMU — signed-in accounts migrate automatically."
-// in the language the app shows.
-func AccountNativeBannerBody() string {
-	return i18n.Say(func(l string) string { return In(l).AccountNativeBannerBody() })
-}
-
-// AccountNativeBannerBody says "Run Apple Music decryption natively without QEMU — signed-in accounts migrate automatically."
-// in the language of msgs.
-func (msgs Messages) AccountNativeBannerBody() string {
-	return Catalog.Format(msgs.locale, "accountNativeBannerBody", nil)
-}
-
-// AccountNativeBannerHostHint says "Run amdl wrapper switch --native on the server host."
-// in the language the app shows.
-func AccountNativeBannerHostHint() string {
-	return i18n.Say(func(l string) string { return In(l).AccountNativeBannerHostHint() })
-}
-
-// AccountNativeBannerHostHint says "Run amdl wrapper switch --native on the server host."
-// in the language of msgs.
-func (msgs Messages) AccountNativeBannerHostHint() string {
-	return Catalog.Format(msgs.locale, "accountNativeBannerHostHint", nil)
 }
 
 // AccountLoginPrompt says "Log in with the Apple ID that has the Apple Music subscription"
@@ -9901,18 +9841,6 @@ func (msgs Messages) SetupGuestUpdateReason() string {
 	return Catalog.Format(msgs.locale, "setupGuestUpdateReason", nil)
 }
 
-// SetupNativeUpdateReason says "the native-lite runtime needs an update; signed-in accounts are kept"
-// in the language the app shows.
-func SetupNativeUpdateReason() string {
-	return i18n.Say(func(l string) string { return In(l).SetupNativeUpdateReason() })
-}
-
-// SetupNativeUpdateReason says "the native-lite runtime needs an update; signed-in accounts are kept"
-// in the language of msgs.
-func (msgs Messages) SetupNativeUpdateReason() string {
-	return Catalog.Format(msgs.locale, "setupNativeUpdateReason", nil)
-}
-
 // SetupNotRunning says "Not running"
 // in the language the app shows.
 func SetupNotRunning() string {
@@ -10007,18 +9935,6 @@ func SetupLog() string {
 // in the language of msgs.
 func (msgs Messages) SetupLog() string {
 	return Catalog.Format(msgs.locale, "setupLog", nil)
-}
-
-// SetupDownloadingWrapperLite says "Downloading wrapper-lite"
-// in the language the app shows.
-func SetupDownloadingWrapperLite() string {
-	return i18n.Say(func(l string) string { return In(l).SetupDownloadingWrapperLite() })
-}
-
-// SetupDownloadingWrapperLite says "Downloading wrapper-lite"
-// in the language of msgs.
-func (msgs Messages) SetupDownloadingWrapperLite() string {
-	return Catalog.Format(msgs.locale, "setupDownloadingWrapperLite", nil)
 }
 
 // SetupStartingAccel says "Starting · {accel}"
@@ -10357,25 +10273,25 @@ func (msgs Messages) StatusDatabaseErr(err string) string {
 	return Catalog.Format(msgs.locale, "statusDatabaseErr", map[string]any{"err": err})
 }
 
-// StatusAllAnswer says "Database and wrapper both answer"
+// StatusAllAnswer says "Database and Apple Music engine are ready"
 // in the language the app shows.
 func StatusAllAnswer() string {
 	return i18n.Say(func(l string) string { return In(l).StatusAllAnswer() })
 }
 
-// StatusAllAnswer says "Database and wrapper both answer"
+// StatusAllAnswer says "Database and Apple Music engine are ready"
 // in the language of msgs.
 func (msgs Messages) StatusAllAnswer() string {
 	return Catalog.Format(msgs.locale, "statusAllAnswer", nil)
 }
 
-// StatusAllAnswerUptime says "Database and wrapper both answer · up {uptime}"
+// StatusAllAnswerUptime says "Database and Apple Music engine are ready · up {uptime}"
 // in the language the app shows.
 func StatusAllAnswerUptime(uptime string) string {
 	return i18n.Say(func(l string) string { return In(l).StatusAllAnswerUptime(uptime) })
 }
 
-// StatusAllAnswerUptime says "Database and wrapper both answer · up {uptime}"
+// StatusAllAnswerUptime says "Database and Apple Music engine are ready · up {uptime}"
 // in the language of msgs.
 func (msgs Messages) StatusAllAnswerUptime(uptime string) string {
 	return Catalog.Format(msgs.locale, "statusAllAnswerUptime", map[string]any{"uptime": uptime})
@@ -11819,18 +11735,6 @@ func ConnAccountSignedInStorefronts(regions string) string {
 // in the language of msgs.
 func (msgs Messages) ConnAccountSignedInStorefronts(regions string) string {
 	return Catalog.Format(msgs.locale, "connAccountSignedInStorefronts", map[string]any{"regions": regions})
-}
-
-// SetupErrNoNativePin says "no native-lite pin configured"
-// in the language the app shows.
-func SetupErrNoNativePin() string {
-	return i18n.Say(func(l string) string { return In(l).SetupErrNoNativePin() })
-}
-
-// SetupErrNoNativePin says "no native-lite pin configured"
-// in the language of msgs.
-func (msgs Messages) SetupErrNoNativePin() string {
-	return Catalog.Format(msgs.locale, "setupErrNoNativePin", nil)
 }
 
 // SetupErrWrapperDidNotStop says "the wrapper did not stop within {duration}"

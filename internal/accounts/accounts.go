@@ -1,22 +1,19 @@
 // Package accounts keeps the accounts table (internal/db) in step with the
-// Apple Music accounts the wrapper holds, and hands the result to the token
-// provider (internal/usertoken).
+// Apple Music accounts held by the in-process native engine, and hands the
+// result to the token provider (internal/usertoken).
 //
-// Discovery reads the wrapper's /status at start, every discoveryInterval,
-// a short while after a failed read, and when Nudge asks (a login, a logout,
-// a deleted account). A wrapper-manager lists its accounts in /status
-// instances, by instance id; a wrapper that does not (a bare wrapper-lite, an
-// older wrapper-manager) holds one implicit account (domain.ImplicitAccountID)
-// while it reports a region. An
-// account the wrapper stops reporting stays as missing, with its switches.
+// Discovery reads the native engine's accounts once at startup, retries after
+// failureRetry only when a discovery fails, and re-runs immediately whenever
+// Nudge asks (login, 2FA completion, logout, account deletion, or manual token
+// updates). An account the engine stops reporting stays as missing, with its
+// switches preserved.
 //
 // The first discovery that finds an account in an empty table hands it the
 // library-sync anchor and the Apple library cache of a database from before
-// accounts (db.AccountDiscovery.Adopt): the account whose current token is the
-// one amdl stored before (usertoken.Provider.MatchStored), else the first the
-// wrapper lists. It becomes the default with library sync as
-// library_sync.enabled had it and the Apple library on, so an upgrade keeps
-// syncing; every later account starts with apple_library on and library_sync off.
+// accounts (db.AccountDiscovery.Adopt). It becomes the default with library
+// sync as library_sync.enabled had it and the Apple library on, so an upgrade
+// keeps syncing; every later account starts with apple_library on and
+// library_sync off.
 package accounts
 
 import (
@@ -37,17 +34,22 @@ import (
 
 // Discovery timing.
 const (
-	discoveryInterval = 10 * time.Minute
-	failureRetry      = 30 * time.Second
-	// discoveryTimeout bounds one discovery, the token reads of an adoption
-	// included.
-	discoveryTimeout = 2 * time.Minute
+	failureRetry = 30 * time.Second
+	// discoveryTimeout bounds one discovery.
+	discoveryTimeout = 30 * time.Second
 )
 
 // Wrapper is the slice of the wrapper client discovery and deletion use.
 type Wrapper interface {
 	Status(ctx context.Context) (wrapper.Status, error)
 	LogoutAccount(ctx context.Context, id string) error
+}
+
+// accountPrioritySyncer is optionally implemented by *wrapper.Client so the
+// native engine routes region selectors in SQLite's position order and keeps
+// its persisted default account in step with position 0.
+type accountPrioritySyncer interface {
+	SetAccountOrder(ids []string)
 }
 
 // errNotReady is a discovery that found the wrapper not ready; it is tried
@@ -79,6 +81,9 @@ type Service struct {
 	// signedOut are the accounts the last discovery found listed but not
 	// ready, their Apple session gone (domain.Account.NeedsLogin).
 	signedOut map[string]bool
+	// deviceLimited are the accounts that recently hit Apple's 10-device
+	// authorization limit (3058) (domain.Account.DeviceLimitReached).
+	deviceLimited map[string]bool
 }
 
 // New builds the service. It does no I/O; Run runs discovery.
@@ -105,8 +110,9 @@ func (s *Service) changed() {
 	}
 }
 
-// Load hands the stored accounts to the token provider, so tokens and
-// storefronts are known before the first discovery answers.
+// Load hands the stored accounts to the token provider and native engine, so
+// tokens, storefronts and default-account priority are known before the first
+// discovery answers.
 func (s *Service) Load(ctx context.Context) error {
 	accounts, err := s.store.ListAccounts(ctx)
 	if err != nil {
@@ -114,28 +120,35 @@ func (s *Service) Load(ctx context.Context) error {
 	}
 	if len(accounts) > 0 {
 		s.tokens.SetAccounts(providerAccounts(accounts))
+		s.syncWrapperOrder(accounts)
 	}
 	return nil
 }
 
-// Run discovers until ctx ends, as the package comment says.
+// Run syncs accounts once on startup and then re-runs on Nudge (or after
+// failureRetry if a discovery failed) until ctx ends.
 func (s *Service) Run(ctx context.Context) {
 	if err := s.Load(ctx); err != nil && ctx.Err() == nil {
 		s.logger.Warn("read the stored accounts", "error", err)
 	}
 	for {
-		wait := discoveryInterval
-		if err := s.Discover(ctx); err != nil {
-			wait = failureRetry
+		err := s.Discover(ctx)
+		if err != nil {
+			timer := time.NewTimer(failureRetry)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			case <-s.nudge:
+				timer.Stop()
+			}
+			continue
 		}
-		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
-			timer.Stop()
 			return
-		case <-timer.C:
 		case <-s.nudge:
-			timer.Stop()
 		}
 	}
 }
@@ -173,14 +186,18 @@ func (s *Service) discoverLocked(ctx context.Context) error {
 	cfg := s.cfg()
 	d := db.AccountDiscovery{Complete: true, AdoptLibrarySync: cfg.LibrarySync.Enabled}
 	signedOut := map[string]bool{}
+	deviceLimited := map[string]bool{}
 	switch {
 	case status.Listed:
 		for _, in := range status.Instances {
 			d.Seen = append(d.Seen, db.SeenAccount{ID: in.ID, Name: in.Name, Region: in.Region})
-			// A manager drops the region of an instance it stopped routing
-			// to; one without the ready flag still reports its region.
-			if !in.Ready && in.Region == "" {
+			// Mark an account as needing login if the engine reports an expired
+			// session or if a wrapper-manager dropped its region.
+			if in.NeedsLogin || (!in.Ready && in.Region == "") {
 				signedOut[in.ID] = true
+			}
+			if in.DeviceLimitReached {
+				deviceLimited[in.ID] = true
 			}
 		}
 	case len(status.Regions) > 0:
@@ -189,13 +206,6 @@ func (s *Service) discoverLocked(ctx context.Context) error {
 	before, err := s.store.ListAccounts(ctx)
 	if err != nil {
 		return err
-	}
-	if len(before) == 0 && len(d.Seen) > 1 {
-		ids := make([]string, 0, len(d.Seen))
-		for _, seen := range d.Seen {
-			ids = append(ids, seen.ID)
-		}
-		d.Adopt = s.tokens.MatchStored(ctx, ids)
 	}
 	res, err := s.store.SyncAccounts(ctx, d)
 	if err != nil {
@@ -206,6 +216,14 @@ func (s *Service) discoverLocked(ctx context.Context) error {
 		return err
 	}
 	s.tokens.SetAccounts(providerAccounts(after))
+	s.syncWrapperOrder(after)
+	var extraRegions []string
+	if status.Remote != nil && status.Remote.Active && status.Remote.Ready {
+		extraRegions = status.Remote.Regions
+	} else if !status.Listed && len(status.Regions) > 1 {
+		extraRegions = status.Regions[1:]
+	}
+	s.tokens.SetExtraRegions(extraRegions)
 	if res.Adopted != "" {
 		s.logger.Info("account took over the library state from before accounts", "account", res.Adopted)
 	}
@@ -214,14 +232,21 @@ func (s *Service) discoverLocked(ctx context.Context) error {
 	}
 	s.lmu.Lock()
 	was := s.signedOut
+	wasLimited := s.deviceLimited
 	s.signedOut = signedOut
+	s.deviceLimited = deviceLimited
 	s.lmu.Unlock()
 	for id := range signedOut {
 		if !was[id] {
 			s.logger.Warn("account needs to log in again: the wrapper no longer has a working Apple session for it", "account", id)
 		}
 	}
-	if !sameAccounts(before, after) || !maps.Equal(was, signedOut) {
+	for id := range deviceLimited {
+		if !wasLimited[id] {
+			s.logger.Warn("account hit Apple's 10-device authorization limit (3058); unbind an unused device to recover", "account", id)
+		}
+	}
+	if !sameAccounts(before, after) || !maps.Equal(was, signedOut) || !maps.Equal(wasLimited, deviceLimited) {
 		s.changed()
 	}
 	return nil
@@ -254,11 +279,13 @@ func (s *Service) List(ctx context.Context) ([]domain.Account, error) {
 	return list, nil
 }
 
-// withLogin is a with NeedsLogin as the last discovery found it.
+// withLogin attaches live NeedsLogin and DeviceLimitReached flags from the
+// last discovery.
 func (s *Service) withLogin(a domain.Account) domain.Account {
 	s.lmu.Lock()
 	defer s.lmu.Unlock()
 	a.NeedsLogin = a.State == domain.AccountActive && s.signedOut[a.ID]
+	a.DeviceLimitReached = a.State == domain.AccountActive && s.deviceLimited[a.ID]
 	return a
 }
 
@@ -318,14 +345,29 @@ func (s *Service) Delete(ctx context.Context, id string) (loggedOut bool, err er
 	return loggedOut, s.pushLocked(ctx)
 }
 
-// pushLocked hands the stored accounts to the token provider.
+// pushLocked hands the stored accounts to the token provider and wrapper client.
 func (s *Service) pushLocked(ctx context.Context) error {
 	accounts, err := s.store.ListAccounts(ctx)
 	if err != nil {
 		return err
 	}
 	s.tokens.SetAccounts(providerAccounts(accounts))
+	s.syncWrapperOrder(accounts)
 	return nil
+}
+
+func (s *Service) syncWrapperOrder(accounts []domain.Account) {
+	syncer, ok := s.wrapper.(accountPrioritySyncer)
+	if !ok || syncer == nil {
+		return
+	}
+	ids := make([]string, 0, len(accounts))
+	for _, a := range accounts {
+		if a.State == domain.AccountActive && a.ID != "" {
+			ids = append(ids, a.ID)
+		}
+	}
+	syncer.SetAccountOrder(ids)
 }
 
 func providerAccounts(accounts []domain.Account) []usertoken.Account {

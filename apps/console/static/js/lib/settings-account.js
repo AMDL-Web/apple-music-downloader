@@ -23,10 +23,8 @@ export const WRAPPER_LOGS = 'amdl wrapper logs';
 const MANAGED_MODES = ['starting', 'login', 'stopped', 'failed'];
 
 /**
- * What a wrapper amdl runs on this machine is doing instead of serving
- * (`managed.mode` of GET /wrapper/status): starting, login, stopped or
- * failed, else ''. Its guest answers no status then, so `ready` and `status`
- * are false whether or not an account is logged in.
+ * Legacy helper for `managed.mode` of GET /wrapper/status (starting, login,
+ * stopped or failed, else ''). In native pure-Go mode `managed` is absent.
  */
 export function managedMode(status) {
   const m = status && status.managed;
@@ -40,8 +38,8 @@ export function unreachableLine(u) {
 
 /**
  * The plain-words sentence for an unreachable session service. The page says
- * "session service"; wrapper-manager, the program behind it, is named only
- * in the server's own text under "Details from the server".
+ * "session service"; raw backend details appear only under "Details from the
+ * server".
  */
 export function unreachableText(u) {
   return `The Apple Music session service ${u.address ? `at ${u.address} ` : ''}is not reachable.`;

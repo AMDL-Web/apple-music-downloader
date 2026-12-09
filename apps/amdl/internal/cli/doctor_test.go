@@ -26,7 +26,7 @@ func TestDoctor(t *testing.T) {
 		wantErrHint           string // substring; "" for none
 		check                 func(t *testing.T, checks map[string]doctorCheck, errHint string)
 	}{
-		{name: "a server elsewhere whose wrapper is down", system: remote, wantExit: exitUnavailable, wantErrHint: "http://wrapper.test:12340",
+		{name: "a server elsewhere whose wrapper is down", system: remote, wantExit: exitUnavailable, wantErrHint: "check server logs",
 			check: func(t *testing.T, checks map[string]doctorCheck, errHint string) {
 				if h := checks["server"].Hint; h != errHint || strings.Contains(h, "config get wrapper.address") {
 					t.Errorf("server hint %q, error hint %q: want the wrapper address it uses, as the error's hint", h, errHint)

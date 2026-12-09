@@ -15,7 +15,7 @@ import (
 	"amdl/internal/jobs"
 	"amdl/internal/limits"
 	"amdl/internal/logging"
-	"github.com/AMDL-Web/amcore-go/ampapi"
+	amcore "github.com/SyngUp/amcore-hiro-go"
 )
 
 // selectedDownloadMedia is one enhanced codec's chosen stream and, after the
@@ -46,14 +46,29 @@ func (d *Downloader) selectEnhancedMedia(ctx context.Context, job domain.Job, it
 	return selectedDownloadMedia{info: info, songID: song.ID, estimatedBytes: estimatedMediaBytes(song.DurationInMillis, info.Bandwidth)}, nil
 }
 
-// resolvedMaster is the result of resolving a song's Enhanced HLS master
-// playlist. body is populated when the web shortcut already fetched the master
-// so callers do not download it a second time.
-type resolvedMaster struct {
-	url         string
-	body        string
-	cached      bool
-	webShortcut bool
+// webALACMaxSampleRate is the highest ALAC sample rate the web catalog's
+// extendedAssetUrls.enhancedHls master playlist is relied on to list. Above it
+// (88.2 / 96 / 192 kHz Hi-Res) Apple's web manifest often omits renditions,
+// whereas native subPlaybackDispatch always lists them.
+const webALACMaxSampleRate = 48000
+
+// wantsDeviceManifest reports whether codec's rendition for song requires the
+// native device master playlist (subPlaybackDispatch) rather than reusing the
+// catalog's extendedAssetUrls.enhancedHls fast path. Atmos, standard AAC, and
+// non-Hi-Res ALAC (or ALAC capped <= 48 kHz) match in both manifests, so
+// reusing song.EnhancedHLS avoids a full Store subPlaybackDispatch round-trip.
+func (d *Downloader) wantsDeviceManifest(song applemusic.Song, codec string) bool {
+	if strings.TrimSpace(song.EnhancedHLS) == "" {
+		return true
+	}
+	if codec == "he" {
+		return true
+	}
+	if !song.HiResLossless || codec != "alac" {
+		return false
+	}
+	maxRate := d.cfg.Download.ALACMaxSampleRate
+	return maxRate <= 0 || maxRate > webALACMaxSampleRate
 }
 
 // selectEnhancedStream is the download boundary between media discovery and
@@ -61,29 +76,66 @@ type resolvedMaster struct {
 // but stops at the master playlist instead of validating a concrete media
 // playlist here. It runs for real in simulate mode too.
 func (d *Downloader) selectEnhancedStream(ctx context.Context, storefront string, song applemusic.Song, codec string) (selectedMediaInfo, error) {
-	resolved, err := d.resolveEnhancedMaster(ctx, storefront, song, codec, false)
+	if d.cfg.Simulate.Enabled {
+		if song.EnhancedHLS != "" {
+			info, err := extractMedia(ctx, d.http, song.EnhancedHLS, codec, d.cfg.Download.ALACMaxSampleRate, d.cfg.Download.ALACMaxBitDepth, d.requestGate)
+			if err != nil {
+				return selectedMediaInfo{}, fmt.Errorf("select %s media: %w", codec, err)
+			}
+			return info, nil
+		}
+		if d.wrapper != nil {
+			if masterURL, err := d.resolveEnhancedMaster(ctx, storefront, song); err == nil {
+				info, err := extractMedia(ctx, d.http, masterURL, codec, d.cfg.Download.ALACMaxSampleRate, d.cfg.Download.ALACMaxBitDepth, d.requestGate)
+				if err != nil {
+					return selectedMediaInfo{}, fmt.Errorf("select %s media: %w", codec, err)
+				}
+				return info, nil
+			}
+		}
+		switch codec {
+		case "aac":
+			return selectedMediaInfo{CodecID: "mp4a.40.2", Bandwidth: 256_000, SampleRate: 44100}, nil
+		case "he":
+			return selectedMediaInfo{CodecID: "mp4a.40.5", Bandwidth: 64_000, SampleRate: 44100}, nil
+		default:
+			return selectedMediaInfo{}, fmt.Errorf("song %s: %w", song.ID, applemusic.ErrNoEnhancedHLS)
+		}
+	}
+	extract := func(u string) (selectedMediaInfo, error) {
+		return extractMedia(ctx, d.http, u, codec, d.cfg.Download.ALACMaxSampleRate, d.cfg.Download.ALACMaxBitDepth, d.requestGate)
+	}
+	var notFound codecNotFoundError
+	if !d.wantsDeviceManifest(song, codec) {
+		info, err := extract(song.EnhancedHLS)
+		if err == nil {
+			return info, nil
+		}
+		if ctx.Err() != nil || d.wrapper == nil {
+			return selectedMediaInfo{}, fmt.Errorf("select %s media: %w", codec, err)
+		}
+		// The web catalog's enhancedHls URL failed to load (e.g. stale/404) or
+		// omitted the requested codec rendition; fall back once to the native
+		// device subPlaybackDispatch manifest before giving up.
+		logging.FromContext(ctx, d.logger).Warn("catalog enhancedHls unavailable for codec; falling back to native device m3u8",
+			"song_id", song.ID, "codec", codec, "error", err)
+	}
+	masterURL, err := d.resolveEnhancedMaster(ctx, storefront, song)
 	if err != nil {
 		return selectedMediaInfo{}, err
 	}
-	extract := func(r resolvedMaster) (selectedMediaInfo, error) {
-		if r.body != "" {
-			return extractMediaFromMaster(ctx, d.http, r.url, r.body, codec, d.cfg.Download.ALACMaxSampleRate, d.cfg.Download.ALACMaxBitDepth, d.requestGate)
-		}
-		return extractMedia(ctx, d.http, r.url, codec, d.cfg.Download.ALACMaxSampleRate, d.cfg.Download.ALACMaxBitDepth, d.requestGate)
-	}
-	info, err := extract(resolved)
-	var notFound codecNotFoundError
+	info, err := extract(masterURL)
 	if err != nil && ctx.Err() == nil && !errors.As(err, &notFound) {
-		// The device manifest URL is not known to have gone stale, but a
-		// playlist that will not load is reason enough to ask the wrapper again.
-		key := deviceManifestKey{storefront: storefront, songID: song.ID}
-		d.deviceManifests.forget(key)
-		if resolved.cached || resolved.webShortcut {
-			// A remembered URL may lead to an asset Apple has since replaced,
-			// or the web shortcut's media playlist may have failed (e.g. 404):
-			// try the wrapper's current /m3u8 answer once before giving up.
-			if fresh, resolveErr := d.resolveEnhancedMaster(ctx, storefront, song, codec, true); resolveErr == nil && fresh.url != resolved.url {
-				info, err = extract(fresh)
+		// A cached master playlist URL in amcore.Manager may have gone stale;
+		// evict it and ask once for a fresh URL before giving up.
+		acctCtx := amcore.WithAccount(ctx, storefront)
+		if d.wrapper != nil {
+			d.wrapper.InvalidateM3U8(acctCtx, song.ID)
+		}
+		if freshURL, resolveErr := d.resolveEnhancedMaster(ctx, storefront, song); resolveErr == nil && freshURL != masterURL {
+			info, err = extract(freshURL)
+			if err != nil && ctx.Err() == nil && !errors.As(err, &notFound) && d.wrapper != nil {
+				d.wrapper.InvalidateM3U8(acctCtx, song.ID)
 			}
 		}
 	}
@@ -93,76 +145,21 @@ func (d *Downloader) selectEnhancedStream(ctx context.Context, storefront string
 	return info, nil
 }
 
-// webALACMaxSampleRate is the highest ALAC sample rate the web player's master
-// playlist is relied on to list. Above it the playlist can leave renditions out.
-const webALACMaxSampleRate = 48000
-
-// wantsDeviceManifest reports whether codec's rendition for song may be missing
-// from the web player's master playlist. In the wrapper's device manifest for
-// the same song the 88.2, 96 and 192 kHz ALAC renditions that the web
-// playlist sometimes omits are always listed, and nothing in the web playlist
-// says when it is short. Atmos and AAC renditions match in both, so only a
-// hi-res-lossless track whose ALAC may exceed 48 kHz is worth a wrapper
-// request: /m3u8 shares one lock with /key. A ceiling of 0 or less means no
-// ceiling (selectVariant), so it may exceed 48 kHz too.
-func (d *Downloader) wantsDeviceManifest(song applemusic.Song, codec string) bool {
-	if !song.HiResLossless || codec != "alac" {
-		return false
+// resolveEnhancedMaster resolves the song's native device master playlist URL
+// through amcore.Manager (which provides per-account TTL/LRU caching and
+// singleflight deduplication).
+func (d *Downloader) resolveEnhancedMaster(ctx context.Context, storefront string, song applemusic.Song) (string, error) {
+	if d.wrapper == nil {
+		return "", fmt.Errorf("song %s: %w", song.ID, applemusic.ErrNoEnhancedHLS)
 	}
-	maxRate := d.cfg.Download.ALACMaxSampleRate
-	return maxRate <= 0 || maxRate > webALACMaxSampleRate
-}
-
-// resolveEnhancedHLS chooses the master-playlist source shared by downloads
-// and quality inventory. The caller decides whether to continue through a
-// concrete media playlist (download) or only inspect the master variants
-// (quality query). A song without a manifest wraps
-// applemusic.ErrNoEnhancedHLS, which is not retryable, so the codec loop falls
-// back at once instead of spending its retry budget.
-//
-// A track for which wantsDeviceManifest holds takes the device manifest, kept
-// per (storefront, song) by deviceManifests, and keeps the catalog's enhancedHls
-// only if the wrapper cannot supply one. cached reports that the returned URL
-// came from that cache, so a caller whose fetch fails can drop it.
-func (d *Downloader) resolveEnhancedHLS(ctx context.Context, storefront string, song applemusic.Song, codec string) (master string, cached bool, err error) {
-	r, err := d.resolveEnhancedMaster(ctx, storefront, song, codec, false)
+	m3u8, err := d.wrapper.M3U8(amcore.WithAccount(ctx, storefront), song.ID)
 	if err != nil {
-		return "", false, err
+		return "", fmt.Errorf("request device m3u8: %w", err)
 	}
-	return r.url, r.cached, nil
-}
-
-func (d *Downloader) resolveEnhancedMaster(ctx context.Context, storefront string, song applemusic.Song, codec string, skipWebShortcut bool) (resolvedMaster, error) {
-	master := song.EnhancedHLS
-	if d.wantsDeviceManifest(song, codec) {
-		key := deviceManifestKey{storefront: storefront, songID: song.ID}
-		if url, ok := d.deviceManifests.get(key); ok {
-			return resolvedMaster{url: url, cached: true}, nil
-		}
-		if !skipWebShortcut && master != "" && d.http != nil {
-			if body, webErr := downloadText(ctx, d.http, master, d.requestGate); webErr == nil &&
-				ampapi.EnhancedHLSSatisfiesMaxRate(body, d.cfg.Download.ALACMaxSampleRate, d.cfg.Download.ALACMaxBitDepth) {
-				return resolvedMaster{url: master, body: body, webShortcut: true}, nil
-			}
-		}
-		m3u8, err := d.wrapper.M3U8(ctx, song.ID)
-		if err == nil && m3u8 == "" {
-			err = errors.New("empty manifest")
-		}
-		if err == nil {
-			d.deviceManifests.put(key, m3u8)
-			return resolvedMaster{url: m3u8}, nil
-		}
-		if ctx.Err() != nil {
-			return resolvedMaster{}, fmt.Errorf("request device m3u8: %w", err)
-		}
-		logging.FromContext(ctx, d.logger).Warn("device manifest unavailable; using the web manifest, which may lack hi-res renditions",
-			"song_id", song.ID, "error", err)
+	if m3u8 == "" {
+		return "", fmt.Errorf("song %s: %w", song.ID, applemusic.ErrNoEnhancedHLS)
 	}
-	if master == "" {
-		return resolvedMaster{}, fmt.Errorf("song %s: %w", song.ID, applemusic.ErrNoEnhancedHLS)
-	}
-	return resolvedMaster{url: master}, nil
+	return m3u8, nil
 }
 
 // acquirePermitSpan takes a permit from sem, calling onWait and emitting a
@@ -242,16 +239,14 @@ func (d *Downloader) downloadSelectedEnhancedMedia(ctx context.Context, selected
 	return selected, nil
 }
 
-// keyPrefetch is one codec attempt's background fetch of its stream's keys.
-// wrapper-lite answers /key one at a time, about two seconds each, so fetching
-// them only after the download would line an album's tracks up behind one
-// another at the decrypt stage; fetched during it, the wait overlaps the
-// transfers. It belongs to the codec attempt, not to one transfer: a failed
-// transfer leaves the fetch running for the retry, which needs the same keys
-// and would otherwise queue again at the back. It starts only once the track
-// holds an in-flight permit, so at most that many tracks prefetch at a time.
-// A failure is logged and left to the decrypt phase, which asks again. It is
-// used from the track's own goroutine only.
+// keyPrefetch is one codec attempt's background fetch of its stream's keys so
+// FairPlay keys are warm before the transfer finishes and overlapped live
+// decryption can start immediately. It belongs to the codec attempt, not to
+// one transfer: a failed transfer leaves the fetch running for the retry. It
+// starts only once the track holds an in-flight permit and runs at lower
+// StoreGate priority behind decrypt-ready PrepareKeys/Key calls. A failure is
+// logged and left to the decrypt phase, which asks again. Used from the
+// track's own goroutine only.
 type keyPrefetch struct {
 	keys []string
 	stop context.CancelFunc

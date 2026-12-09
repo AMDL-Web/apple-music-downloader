@@ -5,9 +5,7 @@ package shell
 
 import (
 	"fmt"
-	"image/color"
 	"log/slog"
-	"math"
 	"runtime"
 	"strings"
 
@@ -43,15 +41,10 @@ type Shell struct {
 	awake func()
 
 	shownTitle  string
+	shownTip    string
 	shownLocale string
-	shownStep   int
-	shownDark   bool
 	shownBadge  int
 }
-
-// ringSteps quantizes the tray ring, so the icon is redrawn only when the
-// ring visibly moves.
-const ringSteps = 24
 
 // New makes the tray icon. Without a tray (a Linux desktop missing
 // libayatana-appindicator3), the rest still works.
@@ -59,12 +52,13 @@ func New(opts Options) *Shell {
 	if opts.Log == nil {
 		opts.Log = slog.Default()
 	}
-	s := &Shell{opts: opts, shownStep: -1, shownBadge: -1}
+	s := &Shell{opts: opts, shownBadge: -1}
 	s.menu = s.buildMenu()
+	icon, template := trayIconForOS(runtime.GOOS)
 	topts := mygo.TrayOptions{
 		ID:             "amdl",
-		Icon:           RingIcon(0, color.NRGBA{A: 255}, 32),
-		IconIsTemplate: true,
+		Icon:           icon,
+		IconIsTemplate: template,
 		ToolTip:        "AMDL",
 	}
 	if runtime.GOOS == "linux" {
@@ -77,7 +71,6 @@ func New(opts Options) *Shell {
 		return s
 	}
 	s.tray = tray
-	tray.OnAppearanceChange(func() { s.shownStep = -1 })
 	if runtime.GOOS != "linux" {
 		// A tray with a menu sends clicks to the menu, so the menu is set
 		// only for the right click's popup and the left click opens the
@@ -123,44 +116,20 @@ func (s *Shell) Sync(sum store.Summary) {
 	if s.tray == nil {
 		return
 	}
-	// The title and the ring follow the album the "downloading now" card
-	// shows; the tooltip sums up every running job.
-	title, now := "", 0.0
+	// The title follows the album the "downloading now" card shows; the tooltip
+	// sums up every running job.
+	title := ""
 	if sum.Now != nil {
-		pct := sum.Now.Percent()
-		now = float64(pct) / 100
-		title = fmt.Sprintf("%d%%", pct)
+		title = fmt.Sprintf("%d%%", sum.Now.Percent())
 	}
+	tip := toolTip(sum)
 	loc := locales.Current()
-	if title != s.shownTitle || loc != s.shownLocale {
-		s.shownTitle, s.shownLocale = title, loc
+	if title != s.shownTitle || tip != s.shownTip || loc != s.shownLocale {
+		s.shownTitle, s.shownTip, s.shownLocale = title, tip, loc
 		// The menu bar keeps digits the same width, so the item only grows
 		// when the number gains a digit.
 		s.tray.SetTitle(title)
-		s.tray.SetToolTip(toolTip(sum))
-	}
-	step := 0
-	if sum.Now != nil {
-		step = 1 + int(math.Floor(now*(ringSteps-1)))
-	}
-	dark := s.tray.Dark()
-	if step == s.shownStep && dark == s.shownDark {
-		return
-	}
-	s.shownStep, s.shownDark = step, dark
-	progress := 0.0
-	if step > 0 {
-		progress = float64(step-1) / (ringSteps - 1)
-	}
-	// macOS tints a template icon itself; Windows and Linux show the ink as
-	// drawn, so it has to suit the taskbar.
-	ink := color.NRGBA{A: 255}
-	template := runtime.GOOS == "darwin"
-	if !template && dark {
-		ink = color.NRGBA{R: 255, G: 255, B: 255, A: 255}
-	}
-	if err := s.tray.SetIcon(RingIcon(progress, ink, 32), template); err != nil {
-		s.opts.Log.Warn("tray icon", "error", err)
+		s.tray.SetToolTip(tip)
 	}
 }
 
@@ -209,6 +178,7 @@ func (s *Shell) JobFinished(j *store.Job) {
 		Title: title,
 		Body:  body,
 		Group: "downloads",
+		Image: notificationIconForOS(runtime.GOOS),
 	})
 	id := j.ID
 	n.OnClick(func() {

@@ -51,12 +51,10 @@ type settingsForm struct {
 	glideTo    float32
 	// draft holds the app's connection settings until Apply, since
 	// applying them connects again.
-	loaded bool
-	draft  mode.Settings
-	// wrapperBase is the wrapper address the draft last took from wrapperNow.
-	wrapperBase string
-	theme       int
-	testing     bool
+	loaded  bool
+	draft   mode.Settings
+	theme   int
+	testing bool
 	// testFrom is when the running test started.
 	testFrom time.Time
 	checks   []mode.Check
@@ -64,27 +62,17 @@ type settingsForm struct {
 	edit     fieldEdit
 	login    loginForm
 	order    orderDrag
-	// uninstall is the open confirmation of removing this computer's
-	// wrapper, and whether it deletes the account's disk too.
-	uninstall, purge bool
-	// switchNative is the open confirmation of switching this computer's
-	// wrapper from QEMU / legacy native to native-lite.
-	switchNative bool
 	// syncGuide is the open library-sync onboarding confirmation sheet.
 	syncGuide *syncGuideState
 
 	// Reactive signals and mounted element references.
-	pageSig          *ui.Signal[string]
-	themeSig         *ui.Signal[int]
-	remoteURLSig     *ui.Signal[string]
-	wrapperAddrSig   *ui.Signal[string]
-	uninstallOpen    *ui.Signal[bool]
-	purgeSig         *ui.Signal[bool]
-	switchNativeOpen *ui.Signal[bool]
-	syncGuideOpen    *ui.Signal[bool]
-	followTick       *ui.Signal[uint64]
-	secEls           map[string]ui.Element
-	secSizes         map[string]ui.Reader[ui.Size]
+	pageSig       *ui.Signal[string]
+	themeSig      *ui.Signal[int]
+	remoteURLSig  *ui.Signal[string]
+	syncGuideOpen *ui.Signal[bool]
+	followTick    *ui.Signal[uint64]
+	secEls        map[string]ui.Element
+	secSizes      map[string]ui.Reader[ui.Size]
 }
 
 func (f *settingsForm) ensureSignals() {
@@ -96,18 +84,6 @@ func (f *settingsForm) ensureSignals() {
 	}
 	if f.remoteURLSig == nil {
 		f.remoteURLSig = ui.NewSignal(f.draft.RemoteURL)
-	}
-	if f.wrapperAddrSig == nil {
-		f.wrapperAddrSig = ui.NewSignal(f.draft.WrapperAddress)
-	}
-	if f.uninstallOpen == nil {
-		f.uninstallOpen = ui.NewSignal(f.uninstall)
-	}
-	if f.purgeSig == nil {
-		f.purgeSig = ui.NewSignal(f.purge)
-	}
-	if f.switchNativeOpen == nil {
-		f.switchNativeOpen = ui.NewSignal(f.switchNative)
 	}
 	if f.syncGuideOpen == nil {
 		f.syncGuideOpen = ui.NewSignal(f.syncGuide != nil && f.syncGuide.open)
@@ -349,7 +325,7 @@ func (a *App) settingsSections(k *Tokens, width func() float32) {
 		return pollModeKey{
 			restarting: cf.Restarting,
 			needConfig: cf.Values == nil || cf.Restarting,
-			needServer: sv.Read.IsZero(),
+			needServer: sv.Read.IsZero() || sv.Stale(),
 		}
 	}, func(next, prev pollModeKey) {
 		if hidden.Peek() {
@@ -372,7 +348,7 @@ func (a *App) settingsSections(k *Tokens, width func() float32) {
 			s.WatchConfig()
 			every := store.ServerEvery
 			if s.Config.Restarting {
-				every = time.Second
+				every = 200 * time.Millisecond
 			}
 			cancelPoll = c.After(every, func() {
 				pollTick.Set(pollTick.Peek() + 1)
@@ -720,6 +696,45 @@ func fieldBoxUnit(k *Tokens, key string, value *ui.Signal[string], placeholder s
 		if unit != "" {
 			ui.Text(unit).Style(style.FontSize(12), style.TextColor(k.Muted), style.SingleLine(true), style.NoShrink(true))
 		}
+	})
+	focusRingWhen(box, radiusControl, in.Focused)
+	return box, in
+}
+
+// fieldBoxSecret is fieldBox with an inline eye toggle button at its right edge
+// so secrets stay masked by default but can be revealed on demand.
+func fieldBoxSecret(k *Tokens, key string, value *ui.Signal[string], shown *ui.Signal[bool], placeholder string, monoFace bool) (box ui.Element, in *ui.TextInputElement) {
+	box = ui.Row().Style(
+		style.Grow(1), style.Height(32), style.Padding(0, 4, 0, fieldPadX),
+		style.Gap(4), style.Radius(radiusControl), style.Align(style.Center),
+		style.Background(k.Raise2), style.BorderWidth(1), style.BorderColor(k.Line2),
+	)
+	box.Children(func() {
+		in = ui.TextInputBase(value).Placeholder(placeholder)
+		attrs := []style.Attr{style.Grow(1), style.MinWidth(0)}
+		if monoFace {
+			attrs = append(attrs, style.Font(MonoFont), style.FontSize(12))
+		} else {
+			attrs = append(attrs, style.FontSize(13))
+		}
+		in.Password(func() bool { return !shown.Get() }).Key(key).Label(placeholder).FocusRing(false).Style(attrs...)
+		ui.DynamicOn(func() bool { return shown.Get() }, func(vis bool) {
+			ic := icEye
+			lbl := "Show"
+			if vis {
+				ic = icEyeOff
+				lbl = "Hide"
+			}
+			ui.ButtonBase().Key(key+"-eye").Label(lbl).Style(
+				style.Width(26), style.Height(26), style.Radius(radiusInner),
+				style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
+				style.Cursor(style.CursorPointer), style.Hover(style.Background(k.Wash)),
+			).OnClick(func() {
+				shown.Set(!shown.Peek())
+			}).Children(func() {
+				ui.Icon(ic).Style(style.FontSize(14), style.TextColor(k.Muted))
+			})
+		})
 	})
 	focusRingWhen(box, radiusControl, in.Focused)
 	return box, in

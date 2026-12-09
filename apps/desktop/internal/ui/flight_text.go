@@ -69,6 +69,19 @@ func (a *App) evalDestReg(d *flightDestReg) {
 		f.paired[partTag] = morphs
 		f.tag = flightTag{box: dst, text: text, hi: hi, fg: d.destColor()}
 
+	case destPill:
+		src := f.src[d.part]
+		dst := d.el.LayoutBounds()
+		if dst.W > 0 {
+			f.matched = true
+		}
+		if f.still || f.grow || !src.ok || dst.W <= 0 || src.box.W <= 0 || src.text == "" || src.text != d.text {
+			f.paired[d.part] = unpaired
+			return
+		}
+		f.paired[d.part] = flies
+		f.pills[d.part] = flightTag{box: dst, text: d.text, hi: d.hi, fg: d.destColor()}
+
 	case destText:
 		dst, src := d.el.LayoutBounds(), f.src[d.part]
 		if dst.W > 0 {
@@ -310,32 +323,70 @@ func (a *App) flyTags(row ui.Element, tagFn func() (ui.Element, string, bool), f
 	})
 }
 
-// flyHeroTrailTags keeps the queue hero's non-flying sibling tags (such as the
-// track-count capsule beside the quality tag) aligned on the same row and
-// spaced clear of the morphing quality tag's live right edge throughout a hero
-// flight, so the track-count capsule never appears detached on a lower line or
-// overlaps the returning quality tag on Close.
+// flyPill pairs a trailing status pill on the album page (partALAC or
+// partFallback) with its matching pill on the queue hero so it glides cleanly
+// between their boxes via flightCopies without blurring or fading out.
+func (a *App) flyPill(el ui.Element, part flightPart, text string, warn bool, fgFn func() style.Color) {
+	a.ensureSignals()
+	f := &a.fly
+	a.registerDest(&flightDestReg{
+		el:      el,
+		part:    part,
+		text:    text,
+		hi:      warn,
+		colorFn: fgFn,
+		kind:    destPill,
+	})
+	el.Style(style.Invisible(func() bool {
+		_ = a.sig.fly.Get()
+		return f.moving && f.paired[part] == flies
+	}))
+}
+
+// flyHeroTrailTags keeps the queue hero's non-flying trailing tags (the
+// track-count capsule at the end of the tag row) aligned on the same row and
+// spaced 10 DIPs clear of the rightmost flying pill (or morphing quality tag)
+// throughout a hero flight.
 func (a *App) flyHeroTrailTags(el ui.Element, from string) {
 	a.ensureSignals()
 	f := &a.fly
+	el.Style(
+		ui.LivePose(func() style.Transform {
+			_ = a.sig.fly.Get()
+			if !f.moving || f.still || f.grow || f.from != from {
+				return style.Transform{}
+			}
+			dx, dy, ok := f.heroAnchorDelta(partFallback, partALAC, partTag)
+			if !ok {
+				return style.Transform{}
+			}
+			return style.Transform{X: dx, Y: dy}
+		}),
+	)
+}
+
+// flyHeroUnpairedPill keeps a hero trailing pill aligned beside its preceding
+// flying pill (or morphing quality tag) only when it did not pair into a direct
+// flight (f.paired[part] != flies).
+func (a *App) flyHeroUnpairedPill(el ui.Element, from string, part flightPart) {
+	a.ensureSignals()
+	f := &a.fly
+	var anchors []flightPart
+	if part == partFallback {
+		anchors = []flightPart{partALAC, partTag}
+	} else {
+		anchors = []flightPart{partTag}
+	}
 	el.Style(ui.LivePose(func() style.Transform {
 		_ = a.sig.fly.Get()
-		if !f.moving || f.still || f.grow || f.from != from || f.paired[partTag] != morphs {
+		if !f.moving || f.still || f.grow || f.from != from || f.paired[part] == flies {
 			return style.Transform{}
 		}
-		src, dst := f.src[partTag].box, f.tag.box
-		if !f.src[partTag].ok || src.W <= 0 || dst.W <= 0 {
+		dx, dy, ok := f.heroAnchorDelta(anchors...)
+		if !ok {
 			return style.Transform{}
 		}
-		t := f.travel()
-		if t <= 0 {
-			return style.Transform{}
-		}
-		curRight := lerp(src.X, dst.X, t) + lerp(src.W, dst.W, f.tagExpand())
-		return style.Transform{
-			X: curRight - (src.X + src.W),
-			Y: lerp(src.Y, dst.Y, t) - src.Y,
-		}
+		return style.Transform{X: dx, Y: dy}
 	}))
 }
 

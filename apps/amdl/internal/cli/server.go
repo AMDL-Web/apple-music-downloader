@@ -236,10 +236,7 @@ func (e *env) embed() (target, error) {
 		return target{URL: defaultURL, Name: "embedded"}, nil
 	}
 	e.note("starting the backend in this process (%s)", dirs.ServerDir())
-	r, err := local.Backend{Dirs: dirs, Wrapper: e.wrapper}.Start()
-	if errors.Is(err, local.ErrNoWrapper) {
-		return target{}, errNoWrapper()
-	}
+	r, err := local.Backend{Dirs: dirs}.Start()
 	if errors.Is(err, local.ErrBusy) {
 		// Another process holds the data directory and writes the runtime
 		// file once its backend answers.
@@ -264,12 +261,6 @@ func (e *env) embed() (target, error) {
 	}
 	e.running = r
 	return target{URL: r.Base, Name: "embedded"}, nil
-}
-
-func errNoWrapper() error {
-	return &cliError{Code: "wrapper_not_configured", exit: exitInput,
-		Message: "the local backend has no config yet and no wrapper address",
-		Hint:    "pass --wrapper http://<host>:<port> once"}
 }
 
 // busyWait bounds how long embed waits for a backend another process starts.

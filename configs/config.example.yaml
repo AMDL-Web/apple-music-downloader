@@ -57,41 +57,19 @@ logging:
   buffer_size: 2000
 
 wrapper:
-  # string: wrapper base URL, "http://host:port" or "https://host:port", optionally with a path
-  # prefix when a reverse proxy serves it under one. Either a wrapper-lite, or a wrapper-manager v2 in
-  # front of it: of the two, only the wrapper-manager has the login API the console's Account page
-  # uses. A backend that runs this machine's wrapper itself (amdl wrapper install, then amdl serve
-  # --local, the service or the desktop app) sets this key to that wrapper, which can log in too. The
-  # scheme picks the transport: http is plaintext;
-  # https uses TLS 1.2+ and verifies the certificate against the operating system trust store and the
-  # hostname. A bare "host:port" is rejected at startup and by PUT, which validates like a start, so a saved
-  # address always loads. While this machine runs its own wrapper, PUT refuses to change it
-  # (config_key_not_mutable, reason managed_wrapper). Saved through PUT /api/v1/config (the console's Settings); applies after a restart (POST /api/v1/system/restart).
-  address: "http://127.0.0.1:12340"
-  # string: an optional key sent as "Authorization: Bearer <key>" on every request to the wrapper, for a
-  # wrapper behind a gateway that checks one, such as a Cloudflare Worker in front of a wrapper-manager, or a
-  # reverse proxy. Set the same key on both sides; several backends may share one. amdl wrapper keygen, or
-  # Generate in the desktop app's connection settings, makes a strong one (32 random bytes, base64url). One
-  # word: spaces and control characters are rejected. A wrapper that answers 401 fails its requests with
-  # wrapper_unauthorized, and they are not retried. Empty (the default) sends no header, as a wrapper on the
-  # LAN expects. Write-only: GET /api/v1/config shows a set key as "...", GET /api/v1/wrapper/status says
-  # token_set, and a PUT that sends "..." back keeps the saved one. Saved through PUT /api/v1/config (the
-  # console's Settings, the desktop app's connection settings, or amdl config set wrapper.token=<key>).
-  # Runtime: the next wrapper request uses a new value.
+  # Optional decrypt-only remote wrapper backend (SyngUp/wrapper wrapper-lite, multi-region relays, or
+  # AMDL-Web/native-lite). When address is set, local Apple IDs serve their own storefronts first; storefronts
+  # not covered locally route directly to the remote wrapper. Empty disables remote routing.
+  # string URL: base URL ("http://host:port" or "https://host"), for example "https://wrapper.example.com" or
+  # "http://wrapper.lan:12340". Pasting a URL with embedded userinfo such as "https://<key>@wrapper.example.com"
+  # automatically extracts <key> into wrapper.token and redacts it from API views. Runtime-mutable; no restart.
+  address: ""
+  # string: optional Bearer API key sent as "Authorization: Bearer <token>" on every remote wrapper request.
+  # Runtime-mutable; no restart is required.
   token: ""
-  # integer seconds: timeout for one wrapper HTTP request. A failed key-template request (/key) is
-  # retried up to 3 more times, 1, 2 and 4 seconds apart, each with this timeout. A /key or /m3u8 also
-  # waits at most 10 times this for a free playback slot, not taken from its timeout; a /key that runs
-  # out of that wait skips the retries above, and the track's own decrypt attempts (download.max_attempts)
-  # still apply. Decryption itself runs in this process and has no wrapper timeout. Values <= 0 fall back
-  # to 30 seconds. Saved through PUT /api/v1/config (the console's Settings); applies after a restart (POST /api/v1/system/restart).
+  # integer seconds: per-request HTTP timeout for remote wrapper calls (1-600; 0 uses default 30s).
+  # Runtime-mutable; no restart is required.
   timeout_seconds: 30
-  # integer seconds: bound on one console login request, for a wrapper-manager (a bare wrapper-lite has
-  # no login API and logs in from its own command line, --login). A login that needs a two-step code
-  # takes two requests, each bounded by this. amdl's CLI, terminal interface and console wait up to 10
-  # minutes for each, so a longer value does not help them. A wrapper amdl runs itself ignores this key.
-  # Values <= 0 fall back to 120 seconds. Saved through PUT /api/v1/config (the console's Settings); applies after a restart (POST /api/v1/system/restart).
-  login_timeout_seconds: 120
 
 catalog:
   # string: Apple Music storefront code, for example "us", "cn", "jp", used only while no account is known (before
@@ -136,12 +114,13 @@ catalog:
   #     renders animated covers and you would rather not generate undocumented-endpoint traffic.
   # This is the only amp-api traffic the backend makes purely for decoration.
   motion_artwork_enabled: true
-  # string URL: optional HTTP, HTTPS, SOCKS5, or SOCKS5h proxy for Apple Music catalog and metadata requests
-  # (music.apple.com web-token scraping, amp-api.music.apple.com, play.*.apple.com, and cover artwork), for
-  # example "socks5://127.0.0.1:40000" (local Cloudflare WARP proxy) or "socks5://warp:1080" (Compose WARP
-  # sidecar). Useful on cloud/VPS servers whose datacenter IPs hit 503 or rate limits on amp-api. Media CDN
-  # audio downloads (download.media_cdn_ip) and wrapper connections stay untouched. Empty (default) uses the
-  # process environment proxy variables (HTTP_PROXY/HTTPS_PROXY), or connects directly when none are set.
+  # string URL: optional HTTP, HTTPS, SOCKS5, or SOCKS5h proxy for Apple Music control-plane requests
+  # (music.apple.com, amp-api.music.apple.com, play/buy/init.itunes.apple.com native playback/key/account
+  # traffic, and cover artwork), for example "socks5://127.0.0.1:40000" (local Cloudflare WARP proxy) or
+  # "socks5://warp:1080" (Compose WARP sidecar). Useful on cloud/VPS servers whose datacenter IPs hit 503
+  # or rate limits on Apple control-plane endpoints. Media CDN audio downloads (download.media_cdn_ip) stay
+  # untouched. Empty (default) uses the process environment proxy variables (HTTP_PROXY/HTTPS_PROXY), or
+  # connects directly when none are set.
   # If the URL includes a password, GET /api/v1/config redacts it to "..." and a PUT sending that redacted URL
   # back keeps the saved password. Runtime: idle catalog connections are evicted and the next request uses the
   # new value immediately.
@@ -150,19 +129,20 @@ catalog:
 download:
   # quality_priority and codec_alternative below are runtime-mutable;
   # they appear first to match the DownloadConfig field order.
-  # list enum: alac, aac, aac-binaural, aac-downmix, ec3, ac3, aac-lc.
+  # list enum: alac, aac, he, xhe, aac-binaural, aac-downmix, he-binaural, he-downmix, ec3, ac3.
   # - alac: Apple Lossless Audio Codec
   # - aac: standard Enhanced HLS AAC
+  # - he: High-Efficiency AAC (HE-AAC)
+  # - xhe: Extended High-Efficiency AAC (xHE-AAC / USAC)
   # - aac-binaural: binaural AAC
   # - aac-downmix: Dolby downmix AAC
+  # - he-binaural: binaural HE-AAC
+  # - he-downmix: Dolby downmix HE-AAC
   # - ec3: Dolby Digital Plus / Dolby Atmos
   # - ac3: Dolby Digital
-  # - aac-lc: lossy WebPlayback AAC-LC (256 kbps); must be listed explicitly if you want it as a fallback.
-  # Default: ["alac", "aac-lc"].
-  # Upgrade note: aac-lc is no longer appended implicitly. Existing config.yaml files are honored
-  # literally without rewriting; add "aac-lc" to quality_priority if you want lossy web fallback.
+  # Default: ["alac", "aac"].
   # Runtime-mutable through PUT /api/v1/config and config reload; no restart required.
-  quality_priority: ["alac", "aac-lc"]
+  quality_priority: ["alac", "aac"]
   # bool: true walks quality_priority in order after a codec is unavailable or fails (never silently
   # appending unlisted codecs); false only tries the first codec.
   # Runtime-mutable through PUT /api/v1/config and config reload; no restart required.
@@ -396,12 +376,13 @@ download:
   # the check and the repair, so a damaged file is saved and its slot recorded
   # as downloaded.
   check_integrity: true
-  # enum: end_only, conceal. Controls how upstream-damaged Apple Music ALAC uncompressed escape
-  # frames (whose final 4-byte clear tail was overwritten with heap metadata) are repaired while
-  # check_integrity is true. "end_only" (default) patches only the missing TYPE_END terminator and
-  # zero padding without modifying PCM sample bits; "conceal" runs opt-in two-sided AR24
-  # single-sample interpolation to suppress audible impulse clicks (perceptually smooth, lossy).
-  # Persisted source-damage warnings remain visible in both modes. Runtime key: applies immediately.
+  # enum: none, end_only, conceal. Controls how upstream-damaged Apple Music ALAC uncompressed escape
+  # frames (whose final 4-byte clear tail was overwritten with heap metadata) are handled while
+  # check_integrity is true. "none" leaves decrypted ALAC packets bit-identical without patching or
+  # concealment; "end_only" (default) patches only the missing TYPE_END terminator and zero padding
+  # without modifying PCM sample bits; "conceal" runs opt-in bilateral VAR(16)/AR24 single-sample
+  # interpolation to suppress audible impulse clicks (perceptually smooth, lossy). Persisted
+  # source-damage warnings remain visible in all modes. Runtime key: applies immediately.
   alac_escape_repair: "end_only"
   # string IP: optional IPv4 or IPv6 edge address used instead of DNS when dialing Apple's media CDN
   # hostnames (aod.itunes.apple.com, aod-ssl.itunes.apple.com, audio.itunes.apple.com,
@@ -410,6 +391,9 @@ download:
   # affected. Empty (default) uses system DNS with automatic bad-edge deprioritization. Runtime key:
   # idle media connections are evicted and the next transfer uses the new address immediately.
   media_cdn_ip: ""
+  # integer seconds: capture duration for live radio station recordings (station/ra.xxxx where isLive=true).
+  # Allowed range: 1-3600 (0 uses the default 30s). Default: 30.
+  radio_duration_seconds: 30
 
 simulate:
   # All simulate keys are runtime-mutable through PUT /api/v1/config and

@@ -3,9 +3,12 @@ package media
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 
@@ -409,8 +412,9 @@ func TestAlbumDownloadSkipsSongsBatchAndSongMetadataWhenExtendedAssetURLsResolve
 		cfg.Download.MaxParallelDownloads = 1
 		cfg.Download.EmbedCover = false
 		cfg.Download.EmbedLyrics = false
-		cfg.Download.QualityPriority = []string{"alac", "aac-lc"}
-		downloader := newTestDownloader(withDecryptLimit(&Downloader{cfg: cfg, catalog: cat}, 1))
+		cfg.Download.QualityPriority = []string{"alac", "aac"}
+		httpClient := &http.Client{Transport: batchHLSStubTransport{}}
+		downloader := newTestDownloader(withDecryptLimit(&Downloader{cfg: cfg, catalog: cat, http: httpClient}, 1))
 		reporter := &recordingReporter{}
 		job := domain.Job{ID: "job-1", Input: "https://music.apple.com/jp/album/album/album-1", CanonicalKey: "album:jp:album-1"}
 
@@ -422,4 +426,19 @@ func TestAlbumDownloadSkipsSongsBatchAndSongMetadataWhenExtendedAssetURLsResolve
 			t.Fatalf("songBatch=%d metadata=%v album=%v, want 0 batch, 0 SongMetadata, 1 Album", cat.songBatchCalls, metadataCalls, albumCalls)
 		}
 	})
+}
+
+type batchHLSStubTransport struct{}
+
+func (batchHLSStubTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	body := "#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:10\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:10.0,\nseg.mp4\n#EXT-X-ENDLIST\n"
+	if strings.HasSuffix(req.URL.Path, "/1.m3u8") {
+		body = "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-alac-stereo-44100-16\",NAME=\"ALAC\",CHANNELS=\"2\",URI=\"alac.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=900000,CODECS=\"alac\",AUDIO=\"audio-alac-stereo-44100-16\"\nalac.m3u8\n"
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/vnd.apple.mpegurl"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+		Request:    req,
+	}, nil
 }

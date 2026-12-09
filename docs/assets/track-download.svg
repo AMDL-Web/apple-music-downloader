@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1020 1620" width="1020" height="1620" role="img" aria-labelledby="t d">
 <title id="t">How amdl downloads one track</title>
-<desc id="d">Statechart of one track: resolving metadata and standalone covers; then for each codec in download.quality_priority, followed by aac-lc when codec_alternative is on, a fetch phase (choose the web enhancedHls manifest, the wrapper's device manifest for Hi-Res ALAC when alac_max_sample_rate is above 48 kHz or sets no ceiling, or webplayback for aac-lc; claim the output path; fetch the embedded cover and lyrics once per track; download encrypted segments via adaptive 4-stream Range requests with non-destructive tail hedging) and a decrypt phase (decrypt in-process with amcore-go/fairplay hardware AES, stream straight into the pure-Go progressive M4A muxer with inline packet verification for ALAC Rice / Atmos CRC-16 / AAC, pure-Go container layout verification when check_integrity is on, fast tail-moov tag, move into downloads_dir). Each phase has its own download.max_attempts budget; when one runs out the next codec is tried. End states: completed, skipped_existing, failed and cancelled.</desc>
+<desc id="d">Statechart of one track: resolving metadata and standalone covers; then for each codec in download.quality_priority, followed by aac-lc when codec_alternative is on, a fetch phase (choose the web enhancedHls manifest, the in-process amcore-hiro-go device manifest via subPlaybackDispatch for Hi-Res ALAC when alac_max_sample_rate is above 48 kHz or sets no ceiling, or webplayback for aac-lc; claim the output path; fetch the embedded cover and lyrics once per track; download encrypted segments via adaptive 4-stream Range requests with non-destructive tail hedging) and a decrypt phase (decrypt in-process with amcore-hiro-go/fairplay hardware AES, stream straight into the pure-Go progressive M4A muxer with inline packet verification for ALAC Rice / Atmos CRC-16 / AAC, pure-Go container layout verification when check_integrity is on, fast tail-moov tag, move into downloads_dir). Each phase has its own download.max_attempts budget; when one runs out the next codec is tried. End states: completed, skipped_existing, failed and cancelled.</desc>
 <defs>
 <pattern id="minor" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M 20 0 L 0 0 0 20" fill="none" stroke="#7fb0e6" stroke-opacity="0.13" stroke-width="0.6"/></pattern>
 <pattern id="major" width="100" height="100" patternUnits="userSpaceOnUse"><rect width="100" height="100" fill="url(#minor)"/><path d="M 100 0 L 0 0 0 100" fill="none" stroke="#9cc3ee" stroke-opacity="0.26" stroke-width="1"/></pattern>
@@ -70,10 +70,10 @@
 <text x="402" y="554.3" text-anchor="middle" font-size="13">from amp-api</text>
 <rect x="485.0" y="516" width="150" height="50" rx="3" fill="#2dd4bf" fill-opacity="0.18" stroke="#5eead4" stroke-width="1.5"/>
 <text x="560" y="537.3" text-anchor="middle" font-size="13">device manifest</text>
-<text x="560" y="554.3" text-anchor="middle" font-size="13">wrapper /m3u8</text>
+<text x="560" y="554.3" text-anchor="middle" font-size="13">subPlayback</text>
 <rect x="643.0" y="516" width="150" height="50" rx="3" fill="#2dd4bf" fill-opacity="0.18" stroke="#5eead4" stroke-width="1.5"/>
 <text x="718" y="537.3" text-anchor="middle" font-size="13">webplayback</text>
-<text x="718" y="554.3" text-anchor="middle" font-size="13">play.* / wrapper</text>
+<text x="718" y="554.3" text-anchor="middle" font-size="13">play.* / direct</text>
 <rect x="452.0" y="626" width="216" height="33" rx="3" fill="#2dd4bf" fill-opacity="0.18" stroke="#5eead4" stroke-width="1.5"/>
 <text x="560" y="647.3" text-anchor="middle" font-size="13">Claiming the output path</text>
 <rect x="445.0" y="726" width="230" height="50" rx="3" fill="#a78bfa" fill-opacity="0.2" stroke="#c4b5fd" stroke-width="1.5"/>
@@ -83,7 +83,7 @@
 <text x="930" y="644.3" text-anchor="middle" font-size="13">skipped_existing</text>
 <rect x="445.0" y="948" width="230" height="50" rx="3" fill="#a78bfa" fill-opacity="0.2" stroke="#c4b5fd" stroke-width="1.5"/>
 <text x="560" y="969.3" text-anchor="middle" font-size="13">Decrypting in-process</text>
-<text x="560" y="986.3" text-anchor="middle" font-size="13">amcore-go · hardware AES</text>
+<text x="560" y="986.3" text-anchor="middle" font-size="13">amcore-hiro-go · hw AES</text>
 <rect x="445.0" y="1052" width="230" height="50" rx="3" fill="#a78bfa" fill-opacity="0.2" stroke="#c4b5fd" stroke-width="1.5"/>
 <text x="560" y="1073.3" text-anchor="middle" font-size="13">Pure-Go prog. M4A mux</text>
 <text x="560" y="1090.3" text-anchor="middle" font-size="13">+ inline packet verify</text>

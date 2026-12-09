@@ -44,11 +44,7 @@ func (a *App) ApplySettings(s mode.Settings) {
 		s.SkippedVersion != prev.SkippedVersion) {
 		a.updater.ApplyPreferences(updaterPrefs(s))
 	}
-	if s.WrapperAddress != prev.WrapperAddress || s.WrapperElsewhere != prev.WrapperElsewhere {
-		a.wrapperApplied = true
-	}
-	if s.Mode != prev.Mode || s.RemoteURL != prev.RemoteURL || s.WrapperAddress != prev.WrapperAddress ||
-		s.WrapperElsewhere != prev.WrapperElsewhere {
+	if s.Mode != prev.Mode || s.RemoteURL != prev.RemoteURL {
 		a.connect()
 	}
 	if a.shell != nil {
@@ -65,14 +61,6 @@ func (a *App) TestServer(address string, done func([]mode.Check)) {
 		} else {
 			checks = mode.TestServer(context.Background(), c)
 		}
-		a.post(func() { done(checks) })
-	}()
-}
-
-// TestWrapper tests a wrapper address off the UI thread.
-func (a *App) TestWrapper(address string, done func([]mode.Check)) {
-	go func() {
-		checks := mode.TestWrapper(context.Background(), address)
 		a.post(func() { done(checks) })
 	}()
 }

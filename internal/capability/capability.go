@@ -252,23 +252,7 @@ var All = []Capability{
 		Summary:  "Submit the two-step code of a login that answered needs_2fa, within 60 seconds; the code is asked for in a terminal, else read from stdin",
 		Examples: []string{"amdl wrapper 2fa login_1", "printf '%s\\n' \"$CODE\" | amdl wrapper 2fa login_1"}},
 	{Command: "wrapper logout", Ops: []string{"logoutWrapper"}, Safety: Destructive,
-		Summary: "Sign an account out of the wrapper, by --username (Apple ID) or --account-id (an id, Apple ID or region); amdl keeps its row and switches, accounts delete drops them too"},
-	{Command: "wrapper keygen", Safety: Read,
-		Summary:  "Print a strong random key for wrapper.token (32 random bytes, base64url): set it on the wrapper's gateway and with amdl config set wrapper.token=<key>; contacts no server",
-		Examples: []string{"amdl wrapper keygen", "amdl wrapper keygen --fields key"}},
-	{Command: "wrapper install", Safety: Write,
-		Summary:  "Install the local wrapper on this machine: downloads the native-lite runtime on macOS arm64, Linux x86_64 and Windows x86_64 (no QEMU), or the QEMU guest elsewhere",
-		Examples: []string{"amdl wrapper install", "amdl wrapper install --qemu /opt/homebrew/bin/qemu-system-x86_64"}},
-	{Command: "wrapper update", Safety: Write, Summary: "Install the current pinned native-lite runtime or QEMU guest for the local wrapper, keeping its accounts"},
-	{Command: "wrapper switch", Safety: Write,
-		Summary:  "Switch the local wrapper between the native-lite runtime (no QEMU) and QEMU, migrating signed-in accounts losslessly and keeping a backup",
-		Examples: []string{"amdl wrapper switch --native", "amdl wrapper switch --qemu"}},
-	{Command: "wrapper import", Safety: Write, Args: []string{"path"},
-		Summary: "Install the local wrapper from a downloaded native-runtime or manager-qemu-guest zip or directory"},
-	{Command: "wrapper uninstall", Safety: Write, Summary: "Remove the local wrapper runtime or guest; --purge also deletes its account data and backups"},
-	{Command: "wrapper start", Safety: Write, Summary: "Have the backend run the local wrapper again after wrapper stop"},
-	{Command: "wrapper stop", Safety: Write, Summary: "Have the backend stop the local wrapper until wrapper start"},
-	{Command: "wrapper logs", Safety: Read, Summary: "Show the end of the local wrapper's console log, secrets redacted"},
+		Summary: "Sign an account out, by --username (Apple ID) or --account-id (an id, Apple ID or region); amdl keeps its row and switches, accounts delete drops them too"},
 
 	{Command: "cli search", Safety: Read, Args: []string{"task"},
 		Summary:  "Find the commands for a task, offline; start here",
@@ -306,11 +290,14 @@ var NotExposed = map[string]string{
 	// A media-user-token is a credential: a command would leave it in shell
 	// history and a tool in the model's context. The console's account
 	// settings set it; accounts lists where each account's comes from.
-	"setAccountToken":   "takes a media-user-token, which belongs in the console, not shell history or a model's context",
-	"getAccountToken":   "accounts already says where each token comes from; this serves the console before any account is listed",
-	"clearAccountToken": "pairs with setAccountToken, which is console-only",
-	"testNetworkConfig": "interactive settings probe that may carry proxy credentials, belonging in the UI rather than shell history or a model's context",
-	"probeStorage":      "interactive settings disk-speed probe that writes temporary benchmark files, belonging in the UI rather than a read-only CLI/MCP status check",
+	"setAccountToken":        "takes a media-user-token, which belongs in the console, not shell history or a model's context",
+	"getAccountToken":        "accounts already says where each token comes from; this serves the console before any account is listed",
+	"clearAccountToken":      "pairs with setAccountToken, which is console-only",
+	"testNetworkConfig":      "interactive settings probe that may carry proxy credentials, belonging in the UI rather than shell history or a model's context",
+	"probeStorage":           "interactive settings disk-speed probe that writes temporary benchmark files, belonging in the UI rather than a read-only CLI/MCP status check",
+	"getAccountSubscription": "interactive native account subscription probe served to the UI account list",
+	"listAccountDevices":     "interactive Apple ID device slot inspector served to the UI Manage Devices dialog",
+	"removeAccountDevice":    "destructive Apple ID device-slot unbind with Apple's 90-day lock implications; kept interactive in the UI",
 }
 
 // Find returns the capability with a command or tool name.

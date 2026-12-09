@@ -143,9 +143,13 @@ type StationInfo struct {
 // curator attribute for stations, so jobs and link previews show this label.
 const StationCuratorName = "Apple Music Station"
 
-// Downloadable reports whether the station resolves to a finite track list
-// (format "tracks"); a live stream has none.
-func (s StationInfo) Downloadable() bool { return s.Format == "tracks" }
+// IsLiveStream reports whether the station is a continuous live broadcast
+// stream (e.g. Apple Music 1) rather than a finite track-based station.
+func (s StationInfo) IsLiveStream() bool { return s.IsLive || s.Format == "stream" }
+
+// Downloadable reports whether the station can be downloaded (either as a
+// track-based next-tracks list or as a bounded live radio stream capture).
+func (s StationInfo) Downloadable() bool { return s.Format == "tracks" || s.IsLiveStream() }
 
 type ArtistAlbums struct {
 	Artist

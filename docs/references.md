@@ -42,7 +42,7 @@ fit a Go open-source backend with English docs.
 | One named gate shared by CI and local runs | `Makefile` | adapted | `make check` instead of a shell runner; CI calls each target as its own step. |
 | Docker build before a release can tag | `.github/workflows/ci.yml` | adopted | Single-arch build without push. |
 | Contract drift test derived from the real router | internal/api route/OpenAPI parity test | adopted | Lands separately in internal/api. |
-| Verify Action with receipts, verifier and judge models | none | not adopting | Heavy for a Go repo whose CI already runs path-scoped unit, race, E2E, guest boot, upgrade, and light checks on every PR. |
+| Verify Action with receipts, verifier and judge models | none | not adopting | Heavy for a Go repo whose CI already runs path-scoped unit, race, E2E, upgrade, and light checks on every PR. |
 | Merge-message generator and merge-method hook | none | not adopting | The release flow and DCO already define merges. |
 | Path-based PR tiers and labels | none | not adopting | Same reason. |
 | Shrink-only baselines | none | not adopting | No legacy violations to freeze; `golangci-lint --new-from-rev` if needed. |
@@ -50,18 +50,16 @@ fit a Go open-source backend with English docs.
 | Delegation, external-worker and cross-model review skills | none | not adopting | Covered by the maintainer's personal skills. |
 | Cloudflare deploy guards, identity-signing enforcement, owner-specific conventions | none | not adopting | Site-specific; this repo ships a Docker image and requires DCO sign-off instead. |
 
-## Wrapper and decryption stack
+## Native Apple Music engine and decryption stack
 
-Upstream projects the backend depends on at run time or ported code from, with their
-licenses. The backend talks to a wrapper over HTTP and decrypts in-process;
-[Architecture](architecture.md#21-the-wrapper-and-decryption) has the boundary.
+Upstream projects the backend depends on at run time or ported code from. The backend
+embeds `amcore-hiro-go` natively in-process;
+[Architecture](architecture.md#21-native-apple-music-engine-and-decryption) has the boundary.
 
 | Practice | Landed in | Status | Note |
 | --- | --- | --- | --- |
-| [wrapper-lite](https://github.com/WorldObservationLog/wrapper/tree/lite) (MIT), the HTTP service that holds the Apple Music session: `/m3u8`, `/key`, `/lyrics`, `/webplayback`, `/license`, `/status` | `internal/wrapper`, `internal/wrapperhost#GuestRepo` | adapted | Used as [AMDL-Web's fork](https://github.com/AMDL-Web/wrapper/tree/amdl), which adds `GET /token` and the account's Apple ID in `/status` ([The wrapper](deployment.md#the-wrapper)); its fix that frees each decrypt context after `/key` is upstream now. Replaces the gRPC wrapper-manager fork of 1.x. Its `/key` template is what the backend decrypts with; `/lyrics`, `/webplayback` and `/license` serve a backend that has no media-user-token of its own to send those requests to Apple. It logs in only on its own command line. |
-| [wrapper-manager v2](https://github.com/WorldObservationLog/wrapper-manager/tree/v2) (AGPL-3.0), which runs one wrapper-lite per account behind one port and adds `POST /login` and `POST /logout` | `internal/wrapper#Client`, `deploy/docker-compose.yml` | adopted | Optional and recommended: the console logs in through it. Used as [AMDL-Web's MIT re-implementation](https://github.com/AMDL-Web/wrapper/tree/amdl/manager), written from its behavior without its code, which installs the forked wrapper-lite ([The wrapper](deployment.md#the-wrapper)). Run as a separate service or in the local managed guest; its source is not embedded in this repository. |
-| [Temari](https://github.com/SyngUp/Temari) v0.5.1 (MIT), the FairPlay decryption library that consumes legacy wrapper-lite `/key` templates | `internal/fairplay`, `tools/temaridiff` | adapted | Pure-Go translation moved to [amcore-go](https://github.com/AMDL-Web/amcore-go) (`fairplay/`); runtime sample decryption uses standard hardware AES-128-CBC (either directly via `native-lite`'s `/key?format=aes128cbc` or extracted once from legacy templates at parse time, failing closed without runtime white-box execution). `tools/temaridiff` verifies legacy-template parity against upstream Temari; the MIT notice lives in `amcore-go/fairplay/doc.go` and `internal/fairplay/testdata/README.md`. |
-| Delegate decryption to the wrapper over gRPC, as 1.x did | none | not adopting | Upstream wrapper-manager v2 no longer speaks gRPC or decrypts. With a template the backend sends the wrapper one `/key` request per key instead of every sample. |
+| [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go), the pure-Go (`CGO_ENABLED=0`) native Apple Music protocol, FairPlay DRM, HLS, TTML lyrics, and fMP4 library (originating from [Hiro](https://github.com/SyngUp/Hiro)) | `internal/wrapper`, `internal/media` | adopted | Replaces legacy external wrapper daemons, runtime loaders, QEMU guests, and white-box templates with native in-process device provisioning, login/2FA, SPC/CKC key acquisition, and hardware-accelerated AES-128-CBC decryption. |
+| Delegate decryption to an external wrapper over HTTP/gRPC, as 1.x–2.3 did | none | retired | Replaced in 2.4 by native in-process `amcore-hiro-go`. |
 | Sign a developer token with an Apple `.p8` key for the Catalog API | none | not adopting | Removed in 2.0: the scraped web-player token on amp-api serves every catalog read the backend makes, with no key to hold. |
 
 ## Console design references
