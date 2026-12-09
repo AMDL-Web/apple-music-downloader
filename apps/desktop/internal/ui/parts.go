@@ -595,6 +595,18 @@ func artButton(text string, bg, fg style.Color) ui.Element {
 	return b
 }
 
+func artButtonFn(text string, bg, fg func() style.Color) ui.Element {
+	b := ui.ButtonBase().Style(
+		style.Height(30), style.Padding(0, 12, 0, 12), style.Radius(radiusControl),
+		style.Align(style.Center), style.Justify(style.Center),
+		style.Background(bg), style.Hover(style.Opacity(0.92)), style.Cursor(style.CursorPointer),
+	)
+	b.Children(func() {
+		ui.Text(text).Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(fg), style.SingleLine(true))
+	})
+	return b
+}
+
 // styleSelectItem styles a SelectBase popup option so focus (Accent +
 // AccentInk) always wins over the checked fill (Raise + Fg); MyGo applies
 // style.Checked after style.Focused, which would otherwise paint Raise behind

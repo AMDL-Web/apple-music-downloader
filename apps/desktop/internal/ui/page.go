@@ -863,7 +863,7 @@ func (a *App) regionFigure(l heroLayout, sf string) figure {
 // again once it is whole; and, while a run of it is in the store, that
 // run's folder, cancel or retry, and delete once it ended. They act only
 // while live: the page going out shows them as they were.
-func (a *App) pageActions(k *Ink, p *store.AlbumPage, j *store.Job, hc heroColors, live bool) {
+func (a *App) pageActions(k *Ink, p *store.AlbumPage, j *store.Job, hc *ui.Memo[heroColors], live bool) {
 	c := ui.Current()
 	s := a.Store
 	h := p.Hit
@@ -938,7 +938,7 @@ func (a *App) pageActions(k *Ink, p *store.AlbumPage, j *store.Job, hc heroColor
 		case mark == store.MarkDone:
 			again()
 		case mark == store.MarkPartial:
-			artButton(locales.AlbumDownloadRest(), hc.title, hc.ink).Label(locales.AlbumDownloadRestLabel(h.Name)).OnClick(downloadLive(false))
+			artButtonFn(locales.AlbumDownloadRest(), func() style.Color { return hc.Get().title }, func() style.Color { return hc.Get().ink }).Label(locales.AlbumDownloadRestLabel(h.Name)).OnClick(downloadLive(false))
 		case mark == store.MarkActive:
 			// The record names a run the store does not hold.
 			pill(k, pillRun, icDown, locales.TileInQueue())
@@ -952,7 +952,7 @@ func (a *App) pageActions(k *Ink, p *store.AlbumPage, j *store.Job, hc heroColor
 		case wait:
 			pill(k, pillWait, nil, locales.LinkStarting())
 		default:
-			artButton(locales.ActionDownload(), hc.title, hc.ink).Label(locales.TileDownloadItem(h.Name)).OnClick(downloadLive(false))
+			artButtonFn(locales.ActionDownload(), func() style.Color { return hc.Get().title }, func() style.Color { return hc.Get().ink }).Label(locales.TileDownloadItem(h.Name)).OnClick(downloadLive(false))
 		}
 		return
 	}
@@ -1041,10 +1041,11 @@ func (a *App) titleActionsBar(k *Ink, liveFn func() bool) {
 		copied       bool
 		wait         bool
 		mark         store.MarkState
-		titleCol     style.Color
-		inkCol       style.Color
-		dark         bool
 	}
+	hcMemo := ui.NewMemo(func() heroColors {
+		_ = a.sig.rev.Get()
+		return heroColorsFor(a.pagePalette(), a.rawTokens(c))
+	})
 	ui.DynamicOn(func() actionsKey {
 		_ = a.sig.rev.Get()
 		live := liveFn()
@@ -1061,20 +1062,15 @@ func (a *App) titleActionsBar(k *Ink, liveFn func() bool) {
 		copied := link != "" && a.copiedURL == link && !a.copiedAt.IsZero() && c.Now().Sub(a.copiedAt) < 1500*time.Millisecond
 		since, starting := s.Search.Starting[store.HitKey(h)]
 		wait := p.ID != "" && a.waited(starting, since)
-		dark := a.isDark(c)
-		hc := heroColorsFor(a.pagePalette(), rawTokensFor(dark))
 		ak := actionsKey{
-			show:     true,
-			live:     live,
-			pageID:   p.ID,
-			hitURL:   h.URL,
-			hitName:  h.Name,
-			link:     link,
-			copied:   copied,
-			wait:     wait,
-			titleCol: hc.title,
-			inkCol:   hc.ink,
-			dark:     dark,
+			show:    true,
+			live:    live,
+			pageID:  p.ID,
+			hitURL:  h.URL,
+			hitName: h.Name,
+			link:    link,
+			copied:  copied,
+			wait:    wait,
 		}
 		if j != nil {
 			ak.jobID = j.ID
@@ -1092,19 +1088,18 @@ func (a *App) titleActionsBar(k *Ink, liveFn func() bool) {
 		if !ak.show {
 			return
 		}
-		a.titleActions(k, ak.live, ak.dark)
+		a.titleActions(k, hcMemo, ak.live)
 	})
 }
 
 // titleActions are the album page's buttons in the title bar, while the
 // page shows.
-func (a *App) titleActions(k *Ink, live, dark bool) {
+func (a *App) titleActions(k *Ink, hc *ui.Memo[heroColors], live bool) {
 	s := a.Store
 	p, j := &s.Search.Album, s.Detail()
 	if p.ID == "" && j == nil {
 		return
 	}
-	hc := heroColorsFor(a.pagePalette(), rawTokensFor(dark))
 	a.pageActions(k, p, j, hc, live)
 }
 

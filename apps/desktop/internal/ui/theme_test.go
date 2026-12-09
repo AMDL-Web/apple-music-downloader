@@ -11,6 +11,9 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/locales"
+	"amdl/internal/client"
 )
 
 func TestHeroColorsAndBackdropKeepContrastAcrossBrightAndDarkCovers(t *testing.T) {
@@ -344,5 +347,86 @@ func TestScrollbarFadeDoesNotCallSetTheme(t *testing.T) {
 	}
 	if darkRuns != 0 {
 		t.Errorf("darkMemo flipped %d times during scrollbar fade", darkRuns)
+	}
+}
+
+// TestLiveThemeSwitchPreservesFocusInputAndToggleAnimation verifies that
+// flipping Dark <-> Light in place (Made == 0) keeps active text-input focus
+// and typed content intact on Library, and lets an in-flight switch toggle
+// keep animating even when flipped on the exact same tick as the theme change.
+func TestLiveThemeSwitchPreservesFocusInputAndToggleAnimation(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	// 1. Library filter focus and typed text survive a live Dark -> Light switch.
+	a, run := demoApp(t)
+	run(func() bool { return a.Store.Loaded })
+	tt := ui.NewTester(a.View, 1280, 800)
+	t.Cleanup(tt.Close)
+	tt.SetReduceMotion(true)
+	a.Go(ScreenLibrary)
+	tt.Frame()
+	run(func() bool { return a.Store.Library.AppleStatus == store.SearchReady })
+	settleTester(tt)
+
+	if err := tt.Click(locales.LibraryFilterAlbums()); err != nil {
+		t.Fatalf("click library filter: %v", err)
+	}
+	tt.Type("Orch")
+	tt.Frame()
+
+	before := tt.Stats()
+	a.Theme = "light"
+	a.Sync()
+	tt.SetDark(false)
+	settleTester(tt)
+	if made := tt.Stats().Made - before.Made; made != 0 {
+		t.Errorf("Library live Dark->Light rebuilt %d nodes (want 0)", made)
+	}
+
+	// Continue typing immediately without re-clicking: focus must survive.
+	tt.Type("ard")
+	tt.Frame()
+	if a.lib.filter != "Orchard" {
+		t.Errorf("Library filter lost focus/text across theme switch: got %q want %q", a.lib.filter, "Orchard")
+	}
+
+	// 2. Switching Dark -> Light on the exact same Sync tick as toggling an
+	// account switch must keep animating the switch (Made == 0, no snap).
+	aa, att := accountsSettings([]client.Account{
+		{ID: "a1", Name: "a@icloud.com", Region: "us", Position: 0, Default: true, LibrarySync: false, AppleLibrary: true, State: client.AccountActive},
+	})
+	t.Cleanup(att.Close)
+	att.SetScale(1)
+	for range 15 {
+		att.Advance(40 * time.Millisecond)
+	}
+	box, ok := att.Find("Library sync for a@icloud.com · United States")
+	if !ok {
+		t.Fatalf("missing Library sync switch: %q", att.Texts())
+	}
+	x0, y0 := max(0, int(box.X)-4), max(0, int(box.Y)-4)
+	x1, y1 := min(1280, int(box.X+box.W)+4), min(800, int(box.Y+box.H)+4)
+
+	beforeAcc := att.Stats()
+	aa.Theme = "light"
+	aa.Store.Server.Accounts[0].LibrarySync = true
+	aa.Sync()
+	att.SetDark(false)
+	if made := att.Stats().Made - beforeAcc.Made; made != 0 {
+		t.Errorf("simultaneous toggle + theme switch rebuilt %d nodes (want 0)", made)
+	}
+	att.Advance(16 * time.Millisecond)
+	img16 := cloneRGBAForTest(att.Image())
+	att.Advance(64 * time.Millisecond)
+	img80 := cloneRGBAForTest(att.Image())
+	for range 15 {
+		att.Advance(40 * time.Millisecond)
+	}
+	imgEnd := cloneRGBAForTest(att.Image())
+	mid := countRegionDiff(img16, img80, x0, x1, y0, y1)
+	tail := countRegionDiff(img80, imgEnd, x0, x1, y0, y1)
+	if mid == 0 || tail == 0 {
+		t.Errorf("account toggle snapped on simultaneous theme switch: 16->80=%d 80->end=%d", mid, tail)
 	}
 }

@@ -116,6 +116,85 @@ func TestMainScreensLookAsTheirStills(t *testing.T) {
 	}
 }
 
+// TestLiveThemeSwitchMatchesGoldenStills verifies that mounting every main
+// screen in one appearance and switching live to the opposite appearance
+// (Dark -> Light and Light -> Dark) without tearing down the root tree produces
+// pixels identical to mounting directly in the target appearance.
+func TestLiveThemeSwitchMatchesGoldenStills(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the stills are drawn by Linux's text stack")
+	}
+	warmUp()
+	for _, sc := range screens {
+		for _, tc := range []struct{ from, to string }{
+			{"dark", "light"},
+			{"light", "dark"},
+		} {
+			t.Run(sc.name+"-"+tc.from+"-to-"+tc.to, func(t *testing.T) {
+				var img *image.RGBA
+				var made int
+				synctest.Test(t, func(t *testing.T) {
+					img, made = drawLiveSwitch(t, tc.from, tc.to, true, sc.open)
+				})
+				if made != 0 {
+					t.Errorf("live theme switch %s -> %s rebuilt %d nodes (want 0)", tc.from, tc.to, made)
+				}
+				compare(t, filepath.Join("testdata", sc.name+"-"+tc.to+".png"), img)
+			})
+		}
+	}
+}
+
+// TestLiveThemeSwitchWithGlowBackdropMatchesFreshMount exercises the real Kage
+// glow backdrop shader (FlatBackdrop=false) across a live Dark <-> Light switch
+// on Queue and compares pixels against a fresh mount in the target theme.
+func TestLiveThemeSwitchWithGlowBackdropMatchesFreshMount(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the stills are drawn by Linux's text stack")
+	}
+	warmUp()
+	openQueue := func(a *appui.App) { a.Go(appui.ScreenQueue) }
+	for _, tc := range []struct{ from, to string }{
+		{"dark", "light"},
+		{"light", "dark"},
+	} {
+		t.Run("queue-glow-"+tc.from+"-to-"+tc.to, func(t *testing.T) {
+			var switched, fresh *image.RGBA
+			var made int
+			synctest.Test(t, func(t *testing.T) {
+				switched, made = drawLiveSwitch(t, tc.from, tc.to, false, openQueue)
+			})
+			if made != 0 {
+				t.Errorf("queue glow live theme switch %s -> %s rebuilt %d nodes (want 0)", tc.from, tc.to, made)
+			}
+			synctest.Test(t, func(t *testing.T) {
+				fresh = drawOpts(t, tc.to, false, openQueue)
+			})
+			compareImages(t, "queue-glow-"+tc.from+"-to-"+tc.to, fresh, switched)
+		})
+	}
+}
+
+// TestInactiveWindowKeepsAMDLAccent verifies that losing window focus (as when
+// opening the tray panel) does not grey out AMDL's adaptive LightDark Accent
+// tokens with MyGo's InactiveAccent (#71717a).
+func TestInactiveWindowKeepsAMDLAccent(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the stills are drawn by Linux's text stack")
+	}
+	warmUp()
+	openSettings := func(a *appui.App) { a.GoSettings("quality") }
+	for _, theme := range []string{"dark", "light"} {
+		t.Run(theme, func(t *testing.T) {
+			var activeImg, inactiveImg *image.RGBA
+			synctest.Test(t, func(t *testing.T) {
+				activeImg, inactiveImg = drawActiveAndInactive(t, theme, openSettings)
+			})
+			compareImages(t, "inactive-"+theme, activeImg, inactiveImg)
+		})
+	}
+}
+
 // warmUp draws a frame outside any bubble, so that the text system,
 // which lives as long as the program, starts outside the bubbles draw runs
 // in. The rasteriser's helpers live as long too, and would share a frame's
@@ -137,27 +216,13 @@ func warmUp() {
 // synctest bubble, whose Wait is when every answer and cover that frame
 // asked for has come back.
 func draw(t *testing.T, theme string, open func(a *appui.App)) *image.RGBA {
+	return drawOpts(t, theme, true, open)
+}
+
+func settleGolden(t *testing.T, a *appui.App, th *testkit.Thread, tt *ui.Tester) *image.RGBA {
 	t.Helper()
-	now := func() time.Time { return demoNow }
-	b, c := testkit.Demo(t, now)
-	th := testkit.NewThread(t)
-	s := mode.DefaultSettings()
-	s.Mode, s.RemoteURL = mode.Remote, "http://nas:18570"
-	st := store.New(th.Post, nil)
-	st.SetAfter(testkit.Soon)
-	st.SetClock(now)
-	a := &appui.App{Store: st, Art: artwork.NewWith(th.Post, b.Transport()).WithClock(now), Settings: s, Act: actions{}, Theme: theme,
-		Setup: setup.New(th.Post, setup.Deps{}), NoMotion: true, FlatBackdrop: true}
-	st.Connect(c)
-	t.Cleanup(st.Close)
-	th.Until(func() bool { return st.Loaded })
-	tt := ui.NewTester(a.View, 1024, 640)
-	tt.SetScale(1)
-	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
-	tt.SetDark(theme == "dark")
-	open(a)
 	var last []byte
-	for range 50 {
+	for range 60 {
 		tt.Frame()
 		synctest.Wait()
 		th.Drain()
@@ -171,6 +236,88 @@ func draw(t *testing.T, theme string, open func(a *appui.App)) *image.RGBA {
 	}
 	t.Fatal("the screen never settled")
 	return nil
+}
+
+func newGoldenApp(t *testing.T, theme string, flatBackdrop bool, open func(a *appui.App)) (*appui.App, *testkit.Thread, *ui.Tester) {
+	t.Helper()
+	now := func() time.Time { return demoNow }
+	b, c := testkit.Demo(t, now)
+	th := testkit.NewThread(t)
+	s := mode.DefaultSettings()
+	s.Mode, s.RemoteURL = mode.Remote, "http://nas:18570"
+	st := store.New(th.Post, nil)
+	st.SetAfter(testkit.Soon)
+	st.SetClock(now)
+	a := &appui.App{Store: st, Art: artwork.NewWith(th.Post, b.Transport()).WithClock(now), Settings: s, Act: actions{}, Theme: theme,
+		Setup: setup.New(th.Post, setup.Deps{}), NoMotion: true, FlatBackdrop: flatBackdrop}
+	st.Connect(c)
+	t.Cleanup(st.Close)
+	th.Until(func() bool { return st.Loaded })
+	tt := ui.NewTester(a.View, 1024, 640)
+	t.Cleanup(tt.Close)
+	tt.SetScale(1)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.SetDark(theme == "dark")
+	open(a)
+	return a, th, tt
+}
+
+func drawOpts(t *testing.T, theme string, flatBackdrop bool, open func(a *appui.App)) *image.RGBA {
+	t.Helper()
+	a, th, tt := newGoldenApp(t, theme, flatBackdrop, open)
+	return settleGolden(t, a, th, tt)
+}
+
+func drawLiveSwitch(t *testing.T, from, to string, flatBackdrop bool, open func(a *appui.App)) (*image.RGBA, int) {
+	t.Helper()
+	a, th, tt := newGoldenApp(t, from, flatBackdrop, open)
+	_ = settleGolden(t, a, th, tt)
+	before := tt.Stats()
+	a.Theme = to
+	a.Sync()
+	tt.SetDark(to == "dark")
+	img := settleGolden(t, a, th, tt)
+	return img, tt.Stats().Made - before.Made
+}
+
+func drawActiveAndInactive(t *testing.T, theme string, open func(a *appui.App)) (*image.RGBA, *image.RGBA) {
+	t.Helper()
+	a, th, tt := newGoldenApp(t, theme, true, open)
+	activeImg := settleGolden(t, a, th, tt)
+	activeCopy := image.NewRGBA(activeImg.Bounds())
+	copy(activeCopy.Pix, activeImg.Pix)
+	tt.SetWindowActive(false)
+	inactiveImg := settleGolden(t, a, th, tt)
+	return activeCopy, inactiveImg
+}
+
+func compareImages(t *testing.T, label string, want, got *image.RGBA) {
+	t.Helper()
+	if want.Bounds() != got.Bounds() {
+		t.Fatalf("%s bounds differ: want=%v got=%v", label, want.Bounds(), got.Bounds())
+	}
+	n := 0
+	for y := got.Bounds().Min.Y; y < got.Bounds().Max.Y; y++ {
+		for x := got.Bounds().Min.X; x < got.Bounds().Max.X; x++ {
+			o := got.PixOffset(x, y)
+			if absInt(int(want.Pix[o])-int(got.Pix[o])) > channelSlack ||
+				absInt(int(want.Pix[o+1])-int(got.Pix[o+1])) > channelSlack ||
+				absInt(int(want.Pix[o+2])-int(got.Pix[o+2])) > channelSlack {
+				n++
+			}
+		}
+	}
+	total := got.Bounds().Dx() * got.Bounds().Dy()
+	if float64(n) > pixelSlack*float64(total) {
+		t.Errorf("%s: %d of %d pixels differ by more than %d levels", label, n, total, channelSlack)
+	}
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
 }
 
 // compare fails the test when img differs from the still at path: a pixel

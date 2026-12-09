@@ -26,16 +26,17 @@ const (
 	budgetS3bBindings = 5000
 
 	// S4: Dark -> Light live theme switch on Settings, Queue, and Tray Panel.
-	// Final targets (Phase 1B): Made == 0, Shaped == 0, Restyled <= 30.
-	budgetS4aMade     = 1400
-	budgetS4aShaped   = 350
-	budgetS4aRestyled = 2000
-	budgetS4bMade     = 500
-	budgetS4bShaped   = 120
-	budgetS4bRestyled = 750
-	budgetS4cMade     = 120
-	budgetS4cShaped   = 40
-	budgetS4cRestyled = 180
+	// Phase 1B tightened: zero tree teardown (Made == 0) across all three;
+	// Queue Restyled reflects heroColorsLive's NonMotion color crossfade.
+	budgetS4aMade     = 0
+	budgetS4aShaped   = 4
+	budgetS4aRestyled = 5
+	budgetS4bMade     = 0
+	budgetS4bShaped   = 0
+	budgetS4bRestyled = 400
+	budgetS4cMade     = 0
+	budgetS4cShaped   = 0
+	budgetS4cRestyled = 15
 
 	// S5: Pointer hover in+out on Ghost button, More icon button, Album track row.
 	// Final targets (Phase 2): Bindings == 0 for all three.

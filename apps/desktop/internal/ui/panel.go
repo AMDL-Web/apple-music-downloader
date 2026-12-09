@@ -86,202 +86,200 @@ func (a *App) Panel() {
 	ui.Watch(a.sig.theme.Get, func(string, string) {
 		a.syncTheme(c)
 	})
-	darkMemo := a.registerDarkMemo(c)
+	a.registerDarkMemo(c)
 
-	ui.DynamicOn(darkMemo.Get, func(bool) {
-		k := &adaptiveInk
-		vib := c.Vibrancy()
-		c.Root().Style(style.Background(func() style.Color {
-			if !vib.Get() && runtime.GOOS == "windows" {
-				return k.Raise
+	k := &adaptiveInk
+	vib := c.Vibrancy()
+	c.Root().Style(style.Background(func() style.Color {
+		if !vib.Get() && runtime.GOOS == "windows" {
+			return k.Raise
+		}
+		return style.Transparent
+	}))
+	box := ui.Column().Style(
+		style.Padding(padCard), style.Gap(10),
+		style.Dynamic(func() style.Attr {
+			switch {
+			case vib.Get():
+				return style.Attr{}
+			case runtime.GOOS == "windows":
+				return style.Background(k.Raise)
+			default:
+				return style.Of(style.Background(k.Raise), style.Radius(radiusCard), style.BorderWidth(1), style.BorderColor(k.Line2))
 			}
-			return style.Transparent
-		}))
-		box := ui.Column().Style(
-			style.Padding(padCard), style.Gap(10),
-			style.Dynamic(func() style.Attr {
-				switch {
-				case vib.Get():
-					return style.Attr{}
-				case runtime.GOOS == "windows":
-					return style.Background(k.Raise)
-				default:
-					return style.Of(style.Background(k.Raise), style.Radius(radiusCard), style.BorderWidth(1), style.BorderColor(k.Line2))
-				}
-			}),
-		)
-		box.Children(func() {
-			type headKey struct {
-				running int
-				queued  int
-				local   bool
-				phase   client.Phase
+		}),
+	)
+	box.Children(func() {
+		type headKey struct {
+			running int
+			queued  int
+			local   bool
+			phase   client.Phase
+		}
+		ui.DynamicOn(func() headKey {
+			_ = a.sig.rev.Get()
+			sum := s.Summary()
+			return headKey{
+				running: sum.Running,
+				queued:  sum.Queued,
+				local:   a.Settings.Mode == mode.Standalone,
+				phase:   a.Store.Conn.Phase,
 			}
-			ui.DynamicOn(func() headKey {
-				_ = a.sig.rev.Get()
-				sum := s.Summary()
-				return headKey{
-					running: sum.Running,
-					queued:  sum.Queued,
-					local:   a.Settings.Mode == mode.Standalone,
-					phase:   a.Store.Conn.Phase,
-				}
-			}, func(headKey) {
-				sum := ui.Untrack(s.Summary)
-				a.panelHead(k, sum)
-			})
-			type chipsKey struct {
-				hasNow bool
-				speed  string
-				rem    string
-				qual   string
-				failed int
-			}
-			ui.DynamicOn(func() chipsKey {
-				_ = a.sig.rev.Get()
-				_ = a.sig.etaTick.Get()
-				sum := s.Summary()
-				if sum.Now == nil {
-					return chipsKey{}
-				}
-				var sp string
-				if v := sum.Now.ShownSpeed(c.Now()); v > 0 {
-					sp = format.Rate(v)
-				}
-				return chipsKey{
-					hasNow: true,
-					speed:  sp,
-					rem:    locales.FormatRemaining(sum.Now.RemainingAt(c.Now())),
-					qual:   jobQuality(sum.Now),
-					failed: sum.FailedToday,
-				}
-			}, func(ck chipsKey) {
-				if !ck.hasNow {
-					return
-				}
-				ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
-					if ck.speed != "" {
-						chip(k, ck.speed, style.Color{})
-					}
-					if ck.rem != "" {
-						chip(k, locales.PanelTimeLeft(ck.rem), style.Color{})
-					}
-					if ck.qual != "" {
-						chip(k, ck.qual, style.Color{})
-					}
-					if ck.failed > 0 {
-						chip(k, locales.PanelFailedToday(ck.failed), k.Bad)
-					}
-				})
-			})
-			ui.DynamicOn(func() string {
-				_ = a.sig.rev.Get()
-				if now := s.Summary().Now; now != nil {
-					return now.ID
-				}
-				return ""
-			}, func(nowID string) {
-				if nowID == "" {
-					return
-				}
-				j := ui.Untrack(func() *store.Job { return s.Job(nowID) })
-				if j == nil {
-					j = ui.Untrack(func() *store.Job { return s.Summary().Now })
-				}
-				if j != nil {
-					a.panelNow(k, j, &closing)
-				}
-			})
-			type statsKey struct {
-				tracks    int
-				completed int
-				remote    bool
-				free      int64
-				total     int64
-			}
-			ui.DynamicOn(func() statsKey {
-				_ = a.sig.rev.Get()
-				sum := s.Summary()
-				var free, total int64
-				if st := s.Server.DownloadsStorage(); st != nil {
-					free, total = st.FreeBytes, st.TotalBytes
-				}
-				return statsKey{
-					tracks:    sum.TracksToday,
-					completed: sum.CompletedToday,
-					remote:    a.Settings.Mode == mode.Remote,
-					free:      free,
-					total:     total,
-				}
-			}, func(sk statsKey) {
-				ui.Box().Style(style.Columns(style.Repeat(2, style.Fr(1))), style.Gap(8)).Children(func() {
-					smallCard(k, "today", locales.PanelToday(), func() {
-						bigValue(k, fmt.Sprint(sk.tracks), locales.PanelTracksUnit(), 22)
-						metaText(locales.PanelDownloadsFinished(sk.completed), 10.5).Style(style.TextColor(k.Muted))
-					})
-					title := locales.PanelDisk()
-					if sk.remote {
-						title = locales.PanelServerDisk()
-					}
-					smallCard(k, "disk", title, func() {
-						if sk.total == 0 {
-							bigValue(k, "—", "", 22)
-							return
-						}
-						v, unit := format.Scale(float64(sk.free))
-						bigValue(k, format.Number(v, 2), locales.PanelFreeUnit(unit), 22)
-						meter(k, 1-float64(sk.free)/float64(sk.total), 5)
-					})
-				})
-			})
-			ui.For(func() []string {
-				_ = a.sig.rev.Get()
-				sum := s.Summary()
-				var ids []string
-				for _, j := range s.Jobs {
-					if len(ids) == panelMiniRows {
-						break
-					}
-					if j == sum.Now || (j.Status != domain.JobRunning && j.Status != domain.JobQueued) {
-						continue
-					}
-					ids = append(ids, j.ID)
-				}
-				return ids
-			}, func(id string) string { return id }, func(id string) {
-				j := ui.Untrack(func() *store.Job { return s.Job(id) })
-				if j != nil {
-					a.panelMini(k, j)
-				}
-			})
-			ui.Row().Style(style.Gap(8), style.Margin(2, 0, 0, 0)).Children(func() {
-				button(k, buttonPlain, locales.PanelPasteLink(shortcutLabel), nil).Style(style.Grow(1)).OnClick(func() {
-					closing = true
-					a.pasteLinkFromPanel()
-				})
-				b := ui.ButtonBase().Key("open").Style(
-					style.Grow(1), style.Height(30), style.Radius(radiusControl),
-					style.Align(style.Center), style.Justify(style.Center),
-					style.Background(k.Pill), style.Cursor(style.CursorPointer),
-				)
-				b.OnClick(func() {
-					closing = true
-					a.Act.ShowWindow()
-				})
-				b.Children(func() {
-					ui.Text(locales.ActionOpenAMDL()).Style(style.FontSize(12.5), style.FontWeight(700), style.TextColor(k.PillInk))
-				})
-			})
+		}, func(headKey) {
+			sum := ui.Untrack(s.Summary)
+			a.panelHead(k, sum)
 		})
-		boxSize := box.Size()
-		ui.Effect(func() {
-			h := boxSize.Get().Height
-			if closing || h <= 0 || h == a.panelH {
+		type chipsKey struct {
+			hasNow bool
+			speed  string
+			rem    string
+			qual   string
+			failed int
+		}
+		ui.DynamicOn(func() chipsKey {
+			_ = a.sig.rev.Get()
+			_ = a.sig.etaTick.Get()
+			sum := s.Summary()
+			if sum.Now == nil {
+				return chipsKey{}
+			}
+			var sp string
+			if v := sum.Now.ShownSpeed(c.Now()); v > 0 {
+				sp = format.Rate(v)
+			}
+			return chipsKey{
+				hasNow: true,
+				speed:  sp,
+				rem:    locales.FormatRemaining(sum.Now.RemainingAt(c.Now())),
+				qual:   jobQuality(sum.Now),
+				failed: sum.FailedToday,
+			}
+		}, func(ck chipsKey) {
+			if !ck.hasNow {
 				return
 			}
-			a.panelH = h
-			a.Act.FitPanel(h)
+			ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
+				if ck.speed != "" {
+					chip(k, ck.speed, style.Color{})
+				}
+				if ck.rem != "" {
+					chip(k, locales.PanelTimeLeft(ck.rem), style.Color{})
+				}
+				if ck.qual != "" {
+					chip(k, ck.qual, style.Color{})
+				}
+				if ck.failed > 0 {
+					chip(k, locales.PanelFailedToday(ck.failed), k.Bad)
+				}
+			})
 		})
+		ui.DynamicOn(func() string {
+			_ = a.sig.rev.Get()
+			if now := s.Summary().Now; now != nil {
+				return now.ID
+			}
+			return ""
+		}, func(nowID string) {
+			if nowID == "" {
+				return
+			}
+			j := ui.Untrack(func() *store.Job { return s.Job(nowID) })
+			if j == nil {
+				j = ui.Untrack(func() *store.Job { return s.Summary().Now })
+			}
+			if j != nil {
+				a.panelNow(k, j, &closing)
+			}
+		})
+		type statsKey struct {
+			tracks    int
+			completed int
+			remote    bool
+			free      int64
+			total     int64
+		}
+		ui.DynamicOn(func() statsKey {
+			_ = a.sig.rev.Get()
+			sum := s.Summary()
+			var free, total int64
+			if st := s.Server.DownloadsStorage(); st != nil {
+				free, total = st.FreeBytes, st.TotalBytes
+			}
+			return statsKey{
+				tracks:    sum.TracksToday,
+				completed: sum.CompletedToday,
+				remote:    a.Settings.Mode == mode.Remote,
+				free:      free,
+				total:     total,
+			}
+		}, func(sk statsKey) {
+			ui.Box().Style(style.Columns(style.Repeat(2, style.Fr(1))), style.Gap(8)).Children(func() {
+				smallCard(k, "today", locales.PanelToday(), func() {
+					bigValue(k, fmt.Sprint(sk.tracks), locales.PanelTracksUnit(), 22)
+					metaText(locales.PanelDownloadsFinished(sk.completed), 10.5).Style(style.TextColor(k.Muted))
+				})
+				title := locales.PanelDisk()
+				if sk.remote {
+					title = locales.PanelServerDisk()
+				}
+				smallCard(k, "disk", title, func() {
+					if sk.total == 0 {
+						bigValue(k, "—", "", 22)
+						return
+					}
+					v, unit := format.Scale(float64(sk.free))
+					bigValue(k, format.Number(v, 2), locales.PanelFreeUnit(unit), 22)
+					meter(k, 1-float64(sk.free)/float64(sk.total), 5)
+				})
+			})
+		})
+		ui.For(func() []string {
+			_ = a.sig.rev.Get()
+			sum := s.Summary()
+			var ids []string
+			for _, j := range s.Jobs {
+				if len(ids) == panelMiniRows {
+					break
+				}
+				if j == sum.Now || (j.Status != domain.JobRunning && j.Status != domain.JobQueued) {
+					continue
+				}
+				ids = append(ids, j.ID)
+			}
+			return ids
+		}, func(id string) string { return id }, func(id string) {
+			j := ui.Untrack(func() *store.Job { return s.Job(id) })
+			if j != nil {
+				a.panelMini(k, j)
+			}
+		})
+		ui.Row().Style(style.Gap(8), style.Margin(2, 0, 0, 0)).Children(func() {
+			button(k, buttonPlain, locales.PanelPasteLink(shortcutLabel), nil).Style(style.Grow(1)).OnClick(func() {
+				closing = true
+				a.pasteLinkFromPanel()
+			})
+			b := ui.ButtonBase().Key("open").Style(
+				style.Grow(1), style.Height(30), style.Radius(radiusControl),
+				style.Align(style.Center), style.Justify(style.Center),
+				style.Background(k.Pill), style.Cursor(style.CursorPointer),
+			)
+			b.OnClick(func() {
+				closing = true
+				a.Act.ShowWindow()
+			})
+			b.Children(func() {
+				ui.Text(locales.ActionOpenAMDL()).Style(style.FontSize(12.5), style.FontWeight(700), style.TextColor(k.PillInk))
+			})
+		})
+	})
+	boxSize := box.Size()
+	ui.Effect(func() {
+		h := boxSize.Get().Height
+		if closing || h <= 0 || h == a.panelH {
+			return
+		}
+		a.panelH = h
+		a.Act.FitPanel(h)
 	})
 }
 

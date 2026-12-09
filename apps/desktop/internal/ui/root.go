@@ -136,125 +136,123 @@ func (a *App) View() {
 	ui.Watch(a.sig.theme.Get, func(string, string) {
 		a.syncTheme(c)
 	})
-	darkMemo := a.registerDarkMemo(c)
+	a.registerDarkMemo(c)
 
-	ui.DynamicOn(darkMemo.Get, func(bool) {
-		k := &adaptiveInk
+	k := &adaptiveInk
 
-		shown := func() bool {
-			return a.sidebarOpen() && a.sig.screen.Get() != ScreenSetup
+	shown := func() bool {
+		return a.sidebarOpen() && a.sig.screen.Get() != ScreenSetup
+	}
+	side := ui.AnimateTo(func() float32 {
+		if shown() {
+			return sidebarWidth
 		}
-		side := ui.AnimateTo(func() float32 {
-			if shown() {
-				return sidebarWidth
-			}
-			return 0
-		}, ui.Animation{Duration: sidebarSlide, Ease: ui.EaseOut})
+		return 0
+	}, ui.Animation{Duration: sidebarSlide, Ease: ui.EaseOut})
 
-		ui.Effect(func() {
-			_ = a.isCompact()
-		})
-		pageWidth := func() float32 {
-			sw := side.Get()
-			if sw < 0.5 {
-				sw = 0
-			}
-			return max(0, winSize.Get().Width-sw)
-		}
-
-		root := ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill))
-		a.linkTarget(root)
-		a.bindOrderRoot(root)
-		a.bindQueueRoot(root)
-		a.flightQ(root)
-
-		root.Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
-				a.sidebar(k, vib, side)
-				main := ui.Box().Style(
-					s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Background(k.Ground),
-					s.Overflow(func() s.OverflowMode {
-						_ = a.sig.fly.Get()
-						if !a.fly.overSidebar() {
-							return s.Clip
-						}
-						return s.Visible
-					}),
-				)
-				mainSize := main.Size()
-				ui.Watch(mainSize.Get, func(sz, _ ui.Size) {
-					a.fly.main = main.LayoutBounds()
-					a.sig.mainSize.Set(sz)
-				})
-				ui.Effect(func() {
-					_ = mainSize.Get()
-					_ = a.sig.fly.Get()
-					a.fly.main = main.LayoutBounds()
-				})
-				main.Children(func() {
-					// Absolute children paint above the flow, in the order they
-					// are built, so the content is a layer of its own over the
-					// backdrop.
-					a.backdrop(k)
-					content := ui.Column().Key("content").Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0))
-					a.growUnder(content)
-					content.Children(func() {
-						ui.Show(func() bool { return a.sig.screen.Get() == ScreenSetup }, func() {
-							a.setupScreen(k)
-						}, func() {
-							a.titleBar(k, shown, func() bool {
-								_ = a.sig.fly.Get()
-								return !a.fly.grow
-							})
-							ui.Box().Style(s.Grow(1), s.MinHeight(0)).Children(func() { a.screens(k, pageWidth) })
-						})
-					})
-					ui.Show(func() bool {
-						_ = a.sig.fly.Get()
-						sc := a.sig.screen.Get()
-						return a.fly.grow && sc != ScreenSetup && (sc == ScreenAlbum || a.fly.moving)
-					}, func() {
-						a.growDim()
-						a.growSurface(k, shown, pageWidth)
-						ui.Show(func() bool {
-							_ = a.sig.fly.Get()
-							return a.fly.moving
-						}, func() {
-							a.flightGuard()
-						})
-					})
-					// Home's field is where links land there; elsewhere a card
-					// over the page shows it.
-					ui.Show(func() bool {
-						return a.sig.linkOver.Get() && a.sig.screen.Get() != ScreenHome && a.sig.screen.Get() != ScreenSetup
-					}, func() {
-						a.dropZone(k)
-					})
-				})
-			})
-			ui.Show(func() bool { return a.sig.screen.Get() != ScreenSetup }, func() {
-				a.sidebarToggle(k)
-			})
-			a.codecDragGhost(k)
-			a.queueDragGhost(k)
-		})
-		a.deleteDialog(k)
-		a.removeDialog(k)
-		a.clearDialog(k)
-		a.artistConfirmDialog(k)
-		a.downloadSheet(k)
-		a.hookDialog(k)
-		a.toast(k)
-		a.tunePanel(k)
-		a.scrollbars()
-		// Last: keep root transparent when vibrancy paints behind the sidebar.
-		c.Root().Style(s.Background(func() s.Color {
-			if vib.Get() {
-				return s.Transparent
-			}
-			return k.Ground
-		}))
+	ui.Effect(func() {
+		_ = a.isCompact()
 	})
+	pageWidth := func() float32 {
+		sw := side.Get()
+		if sw < 0.5 {
+			sw = 0
+		}
+		return max(0, winSize.Get().Width-sw)
+	}
+
+	root := ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill))
+	a.linkTarget(root)
+	a.bindOrderRoot(root)
+	a.bindQueueRoot(root)
+	a.flightQ(root)
+
+	root.Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+			a.sidebar(k, vib, side)
+			main := ui.Box().Style(
+				s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Background(k.Ground),
+				s.Overflow(func() s.OverflowMode {
+					_ = a.sig.fly.Get()
+					if !a.fly.overSidebar() {
+						return s.Clip
+					}
+					return s.Visible
+				}),
+			)
+			mainSize := main.Size()
+			ui.Watch(mainSize.Get, func(sz, _ ui.Size) {
+				a.fly.main = main.LayoutBounds()
+				a.sig.mainSize.Set(sz)
+			})
+			ui.Effect(func() {
+				_ = mainSize.Get()
+				_ = a.sig.fly.Get()
+				a.fly.main = main.LayoutBounds()
+			})
+			main.Children(func() {
+				// Absolute children paint above the flow, in the order they
+				// are built, so the content is a layer of its own over the
+				// backdrop.
+				a.backdrop(k)
+				content := ui.Column().Key("content").Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0))
+				a.growUnder(content)
+				content.Children(func() {
+					ui.Show(func() bool { return a.sig.screen.Get() == ScreenSetup }, func() {
+						a.setupScreen(k)
+					}, func() {
+						a.titleBar(k, shown, func() bool {
+							_ = a.sig.fly.Get()
+							return !a.fly.grow
+						})
+						ui.Box().Style(s.Grow(1), s.MinHeight(0)).Children(func() { a.screens(k, pageWidth) })
+					})
+				})
+				ui.Show(func() bool {
+					_ = a.sig.fly.Get()
+					sc := a.sig.screen.Get()
+					return a.fly.grow && sc != ScreenSetup && (sc == ScreenAlbum || a.fly.moving)
+				}, func() {
+					a.growDim()
+					a.growSurface(k, shown, pageWidth)
+					ui.Show(func() bool {
+						_ = a.sig.fly.Get()
+						return a.fly.moving
+					}, func() {
+						a.flightGuard()
+					})
+				})
+				// Home's field is where links land there; elsewhere a card
+				// over the page shows it.
+				ui.Show(func() bool {
+					return a.sig.linkOver.Get() && a.sig.screen.Get() != ScreenHome && a.sig.screen.Get() != ScreenSetup
+				}, func() {
+					a.dropZone(k)
+				})
+			})
+		})
+		ui.Show(func() bool { return a.sig.screen.Get() != ScreenSetup }, func() {
+			a.sidebarToggle(k)
+		})
+		a.codecDragGhost(k)
+		a.queueDragGhost(k)
+	})
+	a.deleteDialog(k)
+	a.removeDialog(k)
+	a.clearDialog(k)
+	a.artistConfirmDialog(k)
+	a.downloadSheet(k)
+	a.hookDialog(k)
+	a.toast(k)
+	a.tunePanel(k)
+	a.scrollbars()
+	// Last: keep root transparent when vibrancy paints behind the sidebar.
+	c.Root().Style(s.Background(func() s.Color {
+		if vib.Get() {
+			return s.Transparent
+		}
+		return k.Ground
+	}))
 }
 
 // shortcuts are the window's keys: Cmd+1 home, Cmd+2 the queue, Cmd+3 the
