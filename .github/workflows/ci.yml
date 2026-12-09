@@ -17,6 +17,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
 
 # Pushes get one group per commit so every commit on main keeps its own
 # verdict; pull requests share a group per ref and cancel superseded runs.
@@ -33,6 +34,7 @@ jobs:
   # or pull request; when GitHub cannot make it, every optional job runs.
   changes:
     name: Changed paths
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -338,7 +340,7 @@ jobs:
   build-and-test:
     name: Build and test
     needs: [changes, unit, test, light, console-e2e, dist, upgrade, docker, windows-os]
-    if: always()
+    if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
