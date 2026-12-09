@@ -106,9 +106,13 @@ else
 fi
 
 # The embedded backend keeps its files in the per-user directories.
+# v2.4.0+ runs Apple Music natively in-process and dropped --wrapper; older
+# releases require --wrapper to seed the local backend.
 export HOME=$d/home XDG_CONFIG_HOME=$d/home/.config XDG_CACHE_HOME=$d/home/.cache
-"$old" --server embedded --wrapper http://127.0.0.1:9 system get >/dev/null ||
-	{ echo "FAIL: $prev's embedded backend did not answer, so it left no per-user files to upgrade"; exit 1; }
+if ! "$old" --server embedded system get >/dev/null 2>&1; then
+	"$old" --server embedded --wrapper http://127.0.0.1:9 system get >/dev/null ||
+		{ echo "FAIL: $prev's embedded backend did not answer, so it left no per-user files to upgrade"; exit 1; }
+fi
 if out=$("$new" --server embedded system get 2>&1); then
 	echo "ok: embedded backend"
 else

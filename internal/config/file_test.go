@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -45,8 +46,10 @@ func TestEnsureFileBootstrapsFromCombinedExample(t *testing.T) {
 	if string(raw) != example {
 		t.Fatalf("bootstrapped config is not the example's exact contents:\n%s", raw)
 	}
-	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("config permissions = %v, %v; want 0600", info.Mode().Perm(), err)
+	if info, err := os.Stat(path); err != nil {
+		t.Fatalf("stat config: %v", err)
+	} else if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("config permissions = %v; want 0600", info.Mode().Perm())
 	}
 	cfg, err := Load(path)
 	if err != nil {
@@ -115,8 +118,10 @@ func TestSaveConfigRoundTripUsesOwnerOnlyPermissions(t *testing.T) {
 	if !strings.HasPrefix(string(raw), "# Managed by the amdl backend") {
 		t.Fatalf("saved config missing header:\n%s", raw)
 	}
-	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("saved config permissions = %v, %v; want 0600", info.Mode().Perm(), err)
+	if info, err := os.Stat(path); err != nil {
+		t.Fatalf("stat saved config: %v", err)
+	} else if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("saved config permissions = %v; want 0600", info.Mode().Perm())
 	}
 	loaded, err := Load(path)
 	if err != nil {
