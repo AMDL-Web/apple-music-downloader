@@ -1,0 +1,437 @@
+package ui
+
+import (
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"amdl/apps/desktop/internal/artwork"
+	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/internal/testkit"
+	"amdl/apps/desktop/locales"
+	"amdl/internal/client"
+	"amdl/internal/domain"
+)
+
+// Reactive budget ceilings for the MyGo 1.0 Retained UI refactor.
+// Phase 0 pins generous baseline ceilings so every subsequent phase tightens
+// the budgets it owns in the same commit/PR.
+const (
+	// S1/S2/S3: 10× active job progress ticks on Queue, Detail, Settings, Home.
+	// Final targets (Phase 3B/3C): S1 <= 300, S2 <= 220, S3a <= 40, S3b <= 40.
+	budgetS1Bindings  = 2500
+	budgetS2Bindings  = 1700
+	budgetS3aBindings = 4200
+	budgetS3bBindings = 5000
+
+	// S4: Dark -> Light live theme switch on Settings, Queue, and Tray Panel.
+	// Final targets (Phase 1B): Made == 0, Shaped == 0, Restyled <= 30.
+	budgetS4aMade     = 1400
+	budgetS4aShaped   = 350
+	budgetS4aRestyled = 2000
+	budgetS4bMade     = 500
+	budgetS4bShaped   = 120
+	budgetS4bRestyled = 750
+	budgetS4cMade     = 120
+	budgetS4cShaped   = 40
+	budgetS4cRestyled = 180
+
+	// S5: Pointer hover in+out on Ghost button, More icon button, Album track row.
+	// Final targets (Phase 2): Bindings == 0 for all three.
+	budgetS5GhostBindings = 12
+	budgetS5MoreBindings  = 12
+	budgetS5TrackBindings = 20
+
+	// S6: Settings nav switch (14 items) and Home Search 2× ArrowDown.
+	// Final targets (Phase 2/4): S6a <= 25, S6b <= 20.
+	budgetS6aBindings = 600
+	budgetS6bBindings = 1100
+)
+
+func statsDelta(before, after ui.Stats) ui.Stats {
+	return ui.Stats{
+		Frames:   after.Frames - before.Frames,
+		Made:     after.Made - before.Made,
+		Measured: after.Measured - before.Measured,
+		Arranged: after.Arranged - before.Arranged,
+		Shaped:   after.Shaped - before.Shaped,
+		Painted:  after.Painted - before.Painted,
+		Reused:   after.Reused - before.Reused,
+		Moved:    after.Moved - before.Moved,
+		Bindings: after.Bindings - before.Bindings,
+		Restyled: after.Restyled - before.Restyled,
+		Layers:   after.Layers - before.Layers,
+	}
+}
+
+func assertZeroDiagnostics(t *testing.T, tt *ui.Tester, label string) {
+	t.Helper()
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("[%s] Untracked (%d): %v", label, len(u), u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("[%s] OwnedWrites (%d): %v", label, len(w), w)
+	}
+	if e := tt.StaticEffects(); len(e) > 0 {
+		t.Errorf("[%s] StaticEffects (%d): %v", label, len(e), e)
+	}
+	if sw := tt.StoreWrites(); len(sw) > 0 {
+		t.Errorf("[%s] StoreWrites (%d): %v", label, len(sw), sw)
+	}
+}
+
+func settleTester(tt *ui.Tester) {
+	tt.Frame()
+	for range 12 {
+		if !tt.Animating() && !tt.FrameRequested() {
+			break
+		}
+		tt.Advance(250 * time.Millisecond)
+		tt.Frame()
+	}
+}
+
+// TestReactiveBudgetsHotPathAndSelection guards S1–S3 (10× progress tick fanout
+// across Queue, Detail, Settings, and Home Search) and S6 (Settings nav and
+// Home Search keyboard selection) against reactive regressions.
+func TestReactiveBudgetsHotPathAndSelection(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, run := demoApp(t)
+	a.PageMotion = true
+	run(func() bool { return a.Store.Loaded })
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	t.Cleanup(tt.Close)
+	tt.SetReduceMotion(true)
+	settleTester(tt)
+
+	now := a.Store.Now()
+	if now == nil || len(now.Items) == 0 {
+		t.Fatal("demoApp has no running job with items")
+	}
+
+	tickActiveJob := func() {
+		now.Items[0].Progress.Download = min(1, now.Items[0].Progress.Download+0.02)
+		now.Items[0].Progress.DownloadBytes += 65536
+		a.Sync()
+		tt.Frame()
+	}
+
+	// S1: Queue 10× active job tick.
+	a.Go(ScreenQueue)
+	settleTester(tt)
+	before := tt.Stats()
+	for range 10 {
+		tickActiveJob()
+	}
+	s1 := statsDelta(before, tt.Stats())
+	t.Logf("S1 Queue 10x tick: Made=%d Bindings=%d Restyled=%d Shaped=%d Painted=%d",
+		s1.Made, s1.Bindings, s1.Restyled, s1.Shaped, s1.Painted)
+	if s1.Made != 0 {
+		t.Errorf("S1 Queue 10x tick rebuilt %d nodes (want 0)", s1.Made)
+	}
+	if s1.Bindings > budgetS1Bindings {
+		t.Errorf("S1 Queue 10x tick Bindings=%d > budget %d", s1.Bindings, budgetS1Bindings)
+	}
+	assertZeroDiagnostics(t, tt, "S1-queue")
+
+	// S2: Detail 10× single track tick.
+	a.OpenJob(now.ID)
+	run(func() bool { return len(now.Items) > 0 })
+	settleTester(tt)
+	before = tt.Stats()
+	for range 10 {
+		tickActiveJob()
+	}
+	s2 := statsDelta(before, tt.Stats())
+	t.Logf("S2 Detail 10x tick: Made=%d Bindings=%d Restyled=%d Shaped=%d Painted=%d",
+		s2.Made, s2.Bindings, s2.Restyled, s2.Shaped, s2.Painted)
+	if s2.Made != 0 {
+		t.Errorf("S2 Detail 10x tick rebuilt %d nodes (want 0)", s2.Made)
+	}
+	if s2.Bindings > budgetS2Bindings {
+		t.Errorf("S2 Detail 10x tick Bindings=%d > budget %d", s2.Bindings, budgetS2Bindings)
+	}
+	assertZeroDiagnostics(t, tt, "S2-detail")
+
+	// S3a: Settings (Quality) 10× unrelated active job tick.
+	a.GoSettings("quality")
+	run(func() bool { return a.Store.Config.Values != nil })
+	settleTester(tt)
+	before = tt.Stats()
+	for range 10 {
+		tickActiveJob()
+	}
+	s3a := statsDelta(before, tt.Stats())
+	t.Logf("S3a Settings 10x unrelated tick: Made=%d Bindings=%d Restyled=%d Painted=%d",
+		s3a.Made, s3a.Bindings, s3a.Restyled, s3a.Painted)
+	if s3a.Made != 0 {
+		t.Errorf("S3a Settings 10x unrelated tick rebuilt %d nodes (want 0)", s3a.Made)
+	}
+	if s3a.Bindings > budgetS3aBindings {
+		t.Errorf("S3a Settings 10x unrelated tick Bindings=%d > budget %d", s3a.Bindings, budgetS3aBindings)
+	}
+
+	// S6a: Settings 14-item nav click.
+	before = tt.Stats()
+	if err := tt.Click(locales.SettingsNavAppearance()); err != nil {
+		t.Fatalf("click Settings Appearance nav: %v", err)
+	}
+	tt.Frame()
+	s6a := statsDelta(before, tt.Stats())
+	t.Logf("S6a Settings nav click: Made=%d Bindings=%d Restyled=%d Painted=%d",
+		s6a.Made, s6a.Bindings, s6a.Restyled, s6a.Painted)
+	if s6a.Made != 0 {
+		t.Errorf("S6a Settings nav click rebuilt %d nodes (want 0)", s6a.Made)
+	}
+	if s6a.Bindings > budgetS6aBindings {
+		t.Errorf("S6a Settings nav click Bindings=%d > budget %d", s6a.Bindings, budgetS6aBindings)
+	}
+	assertZeroDiagnostics(t, tt, "S6a-settings-nav")
+
+	// S3b: Home Search 10× unrelated active job tick.
+	a.Go(ScreenHome)
+	a.Store.SetOmniText("utada")
+	a.Store.WantSearch("utada")
+	a.Sync()
+	run(func() bool { return a.Store.Search.Status == store.SearchReady })
+	settleTester(tt)
+	before = tt.Stats()
+	for range 10 {
+		tickActiveJob()
+	}
+	s3b := statsDelta(before, tt.Stats())
+	t.Logf("S3b HomeSearch 10x unrelated tick: Made=%d Bindings=%d Restyled=%d Painted=%d",
+		s3b.Made, s3b.Bindings, s3b.Restyled, s3b.Painted)
+	if s3b.Made != 0 {
+		t.Errorf("S3b HomeSearch 10x unrelated tick rebuilt %d nodes (want 0)", s3b.Made)
+	}
+	if s3b.Bindings > budgetS3bBindings {
+		t.Errorf("S3b HomeSearch 10x unrelated tick Bindings=%d > budget %d", s3b.Bindings, budgetS3bBindings)
+	}
+
+	// S6b: Home Search 2× ArrowDown selection move.
+	before = tt.Stats()
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	s6b := statsDelta(before, tt.Stats())
+	t.Logf("S6b HomeSearch 2x ArrowDown: Made=%d Bindings=%d Restyled=%d Painted=%d",
+		s6b.Made, s6b.Bindings, s6b.Restyled, s6b.Painted)
+	if s6b.Made != 0 {
+		t.Errorf("S6b HomeSearch 2x ArrowDown rebuilt %d nodes (want 0)", s6b.Made)
+	}
+	if s6b.Bindings > budgetS6bBindings {
+		t.Errorf("S6b HomeSearch 2x ArrowDown Bindings=%d > budget %d", s6b.Bindings, budgetS6bBindings)
+	}
+	assertZeroDiagnostics(t, tt, "S6b-search-nav")
+}
+
+// TestReactiveBudgetsThemeSwitchAndHover guards S4 (in-place Light/Dark theme
+// switches on Settings, Queue, and Tray Panel) and S5 (pointer hover sweeps on
+// Ghost button, More icon button, and Album track rows).
+func TestReactiveBudgetsThemeSwitchAndHover(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, run := demoApp(t)
+	a.PageMotion = true
+	run(func() bool { return a.Store.Loaded })
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	t.Cleanup(tt.Close)
+	tt.SetReduceMotion(true)
+	settleTester(tt)
+
+	// S4a: Settings Dark -> Light (scroll survival + Made/Shaped/Restyled).
+	a.GoSettings("quality")
+	run(func() bool { return a.Store.Config.Values != nil })
+	settleTester(tt)
+	st := a.scrollState("settings")
+	st.ScrollTo(0, 400)
+	tt.Frame()
+	before := tt.Stats()
+	a.Theme = "light"
+	a.Sync()
+	tt.SetDark(false)
+	settleTester(tt)
+	s4a := statsDelta(before, tt.Stats())
+	t.Logf("S4a Settings Dark->Light: Made=%d Bindings=%d Restyled=%d Shaped=%d Painted=%d scrollY=%.1f",
+		s4a.Made, s4a.Bindings, s4a.Restyled, s4a.Shaped, s4a.Painted, st.Y())
+	if s4a.Made > budgetS4aMade || s4a.Shaped > budgetS4aShaped || s4a.Restyled > budgetS4aRestyled {
+		t.Errorf("S4a Settings Dark->Light over budget: Made=%d/%d Shaped=%d/%d Restyled=%d/%d",
+			s4a.Made, budgetS4aMade, s4a.Shaped, budgetS4aShaped, s4a.Restyled, budgetS4aRestyled)
+	}
+	if st.Y() < 399 || st.Y() > 401 {
+		t.Errorf("S4a Settings scroll Y lost across theme switch: got %.1f want 400", st.Y())
+	}
+	assertZeroDiagnostics(t, tt, "S4a-settings-theme")
+
+	// S4b: Queue Light -> Dark.
+	a.Go(ScreenQueue)
+	settleTester(tt)
+	before = tt.Stats()
+	a.Theme = "dark"
+	a.Sync()
+	tt.SetDark(true)
+	settleTester(tt)
+	s4b := statsDelta(before, tt.Stats())
+	t.Logf("S4b Queue Light->Dark: Made=%d Bindings=%d Restyled=%d Shaped=%d Painted=%d",
+		s4b.Made, s4b.Bindings, s4b.Restyled, s4b.Shaped, s4b.Painted)
+	if s4b.Made > budgetS4bMade || s4b.Shaped > budgetS4bShaped || s4b.Restyled > budgetS4bRestyled {
+		t.Errorf("S4b Queue Light->Dark over budget: Made=%d/%d Shaped=%d/%d Restyled=%d/%d",
+			s4b.Made, budgetS4bMade, s4b.Shaped, budgetS4bShaped, s4b.Restyled, budgetS4bRestyled)
+	}
+	assertZeroDiagnostics(t, tt, "S4b-queue-theme")
+
+	// S4c: Tray Panel Dark -> Light.
+	ptt := ui.NewTester(a.Panel, PanelWidth, 460)
+	t.Cleanup(ptt.Close)
+	ptt.SetReduceMotion(true)
+	settleTester(ptt)
+	before = ptt.Stats()
+	a.Theme = "light"
+	a.Sync()
+	ptt.SetDark(false)
+	settleTester(ptt)
+	s4c := statsDelta(before, ptt.Stats())
+	t.Logf("S4c Panel Dark->Light: Made=%d Bindings=%d Restyled=%d Shaped=%d Painted=%d",
+		s4c.Made, s4c.Bindings, s4c.Restyled, s4c.Shaped, s4c.Painted)
+	if s4c.Made > budgetS4cMade || s4c.Shaped > budgetS4cShaped || s4c.Restyled > budgetS4cRestyled {
+		t.Errorf("S4c Panel Dark->Light over budget: Made=%d/%d Shaped=%d/%d Restyled=%d/%d",
+			s4c.Made, budgetS4cMade, s4c.Shaped, budgetS4cShaped, s4c.Restyled, budgetS4cRestyled)
+	}
+	assertZeroDiagnostics(t, ptt, "S4c-panel-theme")
+
+	// Restore Dark for hover checks.
+	a.Theme = "dark"
+	a.Sync()
+	tt.SetDark(true)
+	settleTester(tt)
+
+	// S5b: Queue row "more" icon button hover in+out.
+	a.Go(ScreenQueue)
+	settleTester(tt)
+	moreRect, ok := tt.Find(a.moreActionsLabel())
+	if !ok {
+		t.Fatalf("Queue more button %q not found", a.moreActionsLabel())
+	}
+	tt.MoveTo(ui.Point{X: 4, Y: 4})
+	tt.Frame()
+	before = tt.Stats()
+	tt.MoveTo(moreRect.Center())
+	tt.Frame()
+	tt.MoveTo(ui.Point{X: 4, Y: 4})
+	tt.Frame()
+	s5More := statsDelta(before, tt.Stats())
+	t.Logf("S5b Queue more btn hover in/out: Made=%d Bindings=%d Restyled=%d Painted=%d",
+		s5More.Made, s5More.Bindings, s5More.Restyled, s5More.Painted)
+	if s5More.Made != 0 || s5More.Bindings > budgetS5MoreBindings {
+		t.Errorf("S5b Queue more btn hover over budget: Made=%d Bindings=%d/%d",
+			s5More.Made, s5More.Bindings, budgetS5MoreBindings)
+	}
+
+	// Open a catalog album (with sidebar hidden so titleBar Back ghost button
+	// is uniquely matched by locales.NavQueue()).
+	a.Settings.HideSidebar = true
+	a.Sync()
+	settleTester(tt)
+	h := client.SearchHit{
+		Type: "album", ID: "920005", Name: "Orchard Lights",
+		URL: "https://music.apple.com/us/album/orchard-lights/920005",
+		Resource: &domain.ResourceMark{
+			Kind: domain.ResourceAlbum, ID: "920005", State: domain.RecordNone,
+		},
+	}
+	a.OpenAlbum(h)
+	run(func() bool { return a.Store.Search.Album.Status == store.SearchReady })
+	settleTester(tt)
+
+	// S5a: TitleBar ghost Back button hover in+out.
+	backRect, ok := tt.Find(locales.NavQueue())
+	if !ok {
+		t.Fatalf("Album titleBar Back ghost button %q not found; texts=%v", locales.NavQueue(), tt.Texts())
+	}
+	tt.MoveTo(ui.Point{X: 4, Y: 4})
+	tt.Frame()
+	before = tt.Stats()
+	tt.MoveTo(backRect.Center())
+	tt.Frame()
+	tt.MoveTo(ui.Point{X: 4, Y: 4})
+	tt.Frame()
+	s5Ghost := statsDelta(before, tt.Stats())
+	t.Logf("S5a Ghost Back btn hover in/out: Made=%d Bindings=%d Restyled=%d Painted=%d",
+		s5Ghost.Made, s5Ghost.Bindings, s5Ghost.Restyled, s5Ghost.Painted)
+	if s5Ghost.Made != 0 || s5Ghost.Bindings > budgetS5GhostBindings {
+		t.Errorf("S5a Ghost Back btn hover over budget: Made=%d Bindings=%d/%d",
+			s5Ghost.Made, s5Ghost.Bindings, budgetS5GhostBindings)
+	}
+
+	// S5c: Album catalog trackLine hover in+out.
+	tracks := a.Store.Search.Album.Album.Tracks
+	if len(tracks) == 0 {
+		t.Fatal("catalog album has no tracks")
+	}
+	trackRect, ok := tt.Find(tracks[0].Name)
+	if !ok {
+		t.Fatalf("Album track %q not found", tracks[0].Name)
+	}
+	tt.MoveTo(ui.Point{X: 4, Y: 4})
+	tt.Frame()
+	before = tt.Stats()
+	tt.MoveTo(trackRect.Center())
+	tt.Frame()
+	tt.MoveTo(ui.Point{X: 4, Y: 4})
+	tt.Frame()
+	s5Track := statsDelta(before, tt.Stats())
+	t.Logf("S5c Album trackLine hover in/out: Made=%d Bindings=%d Restyled=%d Painted=%d",
+		s5Track.Made, s5Track.Bindings, s5Track.Restyled, s5Track.Painted)
+	if s5Track.Made != 0 || s5Track.Bindings > budgetS5TrackBindings {
+		t.Errorf("S5c Album trackLine hover over budget: Made=%d Bindings=%d/%d",
+			s5Track.Made, s5Track.Bindings, budgetS5TrackBindings)
+	}
+	assertZeroDiagnostics(t, tt, "S5-hover")
+}
+
+// BenchmarkSyncProgressTick observes per-tick reactive + frame latency on the
+// Queue screen (observational only; not gated on AllocsPerRun).
+func BenchmarkSyncProgressTick(b *testing.B) {
+	ui.TakeTurn(b)
+	backend, cli := testkit.Demo(b, time.Now)
+	a, _ := newTestApp(remoteSettings())
+	th := testkit.NewThread(b)
+	post := func(fn func()) {
+		th.Post(func() {
+			fn()
+			a.Sync()
+		})
+	}
+	a.Store = store.New(post, nil)
+	a.Store.SetAfter(testkit.Soon)
+	a.Art = artwork.NewWith(post, backend.Transport())
+	a.Store.Connect(cli)
+	b.Cleanup(a.Store.Close)
+	th.Until(func() bool { return a.Store.Loaded })
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	b.Cleanup(tt.Close)
+	tt.SetReduceMotion(true)
+	a.Go(ScreenQueue)
+	settleTester(tt)
+
+	now := a.Store.Now()
+	if now == nil || len(now.Items) == 0 {
+		b.Fatal("demoApp has no running job")
+	}
+	b.ResetTimer()
+	for i := range b.N {
+		now.Items[0].Progress.Download = float64(i%100) / 100
+		now.Items[0].Progress.DownloadBytes += 4096
+		a.Sync()
+		tt.Frame()
+	}
+}
