@@ -2,7 +2,9 @@ package ui
 
 import (
 	"regexp"
+	"strings"
 
+	"amdl/apps/desktop/internal/region"
 	"amdl/apps/desktop/locales"
 )
 
@@ -112,16 +114,30 @@ func fieldGroupLabel(g string) string {
 	}
 }
 
+func storefrontOption(code string) option {
+	upper := strings.ToUpper(code)
+	return option{
+		value: code,
+		labelFn: func() string {
+			name := region.Name(code)
+			if name == "" || strings.EqualFold(name, code) {
+				return upper
+			}
+			return name + " (" + upper + ")"
+		},
+	}
+}
+
 var configFields = []configField{
 	// Shown only while no account is known (fieldHidden).
 	{key: "catalog.default_storefront", section: "account", kind: fieldSelect, labelFn: locales.FieldStorefrontLabel,
 		options: []option{
-			{value: "cn", labelFn: locales.FieldStorefrontCN},
-			{value: "us", labelFn: locales.FieldStorefrontUS},
-			{value: "jp", labelFn: locales.FieldStorefrontJP},
-			{value: "gb", labelFn: locales.FieldStorefrontGB},
-			{value: "hk", labelFn: locales.FieldStorefrontHK},
-			{value: "tw", labelFn: locales.FieldStorefrontTW},
+			storefrontOption("cn"),
+			storefrontOption("us"),
+			storefrontOption("jp"),
+			storefrontOption("gb"),
+			storefrontOption("hk"),
+			storefrontOption("tw"),
 		},
 		custom: true, pattern: regexp.MustCompile(`^[a-z]{2}$`), hintFn: locales.FieldStorefrontHint},
 	{key: "catalog.language", section: "account", kind: fieldSelect, labelFn: locales.FieldCatalogLangLabel,
