@@ -125,7 +125,7 @@ func (a *App) Panel() {
 		ui.DynamicOn(func() headKey {
 			_ = a.sig.revJobStatus.Get()
 			_ = a.sig.revConn.Get()
-			_ = a.sig.revLocal.Get()
+			_ = a.sig.appRuntime.Get()
 			sum := s.Summary()
 			return headKey{
 				running: sum.Running,
@@ -200,46 +200,55 @@ func (a *App) Panel() {
 				a.panelNow(k, j, &closing)
 			}
 		})
-		type statsKey struct {
-			tracks    int
-			completed int
-			remote    bool
-			free      int64
-			total     int64
-		}
-		ui.DynamicOn(func() statsKey {
+		tracksTodayMemo := ui.NewMemo(func() int {
 			_ = a.sig.revSummary.Get()
+			return s.Summary().TracksToday
+		})
+		completedTodayMemo := ui.NewMemo(func() int {
+			_ = a.sig.revSummary.Get()
+			return s.Summary().CompletedToday
+		})
+		type diskCardKey struct {
+			remote bool
+			free   int64
+			total  int64
+		}
+		diskMemo := ui.NewMemo(func() diskCardKey {
 			_ = a.sig.revServer.Get()
-			sum := s.Summary()
+			_ = a.sig.appRuntime.Get()
 			var free, total int64
 			if st := s.Server.DownloadsStorage(); st != nil {
 				free, total = st.FreeBytes, st.TotalBytes
 			}
-			return statsKey{
-				tracks:    sum.TracksToday,
-				completed: sum.CompletedToday,
-				remote:    a.Settings.Mode == mode.Remote,
-				free:      free,
-				total:     total,
+			return diskCardKey{
+				remote: a.Settings.Mode == mode.Remote,
+				free:   free,
+				total:  total,
 			}
-		}, func(sk statsKey) {
-			ui.Box().Style(style.Columns(style.Repeat(2, style.Fr(1))), style.Gap(8)).Children(func() {
-				smallCard(k, "today", locales.PanelToday(), func() {
-					bigValue(k, fmt.Sprint(sk.tracks), locales.PanelTracksUnit(), 22)
-					metaText(locales.PanelDownloadsFinished(sk.completed), 10.5).Style(style.TextColor(k.Muted))
+		})
+		ui.Box().Style(style.Columns(style.Repeat(2, style.Fr(1))), style.Gap(8)).Children(func() {
+			smallCard(k, "today", locales.PanelToday(), func() {
+				ui.Row().Style(style.Align(style.Baseline), style.Gap(3)).Children(func() {
+					ui.Textf("%d", tracksTodayMemo).Style(displayStyle(22), style.SingleLine(true))
+					ui.Text(locales.PanelTracksUnit()).Style(style.FontSize(22*0.44), style.FontWeight(600), style.TextColor(k.Muted), style.SingleLine(true))
 				})
+				metaTextFn(func() string {
+					return locales.PanelDownloadsFinished(completedTodayMemo.Get())
+				}, 10.5).Style(style.TextColor(k.Muted))
+			})
+			ui.DynamicOn(diskMemo.Get, func(dk diskCardKey) {
 				title := locales.PanelDisk()
-				if sk.remote {
+				if dk.remote {
 					title = locales.PanelServerDisk()
 				}
 				smallCard(k, "disk", title, func() {
-					if sk.total == 0 {
+					if dk.total == 0 {
 						bigValue(k, "—", "", 22)
 						return
 					}
-					v, unit := format.Scale(float64(sk.free))
+					v, unit := format.Scale(float64(dk.free))
 					bigValue(k, format.Number(v, 2), locales.PanelFreeUnit(unit), 22)
-					meter(k, 1-float64(sk.free)/float64(sk.total), 5)
+					meter(k, 1-float64(dk.free)/float64(dk.total), 5)
 				})
 			})
 		})
@@ -480,24 +489,10 @@ func (a *App) panelMini(k *Ink, item *ui.Store[panelMiniSnap]) {
 	})
 	nameMemo := item.Select(func(st *panelMiniSnap) string { return st.asJob().Name() })
 	byMemo := item.Select(func(st *panelMiniSnap) string { return st.asJob().By() })
-	statusMemo := item.Select(func(st *panelMiniSnap) struct {
-		queued bool
-		done   int
-		total  int
-		pct    int
-	} {
-		return struct {
-			queued bool
-			done   int
-			total  int
-			pct    int
-		}{
-			queued: st.Status == domain.JobQueued,
-			done:   st.Done,
-			total:  st.TotalItems,
-			pct:    st.Percent,
-		}
-	})
+	queuedMemo := item.Select(func(st *panelMiniSnap) bool { return st.Status == domain.JobQueued })
+	doneMemo := item.Select(func(st *panelMiniSnap) int { return st.Done })
+	totalMemo := item.Select(func(st *panelMiniSnap) int { return st.TotalItems })
+	pctMemo := item.Select(func(st *panelMiniSnap) int { return st.Percent })
 	ui.Row().Key(jobID).Style(style.Gap(10), style.Align(style.Center)).Children(func() {
 		widgets.ShowCover(func() widgets.Cover {
 			cv := coverMemo.Get()
@@ -523,13 +518,11 @@ func (a *App) panelMini(k *Ink, item *ui.Store[panelMiniSnap]) {
 			ui.Row().Children(func() {
 				monoFn(byMemo.Get, 10.5).Style(style.TextColor(k.Muted), style.Shrink(1), style.Ellipsis("…"))
 				ui.Spacer()
-				metaTextFn(func() string {
-					st := statusMemo.Get()
-					if st.queued {
-						return locales.PanelQueuedLower()
-					}
-					return fmt.Sprintf("%d/%d · %d%%", st.done, st.total, st.pct)
-				}, 10.5).Style(style.TextColor(k.Muted))
+				ui.Show(queuedMemo.Get, func() {
+					metaText(locales.PanelQueuedLower(), 10.5).Style(style.TextColor(k.Muted))
+				}, func() {
+					ui.Textf("%d/%d · %d%%", doneMemo, totalMemo, pctMemo).Style(metaStyle(10.5), style.TextColor(k.Muted))
+				})
 			})
 			c := ui.Current()
 			widgets.ShowAlbumBar("mini", func() widgets.AlbumBar {

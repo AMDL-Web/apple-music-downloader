@@ -1,11 +1,86 @@
 package ui
 
 import (
+	"reflect"
+
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/store"
 	"amdl/internal/domain"
 )
+
+// appRuntimeSnap holds flat, comparable App settings and backend runtime flags
+// synced into a single signal so unchanged Sync() calls are zero-cost no-ops.
+type appRuntimeSnap struct {
+	Settings     mode.Settings
+	Starting     bool
+	StartErr     string
+	Shared       string
+	ChosenLocale string
+}
+
+func configValEqual(a, b any) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	switch va := a.(type) {
+	case string:
+		vb, ok := b.(string)
+		return ok && va == vb
+	case bool:
+		vb, ok := b.(bool)
+		return ok && va == vb
+	case int:
+		vb, ok := b.(int)
+		return ok && va == vb
+	case int64:
+		vb, ok := b.(int64)
+		return ok && va == vb
+	case float64:
+		vb, ok := b.(float64)
+		return ok && va == vb
+	case []string:
+		vb, ok := b.([]string)
+		if !ok || len(va) != len(vb) {
+			return false
+		}
+		for i := range va {
+			if va[i] != vb[i] {
+				return false
+			}
+		}
+		return true
+	case []any:
+		vb, ok := b.([]any)
+		if !ok || len(va) != len(vb) {
+			return false
+		}
+		for i := range va {
+			if !configValEqual(va[i], vb[i]) {
+				return false
+			}
+		}
+		return true
+	case map[string]any:
+		vb, ok := b.(map[string]any)
+		if !ok || len(va) != len(vb) {
+			return false
+		}
+		for k, val := range va {
+			other, exists := vb[k]
+			if !exists || !configValEqual(val, other) {
+				return false
+			}
+		}
+		return true
+	default:
+		return reflect.DeepEqual(a, b)
+	}
+}
 
 // appSignals holds the reactive MyGo 1.0 signals driving App's retained view.
 // Lazily initialized on first use so struct-literal &App{} construction in
@@ -34,11 +109,30 @@ type appSignals struct {
 	revNotice    *ui.Signal[uint64]
 	revActivity  *ui.Signal[uint64]
 
-	// Non-store domain revisions: Setup, Updater, and remaining local UI state
-	// (revLocal is scheduled for elimination in Phase 4).
-	revSetup   *ui.Signal[uint64]
-	revUpdater *ui.Signal[uint64]
-	revLocal   *ui.Signal[uint64]
+	// Non-store domain revisions: Setup, Updater, and scoped per-feature UI
+	// form/drag revisions (each read only by its own feature subtree).
+	revSetup        *ui.Signal[uint64]
+	revUpdater      *ui.Signal[uint64]
+	revSettingsForm *ui.Signal[uint64]
+	revOrderDrag    *ui.Signal[uint64]
+	revQueueDrag    *ui.Signal[uint64]
+	revHookForm     *ui.Signal[uint64]
+	revTune         *ui.Signal[uint64]
+	revSearchUI     *ui.Signal[uint64]
+	revLibraryUI    *ui.Signal[uint64]
+
+	// Per-key Config value signals created via ui.NewSignalFunc with
+	// slice/map-safe deep equality (never panicking on []any values).
+	configSigs map[string]*ui.Signal[any]
+
+	// Flat comparable App runtime and transient state signals.
+	appRuntime    *ui.Signal[appRuntimeSnap]
+	copiedURL     *ui.Signal[string]
+	dropping      *ui.Signal[string]
+	dropSinceNano *ui.Signal[int64]
+	downloadAsk   *ui.Signal[*downloadAsk]
+	syncGuide     *ui.Signal[*syncGuideState]
+	focusFieldReq *ui.Signal[uint64]
 
 	// Entity-level revision signals driven by Store.TakeDirty() delta maps
 	// so ticking one job or one track wakes only readers of that entity.
@@ -129,7 +223,25 @@ func (a *App) ensureSignals() {
 	a.sig.revActivity = ui.NewSignal(uint64(1))
 	a.sig.revSetup = ui.NewSignal(uint64(1))
 	a.sig.revUpdater = ui.NewSignal(uint64(1))
-	a.sig.revLocal = ui.NewSignal(uint64(1))
+	a.sig.revSettingsForm = ui.NewSignal(uint64(1))
+	a.sig.revOrderDrag = ui.NewSignal(uint64(1))
+	a.sig.revQueueDrag = ui.NewSignal(uint64(1))
+	a.sig.revHookForm = ui.NewSignal(uint64(1))
+	a.sig.revTune = ui.NewSignal(uint64(1))
+	a.sig.revSearchUI = ui.NewSignal(uint64(1))
+	a.sig.revLibraryUI = ui.NewSignal(uint64(1))
+	a.sig.configSigs = map[string]*ui.Signal[any]{}
+	a.sig.appRuntime = ui.NewSignal(a.snapshotAppRuntime())
+	a.sig.copiedURL = ui.NewSignal(a.copiedURL)
+	a.sig.dropping = ui.NewSignal(a.dropping)
+	var dropNano int64
+	if !a.dropSince.IsZero() {
+		dropNano = a.dropSince.UnixNano()
+	}
+	a.sig.dropSinceNano = ui.NewSignal(dropNano)
+	a.sig.downloadAsk = ui.NewSignal(a.asking)
+	a.sig.syncGuide = ui.NewSignal(a.set.syncGuide)
+	a.sig.focusFieldReq = ui.NewSignal(uint64(0))
 	a.sig.jobRevs = map[string]*ui.Signal[uint64]{}
 	a.sig.itemRevs = map[store.ItemKey]*ui.Signal[uint64]{}
 	a.sig.recordRevs = map[domain.ResourceRef]*ui.Signal[uint64]{}
@@ -227,6 +339,39 @@ func (a *App) recordRev(ref domain.ResourceRef) uint64 {
 	return sig.Get()
 }
 
+// configVal subscribes the caller to a single backend Config key using a
+// slice/map-safe ui.NewSignalFunc comparator so mutating one key (including
+// []any values like download.quality_priority) never panics or wakes other keys.
+func (a *App) configVal(key string) any {
+	if key == "" {
+		return nil
+	}
+	a.ensureSignals()
+	sig := a.sig.configSigs[key]
+	if sig == nil {
+		var initVal any
+		if a.Store != nil {
+			initVal = a.Store.Config.Value(key)
+		}
+		sig = ui.NewSignalFunc(initVal, configValEqual)
+		a.sig.configSigs[key] = sig
+	}
+	return sig.Get()
+}
+
+func (a *App) snapshotAppRuntime() appRuntimeSnap {
+	snap := appRuntimeSnap{
+		Settings: a.Settings,
+	}
+	if a.Act != nil {
+		snap.Starting = a.Act.Starting()
+		snap.StartErr = a.Act.StartErr()
+		snap.Shared = a.Act.Shared()
+		snap.ChosenLocale = a.Act.ChosenLocale()
+	}
+	return snap
+}
+
 // Sync mirrors plain fields of App into its reactive signals and wakes view
 // bindings across domains. Safe to call from event handlers, setup/update
 // callers, and tests (never from inside a view body or Effect). Background
@@ -245,7 +390,13 @@ func (a *App) Sync() {
 		a.flushStoreDelta(store.DirtyDelta{Domains: store.DirtyAll, AllJobs: true, Reset: true})
 		bumpSignal(a.sig.revSetup)
 		bumpSignal(a.sig.revUpdater)
-		bumpSignal(a.sig.revLocal)
+		bumpSignal(a.sig.revSettingsForm)
+		bumpSignal(a.sig.revOrderDrag)
+		bumpSignal(a.sig.revQueueDrag)
+		bumpSignal(a.sig.revHookForm)
+		bumpSignal(a.sig.revTune)
+		bumpSignal(a.sig.revSearchUI)
+		bumpSignal(a.sig.revLibraryUI)
 	})
 }
 
@@ -288,30 +439,6 @@ func (a *App) SyncSetup() {
 func (a *App) SyncUpdater() {
 	a.ensureSignals()
 	bumpSignal(a.sig.revUpdater)
-}
-
-// SyncLocal mirrors plain App fields into their targeted signals, flushes any
-// dirty Store domains, and bumps revLocal for remaining unsplit local state.
-func (a *App) SyncLocal() {
-	a.ensureSignals()
-	var delta store.DirtyDelta
-	if a.Store != nil {
-		delta = a.Store.TakeDirty()
-		if a.Screen == ScreenAlbum && (delta.Domains&(store.DirtyJobs|store.DirtyJobStatus|store.DirtyRecords|store.DirtyAlbum) != 0) {
-			a.followAlbumJob()
-			if extra := a.Store.TakeDirty(); !extra.Empty() {
-				delta.Merge(extra)
-			}
-		}
-	}
-	a.batch(func() {
-		a.syncAppFields()
-		if !delta.Empty() {
-			a.flushStoreDelta(delta)
-		}
-		a.reconcileUpNext()
-		bumpSignal(a.sig.revLocal)
-	})
 }
 
 // SetWindowHidden updates whether the main window is hidden; restoring
@@ -359,6 +486,19 @@ func (a *App) syncAppFields() {
 	a.sig.downloadOpen.Set(a.asking != nil && a.asking.open)
 	a.sig.hookOpen.Set(a.hookAsk != nil && a.hookAsk.open)
 	a.sig.tuneOpen.Set(a.tune.open)
+	a.sig.appRuntime.Set(a.snapshotAppRuntime())
+	a.sig.copiedURL.Set(a.copiedURL)
+	a.sig.dropping.Set(a.dropping)
+	var dropNano int64
+	if !a.dropSince.IsZero() {
+		dropNano = a.dropSince.UnixNano()
+	}
+	a.sig.dropSinceNano.Set(dropNano)
+	a.sig.downloadAsk.Set(a.asking)
+	a.sig.syncGuide.Set(a.set.syncGuide)
+	if a.focusField {
+		bumpSignal(a.sig.focusFieldReq)
+	}
 	if a.Store != nil && a.fieldTxt != a.Store.Omni.Text {
 		a.fieldTxt = a.Store.Omni.Text
 	}
@@ -423,6 +563,11 @@ func (a *App) flushStoreDelta(delta store.DirtyDelta) {
 		}
 		if mask&store.DirtyConfig != 0 {
 			bumpSignal(a.sig.revConfig)
+			if a.Store != nil {
+				for k, sig := range a.sig.configSigs {
+					sig.Set(a.Store.Config.Value(k))
+				}
+			}
 		}
 		if mask&store.DirtyLogin != 0 {
 			bumpSignal(a.sig.revLogin)
@@ -487,7 +632,7 @@ func (a *App) flushStoreDelta(delta store.DirtyDelta) {
 }
 
 // syncSearchSel mirrors search selection and artist-layer state into targeted
-// signals + O(1) Selector without bumping global sig.rev.
+// signals + O(1) Selector without waking unrelated domain subscribers.
 func (a *App) syncSearchSel() {
 	a.ensureSignals()
 	a.sig.searchSel.Set(a.searchSel)

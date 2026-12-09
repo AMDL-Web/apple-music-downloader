@@ -30,7 +30,7 @@ func skeleton(k *Ink, w, h float32) ui.Element {
 // keep their height so nothing jumps when covers and titles arrive.
 func (a *App) loadingState(k *Ink) {
 	ui.DynamicOn(func() string {
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 		return a.Act.StartErr()
 	}, func(startErr string) {
 		if startErr != "" {
@@ -49,7 +49,7 @@ func (a *App) loadingState(k *Ink) {
 			ui.Row().Style(style.Padding(14, 18, 10, 18), style.Gap(10), style.Align(style.Center)).Children(func() {
 				display(locales.NavQueue(), 22)
 				ui.DynamicOn(func() bool {
-					_ = a.sig.revLocal.Get()
+					_ = a.sig.appRuntime.Get()
 					return a.Act.Starting()
 				}, func(starting bool) {
 					text := locales.SidebarConnecting()

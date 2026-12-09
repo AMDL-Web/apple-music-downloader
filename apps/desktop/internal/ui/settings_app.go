@@ -32,7 +32,8 @@ func (a *App) connectionSettings(k *Ink) {
 	f.remoteURLSig = ui.NewSignal(d.RemoteURL)
 
 	ui.WatchFunc(func() struct{} {
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revSettingsForm.Get()
+		_ = a.sig.appRuntime.Get()
 		return struct{}{}
 	}, func(_, _ struct{}) {
 		if d.Mode != a.Settings.Mode {
@@ -42,7 +43,8 @@ func (a *App) connectionSettings(k *Ink) {
 	}, nil)
 
 	modeSel := ui.NewSelector(ui.NewMemo(func() mode.Kind {
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revSettingsForm.Get()
+		_ = a.sig.appRuntime.Get()
 		return d.Mode
 	}))
 
@@ -90,13 +92,15 @@ func (a *App) connectionSettings(k *Ink) {
 	})
 
 	ui.Show(func() bool {
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revSettingsForm.Get()
+		_ = a.sig.appRuntime.Get()
 		return d.Mode != ""
 	}, func() {
 		actionRow(k, locales.SettingsSetupChecks(), locales.ActionCheckSetupEllipsis(), func() { a.OpenSetup(a.Settings.Mode) })
 
 		ui.Show(func() bool {
-			_ = a.sig.revLocal.Get()
+			_ = a.sig.revSettingsForm.Get()
+		_ = a.sig.appRuntime.Get()
 			here := d.Mode == mode.Standalone && a.Settings.Mode == mode.Standalone
 			return a.Act.Shared() != "" && here
 		}, func() {
@@ -105,7 +109,8 @@ func (a *App) connectionSettings(k *Ink) {
 				ui.Column().Style(style.Grow(1), style.Shrink(1), style.Gap(3)).Children(func() {
 					ui.Text(locales.SettingsUsingSharedTitle()).Style(style.FontSize(12.5), style.FontWeight(650))
 					ui.Text(func() string {
-						_ = a.sig.revLocal.Get()
+						_ = a.sig.revSettingsForm.Get()
+		_ = a.sig.appRuntime.Get()
 						return locales.SettingsUsingSharedSub(a.Act.Shared())
 					}).Style(style.FontSize(12), style.TextColor(k.Muted), style.LineHeight(1.5))
 				})
@@ -114,12 +119,14 @@ func (a *App) connectionSettings(k *Ink) {
 		// A test that answers quickly shows no Testing…, no grey button and no
 		// dimmed results: they would only flash.
 		slowFn := func() bool {
-			_ = a.sig.revLocal.Get()
+			_ = a.sig.revSettingsForm.Get()
+		_ = a.sig.appRuntime.Get()
 			return a.waited(f.testing, f.testFrom)
 		}
 
 		ui.Show(func() bool {
-			_ = a.sig.revLocal.Get()
+			_ = a.sig.revSettingsForm.Get()
+		_ = a.sig.appRuntime.Get()
 			return d.Mode == mode.Remote
 		}, func() {
 			card(k).Style(style.Gap(14)).Children(func() {
@@ -149,7 +156,8 @@ func (a *App) connectionSettings(k *Ink) {
 					})
 				})
 				ui.Show(func() bool {
-					_ = a.sig.revLocal.Get()
+					_ = a.sig.revSettingsForm.Get()
+		_ = a.sig.appRuntime.Get()
 					return len(f.checks) > 0
 				}, func() {
 					ui.Column().Style(ui.LiveOpacity(func() float32 {
@@ -159,7 +167,8 @@ func (a *App) connectionSettings(k *Ink) {
 						return 1
 					})).Children(func() {
 						ui.Dynamic(func() {
-							_ = a.sig.revLocal.Get()
+							_ = a.sig.revSettingsForm.Get()
+		_ = a.sig.appRuntime.Get()
 							if len(f.checks) > 0 {
 								a.checkList(k, f.checks)
 							}
@@ -168,7 +177,8 @@ func (a *App) connectionSettings(k *Ink) {
 				})
 			})
 			changedFn := func() bool {
-				_ = a.sig.revLocal.Get()
+				_ = a.sig.revSettingsForm.Get()
+		_ = a.sig.appRuntime.Get()
 				return f.remoteURLSig.Get() != a.Settings.RemoteURL
 			}
 			ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
@@ -188,12 +198,14 @@ func (a *App) connectionSettings(k *Ink) {
 		})
 
 		ui.Show(func() bool {
-			_ = a.sig.revLocal.Get()
+			_ = a.sig.revSettingsForm.Get()
+		_ = a.sig.appRuntime.Get()
 			return d.Mode == mode.Standalone
 		}, func() {
 			awakeSig := ui.NewSignal(a.Settings.KeepAwake)
 			ui.Watch(func() bool {
-				_ = a.sig.revLocal.Get()
+				_ = a.sig.revSettingsForm.Get()
+		_ = a.sig.appRuntime.Get()
 				return a.Settings.KeepAwake
 			}, func(v, _ bool) {
 				awakeSig.Set(v)
@@ -255,7 +267,8 @@ func (a *App) appearanceSettings(k *Ink) {
 	f := &a.set
 	f.ensureSignals()
 	ui.Watch(func() int {
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revSettingsForm.Get()
+		_ = a.sig.appRuntime.Get()
 		for i, n := range themeNames {
 			if n == a.Settings.Theme {
 				return i
@@ -282,7 +295,8 @@ func (a *App) appearanceSettings(k *Ink) {
 	a.languageSettingRow(k)
 	notifySig := ui.NewSignal(a.Settings.Notify)
 	ui.Watch(func() bool {
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revSettingsForm.Get()
+		_ = a.sig.appRuntime.Get()
 		return a.Settings.Notify
 	}, func(v, _ bool) {
 		notifySig.Set(v)
@@ -354,7 +368,8 @@ func (a *App) languageSettingRow(k *Ink) {
 	initCur := resolveLabel()
 	curSig := ui.NewSignal(initCur)
 	ui.Watch(func() string {
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revSettingsForm.Get()
+		_ = a.sig.appRuntime.Get()
 		return resolveLabel()
 	}, func(v, _ string) {
 		curSig.Set(v)
@@ -432,7 +447,8 @@ func (a *App) aboutSettings(k *Ink) {
 		ui.Text(locales.AboutFontLicense()).Style(style.FontSize(12), style.TextColor(k.Faint))
 		metaText(locales.AboutDataDir(a.Dirs.Data), 11.5).Style(style.TextColor(k.Faint))
 		ui.Text(func() string {
-			_ = a.sig.revLocal.Get()
+			_ = a.sig.revSettingsForm.Get()
+		_ = a.sig.appRuntime.Get()
 			return locales.AboutWebConsole(a.consoleURL())
 		}).Style(func() style.Attr {
 			if isCJK() {

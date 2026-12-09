@@ -127,20 +127,19 @@ func strs(v any) []string {
 // fieldOff reports a field that applies only while another value allows
 // it: shown dimmed, never hidden, so the section keeps its height.
 func (a *App) fieldOff(f *configField) bool {
-	cf := &a.Store.Config
 	switch f.key {
 	case "download.alac_max_sample_rate", "download.alac_max_bit_depth":
-		return !slices.Contains(strs(cf.Value("download.quality_priority")), "alac")
+		return !slices.Contains(strs(a.configVal("download.quality_priority")), "alac")
 	case "download.alac_escape_repair":
-		on, _ := cf.Value("download.check_integrity").(bool)
+		on, _ := a.configVal("download.check_integrity").(bool)
 		return !on
 	case "download.motion_cover_quality":
-		return len(strs(cf.Value("download.motion_cover_files"))) == 0
+		return len(strs(a.configVal("download.motion_cover_files"))) == 0
 	case "download.lyrics_timing", "download.lyrics_extras":
-		on, _ := cf.Value("download.embed_lyrics").(bool)
-		return !on && !slices.Contains(strs(cf.Value("download.lyrics_files")), "lrc")
+		on, _ := a.configVal("download.embed_lyrics").(bool)
+		return !on && !slices.Contains(strs(a.configVal("download.lyrics_files")), "lrc")
 	case "library_sync.interval_minutes":
-		on, _ := cf.Value("library_sync.enabled").(bool)
+		on, _ := a.configVal("library_sync.enabled").(bool)
 		return !on
 	}
 	return false
@@ -206,14 +205,10 @@ func (a *App) fieldRow(k *Ink, f *configField) {
 	cf := &a.Store.Config
 	lockedBy := func() string {
 		_ = a.sig.revConfig.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
 		return cf.LockedBy(f.key)
 	}
 	off := func() bool {
 		_ = a.sig.revConfig.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
 		return a.fieldOff(f) || cf.LockedBy(f.key) != ""
 	}
 	wide := f.kind == fieldPath || f.kind == fieldTemplate || f.kind == fieldText || f.kind == fieldToken || f.kind == fieldList
@@ -240,9 +235,8 @@ func (a *App) fieldRow(k *Ink, f *configField) {
 					}
 					ui.DynamicOn(func() probeRowKey {
 						_ = a.sig.revConfig.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
-						curVal := valueText(cf.Value(f.key))
+						_ = a.sig.revSettingsForm.Get()
+						curVal := valueText(a.configVal(f.key))
 						if draft, edited := a.set.edit.text[f.key]; edited {
 							curVal = draft
 						}
@@ -302,8 +296,6 @@ func (a *App) fieldRow(k *Ink, f *configField) {
 					// only flash.
 					ui.Show(func() bool {
 						_ = a.sig.revConfig.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
 						since, ok := cf.SavingFor(f.key, c.Now())
 						if !ok {
 							return false
@@ -322,10 +314,7 @@ func (a *App) fieldRow(k *Ink, f *configField) {
 					a.folderState(k, f.key)
 				} else if f.helpValFn != nil {
 					ui.Text(func() string {
-						_ = a.sig.revConfig.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
-						return f.helpValFn(cf.Value(f.key))
+						return f.helpValFn(a.configVal(f.key))
 					}).Style(style.FontSize(11.5), style.TextColor(k.Faint), style.LineHeight(1.45))
 				} else if help != "" {
 					ui.Text(help).Style(style.FontSize(11.5), style.TextColor(k.Faint), style.LineHeight(1.45))
@@ -340,8 +329,7 @@ func (a *App) fieldRow(k *Ink, f *configField) {
 		}
 		errMsg := func() string {
 			_ = a.sig.revConfig.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
+			_ = a.sig.revSettingsForm.Get()
 			if msg := a.set.edit.errs[f.key]; msg != "" {
 				return msg
 			}
@@ -360,10 +348,7 @@ func (a *App) fieldControl(k *Ink, f *configField, off func() bool) {
 		initOn, _ := cf.Value(f.key).(bool)
 		sig := ui.NewSignal(initOn)
 		ui.Watch(func() bool {
-			_ = a.sig.revConfig.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
-			on, _ := cf.Value(f.key).(bool)
+			on, _ := a.configVal(f.key).(bool)
 			return on
 		}, func(v, _ bool) {
 			sig.Set(v)
@@ -382,10 +367,7 @@ func (a *App) fieldControl(k *Ink, f *configField, off func() bool) {
 		a.selectField(k, f, off)
 	case fieldNumber:
 		a.textField(k, f, func() string {
-			_ = a.sig.revConfig.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
-			return valueText(cf.Value(f.key))
+			return valueText(a.configVal(f.key))
 		}, numberWidth(f), off, func(s string) {
 			n, err := strconv.Atoi(s)
 			switch {
@@ -452,8 +434,7 @@ func (a *App) textField(k *Ink, f *configField, savedFn func() string, width flo
 	sig := ui.NewSignal(ui.Untrack(currentText))
 	ui.Watch(func() string {
 		_ = a.sig.revConfig.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revSettingsForm.Get()
 		return currentText()
 	}, func(v, _ string) {
 		sig.Set(v)
@@ -494,9 +475,9 @@ func (a *App) textField(k *Ink, f *configField, savedFn func() string, width flo
 // value matching its pattern through a box under it.
 func (a *App) selectField(k *Ink, f *configField, off func() bool) {
 	customLabel := locales.FieldCustom()
-	e, cf := &a.set.edit, &a.Store.Config
+	e := &a.set.edit
 	computeCur := func() (cur string, showCustom bool) {
-		v := cf.Value(f.key)
+		v := a.configVal(f.key)
 		for _, o := range f.options {
 			if valueText(o.value) == valueText(v) {
 				cur = o.Label()
@@ -519,12 +500,13 @@ func (a *App) selectField(k *Ink, f *configField, off func() bool) {
 		width = max(width, w)
 	}
 	width = float32(math.Ceil(float64(width + 2*fieldPadX + 8 + 12 + 2)))
-	initCur, _ := computeCur()
+	initCur := ui.Untrack(func() string {
+		cur, _ := computeCur()
+		return cur
+	})
 	curSig := ui.NewSignal(initCur)
 	ui.Watch(func() string {
-		_ = a.sig.revConfig.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revSettingsForm.Get()
 		cur, _ := computeCur()
 		return cur
 	}, func(v, _ string) {
@@ -582,18 +564,14 @@ func (a *App) selectField(k *Ink, f *configField, off func() bool) {
 			a.Sync()
 		})
 		ui.Show(func() bool {
-			_ = a.sig.revConfig.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
+			_ = a.sig.revSettingsForm.Get()
 			cur, showCustom := computeCur()
 			return showCustom || cur == customLabel
 		}, func() {
 			hint := f.Hint()
 			savedFn := func() string {
-				_ = a.sig.revConfig.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
-				saved := valueText(cf.Value(f.key))
+				_ = a.sig.revSettingsForm.Get()
+				saved := valueText(a.configVal(f.key))
 				if curSig.Peek() == customLabel && e.custom[f.key] && slices.ContainsFunc(f.options, func(o option) bool { return valueText(o.value) == saved }) {
 					return ""
 				}
@@ -624,10 +602,7 @@ func (a *App) selectField(k *Ink, f *configField, off func() bool) {
 func (a *App) pathField(k *Ink, f *configField, off func() bool) {
 	e, cf := &a.set.edit, &a.Store.Config
 	savedFn := func() string {
-		_ = a.sig.revConfig.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
-		return valueText(cf.Value(f.key))
+		return valueText(a.configVal(f.key))
 	}
 	ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 		a.textField(k, f, savedFn, 0, off, func(s string) {
@@ -646,9 +621,8 @@ func (a *App) pathField(k *Ink, f *configField, off func() bool) {
 		}
 		ui.DynamicOn(func() pathBtnsKey {
 			_ = a.sig.revConfig.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
-			saved := valueText(cf.Value(f.key))
+			_ = a.sig.revSettingsForm.Get()
+			saved := valueText(a.configVal(f.key))
 			draft, edited := e.text[f.key]
 			_, refused := cf.Refused[f.key]
 			return pathBtnsKey{
@@ -656,7 +630,7 @@ func (a *App) pathField(k *Ink, f *configField, off func() bool) {
 				testing:   f.probeTarget != "" && cf.Probes[f.key].Testing,
 				showApply: f.confirm && edited && draft != saved,
 				showRev:   refused && !edited,
-				choose:    f.kind == fieldPath && a.Settings.Mode == mode.Standalone,
+				choose:    f.kind == fieldPath && a.sig.appRuntime.Get().Settings.Mode == mode.Standalone,
 			}
 		}, func(bk pathBtnsKey) {
 			if f.probeTarget != "" {
@@ -735,10 +709,7 @@ func (a *App) pathField(k *Ink, f *configField, off func() bool) {
 func (a *App) tokenField(k *Ink, f *configField, off func() bool) {
 	e, cf := &a.set.edit, &a.Store.Config
 	savedFn := func() string {
-		_ = a.sig.revConfig.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
-		return valueText(cf.Value(f.key))
+		return valueText(a.configVal(f.key))
 	}
 	currentText := func() string {
 		if txt, editing := e.text[f.key]; editing {
@@ -753,8 +724,7 @@ func (a *App) tokenField(k *Ink, f *configField, off func() bool) {
 	shown := ui.NewSignal(false)
 	ui.Watch(func() string {
 		_ = a.sig.revConfig.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revSettingsForm.Get()
 		return currentText()
 	}, func(v, _ string) {
 		sig.Set(v)
@@ -791,8 +761,7 @@ func (a *App) tokenField(k *Ink, f *configField, off func() bool) {
 		in.Label(f.Label()).Disabled(off)
 		ui.Show(func() bool {
 			_ = a.sig.revConfig.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
+			_ = a.sig.revSettingsForm.Get()
 			_, refused := cf.Refused[f.key]
 			_, edited := e.text[f.key]
 			return refused && !edited
@@ -815,10 +784,7 @@ func (a *App) setField(k *Ink, f *configField, off func() bool) {
 			v := valueText(o.value)
 			lbl := o.Label()
 			isOn := func() bool {
-				_ = a.sig.revConfig.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
-				return slices.Contains(strs(cf.Value(f.key)), v)
+				return slices.Contains(strs(a.configVal(f.key)), v)
 			}
 			b := ui.ButtonBase().Key(v).Label(lbl).Checked(isOn).Disabled(off).Style(
 				style.Height(28), style.Padding(0, 10, 0, 10), style.Radius(radiusControl),
@@ -866,9 +832,7 @@ func (a *App) confirmDialog(k *Ink) {
 	e := &a.set.edit
 	e.init()
 	ui.Watch(func() bool {
-		_ = a.sig.revConfig.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revSettingsForm.Get()
 		return e.confirm != nil && e.confirm.open
 	}, func(open, _ bool) {
 		e.confirmSig.Set(open)

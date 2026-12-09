@@ -97,7 +97,7 @@ func (a *App) accountList(k *Ink, canToggleAdd func() bool) {
 	inlineOpen := func() bool {
 		_ = a.sig.revServer.Get()
 		_ = a.sig.revLogin.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revSettingsForm.Get()
 		w := sv.Wrapper
 		if w == nil {
 			return false
@@ -109,7 +109,7 @@ func (a *App) accountList(k *Ink, canToggleAdd func() bool) {
 	isAdding := func() bool {
 		_ = a.sig.revServer.Get()
 		_ = a.sig.revLogin.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revSettingsForm.Get()
 		w := sv.Wrapper
 		if w == nil {
 			return false

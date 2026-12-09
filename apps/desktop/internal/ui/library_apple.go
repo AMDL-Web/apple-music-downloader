@@ -25,7 +25,7 @@ func (a *App) appleSyncBar(k *Ink, compact func() bool) {
 		_ = a.sig.revLibrary.Get()
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revRecords.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revLibraryUI.Get()
 		if compact() {
 			return false
 		}
@@ -43,7 +43,7 @@ func (a *App) appleSyncBar(k *Ink, compact func() bool) {
 			_ = a.sig.revLibrary.Get()
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revRecords.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revLibraryUI.Get()
 			st := s.Library.AppleEntry()
 			if st != nil && st.LastSync != nil && st.LastSync.FinishedAt != nil {
 				lastSynced = locales.LibrarySyncedAgo(ago(*st.LastSync.FinishedAt))
@@ -56,7 +56,7 @@ func (a *App) appleSyncBar(k *Ink, compact func() bool) {
 		_ = a.sig.revLibrary.Get()
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revRecords.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revLibraryUI.Get()
 		return s.Library.AppleSyncing()
 	}, func(syncing bool) {
 		text := locales.LibrarySyncNow()
@@ -123,7 +123,7 @@ func (a *App) appleList(k *Ink) {
 
 	// Mirror external store/plain-field updates into library signals without
 	// overwriting in-flight user typing on unrelated SSE ticks.
-	ui.Watch(func() uint64 { return a.sig.revLibrary.Get() ^ (a.sig.revLocal.Get() << 32) }, func(_, _ uint64) {
+	ui.Watch(func() uint64 { return a.sig.revLibrary.Get() ^ (a.sig.revLibraryUI.Get() << 32) }, func(_, _ uint64) {
 		if idx := slices.Index(store.AppleKinds, l.AppleKind); idx >= 0 && idx != f.apple {
 			f.apple = idx
 		}
@@ -170,7 +170,7 @@ func (a *App) appleList(k *Ink) {
 		_ = a.sig.revLibrary.Get()
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revRecords.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revLibraryUI.Get()
 		return l.AppleSyncing()
 	})
 	pollTick := ui.NewSignal(uint64(0))
@@ -203,7 +203,7 @@ func (a *App) appleList(k *Ink) {
 		_ = a.sig.revLibrary.Get()
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revRecords.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revLibraryUI.Get()
 		if f.filter != lastSyncedFilter {
 			return f.filter
 		}
@@ -214,7 +214,7 @@ func (a *App) appleList(k *Ink) {
 		_ = a.sig.revLibrary.Get()
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revRecords.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revLibraryUI.Get()
 		items := filterAppleItems(l.Apple.Items, curFilter())
 		st := l.AppleEntry()
 		syncing := st != nil && st.Current != nil
@@ -254,14 +254,14 @@ func (a *App) appleList(k *Ink) {
 			_ = a.sig.revLibrary.Get()
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revRecords.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revLibraryUI.Get()
 			return len(l.Apple.Items) > 0
 		}, func() {
 			metaTextFn(func() string {
 				_ = a.sig.revLibrary.Get()
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revRecords.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revLibraryUI.Get()
 				total := max(l.Apple.Total, len(l.Apple.Items))
 				if l.AppleLoadingMore && len(l.Apple.Items) < total {
 					return locales.LibraryLoadingMore(len(l.Apple.Items), total)
@@ -284,7 +284,7 @@ func (a *App) appleList(k *Ink) {
 		_ = a.sig.revLibrary.Get()
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revRecords.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revLibraryUI.Get()
 		return l.AppleSyncing() && len(l.Apple.Items) > 0
 	}, func() {
 		a.appleSyncProgressBanner(k)
@@ -295,7 +295,7 @@ func (a *App) appleList(k *Ink) {
 			_ = a.sig.revLibrary.Get()
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revRecords.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revLibraryUI.Get()
 			return appleStageKey{kind: l.AppleKind, account: l.AppleAccount, state: curState()}
 		}, func(sk appleStageKey) {
 			attrs := []style.Attr{
@@ -481,7 +481,7 @@ func (a *App) appleSyncingView(k *Ink) {
 		_ = a.sig.revLibrary.Get()
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revRecords.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revLibraryUI.Get()
 		return appleSyncProgress(l.AppleEntry())
 	}
 	ui.Column().Key("apple-syncing").Style(
@@ -512,7 +512,7 @@ func (a *App) appleSyncProgressBanner(k *Ink) {
 		_ = a.sig.revLibrary.Get()
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revRecords.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revLibraryUI.Get()
 		st := l.AppleEntry()
 		if st != nil && st.Current != nil {
 			lastSnap = appleSyncProgress(st)
@@ -553,7 +553,7 @@ func (a *App) appleReadingSkeleton(k *Ink, kind string) {
 		_ = a.sig.revLibrary.Get()
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revRecords.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revLibraryUI.Get()
 		return a.waited(true, l.AppleReadSince)
 	}, func() {
 		if kind == "songs" {
@@ -688,7 +688,7 @@ func (a *App) appleFilterField(k *Ink) {
 		_ = a.sig.revLibrary.Get()
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revRecords.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revLibraryUI.Get()
 		switch a.Store.Library.AppleKind {
 		case "albums":
 			return locales.LibraryFilterAlbums()
@@ -729,7 +729,7 @@ func (a *App) appleFilterField(k *Ink) {
 			_ = a.sig.revLibrary.Get()
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revRecords.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revLibraryUI.Get()
 			return f.filterSig.Get() != ""
 		}, func() {
 			clr := ui.ButtonBase().Key("apple-filter-clear").Style(
@@ -789,7 +789,7 @@ func (a *App) appleSongsFor(k *Ink, acct string, curFilter func() string) {
 		_ = a.sig.revLibrary.Get()
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revRecords.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revLibraryUI.Get()
 		items := filterAppleItems(a.Store.Library.Apple.Items, curFilter())
 		ids := make([]string, len(items))
 		for i, it := range items {
@@ -848,7 +848,7 @@ func (a *App) appleGridFor(k *Ink, acct, kind string, curFilter func() string) {
 		_ = a.sig.revLibrary.Get()
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revRecords.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revLibraryUI.Get()
 		items := filterAppleItems(a.Store.Library.Apple.Items, curFilter())
 		width := a.pageWidth() - 2*libraryPadX
 		cols, size := tileColumns(width), tileSize(width, 0)
@@ -913,7 +913,7 @@ func (a *App) appleItemReader(id string, initItem domain.AppleLibraryItem) func(
 		_ = a.sig.revLibrary.Get()
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revRecords.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revLibraryUI.Get()
 		if cur, ok := a.appleItemByID(id); ok {
 			last = cur
 			return cur
@@ -1216,7 +1216,7 @@ func (a *App) appleAccounts(k *Ink) {
 		_ = a.sig.revLibrary.Get()
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revRecords.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revLibraryUI.Get()
 		on := l.AppleAccounts()
 		if len(on) < 2 {
 			return ""

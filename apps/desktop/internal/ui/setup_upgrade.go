@@ -64,17 +64,17 @@ func (a *App) setupUpgrade(k *Ink) {
 	})
 
 	ui.Show(func() bool {
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revSetup.Get()
 		return f.upgradeErr != ""
 	}, func() {
 		ui.Text(func() string {
-			_ = a.sig.revLocal.Get()
+			_ = a.sig.revSetup.Get()
 			return f.upgradeErr
 		}).Style(style.FontSize(12), style.TextColor(k.Bad), style.LineHeight(1.45), style.TextAlign(style.Center))
 	})
 
 	busyFn := func() bool {
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revSetup.Get()
 		return f.upgradeBusy
 	}
 	ui.DynamicOn(busyFn, func(busy bool) {

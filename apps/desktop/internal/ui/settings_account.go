@@ -101,7 +101,7 @@ func (a *App) accountSession(k *Ink) {
 	f.codeSig = ui.NewSignal(f.code)
 	ui.WatchFunc(func() struct{} {
 		_ = a.sig.revLogin.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revSettingsForm.Get()
 		return struct{}{}
 	}, func(_, _ struct{}) {
 		f.settle(a.Store.Login)
@@ -126,7 +126,7 @@ func (a *App) accountSession(k *Ink) {
 	ui.DynamicOn(func() loginCardMode {
 		_ = a.sig.revServer.Get()
 		_ = a.sig.revLogin.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revSettingsForm.Get()
 		w := sv.Wrapper
 		if w == nil {
 			return loginCardNone
@@ -203,7 +203,7 @@ func (a *App) accountInlineLoginBody(k *Ink) {
 	ui.DynamicOn(func() loginCardMode {
 		_ = a.sig.revServer.Get()
 		_ = a.sig.revLogin.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revSettingsForm.Get()
 		w := sv.Wrapper
 		if w == nil {
 			return lastMode

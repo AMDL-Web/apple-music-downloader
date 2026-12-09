@@ -129,7 +129,7 @@ func (a *App) sidebarToggle(k *Ink) {
 	tooltipFn := func() string {
 		_ = a.sig.revConn.Get()
 		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 		if !a.sidebarOpen() {
 			if st := a.serverState(k); st.tone != toneOK {
 				return st.host + ": " + st.word
@@ -155,7 +155,7 @@ func (a *App) sidebarToggle(k *Ink) {
 		ui.Show(func() bool {
 			_ = a.sig.revConn.Get()
 			_ = a.sig.revServer.Get()
-			_ = a.sig.revLocal.Get()
+			_ = a.sig.appRuntime.Get()
 			return !a.sidebarOpen() && a.serverState(k).tone != toneOK
 		}, func() {
 			ui.Box().Style(
@@ -163,7 +163,7 @@ func (a *App) sidebarToggle(k *Ink) {
 				style.Background(func() style.Color {
 					_ = a.sig.revConn.Get()
 					_ = a.sig.revServer.Get()
-					_ = a.sig.revLocal.Get()
+					_ = a.sig.appRuntime.Get()
 					return a.serverState(k).fg
 				}),
 				style.BorderWidth(1.5), style.BorderColor(k.Ground),
@@ -379,7 +379,7 @@ func (a *App) serverCard(k *Ink) {
 	stateFn := func() serverStatus {
 		_ = a.sig.revConn.Get()
 		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 		return a.serverState(k)
 	}
 	card := ui.ButtonBase().Key("server").Style(style.Padding(9, 10), style.Gap(10), style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer)).

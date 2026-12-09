@@ -58,7 +58,6 @@ func (a *App) home(k *Ink, page func() float32) {
 	s.WatchConfig()
 	ui.Watch(func() bool {
 		_ = a.sig.revConn.Get()
-		_ = a.sig.revLocal.Get()
 		return s.Client() != nil
 	}, func(connected, _ bool) {
 		if connected {
@@ -464,7 +463,7 @@ func (a *App) homeField(k *Ink, width func() float32) {
 				)
 
 			ui.Effect(func() {
-				_ = a.sig.revLocal.Get()
+				_ = a.sig.focusFieldReq.Get()
 				if a.focusField && a.field != nil && a.field.Valid() {
 					a.focusField = false
 					a.field.Focus()

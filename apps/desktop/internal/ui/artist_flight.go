@@ -305,7 +305,7 @@ func (a *App) artistFlightQ(stage ui.Element) {
 
 	ui.Watch(func() artistWatchKey {
 		return artistWatchKey{
-			rev:          a.sig.revArtist.Get() ^ (a.sig.revLocal.Get() << 32),
+			rev:          a.sig.revArtist.Get(),
 			reduceMotion: c.Preferences().ReduceMotion,
 		}
 	}, func(_, _ artistWatchKey) {

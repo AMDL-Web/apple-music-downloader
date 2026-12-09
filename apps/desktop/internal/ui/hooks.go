@@ -108,7 +108,6 @@ func (a *App) hookList(k *Ink) {
 	ui.Show(func() bool {
 		_ = a.sig.revHooks.Get()
 		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
 		return a.Store.Server.Hooks != nil
 	}, func() {
 		initOn := false
@@ -118,8 +117,7 @@ func (a *App) hookList(k *Ink) {
 		onSig := ui.NewSignal(initOn)
 		ui.Watch(func() bool {
 			_ = a.sig.revHooks.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
+			_ = a.sig.revServer.Get()
 			if h := a.Store.Server.Hooks; h != nil {
 				return h.Enabled
 			}
@@ -139,8 +137,7 @@ func (a *App) hookList(k *Ink) {
 				})
 				ui.Show(func() bool {
 					_ = a.sig.revHooks.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
+					_ = a.sig.revServer.Get()
 					h := a.Store.Server.Hooks
 					return h != nil && len(h.Entries) > 0 && len(a.Store.Server.HookPresets) > 0
 				}, func() {
@@ -152,15 +149,13 @@ func (a *App) hookList(k *Ink) {
 			})
 			ui.Show(func() bool {
 				_ = a.sig.revHooks.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
+				_ = a.sig.revServer.Get()
 				h := a.Store.Server.Hooks
 				return h == nil || len(h.Entries) == 0
 			}, func() {
 				ui.Show(func() bool {
 					_ = a.sig.revHooks.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
+					_ = a.sig.revServer.Get()
 					return len(a.Store.Server.HookPresets) > 0
 				}, func() {
 					ui.Column().Key("presets").Style(style.Padding(14, 0, 14, 0)).Children(func() {
@@ -398,7 +393,6 @@ func (a *App) presetGrid(k *Ink, pick func(id string)) {
 	ui.DynamicOn(func() string {
 		_ = a.sig.revHooks.Get()
 		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
 		var sb strings.Builder
 		for _, p := range a.Store.Server.HookPresets {
 			sb.WriteString(p.ID)
@@ -585,8 +579,7 @@ func (a *App) hookDialog(k *Ink) {
 		)
 		isPicking := func() bool {
 			_ = a.sig.revHooks.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
+			_ = a.sig.revHookForm.Get()
 			return d.preset == "" && (d.editing == "" || d.replace)
 		}
 		ui.Row().Style(style.Height(28), style.Gap(6), style.Align(style.Center)).Children(func() {
@@ -613,8 +606,7 @@ func (a *App) hookDialog(k *Ink) {
 			})
 			ui.Text(func() string {
 				_ = a.sig.revHooks.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
+				_ = a.sig.revHookForm.Get()
 				return a.hookSheetTitle(d)
 			}).Style(style.FontSize(15), style.FontWeight(650), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
 		})
@@ -632,9 +624,7 @@ func (a *App) hookDialog(k *Ink) {
 			// The reason a save failed sits beside the buttons, so it
 			// grows nothing.
 			ui.Text(func() string {
-				_ = a.sig.revHooks.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
+				_ = a.sig.revHookForm.Get()
 				return d.err
 			}).Style(style.FontSize(12), style.TextColor(k.Bad), style.MaxLines(2), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 			button(k, buttonPlain, locales.ActionCancel(), nil).OnClick(func() {
@@ -645,9 +635,7 @@ func (a *App) hookDialog(k *Ink) {
 			})
 			ui.Show(func() bool { return !isPicking() }, func() {
 				slowFn := func() bool {
-					_ = a.sig.revHooks.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
+					_ = a.sig.revHookForm.Get()
 					return a.waited(d.busy, d.since)
 				}
 				ui.DynamicOn(slowFn, func(slow bool) {
@@ -767,9 +755,7 @@ func (a *App) hookForm(k *Ink, d *hookSheet) {
 				for _, evItem := range hookEvents {
 					ev := evItem
 					choiceChip(k, "ev-"+ev.id, ev.label(), func() bool {
-						_ = a.sig.revHooks.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
+						_ = a.sig.revHookForm.Get()
 						return d.events[ev.id]
 					}, func() {
 						on := !d.events[ev.id]
@@ -788,9 +774,7 @@ func (a *App) hookForm(k *Ink, d *hookSheet) {
 			formLabel(locales.HookFor())
 			ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
 				choiceChip(k, "type-all", locales.HookAll(), func() bool {
-					_ = a.sig.revHooks.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
+					_ = a.sig.revHookForm.Get()
 					return len(d.types) == 0
 				}, func() {
 					d.types = map[string]bool{}
@@ -799,9 +783,7 @@ func (a *App) hookForm(k *Ink, d *hookSheet) {
 				for _, tItem := range hookTypes {
 					t := tItem
 					choiceChip(k, "type-"+t.id, t.label(), func() bool {
-						_ = a.sig.revHooks.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
+						_ = a.sig.revHookForm.Get()
 						return d.types[t.id]
 					}, func() {
 						if d.types[t.id] {

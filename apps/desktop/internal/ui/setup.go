@@ -132,7 +132,6 @@ func (a *App) setupScreen(k *Ink) {
 	ui.WatchFunc(func() struct{} {
 		_ = a.sig.revSetup.Get()
 		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
 		return struct{}{}
 	}, func(_, _ struct{}) {
 		f.syncSignals()
@@ -150,7 +149,6 @@ func (a *App) setupScreen(k *Ink) {
 				ui.Show(func() bool {
 					_ = a.sig.revSetup.Get()
 		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
 					return !a.su.first
 				}, func() {
 					button(k, buttonGhost, locales.ActionClose(), nil).Style(style.Height(30)).OnClick(func() {
@@ -171,7 +169,6 @@ func (a *App) setupScreen(k *Ink) {
 					ui.DynamicOn(func() setupBodyKey {
 						_ = a.sig.revSetup.Get()
 		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
 						return setupBodyKey{mode: f.mode, upgrade: f.upgrade != nil}
 					}, func(bk setupBodyKey) {
 						switch {
@@ -342,7 +339,6 @@ func (a *App) setupModeFootnote(k *Ink) {
 	ui.DynamicOn(func() footKey {
 		_ = a.sig.revSetup.Get()
 		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
 		if f.upgrade != nil {
 			return footKey{upgrade: true}
 		}

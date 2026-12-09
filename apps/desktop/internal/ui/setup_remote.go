@@ -49,7 +49,6 @@ func (a *App) setupRemote(k *Ink) {
 					in.Style(style.Height(36))
 					button(k, buttonPlain, locales.ActionTestConnection(), nil).Style(style.Height(36)).Disabled(func() bool {
 						_ = a.sig.revSetup.Get()
-		_ = a.sig.revLocal.Get()
 						addr := f.serverAddrSig.Get()
 						testing := s.Testing != "" && s.Testing == addr
 						return a.waited(testing, f.serverFrom) || addr == ""
@@ -65,7 +64,6 @@ func (a *App) setupRemote(k *Ink) {
 				}
 				ui.DynamicOn(func() remoteBodyKey {
 					_ = a.sig.revSetup.Get()
-		_ = a.sig.revLocal.Get()
 					sv := s.Server
 					tested := sv.Address != "" && sv.Address == f.serverAddr
 					testing := s.Testing != "" && s.Testing == f.serverAddr
@@ -121,7 +119,6 @@ func (a *App) setupRemote(k *Ink) {
 	}
 	ui.DynamicOn(func() remoteFootKey {
 		_ = a.sig.revSetup.Get()
-		_ = a.sig.revLocal.Get()
 		sv := s.Server
 		tested := sv.Address != "" && sv.Address == f.serverAddr
 		if !tested {

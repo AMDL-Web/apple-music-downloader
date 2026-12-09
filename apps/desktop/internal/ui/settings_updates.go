@@ -38,7 +38,7 @@ func (a *App) updatesSettings(k *Ink) {
 	ui.Column().Key("update-row").Style(style.Radius(radiusControl), style.BorderWidth(1), style.BorderColor(k.Line), style.Background(k.Raise)).Children(func() {
 		ui.DynamicOn(func() updateCardKey {
 			_ = a.sig.revUpdater.Get()
-			_ = a.sig.revLocal.Get()
+			_ = a.sig.appRuntime.Get()
 			cur := a.Updater
 			version := buildinfo.Get().Version
 			if cur != nil && cur.Current != "" {
@@ -115,7 +115,7 @@ func (a *App) updatesSettings(k *Ink) {
 	})
 
 	skippedVer := func() string {
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 		return strings.TrimPrefix(strings.TrimSpace(a.Settings.SkippedVersion), "v")
 	}
 	ui.Show(func() bool { return skippedVer() != "" }, func() {
@@ -143,7 +143,7 @@ func (a *App) updatesSettings(k *Ink) {
 
 	autoCheckSig := ui.NewSignal(a.Settings.AutoCheckUpdates)
 	ui.Watch(func() bool {
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 		return a.Settings.AutoCheckUpdates
 	}, func(v, _ bool) {
 		autoCheckSig.Set(v)
@@ -161,13 +161,13 @@ func (a *App) updatesSettings(k *Ink) {
 
 	autoDownloadSig := ui.NewSignal(a.Settings.AutoDownloadUpdates)
 	ui.Watch(func() bool {
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 		return a.Settings.AutoDownloadUpdates
 	}, func(v, _ bool) {
 		autoDownloadSig.Set(v)
 	})
 	downloadOff := func() bool {
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 		_ = a.sig.revUpdater.Get()
 		return !a.Settings.AutoCheckUpdates || (u != nil && !u.CanInstall)
 	}
@@ -187,7 +187,7 @@ func (a *App) updatesSettings(k *Ink) {
 
 	preSig := ui.NewSignal(a.Settings.IncludePrereleases)
 	ui.Watch(func() bool {
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 		return a.Settings.IncludePrereleases
 	}, func(v, _ bool) {
 		preSig.Set(v)

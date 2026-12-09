@@ -355,7 +355,7 @@ func (a *App) titleBar(k *Ink, sidebar, page func() bool) {
 				text string
 			}
 			ui.DynamicOn(func() backKey {
-				_ = a.sig.revLocal.Get()
+				_ = a.sig.revSearch.Get()
 				_ = a.sig.revArtist.Get()
 				in := a.sig.screen.Get() == ScreenAlbum
 				if in {
@@ -393,7 +393,8 @@ func (a *App) toast(k *Ink) {
 	})
 	ui.Effect(func() {
 		_ = a.sig.revNotice.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.dropping.Get()
+		_ = a.sig.dropSinceNano.Get()
 		_ = tick.Get()
 		if cancel != nil {
 			cancel()
@@ -420,7 +421,8 @@ func (a *App) toast(k *Ink) {
 	})
 	ui.Show(func() bool {
 		_ = a.sig.revNotice.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.dropping.Get()
+		_ = a.sig.dropSinceNano.Get()
 		_ = tick.Get()
 		if a.waited(a.dropping != "", a.dropSince) {
 			return true
@@ -437,7 +439,11 @@ func (a *App) toast(k *Ink) {
 			}
 			ui.DynamicOn(func() toastKey {
 				_ = a.sig.revNotice.Get()
-				_ = a.sig.revLocal.Get()
+				_ = a.sig.dropping.Get()
+				_ = a.sig.dropSinceNano.Get()
+				_ = a.sig.screen.Get()
+				_ = a.sig.revOmni.Get()
+				_ = a.sig.artistActive.Get()
 				_ = tick.Get()
 				dropping := a.waited(a.dropping != "", a.dropSince)
 				n := a.Store.Notice

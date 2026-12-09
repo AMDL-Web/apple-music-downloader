@@ -37,23 +37,33 @@ func mono(s string, size float32) ui.Element {
 	return ui.Text(s).Style(monoStyle(size))
 }
 
+// metaStyle returns the typography attributes of metaText at size.
+func metaStyle(size float32) style.Attr {
+	if isCJK() {
+		return metaCJKStyle(size)
+	}
+	return monoStyle(size)
+}
+
 // metaText sets short metadata or status prose with tabular digits: monospace
 // in Latin locales, and the system UI face in CJK locales so glyphs render
 // natively without falling back out of JetBrains Mono.
 func metaText(s string, size float32) ui.Element {
+	return ui.Text(s).Style(metaStyle(size))
+}
+
+// displayStyle returns the typography attributes of display at size.
+func displayStyle(size float32) style.Attr {
 	if isCJK() {
-		return ui.Text(s).Style(metaCJKStyle(size))
+		return style.Of(style.FontSize(size), style.FontWeight(700), style.LineHeight(1.12))
 	}
-	return mono(s, size)
+	return style.Of(style.FontSize(size), style.FontWeight(800), style.LetterSpacing(-0.02*size), style.LineHeight(1.05))
 }
 
 // display is a big title in the system font's heaviest weight, tracked tight
 // in Latin locales and neutral in CJK locales so glyphs do not crowd.
 func display(s string, size float32) ui.Element {
-	if isCJK() {
-		return ui.Text(s).Style(style.FontSize(size), style.FontWeight(700), style.LineHeight(1.12))
-	}
-	return ui.Text(s).Style(style.FontSize(size), style.FontWeight(800), style.LetterSpacing(-0.02*size), style.LineHeight(1.05))
+	return ui.Text(s).Style(displayStyle(size))
 }
 
 // displaySpan is s set as display sets it, to measure.
@@ -211,6 +221,17 @@ func chip(k *Ink, s string, fg style.Color) ui.Element {
 	}
 	return ui.Row().Style(stChipBase).Children(func() {
 		metaText(s, 11).Style(style.FontWeight(600), style.TextColor(fg), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
+	})
+}
+
+// chipF is chip formatted reactively via ui.Textf so numeric counters update
+// in place without rebuilding the chip element.
+func chipF(k *Ink, fg style.Color, format string, args ...any) ui.Element {
+	if fg.A == 0 {
+		fg = k.Muted
+	}
+	return ui.Row().Style(stChipBase).Children(func() {
+		ui.Textf(format, args...).Style(metaStyle(11), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
 	})
 }
 

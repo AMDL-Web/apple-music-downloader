@@ -68,7 +68,7 @@ func (a *App) sectionFields(k *Ink, id string) {
 	ui.DynamicOn(func() sectionFieldsKey {
 		_ = a.sig.revConfig.Get()
 		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 		var mask uint64
 		for i, f := range allFields {
 			if i < 64 && a.fieldHidden(f) {
@@ -686,7 +686,7 @@ func (a *App) configFile(k *Ink) {
 	ui.DynamicOn(func() configFileKey {
 		_ = a.sig.revConfig.Get()
 		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 		if a.Settings.Mode == mode.Standalone || cf.Values == nil {
 			return configFileKey{}
 		}
@@ -738,47 +738,81 @@ func (a *App) configFile(k *Ink) {
 }
 
 // logsCard is the backend's errors of the last day, by hour.
-func logsCard(k *Ink, sv *store.Server, span int) ui.Element {
-	e := sv.Errors
-	return moleCard(k, "logs", span, k.TileSettings, icClock, locales.SettingsNavLogging(), style.Color{}, []string{locales.SettingsLogs24h()}, func() {
+func (a *App) logsCard(k *Ink, sv *store.Server, span int) ui.Element {
+	type logsSnap struct {
+		mode  int // 0=nil, 1=off, 2=active
+		count int
+		full  bool
+		last  string
+		top   int
+		per   [24]int
+	}
+	lm := ui.NewMemo(func() logsSnap {
+		_ = a.sig.revServer.Get()
+		e := sv.Errors
 		switch {
 		case e == nil:
-			bigValue(k, "—", "", 34)
-			cardFoot(k, locales.SettingsLogsNoSay())
-			return
+			return logsSnap{mode: 0}
 		case e.Off:
-			display(locales.SettingsLogsOff(), 24)
-			cardFoot(k, locales.SettingsLogsBufferZero())
-			return
+			return logsSnap{mode: 1}
 		}
-		n := fmt.Sprint(len(e.Times))
-		if e.Full {
-			n += "+"
+		ls := logsSnap{
+			mode:  2,
+			count: len(e.Times),
+			full:  e.Full,
+			last:  e.Last,
+			top:   1,
 		}
-		if len(e.Times) == 0 {
-			bigValue(k, locales.SettingsLogsNoErrors(), "", 34)
-		} else {
-			bigValue(k, n, locales.SettingsLogsErrorsUnit(), 34)
-		}
-		var per [24]float64
-		top := 1.0
 		now := time.Now()
 		for _, t := range e.Times {
 			if h := 23 - int(now.Sub(t).Hours()); h >= 0 && h < 24 {
-				per[h]++
-				top = max(top, per[h])
+				ls.per[h]++
+				ls.top = max(ls.top, ls.per[h])
 			}
 		}
-		vals := make([]float64, 24)
-		for i := range per {
-			vals[i] = per[i] / top
+		return ls
+	})
+	modeMemo := ui.NewMemo(func() int { return lm.Get().mode })
+	hasErrMemo := ui.NewMemo(func() bool { return lm.Get().count > 0 })
+	countMemo := ui.NewMemo(func() int { return lm.Get().count })
+	plusMemo := ui.NewMemo(func() string {
+		if lm.Get().full {
+			return "+"
 		}
-		bars(k, vals, 24, k.Bad)
-		if e.Last != "" {
-			cardFoot(k, locales.SettingsLogsLastError(e.Last))
-		} else {
-			cardFoot(k, locales.SettingsLogsNothingWrong())
-		}
+		return ""
+	})
+	return moleCardLive(k, "logs", span, k.TileSettings, icClock, locales.SettingsNavLogging(), style.Color{}, func() {
+		chip(k, locales.SettingsLogs24h(), style.Color{}).Style(style.Shrink(1), style.MinWidth(0))
+	}, func() {
+		ui.DynamicOn(modeMemo.Get, func(mode int) {
+			switch mode {
+			case 0:
+				bigValue(k, "—", "", 34)
+				cardFoot(k, locales.SettingsLogsNoSay())
+			case 1:
+				display(locales.SettingsLogsOff(), 24)
+				cardFoot(k, locales.SettingsLogsBufferZero())
+			default:
+				ui.Show(hasErrMemo.Get, func() {
+					ui.Row().Style(style.Align(style.Baseline), style.Gap(3)).Children(func() {
+						ui.Textf("%d%s", countMemo, plusMemo).Style(displayStyle(34), style.SingleLine(true))
+						ui.Text(locales.SettingsLogsErrorsUnit()).Style(style.FontSize(34*0.44), style.FontWeight(600), style.TextColor(k.Muted), style.SingleLine(true))
+					})
+				}, func() {
+					bigValue(k, locales.SettingsLogsNoErrors(), "", 34)
+				})
+				barsLive(k, 24, k.Bad, func(slot int) (float64, bool) {
+					ls := lm.Get()
+					return float64(ls.per[slot]) / float64(max(ls.top, 1)), true
+				})
+				cardFootFn(k, func() string {
+					if last := lm.Get().last; last != "" {
+						return locales.SettingsLogsLastError(last)
+					}
+					return locales.SettingsLogsNothingWrong()
+				})
+			}
+		})
 	})
 }
 

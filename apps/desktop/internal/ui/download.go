@@ -158,10 +158,7 @@ func (a *App) downloadSheet(k *Ink) {
 			style.Background(k.Raise), style.BorderWidth(1), style.BorderColor(k.Line2),
 			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.4)}),
 		)
-		ui.DynamicOn(func() *downloadAsk {
-			_ = a.sig.revLocal.Get()
-			return a.asking
-		}, func(d *downloadAsk) {
+		ui.DynamicOn(a.sig.downloadAsk.Get, func(d *downloadAsk) {
 			if d == nil {
 				return
 			}

@@ -447,7 +447,7 @@ func (a *App) flightQ(_ ui.Element) {
 
 	ui.Watch(func() flightWatchKey {
 		return flightWatchKey{
-			rev:          a.sig.revLocal.Get() ^ (a.sig.revJobStatus.Get() << 16) ^ (a.sig.revAlbum.Get() << 32),
+			rev:          a.sig.revTune.Get() ^ (a.sig.revJobStatus.Get() << 16) ^ (a.sig.revAlbum.Get() << 32),
 			screen:       a.sig.screen.Get(),
 			reduceMotion: c.Preferences().ReduceMotion,
 			tuneOpen:     a.sig.tuneOpen.Get(),

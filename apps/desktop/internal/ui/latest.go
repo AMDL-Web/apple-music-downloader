@@ -38,7 +38,7 @@ func (a *App) latestHero(k *Ink, initial *store.Job, compact bool) {
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revQueue.Get()
 		_ = a.sig.revRecords.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 		j := curJob()
 		hasVideo := !compact && a.motionShown(j.MotionArtworkURL)
 		return heroColorsFor(jobPalette(j, hasVideo), a.rawTokens(c))
@@ -49,7 +49,7 @@ func (a *App) latestHero(k *Ink, initial *store.Job, compact bool) {
 				_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revQueue.Get()
 		_ = a.sig.revRecords.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 				j := curJob()
 				var video *ui.VideoPlayer
 				if !compact {
@@ -98,7 +98,7 @@ func (a *App) latestHero(k *Ink, initial *store.Job, compact bool) {
 				_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revQueue.Get()
 		_ = a.sig.revRecords.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 				return curJob().Bytes() > 0
 			}, func() {
 				ui.Row().Style(s.Gap(4), s.Align(s.Baseline)).Children(func() {
@@ -106,7 +106,7 @@ func (a *App) latestHero(k *Ink, initial *store.Job, compact bool) {
 						_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revQueue.Get()
 		_ = a.sig.revRecords.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 						num, _, _ := strings.Cut(format.Bytes(curJob().Bytes()), " ")
 						return num
 					}, 52).Style(s.LetterSpacing(-1.5), s.TextColor(hcLive.title.Get), s.FontFeatures("tnum"))
@@ -114,7 +114,7 @@ func (a *App) latestHero(k *Ink, initial *store.Job, compact bool) {
 						_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revQueue.Get()
 		_ = a.sig.revRecords.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 						_, unit, _ := strings.Cut(format.Bytes(curJob().Bytes()), " ")
 						return unit
 					}).Style(s.FontSize(20), s.FontWeight(700), s.TextColor(hcLive.meta.Get))
@@ -125,7 +125,7 @@ func (a *App) latestHero(k *Ink, initial *store.Job, compact bool) {
 					_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revQueue.Get()
 		_ = a.sig.revRecords.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 					return a.revealDir(curJob())
 				}, func(dir string) {
 					openDetails := func() {
@@ -213,7 +213,7 @@ func (a *App) recentWall(k *Ink, compact func() bool) {
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revQueue.Get()
 		_ = a.sig.revRecords.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 		ws := wallInfo()
 		if len(ws.jobs) == 0 {
 			return wallMountKey{}
@@ -227,7 +227,7 @@ func (a *App) recentWall(k *Ink, compact func() bool) {
 			_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revQueue.Get()
 		_ = a.sig.revRecords.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 			if a.Store.Queue.Summary != nil {
 				return a.Store.QueueCount(store.TabDone)
 			}
@@ -238,7 +238,7 @@ func (a *App) recentWall(k *Ink, compact func() bool) {
 				_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revQueue.Get()
 		_ = a.sig.revRecords.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 				return doneCount() > wallInfo().shown
 			}, func() {
 				ui.Row().Children(func() {

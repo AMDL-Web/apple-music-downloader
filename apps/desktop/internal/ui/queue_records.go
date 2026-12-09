@@ -37,7 +37,6 @@ func (a *App) queueRow(k *Ink, item queueListItem, compact func() bool) {
 		_ = a.sig.revQueue.Get()
 		_ = a.sig.revRecords.Get()
 		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revLocal.Get()
 		rec := a.Store.Queue.Find(ref)
 		if rec == nil {
 			rec = initial
@@ -86,7 +85,6 @@ func (a *App) recordRow(k *Ink, ref domain.ResourceRef, initial *store.Record, c
 		_ = a.sig.revQueue.Get()
 		_ = a.sig.revRecords.Get()
 		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revLocal.Get()
 		if last := s.LastRun(ref); last != nil && last.Status == domain.JobCompleted {
 			return last.ID
 		}
@@ -102,7 +100,6 @@ func (a *App) recordRow(k *Ink, ref domain.ResourceRef, initial *store.Record, c
 		_ = a.sig.revQueue.Get()
 		_ = a.sig.revRecords.Get()
 		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revLocal.Get()
 		return recordName(*curRecord())
 	})
 	paintRowHover(row, k.Track.Alpha(0.5), 0)
@@ -127,7 +124,6 @@ func (a *App) recordRow(k *Ink, ref domain.ResourceRef, initial *store.Record, c
 			_ = a.sig.revQueue.Get()
 		_ = a.sig.revRecords.Get()
 		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revLocal.Get()
 			r := curRecord()
 			pal := ParsePalette(r.Artwork.Colors.Bg, r.Artwork.Colors.Text1, r.Artwork.Colors.Text2, r.Artwork.Colors.Text3, r.Artwork.Colors.Text4)
 			color, dim := recordCoverTone(r)
@@ -143,20 +139,17 @@ func (a *App) recordRow(k *Ink, ref domain.ResourceRef, initial *store.Record, c
 				_ = a.sig.revQueue.Get()
 		_ = a.sig.revRecords.Get()
 		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revLocal.Get()
 				return recordName(*curRecord())
 			}).Style(stRowTitle)
 			a.rowSubFn(k, func() string {
 				_ = a.sig.revQueue.Get()
 		_ = a.sig.revRecords.Get()
 		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revLocal.Get()
 				return a.recordSub(curRecord())
 			}, func() string {
 				_ = a.sig.revQueue.Get()
 		_ = a.sig.revRecords.Get()
 		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revLocal.Get()
 				return a.recordRegion(curRecord())
 			})
 		})
@@ -166,7 +159,6 @@ func (a *App) recordRow(k *Ink, ref domain.ResourceRef, initial *store.Record, c
 				_ = a.sig.revQueue.Get()
 		_ = a.sig.revRecords.Get()
 		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revLocal.Get()
 				r := curRecord()
 				pal := ParsePalette(r.Artwork.Colors.Bg, r.Artwork.Colors.Text1, r.Artwork.Colors.Text2, r.Artwork.Colors.Text3, r.Artwork.Colors.Text4)
 				al := a.countsAlbum(r.TracksDone, 0, r.TracksFailed+r.TracksGivenUp, 0, r.TracksWanted, failedOf(r) && r.TracksWanted == 0)
@@ -186,7 +178,6 @@ func (a *App) recordRow(k *Ink, ref domain.ResourceRef, initial *store.Record, c
 					_ = a.sig.revQueue.Get()
 		_ = a.sig.revRecords.Get()
 		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revLocal.Get()
 					r := curRecord()
 					if r.TracksWanted > 0 {
 						return a.texts.rowCount.of(rowCountKey{total: r.TracksWanted, done: r.TracksDone}, func(n rowCountKey) string {
@@ -200,7 +191,6 @@ func (a *App) recordRow(k *Ink, ref domain.ResourceRef, initial *store.Record, c
 					_ = a.sig.revQueue.Get()
 		_ = a.sig.revRecords.Get()
 		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revLocal.Get()
 					r := curRecord()
 					note, _ := a.recordNote(r, k, s.LastRun(ref))
 					return note
@@ -208,7 +198,6 @@ func (a *App) recordRow(k *Ink, ref domain.ResourceRef, initial *store.Record, c
 					_ = a.sig.revQueue.Get()
 		_ = a.sig.revRecords.Get()
 		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revLocal.Get()
 					r := curRecord()
 					_, col := a.recordNote(r, k, s.LastRun(ref))
 					return col
@@ -221,7 +210,6 @@ func (a *App) recordRow(k *Ink, ref domain.ResourceRef, initial *store.Record, c
 					_ = a.sig.revQueue.Get()
 		_ = a.sig.revRecords.Get()
 		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revLocal.Get()
 					r := *curRecord()
 					return recordPillKey{
 						active:     r.ActiveJobID != "",
@@ -646,7 +634,6 @@ func (a *App) missingBar(k *Ink) {
 		_ = a.sig.revQueue.Get()
 		_ = a.sig.revRecords.Get()
 		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revLocal.Get()
 		sum := s.Queue.Summary
 		return sum != nil && sum.Albums.Flags[store.FilterMissing]+sum.Playlists.Flags[store.FilterMissing] > 0
 	}, func() {
@@ -678,9 +665,8 @@ func (a *App) failedAdds(k *Ink) {
 				sf := item.Select(func(p *failedAddSnap) string { return p.Storefront }).Get()
 				return a.region(sf)
 			})
-			titleMemo := item.Select(func(p *failedAddSnap) string {
-				return fmt.Sprintf("%s %s", pendingWord(p.Kind), p.CatalogID)
-			})
+			kindMemo := item.Select(func(p *failedAddSnap) string { return pendingWord(p.Kind) })
+			catIDMemo := item.Select(func(p *failedAddSnap) string { return p.CatalogID })
 			errMemo := item.Select(func(p *failedAddSnap) string { return p.LastError })
 			ui.Row().Key(id).Style(style.Padding(8, 12), style.Gap(12), style.Radius(radiusControl), style.Background(k.BadSoft), style.Align(style.Center)).Children(func() {
 				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
@@ -690,7 +676,7 @@ func (a *App) failedAdds(k *Ink) {
 								regionTag(k, reg)
 							}
 						})
-						ui.Text(titleMemo.Get).Style(style.FontSize(13), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
+						ui.Textf("%s %s", kindMemo, catIDMemo).Style(style.FontSize(13), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
 					})
 					ui.Show(func() bool { return errMemo.Get() != "" }, func() {
 						ui.Text(errMemo.Get).Style(style.FontSize(12), style.TextColor(k.Muted), style.SingleLine(true), style.Ellipsis("…"))

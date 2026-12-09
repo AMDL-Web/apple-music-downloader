@@ -164,9 +164,7 @@ func (a *App) hero(k *Ink, initial *store.Job, compact bool) {
 						ui.Text("%").Style(s.FontSize(26), s.FontWeight(700))
 					})
 					ui.Row().Style(s.Align(s.Baseline), s.Position(s.Absolute), s.Top(0), s.Right(0)).Children(func() {
-						displayFn(func() string {
-							return fmt.Sprint(pctMemo.Get())
-						}, 64).Style(s.LetterSpacing(-1.9), s.TextColor(hcLive.title.Get), s.FontFeatures("tnum"))
+						ui.Textf("%d", pctMemo).Style(displayStyle(64), s.LetterSpacing(-1.9), s.TextColor(hcLive.title.Get), s.FontFeatures("tnum"))
 						ui.Text("%").Style(s.FontSize(26), s.FontWeight(700), s.TextColor(hcLive.meta.Get))
 					})
 				})

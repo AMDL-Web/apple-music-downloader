@@ -32,7 +32,7 @@ func (a *App) setupLocal(k *Ink) {
 		_ = a.sig.revServer.Get()
 		_ = a.sig.revLogin.Get()
 		_ = a.sig.revConfig.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 		return a.localApplied()
 	})
 	clientMemo := ui.NewMemo(func() *client.Client {
@@ -40,7 +40,7 @@ func (a *App) setupLocal(k *Ink) {
 		_ = a.sig.revServer.Get()
 		_ = a.sig.revLogin.Get()
 		_ = a.sig.revConfig.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 		return a.Store.Client()
 	})
 	pollTick := ui.NewSignal(uint64(0))
@@ -55,7 +55,7 @@ func (a *App) setupLocal(k *Ink) {
 		_ = a.sig.revServer.Get()
 		_ = a.sig.revLogin.Get()
 		_ = a.sig.revConfig.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 		return appliedMemo.Peek() && clientMemo.Peek() != nil && a.Store.Server.Stale()
 	}, func(stale, prev bool) {
 		if stale && !prev && !hidden.Peek() {
@@ -84,7 +84,7 @@ func (a *App) setupLocal(k *Ink) {
 		_ = a.sig.revServer.Get()
 		_ = a.sig.revLogin.Get()
 		_ = a.sig.revConfig.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 		return struct{}{}
 	}, func(_, _ struct{}) {
 		f.login.settle(a.Store.Login)
@@ -96,7 +96,7 @@ func (a *App) setupLocal(k *Ink) {
 		_ = a.sig.revServer.Get()
 		_ = a.sig.revLogin.Get()
 		_ = a.sig.revConfig.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 		kind := a.setupAccountMode()
 		title, sub := locales.SetupWelcomeTitle(), locales.SetupWelcomeSubtitle()
 		switch {
@@ -118,7 +118,7 @@ func (a *App) setupLocal(k *Ink) {
 		_ = a.sig.revServer.Get()
 		_ = a.sig.revLogin.Get()
 		_ = a.sig.revConfig.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 		kind := a.setupAccountMode()
 		if kind == setupAccountCode {
 			return setupAccountCredentials
@@ -239,7 +239,7 @@ func (a *App) accountSummaryRow(k *Ink, kind setupAccountKind) {
 		_ = a.sig.revServer.Get()
 		_ = a.sig.revLogin.Get()
 		_ = a.sig.revConfig.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 			setupInfoRow(k, "account", icWarn, k.BadSoft, k.Bad, "AMDL", a.Act.StartErr(), false, func() {
 				button(k, buttonPlain, locales.ActionRestart(), nil).Style(style.Height(30)).OnClick(func() {
 					a.Act.Reconnect()
@@ -253,7 +253,7 @@ func (a *App) accountSummaryRow(k *Ink, kind setupAccountKind) {
 		_ = a.sig.revServer.Get()
 		_ = a.sig.revLogin.Get()
 		_ = a.sig.revConfig.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 			w := a.Store.Server.Wrapper
 			var regions []string
 			if w != nil {
@@ -296,7 +296,7 @@ func (a *App) setupSignInCard(k *Ink) {
 		_ = a.sig.revServer.Get()
 		_ = a.sig.revLogin.Get()
 		_ = a.sig.revConfig.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 		if a.setupAccountMode() == setupAccountCode {
 			return signInFaceCode
 		}
@@ -342,7 +342,7 @@ func (a *App) setupSignInCard(k *Ink) {
 		_ = a.sig.revServer.Get()
 		_ = a.sig.revLogin.Get()
 		_ = a.sig.revConfig.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 							return a.Store.Login.Err != ""
 						}, func() {
 							ui.Text(func() string {
@@ -350,7 +350,7 @@ func (a *App) setupSignInCard(k *Ink) {
 		_ = a.sig.revServer.Get()
 		_ = a.sig.revLogin.Get()
 		_ = a.sig.revConfig.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 								return loginError(a.Store.Login.Code, a.Store.Login.Err)
 							}).Style(style.FontSize(12), style.TextColor(k.Bad), style.LineHeight(1.45))
 						})
@@ -370,7 +370,7 @@ func (a *App) setupCredentials(k *Ink) {
 		_ = a.sig.revServer.Get()
 		_ = a.sig.revLogin.Get()
 		_ = a.sig.revConfig.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 		return a.waited(l.Busy, l.Since)
 	}
 	readyFn := func() bool {
@@ -378,7 +378,7 @@ func (a *App) setupCredentials(k *Ink) {
 		_ = a.sig.revServer.Get()
 		_ = a.sig.revLogin.Get()
 		_ = a.sig.revConfig.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 		return a.localBackendReady()
 	}
 	submit := func() {
@@ -439,7 +439,7 @@ func (a *App) setupRemoteWrapper(k *Ink) {
 		_ = a.sig.revServer.Get()
 		_ = a.sig.revLogin.Get()
 		_ = a.sig.revConfig.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 		return f.rwSaving
 	}
 	readyFn := func() bool {
@@ -447,7 +447,7 @@ func (a *App) setupRemoteWrapper(k *Ink) {
 		_ = a.sig.revServer.Get()
 		_ = a.sig.revLogin.Get()
 		_ = a.sig.revConfig.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 		return a.localBackendReady()
 	}
 	runTest := func() {
@@ -488,7 +488,7 @@ func (a *App) setupRemoteWrapper(k *Ink) {
 		_ = a.sig.revServer.Get()
 		_ = a.sig.revLogin.Get()
 		_ = a.sig.revConfig.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 		p, ok := cf.Probes[setupRemoteWrapperProbeKey]
 		if ok && p.Testing {
 			return rwTestVisual{state: 1}
@@ -624,7 +624,7 @@ func (a *App) setupRemoteWrapper(k *Ink) {
 		_ = a.sig.revServer.Get()
 		_ = a.sig.revLogin.Get()
 		_ = a.sig.revConfig.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 			if f.rwErr != "" {
 				return f.rwErr
 			}
@@ -653,7 +653,7 @@ func (a *App) setupCode(k *Ink) {
 		_ = a.sig.revServer.Get()
 		_ = a.sig.revLogin.Get()
 		_ = a.sig.revConfig.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 		return a.waited(l.Busy, l.Since)
 	}
 	submit := func() {
@@ -723,7 +723,7 @@ func (a *App) folderRow(k *Ink, appliedFn func() bool) {
 		_ = a.sig.revServer.Get()
 		_ = a.sig.revLogin.Get()
 		_ = a.sig.revConfig.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.appRuntime.Get()
 		var st client.Storage
 		if sys := a.Store.Server.System; appliedFn() && sys != nil {
 			for _, s := range sys.Storage {

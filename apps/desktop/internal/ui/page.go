@@ -1078,7 +1078,7 @@ func (a *App) titleActionsBar(k *Ink, liveFn func() bool) {
 		_ = a.sig.revAlbum.Get()
 		_ = a.sig.revRecords.Get()
 		_ = a.sig.revSearch.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.copiedURL.Get()
 		live := liveFn()
 		s := a.Store
 		p, j := &s.Search.Album, s.Detail()

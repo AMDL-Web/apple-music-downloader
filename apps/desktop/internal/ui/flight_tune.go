@@ -175,7 +175,7 @@ func (a *App) tunePanel(k *Ink) {
 				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 					ui.Text("Slow").Style(style.FontSize(11.5), style.TextColor(k.Muted), style.Width(64))
 					ui.Dynamic(func() {
-						_ = a.sig.revLocal.Get()
+						_ = a.sig.revTune.Get()
 						for _, speed := range []float32{1, 0.5, 0.25, 0.1} {
 							sp := speed
 							kind := buttonGhost
@@ -192,7 +192,7 @@ func (a *App) tunePanel(k *Ink) {
 				})
 				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 					ui.Dynamic(func() {
-						_ = a.sig.revLocal.Get()
+						_ = a.sig.revTune.Get()
 						kind := buttonGhost
 						if t.scrubbing {
 							kind = buttonPlain
@@ -225,7 +225,7 @@ func (a *App) tunePanel(k *Ink) {
 					})
 				})
 				ui.Show(func() bool {
-					_ = a.sig.revLocal.Get()
+					_ = a.sig.revTune.Get()
 					return t.scrubbing
 				}, func() {
 					a.tuneSlider(k, "q", &t.Scrub, 0, 1, 0.001, f2)
@@ -272,7 +272,7 @@ func (a *App) tuneSlider(k *Ink, name string, v *float32, lo, hi, step float32, 
 			}
 		})
 		frac := func() float32 {
-			_ = a.sig.revLocal.Get()
+			_ = a.sig.revTune.Get()
 			_ = a.sig.fly.Get()
 			return unit((*v - lo) / (hi - lo))
 		}
@@ -291,7 +291,7 @@ func (a *App) tuneSlider(k *Ink, name string, v *float32, lo, hi, step float32, 
 			)
 		})
 		ui.Text(func() string {
-			_ = a.sig.revLocal.Get()
+			_ = a.sig.revTune.Get()
 			_ = a.sig.fly.Get()
 			return format(*v)
 		}).Style(style.Font(MonoFont), style.FontSize(11), style.FontWeight(500), style.FontFeatures("tnum"), style.SingleLine(true), style.TextColor(k.Fg))
