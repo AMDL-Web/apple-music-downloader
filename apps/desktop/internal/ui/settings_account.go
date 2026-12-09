@@ -194,24 +194,31 @@ func (a *App) accountInlineLoginBody(k *Tokens) {
 	sv := &a.Store.Server
 	l := &a.Store.Login
 	f := &a.set.login
+	lastMode := loginCardNone
 	ui.DynamicOn(func() loginCardMode {
 		_ = a.sig.rev.Get()
 		w := sv.Wrapper
 		if w == nil {
-			return loginCardNone
+			return lastMode
 		}
 		st := accountState(w, sv.WrapperErr)
 		adding := f.adding && w.LoginSupported && !st.signIn
+		var m loginCardMode
 		switch {
 		case l.LoginID != "":
-			return loginCardCode
+			m = loginCardCode
 		case adding:
-			return loginCardCredsAdding
+			m = loginCardCredsAdding
 		case l.Err != "":
-			return loginCardErrOnly
+			m = loginCardErrOnly
 		default:
-			return loginCardNone
+			// Keep the previous face mounted while the drawer collapses out so
+			// inputs fade and slide away instead of popping blank on frame 0;
+			// accounts.go unmounts the drawer once drawerProg settles to 0.
+			return lastMode
 		}
+		lastMode = m
+		return m
 	}, func(m loginCardMode) {
 		switch m {
 		case loginCardCode:

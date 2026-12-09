@@ -66,49 +66,51 @@ func (a *App) accountList(k *Tokens, canToggleAdd func() bool) {
 		}
 	})
 
-	ui.Column().Key("account-list").Style(style.Padding(4, padCard), style.Radius(radiusCard), style.Background(k.Raise)).Children(func() {
-		ui.Column().Key("account-rows").Style(style.Width(style.Fill)).Dividers(style.Rule{Width: 1, Color: k.Line}).Children(func() {
-			ui.Row().Key("account-head").Style(style.Height(44), style.Gap(12), style.Align(style.Center)).Children(func() {
-				ui.Show(canToggleAdd, func() {
-					addLbl := locales.AccountAdd()
-					cancelLbl := locales.AccountCancelSignIn()
-					ui.DynamicOn(isAdding, func(adding bool) {
-						if adding {
-							buttonRoom(k, buttonPlain, cancelLbl, addLbl, icCross, false).OnClick(func() {
-								a.cancelAccountAdd()
+	ui.Column().Key("account-list").Style(style.Padding(4, 0), style.Radius(radiusCard), style.Background(k.Raise)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Padding(0, padCard)).Children(func() {
+			ui.Column().Key("account-rows").Style(style.Width(style.Fill)).Dividers(style.Rule{Width: 1, Color: k.Line}).Children(func() {
+				ui.Row().Key("account-head").Style(style.Height(44), style.Gap(12), style.Align(style.Center)).Children(func() {
+					ui.Show(canToggleAdd, func() {
+						addLbl := locales.AccountAdd()
+						cancelLbl := locales.AccountCancelSignIn()
+						ui.DynamicOn(isAdding, func(adding bool) {
+							if adding {
+								buttonRoom(k, buttonPlain, cancelLbl, addLbl, icCross, false).OnClick(func() {
+									a.cancelAccountAdd()
+								})
+								return
+							}
+							buttonRoom(k, buttonPlain, addLbl, cancelLbl, icPlus, false).OnClick(func() {
+								f.adding = true
+								a.Sync()
 							})
-							return
-						}
-						buttonRoom(k, buttonPlain, addLbl, cancelLbl, icPlus, false).OnClick(func() {
-							f.adding = true
-							a.Sync()
 						})
 					})
+					ui.Spacer()
+					for _, h := range []struct{ title, tip string }{
+						{locales.AccountLibrarySync(), locales.AccountLibrarySyncTip()},
+						{locales.AccountAppleLibrary(), locales.AccountAppleLibraryTip()},
+					} {
+						ui.Text(h.title).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(k.Faint), style.Width(accountSwitchWidth), style.TextAlign(style.Center), style.SingleLine(true)).Tooltip(h.tip)
+					}
+					ui.Box().Style(style.Width(28), style.Height(28))
 				})
-				ui.Spacer()
-				for _, h := range []struct{ title, tip string }{
-					{locales.AccountLibrarySync(), locales.AccountLibrarySyncTip()},
-					{locales.AccountAppleLibrary(), locales.AccountAppleLibraryTip()},
-				} {
-					ui.Text(h.title).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(k.Faint), style.Width(accountSwitchWidth), style.TextAlign(style.Center), style.SingleLine(true)).Tooltip(h.tip)
-				}
-				ui.Box().Style(style.Width(28), style.Height(28))
-			})
-			// Pass only stable account IDs so toggling LibrarySync/AppleLibrary
-			// updates switches in place with ui.Snappy instead of remounting rows.
-			ui.For(func() []string {
-				_ = a.sig.rev.Get()
-				list := a.Store.Server.Accounts
-				ids := make([]string, len(list))
-				for i := range list {
-					ids[i] = list[i].ID
-				}
-				return ids
-			}, func(id string) string {
-				return id
-			}, func(id string) {
-				a.accountListRow(k, id, func() bool {
-					return canToggleAdd() && !isAdding()
+				// Pass only stable account IDs so toggling LibrarySync/AppleLibrary
+				// updates switches in place with ui.Snappy instead of remounting rows.
+				ui.For(func() []string {
+					_ = a.sig.rev.Get()
+					list := a.Store.Server.Accounts
+					ids := make([]string, len(list))
+					for i := range list {
+						ids[i] = list[i].ID
+					}
+					return ids
+				}, func(id string) string {
+					return id
+				}, func(id string) {
+					a.accountListRow(k, id, func() bool {
+						return canToggleAdd() && !isAdding()
+					})
 				})
 			})
 		})
@@ -121,6 +123,12 @@ func (a *App) accountList(k *Tokens, canToggleAdd func() bool) {
 				style.Overflow(style.Clip),
 				style.Width(style.Fill),
 				style.Height(func() style.Length {
+					open := inlineOpen()
+					if open && innerSize != nil {
+						if cur := innerSize.Get().Height; cur > 0 {
+							measuredH = cur
+						}
+					}
 					p := drawerProg.Get()
 					if p < 0 {
 						p = 0
@@ -128,15 +136,12 @@ func (a *App) accountList(k *Tokens, canToggleAdd func() bool) {
 					if p > 1 {
 						p = 1
 					}
-					if p >= 0.999 && inlineOpen() {
+					if p >= 0.999 && open {
 						return style.Auto
 					}
 					h := measuredH
-					if innerSize != nil {
-						if cur := innerSize.Get().Height; cur > 0 {
-							h = cur
-							measuredH = cur
-						}
+					if h <= 0 && innerSize != nil {
+						h = innerSize.Get().Height
 					}
 					if h <= 0 {
 						h = 57
@@ -148,6 +153,7 @@ func (a *App) accountList(k *Tokens, canToggleAdd func() bool) {
 				inner := ui.Column().Style(
 					style.Width(style.Fill),
 					style.NoShrink(true),
+					style.Padding(0, padCard),
 				)
 				innerSize = inner.Size()
 				inner.Children(func() {
