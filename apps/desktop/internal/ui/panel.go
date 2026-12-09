@@ -509,9 +509,9 @@ func (a *App) panelMini(k *Ink, initial *store.Job) {
 }
 
 // smallCard is one of the panel's two small cards.
-func smallCard(k *Ink, key, title string, body func()) {
-	ui.Column().Key(key).Style(style.Padding(10, 12), style.Gap(6), style.Radius(radiusControl), style.Background(k.Fg.Alpha(0.05)), style.MinWidth(0)).Children(func() {
-		ui.Text(title).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(k.Muted))
+func smallCard(_ *Ink, key, title string, body func()) {
+	ui.Column().Key(key).Style(stSmallCard).Children(func() {
+		ui.Text(title).Style(stSmallCardTitle)
 		body()
 	})
 }

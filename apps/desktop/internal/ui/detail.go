@@ -423,7 +423,7 @@ func (a *App) trackRow(k *Ink, initial domain.JobItem, r ui.ListRow, accent func
 		s.BorderWidth(0, 0, 1, 0),
 	).Children(func() {
 		row := ui.Row().Style(
-			s.Gap(16), s.Padding(trackPadY, 4), s.Align(s.Center), s.Radius(radiusControl),
+			stTrackRow,
 			s.Background(func() s.Color {
 				_ = a.sig.rev.Get()
 				it, _ := curItem()

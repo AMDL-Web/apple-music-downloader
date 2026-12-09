@@ -20,13 +20,13 @@ import (
 
 // monoFn is mono for reactive text closures.
 func monoFn(fn func() string, size float32) ui.Element {
-	return ui.Text(fn).Style(style.Font(MonoFont), style.FontSize(size), style.FontWeight(500), style.FontFeatures("tnum"), style.SingleLine(true))
+	return ui.Text(fn).Style(monoStyle(size))
 }
 
 // metaTextFn is metaText for reactive text closures.
 func metaTextFn(fn func() string, size float32) ui.Element {
 	if isCJK() {
-		return ui.Text(fn).Style(style.FontSize(size), style.FontWeight(500), style.FontFeatures("tnum"), style.SingleLine(true))
+		return ui.Text(fn).Style(metaCJKStyle(size))
 	}
 	return monoFn(fn, size)
 }
@@ -730,8 +730,7 @@ func (a *App) jobRow(k *Ink, jobID string, initial *store.Job, compact func() bo
 	})
 	c := ui.Current()
 	row := ui.Row().Key(a.rowKey(jobID)).Style(
-		style.Padding(10, 18), style.Gap(14), style.Align(style.Center),
-		style.BorderColor(k.Line), style.BorderWidth(0, 0, 1, 0),
+		stQueueRow,
 		style.Shadow(func() []style.BoxShadow {
 			_ = a.sig.rev.Get()
 			j := curJob()
@@ -790,7 +789,7 @@ func (a *App) jobRow(k *Ink, jobID string, initial *store.Job, compact func() bo
 			ui.Text(func() string {
 				_ = a.sig.rev.Get()
 				return curJob().Name()
-			}).Style(style.FontSize(13.5), style.FontWeight(600), style.Ellipsis("…"), style.SingleLine(true))
+			}).Style(stRowTitle)
 			a.rowSubFn(k, func() string {
 				_ = a.sig.rev.Get()
 				return a.jobSubtitle(curJob())

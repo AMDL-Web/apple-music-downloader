@@ -17,24 +17,24 @@ func isCJK() bool {
 
 // label is the design's small caps label: 11 px, uppercase, spaced out in
 // Latin locales; CJK locales keep natural casing and tighter tracking.
-func label(k *Ink, s string) ui.Element {
+func label(_ *Ink, s string) ui.Element {
 	if isCJK() {
-		return ui.Text(s).Style(style.FontSize(11), style.FontWeight(600), style.LetterSpacing(0.2), style.TextColor(k.Faint), style.SingleLine(true))
+		return ui.Text(s).Style(stLabelCJK)
 	}
-	return ui.Text(strings.ToUpper(s)).Style(style.FontSize(11), style.FontWeight(600), style.LetterSpacing(0.77), style.TextColor(k.Faint), style.SingleLine(true))
+	return ui.Text(strings.ToUpper(s)).Style(stLabelLatin)
 }
 
-func labelFn(k *Ink, text func() string) ui.Element {
+func labelFn(_ *Ink, text func() string) ui.Element {
 	if isCJK() {
-		return ui.Text(text).Style(style.FontSize(11), style.FontWeight(600), style.LetterSpacing(0.2), style.TextColor(k.Faint), style.SingleLine(true))
+		return ui.Text(text).Style(stLabelCJK)
 	}
-	return ui.Text(func() string { return strings.ToUpper(text()) }).Style(style.FontSize(11), style.FontWeight(600), style.LetterSpacing(0.77), style.TextColor(k.Faint), style.SingleLine(true))
+	return ui.Text(func() string { return strings.ToUpper(text()) }).Style(stLabelLatin)
 }
 
 // mono sets an audio fact or a count in the monospace face with digits of
 // one width.
 func mono(s string, size float32) ui.Element {
-	return ui.Text(s).Style(style.Font(MonoFont), style.FontSize(size), style.FontWeight(500), style.FontFeatures("tnum"), style.SingleLine(true))
+	return ui.Text(s).Style(monoStyle(size))
 }
 
 // metaText sets short metadata or status prose with tabular digits: monospace
@@ -42,7 +42,7 @@ func mono(s string, size float32) ui.Element {
 // natively without falling back out of JetBrains Mono.
 func metaText(s string, size float32) ui.Element {
 	if isCJK() {
-		return ui.Text(s).Style(style.FontSize(size), style.FontWeight(500), style.FontFeatures("tnum"), style.SingleLine(true))
+		return ui.Text(s).Style(metaCJKStyle(size))
 	}
 	return mono(s, size)
 }
@@ -99,11 +99,11 @@ func pill(k *Ink, kind pillKind, ic *ui.SVG, text string) ui.Element {
 	case pillWarn:
 		bg, fg = k.WarnSoft, k.Warn
 	}
-	return ui.Row().Style(style.Height(20), style.Padding(0, 8, 0, 8), style.Gap(5), style.Radius(radiusInner), style.Background(bg), style.Align(style.Center)).Children(func() {
+	return ui.Row().Style(stPillBase, style.Background(bg)).Children(func() {
 		if ic != nil {
 			ui.Icon(ic).Style(style.FontSize(11), style.TextColor(fg))
 		}
-		ui.Text(text).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
+		ui.Text(text).Style(stPillText, style.TextColor(fg))
 	})
 }
 
@@ -132,8 +132,7 @@ func tagFn(k *Ink, s string, hi bool, fg func() style.Color) ui.Element {
 		return c
 	}
 	el := ui.Row().Style(
-		style.Height(18), style.Padding(0, 6, 0, 6), style.Radius(radiusInner),
-		style.Align(style.Center), style.NoShrink(true),
+		stTagBase,
 		style.BorderWidth(1),
 		style.BorderColor(func() style.Color { return col().Alpha(0.3) }),
 	)
@@ -146,7 +145,7 @@ func tagFn(k *Ink, s string, hi bool, fg func() style.Color) ui.Element {
 // warnTag is a compact amber warning pill matching tag's height for source
 // integrity notices such as Apple Music ALAC escape-frame damage.
 func warnTag(k *Ink, s string) ui.Element {
-	el := ui.Row().Style(style.Height(18), style.Padding(0, 6, 0, 6), style.Radius(radiusInner), style.Align(style.Center), style.NoShrink(true), style.Background(k.Warn.Alpha(0.18)), style.BorderWidth(1), style.BorderColor(k.Warn.Alpha(0.55)))
+	el := ui.Row().Style(stWarnTag)
 	el.Children(func() {
 		tagText(s, k.Warn)
 	})
@@ -157,7 +156,7 @@ func warnTag(k *Ink, s string) ui.Element {
 // says, from 0 to 1, as the album page's flight turns one tag into
 // another; ink is the color its text takes.
 func tagBox(k *Ink, gold float32, fg style.Color) (el ui.Element, ink style.Color) {
-	attrs := []style.Attr{style.Height(18), style.Padding(0, 6, 0, 6), style.Radius(radiusInner), style.Align(style.Center), style.NoShrink(true)}
+	attrs := []style.Attr{stTagBase}
 	if fg.A == 0 {
 		fg = k.Muted
 	}
@@ -180,9 +179,9 @@ func tagBox(k *Ink, gold float32, fg style.Color) (el ui.Element, ink style.Colo
 // on Linux) render and measure identical digit advances.
 func tagTextStyle() style.Attr {
 	if !isCJK() {
-		return style.Of(style.Font(MonoFont), style.FontSize(10), style.FontWeight(600), style.FontFeatures("tnum"))
+		return stTagTextMono
 	}
-	return style.Of(style.FontSize(10), style.FontWeight(600), style.FontFeatures("tnum"))
+	return stTagTextCJK
 }
 
 // tagText is what a tag says, in ink.
@@ -210,7 +209,7 @@ func chip(k *Ink, s string, fg style.Color) ui.Element {
 	if fg.A == 0 {
 		fg = k.Muted
 	}
-	return ui.Row().Style(style.Padding(2, 7, 2, 7), style.Radius(radiusInner), style.Background(k.Track)).Children(func() {
+	return ui.Row().Style(stChipBase).Children(func() {
 		metaText(s, 11).Style(style.FontWeight(600), style.TextColor(fg), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
 	})
 }
@@ -243,32 +242,24 @@ func buttonOff(k *Ink, kind buttonKind, text string, ic *ui.SVG, off bool) ui.El
 // words changing moves neither the button's edges nor what sits beside it.
 func buttonRoom(k *Ink, kind buttonKind, text, room string, ic *ui.SVG, off bool) ui.Element {
 	c := ui.Current()
-	attrs := []style.Attr{
-		style.Height(30), style.Padding(0, 12, 0, 12), style.Gap(6),
-		style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Center),
-		style.Cursor(style.CursorPointer),
-	}
+	var btnStyle style.Attr
 	fg := k.Fg
 	switch kind {
 	case buttonPrimary:
-		attrs = append(attrs, style.Background(k.Accent), style.Hover(style.Opacity(0.92)))
+		btnStyle = stBtnPrimary
 		fg = k.AccentInk
 	case buttonGhost:
+		btnStyle = stBtnGhost
 		fg = k.Muted
-		attrs = append(attrs,
-			style.TextColor(k.Muted),
-			style.Hover(style.Background(k.Track), style.TextColor(k.Fg)),
-			style.Pressed(style.Background(k.TrackPressed), style.TextColor(k.Fg)),
-		)
 	case buttonPill:
-		attrs = append(attrs, style.Height(44), style.Padding(0, 34), style.Radius(radiusFull), style.Background(k.Pill), style.Hover(style.Opacity(0.92)))
+		btnStyle = stBtnPill
 		fg = k.PillInk
 	case buttonOnArt:
-		attrs = append(attrs, style.Background(style.RGBA(255, 255, 255, 0.08)), style.BorderWidth(1), style.BorderColor(style.RGBA(247, 235, 246, 0.16)), style.Hover(style.Opacity(0.92)))
+		btnStyle = stBtnOnArt
 	default:
-		attrs = append(attrs, style.Background(k.Raise), style.BorderWidth(1), style.BorderColor(k.Line2), style.Hover(style.Opacity(0.92)))
+		btnStyle = stBtnPlain
 	}
-	b := ui.ButtonBase().Disabled(off).Style(attrs...)
+	b := ui.ButtonBase().Disabled(off).Style(btnStyle)
 	var ghostHot *ui.Signal[bool]
 	if kind == buttonGhost {
 		ghostHot = ui.NewSignal(false)
@@ -578,17 +569,13 @@ func toggle(k *Ink, key string, on *ui.Signal[bool], name string) ui.Element {
 }
 
 // card is the Mole card: large radius, no border.
-func card(k *Ink) ui.Element {
-	return ui.Column().Style(style.Padding(padCard), style.Gap(10), style.Radius(radiusCard), style.Background(k.Raise))
+func card(_ *Ink) ui.Element {
+	return ui.Column().Style(stCard)
 }
 
 // artButton is a solid button in an album's colors, as the hero's Details.
 func artButton(text string, bg, fg style.Color) ui.Element {
-	b := ui.ButtonBase().Style(
-		style.Height(30), style.Padding(0, 12, 0, 12), style.Radius(radiusControl),
-		style.Align(style.Center), style.Justify(style.Center),
-		style.Background(bg), style.Hover(style.Opacity(0.92)), style.Cursor(style.CursorPointer),
-	)
+	b := ui.ButtonBase().Style(stArtBtnBase, style.Background(bg))
 	b.Children(func() {
 		ui.Text(text).Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(fg), style.SingleLine(true))
 	})
@@ -596,11 +583,7 @@ func artButton(text string, bg, fg style.Color) ui.Element {
 }
 
 func artButtonFn(text string, bg, fg func() style.Color) ui.Element {
-	b := ui.ButtonBase().Style(
-		style.Height(30), style.Padding(0, 12, 0, 12), style.Radius(radiusControl),
-		style.Align(style.Center), style.Justify(style.Center),
-		style.Background(bg), style.Hover(style.Opacity(0.92)), style.Cursor(style.CursorPointer),
-	)
+	b := ui.ButtonBase().Style(stArtBtnBase, style.Background(bg))
 	b.Children(func() {
 		ui.Text(text).Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(fg), style.SingleLine(true))
 	})

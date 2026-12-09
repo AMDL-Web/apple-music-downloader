@@ -92,10 +92,7 @@ func (a *App) recordRow(k *Ink, ref domain.ResourceRef, initial *store.Record, c
 			}
 		}
 	})
-	row := ui.Row().Key(a.rowKey(from)).Style(
-		style.Padding(10, 18), style.Gap(14), style.Align(style.Center),
-		style.BorderColor(k.Line), style.BorderWidth(0, 0, 1, 0),
-	).Focusable().Label(func() string {
+	row := ui.Row().Key(a.rowKey(from)).Style(stQueueRow).Focusable().Label(func() string {
 		_ = a.sig.rev.Get()
 		return recordName(*curRecord())
 	})
@@ -133,7 +130,7 @@ func (a *App) recordRow(k *Ink, ref domain.ResourceRef, initial *store.Record, c
 			ui.Text(func() string {
 				_ = a.sig.rev.Get()
 				return recordName(*curRecord())
-			}).Style(style.FontSize(13.5), style.FontWeight(600), style.Ellipsis("…"), style.SingleLine(true))
+			}).Style(stRowTitle)
 			a.rowSubFn(k, func() string {
 				_ = a.sig.rev.Get()
 				return a.recordSub(curRecord())

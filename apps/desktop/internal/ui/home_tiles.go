@@ -662,11 +662,8 @@ func (a *App) songCard(k *Ink, h client.SearchHit, key string, width func() floa
 	}
 
 	card := ui.Row().Key(key).Style(
+		stSongCardBase,
 		mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(width()) }),
-		mygostyle.Height(songHeight), mygostyle.Padding(padTile), mygostyle.PaddingEnd(10),
-		mygostyle.Gap(12), mygostyle.Radius(radiusTile), mygostyle.Align(mygostyle.Center),
-		mygostyle.Background(k.Raise), mygostyle.Hover(mygostyle.Background(k.Raise2)),
-		mygostyle.BorderWidth(1), mygostyle.BorderColor(k.Line),
 	)
 	focusRingWhen(card, radiusTile, func() bool {
 		_ = a.sig.rev.Get()

@@ -449,7 +449,7 @@ func (a *App) trackLine(k *Ink, live *albumLiveCache, initial client.AlbumTrack,
 		style.BorderWidth(0, 0, 1, 0),
 	).Children(func() {
 		row := ui.Row().Style(
-			style.Gap(16), style.Padding(trackPadY, 4), style.Align(style.Center), style.Radius(radiusControl),
+			stTrackRow,
 			style.Background(func() style.Color {
 				_ = a.sig.rev.Get()
 				_, _, _, _, _, m, _, queued, wait, lit := rowState()
