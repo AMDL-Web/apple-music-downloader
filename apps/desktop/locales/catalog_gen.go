@@ -5665,16 +5665,64 @@ func (msgs Messages) SettingsBuiltIn() string {
 	return Catalog.Format(msgs.locale, "settingsBuiltIn", nil)
 }
 
-// SettingsConfigTooltip says "Set in config.yaml; restart to change"
+// SettingsStartup says "Startup"
+// in the language the app shows.
+func SettingsStartup() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStartup() })
+}
+
+// SettingsStartup says "Startup"
+// in the language of msgs.
+func (msgs Messages) SettingsStartup() string {
+	return Catalog.Format(msgs.locale, "settingsStartup", nil)
+}
+
+// SettingsConfigTooltip says "Set at startup; restart to change"
 // in the language the app shows.
 func SettingsConfigTooltip() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsConfigTooltip() })
 }
 
-// SettingsConfigTooltip says "Set in config.yaml; restart to change"
+// SettingsConfigTooltip says "Set at startup; restart to change"
 // in the language of msgs.
 func (msgs Messages) SettingsConfigTooltip() string {
 	return Catalog.Format(msgs.locale, "settingsConfigTooltip", nil)
+}
+
+// SettingsLockedTooltipFile says "Overridden by config.yaml; edit or remove it there to unlock."
+// in the language the app shows.
+func SettingsLockedTooltipFile() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsLockedTooltipFile() })
+}
+
+// SettingsLockedTooltipFile says "Overridden by config.yaml; edit or remove it there to unlock."
+// in the language of msgs.
+func (msgs Messages) SettingsLockedTooltipFile() string {
+	return Catalog.Format(msgs.locale, "settingsLockedTooltipFile", nil)
+}
+
+// SettingsLockedTooltipEnv says "Overridden by an AMDL_* environment variable; unset it and restart to unlock."
+// in the language the app shows.
+func SettingsLockedTooltipEnv() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsLockedTooltipEnv() })
+}
+
+// SettingsLockedTooltipEnv says "Overridden by an AMDL_* environment variable; unset it and restart to unlock."
+// in the language of msgs.
+func (msgs Messages) SettingsLockedTooltipEnv() string {
+	return Catalog.Format(msgs.locale, "settingsLockedTooltipEnv", nil)
+}
+
+// SettingsLockedTooltipCLI says "Pinned by a startup flag; restart without it to unlock."
+// in the language the app shows.
+func SettingsLockedTooltipCLI() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsLockedTooltipCLI() })
+}
+
+// SettingsLockedTooltipCLI says "Pinned by a startup flag; restart without it to unlock."
+// in the language of msgs.
+func (msgs Messages) SettingsLockedTooltipCLI() string {
+	return Catalog.Format(msgs.locale, "settingsLockedTooltipCLI", nil)
 }
 
 // SettingsCantReadFolder says "Can't read this folder: {err}"
@@ -5953,49 +6001,61 @@ func (msgs Messages) StorageConfirmMoveVerb() string {
 	return Catalog.Format(msgs.locale, "storageConfirmMoveVerb", nil)
 }
 
-// SettingsConfigFile says "Configuration file"
+// SettingsConfigFile says "Configuration"
 // in the language the app shows.
 func SettingsConfigFile() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsConfigFile() })
 }
 
-// SettingsConfigFile says "Configuration file"
+// SettingsConfigFile says "Configuration"
 // in the language of msgs.
 func (msgs Messages) SettingsConfigFile() string {
 	return Catalog.Format(msgs.locale, "settingsConfigFile", nil)
 }
 
-// SettingsReloadFromFile says "Reload from file"
+// SettingsSavedInDB says "Saved in amdl.db"
+// in the language the app shows.
+func SettingsSavedInDB() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsSavedInDB() })
+}
+
+// SettingsSavedInDB says "Saved in amdl.db"
+// in the language of msgs.
+func (msgs Messages) SettingsSavedInDB() string {
+	return Catalog.Format(msgs.locale, "settingsSavedInDB", nil)
+}
+
+// SettingsReloadFromFile says "Reload configuration"
 // in the language the app shows.
 func SettingsReloadFromFile() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsReloadFromFile() })
 }
 
-// SettingsReloadFromFile says "Reload from file"
+// SettingsReloadFromFile says "Reload configuration"
 // in the language of msgs.
 func (msgs Messages) SettingsReloadFromFile() string {
 	return Catalog.Format(msgs.locale, "settingsReloadFromFile", nil)
 }
 
-// SettingsNoConfigFile says "This backend keeps no config.yaml: changes last until it restarts."
+// SettingsNoConfigFile says "Changes last until the backend restarts."
 // in the language the app shows.
 func SettingsNoConfigFile() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsNoConfigFile() })
 }
 
-// SettingsNoConfigFile says "This backend keeps no config.yaml: changes last until it restarts."
+// SettingsNoConfigFile says "Changes last until the backend restarts."
 // in the language of msgs.
 func (msgs Messages) SettingsNoConfigFile() string {
 	return Catalog.Format(msgs.locale, "settingsNoConfigFile", nil)
 }
 
-// SettingsConfigNotUsed says "config.yaml was not used: {err}"
+// SettingsConfigNotUsed says "Configuration could not be reloaded: {err}"
 // in the language the app shows.
 func SettingsConfigNotUsed(err string) string {
 	return i18n.Say(func(l string) string { return In(l).SettingsConfigNotUsed(err) })
 }
 
-// SettingsConfigNotUsed says "config.yaml was not used: {err}"
+// SettingsConfigNotUsed says "Configuration could not be reloaded: {err}"
 // in the language of msgs.
 func (msgs Messages) SettingsConfigNotUsed(err string) string {
 	return Catalog.Format(msgs.locale, "settingsConfigNotUsed", map[string]any{"err": err})
@@ -6121,13 +6181,13 @@ func (msgs Messages) SettingsLogsOff() string {
 	return Catalog.Format(msgs.locale, "settingsLogsOff", nil)
 }
 
-// SettingsLogsBufferZero says "logging.buffer_size is 0 · config.yaml"
+// SettingsLogsBufferZero says "logging.buffer_size is 0"
 // in the language the app shows.
 func SettingsLogsBufferZero() string {
 	return i18n.Say(func(l string) string { return In(l).SettingsLogsBufferZero() })
 }
 
-// SettingsLogsBufferZero says "logging.buffer_size is 0 · config.yaml"
+// SettingsLogsBufferZero says "logging.buffer_size is 0"
 // in the language of msgs.
 func (msgs Messages) SettingsLogsBufferZero() string {
 	return Catalog.Format(msgs.locale, "settingsLogsBufferZero", nil)
@@ -9541,13 +9601,13 @@ func (msgs Messages) HookDeleteTitle(name string) string {
 	return Catalog.Format(msgs.locale, "hookDeleteTitle", map[string]any{"name": name})
 }
 
-// HookDeleteBody says "It leaves hooks.yaml and runs no more."
+// HookDeleteBody says "It is removed from amdl.db and runs no more."
 // in the language the app shows.
 func HookDeleteBody() string {
 	return i18n.Say(func(l string) string { return In(l).HookDeleteBody() })
 }
 
-// HookDeleteBody says "It leaves hooks.yaml and runs no more."
+// HookDeleteBody says "It is removed from amdl.db and runs no more."
 // in the language of msgs.
 func (msgs Messages) HookDeleteBody() string {
 	return Catalog.Format(msgs.locale, "hookDeleteBody", nil)

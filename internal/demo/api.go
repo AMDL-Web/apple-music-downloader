@@ -192,7 +192,7 @@ func (b *Backend) stats(w http.ResponseWriter, r *http.Request) {
 func (b *Backend) getConfig(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{"config": b.config, "persisted": true, "pending_restart": b.pendingRestart()})
+	writeJSON(w, http.StatusOK, map[string]any{"config": b.config, "persisted": true, "pending_restart": b.pendingRestart(), "locked_keys": map[string]string{}})
 }
 
 func (b *Backend) testNetwork(w http.ResponseWriter, r *http.Request) {
@@ -269,7 +269,7 @@ func (b *Backend) putConfig(w http.ResponseWriter, r *http.Request) {
 			m[k] = v
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"config": b.config, "persisted": true, "pending_restart": b.pendingRestart()})
+	writeJSON(w, http.StatusOK, map[string]any{"config": b.config, "persisted": true, "pending_restart": b.pendingRestart(), "locked_keys": map[string]string{}})
 }
 
 func (b *Backend) list(w http.ResponseWriter, r *http.Request) {

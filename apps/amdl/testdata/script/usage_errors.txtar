@@ -56,8 +56,10 @@ stderr 'exactly one of --username and --account-id'
 exits 2 amdl serve extra
 exits 2 amdl serve --local --init server.listen=:1
 stderr 'without --local'
-exits 2 amdl serve --listen 127.0.0.1:1
-stderr 'go with --local'
+exits 2 amdl serve --local --db /tmp/test.db
+stderr 'without --local'
+exits 2 amdl serve --background
+stderr 'goes with --local'
 
 # schema's views.
 exits 2 amdl schema download --view huge

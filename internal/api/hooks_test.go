@@ -1,43 +1,65 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"amdl/internal/db"
 	"amdl/internal/hookpreset"
 	"amdl/internal/hooks"
 )
 
-const hooksFile = `enabled: false
-entries:
-  - name: cleanup
-    type: exec
-    events: [job_failed]
-    command: "secret-command --token abc"
-`
+type testDBHooksStore struct {
+	s *db.Store
+}
 
-// hooksServer is a Server whose hook routes write a hooks.yaml in a temporary
-// directory, and the file's path.
-func hooksServer(t *testing.T) (http.Handler, string) {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "hooks.yaml")
-	if err := os.WriteFile(path, []byte(hooksFile), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := hooks.LoadConfig(path)
+func (a testDBHooksStore) LoadHooksState(ctx context.Context) (bool, bool, []hooks.StoredWebhook, error) {
+	enabled, set, rows, err := a.s.LoadHooksState(ctx)
 	if err != nil {
-		t.Fatal(err)
+		return false, false, nil, err
 	}
+	out := make([]hooks.StoredWebhook, len(rows))
+	for i, r := range rows {
+		out[i] = hooks.StoredWebhook{Name: r.Name, Position: r.Position, EntryJSON: r.EntryJSON}
+	}
+	return enabled, set, out, nil
+}
+
+func (a testDBHooksStore) SetHooksEnabled(ctx context.Context, enabled bool) error {
+	return a.s.SetHooksEnabled(ctx, enabled)
+}
+
+func (a testDBHooksStore) UpsertWebhookHook(ctx context.Context, name string, entryJSON []byte) error {
+	return a.s.UpsertWebhookHook(ctx, name, entryJSON)
+}
+
+func (a testDBHooksStore) DeleteWebhookHook(ctx context.Context, name string) (bool, error) {
+	return a.s.DeleteWebhookHook(ctx, name)
+}
+
+var testExecHook = hooks.Entry{
+	Name:    "cleanup",
+	Type:    "exec",
+	Events:  []string{"job_failed"},
+	Command: "secret-command --token abc",
+}
+
+// hooksServer is a Server whose hook routes persist webhooks in SQLite
+// (amdl.db) while keeping testExecHook read-only.
+func hooksServer(t *testing.T) (http.Handler, *db.Store) {
+	t.Helper()
+	deps := fillDeps(t, Deps{})
+	execEntries := []hooks.Entry{testExecHook}
+	cfg, _ := hooks.MergeConfig(false, execEntries, nil)
 	d := hooks.NewDispatcher(cfg, nil, quietLogger)
-	deps := fillDeps(t, Deps{Hooks: hooks.NewEditor(path, d)})
+	deps.Hooks = hooks.NewEditor(testDBHooksStore{s: deps.Store}, execEntries, d)
 	deps.Manager.SetHooks(d)
-	return newServer(t, deps).Routes(), path
+	return newServer(t, deps).Routes(), deps.Store
 }
 
 // GET /hooks lists the dispatcher's entries without their secrets: no
@@ -97,7 +119,7 @@ func TestHooksListingHidesSecrets(t *testing.T) {
 
 func TestHookWritesChangeOnlyWebhooks(t *testing.T) {
 	t.Parallel()
-	routes, path := hooksServer(t)
+	routes, store := hooksServer(t)
 
 	recorder := requestJSON(t, routes, http.MethodPut, "/api/v1/hooks/notify",
 		`{"events":["job_finished"],"url":"https://ntfy.sh/amdl-topic","headers":{"Title":"AMDL"},"body":"{{.job.title}}"}`)
@@ -117,15 +139,19 @@ func TestHookWritesChangeOnlyWebhooks(t *testing.T) {
 	if recorder := requestJSON(t, routes, http.MethodPut, "/api/v1/hooks/notify", `{"enabled":false}`); recorder.Code != http.StatusOK {
 		t.Fatalf("patch: status %d, body %s", recorder.Code, recorder.Body.String())
 	}
-	cfg, err := hooks.LoadConfig(path)
+	_, _, rows, err := store.LoadHooksState(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := cfg.Entries[1]; n.IsEnabled() || n.URL != "https://ntfy.sh/amdl-topic" || n.Headers["Title"] != "AMDL" || n.Body != "{{.job.title}}" {
-		t.Errorf("notify after the patch: %+v", n)
+	if len(rows) != 1 {
+		t.Fatalf("stored webhook count = %d, want 1 (exec must not be in SQLite)", len(rows))
 	}
-	if cfg.Entries[0].Command != "secret-command --token abc" {
-		t.Errorf("the command hook changed: %+v", cfg.Entries[0])
+	n, err := hooks.DecodeEntry(rows[0].EntryJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.IsEnabled() || n.URL != "https://ntfy.sh/amdl-topic" || n.Headers["Title"] != "AMDL" || n.Body != "{{.job.title}}" {
+		t.Errorf("notify after the patch: %+v", n)
 	}
 
 	recorder = requestJSON(t, routes, http.MethodPut, "/api/v1/hooks", `{"enabled":true}`)
@@ -145,7 +171,7 @@ func TestHookWritesChangeOnlyWebhooks(t *testing.T) {
 
 func TestHookWritesRefuseCommandsAndBadEntries(t *testing.T) {
 	t.Parallel()
-	routes, path := hooksServer(t)
+	routes, store := hooksServer(t)
 	for _, c := range []struct {
 		method, path, body string
 		status             int
@@ -164,11 +190,11 @@ func TestHookWritesRefuseCommandsAndBadEntries(t *testing.T) {
 		recorder := requestJSON(t, routes, c.method, c.path, c.body)
 		t.Run(c.method+" "+c.path+" "+c.body, func(t *testing.T) { assertErrorCode(t, recorder, c.status, c.code) })
 	}
-	if raw, _ := os.ReadFile(path); string(raw) != hooksFile {
-		t.Errorf("a refused write changed hooks.yaml:\n%s", raw)
+	if enabled, _, rows, err := store.LoadHooksState(context.Background()); err != nil || enabled || len(rows) != 0 {
+		t.Errorf("refused writes changed SQLite hooks state: enabled=%v rows=%d err=%v", enabled, len(rows), err)
 	}
 
-	// A process without a hooks.yaml path cannot write one.
+	// A Server constructed without Hooks service answers 503.
 	assertErrorCode(t, requestJSON(t, newServer(t, Deps{}).Routes(), http.MethodPut, "/api/v1/hooks", `{"enabled":true}`),
 		http.StatusServiceUnavailable, CodeFeatureUnavailable)
 }
@@ -199,7 +225,7 @@ func TestHookTestReportsTheEndpointsAnswer(t *testing.T) {
 
 func TestAPresetBuildsTheWebhook(t *testing.T) {
 	t.Parallel()
-	routes, path := hooksServer(t)
+	routes, store := hooksServer(t)
 	var presets struct {
 		Presets []hookpreset.Preset `json:"presets"`
 	}
@@ -210,7 +236,7 @@ func TestAPresetBuildsTheWebhook(t *testing.T) {
 	got := make(chan map[string]any, 1)
 	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&body) // a bad body fails the check below
+		_ = json.NewDecoder(r.Body).Decode(&body)
 		got <- body
 	}))
 	defer endpoint.Close()
@@ -220,11 +246,10 @@ func TestAPresetBuildsTheWebhook(t *testing.T) {
 		t.Fatalf("create from a preset: %d %s", recorder.Code, recorder.Body.String())
 	}
 	var entry hooks.ListedEntry
-	_ = json.Unmarshal(recorder.Body.Bytes(), &entry) // checked field by field next
+	_ = json.Unmarshal(recorder.Body.Bytes(), &entry)
 	if entry.Preset != "bark" || len(entry.Events) != 2 || strings.Contains(recorder.Body.String(), "device-1") {
 		t.Errorf("entry from the Bark preset: %s", recorder.Body.String())
 	}
-	// The body the preset wrote renders, sent, as Bark's push asks.
 	if r := requestJSON(t, routes, http.MethodPost, "/api/v1/hooks/phone/test", ""); !strings.Contains(r.Body.String(), `"succeeded":true`) {
 		t.Fatalf("test: %s", r.Body.String())
 	}
@@ -236,9 +261,16 @@ func TestAPresetBuildsTheWebhook(t *testing.T) {
 	if r := requestJSON(t, routes, http.MethodPut, "/api/v1/hooks/phone", `{"url":"`+endpoint.URL+`/other"}`); r.Code != http.StatusOK || strings.Contains(r.Body.String(), `"preset"`) {
 		t.Errorf("a raw write kept the preset: %s", r.Body.String())
 	}
-	cfg, _ := hooks.LoadConfig(path)
-	if cfg.Entries[1].Preset != "" || cfg.Entries[1].Body == "" {
-		t.Errorf("phone after the raw write: %+v", cfg.Entries[1])
+	_, _, rows, err := store.LoadHooksState(context.Background())
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("LoadHooksState = %d rows, %v", len(rows), err)
+	}
+	phone, err := hooks.DecodeEntry(rows[0].EntryJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if phone.Preset != "" || phone.Body == "" {
+		t.Errorf("phone after the raw write: %+v", phone)
 	}
 
 	for _, c := range []struct {

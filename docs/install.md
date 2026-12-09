@@ -147,7 +147,7 @@ decryption and file writes, so it needs no signed-in Apple Music account
 amdl serve
 ```
 
-The first start writes `configs/config.yaml` and `data/` into the current directory and
+The first start creates `data/db/amdl.db` in the current directory and
 serves the API and web console on `http://127.0.0.1:18080`. In a second terminal:
 
 ```bash
@@ -156,10 +156,9 @@ amdl config set simulate.enabled=true
 amdl download <album or song link> --wait
 ```
 
-For another port, start it once with `amdl serve --init server.listen=127.0.0.1:18081`
-(it applies when `serve` creates the config) and set `AMDL_URL` to match. In PowerShell, set each variable on a line of its own, such as
-`$env:AMDL_URL = 'http://127.0.0.1:18080'`. `serve --listen` works with `--local` only;
-a plain `amdl serve` listens on `server.listen` from its config.
+For another port, pass `amdl serve --listen 127.0.0.1:18081` (or set `AMDL_SERVER_LISTEN`)
+and set `AMDL_URL` to match. In PowerShell, set each variable on a line of its own, such as
+`$env:AMDL_URL = 'http://127.0.0.1:18080'`.
 Change other settings with `amdl config set` too. Stop it with Ctrl-C and delete the
 directory when done.
 

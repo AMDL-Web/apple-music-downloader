@@ -13,7 +13,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,13 +20,11 @@ import (
 	"testing"
 	"time"
 
-	"amdl/configs"
 	"amdl/internal/accounts"
 	"amdl/internal/api"
 	"amdl/internal/applelibrary"
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
-	"amdl/internal/db"
 	"amdl/internal/events"
 	"amdl/internal/hooks"
 	"amdl/internal/jobs"
@@ -43,15 +40,26 @@ import (
 
 // Options are what Run needs from its caller.
 type Options struct {
-	// ConfigPath is config.yaml. A missing file is created from the embedded
-	// example (configs.Example).
+	// ConfigPath is the optional config.yaml for bootstrap or file overrides.
+	// A missing file is not an error; runtime settings live in amdl.db.
 	ConfigPath string
-	// Init are values written into config.yaml when Run creates it (amdl
-	// serve --init); see config.EnsureFile for the one that also applies to
-	// an existing file.
+	// Init are values seeded on first start when amdl.db has no saved config
+	// yet (amdl serve --init).
 	Init []config.Seed
-	// HooksPath is hooks.yaml. A missing file disables hooks.
+	// Listen overrides server.listen from CLI flags (--listen).
+	Listen string
+	// DatabasePath overrides database.path from CLI flags (--db) or LocalMode.
+	DatabasePath string
+	// HooksPath is the optional hooks.yaml for read-only exec hooks and
+	// one-time legacy webhook migration. A missing file is not an error.
 	HooksPath string
+	// LocalMode runs the per-user embedded backend (Desktop / amdl serve --local):
+	// never creates config.yaml or hooks.yaml and migrates legacy client files
+	// into amdl.db.
+	LocalMode bool
+	// LocalDownloadsDir and LocalTempDir are first-start defaults in LocalMode.
+	LocalDownloadsDir string
+	LocalTempDir      string
 	// Listener is served when non-nil; otherwise Run listens on server.listen.
 	// Run closes it.
 	Listener net.Listener
@@ -102,38 +110,23 @@ func Run(ctx context.Context, opts Options) (err error) {
 		logOut = os.Stdout
 	}
 	bootstrapLogger := slog.New(slog.NewTextHandler(logOut, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	boot, err := config.EnsureFile(opts.ConfigPath, configs.Example, opts.Init...)
+
+	boot, err := bootstrapState(context.WithoutCancel(ctx), opts, bootstrapLogger)
 	if err != nil {
-		return fmt.Errorf("bootstrap config: %w", err)
+		return err
 	}
-	if boot.Created {
-		bootstrapLogger.Info("created config from example", "path", opts.ConfigPath)
-	}
-	for _, r := range boot.Repaired {
-		bootstrapLogger.Warn("config key on a loopback address that cannot be reached here; rewrote it",
-			"key", r.Key, "was", r.File, "now", r.Seed, "path", opts.ConfigPath)
-	}
-	for _, k := range boot.Kept {
-		// A value the operator chose is fine; a loopback one, such as the
-		// example's wrapper address in a container upgraded from 1.x, most
-		// likely points nowhere.
-		level := slog.LevelInfo
-		if u, err := url.Parse(k.File); err == nil && isLoopbackHost(u.Hostname()) {
-			level = slog.LevelWarn
-		}
-		bootstrapLogger.Log(ctx, level, "config.yaml keeps its own value; --init applies only when the file is created; change it in Settings",
-			"key", k.Key, "value", k.File, "init", k.Seed)
-	}
-	cfg, err := config.Load(opts.ConfigPath)
-	if err != nil {
-		return fmt.Errorf("load config: %w", err)
-	}
+	store := boot.store
+	cfg := boot.cfg
+
 	logSystem, err := logging.NewTo(cfg.Logging, logOut)
 	if err != nil {
+		_ = store.Close()
 		return fmt.Errorf("initialize logging: %w", err)
 	}
 	slog.SetDefault(logSystem.Logger)
 	logger := logSystem.Logger.With("component", "main")
+	defer closeLogged(logger, "close database", store.Close)
+
 	if soft, limit, ok := sysproc.ApplyCgroupMemoryLimit(); ok {
 		logger.Info("applied cgroup memory limit", "soft_limit_bytes", soft, "cgroup_limit_bytes", limit)
 	}
@@ -143,26 +136,40 @@ func Run(ctx context.Context, opts Options) (err error) {
 			err = loggedError{err}
 		}
 	}()
-	logger.Info("logging initialized", "level", cfg.Logging.Level)
-	for _, retired := range config.RetiredKeys(opts.ConfigPath) {
-		logger.Warn("config key is retired and ignored; the next settings save removes it",
+	logger.Info("logging initialized", "level", cfg.Logging.Level, "database", cfg.Database.Path)
+	for _, msg := range boot.migrationNotes {
+		logger.Info(msg)
+	}
+	for _, msg := range boot.migrationWarns {
+		logger.Warn(msg)
+	}
+	for _, ov := range boot.activeEnv {
+		logger.Info("config key overridden by environment variable", "key", ov.Key, "variable", ov.Var)
+	}
+	for _, dropped := range boot.droppedKeys {
+		logger.Warn("dropped removed key while migrating local config.yaml", "key", dropped, "see", config.UpgradeGuide)
+	}
+	for _, retired := range boot.retiredKeys {
+		logger.Warn("config key is retired and ignored",
 			"key", retired.Key, "replacement", retired.Replacement, "see", config.UpgradeGuide)
 	}
+	for _, ignored := range boot.ignoredDBKeys {
+		logger.Warn("ignored unknown or non-editable runtime_config key in database", "key", ignored)
+	}
 	for _, name := range config.UnreadEnv(os.Environ()) {
-		logger.Warn("environment variable is no longer read; set its key in config.yaml",
+		logger.Warn("unrecognized environment variable ignored",
 			"variable", name, "see", config.UpgradeGuide)
 	}
-	// One token provider serves downloads, lookups, wrapper status and library
-	// sync, so all of them pick the same account's media-user-token.
-	tokens := usertoken.New()
-	if err := tokens.LoadManual(usertoken.StoreDir(cfg.Database.Path)); err != nil {
-		logger.Warn("a media-user-token given in the console is unusable; ignoring it", "error", err.Error())
+	if len(boot.ignoredHooks) > 0 {
+		logger.Warn("webhook entries in hooks.yaml are ignored because webhooks are now managed in amdl.db; remove them from hooks.yaml to silence this warning",
+			"webhooks", strings.Join(boot.ignoredHooks, ", "), "path", opts.HooksPath)
+	}
+	for _, name := range boot.hookCollisions {
+		logger.Error("webhook in amdl.db collides with an exec hook of the same name in hooks.yaml; keeping the exec hook and skipping the webhook",
+			"hook", name, "path", opts.HooksPath)
 	}
 
-	hooksCfg, err := hooks.LoadConfig(opts.HooksPath)
-	if err != nil {
-		return fmt.Errorf("load hooks config %s: %w", opts.HooksPath, err)
-	}
+	// Ensure download and temp directories exist using the resolved effective config.
 	if err := os.MkdirAll(cfg.Download.DownloadsDir, 0o755); err != nil {
 		return fmt.Errorf("create downloads dir: %w", err)
 	}
@@ -174,21 +181,28 @@ func Run(ctx context.Context, opts Options) (err error) {
 	// continue their HLS transfer. Safe before any job has started because the
 	// temp dir is single-writer.
 	media.CleanupStaleTemp(cfg.Download.TempDir, logSystem.Logger.With("component", "media"))
-	if err := os.MkdirAll(filepath.Dir(cfg.Database.Path), 0o755); err != nil {
-		return fmt.Errorf("create database dir: %w", err)
-	}
 
-	store, err := db.OpenWith(cfg.Database.Path, db.Options{DownloadsDir: cfg.Download.DownloadsDir})
-	if err != nil {
-		return fmt.Errorf("open database: %w", err)
+	// One token provider serves downloads, lookups, wrapper status and library
+	// sync, so all of them pick the same account's media-user-token.
+	tokens := usertoken.New()
+	if err := tokens.LoadManual(usertoken.StoreDir(cfg.Database.Path)); err != nil {
+		logger.Warn("a media-user-token given in the console is unusable; ignoring it", "error", err.Error())
 	}
-	defer closeLogged(logger, "close database", store.Close)
 
 	hub := events.NewHub()
-	// cfgStore is the live runtime config shared by the API layer and download
-	// pipeline. Process-wide concurrency pools are sized once from this startup
-	// snapshot; runtime-mutable fields are read when each job starts.
-	cfgStore := config.NewFileStore(cfg, opts.ConfigPath)
+	// cfgStore is the live runtime config backed by amdl.db with read-only
+	// startup override layers (CLI > env > optional config.yaml > amdl.db > defaults).
+	cfgStore := config.NewLayeredStore(cfg, config.LayeredStoreOptions{
+		Backend:      store,
+		DBBaseline:   boot.dbBaseline,
+		FilePath:     boot.watchCfgPath,
+		FileExists:   boot.activeCfgPath != "",
+		FileExplicit: boot.fileExplicit,
+		FileCfg:      boot.fileCfg,
+		EnvOverrides: boot.envOverrides,
+		CLIOverrides: boot.cliOverrides,
+	})
+	store.SetDownloadsDir(cfg.Download.DownloadsDir)
 	store.FollowDownloadsDir(func() string { return cfgStore.Get().Download.DownloadsDir })
 	// Resume checkpoints of records deleted or runs gone while the server was
 	// down: nothing resumes them.
@@ -234,7 +248,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	downloader := media.NewDownloader(cfgStore, tokens, catalog, wrapperClient, logSystem.Logger.With("component", "media"))
 	qualityService := media.NewQualityService(downloader)
 	manager := jobs.NewManager(store, hub, downloader, cfg.Download.MaxRunningJobs, logSystem.Logger.With("component", "jobs"))
-	hookDispatcher := hooks.NewDispatcher(hooksCfg, manager.Event, logSystem.Logger.With("component", "hooks"))
+	hookDispatcher := hooks.NewDispatcher(boot.hooksCfg, manager.Event, logSystem.Logger.With("component", "hooks"))
 	manager.SetHooks(hookDispatcher)
 	manager.SetConfig(cfgStore.Get)
 	manager.SetCatalog(downloader)
@@ -285,10 +299,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	httpHandlerCtx, cancelHTTPHandlers := context.WithCancel(context.Background())
 	defer cancelHTTPHandlers()
 	var activeHTTPHandlers sync.WaitGroup
-	var hooksEditor api.HooksService
-	if opts.HooksPath != "" {
-		hooksEditor = hooks.NewEditor(opts.HooksPath, hookDispatcher)
-	}
+	hooksEditor := hooks.NewEditor(dbHooksStore{s: store}, boot.execHooks, hookDispatcher)
 	// POST /api/v1/system/restart signals here; the wait below then stops
 	// everything and Run returns ErrRestart for its caller to run it again.
 	restart := make(chan struct{}, 1)
@@ -358,7 +369,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 	select {
 	case <-ctx.Done():
 	case <-restart:
-		logger.Info("restarting: stopping, then starting again from config.yaml")
+		logger.Info("restarting: stopping, then starting again from amdl.db")
 		runErr = ErrRestart
 	case err := <-serveErr:
 		// Serve returns only on failure until Shutdown has been called.
@@ -399,12 +410,4 @@ func closeLogged(logger *slog.Logger, what string, closeFn func() error) {
 	if err := closeFn(); err != nil {
 		logger.Error(what, "error", err)
 	}
-}
-
-func isLoopbackHost(host string) bool {
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }

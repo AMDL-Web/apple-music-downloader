@@ -1,0 +1,491 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"amdl/configs"
+	"amdl/internal/config"
+	"amdl/internal/db"
+)
+
+func discardBootLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+func legacyV2Example() []byte {
+	return []byte(strings.Replace(string(configs.Example), "# AMDL configuration reference.", "# Configuration example.", 1))
+}
+
+func TestBootstrapMigratesExampleHeaderConfigAndSlimsToBootstrapOnly(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	cfgPath := filepath.Join(root, "configs", "config.yaml")
+	dbPath := filepath.Join(root, "db", "amdl.db")
+	dlDir := filepath.Join(root, "downloads")
+	tmpDir := filepath.Join(root, "tmp")
+
+	// Simulate an existing pre-SQLite install created from v2 config.example.yaml.
+	_, err := config.EnsureFile(cfgPath, legacyV2Example(),
+		config.Seed{Key: "server.listen", Value: ":19080"},
+		config.Seed{Key: "database.path", Value: dbPath},
+		config.Seed{Key: "download.downloads_dir", Value: dlDir},
+		config.Seed{Key: "download.temp_dir", Value: tmpDir},
+		config.Seed{Key: "simulate.enabled", Value: "true"},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := bootstrapState(context.Background(), Options{ConfigPath: cfgPath}, discardBootLogger())
+	if err != nil {
+		t.Fatalf("bootstrapState: %v", err)
+	}
+	defer res.store.Close()
+
+	if !res.cfg.Simulate.Enabled {
+		t.Fatal("expected simulate.enabled=true migrated from legacy config.yaml")
+	}
+	if res.cfg.Server.Listen != ":19080" || res.cfg.Database.Path != dbPath {
+		t.Fatalf("bootstrap keys = (%q, %q), want (:19080, %q)", res.cfg.Server.Listen, res.cfg.Database.Path, dbPath)
+	}
+	// Backup exists.
+	if _, err := os.Stat(cfgPath + ".migrated"); err != nil {
+		t.Fatalf("expected backup %s.migrated: %v", cfgPath, err)
+	}
+	// Slimmed config.yaml holds only bootstrap keys, so ZERO editable keys are locked.
+	if res.fileExplicit["simulate.enabled"] || res.fileExplicit["download.downloads_dir"] {
+		t.Fatalf("editable keys must not remain locked after slimming: %v", res.fileExplicit)
+	}
+	if !res.fileExplicit["server.listen"] || !res.fileExplicit["database.path"] {
+		t.Fatalf("non-default bootstrap keys should remain in slimmed config.yaml: %v", res.fileExplicit)
+	}
+	slimRaw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(slimRaw), "simulate:") {
+		t.Fatalf("slimmed config.yaml still contains runtime section:\n%s", slimRaw)
+	}
+}
+
+func TestBootstrapCrashRetryBetweenDBCommitAndSlimming(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	cfgPath := filepath.Join(root, "configs", "config.yaml")
+	dbPath := filepath.Join(root, "db", "amdl.db")
+
+	_, err := config.EnsureFile(cfgPath, legacyV2Example(),
+		config.Seed{Key: "database.path", Value: dbPath},
+		config.Seed{Key: "download.downloads_dir", Value: filepath.Join(root, "downloads")},
+		config.Seed{Key: "download.temp_dir", Value: filepath.Join(root, "tmp")},
+		config.Seed{Key: "download.max_attempts", Value: "7"},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate a crash right after ImportLegacyConfig committed but before
+	// config.yaml was slimmed on disk.
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	store, err := db.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ImportLegacyConfig(context.Background(), map[string]json.RawMessage{
+		"download.max_attempts": json.RawMessage(`7`),
+	}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	_ = store.Close()
+
+	res, err := bootstrapState(context.Background(), Options{ConfigPath: cfgPath}, discardBootLogger())
+	if err != nil {
+		t.Fatalf("bootstrapState on crash retry: %v", err)
+	}
+	defer res.store.Close()
+
+	if res.cfg.Download.MaxAttempts != 7 {
+		t.Fatalf("max_attempts = %d, want 7", res.cfg.Download.MaxAttempts)
+	}
+	if res.fileExplicit["download.max_attempts"] {
+		t.Fatalf("crash retry should finish slimming so max_attempts is not file-locked: %v", res.fileExplicit)
+	}
+	if _, err := os.Stat(cfgPath + ".migrated"); err != nil {
+		t.Fatalf("expected .migrated backup after retry: %v", err)
+	}
+}
+
+func TestBootstrapMigratesHooksAndProtectsExecEntries(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("webhooks-only hooks.yaml archived to .migrated", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		hooksPath := filepath.Join(root, "hooks.yaml")
+		dbPath := filepath.Join(root, "amdl.db")
+		yamlBody := `enabled: true
+entries:
+  - name: notify
+    type: webhook
+    events: [job_finished]
+    url: "https://example.com/hook"
+`
+		if err := os.WriteFile(hooksPath, []byte(yamlBody), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res, err := bootstrapState(ctx, Options{
+			DatabasePath: dbPath,
+			HooksPath:    hooksPath,
+		}, discardBootLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.store.Close()
+
+		if !res.hooksCfg.Enabled || len(res.hooksCfg.Entries) != 1 || res.hooksCfg.Entries[0].Name != "notify" {
+			t.Fatalf("hooksCfg = %+v, want enabled with notify webhook", res.hooksCfg)
+		}
+		if _, err := os.Stat(hooksPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("webhooks-only hooks.yaml should be archived, stat err = %v", err)
+		}
+		if _, err := os.Stat(hooksPath + ".migrated"); err != nil {
+			t.Fatalf("expected hooks.yaml.migrated backup: %v", err)
+		}
+	})
+
+	t.Run("mixed exec and webhook keeps hooks.yaml for exec only and detects collisions", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		hooksPath := filepath.Join(root, "hooks.yaml")
+		dbPath := filepath.Join(root, "amdl.db")
+		yamlBody := `enabled: true
+entries:
+  - name: tag
+    type: exec
+    events: [job_finished]
+    command: "/bin/true"
+  - name: notify
+    type: webhook
+    events: [job_finished]
+    url: "https://example.com/hook"
+`
+		if err := os.WriteFile(hooksPath, []byte(yamlBody), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res1, err := bootstrapState(ctx, Options{DatabasePath: dbPath, HooksPath: hooksPath}, discardBootLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res1.execHooks) != 1 || len(res1.hooksCfg.Entries) != 2 {
+			t.Fatalf("first boot: exec=%d total=%d", len(res1.execHooks), len(res1.hooksCfg.Entries))
+		}
+		// Verify exec hook did NOT enter SQLite webhook_hooks table.
+		_, _, stored, err := res1.store.LoadHooksState(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(stored) != 1 || stored[0].Name != "notify" {
+			t.Fatalf("stored webhooks = %+v, want only [notify] (never exec)", stored)
+		}
+		_ = res1.store.Close()
+
+		// Second start: replace notify webhook with exec notify + another stale webhook
+		// to verify exec wins on name collision and stale webhook in hooks.yaml is ignored with warning.
+		yamlColliding := `enabled: true
+entries:
+  - name: tag
+    type: exec
+    events: [job_finished]
+    command: "/bin/true"
+  - name: notify
+    type: exec
+    events: [job_finished]
+    command: "/bin/echo override"
+  - name: stale
+    type: webhook
+    events: [job_finished]
+    url: "https://example.com/stale"
+`
+		if err := os.WriteFile(hooksPath, []byte(yamlColliding), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res2, err := bootstrapState(ctx, Options{DatabasePath: dbPath, HooksPath: hooksPath}, discardBootLogger())
+		if err != nil {
+			t.Fatalf("second boot should not fail on exec/webhook name collision: %v", err)
+		}
+		defer res2.store.Close()
+		if len(res2.hookCollisions) != 1 || res2.hookCollisions[0] != "notify" {
+			t.Fatalf("hookCollisions = %v, want [notify]", res2.hookCollisions)
+		}
+		if len(res2.ignoredHooks) != 1 || res2.ignoredHooks[0] != "stale" {
+			t.Fatalf("ignoredHooks = %v, want [stale]", res2.ignoredHooks)
+		}
+		// Both active entries are exec hooks (notify webhook skipped in favor of exec).
+		for _, e := range res2.hooksCfg.Entries {
+			if e.Name == "notify" && e.Type != "exec" {
+				t.Fatalf("notify entry = %+v, want exec winning collision", e)
+			}
+		}
+	})
+}
+
+func TestBootstrapHandWrittenPartialConfigLocksOnlyExplicitKeys(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	cfgPath := filepath.Join(root, "config.yaml")
+	dbPath := filepath.Join(root, "amdl.db")
+	// Hand-written partial config without any generated header.
+	if err := os.WriteFile(cfgPath, []byte("catalog:\n  proxy: \"socks5://warp:1080\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := bootstrapState(context.Background(), Options{
+		ConfigPath:   cfgPath,
+		DatabasePath: dbPath,
+	}, discardBootLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.store.Close()
+
+	if res.cfg.Catalog.Proxy != "socks5://warp:1080" {
+		t.Fatalf("catalog.proxy = %q, want socks5://warp:1080", res.cfg.Catalog.Proxy)
+	}
+	if !res.fileExplicit["catalog.proxy"] || res.fileExplicit["logging.level"] {
+		t.Fatalf("fileExplicit = %v, want only catalog.proxy", res.fileExplicit)
+	}
+	// Hand-written override keys must NOT leak into runtime_config in amdl.db.
+	dbEntries, err := res.store.LoadRuntimeConfig(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, leaked := dbEntries["catalog.proxy"]; leaked {
+		t.Fatal("hand-written config.yaml override leaked into amdl.db")
+	}
+}
+
+func TestBootstrapLocalModeHandWrittenConfigNotImported(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root := t.TempDir()
+	cfgPath := filepath.Join(root, "config.yaml")
+	dbPath := filepath.Join(root, "amdl.db")
+	// Hand-written partial config in LocalMode carrying a secret token.
+	yamlBody := "wrapper:\n  address: \"http://127.0.0.1:12340\"\n  token: \"secret-file-token\"\n"
+	if err := os.WriteFile(cfgPath, []byte(yamlBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := bootstrapState(ctx, Options{
+		ConfigPath:        cfgPath,
+		DatabasePath:      dbPath,
+		LocalMode:         true,
+		LocalDownloadsDir: filepath.Join(root, "downloads"),
+		LocalTempDir:      filepath.Join(root, "tmp"),
+	}, discardBootLogger())
+	if err != nil {
+		t.Fatalf("bootstrapState(LocalMode): %v", err)
+	}
+	defer res.store.Close()
+
+	if res.cfg.Wrapper.Token != "secret-file-token" {
+		t.Fatalf("effective wrapper.token = %q, want secret-file-token", res.cfg.Wrapper.Token)
+	}
+	if !res.fileExplicit["wrapper.token"] {
+		t.Fatalf("fileExplicit should lock wrapper.token, got %v", res.fileExplicit)
+	}
+	if _, err := os.Stat(cfgPath); err != nil {
+		t.Fatalf("hand-written config.yaml in LocalMode was deleted: %v", err)
+	}
+	dbEntries, err := res.store.LoadRuntimeConfig(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(dbEntries["wrapper.token"]); got != "" && got != `""` {
+		t.Fatalf("hand-written wrapper.token leaked into amdl.db: %s", got)
+	}
+}
+
+func TestBootstrapInvalidInitDoesNotCommitInitialized(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root := t.TempDir()
+	dbPath := filepath.Join(root, "amdl.db")
+
+	// First start with an invalid --init value must fail without marking
+	// config_initialized or writing the invalid value to SQLite.
+	_, err := bootstrapState(ctx, Options{
+		DatabasePath: dbPath,
+		Init:         []config.Seed{{Key: "logging.level", Value: "verbose"}},
+	}, discardBootLogger())
+	if err == nil {
+		t.Fatal("expected invalid --init logging.level=verbose to fail")
+	}
+
+	// Retry with a valid --init value must succeed and apply the seed.
+	res, err := bootstrapState(ctx, Options{
+		DatabasePath: dbPath,
+		Init:         []config.Seed{{Key: "logging.level", Value: "debug"}},
+	}, discardBootLogger())
+	if err != nil {
+		t.Fatalf("retry with valid --init failed: %v", err)
+	}
+	defer res.store.Close()
+	if res.cfg.Logging.Level != "debug" {
+		t.Fatalf("logging.level after retry = %q, want debug", res.cfg.Logging.Level)
+	}
+}
+
+func TestBootstrapPartialConfigValidatedAfterMergingWithDB(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root := t.TempDir()
+	cfgPath := filepath.Join(root, "config.yaml")
+	dbPath := filepath.Join(root, "amdl.db")
+
+	// Pre-populate amdl.db with simulate.max_speed_kbps = 10000.
+	store, err := db.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SeedInitialConfig(ctx, map[string]json.RawMessage{
+		"simulate.max_speed_kbps": json.RawMessage(`10000`),
+	}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	_ = store.Close()
+
+	// Hand-written partial config.yaml sets min_speed_kbps=5000 (above default
+	// max_speed_kbps=4096, but valid once merged with DB's 10000).
+	if err := os.WriteFile(cfgPath, []byte("simulate:\n  min_speed_kbps: 5000\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := bootstrapState(ctx, Options{
+		ConfigPath:   cfgPath,
+		DatabasePath: dbPath,
+	}, discardBootLogger())
+	if err != nil {
+		t.Fatalf("bootstrapState with cross-layer simulate speeds: %v", err)
+	}
+	defer res.store.Close()
+	if res.cfg.Simulate.MinSpeedKBps != 5000 || res.cfg.Simulate.MaxSpeedKBps != 10000 {
+		t.Fatalf("simulate speeds = (%d, %d), want (5000, 10000)", res.cfg.Simulate.MinSpeedKBps, res.cfg.Simulate.MaxSpeedKBps)
+	}
+}
+
+func TestBootstrapAlternateDBKeepsLegacyFilesIntactForOriginalDB(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root := t.TempDir()
+	cfgPath := filepath.Join(root, "configs", "config.yaml")
+	hooksPath := filepath.Join(root, "configs", "hooks.yaml")
+	origDB := filepath.Join(root, "orig", "amdl.db")
+	altDB := filepath.Join(root, "alt", "test.db")
+
+	_, err := config.EnsureFile(cfgPath, legacyV2Example(),
+		config.Seed{Key: "database.path", Value: origDB},
+		config.Seed{Key: "download.max_attempts", Value: "8"},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hooksYAML := "enabled: true\nentries:\n  - name: notify\n    type: webhook\n    events: [job_finished]\n    url: \"https://example.com/hook\"\n"
+	if err := os.WriteFile(hooksPath, []byte(hooksYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// First upgraded run targets an alternate DB via --db: legacy YAML files
+	// must stay intact on disk so the original DB can still migrate them.
+	altRes, err := bootstrapState(ctx, Options{
+		ConfigPath:   cfgPath,
+		HooksPath:    hooksPath,
+		DatabasePath: altDB,
+	}, discardBootLogger())
+	if err != nil {
+		t.Fatalf("alternate DB start: %v", err)
+	}
+	_ = altRes.store.Close()
+
+	if _, err := os.Stat(cfgPath); err != nil {
+		t.Fatalf("alternate DB start removed/moved config.yaml: %v", err)
+	}
+	if _, err := os.Stat(hooksPath); err != nil {
+		t.Fatalf("alternate DB start removed/moved hooks.yaml: %v", err)
+	}
+
+	// Subsequent normal start against the original DB migrates both cleanly.
+	origRes, err := bootstrapState(ctx, Options{
+		ConfigPath: cfgPath,
+		HooksPath:  hooksPath,
+	}, discardBootLogger())
+	if err != nil {
+		t.Fatalf("original DB start: %v", err)
+	}
+	defer origRes.store.Close()
+	if origRes.cfg.Download.MaxAttempts != 8 {
+		t.Fatalf("original DB max_attempts = %d, want 8", origRes.cfg.Download.MaxAttempts)
+	}
+	if !origRes.hooksCfg.Enabled || len(origRes.hooksCfg.Entries) != 1 || origRes.hooksCfg.Entries[0].Name != "notify" {
+		t.Fatalf("original DB hooks = %+v, want notify webhook", origRes.hooksCfg)
+	}
+}
+
+func TestBootstrapInvalidLegacyMigrationAllowsFixAndRetry(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root := t.TempDir()
+	cfgPath := filepath.Join(root, "configs", "config.yaml")
+	dbPath := filepath.Join(root, "db", "amdl.db")
+
+	badYAML := "# Managed by the amdl backend: test\ndatabase:\n  path: \"" + filepath.ToSlash(dbPath) + "\"\ndownload:\n  cover_format: \"webp\"\n"
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, []byte(badYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bootstrapState(ctx, Options{ConfigPath: cfgPath}, discardBootLogger()); err == nil {
+		t.Fatal("expected invalid legacy config.yaml to fail validation")
+	}
+	if _, err := os.Stat(cfgPath); err != nil {
+		t.Fatalf("failed migration should not archive/remove config.yaml: %v", err)
+	}
+
+	// Fixing cover_format and retrying must import cleanly.
+	goodYAML := strings.Replace(badYAML, `"webp"`, `"png"`, 1)
+	if err := os.WriteFile(cfgPath, []byte(goodYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := bootstrapState(ctx, Options{ConfigPath: cfgPath}, discardBootLogger())
+	if err != nil {
+		t.Fatalf("retry after fixing legacy YAML failed: %v", err)
+	}
+	defer res.store.Close()
+	if res.cfg.Download.CoverFormat != "png" {
+		t.Fatalf("cover_format after retry = %q, want png", res.cfg.Download.CoverFormat)
+	}
+}
+
+func TestSameFilePathOSCaseInsensitivity(t *testing.T) {
+	t.Parallel()
+	if !sameFilePathOS(`C:/Users/Alice/AMDL/amdl.db`, `c:/users/alice/amdl/amdl.db`, true) {
+		t.Fatal("expected Windows case-insensitive paths to match")
+	}
+	if sameFilePathOS(`/srv/AMDL/amdl.db`, `/srv/amdl/amdl.db`, false) {
+		t.Fatal("expected case-sensitive POSIX paths not to match")
+	}
+}

@@ -2,6 +2,7 @@ package config
 
 import (
 	"runtime"
+	"slices"
 	"time"
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
@@ -22,6 +23,17 @@ type Config struct {
 	LibrarySync LibrarySyncConfig `yaml:"library_sync" json:"library_sync"`
 	// AppleLibrary follows LibrarySync for the same reason.
 	AppleLibrary AppleLibraryConfig `yaml:"apple_library" json:"apple_library"`
+}
+
+// Clone returns a deep copy of c so callers can mutate slice fields (for
+// example during JSON unmarshaling) without aliasing another snapshot's
+// backing arrays.
+func (c Config) Clone() Config {
+	c.Download.QualityPriority = slices.Clone(c.Download.QualityPriority)
+	c.Download.MotionCoverFiles = slices.Clone(c.Download.MotionCoverFiles)
+	c.Download.LyricsFiles = slices.Clone(c.Download.LyricsFiles)
+	c.Download.LyricsExtras = slices.Clone(c.Download.LyricsExtras)
+	return c
 }
 
 // AppleLibraryConfig schedules the sync that keeps a local copy of the

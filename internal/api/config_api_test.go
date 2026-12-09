@@ -285,3 +285,184 @@ func TestUpdateConfigRejectsBadInput(t *testing.T) {
 		})
 	}
 }
+
+func TestLayeredConfigLockedKeysAPI(t *testing.T) {
+	t.Parallel()
+	deps := fillDeps(t, Deps{})
+	envEntries, _, err := config.LoadEnv([]string{
+		"AMDL_CATALOG_PROXY=socks5://warp:1080",
+		"AMDL_WRAPPER_TOKEN=env-secret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, err := config.ApplyOverrideEntries(config.Default(), envEntries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgStore := config.NewLayeredStore(live, config.LayeredStoreOptions{
+		Backend:      deps.Store,
+		DBBaseline:   config.Default(),
+		EnvOverrides: envEntries,
+	})
+	deps.Config = cfgStore
+	routes := newServer(t, deps).Routes()
+
+	get := requestJSON(t, routes, http.MethodGet, "/api/v1/config", "")
+	if get.Code != http.StatusOK {
+		t.Fatalf("GET /config = %d %s", get.Code, get.Body.String())
+	}
+	var resp struct {
+		Persisted  bool              `json:"persisted"`
+		LockedKeys map[string]string `json:"locked_keys"`
+	}
+	if err := json.Unmarshal(get.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !resp.Persisted || resp.LockedKeys["catalog.proxy"] != config.LockEnv || resp.LockedKeys["wrapper.token"] != config.LockEnv {
+		t.Fatalf("GET /config = %+v", resp)
+	}
+
+	putOK := requestJSON(t, routes, http.MethodPut, "/api/v1/config",
+		`{"catalog":{"proxy":"socks5://warp:1080","default_storefront":"jp"},"wrapper":{"token":"..."}}`)
+	if putOK.Code != http.StatusOK {
+		t.Fatalf("PUT with unchanged locked keys = %d %s", putOK.Code, putOK.Body.String())
+	}
+	if got := cfgStore.Get().Catalog.DefaultStorefront; got != "jp" {
+		t.Fatalf("default_storefront = %q, want jp", got)
+	}
+	dbEntries, err := deps.Store.LoadRuntimeConfig(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, leaked := dbEntries["wrapper.token"]; leaked {
+		t.Fatal("env-locked wrapper.token leaked into SQLite")
+	}
+	if string(dbEntries["catalog.default_storefront"]) != `"jp"` {
+		t.Fatalf("SQLite default_storefront = %s, want \"jp\"", dbEntries["catalog.default_storefront"])
+	}
+
+	putBad := requestJSON(t, routes, http.MethodPut, "/api/v1/config", `{"catalog":{"proxy":"socks5://other:1080"}}`)
+	assertErrorCode(t, putBad, http.StatusUnprocessableEntity, CodeConfigKeyNotMutable)
+	if !strings.Contains(putBad.Body.String(), `"locked_by"`) || !strings.Contains(putBad.Body.String(), `"env"`) {
+		t.Fatalf("error body missing locked_by/env: %s", putBad.Body.String())
+	}
+
+	reload := requestJSON(t, routes, http.MethodPost, "/api/v1/config/reload", "")
+	if reload.Code != http.StatusOK || strings.Contains(reload.Body.String(), "reload_error") {
+		t.Fatalf("POST /config/reload without file = %d %s", reload.Code, reload.Body.String())
+	}
+}
+
+func TestUpdateConfigReorderingEqualLengthSlicePersistsAndRespectsLocks(t *testing.T) {
+	t.Parallel()
+	deps := fillDeps(t, Deps{})
+	base := config.Default()
+	cfgStore := config.NewLayeredStore(base, config.LayeredStoreOptions{
+		Backend:    deps.Store,
+		DBBaseline: base,
+	})
+	deps.Config = cfgStore
+	routes := newServer(t, deps).Routes()
+
+	put := requestJSON(t, routes, http.MethodPut, "/api/v1/config", `{"download":{"quality_priority":["aac","alac"]}}`)
+	if put.Code != http.StatusOK {
+		t.Fatalf("PUT reorder quality_priority = %d %s", put.Code, put.Body.String())
+	}
+	if got := cfgStore.Get().Download.QualityPriority; len(got) != 2 || got[0] != "aac" || got[1] != "alac" {
+		t.Fatalf("live quality_priority = %v, want [aac alac]", got)
+	}
+	dbEntries, err := deps.Store.LoadRuntimeConfig(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(dbEntries["download.quality_priority"]) != `["aac","alac"]` {
+		t.Fatalf("persisted quality_priority = %s, want [\"aac\",\"alac\"]", dbEntries["download.quality_priority"])
+	}
+
+	envEntries, _, err := config.LoadEnv([]string{"AMDL_DOWNLOAD_QUALITY_PRIORITY=alac,aac"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockedLive, err := config.ApplyOverrideEntries(config.Default(), envEntries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockedStore := config.NewLayeredStore(lockedLive, config.LayeredStoreOptions{
+		Backend:      deps.Store,
+		DBBaseline:   config.Default(),
+		EnvOverrides: envEntries,
+	})
+	deps.Config = lockedStore
+	lockedRoutes := newServer(t, deps).Routes()
+
+	putLocked := requestJSON(t, lockedRoutes, http.MethodPut, "/api/v1/config", `{"download":{"quality_priority":["aac","alac"]}}`)
+	assertErrorCode(t, putLocked, http.StatusUnprocessableEntity, CodeConfigKeyNotMutable)
+	if got := lockedStore.Get().Download.QualityPriority; len(got) != 2 || got[0] != "alac" || got[1] != "aac" {
+		t.Fatalf("rejected reorder mutated live snapshot: %v", got)
+	}
+}
+
+func TestLayeredConfigClampedEnvOverrideAllowsUnrelatedPUT(t *testing.T) {
+	t.Parallel()
+	deps := fillDeps(t, Deps{})
+	envEntries, _, err := config.LoadEnv([]string{"AMDL_DOWNLOAD_MAX_RUNNING_JOBS=33"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, err := config.ApplyOverrideEntries(config.Default(), envEntries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.ClampLimits(&live)
+	cfgStore := config.NewLayeredStore(live, config.LayeredStoreOptions{
+		Backend:      deps.Store,
+		DBBaseline:   config.Default(),
+		EnvOverrides: envEntries,
+	})
+	deps.Config = cfgStore
+	routes := newServer(t, deps).Routes()
+
+	put := requestJSON(t, routes, http.MethodPut, "/api/v1/config", `{"logging":{"level":"debug"}}`)
+	if put.Code != http.StatusOK {
+		t.Fatalf("PUT with clamped env override = %d %s", put.Code, put.Body.String())
+	}
+	if got := cfgStore.Get().Logging.Level; got != "debug" {
+		t.Fatalf("logging.level = %q, want debug", got)
+	}
+	if got := cfgStore.Saved().Download.MaxRunningJobs; got != 32 {
+		t.Fatalf("Saved max_running_jobs = %d, want clamped 32", got)
+	}
+}
+
+func TestLayeredConfigSavePublishesRuntimeOverridesAndGuardsDBFallback(t *testing.T) {
+	t.Parallel()
+	deps := fillDeps(t, Deps{})
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+	base := config.Default()
+	cfgStore := config.NewLayeredStore(base, config.LayeredStoreOptions{
+		Backend:    deps.Store,
+		DBBaseline: base,
+		FilePath:   cfgPath,
+		FileExists: false,
+	})
+	deps.Config = cfgStore
+	routes := newServer(t, deps).Routes()
+
+	if err := os.WriteFile(cfgPath, []byte("download:\n  disc_folder_format: \"CD{DiscNumber}\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	putDependent := requestJSON(t, routes, http.MethodPut, "/api/v1/config",
+		`{"download":{"library_path_format":"library/{AlbumName}/{TrackNumber:02d}. {SongName}"}}`)
+	assertErrorCode(t, putDependent, http.StatusUnprocessableEntity, CodeInvalidConfig)
+
+	putOK := requestJSON(t, routes, http.MethodPut, "/api/v1/config", `{"logging":{"level":"debug"}}`)
+	if putOK.Code != http.StatusOK {
+		t.Fatalf("PUT independent key = %d %s", putOK.Code, putOK.Body.String())
+	}
+	if got := cfgStore.Get(); got.Logging.Level != "debug" || got.Download.DiscFolderFormat != "CD{DiscNumber}" {
+		t.Fatalf("live config after save = level:%q disc:%q, want debug and CD{DiscNumber}", got.Logging.Level, got.Download.DiscFolderFormat)
+	}
+}

@@ -5254,9 +5254,17 @@ components:
         persisted:
           type: boolean
           description: >-
-            Whether the configuration store has a persisted file. Always true in a
-            normal deployment: changes made through PUT are written back to
-            configs/config.yaml and still apply after a restart.
+            Whether the configuration store persists updates across restarts
+            (amdl.db in normal deployments).
+        locked_keys:
+          type: object
+          additionalProperties:
+            type: string
+            enum: [file, env, cli]
+          description: >-
+            Editable dotted keys currently pinned by an active startup override
+            layer ("file", "env", or "cli") and therefore read-only through
+            PUT /api/v1/config. Omitted when no key is locked.
         reload_error:
           type: string
           description: >-

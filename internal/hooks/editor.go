@@ -1,37 +1,54 @@
 package hooks
 
 import (
-	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
+	"slices"
 	"sync"
 	"time"
-
-	"gopkg.in/yaml.v3"
 
 	"amdl/internal/domain"
 )
 
-// Editor changes hooks.yaml from the API: the master switch and the webhook
-// entries, one at a time. Command (exec) entries are only read: adding,
-// changing, removing or running one through the API is refused (ErrReadOnly),
-// so a command runs only where someone wrote it into the file. Each write
-// re-reads the file, edits its YAML tree in place so the other entries and
-// the comments stay, validates the result as a startup would, writes it and
-// hands it to the dispatcher, so it applies to the next event.
-type Editor struct {
-	path string
-	d    *Dispatcher
-	mu   sync.Mutex
+// StoredWebhook is one persisted webhook row in amdl.db.
+type StoredWebhook struct {
+	Name      string
+	Position  int
+	EntryJSON json.RawMessage
 }
 
-// NewEditor returns an Editor of the hooks.yaml at path that applies each
-// write to d.
-func NewEditor(path string, d *Dispatcher) *Editor {
-	return &Editor{path: path, d: d}
+// Store persists the hooks master switch and webhook entries in SQLite
+// (amdl.db). Command (exec) hooks are never stored here.
+type Store interface {
+	LoadHooksState(ctx context.Context) (enabled bool, enabledSet bool, webhooks []StoredWebhook, err error)
+	SetHooksEnabled(ctx context.Context, enabled bool) error
+	UpsertWebhookHook(ctx context.Context, name string, entryJSON []byte) error
+	DeleteWebhookHook(ctx context.Context, name string) (bool, error)
+}
+
+// Editor manages the hooks master switch and webhook entries in SQLite
+// (amdl.db) and keeps the Dispatcher synchronized. Command (exec) entries
+// loaded from a local hooks.yaml are held read-only: adding, changing,
+// removing or testing one through the API is refused with ErrReadOnly.
+type Editor struct {
+	store       Store
+	execEntries []Entry
+	d           *Dispatcher
+	mu          sync.Mutex
+}
+
+// NewEditor returns an Editor backed by store, preserving execEntries as
+// immutable read-only command hooks, and applying every write to d.
+func NewEditor(store Store, execEntries []Entry, d *Dispatcher) *Editor {
+	ro := make([]Entry, 0, len(execEntries))
+	for _, e := range execEntries {
+		if e.Type == typeExec {
+			ro = append(ro, e)
+		}
+	}
+	return &Editor{store: store, execEntries: ro, d: d}
 }
 
 var (
@@ -41,14 +58,14 @@ var (
 	ErrReadOnly = errors.New("command hooks are edited in hooks.yaml itself")
 )
 
-// FileError is a hooks.yaml on disk that does not load; nothing is written
-// until it is fixed.
+// FileError is kept for API error-mapping compatibility when a hooks file on
+// disk fails to load.
 type FileError struct{ Err error }
 
 func (e *FileError) Error() string { return "hooks.yaml does not load: " + e.Err.Error() }
 func (e *FileError) Unwrap() error { return e.Err }
 
-// InvalidError is a write whose result would not load.
+// InvalidError is a write whose result fails hook validation.
 type InvalidError struct{ Err error }
 
 func (e *InvalidError) Error() string { return e.Err.Error() }
@@ -104,106 +121,138 @@ func (p WebhookPatch) apply(e *Entry) {
 	}
 }
 
-// SetEnabled sets the master switch.
+func (ed *Editor) isExec(name string) bool {
+	return slices.ContainsFunc(ed.execEntries, func(e Entry) bool { return e.Name == name })
+}
+
+func (ed *Editor) loadLocked(ctx context.Context) (bool, []Entry, error) {
+	enabled, _, rows, err := ed.store.LoadHooksState(ctx)
+	if err != nil {
+		return false, nil, err
+	}
+	webhooks := make([]Entry, 0, len(rows))
+	for _, r := range rows {
+		e, err := DecodeEntry(r.EntryJSON)
+		if err != nil {
+			return false, nil, fmt.Errorf("decode webhook %q: %w", r.Name, err)
+		}
+		if e.Name == "" {
+			e.Name = r.Name
+		}
+		e.Type = typeWebhook
+		webhooks = append(webhooks, e)
+	}
+	return enabled, webhooks, nil
+}
+
+// SetEnabled sets the hooks master switch in SQLite and updates the dispatcher.
 func (ed *Editor) SetEnabled(on bool) (Listing, error) {
 	ed.mu.Lock()
 	defer ed.mu.Unlock()
-	f, err := ed.open()
+	ctx := context.Background()
+	_, webhooks, err := ed.loadLocked(ctx)
 	if err != nil {
 		return Listing{}, err
 	}
-	value := "false"
-	if on {
-		value = "true"
-	}
-	f.set("enabled", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: value})
-	cfg, err := ed.save(f)
-	if err != nil {
+	if err := ed.store.SetHooksEnabled(ctx, on); err != nil {
 		return Listing{}, err
 	}
+	cfg, _ := MergeConfig(on, ed.execEntries, webhooks)
+	ed.d.SetConfig(cfg)
 	return listingOf(cfg), nil
 }
 
-// PutWebhook writes the webhook entry name, created when no entry has the
-// name.
+// PutWebhook creates or updates the webhook entry name in SQLite and updates
+// the dispatcher.
 func (ed *Editor) PutWebhook(name string, p WebhookPatch) (ListedEntry, error) {
 	ed.mu.Lock()
 	defer ed.mu.Unlock()
-	f, err := ed.open()
+	if ed.isExec(name) {
+		return ListedEntry{}, ErrReadOnly
+	}
+	ctx := context.Background()
+	enabled, webhooks, err := ed.loadLocked(ctx)
 	if err != nil {
 		return ListedEntry{}, err
 	}
-	entries := f.entries()
-	i, item := find(entries, name)
+
+	idx := slices.IndexFunc(webhooks, func(e Entry) bool { return e.Name == name })
 	entry := Entry{Name: name, Type: typeWebhook}
-	if item != nil {
-		if err := item.Decode(&entry); err != nil {
-			return ListedEntry{}, &FileError{Err: err}
-		}
-		if entry.Type != typeWebhook {
-			return ListedEntry{}, ErrReadOnly
-		}
-	}
-	if item == nil && p.Events == nil {
+	if idx >= 0 {
+		entry = webhooks[idx]
+	} else if p.Events == nil {
 		entry.Events = append([]string{}, p.NewEvents...)
 	}
 	p.apply(&entry)
-	var node yaml.Node
-	if err := node.Encode(entry); err != nil {
-		return ListedEntry{}, err
-	}
-	if item != nil {
-		node.HeadComment, node.LineComment, node.FootComment = item.HeadComment, item.LineComment, item.FootComment
-		entries.Content[i] = &node
+	entry.Name = name
+	entry.Type = typeWebhook
+	entry.Command = ""
+	entry.Workdir = ""
+
+	nextWebhooks := slices.Clone(webhooks)
+	if idx >= 0 {
+		nextWebhooks[idx] = entry
 	} else {
-		entries.Content = append(entries.Content, &node)
+		nextWebhooks = append(nextWebhooks, entry)
 	}
-	cfg, err := ed.save(f)
+	cfg, _ := MergeConfig(enabled, ed.execEntries, nextWebhooks)
+	if err := cfg.validate(); err != nil {
+		return ListedEntry{}, &InvalidError{Err: err}
+	}
+
+	raw, err := EncodeEntry(entry)
 	if err != nil {
 		return ListedEntry{}, err
 	}
-	_, written := cfg.entry(name)
-	return listedEntry(written), nil
+	if err := ed.store.UpsertWebhookHook(ctx, name, raw); err != nil {
+		return ListedEntry{}, err
+	}
+	ed.d.SetConfig(cfg)
+	return listedEntry(entry), nil
 }
 
-// Delete removes the webhook entry name.
+// Delete removes the webhook entry name from SQLite and updates the dispatcher.
 func (ed *Editor) Delete(name string) error {
 	ed.mu.Lock()
 	defer ed.mu.Unlock()
-	f, err := ed.open()
+	if ed.isExec(name) {
+		return ErrReadOnly
+	}
+	ctx := context.Background()
+	deleted, err := ed.store.DeleteWebhookHook(ctx, name)
 	if err != nil {
 		return err
 	}
-	entries := f.entries()
-	i, item := find(entries, name)
-	if item == nil {
+	if !deleted {
 		return ErrNotFound
 	}
-	if typeOf(item) != typeWebhook {
-		return ErrReadOnly
+	enabled, webhooks, err := ed.loadLocked(ctx)
+	if err != nil {
+		return err
 	}
-	entries.Content = append(entries.Content[:i], entries.Content[i+1:]...)
-	_, err = ed.save(f)
-	return err
+	cfg, _ := MergeConfig(enabled, ed.execEntries, webhooks)
+	ed.d.SetConfig(cfg)
+	return nil
 }
 
-// Test sends the webhook entry name once, with a sample payload of its first
-// event, and returns the error a dispatched run would record. Nothing is
-// recorded and the master switch does not matter.
+// Test sends the webhook entry name once with a sample payload of its first
+// event, returning any delivery error. Command entries are refused.
 func (ed *Editor) Test(ctx context.Context, name string) error {
 	ed.mu.Lock()
-	cfg, err := LoadConfig(ed.path)
-	ed.mu.Unlock()
-	if err != nil {
-		return &FileError{Err: err}
-	}
-	ok, entry := cfg.entry(name)
-	if !ok {
-		return ErrNotFound
-	}
-	if entry.Type != typeWebhook {
+	if ed.isExec(name) {
+		ed.mu.Unlock()
 		return ErrReadOnly
 	}
+	_, webhooks, err := ed.loadLocked(ctx)
+	ed.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	idx := slices.IndexFunc(webhooks, func(e Entry) bool { return e.Name == name })
+	if idx < 0 {
+		return ErrNotFound
+	}
+	entry := webhooks[idx]
 	ctx, cancel := context.WithTimeout(ctx, hookTimeout)
 	defer cancel()
 	return ed.d.runnerFor(entry).Run(ctx, entry, samplePayload(entry))
@@ -229,158 +278,4 @@ func samplePayload(entry Entry) Payload {
 	}
 	payload.Items = []ItemPayload{{ID: "item_test", Title: "Test track", Artist: "amdl", Album: "Test from amdl", Status: "completed", Codec: "alac"}}
 	return payload
-}
-
-func (c Config) entry(name string) (bool, Entry) {
-	for _, e := range c.Entries {
-		if e.Name == name {
-			return true, e
-		}
-	}
-	return false, Entry{}
-}
-
-// hooksFile is a hooks.yaml as a YAML tree, and its file mode.
-type hooksFile struct {
-	doc  yaml.Node
-	mode os.FileMode
-}
-
-// open reads the file as a tree, a missing or empty one as an empty
-// mapping. A file that does not load is a FileError: editing one could only
-// replace what someone meant with a guess.
-func (ed *Editor) open() (*hooksFile, error) {
-	f := &hooksFile{mode: 0o644}
-	raw, err := os.ReadFile(ed.path)
-	switch {
-	case os.IsNotExist(err):
-	case err != nil:
-		return nil, err
-	default:
-		if info, err := os.Stat(ed.path); err == nil {
-			f.mode = info.Mode().Perm()
-		}
-		if _, err := parseConfig(raw); err != nil {
-			return nil, &FileError{Err: err}
-		}
-		if err := yaml.Unmarshal(raw, &f.doc); err != nil {
-			return nil, &FileError{Err: err}
-		}
-	}
-	if f.doc.Kind != yaml.DocumentNode || len(f.doc.Content) == 0 {
-		f.doc = yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}}
-	}
-	if root := f.doc.Content[0]; root.Kind != yaml.MappingNode {
-		// A comment-only file decodes to a null scalar; the comments go
-		// over the mapping that replaces it.
-		f.doc.Content[0] = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", HeadComment: root.HeadComment, FootComment: root.FootComment}
-	}
-	return f, nil
-}
-
-// set puts value under key in the root mapping.
-func (f *hooksFile) set(key string, value *yaml.Node) {
-	root := f.doc.Content[0]
-	for i := 0; i+1 < len(root.Content); i += 2 {
-		if root.Content[i].Value == key {
-			old := root.Content[i+1]
-			value.LineComment, value.FootComment = old.LineComment, old.FootComment
-			root.Content[i+1] = value
-			return
-		}
-	}
-	root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, value)
-}
-
-// entries is the root's entries sequence, made one when the key is missing
-// or empty, as in the shipped file, whose examples are comments under it.
-func (f *hooksFile) entries() *yaml.Node {
-	root := f.doc.Content[0]
-	for i := 0; i+1 < len(root.Content); i += 2 {
-		if root.Content[i].Value != "entries" {
-			continue
-		}
-		if v := root.Content[i+1]; v.Kind == yaml.SequenceNode {
-			return v
-		}
-		old := root.Content[i+1]
-		seq := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", HeadComment: old.HeadComment, LineComment: old.LineComment, FootComment: old.FootComment}
-		root.Content[i+1] = seq
-		return seq
-	}
-	seq := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
-	root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "entries"}, seq)
-	return seq
-}
-
-// find is the index and node of the entry named name in entries.
-func find(entries *yaml.Node, name string) (int, *yaml.Node) {
-	for i, item := range entries.Content {
-		if field(item, "name") == name {
-			return i, item
-		}
-	}
-	return -1, nil
-}
-
-func typeOf(item *yaml.Node) string { return field(item, "type") }
-
-func field(item *yaml.Node, key string) string {
-	if item.Kind != yaml.MappingNode {
-		return ""
-	}
-	for i := 0; i+1 < len(item.Content); i += 2 {
-		if item.Content[i].Value == key {
-			return item.Content[i+1].Value
-		}
-	}
-	return ""
-}
-
-// save validates the tree as a startup would, writes it and applies it.
-func (ed *Editor) save(f *hooksFile) (Config, error) {
-	var out bytes.Buffer
-	enc := yaml.NewEncoder(&out)
-	enc.SetIndent(2)
-	if err := enc.Encode(&f.doc); err != nil {
-		return Config{}, err
-	}
-	if err := enc.Close(); err != nil {
-		return Config{}, err
-	}
-	cfg, err := parseConfig(out.Bytes())
-	if err != nil {
-		return Config{}, &InvalidError{Err: err}
-	}
-	if err := os.MkdirAll(filepath.Dir(ed.path), 0o755); err != nil {
-		return Config{}, err
-	}
-	if err := writeFileAtomic(ed.path, out.Bytes(), f.mode); err != nil {
-		return Config{}, fmt.Errorf("write hooks.yaml: %w", err)
-	}
-	ed.d.SetConfig(cfg)
-	return cfg, nil
-}
-
-// writeFileAtomic writes data through a random temporary file and a rename,
-// so a crash cannot leave a truncated file.
-func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
-	file, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmp := file.Name()
-	defer os.Remove(tmp)
-	if err := file.Chmod(mode); err != nil {
-		file.Close()
-		return err
-	}
-	if _, err := file.Write(data); err != nil {
-		file.Close()
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
 }

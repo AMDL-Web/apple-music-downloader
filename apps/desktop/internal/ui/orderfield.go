@@ -248,7 +248,7 @@ func moveCodec(on, off []string, v string, by, least int) ([]string, []string, b
 // top, and below them the rest. A row drags to its place in either block,
 // or moves with the keyboard; a change applies once it lands, and a drag
 // let go outside the list, or given up with Escape, changes nothing.
-func (a *App) orderField(k *Tokens, f *configField) {
+func (a *App) orderField(k *Tokens, f *configField, locked func() bool) {
 	c := ui.Current()
 	d := &a.set.order
 	d.ensureSignals()
@@ -295,7 +295,7 @@ func (a *App) orderField(k *Tokens, f *configField) {
 		return nextOn, unusedCodecs(f.options, nextOn)
 	}
 	box.OnDragMove(func(v codecDrag, at ui.Point) {
-		if string(v) != d.item {
+		if locked() || string(v) != d.item {
 			return
 		}
 		d.setDragAt(at)
@@ -308,6 +308,9 @@ func (a *App) orderField(k *Tokens, f *configField) {
 		}
 	})
 	box.OnDrop(func(v codecDrag, at ui.Point) {
+		if locked() {
+			return
+		}
 		item := string(v)
 		// MyGo 1.0 fires OnDragging(false) before OnDrop on release, which
 		// settles d.item into d.landed while keeping d.on/d.off intact.
@@ -362,7 +365,7 @@ func (a *App) orderField(k *Tokens, f *configField) {
 		for _, opt := range f.options {
 			v := valueText(opt.value)
 			lbl := opt.Label()
-			a.codecRow(k, f, box, lbl, v, curLists, savedLists, scheduleLandClear)
+			a.codecRow(k, f, box, lbl, v, locked, curLists, savedLists, scheduleLandClear)
 		}
 		// Where the dragged codec goes, drawn over its own row, which only
 		// its copy shows.
@@ -395,6 +398,7 @@ func (a *App) codecRow(
 	f *configField,
 	box ui.Element,
 	label, v string,
+	locked func() bool,
 	curLists func() ([]string, []string),
 	savedLists func() ([]string, []string),
 	scheduleLandClear func(),
@@ -505,6 +509,9 @@ func (a *App) codecRow(
 		}
 	})
 	row.OnDragging(func(dragging bool) {
+		if locked() {
+			return
+		}
 		switch {
 		case dragging && d.item == "":
 			on, off := savedLists()
@@ -544,7 +551,7 @@ func (a *App) codecRow(
 	}{{ui.KeyUp, -1}, {ui.KeyDown, 1}} {
 		by := mv.by
 		row.OnShortcut(ui.Alt, mv.key, func() {
-			if d.item != "" {
+			if locked() || d.item != "" {
 				return
 			}
 			on, off := savedLists()
@@ -615,16 +622,16 @@ func (a *App) codecRow(
 			}
 			moveBtn("up-"+v, locales.FieldOrderMoveUp(label), icChevronUp, -1, func() bool {
 				_, i, _, _ := pos()
-				return i == 0
+				return locked() || i == 0
 			})
 			moveBtn("down-"+v, locales.FieldOrderMoveDown(label), icChevron, 1, func() bool {
 				_, i, on, _ := pos()
-				return i == len(on)-1
+				return locked() || i == len(on)-1
 			})
 		})
 		togDisabled := func() bool {
 			use, _, on, _ := pos()
-			return use && len(on) <= f.min
+			return locked() || (use && len(on) <= f.min)
 		}
 		togLabel := func() string {
 			use, _, _, _ := pos()

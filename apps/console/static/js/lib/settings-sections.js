@@ -30,7 +30,7 @@ export const BOARD_SECTIONS = SETTINGS_SECTIONS.filter((s) => s.board);
 export const SETTINGS_GROUPS = [
   { id: 'apple', section: 'server', label: 'Apple Music', icon: 'key' },
   { id: 'simulate', section: 'server', label: 'Simulate', icon: 'play' },
-  { id: 'config_file', section: 'server', label: 'Configuration file', icon: 'braces' },
+  { id: 'config_file', section: 'server', label: 'Configuration', icon: 'braces' },
 ];
 
 // Section ids of earlier versions, kept so bookmarks and links still open

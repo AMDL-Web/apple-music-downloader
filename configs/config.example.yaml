@@ -1,26 +1,27 @@
-# Configuration example. config.yaml is the one source of every setting:
-# PUT /api/v1/config (the web console's and the desktop app's Settings)
-# changes every key except server.listen and database.path, and
-# rewrites the live file (comments are dropped there — this example is the
-# documented reference). Runtime keys apply at once; restart keys are saved
-# and apply when the backend starts again, which POST /api/v1/system/restart
-# does in place (each key's comment says which). Hand edits to runtime keys
-# take effect on POST /api/v1/config/reload or the next PUT (which re-reads the
-# file before applying its change, so it never overwrites them); an invalid
-# file keeps the previous config running. Hand edits to the other keys take
-# effect after a restart.
+# AMDL configuration reference. Runtime configuration and webhooks are stored in
+# SQLite (amdl.db) as the single source of truth: PUT /api/v1/config (the web
+# console's and desktop app's Settings) updates amdl.db directly and never writes
+# config.yaml. Runtime keys apply at once; restart keys are saved in amdl.db
+# and apply when the backend restarts (POST /api/v1/system/restart).
 #
-# A key missing from config.yaml takes the value this example sets, which is
-# also the "Default" named in many comments below. Unknown keys fail startup;
-# keys removed in 2.0 are listed in docs/upgrading-to-2.0.md.
+# config.yaml is an OPTIONAL partial override file (selected by --config or
+# AMDL_CONFIG): only keys explicitly written in config.yaml override amdl.db
+# and are locked against API writes until removed from the file. Hand edits to
+# runtime keys in config.yaml take effect on POST /api/v1/config/reload;
+# removing a key from config.yaml falls back to amdl.db. An invalid file keeps
+# the previous config running.
 #
-# No environment variable sets a key. AMDL_CONFIG (path of this file) and
-# AMDL_HOOKS_CONFIG (path of hooks.yaml) choose the files; any other AMDL_*
-# variable, the AMDL_SERVER_LISTEN and AMDL_WRAPPER_ADDRESS of earlier
-# releases included, is ignored with a startup warning. An install type that
-# knows better first values passes them to amdl serve --init key=value, which
-# writes them only when it creates this file (the container image sets
-# server.listen and wrapper.address that way).
+# Precedence (highest to lowest):
+#   1. CLI flags (--listen, --db)
+#   2. Environment variables: AMDL_<SECTION>_<KEY> (e.g. AMDL_CATALOG_PROXY)
+#   3. Optional config.yaml (explicit keys only)
+#   4. SQLite amdl.db (runtime_config table, edited via API/UI)
+#   5. Built-in defaults (every value listed in this example)
+#
+# Unknown keys in config.yaml fail startup; keys removed in 2.0 are listed in
+# docs/upgrading-to-2.0.md. Unrecognized AMDL_* environment variables log a
+# startup warning. First-run seeds can be supplied via amdl serve --init
+# key=value (applied once when a new database is initialized).
 
 server:
   # string: API listen address in "host:port" form, for example "127.0.0.1:18080" or ":18080". The default

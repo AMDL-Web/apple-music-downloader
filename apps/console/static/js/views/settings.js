@@ -43,7 +43,7 @@ import { SettingsBoard } from './settings-board.js';
 import { useShowKeys } from './settings-keys.js';
 import { useRestart } from './settings-restart.js';
 
-const EMPTY = { loaded: false, error: null, base: {}, persisted: true, reloadError: '', pending: [] };
+const EMPTY = { loaded: false, error: null, base: {}, persisted: true, reloadError: '', pending: [], lockedKeys: {} };
 const STATUS_KEYS = ['health', 'system', 'wrapper', 'accounts', 'librarySync', 'hooks', 'stats', 'logs', 'config'];
 
 // The head actions that read a domain again (D18), by section, and the keys they read.
@@ -114,6 +114,7 @@ export function SettingsPage({ route }) {
       persisted: !res || res.persisted !== false,
       reloadError: (res && res.reload_error) || '',
       pending: (res && Array.isArray(res.pending_restart) && res.pending_restart) || [],
+      lockedKeys: (res && res.locked_keys && typeof res.locked_keys === 'object' ? res.locked_keys : {}),
     });
   }, []);
 
@@ -367,7 +368,7 @@ export function SettingsPage({ route }) {
   const accountLoading = section.id === 'account' && (!st.system || !st.wrapper || !st.accounts);
   const held = !late && (headLoading || cfgLoading || accountLoading);
 
-  const form = { valueOf, dirtyKeys, errors, warnings, setValue, revert, showKeys };
+  const form = { valueOf, dirtyKeys, errors, warnings, setValue, revert, showKeys, lockedKeys: cfg.lockedKeys || {} };
   const refresh = REFRESH[section.id];
   const actions =
     section.id === 'logging'

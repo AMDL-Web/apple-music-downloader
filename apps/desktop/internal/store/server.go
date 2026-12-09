@@ -270,6 +270,7 @@ func (s *Store) WatchServerWithin(every time.Duration) {
 type Startup struct {
 	Listen              string `json:"listen"`
 	DatabasePath        string `json:"database_path"`
+	ConfigPath          string `json:"config_path"`
 	LogBufferSize       int    `json:"log_buffer_size"`
 	CatalogLanguage     string `json:"catalog_language"`
 	MaxParallelRequests int    `json:"max_parallel_requests"`

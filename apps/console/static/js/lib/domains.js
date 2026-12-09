@@ -217,7 +217,7 @@ function logging(s, ctx) {
       tag: { icon: 'triangle-alert', role: 'warning', label: 'Retention off' },
       figure: { value: 'Off', word: true },
       viz: { kind: 'bars', buckets: [], label: 'No log history' },
-      note: { text: 'logging.buffer_size is 0 · config.yaml' },
+      note: { text: 'logging.buffer_size is 0' },
       detail: 'logging.buffer_size is 0',
       summary: { text: 'Retention off', role: 'warning' },
     };
@@ -267,7 +267,7 @@ function server(s, ctx) {
       : health && health.data
         ? { label: 'Database', ok: true, role: 'success', title: 'Healthy' }
         : { label: 'Database', ok: null, role: 'neutral', title: 'Not checked' },
-    persisted === undefined ? null : { label: 'Config file', ok: persisted, role: persisted ? 'success' : 'warning', title: persisted ? 'Saved to configs/config.yaml' : 'Changes are not saved to a file' },
+    persisted === undefined ? null : { label: 'Config storage', ok: persisted, role: persisted ? 'success' : 'warning', title: persisted ? 'Saved in amdl.db' : 'Changes are not persisted' },
   ].filter(Boolean);
   const started = sys && Date.parse(sys.started_at);
   const version = sys ? [sys.version, sys.go_version, sys.os && sys.arch ? `${sys.os}/${sys.arch}` : ''].filter(Boolean).join(' · ') : '';

@@ -30,8 +30,9 @@ export const groupDomId = (id) => `settings-group-${id}`;
 function FieldRows({ fields, form, after = {} }) {
   if (fields.length === 0) return null;
   return html`<div class="field-list">
-    ${fields.map(
-      (f) => html`<${SettingsField}
+    ${fields.map((f) => {
+      const lockedBy = (form.lockedKeys && form.lockedKeys[f.key]) || '';
+      return html`<${SettingsField}
         key=${f.key}
         field=${f}
         value=${form.valueOf(f.key)}
@@ -40,12 +41,13 @@ function FieldRows({ fields, form, after = {} }) {
         error=${form.errors[f.key]}
         warning=${form.warnings[f.key]}
         showKeys=${form.showKeys}
-        disabled=${fieldDisabled(f.key, form.valueOf)}
+        lockedBy=${lockedBy}
+        disabled=${fieldDisabled(f.key, form.valueOf) || Boolean(lockedBy)}
         after=${after[f.key]}
         onChange=${(v) => form.setValue(f.key, v)}
         onRevert=${() => form.revert(f.key)}
-      />`,
-    )}
+      />`;
+    })}
   </div>`;
 }
 
@@ -293,7 +295,7 @@ export function SectionBody({ section, cfg, form, dirty, onRetry, onReloaded, st
         ${SETTINGS_GROUPS.filter((g) => g.section === 'server').map(
           (g) => html`<${Group} key=${g.id} group=${g}>
             ${g.id === 'config_file'
-              ? html`<${ConfigFilePanel} persisted=${cfg.persisted} reloadError=${cfg.reloadError} dirty=${dirty} base=${cfg.base} onReloaded=${onReloaded} disabled=${offline} />`
+              ? html`<${ConfigFilePanel} persisted=${cfg.persisted} configPath=${sys && sys.startup && sys.startup.config_path} reloadError=${cfg.reloadError} dirty=${dirty} base=${cfg.base} onReloaded=${onReloaded} disabled=${offline} />`
               : fieldRows(fields.filter((f) => f.group === g.id))}
           </${Group}>`,
         )}`;

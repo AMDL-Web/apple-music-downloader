@@ -126,6 +126,11 @@ table check_runs autoincrement
   column checked INTEGER notnull=1 default=0 pk=0
   column missing INTEGER notnull=1 default=0 pk=0
   column aborted_reason TEXT notnull=1 default='' pk=0
+table config_meta
+  column key TEXT notnull=0 default=NULL pk=1
+  column value TEXT notnull=1 default=NULL pk=0
+  column updated_at TEXT notnull=1 default=NULL pk=0
+  constraint pk(key)
 table deleted_resources
   column resource_kind TEXT notnull=1 default=NULL pk=1
   column resource_id TEXT notnull=1 default=NULL pk=2
@@ -319,6 +324,11 @@ table runs
   column updated_at TEXT notnull=1 default=NULL pk=0
   column scope TEXT notnull=1 default='' pk=0
   constraint pk(id)
+table runtime_config
+  column key TEXT notnull=0 default=NULL pk=1
+  column value_json TEXT notnull=1 default=NULL pk=0
+  column updated_at TEXT notnull=1 default=NULL pk=0
+  constraint pk(key)
 table tracks
   column album_id TEXT notnull=1 default=NULL pk=1
   column song_id TEXT notnull=1 default=NULL pk=2
@@ -334,3 +344,9 @@ table tracks
   column availability TEXT notnull=1 default='available' pk=0
   column list_position INTEGER notnull=1 default=0 pk=0
   constraint pk(album_id, song_id)
+table webhook_hooks
+  column name TEXT notnull=0 default=NULL pk=1
+  column position INTEGER notnull=1 default=NULL pk=0
+  column entry_json TEXT notnull=1 default=NULL pk=0
+  column updated_at TEXT notnull=1 default=NULL pk=0
+  constraint pk(name)

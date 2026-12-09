@@ -38,7 +38,7 @@ var slashes = []slash{
 	{"/login", "", "sign the wrapper in to an Apple ID"},
 	{"/quality", "", "order the qualities the server tries, or turn them off"},
 	{"/config", "[key]", "show the runtime config or one key"},
-	{"/reload", "", "re-read config.yaml on the server"},
+	{"/reload", "", "re-read runtime config and optional overrides on the server"},
 	{"/help", "", "keys and commands"},
 	{"/quit", "", "leave; downloads keep running on the server"},
 }

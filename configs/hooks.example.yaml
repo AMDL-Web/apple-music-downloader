@@ -1,16 +1,19 @@
 # Download job hooks: run a webhook call or a local command when a download
 # job is queued (job_queued) or reaches a terminal state
-# (completed/failed/cancelled). This file is loaded independently from
-# configs/config.yaml, so hooks can be added, removed, or toggled without
-# touching the main backend configuration.
-# Missing this file entirely is not an error: hooks are simply disabled.
+# (completed/failed/cancelled).
 #
-# Config reload: hooks.yaml is read at backend startup, so a hand edit takes
-# effect after a restart. The API's hook routes (PUT /api/v1/hooks and
-# PUT/DELETE /api/v1/hooks/{name}, which the desktop app's Hooks settings use)
-# change the master switch and webhook entries by editing this file in place,
-# keeping its comments and other entries, and apply at once. Exec entries are
-# never written through the API: they change only here.
+# Storage boundary:
+#   - The hooks master switch and all `type: webhook` entries are stored in
+#     SQLite (amdl.db) and managed live through the API/UI (PUT /api/v1/hooks,
+#     PUT/DELETE /api/v1/hooks/{name}).
+#   - `type: exec` entries run local commands and NEVER enter SQLite or the
+#     HTTP API. Keep them in this optional read-only file (hooks.yaml, selected
+#     by --hooks or AMDL_HOOKS_CONFIG); edits to exec entries take effect after
+#     a restart. Missing hooks.yaml is not an error.
+#   - On upgrade from earlier versions, any webhook entries and the `enabled`
+#     switch in an existing hooks.yaml are imported into amdl.db once. If
+#     hooks.yaml contains only webhooks it is archived to hooks.yaml.migrated;
+#     if it contains exec entries it stays on disk for exec entries only.
 
 # bool: master switch for all hooks. true/false. When false, no hook entry
 # runs regardless of its own `enabled` value. Default false.

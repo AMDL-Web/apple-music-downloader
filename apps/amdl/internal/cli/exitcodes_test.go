@@ -31,7 +31,7 @@ func TestAPIErrorsMapToExitStatuses(t *testing.T) {
 		{401, `{"error":{"code":"authentication_failed","message":"no"}}`, "authentication_failed", exitAuth, ""},
 		{500, `{"error":{"code":"store_error","message":"disk"}}`, "store_error", exitInternal, ""},
 		{502, `{"error":{"code":"wrapper_unavailable","message":"down"}}`, "wrapper_unavailable", exitUnavailable, "native Apple Music engine is unavailable"},
-		{400, `{"error":{"code":"config_key_not_mutable","message":"file only"}}`, "config_key_not_mutable", exitInput, "edit the file at startup.config_path"},
+		{400, `{"error":{"code":"config_key_not_mutable","message":"file only"}}`, "config_key_not_mutable", exitInput, "locked by startup flags"},
 		// An answer without a code is classed by its status.
 		{502, ``, "http_502", exitUnavailable, ""},
 		{418, ``, "http_418", exitInput, ""},

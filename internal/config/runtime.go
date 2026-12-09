@@ -142,14 +142,23 @@ func filterConfigYAML(cfg Config, keep func(key string) bool) ([]byte, error) {
 	return yaml.Marshal(filtered)
 }
 
-// copyFields copies the fields whose key keep accepts from source to target.
+// copyFields copies the fields whose key keep accepts from source to target,
+// cloning slices so target never aliases source's backing arrays.
 func copyFields(target *Config, source Config, keep func(key string) bool) {
 	sourceValue := reflect.ValueOf(source)
 	targetValue := reflect.ValueOf(target).Elem()
 	for _, field := range configFields() {
-		if keep(field.key) {
-			targetValue.FieldByIndex(field.index).Set(sourceValue.FieldByIndex(field.index))
+		if !keep(field.key) {
+			continue
 		}
+		src := sourceValue.FieldByIndex(field.index)
+		if src.Kind() == reflect.Slice && !src.IsNil() {
+			cp := reflect.MakeSlice(src.Type(), src.Len(), src.Len())
+			reflect.Copy(cp, src)
+			targetValue.FieldByIndex(field.index).Set(cp)
+			continue
+		}
+		targetValue.FieldByIndex(field.index).Set(src)
 	}
 }
 

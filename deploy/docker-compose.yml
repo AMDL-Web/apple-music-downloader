@@ -6,15 +6,13 @@
 # is needed. To build from source, see the note next to amdl-backend.image
 # below.
 #
-# The first start generates config.yaml in ./configs (the backend bootstraps it
-# from config.example.yaml; the commented field documentation is the example
-# file in the same directory). To change the configuration afterwards:
-#   - runtime fields: PUT /api/v1/config (the console's Settings page), which
-#     takes effect immediately and rewrites config.yaml in full;
-#   - or edit ./configs/config.yaml directly, then apply runtime fields with
-#     POST /api/v1/config/reload (the console's "Reload from file") and startup
-#     fields with docker compose restart.
-# No environment variable sets a key (see the environment block below).
+# Runtime configuration and webhooks are stored in SQLite (./data/db/amdl.db).
+# To change settings after startup:
+#   - runtime & restart fields: PUT /api/v1/config (the console's Settings page),
+#     which saves directly to amdl.db;
+#   - optional overrides: pin individual keys via AMDL_<SECTION>_<KEY> env vars
+#     or a partial ./configs/config.yaml (locked against API writes while set),
+#     and apply runtime file edits with POST /api/v1/config/reload.
 #
 # Stopping or restarting is safe mid-download: running jobs stay running in
 # the database and resume on the next start.
@@ -62,19 +60,20 @@ services:
       # exec hooks. The image ships tzdata, so an IANA time zone name such as
       # "Asia/Shanghai" is all that is needed.
       TZ: "UTC"
-      # No environment variable sets a key: every setting lives in config.yaml,
-      # which the console's Settings edits, and any other AMDL_* variable is
-      # ignored with a warning at startup. The backend creates config.yaml on
-      # first start with server.listen ":18080". Apple Music provisioning,
-      # sign-in, and FairPlay decryption run natively in pure Go inside the
-      # backend — open http://<host>:18080/console/ and sign in on the Account
-      # page.
+      # Runtime settings live in amdl.db and are edited in the console's
+      # Settings page. Individual keys can also be pinned via
+      # AMDL_<SECTION>_<KEY> environment variables (locking those keys against
+      # API writes); unrecognized AMDL_* variables log a startup warning. Apple
+      # Music provisioning, sign-in, and FairPlay decryption run natively in
+      # pure Go inside the backend — open http://<host>:18080/console/ and sign
+      # in on the Account page.
     extra_hosts:
       # Lets containers on Linux reach the host through host.docker.internal too.
       - "host.docker.internal:host-gateway"
     volumes:
-      # Config directory: config.yaml (managed by the backend, rewritten in full
-      # on PUT), config.example.yaml (full field documentation), hooks.yaml.
+      # Optional config/override directory: synced config.example.yaml and
+      # hooks.example.yaml docs, plus optional partial config.yaml overrides
+      # and read-only hooks.yaml (for exec hooks). Not required for normal UI use.
       - ./configs:/app/configs
       # SQLite database directory (database.path defaults to data/db/amdl.db).
       # Also stores native Apple Music account state (accounts/, keys/, usertoken/).

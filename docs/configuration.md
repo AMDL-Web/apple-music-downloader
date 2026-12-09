@@ -2,112 +2,90 @@
 
 > Type: reference
 
-Everything lives in one file. `AMDL_CONFIG` picks its path; the default is:
+Runtime configuration and webhooks live in **SQLite (`amdl.db`)** as the single source of truth (`runtime_config`, `webhook_hooks`, and `kv_state` tables). A fresh install starts with zero YAML files required.
 
-```text
-configs/config.yaml
-```
+[`configs/config.example.yaml`](../configs/config.example.yaml) is built into the binary (`configs#Example`) as the living **reference documentation** — allowed enum values, units, defaults and template variables are written into its comments, key by key.
 
-On first start the backend creates it from
-[`configs/config.example.yaml`](../configs/config.example.yaml), which is built into the
-binary (`configs#Example`), so no example needs to be on disk. **The example file is the documentation** — allowed enum values, units,
-defaults and template variables are written into its comments, key by key. `config.yaml`
-itself is managed by the backend and its comments do not survive a write.
+## Precedence and override layers
+
+When resolving configuration at startup (and on `POST /api/v1/config/reload`), AMDL merges five layers from highest to lowest priority:
+
+1. **CLI flags**: `--listen` (`server.listen`), `--db` (`database.path`).
+2. **Environment variables**: `AMDL_<SECTION>_<KEY>` (for example `AMDL_CATALOG_PROXY`, `AMDL_SERVER_LISTEN`, `AMDL_DATABASE_PATH`, `AMDL_DOWNLOAD_DOWNLOADS_DIR`). Every active `AMDL_*` override is logged at startup (`info`), and unrecognized `AMDL_*` variables emit a startup warning.
+3. **Optional partial `config.yaml`**: selected by `--config` or `AMDL_CONFIG` (default `configs/config.yaml`). Only keys **explicitly written** in the file override SQLite.
+4. **SQLite `amdl.db` (`runtime_config`)**: updated by `PUT /api/v1/config` (Settings in the Web Console, Desktop app, CLI, and MCP).
+5. **Built-in defaults**: every value documented in [`configs/config.example.yaml`](../configs/config.example.yaml).
+
+Any key set by a higher layer (`file`, `env`, or `cli`) is **locked** against API edits: `GET /api/v1/config` reports it in `locked_keys` (map of dotted key → source), UI fields show a lock badge with the source, and `PUT /api/v1/config` rejects changes to its value with `422 config_key_locked` (with `details.locked_by`).
 
 ## Defaults
 
-A key missing from `config.yaml` takes the value `configs/config.example.yaml` sets, so a
-sparse file behaves the way the example documents. Tests in `internal/config` hold
-`Default()` equal to the example and every `Default:` note in its comments equal to
-`Default()`.
+Any key absent from `amdl.db` and higher override layers takes the value `configs/config.example.yaml` sets, so defaults can evolve cleanly across versions. Tests in `internal/config` hold `Default()` equal to the example and every `Default:` note in its comments equal to `Default()`.
 
-Unknown keys fail startup with an error naming each one; keys removed in 2.0 are listed in
-[Upgrading to 2.0](upgrading-to-2.0.md#config-and-environment). Retired keys from earlier
-2.x releases (`wrapper.*`, `tools.ffmpeg`, `catalog.media_user_token`,
-`download.force_overwrite`, `download.integrity_mode`) are dropped automatically at
-startup with a warning (`internal/config#RetiredKeys`) and removed on the next Settings
-save; legacy `"aac-lc"` in `download.quality_priority` is migrated to `"aac"` on load.
-Other removed keys such as `download.max_parallel_tracks` (replaced by the process-wide
-pools in [download-pipeline.md](download-pipeline.md#concurrency)) still fail startup.
+Unknown keys in `config.yaml` fail startup with an error naming each one; keys removed in 2.0 are listed in [Upgrading to 2.0](upgrading-to-2.0.md#config-and-environment). Retired keys from earlier 2.x releases (`wrapper.data_dir`, `wrapper.login_timeout_seconds`, `tools.ffmpeg`, `catalog.media_user_token`, `download.force_overwrite`, `download.integrity_mode`) are dropped automatically at startup with a warning (`internal/config#RetiredKeys`); legacy `"aac-lc"` in `download.quality_priority` is migrated to `"aac"` on load. Other removed keys such as `download.max_parallel_tracks` (replaced by the process-wide pools in [download-pipeline.md](download-pipeline.md#concurrency)) still fail startup.
 
-## Runtime, restart and file-only keys
+## Runtime, restart and startup-only keys
 
-`config.yaml` is the one source of every setting. `PUT /api/v1/config` (the console's and
-the desktop app's Settings) changes every key except two, and rewrites the whole file,
-dropping all comments in the process. It validates the result the way a start does, so a
-value it saves always loads. `internal/config#classOf` sorts the keys:
+`PUT /api/v1/config` (the console's and the desktop app's Settings) writes only changed, unlocked keys into `amdl.db` and **never writes `config.yaml`**. It validates the effective merged configuration (and the underlying SQLite configuration alone, so removing a temporary override later cannot break startup). `internal/config#classOf` sorts the keys:
 
 | | |
 | --- | --- |
-| **Runtime** | `logging.level`, `logging.access_log`, `catalog.default_storefront`, `catalog.album_track_url_mode`, `catalog.motion_artwork_enabled`, `catalog.proxy`, every `download.*` key except the two pools below, the whole `simulate` section, and the whole `library_sync` and `apple_library` sections. A change applies at once, to new requests and newly started jobs. |
-| **Restart** | `catalog.language`, `catalog.token_cache_ttl_hours`, `logging.console`, `logging.buffer_size`, and the pool sizes `download.max_running_jobs`, `download.max_parallel_downloads`, `catalog.max_parallel_requests`. `PUT` saves the value; it applies when the backend starts again, since components built at startup hold the old one. |
-| **File only** | `server.listen` (a wrong value cuts the console off) and `database.path` (a new path looks like lost history). `PUT` refuses them with `422 config_key_not_mutable`; edit the file and restart. |
+| **Runtime** | `logging.level`, `logging.access_log`, `wrapper.*` (`wrapper.address`, `wrapper.token`, `wrapper.timeout_seconds`), `catalog.default_storefront`, `catalog.album_track_url_mode`, `catalog.motion_artwork_enabled`, `catalog.proxy`, every `download.*` key except the two pools below, the whole `simulate` section, and the whole `library_sync` and `apple_library` sections. A change applies at once, to new requests and newly started jobs. |
+| **Restart** | `catalog.language`, `catalog.token_cache_ttl_hours`, `logging.console`, `logging.buffer_size`, and the pool sizes `download.max_running_jobs`, `download.max_parallel_downloads`, `catalog.max_parallel_requests`. `PUT` saves the value in `amdl.db`; it applies when the backend starts again, since components built at startup hold the old one. |
+| **Startup only** | `server.listen` (a wrong value cuts the console off) and `database.path` (which locates `amdl.db` itself). `PUT` refuses them with `422 config_key_not_mutable`; set them via `--listen` / `--db`, `AMDL_SERVER_LISTEN` / `AMDL_DATABASE_PATH`, or `config.yaml` and restart. |
 
-The `config.yaml` the desktop app and other clients write for the backend they run
-(`internal/local`) drops keys this version removed and names them in the backend log; a
-`config.yaml` you keep drops retired 2.x keys with a warning and fails startup on any
-other unknown key.
+`GET /api/v1/config` returns runtime keys as they run, restart keys as saved, `locked_keys` for any overridden keys, and `pending_restart`, which names the keys whose saved value differs from the running one (a hand edit of a startup-only key in `config.yaml` included). `POST /api/v1/system/restart` (the console's save bar, `amdl system restart`) stops every component the way a shutdown does and starts again in the same process, on the same address, which applies them; the process start time stays, so `uptime_seconds` in `GET /api/v1/system` does not reset. No supervisor is needed: `amdl serve`, the container and the desktop app all restart in place. The desktop app restarts the backend it runs by itself after such a save.
 
-`GET /api/v1/config` returns runtime keys as they run and restart keys as saved;
-`pending_restart` in its answer, in the `PUT` answer and in `GET /api/v1/system` names the
-keys whose saved value differs from the running one, a hand edit of a file-only key
-included. `POST /api/v1/system/restart` (the console's save bar, `amdl system
-restart`) stops every component the way a shutdown does and starts again in the same
-process, on the same address, which applies them; the process start time stays, so
-`uptime_seconds` in `GET /api/v1/system` does not reset. No supervisor is needed: `amdl serve`,
-the container and the desktop app all restart in place. The desktop app restarts the
-backend it runs by itself after such a save.
-
-Hand edits reach the running service like this:
+Hand edits to an optional `config.yaml` reach the running service like this:
 
 | Trigger | Effect |
 | --- | --- |
-| `GET /api/v1/config` | Reads the restart and file-only keys from the file to report `pending_restart`; runtime keys come from the running snapshot. |
-| `POST /api/v1/config/reload` (the console's "Reload from file") | Re-reads the file and applies its runtime keys. If the file is unreadable or invalid, the previous snapshot stays live and the response reports the error as `reload_error`. |
-| `PUT /api/v1/config` | Re-reads the file under the same lock first, then applies the patch, so a hand edit made since the last reload, and a restart key waiting for a restart, are kept rather than overwritten. An invalid file fails the `PUT` and changes nothing. |
-| Restart | Applies restart and file-only keys. A reload or `PUT` never makes one live, and a `PUT` keeps the edited value on disk for the next start. |
-
-Set these before first real use:
-
-- `server.listen` — API listen address, in the file.
-- `database.path` — SQLite file (default `data/db/amdl.db`), in the file.
-- `download.downloads_dir` — where finished files go.
-- `logging.*` — level, stdout on or off, in-memory retention. There is no log file.
+| `GET /api/v1/config` | Combines SQLite values with `config.yaml`, `AMDL_*` env, and CLI overrides; reports `locked_keys` and `pending_restart`. |
+| `POST /api/v1/config/reload` (the console's "Reload") | Re-reads `config.yaml` (if present), applies its runtime keys, and refreshes `locked_keys`. Removing a key from `config.yaml` falls back to its value in `amdl.db`. If the file is unreadable or invalid, the previous snapshot stays live and the response reports the error as `reload_error`. |
+| `PUT /api/v1/config` | Re-checks the override layers under lock first, rejects changes to locked keys (`422 config_key_locked`), and writes only changed unlocked keys into `amdl.db`. An invalid override file fails the `PUT` and changes nothing. |
+| Restart | Applies restart and startup-only keys. A reload or `PUT` never makes a restart key live before restart. |
 
 ## Environment variables and first values
 
-No environment variable sets a key. Two choose the files:
+File paths and any config key can be overridden via environment variables:
 
 | Variable | Sets |
 | --- | --- |
-| `AMDL_CONFIG` | Path of `config.yaml` (default `configs/config.yaml`) |
-| `AMDL_HOOKS_CONFIG` | Path of `hooks.yaml` (default `configs/hooks.yaml`, not committed; `configs/hooks.example.yaml` is the commented template) |
+| `AMDL_CONFIG` | Path of the optional `config.yaml` override file (default `configs/config.yaml`) |
+| `AMDL_HOOKS_CONFIG` | Path of the optional `hooks.yaml` file for `exec` hooks (default `configs/hooks.yaml`) |
+| `AMDL_<SECTION>_<KEY>` | Overrides and locks the corresponding dotted key (`<section>.<key>`), e.g. `AMDL_SERVER_LISTEN`, `AMDL_DATABASE_PATH`, `AMDL_CATALOG_PROXY`, `AMDL_DOWNLOAD_DOWNLOADS_DIR` |
 
-Any other `AMDL_*` variable is ignored, and startup logs one warning per variable naming
-it; that includes `AMDL_SERVER_LISTEN`, `AMDL_WRAPPER_ADDRESS` and
-`AMDL_DATABASE_PATH`, which earlier releases read. Move such a setting into the file or
-Settings.
+Unrecognized `AMDL_*` variables are ignored with a startup warning naming each one.
 
-An install type that knows better first values than the example passes them to
-`amdl serve --init key=value` (repeatable): they are written into `config.yaml` only when
-`serve` creates it, keeping the example's comments, and validated first. The container
-image passes `server.listen=:18080`.
-Once the file exists it wins; startup logs each `--init` value the file differs from. The
-one exception: a `--init server.listen` that is not loopback rewrites a loopback
-`server.listen` in an existing file on every start, with a warning, since a loopback
-address cannot be reached from outside a container. Once rewritten, later starts change
-nothing.
+For automated or container installs that want first-run seed values without locking keys, pass `amdl serve --init key=value` (repeatable):
+
+- Editable keys (runtime / restart) are seeded into `amdl.db` **once** when a new database is first initialized (`config_initialized` marker in `kv_state`). Once initialized, later starts ignore `--init` for editable keys so user edits in Settings are never overwritten.
+- Startup-only keys (`server.listen`, `database.path`) cannot be stored inside `amdl.db`; pass `--listen` / `--db` (or `AMDL_SERVER_LISTEN` / `AMDL_DATABASE_PATH`, or `config.yaml`) on each start. A non-loopback `--init server.listen` (such as `:18080` in Docker) also acts as a fallback when no higher layer sets `server.listen` (and overrides a loopback `server.listen` in a legacy `config.yaml`).
+
+## Upgrading from YAML-only installs and rollback
+
+When upgrading from an earlier release that kept settings in `configs/config.yaml` and webhooks in `configs/hooks.yaml`:
+
+1. Before running schema migration v13, SQLite writes a pre-migration backup (`amdl.db.v12.bak`, mode `0600`) beside `amdl.db`.
+2. On first start with the migrated database (only when opening the installation's own `database.path`, never when `--db` points at an alternate DB), a legacy generated `config.yaml` is imported into `runtime_config` once, archived to `config.yaml.migrated`, and slimmed down to only non-default startup keys (`server.listen`, `database.path`) — or deleted when those match defaults. Hand-crafted partial override files (without a legacy generated header) are **never** imported or modified.
+3. Webhook entries and the master `enabled` flag from `hooks.yaml` are imported into `webhook_hooks` and `kv_state`. If `hooks.yaml` contains no `exec` entries, it is renamed to `hooks.yaml.migrated`; if it contains `exec` entries, `hooks.yaml` is kept untouched on disk so command hooks continue to run (and any remaining webhook entries or `enabled` flag inside it are ignored with a startup warning).
+4. On read-only mounts (`EROFS` / `EACCES` / `EBUSY`), migration still imports into `amdl.db` and logs a warning instead of failing startup.
+
+> **Important**: Because runtime settings and webhooks now live inside `amdl.db`, switching `database.path` or deleting `amdl.db` resets settings and webhooks alongside download history.
+>
+> **Rollback**: Older AMDL binaries refuse to open a v13 database. To roll back, stop AMDL, restore `amdl.db` from the pre-migration backup (`amdl.db.v12.bak`), and rename `config.yaml.migrated` / `hooks.yaml.migrated` back to `config.yaml` / `hooks.yaml`.
 
 <a id="wrapper"></a>
 
-## Native Apple Music engine and accounts
+## Native Apple Music engine, accounts, and optional remote wrapper
 
 AMDL embeds [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) directly in-process
-(`internal/wrapper#Open`), so `config.yaml` has **no `wrapper` section**. Legacy keys from
-external-wrapper releases (`wrapper.address`, `wrapper.token`, `wrapper.timeout_seconds`,
-`wrapper.login_timeout_seconds`, `wrapper.data_dir`) are retired: if present in an older
-`config.yaml`, startup logs a warning and ignores them, and the next Settings save removes
-them automatically.
+(`internal/wrapper#Open`), so most installs need **no external wrapper**. An optional
+decrypt-only remote wrapper (`wrapper.address`, `wrapper.token`, `wrapper.timeout_seconds`)
+remains supported as a runtime-mutable fallback for storefronts not covered by local Apple
+IDs (`wrapper.address` defaults to `""`, which disables remote routing). Legacy keys from
+older external-wrapper releases (`wrapper.data_dir`, `wrapper.login_timeout_seconds`) are
+retired and dropped with a startup warning.
 
 - **Account state & key cache**: In `amdl serve` / Docker, signed-in Apple Music accounts
   are persisted in `accounts/` next to `database.path` (default `data/db/accounts/`, mode

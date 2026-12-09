@@ -138,7 +138,7 @@ func serviceInstallCmd(*flag.FlagSet) func(e *env, args []string) error {
 		}
 		b := local.Backend{Dirs: dirs}
 		if !e.dry {
-			if err := b.WriteConfig(); err != nil {
+			if err := b.EnsureInitialized(e.ctx); err != nil {
 				return err
 			}
 		}
@@ -165,7 +165,7 @@ func serviceInstallCmd(*flag.FlagSet) func(e *env, args []string) error {
 			args := slices.Clone(spec.Args)
 			args[len(args)-1] = "127.0.0.1:<port>"
 			plan := servicePlan{DryRun: true, Action: "install", Manager: st.Manager, Definition: st.Definition,
-				Installed: st.Installed, Exe: spec.Exe, Args: args, Log: spec.Log, Config: b.ConfigPath(),
+				Installed: st.Installed, Exe: spec.Exe, Args: args, Log: spec.Log, Config: b.DBPath(),
 				Console: "http://127.0.0.1:<port>/console/",
 				Note:    "the port is a free one picked when the service is installed and kept from then on; amdl service status shows the console's URL"}
 			if rt, ok := local.ReadRuntime(e.ctx, dirs); ok {

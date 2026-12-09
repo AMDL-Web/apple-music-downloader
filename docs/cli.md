@@ -67,7 +67,7 @@ by meaning.
 | `config get [key...]`, `config set <key=value>...`, `config reload` | `GET`/`PUT /config`, `…/reload` | read, write, write |
 | `wrapper status`, `wrapper login [--username <id>] [--password-stdin]`, `wrapper 2fa <login_id>`, `wrapper logout --username <id>\|--account-id <id>` | `/wrapper/*` | read, write, write, destructive |
 | `context list\|add <name> <url>\|use <name>\|remove <name>`, `version` | local, `/system` | |
-| `serve [--config] [--hooks] [--init key=value]... [--no-console]` | runs the backend in this process | |
+| `serve [--listen] [--db] [--config] [--hooks] [--init key=value]... [--no-console]` | runs the backend in this process | |
 
 `accounts` lists the Apple Music accounts signed into the in-process native engine, the
 default first: `id`, `name` (the Apple ID), `region`, `default`, `state` (`active`, or
@@ -233,13 +233,14 @@ before it starts; the result is `{name, url, current, reachable}` plus a `hint` 
 ## Serving
 
 `amdl serve` runs the backend, in-process native Apple Music engine (`amcore-hiro-go`),
-and web console in the process, as `internal/server#Run`: `--config` (default
-`$AMDL_CONFIG`, else `configs/config.yaml`) and `--hooks` (default `$AMDL_HOOKS_CONFIG`,
-else `configs/hooks.yaml`), stopping on SIGINT or SIGTERM and ignoring SIGHUP. It listens
-on `server.listen` from the config; a missing config is created from the built-in example,
-with each repeatable `--init key=value` written into it
-([configuration.md](configuration.md#environment-variables-and-first-values)). No
-environment variable sets a key. `POST /api/v1/system/restart` (`amdl system restart`)
+and web console in the process, as `internal/server#Run`: runtime configuration and webhooks
+are stored in SQLite (`--db`, default `data/db/amdl.db`), with optional `--listen` (default
+`127.0.0.1:18080`), `--config` (default `$AMDL_CONFIG`, else optional `configs/config.yaml`
+partial override file), `--hooks` (default `$AMDL_HOOKS_CONFIG`, else optional
+`configs/hooks.yaml` for `exec` hooks), and repeatable `--init key=value` first-run seeds
+([configuration.md](configuration.md#environment-variables-and-first-values)). `AMDL_<SECTION>_<KEY>`
+environment variables override and lock the matching config keys. It stops on SIGINT or SIGTERM
+and ignores SIGHUP. `POST /api/v1/system/restart` (`amdl system restart`)
 stops it and starts it again in the same process. Trying it in simulate mode without
 signing in: [install.md](install.md#try-it-without-a-wrapper). `amdl serve --local` uses
 this machine's local files instead

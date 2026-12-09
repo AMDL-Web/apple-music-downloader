@@ -1530,7 +1530,11 @@
     }
   },
   "settingsBuiltIn": "Built in",
-  "settingsConfigTooltip": "Set in config.yaml; restart to change",
+  "settingsStartup": "Startup",
+  "settingsConfigTooltip": "Set at startup; restart to change",
+  "settingsLockedTooltipFile": "Overridden by config.yaml; edit or remove it there to unlock.",
+  "settingsLockedTooltipEnv": "Overridden by an AMDL_* environment variable; unset it and restart to unlock.",
+  "settingsLockedTooltipCLI": "Pinned by a startup flag; restart without it to unlock.",
   "settingsCantReadFolder": "Can't read this folder: {err}",
   "@settingsCantReadFolder": {
     "placeholders": {
@@ -1594,10 +1598,11 @@
   "storageConfirmMoveTitle": "Move temporary folder to Downloads volume?",
   "storageConfirmMoveBody": "This updates the temporary folder to a path on the same volume as Downloads so finished tracks move atomically without copying.",
   "storageConfirmMoveVerb": "Move temporary folder",
-  "settingsConfigFile": "Configuration file",
-  "settingsReloadFromFile": "Reload from file",
-  "settingsNoConfigFile": "This backend keeps no config.yaml: changes last until it restarts.",
-  "settingsConfigNotUsed": "config.yaml was not used: {err}",
+  "settingsConfigFile": "Configuration",
+  "settingsSavedInDB": "Saved in amdl.db",
+  "settingsReloadFromFile": "Reload configuration",
+  "settingsNoConfigFile": "Changes last until the backend restarts.",
+  "settingsConfigNotUsed": "Configuration could not be reloaded: {err}",
   "@settingsConfigNotUsed": {
     "placeholders": {
       "err": {
@@ -1615,7 +1620,7 @@
   "settingsLogs24h": "24 h",
   "settingsLogsNoSay": "The backend did not say",
   "settingsLogsOff": "Off",
-  "settingsLogsBufferZero": "logging.buffer_size is 0 · config.yaml",
+  "settingsLogsBufferZero": "logging.buffer_size is 0",
   "settingsLogsNoErrors": "No errors",
   "settingsLogsErrorsUnit": "errors",
   "settingsLogsLastError": "Last: {msg}",
@@ -2193,7 +2198,7 @@
       }
     }
   },
-  "hookDeleteBody": "It leaves hooks.yaml and runs no more.",
+  "hookDeleteBody": "It is removed from amdl.db and runs no more.",
   "hookSendingTest": "Sending a test…",
   "hookTestSent": "Test sent",
   "hookTestFailed": "Test failed: {err}",

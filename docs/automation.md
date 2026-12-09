@@ -8,14 +8,17 @@ and **library sync** creates jobs of its own. Both are off by default.
 ## Job hooks
 
 [`configs/hooks.example.yaml`](../configs/hooks.example.yaml) — its comments are the reference; this is the
-summary. The file is loaded independently of `config.yaml`, so hooks can be added, removed
-or toggled without touching the main configuration. A missing file is not an error; hooks
-are simply disabled. **The file is read at startup, so a hand edit needs a restart.** The
-master switch and webhook entries can also be changed through the API
-([api.md](api.md#config-and-hooks)) and the Hooks settings of the web console and the
-desktop app: those writes edit the file in place, keep its comments and other entries, and
-apply to the next job event.
-Command (`exec`) entries are never written or run that way; they change only in the file.
+summary. **Webhook entries and the master `enabled` switch live in SQLite (`amdl.db`)**, managed through
+the hooks API ([api.md](api.md#config-and-hooks)) and the Hooks settings of the web console and desktop app;
+changes take effect on the next job event with no YAML file required.
+
+**Command (`exec`) entries stay file-only in `hooks.yaml`** (`--hooks` / `AMDL_HOOKS_CONFIG`, default
+`configs/hooks.yaml`), read once at startup — a hand edit to an `exec` hook needs a restart, and the API
+never creates, modifies, deletes, or tests `exec` entries (though the master `enabled` switch in SQLite
+controls whether both webhooks and `exec` hooks fire). A missing `hooks.yaml` is not an error. If a legacy
+`hooks.yaml` also holds webhook entries or an `enabled` flag after migration, AMDL logs a startup warning
+and ignores them (SQLite is authoritative); if an `exec` entry in `hooks.yaml` shares a name with a webhook
+in SQLite, the `exec` entry wins and the duplicate webhook is skipped with an error log.
 
 The one top-level key is `enabled` (default `false`), the master switch: when off, no entry
 runs regardless of its own flag. Every attempt is cut off after 30 seconds, and at most two

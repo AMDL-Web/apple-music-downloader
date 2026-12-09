@@ -61,6 +61,15 @@ func (s *Server) pendingRestart(saved config.Config) []string {
 	return []string{}
 }
 
+// lockedKeys returns the editable keys currently pinned by an override layer
+// (file, env, or cli).
+func (s *Server) lockedKeys() map[string]string {
+	if s.cfg == nil {
+		return nil
+	}
+	return s.cfg.LockedKeys()
+}
+
 // writeConfigResponse answers GET, PUT and POST /config/reload alike: the
 // ConfigResponse schema for cfg, the configuration as saved, with
 // wrapper.token hidden.
@@ -74,6 +83,13 @@ func (s *Server) writeConfigResponse(w http.ResponseWriter, cfg config.Config, r
 		if _, ok := wrapperView["address"]; ok {
 			wrapperView["address"] = config.RedactWrapperAddress(cfg.Wrapper.Address)
 		}
+		if _, ok := wrapperView["token"]; ok {
+			if cfg.Wrapper.Token != "" {
+				wrapperView["token"] = secretMask
+			} else {
+				wrapperView["token"] = ""
+			}
+		}
 	}
 	if catalogView, ok := view["catalog"].(map[string]any); ok {
 		if _, ok := catalogView["proxy"]; ok {
@@ -84,6 +100,9 @@ func (s *Server) writeConfigResponse(w http.ResponseWriter, cfg config.Config, r
 		"config":          view,
 		"persisted":       s.cfg != nil && s.cfg.Persistent(),
 		"pending_restart": s.pendingRestart(cfg),
+	}
+	if locked := s.lockedKeys(); len(locked) > 0 {
+		resp["locked_keys"] = locked
 	}
 	if reloadErr != nil {
 		resp["reload_error"] = reloadErr.Error()
@@ -115,11 +134,11 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 	var prevTempDir string
 	var prevWrapper config.WrapperConfig
 	mutated := false
-	updated, err := s.cfg.UpdateAndSave(func(current config.Config) (config.Config, error) {
+	updated, err := s.cfg.UpdateAndSaveWithLocks(func(current config.Config, lockedMap map[string]string) (config.Config, error) {
 		mutated = true
 		prevTempDir = current.Download.TempDir
 		prevWrapper = current.Wrapper
-		merged := current
+		merged := current.Clone()
 		decoder := json.NewDecoder(bytes.NewReader(body))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&merged); err != nil {
@@ -153,11 +172,34 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 			merged.Catalog.Proxy = current.Catalog.Proxy
 		}
 		if locked := config.RuntimeLockedChanges(current, merged); len(locked) > 0 {
-			err := errors.New("fields can only be changed in the config file and require a restart: " + strings.Join(locked, ", "))
+			err := errors.New("fields can only be changed via startup flags, environment variables, or config.yaml and require a restart: " + strings.Join(locked, ", "))
 			reject = func(w http.ResponseWriter) {
 				writeErrorDetails(w, http.StatusUnprocessableEntity, CodeConfigKeyNotMutable, err.Error(), map[string]any{"keys": locked})
 			}
 			return config.Config{}, err
+		}
+		if len(lockedMap) > 0 {
+			changedLocked := config.ChangedKeys(current, merged, func(key string) bool {
+				_, ok := lockedMap[key]
+				return ok
+			})
+			if len(changedLocked) > 0 {
+				lockedBy := make(map[string]string, len(changedLocked))
+				parts := make([]string, 0, len(changedLocked))
+				for _, k := range changedLocked {
+					src := lockedMap[k]
+					lockedBy[k] = src
+					parts = append(parts, k+" ("+src+")")
+				}
+				err := errors.New("fields are locked by startup overrides and cannot be changed through the API: " + strings.Join(parts, ", "))
+				reject = func(w http.ResponseWriter) {
+					writeErrorDetails(w, http.StatusUnprocessableEntity, CodeConfigKeyNotMutable, err.Error(), map[string]any{
+						"keys":      changedLocked,
+						"locked_by": lockedBy,
+					})
+				}
+				return config.Config{}, err
+			}
 		}
 		if err := merged.Validate(); err != nil {
 			reject = func(w http.ResponseWriter) {
@@ -170,6 +212,9 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case reject != nil:
 		reject(w)
+		return
+	case errors.Is(err, config.ErrInvalidPersistedConfig):
+		writeError(w, http.StatusUnprocessableEntity, CodeInvalidConfig, err.Error())
 		return
 	case err != nil && !mutated && !isFileAccessError(err):
 		writeError(w, http.StatusUnprocessableEntity, CodeInvalidConfig, "the config file no longer validates; fix it, then retry: "+err.Error())

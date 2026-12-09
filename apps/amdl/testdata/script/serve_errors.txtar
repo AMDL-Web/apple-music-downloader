@@ -6,25 +6,22 @@ exits 1 amdl serve --config bad/config.yaml --no-console
 stderr '"code":"serve_failed"'
 stderr 'load config'
 
-# A webhook whose url is no URL: the error names the hook entry, and it is in
-# the log once rather than printed again on stderr.
+# A webhook whose url is no URL: the error names the hook entry, and fails fast
+# before starting the HTTP server.
 exits 1 amdl serve --config good/config.yaml --hooks badhook.yaml --no-console
 stderr '"code":"serve_failed"'
 stderr 'hooks.entries\[\\"refresh\\"\]'
-stdout -count=1 'level=ERROR.*hooks.entries'
-! stderr 'amdl backend failed'
 
 # An address another process listens on.
 holdport BUSY
 exits 1 amdl serve --config busy/config.yaml --no-console --init server.listen=$BUSY --init simulate.enabled=true
 stderr 'listen on'
 
-# --init seeds a config serve creates, even when the start fails later (here
-# on a hooks file that does not load, before anything else is created).
+# A broken hooks file fails fast before creating data directories or writing
+# bootstrap files.
 exits 1 amdl serve --config new/config.yaml --hooks broken.yaml --no-console --init server.listen=:18080 --init catalog.language=en-US
 stderr hooks
-grep 'listen: "?:18080"?' new/config.yaml
-grep 'language: "?en-US"?' new/config.yaml
+! exists new/config.yaml
 ! exists new/data
 
 -- bad/config.yaml --
