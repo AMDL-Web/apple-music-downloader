@@ -79,6 +79,8 @@ func (f *fakeBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "POST /api/v1/system/restart":
 		f.restarted, f.pending = true, nil
 		reply(http.StatusAccepted, map[string]string{"status": "restarting"})
+	case "GET /api/v1/health":
+		reply(http.StatusOK, client.Health{Status: "ok"})
 	case "PUT /api/v1/config":
 		f.bodies = append(f.bodies, string(body))
 		var patch map[string]map[string]any
@@ -92,7 +94,7 @@ func (f *fakeBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				f.config[section][k] = v
 			}
 		}
-		reply(http.StatusOK, map[string]any{"config": f.config, "persisted": true})
+		reply(http.StatusOK, map[string]any{"config": f.config, "persisted": true, "pending_restart": f.pending})
 	case "POST /api/v1/wrapper/login":
 		f.bodies = append(f.bodies, string(body))
 		reply(http.StatusAccepted, map[string]string{"status": "needs_2fa", "login_id": "l-1"})
@@ -326,6 +328,44 @@ func TestRestartKeepsTheValuesUntilTheBackendAnswers(t *testing.T) {
 	}
 	if s.Config.Restarting || s.Config.stale || len(s.Config.PendingRestart) != 0 || s.Config.Values == nil {
 		t.Errorf("after the backend answered: restarting %v, stale %v, pending %q", s.Config.Restarting, s.Config.stale, s.Config.PendingRestart)
+	}
+}
+
+func TestAutoRestartPreservesServerHealthAndRefreshesImmediatelyOnRecovery(t *testing.T) {
+	t.Parallel()
+	f := &fakeBackend{config: map[string]map[string]any{"catalog": {"language": ""}}, pending: []string{"catalog.language"}, down: 2}
+	s, settle := live(t, f)
+	s.AutoRestart = true
+	now := time.Now()
+	s.now = func() time.Time { return now }
+
+	// Seed a healthy server snapshot as Settings already has on screen.
+	s.Server.Health = &client.Health{Status: "ok"}
+	s.Server.Read = now
+
+	s.SetConfig("catalog.language", "zh-Hans_CN")
+	settle(func() bool { return s.Config.Restarting && s.Config.stale })
+
+	// While restarting, WatchServer must not overwrite the healthy state with
+	// connection-refused errors.
+	s.WatchServer()
+	if s.Server.reading || s.Server.Health == nil || s.Server.HealthErr != "" {
+		t.Fatalf("during restart, server snapshot was disrupted: reading=%v health=%v err=%q", s.Server.reading, s.Server.Health, s.Server.HealthErr)
+	}
+
+	// Poll config until the restarted backend comes back.
+	for range 3 {
+		now = now.Add(restartPoll)
+		s.WatchConfig()
+		settle(func() bool { return !s.Config.reading })
+	}
+	if s.Config.Restarting || s.Config.stale || len(s.Config.PendingRestart) != 0 {
+		t.Fatalf("after restart recovery: restarting=%v stale=%v pending=%q", s.Config.Restarting, s.Config.stale, s.Config.PendingRestart)
+	}
+	// WatchConfig recovery immediately triggers a fresh server read (even within ServerEvery).
+	settle(func() bool { return !s.Server.reading })
+	if s.Server.Read.Before(now) {
+		t.Errorf("server state was not immediately refreshed after restart recovery (read=%v, now=%v)", s.Server.Read, now)
 	}
 }
 

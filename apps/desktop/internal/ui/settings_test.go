@@ -64,6 +64,7 @@ func TestSettingsFieldsCoverRuntimeConfig(t *testing.T) {
 		"wrapper.address",
 		"catalog.token_cache_ttl_hours",
 		"download.progress_event_interval_ms",
+		"download.radio_duration_seconds",
 		"logging.access_log",
 		"logging.console",
 		"logging.buffer_size",
@@ -364,6 +365,75 @@ func TestPendingRestartOffersARestart(t *testing.T) {
 	}
 	if got := pendingLabels([]string{"catalog.language", "nope.key"}); len(got) != 2 || got[0] != "Catalog language" || got[1] != "nope.key" {
 		t.Fatalf("pendingLabels = %q", got)
+	}
+}
+
+func TestALACEscapeRepairHelpFollowsSelectedOption(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.GoSettings("quality")
+	a.Store.Server.Read = time.Now()
+	a.Store.Config.Values = map[string]any{"download": map[string]any{
+		"quality_priority":   []any{"alac"},
+		"check_integrity":    true,
+		"alac_escape_repair": "none",
+	}}
+	tt := ui.NewTester(a.View, 1280, 1400)
+	tt.Frame()
+	if !tt.HasText("Leaves damaged ALAC packets untouched without patching or smoothing.") {
+		t.Fatalf("none mode missing expected help: %q", tt.Texts())
+	}
+	if tt.HasText("VAR(16)/AR24") {
+		t.Fatalf("none mode should not show conceal copy: %q", tt.Texts())
+	}
+
+	a.Store.Config.Values["download"].(map[string]any)["alac_escape_repair"] = "end_only"
+	a.Sync()
+	tt.Frame()
+	if !tt.HasText("Patches missing packet terminators so damaged frames decode cleanly while keeping original samples intact.") {
+		t.Fatalf("end_only mode missing expected help: %q", tt.Texts())
+	}
+
+	a.Store.Config.Values["download"].(map[string]any)["alac_escape_repair"] = "conceal"
+	a.Sync()
+	tt.Frame()
+	if !tt.HasText("Smoothly overwrites damaged escape-frame tail samples to eliminate clicks") {
+		t.Fatalf("conceal mode missing expected help: %q", tt.Texts())
+	}
+}
+
+func TestFolderDescriptionAppearsBetweenTitleAndInput(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt := filesApp(t)
+	a.Store.Server.System = &client.SystemInfo{
+		Storage: []client.Storage{
+			{Name: "downloads_dir", Path: "/music", FreeBytes: 100 << 30, TotalBytes: 500 << 30, VolumeID: "mnt:1"},
+			{Name: "temp_dir", Path: "/music/tmp", FreeBytes: 100 << 30, TotalBytes: 500 << 30, VolumeID: "mnt:1"},
+		},
+		StorageRelation: &client.StorageRelation{
+			SameVolume: func(v bool) *bool { return &v }(true),
+		},
+	}
+	a.Sync()
+	tt.Frame()
+	texts := tt.Texts()
+	titleIdx, helpIdx, inputIdx := -1, -1, -1
+	for i, txt := range texts {
+		switch txt {
+		case "Temporary folder":
+			if titleIdx == -1 {
+				titleIdx = i
+			} else if inputIdx == -1 {
+				inputIdx = i
+			}
+		case "Same volume as Downloads":
+			helpIdx = i
+		}
+	}
+	if !(titleIdx >= 0 && helpIdx > titleIdx && inputIdx > helpIdx) {
+		t.Fatalf("want title (%d) < help (%d) < input (%d) in %q", titleIdx, helpIdx, inputIdx, texts)
 	}
 }
 

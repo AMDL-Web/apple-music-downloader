@@ -131,6 +131,9 @@ func (a *App) fieldOff(f *configField) bool {
 	switch f.key {
 	case "download.alac_max_sample_rate", "download.alac_max_bit_depth":
 		return !slices.Contains(strs(cf.Value("download.quality_priority")), "alac")
+	case "download.alac_escape_repair":
+		on, _ := cf.Value("download.check_integrity").(bool)
+		return !on
 	case "download.motion_cover_quality":
 		return len(strs(cf.Value("download.motion_cover_files"))) == 0
 	case "download.lyrics_timing", "download.lyrics_extras":
@@ -245,6 +248,13 @@ func (a *App) fieldRow(k *Tokens, f *configField) {
 							ui.Text(help).Style(style.FontSize(11.5), style.TextColor(k.Faint), style.LineHeight(1.45))
 						}
 					})
+				} else if f.key == "download.downloads_dir" || f.key == "download.temp_dir" {
+					a.folderState(k, f.key)
+				} else if f.helpValFn != nil {
+					ui.Text(func() string {
+						_ = a.sig.rev.Get()
+						return f.helpValFn(cf.Value(f.key))
+					}).Style(style.FontSize(11.5), style.TextColor(k.Faint), style.LineHeight(1.45))
 				} else if help != "" {
 					ui.Text(help).Style(style.FontSize(11.5), style.TextColor(k.Faint), style.LineHeight(1.45))
 				}
@@ -616,9 +626,6 @@ func (a *App) pathField(k *Tokens, f *configField, off func() bool) {
 			}
 		})
 	})
-	if f.key == "download.downloads_dir" || f.key == "download.temp_dir" {
-		a.folderState(k, f.key)
-	}
 	if f.key == "download.temp_dir" {
 		a.storageAdviceCard(k)
 	}

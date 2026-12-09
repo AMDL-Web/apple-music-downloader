@@ -112,21 +112,30 @@ func TestAddAccountOpensTheLoginAndCancelClosesIt(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, tt := accountsSettings(threeAccounts()[:1])
+	tt.SetReduceMotion(true)
+	tt.Frame()
 	if err := tt.Click("Add account"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText("Log in with the Apple ID") || tt.HasText("Add account") {
-		t.Fatalf("Add account did not open the login: %q", tt.Texts())
+	if !tt.HasText("Cancel sign-in") || !tt.HasText("Log in") || tt.HasText("Add account") {
+		t.Fatalf("Add account did not expand inline login with Cancel sign-in: %q", tt.Texts())
 	}
-	if err := tt.Click("Cancel"); err != nil {
+	if tt.HasText("Cancel") {
+		for _, txt := range tt.Texts() {
+			if txt == "Cancel" {
+				t.Fatalf("unexpected duplicate inline Cancel button when header says Cancel sign-in: %q", tt.Texts())
+			}
+		}
+	}
+	if err := tt.Click("Cancel sign-in"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if tt.HasText("Log in with the Apple ID") || !tt.HasText("Add account") || a.set.login.adding {
-		t.Errorf("Cancel left the login open: %q", tt.Texts())
+	if tt.HasText("Cancel sign-in") || tt.HasText("Log in") || !tt.HasText("Add account") || a.set.login.adding {
+		t.Errorf("Cancel sign-in left the login open: %q", tt.Texts())
 	}
-	// The limit's refusal says the backend's words.
+	// The limit's refusal says the backend's words inside the account card.
 	a.Store.Login.Err, a.Store.Login.Code = "the wrapper holds at most 10 accounts", "account_limit_reached"
 	a.Sync()
 	tt.Frame()

@@ -179,7 +179,7 @@ func (c *Config) Value(key string) any {
 // How often the configuration is read while a restart is under way, and for
 // how long, as the console waits for the server to come back.
 const (
-	restartPoll   = time.Second
+	restartPoll   = 200 * time.Millisecond
 	restartWithin = 90 * time.Second
 )
 
@@ -205,11 +205,17 @@ func (s *Store) WatchConfig() {
 		}
 		s.postIf(ctx, func() {
 			cf.reading = false
+			wasRestarting := cf.Restarting || cf.stale
 			if err != nil {
 				if cf.stale && s.now().Sub(cf.restartSince) < restartWithin {
 					return
 				}
 				cf.Err, cf.stale, cf.Restarting = Reason(err), false, false
+				return
+			}
+			// If a restart just began and this read hit the old backend before
+			// it closed its listener, keep polling until PendingRestart clears.
+			if wasRestarting && len(ans.PendingRestart) > 0 && s.now().Sub(cf.restartSince) < restartWithin {
 				return
 			}
 			cf.Err, cf.Restarting, cf.stale = "", false, false
@@ -218,6 +224,10 @@ func (s *Store) WatchConfig() {
 				return
 			}
 			cf.Values, cf.Persisted, cf.PendingRestart = ans.Config, ans.Persisted, ans.PendingRestart
+			if wasRestarting {
+				s.refreshServer()
+				s.WatchServer()
+			}
 		})
 	}()
 }
@@ -261,9 +271,10 @@ func (s *Store) SetConfig(key string, v any) {
 				s.Server.autoProbePending = true
 				s.Server.autoProbeAfterSeq = s.Server.readSeq
 			}
-			s.refreshServer()
 			if s.AutoRestart && len(ans.PendingRestart) > 0 {
 				s.RestartServer()
+			} else {
+				s.refreshServer()
 			}
 		})
 	}()
@@ -308,6 +319,7 @@ func (s *Store) RestartServer() {
 		return
 	}
 	cf.Restarting = true
+	cf.restartSince = s.now()
 	c, ctx := s.client, s.ctx
 	go func() {
 		_, err := c.Call(ctx, http.MethodPost, "/api/v1/system/restart", nil, nil)
@@ -317,10 +329,11 @@ func (s *Store) RestartServer() {
 				s.setNotice(locales.StoreServerDidNotRestart(Reason(err)), true)
 				return
 			}
-			// WatchConfig reads again; until the backend answers, its reads
-			// fail and retry, and the last Values stay on screen.
+			// WatchConfig reads again until the restarted backend answers;
+			// WatchServer pauses while Restarting is true so the status board
+			// never flashes connection-refused errors mid-restart, and refreshes
+			// immediately once WatchConfig confirms the new backend is up.
 			cf.stale, cf.restartSince = true, s.now()
-			s.refreshServer()
 		})
 	}()
 }

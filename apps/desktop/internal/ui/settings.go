@@ -348,7 +348,7 @@ func (a *App) settingsSections(k *Tokens, width func() float32) {
 			s.WatchConfig()
 			every := store.ServerEvery
 			if s.Config.Restarting {
-				every = time.Second
+				every = 200 * time.Millisecond
 			}
 			cancelPoll = c.After(every, func() {
 				pollTick.Set(pollTick.Peek() + 1)

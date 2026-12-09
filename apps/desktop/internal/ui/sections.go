@@ -230,42 +230,41 @@ func (a *App) facts(k *Tokens, id string) {
 }
 
 // folderState is the free space of a saved folder, or why it cannot be
-// read.
+// read, placed directly under the field title to keep the uniform
+// title -> description -> input order across Settings.
 func (a *App) folderState(k *Tokens, key string) {
 	type folderKey struct {
 		text string
 		warn bool
 	}
-	ui.Row().Style(style.Height(16)).Children(func() {
-		ui.DynamicOn(func() folderKey {
-			_ = a.sig.rev.Get()
-			sv := &a.Store.Server
-			st := sv.DownloadsStorage()
-			if key == "download.temp_dir" {
-				st = sv.TempStorage()
-			}
-			sameVol, sameKnown := sv.SameVolume()
-			switch {
-			case st == nil:
-				return folderKey{}
-			case st.Error != "":
-				return folderKey{text: locales.SettingsCantReadFolder(st.Error), warn: true}
-			case key == "download.temp_dir" && sameKnown && sameVol:
-				return folderKey{text: locales.SettingsSameVolumeAsDownloads()}
-			case st.TotalBytes > 0:
-				return folderKey{text: locales.SettingsFreeOfTotal(format.Bytes(st.FreeBytes), format.Bytes(st.TotalBytes))}
-			}
+	ui.DynamicOn(func() folderKey {
+		_ = a.sig.rev.Get()
+		sv := &a.Store.Server
+		st := sv.DownloadsStorage()
+		if key == "download.temp_dir" {
+			st = sv.TempStorage()
+		}
+		sameVol, sameKnown := sv.SameVolume()
+		switch {
+		case st == nil:
 			return folderKey{}
-		}, func(fk folderKey) {
-			if fk.text == "" {
-				return
-			}
-			if fk.warn {
-				ui.Text(fk.text).Style(style.FontSize(11.5), style.TextColor(k.Warn), style.SingleLine(true), style.Ellipsis("…"))
-				return
-			}
-			ui.Text(fk.text).Style(style.FontSize(11.5), style.TextColor(k.Faint))
-		})
+		case st.Error != "":
+			return folderKey{text: locales.SettingsCantReadFolder(st.Error), warn: true}
+		case key == "download.temp_dir" && sameKnown && sameVol:
+			return folderKey{text: locales.SettingsSameVolumeAsDownloads()}
+		case st.TotalBytes > 0:
+			return folderKey{text: locales.SettingsFreeOfTotal(format.Bytes(st.FreeBytes), format.Bytes(st.TotalBytes))}
+		}
+		return folderKey{}
+	}, func(fk folderKey) {
+		if fk.text == "" {
+			return
+		}
+		if fk.warn {
+			ui.Text(fk.text).Style(style.FontSize(11.5), style.TextColor(k.Warn), style.LineHeight(1.45), style.SingleLine(true), style.Ellipsis("…"))
+			return
+		}
+		ui.Text(fk.text).Style(style.FontSize(11.5), style.TextColor(k.Faint), style.LineHeight(1.45))
 	})
 }
 

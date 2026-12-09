@@ -23,14 +23,63 @@ func accountLabel(a client.Account) string { return region.Label(a.Name, a.Regio
 
 // accountList is the wrapper's accounts, the default first: each with its
 // state, its library sync and Apple library switches, and in its menu Make
-// default and Remove. canAdd offers Add account, which opens the login.
-func (a *App) accountList(k *Tokens, canAdd func() bool) {
+// default and Remove. canToggleAdd offers Add account / Cancel sign-in, which
+// smoothly expands or collapses the inline login drawer inside this same card.
+func (a *App) accountList(k *Tokens, canToggleAdd func() bool) {
+	f := &a.set.login
+	l := &a.Store.Login
+	sv := &a.Store.Server
+
+	inlineOpen := func() bool {
+		_ = a.sig.rev.Get()
+		w := sv.Wrapper
+		if w == nil {
+			return false
+		}
+		st := accountState(w, sv.WrapperErr)
+		adding := f.adding && w.LoginSupported && !st.signIn
+		return adding || l.LoginID != "" || l.Err != ""
+	}
+	isAdding := func() bool {
+		_ = a.sig.rev.Get()
+		w := sv.Wrapper
+		if w == nil {
+			return false
+		}
+		st := accountState(w, sv.WrapperErr)
+		return (f.adding && w.LoginSupported && !st.signIn) || l.LoginID != ""
+	}
+
+	initOpen := ui.Untrack(inlineOpen)
+	initProg := float32(0)
+	if initOpen {
+		initProg = 1
+	}
+	drawerProg := ui.NewAnimated(initProg, ui.Animation{
+		Spring: ui.SpringOptions{Duration: 280 * time.Millisecond},
+	})
+	ui.Watch(inlineOpen, func(open, _ bool) {
+		if open {
+			drawerProg.Set(1)
+		} else {
+			drawerProg.Set(0)
+		}
+	})
+
 	ui.Column().Key("account-list").Style(style.Padding(4, padCard), style.Radius(radiusCard), style.Background(k.Raise)).Dividers(style.Rule{Width: 1, Color: k.Line}).Children(func() {
 		ui.Row().Key("account-head").Style(style.Height(44), style.Gap(12), style.Align(style.Center)).Children(func() {
-			ui.Show(canAdd, func() {
-				button(k, buttonPlain, locales.AccountAdd(), icPlus).OnClick(func() {
-					a.set.login.adding = true
-					a.Sync()
+			ui.Show(canToggleAdd, func() {
+				ui.DynamicOn(isAdding, func(adding bool) {
+					if adding {
+						button(k, buttonPlain, locales.AccountCancelSignIn(), nil).OnClick(func() {
+							a.cancelAccountAdd()
+						})
+						return
+					}
+					button(k, buttonPlain, locales.AccountAdd(), icPlus).OnClick(func() {
+						f.adding = true
+						a.Sync()
+					})
 				})
 			})
 			ui.Spacer()
@@ -55,7 +104,64 @@ func (a *App) accountList(k *Tokens, canAdd func() bool) {
 		}, func(id string) string {
 			return id
 		}, func(id string) {
-			a.accountListRow(k, id, canAdd)
+			a.accountListRow(k, id, func() bool {
+				return canToggleAdd() && !isAdding()
+			})
+		})
+		ui.Show(func() bool {
+			return inlineOpen() || drawerProg.Get() > 0.005
+		}, func() {
+			var innerSize ui.Reader[ui.Size]
+			var measuredH float32
+			clip := ui.Column().Key("account-inline-login").Style(
+				style.Overflow(style.Clip),
+				style.Width(style.Fill),
+				style.Height(func() style.Length {
+					p := drawerProg.Get()
+					if p < 0 {
+						p = 0
+					}
+					if p > 1 {
+						p = 1
+					}
+					if p >= 0.999 && inlineOpen() {
+						return style.Auto
+					}
+					h := measuredH
+					if innerSize != nil {
+						if cur := innerSize.Get().Height; cur > 0 {
+							h = cur
+							measuredH = cur
+						}
+					}
+					if h <= 0 {
+						h = 56
+					}
+					return style.Px(h * p)
+				}),
+			)
+			clip.Children(func() {
+				inner := ui.Column().Style(
+					style.Width(style.Fill),
+					style.NoShrink(true),
+					style.Padding(12, 0, 12, 0),
+					style.Gap(10),
+					ui.LiveOpacity(func() float32 {
+						p := drawerProg.Get() * 1.25
+						if p < 0 {
+							return 0
+						}
+						if p > 1 {
+							return 1
+						}
+						return p
+					}),
+				)
+				innerSize = inner.Size()
+				inner.Children(func() {
+					a.accountInlineLoginBody(k)
+				})
+			})
 		})
 	})
 }

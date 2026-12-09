@@ -139,7 +139,7 @@ func (s *Store) WatchServer() { s.WatchServerWithin(ServerEvery) }
 // a booting wrapper, and reads when the last read is older than every.
 func (s *Store) WatchServerWithin(every time.Duration) {
 	sv := &s.Server
-	if s.client == nil || sv.reading || (!sv.stale && s.now().Sub(sv.Read) < every) {
+	if s.client == nil || sv.reading || s.Config.Restarting || (!sv.stale && s.now().Sub(sv.Read) < every) {
 		return
 	}
 	sv.reading, sv.stale = true, false
@@ -212,6 +212,15 @@ func (s *Store) WatchServerWithin(every time.Duration) {
 		}
 		wg.Wait()
 		s.postIf(ctx, func() {
+			// Drop transient disconnect snapshots that raced with an in-place
+			// backend restart so the status board never flashes "Unable to
+			// connect" while the embedded server is coming right back up.
+			if next.Health == nil && next.System == nil && sv.Health != nil &&
+				(s.Config.Restarting || (!s.Config.restartSince.IsZero() && s.now().Sub(s.Config.restartSince) < restartWithin)) {
+				sv.reading = false
+				sv.stale = true
+				return
+			}
 			// A change made while this read ran asks for one more.
 			next.Read, next.Active, next.stale = s.now(), sv.Active, sv.stale
 			next.StorageProbe = sv.StorageProbe

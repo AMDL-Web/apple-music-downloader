@@ -6997,13 +6997,13 @@ func (msgs Messages) FieldCatalogLangLabel() string {
 	return Catalog.Format(msgs.locale, "fieldCatalogLangLabel", nil)
 }
 
-// FieldCatalogLangHelp says "Names in tags and folders, so a change downloads albums again. Applies after a restart."
+// FieldCatalogLangHelp says "Names in tags and folders, so a change downloads albums again."
 // in the language the app shows.
 func FieldCatalogLangHelp() string {
 	return i18n.Say(func(l string) string { return In(l).FieldCatalogLangHelp() })
 }
 
-// FieldCatalogLangHelp says "Names in tags and folders, so a change downloads albums again. Applies after a restart."
+// FieldCatalogLangHelp says "Names in tags and folders, so a change downloads albums again."
 // in the language of msgs.
 func (msgs Messages) FieldCatalogLangHelp() string {
 	return Catalog.Format(msgs.locale, "fieldCatalogLangHelp", nil)
@@ -7909,13 +7909,13 @@ func (msgs Messages) FieldCheckIntegrityLabel() string {
 	return Catalog.Format(msgs.locale, "fieldCheckIntegrityLabel", nil)
 }
 
-// FieldCheckIntegrityHelp says "Verifies container and codec packets in pure Go, patches Apple's damaged ALAC escape-frame tails for decodability, an…"
+// FieldCheckIntegrityHelp says "Verifies downloaded container and codec packet integrity in pure Go and flags source-damaged ALAC frames."
 // in the language the app shows.
 func FieldCheckIntegrityHelp() string {
 	return i18n.Say(func(l string) string { return In(l).FieldCheckIntegrityHelp() })
 }
 
-// FieldCheckIntegrityHelp says "Verifies container and codec packets in pure Go, patches Apple's damaged ALAC escape-frame tails for decodability, an…"
+// FieldCheckIntegrityHelp says "Verifies downloaded container and codec packet integrity in pure Go and flags source-damaged ALAC frames."
 // in the language of msgs.
 func (msgs Messages) FieldCheckIntegrityHelp() string {
 	return Catalog.Format(msgs.locale, "fieldCheckIntegrityHelp", nil)
@@ -7943,6 +7943,42 @@ func FieldALACEscapeRepairHelp() string {
 // in the language of msgs.
 func (msgs Messages) FieldALACEscapeRepairHelp() string {
 	return Catalog.Format(msgs.locale, "fieldALACEscapeRepairHelp", nil)
+}
+
+// FieldALACEscapeRepairHelpNone says "Leaves damaged ALAC packets untouched without patching or smoothing."
+// in the language the app shows.
+func FieldALACEscapeRepairHelpNone() string {
+	return i18n.Say(func(l string) string { return In(l).FieldALACEscapeRepairHelpNone() })
+}
+
+// FieldALACEscapeRepairHelpNone says "Leaves damaged ALAC packets untouched without patching or smoothing."
+// in the language of msgs.
+func (msgs Messages) FieldALACEscapeRepairHelpNone() string {
+	return Catalog.Format(msgs.locale, "fieldALACEscapeRepairHelpNone", nil)
+}
+
+// FieldALACEscapeRepairHelpEndOnly says "Patches missing packet terminators so damaged frames decode cleanly while keeping original samples intact."
+// in the language the app shows.
+func FieldALACEscapeRepairHelpEndOnly() string {
+	return i18n.Say(func(l string) string { return In(l).FieldALACEscapeRepairHelpEndOnly() })
+}
+
+// FieldALACEscapeRepairHelpEndOnly says "Patches missing packet terminators so damaged frames decode cleanly while keeping original samples intact."
+// in the language of msgs.
+func (msgs Messages) FieldALACEscapeRepairHelpEndOnly() string {
+	return Catalog.Format(msgs.locale, "fieldALACEscapeRepairHelpEndOnly", nil)
+}
+
+// FieldALACEscapeRepairHelpConceal says "Smoothly overwrites damaged escape-frame tail samples to eliminate clicks (lossy; source-damage warnings remain)."
+// in the language the app shows.
+func FieldALACEscapeRepairHelpConceal() string {
+	return i18n.Say(func(l string) string { return In(l).FieldALACEscapeRepairHelpConceal() })
+}
+
+// FieldALACEscapeRepairHelpConceal says "Smoothly overwrites damaged escape-frame tail samples to eliminate clicks (lossy; source-damage warnings remain)."
+// in the language of msgs.
+func (msgs Messages) FieldALACEscapeRepairHelpConceal() string {
+	return Catalog.Format(msgs.locale, "fieldALACEscapeRepairHelpConceal", nil)
 }
 
 // FieldOptALACEscapeEndOnly says "End tag only (preserve source)"
@@ -8303,6 +8339,18 @@ func AccountAdd() string {
 // in the language of msgs.
 func (msgs Messages) AccountAdd() string {
 	return Catalog.Format(msgs.locale, "accountAdd", nil)
+}
+
+// AccountCancelSignIn says "Cancel sign-in"
+// in the language the app shows.
+func AccountCancelSignIn() string {
+	return i18n.Say(func(l string) string { return In(l).AccountCancelSignIn() })
+}
+
+// AccountCancelSignIn says "Cancel sign-in"
+// in the language of msgs.
+func (msgs Messages) AccountCancelSignIn() string {
+	return Catalog.Format(msgs.locale, "accountCancelSignIn", nil)
 }
 
 // AccountLibrarySync says "Library sync"

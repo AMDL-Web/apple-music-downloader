@@ -116,8 +116,7 @@ func (a *App) accountSession(k *Tokens) {
 				return false
 			}
 			st := accountState(w, sv.WrapperErr)
-			adding := f.adding && w.LoginSupported && !st.signIn
-			return w.LoginSupported && l.LoginID == "" && !adding && !st.signIn
+			return w.LoginSupported && !st.signIn
 		})
 	})
 
@@ -129,15 +128,15 @@ func (a *App) accountSession(k *Tokens) {
 		}
 		st := accountState(w, sv.WrapperErr)
 		listed := len(sv.Accounts) > 0
-		adding := f.adding && w.LoginSupported && !st.signIn
-		unlisted := !listed && w.LoggedIn && w.LoginSupported
+		if listed {
+			return loginCardNone
+		}
+		unlisted := w.LoggedIn && w.LoginSupported
 		switch {
 		case l.LoginID != "":
 			return loginCardCode
 		case st.signIn:
 			return loginCardCreds
-		case adding:
-			return loginCardCredsAdding
 		case unlisted:
 			return loginCardSignedIn
 		case l.Err != "":
@@ -155,8 +154,6 @@ func (a *App) accountSession(k *Tokens) {
 				a.codeStep(k)
 			case loginCardCreds:
 				a.credentials(k, false)
-			case loginCardCredsAdding:
-				a.credentials(k, true)
 			case loginCardSignedIn:
 				a.signedIn(k)
 			}
@@ -173,6 +170,64 @@ func (a *App) accountSession(k *Tokens) {
 	})
 	a.logoutDialog(k)
 	a.deviceSlotsDialog(k)
+}
+
+func (a *App) cancelAccountAdd() {
+	f := &a.set.login
+	l := &a.Store.Login
+	f.ensureSignals()
+	if l.Busy || l.LoginID != "" {
+		a.Store.CancelLogin()
+	}
+	f.adding, f.user, f.pass, f.code = false, "", "", ""
+	f.userSig.Set("")
+	f.passSig.Set("")
+	f.codeSig.Set("")
+	l.Err, l.Code = "", ""
+	a.Sync()
+}
+
+// accountInlineLoginBody renders the credentials/2FA step and errors inside
+// the expanded drawer of account-list when accounts are already listed.
+func (a *App) accountInlineLoginBody(k *Tokens) {
+	sv := &a.Store.Server
+	l := &a.Store.Login
+	f := &a.set.login
+	ui.DynamicOn(func() loginCardMode {
+		_ = a.sig.rev.Get()
+		w := sv.Wrapper
+		if w == nil {
+			return loginCardNone
+		}
+		st := accountState(w, sv.WrapperErr)
+		adding := f.adding && w.LoginSupported && !st.signIn
+		switch {
+		case l.LoginID != "":
+			return loginCardCode
+		case adding:
+			return loginCardCredsAdding
+		case l.Err != "":
+			return loginCardErrOnly
+		default:
+			return loginCardNone
+		}
+	}, func(m loginCardMode) {
+		switch m {
+		case loginCardCode:
+			a.codeStep(k)
+		case loginCardCredsAdding:
+			a.credentials(k, true)
+		}
+		ui.Show(func() bool {
+			_ = a.sig.rev.Get()
+			return l.Err != ""
+		}, func() {
+			ui.Text(func() string {
+				_ = a.sig.rev.Get()
+				return loginError(l.Code, l.Err)
+			}).Style(style.FontSize(12.5), style.TextColor(k.Bad), style.LineHeight(1.45))
+		})
+	})
 }
 
 // credentials is the login's first step; another names a login while
@@ -195,7 +250,9 @@ func (a *App) credentials(k *Tokens, another bool) {
 		f.sent = true
 		a.Sync()
 	}
-	ui.Text(locales.AccountLoginPrompt()).Style(style.FontSize(13), style.FontWeight(600))
+	if !another {
+		ui.Text(locales.AccountLoginPrompt()).Style(style.FontSize(13), style.FontWeight(600))
+	}
 	ui.Row().Style(style.Gap(8)).Children(func() {
 		user := field(k, "apple-id", f.userSig, locales.AccountAppleID(), false)
 		user.OnChange(func() {
@@ -210,21 +267,15 @@ func (a *App) credentials(k *Tokens, another bool) {
 		}).OnSubmit(submit)
 		pass.Disabled(waitFn)
 		box.Style(style.Grow(1))
-		// Cancel stops a login on its way, which frees the account for the
-		// next one, or closes the form for one more account. Like the
-		// button's text, it shows once the step is slow, so an answer within
-		// a frame moves nothing; it sits before the button, which stays put.
+		// When adding another account inside account-list, the header button
+		// already switched to "Cancel sign-in", so only show the inline Cancel
+		// button for an in-flight slow request on the standalone first-login card.
 		ui.Show(func() bool {
-			return waitFn() || another
+			return waitFn() && !another
 		}, func() {
 			button(k, buttonGhost, locales.ActionCancel(), nil).Style(style.Height(32)).OnClick(func() {
 				if l.Busy {
 					a.Store.CancelLogin()
-				} else {
-					f.adding, f.user, f.pass = false, "", ""
-					f.userSig.Set("")
-					f.passSig.Set("")
-					l.Err, l.Code = "", ""
 				}
 				a.Sync()
 			})

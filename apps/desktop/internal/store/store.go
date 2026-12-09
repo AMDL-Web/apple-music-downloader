@@ -387,13 +387,23 @@ func (s *Store) postMaybeIf(ctx context.Context, fn func() bool) {
 }
 
 func (s *Store) setConn(st client.ConnState) {
-	if st.Phase != s.Conn.Phase {
+	prev := s.Conn.Phase
+	if st.Phase != prev {
 		s.ConnChanged = s.now()
 	}
-	if s.Conn.Phase == client.Live || st.Phase == client.Live {
+	if prev == client.Live || st.Phase == client.Live {
 		s.LastLive = s.now()
 	}
 	s.Conn = st
+	if prev != client.Live && st.Phase == client.Live {
+		if s.Config.Restarting || s.Config.stale {
+			s.Config.tried = time.Time{}
+			s.WatchConfig()
+		} else if !s.Server.Read.IsZero() && (s.Server.HealthErr != "" || s.Server.System == nil) {
+			s.refreshServer()
+			s.WatchServer()
+		}
+	}
 }
 
 // Job returns the job with id, or nil.
