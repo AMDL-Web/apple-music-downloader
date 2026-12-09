@@ -190,10 +190,13 @@ Every catalog read goes to `amp-api.music.apple.com` with a bearer token the bac
 scrapes from `music.apple.com`; `catalog.token_cache_ttl_hours` sets how long it is
 trusted. The backend holds no Apple developer key and never signs a token.
 
-`catalog.language` is the language Apple answers in: the genre tag, the album, song and
-artist names that go into tags and output paths, and lyrics translations. Set it before
-the first download; changing it later renames what new downloads write, so the
-"already downloaded" check misses files saved under the old names.
+`catalog.language` (default `""`, follow storefront) overrides the language Apple answers in:
+the genre tag, the album, song and artist names that go into tags and output paths, and lyrics
+translations. When empty, catalog requests omit `l` so each storefront answers in its own
+default language, and lyrics translations use the account storefront's default
+language. Set an explicit language tag (such as `en-US`, `zh-Hans_CN`, or `ja-JP`) before the
+first download if you want a fixed language across storefronts; changing it later renames what
+new downloads write, so the "already downloaded" check misses files saved under the old names.
 
 The Enhanced HLS master playlist normally comes from the catalog response (`enhancedHls`).
 The web player's playlist can leave out a Hi-Res track's higher ALAC renditions that the

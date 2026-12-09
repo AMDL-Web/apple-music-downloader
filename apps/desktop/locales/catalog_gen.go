@@ -7021,6 +7021,18 @@ func (msgs Messages) FieldCatalogLangHint() string {
 	return Catalog.Format(msgs.locale, "fieldCatalogLangHint", nil)
 }
 
+// FieldCatalogLangFollowStorefront says "Follow storefront"
+// in the language the app shows.
+func FieldCatalogLangFollowStorefront() string {
+	return i18n.Say(func(l string) string { return In(l).FieldCatalogLangFollowStorefront() })
+}
+
+// FieldCatalogLangFollowStorefront says "Follow storefront"
+// in the language of msgs.
+func (msgs Messages) FieldCatalogLangFollowStorefront() string {
+	return Catalog.Format(msgs.locale, "fieldCatalogLangFollowStorefront", nil)
+}
+
 // FieldCatalogLangZhHans says "Chinese, Simplified"
 // in the language the app shows.
 func FieldCatalogLangZhHans() string {

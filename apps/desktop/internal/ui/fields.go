@@ -123,6 +123,7 @@ var configFields = []configField{
 	{key: "catalog.language", section: "account", kind: fieldSelect, labelFn: locales.FieldCatalogLangLabel,
 		helpFn: locales.FieldCatalogLangHelp,
 		options: []option{
+			{value: "", labelFn: locales.FieldCatalogLangFollowStorefront},
 			{value: "zh-Hans_CN", labelFn: locales.FieldCatalogLangZhHans},
 			{value: "en-US", labelFn: locales.FieldCatalogLangEnUS},
 			{value: "ja-JP", labelFn: locales.FieldCatalogLangJaJP},

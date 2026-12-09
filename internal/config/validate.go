@@ -11,6 +11,11 @@ import (
 	"strings"
 )
 
+// catalogLanguagePattern matches an explicit Apple Music catalog language tag
+// such as "en-US", "zh-Hans_CN", "zh-Hans-CN", "ja-JP", or "ja". Empty is
+// handled separately and means follow each storefront's default language.
+var catalogLanguagePattern = regexp.MustCompile(`^[A-Za-z]{2,3}([-_][A-Za-z0-9]+)*$`)
+
 // coverSizePattern is the "{width}x{height}" form the artwork fetcher puts into
 // Apple's artwork URL template. Anything else makes Apple answer an error and
 // the fetcher fall back to its standard sizes, so the configured value would
@@ -149,6 +154,9 @@ func (c Config) Validate() error {
 	}
 	if c.Logging.BufferSize < 0 || c.Logging.BufferSize > maxLogBufferSize {
 		return fmt.Errorf("logging.buffer_size must be between 0 and %d", maxLogBufferSize)
+	}
+	if c.Catalog.Language != "" && !catalogLanguagePattern.MatchString(c.Catalog.Language) {
+		return fmt.Errorf("catalog.language must be empty (follow storefront) or a language tag such as en-US, zh-Hans_CN, or ja-JP")
 	}
 	if c.Catalog.AlbumTrackURLMode != "song" && c.Catalog.AlbumTrackURLMode != "album" {
 		return fmt.Errorf("catalog.album_track_url_mode must be song or album")

@@ -112,8 +112,8 @@ func (c *CatalogClient) fetchSearch(ctx context.Context, storefront, term string
 		"term":  []string{term},
 		"types": []string{strings.Join(names, ",")},
 		"limit": []string{strconv.Itoa(limit)},
-		"l":     []string{c.cfg.Language},
 	}
+	c.setLanguage(params)
 	if slices.Contains(types, SearchSongs) {
 		// A song hit's album (artist, name, release) places it in the
 		// library, and its artist gives clients an exact catalog artist id,
@@ -198,8 +198,8 @@ func (c *CatalogClient) fetchSearch(ctx context.Context, storefront, term string
 func (c *CatalogClient) ArtistAlbumsPage(ctx context.Context, storefront, id string, limit, offset int) (AlbumPage, error) {
 	params := url.Values{
 		"limit": []string{strconv.Itoa(limit)},
-		"l":     []string{c.cfg.Language},
 	}
+	c.setLanguage(params)
 	if offset > 0 {
 		params.Set("offset", strconv.Itoa(offset))
 	}

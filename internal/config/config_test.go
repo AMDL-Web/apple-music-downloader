@@ -508,3 +508,24 @@ func TestLoadGeneratedDropsRemovedKeys(t *testing.T) {
 		t.Errorf("kept max_attempts %d, language %q", cfg.Download.MaxAttempts, cfg.Catalog.Language)
 	}
 }
+
+func TestValidateCatalogLanguage(t *testing.T) {
+	t.Parallel()
+	if got := Default().Catalog.Language; got != "" {
+		t.Fatalf("default catalog.language = %q, want empty (follow storefront)", got)
+	}
+	for _, valid := range []string{"", "en", "ja", "en-US", "zh-Hans_CN", "zh-Hans-CN", "zh-Hant_TW", "es-419"} {
+		cfg := Default()
+		cfg.Catalog.Language = valid
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("Validate() rejected catalog.language=%q: %v", valid, err)
+		}
+	}
+	for _, invalid := range []string{" ", " en-US", "en-US ", "123", "a", "zh Hans", "en/US", "en-US&foo=1"} {
+		cfg := Default()
+		cfg.Catalog.Language = invalid
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "catalog.language") {
+			t.Errorf("Validate() with catalog.language=%q error = %v, want catalog.language error", invalid, err)
+		}
+	}
+}

@@ -1797,6 +1797,7 @@
   "fieldCatalogLangLabel": "Catalog language",
   "fieldCatalogLangHelp": "Names in tags and folders, so a change downloads albums again. Applies after a restart.",
   "fieldCatalogLangHint": "A language tag, as ko-KR",
+  "fieldCatalogLangFollowStorefront": "Follow storefront",
   "fieldCatalogLangZhHans": "Chinese, Simplified",
   "fieldCatalogLangEnUS": "English (US)",
   "fieldCatalogLangJaJP": "Japanese",

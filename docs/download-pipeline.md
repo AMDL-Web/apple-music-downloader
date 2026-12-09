@@ -258,7 +258,8 @@ codec attempt whose output path is free and joined in
 `internal/media#Downloader.finalizeTrackOutput` before sidecars and tags are
 written, so a track already on disk takes none and enrichment latency overlaps
 with the audio transfer. It asks for Apple's word-timed TTML
-with the translation in `catalog.language` (when Apple has one) and the romanization, or
+with the translation in `catalog.language` (or the account storefront's default language when
+empty, when Apple has one) and the romanization, or
 Apple's plain text when that is all there is, always from the storefront of the account
 whose media-user-token it carries.
 
@@ -371,7 +372,8 @@ track list (`internal/media#libraryTrackPath`).
 - An artist job files each album under its own album artist, so a compilation the artist
   appears on lands in the compilation's folder.
 
-Names come from the album in `catalog.language`, so changing the language, Apple renaming
+Names come from the album in `catalog.language` (or the storefront's default language when
+empty), so changing the language, Apple renaming
 an album or editing the template makes files at the old paths count as missing, and they
 download again.
 

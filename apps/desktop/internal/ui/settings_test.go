@@ -253,6 +253,35 @@ func TestStorefrontShowsOnlyWithoutAnAccount(t *testing.T) {
 	}
 }
 
+func TestCatalogLanguageDefaultShowsFollowStorefront(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.GoSettings("account")
+	sv := &a.Store.Server
+	sv.Read = time.Now()
+	sv.Wrapper = &client.WrapperStatus{Ready: true, LoggedIn: true}
+	sv.Accounts = []client.Account{{ID: "a", Name: "a@b.c", Region: "cn", Default: true, State: client.AccountActive}}
+	a.Store.Config.Values = map[string]any{"catalog": map[string]any{"default_storefront": "cn", "language": ""}}
+	tt := ui.NewTester(a.View, 1280, 800)
+	tt.Frame()
+	if !tt.HasText("Follow storefront") || tt.HasText("Custom…") {
+		t.Fatalf("default empty catalog.language should render Follow storefront without Custom…: %q", tt.Texts())
+	}
+	a.Store.Config.Values = map[string]any{"catalog": map[string]any{"default_storefront": "cn", "language": "ko-KR"}}
+	a.Sync()
+	tt.Frame()
+	if !tt.HasText("Custom…") || tt.HasText("Follow storefront") {
+		t.Fatalf("custom catalog.language should switch to Custom…: %q", tt.Texts())
+	}
+	a.Store.Config.Values = map[string]any{"catalog": map[string]any{"default_storefront": "cn", "language": ""}}
+	a.Sync()
+	tt.Frame()
+	if !tt.HasText("Follow storefront") || tt.HasText("Custom…") {
+		t.Fatalf("clearing catalog.language should return to Follow storefront: %q", tt.Texts())
+	}
+}
+
 func TestSettingsOpenAtASectionAndScrollFreelyFromThere(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)

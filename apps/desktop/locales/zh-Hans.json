@@ -583,6 +583,7 @@
   "fieldCatalogLangLabel": "目录元数据语言",
   "fieldCatalogLangHelp": "决定标签与文件夹中的名称，更改会导致专辑重新下载。重启后端后生效。",
   "fieldCatalogLangHint": "语言标签，例如 ko-KR",
+  "fieldCatalogLangFollowStorefront": "跟随商店区域",
   "fieldCatalogLangZhHans": "简体中文",
   "fieldCatalogLangEnUS": "英语（美国）",
   "fieldCatalogLangJaJP": "日语",

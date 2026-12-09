@@ -583,6 +583,7 @@
   "fieldCatalogLangLabel": "カタログ言語",
   "fieldCatalogLangHelp": "タグやフォルダ名に使われるため、変更するとアルバムが再ダウンロードされます。再起動後に適用されます。",
   "fieldCatalogLangHint": "言語タグ（例：ko-KR）",
+  "fieldCatalogLangFollowStorefront": "ストアフロントに従う",
   "fieldCatalogLangZhHans": "中国語（簡体字）",
   "fieldCatalogLangEnUS": "英語（米国）",
   "fieldCatalogLangJaJP": "日本語",
