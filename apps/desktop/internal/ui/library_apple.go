@@ -29,14 +29,21 @@ func (a *App) appleSyncBar(k *Tokens, compact func() bool) {
 		st := s.Library.AppleEntry()
 		return st != nil && st.Current == nil && st.LastSync != nil && st.LastSync.FinishedAt != nil
 	}, func() {
-		ui.Text(func() string {
-			_ = a.sig.rev.Get()
+		lastSynced := ui.Untrack(func() string {
 			st := s.Library.AppleEntry()
 			if st == nil || st.LastSync == nil || st.LastSync.FinishedAt == nil {
 				return ""
 			}
 			return locales.LibrarySyncedAgo(ago(*st.LastSync.FinishedAt))
-		}).Style(style.FontSize(12), style.TextColor(k.Muted), style.SingleLine(true))
+		})
+		ui.Text(func() string {
+			_ = a.sig.rev.Get()
+			st := s.Library.AppleEntry()
+			if st != nil && st.LastSync != nil && st.LastSync.FinishedAt != nil {
+				lastSynced = locales.LibrarySyncedAgo(ago(*st.LastSync.FinishedAt))
+			}
+			return lastSynced
+		}).Style(style.FontSize(12), style.TextColor(k.Muted), style.SingleLine(true), a.fadePresence())
 	})
 	a.appleDownloadAllButton(k)
 	ui.DynamicOn(func() bool {
@@ -465,11 +472,27 @@ func (a *App) appleSyncingView(k *Tokens) {
 
 func (a *App) appleSyncProgressBanner(k *Tokens) {
 	l := &a.Store.Library
+	lastSnap := ui.Untrack(func() appleSyncProgressSnap {
+		return appleSyncProgress(l.AppleEntry())
+	})
 	snap := func() appleSyncProgressSnap {
 		_ = a.sig.rev.Get()
-		return appleSyncProgress(l.AppleEntry())
+		st := l.AppleEntry()
+		if st != nil && st.Current != nil {
+			lastSnap = appleSyncProgress(st)
+			return lastSnap
+		}
+		// Keep the last visible progress copy during the collapse exit instead
+		// of blanking the label or jumping back to an indeterminate bar.
+		if lastSnap.fraction >= 0 {
+			lastSnap.fraction = 1
+		}
+		return lastSnap
 	}
-	ui.Box().Key("apple-sync-banner-wrap").Style(style.Padding(0, libraryPadX, 10, libraryPadX)).Children(func() {
+	ui.Box().Key("apple-sync-banner-wrap").Style(
+		style.Padding(0, libraryPadX, 10, libraryPadX),
+		a.revealMotion(),
+	).Children(func() {
 		ui.Row().Key("apple-sync-banner").Style(
 			style.Padding(8, 12), style.Gap(10), style.Align(style.Center),
 			style.Radius(radiusControl), style.Background(k.Raise),

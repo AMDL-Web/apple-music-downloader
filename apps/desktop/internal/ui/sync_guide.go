@@ -247,6 +247,7 @@ func (a *App) syncGuideDialog(k *Tokens) {
 				ui.Column().Key("sync-guide-stale").Style(
 					style.Padding(10, 12), style.Gap(8), style.Radius(radiusControl),
 					style.Background(k.Warn.Alpha(0.10)), style.BorderWidth(1), style.BorderColor(k.Warn.Alpha(0.32)),
+					a.revealMotion(),
 				).Children(func() {
 					ui.Row().Style(style.Gap(7), style.Align(style.Center)).Children(func() {
 						ui.Icon(icWarn).Style(style.FontSize(13), style.TextColor(k.Warn), style.NoShrink(true))
