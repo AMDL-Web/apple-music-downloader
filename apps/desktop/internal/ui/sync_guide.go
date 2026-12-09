@@ -150,7 +150,7 @@ func (a *App) syncGuideDialog(k *Tokens) {
 	ui.DialogBase(f.syncGuideOpen, func(back, panel ui.Element) {
 		back.Style(style.Background(style.RGBA(0, 0, 0, 0.45)))
 		panel.Key("sync-guide").Style(
-			style.Width(500), style.Padding(padCard), style.Gap(14),
+			style.Width(460), style.Padding(padCard), style.Gap(16),
 			style.Radius(radiusCard), style.Background(k.Raise),
 			style.BorderWidth(1), style.BorderColor(k.Line2),
 			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.4)}),
@@ -185,51 +185,44 @@ func (a *App) syncGuideDialog(k *Tokens) {
 				return false
 			}
 
-			// Header.
-			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-				ui.Icon(icSync).Style(style.FontSize(16), style.TextColor(k.Accent), style.NoShrink(true))
+			// Tier 1: Title + concise subtitle grouped tightly (matches libraryBulkDownloadDialog).
+			ui.Column().Style(style.Gap(5)).Children(func() {
 				ui.Text(func() string {
 					if hasStaleAnchor() {
 						return locales.SyncGuideResumeTitle()
 					}
 					return locales.SyncGuideTitle()
-				}).Style(style.FontSize(15), style.FontWeight(650))
+				}).Style(style.FontSize(15.5), style.FontWeight(650))
+				ui.Text(locales.SyncGuideHowItWorks()).Style(style.FontSize(12.5), style.TextColor(k.Muted), style.LineHeight(1.45))
 			})
 
-			// How it works callout.
-			ui.Column().Style(
-				style.Padding(10, 12), style.Gap(5), style.Radius(radiusControl),
-				style.Background(k.Raise2), style.BorderWidth(1), style.BorderColor(k.Line),
-			).Children(func() {
-				ui.Text(locales.SyncGuideHowItWorks()).Style(style.FontSize(12.5), style.TextColor(k.Fg), style.LineHeight(1.45))
-				ui.Text(locales.SyncGuideExistingHint()).Style(style.FontSize(11.5), style.TextColor(k.Muted), style.LineHeight(1.4))
-			})
-
-			// Accounts section (master-switch entry lists all active accounts;
-			// single-account entry shows the target account context).
+			// Tier 2: Hairline-delimited account list or master-switch row (no nested cards or pills).
 			active := ui.Untrack(a.activeAccounts)
-			if g.source == syncGuideFromMaster && len(active) > 0 {
-				ui.Column().Style(style.Gap(6)).Children(func() {
+			masterOn, masterKnown := a.masterLibrarySyncEnabled()
+			showAccounts := g.source == syncGuideFromMaster && len(active) > 0
+			showMasterRow := g.source == syncGuideFromAccount && masterKnown && !masterOn
+
+			if showAccounts {
+				ui.Column().Style(style.Gap(8)).Children(func() {
 					label(k, locales.SyncGuideAccountsLabel())
 					ui.Column().Key("sync-guide-accounts").Style(
-						style.Padding(2, 12), style.Radius(radiusControl),
-						style.Background(k.Raise2), style.BorderWidth(1), style.BorderColor(k.Line),
+						style.BorderWidth(1, 0, 1, 0), style.BorderColor(k.Line),
 					).Dividers(style.Rule{Width: 1, Color: k.Line}).Children(func() {
 						for _, account := range active {
 							acc := account
 							accSig := ui.NewSignal(g.selected[acc.ID])
 							name := accountLabel(acc)
-							ui.Row().Key("guide-acc-"+acc.ID).Style(style.Height(40), style.Gap(10), style.Align(style.Center)).Children(func() {
-								toggle(k, "guide-toggle-"+acc.ID, accSig, name).OnChange(func() {
-									g.selected[acc.ID] = accSig.Peek()
-									selTick.Set(selTick.Peek() + 1)
-								})
-								ui.Text(name).Style(style.FontSize(12.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+							ui.Row().Key("guide-acc-"+acc.ID).Style(style.Height(42), style.Gap(10), style.Align(style.Center)).Children(func() {
+								ui.Text(name).Style(style.FontSize(13), style.FontWeight(500), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 								ui.Show(func() bool {
 									_ = a.sig.rev.Get()
 									return a.syncAnchorSize(acc.ID) > 0
 								}, func() {
-									chip(k, locales.SyncGuideHasAnchorBadge(), k.Warn).Style(style.NoShrink(true))
+									ui.Text(locales.SyncGuideHasAnchorBadge()).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(k.Warn), style.SingleLine(true), style.NoShrink(true))
+								})
+								toggle(k, "guide-toggle-"+acc.ID, accSig, name).Style(style.NoShrink(true)).OnChange(func() {
+									g.selected[acc.ID] = accSig.Peek()
+									selTick.Set(selTick.Peek() + 1)
 								})
 							})
 						}
@@ -237,23 +230,37 @@ func (a *App) syncGuideDialog(k *Tokens) {
 				})
 			}
 
-			// Master switch coordination when triggered from an Account row while master is off.
-			if masterOn, known := a.masterLibrarySyncEnabled(); g.source == syncGuideFromAccount && known && !masterOn {
-				settingRow(k, "sync-guide-master", alsoMasterSig, locales.SyncGuideAlsoEnableMaster(), locales.SyncGuideAlsoEnableMasterHelp())
+			if showMasterRow {
+				ui.Row().Key("sync-guide-master-row").Style(
+					style.BorderWidth(1, 0, 1, 0), style.BorderColor(k.Line),
+					style.Padding(12, 0), style.Gap(12), style.Align(style.Center),
+				).Children(func() {
+					ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+						ui.Text(locales.SyncGuideAlsoEnableMaster()).Style(style.FontSize(13), style.FontWeight(600))
+						ui.Text(locales.SyncGuideAlsoEnableMasterHelp()).Style(style.FontSize(11.5), style.TextColor(k.Muted), style.LineHeight(1.4))
+					})
+					toggle(k, "sync-guide-master", alsoMasterSig, locales.SyncGuideAlsoEnableMaster()).Style(style.NoShrink(true))
+				})
 			}
 
-			// Stale anchor warning + starting-point choice whenever any selected account has an existing checkpoint.
+			// Tier 2b: Starting-point choice whenever any affected account has a saved checkpoint.
 			ui.Show(hasStaleAnchor, func() {
-				ui.Column().Key("sync-guide-stale").Style(
-					style.Padding(10, 12), style.Gap(8), style.Radius(radiusControl),
-					style.Background(k.Warn.Alpha(0.10)), style.BorderWidth(1), style.BorderColor(k.Warn.Alpha(0.32)),
+				attrs := []style.Attr{
+					style.Gap(8),
+					style.BorderWidth(0, 0, 1, 0), style.BorderColor(k.Line),
+					style.Padding(0, 0, 14, 0),
 					a.revealMotion(),
-				).Children(func() {
-					ui.Row().Style(style.Gap(7), style.Align(style.Center)).Children(func() {
-						ui.Icon(icWarn).Style(style.FontSize(13), style.TextColor(k.Warn), style.NoShrink(true))
-						ui.Text(locales.SyncGuideStaleTitle()).Style(style.FontSize(12.5), style.FontWeight(650), style.TextColor(k.Fg))
-					})
-					ui.Text(locales.SyncGuideStaleBody()).Style(style.FontSize(12), style.TextColor(k.Muted), style.LineHeight(1.45))
+				}
+				if !showAccounts && !showMasterRow {
+					attrs = []style.Attr{
+						style.Gap(8),
+						style.BorderWidth(1, 0, 1, 0), style.BorderColor(k.Line),
+						style.Padding(14, 0, 14, 0),
+						a.revealMotion(),
+					}
+				}
+				ui.Column().Key("sync-guide-stale").Style(attrs...).Children(func() {
+					label(k, locales.SyncGuideStaleTitle())
 					ui.Row().Children(func() {
 						segmented(k, "sync-guide-start", startModeSig, []string{
 							locales.SyncGuideStartFresh(),
@@ -269,12 +276,12 @@ func (a *App) syncGuideDialog(k *Tokens) {
 				})
 			})
 
-			// Footer actions.
-			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(4, 0, 0, 0)).Children(func() {
+			// Tier 3: Footer actions.
+			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(2, 0, 0, 0)).Children(func() {
 				button(k, buttonPlain, locales.ActionCancel(), nil).OnClick(func() {
 					a.closeSyncGuide()
 				})
-				button(k, buttonPrimary, locales.SyncGuideConfirm(), icSync).Disabled(func() bool {
+				button(k, buttonPrimary, locales.SyncGuideConfirm(), nil).Disabled(func() bool {
 					return g.source == syncGuideFromMaster && len(active) > 0 && len(selectedIDs()) == 0
 				}).OnClick(func() {
 					a.applySyncGuide(g)

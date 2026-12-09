@@ -138,7 +138,7 @@ func TestSyncGuideFromMasterFirstTimeAndCancel(t *testing.T) {
 	if !tt.HasText("Turn on library sync") || !tt.HasText("ACCOUNTS TO WATCH") {
 		t.Fatalf("expected onboarding dialog, got %q", tt.Texts())
 	}
-	if tt.HasText("Previous sync checkpoint found") {
+	if tt.HasText("SYNC STARTING POINT") {
 		t.Fatalf("fresh account unexpectedly showed stale checkpoint warning: %q", tt.Texts())
 	}
 	// Cancel leaves everything untouched.
@@ -198,7 +198,7 @@ func TestSyncGuideStaleAnchorDefaultsToStartFreshAndResetsFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText("Resume library sync") || !tt.HasText("Previous sync checkpoint found") || !tt.HasText("Start fresh from now") {
+	if !tt.HasText("Resume library sync") || !tt.HasText("SYNC STARTING POINT") || !tt.HasText("Start fresh from now") {
 		t.Fatalf("expected stale-anchor resume dialog, got %q", tt.Texts())
 	}
 	if err := tt.Click("Enable sync"); err != nil {
@@ -278,7 +278,7 @@ func TestSyncGuideContinueCheckpointAndDynamicStaleToggle(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText("Resume library sync") || !tt.HasText("Previous sync checkpoint found") {
+	if !tt.HasText("Resume library sync") || !tt.HasText("SYNC STARTING POINT") {
 		t.Fatalf("expected stale warning for a1, got %q", tt.Texts())
 	}
 
@@ -287,7 +287,7 @@ func TestSyncGuideContinueCheckpointAndDynamicStaleToggle(t *testing.T) {
 		t.Fatalf("uncheck a1: %v", err)
 	}
 	tt.Frame()
-	if tt.HasText("Previous sync checkpoint found") || !tt.HasText("Turn on library sync") {
+	if tt.HasText("SYNC STARTING POINT") || !tt.HasText("Turn on library sync") {
 		t.Fatalf("expected stale warning to hide once a1 is unchecked, got %q", tt.Texts())
 	}
 
@@ -296,7 +296,7 @@ func TestSyncGuideContinueCheckpointAndDynamicStaleToggle(t *testing.T) {
 		t.Fatalf("recheck a1: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("Previous sync checkpoint found") {
+	if !tt.HasText("SYNC STARTING POINT") {
 		t.Fatalf("expected stale warning back after rechecking a1, got %q", tt.Texts())
 	}
 	if err := tt.Click("Continue from last checkpoint"); err != nil {
@@ -339,7 +339,7 @@ func TestSyncGuideFromAccountIncludesOtherEnabledStaleAccountsWhenEnablingMaster
 		t.Fatalf("click fresh account b2 sync switch: %v in %q", err, tt.Texts())
 	}
 	tt.Frame()
-	if !tt.HasText("Resume library sync") || !tt.HasText("Previous sync checkpoint found") {
+	if !tt.HasText("Resume library sync") || !tt.HasText("SYNC STARTING POINT") {
 		t.Fatalf("expected stale warning because enabling master resumes a1, got %q", tt.Texts())
 	}
 
@@ -349,7 +349,7 @@ func TestSyncGuideFromAccountIncludesOtherEnabledStaleAccountsWhenEnablingMaster
 		t.Fatalf("toggle master coordination off: %v in %q", err, tt.Texts())
 	}
 	tt.Frame()
-	if tt.HasText("Previous sync checkpoint found") || !tt.HasText("Turn on library sync") {
+	if tt.HasText("SYNC STARTING POINT") || !tt.HasText("Turn on library sync") {
 		t.Fatalf("expected stale warning to hide when master stays off, got %q", tt.Texts())
 	}
 
@@ -359,7 +359,7 @@ func TestSyncGuideFromAccountIncludesOtherEnabledStaleAccountsWhenEnablingMaster
 		t.Fatalf("toggle master coordination back on: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("Previous sync checkpoint found") {
+	if !tt.HasText("SYNC STARTING POINT") {
 		t.Fatalf("expected stale warning back after re-enabling master option, got %q", tt.Texts())
 	}
 	if err := tt.Click("Enable sync"); err != nil {

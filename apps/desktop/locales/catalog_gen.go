@@ -8629,28 +8629,16 @@ func (msgs Messages) SyncGuideResumeTitle() string {
 	return Catalog.Format(msgs.locale, "syncGuideResumeTitle", nil)
 }
 
-// SyncGuideHowItWorks says "Only albums newly added to Apple Music from now on will be downloaded automatically — your existing library will no…"
+// SyncGuideHowItWorks says "Only albums added from now on download automatically. Add existing albums on demand from Library."
 // in the language the app shows.
 func SyncGuideHowItWorks() string {
 	return i18n.Say(func(l string) string { return In(l).SyncGuideHowItWorks() })
 }
 
-// SyncGuideHowItWorks says "Only albums newly added to Apple Music from now on will be downloaded automatically — your existing library will no…"
+// SyncGuideHowItWorks says "Only albums added from now on download automatically. Add existing albums on demand from Library."
 // in the language of msgs.
 func (msgs Messages) SyncGuideHowItWorks() string {
 	return Catalog.Format(msgs.locale, "syncGuideHowItWorks", nil)
-}
-
-// SyncGuideExistingHint says "To download albums already in your Apple Music library, add them on demand from the Library tab."
-// in the language the app shows.
-func SyncGuideExistingHint() string {
-	return i18n.Say(func(l string) string { return In(l).SyncGuideExistingHint() })
-}
-
-// SyncGuideExistingHint says "To download albums already in your Apple Music library, add them on demand from the Library tab."
-// in the language of msgs.
-func (msgs Messages) SyncGuideExistingHint() string {
-	return Catalog.Format(msgs.locale, "syncGuideExistingHint", nil)
 }
 
 // SyncGuideAccountsLabel says "Accounts to watch"
@@ -8665,13 +8653,13 @@ func (msgs Messages) SyncGuideAccountsLabel() string {
 	return Catalog.Format(msgs.locale, "syncGuideAccountsLabel", nil)
 }
 
-// SyncGuideHasAnchorBadge says "Previous checkpoint"
+// SyncGuideHasAnchorBadge says "Previously synced"
 // in the language the app shows.
 func SyncGuideHasAnchorBadge() string {
 	return i18n.Say(func(l string) string { return In(l).SyncGuideHasAnchorBadge() })
 }
 
-// SyncGuideHasAnchorBadge says "Previous checkpoint"
+// SyncGuideHasAnchorBadge says "Previously synced"
 // in the language of msgs.
 func (msgs Messages) SyncGuideHasAnchorBadge() string {
 	return Catalog.Format(msgs.locale, "syncGuideHasAnchorBadge", nil)
@@ -8701,28 +8689,16 @@ func (msgs Messages) SyncGuideAlsoEnableMasterHelp() string {
 	return Catalog.Format(msgs.locale, "syncGuideAlsoEnableMasterHelp", nil)
 }
 
-// SyncGuideStaleTitle says "Previous sync checkpoint found"
+// SyncGuideStaleTitle says "Sync starting point"
 // in the language the app shows.
 func SyncGuideStaleTitle() string {
 	return i18n.Say(func(l string) string { return In(l).SyncGuideStaleTitle() })
 }
 
-// SyncGuideStaleTitle says "Previous sync checkpoint found"
+// SyncGuideStaleTitle says "Sync starting point"
 // in the language of msgs.
 func (msgs Messages) SyncGuideStaleTitle() string {
 	return Catalog.Format(msgs.locale, "syncGuideStaleTitle", nil)
-}
-
-// SyncGuideStaleBody says "Albums added to Apple Music while sync was off may be queued automatically. Choose where to start:"
-// in the language the app shows.
-func SyncGuideStaleBody() string {
-	return i18n.Say(func(l string) string { return In(l).SyncGuideStaleBody() })
-}
-
-// SyncGuideStaleBody says "Albums added to Apple Music while sync was off may be queued automatically. Choose where to start:"
-// in the language of msgs.
-func (msgs Messages) SyncGuideStaleBody() string {
-	return Catalog.Format(msgs.locale, "syncGuideStaleBody", nil)
 }
 
 // SyncGuideStartFresh says "Start fresh from now"
@@ -8737,13 +8713,13 @@ func (msgs Messages) SyncGuideStartFresh() string {
 	return Catalog.Format(msgs.locale, "syncGuideStartFresh", nil)
 }
 
-// SyncGuideStartFreshDesc says "Resets the old checkpoint and skips albums added while paused; only future additions will download."
+// SyncGuideStartFreshDesc says "Skips albums added while paused; downloads future additions only."
 // in the language the app shows.
 func SyncGuideStartFreshDesc() string {
 	return i18n.Say(func(l string) string { return In(l).SyncGuideStartFreshDesc() })
 }
 
-// SyncGuideStartFreshDesc says "Resets the old checkpoint and skips albums added while paused; only future additions will download."
+// SyncGuideStartFreshDesc says "Skips albums added while paused; downloads future additions only."
 // in the language of msgs.
 func (msgs Messages) SyncGuideStartFreshDesc() string {
 	return Catalog.Format(msgs.locale, "syncGuideStartFreshDesc", nil)
@@ -8761,13 +8737,13 @@ func (msgs Messages) SyncGuideContinueOld() string {
 	return Catalog.Format(msgs.locale, "syncGuideContinueOld", nil)
 }
 
-// SyncGuideContinueOldDesc says "Keeps the old checkpoint and automatically queues albums added while sync was off."
+// SyncGuideContinueOldDesc says "Automatically queues albums added while sync was off."
 // in the language the app shows.
 func SyncGuideContinueOldDesc() string {
 	return i18n.Say(func(l string) string { return In(l).SyncGuideContinueOldDesc() })
 }
 
-// SyncGuideContinueOldDesc says "Keeps the old checkpoint and automatically queues albums added while sync was off."
+// SyncGuideContinueOldDesc says "Automatically queues albums added while sync was off."
 // in the language of msgs.
 func (msgs Messages) SyncGuideContinueOldDesc() string {
 	return Catalog.Format(msgs.locale, "syncGuideContinueOldDesc", nil)
