@@ -73,12 +73,14 @@ func (s *Store) OpenAlbumFrom(h client.SearchHit, from PageSource) {
 	p := &s.Search.Album
 	if h.ID == p.ID && from == p.From && p.Status != SearchIdle && p.Status != SearchFailed {
 		p.Hit = h
+		s.markDirty(DirtyAlbum)
 		return
 	}
 	p.gen++
 	p.ID, p.Hit, p.Storefront, p.From, p.Album, p.Err = h.ID, h, LinkStorefront(h.URL), from, client.Album{}, ""
 	// The figures read for the record shown before are not this one's.
 	p.Run = PageRun{}
+	s.markDirty(DirtyAlbum)
 	if a, ok := p.cache.get(p.cacheKey()); ok {
 		p.Status, p.Album = SearchReady, a
 		if p.Hit.Resource == nil && a.Resource != nil {
@@ -96,6 +98,7 @@ func (s *Store) CloseAlbum() {
 	p.gen++
 	p.ID, p.Hit, p.Storefront, p.From, p.Status, p.Album, p.Err = "", client.SearchHit{}, "", PageSource{}, SearchIdle, client.Album{}, ""
 	p.Run = PageRun{}
+	s.markDirty(DirtyAlbum)
 }
 
 // PageKind is the kind of record a hit the album screen opens stands for.
@@ -198,6 +201,7 @@ func (s *Store) RetryAlbum() {
 func (s *Store) readAlbum() {
 	p := &s.Search.Album
 	p.Status, p.Err = SearchLoading, ""
+	s.markDirty(DirtyAlbum)
 	if s.client == nil {
 		p.Status, p.Err = SearchFailed, locales.StoreNotConnected()
 		return
@@ -257,6 +261,7 @@ func (s *Store) applyAlbum(gen int, id string, a client.Album, err error) {
 	}
 	if err != nil {
 		p.Status, p.Err = SearchFailed, err.Error()
+		s.markDirty(DirtyAlbum)
 		return
 	}
 	p.cache.put(p.cacheKey(), a)
@@ -264,6 +269,7 @@ func (s *Store) applyAlbum(gen int, id string, a client.Album, err error) {
 	if p.Hit.Resource == nil && a.Resource != nil {
 		p.Hit.Resource = a.Resource
 	}
+	s.markDirty(DirtyAlbum)
 }
 
 // JobItems are the tracks of job id: the store's live copy while the feed
@@ -287,6 +293,7 @@ func (s *Store) JobItems(id string) []domain.JobItem {
 				// The marks leave the tracks unmarked rather than show an error.
 				if err == nil {
 					s.Search.Album.items[id] = d.Items
+					s.markDirty(DirtyAlbum)
 				}
 			})
 		}()
@@ -359,6 +366,7 @@ func (s *Store) WatchRun(want bool) {
 		return
 	}
 	p.Run.Key, p.Run.OK = key, false
+	s.markDirty(DirtyAlbum)
 	c, ctx := s.client, s.ctx
 	go func() {
 		ctx2, cancel := context.WithTimeout(ctx, runWait)
@@ -376,6 +384,7 @@ func (s *Store) WatchRun(want bool) {
 		s.postIf(ctx, func() {
 			if q := &s.Search.Album; q.Run.Key == key && err == nil {
 				q.Run = PageRun{Key: key, Size: files.Size, Took: took, Storefront: files.Storefront, ALACDamage: files.ALACDamage, CodecFallback: files.CodecFallback, OK: true}
+				s.markDirty(DirtyAlbum)
 			}
 		})
 	}()

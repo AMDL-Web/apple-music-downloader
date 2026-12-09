@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -19,11 +20,12 @@ import (
 // the budgets it owns in the same commit/PR.
 const (
 	// S1/S2/S3: 10× active job progress ticks on Queue, Detail, Settings, Home.
-	// Final targets (Phase 3B/3C): S1 <= 300, S2 <= 220, S3a <= 40, S3b <= 40.
+	// Phase 3B tightened S3a/S3b <= 40 via domain-scoped Store.TakeDirty() + SyncStore().
+	// Phase 3C targets: S1 <= 300, S2 <= 220.
 	budgetS1Bindings  = 2500
 	budgetS2Bindings  = 1700
-	budgetS3aBindings = 4200
-	budgetS3bBindings = 5000
+	budgetS3aBindings = 40
+	budgetS3bBindings = 40
 
 	// S4: Dark -> Light live theme switch on Settings, Queue, and Tray Panel.
 	// Phase 1B tightened: zero tree teardown (Made == 0) across all three;
@@ -116,10 +118,24 @@ func TestReactiveBudgetsHotPathAndSelection(t *testing.T) {
 	a.Store.WantTracks(now)
 	run(func() bool { return len(now.Items) > 0 })
 
+	eventSeq := int64(1_000_000)
 	tickActiveJob := func() {
-		now.Items[0].Progress.Download = min(1, now.Items[0].Progress.Download+0.02)
-		now.Items[0].Progress.DownloadBytes += 65536
-		a.Sync()
+		eventSeq++
+		it := now.Items[0]
+		it.Status = domain.ItemDownloading
+		it.Progress.Download = min(1, it.Progress.Download+0.02)
+		it.Progress.DownloadBytes += 65536
+		raw, err := json.Marshal(it)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.Store.ApplyEvent(now.ID, domain.Event{
+			ID:      eventSeq,
+			Type:    domain.EventItemProgress,
+			ItemID:  it.ID,
+			Payload: raw,
+		})
+		a.SyncStore()
 		tt.Frame()
 	}
 
@@ -400,6 +416,65 @@ func TestReactiveBudgetsThemeSwitchAndHover(t *testing.T) {
 	assertZeroDiagnostics(t, tt, "S5-hover")
 }
 
+// TestHiddenWindowDefersStoreTicksUntilVisible verifies that when the main
+// window is hidden (and the tray panel is closed), background SSE progress
+// ticks wake zero UI bindings and flush cleanly in one batch on restore.
+func TestHiddenWindowDefersStoreTicksUntilVisible(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, run := demoApp(t)
+	run(func() bool { return a.Store.Loaded })
+	now := a.Store.Now()
+	if now == nil {
+		t.Fatal("demoApp has no running job")
+	}
+	a.Store.WantTracks(now)
+	run(func() bool { return len(now.Items) > 0 })
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	t.Cleanup(tt.Close)
+	tt.SetReduceMotion(true)
+	a.Go(ScreenQueue)
+	settleTester(tt)
+
+	a.SetWindowHidden(true)
+	before := tt.Stats()
+	eventSeq := int64(2_000_000)
+	for range 10 {
+		eventSeq++
+		it := now.Items[0]
+		it.Status = domain.ItemDownloading
+		it.Progress.Download = min(1, it.Progress.Download+0.02)
+		it.Progress.DownloadBytes += 65536
+		raw, err := json.Marshal(it)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.Store.ApplyEvent(now.ID, domain.Event{
+			ID:      eventSeq,
+			Type:    domain.EventItemProgress,
+			ItemID:  it.ID,
+			Payload: raw,
+		})
+		a.SyncStore()
+	}
+	hiddenDelta := statsDelta(before, tt.Stats())
+	if hiddenDelta.Bindings != 0 {
+		t.Errorf("hidden window woke %d bindings across 10 SSE ticks, want 0", hiddenDelta.Bindings)
+	}
+
+	// Restoring visibility flushes the deferred mask in one batch.
+	beforeRestore := tt.Stats()
+	a.SetWindowHidden(false)
+	tt.Frame()
+	restoreDelta := statsDelta(beforeRestore, tt.Stats())
+	if restoreDelta.Bindings == 0 {
+		t.Errorf("restoring window visibility did not flush deferred Store updates")
+	}
+	assertZeroDiagnostics(t, tt, "hidden-window-defer")
+}
+
 // BenchmarkSyncProgressTick observes per-tick reactive + frame latency on the
 // Queue screen (observational only; not gated on AllocsPerRun).
 func BenchmarkSyncProgressTick(b *testing.B) {
@@ -407,15 +482,15 @@ func BenchmarkSyncProgressTick(b *testing.B) {
 	backend, cli := testkit.Demo(b, time.Now)
 	a, _ := newTestApp(remoteSettings())
 	th := testkit.NewThread(b)
-	post := func(fn func()) {
+	storePost := func(fn func()) {
 		th.Post(func() {
 			fn()
-			a.Sync()
+			a.SyncStore()
 		})
 	}
-	a.Store = store.New(post, nil)
+	a.Store = store.New(storePost, nil)
 	a.Store.SetAfter(testkit.Soon)
-	a.Art = artwork.NewWith(post, backend.Transport())
+	a.Art = artwork.NewWith(th.Post, backend.Transport())
 	a.Store.Connect(cli)
 	b.Cleanup(a.Store.Close)
 	th.Until(func() bool { return a.Store.Loaded })
@@ -427,14 +502,27 @@ func BenchmarkSyncProgressTick(b *testing.B) {
 	settleTester(tt)
 
 	now := a.Store.Now()
-	if now == nil || len(now.Items) == 0 {
+	if now == nil {
 		b.Fatal("demoApp has no running job")
 	}
+	a.Store.WantTracks(now)
+	th.Until(func() bool { return len(now.Items) > 0 })
+	seq := int64(3_000_000)
 	b.ResetTimer()
 	for i := range b.N {
-		now.Items[0].Progress.Download = float64(i%100) / 100
-		now.Items[0].Progress.DownloadBytes += 4096
-		a.Sync()
+		seq++
+		it := now.Items[0]
+		it.Status = domain.ItemDownloading
+		it.Progress.Download = float64(i%100) / 100
+		it.Progress.DownloadBytes += 4096
+		raw, _ := json.Marshal(it)
+		a.Store.ApplyEvent(now.ID, domain.Event{
+			ID:      seq,
+			Type:    domain.EventItemProgress,
+			ItemID:  it.ID,
+			Payload: raw,
+		})
+		a.SyncStore()
 		tt.Frame()
 	}
 }

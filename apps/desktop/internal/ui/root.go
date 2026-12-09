@@ -62,7 +62,7 @@ func (a *App) View() {
 	})
 
 	ui.Effect(func() {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revLogin.Get()
 		a.set.login.settle(a.Store.Login)
 		a.su.login.settle(a.Store.Login)
 	})
@@ -74,9 +74,14 @@ func (a *App) View() {
 	})
 	a.followWidth(winSize.Peek().Width)
 
+	// Pause high-frequency Store domain fanout while the main window is hidden.
+	ui.Watch(hidden.Get, func(h, _ bool) {
+		a.SetWindowHidden(h)
+	})
+
 	// Redirect away from Library if the last Apple Library account is disabled.
 	ui.Watch(func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revServer.Get()
 		return a.sig.screen.Get() == ScreenLibrary && a.Store.Server.Accounts != nil && !a.Store.AppleLibraryOn()
 	}, func(leave, _ bool) {
 		if leave {
@@ -115,13 +120,18 @@ func (a *App) View() {
 			cancelETA()
 		}
 	})
+	nowRunning := ui.NewMemo(func() bool {
+		_ = a.sig.revJobStatus.Get()
+		return a.Store != nil && a.Store.Now() != nil
+	})
 	ui.Effect(func() {
-		_ = a.sig.rev.Get()
+		running := nowRunning.Get()
+		isHidden := hidden.Get()
 		if cancelETA != nil {
 			cancelETA()
 			cancelETA = nil
 		}
-		if a.Store != nil && a.Store.Now() != nil && !hidden.Get() {
+		if running && !isHidden {
 			var tick func()
 			tick = func() {
 				a.bumpETA()
@@ -345,7 +355,8 @@ func (a *App) titleBar(k *Ink, sidebar, page func() bool) {
 				text string
 			}
 			ui.DynamicOn(func() backKey {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revLocal.Get()
+				_ = a.sig.revArtist.Get()
 				in := a.sig.screen.Get() == ScreenAlbum
 				if in {
 					a.fly.back = a.backLabel()
@@ -381,7 +392,8 @@ func (a *App) toast(k *Ink) {
 		}
 	})
 	ui.Effect(func() {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revNotice.Get()
+		_ = a.sig.revLocal.Get()
 		_ = tick.Get()
 		if cancel != nil {
 			cancel()
@@ -407,7 +419,8 @@ func (a *App) toast(k *Ink) {
 		}
 	})
 	ui.Show(func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revNotice.Get()
+		_ = a.sig.revLocal.Get()
 		_ = tick.Get()
 		if a.waited(a.dropping != "", a.dropSince) {
 			return true
@@ -423,7 +436,8 @@ func (a *App) toast(k *Ink) {
 				dock     bool
 			}
 			ui.DynamicOn(func() toastKey {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revNotice.Get()
+				_ = a.sig.revLocal.Get()
 				_ = tick.Get()
 				dropping := a.waited(a.dropping != "", a.dropSince)
 				n := a.Store.Notice

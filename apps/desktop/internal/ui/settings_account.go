@@ -100,7 +100,8 @@ func (a *App) accountSession(k *Ink) {
 	f.passSig = ui.NewSignal(f.pass)
 	f.codeSig = ui.NewSignal(f.code)
 	ui.WatchFunc(func() struct{} {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revLogin.Get()
+		_ = a.sig.revLocal.Get()
 		return struct{}{}
 	}, func(_, _ struct{}) {
 		f.settle(a.Store.Login)
@@ -108,11 +109,11 @@ func (a *App) accountSession(k *Ink) {
 	}, nil)
 
 	ui.Show(func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revServer.Get()
 		return sv.Wrapper != nil && len(sv.Accounts) > 0
 	}, func() {
 		a.accountList(k, func() bool {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revServer.Get()
 			w := sv.Wrapper
 			if w == nil {
 				return false
@@ -123,7 +124,9 @@ func (a *App) accountSession(k *Ink) {
 	})
 
 	ui.DynamicOn(func() loginCardMode {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revServer.Get()
+		_ = a.sig.revLogin.Get()
+		_ = a.sig.revLocal.Get()
 		w := sv.Wrapper
 		if w == nil {
 			return loginCardNone
@@ -161,11 +164,11 @@ func (a *App) accountSession(k *Ink) {
 				a.signedIn(k)
 			}
 			ui.Show(func() bool {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revLogin.Get()
 				return l.Err != ""
 			}, func() {
 				ui.Text(func() string {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revLogin.Get()
 					return loginError(l.Code, l.Err)
 				}).Style(style.FontSize(12.5), style.TextColor(k.Bad), style.LineHeight(1.45))
 			})
@@ -198,7 +201,9 @@ func (a *App) accountInlineLoginBody(k *Ink) {
 	f := &a.set.login
 	lastMode := loginCardNone
 	ui.DynamicOn(func() loginCardMode {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revServer.Get()
+		_ = a.sig.revLogin.Get()
+		_ = a.sig.revLocal.Get()
 		w := sv.Wrapper
 		if w == nil {
 			return lastMode
@@ -229,11 +234,11 @@ func (a *App) accountInlineLoginBody(k *Ink) {
 			a.credentials(k, true)
 		}
 		ui.Show(func() bool {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revLogin.Get()
 			return l.Err != ""
 		}, func() {
 			ui.Text(func() string {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revLogin.Get()
 				return loginError(l.Code, l.Err)
 			}).Style(style.FontSize(12.5), style.TextColor(k.Bad), style.LineHeight(1.45))
 		})
@@ -247,7 +252,7 @@ func (a *App) credentials(k *Ink, another bool) {
 	l := &a.Store.Login
 	f.ensureSignals()
 	waitFn := func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revLogin.Get()
 		return a.waited(l.Busy, l.Since)
 	}
 	submit := func() {
@@ -307,7 +312,7 @@ func (a *App) codeStep(k *Ink) {
 	l := &a.Store.Login
 	f.ensureSignals()
 	waitFn := func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revLogin.Get()
 		return a.waited(l.Busy, l.Since)
 	}
 	submit := func() {
@@ -360,7 +365,7 @@ func (a *App) signedIn(k *Ink) {
 	l := &a.Store.Login
 	f.ensureSignals()
 	waitFn := func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revLogin.Get()
 		return a.waited(l.Busy, l.Since)
 	}
 	ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
@@ -436,7 +441,7 @@ func (a *App) logoutDialog(k *Ink) {
 func (a *App) deviceSlotsDialog(k *Ink) {
 	openSig := ui.NewSignal(a.Store.DeviceSlots.Open)
 	ui.WatchFunc(func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revServer.Get()
 		return a.Store.DeviceSlots.Open
 	}, func(open, _ bool) {
 		if openSig.Peek() != open {
@@ -458,7 +463,7 @@ func (a *App) deviceSlotsDialog(k *Ink) {
 			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.4)}),
 		)
 		ui.Dynamic(func() {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revServer.Get()
 			ds := a.Store.DeviceSlots
 			ui.Text(locales.AccountDevicesTitle(ds.Label)).Style(style.FontSize(15), style.FontWeight(650))
 			if ds.List != nil {
@@ -503,7 +508,7 @@ func (a *App) deviceSlotsDialog(k *Ink) {
 					})
 				}
 				button(k, buttonPlain, locales.ActionRefresh(), nil).Disabled(func() bool {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revServer.Get()
 					return a.Store.DeviceSlots.Loading || a.Store.DeviceSlots.RemovingGUID != ""
 				}).OnClick(func() {
 					a.Store.RefreshDeviceSlots()

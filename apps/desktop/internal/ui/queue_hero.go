@@ -30,7 +30,8 @@ func (a *App) hero(k *Ink, initial *store.Job, compact bool) {
 	}
 	c := ui.Current()
 	hcLive := newHeroColorsLive(func() heroColors {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revJobStatus.Get()
 		j := curJob()
 		hasVideo := !compact && a.motionShown(j.MotionArtworkURL)
 		return heroColorsFor(jobPalette(j, hasVideo), a.rawTokens(c))
@@ -40,7 +41,8 @@ func (a *App) hero(k *Ink, initial *store.Job, compact bool) {
 	ui.Row().Style(s.Padding(18, 28, 24, 28), s.Gap(28), s.Align(s.Stretch)).Children(func() {
 		a.heroCover(curJob, func() ui.Element {
 			return widgets.ShowCover(func() widgets.Cover {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revJobs.Get()
+		_ = a.sig.revJobStatus.Get()
 				j := curJob()
 				var video *ui.VideoPlayer
 				if !compact {
@@ -83,7 +85,8 @@ func (a *App) hero(k *Ink, initial *store.Job, compact bool) {
 			})
 			ui.Column().Style(s.MaxWidth(600), s.Gap(6), s.Margin(6, 0, 0, 0)).Children(func() {
 				widgets.ShowAlbumBar("hero-bar", func() widgets.AlbumBar {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revJobs.Get()
+		_ = a.sig.revJobStatus.Get()
 					j := curJob()
 					al, resolving := a.jobAlbum(j)
 					workCol := hcLive.accent.Get()
@@ -109,12 +112,14 @@ func (a *App) hero(k *Ink, initial *store.Job, compact bool) {
 				// single-line ellipsis.
 				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 					metaTextFn(func() string {
-						_ = a.sig.rev.Get()
+						_ = a.sig.revJobs.Get()
+		_ = a.sig.revJobStatus.Get()
 						_ = a.sig.etaTick.Get()
 						return a.heroProgressText(curJob())
 					}, 11.5).Style(
 						s.TextColor(func() s.Color {
-							_ = a.sig.rev.Get()
+							_ = a.sig.revJobs.Get()
+		_ = a.sig.revJobStatus.Get()
 							if jobWaitSummary(curJob(), a.uiCtx().Now()) != "" {
 								return k.Warn
 							}
@@ -124,7 +129,8 @@ func (a *App) hero(k *Ink, initial *store.Job, compact bool) {
 					)
 					ui.Spacer()
 					metaTextFn(func() string {
-						_ = a.sig.rev.Get()
+						_ = a.sig.revJobs.Get()
+		_ = a.sig.revJobStatus.Get()
 						_ = a.sig.etaTick.Get()
 						return a.heroRateText(curJob())
 					}, 11.5).Style(s.TextColor(hcLive.meta.Get), s.SingleLine(true), s.NoShrink(true))
@@ -146,7 +152,8 @@ func (a *App) hero(k *Ink, initial *store.Job, compact bool) {
 					})
 					ui.Row().Style(s.Align(s.Baseline), s.Position(s.Absolute), s.Top(0), s.Right(0)).Children(func() {
 						displayFn(func() string {
-							_ = a.sig.rev.Get()
+							_ = a.sig.revJobs.Get()
+		_ = a.sig.revJobStatus.Get()
 							return fmt.Sprint(curJob().Percent())
 						}, 64).Style(s.LetterSpacing(-1.9), s.TextColor(hcLive.title.Get), s.FontFeatures("tnum"))
 						ui.Text("%").Style(s.FontSize(26), s.FontWeight(700), s.TextColor(hcLive.meta.Get))
@@ -154,7 +161,8 @@ func (a *App) hero(k *Ink, initial *store.Job, compact bool) {
 				})
 				ui.Row().Style(s.Gap(8)).Children(func() {
 					ui.DynamicOn(func() string {
-						_ = a.sig.rev.Get()
+						_ = a.sig.revJobs.Get()
+		_ = a.sig.revJobStatus.Get()
 						return cancelWord(curJob())
 					}, func(word string) {
 						button(k, buttonOnArt, word, nil).OnClick(func() {
@@ -207,11 +215,13 @@ func heroFrom(j *store.Job) string { return "hero:" + j.ID }
 func (a *App) heroNames(k *Ink, curJob func() *store.Job, kickerFn func() string, hc heroColorsLive, compact bool, widthSig *ui.Signal[float32]) {
 	from := heroFrom(curJob())
 	ui.Show(func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revJobStatus.Get()
 		return kickerFn() != ""
 	}, func() {
 		el := labelFn(k, func() string {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revJobs.Get()
+		_ = a.sig.revJobStatus.Get()
 			return kickerFn()
 		}).Style(s.TextColor(hc.label.Get))
 		a.flySourceLabelFn(el, from, partKicker, kickerFn, hc.label.Get)
@@ -222,7 +232,8 @@ func (a *App) heroNames(k *Ink, curJob func() *store.Job, kickerFn func() string
 	}
 	a.flySourceTextFn(func() ui.Element {
 		return displayFn(func() string {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revJobs.Get()
+		_ = a.sig.revJobStatus.Get()
 			name := curJob().Name()
 			if compact {
 				return name
@@ -235,7 +246,8 @@ func (a *App) heroNames(k *Ink, curJob func() *store.Job, kickerFn func() string
 	ui.Row().Style(s.Gap(10), s.Align(s.Center), s.MinWidth(0)).Children(func() {
 		a.flySourceTextFn(func() ui.Element {
 			return ui.Text(func() string {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revJobs.Get()
+		_ = a.sig.revJobStatus.Get()
 				return curJob().By()
 			}).Style(s.FontSize(heroBy), s.TextColor(hc.meta.Get), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0))
 		}, func() ui.Span {
@@ -247,7 +259,8 @@ func (a *App) heroNames(k *Ink, curJob func() *store.Job, kickerFn func() string
 				fbWarn                    bool
 			}
 			ui.DynamicOn(func() heroTagsKey {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revJobs.Get()
+		_ = a.sig.revJobStatus.Get()
 				j := curJob()
 				fb, fbWarn := jobFallbackBadge(j)
 				return heroTagsKey{
@@ -396,7 +409,8 @@ func (a *App) heroCover(curJob func() *store.Job, show func() ui.Element) {
 	jobID := j0.ID
 	from := heroFrom(j0)
 	b := ui.ButtonBase().Key("hero-cover:"+jobID).Label(func() string {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revJobStatus.Get()
 		return locales.TileOpenItem(curJob().Name())
 	}).Style(
 		s.AlignSelf(s.Center), s.Cursor(s.CursorPointer),

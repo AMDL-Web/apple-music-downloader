@@ -62,11 +62,11 @@ func (a *App) sidebar(k *Ink, vib ui.Reader[bool], side *ui.Animated) {
 				ui.Column().Style(style.Gap(2)).Children(func() {
 					a.navItem(k, navSel, ScreenHome, icHome, "home", locales.NavHome(), nil)
 					a.navItem(k, navSel, ScreenQueue, icQueue, "queue", locales.NavQueue(), func() string {
-						_ = a.sig.rev.Get()
+						_ = a.sig.revJobStatus.Get()
 						return countText(a.Store.Count(store.TabActive))
 					})
 					ui.Show(func() bool {
-						_ = a.sig.rev.Get()
+						_ = a.sig.revServer.Get()
 						return a.Store.AppleLibraryOn()
 					}, func() {
 						a.navItem(k, navSel, ScreenLibrary, icShelf, "library", locales.NavLibrary(), nil)
@@ -127,7 +127,9 @@ func (a *App) sidebarToggle(k *Ink) {
 		return locales.SidebarShow()
 	}
 	tooltipFn := func() string {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revConn.Get()
+		_ = a.sig.revServer.Get()
+		_ = a.sig.revLocal.Get()
 		if !a.sidebarOpen() {
 			if st := a.serverState(k); st.tone != toneOK {
 				return st.host + ": " + st.word
@@ -151,13 +153,17 @@ func (a *App) sidebarToggle(k *Ink) {
 	b.Children(func() {
 		ui.Icon(icSidebar).Style(style.FontSize(18), style.TextColor(k.Muted))
 		ui.Show(func() bool {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revConn.Get()
+			_ = a.sig.revServer.Get()
+			_ = a.sig.revLocal.Get()
 			return !a.sidebarOpen() && a.serverState(k).tone != toneOK
 		}, func() {
 			ui.Box().Style(
 				style.Width(7), style.Height(7), style.Radius(radiusFull),
 				style.Background(func() style.Color {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revConn.Get()
+					_ = a.sig.revServer.Get()
+					_ = a.sig.revLocal.Get()
 					return a.serverState(k).fg
 				}),
 				style.BorderWidth(1.5), style.BorderColor(k.Ground),
@@ -310,7 +316,7 @@ func (a *App) updateSlot(k *Ink) {
 		sub   string
 	}
 	readKey := func() (updateKey, bool) {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revUpdater.Get()
 		u := a.Updater
 		if u == nil || !u.HasPrompt() {
 			return updateKey{}, false
@@ -371,7 +377,9 @@ func (a *App) updateSlot(k *Ink) {
 // up, as the sidebar's way there.
 func (a *App) serverCard(k *Ink) {
 	stateFn := func() serverStatus {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revConn.Get()
+		_ = a.sig.revServer.Get()
+		_ = a.sig.revLocal.Get()
 		return a.serverState(k)
 	}
 	card := ui.ButtonBase().Key("server").Style(style.Padding(9, 10), style.Gap(10), style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer)).
@@ -437,7 +445,7 @@ func (a *App) nowSlot(k *Ink) {
 		a.nowShown = j
 	}
 	shown := ui.AnimateTo(func() float32 {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revJobStatus.Get()
 		if a.Store.Now() != nil {
 			return 1
 		}
@@ -445,7 +453,7 @@ func (a *App) nowSlot(k *Ink) {
 	}, ui.Animation{Duration: sidebarSlide, Ease: ui.EaseOut})
 
 	ui.Watch(func() *store.Job {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revJobStatus.Get()
 		return a.Store.Now()
 	}, func(j, _ *store.Job) {
 		if j != nil {
@@ -454,7 +462,7 @@ func (a *App) nowSlot(k *Ink) {
 		}
 	})
 	ui.Watch(func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revJobStatus.Get()
 		return a.Store.Now() == nil && (shown.Get() < 0.01 || a.nowShown == nil)
 	}, func(clear, _ bool) {
 		if clear {
@@ -501,7 +509,7 @@ func (a *App) nowCard(k *Ink, j *store.Job) {
 	})
 	card.Children(func() {
 		cover := widgets.ShowCover(func() widgets.Cover {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revJobStatus.Get()
 			cur := a.Store.Job(j.ID)
 			if cur == nil {
 				cur = j
@@ -521,14 +529,15 @@ func (a *App) nowCard(k *Ink, j *store.Job) {
 		a.flySourceCoverShown(cover, "now:"+j.ID, radiusInner)
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 			ui.Text(func() string {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revJobStatus.Get()
 				if cur := a.Store.Job(j.ID); cur != nil {
 					return cur.Name()
 				}
 				return j.Name()
 			}).Style(style.FontSize(12), style.FontWeight(600), style.Ellipsis("…"), style.SingleLine(true))
-			ui.Text(func() string {
-				_ = a.sig.rev.Get()
+			subLine := ui.NewMemo(func() string {
+				_ = a.sig.revJobs.Get()
+				_ = a.sig.etaTick.Get()
 				cur := a.Store.Job(j.ID)
 				if cur == nil {
 					cur = j
@@ -538,9 +547,10 @@ func (a *App) nowCard(k *Ink, j *store.Job) {
 					line += " · " + format.Rate(sp)
 				}
 				return line
-			}).Style(style.FontSize(10.5), style.FontWeight(500), style.FontFeatures("tnum"), style.SingleLine(true), style.TextColor(k.Muted), style.Margin(0, 0, 4, 0))
+			})
+			ui.Text(subLine.Get).Style(style.FontSize(10.5), style.FontWeight(500), style.FontFeatures("tnum"), style.SingleLine(true), style.TextColor(k.Muted), style.Margin(0, 0, 4, 0))
 			widgets.ShowAlbumBar("now-bar", func() widgets.AlbumBar {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revJobs.Get()
 				cur := a.Store.Job(j.ID)
 				if cur == nil {
 					cur = j

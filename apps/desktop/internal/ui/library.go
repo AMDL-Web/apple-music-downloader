@@ -62,7 +62,7 @@ func (a *App) libraryScreen(k *Ink, _ bool) {
 		s.OpenLibrary()
 	}
 	ui.Show(func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revConn.Get()
 		return s.Conn.Phase == client.Offline
 	}, func() {
 		a.offlineBanner(k)

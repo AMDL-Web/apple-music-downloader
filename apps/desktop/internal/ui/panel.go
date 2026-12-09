@@ -30,6 +30,7 @@ const panelMiniRows = 2
 // way into the app.
 func (a *App) Panel() {
 	a.ensureSignals()
+	a.PanelOpened()
 	c := ui.Current()
 	if a.sig.ctx == nil {
 		a.attachCtx(c)
@@ -65,13 +66,17 @@ func (a *App) Panel() {
 			cancelETA()
 		}
 	})
+	nowRunning := ui.NewMemo(func() bool {
+		_ = a.sig.revJobStatus.Get()
+		return s != nil && s.Now() != nil
+	})
 	ui.Effect(func() {
-		_ = a.sig.rev.Get()
+		running := nowRunning.Get()
 		if cancelETA != nil {
 			cancelETA()
 			cancelETA = nil
 		}
-		if s != nil && s.Now() != nil {
+		if running {
 			var tick func()
 			tick = func() {
 				a.bumpETA()
@@ -117,7 +122,9 @@ func (a *App) Panel() {
 			phase   client.Phase
 		}
 		ui.DynamicOn(func() headKey {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revJobStatus.Get()
+			_ = a.sig.revConn.Get()
+			_ = a.sig.revLocal.Get()
 			sum := s.Summary()
 			return headKey{
 				running: sum.Running,
@@ -137,7 +144,8 @@ func (a *App) Panel() {
 			failed int
 		}
 		ui.DynamicOn(func() chipsKey {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revJobs.Get()
+			_ = a.sig.revSummary.Get()
 			_ = a.sig.etaTick.Get()
 			sum := s.Summary()
 			if sum.Now == nil {
@@ -174,7 +182,7 @@ func (a *App) Panel() {
 			})
 		})
 		ui.DynamicOn(func() string {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revJobStatus.Get()
 			if now := s.Summary().Now; now != nil {
 				return now.ID
 			}
@@ -199,7 +207,8 @@ func (a *App) Panel() {
 			total     int64
 		}
 		ui.DynamicOn(func() statsKey {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revSummary.Get()
+			_ = a.sig.revServer.Get()
 			sum := s.Summary()
 			var free, total int64
 			if st := s.Server.DownloadsStorage(); st != nil {
@@ -234,7 +243,7 @@ func (a *App) Panel() {
 			})
 		})
 		ui.For(func() []string {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revJobStatus.Get()
 			sum := s.Summary()
 			var ids []string
 			for _, j := range s.Jobs {
@@ -391,7 +400,7 @@ func (a *App) panelNow(k *Ink, initial *store.Job, closing *bool) {
 	}
 	c := ui.Current()
 	colors := ui.NewMemo(func() nowColors {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revJobStatus.Get()
 		rk := a.rawTokens(c)
 		pal := jobPalette(curJob(), false)
 		nc := nowColors{pal: pal, t1: rk.Fg, t2: rk.Muted, accent: AccentFor(pal, rk)}
@@ -422,7 +431,7 @@ func (a *App) panelNow(k *Ink, initial *store.Job, closing *bool) {
 	})
 	card.Children(func() {
 		widgets.ShowCover(func() widgets.Cover {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revJobStatus.Get()
 			j := curJob()
 			p := jobPalette(j, false)
 			return widgets.Cover{
@@ -438,15 +447,15 @@ func (a *App) panelNow(k *Ink, initial *store.Job, closing *bool) {
 		})
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(5)).Children(func() {
 			ui.Text(func() string {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revJobStatus.Get()
 				return curJob().Name()
 			}).Style(style.FontSize(14), style.FontWeight(700), style.TextColor(func() style.Color { return colors.Get().t1 }), style.SingleLine(true), style.Ellipsis("…"))
 			monoFn(func() string {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revJobStatus.Get()
 				return curJob().By()
 			}, 10.5).Style(style.TextColor(func() style.Color { return colors.Get().t2 }), style.Ellipsis("…"))
 			albumProgressFn(k, func() *store.Job {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revJobs.Get()
 				_ = a.sig.etaTick.Get()
 				return curJob()
 			}, "panel-now", 5,
@@ -471,7 +480,7 @@ func (a *App) panelMini(k *Ink, initial *store.Job) {
 	}
 	ui.Row().Key(jobID).Style(style.Gap(10), style.Align(style.Center)).Children(func() {
 		widgets.ShowCover(func() widgets.Cover {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revJobStatus.Get()
 			j := curJob()
 			pal := jobPalette(j, false)
 			color, dim := float32(0.65), float32(0)
@@ -492,17 +501,17 @@ func (a *App) panelMini(k *Ink, initial *store.Job) {
 		})
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 			ui.Text(func() string {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revJobStatus.Get()
 				return curJob().Name()
 			}).Style(style.FontSize(12.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
 			ui.Row().Children(func() {
 				monoFn(func() string {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revJobStatus.Get()
 					return curJob().By()
 				}, 10.5).Style(style.TextColor(k.Muted), style.Shrink(1), style.Ellipsis("…"))
 				ui.Spacer()
 				metaTextFn(func() string {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revJobs.Get()
 					j := curJob()
 					if j.Status == domain.JobQueued {
 						return locales.PanelQueuedLower()
@@ -512,7 +521,7 @@ func (a *App) panelMini(k *Ink, initial *store.Job) {
 			})
 			c := ui.Current()
 			widgets.ShowAlbumBar("mini", func() widgets.AlbumBar {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revJobs.Get()
 				j := curJob()
 				pal := jobPalette(j, false)
 				queued := j.Status == domain.JobQueued

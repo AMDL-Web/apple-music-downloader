@@ -439,7 +439,12 @@ func (a *App) Back() {
 func (a *App) FocusField() { a.Go(ScreenHome) }
 
 // PanelClosed forgets the tray panel's size, so the next one fits again.
-func (a *App) PanelClosed() { a.panelH = 0 }
+func (a *App) PanelClosed() {
+	a.panelH = 0
+	if a.sig.ready {
+		a.sig.panelOpen = false
+	}
+}
 
 // ClearTextCache drops cached per-frame formatted strings, e.g. when the UI
 // language changes.

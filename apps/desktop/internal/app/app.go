@@ -182,8 +182,8 @@ func (a *App) initView() error {
 	}
 	dirs := a.dirs
 
-	a.store = store.New(a.post, nil)
-	a.store.SetQuietPost(a.postMaybe)
+	a.store = store.New(a.postStore, nil)
+	a.store.SetQuietPost(a.postStoreMaybe)
 	art := artwork.New(a.postNoSync).WithDisk(filepath.Join(dirs.Cache, "artwork"))
 	if a.demo != nil {
 		art = artwork.NewWith(a.postNoSync, a.demo.Transport())
@@ -200,12 +200,12 @@ func (a *App) initView() error {
 		}
 		return setup.DiagnoseClient(ctx, c, address, buildinfo.Get().Version)
 	}
-	a.view.Setup = setup.New(a.post, deps)
+	a.view.Setup = setup.New(a.postSetup, deps)
 	upDeps := updater.SystemDeps()
 	if a.demo != nil || a.opts.Shots != "" {
 		upDeps = updater.DemoDeps("")
 	}
-	a.updater = updater.New(a.post, upDeps)
+	a.updater = updater.New(a.postUpdater, upDeps)
 	a.updater.ApplyPreferences(updaterPrefs(a.settings))
 	a.view.Updater = a.updater
 	a.view.Opaque = a.opaque()
@@ -308,6 +308,7 @@ func (a *App) ready() {
 			a.mainHidden = true
 			a.win.Hide()
 			if a.view != nil {
+				a.view.SetWindowHidden(true)
 				if a.view.Motion != nil {
 					a.view.Motion.Pause()
 				}
@@ -498,6 +499,111 @@ func (a *App) postMaybe(fn func() bool) {
 	})
 }
 
+// postStore runs a store callback on the UI thread, waking only dirty store
+// domains in the view and refreshing the tray shell.
+func (a *App) postStore(fn func()) {
+	if a.headless != nil {
+		_ = a.headless.tryPostWith(fn, func() {
+			if a.view != nil {
+				a.view.SyncStore()
+			}
+		})
+		return
+	}
+	if a.win == nil {
+		mygo.RunOnMain(func() {
+			fn()
+			a.afterStoreDomainChange()
+		})
+		return
+	}
+	a.win.Update(func() {
+		fn()
+		a.afterStoreDomainChange()
+	})
+}
+
+// postStoreMaybe runs a store callback on the UI thread and wakes dirty store
+// domains + tray shell only when fn reports a visible state change.
+func (a *App) postStoreMaybe(fn func() bool) {
+	if a.headless != nil {
+		_ = a.headless.tryPostNoSync(func() {
+			if fn() && a.view != nil {
+				a.view.SyncStore()
+			}
+		})
+		return
+	}
+	mygo.RunOnMain(func() {
+		if fn() {
+			a.afterStoreDomainChange()
+		}
+	})
+}
+
+// postSetup runs a setup callback on the UI thread and wakes only setup views.
+func (a *App) postSetup(fn func()) {
+	if a.headless != nil {
+		_ = a.headless.tryPostWith(fn, func() {
+			if a.view != nil {
+				a.view.SyncSetup()
+			}
+		})
+		return
+	}
+	if a.win == nil {
+		mygo.RunOnMain(func() {
+			fn()
+			if a.view != nil {
+				a.view.SyncSetup()
+			}
+		})
+		return
+	}
+	a.win.Update(func() {
+		fn()
+		if a.view != nil {
+			a.view.SyncSetup()
+		}
+	})
+}
+
+// postUpdater runs an updater callback on the UI thread and wakes only updater views.
+func (a *App) postUpdater(fn func()) {
+	if a.headless != nil {
+		_ = a.headless.tryPostWith(fn, func() {
+			if a.view != nil {
+				a.view.SyncUpdater()
+			}
+		})
+		return
+	}
+	if a.win == nil {
+		mygo.RunOnMain(func() {
+			fn()
+			if a.view != nil {
+				a.view.SyncUpdater()
+			}
+		})
+		return
+	}
+	a.win.Update(func() {
+		fn()
+		if a.view != nil {
+			a.view.SyncUpdater()
+		}
+	})
+}
+
+func (a *App) afterStoreDomainChange() {
+	if a.view != nil {
+		a.view.SyncStore()
+	}
+	if a.shell != nil {
+		a.shell.Sync(a.store.Summary())
+	}
+}
+
 func (a *App) afterStoreChange() {
 	if a.view != nil {
 		a.view.Sync()
@@ -525,8 +631,11 @@ func (a *App) togglePanel() {
 		a.showWindow()
 		return
 	}
-	if a.view != nil && a.view.Art != nil {
-		a.view.Art.Resume()
+	if a.view != nil {
+		a.view.PanelOpened()
+		if a.view.Art != nil {
+			a.view.Art.Resume()
+		}
 	}
 	a.panel = mygo.NewFlyout(mygo.FlyoutOptions{
 		Tray:      tray,
@@ -562,6 +671,7 @@ func (a *App) showWindow() {
 	a.win.Show()
 	a.win.Focus()
 	if a.view != nil {
+		a.view.SetWindowHidden(false)
 		if a.view.Art != nil {
 			a.view.Art.Resume()
 		}

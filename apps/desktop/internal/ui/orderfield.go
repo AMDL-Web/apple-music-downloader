@@ -258,7 +258,8 @@ func (a *App) orderField(k *Ink, f *configField, locked func() bool) {
 		return a.savedCodecLists(f)
 	}
 	curLists := func() (on, off []string) {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revConfig.Get()
+		_ = a.sig.revLocal.Get()
 		if d.item != "" {
 			return d.on, d.off
 		}
@@ -370,13 +371,15 @@ func (a *App) orderField(k *Ink, f *configField, locked func() bool) {
 		// Where the dragged codec goes, drawn over its own row, which only
 		// its copy shows.
 		ui.Show(func() bool {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revConfig.Get()
+		_ = a.sig.revLocal.Get()
 			return d.item != ""
 		}, func() {
 			ui.Box().Key("slot").Style(
 				s.Position(s.Absolute),
 				s.Top(func() s.Length {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revConfig.Get()
+		_ = a.sig.revLocal.Get()
 					if d.item == "" {
 						return s.Px(0)
 					}
@@ -470,14 +473,16 @@ func (a *App) codecRow(
 			s.BorderWidth(1), s.BorderColor(k.Line),
 			s.Cursor(s.CursorGrab),
 			s.ZIndex(func() int {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revConfig.Get()
+		_ = a.sig.revLocal.Get()
 				if d.landed == v && c.Now().Sub(d.landAt) < orderLanding {
 					return 2
 				}
 				return 1
 			}),
 			ui.LiveOpacity(func() float32 {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revConfig.Get()
+		_ = a.sig.revLocal.Get()
 				if d.item == v {
 					return 0
 				}
@@ -485,7 +490,8 @@ func (a *App) codecRow(
 			}),
 			ui.LivePose(ui.AnimatedPose{X: animX, Y: animY}),
 			s.Dynamic(func() s.Attr {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revConfig.Get()
+		_ = a.sig.revLocal.Get()
 				if d.item == "" {
 					return s.Hover(s.BorderColor(k.Line2))
 				}
@@ -709,17 +715,20 @@ func (a *App) codecDragGhost(k *Ink) {
 	d := &a.set.order
 	d.ensureSignals()
 	ui.Show(func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revConfig.Get()
+		_ = a.sig.revLocal.Get()
 		return d.item != "" && d.field != nil
 	}, func() {
 		pos := func() (v string, use bool, i int, on []string) {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revConfig.Get()
+		_ = a.sig.revLocal.Get()
 			v = d.item
 			use, i = where(d.on, d.off, v)
 			return v, use, i, d.on
 		}
 		labelOf := func() string {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revConfig.Get()
+		_ = a.sig.revLocal.Get()
 			if d.field == nil {
 				return d.item
 			}
@@ -733,7 +742,8 @@ func (a *App) codecDragGhost(k *Ink) {
 		ui.Row().Key("codec-drag-ghost").IgnoreInput(true).Style(
 			s.Position(s.Absolute), s.Top(0), s.Left(0),
 			s.Width(func() s.Length {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revConfig.Get()
+		_ = a.sig.revLocal.Get()
 				return s.Px(d.dragW)
 			}),
 			s.Height(orderRow),

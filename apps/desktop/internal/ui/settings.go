@@ -266,7 +266,8 @@ func (a *App) restartBar(k *Ink, width func() float32) {
 	s := a.Store
 	cf := &s.Config
 	ui.Show(func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revConfig.Get()
+		_ = a.sig.revServer.Get()
 		return len(cf.PendingRestart) > 0 && !s.AutoRestart && !s.Server.Read.IsZero()
 	}, func() {
 		ui.Row().Key("restart-lane").Style(style.Position(style.Absolute), style.Left(settingsNavWidth), style.Right(0), style.Bottom(restartBarBottom), style.Justify(style.Center)).PassThrough(true).Children(func() {
@@ -279,12 +280,12 @@ func (a *App) restartBar(k *Ink, width func() float32) {
 			).Material(glass.Glass{})
 			bar.Children(func() {
 				ui.Text(func() string {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revConfig.Get()
 					names := strings.Join(pendingLabels(cf.PendingRestart), ", ")
 					return locales.SettingsRestartToApply(names)
 				}).Style(style.FontSize(13), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 				ui.DynamicOn(func() bool {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revConfig.Get()
 					return cf.Restarting
 				}, func(restarting bool) {
 					text := locales.ActionRestart()
@@ -323,7 +324,10 @@ func (a *App) settingsSections(k *Ink, width func() float32) {
 		needServer bool
 	}
 	ui.Watch(func() pollModeKey {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revConfig.Get()
+		_ = a.sig.revServer.Get()
+		_ = a.sig.revConn.Get()
+		_ = a.sig.revLocal.Get()
 		cf, sv := &s.Config, &s.Server
 		return pollModeKey{
 			restarting: cf.Restarting,
@@ -360,7 +364,9 @@ func (a *App) settingsSections(k *Ink, width func() float32) {
 	})
 
 	down := func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revServer.Get()
+		_ = a.sig.revConn.Get()
+		_ = a.sig.revLocal.Get()
 		return s.Server.Read.IsZero() && a.isUnreachable()
 	}
 	ui.Show(down, func() {
@@ -373,7 +379,8 @@ func (a *App) settingsSections(k *Ink, width func() float32) {
 			phase    client.Phase
 		}
 		ui.DynamicOn(func() downKey {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revConn.Get()
+			_ = a.sig.revLocal.Get()
 			return downKey{
 				mode:     a.Settings.Mode,
 				remote:   a.Settings.RemoteURL,
@@ -468,7 +475,7 @@ func (a *App) followSections(area, contentEl ui.Element) {
 	areaSize := area.Size()
 	contentSize := contentEl.Size()
 	ui.WatchFunc(func() struct{} {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revLocal.Get()
 		_ = st.Y()
 		_ = st.MaxY()
 		_ = st.Scrolling()
@@ -615,7 +622,11 @@ func (a *App) settingsNavItem(k *Ink, pageSel *ui.Selector[string], p settingsPa
 			col style.Color
 		}
 		ui.DynamicOn(func() navMarkKey {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revServer.Get()
+			_ = a.sig.revConfig.Get()
+			_ = a.sig.revConn.Get()
+			_ = a.sig.revUpdater.Get()
+			_ = a.sig.revLocal.Get()
 			ic, mark := a.navMark(k, p.id)
 			return navMarkKey{ic: ic, col: mark}
 		}, func(mk navMarkKey) {

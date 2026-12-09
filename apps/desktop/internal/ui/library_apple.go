@@ -22,7 +22,10 @@ import (
 func (a *App) appleSyncBar(k *Ink, compact func() bool) {
 	s := a.Store
 	ui.Show(func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revLibrary.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 		if compact() {
 			return false
 		}
@@ -37,7 +40,10 @@ func (a *App) appleSyncBar(k *Ink, compact func() bool) {
 			return locales.LibrarySyncedAgo(ago(*st.LastSync.FinishedAt))
 		})
 		ui.Text(func() string {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revLibrary.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 			st := s.Library.AppleEntry()
 			if st != nil && st.LastSync != nil && st.LastSync.FinishedAt != nil {
 				lastSynced = locales.LibrarySyncedAgo(ago(*st.LastSync.FinishedAt))
@@ -47,7 +53,10 @@ func (a *App) appleSyncBar(k *Ink, compact func() bool) {
 	})
 	a.appleDownloadAllButton(k)
 	ui.DynamicOn(func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revLibrary.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 		return s.Library.AppleSyncing()
 	}, func(syncing bool) {
 		text := locales.LibrarySyncNow()
@@ -114,7 +123,7 @@ func (a *App) appleList(k *Ink) {
 
 	// Mirror external store/plain-field updates into library signals without
 	// overwriting in-flight user typing on unrelated SSE ticks.
-	ui.Watch(func() uint64 { return a.sig.rev.Get() }, func(_, _ uint64) {
+	ui.Watch(func() uint64 { return a.sig.revLibrary.Get() ^ (a.sig.revLocal.Get() << 32) }, func(_, _ uint64) {
 		if idx := slices.Index(store.AppleKinds, l.AppleKind); idx >= 0 && idx != f.apple {
 			f.apple = idx
 		}
@@ -158,7 +167,10 @@ func (a *App) appleList(k *Ink) {
 	// progress bars stay live and newly synced items stream into the view.
 	hidden := c.WindowHidden()
 	syncingSig := ui.NewMemo(func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revLibrary.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 		return l.AppleSyncing()
 	})
 	pollTick := ui.NewSignal(uint64(0))
@@ -188,7 +200,10 @@ func (a *App) appleList(k *Ink) {
 	})
 
 	curFilter := func() string {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revLibrary.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 		if f.filter != lastSyncedFilter {
 			return f.filter
 		}
@@ -196,7 +211,10 @@ func (a *App) appleList(k *Ink) {
 	}
 
 	curState := func() string {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revLibrary.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 		items := filterAppleItems(l.Apple.Items, curFilter())
 		st := l.AppleEntry()
 		syncing := st != nil && st.Current != nil
@@ -233,11 +251,17 @@ func (a *App) appleList(k *Ink) {
 	ui.Row().Style(style.Padding(0, libraryPadX, 10, libraryPadX), style.Gap(8), style.Align(style.Center)).Children(func() {
 		segmented(k, "apple", f.appleSig, []string{locales.SearchGroupAlbums(), locales.SearchGroupSongs(), locales.SearchGroupPlaylists()}, nil)
 		ui.Show(func() bool {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revLibrary.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 			return len(l.Apple.Items) > 0
 		}, func() {
 			metaTextFn(func() string {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revLibrary.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 				total := max(l.Apple.Total, len(l.Apple.Items))
 				if l.AppleLoadingMore && len(l.Apple.Items) < total {
 					return locales.LibraryLoadingMore(len(l.Apple.Items), total)
@@ -257,7 +281,10 @@ func (a *App) appleList(k *Ink) {
 	// Compact sync progress strip while items are already visible and syncing
 	// continues in the background (avoids duplicating the centered sync card).
 	ui.Show(func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revLibrary.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 		return l.AppleSyncing() && len(l.Apple.Items) > 0
 	}, func() {
 		a.appleSyncProgressBanner(k)
@@ -265,7 +292,10 @@ func (a *App) appleList(k *Ink) {
 
 	ui.Box().Key("apple-stage").Style(style.Grow(1), style.MinHeight(0), style.Overflow(style.Clip)).Children(func() {
 		ui.DynamicOn(func() appleStageKey {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revLibrary.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 			return appleStageKey{kind: l.AppleKind, account: l.AppleAccount, state: curState()}
 		}, func(sk appleStageKey) {
 			attrs := []style.Attr{
@@ -448,7 +478,10 @@ func appleProgressBar(k *Ink, fracFn func() float32, height float32) {
 func (a *App) appleSyncingView(k *Ink) {
 	l := &a.Store.Library
 	snap := func() appleSyncProgressSnap {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revLibrary.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 		return appleSyncProgress(l.AppleEntry())
 	}
 	ui.Column().Key("apple-syncing").Style(
@@ -476,7 +509,10 @@ func (a *App) appleSyncProgressBanner(k *Ink) {
 		return appleSyncProgress(l.AppleEntry())
 	})
 	snap := func() appleSyncProgressSnap {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revLibrary.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 		st := l.AppleEntry()
 		if st != nil && st.Current != nil {
 			lastSnap = appleSyncProgress(st)
@@ -514,7 +550,10 @@ func (a *App) appleSyncProgressBanner(k *Ink) {
 func (a *App) appleReadingSkeleton(k *Ink, kind string) {
 	l := &a.Store.Library
 	ui.Show(func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revLibrary.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 		return a.waited(true, l.AppleReadSince)
 	}, func() {
 		if kind == "songs" {
@@ -646,7 +685,10 @@ func (a *App) appleFilterField(k *Ink) {
 	f := &a.lib
 	f.ensureSignals()
 	phFn := func() string {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revLibrary.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 		switch a.Store.Library.AppleKind {
 		case "albums":
 			return locales.LibraryFilterAlbums()
@@ -684,7 +726,10 @@ func (a *App) appleFilterField(k *Ink) {
 			}
 		})
 		ui.Show(func() bool {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revLibrary.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 			return f.filterSig.Get() != ""
 		}, func() {
 			clr := ui.ButtonBase().Key("apple-filter-clear").Style(
@@ -741,7 +786,10 @@ func (a *App) appleSongsFor(k *Ink, acct string, curFilter func() string) {
 	// (artwork loads, SSE progress, account polls) do not re-trigger ui.List
 	// setItems and wipe its measured row-height cache mid-scroll.
 	ids := ui.NewMemoFunc(func() []string {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revLibrary.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 		items := filterAppleItems(a.Store.Library.Apple.Items, curFilter())
 		ids := make([]string, len(items))
 		for i, it := range items {
@@ -797,7 +845,10 @@ func (a *App) appleGridFor(k *Ink, acct, kind string, curFilter func() string) {
 	st := a.appleListState(acct, kind)
 
 	rows := ui.NewMemoFunc(func() []appleGridRow {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revLibrary.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 		items := filterAppleItems(a.Store.Library.Apple.Items, curFilter())
 		width := a.pageWidth() - 2*libraryPadX
 		cols, size := tileColumns(width), tileSize(width, 0)
@@ -859,7 +910,10 @@ func appleLibraryOnly(kind string, it domain.AppleLibraryItem) bool {
 func (a *App) appleItemReader(id string, initItem domain.AppleLibraryItem) func() domain.AppleLibraryItem {
 	last := initItem
 	return func() domain.AppleLibraryItem {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revLibrary.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 		if cur, ok := a.appleItemByID(id); ok {
 			last = cur
 			return cur
@@ -1159,7 +1213,10 @@ func (a *App) appleControl(k *Ink, kind string, curItem func() domain.AppleLibra
 func (a *App) appleAccounts(k *Ink) {
 	l := &a.Store.Library
 	ui.DynamicOn(func() string {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revLibrary.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 		on := l.AppleAccounts()
 		if len(on) < 2 {
 			return ""
@@ -1190,7 +1247,7 @@ func (a *App) appleAccounts(k *Ink) {
 			return 0
 		}
 		selSig := ui.NewSignal(findSel())
-		ui.Watch(func() uint64 { return a.sig.rev.Get() }, func(_, _ uint64) {
+		ui.Watch(func() uint64 { return a.sig.revLibrary.Get() }, func(_, _ uint64) {
 			if idx := findSel(); selSig.Peek() != idx {
 				selSig.Set(idx)
 			}

@@ -225,7 +225,7 @@ func (a *App) hitTile(k *Ink, h client.SearchHit, key string, size func() float3
 			open.Children(func() {
 				coverBorder := lightCoverBorder(k)
 				cover := widgets.ShowCover(func() widgets.Cover {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revSearch.Get()
 					sz := size()
 					return widgets.Cover{
 						ArtTemplate: h.ArtworkURL,
@@ -328,7 +328,9 @@ func (a *App) tileControlReactive(k *Ink, h client.SearchHit, shown func() bool)
 	pointed := ui.NewSignal(false)
 
 	shownOp := ui.AnimateTo(func() float32 {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revSearch.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revRecords.Get()
 		mark, _ := s.HitMark(h)
 		_, starting := s.Search.Starting[hk]
 		if mark != store.MarkNone || shown() || starting {
@@ -338,7 +340,9 @@ func (a *App) tileControlReactive(k *Ink, h client.SearchHit, shown func() bool)
 	}, ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut})
 
 	checkAnim := ui.AnimateTo(func() float32 {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revSearch.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revRecords.Get()
 		mark, _ := s.HitMark(h)
 		if mark == store.MarkDone && !pointed.Get() {
 			return 1
@@ -347,7 +351,9 @@ func (a *App) tileControlReactive(k *Ink, h client.SearchHit, shown func() bool)
 	}, ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut})
 
 	partialText := func() string {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revSearch.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revRecords.Get()
 		if pointed.Get() {
 			return ""
 		}
@@ -362,7 +368,9 @@ func (a *App) tileControlReactive(k *Ink, h client.SearchHit, shown func() bool)
 	}
 
 	ui.DynamicOn(func() tileControlKey {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revSearch.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revRecords.Get()
 		mark, _ := s.HitMark(h)
 		startedAt, starting := s.Search.Starting[hk]
 		return tileControlKey{mark: mark, wait: a.waited(starting, startedAt)}
@@ -413,7 +421,9 @@ func (a *App) tileControlReactive(k *Ink, h client.SearchHit, shown func() bool)
 		b := ui.ButtonBase().Key("control").Style(attrs...).
 			Hidden(func() bool { return shownOp.Get() < 0.01 }).
 			Label(func() string {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revSearch.Get()
+				_ = a.sig.revJobStatus.Get()
+				_ = a.sig.revRecords.Get()
 				switch {
 				case ck.wait:
 					return a.tileActionLabel(tileLabelStarting, h.Name)
@@ -435,7 +445,9 @@ func (a *App) tileControlReactive(k *Ink, h client.SearchHit, shown func() bool)
 				}
 			}).
 			Tooltip(func() string {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revSearch.Get()
+				_ = a.sig.revJobStatus.Get()
+				_ = a.sig.revRecords.Get()
 				switch ck.mark {
 				case store.MarkActive:
 					return locales.TileInQueue()
@@ -721,7 +733,9 @@ func (a *App) songCard(k *Ink, h client.SearchHit, key string, width func() floa
 		})
 
 		songState := func() (mark store.MarkState, job string, wait, startingOn bool) {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revSearch.Get()
+			_ = a.sig.revJobStatus.Get()
+			_ = a.sig.revRecords.Get()
 			mark, job = s.HitMark(h)
 			startedAt, startingOn := s.Search.Starting[hk]
 			wait = a.waited(startingOn, startedAt)

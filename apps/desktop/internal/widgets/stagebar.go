@@ -68,14 +68,17 @@ func ShowStageBar(key any, read func() StageBar) ui.Element {
 		d.fill[i] = float32(b0.Stages[i])
 	}
 	bar := ui.NewMemo(read)
+	height := ui.NewMemo(func() float32 {
+		h := bar.Get().Height
+		if h == 0 {
+			h = 6
+		}
+		return h
+	})
 	el := ui.Box().Key(key).Style(
 		style.Width(style.Fill),
 		style.Height(func() style.Length {
-			h := bar.Get().Height
-			if h == 0 {
-				h = 6
-			}
-			return style.Px(h)
+			return style.Px(height.Get())
 		}),
 	)
 	ui.Watch(func() [progress.StageCount]float32 {

@@ -95,7 +95,9 @@ func (a *App) accountList(k *Ink, canToggleAdd func() bool) {
 	sv := &a.Store.Server
 
 	inlineOpen := func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revServer.Get()
+		_ = a.sig.revLogin.Get()
+		_ = a.sig.revLocal.Get()
 		w := sv.Wrapper
 		if w == nil {
 			return false
@@ -105,7 +107,9 @@ func (a *App) accountList(k *Ink, canToggleAdd func() bool) {
 		return adding || l.LoginID != "" || l.Err != ""
 	}
 	isAdding := func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revServer.Get()
+		_ = a.sig.revLogin.Get()
+		_ = a.sig.revLocal.Get()
 		w := sv.Wrapper
 		if w == nil {
 			return false
@@ -167,7 +171,7 @@ func (a *App) accountList(k *Ink, canToggleAdd func() bool) {
 				// Pass only stable account IDs so toggling LibrarySync/AppleLibrary
 				// updates switches in place with ui.Snappy instead of remounting rows.
 				ui.For(func() []string {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revServer.Get()
 					list := a.Store.Server.Accounts
 					ids := make([]string, len(list))
 					for i := range list {
@@ -183,7 +187,7 @@ func (a *App) accountList(k *Ink, canToggleAdd func() bool) {
 				})
 			})
 			ui.DynamicOn(func() string {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revServer.Get()
 				var hasNeedsLogin bool
 				for _, acc := range a.Store.Server.Accounts {
 					if acc.State != client.AccountActive {
@@ -291,7 +295,7 @@ func (a *App) accountList(k *Ink, canToggleAdd func() bool) {
 func (a *App) accountListRow(k *Ink, id string, canAdd func() bool) {
 	s := a.Store
 	lookup := func() (acc client.Account, isDefault bool) {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revServer.Get()
 		list := s.Server.Accounts
 		for i := range list {
 			if list[i].ID == id {
@@ -378,7 +382,7 @@ func (a *App) accountListRow(k *Ink, id string, canAdd func() bool) {
 				chip(k, locales.AccountDefault(), style.Color{}).Style(style.NoShrink(true))
 			})
 			ui.DynamicOn(func() string {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revServer.Get()
 				st := s.AccountSubs[id]
 				if st.Sub == nil {
 					return ""
@@ -542,7 +546,7 @@ func syncLabel(e client.LibrarySyncAccount) string {
 // over for one that has seen albums; one account has only Start over.
 func (a *App) syncAccounts(k *Ink) {
 	ui.DynamicOn(func() string {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revServer.Get()
 		shown := syncShown(a.Store.Server.Sync)
 		var sb strings.Builder
 		for _, e := range shown {

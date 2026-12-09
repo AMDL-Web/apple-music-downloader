@@ -72,6 +72,7 @@ func parseShotScale(v float64, explicit bool) (float32, error) {
 type headlessTask struct {
 	fn   func()
 	sync bool
+	post func()
 }
 
 type headlessLoop struct {
@@ -111,6 +112,15 @@ func (h *headlessLoop) tryPost(fn func()) bool {
 func (h *headlessLoop) tryPostNoSync(fn func()) bool {
 	select {
 	case h.queue <- headlessTask{fn: fn, sync: false}:
+		return true
+	case <-h.done:
+		return false
+	}
+}
+
+func (h *headlessLoop) tryPostWith(fn, post func()) bool {
+	select {
+	case h.queue <- headlessTask{fn: fn, post: post}:
 		return true
 	case <-h.done:
 		return false
@@ -220,15 +230,21 @@ func (h *headlessLoop) run(a *App, onStart func()) {
 	ticker := time.NewTicker(coalesceInterval)
 	defer ticker.Stop()
 
+	runTask := func(item headlessTask) {
+		item.fn()
+		if item.post != nil {
+			item.post()
+		} else if item.sync {
+			a.view.Sync()
+		}
+		h.dirty = true
+	}
+
 	drain := func() {
 		for {
 			select {
 			case item := <-h.queue:
-				item.fn()
-				if item.sync {
-					a.view.Sync()
-				}
-				h.dirty = true
+				runTask(item)
 			default:
 				return
 			}
@@ -241,11 +257,7 @@ func (h *headlessLoop) run(a *App, onStart func()) {
 			close(h.done)
 			return
 		case item := <-h.queue:
-			item.fn()
-			if item.sync {
-				a.view.Sync()
-			}
-			h.dirty = true
+			runTask(item)
 			drain()
 		case <-ticker.C:
 			drain()

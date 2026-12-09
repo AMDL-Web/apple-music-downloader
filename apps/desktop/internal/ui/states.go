@@ -30,7 +30,7 @@ func skeleton(k *Ink, w, h float32) ui.Element {
 // keep their height so nothing jumps when covers and titles arrive.
 func (a *App) loadingState(k *Ink) {
 	ui.DynamicOn(func() string {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revLocal.Get()
 		return a.Act.StartErr()
 	}, func(startErr string) {
 		if startErr != "" {
@@ -49,7 +49,7 @@ func (a *App) loadingState(k *Ink) {
 			ui.Row().Style(style.Padding(14, 18, 10, 18), style.Gap(10), style.Align(style.Center)).Children(func() {
 				display(locales.NavQueue(), 22)
 				ui.DynamicOn(func() bool {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revLocal.Get()
 					return a.Act.Starting()
 				}, func(starting bool) {
 					text := locales.SidebarConnecting()
@@ -90,7 +90,7 @@ func (a *App) offlineBanner(k *Ink) {
 		}
 	})
 	ui.Effect(func() {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revConn.Get()
 		_ = tick.Get()
 		if cancel != nil {
 			cancel()
@@ -107,7 +107,7 @@ func (a *App) offlineBanner(k *Ink) {
 		ui.Column().Style(style.Padding(padCard), style.Gap(8), style.Radius(radiusCard), style.Background(k.BadSoft)).Children(func() {
 			ui.Text(heading).Style(style.FontWeight(600), style.TextColor(k.Bad))
 			ui.Text(func() string {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revConn.Get()
 				_ = tick.Get()
 				msg := locales.StateNoAnswerFrom(where)
 				if wait := s.Conn.RetryAt.Sub(c.Now()); wait > 0 {

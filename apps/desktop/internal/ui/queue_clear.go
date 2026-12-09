@@ -27,7 +27,8 @@ type queueClearAsk struct {
 // there is at least one queued, running, or historical entry to clear.
 func (a *App) clearMenuButton(k *Ink, compact func() bool) {
 	ui.Show(func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revQueue.Get()
 		counts := a.Store.QueueClearCounts()
 		queuedTotal := counts.Queued + counts.Pending
 		hasQueue := queuedTotal > 0 || counts.Running > 0

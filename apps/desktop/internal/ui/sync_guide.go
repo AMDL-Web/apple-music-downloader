@@ -135,7 +135,9 @@ func (a *App) syncGuideDialog(k *Ink) {
 	f := &a.set
 	f.ensureSignals()
 	ui.Watch(func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revLocal.Get()
+		_ = a.sig.revServer.Get()
+		_ = a.sig.revConfig.Get()
 		return f.syncGuide != nil && f.syncGuide.open
 	}, func(open, _ bool) {
 		f.syncGuideOpen.Set(open)
@@ -156,7 +158,9 @@ func (a *App) syncGuideDialog(k *Ink) {
 			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.4)}),
 		)
 		ui.DynamicOn(func() *syncGuideState {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revLocal.Get()
+		_ = a.sig.revServer.Get()
+		_ = a.sig.revConfig.Get()
 			return f.syncGuide
 		}, func(g *syncGuideState) {
 			if g == nil {
@@ -173,7 +177,9 @@ func (a *App) syncGuideDialog(k *Ink) {
 				return a.syncGuideAffectedIDs(g, false)
 			}
 			hasStaleAnchor := func() bool {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revLocal.Get()
+		_ = a.sig.revServer.Get()
+		_ = a.sig.revConfig.Get()
 				_ = selTick.Get()
 				masterOn, _ := a.masterLibrarySyncEnabled()
 				willEnableMaster := g.source == syncGuideFromMaster || (alsoMasterSig.Get() && !masterOn)
@@ -215,7 +221,9 @@ func (a *App) syncGuideDialog(k *Ink) {
 							ui.Row().Key("guide-acc-"+acc.ID).Style(style.Height(42), style.Gap(10), style.Align(style.Center)).Children(func() {
 								ui.Text(name).Style(style.FontSize(13), style.FontWeight(500), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 								ui.Show(func() bool {
-									_ = a.sig.rev.Get()
+									_ = a.sig.revLocal.Get()
+		_ = a.sig.revServer.Get()
+		_ = a.sig.revConfig.Get()
 									return a.syncAnchorSize(acc.ID) > 0
 								}, func() {
 									ui.Text(locales.SyncGuideHasAnchorBadge()).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(k.Warn), style.SingleLine(true), style.NoShrink(true))

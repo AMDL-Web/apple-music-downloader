@@ -2,6 +2,8 @@ package ui
 
 import (
 	"github.com/egoist/mygo/ui"
+
+	"amdl/apps/desktop/internal/store"
 )
 
 // appSignals holds the reactive MyGo 1.0 signals driving App's retained view.
@@ -10,10 +12,40 @@ import (
 type appSignals struct {
 	ready bool
 	ctx   *ui.Context
+	batch *ui.Store[struct{}]
 
-	// rev bumps whenever store, artwork, motion, setup, updater, or local UI
-	// state changes from a handler, background post, or test Sync().
-	rev *ui.Signal[uint64]
+	// Domain revision signals driven by Store.TakeDirty() in SyncStore().
+	revJobs      *ui.Signal[uint64]
+	revJobStatus *ui.Signal[uint64]
+	revQueue     *ui.Signal[uint64]
+	revRecords   *ui.Signal[uint64]
+	revSummary   *ui.Signal[uint64]
+	revConn      *ui.Signal[uint64]
+	revSearch    *ui.Signal[uint64]
+	revArtist    *ui.Signal[uint64]
+	revAlbum     *ui.Signal[uint64]
+	revOmni      *ui.Signal[uint64]
+	revLibrary   *ui.Signal[uint64]
+	revServer    *ui.Signal[uint64]
+	revConfig    *ui.Signal[uint64]
+	revLogin     *ui.Signal[uint64]
+	revHooks     *ui.Signal[uint64]
+	revNotice    *ui.Signal[uint64]
+	revActivity  *ui.Signal[uint64]
+
+	// Non-store domain revisions: Setup, Updater, and remaining local UI state
+	// (revLocal is scheduled for elimination in Phase 4).
+	revSetup   *ui.Signal[uint64]
+	revUpdater *ui.Signal[uint64]
+	revLocal   *ui.Signal[uint64]
+
+	// Hidden-window deferral: while the main window is hidden and the tray
+	// panel is closed, background Store domain ticks accumulate here and flush
+	// in a single batch when either window becomes visible.
+	mainHidden        bool
+	panelOpen         bool
+	deferredStoreMask store.DirtyDomain
+
 	// fly bumps during shared-element flight and slide animation frames.
 	fly *ui.Signal[uint64]
 	// scrolled bumps when scrollbar hold/fade transitions need to run.
@@ -61,7 +93,27 @@ func (a *App) ensureSignals() {
 		return
 	}
 	a.sig.ready = true
-	a.sig.rev = ui.NewSignal(uint64(1))
+	a.sig.batch = ui.NewStore(struct{}{})
+	a.sig.revJobs = ui.NewSignal(uint64(1))
+	a.sig.revJobStatus = ui.NewSignal(uint64(1))
+	a.sig.revQueue = ui.NewSignal(uint64(1))
+	a.sig.revRecords = ui.NewSignal(uint64(1))
+	a.sig.revSummary = ui.NewSignal(uint64(1))
+	a.sig.revConn = ui.NewSignal(uint64(1))
+	a.sig.revSearch = ui.NewSignal(uint64(1))
+	a.sig.revArtist = ui.NewSignal(uint64(1))
+	a.sig.revAlbum = ui.NewSignal(uint64(1))
+	a.sig.revOmni = ui.NewSignal(uint64(1))
+	a.sig.revLibrary = ui.NewSignal(uint64(1))
+	a.sig.revServer = ui.NewSignal(uint64(1))
+	a.sig.revConfig = ui.NewSignal(uint64(1))
+	a.sig.revLogin = ui.NewSignal(uint64(1))
+	a.sig.revHooks = ui.NewSignal(uint64(1))
+	a.sig.revNotice = ui.NewSignal(uint64(1))
+	a.sig.revActivity = ui.NewSignal(uint64(1))
+	a.sig.revSetup = ui.NewSignal(uint64(1))
+	a.sig.revUpdater = ui.NewSignal(uint64(1))
+	a.sig.revLocal = ui.NewSignal(uint64(1))
 	a.sig.fly = ui.NewSignal(uint64(1))
 	a.sig.scrolled = ui.NewSignal(uint64(1))
 	a.sig.scrolling = ui.NewSignal(false)
@@ -111,14 +163,116 @@ func (a *App) effectiveTheme() string {
 	return a.Settings.Theme
 }
 
-// Sync mirrors plain fields of App into its reactive signals and wakes any
-// view bindings reading store or UI state. Safe to call from event handlers,
-// posted callbacks, and tests (never from inside a view body or Effect).
+// Sync mirrors plain fields of App into its reactive signals and wakes view
+// bindings across domains. Safe to call from event handlers, setup/update
+// callers, and tests (never from inside a view body or Effect). Background
+// Store posts use SyncStore() instead to wake only dirty domains.
 func (a *App) Sync() {
 	a.ensureSignals()
-	if a.Screen == ScreenAlbum && a.Store != nil {
-		a.followAlbumJob()
+	if a.Store != nil {
+		_ = a.Store.TakeDirty()
+		if a.Screen == ScreenAlbum {
+			a.followAlbumJob()
+			_ = a.Store.TakeDirty()
+		}
 	}
+	a.batch(func() {
+		a.syncAppFields()
+		a.flushStoreDomains(store.DirtyAll)
+		bumpSignal(a.sig.revSetup)
+		bumpSignal(a.sig.revUpdater)
+		bumpSignal(a.sig.revLocal)
+	})
+}
+
+func (a *App) batch(fn func()) {
+	a.sig.batch.Update(func(*struct{}) { fn() })
+}
+
+// SyncStore drains Store.TakeDirty() and bumps only the domain signals that
+// changed, deferring updates while the main window is hidden and the tray
+// panel is closed.
+func (a *App) SyncStore() {
+	a.ensureSignals()
+	if a.Store == nil {
+		return
+	}
+	delta := a.Store.TakeDirty()
+	if delta.Domains == 0 && !delta.Reset {
+		return
+	}
+	mask := delta.Domains
+	if a.Screen == ScreenAlbum && (mask&(store.DirtyJobs|store.DirtyJobStatus|store.DirtyRecords|store.DirtyAlbum) != 0) {
+		a.followAlbumJob()
+		if extra := a.Store.TakeDirty(); extra.Domains != 0 {
+			mask |= extra.Domains
+		}
+	}
+	if a.sig.mainHidden && !a.sig.panelOpen {
+		a.sig.deferredStoreMask |= mask
+		return
+	}
+	a.flushStoreDomains(mask)
+}
+
+// SyncSetup wakes views observing setup.Flow state.
+func (a *App) SyncSetup() {
+	a.ensureSignals()
+	bumpSignal(a.sig.revSetup)
+}
+
+// SyncUpdater wakes views observing updater.Updater state.
+func (a *App) SyncUpdater() {
+	a.ensureSignals()
+	bumpSignal(a.sig.revUpdater)
+}
+
+// SyncLocal mirrors plain App fields into their targeted signals, flushes any
+// dirty Store domains, and bumps revLocal for remaining unsplit local state.
+func (a *App) SyncLocal() {
+	a.ensureSignals()
+	var mask store.DirtyDomain
+	if a.Store != nil {
+		mask = a.Store.TakeDirty().Domains
+		if a.Screen == ScreenAlbum && (mask&(store.DirtyJobs|store.DirtyJobStatus|store.DirtyRecords|store.DirtyAlbum) != 0) {
+			a.followAlbumJob()
+			mask |= a.Store.TakeDirty().Domains
+		}
+	}
+	a.batch(func() {
+		a.syncAppFields()
+		if mask != 0 {
+			a.flushStoreDomains(mask)
+		}
+		bumpSignal(a.sig.revLocal)
+	})
+}
+
+// SetWindowHidden updates whether the main window is hidden; restoring
+// visibility flushes any Store domains deferred while hidden.
+func (a *App) SetWindowHidden(hidden bool) {
+	a.ensureSignals()
+	a.sig.mainHidden = hidden
+	if !hidden && a.sig.deferredStoreMask != 0 {
+		mask := a.sig.deferredStoreMask
+		a.sig.deferredStoreMask = 0
+		a.flushStoreDomains(mask)
+	}
+}
+
+// PanelOpened marks the tray flyout panel open and flushes any Store domains
+// deferred while both windows were hidden.
+func (a *App) PanelOpened() {
+	a.ensureSignals()
+	a.sig.panelOpen = true
+	if a.sig.deferredStoreMask != 0 {
+		mask := a.sig.deferredStoreMask
+		a.sig.deferredStoreMask = 0
+		a.flushStoreDomains(mask)
+	}
+}
+
+func (a *App) syncAppFields() {
 	a.sig.screen.Set(a.Screen)
 	a.sig.tab.Set(a.Tab)
 	a.sig.theme.Set(a.effectiveTheme())
@@ -140,7 +294,76 @@ func (a *App) Sync() {
 		a.sig.fieldTxt.Set(a.fieldTxt)
 	}
 	a.syncSearchSel()
-	a.sig.rev.Set(a.sig.rev.Peek() + 1)
+}
+
+func bumpSignal(sig *ui.Signal[uint64]) {
+	sig.Set(sig.Peek() + 1)
+}
+
+func (a *App) flushStoreDomains(mask store.DirtyDomain) {
+	if mask == 0 {
+		return
+	}
+	a.batch(func() {
+		if mask&store.DirtyJobs != 0 {
+			bumpSignal(a.sig.revJobs)
+		}
+		if mask&store.DirtyJobStatus != 0 {
+			bumpSignal(a.sig.revJobStatus)
+		}
+		if mask&store.DirtyQueue != 0 {
+			bumpSignal(a.sig.revQueue)
+		}
+		if mask&store.DirtyRecords != 0 {
+			bumpSignal(a.sig.revRecords)
+		}
+		if mask&store.DirtySummary != 0 {
+			bumpSignal(a.sig.revSummary)
+		}
+		if mask&store.DirtyConn != 0 {
+			bumpSignal(a.sig.revConn)
+		}
+		if mask&store.DirtySearch != 0 {
+			bumpSignal(a.sig.revSearch)
+		}
+		if mask&store.DirtyArtist != 0 {
+			bumpSignal(a.sig.revArtist)
+			a.sig.artistActive.Set(a.Store != nil && a.Store.Search.Artist.ID != "")
+		}
+		if mask&store.DirtyAlbum != 0 {
+			bumpSignal(a.sig.revAlbum)
+		}
+		if mask&store.DirtyOmni != 0 {
+			bumpSignal(a.sig.revOmni)
+			if a.Store != nil && a.fieldTxt != a.Store.Omni.Text {
+				a.fieldTxt = a.Store.Omni.Text
+			}
+			if a.sig.fieldTxt.Peek() != a.fieldTxt {
+				a.sig.fieldTxt.Set(a.fieldTxt)
+			}
+		}
+		if mask&store.DirtyLibrary != 0 {
+			bumpSignal(a.sig.revLibrary)
+		}
+		if mask&store.DirtyServer != 0 {
+			bumpSignal(a.sig.revServer)
+		}
+		if mask&store.DirtyConfig != 0 {
+			bumpSignal(a.sig.revConfig)
+		}
+		if mask&store.DirtyLogin != 0 {
+			bumpSignal(a.sig.revLogin)
+		}
+		if mask&store.DirtyHooks != 0 {
+			bumpSignal(a.sig.revHooks)
+		}
+		if mask&store.DirtyNotice != 0 {
+			bumpSignal(a.sig.revNotice)
+		}
+		if mask&store.DirtyActivity != 0 {
+			bumpSignal(a.sig.revActivity)
+		}
+	})
 }
 
 // syncSearchSel mirrors search selection and artist-layer state into targeted

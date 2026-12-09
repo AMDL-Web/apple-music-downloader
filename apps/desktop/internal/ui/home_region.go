@@ -19,7 +19,8 @@ import (
 func (a *App) searchRegion(k *Ink) {
 	s := a.Store
 	ui.DynamicOn(func() string {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revSearch.Get()
+		_ = a.sig.revServer.Get()
 		if store.SearchTermStorefront(s.Search.Term) != "" {
 			return ""
 		}
@@ -39,7 +40,8 @@ func (a *App) searchRegion(k *Ink) {
 		}
 		sel := ui.NewSignal(max(slices.Index(regions, s.SearchRegion()), 0))
 		ui.Watch(func() int {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revSearch.Get()
+		_ = a.sig.revServer.Get()
 			return max(slices.Index(regions, s.SearchRegion()), 0)
 		}, func(idx, _ int) {
 			if sel.Peek() != idx {

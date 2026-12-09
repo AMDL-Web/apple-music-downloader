@@ -164,6 +164,7 @@ func (s *Store) WantSearch(term string) {
 	s.OpenArtist("")
 	if term == "" {
 		*q = Search{Region: q.Region, cache: q.cache, sent: q.sent, gone: q.gone, songWatch: q.songWatch, Starting: q.Starting, Artist: q.Artist, Album: q.Album, songReading: q.songReading, want: term, gen: q.gen}
+		s.markDirty(DirtySearch)
 		return
 	}
 	if s.showCachedSearch(term) {
@@ -171,10 +172,12 @@ func (s *Store) WantSearch(term string) {
 	}
 	if s.client == nil {
 		q.Term, q.Status, q.Result, q.Stale, q.Err, q.More = term, SearchFailed, nil, false, locales.StoreNotConnected(), nil
+		s.markDirty(DirtySearch)
 		return
 	}
 	// The list keeps its height while typing pauses.
 	q.Term, q.Status, q.Stale, q.Err, q.More, q.Sent = term, SearchLoading, q.Result != nil, "", nil, time.Time{}
+	s.markDirty(DirtySearch)
 	gen, ctx := q.gen, s.ctx
 	s.after(searchDelay, func() {
 		s.postIf(ctx, func() {
@@ -196,6 +199,7 @@ func (s *Store) RetrySearch() {
 func (s *Store) startSearch(term string) {
 	q := &s.Search
 	q.Term, q.Status, q.Stale, q.Err, q.More, q.Sent = term, SearchLoading, q.Result != nil, "", nil, s.now()
+	s.markDirty(DirtySearch)
 	c, ctx, gen, storefront := s.client, s.ctx, q.gen, s.searchStorefrontFor(term)
 	if c == nil {
 		q.Status, q.Stale, q.Err = SearchFailed, false, locales.StoreNotConnected()
@@ -216,10 +220,12 @@ func (s *Store) applySearch(gen int, term string, r client.SearchResult, err err
 	}
 	if err != nil {
 		q.Status, q.Result, q.Stale, q.Err = SearchFailed, nil, false, err.Error()
+		s.markDirty(DirtySearch)
 		return
 	}
 	q.cache.put(s.searchKey(term), r)
 	q.Status, q.Result, q.Stale, q.Err = SearchReady, &r, false, ""
+	s.markDirty(DirtySearch)
 }
 
 // MoreSearch reads group's next page and adds it after the hits shown.
@@ -236,6 +242,7 @@ func (s *Store) MoreSearch(group string) {
 		q.More = map[string]PageState{}
 	}
 	q.More[group] = PageLoading
+	s.markDirty(DirtySearch)
 	c, ctx, gen, term, offset, storefront := s.client, s.ctx, q.gen, q.Term, g.NextOffset, s.searchStorefrontFor(q.Term)
 	go func() {
 		r, err := c.Search(ctx, client.SearchQuery{Term: term, Storefront: storefront, Types: []string{group}, Offset: offset, Limit: SearchMore})
@@ -250,6 +257,7 @@ func (s *Store) applyMore(gen int, term, group string, page *client.HitGroup, er
 	}
 	if err != nil {
 		q.More[group] = PageFailed
+		s.markDirty(DirtySearch)
 		return
 	}
 	delete(q.More, group)
@@ -267,6 +275,7 @@ func (s *Store) applyMore(gen int, term, group string, page *client.HitGroup, er
 	}
 	q.Result = &next
 	q.cache.put(s.searchKey(term), next)
+	s.markDirty(DirtySearch)
 }
 
 // hitGroup is r's group of that name, or nil.
@@ -302,7 +311,12 @@ func NoHits(r *client.SearchResult) bool {
 
 // FocusGroup shows group alone, its pages following as they are read;
 // "" shows every group again.
-func (s *Store) FocusGroup(group string) { s.Search.Focus = group }
+func (s *Store) FocusGroup(group string) {
+	if s.Search.Focus != group {
+		s.Search.Focus = group
+		s.markDirty(DirtySearch)
+	}
+}
 
 // appendPage is g with page's hits after its own, each id once, and page's
 // next offset.
@@ -397,12 +411,14 @@ func (s *Store) openArtist(id string, h client.SearchHit, storefront string) {
 	if id == a.ID && storefront == a.Storefront && a.Status != SearchIdle {
 		if a.Artist.ID == "" && h.ID != "" {
 			a.Artist = h
+			s.markDirty(DirtyArtist)
 		}
 		return
 	}
 	a.gen++
 	if id == "" {
 		*a = ArtistPages{cache: a.cache, gen: a.gen}
+		s.markDirty(DirtyArtist)
 		return
 	}
 	include := domain.ArtistIncludeAll
@@ -413,6 +429,7 @@ func (s *Store) openArtist(id string, h client.SearchHit, storefront string) {
 		}
 		a.ID, a.Storefront, a.Include, a.PrimaryTotal, a.Sections = id, storefront, include, e.PrimaryTotal, e.Sections
 		a.Status, a.Switching, a.Artist, a.Albums, a.Err, a.More = SearchReady, false, artist, e.Albums, "", PageIdle
+		s.markDirty(DirtyArtist)
 		return
 	}
 	s.firstArtistPage(id, storefront, include, h, false)
@@ -446,6 +463,7 @@ func (s *Store) SelectArtistInclude(include string) {
 		if e.PrimaryTotal > 0 {
 			a.PrimaryTotal = e.PrimaryTotal
 		}
+		s.markDirty(DirtyArtist)
 		return
 	}
 	s.firstArtistPage(a.ID, a.Storefront, include, a.Artist, a.Status == SearchReady)
@@ -474,6 +492,7 @@ func (s *Store) firstArtistPage(id, storefront, include string, h client.SearchH
 	} else {
 		a.Status, a.Switching, a.PrimaryTotal, a.Sections, a.Albums = SearchLoading, false, 0, nil, client.HitGroup{}
 	}
+	s.markDirty(DirtyArtist)
 	c, ctx, gen, sf := s.client, s.ctx, a.gen, cmp.Or(storefront, s.searchStorefront())
 	if c == nil {
 		a.Status, a.Switching, a.Err = SearchFailed, false, locales.StoreNotConnected()
@@ -492,6 +511,7 @@ func (s *Store) MoreArtist() {
 		return
 	}
 	a.More = PageLoading
+	s.markDirty(DirtyArtist)
 	include := a.Include
 	if include == "" {
 		include = domain.ArtistIncludeAll
@@ -513,9 +533,11 @@ func (s *Store) applyArtist(gen int, id, storefront, include string, r client.Ar
 	switch {
 	case err != nil && more:
 		a.More = PageFailed
+		s.markDirty(DirtyArtist)
 		return
 	case err != nil:
 		a.Status, a.Switching, a.Err = SearchFailed, false, err.Error()
+		s.markDirty(DirtyArtist)
 		return
 	case more:
 		a.Albums, a.More = *appendPage(&a.Albums, &r.Albums), PageIdle
@@ -543,6 +565,7 @@ func (s *Store) applyArtist(gen int, id, storefront, include string, r client.Ar
 		}
 		a.Status, a.Switching, a.Artist, a.Albums = SearchReady, false, artist, *appendPage(nil, &r.Albums)
 	}
+	s.markDirty(DirtyArtist)
 	a.cache.put(s.artistCacheKey(id, include, storefront), client.ArtistAlbums{
 		Storefront:   r.Storefront,
 		Artist:       a.Artist,
@@ -611,11 +634,13 @@ func (s *Store) SubmitHitWith(h client.SearchHit, overrides *config.DownloadOver
 		return
 	}
 	q.Starting[key] = s.now()
+	s.markDirty(DirtySearch)
 	if h.Type == "song" {
 		s.watchSong(h)
 	}
 	s.submit([]string{h.URL}, overrides, client.SubmitOptions{Include: include}, func(res domain.BatchSubmitResponse, err error) {
 		delete(q.Starting, key)
+		s.markDirty(DirtySearch)
 		for _, r := range res.Results {
 			if r.Job != nil {
 				q.sent[key] = r.Job.ID

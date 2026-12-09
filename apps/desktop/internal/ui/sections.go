@@ -66,7 +66,9 @@ func (a *App) sectionFields(k *Ink, id string) {
 		return
 	}
 	ui.DynamicOn(func() sectionFieldsKey {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revConfig.Get()
+		_ = a.sig.revServer.Get()
+		_ = a.sig.revLocal.Get()
 		var mask uint64
 		for i, f := range allFields {
 			if i < 64 && a.fieldHidden(f) {
@@ -92,7 +94,7 @@ func (a *App) sectionFields(k *Ink, id string) {
 		if !key.loaded {
 			if key.hasErr {
 				ui.Text(func() string {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revConfig.Get()
 					return locales.SettingsCouldNotRead(cf.Err)
 				}).Style(style.FontSize(12.5), style.TextColor(k.Bad))
 				return
@@ -162,7 +164,8 @@ func (a *App) remoteWrapperStatusRow(k *Ink) {
 		locked      bool
 	}
 	readStatus := func() rwStatusKey {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revServer.Get()
+		_ = a.sig.revConfig.Get()
 		w := a.Store.Server.Wrapper
 		if w == nil || w.Remote == nil || !w.Remote.Configured {
 			return rwStatusKey{}
@@ -371,7 +374,7 @@ func (a *App) facts(k *Ink, id string) {
 		configPath string
 	}
 	ui.DynamicOn(func() factsKey {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revServer.Get()
 		sv := &a.Store.Server
 		sys, st := sv.System, sv.Startup
 		var fk factsKey
@@ -444,7 +447,7 @@ func (a *App) folderState(k *Ink, key string) {
 		warn bool
 	}
 	ui.DynamicOn(func() folderKey {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revServer.Get()
 		sv := &a.Store.Server
 		st := sv.DownloadsStorage()
 		if key == "download.temp_dir" {
@@ -507,7 +510,7 @@ func (a *App) storageAdviceCard(k *Ink) {
 		testing   bool
 	}
 	ui.DynamicOn(func() adviceKey {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revServer.Get()
 		sv := &a.Store.Server
 		if sv.System == nil || sv.System.StorageRelation == nil {
 			return adviceKey{}
@@ -681,7 +684,9 @@ func (a *App) configFile(k *Ink) {
 		reloadErr  string
 	}
 	ui.DynamicOn(func() configFileKey {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revConfig.Get()
+		_ = a.sig.revServer.Get()
+		_ = a.sig.revLocal.Get()
 		if a.Settings.Mode == mode.Standalone || cf.Values == nil {
 			return configFileKey{}
 		}

@@ -35,7 +35,10 @@ func (a *App) latestHero(k *Ink, initial *store.Job, compact bool) {
 	}
 	c := ui.Current()
 	hcLive := newHeroColorsLive(func() heroColors {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revQueue.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 		j := curJob()
 		hasVideo := !compact && a.motionShown(j.MotionArtworkURL)
 		return heroColorsFor(jobPalette(j, hasVideo), a.rawTokens(c))
@@ -43,7 +46,10 @@ func (a *App) latestHero(k *Ink, initial *store.Job, compact bool) {
 	ui.Row().Style(s.Padding(18, 28, 20, 28), s.Gap(28), s.Align(s.End)).Children(func() {
 		a.heroCover(curJob, func() ui.Element {
 			return widgets.ShowCover(func() widgets.Cover {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revQueue.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 				j := curJob()
 				var video *ui.VideoPlayer
 				if !compact {
@@ -89,17 +95,26 @@ func (a *App) latestHero(k *Ink, initial *store.Job, compact bool) {
 		}
 		ui.Column().Style(s.Align(s.End), s.Gap(10), s.NoShrink(true)).Children(func() {
 			ui.Show(func() bool {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revQueue.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 				return curJob().Bytes() > 0
 			}, func() {
 				ui.Row().Style(s.Gap(4), s.Align(s.Baseline)).Children(func() {
 					displayFn(func() string {
-						_ = a.sig.rev.Get()
+						_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revQueue.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 						num, _, _ := strings.Cut(format.Bytes(curJob().Bytes()), " ")
 						return num
 					}, 52).Style(s.LetterSpacing(-1.5), s.TextColor(hcLive.title.Get), s.FontFeatures("tnum"))
 					ui.Text(func() string {
-						_ = a.sig.rev.Get()
+						_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revQueue.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 						_, unit, _ := strings.Cut(format.Bytes(curJob().Bytes()), " ")
 						return unit
 					}).Style(s.FontSize(20), s.FontWeight(700), s.TextColor(hcLive.meta.Get))
@@ -107,7 +122,10 @@ func (a *App) latestHero(k *Ink, initial *store.Job, compact bool) {
 			})
 			ui.Row().Style(s.Gap(8)).Children(func() {
 				ui.DynamicOn(func() string {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revQueue.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 					return a.revealDir(curJob())
 				}, func(dir string) {
 					openDetails := func() {
@@ -192,7 +210,10 @@ func (a *App) recentWall(k *Ink, compact func() bool) {
 		size float32
 	}
 	ui.DynamicOn(func() wallMountKey {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revQueue.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 		ws := wallInfo()
 		if len(ws.jobs) == 0 {
 			return wallMountKey{}
@@ -203,7 +224,10 @@ func (a *App) recentWall(k *Ink, compact func() bool) {
 			return
 		}
 		doneCount := func() int {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revQueue.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 			if a.Store.Queue.Summary != nil {
 				return a.Store.QueueCount(store.TabDone)
 			}
@@ -211,7 +235,10 @@ func (a *App) recentWall(k *Ink, compact func() bool) {
 		}
 		ui.Column().Style(s.Padding(0, 28, 10, 28), s.Gap(8)).Children(func() {
 			ui.Show(func() bool {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revQueue.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 				return doneCount() > wallInfo().shown
 			}, func() {
 				ui.Row().Children(func() {
@@ -234,7 +261,10 @@ func (a *App) recentWall(k *Ink, compact func() bool) {
 					return nil
 				}
 				ui.For(func() []string {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revQueue.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 					ws := wallInfo()
 					ids := make([]string, len(ws.jobs))
 					for i, j := range ws.jobs {
@@ -276,7 +306,10 @@ func (a *App) wallCover(k *Ink, initial *store.Job, size float32) {
 	t := ui.ButtonBase().Key(jobID).Style(
 		s.Width(size), s.Height(size), s.Cursor(s.CursorPointer),
 	).Label(func() string {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revQueue.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 		return curJob().Name()
 	}).OnHover(func(in bool) {
 		hover.Set(in)
@@ -313,7 +346,10 @@ func (a *App) wallCover(k *Ink, initial *store.Job, size float32) {
 		a.flySourceCoverFn(frame, "wall:"+jobID, radiusControl, nil, nil, lift.Peek)
 		cover := func() {
 			widgets.ShowCover(func() widgets.Cover {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revQueue.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 				_ = a.sig.fly.Get()
 				j := curJob()
 				var video *ui.VideoPlayer

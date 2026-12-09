@@ -42,7 +42,9 @@ func (a *App) linkCards(k *Ink, width func() float32) {
 		style.Gap(12),
 	).Children(func() {
 		ui.For(func() []*store.Link {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revOmni.Get()
+			_ = a.sig.revJobStatus.Get()
+			_ = a.sig.revRecords.Get()
 			return a.Store.Omni.Links
 		}, func(l *store.Link) string {
 			return l.URL
@@ -82,7 +84,9 @@ func (a *App) linkCard(k *Ink, l *store.Link, width func() float32) {
 		style.Background(k.Raise), style.BorderWidth(1), style.BorderColor(k.Line),
 	).Children(func() {
 		ui.DynamicOn(func() linkCoverKey {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revOmni.Get()
+			_ = a.sig.revJobStatus.Get()
+			_ = a.sig.revRecords.Get()
 			return linkCoverKey{
 				ready:    l.State == store.LinkReady,
 				openable: a.linkOpenAction(l) != nil,
@@ -91,7 +95,9 @@ func (a *App) linkCard(k *Ink, l *store.Link, width func() float32) {
 			if ck.ready {
 				drawCover := func() {
 					widgets.ShowCover(func() widgets.Cover {
-						_ = a.sig.rev.Get()
+						_ = a.sig.revOmni.Get()
+			_ = a.sig.revJobStatus.Get()
+			_ = a.sig.revRecords.Get()
 						lk := l.Lookup
 						pal := ParsePalette(lk.ArtworkBgColor, lk.ArtworkTextColor1, lk.ArtworkTextColor2, lk.ArtworkTextColor3, lk.ArtworkTextColor4)
 						return widgets.Cover{
@@ -109,7 +115,9 @@ func (a *App) linkCard(k *Ink, l *store.Link, width func() float32) {
 				}
 				if ck.openable {
 					lbl := func() string {
-						_ = a.sig.rev.Get()
+						_ = a.sig.revOmni.Get()
+			_ = a.sig.revJobStatus.Get()
+			_ = a.sig.revRecords.Get()
 						return locales.LinkOpen(title(l))
 					}
 					btn := ui.ButtonBase().Key("open-cover").Style(
@@ -142,35 +150,47 @@ func (a *App) linkCard(k *Ink, l *store.Link, width func() float32) {
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
 			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 				ui.Text(func() string {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revOmni.Get()
+			_ = a.sig.revJobStatus.Get()
+			_ = a.sig.revRecords.Get()
 					t, _ := linkText(l)
 					return t
 				}).Style(style.FontSize(13.5), style.FontWeight(600), style.Ellipsis("…"), style.SingleLine(true), style.Shrink(1))
 				ui.Show(func() bool {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revOmni.Get()
+			_ = a.sig.revJobStatus.Get()
+			_ = a.sig.revRecords.Get()
 					return l.Lookup.ContentRating == "explicit"
 				}, func() {
 					explicitBadge(k)
 				})
 			})
 			ui.Text(func() string {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revOmni.Get()
+			_ = a.sig.revJobStatus.Get()
+			_ = a.sig.revRecords.Get()
 				_, m := linkText(l)
 				return m
 			}).Style(metaTextStyle(11), style.TextColor(k.Faint), style.Ellipsis("…"), style.SingleLine(true))
 			ui.Show(func() bool {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revOmni.Get()
+			_ = a.sig.revJobStatus.Get()
+			_ = a.sig.revRecords.Get()
 				return refused(s, l) != ""
 			}, func() {
 				ui.Text(func() string {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revOmni.Get()
+			_ = a.sig.revJobStatus.Get()
+			_ = a.sig.revRecords.Get()
 					return refused(s, l)
 				}).Style(style.FontSize(12), style.TextColor(k.Bad), style.Ellipsis("…"), style.SingleLine(true))
 			})
 		})
 
 		ui.DynamicOn(func() linkPillKey {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revOmni.Get()
+			_ = a.sig.revJobStatus.Get()
+			_ = a.sig.revRecords.Get()
 			openable := a.linkOpenAction(l) != nil
 			switch {
 			case l.State == store.LinkPending && s.Client() == nil:
@@ -207,7 +227,9 @@ func (a *App) linkCard(k *Ink, l *store.Link, width func() float32) {
 					btn := ui.ButtonBase().Key("open-held").Style(
 						style.Radius(radiusInner), style.Cursor(style.CursorPointer),
 					).Label(func() string {
-						_ = a.sig.rev.Get()
+						_ = a.sig.revOmni.Get()
+			_ = a.sig.revJobStatus.Get()
+			_ = a.sig.revRecords.Get()
 						return locales.LinkOpenInLibrary(title(l))
 					}).Tooltip(locales.LinkOpenInLibraryTip()).OnClick(func() {
 						if open := a.linkOpenAction(l); open != nil {
@@ -231,7 +253,9 @@ func (a *App) linkCard(k *Ink, l *store.Link, width func() float32) {
 			style.Hover(style.Background(k.Track)),
 			style.Cursor(style.CursorPointer),
 		).Label(func() string {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revOmni.Get()
+			_ = a.sig.revJobStatus.Get()
+			_ = a.sig.revRecords.Get()
 			return locales.LinkRemove(title(l))
 		}).OnClick(func() {
 			a.removeLink(l.URL)
@@ -430,7 +454,9 @@ func (a *App) dock(k *Ink, width func() float32) {
 		bar.Children(func() {
 			ui.Row().Children(func() {
 				ui.DynamicOn(func() [3]string {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revOmni.Get()
+			_ = a.sig.revJobStatus.Get()
+			_ = a.sig.revRecords.Get()
 					var urls [3]string
 					start := s.Startable()
 					for i := 0; i < len(start) && i < 3; i++ {
@@ -445,7 +471,9 @@ func (a *App) dock(k *Ink, width func() float32) {
 						idx := i
 						url := u
 						cv := widgets.ShowCover(func() widgets.Cover {
-							_ = a.sig.rev.Get()
+							_ = a.sig.revOmni.Get()
+			_ = a.sig.revJobStatus.Get()
+			_ = a.sig.revRecords.Get()
 							var artURL, bg string
 							for _, l := range s.Omni.Links {
 								if l.URL == url {
@@ -475,17 +503,23 @@ func (a *App) dock(k *Ink, width func() float32) {
 			})
 			ui.Column().Style(style.Shrink(1), style.MinWidth(0), style.Gap(1)).Children(func() {
 				ui.Text(func() string {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revOmni.Get()
+			_ = a.sig.revJobStatus.Get()
+			_ = a.sig.revRecords.Get()
 					_, tracks, kinds, _ := a.dockStats()
 					return summaryText(kinds, tracks)
 				}).Style(style.FontSize(13.5), style.FontWeight(650), style.SingleLine(true), style.Ellipsis("…"))
 				ui.Show(func() bool {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revOmni.Get()
+			_ = a.sig.revJobStatus.Get()
+			_ = a.sig.revRecords.Get()
 					_, _, _, notes := a.dockStats()
 					return len(notes) > 0
 				}, func() {
 					ui.Text(func() string {
-						_ = a.sig.rev.Get()
+						_ = a.sig.revOmni.Get()
+			_ = a.sig.revJobStatus.Get()
+			_ = a.sig.revRecords.Get()
 						_, _, _, notes := a.dockStats()
 						return strings.Join(notes, " · ")
 					}).Style(metaTextStyle(11), style.TextColor(k.Muted), style.SingleLine(true), style.Ellipsis("…"))
@@ -493,7 +527,9 @@ func (a *App) dock(k *Ink, width func() float32) {
 			})
 			ui.Spacer()
 			buttonText := func() string {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revOmni.Get()
+			_ = a.sig.revJobStatus.Get()
+			_ = a.sig.revRecords.Get()
 				start, _, kinds, _ := a.dockStats()
 				// A submit that answers within a frame shows no Starting… and no
 				// dimmed button.
@@ -506,7 +542,9 @@ func (a *App) dock(k *Ink, width func() float32) {
 				return locales.ActionDownload()
 			}
 			isReady := func() bool {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revOmni.Get()
+			_ = a.sig.revJobStatus.Get()
+			_ = a.sig.revRecords.Get()
 				wait := a.waited(s.Omni.Submitting, s.Omni.SubmitSince)
 				return len(s.Startable()) > 0 && !wait
 			}

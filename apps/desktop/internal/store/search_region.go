@@ -108,6 +108,7 @@ func (s *Store) SetSearchRegion(region string) {
 	}
 	moved := region != s.SearchRegion()
 	q.Region = region
+	s.markDirty(DirtySearch)
 	if !moved {
 		return
 	}
@@ -128,6 +129,7 @@ func (s *Store) showCachedSearch(term string) bool {
 	r, ok := q.cache.get(s.searchKey(term))
 	if ok {
 		q.Term, q.Status, q.Result, q.Stale, q.Err, q.More = term, SearchReady, &r, false, "", nil
+		s.markDirty(DirtySearch)
 	}
 	return ok
 }

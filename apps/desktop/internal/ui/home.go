@@ -57,7 +57,8 @@ func (a *App) home(k *Ink, page func() float32) {
 	// A download's sheet reads the server's codec priority (download).
 	s.WatchConfig()
 	ui.Watch(func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revConn.Get()
+		_ = a.sig.revLocal.Get()
 		return s.Client() != nil
 	}, func(connected, _ bool) {
 		if connected {
@@ -67,7 +68,7 @@ func (a *App) home(k *Ink, page func() float32) {
 
 	// Keep the retained field signal aligned with any programmatic Omni.Text writes.
 	ui.Watch(func() string {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revOmni.Get()
 		return s.Omni.Text
 	}, func(txt, _ string) {
 		a.fieldTxt = txt
@@ -80,7 +81,7 @@ func (a *App) home(k *Ink, page func() float32) {
 	// start catalog searches without remounting home.
 	firstTerm := true
 	ui.Watch(func() string {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revOmni.Get()
 		term, _ := a.searchText()
 		return term
 	}, func(term, _ string) {
@@ -101,7 +102,8 @@ func (a *App) home(k *Ink, page func() float32) {
 	})
 
 	isDocked := func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revOmni.Get()
+		_ = a.sig.revArtist.Get()
 		return strings.TrimSpace(s.Omni.Text) != "" || s.Search.Artist.ID != ""
 	}
 	ui.Watch(isDocked, func(docked, _ bool) {
@@ -128,7 +130,8 @@ func (a *App) home(k *Ink, page func() float32) {
 		return winSize.Get().Width
 	}
 	contentWidth := func() float32 {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revOmni.Get()
+		_ = a.sig.revArtist.Get()
 		pw := pageWidth()
 		padX := float32(32)
 		if a.isCompact() {
@@ -140,7 +143,8 @@ func (a *App) home(k *Ink, page func() float32) {
 		return min(contentWidth(), fieldMaxWidth)
 	}
 	bottomPad := func() float32 {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revOmni.Get()
+		_ = a.sig.revArtist.Get()
 		if a.dockShown() {
 			return dockBottom + dockHeight + 24
 		}
@@ -180,7 +184,8 @@ func (a *App) home(k *Ink, page func() float32) {
 	})
 
 	bodyKind := func() homeBodyKind {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revOmni.Get()
+		_ = a.sig.revArtist.Get()
 		inArtist := s.Search.Artist.ID != ""
 		if strings.TrimSpace(s.Omni.Text) == "" && !inArtist {
 			return homeBodyNone
@@ -246,7 +251,8 @@ func (a *App) home(k *Ink, page func() float32) {
 			})
 		})
 		ui.Show(func() bool {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revOmni.Get()
+			_ = a.sig.revArtist.Get()
 			return a.dockShown()
 		}, func() {
 			a.dock(k, func() float32 { return min(contentWidth(), 600) })
@@ -390,7 +396,7 @@ func (a *App) homeField(k *Ink, width func() float32) {
 		var in *ui.TextAreaElement
 		box.Children(func() {
 			hasLinksOrOver := func() bool {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revOmni.Get()
 				return len(o.Links) > 0 || over()
 			}
 			well := float32(fieldHeight - 2*padField)
@@ -458,7 +464,7 @@ func (a *App) homeField(k *Ink, width func() float32) {
 				)
 
 			ui.Effect(func() {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revLocal.Get()
 				if a.focusField && a.field != nil && a.field.Valid() {
 					a.focusField = false
 					a.field.Focus()
@@ -643,7 +649,8 @@ func (a *App) homeKeys() {
 		a.Sync()
 	})
 	ui.Show(func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revOmni.Get()
+		_ = a.sig.revArtist.Get()
 		term, long := a.searchText()
 		return (term != "" && !long) || s.Search.Artist.ID != ""
 	}, func() {

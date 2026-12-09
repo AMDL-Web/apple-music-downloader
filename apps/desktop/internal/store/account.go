@@ -62,6 +62,7 @@ func (s *Store) CancelLogin() {
 		s.Login.cancel()
 	}
 	s.Login = Login{}
+	s.markDirty(DirtyLogin)
 }
 
 func (s *Store) loginStep(path string, body any) {
@@ -70,6 +71,7 @@ func (s *Store) loginStep(path string, body any) {
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
 	s.Login.Busy, s.Login.Since, s.Login.cancel = true, s.now(), cancel
+	s.markDirty(DirtyLogin)
 	c := s.client.WithTimeout(client.LoginWait)
 	go func() {
 		var ans loginAnswer
@@ -112,6 +114,7 @@ func (s *Store) loginStep(path string, body any) {
 				if hasRefreshedAccounts {
 					s.Server.Accounts = refreshedAccounts
 					s.accountsRead = s.now()
+					s.markDirty(DirtyServer | DirtySearch)
 				}
 				*l = Login{}
 				s.setNotice(locales.StoreSignedIn(), false)
@@ -120,6 +123,7 @@ func (s *Store) loginStep(path string, body any) {
 					s.OpenDeviceSlots(id, label, appleID)
 				}
 			}
+			s.markDirty(DirtyLogin)
 			s.refreshAccounts()
 		})
 	}()
@@ -132,6 +136,7 @@ func (s *Store) Logout(user string) {
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
 	s.Login.Busy, s.Login.Since, s.Login.cancel = true, s.now(), cancel
+	s.markDirty(DirtyLogin)
 	c := s.client.WithTimeout(client.LoginWait)
 	go func() {
 		_, err := c.Call(ctx, http.MethodPost, "/api/v1/wrapper/logout", nil, map[string]string{"username": user})
@@ -149,6 +154,7 @@ func (s *Store) Logout(user string) {
 		s.postIf(ctx, func() {
 			cancel()
 			s.Login.Busy, s.Login.Err, s.Login.Code, s.Login.cancel = false, "", "", nil
+			s.markDirty(DirtyLogin)
 			if err != nil {
 				s.Login.Err, s.Login.Code = Reason(err), client.ErrorCode(err)
 				return
@@ -156,6 +162,7 @@ func (s *Store) Logout(user string) {
 			if hasRefreshedAccounts {
 				s.Server.Accounts = refreshedAccounts
 				s.accountsRead = s.now()
+				s.markDirty(DirtyServer | DirtySearch)
 			}
 			s.setNotice(locales.StoreSignedOut(), false)
 			s.refreshAccounts()
@@ -242,6 +249,7 @@ func (s *Store) SetDefaultAccount(id string) {
 func (s *Store) updateAccount(id string, p client.AccountPatch, revert func()) {
 	c, ctx := s.client, s.ctx
 	s.accountOps++
+	s.markDirty(DirtyServer | DirtySearch)
 	go func() {
 		got, err := c.UpdateAccount(ctx, id, p)
 		s.postIf(ctx, func() {
@@ -252,6 +260,7 @@ func (s *Store) updateAccount(id string, p client.AccountPatch, revert func()) {
 			} else if a := s.account(id); a != nil {
 				*a = got
 			}
+			s.markDirty(DirtyServer | DirtySearch)
 			s.refreshServer()
 		})
 	}()
@@ -265,6 +274,7 @@ func (s *Store) DeleteAccount(id, label string) {
 		return
 	}
 	s.accountOps++
+	s.markDirty(DirtyServer)
 	go func() {
 		_, err := c.DeleteAccount(ctx, id)
 		s.postIf(ctx, func() {
@@ -276,6 +286,7 @@ func (s *Store) DeleteAccount(id, label string) {
 			}
 			s.Server.Accounts = slices.DeleteFunc(s.Server.Accounts, func(a client.Account) bool { return a.ID == id })
 			delete(s.AccountSubs, id)
+			s.markDirty(DirtyServer | DirtySearch)
 			s.setNotice(locales.StoreRemovedItem(label), false)
 			s.refreshAccounts()
 		})
@@ -334,6 +345,7 @@ func (s *Store) EnsureAccountSubscription(id string, force bool) {
 	}
 	cur.Loading = true
 	s.AccountSubs[id] = cur
+	s.markDirty(DirtyServer)
 	go func() {
 		sub, err := c.AccountSubscription(ctx, id)
 		s.postIf(ctx, func() {
@@ -351,6 +363,7 @@ func (s *Store) EnsureAccountSubscription(id string, force bool) {
 				st.Sub = &cp
 			}
 			s.AccountSubs[id] = st
+			s.markDirty(DirtyServer)
 		})
 	}()
 }
@@ -363,6 +376,7 @@ func (s *Store) OpenDeviceSlots(id, label, appleID string) {
 		Label:     label,
 		AppleID:   appleID,
 	}
+	s.markDirty(DirtyServer)
 	s.RefreshDeviceSlots()
 }
 
@@ -372,6 +386,7 @@ func (s *Store) ArmReopenDeviceSlots() {
 	s.DeviceSlots.Open = false
 	s.DeviceSlots.RemovingGUID = ""
 	s.DeviceSlots.ReopenAfterLogin = s.DeviceSlots.AccountID != ""
+	s.markDirty(DirtyServer)
 }
 
 // CloseDeviceSlots closes the Manage Devices modal.
@@ -379,6 +394,7 @@ func (s *Store) CloseDeviceSlots() {
 	s.DeviceSlots.Open = false
 	s.DeviceSlots.RemovingGUID = ""
 	s.DeviceSlots.ReopenAfterLogin = false
+	s.markDirty(DirtyServer)
 }
 
 // RefreshDeviceSlots reloads remote device slots for the open dialog's account.
@@ -391,6 +407,7 @@ func (s *Store) RefreshDeviceSlots() {
 	s.DeviceSlots.Loading = true
 	s.DeviceSlots.ReauthRequired = false
 	s.DeviceSlots.Err = ""
+	s.markDirty(DirtyServer)
 	go func() {
 		list, err := c.AccountDevices(ctx, id)
 		s.postIf(ctx, func() {
@@ -398,6 +415,7 @@ func (s *Store) RefreshDeviceSlots() {
 				return
 			}
 			s.DeviceSlots.Loading = false
+			s.markDirty(DirtyServer)
 			if err != nil {
 				switch client.ErrorCode(err) {
 				case "reauth_required":
@@ -428,6 +446,7 @@ func (s *Store) RemoveDeviceSlot(guid, name string) {
 	s.DeviceSlots.RemovingGUID = guid
 	s.DeviceSlots.ReauthRequired = false
 	s.DeviceSlots.Err = ""
+	s.markDirty(DirtyServer)
 	go func() {
 		_, err := c.RemoveAccountDevice(ctx, id, guid)
 		s.postIf(ctx, func() {
@@ -435,6 +454,7 @@ func (s *Store) RemoveDeviceSlot(guid, name string) {
 				return
 			}
 			s.DeviceSlots.RemovingGUID = ""
+			s.markDirty(DirtyServer)
 			if err != nil {
 				switch client.ErrorCode(err) {
 				case "reauth_required":

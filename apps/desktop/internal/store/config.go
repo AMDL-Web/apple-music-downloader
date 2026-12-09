@@ -130,6 +130,7 @@ func (s *Store) TestNetworkWithToken(key, target, value, token string) {
 	}
 	seq := cf.Probes[key].seq + 1
 	cf.Probes[key] = NetworkProbe{Testing: true, Value: value, seq: seq}
+	s.markDirty(DirtyConfig)
 	c, ctx := s.client, s.ctx
 	go func() {
 		var ans struct {
@@ -154,6 +155,7 @@ func (s *Store) TestNetworkWithToken(key, target, value, token string) {
 			if !ok || cur.seq != seq {
 				return
 			}
+			s.markDirty(DirtyConfig)
 			if err != nil {
 				cf.Probes[key] = NetworkProbe{
 					Done:  true,
@@ -199,6 +201,7 @@ func (s *Store) SetRemoteWrapper(address, token string, done func(err string)) {
 	cf.sent["wrapper.address"] = s.now()
 	cf.ForgetRefusal("wrapper.address")
 	cf.ForgetRefusal("wrapper.token")
+	s.markDirty(DirtyConfig)
 	c, ctx := s.client, s.ctx
 	go func() {
 		var ans configAnswer
@@ -209,6 +212,7 @@ func (s *Store) SetRemoteWrapper(address, token string, done func(err string)) {
 		s.postIf(ctx, func() {
 			delete(cf.Saving, "wrapper.address")
 			delete(cf.sent, "wrapper.address")
+			s.markDirty(DirtyConfig)
 			if err != nil {
 				reason := Reason(err)
 				cf.Failed["wrapper.address"] = reason
@@ -243,6 +247,7 @@ func (s *Store) ClearRemoteWrapper() {
 	cf.ForgetRefusal("wrapper.address")
 	cf.ForgetRefusal("wrapper.token")
 	cf.ClearProbe("wrapper.address")
+	s.markDirty(DirtyConfig)
 	c, ctx := s.client, s.ctx
 	go func() {
 		var ans configAnswer
@@ -255,6 +260,7 @@ func (s *Store) ClearRemoteWrapper() {
 		s.postIf(ctx, func() {
 			delete(cf.Saving, "wrapper.address")
 			delete(cf.sent, "wrapper.address")
+			s.markDirty(DirtyConfig)
 			if err != nil {
 				cf.Failed["wrapper.address"] = Reason(err)
 				return
@@ -323,6 +329,7 @@ func (s *Store) WatchConfig() {
 					return
 				}
 				cf.Err, cf.stale, cf.Restarting = Reason(err), false, false
+				s.markDirty(DirtyConfig)
 				return
 			}
 			// If a restart just began and this read hit the old backend before
@@ -331,6 +338,7 @@ func (s *Store) WatchConfig() {
 				return
 			}
 			cf.Err, cf.Restarting, cf.stale = "", false, false
+			s.markDirty(DirtyConfig)
 			// A change answered while this read was out is newer than it.
 			if edits != cf.edits {
 				return
@@ -358,6 +366,7 @@ func (s *Store) SetConfig(key string, v any) {
 	}
 	cf.Saving[key], cf.pending[key], cf.sent[key] = true, v, s.now()
 	cf.ForgetRefusal(key)
+	s.markDirty(DirtyConfig)
 	c, ctx := s.client, s.ctx
 	go func() {
 		var ans configAnswer
@@ -369,6 +378,7 @@ func (s *Store) SetConfig(key string, v any) {
 			delete(cf.Saving, key)
 			delete(cf.pending, key)
 			delete(cf.sent, key)
+			s.markDirty(DirtyConfig)
 			if err != nil {
 				cf.Failed[key], cf.Refused[key] = Reason(err), v
 				return
@@ -382,6 +392,7 @@ func (s *Store) SetConfig(key string, v any) {
 				s.Server.StorageProbe.Err = ""
 				s.Server.autoProbePending = true
 				s.Server.autoProbeAfterSeq = s.Server.readSeq
+				s.markDirty(DirtyServer)
 			}
 			if s.AutoRestart && len(ans.PendingRestart) > 0 {
 				s.RestartServer()
@@ -399,6 +410,7 @@ func (s *Store) ReloadConfig() {
 		return
 	}
 	cf.Reloading, cf.ReloadSince = true, s.now()
+	s.markDirty(DirtyConfig)
 	c, ctx := s.client, s.ctx
 	go func() {
 		var ans configAnswer
@@ -408,6 +420,7 @@ func (s *Store) ReloadConfig() {
 		}
 		s.postIf(ctx, func() {
 			cf.Reloading, cf.ReloadErr = false, ""
+			s.markDirty(DirtyConfig)
 			switch {
 			case err != nil:
 				cf.ReloadErr = Reason(err)
@@ -432,12 +445,14 @@ func (s *Store) RestartServer() {
 	}
 	cf.Restarting = true
 	cf.restartSince = s.now()
+	s.markDirty(DirtyConfig)
 	c, ctx := s.client, s.ctx
 	go func() {
 		_, err := c.Call(ctx, http.MethodPost, "/api/v1/system/restart", nil, nil)
 		s.postIf(ctx, func() {
 			if err != nil {
 				cf.Restarting = false
+				s.markDirty(DirtyConfig)
 				s.setNotice(locales.StoreServerDidNotRestart(Reason(err)), true)
 				return
 			}
@@ -446,6 +461,7 @@ func (s *Store) RestartServer() {
 			// never flashes connection-refused errors mid-restart, and refreshes
 			// immediately once WatchConfig confirms the new backend is up.
 			cf.stale, cf.restartSince = true, s.now()
+			s.markDirty(DirtyConfig)
 		})
 	}()
 }
@@ -491,6 +507,7 @@ func (s *Store) EnableLibrarySync(enableMaster bool, enableAccounts, disableAcco
 	enables := append([]string(nil), enableAccounts...)
 	disables := append([]string(nil), disableAccounts...)
 	s.accountOps++
+	s.markDirty(DirtyServer)
 	go func() {
 		for _, id := range resets {
 			if _, err := c.ResetLibrarySync(ctx, id); err != nil {
@@ -510,6 +527,7 @@ func (s *Store) EnableLibrarySync(enableMaster bool, enableAccounts, disableAcco
 				s.postIf(ctx, func() {
 					s.accountOps--
 					s.applyUpdatedAccounts(updated)
+					s.markDirty(DirtyServer | DirtySearch)
 					s.setNotice(locales.StoreAccountDidNotChange(Reason(err)), true)
 					s.refreshServer()
 				})
@@ -523,6 +541,7 @@ func (s *Store) EnableLibrarySync(enableMaster bool, enableAccounts, disableAcco
 				s.postIf(ctx, func() {
 					s.accountOps--
 					s.applyUpdatedAccounts(updated)
+					s.markDirty(DirtyServer | DirtySearch)
 					s.setNotice(locales.StoreAccountDidNotChange(Reason(err)), true)
 					s.refreshServer()
 				})
@@ -533,6 +552,7 @@ func (s *Store) EnableLibrarySync(enableMaster bool, enableAccounts, disableAcco
 		s.postIf(ctx, func() {
 			s.accountOps--
 			s.applyUpdatedAccounts(updated)
+			s.markDirty(DirtyServer | DirtySearch)
 			if s.Server.Sync != nil && len(resets) > 0 {
 				for i := range s.Server.Sync.Accounts {
 					if slices.Contains(resets, s.Server.Sync.Accounts[i].AccountID) {

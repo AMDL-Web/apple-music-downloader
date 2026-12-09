@@ -62,7 +62,9 @@ func (a *App) statusBoard(k *Ink, widthFn func() float32) {
 		errLast     string
 	}
 	snapKeyFn := func() boardSnapKey {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revServer.Get()
+		_ = a.sig.revConn.Get()
+		_ = a.sig.revConfig.Get()
 		sk := boardSnapKey{
 			readAt:     sv.Read.UnixNano(),
 			healthErr:  sv.HealthErr,
@@ -130,7 +132,8 @@ func (a *App) statusBoard(k *Ink, widthFn func() float32) {
 		return sk
 	}
 	ui.DynamicOn(func() boardLayoutKey {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revServer.Get()
+		_ = a.sig.revConn.Get()
 		width := widthFn()
 		cols := 2
 		if width >= 960 {
@@ -267,7 +270,8 @@ func (a *App) healthCard(k *Ink, sv *store.Server, span int) ui.Element {
 		foot string
 	}
 	readHealth := func() healthState {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revServer.Get()
+		_ = a.sig.revConn.Get()
 		hs := healthState{
 			word: locales.StatusAllGood(),
 			col:  k.OK,

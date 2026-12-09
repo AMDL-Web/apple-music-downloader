@@ -328,6 +328,8 @@ func (s *Store) ApplySnapshot(l client.DownloadList) {
 		}
 	}
 	s.sortJobs()
+	s.dirty.AllJobs = true
+	s.markDirty(DirtyJobStatus)
 	s.bumpJobs()
 	for _, j := range s.Jobs {
 		if j.Status == domain.JobRunning {
@@ -346,7 +348,10 @@ func (s *Store) applyMessage(m domain.DownloadFeedMessage) {
 
 func (s *Store) applyDecodedMessage(dm decodedFeedMsg) {
 	m := dm.msg
-	s.Counts = m.StatusCounts
+	if s.Counts != m.StatusCounts {
+		s.Counts = m.StatusCounts
+		s.markDirty(DirtyJobs | DirtyJobStatus | DirtySummary | DirtyQueue)
+	}
 	switch m.Type {
 	case "download_upserted":
 		if m.Job != nil {
@@ -379,6 +384,8 @@ func (s *Store) upsert(dj domain.Job) *Job {
 		j.Job = dj
 	}
 	j.recompute(s.now())
+	s.markJobDirty(j.ID)
+	s.markDirty(DirtyJobStatus)
 	s.bumpJobs()
 	s.noteStatus(j)
 	if j.Status == domain.JobRunning {
@@ -433,6 +440,8 @@ func (s *Store) remove(id string) {
 			break
 		}
 	}
+	s.markJobDirty(id)
+	s.markDirty(DirtyJobStatus | DirtySearch)
 	s.bumpJobs()
 }
 
@@ -461,24 +470,30 @@ func (s *Store) applyDetail(id string, d client.DownloadDetail) {
 	j.Hooks = d.Hooks
 	j.snapshotCursor = d.EventCursor
 	j.recompute(s.now())
+	s.markJobDirty(j.ID)
+	s.markDirty(DirtyJobStatus)
+	for _, it := range j.Items {
+		s.markItemDirty(j.ID, it.ID)
+	}
 	s.bumpJobs()
 }
 
 // logActivity puts a in the job's activity log in its event's place,
 // newest first, unless the log has that event: the live stream and a
 // replay from the start, which can follow it, arrive interleaved.
-func (j *Job) logActivity(a Activity) {
+func (j *Job) logActivity(a Activity) bool {
 	i := sort.Search(len(j.Activity), func(i int) bool { return j.Activity[i].id <= a.id })
 	if i < len(j.Activity) && j.Activity[i].id == a.id {
-		return
+		return false
 	}
 	if i >= maxActivity {
-		return
+		return false
 	}
 	j.Activity = slices.Insert(j.Activity, i, a)
 	if len(j.Activity) > maxActivity {
 		j.Activity = j.Activity[:maxActivity]
 	}
+	return true
 }
 
 func decodeJobEvent(id string, e domain.Event) decodedJobEvent {
@@ -504,6 +519,12 @@ func decodeJobEvent(id string, e domain.Event) decodedJobEvent {
 	return de
 }
 
+// ApplyEvent applies one decoded job SSE event to job id (used by tests to
+// drive the real SSE fast path without mocking Sync).
+func (s *Store) ApplyEvent(id string, e domain.Event) {
+	s.applyEvent(id, e)
+}
+
 func (s *Store) applyEvent(id string, e domain.Event) {
 	s.applyDecodedEvent(id, decodeJobEvent(id, e))
 }
@@ -515,7 +536,9 @@ func (s *Store) applyDecodedEvent(id string, de decodedJobEvent) {
 		return
 	}
 	if text, kind, ok := describe(j, e); ok {
-		j.logActivity(Activity{At: e.CreatedAt, Text: text, Kind: kind, id: e.ID})
+		if j.logActivity(Activity{At: e.CreatedAt, Text: text, Kind: kind, id: e.ID}) {
+			s.markDirty(DirtyActivity)
+		}
 	}
 	if e.ID <= j.snapshotCursor || len(e.Payload) == 0 {
 		return // history older than the snapshot the store holds
@@ -526,12 +549,15 @@ func (s *Store) applyDecodedEvent(id string, de decodedJobEvent) {
 		}
 		j.setItem(*de.item)
 		j.recompute(s.now())
+		s.markItemDirty(id, de.item.ID)
 		s.bumpJobs()
 		return
 	}
 	if de.job != nil {
 		j.Job = *de.job
 		j.recompute(s.now())
+		s.markJobDirty(id)
+		s.markDirty(DirtyJobStatus)
 		s.bumpJobs()
 		s.noteStatus(j)
 	}
@@ -709,6 +735,7 @@ func (s *Store) Select(id string, extend bool) {
 	if !extend {
 		clear(s.Selection)
 		s.Selection[id] = true
+		s.markDirty(DirtyJobs | DirtyJobStatus)
 		return
 	}
 	if s.Selection[id] {
@@ -716,10 +743,16 @@ func (s *Store) Select(id string, extend bool) {
 	} else {
 		s.Selection[id] = true
 	}
+	s.markDirty(DirtyJobs | DirtyJobStatus)
 }
 
 // ClearSelection selects nothing.
-func (s *Store) ClearSelection() { clear(s.Selection) }
+func (s *Store) ClearSelection() {
+	if len(s.Selection) > 0 {
+		clear(s.Selection)
+		s.markDirty(DirtyJobs | DirtyJobStatus)
+	}
+}
 
 // Selected returns the selected jobs, newest first.
 func (s *Store) Selected() []*Job {

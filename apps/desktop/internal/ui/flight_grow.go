@@ -242,7 +242,8 @@ func (a *App) growSurface(k *Ink, sidebar func() bool, page func() float32) {
 		).Children(func() {
 			c := ui.Current()
 			widgets.ShowBackdrop(func() widgets.Backdrop {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revJobStatus.Get()
+				_ = a.sig.revAlbum.Get()
 				_ = a.sig.fly.Get()
 				rk := a.rawTokens(c)
 				b := paletteBackdrop(rk, a.screenPalette(ScreenAlbum), false)

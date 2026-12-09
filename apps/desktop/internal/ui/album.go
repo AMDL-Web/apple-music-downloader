@@ -43,7 +43,11 @@ func (a *App) pageTracks(k *Ink, accent func() style.Color) {
 	s := a.Store
 	col := ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Padding(14, 24, 0, 32))
 	bar := ui.AnimateTo(func() float32 {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revAlbum.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revSearch.Get()
+		_ = a.sig.revLocal.Get()
 		j := s.Detail()
 		if j != nil && !j.Status.IsTerminal() {
 			return stageWidth(a.pageWidth())
@@ -52,7 +56,11 @@ func (a *App) pageTracks(k *Ink, accent func() style.Color) {
 	}, orderMotion)
 
 	trackStateFn := func() string {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revAlbum.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revSearch.Get()
+		_ = a.sig.revLocal.Get()
 		p := &s.Search.Album
 		j := s.Detail()
 		var items []domain.JobItem
@@ -98,7 +106,11 @@ func (a *App) pageTracks(k *Ink, accent func() style.Color) {
 						})
 					default:
 						ui.DynamicOn(func() int {
-							_ = a.sig.rev.Get()
+							_ = a.sig.revAlbum.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revSearch.Get()
+		_ = a.sig.revLocal.Get()
 							n := s.Search.Album.Hit.TrackCount
 							if j := s.Detail(); j != nil && j.TotalItems > 0 {
 								n = j.TotalItems
@@ -187,7 +199,11 @@ func (a *App) albumTracks(k *Ink, accent func() style.Color, bar *ui.Animated) {
 	live := &albumLiveCache{}
 
 	rows := ui.NewMemoFunc(func() []albumRow {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revAlbum.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revSearch.Get()
+		_ = a.sig.revLocal.Get()
 		al := &s.Search.Album.Album
 		if al.DiscCount > 1 {
 			rows := make([]albumRow, 0, len(al.Tracks)+al.DiscCount)
@@ -251,8 +267,15 @@ func (a *App) albumTracks(k *Ink, accent func() style.Color, bar *ui.Animated) {
 // albumLiveCache caches the active job's items and AdamID index once per
 // a.sig.rev revision so every visible trackLine binding resolves its item in
 // O(1) instead of rescanning the job item slice on every binding call.
+type albumLiveKey struct {
+	jobs    uint64
+	records uint64
+	album   uint64
+	search  uint64
+}
+
 type albumLiveCache struct {
-	rev         uint64
+	key         albumLiveKey
 	albumArtist string
 	albumMark   store.MarkState
 	listed      bool
@@ -260,11 +283,11 @@ type albumLiveCache struct {
 	byAdamID    map[string]int
 }
 
-func (c *albumLiveCache) refresh(a *App, rev uint64) {
-	if c.rev == rev {
+func (c *albumLiveCache) refresh(a *App, key albumLiveKey) {
+	if c.key == key {
 		return
 	}
-	c.rev = rev
+	c.key = key
 	s := a.Store
 	p := &s.Search.Album
 	c.albumArtist = p.Album.ArtistName
@@ -312,7 +335,12 @@ func (c *albumLiveCache) item(adamID string) *domain.JobItem {
 }
 
 func (a *App) albumTrackLive(live *albumLiveCache, t client.AlbumTrack, trackIdx int) (albumArtist string, albumMark store.MarkState, listed bool, m trackMark, nextLit bool) {
-	live.refresh(a, a.sig.rev.Get())
+	live.refresh(a, albumLiveKey{
+		jobs:    a.sig.revJobs.Get(),
+		records: a.sig.revRecords.Get(),
+		album:   a.sig.revAlbum.Get(),
+		search:  a.sig.revSearch.Get(),
+	})
 	s := a.Store
 	al := &s.Search.Album.Album
 	albumArtist, albumMark, listed = live.albumArtist, live.albumMark, live.listed
@@ -438,7 +466,11 @@ func (a *App) trackLine(k *Ink, live *albumLiveCache, initial client.AlbumTrack,
 	ui.Column().Key(rowKey).Style(
 		style.Padding(trackInset, 0, trackInset, 0),
 		style.BorderColor(func() style.Color {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revAlbum.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revSearch.Get()
+		_ = a.sig.revLocal.Get()
 			_, _, _, _, _, _, nextLit, _, _, lit := rowState()
 			if lit || nextLit {
 				return style.Transparent
@@ -450,7 +482,11 @@ func (a *App) trackLine(k *Ink, live *albumLiveCache, initial client.AlbumTrack,
 		row := ui.Row().Style(
 			stTrackRow,
 			style.Background(func() style.Color {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revAlbum.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revSearch.Get()
+		_ = a.sig.revLocal.Get()
 				_, _, _, _, _, m, _, _, _, lit := rowState()
 				switch {
 				case m.item != nil && itemWaitActive(m.item) != nil:
@@ -462,7 +498,11 @@ func (a *App) trackLine(k *Ink, live *albumLiveCache, initial client.AlbumTrack,
 				}
 			}),
 			style.When(func() bool {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revAlbum.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revSearch.Get()
+		_ = a.sig.revLocal.Get()
 				_, _, _, _, _, m, _, queued, wait, lit := rowState()
 				return !lit && m.mark == store.MarkNone && m.item == nil && !wait && !queued
 			}, style.Hover(style.Background(k.Fg.Alpha(0.055)))),
@@ -470,7 +510,11 @@ func (a *App) trackLine(k *Ink, live *albumLiveCache, initial client.AlbumTrack,
 		row.Children(func() {
 			mono(strconv.Itoa(initial.TrackNumber), 12).Style(
 				style.TextColor(func() style.Color {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revAlbum.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revSearch.Get()
+		_ = a.sig.revLocal.Get()
 					_, _, _, _, _, m, _, _, _, _ := rowState()
 					if m.mark == store.MarkDone {
 						return k.Muted
@@ -480,10 +524,18 @@ func (a *App) trackLine(k *Ink, live *albumLiveCache, initial client.AlbumTrack,
 				style.Width(trackNumber), style.TextAlign(style.End),
 			)
 			trackNamesColoredFn(k, func() string {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revAlbum.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revSearch.Get()
+		_ = a.sig.revLocal.Get()
 				return curTrack().Name
 			}, initial.ContentRating == "explicit", func() string {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revAlbum.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revSearch.Get()
+		_ = a.sig.revLocal.Get()
 				_ = a.sig.etaTick.Get()
 				t, _, albumArtist, _, _, m, _, _, _, lit := rowState()
 				switch it := m.item; {
@@ -499,7 +551,11 @@ func (a *App) trackLine(k *Ink, live *albumLiveCache, initial client.AlbumTrack,
 					return ""
 				}
 			}, func() style.Color {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revAlbum.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revSearch.Get()
+		_ = a.sig.revLocal.Get()
 				_, _, _, _, _, m, _, _, _, _ := rowState()
 				if m.item != nil && itemWaitActive(m.item) != nil {
 					return k.Warn
@@ -510,14 +566,22 @@ func (a *App) trackLine(k *Ink, live *albumLiveCache, initial client.AlbumTrack,
 				return k.Muted
 			})
 			stageCellFn(k, func() *domain.JobItem {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revAlbum.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revSearch.Get()
+		_ = a.sig.revLocal.Get()
 				_, _, _, _, _, m, _, _, _, _ := rowState()
 				return m.item
 			}, accent, bar, a.listStill)
 			trackDuration(k, a.songLength(initial.DurationMS))
 			state := ui.Row().Style(style.Width(trackStateWidth), style.Height(trackControl), style.Gap(6), style.Justify(style.End), style.Align(style.Center))
 			state.Tooltip(func() string {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revAlbum.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revSearch.Get()
+		_ = a.sig.revLocal.Get()
 				_ = a.sig.etaTick.Get()
 				t, _, _, _, _, m, _, _, _, _ := rowState()
 				if m.item != nil {
@@ -538,7 +602,11 @@ func (a *App) trackLine(k *Ink, live *albumLiveCache, initial client.AlbumTrack,
 					text string
 				}
 				ui.DynamicOn(func() trackStateKey {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revAlbum.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revSearch.Get()
+		_ = a.sig.revLocal.Get()
 					t, th, _, _, _, m, _, queued, wait, _ := rowState()
 					switch {
 					case m.item != nil:

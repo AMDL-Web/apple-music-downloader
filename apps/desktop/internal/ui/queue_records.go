@@ -34,7 +34,10 @@ func (a *App) queueRow(k *Ink, item queueListItem, compact func() bool) {
 	ref := item.ref
 	initial := ui.Untrack(func() *store.Record { return a.Store.Queue.Find(ref) })
 	ui.DynamicOn(func() string {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revQueue.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revLocal.Get()
 		rec := a.Store.Queue.Find(ref)
 		if rec == nil {
 			rec = initial
@@ -80,7 +83,10 @@ func (a *App) recordRow(k *Ink, ref domain.ResourceRef, initial *store.Record, c
 		s.WantTracks(last)
 	}
 	ui.Watch(func() string {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revQueue.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revLocal.Get()
 		if last := s.LastRun(ref); last != nil && last.Status == domain.JobCompleted {
 			return last.ID
 		}
@@ -93,7 +99,10 @@ func (a *App) recordRow(k *Ink, ref domain.ResourceRef, initial *store.Record, c
 		}
 	})
 	row := ui.Row().Key(a.rowKey(from)).Style(stQueueRow).Focusable().Label(func() string {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revQueue.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revLocal.Get()
 		return recordName(*curRecord())
 	})
 	paintRowHover(row, k.Track.Alpha(0.5), 0)
@@ -115,7 +124,10 @@ func (a *App) recordRow(k *Ink, ref domain.ResourceRef, initial *store.Record, c
 			return color, dim
 		}
 		cover := a.rowCover(k, func() rowCoverState {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revQueue.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revLocal.Get()
 			r := curRecord()
 			pal := ParsePalette(r.Artwork.Colors.Bg, r.Artwork.Colors.Text1, r.Artwork.Colors.Text2, r.Artwork.Colors.Text3, r.Artwork.Colors.Text4)
 			color, dim := recordCoverTone(r)
@@ -128,21 +140,33 @@ func (a *App) recordRow(k *Ink, ref domain.ResourceRef, initial *store.Record, c
 		)
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 			ui.Text(func() string {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revQueue.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revLocal.Get()
 				return recordName(*curRecord())
 			}).Style(stRowTitle)
 			a.rowSubFn(k, func() string {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revQueue.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revLocal.Get()
 				return a.recordSub(curRecord())
 			}, func() string {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revQueue.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revLocal.Get()
 				return a.recordRegion(curRecord())
 			})
 		})
 		ui.Column().Style(style.Width(220), style.Gap(6)).Children(func() {
 			c := ui.Current()
 			widgets.ShowAlbumBar("bar", func() widgets.AlbumBar {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revQueue.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revLocal.Get()
 				r := curRecord()
 				pal := ParsePalette(r.Artwork.Colors.Bg, r.Artwork.Colors.Text1, r.Artwork.Colors.Text2, r.Artwork.Colors.Text3, r.Artwork.Colors.Text4)
 				al := a.countsAlbum(r.TracksDone, 0, r.TracksFailed+r.TracksGivenUp, 0, r.TracksWanted, failedOf(r) && r.TracksWanted == 0)
@@ -159,7 +183,10 @@ func (a *App) recordRow(k *Ink, ref domain.ResourceRef, initial *store.Record, c
 			})
 			ui.Row().Children(func() {
 				monoFn(func() string {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revQueue.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revLocal.Get()
 					r := curRecord()
 					if r.TracksWanted > 0 {
 						return a.texts.rowCount.of(rowCountKey{total: r.TracksWanted, done: r.TracksDone}, func(n rowCountKey) string {
@@ -170,12 +197,18 @@ func (a *App) recordRow(k *Ink, ref domain.ResourceRef, initial *store.Record, c
 				}, 11).Style(style.TextColor(k.Muted))
 				ui.Spacer()
 				metaTextFn(func() string {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revQueue.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revLocal.Get()
 					r := curRecord()
 					note, _ := a.recordNote(r, k, s.LastRun(ref))
 					return note
 				}, 11).Style(style.TextColor(func() style.Color {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revQueue.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revLocal.Get()
 					r := curRecord()
 					_, col := a.recordNote(r, k, s.LastRun(ref))
 					return col
@@ -185,7 +218,10 @@ func (a *App) recordRow(k *Ink, ref domain.ResourceRef, initial *store.Record, c
 		ui.Show(func() bool { return !compact() }, func() {
 			ui.Row().Style(style.Width(pillColumn), style.Align(style.Center)).Children(func() {
 				ui.DynamicOn(func() recordPillKey {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revQueue.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revLocal.Get()
 					r := *curRecord()
 					return recordPillKey{
 						active:     r.ActiveJobID != "",
@@ -605,7 +641,10 @@ func (a *App) removeDialog(k *Ink) {
 func (a *App) missingBar(k *Ink) {
 	s := a.Store
 	ui.Show(func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revQueue.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revLocal.Get()
 		sum := s.Queue.Summary
 		return sum != nil && sum.Albums.Flags[store.FilterMissing]+sum.Playlists.Flags[store.FilterMissing] > 0
 	}, func() {
@@ -627,11 +666,17 @@ func (a *App) failedAdds(k *Ink) {
 	s := a.Store
 	ui.Column().Style(style.Padding(10, 18, 10, 18), style.Gap(6)).Children(func() {
 		ui.Text(func() string {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revQueue.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revLocal.Get()
 			return locales.RecordCouldntAddCount(len(s.Queue.Adds))
 		}).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(k.Bad))
 		ui.For(func() []domain.PendingAdd {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revQueue.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revLocal.Get()
 			return s.Queue.Adds
 		}, func(p domain.PendingAdd) int64 { return p.ID }, func(p domain.PendingAdd) {
 			ui.Row().Key(p.ID).Style(style.Padding(8, 12), style.Gap(12), style.Radius(radiusControl), style.Background(k.BadSoft), style.Align(style.Center)).Children(func() {

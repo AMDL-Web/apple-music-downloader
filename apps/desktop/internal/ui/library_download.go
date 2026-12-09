@@ -49,11 +49,13 @@ func (a *App) appleDownloadAllButton(k *Ink) {
 		return strings.TrimSpace(f.filter)
 	}
 	ui.Show(func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revLibrary.Get()
+		_ = a.sig.revLocal.Get()
 		return len(s.Library.Apple.Items) > 0
 	}, func() {
 		ui.DynamicOn(func() string {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revLibrary.Get()
+		_ = a.sig.revLocal.Get()
 			return appleDownloadAllLabel(s.Library.AppleKind, curQ())
 		}, func(label string) {
 			button(k, buttonPlain, label, icDown).OnClick(func() {
@@ -91,7 +93,8 @@ func (a *App) libraryBulkDownloadDialog(k *Ink) {
 	f := &a.lib
 	f.ensureSignals()
 	ui.Watch(func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revLibrary.Get()
+		_ = a.sig.revLocal.Get()
 		return s.Library.Bulk.Open
 	}, func(open, _ bool) {
 		f.bulkOpen.Set(open)
@@ -104,7 +107,8 @@ func (a *App) libraryBulkDownloadDialog(k *Ink) {
 	})
 
 	snap := func() bulkDialogSnap {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revLibrary.Get()
+		_ = a.sig.revLocal.Get()
 		b := &s.Library.Bulk
 		out := bulkDialogSnap{
 			open:       b.Open,

@@ -174,7 +174,9 @@ func (a *App) upNext(k *Ink, compact func() bool) {
 		}
 	})
 	ui.Effect(func() {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revLocal.Get()
 		if d.item != "" {
 			_, _, byID := a.upNextJobs()
 			if byID[d.item] == nil {
@@ -185,7 +187,9 @@ func (a *App) upNext(k *Ink, compact func() bool) {
 	ui.Column().Key("up-next").Children(func() {
 		ui.Row().Style(style.Padding(14, 18, 6, 18), style.Gap(8), style.Align(style.Center)).Children(func() {
 			ui.DynamicOn(func() [2]int {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revLocal.Get()
 				running, order, _ := a.upNextJobs()
 				return [2]int{len(running), len(order)}
 			}, func(counts [2]int) {
@@ -209,7 +213,9 @@ func (a *App) upNext(k *Ink, compact func() bool) {
 		})
 
 		boxH := ui.AnimateTo(func() float32 {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revLocal.Get()
 			running, order, _ := a.upNextJobs()
 			return float32(len(running)+len(order)) * queueRow
 		}, orderMotion)
@@ -219,7 +225,9 @@ func (a *App) upNext(k *Ink, compact func() bool) {
 		)
 		box.Children(func() {
 			ui.For(func() []string {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revLocal.Get()
 				running, _, _ := a.upNextJobs()
 				ids := make([]string, len(running))
 				for i, j := range running {
@@ -231,7 +239,9 @@ func (a *App) upNext(k *Ink, compact func() bool) {
 					row.Style(
 						style.Position(style.Absolute),
 						style.Top(func() style.Length {
-							_ = a.sig.rev.Get()
+							_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revLocal.Get()
 							running, _, _ := a.upNextJobs()
 							idx := slices.IndexFunc(running, func(j *store.Job) bool { return j.ID == id })
 							if idx < 0 {
@@ -246,7 +256,9 @@ func (a *App) upNext(k *Ink, compact func() bool) {
 			})
 
 			ui.For(func() []string {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revLocal.Get()
 				_, order, _ := a.upNextJobs()
 				return order
 			}, func(id string) string { return id }, func(id string) {
@@ -256,13 +268,17 @@ func (a *App) upNext(k *Ink, compact func() bool) {
 			})
 
 			ui.Show(func() bool {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revLocal.Get()
 				return a.qd.item != ""
 			}, func() {
 				ui.Box().Key("slot").Style(
 					style.Position(style.Absolute),
 					style.Top(func() style.Length {
-						_ = a.sig.rev.Get()
+						_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revLocal.Get()
 						running, order, _ := a.upNextJobs()
 						idx := slices.Index(order, a.qd.item)
 						if idx < 0 {
@@ -287,7 +303,9 @@ func (a *App) queuedRow(k *Ink, row ui.Element, id string) {
 	s, d := a.Store, &a.qd
 
 	targetTop := func() float32 {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revLocal.Get()
 		running, order, _ := a.upNextJobs()
 		idx := slices.Index(order, id)
 		if idx < 0 {
@@ -342,14 +360,18 @@ func (a *App) queuedRow(k *Ink, row ui.Element, id string) {
 		style.Left(0), style.Right(0), style.Height(queueRow),
 		style.Cursor(style.CursorGrab),
 		style.ZIndex(func() int {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revLocal.Get()
 			if d.landed == id && !d.landAt.IsZero() && c.Now().Sub(d.landAt) < orderLanding {
 				return 2
 			}
 			return 0
 		}),
 		ui.LiveOpacity(func() float32 {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revLocal.Get()
 			if d.item == id {
 				return 0
 			}
@@ -357,7 +379,9 @@ func (a *App) queuedRow(k *Ink, row ui.Element, id string) {
 		}),
 		ui.LivePose(ui.AnimatedPose{X: animX, Y: animY}),
 	).Drag(jobDrag(id)).Description(queueHint()).Value(func() string {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revLocal.Get()
 		_, order, _ := a.upNextJobs()
 		idx := slices.Index(order, id)
 		if idx < 0 {
@@ -537,7 +561,8 @@ func (a *App) queueDragGhost(k *Ink) {
 	d := &a.qd
 	d.ensureSignals()
 	ui.Show(func() bool {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revLocal.Get()
 		return d.item != "" && a.Store.Job(d.item) != nil
 	}, func() {
 		curJob := func() *store.Job {
@@ -555,7 +580,9 @@ func (a *App) queueDragGhost(k *Ink) {
 		ui.Row().Key("queue-drag-ghost").IgnoreInput(true).Style(
 			style.Position(style.Absolute), style.Top(0), style.Left(0),
 			style.Width(func() style.Length {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revLocal.Get()
 				return style.Px(d.dragW)
 			}),
 			style.Height(queueRow),
@@ -571,27 +598,37 @@ func (a *App) queueDragGhost(k *Ink) {
 			}),
 		).Children(func() {
 			a.rowCover(k, func() rowCoverState {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revLocal.Get()
 				j := curJob()
 				return rowCoverState{url: j.ArtworkURL, pal: jobPalette(j, false), color: 0, dim: 0.2}
 			})
 			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 				ui.Text(func() string {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revLocal.Get()
 					return curJob().Name()
 				}).Style(style.FontSize(13.5), style.FontWeight(600), style.Ellipsis("…"), style.SingleLine(true))
 				a.rowSubFn(k, func() string {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revLocal.Get()
 					return a.jobSubtitle(curJob())
 				}, func() string {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revLocal.Get()
 					return a.region(curJob().Storefront)
 				})
 			})
 			ui.Column().Style(style.Width(220), style.Gap(6)).Children(func() {
 				c := ui.Current()
 				widgets.ShowAlbumBar("ghost-bar", func() widgets.AlbumBar {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revLocal.Get()
 					j := curJob()
 					al, _ := a.jobAlbum(j)
 					return widgets.AlbumBar{
@@ -608,17 +645,23 @@ func (a *App) queueDragGhost(k *Ink) {
 				})
 				ui.Row().Children(func() {
 					monoFn(func() string {
-						_ = a.sig.rev.Get()
+						_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revLocal.Get()
 						return a.jobCount(curJob())
 					}, 11).Style(style.TextColor(k.Muted))
 					ui.Spacer()
 					metaTextFn(func() string {
-						_ = a.sig.rev.Get()
+						_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revLocal.Get()
 						j := curJob()
 						note, _ := rowNote(j, k, a.jobQualityText(j), isCompact())
 						return note
 					}, 11).Style(style.TextColor(func() style.Color {
-						_ = a.sig.rev.Get()
+						_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revLocal.Get()
 						j := curJob()
 						_, col := rowNote(j, k, a.jobQualityText(j), isCompact())
 						return col
@@ -628,7 +671,9 @@ func (a *App) queueDragGhost(k *Ink) {
 			ui.Show(func() bool { return !isCompact() }, func() {
 				ui.Row().Style(style.Width(pillColumn), style.Align(style.Center)).Children(func() {
 					ui.DynamicOn(func() store.Phase {
-						_ = a.sig.rev.Get()
+						_ = a.sig.revJobStatus.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revLocal.Get()
 						return curJob().Phase()
 					}, func(_ store.Phase) {
 						statusPill(k, curJob())

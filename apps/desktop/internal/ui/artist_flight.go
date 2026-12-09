@@ -305,7 +305,7 @@ func (a *App) artistFlightQ(stage ui.Element) {
 
 	ui.Watch(func() artistWatchKey {
 		return artistWatchKey{
-			rev:          a.sig.rev.Get(),
+			rev:          a.sig.revArtist.Get() ^ (a.sig.revLocal.Get() << 32),
 			reduceMotion: c.Preferences().ReduceMotion,
 		}
 	}, func(_, _ artistWatchKey) {
@@ -730,7 +730,7 @@ func (a *App) artistFlyOverlay(_ ui.Element) {
 			over := ui.Box().Key("artist-fly").Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).PassThrough(true)
 			over.Children(func() {
 				widgets.ShowCover(func() widgets.Cover {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revArtist.Get()
 					_ = a.sig.fly.Get()
 					h := f.hit
 					if a.Store.Search.Artist.ID != "" && a.Store.Search.Artist.Artist.ID != "" {

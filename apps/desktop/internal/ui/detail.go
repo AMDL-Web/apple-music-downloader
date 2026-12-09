@@ -321,7 +321,10 @@ func (a *App) trackList(k *Ink, accent func() s.Color, bar *ui.Animated) {
 	// on domain.JobItem never make ui.List drop and remount rows (which would
 	// recreate StageBar's animated springs at the new value and lose easing).
 	itemIDs := ui.NewMemoFunc(func() []string {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revActivity.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 		j := a.Store.Detail()
 		if j == nil {
 			return nil
@@ -413,7 +416,10 @@ func (a *App) trackRow(k *Ink, initial domain.JobItem, r ui.ListRow, accent func
 	ui.Column().Key(itemID).Style(
 		s.Padding(trackInset, 0, trackInset, 0),
 		s.BorderColor(func() s.Color {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revJobs.Get()
+		_ = a.sig.revActivity.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 			it, nextLit := curItem()
 			if trackLit(&it) || nextLit {
 				return s.Transparent
@@ -425,7 +431,10 @@ func (a *App) trackRow(k *Ink, initial domain.JobItem, r ui.ListRow, accent func
 		row := ui.Row().Style(
 			stTrackRow,
 			s.Background(func() s.Color {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revJobs.Get()
+		_ = a.sig.revActivity.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 				it, _ := curItem()
 				if itemWaitActive(&it) != nil {
 					return k.WarnSoft.Alpha(0.55)
@@ -436,7 +445,10 @@ func (a *App) trackRow(k *Ink, initial domain.JobItem, r ui.ListRow, accent func
 				return s.Transparent
 			}),
 		).Tooltip(func() string {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revJobs.Get()
+		_ = a.sig.revActivity.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 			it, _ := curItem()
 			if it.Status == domain.ItemFailed {
 				return a.trackSubText(&it)
@@ -445,21 +457,33 @@ func (a *App) trackRow(k *Ink, initial domain.JobItem, r ui.ListRow, accent func
 		})
 		row.Children(func() {
 			monoFn(func() string {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revJobs.Get()
+		_ = a.sig.revActivity.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 				it, _ := curItem()
 				return fmt.Sprint(it.Index)
 			}, 12).Style(s.TextColor(k.Faint), s.Width(trackNumber), s.TextAlign(s.End))
 			trackNamesColoredFn(k, func() string {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revJobs.Get()
+		_ = a.sig.revActivity.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 				it, _ := curItem()
 				return it.Title
 			}, false, func() string {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revJobs.Get()
+		_ = a.sig.revActivity.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 				_ = a.sig.etaTick.Get()
 				it, _ := curItem()
 				return a.trackSubText(&it)
 			}, func() s.Color {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revJobs.Get()
+		_ = a.sig.revActivity.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 				it, _ := curItem()
 				if itemWaitActive(&it) != nil {
 					return k.Warn
@@ -470,18 +494,27 @@ func (a *App) trackRow(k *Ink, initial domain.JobItem, r ui.ListRow, accent func
 				return k.Muted
 			})
 			stageCellFn(k, func() *domain.JobItem {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revJobs.Get()
+		_ = a.sig.revActivity.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 				it, _ := curItem()
 				return &it
 			}, accent, bar, a.listStill)
 			trackDurationFn(k, func() string {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revJobs.Get()
+		_ = a.sig.revActivity.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 				it, _ := curItem()
 				return a.songLength(it.DurationMS)
 			})
 			state := ui.Row().Style(s.Width(trackStateWidth), s.Height(trackControl), s.Gap(6), s.Justify(s.End), s.Align(s.Center))
 			state.Tooltip(func() string {
-				_ = a.sig.rev.Get()
+				_ = a.sig.revJobs.Get()
+		_ = a.sig.revActivity.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 				_ = a.sig.etaTick.Get()
 				it, _ := curItem()
 				if n := itemWaitActive(&it); n != nil {
@@ -494,7 +527,10 @@ func (a *App) trackRow(k *Ink, initial domain.JobItem, r ui.ListRow, accent func
 			})
 			state.Children(func() {
 				ui.DynamicOn(func() trackStateDisp {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revJobs.Get()
+		_ = a.sig.revActivity.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 					it, _ := curItem()
 					return trackStateDisplay(k, &it)
 				}, func(d trackStateDisp) {
@@ -749,7 +785,10 @@ func (a *App) activity(k *Ink, jobID string, width func() float32) {
 		return a.Store.Job(jobID)
 	}
 	items := ui.NewMemoFunc(func() []activityEntry {
-		_ = a.sig.rev.Get()
+		_ = a.sig.revJobs.Get()
+		_ = a.sig.revActivity.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 		j := curJob()
 		if j == nil {
 			return nil
@@ -798,14 +837,20 @@ func (a *App) activity(k *Ink, jobID string, width func() float32) {
 			a.fadeEdges(listEl, st)
 		})
 		ui.Show(func() bool {
-			_ = a.sig.rev.Get()
+			_ = a.sig.revJobs.Get()
+		_ = a.sig.revActivity.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 			j := curJob()
 			return j != nil && savedDir(j) != ""
 		}, func() {
 			ui.Column().Style(s.Gap(4), s.Padding(10, 0, 0, 0), s.BorderColor(k.Line), s.BorderWidth(1, 0, 0, 0)).Children(func() {
 				label(k, locales.DetailSavedTo())
 				ui.Text(func() string {
-					_ = a.sig.rev.Get()
+					_ = a.sig.revJobs.Get()
+		_ = a.sig.revActivity.Get()
+		_ = a.sig.revRecords.Get()
+		_ = a.sig.revLocal.Get()
 					j := curJob()
 					if j == nil {
 						return ""
