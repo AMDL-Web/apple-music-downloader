@@ -32,6 +32,7 @@ const (
 var (
 	orderMotion = ui.Snappy
 	orderSlide  = &ui.Transition{Position: true, Colors: true, Animation: orderMotion}
+	orderColor  = &ui.Transition{Colors: true, Animation: orderMotion}
 )
 
 // moveHint tells assistive technology how the keyboard moves a codec.
@@ -53,11 +54,46 @@ type orderDrag struct {
 	on, off      []string
 	press        string
 	grabX, grabY float32
+	needGrab     bool
 	lastAt       ui.Point
+	dragW        float32
+	dragAt       *ui.Signal[ui.Point]
+	box          ui.Element
+	dragRow      ui.Element
+	field        *configField
 	landed       string
 	land         s.Transform
 	landAt       time.Time
 	landGen      uint64
+	cancelLand   func()
+}
+
+func (d *orderDrag) ensureSignals() {
+	if d.dragAt == nil {
+		d.dragAt = ui.NewSignal(ui.Point{})
+	}
+}
+
+func clampDragGrab(v, hi float32) float32 {
+	if hi <= 0 {
+		return v
+	}
+	return max(0, min(v, hi))
+}
+
+func (d *orderDrag) setDragAt(at ui.Point) {
+	if d.needGrab && d.dragRow.Valid() {
+		rb := d.dragRow.Bounds()
+		if rb.W > 0 {
+			d.grabX = clampDragGrab(at.X-rb.X, rb.W)
+			d.grabY = clampDragGrab(at.Y-rb.Y, rb.H)
+		}
+		d.needGrab = false
+	}
+	d.lastAt = at
+	if d.dragAt != nil {
+		d.dragAt.Set(at)
+	}
 }
 
 // settle lets the dragged codec go with the pointer at (px, py) in the
@@ -68,6 +104,48 @@ func (d *orderDrag) settle(now time.Time, on, off []string, px, py float32) {
 	d.landed, d.landAt = d.item, now
 	d.land = s.Transform{X: px - d.grabX - padControl, Y: py - d.grabY - blocksFor(len(on), len(off)).top(use, i)}
 	d.item = ""
+	d.press = ""
+	d.needGrab = false
+}
+
+func (a *App) savedCodecLists(f *configField) (on, off []string) {
+	saved := strs(a.Store.Config.Value(f.key))
+	var rest []string
+	for _, o := range f.options {
+		if v := valueText(o.value); !slices.Contains(saved, v) {
+			rest = append(rest, v)
+		}
+	}
+	return saved, rest
+}
+
+func (a *App) scheduleOrderLandClear(c *ui.Context) {
+	d := &a.set.order
+	if d.cancelLand != nil {
+		d.cancelLand()
+	}
+	gen := d.landGen
+	d.cancelLand = c.After(orderLanding, func() {
+		if d.landGen == gen {
+			d.landed = ""
+			a.Sync()
+		}
+	})
+}
+
+func (a *App) cancelCodecDragAt(c *ui.Context, item string, at ui.Point) {
+	d := &a.set.order
+	if item == "" || (d.item != item && d.landed != item) || d.field == nil || !d.box.Valid() {
+		return
+	}
+	d.item = item
+	d.setDragAt(at)
+	origin := d.box.Bounds()
+	px, py := at.X-origin.X, at.Y-origin.Y
+	on, off := a.savedCodecLists(d.field)
+	d.settle(c.Now(), on, off, px, py)
+	a.scheduleOrderLandClear(c)
+	a.Sync()
 }
 
 // orderBlocks are the extents of the two blocks, those in use and the
@@ -167,17 +245,11 @@ func moveCodec(on, off []string, v string, by, least int) ([]string, []string, b
 func (a *App) orderField(k *Tokens, f *configField) {
 	c := ui.Current()
 	d := &a.set.order
-	cf := &a.Store.Config
+	d.ensureSignals()
+	d.field = f
 
 	savedLists := func() (on, off []string) {
-		saved := strs(cf.Value(f.key))
-		var rest []string
-		for _, o := range f.options {
-			if v := valueText(o.value); !slices.Contains(saved, v) {
-				rest = append(rest, v)
-			}
-		}
-		return saved, rest
+		return a.savedCodecLists(f)
 	}
 	curLists := func() (on, off []string) {
 		_ = a.sig.rev.Get()
@@ -191,41 +263,35 @@ func (a *App) orderField(k *Tokens, f *configField) {
 		return blocksFor(len(on), len(off))
 	}
 
-	var cancelLand func()
 	ui.OnCleanup(func() {
-		if cancelLand != nil {
-			cancelLand()
+		if d.cancelLand != nil {
+			d.cancelLand()
+			d.cancelLand = nil
 		}
 	})
 	scheduleLandClear := func() {
-		if cancelLand != nil {
-			cancelLand()
-		}
-		gen := d.landGen
-		cancelLand = c.After(orderLanding, func() {
-			if d.landGen == gen {
-				d.landed = ""
-				a.Sync()
-			}
-		})
+		a.scheduleOrderLandClear(c)
 	}
 
 	boxH := ui.AnimateTo(func() float32 { return blocks().height() }, orderMotion)
 	onH := ui.AnimateTo(func() float32 { return blocks().onH }, orderMotion)
 	offH := ui.AnimateTo(func() float32 { return blocks().offH }, orderMotion)
 
-	box := ui.Box().Key(f.key + "-order").FocusGroup(ui.Vertical).Style(
+	box := ui.Box().Key(f.key + "-order").Ref(&d.box).FocusGroup(ui.Vertical).Style(
 		s.Height(func() s.Length { return s.Px(boxH.Get()) }),
 	)
 	box.OnDragMove(func(v codecDrag, at ui.Point) {
 		if string(v) != d.item {
 			return
 		}
-		d.lastAt = at
+		d.setDragAt(at)
 		origin := box.Bounds()
 		py := at.Y - origin.Y
-		d.on, d.off = placeCodec(d.on, d.off, d.item, py-d.grabY+orderRow/2, f.min)
-		a.Sync()
+		nextOn, nextOff := placeCodec(d.on, d.off, d.item, py-d.grabY+orderRow/2, f.min)
+		if !slices.Equal(nextOn, d.on) || !slices.Equal(nextOff, d.off) {
+			d.on, d.off = nextOn, nextOff
+			a.Sync()
+		}
 	})
 	box.OnDrop(func(v codecDrag, at ui.Point) {
 		item := string(v)
@@ -235,7 +301,7 @@ func (a *App) orderField(k *Tokens, f *configField) {
 			return
 		}
 		d.item = item
-		d.lastAt = at
+		d.setDragAt(at)
 		origin := box.Bounds()
 		px, py := at.X-origin.X, at.Y-origin.Y
 		d.on, d.off = placeCodec(d.on, d.off, item, py-d.grabY+orderRow/2, f.min)
@@ -321,29 +387,54 @@ func (a *App) codecRow(
 ) {
 	c := ui.Current()
 	d := &a.set.order
-	landX := ui.NewAnimated(0, orderMotion)
-	landY := ui.NewAnimated(0, orderMotion)
-	var seenLandGen uint64
-	ui.Watch(func() uint64 {
-		_ = a.sig.rev.Get()
-		if d.landed == v {
-			return d.landGen
-		}
-		return 0
-	}, func(gen, _ uint64) {
-		if gen != 0 && gen != seenLandGen {
-			seenLandGen = gen
-			landX.Jump(d.land.X)
-			landY.Jump(d.land.Y)
-			landX.Set(0)
-			landY.Set(0)
-		}
-	})
 	pos := func() (use bool, i int, on, off []string) {
 		on, off = curLists()
 		use, i = where(on, off, v)
 		return use, i, on, off
 	}
+	targetTop := func() float32 {
+		use, i, on, off := pos()
+		return blocksFor(len(on), len(off)).top(use, i)
+	}
+	// Animate all vertical row motion (sibling slides, button/keyboard moves,
+	// and drop/cancel landings) through one LivePose spring so layout
+	// transitions and landing offsets never double up.
+	animX := ui.NewAnimated(0, orderMotion)
+	animY := ui.NewAnimated(0, orderMotion)
+	prevTop := ui.Untrack(targetTop)
+	var seenLandGen uint64
+	type rowAnimState struct {
+		top     float32
+		landGen uint64
+		dragged bool
+	}
+	ui.Watch(func() rowAnimState {
+		top := targetTop()
+		var gen uint64
+		if d.landed == v {
+			gen = d.landGen
+		}
+		return rowAnimState{top: top, landGen: gen, dragged: d.item == v}
+	}, func(st, _ rowAnimState) {
+		switch {
+		case st.landGen != 0 && st.landGen != seenLandGen:
+			seenLandGen = st.landGen
+			prevTop = st.top
+			animX.Jump(d.land.X)
+			animY.Jump(d.land.Y)
+			animX.Set(0)
+			animY.Set(0)
+		case st.dragged:
+			prevTop = st.top
+			animX.Jump(0)
+			animY.Jump(0)
+		case st.top != prevTop:
+			delta := (prevTop + animY.Peek()) - st.top
+			prevTop = st.top
+			animY.Jump(delta)
+			animY.Set(0)
+		}
+	})
 	row := ui.Row().Key("codec-"+v).Focusable().Label(label).Description(moveHint()).
 		Value(func() string {
 			use, i, on, _ := pos()
@@ -354,10 +445,7 @@ func (a *App) codecRow(
 		}).
 		Style(
 			s.Position(s.Absolute),
-			s.Top(func() s.Length {
-				use, i, on, off := pos()
-				return s.Px(blocksFor(len(on), len(off)).top(use, i))
-			}),
+			s.Top(func() s.Length { return s.Px(targetTop()) }),
 			s.Left(padControl), s.Right(padControl), s.Height(orderRow),
 			s.Padding(0, 12, 0, 12), s.Gap(10), s.Radius(radiusControl),
 			s.Align(s.Center), s.Background(k.Raise2),
@@ -377,21 +465,15 @@ func (a *App) codecRow(
 				}
 				return 1
 			}),
-			ui.LivePose(ui.AnimatedPose{X: landX, Y: landY}),
+			ui.LivePose(ui.AnimatedPose{X: animX, Y: animY}),
 			s.Dynamic(func() s.Attr {
 				_ = a.sig.rev.Get()
-				if d.item == v {
-					return s.Of(
-						s.BorderColor(k.Line2),
-						s.Shadow(s.BoxShadow{X: 0, Y: 12, Blur: 32, Spread: 0, Color: s.RGBA(0, 0, 0, 0.35)}),
-					)
-				}
 				if d.item == "" {
 					return s.Hover(s.BorderColor(k.Line2))
 				}
 				return s.Of()
 			}),
-			ui.Animate(orderSlide),
+			ui.Animate(orderColor),
 		).Drag(codecDrag(v))
 
 	row.OnPointer(func(ev ui.PointerEvent) {
@@ -399,7 +481,10 @@ func (a *App) codecRow(
 		case ui.PointerPress:
 			d.press, d.grabX, d.grabY = v, ev.X, ev.Y
 			d.lastAt = ev.Window
-		case ui.PointerRelease, ui.PointerCancel:
+		case ui.PointerRelease:
+			// Do not clear d.press on PointerCancel: MyGo 1.0 fires
+			// PointerCancel right before OnDragging(true) when a press turns
+			// into a drag.
 			if d.press == v && d.item == "" {
 				d.press = ""
 			}
@@ -410,8 +495,21 @@ func (a *App) codecRow(
 		case dragging && d.item == "":
 			on, off := savedLists()
 			d.item, d.on, d.off, d.landed = v, slices.Clone(on), slices.Clone(off), ""
+			d.dragRow = row
+			rb := row.Bounds()
+			d.dragW = rb.W
 			if d.press != v {
-				d.grabX, d.grabY = orderRow, orderRow/2
+				d.needGrab = true
+				d.grabX, d.grabY = rb.W/2, orderRow/2
+				if d.grabX <= 0 {
+					d.grabX = orderRow
+				}
+				d.lastAt = ui.Point{X: rb.X + d.grabX, Y: rb.Y + d.grabY}
+			} else {
+				d.needGrab = false
+			}
+			if d.dragAt != nil {
+				d.dragAt.Set(d.lastAt)
 			}
 			a.Sync()
 		case !dragging && d.item == v:
@@ -422,6 +520,9 @@ func (a *App) codecRow(
 			scheduleLandClear()
 			a.Sync()
 		}
+	})
+	row.OnDragMissed(func(at ui.Point) {
+		a.cancelCodecDragAt(c, v, at)
 	})
 	for _, mv := range []struct {
 		key ui.Key
@@ -558,5 +659,137 @@ func (a *App) codecRow(
 			}).Style(s.FontSize(12), s.TextColor(k.Muted))
 		})
 		ui.Icon(icGrip).Style(s.FontSize(13), s.TextColor(k.Faint))
+	})
+}
+
+// bindOrderRoot tracks codec drags anywhere in the window outside the list
+// box so the lifted ghost follows the pointer cleanly and a release outside
+// the list returns the row to its saved slot without committing.
+func (a *App) bindOrderRoot(root ui.Element) {
+	c := ui.Current()
+	d := &a.set.order
+	d.ensureSignals()
+	root.OnDragMove(func(v codecDrag, at ui.Point) {
+		if string(v) != d.item {
+			return
+		}
+		d.setDragAt(at)
+	})
+	root.OnDrop(func(v codecDrag, at ui.Point) {
+		a.cancelCodecDragAt(c, string(v), at)
+	})
+}
+
+// codecDragGhost paints the lifted floating copy of the codec currently being
+// dragged. MyGo 1.0 multiplies dragger.paint's 0.75 opacity by the source
+// element's own Opacity (0), so the lifted copy is rendered here at the
+// window root while the stationary row remains invisible in place.
+func (a *App) codecDragGhost(k *Tokens) {
+	d := &a.set.order
+	d.ensureSignals()
+	ui.Show(func() bool {
+		_ = a.sig.rev.Get()
+		return d.item != "" && d.field != nil
+	}, func() {
+		pos := func() (v string, use bool, i int, on []string) {
+			_ = a.sig.rev.Get()
+			v = d.item
+			use, i = where(d.on, d.off, v)
+			return v, use, i, d.on
+		}
+		labelOf := func() string {
+			_ = a.sig.rev.Get()
+			if d.field == nil {
+				return d.item
+			}
+			for _, o := range d.field.options {
+				if valueText(o.value) == d.item {
+					return o.Label()
+				}
+			}
+			return d.item
+		}
+		ui.Row().Key("codec-drag-ghost").IgnoreInput(true).Style(
+			s.Position(s.Absolute), s.Top(0), s.Left(0),
+			s.Width(func() s.Length {
+				_ = a.sig.rev.Get()
+				return s.Px(d.dragW)
+			}),
+			s.Height(orderRow),
+			s.Padding(0, 12, 0, 12), s.Gap(10), s.Radius(radiusControl),
+			s.Align(s.Center), s.Background(k.Raise2),
+			s.BorderWidth(1), s.BorderColor(k.Line2),
+			s.Shadow(s.BoxShadow{X: 0, Y: 12, Blur: 32, Spread: 0, Color: s.RGBA(0, 0, 0, 0.35)}),
+			s.Opacity(0.85),
+			s.ZIndex(50),
+			ui.LivePose(func() s.Transform {
+				p := d.dragAt.Get()
+				return s.Transform{X: p.X - d.grabX, Y: p.Y - d.grabY}
+			}),
+		).Children(func() {
+			ui.Text(func() string {
+				_, use, i, _ := pos()
+				if !use {
+					return ""
+				}
+				return strconv.Itoa(i + 1)
+			}).Style(
+				s.Font(MonoFont), s.FontSize(11.5), s.FontWeight(500),
+				s.FontFeatures("tnum"), s.SingleLine(true),
+				s.TextColor(k.Faint), s.Width(14),
+			)
+			ui.Text(labelOf).Style(
+				s.FontSize(12.5),
+				s.TextColor(func() s.Color {
+					_, use, _, _ := pos()
+					if use {
+						return k.Fg
+					}
+					return k.Muted
+				}),
+				s.Grow(1), s.Shrink(1), s.SingleLine(true), s.Ellipsis("…"),
+			)
+			ui.Show(func() bool {
+				_, use, _, on := pos()
+				return use && len(on) > 1
+			}, func() {
+				arrow := func(ic *ui.SVG, disabled func() bool) {
+					ui.Box().Style(
+						s.Width(22), s.Height(22), s.Radius(radiusInner),
+						s.Align(s.Center), s.Justify(s.Center),
+						ui.LiveOpacity(func() float32 {
+							if disabled() {
+								return 0.3
+							}
+							return 1
+						}),
+					).Children(func() {
+						ui.Icon(ic).Style(s.FontSize(12), s.TextColor(k.Muted))
+					})
+				}
+				arrow(icChevronUp, func() bool { _, _, i, _ := pos(); return i == 0 })
+				arrow(icChevron, func() bool { _, _, i, on := pos(); return i == len(on)-1 })
+			})
+			ui.Box().Style(
+				s.Width(22), s.Height(22), s.Radius(radiusInner),
+				s.Align(s.Center), s.Justify(s.Center),
+				ui.LiveOpacity(func() float32 {
+					_, use, _, on := pos()
+					if use && d.field != nil && len(on) <= d.field.min {
+						return 0.35
+					}
+					return 1
+				}),
+			).Children(func() {
+				ui.Icon(func() *ui.SVG {
+					_, use, _, _ := pos()
+					if use {
+						return icMinus
+					}
+					return icPlus
+				}).Style(s.FontSize(12), s.TextColor(k.Muted))
+			})
+			ui.Icon(icGrip).Style(s.FontSize(13), s.TextColor(k.Faint))
+		})
 	})
 }

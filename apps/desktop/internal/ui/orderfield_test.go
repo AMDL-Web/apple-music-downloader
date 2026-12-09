@@ -1,8 +1,10 @@
 package ui
 
 import (
+	"math"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -130,5 +132,130 @@ func TestOneCodecStaysInUse(t *testing.T) {
 	on, off, _ = moveCodec([]string{"alac", "ec3"}, []string{"aac"}, "ec3", 1, 1)
 	if !slices.Equal(on, []string{"alac"}) || !slices.Equal(off, []string{"ec3", "aac"}) {
 		t.Errorf("Alt+Down on the last codec in use gave %v / %v", on, off)
+	}
+}
+
+func TestCodecDragPreservesGrabShowsGhostAndLandsWithoutJump(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, run := demoApp(t)
+	a.PageMotion = true
+	a.GoSettings("quality")
+	tt := ui.NewTester(a.View, 1000, 750)
+	run(func() bool { return a.Store.Config.Values != nil })
+	a.Store.SetConfig(priorityKey, []string{"alac"})
+	a.Sync()
+	for range 10 {
+		tt.Advance(16 * time.Millisecond)
+	}
+
+	rAlac, ok1 := tt.Find("ALAC (lossless)")
+	rAtmos, ok2 := tt.Find("Dolby Atmos (E-AC-3)")
+	if !ok1 || !ok2 {
+		t.Fatalf("missing rows: alac=%v atmos=%v", ok1, ok2)
+	}
+
+	// Grab near the right edge of Dolby Atmos (grip area) and drag over ALAC
+	// shifted 12 DIPs to the right.
+	wantGrabX := rAtmos.W * 0.8
+	x0, y0 := rAtmos.X+wantGrabX, rAtmos.Y+rAtmos.H/2
+	x1, y1 := rAlac.X+wantGrabX+12, rAlac.Y+rAlac.H/2
+	tt.Press(ui.Point{X: x0, Y: y0}, 0)
+	tt.Advance(16 * time.Millisecond)
+
+	for i := 1; i <= 5; i++ {
+		f := float32(i) / 5
+		tt.MoveTo(ui.Point{X: x0 + (x1-x0)*f, Y: y0 + (y1-y0)*f})
+		tt.Advance(16 * time.Millisecond)
+	}
+	if a.set.order.item != "ec3" {
+		t.Fatalf("expected active drag of ec3, got %q", a.set.order.item)
+	}
+	if math.Abs(float64(a.set.order.grabX-wantGrabX)) > 2 {
+		t.Errorf("grabX = %.1f, want ~%.1f (PointerCancel clobbered grab point)", a.set.order.grabX, wantGrabX)
+	}
+	// Verify the floating lifted copy is visibly painted under the pointer
+	// rather than hidden by the stationary row's LiveOpacity(0).
+	for range 10 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	img := tt.Image()
+	ghostLeft := int(x1 - a.set.order.grabX)
+	ghostTop := int(y1 - a.set.order.grabY)
+	// Sample inside the lifted ghost's text region (where ALAC has slid down to
+	// slot 2 and the stationary ec3 row is invisible): there must be bright text
+	// pixels from the floating ghost rather than uniform translucent slot fill.
+	var bright int
+	for y := ghostTop + 8; y < ghostTop+int(orderRow)-8; y++ {
+		for x := ghostLeft + 30; x < ghostLeft+160; x++ {
+			c := img.RGBAAt(x, y)
+			if c.R > 160 && c.G > 160 && c.B > 160 {
+				bright++
+			}
+		}
+	}
+	if bright < 20 {
+		t.Errorf("floating drag ghost appears invisible under pointer (bright text pixels=%d)", bright)
+	}
+
+	// Release over ALAC: landing offset must reflect the 12px horizontal shift,
+	// not a massive teleport from a clobbered grabX.
+	tt.Release(ui.Point{X: x1, Y: y1})
+	tt.Frame()
+	if math.Abs(float64(a.set.order.land.X-12)) > 3 {
+		t.Errorf("drop land.X = %.1f, want ~12", a.set.order.land.X)
+	}
+	if math.Abs(float64(a.set.order.land.Y)) > 3 {
+		t.Errorf("drop land.Y = %.1f, want ~0", a.set.order.land.Y)
+	}
+	for range 30 {
+		tt.Advance(16 * time.Millisecond)
+	}
+
+	// Drag Dolby Atmos down to unused and press Escape: it must not double-offset
+	// past the cursor or shoot horizontally off-screen.
+	rAtmos2, _ := tt.Find("Dolby Atmos (E-AC-3)")
+	rAc3, _ := tt.Find("Dolby Digital (AC-3)")
+	sx0, sy0 := rAtmos2.X+rAtmos2.W*0.7, rAtmos2.Y+rAtmos2.H/2
+	sx1, sy1 := rAc3.X+rAc3.W*0.7, rAc3.Y+rAc3.H/2
+	tt.Press(ui.Point{X: sx0, Y: sy0}, 0)
+	for i := 1; i <= 5; i++ {
+		f := float32(i) / 5
+		tt.MoveTo(ui.Point{X: sx0 + (sx1-sx0)*f, Y: sy0 + (sy1-sy0)*f})
+		tt.Advance(16 * time.Millisecond)
+	}
+	for range 12 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	rAfterEsc, _ := tt.Find("Dolby Atmos (E-AC-3)")
+	tt.Release(ui.Point{X: sx1, Y: sy1})
+	if math.Abs(float64(rAfterEsc.X-rAtmos2.X)) > 5 {
+		t.Errorf("after Escape, row X = %.1f jumped away from %.1f", rAfterEsc.X, rAtmos2.X)
+	}
+	if rAfterEsc.Y > rAc3.Y+5 || rAfterEsc.Y < rAtmos2.Y-5 {
+		t.Errorf("after Escape, row Y = %.1f double-offset outside [%.1f, %.1f]", rAfterEsc.Y, rAtmos2.Y, rAc3.Y)
+	}
+	for range 30 {
+		tt.Advance(16 * time.Millisecond)
+	}
+
+	// Drag outside the box to the left and release: changes nothing and tracks
+	// the real outside release point (negative land.X).
+	rAtmos3, _ := tt.Find("Dolby Atmos (E-AC-3)")
+	ox0, oy0 := rAtmos3.X+rAtmos3.W*0.5, rAtmos3.Y+rAtmos3.H/2
+	tt.Press(ui.Point{X: ox0, Y: oy0}, 0)
+	tt.MoveTo(ui.Point{X: ox0, Y: oy0 + 16})
+	tt.Advance(16 * time.Millisecond)
+	tt.MoveTo(ui.Point{X: 250, Y: oy0 + 24})
+	tt.Advance(16 * time.Millisecond)
+	tt.Release(ui.Point{X: 250, Y: oy0 + 24})
+	tt.Frame()
+	if !slices.Equal(priority(a), []string{"ec3", "alac"}) {
+		t.Errorf("outside release changed priority to %v", priority(a))
+	}
+	if a.set.order.land.X >= -100 {
+		t.Errorf("outside-left release land.X = %.1f, want < -100 (stale lastAt)", a.set.order.land.X)
 	}
 }
