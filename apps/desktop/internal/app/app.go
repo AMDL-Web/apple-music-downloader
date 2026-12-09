@@ -142,7 +142,7 @@ func Run(opts Options) error {
 		quitCh:    make(chan struct{}),
 		log:       slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
 	}
-	mygo.App.SetName("AMDL Hiro")
+	mygo.App.SetName("AMDL")
 	if opts.DataDir != "" {
 		// A test run downloads under its own directory too, not into the
 		// user's music folder.
@@ -222,7 +222,7 @@ func (a *App) ready() {
 		winW, winH = a.shotW, a.shotH
 	}
 	a.win = mygo.NewWindow(mygo.WindowOptions{
-		Title:           "AMDL Hiro",
+		Title:           "AMDL",
 		Width:           winW,
 		Height:          winH,
 		MinWidth:        820,

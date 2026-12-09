@@ -14,24 +14,38 @@ const updaterPublicKey = (() => {
 })();
 
 export default {
-  name: "AMDL Hiro",
-  // Isolated local-private Hiro test build; never shadows production AMDL.app.
-  slug: "amdl-hiro",
-  identifier: "me.lyjw.amdl.hiro",
-  version: process.env.DESKTOP_VERSION || "2.4.0-hiro",
+  name: "AMDL",
+  // The packages' file names: apart from the amdl command line's release
+  // archives, and the Linux executable never shadows the amdl command.
+  slug: "amdl-desktop",
+  // macOS keys the app's permissions and window state on it: keep it.
+  identifier: "me.lyjw.amdl",
+  // The Makefile sets it from VERSION, without the leading v.
+  version: process.env.DESKTOP_VERSION || "0.0.0",
   icon: "icon.png",
   out: "build",
   i18n: {
     dir: "locales",
     source: "en",
   },
+  ...(updaterPublicKey
+    ? {
+        updates: {
+          publicKey: updaterPublicKey,
+          github: "AMDL-Web/apple-music-downloader",
+        },
+      }
+    : {}),
   linux: {
-    comment: "Download music from Apple Music (Hiro pure-Go test build)",
+    comment: "Download music from Apple Music",
     categories: ["AudioVideo", "Audio"],
     // Native UI only: the package needs GTK, not WebKitGTK.
     webview: false,
   },
   windows: {
-    installDirName: "AMDL Hiro",
+    // %LOCALAPPDATA%\Programs\AMDL would be the command line's own
+    // Programs\amdl, as Windows ignores case: its installer would replace
+    // amdl.exe and its uninstaller remove the folder.
+    installDirName: "AMDL Desktop",
   },
 };
