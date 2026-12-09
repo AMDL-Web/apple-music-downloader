@@ -72,6 +72,23 @@ func injectSSEProgressTick(t *testing.T, a *App, job *store.Job, itemIdx int, dl
 	a.SyncStore()
 }
 
+// TestFlightTravelSnapsSubpixelTail verifies that travel() snaps the final
+// sub-0.01% smoothstep tail to exact 0/1 so targets resting on a half-pixel
+// (.5) layout coordinate (e.g. under Liberation Sans on Linux) do not straddle
+// math.Round and pop by 1px at handoff.
+func TestFlightTravelSnapsSubpixelTail(t *testing.T) {
+	t.Parallel()
+	if got := (&flight{q: 0.9988}).travel(); got != 1 {
+		t.Errorf("travel(q=0.9988) = %v, want exact 1", got)
+	}
+	if got := (&flight{q: 0.201}).travel(); got != 0 {
+		t.Errorf("travel(q=0.201) = %v, want exact 0", got)
+	}
+	if got := (&flight{q: 0.6}).travel(); math.Abs(float64(got-0.5)) > 1e-6 {
+		t.Errorf("travel(q=0.6) = %v, want 0.5", got)
+	}
+}
+
 // TestMotionM1SharedElementFlightTrajectory (Layer 3 · M1) verifies 60fps
 // 16ms frame-by-frame shared-element flight invariants across Open, Close, and
 // mid-flight Back interrupts:

@@ -964,7 +964,17 @@ func (f *flight) light() float32 {
 // under it, and sets off and comes to rest smoothly.
 func (f *flight) travel() float32 {
 	x := unit((f.q - crossover) / (1 - crossover))
-	return x * x * (3 - 2*x)
+	t := x * x * (3 - 2*x)
+	// Snap the final sub-0.01% tail onto the exact endpoint so targets lying on
+	// a half-pixel (.5) boundary do not straddle math.Round (e.g. 179.4997 ->
+	// 179 vs 179.5 -> 180) and pop by 1px at handoff on 1x displays.
+	if t >= 1-1e-4 {
+		return 1
+	}
+	if t <= 1e-4 {
+		return 0
+	}
+	return t
 }
 
 // tagExpand is the eased width and anchor-word progress for a morphing quality

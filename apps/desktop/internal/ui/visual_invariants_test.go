@@ -178,7 +178,7 @@ func TestVisualInvariantsExtremeCoversAndProportionalMetrics(t *testing.T) {
 
 	const (
 		longTitle  = "星街すいせい・常闇トワ 1st Live Album (Complete Edition)"
-		longArtist = "星街すいせい、常闇トワ、湊あくあ、宝鐘マリン、白上フブキ、兎田ぺこら、不知火フレア、尾丸ポルカ"
+		longArtist = "星街すいせい (Suisei Hoshimachi)、常闇トワ (Towa Tokoyami)、湊あくあ、宝鐘マリン、白上フブキ、兎田ぺこら、不知火フレア、尾丸ポルカ"
 	)
 
 	// 1. Verify WCAG 2.1 contrast of hero title ink on pure-white and pure-black
