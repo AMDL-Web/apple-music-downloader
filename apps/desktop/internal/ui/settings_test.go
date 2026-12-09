@@ -381,7 +381,7 @@ func TestALACEscapeRepairHelpFollowsSelectedOption(t *testing.T) {
 	}}
 	tt := ui.NewTester(a.View, 1280, 1400)
 	tt.Frame()
-	if !tt.HasText("Leaves damaged ALAC packets untouched without patching or smoothing.") {
+	if !tt.HasText("Leaves damaged ALAC packets untouched.") {
 		t.Fatalf("none mode missing expected help: %q", tt.Texts())
 	}
 	if tt.HasText("VAR(16)/AR24") {
@@ -391,14 +391,14 @@ func TestALACEscapeRepairHelpFollowsSelectedOption(t *testing.T) {
 	a.Store.Config.Values["download"].(map[string]any)["alac_escape_repair"] = "end_only"
 	a.Sync()
 	tt.Frame()
-	if !tt.HasText("Patches missing packet terminators so damaged frames decode cleanly while keeping original samples intact.") {
+	if !tt.HasText("Patches missing packet terminators while keeping original samples.") {
 		t.Fatalf("end_only mode missing expected help: %q", tt.Texts())
 	}
 
 	a.Store.Config.Values["download"].(map[string]any)["alac_escape_repair"] = "conceal"
 	a.Sync()
 	tt.Frame()
-	if !tt.HasText("Smoothly overwrites damaged escape-frame tail samples to eliminate clicks") {
+	if !tt.HasText("Smooths damaged frame tail samples to remove clicks.") {
 		t.Fatalf("conceal mode missing expected help: %q", tt.Texts())
 	}
 }

@@ -209,7 +209,6 @@ var configFields = []configField{
 	{key: "download.save_playlist_cover", section: "lyrics_artwork", kind: fieldSwitch, labelFn: locales.FieldSavePlaylistCoverLabel},
 	{key: "catalog.motion_artwork_enabled", section: "lyrics_artwork", kind: fieldSwitch, labelFn: locales.FieldMotionArtworkLabel},
 	{key: "download.motion_cover_files", section: "lyrics_artwork", kind: fieldSet, labelFn: locales.FieldMotionCoverFilesLabel,
-		helpFn: locales.FieldMotionCoverFilesHelp,
 		options: []option{
 			{value: "square", labelFn: locales.FieldOptMotionSquare},
 			{value: "tall", labelFn: locales.FieldOptMotionTall},

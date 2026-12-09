@@ -5089,6 +5089,54 @@ func (msgs Messages) LibraryBulkWillQueue(items string) string {
 	return Catalog.Format(msgs.locale, "libraryBulkWillQueue", map[string]any{"items": items})
 }
 
+// LibraryBulkQueueLabel says "To add to queue"
+// in the language the app shows.
+func LibraryBulkQueueLabel() string {
+	return i18n.Say(func(l string) string { return In(l).LibraryBulkQueueLabel() })
+}
+
+// LibraryBulkQueueLabel says "To add to queue"
+// in the language of msgs.
+func (msgs Messages) LibraryBulkQueueLabel() string {
+	return Catalog.Format(msgs.locale, "libraryBulkQueueLabel", nil)
+}
+
+// LibraryBulkLabelDownloaded says "Already downloaded"
+// in the language the app shows.
+func LibraryBulkLabelDownloaded() string {
+	return i18n.Say(func(l string) string { return In(l).LibraryBulkLabelDownloaded() })
+}
+
+// LibraryBulkLabelDownloaded says "Already downloaded"
+// in the language of msgs.
+func (msgs Messages) LibraryBulkLabelDownloaded() string {
+	return Catalog.Format(msgs.locale, "libraryBulkLabelDownloaded", nil)
+}
+
+// LibraryBulkLabelActive says "In queue"
+// in the language the app shows.
+func LibraryBulkLabelActive() string {
+	return i18n.Say(func(l string) string { return In(l).LibraryBulkLabelActive() })
+}
+
+// LibraryBulkLabelActive says "In queue"
+// in the language of msgs.
+func (msgs Messages) LibraryBulkLabelActive() string {
+	return Catalog.Format(msgs.locale, "libraryBulkLabelActive", nil)
+}
+
+// LibraryBulkLabelUnavailable says "Unavailable"
+// in the language the app shows.
+func LibraryBulkLabelUnavailable() string {
+	return i18n.Say(func(l string) string { return In(l).LibraryBulkLabelUnavailable() })
+}
+
+// LibraryBulkLabelUnavailable says "Unavailable"
+// in the language of msgs.
+func (msgs Messages) LibraryBulkLabelUnavailable() string {
+	return Catalog.Format(msgs.locale, "libraryBulkLabelUnavailable", nil)
+}
+
 // LibraryBulkNothingToQueue says "Everything downloadable here is already in your library or queue."
 // in the language the app shows.
 func LibraryBulkNothingToQueue() string {
@@ -5137,13 +5185,13 @@ func (msgs Messages) LibraryBulkSkippedUnavailable(n int) string {
 	return Catalog.Format(msgs.locale, "libraryBulkSkippedUnavailable", map[string]any{"n": n})
 }
 
-// LibraryBulkAlbumsNote says "Queues full albums. To download only the individual tracks you added, switch to the Songs tab."
+// LibraryBulkAlbumsNote says "Queues full albums. Switch to Songs to download individual tracks."
 // in the language the app shows.
 func LibraryBulkAlbumsNote() string {
 	return i18n.Say(func(l string) string { return In(l).LibraryBulkAlbumsNote() })
 }
 
-// LibraryBulkAlbumsNote says "Queues full albums. To download only the individual tracks you added, switch to the Songs tab."
+// LibraryBulkAlbumsNote says "Queues full albums. Switch to Songs to download individual tracks."
 // in the language of msgs.
 func (msgs Messages) LibraryBulkAlbumsNote() string {
 	return Catalog.Format(msgs.locale, "libraryBulkAlbumsNote", nil)
@@ -6997,13 +7045,13 @@ func (msgs Messages) FieldCatalogLangLabel() string {
 	return Catalog.Format(msgs.locale, "fieldCatalogLangLabel", nil)
 }
 
-// FieldCatalogLangHelp says "Names in tags and folders, so a change downloads albums again."
+// FieldCatalogLangHelp says "Used for tags and folder names; changing it redownloads albums."
 // in the language the app shows.
 func FieldCatalogLangHelp() string {
 	return i18n.Say(func(l string) string { return In(l).FieldCatalogLangHelp() })
 }
 
-// FieldCatalogLangHelp says "Names in tags and folders, so a change downloads albums again."
+// FieldCatalogLangHelp says "Used for tags and folder names; changing it redownloads albums."
 // in the language of msgs.
 func (msgs Messages) FieldCatalogLangHelp() string {
 	return Catalog.Format(msgs.locale, "fieldCatalogLangHelp", nil)
@@ -7429,13 +7477,13 @@ func (msgs Messages) FieldArtistSepLabel() string {
 	return Catalog.Format(msgs.locale, "fieldArtistSepLabel", nil)
 }
 
-// FieldArtistSepHelp says "Joins multiple artists in path templates and embedded M4A artist tags, such as \"; \", or leave blank to keep Apple’s…"
+// FieldArtistSepHelp says "Separator between multiple artists (e.g. \"; \"); blank keeps Apple’s wording."
 // in the language the app shows.
 func FieldArtistSepHelp() string {
 	return i18n.Say(func(l string) string { return In(l).FieldArtistSepHelp() })
 }
 
-// FieldArtistSepHelp says "Joins multiple artists in path templates and embedded M4A artist tags, such as \"; \", or leave blank to keep Apple’s…"
+// FieldArtistSepHelp says "Separator between multiple artists (e.g. \"; \"); blank keeps Apple’s wording."
 // in the language of msgs.
 func (msgs Messages) FieldArtistSepHelp() string {
 	return Catalog.Format(msgs.locale, "fieldArtistSepHelp", nil)
@@ -7633,13 +7681,13 @@ func (msgs Messages) FieldMotionCoverQualityLabel() string {
 	return Catalog.Format(msgs.locale, "fieldMotionCoverQualityLabel", nil)
 }
 
-// FieldMotionCoverQualityHelp says "HEVC reaches 2160p and falls back to H.264; H.264 plays everywhere."
+// FieldMotionCoverQualityHelp says "HEVC for highest quality; H.264 for widest compatibility."
 // in the language the app shows.
 func FieldMotionCoverQualityHelp() string {
 	return i18n.Say(func(l string) string { return In(l).FieldMotionCoverQualityHelp() })
 }
 
-// FieldMotionCoverQualityHelp says "HEVC reaches 2160p and falls back to H.264; H.264 plays everywhere."
+// FieldMotionCoverQualityHelp says "HEVC for highest quality; H.264 for widest compatibility."
 // in the language of msgs.
 func (msgs Messages) FieldMotionCoverQualityHelp() string {
 	return Catalog.Format(msgs.locale, "fieldMotionCoverQualityHelp", nil)
@@ -7909,13 +7957,13 @@ func (msgs Messages) FieldCheckIntegrityLabel() string {
 	return Catalog.Format(msgs.locale, "fieldCheckIntegrityLabel", nil)
 }
 
-// FieldCheckIntegrityHelp says "Verifies downloaded container and codec packet integrity in pure Go and flags source-damaged ALAC frames."
+// FieldCheckIntegrityHelp says "Verifies downloaded container and audio packet integrity."
 // in the language the app shows.
 func FieldCheckIntegrityHelp() string {
 	return i18n.Say(func(l string) string { return In(l).FieldCheckIntegrityHelp() })
 }
 
-// FieldCheckIntegrityHelp says "Verifies downloaded container and codec packet integrity in pure Go and flags source-damaged ALAC frames."
+// FieldCheckIntegrityHelp says "Verifies downloaded container and audio packet integrity."
 // in the language of msgs.
 func (msgs Messages) FieldCheckIntegrityHelp() string {
 	return Catalog.Format(msgs.locale, "fieldCheckIntegrityHelp", nil)
@@ -7945,37 +7993,37 @@ func (msgs Messages) FieldALACEscapeRepairHelp() string {
 	return Catalog.Format(msgs.locale, "fieldALACEscapeRepairHelp", nil)
 }
 
-// FieldALACEscapeRepairHelpNone says "Leaves damaged ALAC packets untouched without patching or smoothing."
+// FieldALACEscapeRepairHelpNone says "Leaves damaged ALAC packets untouched."
 // in the language the app shows.
 func FieldALACEscapeRepairHelpNone() string {
 	return i18n.Say(func(l string) string { return In(l).FieldALACEscapeRepairHelpNone() })
 }
 
-// FieldALACEscapeRepairHelpNone says "Leaves damaged ALAC packets untouched without patching or smoothing."
+// FieldALACEscapeRepairHelpNone says "Leaves damaged ALAC packets untouched."
 // in the language of msgs.
 func (msgs Messages) FieldALACEscapeRepairHelpNone() string {
 	return Catalog.Format(msgs.locale, "fieldALACEscapeRepairHelpNone", nil)
 }
 
-// FieldALACEscapeRepairHelpEndOnly says "Patches missing packet terminators so damaged frames decode cleanly while keeping original samples intact."
+// FieldALACEscapeRepairHelpEndOnly says "Patches missing packet terminators while keeping original samples."
 // in the language the app shows.
 func FieldALACEscapeRepairHelpEndOnly() string {
 	return i18n.Say(func(l string) string { return In(l).FieldALACEscapeRepairHelpEndOnly() })
 }
 
-// FieldALACEscapeRepairHelpEndOnly says "Patches missing packet terminators so damaged frames decode cleanly while keeping original samples intact."
+// FieldALACEscapeRepairHelpEndOnly says "Patches missing packet terminators while keeping original samples."
 // in the language of msgs.
 func (msgs Messages) FieldALACEscapeRepairHelpEndOnly() string {
 	return Catalog.Format(msgs.locale, "fieldALACEscapeRepairHelpEndOnly", nil)
 }
 
-// FieldALACEscapeRepairHelpConceal says "Smoothly overwrites damaged escape-frame tail samples to eliminate clicks (lossy; source-damage warnings remain)."
+// FieldALACEscapeRepairHelpConceal says "Smooths damaged frame tail samples to remove clicks."
 // in the language the app shows.
 func FieldALACEscapeRepairHelpConceal() string {
 	return i18n.Say(func(l string) string { return In(l).FieldALACEscapeRepairHelpConceal() })
 }
 
-// FieldALACEscapeRepairHelpConceal says "Smoothly overwrites damaged escape-frame tail samples to eliminate clicks (lossy; source-damage warnings remain)."
+// FieldALACEscapeRepairHelpConceal says "Smooths damaged frame tail samples to remove clicks."
 // in the language of msgs.
 func (msgs Messages) FieldALACEscapeRepairHelpConceal() string {
 	return Catalog.Format(msgs.locale, "fieldALACEscapeRepairHelpConceal", nil)
@@ -8065,13 +8113,13 @@ func (msgs Messages) FieldLibrarySyncEnabledLabel() string {
 	return Catalog.Format(msgs.locale, "fieldLibrarySyncEnabledLabel", nil)
 }
 
-// FieldLibrarySyncEnabledHelp says "Automatically downloads new albums added to accounts with Library sync turned on in Account."
+// FieldLibrarySyncEnabledHelp says "Automatically downloads new albums added to synced accounts."
 // in the language the app shows.
 func FieldLibrarySyncEnabledHelp() string {
 	return i18n.Say(func(l string) string { return In(l).FieldLibrarySyncEnabledHelp() })
 }
 
-// FieldLibrarySyncEnabledHelp says "Automatically downloads new albums added to accounts with Library sync turned on in Account."
+// FieldLibrarySyncEnabledHelp says "Automatically downloads new albums added to synced accounts."
 // in the language of msgs.
 func (msgs Messages) FieldLibrarySyncEnabledHelp() string {
 	return Catalog.Format(msgs.locale, "fieldLibrarySyncEnabledHelp", nil)

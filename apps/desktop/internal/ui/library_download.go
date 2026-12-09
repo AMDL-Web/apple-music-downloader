@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/style"
@@ -128,7 +129,7 @@ func (a *App) libraryBulkDownloadDialog(k *Tokens) {
 	ui.DialogBase(f.bulkOpen, func(back, panel ui.Element) {
 		back.Style(style.Background(style.RGBA(0, 0, 0, 0.45)))
 		panel.Key("library-bulk-download").Style(
-			style.Width(440), style.Padding(padCard), style.Gap(12),
+			style.Width(460), style.Padding(padCard), style.Gap(16),
 			style.Radius(radiusCard), style.Background(k.Raise),
 			style.BorderWidth(1), style.BorderColor(k.Line2),
 			style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 48, Spread: 0, Color: style.RGBA(0, 0, 0, 0.4)}),
@@ -138,23 +139,33 @@ func (a *App) libraryBulkDownloadDialog(k *Tokens) {
 				return
 			}
 
-			// Title matches confirmDialog and clearDialog: clean typography, no decorative boxes.
-			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-				ui.Text(appleBulkTitle(st.kind)).Style(style.FontSize(15), style.FontWeight(650), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-				if st.q != "" {
-					ui.Text(locales.LibraryBulkFilterScope(st.q)).Style(style.FontSize(12), style.TextColor(k.Muted), style.NoShrink(true))
+			// Tier 1: Title + subtitle grouped tightly (4px gap) so the header reads as one unit.
+			ui.Column().Style(style.Gap(5)).Children(func() {
+				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+					ui.Text(appleBulkTitle(st.kind)).Style(style.FontSize(15.5), style.FontWeight(650), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+					if st.q != "" {
+						ui.Text(locales.LibraryBulkFilterScope(st.q)).Style(style.FontSize(12), style.TextColor(k.Muted), style.NoShrink(true))
+					}
+				})
+				switch {
+				case !st.loading && st.hasPreview && st.eligible == 0:
+					ui.Text(locales.LibraryBulkNothingToQueue()).Style(style.FontSize(12.5), style.TextColor(k.Muted), style.LineHeight(1.45))
+				case !st.loading && st.hasPreview && st.kind == "albums" && st.eligible > 0:
+					ui.Text(locales.LibraryBulkAlbumsNote()).Style(style.FontSize(12.5), style.TextColor(k.Muted), style.LineHeight(1.45))
 				}
 			})
 
-			// Body sits directly on the dialog surface without nested cards or pill clusters.
+			// Loading state.
 			if st.loading {
-				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Padding(4, 0)).Children(func() {
 					ui.Spinner().Style(style.FontSize(14), style.TextColor(k.Muted))
 					ui.Text(locales.LibraryBulkChecking()).Style(style.FontSize(12.5), style.TextColor(k.Muted))
 				})
 			}
+
+			// Error state.
 			if st.err != "" {
-				ui.Column().Style(style.Gap(8)).Children(func() {
+				ui.Column().Style(style.Gap(10)).Children(func() {
 					ui.Text(st.err).Style(style.FontSize(12.5), style.TextColor(k.Bad), style.LineHeight(1.5))
 					if !st.hasPreview {
 						ui.Row().Children(func() {
@@ -167,46 +178,60 @@ func (a *App) libraryBulkDownloadDialog(k *Tokens) {
 					}
 				})
 			}
+
+			// Tier 2: Hairline-delimited summary table (no nested box, no pill clusters).
+			// Primary action count leads in accent/semibold; skipped breakdown aligns cleanly below.
 			if !st.loading && st.hasPreview {
-				if st.eligible > 0 {
-					ui.Text(locales.LibraryBulkWillQueue(appleKindCount(st.kind, st.eligible))).Style(
-						style.FontSize(13), style.TextColor(k.Fg), style.LineHeight(1.5),
-					)
-				} else {
-					ui.Text(locales.LibraryBulkNothingToQueue()).Style(
-						style.FontSize(12.5), style.TextColor(k.Muted), style.LineHeight(1.5),
-					)
+				type statRow struct {
+					label string
+					count int
 				}
-				var skipped []string
+				var skipped []statRow
 				if st.skippedDownloaded > 0 {
-					skipped = append(skipped, locales.LibraryBulkSkippedDownloaded(st.skippedDownloaded))
+					skipped = append(skipped, statRow{locales.LibraryBulkLabelDownloaded(), st.skippedDownloaded})
 				}
 				if st.skippedActive > 0 {
-					skipped = append(skipped, locales.LibraryBulkSkippedActive(st.skippedActive))
+					skipped = append(skipped, statRow{locales.LibraryBulkLabelActive(), st.skippedActive})
 				}
 				if st.skippedUnavailable > 0 {
-					skipped = append(skipped, locales.LibraryBulkSkippedUnavailable(st.skippedUnavailable))
+					skipped = append(skipped, statRow{locales.LibraryBulkLabelUnavailable(), st.skippedUnavailable})
 				}
-				if len(skipped) > 0 {
-					ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
-						for i, part := range skipped {
-							if i > 0 {
-								ui.Text("·").Style(style.FontSize(12), style.TextColor(k.Faint))
+				if st.eligible > 0 || len(skipped) > 0 {
+					ui.Column().Style(
+						style.BorderWidth(1, 0, 1, 0), style.BorderColor(k.Line),
+						style.Padding(12, 0), style.Gap(8),
+					).Children(func() {
+						if st.eligible > 0 {
+							ui.Row().Style(style.Align(style.Center)).Children(func() {
+								ui.Text(locales.LibraryBulkQueueLabel()).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(k.Fg))
+								ui.Spacer()
+								ui.Text(appleKindCount(st.kind, st.eligible)).Style(style.FontSize(14), style.FontWeight(650), style.TextColor(k.Accent))
+							})
+						}
+						if len(skipped) > 0 {
+							padTop := float32(0)
+							if st.eligible > 0 {
+								padTop = 4
 							}
-							ui.Text(part).Style(style.FontSize(12), style.TextColor(k.Muted), style.LineHeight(1.45))
+							ui.Column().Style(style.Padding(padTop, 0, 0, 0), style.Gap(5)).Children(func() {
+								for _, row := range skipped {
+									ui.Row().Style(style.Align(style.Center)).Children(func() {
+										ui.Text(row.label).Style(style.FontSize(12.5), style.TextColor(k.Muted))
+										ui.Spacer()
+										mono(strconv.Itoa(row.count), 12).Style(style.TextColor(k.Muted))
+									})
+								}
+							})
 						}
 					})
 				}
-				if st.kind == "albums" && st.eligible > 0 {
-					ui.Text(locales.LibraryBulkAlbumsNote()).Style(style.FontSize(12), style.TextColor(k.Faint), style.LineHeight(1.45))
-				}
 				if st.syncing {
-					ui.Text(locales.LibraryBulkSyncingNote()).Style(style.FontSize(12), style.TextColor(k.Faint), style.LineHeight(1.45))
+					ui.Text(locales.LibraryBulkSyncingNote()).Style(style.FontSize(11.5), style.TextColor(k.Faint), style.LineHeight(1.45))
 				}
 			}
 
-			// Footer actions.
-			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(6, 0, 0, 0)).Children(func() {
+			// Tier 3: Footer actions.
+			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Padding(2, 0, 0, 0)).Children(func() {
 				button(k, buttonPlain, locales.ActionCancel(), nil).Disabled(st.submitting).OnClick(func() {
 					s.CloseAppleBulkDownload()
 					a.Sync()
