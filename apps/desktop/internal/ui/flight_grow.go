@@ -118,7 +118,7 @@ func (f *flight) growBox(main ui.Rect) (ui.Rect, float32) {
 // growSurface builds the album page as the surface it grows on: over the
 // main column, which is main in the window, its title bar and page in
 // their own layer, and the page's light inside it.
-func (a *App) growSurface(k *Tokens, sidebar func() bool, page func() float32) {
+func (a *App) growSurface(k *Ink, sidebar func() bool, page func() float32) {
 	a.ensureSignals()
 	f := &a.fly
 	if f.growRect.W <= 0 && f.main.W > 0 {
@@ -240,12 +240,14 @@ func (a *App) growSurface(k *Tokens, sidebar func() bool, page func() float32) {
 				return style.Fill
 			}),
 		).Children(func() {
+			c := ui.Current()
 			widgets.ShowBackdrop(func() widgets.Backdrop {
 				_ = a.sig.rev.Get()
 				_ = a.sig.fly.Get()
-				b := paletteBackdrop(k, a.screenPalette(ScreenAlbum), false)
+				rk := a.rawTokens(c)
+				b := paletteBackdrop(rk, a.screenPalette(ScreenAlbum), false)
 				if f.growing() {
-					plain := paletteBackdrop(k, Palette{}, false)
+					plain := paletteBackdrop(rk, Palette{}, false)
 					b.From, b.Mix = &plain, unit(f.q)
 				}
 				b.Flat = a.FlatBackdrop

@@ -89,7 +89,7 @@ func (d *hookSheet) ensureSignals() {
 
 // hookLook is the icon and tile color of a hook: what kind of service it
 // calls, or a command.
-func hookLook(k *Tokens, kind string, command bool) (*ui.SVG, style.Color) {
+func hookLook(k *Ink, kind string, command bool) (*ui.SVG, style.Color) {
 	switch {
 	case command:
 		return icTerminal, k.TileSettings
@@ -104,7 +104,7 @@ func hookLook(k *Tokens, kind string, command bool) (*ui.SVG, style.Color) {
 // hookList is the Hooks section: the master switch, then each hook of
 // hooks.yaml. A webhook is switched, tested, edited and deleted here; a
 // command shows where it is edited, the file.
-func (a *App) hookList(k *Tokens) {
+func (a *App) hookList(k *Ink) {
 	ui.Show(func() bool {
 		_ = a.sig.rev.Get()
 		return a.Store.Server.Hooks != nil
@@ -187,7 +187,7 @@ func (a *App) hookList(k *Tokens) {
 	})
 }
 
-func (a *App) hookRow(k *Tokens, entryName string) {
+func (a *App) hookRow(k *Ink, entryName string) {
 	lookup := func() (h *client.Hooks, e client.HookEntry) {
 		_ = a.sig.rev.Get()
 		h = a.Store.Server.Hooks
@@ -274,7 +274,7 @@ func (a *App) hookRow(k *Tokens, entryName string) {
 // and menu.
 const hookControls = 150
 
-func (a *App) webhookControls(k *Tokens, name string) {
+func (a *App) webhookControls(k *Ink, name string) {
 	button(k, buttonGhost, locales.ActionTest(), nil).Label(locales.HookTestLabel(name)).OnClick(func() {
 		a.Store.TestHook(name)
 		a.Sync()
@@ -325,7 +325,7 @@ func (a *App) webhookControls(k *Tokens, name string) {
 
 // hookSubtitle is the line under a hook's name: how its last test went for
 // a while after it, else what it calls.
-func (a *App) hookSubtitle(k *Tokens, e *client.HookEntry, p client.HookPreset, command bool) (string, style.Color) {
+func (a *App) hookSubtitle(k *Ink, e *client.HookEntry, p client.HookPreset, command bool) (string, style.Color) {
 	c := a.uiCtx()
 	if t, ok := a.Store.HookTests[e.Name]; ok {
 		switch {
@@ -400,7 +400,7 @@ func typesLabel(types []string) string {
 }
 
 // presetGrid is the services a new hook can call, by kind.
-func (a *App) presetGrid(k *Tokens, pick func(id string)) {
+func (a *App) presetGrid(k *Ink, pick func(id string)) {
 	ui.DynamicOn(func() string {
 		_ = a.sig.rev.Get()
 		var sb strings.Builder
@@ -560,7 +560,7 @@ type hookBodyKey struct {
 }
 
 // hookDialog is the sheet, while one is open.
-func (a *App) hookDialog(k *Tokens) {
+func (a *App) hookDialog(k *Ink) {
 	a.ensureSignals()
 	ui.Watch(a.sig.hookOpen.Get, func(open, prev bool) {
 		if prev && !open && a.hookAsk != nil {
@@ -673,7 +673,7 @@ func (a *App) hookSheetTitle(d *hookSheet) string {
 
 // hookForm is the sheet's fields: the name of a new hook, the service's
 // values, when the hook runs and for which downloads.
-func (a *App) hookForm(k *Tokens, d *hookSheet) {
+func (a *App) hookForm(k *Ink, d *hookSheet) {
 	d.ensureSignals()
 	formLabel := func(s string) {
 		ui.Text(s).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(k.Muted))
@@ -820,7 +820,7 @@ func (a *App) hookEntry(name string) client.HookEntry {
 }
 
 // choiceChip is one choice of several that can be on together.
-func choiceChip(k *Tokens, key, text string, on func() bool, onClick func()) {
+func choiceChip(k *Ink, key, text string, on func() bool, onClick func()) {
 	b := ui.ButtonBase().Key(key).Label(text).Style(
 		style.Height(28), style.Padding(0, 12, 0, 12), style.Radius(radiusFull),
 		style.Align(style.Center), style.Cursor(style.CursorPointer),

@@ -13,7 +13,7 @@ type screenLayer Screen
 
 // screens builds the screen shown, and while the album page moves, the
 // page over the screen it came from.
-func (a *App) screens(k *Tokens, page func() float32) {
+func (a *App) screens(k *Ink, page func() float32) {
 	f := &a.fly
 	layer := func(s Screen) ui.Element {
 		return ui.Column().Key(screenLayer(s)).Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0))
@@ -129,7 +129,7 @@ func (a *App) reopen() {
 }
 
 // screen builds s.
-func (a *App) screen(k *Tokens, s Screen, page func() float32) {
+func (a *App) screen(k *Ink, s Screen, page func() float32) {
 	switch s {
 	case ScreenSettings:
 		a.settings(k)

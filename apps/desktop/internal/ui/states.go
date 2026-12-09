@@ -14,7 +14,7 @@ import (
 )
 
 // skeleton is a shimmering placeholder bar.
-func skeleton(k *Tokens, w, h float32) ui.Element {
+func skeleton(k *Ink, w, h float32) ui.Element {
 	widthAttr := style.Width(style.Fill)
 	if w > 0 {
 		widthAttr = style.Width(w)
@@ -28,7 +28,7 @@ func skeleton(k *Tokens, w, h float32) ui.Element {
 
 // loadingState holds the queue's place while the first list loads: rows
 // keep their height so nothing jumps when covers and titles arrive.
-func (a *App) loadingState(k *Tokens) {
+func (a *App) loadingState(k *Ink) {
 	ui.DynamicOn(func() string {
 		_ = a.sig.rev.Get()
 		return a.Act.StartErr()
@@ -74,7 +74,7 @@ func (a *App) loadingState(k *Tokens) {
 
 // offlineBanner says the backend stopped answering, when it is tried next,
 // and how old the list below it is.
-func (a *App) offlineBanner(k *Tokens) {
+func (a *App) offlineBanner(k *Ink) {
 	c := ui.Current()
 	s := a.Store
 	where := hostOf(a.Settings.RemoteURL)
@@ -128,7 +128,7 @@ func (a *App) offlineBanner(k *Tokens) {
 }
 
 // startFailed explains why the standalone backend did not start.
-func (a *App) startFailed(k *Tokens) {
+func (a *App) startFailed(k *Ink) {
 	ui.Column().Style(style.Margin(18), style.Padding(padCard), style.Gap(8), style.Radius(radiusCard), style.Background(k.BadSoft)).Children(func() {
 		ui.Text(locales.StateBackendDidNotStart()).Style(style.FontWeight(600), style.TextColor(k.Bad))
 		ui.Text(a.Act.StartErr()).Style(style.FontSize(12.5), style.Font(MonoFont))
@@ -150,7 +150,7 @@ func (a *App) narrowTab() bool {
 
 // emptyQueue is the first launch, or a tab with nothing in it. quiet leaves
 // out the drawing, under a hero that already holds the eye.
-func (a *App) emptyQueue(k *Tokens, quiet bool) {
+func (a *App) emptyQueue(k *Ink, quiet bool) {
 	if quiet {
 		ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Gap(6), style.Padding(24)).Children(func() {
 			ui.Text(func() string {
@@ -199,7 +199,7 @@ func (a *App) emptyQueue(k *Tokens, quiet bool) {
 // unreachable stands in for a screen that reads the backend and has read
 // nothing yet, when the backend did not start or does not answer. It
 // reports whether it showed anything.
-func (a *App) unreachable(k *Tokens) bool {
+func (a *App) unreachable(k *Ink) bool {
 	s := a.Store
 	switch {
 	case a.Act.StartErr() != "":

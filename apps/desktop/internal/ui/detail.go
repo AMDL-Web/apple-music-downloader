@@ -59,7 +59,7 @@ func computeAlbumProgress(j *store.Job, page bool) albumProgressSnap {
 // albumProgressFn is a reactive job album bar with its finished count and
 // overall percent, keeping widgets.ShowAlbumBar mounted across progress ticks
 // so live and done fills ease smoothly instead of snapping.
-func albumProgressFn(k *Tokens, readJob func() *store.Job, key string, h float32, ink, track, working, text func() s.Color, size float32, page bool) {
+func albumProgressFn(k *Ink, readJob func() *store.Job, key string, h float32, ink, track, working, text func() s.Color, size float32, page bool) {
 	c := ui.Current()
 	snap := func() albumProgressSnap {
 		return computeAlbumProgress(readJob(), page)
@@ -311,7 +311,7 @@ func stageWidth(page float32) float32 {
 // trackList lists a download's own tracks using a virtualized ui.List, as
 // the album's songs are listed until the album is read, or where it is not
 // an album's.
-func (a *App) trackList(k *Tokens, accent func() s.Color, bar *ui.Animated) {
+func (a *App) trackList(k *Ink, accent func() s.Color, bar *ui.Animated) {
 	listKey := "items:" + a.detailJobID()
 	if a.pageKey != "" {
 		listKey = "page:" + a.pageKey
@@ -351,6 +351,7 @@ func (a *App) trackList(k *Tokens, accent func() s.Color, bar *ui.Animated) {
 			})
 		}).EstimatedRowHeight(56)
 		listEl := list.Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0)).Key("album").TrackScroll(st)
+		a.bindScrollbar(listEl)
 		a.watchScroll("album", st)
 		a.fadeEdges(listEl, st)
 	})
@@ -387,7 +388,7 @@ func trackLit(it *domain.JobItem) bool {
 // hairline, so adjacent highlighted rows read as two, and the hairline
 // beside one is hidden rather than removed, so a row keeps its height
 // either way.
-func (a *App) trackRow(k *Tokens, initial domain.JobItem, r ui.ListRow, accent func() s.Color, bar *ui.Animated) {
+func (a *App) trackRow(k *Ink, initial domain.JobItem, r ui.ListRow, accent func() s.Color, bar *ui.Animated) {
 	itemID := initial.ID
 	curItem := func() (domain.JobItem, bool) {
 		j := a.Store.Detail()
@@ -589,7 +590,7 @@ func trackWarningTooltip(dmg *domain.ALACDamage, sampleRate int, fb *domain.Code
 // stageCellFn is a track's stage bar in a column bar wide, which grows while
 // a download runs and shrinks away after it; it is empty for a song the
 // download has not listed.
-func stageCellFn(k *Tokens, itemFn func() *domain.JobItem, accent func() s.Color, bar *ui.Animated, still func() bool) {
+func stageCellFn(k *Ink, itemFn func() *domain.JobItem, accent func() s.Color, bar *ui.Animated, still func() bool) {
 	ui.Show(func() bool { return bar.Get() >= 0.5 }, func() {
 		ui.Box().Style(s.Width(func() s.Length { return s.Px(bar.Get()) }), s.Overflow(s.Clip)).Children(func() {
 			ui.Show(func() bool { return itemFn() != nil }, func() {
@@ -682,7 +683,7 @@ type trackStateDisp struct {
 	col  s.Color
 }
 
-func trackStateDisplay(k *Tokens, it *domain.JobItem) trackStateDisp {
+func trackStateDisplay(k *Ink, it *domain.JobItem) trackStateDisp {
 	switch it.Status {
 	case domain.ItemCompleted:
 		if it.ALACDamage.HasDamage() {
@@ -715,7 +716,7 @@ func trackStateDisplay(k *Tokens, it *domain.JobItem) trackStateDisp {
 	}
 }
 
-func trackState(k *Tokens, it *domain.JobItem) {
+func trackState(k *Ink, it *domain.JobItem) {
 	d := trackStateDisplay(k, it)
 	ui.Icon(d.ic).Style(s.FontSize(13), s.TextColor(d.col))
 	ui.Text(d.text).Style(s.FontSize(12), s.FontWeight(600), s.FontFeatures("tnum"), s.TextColor(d.col), s.SingleLine(true))
@@ -739,7 +740,7 @@ type activityEntry struct {
 	ev  store.Activity
 }
 
-func (a *App) activity(k *Tokens, jobID string, width func() float32) {
+func (a *App) activity(k *Ink, jobID string, width func() float32) {
 	st := a.activityListState(jobID)
 	curJob := func() *store.Job {
 		if j := a.Store.Detail(); j != nil && j.ID == jobID {
@@ -792,6 +793,7 @@ func (a *App) activity(k *Tokens, jobID string, width func() float32) {
 				})
 			}).RowStyle(s.Width(s.Fill)).EstimatedRowHeight(36)
 			listEl := list.Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0)).Key("activity").TrackScroll(st)
+			a.bindScrollbar(listEl)
 			a.watchScroll("activity", st)
 			a.fadeEdges(listEl, st)
 		})
@@ -830,4 +832,4 @@ func revealLabel() string {
 // the ground, and detailGround the color that makes.
 const detailInk = 0.72
 
-func detailGround(k *Tokens) s.Color { return k.Ground.Mix(k.Ink, detailInk) }
+func detailGround(k *Ink) s.Color { return k.DetailGround }

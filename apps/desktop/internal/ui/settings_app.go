@@ -21,7 +21,7 @@ import (
 // button, since applying it connects again; the other mode opens the setup
 // screen.
 
-func (a *App) connectionSettings(k *Tokens) {
+func (a *App) connectionSettings(k *Ink) {
 	c := ui.Current()
 	f := &a.set
 	d := &f.draft
@@ -220,7 +220,7 @@ func (a *App) runTest(addr string, now time.Time) {
 	})
 }
 
-func (a *App) checkList(k *Tokens, checks []mode.Check) {
+func (a *App) checkList(k *Ink, checks []mode.Check) {
 	allOK := true
 	for _, ch := range checks {
 		allOK = allOK && ch.OK
@@ -251,7 +251,7 @@ func (a *App) checkList(k *Tokens, checks []mode.Check) {
 	})
 }
 
-func (a *App) appearanceSettings(k *Tokens) {
+func (a *App) appearanceSettings(k *Ink) {
 	f := &a.set
 	f.ensureSignals()
 	ui.Watch(func() int {
@@ -316,7 +316,7 @@ func languageChoices() []languageChoice {
 	}
 }
 
-func (a *App) languageSettingRow(k *Tokens) {
+func (a *App) languageSettingRow(k *Ink) {
 	choices := languageChoices()
 	resolveLabel := func() string {
 		chosen := ""
@@ -415,7 +415,7 @@ func (a *App) languageSettingRow(k *Tokens) {
 	})
 }
 
-func (a *App) aboutSettings(k *Tokens) {
+func (a *App) aboutSettings(k *Ink) {
 	info := buildinfo.Get()
 	ver := updater.DisplayVersion(info.Version)
 	if a.Updater != nil && a.Updater.Current != "" {

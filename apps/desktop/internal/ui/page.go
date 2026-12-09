@@ -202,7 +202,7 @@ func (a *App) pageMotion() (string, Palette) {
 // palette, four figures and, while a run holds the page, its bar, and what
 // can be done; the lower panel lists the songs, with the run's activity
 // beside them.
-func (a *App) albumScreen(k *Tokens, _ float32) {
+func (a *App) albumScreen(k *Ink, _ float32) {
 	a.ensureSignals()
 	c := ui.Current()
 	a.attachCtx(c)
@@ -239,7 +239,7 @@ func (a *App) albumScreen(k *Tokens, _ float32) {
 	hcLive := newHeroColorsLive(func() heroColors {
 		_ = a.sig.rev.Get()
 		_ = a.sig.fly.Get()
-		return heroColorsFor(a.pagePalette(), k)
+		return heroColorsFor(a.pagePalette(), a.rawTokens(c))
 	})
 
 	layoutFn := func() heroLayout {
@@ -317,7 +317,7 @@ func (a *App) albumScreen(k *Tokens, _ float32) {
 					return heroSpec{live: &hcLive}
 				}
 				pal := a.pagePalette()
-				hc := heroColorsFor(pal, k)
+				hc := heroColorsFor(pal, a.rawTokens(c))
 				return a.pageHead(k, ui.Untrack(layoutFn), p, j, pal, hc, &hcLive)
 			}
 			coverFn := func(size float32) ui.Element {
@@ -368,7 +368,7 @@ func (a *App) placeCover(el ui.Element) widgets.Placement {
 // pageBand renders the four stat figures and optional progress bar under the
 // hero title, retaining each stat slot so unchanged figures stay steady across
 // SearchReady while changed figures fade in cleanly.
-func (a *App) pageBand(k *Tokens, layoutFn func() heroLayout, hcLive *heroColorsLive) {
+func (a *App) pageBand(k *Ink, layoutFn func() heroLayout, hcLive *heroColorsLive) {
 	s := a.Store
 	l0 := ui.Untrack(layoutFn)
 	figsFn := func() []figure {
@@ -506,7 +506,7 @@ func (a *App) pageBand(k *Tokens, layoutFn func() heroLayout, hcLive *heroColors
 // what its run holds; the run's cover, which stays while the album is read
 // under another address of the same picture. Its kicker is the type alone;
 // the four figures are pageFigures.
-func (a *App) pageHead(k *Tokens, l heroLayout, p *store.AlbumPage, j *store.Job, pal Palette, hc heroColors, hcLive *heroColorsLive) heroSpec {
+func (a *App) pageHead(k *Ink, l heroLayout, p *store.AlbumPage, j *store.Job, pal Palette, hc heroColors, hcLive *heroColorsLive) heroSpec {
 	album := p.ID != ""
 	f := albumOf(p)
 	h := heroSpec{colors: hc, live: hcLive}
@@ -863,7 +863,7 @@ func (a *App) regionFigure(l heroLayout, sf string) figure {
 // again once it is whole; and, while a run of it is in the store, that
 // run's folder, cancel or retry, and delete once it ended. They act only
 // while live: the page going out shows them as they were.
-func (a *App) pageActions(k *Tokens, p *store.AlbumPage, j *store.Job, hc heroColors, live bool) {
+func (a *App) pageActions(k *Ink, p *store.AlbumPage, j *store.Job, hc heroColors, live bool) {
 	c := ui.Current()
 	s := a.Store
 	h := p.Hit
@@ -1023,7 +1023,7 @@ func (a *App) pageActions(k *Tokens, p *store.AlbumPage, j *store.Job, hc heroCo
 
 // titleActionsBar mounts the album page's title bar buttons inside a keyed
 // ui.DynamicOn so 30 Hz download progress ticks never rebuild the buttons.
-func (a *App) titleActionsBar(k *Tokens, liveFn func() bool) {
+func (a *App) titleActionsBar(k *Ink, liveFn func() bool) {
 	c := ui.Current()
 	type actionsKey struct {
 		show         bool
@@ -1043,6 +1043,7 @@ func (a *App) titleActionsBar(k *Tokens, liveFn func() bool) {
 		mark         store.MarkState
 		titleCol     style.Color
 		inkCol       style.Color
+		dark         bool
 	}
 	ui.DynamicOn(func() actionsKey {
 		_ = a.sig.rev.Get()
@@ -1060,7 +1061,8 @@ func (a *App) titleActionsBar(k *Tokens, liveFn func() bool) {
 		copied := link != "" && a.copiedURL == link && !a.copiedAt.IsZero() && c.Now().Sub(a.copiedAt) < 1500*time.Millisecond
 		since, starting := s.Search.Starting[store.HitKey(h)]
 		wait := p.ID != "" && a.waited(starting, since)
-		hc := heroColorsFor(a.pagePalette(), k)
+		dark := a.isDark(c)
+		hc := heroColorsFor(a.pagePalette(), rawTokensFor(dark))
 		ak := actionsKey{
 			show:     true,
 			live:     live,
@@ -1072,6 +1074,7 @@ func (a *App) titleActionsBar(k *Tokens, liveFn func() bool) {
 			wait:     wait,
 			titleCol: hc.title,
 			inkCol:   hc.ink,
+			dark:     dark,
 		}
 		if j != nil {
 			ak.jobID = j.ID
@@ -1089,19 +1092,19 @@ func (a *App) titleActionsBar(k *Tokens, liveFn func() bool) {
 		if !ak.show {
 			return
 		}
-		a.titleActions(k, ak.live)
+		a.titleActions(k, ak.live, ak.dark)
 	})
 }
 
 // titleActions are the album page's buttons in the title bar, while the
 // page shows.
-func (a *App) titleActions(k *Tokens, live bool) {
+func (a *App) titleActions(k *Ink, live, dark bool) {
 	s := a.Store
 	p, j := &s.Search.Album, s.Detail()
 	if p.ID == "" && j == nil {
 		return
 	}
-	hc := heroColorsFor(a.pagePalette(), k)
+	hc := heroColorsFor(a.pagePalette(), rawTokensFor(dark))
 	a.pageActions(k, p, j, hc, live)
 }
 

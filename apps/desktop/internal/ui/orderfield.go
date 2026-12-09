@@ -248,7 +248,7 @@ func moveCodec(on, off []string, v string, by, least int) ([]string, []string, b
 // top, and below them the rest. A row drags to its place in either block,
 // or moves with the keyboard; a change applies once it lands, and a drag
 // let go outside the list, or given up with Escape, changes nothing.
-func (a *App) orderField(k *Tokens, f *configField, locked func() bool) {
+func (a *App) orderField(k *Ink, f *configField, locked func() bool) {
 	c := ui.Current()
 	d := &a.set.order
 	d.ensureSignals()
@@ -394,7 +394,7 @@ func (a *App) orderField(k *Tokens, f *configField, locked func() bool) {
 
 // codecRow is the row of codec v inside the list box.
 func (a *App) codecRow(
-	k *Tokens,
+	k *Ink,
 	f *configField,
 	box ui.Element,
 	label, v string,
@@ -705,7 +705,7 @@ func (a *App) bindOrderRoot(root ui.Element) {
 // dragged. MyGo 1.0 multiplies dragger.paint's 0.75 opacity by the source
 // element's own Opacity (0), so the lifted copy is rendered here at the
 // window root while the stationary row remains invisible in place.
-func (a *App) codecDragGhost(k *Tokens) {
+func (a *App) codecDragGhost(k *Ink) {
 	d := &a.set.order
 	d.ensureSignals()
 	ui.Show(func() bool {

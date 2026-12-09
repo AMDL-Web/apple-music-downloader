@@ -16,7 +16,7 @@ import (
 // right of the group tabs, once the logged-in accounts serve two or more:
 // two regions side by side as one pill track, more in a pill that opens a
 // menu, both as tall as the tabs. With one region it draws nothing.
-func (a *App) searchRegion(k *Tokens) {
+func (a *App) searchRegion(k *Ink) {
 	s := a.Store
 	ui.DynamicOn(func() string {
 		_ = a.sig.rev.Get()
@@ -70,7 +70,7 @@ func (a *App) searchRegion(k *Tokens) {
 
 // regionMenu is the chosen region in a pill like a tab that opens a scrollable
 // list of storefronts, keeping built-in logged-in account regions first.
-func regionMenu(k *Tokens, sel *ui.Signal[int], regions, labels []string) {
+func regionMenu(k *Ink, sel *ui.Signal[int], regions, labels []string) {
 	cur := ui.NewSignal(labels[sel.Peek()])
 	ui.Watch(sel.Get, func(idx, _ int) {
 		if idx >= 0 && idx < len(labels) && cur.Peek() != labels[idx] {

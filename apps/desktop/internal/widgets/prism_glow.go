@@ -106,22 +106,14 @@ var (
 
 // ShowPrismBackdrop renders an asymmetric, slowly flowing four-color ambient
 // wash over ground using AMDL's icon palette. Motion pauses automatically when
-// the window is hidden or macOS Reduce Motion is enabled.
-func ShowPrismBackdrop(ground s.Color, dark bool, flat bool) {
+// the window is hidden or macOS Reduce Motion is enabled, and light/dark tint
+// weights follow the painter's active theme live without rebuilding the node.
+func ShowPrismBackdrop(ground s.Color, flat bool) {
 	if flat {
 		return
 	}
 	c := ui.Current()
 	hidden := c.WindowHidden()
-
-	aRose, aIndigo, aAmber, aMint := float32(0.18), float32(0.20), float32(0.12), float32(0.15)
-	if !dark {
-		aRose, aIndigo, aAmber, aMint = 0.13, 0.14, 0.11, 0.11
-	}
-	c0 := IconRose.Alpha(aRose)
-	c1 := IconIndigo.Alpha(aIndigo)
-	c2 := IconAmber.Alpha(aAmber)
-	c3 := IconMint.Alpha(aMint)
 
 	const initialPhase = float32(2.4)
 	phase := initialPhase
@@ -133,12 +125,17 @@ func ShowPrismBackdrop(ground s.Color, dark bool, flat bool) {
 		if r.W <= 0 || r.H <= 0 {
 			return
 		}
+		th := p.Theme()
+		aRose, aIndigo, aAmber, aMint := float32(0.18), float32(0.20), float32(0.12), float32(0.15)
+		if !th.Dark {
+			aRose, aIndigo, aAmber, aMint = 0.13, 0.14, 0.11, 0.11
+		}
 		v := prismGlow.NewValues()
-		setColor(v, prismGround, ground)
-		setColor(v, prismC0, c0)
-		setColor(v, prismC1, c1)
-		setColor(v, prismC2, c2)
-		setColor(v, prismC3, c3)
+		setColor(v, prismGround, th.Resolve(ground))
+		setColor(v, prismC0, IconRose.Alpha(aRose))
+		setColor(v, prismC1, IconIndigo.Alpha(aIndigo))
+		setColor(v, prismC2, IconAmber.Alpha(aAmber))
+		setColor(v, prismC3, IconMint.Alpha(aMint))
 		v.Vec2(prismSize, r.W, r.H).Float(prismTime, phase)
 		prismGlow.Draw(p, r, shader.Options{Values: v})
 	})

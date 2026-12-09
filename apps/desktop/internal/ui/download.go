@@ -141,7 +141,7 @@ func (a *App) start(d *downloadAsk) {
 
 // downloadSheet asks what download waits on: its quality, or whether to
 // replace the files on disk, or both in one sheet.
-func (a *App) downloadSheet(k *Tokens) {
+func (a *App) downloadSheet(k *Ink) {
 	a.ensureSignals()
 	ui.Watch(a.sig.downloadOpen.Get, func(open, _ bool) {
 		if !open {

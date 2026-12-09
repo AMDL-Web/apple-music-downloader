@@ -1,7 +1,11 @@
 package ui
 
 import (
+	"fmt"
+	"regexp"
+	"strconv"
 	"testing"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -210,5 +214,135 @@ func TestSystemThemeFollowsDarkModeChanges(t *testing.T) {
 	tt.SetDark(false)
 	if lum := pixelLum(); lum < 0.7 {
 		t.Fatalf("returned to system theme after SetDark(false) rendered dark ground (lum=%.3f)", lum)
+	}
+}
+
+var tokenFieldRE = regexp.MustCompile(`token:(\d+)`)
+
+func lightDarkSlot(c s.Color) int {
+	m := tokenFieldRE.FindStringSubmatch(fmt.Sprintf("%+v", c))
+	if len(m) != 2 {
+		return -1
+	}
+	n, _ := strconv.Atoi(m[1])
+	return n
+}
+
+// TestLightDarkSlotsStayBoundedAcrossFlightsAndThemeSwitches verifies that
+// adaptiveInk stays well below MyGo's 224-pair LightDark cap and that repeated
+// album flights + theme flips never allocate new LightDark pairs per frame.
+func TestLightDarkSlotsStayBoundedAcrossFlightsAndThemeSwitches(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	// Verify adaptiveInk avoids style.Palette tokens (which dim on inactive
+	// windows and mix as black) and uses LightDark pairs well under 224.
+	if adaptiveInk.Accent.Token() != 0 || adaptiveInk.AccentSoft.Token() != 0 {
+		t.Fatalf("adaptiveInk must not use style.Palette tokens (Accent.Token=%d, AccentSoft.Token=%d)",
+			adaptiveInk.Accent.Token(), adaptiveInk.AccentSoft.Token())
+	}
+	if !adaptiveInk.Accent.Themed() || !adaptiveInk.Ground.Themed() || !adaptiveInk.TrackPressed.Themed() {
+		t.Fatalf("adaptiveInk fields must be themed LightDark pairs")
+	}
+
+	probeBefore := s.LightDark(s.RGB(1, 2, 3), s.RGB(4, 5, 6))
+	if !probeBefore.Themed() {
+		t.Fatal("LightDark pair table already exhausted before test")
+	}
+	slotBefore := lightDarkSlot(probeBefore)
+
+	a, run := demoApp(t)
+	a.PageMotion = true
+	run(func() bool { return a.Store.Loaded })
+	tt := ui.NewTester(a.View, 1280, 800)
+	t.Cleanup(tt.Close)
+	a.Go(ScreenQueue)
+	tt.Frame()
+	if len(a.Store.Jobs) == 0 {
+		t.Fatal("demoApp has no jobs")
+	}
+	jobID := a.Store.Jobs[0].ID
+
+	// Run 50 flight + theme flip cycles exercising per-frame mixResolved paths.
+	for i := range 50 {
+		a.OpenJob(jobID)
+		tt.Frame()
+		tt.Advance(60 * time.Millisecond)
+		tt.Frame()
+		if i%2 == 0 {
+			a.Theme = "light"
+			a.Sync()
+			tt.SetDark(false)
+		} else {
+			a.Theme = "dark"
+			a.Sync()
+			tt.SetDark(true)
+		}
+		tt.Advance(120 * time.Millisecond)
+		tt.Frame()
+		a.Back()
+		tt.Frame()
+		tt.Advance(400 * time.Millisecond)
+		tt.Frame()
+	}
+
+	probeAfter := s.LightDark(s.RGB(7, 8, 9), s.RGB(10, 11, 12))
+	if !probeAfter.Themed() {
+		t.Fatal("LightDark 224-pair table exhausted after 50 flights + theme flips")
+	}
+	slotAfter := lightDarkSlot(probeAfter)
+	if leaked := slotAfter - slotBefore - 1; leaked > 0 {
+		t.Errorf("50 flights + theme flips allocated %d unexpected LightDark slots (before=%d after=%d)",
+			leaked, slotBefore, slotAfter)
+	}
+}
+
+// TestScrollbarFadeDoesNotCallSetTheme verifies that overlay scrollbar fade-out
+// updates only scroll containers via Element.ScrollbarStyle without re-invoking
+// window-wide SetTheme or waking darkMemo.
+func TestScrollbarFadeDoesNotCallSetTheme(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, run := demoApp(t)
+	a.ScrollbarsAlways = false
+	run(func() bool { return a.Store.Loaded })
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	t.Cleanup(tt.Close)
+	tt.SetReduceMotion(true)
+	a.GoSettings("quality")
+	tt.Frame()
+	run(func() bool { return a.Store.Config.Values != nil })
+	settleTester(tt)
+
+	appliedBefore := a.appliedThemes[a.uiCtx()]
+	darkRuns := 0
+	dm := a.darkMemos[a.uiCtx()]
+	if dm == nil {
+		t.Fatal("darkMemo not registered on View context")
+	}
+	// Trigger scroll and advance through hold + full 250ms fade-out.
+	tt.Scroll(ui.Point{X: 700, Y: 400}, 0, 80)
+	tt.Frame()
+	if a.sig.scrollAlpha.Peek() <= 0 {
+		t.Errorf("expected scrollAlpha > 0 during scroll hold, got %.2f", a.sig.scrollAlpha.Peek())
+	}
+	darkBefore := dm.Peek()
+	for range 25 {
+		tt.Advance(50 * time.Millisecond)
+		tt.Frame()
+		if dm.Peek() != darkBefore {
+			darkRuns++
+		}
+	}
+	if a.sig.scrollAlpha.Peek() != 0 {
+		t.Errorf("expected scrollAlpha to fade back to 0, got %.2f", a.sig.scrollAlpha.Peek())
+	}
+	if a.appliedThemes[a.uiCtx()] != appliedBefore {
+		t.Errorf("scrollbar fade mutated appliedThemes: before=%+v after=%+v", appliedBefore, a.appliedThemes[a.uiCtx()])
+	}
+	if darkRuns != 0 {
+		t.Errorf("darkMemo flipped %d times during scrollbar fade", darkRuns)
 	}
 }

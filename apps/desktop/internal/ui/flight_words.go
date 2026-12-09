@@ -126,7 +126,7 @@ func wordMorph(src flightSrc, span ui.Span, dst ui.Rect) (*wordFlight, bool) {
 // drawWords mounts the retained word elements of a title morphing word by word
 // once and animates each word smoothly via GPU LivePose and TextColor without
 // rebuilding or re-shaping text on every flight frame.
-func drawWords(part flightPart, initW *wordFlight, initSrc flightSrc, stateFn func() (*wordFlight, flightSrc, flightText, ui.Rect, float32)) {
+func drawWords(part flightPart, initW *wordFlight, initSrc flightSrc, darkFn func() bool, stateFn func() (*wordFlight, flightSrc, flightText, ui.Rect, float32)) {
 	for i := range initW.src {
 		idx := i
 		word := strings.TrimRight(initW.src[i].text, " ")
@@ -137,7 +137,7 @@ func drawWords(part flightPart, initW *wordFlight, initSrc flightSrc, stateFn fu
 			style.Top(0),
 			style.TextColor(func() style.Color {
 				_, src, dst, _, t := stateFn()
-				return src.color.Mix(dst.color, t)
+				return mixResolved(src.color, dst.color, t, darkFn())
 			}),
 			ui.LivePose(func() style.Transform {
 				w, src, dst, o, t := stateFn()

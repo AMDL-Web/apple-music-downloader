@@ -25,7 +25,7 @@ type queueClearAsk struct {
 
 // clearMenuButton renders the Queue toolbar's Clear popover menu button when
 // there is at least one queued, running, or historical entry to clear.
-func (a *App) clearMenuButton(k *Tokens, compact func() bool) {
+func (a *App) clearMenuButton(k *Ink, compact func() bool) {
 	ui.Show(func() bool {
 		_ = a.sig.rev.Get()
 		counts := a.Store.QueueClearCounts()
@@ -96,7 +96,7 @@ func (a *App) askClear(ask queueClearAsk) {
 
 // clearDialog confirms a bulk queue or history clear action; files on disk
 // are never deleted.
-func (a *App) clearDialog(k *Tokens) {
+func (a *App) clearDialog(k *Ink) {
 	a.ensureSignals()
 	ui.Watch(a.sig.clearOpen.Get, func(open, _ bool) {
 		if !open {

@@ -163,7 +163,7 @@ func (a *App) upNextJobs() (running []*store.Job, order []string, byID map[strin
 // upNext is the jobs that run and those that wait, in the order they will
 // run: the running ones first, which stay put, then the queued, which drag
 // to another place, or move with Option-Up and Option-Down.
-func (a *App) upNext(k *Tokens, compact func() bool) {
+func (a *App) upNext(k *Ink, compact func() bool) {
 	d := &a.qd
 	d.ensureSignals()
 	d.compact = compact
@@ -282,7 +282,7 @@ func (a *App) upNext(k *Tokens, compact func() bool) {
 
 // queuedRow makes row, a queued job's row below running ones, a row that
 // drags and moves with the keyboard.
-func (a *App) queuedRow(k *Tokens, row ui.Element, id string) {
+func (a *App) queuedRow(k *Ink, row ui.Element, id string) {
 	c := ui.Current()
 	s, d := a.Store, &a.qd
 
@@ -533,7 +533,7 @@ func (a *App) bindQueueRoot(root ui.Element) {
 
 // queueDragGhost paints the lifted floating copy of the queued job currently
 // being dragged while its stationary row stays hidden in place.
-func (a *App) queueDragGhost(k *Tokens) {
+func (a *App) queueDragGhost(k *Ink) {
 	d := &a.qd
 	d.ensureSignals()
 	ui.Show(func() bool {
@@ -589,6 +589,7 @@ func (a *App) queueDragGhost(k *Tokens) {
 				})
 			})
 			ui.Column().Style(style.Width(220), style.Gap(6)).Children(func() {
+				c := ui.Current()
 				widgets.ShowAlbumBar("ghost-bar", func() widgets.AlbumBar {
 					_ = a.sig.rev.Get()
 					j := curJob()
@@ -599,7 +600,7 @@ func (a *App) queueDragGhost(k *Tokens) {
 						Skipped:   k.Skip,
 						Failed:    k.Bad,
 						Cancelled: k.Muted,
-						Working:   AccentFor(jobPalette(j, false), k),
+						Working:   AccentFor(jobPalette(j, false), a.rawTokens(c)),
 						Live:      k.Fg.Alpha(0.32),
 						Track:     k.Track,
 						Still:     true,

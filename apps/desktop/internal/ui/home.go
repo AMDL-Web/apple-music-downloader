@@ -47,7 +47,7 @@ const (
 // bar that starts the links floating over them, laid out in page, the width
 // the sidebar leaves. Empty, the field waits at the page's optical center;
 // the first character docks it at the top.
-func (a *App) home(k *Tokens, page func() float32) {
+func (a *App) home(k *Ink, page func() float32) {
 	a.ensureSignals()
 	c := ui.Current()
 	s := a.Store
@@ -277,7 +277,7 @@ func (a *App) dockMotion() style.Attr {
 // the links, and Down moves keyboard focus into the results grid while
 // Left/Right edit text normally. It grows with its text, and its bottom
 // edge drags it taller or shorter.
-func (a *App) homeField(k *Tokens, width func() float32) {
+func (a *App) homeField(k *Ink, width func() float32) {
 	c := ui.Current()
 	s := a.Store
 	o := &s.Omni
@@ -318,10 +318,7 @@ func (a *App) homeField(k *Tokens, width func() float32) {
 		return min(max(d, fieldHeight), tallest())
 	}
 
-	shade, deep := style.RGBA(0, 0, 0, 0.32), style.RGBA(0, 0, 0, 0.45)
-	if !k.Dark {
-		shade, deep = style.RGBA(20, 22, 34, 0.12), style.RGBA(20, 22, 34, 0.18)
-	}
+	shade, deep := k.HomeShadowRest, k.HomeShadowLift
 
 	// Links dragged over the window land here: the field rises to them.
 	lift := ui.Box().Style(

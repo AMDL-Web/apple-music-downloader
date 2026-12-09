@@ -15,7 +15,7 @@ import (
 
 // updatesSettings is Settings → Updates: the app's version, manual check and
 // install controls, and the user's automatic update preferences.
-func (a *App) updatesSettings(k *Tokens) {
+func (a *App) updatesSettings(k *Ink) {
 	c := ui.Current()
 	u := a.Updater
 	type updateCardKey struct {
@@ -202,7 +202,7 @@ func (a *App) updatesSettings(k *Tokens) {
 	})
 }
 
-func (a *App) updateStatusCard(k *Tokens, u *updater.Updater) {
+func (a *App) updateStatusCard(k *Ink, u *updater.Updater) {
 	c := ui.Current()
 	version := buildinfo.Get().Version
 	if u != nil && u.Current != "" {
@@ -380,7 +380,7 @@ const (
 	updateGlyphBad
 )
 
-func updateRow(k *Tokens, kind updateGlyphKind, title, status string, action func()) {
+func updateRow(k *Ink, kind updateGlyphKind, title, status string, action func()) {
 	var statusFn func() string
 	if status != "" {
 		statusFn = func() string { return status }
@@ -388,7 +388,7 @@ func updateRow(k *Tokens, kind updateGlyphKind, title, status string, action fun
 	updateRowFn(k, kind, title, statusFn, action)
 }
 
-func updateRowFn(k *Tokens, kind updateGlyphKind, title string, statusFn func() string, action func()) {
+func updateRowFn(k *Ink, kind updateGlyphKind, title string, statusFn func() string, action func()) {
 	ui.Row().Style(style.Padding(12, 16), style.Gap(12), style.Align(style.Center)).Children(func() {
 		box := ui.Box().Style(style.Width(20), style.Height(20), style.Radius(radiusFull), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true))
 		switch kind {

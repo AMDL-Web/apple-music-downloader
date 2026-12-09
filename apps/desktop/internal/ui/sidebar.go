@@ -29,7 +29,7 @@ import (
 // ground, and what sits on it fills with neutral washes (Wash, Track)
 // that darken or lighten it rather than cover it. Secondary text is Muted,
 // not Faint, to read over the material's darkest and lightest.
-func (a *App) sidebar(k *Tokens, vib ui.Reader[bool], side *ui.Animated) {
+func (a *App) sidebar(k *Ink, vib ui.Reader[bool], side *ui.Animated) {
 	c := ui.Current()
 	bar := c.TitleBar()
 	ui.Show(func() bool { return side.Get() >= 0.5 }, func() {
@@ -43,7 +43,7 @@ func (a *App) sidebar(k *Tokens, vib ui.Reader[bool], side *ui.Animated) {
 				style.BorderColor(k.Line), style.BorderWidth(0, 1, 0, 0),
 				style.Dynamic(func() style.Attr {
 					if !vib.Get() || a.sig.opaque.Get() {
-						return style.Background(k.Ground.Mix(k.Raise, 0.55))
+						return style.Background(k.SidebarBg)
 					}
 					return style.Attr{}
 				}),
@@ -113,7 +113,7 @@ const toggleSize = 28
 // sidebarToggle is the sidebar button. It floats over the window's top-left
 // corner beside the traffic lights, so it stays put while the sidebar
 // opens and closes under it, as the system apps' does.
-func (a *App) sidebarToggle(k *Tokens) {
+func (a *App) sidebarToggle(k *Ink) {
 	c := ui.Current()
 	bar := c.TitleBar()
 	labelFn := func() string {
@@ -138,7 +138,7 @@ func (a *App) sidebarToggle(k *Tokens) {
 		style.Left(func() style.Length { return style.Px(toggleLeft(bar.Get())) }),
 		style.Top(func() style.Length { return style.Px((controlsBand(bar.Get()) - toggleSize) / 2) }),
 		style.Hover(style.Background(k.Track)),
-		style.Pressed(style.Background(k.Track.Mix(k.Fg, 0.08))),
+		style.Pressed(style.Background(k.TrackPressed)),
 		style.Cursor(style.CursorPointer),
 	)
 	b.OnClick(func() {
@@ -205,7 +205,7 @@ func countText(n int) string {
 
 // navItem is a section of the sidebar: its icon bare, as Settings' own
 // navigation draws them, and its reading.
-func (a *App) navItem(k *Tokens, s Screen, ic *ui.SVG, key, name string, reading func() string) {
+func (a *App) navItem(k *Ink, s Screen, ic *ui.SVG, key, name string, reading func() string) {
 	isOn := func() bool {
 		_ = a.sig.screen.Get()
 		return a.navScreen() == s
@@ -218,12 +218,12 @@ func (a *App) navItem(k *Tokens, s Screen, ic *ui.SVG, key, name string, reading
 			if isOn() {
 				return style.Of(
 					style.Background(k.Track),
-					style.Pressed(style.Background(k.Track.Mix(k.Fg, 0.08))),
+					style.Pressed(style.Background(k.TrackPressed)),
 				)
 			}
 			return style.Of(
 				style.Hover(style.Background(k.Wash)),
-				style.Pressed(style.Background(k.Track.Mix(k.Fg, 0.08))),
+				style.Pressed(style.Background(k.TrackPressed)),
 			)
 		}),
 	)
@@ -267,7 +267,7 @@ type serverStatus struct {
 	fg, soft   style.Color
 }
 
-func (a *App) serverState(k *Tokens) serverStatus {
+func (a *App) serverState(k *Ink) serverStatus {
 	st := serverStatus{icon: icServer, word: locales.SidebarLive(), tone: toneOK}
 	switch a.Settings.Mode {
 	case mode.Remote:
@@ -310,7 +310,7 @@ func (a *App) serverState(k *Tokens) serverStatus {
 // updateSlot shows a compact card above the connection card when an
 // unskipped desktop update is available or installed and waiting for a
 // restart. Clicking opens Settings → Updates.
-func (a *App) updateSlot(k *Tokens) {
+func (a *App) updateSlot(k *Ink) {
 	type updateKey struct {
 		title string
 		sub   string
@@ -375,7 +375,7 @@ func (a *App) updateSlot(k *Tokens) {
 // serverCard says where downloads run and whether that place answers; it
 // opens Settings at the connection, and shows selected while Settings is
 // up, as the sidebar's way there.
-func (a *App) serverCard(k *Tokens) {
+func (a *App) serverCard(k *Ink) {
 	stateFn := func() serverStatus {
 		_ = a.sig.rev.Get()
 		return a.serverState(k)
@@ -437,7 +437,7 @@ const nowHeight, nowGap = 56, 8
 // sidebar's foot (MyGo 云音乐's now-playing card). It opens as a download
 // starts and closes after the last one, showing the job it last showed
 // while it closes.
-func (a *App) nowSlot(k *Tokens) {
+func (a *App) nowSlot(k *Ink) {
 	nowJob := ui.NewSignal(a.Store.Now())
 	if j := nowJob.Peek(); j != nil {
 		a.nowShown = j
@@ -496,7 +496,7 @@ func (a *App) nowSlot(k *Tokens) {
 	})
 }
 
-func (a *App) nowCard(k *Tokens, j *store.Job) {
+func (a *App) nowCard(k *Ink, j *store.Job) {
 	c := ui.Current()
 	card := ui.ButtonBase().Key("now").Style(style.Height(nowHeight), style.Padding(8), style.Gap(10), style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer)).Label(locales.SidebarDownloadingNow())
 	paintSideFill(card, k, k.Wash, k.Track)
@@ -544,7 +544,7 @@ func (a *App) nowCard(k *Tokens, j *store.Job) {
 				}
 				pal := jobPalette(cur, false)
 				al, resolving := a.jobAlbum(cur)
-				return widgets.AlbumBar{Album: al, Completed: k.OK, Skipped: k.Skip, Failed: k.Bad, Cancelled: k.Muted, Working: AccentFor(pal, k),
+				return widgets.AlbumBar{Album: al, Completed: k.OK, Skipped: k.Skip, Failed: k.Bad, Cancelled: k.Muted, Working: AccentFor(pal, a.rawTokens(c)),
 					Live: k.Fg.Alpha(0.32), Track: k.Track, Resolving: resolving, Still: a.scrolling(), Height: 3}
 			})
 		})
@@ -554,6 +554,6 @@ func (a *App) nowCard(k *Tokens, j *store.Job) {
 // paintSideFill paints a sidebar row or card's resting, hover, and pressed
 // fills in a Draw callback so pointer movement across sidebar items takes
 // MyGo's paint-only fast path without rebuilding the whole view.
-func paintSideFill(b ui.Element, k *Tokens, rest, hover style.Color) {
-	paintHoverBg(b, rest, hover, k.Track.Mix(k.Fg, 0.08), radiusControl)
+func paintSideFill(b ui.Element, k *Ink, rest, hover style.Color) {
+	paintHoverBg(b, rest, hover, k.TrackPressed, radiusControl)
 }

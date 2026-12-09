@@ -123,7 +123,7 @@ func (a *App) hitByKey(hits []client.SearchHit, target string) (client.SearchHit
 // Only hits that are whole, all there are, take tiles down to fit one row
 // (tileSize): a first page that would fit one row grows to the columns'
 // size when the next arrives, as its tiles move to their places.
-func (a *App) tileGrid(k *Tokens, key string, hits func() []client.SearchHit, whole func() bool, width func() float32, inArtistLayer bool) {
+func (a *App) tileGrid(k *Ink, key string, hits func() []client.SearchHit, whole func() bool, width func() float32, inArtistLayer bool) {
 	sizeFn := func() float32 {
 		xs := hits()
 		count := 0
@@ -153,7 +153,7 @@ func (a *App) tileGrid(k *Tokens, key string, hits func() []client.SearchHit, wh
 // and a playlist's downloads it, or opens the download a mark names; both
 // carry the best quality and one control, which downloads it or says it is
 // in the queue or the library (tileControl). An artist's opens its albums.
-func (a *App) hitTile(k *Tokens, h client.SearchHit, key string, size func() float32, inArtistLayer bool) {
+func (a *App) hitTile(k *Ink, h client.SearchHit, key string, size func() float32, inArtistLayer bool) {
 	hk, from := a.hitKey(h), a.hitFrom(h)
 	round := h.Type == "artist"
 	radius := float32(radiusCover)
@@ -294,7 +294,7 @@ func tileTitle(name string, lines int) ui.Element {
 }
 
 // qualityHint is a tile's glass pill of its best quality.
-func qualityHint(k *Tokens, s string) ui.Element {
+func qualityHint(k *Ink, s string) ui.Element {
 	return ui.Row().Style(mygostyle.Height(22), mygostyle.Padding(0, 8, 0, 8), mygostyle.Radius(radiusInner), mygostyle.Align(mygostyle.Center)).Material(glass.Glass{}).
 		Children(func() { hintText(s, k.Fg) })
 }
@@ -317,7 +317,7 @@ type tileControlKey struct {
 // queue's mark while a download of the album runs, which opens its page;
 // the library's check, which turns into a download button while pointed at,
 // to fetch the tracks missing from disk (those on disk are skipped).
-func (a *App) tileControlReactive(k *Tokens, h client.SearchHit, shown func() bool) {
+func (a *App) tileControlReactive(k *Ink, h client.SearchHit, shown func() bool) {
 	s := a.Store
 	hk, from := a.hitKey(h), a.hitFrom(h)
 
@@ -627,7 +627,7 @@ func (m markLook) copy() ui.Element {
 }
 
 // songGrid lays songs out as cards, rows filling width.
-func (a *App) songGrid(k *Tokens, hits func() []client.SearchHit, width func() float32, inArtistLayer bool) {
+func (a *App) songGrid(k *Ink, hits func() []client.SearchHit, width func() float32, inArtistLayer bool) {
 	cw := func() float32 {
 		w := width()
 		return gridCellWidth(w, songGap, songColumns(w))
@@ -650,7 +650,7 @@ func (a *App) songGrid(k *Tokens, hits func() []client.SearchHit, width func() f
 
 // songCard is a song: its cover, title, artist and album, and its mark or
 // download button.
-func (a *App) songCard(k *Tokens, h client.SearchHit, key string, width func() float32, inArtistLayer bool) {
+func (a *App) songCard(k *Ink, h client.SearchHit, key string, width func() float32, inArtistLayer bool) {
 	s := a.Store
 	hk := a.hitKey(h)
 	isSelected := func() bool {
@@ -834,7 +834,7 @@ func (a *App) songCard(k *Tokens, h client.SearchHit, key string, width func() f
 	})
 }
 
-func explicitBadge(k *Tokens) ui.Element {
+func explicitBadge(k *Ink) ui.Element {
 	return ui.Box().Style(
 		mygostyle.Width(15), mygostyle.Height(15),
 		mygostyle.Radius(radiusInner), mygostyle.Background(k.Faint.Alpha(0.35)),
@@ -983,7 +983,7 @@ func hitPalette(h client.SearchHit) Palette {
 
 // skeletonGroups stand for the first answer of a term while it loads: the
 // overview's albums and songs at the sizes and counts they will take.
-func skeletonGroups(k *Tokens, width float32) {
+func skeletonGroups(k *Ink, width float32) {
 	ui.Column().Style(mygostyle.Gap(32)).Children(func() {
 		ui.Column().Key("albums").Style(mygostyle.Gap(14)).Children(func() {
 			skeleton(k, 72, 14).Style(mygostyle.Margin(8, 0))
@@ -1013,7 +1013,7 @@ func skeletonGroups(k *Tokens, width float32) {
 }
 
 // skeletonTiles is a row of tiles while they load; n 0 fills the row.
-func skeletonTiles(k *Tokens, width float32, n int) {
+func skeletonTiles(k *Ink, width float32, n int) {
 	size := tileSize(width, 0)
 	if fit := tileColumns(width); n == 0 || n > fit {
 		n = fit

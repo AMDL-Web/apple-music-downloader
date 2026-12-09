@@ -45,7 +45,7 @@ func (f *libraryForm) ensureSignals() {
 
 // libraryScreen is the Apple Music account library to add from. What amdl
 // keeps is in the queue.
-func (a *App) libraryScreen(k *Tokens, _ bool) {
+func (a *App) libraryScreen(k *Ink, _ bool) {
 	a.ensureSignals()
 	c := ui.Current()
 	s := a.Store

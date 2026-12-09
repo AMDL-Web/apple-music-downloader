@@ -186,7 +186,7 @@ func lockTooltip(src string) string {
 }
 
 // lockChip renders the read-only source chip shown beside a locked field's label.
-func lockChip(k *Tokens, src string) {
+func lockChip(k *Ink, src string) {
 	row := ui.Row().Style(style.NoShrink(true), style.Gap(4), style.Align(style.Center))
 	if tip := lockTooltip(src); tip != "" {
 		row = row.Tooltip(tip)
@@ -199,7 +199,7 @@ func lockChip(k *Tokens, src string) {
 
 // fieldRow is one field: its label, and its help where it has one, on the
 // left, the control on the right, or under them for the wide ones.
-func (a *App) fieldRow(k *Tokens, f *configField) {
+func (a *App) fieldRow(k *Ink, f *configField) {
 	c := ui.Current()
 	a.ensureSignals()
 	a.set.edit.init()
@@ -341,7 +341,7 @@ func (a *App) fieldRow(k *Tokens, f *configField) {
 	})
 }
 
-func (a *App) fieldControl(k *Tokens, f *configField, off func() bool) {
+func (a *App) fieldControl(k *Ink, f *configField, off func() bool) {
 	cf := &a.Store.Config
 	switch f.kind {
 	case fieldSwitch:
@@ -422,7 +422,7 @@ func rangeText(f *configField) string {
 // or when it loses the keyboard, unless it is the saved value. While it is
 // not edited it shows saved, or the change the backend refused, whose reason
 // shows under it until the text is edited.
-func (a *App) textField(k *Tokens, f *configField, savedFn func() string, width float32, off func() bool, commit func(string)) *ui.TextInputElement {
+func (a *App) textField(k *Ink, f *configField, savedFn func() string, width float32, off func() bool, commit func(string)) *ui.TextInputElement {
 	e, cf := &a.set.edit, &a.Store.Config
 	currentText := func() string {
 		if txt, editing := e.text[f.key]; editing {
@@ -474,7 +474,7 @@ func (a *App) textField(k *Tokens, f *configField, savedFn func() string, width 
 
 // selectField chooses among the options; a custom one also takes any other
 // value matching its pattern through a box under it.
-func (a *App) selectField(k *Tokens, f *configField, off func() bool) {
+func (a *App) selectField(k *Ink, f *configField, off func() bool) {
 	customLabel := locales.FieldCustom()
 	e, cf := &a.set.edit, &a.Store.Config
 	computeCur := func() (cur string, showCustom bool) {
@@ -597,7 +597,7 @@ func (a *App) selectField(k *Tokens, f *configField, off func() bool) {
 // apply on Return or when the field loses the keyboard. A change the backend
 // refused shows Revert, back to the saved value. In standalone mode the
 // folders are this computer's, so a folder chooser helps.
-func (a *App) pathField(k *Tokens, f *configField, off func() bool) {
+func (a *App) pathField(k *Ink, f *configField, off func() bool) {
 	e, cf := &a.set.edit, &a.Store.Config
 	savedFn := func() string {
 		_ = a.sig.rev.Get()
@@ -704,7 +704,7 @@ func (a *App) pathField(k *Tokens, f *configField, off func() bool) {
 
 // tokenField is an editable one-line input masked by default with an inline eye
 // button to reveal or hide the value. Commits on Return or blur like textField.
-func (a *App) tokenField(k *Tokens, f *configField, off func() bool) {
+func (a *App) tokenField(k *Ink, f *configField, off func() bool) {
 	e, cf := &a.set.edit, &a.Store.Config
 	savedFn := func() string {
 		_ = a.sig.rev.Get()
@@ -773,7 +773,7 @@ func (a *App) tokenField(k *Tokens, f *configField, off func() bool) {
 
 // setField is a row of options to switch on and off; each change applies at
 // once, in the options' order.
-func (a *App) setField(k *Tokens, f *configField, off func() bool) {
+func (a *App) setField(k *Ink, f *configField, off func() bool) {
 	cf := &a.Store.Config
 	ui.Row().Style(style.Gap(6)).Children(func() {
 		for _, opt := range f.options {
@@ -826,7 +826,7 @@ func (a *App) setField(k *Tokens, f *configField, off func() bool) {
 
 // confirmDialog asks before a change that cannot be taken back, or that
 // makes libraries download again, applies.
-func (a *App) confirmDialog(k *Tokens) {
+func (a *App) confirmDialog(k *Ink) {
 	e := &a.set.edit
 	e.init()
 	ui.Watch(func() bool {

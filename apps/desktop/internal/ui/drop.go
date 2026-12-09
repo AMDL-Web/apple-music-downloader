@@ -108,7 +108,7 @@ func lookupHit(url string, l client.Lookup, resource *domain.ResourceMark) clien
 
 // dropZone is where links dragged over the window land, on a screen
 // without home's field: a card lifted over the page.
-func (a *App) dropZone(k *Tokens) {
+func (a *App) dropZone(k *Ink) {
 	veil := ui.Box().Key("drop").Style(
 		s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
 		s.Padding(24), s.Align(s.Center), s.Justify(s.Center),

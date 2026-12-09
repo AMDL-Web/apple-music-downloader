@@ -89,7 +89,7 @@ func (a *App) pickAccountForDeviceIssue(j *store.Job, acctHint string) (client.A
 // state, its library sync and Apple library switches, and in its menu Make
 // default and Remove. canToggleAdd offers Add account / Cancel sign-in, which
 // smoothly expands or collapses the inline login drawer inside this same card.
-func (a *App) accountList(k *Tokens, canToggleAdd func() bool) {
+func (a *App) accountList(k *Ink, canToggleAdd func() bool) {
 	f := &a.set.login
 	l := &a.Store.Login
 	sv := &a.Store.Server
@@ -288,7 +288,7 @@ func (a *App) accountList(k *Tokens, canToggleAdd func() bool) {
 	})
 }
 
-func (a *App) accountListRow(k *Tokens, id string, canAdd func() bool) {
+func (a *App) accountListRow(k *Ink, id string, canAdd func() bool) {
 	s := a.Store
 	lookup := func() (acc client.Account, isDefault bool) {
 		_ = a.sig.rev.Get()
@@ -556,7 +556,7 @@ func syncLabel(e client.LibrarySyncAccount) string {
 
 // syncAccounts is the library sync section's line per account, with Start
 // over for one that has seen albums; one account has only Start over.
-func (a *App) syncAccounts(k *Tokens) {
+func (a *App) syncAccounts(k *Ink) {
 	ui.DynamicOn(func() string {
 		_ = a.sig.rev.Get()
 		shown := syncShown(a.Store.Server.Sync)

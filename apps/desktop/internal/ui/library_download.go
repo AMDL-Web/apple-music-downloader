@@ -38,7 +38,7 @@ func appleBulkTitle(kind string) string {
 // appleDownloadAllButton renders the Library header action that previews and
 // queues all (or currently filtered) cached Apple Music items of the active
 // kind.
-func (a *App) appleDownloadAllButton(k *Tokens) {
+func (a *App) appleDownloadAllButton(k *Ink) {
 	s := a.Store
 	f := &a.lib
 	f.ensureSignals()
@@ -86,7 +86,7 @@ type bulkDialogSnap struct {
 
 // libraryBulkDownloadDialog previews dry-run counts from
 // POST /api/v1/apple-library/download and confirms bulk queueing.
-func (a *App) libraryBulkDownloadDialog(k *Tokens) {
+func (a *App) libraryBulkDownloadDialog(k *Ink) {
 	s := a.Store
 	f := &a.lib
 	f.ensureSignals()

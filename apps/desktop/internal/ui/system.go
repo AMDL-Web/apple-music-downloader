@@ -16,7 +16,7 @@ import (
 
 // statusBoard is Settings' first page: one tile per domain of the backend,
 // each opening its section, as the web console's board.
-func (a *App) statusBoard(k *Tokens, widthFn func() float32) {
+func (a *App) statusBoard(k *Ink, widthFn func() float32) {
 	sv := &a.Store.Server
 	type boardLayoutKey struct {
 		ready  bool
@@ -192,7 +192,7 @@ func (a *App) statusBoard(k *Tokens, widthFn func() float32) {
 
 // domainCard is a domain's state: a tile of the board, and the head of its
 // section.
-func (a *App) domainCard(k *Tokens, id string, span int) ui.Element {
+func (a *App) domainCard(k *Ink, id string, span int) ui.Element {
 	sv := &a.Store.Server
 	switch id {
 	case "server":
@@ -217,7 +217,7 @@ func (a *App) domainCard(k *Tokens, id string, span int) ui.Element {
 
 // moleCard is a card of the system screen: a colored icon square, the
 // title, chips at the right, then body.
-func moleCard(k *Tokens, key string, span int, tile style.Color, ic *ui.SVG, title string, titleColor style.Color, chips []string, body func()) ui.Element {
+func moleCard(k *Ink, key string, span int, tile style.Color, ic *ui.SVG, title string, titleColor style.Color, chips []string, body func()) ui.Element {
 	el := card(k).Key(key).Label(title)
 	if span > 1 {
 		el.Style(style.ColumnSpan(span))
@@ -246,7 +246,7 @@ func moleCard(k *Tokens, key string, span int, tile style.Color, ic *ui.SVG, tit
 }
 
 // cardFoot is a card's last lines of detail, two at most.
-func cardFoot(k *Tokens, s string) {
+func cardFoot(k *Ink, s string) {
 	attrs := []style.Attr{
 		style.FontSize(11.5), style.FontWeight(500), style.FontFeatures("tnum"),
 		style.LineHeight(1.45), style.TextColor(k.Muted), style.MaxLines(2), style.Ellipsis("…"),
@@ -257,7 +257,7 @@ func cardFoot(k *Tokens, s string) {
 	ui.Text(s).Style(attrs...)
 }
 
-func (a *App) healthCard(k *Tokens, sv *store.Server, span int) ui.Element {
+func (a *App) healthCard(k *Ink, sv *store.Server, span int) ui.Element {
 	type healthState struct {
 		word string
 		col  style.Color
@@ -345,7 +345,7 @@ func (a *App) healthCard(k *Tokens, sv *store.Server, span int) ui.Element {
 // planetFn is the health card's glowing sphere, lit from the top left in
 // glowFn()'s color. It breathes slowly unless the system asks for less motion,
 // responding live to ReduceMotion preference changes.
-func planetFn(k *Tokens, glowFn func() style.Color) {
+func planetFn(k *Ink, glowFn func() style.Color) {
 	c := ui.Current()
 	deep := style.Hex("#05104b")
 	inset := style.BoxShadow{Spread: 1, Color: style.RGBA(255, 255, 255, 0.08), Inset: true}
@@ -357,12 +357,19 @@ func planetFn(k *Tokens, glowFn func() style.Color) {
 			breathAnim = ui.Loop(5*time.Second, ui.Bounce(ui.EaseInOut))
 		}
 		ui.DynamicOn(glowFn, func(glow style.Color) {
+			mid := k.PlanetAccentMid
+			switch glow {
+			case k.Warn:
+				mid = k.PlanetWarnMid
+			case k.Bad:
+				mid = k.PlanetBadMid
+			}
 			attrs := []style.Attr{
 				style.Width(92), style.Height(92), style.Radius(radiusFull), style.Overflow(style.Clip),
 				ui.GradientFill(ui.LinearGradient{Angle: 135, Stops: []ui.GradientStop{
 					{Color: style.Hex("#f7ebf6"), At: 0},
 					{Color: glow, At: 0.3},
-					{Color: glow.Mix(deep, 0.7), At: 0.75},
+					{Color: mid, At: 0.75},
 					{Color: deep, At: 1},
 				}}),
 				style.Shadow(func() []style.BoxShadow {
@@ -375,9 +382,7 @@ func planetFn(k *Tokens, glowFn func() style.Color) {
 						inset,
 					}
 				}),
-			}
-			if !k.Dark {
-				attrs = append(attrs, style.BorderWidth(1), style.BorderColor(k.Line))
+				style.BorderWidth(1), style.BorderColor(k.CoverBorder),
 			}
 			// The light's reflection, high on the left.
 			ui.Box().Style(attrs...).Children(func() {
@@ -391,7 +396,7 @@ func planetFn(k *Tokens, glowFn func() style.Color) {
 	})
 }
 
-func (a *App) workersCard(k *Tokens, sv *store.Server, span int) ui.Element {
+func (a *App) workersCard(k *Ink, sv *store.Server, span int) ui.Element {
 	var chips []string
 	if sv.System != nil {
 		chips = []string{locales.StatusQueueDepth(sv.System.Jobs.QueueDepth, sv.System.Jobs.QueueCapacity)}
@@ -419,7 +424,7 @@ func (a *App) workersCard(k *Tokens, sv *store.Server, span int) ui.Element {
 	})
 }
 
-func (a *App) downloadedCard(k *Tokens, sv *store.Server, span int) ui.Element {
+func (a *App) downloadedCard(k *Ink, sv *store.Server, span int) ui.Element {
 	chips := []string{locales.StatusDays(store.StatsDays)}
 	if first := strs(a.Store.Config.Value("download.quality_priority")); len(first) > 0 {
 		chips = append([]string{locales.StatusCodecFirst(codecName(first[0]))}, chips...)
@@ -468,7 +473,7 @@ func busyBefore(vals []float64) bool {
 
 // bars is a card's small column chart of vals (0..1), oldest first, in
 // slots columns; slots without a value yet stay empty on the left.
-func bars(k *Tokens, vals []float64, slots int, col style.Color) {
+func bars(k *Ink, vals []float64, slots int, col style.Color) {
 	ui.Row().Style(style.Height(barsHeight), style.Gap(3), style.Align(style.End)).Children(func() {
 		for i := range slots {
 			v, empty := 0.0, true
@@ -486,7 +491,7 @@ func bars(k *Tokens, vals []float64, slots int, col style.Color) {
 
 // filesCard is the free space of the downloads folder's disk, and of the
 // temporary folder's when it says another.
-func (a *App) filesCard(k *Tokens, sv *store.Server, span int) ui.Element {
+func (a *App) filesCard(k *Ink, sv *store.Server, span int) ui.Element {
 	st := sv.DownloadsStorage()
 	var total string
 	if st != nil && st.TotalBytes > 0 {
@@ -517,7 +522,7 @@ func (a *App) filesCard(k *Tokens, sv *store.Server, span int) ui.Element {
 
 // meter is a bar of free space, filled to used (0..1) in the disk tiles'
 // gold.
-func meter(k *Tokens, used float64, h float32) {
+func meter(k *Ink, used float64, h float32) {
 	used = min(max(used, 0), 1)
 	ui.Row().Style(style.Height(h), style.Radius(radiusFull), style.Background(k.Track), style.Overflow(style.Clip)).Children(func() {
 		// Rows do not stretch their children's height: each part sets it.
@@ -584,7 +589,7 @@ func wrapperWords(w *client.WrapperStatus) account {
 	return account{word: locales.StatusSignedIn(), state: locales.SetupReady(), kind: pillOK, icon: icCheck, note: note}
 }
 
-func (a *App) accountCard(k *Tokens, sv *store.Server, span int) ui.Element {
+func (a *App) accountCard(k *Ink, sv *store.Server, span int) ui.Element {
 	w := sv.Wrapper
 	st := accountState(w, sv.WrapperErr)
 	var chips []string
@@ -623,7 +628,7 @@ func (a *App) accountCard(k *Tokens, sv *store.Server, span int) ui.Element {
 	})
 }
 
-func syncCard(k *Tokens, sv *store.Server, span int) ui.Element {
+func syncCard(k *Ink, sv *store.Server, span int) ui.Element {
 	l := sv.Sync
 	var chips []string
 	if l != nil && l.IntervalMinutes > 0 {
@@ -648,7 +653,7 @@ func syncCard(k *Tokens, sv *store.Server, span int) ui.Element {
 	})
 }
 
-func hooksCard(k *Tokens, sv *store.Server, span int) ui.Element {
+func hooksCard(k *Ink, sv *store.Server, span int) ui.Element {
 	h := sv.Hooks
 	var chips []string
 	if h != nil {

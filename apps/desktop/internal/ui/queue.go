@@ -57,19 +57,21 @@ func (a *App) heroJob() *store.Job {
 // hero's. A screen without one eases the light out. While the album page
 // comes in or goes out, the light turns with it, from the screen under it
 // to the page's, over the whole column at once.
-func (a *App) backdrop(k *Tokens) {
+func (a *App) backdrop(_ *Ink) {
+	c := ui.Current()
 	widgets.ShowBackdrop(func() widgets.Backdrop {
 		_ = a.sig.rev.Get()
 		_ = a.sig.fly.Get()
 		_ = a.sig.screen.Get()
-		b := a.screenBackdrop(k, a.Screen)
+		rk := a.rawTokens(c)
+		b := a.screenBackdrop(rk, a.Screen)
 		if f := &a.fly; f.moving {
 			under := a.Screen
 			if under == ScreenAlbum {
 				under = f.under
 			}
-			from := a.screenBackdrop(k, under)
-			b = paletteBackdrop(k, a.screenPalette(ScreenAlbum), false)
+			from := a.screenBackdrop(rk, under)
+			b = paletteBackdrop(rk, a.screenPalette(ScreenAlbum), false)
 			b.From, b.Mix = &from, f.light()
 			if f.grow {
 				// The page brings its own light (growSurface); the screen under
@@ -331,7 +333,7 @@ type queueHeroKey struct {
 // one that finished last, the covers of those before it, then the queue:
 // what runs and waits, then amdl's records and the stations' runs, one row
 // each, newest activity first.
-func (a *App) queueScreen(k *Tokens, _ bool) {
+func (a *App) queueScreen(k *Ink, _ bool) {
 	a.ensureSignals()
 	c := ui.Current()
 	s := a.Store
@@ -600,7 +602,7 @@ type queueListItem struct {
 
 // queueList is the queue's list of filter tab: Up next, the failed adds,
 // then rows, one each, newest activity first, page after page.
-func (a *App) queueList(k *Tokens, tab store.Tab, compact func() bool) {
+func (a *App) queueList(k *Ink, tab store.Tab, compact func() bool) {
 	s := a.Store
 	key := queueScrollKey(tab)
 	st := a.queueListState(tab)
@@ -667,6 +669,7 @@ func (a *App) queueList(k *Tokens, tab store.Tab, compact func() bool) {
 			}
 		}).EstimatedRowHeight(72)
 		listEl := list.Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).Key(key).TrackScroll(st)
+		a.bindScrollbar(listEl)
 		a.watchScroll(key, st)
 		a.fadeEdges(listEl, st)
 		a.noteView(listEl)
@@ -685,7 +688,7 @@ func (a *App) queueList(k *Tokens, tab store.Tab, compact func() bool) {
 
 // groundRise is the ground going from clear at the top to opaque at the
 // bottom, an inward ramp where a lit band meets an opaque list.
-func groundRise(k *Tokens) ui.LinearGradient {
+func groundRise(k *Ink) ui.LinearGradient {
 	stops := make([]ui.GradientStop, 0, 9)
 	for i := range 9 {
 		t := float32(i) / 8
@@ -697,7 +700,7 @@ func groundRise(k *Tokens) ui.LinearGradient {
 
 // jobRow is one job of the queue: cover, names, stage bar with counts,
 // status pill, and a menu.
-func (a *App) jobRow(k *Tokens, jobID string, initial *store.Job, compact func() bool, place func(row ui.Element)) {
+func (a *App) jobRow(k *Ink, jobID string, initial *store.Job, compact func() bool, place func(row ui.Element)) {
 	s := a.Store
 	curJob := func() *store.Job {
 		if j := s.Job(jobID); j != nil {
@@ -725,6 +728,7 @@ func (a *App) jobRow(k *Tokens, jobID string, initial *store.Job, compact func()
 			s.WantTracks(curJob())
 		}
 	})
+	c := ui.Current()
 	row := ui.Row().Key(a.rowKey(jobID)).Style(
 		style.Padding(10, 18), style.Gap(14), style.Align(style.Center),
 		style.BorderColor(k.Line), style.BorderWidth(0, 0, 1, 0),
@@ -734,7 +738,7 @@ func (a *App) jobRow(k *Tokens, jobID string, initial *store.Job, compact func()
 			if j.Status != domain.JobRunning {
 				return nil
 			}
-			accent := AccentFor(jobPalette(j, false), k)
+			accent := AccentFor(jobPalette(j, false), a.rawTokens(c))
 			return []style.BoxShadow{{X: 3, Color: accent, Inset: true}}
 		}),
 	).Focusable().Label(func() string {
@@ -807,7 +811,7 @@ func (a *App) jobRow(k *Tokens, jobID string, initial *store.Job, compact func()
 					Skipped:   k.Skip,
 					Failed:    k.Bad,
 					Cancelled: k.Muted,
-					Working:   AccentFor(pal, k),
+					Working:   AccentFor(pal, a.rawTokens(c)),
 					Live:      k.Fg.Alpha(0.32),
 					Track:     k.Track,
 					Resolving: resolving && j.Status == domain.JobRunning,
@@ -889,7 +893,7 @@ func rowCount(j *store.Job) string {
 // rowNote is what the row says of j under its bar: why it failed, or its
 // quality. A queued job's wait is said by its pill, or here in a compact
 // row, which has none.
-func rowNote(j *store.Job, k *Tokens, quality string, compact bool) (string, style.Color) {
+func rowNote(j *store.Job, k *Ink, quality string, compact bool) (string, style.Color) {
 	switch j.Status {
 	case domain.JobQueued:
 		if !compact {
@@ -908,7 +912,7 @@ func rowNote(j *store.Job, k *Tokens, quality string, compact bool) (string, sty
 	return quality, k.Muted
 }
 
-func statusPill(k *Tokens, j *store.Job) {
+func statusPill(k *Ink, j *store.Job) {
 	switch j.Phase() {
 	case store.PhaseQueued:
 		pill(k, pillWait, icClock, locales.QueueStatusQueued())
@@ -962,7 +966,7 @@ func (a *App) askDeleteRun(j *store.Job) {
 }
 
 // deleteDialog confirms a job's delete, which keeps its files.
-func (a *App) deleteDialog(k *Tokens) {
+func (a *App) deleteDialog(k *Ink) {
 	a.ensureSignals()
 	ui.Watch(a.sig.deleteOpen.Get, func(open, _ bool) {
 		if !open {

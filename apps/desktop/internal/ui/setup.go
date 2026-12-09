@@ -116,7 +116,7 @@ func (a *App) closeSetup() {
 	a.Go(back)
 }
 
-func (a *App) setupScreen(k *Tokens) {
+func (a *App) setupScreen(k *Ink) {
 	c := ui.Current()
 	a.ensureSignals()
 	f := &a.su
@@ -137,7 +137,7 @@ func (a *App) setupScreen(k *Tokens) {
 	}, nil)
 
 	ui.Box().Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.Overflow(style.Clip)).Children(func() {
-		widgets.ShowPrismBackdrop(k.Ground, k.Dark, a.FlatBackdrop)
+		widgets.ShowPrismBackdrop(k.Ground, a.FlatBackdrop)
 
 		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 			ui.Row().Style(
@@ -185,11 +185,11 @@ func (a *App) setupScreen(k *Tokens) {
 	})
 }
 
-func (a *App) setupHero(k *Tokens, remote bool, title, subtitle string) {
+func (a *App) setupHero(k *Ink, remote bool, title, subtitle string) {
 	a.setupHeroFn(k, remote, func() (string, string) { return title, subtitle })
 }
 
-func (a *App) setupHeroFn(k *Tokens, remote bool, copyFn func() (title, subtitle string)) {
+func (a *App) setupHeroFn(k *Ink, remote bool, copyFn func() (title, subtitle string)) {
 	ui.Column().Style(style.Align(style.Center), style.Gap(10), style.Padding(0, 8, 4, 8)).Children(func() {
 		if remote {
 			ui.Box().Style(
@@ -208,10 +208,7 @@ func (a *App) setupHeroFn(k *Tokens, remote bool, copyFn func() (title, subtitle
 			})
 		} else {
 			// Native vector rendition of AMDL's signature four-bar spectrum app icon.
-			rim := style.RGB(255, 255, 255).Alpha(0.14)
-			if !k.Dark {
-				rim = style.RGB(0, 0, 0).Alpha(0.10)
-			}
+			rim := k.SetupIconRim
 			ui.Box().Style(
 				style.Width(60), style.Height(60), style.Radius(16),
 				style.Background(style.Hex("#0a0a0a")),
@@ -292,7 +289,7 @@ func (a *App) setupAnimatedHeight(key string, body func()) {
 
 // setupInfoRow renders a clean macOS-style welcome list item with a soft-tinted
 // icon well, title + subtitle, and optional right-side action or status badge.
-func setupInfoRow(k *Tokens, key string, ic *ui.SVG, wellBg, icColor style.Color, title, sub string, monoSub bool, right func()) {
+func setupInfoRow(k *Ink, key string, ic *ui.SVG, wellBg, icColor style.Color, title, sub string, monoSub bool, right func()) {
 	ui.Row().Key(key).Style(style.MinHeight(64), style.Padding(12, 16, 12, 16), style.Gap(14), style.Align(style.Center)).Children(func() {
 		ui.Box().Style(
 			style.Width(36), style.Height(36), style.Radius(10), style.NoShrink(true),
@@ -316,7 +313,7 @@ func setupInfoRow(k *Tokens, key string, ic *ui.SVG, wellBg, icColor style.Color
 	})
 }
 
-func setupFootnoteLink(k *Tokens, key, label string, onClick func()) {
+func setupFootnoteLink(k *Ink, key, label string, onClick func()) {
 	ui.ButtonBase().Key(key).Label(label).Style(
 		style.Padding(4, 6), style.Radius(radiusControl), style.Cursor(style.CursorPointer),
 		style.Hover(style.Background(k.Raise)),
@@ -328,7 +325,7 @@ func setupFootnoteLink(k *Tokens, key, label string, onClick func()) {
 // setupModeFootnote keeps local standalone setup as the primary flow and
 // groups all secondary footer actions (Finish later, Apple ID <-> remote
 // wrapper switch, and remote AMDL server switch) into one quiet centered row.
-func (a *App) setupModeFootnote(k *Tokens) {
+func (a *App) setupModeFootnote(k *Ink) {
 	f := &a.su
 	type footKey struct {
 		mode          mode.Kind
@@ -445,7 +442,7 @@ func (a *App) setupModeFootnote(k *Tokens) {
 
 // setupRow is one requirement: its state, title and status, the action at
 // its right, and below it, when body is set, what it needs now.
-func setupRow(k *Tokens, key string, st setup.State, title, status string, mono bool, action, body func()) {
+func setupRow(k *Ink, key string, st setup.State, title, status string, mono bool, action, body func()) {
 	var statusFn func() string
 	if status != "" {
 		statusFn = func() string { return status }
@@ -453,7 +450,7 @@ func setupRow(k *Tokens, key string, st setup.State, title, status string, mono 
 	setupRowFn(k, key, st, title, statusFn, mono, action, body)
 }
 
-func setupRowFn(k *Tokens, key string, st setup.State, title string, statusFn func() string, mono bool, action, body func()) {
+func setupRowFn(k *Ink, key string, st setup.State, title string, statusFn func() string, mono bool, action, body func()) {
 	ui.Column().Key(key).Children(func() {
 		attrs := []style.Attr{style.MinHeight(60), style.Padding(12, 16, 12, 16), style.Gap(12), style.Align(style.Center)}
 		if st == setup.Unchecked {
@@ -489,7 +486,7 @@ func setupRowFn(k *Tokens, key string, st setup.State, title string, statusFn fu
 
 // setupGlyph is a requirement's state as a mark: met, needs an action,
 // failed, under way, or waiting on one before it.
-func setupGlyph(k *Tokens, st setup.State) {
+func setupGlyph(k *Ink, st setup.State) {
 	box := ui.Box().Style(style.Width(20), style.Height(20), style.Radius(radiusFull), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true))
 	switch st {
 	case setup.Ready:

@@ -18,7 +18,7 @@ import (
 // backendSection is one of the backend's sections in Settings: what was
 // fixed at startup, its fields and its actions. Its state is its tile on
 // the status board above.
-func (a *App) backendSection(k *Tokens, id string) {
+func (a *App) backendSection(k *Ink, id string) {
 	switch id {
 	case "account":
 		a.accountSession(k)
@@ -59,7 +59,7 @@ type sectionFieldsKey struct {
 
 // sectionFields are the section's fields: those of no group first, then a
 // card per group under its name.
-func (a *App) sectionFields(k *Tokens, id string) {
+func (a *App) sectionFields(k *Ink, id string) {
 	cf := &a.Store.Config
 	allFields := fieldsOf(id)
 	if len(allFields) == 0 {
@@ -148,7 +148,7 @@ func (a *App) sectionFields(k *Tokens, id string) {
 	})
 }
 
-func (a *App) remoteWrapperStatusRow(k *Tokens) {
+func (a *App) remoteWrapperStatusRow(k *Ink) {
 	type rwStatusKey struct {
 		show        bool
 		active      bool
@@ -361,7 +361,7 @@ const (
 
 // facts are the section's startup values. A value the backend did not
 // report is left out rather than shown as a dash.
-func (a *App) facts(k *Tokens, id string) {
+func (a *App) facts(k *Ink, id string) {
 	if id != "server" {
 		return
 	}
@@ -438,7 +438,7 @@ func (a *App) facts(k *Tokens, id string) {
 // folderState is the free space of a saved folder, or why it cannot be
 // read, placed directly under the field title to keep the uniform
 // title -> description -> input order across Settings.
-func (a *App) folderState(k *Tokens, key string) {
+func (a *App) folderState(k *Ink, key string) {
 	type folderKey struct {
 		text string
 		warn bool
@@ -493,7 +493,7 @@ func boolPtrEqual(a, b *bool) bool {
 
 // storageAdviceCard renders the cross-volume topology & speed-probe advisory
 // directly beneath the Temporary folder field.
-func (a *App) storageAdviceCard(k *Tokens) {
+func (a *App) storageAdviceCard(k *Ink) {
 	type adviceKey struct {
 		show      bool
 		title     string
@@ -660,7 +660,7 @@ func (a *App) storageAdviceCard(k *Tokens) {
 }
 
 // actionRow is an action that is not a setting, beside what it does.
-func actionRow(k *Tokens, what, verb string, do func()) {
+func actionRow(k *Ink, what, verb string, do func()) {
 	ui.Row().Style(style.Padding(padCard), style.Gap(12), style.Radius(radiusCard), style.Background(k.Raise), style.Align(style.Center)).Children(func() {
 		ui.Text(what).Style(style.FontSize(13), style.Grow(1), style.Shrink(1))
 		button(k, buttonPlain, verb, nil).OnClick(func() {
@@ -671,7 +671,7 @@ func actionRow(k *Tokens, what, verb string, do func()) {
 
 // configFile is Server's Configuration storage group: whether changes are
 // saved in amdl.db, any active config.yaml override path, and reloading.
-func (a *App) configFile(k *Tokens) {
+func (a *App) configFile(k *Ink) {
 	cf := &a.Store.Config
 	type configFileKey struct {
 		hasValues  bool
@@ -733,7 +733,7 @@ func (a *App) configFile(k *Tokens) {
 }
 
 // logsCard is the backend's errors of the last day, by hour.
-func logsCard(k *Tokens, sv *store.Server, span int) ui.Element {
+func logsCard(k *Ink, sv *store.Server, span int) ui.Element {
 	e := sv.Errors
 	return moleCard(k, "logs", span, k.TileSettings, icClock, locales.SettingsNavLogging(), style.Color{}, []string{locales.SettingsLogs24h()}, func() {
 		switch {

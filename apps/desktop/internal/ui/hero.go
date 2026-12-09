@@ -99,7 +99,7 @@ type heroSpec struct {
 // spec is read reactively inside targeted sub-slots so metadata arriving on
 // SearchReady fades newly added tags and stats in place without remounting
 // unchanged cover, title, artist, or quality elements.
-func (a *App) collectionHero(k *Tokens, layoutFn func() heroLayout, hcLive *heroColorsLive, spec func() heroSpec, cover func(size float32) ui.Element, band func()) {
+func (a *App) collectionHero(k *Ink, layoutFn func() heroLayout, hcLive *heroColorsLive, spec func() heroSpec, cover func(size float32) ui.Element, band func()) {
 	labelCol := func() style.Color { return hcLive.label.Get() }
 	titleCol := func() style.Color { return hcLive.title.Get() }
 	metaCol := func() style.Color { return hcLive.meta.Get() }
@@ -156,13 +156,14 @@ func (a *App) collectionHero(k *Tokens, layoutFn func() heroLayout, hcLive *hero
 							return
 						}
 						if ak.link {
+							c := ui.Current()
 							artistHot := ui.NewSignal(false)
 							artistCol := func() style.Color {
 								t := titleCol()
 								if artistHot.Get() {
 									return t
 								}
-								return t.Mix(metaCol(), 0.4)
+								return mixResolved(t, metaCol(), 0.4, a.isDark(c))
 							}
 							btn := ui.ButtonBase().Key("artist-btn").Style(
 								style.Radius(radiusInner), style.Cursor(style.CursorPointer),
@@ -184,7 +185,8 @@ func (a *App) collectionHero(k *Tokens, layoutFn func() heroLayout, hcLive *hero
 								a.flyText(artistEl, partArtist, ui.Span{Text: ak.name, Style: style.FontSize(heroArtist)}, artistCol, roomFn)
 							})
 						} else {
-							artistCol := func() style.Color { return titleCol().Mix(metaCol(), 0.4) }
+							c := ui.Current()
+							artistCol := func() style.Color { return mixResolved(titleCol(), metaCol(), 0.4, a.isDark(c)) }
 							artistEl := ui.Text(ak.name).Key("artist:"+ak.name).Style(
 								style.FontSize(heroArtist),
 								style.TextColor(artistCol),
@@ -339,7 +341,7 @@ var (
 // tag goes and the new one comes as a switch's content does (switchOut,
 // switchIn), not at once. While the tag itself flies from a match under the
 // page, flyTags owns it.
-func (a *App) qualityTag(k *Tokens, q string, hi bool, fg func() style.Color) ui.Element {
+func (a *App) qualityTag(k *Ink, q string, hi bool, fg func() style.Color) ui.Element {
 	el := tagFn(k, q, hi, fg).Key("quality:" + q)
 	if a.PageMotion {
 		el.Style(style.Dynamic(func() style.Attr {

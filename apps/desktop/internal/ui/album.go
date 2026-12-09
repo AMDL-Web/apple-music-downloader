@@ -39,7 +39,7 @@ const (
 // download's own tracks. Skeleton rows stand for them until either is
 // there; a failed read of the album says so only where no download lists
 // them. The stage bars show while the download runs.
-func (a *App) pageTracks(k *Tokens, accent func() style.Color) {
+func (a *App) pageTracks(k *Ink, accent func() style.Color) {
 	s := a.Store
 	col := ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Padding(14, 24, 0, 32))
 	bar := ui.AnimateTo(func() float32 {
@@ -177,7 +177,7 @@ type albumRow struct {
 // albumTracks lists the album's songs by disc using a virtualized ui.List so
 // long albums and playlists only build visible rows each frame, with O(1)
 // AdamID lookup into the active job's items.
-func (a *App) albumTracks(k *Tokens, accent func() style.Color, bar *ui.Animated) {
+func (a *App) albumTracks(k *Ink, accent func() style.Color, bar *ui.Animated) {
 	s := a.Store
 	listKey := "album:" + s.Search.Album.ID
 	if a.pageKey != "" {
@@ -242,6 +242,7 @@ func (a *App) albumTracks(k *Tokens, accent func() style.Color, bar *ui.Animated
 			})
 		}).EstimatedRowHeight(56)
 		listEl := list.Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).Key("album").TrackScroll(st)
+		a.bindScrollbar(listEl)
 		a.watchScroll("album", st)
 		a.fadeEdges(listEl, st)
 	})
@@ -420,7 +421,7 @@ func (m trackMark) lit() bool { return m.item != nil && trackLit(m.item) }
 // length, and its state: the job's for a song its album's job holds, else
 // a check for one on disk, the queue's mark for one on its way, else a
 // download of the song alone while the row is pointed at.
-func (a *App) trackLine(k *Tokens, live *albumLiveCache, initial client.AlbumTrack, curTrack func() client.AlbumTrack, rowKey string, trackIdx int, accent func() style.Color, bar *ui.Animated) {
+func (a *App) trackLine(k *Ink, live *albumLiveCache, initial client.AlbumTrack, curTrack func() client.AlbumTrack, rowKey string, trackIdx int, accent func() style.Color, bar *ui.Animated) {
 	s := a.Store
 	pointed := ui.NewSignal(false)
 
@@ -617,7 +618,7 @@ func (a *App) trackLine(k *Tokens, live *albumLiveCache, initial client.AlbumTra
 // trackNamesFn is a row's title and reactive subtitle; a row without one
 // centers its title in the same height, which lines it up with its number
 // and keeps the rows' rhythm.
-func trackNamesColoredFn(k *Tokens, title func() string, explicit bool, sub func() string, subCol func() style.Color) {
+func trackNamesColoredFn(k *Ink, title func() string, explicit bool, sub func() string, subCol func() style.Color) {
 	ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.MinHeight(trackNamesHeight), style.Gap(2), style.Justify(style.Center)).Children(func() {
 		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 			ui.Text(title).Style(style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
@@ -633,12 +634,12 @@ func trackNamesColoredFn(k *Tokens, title func() string, explicit bool, sub func
 
 // trackDuration is a song's length in its column, "" where it is not
 // known (songLength).
-func trackDuration(k *Tokens, length string) {
+func trackDuration(k *Ink, length string) {
 	mono(length, 12).Style(style.TextColor(k.Muted), style.Width(trackLength), style.TextAlign(style.End))
 }
 
 // trackDurationFn is trackDuration for a reactive length closure.
-func trackDurationFn(k *Tokens, length func() string) {
+func trackDurationFn(k *Ink, length func() string) {
 	monoFn(length, 12).Style(style.TextColor(k.Muted), style.Width(trackLength), style.TextAlign(style.End))
 }
 
@@ -657,7 +658,7 @@ func waiting(it *domain.JobItem) bool {
 
 // trackDownload downloads one song of the album alone; it sits faint at rest
 // and rises to full strength when its row or button is pointed at.
-func (a *App) trackDownload(k *Tokens, th client.SearchHit, rowHovered *ui.Signal[bool]) {
+func (a *App) trackDownload(k *Ink, th client.SearchHit, rowHovered *ui.Signal[bool]) {
 	btnHovered := ui.NewSignal(false)
 	op := ui.AnimateTo(func() float32 {
 		if rowHovered.Get() || btnHovered.Get() {

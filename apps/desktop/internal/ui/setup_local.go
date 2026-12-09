@@ -21,7 +21,7 @@ const serverEvery = 2 * time.Second
 // setupLocal is the primary native welcome & setup experience on this computer:
 // centered hero, direct Apple ID sign-in or connected summary, downloads folder,
 // and a prominent primary action button.
-func (a *App) setupLocal(k *Tokens) {
+func (a *App) setupLocal(k *Ink) {
 	c := ui.Current()
 	f := &a.su
 	f.ensureSignals()
@@ -117,7 +117,7 @@ func (a *App) setupLocal(k *Tokens) {
 	})
 }
 
-func (a *App) setupLocalCTA(k *Tokens, kind setupAccountKind) {
+func (a *App) setupLocalCTA(k *Ink, kind setupAccountKind) {
 	switch kind {
 	case setupAccountUnchecked:
 		button(k, buttonPrimary, locales.ActionStart(), nil).Style(
@@ -196,7 +196,7 @@ func (a *App) setupAccountMode() setupAccountKind {
 	}
 }
 
-func (a *App) accountSummaryRow(k *Tokens, kind setupAccountKind) {
+func (a *App) accountSummaryRow(k *Ink, kind setupAccountKind) {
 	title := locales.AccountAppleID()
 	switch kind {
 	case setupAccountUnchecked:
@@ -256,7 +256,7 @@ const (
 	signInFaceCode
 )
 
-func (a *App) setupSignInCard(k *Tokens) {
+func (a *App) setupSignInCard(k *Ink) {
 	c := ui.Current()
 	f := &a.su
 	faceFn := func() signInCardFace {
@@ -317,7 +317,7 @@ func (a *App) setupSignInCard(k *Tokens) {
 	})
 }
 
-func (a *App) setupCredentials(k *Tokens) {
+func (a *App) setupCredentials(k *Ink) {
 	f := &a.su.login
 	l := &a.Store.Login
 	f.ensureSignals()
@@ -378,7 +378,7 @@ func (a *App) setupCredentials(k *Tokens) {
 
 const setupRemoteWrapperProbeKey = "setup.wrapper.address"
 
-func (a *App) setupRemoteWrapper(k *Tokens) {
+func (a *App) setupRemoteWrapper(k *Ink) {
 	f := &a.su
 	cf := &a.Store.Config
 	f.ensureSignals()
@@ -576,7 +576,7 @@ func (a *App) setupRemoteWrapper(k *Tokens) {
 	})
 }
 
-func (a *App) setupCode(k *Tokens) {
+func (a *App) setupCode(k *Ink) {
 	f := &a.su.login
 	l := &a.Store.Login
 	f.ensureSignals()
@@ -628,7 +628,7 @@ func (a *App) setupCode(k *Tokens) {
 	})
 }
 
-func (a *App) setupFolderCard(k *Tokens, appliedFn func() bool) {
+func (a *App) setupFolderCard(k *Ink, appliedFn func() bool) {
 	card(k).Style(
 		style.Padding(0), style.Gap(0), style.Radius(16),
 		style.BorderWidth(1), style.BorderColor(k.Line),
@@ -639,7 +639,7 @@ func (a *App) setupFolderCard(k *Tokens, appliedFn func() bool) {
 
 // folderRow is where downloads go and the room left there, as the running
 // backend reports it.
-func (a *App) folderRow(k *Tokens, appliedFn func() bool) {
+func (a *App) folderRow(k *Ink, appliedFn func() bool) {
 	title := locales.SetupDownloads()
 	type folderRowKey struct {
 		path  string

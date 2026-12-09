@@ -19,7 +19,7 @@ import (
 
 // appleSyncBar is the Apple library's lists and its last sync, with Sync
 // now.
-func (a *App) appleSyncBar(k *Tokens, compact func() bool) {
+func (a *App) appleSyncBar(k *Ink, compact func() bool) {
 	s := a.Store
 	ui.Show(func() bool {
 		_ = a.sig.rev.Get()
@@ -89,7 +89,7 @@ type appleStageKey struct {
 
 // appleList is the Apple library's list of the chosen kind: albums and
 // playlists as a grid of their covers, songs as rows.
-func (a *App) appleList(k *Tokens) {
+func (a *App) appleList(k *Ink) {
 	c := ui.Current()
 	s := a.Store
 	l := &s.Library
@@ -405,7 +405,7 @@ func appleSyncProgress(st *client.AppleLibraryAccountStatus) appleSyncProgressSn
 	return appleSyncProgressSnap{fraction: -1, detail: locales.LibrarySyncingLists()}
 }
 
-func appleProgressBar(k *Tokens, fracFn func() float32, height float32) {
+func appleProgressBar(k *Ink, fracFn func() float32, height float32) {
 	c := ui.Current()
 	ui.DynamicOn(func() [2]bool {
 		return [2]bool{fracFn() >= 0, c.Preferences().ReduceMotion}
@@ -445,7 +445,7 @@ func appleProgressBar(k *Tokens, fracFn func() float32, height float32) {
 	})
 }
 
-func (a *App) appleSyncingView(k *Tokens) {
+func (a *App) appleSyncingView(k *Ink) {
 	l := &a.Store.Library
 	snap := func() appleSyncProgressSnap {
 		_ = a.sig.rev.Get()
@@ -470,7 +470,7 @@ func (a *App) appleSyncingView(k *Tokens) {
 	})
 }
 
-func (a *App) appleSyncProgressBanner(k *Tokens) {
+func (a *App) appleSyncProgressBanner(k *Ink) {
 	l := &a.Store.Library
 	lastSnap := ui.Untrack(func() appleSyncProgressSnap {
 		return appleSyncProgress(l.AppleEntry())
@@ -511,7 +511,7 @@ func (a *App) appleSyncProgressBanner(k *Tokens) {
 	})
 }
 
-func (a *App) appleReadingSkeleton(k *Tokens, kind string) {
+func (a *App) appleReadingSkeleton(k *Ink, kind string) {
 	l := &a.Store.Library
 	ui.Show(func() bool {
 		_ = a.sig.rev.Get()
@@ -557,7 +557,7 @@ func (a *App) appleReadingSkeleton(k *Tokens, kind string) {
 	})
 }
 
-func (a *App) appleUnavailableView(k *Tokens) {
+func (a *App) appleUnavailableView(k *Ink) {
 	l := &a.Store.Library
 	st := l.AppleEntry()
 	reason := ""
@@ -593,7 +593,7 @@ func (a *App) appleUnavailableView(k *Tokens) {
 	})
 }
 
-func (a *App) appleSyncFailedView(k *Tokens) {
+func (a *App) appleSyncFailedView(k *Ink) {
 	s := a.Store
 	st := s.Library.AppleEntry()
 	why := ""
@@ -642,7 +642,7 @@ func filterAppleItems(items []domain.AppleLibraryItem, q string) []domain.AppleL
 	return out
 }
 
-func (a *App) appleFilterField(k *Tokens) {
+func (a *App) appleFilterField(k *Ink) {
 	f := &a.lib
 	f.ensureSignals()
 	phFn := func() string {
@@ -734,7 +734,7 @@ func (a *App) appleItemByID(id string) (domain.AppleLibraryItem, bool) {
 
 // appleSongsFor is the Apple library's songs for acct, a row each, built as
 // they show.
-func (a *App) appleSongsFor(k *Tokens, acct string, curFilter func() string) {
+func (a *App) appleSongsFor(k *Ink, acct string, curFilter func() string) {
 	key := appleListKey(acct, "songs")
 	st := a.appleListState(acct, "songs")
 	// Memoize the ID list with slice equality so unrelated a.Sync() ticks
@@ -756,6 +756,7 @@ func (a *App) appleSongsFor(k *Tokens, acct string, curFilter func() string) {
 			}
 		}).EstimatedRowHeight(58)
 		listEl := list.Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).Key("apple-" + key).TrackScroll(st)
+		a.bindScrollbar(listEl)
 		a.watchScroll("apple-"+key, st)
 		a.fadeEdges(listEl, st)
 		a.noteView(listEl)
@@ -791,7 +792,7 @@ type appleGridRow struct {
 // appleGridFor lays the Apple library's albums or playlists for acct and kind
 // out as home's tiles, rows filling the page. The list builds only the rows in
 // view.
-func (a *App) appleGridFor(k *Tokens, acct, kind string, curFilter func() string) {
+func (a *App) appleGridFor(k *Ink, acct, kind string, curFilter func() string) {
 	key := appleListKey(acct, kind)
 	st := a.appleListState(acct, kind)
 
@@ -842,6 +843,7 @@ func (a *App) appleGridFor(k *Tokens, acct, kind string, curFilter func() string
 			list.EstimatedRowHeight(appleGridEstimatedRowHeight(w))
 		})
 		listEl := list.Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).Key("apple-" + key).TrackScroll(st)
+		a.bindScrollbar(listEl)
 		a.watchScroll("apple-"+key, st)
 		a.fadeEdges(listEl, st)
 		a.noteView(listEl)
@@ -887,7 +889,7 @@ func appleTileMeta(kind string, it domain.AppleLibraryItem) (name, sub string) {
 // cover large, which opens an album's page or a library-only playlist's
 // tracks, its title on up to two lines, its artist or curator, and its one
 // control in the cover's corner (appleControl).
-func (a *App) appleTile(k *Tokens, kind string, it domain.AppleLibraryItem, size float32) {
+func (a *App) appleTile(k *Ink, kind string, it domain.AppleLibraryItem, size float32) {
 	curItem := a.appleItemReader(it.ID, it)
 	hover := ui.NewSignal(false)
 	ui.Column().Key(it.ID).Style(style.Width(size), style.Gap(10)).Children(func() {
@@ -1044,7 +1046,7 @@ type appleControlKey struct {
 // of an item amdl keeps, which opens an album; a library-only playlist's
 // button that shows its tracks; else Add, shown while the tile is pointed
 // at, and what the add became.
-func (a *App) appleControl(k *Tokens, kind string, curItem func() domain.AppleLibraryItem, hover func() bool) {
+func (a *App) appleControl(k *Ink, kind string, curItem func() domain.AppleLibraryItem, hover func() bool) {
 	s := a.Store
 	l := &s.Library
 	ui.DynamicOn(func() appleControlKey {
@@ -1151,7 +1153,7 @@ func (a *App) appleControl(k *Tokens, kind string, curItem func() domain.AppleLi
 
 // appleAccounts switches between the accounts whose Apple library amdl
 // copies, by region, once there are two of them.
-func (a *App) appleAccounts(k *Tokens) {
+func (a *App) appleAccounts(k *Ink) {
 	l := &a.Store.Library
 	ui.DynamicOn(func() string {
 		_ = a.sig.rev.Get()
@@ -1225,7 +1227,7 @@ func appleAccountLabels(on []client.AppleLibraryAccountStatus) (labels, names []
 
 // appleRow is an Apple library song: its cover, title, artist and album,
 // and its Add or downloaded state.
-func (a *App) appleRow(k *Tokens, it domain.AppleLibraryItem) {
+func (a *App) appleRow(k *Ink, it domain.AppleLibraryItem) {
 	curItem := a.appleItemReader(it.ID, it)
 	subFn := func() string {
 		cur := curItem()
@@ -1294,7 +1296,7 @@ func (a *App) appleRow(k *Tokens, it domain.AppleLibraryItem) {
 
 // appleAdd is an Apple song's Add, its record state when amdl already knows it,
 // or what its add became.
-func (a *App) appleAdd(k *Tokens, it domain.AppleLibraryItem) {
+func (a *App) appleAdd(k *Ink, it domain.AppleLibraryItem) {
 	if it.URL == "" {
 		ui.Text(locales.LibraryNoCatalogLink()).Style(style.FontSize(12), style.TextColor(k.Faint), style.SingleLine(true))
 		return

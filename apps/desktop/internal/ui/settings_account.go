@@ -91,7 +91,7 @@ const (
 // logs in over the API, for the first account or one more. A backend
 // without the list offers log out by Apple ID; otherwise the next step is
 // on the wrapper's machine.
-func (a *App) accountSession(k *Tokens) {
+func (a *App) accountSession(k *Ink) {
 	sv := &a.Store.Server
 	l := &a.Store.Login
 	f := &a.set.login
@@ -192,7 +192,7 @@ func (a *App) cancelAccountAdd() {
 
 // accountInlineLoginBody renders the credentials/2FA step and errors inside
 // the expanded drawer of account-list when accounts are already listed.
-func (a *App) accountInlineLoginBody(k *Tokens) {
+func (a *App) accountInlineLoginBody(k *Ink) {
 	sv := &a.Store.Server
 	l := &a.Store.Login
 	f := &a.set.login
@@ -242,7 +242,7 @@ func (a *App) accountInlineLoginBody(k *Tokens) {
 
 // credentials is the login's first step; another names a login while
 // accounts are logged in, which Cancel closes.
-func (a *App) credentials(k *Tokens, another bool) {
+func (a *App) credentials(k *Ink, another bool) {
 	f := &a.set.login
 	l := &a.Store.Login
 	f.ensureSignals()
@@ -302,7 +302,7 @@ func (a *App) credentials(k *Tokens, another bool) {
 	})
 }
 
-func (a *App) codeStep(k *Tokens) {
+func (a *App) codeStep(k *Ink) {
 	f := &a.set.login
 	l := &a.Store.Login
 	f.ensureSignals()
@@ -355,7 +355,7 @@ func (a *App) codeStep(k *Tokens) {
 
 // signedIn is a logged-in wrapper's log out where the backend does not list
 // the accounts: the Apple ID is typed.
-func (a *App) signedIn(k *Tokens) {
+func (a *App) signedIn(k *Ink) {
 	f := &a.set.login
 	l := &a.Store.Login
 	f.ensureSignals()
@@ -376,7 +376,7 @@ func (a *App) signedIn(k *Tokens) {
 
 // logoutDialog confirms a log out; the wrapper names no account, so the
 // Apple ID is typed when it is not known.
-func (a *App) logoutDialog(k *Tokens) {
+func (a *App) logoutDialog(k *Ink) {
 	f := &a.set.login
 	f.ensureSignals()
 	ui.Watch(f.logoutOpenSig.Get, func(open, prev bool) {
@@ -433,7 +433,7 @@ func (a *App) logoutDialog(k *Tokens) {
 
 // deviceSlotsDialog lists the Apple ID's remote device slots (10 max) and lets
 // the user unbind removable devices without leaving Settings -> Account.
-func (a *App) deviceSlotsDialog(k *Tokens) {
+func (a *App) deviceSlotsDialog(k *Ink) {
 	openSig := ui.NewSignal(a.Store.DeviceSlots.Open)
 	ui.WatchFunc(func() bool {
 		_ = a.sig.rev.Get()
@@ -523,7 +523,7 @@ func (a *App) deviceSlotsDialog(k *Tokens) {
 	})
 }
 
-func (a *App) deviceSlotRow(k *Tokens, sl client.DeviceSlot, removingGUID string) {
+func (a *App) deviceSlotRow(k *Ink, sl client.DeviceSlot, removingGUID string) {
 	title := strings.TrimSpace(sl.DeviceName)
 	if title == "" {
 		title = strings.TrimSpace(sl.ProductName)

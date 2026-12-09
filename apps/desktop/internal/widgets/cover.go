@@ -264,7 +264,8 @@ func showCoverFace(read func() Cover, dims func() (size, radius float32)) ui.Ele
 			)
 		})
 		ui.Show(func() bool {
-			return read().Border.A > 0
+			b := read().Border
+			return b.IsSet() && b.A > 0
 		}, func() {
 			ui.Box().Style(
 				s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),

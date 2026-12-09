@@ -36,7 +36,7 @@ func metaTextStyle(size float32) style.Attr {
 // linkCards preview the pasted links before they start: one row per link,
 // as wide as the field above them, with its catalog cover and facts and
 // whether it can start.
-func (a *App) linkCards(k *Tokens, width func() float32) {
+func (a *App) linkCards(k *Ink, width func() float32) {
 	ui.Column().Style(
 		style.Width(func() style.Length { return style.Px(width()) }),
 		style.Gap(12),
@@ -73,7 +73,7 @@ const (
 	linkPillReady
 )
 
-func (a *App) linkCard(k *Tokens, l *store.Link, width func() float32) {
+func (a *App) linkCard(k *Ink, l *store.Link, width func() float32) {
 	s := a.Store
 	ui.Row().Key(l.URL).Style(
 		style.Width(func() style.Length { return style.Px(width()) }),
@@ -411,7 +411,7 @@ func (a *App) dockStats() (start []*store.Link, tracks int, kinds map[string]int
 
 // dock is the glass bar over home's cards: what will start on the left,
 // the one button on the right.
-func (a *App) dock(k *Tokens, width func() float32) {
+func (a *App) dock(k *Ink, width func() float32) {
 	s := a.Store
 	ui.Row().Key("dock-lane").Style(
 		style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(dockBottom),

@@ -68,12 +68,14 @@ func detailView(a *App) func() {
 	return func() {
 		a.ensureSignals()
 		c := ui.Current()
-		k := a.tokens()
-		applyTheme(k)
+		rk := a.tokens()
+		applyTheme(rk)
+		a.registerDarkMemo(c)
+		k := &adaptiveInk
 		c.Root().Style(s.Background(k.Ground))
 		size := c.Size()
 		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(k.Ground), s.Overflow(s.Clip)).Children(func() {
-			paletteBackdrop(k, a.pagePalette(), false).Show()
+			paletteBackdrop(rk, a.pagePalette(), false).Show()
 			ui.Column().Key("content").Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0)).Children(func() {
 				ui.Row().Style(s.Height(52))
 				ui.Column().Style(s.Grow(1), s.MinHeight(0)).Children(func() { a.albumScreen(k, size.Peek().Width) })

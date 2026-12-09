@@ -109,9 +109,11 @@ func TestReactiveBudgetsHotPathAndSelection(t *testing.T) {
 	settleTester(tt)
 
 	now := a.Store.Now()
-	if now == nil || len(now.Items) == 0 {
-		t.Fatal("demoApp has no running job with items")
+	if now == nil {
+		t.Fatal("demoApp has no running job")
 	}
+	a.Store.WantTracks(now)
+	run(func() bool { return len(now.Items) > 0 })
 
 	tickActiveJob := func() {
 		now.Items[0].Progress.Download = min(1, now.Items[0].Progress.Download+0.02)

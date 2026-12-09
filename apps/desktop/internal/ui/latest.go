@@ -20,7 +20,7 @@ const wallTile, wallCompact, wallGap = 64, 44, 12
 // latestHero shows the download that finished last while nothing
 // downloads, where the "downloading now" hero goes and in its colors: its
 // motion cover, and how much landed where the percent would be.
-func (a *App) latestHero(k *Tokens, initial *store.Job, compact bool) {
+func (a *App) latestHero(k *Ink, initial *store.Job, compact bool) {
 	jobID := initial.ID
 	curJob := func() *store.Job {
 		if j := a.Store.Job(jobID); j != nil {
@@ -33,11 +33,12 @@ func (a *App) latestHero(k *Tokens, initial *store.Job, compact bool) {
 	if compact {
 		size = heroCoverCompact
 	}
+	c := ui.Current()
 	hcLive := newHeroColorsLive(func() heroColors {
 		_ = a.sig.rev.Get()
 		j := curJob()
 		hasVideo := !compact && a.motionShown(j.MotionArtworkURL)
-		return heroColorsFor(jobPalette(j, hasVideo), k)
+		return heroColorsFor(jobPalette(j, hasVideo), a.rawTokens(c))
 	})
 	ui.Row().Style(s.Padding(18, 28, 20, 28), s.Gap(28), s.Align(s.End)).Children(func() {
 		a.heroCover(curJob, func() ui.Element {
@@ -141,7 +142,7 @@ func (a *App) latestHero(k *Tokens, initial *store.Job, compact bool) {
 // recentWall is the downloads that finished before the hero's, newest
 // first, as one row of covers as wide as the screen. A cover opens its
 // page, and its motion cover plays under the pointer.
-func (a *App) recentWall(k *Tokens, compact func() bool) {
+func (a *App) recentWall(k *Ink, compact func() bool) {
 	c := ui.Current()
 	winSize := c.Size()
 	type wallSnap struct {
@@ -252,7 +253,7 @@ func coverKey(j *store.Job) string { return j.Type + "\x00" + j.Name() + "\x00" 
 // wallCover is one cover of the recent row, lifted and playing its motion
 // cover while hovered, and while the album page flies from or back to it,
 // so that the cover landing here goes on playing, then fades out.
-func (a *App) wallCover(k *Tokens, initial *store.Job, size float32) {
+func (a *App) wallCover(k *Ink, initial *store.Job, size float32) {
 	jobID := initial.ID
 	curJob := func() *store.Job {
 		if j := a.Store.Job(jobID); j != nil {

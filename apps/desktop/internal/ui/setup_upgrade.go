@@ -36,7 +36,7 @@ func (a *App) OpenUpgrade(legacy *mode.LegacyWrapper) {
 	a.Sync()
 }
 
-func (a *App) setupUpgrade(k *Tokens) {
+func (a *App) setupUpgrade(k *Ink) {
 	f := &a.su
 	legacy := f.upgrade
 	if legacy == nil {

@@ -177,7 +177,7 @@ func (a *App) isUnreachable() bool {
 	return a.Act.StartErr() != "" || s.Client() == nil || s.Conn.Phase == client.Offline
 }
 
-func (a *App) settings(k *Tokens) {
+func (a *App) settings(k *Ink) {
 	c := ui.Current()
 	a.ensureSignals()
 	f := &a.set
@@ -208,7 +208,9 @@ func (a *App) settings(k *Tokens) {
 	var area, contentEl ui.Element
 	ui.Row().Style(style.Grow(1), style.MinHeight(0), style.Align(style.Stretch)).Children(func() {
 		navSt := a.scrollState("settings-nav")
-		ui.ScrollView().Key("settings-nav").Style(style.Width(196), style.BorderColor(k.Line), style.BorderWidth(0, 1, 0, 0)).TrackScroll(navSt).Children(func() {
+		navScroll := ui.ScrollView().Key("settings-nav").Style(style.Width(196), style.BorderColor(k.Line), style.BorderWidth(0, 1, 0, 0)).TrackScroll(navSt)
+		a.bindScrollbar(navScroll)
+		navScroll.Children(func() {
 			ui.Column().Style(style.Padding(10, 10, 16, 10), style.Gap(2)).Children(func() {
 				for g, group := range settingsNav {
 					if g > 0 {
@@ -259,7 +261,7 @@ const restartBarWidth, restartBarHeight, restartBarBottom = 520, 44, 12
 // coming and going moves nothing. A backend this app runs restarts by itself
 // (Store.AutoRestart) and offers none. The button keeps "Restarting…" until
 // the configuration read afterwards empties the list and the bar leaves.
-func (a *App) restartBar(k *Tokens, width func() float32) {
+func (a *App) restartBar(k *Ink, width func() float32) {
 	s := a.Store
 	cf := &s.Config
 	ui.Show(func() bool {
@@ -303,7 +305,7 @@ func (a *App) restartBar(k *Tokens, width func() float32) {
 // settingsSections are Settings' sections, one after another in the
 // navigation's order: the status board, the backend's, then the app's. A
 // backend that cannot be read says so once, in place of its sections.
-func (a *App) settingsSections(k *Tokens, width func() float32) {
+func (a *App) settingsSections(k *Ink, width func() float32) {
 	c := ui.Current()
 	s := a.Store
 	hidden := c.WindowHidden()
@@ -413,7 +415,7 @@ func (a *App) settingsSections(k *Tokens, width func() float32) {
 
 // settingsSection is one section of Settings' page: its name over its
 // content. Its top is kept for the navigation.
-func (a *App) settingsSection(k *Tokens, p settingsPage, body func()) {
+func (a *App) settingsSection(k *Ink, p settingsPage, body func()) {
 	f := &a.set
 	f.ensureSignals()
 	sec := ui.Column().Key("section-" + p.id).Style(style.Gap(14))
@@ -563,7 +565,7 @@ func (a *App) followSections(area, contentEl ui.Element) {
 	}, nil)
 }
 
-func (a *App) settingsNavItem(k *Tokens, p settingsPage) {
+func (a *App) settingsNavItem(k *Ink, p settingsPage) {
 	f := &a.set
 	title := p.label()
 	active := func() bool {
@@ -630,7 +632,7 @@ func (a *App) settingsNavItem(k *Tokens, p settingsPage) {
 
 // navMark is a page's mark in the navigation: the board and the section
 // heads carry the values, so the navigation shows only what needs a look.
-func (a *App) navMark(k *Tokens, page string) (*ui.SVG, style.Color) {
+func (a *App) navMark(k *Ink, page string) (*ui.SVG, style.Color) {
 	if page == "updates" && a.Updater != nil && a.Updater.HasPrompt() {
 		return icDown, k.Accent
 	}
@@ -669,7 +671,7 @@ func (a *App) consoleURL() string {
 
 // fieldBox is a one-line text input in the design's look: the box and the
 // input inside it.
-func fieldBox(k *Tokens, key string, value *ui.Signal[string], placeholder string, monoFace bool) (box ui.Element, in *ui.TextInputElement) {
+func fieldBox(k *Ink, key string, value *ui.Signal[string], placeholder string, monoFace bool) (box ui.Element, in *ui.TextInputElement) {
 	return fieldBoxUnit(k, key, value, placeholder, monoFace, "")
 }
 
@@ -678,7 +680,7 @@ func fieldBox(k *Tokens, key string, value *ui.Signal[string], placeholder strin
 const fieldPadX, fieldUnitGap = 10, 6
 
 // fieldBoxUnit is fieldBox with unit, when there is one, at its right.
-func fieldBoxUnit(k *Tokens, key string, value *ui.Signal[string], placeholder string, monoFace bool, unit string) (box ui.Element, in *ui.TextInputElement) {
+func fieldBoxUnit(k *Ink, key string, value *ui.Signal[string], placeholder string, monoFace bool, unit string) (box ui.Element, in *ui.TextInputElement) {
 	box = ui.Row().Style(
 		style.Grow(1), style.Height(32), style.Padding(0, fieldPadX, 0, fieldPadX),
 		style.Gap(fieldUnitGap), style.Radius(radiusControl), style.Align(style.Center),
@@ -703,7 +705,7 @@ func fieldBoxUnit(k *Tokens, key string, value *ui.Signal[string], placeholder s
 
 // fieldBoxSecret is fieldBox with an inline eye toggle button at its right edge
 // so secrets stay masked by default but can be revealed on demand.
-func fieldBoxSecret(k *Tokens, key string, value *ui.Signal[string], shown *ui.Signal[bool], placeholder string, monoFace bool) (box ui.Element, in *ui.TextInputElement) {
+func fieldBoxSecret(k *Ink, key string, value *ui.Signal[string], shown *ui.Signal[bool], placeholder string, monoFace bool) (box ui.Element, in *ui.TextInputElement) {
 	box = ui.Row().Style(
 		style.Grow(1), style.Height(32), style.Padding(0, 4, 0, fieldPadX),
 		style.Gap(4), style.Radius(radiusControl), style.Align(style.Center),
@@ -741,18 +743,18 @@ func fieldBoxSecret(k *Tokens, key string, value *ui.Signal[string], shown *ui.S
 }
 
 // field is fieldBox's input.
-func field(k *Tokens, key string, value *ui.Signal[string], placeholder string, monoFace bool) *ui.TextInputElement {
+func field(k *Ink, key string, value *ui.Signal[string], placeholder string, monoFace bool) *ui.TextInputElement {
 	_, in := fieldBox(k, key, value, placeholder, monoFace)
 	return in
 }
 
 // settingRow is a switch with its title and, where it has one, a fact the
 // title does not say.
-func settingRow(k *Tokens, key string, on *ui.Signal[bool], title, help string) ui.Element {
+func settingRow(k *Ink, key string, on *ui.Signal[bool], title, help string) ui.Element {
 	return settingRowDisabled(k, key, on, title, help, nil)
 }
 
-func settingRowDisabled(k *Tokens, key string, on *ui.Signal[bool], title, help string, disabled func() bool) ui.Element {
+func settingRowDisabled(k *Ink, key string, on *ui.Signal[bool], title, help string, disabled func() bool) ui.Element {
 	var sw ui.Element
 	attrs := []style.Attr{
 		style.Gap(12), style.Padding(12, 16), style.Radius(radiusControl),

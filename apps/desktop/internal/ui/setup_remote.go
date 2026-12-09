@@ -13,7 +13,7 @@ import (
 // server lacks is fixed on the server. A test that answers quickly changes
 // nothing until its answer lands; a slow one dims the last results, which
 // stay, and the Server row says it is testing.
-func (a *App) setupRemote(k *Tokens) {
+func (a *App) setupRemote(k *Ink) {
 	c := ui.Current()
 	f := &a.su
 	s := a.Setup
@@ -161,7 +161,7 @@ func (a *App) setupRemote(k *Tokens) {
 
 // remoteRow is one finding about the server; a required one that is not met
 // is marked as the server's to fix.
-func remoteRow(k *Tokens, key, title string, l setup.Line, required bool) {
+func remoteRow(k *Ink, key, title string, l setup.Line, required bool) {
 	st := l.State
 	if !required && st == setup.Missing {
 		// An optional part reads as absent, not as a fault.

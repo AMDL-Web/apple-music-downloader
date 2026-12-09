@@ -21,6 +21,9 @@ type appSignals struct {
 	// scrolling tracks whether any scroll container moved within scrollHold,
 	// avoiding per-frame wakeups on stage/album bars while scrolling continues.
 	scrolling *ui.Signal[bool]
+	// scrollAlpha drives per-container Element.ScrollbarStyle opacity during
+	// overlay scrollbar hold/fade without invoking window-wide SetTheme.
+	scrollAlpha *ui.Signal[float32]
 	// edgeFades mirrors App.EdgeFades so fadeEdges effects only wake when the
 	// setting toggles rather than on every store revision tick.
 	edgeFades *ui.Signal[bool]
@@ -56,6 +59,11 @@ func (a *App) ensureSignals() {
 	a.sig.fly = ui.NewSignal(uint64(1))
 	a.sig.scrolled = ui.NewSignal(uint64(1))
 	a.sig.scrolling = ui.NewSignal(false)
+	initScrollAlpha := float32(0)
+	if a.ScrollbarsAlways {
+		initScrollAlpha = 0.34
+	}
+	a.sig.scrollAlpha = ui.NewSignal(initScrollAlpha)
 	a.sig.edgeFades = ui.NewSignal(a.EdgeFades)
 	a.sig.etaTick = ui.NewSignal(uint64(1))
 

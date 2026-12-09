@@ -20,7 +20,7 @@ import (
 
 // queueRow is one row of the queue below Up next: a record, shown as its
 // run while one is under way, or a station's run.
-func (a *App) queueRow(k *Tokens, item queueListItem, compact func() bool) {
+func (a *App) queueRow(k *Ink, item queueListItem, compact func() bool) {
 	if !item.hasRecord {
 		initial := ui.Untrack(func() *store.Job {
 			if j := a.Store.Job(item.jobID); j != nil {
@@ -67,7 +67,7 @@ func (a *App) queueRow(k *Tokens, item queueListItem, compact func() bool) {
 
 // recordRow is a record without a run under way, laid out as a job's row:
 // cover, names, how much is downloaded, its state, and a menu.
-func (a *App) recordRow(k *Tokens, ref domain.ResourceRef, initial *store.Record, compact func() bool) {
+func (a *App) recordRow(k *Ink, ref domain.ResourceRef, initial *store.Record, compact func() bool) {
 	s := a.Store
 	curRecord := func() *store.Record {
 		if r := s.Queue.Find(ref); r != nil {
@@ -143,6 +143,7 @@ func (a *App) recordRow(k *Tokens, ref domain.ResourceRef, initial *store.Record
 			})
 		})
 		ui.Column().Style(style.Width(220), style.Gap(6)).Children(func() {
+			c := ui.Current()
 			widgets.ShowAlbumBar("bar", func() widgets.AlbumBar {
 				_ = a.sig.rev.Get()
 				r := curRecord()
@@ -154,7 +155,7 @@ func (a *App) recordRow(k *Tokens, ref domain.ResourceRef, initial *store.Record
 					Skipped:   k.Skip,
 					Failed:    k.Bad,
 					Cancelled: k.Muted,
-					Working:   AccentFor(pal, k),
+					Working:   AccentFor(pal, a.rawTokens(c)),
 					Live:      k.Fg.Alpha(0.32),
 					Track:     k.Track,
 				}
@@ -246,7 +247,7 @@ type rowCoverState struct {
 // palette's ground, or, without artwork, the ground (the track color
 // without a palette) with a note, as the Apple grid shows a missing cover.
 // It returns the cover, which the album page flies from.
-func (a *App) rowCover(k *Tokens, read func() rowCoverState) ui.Element {
+func (a *App) rowCover(k *Ink, read func() rowCoverState) ui.Element {
 	var cover ui.Element
 	ui.Box().Style(style.Width(44), style.Height(44), style.NoShrink(true)).Children(func() {
 		cover = widgets.ShowCover(func() widgets.Cover {
@@ -305,7 +306,7 @@ type recordNoteKey struct{ failed, givenUp, missing, withheld int }
 // recordNote is what a record's row says under its bar's right end: the
 // tracks that failed, gave up or went missing, else the quality of its
 // last run.
-func (a *App) recordNote(r *store.Record, k *Tokens, last *store.Job) (string, style.Color) {
+func (a *App) recordNote(r *store.Record, k *Ink, last *store.Job) (string, style.Color) {
 	if r.TracksFailed+r.TracksGivenUp+r.TracksMissing > 0 {
 		col := k.Bad
 		if r.TracksFailed+r.TracksGivenUp == 0 {
@@ -333,7 +334,7 @@ func (a *App) recordNote(r *store.Record, k *Tokens, last *store.Job) (string, s
 
 // rowSubFn is a row's reactive second line, after its region's tag when the
 // accounts span regions.
-func (a *App) rowSubFn(k *Tokens, sub, region func() string) {
+func (a *App) rowSubFn(k *Ink, sub, region func() string) {
 	ui.Row().Style(style.Gap(6), style.Align(style.Center), style.MinWidth(0)).Children(func() {
 		ui.DynamicOn(region, func(reg string) {
 			if reg != "" {
@@ -345,7 +346,7 @@ func (a *App) rowSubFn(k *Tokens, sub, region func() string) {
 }
 
 // regionTag is a storefront as a small tag, as an audio fact's.
-func regionTag(k *Tokens, region string) {
+func regionTag(k *Ink, region string) {
 	el, ink := tagBox(k, 0, k.Muted)
 	el.Style(style.Height(15), style.Padding(0, 5, 0, 5))
 	el.Children(func() {
@@ -383,7 +384,7 @@ func recordName(r store.Record) string {
 
 // recordPill is a record's state: in the queue wins, then paused, then
 // gone from Apple, then failed tracks, then how much is downloaded.
-func (a *App) recordPill(k *Tokens, r store.Record) {
+func (a *App) recordPill(k *Ink, r store.Record) {
 	switch {
 	case r.ActiveJobID != "":
 		pill(k, pillRun, icDown, locales.TileInQueue())
@@ -576,7 +577,7 @@ func (a *App) rowMenu(m *ui.Menu, r *store.Record, j *store.Job) {
 }
 
 // removeDialog confirms a record's removal, which keeps its files.
-func (a *App) removeDialog(k *Tokens) {
+func (a *App) removeDialog(k *Ink) {
 	a.ensureSignals()
 	ui.Watch(a.sig.removeOpen.Get, func(open, _ bool) {
 		if !open {
@@ -615,7 +616,7 @@ func (a *App) removeDialog(k *Tokens) {
 
 // missingBar heads Done while records have files a disk check found
 // missing: a button to download them again.
-func (a *App) missingBar(k *Tokens) {
+func (a *App) missingBar(k *Ink) {
 	s := a.Store
 	ui.Show(func() bool {
 		_ = a.sig.rev.Get()
@@ -636,7 +637,7 @@ func ago(t time.Time) string {
 
 // failedAdds are the links the backend could not read into records, at
 // the top of Failed, each with Try again and Remove.
-func (a *App) failedAdds(k *Tokens) {
+func (a *App) failedAdds(k *Ink) {
 	s := a.Store
 	ui.Column().Style(style.Padding(10, 18, 10, 18), style.Gap(6)).Children(func() {
 		ui.Text(func() string {
@@ -674,7 +675,7 @@ func (a *App) failedAdds(k *Tokens) {
 
 // queueFailed stands for a tab's list when its first read failed, with a
 // retry.
-func queueFailed(k *Tokens, why string, retry func()) {
+func queueFailed(k *Ink, why string, retry func()) {
 	ui.Column().Style(style.Height(260), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
 		ui.Icon(icWarn).Style(style.FontSize(26), style.TextColor(k.Bad))
 		ui.Text(locales.RecordQueueCouldNotRead()).Style(style.FontSize(15), style.FontWeight(650))

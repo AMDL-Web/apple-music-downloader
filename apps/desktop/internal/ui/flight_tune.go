@@ -151,7 +151,7 @@ func (a *App) tuneReplay() {
 }
 
 // tunePanel is the tuning panel, over the window's bottom right corner.
-func (a *App) tunePanel(k *Tokens) {
+func (a *App) tunePanel(k *Ink) {
 	a.ensureSignals()
 	t := &a.tune
 	ui.Show(a.sig.tuneOpen, func() {
@@ -237,7 +237,7 @@ func (a *App) tunePanel(k *Tokens) {
 
 // tuneSlider is a row of the panel: name, a track to press and drag along,
 // and v's value as format writes it.
-func (a *App) tuneSlider(k *Tokens, name string, v *float32, lo, hi, step float32, format func(float32) string) {
+func (a *App) tuneSlider(k *Ink, name string, v *float32, lo, hi, step float32, format func(float32) string) {
 	const w = 150
 	ui.Row().Key(name).Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 		ui.Text(name).Style(style.FontSize(11.5), style.TextColor(k.Muted), style.Width(64))

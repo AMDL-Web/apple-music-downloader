@@ -16,7 +16,7 @@ import (
 
 // hero is the band of the download under way: the cover, the album in big
 // type, its album bar and the percent, all in the album's colors.
-func (a *App) hero(k *Tokens, initial *store.Job, compact bool) {
+func (a *App) hero(k *Ink, initial *store.Job, compact bool) {
 	jobID := initial.ID
 	curJob := func() *store.Job {
 		if j := a.Store.Job(jobID); j != nil {
@@ -28,11 +28,12 @@ func (a *App) hero(k *Tokens, initial *store.Job, compact bool) {
 	if compact {
 		size = heroCoverBarred
 	}
+	c := ui.Current()
 	hcLive := newHeroColorsLive(func() heroColors {
 		_ = a.sig.rev.Get()
 		j := curJob()
 		hasVideo := !compact && a.motionShown(j.MotionArtworkURL)
-		return heroColorsFor(jobPalette(j, hasVideo), k)
+		return heroColorsFor(jobPalette(j, hasVideo), a.rawTokens(c))
 	})
 	// The words line up with the cover at its top and its bottom: the names
 	// at the top, the bar at the bottom, the percent and the buttons as well.
@@ -200,7 +201,7 @@ func heroFrom(j *store.Job) string { return "hero:" + j.ID }
 // heroNames are the queue hero's label, if it has one, title, artists and
 // tags, which fly to the album page's as it opens from the hero
 // (flySource); the title breaks at width (titleBreak).
-func (a *App) heroNames(k *Tokens, curJob func() *store.Job, kickerFn func() string, hc heroColorsLive, compact bool, widthSig *ui.Signal[float32]) {
+func (a *App) heroNames(k *Ink, curJob func() *store.Job, kickerFn func() string, hc heroColorsLive, compact bool, widthSig *ui.Signal[float32]) {
 	from := heroFrom(curJob())
 	ui.Show(func() bool {
 		_ = a.sig.rev.Get()

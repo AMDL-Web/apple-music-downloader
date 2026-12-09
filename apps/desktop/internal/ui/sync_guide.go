@@ -131,7 +131,7 @@ func (a *App) closeSyncGuide() {
 // understand that existing library items are not downloaded automatically, can
 // coordinate master & account switches together, and choose safely when a
 // previous checkpoint exists.
-func (a *App) syncGuideDialog(k *Tokens) {
+func (a *App) syncGuideDialog(k *Ink) {
 	f := &a.set
 	f.ensureSignals()
 	ui.Watch(func() bool {

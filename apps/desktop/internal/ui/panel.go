@@ -86,15 +86,10 @@ func (a *App) Panel() {
 	ui.Watch(a.sig.theme.Get, func(string, string) {
 		a.syncTheme(c)
 	})
+	darkMemo := a.registerDarkMemo(c)
 
-	ui.DynamicOn(func() bool {
-		_ = a.sig.theme.Get()
-		return a.tokensFor(c).Dark
-	}, func(dark bool) {
-		k := &LightTokens
-		if dark {
-			k = &DarkTokens
-		}
+	ui.DynamicOn(darkMemo.Get, func(bool) {
+		k := &adaptiveInk
 		vib := c.Vibrancy()
 		c.Root().Style(style.Background(func() style.Color {
 			if !vib.Get() && runtime.GOOS == "windows" {
@@ -348,7 +343,7 @@ func (a *App) clearSearchSelection() {
 	a.searchKeyed = false
 }
 
-func (a *App) panelHead(k *Tokens, sum store.Summary) {
+func (a *App) panelHead(k *Ink, sum store.Summary) {
 	ui.Row().Style(style.Gap(8), style.Align(style.Baseline)).Children(func() {
 		switch {
 		case sum.Running > 0:
@@ -382,7 +377,7 @@ func (a *App) panelHead(k *Tokens, sum store.Summary) {
 }
 
 // panelNow is the album downloading now, on a wash of its own colors.
-func (a *App) panelNow(k *Tokens, initial *store.Job, closing *bool) {
+func (a *App) panelNow(k *Ink, initial *store.Job, closing *bool) {
 	jobID := initial.ID
 	curJob := func() *store.Job {
 		if cur := a.Store.Job(jobID); cur != nil {
@@ -396,15 +391,17 @@ func (a *App) panelNow(k *Tokens, initial *store.Job, closing *bool) {
 		t1, t2      style.Color
 		accent      style.Color
 	}
+	c := ui.Current()
 	colors := ui.NewMemo(func() nowColors {
 		_ = a.sig.rev.Get()
+		rk := a.rawTokens(c)
 		pal := jobPalette(curJob(), false)
-		nc := nowColors{pal: pal, t1: k.Fg, t2: k.Muted, accent: AccentFor(pal, k)}
+		nc := nowColors{pal: pal, t1: rk.Fg, t2: rk.Muted, accent: AccentFor(pal, rk)}
 		if pal.OK {
-			nc.light, nc.deep = backdropColors(k.Raise, pal.Bg, 0.55, style.Hex("#05104b"), 0.6, 0.55, k.Dark, false)
-			topBg, botBg := k.Raise.Mix(nc.light, 0.55), k.Raise.Mix(nc.deep, 0.55)
-			nc.t1 = ReadableOn(pal.Text1, k, k.Raise, topBg, botBg)
-			nc.t2 = ReadableOn(pal.Text2, k, k.Raise, topBg, botBg)
+			nc.light, nc.deep = backdropColors(rk.Raise, pal.Bg, 0.55, style.Hex("#05104b"), 0.6, 0.55, rk.Dark, false)
+			topBg, botBg := rk.Raise.Mix(nc.light, 0.55), rk.Raise.Mix(nc.deep, 0.55)
+			nc.t1 = ReadableOn(pal.Text1, rk, rk.Raise, topBg, botBg)
+			nc.t2 = ReadableOn(pal.Text2, rk, rk.Raise, topBg, botBg)
 			nc.accent = nc.t1.Mix(nc.accent, 0.3)
 		}
 		return nc
@@ -457,7 +454,7 @@ func (a *App) panelNow(k *Tokens, initial *store.Job, closing *bool) {
 }
 
 // panelMini is one more running or queued job, small.
-func (a *App) panelMini(k *Tokens, initial *store.Job) {
+func (a *App) panelMini(k *Ink, initial *store.Job) {
 	jobID := initial.ID
 	curJob := func() *store.Job {
 		if cur := a.Store.Job(jobID); cur != nil {
@@ -496,6 +493,7 @@ func (a *App) panelMini(k *Tokens, initial *store.Job) {
 					return fmt.Sprintf("%d/%d · %d%%", j.Done(), j.TotalItems, j.Percent())
 				}, 10.5).Style(style.TextColor(k.Muted))
 			})
+			c := ui.Current()
 			widgets.ShowAlbumBar("mini", func() widgets.AlbumBar {
 				_ = a.sig.rev.Get()
 				j := curJob()
@@ -504,7 +502,7 @@ func (a *App) panelMini(k *Tokens, initial *store.Job) {
 				al, resolving := a.jobAlbum(j)
 				return widgets.AlbumBar{
 					Album: al, Completed: k.OK, Skipped: k.Skip, Failed: k.Bad, Cancelled: k.Muted,
-					Working: AccentFor(pal, k), Live: k.Fg.Alpha(0.32), Track: k.Track,
+					Working: AccentFor(pal, a.rawTokens(c)), Live: k.Fg.Alpha(0.32), Track: k.Track,
 					Resolving: resolving && !queued, Height: 3,
 				}
 			})
@@ -513,7 +511,7 @@ func (a *App) panelMini(k *Tokens, initial *store.Job) {
 }
 
 // smallCard is one of the panel's two small cards.
-func smallCard(k *Tokens, key, title string, body func()) {
+func smallCard(k *Ink, key, title string, body func()) {
 	ui.Column().Key(key).Style(style.Padding(10, 12), style.Gap(6), style.Radius(radiusControl), style.Background(k.Fg.Alpha(0.05)), style.MinWidth(0)).Children(func() {
 		ui.Text(title).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(k.Muted))
 		body()

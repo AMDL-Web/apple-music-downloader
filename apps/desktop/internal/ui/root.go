@@ -132,19 +132,14 @@ func (a *App) View() {
 	})
 
 	ui.OnCleanup(func() { a.forgetTheme(c) })
-	a.syncThemeAlpha(c, a.scrollbarAlpha(c))
+	a.syncTheme(c)
 	ui.Watch(a.sig.theme.Get, func(string, string) {
-		a.syncThemeAlpha(c, a.scrollbarAlpha(c))
+		a.syncTheme(c)
 	})
+	darkMemo := a.registerDarkMemo(c)
 
-	ui.DynamicOn(func() bool {
-		_ = a.sig.theme.Get()
-		return a.tokensFor(c).Dark
-	}, func(dark bool) {
-		k := &LightTokens
-		if dark {
-			k = &DarkTokens
-		}
+	ui.DynamicOn(darkMemo.Get, func(bool) {
+		k := &adaptiveInk
 
 		shown := func() bool {
 			return a.sidebarOpen() && a.sig.screen.Get() != ScreenSetup
@@ -319,7 +314,7 @@ func captionGapFor(goos string) float32 {
 // titleBar is the content's top strip, which drags the window, clear of
 // the window controls; with the sidebar closed it keeps the traffic lights
 // and the sidebar button (sidebarToggle) on the content's own ground.
-func (a *App) titleBar(k *Tokens, sidebar, page func() bool) {
+func (a *App) titleBar(k *Ink, sidebar, page func() bool) {
 	c := ui.Current()
 	bar := c.TitleBar()
 	ui.Row().Style(
@@ -378,7 +373,7 @@ func (a *App) titleBar(k *Tokens, sidebar, page func() bool) {
 }
 
 // toast shows the store's latest notice for a few seconds.
-func (a *App) toast(k *Tokens) {
+func (a *App) toast(k *Ink) {
 	c := ui.Current()
 	tick := ui.NewSignal(uint64(0))
 	var cancel func()
@@ -440,12 +435,12 @@ func (a *App) toast(k *Tokens) {
 				}
 				return toastKey{text: text, err: n.Error && !dropping, dropping: dropping, dock: a.dockShown()}
 			}, func(tk toastKey) {
-				ic, col := icCheck, k.OK
+				ic, col := icCheck, k.ToastOK
 				if tk.err {
-					ic, col = icCross, k.Bad
+					ic, col = icCross, k.ToastBad
 				}
 				if tk.dropping {
-					ic, col = icLink, k.Accent
+					ic, col = icLink, k.ToastAccent
 				}
 				bottom := float32(24)
 				if tk.dock {
@@ -457,7 +452,7 @@ func (a *App) toast(k *Tokens) {
 					s.Background(k.Pill),
 					s.Shadow(s.BoxShadow{X: 0, Y: 12, Blur: 32, Spread: 0, Color: s.RGBA(0, 0, 0, 0.35)}),
 				).Children(func() {
-					ui.Icon(ic).Style(s.FontSize(13), s.TextColor(col.Mix(k.PillInk, 0.2)))
+					ui.Icon(ic).Style(s.FontSize(13), s.TextColor(col))
 					ui.Text(tk.text).Style(s.FontSize(12.5), s.FontWeight(600), s.TextColor(k.PillInk))
 				})
 			})
