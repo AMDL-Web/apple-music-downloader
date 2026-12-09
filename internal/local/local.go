@@ -387,6 +387,15 @@ type Running struct {
 	lock   *os.File
 	cancel context.CancelFunc
 	done   chan error
+	inproc *inprocTransport
+}
+
+// Transport returns an in-process http.RoundTripper that dispatches requests
+// directly to this running backend's HTTP handler without using TCP loopback.
+// It transparently follows POST /api/v1/system/restart across handler swaps
+// while the 127.0.0.1 listener stays open for other local clients.
+func (r *Running) Transport() http.RoundTripper {
+	return r.inproc
 }
 
 // healthDeadline bounds how long Start waits for the backend to answer.
@@ -455,8 +464,9 @@ func (b Backend) launch(addr string, l *os.File) (*Running, error) {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	r := &Running{Base: "http://" + ln.Addr().String(), dirs: b.Dirs, lock: l, cancel: cancel, done: make(chan error, 1)}
-	go func() { r.done <- b.run(ctx, ln, logOut) }()
+	inproc := &inprocTransport{}
+	r := &Running{Base: "http://" + ln.Addr().String(), dirs: b.Dirs, lock: l, cancel: cancel, done: make(chan error, 1), inproc: inproc}
+	go func() { r.done <- b.run(ctx, ln, logOut, inproc.set) }()
 	if err := r.waitHealthy(); err != nil {
 		_ = r.Stop() // the startup error is what matters
 		return nil, err
@@ -473,7 +483,8 @@ func (b Backend) launch(addr string, l *os.File) (*Running, error) {
 // run serves the backend on ln until ctx ends. When POST
 // /api/v1/system/restart stops it, it listens again on the same address, so
 // Base and the runtime file stay right, and runs it again from amdl.db.
-func (b Backend) run(ctx context.Context, ln net.Listener, logOut io.Writer) error {
+func (b Backend) run(ctx context.Context, ln net.Listener, logOut io.Writer, onHandler func(http.Handler)) error {
+	defer onHandler(nil)
 	addr := ln.Addr().String()
 	for {
 		err := server.Run(ctx, server.Options{
@@ -488,6 +499,7 @@ func (b Backend) run(ctx context.Context, ln net.Listener, logOut io.Writer) err
 			Console:           b.Console,
 			AccountsDir:       b.Dirs.AccountsDir(),
 			LegacyAccountsDir: filepath.Join(b.Dirs.Data, "wrapper", "hiro"),
+			OnHandler:         onHandler,
 		})
 		if !errors.Is(err, server.ErrRestart) {
 			return err

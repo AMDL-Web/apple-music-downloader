@@ -191,7 +191,12 @@ func (e *env) connect() (*client.Client, error) {
 			return nil, err
 		}
 	}
-	c, err := client.New(t.URL)
+	var c *client.Client
+	if e.running != nil {
+		c, err = client.NewWith(t.URL, e.running.Transport())
+	} else {
+		c, err = client.New(t.URL)
+	}
 	if err != nil {
 		return nil, usageErr("%v", err)
 	}
