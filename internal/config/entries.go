@@ -26,6 +26,14 @@ var generatedFileHeaders = []string{
 	"# Written by the AMDL clients",
 }
 
+// LegacyLocalConfigHeader is the comment header written when an upgrade helper
+// rewrites a legacy client-generated server/config.yaml prior to SQLite
+// migration. It starts with a generatedFileHeaders prefix so bootstrapState
+// still recognizes, imports, and archives the file into amdl.db on next start.
+const LegacyLocalConfigHeader = `# Written by the AMDL clients (the desktop app, amdl --server embedded).
+# Runtime settings are migrated into amdl.db on the next start.
+`
+
 // bootstrapFileHeader tops a minimal bootstrap-only config.yaml written after
 // migrating a legacy file or seeding non-default bootstrap keys via --init.
 const bootstrapFileHeader = `# Bootstrap configuration for amdl (server.listen / database.path).

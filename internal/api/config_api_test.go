@@ -466,3 +466,123 @@ func TestLayeredConfigSavePublishesRuntimeOverridesAndGuardsDBFallback(t *testin
 		t.Fatalf("live config after save = level:%q disc:%q, want debug and CD{DiscNumber}", got.Logging.Level, got.Download.DiscFolderFormat)
 	}
 }
+
+func TestLayeredConfigUnnormalizedLockedWrapperAllowsUnrelatedPUT(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name           string
+		env            []string
+		lockedKey      string
+		mutateLocked   string
+		echoWrapperReq bool
+	}{
+		{
+			name:           "embedded userinfo in locked wrapper.address",
+			env:            []string{"AMDL_WRAPPER_ADDRESS=https://embed-secret@wrapper.example.com"},
+			lockedKey:      "wrapper.address",
+			mutateLocked:   `{"wrapper":{"address":"https://other.example.com"}}`,
+			echoWrapperReq: true,
+		},
+		{
+			name:           "bare host:port in locked wrapper.address",
+			env:            []string{"AMDL_WRAPPER_ADDRESS=wrapper.lan:30020"},
+			lockedKey:      "wrapper.address",
+			mutateLocked:   `{"wrapper":{"address":"http://other:30020"}}`,
+			echoWrapperReq: true,
+		},
+		{
+			name:           "trailing slash in locked wrapper.address",
+			env:            []string{"AMDL_WRAPPER_ADDRESS=http://wrapper.lan:30020/"},
+			lockedKey:      "wrapper.address",
+			mutateLocked:   `{"wrapper":{"address":"http://other:30020"}}`,
+			echoWrapperReq: true,
+		},
+		{
+			name:           "whitespace in locked wrapper.token",
+			env:            []string{"AMDL_WRAPPER_TOKEN=  spaced-secret  "},
+			lockedKey:      "wrapper.token",
+			mutateLocked:   `{"wrapper":{"token":"changed-secret"}}`,
+			echoWrapperReq: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			deps := fillDeps(t, Deps{})
+			envEntries, _, err := config.LoadEnv(tc.env)
+			if err != nil {
+				t.Fatal(err)
+			}
+			live, err := config.ApplyOverrideEntries(config.Default(), envEntries)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfgStore := config.NewLayeredStore(live, config.LayeredStoreOptions{
+				Backend:      deps.Store,
+				DBBaseline:   config.Default(),
+				EnvOverrides: envEntries,
+			})
+			deps.Config = cfgStore
+			routes := newServer(t, deps).Routes()
+
+			// Minimal unrelated PUT must succeed without tripping the locked wrapper field.
+			putMin := requestJSON(t, routes, http.MethodPut, "/api/v1/config", `{"logging":{"level":"debug"}}`)
+			if putMin.Code != http.StatusOK {
+				t.Fatalf("unrelated PUT = %d %s", putMin.Code, putMin.Body.String())
+			}
+			if got := cfgStore.Get().Logging.Level; got != "debug" {
+				t.Fatalf("logging.level = %q, want debug", got)
+			}
+
+			// Echoing back GET's redacted/masked wrapper section alongside an unrelated change must also succeed.
+			if tc.echoWrapperReq {
+				get := requestJSON(t, routes, http.MethodGet, "/api/v1/config", "")
+				if get.Code != http.StatusOK {
+					t.Fatalf("GET /config = %d %s", get.Code, get.Body.String())
+				}
+				var view struct {
+					Config struct {
+						Wrapper map[string]any `json:"wrapper"`
+					} `json:"config"`
+				}
+				if err := json.Unmarshal(get.Body.Bytes(), &view); err != nil {
+					t.Fatal(err)
+				}
+				echoBody, err := json.Marshal(map[string]any{
+					"logging": map[string]any{"level": "warn"},
+					"wrapper": view.Config.Wrapper,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				putEcho := requestJSON(t, routes, http.MethodPut, "/api/v1/config", string(echoBody))
+				if putEcho.Code != http.StatusOK {
+					t.Fatalf("PUT echoing GET wrapper = %d %s", putEcho.Code, putEcho.Body.String())
+				}
+				if got := cfgStore.Get().Logging.Level; got != "warn" {
+					t.Fatalf("logging.level after echo PUT = %q, want warn", got)
+				}
+			}
+
+			// Neither the locked override nor an embedded userinfo token may leak into SQLite.
+			dbEntries, err := deps.Store.LoadRuntimeConfig(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, leaked := dbEntries["wrapper.address"]; leaked {
+				t.Fatalf("wrapper.address leaked into SQLite: %s", dbEntries["wrapper.address"])
+			}
+			if _, leaked := dbEntries["wrapper.token"]; leaked {
+				t.Fatalf("wrapper.token leaked into SQLite: %s", dbEntries["wrapper.token"])
+			}
+
+			// Attempting to mutate the locked key must still be rejected with 422.
+			putBad := requestJSON(t, routes, http.MethodPut, "/api/v1/config", tc.mutateLocked)
+			assertErrorCode(t, putBad, http.StatusUnprocessableEntity, CodeConfigKeyNotMutable)
+			if !strings.Contains(putBad.Body.String(), tc.lockedKey) || !strings.Contains(putBad.Body.String(), `"locked_by"`) {
+				t.Fatalf("expected locked_by for %s, got %s", tc.lockedKey, putBad.Body.String())
+			}
+		})
+	}
+}

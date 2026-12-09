@@ -2,7 +2,7 @@
 
 > Type: reference
 
-Runtime configuration and webhooks live in **SQLite (`amdl.db`)** as the single source of truth (`runtime_config`, `webhook_hooks`, and `kv_state` tables). A fresh install starts with zero YAML files required.
+Runtime configuration and webhooks live in **SQLite (`amdl.db`)** as the single source of truth (`runtime_config`, `webhook_hooks`, and `config_meta` tables). A fresh install starts with zero YAML files required.
 
 [`configs/config.example.yaml`](../configs/config.example.yaml) is built into the binary (`configs#Example`) as the living **reference documentation** — allowed enum values, units, defaults and template variables are written into its comments, key by key.
 
@@ -16,7 +16,7 @@ When resolving configuration at startup (and on `POST /api/v1/config/reload`), A
 4. **SQLite `amdl.db` (`runtime_config`)**: updated by `PUT /api/v1/config` (Settings in the Web Console, Desktop app, CLI, and MCP).
 5. **Built-in defaults**: every value documented in [`configs/config.example.yaml`](../configs/config.example.yaml).
 
-Any key set by a higher layer (`file`, `env`, or `cli`) is **locked** against API edits: `GET /api/v1/config` reports it in `locked_keys` (map of dotted key → source), UI fields show a lock badge with the source, and `PUT /api/v1/config` rejects changes to its value with `422 config_key_locked` (with `details.locked_by`).
+Any key set by a higher layer (`file`, `env`, or `cli`) is **locked** against API edits: `GET /api/v1/config` reports it in `locked_keys` (map of dotted key → source), UI fields show a lock badge with the source, and `PUT /api/v1/config` rejects changes to its value with `422 config_key_not_mutable` (with `details.keys` and `details.locked_by`).
 
 ## Defaults
 
@@ -42,7 +42,7 @@ Hand edits to an optional `config.yaml` reach the running service like this:
 | --- | --- |
 | `GET /api/v1/config` | Combines SQLite values with `config.yaml`, `AMDL_*` env, and CLI overrides; reports `locked_keys` and `pending_restart`. |
 | `POST /api/v1/config/reload` (the console's "Reload") | Re-reads `config.yaml` (if present), applies its runtime keys, and refreshes `locked_keys`. Removing a key from `config.yaml` falls back to its value in `amdl.db`. If the file is unreadable or invalid, the previous snapshot stays live and the response reports the error as `reload_error`. |
-| `PUT /api/v1/config` | Re-checks the override layers under lock first, rejects changes to locked keys (`422 config_key_locked`), and writes only changed unlocked keys into `amdl.db`. An invalid override file fails the `PUT` and changes nothing. |
+| `PUT /api/v1/config` | Re-checks the override layers under lock first, rejects changes to locked keys (`422 config_key_not_mutable`), and writes only changed unlocked keys into `amdl.db`. An invalid override file fails the `PUT` and changes nothing. |
 | Restart | Applies restart and startup-only keys. A reload or `PUT` never makes a restart key live before restart. |
 
 ## Environment variables and first values
@@ -59,7 +59,7 @@ Unrecognized `AMDL_*` variables are ignored with a startup warning naming each o
 
 For automated or container installs that want first-run seed values without locking keys, pass `amdl serve --init key=value` (repeatable):
 
-- Editable keys (runtime / restart) are seeded into `amdl.db` **once** when a new database is first initialized (`config_initialized` marker in `kv_state`). Once initialized, later starts ignore `--init` for editable keys so user edits in Settings are never overwritten.
+- Editable keys (runtime / restart) are seeded into `amdl.db` **once** when a new database is first initialized (`config_initialized` marker in `config_meta`). Once initialized, later starts ignore `--init` for editable keys so user edits in Settings are never overwritten.
 - Startup-only keys (`server.listen`, `database.path`) cannot be stored inside `amdl.db`; pass `--listen` / `--db` (or `AMDL_SERVER_LISTEN` / `AMDL_DATABASE_PATH`, or `config.yaml`) on each start. A non-loopback `--init server.listen` (such as `:18080` in Docker) also acts as a fallback when no higher layer sets `server.listen` (and overrides a loopback `server.listen` in a legacy `config.yaml`).
 
 ## Upgrading from YAML-only installs and rollback
@@ -68,7 +68,7 @@ When upgrading from an earlier release that kept settings in `configs/config.yam
 
 1. Before running schema migration v13, SQLite writes a pre-migration backup (`amdl.db.v12.bak`, mode `0600`) beside `amdl.db`.
 2. On first start with the migrated database (only when opening the installation's own `database.path`, never when `--db` points at an alternate DB), a legacy generated `config.yaml` is imported into `runtime_config` once, archived to `config.yaml.migrated`, and slimmed down to only non-default startup keys (`server.listen`, `database.path`) — or deleted when those match defaults. Hand-crafted partial override files (without a legacy generated header) are **never** imported or modified.
-3. Webhook entries and the master `enabled` flag from `hooks.yaml` are imported into `webhook_hooks` and `kv_state`. If `hooks.yaml` contains no `exec` entries, it is renamed to `hooks.yaml.migrated`; if it contains `exec` entries, `hooks.yaml` is kept untouched on disk so command hooks continue to run (and any remaining webhook entries or `enabled` flag inside it are ignored with a startup warning).
+3. Webhook entries and the master `enabled` flag from `hooks.yaml` are imported into `webhook_hooks` and `config_meta`. If `hooks.yaml` contains no `exec` entries, it is renamed to `hooks.yaml.migrated`; if it contains `exec` entries, `hooks.yaml` is kept untouched on disk so command hooks continue to run (and any remaining webhook entries or `enabled` flag inside it are ignored with a startup warning).
 4. On read-only mounts (`EROFS` / `EACCES` / `EBUSY`), migration still imports into `amdl.db` and logs a warning instead of failing startup.
 
 > **Important**: Because runtime settings and webhooks now live inside `amdl.db`, switching `database.path` or deleting `amdl.db` resets settings and webhooks alongside download history.

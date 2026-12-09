@@ -1014,8 +1014,7 @@ invalid, the previous config stays active and the answer is still `200`, with
 `PUT /api/v1/config` updates only changed, unlocked keys in `amdl.db` and never writes `config.yaml`.
 Runtime keys apply at once; restart keys are saved in `amdl.db`, listed in the answer's `pending_restart`, and apply on the next start
 (`POST /api/v1/system/restart`). It validates both the effective merged configuration and the underlying SQLite configuration, so removing a temporary override later cannot break startup.
-Errors: `422 config_key_not_mutable` (a startup-only key: `server.listen` or `database.path`), listing the dotted key names in `details.keys`;
-`422 config_key_locked` (an attempt to change a key locked by `config.yaml`, `AMDL_*` env, or CLI flags), reporting `details.keys` and `details.locked_by`;
+Errors: `422 config_key_not_mutable` (a startup-only key: `server.listen` or `database.path`, or an attempt to change a key locked by `config.yaml`, `AMDL_*` env, or CLI flags), listing the dotted key names in `details.keys` (and `details.locked_by` for override-locked keys);
 `422 invalid_config` (the result fails validation, or an override file on disk no longer validates); `400 invalid_request` for an unknown key. See [configuration.md](configuration.md).
 
 `GET /api/v1/hooks` returns the master switch plus each entry's name, enabled state, type,

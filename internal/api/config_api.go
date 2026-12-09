@@ -148,9 +148,11 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 			return config.Config{}, err
 		}
 		// Preserve saved wrapper credentials when the client sends back the
-		// masked token ("...") or redacted address. If the user pastes a new
-		// URL with embedded userinfo ("https://<key>@wrapper.example.com") and did not
-		// type a new explicit token, let the embedded key replace the old one.
+		// masked token ("...") or redacted address. Only extract embedded URL
+		// userinfo and normalize unlocked wrapper fields that were edited:
+		// never rewrite a locked startup override (such as bare host:port, a
+		// trailing slash, or https://<key>@host) or copy embedded credentials
+		// from a locked address into an unlocked database token.
 		tokenWasMasked := merged.Wrapper.Token == secretMask
 		if tokenWasMasked {
 			merged.Wrapper.Token = current.Wrapper.Token
@@ -158,14 +160,28 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 		if current.Wrapper.Address != "" && merged.Wrapper.Address == config.RedactWrapperAddress(current.Wrapper.Address) {
 			merged.Wrapper.Address = current.Wrapper.Address
 		}
-		if merged.Wrapper.Address != "" && (tokenWasMasked || strings.TrimSpace(merged.Wrapper.Token) == "") {
+		addrLocked := lockedMap["wrapper.address"] != ""
+		tokLocked := lockedMap["wrapper.token"] != ""
+		addrChanged := merged.Wrapper.Address != current.Wrapper.Address
+		tokChanged := merged.Wrapper.Token != current.Wrapper.Token
+		if !addrLocked && addrChanged && merged.Wrapper.Address != "" && (tokenWasMasked || strings.TrimSpace(merged.Wrapper.Token) == "") {
 			probe := config.NormalizeWrapperConfig(config.WrapperConfig{Address: merged.Wrapper.Address})
 			if probe.Token != "" {
 				merged.Wrapper.Token = probe.Token
 				merged.Wrapper.Address = probe.Address
 			}
 		}
-		merged.Wrapper = config.NormalizeWrapperConfig(merged.Wrapper)
+		if !addrLocked && !tokLocked {
+			merged.Wrapper = config.NormalizeWrapperConfig(merged.Wrapper)
+		} else {
+			if !addrLocked && addrChanged {
+				norm := config.NormalizeWrapperConfig(config.WrapperConfig{Address: merged.Wrapper.Address, Token: "keep"})
+				merged.Wrapper.Address = norm.Address
+			}
+			if !tokLocked && tokChanged {
+				merged.Wrapper.Token = strings.TrimSpace(merged.Wrapper.Token)
+			}
+		}
 		// Same for catalog.proxy when it contains an embedded password:
 		// writing back the redacted URL preserves the saved credentials.
 		if current.Catalog.Proxy != "" && merged.Catalog.Proxy == config.RedactProxyURL(current.Catalog.Proxy) {

@@ -62,6 +62,14 @@ func OpenWith(path string, opts Options) (*Store, error) {
 		return nil, err
 	}
 	database.SetMaxOpenConns(1)
+	// Set busy_timeout before reading schemaVersion or switching to WAL so an
+	// immediate restart while a previous connection finishes closing/checkpointing
+	// does not spuriously fail with SQLITE_BUSY. This is a connection-local
+	// setting and writes nothing to the database file.
+	if _, err := database.Exec(`PRAGMA busy_timeout=5000`); err != nil {
+		_ = database.Close()
+		return nil, fmt.Errorf("apply PRAGMA busy_timeout=5000: %w", err)
+	}
 	version, err := schemaVersion(context.Background(), database)
 	if err != nil {
 		_ = database.Close()
@@ -79,7 +87,6 @@ func OpenWith(path string, opts Options) (*Store, error) {
 	for _, pragma := range []string{
 		`PRAGMA journal_mode=WAL`,
 		`PRAGMA synchronous=NORMAL`,
-		`PRAGMA busy_timeout=5000`,
 		`PRAGMA cache_size=-8000`,
 	} {
 		if _, err := database.Exec(pragma); err != nil {
