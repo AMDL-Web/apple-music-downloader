@@ -363,7 +363,7 @@ func (a *App) serverCard(k *Tokens) {
 		Label(locales.SidebarConnectionSettings())
 	paintSideFill(card, k, k.Wash, k.Track)
 	card.OnClick(func() {
-		a.GoSettings("connection")
+		a.GoSettings("status")
 	})
 	card.Children(func() {
 		ui.Box().Style(

@@ -151,6 +151,10 @@ type Client struct {
 	remoteRegionsKnown bool
 	remoteProbeAt      time.Time
 	oldRemotes         []*amwrapper.Client
+
+	// localAccountsFn is nil in production (using c.mgr.Accounts()) and may be
+	// overridden in unit tests to simulate ready local accounts without network login.
+	localAccountsFn func() []amcore.AccountInfo
 }
 
 // SetSessionExpiredHandler registers a callback invoked whenever an account's
@@ -383,14 +387,27 @@ func (c *Client) remoteSnapshot() (cfg config.WrapperConfig, rc *amwrapper.Clien
 	return cfg, rc
 }
 
+func (c *Client) localAccounts() []amcore.AccountInfo {
+	if c == nil {
+		return nil
+	}
+	if c.localAccountsFn != nil {
+		return c.localAccountsFn()
+	}
+	if c.mgr == nil {
+		return nil
+	}
+	return c.mgr.Accounts()
+}
+
 // hasReadyLocalAccount reports whether the in-process Hiro engine has a ready,
 // non-expired account matching selector (or any ready account when selector is empty).
 func (c *Client) hasReadyLocalAccount(selector string) bool {
-	if c == nil || c.mgr == nil {
+	if c == nil {
 		return false
 	}
 	sel := strings.TrimSpace(selector)
-	for _, a := range c.mgr.Accounts() {
+	for _, a := range c.localAccounts() {
 		if !a.Ready || c.isSessionExpired(a.ID) {
 			continue
 		}
@@ -412,6 +429,7 @@ func (c *Client) ensureRemoteRegions(ctx context.Context) {
 	c.remoteMu.RLock()
 	known := c.remoteRegionsKnown
 	rc := c.remote
+	cfg := c.remoteCfg
 	lastProbe := c.remoteProbeAt
 	c.remoteMu.RUnlock()
 	if rc == nil || known {
@@ -427,7 +445,7 @@ func (c *Client) ensureRemoteRegions(ctx context.Context) {
 	c.remoteMu.RLock()
 	known = c.remoteRegionsKnown
 	rc = c.remote
-	cfg := c.remoteCfg
+	cfg = c.remoteCfg
 	lastProbe = c.remoteProbeAt
 	c.remoteMu.RUnlock()
 	if rc == nil || known || (!lastProbe.IsZero() && time.Since(lastProbe) < remoteRegionRetryCooldown) {
@@ -485,23 +503,29 @@ func (c *Client) UsesRemoteFor(ctx context.Context) bool {
 // routeRemote picks the remote *amwrapper.Client when ctx should be served by
 // the remote wrapper instead of the local Hiro engine.
 //
-// Whenever a remote wrapper is configured, any storefront covered by it always
-// routes directly to the remote wrapper (bypassing local Hiro); uncovered
-// storefronts use local Hiro accounts when available.
+// Routing order when a remote wrapper is configured:
+//  1. If a ready local Hiro account covers the requested storefront, use local.
+//  2. Otherwise, if the remote wrapper covers that storefront, route directly
+//     to the remote wrapper (bypassing unrelated local accounts).
+//  3. With no exact storefront match, prefer any ready local account if present,
+//     else route to the remote wrapper.
 func (c *Client) routeRemote(ctx context.Context) (*amwrapper.Client, bool) {
 	_, rc := c.remoteSnapshot()
 	if rc == nil {
 		return nil, false
 	}
-	c.ensureRemoteRegions(ctx)
 	sel := ""
 	if ctx != nil {
 		sel = strings.TrimSpace(amcore.AccountFromContext(ctx))
 	}
-	if c.remoteCovers(sel) {
+	if sel != "" && c.hasReadyLocalAccount(sel) {
+		return nil, false
+	}
+	c.ensureRemoteRegions(ctx)
+	if sel != "" && c.remoteCovers(sel) {
 		return rc, true
 	}
-	if c.hasReadyLocalAccount(sel) || c.hasReadyLocalAccount("") {
+	if c.hasReadyLocalAccount("") {
 		return nil, false
 	}
 	return rc, true

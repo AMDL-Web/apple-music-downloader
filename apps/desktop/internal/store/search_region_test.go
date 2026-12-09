@@ -74,6 +74,23 @@ func TestSearchRegionsAreTheLoggedInAccountsRegionsDefaultFirst(t *testing.T) {
 	if s.SearchRegion() != "us" || s.searchStorefront() != "" {
 		t.Errorf("a region no account serves chosen: %q, sends %q", s.SearchRegion(), s.searchStorefront())
 	}
+
+	// Remote wrapper regions appear after local accounts, deduplicated & sorted.
+	s.Server.Wrapper = &client.WrapperStatus{Ready: true, LoggedIn: true, Regions: []string{"jp", "gb", "cn", "au", "us"}}
+	if got := s.SearchRegions(); !slices.Equal(got, []string{"us", "jp", "au", "cn", "gb"}) {
+		t.Errorf("with wrapper regions = %v, want [us jp au cn gb]", got)
+	}
+	if s.SearchRegion() != "gb" || s.searchStorefront() != "gb" {
+		t.Errorf("gb now served by wrapper: shown %q sends %q", s.SearchRegion(), s.searchStorefront())
+	}
+
+	// With no local accounts, backend DefaultStorefront comes first among wrapper regions.
+	s.Server.Accounts = nil
+	s.Search.Region = ""
+	s.Server.System = &client.SystemInfo{DefaultStorefront: "cn"}
+	if got := s.SearchRegions(); !slices.Equal(got, []string{"cn", "au", "gb", "jp", "us"}) {
+		t.Errorf("remote-only regions = %v, want [cn au gb jp us]", got)
+	}
 }
 
 func TestSearchSendsTheRegionChosenAndRerunsTheWords(t *testing.T) {

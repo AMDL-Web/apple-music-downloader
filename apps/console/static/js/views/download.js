@@ -56,12 +56,33 @@ export function DownloadPage({ route }) {
   // Typing settles once it pauses; a paste (more than a character at once)
   // settles at once, so its links are looked up without waiting.
   const settled = useDebounced(text, 350, pasted);
+  // The storefronts the wrapper serves (local + remote), used for both link
+  // validation and the search region switcher.
+  const { wrapper } = useStatus(['wrapper']);
+  const regions = servedRegions(wrapper, app.simulate);
+  const [pickedRegion, setPickedRegion] = useState('');
+  const searchRegionList = Array.isArray(regions) ? regions : [];
+  const activeSearchRegion =
+    pickedRegion && searchRegionList.includes(pickedRegion)
+      ? pickedRegion
+      : storefront && searchRegionList.includes(storefront)
+        ? storefront
+        : searchRegionList[0] || '';
+  const searchStorefront = pickedRegion && searchRegionList.includes(pickedRegion) ? pickedRegion : '';
+
   // Words and no link: the box searches the catalog.
   const { term, tooLong } = searchTerm(text, entries);
   const searching = Boolean(term) || tooLong;
   const artistId = !entries.length && !tooLong ? route.params.artist || '' : '';
   const showSearch = searching || Boolean(artistId);
-  const search = useSearch({ term, debounced: useDebounced(term, SEARCH_DEBOUNCE_MS), artistId, epoch: app.epoch, subscribeFeed: app.subscribeFeed });
+  const search = useSearch({
+    term,
+    debounced: useDebounced(term, SEARCH_DEBOUNCE_MS),
+    artistId,
+    storefront: searchStorefront,
+    epoch: app.epoch,
+    subscribeFeed: app.subscribeFeed,
+  });
   // The submit error under the button (failure) belongs to the text it was
   // sent from and to the connection it failed on: an edit or a reconnect
   // clears it. A submit that drops handled links from the text does not.
@@ -121,10 +142,6 @@ export function DownloadPage({ route }) {
     });
   };
 
-  // The storefronts the wrapper serves, to flag a link before the submit
-  // refuses it; null (flag nothing) while unknown or in simulate mode.
-  const { wrapper } = useStatus(['wrapper']);
-  const regions = servedRegions(wrapper, app.simulate);
   // A signed-in account gives a download its media-user-token.
   const token = tokenState(wrapper);
 
@@ -411,7 +428,16 @@ export function DownloadPage({ route }) {
           asks=${asks}
           onPreset=${(preset) => setChoice({ ...choice, preset })}
           onCustom=${() => setCustomOpen(true)}
-        />`}
+        />${searchRegionList.length >= 2
+          ? html`<select
+              class="select new-search-region"
+              aria-label="Search region"
+              value=${activeSearchRegion}
+              onChange=${(e) => setPickedRegion(e.currentTarget.value)}
+            >
+              ${searchRegionList.map((r) => html`<option key=${r} value=${r}>${r.toUpperCase()}</option>`)}
+            </select>`
+          : null}`}
         cfgError=${Boolean(cfg.error && !defaults)}
         onRetryCfg=${() => setCfgRun((n) => n + 1)}
       />

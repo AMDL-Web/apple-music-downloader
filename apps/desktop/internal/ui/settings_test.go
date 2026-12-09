@@ -696,7 +696,7 @@ func TestAccountSettingsRemoteWrapperModes(t *testing.T) {
 	}
 	tt := ui.NewTester(a.View, 1280, 1400)
 	tt.Frame()
-	if !tt.HasText("https://wrapper.example.com") || !tt.HasText("Connected") || !tt.HasText("aes128cbc") {
+	if !tt.HasText("Connected") || !tt.HasText("aes128cbc") || !tt.HasText("Clear") {
 		t.Fatalf("remote wrapper status missing: %q", tt.Texts())
 	}
 	if tt.HasText("Log out…") || tt.HasText("Apple ID") {

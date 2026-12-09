@@ -4517,8 +4517,8 @@ components:
               type: string
               description: >-
                 Optional decrypt-only remote wrapper base URL (http:// or https://).
-                Storefronts covered by the remote wrapper route directly to it;
-                uncovered storefronts use local Apple IDs. Embedded userinfo such as
+                Local Apple IDs serve their own storefronts first; uncovered storefronts
+                route directly to the remote wrapper. Embedded userinfo such as
                 https://<key>@wrapper.example.com is extracted into wrapper.token on save.
             token:
               type: string

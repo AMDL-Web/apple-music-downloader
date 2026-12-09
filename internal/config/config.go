@@ -86,9 +86,9 @@ type LoggingConfig struct {
 
 // WrapperConfig configures an optional decrypt-only remote wrapper backend
 // (SyngUp/wrapper wrapper-lite, multi-region relays, or AMDL-Web/native-lite).
-// When Address is non-empty, storefronts covered by the remote wrapper route
-// directly to it (bypassing local Hiro), while uncovered storefronts use local
-// Apple IDs. Empty Address runs purely in-process. All fields are
+// When Address is non-empty, ready local Hiro accounts serve their own
+// storefronts first, and storefronts covered only by the remote wrapper route
+// directly to it. Empty Address runs purely in-process. All fields are
 // runtime-mutable and take effect immediately without a server restart.
 type WrapperConfig struct {
 	// Address is the remote wrapper base URL ("http://..." or "https://...").

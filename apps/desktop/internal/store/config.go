@@ -218,6 +218,45 @@ func (s *Store) SetRemoteWrapper(address, token string, done func(err string)) {
 	}()
 }
 
+// ClearRemoteWrapper clears both wrapper.address and wrapper.token in one
+// atomic PUT /api/v1/config call and refreshes server status immediately.
+func (s *Store) ClearRemoteWrapper() {
+	cf := &s.Config
+	if s.client == nil {
+		return
+	}
+	if cf.Saving == nil {
+		cf.Saving, cf.Failed, cf.Refused, cf.pending, cf.sent = map[string]bool{}, map[string]string{}, map[string]any{}, map[string]any{}, map[string]time.Time{}
+	}
+	cf.Saving["wrapper.address"] = true
+	cf.sent["wrapper.address"] = s.now()
+	cf.ForgetRefusal("wrapper.address")
+	cf.ForgetRefusal("wrapper.token")
+	cf.ClearProbe("wrapper.address")
+	c, ctx := s.client, s.ctx
+	go func() {
+		var ans configAnswer
+		raw, err := c.Call(ctx, http.MethodPut, "/api/v1/config", nil, map[string]any{
+			"wrapper": map[string]any{"address": "", "token": ""},
+		})
+		if err == nil {
+			err = json.Unmarshal(raw, &ans)
+		}
+		s.postIf(ctx, func() {
+			delete(cf.Saving, "wrapper.address")
+			delete(cf.sent, "wrapper.address")
+			if err != nil {
+				cf.Failed["wrapper.address"] = Reason(err)
+				return
+			}
+			cf.Values, cf.Persisted, cf.PendingRestart = ans.Config, ans.Persisted, ans.PendingRestart
+			cf.edits++
+			s.refreshServer()
+			s.WatchServer()
+		})
+	}()
+}
+
 // ForgetRefusal drops the backend's refusal of key's last change, its
 // reason and its value, as editing or reverting the field does.
 func (cf *Config) ForgetRefusal(key string) {

@@ -198,11 +198,26 @@ func TestHybridRoutesRemoteRegionsFirstAndLocalForUncovered(t *testing.T) {
 		t.Fatal("expected remoteCovers(hk) to be false")
 	}
 
+	// When a ready local account also covers "us", "us" prefers local Hiro while
+	// remote-only "jp" still routes directly to the remote wrapper.
+	c.localAccountsFn = func() []amcore.AccountInfo {
+		return []amcore.AccountInfo{{ID: "local-us", Name: "me@icloud.com", Region: "us", Ready: true}}
+	}
+	if c.UsesRemoteFor(usCtx) {
+		t.Fatal("expected UsesRemoteFor(us) == false when local Hiro has a ready us account")
+	}
+	if !c.UsesRemoteFor(amcore.WithAccount(ctx, "jp")) {
+		t.Fatal("expected UsesRemoteFor(jp) == true when only remote covers jp")
+	}
+	if c.UsesRemoteFor(amcore.WithAccount(ctx, "hk")) {
+		t.Fatal("expected UsesRemoteFor(hk) == false when neither covers hk and local has a ready account")
+	}
+
 	// Clearing remote address stops routing to remote.
 	if err := c.ConfigureRemote(config.WrapperConfig{}); err != nil {
 		t.Fatalf("ConfigureRemote(empty): %v", err)
 	}
-	if c.UsesRemoteFor(usCtx) {
-		t.Fatal("expected UsesRemoteFor(us) == false after clearing wrapper.address")
+	if c.UsesRemoteFor(amcore.WithAccount(ctx, "jp")) {
+		t.Fatal("expected UsesRemoteFor(jp) == false after clearing wrapper.address")
 	}
 }
