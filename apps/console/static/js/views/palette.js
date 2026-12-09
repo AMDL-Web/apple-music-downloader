@@ -150,7 +150,8 @@ function shortcutGroups(mod) {
       [
         [[k('n')], 'New download'],
         go('o', 'Overview'),
-        go('q', 'Queue'),
+        go('q', 'Activity'),
+        go('b', 'Library'),
         go('l', 'Logs'),
         [[k('g'), ' then ', k(','), ' or ', k('y')], 'Settings'],
         [[k(mod), ' ', k('K')], 'Command palette'],
@@ -164,7 +165,7 @@ function shortcutGroups(mod) {
         [[k('/')], 'Focus the page filter'],
         [[k('j'), ' / ', k('k')], 'Next / previous row'],
         [[k('Enter')], 'Open the focused row (select it while selecting)'],
-        [[k('x')], 'Select the focused job (Queue)'],
+        [[k('x')], 'Select the focused job (Activity)'],
         [[k('Esc')], 'Leave selection'],
         [[k('Esc'), ' in a field'], 'Clear the search, then leave the field'],
       ],

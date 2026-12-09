@@ -720,10 +720,10 @@ func fieldBoxSecret(k *Tokens, key string, value *ui.Signal[string], shown *ui.S
 		in.Password(func() bool { return !shown.Get() }).Key(key).Label(placeholder).FocusRing(false).Style(attrs...)
 		ui.DynamicOn(func() bool { return shown.Get() }, func(vis bool) {
 			ic := icEye
-			lbl := "Show"
+			lbl := locales.ActionShow()
 			if vis {
 				ic = icEyeOff
-				lbl = "Hide"
+				lbl = locales.ActionHide()
 			}
 			ui.ButtonBase().Key(key+"-eye").Label(lbl).Style(
 				style.Width(26), style.Height(26), style.Radius(radiusInner),

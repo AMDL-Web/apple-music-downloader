@@ -53,7 +53,7 @@ export function AccountPanel() {
 
   return html`<div class="account">
     ${res && res.error
-      ? html`<section class="account-block" aria-label="Account service"><${WrapperError} error=${res.error} step="status" role="warning" /></section>`
+      ? html`<section class="account-block" aria-label="Apple Music accounts"><${WrapperError} error=${res.error} step="status" role="warning" /></section>`
       : null}
     ${w && (accounts.length || showUnlisted)
       ? html`<section class="account-block" aria-labelledby="account-list-title">
@@ -131,7 +131,7 @@ function LogoutDialog({ account, onClose, onDone }) {
     onCancel=${onClose}
   >
     ${asked
-      ? html`<p>The session service does not list its accounts. Enter the Apple ID to log out; its login ends and downloads from its storefronts stop until an account is logged in again.</p>
+      ? html`<p>Enter the Apple ID to log out; its session ends and downloads from its storefronts stop until an account is logged in again.</p>
           <div class="form-row">
             <label class="field-label" for="logout-user">Apple ID</label>
             <input
@@ -156,7 +156,7 @@ function LogoutDialog({ account, onClose, onDone }) {
             />
             ${missing && !target ? html`<p class="field-help" role="alert">Enter the Apple ID to log out.</p>` : null}
           </div>`
-      : html`<p>The session service ends the login of <span class="mono">${account}</span>. Downloads from its storefronts stop until an account is logged in again.</p>`}
+      : html`<p>Ends the Apple Music session of <span class="mono">${account}</span>. Downloads from its storefronts stop until an account is logged in again.</p>`}
     <${WrapperError} error=${error} step="logout" />
   </${ConfirmDialog}>`;
 }
@@ -329,7 +329,7 @@ function LoginForm({ onDone, again }) {
   </form>`;
 }
 
-const TOKEN_SOURCE = { wrapper: 'from the wrapper', manual: 'given here', none: 'none' };
+const TOKEN_SOURCE = { wrapper: 'from Apple ID sign-in', manual: 'given here', none: 'none' };
 
 /**
  * A media-user-token given by hand, per account: for a wrapper that has none
@@ -382,7 +382,7 @@ function TokenForm({ accounts }) {
   };
   return html`<form class="account-block token-form" aria-labelledby="token-title" onSubmit=${save}>
     <h3 class="section-title" id="token-title">Media-user-token</h3>
-    <p class="muted small">amdl reads each account's token from the wrapper. Give one here when the wrapper has none, or to use yours instead. It is kept on the server and never shown again.</p>
+    <p class="muted small">amdl reads each account's token from its signed-in Apple ID session. Give one here if none is available, or to use yours instead. It is kept on the server and never shown again.</p>
     ${targets.length > 1
       ? html`<div class="form-row">
           <label class="field-label" for="token-account">Account</label>
@@ -393,7 +393,7 @@ function TokenForm({ accounts }) {
       : null}
     ${info.source
       ? html`<p class="small token-source">
-          In use: ${TOKEN_SOURCE[info.source] || info.source}${manual ? ` · given token: ${manual.mode === 'override' ? 'overrides the wrapper' : 'used while the wrapper has none'}` : ''}
+          In use: ${TOKEN_SOURCE[info.source] || info.source}${manual ? ` · given token: ${manual.mode === 'override' ? 'overrides the session token' : 'used when no session token is available'}` : ''}
           ${manual && manual.rejected ? html` <${Badge} view=${{ role: 'warning', icon: 'triangle-alert', label: 'Refused by Apple', title: 'Apple refused the given token. Replace or remove it.' }} />` : null}
         </p>`
       : null}
@@ -404,8 +404,8 @@ function TokenForm({ accounts }) {
     <div class="form-row">
       <label class="field-label" for="token-mode">Use it</label>
       <select id="token-mode" class="field-input" value=${mode} onChange=${(e) => setMode(e.currentTarget.value)}>
-        <option value="fallback">Only while the wrapper has none</option>
-        <option value="override">Instead of the wrapper's</option>
+        <option value="fallback">Only when no session token is available</option>
+        <option value="override">Instead of the session token</option>
       </select>
     </div>
     ${error ? html`<${Notice} role="danger" icon="circle-x"><span>${error.message || String(error)}</span></${Notice}>` : null}

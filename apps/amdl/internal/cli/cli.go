@@ -183,7 +183,7 @@ var unknownFlag = regexp.MustCompile(`^flag provided but not defined: -(\S+)$`)
 
 // globalFlags are the flags every command takes; an unknown-flag error lists
 // only the command's own.
-var globalFlags = map[string]bool{"server": true, "wrapper": true, "fields": true, "quiet": true, "yes": true, "dry-run": true, "help": true}
+var globalFlags = map[string]bool{"server": true, "fields": true, "quiet": true, "yes": true, "dry-run": true, "help": true}
 
 // flagErr is the usage error for a flag the parser rejected. A duration given
 // without a unit, as --timeout 30, gets a hint with examples; an unknown flag
@@ -224,7 +224,7 @@ func flagErr(fs *flag.FlagSet, err error) error {
 // amdl --server nas jobs list, after it, where the command's flag set parses
 // them.
 func hoistGlobals(args []string) []string {
-	valued := map[string]bool{"--server": true, "--wrapper": true, "--fields": true}
+	valued := map[string]bool{"--server": true, "--fields": true}
 	var lead []string
 	i := 0
 	for i < len(args) {

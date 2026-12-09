@@ -35,7 +35,7 @@ var slashes = []slash{
 	{"/logs", "[job]", "show recent warnings and errors"},
 	{"/system", "", "show the server's version, queue and free space"},
 	{"/wrapper", "", "show whether an Apple ID is signed in"},
-	{"/login", "", "sign the wrapper in to an Apple ID"},
+	{"/login", "", "sign in to an Apple ID"},
 	{"/quality", "", "order the qualities the server tries, or turn them off"},
 	{"/config", "[key]", "show the runtime config or one key"},
 	{"/reload", "", "re-read config.yaml on the server"},

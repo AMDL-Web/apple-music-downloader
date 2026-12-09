@@ -328,7 +328,7 @@ error. `set_config`, like `config set`, answers with the keys it set, `persisted
   `sync_apple_library` take an `account`; `update_account` and `delete_account` take
   `account_id`. Each is an id, an Apple ID or a region, resolved as in the CLI, and the
   Apple library tools use the default account without one.
-- **No tool signs the wrapper in**: a password never passes through a model. When
+- **No tool signs an account in**: a password never passes through a model. When
   `get_status` shows no account, a person runs `amdl wrapper login` or uses the console.
 
 ## Terminal interface
@@ -344,7 +344,7 @@ starts a new job for the tracks that did not finish (`POST /downloads/{id}/retry
 it up.
 
 - **The banner** opens the session: the logo, amdl and its version, the server with its
-  wrapper's state, the server's download folder with the space left there, and how many
+  Apple Music account status, the server's download folder with the space left there, and how many
   jobs the server has saved and failed so far.
 - **The prompt** takes a pasted Apple Music link (several at once download as a batch),
   which shows a preview to confirm with Enter; plain text followed by Enter, which
@@ -352,7 +352,7 @@ it up.
   move, Space to select several, Tab to a type's tab, which reads its group a page at a
   time (`apps/amdl/internal/tui#pageSize`) and the next as the cursor nears the end, →
   to open an artist's albums, Enter to download); or a `/` command, listed as you type
-  it (↑↓ choose, Tab completes, Enter runs; `/help` shows them all, `/login` signs the wrapper in without
+  it (↑↓ choose, Tab completes, Enter runs; `/help` shows them all, `/login` signs in to an Apple ID without
   echoing the password). Esc closes a panel, drops a search still in flight, or clears
   the prompt.
 - **`/quality`** lists the qualities of `download.quality_priority`, the ones on in the

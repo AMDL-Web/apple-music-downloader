@@ -16,7 +16,7 @@ func pickLang(en, zhHans, zhHant, ja string) string {
 }
 
 func AccountManageDevicesEllipsis() string {
-	return pickLang("Manage Devices…", "管理设备槽位…", "管理裝置槽位…", "デバイスを管理…")
+	return pickLang("Manage Devices…", "管理设备…", "管理裝置…", "デバイスを管理…")
 }
 
 func AccountManageDevices() string {
@@ -186,8 +186,8 @@ func LoginErrSessionExpired() string {
 func LoginErrDeviceLimit() string {
 	return pickLang(
 		"This Apple ID reached Apple's 10-device limit (3058). Open Manage Devices to unbind an older device.",
-		"该 Apple ID 已达苹果 10 台设备上限（3058），请打开「管理设备槽位」解绑旧设备。",
-		"此 Apple ID 已達蘋果 10 台裝置上限（3058），請開啟「管理裝置槽位」解除舊裝置。",
+		"该 Apple ID 已达苹果 10 台设备上限（3058），请打开「管理设备」解绑旧设备。",
+		"此 Apple ID 已達蘋果 10 台裝置上限（3058），請開啟「管理裝置」解除舊裝置。",
 		"この Apple ID は上限（10 台・3058）に達しています。「デバイスを管理」から古いデバイスを解除してください。",
 	)
 }
@@ -202,19 +202,6 @@ func FieldOptHEBinaural() string {
 
 func FieldOptHEDownmix() string {
 	return pickLang("HE-AAC Dolby downmix", "HE-AAC 杜比混缩", "HE-AAC 杜比混縮", "HE-AAC Dolby ダウンミックス")
-}
-
-func FieldRadioDurationLabel() string {
-	return pickLang("Live radio recording length", "直播电台录制时长", "直播電台錄製時長", "ライブラジオ録音時間")
-}
-
-func FieldRadioDurationHelp() string {
-	return pickLang(
-		"Seconds to capture from a live Apple Music radio station (0 defaults to 30, max 3600).",
-		"从 Apple Music 直播电台录制的秒数（0 默认 30 秒，最长 3600 秒）。",
-		"從 Apple Music 直播電台錄製的秒數（0 預設 30 秒，最長 3600 秒）。",
-		"Apple Music ライブラジオ局から録音する秒数（0 で既定 30 秒、最大 3600 秒）。",
-	)
 }
 
 func StatusDownloadPool(dl int) string {
@@ -375,10 +362,6 @@ func RemoteWrapperPaused() string {
 
 func RemoteWrapperUnavailable() string {
 	return pickLang("Unavailable", "不可用", "無法連線", "利用不可")
-}
-
-func RemoteWrapperNotConfigured() string {
-	return pickLang("Not configured", "未配置", "未設定", "未設定")
 }
 
 func RemoteWrapperRegionsCount(n int) string {
@@ -550,4 +533,41 @@ func SetupUpgradeKeepLink() string {
 		"保留目前設定並進入",
 		"現在の設定を保持して進む",
 	)
+}
+
+func ActionShow() string {
+	return pickLang("Show", "显示", "顯示", "表示")
+}
+
+func ActionHide() string {
+	return pickLang("Hide", "隐藏", "隱藏", "非表示")
+}
+
+func StatusEngineNative() string {
+	return pickLang("Native", "原生", "原生", "ネイティブ")
+}
+
+func StatusEngineHybrid() string {
+	return pickLang("Hybrid", "混合", "混合", "ハイブリッド")
+}
+
+func StatusEngineRemote() string {
+	return pickLang("Remote", "远程", "遠端", "リモート")
+}
+
+func StatusEngineNotReady() string {
+	return pickLang("Apple Music engine is not ready", "Apple Music 引擎尚未就绪", "Apple Music 引擎尚未就緒", "Apple Music エンジンの準備ができていません")
+}
+
+func StatusNoAppleIDSignedIn() string {
+	return pickLang("No Apple ID signed in", "未登录 Apple ID", "尚未登入 Apple ID", "Apple ID にサインインしていません")
+}
+
+func StatusRemoteWrapperUnreachable(reason string) string {
+	return fmt.Sprintf(pickLang(
+		"Remote wrapper unreachable: %s",
+		"远程 Wrapper 不可用：%s",
+		"遠端 Wrapper 無法連線：%s",
+		"リモート Wrapper に接続できません: %s",
+	), reason)
 }

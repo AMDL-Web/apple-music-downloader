@@ -54,11 +54,11 @@ type accountPrioritySyncer interface {
 
 // errNotReady is a discovery that found the wrapper not ready; it is tried
 // again soon.
-var errNotReady = errors.New("the wrapper is not ready; its accounts are read again shortly")
+var errNotReady = errors.New("the Apple Music engine is not ready; accounts will be read again shortly")
 
-// ErrLogoutUnsupported is a delete of an active account the wrapper cannot
-// log out: the implicit account of a wrapper without the login API.
-var ErrLogoutUnsupported = errors.New("the wrapper cannot log this account out; log it out on the wrapper host, then delete it")
+// ErrLogoutUnsupported is a delete of an active account that cannot be
+// logged out via the API: the implicit account of a backend without the login API.
+var ErrLogoutUnsupported = errors.New("this server cannot log this account out remotely; log it out on the host, then delete it")
 
 // Service is the accounts table and its discovery. It is safe for concurrent
 // use.
@@ -176,7 +176,7 @@ func (s *Service) Discover(ctx context.Context) error {
 func (s *Service) discoverLocked(ctx context.Context) error {
 	status, err := s.wrapper.Status(ctx)
 	if err != nil {
-		return fmt.Errorf("read the wrapper's accounts: %w", err)
+		return fmt.Errorf("read Apple Music accounts: %w", err)
 	}
 	if !status.Ready {
 		// A wrapper still restoring its accounts (or a managed guest still
@@ -209,7 +209,7 @@ func (s *Service) discoverLocked(ctx context.Context) error {
 	}
 	res, err := s.store.SyncAccounts(ctx, d)
 	if err != nil {
-		return fmt.Errorf("store the wrapper's accounts: %w", err)
+		return fmt.Errorf("store Apple Music accounts: %w", err)
 	}
 	after, err := s.store.ListAccounts(ctx)
 	if err != nil {
@@ -238,7 +238,7 @@ func (s *Service) discoverLocked(ctx context.Context) error {
 	s.lmu.Unlock()
 	for id := range signedOut {
 		if !was[id] {
-			s.logger.Warn("account needs to log in again: the wrapper no longer has a working Apple session for it", "account", id)
+			s.logger.Warn("account needs to log in again: its Apple session expired", "account", id)
 		}
 	}
 	for id := range deviceLimited {

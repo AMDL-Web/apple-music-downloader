@@ -20,7 +20,7 @@
 # releases included, is ignored with a startup warning. An install type that
 # knows better first values passes them to amdl serve --init key=value, which
 # writes them only when it creates this file (the container image sets
-# server.listen and wrapper.address that way).
+# server.listen that way).
 
 server:
   # string: API listen address in "host:port" form, for example "127.0.0.1:18080" or ":18080". The default
@@ -33,8 +33,8 @@ server:
 database:
   # string: SQLite database file path. Relative paths are resolved from the backend working directory. In the
   # container image keep the default and move the data with the volume mapping instead: the entrypoint gives
-  # only the default path to the container's user. The backend also keeps its copy of the wrapper's media-user-token
-  # (from the wrapper's GET /token) under usertoken/ in this file's directory, mode 0600.
+  # only the default path to the container's user. Signed-in native Apple Music sessions live under accounts/
+  # next to this file, and optional manual media-user-token overrides live under usertoken/ (mode 0600).
   # Set only in this file, not through the API; applies after a restart.
   path: "data/db/amdl.db"
 
@@ -72,8 +72,8 @@ wrapper:
   timeout_seconds: 30
 
 catalog:
-  # string: Apple Music storefront code, for example "us", "cn", "jp", used only while no account is known (before
-  # the first sign-in, or with no wrapper): the default account's region otherwise. GET /api/v1/search,
+  # string: Apple Music storefront code, for example "us", "cn", "jp", used only while no account is signed in:
+  # the default account's region is used otherwise. GET /api/v1/search,
   # GET /api/v1/artists/{artist_id}/albums and GET /api/v1/albums/{album_id} use it when the request names no
   # storefront, and GET /api/v1/system returns the one in use as default_storefront. Submissions never do: a link
   # without a storefront in its path is refused with invalid_url. Runtime: the next request uses a new value.
@@ -159,8 +159,8 @@ download:
   # A fetched track stays held until its decrypt ends, and decrypts run one per CPU Go uses (GOMAXPROCS, which
   # follows a container's CPU limit), so up to this value plus that CPU count tracks are held at once. RAM and
   # temp_dir usage scale with that number. An Enhanced HLS track is decrypted fragment by fragment from its
-  # checkpoint in temp_dir, so its RAM stays fragment-sized; an AAC-LC track is held whole in memory (at most
-  # 512 MiB). The rare ALAC integrity repair reads and copies one whole flattened track in memory.
+  # checkpoint in temp_dir, so its RAM stays fragment-sized. The rare ALAC integrity repair reads and copies
+  # one whole flattened track in memory.
   # Saved through PUT /api/v1/config (the console's Settings); applies after a restart (POST /api/v1/system/restart).
   # Upgrade note: this replaces the removed max_parallel_tracks key; old configs must be edited or startup fails.
   max_parallel_downloads: 16
@@ -288,8 +288,7 @@ download:
   # off a slower downloads volume. Enhanced HLS streams each encrypted track into a
   # resumable checkpoint here and decrypts and muxes it progressively in pure Go; the
   # checkpoint and the flattened output can coexist, so peak usage is roughly two times
-  # one track's size per held track (see max_parallel_downloads above). AAC-LC uses
-  # roughly one track here. A temp_dir on a tmpfs keeps the checkpoints in RAM instead,
+  # one track's size per held track (see max_parallel_downloads above). A temp_dir on a tmpfs keeps the checkpoints in RAM instead,
   # which then needs room for that peak.
   # The common metadata rewrite briefly uses only moov-plus-artwork sized shells in temp_dir and the operating
   # system temp directory; a compatible non-tail-moov layout can still use one track-sized legacy rewrite file
@@ -335,8 +334,8 @@ download:
   # - balanced: mid-resolution H.264 rendition (~768p square / ~664x886 tall, typically ~5-6 MiB).
   # Default: hevc.
   motion_cover_quality: "hevc"
-  # Lyrics are fetched only when embed_lyrics is true or lyrics_files is not empty. The wrapper
-  # serves them from its own account's storefront as Apple's word-timed TTML, with the translation
+  # Lyrics are fetched only when embed_lyrics is true or lyrics_files is not empty. They are
+  # fetched for the account's storefront as Apple's word-timed TTML, with the translation
   # in catalog.language (or the account storefront's default language when empty) when Apple has one.
   # bool: true embeds the lyrics into the MP4 tag as LRC, shaped by lyrics_timing and lyrics_extras;
   # false leaves the tag without lyrics. Default: true.
@@ -345,7 +344,7 @@ download:
   # the track's file name: <track>.lrc holds the same LRC as the tag; <track>.ttml holds Apple's TTML
   # unchanged, with word timing, the translation, the romanization, background vocals and duet
   # voices (Navidrome 0.63+ reads all of these; Jellyfin reads .lrc only). A song that Apple has only
-  # plain-text lyrics for gets no .ttml, even when the wrapper wraps that text in a TTML document
+  # plain-text lyrics for gets no .ttml, even when Apple wraps that text in a TTML document
   # marked itunes:timing="None". Empty list: no sidecar. Default: [].
   lyrics_files: []
   # enum: line, word. line stamps each LRC line with its start time. word writes enhanced LRC, which
@@ -360,10 +359,10 @@ download:
   lyrics_extras: []
   # integer Hz: maximum selected ALAC sample rate; 0 or less sets no ceiling. Use 192000 for up to
   # 192 kHz. Apple Music serves ALAC at 44100 Hz and above, so a lower value skips every ALAC stream.
-  # Above 48000, or at 0 or less (no ceiling), a Hi-Res Lossless track takes its master playlist from the
-  # wrapper's device manifest (one wrapper /m3u8 request per song, remembered for 12 hours), because the
-  # web player's playlist can leave out the 88.2, 96 and 192 kHz renditions. From 1 to 48000, and for
-  # every other track, no such request is made. If the wrapper cannot supply the manifest the track keeps the web player's.
+  # Above 48000, or at 0 or less (no ceiling), a Hi-Res Lossless track fetches its device manifest
+  # (cached for 12 hours), because the web player's playlist can leave out the 88.2, 96 and 192 kHz
+  # renditions. From 1 to 48000, and for every other track, no such request is made. If the device
+  # manifest is unavailable the track keeps the web player's playlist.
   alac_max_sample_rate: 192000
   # integer bits: maximum selected ALAC bit depth; 0 or less sets no ceiling. Use 24 for up to 24-bit.
   # Apple Music serves 16- and 24-bit ALAC, so 16 to 23 keeps 16-bit streams only.
@@ -404,8 +403,8 @@ simulate:
   # titles, albums, artwork, and the reported codec quality (bit depth / sample rate / bitrate) are
   # authentic values, and selection failures fall back through quality_priority exactly like a real
   # download. Every API response, job/item status, progress breakdown, status message, and SSE event
-  # matches a real download. The wrapper decryptor status/storefront check is skipped so jobs can be
-  # submitted without a running wrapper; a Hi-Res track then keeps the web player's manifest, which can
+  # matches a real download. The signed-in account / decryptor status check is skipped so jobs can be
+  # submitted without signing in; a Hi-Res track then keeps the web player's manifest, which can
   # leave out its 88.2 kHz and higher ALAC renditions. A simulated run records its slots as
   # downloaded like a real one but writes no file, so a disk check (POST /api/v1/library/check)
   # finds them missing.
@@ -432,8 +431,8 @@ library_sync:
   # monitor off really stops polling rather than just discarding the results.
   #
   # Requires the account's media-user-token — a personal library can be read only with the
-  # subscription token; the web-player token alone is not enough. amdl reads it from the wrapper
-  # (its GET /token, or amdl's stored copy of an earlier answer). While an
+  # subscription token; the web-player token alone is not enough. amdl reads it from the signed-in
+  # account's native session (or a manual token override). While an
   # account has none it idles and warns once, instead of reporting an error every round, and
   # starts within a tick of one appearing.
   #

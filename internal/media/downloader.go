@@ -342,23 +342,23 @@ func (d *Downloader) validateStorefront(ctx context.Context, storefront, which s
 	}
 	status, err := d.wrapper.Status(ctx)
 	if err != nil {
-		message := fmt.Sprintf("cannot reach the wrapper: %v", err)
+		message := fmt.Sprintf("cannot reach the Apple Music engine: %v", err)
 		return &jobs.RequestError{Code: "decryptor_unavailable", Message: message, Cause: err}
 	}
 	if len(status.Regions) == 0 && (!status.Ready || !status.LoggedIn) {
-		return &jobs.RequestError{Code: "decryptor_unavailable", Message: "the wrapper is not ready"}
+		return &jobs.RequestError{Code: "decryptor_unavailable", Message: "the Apple Music engine is not ready"}
 	}
 	for _, region := range status.Regions {
 		if strings.EqualFold(region, storefront) {
 			if !status.Ready || !status.LoggedIn {
-				return &jobs.RequestError{Code: "decryptor_unavailable", Message: "the wrapper is not ready"}
+				return &jobs.RequestError{Code: "decryptor_unavailable", Message: "the Apple Music engine is not ready"}
 			}
 			return nil
 		}
 	}
-	message := fmt.Sprintf("%s %q is not served by the wrapper's account (it serves: %s)", which, storefront, strings.Join(status.Regions, ", "))
+	message := fmt.Sprintf("%s %q is not served by any signed-in Apple Music account (available: %s)", which, storefront, strings.Join(status.Regions, ", "))
 	if name, ok := d.signedOut(status, storefront); ok {
-		message = fmt.Sprintf("%s %q is the region of account %s, whose Apple session stopped working in the wrapper; log it in again (the wrapper serves: %s)",
+		message = fmt.Sprintf("%s %q is the region of account %s, whose Apple session expired; log it in again (available: %s)",
 			which, storefront, name, strings.Join(status.Regions, ", "))
 	}
 	return &jobs.RequestError{

@@ -3,7 +3,7 @@ info:
   title: AMDL Backend API
   version: 2.3.0
   description: |
-    Apple Music download jobs and wrapper account management API. The URL prefix
+    Apple Music download jobs and account management API. The URL prefix
     stays /api/v1; info.version is the version of this contract.
 
     Errors: every non-2xx JSON response is an ErrorResponse,
@@ -262,7 +262,7 @@ paths:
         Returns every key except the two that change only in configs/config.yaml
         (server.listen, database.path). Runtime keys are returned as
         they run. Restart keys (marked x-applies: restart in RuntimeConfig:
-        logging.console and buffer_size, the wrapper connection, catalog.language,
+        logging.console and buffer_size, catalog.language,
         token_cache_ttl_hours and max_parallel_requests, download.max_running_jobs
         and max_parallel_downloads) are returned as saved in the file, which the
         next start applies; pending_restart names the keys whose saved value
@@ -617,7 +617,7 @@ paths:
         (Account.library_sync) and what its most recent poll observed. It is
         returned even when the feature is off, so clients do not have to guess
         the switch state. An account polls while the master switch and its own
-        are on and the wrapper holds it (Account.state active).
+        are on and the account is active (Account.state active).
 
         Apple does not expose when a track was added to the library (library-songs
         has no dateAdded attribute, and a library album's dateAdded is when the
@@ -898,11 +898,11 @@ paths:
       tags: [Accounts]
       summary: List the Apple Music accounts
       description: >-
-        Every account the wrapper holds or held, the default first, with its
-        library switches and state. It makes no wrapper request: amdl reads
-        the wrapper's accounts at start, every 10 minutes and after a login,
-        logout or delete. Add an account with POST /wrapper/login; a new one
-        starts with apple_library on and library_sync off.
+        Every signed-in or previously seen Apple Music account, the default first,
+        with its library switches and state. amdl refreshes the account list at
+        start, periodically, and after any login, logout or delete. Add an
+        account with POST /wrapper/login; a new one starts with apple_library on
+        and library_sync off.
       operationId: listAccounts
       responses:
         '200':
@@ -968,15 +968,14 @@ paths:
       tags: [Accounts]
       summary: Delete an account
       description: >-
-        Logs the account out of the wrapper (by its id, as POST /wrapper/logout
-        does) and drops what amdl keeps for it alone: its row and switches,
-        its library monitor anchor, its Apple library cache and its stored
-        token. Downloaded files, records and runs stay. A missing account is
-        not logged out, and one the wrapper no longer knows is deleted all the
-        same. Records pinned to its storefront read in it while another
-        account serves it, else they fail with decryptor_unavailable. If the
-        account backend does not support logout, this route answers 501
-        login_unsupported.
+        Signs the account out (by its id, as POST /wrapper/logout does) and
+        drops what amdl keeps for it alone: its row and switches, its library
+        monitor anchor, its Apple library cache and its stored token. Downloaded
+        files, records and runs stay. A missing account is not logged out, and
+        one the session engine no longer holds is deleted all the same. Records
+        pinned to its storefront read in it while another account serves it,
+        else they fail with decryptor_unavailable. If the account backend does
+        not support logout, this route answers 501 login_unsupported.
       operationId: deleteAccount
       responses:
         '200':
@@ -997,10 +996,10 @@ paths:
         in: path
         required: true
         description: >-
-          Account.id. wrapper (the one account of a wrapper that does not list
-          accounts) is always accepted, so a token can be given before the
-          wrapper has any; a token given for wrapper also serves every account
-          that has none of its own.
+          Account.id. "wrapper" (the legacy fallback account id) is always
+          accepted, so a token can be given before any account is listed; a
+          token given for "wrapper" also serves every account that has none of
+          its own.
         schema:
           type: string
     get:
@@ -1008,8 +1007,8 @@ paths:
       summary: Say where an account's media-user-token comes from
       description: >-
         The account's media_user_token as GET /accounts gives it, without the
-        token. It also answers for wrapper before the wrapper lists any account,
-        which GET /accounts does not.
+        token. It also answers for the legacy fallback id "wrapper" before any
+        account is listed, which GET /accounts does not.
       operationId: getAccountToken
       responses:
         '200':
@@ -1026,14 +1025,13 @@ paths:
       tags: [Accounts]
       summary: Give an account's media-user-token
       description: >-
-        Stores a media-user-token for the account, for a wrapper that has none
-        or to replace the one it gives. mode fallback (the default) uses it only
-        while the wrapper has no token for the account; override uses it ahead
-        of the wrapper's. amdl keeps it next to its copies of the wrapper's
-        tokens (mode 0600), never in config.yaml, never refreshes it and never
-        returns it. When Apple refuses it, the account's
-        media_user_token.manual.rejected turns true and amdl keeps using it
-        until it is replaced or deleted.
+        Stores a manual media-user-token for the account, when no session token
+        is available or to replace the session's token. mode fallback (the
+        default) uses it only while the account has no session token; override
+        uses it ahead of the session token. amdl stores it on disk (mode 0600),
+        never in config.yaml, never refreshes it and never returns it. When
+        Apple refuses it, the account's media_user_token.manual.rejected turns
+        true and amdl keeps using it until it is replaced or deleted.
       operationId: setAccountToken
       requestBody:
         required: true
@@ -1073,7 +1071,7 @@ paths:
     delete:
       tags: [Accounts]
       summary: Delete an account's given media-user-token
-      description: The account goes back to the wrapper's token alone. Deleting none is not an error.
+      description: The account goes back to its signed-in session token alone. Deleting none is not an error.
       operationId: clearAccountToken
       responses:
         '200':
@@ -1198,13 +1196,14 @@ paths:
   /api/v1/wrapper/status:
     get:
       tags: [Wrapper]
-      summary: Get wrapper status
+      summary: Get Apple Music engine status
       description: >-
         Reports the in-process native Apple Music session engine's readiness,
-        sign-in status, and served storefronts; use it before downloading or
-        managing accounts. login_supported is true for the native engine. The
-        accounts themselves are listed by GET /accounts. token_set is retained
-        for contract compatibility (false in native mode).
+        sign-in status, served storefronts, and any configured optional remote
+        wrapper status; use it before downloading or managing accounts.
+        login_supported is true for the native engine. The accounts themselves
+        are listed by GET /accounts. token_set is true when a remote wrapper
+        Bearer token (wrapper.token) is configured.
       operationId: getWrapperStatus
       responses:
         '200':
@@ -1225,7 +1224,7 @@ paths:
   /api/v1/wrapper/login:
     post:
       tags: [Wrapper]
-      summary: Log in to a wrapper account
+      summary: Sign in to an Apple Music account
       description: >-
         Authenticates an Apple ID natively in-process. Login may succeed
         immediately, or return a login_id that requires a two-step verification
@@ -1322,7 +1321,7 @@ paths:
   /api/v1/wrapper/logout:
     post:
       tags: [Wrapper]
-      summary: Log out of a wrapper account
+      summary: Sign out of an Apple Music account
       description: >-
         Ends the account's native session and deletes its local credentials;
         the body names it by Apple ID (username) or by account id (account_id,
@@ -1366,17 +1365,17 @@ paths:
         Every link type returns a tracks array: a song has one element, and
         collections keep Apple Music's original order and repeated track occurrences.
         The i parameter on an album URL still follows the runtime
-        catalog.album_track_url_mode; station resolution uses the account's
-        media-user-token, which amdl reads from the wrapper. Internally this reuses the download jobs' region
+        catalog.album_track_url_mode; station resolution uses the signed-in
+        account's media-user-token. Internally this reuses the download jobs' region
         check, collection resolution, track metadata refresh, retries, concurrency
         scheduling, HLS source selection and codec/ALAC filtering rules. On the
         normal success path, each track occurrence reads its master playlist once
         and all qualities are summarized from it; on failure the source is fetched
         again and the master re-read, up to download.max_attempts. The query does
         not read individual media playlists, does not verify media segments, and
-        never enters the encrypted media transfer. The region check requires the
-        wrapper/decryptor to be ready and the URL's storefront to be among the
-        regions it reports. music-video is not supported. A song for which the
+        never enters the encrypted media transfer. The region check requires an
+        active Apple Music account (or configured remote wrapper) to be ready
+        and the URL's storefront to be among the served regions. music-video is not supported. A song for which the
         catalog lists no Enhanced HLS master reports every quality with
         available=false. Apple answering 404 for the link's id, or for a track's,
         is 404 catalog_not_found; any other failure after the url field is
@@ -1406,7 +1405,7 @@ paths:
         '413':
           $ref: '#/components/responses/JSONBodyTooLarge'
         '502':
-          description: upstream_error; the lookup failed (catalog, wrapper or URL validation).
+          description: upstream_error; the lookup failed (catalog, playback engine or URL validation).
           content:
             application/json:
               schema:
@@ -1438,8 +1437,8 @@ paths:
         ResourceMark).
 
         Only a private (pl.u-) playlist's cover uses a media-user-token: the
-        account's, which amdl reads from the wrapper; the request cannot supply
-        one. It is never echoed.
+        signed-in account's session token (or manual token); the request cannot
+        supply one. It is never echoed.
 
         Once the link has parsed, every error carries it in details.link
         (LookupLink), so a client can still show what was pasted.
@@ -2593,9 +2592,9 @@ paths:
         albums or singles, which read the artist's album list and keep only the
         full-length albums or only the singles and EPs. Each download is a new
         job. The optional overrides field is stored on the record and applies
-        to its runs. The media-user-token is the account's, which amdl reads
-        from the wrapper (never one from the request), and every enabled hooks.yaml entry that matches runs for
-        every job.
+        to its runs. The media-user-token comes from the signed-in account's
+        session (or manual token, never from the request), and every enabled
+        hooks.yaml entry that matches runs for every job.
       operationId: createDownload
       requestBody:
         required: true
@@ -3312,7 +3311,7 @@ components:
     NotFound:
       description: >-
         login_not_found: the two-step login session does not exist or expired;
-        account_not_found: no wrapper runs for that account.
+        account_not_found: no signed-in session exists for that account.
       content:
         application/json:
           schema:
@@ -3373,13 +3372,13 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
     BadGateway:
-      description: upstream_error; the wrapper returned an error.
+      description: upstream_error; the Apple Music upstream returned an error.
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
     GatewayTimeout:
-      description: upstream_timeout; the wrapper login timed out.
+      description: upstream_timeout; the Apple Music login request timed out.
       content:
         application/json:
           schema:
@@ -3513,7 +3512,7 @@ components:
           description: Stable account id across logins of one Apple ID (or "wrapper" for legacy token fallback).
         name:
           type: string
-          description: The Apple ID the account signed in with, as the wrapper reports it; "" when it does not.
+          description: The Apple ID the account signed in with; "" when unknown.
           example: a@icloud.com
         region:
           type: string
@@ -3539,9 +3538,9 @@ components:
           type: string
           enum: [active, missing]
           description: >-
-            missing: the wrapper no longer reports the account (logged out, its
-            subscription ended). Its row and switches stay for when it logs in
-            again, but it is not polled and serves no storefront.
+            missing: the session engine no longer holds the account (logged out
+            or its session was removed). Its row and switches stay for when it
+            logs in again, but it is not polled and serves no storefront.
         added_at: {type: string, format: date-time}
         seen_at:
           type: string
@@ -3569,7 +3568,7 @@ components:
           type: string
           enum: [wrapper, manual, none]
           description: >-
-            wrapper: the wrapper's GET /token (or amdl's copy of it); manual: the
+            wrapper: the signed-in account's native session token; manual: the
             token given with PUT /accounts/{account_id}/media-user-token; none:
             amdl has no token for the account.
         manual:
@@ -3630,7 +3629,7 @@ components:
         deleted: {type: string, description: The deleted account's id.}
         logged_out:
           type: boolean
-          description: The wrapper logged the account out; false when it was missing or the wrapper no longer knew it.
+          description: The session was signed out; false when it was missing or already gone.
     WrapperStatus:
       type: object
       required: [ready, logged_in, regions, login_supported, token_set]
@@ -4458,7 +4457,7 @@ components:
             after splitting. Stations (station, shaped like
             .../station/.../ra.xxxx) are supported only for personalized/curated
             stations that resolve to a track list, and require a media-user-token
-            (the account's, which amdl reads from the wrapper); live radio
+            (from a signed-in account or manual token); live radio
             stations (Apple Music 1, etc.) have no static track list and cannot
             be downloaded.
           minItems: 1
@@ -4491,8 +4490,8 @@ components:
         download key of the same name. Every other setting (directories, path
         templates, lyrics, covers, max_attempts, check_integrity and hook selection)
         comes from the runtime configuration and hooks.yaml for
-        every job, and the media-user-token is the account's, which amdl reads
-        from the wrapper. All fields are optional; on submission the
+        every job, and the media-user-token comes from the signed-in account
+        (or manual token). All fields are optional; on submission the
         full validation runs against "current runtime configuration + overrides",
         and an unknown field is rejected with 400 invalid_request naming it. Job
         rows stored before a field was removed are read with that field ignored.
@@ -4579,14 +4578,15 @@ components:
               type: string
               description: >-
                 Optional HTTP, HTTPS, SOCKS5, or SOCKS5h proxy URL for Apple Music
-                catalog and metadata requests (for example socks5://127.0.0.1:40000
+                control-plane requests (catalog metadata, cover artwork, and native
+                account/playback/key calls; for example socks5://127.0.0.1:40000
                 for a local Cloudflare WARP proxy or socks5://warp:1080 for a
-                Compose sidecar). Media CDN downloads and wrapper requests are not
-                routed through it. Empty uses the process environment proxy
-                variables or direct connections. Passwords embedded in the URL are
-                redacted to "..." in responses and preserved when the redacted URL
-                is submitted back. Changes take effect immediately for new
-                requests.
+                Compose sidecar). Media CDN downloads and optional remote wrapper
+                requests are not routed through it. Empty uses the process
+                environment proxy variables or direct connections. Passwords
+                embedded in the URL are redacted to "..." in responses and
+                preserved when the redacted URL is submitted back. Changes take
+                effect immediately for new requests.
         download:
           type: object
           properties:
@@ -4833,10 +4833,10 @@ components:
             Library monitor: polls the signed-in Apple Music library and submits
             the albums of newly added tracks as ordinary download jobs (sharing the
             same deduplication, validation and hooks as manual submissions).
-            Requires the account's media-user-token, which amdl reads from the
-            wrapper — a personal library can be read only with the subscription
-            token; while there is none the monitor idles, and last_error in GET
-            /api/v1/library-sync shows the status.
+            Requires the account's media-user-token (from Apple ID sign-in or
+            manual token) — a personal library can be read only with the
+            subscription token; while there is none the monitor idles, and
+            last_error in GET /api/v1/library-sync shows the status.
           properties:
             enabled:
               type: boolean
@@ -4895,7 +4895,7 @@ components:
       required: [account_id, name, region, enabled, anchor_size, last_submitted, total_submitted]
       properties:
         account_id: {type: string, description: Account.id.}
-        name: {type: string, description: The account's Apple ID; "" when the wrapper does not say.}
+        name: {type: string, description: 'The account''s Apple ID; "" when unknown.'}
         region: {type: string, description: The account's storefront.}
         enabled:
           type: boolean
@@ -4914,8 +4914,8 @@ components:
           type: string
           description: >-
             Failure reason of the account's most recent poll; absent on success.
-            When the account is enabled but amdl has no media-user-token for it
-            from the wrapper, this explains why it is idling.
+            When the account is enabled but has no usable media-user-token,
+            this explains why it is idling.
         last_submitted:
           type: integer
           description: Number of albums enqueued in the account's most recent poll.
@@ -4954,7 +4954,7 @@ components:
       required: [account_id, name, region, default, enabled, available, state, counts]
       properties:
         account_id: {type: string, description: Account.id.}
-        name: {type: string, description: The account's Apple ID; "" when the wrapper does not say.}
+        name: {type: string, description: 'The account''s Apple ID; "" when unknown.'}
         region: {type: string, description: The account's storefront.}
         default: {type: boolean, description: The default account (position 0).}
         enabled:
@@ -4968,7 +4968,7 @@ components:
           enum: [no_token, token_refused, disabled]
           description: >-
             Why available is false; absent when it is true. disabled: the
-            account's switch is off, or the wrapper no longer holds it.
+            account's switch is off, or the account is no longer active.
         state:
           type: string
           enum: [idle, running, failed]
@@ -5317,10 +5317,10 @@ components:
         details:
           type: object
           description: >-
-            decryptor_unavailable when the wrapper does not serve the storefront
-            the run reads in (the account storefront for a record, the link's
-            for a station): {"storefront": "cn", "supported_storefronts": ["us"]},
-            the storefronts the wrapper's account serves.
+            decryptor_unavailable when no signed-in account (or remote wrapper)
+            serves the storefront the run reads in (the account storefront for a
+            record, the link's for a station): {"storefront": "cn",
+            "supported_storefronts": ["us"]}, listing the served storefronts.
           properties:
             storefront:
               type: string
@@ -5335,10 +5335,10 @@ components:
         Music URL or ISRC the backend can parse), unsupported_input (a link type the
         backend does not download, such as music videos), catalog_not_found (an
         isrc: input matched no song in the storefront),
-        decryptor_unavailable (the wrapper is not ready, retrying later may
-        succeed, or its account does not serve the storefront the run reads
-        in; a link's own storefront only names a record, which is read in the
-        account storefront), invalid_configuration (the runtime configuration
+        decryptor_unavailable (the Apple Music engine is not ready, retrying
+        later may succeed, or no signed-in account serves the storefront the run
+        reads in; a link's own storefront only names a record, which is read in
+        the account storefront), invalid_configuration (the runtime configuration
         cannot parse this link). With the status of the same name:
         duplicate_in_request, duplicate_active, queue_full. With status error:
         store_error, internal_error (the validator failed unexpectedly).

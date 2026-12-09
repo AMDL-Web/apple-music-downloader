@@ -82,7 +82,6 @@ const KEY_WORDS = {
   'download.overwrite_existing': 'replace force overwrite skip existing',
   'download.disc_folder_format': 'disc cd multi-disc subfolder folder',
   'download.artist_separator': 'artist separator delimiter split multi artist',
-  'download.progress_event_interval_ms': 'throttle',
   'download.media_cdn_ip': 'cdn ip edge dns aod host',
   'catalog.proxy': 'proxy warp cloudflare socks5 socks5h http metadata catalog',
   'logging.level': 'verbose',
