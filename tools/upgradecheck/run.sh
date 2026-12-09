@@ -57,8 +57,13 @@ else
 fi
 
 # The embedded backend keeps its files in the per-user directories.
+# Pre-2.4 releases required --wrapper on embedded runs; 2.4+ dropped the flag.
 export HOME=$d/home XDG_CONFIG_HOME=$d/home/.config XDG_CACHE_HOME=$d/home/.cache
-"$old" --server embedded --wrapper http://127.0.0.1:9 system get >/dev/null ||
+old_embedded=("$old" --server embedded)
+if "$old" system get --help 2>&1 | grep -q -- '--wrapper'; then
+	old_embedded+=(--wrapper http://127.0.0.1:9)
+fi
+"${old_embedded[@]}" system get >/dev/null ||
 	{ echo "FAIL: $prev's embedded backend did not answer, so it left no per-user files to upgrade"; exit 1; }
 if out=$("$new" --server embedded system get 2>&1); then
 	echo "ok: embedded backend"
