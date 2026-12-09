@@ -58,7 +58,7 @@ passes it on through `internal/api#Deps`, and the API leaves `/` and `/console/`
 | `internal/jobs` | admission, queue, workers, terminal-state rules, hook dispatch trigger | know about HTTP |
 | `internal/media` | the per-track pipeline: select, fetch, decrypt, remux, tag, finalize; simulate backend | write job rows except through `jobs.Reporter` |
 | `internal/applemusic` | amp-api, the web-player token, catalog and library reads | fail a job because an optional read (motion artwork, a playlist track's album enrichment, a library cover) failed |
-| `internal/wrapper` | in-process native Apple Music adapter backed by `amcore-hiro-go` (account login/2FA, device slots, subscription status, Hi-Res manifests, FairPlay content keys, live radio) and the decrypt sessions used by `internal/media` | |
+| `internal/wrapper` | in-process native Apple Music adapter backed by `amcore-hiro-go` (account login/2FA, device slots, subscription status, Hi-Res manifests, FairPlay content keys) plus optional decrypt-only remote wrapper (`wrapper-lite` / `wrapper-manager`) fallback with local-first storefront routing, and the decrypt sessions used by `internal/media` | |
 | `internal/db` | SQLite schema, versioned migrations, queries | contain business rules |
 | `internal/domain` | shared types, enums and event type constants | import internal packages other than `internal/config` |
 | `internal/events` | in-process wake signals for streams | carry events (subscribers re-read the store) |
