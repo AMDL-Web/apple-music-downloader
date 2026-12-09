@@ -482,14 +482,6 @@ func (a *App) omniLinksListStore() *ui.Store[[]omniLinkSnap] {
 	return a.sig.omniLinksStore
 }
 
-func (a *App) panelMiniListStore() *ui.Store[[]panelMiniSnap] {
-	a.ensureSignals()
-	if a.sig.panelMiniStore == nil {
-		a.sig.panelMiniStore = ui.NewStore(a.snapshotPanelMini())
-	}
-	return a.sig.panelMiniStore
-}
-
 func (a *App) upNextStores() (*ui.Store[[]upNextJobSnap], *ui.Store[[]upNextJobSnap]) {
 	a.ensureSignals()
 	if a.sig.upNextRunningStore == nil || a.sig.upNextQueuedStore == nil {

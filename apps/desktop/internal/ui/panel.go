@@ -30,9 +30,16 @@ const panelMiniRows = 2
 // way into the app.
 func (a *App) Panel() {
 	a.ensureSignals()
-	a.PanelOpened()
-	ui.OnCleanup(func() { a.sig.panelOpen = false })
 	c := ui.Current()
+	a.sig.panelOpen = true
+	ui.OnCleanup(func() { a.sig.panelOpen = false })
+	if !a.sig.deferredDelta.Empty() {
+		c.Post(func() {
+			if a.sig.panelOpen {
+				a.PanelOpened()
+			}
+		})
+	}
 	if a.sig.ctx == nil {
 		a.attachCtx(c)
 	}
@@ -251,7 +258,14 @@ func (a *App) Panel() {
 				})
 			})
 		})
-		ui.ForStore(a.panelMiniListStore(), func(s panelMiniSnap) string { return s.ID }, func(item *ui.Store[panelMiniSnap]) {
+		miniStore := ui.NewStore(a.snapshotPanelMini())
+		a.sig.panelMiniStore = miniStore
+		ui.OnCleanup(func() {
+			if a.sig.panelMiniStore == miniStore {
+				a.sig.panelMiniStore = nil
+			}
+		})
+		ui.ForStore(miniStore, func(s panelMiniSnap) string { return s.ID }, func(item *ui.Store[panelMiniSnap]) {
 			a.panelMini(item)
 		})
 		ui.Row().Style(style.Gap(8), style.Margin(2, 0, 0, 0)).Children(func() {

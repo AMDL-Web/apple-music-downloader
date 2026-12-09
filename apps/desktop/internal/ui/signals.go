@@ -82,6 +82,16 @@ func configValEqual(a, b any) bool {
 	}
 }
 
+// entityRev pairs a per-entity revision signal with an active subscriber
+// refcount and a preallocated cleanup closure so mounted Memo/Effect re-runs
+// reuse the same signal with zero per-tick closure allocations while unmounted
+// virtual-list rows release and prune dead keys.
+type entityRev struct {
+	sig     *ui.Signal[uint64]
+	refs    int
+	release func()
+}
+
 // appSignals holds the reactive MyGo 1.0 signals driving App's retained view.
 // Lazily initialized on first use so struct-literal &App{} construction in
 // tests and app.go works without a separate constructor.
@@ -136,9 +146,11 @@ type appSignals struct {
 
 	// Entity-level revision signals driven by Store.TakeDirty() delta maps
 	// so ticking one job or one track wakes only readers of that entity.
-	jobRevs    map[string]*ui.Signal[uint64]
-	itemRevs   map[store.ItemKey]*ui.Signal[uint64]
-	recordRevs map[domain.ResourceRef]*ui.Signal[uint64]
+	// Ref-counted via ui.OnCleanup so unmounted virtual rows are reclaimed.
+	jobRevs           map[string]*entityRev
+	itemRevs          map[store.ItemKey]*entityRev
+	recordRevs        map[domain.ResourceRef]*entityRev
+	entityPruneQueued bool
 
 	// Bounded reactive stores reconciled via ui.Reconcile + ui.ForStore.
 	hooksStore         *ui.Store[[]hookSnap]
@@ -242,9 +254,9 @@ func (a *App) ensureSignals() {
 	a.sig.downloadAsk = ui.NewSignal(a.asking)
 	a.sig.syncGuide = ui.NewSignal(a.set.syncGuide)
 	a.sig.focusFieldReq = ui.NewSignal(uint64(0))
-	a.sig.jobRevs = map[string]*ui.Signal[uint64]{}
-	a.sig.itemRevs = map[store.ItemKey]*ui.Signal[uint64]{}
-	a.sig.recordRevs = map[domain.ResourceRef]*ui.Signal[uint64]{}
+	a.sig.jobRevs = map[string]*entityRev{}
+	a.sig.itemRevs = map[store.ItemKey]*entityRev{}
+	a.sig.recordRevs = map[domain.ResourceRef]*entityRev{}
 	a.sig.fly = ui.NewSignal(uint64(1))
 	a.sig.scrolled = ui.NewSignal(uint64(1))
 	a.sig.scrolling = ui.NewSignal(false)
@@ -294,6 +306,46 @@ func (a *App) effectiveTheme() string {
 	return a.Settings.Theme
 }
 
+func (a *App) newEntityRev() *entityRev {
+	e := &entityRev{sig: ui.NewSignal(uint64(1))}
+	e.release = func() {
+		if e.refs > 0 {
+			e.refs--
+			if e.refs == 0 {
+				a.scheduleEntityPrune()
+			}
+		}
+	}
+	return e
+}
+
+func (a *App) scheduleEntityPrune() {
+	if a.sig.entityPruneQueued || a.sig.ctx == nil {
+		return
+	}
+	a.sig.entityPruneQueued = true
+	a.sig.ctx.Post(a.pruneEntityRevs)
+}
+
+func (a *App) pruneEntityRevs() {
+	a.sig.entityPruneQueued = false
+	for id, e := range a.sig.jobRevs {
+		if e.refs <= 0 {
+			delete(a.sig.jobRevs, id)
+		}
+	}
+	for ik, e := range a.sig.itemRevs {
+		if e.refs <= 0 {
+			delete(a.sig.itemRevs, ik)
+		}
+	}
+	for ref, e := range a.sig.recordRevs {
+		if e.refs <= 0 {
+			delete(a.sig.recordRevs, ref)
+		}
+	}
+}
+
 // jobRev subscribes the caller to mutations of a single job ID without waking
 // on other jobs' progress ticks.
 func (a *App) jobRev(id string) uint64 {
@@ -301,12 +353,14 @@ func (a *App) jobRev(id string) uint64 {
 		return 0
 	}
 	a.ensureSignals()
-	sig := a.sig.jobRevs[id]
-	if sig == nil {
-		sig = ui.NewSignal(uint64(1))
-		a.sig.jobRevs[id] = sig
+	e := a.sig.jobRevs[id]
+	if e == nil {
+		e = a.newEntityRev()
+		a.sig.jobRevs[id] = e
 	}
-	return sig.Get()
+	e.refs++
+	ui.OnCleanup(e.release)
+	return e.sig.Get()
 }
 
 // itemRev subscribes the caller to mutations of a single track item within a
@@ -317,12 +371,14 @@ func (a *App) itemRev(jobID, itemID string) uint64 {
 	}
 	a.ensureSignals()
 	k := store.ItemKey{JobID: jobID, ItemID: itemID}
-	sig := a.sig.itemRevs[k]
-	if sig == nil {
-		sig = ui.NewSignal(uint64(1))
-		a.sig.itemRevs[k] = sig
+	e := a.sig.itemRevs[k]
+	if e == nil {
+		e = a.newEntityRev()
+		a.sig.itemRevs[k] = e
 	}
-	return sig.Get()
+	e.refs++
+	ui.OnCleanup(e.release)
+	return e.sig.Get()
 }
 
 // recordRev subscribes the caller to mutations of a single ResourceRef record.
@@ -331,12 +387,14 @@ func (a *App) recordRev(ref domain.ResourceRef) uint64 {
 		return 0
 	}
 	a.ensureSignals()
-	sig := a.sig.recordRevs[ref]
-	if sig == nil {
-		sig = ui.NewSignal(uint64(1))
-		a.sig.recordRevs[ref] = sig
+	e := a.sig.recordRevs[ref]
+	if e == nil {
+		e = a.newEntityRev()
+		a.sig.recordRevs[ref] = e
 	}
-	return sig.Get()
+	e.refs++
+	ui.OnCleanup(e.release)
+	return e.sig.Get()
 }
 
 // configVal subscribes the caller to a single backend Config key using a
@@ -582,46 +640,59 @@ func (a *App) flushStoreDelta(delta store.DirtyDelta) {
 			bumpSignal(a.sig.revActivity)
 		}
 
-		// Entity-level signals: wake only mutated jobs, items, and records.
+		// Entity-level signals: wake only actively subscribed mutated jobs,
+		// items, and records, pruning any unmounted entries on the spot.
 		if delta.AllJobs || delta.Reset {
-			for id, sig := range a.sig.jobRevs {
-				bumpSignal(sig)
-				if a.Store != nil && a.Store.Job(id) == nil && a.Store.Queue.FindRun(id) == nil {
+			for id, e := range a.sig.jobRevs {
+				if e.refs <= 0 {
 					delete(a.sig.jobRevs, id)
+					continue
 				}
+				bumpSignal(e.sig)
 			}
-			for ik, sig := range a.sig.itemRevs {
-				bumpSignal(sig)
-				if a.Store != nil && a.Store.Job(ik.JobID) == nil && a.Store.DetailID != ik.JobID {
+			for ik, e := range a.sig.itemRevs {
+				if e.refs <= 0 {
 					delete(a.sig.itemRevs, ik)
+					continue
 				}
+				bumpSignal(e.sig)
 			}
 		} else {
 			for id := range delta.Jobs {
-				if sig := a.sig.jobRevs[id]; sig != nil {
-					bumpSignal(sig)
-					if a.Store != nil && a.Store.Job(id) == nil && a.Store.Queue.FindRun(id) == nil {
+				if e := a.sig.jobRevs[id]; e != nil {
+					if e.refs <= 0 {
 						delete(a.sig.jobRevs, id)
+						continue
 					}
+					bumpSignal(e.sig)
 				}
 			}
 			for ik := range delta.Items {
-				if sig := a.sig.itemRevs[ik]; sig != nil {
-					bumpSignal(sig)
+				if e := a.sig.itemRevs[ik]; e != nil {
+					if e.refs <= 0 {
+						delete(a.sig.itemRevs, ik)
+						continue
+					}
+					bumpSignal(e.sig)
 				}
 			}
 		}
 		if delta.Reset {
-			for ref, sig := range a.sig.recordRevs {
-				bumpSignal(sig)
-				if a.Store != nil && a.Store.Queue.Find(ref) == nil && a.Store.RecordMark(ref.Kind, ref.ID) == nil {
+			for ref, e := range a.sig.recordRevs {
+				if e.refs <= 0 {
 					delete(a.sig.recordRevs, ref)
+					continue
 				}
+				bumpSignal(e.sig)
 			}
 		} else {
 			for ref := range delta.Records {
-				if sig := a.sig.recordRevs[ref]; sig != nil {
-					bumpSignal(sig)
+				if e := a.sig.recordRevs[ref]; e != nil {
+					if e.refs <= 0 {
+						delete(a.sig.recordRevs, ref)
+						continue
+					}
+					bumpSignal(e.sig)
 				}
 			}
 		}
@@ -682,6 +753,7 @@ func (a *App) attachCtx(c *ui.Context) {
 		if a.sig.ctx == c {
 			a.sig.ctx = prev
 		}
+		a.pruneEntityRevs()
 	})
 }
 

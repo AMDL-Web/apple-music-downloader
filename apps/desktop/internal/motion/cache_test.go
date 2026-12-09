@@ -629,6 +629,10 @@ func TestMotionReactiveSignalAndPauseResume(t *testing.T) {
 	tt := ui.NewTester(func() {
 		ui.Effect(func() {
 			runs++
+			if sig, rel := f.Subscribe(m); sig != nil {
+				ui.OnCleanup(rel)
+				_ = sig.Get()
+			}
 			got = f.Get(m, 512)
 		})
 	}, 16, 16)
@@ -656,19 +660,91 @@ func TestMotionReactiveSignalAndPauseResume(t *testing.T) {
 		t.Fatal("after Pause, Effect still sees non-nil player")
 	}
 	waitClosed(t, f.started()[0], "paused player")
-	select {
-	case fn := <-f.posted:
-		fn()
-		t.Fatal("paused cache started a new fetch for a mounted view")
-	case <-time.After(20 * time.Millisecond):
+	// Drain any queued prune callback; no new fetch or player open may happen while paused.
+	for draining := true; draining; {
+		select {
+		case fn := <-f.posted:
+			fn()
+		default:
+			draining = false
+		}
+	}
+	time.Sleep(20 * time.Millisecond)
+	if len(f.started()) != 1 || h.asked("reactive") != 1 || got != nil {
+		t.Fatalf("paused cache started a new fetch: started=%d asked=%d got=%v", len(f.started()), h.asked("reactive"), got)
 	}
 
 	// Resume wakes the Effect, which kicks off reload from disk cache.
 	f.Resume()
 	tt.Frame()
-	f.settle(t)
-	tt.Frame()
-	if got == nil || got == first {
+	for got == nil {
+		f.settle(t)
+		tt.Frame()
+	}
+	if got == first {
 		t.Fatalf("after Resume, expected a fresh player, got=%p first=%p", got, first)
+	}
+}
+
+// TestMotionMasterSubscriptionsReclaimedAfterUnmount verifies that browsing
+// across albums reclaims unsubscribed master signals instead of growing
+// c.masters unboundedly until Close.
+func TestMotionMasterSubscriptionsReclaimedAfterUnmount(t *testing.T) {
+	t.Parallel()
+	h, f := newHLS(t, fakeMedia), newFakes(t)
+
+	drain := func() {
+		for {
+			select {
+			case fn := <-f.posted:
+				fn()
+			default:
+				return
+			}
+		}
+	}
+
+	active := ui.NewSignal(h.master("alb-0"))
+	tt := ui.NewTester(func() {
+		ui.Effect(func() {
+			m := active.Get()
+			if sig, rel := f.Subscribe(m); sig != nil {
+				ui.OnCleanup(rel)
+				_ = sig.Get()
+			}
+			_ = f.Get(m, 512)
+		})
+	}, 16, 16)
+	tt.Frame()
+
+	for i := range 6 {
+		m := h.master(fmt.Sprintf("alb-%d", i))
+		active.Set(m)
+		tt.Frame()
+		f.ready(t, m)
+		f.clock = f.clock.Add(time.Second)
+		drain()
+		tt.Frame()
+		drain()
+	}
+
+	if got := len(f.masters); got != 1 {
+		t.Fatalf("len(masters) while viewing 1 cover after browsing 6 = %d, want 1", got)
+	}
+	if _, ok := f.masters[h.master("alb-5")]; !ok {
+		t.Fatal("active cover alb-5 missing from masters index")
+	}
+
+	// Unmounting the view releases the final subscriber and prunes masters to 0.
+	tt.Close()
+	drain()
+	if got := len(f.masters); got != 0 {
+		t.Fatalf("len(masters) after unmount + prune = %d, want 0", got)
+	}
+	// Pause/Resume on an idle cache must also keep masters empty.
+	f.Pause()
+	f.Resume()
+	if got := len(f.masters); got != 0 {
+		t.Fatalf("len(masters) after Pause/Resume = %d, want 0", got)
 	}
 }

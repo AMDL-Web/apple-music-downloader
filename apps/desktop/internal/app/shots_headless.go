@@ -374,6 +374,7 @@ func (a *App) capturePanelHeadless(path string, settle time.Duration) error {
 	// First pass lays out the panel, triggers lazy cover fetches via a.Art,
 	// and measures the fitted height via FitPanel.
 	ok := a.headless.do(func() {
+		a.view.PanelOpened()
 		pt = ui.NewTester(a.view.Panel, appui.PanelWidth, float32(cmp.Or(a.panelH, 460)))
 		pt.SetLocale(locales.Current())
 		pt.SetScale(a.shotScale)

@@ -48,7 +48,8 @@ type Cache struct {
 	log  *slog.Logger
 
 	entries     map[key]*entry
-	masters     map[string]*ui.Signal[uint64]
+	masters     map[string]*masterSub
+	pruneQueued bool
 	slots       chan struct{}
 	sweepAt     bool
 	closed      bool
@@ -74,6 +75,11 @@ type key struct {
 	px     int
 }
 
+type masterSub struct {
+	sig  *ui.Signal[uint64]
+	refs int
+}
+
 type entry struct {
 	player   *ui.VideoPlayer
 	loading  bool
@@ -92,7 +98,7 @@ func New(post func(func()), dir string, log *slog.Logger) *Cache {
 		post: post, dir: dir, log: log,
 		http:     &http.Client{Transport: netproxy.Transport(), Timeout: time.Minute},
 		entries:  map[key]*entry{},
-		masters:  map[string]*ui.Signal[uint64]{},
+		masters:  map[string]*masterSub{},
 		slots:    make(chan struct{}, 2),
 		now:      time.Now,
 		openFile: video.Open,
@@ -129,26 +135,77 @@ func (c *Cache) Close() {
 	}
 	c.bumpAllMasters()
 	clear(c.masters)
+	c.pruneQueued = false
 }
 
-func (c *Cache) masterSig(master string) *ui.Signal[uint64] {
-	sig := c.masters[master]
-	if sig == nil {
-		sig = ui.NewSignal[uint64](0)
-		c.masters[master] = sig
+// Subscribe retains a reactive revision signal for master and returns an
+// idempotent release function to invoke on unmount (from ui.OnCleanup) on the
+// UI thread. Once the last subscriber leaves, a coalesced prune removes master
+// from the index so browsing history never accumulates dead signals.
+func (c *Cache) Subscribe(master string) (*ui.Signal[uint64], func()) {
+	if master == "" || c.closed {
+		return nil, nil
 	}
-	return sig
+	sub := c.masters[master]
+	if sub == nil {
+		sub = &masterSub{sig: ui.NewSignal[uint64](0)}
+		c.masters[master] = sub
+	}
+	sub.refs++
+	released := false
+	return sub.sig, func() {
+		if released {
+			return
+		}
+		released = true
+		if sub.refs > 0 {
+			sub.refs--
+			if sub.refs == 0 {
+				c.scheduleMasterPrune()
+			}
+		}
+	}
+}
+
+func (c *Cache) scheduleMasterPrune() {
+	if c.pruneQueued || c.closed || c.post == nil {
+		return
+	}
+	c.pruneQueued = true
+	c.post(c.pruneMasters)
+}
+
+func (c *Cache) pruneMasters() {
+	c.pruneQueued = false
+	if c.closed {
+		return
+	}
+	for m, sub := range c.masters {
+		if sub.refs <= 0 {
+			delete(c.masters, m)
+		}
+	}
 }
 
 func (c *Cache) bumpMaster(master string) {
-	if sig := c.masters[master]; sig != nil {
-		sig.Set(sig.Peek() + 1)
+	sub := c.masters[master]
+	if sub == nil {
+		return
 	}
+	if sub.refs <= 0 {
+		delete(c.masters, master)
+		return
+	}
+	sub.sig.Set(sub.sig.Peek() + 1)
 }
 
 func (c *Cache) bumpAllMasters() {
-	for _, sig := range c.masters {
-		sig.Set(sig.Peek() + 1)
+	for m, sub := range c.masters {
+		if sub.refs <= 0 {
+			delete(c.masters, m)
+			continue
+		}
+		sub.sig.Set(sub.sig.Peek() + 1)
 	}
 }
 
@@ -245,9 +302,6 @@ func (c *Cache) Get(master string, px int) *ui.VideoPlayer {
 	if master == "" || c.closed || c.unsupported || runtime.GOOS == "js" || c.dir == "" {
 		return nil
 	}
-	// Subscribe reactive callers to this master URL so player arrival or
-	// Resume wakes only views showing this cover (no global Sync needed).
-	_ = c.masterSig(master).Get()
 	if c.paused {
 		return nil
 	}
@@ -318,7 +372,6 @@ func (c *Cache) Has(master string) bool {
 	if master == "" || c.closed {
 		return false
 	}
-	_ = c.masterSig(master).Get()
 	if c.paused {
 		return false
 	}
@@ -371,6 +424,7 @@ func (c *Cache) sweep(now time.Time, notify bool) {
 		for _, m := range changed {
 			c.bumpMaster(m)
 		}
+		c.pruneMasters()
 	}
 	remaining := min(len(unheld), keep)
 	if remaining > 0 && !c.sweepAt {

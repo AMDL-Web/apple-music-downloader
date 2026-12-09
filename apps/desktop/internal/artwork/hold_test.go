@@ -412,3 +412,91 @@ func TestBrowsing500HeldCoversTriggersReleasePixelsOnSweep(t *testing.T) {
 		t.Errorf("expected offscreen covers to have ReleasePixels run via sweep, got %d/%d", releasedCount, total)
 	}
 }
+
+// TestReleaseDecodedAndRecreateIgnoresStaleFetchCallback verifies that a stale
+// in-flight fetch callback from an entry deleted by ReleaseDecoded cannot clear
+// running/loading state or re-enqueue a recreated entry that shares the same
+// coverKey and initial gen=1.
+func TestReleaseDecodedAndRecreateIgnoresStaleFetchCallback(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	pic := photo(t, 16)
+
+	var hits atomic.Int32
+	req1Started := make(chan struct{})
+	req1Finish := make(chan struct{})
+	req2Started := make(chan struct{})
+	req2Finish := make(chan struct{})
+
+	cdn := memLink{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch hits.Add(1) {
+		case 1:
+			close(req1Started)
+			<-r.Context().Done()
+			<-req1Finish
+		case 2:
+			close(req2Started)
+			<-req2Finish
+			_, _ = w.Write(pic)
+		default:
+			_, _ = w.Write(pic)
+		}
+	})}
+
+	posted := make(chan func(), 64)
+	c := NewWith(func(fn func()) { posted <- fn }, cdn)
+	tpl := cdnURL + "/recreate/{w}x{h}bb.jpg"
+	k, b := Key(tpl, 200)
+	ck := coverKey{k, b}
+
+	// Start request 1 (entry1, gen=1), leave the view, and hide to tray.
+	_, rel1 := c.Hold(tpl, 200)
+	<-req1Started
+	entry1 := c.entries[ck]
+	rel1()
+	c.ReleaseDecoded()
+	if c.entries[ck] != nil {
+		t.Fatal("ReleaseDecoded should remove unheld entry")
+	}
+
+	// Re-open the same cover before request 1's canceled callback returns:
+	// entry2 is a new *entry whose initial fetch also has gen=1.
+	sig2, rel2 := c.Hold(tpl, 200)
+	defer rel2()
+	<-req2Started
+	entry2 := c.entries[ck]
+	if entry2 == nil || entry2 == entry1 || entry2.gen != 1 {
+		t.Fatalf("expected fresh entry2 with gen=1, got %p (entry1=%p) gen=%d", entry2, entry1, entry2.gen)
+	}
+
+	// Release request 1's canceled callback and run it on the UI thread.
+	close(req1Finish)
+	select {
+	case fn := <-posted:
+		fn()
+	case <-time.After(5 * time.Second):
+		t.Fatal("stale request 1 callback never posted")
+	}
+
+	if !entry2.running || !entry2.loading {
+		t.Fatalf("stale callback clobbered entry2 state: running=%v loading=%v", entry2.running, entry2.loading)
+	}
+	if len(c.queue) != 0 {
+		t.Fatalf("stale callback re-enqueued cover: queue=%d", len(c.queue))
+	}
+
+	// Now let request 2 finish cleanly into sig2 with no duplicate fetch.
+	close(req2Finish)
+	deadline := time.After(5 * time.Second)
+	for sig2.Peek() == nil {
+		select {
+		case fn := <-posted:
+			fn()
+		case <-deadline:
+			t.Fatal("request 2 never delivered decoded image")
+		}
+	}
+	if got := hits.Load(); got != 2 {
+		t.Errorf("total CDN hits = %d, want 2 (no duplicate fetch)", got)
+	}
+}

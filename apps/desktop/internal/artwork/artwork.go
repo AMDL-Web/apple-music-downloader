@@ -432,7 +432,7 @@ func (c *Cache) start(key coverKey, e *entry) {
 	e.gen++
 	gen := e.gen
 	e.running, e.cancel = true, cancel
-	go c.fetch(ctx, cancel, key, e.src, gen)
+	go c.fetch(ctx, cancel, key, e, e.src, gen)
 }
 
 // pump runs after covers are queued or released: unshown covers leave the
@@ -520,7 +520,7 @@ func (c *Cache) next() {
 	}
 }
 
-func (c *Cache) fetch(ctx context.Context, cancel context.CancelFunc, key coverKey, template string, gen uint64) {
+func (c *Cache) fetch(ctx context.Context, cancel context.CancelFunc, key coverKey, origin *entry, template string, gen uint64) {
 	url := URL(template, key.px)
 	img, status, err := c.loadSized(ctx, template, key.px)
 	cancel()
@@ -528,7 +528,7 @@ func (c *Cache) fetch(ctx context.Context, cancel context.CancelFunc, key coverK
 		c.running--
 		defer c.next()
 		e := c.entries[key]
-		if e == nil || e.gen != gen {
+		if e == nil || e != origin || e.gen != gen {
 			return
 		}
 		e.loading, e.running, e.cancel = false, false, nil

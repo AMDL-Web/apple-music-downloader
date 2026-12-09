@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -15,6 +16,7 @@ import (
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
+	"amdl/internal/domain"
 )
 
 // TestNoGlobalRevOrRevLocalSignals locks the Phase 4 elimination of global
@@ -298,4 +300,145 @@ func TestLocaleSwitchRebuildsQueueStrings(t *testing.T) {
 	if a.textsLocale != "en" {
 		t.Errorf("a.textsLocale = %q, want en", a.textsLocale)
 	}
+}
+
+// TestPanelReopenHasZeroOwnedWrites verifies that opening, closing, and
+// reopening the tray Panel invokes zero MyGo OwnedWrites diagnostics and cleans
+// up the panel-scoped panelMiniStore on close.
+func TestPanelReopenHasZeroOwnedWrites(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, run := demoApp(t)
+	run(func() bool { return a.Store.Loaded })
+
+	a.PanelOpened()
+	tt1 := ui.NewTester(a.Panel, PanelWidth, 460)
+	tt1.SetReduceMotion(true)
+	settleTester(tt1)
+	assertZeroDiagnostics(t, tt1, "panel-open-1")
+	tt1.Close()
+	a.PanelClosed()
+	if a.sig.panelMiniStore != nil {
+		t.Fatal("panelMiniStore was not cleared on Panel close")
+	}
+
+	// Reopening the tray panel (as app.togglePanel does) must trigger zero OwnedWrites.
+	a.PanelOpened()
+	tt2 := ui.NewTester(a.Panel, PanelWidth, 460)
+	t.Cleanup(func() {
+		tt2.Close()
+		a.PanelClosed()
+	})
+	tt2.SetReduceMotion(true)
+	settleTester(tt2)
+	assertZeroDiagnostics(t, tt2, "panel-reopen-2")
+}
+
+// TestEntityRevSignalsPrunedOnRowUnmount verifies that scrolling virtual lists
+// and navigating away from Queue/Album screens reclaims unmounted recordRev and
+// itemRev signals instead of growing unboundedly across browsing history.
+func TestEntityRevSignalsPrunedOnRowUnmount(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, run := demoApp(t)
+	run(func() bool { return a.Store.Loaded })
+
+	// Seed 45 completed records on Queue and a 45-track job for Album/Detail.
+	now := time.Now()
+	tracks := make([]domain.JobItem, 45)
+	for i := range tracks {
+		tracks[i] = domain.JobItem{
+			ID:         fmt.Sprintf("trk-%02d", i+1),
+			JobID:      "long-album-job",
+			Index:      i + 1,
+			Title:      fmt.Sprintf("Track %02d", i+1),
+			Artist:     "MyGO!!!!!",
+			DurationMS: 210000,
+			Status:     domain.ItemCompleted,
+		}
+	}
+	prog := 0.44
+	a.Store.ApplySnapshot(client.DownloadList{
+		Downloads: []domain.Job{{
+			ID:             "long-album-job",
+			Type:           "album",
+			Status:         domain.JobRunning,
+			Title:          "Long Album",
+			ArtistName:     "MyGO!!!!!",
+			ResourceKind:   domain.ResourceAlbum,
+			ResourceID:     "alb-long",
+			TotalItems:     len(tracks),
+			CompletedItems: 20,
+			Progress:       &prog,
+			CreatedAt:      now,
+			UpdatedAt:      now,
+		}},
+	})
+	if j := a.Store.Job("long-album-job"); j != nil {
+		j.Items = tracks
+	}
+	records := make([]store.Record, 45)
+	for i := range records {
+		records[i] = store.Record{
+			Ref:        domain.ResourceRef{Kind: domain.ResourceAlbum, ID: fmt.Sprintf("hist-ref-%02d", i+1)},
+			Name:       fmt.Sprintf("History Album %02d", i+1),
+			By:         "Artist",
+			ResolvedAt: true,
+			WantedAll:  true,
+			Rollup: domain.Rollup{
+				TracksWanted: 10,
+				TracksDone:   10,
+				State:        domain.RecordComplete,
+			},
+			ReleaseTrackCount: 10,
+			ActivityAt:        now.Add(-time.Duration(i+1) * time.Minute),
+		}
+	}
+	a.Store.SeedQueue(records)
+	a.Go(ScreenQueue)
+
+	tt := ui.NewTester(a.View, 1280, 600)
+	t.Cleanup(tt.Close)
+	tt.SetReduceMotion(true)
+	settleTester(tt)
+
+	initialRecs := len(a.sig.recordRevs)
+	if initialRecs == 0 || initialRecs >= 45 {
+		t.Fatalf("expected virtualized initial recordRevs in (0, 45), got %d", initialRecs)
+	}
+	// Remember one of the initial top records to confirm it gets pruned after scrolling away.
+	topRef := domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "hist-ref-01"}
+	for range 12 {
+		tt.Scroll(ui.Point{X: 640, Y: 400}, 0, 300)
+		tt.Frame()
+	}
+	settleTester(tt)
+	tt.Frame()
+	if _, stillPresent := a.sig.recordRevs[topRef]; stillPresent {
+		t.Errorf("scrolled-off top record %+v was not pruned from recordRevs (len=%d)", topRef, len(a.sig.recordRevs))
+	}
+	if len(a.sig.recordRevs) >= 45 {
+		t.Errorf("recordRevs grew to %d after scrolling, want bounded to visible window", len(a.sig.recordRevs))
+	}
+
+	// Open the 45-track job on Album screen and verify itemRevs is bounded,
+	// then navigate away to Settings and verify both recordRevs and itemRevs drain to 0.
+	a.OpenJob("long-album-job")
+	settleTester(tt)
+	if n := len(a.sig.itemRevs); n == 0 || n >= 45 {
+		t.Fatalf("expected virtualized itemRevs in (0, 45), got %d", n)
+	}
+
+	a.GoSettings("")
+	settleTester(tt)
+	tt.Frame()
+	if got := len(a.sig.recordRevs); got != 0 {
+		t.Errorf("recordRevs after leaving Queue = %d, want 0", got)
+	}
+	if got := len(a.sig.itemRevs); got != 0 {
+		t.Errorf("itemRevs after leaving Album = %d, want 0", got)
+	}
+	assertZeroDiagnostics(t, tt, "entity-rev-prune")
 }

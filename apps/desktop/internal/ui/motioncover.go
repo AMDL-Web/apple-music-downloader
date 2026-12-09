@@ -42,6 +42,10 @@ func (a *App) motionPlayer(master string) *ui.VideoPlayer {
 	if a.Motion == nil || a.NoMotion || master == "" || c.Preferences().ReduceMotion {
 		return nil
 	}
+	if sig, rel := a.Motion.Subscribe(master); sig != nil {
+		ui.OnCleanup(rel)
+		_ = sig.Get()
+	}
 	return a.Motion.Get(master, 2*pageCover)
 }
 
@@ -49,7 +53,14 @@ func (a *App) motionPlayer(master string) *ui.VideoPlayer {
 // a view lit by the palette of what the cover shows.
 func (a *App) motionShown(master string) bool {
 	c := a.uiCtx()
-	return a.Motion != nil && !a.NoMotion && master != "" && !c.Preferences().ReduceMotion && a.Motion.Has(master)
+	if a.Motion == nil || a.NoMotion || master == "" || c.Preferences().ReduceMotion {
+		return false
+	}
+	if sig, rel := a.Motion.Subscribe(master); sig != nil {
+		ui.OnCleanup(rel)
+		_ = sig.Get()
+	}
+	return a.Motion.Has(master)
 }
 
 // holdMotion keeps an actively displayed VideoPlayer alive past idleClose
