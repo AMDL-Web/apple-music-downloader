@@ -133,6 +133,31 @@ func (s *Store) SyncAccounts(ctx context.Context, d AccountDiscovery) (AccountsS
 				}
 			}
 		}
+		// Precompute which existing IDs are present in this discovery so a
+		// newly signed-in account can safely take over a missing legacy row
+		// with the same Apple ID name without touching any active row.
+		incomingIDs := make(map[string]bool, len(d.Seen))
+		for _, seen := range d.Seen {
+			if seen.ID != "" {
+				incomingIDs[seen.ID] = true
+			}
+		}
+		replacedMissing := make(map[string]bool)
+		findMissingByName := func(name string) (domain.Account, bool) {
+			name = strings.TrimSpace(name)
+			if name == "" {
+				return domain.Account{}, false
+			}
+			for _, a := range existing {
+				if a.State != domain.AccountMissing || incomingIDs[a.ID] || replacedMissing[a.ID] {
+					continue
+				}
+				if strings.EqualFold(strings.TrimSpace(a.Name), name) {
+					return a, true
+				}
+			}
+			return domain.Account{}, false
+		}
 		seenIDs := make(map[string]bool, len(d.Seen))
 		if adopt != "" {
 			next = 1
@@ -154,7 +179,12 @@ func (s *Store) SyncAccounts(ctx context.Context, d AccountDiscovery) (AccountsS
 				continue
 			}
 			position, librarySync, appleLibrary := next, false, true
-			if seen.ID == adopt {
+			var replacing *domain.Account
+			if old, ok := findMissingByName(seen.Name); ok {
+				replacing = &old
+				replacedMissing[old.ID] = true
+				position, librarySync, appleLibrary = old.Position, old.LibrarySync, old.AppleLibrary
+			} else if seen.ID == adopt {
 				position, librarySync, appleLibrary = 0, d.AdoptLibrarySync, true
 			} else {
 				next++
@@ -162,6 +192,14 @@ func (s *Store) SyncAccounts(ctx context.Context, d AccountDiscovery) (AccountsS
 			if _, err := tx.ExecContext(ctx, `INSERT INTO accounts(`+accountColumns+`) VALUES(?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
 				seen.ID, seen.Name, region, position, librarySync, appleLibrary, stamp, stamp); err != nil {
 				return out, fmt.Errorf("add account %s: %w", seen.ID, err)
+			}
+			if replacing != nil {
+				if err := transferAccountRows(ctx, tx, replacing.ID, seen.ID); err != nil {
+					return out, err
+				}
+				if _, err := tx.ExecContext(ctx, `DELETE FROM accounts WHERE id = ?`, replacing.ID); err != nil {
+					return out, fmt.Errorf("remove replaced account %s: %w", replacing.ID, err)
+				}
 			}
 			out.Added = append(out.Added, seen.ID)
 		}
@@ -173,7 +211,13 @@ func (s *Store) SyncAccounts(ctx context.Context, d AccountDiscovery) (AccountsS
 				return out, err
 			}
 			if unowned {
-				adopt = existing[0].ID
+				current, err := listAccounts(ctx, tx)
+				if err != nil {
+					return out, err
+				}
+				if len(current) > 0 {
+					adopt = current[0].ID
+				}
 			}
 		}
 		if adopt != "" {
@@ -184,7 +228,7 @@ func (s *Store) SyncAccounts(ctx context.Context, d AccountDiscovery) (AccountsS
 		}
 		if d.Complete {
 			for _, a := range existing {
-				if !seenIDs[a.ID] && a.State != domain.AccountMissing {
+				if !seenIDs[a.ID] && !replacedMissing[a.ID] && a.State != domain.AccountMissing {
 					if _, err := tx.ExecContext(ctx, `UPDATE accounts SET state = 'missing' WHERE id = ?`, a.ID); err != nil {
 						return out, fmt.Errorf("mark account %s missing: %w", a.ID, err)
 					}
@@ -215,17 +259,49 @@ func hasUnowned(ctx context.Context, tx *sql.Tx) (bool, error) {
 
 // adoptUnowned hands the rows without an account to id.
 func adoptUnowned(ctx context.Context, tx *sql.Tx, id string) error {
+	return transferAccountRows(ctx, tx, "", id)
+}
+
+// transferAccountRows moves every per-account table's rows from fromID to toID,
+// keeping any row toID already holds on conflict and dropping leftovers.
+func transferAccountRows(ctx context.Context, tx *sql.Tx, fromID, toID string) error {
 	for _, table := range accountTables {
-		// A row id already has (none, for a new account) wins over the
-		// unowned copy.
-		if _, err := tx.ExecContext(ctx, `UPDATE OR IGNORE `+table+` SET account_id = ? WHERE account_id = ''`, id); err != nil {
-			return fmt.Errorf("adopt %s rows: %w", table, err)
+		if _, err := tx.ExecContext(ctx, `UPDATE OR IGNORE `+table+` SET account_id = ? WHERE account_id = ?`, toID, fromID); err != nil {
+			return fmt.Errorf("transfer %s rows from %q to %q: %w", table, fromID, toID, err)
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE account_id = ''`); err != nil {
-			return fmt.Errorf("adopt %s rows: %w", table, err)
+		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE account_id = ?`, fromID); err != nil {
+			return fmt.Errorf("clean transferred %s rows for %q: %w", table, fromID, err)
 		}
 	}
 	return nil
+}
+
+// ResetLegacyAccountsForMigration clears all legacy account rows while moving
+// the default account's library sync anchor and Apple library cache back to
+// unowned (account_id = ”) so the first native account signed in adopts them.
+func (s *Store) ResetLegacyAccountsForMigration(ctx context.Context) error {
+	_, err := withTx(ctx, s.db, func(tx *sql.Tx) (struct{}, error) {
+		existing, err := listAccounts(ctx, tx)
+		if err != nil {
+			return struct{}{}, err
+		}
+		if len(existing) > 0 {
+			defID := existing[0].ID
+			for _, table := range accountTables {
+				if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE account_id <> ?`, defID); err != nil {
+					return struct{}{}, fmt.Errorf("prune legacy %s rows: %w", table, err)
+				}
+			}
+			if err := transferAccountRows(ctx, tx, defID, ""); err != nil {
+				return struct{}{}, err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM accounts`); err != nil {
+			return struct{}{}, fmt.Errorf("clear legacy accounts: %w", err)
+		}
+		return struct{}{}, nil
+	})
+	return err
 }
 
 // AccountPatch changes an account's switches or position; a nil field stays.

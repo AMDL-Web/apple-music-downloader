@@ -2,6 +2,12 @@
 
 package app
 
+import (
+	"context"
+
+	"amdl/apps/desktop/internal/mode"
+)
+
 // A browser runs no backend of its own: the build for it is the demo
 // (Options.Demo), which offers no standalone mode, and asking for one says
 // so.
@@ -17,6 +23,10 @@ func (a *App) startLocal(int, *ownBackend) {
 func (a *App) stopBackend(*ownBackend) {}
 
 func (a *App) wrapperDir() string { return "" }
+
+func (a *App) detectLegacyWrapper() (*mode.LegacyWrapper, error) { return nil, nil }
+
+func (a *App) clearLegacyWrapper(context.Context) error { return nil }
 
 // Shared reports no backend of another program: a browser has none.
 func (a *App) Shared() string { return "" }

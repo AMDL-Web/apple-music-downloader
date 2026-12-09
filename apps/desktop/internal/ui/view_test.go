@@ -28,6 +28,10 @@ type fakeActions struct {
 	starting bool
 	// chosenLocale records the locale passed to SetLocale.
 	chosenLocale string
+	// legacyClearCalls and legacySkipCalls record v2.4 upgrade guide actions.
+	legacyClearCalls int
+	legacySkipCalls  int
+	clearLegacyFn    func(done func(string))
 }
 
 func (f *fakeActions) ApplySettings(s mode.Settings)         { f.applied = &s }
@@ -51,6 +55,17 @@ func (f *fakeActions) ChooseFile(string, func(string)) {}
 func (f *fakeActions) OpenURL(u string)                { f.openedURL = u }
 func (f *fakeActions) ChosenLocale() string            { return f.chosenLocale }
 func (f *fakeActions) SetLocale(tag string)            { f.chosenLocale = tag }
+func (f *fakeActions) ClearLegacyWrapper(done func(string)) {
+	f.legacyClearCalls++
+	if f.clearLegacyFn != nil {
+		f.clearLegacyFn(done)
+		return
+	}
+	if done != nil {
+		done("")
+	}
+}
+func (f *fakeActions) SkipLegacyWrapper() { f.legacySkipCalls++ }
 
 // stillTester is a Tester of view in a w×h window whose desktop asks for
 // less motion from the first frame on. A Tester renders each frame in

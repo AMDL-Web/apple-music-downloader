@@ -294,3 +294,93 @@ func TestSetupSignInFooterSingleRowAndHeightSpring(t *testing.T) {
 		t.Fatalf("expected return to Apple ID sign-in, mode=%v texts=%q", a.su.remoteWrapperMode, tt.Texts())
 	}
 }
+
+func TestSetupUpgradeScreenClearTransitionsToPrefilledSignIn(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	s := mode.DefaultSettings()
+	s.Mode = mode.Standalone
+	a, act := newTestApp(s)
+	legacy := &mode.LegacyWrapper{
+		WrapperAddress:  "http://127.0.0.1:10020",
+		HasWrapperToken: true,
+		HasWrapperDir:   true,
+		Accounts: []mode.LegacyAccount{
+			{ID: "legacy-1", Name: "me@icloud.com", Region: "cn"},
+			{ID: "legacy-2", Name: "us@icloud.com", Region: "us"},
+		},
+		PrefillEmail: "me@icloud.com",
+	}
+
+	var finishClear func(string)
+	act.clearLegacyFn = func(done func(string)) {
+		finishClear = done
+	}
+
+	a.OpenUpgrade(legacy)
+	tt := stillTester(a.View, 1280, 800)
+
+	for _, want := range []string{
+		"Welcome to AMDL 2.4",
+		"http://127.0.0.1:10020",
+		"me@icloud.com and 1 more",
+		"Clear legacy config and continue",
+		"Keep current config",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("upgrade screen missing %q in %q", want, tt.Texts())
+		}
+	}
+
+	// Clicking clear transitions to busy state; error keeps the screen open.
+	if err := tt.Click("Clear legacy config and continue"); err != nil {
+		t.Fatalf("click clear: %v", err)
+	}
+	tt.Frame()
+	if act.legacyClearCalls != 1 || !tt.HasText("Clearing…") {
+		t.Fatalf("expected busy clearing state, calls=%d texts=%q", act.legacyClearCalls, tt.Texts())
+	}
+	finishClear("permission denied")
+	tt.Frame()
+	if !tt.HasText("permission denied") || a.su.upgrade == nil {
+		t.Fatalf("expected inline error on failed clear: upgrade=%v texts=%q", a.su.upgrade, tt.Texts())
+	}
+
+	// Retrying succeeds and glides directly into Apple ID sign-in with email prefilled.
+	if err := tt.Click("Clear legacy config and continue"); err != nil {
+		t.Fatalf("retry click clear: %v", err)
+	}
+	tt.Frame()
+	act.starting = true
+	finishClear("")
+	tt.Frame()
+	if a.su.upgrade != nil || a.Screen != ScreenSetup {
+		t.Fatalf("expected native sign-in on setup screen, upgrade=%v screen=%v", a.su.upgrade, a.Screen)
+	}
+	if a.su.login.user != "me@icloud.com" || a.su.login.userSig.Peek() != "me@icloud.com" {
+		t.Fatalf("expected prefilled email me@icloud.com, got user=%q sig=%q", a.su.login.user, a.su.login.userSig.Peek())
+	}
+	if !tt.HasText("Sign in to Apple Music") || !tt.HasText("Log in") {
+		t.Fatalf("sign-in card missing after upgrade clear: %q", tt.Texts())
+	}
+}
+
+func TestSetupUpgradeScreenKeepConfigSkipsToHome(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	s := mode.DefaultSettings()
+	s.Mode = mode.Standalone
+	a, act := newTestApp(s)
+	a.OpenUpgrade(&mode.LegacyWrapper{
+		WrapperAddress: "http://127.0.0.1:10020",
+	})
+	tt := stillTester(a.View, 1280, 800)
+
+	if err := tt.Click("Keep current config"); err != nil {
+		t.Fatalf("click keep: %v", err)
+	}
+	tt.Frame()
+	if act.legacySkipCalls != 1 || a.su.upgrade != nil || a.Screen != ScreenHome {
+		t.Fatalf("keep did not dismiss to home: skips=%d upgrade=%v screen=%v", act.legacySkipCalls, a.su.upgrade, a.Screen)
+	}
+}

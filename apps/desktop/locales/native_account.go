@@ -454,3 +454,100 @@ func ActionConnecting() string {
 func ActionTestFailed() string {
 	return pickLang("Failed", "失败", "失敗", "失敗")
 }
+
+func SetupUpgradeTitle() string {
+	return pickLang(
+		"Welcome to AMDL 2.4",
+		"欢迎升级到 AMDL 2.4",
+		"歡迎升級到 AMDL 2.4",
+		"AMDL 2.4 へようこそ",
+	)
+}
+
+func SetupUpgradeSubtitle() string {
+	return pickLang(
+		"Decryption is now built in — the legacy wrapper is no longer needed. Clear the old setup and sign in with your Apple ID; download history and library settings stay intact.",
+		"解密引擎现已原生内置，不再需要旧版 Wrapper。清除旧配置后重新登录 Apple ID 即可，下载记录与资料库设置会自动保留。",
+		"解密引擎現已原生內建，不再需要舊版 Wrapper。清除舊設定後重新登入 Apple ID 即可，下載記錄與資料庫設定會自動保留。",
+		"復号エンジンがネイティブ内蔵され、旧 Wrapper は不要になりました。旧設定を消去して Apple ID で再サインインしてください。履歴とライブラリ設定は保持されます。",
+	)
+}
+
+func SetupUpgradeWrapperAddrTitle() string {
+	return pickLang(
+		"Legacy wrapper address",
+		"旧版 Wrapper 地址",
+		"舊版 Wrapper 位址",
+		"旧 Wrapper アドレス",
+	)
+}
+
+func SetupUpgradeAccountsTitle() string {
+	return pickLang(
+		"Legacy accounts",
+		"旧版账号记录",
+		"舊版帳號記錄",
+		"旧アカウント記録",
+	)
+}
+
+func SetupUpgradeAccountsMany(first string, count int) string {
+	return fmt.Sprintf(pickLang(
+		"%s and %d more",
+		"%s 等 %d 个账号",
+		"%s 等 %d 個帳號",
+		"%s ほか %d 件",
+	), first, count-1)
+}
+
+func SetupUpgradeAccountsCount(count int) string {
+	if count == 1 {
+		return pickLang("1 legacy account", "1 个旧版账号", "1 個舊版帳號", "旧アカウント 1 件")
+	}
+	return fmt.Sprintf(pickLang("%d legacy accounts", "%d 个旧版账号", "%d 個舊版帳號", "旧アカウント %d 件"), count)
+}
+
+func SetupUpgradeWrapperDirTitle() string {
+	return pickLang(
+		"Legacy wrapper files",
+		"旧版 Wrapper 运行文件",
+		"舊版 Wrapper 執行檔案",
+		"旧 Wrapper ランタイム",
+	)
+}
+
+func SetupUpgradeWrapperDirSub() string {
+	return pickLang(
+		"Local wrapper folder (removed to free space)",
+		"本地 wrapper 目录（清除后释放空间）",
+		"本機 wrapper 目錄（清除後釋放空間）",
+		"ローカル wrapper フォルダ（削除して空き容量を確保）",
+	)
+}
+
+func SetupUpgradeClearAction() string {
+	return pickLang(
+		"Clear legacy config and continue",
+		"一键清除旧版配置并继续",
+		"一鍵清除舊版設定並繼續",
+		"旧設定を消去して続行",
+	)
+}
+
+func SetupUpgradeClearing() string {
+	return pickLang(
+		"Clearing…",
+		"正在清除…",
+		"正在清除…",
+		"消去中…",
+	)
+}
+
+func SetupUpgradeKeepLink() string {
+	return pickLang(
+		"Keep current config",
+		"保留当前配置并进入",
+		"保留目前設定並進入",
+		"現在の設定を保持して進む",
+	)
+}

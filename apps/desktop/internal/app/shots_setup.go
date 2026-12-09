@@ -39,6 +39,8 @@ func (shotActions) ChooseFile(string, func(string))       {}
 func (shotActions) OpenURL(string)                        {}
 func (shotActions) ChosenLocale() string                  { return "" }
 func (shotActions) SetLocale(string)                      {}
+func (shotActions) ClearLegacyWrapper(func(string))       {}
+func (shotActions) SkipLegacyWrapper()                    {}
 
 type setupStage struct {
 	name     string
@@ -72,6 +74,15 @@ func storage(sv *store.Server) {
 }
 
 var setupStages = []setupStage{
+	{name: "00-upgrade", settings: standalone, show: mode.Standalone, stage: func(v *appui.App, _ *setup.Setup, _ *ui.Tester) {
+		v.OpenUpgrade(&mode.LegacyWrapper{
+			WrapperAddress:  "http://127.0.0.1:10020",
+			HasWrapperToken: true,
+			HasWrapperDir:   true,
+			Accounts:        []mode.LegacyAccount{{ID: "legacy-1", Name: "someone@icloud.com", Region: "cn"}},
+			PrefillEmail:    "someone@icloud.com",
+		})
+	}},
 	{name: "01-choose", show: ""},
 	{name: "02-local", show: mode.Standalone},
 	{name: "10-sign-in", settings: standalone, show: mode.Standalone, stage: func(v *appui.App, _ *setup.Setup, _ *ui.Tester) {

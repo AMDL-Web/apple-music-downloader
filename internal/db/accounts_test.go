@@ -194,3 +194,101 @@ func TestUpdateAndDeleteAccount(t *testing.T) {
 		t.Fatalf("second delete = %v", err)
 	}
 }
+
+func TestSyncAccountsReplacesMissingAccountByName(t *testing.T) {
+	t.Parallel()
+	store, err := Open(create6Database(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ctx := context.Background()
+
+	// Seed a legacy v2.3 account that adopted the unowned rows with library_sync=true.
+	if _, err := store.SyncAccounts(ctx, AccountDiscovery{
+		Seen:             []SeenAccount{{ID: "legacy-uuid-1", Name: "Alice@iCloud.com", Region: "us"}},
+		Complete:         true,
+		AdoptLibrarySync: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Startup on v2.4 before signing in marks the legacy account missing.
+	if _, err := store.SyncAccounts(ctx, AccountDiscovery{Seen: nil, Complete: true}); err != nil {
+		t.Fatal(err)
+	}
+	// Signing in with the same Apple ID natively produces a new native ID.
+	// SyncAccounts should transfer the missing row's switches/position/tables and remove the stale row.
+	if _, err := store.SyncAccounts(ctx, AccountDiscovery{
+		Seen:     []SeenAccount{{ID: "native-sha256-id", Name: "alice@icloud.com", Region: "us"}},
+		Complete: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	accounts, err := store.ListAccounts(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(accounts) != 1 {
+		t.Fatalf("accounts = %+v, want single replaced account", accounts)
+	}
+	got := accounts[0]
+	if got.ID != "native-sha256-id" || got.State != domain.AccountActive || got.Position != 0 || !got.LibrarySync || !got.AppleLibrary {
+		t.Fatalf("replaced account = %+v", got)
+	}
+	anchor, err := store.LoadLibrarySyncAnchor(ctx, "native-sha256-id")
+	if err != nil || len(anchor) != 2 {
+		t.Fatalf("transferred anchor = %v, %v", anchor, err)
+	}
+	if counts, err := store.AppleLibraryCounts(ctx, "native-sha256-id"); err != nil || counts["albums"] != 1 || counts["playlists"] != 1 {
+		t.Fatalf("transferred counts = %v, %v", counts, err)
+	}
+}
+
+func TestResetLegacyAccountsForMigration(t *testing.T) {
+	t.Parallel()
+	store, err := Open(create6Database(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ctx := context.Background()
+
+	if _, err := store.SyncAccounts(ctx, AccountDiscovery{
+		Seen: []SeenAccount{
+			{ID: "legacy-1", Name: "one@icloud.com", Region: "cn"},
+			{ID: "legacy-2", Name: "two@icloud.com", Region: "us"},
+		},
+		Adopt:            "legacy-1",
+		Complete:         true,
+		AdoptLibrarySync: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ResetLegacyAccountsForMigration(ctx); err != nil {
+		t.Fatal(err)
+	}
+	accounts, err := store.ListAccounts(ctx)
+	if err != nil || len(accounts) != 0 {
+		t.Fatalf("accounts after reset = %+v, %v; want empty", accounts, err)
+	}
+	// The first native sign-in adopts the preserved default account's anchor & cache.
+	res, err := store.SyncAccounts(ctx, AccountDiscovery{
+		Seen:             []SeenAccount{{ID: "native-1", Name: "one@icloud.com", Region: "cn"}},
+		Complete:         true,
+		AdoptLibrarySync: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Adopted != "native-1" {
+		t.Fatalf("sync = %+v, want Adopted=native-1", res)
+	}
+	anchor, err := store.LoadLibrarySyncAnchor(ctx, "native-1")
+	if err != nil || len(anchor) != 2 {
+		t.Fatalf("re-adopted anchor = %v, %v", anchor, err)
+	}
+	if counts, err := store.AppleLibraryCounts(ctx, "native-1"); err != nil || counts["albums"] != 1 || counts["playlists"] != 1 {
+		t.Fatalf("re-adopted counts = %v, %v", counts, err)
+	}
+}

@@ -274,3 +274,5 @@ func (actions) ChooseFile(string, func(string))        {}
 func (actions) OpenURL(string)                         {}
 func (actions) ChosenLocale() string                   { return "" }
 func (actions) SetLocale(string)                       {}
+func (actions) ClearLegacyWrapper(func(string))        {}
+func (actions) SkipLegacyWrapper()                     {}

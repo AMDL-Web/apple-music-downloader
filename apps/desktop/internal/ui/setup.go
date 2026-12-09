@@ -48,6 +48,12 @@ type setupForm struct {
 	rwSaving          bool
 	rwErr             string
 
+	// upgrade holds pre-2.4 local wrapper leftovers when the one-time v2.3 ->
+	// v2.4 migration guide is shown before starting the embedded backend.
+	upgrade     *mode.LegacyWrapper
+	upgradeBusy bool
+	upgradeErr  string
+
 	serverAddrSig *ui.Signal[string]
 	rwAddrSig     *ui.Signal[string]
 	rwTokenSig    *ui.Signal[string]
@@ -154,12 +160,18 @@ func (a *App) setupScreen(k *Tokens) {
 				style.Padding(0, 24, 48, 24),
 			).Children(func() {
 				ui.Column().Style(style.Width(setupWidth), style.MaxWidth(setupWidth), style.Gap(20), style.Align(style.Stretch)).Children(func() {
-					ui.DynamicOn(func() mode.Kind {
+					type setupBodyKey struct {
+						mode    mode.Kind
+						upgrade bool
+					}
+					ui.DynamicOn(func() setupBodyKey {
 						_ = a.sig.rev.Get()
-						return f.mode
-					}, func(m mode.Kind) {
-						switch m {
-						case mode.Remote:
+						return setupBodyKey{mode: f.mode, upgrade: f.upgrade != nil}
+					}, func(bk setupBodyKey) {
+						switch {
+						case bk.upgrade:
+							a.setupUpgrade(k)
+						case bk.mode == mode.Remote:
 							a.setupHero(k, true, locales.SetupRemoteTitle(), locales.SetupRemoteSubtitle())
 							a.setupRemote(k)
 						default:
@@ -322,9 +334,13 @@ func (a *App) setupModeFootnote(k *Tokens) {
 		mode          mode.Kind
 		kind          setupAccountKind
 		remoteWrapper bool
+		upgrade       bool
 	}
 	ui.DynamicOn(func() footKey {
 		_ = a.sig.rev.Get()
+		if f.upgrade != nil {
+			return footKey{upgrade: true}
+		}
 		var kind setupAccountKind
 		if f.mode != mode.Remote {
 			kind = a.setupAccountMode()
@@ -344,7 +360,21 @@ func (a *App) setupModeFootnote(k *Tokens) {
 			onClick func()
 		}
 		var items []footItem
-		if fk.mode == mode.Remote {
+		if fk.upgrade {
+			items = append(items, footItem{
+				key:   "setup-upgrade-keep",
+				label: locales.SetupUpgradeKeepLink(),
+				onClick: func() {
+					if f.upgradeBusy {
+						return
+					}
+					f.upgrade = nil
+					f.upgradeErr = ""
+					a.Act.SkipLegacyWrapper()
+					a.Go(ScreenHome)
+				},
+			})
+		} else if fk.mode == mode.Remote {
 			items = append(items, footItem{
 				key:   "setup-switch-" + string(mode.Standalone),
 				label: locales.SetupUseLocalLink(),
