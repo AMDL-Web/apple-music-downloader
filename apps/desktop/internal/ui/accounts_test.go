@@ -343,3 +343,73 @@ func TestLibrarySyncShowsEachWatchingAccount(t *testing.T) {
 		t.Errorf("start over asks %+v", pc)
 	}
 }
+
+func TestAccountInlineLoginDividerFadesOutBeforeUnmount(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "light"
+	a.PageMotion = true
+	a.GoSettings("account")
+	sv := &a.Store.Server
+	sv.Read = time.Now()
+	sv.Wrapper = &client.WrapperStatus{Ready: true, LoggedIn: true, LoginSupported: true}
+	sv.Accounts = threeAccounts()[:2]
+	a.Sync()
+
+	tt := ui.NewTester(a.View, 1100, 820)
+	tt.SetScale(1)
+	tt.SetDark(false)
+	for range 6 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	closedImg := cloneRGBAForTest(tt.Image())
+
+	// Expand inline login drawer.
+	if err := tt.Click("Add account"); err != nil {
+		t.Fatal(err)
+	}
+	for range 40 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	if !tt.HasText("Cancel sign-in") {
+		t.Fatalf("expected Cancel sign-in after expanding drawer: %q", tt.Texts())
+	}
+	rowRect, ok := tt.Find("b@icloud.com · Japan")
+	if !ok {
+		t.Fatalf("missing second account row: %q", tt.Texts())
+	}
+
+	// Collapse via Cancel sign-in: the horizontal hairline below the last
+	// account row must fade out well before the drawer unmounts (never sitting
+	// at full opacity near the bottom of the card and popping out at the end).
+	if err := tt.Click("Cancel sign-in"); err != nil {
+		t.Fatal(err)
+	}
+	// After ~240ms of the 280ms spring, drawerProg is well below 0.12 so the
+	// top hairline must already match the fully closed card's background.
+	for range 15 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	lateCloseImg := cloneRGBAForTest(tt.Image())
+	// Advance until completely unmounted and settled.
+	for range 30 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	settledImg := cloneRGBAForTest(tt.Image())
+
+	// Sample the horizontal band directly below the second account row where
+	// the old outer Dividers rule used to linger at full opacity.
+	y0 := int(rowRect.Y + rowRect.H + 8)
+	y1 := y0 + 18
+	x0 := int(rowRect.X)
+	x1 := x0 + 260
+	_, maxLate := regionMAD(lateCloseImg, settledImg, x0, x1, y0, y1)
+	if maxLate > 8 {
+		t.Fatalf("inline login divider lingered near unmount: max pixel diff between late close and settled = %d (want <= 8)", maxLate)
+	}
+	_, maxClosed := regionMAD(closedImg, settledImg, x0, x1, y0, y1)
+	if maxClosed > 2 {
+		t.Fatalf("settled closed card diverged from initial closed card: max pixel diff = %d", maxClosed)
+	}
+}

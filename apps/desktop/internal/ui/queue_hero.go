@@ -259,16 +259,6 @@ func (a *App) heroNames(k *Tokens, curJob func() *store.Job, kickerFn func() str
 					hi := isHiRes(q)
 					a.flySourceTagFn(tagFn(k, q, hi, hc.meta.Get), from, func() string { return q }, func() bool { return hi }, hc.meta.Get)
 				}
-				n := a.heroTrackCount(j)
-				if n > 0 {
-					trail := ui.Row().Key("hero-tags-trail").Style(s.Gap(10), s.Align(s.Center), s.NoShrink(true))
-					a.flyHeroTrailTags(trail, from)
-					trail.Children(func() {
-						// The page has no place for it: it rides beside the
-						// morphing quality tag and fades with the queue.
-						tagFn(k, locales.CountTracks(n), false, hc.meta.Get)
-					})
-				}
 				if badge := vals.alac; badge != "" {
 					el := warnTag(k, badge)
 					a.flySourcePillFn(el, from, partALAC, func() string { return badge }, func() bool { return true }, hc.meta.Get)
@@ -284,6 +274,16 @@ func (a *App) heroNames(k *Tokens, curJob func() *store.Job, kickerFn func() str
 					fbWarn := vals.fbWarn
 					a.flySourcePillFn(el, from, partFallback, func() string { return badge }, func() bool { return fbWarn }, hc.meta.Get)
 					a.flyHeroUnpairedPill(el, from, partFallback)
+				}
+				n := a.heroTrackCount(j)
+				if n > 0 {
+					trail := ui.Row().Key("hero-tags-trail").Style(s.Gap(10), s.Align(s.Center), s.NoShrink(true))
+					a.flyHeroTrailTags(trail, from)
+					trail.Children(func() {
+						// The page has no place for it: it rides beside the
+						// preceding status pills and fades with the queue.
+						tagFn(k, locales.CountTracks(n), false, hc.meta.Get)
+					})
 				}
 			})
 		})

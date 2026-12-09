@@ -482,8 +482,17 @@ func TestHeroSharedALACBadgeFliesSmoothlyWithoutOverlap(t *testing.T) {
 	}
 
 	badgeLabel := locales.AlbumBadgeALACDamaged()
-	if _, ok := tt.Find(badgeLabel); !ok {
+	tracksLabel := locales.CountTracks(1)
+	alacRect, ok := tt.Find(badgeLabel)
+	if !ok {
 		t.Fatalf("missing ALAC badge %q on hero in %q", badgeLabel, tt.Texts())
+	}
+	tracksRect, ok := tt.Find(tracksLabel)
+	if !ok {
+		t.Fatalf("missing track-count pill %q on hero in %q", tracksLabel, tt.Texts())
+	}
+	if alacRect.X+alacRect.W >= tracksRect.X {
+		t.Fatalf("expected ALAC badge (%+v) before track-count pill (%+v) on queue hero", alacRect, tracksRect)
 	}
 
 	checkFlyingALAC := func(phase string, step int) bool {
@@ -500,6 +509,17 @@ func TestHeroSharedALACBadgeFliesSmoothlyWithoutOverlap(t *testing.T) {
 		wantY := lerp(f.src[partTag].box.Y, f.tag.box.Y, tv)
 		if math.Abs(float64(ay-wantY)) > 1.5 {
 			t.Fatalf("%s step %d: flying ALAC pill Y=%.2f drifted off tag row Y=%.2f", phase, step, ay, wantY)
+		}
+		if f.underShown() > 0.05 {
+			if tr, ok := tt.Find(tracksLabel); ok {
+				alacRight := ax + lerp(f.src[partALAC].box.W, f.pills[partALAC].box.W, tv)
+				if tr.X < alacRight+9.9 {
+					t.Fatalf("%s step %d: trailing track-count pill X=%.2f overlapped flying ALAC pill right=%.2f", phase, step, tr.X, alacRight)
+				}
+				if math.Abs(float64((tr.Y+tr.H/2)-(ay+f.src[partALAC].box.H/2))) > 2.5 {
+					t.Fatalf("%s step %d: trailing track-count pill Y=%.2f drifted off ALAC pill row Y=%.2f", phase, step, tr.Y+tr.H/2, ay+f.src[partALAC].box.H/2)
+				}
+			}
 		}
 		return true
 	}

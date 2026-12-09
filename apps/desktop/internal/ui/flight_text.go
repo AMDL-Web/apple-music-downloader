@@ -343,80 +343,50 @@ func (a *App) flyPill(el ui.Element, part flightPart, text string, warn bool, fg
 	}))
 }
 
-// flyHeroTrailTags keeps the queue hero's non-flying sibling tags (such as the
-// track-count capsule beside the quality tag) aligned on the same row and
-// spaced clear of the morphing quality tag's live right edge throughout a hero
-// flight, and fades them out before a flying trailing pill (such as an ALAC
-// integrity badge) closes the slot on Open or fades them in once the slot opens
-// on Close.
+// flyHeroTrailTags keeps the queue hero's non-flying trailing tags (the
+// track-count capsule at the end of the tag row) aligned on the same row and
+// spaced 10 DIPs clear of the rightmost flying pill (or morphing quality tag)
+// throughout a hero flight.
 func (a *App) flyHeroTrailTags(el ui.Element, from string) {
 	a.ensureSignals()
 	f := &a.fly
 	el.Style(
 		ui.LivePose(func() style.Transform {
 			_ = a.sig.fly.Get()
-			if !f.moving || f.still || f.grow || f.from != from || f.paired[partTag] != morphs {
+			if !f.moving || f.still || f.grow || f.from != from {
 				return style.Transform{}
 			}
-			src, dst := f.src[partTag].box, f.tag.box
-			if !f.src[partTag].ok || src.W <= 0 || dst.W <= 0 {
-				return style.Transform{}
-			}
-			t := f.travel()
-			if t <= 0 {
-				return style.Transform{}
-			}
-			curRight := lerp(src.X, dst.X, t) + lerp(src.W, dst.W, f.tagExpand())
-			return style.Transform{
-				X: curRight - (src.X + src.W),
-				Y: lerp(src.Y, dst.Y, t) - src.Y,
-			}
-		}),
-		ui.LiveOpacity(func() float32 {
-			_ = a.sig.fly.Get()
-			if !f.moving || f.still || f.grow || f.from != from || f.paired[partTag] != morphs {
-				return 1
-			}
-			nextX, ok := f.firstFlyingTrailPillX()
+			dx, dy, ok := f.heroAnchorDelta(partFallback, partALAC, partTag)
 			if !ok {
-				return 1
+				return style.Transform{}
 			}
-			b := el.LayoutBounds()
-			if b.W <= 0 {
-				return 1
-			}
-			src, dst := f.src[partTag].box, f.tag.box
-			t := f.travel()
-			curRight := lerp(src.X, dst.X, t) + lerp(src.W, dst.W, f.tagExpand())
-			slot := nextX - (curRight + 10)
-			return smoothstep(b.W+2, b.W+10, slot)
+			return style.Transform{X: dx, Y: dy}
 		}),
 	)
 }
 
-// flyHeroUnpairedPill keeps a hero trailing pill aligned beside the morphing
-// quality tag only when it did not pair into a direct flight (f.paired[part] != flies).
+// flyHeroUnpairedPill keeps a hero trailing pill aligned beside its preceding
+// flying pill (or morphing quality tag) only when it did not pair into a direct
+// flight (f.paired[part] != flies).
 func (a *App) flyHeroUnpairedPill(el ui.Element, from string, part flightPart) {
 	a.ensureSignals()
 	f := &a.fly
+	var anchors []flightPart
+	if part == partFallback {
+		anchors = []flightPart{partALAC, partTag}
+	} else {
+		anchors = []flightPart{partTag}
+	}
 	el.Style(ui.LivePose(func() style.Transform {
 		_ = a.sig.fly.Get()
-		if !f.moving || f.still || f.grow || f.from != from || f.paired[partTag] != morphs || f.paired[part] == flies {
+		if !f.moving || f.still || f.grow || f.from != from || f.paired[part] == flies {
 			return style.Transform{}
 		}
-		src, dst := f.src[partTag].box, f.tag.box
-		if !f.src[partTag].ok || src.W <= 0 || dst.W <= 0 {
+		dx, dy, ok := f.heroAnchorDelta(anchors...)
+		if !ok {
 			return style.Transform{}
 		}
-		t := f.travel()
-		if t <= 0 {
-			return style.Transform{}
-		}
-		curRight := lerp(src.X, dst.X, t) + lerp(src.W, dst.W, f.tagExpand())
-		return style.Transform{
-			X: curRight - (src.X + src.W),
-			Y: lerp(src.Y, dst.Y, t) - src.Y,
-		}
+		return style.Transform{X: dx, Y: dy}
 	}))
 }
 

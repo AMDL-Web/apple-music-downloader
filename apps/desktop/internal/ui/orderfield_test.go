@@ -259,3 +259,71 @@ func TestCodecDragPreservesGrabShowsGhostAndLandsWithoutJump(t *testing.T) {
 		t.Errorf("outside-left release land.X = %.1f, want < -100 (stale lastAt)", a.set.order.land.X)
 	}
 }
+
+func TestUnusedCodecDragReleaseReboundsFromPointer(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, run := demoApp(t)
+	a.PageMotion = true
+	a.GoSettings("quality")
+	tt := ui.NewTester(a.View, 1000, 900)
+	run(func() bool { return a.Store.Config.Values != nil })
+	a.Store.SetConfig(priorityKey, []string{"alac", "aac"})
+	a.Sync()
+	for range 12 {
+		tt.Advance(16 * time.Millisecond)
+	}
+
+	// Drag an unused codec ("HE-AAC") downward over a lower unused codec
+	// ("AAC binaural") and release inside the unused block: the unused list
+	// must keep canonical order and the released row must spring smoothly back
+	// from the pointer rather than teleporting with land.Y ≈ 0.
+	rHE, ok1 := tt.Find("HE-AAC")
+	rBin, ok2 := tt.Find("AAC binaural")
+	if !ok1 || !ok2 {
+		t.Fatalf("missing unused rows: he-aac=%v aac-binaural=%v", ok1, ok2)
+	}
+	wantDeltaY := rBin.Y - rHE.Y
+	if wantDeltaY < orderRow {
+		t.Fatalf("expected AAC binaural below HE-AAC, got deltaY=%.1f", wantDeltaY)
+	}
+
+	x0, y0 := rHE.X+rHE.W/2, rHE.Y+rHE.H/2
+	x1, y1 := rBin.X+rBin.W/2, rBin.Y+rBin.H/2
+	tt.Press(ui.Point{X: x0, Y: y0}, 0)
+	tt.Advance(16 * time.Millisecond)
+	for i := 1; i <= 5; i++ {
+		f := float32(i) / 5
+		tt.MoveTo(ui.Point{X: x0 + (x1-x0)*f, Y: y0 + (y1-y0)*f})
+		tt.Advance(16 * time.Millisecond)
+	}
+	if a.set.order.item != "he" {
+		t.Fatalf("expected active drag of he, got %q", a.set.order.item)
+	}
+	_, savedOff := a.savedCodecLists(a.set.order.field)
+	if !slices.Equal(a.set.order.off, savedOff) {
+		t.Errorf("dragging inside unused reordered d.off to %v, want canonical %v", a.set.order.off, savedOff)
+	}
+
+	tt.Release(ui.Point{X: x1, Y: y1})
+	tt.Frame()
+	if !slices.Equal(priority(a), []string{"alac", "aac"}) {
+		t.Errorf("releasing unused codec changed priority to %v", priority(a))
+	}
+	if math.Abs(float64(a.set.order.land.Y-wantDeltaY)) > 4 {
+		t.Fatalf("unused drop land.Y = %.1f, want ~%.1f (teleported instead of rebounding from pointer)", a.set.order.land.Y, wantDeltaY)
+	}
+	// Immediately after release (1 frame), HE-AAC must still be near the
+	// release point and then monotonically glide back toward its resting slot.
+	rAfter1, _ := tt.Find("HE-AAC")
+	if math.Abs(float64(rAfter1.Y-rBin.Y)) > 12 {
+		t.Errorf("first frame after release jumped to Y=%.1f, want near release Y=%.1f (rest Y=%.1f)", rAfter1.Y, rBin.Y, rHE.Y)
+	}
+	for range 40 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	rSettled, _ := tt.Find("HE-AAC")
+	if math.Abs(float64(rSettled.Y-rHE.Y)) > 1.5 {
+		t.Errorf("settled HE-AAC Y=%.1f, want resting Y=%.1f", rSettled.Y, rHE.Y)
+	}
+}

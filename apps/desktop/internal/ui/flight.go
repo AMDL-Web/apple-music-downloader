@@ -998,16 +998,35 @@ func (f *flight) pillPos(part flightPart) (float32, float32) {
 	return x, y
 }
 
-// firstFlyingTrailPillX returns the leftmost X of any shared trailing pill
-// currently flying beside the quality tag (partALAC or partFallback).
-func (f *flight) firstFlyingTrailPillX() (float32, bool) {
-	for _, p := range []flightPart{partALAC, partFallback} {
-		if f.paired[p] == flies && f.src[p].ok && f.pills[p].box.W > 0 {
-			x, _ := f.pillPos(p)
-			return x, true
+// heroAnchorDelta returns the live (dx, dy) shift of the first actively flying
+// pill (or morphing quality tag) in parts, so trailing hero pills (unpaired
+// badges and the track-count capsule) stay aligned on the same row and spaced
+// 10 DIPs clear of the preceding badge throughout the flight.
+func (f *flight) heroAnchorDelta(parts ...flightPart) (float32, float32, bool) {
+	t := f.travel()
+	if t <= 0 {
+		return 0, 0, false
+	}
+	for _, p := range parts {
+		switch p {
+		case partTag:
+			if f.paired[partTag] != morphs || !f.src[partTag].ok || f.src[partTag].box.W <= 0 || f.tag.box.W <= 0 {
+				continue
+			}
+			src, dst := f.src[partTag].box, f.tag.box
+			curRight := lerp(src.X, dst.X, t) + lerp(src.W, dst.W, f.tagExpand())
+			return curRight - (src.X + src.W), lerp(src.Y, dst.Y, t) - src.Y, true
+		case partALAC, partFallback:
+			if f.paired[p] != flies || !f.src[p].ok || f.src[p].box.W <= 0 || f.pills[p].box.W <= 0 {
+				continue
+			}
+			src, dst := f.src[p].box, f.pills[p].box
+			px, py := f.pillPos(p)
+			curRight := px + lerp(src.W, dst.W, t)
+			return curRight - (src.X + src.W), py - src.Y, true
 		}
 	}
-	return 0, false
+	return 0, 0, false
 }
 
 // lead is how far the cover has gone, from 0 (where the screen under the

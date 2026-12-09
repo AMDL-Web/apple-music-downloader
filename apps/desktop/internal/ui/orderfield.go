@@ -108,15 +108,21 @@ func (d *orderDrag) settle(now time.Time, on, off []string, px, py float32) {
 	d.needGrab = false
 }
 
-func (a *App) savedCodecLists(f *configField) (on, off []string) {
-	saved := strs(a.Store.Config.Value(f.key))
+// unusedCodecs returns all codec options not in on, in their canonical option
+// order (matching how persisted settings reconstruct the unused block).
+func unusedCodecs(options []option, on []string) []string {
 	var rest []string
-	for _, o := range f.options {
-		if v := valueText(o.value); !slices.Contains(saved, v) {
+	for _, o := range options {
+		if v := valueText(o.value); !slices.Contains(on, v) {
 			rest = append(rest, v)
 		}
 	}
-	return saved, rest
+	return rest
+}
+
+func (a *App) savedCodecLists(f *configField) (on, off []string) {
+	saved := strs(a.Store.Config.Value(f.key))
+	return saved, unusedCodecs(f.options, saved)
 }
 
 func (a *App) scheduleOrderLandClear(c *ui.Context) {
@@ -280,6 +286,14 @@ func (a *App) orderField(k *Tokens, f *configField) {
 	box := ui.Box().Key(f.key + "-order").Ref(&d.box).FocusGroup(ui.Vertical).Style(
 		s.Height(func() s.Length { return s.Px(boxH.Get()) }),
 	)
+	// Unused codecs have no persisted ordering, so keep the unused block in
+	// canonical option order both while hovering and when settling on drop;
+	// releasing a dragged unused codec then springs smoothly from the pointer
+	// directly back into its true resting slot instead of teleporting.
+	place := func(on, off []string, item string, y float32) ([]string, []string) {
+		nextOn, _ := placeCodec(on, off, item, y, f.min)
+		return nextOn, unusedCodecs(f.options, nextOn)
+	}
 	box.OnDragMove(func(v codecDrag, at ui.Point) {
 		if string(v) != d.item {
 			return
@@ -287,7 +301,7 @@ func (a *App) orderField(k *Tokens, f *configField) {
 		d.setDragAt(at)
 		origin := box.Bounds()
 		py := at.Y - origin.Y
-		nextOn, nextOff := placeCodec(d.on, d.off, d.item, py-d.grabY+orderRow/2, f.min)
+		nextOn, nextOff := place(d.on, d.off, d.item, py-d.grabY+orderRow/2)
 		if !slices.Equal(nextOn, d.on) || !slices.Equal(nextOff, d.off) {
 			d.on, d.off = nextOn, nextOff
 			a.Sync()
@@ -304,7 +318,7 @@ func (a *App) orderField(k *Tokens, f *configField) {
 		d.setDragAt(at)
 		origin := box.Bounds()
 		px, py := at.X-origin.X, at.Y-origin.Y
-		d.on, d.off = placeCodec(d.on, d.off, item, py-d.grabY+orderRow/2, f.min)
+		d.on, d.off = place(d.on, d.off, item, py-d.grabY+orderRow/2)
 		on, off := d.on, d.off
 		d.settle(c.Now(), on, off, px, py)
 		scheduleLandClear()
