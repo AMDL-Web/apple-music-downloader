@@ -95,7 +95,7 @@ amdl wrapper login
 sudo apt install ./amdl-desktop_<version>_amd64.deb
 ```
 
-其他发行版可直接下载 `amdl-desktop-<version>-linux-amd64.tar.gz` 解压运行 `amdl-desktop`（需 GTK 3，支持应用内自动增量更新）。PowerShell、Homebrew、Scoop 安装、免 wrapper 模拟模式（`make dev`）及从源码运行（`go run ./apps/amdl serve`）见 [docs/install.md](docs/install.md)。
+其他发行版可直接下载 `amdl-desktop-<version>-linux-amd64.tar.gz` 解压运行 `amdl-desktop`（需 GTK 3，支持应用内自动增量更新）。PowerShell、Homebrew、Scoop 安装、免登录模拟模式（`make dev`）及从源码运行（`go run ./apps/amdl serve`）见 [docs/install.md](docs/install.md)。
 
 <a id="docker-compose"></a>
 
@@ -168,7 +168,7 @@ downloads/
 
 ## 参与贡献
 
-开发需准备 Go（版本见 [`go.mod`](go.mod)）与用于脚本测试的 Node.js 26（`ffmpeg` 仅在运行 `internal/media` 可选外部黄金对照测试时需要）。使用 `make dev` 可免 wrapper 在 `127.0.0.1:18080` 启动模拟后端，提交前运行 `make verify`，完整 CI 门禁见 `make check`。请从功能分支发起 PR 并附带 DCO 签名（`git commit -s`），详见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+开发需准备 Go（版本见 [`go.mod`](go.mod)）与用于脚本测试的 Node.js 26（`ffmpeg` 仅在运行 `internal/media` 可选外部黄金对照测试时需要）。使用 `make dev` 可免登录在 `127.0.0.1:18080` 启动模拟后端，提交前运行 `make verify`，完整 CI 门禁见 `make check`。请从功能分支发起 PR 并附带 DCO 签名（`git commit -s`），详见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 致谢与许可证
 

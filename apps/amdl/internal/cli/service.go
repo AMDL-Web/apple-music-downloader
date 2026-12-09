@@ -40,7 +40,6 @@ type servicePlan struct {
 	Args       []string `json:"args,omitempty"`
 	Log        string   `json:"log,omitempty"`
 	Config     string   `json:"config,omitempty"`
-	Wrapper    string   `json:"wrapper,omitempty"`
 	Console    string   `json:"console,omitempty"`
 	Note       string   `json:"note,omitempty"`
 }

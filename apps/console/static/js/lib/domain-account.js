@@ -28,7 +28,7 @@ export function account(s, ctx) {
       figure: { value: 'No answer', word: true },
       note: { text: summarizeError(down.detail) || unreachableLine(down), title: down.detail },
       detail: summarizeError(down.detail) || '',
-      summary: { text: "Can't reach the session service", role: 'danger' },
+      summary: { text: 'Apple Music engine unreachable', role: 'danger' },
     };
   }
   const v = frame('account', w, ctx);

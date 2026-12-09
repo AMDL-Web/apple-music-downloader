@@ -24,7 +24,7 @@ wins when they disagree, so details are not copied here.
 
 | Term | Meaning | Source |
 | --- | --- | --- |
-| wrapper (API/CLI namespace) | Legacy route (`/api/v1/wrapper/*`) and CLI (`amdl wrapper ...`) namespace retained for compatibility; backed directly in-process by `amcore-hiro-go` with no external wrapper process | `internal/wrapper#Client`, `internal/api#WrapperService` |
+| wrapper (API/CLI namespace) | Legacy route (`/api/v1/wrapper/*`) and CLI (`amdl wrapper ...`) namespace retained for compatibility; backed directly in-process by `amcore-hiro-go`, with optional decrypt-only remote wrapper routing (`wrapper.address`) | `internal/wrapper#Client`, `internal/api#WrapperService` |
 | Native account manager | The in-process `amcore-hiro-go` manager that handles Apple ID login, 2FA, FairPlay key delivery, and device manifest acquisition directly in Go (`GET /api/v1/accounts`) | `internal/wrapper#Open` |
 | FairPlay content key | The AES-128-CBC content key unwrapped in-process via FairPlay SPC/CKC (`amcore-hiro-go/fairplay`) and used to decrypt fMP4 samples directly in Go | `internal/wrapper#SampleDecrypter` |
 | Record | An album or catalog playlist amdl keeps: its tracks and per track its slots; the only truth of what is downloaded. The API calls it a resource | `internal/domain#Album`, `internal/domain#Playlist` |

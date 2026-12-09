@@ -133,7 +133,7 @@ func (r *trackRun) fetchLyrics(ctx context.Context) error {
 		}
 		item.LyricsStatus = domain.LyricsFailed
 		if errors.As(err, new(lyricsNotFoundError)) {
-			item.StatusMessage = "The wrapper found no lyrics for this track; continuing without lyrics"
+			item.StatusMessage = "No lyrics available for this track; continuing without lyrics"
 		} else {
 			item.StatusMessage = "Lyrics fetch retries exhausted; continuing without embedded lyrics: " + err.Error()
 		}

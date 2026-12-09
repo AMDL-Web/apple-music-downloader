@@ -59,7 +59,7 @@ embeds `amcore-hiro-go` natively in-process;
 | Practice | Landed in | Status | Note |
 | --- | --- | --- | --- |
 | [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go), the pure-Go (`CGO_ENABLED=0`) native Apple Music protocol, FairPlay DRM, HLS, TTML lyrics, and fMP4 library (originating from [Hiro](https://github.com/SyngUp/Hiro)) | `internal/wrapper`, `internal/media` | adopted | Replaces legacy external wrapper daemons, runtime loaders, QEMU guests, and white-box templates with native in-process device provisioning, login/2FA, SPC/CKC key acquisition, and hardware-accelerated AES-128-CBC decryption. |
-| Delegate decryption to an external wrapper over HTTP/gRPC, as 1.x–2.3 did | none | retired | Replaced in 2.4 by native in-process `amcore-hiro-go`. |
+| Require an external wrapper daemon over HTTP/gRPC for all decryption, as 1.x–2.3 did | `internal/wrapper` | replaced | Replaced in 2.4 by native in-process `amcore-hiro-go`; an optional decrypt-only remote wrapper (`wrapper.address`) remains supported for compatibility and multi-region relays. |
 | Sign a developer token with an Apple `.p8` key for the Catalog API | none | not adopting | Removed in 2.0: the scraped web-player token on amp-api serves every catalog read the backend makes, with no key to hold. |
 
 ## Console design references

@@ -182,7 +182,7 @@ func (s *Store) SetRemoteWrapper(address, token string, done func(err string)) {
 	cf := &s.Config
 	if s.client == nil {
 		if done != nil {
-			done("not connected")
+			done(locales.StoreNotConnected())
 		}
 		return
 	}

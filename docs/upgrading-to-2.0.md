@@ -1,6 +1,8 @@
 # Upgrading to 2.0
 
 > Type: runbook
+>
+> **Note for v2.4+ upgrades**: Starting in v2.4, Apple Music sign-in, FairPlay decryption, and M4A muxing run natively in pure Go inside `amdl` — no external wrapper daemon, QEMU guest, `amdl wrapper install`, or `ffmpeg` is required (see [Configuration](configuration.md#wrapper)). Keep the 1.x → 2.0 database backup and config-key cleanup steps below, and skip the legacy 2.0 external wrapper setup steps.
 
 2.0 changes the HTTP contract, removes 1.x upgrade shims and migrates the database. The
 target design is in [Architecture](architecture.md). The embedded console ships with

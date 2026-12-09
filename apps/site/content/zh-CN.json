@@ -63,7 +63,7 @@
         "title": "纯 Go 混流与逐包快检",
         "ref": "0 个外部工具 · 堆分配 -74.7%",
         "heading": "24-bit / 48 kHz ALAC 流式混流与内存逐包校验",
-        "copy": "全编码（ALAC、杜比全景声 `ec3`、AC-3、AAC 与 Widevine AAC-LC）改用纯 Go 渐进 M4A 封装，取消外部 `ffmpeg` 子进程与落盘 `mdat` 回读，并保留 27.2× 尾部 `moov` 快写标签。",
+        "copy": "全编码（ALAC、杜比全景声 `ec3`、AC-3、AAC 与 HE-AAC）改用纯 Go 渐进 M4A 封装，取消外部 `ffmpeg` 子进程与落盘 `mdat` 回读，并保留 27.2× 尾部 `moov` 快写标签。",
         "meta": "Ryzen 9 9900X · 12 s 24-bit/48 kHz ALAC · 1,370 KB → 347 KB 堆分配",
         "bars": {
           "old": "历史 FFmpeg + 落盘回读",
@@ -169,10 +169,10 @@
       "alac": "无损最高 24-bit / 192 kHz；纯 Go Rice 与终止符校验。",
       "ec3": "杜比全景声空间音频；ETSI CRC-16 逐帧校验。",
       "aac": "256 kbps 立体声音频；AAC 帧头语法校验。",
-      "aaclc": "256 kbps 网页有损回退档位，显式可控且可自由排序或移除。"
+      "he": "高效低码率有损回退档位，显式可控且可自由排序或移除。"
     },
     "also": "其他可选编码",
-    "caption": "在 `quality_priority` 中排列编码顺序（默认 `[\"alac\", \"aac-lc\"]`）。全流式执行纯 Go Rice、CRC-16 或 AAC 校验，回退与降级均持久化可见。"
+    "caption": "在 `quality_priority` 中排列编码顺序（默认 `[\"alac\", \"aac\"]`）。全流式执行纯 Go Rice、CRC-16 或 AAC 校验，回退与降级均持久化可见。"
   },
   "apps": {
     "title": "同一个纯 Go 引擎，四种使用方式",

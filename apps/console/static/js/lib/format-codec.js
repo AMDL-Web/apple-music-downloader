@@ -5,11 +5,14 @@ const codecNames = {
   alac: 'ALAC',
   aac: 'AAC',
   he: 'HE-AAC',
+  xhe: 'xHE-AAC',
   'aac-lc': 'AAC-LC',
   'aac-binaural': 'AAC Binaural',
   'aac-downmix': 'AAC Downmix',
+  'he-binaural': 'HE-AAC Binaural',
+  'he-downmix': 'HE-AAC Downmix',
   ec3: 'Dolby Atmos',
-  ac3: 'Dolby Audio',
+  ac3: 'Dolby Digital',
 };
 
 /** Sample rate in Hz as kHz text: 96000 -> "96", 44100 -> "44.1". */

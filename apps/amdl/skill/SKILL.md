@@ -40,7 +40,7 @@ On the command line:
 | 2 | Bad input | Fix the arguments: `amdl schema <command>` |
 | 3 | Not found | Check the id |
 | 4 | Conflict, such as a login already pending | Wait, or finish what is pending |
-| 5 | Server, Apple Music session or a local tool unavailable | `amdl doctor`, then follow its hints |
+| 5 | Server or Apple Music session unavailable | `amdl doctor`, then follow its hints |
 | 6 | Apple refused the sign-in | Tell the user; see below |
 | 7 | The job failed or was cancelled | `amdl jobs get <job_id>` shows each track's error; follow `error.hint`: `amdl jobs retry <job_id>`, or `amdl library resume <kind> <id>` when the record was paused. A link the catalog does not have fails again on a retry |
 | 8 | The wait timed out; the job goes on | Wait again |

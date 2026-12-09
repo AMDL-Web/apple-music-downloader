@@ -38,7 +38,7 @@ func (d *Downloader) AccountStorefront(ctx context.Context) (string, error) {
 		}
 	}
 	if cfg.Catalog.DefaultStorefront == "" {
-		return "", errors.New("no account storefront: no media-user-token, no single wrapper region and no catalog.default_storefront")
+		return "", errors.New("no account storefront: no media-user-token, no single signed-in region and no catalog.default_storefront")
 	}
 	return cfg.Catalog.DefaultStorefront, nil
 }

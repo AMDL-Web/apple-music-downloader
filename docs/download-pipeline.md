@@ -331,8 +331,9 @@ track list (`internal/media#libraryTrackPath`).
   `{SongNumber}`, or both `{DiscNumber}` and
   `{TrackNumber}`: `{TrackNumber}` alone repeats `01, 02, …` once per disc, and two
   identically titled tracks on different discs would share a path.
-- `{Quality}`, `{Codec}`, `{Tag}` and the playlist and station variables are rejected:
-  whether a track is downloaded is decided before a codec is chosen.
+- `{Tag}` and the playlist and station variables are rejected; `{Codec}` (and `{Quality}`
+  only alongside `{Codec}`) are allowed in the file name only, never in folder segments, so
+  every quality of an album shares its folder.
 - A single song job reads the song's album to find its position; that read is required,
   and a song without an album, or missing from its album's track list, fails.
 - An artist job files each album under its own album artist, so a compilation the artist

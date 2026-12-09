@@ -95,7 +95,7 @@ For the Linux desktop GUI, download the `.deb` package (Debian / Ubuntu) from [G
 sudo apt install ./amdl-desktop_<version>_amd64.deb
 ```
 
-On other distros, unpack `amdl-desktop-<version>-linux-amd64.tar.gz` and run `amdl-desktop` (requires GTK 3, with in-app delta auto-updates). PowerShell, Homebrew, Scoop, simulate mode (`make dev`, no wrapper required), and running from source (`go run ./apps/amdl serve`): [docs/install.md](docs/install.md).
+On other distros, unpack `amdl-desktop-<version>-linux-amd64.tar.gz` and run `amdl-desktop` (requires GTK 3, with in-app delta auto-updates). PowerShell, Homebrew, Scoop, simulate mode (`make dev`, no Apple ID required), and running from source (`go run ./apps/amdl serve`): [docs/install.md](docs/install.md).
 
 <a id="docker-compose"></a>
 
@@ -168,7 +168,7 @@ Configure path templates and runtime settings in [`configs/config.example.yaml`]
 
 ## Contributing
 
-Requires Go (version in [`go.mod`](go.mod)) and Node.js 26 for script tests (`ffmpeg` is only used by optional test-only golden reference checks in `internal/media`). Run `make dev` for a zero-wrapper simulate backend on `127.0.0.1:18080`, `make verify` before committing, and `make check` for the full CI gate. Submit pull requests from feature branches with DCO sign-off (`git commit -s`); see [CONTRIBUTING.md](CONTRIBUTING.md).
+Requires Go (version in [`go.mod`](go.mod)) and Node.js 26 for script tests (`ffmpeg` is only used by optional test-only golden reference checks in `internal/media`). Run `make dev` for a no-login simulate backend on `127.0.0.1:18080`, `make verify` before committing, and `make check` for the full CI gate. Submit pull requests from feature branches with DCO sign-off (`git commit -s`); see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Credits & License
 

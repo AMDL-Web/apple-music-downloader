@@ -163,7 +163,7 @@ Per-URL submit results keep the coarse `status` enum (`accepted`, `pending`,
 plus `error` for a server-side failure) and carry the detail in `results[].error`
 (`{code, message, details?}`). The codes are the spec's `SubmitErrorCode` enum: with
 `invalid`, `invalid_url`, `unsupported_input`, `decryptor_unavailable` (for a storefront
-no wrapper account serves, `details` carries the storefront and the supported
+no active account or remote wrapper serves, `details` carries the storefront and the supported
 ones) and `invalid_configuration`; with the status of the same name,
 `duplicate_in_request`, `duplicate_active` and `queue_full`; with `error`, `store_error`
 and `internal_error` (the validator failed unexpectedly).

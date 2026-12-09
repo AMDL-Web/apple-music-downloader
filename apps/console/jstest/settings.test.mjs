@@ -138,8 +138,6 @@ test('parseLockedKey', () => {
 test('fieldErrors maps 422 and 400 answers onto fields', () => {
   const locked = fieldErrors(new ApiError(422, 'config_key_not_mutable', 'fields can only be changed in the config file and require a restart: download.max_running_jobs', { keys: ['download.max_running_jobs'] }));
   assert.deepEqual(Object.keys(locked.fields), ['download.max_running_jobs']);
-  const managed = fieldErrors(new ApiError(422, 'config_key_not_mutable', 'wrapper.address is set by the wrapper this machine runs', { keys: ['wrapper.address'], reason: 'managed_wrapper' }));
-  assert.deepEqual(Object.keys(managed.fields), ['wrapper.address']);
 
   const range = fieldErrors(new ApiError(422, 'invalid_config', 'download.max_attempts must be at most 10'));
   assert.deepEqual(Object.keys(range.fields), ['download.max_attempts']);

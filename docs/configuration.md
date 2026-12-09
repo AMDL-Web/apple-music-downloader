@@ -30,7 +30,7 @@ Unknown keys in `config.yaml` fail startup with an error naming each one; keys r
 
 | | |
 | --- | --- |
-| **Runtime** | `logging.level`, `logging.access_log`, `wrapper.*` (`wrapper.address`, `wrapper.token`, `wrapper.timeout_seconds`), `catalog.default_storefront`, `catalog.album_track_url_mode`, `catalog.motion_artwork_enabled`, `catalog.proxy`, every `download.*` key except the two pools below, the whole `simulate` section, and the whole `library_sync` and `apple_library` sections. A change applies at once, to new requests and newly started jobs. |
+| **Runtime** | `logging.level`, `logging.access_log`, `wrapper.address`, `wrapper.token`, `wrapper.timeout_seconds`, `catalog.default_storefront`, `catalog.album_track_url_mode`, `catalog.motion_artwork_enabled`, `catalog.proxy`, every `download.*` key except the two pools below, the whole `simulate` section, and the whole `library_sync` and `apple_library` sections. A change applies at once, to new requests and newly started jobs. |
 | **Restart** | `catalog.language`, `catalog.token_cache_ttl_hours`, `logging.console`, `logging.buffer_size`, and the pool sizes `download.max_running_jobs`, `download.max_parallel_downloads`, `catalog.max_parallel_requests`. `PUT` saves the value in `amdl.db`; it applies when the backend starts again, since components built at startup hold the old one. |
 | **Startup only** | `server.listen` (a wrong value cuts the console off) and `database.path` (which locates `amdl.db` itself). `PUT` refuses them with `422 config_key_not_mutable`; set them via `--listen` / `--db`, `AMDL_SERVER_LISTEN` / `AMDL_DATABASE_PATH`, or `config.yaml` and restart. |
 
@@ -80,12 +80,12 @@ When upgrading from an earlier release that kept settings in `configs/config.yam
 ## Native Apple Music engine, accounts, and optional remote wrapper
 
 AMDL embeds [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) directly in-process
-(`internal/wrapper#Open`), so most installs need **no external wrapper**. An optional
+(`internal/wrapper#Open`), so no external wrapper daemon is required. An optional
 decrypt-only remote wrapper (`wrapper.address`, `wrapper.token`, `wrapper.timeout_seconds`)
-remains supported as a runtime-mutable fallback for storefronts not covered by local Apple
-IDs (`wrapper.address` defaults to `""`, which disables remote routing). Legacy keys from
-older external-wrapper releases (`wrapper.data_dir`, `wrapper.login_timeout_seconds`) are
-retired and dropped with a startup warning.
+remains supported (`wrapper-lite`, multi-region relays, or `native-lite`) as a
+runtime-mutable fallback with local-first storefront routing — leave `wrapper.address`
+empty to use the built-in engine exclusively. Retired keys from earlier 2.x releases
+(`wrapper.data_dir`, `wrapper.login_timeout_seconds`) are dropped with a startup warning.
 
 - **Account state & key cache**: In `amdl serve` / Docker, signed-in Apple Music accounts
   are persisted in `accounts/` next to `database.path` (default `data/db/accounts/`, mode

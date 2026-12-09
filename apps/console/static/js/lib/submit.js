@@ -25,7 +25,7 @@ export const CODES = {
   invalid_url: ['Not accepted', 'Not an Apple Music link the backend can read'],
   invalid_configuration: ['Not accepted', 'The server configuration cannot handle this link'],
   unsupported_input: ['Not accepted', 'This kind of link cannot be downloaded'],
-  decryptor_unavailable: ['Wrapper not ready', 'The wrapper has no account ready yet; try again in a moment'],
+  decryptor_unavailable: ['Account not ready', 'No Apple Music account is ready yet; sign in or try again in a moment'],
   duplicate_in_request: ['Listed twice', 'An earlier link in this batch downloads the same thing'],
   duplicate_active: ['Already downloading', ''],
   queue_full: ['Queue full', 'The job queue is full; try again shortly'],
@@ -36,7 +36,7 @@ const SERVER_DETAIL = new Set(['invalid_url', 'invalid_configuration', 'unsuppor
 const RETRYABLE = new Set(['queue_full', 'decryptor_unavailable', 'store_error', 'internal_error']);
 const ROLES = { duplicate_active: 'info', duplicate_in_request: 'neutral', queue_full: 'warning', decryptor_unavailable: 'warning' };
 const ICONS = { duplicate_active: 'rotate', duplicate_in_request: 'layers', queue_full: 'clock', decryptor_unavailable: 'triangle-alert' };
-const UNREACHABLE = /cannot reach the wrapper|connection refused|no such host|deadline exceeded|timed? ?out/i;
+const UNREACHABLE = /cannot reach the (?:remote )?(?:wrapper|Apple Music engine)|connection refused|no such host|deadline exceeded|timed? ?out/i;
 
 // Results the server took without queuing a run now.
 const TAKEN = {
@@ -67,17 +67,17 @@ export function resultView(result) {
   // wrapper.address, and waiting does not fix it.
   if (code === 'decryptor_unavailable' && UNREACHABLE.test(err.message || '')) {
     return {
-      status: r.status || 'invalid', code, role: 'danger', icon: 'circle-x', label: 'Wrapper unreachable',
-      message: 'The backend cannot reach the wrapper at wrapper.address; check that it is running',
+      status: r.status || 'invalid', code, role: 'danger', icon: 'circle-x', label: 'Decryptor unreachable',
+      message: 'The backend cannot reach the decryption backend; check account status or remote wrapper settings',
       detail: summarizeError(err.message) || '', retry: true, existingJobId: '', storefronts: [],
     };
   }
-  // decryptor_unavailable naming storefronts: the wrapper does not serve the one the run reads in.
+  // decryptor_unavailable naming storefronts: no signed-in account (or remote wrapper) serves the one the run reads in.
   if (code === 'decryptor_unavailable' && err.details && err.details.storefront) {
     const served = Array.isArray(err.details.supported_storefronts) ? err.details.supported_storefronts : [];
     return {
       status: r.status || 'invalid', code, role: 'danger', icon: 'circle-x', label: 'Storefront not served',
-      message: `The wrapper's account does not serve ${String(err.details.storefront).toUpperCase()}`,
+      message: `No signed-in Apple Music account serves ${String(err.details.storefront).toUpperCase()}`,
       detail: '', retry: false, existingJobId: '', storefronts: served,
     };
   }

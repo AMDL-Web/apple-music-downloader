@@ -140,7 +140,7 @@ func (d *Downloader) processJob(ctx context.Context, job domain.Job, reporter jo
 		return err
 	}
 	if parsed.Type == applemusic.TypeVideo {
-		return fmt.Errorf("%s download is not implemented in core phase", parsed.Type)
+		return fmt.Errorf("%s download is not implemented", parsed.Type)
 	}
 
 	// The signed-in accounts may change between submission and execution, so

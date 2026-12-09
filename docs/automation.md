@@ -165,7 +165,7 @@ with `POST /api/v1/config/reload` — the polling loop reads them at the start o
 pass, so turning it off really stops the polling rather than just discarding results, and
 shortening the interval takes effect immediately instead of after the current wait.
 
-It depends on the account's media-user-token, which the backend reads from the wrapper
+It depends on the account's media-user-token, from Apple ID sign-in or a manual token
 ([configuration.md](configuration.md#the-media-user-token)). A personal library is readable
 only with a subscription token, and the web-player token alone will not do. Without one the
 watcher idles and warns once instead of erroring every pass.

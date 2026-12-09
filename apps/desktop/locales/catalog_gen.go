@@ -241,18 +241,6 @@ func (msgs Messages) ActionClear() string {
 	return Catalog.Format(msgs.locale, "actionClear", nil)
 }
 
-// ActionCopy says "Copy"
-// in the language the app shows.
-func ActionCopy() string {
-	return i18n.Say(func(l string) string { return In(l).ActionCopy() })
-}
-
-// ActionCopy says "Copy"
-// in the language of msgs.
-func (msgs Messages) ActionCopy() string {
-	return Catalog.Format(msgs.locale, "actionCopy", nil)
-}
-
 // ActionCopyLink says "Copy link"
 // in the language the app shows.
 func ActionCopyLink() string {
@@ -277,18 +265,6 @@ func (msgs Messages) ActionCopied() string {
 	return Catalog.Format(msgs.locale, "actionCopied", nil)
 }
 
-// ActionRun says "Run"
-// in the language the app shows.
-func ActionRun() string {
-	return i18n.Say(func(l string) string { return In(l).ActionRun() })
-}
-
-// ActionRun says "Run"
-// in the language of msgs.
-func (msgs Messages) ActionRun() string {
-	return Catalog.Format(msgs.locale, "actionRun", nil)
-}
-
 // ActionStart says "Start"
 // in the language the app shows.
 func ActionStart() string {
@@ -299,18 +275,6 @@ func ActionStart() string {
 // in the language of msgs.
 func (msgs Messages) ActionStart() string {
 	return Catalog.Format(msgs.locale, "actionStart", nil)
-}
-
-// ActionStop says "Stop"
-// in the language the app shows.
-func ActionStop() string {
-	return i18n.Say(func(l string) string { return In(l).ActionStop() })
-}
-
-// ActionStop says "Stop"
-// in the language of msgs.
-func (msgs Messages) ActionStop() string {
-	return Catalog.Format(msgs.locale, "actionStop", nil)
 }
 
 // ActionRestart says "Restart"
@@ -337,18 +301,6 @@ func (msgs Messages) ActionRestarting() string {
 	return Catalog.Format(msgs.locale, "actionRestarting", nil)
 }
 
-// ActionUpdate says "Update"
-// in the language the app shows.
-func ActionUpdate() string {
-	return i18n.Say(func(l string) string { return In(l).ActionUpdate() })
-}
-
-// ActionUpdate says "Update"
-// in the language of msgs.
-func (msgs Messages) ActionUpdate() string {
-	return Catalog.Format(msgs.locale, "actionUpdate", nil)
-}
-
 // ActionSkip says "Skip"
 // in the language the app shows.
 func ActionSkip() string {
@@ -359,18 +311,6 @@ func ActionSkip() string {
 // in the language of msgs.
 func (msgs Messages) ActionSkip() string {
 	return Catalog.Format(msgs.locale, "actionSkip", nil)
-}
-
-// ActionReplace says "Replace"
-// in the language the app shows.
-func ActionReplace() string {
-	return i18n.Say(func(l string) string { return In(l).ActionReplace() })
-}
-
-// ActionReplace says "Replace"
-// in the language of msgs.
-func (msgs Messages) ActionReplace() string {
-	return Catalog.Format(msgs.locale, "actionReplace", nil)
 }
 
 // ActionReplaceEllipsis says "Replace…"
@@ -407,54 +347,6 @@ func ActionChangeEllipsis() string {
 // in the language of msgs.
 func (msgs Messages) ActionChangeEllipsis() string {
 	return Catalog.Format(msgs.locale, "actionChangeEllipsis", nil)
-}
-
-// ActionInstallEllipsis says "Install…"
-// in the language the app shows.
-func ActionInstallEllipsis() string {
-	return i18n.Say(func(l string) string { return In(l).ActionInstallEllipsis() })
-}
-
-// ActionInstallEllipsis says "Install…"
-// in the language of msgs.
-func (msgs Messages) ActionInstallEllipsis() string {
-	return Catalog.Format(msgs.locale, "actionInstallEllipsis", nil)
-}
-
-// ActionUninstall says "Uninstall"
-// in the language the app shows.
-func ActionUninstall() string {
-	return i18n.Say(func(l string) string { return In(l).ActionUninstall() })
-}
-
-// ActionUninstall says "Uninstall"
-// in the language of msgs.
-func (msgs Messages) ActionUninstall() string {
-	return Catalog.Format(msgs.locale, "actionUninstall", nil)
-}
-
-// ActionUninstallEllipsis says "Uninstall…"
-// in the language the app shows.
-func ActionUninstallEllipsis() string {
-	return i18n.Say(func(l string) string { return In(l).ActionUninstallEllipsis() })
-}
-
-// ActionUninstallEllipsis says "Uninstall…"
-// in the language of msgs.
-func (msgs Messages) ActionUninstallEllipsis() string {
-	return Catalog.Format(msgs.locale, "actionUninstallEllipsis", nil)
-}
-
-// ActionImportEllipsis says "Import…"
-// in the language the app shows.
-func ActionImportEllipsis() string {
-	return i18n.Say(func(l string) string { return In(l).ActionImportEllipsis() })
-}
-
-// ActionImportEllipsis says "Import…"
-// in the language of msgs.
-func (msgs Messages) ActionImportEllipsis() string {
-	return Catalog.Format(msgs.locale, "actionImportEllipsis", nil)
 }
 
 // ActionLogIn says "Log in"
@@ -649,30 +541,6 @@ func (msgs Messages) ActionOpenRelease() string {
 	return Catalog.Format(msgs.locale, "actionOpenRelease", nil)
 }
 
-// ActionSwitch says "Switch"
-// in the language the app shows.
-func ActionSwitch() string {
-	return i18n.Say(func(l string) string { return In(l).ActionSwitch() })
-}
-
-// ActionSwitch says "Switch"
-// in the language of msgs.
-func (msgs Messages) ActionSwitch() string {
-	return Catalog.Format(msgs.locale, "actionSwitch", nil)
-}
-
-// ActionSwitchToNativeEllipsis says "Switch to native…"
-// in the language the app shows.
-func ActionSwitchToNativeEllipsis() string {
-	return i18n.Say(func(l string) string { return In(l).ActionSwitchToNativeEllipsis() })
-}
-
-// ActionSwitchToNativeEllipsis says "Switch to native…"
-// in the language of msgs.
-func (msgs Messages) ActionSwitchToNativeEllipsis() string {
-	return Catalog.Format(msgs.locale, "actionSwitchToNativeEllipsis", nil)
-}
-
 // ActionCheckSetup says "Check setup"
 // in the language the app shows.
 func ActionCheckSetup() string {
@@ -755,30 +623,6 @@ func ActionReloading() string {
 // in the language of msgs.
 func (msgs Messages) ActionReloading() string {
 	return Catalog.Format(msgs.locale, "actionReloading", nil)
-}
-
-// ActionGenerate says "Generate"
-// in the language the app shows.
-func ActionGenerate() string {
-	return i18n.Say(func(l string) string { return In(l).ActionGenerate() })
-}
-
-// ActionGenerate says "Generate"
-// in the language of msgs.
-func (msgs Messages) ActionGenerate() string {
-	return Catalog.Format(msgs.locale, "actionGenerate", nil)
-}
-
-// ActionSaveKey says "Save key"
-// in the language the app shows.
-func ActionSaveKey() string {
-	return i18n.Say(func(l string) string { return In(l).ActionSaveKey() })
-}
-
-// ActionSaveKey says "Save key"
-// in the language of msgs.
-func (msgs Messages) ActionSaveKey() string {
-	return Catalog.Format(msgs.locale, "actionSaveKey", nil)
 }
 
 // ActionOpenAgain says "Open again"
@@ -5077,18 +4921,6 @@ func (msgs Messages) LibraryBulkChecking() string {
 	return Catalog.Format(msgs.locale, "libraryBulkChecking", nil)
 }
 
-// LibraryBulkWillQueue says "Will add {items} to the download queue."
-// in the language the app shows.
-func LibraryBulkWillQueue(items string) string {
-	return i18n.Say(func(l string) string { return In(l).LibraryBulkWillQueue(items) })
-}
-
-// LibraryBulkWillQueue says "Will add {items} to the download queue."
-// in the language of msgs.
-func (msgs Messages) LibraryBulkWillQueue(items string) string {
-	return Catalog.Format(msgs.locale, "libraryBulkWillQueue", map[string]any{"items": items})
-}
-
 // LibraryBulkQueueLabel says "To add to queue"
 // in the language the app shows.
 func LibraryBulkQueueLabel() string {
@@ -5147,42 +4979,6 @@ func LibraryBulkNothingToQueue() string {
 // in the language of msgs.
 func (msgs Messages) LibraryBulkNothingToQueue() string {
 	return Catalog.Format(msgs.locale, "libraryBulkNothingToQueue", nil)
-}
-
-// LibraryBulkSkippedDownloaded says "Already downloaded: {n}"
-// in the language the app shows.
-func LibraryBulkSkippedDownloaded(n int) string {
-	return i18n.Say(func(l string) string { return In(l).LibraryBulkSkippedDownloaded(n) })
-}
-
-// LibraryBulkSkippedDownloaded says "Already downloaded: {n}"
-// in the language of msgs.
-func (msgs Messages) LibraryBulkSkippedDownloaded(n int) string {
-	return Catalog.Format(msgs.locale, "libraryBulkSkippedDownloaded", map[string]any{"n": n})
-}
-
-// LibraryBulkSkippedActive says "In queue: {n}"
-// in the language the app shows.
-func LibraryBulkSkippedActive(n int) string {
-	return i18n.Say(func(l string) string { return In(l).LibraryBulkSkippedActive(n) })
-}
-
-// LibraryBulkSkippedActive says "In queue: {n}"
-// in the language of msgs.
-func (msgs Messages) LibraryBulkSkippedActive(n int) string {
-	return Catalog.Format(msgs.locale, "libraryBulkSkippedActive", map[string]any{"n": n})
-}
-
-// LibraryBulkSkippedUnavailable says "Unavailable: {n}"
-// in the language the app shows.
-func LibraryBulkSkippedUnavailable(n int) string {
-	return i18n.Say(func(l string) string { return In(l).LibraryBulkSkippedUnavailable(n) })
-}
-
-// LibraryBulkSkippedUnavailable says "Unavailable: {n}"
-// in the language of msgs.
-func (msgs Messages) LibraryBulkSkippedUnavailable(n int) string {
-	return Catalog.Format(msgs.locale, "libraryBulkSkippedUnavailable", map[string]any{"n": n})
 }
 
 // LibraryBulkAlbumsNote says "Queues full albums. Switch to Songs to download individual tracks."
@@ -6061,30 +5857,6 @@ func (msgs Messages) SettingsConfigNotUsed(err string) string {
 	return Catalog.Format(msgs.locale, "settingsConfigNotUsed", map[string]any{"err": err})
 }
 
-// SettingsFactDecryptSlots says "Decrypt slots"
-// in the language the app shows.
-func SettingsFactDecryptSlots() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsFactDecryptSlots() })
-}
-
-// SettingsFactDecryptSlots says "Decrypt slots"
-// in the language of msgs.
-func (msgs Messages) SettingsFactDecryptSlots() string {
-	return Catalog.Format(msgs.locale, "settingsFactDecryptSlots", nil)
-}
-
-// SettingsFactWrapperReqs says "Wrapper requests at once"
-// in the language the app shows.
-func SettingsFactWrapperReqs() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsFactWrapperReqs() })
-}
-
-// SettingsFactWrapperReqs says "Wrapper requests at once"
-// in the language of msgs.
-func (msgs Messages) SettingsFactWrapperReqs() string {
-	return Catalog.Format(msgs.locale, "settingsFactWrapperReqs", nil)
-}
-
 // SettingsFactVersion says "Version"
 // in the language the app shows.
 func SettingsFactVersion() string {
@@ -6131,18 +5903,6 @@ func SettingsFactDatabase() string {
 // in the language of msgs.
 func (msgs Messages) SettingsFactDatabase() string {
 	return Catalog.Format(msgs.locale, "settingsFactDatabase", nil)
-}
-
-// SettingsWrapperAddressLabel says "Wrapper address"
-// in the language the app shows.
-func SettingsWrapperAddressLabel() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsWrapperAddressLabel() })
-}
-
-// SettingsWrapperAddressLabel says "Wrapper address"
-// in the language of msgs.
-func (msgs Messages) SettingsWrapperAddressLabel() string {
-	return Catalog.Format(msgs.locale, "settingsWrapperAddressLabel", nil)
 }
 
 // SettingsLogs24h says "24 h"
@@ -6299,66 +6059,6 @@ func SettingsServerAddress() string {
 // in the language of msgs.
 func (msgs Messages) SettingsServerAddress() string {
 	return Catalog.Format(msgs.locale, "settingsServerAddress", nil)
-}
-
-// SettingsWrapper says "Wrapper"
-// in the language the app shows.
-func SettingsWrapper() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsWrapper() })
-}
-
-// SettingsWrapper says "Wrapper"
-// in the language of msgs.
-func (msgs Messages) SettingsWrapper() string {
-	return Catalog.Format(msgs.locale, "settingsWrapper", nil)
-}
-
-// SettingsWrapperAnotherMachine says "Another machine"
-// in the language the app shows.
-func SettingsWrapperAnotherMachine() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsWrapperAnotherMachine() })
-}
-
-// SettingsWrapperAnotherMachine says "Another machine"
-// in the language of msgs.
-func (msgs Messages) SettingsWrapperAnotherMachine() string {
-	return Catalog.Format(msgs.locale, "settingsWrapperAnotherMachine", nil)
-}
-
-// SettingsWrapperAddress says "Address"
-// in the language the app shows.
-func SettingsWrapperAddress() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsWrapperAddress() })
-}
-
-// SettingsWrapperAddress says "Address"
-// in the language of msgs.
-func (msgs Messages) SettingsWrapperAddress() string {
-	return Catalog.Format(msgs.locale, "settingsWrapperAddress", nil)
-}
-
-// SettingsWrapperAddressHelp says "Keep this address on your local network, or set a Wrapper key below."
-// in the language the app shows.
-func SettingsWrapperAddressHelp() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsWrapperAddressHelp() })
-}
-
-// SettingsWrapperAddressHelp says "Keep this address on your local network, or set a Wrapper key below."
-// in the language of msgs.
-func (msgs Messages) SettingsWrapperAddressHelp() string {
-	return Catalog.Format(msgs.locale, "settingsWrapperAddressHelp", nil)
-}
-
-// SettingsNotFound says "Not found"
-// in the language the app shows.
-func SettingsNotFound() string {
-	return i18n.Say(func(l string) string { return In(l).SettingsNotFound() })
-}
-
-// SettingsNotFound says "Not found"
-// in the language of msgs.
-func (msgs Messages) SettingsNotFound() string {
-	return Catalog.Format(msgs.locale, "settingsNotFound", nil)
 }
 
 // SettingsApplyNote says "Applying reconnects; downloads on the server keep going."
@@ -6553,102 +6253,6 @@ func (msgs Messages) AboutWebConsole(url string) string {
 	return Catalog.Format(msgs.locale, "aboutWebConsole", map[string]any{"url": url})
 }
 
-// GuestTitle says "Wrapper guest"
-// in the language the app shows.
-func GuestTitle() string {
-	return i18n.Say(func(l string) string { return In(l).GuestTitle() })
-}
-
-// GuestTitle says "Wrapper guest"
-// in the language of msgs.
-func (msgs Messages) GuestTitle() string {
-	return Catalog.Format(msgs.locale, "guestTitle", nil)
-}
-
-// GuestRuntimeTitle says "Wrapper runtime"
-// in the language the app shows.
-func GuestRuntimeTitle() string {
-	return i18n.Say(func(l string) string { return In(l).GuestRuntimeTitle() })
-}
-
-// GuestRuntimeTitle says "Wrapper runtime"
-// in the language of msgs.
-func (msgs Messages) GuestRuntimeTitle() string {
-	return Catalog.Format(msgs.locale, "guestRuntimeTitle", nil)
-}
-
-// GuestRemoving says "Removing"
-// in the language the app shows.
-func GuestRemoving() string {
-	return i18n.Say(func(l string) string { return In(l).GuestRemoving() })
-}
-
-// GuestRemoving says "Removing"
-// in the language of msgs.
-func (msgs Messages) GuestRemoving() string {
-	return Catalog.Format(msgs.locale, "guestRemoving", nil)
-}
-
-// GuestNeedsUpdate says "{id} · needs an update"
-// in the language the app shows.
-func GuestNeedsUpdate(id string) string {
-	return i18n.Say(func(l string) string { return In(l).GuestNeedsUpdate(id) })
-}
-
-// GuestNeedsUpdate says "{id} · needs an update"
-// in the language of msgs.
-func (msgs Messages) GuestNeedsUpdate(id string) string {
-	return Catalog.Format(msgs.locale, "guestNeedsUpdate", map[string]any{"id": id})
-}
-
-// GuestCommitAvailable says "{id} · {commit} available"
-// in the language the app shows.
-func GuestCommitAvailable(id string, commit string) string {
-	return i18n.Say(func(l string) string { return In(l).GuestCommitAvailable(id, commit) })
-}
-
-// GuestCommitAvailable says "{id} · {commit} available"
-// in the language of msgs.
-func (msgs Messages) GuestCommitAvailable(id string, commit string) string {
-	return Catalog.Format(msgs.locale, "guestCommitAvailable", map[string]any{"id": id, "commit": commit})
-}
-
-// GuestUninstallTitle says "Uninstall the wrapper?"
-// in the language the app shows.
-func GuestUninstallTitle() string {
-	return i18n.Say(func(l string) string { return In(l).GuestUninstallTitle() })
-}
-
-// GuestUninstallTitle says "Uninstall the wrapper?"
-// in the language of msgs.
-func (msgs Messages) GuestUninstallTitle() string {
-	return Catalog.Format(msgs.locale, "guestUninstallTitle", nil)
-}
-
-// GuestUninstallBody says "Downloads stop until a wrapper is installed again."
-// in the language the app shows.
-func GuestUninstallBody() string {
-	return i18n.Say(func(l string) string { return In(l).GuestUninstallBody() })
-}
-
-// GuestUninstallBody says "Downloads stop until a wrapper is installed again."
-// in the language of msgs.
-func (msgs Messages) GuestUninstallBody() string {
-	return Catalog.Format(msgs.locale, "guestUninstallBody", nil)
-}
-
-// GuestAlsoLogOut says "Also log out the account"
-// in the language the app shows.
-func GuestAlsoLogOut() string {
-	return i18n.Say(func(l string) string { return In(l).GuestAlsoLogOut() })
-}
-
-// GuestAlsoLogOut says "Also log out the account"
-// in the language of msgs.
-func (msgs Messages) GuestAlsoLogOut() string {
-	return Catalog.Format(msgs.locale, "guestAlsoLogOut", nil)
-}
-
 // FieldConfirmNamesTitle says "Change how files are named?"
 // in the language the app shows.
 func FieldConfirmNamesTitle() string {
@@ -6769,18 +6373,6 @@ func (msgs Messages) FieldCustom() string {
 	return Catalog.Format(msgs.locale, "fieldCustom", nil)
 }
 
-// FieldSet says "Set"
-// in the language the app shows.
-func FieldSet() string {
-	return i18n.Say(func(l string) string { return In(l).FieldSet() })
-}
-
-// FieldSet says "Set"
-// in the language of msgs.
-func (msgs Messages) FieldSet() string {
-	return Catalog.Format(msgs.locale, "fieldSet", nil)
-}
-
 // FieldPasteKey says "Paste the key"
 // in the language the app shows.
 func FieldPasteKey() string {
@@ -6791,18 +6383,6 @@ func FieldPasteKey() string {
 // in the language of msgs.
 func (msgs Messages) FieldPasteKey() string {
 	return Catalog.Format(msgs.locale, "fieldPasteKey", nil)
-}
-
-// FieldGenerateKeyLabel says "Generate a random key and copy it"
-// in the language the app shows.
-func FieldGenerateKeyLabel() string {
-	return i18n.Say(func(l string) string { return In(l).FieldGenerateKeyLabel() })
-}
-
-// FieldGenerateKeyLabel says "Generate a random key and copy it"
-// in the language of msgs.
-func (msgs Messages) FieldGenerateKeyLabel() string {
-	return Catalog.Format(msgs.locale, "fieldGenerateKeyLabel", nil)
 }
 
 // FieldNotUsed says "Not used"
@@ -6901,18 +6481,6 @@ func (msgs Messages) FieldOrderHintOther() string {
 	return Catalog.Format(msgs.locale, "fieldOrderHintOther", nil)
 }
 
-// FieldRestartHelp says "Applies after a restart."
-// in the language the app shows.
-func FieldRestartHelp() string {
-	return i18n.Say(func(l string) string { return In(l).FieldRestartHelp() })
-}
-
-// FieldRestartHelp says "Applies after a restart."
-// in the language of msgs.
-func (msgs Messages) FieldRestartHelp() string {
-	return Catalog.Format(msgs.locale, "fieldRestartHelp", nil)
-}
-
 // FieldGroupFileNames says "File names"
 // in the language the app shows.
 func FieldGroupFileNames() string {
@@ -6935,42 +6503,6 @@ func FieldGroupLyrics() string {
 // in the language of msgs.
 func (msgs Messages) FieldGroupLyrics() string {
 	return Catalog.Format(msgs.locale, "fieldGroupLyrics", nil)
-}
-
-// FieldGroupWrapper says "Wrapper"
-// in the language the app shows.
-func FieldGroupWrapper() string {
-	return i18n.Say(func(l string) string { return In(l).FieldGroupWrapper() })
-}
-
-// FieldGroupWrapper says "Wrapper"
-// in the language of msgs.
-func (msgs Messages) FieldGroupWrapper() string {
-	return Catalog.Format(msgs.locale, "fieldGroupWrapper", nil)
-}
-
-// FieldGroupSimulate says "Simulate"
-// in the language the app shows.
-func FieldGroupSimulate() string {
-	return i18n.Say(func(l string) string { return In(l).FieldGroupSimulate() })
-}
-
-// FieldGroupSimulate says "Simulate"
-// in the language of msgs.
-func (msgs Messages) FieldGroupSimulate() string {
-	return Catalog.Format(msgs.locale, "fieldGroupSimulate", nil)
-}
-
-// FieldWrapperTokenLabel says "Key"
-// in the language the app shows.
-func FieldWrapperTokenLabel() string {
-	return i18n.Say(func(l string) string { return In(l).FieldWrapperTokenLabel() })
-}
-
-// FieldWrapperTokenLabel says "Key"
-// in the language of msgs.
-func (msgs Messages) FieldWrapperTokenLabel() string {
-	return Catalog.Format(msgs.locale, "fieldWrapperTokenLabel", nil)
 }
 
 // FieldStorefrontLabel says "Storefront"
@@ -7105,18 +6637,6 @@ func (msgs Messages) FieldQualityPriorityLabel() string {
 	return Catalog.Format(msgs.locale, "fieldQualityPriorityLabel", nil)
 }
 
-// FieldQualityPriorityHelp says "Drag or use arrows to reorder, and +/− to enable codecs. Enable AAC or HE-AAC to allow lossy fallback."
-// in the language the app shows.
-func FieldQualityPriorityHelp() string {
-	return i18n.Say(func(l string) string { return In(l).FieldQualityPriorityHelp() })
-}
-
-// FieldQualityPriorityHelp says "Drag or use arrows to reorder, and +/− to enable codecs. Enable AAC or HE-AAC to allow lossy fallback."
-// in the language of msgs.
-func (msgs Messages) FieldQualityPriorityHelp() string {
-	return Catalog.Format(msgs.locale, "fieldQualityPriorityHelp", nil)
-}
-
 // FieldOptALAC says "ALAC (lossless)"
 // in the language the app shows.
 func FieldOptALAC() string {
@@ -7187,18 +6707,6 @@ func FieldOptAACDownmix() string {
 // in the language of msgs.
 func (msgs Messages) FieldOptAACDownmix() string {
 	return Catalog.Format(msgs.locale, "fieldOptAACDownmix", nil)
-}
-
-// FieldOptAACLC says "AAC-LC (Web 256k)"
-// in the language the app shows.
-func FieldOptAACLC() string {
-	return i18n.Say(func(l string) string { return In(l).FieldOptAACLC() })
-}
-
-// FieldOptAACLC says "AAC-LC (Web 256k)"
-// in the language of msgs.
-func (msgs Messages) FieldOptAACLC() string {
-	return Catalog.Format(msgs.locale, "fieldOptAACLC", nil)
 }
 
 // FieldCodecAltLabel says "Fall back to the next codec"
@@ -7307,18 +6815,6 @@ func FieldOverwriteLabel() string {
 // in the language of msgs.
 func (msgs Messages) FieldOverwriteLabel() string {
 	return Catalog.Format(msgs.locale, "fieldOverwriteLabel", nil)
-}
-
-// FieldOverwriteHelp says "Off keeps a file already at a track's path as its download."
-// in the language the app shows.
-func FieldOverwriteHelp() string {
-	return i18n.Say(func(l string) string { return In(l).FieldOverwriteHelp() })
-}
-
-// FieldOverwriteHelp says "Off keeps a file already at a track's path as its download."
-// in the language of msgs.
-func (msgs Messages) FieldOverwriteHelp() string {
-	return Catalog.Format(msgs.locale, "fieldOverwriteHelp", nil)
 }
 
 // FieldLibraryPathLabel says "Library"
@@ -7465,18 +6961,6 @@ func (msgs Messages) FieldCoverSizeLabel() string {
 	return Catalog.Format(msgs.locale, "fieldCoverSizeLabel", nil)
 }
 
-// FieldCoverSizeHelp says "Smaller standard sizes are tried when Apple lacks this one."
-// in the language the app shows.
-func FieldCoverSizeHelp() string {
-	return i18n.Say(func(l string) string { return In(l).FieldCoverSizeHelp() })
-}
-
-// FieldCoverSizeHelp says "Smaller standard sizes are tried when Apple lacks this one."
-// in the language of msgs.
-func (msgs Messages) FieldCoverSizeHelp() string {
-	return Catalog.Format(msgs.locale, "fieldCoverSizeHelp", nil)
-}
-
 // FieldCoverSizeHint says "Width x height in whole pixels, as 2000x2000"
 // in the language the app shows.
 func FieldCoverSizeHint() string {
@@ -7537,18 +7021,6 @@ func (msgs Messages) FieldSaveArtistCoverLabel() string {
 	return Catalog.Format(msgs.locale, "fieldSaveArtistCoverLabel", nil)
 }
 
-// FieldSaveArtistCoverHelp says "Only when the path has an artist folder."
-// in the language the app shows.
-func FieldSaveArtistCoverHelp() string {
-	return i18n.Say(func(l string) string { return In(l).FieldSaveArtistCoverHelp() })
-}
-
-// FieldSaveArtistCoverHelp says "Only when the path has an artist folder."
-// in the language of msgs.
-func (msgs Messages) FieldSaveArtistCoverHelp() string {
-	return Catalog.Format(msgs.locale, "fieldSaveArtistCoverHelp", nil)
-}
-
 // FieldSavePlaylistCoverLabel says "Save a playlist cover file"
 // in the language the app shows.
 func FieldSavePlaylistCoverLabel() string {
@@ -7573,18 +7045,6 @@ func (msgs Messages) FieldMotionArtworkLabel() string {
 	return Catalog.Format(msgs.locale, "fieldMotionArtworkLabel", nil)
 }
 
-// FieldMotionArtworkHelp says "One extra request per album; it never holds up a download."
-// in the language the app shows.
-func FieldMotionArtworkHelp() string {
-	return i18n.Say(func(l string) string { return In(l).FieldMotionArtworkHelp() })
-}
-
-// FieldMotionArtworkHelp says "One extra request per album; it never holds up a download."
-// in the language of msgs.
-func (msgs Messages) FieldMotionArtworkHelp() string {
-	return Catalog.Format(msgs.locale, "fieldMotionArtworkHelp", nil)
-}
-
 // FieldMotionCoverFilesLabel says "Save animated cover files"
 // in the language the app shows.
 func FieldMotionCoverFilesLabel() string {
@@ -7595,18 +7055,6 @@ func FieldMotionCoverFilesLabel() string {
 // in the language of msgs.
 func (msgs Messages) FieldMotionCoverFilesLabel() string {
 	return Catalog.Format(msgs.locale, "fieldMotionCoverFilesLabel", nil)
-}
-
-// FieldMotionCoverFilesHelp says "Saves cover.mp4 (1:1) and/or cover_tall.mp4 (3:4) in the album or curated playlist folder (5–60 MiB each)."
-// in the language the app shows.
-func FieldMotionCoverFilesHelp() string {
-	return i18n.Say(func(l string) string { return In(l).FieldMotionCoverFilesHelp() })
-}
-
-// FieldMotionCoverFilesHelp says "Saves cover.mp4 (1:1) and/or cover_tall.mp4 (3:4) in the album or curated playlist folder (5–60 MiB each)."
-// in the language of msgs.
-func (msgs Messages) FieldMotionCoverFilesHelp() string {
-	return Catalog.Format(msgs.locale, "fieldMotionCoverFilesHelp", nil)
 }
 
 // FieldOptMotionSquare says "1:1 Square"
@@ -7885,30 +7333,6 @@ func (msgs Messages) FieldUnitRuns() string {
 	return Catalog.Format(msgs.locale, "fieldUnitRuns", nil)
 }
 
-// FieldProgressIntervalLabel says "Progress updates every"
-// in the language the app shows.
-func FieldProgressIntervalLabel() string {
-	return i18n.Say(func(l string) string { return In(l).FieldProgressIntervalLabel() })
-}
-
-// FieldProgressIntervalLabel says "Progress updates every"
-// in the language of msgs.
-func (msgs Messages) FieldProgressIntervalLabel() string {
-	return Catalog.Format(msgs.locale, "fieldProgressIntervalLabel", nil)
-}
-
-// FieldProgressIntervalHelp says "0: one update per percent."
-// in the language the app shows.
-func FieldProgressIntervalHelp() string {
-	return i18n.Say(func(l string) string { return In(l).FieldProgressIntervalHelp() })
-}
-
-// FieldProgressIntervalHelp says "0: one update per percent."
-// in the language of msgs.
-func (msgs Messages) FieldProgressIntervalHelp() string {
-	return Catalog.Format(msgs.locale, "fieldProgressIntervalHelp", nil)
-}
-
 // FieldCheckIntegrityLabel says "Check file integrity"
 // in the language the app shows.
 func FieldCheckIntegrityLabel() string {
@@ -7943,18 +7367,6 @@ func FieldALACEscapeRepairLabel() string {
 // in the language of msgs.
 func (msgs Messages) FieldALACEscapeRepairLabel() string {
 	return Catalog.Format(msgs.locale, "fieldALACEscapeRepairLabel", nil)
-}
-
-// FieldALACEscapeRepairHelp says "Applies when integrity check is on. Keep as-is leaves packets untouched; VAR(16)/AR24 concealment smooths overwritten…"
-// in the language the app shows.
-func FieldALACEscapeRepairHelp() string {
-	return i18n.Say(func(l string) string { return In(l).FieldALACEscapeRepairHelp() })
-}
-
-// FieldALACEscapeRepairHelp says "Applies when integrity check is on. Keep as-is leaves packets untouched; VAR(16)/AR24 concealment smooths overwritten…"
-// in the language of msgs.
-func (msgs Messages) FieldALACEscapeRepairHelp() string {
-	return Catalog.Format(msgs.locale, "fieldALACEscapeRepairHelp", nil)
 }
 
 // FieldALACEscapeRepairHelpNone says "Leaves damaged ALAC packets untouched."
@@ -8053,13 +7465,13 @@ func (msgs Messages) FieldCatalogProxyLabel() string {
 	return Catalog.Format(msgs.locale, "fieldCatalogProxyLabel", nil)
 }
 
-// FieldCatalogProxyHelp says "HTTP/SOCKS5 proxy for metadata only (e.g. WARP)."
+// FieldCatalogProxyHelp says "HTTP/SOCKS5 proxy for Apple Music API & account requests (e.g. WARP); media downloads stay direct."
 // in the language the app shows.
 func FieldCatalogProxyHelp() string {
 	return i18n.Say(func(l string) string { return In(l).FieldCatalogProxyHelp() })
 }
 
-// FieldCatalogProxyHelp says "HTTP/SOCKS5 proxy for metadata only (e.g. WARP)."
+// FieldCatalogProxyHelp says "HTTP/SOCKS5 proxy for Apple Music API & account requests (e.g. WARP); media downloads stay direct."
 // in the language of msgs.
 func (msgs Messages) FieldCatalogProxyHelp() string {
 	return Catalog.Format(msgs.locale, "fieldCatalogProxyHelp", nil)
@@ -8173,18 +7585,6 @@ func (msgs Messages) FieldUnitHour() string {
 	return Catalog.Format(msgs.locale, "fieldUnitHour", nil)
 }
 
-// FieldUnitSec says "s"
-// in the language the app shows.
-func FieldUnitSec() string {
-	return i18n.Say(func(l string) string { return In(l).FieldUnitSec() })
-}
-
-// FieldUnitSec says "s"
-// in the language of msgs.
-func (msgs Messages) FieldUnitSec() string {
-	return Catalog.Format(msgs.locale, "fieldUnitSec", nil)
-}
-
 // FieldLogLevelLabel says "Log level"
 // in the language the app shows.
 func FieldLogLevelLabel() string {
@@ -8195,150 +7595,6 @@ func FieldLogLevelLabel() string {
 // in the language of msgs.
 func (msgs Messages) FieldLogLevelLabel() string {
 	return Catalog.Format(msgs.locale, "fieldLogLevelLabel", nil)
-}
-
-// FieldAccessLogLabel says "HTTP access log"
-// in the language the app shows.
-func FieldAccessLogLabel() string {
-	return i18n.Say(func(l string) string { return In(l).FieldAccessLogLabel() })
-}
-
-// FieldAccessLogLabel says "HTTP access log"
-// in the language of msgs.
-func (msgs Messages) FieldAccessLogLabel() string {
-	return Catalog.Format(msgs.locale, "fieldAccessLogLabel", nil)
-}
-
-// FieldLogConsoleLabel says "Log to the terminal"
-// in the language the app shows.
-func FieldLogConsoleLabel() string {
-	return i18n.Say(func(l string) string { return In(l).FieldLogConsoleLabel() })
-}
-
-// FieldLogConsoleLabel says "Log to the terminal"
-// in the language of msgs.
-func (msgs Messages) FieldLogConsoleLabel() string {
-	return Catalog.Format(msgs.locale, "fieldLogConsoleLabel", nil)
-}
-
-// FieldLogBufferLabel says "Log entries kept"
-// in the language the app shows.
-func FieldLogBufferLabel() string {
-	return i18n.Say(func(l string) string { return In(l).FieldLogBufferLabel() })
-}
-
-// FieldLogBufferLabel says "Log entries kept"
-// in the language of msgs.
-func (msgs Messages) FieldLogBufferLabel() string {
-	return Catalog.Format(msgs.locale, "fieldLogBufferLabel", nil)
-}
-
-// FieldLogBufferHelp says "0 keeps none. Applies after a restart."
-// in the language the app shows.
-func FieldLogBufferHelp() string {
-	return i18n.Say(func(l string) string { return In(l).FieldLogBufferHelp() })
-}
-
-// FieldLogBufferHelp says "0 keeps none. Applies after a restart."
-// in the language of msgs.
-func (msgs Messages) FieldLogBufferHelp() string {
-	return Catalog.Format(msgs.locale, "fieldLogBufferHelp", nil)
-}
-
-// FieldWrapperTimeoutLabel says "Wrapper request timeout"
-// in the language the app shows.
-func FieldWrapperTimeoutLabel() string {
-	return i18n.Say(func(l string) string { return In(l).FieldWrapperTimeoutLabel() })
-}
-
-// FieldWrapperTimeoutLabel says "Wrapper request timeout"
-// in the language of msgs.
-func (msgs Messages) FieldWrapperTimeoutLabel() string {
-	return Catalog.Format(msgs.locale, "fieldWrapperTimeoutLabel", nil)
-}
-
-// FieldLoginTimeoutLabel says "Login request timeout"
-// in the language the app shows.
-func FieldLoginTimeoutLabel() string {
-	return i18n.Say(func(l string) string { return In(l).FieldLoginTimeoutLabel() })
-}
-
-// FieldLoginTimeoutLabel says "Login request timeout"
-// in the language of msgs.
-func (msgs Messages) FieldLoginTimeoutLabel() string {
-	return Catalog.Format(msgs.locale, "fieldLoginTimeoutLabel", nil)
-}
-
-// FieldTokenTTLLabel says "Web token lifetime"
-// in the language the app shows.
-func FieldTokenTTLLabel() string {
-	return i18n.Say(func(l string) string { return In(l).FieldTokenTTLLabel() })
-}
-
-// FieldTokenTTLLabel says "Web token lifetime"
-// in the language of msgs.
-func (msgs Messages) FieldTokenTTLLabel() string {
-	return Catalog.Format(msgs.locale, "fieldTokenTTLLabel", nil)
-}
-
-// FieldSimulateEnabledLabel says "Simulate mode"
-// in the language the app shows.
-func FieldSimulateEnabledLabel() string {
-	return i18n.Say(func(l string) string { return In(l).FieldSimulateEnabledLabel() })
-}
-
-// FieldSimulateEnabledLabel says "Simulate mode"
-// in the language of msgs.
-func (msgs Messages) FieldSimulateEnabledLabel() string {
-	return Catalog.Format(msgs.locale, "fieldSimulateEnabledLabel", nil)
-}
-
-// FieldSimMinSpeedLabel says "Slowest simulated speed"
-// in the language the app shows.
-func FieldSimMinSpeedLabel() string {
-	return i18n.Say(func(l string) string { return In(l).FieldSimMinSpeedLabel() })
-}
-
-// FieldSimMinSpeedLabel says "Slowest simulated speed"
-// in the language of msgs.
-func (msgs Messages) FieldSimMinSpeedLabel() string {
-	return Catalog.Format(msgs.locale, "fieldSimMinSpeedLabel", nil)
-}
-
-// FieldSimMinSpeedHelp says "At least 1."
-// in the language the app shows.
-func FieldSimMinSpeedHelp() string {
-	return i18n.Say(func(l string) string { return In(l).FieldSimMinSpeedHelp() })
-}
-
-// FieldSimMinSpeedHelp says "At least 1."
-// in the language of msgs.
-func (msgs Messages) FieldSimMinSpeedHelp() string {
-	return Catalog.Format(msgs.locale, "fieldSimMinSpeedHelp", nil)
-}
-
-// FieldSimMaxSpeedLabel says "Fastest simulated speed"
-// in the language the app shows.
-func FieldSimMaxSpeedLabel() string {
-	return i18n.Say(func(l string) string { return In(l).FieldSimMaxSpeedLabel() })
-}
-
-// FieldSimMaxSpeedLabel says "Fastest simulated speed"
-// in the language of msgs.
-func (msgs Messages) FieldSimMaxSpeedLabel() string {
-	return Catalog.Format(msgs.locale, "fieldSimMaxSpeedLabel", nil)
-}
-
-// FieldSimMaxSpeedHelp says "At least the slowest speed."
-// in the language the app shows.
-func FieldSimMaxSpeedHelp() string {
-	return i18n.Say(func(l string) string { return In(l).FieldSimMaxSpeedHelp() })
-}
-
-// FieldSimMaxSpeedHelp says "At least the slowest speed."
-// in the language of msgs.
-func (msgs Messages) FieldSimMaxSpeedHelp() string {
-	return Catalog.Format(msgs.locale, "fieldSimMaxSpeedHelp", nil)
 }
 
 // AccountAdd says "Add account"
@@ -9037,25 +8293,25 @@ func (msgs Messages) LoginErrExpired() string {
 	return Catalog.Format(msgs.locale, "loginErrExpired", nil)
 }
 
-// LoginErrLocalOnly says "This wrapper logs in only on its own machine."
+// LoginErrLocalOnly says "This server does not support signing in here."
 // in the language the app shows.
 func LoginErrLocalOnly() string {
 	return i18n.Say(func(l string) string { return In(l).LoginErrLocalOnly() })
 }
 
-// LoginErrLocalOnly says "This wrapper logs in only on its own machine."
+// LoginErrLocalOnly says "This server does not support signing in here."
 // in the language of msgs.
 func (msgs Messages) LoginErrLocalOnly() string {
 	return Catalog.Format(msgs.locale, "loginErrLocalOnly", nil)
 }
 
-// LoginErrWrapperStopped says "The local wrapper is stopped. Start it with amdl wrapper start."
+// LoginErrWrapperStopped says "The Apple Music engine is unavailable. Check the server logs."
 // in the language the app shows.
 func LoginErrWrapperStopped() string {
 	return i18n.Say(func(l string) string { return In(l).LoginErrWrapperStopped() })
 }
 
-// LoginErrWrapperStopped says "The local wrapper is stopped. Start it with amdl wrapper start."
+// LoginErrWrapperStopped says "The Apple Music engine is unavailable. Check the server logs."
 // in the language of msgs.
 func (msgs Messages) LoginErrWrapperStopped() string {
 	return Catalog.Format(msgs.locale, "loginErrWrapperStopped", nil)
@@ -9817,30 +9073,6 @@ func (msgs Messages) SetupDemoNoLocal() string {
 	return Catalog.Format(msgs.locale, "setupDemoNoLocal", nil)
 }
 
-// SetupTitle says "Set up AMDL"
-// in the language the app shows.
-func SetupTitle() string {
-	return i18n.Say(func(l string) string { return In(l).SetupTitle() })
-}
-
-// SetupTitle says "Set up AMDL"
-// in the language of msgs.
-func (msgs Messages) SetupTitle() string {
-	return Catalog.Format(msgs.locale, "setupTitle", nil)
-}
-
-// SetupWhereRun says "Where downloads run"
-// in the language the app shows.
-func SetupWhereRun() string {
-	return i18n.Say(func(l string) string { return In(l).SetupWhereRun() })
-}
-
-// SetupWhereRun says "Where downloads run"
-// in the language of msgs.
-func (msgs Messages) SetupWhereRun() string {
-	return Catalog.Format(msgs.locale, "setupWhereRun", nil)
-}
-
 // SetupReady says "Ready"
 // in the language the app shows.
 func SetupReady() string {
@@ -9851,18 +9083,6 @@ func SetupReady() string {
 // in the language of msgs.
 func (msgs Messages) SetupReady() string {
 	return Catalog.Format(msgs.locale, "setupReady", nil)
-}
-
-// SetupOfReady says "{ready} of {total} ready"
-// in the language the app shows.
-func SetupOfReady(ready int, total int) string {
-	return i18n.Say(func(l string) string { return In(l).SetupOfReady(ready, total) })
-}
-
-// SetupOfReady says "{ready} of {total} ready"
-// in the language of msgs.
-func (msgs Messages) SetupOfReady(ready int, total int) string {
-	return Catalog.Format(msgs.locale, "setupOfReady", map[string]any{"ready": ready, "total": total})
 }
 
 // SetupDownloads says "Downloads"
@@ -9889,42 +9109,6 @@ func (msgs Messages) SetupFinishLater() string {
 	return Catalog.Format(msgs.locale, "setupFinishLater", nil)
 }
 
-// SetupGuestUpdateReason says "the guest needs an update; its account disk is kept, sign in again after"
-// in the language the app shows.
-func SetupGuestUpdateReason() string {
-	return i18n.Say(func(l string) string { return In(l).SetupGuestUpdateReason() })
-}
-
-// SetupGuestUpdateReason says "the guest needs an update; its account disk is kept, sign in again after"
-// in the language of msgs.
-func (msgs Messages) SetupGuestUpdateReason() string {
-	return Catalog.Format(msgs.locale, "setupGuestUpdateReason", nil)
-}
-
-// SetupNotRunning says "Not running"
-// in the language the app shows.
-func SetupNotRunning() string {
-	return i18n.Say(func(l string) string { return In(l).SetupNotRunning() })
-}
-
-// SetupNotRunning says "Not running"
-// in the language of msgs.
-func (msgs Messages) SetupNotRunning() string {
-	return Catalog.Format(msgs.locale, "setupNotRunning", nil)
-}
-
-// SetupNotRunningReason says "Not running · {reason}"
-// in the language the app shows.
-func SetupNotRunningReason(reason string) string {
-	return i18n.Say(func(l string) string { return In(l).SetupNotRunningReason(reason) })
-}
-
-// SetupNotRunningReason says "Not running · {reason}"
-// in the language of msgs.
-func (msgs Messages) SetupNotRunningReason(reason string) string {
-	return Catalog.Format(msgs.locale, "setupNotRunningReason", map[string]any{"reason": reason})
-}
-
 // SetupStartingAMDL says "Starting AMDL"
 // in the language the app shows.
 func SetupStartingAMDL() string {
@@ -9935,102 +9119,6 @@ func SetupStartingAMDL() string {
 // in the language of msgs.
 func (msgs Messages) SetupStartingAMDL() string {
 	return Catalog.Format(msgs.locale, "setupStartingAMDL", nil)
-}
-
-// SetupNotRunByShared says "Not run by {shared} · restart it"
-// in the language the app shows.
-func SetupNotRunByShared(shared string) string {
-	return i18n.Say(func(l string) string { return In(l).SetupNotRunByShared(shared) })
-}
-
-// SetupNotRunByShared says "Not run by {shared} · restart it"
-// in the language of msgs.
-func (msgs Messages) SetupNotRunByShared(shared string) string {
-	return Catalog.Format(msgs.locale, "setupNotRunByShared", map[string]any{"shared": shared})
-}
-
-// SetupAccelFallback says "{accel} fallback"
-// in the language the app shows.
-func SetupAccelFallback(accel string) string {
-	return i18n.Say(func(l string) string { return In(l).SetupAccelFallback(accel) })
-}
-
-// SetupAccelFallback says "{accel} fallback"
-// in the language of msgs.
-func (msgs Messages) SetupAccelFallback(accel string) string {
-	return Catalog.Format(msgs.locale, "setupAccelFallback", map[string]any{"accel": accel})
-}
-
-// SetupServingAccel says "Serving · {accel}"
-// in the language the app shows.
-func SetupServingAccel(accel string) string {
-	return i18n.Say(func(l string) string { return In(l).SetupServingAccel(accel) })
-}
-
-// SetupServingAccel says "Serving · {accel}"
-// in the language of msgs.
-func (msgs Messages) SetupServingAccel(accel string) string {
-	return Catalog.Format(msgs.locale, "setupServingAccel", map[string]any{"accel": accel})
-}
-
-// SetupStopped says "Stopped"
-// in the language the app shows.
-func SetupStopped() string {
-	return i18n.Say(func(l string) string { return In(l).SetupStopped() })
-}
-
-// SetupStopped says "Stopped"
-// in the language of msgs.
-func (msgs Messages) SetupStopped() string {
-	return Catalog.Format(msgs.locale, "setupStopped", nil)
-}
-
-// SetupLog says "Log"
-// in the language the app shows.
-func SetupLog() string {
-	return i18n.Say(func(l string) string { return In(l).SetupLog() })
-}
-
-// SetupLog says "Log"
-// in the language of msgs.
-func (msgs Messages) SetupLog() string {
-	return Catalog.Format(msgs.locale, "setupLog", nil)
-}
-
-// SetupStartingAccel says "Starting · {accel}"
-// in the language the app shows.
-func SetupStartingAccel(accel string) string {
-	return i18n.Say(func(l string) string { return In(l).SetupStartingAccel(accel) })
-}
-
-// SetupStartingAccel says "Starting · {accel}"
-// in the language of msgs.
-func (msgs Messages) SetupStartingAccel(accel string) string {
-	return Catalog.Format(msgs.locale, "setupStartingAccel", map[string]any{"accel": accel})
-}
-
-// SetupSigningInAccel says "Signing in · {accel}"
-// in the language the app shows.
-func SetupSigningInAccel(accel string) string {
-	return i18n.Say(func(l string) string { return In(l).SetupSigningInAccel(accel) })
-}
-
-// SetupSigningInAccel says "Signing in · {accel}"
-// in the language of msgs.
-func (msgs Messages) SetupSigningInAccel(accel string) string {
-	return Catalog.Format(msgs.locale, "setupSigningInAccel", map[string]any{"accel": accel})
-}
-
-// SetupNotTested says "Not tested"
-// in the language the app shows.
-func SetupNotTested() string {
-	return i18n.Say(func(l string) string { return In(l).SetupNotTested() })
-}
-
-// SetupNotTested says "Not tested"
-// in the language of msgs.
-func (msgs Messages) SetupNotTested() string {
-	return Catalog.Format(msgs.locale, "setupNotTested", nil)
 }
 
 // SetupTesting says "Testing"
@@ -10045,18 +9133,6 @@ func (msgs Messages) SetupTesting() string {
 	return Catalog.Format(msgs.locale, "setupTesting", nil)
 }
 
-// SetupReached says "Reached"
-// in the language the app shows.
-func SetupReached() string {
-	return i18n.Say(func(l string) string { return In(l).SetupReached() })
-}
-
-// SetupReached says "Reached"
-// in the language of msgs.
-func (msgs Messages) SetupReached() string {
-	return Catalog.Format(msgs.locale, "setupReached", nil)
-}
-
 // SetupNotSignedIn says "Not signed in"
 // in the language the app shows.
 func SetupNotSignedIn() string {
@@ -10067,54 +9143,6 @@ func SetupNotSignedIn() string {
 // in the language of msgs.
 func (msgs Messages) SetupNotSignedIn() string {
 	return Catalog.Format(msgs.locale, "setupNotSignedIn", nil)
-}
-
-// SetupSignInOnWrapperMachine says "Sign in on the wrapper's machine"
-// in the language the app shows.
-func SetupSignInOnWrapperMachine() string {
-	return i18n.Say(func(l string) string { return In(l).SetupSignInOnWrapperMachine() })
-}
-
-// SetupSignInOnWrapperMachine says "Sign in on the wrapper's machine"
-// in the language of msgs.
-func (msgs Messages) SetupSignInOnWrapperMachine() string {
-	return Catalog.Format(msgs.locale, "setupSignInOnWrapperMachine", nil)
-}
-
-// SetupCodeSent says "Code sent to your devices"
-// in the language the app shows.
-func SetupCodeSent() string {
-	return i18n.Say(func(l string) string { return In(l).SetupCodeSent() })
-}
-
-// SetupCodeSent says "Code sent to your devices"
-// in the language of msgs.
-func (msgs Messages) SetupCodeSent() string {
-	return Catalog.Format(msgs.locale, "setupCodeSent", nil)
-}
-
-// SetupSigningIn says "Signing in"
-// in the language the app shows.
-func SetupSigningIn() string {
-	return i18n.Say(func(l string) string { return In(l).SetupSigningIn() })
-}
-
-// SetupSigningIn says "Signing in"
-// in the language of msgs.
-func (msgs Messages) SetupSigningIn() string {
-	return Catalog.Format(msgs.locale, "setupSigningIn", nil)
-}
-
-// SetupRestartToUse says "{path} · restart to use it"
-// in the language the app shows.
-func SetupRestartToUse(path string) string {
-	return i18n.Say(func(l string) string { return In(l).SetupRestartToUse(path) })
-}
-
-// SetupRestartToUse says "{path} · restart to use it"
-// in the language of msgs.
-func (msgs Messages) SetupRestartToUse(path string) string {
-	return Catalog.Format(msgs.locale, "setupRestartToUse", map[string]any{"path": path})
 }
 
 // SetupFolder says "Folder"
@@ -10163,126 +9191,6 @@ func SetupOnTheServer() string {
 // in the language of msgs.
 func (msgs Messages) SetupOnTheServer() string {
 	return Catalog.Format(msgs.locale, "setupOnTheServer", nil)
-}
-
-// SetupInstallingElapsed says "Installing · {clock}"
-// in the language the app shows.
-func SetupInstallingElapsed(clock string) string {
-	return i18n.Say(func(l string) string { return In(l).SetupInstallingElapsed(clock) })
-}
-
-// SetupInstallingElapsed says "Installing · {clock}"
-// in the language of msgs.
-func (msgs Messages) SetupInstallingElapsed(clock string) string {
-	return Catalog.Format(msgs.locale, "setupInstallingElapsed", map[string]any{"clock": clock})
-}
-
-// SetupFailedReason says "Failed · {err}"
-// in the language the app shows.
-func SetupFailedReason(err string) string {
-	return i18n.Say(func(l string) string { return In(l).SetupFailedReason(err) })
-}
-
-// SetupFailedReason says "Failed · {err}"
-// in the language of msgs.
-func (msgs Messages) SetupFailedReason(err string) string {
-	return Catalog.Format(msgs.locale, "setupFailedReason", map[string]any{"err": err})
-}
-
-// SetupCanceled says "Canceled"
-// in the language the app shows.
-func SetupCanceled() string {
-	return i18n.Say(func(l string) string { return In(l).SetupCanceled() })
-}
-
-// SetupCanceled says "Canceled"
-// in the language of msgs.
-func (msgs Messages) SetupCanceled() string {
-	return Catalog.Format(msgs.locale, "setupCanceled", nil)
-}
-
-// SetupNotInstalled says "Not installed"
-// in the language the app shows.
-func SetupNotInstalled() string {
-	return i18n.Say(func(l string) string { return In(l).SetupNotInstalled() })
-}
-
-// SetupNotInstalled says "Not installed"
-// in the language of msgs.
-func (msgs Messages) SetupNotInstalled() string {
-	return Catalog.Format(msgs.locale, "setupNotInstalled", nil)
-}
-
-// SetupOpenSite says "Open {site}"
-// in the language the app shows.
-func SetupOpenSite(site string) string {
-	return i18n.Say(func(l string) string { return In(l).SetupOpenSite(site) })
-}
-
-// SetupOpenSite says "Open {site}"
-// in the language of msgs.
-func (msgs Messages) SetupOpenSite(site string) string {
-	return Catalog.Format(msgs.locale, "setupOpenSite", map[string]any{"site": site})
-}
-
-// SetupDownloading says "Downloading"
-// in the language the app shows.
-func SetupDownloading() string {
-	return i18n.Say(func(l string) string { return In(l).SetupDownloading() })
-}
-
-// SetupDownloading says "Downloading"
-// in the language of msgs.
-func (msgs Messages) SetupDownloading() string {
-	return Catalog.Format(msgs.locale, "setupDownloading", nil)
-}
-
-// SetupMigratingAccounts says "Migrating accounts"
-// in the language the app shows.
-func SetupMigratingAccounts() string {
-	return i18n.Say(func(l string) string { return In(l).SetupMigratingAccounts() })
-}
-
-// SetupMigratingAccounts says "Migrating accounts"
-// in the language of msgs.
-func (msgs Messages) SetupMigratingAccounts() string {
-	return Catalog.Format(msgs.locale, "setupMigratingAccounts", nil)
-}
-
-// SetupCheckingSha256 says "Checking sha256"
-// in the language the app shows.
-func SetupCheckingSha256() string {
-	return i18n.Say(func(l string) string { return In(l).SetupCheckingSha256() })
-}
-
-// SetupCheckingSha256 says "Checking sha256"
-// in the language of msgs.
-func (msgs Messages) SetupCheckingSha256() string {
-	return Catalog.Format(msgs.locale, "setupCheckingSha256", nil)
-}
-
-// SetupUnpacking says "Unpacking"
-// in the language the app shows.
-func SetupUnpacking() string {
-	return i18n.Say(func(l string) string { return In(l).SetupUnpacking() })
-}
-
-// SetupUnpacking says "Unpacking"
-// in the language of msgs.
-func (msgs Messages) SetupUnpacking() string {
-	return Catalog.Format(msgs.locale, "setupUnpacking", nil)
-}
-
-// WrapperKeyLabel says "Wrapper key"
-// in the language the app shows.
-func WrapperKeyLabel() string {
-	return i18n.Say(func(l string) string { return In(l).WrapperKeyLabel() })
-}
-
-// WrapperKeyLabel says "Wrapper key"
-// in the language of msgs.
-func (msgs Messages) WrapperKeyLabel() string {
-	return Catalog.Format(msgs.locale, "wrapperKeyLabel", nil)
 }
 
 // StatusAllGood says "All good"
@@ -10381,18 +9289,6 @@ func (msgs Messages) StatusOfBusy(total int) string {
 	return Catalog.Format(msgs.locale, "statusOfBusy", map[string]any{"total": total})
 }
 
-// StatusPools says "Pools {dl} download · {dec} decrypt · {wr} wrapper"
-// in the language the app shows.
-func StatusPools(dl int, dec int, wr int) string {
-	return i18n.Say(func(l string) string { return In(l).StatusPools(dl, dec, wr) })
-}
-
-// StatusPools says "Pools {dl} download · {dec} decrypt · {wr} wrapper"
-// in the language of msgs.
-func (msgs Messages) StatusPools(dl int, dec int, wr int) string {
-	return Catalog.Format(msgs.locale, "statusPools", map[string]any{"dl": dl, "dec": dec, "wr": wr})
-}
-
 // StatusDays says "{days} days"
 // in the language the app shows.
 func StatusDays(days int) string {
@@ -10489,13 +9385,13 @@ func (msgs Messages) StatusNoAnswer() string {
 	return Catalog.Format(msgs.locale, "statusNoAnswer", nil)
 }
 
-// StatusWrapperNoAnswer says "the wrapper does not answer"
+// StatusWrapperNoAnswer says "the Apple Music engine did not answer"
 // in the language the app shows.
 func StatusWrapperNoAnswer() string {
 	return i18n.Say(func(l string) string { return In(l).StatusWrapperNoAnswer() })
 }
 
-// StatusWrapperNoAnswer says "the wrapper does not answer"
+// StatusWrapperNoAnswer says "the Apple Music engine did not answer"
 // in the language of msgs.
 func (msgs Messages) StatusWrapperNoAnswer() string {
 	return Catalog.Format(msgs.locale, "statusWrapperNoAnswer", nil)
@@ -10513,54 +9409,6 @@ func (msgs Messages) StatusStarting() string {
 	return Catalog.Format(msgs.locale, "statusStarting", nil)
 }
 
-// StatusLoggingIn says "Logging in"
-// in the language the app shows.
-func StatusLoggingIn() string {
-	return i18n.Say(func(l string) string { return In(l).StatusLoggingIn() })
-}
-
-// StatusLoggingIn says "Logging in"
-// in the language of msgs.
-func (msgs Messages) StatusLoggingIn() string {
-	return Catalog.Format(msgs.locale, "statusLoggingIn", nil)
-}
-
-// StatusBooting says "Booting"
-// in the language the app shows.
-func StatusBooting() string {
-	return i18n.Say(func(l string) string { return In(l).StatusBooting() })
-}
-
-// StatusBooting says "Booting"
-// in the language of msgs.
-func (msgs Messages) StatusBooting() string {
-	return Catalog.Format(msgs.locale, "statusBooting", nil)
-}
-
-// StatusStartWrapperHint says "Start it with amdl wrapper start"
-// in the language the app shows.
-func StatusStartWrapperHint() string {
-	return i18n.Say(func(l string) string { return In(l).StatusStartWrapperHint() })
-}
-
-// StatusStartWrapperHint says "Start it with amdl wrapper start"
-// in the language of msgs.
-func (msgs Messages) StatusStartWrapperHint() string {
-	return Catalog.Format(msgs.locale, "statusStartWrapperHint", nil)
-}
-
-// StatusSeeWrapperLogs says "See amdl wrapper logs"
-// in the language the app shows.
-func StatusSeeWrapperLogs() string {
-	return i18n.Say(func(l string) string { return In(l).StatusSeeWrapperLogs() })
-}
-
-// StatusSeeWrapperLogs says "See amdl wrapper logs"
-// in the language of msgs.
-func (msgs Messages) StatusSeeWrapperLogs() string {
-	return Catalog.Format(msgs.locale, "statusSeeWrapperLogs", nil)
-}
-
 // StatusNotReady says "Not ready"
 // in the language the app shows.
 func StatusNotReady() string {
@@ -10573,25 +9421,25 @@ func (msgs Messages) StatusNotReady() string {
 	return Catalog.Format(msgs.locale, "statusNotReady", nil)
 }
 
-// StatusWrapperNotReady says "The wrapper answers but is not ready yet"
+// StatusWrapperNotReady says "Apple Music engine is starting"
 // in the language the app shows.
 func StatusWrapperNotReady() string {
 	return i18n.Say(func(l string) string { return In(l).StatusWrapperNotReady() })
 }
 
-// StatusWrapperNotReady says "The wrapper answers but is not ready yet"
+// StatusWrapperNotReady says "Apple Music engine is starting"
 // in the language of msgs.
 func (msgs Messages) StatusWrapperNotReady() string {
 	return Catalog.Format(msgs.locale, "statusWrapperNotReady", nil)
 }
 
-// StatusLogInWrapperMachine says "Log in on the wrapper's own machine"
+// StatusLogInWrapperMachine says "Sign in on the server host"
 // in the language the app shows.
 func StatusLogInWrapperMachine() string {
 	return i18n.Say(func(l string) string { return In(l).StatusLogInWrapperMachine() })
 }
 
-// StatusLogInWrapperMachine says "Log in on the wrapper's own machine"
+// StatusLogInWrapperMachine says "Sign in on the server host"
 // in the language of msgs.
 func (msgs Messages) StatusLogInWrapperMachine() string {
 	return Catalog.Format(msgs.locale, "statusLogInWrapperMachine", nil)
@@ -10655,30 +9503,6 @@ func StatusStorefronts(regions string) string {
 // in the language of msgs.
 func (msgs Messages) StatusStorefronts(regions string) string {
 	return Catalog.Format(msgs.locale, "statusStorefronts", map[string]any{"regions": regions})
-}
-
-// StatusLocalWrapperEmulated says "local wrapper · emulated"
-// in the language the app shows.
-func StatusLocalWrapperEmulated() string {
-	return i18n.Say(func(l string) string { return In(l).StatusLocalWrapperEmulated() })
-}
-
-// StatusLocalWrapperEmulated says "local wrapper · emulated"
-// in the language of msgs.
-func (msgs Messages) StatusLocalWrapperEmulated() string {
-	return Catalog.Format(msgs.locale, "statusLocalWrapperEmulated", nil)
-}
-
-// StatusLocalWrapper says "local wrapper"
-// in the language the app shows.
-func StatusLocalWrapper() string {
-	return i18n.Say(func(l string) string { return In(l).StatusLocalWrapper() })
-}
-
-// StatusLocalWrapper says "local wrapper"
-// in the language of msgs.
-func (msgs Messages) StatusLocalWrapper() string {
-	return Catalog.Format(msgs.locale, "statusLocalWrapper", nil)
 }
 
 // StatusIntervalMin says "{n} min"
@@ -11725,61 +10549,37 @@ func (msgs Messages) ConnIsAMDLServer() string {
 	return Catalog.Format(msgs.locale, "connIsAMDLServer", nil)
 }
 
-// ConnServerCannotReachWrapper says "The server cannot reach its wrapper"
+// ConnServerCannotReachWrapper says "Could not read Apple Music engine status"
 // in the language the app shows.
 func ConnServerCannotReachWrapper() string {
 	return i18n.Say(func(l string) string { return In(l).ConnServerCannotReachWrapper() })
 }
 
-// ConnServerCannotReachWrapper says "The server cannot reach its wrapper"
+// ConnServerCannotReachWrapper says "Could not read Apple Music engine status"
 // in the language of msgs.
 func (msgs Messages) ConnServerCannotReachWrapper() string {
 	return Catalog.Format(msgs.locale, "connServerCannotReachWrapper", nil)
 }
 
-// ConnNoAnswerWrapper says "No answer from the wrapper"
-// in the language the app shows.
-func ConnNoAnswerWrapper() string {
-	return i18n.Say(func(l string) string { return In(l).ConnNoAnswerWrapper() })
-}
-
-// ConnNoAnswerWrapper says "No answer from the wrapper"
-// in the language of msgs.
-func (msgs Messages) ConnNoAnswerWrapper() string {
-	return Catalog.Format(msgs.locale, "connNoAnswerWrapper", nil)
-}
-
-// ConnReachedWrapper says "Reached the wrapper"
-// in the language the app shows.
-func ConnReachedWrapper() string {
-	return i18n.Say(func(l string) string { return In(l).ConnReachedWrapper() })
-}
-
-// ConnReachedWrapper says "Reached the wrapper"
-// in the language of msgs.
-func (msgs Messages) ConnReachedWrapper() string {
-	return Catalog.Format(msgs.locale, "connReachedWrapper", nil)
-}
-
-// ConnWrapperStarting says "The wrapper is still starting"
+// ConnWrapperStarting says "Apple Music engine is still starting"
 // in the language the app shows.
 func ConnWrapperStarting() string {
 	return i18n.Say(func(l string) string { return In(l).ConnWrapperStarting() })
 }
 
-// ConnWrapperStarting says "The wrapper is still starting"
+// ConnWrapperStarting says "Apple Music engine is still starting"
 // in the language of msgs.
 func (msgs Messages) ConnWrapperStarting() string {
 	return Catalog.Format(msgs.locale, "connWrapperStarting", nil)
 }
 
-// ConnNoAccountWrapper says "No account is signed in on the wrapper"
+// ConnNoAccountWrapper says "No Apple Music account is signed in"
 // in the language the app shows.
 func ConnNoAccountWrapper() string {
 	return i18n.Say(func(l string) string { return In(l).ConnNoAccountWrapper() })
 }
 
-// ConnNoAccountWrapper says "No account is signed in on the wrapper"
+// ConnNoAccountWrapper says "No Apple Music account is signed in"
 // in the language of msgs.
 func (msgs Messages) ConnNoAccountWrapper() string {
 	return Catalog.Format(msgs.locale, "connNoAccountWrapper", nil)
@@ -11795,30 +10595,6 @@ func ConnAccountSignedInStorefronts(regions string) string {
 // in the language of msgs.
 func (msgs Messages) ConnAccountSignedInStorefronts(regions string) string {
 	return Catalog.Format(msgs.locale, "connAccountSignedInStorefronts", map[string]any{"regions": regions})
-}
-
-// SetupErrWrapperDidNotStop says "the wrapper did not stop within {duration}"
-// in the language the app shows.
-func SetupErrWrapperDidNotStop(duration string) string {
-	return i18n.Say(func(l string) string { return In(l).SetupErrWrapperDidNotStop(duration) })
-}
-
-// SetupErrWrapperDidNotStop says "the wrapper did not stop within {duration}"
-// in the language of msgs.
-func (msgs Messages) SetupErrWrapperDidNotStop(duration string) string {
-	return Catalog.Format(msgs.locale, "setupErrWrapperDidNotStop", map[string]any{"duration": duration})
-}
-
-// SetupErrDidNotFinish says "did not finish within 30 minutes"
-// in the language the app shows.
-func SetupErrDidNotFinish() string {
-	return i18n.Say(func(l string) string { return In(l).SetupErrDidNotFinish() })
-}
-
-// SetupErrDidNotFinish says "did not finish within 30 minutes"
-// in the language of msgs.
-func (msgs Messages) SetupErrDidNotFinish() string {
-	return Catalog.Format(msgs.locale, "setupErrDidNotFinish", nil)
 }
 
 // SetupServerNoAnswer says "No answer · {err}"
@@ -11857,25 +10633,25 @@ func (msgs Messages) SetupServerNeedsMajor(version string, major int) string {
 	return Catalog.Format(msgs.locale, "setupServerNeedsMajor", map[string]any{"version": version, "major": major})
 }
 
-// SetupServerNoWrapper says "No wrapper · {err}"
+// SetupServerNoWrapper says "Account status unavailable · {err}"
 // in the language the app shows.
 func SetupServerNoWrapper(err string) string {
 	return i18n.Say(func(l string) string { return In(l).SetupServerNoWrapper(err) })
 }
 
-// SetupServerNoWrapper says "No wrapper · {err}"
+// SetupServerNoWrapper says "Account status unavailable · {err}"
 // in the language of msgs.
 func (msgs Messages) SetupServerNoWrapper(err string) string {
 	return Catalog.Format(msgs.locale, "setupServerNoWrapper", map[string]any{"err": err})
 }
 
-// SetupServerWrapperStarting says "Wrapper starting"
+// SetupServerWrapperStarting says "Engine starting"
 // in the language the app shows.
 func SetupServerWrapperStarting() string {
 	return i18n.Say(func(l string) string { return In(l).SetupServerWrapperStarting() })
 }
 
-// SetupServerWrapperStarting says "Wrapper starting"
+// SetupServerWrapperStarting says "Engine starting"
 // in the language of msgs.
 func (msgs Messages) SetupServerWrapperStarting() string {
 	return Catalog.Format(msgs.locale, "setupServerWrapperStarting", nil)

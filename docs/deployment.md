@@ -338,6 +338,10 @@ copying gracefully when `/app/configs` is mounted read-only `:ro`).
   Existing legacy `config.yaml` and `hooks.yaml` files from earlier releases are migrated
   automatically into `amdl.db` on first start and archived as `.migrated`
   ([configuration.md](configuration.md#upgrading-from-yaml-only-installs-and-rollback)).
+  Retired keys (`wrapper.data_dir`, `wrapper.login_timeout_seconds`, `tools.ffmpeg`, etc.)
+  left in an older `config.yaml` are dropped with a startup warning; `wrapper.address`,
+  `wrapper.token`, and `wrapper.timeout_seconds` remain active for optional remote wrapper
+  routing.
 - Because a container must not listen on loopback, the entrypoint passes
   `--init server.listen=:18080` to `amdl serve`, which defaults to `:18080` and overrides a
   loopback `server.listen` left in an older `config.yaml` with a startup warning.
