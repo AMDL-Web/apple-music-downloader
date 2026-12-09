@@ -50,11 +50,6 @@ type catalogTransport struct {
 	parseErr error
 }
 
-func isAppleGSAHost(host string) bool {
-	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
-	return h == "gsa.apple.com" || h == "gsas.apple.com" || strings.HasSuffix(h, ".gsa.apple.com")
-}
-
 // NewProxyHTTPClient builds an *http.Client that dynamically follows
 // catalog.proxy (evicting idle connections on change and redacting embedded
 // proxy passwords in errors) without AMP-only redirect restrictions. Used so
@@ -107,7 +102,7 @@ func newCatalogTransportWithGSA(base, gsa *http.Transport, proxyURL func() strin
 }
 
 func (ct *catalogTransport) transportForRequest(req *http.Request) *http.Transport {
-	if ct.gsaTransport != nil && req != nil && req.URL != nil && isAppleGSAHost(req.URL.Hostname()) {
+	if ct.gsaTransport != nil && req != nil && req.URL != nil && amcore.IsAppleGSAHost(req.URL.Hostname()) {
 		return ct.gsaTransport
 	}
 	return ct.transport
