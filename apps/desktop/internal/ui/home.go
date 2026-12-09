@@ -47,7 +47,7 @@ const (
 // bar that starts the links floating over them, laid out in page, the width
 // the sidebar leaves. Empty, the field waits at the page's optical center;
 // the first character docks it at the top.
-func (a *App) home(k *Tokens, page float32) {
+func (a *App) home(k *Tokens, page func() float32) {
 	a.ensureSignals()
 	c := ui.Current()
 	s := a.Store
@@ -114,14 +114,16 @@ func (a *App) home(k *Tokens, page float32) {
 	})
 
 	root := ui.Box().Style(style.Grow(1), style.MinHeight(0))
-	rootSize := root.Size()
 
+	// Compute the page width synchronously from the window size and live
+	// sidebar width instead of root.Size() (which updates one frame later via
+	// afterFrame) so resizing the window never lags a frame behind MyGo's
+	// resize pass.
 	pageWidth := func() float32 {
-		if sz := rootSize.Get(); sz.Width > 0 {
-			return sz.Width
-		}
-		if page > 0 {
-			return page
+		if page != nil {
+			if w := page(); w > 0 {
+				return w
+			}
 		}
 		return winSize.Get().Width
 	}
@@ -151,14 +153,31 @@ func (a *App) home(k *Tokens, page float32) {
 		a.searchWidth = contentWidth()
 	})
 
-	liftAnim := ui.AnimateTo(func() float32 {
+	liftTarget := func() float32 {
 		if isDocked() {
 			return 0
 		}
 		h := winSize.Get().Height
 		title := max(52, titleBar.Get().Height)
 		return max(0, 0.42*h-title-fieldHeight/2-homeTop)
-	}, ui.Animation{Duration: heroGlide, Ease: ui.EaseOut})
+	}
+	liftAnim := ui.NewAnimated(ui.Untrack(liftTarget), ui.Animation{Duration: heroGlide, Ease: ui.EaseOut})
+	wasDocked := ui.Untrack(isDocked)
+	type liftState struct {
+		docked bool
+		target float32
+	}
+	ui.Watch(func() liftState {
+		return liftState{docked: isDocked(), target: liftTarget()}
+	}, func(st, _ liftState) {
+		if st.docked != wasDocked && a.PageMotion {
+			wasDocked = st.docked
+			liftAnim.Set(st.target)
+			return
+		}
+		wasDocked = st.docked
+		liftAnim.Jump(st.target)
+	})
 
 	bodyKind := func() homeBodyKind {
 		_ = a.sig.rev.Get()

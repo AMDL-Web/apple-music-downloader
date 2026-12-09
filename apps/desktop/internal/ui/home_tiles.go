@@ -171,7 +171,6 @@ func (a *App) hitTile(k *Tokens, h client.SearchHit, key string, size func() flo
 	tile := ui.Column().Key(key).Style(
 		mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(size()) }),
 		mygostyle.Gap(10),
-		a.hitMotion(),
 	)
 	tile.Children(func() {
 		hover := ui.NewSignal(false)
@@ -668,7 +667,6 @@ func (a *App) songCard(k *Tokens, h client.SearchHit, key string, width func() f
 		mygostyle.Gap(12), mygostyle.Radius(radiusTile), mygostyle.Align(mygostyle.Center),
 		mygostyle.Background(k.Raise), mygostyle.Hover(mygostyle.Background(k.Raise2)),
 		mygostyle.BorderWidth(1), mygostyle.BorderColor(k.Line),
-		a.hitMotion(),
 	)
 	focusRingWhen(card, radiusTile, func() bool {
 		_ = a.sig.rev.Get()

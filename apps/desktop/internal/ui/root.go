@@ -160,7 +160,11 @@ func (a *App) View() {
 			_ = a.isCompact()
 		})
 		pageWidth := func() float32 {
-			return winSize.Peek().Width - side.Peek()
+			sw := side.Get()
+			if sw < 0.5 {
+				sw = 0
+			}
+			return max(0, winSize.Get().Width-sw)
 		}
 
 		root := ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill))

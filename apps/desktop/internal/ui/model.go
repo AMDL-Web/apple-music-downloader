@@ -119,9 +119,9 @@ type App struct {
 	// backend of this computer to offer.
 	Demo bool
 	// PageMotion moves the album page in and out over the screen it opens
-	// from (flight.go), and a search's groups between its tabs
-	// (groupMotion); without it the screens change at once, as tests need,
-	// whose clock stands still between Advances.
+	// from (flight.go), and slides segmented views between tabs
+	// (switch_motion.go); without it the screens change at once, as tests
+	// need, whose clock stands still between Advances.
 	PageMotion bool
 	// Capture renders the window as it shows, as PNG, for the tuning
 	// panel's film (tuneFilm); nil where there is no window.
@@ -231,18 +231,11 @@ type App struct {
 	searchWidth float32
 	// keys are the window and panel shortcuts' actions (shortcuts, Panel).
 	keys struct{ toggle, field, home, queue, library, settings, tune, panelPaste func() }
-	// groupsAt is when the search last changed tab, which groupsMoved asks
-	// the next frame to note (tabChange).
-	groupsAt time.Time
-	// groupsShown is the tab the search's last build asked for, and
-	// groupsLast the one before it (searchBody).
-	groupsShown, groupsLast string
-	groupsMoved             bool
 	// groupsMoreAt is when each group shown alone began to read its next
 	// page (groupMore).
 	groupsMoreAt map[string]time.Time
 	// searchSlide and artistSlide drive unified 140 ms directional micro-slides
-	// for search single-group/region switches and artist shelf switches.
+	// for search tab/region switches and artist shelf switches.
 	searchSlide searchSlideState
 	artistSlide artistSlideState
 	// artistFly moves an artist's avatar between its search tile and the

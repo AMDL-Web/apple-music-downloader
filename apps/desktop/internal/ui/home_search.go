@@ -44,7 +44,6 @@ type searchSlideState struct {
 	pendingRegionRes *client.SearchResult
 	pendingRegionTrm string
 	slide            switchSlide
-	active           bool
 }
 
 func (s *searchSlideState) clearKeepingSignal() {
@@ -65,7 +64,6 @@ type artistSlideState struct {
 	pendingDir     int
 	switchSent     time.Time
 	slide          switchSlide
-	active         bool
 }
 
 func (s *artistSlideState) clearKeepingSignal() {
@@ -79,8 +77,6 @@ type artistCurKey int
 
 func (a *App) beginSearchRegionSlide(dir int) {
 	c := a.uiCtx()
-	a.groupsMoved = false
-	a.groupsAt = time.Time{}
 	a.searchSlide.pendingGroupDir = 0
 	if !a.PageMotion || c.Preferences().ReduceMotion || dir == 0 || a.searchSlide.shownResult == nil {
 		a.searchSlide.pendingRegionDir = 0
@@ -184,14 +180,15 @@ func (a *App) resultsBody(k *Tokens, width func() float32) {
 	q := &s.Search
 	a.searchSlide.slide.bind(c)
 
+	if q.Result != nil && !q.Stale {
+		a.searchSlide.shownTerm = q.Term
+		a.searchSlide.shownRegion = s.SearchRegion()
+		a.searchSlide.shownResult = q.Result
+	}
 	searchGen := ui.NewSignal(a.searchSlide.gen)
 	ui.Watch(func() uint64 {
 		return a.sig.rev.Get()
 	}, func(_, _ uint64) {
-		if a.groupsMoved {
-			a.groupsAt, a.groupsMoved = c.Now(), false
-		}
-		a.groupsShown = q.Focus
 		switch {
 		case q.Status == store.SearchFailed || (q.Result != nil && store.NoHits(q.Result)):
 			a.searchSlide.clearKeepingSignal()
@@ -207,7 +204,6 @@ func (a *App) resultsBody(k *Tokens, width func() float32) {
 			if a.searchSlide.pendingGroupTerm == q.Term {
 				a.searchSlide.gen++
 				a.searchSlide.slide.start(a.PageMotion, dir)
-				a.groupsLast, a.groupsShown = q.Focus, q.Focus
 				searchGen.Set(a.searchSlide.gen)
 			}
 			a.searchSlide.pendingGroupDir = 0
@@ -220,7 +216,6 @@ func (a *App) resultsBody(k *Tokens, width func() float32) {
 			case !q.Stale && (q.Result != a.searchSlide.pendingRegionRes || curRegion != a.searchSlide.pendingRegion):
 				a.searchSlide.gen++
 				a.searchSlide.slide.start(a.PageMotion, dir)
-				a.groupsLast, a.groupsShown = q.Focus, q.Focus
 				searchGen.Set(a.searchSlide.gen)
 				a.searchSlide.pendingRegionDir = 0
 				regionBumped = true
@@ -331,12 +326,6 @@ func (a *App) resultsBody(k *Tokens, width func() float32) {
 							}),
 						)
 						cur.Children(func() {
-							sliding0 := ui.Untrack(func() bool {
-								s, _, _ := a.searchSlide.slide.eval(a.PageMotion)
-								return s
-							})
-							a.searchSlide.active = sliding0
-							defer func() { a.searchSlide.active = false }()
 							a.searchGroups(k, width)
 						})
 					})
@@ -377,95 +366,9 @@ func groupTitle(g string) string {
 	}
 }
 
-// The motion of a new answer in the same tab; a change of tab is a
-// switch (switch_motion.go).
+// The fade animation for initial async content loads; segmented tab switches
+// use switchSlide (switch_motion.go).
 var groupFade = ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut}
-
-var (
-	groupMotionAttr = style.Of(
-		style.Enter(style.Opacity(0)),
-		style.Exit(style.Opacity(0)),
-		ui.Animate(&ui.Transition{
-			Animation:    switchGlide,
-			Position:     true,
-			Opacity:      true,
-			ExitDuration: switchOut.Duration,
-			ExitEase:     switchOut.Ease,
-		}),
-	)
-	titleMotionEnterAttr = style.Of(
-		style.Enter(style.Opacity(0)),
-		ui.Animate(&ui.Transition{
-			Animation:    switchIn,
-			Opacity:      true,
-			ExitDuration: switchOut.Duration,
-			ExitEase:     switchOut.Ease,
-		}),
-	)
-	titleMotionBothAttr = style.Of(
-		style.Enter(style.Opacity(0)),
-		style.Exit(style.Opacity(0)),
-		ui.Animate(&ui.Transition{
-			Animation:    switchIn,
-			Opacity:      true,
-			ExitDuration: switchOut.Duration,
-			ExitEase:     switchOut.Ease,
-		}),
-	)
-	hitMotionAttr = style.Of(
-		style.Enter(style.Opacity(0)),
-		style.Exit(style.Opacity(0)),
-		ui.Animate(&ui.Transition{
-			Animation:    groupFade,
-			Position:     true,
-			Size:         true,
-			Opacity:      true,
-			ExitDuration: switchOut.Duration,
-			ExitEase:     switchOut.Ease,
-		}),
-	)
-)
-
-func (a *App) slideMotionAttr(attr style.Attr) style.Attr {
-	if !a.PageMotion {
-		return style.Attr{}
-	}
-	return style.Dynamic(func() style.Attr {
-		if s, _, _ := a.searchSlide.slide.eval(a.PageMotion); s {
-			return ui.Animate(nil)
-		}
-		if s, _, _ := a.artistSlide.slide.eval(a.PageMotion); s {
-			return ui.Animate(nil)
-		}
-		return attr
-	})
-}
-
-// groupMotion is the Transition of a group of the search or its grid,
-// as an Overview <-> single-group switch goes (switch_motion.go): a group the
-// tab left leaves goes out; one the tab chosen brings comes in; the one both
-// show glides. It is none without page motion or during a directional slide.
-func (a *App) groupMotion() style.Attr {
-	return a.slideMotionAttr(groupMotionAttr)
-}
-
-// titleMotion is the Transition of a group's title or the row under a
-// group alone, which go out with the tab left and come in with the tab
-// chosen.
-func (a *App) titleMotion(withExit bool) style.Attr {
-	if withExit {
-		return a.slideMotionAttr(titleMotionBothAttr)
-	}
-	return a.slideMotionAttr(titleMotionEnterAttr)
-}
-
-// hitMotion is the Transition of a hit of the search: it settles as
-// its row lays out again and fades out when its group no longer shows it.
-// As an Overview <-> single-group tab changes, one the tab left leaves goes
-// out, one the tab chosen brings comes in, and one both show glides.
-func (a *App) hitMotion() style.Attr {
-	return a.slideMotionAttr(hitMotionAttr)
-}
 
 type groupContentMode int
 
@@ -552,7 +455,7 @@ func (a *App) searchGroups(k *Tokens, width func() float32) {
 			return hg != nil && hg.NextOffset == 0
 		}
 
-		ui.Column().Key(g).Style(style.Gap(14), a.groupMotion()).Children(func() {
+		ui.Column().Key(g).Style(style.Gap(14)).Children(func() {
 			ui.Show(func() bool { return !alone() }, func() {
 				a.groupHead(k, g)
 			})
@@ -600,7 +503,6 @@ func (a *App) groupHead(k *Tokens, g string) {
 	head := ui.ButtonBase().Key("head").Style(
 		style.Height(groupRow), style.Gap(4), style.Align(style.Center),
 		style.AlignSelf(style.Start), style.Cursor(style.CursorPointer),
-		a.titleMotion(true),
 	).Label(locales.SearchSeeAllGroup(strings.ToLower(groupTitle(g))))
 	head.OnHover(func(in bool) { hot.Set(in) })
 	head.OnClick(func() {
@@ -659,7 +561,6 @@ func (a *App) groupMore(k *Tokens, g string) {
 	more := ui.Row().Key("more").Style(
 		style.Height(groupRow), style.Gap(10),
 		style.Justify(style.Center), style.Align(style.Center),
-		a.titleMotion(false),
 	)
 	more.Children(func() {
 		ui.DynamicOn(func() store.PageState {
@@ -686,11 +587,9 @@ func (a *App) groupMore(k *Tokens, g string) {
 }
 
 // groupGrid lays a group's hits out: songs as cards, the rest as tiles,
-// whole when they are all the group has (tileGrid). It moves as its group
-// does when the title over it goes, and goes as quickly as its group when
-// that leaves.
+// whole when they are all the group has (tileGrid).
 func (a *App) groupGrid(k *Tokens, g string, hits func() []client.SearchHit, whole func() bool, width func() float32) {
-	grid := ui.Column().Key("grid").Style(a.groupMotion())
+	grid := ui.Column().Key("grid")
 	grid.Children(func() {
 		if g == "songs" {
 			a.songGrid(k, hits, width, false)
@@ -700,9 +599,20 @@ func (a *App) groupGrid(k *Tokens, g string, hits func() []client.SearchHit, who
 	})
 }
 
+func searchGroupTabIndex(group string) int {
+	if group == "" {
+		return 0
+	}
+	if i := slices.Index(store.SearchGroups, group); i >= 0 {
+		return i + 1
+	}
+	return 0
+}
+
 // focusGroup shows group alone from its top, or the overview for "".
-// Overview <-> single-group switches keep the shared-element glide; switches
-// between two distinct single groups enter via the unified directional slide.
+// Every tab switch in the search segmented control uses the unified single-layer
+// directional micro-slide (switchSlide) so outgoing content unmounts cleanly
+// without overlapping tiles, wrap jumps, or ghost fades.
 func (a *App) focusGroup(group string) {
 	prev := a.Store.Search.Focus
 	if prev == group {
@@ -711,42 +621,19 @@ func (a *App) focusGroup(group string) {
 	a.Store.FocusGroup(group)
 	a.searchSel = ""
 	a.searchKeyed = false
-	if prev != "" && group != "" {
-		a.groupsMoved = false
-		a.groupsAt = time.Time{}
-		a.groupsLast, a.groupsShown = group, group
-		a.searchSlide.pendingRegionDir = 0
-		if a.searchSlide.shownResult != nil {
-			a.searchSlide.pendingGroupDir = switchDir(slices.Index(store.SearchGroups, prev), slices.Index(store.SearchGroups, group))
-			a.searchSlide.pendingGroupTerm = a.Store.Search.Term
-		}
-		if st := a.scrolls["home-body"]; st != nil {
-			st.ScrollTo(0, 0)
-		}
-		a.Sync()
-		return
-	}
-	a.searchSlide.slide.reset()
-	a.searchSlide.pendingGroupDir = 0
 	a.searchSlide.pendingRegionDir = 0
-	a.groupsMoved = true
+	if a.Store.Search.Result != nil {
+		a.searchSlide.pendingGroupDir = switchDir(searchGroupTabIndex(prev), searchGroupTabIndex(group))
+		a.searchSlide.pendingGroupTerm = a.Store.Search.Term
+	} else {
+		a.searchSlide.pendingGroupDir = 0
+		a.searchSlide.slide.reset()
+	}
 	if st := a.scrolls["home-body"]; st != nil {
-		// Into a tab from near the top, the page glides there as the group
-		// does. Out to the overview, or from further down, it starts at
-		// its top and only the groups move: a glide up while the group
-		// moves down would carry it and the tabs in from above the window.
-		if a.PageMotion && group != "" && st.Y() <= groupGlideMax {
-			st.ScrollTo(0, 0, switchGlide)
-		} else {
-			st.ScrollTo(0, 0)
-		}
+		st.ScrollTo(0, 0)
 	}
 	a.Sync()
 }
-
-// groupGlideMax is how far down, in DIPs, the search glides back to its
-// top as a tab opens; from further it jumps there.
-const groupGlideMax = 400
 
 // groupTabs are Overview and the four groups as one segmented track, and
 // the search's region at the right (searchRegion).
@@ -1186,12 +1073,6 @@ func (a *App) artistView(k *Tokens, width func() float32) {
 						}),
 					)
 					gridWrap.Children(func() {
-						sliding0 := ui.Untrack(func() bool {
-							s, _, _ := a.artistSlide.slide.eval(a.PageMotion)
-							return s
-						})
-						a.artistSlide.active = sliding0
-						defer func() { a.artistSlide.active = false }()
 						a.tileGrid(k, "album", func() []client.SearchHit {
 							_ = a.sig.rev.Get()
 							return currentArtist().Albums.Items
