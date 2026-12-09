@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"amdl/apps/desktop/internal/mode"
+	"amdl/internal/client"
 	"amdl/internal/local"
 )
 
@@ -145,14 +146,17 @@ func (a *App) startLocal(gen int, old *ownBackend) {
 // useLocal follows own, or the backend another process runs.
 func (a *App) useLocal(gen int, b local.Backend, own *ownBackend, shared local.Runtime) {
 	a.backend, a.shared, a.startErr = own, local.Runtime{}, ""
-	base := shared.URL
+	var (
+		c   *client.Client
+		err error
+	)
 	if own != nil {
-		base = own.Base
+		c, err = client.NewWith(own.Base, own.Transport())
 	} else {
 		a.shared = shared
 		a.log.Info("using this computer's running backend", "url", shared.URL, "pid", shared.PID, "version", shared.Version)
+		c, err = a.newClient(shared.URL)
 	}
-	c, err := a.newClient(base)
 	if err != nil {
 		a.startErr = err.Error()
 		return

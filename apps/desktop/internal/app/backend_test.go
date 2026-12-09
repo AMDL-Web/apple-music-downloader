@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"amdl/internal/client"
 	"amdl/internal/local"
 )
 
@@ -45,6 +46,13 @@ func TestStandaloneAttachesOrRunsTheOneBackend(t *testing.T) {
 	}()
 	if u, ok := local.Find(context.Background(), d); !ok || u != own.Base {
 		t.Errorf("another client finds %q, %v; want %s", u, ok, own.Base)
+	}
+	c, err := client.NewWith("http://inproc.invalid", own.Transport())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h, err := c.Health(context.Background()); err != nil || h.Status != "ok" {
+		t.Errorf("in-process Health = %+v, %v; want ok", h, err)
 	}
 }
 

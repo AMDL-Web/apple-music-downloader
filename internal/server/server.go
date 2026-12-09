@@ -76,6 +76,11 @@ type Options struct {
 	// LegacyAccountsDir optionally points to an earlier local Hiro state
 	// directory whose accounts are copied once into AccountsDir if empty.
 	LegacyAccountsDir string
+	// OnHandler, when non-nil, receives the live HTTP handler once the server
+	// is ready to serve and nil as soon as shutdown starts (before HTTP drain).
+	// Requests sent to that handler share the server's base context, EndStreams
+	// hook, and graceful drain budget with TCP requests.
+	OnHandler func(http.Handler)
 }
 
 // loggedError is an error Run has already written to the configured log.
@@ -350,6 +355,15 @@ func Run(ctx context.Context, opts Options) (err error) {
 	background.Go(func() { libraryWatcher.Run(backgroundCtx) })
 	background.Go(func() { appleLibrary.Run(backgroundCtx) })
 	background.Go(func() { accountService.Run(backgroundCtx) })
+	var inproc *inprocGate
+	if opts.OnHandler != nil {
+		inproc = &inprocGate{
+			baseCtx: httpHandlerCtx,
+			handler: routes,
+			active:  &activeHTTPHandlers,
+		}
+		opts.OnHandler(inproc)
+	}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpServer.Serve(listener) }()
 	// Warm the scraped web-player JWT asynchronously after the HTTP listener is
@@ -376,10 +390,20 @@ func Run(ctx context.Context, opts Options) (err error) {
 		runErr = fmt.Errorf("http server: %w", err)
 	}
 
+	var httpShutdown interface {
+		Shutdown(context.Context) error
+	} = httpServer
+	if inproc != nil {
+		httpShutdown = combinedHTTPShutdown{
+			srv:       httpServer,
+			inproc:    inproc,
+			onHandler: opts.OnHandler,
+		}
+	}
 	shutdownSteps{
 		logger:           logger,
 		timeouts:         defaultShutdownTimeouts,
-		http:             httpServer,
+		http:             httpShutdown,
 		cancelHTTPBase:   cancelHTTPHandlers,
 		waitHTTPHandlers: func(ctx context.Context) error { return waitGroup(ctx, &activeHTTPHandlers) },
 		stopBackground:   stopBackground,
