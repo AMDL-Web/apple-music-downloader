@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -513,5 +514,82 @@ func TestMigrateFromEveryHistoricalSchemaTo13AndRollback(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestConcurrentOpenWithMigratesV12Safely(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	path := create11Database(t)
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw.SetMaxOpenConns(1)
+	if _, err := raw.ExecContext(ctx, `PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;`); err != nil {
+		_ = raw.Close()
+		t.Fatal(err)
+	}
+	if err := migrate(ctx, raw, 12); err != nil {
+		_ = raw.Close()
+		t.Fatal(err)
+	}
+	if _, err := raw.ExecContext(ctx,
+		`INSERT INTO albums(id, name, artist_name, catalog_state, wanted_all, paused, priority, cover_state, artist_cover_state, tracks_wanted, tracks_done, tracks_failed, tracks_given_up, tracks_missing, state, added_at, updated_at)
+		 VALUES('alb-race-12', 'Race Album', 'Race Artist', 'ok', 1, 0, 1, 'done', 'off', 1, 1, 0, 0, 0, 'complete', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')`,
+	); err != nil {
+		_ = raw.Close()
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	const workers = 4
+	start := make(chan struct{})
+	errs := make([]error, workers)
+	stores := make([]*Store, workers)
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			s, openErr := OpenWith(path, Options{DownloadsDir: "/music"})
+			stores[idx], errs[idx] = s, openErr
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	for i, s := range stores {
+		if s != nil {
+			_ = s.Close()
+		}
+		if errs[i] != nil {
+			t.Fatalf("concurrent OpenWith[%d]: %v", i, errs[i])
+		}
+	}
+
+	for _, checkPath := range []struct {
+		file    string
+		wantVer int
+	}{
+		{path, 13},
+		{preMigrationBackupPath(path, 12), 12},
+	} {
+		chk, err := sql.Open("sqlite", checkPath.file)
+		if err != nil {
+			t.Fatalf("open %s: %v", checkPath.file, err)
+		}
+		var ver, cnt int
+		var ic string
+		_ = chk.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&ver)
+		_ = chk.QueryRowContext(ctx, `PRAGMA integrity_check`).Scan(&ic)
+		_ = chk.QueryRowContext(ctx, `SELECT COUNT(*) FROM albums WHERE id = 'alb-race-12'`).Scan(&cnt)
+		_ = chk.Close()
+		if ver != checkPath.wantVer || ic != "ok" || cnt != 1 {
+			t.Fatalf("%s invalid after concurrent migration: ver=%d integrity=%q alb_cnt=%d", checkPath.file, ver, ic, cnt)
+		}
 	}
 }
