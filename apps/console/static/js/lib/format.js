@@ -259,6 +259,29 @@ const ERROR_SUMMARY_MAX = 140;
 const CATALOG_FAILED = /catalog request failed:\s*(\d{3})\b/i;
 // The server's words for a link Apple has nothing at.
 const CATALOG_MISSING = /^Apple Music has no \S+ \S+ in storefront (\w+) \(404\)$/i;
+const PATH_TAKEN_HOLDER = /\bis held by (album|playlist)\s+([^\s]+)/i;
+const STOREFRONT_EXPIRED = /storefront "([a-z]{2})" is the region of account ([^,\s]+), whose apple session expired/i;
+const STOREFRONT_NOT_SERVED = /storefront "([a-z]{2})" is not served by any signed-in apple music account(?:\s*\(available:\s*([^)]*)\))?/i;
+const CODEC_NOT_FOUND = /\bcodec ([a-z0-9-]+) not found in manifest\b/i;
+const ACCOUNT_LABEL = /\baccount ([^:\s]+@[^:\s]+):/i;
+const ATTEMPT_PREFIX = /^(?:[a-z0-9_ -]+?\s+attempt\s+\d+\/\d+\s+failed(?:;\s*retrying in [^:]+)?|[a-z0-9_ -]+?\s+failed after \d+ attempt\(s\)):\s*/i;
+const WRAPPER_PREFIX = /^(?:download failed|select [a-z0-9-]+ media|download encrypted media|decrypt and flatten media|request device m3u8|embedded cover skipped|save (?:album|playlist|artist) cover|save motion cover \([^)]+\)|resolve motion cover|write metadata|finalize output file|not offered for this track):\s*/i;
+const QUOTED_HTTP_URL = /\b(?:Get|Post|Head|Put|Delete)\s+"https?:\/\/([^/"\s]+)[^"]*"\s*:\s*/gi;
+const BARE_HTTP_URL = /https?:\/\/([^/\s"']+)[^\s"']*/gi;
+
+const FRIENDLY_CODEC_NAMES = {
+  alac: 'ALAC',
+  ec3: 'Atmos',
+  ac3: 'AC-3',
+  aac: 'AAC',
+  he: 'HE-AAC',
+  xhe: 'xHE-AAC',
+  'aac-binaural': 'AAC Binaural',
+  'aac-downmix': 'AAC Downmix',
+  'he-binaural': 'HE-AAC Binaural',
+  'he-downmix': 'HE-AAC Downmix',
+  'aac-lc': 'AAC-LC',
+};
 
 /**
  * Jobs stored before the server named Apple's answers keep "catalog request
@@ -274,6 +297,145 @@ export function legacyCatalogError(text) {
   if (code === 429) return 'Apple Music is limiting requests, try again later (429)';
   if (code >= 500) return `Apple Music had a server problem (${code})`;
   return `Apple Music rejected the request (${code})`;
+}
+
+function friendlyDownloadError(text) {
+  const lower = text.toLowerCase();
+  const acctMatch = ACCOUNT_LABEL.exec(text);
+  const acct = acctMatch ? acctMatch[1] : '';
+
+  const sfExp = STOREFRONT_EXPIRED.exec(text);
+  if (sfExp) return `Account ${sfExp[2]} for storefront ${sfExp[1].toUpperCase()} needs re-login in Settings → Account`;
+  if (lower.includes('device slot limit') || lower.includes('(3058)') || lower.includes('device_limit_reached')) {
+    return acct
+      ? `${acct} reached Apple's 10-device limit (3058). Unbind an unused device in Settings → Account`
+      : "Apple ID reached Apple's 10-device limit (3058). Unbind an unused device in Settings → Account";
+  }
+  if (
+    lower.includes('session expired') ||
+    lower.includes('store rejected session') ||
+    lower.includes('status=-1004') ||
+    lower.includes('session_expired') ||
+    lower.includes('failuretype 2002') ||
+    lower.includes('refused the media-user-token')
+  ) {
+    return acct
+      ? `${acct} session expired or hit the 10-device limit — sign in again in Settings → Account`
+      : 'Apple ID session expired or hit the 10-device limit — sign in again in Settings → Account';
+  }
+  if (lower.includes('subscription inactive')) {
+    return acct ? `${acct} has no active Apple Music subscription` : 'No active Apple Music subscription on this Apple ID';
+  }
+  const sfMissing = STOREFRONT_NOT_SERVED.exec(text);
+  if (sfMissing) {
+    const sf = sfMissing[1].toUpperCase();
+    const avail = (sfMissing[2] || '')
+      .split(',')
+      .map((s) => s.trim().toUpperCase())
+      .filter(Boolean)
+      .join(', ');
+    return avail
+      ? `No signed-in Apple ID for storefront ${sf} (available: ${avail}) — add one in Settings → Account`
+      : `No signed-in Apple ID for storefront ${sf} — add one in Settings → Account`;
+  }
+  if (lower.includes('no account storefront')) return 'No default storefront configured — sign in or set a default storefront';
+  if (
+    lower.includes('no logged-in account') ||
+    lower.includes('the apple music engine is not ready') ||
+    lower.includes('native apple music engine unavailable') ||
+    lower.includes('requires a media-user-token')
+  ) {
+    return 'No signed-in Apple ID or engine not ready — sign in under Settings → Account';
+  }
+  if (lower.includes('path_taken')) {
+    const m = PATH_TAKEN_HOLDER.exec(text);
+    if (m) {
+      const kind = m[1].toLowerCase();
+      return kind === 'playlist'
+        ? `Save path already used by another playlist (ID ${m[2]}). Adjust the path template in Settings → Files`
+        : `Save path already used by another album (ID ${m[2]}). Add {AlbumId} to the path template in Settings → Files`;
+    }
+    return 'Save path already used by another library item. Add {AlbumId} to the path template in Settings → Files';
+  }
+  if (lower.includes('no space left on device') || lower.includes('disk full') || lower.includes('not enough space on the disk')) {
+    return 'Disk full — free up space on the downloads or temp drive';
+  }
+  if (lower.includes('permission denied') || lower.includes('access is denied') || lower.includes('read-only file system')) {
+    return 'Permission denied writing to folder — check directory permissions';
+  }
+  if (lower.includes('file name too long') || lower.includes('filename or extension is too long') || lower.includes('path too long')) {
+    return 'Output path is too long — shorten the downloads folder or path template in Settings → Files';
+  }
+  if (lower.includes('database is locked') || lower.includes('sqlite_busy')) {
+    return 'Local database is busy — retry shortly';
+  }
+  if (lower.includes('track unavailable in region') || lower.includes('failuretype 3076') || lower.includes('failuretype 3077') || lower.includes('failuretype 3046')) {
+    return "This track is unavailable or restricted in the current account's region";
+  }
+  const codec = CODEC_NOT_FOUND.exec(text);
+  if (codec) {
+    const label = FRIENDLY_CODEC_NAMES[codec[1].toLowerCase()] || codec[1].toUpperCase();
+    return `${label} is not offered for this track`;
+  }
+  if (lower.includes('no enhanced hls manifest')) return 'No lossless or spatial audio stream available for this track';
+  if (lower.includes('no configured codec succeeded')) return 'None of the configured audio qualities succeeded for this track';
+  if (lower.includes('is not a track-based station')) return 'Live radio stations cannot be downloaded as individual tracks';
+  if (lower.includes('no downloadable songs found')) return 'No downloadable tracks found';
+  if (lower.includes('standalone cover background timeout')) return 'Background cover save timed out (audio unaffected)';
+  if (lower.includes('no artwork url') || lower.includes('empty artwork') || lower.includes('no playable video rendition')) {
+    return 'No artwork provided by Apple Music';
+  }
+  if (lower.includes('returned no lyrics') || lower.includes('no synchronised lyrics') || lower.includes('lyrics: empty document')) {
+    return 'No lyrics available on Apple Music for this track';
+  }
+  if (lower.includes('no playback slot became free')) return 'Remote wrapper decryption slots are busy (timed out)';
+  if (lower.includes('too many requests') || lower.includes('rate limiter cannot admit')) return 'Rate limited by Apple Music (429) — retrying shortly';
+  if (lower.includes('transfer stalled') || lower.includes('stalled: no data for') || lower.includes('stalled (no bytes for')) {
+    return 'Download stalled (no data received)';
+  }
+  if (lower.includes('proxyconnect')) return 'Failed to connect to proxy server — check proxy settings';
+  if (lower.includes('no such host')) return 'DNS lookup failed — check your network or DNS settings';
+  if (lower.includes('x509:') || lower.includes('tls:') || lower.includes('certificate signed by unknown') || lower.includes('certificate has expired')) {
+    return 'TLS certificate check failed — check system clock or proxy';
+  }
+  if (lower.includes('context deadline exceeded') || lower.includes('i/o timeout') || lower.includes('client.timeout') || lower.includes('timed out')) {
+    return 'Network request timed out — check your connection or proxy';
+  }
+  if (
+    lower.includes('unexpected eof') ||
+    lower.endsWith(': eof') ||
+    lower === 'eof' ||
+    lower.includes('connection reset by peer') ||
+    lower.includes('broken pipe') ||
+    lower.includes('stream broke at') ||
+    ((lower.includes('ended at ') || lower.includes('truncated at ')) && lower.includes(' of ') && lower.includes(' bytes'))
+  ) {
+    return 'Connection dropped before the transfer finished';
+  }
+  if (lower.includes('connection refused') || lower.includes('network is unreachable') || lower.includes('no route to host')) {
+    return 'Unable to connect to server — check your network or proxy';
+  }
+  if (lower.includes('integrity check failed') || lower.includes('alac repair') || lower.includes('lies outside the media data')) {
+    return 'Downloaded audio failed integrity check (corrupted data)';
+  }
+  if (lower.includes('write metadata') || lower.includes('progressive mux:') || lower.includes('mp4 box layout')) {
+    return 'Failed to mux audio or write metadata tags';
+  }
+  if (lower.includes('decrypt and flatten media') || lower.includes('fairplay:') || lower.includes('kotone:') || lower.includes('fetch remote key')) {
+    return 'Audio decryption failed (FairPlay key error)';
+  }
+  if (lower.includes('panicked:') || lower.includes('internal error: panic')) {
+    return 'Internal processing error — retry or check Logs for details';
+  }
+  return '';
+}
+
+function cleanFallbackError(text) {
+  let out = text;
+  while (ATTEMPT_PREFIX.test(out)) out = out.replace(ATTEMPT_PREFIX, '').trim();
+  while (WRAPPER_PREFIX.test(out)) out = out.replace(WRAPPER_PREFIX, '').trim();
+  out = out.replace(QUOTED_HTTP_URL, '$1: ').replace(BARE_HTTP_URL, '$1').trim();
+  return out || text;
 }
 
 /** The message inside an error that is nothing but a JSON body, or ''. */
@@ -295,22 +457,32 @@ function jsonMessage(text) {
  * One readable line from a job's error text: the first line, cut before an
  * embedded JSON body ("404 Not Found: {"errors":...}" -> "404 Not Found"), or
  * the message inside an error that is only a JSON body, at most 140
- * characters, with a stored legacy catalog error in plain words
- * (legacyCatalogError) and the server's "Apple Music has no album 1 in
- * storefront us (404)" as "Apple Music has nothing at this link in the US
- * storefront". Clean one-line text passes through unchanged; the
- * full text stays available to the caller (a title attribute).
+ * characters, with common backend/network/DRM/path_taken errors translated into
+ * plain words. Clean one-line text passes through unchanged; the full text
+ * stays available to the caller (a title attribute or "Full error").
  */
 export function errorSummary(error) {
   let text = String(error || '').split(/\r?\n/)[0];
+  let fromBareJson = false;
   const brace = text.search(/[{[]/);
   if (brace > 0) text = text.slice(0, brace);
-  else if (brace === 0) text = jsonMessage(String(error).trim()) || text;
+  else if (brace === 0) {
+    const parsed = jsonMessage(String(error).trim());
+    if (parsed) {
+      text = parsed;
+      fromBareJson = true;
+    }
+  }
   text = text.replace(/[\s:;,]+$/, '').trim();
-  const plain = legacyCatalogError(text);
-  if (plain) return plain;
-  const missing = CATALOG_MISSING.exec(text);
-  if (missing) return `Apple Music has nothing at this link in the ${missing[1].toUpperCase()} storefront`;
+  if (!fromBareJson) {
+    const plain = legacyCatalogError(text);
+    if (plain) return plain;
+    const missing = CATALOG_MISSING.exec(text);
+    if (missing) return `Apple Music has nothing at this link in the ${missing[1].toUpperCase()} storefront`;
+    const friendly = friendlyDownloadError(text);
+    if (friendly) return friendly;
+    text = cleanFallbackError(text);
+  }
   return text.length > ERROR_SUMMARY_MAX ? `${text.slice(0, ERROR_SUMMARY_MAX - 1).trimEnd()}…` : text;
 }
 

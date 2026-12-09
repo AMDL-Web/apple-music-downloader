@@ -3,7 +3,7 @@
 // say something (lib/jobview.js trackView).
 
 import { html, useEffect, useState } from '../ui/preact.js';
-import { trackLength, bytes, codecMeaning } from '../lib/format.js';
+import { trackLength, bytes, codecMeaning, errorSummary } from '../lib/format.js';
 import { albumCodec, trackView, trackNote, stagePercent } from '../lib/jobview.js';
 import { itemStatusView, jobWaitSummary, isTerminal, isPausedRun, alacDamageView, codecFallbackView } from '../lib/status.js';
 import { albumProgress } from '../lib/album-progress.js';
@@ -114,7 +114,7 @@ export function TrackList({ items, albumArtist, keepStatus, paused = false }) {
           : null}
         ${hasNoteRow
           ? html`<div class="track-notes">
-              ${it.status === 'failed' && it.error ? html`<p class="track-error">${it.error}</p>` : null}
+              ${it.status === 'failed' && it.error ? html`<p class="track-error" title=${it.error}>${errorSummary(it.error)}</p>` : null}
               ${dmg ? html`<p class="track-warn"><${Icon} name="triangle-alert" size="sm" /><span>${dmg.detail}</span></p>` : null}
               ${fb
                 ? fb.isDowngrade

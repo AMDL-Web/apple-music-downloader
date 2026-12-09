@@ -116,7 +116,7 @@ func TestDescribeCodecFallbackDistinguishesDowngradeAndLateral(t *testing.T) {
 	if !ok || kind != ActivityWarn {
 		t.Fatalf("downgrade describe = (%v, %v), want (true, ActivityWarn)", ok, kind)
 	}
-	for _, want := range []string{"ALAC", "AAC-LC", "no enhanced hls manifest"} {
+	for _, want := range []string{"ALAC", "AAC-LC", "lossless"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("downgrade activity text = %q, missing %q", text, want)
 		}
@@ -142,9 +142,101 @@ func TestDescribeCodecFallbackDistinguishesDowngradeAndLateral(t *testing.T) {
 	if !latOK || latKind != ActivityInfo {
 		t.Fatalf("lateral fallback describe = (%v, %v), want (true, ActivityInfo)", latOK, latKind)
 	}
-	for _, want := range []string{"Atmos", "ALAC", "codec ec3 not found in manifest"} {
+	for _, want := range []string{"Atmos", "ALAC", "not offered"} {
 		if !strings.Contains(latText, want) {
 			t.Errorf("lateral activity text = %q, missing %q", latText, want)
 		}
 	}
+}
+
+func TestDescribeActivitySanitizesErrorsAndRetries(t *testing.T) {
+	t.Parallel()
+
+	t.Run("item_unavailable drops redundant literal unavailable detail", func(t *testing.T) {
+		t.Parallel()
+		payload, _ := json.Marshal(map[string]any{"index": 1})
+		text, kind, ok := describe(&Job{}, domain.Event{
+			ItemID:  "item-1",
+			Type:    domain.EventItemUnavailable,
+			Message: "unavailable",
+			Payload: payload,
+		})
+		if !ok || kind != ActivityWarn {
+			t.Fatalf("describe = (%q, %v, %v)", text, kind, ok)
+		}
+		if strings.Contains(text, "— unavailable") {
+			t.Errorf("activity text = %q, must not repeat literal unavailable", text)
+		}
+	})
+
+	t.Run("track retry uses structured attempt counts and friendly reason", func(t *testing.T) {
+		t.Parallel()
+		rawErr := `select alac media: Get "https://aod.itunes.apple.com/itunes-assets/HLSMusic211/v4/x/P1480208326_lossless.m3u8": EOF`
+		payload, _ := json.Marshal(map[string]any{
+			"index":        12,
+			"attempt":      1,
+			"max_attempts": 3,
+			"error":        rawErr,
+		})
+		text, kind, ok := describe(&Job{}, domain.Event{
+			ItemID:  "item-12",
+			Type:    domain.EventOperationRetry,
+			Phase:   "alac",
+			Message: "download attempt 1/3 failed: " + rawErr,
+			Payload: payload,
+		})
+		if !ok || kind != ActivityWarn {
+			t.Fatalf("describe = (%q, %v, %v)", text, kind, ok)
+		}
+		for _, want := range []string{"Track 12", "(1/3)", "Connection dropped"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("retry text = %q, missing %q", text, want)
+			}
+		}
+		if strings.Contains(text, "aod.itunes.apple.com") || strings.Contains(text, "download attempt 1/3") {
+			t.Errorf("retry text leaked raw details: %q", text)
+		}
+	})
+
+	t.Run("job-level retry does not falsely say A track", func(t *testing.T) {
+		t.Parallel()
+		payload, _ := json.Marshal(map[string]any{
+			"operation":    "resolve_tracks",
+			"attempt":      2,
+			"max_attempts": 3,
+			"error":        "context deadline exceeded",
+		})
+		text, kind, ok := describe(&Job{}, domain.Event{
+			Type:    domain.EventOperationRetry,
+			Phase:   "resolve_tracks",
+			Message: "resolve_tracks attempt 2/3 failed: context deadline exceeded",
+			Payload: payload,
+		})
+		if !ok || kind != ActivityWarn {
+			t.Fatalf("describe = (%q, %v, %v)", text, kind, ok)
+		}
+		if strings.Contains(text, "A track") || !strings.Contains(text, "(2/3)") || !strings.Contains(text, "timed out") {
+			t.Errorf("job-level retry text = %q", text)
+		}
+	})
+
+	t.Run("standalone cover and hook failures use friendly text", func(t *testing.T) {
+		t.Parallel()
+		coverText, coverKind, ok := describe(&Job{}, domain.Event{
+			Type:    domain.EventStandaloneCoverFailed,
+			Phase:   "embed_cover",
+			Message: "Embedded cover skipped: no artwork url available",
+		})
+		if !ok || coverKind != ActivityWarn || !strings.Contains(coverText, "No artwork") {
+			t.Fatalf("cover describe = (%q, %v, %v)", coverText, coverKind, ok)
+		}
+		hookText, hookKind, ok := describe(&Job{}, domain.Event{
+			Type:    domain.EventHookFailed,
+			Phase:   "notify",
+			Message: "unexpected status 502",
+		})
+		if !ok || hookKind != ActivityFailed || !strings.Contains(hookText, "HTTP 502") {
+			t.Fatalf("hook describe = (%q, %v, %v)", hookText, hookKind, ok)
+		}
+	})
 }
