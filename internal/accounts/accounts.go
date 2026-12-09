@@ -81,6 +81,9 @@ type Service struct {
 	// signedOut are the accounts the last discovery found listed but not
 	// ready, their Apple session gone (domain.Account.NeedsLogin).
 	signedOut map[string]bool
+	// deviceLimited are the accounts that recently hit Apple's 10-device
+	// authorization limit (3058) (domain.Account.DeviceLimitReached).
+	deviceLimited map[string]bool
 }
 
 // New builds the service. It does no I/O; Run runs discovery.
@@ -183,6 +186,7 @@ func (s *Service) discoverLocked(ctx context.Context) error {
 	cfg := s.cfg()
 	d := db.AccountDiscovery{Complete: true, AdoptLibrarySync: cfg.LibrarySync.Enabled}
 	signedOut := map[string]bool{}
+	deviceLimited := map[string]bool{}
 	switch {
 	case status.Listed:
 		for _, in := range status.Instances {
@@ -191,6 +195,9 @@ func (s *Service) discoverLocked(ctx context.Context) error {
 			// session or if a wrapper-manager dropped its region.
 			if in.NeedsLogin || (!in.Ready && in.Region == "") {
 				signedOut[in.ID] = true
+			}
+			if in.DeviceLimitReached {
+				deviceLimited[in.ID] = true
 			}
 		}
 	case len(status.Regions) > 0:
@@ -225,14 +232,21 @@ func (s *Service) discoverLocked(ctx context.Context) error {
 	}
 	s.lmu.Lock()
 	was := s.signedOut
+	wasLimited := s.deviceLimited
 	s.signedOut = signedOut
+	s.deviceLimited = deviceLimited
 	s.lmu.Unlock()
 	for id := range signedOut {
 		if !was[id] {
 			s.logger.Warn("account needs to log in again: the wrapper no longer has a working Apple session for it", "account", id)
 		}
 	}
-	if !sameAccounts(before, after) || !maps.Equal(was, signedOut) {
+	for id := range deviceLimited {
+		if !wasLimited[id] {
+			s.logger.Warn("account hit Apple's 10-device authorization limit (3058); unbind an unused device to recover", "account", id)
+		}
+	}
+	if !sameAccounts(before, after) || !maps.Equal(was, signedOut) || !maps.Equal(wasLimited, deviceLimited) {
 		s.changed()
 	}
 	return nil
@@ -265,11 +279,13 @@ func (s *Service) List(ctx context.Context) ([]domain.Account, error) {
 	return list, nil
 }
 
-// withLogin is a with NeedsLogin as the last discovery found it.
+// withLogin attaches live NeedsLogin and DeviceLimitReached flags from the
+// last discovery.
 func (s *Service) withLogin(a domain.Account) domain.Account {
 	s.lmu.Lock()
 	defer s.lmu.Unlock()
 	a.NeedsLogin = a.State == domain.AccountActive && s.signedOut[a.ID]
+	a.DeviceLimitReached = a.State == domain.AccountActive && s.deviceLimited[a.ID]
 	return a
 }
 

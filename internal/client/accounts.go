@@ -30,6 +30,9 @@ type Account struct {
 	// NeedsLogin is an active account whose Apple session stopped working
 	// in the wrapper: it serves nothing until it logs in again.
 	NeedsLogin bool `json:"needs_login"`
+	// DeviceLimitReached is an active account that recently hit Apple's
+	// 10-device slot limit (3058) and needs an unused device unbound.
+	DeviceLimitReached bool `json:"device_limit_reached,omitempty"`
 }
 
 // Account states.

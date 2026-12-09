@@ -257,3 +257,23 @@ func TestAccountOrderSyncedToWrapperOnLoadDiscoverUpdateAndDelete(t *testing.T) 
 		t.Fatalf("after Delete orders = %v, want [cn-second jp-mid]", w.orders)
 	}
 }
+
+func TestDeviceLimitReachedPropagatesToAccountList(t *testing.T) {
+	t.Parallel()
+	w := &fakeWrapper{status: manager(
+		wrapper.Instance{ID: "cn-1", Region: "cn", Name: "yuriik@example.com", Ready: false, DeviceLimitReached: true},
+		wrapper.Instance{ID: "cn-2", Region: "cn", Name: "lyjw@example.com", Ready: true},
+	)}
+	s, _, _ := newService(t, w, config.Default())
+	ctx := context.Background()
+	if err := s.Discover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 || !list[0].DeviceLimitReached || list[0].NeedsLogin || list[1].DeviceLimitReached {
+		t.Fatalf("accounts = %+v, want cn-1 DeviceLimitReached=true NeedsLogin=false", list)
+	}
+}

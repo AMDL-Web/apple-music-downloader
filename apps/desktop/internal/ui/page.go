@@ -980,6 +980,17 @@ func (a *App) pageActions(k *Tokens, p *store.AlbumPage, j *store.Job, hc heroCo
 			}
 		})
 	case domain.JobFailed, domain.JobCancelled:
+		if j.Status == domain.JobFailed {
+			if issue, acctName := store.ClassifyJobAccountIssue(j); issue != store.AccountIssueNone {
+				targetAcct := acctName
+				button(k, buttonOnArt, locales.AccountManageDevices(), nil).OnClick(func() {
+					if !live {
+						return
+					}
+					a.openAccountDevicesForJob(s.Detail(), targetAcct)
+				})
+			}
+		}
 		button(k, buttonOnArt, retryWord(j), nil).OnClick(func() {
 			if !live {
 				return
@@ -1015,21 +1026,23 @@ func (a *App) pageActions(k *Tokens, p *store.AlbumPage, j *store.Job, hc heroCo
 func (a *App) titleActionsBar(k *Tokens, liveFn func() bool) {
 	c := ui.Current()
 	type actionsKey struct {
-		show      bool
-		live      bool
-		pageID    string
-		hitURL    string
-		hitName   string
-		jobID     string
-		jobStatus domain.JobStatus
-		hasRes    bool
-		revealDir string
-		link      string
-		copied    bool
-		wait      bool
-		mark      store.MarkState
-		titleCol  style.Color
-		inkCol    style.Color
+		show         bool
+		live         bool
+		pageID       string
+		hitURL       string
+		hitName      string
+		jobID        string
+		jobStatus    domain.JobStatus
+		accountIssue store.AccountIssueKind
+		accountName  string
+		hasRes       bool
+		revealDir    string
+		link         string
+		copied       bool
+		wait         bool
+		mark         store.MarkState
+		titleCol     style.Color
+		inkCol       style.Color
 	}
 	ui.DynamicOn(func() actionsKey {
 		_ = a.sig.rev.Get()
@@ -1063,6 +1076,9 @@ func (a *App) titleActionsBar(k *Tokens, liveFn func() bool) {
 		if j != nil {
 			ak.jobID = j.ID
 			ak.jobStatus = j.Status
+			if j.Status == domain.JobFailed {
+				ak.accountIssue, ak.accountName = store.ClassifyJobAccountIssue(j)
+			}
 			ak.hasRes = j.ResourceID != ""
 			ak.revealDir = a.revealDir(j)
 		} else {

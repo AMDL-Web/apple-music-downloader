@@ -19,6 +19,79 @@ func AccountManageDevicesEllipsis() string {
 	return pickLang("Manage Devices…", "管理设备槽位…", "管理裝置槽位…", "デバイスを管理…")
 }
 
+func AccountManageDevices() string {
+	return pickLang("Manage Devices", "管理设备", "管理裝置", "デバイスを管理")
+}
+
+func AccountManageDevicesFor(name string) string {
+	return fmt.Sprintf(pickLang(
+		"Manage devices for %s",
+		"管理 %s 的设备",
+		"管理 %s 的裝置",
+		"%s のデバイスを管理",
+	), name)
+}
+
+func AccountStatusDeviceLimit() string {
+	return pickLang("Device limit", "设备已达上限", "裝置已達上限", "デバイス上限")
+}
+
+func SidebarAccountDeviceLimit() string {
+	return pickLang("Device limit reached", "设备已达上限", "裝置已達上限", "デバイス上限")
+}
+
+func AccountNoticeDeviceLimit() string {
+	return pickLang(
+		"Apple ID reached the 10-device limit (3058). Click Manage Devices to unbind unused devices (re-authenticate first if prompted).",
+		"账号已达 Apple ID 10 台设备上限（3058）。点击「管理设备」解绑不再使用的旧设备（如提示需验证，重登后会自动打开设备列表）。",
+		"帳號已達 Apple ID 10 台裝置上限（3058）。點擊「管理裝置」解除未使用的舊裝置（如提示需驗證，重登後會自動開啟裝置列表）。",
+		"Apple ID の 10 台デバイス上限（3058）に達しました。「デバイスを管理」から不要なデバイスを解除してください（再認証が必要な場合は完了後に自動で開きます）。",
+	)
+}
+
+func AccountNoticeNeedsLogin() string {
+	return pickLang(
+		"Apple rejected this session, which may be an expired login or the 10-device limit. Sign in again, or click Manage Devices to unbind unused devices.",
+		"账号授权被拒，可能是会话过期或已绑满 10 台设备。可点「重新登录」，若仍失败请点「管理设备」（重登验证后会自动打开设备列表）删除不再使用的设备。",
+		"帳號授權被拒，可能是工作階段過期或已綁滿 10 台裝置。可點「重新登入」，若仍失敗請點「管理裝置」（重登驗證後會自動開啟裝置列表）移除未使用的裝置。",
+		"セッション期限切れ、または 10 台デバイス上限により認証が拒否されました。再ログインしても解消しない場合は「デバイスを管理」から不要なデバイスを解除してください。",
+	)
+}
+
+func DownloadErrDeviceLimit(account string) string {
+	if account != "" {
+		return fmt.Sprintf(pickLang(
+			"%s reached Apple's 10-device limit (3058). Open Settings → Account → Manage Devices to unbind an unused device.",
+			"%s 已达 Apple ID 10 台设备上限（3058），请前往设置 → 账号点击「管理设备」删除不再使用的设备",
+			"%s 已達 Apple ID 10 台裝置上限（3058），請前往設定 → 帳號點擊「管理裝置」移除未使用的裝置",
+			"%s はデバイス上限（10 台・3058）に達しました。「設定 → アカウント → デバイスを管理」から不要なデバイスを解除してください",
+		), account)
+	}
+	return pickLang(
+		"Apple ID reached the 10-device limit (3058). Open Settings → Account → Manage Devices to unbind an unused device.",
+		"Apple ID 已达 10 台设备上限（3058），请前往设置 → 账号点击「管理设备」删除不再使用的设备",
+		"Apple ID 已達 10 台裝置上限（3058），請前往設定 → 帳號點擊「管理裝置」移除未使用的裝置",
+		"Apple ID のデバイス上限（10 台・3058）に達しました。「設定 → アカウント → デバイスを管理」から不要なデバイスを解除してください",
+	)
+}
+
+func DownloadErrSessionExpired(account string) string {
+	if account != "" {
+		return fmt.Sprintf(pickLang(
+			"%s session expired or hit the 10-device limit. Open Settings → Account to sign in again or unbind an unused device in Manage Devices.",
+			"%s 授权已失效或已达 10 台设备上限，请前往设置 → 账号重新登录，或点「管理设备」删除不再使用的设备",
+			"%s 授權已失效或已達 10 台裝置上限，請前往設定 → 帳號重新登入，或點「管理裝置」移除未使用的裝置",
+			"%s の認証が失効したかデバイス上限（10 台）に達しました。「設定 → アカウント」で再ログインするか「デバイスを管理」で不要なデバイスを解除してください",
+		), account)
+	}
+	return pickLang(
+		"Apple ID session expired or hit the 10-device limit. Open Settings → Account to sign in again or unbind an unused device in Manage Devices.",
+		"Apple ID 授权已失效或已达 10 台设备上限，请前往设置 → 账号重新登录，或点「管理设备」删除不再使用的设备",
+		"Apple ID 授權已失效或已達 10 台裝置上限，請前往設定 → 帳號重新登入，或點「管理裝置」移除未使用的裝置",
+		"Apple ID の認証が失効したかデバイス上限（10 台）に達しました。「設定 → アカウント」で再ログインするか「デバイスを管理」で不要なデバイスを解除してください",
+	)
+}
+
 func AccountDevicesTitle(name string) string {
 	return fmt.Sprintf(pickLang(
 		"Authorized Devices — %s",
@@ -47,15 +120,15 @@ func AccountDevicesEmpty() string {
 
 func AccountDevicesReauthRequired() string {
 	return pickLang(
-		"Apple requires a fresh Apple ID sign-in before viewing or unbinding authorized devices. Normal downloads are unaffected — sign in again to continue.",
-		"Apple 要求刚刚完成 Apple ID 重新验证后才能查看或解绑已授权设备（不影响正常下载）。请点击下方「重新登录验证」后重试。",
-		"Apple 要求剛完成 Apple ID 重新驗證後才能檢視或解除綁定已授權裝置（不影響正常下載）。請點擊下方「重新登入驗證」後重試。",
-		"認証済みデバイスの確認・解除には直近の Apple ID 再認証が必要です（通常のダウンロードには影響しません）。下の「再認証して続行」からサインインしてください。",
+		"Apple only allows viewing or unbinding authorized devices right after a fresh sign-in. Click below to re-authenticate and the device list will open automatically.",
+		"Apple 仅在刚重新登录后的短时间内允许查看或解绑已授权设备。点击下方按钮完成验证后，会自动打开设备列表。",
+		"Apple 僅在剛重新登入後的短時間內允許檢視或解除綁定已授權裝置。點擊下方按鈕完成驗證後，會自動開啟裝置列表。",
+		"認証済みデバイスの確認・解除は再認証直後のみ可能です。下のボタンからサインインすると、完了後にデバイス一覧が自動で開きます。",
 	)
 }
 
 func AccountReauthAction() string {
-	return pickLang("Re-authenticate", "重新登录验证", "重新登入驗證", "再認証して続行")
+	return pickLang("Re-authenticate & open devices", "重新登录并打开设备列表", "重新登入並開啟裝置列表", "再認証して一覧を開く")
 }
 
 func AccountDeviceCurrent() string {

@@ -290,6 +290,8 @@ func (a *App) serverState(k *Tokens) serverStatus {
 		st.word, st.tone = locales.SidebarOffline(), toneBad
 	case a.Store.Conn.Phase == client.Connecting:
 		st.word, st.tone = locales.SidebarConnecting(), toneWait
+	case slices.ContainsFunc(a.Store.Server.Accounts, func(acc client.Account) bool { return acc.DeviceLimitReached }):
+		st.word, st.tone = locales.SidebarAccountDeviceLimit(), toneWait
 	case slices.ContainsFunc(a.Store.Server.Accounts, func(acc client.Account) bool { return acc.NeedsLogin }):
 		st.word, st.tone = locales.SidebarAccountNeedsLogin(), toneWait
 	case a.Store.Server.Health != nil && a.Store.Server.Health.Status != "ok":
@@ -363,6 +365,12 @@ func (a *App) serverCard(k *Tokens) {
 		Label(locales.SidebarConnectionSettings())
 	paintSideFill(card, k, k.Wash, k.Track)
 	card.OnClick(func() {
+		if slices.ContainsFunc(a.Store.Server.Accounts, func(acc client.Account) bool {
+			return acc.DeviceLimitReached || acc.NeedsLogin
+		}) {
+			a.GoSettings("account")
+			return
+		}
 		a.GoSettings("status")
 	})
 	card.Children(func() {

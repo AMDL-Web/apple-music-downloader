@@ -64,11 +64,12 @@ type SampleDecrypter interface {
 
 // Instance describes one authenticated Apple Music account.
 type Instance struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Region     string `json:"region"`
-	Ready      bool   `json:"ready"`
-	NeedsLogin bool   `json:"needs_login,omitempty"`
+	ID                 string `json:"id"`
+	Name               string `json:"name"`
+	Region             string `json:"region"`
+	Ready              bool   `json:"ready"`
+	NeedsLogin         bool   `json:"needs_login,omitempty"`
+	DeviceLimitReached bool   `json:"device_limit_reached,omitempty"`
 }
 
 // LoginResult is returned by StartLogin and SubmitTwoStepCode.
@@ -145,6 +146,7 @@ type Client struct {
 	deviceLimited    map[string]time.Time
 	accountOrder     []string
 	onSessionExpired func(accountID string)
+	onDeviceLimit    func(accountID string)
 
 	remoteMu           sync.RWMutex
 	remoteProbeMu      sync.Mutex
@@ -178,6 +180,17 @@ func (c *Client) SetSessionExpiredHandler(fn func(accountID string)) {
 	}
 	c.stateMu.Lock()
 	c.onSessionExpired = fn
+	c.stateMu.Unlock()
+}
+
+// SetDeviceLimitHandler registers a callback invoked whenever an account
+// transitions into or out of Apple's 10-device authorization limit (3058).
+func (c *Client) SetDeviceLimitHandler(fn func(accountID string)) {
+	if c == nil {
+		return
+	}
+	c.stateMu.Lock()
+	c.onDeviceLimit = fn
 	c.stateMu.Unlock()
 }
 
@@ -330,13 +343,20 @@ func (c *Client) markDeviceLimited(selector string) {
 	if id == "" {
 		return
 	}
-	until := c.now().Add(deviceLimitCooldown)
+	now := c.now()
+	until := now.Add(deviceLimitCooldown)
 	c.stateMu.Lock()
 	if c.deviceLimited == nil {
 		c.deviceLimited = make(map[string]time.Time)
 	}
+	prevUntil, had := c.deviceLimited[id]
+	changed := !had || !now.Before(prevUntil)
 	c.deviceLimited[id] = until
+	cb := c.onDeviceLimit
 	c.stateMu.Unlock()
+	if changed && cb != nil {
+		cb(id)
+	}
 }
 
 func (c *Client) clearAccountFailures(selector string) {
@@ -348,9 +368,26 @@ func (c *Client) clearAccountFailures(selector string) {
 		return
 	}
 	c.stateMu.Lock()
+	_, hadLimited := c.deviceLimited[id]
 	delete(c.expired, id)
 	delete(c.deviceLimited, id)
+	cb := c.onDeviceLimit
 	c.stateMu.Unlock()
+	if hadLimited && cb != nil {
+		cb(id)
+	}
+}
+
+func (c *Client) accountLabelByID(id string) string {
+	for _, a := range c.localAccounts() {
+		if strings.EqualFold(a.ID, id) {
+			if name := strings.TrimSpace(a.Name); name != "" {
+				return name
+			}
+			return a.ID
+		}
+	}
+	return id
 }
 
 func (c *Client) isDeviceLimitedAt(id string, now time.Time) bool {
@@ -639,6 +676,7 @@ func runLocalWithFailover[T any](
 		return v, err
 	}
 	var lastErr error
+	var failedAccounts []string
 	for _, id := range candidates {
 		acctCtx := amcore.WithAccount(ctx, id)
 		v, err := localOp(acctCtx)
@@ -650,7 +688,15 @@ func runLocalWithFailover[T any](
 		if ctx != nil && ctx.Err() != nil {
 			return zero, err
 		}
+		if isAccountFailoverError(err) {
+			if lbl := strings.TrimSpace(c.accountLabelByID(id)); lbl != "" {
+				failedAccounts = append(failedAccounts, lbl)
+			}
+		}
 		if explicit || !isAccountFailoverError(err) {
+			if len(failedAccounts) > 0 && isAccountFailoverError(err) {
+				return zero, fmt.Errorf("account %s: %w", strings.Join(failedAccounts, ", "), err)
+			}
 			return zero, err
 		}
 	}
@@ -658,6 +704,9 @@ func runLocalWithFailover[T any](
 		if rc, ok := c.remoteFallbackFor(ctx, sel); ok {
 			return remoteOp(forwardRemotePriority(ctx), rc)
 		}
+	}
+	if len(failedAccounts) > 0 && isAccountFailoverError(lastErr) {
+		return zero, fmt.Errorf("account %s: %w", strings.Join(failedAccounts, ", "), lastErr)
 	}
 	return zero, lastErr
 }
@@ -828,14 +877,17 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 		localRegions = []string{}
 	}
 	instances := make([]Instance, 0, len(accts))
+	now := c.now()
 	for _, a := range accts {
 		expired := c.isSessionExpired(a.ID)
+		deviceLimited := c.isDeviceLimitedAt(a.ID, now)
 		instances = append(instances, Instance{
-			ID:         a.ID,
-			Name:       a.Name,
-			Region:     a.Region,
-			Ready:      a.Ready && !expired,
-			NeedsLogin: expired || !a.Ready,
+			ID:                 a.ID,
+			Name:               a.Name,
+			Region:             a.Region,
+			Ready:              a.Ready && !expired && !deviceLimited,
+			NeedsLogin:         expired || !a.Ready,
+			DeviceLimitReached: deviceLimited,
 		})
 	}
 

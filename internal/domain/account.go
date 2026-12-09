@@ -43,4 +43,8 @@ type Account struct {
 	// logs in again. It is not stored: discovery sets it
 	// (internal/accounts#Service.List).
 	NeedsLogin bool `json:"needs_login"`
+	// DeviceLimitReached is an active account that recently hit Apple's
+	// 10-device authorization limit (3058) and is temporarily avoided until
+	// a device slot is unbound or cooldown elapses.
+	DeviceLimitReached bool `json:"device_limit_reached,omitempty"`
 }

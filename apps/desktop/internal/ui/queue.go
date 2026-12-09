@@ -897,7 +897,7 @@ func rowNote(j *store.Job, k *Tokens, quality string, compact bool) (string, sty
 		}
 		return locales.QueueWaitingForWorker(), k.Muted
 	case domain.JobFailed:
-		e := j.Error
+		e := store.FriendlyDownloadError(j.Error)
 		if e == "" {
 			e = locales.QueueFailedCount(j.FailedItems)
 		}

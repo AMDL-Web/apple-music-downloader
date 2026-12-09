@@ -3553,6 +3553,11 @@ components:
             An active account whose Apple session stopped working at the last
             discovery: the account remains listed but cannot decrypt or fetch
             streams until it signs in again.
+        device_limit_reached:
+          type: boolean
+          description: >-
+            An active account that recently hit Apple's 10-device authorization
+            limit (3058) and needs an unused device slot unbound.
         media_user_token:
           $ref: '#/components/schemas/AccountToken'
     AccountToken:

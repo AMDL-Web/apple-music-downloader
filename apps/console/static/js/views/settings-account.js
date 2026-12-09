@@ -12,7 +12,10 @@ import { useStatus, refreshStatus } from '../ui/system-status.js';
 import { accountLabel, accountList } from '../lib/accounts.js';
 
 /** The badge of an account whose Apple session stopped working: log it in again below. */
-const NEEDS_LOGIN = { role: 'warning', icon: 'triangle-alert', label: 'Session expired', title: 'Its Apple session stopped working. Log in again with this Apple ID.' };
+const NEEDS_LOGIN = { role: 'warning', icon: 'triangle-alert', label: 'Session expired', title: 'Its Apple session stopped working. Log in again with this Apple ID or unbind an unused device.' };
+
+/** The badge of an account that hit Apple's 10-device slot limit (3058). */
+const DEVICE_LIMIT = { role: 'warning', icon: 'triangle-alert', label: 'Device limit (3058)', title: 'Reached Apple\'s 10-device authorization limit (3058). Unbind an unused device to recover.' };
 
 /** A failed wrapper call as a notice: the message, then the server's text in mono. */
 function WrapperError({ error, step, role = 'danger' }) {
@@ -62,6 +65,7 @@ export function AccountPanel() {
                 ${accounts.map(
                   (a) => html`<li key=${a.id} class="account-row">
                     <span class="account-name mono">${accountLabel(a) || a.id}</span>
+                    ${a.device_limit_reached ? html`<${Badge} view=${DEVICE_LIMIT} />` : null}
                     ${a.needs_login ? html`<${Badge} view=${NEEDS_LOGIN} />` : null}
                     <${Button} variant="secondary" size="sm" className="account-logout" onClick=${() => setLogout(a.name || '')}>Log out</${Button}>
                   </li>`,

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -116,6 +117,8 @@ func TestRegionSelectorHonorsAccountOrderAndFailsOverSameRegion(t *testing.T) {
 	m3u8Tried = nil
 	if _, err := c.M3U8(amcore.WithAccount(context.Background(), "acct-yuriik"), "song-4"); !errors.Is(err, ErrDeviceLimitReached) {
 		t.Fatalf("explicit account M3U8 err = %v, want ErrDeviceLimitReached", err)
+	} else if !strings.Contains(err.Error(), "yuriik@example.com") {
+		t.Fatalf("explicit account M3U8 err = %q, want failing Apple ID included", err.Error())
 	}
 	if !slices.Equal(m3u8Tried, []string{"acct-yuriik"}) {
 		t.Fatalf("explicit account tried %v, want [acct-yuriik]", m3u8Tried)

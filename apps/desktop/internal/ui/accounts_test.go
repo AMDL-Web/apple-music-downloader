@@ -13,6 +13,7 @@ import (
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/testkit"
 	"amdl/internal/client"
+	"amdl/internal/domain"
 )
 
 func threeAccounts() []client.Account {
@@ -462,5 +463,63 @@ func TestAddAccountClearsPreviousLoginEmailWhileLogInAgainPrefills(t *testing.T)
 	tt.Frame()
 	if a.set.login.user != "b@icloud.com" || a.set.login.userSig.Peek() != "b@icloud.com" {
 		t.Fatalf("Log in again did not prefill target Apple ID: user=%q sig=%q", a.set.login.user, a.set.login.userSig.Peek())
+	}
+}
+
+func TestDeviceLimitAndNeedsLoginGuideToManageDevices(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	// 1. Settings → Account exposes inline Manage Devices on both DeviceLimitReached
+	// and NeedsLogin accounts, plus a concise guidance hint inside the card.
+	accts := threeAccounts()[:2]
+	accts[0].DeviceLimitReached = true
+	accts[1].NeedsLogin = true
+	a, tt := accountsSettings(accts)
+	a.Store.Conn.Phase = client.Live
+	a.Sync()
+	tt.SetReduceMotion(true)
+	tt.Frame()
+
+	if !tt.HasText("Manage Devices") || !tt.HasText("Log in again") {
+		t.Fatalf("expected inline Manage Devices and Log in again buttons: %q", tt.Texts())
+	}
+	if !tt.HasText("10-device limit (3058)") {
+		t.Fatalf("expected device-limit guidance hint: %q", tt.Texts())
+	}
+	// Sidebar reflects device limit and clicking it navigates straight to Settings → Account.
+	if !tt.HasText("Device limit reached") {
+		t.Fatalf("expected sidebar device-limit status: %q", tt.Texts())
+	}
+	a.GoSettings("status")
+	tt.Frame()
+	if err := tt.Click("Connection settings"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.set.page != "account" {
+		t.Fatalf("clicking sidebar connection card during device limit opened section %q, want account", a.set.page)
+	}
+
+	// Clicking inline Manage Devices on the affected row opens DeviceSlots for that account.
+	if err := tt.Click("Manage devices for a@icloud.com · United States"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.Store.DeviceSlots.Open || a.Store.DeviceSlots.AccountID != "a1" {
+		t.Fatalf("DeviceSlots = %+v, want open for a1", a.Store.DeviceSlots)
+	}
+
+	// Opening devices from a failed job matches the named account and jumps to Settings → Account.
+	a.Store.CloseDeviceSlots()
+	a.GoSettings("status")
+	failedJob := &store.Job{Job: domain.Job{
+		ID: "job-failed", Storefront: "jp", Status: domain.JobFailed,
+		Error: "decrypt and flatten media: session expired: account b@icloud.com: /music/fps store rejected session (status=-1004)",
+	}}
+	_, acctHint := store.ClassifyJobAccountIssue(failedJob)
+	a.openAccountDevicesForJob(failedJob, acctHint)
+	if a.set.page != "account" || !a.Store.DeviceSlots.Open || a.Store.DeviceSlots.AccountID != "a2" {
+		t.Fatalf("openAccountDevicesForJob -> section=%q slots=%+v, want account & open a2", a.set.page, a.Store.DeviceSlots)
 	}
 }

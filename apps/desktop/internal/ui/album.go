@@ -502,6 +502,9 @@ func (a *App) trackLine(k *Tokens, live *albumLiveCache, initial client.AlbumTra
 				if m.item != nil && itemWaitActive(m.item) != nil {
 					return k.Warn
 				}
+				if m.item != nil && m.item.Status == domain.ItemFailed {
+					return k.Bad
+				}
 				return k.Muted
 			})
 			stageCellFn(k, func() *domain.JobItem {

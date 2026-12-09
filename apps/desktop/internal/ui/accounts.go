@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/region"
+	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/format"
@@ -20,6 +21,69 @@ const accountSwitchWidth = 104
 // accountLabel names an account: its Apple ID and region, either alone, or
 // its id when the backend knows neither yet.
 func accountLabel(a client.Account) string { return region.Label(a.Name, a.Region, a.ID) }
+
+// openAccountDevicesForJob jumps to Settings → Account and opens the Manage
+// Devices modal for the account implicated by a failed download (when one can
+// be identified), so the user can unbind unused devices or re-authenticate and
+// auto-reopen the device list in one guided flow.
+func (a *App) openAccountDevicesForJob(j *store.Job, acctHint string) {
+	a.GoSettings("account")
+	if acc, ok := a.pickAccountForDeviceIssue(j, acctHint); ok {
+		a.Store.OpenDeviceSlots(acc.ID, accountLabel(acc), acc.Name)
+	}
+	a.Sync()
+}
+
+func (a *App) pickAccountForDeviceIssue(j *store.Job, acctHint string) (client.Account, bool) {
+	accts := a.Store.Server.Accounts
+	if len(accts) == 0 {
+		return client.Account{}, false
+	}
+	if acctHint != "" {
+		for token := range strings.SplitSeq(acctHint, ",") {
+			want := strings.TrimSpace(token)
+			if want == "" {
+				continue
+			}
+			for _, acc := range accts {
+				if acc.State != client.AccountActive {
+					continue
+				}
+				if strings.EqualFold(acc.Name, want) || strings.EqualFold(acc.ID, want) {
+					return acc, true
+				}
+			}
+		}
+	}
+	sf := ""
+	if j != nil {
+		sf = strings.TrimSpace(j.Storefront)
+	}
+	if sf != "" {
+		for _, pred := range []func(client.Account) bool{
+			func(acc client.Account) bool { return acc.DeviceLimitReached },
+			func(acc client.Account) bool { return acc.NeedsLogin },
+			func(client.Account) bool { return true },
+		} {
+			for _, acc := range accts {
+				if acc.State == client.AccountActive && strings.EqualFold(acc.Region, sf) && pred(acc) {
+					return acc, true
+				}
+			}
+		}
+	}
+	for _, pred := range []func(client.Account) bool{
+		func(acc client.Account) bool { return acc.DeviceLimitReached },
+		func(acc client.Account) bool { return acc.NeedsLogin },
+	} {
+		for _, acc := range accts {
+			if acc.State == client.AccountActive && pred(acc) {
+				return acc, true
+			}
+		}
+	}
+	return client.Account{}, false
+}
 
 // accountList is the wrapper's accounts, the default first: each with its
 // state, its library sync and Apple library switches, and in its menu Make
@@ -116,6 +180,41 @@ func (a *App) accountList(k *Tokens, canToggleAdd func() bool) {
 					a.accountListRow(k, id, func() bool {
 						return canToggleAdd() && !isAdding()
 					})
+				})
+			})
+			ui.DynamicOn(func() string {
+				_ = a.sig.rev.Get()
+				var hasNeedsLogin bool
+				for _, acc := range a.Store.Server.Accounts {
+					if acc.State != client.AccountActive {
+						continue
+					}
+					if acc.DeviceLimitReached {
+						return "device_limit"
+					}
+					if acc.NeedsLogin {
+						hasNeedsLogin = true
+					}
+				}
+				if hasNeedsLogin {
+					return "needs_login"
+				}
+				return ""
+			}, func(kind string) {
+				if kind == "" {
+					return
+				}
+				msg := locales.AccountNoticeNeedsLogin()
+				if kind == "device_limit" {
+					msg = locales.AccountNoticeDeviceLimit()
+				}
+				ui.Row().Key("account-issue-hint").Style(
+					style.Width(style.Fill), style.Padding(10, 0), style.Gap(8),
+					style.Align(style.Center),
+					style.BorderColor(k.Line), style.BorderWidth(1, 0, 0, 0),
+				).Children(func() {
+					ui.Icon(icWarn).Style(style.FontSize(14), style.TextColor(k.Warn), style.NoShrink(true))
+					ui.Text(msg).Style(style.FontSize(12), style.TextColor(k.Muted), style.LineHeight(1.45), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 				})
 			})
 		})
@@ -235,6 +334,8 @@ func (a *App) accountListRow(k *Tokens, id string, canAdd func() bool) {
 			switch {
 			case acc.State != client.AccountActive:
 				dot, state, fg = k.Faint, locales.AccountStatusMissing(), k.Muted
+			case acc.DeviceLimitReached:
+				dot, state = k.Warn, locales.AccountStatusDeviceLimit()
 			case acc.NeedsLogin:
 				dot, state = k.Warn, locales.AccountStatusNeedsLogin()
 			}
@@ -310,6 +411,19 @@ func (a *App) accountListRow(k *Tokens, id string, canAdd func() bool) {
 				if st := s.AccountSubs[id]; st.Sub != nil && st.Sub.ExpiresAt != nil {
 					c.Tooltip(locales.AccountSubExpiresTip(st.Sub.ExpiresAt.Local().Format("2006-01-02")))
 				}
+			})
+			ui.Show(func() bool {
+				acc, _ := lookup()
+				return acc.State == client.AccountActive && (acc.DeviceLimitReached || acc.NeedsLogin)
+			}, func() {
+				button(k, buttonPlain, locales.AccountManageDevices(), nil).Label(func() string {
+					acc, _ := lookup()
+					return locales.AccountManageDevicesFor(accountLabel(acc))
+				}).OnClick(func() {
+					acc := ui.Untrack(func() client.Account { acc, _ := lookup(); return acc })
+					s.OpenDeviceSlots(id, accountLabel(acc), acc.Name)
+					a.Sync()
+				})
 			})
 			ui.Show(func() bool {
 				acc, _ := lookup()
