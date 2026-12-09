@@ -1,0 +1,208 @@
+package wrapper
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	"amdl/internal/config"
+
+	amcore "github.com/SyngUp/amcore-hiro-go"
+)
+
+func TestHybridAndRemoteWrapperRouting(t *testing.T) {
+	t.Parallel()
+	const wantToken = "wm-test-token"
+	aesKey := base64.RawStdEncoding.EncodeToString([]byte("0123456789abcdef"))
+	aesIV := base64.RawStdEncoding.EncodeToString([]byte("fedcba9876543210"))
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+wantToken {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="wrapper-manager-relay"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"code":-1,"msg":"invalid or missing API key"}`))
+			return
+		}
+		switch r.URL.Path {
+		case "/status":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0, "msg": "SUCCESS",
+				"data": map[string]any{
+					"ready":       true,
+					"clientCount": 12,
+					"degraded":    1,
+					"regions":     []string{"us", "gb", "jp"},
+					"capabilities": map[string]any{
+						"key":        true,
+						"keyFormats": []string{"aes128cbc", "x86"},
+					},
+				},
+			})
+		case "/m3u8":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0, "msg": "SUCCESS",
+				"data": map[string]any{"m3u8": "https://cdn.example/remote-master.m3u8"},
+			})
+		case "/key":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0, "msg": "SUCCESS",
+				"data": map[string]any{"arch": "aes128cbc", "key": aesKey, "iv": aesIV},
+			})
+		case "/lyrics":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0, "msg": "SUCCESS",
+				"data": map[string]any{"lyrics": "<tt>remote</tt>"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	stateDir := t.TempDir()
+	addrWithKey := strings.Replace(srv.URL, "http://", "http://"+wantToken+"@", 1)
+	c, err := Open(stateDir, OpenOptions{
+		KeyCacheDir: t.TempDir(),
+		Wrapper: config.WrapperConfig{
+			Address: addrWithKey,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer c.Close()
+
+	if !c.TokenSet() {
+		t.Fatal("expected TokenSet() == true from embedded userinfo URL")
+	}
+
+	ctx := context.Background()
+	st, err := c.Status(ctx)
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if !st.Ready || !st.LoggedIn || !st.LoginSupported {
+		t.Fatalf("unexpected status: %+v", st)
+	}
+	if !slices.Equal(st.Regions, []string{"us", "gb", "jp"}) {
+		t.Fatalf("regions = %v, want [us gb jp]", st.Regions)
+	}
+	if st.Remote == nil || !st.Remote.Configured || !st.Remote.Active || !st.Remote.Ready || !st.Remote.CompactKey {
+		t.Fatalf("unexpected remote block: %+v", st.Remote)
+	}
+	if strings.Contains(st.Remote.Address, wantToken) {
+		t.Fatalf("Remote.Address leaked token: %q", st.Remote.Address)
+	}
+
+	// Covered region ("gb") routes to remote wrapper for M3U8, Key, Lyrics.
+	gbCtx := amcore.WithAccount(ctx, "gb")
+	if m3u8, err := c.M3U8(gbCtx, "123"); err != nil || m3u8 != "https://cdn.example/remote-master.m3u8" {
+		t.Fatalf("M3U8(gb) = (%q, %v)", m3u8, err)
+	}
+	if dec, err := c.Key(gbCtx, "123", "skd://itunes.apple.com/p123/c6"); err != nil || dec == nil {
+		t.Fatalf("Key(gb) = (%v, %v)", dec, err)
+	}
+	if lyr, err := c.Lyrics(gbCtx, "123", LyricsRequestOptions{Syllable: true}); err != nil || lyr != "<tt>remote</tt>" {
+		t.Fatalf("Lyrics(gb) = (%q, %v)", lyr, err)
+	}
+
+	// Clearing address at runtime disables remote routing cleanly.
+	if err := c.ConfigureRemote(config.WrapperConfig{}); err != nil {
+		t.Fatalf("ConfigureRemote(empty): %v", err)
+	}
+	stLocal, err := c.Status(ctx)
+	if err != nil {
+		t.Fatalf("Status(local): %v", err)
+	}
+	if stLocal.LoggedIn || len(stLocal.Regions) != 0 || stLocal.Remote != nil {
+		t.Fatalf("unexpected local status: %+v", stLocal)
+	}
+
+	// Configuring a bad token surfaces the error in Status.Remote.Error and ProbeRemote returns ErrUnauthorized.
+	if _, err := ProbeRemote(ctx, config.WrapperConfig{
+		Address: srv.URL,
+		Token:   "wrong-token",
+	}); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("ProbeRemote(bad token) err = %v, want ErrUnauthorized", err)
+	}
+}
+
+func TestHybridRoutesRemoteRegionsFirstAndLocalForUncovered(t *testing.T) {
+	t.Parallel()
+
+	var statusCalls, m3u8Calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/status":
+			statusCalls++
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0, "msg": "SUCCESS",
+				"data": map[string]any{
+					"ready":   true,
+					"regions": []string{"us", "jp"},
+				},
+			})
+		case "/m3u8":
+			m3u8Calls++
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0, "msg": "SUCCESS",
+				"data": map[string]any{"m3u8": "https://cdn.example/remote-priority.m3u8"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// Build a Client with a remote covering [us, jp] and NO prior Status() call
+	// to verify lazy region probing + remote-first routing on covered regions.
+	c, err := Open(t.TempDir(), OpenOptions{
+		KeyCacheDir: t.TempDir(),
+		Wrapper: config.WrapperConfig{
+			Address: srv.URL,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer c.Close()
+
+	ctx := context.Background()
+
+	// Remote covers "us" -> UsesRemoteFor("us") triggers one lazy probe and routes remote.
+	usCtx := amcore.WithAccount(ctx, "us")
+	if !c.UsesRemoteFor(usCtx) {
+		t.Fatal("expected UsesRemoteFor(us) == true when remote covers us")
+	}
+	if statusCalls != 1 {
+		t.Fatalf("lazy status probe calls = %d, want 1", statusCalls)
+	}
+	if m3u8, err := c.M3U8(usCtx, "999"); err != nil || m3u8 != "https://cdn.example/remote-priority.m3u8" {
+		t.Fatalf("M3U8(us) = (%q, %v)", m3u8, err)
+	}
+	if m3u8Calls != 1 {
+		t.Fatalf("remote M3U8 calls = %d, want 1", m3u8Calls)
+	}
+
+	// Verify remoteCovers directly for covered vs uncovered regions.
+	if !c.remoteCovers("US") || !c.remoteCovers("jp") {
+		t.Fatal("expected remoteCovers(US) and remoteCovers(jp) to be true")
+	}
+	if c.remoteCovers("hk") {
+		t.Fatal("expected remoteCovers(hk) to be false")
+	}
+
+	// Clearing remote address stops routing to remote.
+	if err := c.ConfigureRemote(config.WrapperConfig{}); err != nil {
+		t.Fatalf("ConfigureRemote(empty): %v", err)
+	}
+	if c.UsesRemoteFor(usCtx) {
+		t.Fatal("expected UsesRemoteFor(us) == false after clearing wrapper.address")
+	}
+}

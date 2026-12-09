@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -128,11 +129,96 @@ func (a *App) sectionFields(k *Tokens, id string) {
 				label(k, fieldGroupLabel(g)).Style(style.Padding(6, 0, 0, 0))
 			}
 			ui.Column().Key("fields-"+g).Style(style.Padding(4, padCard), style.Radius(radiusCard), style.Background(k.Raise)).Dividers(style.Rule{Width: 1, Color: k.Line}).Children(func() {
+				if g == "Remote wrapper" {
+					a.remoteWrapperStatusRow(k)
+				}
 				for _, f := range in {
 					a.fieldRow(k, f)
 				}
 			})
 		}
+	})
+}
+
+func (a *App) remoteWrapperStatusRow(k *Tokens) {
+	type rwStatusKey struct {
+		show        bool
+		active      bool
+		ready       bool
+		address     string
+		regionsText string
+		regionCount int
+		clientCount int
+		degraded    int
+		compactKey  bool
+		errText     string
+	}
+	ui.DynamicOn(func() rwStatusKey {
+		_ = a.sig.rev.Get()
+		w := a.Store.Server.Wrapper
+		if w == nil || w.Remote == nil || !w.Remote.Configured {
+			return rwStatusKey{}
+		}
+		r := w.Remote
+		regions := make([]string, 0, len(r.Regions))
+		for _, reg := range r.Regions {
+			if reg != "" {
+				regions = append(regions, strings.ToUpper(reg))
+			}
+		}
+		preview := ""
+		if len(regions) > 8 {
+			preview = strings.Join(regions[:8], ", ") + "…"
+		} else if len(regions) > 0 {
+			preview = strings.Join(regions, ", ")
+		}
+		return rwStatusKey{
+			show:        true,
+			active:      r.Active,
+			ready:       r.Ready,
+			address:     r.Address,
+			regionsText: preview,
+			regionCount: len(regions),
+			clientCount: r.ClientCount,
+			degraded:    r.Degraded,
+			compactKey:  r.CompactKey,
+			errText:     r.Error,
+		}
+	}, func(rk rwStatusKey) {
+		if !rk.show {
+			return
+		}
+		ui.Column().Key("remote-wrapper-status").Style(style.Padding(12, 0, 12, 0), style.Gap(6)).Children(func() {
+			ui.Row().Style(style.Gap(10), style.Align(style.Center), style.Wrap(true)).Children(func() {
+				switch {
+				case !rk.active:
+					pill(k, pillWarn, icPause, locales.RemoteWrapperPaused())
+				case rk.ready:
+					pill(k, pillOK, icCheck, locales.RemoteWrapperConnected())
+				default:
+					pill(k, pillBad, icCross, locales.RemoteWrapperUnavailable())
+				}
+				if rk.address != "" {
+					mono(rk.address, 12).Style(style.TextColor(k.Fg), style.SingleLine(true), style.Ellipsis("…"))
+				}
+				if rk.compactKey {
+					chip(k, "aes128cbc", k.OK)
+				}
+				if rk.clientCount > 0 {
+					chip(k, locales.RemoteWrapperNodes(rk.clientCount, rk.degraded), style.Color{})
+				}
+			})
+			switch {
+			case rk.active && !rk.ready && rk.errText != "":
+				ui.Text(rk.errText).Style(style.FontSize(11.5), style.TextColor(k.Bad), style.LineHeight(1.45))
+			case rk.regionCount > 0:
+				summary := locales.RemoteWrapperRegionsCount(rk.regionCount)
+				if rk.regionsText != "" {
+					summary += " · " + rk.regionsText
+				}
+				ui.Text(summary).Style(style.FontSize(11.5), style.TextColor(k.Muted), style.LineHeight(1.45), style.SingleLine(true), style.Ellipsis("…"))
+			}
+		})
 	})
 }
 

@@ -131,11 +131,12 @@ func (a *App) accountSession(k *Tokens) {
 		if listed {
 			return loginCardNone
 		}
-		unlisted := w.LoggedIn && w.LoginSupported
+		remoteActive := w.Remote != nil && w.Remote.Active && w.Remote.Ready
+		unlisted := w.LoggedIn && w.LoginSupported && !remoteActive
 		switch {
 		case l.LoginID != "":
 			return loginCardCode
-		case st.signIn:
+		case st.signIn || (remoteActive && w.LoginSupported):
 			return loginCardCreds
 		case unlisted:
 			return loginCardSignedIn

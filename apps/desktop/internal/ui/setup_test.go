@@ -49,7 +49,7 @@ func TestNativeStandaloneSetupShowsAccountAndFolderOnly(t *testing.T) {
 	if !tt.HasText("Open AMDL") || !tt.HasText("me@icloud.com") {
 		t.Fatalf("signed-in standalone setup missing Open AMDL or account: %q", tt.Texts())
 	}
-	if !tt.HasText("Connect to a LAN or remote server…") {
+	if !tt.HasText("Connect to remote AMDL server") {
 		t.Fatalf("standalone setup missing subtle remote link: %q", tt.Texts())
 	}
 }
@@ -61,10 +61,38 @@ func TestOpenSetupEmptyDefaultsToLocalWithRemoteFootnote(t *testing.T) {
 	if a.su.mode != mode.Standalone {
 		t.Fatalf("default setup mode = %q, want standalone", a.su.mode)
 	}
-	if err := tt.Click("Connect to a LAN or remote server…"); err != nil {
+	if err := tt.Click("Connect to remote AMDL server"); err != nil {
 		t.Fatalf("click remote footnote: %v", err)
 	}
 	if a.su.mode != mode.Remote {
 		t.Fatalf("after clicking remote footnote mode = %q, want remote", a.su.mode)
+	}
+}
+
+func TestSetupRemoteWrapperCardToggle(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	s := mode.DefaultSettings()
+	s.Mode = mode.Standalone
+	a, _, tt, _, _ := setupApp(t, s, mode.Standalone)
+	a.Store.Server.Wrapper = &client.WrapperStatus{Ready: true, LoggedIn: false, LoginSupported: true}
+	a.Sync()
+	tt.Frame()
+	if !tt.HasText("Add decrypt-only remote wrapper") {
+		t.Fatalf("credentials card missing remote wrapper toggle: %q", tt.Texts())
+	}
+	if err := tt.Click("Add decrypt-only remote wrapper"); err != nil {
+		t.Fatalf("click remote wrapper toggle: %v", err)
+	}
+	tt.Frame()
+	if !a.su.remoteWrapperMode || !tt.HasText("Connect Remote Wrapper") || !tt.HasText("Sign in with Apple ID instead") {
+		t.Fatalf("remote wrapper card not shown: mode=%v texts=%q", a.su.remoteWrapperMode, tt.Texts())
+	}
+	if err := tt.Click("Sign in with Apple ID instead"); err != nil {
+		t.Fatalf("click back to Apple ID: %v", err)
+	}
+	tt.Frame()
+	if a.su.remoteWrapperMode {
+		t.Fatalf("expected remoteWrapperMode=false after back click")
 	}
 }

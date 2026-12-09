@@ -57,11 +57,10 @@ func TestSettingsFieldsCoverRuntimeConfig(t *testing.T) {
 		}
 		shown[f.key] = true
 	}
-	// The Connection section sets the wrapper's address with the app's own
-	// settings. Internal/developer tuning keys remain configurable in
+	// Internal/developer tuning keys remain configurable in
 	// config.yaml / CLI / API but are intentionally hidden from the UI.
 	for _, hidden := range []string{
-		"wrapper.address",
+		"wrapper.timeout_seconds",
 		"catalog.token_cache_ttl_hours",
 		"download.progress_event_interval_ms",
 		"download.radio_duration_seconds",
@@ -665,5 +664,42 @@ func TestSelectPopupFocusedCheckedOptionKeepsReadableContrast(t *testing.T) {
 				t.Fatalf("%s: focused unchecked option background is %v, want Accent %v", tc.name, bgFocused, tc.k.Accent)
 			}
 		})
+	}
+}
+
+func TestAccountSettingsRemoteWrapperModes(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.GoSettings("account")
+	a.Store.Server.Read = time.Now()
+	a.Store.Server.Accounts = []client.Account{}
+	a.Store.Server.Wrapper = &client.WrapperStatus{
+		Ready:          true,
+		LoggedIn:       true,
+		LoginSupported: false,
+		Regions:        []string{"us", "jp", "cn"},
+		Remote: &client.RemoteWrapperStatus{
+			Configured:  true,
+			Active:      true,
+			Address:     "https://wrapper.example.com",
+			Ready:       true,
+			Regions:     []string{"us", "jp", "cn"},
+			ClientCount: 28,
+			Degraded:    5,
+			CompactKey:  true,
+		},
+	}
+	a.Store.Config.Values = map[string]any{
+		"catalog": map[string]any{"default_storefront": "cn", "language": ""},
+		"wrapper": map[string]any{"address": "https://wrapper.example.com", "token": "..."},
+	}
+	tt := ui.NewTester(a.View, 1280, 1400)
+	tt.Frame()
+	if !tt.HasText("https://wrapper.example.com") || !tt.HasText("Connected") || !tt.HasText("aes128cbc") {
+		t.Fatalf("remote wrapper status missing: %q", tt.Texts())
+	}
+	if tt.HasText("Log out…") || tt.HasText("Apple ID") {
+		t.Fatalf("remote-only mode should not show local Apple ID login/logout: %q", tt.Texts())
 	}
 }

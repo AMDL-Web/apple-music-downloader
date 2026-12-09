@@ -101,9 +101,16 @@ func (cf *Config) ClearProbe(key string) {
 	delete(cf.Probes, key)
 }
 
-// TestNetwork probes connectivity for a candidate catalog_proxy or
-// media_cdn_ip value via POST /api/v1/config/test-network without saving it.
+// TestNetwork probes connectivity for a candidate catalog_proxy,
+// media_cdn_ip, or remote_wrapper value via POST /api/v1/config/test-network
+// without saving it.
 func (s *Store) TestNetwork(key, target, value string) {
+	s.TestNetworkWithToken(key, target, value, "")
+}
+
+// TestNetworkWithToken probes connectivity with an optional token (used by
+// target == "remote_wrapper" when testing an unsaved Bearer token).
+func (s *Store) TestNetworkWithToken(key, target, value, token string) {
 	cf := &s.Config
 	if s.client == nil {
 		return
@@ -121,10 +128,14 @@ func (s *Store) TestNetwork(key, target, value string) {
 			Detail    string `json:"detail"`
 			Error     string `json:"error"`
 		}
-		raw, err := c.WithTimeout(20*time.Second).Call(ctx, http.MethodPost, "/api/v1/config/test-network", nil, map[string]any{
+		reqBody := map[string]any{
 			"target": target,
 			"value":  value,
-		})
+		}
+		if token != "" {
+			reqBody["token"] = token
+		}
+		raw, err := c.WithTimeout(20*time.Second).Call(ctx, http.MethodPost, "/api/v1/config/test-network", nil, reqBody)
 		if err == nil {
 			err = json.Unmarshal(raw, &ans)
 		}
@@ -150,6 +161,58 @@ func (s *Store) TestNetwork(key, target, value string) {
 				Err:       ans.Error,
 				Value:     value,
 				seq:       seq,
+			}
+		})
+	}()
+}
+
+// SetRemoteWrapper saves wrapper.address and optional wrapper.token in a single
+// atomic PUT /api/v1/config call and refreshes server status immediately.
+func (s *Store) SetRemoteWrapper(address, token string, done func(err string)) {
+	cf := &s.Config
+	if s.client == nil {
+		if done != nil {
+			done("not connected")
+		}
+		return
+	}
+	if cf.Saving == nil {
+		cf.Saving, cf.Failed, cf.Refused, cf.pending, cf.sent = map[string]bool{}, map[string]string{}, map[string]any{}, map[string]any{}, map[string]time.Time{}
+	}
+	patch := map[string]any{
+		"address": address,
+	}
+	if token != "" {
+		patch["token"] = token
+	}
+	cf.Saving["wrapper.address"] = true
+	cf.sent["wrapper.address"] = s.now()
+	cf.ForgetRefusal("wrapper.address")
+	cf.ForgetRefusal("wrapper.token")
+	c, ctx := s.client, s.ctx
+	go func() {
+		var ans configAnswer
+		raw, err := c.Call(ctx, http.MethodPut, "/api/v1/config", nil, map[string]any{"wrapper": patch})
+		if err == nil {
+			err = json.Unmarshal(raw, &ans)
+		}
+		s.postIf(ctx, func() {
+			delete(cf.Saving, "wrapper.address")
+			delete(cf.sent, "wrapper.address")
+			if err != nil {
+				reason := Reason(err)
+				cf.Failed["wrapper.address"] = reason
+				if done != nil {
+					done(reason)
+				}
+				return
+			}
+			cf.Values, cf.Persisted, cf.PendingRestart = ans.Config, ans.Persisted, ans.PendingRestart
+			cf.edits++
+			s.refreshServer()
+			s.WatchServer()
+			if done != nil {
+				done("")
 			}
 		})
 	}()

@@ -39,12 +39,29 @@ type setupForm struct {
 	serverFrom time.Time
 	login      loginForm
 
+	// remoteWrapperMode flips the sign-in card in place to connect a remote
+	// wrapper (wrapper-lite, native-lite, or multi-region relay) instead of
+	// signing into a local Apple ID.
+	remoteWrapperMode bool
+	rwAddr            string
+	rwToken           string
+	rwSaving          bool
+	rwErr             string
+
 	serverAddrSig *ui.Signal[string]
+	rwAddrSig     *ui.Signal[string]
+	rwTokenSig    *ui.Signal[string]
 }
 
 func (f *setupForm) ensureSignals() {
 	if f.serverAddrSig == nil {
 		f.serverAddrSig = ui.NewSignal(f.serverAddr)
+	}
+	if f.rwAddrSig == nil {
+		f.rwAddrSig = ui.NewSignal(f.rwAddr)
+	}
+	if f.rwTokenSig == nil {
+		f.rwTokenSig = ui.NewSignal(f.rwToken)
 	}
 	f.login.ensureSignals()
 }
@@ -52,6 +69,8 @@ func (f *setupForm) ensureSignals() {
 func (f *setupForm) syncSignals() {
 	f.ensureSignals()
 	f.serverAddrSig.Set(f.serverAddr)
+	f.rwAddrSig.Set(f.rwAddr)
+	f.rwTokenSig.Set(f.rwToken)
 	f.login.syncSignals()
 }
 
@@ -228,8 +247,9 @@ func setupInfoRow(k *Tokens, key string, ic *ui.SVG, wellBg, icColor style.Color
 }
 
 // setupModeFootnote keeps local standalone setup as the primary flow and
-// offers remote server connection (or returning to local mode) as a quiet
-// small-text link underneath.
+// groups secondary remote options (decrypt-only remote wrapper when on the
+// credentials step, plus connecting to a remote AMDL server) in one quiet
+// centered row underneath.
 func (a *App) setupModeFootnote(k *Tokens, current mode.Kind) {
 	f := &a.su
 	if current == mode.Remote && a.Demo {
@@ -241,17 +261,36 @@ func (a *App) setupModeFootnote(k *Tokens, current mode.Kind) {
 		target = mode.Standalone
 		text = locales.SetupUseLocalLink()
 	}
-	ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Padding(4, 0, 0, 0)).Children(func() {
-		ui.ButtonBase().Key("setup-switch-"+string(target)).Label(text).Style(
-			style.Padding(4, 8), style.Radius(radiusControl), style.Cursor(style.CursorPointer),
-			style.Hover(style.Background(k.Raise)),
-		).OnClick(func() {
-			if f.mode != target {
-				f.mode = target
-				a.Sync()
+	ui.DynamicOn(func() bool {
+		_ = a.sig.rev.Get()
+		return current == mode.Standalone && a.setupAccountMode() == setupAccountCredentials && !f.remoteWrapperMode
+	}, func(showWrapperLink bool) {
+		ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Align(style.Center), style.Gap(6), style.Wrap(true), style.Padding(4, 0, 0, 0)).Children(func() {
+			if showWrapperLink {
+				rwText := locales.SetupUseRemoteWrapperLink()
+				ui.ButtonBase().Key("setup-use-remote-wrapper").Label(rwText).Style(
+					style.Padding(4, 8), style.Radius(radiusControl), style.Cursor(style.CursorPointer),
+					style.Hover(style.Background(k.Raise)),
+				).OnClick(func() {
+					f.remoteWrapperMode = true
+					f.rwErr = ""
+					a.Sync()
+				}).Children(func() {
+					ui.Text(rwText).Style(style.FontSize(12), style.TextColor(k.Faint))
+				})
+				ui.Text("·").Style(style.FontSize(12), style.TextColor(k.Faint))
 			}
-		}).Children(func() {
-			ui.Text(text).Style(style.FontSize(12), style.TextColor(k.Faint))
+			ui.ButtonBase().Key("setup-switch-"+string(target)).Label(text).Style(
+				style.Padding(4, 8), style.Radius(radiusControl), style.Cursor(style.CursorPointer),
+				style.Hover(style.Background(k.Raise)),
+			).OnClick(func() {
+				if f.mode != target {
+					f.mode = target
+					a.Sync()
+				}
+			}).Children(func() {
+				ui.Text(text).Style(style.FontSize(12), style.TextColor(k.Faint))
+			})
 		})
 	})
 }

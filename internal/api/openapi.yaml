@@ -389,10 +389,13 @@ paths:
               properties:
                 target:
                   type: string
-                  enum: [catalog_proxy, media_cdn_ip]
+                  enum: [catalog_proxy, media_cdn_ip, remote_wrapper]
                 value:
                   type: string
-                  description: Candidate proxy URL or IP address; empty tests the default route.
+                  description: Candidate proxy URL, CDN IP address, or remote wrapper base URL.
+                token:
+                  type: string
+                  description: Optional Bearer token for remote_wrapper probes ("..." reuses the saved token).
       responses:
         '200':
           description: Probe outcome (connectivity failures still answer 200 with succeeded false).
@@ -3645,15 +3648,39 @@ components:
         login_supported:
           type: boolean
           description: >-
-            Whether POST /wrapper/login and POST /wrapper/logout are supported
-            (always true for the in-process native engine).
+            Whether POST /wrapper/login and POST /wrapper/logout are supported.
+        remote:
+          $ref: '#/components/schemas/RemoteWrapperStatus'
         managed:
           $ref: '#/components/schemas/ManagedWrapper'
         token_set:
           type: boolean
           description: >-
-            Legacy field retained for contract compatibility (always false in
-            the pure-Go native engine).
+            Whether wrapper.token is configured for a remote wrapper.
+    RemoteWrapperStatus:
+      type: object
+      required: [configured, active, ready, regions]
+      properties:
+        configured:
+          type: boolean
+        active:
+          type: boolean
+        address:
+          type: string
+        ready:
+          type: boolean
+        regions:
+          type: array
+          items:
+            type: string
+        client_count:
+          type: integer
+        degraded:
+          type: integer
+        compact_key:
+          type: boolean
+        error:
+          type: string
     ManagedWrapper:
       type: object
       description: >-
@@ -4483,6 +4510,25 @@ components:
         a PUT may submit only the fields to change, and omitted fields keep their
         current values.
       properties:
+        wrapper:
+          type: object
+          properties:
+            address:
+              type: string
+              description: >-
+                Optional decrypt-only remote wrapper base URL (http:// or https://).
+                Storefronts covered by the remote wrapper route directly to it;
+                uncovered storefronts use local Apple IDs. Embedded userinfo such as
+                https://<key>@wrapper.example.com is extracted into wrapper.token on save.
+            token:
+              type: string
+              description: >-
+                Optional Bearer API key sent on remote wrapper requests.
+            timeout_seconds:
+              type: integer
+              minimum: 0
+              maximum: 600
+              description: Per-request timeout in seconds for remote wrapper HTTP calls (0 defaults to 30).
         catalog:
           type: object
           properties:

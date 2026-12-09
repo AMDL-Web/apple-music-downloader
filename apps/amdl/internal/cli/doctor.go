@@ -122,6 +122,9 @@ func (e *env) serverCheck(dirs local.Dirs) (check, *check) {
 		}
 	default:
 		c.Detail["wrapper_ready"], c.Detail["wrapper_logged_in"], c.Detail["regions"] = w.Ready, w.LoggedIn, w.Regions
+		if w.Remote != nil && w.Remote.Configured {
+			c.Detail["remote_wrapper"] = w.Remote
+		}
 		if sys.Simulate {
 			break
 		}

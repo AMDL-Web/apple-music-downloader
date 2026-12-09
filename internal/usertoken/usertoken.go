@@ -115,10 +115,11 @@ type Provider struct {
 	read func(accountID string) (string, error)
 	now  func() time.Time
 
-	mu       sync.Mutex
-	native   *NativeSource
-	accounts []Account
-	slots    map[string]*nativeSlot
+	mu           sync.Mutex
+	native       *NativeSource
+	accounts     []Account
+	extraRegions map[string]bool
+	slots        map[string]*nativeSlot
 
 	// manualDir and manual are the tokens the user gave (manual.go); manual
 	// is nil until LoadManual.
@@ -306,9 +307,42 @@ func (p *Provider) DefaultRegion() string {
 	return p.defaultLocked().Region
 }
 
-// Serves reports whether an active account has storefront as its region.
+// SetExtraRegions records additional storefronts served by an active remote
+// wrapper (such as a multi-region relay without per-account instances) so
+// Serves recognizes them without synthesizing personal account rows.
+func (p *Provider) SetExtraRegions(regions []string) {
+	if p == nil {
+		return
+	}
+	next := make(map[string]bool, len(regions))
+	for _, r := range regions {
+		r = strings.ToLower(strings.TrimSpace(r))
+		if r != "" {
+			next[r] = true
+		}
+	}
+	p.mu.Lock()
+	p.extraRegions = next
+	p.mu.Unlock()
+}
+
+// Serves reports whether an active account or active remote wrapper serves
+// storefront.
 func (p *Provider) Serves(storefront string) bool {
-	return p.accountFor(storefront) != ""
+	if p.accountFor(storefront) != "" {
+		return true
+	}
+	if p == nil {
+		return false
+	}
+	storefront = strings.ToLower(strings.TrimSpace(storefront))
+	if storefront == "" {
+		return false
+	}
+	p.mu.Lock()
+	ok := p.extraRegions[storefront]
+	p.mu.Unlock()
+	return ok
 }
 
 // accountFor is the active account of storefront with the lowest position,

@@ -34,11 +34,8 @@ var retiredKeys = map[string]string{
 	"download.force_overwrite":      "records decide what downloads; download.overwrite_existing replaces a file already at a track's path, and Reset downloads a record again",
 	"download.integrity_mode":       "amdl verifies all audio codecs in pure Go when download.check_integrity is enabled",
 	"tools.ffmpeg":                  "amdl muxes and verifies all audio codecs in pure Go and no longer uses ffmpeg",
-	"wrapper.data_dir":              "amdl now runs Apple Music natively in-process",
-	"wrapper.address":               "amdl now runs Apple Music natively in-process without an external wrapper",
-	"wrapper.token":                 "amdl now runs Apple Music natively in-process without an external wrapper",
-	"wrapper.timeout_seconds":       "amdl now runs Apple Music natively in-process without an external wrapper",
-	"wrapper.login_timeout_seconds": "amdl now runs Apple Music natively in-process without an external wrapper",
+	"wrapper.data_dir":              "amdl now runs Apple Music natively in-process; remote wrappers are configured via wrapper.address",
+	"wrapper.login_timeout_seconds": "remote wrapper compatibility no longer performs remote account login",
 	"catalog.media_user_token":      "amdl reads each account's media-user-token natively in-process",
 }
 
@@ -47,8 +44,7 @@ var retiredKeys = map[string]string{
 // section) or becomes empty once its retired keys are dropped, the section node
 // itself is removed so unknownKeys does not reject it.
 var retiredSections = map[string]bool{
-	"tools":   true,
-	"wrapper": true,
+	"tools": true,
 }
 
 // RetiredKey is a retired key found in a config file and what replaces it.

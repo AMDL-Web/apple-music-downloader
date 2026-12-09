@@ -203,19 +203,19 @@ func TrackALACDamageUntouchedNotePlain(count int) string {
 
 func SetupUseRemoteLink() string {
 	return pickLang(
-		"Connect to a LAN or remote server…",
-		"连接局域网或远程服务器…",
-		"連接區域網路或遠端伺服器…",
-		"LAN・リモートサーバーに接続…",
+		"Connect to remote AMDL server",
+		"连接远程 AMDL 服务端",
+		"連接遠端 AMDL 伺服器",
+		"リモート AMDL サーバーに接続",
 	)
 }
 
 func SetupUseLocalLink() string {
 	return pickLang(
-		"← Set up on this computer instead",
-		"← 返回在本机运行",
-		"← 返回在本機執行",
-		"← このパソコンでセットアップする",
+		"Set up on this computer instead",
+		"返回在本机运行",
+		"返回在本機執行",
+		"このパソコンでセットアップする",
 	)
 }
 
@@ -278,4 +278,102 @@ func SetupStartAccountHint() string {
 		"點擊下方啟動後即可直接登入你的 Apple ID。",
 		"起動後すぐに Apple ID でサインインできます。",
 	)
+}
+
+func FieldGroupRemoteWrapper() string {
+	return pickLang("Remote wrapper (decryption backend)", "远程 Wrapper（解密后端）", "遠端 Wrapper（解密後端）", "リモート Wrapper（復号バックエンド）")
+}
+
+func FieldWrapperAddressLabel() string {
+	return pickLang("Remote wrapper URL", "远程 Wrapper 地址", "遠端 Wrapper 位址", "リモート Wrapper URL")
+}
+
+func FieldRemoteWrapperTokenLabel() string {
+	return pickLang("Access token", "访问密钥（Token）", "存取金鑰（Token）", "アクセストークン")
+}
+
+func RemoteWrapperConnected() string {
+	return pickLang("Connected", "已连接", "已連線", "接続済み")
+}
+
+func RemoteWrapperPaused() string {
+	return pickLang("Paused", "已暂停", "已暫停", "一時停止")
+}
+
+func RemoteWrapperUnavailable() string {
+	return pickLang("Unavailable", "不可用", "無法連線", "利用不可")
+}
+
+func RemoteWrapperNotConfigured() string {
+	return pickLang("Not configured", "未配置", "未設定", "未設定")
+}
+
+func RemoteWrapperRegionsCount(n int) string {
+	if n == 1 {
+		return pickLang("1 region", "1 个区域", "1 個區域", "1 地域")
+	}
+	return fmt.Sprintf(pickLang("%d regions", "%d 个区域", "%d 個區域", "%d 地域"), n)
+}
+
+func RemoteWrapperExtraRegions(n int) string {
+	return fmt.Sprintf(pickLang("+ %d remote regions", "+ %d 个远程区域", "+ %d 個遠端區域", "+ リモート %d 地域"), n)
+}
+
+func RemoteWrapperNodes(total, degraded int) string {
+	if degraded > 0 {
+		return fmt.Sprintf(pickLang("%d nodes (%d degraded)", "%d 节点（%d 降级）", "%d 節點（%d 降級）", "%d ノード（%d 低下）"), total, degraded)
+	}
+	return fmt.Sprintf(pickLang("%d nodes", "%d 节点", "%d 節點", "%d ノード"), total)
+}
+
+func SetupUseRemoteWrapperLink() string {
+	return pickLang(
+		"Add decrypt-only remote wrapper",
+		"添加仅解密远程 Wrapper",
+		"新增僅解密遠端 Wrapper",
+		"復号専用リモート Wrapper を追加",
+	)
+}
+
+func SetupBackToAppleIDLink() string {
+	return pickLang(
+		"Sign in with Apple ID instead",
+		"返回使用 Apple ID 登录",
+		"返回使用 Apple ID 登入",
+		"Apple ID サインインに戻る",
+	)
+}
+
+func SetupRemoteWrapperTitle() string {
+	return pickLang("Connect Remote Wrapper", "连接远程 Wrapper", "連線至遠端 Wrapper", "リモート Wrapper に接続")
+}
+
+func SetupRemoteWrapperSubtitle() string {
+	return pickLang(
+		"Use a remote wrapper-lite, native-lite, or multi-region relay as your decryption backend.",
+		"将远程 wrapper-lite、native-lite 或多区中继作为解密后端，无需在本机登录 Apple ID。",
+		"將遠端 wrapper-lite、native-lite 或多區中繼作為解密後端，無需在本機登入 Apple ID。",
+		"wrapper-lite・native-lite・マルチーズリレーを復号バックエンドとして使用します。",
+	)
+}
+
+func SetupRemoteWrapperTokenPlaceholder() string {
+	return pickLang("Access token (optional, or embed in URL)", "访问密钥（可选，或直接写在 URL 中）", "存取金鑰（選填，或直接寫在 URL 中）", "アクセストークン（任意・URL 埋込可）")
+}
+
+func SetupReadyRemoteWrapperSubtitle() string {
+	return pickLang(
+		"Your remote decryption backend and downloads folder are ready.",
+		"你的远程解密后端与下载目录均已配置妥当。",
+		"你的遠端解密後端與下載目錄皆已設定完成。",
+		"リモート復号バックエンドと保存先フォルダの準備ができています。",
+	)
+}
+
+func ActionConnect() string {
+	return pickLang("Connect", "连接并继续", "連線並繼續", "接続して続行")
+}
+
+func ActionConnecting() string {
+	return pickLang("Connecting…", "连接中…", "連線中…", "接続中…")
 }

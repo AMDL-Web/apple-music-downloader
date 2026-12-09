@@ -56,6 +56,21 @@ logging:
   # Saved through PUT /api/v1/config (the console's Settings); applies after a restart (POST /api/v1/system/restart).
   buffer_size: 2000
 
+wrapper:
+  # Optional decrypt-only remote wrapper backend (SyngUp/wrapper wrapper-lite, multi-region relays, or
+  # AMDL-Web/native-lite). When address is set, storefronts covered by the remote wrapper always route directly
+  # to it (bypassing local Hiro); uncovered storefronts fall back to local Apple IDs. Empty disables remote routing.
+  # string URL: base URL ("http://host:port" or "https://host"), for example "https://wrapper.example.com" or
+  # "http://wrapper.lan:12340". Pasting a URL with embedded userinfo such as "https://<key>@wrapper.example.com"
+  # automatically extracts <key> into wrapper.token and redacts it from API views. Runtime-mutable; no restart.
+  address: ""
+  # string: optional Bearer API key sent as "Authorization: Bearer <token>" on every remote wrapper request.
+  # Runtime-mutable; no restart is required.
+  token: ""
+  # integer seconds: per-request HTTP timeout for remote wrapper calls (1-600; 0 uses default 30s).
+  # Runtime-mutable; no restart is required.
+  timeout_seconds: 30
+
 catalog:
   # string: Apple Music storefront code, for example "us", "cn", "jp", used only while no account is known (before
   # the first sign-in, or with no wrapper): the default account's region otherwise. GET /api/v1/search,

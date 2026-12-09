@@ -4,11 +4,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/logging"
+
+	amcore "github.com/SyngUp/amcore-hiro-go"
 )
 
 const (
@@ -148,9 +151,16 @@ func (d *Downloader) inProcessToken() string {
 	return d.mediaUserToken()
 }
 
+type remoteRoutingWrapper interface {
+	UsesRemoteFor(ctx context.Context) bool
+}
+
 // lyricsInProcess fetches songID's lyrics document from Apple. handled is
 // false when the wrapper should be asked instead.
 func (d *Downloader) lyricsInProcess(ctx context.Context, songID, language string, plainOnly bool) (doc string, handled bool, err error) {
+	if rr, ok := d.wrapper.(remoteRoutingWrapper); ok && rr.UsesRemoteFor(amcore.WithAccount(ctx, d.storefront)) {
+		return "", false, nil
+	}
 	token := d.inProcessToken()
 	if token == "" {
 		return "", false, nil
@@ -177,6 +187,11 @@ func (d *Downloader) lyricsInProcess(ctx context.Context, songID, language strin
 		d.noteWrapperFallback(ctx, "lyrics", songID, token, err)
 		return "", false, nil
 	case applemusic.IsNotFound(err), errors.Is(err, applemusic.ErrNoLyrics):
+		if d.storefront != "" && storefront != "" && !strings.EqualFold(storefront, d.storefront) {
+			// Local token belongs to a different storefront than this cross-region
+			// track (e.g. served via remote wrapper): let wrapper.Lyrics answer.
+			return "", false, nil
+		}
 		if d.lyricsTokens.trustMiss(token) {
 			return "", true, lyricsNotFoundError{err}
 		}

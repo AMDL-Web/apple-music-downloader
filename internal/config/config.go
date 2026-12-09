@@ -13,6 +13,7 @@ type Config struct {
 	Server   ServerConfig   `yaml:"server" json:"server"`
 	Database DatabaseConfig `yaml:"database" json:"database"`
 	Logging  LoggingConfig  `yaml:"logging" json:"logging"`
+	Wrapper  WrapperConfig  `yaml:"wrapper" json:"wrapper"`
 	Catalog  CatalogConfig  `yaml:"catalog" json:"catalog"`
 	Download DownloadConfig `yaml:"download" json:"download"`
 	Simulate SimulateConfig `yaml:"simulate" json:"simulate"`
@@ -81,6 +82,31 @@ type LoggingConfig struct {
 	Console    bool   `yaml:"console" json:"console"`
 	AccessLog  bool   `yaml:"access_log" json:"access_log"`
 	BufferSize int    `yaml:"buffer_size" json:"buffer_size"`
+}
+
+// WrapperConfig configures an optional decrypt-only remote wrapper backend
+// (SyngUp/wrapper wrapper-lite, multi-region relays, or AMDL-Web/native-lite).
+// When Address is non-empty, storefronts covered by the remote wrapper route
+// directly to it (bypassing local Hiro), while uncovered storefronts use local
+// Apple IDs. Empty Address runs purely in-process. All fields are
+// runtime-mutable and take effect immediately without a server restart.
+type WrapperConfig struct {
+	// Address is the remote wrapper base URL ("http://..." or "https://...").
+	// Embedded URL userinfo (such as "https://<key>@wrapper.example.com") is supported
+	// and automatically extracted into Bearer auth. Empty disables remote use.
+	Address string `yaml:"address" json:"address"`
+	// Token is an optional Bearer API key sent on every remote wrapper request.
+	Token string `yaml:"token" json:"token"`
+	// TimeoutSeconds bounds one remote wrapper HTTP request (defaults to 30).
+	TimeoutSeconds int `yaml:"timeout_seconds" json:"timeout_seconds"`
+}
+
+// Timeout bounds one remote wrapper HTTP request; values <= 0 fall back to 30s.
+func (c WrapperConfig) Timeout() time.Duration {
+	if c.TimeoutSeconds <= 0 {
+		return 30 * time.Second
+	}
+	return time.Duration(c.TimeoutSeconds) * time.Second
 }
 
 // CatalogConfig controls Apple Music catalog access: storefront and language,
@@ -256,6 +282,7 @@ func Default() Config {
 		Server:   ServerConfig{Listen: "127.0.0.1:18080"},
 		Database: DatabaseConfig{Path: "data/db/amdl.db"},
 		Logging:  LoggingConfig{Level: "info", Console: true, AccessLog: false, BufferSize: 2000},
+		Wrapper:  WrapperConfig{Address: "", Token: "", TimeoutSeconds: 30},
 		Catalog: CatalogConfig{
 			DefaultStorefront: "cn", Language: "",
 			MaxParallelRequests:  16,

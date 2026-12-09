@@ -2,6 +2,8 @@ package ui
 
 import (
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -68,22 +70,36 @@ func (a *App) setupLocal(k *Tokens) {
 		f.login.syncSignals()
 	}, nil)
 
-	ui.DynamicOn(func() setupAccountKind {
+	type setupLocalKey struct {
+		kind          setupAccountKind
+		remoteWrapper bool
+	}
+	ui.DynamicOn(func() setupLocalKey {
 		_ = a.sig.rev.Get()
-		return a.setupAccountMode()
-	}, func(kind setupAccountKind) {
+		k := a.setupAccountMode()
+		return setupLocalKey{
+			kind:          k,
+			remoteWrapper: k == setupAccountCredentials && f.remoteWrapperMode,
+		}
+	}, func(sk setupLocalKey) {
+		kind := sk.kind
 		title, sub := locales.SetupWelcomeTitle(), locales.SetupWelcomeSubtitle()
-		switch kind {
-		case setupAccountReady:
+		switch {
+		case kind == setupAccountReady:
 			title, sub = locales.SetupReadyTitle(), locales.SetupReadySubtitle()
-		case setupAccountCredentials, setupAccountCode, setupAccountStarting, setupAccountChecking, setupAccountStartErr:
+			if w := a.Store.Server.Wrapper; len(a.Store.Server.Accounts) == 0 && w != nil && w.Remote != nil && w.Remote.Active && w.Remote.Ready {
+				sub = locales.SetupReadyRemoteWrapperSubtitle()
+			}
+		case sk.remoteWrapper:
+			title, sub = locales.SetupRemoteWrapperTitle(), locales.SetupRemoteWrapperSubtitle()
+		case kind == setupAccountCredentials || kind == setupAccountCode || kind == setupAccountStarting || kind == setupAccountChecking || kind == setupAccountStartErr:
 			title, sub = locales.SetupSignInTitle(), locales.SetupSignInSubtitle()
 		}
 		a.setupHero(k, false, title, sub)
 
 		switch kind {
 		case setupAccountCredentials, setupAccountCode:
-			a.setupSignInCard(k, kind)
+			a.setupSignInCard(k, kind, sk.remoteWrapper)
 			a.setupFolderCard(k, a.localApplied)
 			ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Margin(-4, 0, -8, 0)).Children(func() {
 				button(k, buttonGhost, locales.SetupFinishLater(), nil).Style(style.Height(30)).OnClick(func() {
@@ -197,36 +213,56 @@ func (a *App) accountSummaryRow(k *Tokens, kind setupAccountKind) {
 	case setupAccountReady:
 		ui.Dynamic(func() {
 			_ = a.sig.rev.Get()
+			w := a.Store.Server.Wrapper
 			var regions []string
-			if w := a.Store.Server.Wrapper; w != nil {
+			if w != nil {
 				regions = w.Regions
 			}
-			setupInfoRow(k, "account", icPerson, k.OKSoft, k.OK, title, setup.AccountText(a.Store.Server.Accounts, regions), false, func() {
+			if len(a.Store.Server.Accounts) == 0 && w != nil && w.Remote != nil && w.Remote.Active && w.Remote.Ready {
+				sub := w.Remote.Address
+				if len(w.Remote.Regions) > 0 {
+					sub += " · " + locales.RemoteWrapperRegionsCount(len(w.Remote.Regions))
+				}
+				setupInfoRow(k, "account", icServer, k.OKSoft, k.OK, locales.FieldGroupRemoteWrapper(), sub, true, func() {
+					pill(k, pillOK, icCheck, locales.RemoteWrapperConnected())
+				})
+				return
+			}
+			sub := setup.AccountText(a.Store.Server.Accounts, regions)
+			if w != nil && w.Remote != nil && w.Remote.Active && w.Remote.Ready && len(w.Remote.Regions) > 0 {
+				sub += " · " + locales.RemoteWrapperExtraRegions(len(w.Remote.Regions))
+			}
+			setupInfoRow(k, "account", icPerson, k.OKSoft, k.OK, title, sub, false, func() {
 				pill(k, pillOK, icCheck, locales.StatusSignedIn())
 			})
 		})
 	}
 }
 
-func (a *App) setupSignInCard(k *Tokens, kind setupAccountKind) {
+func (a *App) setupSignInCard(k *Tokens, kind setupAccountKind, remoteWrapper bool) {
 	card(k).Key("account").Style(
 		style.Padding(20), style.Gap(12), style.Radius(20),
 		style.BorderWidth(1), style.BorderColor(k.Line),
 	).Children(func() {
-		if kind == setupAccountCode {
+		switch {
+		case kind == setupAccountCode:
 			a.setupCode(k)
-		} else {
+		case remoteWrapper:
+			a.setupRemoteWrapper(k)
+		default:
 			a.setupCredentials(k)
 		}
-		ui.Show(func() bool {
-			_ = a.sig.rev.Get()
-			return a.Store.Login.Err != ""
-		}, func() {
-			ui.Text(func() string {
+		if !remoteWrapper {
+			ui.Show(func() bool {
 				_ = a.sig.rev.Get()
-				return loginError(a.Store.Login.Code, a.Store.Login.Err)
-			}).Style(style.FontSize(12), style.TextColor(k.Bad), style.LineHeight(1.45))
-		})
+				return a.Store.Login.Err != ""
+			}, func() {
+				ui.Text(func() string {
+					_ = a.sig.rev.Get()
+					return loginError(a.Store.Login.Code, a.Store.Login.Err)
+				}).Style(style.FontSize(12), style.TextColor(k.Bad), style.LineHeight(1.45))
+			})
+		}
 	})
 }
 
@@ -280,6 +316,158 @@ func (a *App) setupCredentials(k *Tokens) {
 					a.Store.CancelLogin()
 					a.Sync()
 				})
+			})
+		})
+	})
+}
+
+const setupRemoteWrapperProbeKey = "setup.wrapper.address"
+
+func (a *App) setupRemoteWrapper(k *Tokens) {
+	f := &a.su
+	cf := &a.Store.Config
+	f.ensureSignals()
+	busyFn := func() bool {
+		_ = a.sig.rev.Get()
+		return f.rwSaving
+	}
+	runTest := func() {
+		addr := strings.TrimSpace(f.rwAddrSig.Peek())
+		tok := strings.TrimSpace(f.rwTokenSig.Peek())
+		f.rwAddr, f.rwToken = addr, tok
+		if addr == "" {
+			return
+		}
+		f.rwErr = ""
+		a.Store.TestNetworkWithToken(setupRemoteWrapperProbeKey, "remote_wrapper", addr, tok)
+		a.Sync()
+	}
+	submit := func() {
+		addr := strings.TrimSpace(f.rwAddrSig.Peek())
+		tok := strings.TrimSpace(f.rwTokenSig.Peek())
+		f.rwAddr, f.rwToken = addr, tok
+		if addr == "" || f.rwSaving {
+			return
+		}
+		f.rwSaving = true
+		f.rwErr = ""
+		a.Store.SetRemoteWrapper(addr, tok, func(errMsg string) {
+			f.rwSaving = false
+			f.rwErr = errMsg
+			a.Sync()
+		})
+		a.Sync()
+	}
+	ui.Column().Style(style.Gap(10)).Children(func() {
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			urlBox, urlIn := fieldBox(k, "setup-rw-addr", f.rwAddrSig, "https://wrapper.example.com", true)
+			urlBox.Style(style.Height(38), style.Grow(1))
+			urlIn.OnChange(func() {
+				f.rwAddr = f.rwAddrSig.Peek()
+				f.rwErr = ""
+				cf.ClearProbe(setupRemoteWrapperProbeKey)
+				a.Sync()
+			}).OnSubmit(submit)
+			urlIn.Disabled(busyFn)
+
+			ui.DynamicOn(func() bool {
+				_ = a.sig.rev.Get()
+				return cf.Probes[setupRemoteWrapperProbeKey].Testing
+			}, func(testing bool) {
+				verb := locales.ActionTest()
+				room := locales.ActionTesting()
+				if testing {
+					verb, room = room, verb
+				}
+				buttonRoom(k, buttonPlain, verb, room, nil, testing).Disabled(func() bool {
+					return strings.TrimSpace(f.rwAddrSig.Get()) == "" || busyFn() || testing
+				}).Style(style.Height(38), style.Radius(10)).OnClick(runTest)
+			})
+		})
+
+		type rwProbeKey struct {
+			hasProbe  bool
+			succeeded bool
+			latency   int64
+			detail    string
+			err       string
+		}
+		ui.DynamicOn(func() rwProbeKey {
+			_ = a.sig.rev.Get()
+			p, ok := cf.Probes[setupRemoteWrapperProbeKey]
+			if !ok || !p.Done || p.Value != strings.TrimSpace(f.rwAddr) {
+				return rwProbeKey{}
+			}
+			return rwProbeKey{
+				hasProbe:  true,
+				succeeded: p.Succeeded,
+				latency:   p.LatencyMS,
+				detail:    p.Detail,
+				err:       p.Err,
+			}
+		}, func(pk rwProbeKey) {
+			if !pk.hasProbe {
+				return
+			}
+			if pk.succeeded {
+				msg := strconv.FormatInt(pk.latency, 10) + " ms"
+				if pk.detail != "" {
+					msg += " · " + pk.detail
+				}
+				ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
+					ui.Icon(icCheck).Style(style.FontSize(11.5), style.TextColor(k.OK), style.NoShrink(true))
+					ui.Text(msg).Style(style.FontSize(11.5), style.TextColor(k.OK), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
+				})
+				return
+			}
+			ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
+				ui.Icon(icCross).Style(style.FontSize(11.5), style.TextColor(k.Bad), style.NoShrink(true))
+				ui.Text(pk.err).Style(style.FontSize(11.5), style.TextColor(k.Bad), style.LineHeight(1.4), style.Grow(1), style.MinWidth(0))
+			})
+		})
+
+		tokShown := ui.NewSignal(false)
+		tokBox, tokIn := fieldBoxSecret(k, "setup-rw-token", f.rwTokenSig, tokShown, locales.SetupRemoteWrapperTokenPlaceholder(), true)
+		tokBox.Style(style.Height(38), style.Width(style.Fill))
+		tokIn.OnChange(func() {
+			f.rwToken = f.rwTokenSig.Peek()
+			f.rwErr = ""
+			cf.ClearProbe(setupRemoteWrapperProbeKey)
+			a.Sync()
+		}).OnSubmit(submit)
+		tokIn.Disabled(busyFn)
+
+		ui.DynamicOn(busyFn, func(saving bool) {
+			text := locales.ActionConnect()
+			if saving {
+				text = locales.ActionConnecting()
+			}
+			button(k, buttonPrimary, text, nil).Disabled(func() bool {
+				return strings.TrimSpace(f.rwAddrSig.Get()) == "" || saving
+			}).Style(style.Width(style.Fill), style.Height(40), style.Radius(10)).OnClick(submit)
+		})
+
+		ui.Show(func() bool {
+			_ = a.sig.rev.Get()
+			return f.rwErr != ""
+		}, func() {
+			ui.Text(func() string {
+				_ = a.sig.rev.Get()
+				return f.rwErr
+			}).Style(style.FontSize(12), style.TextColor(k.Bad), style.LineHeight(1.45))
+		})
+
+		ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Padding(2, 0, 0, 0)).Children(func() {
+			backText := locales.SetupBackToAppleIDLink()
+			ui.ButtonBase().Key("setup-back-apple-id").Label(backText).Style(
+				style.Padding(4, 8), style.Radius(radiusControl), style.Cursor(style.CursorPointer),
+				style.Hover(style.Background(k.Raise2)),
+			).OnClick(func() {
+				f.remoteWrapperMode = false
+				f.rwErr = ""
+				a.Sync()
+			}).Children(func() {
+				ui.Text(backText).Style(style.FontSize(12), style.TextColor(k.Muted))
 			})
 		})
 	})

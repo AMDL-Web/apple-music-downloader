@@ -583,7 +583,14 @@ func (a *App) accountCard(k *Tokens, sv *store.Server, span int) ui.Element {
 	st := accountState(w, sv.WrapperErr)
 	var chips []string
 	if w != nil && w.Ready {
-		chips = []string{"Native"}
+		switch {
+		case w.Remote != nil && w.Remote.Active && w.Remote.Ready && len(sv.Accounts) == 0:
+			chips = []string{"Remote"}
+		case w.Remote != nil && w.Remote.Active && w.Remote.Ready:
+			chips = []string{"Hybrid"}
+		default:
+			chips = []string{"Native"}
+		}
 	}
 	return moleCard(k, "account", span, k.TileSettings, icPerson, locales.SettingsNavAccount(), style.Color{}, chips, func() {
 		ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {

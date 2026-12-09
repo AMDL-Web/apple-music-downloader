@@ -35,6 +35,7 @@ function FieldRows({ fields, form, after = {} }) {
         key=${f.key}
         field=${f}
         value=${form.valueOf(f.key)}
+        probeToken=${f.probeTarget === 'remote_wrapper' ? form.valueOf('wrapper.token') : undefined}
         changed=${form.dirtyKeys.includes(f.key)}
         error=${form.errors[f.key]}
         warning=${form.warnings[f.key]}

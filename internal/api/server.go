@@ -102,10 +102,11 @@ type Server struct {
 	// readEvents reads a page of a job's events for the job event streams;
 	// nil reads the store. Tests make reads fail through it.
 	readEvents func(ctx context.Context, jobID string, afterID int64, limit int) ([]domain.Event, error)
-	// probeCatalogProxy and probeMediaCDNIP override POST /config/test-network
-	// probes in tests; nil runs the live network probes.
-	probeCatalogProxy func(ctx context.Context, proxyURL *url.URL) NetworkTestResult
-	probeMediaCDNIP   func(ctx context.Context, ip string) NetworkTestResult
+	// probeCatalogProxy, probeMediaCDNIP, and probeRemoteWrapper override
+	// POST /config/test-network probes in tests; nil runs the live probes.
+	probeCatalogProxy  func(ctx context.Context, proxyURL *url.URL) NetworkTestResult
+	probeMediaCDNIP    func(ctx context.Context, ip string) NetworkTestResult
+	probeRemoteWrapper func(ctx context.Context, cfg config.WrapperConfig) NetworkTestResult
 	// storageProbeSem serializes POST /system/storage-probe runs while honoring
 	// request cancellation; storageCacheMu protects storageCache so polled
 	// GET /system never blocks on a running probe.

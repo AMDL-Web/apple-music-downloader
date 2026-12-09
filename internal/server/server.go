@@ -221,6 +221,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		MigrateFrom: strings.TrimSpace(opts.LegacyAccountsDir),
 		HTTPClient:  nativeHTTP,
 		AMPClient:   sharedAMP,
+		Wrapper:     cfg.Wrapper,
 	})
 	if err != nil {
 		return fmt.Errorf("open native Apple Music engine: %w", err)

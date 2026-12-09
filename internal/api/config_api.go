@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -12,6 +13,8 @@ import (
 
 	"amdl/internal/config"
 )
+
+const secretMask = "..."
 
 // getConfig returns the keys clients can change: the runtime keys as they
 // run, and the restart keys as saved in config.yaml, which apply on the next
@@ -29,6 +32,7 @@ func (s *Server) getConfig(w http.ResponseWriter, r *http.Request) {
 func (s *Server) reloadConfig(w http.ResponseWriter, r *http.Request) {
 	reloadErr := s.cfg.Reload()
 	s.applyLoggingConfig()
+	s.applyWrapperConfig(r.Context())
 	s.writeConfigView(w, reloadErr)
 }
 
@@ -65,6 +69,11 @@ func (s *Server) writeConfigResponse(w http.ResponseWriter, cfg config.Config, r
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, CodeInternalError, "render config: "+err.Error())
 		return
+	}
+	if wrapperView, ok := view["wrapper"].(map[string]any); ok {
+		if _, ok := wrapperView["address"]; ok {
+			wrapperView["address"] = config.RedactWrapperAddress(cfg.Wrapper.Address)
+		}
 	}
 	if catalogView, ok := view["catalog"].(map[string]any); ok {
 		if _, ok := catalogView["proxy"]; ok {
@@ -104,10 +113,12 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 	// itself, not this request.
 	var reject func(http.ResponseWriter)
 	var prevTempDir string
+	var prevWrapper config.WrapperConfig
 	mutated := false
 	updated, err := s.cfg.UpdateAndSave(func(current config.Config) (config.Config, error) {
 		mutated = true
 		prevTempDir = current.Download.TempDir
+		prevWrapper = current.Wrapper
 		merged := current
 		decoder := json.NewDecoder(bytes.NewReader(body))
 		decoder.DisallowUnknownFields()
@@ -117,6 +128,25 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 			}
 			return config.Config{}, err
 		}
+		// Preserve saved wrapper credentials when the client sends back the
+		// masked token ("...") or redacted address. If the user pastes a new
+		// URL with embedded userinfo ("https://<key>@wrapper.example.com") and did not
+		// type a new explicit token, let the embedded key replace the old one.
+		tokenWasMasked := merged.Wrapper.Token == secretMask
+		if tokenWasMasked {
+			merged.Wrapper.Token = current.Wrapper.Token
+		}
+		if current.Wrapper.Address != "" && merged.Wrapper.Address == config.RedactWrapperAddress(current.Wrapper.Address) {
+			merged.Wrapper.Address = current.Wrapper.Address
+		}
+		if merged.Wrapper.Address != "" && (tokenWasMasked || strings.TrimSpace(merged.Wrapper.Token) == "") {
+			probe := config.NormalizeWrapperConfig(config.WrapperConfig{Address: merged.Wrapper.Address})
+			if probe.Token != "" {
+				merged.Wrapper.Token = probe.Token
+				merged.Wrapper.Address = probe.Address
+			}
+		}
+		merged.Wrapper = config.NormalizeWrapperConfig(merged.Wrapper)
 		// Same for catalog.proxy when it contains an embedded password:
 		// writing back the redacted URL preserves the saved credentials.
 		if current.Catalog.Proxy != "" && merged.Catalog.Proxy == config.RedactProxyURL(current.Catalog.Proxy) {
@@ -159,6 +189,9 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 	// apply the store's final snapshot so an older request cannot restore its
 	// logging level after a newer write.
 	s.applyLoggingConfig()
+	if updated.Wrapper != prevWrapper {
+		s.applyWrapperConfig(r.Context())
+	}
 	s.writeConfigResponse(w, updated, nil)
 }
 
@@ -186,4 +219,19 @@ func (s *Server) applyLoggingConfig() {
 	}
 	// The level was validated with the config, so SetLevel cannot fail here.
 	_ = s.logSystem.FollowLevel(func() string { return s.currentConfig().Logging.Level })
+}
+
+func (s *Server) applyWrapperConfig(ctx context.Context) {
+	cfgAware, ok := s.wrapper.(remoteWrapperConfigurer)
+	if !ok {
+		return
+	}
+	if err := cfgAware.ConfigureRemote(s.currentConfig().Wrapper); err != nil {
+		s.logger.Warn("apply remote wrapper config failed", "error", err)
+		return
+	}
+	if s.tokens != nil {
+		s.tokens.RefreshSoon()
+	}
+	s.syncAccountsNow(ctx)
 }

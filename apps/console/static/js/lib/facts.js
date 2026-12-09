@@ -40,6 +40,7 @@ export function chipOf(row) {
 
 /** [config key prefix, status store keys to refetch] pairs; a prefix ending in "." matches a section. */
 export const REFRESH_ON_SAVE = [
+  ['wrapper.', ['wrapper', 'accounts']],
   ['simulate.', ['system']],
   ['library_sync.', ['librarySync']],
   ['catalog.motion_artwork_enabled', ['system']],

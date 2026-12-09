@@ -200,6 +200,13 @@ func (s *Service) discoverLocked(ctx context.Context) error {
 		return err
 	}
 	s.tokens.SetAccounts(providerAccounts(after))
+	var extraRegions []string
+	if status.Remote != nil && status.Remote.Active && status.Remote.Ready {
+		extraRegions = status.Remote.Regions
+	} else if !status.Listed && len(status.Regions) > 1 {
+		extraRegions = status.Regions[1:]
+	}
+	s.tokens.SetExtraRegions(extraRegions)
 	if res.Adopted != "" {
 		s.logger.Info("account took over the library state from before accounts", "account", res.Adopted)
 	}

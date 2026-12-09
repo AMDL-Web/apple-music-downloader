@@ -49,6 +49,8 @@ func classOf(key string) keyClass {
 	}
 	section, _, _ := strings.Cut(key, ".")
 	switch section {
+	case "wrapper":
+		return classRuntime
 	case "download", "simulate":
 		return classRuntime
 	// The watcher re-reads both keys every tick, so the whole section is

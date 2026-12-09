@@ -701,6 +701,45 @@ func fieldBoxUnit(k *Tokens, key string, value *ui.Signal[string], placeholder s
 	return box, in
 }
 
+// fieldBoxSecret is fieldBox with an inline eye toggle button at its right edge
+// so secrets stay masked by default but can be revealed on demand.
+func fieldBoxSecret(k *Tokens, key string, value *ui.Signal[string], shown *ui.Signal[bool], placeholder string, monoFace bool) (box ui.Element, in *ui.TextInputElement) {
+	box = ui.Row().Style(
+		style.Grow(1), style.Height(32), style.Padding(0, 4, 0, fieldPadX),
+		style.Gap(4), style.Radius(radiusControl), style.Align(style.Center),
+		style.Background(k.Raise2), style.BorderWidth(1), style.BorderColor(k.Line2),
+	)
+	box.Children(func() {
+		in = ui.TextInputBase(value).Placeholder(placeholder)
+		attrs := []style.Attr{style.Grow(1), style.MinWidth(0)}
+		if monoFace {
+			attrs = append(attrs, style.Font(MonoFont), style.FontSize(12))
+		} else {
+			attrs = append(attrs, style.FontSize(13))
+		}
+		in.Password(func() bool { return !shown.Get() }).Key(key).Label(placeholder).FocusRing(false).Style(attrs...)
+		ui.DynamicOn(func() bool { return shown.Get() }, func(vis bool) {
+			ic := icEye
+			lbl := "Show"
+			if vis {
+				ic = icEyeOff
+				lbl = "Hide"
+			}
+			ui.ButtonBase().Key(key+"-eye").Label(lbl).Style(
+				style.Width(26), style.Height(26), style.Radius(radiusInner),
+				style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
+				style.Cursor(style.CursorPointer), style.Hover(style.Background(k.Wash)),
+			).OnClick(func() {
+				shown.Set(!shown.Peek())
+			}).Children(func() {
+				ui.Icon(ic).Style(style.FontSize(14), style.TextColor(k.Muted))
+			})
+		})
+	})
+	focusRingWhen(box, radiusControl, in.Focused)
+	return box, in
+}
+
 // field is fieldBox's input.
 func field(k *Tokens, key string, value *ui.Signal[string], placeholder string, monoFace bool) *ui.TextInputElement {
 	_, in := fieldBox(k, key, value, placeholder, monoFace)

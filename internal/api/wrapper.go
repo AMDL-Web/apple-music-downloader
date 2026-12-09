@@ -8,8 +8,14 @@ import (
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
 
+	"amdl/internal/config"
 	"amdl/internal/wrapper"
 )
+
+type remoteWrapperConfigurer interface {
+	ConfigureRemote(cfg config.WrapperConfig) error
+	TokenSet() bool
+}
 
 // NativeAccountManager is an optional capability implemented by the in-process
 // native engine (*wrapper.Client) to inspect Apple Music subscription status
@@ -52,7 +58,11 @@ func (s *Server) wrapperStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, CodeWrapperUnavailable, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, wrapperStatusResponse{Status: status, TokenSet: false})
+	tokenSet := strings.TrimSpace(s.currentConfig().Wrapper.Token) != ""
+	if cfgAware, ok := s.wrapper.(remoteWrapperConfigurer); ok && cfgAware.TokenSet() {
+		tokenSet = true
+	}
+	writeJSON(w, http.StatusOK, wrapperStatusResponse{Status: status, TokenSet: tokenSet})
 }
 
 func (s *Server) wrapperLogin(w http.ResponseWriter, r *http.Request) {

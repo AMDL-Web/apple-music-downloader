@@ -434,11 +434,14 @@ func TestLoadDropsRetiredKeys(t *testing.T) {
 		},
 		{
 			name:        "wrapper retired keys",
-			body:        "wrapper:\n  address: \"http://10.0.0.1:12340\"\n  data_dir: /wrapper-data\ncatalog:\n  media_user_token: old-token\n  language: en-US\n",
-			wantRetired: []string{"catalog.media_user_token", "wrapper.address", "wrapper.data_dir"},
+			body:        "wrapper:\n  address: \"http://10.0.0.1:12340\"\n  data_dir: /wrapper-data\n  login_timeout_seconds: 90\ncatalog:\n  media_user_token: old-token\n  language: en-US\n",
+			wantRetired: []string{"catalog.media_user_token", "wrapper.data_dir", "wrapper.login_timeout_seconds"},
 			check: func(t *testing.T, cfg Config) {
 				if cfg.Catalog.Language != "en-US" {
 					t.Fatalf("kept keys lost: catalog %+v", cfg.Catalog)
+				}
+				if cfg.Wrapper.Address != "http://10.0.0.1:12340" {
+					t.Fatalf("wrapper keys lost: %+v", cfg.Wrapper)
 				}
 			},
 		},

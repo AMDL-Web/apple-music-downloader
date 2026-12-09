@@ -11,11 +11,13 @@ import (
 	"time"
 
 	"amdl/internal/config"
+	"amdl/internal/wrapper"
 )
 
 const (
-	networkTestTargetCatalogProxy = "catalog_proxy"
-	networkTestTargetMediaCDNIP   = "media_cdn_ip"
+	networkTestTargetCatalogProxy  = "catalog_proxy"
+	networkTestTargetMediaCDNIP    = "media_cdn_ip"
+	networkTestTargetRemoteWrapper = "remote_wrapper"
 
 	networkProbeTimeout      = 10 * time.Second
 	catalogProbeURL          = "https://amp-api.music.apple.com/v1/catalog/us/storefronts"
@@ -26,6 +28,7 @@ const (
 type networkTestRequest struct {
 	Target string `json:"target"`
 	Value  string `json:"value"`
+	Token  string `json:"token,omitempty"`
 }
 
 // NetworkTestResult is the response of POST /api/v1/config/test-network.
@@ -70,8 +73,38 @@ func (s *Server) testNetwork(w http.ResponseWriter, r *http.Request) {
 			probe = defaultProbeMediaCDNIP
 		}
 		writeJSON(w, http.StatusOK, probe(ctx, req.Value))
+	case networkTestTargetRemoteWrapper:
+		saved := s.savedConfig().Wrapper
+		addr := strings.TrimSpace(req.Value)
+		tok := strings.TrimSpace(req.Token)
+		if addr != "" && saved.Address != "" && addr == config.RedactWrapperAddress(saved.Address) {
+			addr = saved.Address
+		}
+		if tok == secretMask {
+			tok = saved.Token
+		}
+		if addr == "" {
+			writeError(w, http.StatusUnprocessableEntity, CodeInvalidConfig, "wrapper.address is required to test a remote wrapper")
+			return
+		}
+		probeCfg := config.NormalizeWrapperConfig(config.WrapperConfig{
+			Address:        addr,
+			Token:          tok,
+			TimeoutSeconds: int(networkProbeTimeout.Seconds()),
+		})
+		testCfg := config.Default()
+		testCfg.Wrapper = probeCfg
+		if err := testCfg.Validate(); err != nil {
+			writeError(w, http.StatusUnprocessableEntity, CodeInvalidConfig, err.Error())
+			return
+		}
+		probe := s.probeRemoteWrapper
+		if probe == nil {
+			probe = defaultProbeRemoteWrapper
+		}
+		writeJSON(w, http.StatusOK, probe(ctx, probeCfg))
 	default:
-		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "target must be catalog_proxy or media_cdn_ip")
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "target must be catalog_proxy, media_cdn_ip, or remote_wrapper")
 	}
 }
 
@@ -190,4 +223,49 @@ func redactProxyErrMessage(msg string, proxyURL *url.URL) string {
 		}
 	}
 	return msg
+}
+
+func defaultProbeRemoteWrapper(ctx context.Context, cfg config.WrapperConfig) NetworkTestResult {
+	start := time.Now()
+	st, err := wrapper.ProbeRemote(ctx, cfg)
+	latency := time.Since(start).Milliseconds()
+	if err != nil {
+		return NetworkTestResult{
+			Succeeded: false,
+			LatencyMS: latency,
+			Error:     err.Error(),
+		}
+	}
+	parts := make([]string, 0, 3)
+	if len(st.Regions) > 0 {
+		preview := st.Regions
+		suffix := ""
+		if len(preview) > 6 {
+			preview = preview[:6]
+			suffix = ", ..."
+		}
+		parts = append(parts, fmt.Sprintf("%d regions (%s%s)", len(st.Regions), strings.Join(preview, ", "), suffix))
+	} else {
+		parts = append(parts, "0 regions")
+	}
+	if st.CompactKey {
+		parts = append(parts, "aes128cbc")
+	}
+	if !st.Ready {
+		parts = append(parts, "not ready")
+	}
+	return NetworkTestResult{
+		Succeeded: st.Ready && len(st.Regions) > 0,
+		LatencyMS: latency,
+		Detail:    strings.Join(parts, " · "),
+		Error: func() string {
+			if !st.Ready {
+				return "remote wrapper is reachable but not ready"
+			}
+			if len(st.Regions) == 0 {
+				return "remote wrapper reported no active regions"
+			}
+			return ""
+		}(),
+	}
 }

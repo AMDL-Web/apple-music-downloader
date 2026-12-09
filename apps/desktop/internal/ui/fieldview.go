@@ -181,23 +181,8 @@ func (a *App) fieldRow(k *Tokens, f *configField) {
 	row.Children(func() {
 		ui.Row().Style(style.Gap(16), style.Align(style.Center)).Children(func() {
 			ui.Column().Style(style.Grow(1), style.Shrink(1), style.Gap(3)).Children(func() {
-				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					ui.Text(f.Label()).Style(style.FontSize(13), style.FontWeight(600))
-					// A save that lands quickly shows nothing: the word would
-					// only flash.
-					ui.Show(func() bool {
-						_ = a.sig.rev.Get()
-						since, ok := cf.SavingFor(f.key, c.Now())
-						if !ok {
-							return false
-						}
-						return a.waited(true, c.Now().Add(-since))
-					}, func() {
-						ui.Text(locales.FieldSaving()).Style(style.FontSize(11.5), style.TextColor(k.Faint))
-					})
-				})
 				help := f.Help()
-				if f.probeTarget != "" {
+				renderProbe := func(inline bool) {
 					type probeRowKey struct {
 						hasProbe  bool
 						succeeded bool
@@ -224,10 +209,7 @@ func (a *App) fieldRow(k *Tokens, f *configField) {
 					}, func(pk probeRowKey) {
 						switch {
 						case pk.hasProbe:
-							ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
-								if help != "" {
-									ui.Text(help).Style(style.FontSize(11.5), style.TextColor(k.Faint), style.LineHeight(1.45), style.NoShrink(true))
-								}
+							renderBadge := func() {
 								if pk.succeeded {
 									msg := strconv.FormatInt(pk.latency, 10) + " ms"
 									if pk.detail != "" {
@@ -243,11 +225,42 @@ func (a *App) fieldRow(k *Tokens, f *configField) {
 										ui.Text(pk.err).Style(style.FontSize(11.5), style.TextColor(k.Bad), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
 									})
 								}
+							}
+							if inline {
+								renderBadge()
+								return
+							}
+							ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
+								if help != "" {
+									ui.Text(help).Style(style.FontSize(11.5), style.TextColor(k.Faint), style.LineHeight(1.45), style.NoShrink(true))
+								}
+								renderBadge()
 							})
-						case help != "":
+						case !inline && help != "":
 							ui.Text(help).Style(style.FontSize(11.5), style.TextColor(k.Faint), style.LineHeight(1.45))
 						}
 					})
+				}
+				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+					ui.Text(f.Label()).Style(style.FontSize(13), style.FontWeight(600), style.NoShrink(true))
+					// A save that lands quickly shows nothing: the word would
+					// only flash.
+					ui.Show(func() bool {
+						_ = a.sig.rev.Get()
+						since, ok := cf.SavingFor(f.key, c.Now())
+						if !ok {
+							return false
+						}
+						return a.waited(true, c.Now().Add(-since))
+					}, func() {
+						ui.Text(locales.FieldSaving()).Style(style.FontSize(11.5), style.TextColor(k.Faint), style.NoShrink(true))
+					})
+					if f.probeTarget != "" && help == "" {
+						renderProbe(true)
+					}
+				})
+				if f.probeTarget != "" && help != "" {
+					renderProbe(false)
 				} else if f.key == "download.downloads_dir" || f.key == "download.temp_dir" {
 					a.folderState(k, f.key)
 				} else if f.helpValFn != nil {
@@ -581,7 +594,15 @@ func (a *App) pathField(k *Tokens, f *configField, off func() bool) {
 						if draft, edited := e.text[f.key]; edited {
 							curVal = draft
 						}
-						a.Store.TestNetwork(f.key, f.probeTarget, curVal)
+						if f.probeTarget == "remote_wrapper" {
+							tok := valueText(cf.Value("wrapper.token"))
+							if draftTok, ok := e.text["wrapper.token"]; ok {
+								tok = draftTok
+							}
+							a.Store.TestNetworkWithToken(f.key, f.probeTarget, curVal, tok)
+						} else {
+							a.Store.TestNetwork(f.key, f.probeTarget, curVal)
+						}
 						a.Sync()
 					}
 				})
@@ -632,63 +653,67 @@ func (a *App) pathField(k *Tokens, f *configField, off func() bool) {
 	}
 }
 
-// tokenField keeps a secret out of sight: it says whether one is set and
-// takes a new one in a masked box.
+// tokenField is an editable one-line input masked by default with an inline eye
+// button to reveal or hide the value. Commits on Return or blur like textField.
 func (a *App) tokenField(k *Tokens, f *configField) {
 	e, cf := &a.set.edit, &a.Store.Config
+	savedFn := func() string {
+		_ = a.sig.rev.Get()
+		return valueText(cf.Value(f.key))
+	}
+	currentText := func() string {
+		if txt, editing := e.text[f.key]; editing {
+			return txt
+		}
+		if v, refused := cf.Refused[f.key]; refused {
+			return valueText(v)
+		}
+		return savedFn()
+	}
+	sig := ui.NewSignal(ui.Untrack(currentText))
+	shown := ui.NewSignal(false)
+	ui.Watch(func() string {
+		_ = a.sig.rev.Get()
+		return currentText()
+	}, func(v, _ string) {
+		sig.Set(v)
+	})
+	doCommit := func() {
+		if txt, edited := e.text[f.key]; edited {
+			delete(e.text, f.key)
+			if txt != ui.Untrack(savedFn) {
+				a.Store.SetConfig(f.key, txt)
+			}
+			a.Sync()
+		}
+	}
 	ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+		_, in := fieldBoxSecret(k, f.key, sig, shown, locales.FieldPasteKey(), true)
+		in.OnChange(func() {
+			e.text[f.key] = sig.Peek()
+			delete(e.errs, f.key)
+			cf.ForgetRefusal(f.key)
+			cf.ClearProbe("wrapper.address")
+			a.Sync()
+		})
+		in.OnSubmit(doCommit)
+		in.OnFocus(func(focused bool) {
+			was := e.focus[f.key]
+			e.focus[f.key] = focused
+			if was && !focused {
+				doCommit()
+			}
+		})
+		in.Label(f.Label())
 		ui.Show(func() bool {
 			_ = a.sig.rev.Get()
-			saved := valueText(cf.Value(f.key))
-			_, replacing := e.text[f.key]
-			return saved != "" && !replacing
+			_, refused := cf.Refused[f.key]
+			_, edited := e.text[f.key]
+			return refused && !edited
 		}, func() {
-			pill(k, pillOK, icLock, locales.FieldSet())
-			ui.Spacer()
-			button(k, buttonPlain, locales.ActionReplace(), nil).Style(style.Height(32)).OnClick(func() {
-				e.text[f.key] = ""
+			button(k, buttonPlain, locales.ActionRevert(), nil).Style(style.Height(32)).OnClick(func() {
+				cf.ForgetRefusal(f.key)
 				a.Sync()
-			})
-			button(k, buttonGhost, locales.ActionRemove(), nil).Style(style.Height(32)).OnClick(func() {
-				a.Store.SetConfig(f.key, "")
-				a.Sync()
-			})
-		}, func() {
-			draftSig := ui.NewSignal(e.text[f.key])
-			ui.Watch(func() string {
-				_ = a.sig.rev.Get()
-				return e.text[f.key]
-			}, func(v, _ string) {
-				draftSig.Set(v)
-			})
-			saveKey := func() {
-				val := draftSig.Peek()
-				if val == "" {
-					return
-				}
-				delete(e.text, f.key)
-				a.Store.SetConfig(f.key, val)
-				a.Sync()
-			}
-			box, in := fieldBox(k, f.key, draftSig, locales.FieldPasteKey(), true)
-			in.Password(true).OnChange(func() {
-				e.text[f.key] = draftSig.Peek()
-				a.Sync()
-			}).OnSubmit(saveKey)
-			in.Label(f.Label())
-			box.Style(style.Grow(1))
-			button(k, buttonPrimary, locales.ActionSaveKey(), nil).Disabled(func() bool {
-				return draftSig.Get() == ""
-			}).Style(style.Height(32)).OnClick(saveKey)
-			ui.Show(func() bool {
-				_ = a.sig.rev.Get()
-				_, replacing := e.text[f.key]
-				return replacing && valueText(cf.Value(f.key)) != ""
-			}, func() {
-				button(k, buttonPlain, locales.ActionCancel(), nil).Style(style.Height(32)).OnClick(func() {
-					delete(e.text, f.key)
-					a.Sync()
-				})
 			})
 		})
 	})

@@ -45,12 +45,14 @@ export function AccountPanel() {
   if (down) return html`<div class="account"><${TokenForm} accounts=${accounts} /></div>`;
 
   const w = res && !res.error ? res.data : null;
+  const remoteActive = Boolean(w && w.remote && w.remote.active && w.remote.ready);
+  const showUnlisted = Boolean(w && w.logged_in && w.login_supported !== false && !remoteActive);
 
   return html`<div class="account">
     ${res && res.error
       ? html`<section class="account-block" aria-label="Account service"><${WrapperError} error=${res.error} step="status" role="warning" /></section>`
       : null}
-    ${w && (accounts.length || w.logged_in)
+    ${w && (accounts.length || showUnlisted)
       ? html`<section class="account-block" aria-labelledby="account-list-title">
           <div class="account-block-head">
             <h3 class="section-title" id="account-list-title">Logged-in accounts</h3>
@@ -65,7 +67,7 @@ export function AccountPanel() {
                   </li>`,
                 )}
               </ul>`
-            : w.logged_in
+            : showUnlisted
               ? html`<p class="small">An account is logged in.</p>
                   <div class="form-actions">
                     <${Button} variant="secondary" size="sm" className="account-logout" onClick=${() => setLogout('')}>Log out…</${Button}>
@@ -73,8 +75,8 @@ export function AccountPanel() {
               : null}
         </section>`
       : null}
-    ${res
-      ? html`<${LoginForm} onDone=${reload} again=${accounts.length > 0 || Boolean(w && w.logged_in)} />`
+    ${res && !(w && w.login_supported === false)
+      ? html`<${LoginForm} onDone=${reload} again=${accounts.length > 0 || showUnlisted} />`
       : null}
     <${TokenForm} accounts=${accounts} />
     ${logout !== null

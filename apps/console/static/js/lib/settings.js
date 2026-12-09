@@ -62,6 +62,22 @@ export const FIELDS = [
     pattern: '^[A-Za-z]{2,3}([-_][A-Za-z0-9]+)*$',
     patternHint: 'Write a language tag, for example ko-KR.',
   },
+  {
+    key: 'wrapper.address',
+    section: 'account',
+    type: 'text',
+    label: 'Remote wrapper URL',
+    placeholder: 'https://wrapper.example.com',
+    probeTarget: 'remote_wrapper',
+    defaultValue: '',
+  },
+  {
+    key: 'wrapper.token',
+    section: 'account',
+    type: 'token',
+    label: 'Access token',
+    defaultValue: '',
+  },
   // Quality
   {
     key: 'download.quality_priority',
@@ -428,6 +444,7 @@ export const FIELDS = [
  * RuntimeConfig keys the page shows no field for, each with the reason.
  */
 export const NOT_EDITED = {
+  'wrapper.timeout_seconds': 'remote wrapper HTTP timeout in seconds (set in config.yaml)',
   'catalog.token_cache_ttl_hours': 'internal developer token cache TTL (set in config.yaml)',
   'download.progress_event_interval_ms': 'internal SSE progress throttling interval (set in config.yaml)',
   'logging.access_log': 'server ops HTTP access log toggle (set in config.yaml)',

@@ -101,12 +101,28 @@ type StorageProbeResult struct {
 	Temp             StorageDirProbe `json:"temp"`
 }
 
+// RemoteWrapperStatus describes the optional remote wrapper connection
+// (SyngUp/wrapper lite, multi-region wrapper-manager relay, or native-lite).
+type RemoteWrapperStatus struct {
+	Configured  bool     `json:"configured"`
+	Active      bool     `json:"active"`
+	Address     string   `json:"address,omitempty"`
+	Ready       bool     `json:"ready"`
+	Regions     []string `json:"regions,omitempty"`
+	ClientCount int      `json:"client_count,omitempty"`
+	Degraded    int      `json:"degraded,omitempty"`
+	CompactKey  bool     `json:"compact_key,omitempty"`
+	Error       string   `json:"error,omitempty"`
+}
+
 // WrapperStatus is the WrapperStatus schema.
 type WrapperStatus struct {
-	Ready          bool     `json:"ready"`
-	LoggedIn       bool     `json:"logged_in"`
-	Regions        []string `json:"regions"`
-	LoginSupported bool     `json:"login_supported"`
+	Ready          bool                 `json:"ready"`
+	LoggedIn       bool                 `json:"logged_in"`
+	Regions        []string             `json:"regions"`
+	LoginSupported bool                 `json:"login_supported"`
+	TokenSet       bool                 `json:"token_set,omitempty"`
+	Remote         *RemoteWrapperStatus `json:"remote,omitempty"`
 }
 
 // DownloadList is the DownloadList schema.

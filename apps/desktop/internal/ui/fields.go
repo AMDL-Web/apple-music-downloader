@@ -105,6 +105,8 @@ func fieldGroupLabel(g string) string {
 		return locales.FieldGroupFileNames()
 	case "Lyrics":
 		return locales.FieldGroupLyrics()
+	case "Remote wrapper":
+		return locales.FieldGroupRemoteWrapper()
 	default:
 		return g
 	}
@@ -132,6 +134,9 @@ var configFields = []configField{
 			{value: "zh-Hant_TW", labelFn: locales.FieldCatalogLangZhHant},
 		},
 		custom: true, pattern: regexp.MustCompile(`^[A-Za-z]{2,3}([-_][A-Za-z0-9]+)*$`), hintFn: locales.FieldCatalogLangHint},
+	{key: "wrapper.address", section: "account", group: "Remote wrapper", kind: fieldText, labelFn: locales.FieldWrapperAddressLabel,
+		placeholder: "https://wrapper.example.com", probeTarget: "remote_wrapper"},
+	{key: "wrapper.token", section: "account", group: "Remote wrapper", kind: fieldToken, labelFn: locales.FieldRemoteWrapperTokenLabel},
 
 	{key: "download.quality_priority", section: "quality", kind: fieldList, labelFn: locales.FieldQualityPriorityLabel,
 		min: 1, options: []option{
