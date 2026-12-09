@@ -9,6 +9,7 @@ import (
 	"io"
 	"time"
 
+	"amdl/apps/desktop/internal/mode"
 	"amdl/internal/local"
 )
 
@@ -46,6 +47,28 @@ type ownBackend struct {
 
 func (a *App) localDirs() local.Dirs {
 	return local.Dirs{Data: a.dirs.Data, Cache: a.dirs.Cache, Music: a.dirs.Music}
+}
+
+func (a *App) detectLegacyWrapper() (*mode.LegacyWrapper, error) {
+	st, err := local.DetectLegacyWrapperUpgrade(a.localDirs())
+	if err != nil || st == nil {
+		return nil, err
+	}
+	out := &mode.LegacyWrapper{
+		WrapperAddress:  st.WrapperAddress,
+		HasWrapperToken: st.HasWrapperToken,
+		HasWrapperDir:   st.HasWrapperDir,
+		PrefillEmail:    st.PrefillEmail,
+		Accounts:        make([]mode.LegacyAccount, len(st.Accounts)),
+	}
+	for i, acc := range st.Accounts {
+		out.Accounts[i] = mode.LegacyAccount{ID: acc.ID, Name: acc.Name, Region: acc.Region}
+	}
+	return out, nil
+}
+
+func (a *App) clearLegacyWrapper(ctx context.Context) error {
+	return local.ClearLegacyWrapperUpgrade(ctx, a.localDirs())
 }
 
 // localBackend is the backend standalone mode runs, from the settings.

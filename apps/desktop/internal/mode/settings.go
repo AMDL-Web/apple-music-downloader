@@ -46,6 +46,33 @@ type Settings struct {
 	// SkippedVersion is a version the user asked background update checks
 	// not to prompt for again.
 	SkippedVersion string `json:"skipped_version,omitempty"`
+	// V24UpgradeDismissed records that the one-time v2.3 -> v2.4 legacy
+	// wrapper cleanup guide has been completed or dismissed.
+	V24UpgradeDismissed bool `json:"v24_upgrade_dismissed,omitempty"`
+}
+
+// LegacyAccount is one pre-2.4 wrapper account entry found in the local DB.
+type LegacyAccount struct {
+	ID     string
+	Name   string
+	Region string
+}
+
+// LegacyWrapper summarizes pre-2.4 local wrapper leftovers detected on launch.
+type LegacyWrapper struct {
+	WrapperAddress  string
+	HasWrapperToken bool
+	HasWrapperDir   bool
+	Accounts        []LegacyAccount
+	PrefillEmail    string
+}
+
+// HasAnything reports whether any legacy local wrapper artifact was detected.
+func (l *LegacyWrapper) HasAnything() bool {
+	if l == nil {
+		return false
+	}
+	return l.WrapperAddress != "" || l.HasWrapperDir || len(l.Accounts) > 0
 }
 
 // DefaultSettings are a first launch's settings.

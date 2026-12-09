@@ -191,3 +191,51 @@ func (a *App) SetLocale(tag string) {
 	}
 	mygo.App.SetLocale(tag)
 }
+
+// ClearLegacyWrapper removes pre-2.4 local wrapper leftovers off the UI thread,
+// persists V24UpgradeDismissed, starts the clean embedded backend, and notifies
+// done on the UI thread.
+func (a *App) ClearLegacyWrapper(done func(err string)) {
+	go func() {
+		err := a.clearLegacyWrapper(context.Background())
+		a.post(func() {
+			if err != nil {
+				a.log.Error("legacy wrapper cleanup failed", "error", err)
+				if done != nil {
+					done(err.Error())
+				}
+				return
+			}
+			a.pendingUpgrade = false
+			a.settings.V24UpgradeDismissed = true
+			if a.view != nil {
+				a.view.Settings = a.settings
+			}
+			if a.demo == nil {
+				if saveErr := mode.SaveSettings(a.dirs.Data, a.settings); saveErr != nil {
+					a.log.Error("settings not saved", "error", saveErr)
+				}
+			}
+			a.connect()
+			if done != nil {
+				done("")
+			}
+		})
+	}()
+}
+
+// SkipLegacyWrapper dismisses the one-time v2.4 upgrade guide without clearing
+// existing wrapper files and starts the backend as currently configured.
+func (a *App) SkipLegacyWrapper() {
+	a.pendingUpgrade = false
+	a.settings.V24UpgradeDismissed = true
+	if a.view != nil {
+		a.view.Settings = a.settings
+	}
+	if a.demo == nil {
+		if err := mode.SaveSettings(a.dirs.Data, a.settings); err != nil {
+			a.log.Error("settings not saved", "error", err)
+		}
+	}
+	a.connect()
+}

@@ -80,6 +80,13 @@ type Actions interface {
 	ChosenLocale() string
 	// SetLocale switches the app's UI language at once ("" follows the system).
 	SetLocale(tag string)
+	// ClearLegacyWrapper removes pre-2.4 local wrapper leftovers off the UI
+	// thread, starts the clean embedded backend, and calls done on the UI
+	// thread with "" on success or an error string on failure.
+	ClearLegacyWrapper(done func(err string))
+	// SkipLegacyWrapper dismisses the v2.4 upgrade guide without modifying the
+	// existing wrapper config and starts the backend as configured.
+	SkipLegacyWrapper()
 }
 
 // App is the main window's view and the state of its screens. Use it on the

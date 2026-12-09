@@ -96,9 +96,10 @@ type App struct {
 	startErr   string
 	// gen counts connections, so a backend that finishes starting after the
 	// settings changed again is stopped instead of used.
-	gen      int
-	quitting bool
-	quitCh   chan struct{}
+	gen            int
+	pendingUpgrade bool
+	quitting       bool
+	quitCh         chan struct{}
 	// menuSet is set once the menu bar is installed, with the sidebar's
 	// state and locale its items name in menuSidebar and menuLocale (syncMenu).
 	menuSet, menuSidebar bool
@@ -206,6 +207,7 @@ func (a *App) initView() error {
 			// without an extra "Start" click. OpenSetup("") already recorded
 			// first=true before Mode is populated.
 			a.settings.Mode = mode.Standalone
+			a.settings.V24UpgradeDismissed = true
 			a.view.Settings = a.settings
 			if err := mode.SaveSettings(a.dirs.Data, a.settings); err != nil {
 				a.log.Error("settings not saved", "error", err)
@@ -214,6 +216,16 @@ func (a *App) initView() error {
 	case a.demo != nil:
 		// The demo opens where its jobs move.
 		a.view.Go(appui.ScreenQueue)
+	case a.opts.Shots == "" && a.settings.Mode == mode.Standalone && !a.settings.V24UpgradeDismissed:
+		if legacy, err := a.detectLegacyWrapper(); err != nil {
+			a.log.Warn("legacy wrapper detection failed", "error", err)
+			a.view.FocusField()
+		} else if legacy != nil && legacy.HasAnything() {
+			a.pendingUpgrade = true
+			a.view.OpenUpgrade(legacy)
+		} else {
+			a.view.FocusField()
+		}
 	default:
 		a.view.FocusField()
 	}
@@ -292,7 +304,9 @@ func (a *App) ready() {
 			}
 		}
 	})
-	a.connect()
+	if !a.pendingUpgrade {
+		a.connect()
+	}
 	if a.updater != nil {
 		a.updater.Start()
 	}
