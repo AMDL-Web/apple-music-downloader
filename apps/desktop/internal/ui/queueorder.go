@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
+	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/domain"
 )
@@ -44,7 +45,12 @@ type queueDrag struct {
 	order        []string
 	press        string
 	grabX, grabY float32
+	needGrab     bool
+	dragW        float32
+	dragAt       *ui.Signal[ui.Point]
+	dragRow      ui.Element
 	rows         ui.Element
+	compact      func() bool
 	running      int
 	landed       string
 	land         style.Transform
@@ -53,6 +59,66 @@ type queueDrag struct {
 	lastAt       ui.Point
 	dropped      bool
 	cancelLand   func()
+}
+
+func (d *queueDrag) ensureSignals() {
+	if d.dragAt == nil {
+		d.dragAt = ui.NewSignal(ui.Point{})
+	}
+}
+
+func (d *queueDrag) setDragAt(at ui.Point) {
+	if d.needGrab && d.dragRow.Valid() {
+		rb := d.dragRow.Bounds()
+		if rb.W > 0 {
+			d.grabX = clampDragGrab(at.X-rb.X, rb.W)
+			d.grabY = clampDragGrab(at.Y-rb.Y, rb.H)
+		}
+		d.needGrab = false
+	}
+	d.lastAt = at
+	if d.dragAt != nil {
+		d.dragAt.Set(at)
+	}
+}
+
+func (a *App) scheduleQueueLandClear(c *ui.Context) {
+	d := &a.qd
+	if d.cancelLand != nil {
+		d.cancelLand()
+	}
+	gen := d.landGen
+	d.cancelLand = c.After(orderLanding, func() {
+		if d.landGen == gen {
+			d.landed = ""
+			a.Sync()
+		}
+	})
+}
+
+func (a *App) cancelQueueDragAt(c *ui.Context, id string, at ui.Point) {
+	d := &a.qd
+	if id == "" || (d.item != id && d.landed != id) || !d.rows.Valid() {
+		return
+	}
+	d.setDragAt(at)
+	b := d.rows.Bounds()
+	q := a.Store.Queued()
+	atIdx := slices.IndexFunc(q, func(j *store.Job) bool { return j.ID == id })
+	if atIdx < 0 {
+		atIdx = max(0, slices.Index(d.order, id))
+	}
+	d.land = style.Transform{
+		X: (at.X - b.X) - d.grabX,
+		Y: (at.Y - b.Y) - d.grabY - float32(d.running+atIdx)*queueRow,
+	}
+	d.landGen++
+	d.landed, d.landAt = id, c.Now()
+	d.item = ""
+	d.press = ""
+	d.needGrab = false
+	a.scheduleQueueLandClear(c)
+	a.Sync()
 }
 
 // placeJob puts item among the queued jobs, below running rows that do not
@@ -99,6 +165,8 @@ func (a *App) upNextJobs() (running []*store.Job, order []string, byID map[strin
 // to another place, or move with Option-Up and Option-Down.
 func (a *App) upNext(k *Tokens, compact func() bool) {
 	d := &a.qd
+	d.ensureSignals()
+	d.compact = compact
 	ui.OnCleanup(func() {
 		if d.cancelLand != nil {
 			d.cancelLand()
@@ -218,36 +286,59 @@ func (a *App) queuedRow(k *Tokens, row ui.Element, id string) {
 	c := ui.Current()
 	s, d := a.Store, &a.qd
 
-	landX := ui.NewAnimated(0, orderMotion)
-	landY := ui.NewAnimated(0, orderMotion)
-	var seenLandGen uint64
-	ui.Watch(func() uint64 {
+	targetTop := func() float32 {
 		_ = a.sig.rev.Get()
-		if d.landed == id {
-			return d.landGen
+		running, order, _ := a.upNextJobs()
+		idx := slices.Index(order, id)
+		if idx < 0 {
+			idx = 0
 		}
-		return 0
-	}, func(gen, _ uint64) {
-		if gen != 0 && gen != seenLandGen {
-			seenLandGen = gen
-			landX.Jump(d.land.X)
-			landY.Jump(d.land.Y)
-			landX.Set(0)
-			landY.Set(0)
+		return float32(len(running)+idx) * queueRow
+	}
+
+	// Animate all vertical row motion (sibling slides, keyboard/menu moves,
+	// and drop/cancel landings) through one LivePose spring so layout
+	// transitions and landing offsets never double up.
+	animX := ui.NewAnimated(0, orderMotion)
+	animY := ui.NewAnimated(0, orderMotion)
+	prevTop := ui.Untrack(targetTop)
+	var seenLandGen uint64
+	type queueRowAnimState struct {
+		top     float32
+		landGen uint64
+		dragged bool
+	}
+	ui.Watch(func() queueRowAnimState {
+		top := targetTop()
+		var gen uint64
+		if d.landed == id {
+			gen = d.landGen
+		}
+		return queueRowAnimState{top: top, landGen: gen, dragged: d.item == id}
+	}, func(st, _ queueRowAnimState) {
+		switch {
+		case st.landGen != 0 && st.landGen != seenLandGen:
+			seenLandGen = st.landGen
+			prevTop = st.top
+			animX.Jump(d.land.X)
+			animY.Jump(d.land.Y)
+			animX.Set(0)
+			animY.Set(0)
+		case st.dragged:
+			prevTop = st.top
+			animX.Jump(0)
+			animY.Jump(0)
+		case st.top != prevTop:
+			delta := (prevTop + animY.Peek()) - st.top
+			prevTop = st.top
+			animY.Jump(delta)
+			animY.Set(0)
 		}
 	})
 
 	row.Style(
 		style.Position(style.Absolute),
-		style.Top(func() style.Length {
-			_ = a.sig.rev.Get()
-			running, order, _ := a.upNextJobs()
-			idx := slices.Index(order, id)
-			if idx < 0 {
-				idx = 0
-			}
-			return style.Px(float32(len(running)+idx) * queueRow)
-		}),
+		style.Top(func() style.Length { return style.Px(targetTop()) }),
 		style.Left(0), style.Right(0), style.Height(queueRow),
 		style.Cursor(style.CursorGrab),
 		style.ZIndex(func() int {
@@ -257,17 +348,6 @@ func (a *App) queuedRow(k *Tokens, row ui.Element, id string) {
 			}
 			return 0
 		}),
-		style.Dynamic(func() style.Attr {
-			_ = a.sig.rev.Get()
-			if d.item == id {
-				return style.Of(
-					style.Background(k.Raise), style.Radius(radiusControl),
-					style.BorderWidth(1), style.BorderColor(k.Line2),
-					style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 32, Spread: 0, Color: style.RGBA(0, 0, 0, 0.35)}),
-				)
-			}
-			return style.Attr{}
-		}),
 		ui.LiveOpacity(func() float32 {
 			_ = a.sig.rev.Get()
 			if d.item == id {
@@ -275,8 +355,7 @@ func (a *App) queuedRow(k *Tokens, row ui.Element, id string) {
 			}
 			return 1
 		}),
-		ui.LivePose(ui.AnimatedPose{X: landX, Y: landY}),
-		queueSlide,
+		ui.LivePose(ui.AnimatedPose{X: animX, Y: animY}),
 	).Drag(jobDrag(id)).Description(queueHint()).Value(func() string {
 		_ = a.sig.rev.Get()
 		_, order, _ := a.upNextJobs()
@@ -292,7 +371,10 @@ func (a *App) queuedRow(k *Tokens, row ui.Element, id string) {
 		case ui.PointerPress:
 			d.press, d.grabX, d.grabY = id, ev.X, ev.Y
 			d.lastAt = ev.Window
-		case ui.PointerRelease, ui.PointerCancel:
+		case ui.PointerRelease:
+			// Do not clear d.press on PointerCancel: MyGo 1.0 fires
+			// PointerCancel right before OnDragging(true) when a press turns
+			// into a drag.
 			if d.press == id && d.item == "" {
 				d.press = ""
 			}
@@ -303,8 +385,21 @@ func (a *App) queuedRow(k *Tokens, row ui.Element, id string) {
 		if dragging {
 			_, order, _ := a.upNextJobs()
 			d.item, d.order, d.landed, d.dropped = id, slices.Clone(order), "", false
+			d.dragRow = row
+			rb := row.Bounds()
+			d.dragW = rb.W
 			if d.press != id {
-				d.grabX, d.grabY = queueRow, queueRow/2
+				d.needGrab = true
+				d.grabX, d.grabY = rb.W/2, queueRow/2
+				if d.grabX <= 0 {
+					d.grabX = queueRow
+				}
+				d.lastAt = ui.Point{X: rb.X + d.grabX, Y: rb.Y + d.grabY}
+			} else {
+				d.needGrab = false
+			}
+			if d.dragAt != nil {
+				d.dragAt.Set(d.lastAt)
 			}
 			a.Sync()
 			return
@@ -324,21 +419,17 @@ func (a *App) queuedRow(k *Tokens, row ui.Element, id string) {
 					Y: (d.lastAt.Y - b.Y) - d.grabY - float32(d.running+at)*queueRow,
 				}
 				d.landGen++
-				gen := d.landGen
 				d.landed, d.landAt = d.item, c.Now()
-				if d.cancelLand != nil {
-					d.cancelLand()
-				}
-				d.cancelLand = c.After(orderLanding, func() {
-					if d.landGen == gen {
-						d.landed = ""
-						a.Sync()
-					}
-				})
+				a.scheduleQueueLandClear(c)
 			}
 			d.item = ""
+			d.press = ""
+			d.needGrab = false
 			a.Sync()
 		}
+	})
+	row.OnDragMissed(func(at ui.Point) {
+		a.cancelQueueDragAt(c, id, at)
 	})
 
 	for _, mv := range []ui.Key{ui.KeyUp, ui.KeyDown, ui.KeyHome, ui.KeyEnd} {
@@ -376,11 +467,12 @@ func (a *App) queuedRow(k *Tokens, row ui.Element, id string) {
 func (a *App) bindQueueDrop(list ui.Element) {
 	c := ui.Current()
 	d := &a.qd
+	d.ensureSignals()
 	list.OnDragMove(func(v jobDrag, at ui.Point) {
 		if d.item == "" || string(v) != d.item || !d.rows.Valid() {
 			return
 		}
-		d.lastAt = at
+		d.setDragAt(at)
 		py := at.Y - d.rows.Bounds().Y
 		next := placeJob(d.order, d.item, py-d.grabY+queueRow/2, d.running)
 		if !slices.Equal(next, d.order) {
@@ -395,7 +487,7 @@ func (a *App) bindQueueDrop(list ui.Element) {
 		if id == "" || (d.item != id && d.landed != id) {
 			return
 		}
-		d.lastAt = at
+		d.setDragAt(at)
 		if d.rows.Valid() {
 			b := d.rows.Bounds()
 			px, py := at.X-b.X, at.Y-b.Y
@@ -406,24 +498,148 @@ func (a *App) bindQueueDrop(list ui.Element) {
 			}
 			d.land = style.Transform{X: px - d.grabX, Y: py - d.grabY - float32(d.running+idx)*queueRow}
 			d.landGen++
-			gen := d.landGen
 			d.landed, d.landAt = id, c.Now()
-			if d.cancelLand != nil {
-				d.cancelLand()
-			}
-			d.cancelLand = c.After(orderLanding, func() {
-				if d.landGen == gen {
-					d.landed = ""
-					a.Sync()
-				}
-			})
+			a.scheduleQueueLandClear(c)
 		}
 		idx := slices.Index(d.order, id)
 		d.dropped = true
 		d.item = ""
+		d.press = ""
+		d.needGrab = false
 		if idx >= 0 {
 			a.Store.MoveJob(id, idx)
 		}
 		a.Sync()
+	})
+}
+
+// bindQueueRoot tracks queued-job drags outside the queue list so the lifted
+// ghost follows the pointer across the window and a release outside the list
+// returns the row to its committed slot without reordering.
+func (a *App) bindQueueRoot(root ui.Element) {
+	c := ui.Current()
+	d := &a.qd
+	d.ensureSignals()
+	root.OnDragMove(func(v jobDrag, at ui.Point) {
+		if d.item == "" || string(v) != d.item {
+			return
+		}
+		d.setDragAt(at)
+	})
+	root.OnDrop(func(v jobDrag, at ui.Point) {
+		a.cancelQueueDragAt(c, string(v), at)
+	})
+}
+
+// queueDragGhost paints the lifted floating copy of the queued job currently
+// being dragged while its stationary row stays hidden in place.
+func (a *App) queueDragGhost(k *Tokens) {
+	d := &a.qd
+	d.ensureSignals()
+	ui.Show(func() bool {
+		_ = a.sig.rev.Get()
+		return d.item != "" && a.Store.Job(d.item) != nil
+	}, func() {
+		curJob := func() *store.Job {
+			if j := a.Store.Job(d.item); j != nil {
+				return j
+			}
+			return &store.Job{}
+		}
+		isCompact := func() bool {
+			if d.compact != nil {
+				return d.compact()
+			}
+			return false
+		}
+		ui.Row().Key("queue-drag-ghost").IgnoreInput(true).Style(
+			style.Position(style.Absolute), style.Top(0), style.Left(0),
+			style.Width(func() style.Length {
+				_ = a.sig.rev.Get()
+				return style.Px(d.dragW)
+			}),
+			style.Height(queueRow),
+			style.Padding(10, 18), style.Gap(14), style.Align(style.Center),
+			style.Background(k.Raise), style.Radius(radiusControl),
+			style.BorderWidth(1), style.BorderColor(k.Line2),
+			style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 32, Spread: 0, Color: style.RGBA(0, 0, 0, 0.35)}),
+			style.Opacity(0.85),
+			style.ZIndex(50),
+			ui.LivePose(func() style.Transform {
+				p := d.dragAt.Get()
+				return style.Transform{X: p.X - d.grabX, Y: p.Y - d.grabY}
+			}),
+		).Children(func() {
+			a.rowCover(k, func() rowCoverState {
+				_ = a.sig.rev.Get()
+				j := curJob()
+				return rowCoverState{url: j.ArtworkURL, pal: jobPalette(j, false), color: 0, dim: 0.2}
+			})
+			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+				ui.Text(func() string {
+					_ = a.sig.rev.Get()
+					return curJob().Name()
+				}).Style(style.FontSize(13.5), style.FontWeight(600), style.Ellipsis("…"), style.SingleLine(true))
+				a.rowSubFn(k, func() string {
+					_ = a.sig.rev.Get()
+					return a.jobSubtitle(curJob())
+				}, func() string {
+					_ = a.sig.rev.Get()
+					return a.region(curJob().Storefront)
+				})
+			})
+			ui.Column().Style(style.Width(220), style.Gap(6)).Children(func() {
+				widgets.ShowAlbumBar("ghost-bar", func() widgets.AlbumBar {
+					_ = a.sig.rev.Get()
+					j := curJob()
+					al, _ := a.jobAlbum(j)
+					return widgets.AlbumBar{
+						Album:     al,
+						Completed: k.OK,
+						Skipped:   k.Skip,
+						Failed:    k.Bad,
+						Cancelled: k.Muted,
+						Working:   AccentFor(jobPalette(j, false), k),
+						Live:      k.Fg.Alpha(0.32),
+						Track:     k.Track,
+						Still:     true,
+					}
+				})
+				ui.Row().Children(func() {
+					monoFn(func() string {
+						_ = a.sig.rev.Get()
+						return a.jobCount(curJob())
+					}, 11).Style(style.TextColor(k.Muted))
+					ui.Spacer()
+					metaTextFn(func() string {
+						_ = a.sig.rev.Get()
+						j := curJob()
+						note, _ := rowNote(j, k, a.jobQualityText(j), isCompact())
+						return note
+					}, 11).Style(style.TextColor(func() style.Color {
+						_ = a.sig.rev.Get()
+						j := curJob()
+						_, col := rowNote(j, k, a.jobQualityText(j), isCompact())
+						return col
+					}), style.Ellipsis("…"))
+				})
+			})
+			ui.Show(func() bool { return !isCompact() }, func() {
+				ui.Row().Style(style.Width(pillColumn), style.Align(style.Center)).Children(func() {
+					ui.DynamicOn(func() store.Phase {
+						_ = a.sig.rev.Get()
+						return curJob().Phase()
+					}, func(_ store.Phase) {
+						statusPill(k, curJob())
+					})
+				})
+			})
+			ui.Box().Style(
+				style.Width(28), style.Height(28), style.Radius(radiusControl),
+				style.Align(style.Center), style.Justify(style.Center),
+			).Children(func() {
+				ui.Icon(icMore).Style(style.FontSize(16), style.TextColor(k.Faint))
+			})
+		})
 	})
 }

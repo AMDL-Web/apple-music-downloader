@@ -3,9 +3,11 @@ package ui
 import (
 	"cmp"
 	"context"
+	"math"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -210,5 +212,74 @@ func TestADraggedJobGoesWhereItsCopyIs(t *testing.T) {
 		if got := placeJob(order, "c", c.y, 1); !slices.Equal(got, c.want) {
 			t.Errorf("at %v: %v, want %v", c.y, got, c.want)
 		}
+	}
+}
+
+func TestQueuedJobDragPreservesGrabAndLandsWithoutDoubleOffset(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := queueApp(t)
+	a.PageMotion = true
+	a.Settings.HideSidebar = true
+	tt := ui.NewTester(a.View, 1100, 900)
+	tt.Frame()
+
+	q := a.Store.Queued()
+	r0, ok0 := tt.Find(q[0].Name())
+	r2, ok2 := tt.Find(q[2].Name())
+	if !ok0 || !ok2 {
+		t.Fatalf("missing queued rows: q0=%v q2=%v", ok0, ok2)
+	}
+
+	wantGrabX := r2.W * 0.75
+	x0, y0 := r2.X+wantGrabX, r2.Y+r2.H/2
+	x1, y1 := r0.X+wantGrabX+10, r0.Y+r0.H/2
+	tt.Press(ui.Point{X: x0, Y: y0}, 0)
+	tt.Advance(16 * time.Millisecond)
+	for i := 1; i <= 5; i++ {
+		f := float32(i) / 5
+		tt.MoveTo(ui.Point{X: x0 + (x1-x0)*f, Y: y0 + (y1-y0)*f})
+		tt.Advance(16 * time.Millisecond)
+	}
+	if a.qd.item != q[2].ID {
+		t.Fatalf("expected active drag of %q, got %q", q[2].ID, a.qd.item)
+	}
+	if math.Abs(float64(a.qd.grabX-wantGrabX)) > 2 {
+		t.Errorf("queue grabX = %.1f, want ~%.1f (PointerCancel clobbered grab point)", a.qd.grabX, wantGrabX)
+	}
+
+	// Cancel with Escape: row must stay between r0.Y and r2.Y without double-offset
+	// or horizontal teleport.
+	for range 12 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	rAfterEsc, _ := tt.Find(q[2].Name())
+	tt.Release(ui.Point{X: x1, Y: y1})
+	if math.Abs(float64(rAfterEsc.X-(r2.X+10))) > 8 {
+		t.Errorf("queue after Escape X = %.1f, want ~%.1f", rAfterEsc.X, r2.X+10)
+	}
+	if rAfterEsc.Y < r0.Y-5 || rAfterEsc.Y > r2.Y+5 {
+		t.Errorf("queue after Escape Y = %.1f outside [%.1f, %.1f]", rAfterEsc.Y, r0.Y, r2.Y)
+	}
+	for range 30 {
+		tt.Advance(16 * time.Millisecond)
+	}
+
+	// Drag again and drop: land.X must reflect the 10px shift, not +485px.
+	r2Now, _ := tt.Find(q[2].Name())
+	x0, y0 = r2Now.X+wantGrabX, r2Now.Y+r2Now.H/2
+	tt.Press(ui.Point{X: x0, Y: y0}, 0)
+	tt.Advance(16 * time.Millisecond)
+	for i := 1; i <= 5; i++ {
+		f := float32(i) / 5
+		tt.MoveTo(ui.Point{X: x0 + (x1-x0)*f, Y: y0 + (y1-y0)*f})
+		tt.Advance(16 * time.Millisecond)
+	}
+	tt.Release(ui.Point{X: x1, Y: y1})
+	tt.Frame()
+	if math.Abs(float64(a.qd.land.X-10)) > 3 {
+		t.Errorf("queue drop land.X = %.1f, want ~10", a.qd.land.X)
 	}
 }
