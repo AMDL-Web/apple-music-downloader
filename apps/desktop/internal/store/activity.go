@@ -110,10 +110,14 @@ func describe(j *Job, e domain.Event) (text string, kind ActivityKind, ok bool) 
 		if dmg.HasEscapeDamage() {
 			where := formatALACDamageWhere(dmg, it.Rate)
 			if where != "" {
-				if dmg.Concealed {
+				switch {
+				case dmg.Concealed:
 					return locales.ActivityTrackALACDamagedConcealed(track, dmg.DamagedEscapeFrames, where), ActivityWarn, true
+				case dmg.Untouched():
+					return locales.ActivityTrackALACDamagedUntouched(track, dmg.DamagedEscapeFrames, where), ActivityWarn, true
+				default:
+					return locales.ActivityTrackALACDamaged(track, dmg.DamagedEscapeFrames, where), ActivityWarn, true
 				}
-				return locales.ActivityTrackALACDamaged(track, dmg.DamagedEscapeFrames, where), ActivityWarn, true
 			}
 			return track + ": " + dmg.Summary(it.Rate), ActivityWarn, true
 		}

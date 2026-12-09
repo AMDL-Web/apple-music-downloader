@@ -162,6 +162,45 @@ func FieldOptALACEscapeNone() string {
 	)
 }
 
+func ActivityTrackALACDamagedUntouched(track string, count int, where string) string {
+	enNoun := "frames"
+	if count == 1 {
+		enNoun = "frame"
+	}
+	return pickLang(
+		fmt.Sprintf("%s: %d Apple source ALAC escape %s damaged (%s) — kept untouched as configured (not lossless)", track, count, enNoun, where),
+		fmt.Sprintf("%s：%d 个苹果源端 ALAC 逃逸帧受损（%s）— 已按设置保持原样未修改，末尾采样已损（非无损）", track, count, where),
+		fmt.Sprintf("%s：%d 個 Apple 來源 ALAC 逃逸幀受損（%s）— 已按設定保持原樣未修改，末尾取樣已損（非無損）", track, count, where),
+		fmt.Sprintf("%s: Apple ソースの ALAC エスケープフレーム %d 件が破損（%s）— 設定に従い無変更で保持（非ロスレス）", track, count, where),
+	)
+}
+
+func TrackALACDamageUntouchedNote(count int, where string) string {
+	enNoun := "escape frames"
+	if count == 1 {
+		enNoun = "escape frame"
+	}
+	return pickLang(
+		fmt.Sprintf("Apple source: %d %s damaged (%s) · kept untouched as configured, not lossless", count, enNoun, where),
+		fmt.Sprintf("苹果源端 %d 个逃逸帧受损（%s）· 已按设置保持原样未修改，末尾采样已损（非无损）", count, where),
+		fmt.Sprintf("Apple 來源 %d 個逃逸幀受損（%s）· 已按設定保持原樣未修改，末尾取樣已損（非無損）", count, where),
+		fmt.Sprintf("Apple ソースのエスケープフレーム %d 件が破損（%s）· 設定に従い無変更で保持（非ロスレス）", count, where),
+	)
+}
+
+func TrackALACDamageUntouchedNotePlain(count int) string {
+	enNoun := "escape frames"
+	if count == 1 {
+		enNoun = "escape frame"
+	}
+	return pickLang(
+		fmt.Sprintf("Apple source: %d %s damaged · kept untouched as configured, not lossless", count, enNoun),
+		fmt.Sprintf("苹果源端 %d 个逃逸帧受损 · 已按设置保持原样未修改，末尾采样已损（非无损）", count),
+		fmt.Sprintf("Apple 來源 %d 個逃逸幀受損 · 已按設定保持原樣未修改，末尾取樣已損（非無損）", count),
+		fmt.Sprintf("Apple ソースのエスケープフレーム %d 件が破損 · 設定に従い無変更で保持（非ロスレス）", count),
+	)
+}
+
 func SetupUseRemoteLink() string {
 	return pickLang(
 		"Connect to a LAN or remote server…",

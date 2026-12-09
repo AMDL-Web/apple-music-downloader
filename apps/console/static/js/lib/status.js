@@ -509,17 +509,24 @@ export function alacDamageView(dmg, sampleRate = 0) {
   if (confirmedEscape) {
     const noun = count === 1 ? 'frame' : 'frames';
     const concealed = Boolean(dmg.concealed);
-    const badge = concealed ? `${count} ${noun} damaged · concealed` : `${count} ${noun} damaged`;
+    const untouched = !concealed && patched === 0;
+    const badge = concealed
+      ? `${count} ${noun} damaged · concealed`
+      : untouched
+        ? `${count} ${noun} damaged · untouched`
+        : `${count} ${noun} damaged`;
     const invNote = invisible > 0 ? ` (${invisible} invisible to FFmpeg)` : '';
     const detail = concealed
       ? `Apple source: ${count} ALAC escape ${noun} damaged${invNote}${loc} — tail samples concealed via AR24 interpolation to suppress clicks; source tail samples lost (not bit-perfect lossless)`
-      : `Apple source: ${count} ALAC escape ${noun} damaged${invNote}${loc} — END tags patched for decodability; source tail samples lost (not bit-perfect lossless)`;
-    return { count, confirmedEscape: true, concealed, badge, detail };
+      : untouched
+        ? `Apple source: ${count} ALAC escape ${noun} damaged${invNote}${loc} — kept untouched as configured; source tail samples lost (not bit-perfect lossless)`
+        : `Apple source: ${count} ALAC escape ${noun} damaged${invNote}${loc} — END tags patched for decodability; source tail samples lost (not bit-perfect lossless)`;
+    return { count, confirmedEscape: true, concealed, untouched, badge, detail };
   }
   const pNoun = count === 1 ? 'packet' : 'packets';
   const badge = `${count} ${pNoun} patched`;
   const detail = `ALAC terminator repaired on ${count} ${pNoun}${loc} — missing END tags patched for decodability (source escape-frame damage unconfirmed)`;
-  return { count, confirmedEscape: false, concealed: false, badge, detail };
+  return { count, confirmedEscape: false, concealed: false, untouched: false, badge, detail };
 }
 
 const FALLBACK_CODEC_NAMES = {

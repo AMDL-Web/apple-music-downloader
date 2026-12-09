@@ -65,4 +65,24 @@ func TestALACDamageTimestampsAndSummary(t *testing.T) {
 	if parsedC := ParseALACDamage(concealed.MarshalColumn()); !reflect.DeepEqual(parsedC, concealed) {
 		t.Fatalf("concealed round-trip = %+v, want %+v", parsedC, concealed)
 	}
+
+	// Untouched escape-frame damage (alac_escape_repair=none: PatchedPackets=0)
+	// must report untouched status rather than claiming END tags were patched.
+	untouched := d.Clone()
+	untouched.PatchedPackets = 0
+	if !untouched.Untouched() {
+		t.Fatalf("untouched.Untouched() = false, want true")
+	}
+	uSummary := untouched.Summary(48000)
+	for _, want := range []string{"3 ALAC escape frames damaged upstream", "kept untouched", "not bit-perfect lossless"} {
+		if !strings.Contains(uSummary, want) {
+			t.Errorf("untouched Summary = %q, missing %q", uSummary, want)
+		}
+	}
+	if strings.Contains(uSummary, "patched") || strings.Contains(uSummary, "AR24") {
+		t.Errorf("untouched Summary = %q, must not claim patching or concealment", uSummary)
+	}
+	if parsedU := ParseALACDamage(untouched.MarshalColumn()); !reflect.DeepEqual(parsedU, untouched) {
+		t.Fatalf("untouched round-trip = %+v, want %+v", parsedU, untouched)
+	}
 }
