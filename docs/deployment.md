@@ -330,8 +330,8 @@ library sync, cover artwork, lyrics, and the in-process native engine's
 The entrypoint syncs the image's bundled examples into `/app/configs`:
 
 - `config.example.yaml` — copied from the current image on **every** start, so the field
-  documentation tracks the version you are running. The backend's bootstrap requires it
-  next to `config.yaml`.
+  documentation on disk tracks the version you are running (the example is also embedded in
+  the binary).
 - `hooks.yaml` — a fully commented template, copied only when the file is missing, and
   never overwritten.
 
@@ -342,9 +342,11 @@ Because a container must not listen on loopback, the entrypoint passes
 `server.listen=:18080` to `amdl serve --init`, which writes it when creating
 `config.yaml`. An existing `config.yaml` whose `server.listen` is on loopback, as an
 install from before 2.0 kept it while an environment variable set the real address, is
-rewritten to `:18080` on every start with a warning in the log. Retired `wrapper.*` keys
-left in an older `config.yaml` are ignored with a startup warning and removed on the next
-Settings save.
+rewritten to `:18080` on every start with a warning in the log. Retired keys
+(`wrapper.data_dir`, `wrapper.login_timeout_seconds`, `tools.ffmpeg`, etc.) left in an
+older `config.yaml` are ignored with a startup warning and removed on the next Settings
+save; `wrapper.address`, `wrapper.token` and `wrapper.timeout_seconds` remain active for
+optional remote wrapper routing.
 
 ## Environment variables
 

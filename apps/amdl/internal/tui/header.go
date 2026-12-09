@@ -89,7 +89,7 @@ func (m *model) serverLine() string {
 		if what := wrapperProblem(*m.wrapper); what != "" {
 			s += t.style(t.dim).Render(" · ") + t.style(t.bad).Render(what)
 		} else {
-			w := "wrapper ready"
+			w := "Apple Music ready"
 			if len(m.wrapper.Regions) > 0 {
 				w += " (" + strings.Join(m.wrapper.Regions, ", ") + ")"
 			}

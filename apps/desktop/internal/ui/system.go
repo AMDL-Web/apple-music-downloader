@@ -546,17 +546,23 @@ type account struct {
 	signIn bool
 }
 
-// accountState reads the wrapper's status. A wrapper amdl runs on the
-// backend's machine says first whether its guest runs at all: while it boots,
-// logs in, is stopped or failed, the guest cannot answer and the status reads
-// not ready and signed out. Health's line is client.WrapperStatus.Problem's,
-// as the other clients say it.
+// accountState summarizes the Apple Music engine and account readiness for
+// the Status page. Health's line stays localized and matches client.WrapperStatus.Problem.
 func accountState(w *client.WrapperStatus, err string) account {
 	if w == nil {
 		return account{word: locales.StatusUnreachable(), state: locales.StatusNoAnswer(), kind: pillBad, icon: icCross, note: err, problem: locales.StatusWrapperNoAnswer()}
 	}
 	st := wrapperWords(w)
-	st.problem, _ = w.Problem()
+	switch {
+	case !w.Ready:
+		st.problem = locales.StatusEngineNotReady()
+	case !w.LoggedIn:
+		if w.Remote != nil && w.Remote.Configured && w.Remote.Error != "" {
+			st.problem = locales.StatusRemoteWrapperUnreachable(w.Remote.Error)
+		} else {
+			st.problem = locales.StatusNoAppleIDSignedIn()
+		}
+	}
 	return st
 }
 
@@ -585,11 +591,11 @@ func (a *App) accountCard(k *Tokens, sv *store.Server, span int) ui.Element {
 	if w != nil && w.Ready {
 		switch {
 		case w.Remote != nil && w.Remote.Active && w.Remote.Ready && len(sv.Accounts) == 0:
-			chips = []string{"Remote"}
+			chips = []string{locales.StatusEngineRemote()}
 		case w.Remote != nil && w.Remote.Active && w.Remote.Ready:
-			chips = []string{"Hybrid"}
+			chips = []string{locales.StatusEngineHybrid()}
 		default:
-			chips = []string{"Native"}
+			chips = []string{locales.StatusEngineNative()}
 		}
 	}
 	return moleCard(k, "account", span, k.TileSettings, icPerson, locales.SettingsNavAccount(), style.Color{}, chips, func() {

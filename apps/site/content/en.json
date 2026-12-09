@@ -63,7 +63,7 @@
         "title": "Pure-Go mux + verify",
         "ref": "0 external tools · -74.7% heap",
         "heading": "24-bit / 48 kHz ALAC streaming mux and inline packet verification",
-        "copy": "Replaces `ffmpeg` subprocesses with a pure-Go progressive M4A muxer across ALAC, Dolby Atmos (`ec3`), AC-3, AAC, and Widevine AAC-LC — 0 post-mux `mdat` disk re-reads, with the 27.2× tail-`moov` fast tagger preserved.",
+        "copy": "Replaces `ffmpeg` subprocesses with a pure-Go progressive M4A muxer across ALAC, Dolby Atmos (`ec3`), AC-3, AAC, and HE-AAC — 0 post-mux `mdat` disk re-reads, with the 27.2× tail-`moov` fast tagger preserved.",
         "meta": "Ryzen 9 9900X · 12 s 24-bit/48 kHz ALAC · 1,370 KB → 347 KB heap",
         "bars": {
           "old": "Historical FFmpeg + disk re-read",
@@ -169,10 +169,10 @@
       "alac": "Apple Lossless up to 24-bit / 192 kHz; Rice & terminator checks.",
       "ec3": "Dolby Atmos spatial audio; ETSI CRC-16 frame verification.",
       "aac": "256 kbps stereo audio; AAC raw_data_block header checks.",
-      "aaclc": "Lossy 256 kbps WebPlayback fallback; explicit and reorderable."
+      "he": "Efficient low-bitrate AAC fallback; explicit and reorderable."
     },
     "also": "Also available",
-    "caption": "Order codecs in `quality_priority` (`[\"alac\", \"aac-lc\"]` by default). Every stream runs pure-Go Rice, CRC-16, or AAC verification; fallbacks are persisted."
+    "caption": "Order codecs in `quality_priority` (`[\"alac\", \"aac\"]` by default). Every stream runs pure-Go Rice, CRC-16, or AAC verification; fallbacks are persisted."
   },
   "apps": {
     "title": "Four ways to use one pure-Go engine",

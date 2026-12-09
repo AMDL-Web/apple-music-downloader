@@ -34,7 +34,7 @@ export function linkIssue(entry, lookup = null, { hasToken = false, regions = nu
   // every other link is read in the account's. The backend still has the
   // last word (decryptor_unavailable naming both).
   if (link.kind === 'station' && Array.isArray(regions) && regions.length && link.storefront && !regions.includes(link.storefront)) {
-    return { code: 'storefront_not_served', role: 'danger', blocking: true, message: `Storefront not served. The wrapper's Apple Music account is in another storefront. ${servedNote(regions)}` };
+    return { code: 'storefront_not_served', role: 'danger', blocking: true, message: `Storefront not served. No signed-in Apple Music account serves this storefront. ${servedNote(regions)}` };
   }
   const err = lookup && lookup.state === 'error' ? lookup.error : null;
   const msg = err ? String(err.message || '') : '';
@@ -86,9 +86,9 @@ export function servedRegions(res, simulate = false) {
   return list.length ? list : null;
 }
 
-/** "It serves CN, US." for a list of storefronts, '' for none. */
+/** "Available storefronts: CN, US." for a list of storefronts, '' for none. */
 export function servedNote(storefronts) {
-  return Array.isArray(storefronts) && storefronts.length ? `It serves ${storefronts.map((s) => s.toUpperCase()).join(', ')}.` : '';
+  return Array.isArray(storefronts) && storefronts.length ? `Available storefronts: ${storefronts.map((s) => s.toUpperCase()).join(', ')}.` : '';
 }
 
 /** The URLs to submit: every link without a blocking issue, in order. */

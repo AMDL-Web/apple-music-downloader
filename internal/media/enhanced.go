@@ -410,7 +410,7 @@ func (d *Downloader) downloadEnhancedCodec(ctx context.Context, job domain.Job, 
 	// use and reports what went wrong.
 	if len(selected.info.Keys) > 0 && !keys.ready(selected.info.Keys) {
 		set(domain.ItemWaitingDecrypt, "waiting for decryption key", nil)
-		stopKeyWatch := d.watchSlowStage(ctx, d.slowThresholds().KeyWait, domain.WaitKeySlow, "key", "waiting for FairPlay decryption key from wrapper")
+		stopKeyWatch := d.watchSlowStage(ctx, d.slowThresholds().KeyWait, domain.WaitKeySlow, "key", "waiting for FairPlay decryption key")
 		keyStart := time.Now()
 		keySpan := logging.BeginPerfSpan(ctx, d.logger, "prepare_keys", "codec", codec)
 		_ = backend.prepareKeys(ctx, song.ID, selected.info.Keys)

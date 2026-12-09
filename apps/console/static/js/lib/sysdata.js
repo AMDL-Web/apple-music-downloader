@@ -10,7 +10,7 @@ export const WORKER_CELLS_MAX = 24;
 export const STATS_DAYS = 14;
 
 const HOUR_MS = 60 * 60 * 1000;
-const KNOWN_CODECS = ['alac', 'aac', 'he', 'aac-binaural', 'aac-downmix', 'ec3', 'ac3'];
+const KNOWN_CODECS = ['alac', 'aac', 'he', 'xhe', 'aac-binaural', 'aac-downmix', 'he-binaural', 'he-downmix', 'ec3', 'ac3'];
 
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
 
@@ -108,7 +108,7 @@ export function firstChoiceShare(codecs, priority) {
     const top = rows.reduce((a, b) => (b.tracks > a.tracks ? b : a));
     return { kind: 'common', label: codecLabel(top), share: top.tracks / total };
   }
-  const own = first === 'aac-lc' ? 0 : rows.filter((c) => c.codec === first).reduce((n, c) => n + c.tracks, 0);
+  const own = rows.filter((c) => c.codec === first).reduce((n, c) => n + c.tracks, 0);
   return { kind: 'first', codec: first, share: own / total };
 }
 

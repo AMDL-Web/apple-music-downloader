@@ -16,37 +16,21 @@ export function wrapperUnreachable(err) {
   return { address: m ? m[1] : '', detail: raw };
 }
 
-/** The commands that start a wrapper amdl runs and show its log. */
-export const WRAPPER_START = 'amdl wrapper start';
-export const WRAPPER_LOGS = 'amdl wrapper logs';
-
-const MANAGED_MODES = ['starting', 'login', 'stopped', 'failed'];
-
-/**
- * Legacy helper for `managed.mode` of GET /wrapper/status (starting, login,
- * stopped or failed, else ''). In native pure-Go mode `managed` is absent.
- */
-export function managedMode(status) {
-  const m = status && status.managed;
-  return m && MANAGED_MODES.includes(m.mode) ? m.mode : '';
-}
-
-/** The Account section's one line while the session service cannot be reached. */
+/** The Account section's one line while the Apple Music engine cannot be reached. */
 export function unreachableLine(u) {
-  return `Can't reach the session service${u.address ? ` at ${u.address}` : ''}.`;
+  return `Apple Music engine unreachable${u.address ? ` at ${u.address}` : ''}.`;
 }
 
 /**
- * The plain-words sentence for an unreachable session service. The page says
- * "session service"; raw backend details appear only under "Details from the
- * server".
+ * The plain-words sentence for an unreachable Apple Music engine. Raw backend
+ * details appear only under "Details from the server".
  */
 export function unreachableText(u) {
-  return `The Apple Music session service ${u.address ? `at ${u.address} ` : ''}is not reachable.`;
+  return `The Apple Music engine ${u.address ? `at ${u.address} ` : ''}is not reachable.`;
 }
 
 /**
- * Text for a failed wrapper call (an ApiError). `step` is login, code (the
+ * Text for a failed account call (an ApiError). `step` is login, code (the
  * two-step code), logout or status. {message, detail}: detail is the
  * server's own text when it adds something.
  */
@@ -57,38 +41,46 @@ export function wrapperErrorText(err, step = 'login') {
   const down = wrapperUnreachable(err);
   if (down) return { message: unreachableText(down), detail: raw };
   if (status === 0) {
-    return { message: code === 'timeout' ? 'The session service did not answer in time. Try again.' : 'Cannot reach the server.', detail: '' };
+    return { message: code === 'timeout' ? 'The Apple Music request timed out. Try again.' : 'Cannot reach the server.', detail: '' };
   }
   switch (code) {
     case 'authentication_failed':
       return { message: step === 'code' ? 'Apple did not accept this code. Enter your password to start again.' : 'Apple did not accept this Apple ID and password.', detail: '' };
+    case 'session_expired':
+      return { message: 'This Apple ID session expired. Log in again to refresh it.', detail: '' };
+    case 'reauth_required':
+      return { message: 'Apple requires a fresh sign-in to view or unbind authorized devices.', detail: '' };
+    case 'device_limit_reached':
+      return { message: raw || "This Apple ID reached Apple's 10-device authorization limit (3058). Unbind an unused device to recover.", detail: '' };
     case 'already_logged_in':
       return { message: 'This account is already logged in.', detail: '' };
     case 'account_limit_reached':
-      return { message: raw || 'The session service holds the most accounts it can. Log one out first.', detail: '' };
+      return { message: raw || 'The server holds the most accounts it can. Log one out first.', detail: '' };
     case 'login_pending':
       return { message: 'A login for this account is already in progress. Finish it, or wait for it to time out.', detail: '' };
     case 'login_not_found':
       return { message: 'This sign-in expired or already finished. Start again.', detail: '' };
     case 'account_not_found':
-      return { message: 'This account is not logged in to the session service.', detail: '' };
+      return { message: 'This account is not signed in.', detail: '' };
+    case 'wrapper_unauthorized':
+      return { message: 'The remote wrapper rejected the configured access token.', detail: raw };
     case 'upstream_timeout':
-      return { message: 'The session service did not answer in time. Try again.', detail: raw };
+      return { message: 'Apple Music did not answer in time. Try again.', detail: raw };
     case 'upstream_error':
-      return { message: 'The session service could not complete the request.', detail: raw };
+      return { message: 'The Apple Music request could not be completed.', detail: raw };
     case 'wrapper_unavailable':
-      return { message: 'The session service is not reachable.', detail: raw };
+      return { message: 'The Apple Music engine is not available.', detail: raw };
     case 'login_unsupported':
-      return { message: 'This session service has no login of its own. Log in on the machine that runs it.', detail: '' };
+      return { message: 'This server does not support signing in here.', detail: '' };
     default:
       break;
   }
   if (status === 400) return { message: raw || 'The request was not valid.', detail: '' };
   if (status === 401) return wrapperErrorText({ status, code: 'authentication_failed' }, step);
   if (status === 404) return { message: step === 'code' ? 'This sign-in expired or already finished. Start again.' : 'Not found.', detail: raw };
-  if (status === 409) return { message: 'The session service is busy with this account.', detail: raw };
-  if (status === 502) return { message: 'The session service could not complete the request.', detail: raw };
-  if (status === 503) return { message: 'The session service is not reachable.', detail: raw };
-  if (status === 504) return { message: 'The session service did not answer in time. Try again.', detail: raw };
+  if (status === 409) return { message: 'This account is currently busy.', detail: raw };
+  if (status === 502) return { message: 'The Apple Music request could not be completed.', detail: raw };
+  if (status === 503) return { message: 'The Apple Music engine is not available.', detail: raw };
+  if (status === 504) return { message: 'Apple Music did not answer in time. Try again.', detail: raw };
   return { message: raw || `The request failed with HTTP ${status}.`, detail: '' };
 }

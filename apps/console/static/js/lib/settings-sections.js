@@ -28,8 +28,6 @@ export const BOARD_SECTIONS = SETTINGS_SECTIONS.filter((s) => s.board);
  * value, which opens its section scrolled to the group.
  */
 export const SETTINGS_GROUPS = [
-  { id: 'apple', section: 'server', label: 'Apple Music', icon: 'key' },
-  { id: 'simulate', section: 'server', label: 'Simulate', icon: 'play' },
   { id: 'config_file', section: 'server', label: 'Configuration file', icon: 'braces' },
 ];
 
@@ -43,6 +41,8 @@ const RETIRED_SECTIONS = {
   artwork: 'lyrics_artwork',
   lyrics: 'lyrics_artwork',
   catalog: 'account',
+  apple: 'server',
+  simulate: 'server',
 };
 
 /** The sub-group a ?section= value names, or undefined. */

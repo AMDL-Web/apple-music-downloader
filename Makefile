@@ -34,7 +34,7 @@ build: ## Compile every package, then bin/amdl with the version stamped from git
 	$(GO) build ./...
 	$(GO) build -ldflags "$(LDFLAGS)" -o bin/amdl ./apps/amdl
 
-run: ## Run the server with configs/config.yaml (needs a wrapper for real downloads)
+run: ## Run the server with configs/config.yaml
 	$(GO) run -ldflags "$(LDFLAGS)" ./apps/amdl serve
 
 dev: ## Run the server in simulate mode on 127.0.0.1:18080 with a throwaway config and data under data/dev/

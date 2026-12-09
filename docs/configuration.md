@@ -23,10 +23,11 @@ sparse file behaves the way the example documents. Tests in `internal/config` ho
 
 Unknown keys fail startup with an error naming each one; keys removed in 2.0 are listed in
 [Upgrading to 2.0](upgrading-to-2.0.md#config-and-environment). Retired keys from earlier
-2.x releases (`wrapper.*`, `tools.ffmpeg`, `catalog.media_user_token`,
-`download.force_overwrite`, `download.integrity_mode`) are dropped automatically at
-startup with a warning (`internal/config#RetiredKeys`) and removed on the next Settings
-save; legacy `"aac-lc"` in `download.quality_priority` is migrated to `"aac"` on load.
+2.x releases (`wrapper.data_dir`, `wrapper.login_timeout_seconds`, `tools.ffmpeg`,
+`catalog.media_user_token`, `download.force_overwrite`, `download.integrity_mode`) are
+dropped automatically at startup with a warning (`internal/config#RetiredKeys`) and removed
+on the next Settings save; legacy `"aac-lc"` in `download.quality_priority` is migrated to
+`"aac"` on load.
 Other removed keys such as `download.max_parallel_tracks` (replaced by the process-wide
 pools in [download-pipeline.md](download-pipeline.md#concurrency)) still fail startup.
 
@@ -39,7 +40,7 @@ value it saves always loads. `internal/config#classOf` sorts the keys:
 
 | | |
 | --- | --- |
-| **Runtime** | `logging.level`, `logging.access_log`, `catalog.default_storefront`, `catalog.album_track_url_mode`, `catalog.motion_artwork_enabled`, `catalog.proxy`, every `download.*` key except the two pools below, the whole `simulate` section, and the whole `library_sync` and `apple_library` sections. A change applies at once, to new requests and newly started jobs. |
+| **Runtime** | `logging.level`, `logging.access_log`, `wrapper.address`, `wrapper.token`, `wrapper.timeout_seconds`, `catalog.default_storefront`, `catalog.album_track_url_mode`, `catalog.motion_artwork_enabled`, `catalog.proxy`, every `download.*` key except the two pools below, the whole `simulate` section, and the whole `library_sync` and `apple_library` sections. A change applies at once, to new requests and newly started jobs. |
 | **Restart** | `catalog.language`, `catalog.token_cache_ttl_hours`, `logging.console`, `logging.buffer_size`, and the pool sizes `download.max_running_jobs`, `download.max_parallel_downloads`, `catalog.max_parallel_requests`. `PUT` saves the value; it applies when the backend starts again, since components built at startup hold the old one. |
 | **File only** | `server.listen` (a wrong value cuts the console off) and `database.path` (a new path looks like lost history). `PUT` refuses them with `422 config_key_not_mutable`; edit the file and restart. |
 
@@ -103,11 +104,13 @@ nothing.
 ## Native Apple Music engine and accounts
 
 AMDL embeds [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) directly in-process
-(`internal/wrapper#Open`), so `config.yaml` has **no `wrapper` section**. Legacy keys from
-external-wrapper releases (`wrapper.address`, `wrapper.token`, `wrapper.timeout_seconds`,
-`wrapper.login_timeout_seconds`, `wrapper.data_dir`) are retired: if present in an older
-`config.yaml`, startup logs a warning and ignores them, and the next Settings save removes
-them automatically.
+(`internal/wrapper#Open`), so no external wrapper daemon is required. The optional
+`wrapper` section (`wrapper.address`, `wrapper.token`, `wrapper.timeout_seconds`) is
+retained for decrypt-only remote wrapper compatibility (`wrapper-lite`, multi-region
+relays, or `native-lite`) with local-first storefront routing — leave `wrapper.address`
+empty to use the built-in engine exclusively. Retired keys from earlier 2.x releases
+(`wrapper.login_timeout_seconds`, `wrapper.data_dir`) are ignored with a startup warning
+and removed on the next Settings save.
 
 - **Account state & key cache**: In `amdl serve` / Docker, signed-in Apple Music accounts
   are persisted in `accounts/` next to `database.path` (default `data/db/accounts/`, mode

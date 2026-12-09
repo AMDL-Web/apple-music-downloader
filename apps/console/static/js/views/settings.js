@@ -48,7 +48,7 @@ const STATUS_KEYS = ['health', 'system', 'wrapper', 'accounts', 'librarySync', '
 
 // The head actions that read a domain again (D18), by section, and the keys they read.
 const REFRESH = {
-  account: { label: 'Refresh session status', keys: ['wrapper', 'accounts'] },
+  account: { label: 'Refresh account status', keys: ['wrapper', 'accounts'] },
   jobs: { label: 'Refresh jobs status', keys: ['system', 'stats'] },
   library_sync: { label: 'Refresh library sync status', keys: ['librarySync'] },
   hooks: { label: 'Refresh hooks status', keys: ['hooks', 'stats'] },

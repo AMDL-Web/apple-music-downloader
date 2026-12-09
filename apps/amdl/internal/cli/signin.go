@@ -137,10 +137,10 @@ func wrapperLoginCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 				return e.out.result(json.RawMessage(raw))
 			}
 			if !e.InTTY {
-				e.note("Apple sent a two-step code; within 60 seconds (4 minutes for a wrapper amdl runs), give it to amdl wrapper 2fa %s on stdin or at its prompt", r.LoginID)
+				e.note("Apple sent a two-step code; submit it promptly to amdl wrapper 2fa %s on stdin or at its prompt", r.LoginID)
 				return e.out.result(json.RawMessage(raw))
 			}
-			code, err := e.twoStepCode("Apple sent a two-step code; enter it within 60 seconds (4 minutes for a wrapper amdl runs): ")
+			code, err := e.twoStepCode("Apple sent a two-step code; enter it before it expires: ")
 			if err != nil {
 				return err
 			}

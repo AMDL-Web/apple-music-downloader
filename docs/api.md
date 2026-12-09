@@ -199,12 +199,13 @@ service is required.
 curl http://localhost:18080/api/v1/wrapper/status
 ```
 
-Returns `ready`, `logged_in`, `regions`, `login_supported` and `token_set`. `ready` and
-`login_supported` are `true` whenever the in-process native engine is initialized;
-`logged_in` is `true` when at least one Apple Music account is signed in; `regions` lists
-each storefront the signed-in accounts serve once (the accounts themselves are under
-[Accounts](#accounts)); `token_set` is always `false` (retained in the response schema
-for backwards compatibility).
+Returns `ready`, `logged_in`, `regions`, `login_supported`, `token_set`, and an optional
+`remote` status object when a decrypt-only remote wrapper (`wrapper.address`) is
+configured. `ready` and `login_supported` are `true` whenever the in-process native engine
+is initialized; `logged_in` is `true` when at least one Apple Music account is signed in
+(or an active remote wrapper is ready); `regions` lists each served storefront once (local
+accounts are under [Accounts](#accounts)); `token_set` is `true` when `wrapper.token` is
+configured.
 
 No response carries a `media-user-token`. The native engine mints and caches each signed-in
 account's token in-process (`session.json`, [configuration.md](configuration.md#the-media-user-token));
@@ -485,7 +486,7 @@ and, unless it was accepted, an `error` object `{code, message, details?}`:
 | `accepted` | — (`resource` names the record; `job` is its queued run, absent when the record waits for a retry, the queue is full, or a running run of the record downloads the rest first) |
 | `pending` | — (the link is read into records first; no `job` yet) |
 | `already_downloaded` | — (`resource` names the record; every wanted track is done, nothing was queued) |
-| `invalid` | `invalid_url`, `unsupported_input`, `decryptor_unavailable` (`details`: `storefront`, `supported_storefronts` when the wrapper does not serve the storefront the run reads in), `invalid_configuration` |
+| `invalid` | `invalid_url`, `unsupported_input`, `decryptor_unavailable` (`details`: `storefront`, `supported_storefronts` when no signed-in account or remote wrapper serves the storefront the run reads in), `invalid_configuration` |
 | `duplicate_in_request` | `duplicate_in_request` |
 | `duplicate_active` | `duplicate_active` (`existing_job_id` names the running job; the link asked for nothing it does not already take) |
 | `queue_full` | `queue_full` |
@@ -507,8 +508,8 @@ the new tracks), else without a `job`: the scheduler queues a run for them once 
 running one ends. Every download is a new job. A record is
 read in its pinned storefront (`pinned_storefront`): the link's when an account serves it,
 else the default account's, so a `jp` link downloads the `jp` track list with a `jp`
-account and the default account's list without one. The wrapper must serve the pinned
-storefront, else the link is `decryptor_unavailable` naming both. A station link is a one-off run read in
+account and the default account's list without one. An active account (or configured remote
+wrapper) must serve the pinned storefront, else the link is `decryptor_unavailable` naming both. A station link is a one-off run read in
 its own storefront. An artist link adds the releases `include` picks from Apple Music's
 native artist views: `all` (the default, the deduplicated union of the four primary shelves
 `full-albums`, `singles`, `live-albums`, and `compilation-albums`, excluding `appears-on-albums`),
@@ -534,7 +535,7 @@ is `422 invalid_overrides`.
 
 Everything else comes from the runtime config for every job: directories, path templates,
 lyrics, covers, `max_attempts`, `check_integrity`, and the media-user-token
-(the wrapper's). Every enabled hook in `hooks.yaml` whose `events` and
+(from the signed-in account or manual token). Every enabled hook in `hooks.yaml` whose `events` and
 `job_types` match runs for every job. Any other field, at the top level (`force`,
 `media_user_token`) or inside `overrides` (`force_overwrite`, `hooks`, `downloads_dir`,
 `media_user_token`, ...), is `400 invalid_request` naming the unknown field. To download
@@ -783,9 +784,8 @@ catalog_not_found`; `storefront` stays the link's. A station is read in its own 
 An album, playlist or song amdl keeps a record of carries `resource` (a [record
 mark](#record-marks)).
 
-The body is `{url}` only. A private playlist's cover is read with the wrapper's
-media-user-token; the token is
-never echoed.
+The body is `{url}` only. A private playlist's cover is read with the signed-in account's
+media-user-token; the token is never echoed.
 
 | Case | Answer |
 | --- | --- |
@@ -1140,8 +1140,8 @@ sync under way answers `409 apple_library_sync_running` with `details.sync_id`; 
 (`sync_interval_minutes`, `full_sync_hours`) and `accounts`, one entry per account, the
 default first. An entry has `account_id`, `name`, `region`, `default`, `enabled` (the
 account's `apple_library` switch), `available` (and `reason` when false: `no_token`,
-`token_refused`, or `disabled` for a switch that is off or an account the wrapper no longer
-holds), `state` (`idle`, `running`, `failed`), `current` while a sync
+`token_refused`, or `disabled` for a switch that is off or an account that is no longer
+active), `state` (`idle`, `running`, `failed`), `current` while a sync
 runs (`{id, mode, trigger, started_at, kind, pages_read, requests}`), `last_sync`
 (`{id, mode, trigger, started_at, finished_at, ok, error, requests, added, removed,
 changed, capped}`), `last_full_sync_at`, `next_sync_at` and `counts` per kind. There is no SSE event for the sync: poll the status every couple of seconds while

@@ -150,7 +150,7 @@ type accountState struct {
 
 // IdleNoToken is the watcher's last_error while amdl has no media-user-token
 // for the account.
-const IdleNoToken = "no media-user-token: amdl cannot read one from the wrapper; the library cannot be read without one"
+const IdleNoToken = "no media-user-token: sign in to Apple Music or set a manual token to read the library"
 
 // pollTick is how often the poll loop checks whether a pass is due.
 const pollTick = 15 * time.Second

@@ -389,7 +389,7 @@ func (m realMedia) enhancedKeySource(ctx context.Context, songID string, keys []
 			keyURI = keys[keyIndex]
 		}
 		if keyURI == "" {
-			return nil, errors.New("wrapper decrypt: fragment has no key URI")
+			return nil, errors.New("decrypt: fragment has no key URI")
 		}
 		if fresh {
 			m.d.wrapper.InvalidateKey(keyURI)
