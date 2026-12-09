@@ -30,7 +30,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/desktop-hero-dark.webp">
     <source media="(prefers-color-scheme: light)" srcset="./docs/assets/desktop-hero-light.webp">
-    <img src="./docs/assets/desktop-hero-dark.webp" width="100%" alt="AMDL 桌面应用深浅色自适应界面预览：展示 Hi-Res Lossless 与 Dolby Atmos 专辑详情页">
+    <img src="./docs/assets/desktop-hero-dark.webp" width="100%" alt="AMDL 桌面应用深浅色自适应界面预览：展示 5 秒完成 229.5 MB 24-bit/48 kHz ALAC EP 实测下载结果、逐曲状态与活动日志">
   </picture>
 </p>
 

@@ -30,7 +30,7 @@ Downloads songs, albums, playlists, artists, stations, and `isrc:` lookups direc
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/desktop-hero-dark.webp">
     <source media="(prefers-color-scheme: light)" srcset="./docs/assets/desktop-hero-light.webp">
-    <img src="./docs/assets/desktop-hero-dark.webp" width="100%" alt="AMDL Desktop App showing a Hi-Res Lossless and Dolby Atmos album view with adaptive dark and light themes">
+    <img src="./docs/assets/desktop-hero-dark.webp" width="100%" alt="AMDL Desktop App showing a completed 24-bit/48 kHz ALAC EP download (229.5 MB in 5 seconds) with per-track status, activity log, and adaptive dark and light themes">
   </picture>
 </p>
 
