@@ -122,11 +122,16 @@ func stagedSetup(post func(func())) *setup.Setup {
 	return setup.New(post, setup.Deps{})
 }
 
-func renderSetupShots(dir string, dirs mode.Dirs) error {
+func renderSetupShots(dir string, dirs mode.Dirs, only shotFilter) (int, error) {
 	post := func(fn func()) { fn() }
+	wrote := 0
 	for _, st := range setupStages {
 		for _, theme := range []string{"dark", "light"} {
 			for _, size := range [][2]int{{1280, 800}, {820, 560}} {
+				name := fmt.Sprintf("setup-%s-%s-%d", st.name, theme, size[0])
+				if !only.match(name) {
+					continue
+				}
 				settings := mode.DefaultSettings()
 				if st.settings != nil {
 					st.settings(&settings)
@@ -144,18 +149,24 @@ func renderSetupShots(dir string, dirs mode.Dirs) error {
 					v.Sync()
 				}
 				tt.Frame()
-				path := filepath.Join(dir, fmt.Sprintf("setup-%s-%s-%d.png", st.name, theme, size[0]))
+				path := filepath.Join(dir, name+".png")
 				if err := writePNG(path, tt.Image()); err != nil {
-					return err
+					return wrote, err
 				}
+				fmt.Println("wrote", path)
+				wrote++
 			}
 		}
 	}
 	for _, theme := range []string{"dark", "light"} {
-		for _, name := range []string{"remote", "standalone"} {
+		for _, kind := range []string{"remote", "standalone"} {
+			name := fmt.Sprintf("connection-%s-%s", kind, theme)
+			if !only.match(name) {
+				continue
+			}
 			settings := mode.DefaultSettings()
 			settings.Mode, settings.RemoteURL = mode.Standalone, "http://192.168.3.5:18570"
-			if name == "remote" {
+			if kind == "remote" {
 				settings.Mode = mode.Remote
 			}
 			v := &appui.App{Store: store.New(post, nil), Art: artwork.New(post), Settings: settings, Dirs: dirs,
@@ -166,23 +177,30 @@ func renderSetupShots(dir string, dirs mode.Dirs) error {
 			tt.SetLocale(locales.Current())
 			tt.SetScale(2)
 			tt.Frame()
-			if err := writePNG(filepath.Join(dir, fmt.Sprintf("connection-%s-%s.png", name, theme)), tt.Image()); err != nil {
-				return err
+			path := filepath.Join(dir, name+".png")
+			if err := writePNG(path, tt.Image()); err != nil {
+				return wrote, err
 			}
+			fmt.Println("wrote", path)
+			wrote++
 		}
 	}
 	seen := time.Date(2026, 11, 3, 9, 0, 0, 0, time.UTC)
 	for _, theme := range []string{"dark", "light"} {
-		for _, name := range []string{"accounts", "none"} {
+		for _, kind := range []string{"accounts", "none"} {
+			name := fmt.Sprintf("account-%s-%s", kind, theme)
+			if !only.match(name) {
+				continue
+			}
 			settings := mode.DefaultSettings()
 			settings.Mode = mode.Standalone
 			v := &appui.App{Store: store.New(post, nil), Art: artwork.New(post), Settings: settings, Dirs: dirs,
 				Act: shotActions{}, Theme: theme, Setup: stagedSetup(post), NoMotion: true}
 			sv := &v.Store.Server
 			sv.Read = seen
-			sv.Wrapper = nativeStatus(name == "accounts")
+			sv.Wrapper = nativeStatus(kind == "accounts")
 			sv.Accounts = []client.Account{}
-			if name == "accounts" {
+			if kind == "accounts" {
 				sv.Wrapper.Regions = []string{"cn", "us"}
 				sv.Accounts = []client.Account{
 					{ID: "a1", Name: "someone@icloud.com", Region: "cn", Default: true, LibrarySync: true, AppleLibrary: true, State: client.AccountActive, AddedAt: seen, SeenAt: &seen},
@@ -196,10 +214,13 @@ func renderSetupShots(dir string, dirs mode.Dirs) error {
 			tt.SetScale(2)
 			tt.Frame()
 			tt.Frame()
-			if err := writePNG(filepath.Join(dir, fmt.Sprintf("account-%s-%s.png", name, theme)), tt.Image()); err != nil {
-				return err
+			path := filepath.Join(dir, name+".png")
+			if err := writePNG(path, tt.Image()); err != nil {
+				return wrote, err
 			}
+			fmt.Println("wrote", path)
+			wrote++
 		}
 	}
-	return nil
+	return wrote, nil
 }
