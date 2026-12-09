@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/egoist/mygo/i18n"
 )
 
 func TestAllSupportedLanguagesCompleteAndValid(t *testing.T) {
@@ -52,6 +54,31 @@ func TestAllSupportedLanguagesCompleteAndValid(t *testing.T) {
 			if _, ok := src[k]; !ok {
 				t.Errorf("%s.json has unknown key %q", tag, k)
 			}
+		}
+	}
+}
+
+func TestDownloadErrorLocalesFormatting(t *testing.T) {
+	t.Cleanup(func() { i18n.SetLocaleFunc(nil) })
+
+	for _, tag := range Supported {
+		loc := tag
+		i18n.SetLocaleFunc(func() string { return loc })
+
+		if got := DownloadErrPathTaken("album", "1768009408"); !strings.Contains(got, "1768009408") || !strings.Contains(got, "{AlbumId}") {
+			t.Errorf("[%s] DownloadErrPathTaken = %q", loc, got)
+		}
+		if got := DownloadErrStorefrontExpired("JP", "user@example.com"); !strings.Contains(got, "JP") || !strings.Contains(got, "user@example.com") {
+			t.Errorf("[%s] DownloadErrStorefrontExpired = %q", loc, got)
+		}
+		if loc == "en" {
+			got := DownloadErrStorefrontExpired("JP", "user@example.com")
+			if !strings.Contains(got, "Account user@example.com for storefront JP") {
+				t.Errorf("[en] DownloadErrStorefrontExpired arg order wrong: %q", got)
+			}
+		}
+		if got := ActivityRetryingAttempt("Track 1", 2, 3); !strings.Contains(got, "Track 1") || !strings.Contains(got, "2/3") {
+			t.Errorf("[%s] ActivityRetryingAttempt = %q", loc, got)
 		}
 	}
 }

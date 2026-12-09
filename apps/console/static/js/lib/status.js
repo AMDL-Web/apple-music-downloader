@@ -426,7 +426,7 @@ export function activityView(entry) {
   let role = known ? known[1] : 'neutral';
   const message = errorSummary(entry && entry.message);
   const phase = entry && entry.phase ? String(entry.phase).replaceAll('_', ' ') : '';
-  let text = message && message.toLowerCase() !== plain ? message : phase;
+  let text = message && message.toLowerCase() !== plain && !(type === 'item_unavailable' && message.toLowerCase() === 'unavailable') ? message : phase;
   if (type === 'codec_fallback') {
     const payload = parseEventPayload(entry && entry.payload);
     const from = (payload && (payload.requested_codec || payload.from_codec)) || '';

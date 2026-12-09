@@ -131,3 +131,23 @@ test('errorSummary keeps the first line, drops an embedded JSON body and reads a
   assert.equal(long.length, 140);
   assert.ok(long.endsWith('…'));
 });
+
+test('errorSummary translates common raw backend errors into plain words', () => {
+  assert.match(
+    errorSummary('path_taken: library\\MyGO!!!!!\\迷星叫 - Single\\01. 迷星叫.m4a is held by album 1768009408 song 1768009413 slot main'),
+    /1768009408.*\{AlbumId\}/,
+  );
+  assert.match(
+    errorSummary('request device m3u8: device slot limit reached: account a@b.com: account: device slot limit reached (3058)'),
+    /a@b\.com.*3058/,
+  );
+  assert.match(
+    errorSummary('select ec3 media: codec ec3 not found in manifest; amdl quality <url> lists the codecs a track has'),
+    /Atmos is not offered/,
+  );
+  assert.match(
+    errorSummary('download attempt 1/3 failed: select alac media: Get "https://aod.itunes.apple.com/a/b/c.m3u8": EOF'),
+    /Connection dropped/,
+  );
+  assert.match(errorSummary('finalize output file: write /music/01.m4a: no space left on device'), /Disk full/);
+});

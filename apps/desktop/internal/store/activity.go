@@ -30,13 +30,16 @@ type eventItem struct {
 	RequestedCodec         string `json:"requested_codec"`
 	Reason                 string `json:"reason"`
 	IsDowngrade            bool   `json:"is_downgrade"`
+	Attempt                int    `json:"attempt"`
+	MaxAttempts            int    `json:"max_attempts"`
+	Operation              string `json:"operation"`
 }
 
 // describe turns an event into an activity line; ok is false for events the
 // log leaves out, such as progress ticks.
 func describe(j *Job, e domain.Event) (text string, kind ActivityKind, ok bool) {
 	var it eventItem
-	if e.ItemID != "" {
+	if len(e.Payload) > 0 && (e.ItemID != "" || e.Type == domain.EventOperationRetry || e.Type == domain.EventOperationExhausted) {
 		_ = json.Unmarshal(e.Payload, &it) // a payload without these fields names no track
 	}
 	track := locales.ActivityATrack()
@@ -66,7 +69,7 @@ func describe(j *Job, e domain.Event) (text string, kind ActivityKind, ok bool) 
 	case domain.EventMotionArtworkResolved:
 		return locales.ActivityMotionCoverFound(), ActivityInfo, true
 	case domain.EventStandaloneCoverFailed:
-		return locales.ActivityCoverUnavailable() + detail(e.Message), ActivityWarn, true
+		return locales.ActivityCoverUnavailable() + detail(FriendlyDownloadError(e.Message)), ActivityWarn, true
 	case domain.EventItemCompleted:
 		if it.FileSize > 0 {
 			return locales.ActivityTrackSavedSize(track, format.Bytes(it.FileSize)), ActivityDone, true
@@ -75,7 +78,11 @@ func describe(j *Job, e domain.Event) (text string, kind ActivityKind, ok bool) 
 	case domain.EventItemSkipped:
 		return locales.ActivityTrackAlreadyOnDisk(track), ActivityDone, true
 	case domain.EventItemUnavailable:
-		return locales.ActivityTrackNotOffered(track) + detail(firstNonEmpty(it.Error, e.Message)), ActivityWarn, true
+		raw := strings.TrimSpace(firstNonEmpty(it.Error, e.Message))
+		if strings.EqualFold(raw, "unavailable") {
+			return locales.ActivityTrackNotOffered(track), ActivityWarn, true
+		}
+		return locales.ActivityTrackNotOffered(track) + detail(FriendlyDownloadError(raw)), ActivityWarn, true
 	case domain.EventLyricsRefreshed:
 		return locales.ActivityTrackLyricsWritten(track), ActivityDone, true
 	case domain.EventItemFailed:
@@ -89,13 +96,17 @@ func describe(j *Job, e domain.Event) (text string, kind ActivityKind, ok bool) 
 		from := firstNonEmpty(it.RequestedCodec, it.FromCodec)
 		to := it.ToCodec
 		if from != "" && to != "" && !strings.EqualFold(from, to) {
-			reason := firstNonEmpty(it.Reason, e.Message)
+			reason := strings.TrimSpace(it.Reason)
+			if reason == "" && !strings.Contains(strings.ToLower(e.Message), "falling back to") {
+				reason = e.Message
+			}
+			reason = FriendlyDownloadError(reason)
 			if it.IsDowngrade || domain.IsCodecDowngrade(from, to) {
 				return locales.ActivityTrackCodecDowngraded(track, locales.CodecName(from), locales.CodecName(to)) + detail(reason), ActivityWarn, true
 			}
 			return locales.ActivityTrackCodecFallbackTo(track, locales.CodecName(from), locales.CodecName(to)) + detail(reason), ActivityInfo, true
 		}
-		return locales.ActivityTrackCodecFallback(track) + detail(e.Message), ActivityWarn, true
+		return locales.ActivityTrackCodecFallback(track) + detail(FriendlyDownloadError(e.Message)), ActivityWarn, true
 	case domain.EventCodecFailed:
 		return locales.ActivityTrackPhaseFailed(track, strings.ToUpper(e.Phase)) + detail(FriendlyDownloadError(e.Message)), ActivityWarn, true
 	case domain.EventALACRepaired:
@@ -132,9 +143,18 @@ func describe(j *Job, e domain.Event) (text string, kind ActivityKind, ok bool) 
 	case domain.EventIntegrityOverruled:
 		return locales.ActivityTrackIntegrityOverruled(track), ActivityInfo, true
 	case domain.EventOperationRetry:
-		return locales.ActivityTrackRetrying(track) + detail(FriendlyDownloadError(e.Message)), ActivityWarn, true
+		target := ""
+		if e.ItemID != "" {
+			target = track
+		}
+		raw := firstNonEmpty(it.Error, stripAttemptPrefix(e.Message))
+		return locales.ActivityRetryingAttempt(target, it.Attempt, it.MaxAttempts) + detail(FriendlyDownloadError(raw)), ActivityWarn, true
 	case domain.EventOperationExhausted:
-		return locales.ActivityTrackGaveUp(track) + detail(FriendlyDownloadError(e.Message)), ActivityFailed, true
+		raw := firstNonEmpty(it.Error, stripAttemptPrefix(e.Message))
+		if e.ItemID == "" {
+			return locales.ActivityGaveUpJob() + detail(FriendlyDownloadError(raw)), ActivityFailed, true
+		}
+		return locales.ActivityTrackGaveUp(track) + detail(FriendlyDownloadError(raw)), ActivityFailed, true
 	case domain.EventOperationRecovered:
 		return locales.ActivityTrackRecovered(track), ActivityInfo, true
 	case domain.EventHookStarted:
@@ -142,7 +162,7 @@ func describe(j *Job, e domain.Event) (text string, kind ActivityKind, ok bool) 
 	case domain.EventHookSucceeded:
 		return locales.ActivityHookFinished(e.Phase), ActivityDone, true
 	case domain.EventHookFailed:
-		return locales.ActivityHookFailed(e.Phase) + detail(e.Message), ActivityFailed, true
+		return locales.ActivityHookFailed(e.Phase) + detail(FriendlyDownloadError(e.Message)), ActivityFailed, true
 	case domain.EventJobFinished:
 		return locales.ActivityFinished(), ActivityDone, true
 	case domain.EventJobFailed:
