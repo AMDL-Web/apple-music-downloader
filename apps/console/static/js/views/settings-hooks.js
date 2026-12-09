@@ -224,7 +224,7 @@ export function HooksPanel({ hooks, outcomes, now, offline }) {
           busy=${Boolean(confirm.busy)}
           onConfirm=${remove}
           onCancel=${() => setConfirm(null)}
-        >It leaves hooks.yaml and runs no more.</${ConfirmDialog}>`
+        >It is removed from amdl.db and runs no more.</${ConfirmDialog}>`
       : null}
   </div>`;
 }

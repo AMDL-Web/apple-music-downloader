@@ -182,7 +182,7 @@ func TestEnsureFileWritesSeedsIntoTheExample(t *testing.T) {
 	if strings.Count(string(raw), "\n") != strings.Count(example, "\n") || !strings.Contains(string(raw), `  listen: ":18080"`) {
 		t.Fatalf("seeded file changed more than the seeded lines:\n%s", raw)
 	}
-	if !strings.HasPrefix(string(raw), "# Configuration example.") {
+	if !strings.HasPrefix(string(raw), "# AMDL configuration reference.") {
 		t.Fatal("seeded file lost the example's comments")
 	}
 	cfg, err := Load(path)
@@ -197,6 +197,18 @@ func TestEnsureFileWritesSeedsIntoTheExample(t *testing.T) {
 	}
 	if after, _ := os.ReadFile(path); string(after) != string(raw) {
 		t.Fatal("an existing file was rewritten")
+	}
+
+	// CRLF line endings (as checked out on Windows) must seed in place without
+	// duplicating sections.
+	crlfPath := filepath.Join(t.TempDir(), "config-crlf.yaml")
+	crlfExample := []byte(strings.ReplaceAll(string(configs.Example), "\n", "\r\n"))
+	if _, err := EnsureFile(crlfPath, crlfExample, Seed{"server.listen", ":18080"}, Seed{"simulate.enabled", "true"}); err != nil {
+		t.Fatalf("EnsureFile(CRLF): %v", err)
+	}
+	cfgCRLF, err := Load(crlfPath)
+	if err != nil || cfgCRLF.Server.Listen != ":18080" || !cfgCRLF.Simulate.Enabled {
+		t.Fatalf("EnsureFile(CRLF) loaded = (%q, %v), err = %v", cfgCRLF.Server.Listen, cfgCRLF.Simulate.Enabled, err)
 	}
 }
 

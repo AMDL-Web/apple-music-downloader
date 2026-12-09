@@ -19,8 +19,11 @@ type Config struct {
 	// Values are its sections by name, as JSON decodes them: numbers are
 	// float64 and lists []any. Nil until the first read.
 	Values map[string]any
-	// Persisted means the backend writes changes to its config.yaml.
+	// Persisted means the backend writes changes to amdl.db (or its store).
 	Persisted bool
+	// LockedKeys maps dotted config keys locked by an override layer to their
+	// source ("file", "env", or "cli").
+	LockedKeys map[string]string
 	// Err says why the last read failed.
 	Err string
 	// Saving names the keys whose change is on its way; Failed holds the
@@ -76,12 +79,19 @@ func (cf *Config) SavingFor(key string, now time.Time) (time.Duration, bool) {
 	return now.Sub(cf.sent[key]), true
 }
 
+// LockedBy returns the override source ("file", "env", "cli") locking key,
+// or "" if the key is editable through the API.
+func (cf *Config) LockedBy(key string) string {
+	return cf.LockedKeys[key]
+}
+
 // configAnswer is the ConfigResponse schema.
 type configAnswer struct {
-	Config         map[string]any `json:"config"`
-	Persisted      bool           `json:"persisted"`
-	ReloadError    string         `json:"reload_error"`
-	PendingRestart []string       `json:"pending_restart"`
+	Config         map[string]any    `json:"config"`
+	Persisted      bool              `json:"persisted"`
+	ReloadError    string            `json:"reload_error"`
+	PendingRestart []string          `json:"pending_restart"`
+	LockedKeys     map[string]string `json:"locked_keys"`
 }
 
 // NetworkProbe is the connectivity check state for one network config key.
@@ -207,7 +217,7 @@ func (s *Store) SetRemoteWrapper(address, token string, done func(err string)) {
 				}
 				return
 			}
-			cf.Values, cf.Persisted, cf.PendingRestart = ans.Config, ans.Persisted, ans.PendingRestart
+			cf.Values, cf.Persisted, cf.PendingRestart, cf.LockedKeys = ans.Config, ans.Persisted, ans.PendingRestart, ans.LockedKeys
 			cf.edits++
 			s.refreshServer()
 			s.WatchServer()
@@ -249,7 +259,7 @@ func (s *Store) ClearRemoteWrapper() {
 				cf.Failed["wrapper.address"] = Reason(err)
 				return
 			}
-			cf.Values, cf.Persisted, cf.PendingRestart = ans.Config, ans.Persisted, ans.PendingRestart
+			cf.Values, cf.Persisted, cf.PendingRestart, cf.LockedKeys = ans.Config, ans.Persisted, ans.PendingRestart, ans.LockedKeys
 			cf.edits++
 			s.refreshServer()
 			s.WatchServer()
@@ -325,7 +335,7 @@ func (s *Store) WatchConfig() {
 			if edits != cf.edits {
 				return
 			}
-			cf.Values, cf.Persisted, cf.PendingRestart = ans.Config, ans.Persisted, ans.PendingRestart
+			cf.Values, cf.Persisted, cf.PendingRestart, cf.LockedKeys = ans.Config, ans.Persisted, ans.PendingRestart, ans.LockedKeys
 			if wasRestarting {
 				s.refreshServer()
 				s.WatchServer()
@@ -363,7 +373,7 @@ func (s *Store) SetConfig(key string, v any) {
 				cf.Failed[key], cf.Refused[key] = Reason(err), v
 				return
 			}
-			cf.Values, cf.Persisted, cf.PendingRestart = ans.Config, ans.Persisted, ans.PendingRestart
+			cf.Values, cf.Persisted, cf.PendingRestart, cf.LockedKeys = ans.Config, ans.Persisted, ans.PendingRestart, ans.LockedKeys
 			cf.edits++
 			// Folders and switches show in the server's state, such as
 			// the free space of a new downloads folder.
@@ -404,7 +414,7 @@ func (s *Store) ReloadConfig() {
 			case ans.ReloadError != "":
 				cf.ReloadErr = ans.ReloadError
 			default:
-				cf.Values, cf.Persisted, cf.PendingRestart = ans.Config, ans.Persisted, ans.PendingRestart
+				cf.Values, cf.Persisted, cf.PendingRestart, cf.LockedKeys = ans.Config, ans.Persisted, ans.PendingRestart, ans.LockedKeys
 				cf.edits++
 				s.refreshServer()
 			}

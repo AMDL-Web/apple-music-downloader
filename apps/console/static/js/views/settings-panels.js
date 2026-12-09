@@ -74,11 +74,11 @@ export function SyncAccountLines({ sync }) {
 }
 
 /**
- * Where the settings live: whether PUT writes them to the file, the last
- * reload error, and "Reload from file" (POST /config/reload). onReloaded
- * gets the ConfigResponse.
+ * Where the settings live: whether PUT writes them to amdl.db, the optional
+ * config.yaml override path, the last reload error, and Reload (POST
+ * /config/reload). onReloaded gets the ConfigResponse.
  */
-export function ConfigFilePanel({ persisted, reloadError, dirty, base, onReloaded, disabled }) {
+export function ConfigFilePanel({ persisted, configPath = '', reloadError, dirty, base, onReloaded, disabled }) {
   const app = useApp();
   const [busy, setBusy] = useState(false);
   // What the last Reload did, kept on the page: {role, text} or null.
@@ -110,15 +110,15 @@ export function ConfigFilePanel({ persisted, reloadError, dirty, base, onReloade
   return html`<div class="settings-panel" data-panel="config-file">
     <dl class="fact-list">
       <div class="fact-row" data-fact="persisted" data-role=${persisted ? undefined : 'warning'}>
-        <dt class="fact-row-text"><span class="fact-row-label">Saved to a file</span></dt>
+        <dt class="fact-row-text"><span class="fact-row-label">Storage</span></dt>
         <dd class="fact-row-value">
           ${persisted ? null : html`<${Icon} name="triangle-alert" size="sm" />`}
-          <span class="fact-row-text-value">${persisted ? 'Yes' : 'No: saved changes last until a restart'}</span>
+          <span class="fact-row-text-value">${persisted ? 'Saved in amdl.db' : 'Not persisted: saved changes last until a restart'}</span>
         </dd>
       </div>
     </dl>
     <div class="settings-actions" data-action="config-reload">
-      <span class="settings-actions-label">${dirty ? 'Your unsaved changes stay pending' : 'configs/config.yaml'}</span>
+      <span class="settings-actions-label">${dirty ? 'Your unsaved changes stay pending' : (configPath || 'amdl.db')}</span>
       <${Button}
         variant="secondary"
         icon="rotate"
@@ -126,7 +126,7 @@ export function ConfigFilePanel({ persisted, reloadError, dirty, base, onReloade
         onClick=${disabled ? undefined : reload}
         aria-disabled=${busy || disabled ? 'true' : undefined}
         title=${disabled ? 'Offline' : undefined}
-      >${busy ? 'Reloading…' : 'Reload from file'}</${Button}>
+      >${busy ? 'Reloading…' : (configPath ? 'Reload from file' : 'Reload config')}</${Button}>
     </div>
     ${outcome
       ? html`<div class="config-outcome" role=${outcome.role === 'success' ? undefined : 'alert'}>

@@ -208,14 +208,15 @@ func versionCmd(*flag.FlagSet) func(e *env, args []string) error {
 }
 
 func serveCmd(fs *flag.FlagSet) func(e *env, args []string) error {
-	cfg := fs.String("config", "", "config.yaml; created from the built-in example when missing (default $AMDL_CONFIG, else configs/config.yaml)")
-	hooks := fs.String("hooks", "", "hooks.yaml; missing disables hooks (default $AMDL_HOOKS_CONFIG, else configs/hooks.yaml)")
+	cfg := fs.String("config", "", "optional config.yaml for bootstrap or read-only overrides (default $AMDL_CONFIG, else configs/config.yaml)")
+	hooks := fs.String("hooks", "", "optional hooks.yaml for read-only exec hooks and legacy migration (default $AMDL_HOOKS_CONFIG, else configs/hooks.yaml)")
+	dbPath := fs.String("db", "", "SQLite database path (overrides database.path from config.yaml and AMDL_DATABASE_PATH)")
 	noConsole := fs.Bool("no-console", false, "serve the API without the web console")
 	onLocal := fs.Bool("local", false, "use this machine's local files, the desktop app's, instead of --config and --hooks")
 	background := fs.Bool("background", false, "with --local: log to the log file instead of the terminal, as amdl service runs it")
-	listen := fs.String("listen", "", "with --local: the loopback address to listen on (default a free port)")
+	listen := fs.String("listen", "", "HTTP listen address (overrides server.listen; with --local defaults to a free loopback port)")
 	var seeds []config.Seed
-	fs.Func("init", "key=value written into config.yaml when serve creates it; repeatable (a loopback server.listen in an existing file is also rewritten to a server.listen given here)", func(s string) error {
+	fs.Func("init", "key=value seeded once when initializing a new amdl.db; repeatable (a loopback server.listen in an existing config.yaml is also repaired)", func(s string) error {
 		seed, err := config.ParseSeed(s)
 		if err == nil {
 			seeds = append(seeds, seed)
@@ -224,19 +225,24 @@ func serveCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 	})
 	return func(e *env, args []string) error {
 		if len(args) > 0 {
-			return usageErr("usage: amdl serve [--config path] [--hooks path] [--init key=value]... | amdl serve --local [--background] [--listen addr]")
+			return usageErr("usage: amdl serve [--listen addr] [--db path] [--config path] [--hooks path] [--init key=value]... | amdl serve --local [--background] [--listen addr]")
 		}
 		if *onLocal {
 			if len(seeds) > 0 {
-				return usageErr("--init goes without --local; the local backend writes its own config.yaml")
+				return usageErr("--init goes without --local; the local backend seeds its own amdl.db")
+			}
+			if *dbPath != "" {
+				return usageErr("--db goes without --local; the local backend uses its data directory's amdl.db")
 			}
 			return serveLocal(e, *background, *listen, !*noConsole)
 		}
-		if *background || *listen != "" {
-			return usageErr("--background and --listen go with --local; elsewhere server.listen in the config sets the address")
+		if *background {
+			return usageErr("--background goes with --local")
 		}
 		opts := serveOptions(e.Getenv, *cfg, *hooks, !*noConsole)
 		opts.Init = seeds
+		opts.Listen = *listen
+		opts.DatabasePath = *dbPath
 		if err := runRestarting(e.ctx, opts); err != nil {
 			if !server.Logged(err) {
 				fmt.Fprintf(os.Stderr, "amdl backend failed: %v\n", err)

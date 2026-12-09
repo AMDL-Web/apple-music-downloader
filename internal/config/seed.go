@@ -113,7 +113,7 @@ func applySeeds(path string, raw []byte, seeds []Seed) ([]byte, error) {
 func setLeaf(lines []string, section, leaf, value string) []string {
 	start := -1
 	for i, line := range lines {
-		if strings.TrimRight(line, " \t") == section+":" {
+		if strings.TrimRight(line, " \t\r") == section+":" {
 			start = i
 			break
 		}
@@ -130,7 +130,7 @@ func setLeaf(lines []string, section, leaf, value string) []string {
 	indent, end := "  ", len(lines)
 	found := false
 	for i := start + 1; i < len(lines); i++ {
-		line := lines[i]
+		line := strings.TrimSuffix(lines[i], "\r")
 		trimmed := strings.TrimLeft(line, " ")
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
@@ -145,7 +145,11 @@ func setLeaf(lines []string, section, leaf, value string) []string {
 	}
 	for i := start + 1; i < end; i++ {
 		if strings.HasPrefix(lines[i], indent+leaf+":") {
-			lines[i] = indent + leaf + ": " + value
+			if strings.HasSuffix(lines[i], "\r") {
+				lines[i] = indent + leaf + ": " + value + "\r"
+			} else {
+				lines[i] = indent + leaf + ": " + value
+			}
 			return lines
 		}
 	}

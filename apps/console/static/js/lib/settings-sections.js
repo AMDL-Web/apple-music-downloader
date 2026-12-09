@@ -28,7 +28,7 @@ export const BOARD_SECTIONS = SETTINGS_SECTIONS.filter((s) => s.board);
  * value, which opens its section scrolled to the group.
  */
 export const SETTINGS_GROUPS = [
-  { id: 'config_file', section: 'server', label: 'Configuration file', icon: 'braces' },
+  { id: 'config_file', section: 'server', label: 'Configuration', icon: 'braces' },
 ];
 
 // Section ids of earlier versions, kept so bookmarks and links still open

@@ -2,6 +2,7 @@ package hooks
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -46,19 +47,72 @@ const (
 // service a webhook was built for, for clients to show; the request is in the
 // other keys. omitempty keeps the entries Editor writes to the keys they set.
 type Entry struct {
-	Name        string            `yaml:"name"`
-	Enabled     *bool             `yaml:"enabled,omitempty"`
-	Type        string            `yaml:"type"`
-	Preset      string            `yaml:"preset,omitempty"`
-	Events      []string          `yaml:"events,flow"`
-	JobTypes    []string          `yaml:"job_types,omitempty,flow"`
-	URL         string            `yaml:"url,omitempty"`
-	Method      string            `yaml:"method,omitempty"`
-	Headers     map[string]string `yaml:"headers,omitempty"`
-	Body        string            `yaml:"body,omitempty"`
-	MaxAttempts int               `yaml:"max_attempts,omitempty"`
-	Command     string            `yaml:"command,omitempty"`
-	Workdir     string            `yaml:"workdir,omitempty"`
+	Name        string            `yaml:"name" json:"name"`
+	Enabled     *bool             `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	Type        string            `yaml:"type" json:"type"`
+	Preset      string            `yaml:"preset,omitempty" json:"preset,omitempty"`
+	Events      []string          `yaml:"events,flow" json:"events"`
+	JobTypes    []string          `yaml:"job_types,omitempty,flow" json:"job_types,omitempty"`
+	URL         string            `yaml:"url,omitempty" json:"url,omitempty"`
+	Method      string            `yaml:"method,omitempty" json:"method,omitempty"`
+	Headers     map[string]string `yaml:"headers,omitempty" json:"headers,omitempty"`
+	Body        string            `yaml:"body,omitempty" json:"body,omitempty"`
+	MaxAttempts int               `yaml:"max_attempts,omitempty" json:"max_attempts,omitempty"`
+	Command     string            `yaml:"command,omitempty" json:"command,omitempty"`
+	Workdir     string            `yaml:"workdir,omitempty" json:"workdir,omitempty"`
+}
+
+// SplitEntries separates read-only exec hooks from webhook hooks while
+// preserving each group's relative order.
+func SplitEntries(cfg Config) (execEntries, webhookEntries []Entry) {
+	for _, e := range cfg.Entries {
+		if e.Type == typeExec {
+			execEntries = append(execEntries, e)
+		} else if e.Type == typeWebhook {
+			webhookEntries = append(webhookEntries, e)
+		}
+	}
+	return execEntries, webhookEntries
+}
+
+// MergeConfig combines read-only exec entries (from hooks.yaml) with persisted
+// webhook entries (from amdl.db). If a webhook shares a name with an exec
+// entry, the exec entry wins and the colliding webhook name is returned so
+// startup can log an error without failing to boot.
+func MergeConfig(enabled bool, execEntries, webhookEntries []Entry) (Config, []string) {
+	execNames := make(map[string]bool, len(execEntries))
+	entries := make([]Entry, 0, len(execEntries)+len(webhookEntries))
+	for _, e := range execEntries {
+		execNames[e.Name] = true
+		entries = append(entries, e)
+	}
+	var collisions []string
+	for _, w := range webhookEntries {
+		if execNames[w.Name] {
+			collisions = append(collisions, w.Name)
+			continue
+		}
+		entries = append(entries, w)
+	}
+	return Config{Enabled: enabled, Entries: entries}, collisions
+}
+
+// EncodeEntry serializes a webhook Entry as JSON for SQLite storage.
+func EncodeEntry(e Entry) (json.RawMessage, error) {
+	raw, err := json.Marshal(e)
+	if err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+// DecodeEntry deserializes a webhook Entry from SQLite JSON.
+func DecodeEntry(raw json.RawMessage) (Entry, error) {
+	var e Entry
+	if err := json.Unmarshal(raw, &e); err != nil {
+		return Entry{}, err
+	}
+	return e, nil
 }
 
 func (e Entry) IsEnabled() bool {

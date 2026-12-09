@@ -157,6 +157,46 @@ func (a *App) fieldHidden(f *configField) bool {
 	return false
 }
 
+// lockLabel returns the short badge text for an override lock source.
+func lockLabel(src string) string {
+	switch src {
+	case "file":
+		return "config.yaml"
+	case "env":
+		return "env"
+	case "cli":
+		return "CLI"
+	default:
+		return src
+	}
+}
+
+// lockTooltip explains why a field is locked and how to unlock it.
+func lockTooltip(src string) string {
+	switch src {
+	case "file":
+		return locales.SettingsLockedTooltipFile()
+	case "env":
+		return locales.SettingsLockedTooltipEnv()
+	case "cli":
+		return locales.SettingsLockedTooltipCLI()
+	default:
+		return ""
+	}
+}
+
+// lockChip renders the read-only source chip shown beside a locked field's label.
+func lockChip(k *Tokens, src string) {
+	row := ui.Row().Style(style.NoShrink(true), style.Gap(4), style.Align(style.Center))
+	if tip := lockTooltip(src); tip != "" {
+		row = row.Tooltip(tip)
+	}
+	row.Children(func() {
+		ui.Icon(icLock).Style(style.FontSize(11), style.TextColor(k.Faint))
+		mono(lockLabel(src), 10.5).Style(style.TextColor(k.Faint))
+	})
+}
+
 // fieldRow is one field: its label, and its help where it has one, on the
 // left, the control on the right, or under them for the wide ones.
 func (a *App) fieldRow(k *Tokens, f *configField) {
@@ -164,9 +204,13 @@ func (a *App) fieldRow(k *Tokens, f *configField) {
 	a.ensureSignals()
 	a.set.edit.init()
 	cf := &a.Store.Config
+	lockedBy := func() string {
+		_ = a.sig.rev.Get()
+		return cf.LockedBy(f.key)
+	}
 	off := func() bool {
 		_ = a.sig.rev.Get()
-		return a.fieldOff(f)
+		return a.fieldOff(f) || cf.LockedBy(f.key) != ""
 	}
 	wide := f.kind == fieldPath || f.kind == fieldTemplate || f.kind == fieldText || f.kind == fieldToken || f.kind == fieldList
 	row := ui.Column().Key(f.key).Style(
@@ -243,6 +287,11 @@ func (a *App) fieldRow(k *Tokens, f *configField) {
 				}
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 					ui.Text(f.Label()).Style(style.FontSize(13), style.FontWeight(600), style.NoShrink(true))
+					ui.DynamicOn(lockedBy, func(src string) {
+						if src != "" {
+							lockChip(k, src)
+						}
+					})
 					// A save that lands quickly shows nothing: the word would
 					// only flash.
 					ui.Show(func() bool {
@@ -333,9 +382,9 @@ func (a *App) fieldControl(k *Tokens, f *configField, off func() bool) {
 	case fieldPath, fieldTemplate, fieldText:
 		a.pathField(k, f, off)
 	case fieldToken:
-		a.tokenField(k, f)
+		a.tokenField(k, f, off)
 	case fieldList:
-		a.orderField(k, f)
+		a.orderField(k, f, off)
 	case fieldSet:
 		a.setField(k, f, off)
 	}
@@ -655,7 +704,7 @@ func (a *App) pathField(k *Tokens, f *configField, off func() bool) {
 
 // tokenField is an editable one-line input masked by default with an inline eye
 // button to reveal or hide the value. Commits on Return or blur like textField.
-func (a *App) tokenField(k *Tokens, f *configField) {
+func (a *App) tokenField(k *Tokens, f *configField, off func() bool) {
 	e, cf := &a.set.edit, &a.Store.Config
 	savedFn := func() string {
 		_ = a.sig.rev.Get()
@@ -679,6 +728,9 @@ func (a *App) tokenField(k *Tokens, f *configField) {
 		sig.Set(v)
 	})
 	doCommit := func() {
+		if off() {
+			return
+		}
 		if txt, edited := e.text[f.key]; edited {
 			delete(e.text, f.key)
 			if txt != ui.Untrack(savedFn) {
@@ -704,7 +756,7 @@ func (a *App) tokenField(k *Tokens, f *configField) {
 				doCommit()
 			}
 		})
-		in.Label(f.Label())
+		in.Label(f.Label()).Disabled(off)
 		ui.Show(func() bool {
 			_ = a.sig.rev.Get()
 			_, refused := cf.Refused[f.key]

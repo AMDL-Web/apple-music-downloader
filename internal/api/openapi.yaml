@@ -289,28 +289,27 @@ paths:
         (including whole sections) are replaced. The merged result must pass the
         same full validation a start runs, so a saved value always loads.
 
-        Only the fields returned by GET can be changed. A request that changes
-        server.listen or database.path is rejected with 422
-        config_key_not_mutable — edit configs/config.yaml and restart instead.
+        Only the unlocked fields returned by GET can be changed. A request that
+        changes server.listen or database.path, or any key pinned by an active
+        startup override (config.yaml, AMDL_* env, or CLI flags), is rejected
+        with 422 config_key_not_mutable (details.keys lists them, and
+        details.locked_by maps override-locked keys to their source).
         An unknown field is 400 invalid_request.
 
         Runtime keys take effect immediately for new requests and newly started jobs
         (running jobs keep the configuration snapshot taken when they started).
-        Restart keys are saved and take effect on the next start, such as POST
-        /api/v1/system/restart; the response's pending_restart names them. The
-        complete configuration is written back to configs/config.yaml, so it still
-        applies after a restart. That file is
-        managed by the backend (rewritten in full on every PUT, comments are not
-        kept); the fully commented field documentation is
-        configs/config.example.yaml, which serves as the template for config.yaml
-        on first start.
+        Restart keys are saved in SQLite (amdl.db) and take effect on the next
+        start, such as POST /api/v1/system/restart; the response's
+        pending_restart names them. PUT persists only changed, unlocked keys to
+        amdl.db and never writes config.yaml.
 
-        PUT re-reads configs/config.yaml under the same lock before it applies the
-        patch, so a hand edit made since the last reload is kept rather than
-        overwritten. When that file no longer validates, PUT answers 422
-        invalid_config and changes nothing; fix the file first. Frontends should
-        still build the body from a fresh GET and send only the fields the user
-        changed.
+        PUT re-checks any optional config.yaml override file under the same lock
+        before applying the patch, and validates both the merged effective view
+        and the underlying SQLite configuration so removing a temporary override
+        later cannot break startup. When an override file on disk no longer
+        validates, PUT answers 422 invalid_config and changes nothing; fix the
+        file first. Frontends should still build the body from a fresh GET and
+        send only the fields the user changed.
       operationId: updateConfig
       requestBody:
         required: true
@@ -337,10 +336,12 @@ paths:
           $ref: '#/components/responses/JSONBodyTooLarge'
         '422':
           description: >-
-            config_key_not_mutable: the request changes a file-only field
-            (details.keys lists them); invalid_config:
-            the merged result fails configuration validation, or
-            the config file on disk no longer validates.
+            config_key_not_mutable: the request changes a startup-only field or
+            a key locked by config.yaml, AMDL_* env, or CLI flags (details.keys
+            lists them, and details.locked_by reports the lock source for
+            override-locked keys); invalid_config: the merged or persisted
+            SQLite result fails configuration validation, or an override config
+            file on disk no longer validates.
           content:
             application/json:
               schema:
@@ -3416,7 +3417,8 @@ components:
               description: >-
                 Code-specific data. no_urls_accepted and store_error from POST
                 /downloads: the BatchSubmitResponse. config_key_not_mutable:
-                {"keys": [...]}, the rejected fields as dotted key names. Errors
+                {"keys": [...]} (plus {"locked_by": {...}} for override-locked
+                keys), the rejected fields as dotted key names. Errors
                 of POST /lookup after the link parsed: {"link": LookupLink}.
     ErrorCode:
       type: string
@@ -5254,9 +5256,17 @@ components:
         persisted:
           type: boolean
           description: >-
-            Whether the configuration store has a persisted file. Always true in a
-            normal deployment: changes made through PUT are written back to
-            configs/config.yaml and still apply after a restart.
+            Whether the configuration store persists updates across restarts
+            (amdl.db in normal deployments).
+        locked_keys:
+          type: object
+          additionalProperties:
+            type: string
+            enum: [file, env, cli]
+          description: >-
+            Editable dotted keys currently pinned by an active startup override
+            layer ("file", "env", or "cli") and therefore read-only through
+            PUT /api/v1/config. Omitted when no key is locked.
         reload_error:
           type: string
           description: >-

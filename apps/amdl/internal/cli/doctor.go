@@ -4,12 +4,10 @@ import (
 	"encoding/json"
 	"flag"
 	"net/http"
-	"os"
 	"strings"
 
 	"amdl/apps/amdl/internal/service"
 	"amdl/internal/client"
-	"amdl/internal/config"
 	"amdl/internal/local"
 )
 
@@ -78,10 +76,11 @@ func (e *env) serverCheck(dirs local.Dirs) (check, *check) {
 	rt, localUp := local.ReadRuntime(e.ctx, dirs)
 	if t.Embedded {
 		if !localUp {
-			_, statErr := os.Stat(local.Backend{Dirs: dirs}.ConfigPath())
+			st := local.Inspect(dirs)
 			c.OK = true
 			c.Detail["mode"] = "embedded, started per command"
-			c.Detail["configured"] = statErr == nil
+			c.Detail["configured"] = st.Configured
+			c.Detail["database"] = st.DatabasePath
 			return c, nil
 		}
 		t.URL = rt.URL
@@ -242,12 +241,12 @@ func simulateCheck() check {
 // localCheck describes this machine's local files and service; it is never
 // required.
 func localCheck(dirs local.Dirs) check {
-	c := check{Name: "local", OK: true, Detail: map[string]any{"data_dir": dirs.ServerDir()}}
-	if _, err := config.Load(local.Backend{Dirs: dirs}.ConfigPath()); err == nil {
-		c.Detail["configured"] = true
-	} else {
-		c.Detail["configured"] = false
-	}
+	st := local.Inspect(dirs)
+	c := check{Name: "local", OK: true, Detail: map[string]any{
+		"data_dir":   dirs.ServerDir(),
+		"database":   st.DatabasePath,
+		"configured": st.Configured,
+	}}
 	if st, err := service.Query(); err == nil {
 		c.Detail["service"] = st
 	}

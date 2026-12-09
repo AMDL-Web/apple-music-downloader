@@ -159,6 +159,7 @@ func (a *App) remoteWrapperStatusRow(k *Tokens) {
 		degraded    int
 		compactKey  bool
 		errText     string
+		locked      bool
 	}
 	readStatus := func() rwStatusKey {
 		_ = a.sig.rev.Get()
@@ -167,6 +168,8 @@ func (a *App) remoteWrapperStatusRow(k *Tokens) {
 			return rwStatusKey{}
 		}
 		r := w.Remote
+		cf := &a.Store.Config
+		locked := cf.LockedBy("wrapper.address") != "" || cf.LockedBy("wrapper.token") != ""
 		regions := make([]string, 0, len(r.Regions))
 		for _, reg := range r.Regions {
 			if reg != "" {
@@ -189,6 +192,7 @@ func (a *App) remoteWrapperStatusRow(k *Tokens) {
 			degraded:    r.Degraded,
 			compactKey:  r.CompactKey,
 			errText:     r.Error,
+			locked:      locked,
 		}
 	}
 	isOpen := func() bool { return readStatus().show }
@@ -306,7 +310,10 @@ func (a *App) remoteWrapperStatusRow(k *Tokens) {
 								ui.Text(summary).Style(style.FontSize(11.5), style.TextColor(k.Muted), style.LineHeight(1.45), style.SingleLine(true), style.Ellipsis("…"))
 							}
 						})
-						button(k, buttonGhost, locales.ActionClear(), nil).Style(style.Height(30), style.NoShrink(true)).OnClick(func() {
+						buttonOff(k, buttonGhost, locales.ActionClear(), nil, rk.locked).Style(style.Height(30), style.NoShrink(true)).OnClick(func() {
+							if rk.locked {
+								return
+							}
 							delete(a.set.edit.text, "wrapper.address")
 							delete(a.set.edit.text, "wrapper.token")
 							a.Store.ClearRemoteWrapper()
@@ -359,14 +366,18 @@ func (a *App) facts(k *Tokens, id string) {
 		return
 	}
 	type factsKey struct {
-		n     int
-		items [4]fact
+		n          int
+		items      [4]fact
+		configPath string
 	}
 	ui.DynamicOn(func() factsKey {
 		_ = a.sig.rev.Get()
 		sv := &a.Store.Server
 		sys, st := sv.System, sv.Startup
 		var fk factsKey
+		if st != nil {
+			fk.configPath = st.ConfigPath
+		}
 		add := func(f fact) {
 			if f.value != "" && fk.n < len(fk.items) {
 				fk.items[fk.n] = f
@@ -409,9 +420,13 @@ func (a *App) facts(k *Tokens, id string) {
 					case fromBuild:
 						chip(k, locales.SettingsBuiltIn(), style.Color{}).Style(style.NoShrink(true))
 					case fromConfig:
+						lbl := locales.SettingsStartup()
+						if fk.configPath != "" {
+							lbl = "config.yaml"
+						}
 						ui.Row().Style(style.NoShrink(true), style.Gap(4), style.Align(style.Center)).Tooltip(locales.SettingsConfigTooltip()).Children(func() {
 							ui.Icon(icLock).Style(style.FontSize(11), style.TextColor(k.Faint))
-							mono("config.yaml", 10.5).Style(style.TextColor(k.Faint))
+							mono(lbl, 10.5).Style(style.TextColor(k.Faint))
 						})
 					}
 				})
@@ -654,26 +669,32 @@ func actionRow(k *Tokens, what, verb string, do func()) {
 	})
 }
 
-// configFile is Server's Configuration file group: whether changes reach
-// config.yaml, and reading it again after a hand edit.
+// configFile is Server's Configuration storage group: whether changes are
+// saved in amdl.db, any active config.yaml override path, and reloading.
 func (a *App) configFile(k *Tokens) {
 	cf := &a.Store.Config
 	type configFileKey struct {
-		hasValues bool
-		persisted bool
-		wait      bool
-		reloadErr string
+		hasValues  bool
+		persisted  bool
+		configPath string
+		wait       bool
+		reloadErr  string
 	}
 	ui.DynamicOn(func() configFileKey {
 		_ = a.sig.rev.Get()
 		if a.Settings.Mode == mode.Standalone || cf.Values == nil {
 			return configFileKey{}
 		}
+		cfgPath := ""
+		if st := a.Store.Server.Startup; st != nil {
+			cfgPath = st.ConfigPath
+		}
 		return configFileKey{
-			hasValues: true,
-			persisted: cf.Persisted,
-			wait:      a.waited(cf.Reloading, cf.ReloadSince),
-			reloadErr: cf.ReloadErr,
+			hasValues:  true,
+			persisted:  cf.Persisted,
+			configPath: cfgPath,
+			wait:       a.waited(cf.Reloading, cf.ReloadSince),
+			reloadErr:  cf.ReloadErr,
 		}
 	}, func(ck configFileKey) {
 		if !ck.hasValues {
@@ -684,8 +705,13 @@ func (a *App) configFile(k *Tokens) {
 			ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
 				ui.Column().Style(style.Grow(1), style.Shrink(1), style.Gap(3)).Children(func() {
 					ui.Text(locales.SettingsReloadFromFile()).Style(style.FontSize(13), style.FontWeight(600))
-					if !ck.persisted {
+					switch {
+					case !ck.persisted:
 						ui.Text(locales.SettingsNoConfigFile()).Style(style.FontSize(11.5), style.TextColor(k.Faint))
+					case ck.configPath != "":
+						ui.Text(locales.SettingsSavedInDB()+" · "+ck.configPath).Style(style.FontSize(11.5), style.TextColor(k.Faint))
+					default:
+						ui.Text(locales.SettingsSavedInDB()).Style(style.FontSize(11.5), style.TextColor(k.Faint))
 					}
 				})
 				text := locales.ActionReload()

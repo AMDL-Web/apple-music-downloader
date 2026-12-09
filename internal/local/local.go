@@ -15,14 +15,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
-
-	"gopkg.in/yaml.v3"
 
 	"amdl/configs"
 	"amdl/internal/buildinfo"
 	"amdl/internal/config"
+	"amdl/internal/db"
 	"amdl/internal/server"
 )
 
@@ -66,6 +66,9 @@ func (d Dirs) AccountsDir() string { return filepath.Join(d.Data, "accounts") }
 // ServerDir holds the embedded backend's files.
 func (d Dirs) ServerDir() string { return filepath.Join(d.Data, "server") }
 
+// DBPath is the embedded backend's SQLite database (amdl.db).
+func (d Dirs) DBPath() string { return filepath.Join(d.ServerDir(), "db", "amdl.db") }
+
 // DefaultDownloads is where a first start writes unless told otherwise.
 func (d Dirs) DefaultDownloads() string { return filepath.Join(d.Music, appName) }
 
@@ -80,50 +83,192 @@ type Backend struct {
 	Console http.Handler
 }
 
-// ConfigPath is the embedded backend's config.yaml.
+// ConfigPath is the legacy embedded backend config.yaml path.
 func (b Backend) ConfigPath() string { return filepath.Join(b.Dirs.ServerDir(), "config.yaml") }
 
-const configHeader = `# Written by the AMDL clients (the desktop app, amdl --server embedded) each
-# time they start the embedded backend; PUT /api/v1/config changes runtime keys.
-# The documentation of every key is configs/config.example.yaml in the amdl repository.
-`
+// DBPath is the embedded backend's amdl.db path.
+func (b Backend) DBPath() string { return b.Dirs.DBPath() }
 
-// WriteConfig writes the embedded backend's config.yaml. A first start begins
-// from the shipped example (config.FromExample) with every path made absolute, since an app has
-// no meaningful working directory; later starts keep what is in the file, such
-// as settings changed through the API, and set only the keys given.
-func (b Backend) WriteConfig() error {
-	path := b.ConfigPath()
-	var cfg config.Config
-	if _, err := os.Stat(path); err == nil {
-		var dropped []string
-		if cfg, dropped, err = config.LoadGenerated(path); err != nil {
-			return fmt.Errorf("read %s: %w", path, err)
+// Status summarizes whether this machine's local backend is already initialized
+// without mutating files on disk.
+type Status struct {
+	Configured   bool
+	DatabasePath string
+}
+
+// Inspect checks whether this machine's local backend is configured (in amdl.db
+// or a not-yet-migrated legacy config.yaml) without creating or modifying any
+// files on disk (including older v12 databases). When a bootstrap or override
+// config.yaml sets a custom database.path, Inspect probes that database just
+// like local startup does.
+func Inspect(dirs Dirs) Status {
+	dbPath := dirs.DBPath()
+	legacyPath := filepath.Join(dirs.ServerDir(), "config.yaml")
+	var (
+		fileExists   bool
+		fileIsGen    bool
+		fileCfg      config.Config
+		fileExplicit map[string]bool
+	)
+	if raw, err := os.ReadFile(legacyPath); err == nil {
+		fileIsGen = config.IsGeneratedFile(raw)
+		if fileIsGen {
+			if cfg, explicit, _, _, err := config.LoadPartialGenerated(legacyPath); err == nil {
+				fileExists, fileCfg, fileExplicit = true, cfg, explicit
+			}
+		} else if cfg, explicit, _, err := config.LoadPartial(legacyPath); err == nil {
+			fileExists, fileCfg, fileExplicit = true, cfg, explicit
 		}
-		if len(dropped) > 0 && b.LogOutput != nil {
-			fmt.Fprintf(b.LogOutput, "config.yaml: dropped %s, which this version no longer has (%s)\n",
-				strings.Join(dropped, ", "), config.UpgradeGuide)
+		if fileExists && fileExplicit["database.path"] && fileCfg.Database.Path != "" {
+			dbPath = fileCfg.Database.Path
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	} else {
-		if cfg, err = config.FromExample(configs.Example); err != nil {
-			return err
-		}
-		cfg.Database.Path = filepath.Join(b.Dirs.ServerDir(), "db", "amdl.db")
-		cfg.Download.TempDir = filepath.Join(b.Dirs.Cache, "tmp")
-		cfg.Download.DownloadsDir = b.Dirs.DefaultDownloads()
-		// The listener comes from the caller, so this only has to be valid.
-		cfg.Server.Listen = "127.0.0.1:0"
 	}
-	if err := cfg.Validate(); err != nil {
-		return err
+
+	st := Status{DatabasePath: dbPath}
+	if initialized, entries, err := db.InspectRuntimeConfig(context.Background(), dbPath); err == nil && (initialized || len(entries) > 0) {
+		if _, _, applyErr := config.ApplyDBEntries(config.Default(), entries); applyErr == nil {
+			st.Configured = true
+			return st
+		}
 	}
-	out, err := yaml.Marshal(cfg)
+	if fileExists && fileIsGen {
+		st.Configured = true
+	}
+	return st
+}
+
+// EnsureInitialized verifies or seeds this machine's amdl.db before starting
+// a background service (amdl service install). When another backend already
+// runs on Dirs it returns nil; otherwise it acquires the directory lock,
+// migrates any legacy generated config.yaml, and seeds amdl.db directly
+// without creating config.yaml.
+func (b Backend) EnsureInitialized(ctx context.Context) (retErr error) {
+	if _, ok := Find(ctx, b.Dirs); ok {
+		return nil
+	}
+
+	l, err := lock(b.Dirs)
 	if err != nil {
 		return err
 	}
-	return writeAtomic(path, append([]byte(configHeader), out...), 0o600)
+	defer func() {
+		if closeErr := l.Close(); closeErr != nil && retErr == nil {
+			retErr = closeErr
+		}
+	}()
+
+	dbPath := b.Dirs.DBPath()
+	legacyPath := b.ConfigPath()
+	var (
+		legacyCfg      config.Config
+		legacyExplicit map[string]bool
+		legacyExists   bool
+		legacyIsGen    bool
+		legacyRaw      []byte
+	)
+	if rawPeek, readErr := os.ReadFile(legacyPath); readErr == nil {
+		legacyExists = true
+		legacyIsGen = config.IsGeneratedFile(rawPeek)
+		if legacyIsGen {
+			var dropped []string
+			legacyCfg, legacyExplicit, dropped, legacyRaw, err = config.LoadPartialGenerated(legacyPath)
+			if err != nil {
+				return fmt.Errorf("read %s: %w", legacyPath, err)
+			}
+			if len(dropped) > 0 && b.LogOutput != nil {
+				fmt.Fprintf(b.LogOutput, "config.yaml: dropped %s, which this version no longer has (%s)\n",
+					strings.Join(dropped, ", "), config.UpgradeGuide)
+			}
+		} else {
+			legacyCfg, legacyExplicit, legacyRaw, err = config.LoadPartial(legacyPath)
+			if err != nil {
+				return fmt.Errorf("read %s: %w", legacyPath, err)
+			}
+		}
+		if legacyExplicit["database.path"] && legacyCfg.Database.Path != "" {
+			dbPath = legacyCfg.Database.Path
+		}
+	} else if !errors.Is(readErr, os.ErrNotExist) {
+		return readErr
+	}
+
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+		return err
+	}
+	store, err := db.OpenWith(dbPath, db.Options{DownloadsDir: b.Dirs.DefaultDownloads()})
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	// Only import and archive legacy client-generated config.yaml files.
+	// Hand-written partial override files stay untouched on disk and never
+	// copy their keys into amdl.db.
+	if legacyExists && legacyIsGen {
+		entries, err := config.EditableEntries(legacyCfg)
+		if err != nil {
+			return err
+		}
+		trialCfg, _, err := config.ApplyDBEntries(config.Default(), entries)
+		if err != nil {
+			return fmt.Errorf("validate legacy %s: %w", legacyPath, err)
+		}
+		config.ClampLimits(&trialCfg)
+		if err := trialCfg.Validate(); err != nil {
+			return fmt.Errorf("validate legacy %s: %w", legacyPath, err)
+		}
+		if _, err := store.ImportLegacyConfig(ctx, entries); err != nil {
+			return err
+		}
+		if err := config.CopyFileBackup(legacyPath+".migrated", legacyRaw); err == nil {
+			if sameLocalPath(dbPath, b.Dirs.DBPath()) {
+				_ = os.Remove(legacyPath)
+			} else {
+				_ = config.WriteBootstrapFile(legacyPath, "", dbPath)
+			}
+		}
+	}
+
+	_, initialized, err := store.GetConfigMeta(ctx, db.MetaConfigInitialized)
+	if err != nil {
+		return err
+	}
+	if !initialized {
+		exCfg, err := config.FromExample(configs.Example)
+		if err != nil {
+			return err
+		}
+		exCfg.Download.TempDir = filepath.Join(b.Dirs.Cache, "tmp")
+		exCfg.Download.DownloadsDir = b.Dirs.DefaultDownloads()
+		if err := exCfg.Validate(); err != nil {
+			return err
+		}
+		entries, err := config.EditableEntries(exCfg)
+		if err != nil {
+			return err
+		}
+		if _, err := store.SeedInitialConfig(ctx, entries); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func sameLocalPath(a, b string) bool {
+	ca := filepath.Clean(filepath.FromSlash(a))
+	cb := filepath.Clean(filepath.FromSlash(b))
+	if ca == cb || (runtime.GOOS == "windows" && strings.EqualFold(ca, cb)) {
+		return true
+	}
+	absA, errA := filepath.Abs(ca)
+	absB, errB := filepath.Abs(cb)
+	if errA != nil || errB != nil {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(absA, absB)
+	}
+	return absA == absB
 }
 
 func writeAtomic(path string, data []byte, perm os.FileMode) error {
@@ -304,10 +449,6 @@ func (b Backend) launch(addr string, l *os.File) (*Running, error) {
 	if logOut == nil {
 		logOut = io.Discard
 	}
-	if err := b.WriteConfig(); err != nil {
-		l.Close()
-		return nil, err
-	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		l.Close()
@@ -331,13 +472,17 @@ func (b Backend) launch(addr string, l *os.File) (*Running, error) {
 
 // run serves the backend on ln until ctx ends. When POST
 // /api/v1/system/restart stops it, it listens again on the same address, so
-// Base and the runtime file stay right, and runs it again from config.yaml.
+// Base and the runtime file stay right, and runs it again from amdl.db.
 func (b Backend) run(ctx context.Context, ln net.Listener, logOut io.Writer) error {
 	addr := ln.Addr().String()
 	for {
 		err := server.Run(ctx, server.Options{
 			ConfigPath:        b.ConfigPath(),
 			HooksPath:         filepath.Join(b.Dirs.ServerDir(), "hooks.yaml"),
+			DatabasePath:      b.Dirs.DBPath(),
+			LocalMode:         true,
+			LocalDownloadsDir: b.Dirs.DefaultDownloads(),
+			LocalTempDir:      filepath.Join(b.Dirs.Cache, "tmp"),
 			Listener:          ln,
 			LogOutput:         logOut,
 			Console:           b.Console,

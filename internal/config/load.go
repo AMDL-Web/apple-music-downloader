@@ -264,9 +264,12 @@ func LoadGenerated(path string) (Config, []string, error) {
 	return cfg, unknown, err
 }
 
-// loadBytes is Load for a file already read; path labels its errors. Retired
-// keys are dropped first (RetiredKeys).
-func loadBytes(path string, raw []byte) (Config, error) {
+// decodeBytes parses raw YAML into Default() with retired keys dropped,
+// unknown keys rejected, and legacy quality aliases normalized, without
+// running cross-field validation yet. Callers loading a standalone file (Load)
+// clamp limits and Validate immediately; callers loading a partial override
+// file (LoadPartial) validate after merging with amdl.db and env layers.
+func decodeBytes(path string, raw []byte) (Config, error) {
 	raw, _ = dropRetiredKeys(raw)
 	cfg := Default()
 	if unknown := unknownKeys(raw); len(unknown) > 0 {
@@ -278,14 +281,22 @@ func loadBytes(path string, raw []byte) (Config, error) {
 	if err := decoder.Decode(&cfg); err != nil {
 		return cfg, fmt.Errorf("decode %s: %w", path, err)
 	}
+	cfg.Download.QualityPriority = normalizeLegacyQualityPriority(cfg.Download.QualityPriority)
+	return cfg, nil
+}
+
+// loadBytes is Load for a file already read; path labels its errors. Retired
+// keys are dropped first (RetiredKeys).
+func loadBytes(path string, raw []byte) (Config, error) {
+	cfg, err := decodeBytes(path, raw)
+	if err != nil {
+		return cfg, err
+	}
 	// A file may hold values above the limits (hand edits, files written by an
 	// older backend); clamp them instead of refusing to boot. The runtime
 	// config API rejects the same values with an explicit error.
 	clampCatalogLimits(&cfg.Catalog)
 	clampDownloadLimits(&cfg.Download)
-	// Migrate retired codec aliases written by pre-2.4 configs (notably
-	// "aac-lc" -> "aac") before validation so upgraded installs start cleanly.
-	cfg.Download.QualityPriority = normalizeLegacyQualityPriority(cfg.Download.QualityPriority)
 	if err := cfg.Validate(); err != nil {
 		return cfg, err
 	}

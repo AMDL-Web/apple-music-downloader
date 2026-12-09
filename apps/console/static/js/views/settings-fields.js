@@ -29,7 +29,13 @@ const GROUPED = new Set(['list', 'set']);
  * but takes no input (it applies only while another setting allows it);
  * `after` is a line under the row (a folder's free space).
  */
-export function SettingsField({ field, value, probeToken, changed, error, warning, showKeys, disabled, after, onChange, onRevert }) {
+const LOCK_INFO = {
+  file: { label: 'config.yaml', title: 'Overridden by config.yaml; edit or remove it there to unlock.' },
+  env: { label: 'env', title: 'Overridden by an AMDL_* environment variable; unset it and restart to unlock.' },
+  cli: { label: 'CLI', title: 'Pinned by a startup flag; restart without it to unlock.' },
+};
+
+export function SettingsField({ field, value, probeToken, changed, error, warning, showKeys, lockedBy = '', disabled, after, onChange, onRevert }) {
   const id = fieldId(field.key);
   const hasDefault = field.defaultValue !== undefined;
   const cur = value === undefined ? '' : String(value);
@@ -59,7 +65,8 @@ export function SettingsField({ field, value, probeToken, changed, error, warnin
   const described = [field.help || hint ? `${id}-help` : '', showKeys && hasDefault ? `${id}-default` : '', error ? `${id}-error` : '', warning && !error ? `${id}-warn` : ''].filter(Boolean).join(' ');
   const ctl = { field, id, value, invalid: Boolean(error), described, onChange: handleChange, probing: Boolean(activeProbe && activeProbe.testing), onProbe: field.probeTarget ? runProbe : null };
   const grouped = GROUPED.has(field.type);
-  const resettable = !changed && hasDefault && value !== undefined && field.type !== 'token' && !sameValue(value, field.defaultValue);
+  const lock = lockedBy ? LOCK_INFO[lockedBy] || { label: lockedBy, title: `Locked by ${lockedBy}` } : null;
+  const resettable = !lockedBy && !changed && hasDefault && value !== undefined && field.type !== 'token' && !sameValue(value, field.defaultValue);
   const probeText =
     activeProbe && !activeProbe.testing
       ? activeProbe.ok
@@ -73,6 +80,7 @@ export function SettingsField({ field, value, probeToken, changed, error, warnin
     data-wide=${WIDE.has(field.type) ? '' : undefined}
     data-changed=${changed ? '' : undefined}
     data-invalid=${error ? '' : undefined}
+    data-locked=${lockedBy || undefined}
     data-disabled=${disabled ? '' : undefined}
   >
     <div class="field-text">
@@ -80,6 +88,9 @@ export function SettingsField({ field, value, probeToken, changed, error, warnin
         ${grouped
           ? html`<span class="field-label" id=${`${id}-label`}>${field.label}</span>`
           : html`<label class="field-label" id=${`${id}-label`} for=${id}>${field.label}</label>`}
+        ${lock
+          ? html`<span class="fact-chip" title=${lock.title}><${Icon} name="lock" size="sm" /><span>${lock.label}</span></span>`
+          : null}
         ${changed
           ? html`<span class="field-changed">Unsaved</span>
               <button type="button" class="field-revert link" onClick=${onRevert} aria-label=${`Undo the change to ${field.label}`}>Undo</button>`

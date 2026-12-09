@@ -1002,24 +1002,20 @@ curl -X POST http://localhost:18080/api/v1/config/test-network \
 `{succeeded, latency_ms, detail?, error?}` (or `422 invalid_config` when the candidate fails
 validation). An empty `value` tests the default direct/environment route or system DNS.
 
-`GET /api/v1/config` returns every key except the file-only `server.listen` and
+`GET /api/v1/config` returns every key except the startup-only `server.listen` and
 `database.path`, and has no side effects: runtime keys as they run,
-restart keys as saved in the file, and `pending_restart`, the keys whose saved value
-differs from the running one (a hand edit of a file-only key included). Next to `config`, `persisted` says whether a
-`PUT` is written to the file. `POST /api/v1/config/reload` re-reads `configs/config.yaml`
-and applies its runtime keys, then answers like `GET`. When the file is unreadable or
+restart keys as saved, `locked_keys` (a map from dotted key to override source: `"file"`, `"env"`, or `"cli"`),
+and `pending_restart`, the keys whose saved value differs from the running one (a hand edit of a startup-only key in `config.yaml` included).
+Next to `config`, `persisted` says whether a `PUT` is written to SQLite (`amdl.db`). `POST /api/v1/config/reload` re-reads the optional `config.yaml` override file (if present),
+applies its runtime keys (falling back to `amdl.db` for keys removed from the file), refreshes `locked_keys`, and answers like `GET`. When the file is unreadable or
 invalid, the previous config stays active and the answer is still `200`, with
 `reload_error` saying why.
 
-`PUT /api/v1/config` changes every key `GET` returns and rewrites the entire file —
-comments and custom formatting are not preserved. Runtime keys apply at once; restart keys
-are saved, listed in the answer's `pending_restart`, and apply on the next start
-(`POST /api/v1/system/restart`). It validates the result as a start does, so a saved
-value always loads, and re-reads the file first, so a hand edit made since the last
-reload is kept. Errors: `422 config_key_not_mutable` (a file-only key: `server.listen` or
-`database.path`), listing the dotted key names in `details.keys`;
-`422 invalid_config` (the result fails validation, or the file on disk no longer
-validates); `400 invalid_request` for an unknown key. See [configuration.md](configuration.md).
+`PUT /api/v1/config` updates only changed, unlocked keys in `amdl.db` and never writes `config.yaml`.
+Runtime keys apply at once; restart keys are saved in `amdl.db`, listed in the answer's `pending_restart`, and apply on the next start
+(`POST /api/v1/system/restart`). It validates both the effective merged configuration and the underlying SQLite configuration, so removing a temporary override later cannot break startup.
+Errors: `422 config_key_not_mutable` (a startup-only key: `server.listen` or `database.path`, or an attempt to change a key locked by `config.yaml`, `AMDL_*` env, or CLI flags), listing the dotted key names in `details.keys` (and `details.locked_by` for override-locked keys);
+`422 invalid_config` (the result fails validation, or an override file on disk no longer validates); `400 invalid_request` for an unknown key. See [configuration.md](configuration.md).
 
 `GET /api/v1/hooks` returns the master switch plus each entry's name, enabled state, type,
 events and job types. A webhook adds its `method`, `max_attempts`, `origin` (scheme and host)
@@ -1037,8 +1033,7 @@ curl -X POST http://localhost:18080/api/v1/hooks/jellyfin/test
 curl -X DELETE http://localhost:18080/api/v1/hooks/jellyfin
 ```
 
-The write routes edit `hooks.yaml` in place, keeping its comments and other entries, and
-apply to the next job event. `PUT /api/v1/hooks` sets the master switch. `PUT
+The write routes update SQLite (`amdl.db`) directly and apply to the next job event (never rewriting `hooks.yaml`). `PUT /api/v1/hooks` sets the master switch. `PUT
 /api/v1/hooks/{name}` creates or changes a webhook entry with the keys of
 [automation.md](automation.md#job-hooks); an omitted field keeps its value, so a client can
 change a hook's events without sending its URL and tokens again. `GET /api/v1/hooks/presets`
@@ -1051,10 +1046,9 @@ of those four is `400`, and values that do not build (a required field left empt
 `422 invalid_hook`. A write of a raw request clears the preset. `POST
 /api/v1/hooks/{name}/test` sends it once with a sample payload (a finished album titled
 "Test from amdl") and answers `200` with `succeeded` and, when it failed, `error`.
-Command hooks are only read: writing, deleting or testing one is `409 hook_read_only`, and
+Command (`exec`) hooks live in `hooks.yaml` and are read-only via the API: writing, deleting or testing one is `409 hook_read_only`, and
 a body with a `type` other than `webhook` is `400 invalid_request`. A result that would not
-load is `422 invalid_hook`; a `hooks.yaml` on disk that no longer loads is `422
-invalid_hooks_file`, and nothing is written until it is fixed.
+load is `422 invalid_hook`.
 
 ## Library sync
 

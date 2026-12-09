@@ -92,7 +92,7 @@ func asCLIError(err error) *cliError {
 		ce := &cliError{Code: code, Message: msg, Details: api.Details, exit: exitFor(code, api.Status)}
 		switch code {
 		case "config_key_not_mutable":
-			ce.Hint = "a file-only key: edit the file at startup.config_path (amdl system get), then amdl system restart"
+			ce.Hint = "key is locked by startup flags, environment variables, or config.yaml; remove the override or edit it there, then restart or reload"
 		case "wrapper_unavailable":
 			ce.Hint = "the native Apple Music engine is unavailable; check server logs"
 		}

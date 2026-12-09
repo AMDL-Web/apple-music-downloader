@@ -99,12 +99,32 @@ func DetectLegacyWrapperUpgrade(dirs Dirs) (*LegacyWrapperState, error) {
 		hasRemoteCustom bool
 	)
 	if fileExists(cfgPath) {
-		cfg, _, err := config.LoadGenerated(cfgPath)
+		cfg, explicit, _, _, err := config.LoadPartialGenerated(cfgPath)
 		if err == nil {
-			rawAddr = strings.TrimSpace(cfg.Wrapper.Address)
-			hasToken = strings.TrimSpace(cfg.Wrapper.Token) != ""
-			if strings.TrimSpace(cfg.Database.Path) != "" {
+			if explicit["wrapper.address"] {
+				rawAddr = strings.TrimSpace(cfg.Wrapper.Address)
+			}
+			if explicit["wrapper.token"] {
+				hasToken = strings.TrimSpace(cfg.Wrapper.Token) != ""
+			}
+			if explicit["database.path"] && strings.TrimSpace(cfg.Database.Path) != "" {
 				dbPath = cfg.Database.Path
+			}
+		}
+	}
+	if rawAddr == "" && fileExists(dbPath) {
+		if _, entries, err := db.InspectRuntimeConfig(context.Background(), dbPath); err == nil {
+			if raw, ok := entries["wrapper.address"]; ok {
+				var s string
+				if json.Unmarshal(raw, &s) == nil {
+					rawAddr = strings.TrimSpace(s)
+				}
+			}
+			if raw, ok := entries["wrapper.token"]; ok {
+				var s string
+				if json.Unmarshal(raw, &s) == nil && strings.TrimSpace(s) != "" {
+					hasToken = true
+				}
 			}
 		}
 	}
@@ -163,25 +183,45 @@ func ClearLegacyWrapperUpgrade(ctx context.Context, dirs Dirs) error {
 	cfgPath := Backend{Dirs: dirs}.ConfigPath()
 	dbPath := filepath.Join(dirs.ServerDir(), "db", "amdl.db")
 	if fileExists(cfgPath) {
-		cfg, _, err := config.LoadGenerated(cfgPath)
+		cfg, explicit, _, rawBytes, err := config.LoadPartialGenerated(cfgPath)
 		if err != nil {
 			return fmt.Errorf("read %s: %w", cfgPath, err)
 		}
-		if strings.TrimSpace(cfg.Database.Path) != "" {
+		hadGenHeader := config.IsGeneratedFile(rawBytes)
+		if explicit["database.path"] && strings.TrimSpace(cfg.Database.Path) != "" {
 			dbPath = cfg.Database.Path
 		}
-		if isLegacyLocalWrapperAddress(strings.TrimSpace(cfg.Wrapper.Address), installedPort) {
-			cfg.Wrapper.Address = ""
-			cfg.Wrapper.Token = ""
-			if err := cfg.Validate(); err != nil {
-				return fmt.Errorf("validate %s: %w", cfgPath, err)
-			}
-			out, err := yaml.Marshal(cfg)
-			if err != nil {
-				return fmt.Errorf("marshal %s: %w", cfgPath, err)
-			}
-			if err := writeAtomic(cfgPath, append([]byte(configHeader), out...), 0o600); err != nil {
-				return fmt.Errorf("write %s: %w", cfgPath, err)
+		if explicit["wrapper.address"] && isLegacyLocalWrapperAddress(strings.TrimSpace(cfg.Wrapper.Address), installedPort) {
+			if hadGenHeader {
+				cfg.Wrapper.Address = ""
+				cfg.Wrapper.Token = ""
+				config.ClampLimits(&cfg)
+				if err := cfg.Validate(); err != nil {
+					return fmt.Errorf("validate %s: %w", cfgPath, err)
+				}
+				out, err := yaml.Marshal(cfg)
+				if err != nil {
+					return fmt.Errorf("marshal %s: %w", cfgPath, err)
+				}
+				out = append([]byte(config.LegacyLocalConfigHeader), out...)
+				if err := writeAtomic(cfgPath, out, 0o600); err != nil {
+					return fmt.Errorf("write %s: %w", cfgPath, err)
+				}
+			} else {
+				// Preserve hand-written partial override files as partial YAML
+				// (strip only wrapper.address / wrapper.token) rather than
+				// expanding all 40+ default keys and locking them in Settings.
+				stripped, empty, err := stripWrapperKeysYAML(rawBytes)
+				if err != nil {
+					return fmt.Errorf("update %s: %w", cfgPath, err)
+				}
+				if empty {
+					if err := os.Remove(cfgPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+						return fmt.Errorf("remove %s: %w", cfgPath, err)
+					}
+				} else if err := writeAtomic(cfgPath, stripped, 0o600); err != nil {
+					return fmt.Errorf("write %s: %w", cfgPath, err)
+				}
 			}
 		}
 	}
@@ -191,8 +231,25 @@ func ClearLegacyWrapperUpgrade(ctx context.Context, dirs Dirs) error {
 		if err != nil {
 			return fmt.Errorf("open %s: %w", dbPath, err)
 		}
+		var clearErr error
+		if entries, err := store.LoadRuntimeConfig(ctx); err != nil {
+			clearErr = fmt.Errorf("load runtime config: %w", err)
+		} else if raw, ok := entries["wrapper.address"]; ok {
+			var addr string
+			if json.Unmarshal(raw, &addr) == nil && isLegacyLocalWrapperAddress(strings.TrimSpace(addr), installedPort) {
+				if err := store.SaveRuntimeConfig(ctx, map[string]json.RawMessage{
+					"wrapper.address": json.RawMessage(`""`),
+					"wrapper.token":   json.RawMessage(`""`),
+				}); err != nil {
+					clearErr = fmt.Errorf("clear legacy wrapper config: %w", err)
+				}
+			}
+		}
 		resetErr := store.ResetLegacyAccountsForMigration(ctx)
 		closeErr := store.Close()
+		if clearErr != nil {
+			return clearErr
+		}
 		if resetErr != nil {
 			return fmt.Errorf("reset legacy accounts: %w", resetErr)
 		}
@@ -294,4 +351,46 @@ func fileExists(path string) bool {
 func dirNonEmpty(path string) bool {
 	entries, err := os.ReadDir(path)
 	return err == nil && len(entries) > 0
+}
+
+// stripWrapperKeysYAML removes wrapper.address and wrapper.token from a
+// hand-written partial YAML override file while keeping every other key and
+// comment intact. When no keys remain in the document, empty is true.
+func stripWrapperKeysYAML(raw []byte) (out []byte, empty bool, err error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return nil, false, err
+	}
+	if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+		return raw, false, nil
+	}
+	root := doc.Content[0]
+	keptRoot := make([]*yaml.Node, 0, len(root.Content))
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		k, v := root.Content[i], root.Content[i+1]
+		if k.Kind == yaml.ScalarNode && k.Value == "wrapper" && v.Kind == yaml.MappingNode {
+			keptWrapper := make([]*yaml.Node, 0, len(v.Content))
+			for j := 0; j+1 < len(v.Content); j += 2 {
+				wk, wv := v.Content[j], v.Content[j+1]
+				if wk.Kind == yaml.ScalarNode && (wk.Value == "address" || wk.Value == "token") {
+					continue
+				}
+				keptWrapper = append(keptWrapper, wk, wv)
+			}
+			if len(keptWrapper) == 0 {
+				continue
+			}
+			v.Content = keptWrapper
+		}
+		keptRoot = append(keptRoot, k, v)
+	}
+	if len(keptRoot) == 0 {
+		return nil, true, nil
+	}
+	root.Content = keptRoot
+	b, err := yaml.Marshal(&doc)
+	if err != nil {
+		return nil, false, err
+	}
+	return b, false, nil
 }

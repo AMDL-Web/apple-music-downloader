@@ -37,14 +37,17 @@ build: ## Compile every package, then bin/amdl with the version stamped from git
 run: ## Run the server with configs/config.yaml
 	$(GO) run -ldflags "$(LDFLAGS)" ./apps/amdl serve
 
-dev: ## Run the server in simulate mode on 127.0.0.1:18080 with a throwaway config and data under data/dev/
+dev: ## Run the server in simulate mode on 127.0.0.1:18080 with throwaway SQLite state under data/dev/
 	@mkdir -p $(DEV_DIR)
-	@printf 'server:\n  listen: "%s"\ndatabase:\n  path: "%s"\ncatalog:\n  language: "en-US"\ndownload:\n  downloads_dir: "%s"\n  temp_dir: "%s"\nsimulate:\n  enabled: true\n' \
-		$(DEV_LISTEN) $(DEV_DIR)/amdl.db $(DEV_DIR)/downloads $(DEV_DIR)/tmp > $(DEV_DIR)/config.yaml
-	@test -f $(DEV_DIR)/hooks.yaml || cp configs/hooks.example.yaml $(DEV_DIR)/hooks.yaml
-	AMDL_CONFIG=$(DEV_DIR)/config.yaml \
-	AMDL_HOOKS_CONFIG=$(DEV_DIR)/hooks.yaml \
-	$(GO) run -ldflags "$(LDFLAGS)" ./apps/amdl serve
+	$(GO) run -ldflags "$(LDFLAGS)" ./apps/amdl serve \
+		--listen $(DEV_LISTEN) \
+		--db $(DEV_DIR)/amdl.db \
+		--config $(DEV_DIR)/config.yaml \
+		--hooks $(DEV_DIR)/hooks.yaml \
+		--init catalog.language=en-US \
+		--init download.downloads_dir=$(DEV_DIR)/downloads \
+		--init download.temp_dir=$(DEV_DIR)/tmp \
+		--init simulate.enabled=true
 
 fmt: ## Rewrite Go files with gofmt
 	@test -n "$(strip $(GO_DIRS))" || { echo "fmt: go list found no packages" >&2; exit 1; }

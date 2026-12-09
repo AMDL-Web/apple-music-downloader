@@ -11,7 +11,7 @@ const str = (s, mono = false) => (typeof s === 'string' && s !== '' ? (mono ? { 
 export const FIXED_ROWS = [
   { id: 'listen', label: 'Listen address', section: 'server', configKey: 'server.listen', chip: 'config', read: (s) => str(s.startup && s.startup.listen, true) },
   { id: 'database_path', label: 'Database', section: 'server', configKey: 'database.path', chip: 'config', read: (s) => str(s.startup && s.startup.database_path, true) },
-  { id: 'hooks_file', label: 'Hooks file', section: 'hooks', chip: 'file', read: () => ({ text: 'hooks.yaml', mono: true }) },
+  { id: 'hooks_file', label: 'Command hooks', section: 'hooks', chip: 'file', read: () => ({ text: 'hooks.yaml', mono: true }) },
 ].map((row) => ({ ...row, read: (system) => (system && typeof system === 'object' ? row.read(system) : null) }));
 
 /**
@@ -24,7 +24,10 @@ export function factRows(section, system, pending = false) {
   for (const row of FIXED_ROWS) {
     if (row.section !== section) continue;
     const value = pending ? { text: '' } : row.read(system);
-    if (value) out.push({ ...row, value });
+    if (value) {
+      const chip = row.chip === 'config' && !(system && system.startup && system.startup.config_path) ? 'startup' : row.chip;
+      out.push({ ...row, chip, value });
+    }
   }
   return out;
 }
@@ -32,7 +35,10 @@ export function factRows(section, system, pending = false) {
 /** The chip for a fact row: what fixes it and how to change it. */
 export function chipOf(row) {
   if (row.chip === 'config') {
-    return { label: 'config.yaml', icon: 'lock', title: `Set in configs/config.yaml (${row.configKey}); restart to change` };
+    return { label: 'config.yaml', icon: 'lock', title: `Set in config.yaml (${row.configKey}); restart to change` };
+  }
+  if (row.chip === 'startup') {
+    return { label: 'At startup', icon: 'lock', title: `Set at startup (${row.configKey}); restart to change` };
   }
   if (row.chip === 'builtin') return { label: 'Built in', icon: '', title: row.title || 'Fixed by the server' };
   return { label: 'At startup', icon: 'lock', title: 'Read at startup; restart to change' };

@@ -2,59 +2,102 @@ package hooks
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
-const mixedHooks = `# my hooks
-enabled: true
-entries:
-  # runs after every album
-  - name: "tag"
-    type: "exec"
-    events: ["job_finished"]
-    command: "/opt/tag.sh --all"
-    workdir: "/opt"
-  - name: "plex"
-    type: "webhook"
-    events: ["job_finished"]
-    url: "http://plex.local:32400/library/sections/all/refresh"
-    method: "GET"
-    headers:
-      X-Plex-Token: "secret"
-`
-
-func newEditor(t *testing.T, body string) (*Editor, *Dispatcher, string) {
-	t.Helper()
-	path := writeHooksConfig(t, body)
-	cfg, err := LoadConfig(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	d := NewDispatcher(cfg, nil, discardLogger())
-	return NewEditor(path, d), d, path
+type memHookStore struct {
+	mu         sync.Mutex
+	enabled    bool
+	enabledSet bool
+	rows       []StoredWebhook
+	nextPos    int
 }
 
-func readFile(t *testing.T, path string) string {
-	t.Helper()
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
+func newMemHookStore(enabled bool, entries []Entry) *memHookStore {
+	s := &memHookStore{enabled: enabled, enabledSet: true}
+	for _, e := range entries {
+		if e.Type != typeWebhook {
+			continue
+		}
+		raw, _ := EncodeEntry(e)
+		s.nextPos++
+		s.rows = append(s.rows, StoredWebhook{Name: e.Name, Position: s.nextPos, EntryJSON: raw})
 	}
-	return string(raw)
+	return s
+}
+
+func (s *memHookStore) LoadHooksState(_ context.Context) (bool, bool, []StoredWebhook, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp := make([]StoredWebhook, len(s.rows))
+	for i, r := range s.rows {
+		cp[i] = StoredWebhook{Name: r.Name, Position: r.Position, EntryJSON: append(json.RawMessage(nil), r.EntryJSON...)}
+	}
+	return s.enabled, s.enabledSet, cp, nil
+}
+
+func (s *memHookStore) SetHooksEnabled(_ context.Context, enabled bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.enabled = enabled
+	s.enabledSet = true
+	return nil
+}
+
+func (s *memHookStore) UpsertWebhookHook(_ context.Context, name string, entryJSON []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.rows {
+		if s.rows[i].Name == name {
+			s.rows[i].EntryJSON = append(json.RawMessage(nil), entryJSON...)
+			return nil
+		}
+	}
+	s.nextPos++
+	s.rows = append(s.rows, StoredWebhook{Name: name, Position: s.nextPos, EntryJSON: append(json.RawMessage(nil), entryJSON...)})
+	return nil
+}
+
+func (s *memHookStore) DeleteWebhookHook(_ context.Context, name string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx := slices.IndexFunc(s.rows, func(r StoredWebhook) bool { return r.Name == name })
+	if idx < 0 {
+		return false, nil
+	}
+	s.rows = slices.Delete(s.rows, idx, idx+1)
+	return true, nil
+}
+
+func newTestEditor(t *testing.T, enabled bool, execEntries, webhooks []Entry) (*Editor, *Dispatcher, *memHookStore) {
+	t.Helper()
+	st := newMemHookStore(enabled, webhooks)
+	cfg, _ := MergeConfig(enabled, execEntries, webhooks)
+	d := NewDispatcher(cfg, nil, discardLogger())
+	return NewEditor(st, execEntries, d), d, st
 }
 
 func TestEditorWritesWebhooksAndLeavesCommandsAlone(t *testing.T) {
 	t.Parallel()
-	ed, d, path := newEditor(t, mixedHooks)
-	before, _ := LoadConfig(path)
+	execEntry := Entry{
+		Name: "tag", Type: typeExec, Events: []string{"job_finished"},
+		Command: "/opt/tag.sh --all", Workdir: "/opt",
+	}
+	plexEntry := Entry{
+		Name: "plex", Type: typeWebhook, Events: []string{"job_finished"},
+		URL: "http://plex.local:32400/library/sections/all/refresh", Method: "GET",
+		Headers: map[string]string{"X-Plex-Token": "secret"},
+	}
+	ed, d, st := newTestEditor(t, true, []Entry{execEntry}, []Entry{plexEntry})
 
 	url := "https://ntfy.sh/amdl-topic"
 	events := []string{"job_finished", "job_failed"}
@@ -66,93 +109,92 @@ func TestEditorWritesWebhooksAndLeavesCommandsAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	after, err := LoadConfig(path)
+	_, _, rows, err := st.LoadHooksState(context.Background())
 	if err != nil {
-		t.Fatalf("the written file does not load: %v\n%s", err, readFile(t, path))
+		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(after.Entries[0], before.Entries[0]) {
-		t.Errorf("the command hook changed:\n%+v\n%+v", before.Entries[0], after.Entries[0])
+	if len(rows) != 2 {
+		t.Fatalf("stored webhook count = %d, want 2 (exec must never enter store)", len(rows))
 	}
-	// A patch keeps what it does not name: the address and its token.
-	plex := after.Entries[1]
-	if plex.IsEnabled() || plex.URL != before.Entries[1].URL || plex.Headers["X-Plex-Token"] != "secret" || plex.Method != "GET" {
-		t.Errorf("plex after the patch: %+v", plex)
+	plexAfter, err := DecodeEntry(rows[0].EntryJSON)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(after.Entries) != 3 || after.Entries[2].Name != "notify" || after.Entries[2].URL != url {
-		t.Errorf("entries after the put: %+v", after.Entries)
+	if plexAfter.IsEnabled() || plexAfter.URL != plexEntry.URL || plexAfter.Headers["X-Plex-Token"] != "secret" || plexAfter.Method != "GET" {
+		t.Errorf("plex after patch: %+v", plexAfter)
 	}
-	if out := readFile(t, path); !strings.Contains(out, "# my hooks") || !strings.Contains(out, "# runs after every album") {
-		t.Errorf("the comments went:\n%s", out)
+	notifyAfter, err := DecodeEntry(rows[1].EntryJSON)
+	if err != nil {
+		t.Fatal(err)
 	}
-	// The dispatcher has the file's new state.
-	if got := d.List(); len(got.Entries) != 3 || got.Entries[1].Enabled {
-		t.Errorf("dispatcher listing after the writes: %+v", got)
+	if notifyAfter.Name != "notify" || notifyAfter.URL != url {
+		t.Errorf("notify after put: %+v", notifyAfter)
+	}
+
+	// Dispatcher holds exec first, then persisted webhooks.
+	got := d.List()
+	if len(got.Entries) != 3 || got.Entries[0].Name != "tag" || got.Entries[0].Type != typeExec || got.Entries[1].Enabled {
+		t.Errorf("dispatcher listing after writes: %+v", got)
 	}
 
 	if err := ed.Delete("notify"); err != nil {
 		t.Fatal(err)
 	}
 	if got := d.List(); len(got.Entries) != 2 {
-		t.Errorf("dispatcher listing after the delete: %+v", got)
+		t.Errorf("dispatcher listing after delete: %+v", got)
 	}
 }
 
 func TestEditorRefusesCommandHooks(t *testing.T) {
 	t.Parallel()
-	ed, _, path := newEditor(t, mixedHooks)
+	execEntry := Entry{Name: "tag", Type: typeExec, Events: []string{"job_finished"}, Command: "/opt/tag.sh"}
+	ed, d, st := newTestEditor(t, true, []Entry{execEntry}, nil)
+
 	url := "https://example.com/x"
 	if _, err := ed.PutWebhook("tag", WebhookPatch{URL: &url}); !errors.Is(err, ErrReadOnly) {
-		t.Errorf("put on a command hook: %v, want ErrReadOnly", err)
+		t.Errorf("put on command hook: %v, want ErrReadOnly", err)
 	}
 	if err := ed.Delete("tag"); !errors.Is(err, ErrReadOnly) {
-		t.Errorf("delete of a command hook: %v, want ErrReadOnly", err)
+		t.Errorf("delete of command hook: %v, want ErrReadOnly", err)
 	}
 	if err := ed.Test(context.Background(), "tag"); !errors.Is(err, ErrReadOnly) {
-		t.Errorf("test of a command hook: %v, want ErrReadOnly", err)
+		t.Errorf("test of command hook: %v, want ErrReadOnly", err)
 	}
 	if err := ed.Delete("nobody"); !errors.Is(err, ErrNotFound) {
-		t.Errorf("delete of a missing hook: %v, want ErrNotFound", err)
+		t.Errorf("delete of missing hook: %v, want ErrNotFound", err)
 	}
-	if got := readFile(t, path); got != mixedHooks {
-		t.Errorf("a refused write changed the file:\n%s", got)
+	if _, _, rows, _ := st.LoadHooksState(context.Background()); len(rows) != 0 || len(d.List().Entries) != 1 {
+		t.Errorf("refused writes mutated store or dispatcher")
 	}
 }
 
-func TestEditorKeepsTheFileWhenAWriteWouldNotLoad(t *testing.T) {
+func TestEditorRejectsInvalidWritesWithoutMutation(t *testing.T) {
 	t.Parallel()
-	ed, d, path := newEditor(t, mixedHooks)
+	plexEntry := Entry{
+		Name: "plex", Type: typeWebhook, Events: []string{"job_finished"},
+		URL: "http://plex.local:32400/refresh", Method: "GET",
+	}
+	ed, d, st := newTestEditor(t, true, nil, []Entry{plexEntry})
+
 	bad := "ftp://example.com"
 	events := []string{"job_finished"}
 	_, err := ed.PutWebhook("bad", WebhookPatch{URL: &bad, Events: &events})
 	var invalid *InvalidError
 	if !errors.As(err, &invalid) || !strings.Contains(err.Error(), "http or https") {
-		t.Errorf("a bad address: %v, want an InvalidError naming the scheme", err)
+		t.Errorf("bad url: %v, want InvalidError naming scheme", err)
 	}
 	get, body := "GET", "{}"
 	if _, err := ed.PutWebhook("plex", WebhookPatch{Method: &get, Body: &body}); !errors.As(err, &invalid) {
-		t.Errorf("a GET with a body: %v, want an InvalidError", err)
+		t.Errorf("GET with body: %v, want InvalidError", err)
 	}
-	if got := readFile(t, path); got != mixedHooks || len(d.List().Entries) != 2 {
-		t.Errorf("a refused write changed the file or the dispatcher:\n%s", got)
-	}
-
-	// A hand edit that broke the file stops writes until it is fixed.
-	if err := os.WriteFile(path, []byte("enabled: maybe\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	var fileErr *FileError
-	if _, err := ed.SetEnabled(false); !errors.As(err, &fileErr) {
-		t.Errorf("a write over a broken file: %v, want a FileError", err)
+	if _, _, rows, _ := st.LoadHooksState(context.Background()); len(rows) != 1 || len(d.List().Entries) != 1 {
+		t.Errorf("refused write changed store or dispatcher")
 	}
 }
 
-func TestEditorStartsFromTheShippedFile(t *testing.T) {
+func TestEditorWorksWithEmptyStoreNoHooksFile(t *testing.T) {
 	t.Parallel()
-	shipped, err := os.ReadFile(filepath.Join("..", "..", "configs", "hooks.example.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ed, d, path := newEditor(t, string(shipped))
+	ed, d, st := newTestEditor(t, false, nil, nil)
 	if _, err := ed.SetEnabled(true); err != nil {
 		t.Fatal(err)
 	}
@@ -163,36 +205,27 @@ func TestEditorStartsFromTheShippedFile(t *testing.T) {
 	}
 	got := d.List()
 	if !got.Enabled || len(got.Entries) != 1 || got.Entries[0].Origin != "http://jellyfin.local:8096" {
-		t.Errorf("listing after the writes: %+v", got)
+		t.Errorf("listing after writes: %+v", got)
 	}
-	// The examples under entries are documentation; they stay.
-	if out := readFile(t, path); !strings.Contains(out, "exec example") || !strings.Contains(out, "JSON payload") {
-		t.Errorf("the shipped comments went:\n%s", out)
+	enabled, _, rows, err := st.LoadHooksState(context.Background())
+	if err != nil || !enabled || len(rows) != 1 {
+		t.Errorf("store after writes: enabled=%v rows=%d err=%v", enabled, len(rows), err)
 	}
-
 }
 
-// TestEditorCreatesAMissingFile pins what the default path relies on:
-// configs/hooks.yaml is not in the repository, so a clone starts without it,
-// with hooks off, and the first write through the API creates it.
-func TestEditorCreatesAMissingFile(t *testing.T) {
+func TestMergeConfigExecWinsOnNameCollision(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "configs", "hooks.yaml")
-	cfg, err := LoadConfig(path)
-	if err != nil || cfg.Enabled || len(cfg.Entries) != 0 {
-		t.Fatalf("a missing file loads as %+v, %v; want hooks off", cfg, err)
+	execEntries := []Entry{{Name: "dup", Type: typeExec, Events: []string{"job_finished"}, Command: "/bin/true"}}
+	webhooks := []Entry{
+		{Name: "dup", Type: typeWebhook, Events: []string{"job_finished"}, URL: "https://example.com"},
+		{Name: "ok", Type: typeWebhook, Events: []string{"job_finished"}, URL: "https://example.com/ok"},
 	}
-	d := NewDispatcher(cfg, nil, discardLogger())
-	url := "http://jellyfin.local:8096/Library/Refresh"
-	events := []string{"job_finished"}
-	if _, err := NewEditor(path, d).PutWebhook("jellyfin", WebhookPatch{URL: &url, Events: &events}); err != nil {
-		t.Fatal(err)
+	merged, collisions := MergeConfig(true, execEntries, webhooks)
+	if !reflect.DeepEqual(collisions, []string{"dup"}) {
+		t.Fatalf("collisions = %v, want [dup]", collisions)
 	}
-	if cfg, err := LoadConfig(path); err != nil || cfg.Enabled || len(cfg.Entries) != 1 || cfg.Entries[0].URL != url {
-		t.Errorf("the created file: %+v, %v", cfg, err)
-	}
-	if got := d.List(); len(got.Entries) != 1 {
-		t.Errorf("the dispatcher after the first write: %+v", got)
+	if len(merged.Entries) != 2 || merged.Entries[0].Type != typeExec || merged.Entries[1].Name != "ok" {
+		t.Fatalf("merged entries = %+v", merged.Entries)
 	}
 }
 
@@ -229,7 +262,6 @@ func TestWebhookSendsItsMethodAndBody(t *testing.T) {
 		}
 	}
 
-	// A queued job has no title yet: or falls back without "<no value>".
 	queued := Entry{Events: []string{"job_queued"}}
 	body, err := renderBody(`{{or .job.title .job.input}}`, samplePayload(queued))
 	if err != nil || string(body) != "https://music.apple.com/" {
@@ -245,7 +277,10 @@ func TestEditorTestSendsTheWebhookOnce(t *testing.T) {
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
 	defer server.Close()
-	ed, _, _ := newEditor(t, "enabled: false\nentries:\n  - name: n\n    type: webhook\n    events: [job_failed]\n    url: "+server.URL+"\n    max_attempts: 3\n")
+	ed, _, _ := newTestEditor(t, false, nil, []Entry{{
+		Name: "n", Type: typeWebhook, Events: []string{"job_failed"},
+		URL: server.URL, MaxAttempts: 3,
+	}})
 	err := ed.Test(context.Background(), "n")
 	if err == nil || !strings.Contains(err.Error(), "401") {
 		t.Errorf("test against a 401: %v", err)

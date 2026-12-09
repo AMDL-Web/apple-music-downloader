@@ -62,8 +62,8 @@ passes it on through `internal/api#Deps`, and the API leaves `/` and `/console/`
 | `internal/db` | SQLite schema, versioned migrations, queries | contain business rules |
 | `internal/domain` | shared types, enums and event type constants | import internal packages other than `internal/config` |
 | `internal/events` | in-process wake signals for streams | carry events (subscribers re-read the store) |
-| `internal/config` | config file, env overrides, validation, runtime store | |
-| `internal/hooks` | webhook/exec hook execution, and the API's writes of hooks.yaml | |
+| `internal/config` | SQLite-backed layered config store, optional partial `config.yaml` and `AMDL_*` env overrides, validation | |
+| `internal/hooks` | webhook/exec hook execution, SQLite webhook persistence, read-only `exec` hooks from `hooks.yaml` | |
 | `internal/hookpreset` | the services a webhook can be built for and the request each documents | import other internal packages |
 | `internal/librarysync` | the library watcher | |
 | `internal/usertoken` | which media-user-token the backend uses: read on demand from the in-process native engine (`amcore-hiro-go`), plus optional per-account manual overrides in `usertoken/` | log or return the token |
