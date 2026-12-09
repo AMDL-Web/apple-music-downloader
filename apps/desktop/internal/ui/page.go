@@ -237,12 +237,9 @@ func (a *App) albumScreen(k *Ink, _ float32) {
 	})
 
 	hcLive := newHeroColorsLive(func() heroColors {
-		_ = a.sig.revJobs.Get()
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revAlbum.Get()
 		_ = a.sig.revRecords.Get()
-		_ = a.sig.revSearch.Get()
-		_ = a.sig.revLocal.Get()
 		_ = a.sig.fly.Get()
 		return heroColorsFor(a.pagePalette(), a.rawTokens(c))
 	})
@@ -272,12 +269,7 @@ func (a *App) albumScreen(k *Ink, _ float32) {
 		rows.Children(func() {
 			a.pageTracks(k, hcLive.accent.Get)
 			ui.DynamicOn(func() string {
-				_ = a.sig.revJobs.Get()
-		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revAlbum.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revSearch.Get()
-		_ = a.sig.revLocal.Get()
+				_ = a.sig.revJobStatus.Get()
 				if j := s.Detail(); j != nil {
 					return j.ID
 				}
@@ -304,12 +296,8 @@ func (a *App) albumScreen(k *Ink, _ float32) {
 
 	ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0)).Children(func() {
 		ui.DynamicOn(func() pageHeroMountKey {
-			_ = a.sig.revJobs.Get()
-		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revAlbum.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revSearch.Get()
-		_ = a.sig.revLocal.Get()
+			_ = a.sig.revJobStatus.Get()
+			_ = a.sig.revAlbum.Get()
 			_ = a.sig.screen.Get()
 			_ = winSize.Get()
 			p, j := &s.Search.Album, s.Detail()
@@ -326,12 +314,10 @@ func (a *App) albumScreen(k *Ink, _ float32) {
 				return
 			}
 			specFn := func() heroSpec {
-				_ = a.sig.revJobs.Get()
-		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revAlbum.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revSearch.Get()
-		_ = a.sig.revLocal.Get()
+				_ = a.sig.revJobStatus.Get()
+				_ = a.sig.revAlbum.Get()
+				_ = a.sig.revRecords.Get()
+				_ = a.sig.revSearch.Get()
 				p, j := &s.Search.Album, s.Detail()
 				if p.ID == "" && j == nil {
 					return heroSpec{live: &hcLive}
@@ -342,12 +328,8 @@ func (a *App) albumScreen(k *Ink, _ float32) {
 			}
 			coverFn := func(size float32) ui.Element {
 				el := widgets.ShowCover(func() widgets.Cover {
-					_ = a.sig.revJobs.Get()
-		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revAlbum.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revSearch.Get()
-		_ = a.sig.revLocal.Get()
+					_ = a.sig.revJobStatus.Get()
+					_ = a.sig.revAlbum.Get()
 					_ = a.sig.fly.Get()
 					p, j := &s.Search.Album, s.Detail()
 					artwork := albumOf(p).artwork
@@ -399,20 +381,32 @@ func (a *App) placeCover(el ui.Element) widgets.Placement {
 func (a *App) pageBand(k *Ink, layoutFn func() heroLayout, hcLive *heroColorsLive) {
 	s := a.Store
 	l0 := ui.Untrack(layoutFn)
-	figsFn := func() []figure {
-		_ = a.sig.revJobs.Get()
+	type bandFigs struct {
+		figs [4]figure
+		n    int
+		live bool
+	}
+	figsMemo := ui.NewMemo(func() bandFigs {
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revAlbum.Get()
 		_ = a.sig.revRecords.Get()
-		_ = a.sig.revSearch.Get()
-		_ = a.sig.revLocal.Get()
 		_ = a.sig.etaTick.Get()
 		p, j := &s.Search.Album, s.Detail()
-		if p.ID == "" && j == nil {
-			return nil
+		if j != nil {
+			_ = a.jobRev(j.ID)
 		}
-		return a.pageFigures(layoutFn(), p, j, albumOf(p))
-	}
+		if p.ID == "" && j == nil {
+			return bandFigs{}
+		}
+		list := a.pageFigures(layoutFn(), p, j, albumOf(p))
+		var out bandFigs
+		out.n = min(len(list), 4)
+		for idx := range out.n {
+			out.figs[idx] = list[idx]
+		}
+		out.live = j != nil && !j.Status.IsTerminal()
+		return out
+	})
 	statSize := float32(22)
 	if l0.compact {
 		statSize = 18
@@ -424,20 +418,33 @@ func (a *App) pageBand(k *Ink, layoutFn func() heroLayout, hcLive *heroColorsLiv
 	ui.Row().Style(style.Gap(heroGap), style.MaxWidth(heroBand)).Children(func() {
 		for idx := range 4 {
 			i := idx
-			figAt := func() (figure, bool) {
-				figs := figsFn()
-				if i >= len(figs) {
-					return figure{}, false
-				}
-				return figs[i], true
-			}
-			ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {
-				ui.DynamicOn(func() string {
-					if f, ok := figAt(); ok {
-						return f.name
-					}
+			nameMemo := ui.NewMemo(func() string {
+				bf := figsMemo.Get()
+				if i >= bf.n {
 					return ""
-				}, func(name string) {
+				}
+				return bf.figs[i].name
+			})
+			valKeyMemo := ui.NewMemo(func() statValKey {
+				bf := figsMemo.Get()
+				if i >= bf.n {
+					return statValKey{}
+				}
+				f := bf.figs[i]
+				if bf.live {
+					return statValKey{key: "live", unit: f.unit}
+				}
+				return statValKey{key: f.value, unit: f.unit}
+			})
+			liveValMemo := ui.NewMemo(func() string {
+				bf := figsMemo.Get()
+				if i >= bf.n {
+					return ""
+				}
+				return bf.figs[i].value
+			})
+			ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {
+				ui.DynamicOn(nameMemo.Get, func(name string) {
 					if name == "" {
 						return
 					}
@@ -447,17 +454,7 @@ func (a *App) pageBand(k *Ink, layoutFn func() heroLayout, hcLive *heroColorsLiv
 					a.restFadeTransition(lbl)
 				})
 				ui.Box().Key("val").Style(style.Width(style.Fill)).Children(func() {
-					ui.DynamicOn(func() statValKey {
-						f, ok := figAt()
-						if !ok {
-							return statValKey{}
-						}
-						j := s.Detail()
-						if j != nil && !j.Status.IsTerminal() {
-							return statValKey{key: "live", unit: f.unit}
-						}
-						return statValKey{key: f.value, unit: f.unit}
-					}, func(vk statValKey) {
+					ui.DynamicOn(valKeyMemo.Get, func(vk statValKey) {
 						if vk.key == "" {
 							return
 						}
@@ -465,12 +462,7 @@ func (a *App) pageBand(k *Ink, layoutFn func() heroLayout, hcLive *heroColorsLiv
 						a.restFadeTransition(row)
 						row.Children(func() {
 							if vk.key == "live" {
-								ui.Text(func() string {
-									if f, ok := figAt(); ok {
-										return f.value
-									}
-									return ""
-								}).Style(metaTextStyle(statSize), style.FontWeight(600), style.TextColor(hcLive.title.Get), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
+								ui.Text(liveValMemo.Get).Style(metaTextStyle(statSize), style.FontWeight(600), style.TextColor(hcLive.title.Get), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
 							} else {
 								metaText(vk.key, statSize).Style(style.FontWeight(600), style.TextColor(hcLive.title.Get), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
 							}
@@ -486,12 +478,7 @@ func (a *App) pageBand(k *Ink, layoutFn func() heroLayout, hcLive *heroColorsLiv
 		}
 	})
 	ui.Show(func() bool {
-		_ = a.sig.revJobs.Get()
 		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revAlbum.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revSearch.Get()
-		_ = a.sig.revLocal.Get()
 		return s.Detail() != nil
 	}, func() {
 		barAttrs := []style.Attr{style.Width(style.Fill), style.MaxWidth(heroBand)}
@@ -506,16 +493,10 @@ func (a *App) pageBand(k *Ink, layoutFn func() heroLayout, hcLive *heroColorsLiv
 		}
 		bar := ui.Column().Key("bar").Style(barAttrs...)
 		bar.Children(func() {
-			// Key by job ID rather than rebuilding on every a.sig.rev tick so
-			// widgets.ShowAlbumBar retains its Animated springs across SSE
-			// progress updates and eases smoothly.
+			// Key by job ID so widgets.ShowAlbumBar retains its Animated
+			// springs across SSE progress updates and eases smoothly.
 			ui.DynamicOn(func() string {
-				_ = a.sig.revJobs.Get()
-		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revAlbum.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revSearch.Get()
-		_ = a.sig.revLocal.Get()
+				_ = a.sig.revJobStatus.Get()
 				if j := s.Detail(); j != nil {
 					return j.ID
 				}
@@ -527,12 +508,8 @@ func (a *App) pageBand(k *Ink, layoutFn func() heroLayout, hcLive *heroColorsLiv
 				albumProgressFn(
 					k,
 					func() *store.Job {
-						_ = a.sig.revJobs.Get()
-		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revAlbum.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revSearch.Get()
-		_ = a.sig.revLocal.Get()
+						_ = a.jobRev(jobID)
+						_ = a.sig.revJobStatus.Get()
 						_ = a.sig.etaTick.Get()
 						return s.Detail()
 					},
@@ -1091,16 +1068,12 @@ func (a *App) titleActionsBar(k *Ink, liveFn func() bool) {
 		mark         store.MarkState
 	}
 	hcMemo := ui.NewMemo(func() heroColors {
-		_ = a.sig.revJobs.Get()
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revAlbum.Get()
 		_ = a.sig.revRecords.Get()
-		_ = a.sig.revSearch.Get()
-		_ = a.sig.revLocal.Get()
 		return heroColorsFor(a.pagePalette(), a.rawTokens(c))
 	})
 	ui.DynamicOn(func() actionsKey {
-		_ = a.sig.revJobs.Get()
 		_ = a.sig.revJobStatus.Get()
 		_ = a.sig.revAlbum.Get()
 		_ = a.sig.revRecords.Get()

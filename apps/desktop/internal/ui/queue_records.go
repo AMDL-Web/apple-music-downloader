@@ -268,9 +268,11 @@ type rowCoverState struct {
 // It returns the cover, which the album page flies from.
 func (a *App) rowCover(k *Ink, read func() rowCoverState) ui.Element {
 	var cover ui.Element
+	stMemo := ui.NewMemo(read)
+	noURL := ui.NewMemo(func() bool { return stMemo.Get().url == "" })
 	ui.Box().Style(style.Width(44), style.Height(44), style.NoShrink(true)).Children(func() {
 		cover = widgets.ShowCover(func() widgets.Cover {
-			st := read()
+			st := stMemo.Get()
 			ground := st.pal.Bg
 			if !st.pal.OK {
 				ground = k.Track
@@ -287,7 +289,7 @@ func (a *App) rowCover(k *Ink, read func() rowCoverState) ui.Element {
 				Dim:         st.dim,
 			}
 		})
-		ui.Show(func() bool { return read().url == "" }, func() {
+		ui.Show(noURL.Get, func() {
 			ui.Box().Style(
 				style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
 				style.Align(style.Center), style.Justify(style.Center),
@@ -664,39 +666,42 @@ func ago(t time.Time) string {
 // the top of Failed, each with Try again and Remove.
 func (a *App) failedAdds(k *Ink) {
 	s := a.Store
+	addsStore := a.failedAddsListStore()
 	ui.Column().Style(style.Padding(10, 18, 10, 18), style.Gap(6)).Children(func() {
 		ui.Text(func() string {
 			_ = a.sig.revQueue.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revLocal.Get()
 			return locales.RecordCouldntAddCount(len(s.Queue.Adds))
 		}).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(k.Bad))
-		ui.For(func() []domain.PendingAdd {
-			_ = a.sig.revQueue.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revJobStatus.Get()
-		_ = a.sig.revLocal.Get()
-			return s.Queue.Adds
-		}, func(p domain.PendingAdd) int64 { return p.ID }, func(p domain.PendingAdd) {
-			ui.Row().Key(p.ID).Style(style.Padding(8, 12), style.Gap(12), style.Radius(radiusControl), style.Background(k.BadSoft), style.Align(style.Center)).Children(func() {
+		ui.ForStore(addsStore, func(p failedAddSnap) int64 { return p.ID }, func(item *ui.Store[failedAddSnap]) {
+			id := item.Peek().ID
+			regionMemo := ui.NewMemo(func() string {
+				sf := item.Select(func(p *failedAddSnap) string { return p.Storefront }).Get()
+				return a.region(sf)
+			})
+			titleMemo := item.Select(func(p *failedAddSnap) string {
+				return fmt.Sprintf("%s %s", pendingWord(p.Kind), p.CatalogID)
+			})
+			errMemo := item.Select(func(p *failedAddSnap) string { return p.LastError })
+			ui.Row().Key(id).Style(style.Padding(8, 12), style.Gap(12), style.Radius(radiusControl), style.Background(k.BadSoft), style.Align(style.Center)).Children(func() {
 				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-						if region := a.region(p.Storefront); region != "" {
-							regionTag(k, region)
-						}
-						ui.Textf("%s %s", pendingWord(p.Kind), p.CatalogID).Style(style.FontSize(13), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
+						ui.DynamicOn(regionMemo.Get, func(reg string) {
+							if reg != "" {
+								regionTag(k, reg)
+							}
+						})
+						ui.Text(titleMemo.Get).Style(style.FontSize(13), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
 					})
-					if p.LastError != "" {
-						ui.Text(p.LastError).Style(style.FontSize(12), style.TextColor(k.Muted), style.SingleLine(true), style.Ellipsis("…"))
-					}
+					ui.Show(func() bool { return errMemo.Get() != "" }, func() {
+						ui.Text(errMemo.Get).Style(style.FontSize(12), style.TextColor(k.Muted), style.SingleLine(true), style.Ellipsis("…"))
+					})
 				})
 				button(k, buttonPlain, locales.ActionTryAgain(), nil).OnClick(func() {
-					s.RetryAdd(p.ID)
+					s.RetryAdd(id)
 					a.Sync()
 				})
 				button(k, buttonGhost, locales.ActionRemove(), nil).Label(locales.RecordRemoveAddLabel()).OnClick(func() {
-					s.DropAdd(p.ID)
+					s.DropAdd(id)
 					a.Sync()
 				})
 			})

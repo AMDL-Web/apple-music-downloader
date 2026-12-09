@@ -41,15 +41,10 @@ func (a *App) linkCards(k *Ink, width func() float32) {
 		style.Width(func() style.Length { return style.Px(width()) }),
 		style.Gap(12),
 	).Children(func() {
-		ui.For(func() []*store.Link {
-			_ = a.sig.revOmni.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
-			return a.Store.Omni.Links
-		}, func(l *store.Link) string {
+		ui.ForStore(a.omniLinksListStore(), func(l omniLinkSnap) string {
 			return l.URL
-		}, func(l *store.Link) {
-			a.linkCard(k, l, width)
+		}, func(item *ui.Store[omniLinkSnap]) {
+			a.linkCard(k, item, width)
 		})
 	})
 }
@@ -75,33 +70,77 @@ const (
 	linkPillReady
 )
 
-func (a *App) linkCard(k *Ink, l *store.Link, width func() float32) {
-	s := a.Store
-	ui.Row().Key(l.URL).Style(
+func (a *App) linkCard(k *Ink, item *ui.Store[omniLinkSnap], width func() float32) {
+	url := item.Peek().URL
+	findLive := func() *store.Link {
+		for _, l := range a.Store.Omni.Links {
+			if l.URL == url {
+				return l
+			}
+		}
+		return nil
+	}
+	coverKeyMemo := item.Select(func(l *omniLinkSnap) linkCoverKey {
+		return linkCoverKey{
+			ready:    l.State == store.LinkReady,
+			openable: l.Openable,
+		}
+	})
+	coverArtMemo := item.Select(func(l *omniLinkSnap) struct {
+		artURL, bg, t1, t2, t3, t4 string
+	} {
+		return struct {
+			artURL, bg, t1, t2, t3, t4 string
+		}{
+			artURL: l.ArtworkURL,
+			bg:     l.BgColor,
+			t1:     l.TextColor1,
+			t2:     l.TextColor2,
+			t3:     l.TextColor3,
+			t4:     l.TextColor4,
+		}
+	})
+	textMemo := item.Select(func(l *omniLinkSnap) [2]string {
+		t, m := linkTextSnap(*l)
+		return [2]string{t, m}
+	})
+	explicitMemo := item.Select(func(l *omniLinkSnap) bool { return l.ContentRating == "explicit" })
+	refusedMemo := item.Select(func(l *omniLinkSnap) string { return l.Refused })
+	pillKeyMemo := item.Select(func(l *omniLinkSnap) linkPillKey {
+		switch {
+		case l.State == store.LinkPending && !l.HasClient:
+			return linkPillKey{kind: linkPillNotConnected}
+		case l.State == store.LinkPending:
+			return linkPillKey{kind: linkPillLookingUp}
+		case l.State == store.LinkUnsupported:
+			return linkPillKey{kind: linkPillUnsupported}
+		case l.State == store.LinkFailed:
+			return linkPillKey{kind: linkPillFailed}
+		case l.Running:
+			return linkPillKey{kind: linkPillRunning}
+		case l.Held:
+			return linkPillKey{kind: linkPillHeld, openable: l.Openable}
+		case l.Refused != "":
+			return linkPillKey{kind: linkPillRefused}
+		default:
+			return linkPillKey{kind: linkPillReady}
+		}
+	})
+
+	ui.Row().Key(url).Style(
 		style.Width(func() style.Length { return style.Px(width()) }),
 		style.Padding(padTile), style.PaddingEnd(10), style.Gap(12),
 		style.Radius(radiusTile), style.Align(style.Center),
 		style.Background(k.Raise), style.BorderWidth(1), style.BorderColor(k.Line),
 	).Children(func() {
-		ui.DynamicOn(func() linkCoverKey {
-			_ = a.sig.revOmni.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
-			return linkCoverKey{
-				ready:    l.State == store.LinkReady,
-				openable: a.linkOpenAction(l) != nil,
-			}
-		}, func(ck linkCoverKey) {
+		ui.DynamicOn(coverKeyMemo.Get, func(ck linkCoverKey) {
 			if ck.ready {
 				drawCover := func() {
 					widgets.ShowCover(func() widgets.Cover {
-						_ = a.sig.revOmni.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
-						lk := l.Lookup
-						pal := ParsePalette(lk.ArtworkBgColor, lk.ArtworkTextColor1, lk.ArtworkTextColor2, lk.ArtworkTextColor3, lk.ArtworkTextColor4)
+						cv := coverArtMemo.Get()
+						pal := ParsePalette(cv.bg, cv.t1, cv.t2, cv.t3, cv.t4)
 						return widgets.Cover{
-							ArtTemplate: lk.ArtworkURL,
+							ArtTemplate: cv.artURL,
 							ArtPx:       128,
 							HoldArt:     a.holdArt,
 							ArtKey:      artKey,
@@ -115,17 +154,16 @@ func (a *App) linkCard(k *Ink, l *store.Link, width func() float32) {
 				}
 				if ck.openable {
 					lbl := func() string {
-						_ = a.sig.revOmni.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
-						return locales.LinkOpen(title(l))
+						return locales.LinkOpen(textMemo.Get()[0])
 					}
 					btn := ui.ButtonBase().Key("open-cover").Style(
 						style.Width(64), style.Height(64),
 						style.Radius(radiusControl), style.Cursor(style.CursorPointer),
 					).Label(lbl).Tooltip(lbl).OnClick(func() {
-						if open := a.linkOpenAction(l); open != nil {
-							open()
+						if l := findLive(); l != nil {
+							if open := a.linkOpenAction(l); open != nil {
+								open()
+							}
 						}
 					})
 					btn.Children(drawCover)
@@ -135,7 +173,7 @@ func (a *App) linkCard(k *Ink, l *store.Link, width func() float32) {
 				return
 			}
 			ic := icLink
-			if strings.Contains(l.URL, "/music-video/") {
+			if strings.Contains(url, "/music-video/") {
 				ic = icVideo
 			}
 			ui.Box().Style(
@@ -150,67 +188,21 @@ func (a *App) linkCard(k *Ink, l *store.Link, width func() float32) {
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
 			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 				ui.Text(func() string {
-					_ = a.sig.revOmni.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
-					t, _ := linkText(l)
-					return t
+					return textMemo.Get()[0]
 				}).Style(style.FontSize(13.5), style.FontWeight(600), style.Ellipsis("…"), style.SingleLine(true), style.Shrink(1))
-				ui.Show(func() bool {
-					_ = a.sig.revOmni.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
-					return l.Lookup.ContentRating == "explicit"
-				}, func() {
+				ui.Show(explicitMemo.Get, func() {
 					explicitBadge(k)
 				})
 			})
 			ui.Text(func() string {
-				_ = a.sig.revOmni.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
-				_, m := linkText(l)
-				return m
+				return textMemo.Get()[1]
 			}).Style(metaTextStyle(11), style.TextColor(k.Faint), style.Ellipsis("…"), style.SingleLine(true))
-			ui.Show(func() bool {
-				_ = a.sig.revOmni.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
-				return refused(s, l) != ""
-			}, func() {
-				ui.Text(func() string {
-					_ = a.sig.revOmni.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
-					return refused(s, l)
-				}).Style(style.FontSize(12), style.TextColor(k.Bad), style.Ellipsis("…"), style.SingleLine(true))
+			ui.Show(func() bool { return refusedMemo.Get() != "" }, func() {
+				ui.Text(refusedMemo.Get).Style(style.FontSize(12), style.TextColor(k.Bad), style.Ellipsis("…"), style.SingleLine(true))
 			})
 		})
 
-		ui.DynamicOn(func() linkPillKey {
-			_ = a.sig.revOmni.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
-			openable := a.linkOpenAction(l) != nil
-			switch {
-			case l.State == store.LinkPending && s.Client() == nil:
-				return linkPillKey{kind: linkPillNotConnected}
-			case l.State == store.LinkPending:
-				return linkPillKey{kind: linkPillLookingUp}
-			case l.State == store.LinkUnsupported:
-				return linkPillKey{kind: linkPillUnsupported}
-			case l.State == store.LinkFailed:
-				return linkPillKey{kind: linkPillFailed}
-			case s.Running(l) != nil:
-				return linkPillKey{kind: linkPillRunning}
-			case s.Held(l):
-				return linkPillKey{kind: linkPillHeld, openable: openable}
-			case refused(s, l) != "":
-				return linkPillKey{kind: linkPillRefused}
-			default:
-				return linkPillKey{kind: linkPillReady}
-			}
-		}, func(pk linkPillKey) {
+		ui.DynamicOn(pillKeyMemo.Get, func(pk linkPillKey) {
 			switch pk.kind {
 			case linkPillNotConnected:
 				pill(k, pillWait, nil, locales.LinkNotConnected())
@@ -227,13 +219,12 @@ func (a *App) linkCard(k *Ink, l *store.Link, width func() float32) {
 					btn := ui.ButtonBase().Key("open-held").Style(
 						style.Radius(radiusInner), style.Cursor(style.CursorPointer),
 					).Label(func() string {
-						_ = a.sig.revOmni.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
-						return locales.LinkOpenInLibrary(title(l))
+						return locales.LinkOpenInLibrary(textMemo.Get()[0])
 					}).Tooltip(locales.LinkOpenInLibraryTip()).OnClick(func() {
-						if open := a.linkOpenAction(l); open != nil {
-							open()
+						if l := findLive(); l != nil {
+							if open := a.linkOpenAction(l); open != nil {
+								open()
+							}
 						}
 					})
 					btn.Children(func() { pill(k, pillWait, icCheck, locales.LinkInYourLibrary()) })
@@ -253,15 +244,29 @@ func (a *App) linkCard(k *Ink, l *store.Link, width func() float32) {
 			style.Hover(style.Background(k.Track)),
 			style.Cursor(style.CursorPointer),
 		).Label(func() string {
-			_ = a.sig.revOmni.Get()
-			_ = a.sig.revJobStatus.Get()
-			_ = a.sig.revRecords.Get()
-			return locales.LinkRemove(title(l))
+			return locales.LinkRemove(textMemo.Get()[0])
 		}).OnClick(func() {
-			a.removeLink(l.URL)
+			a.removeLink(url)
 		}).Children(func() {
 			ui.Icon(icCross).Style(style.FontSize(13), style.TextColor(k.Muted))
 		})
+	})
+}
+
+func linkTextSnap(l omniLinkSnap) (title, meta string) {
+	return linkText(&store.Link{
+		URL:   l.URL,
+		State: l.State,
+		Err:   l.Err,
+		Lookup: client.Lookup{
+			Type:        l.LookupType,
+			ID:          l.LookupID,
+			Title:       l.Title,
+			ArtistName:  l.ArtistName,
+			CuratorName: l.CuratorName,
+			TrackCount:  l.TrackCount,
+			Storefront:  l.Storefront,
+		},
 	})
 }
 

@@ -168,50 +168,68 @@ func (a *App) hookList(k *Ink) {
 					})
 				})
 			}, func() {
-				// Pass only structural hook identity so toggling Enabled or
-				// updating events/runs animates the row's switch smoothly
-				// instead of dropping and remounting it.
-				type hookRowKey struct {
-					name   string
-					typ    string
-					preset string
-				}
-				ui.For(func() []hookRowKey {
-					_ = a.sig.revHooks.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
-					h := a.Store.Server.Hooks
-					if h == nil {
-						return nil
-					}
-					keys := make([]hookRowKey, len(h.Entries))
-					for i := range h.Entries {
-						keys[i] = hookRowKey{name: h.Entries[i].Name, typ: h.Entries[i].Type, preset: h.Entries[i].Preset}
-					}
-					return keys
-				}, func(hk hookRowKey) string {
-					return hk.name + "\x00" + hk.typ + "\x00" + hk.preset
-				}, func(hk hookRowKey) {
-					a.hookRow(k, hk.name)
+				// Reconcile flat hook snapshots into a bounded ui.Store so
+				// toggling one hook wakes only that row's Select bindings and
+				// animates its switch smoothly instead of remounting rows.
+				ui.ForStore(a.hooksListStore(), func(h hookSnap) string {
+					return h.Key
+				}, func(item *ui.Store[hookSnap]) {
+					a.hookRow(k, item)
 				})
 			})
 		})
 	})
 }
 
-func (a *App) hookRow(k *Ink, entryName string) {
-	lookup := func() (h *client.Hooks, e client.HookEntry) {
-		_ = a.sig.revHooks.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
-		h = a.Store.Server.Hooks
-		return h, a.hookEntry(entryName)
-	}
-	initE := ui.Untrack(func() client.HookEntry { _, e := lookup(); return e })
+func (a *App) hookRow(k *Ink, item *ui.Store[hookSnap]) {
+	initE := item.Peek()
+	entryName := initE.Name
 	command := initE.Type != "webhook"
+	activeMemo := item.Select(func(h *hookSnap) bool {
+		return h.Enabled && h.HooksEnabled
+	})
+	type hookSubKey struct {
+		sub string
+		col style.Color
+	}
+	subSnapMemo := item.Select(func(h *hookSnap) hookSnap { return *h })
+	type hookChipsKey struct {
+		events string
+		types  string
+		runs   string
+	}
+	chipsMemo := item.Select(func(h *hookSnap) hookChipsKey {
+		var events []string
+		for idx, ev := range hookEvents {
+			if h.EventsMask&(1<<idx) != 0 {
+				events = append(events, ev.label())
+			}
+		}
+		var types []string
+		allTypes := uint8((1 << len(hookTypes)) - 1)
+		if h.JobTypesMask != 0 && h.JobTypesMask != allTypes {
+			for idx, tp := range hookTypes {
+				if h.JobTypesMask&(1<<idx) != 0 {
+					types = append(types, tp.label())
+				}
+			}
+		}
+		runs := ""
+		if h.StatsOK+h.StatsFail > 0 {
+			runs = fmt.Sprintf("%d ✓ · %d ✕", h.StatsOK, h.StatsFail)
+		}
+		return hookChipsKey{
+			events: strings.Join(events, " · "),
+			types:  strings.Join(types, ", "),
+			runs:   runs,
+		}
+	})
 	ui.Row().Key("hook-"+entryName).Style(style.Height(58), style.Gap(12), style.Align(style.Center)).Children(func() {
-		p := a.hookPreset(initE.Preset)
-		ic, tile := hookLook(k, p.Kind, command)
+		presetKind := "custom"
+		if initE.PresetFound {
+			presetKind = initE.PresetKind
+		}
+		ic, tile := hookLook(k, presetKind, command)
 		ui.Box().Style(style.Width(30), style.Height(30), style.Radius(radiusInner), style.Background(tile.Alpha(0.16)), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 			ui.Icon(ic).Style(style.FontSize(15), style.TextColor(tile))
 		})
@@ -220,45 +238,21 @@ func (a *App) hookRow(k *Ink, entryName string) {
 			ui.Text(entryName).Style(
 				style.FontSize(13), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"),
 				style.TextColor(func() style.Color {
-					h, e := lookup()
-					if !e.Enabled || h == nil || !h.Enabled {
+					if !activeMemo.Get() {
 						return k.Faint
 					}
 					return k.Fg
 				}),
 			)
-			type hookSubKey struct {
-				sub string
-				col style.Color
-			}
 			ui.DynamicOn(func() hookSubKey {
-				_, e := lookup()
-				pr := a.hookPreset(e.Preset)
-				sub, col := a.hookSubtitle(k, &e, pr, e.Type != "webhook")
+				h := subSnapMemo.Get()
+				sub, col := a.hookSubtitleSnap(k, h, h.Type != "webhook")
 				return hookSubKey{sub: sub, col: col}
 			}, func(sk hookSubKey) {
 				metaText(sk.sub, 11).Style(style.TextColor(sk.col), style.SingleLine(true), style.Ellipsis("…"))
 			})
 		})
-		type hookChipsKey struct {
-			events string
-			types  string
-			runs   string
-		}
-		ui.DynamicOn(func() hookChipsKey {
-			_, e := lookup()
-			var events []string
-			for _, ev := range hookEvents {
-				if slices.Contains(e.Events, ev.id) {
-					events = append(events, ev.label())
-				}
-			}
-			return hookChipsKey{
-				events: strings.Join(events, " · "),
-				types:  typesLabel(e.JobTypes),
-				runs:   a.hookRuns(entryName),
-			}
-		}, func(ck hookChipsKey) {
+		ui.DynamicOn(chipsMemo.Get, func(ck hookChipsKey) {
 			ui.Row().Style(style.Gap(6), style.Shrink(4), style.MinWidth(0)).Children(func() {
 				// One chip for the events, so a narrow row cuts one label.
 				chip(k, ck.events, style.Color{}).Style(style.Shrink(1), style.MinWidth(0))
@@ -279,7 +273,7 @@ func (a *App) hookRow(k *Ink, entryName string) {
 				})
 				return
 			}
-			a.webhookControls(k, entryName)
+			a.webhookControls(k, entryName, item)
 		})
 	})
 }
@@ -288,19 +282,14 @@ func (a *App) hookRow(k *Ink, entryName string) {
 // and menu.
 const hookControls = 150
 
-func (a *App) webhookControls(k *Ink, name string) {
+func (a *App) webhookControls(k *Ink, name string, item *ui.Store[hookSnap]) {
 	button(k, buttonGhost, locales.ActionTest(), nil).Label(locales.HookTestLabel(name)).OnClick(func() {
 		a.Store.TestHook(name)
 		a.Sync()
 	})
-	initEntry := a.hookEntry(name)
-	onSig := ui.NewSignal(initEntry.Enabled)
-	ui.Watch(func() bool {
-		_ = a.sig.revHooks.Get()
-		_ = a.sig.revServer.Get()
-		_ = a.sig.revLocal.Get()
-		return a.hookEntry(name).Enabled
-	}, func(v, _ bool) {
+	enabledMemo := item.Select(func(h *hookSnap) bool { return h.Enabled })
+	onSig := ui.NewSignal(item.Peek().Enabled)
+	ui.Watch(enabledMemo.Get, func(v, _ bool) {
 		onSig.Set(v)
 	})
 	toggle(k, "on-"+name, onSig, locales.HookToggleOn(name)).OnChange(func() {
@@ -323,34 +312,39 @@ func (a *App) webhookControls(k *Ink, name string) {
 	}).Label(locales.AccountMoreActionsFor(name))
 }
 
-// hookSubtitle is the line under a hook's name: how its last test went for
+// hookSubtitleSnap is the line under a hook's name: how its last test went for
 // a while after it, else what it calls.
-func (a *App) hookSubtitle(k *Ink, e *client.HookEntry, p client.HookPreset, command bool) (string, style.Color) {
+func (a *App) hookSubtitleSnap(k *Ink, h hookSnap, command bool) (string, style.Color) {
 	c := a.uiCtx()
-	if t, ok := a.Store.HookTests[e.Name]; ok {
+	if h.TestHas {
+		at := time.Unix(0, h.TestAtNano)
 		switch {
-		case t.Running && a.waited(true, t.At):
+		case h.TestRunning && a.waited(true, at):
 			return locales.HookSendingTest(), k.Muted
-		case !t.Running && c.Now().Sub(t.At) < hookTestShown:
+		case !h.TestRunning && c.Now().Sub(at) < hookTestShown:
 			_ = waitedTick.Get()
-			cancel := c.After(hookTestShown-c.Now().Sub(t.At), func() {
+			cancel := c.After(hookTestShown-c.Now().Sub(at), func() {
 				waitedTick.Set(waitedTick.Peek() + 1)
 			})
 			ui.OnCleanup(cancel)
-			if t.Succeeded {
+			if h.TestSucceeded {
 				return locales.HookTestSent(), k.OK
 			}
-			return locales.HookTestFailed(t.Error), k.Bad
+			return locales.HookTestFailed(h.TestErr), k.Bad
 		}
 	}
 	if command {
 		return locales.HookCommand(), k.Muted
 	}
-	host := strings.TrimPrefix(strings.TrimPrefix(e.Origin, "https://"), "http://")
-	if strings.EqualFold(e.Name, p.Name) || p.Kind == "custom" {
+	host := strings.TrimPrefix(strings.TrimPrefix(h.Origin, "https://"), "http://")
+	pKind, pName := "custom", locales.HookCustom()
+	if h.PresetFound {
+		pKind, pName = h.PresetKind, h.PresetName
+	}
+	if strings.EqualFold(h.Name, pName) || pKind == "custom" {
 		return host, k.Muted
 	}
-	return p.Name + " · " + host, k.Muted
+	return pName + " · " + host, k.Muted
 }
 
 // hookRuns is a hook's runs in the stats window, "" when it ran none.

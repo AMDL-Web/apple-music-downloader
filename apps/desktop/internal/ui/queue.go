@@ -367,7 +367,6 @@ func (a *App) queueScreen(k *Ink, _ bool) {
 
 	// Open queue and track tab switches (including clicks on the segmented control).
 	ui.Watch(func() [2]int {
-		_ = a.sig.revJobs.Get()
 		_ = a.sig.revJobStatus.Get()
 		loaded := 0
 		if s.Loaded {
@@ -740,7 +739,6 @@ func (a *App) jobRow(k *Ink, jobID string, initial *store.Job, compact func() bo
 		s.WantTracks(j0)
 	}
 	ui.Watch(func() bool {
-		_ = a.sig.revJobs.Get()
 		_ = a.sig.revJobStatus.Get()
 		return curJob().Status == domain.JobCompleted
 	}, func(done, _ bool) {
@@ -752,8 +750,7 @@ func (a *App) jobRow(k *Ink, jobID string, initial *store.Job, compact func() bo
 	row := ui.Row().Key(a.rowKey(jobID)).Style(
 		stQueueRow,
 		style.Shadow(func() []style.BoxShadow {
-			_ = a.sig.revJobs.Get()
-		_ = a.sig.revJobStatus.Get()
+			_ = a.sig.revJobStatus.Get()
 			j := curJob()
 			if j.Status != domain.JobRunning {
 				return nil
@@ -762,12 +759,10 @@ func (a *App) jobRow(k *Ink, jobID string, initial *store.Job, compact func() bo
 			return []style.BoxShadow{{X: 3, Color: accent, Inset: true}}
 		}),
 	).Focusable().Label(func() string {
-		_ = a.sig.revJobs.Get()
 		_ = a.sig.revJobStatus.Get()
 		return curJob().Name()
 	})
 	paintRowHoverFn(row, k.Track.Alpha(0.5), func() float32 {
-		_ = a.sig.revJobs.Get()
 		_ = a.sig.revJobStatus.Get()
 		if curJob().Status == domain.JobRunning {
 			return 3
@@ -797,8 +792,8 @@ func (a *App) jobRow(k *Ink, jobID string, initial *store.Job, compact func() bo
 			return color, dim
 		}
 		cover := a.rowCover(k, func() rowCoverState {
-			_ = a.sig.revJobs.Get()
-		_ = a.sig.revJobStatus.Get()
+			_ = a.jobRev(jobID)
+			_ = a.sig.revJobStatus.Get()
 			j := curJob()
 			pal := jobPalette(j, false)
 			color, dim := jobCoverTone(j)
@@ -811,24 +806,21 @@ func (a *App) jobRow(k *Ink, jobID string, initial *store.Job, compact func() bo
 		)
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 			ui.Text(func() string {
-				_ = a.sig.revJobs.Get()
-		_ = a.sig.revJobStatus.Get()
+				_ = a.sig.revJobStatus.Get()
 				return curJob().Name()
 			}).Style(stRowTitle)
 			a.rowSubFn(k, func() string {
-				_ = a.sig.revJobs.Get()
-		_ = a.sig.revJobStatus.Get()
+				_ = a.sig.revJobStatus.Get()
 				return a.jobSubtitle(curJob())
 			}, func() string {
-				_ = a.sig.revJobs.Get()
-		_ = a.sig.revJobStatus.Get()
+				_ = a.sig.revJobStatus.Get()
 				return a.region(curJob().Storefront)
 			})
 		})
 		ui.Column().Style(style.Width(220), style.Gap(6)).Children(func() {
 			widgets.ShowAlbumBar("bar", func() widgets.AlbumBar {
-				_ = a.sig.revJobs.Get()
-		_ = a.sig.revJobStatus.Get()
+				_ = a.jobRev(jobID)
+				_ = a.sig.revJobStatus.Get()
 				j := curJob()
 				pal := jobPalette(j, false)
 				al, resolving := a.jobAlbum(j)
@@ -845,25 +837,28 @@ func (a *App) jobRow(k *Ink, jobID string, initial *store.Job, compact func() bo
 					Still:     a.scrolling(),
 				}
 			})
+			countText := ui.NewMemo(func() string {
+				_ = a.jobRev(jobID)
+				_ = a.sig.revJobStatus.Get()
+				return a.jobCount(curJob())
+			})
+			type notePair struct {
+				text string
+				col  style.Color
+			}
+			noteMemo := ui.NewMemo(func() notePair {
+				_ = a.sig.revJobStatus.Get()
+				j := curJob()
+				note, col := rowNote(j, k, a.jobQualityText(j), compact())
+				return notePair{text: note, col: col}
+			})
 			ui.Row().Children(func() {
-				monoFn(func() string {
-					_ = a.sig.revJobs.Get()
-		_ = a.sig.revJobStatus.Get()
-					return a.jobCount(curJob())
-				}, 11).Style(style.TextColor(k.Muted))
+				monoFn(countText.Get, 11).Style(style.TextColor(k.Muted))
 				ui.Spacer()
 				metaTextFn(func() string {
-					_ = a.sig.revJobs.Get()
-		_ = a.sig.revJobStatus.Get()
-					j := curJob()
-					note, _ := rowNote(j, k, a.jobQualityText(j), compact())
-					return note
+					return noteMemo.Get().text
 				}, 11).Style(style.TextColor(func() style.Color {
-					_ = a.sig.revJobs.Get()
-		_ = a.sig.revJobStatus.Get()
-					j := curJob()
-					_, col := rowNote(j, k, a.jobQualityText(j), compact())
-					return col
+					return noteMemo.Get().col
 				}), style.Ellipsis("…"))
 			})
 		})
@@ -872,8 +867,7 @@ func (a *App) jobRow(k *Ink, jobID string, initial *store.Job, compact func() bo
 			// is as wide as its words.
 			ui.Row().Style(style.Width(pillColumn), style.Align(style.Center)).Children(func() {
 				ui.DynamicOn(func() store.Phase {
-					_ = a.sig.revJobs.Get()
-		_ = a.sig.revJobStatus.Get()
+					_ = a.sig.revJobStatus.Get()
 					return curJob().Phase()
 				}, func(_ store.Phase) {
 					statusPill(k, curJob())

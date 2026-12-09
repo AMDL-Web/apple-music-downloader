@@ -4,6 +4,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
+	"amdl/internal/domain"
 )
 
 // appSignals holds the reactive MyGo 1.0 signals driving App's retained view.
@@ -39,12 +40,27 @@ type appSignals struct {
 	revUpdater *ui.Signal[uint64]
 	revLocal   *ui.Signal[uint64]
 
+	// Entity-level revision signals driven by Store.TakeDirty() delta maps
+	// so ticking one job or one track wakes only readers of that entity.
+	jobRevs    map[string]*ui.Signal[uint64]
+	itemRevs   map[store.ItemKey]*ui.Signal[uint64]
+	recordRevs map[domain.ResourceRef]*ui.Signal[uint64]
+
+	// Bounded reactive stores reconciled via ui.Reconcile + ui.ForStore.
+	hooksStore         *ui.Store[[]hookSnap]
+	accountsStore      *ui.Store[[]accountSnap]
+	failedAddsStore    *ui.Store[[]failedAddSnap]
+	omniLinksStore     *ui.Store[[]omniLinkSnap]
+	panelMiniStore     *ui.Store[[]panelMiniSnap]
+	upNextRunningStore *ui.Store[[]upNextJobSnap]
+	upNextQueuedStore  *ui.Store[[]upNextJobSnap]
+
 	// Hidden-window deferral: while the main window is hidden and the tray
-	// panel is closed, background Store domain ticks accumulate here and flush
-	// in a single batch when either window becomes visible.
-	mainHidden        bool
-	panelOpen         bool
-	deferredStoreMask store.DirtyDomain
+	// panel is closed, background Store domain + entity deltas accumulate here
+	// and flush in a single batch when either window becomes visible.
+	mainHidden    bool
+	panelOpen     bool
+	deferredDelta store.DirtyDelta
 
 	// fly bumps during shared-element flight and slide animation frames.
 	fly *ui.Signal[uint64]
@@ -114,6 +130,9 @@ func (a *App) ensureSignals() {
 	a.sig.revSetup = ui.NewSignal(uint64(1))
 	a.sig.revUpdater = ui.NewSignal(uint64(1))
 	a.sig.revLocal = ui.NewSignal(uint64(1))
+	a.sig.jobRevs = map[string]*ui.Signal[uint64]{}
+	a.sig.itemRevs = map[store.ItemKey]*ui.Signal[uint64]{}
+	a.sig.recordRevs = map[domain.ResourceRef]*ui.Signal[uint64]{}
 	a.sig.fly = ui.NewSignal(uint64(1))
 	a.sig.scrolled = ui.NewSignal(uint64(1))
 	a.sig.scrolling = ui.NewSignal(false)
@@ -163,6 +182,51 @@ func (a *App) effectiveTheme() string {
 	return a.Settings.Theme
 }
 
+// jobRev subscribes the caller to mutations of a single job ID without waking
+// on other jobs' progress ticks.
+func (a *App) jobRev(id string) uint64 {
+	if id == "" {
+		return 0
+	}
+	a.ensureSignals()
+	sig := a.sig.jobRevs[id]
+	if sig == nil {
+		sig = ui.NewSignal(uint64(1))
+		a.sig.jobRevs[id] = sig
+	}
+	return sig.Get()
+}
+
+// itemRev subscribes the caller to mutations of a single track item within a
+// job so progress ticks on track i never wake sibling track rows.
+func (a *App) itemRev(jobID, itemID string) uint64 {
+	if jobID == "" || itemID == "" {
+		return 0
+	}
+	a.ensureSignals()
+	k := store.ItemKey{JobID: jobID, ItemID: itemID}
+	sig := a.sig.itemRevs[k]
+	if sig == nil {
+		sig = ui.NewSignal(uint64(1))
+		a.sig.itemRevs[k] = sig
+	}
+	return sig.Get()
+}
+
+// recordRev subscribes the caller to mutations of a single ResourceRef record.
+func (a *App) recordRev(ref domain.ResourceRef) uint64 {
+	if ref.ID == "" {
+		return 0
+	}
+	a.ensureSignals()
+	sig := a.sig.recordRevs[ref]
+	if sig == nil {
+		sig = ui.NewSignal(uint64(1))
+		a.sig.recordRevs[ref] = sig
+	}
+	return sig.Get()
+}
+
 // Sync mirrors plain fields of App into its reactive signals and wakes view
 // bindings across domains. Safe to call from event handlers, setup/update
 // callers, and tests (never from inside a view body or Effect). Background
@@ -178,7 +242,7 @@ func (a *App) Sync() {
 	}
 	a.batch(func() {
 		a.syncAppFields()
-		a.flushStoreDomains(store.DirtyAll)
+		a.flushStoreDelta(store.DirtyDelta{Domains: store.DirtyAll, AllJobs: true, Reset: true})
 		bumpSignal(a.sig.revSetup)
 		bumpSignal(a.sig.revUpdater)
 		bumpSignal(a.sig.revLocal)
@@ -189,30 +253,29 @@ func (a *App) batch(fn func()) {
 	a.sig.batch.Update(func(*struct{}) { fn() })
 }
 
-// SyncStore drains Store.TakeDirty() and bumps only the domain signals that
-// changed, deferring updates while the main window is hidden and the tray
-// panel is closed.
+// SyncStore drains Store.TakeDirty() and bumps only the domain and entity
+// signals that changed, deferring updates while the main window is hidden and
+// the tray panel is closed.
 func (a *App) SyncStore() {
 	a.ensureSignals()
 	if a.Store == nil {
 		return
 	}
 	delta := a.Store.TakeDirty()
-	if delta.Domains == 0 && !delta.Reset {
+	if delta.Empty() {
 		return
 	}
-	mask := delta.Domains
-	if a.Screen == ScreenAlbum && (mask&(store.DirtyJobs|store.DirtyJobStatus|store.DirtyRecords|store.DirtyAlbum) != 0) {
+	if a.Screen == ScreenAlbum && (delta.Domains&(store.DirtyJobs|store.DirtyJobStatus|store.DirtyRecords|store.DirtyAlbum) != 0) {
 		a.followAlbumJob()
-		if extra := a.Store.TakeDirty(); extra.Domains != 0 {
-			mask |= extra.Domains
+		if extra := a.Store.TakeDirty(); !extra.Empty() {
+			delta.Merge(extra)
 		}
 	}
 	if a.sig.mainHidden && !a.sig.panelOpen {
-		a.sig.deferredStoreMask |= mask
+		a.sig.deferredDelta.Merge(delta)
 		return
 	}
-	a.flushStoreDomains(mask)
+	a.flushStoreDelta(delta)
 }
 
 // SyncSetup wakes views observing setup.Flow state.
@@ -231,44 +294,53 @@ func (a *App) SyncUpdater() {
 // dirty Store domains, and bumps revLocal for remaining unsplit local state.
 func (a *App) SyncLocal() {
 	a.ensureSignals()
-	var mask store.DirtyDomain
+	var delta store.DirtyDelta
 	if a.Store != nil {
-		mask = a.Store.TakeDirty().Domains
-		if a.Screen == ScreenAlbum && (mask&(store.DirtyJobs|store.DirtyJobStatus|store.DirtyRecords|store.DirtyAlbum) != 0) {
+		delta = a.Store.TakeDirty()
+		if a.Screen == ScreenAlbum && (delta.Domains&(store.DirtyJobs|store.DirtyJobStatus|store.DirtyRecords|store.DirtyAlbum) != 0) {
 			a.followAlbumJob()
-			mask |= a.Store.TakeDirty().Domains
+			if extra := a.Store.TakeDirty(); !extra.Empty() {
+				delta.Merge(extra)
+			}
 		}
 	}
 	a.batch(func() {
 		a.syncAppFields()
-		if mask != 0 {
-			a.flushStoreDomains(mask)
+		if !delta.Empty() {
+			a.flushStoreDelta(delta)
 		}
+		a.reconcileUpNext()
 		bumpSignal(a.sig.revLocal)
 	})
 }
 
 // SetWindowHidden updates whether the main window is hidden; restoring
-// visibility flushes any Store domains deferred while hidden.
+// visibility flushes any Store deltas deferred while hidden.
 func (a *App) SetWindowHidden(hidden bool) {
 	a.ensureSignals()
 	a.sig.mainHidden = hidden
-	if !hidden && a.sig.deferredStoreMask != 0 {
-		mask := a.sig.deferredStoreMask
-		a.sig.deferredStoreMask = 0
-		a.flushStoreDomains(mask)
+	if !hidden && !a.sig.deferredDelta.Empty() {
+		delta := a.sig.deferredDelta
+		a.sig.deferredDelta = store.DirtyDelta{}
+		a.flushStoreDelta(delta)
 	}
 }
 
-// PanelOpened marks the tray flyout panel open and flushes any Store domains
+// PanelOpened marks the tray flyout panel open and flushes any Store deltas
 // deferred while both windows were hidden.
 func (a *App) PanelOpened() {
 	a.ensureSignals()
 	a.sig.panelOpen = true
-	if a.sig.deferredStoreMask != 0 {
-		mask := a.sig.deferredStoreMask
-		a.sig.deferredStoreMask = 0
-		a.flushStoreDomains(mask)
+	if !a.sig.deferredDelta.Empty() {
+		delta := a.sig.deferredDelta
+		a.sig.deferredDelta = store.DirtyDelta{}
+		a.flushStoreDelta(delta)
+	}
+	if a.sig.panelMiniStore != nil {
+		fresh := a.snapshotPanelMini()
+		a.sig.panelMiniStore.Update(func(dst *[]panelMiniSnap) {
+			ui.Reconcile(dst, fresh, func(s panelMiniSnap) string { return s.ID })
+		})
 	}
 }
 
@@ -300,10 +372,11 @@ func bumpSignal(sig *ui.Signal[uint64]) {
 	sig.Set(sig.Peek() + 1)
 }
 
-func (a *App) flushStoreDomains(mask store.DirtyDomain) {
-	if mask == 0 {
+func (a *App) flushStoreDelta(delta store.DirtyDelta) {
+	if delta.Empty() {
 		return
 	}
+	mask := delta.Domains
 	a.batch(func() {
 		if mask&store.DirtyJobs != 0 {
 			bumpSignal(a.sig.revJobs)
@@ -363,6 +436,53 @@ func (a *App) flushStoreDomains(mask store.DirtyDomain) {
 		if mask&store.DirtyActivity != 0 {
 			bumpSignal(a.sig.revActivity)
 		}
+
+		// Entity-level signals: wake only mutated jobs, items, and records.
+		if delta.AllJobs || delta.Reset {
+			for id, sig := range a.sig.jobRevs {
+				bumpSignal(sig)
+				if a.Store != nil && a.Store.Job(id) == nil && a.Store.Queue.FindRun(id) == nil {
+					delete(a.sig.jobRevs, id)
+				}
+			}
+			for ik, sig := range a.sig.itemRevs {
+				bumpSignal(sig)
+				if a.Store != nil && a.Store.Job(ik.JobID) == nil && a.Store.DetailID != ik.JobID {
+					delete(a.sig.itemRevs, ik)
+				}
+			}
+		} else {
+			for id := range delta.Jobs {
+				if sig := a.sig.jobRevs[id]; sig != nil {
+					bumpSignal(sig)
+					if a.Store != nil && a.Store.Job(id) == nil && a.Store.Queue.FindRun(id) == nil {
+						delete(a.sig.jobRevs, id)
+					}
+				}
+			}
+			for ik := range delta.Items {
+				if sig := a.sig.itemRevs[ik]; sig != nil {
+					bumpSignal(sig)
+				}
+			}
+		}
+		if delta.Reset {
+			for ref, sig := range a.sig.recordRevs {
+				bumpSignal(sig)
+				if a.Store != nil && a.Store.Queue.Find(ref) == nil && a.Store.RecordMark(ref.Kind, ref.ID) == nil {
+					delete(a.sig.recordRevs, ref)
+				}
+			}
+		} else {
+			for ref := range delta.Records {
+				if sig := a.sig.recordRevs[ref]; sig != nil {
+					bumpSignal(sig)
+				}
+			}
+		}
+
+		// Reconcile mounted bounded ui.Store lists only for their dirty domains.
+		a.reconcileBoundedLists(mask, delta.AllJobs || delta.Reset)
 	})
 }
 

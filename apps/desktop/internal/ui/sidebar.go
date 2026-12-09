@@ -536,7 +536,8 @@ func (a *App) nowCard(k *Ink, j *store.Job) {
 				return j.Name()
 			}).Style(style.FontSize(12), style.FontWeight(600), style.Ellipsis("…"), style.SingleLine(true))
 			subLine := ui.NewMemo(func() string {
-				_ = a.sig.revJobs.Get()
+				_ = a.jobRev(j.ID)
+				_ = a.sig.revJobStatus.Get()
 				_ = a.sig.etaTick.Get()
 				cur := a.Store.Job(j.ID)
 				if cur == nil {
@@ -550,7 +551,8 @@ func (a *App) nowCard(k *Ink, j *store.Job) {
 			})
 			ui.Text(subLine.Get).Style(style.FontSize(10.5), style.FontWeight(500), style.FontFeatures("tnum"), style.SingleLine(true), style.TextColor(k.Muted), style.Margin(0, 0, 4, 0))
 			widgets.ShowAlbumBar("now-bar", func() widgets.AlbumBar {
-				_ = a.sig.revJobs.Get()
+				_ = a.jobRev(j.ID)
+				_ = a.sig.revJobStatus.Get()
 				cur := a.Store.Job(j.ID)
 				if cur == nil {
 					cur = j

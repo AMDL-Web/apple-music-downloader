@@ -168,20 +168,13 @@ func (a *App) accountList(k *Ink, canToggleAdd func() bool) {
 					}
 					ui.Box().Style(style.Width(28), style.Height(28))
 				})
-				// Pass only stable account IDs so toggling LibrarySync/AppleLibrary
-				// updates switches in place with ui.Snappy instead of remounting rows.
-				ui.For(func() []string {
-					_ = a.sig.revServer.Get()
-					list := a.Store.Server.Accounts
-					ids := make([]string, len(list))
-					for i := range list {
-						ids[i] = list[i].ID
-					}
-					return ids
-				}, func(id string) string {
-					return id
-				}, func(id string) {
-					a.accountListRow(k, id, func() bool {
+				// Reconcile flat account snapshots into a bounded ui.Store so
+				// toggling LibrarySync/AppleLibrary updates only that row's
+				// switch with ui.Snappy instead of waking sibling rows.
+				ui.ForStore(a.accountsListStore(), func(acc accountSnap) string {
+					return acc.ID
+				}, func(item *ui.Store[accountSnap]) {
+					a.accountListRow(k, item, func() bool {
 						return canToggleAdd() && !isAdding()
 					})
 				})
@@ -292,20 +285,13 @@ func (a *App) accountList(k *Ink, canToggleAdd func() bool) {
 	})
 }
 
-func (a *App) accountListRow(k *Ink, id string, canAdd func() bool) {
+func accountSnapLabel(a accountSnap) string { return region.Label(a.Name, a.Region, a.ID) }
+
+func (a *App) accountListRow(k *Ink, item *ui.Store[accountSnap], canAdd func() bool) {
 	s := a.Store
-	lookup := func() (acc client.Account, isDefault bool) {
-		_ = a.sig.revServer.Get()
-		list := s.Server.Accounts
-		for i := range list {
-			if list[i].ID == id {
-				return list[i], i == 0 && len(list) > 1
-			}
-		}
-		return client.Account{ID: id}, false
-	}
-	initAcc := ui.Untrack(func() client.Account { acc, _ := lookup(); return acc })
-	canCheckSub := func(acc client.Account) bool {
+	initAcc := item.Peek()
+	id := initAcc.ID
+	canCheckSub := func(acc accountSnap) bool {
 		return acc.State == client.AccountActive && !acc.NeedsLogin
 	}
 	if canCheckSub(initAcc) {
@@ -313,34 +299,61 @@ func (a *App) accountListRow(k *Ink, id string, canAdd func() bool) {
 			s.EnsureAccountSubscription(id, false)
 		})
 	}
-	ui.Watch(func() bool {
-		acc, _ := lookup()
-		return canCheckSub(acc)
-	}, func(ready, wasReady bool) {
+	canSubMemo := item.Select(func(acc *accountSnap) bool { return canCheckSub(*acc) })
+	ui.Watch(canSubMemo.Get, func(ready, wasReady bool) {
 		if ready && !wasReady {
 			s.EnsureAccountSubscription(id, false)
 		}
 	})
 	syncSig := ui.NewSignal(initAcc.LibrarySync)
 	appleSig := ui.NewSignal(initAcc.AppleLibrary)
-	ui.Watch(func() [2]bool {
-		acc, _ := lookup()
+	switchesMemo := item.Select(func(acc *accountSnap) [2]bool {
 		return [2]bool{acc.LibrarySync, acc.AppleLibrary}
-	}, func(v, _ [2]bool) {
+	})
+	ui.Watch(switchesMemo.Get, func(v, _ [2]bool) {
 		syncSig.Set(v[0])
 		appleSig.Set(v[1])
 	})
 
+	type accStatusSnap struct {
+		state              string
+		deviceLimitReached bool
+		needsLogin         bool
+	}
+	statusKeyMemo := item.Select(func(acc *accountSnap) accStatusSnap {
+		return accStatusSnap{
+			state:              acc.State,
+			deviceLimitReached: acc.DeviceLimitReached,
+			needsLogin:         acc.NeedsLogin,
+		}
+	})
+	labelMemo := item.Select(func(acc *accountSnap) string { return accountSnapLabel(*acc) })
+	monoIDMemo := item.Select(func(acc *accountSnap) bool { return acc.Name == "" && acc.Region == "" })
+	isDefaultMemo := item.Select(func(acc *accountSnap) bool { return acc.IsDefaultRow })
+	subInfoMemo := item.Select(func(acc *accountSnap) struct {
+		kind    uint8
+		expNano int64
+	} {
+		return struct {
+			kind    uint8
+			expNano int64
+		}{kind: acc.SubKind, expNano: acc.SubExpiresNano}
+	})
+	manageMemo := item.Select(func(acc *accountSnap) bool {
+		return acc.State == client.AccountActive && (acc.DeviceLimitReached || acc.NeedsLogin)
+	})
+	reloginMemo := item.Select(func(acc *accountSnap) bool { return acc.NeedsLogin })
+
 	ui.Row().Key("account-"+id).Style(style.Height(52), style.Gap(12), style.Align(style.Center)).Children(func() {
 		statusFn := func() (dot style.Color, state string, fg style.Color) {
-			acc, _ := lookup()
+			st := statusKeyMemo.Get()
 			dot, state, fg = k.OK, locales.AccountStatusActive(), k.Fg
 			switch {
-			case acc.State != client.AccountActive:
+			case st.state != client.AccountActive:
 				dot, state, fg = k.Faint, locales.AccountStatusMissing(), k.Muted
-			case acc.DeviceLimitReached:
+			case st.deviceLimitReached:
 				dot, state = k.Warn, locales.AccountStatusDeviceLimit()
-			case acc.NeedsLogin:
+			case st.needsLogin:
 				dot, state = k.Warn, locales.AccountStatusNeedsLogin()
 			}
 			return dot, state, fg
@@ -357,10 +370,7 @@ func (a *App) accountListRow(k *Ink, id string, canAdd func() bool) {
 			}),
 		)
 		ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(8), style.Align(style.Center)).Children(func() {
-			ui.Text(func() string {
-				acc, _ := lookup()
-				return accountLabel(acc)
-			}).Style(
+			ui.Text(labelMemo.Get).Style(
 				style.FontSize(13), style.FontWeight(600),
 				style.TextColor(func() style.Color {
 					_, _, fg := statusFn()
@@ -368,76 +378,53 @@ func (a *App) accountListRow(k *Ink, id string, canAdd func() bool) {
 				}),
 				style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0),
 				style.Dynamic(func() style.Attr {
-					acc, _ := lookup()
-					if acc.Name == "" && acc.Region == "" {
+					if monoIDMemo.Get() {
 						return style.Of(style.Font(MonoFont), style.FontSize(12))
 					}
 					return style.Of()
 				}),
 			)
-			ui.Show(func() bool {
-				_, isDef := lookup()
-				return isDef
-			}, func() {
+			ui.Show(isDefaultMemo.Get, func() {
 				chip(k, locales.AccountDefault(), style.Color{}).Style(style.NoShrink(true))
 			})
-			ui.DynamicOn(func() string {
-				_ = a.sig.revServer.Get()
-				st := s.AccountSubs[id]
-				if st.Sub == nil {
-					return ""
-				}
-				if st.Sub.Active != nil {
-					if *st.Sub.Active {
-						return "active"
-					}
-					if strings.EqualFold(st.Sub.State, "expired") {
-						return "expired"
-					}
-					return "inactive"
-				}
-				return ""
-			}, func(subKind string) {
-				if subKind == "" {
+			ui.DynamicOn(subInfoMemo.Get, func(sub struct {
+				kind    uint8
+				expNano int64
+			}) {
+				if sub.kind == accountSubNone {
 					return
 				}
 				var label string
 				var color style.Color
-				switch subKind {
-				case "active":
+				switch sub.kind {
+				case accountSubActive:
 					label, color = locales.AccountSubActive(), k.OK
-				case "expired":
+				case accountSubExpired:
 					label, color = locales.AccountSubExpired(), k.Bad
 				default:
 					label, color = locales.AccountSubInactive(), k.Warn
 				}
 				c := chip(k, label, color).Style(style.NoShrink(true))
-				if st := s.AccountSubs[id]; st.Sub != nil && st.Sub.ExpiresAt != nil {
-					c.Tooltip(locales.AccountSubExpiresTip(st.Sub.ExpiresAt.Local().Format("2006-01-02")))
+				if sub.expNano != 0 {
+					c.Tooltip(locales.AccountSubExpiresTip(time.Unix(0, sub.expNano).Local().Format("2006-01-02")))
 				}
 			})
-			ui.Show(func() bool {
-				acc, _ := lookup()
-				return acc.State == client.AccountActive && (acc.DeviceLimitReached || acc.NeedsLogin)
-			}, func() {
+			ui.Show(manageMemo.Get, func() {
 				button(k, buttonPlain, locales.AccountManageDevices(), nil).Label(func() string {
-					acc, _ := lookup()
-					return locales.AccountManageDevicesFor(accountLabel(acc))
+					return locales.AccountManageDevicesFor(labelMemo.Get())
 				}).OnClick(func() {
-					acc := ui.Untrack(func() client.Account { acc, _ := lookup(); return acc })
-					s.OpenDeviceSlots(id, accountLabel(acc), acc.Name)
+					acc := item.Peek()
+					s.OpenDeviceSlots(id, accountSnapLabel(acc), acc.Name)
 					a.Sync()
 				})
 			})
 			ui.Show(func() bool {
-				acc, _ := lookup()
-				return acc.NeedsLogin && canAdd()
+				return reloginMemo.Get() && canAdd()
 			}, func() {
 				button(k, buttonPlain, locales.AccountLogInAgain(), nil).Label(func() string {
-					acc, _ := lookup()
-					return locales.AccountLogInAgainLabel(accountLabel(acc))
+					return locales.AccountLogInAgainLabel(labelMemo.Get())
 				}).OnClick(func() {
-					acc := ui.Untrack(func() client.Account { acc, _ := lookup(); return acc })
+					acc := item.Peek()
 					a.set.login.adding, a.set.login.user = true, acc.Name
 					if a.set.login.userSig != nil {
 						a.set.login.userSig.Set(acc.Name)
@@ -447,10 +434,9 @@ func (a *App) accountListRow(k *Ink, id string, canAdd func() bool) {
 			})
 		})
 		ui.Row().Style(style.Width(accountSwitchWidth), style.Justify(style.Center)).Children(func() {
-			toggle(k, "sync-"+id, syncSig, locales.AccountLibrarySyncFor(accountLabel(initAcc))).
+			toggle(k, "sync-"+id, syncSig, locales.AccountLibrarySyncFor(accountSnapLabel(initAcc))).
 				Label(func() string {
-					acc, _ := lookup()
-					return locales.AccountLibrarySyncFor(accountLabel(acc))
+					return locales.AccountLibrarySyncFor(labelMemo.Get())
 				}).
 				OnChange(func() {
 					next := syncSig.Peek()
@@ -464,10 +450,9 @@ func (a *App) accountListRow(k *Ink, id string, canAdd func() bool) {
 				})
 		})
 		ui.Row().Style(style.Width(accountSwitchWidth), style.Justify(style.Center)).Children(func() {
-			toggle(k, "apple-"+id, appleSig, locales.AccountAppleLibraryFor(accountLabel(initAcc))).
+			toggle(k, "apple-"+id, appleSig, locales.AccountAppleLibraryFor(accountSnapLabel(initAcc))).
 				Label(func() string {
-					acc, _ := lookup()
-					return locales.AccountAppleLibraryFor(accountLabel(acc))
+					return locales.AccountAppleLibraryFor(labelMemo.Get())
 				}).
 				OnChange(func() {
 					s.SetAccountAppleLibrary(id, appleSig.Peek())
@@ -475,8 +460,8 @@ func (a *App) accountListRow(k *Ink, id string, canAdd func() bool) {
 				})
 		})
 		moreIconButton("more-"+id, func(m *ui.Menu) {
-			acc := ui.Untrack(func() client.Account { acc, _ := lookup(); return acc })
-			name := accountLabel(acc)
+			acc := item.Peek()
+			name := accountSnapLabel(acc)
 			first := acc.Default || acc.Position == 0
 			if !first {
 				m.Item(locales.AccountMakeDefault()).OnClick(func() {
@@ -500,8 +485,7 @@ func (a *App) accountListRow(k *Ink, id string, canAdd func() bool) {
 				})
 			})
 		}).Label(func() string {
-			acc, _ := lookup()
-			return locales.AccountMoreActionsFor(accountLabel(acc))
+			return locales.AccountMoreActionsFor(labelMemo.Get())
 		})
 	})
 }

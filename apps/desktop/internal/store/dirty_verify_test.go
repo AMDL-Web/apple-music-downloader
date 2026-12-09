@@ -190,13 +190,21 @@ func TestDirtyTrackingCompletenessAndIsolation(t *testing.T) {
 	th.Until(func() bool { return len(now.Items) > 0 })
 	_ = s.TakeDirty()
 
-	// Isolation check: a single track item progress event must ONLY dirty
-	// DirtyJobs | DirtySummary (and DirtyActivity if logged), NEVER Config,
-	// Server, Library, Search, Omni, Artist, Album, Login, Hooks, Notice, Conn.
+	// Isolation check: a pure track progress event (unchanged Status/meta) must
+	// ONLY dirty DirtyJobs | DirtySummary (and DirtyActivity if logged), NEVER
+	// DirtyJobStatus, Config, Server, Library, Search, Omni, Artist, Album,
+	// Login, Hooks, Notice, Conn, Queue, or Records.
 	if len(now.Items) > 0 {
-		it := now.Items[0]
-		it.Status = domain.ItemDownloading
-		it.Progress.Download = 0.42
+		targetIdx := 0
+		for i := range now.Items {
+			if now.Items[i].Status == domain.ItemDownloading {
+				targetIdx = i
+				break
+			}
+		}
+		it := now.Items[targetIdx]
+		it.Progress.Download = min(1, it.Progress.Download+0.05)
+		it.Progress.DownloadBytes += 4096
 		ev := domain.Event{ID: now.snapshotCursor + 100, Type: domain.EventItemProgress, ItemID: it.ID, Payload: json.RawMessage(`{}`)}
 		de := decodedJobEvent{ev: ev, item: &it}
 		check("SSEItemProgress", func() { s.applyDecodedEvent(now.ID, de) })
@@ -213,6 +221,22 @@ func TestDirtyTrackingCompletenessAndIsolation(t *testing.T) {
 		forbidden := DirtyJobStatus | DirtyConfig | DirtyServer | DirtyLibrary | DirtySearch | DirtyArtist | DirtyAlbum | DirtyOmni | DirtyLogin | DirtyHooks | DirtyNotice | DirtyConn | DirtyQueue | DirtyRecords
 		if leaked := delta.Domains & forbidden; leaked != 0 {
 			t.Errorf("SSE item progress leaked into unrelated domains: %#x", uint32(leaked))
+		}
+
+		// Item status/metadata transitions MUST set DirtyJobStatus so hero tags,
+		// status pills, and reveal actions update without subscribing to revJobs.
+		next := it
+		if next.Status == domain.ItemCompleted {
+			next.Status = domain.ItemDownloading
+		} else {
+			next.Status = domain.ItemCompleted
+			next.OutputPath = "/music/track.m4a"
+		}
+		ev2 := domain.Event{ID: now.snapshotCursor + 101, Type: domain.EventItemCompleted, ItemID: next.ID, Payload: json.RawMessage(`{}`)}
+		check("SSEItemStatusTransition", func() { s.applyDecodedEvent(now.ID, decodedJobEvent{ev: ev2, item: &next}) })
+		delta2 := s.TakeDirty()
+		if delta2.Domains&DirtyJobStatus == 0 {
+			t.Errorf("SSE item status transition missed DirtyJobStatus: %#x", uint32(delta2.Domains))
 		}
 	}
 

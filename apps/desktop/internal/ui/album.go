@@ -44,10 +44,7 @@ func (a *App) pageTracks(k *Ink, accent func() style.Color) {
 	col := ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Padding(14, 24, 0, 32))
 	bar := ui.AnimateTo(func() float32 {
 		_ = a.sig.revAlbum.Get()
-		_ = a.sig.revJobs.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revSearch.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revJobStatus.Get()
 		j := s.Detail()
 		if j != nil && !j.Status.IsTerminal() {
 			return stageWidth(a.pageWidth())
@@ -57,10 +54,7 @@ func (a *App) pageTracks(k *Ink, accent func() style.Color) {
 
 	trackStateFn := func() string {
 		_ = a.sig.revAlbum.Get()
-		_ = a.sig.revJobs.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revSearch.Get()
-		_ = a.sig.revLocal.Get()
+		_ = a.sig.revJobStatus.Get()
 		p := &s.Search.Album
 		j := s.Detail()
 		var items []domain.JobItem
@@ -107,10 +101,7 @@ func (a *App) pageTracks(k *Ink, accent func() style.Color) {
 					default:
 						ui.DynamicOn(func() int {
 							_ = a.sig.revAlbum.Get()
-		_ = a.sig.revJobs.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revSearch.Get()
-		_ = a.sig.revLocal.Get()
+							_ = a.sig.revJobStatus.Get()
 							n := s.Search.Album.Hit.TrackCount
 							if j := s.Detail(); j != nil && j.TotalItems > 0 {
 								n = j.TotalItems
@@ -200,10 +191,6 @@ func (a *App) albumTracks(k *Ink, accent func() style.Color, bar *ui.Animated) {
 
 	rows := ui.NewMemoFunc(func() []albumRow {
 		_ = a.sig.revAlbum.Get()
-		_ = a.sig.revJobs.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revSearch.Get()
-		_ = a.sig.revLocal.Get()
 		al := &s.Search.Album.Album
 		if al.DiscCount > 1 {
 			rows := make([]albumRow, 0, len(al.Tracks)+al.DiscCount)
@@ -264,22 +251,23 @@ func (a *App) albumTracks(k *Ink, accent func() style.Color, bar *ui.Animated) {
 	})
 }
 
-// albumLiveCache caches the active job's items and AdamID index once per
-// a.sig.rev revision so every visible trackLine binding resolves its item in
-// O(1) instead of rescanning the job item slice on every binding call.
+// albumLiveCache caches the active job's AdamID -> item index mapping once per
+// structural revision (job status / records / album / search) so every visible
+// trackLine resolves its job item in O(1) and subscribes only to its own
+// per-item revision signal (a.itemRev(jobID, itemID)).
 type albumLiveKey struct {
-	jobs    uint64
-	records uint64
-	album   uint64
-	search  uint64
+	jobStatus uint64
+	records   uint64
+	album     uint64
+	search    uint64
 }
 
 type albumLiveCache struct {
 	key         albumLiveKey
+	jobID       string
 	albumArtist string
 	albumMark   store.MarkState
 	listed      bool
-	items       []domain.JobItem
 	byAdamID    map[string]int
 }
 
@@ -292,31 +280,34 @@ func (c *albumLiveCache) refresh(a *App, key albumLiveKey) {
 	p := &s.Search.Album
 	c.albumArtist = p.Album.ArtistName
 	c.albumMark = store.MarkNone
-	c.items = nil
+	c.jobID = ""
 	j := s.Detail()
 	run := j
+	var items []domain.JobItem
 	if j != nil {
 		c.albumMark = jobMark(j)
-		c.items = s.JobItems(j.ID)
+		c.jobID = j.ID
+		items = s.JobItems(j.ID)
 	} else {
 		var job string
 		if c.albumMark, job = s.HitMark(a.albumPageHit(p)); c.albumMark != store.MarkNone {
-			c.items = s.JobItems(job)
+			c.jobID = job
+			items = s.JobItems(job)
 			run = s.Job(job)
 		}
 	}
-	c.listed = runListed(run, c.items)
-	if len(c.items) == 0 {
+	c.listed = runListed(run, items)
+	if len(items) == 0 {
 		clear(c.byAdamID)
 		return
 	}
 	if c.byAdamID == nil {
-		c.byAdamID = make(map[string]int, len(c.items))
+		c.byAdamID = make(map[string]int, len(items))
 	} else {
 		clear(c.byAdamID)
 	}
-	for i := range c.items {
-		if aid := c.items[i].AdamID; aid != "" {
+	for i := range items {
+		if aid := items[i].AdamID; aid != "" {
 			if _, exists := c.byAdamID[aid]; !exists {
 				c.byAdamID[aid] = i
 			}
@@ -324,30 +315,40 @@ func (c *albumLiveCache) refresh(a *App, key albumLiveKey) {
 	}
 }
 
-func (c *albumLiveCache) item(adamID string) *domain.JobItem {
-	if adamID == "" || len(c.items) == 0 {
+func (c *albumLiveCache) item(s *store.Store, adamID string) *domain.JobItem {
+	if adamID == "" || c.jobID == "" {
 		return nil
 	}
-	if i, ok := c.byAdamID[adamID]; ok && i < len(c.items) {
-		return &c.items[i]
+	items := s.JobItems(c.jobID)
+	if i, ok := c.byAdamID[adamID]; ok && i < len(items) {
+		return &items[i]
 	}
 	return nil
 }
 
-func (a *App) albumTrackLive(live *albumLiveCache, t client.AlbumTrack, trackIdx int) (albumArtist string, albumMark store.MarkState, listed bool, m trackMark, nextLit bool) {
+func (a *App) albumTrackLive(live *albumLiveCache, t client.AlbumTrack, trackIdx int, watchNext bool) (albumArtist string, albumMark store.MarkState, listed bool, m trackMark, nextLit bool) {
 	live.refresh(a, albumLiveKey{
-		jobs:    a.sig.revJobs.Get(),
-		records: a.sig.revRecords.Get(),
-		album:   a.sig.revAlbum.Get(),
-		search:  a.sig.revSearch.Get(),
+		jobStatus: a.sig.revJobStatus.Get(),
+		records:   a.sig.revRecords.Get(),
+		album:     a.sig.revAlbum.Get(),
+		search:    a.sig.revSearch.Get(),
 	})
 	s := a.Store
 	al := &s.Search.Album.Album
 	albumArtist, albumMark, listed = live.albumArtist, live.albumMark, live.listed
-	m.mark, m.item = s.TrackMarkWith(t, albumMark, live.item(t.ID))
-	if trackIdx+1 < len(al.Tracks) {
-		if nit := live.item(al.Tracks[trackIdx+1].ID); nit != nil && trackLit(nit) {
-			nextLit = true
+	it := live.item(s, t.ID)
+	if it != nil && live.jobID != "" {
+		_ = a.itemRev(live.jobID, it.ID)
+	}
+	m.mark, m.item = s.TrackMarkWith(t, albumMark, it)
+	if watchNext && trackIdx+1 < len(al.Tracks) {
+		if nit := live.item(s, al.Tracks[trackIdx+1].ID); nit != nil {
+			if live.jobID != "" {
+				_ = a.itemRev(live.jobID, nit.ID)
+			}
+			if trackLit(nit) {
+				nextLit = true
+			}
 		}
 	}
 	return albumArtist, albumMark, listed, m, nextLit
@@ -452,10 +453,10 @@ func (m trackMark) lit() bool { return m.item != nil && trackLit(m.item) }
 func (a *App) trackLine(k *Ink, live *albumLiveCache, initial client.AlbumTrack, curTrack func() client.AlbumTrack, rowKey string, trackIdx int, accent func() style.Color, bar *ui.Animated) {
 	s := a.Store
 
-	rowState := func() (t client.AlbumTrack, th client.SearchHit, albumArtist string, albumMark store.MarkState, listed bool, m trackMark, nextLit, queued, wait, lit bool) {
+	rowState := func(watchNext bool) (t client.AlbumTrack, th client.SearchHit, albumArtist string, albumMark store.MarkState, listed bool, m trackMark, nextLit, queued, wait, lit bool) {
 		t = curTrack()
 		th = store.TrackHit(t)
-		albumArtist, albumMark, listed, m, nextLit = a.albumTrackLive(live, t, trackIdx)
+		albumArtist, albumMark, listed, m, nextLit = a.albumTrackLive(live, t, trackIdx, watchNext)
 		queued = albumMark == store.MarkActive && !listed && m.item == nil && m.mark == store.MarkNone
 		since, starting := s.Search.Starting[a.hitKey(th)]
 		wait = a.waited(starting, since)
@@ -463,16 +464,142 @@ func (a *App) trackLine(k *Ink, live *albumLiveCache, initial client.AlbumTrack,
 		return
 	}
 
+	const (
+		stateModeEmpty uint8 = iota
+		stateModeWord
+		stateModeStarting
+		stateModeDownload
+	)
+	type trackLineMeta struct {
+		bgKind    uint8 // 0 none, 1 lit, 2 wait
+		hoverable bool
+		doneNum   bool
+		subCol    uint8 // 0 muted, 1 warn, 2 bad
+		stateMode uint8
+		stateDisp trackStateDisp
+	}
+
+	borderHidden := ui.NewMemo(func() bool {
+		_, _, _, _, _, _, nextLit, _, _, lit := rowState(true)
+		return lit || nextLit
+	})
+	metaMemo := ui.NewMemo(func() trackLineMeta {
+		t, th, _, _, _, m, _, queued, wait, lit := rowState(false)
+		var bg uint8
+		if m.item != nil && itemWaitActive(m.item) != nil {
+			bg = 2
+		} else if lit {
+			bg = 1
+		}
+		var subCol uint8
+		if m.item != nil && itemWaitActive(m.item) != nil {
+			subCol = 1
+		} else if m.item != nil && m.item.Status == domain.ItemFailed {
+			subCol = 2
+		}
+		var mode uint8
+		var disp trackStateDisp
+		switch {
+		case m.item != nil:
+			mode = stateModeWord
+			if m.item.Status == domain.ItemCompleted || m.item.Status == domain.ItemSkipped {
+				if dmg, _ := trackALACDamage(&s.Search.Album, t.ID, m.item); dmg.HasDamage() {
+					disp = trackStateDisp{ic: icWarn, text: alacStateLabel(dmg), col: k.Warn}
+					break
+				}
+				if fb := trackCodecFallback(&s.Search.Album, t.ID, m.item); fb.HasFallback() {
+					if fb.IsLossyDowngrade() {
+						disp = trackStateDisp{ic: icWarn, text: locales.TrackStateDowngraded(), col: k.Warn}
+					} else {
+						disp = trackStateDisp{ic: icCheck, text: locales.TrackStateFallback(), col: k.Muted}
+					}
+					break
+				}
+			}
+			disp = trackStateDisplay(k, m.item)
+		case m.mark == store.MarkDone:
+			mode = stateModeWord
+			if dmg, _ := trackALACDamage(&s.Search.Album, t.ID, nil); dmg.HasDamage() {
+				disp = trackStateDisp{ic: icWarn, text: alacStateLabel(dmg), col: k.Warn}
+				break
+			}
+			if fb := trackCodecFallback(&s.Search.Album, t.ID, nil); fb.HasFallback() {
+				if fb.IsLossyDowngrade() {
+					disp = trackStateDisp{ic: icWarn, text: locales.TrackStateDowngraded(), col: k.Warn}
+				} else {
+					disp = trackStateDisp{ic: icCheck, text: locales.TrackStateFallback(), col: k.Muted}
+				}
+				break
+			}
+			disp = trackStateDisp{ic: icCheck, text: locales.TrackStateOnDisk(), col: k.OK}
+		case queued || m.mark == store.MarkActive && waiting(m.item):
+			mode = stateModeWord
+			disp = trackStateDisp{ic: icClock, text: locales.TrackStateWaiting(), col: k.Muted}
+		case m.mark == store.MarkActive:
+			mode = stateModeWord
+			disp = trackStateDisp{ic: icDown, text: locales.TileInQueue(), col: k.Accent}
+		case wait:
+			mode = stateModeStarting
+		case th.URL != "":
+			mode = stateModeDownload
+		}
+		return trackLineMeta{
+			bgKind:    bg,
+			hoverable: !lit && m.mark == store.MarkNone && m.item == nil && !wait && !queued,
+			doneNum:   m.mark == store.MarkDone,
+			subCol:    subCol,
+			stateMode: mode,
+			stateDisp: disp,
+		}
+	})
+	bgMemo := ui.NewMemo(func() uint8 { return metaMemo.Get().bgKind })
+	hoverableMemo := ui.NewMemo(func() bool { return metaMemo.Get().hoverable })
+	doneNumMemo := ui.NewMemo(func() bool { return metaMemo.Get().doneNum })
+	subColMemo := ui.NewMemo(func() uint8 { return metaMemo.Get().subCol })
+	stateModeMemo := ui.NewMemo(func() uint8 { return metaMemo.Get().stateMode })
+	stateIcMemo := ui.NewMemo(func() *ui.SVG { return metaMemo.Get().stateDisp.ic })
+	stateTextMemo := ui.NewMemo(func() string { return metaMemo.Get().stateDisp.text })
+	stateColMemo := ui.NewMemo(func() style.Color { return metaMemo.Get().stateDisp.col })
+	titleMemo := ui.NewMemo(func() string {
+		_ = a.sig.revAlbum.Get()
+		return curTrack().Name
+	})
+	subTextMemo := ui.NewMemo(func() string {
+		_ = a.sig.etaTick.Get()
+		t, _, albumArtist, _, _, m, _, _, _, lit := rowState(false)
+		switch it := m.item; {
+		case it != nil && itemWaitActive(it) != nil:
+			return a.trackSubText(it)
+		case it != nil && (lit || it.Status == domain.ItemFailed || it.Attempt > 1) && a.trackSubText(it) != "":
+			return a.trackSubText(it)
+		case t.ArtistName != "" && t.ArtistName != albumArtist:
+			return t.ArtistName
+		case it != nil:
+			return a.trackSubText(it)
+		default:
+			return ""
+		}
+	})
+	tipMemo := ui.NewMemo(func() string {
+		_ = a.sig.etaTick.Get()
+		t, _, _, _, _, m, _, _, _, _ := rowState(false)
+		if m.item != nil {
+			if n := itemWaitActive(m.item); n != nil {
+				return waitNoticeTooltip(n, a.uiCtx().Now())
+			}
+		}
+		if m.mark == store.MarkDone || (m.item != nil && (m.item.Status == domain.ItemCompleted || m.item.Status == domain.ItemSkipped)) {
+			dmg, sr := trackALACDamage(&s.Search.Album, t.ID, m.item)
+			fb := trackCodecFallback(&s.Search.Album, t.ID, m.item)
+			return trackWarningTooltip(dmg, sr, fb)
+		}
+		return ""
+	})
+
 	ui.Column().Key(rowKey).Style(
 		style.Padding(trackInset, 0, trackInset, 0),
 		style.BorderColor(func() style.Color {
-			_ = a.sig.revAlbum.Get()
-		_ = a.sig.revJobs.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revSearch.Get()
-		_ = a.sig.revLocal.Get()
-			_, _, _, _, _, _, nextLit, _, _, lit := rowState()
-			if lit || nextLit {
+			if borderHidden.Get() {
 				return style.Transparent
 			}
 			return k.Line
@@ -482,201 +609,56 @@ func (a *App) trackLine(k *Ink, live *albumLiveCache, initial client.AlbumTrack,
 		row := ui.Row().Style(
 			stTrackRow,
 			style.Background(func() style.Color {
-				_ = a.sig.revAlbum.Get()
-		_ = a.sig.revJobs.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revSearch.Get()
-		_ = a.sig.revLocal.Get()
-				_, _, _, _, _, m, _, _, _, lit := rowState()
-				switch {
-				case m.item != nil && itemWaitActive(m.item) != nil:
+				switch bgMemo.Get() {
+				case 2:
 					return k.WarnSoft.Alpha(0.55)
-				case lit:
+				case 1:
 					return k.AccentSoft.Alpha(0.45)
 				default:
 					return style.Transparent
 				}
 			}),
-			style.When(func() bool {
-				_ = a.sig.revAlbum.Get()
-		_ = a.sig.revJobs.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revSearch.Get()
-		_ = a.sig.revLocal.Get()
-				_, _, _, _, _, m, _, queued, wait, lit := rowState()
-				return !lit && m.mark == store.MarkNone && m.item == nil && !wait && !queued
-			}, style.Hover(style.Background(k.Fg.Alpha(0.055)))),
+			style.When(hoverableMemo.Get, style.Hover(style.Background(k.Fg.Alpha(0.055)))),
 		).Group()
 		row.Children(func() {
 			mono(strconv.Itoa(initial.TrackNumber), 12).Style(
 				style.TextColor(func() style.Color {
-					_ = a.sig.revAlbum.Get()
-		_ = a.sig.revJobs.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revSearch.Get()
-		_ = a.sig.revLocal.Get()
-					_, _, _, _, _, m, _, _, _, _ := rowState()
-					if m.mark == store.MarkDone {
+					if doneNumMemo.Get() {
 						return k.Muted
 					}
 					return k.Faint
 				}),
 				style.Width(trackNumber), style.TextAlign(style.End),
 			)
-			trackNamesColoredFn(k, func() string {
-				_ = a.sig.revAlbum.Get()
-		_ = a.sig.revJobs.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revSearch.Get()
-		_ = a.sig.revLocal.Get()
-				return curTrack().Name
-			}, initial.ContentRating == "explicit", func() string {
-				_ = a.sig.revAlbum.Get()
-		_ = a.sig.revJobs.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revSearch.Get()
-		_ = a.sig.revLocal.Get()
-				_ = a.sig.etaTick.Get()
-				t, _, albumArtist, _, _, m, _, _, _, lit := rowState()
-				switch it := m.item; {
-				case it != nil && itemWaitActive(it) != nil:
-					return a.trackSubText(it)
-				case it != nil && (lit || it.Status == domain.ItemFailed || it.Attempt > 1) && a.trackSubText(it) != "":
-					return a.trackSubText(it)
-				case t.ArtistName != "" && t.ArtistName != albumArtist:
-					return t.ArtistName
-				case it != nil:
-					return a.trackSubText(it)
-				default:
-					return ""
-				}
-			}, func() style.Color {
-				_ = a.sig.revAlbum.Get()
-		_ = a.sig.revJobs.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revSearch.Get()
-		_ = a.sig.revLocal.Get()
-				_, _, _, _, _, m, _, _, _, _ := rowState()
-				if m.item != nil && itemWaitActive(m.item) != nil {
+			trackNamesColoredFn(k, titleMemo.Get, initial.ContentRating == "explicit", subTextMemo.Get, func() style.Color {
+				switch subColMemo.Get() {
+				case 1:
 					return k.Warn
-				}
-				if m.item != nil && m.item.Status == domain.ItemFailed {
+				case 2:
 					return k.Bad
+				default:
+					return k.Muted
 				}
-				return k.Muted
 			})
 			stageCellFn(k, func() *domain.JobItem {
-				_ = a.sig.revAlbum.Get()
-		_ = a.sig.revJobs.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revSearch.Get()
-		_ = a.sig.revLocal.Get()
-				_, _, _, _, _, m, _, _, _, _ := rowState()
+				_, _, _, _, _, m, _, _, _, _ := rowState(false)
 				return m.item
 			}, accent, bar, a.listStill)
 			trackDuration(k, a.songLength(initial.DurationMS))
 			state := ui.Row().Style(style.Width(trackStateWidth), style.Height(trackControl), style.Gap(6), style.Justify(style.End), style.Align(style.Center))
-			state.Tooltip(func() string {
-				_ = a.sig.revAlbum.Get()
-		_ = a.sig.revJobs.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revSearch.Get()
-		_ = a.sig.revLocal.Get()
-				_ = a.sig.etaTick.Get()
-				t, _, _, _, _, m, _, _, _, _ := rowState()
-				if m.item != nil {
-					if n := itemWaitActive(m.item); n != nil {
-						return waitNoticeTooltip(n, a.uiCtx().Now())
-					}
-				}
-				if m.mark == store.MarkDone || (m.item != nil && (m.item.Status == domain.ItemCompleted || m.item.Status == domain.ItemSkipped)) {
-					dmg, sr := trackALACDamage(&s.Search.Album, t.ID, m.item)
-					fb := trackCodecFallback(&s.Search.Album, t.ID, m.item)
-					return trackWarningTooltip(dmg, sr, fb)
-				}
-				return ""
-			})
+			state.Tooltip(tipMemo.Get)
 			state.Children(func() {
-				type trackStateKey struct {
-					kind string
-					text string
-				}
-				ui.DynamicOn(func() trackStateKey {
-					_ = a.sig.revAlbum.Get()
-		_ = a.sig.revJobs.Get()
-		_ = a.sig.revRecords.Get()
-		_ = a.sig.revSearch.Get()
-		_ = a.sig.revLocal.Get()
-					t, th, _, _, _, m, _, queued, wait, _ := rowState()
-					switch {
-					case m.item != nil:
-						if m.item.Status == domain.ItemCompleted || m.item.Status == domain.ItemSkipped {
-							if dmg, _ := trackALACDamage(&s.Search.Album, t.ID, m.item); dmg.HasDamage() {
-								return trackStateKey{kind: "warn", text: alacStateLabel(dmg)}
-							}
-							if fb := trackCodecFallback(&s.Search.Album, t.ID, m.item); fb.HasFallback() {
-								if fb.IsLossyDowngrade() {
-									return trackStateKey{kind: "warn", text: locales.TrackStateDowngraded()}
-								}
-								return trackStateKey{kind: "fallback", text: locales.TrackStateFallback()}
-							}
-						}
-						if n := itemWaitActive(m.item); n != nil {
-							return trackStateKey{kind: "warn", text: locales.WaitStateLabel(n.Code)}
-						}
-						_, txt, working := stateLabel(m.item)
-						if working {
-							return trackStateKey{kind: "item-work:" + string(m.item.Status), text: txt}
-						}
-						return trackStateKey{kind: "item:" + string(m.item.Status), text: txt}
-					case m.mark == store.MarkDone:
-						if dmg, _ := trackALACDamage(&s.Search.Album, t.ID, nil); dmg.HasDamage() {
-							return trackStateKey{kind: "warn", text: alacStateLabel(dmg)}
-						}
-						if fb := trackCodecFallback(&s.Search.Album, t.ID, nil); fb.HasFallback() {
-							if fb.IsLossyDowngrade() {
-								return trackStateKey{kind: "warn", text: locales.TrackStateDowngraded()}
-							}
-							return trackStateKey{kind: "fallback", text: locales.TrackStateFallback()}
-						}
-						return trackStateKey{kind: "done"}
-					case queued || m.mark == store.MarkActive && waiting(m.item):
-						return trackStateKey{kind: "waiting"}
-					case m.mark == store.MarkActive:
-						return trackStateKey{kind: "active"}
-					case wait:
-						return trackStateKey{kind: "starting"}
-					case th.URL != "":
-						return trackStateKey{kind: "download"}
-					default:
-						return trackStateKey{}
-					}
-				}, func(sk trackStateKey) {
-					switch {
-					case sk.kind == "warn":
-						stateWord(icWarn, sk.text, k.Warn)
-					case sk.kind == "fallback":
-						stateWord(icCheck, sk.text, k.Muted)
-					case sk.kind == "done":
-						stateWord(icCheck, locales.TrackStateOnDisk(), k.OK)
-					case sk.kind == "waiting":
-						stateWord(icClock, locales.TrackStateWaiting(), k.Muted)
-					case sk.kind == "active":
-						stateWord(icDown, locales.TileInQueue(), k.Accent)
-					case sk.kind == "starting":
+				ui.DynamicOn(stateModeMemo.Get, func(mode uint8) {
+					switch mode {
+					case stateModeWord:
+						ui.Icon(stateIcMemo.Get).Style(style.FontSize(13), style.TextColor(stateColMemo.Get))
+						ui.Text(stateTextMemo.Get).Style(style.FontSize(12), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(stateColMemo.Get), style.SingleLine(true))
+					case stateModeStarting:
 						ui.Text("…").Style(style.FontSize(13), style.FontWeight(700), style.TextColor(k.Muted))
-					case sk.kind == "download":
+					case stateModeDownload:
 						// A song of a library playlist that the catalog does not
 						// have has no download.
 						a.trackDownload(k, store.TrackHit(ui.Untrack(curTrack)))
-					case sk.kind != "":
-						it := ui.Untrack(func() *domain.JobItem {
-							_, _, _, _, _, m, _, _, _, _ := rowState()
-							return m.item
-						})
-						if it != nil {
-							trackState(k, it)
-						}
 					}
 				})
 			})

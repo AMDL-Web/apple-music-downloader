@@ -2,6 +2,7 @@ package ui
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 	"time"
 
@@ -21,9 +22,9 @@ import (
 const (
 	// S1/S2/S3: 10× active job progress ticks on Queue, Detail, Settings, Home.
 	// Phase 3B tightened S3a/S3b <= 40 via domain-scoped Store.TakeDirty() + SyncStore().
-	// Phase 3C targets: S1 <= 300, S2 <= 220.
-	budgetS1Bindings  = 2500
-	budgetS2Bindings  = 1700
+	// Phase 3C tightened S1 <= 300, S2 <= 220 via entity-scoped jobRev/itemRev + Memos.
+	budgetS1Bindings  = 300
+	budgetS2Bindings  = 220
 	budgetS3aBindings = 40
 	budgetS3bBindings = 40
 
@@ -93,6 +94,10 @@ func settleTester(tt *ui.Tester) {
 		tt.Advance(250 * time.Millisecond)
 		tt.Frame()
 	}
+	// Let any pending overlay scrollbar hold/fade timer settle so screen-switch
+	// measurements reflect only the target operation.
+	tt.Advance(scrollHold + scrollFadeOut + 50*time.Millisecond)
+	tt.Frame()
 }
 
 // TestReactiveBudgetsHotPathAndSelection guards S1–S3 (10× progress tick fanout
@@ -119,11 +124,25 @@ func TestReactiveBudgetsHotPathAndSelection(t *testing.T) {
 	run(func() bool { return len(now.Items) > 0 })
 
 	eventSeq := int64(1_000_000)
+	findActiveItemIdx := func() int {
+		for i := range now.Items {
+			if now.Items[i].Status == domain.ItemDownloading {
+				return i
+			}
+		}
+		return 0
+	}
+	dlFrac := 0.10
 	tickActiveJob := func() {
 		eventSeq++
-		it := now.Items[0]
+		idx := findActiveItemIdx()
+		it := now.Items[idx]
 		it.Status = domain.ItemDownloading
-		it.Progress.Download = min(1, it.Progress.Download+0.02)
+		dlFrac += 0.05
+		if dlFrac > 0.90 {
+			dlFrac = 0.15
+		}
+		it.Progress.Download = dlFrac
 		it.Progress.DownloadBytes += 65536
 		raw, err := json.Marshal(it)
 		if err != nil {
@@ -142,6 +161,7 @@ func TestReactiveBudgetsHotPathAndSelection(t *testing.T) {
 	// S1: Queue 10× active job tick.
 	a.Go(ScreenQueue)
 	settleTester(tt)
+	tickActiveJob() // ensure the target item is already in ItemDownloading before measuring pure progress ticks
 	before := tt.Stats()
 	for range 10 {
 		tickActiveJob()
@@ -161,6 +181,7 @@ func TestReactiveBudgetsHotPathAndSelection(t *testing.T) {
 	a.OpenJob(now.ID)
 	run(func() bool { return len(now.Items) > 0 })
 	settleTester(tt)
+	tickActiveJob()
 	before = tt.Stats()
 	for range 10 {
 		tickActiveJob()
@@ -180,6 +201,7 @@ func TestReactiveBudgetsHotPathAndSelection(t *testing.T) {
 	a.GoSettings("quality")
 	run(func() bool { return a.Store.Config.Values != nil })
 	settleTester(tt)
+	tickActiveJob()
 	before = tt.Stats()
 	for range 10 {
 		tickActiveJob()
@@ -218,6 +240,7 @@ func TestReactiveBudgetsHotPathAndSelection(t *testing.T) {
 	a.Sync()
 	run(func() bool { return a.Store.Search.Status == store.SearchReady })
 	settleTester(tt)
+	tickActiveJob()
 	before = tt.Stats()
 	for range 10 {
 		tickActiveJob()
@@ -473,6 +496,138 @@ func TestHiddenWindowDefersStoreTicksUntilVisible(t *testing.T) {
 		t.Errorf("restoring window visibility did not flush deferred Store updates")
 	}
 	assertZeroDiagnostics(t, tt, "hidden-window-defer")
+}
+
+// TestForStoreSnapshotTypesAreStrictlyFlat guards all 7 bounded ui.ForStore
+// snapshot structs against non-flat fields (time.Time, error, pointers, slices,
+// maps, interfaces, chans, funcs) so MyGo's Store diffing stays O(1) by ==.
+func TestForStoreSnapshotTypesAreStrictlyFlat(t *testing.T) {
+	t.Parallel()
+	var checkFlat func(path string, rt reflect.Type)
+	timeType := reflect.TypeFor[time.Time]()
+	checkFlat = func(path string, rt reflect.Type) {
+		if rt == timeType {
+			t.Errorf("%s has non-flat type time.Time (use int64 UnixNano)", path)
+			return
+		}
+		switch rt.Kind() {
+		case reflect.Bool, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+			reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr,
+			reflect.Float32, reflect.Float64, reflect.Complex64, reflect.Complex128, reflect.String:
+			return
+		case reflect.Array:
+			checkFlat(path+"[]", rt.Elem())
+		case reflect.Struct:
+			for i := range rt.NumField() {
+				f := rt.Field(i)
+				checkFlat(path+"."+f.Name, f.Type)
+			}
+		default:
+			t.Errorf("%s has non-flat kind %s (%s)", path, rt.Kind(), rt)
+		}
+	}
+	for _, sample := range []any{
+		hookSnap{},
+		accountSnap{},
+		failedAddSnap{},
+		omniLinkSnap{},
+		panelMiniSnap{},
+		upNextJobSnap{},
+		wallJobSnap{},
+	} {
+		rt := reflect.TypeOf(sample)
+		checkFlat(rt.Name(), rt)
+	}
+}
+
+// TestTrackRowAdjacentNextLitBorderUpdatesUnderItemRev verifies that per-item
+// entity signals still wake row i's bottom hairline border when adjacent row
+// i+1 transitions into and out of the working (trackLit) state.
+func TestTrackRowAdjacentNextLitBorderUpdatesUnderItemRev(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, _ := newTestApp(remoteSettings())
+	a.Store.ApplySnapshot(client.DownloadList{
+		Downloads: []domain.Job{{
+			ID:         "job-adj",
+			Title:      "Station Mix",
+			Type:       "station",
+			Status:     domain.JobRunning,
+			TotalItems: 2,
+		}},
+	})
+	j := a.Store.Job("job-adj")
+	j.Items = []domain.JobItem{
+		{ID: "it-1", Index: 1, Title: "Track One", Status: domain.ItemCompleted, DurationMS: 180000},
+		{ID: "it-2", Index: 2, Title: "Track Two", Status: domain.ItemQueued, DurationMS: 190000},
+	}
+	a.OpenJob("job-adj")
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	t.Cleanup(tt.Close)
+	tt.SetReduceMotion(true)
+	settleTester(tt)
+
+	// Transition track 2 from Queued -> Downloading (lit) via real SSE event.
+	sendItem := func(seq int64, status domain.ItemStatus, dl float64) {
+		it := j.Items[1]
+		it.Status = status
+		it.Progress.Download = dl
+		raw, err := json.Marshal(it)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.Store.ApplyEvent("job-adj", domain.Event{
+			ID:      seq,
+			Type:    domain.EventItemProgress,
+			ItemID:  it.ID,
+			Payload: raw,
+		})
+		a.SyncStore()
+		tt.Frame()
+	}
+
+	// Capture Track One's row region before, while Track Two is lit, and after.
+	r1, ok := tt.Find("Track One")
+	if !ok {
+		t.Fatal("Track One not found")
+	}
+	r2, ok := tt.Find("Track Two")
+	if !ok {
+		t.Fatal("Track Two not found")
+	}
+	// Sample the 1px hairline seam between Track One and Track Two.
+	seamY := int((r1.Y+r1.H+r2.Y)/2) + 2
+	sampleSeam := func() [][3]uint8 {
+		img := tt.Image()
+		y0 := max(0, int(r1.Y+r1.H))
+		y1 := min(img.Bounds().Max.Y-1, int(r2.Y))
+		x := int(r1.X + 40)
+		var out [][3]uint8
+		for y := y0; y <= y1; y++ {
+			o := img.PixOffset(x, y)
+			out = append(out, [3]uint8{img.Pix[o], img.Pix[o+1], img.Pix[o+2]})
+		}
+		_ = seamY
+		return out
+	}
+	seamIdle := sampleSeam()
+
+	// Track 2 starts downloading -> Track 1's bottom border must hide (transparent).
+	sendItem(100, domain.ItemDownloading, 0.25)
+	seamLit := sampleSeam()
+	if reflect.DeepEqual(seamIdle, seamLit) {
+		t.Errorf("Track One's bottom border did not update when Track Two became lit under itemRev")
+	}
+
+	// Track 2 finishes -> Track 1's bottom border must restore to idle hairline.
+	sendItem(101, domain.ItemCompleted, 1.0)
+	seamDone := sampleSeam()
+	if !reflect.DeepEqual(seamIdle, seamDone) {
+		t.Errorf("Track One's bottom border did not restore after Track Two completed under itemRev")
+	}
+	assertZeroDiagnostics(t, tt, "adjacent-next-lit")
 }
 
 // BenchmarkSyncProgressTick observes per-tick reactive + frame latency on the

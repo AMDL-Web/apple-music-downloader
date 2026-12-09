@@ -31,6 +31,7 @@ const panelMiniRows = 2
 func (a *App) Panel() {
 	a.ensureSignals()
 	a.PanelOpened()
+	ui.OnCleanup(func() { a.sig.panelOpen = false })
 	c := ui.Current()
 	if a.sig.ctx == nil {
 		a.attachCtx(c)
@@ -242,25 +243,8 @@ func (a *App) Panel() {
 				})
 			})
 		})
-		ui.For(func() []string {
-			_ = a.sig.revJobStatus.Get()
-			sum := s.Summary()
-			var ids []string
-			for _, j := range s.Jobs {
-				if len(ids) == panelMiniRows {
-					break
-				}
-				if j == sum.Now || (j.Status != domain.JobRunning && j.Status != domain.JobQueued) {
-					continue
-				}
-				ids = append(ids, j.ID)
-			}
-			return ids
-		}, func(id string) string { return id }, func(id string) {
-			j := ui.Untrack(func() *store.Job { return s.Job(id) })
-			if j != nil {
-				a.panelMini(k, j)
-			}
+		ui.ForStore(a.panelMiniListStore(), func(s panelMiniSnap) string { return s.ID }, func(item *ui.Store[panelMiniSnap]) {
+			a.panelMini(k, item)
 		})
 		ui.Row().Style(style.Gap(8), style.Margin(2, 0, 0, 0)).Children(func() {
 			button(k, buttonPlain, locales.PanelPasteLink(shortcutLabel), nil).Style(style.Grow(1)).OnClick(func() {
@@ -455,7 +439,8 @@ func (a *App) panelNow(k *Ink, initial *store.Job, closing *bool) {
 				return curJob().By()
 			}, 10.5).Style(style.TextColor(func() style.Color { return colors.Get().t2 }), style.Ellipsis("…"))
 			albumProgressFn(k, func() *store.Job {
-				_ = a.sig.revJobs.Get()
+				_ = a.jobRev(jobID)
+				_ = a.sig.revJobStatus.Get()
 				_ = a.sig.etaTick.Get()
 				return curJob()
 			}, "panel-now", 5,
@@ -470,25 +455,59 @@ func (a *App) panelNow(k *Ink, initial *store.Job, closing *bool) {
 }
 
 // panelMini is one more running or queued job, small.
-func (a *App) panelMini(k *Ink, initial *store.Job) {
-	jobID := initial.ID
+func (a *App) panelMini(k *Ink, item *ui.Store[panelMiniSnap]) {
+	jobID := item.Peek().ID
 	curJob := func() *store.Job {
 		if cur := a.Store.Job(jobID); cur != nil {
 			return cur
 		}
-		return initial
+		return item.Peek().asJob()
 	}
+	coverMemo := item.Select(func(st *panelMiniSnap) struct {
+		url    string
+		bg     string
+		queued bool
+	} {
+		return struct {
+			url    string
+			bg     string
+			queued bool
+		}{
+			url:    st.ArtworkURL,
+			bg:     st.BgColor,
+			queued: st.Status == domain.JobQueued,
+		}
+	})
+	nameMemo := item.Select(func(st *panelMiniSnap) string { return st.asJob().Name() })
+	byMemo := item.Select(func(st *panelMiniSnap) string { return st.asJob().By() })
+	statusMemo := item.Select(func(st *panelMiniSnap) struct {
+		queued bool
+		done   int
+		total  int
+		pct    int
+	} {
+		return struct {
+			queued bool
+			done   int
+			total  int
+			pct    int
+		}{
+			queued: st.Status == domain.JobQueued,
+			done:   st.Done,
+			total:  st.TotalItems,
+			pct:    st.Percent,
+		}
+	})
 	ui.Row().Key(jobID).Style(style.Gap(10), style.Align(style.Center)).Children(func() {
 		widgets.ShowCover(func() widgets.Cover {
-			_ = a.sig.revJobStatus.Get()
-			j := curJob()
-			pal := jobPalette(j, false)
+			cv := coverMemo.Get()
+			pal := ParsePalette(cv.bg, "", "", "", "")
 			color, dim := float32(0.65), float32(0)
-			if j.Status == domain.JobQueued {
+			if cv.queued {
 				color, dim = 0, 0.2
 			}
 			return widgets.Cover{
-				ArtTemplate: j.ArtworkURL,
+				ArtTemplate: cv.url,
 				ArtPx:       64,
 				HoldArt:     a.holdArt,
 				ArtKey:      artKey,
@@ -500,28 +519,22 @@ func (a *App) panelMini(k *Ink, initial *store.Job) {
 			}
 		})
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-			ui.Text(func() string {
-				_ = a.sig.revJobStatus.Get()
-				return curJob().Name()
-			}).Style(style.FontSize(12.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
+			ui.Text(nameMemo.Get).Style(style.FontSize(12.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
 			ui.Row().Children(func() {
-				monoFn(func() string {
-					_ = a.sig.revJobStatus.Get()
-					return curJob().By()
-				}, 10.5).Style(style.TextColor(k.Muted), style.Shrink(1), style.Ellipsis("…"))
+				monoFn(byMemo.Get, 10.5).Style(style.TextColor(k.Muted), style.Shrink(1), style.Ellipsis("…"))
 				ui.Spacer()
 				metaTextFn(func() string {
-					_ = a.sig.revJobs.Get()
-					j := curJob()
-					if j.Status == domain.JobQueued {
+					st := statusMemo.Get()
+					if st.queued {
 						return locales.PanelQueuedLower()
 					}
-					return fmt.Sprintf("%d/%d · %d%%", j.Done(), j.TotalItems, j.Percent())
+					return fmt.Sprintf("%d/%d · %d%%", st.done, st.total, st.pct)
 				}, 10.5).Style(style.TextColor(k.Muted))
 			})
 			c := ui.Current()
 			widgets.ShowAlbumBar("mini", func() widgets.AlbumBar {
-				_ = a.sig.revJobs.Get()
+				_ = a.jobRev(jobID)
+				_ = a.sig.revJobStatus.Get()
 				j := curJob()
 				pal := jobPalette(j, false)
 				queued := j.Status == domain.JobQueued

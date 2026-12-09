@@ -44,6 +44,14 @@ type Job struct {
 	// albumOK: the views ask for it of every job on every frame.
 	album   progress.Album
 	albumOK bool
+	// Cached O(1) item aggregates refreshed by recompute(now).
+	cachedBytes       int64
+	cachedTransferred int64
+	cachedPhase       Phase
+	cachedPhaseStatus domain.JobStatus
+	cachedItemsLen    int
+	cachedActiveDown  int
+	cachedActiveDec   int
 }
 
 // link is parseLink of the job's Input, parsed once: the views ask for it
@@ -158,6 +166,9 @@ func (j *Job) Percent() int {
 
 // Bytes sums the file sizes of the tracks written so far in this run.
 func (j *Job) Bytes() int64 {
+	if j.albumOK && j.cachedItemsLen == len(j.Items) {
+		return j.cachedBytes
+	}
 	var n int64
 	for _, it := range j.Items {
 		if it.Status == domain.ItemCompleted {
@@ -168,7 +179,28 @@ func (j *Job) Bytes() int64 {
 }
 
 // Transferred is the bytes the run has moved so far (progress.Transferred).
-func (j *Job) Transferred() int64 { return progress.Transferred(j.Items) }
+func (j *Job) Transferred() int64 {
+	if j.albumOK && j.cachedItemsLen == len(j.Items) {
+		return j.cachedTransferred
+	}
+	return progress.Transferred(j.Items)
+}
+
+// ActiveCounts returns the number of items currently downloading and decrypting.
+func (j *Job) ActiveCounts() (downloading, decrypting int) {
+	if j.albumOK && j.cachedItemsLen == len(j.Items) {
+		return j.cachedActiveDown, j.cachedActiveDec
+	}
+	for _, it := range j.Items {
+		switch it.Status {
+		case domain.ItemDownloading:
+			downloading++
+		case domain.ItemDecrypting:
+			decrypting++
+		}
+	}
+	return downloading, decrypting
+}
 
 // AvgSpeed is the bytes moved per second of the run, until now or until it
 // finished (progress.AvgSpeed). 0 when unknown.
@@ -202,6 +234,13 @@ const (
 // Phase reads the job's status and, while it runs, what most of its active
 // tracks do.
 func (j *Job) Phase() Phase {
+	if j.albumOK && j.cachedPhaseStatus == j.Status && j.cachedItemsLen == len(j.Items) {
+		return j.cachedPhase
+	}
+	return j.computePhase()
+}
+
+func (j *Job) computePhase() Phase {
 	switch j.Status {
 	case domain.JobQueued:
 		return PhaseQueued
@@ -250,6 +289,25 @@ func (j *Job) recompute(now time.Time) {
 	j.album, j.albumOK = progress.AlbumProgress(j.Status, j.Items), true
 	j.Stages = progress.JobStages(j.Job, j.Items)
 	j.Progress = j.Stages.Weighted()
+	var bytes int64
+	var activeDown, activeDec int
+	for _, it := range j.Items {
+		switch it.Status {
+		case domain.ItemCompleted:
+			bytes += it.FileSize
+		case domain.ItemDownloading:
+			activeDown++
+		case domain.ItemDecrypting:
+			activeDec++
+		}
+	}
+	j.cachedBytes = bytes
+	j.cachedTransferred = progress.Transferred(j.Items)
+	j.cachedPhase = j.computePhase()
+	j.cachedPhaseStatus = j.Status
+	j.cachedItemsLen = len(j.Items)
+	j.cachedActiveDown = activeDown
+	j.cachedActiveDec = activeDec
 	if j.Status == domain.JobRunning {
 		j.rate.AddWork(now, progress.JobWork(j.Job, j.Items))
 		j.Remaining = j.rate.RemainingAt(now)
@@ -547,9 +605,12 @@ func (s *Store) applyDecodedEvent(id string, de decodedJobEvent) {
 		if de.item == nil {
 			return
 		}
-		j.setItem(*de.item)
+		added, metaChanged := j.setItem(*de.item)
 		j.recompute(s.now())
 		s.markItemDirty(id, de.item.ID)
+		if added || metaChanged {
+			s.markDirty(DirtyJobStatus)
+		}
 		s.bumpJobs()
 		return
 	}
@@ -563,15 +624,47 @@ func (s *Store) applyDecodedEvent(id string, de decodedJobEvent) {
 	}
 }
 
-func (j *Job) setItem(it domain.JobItem) {
+func itemMetaChanged(prev, next domain.JobItem) bool {
+	if prev.Status != next.Status ||
+		prev.Codec != next.Codec ||
+		prev.BitDepth != next.BitDepth ||
+		prev.SampleRate != next.SampleRate ||
+		prev.Bitrate != next.Bitrate ||
+		prev.OutputPath != next.OutputPath ||
+		prev.Title != next.Title ||
+		prev.Error != next.Error ||
+		prev.Attempt != next.Attempt {
+		return true
+	}
+	if prev.ALACDamage.HasDamage() != next.ALACDamage.HasDamage() ||
+		prev.ALACDamage.HasEscapeDamage() != next.ALACDamage.HasEscapeDamage() {
+		return true
+	}
+	if prev.CodecFallback.HasFallback() != next.CodecFallback.HasFallback() ||
+		prev.CodecFallback.IsLossyDowngrade() != next.CodecFallback.IsLossyDowngrade() ||
+		(prev.CodecFallback != nil && next.CodecFallback != nil && prev.CodecFallback.ActualCodec != next.CodecFallback.ActualCodec) {
+		return true
+	}
+	if (prev.WaitNotice == nil) != (next.WaitNotice == nil) {
+		return true
+	}
+	if prev.WaitNotice != nil && next.WaitNotice != nil && prev.WaitNotice.Code != next.WaitNotice.Code {
+		return true
+	}
+	return false
+}
+
+func (j *Job) setItem(it domain.JobItem) (added, metaChanged bool) {
 	for i := range j.Items {
 		if j.Items[i].ID == it.ID {
+			metaChanged = itemMetaChanged(j.Items[i], it)
 			j.Items[i] = it
-			return
+			return false, metaChanged
 		}
 	}
 	j.Items = append(j.Items, it)
 	sort.SliceStable(j.Items, func(a, b int) bool { return j.Items[a].Index < j.Items[b].Index })
+	return true, true
 }
 
 // Tab is a filter of the queue.

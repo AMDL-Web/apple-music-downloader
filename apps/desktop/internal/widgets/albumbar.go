@@ -49,22 +49,15 @@ func ShowAlbumBar(key any, read func() AlbumBar) ui.Element {
 	d.doneAnim = ui.NewAnimated(float32(b0.Album.Done), stageAnimation)
 	d.live = float32(b0.Album.Live)
 	d.done = float32(b0.Album.Done)
-	bar := ui.NewMemoFunc(read, albumBarEqual)
-	height := ui.NewMemo(func() float32 {
-		h := bar.Get().Height
-		if h == 0 {
-			h = 6
-		}
-		return h
-	})
+	heightSig := ui.NewSignal(d.h)
 	el := ui.Box().Key(key).Style(
 		style.Width(style.Fill),
 		style.Height(func() style.Length {
-			return style.Px(height.Get())
+			return style.Px(heightSig.Get())
 		}),
 	)
 	ui.WatchFunc(func() albumBarFrame {
-		b := bar.Get()
+		b := read()
 		h := b.Height
 		if h == 0 {
 			h = 6
@@ -75,6 +68,9 @@ func ShowAlbumBar(key any, read func() AlbumBar) ui.Element {
 			reduce: b.Still || c.Preferences().ReduceMotion,
 		}
 	}, func(next, _ albumBarFrame) {
+		if next.h != d.h {
+			heightSig.Set(next.h)
+		}
 		d.b, d.h, d.reduce = next.b, next.h, next.reduce
 		d.liveAnim.Set(float32(next.b.Album.Live))
 		// The solid fill eases out to its new end, so a newly lit cell sweeps in.

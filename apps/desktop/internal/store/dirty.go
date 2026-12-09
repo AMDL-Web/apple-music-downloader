@@ -84,6 +84,43 @@ func (s *Store) markRecordDirty(ref domain.ResourceRef) {
 	}
 }
 
+// Empty reports whether d contains no dirty domains, entity keys, or reset flags.
+func (d DirtyDelta) Empty() bool {
+	return d.Domains == 0 && !d.AllJobs && !d.Reset && len(d.Jobs) == 0 && len(d.Items) == 0 && len(d.Records) == 0
+}
+
+// Merge folds other into d so multiple Store ticks deferred while hidden flush
+// together without losing entity-level dirty keys.
+func (d *DirtyDelta) Merge(other DirtyDelta) {
+	d.Domains |= other.Domains
+	d.AllJobs = d.AllJobs || other.AllJobs
+	d.Reset = d.Reset || other.Reset
+	if len(other.Jobs) > 0 && !d.AllJobs {
+		if d.Jobs == nil {
+			d.Jobs = make(map[string]struct{}, len(other.Jobs))
+		}
+		for id := range other.Jobs {
+			d.Jobs[id] = struct{}{}
+		}
+	}
+	if len(other.Items) > 0 {
+		if d.Items == nil {
+			d.Items = make(map[ItemKey]struct{}, len(other.Items))
+		}
+		for k := range other.Items {
+			d.Items[k] = struct{}{}
+		}
+	}
+	if len(other.Records) > 0 {
+		if d.Records == nil {
+			d.Records = make(map[domain.ResourceRef]struct{}, len(other.Records))
+		}
+		for ref := range other.Records {
+			d.Records[ref] = struct{}{}
+		}
+	}
+}
+
 // TakeDirty returns all changes accumulated since the previous TakeDirty call
 // and resets the store's dirty tracker. Call on the UI thread.
 func (s *Store) TakeDirty() DirtyDelta {

@@ -68,28 +68,34 @@ func ShowStageBar(key any, read func() StageBar) ui.Element {
 		d.fill[i] = float32(b0.Stages[i])
 	}
 	bar := ui.NewMemo(read)
-	height := ui.NewMemo(func() float32 {
-		h := bar.Get().Height
-		if h == 0 {
-			h = 6
-		}
-		return h
-	})
+	heightSig := ui.NewSignal(d.h)
 	el := ui.Box().Key(key).Style(
 		style.Width(style.Fill),
 		style.Height(func() style.Length {
-			return style.Px(height.Get())
+			return style.Px(heightSig.Get())
 		}),
 	)
-	ui.Watch(func() [progress.StageCount]float32 {
-		stages := bar.Get().Stages
-		var out [progress.StageCount]float32
-		for i, v := range stages {
-			out[i] = float32(v)
+	type stageWatch struct {
+		stages [progress.StageCount]float32
+		h      float32
+	}
+	ui.Watch(func() stageWatch {
+		b := bar.Get()
+		h := b.Height
+		if h == 0 {
+			h = 6
+		}
+		var out stageWatch
+		out.h = h
+		for i, v := range b.Stages {
+			out.stages[i] = float32(v)
 		}
 		return out
-	}, func(v, _ [progress.StageCount]float32) {
-		for i, target := range v {
+	}, func(v, _ stageWatch) {
+		if v.h != heightSig.Peek() {
+			heightSig.Set(v.h)
+		}
+		for i, target := range v.stages {
 			d.anims[i].Set(target)
 		}
 	})
