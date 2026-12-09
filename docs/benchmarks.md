@@ -9,12 +9,20 @@
 > baseline sections); snapshot, not maintained.
 
 Verified performance measurements across v2.3.0 (3-run clean live end-to-end `perftrace`
-benchmarks with built-in `native-lite`, `extend[songs]=extendedAssetUrls` album fast path,
-and all three zero-CGO Plan 9 `amd64`/`arm64` assembly kernels), v2.2.1 (fused fragment
-decryption, parallel ALAC Rice verification, converged Enhanced HLS download/decrypt overlap
-across 5 hosts and 6 storage tiers), v2.2.0 (pure-Go muxing/verification, live CDN adaptive
-concurrent Range downloading, 3-OS native wrapper soak, SQLite Schema v10, and Synology
-DS923+ weak-CPU NAS benchmarks), followed by the historical v2.0 and v1.x baseline snapshots.
+benchmarks with the historical `native-lite` runtime, `extend[songs]=extendedAssetUrls`
+album fast path, and all three zero-CGO Plan 9 `amd64`/`arm64` assembly kernels), v2.2.1
+(fused fragment decryption, parallel ALAC Rice verification, converged Enhanced HLS
+download/decrypt overlap across 5 hosts and 6 storage tiers), v2.2.0 (pure-Go
+muxing/verification, live CDN adaptive concurrent Range downloading, 3-OS wrapper soak,
+SQLite Schema v10, and Synology DS923+ weak-CPU NAS benchmarks), followed by the
+historical v2.0 and v1.x baseline snapshots.
+
+> **Current pure-Go in-process (`amcore-hiro-go`, G4) benchmarks**: AMDL now embeds
+> [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) directly in-process with zero
+> external wrapper, zero `native-lite`, and zero QEMU (while retaining all three zero-CGO
+> Plan 9 assembly kernels below). For full 4-album (`4,036.5 MiB` / 74-track) multi-generation
+> comparisons (`G0`–`G4`), cold start (`49.7 ms`), RSS, and live Hiro download traces, see
+> [docs/hiro-benchmarks.md](hiro-benchmarks.md).
 
 ## v2.3.0 live end-to-end download & zero-CGO assembly benchmarks
 
@@ -62,12 +70,13 @@ These exact 3-run mean spans back the transparent dark/light swimlane SVGs in
 ### 3. Zero-CGO Plan 9 `amd64` / `arm64` assembly kernels
 
 All three media hot paths compile with `CGO_ENABLED=0` and select the widest supported
-instruction set at runtime with pure-Go fallbacks:
+instruction set at runtime with pure-Go fallbacks (now carried directly by
+`amcore-hiro-go` and `internal/media`):
 
 | Kernel | Source | ISA Dispatch | Measured Throughput (Ryzen 9 9900X) | Speed-up vs Pure Go |
 | --- | --- | --- | --- | --- |
-| **FairPlay AES-128-CBC** | `amcore-go/fairplay/aescbc_{amd64,arm64}.s` | 32-way AVX-512 VAES / 16-way AVX2 VAES / 8-way AES-NI / 8-way ARMv8 Crypto | **12–46 GB/s** (`0 allocs/op`) | Hardware multi-block parallel CBC |
-| **ALAC Rice entropy scan** | `amcore-go/mp4/alacrice_{amd64,arm64}.s` (`v0.2.3`) | 2×-unrolled BMI2 / LZCNT / MOVBE & ARMv8 | **1,110 MB/s** | **1.56–1.71×** over pure Go |
+| **FairPlay AES-128-CBC** | `amcore-hiro-go/fairplay/aescbc_{amd64,arm64}.s` *(measured at `amcore-go v0.2.3`)* | 32-way AVX-512 VAES / 16-way AVX2 VAES / 8-way AES-NI / 8-way ARMv8 Crypto | **12–46 GB/s** (`0 allocs/op`) | Hardware multi-block parallel CBC |
+| **ALAC Rice entropy scan** | `amcore-hiro-go/mp4/alacrice_{amd64,arm64}.s` *(measured at `amcore-go v0.2.3`)* | 2×-unrolled BMI2 / LZCNT / MOVBE & ARMv8 | **1,110 MB/s** | **1.56–1.71×** over pure Go |
 | **Dolby Atmos / AC-3 CRC-16** | `internal/media/ac3_crc16_{amd64,arm64}.s` | AVX-512 VPCLMULQDQ / PCLMULQDQ / ARMv8 PMULL | **75.6 GB/s** (`40.6 ns` per `3,070 B` 768k Atmos frame; **84.0 GB/s** at `64 KiB`) | **26.5×** vs slicing-by-8 Go (`2,846 MB/s`), **126×** vs byte-at-a-time (`599 MB/s`) |
 
 ## v2.2.1 verified performance benchmarks

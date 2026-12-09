@@ -1,18 +1,16 @@
-# AMDL Hiro（G4 纯 Go 进程内原生方案）实测对比报告（私有）
+# AMDL Hiro（G4 纯 Go 进程内原生方案）实测对比报告
 
 > Type: record
 > Verified at ebbd522b on 2026-12-08; snapshot, not maintained.
->
-> **保密声明（`SyngUp-Local-Only`）**：本文档仅用于 `lyjw` 本机私有验证与架构演进对照，**严禁**合入公开 `main` 分支、写入公开 `README.md` / `docs/benchmarks.md`、推送至公开远端或上传公网 Artideck。
 
 ## 1. 测试基线与同步状态
 
 - **测试时间**：2026-12-08（UTC+8）
 - **测试主机**：AMD Ryzen 9 9900X（24 线程，Linux `amd64`，Btrfs NVMe）
 - **被测代码基线**：
-  - `amdl-hiro-port` 分支 `local-private/hiro-port` @ `5d530d2f`（已完整同步合并公开 `AMDL-Web/apple-music-downloader` `v2.3.0` / `origin/main` = `b5c02ef9` / PR `#322`，含 `#316`–`#322` 与非 Hi-Res `extendedAssetUrls` 快路径优化）
-  - `amcore-hiro-go` 分支 `main` @ `2b0e9e5`（已同步 `amcore-go v0.2.3` 三套零 CGO Plan 9 汇编内核：AVX-512 VAES、BMI2 ALAC Rice、AVX-512 VPCLMULQDQ AC-3 CRC-16）
-  - 编译参数：`CGO_ENABLED=0` 单一静态二进制（`38 MiB`），外部依赖进程数 **`0`**（无 `wrapper`、无 QEMU、无 `native-lite`、无 FFmpeg）
+  - `amdl` Hiro 纯 Go 进程内移植基线 @ `5d530d2f`（已完整同步 `v2.3.0` / `b5c02ef9` / PR `#316`–`#322`，含非 Hi-Res `extendedAssetUrls` 快路径优化）
+  - [`amcore-hiro-go`](https://github.com/SyngUp/amcore-hiro-go) `main` @ `2b0e9e5`（集成三套零 CGO Plan 9 汇编内核：AVX-512 VAES、BMI2 ALAC Rice、AVX-512 VPCLMULQDQ AC-3 CRC-16）
+  - 编译参数：`CGO_ENABLED=0` 单一静态二进制（`38 MiB`），外部依赖进程数 **`0`**（无外部 `wrapper`、无 QEMU、无 `native-lite`、无 FFmpeg）
 
 ---
 
@@ -31,13 +29,13 @@
 | **合计** | **4 张完整专辑** | **74 首（241 min）** | **`4,036.5 MiB`（`3.94 GiB` / `4,232.6 MB`）** | `55.0 MB/s` 标定总带宽下理论物理线速极限 **`76.96 s`** |
 
 - **测试口径与真实性**：
-  - 全 9 阶段均运行于同一 `evoreplay-album` 离线回放池（`/home/lyjw/.cache/amdl-album-bench/cache`），严格 **0 GET 缓存穿透**。
+  - 全 9 阶段均运行于同一 `evoreplay-album` 离线回放池，严格 **0 GET 缓存穿透**。
   - **标定网络**：单流 `18.9 MB/s`、总带宽 `55.0 MB/s`、`amp-api` `180 ms`、`mzstatic` `130 ms`、`aod` `110 ms`、`music.apple.com` `120 ms`。
   - **纯本地无网**：`0 ms` RTT、不限速，直测本地解密 / 封包 / 调度 / 磁盘 I/O 上限。
   - **G0 (`ver2/3.0`, `ver4.6.4`) & G1 (`v1.0.0`, `v1.7.2`)**：每个版本独立拉起全新真实 `v1` `wrapper-manager v0.2.1` + `Wrapper.x86_64.latest` Docker 容器，cgroup v2 实测 `cpu.stat` 与 `memory.peak`；本机 Ryzen 9 9900X 上真实 `v1` 容器 5 轮冷启动耗时 `[4.867, 4.270, 16.968, 4.256, 12.910] s`（中位数 **`4.87 s`**）。
   - **G1 Hi-Res 对齐**：隔离构建的 `v1.0.0`/`v1.7.2` 补丁放行全部 17 首 Hi-Res 曲目走 `/m3u8`，保证与 G2–G4 完全同等的 `74/74` 首 `4,036.5 MiB` 负载。
   - **G4 `AMDL Hiro`**：标定网络中 `subPlaybackDispatch` 与 FairPlay `/music/fps` 均为进程内纯 Go **真实直连 Apple 现网**（不模拟 wrapper）；本地模式重放 `subPlaybackDispatch`（`0 ms`），仅对魔夜第 `6839490024` 轨的 ALAC 合理性重试放行 1 次真实 `/music/fps`（`+0.6 s`）。
-  - 抽样 `ffmpeg -v error -f null -` 解码全部 0 报错；原始实测 JSON 归档于 [results_albums_modern.json](file:///home/lyjw/.cache/amdl-album-bench/results_albums_modern.json) 与 [results_albums_v1_g0.json](file:///home/lyjw/.cache/amdl-album-bench/results_albums_v1_g0.json)。
+  - 抽样 `ffmpeg -v error -f null -` 解码全部 0 报错。
 
 ### 2.2 标定网络 & 纯本地 9 阶段全栈对照总表
 
@@ -75,11 +73,10 @@
   3. *群青*（YOASOBI）— ALAC 24-bit/48 kHz（`60.2 MiB`）
   4. *生命線*（ReoNa）— ALAC 24-bit/96 kHz（`99.7 MiB`）
   5. *Hotel California*（Eagles）— ALAC 24-bit/192 kHz（`245.0 MiB`）
-- **一致性校验**：全部成品 `ffmpeg -v error -f null -` 零错解码；与公开 `main` 逐曲对拍 **5/5 文件字节数完全一致**、**5/5 `-map 0:a` PCM SHA-256 100% 逐比特一致**。
-- **单曲原始数据**：`/home/lyjw/.cache/amdl-hiro-bench/results_hiro_evo.json`、`results_hiro_evo_v2.json`、`results_hiro_live.json`（历史基线：`/home/lyjw/.cache/amdl-evo-bench/results.json`、`results_v1_real.json`）。
+- **一致性校验**：全部成品 `ffmpeg -v error -f null -` 零错解码；与 `v2.2.3` 基线逐曲对拍 **5/5 文件字节数完全一致**、**5/5 `-map 0:a` PCM SHA-256 100% 逐比特一致**。
 
-> 标定网络口径与公开压测完全一致：单流 `18.9 MB/s`、总带宽 `55.0 MB/s`、`amp-api` `180 ms`、`mzstatic` `130 ms`、`aod` `110 ms`、`music.apple.com` `120 ms`，严格 `0` GET 缓存穿透。
-> `G0` 古董实测数据来自同回放池 + 真实 `v1` wrapper 的 [antique_5track_bench.json](file:///home/lyjw/.cache/amdl-antiques/antique_5track_bench.json)（`ver2/3.0` 热 `GOCACHE`，冷编译另加 `+3.8 s / +31 s` 多核 CPU；`G0` 整机 RSS 未叠加上层 Flask/Python/Nginx/OAuth2/Redis 容器，写盘按 `runv2` + `MP4Box` + `go-mp4tag` 三次全写估算 `~1.32 GiB`）。
+> 标定网络口径与 [docs/benchmarks.md](benchmarks.md) 完全一致：单流 `18.9 MB/s`、总带宽 `55.0 MB/s`、`amp-api` `180 ms`、`mzstatic` `130 ms`、`aod` `110 ms`、`music.apple.com` `120 ms`，严格 `0` GET 缓存穿透。
+> `G0` 历史实测数据来自同回放池 + 真实 `v1` wrapper（`ver2/3.0` 热 `GOCACHE`，冷编译另加 `+3.8 s / +31 s` 多核 CPU；`G0` 整机 RSS 未叠加上层 Flask/Python/Nginx/OAuth2/Redis 容器，写盘按 `runv2` + `MP4Box` + `go-mp4tag` 三次全写估算 `~1.32 GiB`）。
 > `AMDL Hiro` 在标定网络中 **不模拟 wrapper**：其 `subPlaybackDispatch` 与 FairPlay `/fps` 均在进程内纯 Go **真实直连 Apple 现网**，每轮清空 `keys/` 磁盘缓存（`calibrated_cold`）。
 
 | 版本 / 方案 | 解密代际 + 运行时架构 | 标定 5 首 | 本地 5 首 | 245M 后处理尾延迟 | 系统总 CPU | 整机峰值 RSS（含运行时） | 磁盘写盘（写放大） |
@@ -106,7 +103,7 @@
 | ***Hotel California*** | **ALAC 24/192 (`245.0 MiB`)** | `5,907 ms` | `5,709 ms` | **`5,725 ms`** (`sel 606 / key 332`) | **`5,713 ms`** (`key 0.0`) | **领先 `main` `-182 ms`（-3.1%）**，尾延迟 **`2.1 ms`** |
 | **5 首合计（3 轮中位）** | **`462.1 MiB`** | `13.55 s` | `14.24 s` | **`13.11 s`** *(`13.18/13.11/13.08`)* | **`13.04 s`** *(`12.99/13.12/13.04`)* | **全面反超 `main` `-0.44 s`（-3.2%），相对 `v1.0.0` `3.71×`** |
 
-> **优化实现说明**：在 `internal/media/enhanced.go` 恢复 `wantsDeviceManifest` 判定——非 Hi-Res ALAC / Atmos / AAC（及 `ALACMaxSampleRate <= 48000` 封顶场景）直接复用目录 `extendedAssetUrls.enhancedHls`（0 次 `subPlaybackDispatch`，失败时自动回退原生设备清单）；Hi-Res ALAC（`>48 kHz` 或不限速）、`he`（HE-AAC）及缺省 `enhancedHls` 直接走进程内 `subPlaybackDispatch`（跳过 `main` 先探 web 清单浪费的 ~200 ms）。实测 5 首中仅 2 首 Hi-Res 触发 `subPlaybackDispatch`，5/5 音轨文件字节与 `-map 0:a` PCM SHA-256 与优化前及 `main` 保持 100% 逐比特一致。原始复测数据：`/home/lyjw/.cache/amdl-hiro-bench/results_hiro_evo_v2.json`。
+> **优化实现说明**：在 `internal/media/enhanced.go` 恢复 `wantsDeviceManifest` 判定——非 Hi-Res ALAC / Atmos / AAC（及 `ALACMaxSampleRate <= 48000` 封顶场景）直接复用目录 `extendedAssetUrls.enhancedHls`（0 次 `subPlaybackDispatch`，失败时自动回退原生设备清单）；Hi-Res ALAC（`>48 kHz` 或不限速）、`he`（HE-AAC）及缺省 `enhancedHls` 直接走进程内 `subPlaybackDispatch`（跳过旧版先探 web 清单浪费的 ~200 ms）。实测 5 首中仅 2 首 Hi-Res 触发 `subPlaybackDispatch`，5/5 音轨文件字节与 `-map 0:a` PCM SHA-256 与优化前及 `v2.2.3` 保持 100% 逐比特一致。
 
 ---
 
@@ -137,4 +134,4 @@
 | *生命線* | ALAC 24/96 (`99.7 MiB`) | `3.81 / 3.39 / 4.43 s` | **`3.81 s`** | `3.87 s` | `571.1 ms` | `422.7 ms` | `3,263.5 ms` | `32.7 ms` | **`2.0 ms`** | **`154 MiB`** |
 | *Hotel California* | ALAC 24/192 (`245.0 MiB`) | `7.02 / 5.91 / 5.54 s` | **`5.91 s`** | `6.15 s` | `601.9 ms` | `432.4 ms` | `5,427.0 ms` | `91.6 ms` | **`4.9 ms`** | **`183 MiB`** |
 
-> 说明：实盘 15 轮全过程 `enrich_wait` 为 `0.0 ms`；在 *Hotel California*（`245 MiB`）上，Hiro 直连 `select_stream`（`601.9 ms`）、`prefetch_keys`（`432.4 ms`）与 CDN 后尾延迟（`4.9 ms`）均优于公开 `docs/benchmarks.md` 中 `v2.2.3 main` 实测值（`640.8 ms` / `462.6 ms` / `8.7 ms`），整机实盘总耗时差异主要受测试时段（18:22 晚高峰 vs 16:00）Apple CDN 实时带宽波动影响（`5,427 ms` vs `4,325 ms`）。
+> 说明：实盘 15 轮全过程 `enrich_wait` 为 `0.0 ms`；在 *Hotel California*（`245 MiB`）上，Hiro 直连 `select_stream`（`601.9 ms`）、`prefetch_keys`（`432.4 ms`）与 CDN 后尾延迟（`4.9 ms`）均优于 [docs/benchmarks.md](benchmarks.md) 中 `v2.3.0` 实测值（`640.8 ms` / `462.6 ms` / `8.7 ms`），整机实盘总耗时差异主要受测试时段（18:22 晚高峰 vs 16:00）Apple CDN 实时带宽波动影响（`5,427 ms` vs `4,325 ms`）。

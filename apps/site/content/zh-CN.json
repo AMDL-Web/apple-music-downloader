@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "AMDL — 自托管 Apple Music 下载工具",
-    "description": "零 FFmpeg 的自托管纯 Go Apple Music 下载工具，将歌曲、专辑与歌单保存为带标签的 .m4a 文件，支持桌面应用、网页控制台、终端与 MCP。",
+    "description": "零外部 wrapper、零 FFmpeg 的自托管纯 Go Apple Music 下载工具，将歌曲、专辑与歌单保存为带标签的 .m4a 文件，支持桌面应用、网页控制台、终端与 MCP。",
     "ogAlt": "AMDL 标题与三张专辑封面：将 Apple Music 下载到你自己的磁盘。"
   },
   "ui": {
@@ -54,9 +54,9 @@
     }
   },
   "benchmarks": {
-    "title": "v2.2.0 实测工程基准",
-    "lead": "以下数据均在 v2.2.0 发布序列中实测验证，所有音频链路均与参考解码输出逐位 PCM 一致。",
-    "tabsLabel": "v2.2.0 实测基准",
+    "title": "实测工程基准",
+    "lead": "以下数据均在真实硬件上与历史 wrapper 及 FFmpeg 基线实测对照，所有音频输出均通过逐位 PCM 一致性校验。",
+    "tabsLabel": "实测工程基准",
     "more": "查看完整基准报告",
     "items": {
       "mux": {
@@ -66,21 +66,21 @@
         "copy": "全编码（ALAC、杜比全景声 `ec3`、AC-3、AAC 与 Widevine AAC-LC）改用纯 Go 渐进 M4A 封装，取消外部 `ffmpeg` 子进程与落盘 `mdat` 回读，并保留 27.2× 尾部 `moov` 快写标签。",
         "meta": "Ryzen 9 9900X · 12 s 24-bit/48 kHz ALAC · 1,370 KB → 347 KB 堆分配",
         "bars": {
-          "old": "v2.1（ffmpeg + 落盘回读）",
-          "new": "v2.2（纯 Go + 内存逐包校验）"
+          "old": "历史 FFmpeg + 落盘回读",
+          "new": "纯 Go + 内存逐包校验"
         }
       },
       "native": {
-        "title": "Apple Silicon 原生内存",
-        "ref": "50.0 MB 内存 · CPU 省 9–24×",
-        "heading": "三平台 60 分钟真实账号浸泡：native-lite 对比 QEMU",
-        "copy": "在 macOS `arm64`、Windows `x64` 与 Linux `x64` 直接免 QEMU、免用户命名空间运行 `native-lite`。Apple Silicon CPU 降 24.5×、冷启动快 5.0×；Windows 11 工作集降约 94 MB、冷启动快 2.36×。",
-        "meta": "amcore-go v0.2.0 单核 AES 12–46 GB/s（0 allocs/op）· 最多 10 账号",
+        "title": "进程内纯 Go 冷启动",
+        "ref": "0 外部进程 · 308 MiB 峰值内存",
+        "heading": "单进程 amcore-hiro-go 对比历史 wrapper 基线",
+        "copy": "`amcore-hiro-go` 以单一 `CGO_ENABLED=0` 静态二进制在全 6 个桌面与服务端平台进程内完成设备注册、FairPlay 密钥与硬件 AES（`12–46 GB/s`、`0 allocs/op`），零外部 wrapper、QEMU 或 `native-lite`，最多 10 账号。",
+        "meta": "4 整专（74 首、3.94 GiB）77.39 s · 13.53 s CPU · 空转 RSS 34.7–47.1 MiB",
         "bars": {
-          "ramOld": "macOS P50 内存（QEMU）",
-          "ramNew": "macOS P50 内存（native-lite）",
-          "cpuOld": "Windows 11 CPU（QEMU）",
-          "cpuNew": "Windows 11 CPU（native-lite）"
+          "bootOld": "历史 v1 容器冷启动（9900X）",
+          "bootNew": "纯 Go 单二进制冷启动（9900X）",
+          "rssOld": "4 整专 3.94 GiB 峰值内存（QEMU / v2.1）",
+          "rssNew": "4 整专 3.94 GiB 峰值内存（纯 Go）"
         }
       },
       "cdn": {
@@ -92,8 +92,8 @@
         "bars": {
           "trackOld": "164 MiB 单曲（单流下载）",
           "trackNew": "164 MiB 单曲（4 路 Range + 对冲）",
-          "albumOld": "311 MiB 3 曲专辑（v2.1）",
-          "albumNew": "311 MiB 3 曲专辑（v2.2）"
+          "albumOld": "311 MiB 3 曲专辑（单流下载）",
+          "albumNew": "311 MiB 3 曲专辑（4 路 Range + 对冲）"
         }
       },
       "sqlite": {
@@ -113,7 +113,7 @@
   },
   "how": {
     "title": "从一条链接到已校验文件，全链路纯 Go 完成",
-    "lead": "支持链接、五货架歌手页与 `isrc:` 精确查找。AMDL 以并发分段下载、进程内 FairPlay 解密并直接纯 Go 封装 `.m4a`，全程零 `ffmpeg`。",
+    "lead": "支持链接、五货架歌手页与 `isrc:` 精确查找。AMDL 以并发分段下载、通过 `amcore-hiro-go` 在进程内解密并纯 Go 封装 `.m4a`，零外部 wrapper、零 `ffmpeg`。",
     "link": {
       "title": "链接、搜索或 ISRC",
       "text": "支持单曲、专辑、歌单、五货架歌手页与电台链接，也支持曲库搜索与 `isrc:` 精确查找。",
@@ -128,7 +128,7 @@
         },
         {
           "name": "解密",
-          "text": "进程内 FairPlay 与硬件 AES 解密，密钥由 wrapper 提供。"
+          "text": "通过 `amcore-hiro-go` 在进程内完成 FairPlay 与硬件 AES 解密。"
         },
         {
           "name": "混流与校验",
@@ -139,7 +139,7 @@
           "text": "尾部 `moov` 快写标签、5000px 封面与同步歌词。"
         }
       ],
-      "note": "全编码零外部依赖，失败自动回退下一顺位。"
+      "note": "零外部 wrapper 与 ffmpeg，失败自动回退下一顺位。"
     },
     "file": {
       "title": "磁盘上的文件",
@@ -193,7 +193,7 @@
     },
     "terminal": {
       "tab": "终端与命令行",
-      "caption": "直接运行不带参数的 `amdl` 打开 20 Hz 交互式终端界面；命令行子命令支持 `isrc:` 查找、`amdl wrapper switch --native` 与结构化 JSON 输出。",
+      "caption": "直接运行不带参数的 `amdl` 打开 20 Hz 交互式终端界面；命令行子命令支持 `isrc:` 查找、`amdl wrapper login` 与结构化 JSON 输出。",
       "doc": "阅读终端与命令行文档",
       "label": "终端界面展示 AMDL 横幅、逐轨下载中的 Glass Weather、输入提示符，以及 Mira Solenne 的曲库搜索结果。"
     },
@@ -227,7 +227,7 @@
   },
   "install": {
     "title": "在桌面端、终端或 NAS 上安装",
-    "lead": "需要你自己的有效 Apple Music 订阅。全平台零 `ffmpeg` 依赖；macOS `arm64`、Windows `x64` 与 Linux `x64` 可免 QEMU 直接运行 `native-lite`。",
+    "lead": "需要你自己的有效 Apple Music 订阅。单一纯 Go 二进制原生覆盖全 6 个桌面与服务端平台，零外部 wrapper、零 QEMU、零 `ffmpeg`。",
     "tabsLabel": "选择安装方式",
     "tabs": {
       "desktop": "桌面应用",
@@ -238,15 +238,15 @@
       "steps": [
         {
           "title": "下载对应系统的安装包",
-          "text": "前往 [GitHub Releases]({repo}/releases/latest) 下载安装包（`macOS arm64/amd64 .dmg`、`Windows setup.exe`、`Linux .deb/.tar.gz`），无需安装 `ffmpeg` 或 QEMU。"
+          "text": "前往 [GitHub Releases]({repo}/releases/latest) 下载安装包（`macOS arm64/amd64 .dmg`、`Windows setup.exe`、`Linux .deb/.tar.gz`），无需外部 wrapper、QEMU 或 `ffmpeg`。"
         },
         {
           "title": "选择本机引擎或远程 NAS",
           "text": "首次启动选择 **This computer** 使用内置纯 Go 引擎，或直接连接到局域网 NAS 上运行的 AMDL 服务。"
         },
         {
-          "title": "一键安装 native-lite",
-          "text": "引导向导在 macOS `arm64`、Windows `x64` 与 Linux `x64` 原生安装 `native-lite`（免 QEMU，最多 10 账号）；旧版 QEMU 可无损迁移。"
+          "title": "在应用内登录 Apple ID",
+          "text": "直接在应用内用 Apple ID 与双重认证登录——`amcore-hiro-go` 在进程内完成设备注册与 FairPlay，最多支持 10 个账号，零外置组件。"
         },
         {
           "title": "开始下载并自动保持更新",
@@ -261,16 +261,16 @@
           "text": "安装脚本会校验 `SHA256SUMS`，并将 `amdl` 安装至 `~/.local/bin`（macOS 与 Linux）或 `%LOCALAPPDATA%\\Programs\\amdl`（Windows）。"
         },
         {
-          "title": "检查运行环境",
-          "text": "无需安装任何外部工具。随时运行 `amdl doctor` 可检查服务端、wrapper 与本地服务状态。"
+          "title": "启动后台服务",
+          "text": "注册开机自启的纯 Go 后端服务，覆盖 macOS、Linux 与 Windows（`amd64` / `arm64`），无需外部 wrapper。运行 `amdl service status` 查看控制台地址。"
         },
         {
-          "title": "安装或切换原生 wrapper",
-          "text": "在 macOS `arm64`、Windows `x64` 与 Linux `x64` 上免 QEMU 原生运行 `native-lite`（其他架构使用 QEMU）；旧版 QEMU 执行 `amdl wrapper switch --native` 即可免重登切换。"
+          "title": "登录你的 Apple ID",
+          "text": "在终端直接用 Apple ID 与双重认证登录（最多 10 个账号），或打开网页控制台的 **Settings › Account** 页面完成登录。"
         },
         {
-          "title": "启动后端服务",
-          "text": "将后端设为登录时自动启动的服务。运行 `amdl service status` 查看控制台地址，在控制台或用 `amdl wrapper login` 登录；若用远程 wrapper，加 `--wrapper <url>`。"
+          "title": "检查运行状态",
+          "text": "无需安装任何外部工具、QEMU 或 `ffmpeg`。随时运行 `amdl doctor` 检查本地后端服务与已登录账号状态。"
         }
       ]
     },
@@ -278,27 +278,22 @@
       "steps": [
         {
           "title": "获取 Compose 配置文件",
-          "text": "在空目录下载 Compose 文件并创建 `data/downloads`，将其所有者设为 `PUID`/`PGID`（默认 `1000:1000`）。纯 Go 镜像无需内嵌 `ffmpeg`，更加精简。"
+          "text": "在空目录下载 Compose 文件并创建 `data/downloads`，将所有者设为 `PUID`/`PGID`（默认 `1000:1000`）。单一纯 Go 容器，无需 sidecar 或 `ffmpeg`。"
         },
         {
-          "title": "启用 wrapper 服务",
-          "text": "打开 `docker-compose.yml`，取消 `wrapper-manager` 服务块以及文件末尾 `volumes:` 段落的注释。"
+          "title": "启动单容器",
+          "text": "拉取单一非特权多架构 Alpine 镜像（`linux/amd64` + `linux/arm64`），自动按 cgroup 78% 设定 `GOMEMLIMIT`，无需 `--privileged`、`/dev/kvm` 或 QEMU。"
         },
         {
-          "title": "启动容器",
-          "text": "拉取精简多架构后端镜像（512 MiB NAS 自动按 cgroup 78% 设定 `GOMEMLIMIT`），首次启动自动构建 `wrapper-manager`。"
-        },
-        {
-          "title": "连接服务并登录",
-          "text": "打开 `http://localhost:18080/`，进入 **Settings › Account**，将 **Session service** 设为下方地址，保存后按提示重启服务。",
-          "after": "使用你的 Apple ID 登录，然后在 **New download** 中粘贴链接即可开始下载；完成的文件保存在 `./data/downloads`。"
+          "title": "登录并开始下载",
+          "text": "打开 `http://localhost:18080/`，进入 **Settings › Account** 直接用 Apple ID 与双重认证登录（最多 10 个账号），在 **New download** 粘贴链接即可下载至 `./data/downloads`。"
         }
       ]
     },
     "nas": {
       "label": "NAS 与容器",
-      "text": "Docker 中的 `wrapper-manager` 要求 Linux `x86_64` 支持用户命名空间（`unshare -Ur true` 需成功）；在 `arm64` 或群晖 DSM 等宿主机上，请改用需要 `/dev/kvm` 的 wrapper-manager v2 QEMU 版。",
-      "link": "阅读 wrapper 指南"
+      "text": "单一非特权 `CGO_ENABLED=0` Alpine 容器原生兼容 `linux/amd64` 与 `linux/arm64`，包括群晖 DSM 与旧内核——无 glibc 门槛，无需用户命名空间或 `/dev/kvm`。",
+      "link": "阅读部署指南"
     },
     "more": "完整选项请参阅[安装指南]({blob}/docs/install.md)与[部署指南]({blob}/docs/deployment.md)。升级 Schema v10 前会自动备份 `amdl.db.v9.bak`；从 1.x 升级请先读 [2.0 升级指南]({blob}/docs/upgrading-to-2.0.md)。"
   },

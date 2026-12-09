@@ -7,15 +7,16 @@ the backend with its web console. This page installs it on macOS, Linux or Windo
 runs the backend on the same machine. To run the backend in Docker instead, see
 [deployment.md](deployment.md); `amdl` installed here can still talk to it.
 
-Downloading needs two things on the machine that runs the backend:
+Downloading needs only one thing on the machine that runs the backend:
 
-1. The `amdl` binary. Releases build it for macOS and Linux on amd64 and arm64 and
-   for Windows on amd64 (`DIST_TARGETS` in the `Makefile`).
-2. A wrapper, the service that holds the Apple Music account. It runs natively on
-   macOS arm64, Linux x86_64 and Windows x86_64, and in a QEMU guest elsewhere
-   ([The wrapper](#the-wrapper)).
+- **The `amdl` binary (or the desktop app).** Releases build `amdl` for macOS, Linux, and
+  Windows on both `amd64` and `arm64` (`DIST_TARGETS` in the `Makefile`). Apple Music
+  device provisioning, Apple ID + 2FA sign-in, Hi-Res manifest resolution, and
+  hardware-accelerated FairPlay AES-128-CBC decryption all run natively in-process via
+  [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) (`CGO_ENABLED=0`).
 
-No external media tools (`ffmpeg`, etc.) are required.
+No external wrapper daemon, `native-lite` runtime, QEMU, Docker, Linux user namespaces,
+or `ffmpeg` are required.
 
 ## Install the binary
 
@@ -37,12 +38,11 @@ Options go after
 | `--system` | Install into `/usr/local/bin`; the script says so before it runs `sudo` |
 | `--bin-dir DIR` | Install into `DIR` |
 | `--service` | Run `amdl service install` afterwards ([Run the backend](#run-the-backend)) |
-| `--wrapper URL` | The wrapper address for `--service` |
 | `--force` | Reinstall even when that version is already installed |
 | `--dry-run` | Print the plan and change nothing |
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/AMDL-Web/apple-music-downloader/main/deploy/install/install.sh | sh -s -- --service --wrapper http://nas:30020
+curl -fsSL https://raw.githubusercontent.com/AMDL-Web/apple-music-downloader/main/deploy/install/install.sh | sh -s -- --service
 ```
 
 ### Windows
@@ -59,11 +59,12 @@ The script (`deploy/install/install.ps1`) does the same as the shell script, ins
 `PATH`; terminals opened afterwards find it. To pass options, run it as a script block:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/AMDL-Web/apple-music-downloader/main/deploy/install/install.ps1))) -Service -Wrapper http://nas:30020
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/AMDL-Web/apple-music-downloader/main/deploy/install/install.ps1))) -Service
 ```
 
-Its options are `-Version`, `-InstallDir`, `-Service`, `-Wrapper`, `-Force` and
-`-DryRun`. Windows on ARM runs the amd64 build under emulation.
+Its options are `-Version`, `-InstallDir`, `-Service`, `-Force` and `-DryRun`. Releases
+include both `windows_amd64` and `windows_arm64` archives (the script installs `amd64`,
+which Windows on ARM also runs, or grab `windows_arm64` from Releases).
 
 ### Homebrew and Scoop
 
@@ -111,12 +112,12 @@ The packages are not signed yet, so each system stops the first launch once:
   `xattr -dr com.apple.quarantine /Applications/AMDL.app`.
 - **Windows** SmartScreen says it protected the PC: choose More info, then Run anyway.
 
-On its first launch the app asks where downloads run: a server on your network, or this
-computer, whose setup screen checks and installs what that needs (see
-[A wrapper amdl runs](#a-wrapper-amdl-runs)). Afterwards Settings › Connection shows
-that wrapper, offers its update when a newer guest is pinned, and stops or uninstalls
-it, optionally with the account's disk. No external runtime tools are required or bundled
-(QEMU is only installed when the host cannot run the wrapper natively). The app keeps its
+On its first launch the app asks where downloads run: a remote AMDL server on your
+network, or this computer (standalone mode). In standalone mode the app runs the full
+pure-Go backend and `amcore-hiro-go` Apple Music engine directly in-process — sign in
+with your Apple ID and 2FA right in the app, with no external wrapper, QEMU, Docker, or
+runtime download. Afterwards Settings › Connection switches between standalone and a
+remote server. No external runtime tools are required or bundled. The app keeps its
 settings beside the backend's files ([Where files go](#where-files-go)), which
 uninstalling the app leaves in place.
 
@@ -134,10 +135,12 @@ and open the release page to upgrade through the package manager.
 CLI reads `apps/desktop/mygo.config.ts` with; disk images are made on macOS only, and the
 Windows installer where NSIS is installed.
 
-## Try it without a wrapper
+<a id="try-it-without-a-wrapper"></a>
+
+## Try it without signing in (simulate mode)
 
 Simulate mode reads the real catalog and selects real media, then fakes the transfer,
-decryption and file writes, so it needs no wrapper
+decryption and file writes, so it needs no signed-in Apple Music account
 ([configuration.md](configuration.md#simulate-mode)). In an empty directory:
 
 ```bash
@@ -160,58 +163,23 @@ a plain `amdl serve` listens on `server.listen` from its config.
 Change other settings with `amdl config set` too. Stop it with Ctrl-C and delete the
 directory when done.
 
-## The wrapper
+<a id="the-wrapper"></a>
+<a id="a-wrapper-amdl-runs"></a>
 
-The wrapper holds the Apple Music account session and serves what the backend needs to
-decrypt ([deployment.md](deployment.md#the-wrapper) describes it and wrapper-manager v2).
-amdl only needs its address. Four ways to get one:
-
-- **A wrapper on another machine**, such as a NAS or a Linux server, run as in
-  [deployment.md](deployment.md#the-wrapper). Pass its address to `--wrapper`. This is
-  the simplest setup for macOS and Windows.
-- **On Linux with user namespaces** (`unshare -Ur true` succeeds), run
-  `wrapper-lite-rootless` or wrapper-manager v2 natively on the same machine, then use
-  `--wrapper http://127.0.0.1:12340` (wrapper-lite's default port).
-- **Let amdl run it** on this machine, natively on Linux x86_64 and in a QEMU guest
-  elsewhere: [A wrapper amdl runs](#a-wrapper-amdl-runs).
-  This is the self-contained setup for macOS and Windows.
-- **On macOS, Windows, or Linux without user namespaces** (such as Synology DSM), run
-  upstream's `wrapper-lite-qemu` yourself, which boots wrapper-lite in a small QEMU guest
-  and forwards its port to the host; the
-  [wrapper-lite README](https://github.com/AMDL-Web/wrapper/tree/amdl#run-with-qemu)
-  describes it. wrapper-manager v2 has an equivalent,
-  `wrapper-manager-qemu`
-  ([its README](https://github.com/AMDL-Web/wrapper/tree/amdl/manager#run-on-any-os-via-qemu-wrapper-manager-qemu)).
-
-Notes on `wrapper-lite-qemu`, from its sources:
-
-- Its packages, with QEMU and its firmware bundled, are build artifacts of the
-  `build-lite` workflow on the `amdl` branch of AMDL-Web's fork
-  ([why](deployment.md#the-wrapper)), not GitHub releases:
-  `wrapper-lite-qemu-macos-aarch64`, `-windows-x86_64`, `-linux-x86_64` and
-  `-linux-aarch64`. There is none for Intel Macs. GitHub serves artifacts only to
-  signed-in users and deletes them after 90 days; nightly.link serves them without a
-  sign-in, for example
-  `https://nightly.link/AMDL-Web/wrapper/workflows/build-lite.yml/amdl/wrapper-lite-qemu-macos-aarch64.zip`.
-- The guest is x86_64. The launcher accelerates it with KVM on Linux and WHPX on
-  Windows, and falls back to TCG, software emulation, when those are unavailable. On
-  Apple Silicon it always uses TCG, since HVF cannot run an x86_64 guest
-  ([`wrapper-lite-qemu.cpp`](https://github.com/AMDL-Web/wrapper/blob/amdl/wrapper-lite-qemu.cpp), `autoAccel`).
-- Log in once, then serve, as the README shows:
-  `./wrapper-lite-qemu --login user:pass --code-from-file`, then `./wrapper-lite-qemu`.
-  It listens on `127.0.0.1:12340`, so `--wrapper http://127.0.0.1:12340`.
-
-### A wrapper amdl runs
+## Native Apple Music engine (in-process)
 
 ```bash
 amdl service install          # runs the backend with native in-process Apple Music support
 amdl wrapper login            # asks for the Apple ID, password and any two-step code
 ```
 
-AMDL runs Apple Music device provisioning, login/2FA, manifest resolution, and FairPlay
-AES-128-CBC decryption natively in pure Go (`amcore-hiro-go`, `CGO_ENABLED=0`) inside the
-backend process on **every** platform: no external wrapper daemon, no `native-lite` runtime
-download, no QEMU VM, and no Linux user namespaces.
+AMDL embeds [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) directly inside
+the backend process (`CGO_ENABLED=0`) on **every** platform: Apple Music device
+provisioning, Apple ID + 2FA sign-in, `media-user-token` exchange, Hi-Res manifest
+resolution (`subPlaybackDispatch`), and hardware-accelerated FairPlay AES-128-CBC
+decryption all run natively in pure Go over standard Go TLS with full system certificate
+verification. There is no external wrapper daemon, no `native-lite` runtime download, no
+QEMU guest, and no Linux user-namespace requirement.
 
 | Host | Runtime |
 | --- | --- |
@@ -222,32 +190,24 @@ download, no QEMU VM, and no Linux user namespaces.
 | Windows x64 | native pure-Go in-process (`CGO_ENABLED=0`) |
 | Windows arm64 | native pure-Go in-process (`CGO_ENABLED=0`) |
 
-#### The native manager
+### Multi-account manager
 
 Account state (device provisioning credentials and cached `session.json` AMP tokens) is
-stored with `0600`/`0700` permissions in the backend's local account state directory. The
-in-process manager (`internal/wrapper#Open`) handles multiple signed-in accounts,
-subscription status checks, and remote device slot management directly in Go.
-
-Updating a bare-lite guest preserves its entire disk as an owner-only
-`data-lite-*.img` backup beside data.img, recorded in installed.json's legacy_disk.
-The old disk has no Apple ID registry to derive the manager's instance ids from,
-so no login state is guessed or copied. Log in again through the setup screen's
-Apple ID row or the Account page; an empty manager reports logged_in=false and
-login_supported=true, so the existing login form appears. Explicit uninstall with
-purge also deletes the preserved disk. Updates stop the guest before replacing
-files and keep a manually stopped guest stopped.
-
-The underlying wrapper-lite does not verify Apple's TLS certificates
-([upstream issue #75](https://github.com/WorldObservationLog/wrapper/issues/75)).
+stored with `0600`/`0700` permissions in the backend's local account state directory
+([Where files go](#where-files-go)). The in-process manager (`internal/wrapper#Open`)
+supports up to 10 signed-in accounts across different storefronts, subscription status
+checks, and remote device slot management directly in Go. You can sign in from the
+command line (`amdl wrapper login`), the web console's **Account** page, or the desktop
+app.
 
 ## Run the backend
 
 As a background service that starts at login, the usual choice on a desktop:
 
 ```bash
-amdl service install --wrapper http://127.0.0.1:12340
+amdl service install
 amdl service status
+amdl wrapper login
 ```
 
 `service install --dry-run` prints what it would register and writes nothing.
@@ -255,11 +215,11 @@ amdl service status
 the terminal interface find the service without `--server`. The service, how it restarts
 and how to stop it: [cli.md](cli.md#background-service).
 
-Or in the foreground, in a directory of its own, which holds its config and data as in
-[Try it without a wrapper](#try-it-without-a-wrapper):
+Or in the foreground, in a directory of its own, which holds its config, database,
+account state and downloads as in [Try it without signing in](#try-it-without-a-wrapper):
 
 ```bash
-amdl serve --init wrapper.address=http://127.0.0.1:12340
+amdl serve
 ```
 
 Or for one command at a time, without a service: `amdl --server embedded <command>`
@@ -271,11 +231,11 @@ Then check everything at once:
 amdl doctor
 ```
 
-It checks the server, its wrapper, and the local service, and prints
-a hint for each failure.
+It checks the server, its signed-in account readiness, storage layout, and the local
+service, and prints a hint for each failure.
 
 > **Cloud / VPS hosts**: if Apple's catalog API (`amp-api.music.apple.com`) returns `503`
-> or rate-limits your server's datacenter IP, route metadata requests through a local
+> or rate-limits your server's datacenter IP, route control-plane requests through a local
 > Cloudflare WARP SOCKS5 proxy via `catalog.proxy` — see
 > [Catalog proxy (Cloudflare WARP)](deployment.md#catalog-proxy-cloudflare-warp) (Option 2
 > covers bare-metal Linux servers).
@@ -284,16 +244,17 @@ a hint for each failure.
 
 | | macOS | Linux | Windows |
 | --- | --- | --- | --- |
-| Config, database, log | `~/Library/Application Support/AMDL/server` | `~/.config/AMDL/server` | `%AppData%\AMDL\server` |
-| [A wrapper amdl runs](#a-wrapper-amdl-runs), with the account's disk | `~/Library/Application Support/AMDL/wrapper` | `~/.config/AMDL/wrapper` | `%AppData%\AMDL\wrapper` |
+| Config, database, key cache, log | `~/Library/Application Support/AMDL/server` | `~/.config/AMDL/server` | `%AppData%\AMDL\server` |
+| Native Apple Music accounts | `~/Library/Application Support/AMDL/accounts` | `~/.config/AMDL/accounts` | `%AppData%\AMDL\accounts` |
 | Scratch files | `~/Library/Caches/AMDL` | `~/.cache/AMDL` | `%LocalAppData%\AMDL` |
 | Downloads | `~/Music/AMDL` | `~/Music/AMDL` | `%UserProfile%\Music\AMDL` |
 | Saved servers (`amdl context`) | `~/Library/Application Support/amdl/cli.yaml` | `~/.config/amdl/cli.yaml` | `%AppData%\amdl\cli.yaml` |
 
 These follow `internal/local#DefaultDirs`; Linux honours `XDG_CONFIG_HOME` and
 `XDG_CACHE_HOME`. The desktop app uses the same files. `download.downloads_dir` in the
-config moves the downloads. `data.img` in `wrapper/` holds the Apple Music account's
-tokens.
+config moves the downloads. `accounts/` stores each signed-in account's provisioning state
+and cached `session.json` tokens (mode `0600`/`0700`); FairPlay keys are cached under
+`server/db/keys/`.
 
 ## Upgrade
 
@@ -310,20 +271,15 @@ or Scoop, `brew upgrade amdl` or `scoop update amdl`, then
 
 ```bash
 amdl service uninstall
-amdl wrapper uninstall --purge
 ```
 
-The first stops the backend, and with it the wrapper amdl runs, and removes the
-registration. The second, needed only with [A wrapper amdl runs](#a-wrapper-amdl-runs),
-deletes its directory, the account's disk included, which logs the account out for
-good; without `--purge` it keeps `data.img` for a later `amdl wrapper install`. A
-backend still running keeps the guest stopped until that install, which it boots, and
-keeps its console log open, so on Windows the logs folder stays until the next purge.
+This stops the background service and removes its OS registration while leaving your
+config, database, account state, and downloads in place. To remove an account before
+uninstalling, run `amdl accounts delete <account_id>` (or delete the `accounts` directory
+under [Where files go](#where-files-go)).
 
 Then delete the binary: `~/.local/bin/amdl` (or `/usr/local/bin/amdl`), or
 `%LOCALAPPDATA%\Programs\amdl` on Windows, where you also remove that directory from the
 user `PATH`. With Homebrew or Scoop, `brew uninstall amdl` or `scoop uninstall amdl`.
-QEMU stays installed when `amdl wrapper install` installed it; remove it with
-`brew uninstall qemu` or `winget uninstall --id SoftwareFreedomConservancy.QEMU -e` if
-nothing else uses it. The rest of [Where files go](#where-files-go) stays too; delete
-those directories to remove the download history and settings.
+The rest of [Where files go](#where-files-go) stays until you delete those directories to
+remove the download history, account state, and settings.

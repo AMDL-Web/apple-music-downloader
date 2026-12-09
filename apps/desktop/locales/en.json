@@ -1696,8 +1696,6 @@
       }
     }
   },
-  "guestSwitchNativeTitle": "Switch to native runtime?",
-  "guestSwitchNativeBody": "Downloads the native runtime (~30 MB) and automatically copies your signed-in Apple Music accounts — no QEMU needed and no fresh sign-in required. Your existing disk is backed up as data-qemu-backup.img.",
   "guestUninstallTitle": "Uninstall the wrapper?",
   "guestUninstallBody": "Downloads stop until a wrapper is installed again.",
   "guestAlsoLogOut": "Also log out the account",
@@ -2046,9 +2044,6 @@
       }
     }
   },
-  "accountNativeBannerTitle": "Native wrapper runtime available",
-  "accountNativeBannerBody": "Run Apple Music decryption natively without QEMU — signed-in accounts migrate automatically.",
-  "accountNativeBannerHostHint": "Run amdl wrapper switch --native on the server host.",
   "accountLoginPrompt": "Log in with the Apple ID that has the Apple Music subscription",
   "accountAppleID": "Apple ID",
   "accountPassword": "Password",
@@ -2255,7 +2250,6 @@
   "setupDownloads": "Downloads",
   "setupFinishLater": "Finish later",
   "setupGuestUpdateReason": "the guest needs an update; its account disk is kept, sign in again after",
-  "setupNativeUpdateReason": "the native-lite runtime needs an update; signed-in accounts are kept",
   "setupNotRunning": "Not running",
   "setupNotRunningReason": "Not running · {reason}",
   "@setupNotRunningReason": {
@@ -2292,7 +2286,6 @@
   },
   "setupStopped": "Stopped",
   "setupLog": "Log",
-  "setupDownloadingWrapperLite": "Downloading wrapper-lite",
   "setupStartingAccel": "Starting · {accel}",
   "@setupStartingAccel": {
     "placeholders": {
@@ -2998,7 +2991,6 @@
       }
     }
   },
-  "setupErrNoNativePin": "no native-lite pin configured",
   "setupErrWrapperDidNotStop": "the wrapper did not stop within {duration}",
   "@setupErrWrapperDidNotStop": {
     "placeholders": {

@@ -1,10 +1,7 @@
 // Settings > Account, below its status head: the logged-in accounts with
-// Log out, and the login form with its two-step code step. A session service
-// without a login API (a bare wrapper-lite) gets the command-line steps
-// instead of the form. While the service cannot be reached, the server's
-// own text replaces all of it; a wrapper amdl runs that failed adds its
-// error, one that is stopped keeps its form disabled (a login needs it
-// running), and one whose guest disk may hold the last password says so.
+// Log out, the native Apple ID login form with its two-step verification step,
+// and the manual media-user-token form. While the account backend cannot be
+// reached, only the token form is shown below the status head.
 
 import { html, useState, useEffect } from '../ui/preact.js';
 import { loginWrapper, submitWrapperTwoStep, logoutWrapper, setAccountToken, clearAccountToken, getAccountToken } from '../api.js';
@@ -159,10 +156,7 @@ function LogoutDialog({ account, onClose, onDone }) {
 }
 
 /**
- * What replaces the login form when the session service has no login API
- * and no account is logged in. `pending` holds, unseen, the room of the
- * usual answer while the status loads (a bare wrapper-lite with its account
- * logged in: one line), so that answer moves nothing.
+ * Native Apple ID sign-in form with optional six-digit two-step verification.
  */
 function LoginForm({ onDone, again }) {
   const app = useApp();

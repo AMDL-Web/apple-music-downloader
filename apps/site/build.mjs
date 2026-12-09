@@ -108,20 +108,19 @@ const CODE = {
           },
         ],
       },
-      { blocks: [{ lines: ['$ amdl doctor'] }] },
-      { blocks: [{ lines: ['$ amdl wrapper install', '# Existing QEMU install:', '$ amdl wrapper switch --native'] }] },
       { blocks: [{ lines: ['$ amdl service install', '$ amdl service status'] }] },
+      { blocks: [{ lines: ['$ amdl wrapper login'] }] },
+      { blocks: [{ lines: ['$ amdl doctor'] }] },
     ],
     docker: [
       { blocks: [{ lines: ['$ mkdir amdl && cd amdl', '$ mkdir -p data/downloads && chown 1000:1000 data/downloads', `$ curl -fsSLO ${RAW}/deploy/docker-compose.yml`] }] },
-      {},
       { blocks: [{ lines: ['$ docker compose up -d'] }] },
-      { blocks: [{ lines: ['http://wrapper-manager:8080'] }] },
+      {},
     ],
   },
 };
 
-// Verified v2.2.0 benchmark figures and proportional bar widths (docs/benchmarks.md).
+// Verified benchmark figures and proportional bar widths (docs/benchmarks.md, docs/hiro-benchmarks.md).
 export const BENCHMARKS = [
   {
     id: 'mux',
@@ -133,12 +132,12 @@ export const BENCHMARKS = [
   },
   {
     id: 'native',
-    fig: '-77.5%',
+    fig: '49.7 ms',
     bars: [
-      { key: 'ramOld', val: '222.1 MB', pct: 100, kind: 'old' },
-      { key: 'ramNew', val: '50.0 MB (-77.5%)', pct: 22.5, kind: 'new' },
-      { key: 'cpuOld', val: '265.3 s', pct: 100, kind: 'old' },
-      { key: 'cpuNew', val: '29.0 s (9.16×)', pct: 10.9, kind: 'new' },
+      { key: 'bootOld', val: '4,867 ms', pct: 100, kind: 'old' },
+      { key: 'bootNew', val: '49.7 ms (98×)', pct: 2.0, kind: 'new' },
+      { key: 'rssOld', val: '564 MiB', pct: 100, kind: 'old' },
+      { key: 'rssNew', val: '308 MiB (-45%)', pct: 54.6, kind: 'new' },
     ],
   },
   {
@@ -208,7 +207,7 @@ function header(c, other) {
   const { ui, nav } = c;
   return `<header class="top">
 <div class="wrap top-in">
-<a class="brand" href="./" aria-label="${esc(ui.home)}">${MARK}<span>AMDL</span><span class="ver-tag">v2.2.0</span></a>
+<a class="brand" href="./" aria-label="${esc(ui.home)}">${MARK}<span>AMDL</span><span class="ver-tag">pure Go</span></a>
 <div class="top-right">
 <nav class="top-nav" aria-label="${esc(ui.nav)}">
 <details class="sections">
@@ -388,7 +387,7 @@ function install(s, ui) {
     { cls: 'install-tabs', listCls: 'seg' },
   )}
 <div class="callouts">
-<aside class="callout callout-nas"><p><span class="callout-label">${esc(s.nas.label)}</span>${inline(s.nas.text)} <a href="${BLOB}/docs/deployment.md#the-wrapper">${esc(s.nas.link)}</a></p></aside>
+<aside class="callout callout-nas"><p><span class="callout-label">${esc(s.nas.label)}</span>${inline(s.nas.text)} <a href="${BLOB}/docs/deployment.md">${esc(s.nas.link)}</a></p></aside>
 </div>
 <p class="install-more">${inline(s.more)}</p>`;
   return section('install', s, ui, body);

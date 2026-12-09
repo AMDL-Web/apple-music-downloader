@@ -9,5 +9,5 @@ brew install amdl-web/tap/amdl
 The release workflow there writes it for every release;
 change `deploy/packaging/amdl.rb.tmpl` in that repository, not the formula here.
 
-Setup, the wrapper and the background service:
+Setup, Apple ID sign-in and the background service:
 [docs/install.md](https://github.com/AMDL-Web/apple-music-downloader/blob/main/docs/install.md).

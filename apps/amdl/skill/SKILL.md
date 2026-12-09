@@ -1,6 +1,6 @@
 ---
 name: amdl
-description: Download music from Apple Music with the amdl command line or the amdl MCP server - search the catalog, start and follow downloads, check jobs, the wrapper and the local backend. Use when asked to find, download or check Apple Music albums, songs, playlists or artists with amdl, when an amdl command exits non-zero, or when setting amdl up for an agent.
+description: Download music from Apple Music with the amdl command line or the amdl MCP server - search the catalog, start and follow downloads, check jobs, Apple Music accounts and the local backend. Use when asked to find, download or check Apple Music albums, songs, playlists or artists with amdl, when an amdl command exits non-zero, or when setting amdl up for an agent.
 ---
 
 # amdl
@@ -29,7 +29,7 @@ On the command line:
 
 - `--dry-run` prints the request and sends nothing.
 - A destructive command (delete, logout, reset) stops with exit 10 unless it has `--yes`. Ask the user before you add `--yes`.
-- Do not route around a refusal. Exit 10, exit 6 and a wrapper that is not signed in are the user's to resolve.
+- Do not route around a refusal. Exit 10, exit 6 and an Apple Music account that is not signed in are the user's to resolve.
 
 ## Exit codes
 
@@ -40,25 +40,27 @@ On the command line:
 | 2 | Bad input | Fix the arguments: `amdl schema <command>` |
 | 3 | Not found | Check the id |
 | 4 | Conflict, such as a login already pending | Wait, or finish what is pending |
-| 5 | Server, wrapper or a local tool unavailable | `amdl doctor`, then follow its hints |
-| 6 | Apple refused the wrapper's sign-in | Tell the user; see below |
+| 5 | Server, Apple Music session or a local tool unavailable | `amdl doctor`, then follow its hints |
+| 6 | Apple refused the sign-in | Tell the user; see below |
 | 7 | The job failed or was cancelled | `amdl jobs get <job_id>` shows each track's error; follow `error.hint`: `amdl jobs retry <job_id>`, or `amdl library resume <kind> <id>` when the record was paused. A link the catalog does not have fails again on a retry |
 | 8 | The wait timed out; the job goes on | Wait again |
 | 10 | Needs confirmation | Ask the user; add `--yes` only if they agree |
 | 130 | Interrupted | |
 
-## The wrapper and the Apple ID
+## Apple ID and sign-in
+
+Apple Music provisioning, sign-in, and FairPlay decryption run natively in pure Go inside the `amdl` backend (`amcore-hiro-go`), with zero external wrapper or QEMU required.
 
 Signing in to Apple is done by a person, never by an agent: do not ask for, type, read or store an Apple ID password or two-step code.
 
-When get_status (or `amdl doctor`) says the wrapper is not signed in, tell the user to run `amdl wrapper login` in their own terminal, which asks for the password and any two-step code without echoing them, or to use the web console's Account page.
+When get_status (or `amdl doctor`) says no Apple Music account is signed in, tell the user to run `amdl wrapper login` in their own terminal, which asks for the password and any two-step code without echoing them, or to sign in directly in the web console's Account page or the Desktop app.
 
 With several Apple IDs signed in, `amdl accounts` (tool `list_accounts`) lists them; the Apple library commands and tools take `--account` (an id, an Apple ID or a region) and use the default account without it.
 
-A machine with no wrapper can run one: `amdl wrapper install`, then `amdl service install`. It downloads about 65 MB and, except on Linux x86_64 where the wrapper runs natively, may install QEMU, so let the user decide.
+On a machine with no server running yet, run `amdl service install` to install and start the local background service, then sign in with `amdl wrapper login` (or in the web console / Desktop app).
 
 ## Setup and diagnosis
 
-- `amdl doctor` checks the server and its wrapper; every failure carries a hint, and a `simulate` entry says the server writes no files.
+- `amdl doctor` checks the server and its Apple Music session status; every failure carries a hint, and a `simulate` entry says the server writes no files.
 - The server is `--server`, else `AMDL_URL`, else the current context (`amdl context list`), else this machine's backend.
 - `amdl cli setup` prints the MCP configuration for Claude Code, Codex and other clients, and this skill.

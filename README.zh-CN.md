@@ -111,10 +111,10 @@ docker compose up -d
 
 > **升级提示：** 从 `1.x` 升级前请先备份 SQLite 数据库并阅读 [docs/upgrading-to-2.0.md](docs/upgrading-to-2.0.md)。
 
-## 架构与 `v2.2` 实测性能
+## 架构与实测性能
 
 <p align="center">
-  <img src="./docs/assets/architecture.svg" width="100%" alt="AMDL v2.2 纯 Go 架构图：四种客户端经 /api/v1 REST 与 SSE 访问零 FFmpeg 单体 Go 引擎，后端由 SQLite Schema v10、4 路自适应 Range 传输、进程内 FairPlay 解密、纯 Go 渐进式 M4A 封装校验与内置 native-lite wrapper 组成">
+  <img src="./docs/assets/architecture.svg" width="100%" alt="AMDL 纯 Go 架构图：四种客户端经 /api/v1 REST 与 SSE 访问零 FFmpeg、零外部 wrapper 单体 Go 引擎，后端由 SQLite Schema v10、4 路自适应 Range 传输、amcore-hiro-go 进程内设备注册与 FairPlay 解密及纯 Go 渐进式 M4A 封装校验组成">
 </p>
 
 AMDL 通过 [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) 在进程内原生完成 Apple Music 设备注册、FairPlay 密钥获取与硬件加速 AES-128-CBC 解密，并直接流式写入纯 Go 渐进式 M4A 封装器，整首曲目的明文从不落盘。完整单曲状态图、并发池与编码回退链见 [docs/architecture.md](docs/architecture.md) 与 [docs/download-pipeline.md](docs/download-pipeline.md)。
@@ -123,11 +123,11 @@ AMDL 通过 [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) 在进程
 
 | 维度 | 实测表现 |
 | --- | --- |
-| **端到端实机下载（Desktop + `native-lite`）** | Dolby Atmos `22.4 MiB` **0.94 s**；无损 ALAC **1.3–2.0 s**；24/96 Hi-Res `99.7 MiB` 中位数 **2.80 s**；24/192 Hi-Res `245 MiB` **5.34 s**（`56.5 MiB/s`）；下载结束收尾 **2–9 ms** |
+| **纯 Go 进程内端到端下载** | 4 张完整专辑（`74 首 / 3.94 GiB`）**77.39 s**（吃满 `55 MB/s` 理论线速 99.4%，较 G0 **快 4.97×**）、本地峰值 RSS **308 MiB**；5 首单曲标定 **13.11 s**；下载结束收尾 **2–9 ms** |
 | **纯 Go 封装与零 CGO 汇编加速** | 硬件 AES 解密 **12–46 GB/s**（`0 allocs/op`）；ALAC Rice 汇编扫描 **1.1 GB/s**；Atmos CRC-16 汇编校验最高 **76 GB/s**；纯 Go M4A 封装较 FFmpeg **快 8.6×**、堆内存 **-74.7%**，尾部 `moov` 快写 **27.2×** |
-| **三系统 60 分钟实号长稳压测** | Apple Silicon P50 内存 `222.1 → 50.0 MB`（**-77.5%**）、CPU **降 24.5×**、冷启动 **快 5.0×**；Win11 CPU `265.3 → 29.0 s`（**降 9.16×**）、冷启动 **快 2.36×** |
+| **单进程运行时对比历史 wrapper** | **0 外部进程**（`CGO_ENABLED=0` 静态二进制）；冷启动 P50 **49.7 ms**（较 `v1` 容器 **快 98×**、较 QEMU **快 188×**、较 `native-lite` **快 62×**）；空转 RSS **34.7–47.1 MiB**（较 QEMU **-81%**）；30 秒空转 CPU **0.03 s**（较 QEMU **省 33×**） |
 | **SQLite Schema v10（13.3 万行库）** | `43.1 ms` 原子迁移；`canonical_key` `58.00 → 0.68 ms`（**85.3×**），`ListJobs` 前 50 条 `479 → 17.5 µs`（**27.4×**），`MilestonesAfter(95k)` **5.7×**，单曲 WAL 提交 **-50%** |
-| **客户端与 I/O 优化** | 网页控制台预压缩 gzip `1,254 → 419 KiB`（**-66.6%**），桌面端隐藏至托盘最高释放 **384 MiB** 且列表虚拟化 `<= 3 allocs/row`，`ext4` 迁移磁盘读 **降 >15×**，TUI ANSI 输出 **-4.7% 至 -18.5%** |
+| **客户端与 I/O 优化** | 网页控制台预压缩 gzip `1,254 → 419 KiB`（**-66.6%**），桌面端隐藏至托盘最高释放 **384 MiB** 且列表虚拟化 `<= 3 allocs/row`，TUI ANSI 输出 **-4.7% 至 -18.5%** |
 
 ## 目录结构与自动化
 
@@ -148,8 +148,8 @@ downloads/
 
 | 文档 | 内容 |
 | --- | --- |
-| [docs/install.md](docs/install.md) | 桌面应用、二进制安装脚本、Homebrew / Scoop、内置 wrapper 与后台服务 |
-| [docs/deployment.md](docs/deployment.md) | Docker Compose、All-in-One 镜像、Cloudflare WARP 元数据代理（`catalog.proxy`）、`wrapper-manager v2`、目录挂载、`PUID`/`PGID` 与反向代理 |
+| [docs/install.md](docs/install.md) | 桌面应用、二进制安装脚本、Homebrew / Scoop、进程内账号登录与后台服务 |
+| [docs/deployment.md](docs/deployment.md) | Docker Compose、单容器 NAS/VPS 部署、Cloudflare WARP 元数据代理（`catalog.proxy`）、目录挂载、`PUID`/`PGID` 与反向代理 |
 | [docs/configuration.md](docs/configuration.md) | `configs/config.yaml` 全配置项、热更新 / 重启生效 / 仅文件项与重载机制 |
 | [docs/cli.md](docs/cli.md) | `amdl` 命令行 JSON 契约、退出码、20 Hz TUI 与 4 工具渐进式 MCP 服务 |
 | [docs/api.md](docs/api.md) | `/api/v1` curl 示例、作业覆盖参数、错误码与 SSE 断线续传（[OpenAPI](internal/api/openapi.yaml)） |

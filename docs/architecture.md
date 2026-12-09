@@ -30,7 +30,7 @@ the HTTP server fails, stops them in this order
 4. Downloader background work (motion-artwork backfill): wait.
 5. Hook dispatcher: stop retries at once, drain running attempts, then cancel what is
    still running (each records `hook_failed`).
-6. Wrapper client, then store: close.
+6. Native Apple Music engine (`internal/wrapper`), then store: close.
 
 Each step waits at most its own named timeout and then logs and moves on, so a stuck
 component cannot keep the process alive. The timeouts add up to about 105 s;
@@ -66,7 +66,7 @@ passes it on through `internal/api#Deps`, and the API leaves `/` and `/console/`
 | `internal/hooks` | webhook/exec hook execution, and the API's writes of hooks.yaml | |
 | `internal/hookpreset` | the services a webhook can be built for and the request each documents | import other internal packages |
 | `internal/librarysync` | the library watcher | |
-| `internal/usertoken` | which media-user-token the backend uses: the wrapper's, from its `GET /token` (kept current and stored by the backend) | log or return the token |
+| `internal/usertoken` | which media-user-token the backend uses: read on demand from the in-process native engine (`amcore-hiro-go`), plus optional per-account manual overrides in `usertoken/` | log or return the token |
 | `internal/logging` | slog setup, in-memory ring buffer, log subscriptions | |
 | `internal/limits` | semaphores and the Apple request gate | |
 | `internal/ids` | random IDs (`job_<32 hex>`, `item_<32 hex>`) | |
@@ -81,38 +81,35 @@ passes it on through `internal/api#Deps`, and the API leaves `/` and `/console/`
 
 ### 2.1 Native Apple Music engine and decryption
 
-The backend embeds `amcore-hiro-go` directly in process via `internal/wrapper#Client`
-(`internal/wrapper#Open`) with zero external wrapper daemon, QEMU guest, or
-`native-lite` runtime. `internal/accounts` reads accounts directly from the native manager;
-`internal/usertoken` reads each account's media-user-token directly from the native session
-cache. What the native engine supplies:
+The backend embeds [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) directly in
+process via `internal/wrapper#Client` (`internal/wrapper#Open`) with zero external wrapper
+daemon, QEMU guest, or `native-lite` runtime. `internal/accounts` reads accounts directly
+from the native manager; `internal/usertoken` reads each account's `media-user-token`
+directly from the native session cache (`session.json`). What the native engine supplies:
 
 - **FairPlay keys (`Key`)**: for each FairPlay `skd://` key URI, `amcore-hiro-go` performs
-  SPC v2 / CKC acquisition directly against Apple's FPS endpoint and returns a hardware-accelerated
-  AES-128-CBC content key (`amcore-hiro-go/fairplay`). Keys are cached in memory and on disk
-  (`KeyStore`) across jobs, and sample decryption runs directly inside this process bounded
-  only by CPU cores.
+  SPC v2 / CKC acquisition directly against Apple's FPS endpoint and returns a
+  hardware-accelerated AES-128-CBC content key (`amcore-hiro-go/fairplay`). Keys are cached
+  in memory and on disk (`KeyStore` under `keys/`) across jobs and restarts, and sample
+  decryption runs directly inside this process bounded only by CPU cores.
 - **Device manifests (`M3U8`)**: fetched via native `subPlaybackDispatch` for Hi-Res ALAC
   and codecs absent from catalog `enhancedHls`, with single-flight deduplication and LRU
   caching across tracks.
 - **AMP tokens, lyrics & subscriptions**: `Media-User-Token` is exchanged natively via
-  signed-actions `/apiToken` -> `createMusicToken` and persisted in `session.json`, with
-  automatic refresh on 401/403.
-  the web player's `play.music.apple.com` and `play.itunes.apple.com`
-  (`internal/media#playbackClient`).
-- `/status`: connectivity, the storefront regions served, and for a wrapper-manager
-  its accounts as `instances`, `clientCount` and `ready`, whose presence is how the backend tells the two apart.
+  signed-actions `/apiToken` → `createMusicToken` and persisted in `session.json`, with
+  automatic refresh on 401/403. Lyrics use `amp-api` directly via
+  `internal/media#playbackClient` with automatic fallback to `amcore.Manager.Lyrics` on
+  token refresh. Subscription status and Apple's 10-device remote slots are exposed via
+  `/api/v1/accounts/{account_id}/subscription` and `/api/v1/accounts/{account_id}/devices`.
+- **Account login, 2FA & status**: the `/api/v1/wrapper/*` endpoints (`status`, `login`,
+  `login/{login_id}/2fa`, `logout`) execute directly inside `amcore.Manager` (up to 10
+  accounts, always reporting `login_supported: true` and `ready: true`). Passwords are
+  held only in memory during authentication and never written to disk.
 
-Logging in is the one thing wrapper-lite cannot do over HTTP: it logs in only from its
-own command line. The login routes of `/api/v1/wrapper` therefore forward to wrapper-manager's
-`POST /login` and `POST /logout`, and answer `501 login_unsupported` against a bare
-wrapper-lite. The password of a login that waits for a two-step code is kept in memory for
-at most 75 seconds while no code has arrived; a code submitted in that time keeps it until
-its verification ends, at most 75 seconds plus `wrapper.login_timeout_seconds` (195 seconds
-by default) after the code was asked for. Requests, pools and the Hi-Res rule are in
+Concurrency pools and Hi-Res manifest rules are in
 [Download pipeline](download-pipeline.md#concurrency) and
-[Configuration](configuration.md#catalog-tokens-and-the-hi-res-manifest); the move from the
-1.x fork is in [Upgrading to 2.0](upgrading-to-2.0.md#wrapper).
+[Configuration](configuration.md#catalog-tokens-and-the-hi-res-manifest); the earlier
+1.x→2.0 migration history is in [Upgrading to 2.0](upgrading-to-2.0.md#wrapper).
 
 ## 3. HTTP API conventions
 
@@ -143,17 +140,18 @@ non-envelope error is the `503` of `GET /health`, which keeps its `HealthRespons
 | Status | Codes |
 | --- | --- |
 | 400 | `invalid_request` (query/body validation, a malformed stream cursor), `invalid_json` |
-| 401 | `authentication_failed` (wrapper login) |
+| 401 | `authentication_failed`, `session_expired`, `reauth_required` |
 | 404 | `route_not_found`, `job_not_found`, `login_not_found`, `account_not_found`, `resource_not_found` |
 | 405 | `method_not_allowed` |
-| 409 | `job_active`, `job_not_retryable`, `duplicate_active`, `already_logged_in`, `login_pending`, `run_active`, `main_not_done`, `quality_present`, `check_running` |
+| 409 | `job_active`, `job_not_retryable`, `duplicate_active`, `already_logged_in`, `login_pending`, `account_limit_reached`, `device_limit_reached`, `run_active`, `main_not_done`, `quality_present`, `check_running` |
 | 413 | `request_too_large` |
 | 422 | `invalid_overrides`, `config_key_not_mutable`, `invalid_config`, `no_urls_accepted` |
+| 429 | `upstream_rate_limited` |
 | 500 | `internal_error`, `store_error` |
-| 501 | `login_unsupported` (wrapper login against a bare wrapper-lite) |
+| 501 | `login_unsupported` (kept in the enum for compatibility; always supported by the in-process engine) |
 | 502 | `upstream_error` |
 | 503 | `queue_full`, `wrapper_unavailable`, `feature_unavailable` |
-| 504 | `upstream_timeout` (wrapper login) |
+| 504 | `upstream_timeout` (Apple login or catalog timeout) |
 
 `feature_unavailable` comes only from `GET /logs` and `GET /logs/stream`: `logging.buffer_size`
 is `0`, so no log history is kept. Every other dependency in `internal/api#Deps` is
@@ -246,9 +244,9 @@ client should retry either), and `422 no_urls_accepted` otherwise; the batch bod
   pool sizes, free space of `downloads_dir` and `temp_dir`.
 
   ```json
-  {"version": "v2.0.0", "commit": "a6a6b46", "build_date": "2026-10-28T12:00:00Z",
-   "go_version": "go1.26.5", "os": "linux", "arch": "amd64",
-   "started_at": "2026-10-28T12:00:05Z", "uptime_seconds": 3600,
+  {"version": "v2.4.0", "commit": "a6a6b46", "build_date": "2026-12-08T12:00:00Z",
+   "go_version": "go1.27.4", "os": "linux", "arch": "amd64",
+   "started_at": "2026-12-08T12:00:05Z", "uptime_seconds": 3600,
    "simulate": false, "motion_artwork_enabled": true,
    "jobs": {"workers": 3, "active": 1, "queue_depth": 0, "queue_capacity": 256, "recovery_backlog": 0},
    "pools": {"downloads": 16, "decrypts": 32, "wrapper_requests": 4},
@@ -263,9 +261,11 @@ client should retry either), and `422 no_urls_accepted` otherwise; the batch bod
   `go build` records in a git checkout (`build_date` is then the commit time), or stay
   empty. No secret is returned. `jobs` comes from `internal/jobs#Manager.QueueStats`; `workers`
   and `pools` are startup values.
-  `storage` comes from `statfs`; when a directory cannot be inspected, its entry carries
-  `error` instead of the byte counts. The backend builds only for Linux, macOS and
-  FreeBSD (`statfs` here, process groups for exec hooks); release images are Linux.
+  `storage` comes from OS-specific disk-space checks (`internal/api/diskspace_*.go` on
+  Linux, macOS, Windows, and FreeBSD); when a directory cannot be inspected, its entry
+  carries `error` instead of the byte counts. Release binaries target Linux, macOS, and
+  Windows on both `amd64` and `arm64`; release container images target Linux `amd64` and
+  `arm64`.
 - `GET /stats?days=N` (1-90, default 14; anything else is `400 invalid_request`).
   `totals` and `codecs` cover every retained job; `daily` and `hooks` cover the last
   `days` UTC calendar days, today included. `daily` has exactly `days` entries, oldest

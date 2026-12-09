@@ -6553,30 +6553,6 @@ func (msgs Messages) GuestCommitAvailable(id string, commit string) string {
 	return Catalog.Format(msgs.locale, "guestCommitAvailable", map[string]any{"id": id, "commit": commit})
 }
 
-// GuestSwitchNativeTitle says "Switch to native runtime?"
-// in the language the app shows.
-func GuestSwitchNativeTitle() string {
-	return i18n.Say(func(l string) string { return In(l).GuestSwitchNativeTitle() })
-}
-
-// GuestSwitchNativeTitle says "Switch to native runtime?"
-// in the language of msgs.
-func (msgs Messages) GuestSwitchNativeTitle() string {
-	return Catalog.Format(msgs.locale, "guestSwitchNativeTitle", nil)
-}
-
-// GuestSwitchNativeBody says "Downloads the native runtime (~30 MB) and automatically copies your signed-in Apple Music accounts — no QEMU needed…"
-// in the language the app shows.
-func GuestSwitchNativeBody() string {
-	return i18n.Say(func(l string) string { return In(l).GuestSwitchNativeBody() })
-}
-
-// GuestSwitchNativeBody says "Downloads the native runtime (~30 MB) and automatically copies your signed-in Apple Music accounts — no QEMU needed…"
-// in the language of msgs.
-func (msgs Messages) GuestSwitchNativeBody() string {
-	return Catalog.Format(msgs.locale, "guestSwitchNativeBody", nil)
-}
-
 // GuestUninstallTitle says "Uninstall the wrapper?"
 // in the language the app shows.
 func GuestUninstallTitle() string {
@@ -8941,42 +8917,6 @@ func (msgs Messages) AccountSyncCountQueued(accounts string, clock string, album
 	return Catalog.Format(msgs.locale, "accountSyncCountQueued", map[string]any{"accounts": accounts, "clock": clock, "albums": albums})
 }
 
-// AccountNativeBannerTitle says "Native wrapper runtime available"
-// in the language the app shows.
-func AccountNativeBannerTitle() string {
-	return i18n.Say(func(l string) string { return In(l).AccountNativeBannerTitle() })
-}
-
-// AccountNativeBannerTitle says "Native wrapper runtime available"
-// in the language of msgs.
-func (msgs Messages) AccountNativeBannerTitle() string {
-	return Catalog.Format(msgs.locale, "accountNativeBannerTitle", nil)
-}
-
-// AccountNativeBannerBody says "Run Apple Music decryption natively without QEMU — signed-in accounts migrate automatically."
-// in the language the app shows.
-func AccountNativeBannerBody() string {
-	return i18n.Say(func(l string) string { return In(l).AccountNativeBannerBody() })
-}
-
-// AccountNativeBannerBody says "Run Apple Music decryption natively without QEMU — signed-in accounts migrate automatically."
-// in the language of msgs.
-func (msgs Messages) AccountNativeBannerBody() string {
-	return Catalog.Format(msgs.locale, "accountNativeBannerBody", nil)
-}
-
-// AccountNativeBannerHostHint says "Run amdl wrapper switch --native on the server host."
-// in the language the app shows.
-func AccountNativeBannerHostHint() string {
-	return i18n.Say(func(l string) string { return In(l).AccountNativeBannerHostHint() })
-}
-
-// AccountNativeBannerHostHint says "Run amdl wrapper switch --native on the server host."
-// in the language of msgs.
-func (msgs Messages) AccountNativeBannerHostHint() string {
-	return Catalog.Format(msgs.locale, "accountNativeBannerHostHint", nil)
-}
-
 // AccountLoginPrompt says "Log in with the Apple ID that has the Apple Music subscription"
 // in the language the app shows.
 func AccountLoginPrompt() string {
@@ -9997,18 +9937,6 @@ func (msgs Messages) SetupGuestUpdateReason() string {
 	return Catalog.Format(msgs.locale, "setupGuestUpdateReason", nil)
 }
 
-// SetupNativeUpdateReason says "the native-lite runtime needs an update; signed-in accounts are kept"
-// in the language the app shows.
-func SetupNativeUpdateReason() string {
-	return i18n.Say(func(l string) string { return In(l).SetupNativeUpdateReason() })
-}
-
-// SetupNativeUpdateReason says "the native-lite runtime needs an update; signed-in accounts are kept"
-// in the language of msgs.
-func (msgs Messages) SetupNativeUpdateReason() string {
-	return Catalog.Format(msgs.locale, "setupNativeUpdateReason", nil)
-}
-
 // SetupNotRunning says "Not running"
 // in the language the app shows.
 func SetupNotRunning() string {
@@ -10103,18 +10031,6 @@ func SetupLog() string {
 // in the language of msgs.
 func (msgs Messages) SetupLog() string {
 	return Catalog.Format(msgs.locale, "setupLog", nil)
-}
-
-// SetupDownloadingWrapperLite says "Downloading wrapper-lite"
-// in the language the app shows.
-func SetupDownloadingWrapperLite() string {
-	return i18n.Say(func(l string) string { return In(l).SetupDownloadingWrapperLite() })
-}
-
-// SetupDownloadingWrapperLite says "Downloading wrapper-lite"
-// in the language of msgs.
-func (msgs Messages) SetupDownloadingWrapperLite() string {
-	return Catalog.Format(msgs.locale, "setupDownloadingWrapperLite", nil)
 }
 
 // SetupStartingAccel says "Starting · {accel}"
@@ -11915,18 +11831,6 @@ func ConnAccountSignedInStorefronts(regions string) string {
 // in the language of msgs.
 func (msgs Messages) ConnAccountSignedInStorefronts(regions string) string {
 	return Catalog.Format(msgs.locale, "connAccountSignedInStorefronts", map[string]any{"regions": regions})
-}
-
-// SetupErrNoNativePin says "no native-lite pin configured"
-// in the language the app shows.
-func SetupErrNoNativePin() string {
-	return i18n.Say(func(l string) string { return In(l).SetupErrNoNativePin() })
-}
-
-// SetupErrNoNativePin says "no native-lite pin configured"
-// in the language of msgs.
-func (msgs Messages) SetupErrNoNativePin() string {
-	return Catalog.Format(msgs.locale, "setupErrNoNativePin", nil)
 }
 
 // SetupErrWrapperDidNotStop says "the wrapper did not stop within {duration}"

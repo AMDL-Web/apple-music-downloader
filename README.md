@@ -111,10 +111,10 @@ Open `http://localhost:18080/`, go to **Settings › Account**, and sign in dire
 
 > **Upgrading:** Coming from `1.x`? Back up your SQLite DB and read [docs/upgrading-to-2.0.md](docs/upgrading-to-2.0.md) first.
 
-## Architecture & verified `v2.2` performance
+## Architecture & verified performance
 
 <p align="center">
-  <img src="./docs/assets/architecture.svg" width="100%" alt="AMDL v2.2 pure-Go architecture: four client surfaces talk over /api/v1 REST and SSE to a single zero-FFmpeg Go binary backed by SQLite Schema v10, adaptive 4-stream Range transfers, in-process FairPlay decryption, pure-Go progressive M4A muxing and verification, and a built-in native-lite wrapper">
+  <img src="./docs/assets/architecture.svg" width="100%" alt="AMDL pure-Go architecture: four client surfaces talk over /api/v1 REST and SSE to a single zero-FFmpeg, zero-external-wrapper Go binary backed by SQLite Schema v10, adaptive 4-stream Range transfers, in-process amcore-hiro-go Apple Music provisioning and FairPlay decryption, and pure-Go progressive M4A muxing and verification">
 </p>
 
 AMDL runs Apple Music provisioning, FairPlay key acquisition, and hardware-accelerated AES-128-CBC decryption natively in-process via [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) and streams samples directly into the pure-Go progressive M4A muxer so no whole-track plaintext ever touches disk. See [docs/architecture.md](docs/architecture.md) and [docs/download-pipeline.md](docs/download-pipeline.md) for the full track statechart, concurrency pools, and codec fallback chain.
@@ -123,11 +123,11 @@ Measured performance summary (full methodology, hardware provenance, and histori
 
 | Area | Measured result |
 | --- | --- |
-| **Live end-to-end download (Desktop + `native-lite`)** | Dolby Atmos `22.4 MiB` **0.94 s**; Lossless ALAC **1.3–2.0 s**; 24/96 Hi-Res `99.7 MiB` median **2.80 s**; 24/192 Hi-Res `245 MiB` **5.34 s** (`56.5 MiB/s`); post-CDN tail **2–9 ms** |
+| **Pure-Go in-process end-to-end download** | 4 full albums (`74 tracks / 3.94 GiB`) in **77.39 s** (99.4% of `55 MB/s` wire limit, **4.97×** vs G0), **308 MiB** local peak RSS; 5-track calibrated **13.11 s**; post-CDN tail **2–9 ms** |
 | **Pure-Go muxing & zero-CGO assembly kernels** | Hardware AES decrypt **12–46 GB/s** (`0 allocs/op`); ALAC Rice asm scan **1.1 GB/s**; Atmos CRC-16 asm verify up to **76 GB/s**; pure-Go M4A mux **8.6× faster** than FFmpeg, heap **-74.7%**, tail-`moov` tagging **27.2×** |
-| **3-OS 60-min wrapper soak** | Apple Silicon P50 RAM `222.1 → 50.0 MB` (**-77.5%**), CPU **24.5× less**, cold start **5.0×**; Win11 CPU `265.3 → 29.0 s` (**9.16× less**), cold start **2.36×** |
+| **Single-process runtime vs historical wrappers** | **0 external processes** (`CGO_ENABLED=0` static binary); cold start **49.7 ms** P50 (**98×** vs `v1` container, **188×** vs QEMU, **62×** vs `native-lite`); idle RSS **34.7–47.1 MiB** (**-81%** vs QEMU); 30s idle CPU **0.03 s** (**33×** less vs QEMU) |
 | **SQLite Schema v10 (133k rows)** | `43.1 ms` atomic migration; `canonical_key` `58.00 → 0.68 ms` (**85.3×**), `ListJobs` top 50 `479 → 17.5 µs` (**27.4×**), `MilestonesAfter(95k)` **5.7×**, per-track WAL commits **-50%** |
-| **Clients & I/O** | Web Console gzip `1,254 → 419 KiB` (**-66.6%**), Desktop tray hide frees up to **384 MiB** & `<= 3 allocs/row`, `ext4` migration **>15×** fewer reads, TUI ANSI **-4.7% to -18.5%** |
+| **Clients & I/O** | Web Console gzip `1,254 → 419 KiB` (**-66.6%**), Desktop tray hide frees up to **384 MiB** & `<= 3 allocs/row`, TUI ANSI **-4.7% to -18.5%** |
 
 ## Library layout & automation
 
@@ -148,8 +148,8 @@ Configure path templates and runtime settings in [`configs/config.example.yaml`]
 
 | Page | Covers |
 | --- | --- |
-| [docs/install.md](docs/install.md) | Desktop app, binary install scripts, Homebrew / Scoop, built-in wrapper, background service |
-| [docs/deployment.md](docs/deployment.md) | Docker Compose, all-in-one NAS/VPS image, Cloudflare WARP `catalog.proxy`, `wrapper-manager v2`, mounts, `PUID`/`PGID`, reverse proxies |
+| [docs/install.md](docs/install.md) | Desktop app, binary install scripts, Homebrew / Scoop, in-process account login, background service |
+| [docs/deployment.md](docs/deployment.md) | Docker Compose, single-container NAS/VPS image, Cloudflare WARP `catalog.proxy`, mounts, `PUID`/`PGID`, reverse proxies |
 | [docs/configuration.md](docs/configuration.md) | `configs/config.yaml` reference, live vs restart vs file-only keys, reload & restart |
 | [docs/cli.md](docs/cli.md) | `amdl` CLI JSON contracts, exit codes, 20 Hz TUI, and 4-tool progressive-disclosure MCP server |
 | [docs/api.md](docs/api.md) | `/api/v1` curl examples, job overrides, error codes, SSE resumption ([OpenAPI](internal/api/openapi.yaml)) |

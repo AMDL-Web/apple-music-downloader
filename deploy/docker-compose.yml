@@ -65,14 +65,10 @@ services:
       # No environment variable sets a key: every setting lives in config.yaml,
       # which the console's Settings edits, and any other AMDL_* variable is
       # ignored with a warning at startup. The backend creates config.yaml on
-      # first start with server.listen ":18080" and wrapper.address
-      # "http://host.docker.internal:12340", a wrapper-lite on the host. For a
-      # wrapper service below, set Settings > Account > Session service to its
-      # URL and restart from the notice there:
-      #   - wrapper-manager (recommended): "http://wrapper-manager:8080";
-      #   - wrapper-lite: "http://wrapper-lite:12340".
-      # Only a wrapper-manager has the login API the console's Account page uses;
-      # against a bare wrapper-lite you log in on its own command line (--login).
+      # first start with server.listen ":18080". Apple Music provisioning,
+      # sign-in, and FairPlay decryption run natively in pure Go inside the
+      # backend — open http://<host>:18080/console/ and sign in on the Account
+      # page.
     extra_hosts:
       # Lets containers on Linux reach the host through host.docker.internal too.
       - "host.docker.internal:host-gateway"
@@ -81,6 +77,7 @@ services:
       # on PUT), config.example.yaml (full field documentation), hooks.yaml.
       - ./configs:/app/configs
       # SQLite database directory (database.path defaults to data/db/amdl.db).
+      # Also stores native Apple Music account state (accounts/, keys/, usertoken/).
       - ./data/db:/app/data/db
       # Download output directory; to put it elsewhere on the host, change the
       # left side of the colon, for example /path/to/music:/app/data/downloads.
@@ -90,7 +87,7 @@ services:
 
   # Optional Cloudflare WARP SOCKS5/HTTP proxy sidecar for cloud/VPS hosts whose
   # datacenter IPs receive 503 or rate limits from amp-api.music.apple.com.
-  # Start alongside the backend (and uncomment a wrapper service below) with:
+  # Start alongside the backend with:
   #   docker compose --profile warp up -d
   # Wait ~15 s for `docker compose --profile warp ps` to show amdl-warp healthy,
   # then set Settings > Jobs > Catalog proxy (catalog.proxy) to
@@ -118,52 +115,3 @@ services:
       - net.ipv4.conf.all.src_valid_mark=1
     volumes:
       - ./data/warp:/var/lib/cloudflare-warp
-
-  # Wrapper, option A (recommended): wrapper-manager v2, which supervises
-  # wrapper-lite accounts behind one HTTP port and lets you log in from the
-  # console; it holds up to 10 accounts and amdl serves them all. No image is
-  # published, so compose builds it from manager/ on the amdl branch of
-  # AMDL-Web's wrapper (Go and Docker are all it needs), which installs
-  # AMDL-Web's wrapper-lite instead of upstream's (docs/deployment.md, "The
-  # wrapper"); first start downloads the release asset of that payload it pins
-  # from GitHub.
-  # wrapper-lite-rootless needs user namespaces and chroot, which Docker blocks
-  # by default, hence privileged (a seccomp profile that allows unshare works
-  # too). Linux amd64 only. arm64 hosts and hosts without user
-  # namespaces: see docs/deployment.md, "The wrapper".
-  # Uncomment, add the wrapper-data volume at the bottom of this file, set the
-  # session service to "http://wrapper-manager:8080" in Settings and restart.
-  # Then log in on the console's Account page.
-  # wrapper-manager:
-  #   build: https://github.com/AMDL-Web/wrapper.git#amdl:manager
-  #   image: wrapper-manager:latest
-  #   container_name: wrapper-manager
-  #   restart: unless-stopped
-  #   privileged: true
-  #   command: ["--host", "0.0.0.0", "--port", "8080"]
-  #   volumes:
-  #     - wrapper-data:/root/data
-
-  # Wrapper, option B: a bare wrapper-lite, from AMDL-Web's fork. No image is
-  # published for it either; compose builds it from the fork's amdl branch,
-  # which downloads the Android NDK and takes a while.
-  # It has no login API: put USERNAME and PASSWORD in a .env file next to this
-  # one (never in this file) for the first start, which logs in; if Apple asks
-  # for a 2FA code, write it to 2fa.txt in the mounted data directory.
-  # Uncomment, and set the session service to "http://wrapper-lite:12340" in
-  # Settings, then restart.
-  # wrapper-lite:
-  #   build: https://github.com/AMDL-Web/wrapper.git#amdl
-  #   container_name: wrapper-lite
-  #   restart: unless-stopped
-  #   security_opt:
-  #     - seccomp:unconfined
-  #   environment:
-  #     USERNAME: ${USERNAME}
-  #     PASSWORD: ${PASSWORD}
-  #   volumes:
-  #     - ./data/wrapper:/app/rootfs/data
-
-# For option A:
-# volumes:
-#   wrapper-data:

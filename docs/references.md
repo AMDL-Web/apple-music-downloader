@@ -42,7 +42,7 @@ fit a Go open-source backend with English docs.
 | One named gate shared by CI and local runs | `Makefile` | adapted | `make check` instead of a shell runner; CI calls each target as its own step. |
 | Docker build before a release can tag | `.github/workflows/ci.yml` | adopted | Single-arch build without push. |
 | Contract drift test derived from the real router | internal/api route/OpenAPI parity test | adopted | Lands separately in internal/api. |
-| Verify Action with receipts, verifier and judge models | none | not adopting | Heavy for a Go repo whose CI already runs path-scoped unit, race, E2E, guest boot, upgrade, and light checks on every PR. |
+| Verify Action with receipts, verifier and judge models | none | not adopting | Heavy for a Go repo whose CI already runs path-scoped unit, race, E2E, upgrade, and light checks on every PR. |
 | Merge-message generator and merge-method hook | none | not adopting | The release flow and DCO already define merges. |
 | Path-based PR tiers and labels | none | not adopting | Same reason. |
 | Shrink-only baselines | none | not adopting | No legacy violations to freeze; `golangci-lint --new-from-rev` if needed. |
@@ -50,15 +50,15 @@ fit a Go open-source backend with English docs.
 | Delegation, external-worker and cross-model review skills | none | not adopting | Covered by the maintainer's personal skills. |
 | Cloudflare deploy guards, identity-signing enforcement, owner-specific conventions | none | not adopting | Site-specific; this repo ships a Docker image and requires DCO sign-off instead. |
 
-## Wrapper and decryption stack
+## Native Apple Music engine and decryption stack
 
-Upstream projects the backend depends on at run time or ported code from, with their
-licenses. The backend embeds `amcore-hiro-go` natively in-process;
+Upstream projects the backend depends on at run time or ported code from. The backend
+embeds `amcore-hiro-go` natively in-process;
 [Architecture](architecture.md#21-native-apple-music-engine-and-decryption) has the boundary.
 
 | Practice | Landed in | Status | Note |
 | --- | --- | --- | --- |
-| [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go), the pure-Go (`CGO_ENABLED=0`) native Apple Music protocol, FairPlay DRM, HLS, TTML lyrics, and fMP4 library | `internal/wrapper`, `internal/media` | adopted | Replaces external wrapper daemons, `native-lite`, QEMU guests, and white-box templates with native in-process device provisioning, login/2FA, SPC/CKC key acquisition, and hardware-accelerated AES-128-CBC decryption. |
+| [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go), the pure-Go (`CGO_ENABLED=0`) native Apple Music protocol, FairPlay DRM, HLS, TTML lyrics, and fMP4 library (originating from [Hiro](https://github.com/SyngUp/Hiro)) | `internal/wrapper`, `internal/media` | adopted | Replaces legacy external wrapper daemons, runtime loaders, QEMU guests, and white-box templates with native in-process device provisioning, login/2FA, SPC/CKC key acquisition, and hardware-accelerated AES-128-CBC decryption. |
 | Delegate decryption to an external wrapper over HTTP/gRPC, as 1.x–2.3 did | none | retired | Replaced in 2.4 by native in-process `amcore-hiro-go`. |
 | Sign a developer token with an Apple `.p8` key for the Catalog API | none | not adopting | Removed in 2.0: the scraped web-player token on amp-api serves every catalog read the backend makes, with no key to hold. |
 
