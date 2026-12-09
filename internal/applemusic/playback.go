@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 )
 
 // ErrNoLyrics is a lyrics answer that holds neither a TTML document nor

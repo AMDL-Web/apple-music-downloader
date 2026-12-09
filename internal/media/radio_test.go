@@ -75,8 +75,7 @@ func TestProcessLiveStationCapturesFlattensAndTags(t *testing.T) {
 	raw := fragmentedAAC(t, "1")
 	initBytes, segBytes := splitInitAndFirstFragment(t, raw)
 
-	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/master.m3u8":
 			_, _ = w.Write([]byte("#EXTM3U\n" +

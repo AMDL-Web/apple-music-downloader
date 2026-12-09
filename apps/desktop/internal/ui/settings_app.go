@@ -21,11 +21,6 @@ import (
 // button, since applying it connects again; the other mode opens the setup
 // screen.
 
-type connSectionKey struct {
-	mode      mode.Kind
-	elsewhere bool
-}
-
 func (a *App) connectionSettings(k *Tokens) {
 	c := ui.Current()
 	f := &a.set

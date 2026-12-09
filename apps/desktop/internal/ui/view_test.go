@@ -2,7 +2,6 @@ package ui
 
 import (
 	"testing"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -137,8 +136,6 @@ func TestSidebarFollowsTheUserThenTheWidth(t *testing.T) {
 		t.Error("narrowed again, the window kept the sidebar the user opened in the last narrow spell")
 	}
 }
-
-var setupNow = time.Date(2026, 10, 31, 12, 0, 0, 0, time.UTC)
 
 func fakeSetup(post func(func()), opts ...func(*setup.Deps)) (*setup.Setup, *[][]string) {
 	var ran [][]string

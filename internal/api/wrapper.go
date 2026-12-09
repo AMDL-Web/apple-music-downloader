@@ -183,14 +183,6 @@ func writeWrapperError(w http.ResponseWriter, err error) {
 	}
 }
 
-// nudgeAccounts asks for an account discovery soon, when there is an
-// accounts service.
-func (s *Server) nudgeAccounts() {
-	if s.accounts != nil {
-		s.accounts.Nudge()
-	}
-}
-
 // syncAccountsNow runs an immediate synchronous discovery when the accounts
 // service supports it (sub-millisecond for the in-process native engine) so
 // accounts added or removed via login/2FA/logout appear in GET /api/v1/accounts

@@ -357,7 +357,7 @@ func TestSettingsFieldsCoverRuntimeConfig(t *testing.T) {
 		t.Fatalf("read the API contract: %v", err)
 	}
 	type schema struct {
-		Type       string            `yaml:"type"`
+		Type       any               `yaml:"type"`
 		Properties map[string]schema `yaml:"properties"`
 	}
 	var doc struct {
@@ -378,7 +378,7 @@ func TestSettingsFieldsCoverRuntimeConfig(t *testing.T) {
 			t.Errorf("RuntimeConfig.%s has no properties; the settings guard expects section.key leaves", section)
 		}
 		for name, leaf := range body.Properties {
-			if leaf.Type == "object" {
+			if s, ok := leaf.Type.(string); ok && s == "object" {
 				t.Errorf("RuntimeConfig.%s.%s is an object; lib/settings.js addresses two-level keys only", section, name)
 				continue
 			}

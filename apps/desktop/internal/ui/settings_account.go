@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo/style"
@@ -506,7 +505,7 @@ func (a *App) deviceSlotRow(k *Tokens, sl client.DeviceSlot, removingGUID string
 			button(k, buttonPlain, label, nil).Disabled(func() bool {
 				return removingGUID != ""
 			}).OnClick(func() {
-				a.Store.RemoveDeviceSlot(sl.GUID, fmt.Sprintf("%s", title))
+				a.Store.RemoveDeviceSlot(sl.GUID, title)
 				a.Sync()
 			})
 		}

@@ -127,8 +127,7 @@ func ShowPrismBackdrop(ground s.Color, dark bool, flat bool) {
 	phase := initialPhase
 	lastTick := time.Time{}
 
-	var layer ui.Element
-	layer = ui.Box().Key("prism-backdrop").Style(
+	layer := ui.Box().Key("prism-backdrop").Style(
 		s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0),
 	).PassThrough(true).Draw(func(p *ui.Painter, r ui.Rect) {
 		if r.W <= 0 || r.H <= 0 {

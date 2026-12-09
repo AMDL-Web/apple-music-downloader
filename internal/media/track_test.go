@@ -904,8 +904,7 @@ func (c *slotFailureCapture) SlotFailed(_ context.Context, _ string, _ domain.Fi
 // SlotFailed to give up immediately.
 func TestRunCodecsPreservesRetryableErrorOverUnavailableFallback(t *testing.T) {
 	t.Parallel()
-	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/master.m3u8" {
 			_, _ = w.Write([]byte("#EXTM3U\n" +
 				"#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-alac-stereo-44100-16\",NAME=\"Lossless\",BIT-DEPTH=16,SAMPLE-RATE=44100\n" +

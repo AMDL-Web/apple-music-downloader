@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"strings"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -257,16 +256,6 @@ func (a *App) setupModeFootnote(k *Tokens, current mode.Kind) {
 	})
 }
 
-// setupSection is a checklist card's heading, with what sits at its right.
-func setupSection(k *Tokens, title string, right func()) {
-	ui.Row().Style(style.Height(48), style.Padding(0, 16, 0, 16), style.Gap(12), style.Align(style.Center)).Children(func() {
-		label(k, title).Style(style.Grow(1))
-		if right != nil {
-			right()
-		}
-	})
-}
-
 // setupRow is one requirement: its state, title and status, the action at
 // its right, and below it, when body is set, what it needs now.
 func setupRow(k *Tokens, key string, st setup.State, title, status string, mono bool, action, body func()) {
@@ -335,58 +324,4 @@ func setupGlyph(k *Tokens, st setup.State) {
 	default:
 		box.Style(style.BorderWidth(2), style.BorderColor(k.Line2))
 	}
-}
-
-// setupFoot is the line under the checklist: how many requirements are met,
-// and the screen's button.
-func setupFoot(k *Tokens, ready, total int, buttons func()) {
-	ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
-		text := locales.SetupReady()
-		if ready < total {
-			text = locales.SetupOfReady(ready, total)
-		}
-		ui.Text(text).Style(style.FontSize(12), style.TextColor(k.Faint), style.Grow(1))
-		buttons()
-	})
-}
-
-// commandBox shows a command as it will run, whole, wrapping when long:
-// it is what the user agrees to. Copy and, when the app may run it, Run sit
-// at its right.
-func (a *App) commandBox(k *Tokens, cmd string, run func()) {
-	ui.Row().Style(style.MinHeight(40), style.Padding(padControl, 0, padControl, 0), style.PaddingStart(12), style.PaddingEnd(padControl), style.Gap(8), style.Radius(radiusControl), style.Background(k.Ink), style.BorderWidth(1), style.BorderColor(k.Line), style.Align(style.Start)).Children(func() {
-		ui.Text("$").Style(style.Font(MonoFont), style.FontSize(12), style.LineHeight(1.5), style.Padding(6, 0, 6, 0), style.TextColor(k.Faint))
-		ui.Text(cmd).Style(style.Font(MonoFont), style.FontSize(12), style.LineHeight(1.5), style.Padding(6, 0, 6, 0), style.Grow(1), style.Shrink(1), style.MinWidth(0))
-		// The buttons sit padControl inside the box, so they take the next
-		// radius in.
-		button(k, buttonGhost, locales.ActionCopy(), nil).Style(style.Height(32), style.Radius(radiusInner), style.AlignSelf(style.Center)).OnClick(func() {
-			a.Act.CopyText(cmd)
-		})
-		if run != nil {
-			button(k, buttonPrimary, locales.ActionRun(), nil).Style(style.Height(32), style.Radius(radiusInner), style.AlignSelf(style.Center)).OnClick(run)
-		}
-	})
-}
-
-const outputTailShown = 6
-
-// outputTailKey returns a comparable key covering the visible tail lines so
-// updates past the 200-line ring cap in setup.Run still re-render outputTail.
-func outputTailKey(lines []string) string {
-	from := max(0, len(lines)-outputTailShown)
-	return strings.Join(lines[from:], "\n")
-}
-
-// outputTail is the last lines a command printed, the oldest fading out.
-func outputTail(k *Tokens, lines []string) {
-	from := max(0, len(lines)-outputTailShown)
-	box := ui.Box().Style(style.Height(112), style.Radius(radiusControl), style.Background(k.Ink), style.BorderWidth(1), style.BorderColor(k.Line), style.Overflow(style.Clip))
-	box.Children(func() {
-		ui.Column().Style(style.Position(style.Absolute), style.Left(12), style.Right(12), style.Bottom(8)).Children(func() {
-			for i, l := range lines[from:] {
-				ui.Text(l).Key(i).Style(style.Font(MonoFont), style.FontSize(11), style.LineHeight(1.6), style.TextColor(k.Faint), style.SingleLine(true))
-			}
-		})
-		ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0), style.Height(28), ui.GradientFill(ui.LinearGradient{From: k.Ink, To: k.Ink.Alpha(0), Angle: 180})).PassThrough(true)
-	})
 }

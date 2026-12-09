@@ -31,13 +31,7 @@ func (a *App) statusBoard(k *Tokens, widthFn func() float32) {
 		wReady      bool
 		wLoggedIn   bool
 		wLoginSup   bool
-		wMode       string
-		wAccel      string
-		wAccelFb    bool
-		wLastErr    string
 		wRegions    string
-		dlDone      int64
-		dlTotal     int64
 		activeLen   int
 		activeLast  int
 		accSummary  string
