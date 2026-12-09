@@ -304,10 +304,15 @@ type DeviceSlotsState struct {
 	List             *client.DeviceSlotList
 }
 
-const subCacheTTL = 10 * time.Minute
+const (
+	subCacheTTL     = 10 * time.Minute
+	subFailRetryTTL = 15 * time.Second
+)
 
 // EnsureAccountSubscription fetches an account's subscription status at most
-// once per subCacheTTL unless force is true.
+// once per subCacheTTL once a definitive active/inactive answer is cached, or
+// retries after subFailRetryTTL when an earlier probe failed or returned
+// unavailable (Active == nil).
 func (s *Store) EnsureAccountSubscription(id string, force bool) {
 	c, ctx := s.client, s.ctx
 	if c == nil || id == "" {
@@ -320,7 +325,11 @@ func (s *Store) EnsureAccountSubscription(id string, force bool) {
 	if cur.Loading {
 		return
 	}
-	if !force && !cur.CheckedAt.IsZero() && s.now().Sub(cur.CheckedAt) < subCacheTTL {
+	ttl := subCacheTTL
+	if cur.Err != "" || cur.Sub == nil || cur.Sub.Active == nil {
+		ttl = subFailRetryTTL
+	}
+	if !force && !cur.CheckedAt.IsZero() && s.now().Sub(cur.CheckedAt) < ttl {
 		return
 	}
 	cur.Loading = true

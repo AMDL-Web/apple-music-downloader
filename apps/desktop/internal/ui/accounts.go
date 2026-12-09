@@ -191,11 +191,22 @@ func (a *App) accountListRow(k *Tokens, id string, canAdd func() bool) {
 		return client.Account{ID: id}, false
 	}
 	initAcc := ui.Untrack(func() client.Account { acc, _ := lookup(); return acc })
-	if initAcc.State == client.AccountActive && !initAcc.NeedsLogin {
+	canCheckSub := func(acc client.Account) bool {
+		return acc.State == client.AccountActive && !acc.NeedsLogin
+	}
+	if canCheckSub(initAcc) {
 		ui.Current().Post(func() {
 			s.EnsureAccountSubscription(id, false)
 		})
 	}
+	ui.Watch(func() bool {
+		acc, _ := lookup()
+		return canCheckSub(acc)
+	}, func(ready, wasReady bool) {
+		if ready && !wasReady {
+			s.EnsureAccountSubscription(id, false)
+		}
+	})
 	syncSig := ui.NewSignal(initAcc.LibrarySync)
 	appleSig := ui.NewSignal(initAcc.AppleLibrary)
 	ui.Watch(func() [2]bool {
