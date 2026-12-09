@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"amdl/internal/config"
+	amcore "github.com/SyngUp/amcore-hiro-go"
 )
 
 type catalogProxyContextKey struct{}
@@ -63,7 +64,7 @@ func NewProxyHTTPClient(maxParallel int, proxyURL func() string) *http.Client {
 	transport.MaxIdleConns = max(64, maxParallel*4)
 	transport.MaxIdleConnsPerHost = max(16, maxParallel*2)
 	transport.IdleConnTimeout = 90 * time.Second
-	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	transport.TLSClientConfig = amcore.WithAppleRootCAs(&tls.Config{MinVersion: tls.VersionTLS12})
 	return &http.Client{
 		Timeout:   30 * time.Second,
 		Transport: newCatalogTransport(transport, proxyURL),

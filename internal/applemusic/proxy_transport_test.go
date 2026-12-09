@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/SyngUp/amcore-hiro-go/account"
 )
 
 func TestCatalogTransportRoutesThroughHTTPProxyAndHotSwaps(t *testing.T) {
@@ -225,5 +227,18 @@ func TestSanitizeProxyErrorRedactsPasswordAndPreservesChain(t *testing.T) {
 	}
 	if !errors.Is(got, sentinel) {
 		t.Fatalf("sanitizeProxyError broke errors.Is chain: %v", got)
+	}
+}
+
+func TestNewProxyHTTPClientTrustsAppleRootCAs(t *testing.T) {
+	t.Parallel()
+
+	client := NewProxyHTTPClient(4, nil)
+	ct, ok := client.Transport.(*catalogTransport)
+	if !ok || ct.transport == nil || ct.transport.TLSClientConfig == nil {
+		t.Fatalf("expected *catalogTransport with configured TLSClientConfig")
+	}
+	if ct.transport.TLSClientConfig.RootCAs != account.SystemAndAppleRootCAs() {
+		t.Fatalf("NewProxyHTTPClient RootCAs does not include embedded Apple Root CAs")
 	}
 }
