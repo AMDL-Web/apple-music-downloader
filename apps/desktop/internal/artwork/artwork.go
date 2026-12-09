@@ -106,11 +106,13 @@ type Cache struct {
 	entries map[coverKey]*entry
 	// queue are the covers waiting for a slot, in the order asked for;
 	// running counts the ones loading; pumpQueued says a pump waits for the
-	// end of the frame (Get), pumpNext that the next frame's end pumps, and
-	// waiting that a loading cover is to be no longer shown (pump).
-	queue                         []coverKey
-	running                       int
-	pumpQueued, pumpNext, waiting bool
+	// end of the frame, and waiting that a loading Get-only cover is to be
+	// no longer shown (pump). paused suspends new fetches while the window
+	// is hidden without losing active holds.
+	queue               []coverKey
+	running             int
+	pumpQueued, waiting bool
+	paused              bool
 	// parts are the downloads that gave up, by the picture's key (keyOf),
 	// partBytes what they hold; fetches running beside each other share
 	// them under partMu.
@@ -121,12 +123,13 @@ type Cache struct {
 	// keepBytes but in tests.
 	bytes, keep int
 	// lastGet is the last Get, in the window's last frame; sweepQueued
-	// says a sweep waits for the end of the frame (Get).
+	// says a sweep waits for the end of the frame.
 	lastGet     time.Time
 	sweepQueued bool
 	swept       time.Time
-	// now is time.Now but in tests.
-	now func() time.Time
+	// now is time.Now and after wraps time.AfterFunc, overridable in tests.
+	now   func() time.Time
+	after func(time.Duration, func()) func()
 }
 
 // coverKey names a cover by its URL template's key (keyOf) and size: Get,
@@ -141,19 +144,61 @@ type entry struct {
 	// a fetch reads (keyOf).
 	src string
 	img ui.ImageSource
+	// sig notifies retained Hold subscribers when img changes, created
+	// lazily on Hold so Get-only callers do not touch the reactive graph.
+	sig *ui.Signal[ui.ImageSource]
+	// holders counts mounted views currently retaining this entry via Hold.
+	holders int
 	// bytes is what img takes decoded.
 	bytes int
-	used  time.Time
+	// used is LRU recency (updated by Get, Hold, and release). lastGet is
+	// updated only by frame-polling Get so released holds immediately stop
+	// counting as shown while keeping LRU recency for sweep.
+	used    time.Time
+	lastGet time.Time
 	// loading is set while the cover waits in the queue or loads; running
-	// while it loads, which cancel stops. pixelsReleased is set once the
-	// offscreen bitmap dropped its CPU RGBA buffer via ReleasePixels while
-	// keeping its compressed backing bytes and GPU texture.
+	// while it loads, which cancel stops. gen distinguishes in-flight
+	// fetches across Pause/ReleaseDecoded/Resume cycles. pixelsReleased is
+	// set once the offscreen bitmap dropped its CPU RGBA buffer via
+	// ReleasePixels while keeping its compressed backing bytes and GPU texture.
 	loading, running bool
 	pixelsReleased   bool
+	gen              uint64
 	cancel           context.CancelFunc
 	// failures counts the loads that failed in a row, the last at failedAt.
-	failures int
-	failedAt time.Time
+	// stopRetry cancels a pending retained-mode retry timer; retryGen guards
+	// stale timer callbacks.
+	failures  int
+	failedAt  time.Time
+	retryGen  uint64
+	stopRetry func()
+}
+
+func (e *entry) signal() *ui.Signal[ui.ImageSource] {
+	if e.sig == nil {
+		e.sig = ui.NewSignal[ui.ImageSource](e.img)
+	}
+	return e.sig
+}
+
+func (e *entry) setImage(img ui.ImageSource) {
+	e.img = img
+	if e.sig != nil {
+		e.sig.Set(img)
+	}
+}
+
+func (e *entry) clearRetry() {
+	e.retryGen++
+	if e.stopRetry != nil {
+		e.stopRetry()
+		e.stopRetry = nil
+	}
+}
+
+func defaultAfter(d time.Duration, fn func()) func() {
+	t := time.AfterFunc(d, fn)
+	return func() { _ = t.Stop() }
 }
 
 // New returns a cache that hands decoded covers to the UI thread with post,
@@ -174,7 +219,30 @@ func NewWith(post func(func()), rt http.RoundTripper) *Cache {
 		entries: map[coverKey]*entry{},
 		keep:    keepBytes,
 		now:     time.Now,
+		after:   defaultAfter,
 	}
+}
+
+// SetAfter replaces the timer scheduler (default time.AfterFunc), for tests.
+func (c *Cache) SetAfter(fn func(time.Duration, func()) func()) {
+	if fn == nil {
+		c.after = defaultAfter
+		return
+	}
+	c.after = fn
+}
+
+// Key returns the deduplicated cache identity (normalized URL key and rounded
+// pixel bucket) for template at px pixels. Presigned URLs with rotating
+// signatures map to the same key; templates without {w} use bucket 0.
+func Key(template string, px int) (string, int) {
+	if template == "" {
+		return "", 0
+	}
+	if strings.Contains(template, "{w}") {
+		return keyOf(template), bucket(px)
+	}
+	return keyOf(template), 0
 }
 
 // URL fills an artwork URL template, whose {w}x{h} and {f} placeholders the
@@ -185,56 +253,153 @@ func URL(template string, px int) string {
 	return strings.NewReplacer("{w}", n, "{h}", n, "{f}", "jpg").Replace(template)
 }
 
-// Get returns the cover at template sized to px pixels, or nil while it
-// loads or when it cannot be had; the view redraws once it arrives. Sizes
-// round up to a few steps so one cover is not fetched at every size a
-// layout passes through.
-func (c *Cache) Get(template string, px int) ui.ImageSource {
-	if template == "" {
+// Peek returns the already-decoded cover for template at px pixels, or nil
+// when not decoded in RAM. It never starts a fetch or mutates cache state.
+func (c *Cache) Peek(template string, px int) ui.ImageSource {
+	k, b := Key(template, px)
+	if k == "" {
 		return nil
 	}
-	key := coverKey{keyOf(template), 0}
-	// A URL without a size, as a private playlist's, is the one picture
-	// whatever size it shows at.
-	if strings.Contains(template, "{w}") {
-		key.px = bucket(px)
+	if e := c.entries[coverKey{k, b}]; e != nil {
+		return e.img
 	}
+	return nil
+}
+
+// Hold retains the cover for template at px pixels for a mounted retained view,
+// returning a per-entry Signal that receives the decoded ImageSource without a
+// global UI redraw and an idempotent release function to call on unmount.
+func (c *Cache) Hold(template string, px int) (*ui.Signal[ui.ImageSource], func()) {
+	k, b := Key(template, px)
+	if k == "" {
+		return nil, nil
+	}
+	key := coverKey{k, b}
 	now := c.now()
 	e := c.entries[key]
 	if e == nil {
 		e = &entry{}
 		c.entries[key] = e
 	}
-	e.used, e.src, e.pixelsReleased, c.lastGet = now, template, false, now
-	if e.img == nil && !e.loading && (e.failures == 0 || now.Sub(e.failedAt) >= retryWait(e.failures)) {
-		e.loading = true
-		if c.running < slots {
-			c.start(key, e)
-		} else {
-			c.queue = append(c.queue, key)
-			c.pumpNext = true
+	e.holders++
+	e.used, e.src, e.pixelsReleased = now, template, false
+	sig := e.signal()
+	if !c.paused {
+		c.ensureLoaded(key, e, now)
+	}
+	c.maybeScheduleSweep(now)
+
+	released := false
+	return sig, func() {
+		if released {
+			return
 		}
+		released = true
+		if e.holders > 0 {
+			e.holders--
+		}
+		t := c.now()
+		e.used = t
+		if e.holders == 0 {
+			e.clearRetry()
+			if len(c.queue) > 0 && (e.running || e.loading) {
+				c.schedulePump()
+			}
+		}
+		c.maybeScheduleSweep(t)
 	}
-	if c.pumpNext && !c.pumpQueued {
-		// After the frame, once every cover it shows has been asked for.
-		// The covers it queues are still loading in the next, which queues
-		// none of them again: one pump, not a loop.
-		c.pumpNext, c.pumpQueued = false, true
-		c.post(c.pump)
+}
+
+// Get returns the cover at template sized to px pixels, or nil while it
+// loads or when it cannot be had; the view redraws once it arrives. Sizes
+// round up to a few steps so one cover is not fetched at every size a
+// layout passes through.
+func (c *Cache) Get(template string, px int) ui.ImageSource {
+	k, b := Key(template, px)
+	if k == "" {
+		return nil
 	}
+	key := coverKey{k, b}
+	now := c.now()
+	e := c.entries[key]
+	if e == nil {
+		e = &entry{}
+		c.entries[key] = e
+	}
+	e.used, e.lastGet, e.src, e.pixelsReleased, c.lastGet = now, now, template, false, now
+	if !c.paused {
+		c.ensureLoaded(key, e, now)
+	}
+	c.maybeScheduleSweep(now)
+	return e.img
+}
+
+func (c *Cache) ensureLoaded(key coverKey, e *entry, now time.Time) {
+	if e.img != nil || e.loading {
+		return
+	}
+	if e.failures == 0 || now.Sub(e.failedAt) >= retryWait(e.failures) {
+		c.startOrQueue(key, e)
+		return
+	}
+	if e.holders > 0 && e.stopRetry == nil {
+		c.scheduleRetry(key, e, retryWait(e.failures)-now.Sub(e.failedAt))
+	}
+}
+
+func (c *Cache) startOrQueue(key coverKey, e *entry) {
+	if c.paused || e.img != nil || e.loading {
+		return
+	}
+	e.clearRetry()
+	e.loading = true
+	if c.running < slots {
+		c.start(key, e)
+	} else {
+		c.queue = append(c.queue, key)
+		c.schedulePump()
+	}
+}
+
+func (c *Cache) schedulePump() {
+	if c.pumpQueued || c.paused {
+		return
+	}
+	c.pumpQueued = true
+	c.post(c.pump)
+}
+
+func (c *Cache) scheduleRetry(key coverKey, e *entry, d time.Duration) {
+	e.clearRetry()
+	rgen := e.retryGen
+	e.stopRetry = c.after(d, func() {
+		c.post(func() {
+			if c.entries[key] != e || e.retryGen != rgen {
+				return
+			}
+			e.stopRetry = nil
+			if c.paused || e.holders == 0 || e.img != nil || e.loading {
+				return
+			}
+			e.used = c.now()
+			c.startOrQueue(key, e)
+		})
+	})
+}
+
+func (c *Cache) maybeScheduleSweep(now time.Time) {
 	if c.swept.IsZero() {
 		// Nothing to sweep yet: the first sweep falls due a while on.
 		c.swept = now
+		return
 	}
 	if now.Sub(c.swept) > sweepEvery && !c.sweepQueued {
-		// After the frame, once every cover it shows has been asked for.
 		c.sweepQueued = true
 		c.post(func() {
 			c.sweepQueued = false
 			c.sweep(c.now())
 		})
 	}
-	return e.img
 }
 
 // retryWait is how long a cover waits after its nth failure in a row.
@@ -251,27 +416,35 @@ func bucket(px int) int {
 	return 1200
 }
 
-// shown reports whether the window's last frame asked for e.
-func (c *Cache) shown(e *entry) bool { return !e.used.Before(c.lastGet.Add(-lastFrame)) }
+// shown reports whether e is currently retained via Hold or was asked for by
+// the window's last Get frame.
+func (c *Cache) shown(e *entry) bool {
+	if e.holders > 0 {
+		return true
+	}
+	return !e.lastGet.IsZero() && !e.lastGet.Before(c.lastGet.Add(-lastFrame))
+}
 
 // start loads the cover of e in a slot.
 func (c *Cache) start(key coverKey, e *entry) {
 	ctx, cancel := context.WithCancel(context.Background())
 	c.running++
+	e.gen++
+	gen := e.gen
 	e.running, e.cancel = true, cancel
-	go c.fetch(ctx, cancel, key, e.src)
+	go c.fetch(ctx, cancel, key, e.src, gen)
 }
 
-// pump runs after a frame that queued covers: the ones that frame no longer
-// asked for leave the queue, and each loading cover it no longer shows,
-// the one shown longest ago first, gives its slot to one it does, as long
-// as one waits. A loading cover the frame did not ask for, which a stalled
-// request may hold for its whole timeout, is no longer shown lastFrame
-// after it was last asked for: pump looks again then, and the frame its
-// post draws asks for what the window shows; a window that draws no frame,
-// as a hidden one, is not looked at again.
+// pump runs after covers are queued or released: unshown covers leave the
+// queue, and each loading cover no longer shown, the one shown longest ago
+// first, gives its slot to one that is, as long as one waits. For frame-polled
+// Get covers (holders == 0), a loading cover becomes unshown lastFrame after
+// its last Get and pump looks again then.
 func (c *Cache) pump() {
 	c.pumpQueued = false
+	if c.paused {
+		return
+	}
 	c.dropUnshown()
 	var stale []*entry
 	for _, e := range c.entries {
@@ -295,20 +468,22 @@ func (c *Cache) pump() {
 		}
 	}
 	for _, e := range c.entries {
-		if e.running && e.cancel != nil && e.used.Before(last.Add(-sameFrame)) && (soonest.IsZero() || e.used.Before(soonest)) {
-			soonest = e.used
+		if e.holders == 0 && e.running && e.cancel != nil && !e.lastGet.IsZero() && e.lastGet.Before(last.Add(-sameFrame)) && (soonest.IsZero() || e.lastGet.Before(soonest)) {
+			soonest = e.lastGet
 		}
 	}
 	if !soonest.IsZero() {
 		c.waiting = true
-		time.AfterFunc(max(soonest.Add(lastFrame).Sub(c.lastGet), 0)+time.Millisecond, func() {
-			// The frame this post draws pumps at its end (Get).
-			c.post(func() { c.waiting, c.pumpNext = false, true })
+		c.after(max(soonest.Add(lastFrame).Sub(c.lastGet), 0)+time.Millisecond, func() {
+			c.post(func() {
+				c.waiting = false
+				c.pump()
+			})
 		})
 	}
 }
 
-// dropUnshown takes out of the queue the covers the last frame did not ask
+// dropUnshown takes out of the queue the covers no longer retained or asked
 // for; a view showing one again asks for it again.
 func (c *Cache) dropUnshown() {
 	c.queue = slices.DeleteFunc(c.queue, func(k coverKey) bool {
@@ -324,9 +499,12 @@ func (c *Cache) dropUnshown() {
 	})
 }
 
-// next starts the queued covers the last frame asked for while slots are
-// free, the ones asked for last first.
+// next starts the queued covers while slots are free, the ones asked for last
+// first.
 func (c *Cache) next() {
+	if c.paused {
+		return
+	}
 	c.dropUnshown()
 	for c.running < slots && len(c.queue) > 0 {
 		var last time.Time
@@ -342,7 +520,7 @@ func (c *Cache) next() {
 	}
 }
 
-func (c *Cache) fetch(ctx context.Context, cancel context.CancelFunc, key coverKey, template string) {
+func (c *Cache) fetch(ctx context.Context, cancel context.CancelFunc, key coverKey, template string, gen uint64) {
 	url := URL(template, key.px)
 	img, status, err := c.loadSized(ctx, template, key.px)
 	cancel()
@@ -350,13 +528,17 @@ func (c *Cache) fetch(ctx context.Context, cancel context.CancelFunc, key coverK
 		c.running--
 		defer c.next()
 		e := c.entries[key]
-		if e == nil {
+		if e == nil || e.gen != gen {
 			return
 		}
 		e.loading, e.running, e.cancel = false, false, nil
 		if errors.Is(err, context.Canceled) {
-			// Given up for a cover shown now (pump): asked for again, it
-			// loads again.
+			// If a retained view is still holding this cover and the cache is
+			// active, re-enqueue immediately rather than waiting for a frame Get.
+			if e.holders > 0 && !c.paused && e.img == nil {
+				e.loading = true
+				c.queue = append(c.queue, key)
+			}
 			return
 		}
 		if err != nil {
@@ -367,14 +549,24 @@ func (c *Cache) fetch(ctx context.Context, cancel context.CancelFunc, key coverK
 			} else {
 				slog.Debug("artwork fetch failed again", "url", url, "status", status, "failures", e.failures, "err", err)
 			}
-			// The view asks again only as it redraws: one is due then.
-			time.AfterFunc(retryWait(e.failures), func() { c.post(func() {}) })
+			if e.holders > 0 {
+				if !c.paused {
+					c.scheduleRetry(key, e, retryWait(e.failures))
+				}
+			} else {
+				// Legacy Get caller: wake the UI thread when retry is due.
+				c.after(retryWait(e.failures), func() { c.post(func() {}) })
+			}
 			return
 		}
-		e.img, e.failures, e.bytes, e.pixelsReleased = img, 0, decodedBytes(img), false
+		e.failures, e.bytes, e.pixelsReleased = 0, decodedBytes(img), false
+		e.setImage(img)
 		c.bytes += e.bytes
+		now := c.now()
 		if c.bytes > c.keep {
-			c.sweep(c.now())
+			c.sweep(now)
+		} else {
+			c.maybeScheduleSweep(now)
 		}
 	})
 }
@@ -581,20 +773,19 @@ func (c *Cache) download(ctx context.Context, url string) ([]byte, int, error) {
 	}
 }
 
-// sweep forgets covers that failed and are not asked for, then releases
+// sweep forgets covers that failed and are not held or asked for, then releases
 // the covers shown longest ago while the kept ones take more than keep,
-// none that the last frame drew. It runs between frames, never in Get,
-// where the covers a frame draws after it would not have been asked for
-// yet.
+// none that are currently held or that the last Get frame drew.
 func (c *Cache) sweep(now time.Time) {
 	c.swept = now
 	var old []coverKey
 	for k, e := range c.entries {
 		switch {
-		case e.loading:
+		case e.loading || e.holders > 0:
 		case e.img == nil && now.Sub(e.used) > failedRelease:
+			e.clearRetry()
 			delete(c.entries, k)
-		case e.img != nil && now.Sub(e.used) > shownLately && e.used.Before(c.lastGet.Add(-lastFrame)):
+		case e.img != nil && now.Sub(e.used) > shownLately && !c.shown(e):
 			// Drop CPU-side RGBA pixels for offscreen bitmaps while keeping
 			// their GPU textures and compressed backing data for fast return.
 			if !e.pixelsReleased {
@@ -614,21 +805,75 @@ func (c *Cache) sweep(now time.Time) {
 		if c.bytes <= c.keep {
 			break
 		}
-		c.bytes -= c.entries[k].bytes
+		e := c.entries[k]
+		c.bytes -= e.bytes
+		e.clearRetry()
 		delete(c.entries, k)
 	}
 }
 
-// ReleaseDecoded drops all decoded covers from RAM and cancels queued or
-// in-flight fetches, keeping the disk cache intact so reopening a hidden window
-// decodes from disk. Call on the UI thread (for example when hiding to tray).
-func (c *Cache) ReleaseDecoded() {
+// Pause stops in-flight and queued artwork fetches and prevents new fetches
+// from starting while the window is hidden. Active holds stay registered so
+// Resume can reload visible covers into their existing Signals.
+func (c *Cache) Pause() {
+	c.paused = true
 	c.queue = nil
-	c.pumpNext = false
-	for k, e := range c.entries {
+	for _, e := range c.entries {
+		e.clearRetry()
 		if e.cancel != nil {
 			e.cancel()
 			e.cancel = nil
+		}
+		if e.loading || e.running {
+			e.gen++
+			e.loading = false
+			e.running = false
+		}
+	}
+}
+
+// Resume lifts Pause and re-enqueues all actively held covers whose decoded
+// image is missing. Call on the UI thread when a hidden window becomes visible.
+func (c *Cache) Resume() {
+	c.paused = false
+	now := c.now()
+	for k, e := range c.entries {
+		if e.holders == 0 || e.img != nil || e.loading {
+			continue
+		}
+		if e.failures == 0 || now.Sub(e.failedAt) >= retryWait(e.failures) {
+			e.used = now
+			c.startOrQueue(k, e)
+		} else if e.stopRetry == nil {
+			c.scheduleRetry(k, e, retryWait(e.failures)-now.Sub(e.failedAt))
+		}
+	}
+	c.maybeScheduleSweep(now)
+}
+
+// ReleaseDecoded drops all decoded covers from RAM and cancels queued or
+// in-flight fetches, keeping the disk cache intact so reopening a hidden window
+// decodes from disk. Held entries keep their entry and reactive Signal (reset
+// to nil) so Resume delivers reloaded covers directly to mounted views.
+// Call on the UI thread (for example when hiding to tray).
+func (c *Cache) ReleaseDecoded() {
+	c.queue = nil
+	for k, e := range c.entries {
+		e.clearRetry()
+		if e.cancel != nil {
+			e.cancel()
+			e.cancel = nil
+		}
+		if e.holders > 0 {
+			e.gen++
+			e.loading = false
+			e.running = false
+			e.failures = 0
+			e.failedAt = time.Time{}
+			e.bytes = 0
+			e.pixelsReleased = false
+			e.setImage(nil)
+			continue
 		}
 		delete(c.entries, k)
 	}

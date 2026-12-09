@@ -48,7 +48,10 @@ func (a *App) hero(k *Ink, initial *store.Job, compact bool) {
 				}
 				pal := jobPalette(j, video != nil)
 				return widgets.Cover{
-					Image:       a.Art.Get(j.ArtworkURL, int(size*2)),
+					ArtTemplate: j.ArtworkURL,
+					ArtPx:       int(size * 2),
+					HoldArt:     a.holdArt,
+					ArtKey:      artKey,
 					Placeholder: pal.Bg,
 					Size:        size,
 					Radius:      radiusCover,

@@ -338,7 +338,7 @@ func TestHeldCoverSurvivesIdleSweepUntilReleased(t *testing.T) {
 
 	// Advance well past idleClose and run sweep: held player must stay open.
 	f.clock = f.clock.Add(idleClose + 2*time.Minute)
-	f.sweep(f.clock)
+	f.sweep(f.clock, true)
 	if isClosed(f.started()[0]) {
 		t.Fatal("held player was evicted while mounted")
 	}
@@ -358,7 +358,7 @@ func TestHeldCoverSurvivesIdleSweepUntilReleased(t *testing.T) {
 	// Releasing updates used timestamp; once idle past idleClose it closes cleanly.
 	release()
 	f.clock = f.clock.Add(idleClose + time.Second)
-	f.sweep(f.clock)
+	f.sweep(f.clock, true)
 	waitClosed(t, f.started()[0], "released idle player")
 }
 
@@ -612,5 +612,63 @@ func TestStartupTrimConcurrentGetStopAllAndClose(t *testing.T) {
 				t.Fatalf("round %d: leftover .part file %s after Close", round, e.Name())
 			}
 		}
+	}
+}
+
+// TestMotionReactiveSignalAndPauseResume verifies that motion.Cache notifies
+// mounted views via per-master reactive signals without a global Sync, and that
+// Pause prevents mounted views from immediately re-opening players while hidden
+// until Resume is called.
+func TestMotionReactiveSignalAndPauseResume(t *testing.T) {
+	t.Parallel()
+	h, f := newHLS(t, fakeMedia), newFakes(t)
+	m := h.master("reactive")
+
+	var got *ui.VideoPlayer
+	runs := 0
+	tt := ui.NewTester(func() {
+		ui.Effect(func() {
+			runs++
+			got = f.Get(m, 512)
+		})
+	}, 16, 16)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+	if got != nil || runs != 1 {
+		t.Fatalf("initial mount: got=%v runs=%d, want nil, 1", got, runs)
+	}
+
+	// Settle background fetch: per-master signal wakes the Effect automatically.
+	f.settle(t)
+	tt.Frame()
+	if got == nil {
+		t.Fatal("Effect did not wake with opened VideoPlayer without manual Sync")
+	}
+	if runs < 2 {
+		t.Errorf("expected reactive wake on load, runs=%d", runs)
+	}
+	first := got
+
+	// Pause closes player and wakes the Effect to see nil without starting a new load.
+	f.Pause()
+	tt.Frame()
+	if got != nil {
+		t.Fatal("after Pause, Effect still sees non-nil player")
+	}
+	waitClosed(t, f.started()[0], "paused player")
+	select {
+	case fn := <-f.posted:
+		fn()
+		t.Fatal("paused cache started a new fetch for a mounted view")
+	case <-time.After(20 * time.Millisecond):
+	}
+
+	// Resume wakes the Effect, which kicks off reload from disk cache.
+	f.Resume()
+	tt.Frame()
+	f.settle(t)
+	tt.Frame()
+	if got == nil || got == first {
+		t.Fatalf("after Resume, expected a fresh player, got=%p first=%p", got, first)
 	}
 }

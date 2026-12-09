@@ -425,7 +425,16 @@ func (a *App) panelNow(k *Ink, initial *store.Job, closing *bool) {
 			_ = a.sig.rev.Get()
 			j := curJob()
 			p := jobPalette(j, false)
-			return widgets.Cover{Image: a.Art.Get(j.ArtworkURL, 112), Placeholder: p.Bg, Size: 56, Radius: radiusInner, Color: 1}
+			return widgets.Cover{
+				ArtTemplate: j.ArtworkURL,
+				ArtPx:       112,
+				HoldArt:     a.holdArt,
+				ArtKey:      artKey,
+				Placeholder: p.Bg,
+				Size:        56,
+				Radius:      radiusInner,
+				Color:       1,
+			}
 		})
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(5)).Children(func() {
 			ui.Text(func() string {
@@ -469,7 +478,17 @@ func (a *App) panelMini(k *Ink, initial *store.Job) {
 			if j.Status == domain.JobQueued {
 				color, dim = 0, 0.2
 			}
-			return widgets.Cover{Image: a.Art.Get(j.ArtworkURL, 64), Placeholder: pal.Bg, Size: 32, Radius: radiusInner, Color: color, Dim: dim}
+			return widgets.Cover{
+				ArtTemplate: j.ArtworkURL,
+				ArtPx:       64,
+				HoldArt:     a.holdArt,
+				ArtKey:      artKey,
+				Placeholder: pal.Bg,
+				Size:        32,
+				Radius:      radiusInner,
+				Color:       color,
+				Dim:         dim,
+			}
 		})
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 			ui.Text(func() string {

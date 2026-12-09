@@ -95,7 +95,10 @@ func (a *App) linkCard(k *Ink, l *store.Link, width func() float32) {
 						lk := l.Lookup
 						pal := ParsePalette(lk.ArtworkBgColor, lk.ArtworkTextColor1, lk.ArtworkTextColor2, lk.ArtworkTextColor3, lk.ArtworkTextColor4)
 						return widgets.Cover{
-							Image:       a.Art.Get(lk.ArtworkURL, 128),
+							ArtTemplate: lk.ArtworkURL,
+							ArtPx:       128,
+							HoldArt:     a.holdArt,
+							ArtKey:      artKey,
 							Placeholder: pal.Bg,
 							Size:        64,
 							Radius:      radiusControl,
@@ -452,7 +455,10 @@ func (a *App) dock(k *Ink, width func() float32) {
 							}
 							pal := ParsePalette(bg, "", "", "", "")
 							return widgets.Cover{
-								Image:       a.Art.Get(artURL, 72),
+								ArtTemplate: artURL,
+								ArtPx:       72,
+								HoldArt:     a.holdArt,
+								ArtKey:      artKey,
 								Placeholder: pal.Bg,
 								Size:        36,
 								Radius:      radiusControl,

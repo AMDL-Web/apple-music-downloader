@@ -69,6 +69,11 @@ func parseShotScale(v float64, explicit bool) (float32, error) {
 
 // headlessLoop owns the single UI goroutine and ui.Tester for -headless -shots,
 // driving real backend/store/artwork callbacks without opening any OS window.
+type headlessTask struct {
+	fn   func()
+	sync bool
+}
+
 type headlessLoop struct {
 	w, h     int
 	scale    float32
@@ -77,7 +82,7 @@ type headlessLoop struct {
 	dirty    bool
 	lastWall time.Time
 
-	queue    chan func()
+	queue    chan headlessTask
 	stop     chan struct{}
 	done     chan struct{}
 	stopOnce sync.Once
@@ -88,7 +93,7 @@ func newHeadlessLoop(w, h int, scale float32) *headlessLoop {
 		w:     w,
 		h:     h,
 		scale: scale,
-		queue: make(chan func(), 4096),
+		queue: make(chan headlessTask, 4096),
 		stop:  make(chan struct{}),
 		done:  make(chan struct{}),
 	}
@@ -96,7 +101,16 @@ func newHeadlessLoop(w, h int, scale float32) *headlessLoop {
 
 func (h *headlessLoop) tryPost(fn func()) bool {
 	select {
-	case h.queue <- fn:
+	case h.queue <- headlessTask{fn: fn, sync: true}:
+		return true
+	case <-h.done:
+		return false
+	}
+}
+
+func (h *headlessLoop) tryPostNoSync(fn func()) bool {
+	select {
+	case h.queue <- headlessTask{fn: fn, sync: false}:
 		return true
 	case <-h.done:
 		return false
@@ -111,7 +125,7 @@ func (h *headlessLoop) do(fn func()) bool {
 		fn()
 	}
 	select {
-	case h.queue <- wrapped:
+	case h.queue <- headlessTask{fn: wrapped, sync: true}:
 	case <-h.done:
 		return false
 	}
@@ -209,9 +223,11 @@ func (h *headlessLoop) run(a *App, onStart func()) {
 	drain := func() {
 		for {
 			select {
-			case fn := <-h.queue:
-				fn()
-				a.view.Sync()
+			case item := <-h.queue:
+				item.fn()
+				if item.sync {
+					a.view.Sync()
+				}
 				h.dirty = true
 			default:
 				return
@@ -224,9 +240,11 @@ func (h *headlessLoop) run(a *App, onStart func()) {
 		case <-h.stop:
 			close(h.done)
 			return
-		case fn := <-h.queue:
-			fn()
-			a.view.Sync()
+		case item := <-h.queue:
+			item.fn()
+			if item.sync {
+				a.view.Sync()
+			}
 			h.dirty = true
 			drain()
 		case <-ticker.C:

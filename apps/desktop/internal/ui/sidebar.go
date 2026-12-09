@@ -507,7 +507,16 @@ func (a *App) nowCard(k *Ink, j *store.Job) {
 				cur = j
 			}
 			p := jobPalette(cur, false)
-			return widgets.Cover{Image: a.Art.Get(cur.ArtworkURL, 80), Placeholder: p.Bg, Size: 40, Radius: radiusInner, Color: 1}
+			return widgets.Cover{
+				ArtTemplate: cur.ArtworkURL,
+				ArtPx:       80,
+				HoldArt:     a.holdArt,
+				ArtKey:      artKey,
+				Placeholder: p.Bg,
+				Size:        40,
+				Radius:      radiusInner,
+				Color:       1,
+			}
 		})
 		a.flySourceCoverShown(cover, "now:"+j.ID, radiusInner)
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {

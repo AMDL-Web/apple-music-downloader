@@ -709,12 +709,11 @@ func (a *App) artistFlyDest(el ui.Element) {
 	}))
 }
 
-func (a *App) artistAvatarImage(h client.SearchHit) ui.ImageSource {
-	img := a.Art.Get(h.ArtworkURL, 192)
-	if img == nil && a.artistFly.srcPx > 0 {
-		img = a.Art.Get(h.ArtworkURL, a.artistFly.srcPx)
+func (a *App) artistAvatarFallback(h client.SearchHit) ui.ImageSource {
+	if a.artistFly.srcPx > 0 {
+		return a.peekArt(h.ArtworkURL, a.artistFly.srcPx)
 	}
-	return img
+	return nil
 }
 
 func (a *App) artistFlyOverlay(_ ui.Element) {
@@ -740,7 +739,11 @@ func (a *App) artistFlyOverlay(_ ui.Element) {
 						h = f.leaving.Artist
 					}
 					return widgets.Cover{
-						Image:       a.artistAvatarImage(h),
+						ArtTemplate: h.ArtworkURL,
+						ArtPx:       192,
+						HoldArt:     a.holdArt,
+						ArtKey:      artKey,
+						Image:       a.artistAvatarFallback(h),
 						Placeholder: hitPalette(h).Bg,
 						Size:        f.dst.W,
 						Radius:      radiusFull,

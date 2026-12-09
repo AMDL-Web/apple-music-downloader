@@ -333,7 +333,10 @@ func (a *App) albumScreen(k *Ink, _ float32) {
 					video := a.motionPlayer(master)
 					tone, dim, shadow, border, jump := a.flyCover()
 					return widgets.Cover{
-						Image:       a.Art.Get(artwork, 512),
+						ArtTemplate: artwork,
+						ArtPx:       512,
+						HoldArt:     a.holdArt,
+						ArtKey:      artKey,
 						Placeholder: a.pagePalette().Bg,
 						Size:        size,
 						Radius:      radiusCover,

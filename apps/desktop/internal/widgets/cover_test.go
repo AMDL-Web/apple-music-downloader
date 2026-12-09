@@ -207,3 +207,125 @@ func TestShowCoverPlaceAllowsNegativeOffsets(t *testing.T) {
 		t.Fatalf("expected white background at unplaced slot corner (145,185), got %v", c)
 	}
 }
+
+func solidBitmap(c color.RGBA) ui.ImageSource {
+	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	for y := range 8 {
+		for x := range 8 {
+			img.Set(x, y, c)
+		}
+	}
+	return ui.NewBitmap(img)
+}
+
+// TestShowCoverPresignedRotationAvoidsHoldChurn verifies that rotating a
+// presigned URL signature whose ArtKey stays identical does not release or
+// re-acquire the HoldArt registration.
+func TestShowCoverPresignedRotationAvoidsHoldChurn(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	urlSig := ui.NewSignal("https://cdn.test/pl/image?X-Amz-Signature=aaaa")
+	artSig := ui.NewSignal[ui.ImageSource](solidBitmap(color.RGBA{220, 20, 20, 255}))
+	holdCalls, releaseCalls := 0, 0
+	tt := ui.NewTester(func() {
+		ShowCover(func() Cover {
+			return Cover{
+				ArtTemplate: urlSig.Get(),
+				ArtPx:       128,
+				HoldArt: func(string, int) (*ui.Signal[ui.ImageSource], func()) {
+					holdCalls++
+					return artSig, func() { releaseCalls++ }
+				},
+				ArtKey: func(tpl string, px int) (string, int) {
+					return "https://cdn.test/pl/image", 0
+				},
+				Placeholder: style.RGB(0, 0, 255),
+				Size:        40,
+				Color:       1,
+			}
+		})
+	}, 40, 40)
+	tt.SetScale(1)
+	tt.Frame()
+	if holdCalls != 1 || releaseCalls != 0 {
+		t.Fatalf("initial mount: holdCalls=%d releaseCalls=%d, want 1, 0", holdCalls, releaseCalls)
+	}
+
+	urlSig.Set("https://cdn.test/pl/image?X-Amz-Signature=bbbb")
+	tt.Frame()
+	if holdCalls != 1 || releaseCalls != 0 {
+		t.Fatalf("after presigned rotation: holdCalls=%d releaseCalls=%d, want 1, 0", holdCalls, releaseCalls)
+	}
+
+	tt.Close()
+	if releaseCalls != 1 {
+		t.Fatalf("after unmount: releaseCalls=%d, want 1", releaseCalls)
+	}
+}
+
+// TestShowCoverCrossBucketResizeAvoidsPlaceholderFlash verifies that resizing a
+// cover across artwork pixel buckets keeps the previously decoded bucket visible
+// until the larger bucket finishes decoding (zero placeholder flash).
+func TestShowCoverCrossBucketResizeAvoidsPlaceholderFlash(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	pxSig := ui.NewSignal(100)
+	sig128 := ui.NewSignal[ui.ImageSource](solidBitmap(color.RGBA{220, 30, 30, 255}))
+	sig512 := ui.NewSignal[ui.ImageSource](nil)
+	released := map[int]int{}
+
+	tt := ui.NewTester(func() {
+		ShowCover(func() Cover {
+			px := pxSig.Get()
+			return Cover{
+				ArtTemplate: "https://cdn.test/alb/{w}x{h}bb.jpg",
+				ArtPx:       px,
+				HoldArt: func(_ string, p int) (*ui.Signal[ui.ImageSource], func()) {
+					if p <= 128 {
+						return sig128, func() { released[128]++ }
+					}
+					return sig512, func() { released[512]++ }
+				},
+				ArtKey: func(tpl string, p int) (string, int) {
+					if p <= 128 {
+						return tpl, 128
+					}
+					return tpl, 512
+				},
+				Placeholder: style.RGB(20, 40, 220),
+				Size:        40,
+				Color:       1,
+			}
+		})
+	}, 40, 40)
+	tt.SetScale(1)
+	tt.Frame()
+
+	// Initial 128px red image shows.
+	if c := tt.Image().RGBAAt(20, 20); c.R < 180 || c.B > 80 {
+		t.Fatalf("initial 128px pixel = %v, want red", c)
+	}
+
+	// Cross-bucket resize to 512px while sig512 is still nil: must keep red,
+	// never flashing the blue placeholder.
+	pxSig.Set(400)
+	tt.Frame()
+	if c := tt.Image().RGBAAt(20, 20); c.R < 180 || c.B > 80 {
+		t.Fatalf("during 512px load pixel = %v, flashed placeholder instead of retaining 128px image", c)
+	}
+	if released[128] != 1 {
+		t.Errorf("expected 128px hold to be released once after 512px acquired, got %d", released[128])
+	}
+
+	// Once 512px resolves with green, cover updates to green.
+	sig512.Set(solidBitmap(color.RGBA{30, 210, 40, 255}))
+	tt.Frame()
+	if c := tt.Image().RGBAAt(20, 20); c.G < 180 || c.R > 80 {
+		t.Fatalf("after 512px resolve pixel = %v, want green", c)
+	}
+
+	tt.Close()
+	if released[512] != 1 {
+		t.Errorf("expected 512px hold to be released on unmount, got %d", released[512])
+	}
+}

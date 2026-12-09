@@ -48,9 +48,11 @@ type Cache struct {
 	log  *slog.Logger
 
 	entries     map[key]*entry
+	masters     map[string]*ui.Signal[uint64]
 	slots       chan struct{}
 	sweepAt     bool
 	closed      bool
+	paused      bool
 	unsupported bool
 	// stop ends the fetches and opens under way, which loads counts: Close
 	// waits for them so nothing writes into dir once it returns.
@@ -90,6 +92,7 @@ func New(post func(func()), dir string, log *slog.Logger) *Cache {
 		post: post, dir: dir, log: log,
 		http:     &http.Client{Transport: netproxy.Transport(), Timeout: time.Minute},
 		entries:  map[key]*entry{},
+		masters:  map[string]*ui.Signal[uint64]{},
 		slots:    make(chan struct{}, 2),
 		now:      time.Now,
 		openFile: video.Open,
@@ -124,6 +127,29 @@ func (c *Cache) Close() {
 		e.holders = 0
 		delete(c.entries, k)
 	}
+	c.bumpAllMasters()
+	clear(c.masters)
+}
+
+func (c *Cache) masterSig(master string) *ui.Signal[uint64] {
+	sig := c.masters[master]
+	if sig == nil {
+		sig = ui.NewSignal[uint64](0)
+		c.masters[master] = sig
+	}
+	return sig
+}
+
+func (c *Cache) bumpMaster(master string) {
+	if sig := c.masters[master]; sig != nil {
+		sig.Set(sig.Peek() + 1)
+	}
+}
+
+func (c *Cache) bumpAllMasters() {
+	for _, sig := range c.masters {
+		sig.Set(sig.Peek() + 1)
+	}
 }
 
 // StopAll closes all active motion cover players and cancels in-flight loads
@@ -142,6 +168,27 @@ func (c *Cache) StopAll() {
 		e.holders = 0
 		delete(c.entries, k)
 	}
+	c.bumpAllMasters()
+}
+
+// Pause stops all active motion players and prevents mounted views from
+// immediately re-opening them while the window is hidden.
+func (c *Cache) Pause() {
+	if c.closed {
+		return
+	}
+	c.paused = true
+	c.StopAll()
+}
+
+// Resume lifts Pause and wakes mounted views subscribed to motion covers so
+// their players re-open from disk cache.
+func (c *Cache) Resume() {
+	if c.closed || !c.paused {
+		return
+	}
+	c.paused = false
+	c.bumpAllMasters()
 }
 
 // Hold marks p as actively mounted in a view so idleClose and maxPlayers
@@ -175,7 +222,7 @@ func (c *Cache) Hold(p *ui.VideoPlayer) func() {
 		now := c.now()
 		held.used = now
 		if !c.closed && held.holders == 0 && held.player != nil {
-			c.sweepUntracked(now)
+			c.sweepUntracked(now, false)
 		}
 	}
 }
@@ -198,8 +245,14 @@ func (c *Cache) Get(master string, px int) *ui.VideoPlayer {
 	if master == "" || c.closed || c.unsupported || runtime.GOOS == "js" || c.dir == "" {
 		return nil
 	}
+	// Subscribe reactive callers to this master URL so player arrival or
+	// Resume wakes only views showing this cover (no global Sync needed).
+	_ = c.masterSig(master).Get()
+	if c.paused {
+		return nil
+	}
 	now := c.now()
-	c.sweepUntracked(now)
+	c.sweepUntracked(now, false)
 	k := key{master, bucket(px)}
 	e := c.entries[k]
 	if e == nil {
@@ -249,9 +302,10 @@ func (c *Cache) Get(master string, px int) *ui.VideoPlayer {
 			default:
 				p.SetLoop(true).SetMuted(true)
 				e.player = p
+				c.bumpMaster(k.master)
 				// The view may have left while it opened: the sweep stops it
 				// in time even if nothing asks again.
-				c.sweep(c.now())
+				c.sweep(c.now(), true)
 			}
 		})
 	}()
@@ -261,6 +315,13 @@ func (c *Cache) Get(master string, px int) *ui.VideoPlayer {
 // Has reports whether a player of master has a decoded frame ready to show,
 // without asking for one.
 func (c *Cache) Has(master string) bool {
+	if master == "" || c.closed {
+		return false
+	}
+	_ = c.masterSig(master).Get()
+	if c.paused {
+		return false
+	}
 	for k, e := range c.entries {
 		if k.master == master && e.player != nil && e.player.Ready() && e.player.Err() == nil {
 			return true
@@ -273,8 +334,9 @@ func (c *Cache) Has(master string) bool {
 // for beyond maxPlayers. Actively held players (e.holders > 0) stay open until
 // released. While unheld players remain open it comes back by itself, for a
 // window that stopped drawing.
-func (c *Cache) sweep(now time.Time) {
+func (c *Cache) sweep(now time.Time, notify bool) {
 	var unheld []key
+	var changed []string
 	heldCount := 0
 	for k, e := range c.entries {
 		switch {
@@ -284,12 +346,14 @@ func (c *Cache) sweep(now time.Time) {
 			e.player.Close()
 			e.player = nil
 			e.failedAt = now
+			changed = append(changed, k.master)
 		case e.holders > 0 && e.player != nil:
 			e.used = now
 			heldCount++
 		case now.Sub(e.used) > idleClose:
 			if e.player != nil {
 				e.player.Close()
+				changed = append(changed, k.master)
 			}
 			delete(c.entries, k)
 		case e.player != nil:
@@ -300,7 +364,13 @@ func (c *Cache) sweep(now time.Time) {
 	keep := max(maxPlayers-heldCount, 0)
 	for _, k := range unheld[min(len(unheld), keep):] {
 		c.entries[k].player.Close()
+		changed = append(changed, k.master)
 		delete(c.entries, k)
+	}
+	if notify {
+		for _, m := range changed {
+			c.bumpMaster(m)
+		}
 	}
 	remaining := min(len(unheld), keep)
 	if remaining > 0 && !c.sweepAt {
@@ -309,16 +379,16 @@ func (c *Cache) sweep(now time.Time) {
 			c.post(func() {
 				c.sweepAt = false
 				if !c.closed {
-					c.sweepUntracked(c.now())
+					c.sweepUntracked(c.now(), true)
 				}
 			})
 		})
 	}
 }
 
-func (c *Cache) sweepUntracked(now time.Time) {
+func (c *Cache) sweepUntracked(now time.Time, notify bool) {
 	_ = ui.Untrack(func() struct{} {
-		c.sweep(now)
+		c.sweep(now, notify)
 		return struct{}{}
 	})
 }

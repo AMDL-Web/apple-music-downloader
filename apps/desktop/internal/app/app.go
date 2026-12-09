@@ -80,8 +80,9 @@ type App struct {
 
 	win *mygo.Window
 	// panel is the tray icon's open panel, or nil.
-	panel   *mygo.Window
-	store   *store.Store
+	panel      *mygo.Window
+	mainHidden bool
+	store      *store.Store
 	shell   *shell.Shell
 	updater *updater.Updater
 	view    *appui.App
@@ -183,13 +184,13 @@ func (a *App) initView() error {
 
 	a.store = store.New(a.post, nil)
 	a.store.SetQuietPost(a.postMaybe)
-	art := artwork.New(a.post).WithDisk(filepath.Join(dirs.Cache, "artwork"))
+	art := artwork.New(a.postNoSync).WithDisk(filepath.Join(dirs.Cache, "artwork"))
 	if a.demo != nil {
-		art = artwork.NewWith(a.post, a.demo.Transport())
+		art = artwork.NewWith(a.postNoSync, a.demo.Transport())
 	}
 	// Shots capture each screen as it settles, not on its way in.
 	a.view = &appui.App{Store: a.store, Art: art, Settings: a.settings, Dirs: dirs, Act: a, Theme: a.opts.Theme, Demo: a.demo != nil, PageMotion: a.opts.Shots == "", EdgeFades: true}
-	a.view.Motion = motion.New(a.post, filepath.Join(dirs.Cache, "motion"), a.log)
+	a.view.Motion = motion.New(a.postNoSync, filepath.Join(dirs.Cache, "motion"), a.log)
 	a.view.ScrollbarsAlways = scrollbarsAlways()
 	deps := setup.SystemDeps()
 	deps.Diagnose = func(ctx context.Context, address string) setup.Server {
@@ -299,19 +300,21 @@ func (a *App) ready() {
 	a.store.SetNotifier(a.shell)
 	a.win.OnClose(func(e *mygo.CloseEvent) {
 		// With a tray icon, closing the window keeps downloads and their
-		// notifications going; the tray's Quit ends the app. Release decoded
-		// artwork and stop motion video players while the window is hidden.
+		// notifications going; the tray's Quit ends the app. Pause and release
+		// decoded artwork (when the tray panel is closed) and pause motion
+		// video players while the window is hidden.
 		if !a.quitting && a.shell.HasTray() {
 			e.PreventDefault()
+			a.mainHidden = true
 			a.win.Hide()
 			if a.view != nil {
-				if a.view.Art != nil {
+				if a.view.Motion != nil {
+					a.view.Motion.Pause()
+				}
+				if a.panel == nil && a.view.Art != nil {
+					a.view.Art.Pause()
 					a.view.Art.ReleaseDecoded()
 				}
-				if a.view.Motion != nil {
-					a.view.Motion.StopAll()
-				}
-				a.view.Sync()
 			}
 		}
 	})
@@ -433,6 +436,21 @@ func (a *App) post(fn func()) {
 	_ = a.tryPost(fn)
 }
 
+// postNoSync runs fn on the UI thread inside the window's reactive batch
+// without calling a.view.Sync() or refreshing the tray shell. Used by
+// retained caches (artwork, motion) that update per-entry reactive signals.
+func (a *App) postNoSync(fn func()) {
+	if a.headless != nil {
+		_ = a.headless.tryPostNoSync(fn)
+		return
+	}
+	if a.win == nil {
+		mygo.RunOnMain(fn)
+		return
+	}
+	a.win.Update(fn)
+}
+
 // tryPost queues fn on the UI thread, refreshes what the shell shows, and
 // redraws the window. In headless mode it returns false once the UI loop has
 // exited.
@@ -507,6 +525,9 @@ func (a *App) togglePanel() {
 		a.showWindow()
 		return
 	}
+	if a.view != nil && a.view.Art != nil {
+		a.view.Art.Resume()
+	}
 	a.panel = mygo.NewFlyout(mygo.FlyoutOptions{
 		Tray:      tray,
 		Placement: mygo.PlacementBottom,
@@ -523,6 +544,10 @@ func (a *App) togglePanel() {
 	a.panel.OnClosed(func() {
 		a.panel = nil
 		a.view.PanelClosed()
+		if a.mainHidden && a.view != nil && a.view.Art != nil {
+			a.view.Art.Pause()
+			a.view.Art.ReleaseDecoded()
+		}
 	})
 }
 
@@ -530,12 +555,19 @@ func (a *App) showWindow() {
 	if a.win == nil {
 		return
 	}
+	a.mainHidden = false
 	if a.win.IsMinimized() {
 		a.win.Restore()
 	}
 	a.win.Show()
 	a.win.Focus()
 	if a.view != nil {
+		if a.view.Art != nil {
+			a.view.Art.Resume()
+		}
+		if a.view.Motion != nil {
+			a.view.Motion.Resume()
+		}
 		a.view.Sync()
 	}
 }

@@ -240,7 +240,10 @@ func (a *App) rowCover(k *Ink, read func() rowCoverState) ui.Element {
 				ground = k.Track
 			}
 			return widgets.Cover{
-				Image:       a.Art.Get(st.url, 88),
+				ArtTemplate: st.url,
+				ArtPx:       88,
+				HoldArt:     a.holdArt,
+				ArtKey:      artKey,
 				Placeholder: ground,
 				Size:        44,
 				Radius:      radiusInner,

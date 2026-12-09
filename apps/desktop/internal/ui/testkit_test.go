@@ -60,7 +60,7 @@ func threadAppOn(t *testing.T, s mode.Settings, c *client.Client, covers http.Ro
 	a.Store = store.New(post, nil)
 	a.Store.SetAfter(testkit.Soon)
 	if covers != nil {
-		a.Art = artwork.NewWith(post, covers)
+		a.Art = artwork.NewWith(th.Post, covers)
 	}
 	a.Store.Connect(c)
 	t.Cleanup(a.Store.Close)

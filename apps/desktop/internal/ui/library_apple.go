@@ -924,7 +924,10 @@ func (a *App) appleTile(k *Ink, kind string, it domain.AppleLibraryItem, size fl
 				cover := widgets.ShowCover(func() widgets.Cover {
 					cur := curItem()
 					return widgets.Cover{
-						Image:       a.Art.Get(cur.ArtworkURL, int(2*size)),
+						ArtTemplate: cur.ArtworkURL,
+						ArtPx:       int(2 * size),
+						HoldArt:     a.holdArt,
+						ArtKey:      artKey,
 						Placeholder: k.Track,
 						Size:        size,
 						Radius:      radiusCover,
@@ -1247,7 +1250,10 @@ func (a *App) appleRow(k *Ink, it domain.AppleLibraryItem) {
 			widgets.ShowCover(func() widgets.Cover {
 				cur := curItem()
 				return widgets.Cover{
-					Image:       a.Art.Get(cur.ArtworkURL, 80),
+					ArtTemplate: cur.ArtworkURL,
+					ArtPx:       80,
+					HoldArt:     a.holdArt,
+					ArtKey:      artKey,
 					Placeholder: k.Track,
 					Size:        40,
 					Radius:      radiusInner,

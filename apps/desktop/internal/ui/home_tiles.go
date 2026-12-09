@@ -228,7 +228,10 @@ func (a *App) hitTile(k *Ink, h client.SearchHit, key string, size func() float3
 					_ = a.sig.rev.Get()
 					sz := size()
 					return widgets.Cover{
-						Image:       a.Art.Get(h.ArtworkURL, int(2*sz)),
+						ArtTemplate: h.ArtworkURL,
+						ArtPx:       int(2 * sz),
+						HoldArt:     a.holdArt,
+						ArtKey:      artKey,
 						Placeholder: hitPalette(h).Bg,
 						Size:        sz,
 						Radius:      radius,
@@ -694,17 +697,17 @@ func (a *App) songCard(k *Ink, h client.SearchHit, key string, width func() floa
 		})
 		openBtn.Children(func() {
 			coverBorder := lightCoverBorder(k)
-			cover := widgets.ShowCover(func() widgets.Cover {
-				_ = a.sig.rev.Get()
-				return widgets.Cover{
-					Image:       a.Art.Get(h.ArtworkURL, 96),
-					Placeholder: hitPalette(h).Bg,
-					Size:        songHeight - 2*padTile,
-					Radius:      radiusControl,
-					Color:       1,
-					Border:      coverBorder,
-				}
-			})
+			cover := widgets.Cover{
+				ArtTemplate: h.ArtworkURL,
+				ArtPx:       96,
+				HoldArt:     a.holdArt,
+				ArtKey:      artKey,
+				Placeholder: hitPalette(h).Bg,
+				Size:        songHeight - 2*padTile,
+				Radius:      radiusControl,
+				Color:       1,
+				Border:      coverBorder,
+			}.Show()
 			a.flySourceCover(cover, "song:"+hk, radiusControl, 1, 0, 0, coverBorder)
 			ui.Column().Style(mygostyle.Grow(1), mygostyle.Shrink(1), mygostyle.MinWidth(0), mygostyle.Gap(3)).Children(func() {
 				ui.Row().Style(mygostyle.Gap(6), mygostyle.Align(mygostyle.Center)).Children(func() {

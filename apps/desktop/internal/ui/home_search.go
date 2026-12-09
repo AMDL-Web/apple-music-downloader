@@ -929,7 +929,11 @@ func (a *App) artistView(k *Ink, width func() float32) {
 				_ = a.sig.fly.Get()
 				h := currentArtist().Artist
 				return widgets.Cover{
-					Image:       a.artistAvatarImage(h),
+					ArtTemplate: h.ArtworkURL,
+					ArtPx:       192,
+					HoldArt:     a.holdArt,
+					ArtKey:      artKey,
+					Image:       a.artistAvatarFallback(h),
 					Placeholder: hitPalette(h).Bg,
 					Size:        96,
 					Radius:      radiusFull,

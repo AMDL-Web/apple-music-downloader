@@ -1,6 +1,33 @@
 package ui
 
-import "github.com/egoist/mygo/ui"
+import (
+	"github.com/egoist/mygo/ui"
+
+	"amdl/apps/desktop/internal/artwork"
+)
+
+// artKey normalizes artwork (template, px) to a deduplicated (key, bucket)
+// identity for widgets.Cover.
+var artKey = artwork.Key
+
+// holdArt retains a cover entry for a mounted widgets.Cover and returns its
+// per-entry ImageSource signal and idempotent release callback.
+func (a *App) holdArt(template string, px int) (*ui.Signal[ui.ImageSource], func()) {
+	if a.Art == nil {
+		return nil, nil
+	}
+	return a.Art.Hold(template, px)
+}
+
+// peekArt returns an already-decoded cover without starting a fetch or
+// mutating cache state (used as a flight fallback while the larger target size
+// decodes).
+func (a *App) peekArt(template string, px int) ui.ImageSource {
+	if a.Art == nil {
+		return nil
+	}
+	return a.Art.Peek(template, px)
+}
 
 // motionPlayer is the motion cover whose master playlist is master, or
 // nil: before it opens, while the desktop asks for less motion (no player
