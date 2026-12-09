@@ -34,8 +34,6 @@ func wrapperDir() string {
 	return filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "AMDL", "wrapper")
 }
 
-const needsUpdate = "the local wrapper cannot run: the local wrapper needs a manager guest update; its account disk will be preserved"
-
 func runFake(mode string) {
 	var addr string
 	for i, a := range os.Args {
@@ -48,9 +46,6 @@ func runFake(mode string) {
 		os.Exit(1)
 	}
 	w := wrapperDir()
-	if mode != "silent" {
-		fmt.Println(needsUpdate)
-	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/health", func(rw http.ResponseWriter, _ *http.Request) { rw.WriteHeader(200) })
 	mux.HandleFunc("/api/v1/wrapper/status", func(rw http.ResponseWriter, _ *http.Request) {
@@ -59,9 +54,9 @@ func runFake(mode string) {
 			_, _ = rw.Write([]byte(`{"ready":false,"managed":{"mode":"stopped"}}`))
 		case "status500":
 			rw.WriteHeader(500)
-		case "good", "silent":
-			rw.WriteHeader(503)
-			_, _ = rw.Write([]byte(`{"error":{"code":"wrapper_unavailable"}}`))
+		case "good":
+			rw.WriteHeader(200)
+			_, _ = rw.Write([]byte(`{"ready":false,"regions":[]}`))
 		default:
 			rw.WriteHeader(503)
 		}
@@ -74,8 +69,6 @@ func runFake(mode string) {
 	go func() { _ = http.Serve(ln, mux) }()
 	time.Sleep(700 * time.Millisecond)
 	switch mode {
-	case "repeat":
-		fmt.Println(needsUpdate)
 	case "rewrite":
 		_ = os.WriteFile(filepath.Join(w, "installed.json"), []byte(`{"kind":"manager"}`), 0o600)
 	case "movedisk":
@@ -137,8 +130,6 @@ func TestLegacyGuestGate(t *testing.T) {
 	}{
 		{"good", ""},
 		{"nostart", "the candidate did not start"},
-		{"silent", "never said the guest needs an update"},
-		{"repeat", "repeats that the guest needs an update"},
 		{"managed", "reports a managed guest"},
 		{"status500", "wrapper status did not answer (HTTP 500)"},
 		{"rewrite", "installed.json changed"},

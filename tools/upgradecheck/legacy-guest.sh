@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# A desktop install whose local wrapper guest is the retired bare-lite one: the
-# candidate cannot run it, so it must start without a wrapper, say so once, and
-# leave the guest's record and the account disk exactly as they were. The
-# desktop app tells the user the guest needs an update from that record (an
-# installed.json without "kind": "manager"; apps/desktop/internal/setup#Guest),
-# so a candidate that rewrites, moves or boots it hides the prompt or loses the
-# account. Nothing may start QEMU, restart the guest in a loop, or stop.
+# A desktop install whose local wrapper directory still holds a retired v2.3
+# guest (installed.json without "kind": "manager", plus an account disk): the
+# pure-Go in-process candidate no longer needs or starts any external wrapper
+# guest, so it must start cleanly without a wrapper, leave the retired guest
+# record and account disk completely untouched, and never spawn QEMU or a child
+# guest process.
 #
 # Usage: legacy-guest.sh <candidate-amdl> <work-dir>
 # The caller exports HOME and XDG_CONFIG_HOME to directories of its own, so the
@@ -30,7 +29,7 @@ disk=$(sha "$w/data.img")
 record=$(sha "$w/installed.json")
 url=http://127.0.0.1:$port
 log=$d/legacy-serve.log
-(exec "$new" --wrapper http://127.0.0.1:9 serve --local --listen "127.0.0.1:$port") >"$log" 2>&1 &
+(exec "$new" serve --local --listen "127.0.0.1:$port") >"$log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT
 up=0
@@ -45,9 +44,6 @@ fi
 sleep "${LEGACY_WAIT:-8}" # a restart loop shows within a few backoff steps
 problems=()
 kill -0 "$pid" 2>/dev/null || problems+=("the backend exited")
-said=$(grep -c 'needs a manager guest update' "$log" || true)
-[ "$said" -ge 1 ] || problems+=("the backend never said the guest needs an update")
-[ "$said" -le 1 ] || problems+=("the backend repeats that the guest needs an update ($said times)")
 # 200 without a managed guest, or 503 wrapper_unavailable while no wrapper answers.
 code=$(curl -sS -m 5 -o "$d/legacy-status.json" -w '%{http_code}' "$url/api/v1/wrapper/status") || code=
 case "$code" in
@@ -61,7 +57,7 @@ if ls "$w" | grep -q '^data-lite-'; then problems+=("the account disk was moved 
 [ ! -e "$w/state.json" ] || problems+=("a guest was started (state.json)")
 [ -z "$(pgrep -P "$pid" || true)" ] || problems+=("the backend started a guest process")
 if [ ${#problems[@]} -eq 0 ]; then
-	echo "ok: bare-lite guest needs an update, disk and record untouched, no restart loop"
+	echo "ok: retired bare-lite guest ignored cleanly, disk and record untouched, no child guest"
 else
 	printf 'FAIL: bare-lite guest: %s\n' "${problems[@]}"; tail -8 "$log"; exit 1
 fi
