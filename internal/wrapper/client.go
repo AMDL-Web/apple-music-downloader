@@ -429,7 +429,6 @@ func (c *Client) ensureRemoteRegions(ctx context.Context) {
 	c.remoteMu.RLock()
 	known := c.remoteRegionsKnown
 	rc := c.remote
-	cfg := c.remoteCfg
 	lastProbe := c.remoteProbeAt
 	c.remoteMu.RUnlock()
 	if rc == nil || known {
@@ -445,7 +444,7 @@ func (c *Client) ensureRemoteRegions(ctx context.Context) {
 	c.remoteMu.RLock()
 	known = c.remoteRegionsKnown
 	rc = c.remote
-	cfg = c.remoteCfg
+	cfg := c.remoteCfg
 	lastProbe = c.remoteProbeAt
 	c.remoteMu.RUnlock()
 	if rc == nil || known || (!lastProbe.IsZero() && time.Since(lastProbe) < remoteRegionRetryCooldown) {
