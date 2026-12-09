@@ -11,7 +11,7 @@
 
 <p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
 
-**The fastest Apple Music downloader — pure Go, zero CGO, zero FFmpeg, zero QEMU.**
+**The fastest Apple Music downloader — pure Go, zero CGO, zero FFmpeg, zero external wrapper.**
 
 Measured live: **0.94 s** for a Dolby Atmos track, **1.3 s** for Lossless ALAC, and **5.34 s** for a **24-bit/192 kHz Hi-Res** track.
 
@@ -48,12 +48,12 @@ Downloads songs, albums, playlists, artists, stations, and `isrc:` lookups direc
 
 - **Everything parallelizable hides behind CDN transfer:** The moment audio download starts, **FairPlay keys, 5000px artwork, and lyrics** fetch concurrently in the background while decryption and verification run **live as chunks arrive**; album metadata requests also pull track stream URLs in one round-trip, leaving `0 ms` extra wait when the download finishes.
 - **Saturate your bandwidth:** Tracks ≥16 MiB automatically use **4-stream concurrent Range transfers** with slow-edge tail hedging, bypassing single-stream throttling and stall spikes while preserving resumable encrypted checkpoints.
-- **Millisecond local overhead:** Built-in native `native-lite` (no QEMU); hot paths for **FairPlay AES decryption, ALAC packet scanning, and Atmos CRC-16 verification** are hand-written zero-CGO `amd64` / `arm64` Plan 9 assembly (AVX-512 / AVX2 / AES-NI / ARMv8 Crypto & PMULL); zero-FFmpeg streaming pure-Go M4A muxing + in-place tail-`moov` tagging avoids rewriting the whole track — atomic disk commit in **2–9 ms** after CDN finishes (full data in [docs/benchmarks.md](docs/benchmarks.md)).
+- **Millisecond local overhead:** In-process pure-Go engine via [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) (no external wrapper or QEMU); hot paths for **FairPlay AES decryption, ALAC packet scanning, and Atmos CRC-16 verification** are hand-written zero-CGO `amd64` / `arm64` Plan 9 assembly (AVX-512 / AVX2 / AES-NI / ARMv8 Crypto & PMULL); zero-FFmpeg streaming pure-Go M4A muxing + in-place tail-`moov` tagging avoids rewriting the whole track — atomic disk commit in **2–9 ms** after CDN finishes (full data in [docs/benchmarks.md](docs/benchmarks.md)).
 
 ## Other highlights
 
 - **Full-fidelity audio, artwork & lyrics:** Lossless ALAC (up to 24-bit/192 kHz), Dolby Atmos (`ec3` / `ac3`), AAC fallback, up to 5000px static & motion artwork, and word-synced `.lrc` / `.ttml` lyrics (with translations and romanization).
-- **Zero-QEMU built-in multi-account wrapper:** Runs `native-lite` natively on macOS `arm64`, Windows `x64`, and Linux `x64` (no QEMU, no Docker, no Linux user namespaces); falls back to QEMU or Docker `wrapper-manager v2` on other architectures and NAS hosts.
+- **In-process multi-account native engine:** Built directly on [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) across macOS, Windows, and Linux (`amd64` / `arm64`) — sign in directly with Apple ID + 2FA with zero external wrapper daemon, QEMU, Docker, or Linux user namespaces.
 - **Hands-free automation:** Automated Apple Music library sync plus 7 built-in webhook presets (**Plex**, **Jellyfin**, **Emby**, **Navidrome**, **Telegram**, **Bark**, **ntfy**) and custom exec hooks.
 
 <a id="web-console"></a>
@@ -75,7 +75,7 @@ You need an active Apple Music subscription. Pick whichever setup fits your mach
 
 ### 1. Desktop app (recommended for macOS / Windows)
 
-Click a download badge above to grab the package for your platform from [GitHub Releases](https://github.com/AMDL-Web/apple-music-downloader/releases/latest) (macOS `.dmg` / Windows `setup.exe` / Windows portable `.tar.gz`). On first launch, the setup flow installs the native `native-lite` wrapper and signs into your Apple Music account — no Docker, QEMU, or `ffmpeg` needed. See [docs/install.md](docs/install.md#the-desktop-app).
+Click a download badge above to grab the package for your platform from [GitHub Releases](https://github.com/AMDL-Web/apple-music-downloader/releases/latest) (macOS `.dmg` / Windows `setup.exe` / Windows portable `.tar.gz`). On first launch, sign straight into your Apple Music account in-app — no external wrapper, Docker, QEMU, or `ffmpeg` needed. See [docs/install.md](docs/install.md#the-desktop-app).
 
 <a id="linux-install"></a>
 
@@ -85,8 +85,8 @@ Single-binary CLI, embedded web console, and login background service (automatic
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/AMDL-Web/apple-music-downloader/main/deploy/install/install.sh | sh
-amdl wrapper install
 amdl service install
+amdl wrapper login
 ```
 
 For the Linux desktop GUI, download the `.deb` package (Debian / Ubuntu) from [GitHub Releases](https://github.com/AMDL-Web/apple-music-downloader/releases/latest) and install via terminal:
@@ -101,15 +101,15 @@ On other distros, unpack `amdl-desktop-<version>-linux-amd64.tar.gz` and run `am
 
 ### 3. Docker Compose (NAS / server)
 
-Copy [`deploy/docker-compose.yml`](deploy/docker-compose.yml) to an empty directory, uncomment the `wrapper-manager` service and bottom `volumes:` block, and start both containers:
+Copy [`deploy/docker-compose.yml`](deploy/docker-compose.yml) to an empty directory and start the container:
 
 ```bash
 docker compose up -d
 ```
 
-Open `http://localhost:18080/`, go to **Settings › Account**, set **Session service** to `http://wrapper-manager:8080`, save, restart from the prompt, and sign in with your Apple ID. Finished files land in `./data/downloads`. Full Docker, `PUID`/`PGID`, reverse-proxy, and bare `wrapper-lite` options: [docs/deployment.md](docs/deployment.md).
+Open `http://localhost:18080/`, go to **Settings › Account**, and sign in directly with your Apple ID. Finished files land in `./data/downloads`. Full Docker, `PUID`/`PGID`, reverse-proxy, and Cloudflare WARP options: [docs/deployment.md](docs/deployment.md).
 
-> **Upgrading:** Coming from `1.x`? Back up your SQLite DB and read [docs/upgrading-to-2.0.md](docs/upgrading-to-2.0.md) first. On an existing QEMU wrapper install? Run `amdl wrapper switch --native` to migrate without signing in again.
+> **Upgrading:** Coming from `1.x`? Back up your SQLite DB and read [docs/upgrading-to-2.0.md](docs/upgrading-to-2.0.md) first.
 
 ## Architecture & verified `v2.2` performance
 
@@ -117,7 +117,7 @@ Open `http://localhost:18080/`, go to **Settings › Account**, set **Session se
   <img src="./docs/assets/architecture.svg" width="100%" alt="AMDL v2.2 pure-Go architecture: four client surfaces talk over /api/v1 REST and SSE to a single zero-FFmpeg Go binary backed by SQLite Schema v10, adaptive 4-stream Range transfers, in-process FairPlay decryption, pure-Go progressive M4A muxing and verification, and a built-in native-lite wrapper">
 </p>
 
-AMDL runs Apple Music provisioning, FairPlay key acquisition, and hardware-accelerated AES-128-CBC decryption natively in-process via `amcore-hiro-go` and streams samples directly into the pure-Go progressive M4A muxer so no whole-track plaintext ever touches disk. See [docs/architecture.md](docs/architecture.md) and [docs/download-pipeline.md](docs/download-pipeline.md) for the full track statechart, concurrency pools, and codec fallback chain.
+AMDL runs Apple Music provisioning, FairPlay key acquisition, and hardware-accelerated AES-128-CBC decryption natively in-process via [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) and streams samples directly into the pure-Go progressive M4A muxer so no whole-track plaintext ever touches disk. See [docs/architecture.md](docs/architecture.md) and [docs/download-pipeline.md](docs/download-pipeline.md) for the full track statechart, concurrency pools, and codec fallback chain.
 
 Measured performance summary (full methodology, hardware provenance, and historical baselines in [docs/benchmarks.md](docs/benchmarks.md)):
 
@@ -170,6 +170,8 @@ Configure path templates and runtime settings in [`configs/config.example.yaml`]
 
 Requires Go (version in [`go.mod`](go.mod)) and Node.js 26 for script tests (`ffmpeg` is only used by optional test-only golden reference checks in `internal/media`). Run `make dev` for a zero-wrapper simulate backend on `127.0.0.1:18080`, `make verify` before committing, and `make check` for the full CI gate. Submit pull requests from feature branches with DCO sign-off (`git commit -s`); see [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## License
+## Credits & License
 
-[AGPL-3.0](LICENSE). Native Apple Music protocol and FairPlay support is provided by [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go).
+[AGPL-3.0](LICENSE).
+
+- Native Apple Music protocol, FairPlay key acquisition, and hardware-accelerated decryption are powered by [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go), whose original implementation comes from [Hiro](https://github.com/SyngUp/Hiro) (named after [Hiro Shinosawa (篠澤広)](https://bangumi.tv/character/153582)).

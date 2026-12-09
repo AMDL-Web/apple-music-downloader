@@ -11,7 +11,7 @@
 
 <p align="center"><a href="README.md">English</a> · <strong>简体中文</strong></p>
 
-**最快的 Apple Music 下载器——纯 Go 零 CGO 引擎，零 FFmpeg、零 QEMU。**
+**最快的 Apple Music 下载器——纯 Go 零 CGO 引擎，零 FFmpeg、零外置 wrapper。**
 
 实测下载一首 Dolby Atmos 单曲仅 **0.94 秒**，无损 ALAC **仅1.3 秒**，**24-bit/192 kHz Hi-Res 单曲仅 5.34 秒**。
 
@@ -48,12 +48,12 @@
 
 - **能并行的全藏进下载时间：** 音频开下的同一刻，**FairPlay 密钥、5000px 封面与歌词** 在后台同步拉取，解密与校验也**边下边跑**；同时单次专辑元数据请求即带回曲目流信息，减少多余网络往返，下载结束时额外等待为 `0 ms`。
 - **拉流吃满带宽：** ≥16 MiB 曲目自动 **4 路并发 Range 分段** + 慢节点尾部对冲，绕开单流限速与慢边缘卡顿，同时保留可断点续传的加密检查点。
-- **本地开销压进毫秒级：** 内置原生 `native-lite`（免 QEMU）；核心的 **FairPlay AES 解密、ALAC 逐包扫描、Atmos CRC-16 校验** 全部手写零 CGO 的 `amd64` / `arm64` Plan 9 汇编（AVX-512 / AVX2 / AES-NI / ARMv8 Crypto & PMULL）；零 FFmpeg 纯 Go 流式封装 + 尾部 `moov` 原地打标不重写整首歌——下载完成 **2–9 ms** 原子落盘（详见 [完整实测数据](docs/benchmarks.md)）。
+- **本地开销压进毫秒级：** 内置纯 Go 进程内引擎 [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go)（无需外部 wrapper 或 QEMU）；核心的 **FairPlay AES 解密、ALAC 逐包扫描、Atmos CRC-16 校验** 全部手写零 CGO 的 `amd64` / `arm64` Plan 9 汇编（AVX-512 / AVX2 / AES-NI / ARMv8 Crypto & PMULL）；零 FFmpeg 纯 Go 流式封装 + 尾部 `moov` 原地打标不重写整首歌——下载完成 **2–9 ms** 原子落盘（详见 [完整实测数据](docs/benchmarks.md)）。
 
 ## 其它亮点
 
 - **全规格音频、封面与歌词：** 支持无损 ALAC（最高 24-bit/192 kHz）、Dolby Atmos（`ec3` / `ac3`）与 AAC 兜底，支持最高 5000px 静态与动态封面，以及逐字同步的 `.lrc` / `.ttml` 歌词（含翻译与罗马音）。
-- **免 QEMU 内置多账号 wrapper：** 在 macOS `arm64`、Windows `x64` 与 Linux `x64` 上直接原生运行 `native-lite`（无需 QEMU、Docker 或 Linux user namespaces）；其他架构及 NAS 环境支持 QEMU 或 Docker `wrapper-manager v2`。
+- **纯 Go 进程内多账号引擎：** 基于 [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) 在 macOS、Windows 与 Linux（`amd64` / `arm64`）全平台原生运行，直接用 Apple ID + 双重认证登录，无需外部 wrapper 进程、QEMU、Docker 或 Linux user namespaces。
 - **全自动资料库同步与钩子：** 支持 Apple Music 资料库自动同步，内置 7 套常用 Webhook 预设（**Plex**、**Jellyfin**、**Emby**、**Navidrome**、**Telegram**、**Bark**、**ntfy**）与自定义命令钩子。
 
 <a id="web-console"></a>
@@ -75,7 +75,7 @@
 
 ### 1. 桌面应用（推荐 macOS / Windows 用户）
 
-点击顶部对应平台徽章前往 [GitHub Releases](https://github.com/AMDL-Web/apple-music-downloader/releases/latest) 下载安装包（macOS `.dmg` / Windows `setup.exe` / Windows 便携版 `.tar.gz`）。首次启动引导会自动安装原生 `native-lite` wrapper 并引导登录 Apple Music——无需 Docker、QEMU 或 `ffmpeg`。详见 [docs/install.md](docs/install.md#the-desktop-app)。
+点击顶部对应平台徽章前往 [GitHub Releases](https://github.com/AMDL-Web/apple-music-downloader/releases/latest) 下载安装包（macOS `.dmg` / Windows `setup.exe` / Windows 便携版 `.tar.gz`）。首次启动即可直接在应用内登录 Apple Music 账号——无需外部 wrapper、Docker、QEMU 或 `ffmpeg`。详见 [docs/install.md](docs/install.md#the-desktop-app)。
 
 <a id="linux-install"></a>
 
@@ -85,8 +85,8 @@
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/AMDL-Web/apple-music-downloader/main/deploy/install/install.sh | sh
-amdl wrapper install
 amdl service install
+amdl wrapper login
 ```
 
 如需在 Linux 上使用图形界面桌面端，从 [GitHub Releases](https://github.com/AMDL-Web/apple-music-downloader/releases/latest) 下载 `.deb`（Debian / Ubuntu）并在终端安装：
@@ -101,15 +101,15 @@ sudo apt install ./amdl-desktop_<version>_amd64.deb
 
 ### 3. Docker Compose（NAS / 服务器）
 
-将 [`deploy/docker-compose.yml`](deploy/docker-compose.yml) 复制到空目录，取消注释 `wrapper-manager` 服务与文件末尾的 `volumes:` 块，随后启动：
+将 [`deploy/docker-compose.yml`](deploy/docker-compose.yml) 复制到空目录后直接启动：
 
 ```bash
 docker compose up -d
 ```
 
-打开 `http://localhost:18080/`，进入 **Settings › Account**，将 **Session service** 设为 `http://wrapper-manager:8080`，保存后按提示重启并登录 Apple ID。成品文件保存在 `./data/downloads`。完整 Docker、`PUID`/`PGID`、反向代理及裸 `wrapper-lite` 部署说明见 [docs/deployment.md](docs/deployment.md)。
+打开 `http://localhost:18080/`，进入 **Settings › Account** 直接登录 Apple ID 即可。成品文件保存在 `./data/downloads`。完整 Docker、`PUID`/`PGID`、反向代理及 Cloudflare WARP 部署说明见 [docs/deployment.md](docs/deployment.md)。
 
-> **升级提示：** 从 `1.x` 升级前请先备份 SQLite 数据库并阅读 [docs/upgrading-to-2.0.md](docs/upgrading-to-2.0.md)。已有 QEMU wrapper 的用户可执行 `amdl wrapper switch --native` 无痛切换至原生运行时（保留已登录账号）。
+> **升级提示：** 从 `1.x` 升级前请先备份 SQLite 数据库并阅读 [docs/upgrading-to-2.0.md](docs/upgrading-to-2.0.md)。
 
 ## 架构与 `v2.2` 实测性能
 
@@ -117,7 +117,7 @@ docker compose up -d
   <img src="./docs/assets/architecture.svg" width="100%" alt="AMDL v2.2 纯 Go 架构图：四种客户端经 /api/v1 REST 与 SSE 访问零 FFmpeg 单体 Go 引擎，后端由 SQLite Schema v10、4 路自适应 Range 传输、进程内 FairPlay 解密、纯 Go 渐进式 M4A 封装校验与内置 native-lite wrapper 组成">
 </p>
 
-AMDL 通过 `amcore-hiro-go` 在进程内原生完成 Apple Music 设备注册、FairPlay 密钥获取与硬件加速 AES-128-CBC 解密，并直接流式写入纯 Go 渐进式 M4A 封装器，整首曲目的明文从不落盘。完整单曲状态图、并发池与编码回退链见 [docs/architecture.md](docs/architecture.md) 与 [docs/download-pipeline.md](docs/download-pipeline.md)。
+AMDL 通过 [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) 在进程内原生完成 Apple Music 设备注册、FairPlay 密钥获取与硬件加速 AES-128-CBC 解密，并直接流式写入纯 Go 渐进式 M4A 封装器，整首曲目的明文从不落盘。完整单曲状态图、并发池与编码回退链见 [docs/architecture.md](docs/architecture.md) 与 [docs/download-pipeline.md](docs/download-pipeline.md)。
 
 实测性能摘要（完整测试环境、硬件口径与历史基线见 [docs/benchmarks.md](docs/benchmarks.md)）：
 
@@ -170,6 +170,8 @@ downloads/
 
 开发需准备 Go（版本见 [`go.mod`](go.mod)）与用于脚本测试的 Node.js 26（`ffmpeg` 仅在运行 `internal/media` 可选外部黄金对照测试时需要）。使用 `make dev` 可免 wrapper 在 `127.0.0.1:18080` 启动模拟后端，提交前运行 `make verify`，完整 CI 门禁见 `make check`。请从功能分支发起 PR 并附带 DCO 签名（`git commit -s`），详见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
-## 许可证
+## 致谢与许可证
 
-[AGPL-3.0](LICENSE)。原生 Apple Music 协议与 FairPlay 解密能力由 [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) 提供。
+[AGPL-3.0](LICENSE)。
+
+- 原生 Apple Music 协议、FairPlay 密钥获取与硬件加速解密由 [amcore-hiro-go](https://github.com/SyngUp/amcore-hiro-go) 提供；其原始实现来自 [Hiro](https://github.com/SyngUp/Hiro)（项目名来自 [Hiro Shinosawa (篠澤広)](https://bangumi.tv/character/153582)）。
