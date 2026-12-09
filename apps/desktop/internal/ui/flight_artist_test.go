@@ -62,8 +62,8 @@ func TestLongArtistHeroTagsStayFullAndPageClampsArtist(t *testing.T) {
 	// Measure the unshrunk widths of the two tags once.
 	var wantQualityW, wantTracksW float32
 	stillTester(func() {
-		wantQualityW = ui.ShapeRichText([]ui.Span{tagSpan("ALAC 16/44.1")}, style.Attr{}, 0).Width
-		wantTracksW = ui.ShapeRichText([]ui.Span{tagSpan("8 tracks")}, style.Attr{}, 0).Width
+		wantQualityW = tagTextWidth("ALAC 16/44.1")
+		wantTracksW = tagTextWidth("8 tracks")
 	}, 400, 100).Frame()
 
 	for _, status := range []domain.JobStatus{domain.JobCompleted, domain.JobRunning} {

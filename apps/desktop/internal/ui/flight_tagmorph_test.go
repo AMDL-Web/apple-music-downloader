@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"image"
 	"math"
 	"testing"
 	"time"
@@ -37,6 +38,110 @@ func TestTagSpanMatchesTagTextFont(t *testing.T) {
 			resolved := style.Resolve(got.Style)
 			if resolved.Font() != tc.wantFont || resolved.FontSize() != 10 || resolved.FontWeight() != 600 || resolved.FontFeatures() != "tnum" {
 				t.Fatalf("locale %q: tagSpan = %+v, want Font=%q Size=10 Weight=600 Features=\"tnum\"", tc.locale, got, tc.wantFont)
+			}
+			// Verify the base-style shaping path actually propagates "tnum" into
+			// text.Params.Style (ui.Span.Style drops FontFeatures in MyGo).
+			l := ui.ShapeRichText([]ui.Span{{Text: "ALAC 16/44.1"}}, tagTextStyle(), 0)
+			if l.Params.Style.Features != "tnum" || l.Params.Spans != "" {
+				t.Fatalf("locale %q: shaped tag layout Features=%q Spans=%q, want Features=\"tnum\" Spans=\"\"",
+					tc.locale, l.Params.Style.Features, l.Params.Spans)
+			}
+			if gotW := tagTextWidth("ALAC 16/44.1"); gotW != l.Width {
+				t.Fatalf("locale %q: tagTextWidth = %.2f, want %.2f", tc.locale, gotW, l.Width)
+			}
+		})
+	}
+}
+
+// TestTagMorphPreservesTabularNumeralAlignment is a regression test for
+// proportional system UI fonts (e.g. SF Pro on macOS, Adwaita Sans on Linux)
+// where '1' is narrower without OpenType "tnum". Before the fix, tagMorph
+// passed FontFeatures("tnum") only inside ui.Span.Style (which MyGo drops when
+// encoding text.Span), causing "/" in "ALAC 16/44.1" to collide with "6",
+// erasing the space in "44.1 kHz", and popping at every Open/Close handoff.
+func TestTagMorphPreservesTabularNumeralAlignment(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	// Pick a font whose '1' width genuinely changes under "tnum", falling back
+	// to the system UI font if none of the candidates are installed.
+	var st style.Attr
+	for _, fam := range []string{"Adwaita Sans", "SF Pro Text", "Inter", ""} {
+		prop := ui.ShapeText("111111", style.Of(style.Font(fam), style.FontSize(10), style.FontWeight(600)), 0).Width
+		tnum := ui.ShapeText("111111", style.Of(style.Font(fam), style.FontSize(10), style.FontWeight(600), style.FontFeatures("tnum")), 0).Width
+		st = style.Of(style.Font(fam), style.FontSize(10), style.FontWeight(600), style.FontFeatures("tnum"))
+		if math.Abs(float64(tnum-prop)) >= 0.5 {
+			break
+		}
+	}
+
+	const (
+		fromText = "ALAC 16/44.1"
+		toText   = "ALAC 16-bit · 44.1 kHz"
+	)
+	ink := style.Hex("#18181b")
+
+	renderSingle := func(label string) (*image.RGBA, float32) {
+		var pillEl ui.Element
+		tt := stillTester(func() {
+			ui.Box().Style(style.Width(200), style.Height(40), style.Background(style.Hex("#ffffff"))).Children(func() {
+				pillEl = ui.Row().Style(
+					style.Position(style.Absolute), style.Left(10), style.Top(10),
+					style.Height(18), style.Padding(0, 6, 0, 6),
+					style.Radius(radiusInner), style.Align(style.Center),
+					style.BorderWidth(1), style.BorderColor(ink.Alpha(0.3)),
+				).Children(func() {
+					ui.Text(label).Style(st, style.SingleLine(true), style.TextColor(ink))
+				})
+			})
+		}, 200, 40)
+		tt.SetScale(2)
+		tt.Frame()
+		return cloneRGBAForTest(tt.Image()), pillEl.Bounds().W
+	}
+
+	renderMorph := func(tVal float32, boxW float32) *image.RGBA {
+		tt := stillTester(func() {
+			ui.Box().Style(style.Width(200), style.Height(40), style.Background(style.Hex("#ffffff"))).Children(func() {
+				ui.Row().Style(
+					style.Position(style.Absolute), style.Left(10), style.Top(10),
+					style.Width(boxW), style.Height(18), style.Padding(0, 6, 0, 6),
+					style.Radius(radiusInner), style.Align(style.Center),
+					style.BorderWidth(1), style.BorderColor(ink.Alpha(0.3)),
+					style.Overflow(style.Clip),
+				).Children(func() {
+					ui.Box().Style(
+						style.Position(style.Absolute), style.Left(6), style.Right(4), style.Top(0), style.Bottom(0),
+						style.Overflow(style.Clip),
+					).Children(func() {
+						tagMorphStyled(fromText, toText, st,
+							func() float32 { return tVal },
+							func() float32 { return tVal },
+							func() style.Color { return ink },
+						)
+					})
+				})
+			})
+		}, 200, 40)
+		tt.SetScale(2)
+		tt.Frame()
+		return cloneRGBAForTest(tt.Image())
+	}
+
+	for _, tc := range []struct {
+		name  string
+		label string
+		tVal  float32
+	}{
+		{name: "from_endpoint_t0", label: fromText, tVal: 0},
+		{name: "to_endpoint_t1", label: toText, tVal: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want, boxW := renderSingle(tc.label)
+			got := renderMorph(tc.tVal, boxW)
+			mad, maxD := regionMAD(want, got, 18, int(math.Ceil(float64(10+boxW)*2))+2, 18, 58)
+			if mad > 0.5 || maxD > 12 {
+				t.Fatalf("%s (%q) diverged from real single-string tag: MAD=%.3f max=%d", tc.name, tc.label, mad, maxD)
 			}
 		})
 	}
@@ -324,5 +429,156 @@ func TestHeroQualityTagFlightKeepsTrailTagAlignedAndZeroPop(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestHeroSharedALACBadgeFliesSmoothlyWithoutOverlap verifies that when both
+// the queue hero and album page display the same ALAC integrity warning pill
+// (with a track-count capsule between them on the hero), partALAC pairs into a
+// direct flight (flies) that stays strictly clear of the morphing quality tag,
+// settles with zero handoff pop on both Open and Close, and avoids overlapping
+// the sibling track-count pill.
+func TestHeroSharedALACBadgeFliesSmoothlyWithoutOverlap(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "light"
+	a.PageMotion = true
+	a.FlatBackdrop = true
+	a.Screen = ScreenQueue
+
+	now := time.Now()
+	started := now.Add(-2 * time.Second)
+	jobID := "j-fragile-alac"
+	dmg := &domain.ALACDamage{DamagedEscapeFrames: 3}
+	job := domain.Job{
+		ID: jobID, Type: "album", Status: domain.JobCompleted,
+		Input:        "https://music.apple.com/cn/album/fragile/1820118990",
+		ResourceKind: domain.ResourceAlbum, ResourceID: "1820118990",
+		Title: "Fragile Violet", ArtistName: "TOGENASHI TOGEARI", Storefront: "cn",
+		TotalItems: 1, CompletedItems: 1,
+		StartedAt: &started, FinishedAt: &now,
+	}
+	a.Store.ApplySnapshot(client.DownloadList{
+		StatusCounts: domain.JobStatusCounts{Completed: 1, Total: 1},
+		Downloads:    []domain.Job{job},
+	})
+	a.Store.Job(jobID).Items = []domain.JobItem{
+		{
+			ID: "it-1", JobID: jobID, Index: 1, Title: "Fragile Violet", AdamID: "1820118991",
+			Status: domain.ItemCompleted, DurationMS: 207_000,
+			Codec: "alac", BitDepth: 16, SampleRate: 44100,
+			ALACDamage: dmg,
+		},
+	}
+	a.Sync()
+
+	tt := ui.NewTester(a.View, 1280, 720)
+	tt.SetScale(1)
+	tt.SetDark(false)
+	for range 6 {
+		tt.Advance(20 * time.Millisecond)
+	}
+
+	badgeLabel := locales.AlbumBadgeALACDamaged()
+	if _, ok := tt.Find(badgeLabel); !ok {
+		t.Fatalf("missing ALAC badge %q on hero in %q", badgeLabel, tt.Texts())
+	}
+
+	checkFlyingALAC := func(phase string, step int) bool {
+		f := &a.fly
+		if !f.moving || f.paired[partALAC] != flies {
+			return false
+		}
+		tv := f.travel()
+		tagRight := lerp(f.src[partTag].box.X, f.tag.box.X, tv) + lerp(f.src[partTag].box.W, f.tag.box.W, f.tagExpand())
+		ax, ay := f.pillPos(partALAC)
+		if ax < tagRight+9.9 {
+			t.Fatalf("%s step %d: flying ALAC pill X=%.2f overlapped quality tag right=%.2f", phase, step, ax, tagRight)
+		}
+		wantY := lerp(f.src[partTag].box.Y, f.tag.box.Y, tv)
+		if math.Abs(float64(ay-wantY)) > 1.5 {
+			t.Fatalf("%s step %d: flying ALAC pill Y=%.2f drifted off tag row Y=%.2f", phase, step, ay, wantY)
+		}
+		return true
+	}
+
+	// Open Detail from Queue Hero.
+	a.openingFrom(heroFrom(a.Store.Job(jobID)))
+	a.OpenJob(jobID)
+	a.Store.Search.Album.Status = store.SearchReady
+	a.Store.Search.Album.Album = client.Album{
+		ID: "1820118990", Title: "Fragile Violet", ArtistName: "TOGENASHI TOGEARI",
+		Storefront: "cn", TrackCount: 1, DiscCount: 1,
+	}
+	a.Sync()
+	tt.Frame()
+
+	sawOpenFlight := false
+	var lastOpenImg = cloneRGBAForTest(tt.Image())
+	var openPillBox ui.Rect
+	for step := range 50 {
+		tt.Advance(16 * time.Millisecond)
+		if checkFlyingALAC("open", step) {
+			sawOpenFlight = true
+			if a.fly.q > 0.96 {
+				lastOpenImg = cloneRGBAForTest(tt.Image())
+				openPillBox = a.fly.pills[partALAC].box
+			}
+		}
+		if !a.fly.moving && a.fly.q == 1 {
+			break
+		}
+	}
+	if !sawOpenFlight {
+		t.Fatal("expected partALAC to pair as flies during Open")
+	}
+	if openPillBox.W > 0 {
+		settled := cloneRGBAForTest(tt.Image())
+		mad, maxD := regionMAD(
+			lastOpenImg, settled,
+			int(math.Floor(float64(openPillBox.X)))-1, int(math.Ceil(float64(openPillBox.X+openPillBox.W)))+1,
+			int(math.Floor(float64(openPillBox.Y)))-1, int(math.Ceil(float64(openPillBox.Y+openPillBox.H)))+1,
+		)
+		if mad > 1.5 || maxD > 20 {
+			t.Fatalf("ALAC badge popped on Open settle: MAD=%.3f max=%d", mad, maxD)
+		}
+	}
+
+	// Close Back to Queue Hero.
+	a.Back()
+	a.Sync()
+	tt.Frame()
+
+	sawCloseFlight := false
+	var lastCloseImg = cloneRGBAForTest(tt.Image())
+	var closePillBox ui.Rect
+	for step := range 60 {
+		tt.Advance(16 * time.Millisecond)
+		if checkFlyingALAC("close", step) {
+			sawCloseFlight = true
+			if a.fly.q < 0.20 {
+				lastCloseImg = cloneRGBAForTest(tt.Image())
+				closePillBox = a.fly.src[partALAC].box
+			}
+		}
+		if !a.fly.moving && a.fly.q == 0 {
+			break
+		}
+	}
+	if !sawCloseFlight {
+		t.Fatal("expected partALAC to pair as flies during Close")
+	}
+	if closePillBox.W > 0 {
+		settled := cloneRGBAForTest(tt.Image())
+		mad, maxD := regionMAD(
+			lastCloseImg, settled,
+			int(math.Floor(float64(closePillBox.X)))-1, int(math.Ceil(float64(closePillBox.X+closePillBox.W)))+1,
+			int(math.Floor(float64(closePillBox.Y)))-1, int(math.Ceil(float64(closePillBox.Y+closePillBox.H)))+1,
+		)
+		if mad > 1.5 || maxD > 20 {
+			t.Fatalf("ALAC badge popped on Close settle: MAD=%.3f max=%d", mad, maxD)
+		}
 	}
 }
